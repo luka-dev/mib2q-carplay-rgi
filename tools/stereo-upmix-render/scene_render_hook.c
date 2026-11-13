@@ -15,12 +15,19 @@
  *      hook/audio/scene_mask.c \
  *      -lm -lpthread -o build/scene_port/scene_render_hook
  *
- * Usage: scene_render_hook [--mode scene|off] [--lfe off|assist] [--block 1..1024]
+ * Usage: scene_render_hook [--vehicle on] [--level off|normal|intense]
+ *        [--mode scene|off] [--lfe off|assist] [--block 1..1024]
  *        [--alpha A] [--inst-alpha A] [--inst-gamma G] [--duck-depth D]
  *        [--rear-delay-ms MS] [--sigma-min S] [--side-lp-hz HZ] [--bleed-cancel K] [--front-keep-db DB]
  *        [--centre F] [--dynamics F]
  *        [--mask-blob masknet.bin] [--mask-rows rows.f32]
  *        in.wav out.wav
+ *
+ * Without --vehicle on this is the bare algorithm (what scene_upmix.py is compared with), not
+ * what the car plays: --vehicle on applies spa_stereo_upmix_config_set_vehicle_scene() and the
+ * LFE assist as the hook does, and --level picks the MMI level (default normal).  Options are
+ * applied in order, so a later one overrides.  The status line prints the tuning the engine ran
+ * (the level's), not the configured NORMAL.
  *
  * --mask-blob installs the fine mask net (scene_mask.h, the SMSKNET1 file of
  * port/export_masknet_weights.py) as AUDIO_SCENE_MASK_BLOB does on the unit.
@@ -145,7 +152,7 @@ int main(int argc, char **argv)
     const char *paths[2] = { NULL, NULL };
     FILE *in = NULL, *out = NULL;
     long total, done = 0, block = 768;
-    int i, n_paths = 0, status;
+    int i, n_paths = 0, status, vehicle = 0;
 
     spa_stereo_upmix_default_config(&config);
     config.backend = SPA_STEREO_UPMIX_SCENE;
@@ -162,6 +169,16 @@ int main(int argc, char **argv)
         if (!strcmp(a, "--mode")) {
             if (!strcmp(v, "scene")) config.backend = SPA_STEREO_UPMIX_SCENE;
             else if (!strcmp(v, "off")) config.backend = SPA_STEREO_UPMIX_OFF;
+            else goto usage;
+        } else if (!strcmp(a, "--vehicle")) {
+            if (strcmp(v, "on")) goto usage;
+            spa_stereo_upmix_config_set_vehicle_scene(&config);
+            spa_stereo_upmix_config_set_lfe(&config, 1);        /* the hook's default (stereoLfeAssist) */
+            vehicle = 1;
+        } else if (!strcmp(a, "--level")) {
+            if (!strcmp(v, "off")) config.level = SPA_UPMIX_LEVEL_OFF;
+            else if (!strcmp(v, "normal")) config.level = SPA_UPMIX_LEVEL_NORMAL;
+            else if (!strcmp(v, "intense")) config.level = SPA_UPMIX_LEVEL_INTENSE;
             else goto usage;
         } else if (!strcmp(a, "--lfe")) {
             if (!strcmp(v, "assist")) spa_stereo_upmix_config_set_lfe(&config, 1);
@@ -257,6 +274,9 @@ int main(int argc, char **argv)
     if (!rows_cadence_ok) { fprintf(stderr, "error: mask control boundaries off the 256 + 512 r cadence\n"); return 1; }
     fprintf(stderr, "mask rows: %llu records\n", (unsigned long long)rows_written);
 #endif
+    fprintf(stderr, "vehicle=%s level=%s\n", vehicle ? "on" : "off",
+            state.config.level == SPA_UPMIX_LEVEL_OFF ? "off" :
+            state.config.level == SPA_UPMIX_LEVEL_INTENSE ? "intense" : "normal");
     fprintf(stderr, "rendered %ld frames (%.3f s) mode=%s block=%ld latency=%d frames lfe=%s mask=%s "
             "front_q15=%u alpha=%.3f inst_alpha=%.3f inst_gamma=%.3f duck_depth=%.3f "
             "rear_delay_ms=%.2f sigma_min=%.3f side_lp_hz=%.0f bleed_cancel=%.3f\n%s\n",
@@ -265,14 +285,14 @@ int main(int argc, char **argv)
             state.config.backend == SPA_STEREO_UPMIX_SCENE ? (int)SPA_SCENE_LATENCY_FRAMES : 0,
             state.config.lfe_enabled ? "assist" : "off", blob_path ? blob_path : "none",
             (unsigned)state.config.front_gain_q15,
-            (double)state.config.scene.alpha, (double)state.config.scene.inst_alpha,
-            (double)state.config.scene.inst_gamma, (double)state.config.scene.duck_depth,
+            (double)state._runtime._scene.cfg.alpha, (double)state._runtime._scene.cfg.inst_alpha,
+            (double)state.config.scene.inst_gamma, (double)state._runtime._scene.cfg.duck_depth,
             (double)state.config.scene.rear_delay_ms, (double)state.config.scene.sigma_min,
-            (double)state.config.scene.side_lp_hz, (double)state.config.scene.bleed_cancel, paths[1]);
+            (double)state._runtime._scene.cfg.side_lp_hz, (double)state.config.scene.bleed_cancel, paths[1]);
     return 0;
 
 usage:
-    fprintf(stderr, "usage: %s [--mode scene|off] [--lfe off|assist] [--block 1..1024] "
+    fprintf(stderr, "usage: %s [--vehicle on] [--level off|normal|intense] [--mode scene|off] [--lfe off|assist] [--block 1..1024] "
             "[--alpha A] [--inst-alpha A] [--inst-gamma G] [--duck-depth D] [--rear-delay-ms MS] "
             "[--sigma-min S] [--side-lp-hz HZ] [--bleed-cancel K] [--front-keep-db DB] [--centre F] [--dynamics F] [--mask-blob masknet.bin] "
             "[--mask-rows rows.f32] in.wav out.wav\n", argv[0]);

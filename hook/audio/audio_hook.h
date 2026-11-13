@@ -70,7 +70,7 @@
  *   - Scene engine variant J defaults (alpha=0.7, inst_alpha=0.9, inst_gamma=1,
  *     inst_gamma_lo=1.5 below 700 Hz, duck_depth=0.25, side_lp_hz=7000,
  *     rear_delay_ms=0, sigma_min=0.08, bleed_cancel=0.15, wide_pair_alpha=0.35)
- *     plus midband front anchor front_keep_db=1.5 dB (2.8 dB on Intense).
+ *     plus midband front anchor front_keep_db=1.5 dB (4.5 dB on Intense).
  *   - AUDIO_SCENE_MASK_BLOB: path to the fine mask net's weights (scene_mask.h
  *     'SMSKNET1', 32,544 B), read once at init and executed on the dedicated
  *     SCHED_RR 17 scene_mask_worker thread (unset/unreadable = spatial only).

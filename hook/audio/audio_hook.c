@@ -1683,20 +1683,6 @@ static const struct scene_mask_weights *spa_scene_runtime_mask_blob(void)
     return spa_scene_mask_blob_status == 0 ? &spa_scene_mask_blob_value : NULL;
 }
 
-/* SCENE: calibrated vehicle tuning applied identically on buffered (type 103)
- * and realtime (type 100) stereo upmix instances:
- *  - front_keep_db = 1.5 dB (Normal) / 2.8 dB (Intense) midband front anchor
- *  - wide_pair = 0.35 (Normal) / 0.55 (Intense) for double-tracked stereo pairs
- *  - inst_gamma_lo = 1.5 below 700 Hz to keep chest vocals/snare body out of rears
- *  - bleed_cancel = 0.15 (> 190 Hz) to counteract J525 Bank 1's -3 dB front->rear bleed */
-static void spa_configure_vehicle_scene(struct spa_stereo_upmix_config *upmix)
-{
-    spa_stereo_upmix_config_set_scene_front_keep_db(upmix, 1.5f);
-    spa_stereo_upmix_config_set_scene_wide_pair(upmix, 0.35f);
-    spa_stereo_upmix_config_set_scene_inst_gamma_lo(upmix, 1.5f);
-    spa_stereo_upmix_config_set_scene_bleed_cancel(upmix, 0.15f);
-}
-
 /* SCENE: the blob onto an upmix config (NULL = no mask); the setter validates. */
 static void spa_apply_scene_mask_blob(struct spa_stereo_upmix_config *upmix)
 {
@@ -1895,7 +1881,7 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     spa_stereo_upmix_default_config(&upmixConfig);
     upmixConfig.backend = config->stereoUpmixBackend;
     upmixConfig.lfe_gain_q15 = config->stereoLfeGainQ15;
-    spa_configure_vehicle_scene(&upmixConfig);
+    spa_stereo_upmix_config_set_vehicle_scene(&upmixConfig);
     (void)spa_settings_reload();
     upmixConfig.level = spa_upmix_level;
     if (upmixConfig.backend == SPA_STEREO_UPMIX_SCENE) {
@@ -4146,7 +4132,7 @@ static void spa_rt_upmix_start(snd_pcm_t *handle)
     spa_stereo_upmix_default_config(&upmixConfig);
     upmixConfig.backend = config->stereoUpmixBackend;
     upmixConfig.lfe_gain_q15 = config->stereoLfeGainQ15;
-    spa_configure_vehicle_scene(&upmixConfig);
+    spa_stereo_upmix_config_set_vehicle_scene(&upmixConfig);
     (void)spa_settings_reload();
     upmixConfig.level = spa_upmix_level;
     spa_apply_scene_mask_blob(&upmixConfig);

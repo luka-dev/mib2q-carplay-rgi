@@ -61,7 +61,8 @@ static const struct spa_upmix_biquad_coefficients kLfeLow = {   /* Butterworth, 
 #define SPA_UPMIX_LFE_LOOKAHEAD 350u   /* frames; the LR4's delay in its passband */
 static const float kDoorReliefCut = 0.25f;
 static const float kLfeKickAccent = 0.40f;   /* +3.3 dB over the 0.96 rest gain */
-/* Rear dynamics and the kick accent at the NORMAL level, as a share of INTENSE. */
+/* Rear dynamics and the kick accent at the NORMAL level, as a share of scene_dynamics
+ * (INTENSE runs the swell, the tail and the accent at all of it, and no attack hold). */
 static const float kDynNormalShare = 0.5f;
 static const float kCabinSampleLimit = 32275.0f; /* 0.985 FS + rounding margin */
 
@@ -574,6 +575,18 @@ void spa_stereo_upmix_config_set_scene_side_lp_hz(struct spa_stereo_upmix_config
 { if (config) config->scene.side_lp_hz = value > 0.0f ? spa_upmix_clampf(value, 1000.0f, 24000.0f) : 0.0f; }
 void spa_stereo_upmix_config_set_scene_bleed_cancel(struct spa_stereo_upmix_config *config, float value)
 { if (config) config->scene.bleed_cancel = spa_upmix_clampf(value, 0.0f, 0.5f); }
+/* front_keep_db 1.5 dB (NORMAL; INTENSE has its own in spa_upmix_apply_level), wide_pair 0.35
+ * (0.55 on INTENSE) for double-tracked stereo pairs, inst_gamma_lo 1.5 below 700 Hz to keep chest
+ * vocals and snare body out of the rears, bleed_cancel 0.15 (> 190 Hz) against J525 Bank 1's
+ * -3 dB front -> rear bleed. */
+void spa_stereo_upmix_config_set_vehicle_scene(struct spa_stereo_upmix_config *config)
+{
+    spa_stereo_upmix_config_set_scene_front_keep_db(config, 1.5f);
+    spa_stereo_upmix_config_set_scene_wide_pair(config, 0.35f);
+    spa_stereo_upmix_config_set_scene_inst_gamma_lo(config, 1.5f);
+    spa_stereo_upmix_config_set_scene_bleed_cancel(config, 0.15f);
+}
+
 void spa_stereo_upmix_config_set_scene_front_keep_db(struct spa_stereo_upmix_config *config, float value)
 { if (config) config->scene.front_keep_db = value > 0.0f ? spa_upmix_clampf(value, 0.5f, 12.0f) : 0.0f; }
 void spa_stereo_upmix_config_set_scene_centre(struct spa_stereo_upmix_config *config, float value)
@@ -822,6 +835,7 @@ int spa_stereo_upmix_init(struct spa_stereo_upmix *state,
     state->_tune[5] = state->_tune_target[5] = saved.scene.wide_pair_alpha;
     state->_tune[6] = state->_tune_target[6] = saved.scene.surround;
     state->_tune[7] = state->_tune_target[7] = saved.scene_dynamics * kDynNormalShare;
+    state->_tune[8] = state->_tune_target[8] = saved.scene_dynamics * kDynNormalShare;
     state->_level_applied = SPA_UPMIX_LEVEL_NORMAL;
     state->_level_req = saved.level;
     if (saved.backend == SPA_STEREO_UPMIX_SCENE) {
@@ -862,10 +876,11 @@ int spa_stereo_upmix_reset(struct spa_stereo_upmix *state)
  *    the rear opens by up to kDynSwellDb, in a quiet passage it closes by as
  *    much.  Half the level change in dB, so it follows the song and never an
  *    instrument; a track change starts it over.
- *  - Attack.  On an onset (5 ms power over the 60 ms one) the rear is held
- *    back by kDynAttackDuck for the 10-40 ms the slower average needs to
- *    catch up, so the front always arrives first and whole, and the room
- *    follows it (precedence).
+ *  - Attack (NORMAL only).  On an onset (5 ms power over the 60 ms one) the
+ *    rear is held back by kDynAttackDuck for the 10-40 ms the slower average
+ *    needs to catch up, so the front arrives first and whole, and the room
+ *    follows it (precedence).  INTENSE has no hold: there the ear places a
+ *    part by its attack, and a part moved to the rear must keep its own.
  *  - Tail.  While the input decays (5 ms power under the 300 ms one) the rear
  *    is lifted by up to kDynTailLift: the reverberation between phrases is
  *    what tells the size of the room, and it costs no instrument its place.
@@ -874,14 +889,17 @@ int spa_stereo_upmix_reset(struct spa_stereo_upmix *state)
  * ring holds the input), which is the time the gain smoother needs, so the
  * hold is in place when the onset arrives.  The depth of all three (and of the
  * LFE kick accent) belongs to the MMI level like the rest of the tuning:
- * INTENSE runs them at config.scene_dynamics, NORMAL at kDynNormalShare of it,
- * and it glides with a level change (_tune[7]).  Depth 0 returns exactly 1. */
+ * INTENSE runs the swell and the tail at config.scene_dynamics, NORMAL at
+ * kDynNormalShare of it, and it glides with a level change (_tune[7]).  The
+ * attack hold has its own depth (_tune[8]): NORMAL's share on NORMAL, none on
+ * INTENSE, where the rear is a part of its own and not the room behind the
+ * front.  Depth 0 returns exactly 1. */
 #define SPA_DYN_LOOKAHEAD 144u    /* frames, 3 ms */
 #define SPA_DYN_HOP       256u
 #define SPA_DYN_SHORT_S   3.0f
 #define SPA_DYN_LONG_S    30.0f
 static const float kDynSwellDb = 2.0f;
-static const float kDynAttackDuck = 0.40f;   /* -4.4 dB at a full onset */
+static const float kDynAttackDuck = 0.40f;   /* at depth 1; NORMAL runs half: -1.9 dB at a full onset */
 static const float kDynTailLift = 0.33f;     /* +2.5 dB in a full decay */
 
 /* Every SPA_DYN_HOP input frames (a fixed hop, so the result does not depend
@@ -936,7 +954,7 @@ static inline float spa_upmix_rear_dynamics(struct spa_stereo_upmix *state, floa
         tail = spa_upmix_smoothstep(rt->_dyn_p300 / (rt->_dyn_p5 + 1.0e-10f), 1.58f, 8.0f);    /* 2..9 dB under */
     }
     target = (rt->_dyn_swell > 0.0f ? rt->_dyn_swell : 1.0f) *
-        (1.0f - depth * kDynAttackDuck * onset) * (1.0f + depth * kDynTailLift * tail);
+        (1.0f - state->_tune[8] * kDynAttackDuck * onset) * (1.0f + depth * kDynTailLift * tail);
     if (rt->_dyn_gain <= 0.0f) rt->_dyn_gain = target;      /* a zeroed runtime starts on the target */
     rt->_dyn_gain += 0.01f * (target - rt->_dyn_gain);       /* 2 ms: no zipper, inside the look-ahead */
     return rt->_dyn_gain;
@@ -987,7 +1005,7 @@ static void spa_upmix_apply_level(struct spa_stereo_upmix *state)
         rt->_dyn_hops = 0u;
         rt->_dyn_swell = 1.0f;
     }
-    for (k = 0; k < 8; k++) state->_tune_from[k] = state->_tune[k];
+    for (k = 0; k < SPA_UPMIX_TUNE_SLOTS; k++) state->_tune_from[k] = state->_tune[k];
     state->_tune_t = 0.0f;
     if (level == SPA_UPMIX_LEVEL_NORMAL) {
         state->_tune_target[0] = c->alpha;
@@ -998,17 +1016,19 @@ static void spa_upmix_apply_level(struct spa_stereo_upmix *state)
         state->_tune_target[5] = c->wide_pair_alpha;
         state->_tune_target[6] = c->surround;
         state->_tune_target[7] = state->config.scene_dynamics * kDynNormalShare;
+        state->_tune_target[8] = state->_tune_target[7];
     } else {
         for (k = 0; k < 4; k++) state->_tune_target[k] = kUpmixLevels[level][k];
-        state->_tune_target[4] = c->front_keep_db > 0.0f ? 2.8f : 0.0f;
+        state->_tune_target[4] = c->front_keep_db > 0.0f ? 4.5f : 0.0f;
         state->_tune_target[5] = c->wide_pair ? 0.55f : c->wide_pair_alpha;
         state->_tune_target[6] = 0.85f;
         state->_tune_target[7] = state->config.scene_dynamics;
+        state->_tune_target[8] = 0.0f;      /* the rear keeps its own attacks: a part that lives there is placed by them */
     }
 }
 
 /* the tuning from where it was toward the level's target, linear over SPA_UPMIX_LEVEL_FADE_MS
- * in this block's frames (all seven knobs arrive together); land = jump to the target */
+ * in this block's frames (all the knobs arrive together); land = jump to the target */
 static void spa_upmix_glide_tuning(struct spa_stereo_upmix *state, size_t frames, int land)
 {
     float *cur = state->_tune;
@@ -1020,7 +1040,7 @@ static void spa_upmix_glide_tuning(struct spa_stereo_upmix *state, size_t frames
                                         ((float)SPA_UPMIX_LEVEL_FADE_MS * (float)SCENE_SR);
     if (t > 1.0f) t = 1.0f;
     state->_tune_t = t;
-    for (k = 0; k < 8; k++)
+    for (k = 0; k < SPA_UPMIX_TUNE_SLOTS; k++)
         cur[k] = t >= 1.0f ? state->_tune_target[k]
                            : state->_tune_from[k] + (state->_tune_target[k] - state->_tune_from[k]) * t;
     scene_engine_set_tuning(&state->_runtime._scene, cur[0], cur[1], cur[2], cur[3]);

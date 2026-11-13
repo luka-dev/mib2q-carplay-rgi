@@ -795,18 +795,17 @@ static void test_scene_vehicle_refinements(void)
     struct spa_stereo_upmix_config cfg_a, cfg_b;
     float elig[257], prot[257];
     uint64_t rear_lo_a, rear_lo_b, rear_sub_bleed;
+    float normal[SPA_UPMIX_TUNE_SLOTS];
     double bus4_no_bc = 0.0, bus4_bc = 0.0;
     size_t frame;
     int i;
 
-    /* 1. Setter validation and NORMAL <-> INTENSE glide for front_keep_db + wide_pair */
+    /* 1. Setter validation and NORMAL <-> INTENSE glide for front_keep_db, wide_pair and the attack hold */
     spa_stereo_upmix_default_config(&cfg_a);
     cfg_a.backend = SPA_STEREO_UPMIX_SCENE;
-    spa_stereo_upmix_config_set_scene_front_keep_db(&cfg_a, 1.5f);
-    spa_stereo_upmix_config_set_scene_wide_pair(&cfg_a, 0.35f);
-    spa_stereo_upmix_config_set_scene_inst_gamma_lo(&cfg_a, 1.5f);
-    spa_stereo_upmix_config_set_scene_bleed_cancel(&cfg_a, 0.15f);
+    spa_stereo_upmix_config_set_vehicle_scene(&cfg_a);       /* what the hook plays */
     assert(spa_stereo_upmix_init(&state_a, &cfg_a) == SPA_STEREO_UPMIX_OK);
+    memcpy(normal, state_a._tune, sizeof normal);
     assert(fabsf(state_a._runtime._scene.cfg.front_keep_db - 1.5f) < 1e-6f);
     assert(state_a._runtime._scene.cfg.wide_pair == 1);
     assert(fabsf(state_a._runtime._scene.cfg.wide_pair_alpha - 0.35f) < 1e-6f);
@@ -818,12 +817,29 @@ static void test_scene_vehicle_refinements(void)
     process_blocks(&state_a, g_input, g_output_a);
     /* 8192 frames (~170 ms) is halfway through the 300 ms glide */
     assert(state_a._runtime._scene.cfg.front_keep_db > 1.5f &&
-           state_a._runtime._scene.cfg.front_keep_db < 2.8f);
+           state_a._runtime._scene.cfg.front_keep_db < 4.5f);
     assert(state_a._runtime._scene.cfg.wide_pair_alpha > 0.35f &&
            state_a._runtime._scene.cfg.wide_pair_alpha < 0.55f);
+    /* every value a level owns: the levels must differ in it for the level to mean anything there,
+     * and it glides - a slot left out of the glide steps, one left out of the table never moves */
+    for (i = 0; i < SPA_UPMIX_TUNE_SLOTS; ++i) {
+        const float lo = fminf(normal[i], state_a._tune_target[i]);
+        const float hi = fmaxf(normal[i], state_a._tune_target[i]);
+
+        assert(lo < hi);
+        assert(state_a._tune[i] > lo && state_a._tune[i] < hi);
+    }
+    assert(state_a._tune[8] < normal[8]);         /* the attack hold glides out */
     process_blocks(&state_a, g_input, g_output_a);
-    assert(fabsf(state_a._runtime._scene.cfg.front_keep_db - 2.8f) < 1e-5f);
+    for (i = 0; i < SPA_UPMIX_TUNE_SLOTS; ++i) assert(state_a._tune[i] == state_a._tune_target[i]);
+    assert(state_a._tune[8] == 0.0f);             /* INTENSE: the rear keeps its attacks */
+    assert(fabsf(state_a._runtime._scene.cfg.front_keep_db - 4.5f) < 1e-5f);
     assert(fabsf(state_a._runtime._scene.cfg.wide_pair_alpha - 0.55f) < 1e-5f);
+    /* and back: NORMAL is the same NORMAL, to the bit, whatever was played in between */
+    spa_stereo_upmix_set_level(&state_a, SPA_UPMIX_LEVEL_NORMAL);
+    process_blocks(&state_a, g_input, g_output_a);
+    process_blocks(&state_a, g_input, g_output_a);
+    assert(memcmp(normal, state_a._tune, sizeof normal) == 0);
 
     /* 2. Midband front_anchor: heavy 50 Hz sub-bass must not blind midrange protection */
     for (frame = 0; frame < TEST_FRAMES; ++frame) {
@@ -948,10 +964,11 @@ static void test_centre_keeps_headroom_until_the_gain(void)
     assert(peak > 17500);   /* sqrt(2 * .5 * 1.5) * 30000 * .5 = 18371; the early clip stopped at 16384 */
 }
 
-/* Rear dynamics: uncorrelated noise bursts out of silence.  With the stage on
- * the rear is held back while the onset lasts and is back by the end of the
- * burst; the front is never touched, and depth 0 is the static scene. */
-static void test_rear_dynamics_hold_the_attack(void)
+/* Rear dynamics: uncorrelated noise bursts out of silence.  On NORMAL the rear
+ * is held back while the onset lasts and is back by the end of the burst; on
+ * INTENSE the rear keeps its attack.  The front is never touched, and depth 0
+ * is the static scene. */
+static void rear_dynamics_burst_ratios(int level, double *head, double *late)
 {
     enum { N = 96000, BLOCK = 768, PERIOD = 19200, BURST = 2880 };   /* 60 ms every 400 ms */
     static struct spa_stereo_upmix state;
@@ -972,7 +989,7 @@ static void test_rear_dynamics_hold_the_attack(void)
 
         make_scene_config(&config, 0);
         spa_stereo_upmix_config_set_scene_dynamics(&config, k ? 0.0f : 1.0f);
-        config.level = SPA_UPMIX_LEVEL_INTENSE;      /* the level that runs the stage at full depth */
+        config.level = level;
         assert(spa_stereo_upmix_init(&state, &config) == SPA_STEREO_UPMIX_OK);
         for (f = 0; f < N; f += BLOCK)
             assert(spa_stereo_upmix_process_s16(&state, in + f * 2, BLOCK,
@@ -993,8 +1010,21 @@ static void test_rear_dynamics_hold_the_attack(void)
         }
     }
     assert(head_off > 0.0 && late_off > 0.0);
-    assert(head_on < 0.70 * head_off);            /* held back by more than 1.5 dB */
-    assert(late_on > 0.70 * late_off && late_on < 1.45 * late_off);   /* and back within 1.6 dB */
+    *head = head_on / head_off;
+    *late = late_on / late_off;
+}
+
+static void test_rear_dynamics_hold_the_attack(void)
+{
+    double head, late;
+
+    rear_dynamics_burst_ratios(SPA_UPMIX_LEVEL_NORMAL, &head, &late);
+    assert(head < 0.80 * late);                   /* held more than 1 dB under where the burst settles */
+    assert(late > 0.70 && late < 1.45);           /* and back within 1.6 dB of the static scene */
+    rear_dynamics_burst_ratios(SPA_UPMIX_LEVEL_INTENSE, &head, &late);
+    assert(head > 0.95 * late);                   /* the attack is the rear's own: not held */
+    assert(head < 1.25 * late);                   /* nor pushed: the tail lift lets go inside the look-ahead */
+    assert(late > 0.70 && late < 1.60);
 }
 
 static void assert_cabin_buses_bounded_s32(const int32_t *pcm6, size_t frames)

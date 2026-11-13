@@ -59,7 +59,7 @@ front_subtraction += a * O
 rear              += sqrt(1 - (1 - a)^2) * O
 ```
 
-The conserving gain uses the transfer fraction, not `a * eligibility`; putting eligibility inside the square root would amplify weak eligibility. Normal/Intense tuning, low-frequency exponent and front retention are applied by `spa_configure_vehicle_scene()` and the live level setter, not inferred from the standalone engine's defaults.
+The conserving gain uses the transfer fraction, not `a * eligibility`; putting eligibility inside the square root would amplify weak eligibility. Normal/Intense tuning, low-frequency exponent and front retention are applied by `spa_stereo_upmix_config_set_vehicle_scene()` and the live level setter, not inferred from the standalone engine's defaults.
 
 The persistent mask worker supplies rows asynchronously. If no mask is installed, the engine disables semantic transfer and mask-based ducking and continues spatial rendering. A busy worker retains the last row. New-stream generations reject stale jobs/results. The synchronous provider-free path is used by standalone tools/fixtures and is the logged fallback if worker startup fails; it is not an `AUDIO_SCENE_MASK_SYNC` production environment switch.
 
@@ -81,7 +81,7 @@ keep       = 10^(-front_keep_db / 10)
 E_front(a) >= keep * E_X
 ```
 
-The smaller quadratic root bounds the permitted transfer where the energy would cross the retention threshold. The bound is clamped to `[0,1]`, follows reductions over 0.3 s and recovers over 2 s. It scales the transfer and ambience of its band together. The hook uses 1.5 dB front retention for Normal and 2.8 dB for Intense.
+The smaller quadratic root bounds the permitted transfer where the energy would cross the retention threshold. The bound is clamped to `[0,1]`, follows reductions over 0.3 s and recovers over 2 s. It scales the transfer and ambience of its band together. The hook uses 1.5 dB front retention for Normal and 4.5 dB for Intense.
 
 ## Backend and output boundaries
 

@@ -122,7 +122,8 @@ struct spa_stereo_upmix_config {
     float scene_centre;
     /* SCENE: depth of the rear dynamics and of the kick accent on the LFE at
      * the INTENSE level (0..1, 0 = a static scene as before 2026-11-11);
-     * NORMAL uses half of it.  Default 1. */
+     * NORMAL uses half of it.  The attack hold runs at that half on NORMAL
+     * and not at all on INTENSE.  Default 1. */
     float scene_dynamics;
 };
 
@@ -185,6 +186,9 @@ struct spa_stereo_upmix_runtime {
     uint32_t _scene_mask_sequence;
 };
 
+/* per-level tuning values that glide on a level change (spa_upmix_apply_level) */
+#define SPA_UPMIX_TUNE_SLOTS 9
+
 struct spa_stereo_upmix {
     struct spa_stereo_upmix_config config;
     uint32_t _initialized;
@@ -195,11 +199,11 @@ struct spa_stereo_upmix {
     int _level_applied;
     float _wet;
     /* the engine tuning (alpha, inst_alpha, duck_depth, side_lp_hz,
-     * front_keep_db, wide_pair_alpha, surround) now and the level's target:
+     * front_keep_db, wide_pair_alpha, surround, dynamics, attack hold) now and the level's target:
      * a change glides over SPA_UPMIX_LEVEL_FADE_MS, not a step */
-    float _tune[8];
-    float _tune_from[8];
-    float _tune_target[8];
+    float _tune[SPA_UPMIX_TUNE_SLOTS];
+    float _tune_from[SPA_UPMIX_TUNE_SLOTS];
+    float _tune_target[SPA_UPMIX_TUNE_SLOTS];
     float _tune_t;                   /* 0..1 through the glide */
 
     /* A complete 1024-frame stereo packet is staged before output starts.
@@ -253,6 +257,9 @@ void spa_stereo_upmix_config_set_scene_bleed_cancel(struct spa_stereo_upmix_conf
 void spa_stereo_upmix_config_set_scene_front_keep_db(struct spa_stereo_upmix_config *config, float value);
 void spa_stereo_upmix_config_set_scene_centre(struct spa_stereo_upmix_config *config, float value);   /* 0..1 */
 void spa_stereo_upmix_config_set_scene_dynamics(struct spa_stereo_upmix_config *config, float value); /* 0..1 */
+/* The calibrated scene the hook ships (both audio paths); a default config is the bare algorithm.
+ * What the car plays is this plus the LFE assist (scene_render_hook --vehicle on sets both). */
+void spa_stereo_upmix_config_set_vehicle_scene(struct spa_stereo_upmix_config *config);
 void spa_stereo_upmix_config_set_scene_wide_pair(struct spa_stereo_upmix_config *config, float alpha);
 
 /* SCENE only: install the mask row of the control period that starts now
