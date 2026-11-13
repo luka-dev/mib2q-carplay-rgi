@@ -128,6 +128,13 @@ public final class LaneGuidanceE2ETest {
                 checks++;
                 continue;
             }
+            if (p[0].equals("T")) {
+                String at = "route line after frame " + (frames - 1) + " (street=" + hud.turnStreet + ")";
+                check(hud.turnStreet != null && hud.turnStreet.indexOf(p[1]) >= 0, at + ": expected " + p[1]);
+                check(hud.turnStreet.indexOf(p[2]) < 0, at + ": still shows " + p[2]);
+                checks++;
+                continue;
+            }
             if (p[0].equals("M")) {
                 boolean expectTurn = p[1].equals("1");
                 String road = p[2];

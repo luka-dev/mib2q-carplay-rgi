@@ -111,6 +111,8 @@ static void lane_event_without_index(int seed) {
 static void expect(int event, int seed) { fprintf(g_steps, "E %d %d\n", event, seed); }
 static void expect_distance(int meters, int visible) { fprintf(g_steps, "D %d %d\n", meters, visible); }
 static void expect_maneuver(int icon, const char* road) { fprintf(g_steps, "M %d %s\n", icon, road); }
+/* the cluster's route line shows `want` and nothing of `gone` (words without spaces) */
+static void expect_text(const char* want, const char* gone) { fprintf(g_steps, "T %s %s\n", want, gone); }
 
 static void maneuver_named(int idx, uint8_t type, int16_t angle, const char* road) {
     begin(0x5202);
@@ -327,6 +329,51 @@ int main(int argc, char** argv) {
     expect_maneuver(1, "InterleavedRd");
     lane_event(0, 900);
     expect(0, 900);
+
+    /* Route L (a long Apple Maps drive, Bensalem PA -> Wardensville WV in the car 2026-11-12:
+     * the route line kept "Reading" until the route was cancelled).  300 maneuvers, sent the
+     * way Apple Maps does: a window of 16 ahead, each index once, the list advancing one by
+     * one.  Every step must show its own road. */
+    rgd_clear_state("apple_long");
+    {
+        char road[32];
+        int n;
+        for (n = 0; n < 16; n++) {
+            snprintf(road, sizeof(road), "LongRd%03d", n);
+            maneuver_named(n, n % 2 ? MAN_TYPE_RIGHT_TURN : MAN_TYPE_LEFT_TURN, n % 2 ? 90 : -90, road);
+        }
+        for (n = 0; n < 300; n++) {
+            if (n > 0 && n + 15 < 300) {
+                snprintf(road, sizeof(road), "LongRd%03d", n + 15);
+                maneuver_named(n + 15, (n + 15) % 2 ? MAN_TYPE_RIGHT_TURN : MAN_TYPE_LEFT_TURN, (n + 15) % 2 ? 90 : -90, road);
+            }
+            update_sourced(n == 0 ? "Maps" : NULL, 1, n, 300, 400, -1, 0);
+            snprintf(road, sizeof(road), "LongRd%03d", n);
+            expect_maneuver(1, road);
+        }
+    }
+
+    /* Route M: the road name goes away from one maneuver to the next.  "US-422 W: Reading"
+     * shows as "Reading"; the next maneuver has only an instruction, the one after nothing,
+     * so the line falls back to the instruction and then to the current road. */
+    rgd_clear_state("name_goes_away");
+    maneuver_named(0, MAN_TYPE_RIGHT_TURN, 90, "US-422W:Reading");
+    begin(0x5202); u16(MAN_TLV_INDEX, 1); u8(MAN_TLV_TYPE, MAN_TYPE_LEFT_TURN); u8(MAN_TLV_JUNCTION_TYPE, 0);
+    u16(MAN_TLV_EXIT_ANGLE, (uint16_t)-90);
+    tlv(g_msg, &g_len, MAN_TLV_DESCRIPTION, (const uint8_t*)"KeepLeft", 8); send();
+    maneuver_named(2, MAN_TYPE_RIGHT_TURN, 90, NULL);
+    maneuver_named(3, MAN_TYPE_LEFT_TURN, -90, NULL);
+    begin(0x5201); u8(RGD_TLV_ROUTE_GUIDANCE_STATE, 1);
+    tlv(g_msg, &g_len, RGD_TLV_SOURCE_NAME, (const uint8_t*)"Maps", 4);
+    tlv(g_msg, &g_len, RGD_TLV_CURRENT_ROAD_NAME, (const uint8_t*)"I-81S", 5);
+    u16(RGD_TLV_MANEUVER_COUNT, 4);
+    { uint8_t list[4]; write_be16(list, 0); write_be16(list + 2, 1); tlv(g_msg, &g_len, RGD_TLV_MANEUVER_LIST, list, 4); }
+    u32(RGD_TLV_DIST_TO_MANEUVER, 400); send();
+    expect_text("Reading", "US-422");
+    update_sourced(NULL, 1, 1, 4, 400, -1, 0);
+    expect_text("KeepLeft", "Reading");
+    update_sourced(NULL, 1, 2, 4, 400, -1, 0);
+    expect_text("I-81S", "Reading");
 
     fclose(g_steps);
     printf("native: %d bus frames\n", g_frames);
