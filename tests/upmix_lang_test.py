@@ -1,5 +1,5 @@
 # upmix_lang_test.py - deploy/lang/upmix_lang.py on a synthetic lang_data.zip:
-# slots 1000..1007 in every Sound locale, slots 1500..1507 in every Connectivity
+# slots 1000..1008 in every Sound locale, slots 1500..1507 in every Connectivity
 # locale, Off from slot 303, English for an unknown locale, other entries
 # byte-identical, idempotent, someone else's text in the slots never overwritten.
 # python3 tests/upmix_lang_test.py
@@ -31,10 +31,11 @@ build(z)
 car_before = strings(z, "resources/HMICarEvoHigh/strings_ru_RU.data")[1]["resources/HMICarEvoHigh/strings_ru_RU.data"]
 assert upmix_lang.patch(z) == 0
 ru, raw = strings(z, "resources/HMIToneEvoHigh/strings_ru_RU.data")
-assert ru[1000:1008] == ["CarPlay UpMix", "vykl"] + upmix_lang.LEVELS["ru"] + upmix_lang.SURROUND_EXTRAS["ru"], ru[1000:1008]
+assert ru[1000:1009] == ["CarPlay UpMix", "vykl"] + upmix_lang.LEVELS["ru"] + upmix_lang.SURROUND_EXTRAS["ru"] + [upmix_lang.CM_TEXTS["ru"][0]], ru[1000:1009]
+assert len(ru) == 1009
 assert ru[897:1000] == [""] * 103 and ru[:897] == strings(z, "resources/HMIToneEvoHigh/strings_ru_RU.data")[0][:897]
 xx = strings(z, "resources/HMIToneEvoHigh/strings_xx_XX.data")[0]
-assert xx[1000:1008] == ["CarPlay UpMix", "Off"] + upmix_lang.LEVELS["en"] + upmix_lang.SURROUND_EXTRAS["en"]
+assert xx[1000:1009] == ["CarPlay UpMix", "Off"] + upmix_lang.LEVELS["en"] + upmix_lang.SURROUND_EXTRAS["en"] + ["CarPlay settings"]
 cm_ru = strings(z, "resources/HMIConnectivityEvoHigh/strings_ru_RU.data")[0]
 assert cm_ru[1500:1525] == upmix_lang.CM_TEXTS["ru"], cm_ru[1500:1525]
 for loc, vals in upmix_lang.CM_TEXTS.items():
@@ -42,6 +43,18 @@ for loc, vals in upmix_lang.CM_TEXTS.items():
 assert raw["resources/HMICarEvoHigh/strings_ru_RU.data"] == car_before
 once = open(z, "rb").read()
 assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once            # idempotent
+# an install from before slot 1008 existed (eight texts): the ninth is added, the rest kept
+names, meta, raw = ldzip.zip_read(once)
+k = "resources/HMIToneEvoHigh/strings_ru_RU.data"
+s, fl = ldzip.d_unpack(raw[k]); body = ldzip.d_pack(s[:1008], fl[:1008])
+raw[k] = body; meta[k] = (0, ldzip.crc32(body), len(body))
+open(z, "wb").write(ldzip.zip_write(names, meta, raw))
+assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once
+# the same older install with another mod's text in the slot we now add: not overwritten
+s2 = s[:1008] + ["Other mod"]; body = ldzip.d_pack(s2, bytearray(fl[:1008]) + bytearray([8]))
+raw[k] = body; meta[k] = (0, ldzip.crc32(body), len(body))
+open(z, "wb").write(ldzip.zip_write(names, meta, raw))
+assert upmix_lang.patch(z) == 1 and strings(z, k)[0][1008] == "Other mod"
 # someone else's text in a slot: that locale is skipped, the run reports it
 names, meta, raw = ldzip.zip_read(once)
 k = "resources/HMIToneEvoHigh/strings_xx_XX.data"
@@ -49,4 +62,4 @@ s, fl = ldzip.d_unpack(raw[k]); s[1000] = "Other mod"; body = ldzip.d_pack(s, fl
 raw[k] = body; meta[k] = (0, ldzip.crc32(body), len(body))
 open(z, "wb").write(ldzip.zip_write(names, meta, raw))
 assert upmix_lang.patch(z) == 1 and strings(z, k)[0][1000] == "Other mod"
-print("upmix_lang_test: slots 1000..1005, stock Off, English fallback, other screens untouched, idempotent, foreign slots kept PASS")
+print("upmix_lang_test: slots 1000..1008, stock Off, upgrade from eight texts, English fallback, other screens untouched, idempotent, foreign slots kept PASS")

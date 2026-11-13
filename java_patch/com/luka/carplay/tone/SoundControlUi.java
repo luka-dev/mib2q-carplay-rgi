@@ -20,6 +20,10 @@
  *        - Alpine B&O 16ch / Bentley (0x140/0x141/0x151=4/5): stock Rotary (0..7)
  *        - B&O 3D Adv / Bentley Adv / Burmester (0x181/0x182=21/22/23): stock Rotary (0..24)
  *
+ *   4. Adds a "CarPlay settings" row at the end of Sound (tone screen 1000005). It fires the
+ *      Connection manager's own event for that screen; outside Connection manager the event
+ *      reaches the system state machine, which jumps there (CarPlaySystemSMM).
+ *
  * CarPlay-specific audio settings (Spatial Audio + UpMix) live in Connection
  * manager -> Options -> CarPlay settings (CarPlaySettingsUi).
  *
@@ -61,7 +65,13 @@ public final class SoundControlUi {
     public static final int MODEL_THREE_D = ICoreToneModelBank.THREE_D_MODE_CHOICE;                 // 1000152
     private static final int INDEX_THREE_D = MODEL_THREE_D % 100000;
 
+    private static final int SCREEN_SOUND_MAIN = 1000005;
     private static final int SCREEN_SOUND_EFFECTS = 1000006;
+    private static final int MODEL_SOUND_FIRST_ROW = 1000018;      // first row of Sound: finds its menu
+    private static final int EVENT_SOUND_EFFECTS = 1000012;        // stock submenu row: fonts and arrow
+    public static final int EVENT_CARPLAY_SETTINGS = 2500228;      // SMEventConnectivity.RD_CM_OPT_ABOUT_CAR_PLAY
+    public static final int TEXT_CARPLAY_SETTINGS = 1001008;       // tone table slot 1008 in lang_data.zip
+    private static final int INTERNAL_ID_CARPLAY = 1009911;
     public static final int TEXT_SURROUND_LABEL = 1001006; // tone table slot 1006 in lang_data.zip
     public static final int TEXT_SURROUND_HINT  = 1001007; // tone table slot 1007 in lang_data.zip
     private static final int INTERNAL_ID = 1009910;        // focus-restore key, unique in the menu
@@ -430,6 +440,8 @@ public final class SoundControlUi {
             Screen s = super.createScreen(id, terminal);
             if (id == SCREEN_SOUND_EFFECTS) {
                 try { addSurroundRow(s, terminal); } catch (Throwable t) { /* stock screen unchanged on error */ }
+            } else if (id == SCREEN_SOUND_MAIN) {
+                try { addCarPlaySettingsRow(s); } catch (Throwable t) { /* stock screen unchanged on error */ }
             }
             return s;
         }
@@ -446,16 +458,53 @@ public final class SoundControlUi {
             if (s == null || s.length() == 0) {
                 if (id == TEXT_SURROUND_LABEL) return "Sound processing";
                 if (id == TEXT_SURROUND_HINT) return "Turn off to bypass Surround and 3D processing for direct linear audio";
+                if (id == TEXT_CARPLAY_SETTINGS) return "CarPlay settings";
             }
             return s;
         }
 
         public int getTextStatus(int id) {
             int st = super.getTextStatus(id);
-            if (st == 0 && (id == TEXT_SURROUND_LABEL || id == TEXT_SURROUND_HINT)) {
+            if (st == 0 && (id == TEXT_SURROUND_LABEL || id == TEXT_SURROUND_HINT || id == TEXT_CARPLAY_SETTINGS)) {
                 return 8;
             }
             return st;
+        }
+
+        /** A submenu row with no model: nothing to register in the screen's views. */
+        private static void addCarPlaySettingsRow(Screen s) {
+            HMIView[] first = ((AbstractScreenWidget) s).findViews(MODEL_SOUND_FIRST_ROW);
+            AbstractWidget parent = ((MenuItemController) first[0]).getParent();
+            if (!(parent instanceof MenuController)) return;
+            MenuController menu = (MenuController) parent;
+            MenuItemController ref = null;
+            java.util.List children = menu.getChildren();
+            for (int i = 0; i < children.size(); i++) {
+                Object c = children.get(i);
+                if (c instanceof MenuItemController && ((MenuItemController) c).getEvent() == EVENT_SOUND_EFFECTS) {
+                    ref = (MenuItemController) c;
+                }
+            }
+            if (ref == null) return;
+
+            MenuItemController item = new MenuItemController();
+            CompositeRendererHigh r = new CompositeRendererHigh(item);
+            item.setRenderer(r);
+            item.setBitmaps(ref.getBitmapIndices());
+            r.setFonts(((AbstractRendererHigh) ref.getRenderer()).getFonts());
+            item.setEvent(EVENT_CARPLAY_SETTINGS);
+            item.setLabelId(TEXT_CARPLAY_SETTINGS);
+            item.setGlassplateInsetsBottom(6);
+            item.setGlassplateInsetsTop(7);
+            item.setInternalID(INTERNAL_ID_CARPLAY);
+            item.setType(MenuItemController.TYPE_SUBMENU);
+            item.setWidgetID(ref.getWidgetID());
+            // after the last row: the menu's decorations (glassplate, cursor, scrollbar, icon) are not rows
+            int last = -1;
+            for (int i = 0; i < children.size(); i++) {
+                if (children.get(i) instanceof MenuItemController) last = i;
+            }
+            menu.addWithPosition(item, last + 1);
         }
 
         private static void addSurroundRow(Screen s, int terminal) {

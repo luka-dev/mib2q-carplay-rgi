@@ -465,7 +465,8 @@ def texts(loc, strs):
     levels = LEVELS.get(loc) or LEVELS.get(loc[:2]) or LEVELS["en"]
     surround = SURROUND_EXTRAS.get(loc) or SURROUND_EXTRAS.get(loc[:2]) or SURROUND_EXTRAS["en"]
     off = strs[OFF_SLOT] if len(strs) > OFF_SLOT and strs[OFF_SLOT] else "Off"
-    return [LABEL, off] + levels + surround
+    # slot 1008: the "CarPlay settings" row of Sound, worded as the Connection manager entry it opens
+    return [LABEL, off] + levels + surround + [cm_texts(loc)[0]]
 
 def cm_texts(loc):
     return list(CM_TEXTS.get(loc) or CM_TEXTS.get(loc[:2]) or CM_TEXTS["en"])
@@ -490,7 +491,7 @@ def zip_write_to(f, names, meta, raw):
     f.write(b"PK\x05\x06" + struct.pack("<HH", 0, 0) + struct.pack("<HH", len(names), len(names))
             + struct.pack("<I", clen) + struct.pack("<I", off) + struct.pack("<H", 0))
 
-def patch_table(n, loc, slot, want, our_labels, meta, raw):
+def patch_table(n, loc, slot, want, our_labels, meta, raw, added_from=None, added_ok=()):
     m = meta[n][0]
     strs, flags = ldzip.d_unpack(ldzip.inflate(raw[n]) if m == 8 else raw[n])
     if callable(want):
@@ -498,7 +499,10 @@ def patch_table(n, loc, slot, want, our_labels, meta, raw):
     have = strs[slot:slot + len(want)]
     if have == want:
         return (0, 1, 0)
-    if (not have or have[0] not in our_labels) and [t for t in have if t]:
+    # slots added to our block later (added_from..): an older install of ours left them empty,
+    # so a text there that is not one of ours belongs to someone else
+    foreign = added_from is not None and [t for t in have[added_from:] if t and t not in added_ok]
+    if ((not have or have[0] not in our_labels) and [t for t in have if t]) or foreign:
         print("UpMix texts: %s slots %d.. hold other text %r - skipped" % (loc, slot, have))
         return (0, 0, 1)
     flags = bytearray(flags)
@@ -518,7 +522,7 @@ def patch(zp):
     for n in names:
         if n.startswith(pre_tone) and n.endswith(".data"):
             loc = n[len(pre_tone):-len(".data")]
-            a, p, t = patch_table(n, loc, SLOT, texts, OUR_LABELS, meta, raw)
+            a, p, t = patch_table(n, loc, SLOT, texts, OUR_LABELS, meta, raw, 8, CM_OUR_LABELS)
             added += a; present += p; taken += t
         elif n.startswith(pre_cm) and n.endswith(".data"):
             loc = n[len(pre_cm):-len(".data")]
