@@ -1,2 +1,2 @@
 package de.audi.atip.base;
-public interface IFrameworkAccess { }
+public interface IFrameworkAccess { int getSysConst(int id); }
