@@ -67,6 +67,9 @@ public final class CarPlaySettingsUi {
     private static final int KEY_ALT_LAYOUT  = 1004;
     private static final int KEY_RGI_ENABLED = 1005;
     private static final int KEY_RGI_FAR     = 1006;
+    /* 1007 is reserved for rgi_vc (see the header).  Sound -> "Sound processing": the amplifier takes the command and forgets
+     * it over a power cycle, and the stock tone app keeps no copy, so the choice lives here. */
+    private static final int KEY_SOUND_PROCESSING = 1008;
 
     public static final int LEVEL_OFF = 0;
     public static final int LEVEL_NORMAL = 1;
@@ -333,6 +336,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_LAYOUT);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_ENABLED);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR);
+                FlushValuesDict.register(NAMESPACE, KEY_SOUND_PROCESSING);
             } catch (Throwable t) {
                 Log.w(TAG, "flush key not registered: " + t);
             }
@@ -497,6 +501,15 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) {
             Log.w(TAG, "audio controls update failed: " + t);
         }
+    }
+
+    /** Sound processing as the owner left it: 1 = on (the amplifier's own default), 0 = off. */
+    public static int storedSoundProcessing() {
+        return readBounded(KEY_SOUND_PROCESSING, 1, 0, 1);
+    }
+
+    public static void storeSoundProcessing(int on) {
+        storeKey(KEY_SOUND_PROCESSING, on != 0 ? 1 : 0);
     }
 
     private static void storeKey(int key, int val) {

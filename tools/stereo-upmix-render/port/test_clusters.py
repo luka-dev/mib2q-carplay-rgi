@@ -43,7 +43,9 @@ def parse_header():
     text = open(os.path.join(HOOK, "scene_engine.h")).read()
     defs = {}
     for m in re.finditer(r"^#define[ \t]+(SCENE_\w+)[ \t]+([^\n]+?)[ \t]*(?:/\*[^\n]*)?$", text, re.M):
-        defs[m.group(1)] = int(eval(m.group(2), {}, dict(defs)))
+        # C float literals ("1000.0f", "(-0.15f)") parse too: strip the f suffix after digits;
+        # int-valued expressions stay int (the ctypes array dims below need them)
+        defs[m.group(1)] = eval(re.sub(r"(?<=[\d.])f(?![\w.])", "", m.group(2)), {}, dict(defs))
     types = {"int": ctypes.c_int, "float": ctypes.c_float, "uint32_t": ctypes.c_uint32}
     structs = {}
     for m in re.finditer(r"struct (\w+) \{([^}]*)\}", text, re.S):

@@ -130,13 +130,13 @@ Bobby Kinstle's B9 S4 workbook ([B9 S4 B&O speaker data.xlsx](../sources/B9%20S4
 |---|---|
 | Front door woofer | 8 Ω, ≈58–260 Hz (amp channel said to reach 44 Hz) |
 | Front door mid | 4 Ω, ≈150–4500 Hz |
-| Rear doors | mid/tweeter in parallel (4 Ω each), ≈160–5000 Hz, low end limited by the amp, tweeter capacitor |
+| Rear doors | woofer and tweeter in parallel (4 Ω each): woofer ≈160–5000 Hz, low end limited by the amp; 1" dome tweeter 2k–20K with a filter capacitor (the workbook's "Rear door" sheet; its overview row for the tweeter is a broken `#REF!` cell) |
 | Subwoofer | two 8 Ω coils, ≈30–90 Hz |
 | Upper A-pillar / dash side | "3D effect" drivers, ≈2–7 kHz / 150–2000 Hz |
 | Centre | separate mid + tweeter, measured together |
 | Rear shelf surrounds | ≈120–5000 Hz |
 
-Consequence for the upmix: the rear "bass loudspeaker" is a mid-bass door driver carrying real vocal-range content, not a sub.
+Consequence for the upmix: the rear "bass loudspeaker" is a mid-bass door driver carrying real vocal-range content, not a sub. And the rear doors play the top: each has a tweeter, mounted at door-handle height and aimed at the front occupants (the owner; the workbook's cutaway). Only the effect speakers have none. The per-driver lookup is [Speaker Reference](SPEAKER_REFERENCE.md).
 
 The workbook's embedded `Amp Wiring Chart` (image `xl/media/image1.png`) agrees with Audi on most pairs but **disagrees on three**: it labels 3/15 "right front door Mid-Tw", 13/14 "right pillar tweeter" and 24/32 "center tweeter", where the Audi page has 3/15 = R219 centre tweeter, 13/14 = R22 + R104 front-right, 24/32 = R221. Use the Audi page. Other workbook conflicts kept as-is: `System overview!D10` is `=#REF!`; lower A-pillar tweeter range is 8–12.5 kHz in `A1` but 2–12 kHz in `E5`.
 

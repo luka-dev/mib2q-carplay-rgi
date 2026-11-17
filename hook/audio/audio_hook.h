@@ -42,7 +42,7 @@
 #define SPA_DEFAULT_BIT   44u
 #define SPA_FMT_5_1       ((uint64_t)1 << SPA_DEFAULT_BIT)
 
-/* User-facing audio policy. Values are strict booleans:
+/* User-facing audio policy. Values are plain booleans:
  * 1/true/yes/on and 0/false/no/off (case-insensitive). */
 #define SPA_AUDIO_ENV                 "AUDIO_SPATIAL"
 #define SPA_AUDIO_ATMOS_ENV           "AUDIO_SPATIAL_ATMOS"
@@ -82,6 +82,7 @@
  *     at +5.0 dB (14568 in Q13) to match iOS -18.5 LUFS speech to the -13.5 LUFS
  *     SoundCheck media target, with a C1 soft-knee limiter above -2.5 dBFS. */
 #define SPA_AUDIO_SCENE_MASK_BLOB_ENV      "AUDIO_SCENE_MASK_BLOB"      /* path, default none */
+#define SPA_AUDIO_SCENE_VOC_BLOB_ENV       "AUDIO_SCENE_VOC_BLOB"       /* path of the vocal net (scene_voc.h), default none = net c's vocal row */
 
 #define SPA_VOICE_GAIN_DB_DEFAULT         5.0
 #define SPA_VOICE_GAIN_Q13_UNITY          8192u

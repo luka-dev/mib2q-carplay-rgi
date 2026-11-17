@@ -17,6 +17,7 @@
 #include "scene_engine.h"   /* before <math.h> everywhere: QNX 6.5 math.h size_t guard */
 #include "scene_mask.h"
 #include "scene_mask_worker.h"
+#include "scene_voc.h"
 
 enum {
     SPA_STEREO_UPMIX_INPUT_CHANNELS = 2,
@@ -82,6 +83,10 @@ enum spa_stereo_upmix_backend {
     SPA_STEREO_UPMIX_SCENE = 1
 };
 
+/* The cabin guard (spa_upmix_cabin_guard) bounds J525 post-C4B4F speaker
+ * circuits against C4ED3 thresholds, <65 Hz subwoofer excursion from the
+ * low-passed L/R already in spa_upmix_lfe_normalized(), the pure Ls/Rs MOST
+ * rail inside held[1], and bus-2 phantom-centre spillover. */
 enum spa_stereo_upmix_status {
     SPA_STEREO_UPMIX_OK = 0,
     SPA_STEREO_UPMIX_ERROR_ARGUMENT = -1,
@@ -114,6 +119,14 @@ struct spa_stereo_upmix_config {
      * With a provider the blob is the worker's business and may be NULL here.
      * Set through spa_stereo_upmix_config_set_scene_mask_provider(). */
     const struct spa_scene_mask_provider *scene_mask_provider;
+    /* SCENE: the vocal net (scene_voc.h), an initialised instance, caller owned and
+     * outliving the state (not embedded). One shared-FFT net contains the frozen
+     * net-c trunk and learned vocal branch; rear rows stay net c's at each control. NULL = net
+     * c's own vocal row.  Read on the audio thread only without a provider (tools,
+     * tests, the synchronous path); with a worker it is the worker's
+     * (spa_scene_mask_worker_start_voc).  Set through
+     * spa_stereo_upmix_config_set_scene_voc(). */
+    struct scene_voc *scene_voc;
     /* SCENE: the starting level (enum spa_upmix_level, below), NORMAL by default;
      * spa_stereo_upmix_set_level() changes it on the running state. */
     int level;
@@ -125,7 +138,41 @@ struct spa_stereo_upmix_config {
      * NORMAL uses half of it.  The attack hold runs at that half on NORMAL
      * and not at all on INTENSE.  Default 1. */
     float scene_dynamics;
+    /* SCENE, INTENSE only: time-domain delayed (12.2/15.0 ms), 2-stage Schroeder
+     * all-pass-decorrelated, 220-6000 Hz band-limited rear fill from the lead-free
+     * remaining front, different on Ls and Rs and yielding to the cabin guard
+     * (stereo_upmix.c, spa_upmix_rear_floor).  0 = off; set via
+     * AUDIO_UPMIX_REAR_FLOOR_DB / --rear-floor-db.  Default 10. */
+    float scene_rear_floor_db;
+    /* SCENE, INTENSE only: minimum fraction of input Side (L - R) amplitude
+     * kept in the front per bin (0 = off, 0.05..0.85) so full-transfer INTENSE
+     * does not collapse dashboard stereo width onto C.  Default 0.50 (-6 dB). */
+    float scene_front_side_keep;
+    /* SCENE, INTENSE only: off-centre placement commitment (0 = off, 0..1;
+     * default 1.0).  Commits admitted off-centre places and off-centre semantic
+     * instrument bins past Haas precedence while tapering centred coherent
+     * instrument leakage; 0 on NORMAL (sample-exact). */
+    float scene_place_commit;
+    /* SCENE: the section gate on the centre move (0 = off, 0..1; default 1 = on).
+     * On a guitar wall the net's "other" posterior outweighs "vocals" and all four
+     * posteriors inflate (the teachers put distorted-guitar body into their vocal
+     * stems); the gate then holds the centred lead phantom for the section (fade
+     * 1.5 s) and gives the move back when the contrast turns vocal, so the guitars
+     * stay in the door midranges.  Needs the mask rows; a blob without them (older
+     * provider) leaves the gate inert.  Set via AUDIO_SCENE_CENTRE_GATE. */
+    float scene_centre_gate;
+    /* SCENE: look-ahead of the mask nets, in controls (512 frames, 10.7 ms), 0..SPA_SCENE_LOOKAHEAD_MAX.  The nets
+     * hear the input as it arrives; everything else (engine, dry ring, LFE) hears it this many controls later.
+     * A net's row describes a moment it can only judge two controls after it (its 2048-sample window) and the
+     * worker hands it over one more control later; with 0 that row is applied to the sound that follows the one it
+     * describes, and a voice that starts singing stays in the phantom centre until the row catches up (measured
+     * 2026-11-16 with the vocal net: 30 % of the voice in C in the first 25 ms, 82 % at 100-200 ms).  The output is
+     * this much later on top of SPA_SCENE_LATENCY_FRAMES at every level, OFF included: the caller must report
+     * spa_stereo_upmix_scene_latency_frames() to the sender and drain as much at the end of a stream.
+     * 0 = as before, sample for sample.  Set through spa_stereo_upmix_config_set_scene_lookahead(). */
+    uint32_t scene_lookahead;
 };
+enum { SPA_SCENE_LOOKAHEAD_MAX = 8 };
 
 /* Runtime details are public only so callers can embed the complete state and
  * the realtime path never has to allocate.  Callers must not inspect or alter
@@ -136,6 +183,15 @@ struct spa_upmix_biquad_coefficients {
     float b2;
     float a1;
     float a2;
+};
+
+enum {
+    SPA_FLOOR_DELAY_L = 587,   /* 12.23 ms pre-delay on Ls (prime, in 11..15 ms) */
+    SPA_FLOOR_DELAY_R = 719,   /* 14.98 ms pre-delay on Rs (prime, 2.75 ms offset) */
+    SPA_FLOOR_AP1_L = 113,     /* 2.35 ms Schroeder all-pass 1 on Ls */
+    SPA_FLOOR_AP2_L = 251,     /* 5.23 ms Schroeder all-pass 2 on Ls */
+    SPA_FLOOR_AP1_R = 149,     /* 3.10 ms Schroeder all-pass 1 on Rs */
+    SPA_FLOOR_AP2_R = 307      /* 6.40 ms Schroeder all-pass 2 on Rs */
 };
 
 struct spa_stereo_upmix_runtime {
@@ -149,10 +205,17 @@ struct spa_stereo_upmix_runtime {
     float _lfe_fast_envelope;
     float _lfe_slow_envelope;
     float _lfe_dynamic_gain;
+    float _lfe_bus_lr;           /* 65 Hz LR4 low-passed (L + R) in S16 units for TRUE sub bound */
     uint32_t _lfe_correlation_tick;
     /* Cabin guard: the gain reductions it is holding, 0 = none (so a zeroed
      * runtime is the idle guard).  See spa_upmix_cabin_guard(). */
-    float _guard_reduction[3];   /* linked, rears alone, centre->L/R spill */
+    float _guard_reduction[5];   /* [0] linked, [1] rears alone, [2] centre->L/R spill,
+                                  * [3] linked reduction attributable to centre bus 2,
+                                  * [4] the bus that bound the last linked event
+                                  *     (0-7; 8 = a channel rail, 9 = the sub excursion; set only with [0]) */
+    float _tx_trim;              /* rear trim: 1 - the engine's transfer scale (0 = the whole scene) */
+    float _centre_trim;          /* centre trim: 1 - centre_vocal's share scale (0 = the full move to C) */
+    float _centre_quiet;         /* centre trim: seconds since centre bus 2 last asked anything */
     /* Rear dynamics (spa_upmix_rear_dynamics): the three power averages, the
      * hop accumulator, the track's short and long energy with the swell they
      * give, and the smoothed rear gain (0 = not started). */
@@ -160,6 +223,18 @@ struct spa_stereo_upmix_runtime {
     float _dyn_acc; uint32_t _dyn_acc_n, _dyn_hops;
     float _dyn_energy_short, _dyn_energy_long, _dyn_swell;
     float _dyn_gain;
+    /* Time-domain rear floor (spa_upmix_rear_floor): 220-6000 Hz biquad states
+     * for (L, R, C, Ls, Rs), prime pre-delays + 2 Schroeder all-pass sections
+     * per surround channel, and 100 ms power / 40-300 ms gain smoothers. */
+    float _floor_bp_state[5][3][2];
+    float _floor_dl_l[SPA_FLOOR_DELAY_L];
+    float _floor_dl_r[SPA_FLOOR_DELAY_R];
+    float _floor_ap1_l[SPA_FLOOR_AP1_L];
+    float _floor_ap2_l[SPA_FLOOR_AP2_L];
+    float _floor_ap1_r[SPA_FLOOR_AP1_R];
+    float _floor_ap2_r[SPA_FLOOR_AP2_R];
+    uint32_t _floor_pos[6];
+    float _floor_pf, _floor_pr, _floor_ps, _floor_gain;
     /* SCENE backend: the engine (265 KB, so it lives here, never on a stack)
      * and its output FIFO in engine order L R C LFE Ls Rs, float [-1,1]. */
     struct scene_state _scene;
@@ -168,6 +243,10 @@ struct spa_stereo_upmix_runtime {
     /* the stereo input SPA_SCENE_LATENCY_FRAMES late: the bypass side of the level fade */
     float _dry_ring[SPA_SCENE_LATENCY_FRAMES * SPA_STEREO_UPMIX_INPUT_CHANNELS];
     uint32_t _dry_pos;
+    /* the look-ahead delay of the input (config.scene_lookahead controls; interleaved stereo) */
+    float _look_ring[SPA_SCENE_LOOKAHEAD_MAX * SCENE_MASK_HOP * SPA_STEREO_UPMIX_INPUT_CHANNELS];
+    float _look_gain_ring[SPA_SCENE_LOOKAHEAD_MAX * SCENE_MASK_HOP];
+    uint32_t _look_pos;
     /* SCENE mask runtime (193 KB) and its 512-frame accumulator; _scene_mask_on
      * only when a blob was configured and accepted.  The LFE V2 confidences of
      * the current control are held for its frames. */
@@ -182,12 +261,18 @@ struct spa_stereo_upmix_runtime {
      * worker's generation (bumped by reset(), forwarded through the provider)
      * and the sequence of the last submitted control. */
     struct spa_scene_mask_row _scene_mask_row;
+    float _scene_vocnet_row[SMASK_BINS];          /* the vocal net's row on the synchronous path */
     uint32_t _scene_mask_generation;
     uint32_t _scene_mask_sequence;
+    /* the centre gate's working rows, copied from the accepted row (either mask
+     * path) at each boundary and handed to scene_engine_set_vocal(); the engine
+     * keeps its own copies, these are only the hand-over */
+    float _scene_voc_other[SMASK_BINS];
+    float _scene_voc_own[SMASK_BINS];
 };
 
 /* per-level tuning values that glide on a level change (spa_upmix_apply_level) */
-#define SPA_UPMIX_TUNE_SLOTS 9
+#define SPA_UPMIX_TUNE_SLOTS 14
 
 struct spa_stereo_upmix {
     struct spa_stereo_upmix_config config;
@@ -212,6 +297,10 @@ struct spa_stereo_upmix {
                            SPA_STEREO_UPMIX_INPUT_CHANNELS];
     float _scene_input_scratch[SPA_STEREO_UPMIX_MAX_FRAMES *
                                SPA_STEREO_UPMIX_INPUT_CHANNELS];
+    /* the block as it arrived, for the mask nets, when scene_lookahead delays the rest */
+    float _scene_mask_scratch[SPA_STEREO_UPMIX_MAX_FRAMES *
+                              SPA_STEREO_UPMIX_INPUT_CHANNELS];
+    float _scene_gain_scratch[SPA_STEREO_UPMIX_MAX_FRAMES];
 };
 
 /* The reusable default is the exact OFF bypass with the variant J scene
@@ -257,6 +346,13 @@ void spa_stereo_upmix_config_set_scene_bleed_cancel(struct spa_stereo_upmix_conf
 void spa_stereo_upmix_config_set_scene_front_keep_db(struct spa_stereo_upmix_config *config, float value);
 void spa_stereo_upmix_config_set_scene_centre(struct spa_stereo_upmix_config *config, float value);   /* 0..1 */
 void spa_stereo_upmix_config_set_scene_dynamics(struct spa_stereo_upmix_config *config, float value); /* 0..1 */
+void spa_stereo_upmix_config_set_scene_rear_floor_db(struct spa_stereo_upmix_config *config, float value); /* 0 = off, 3..20 */
+void spa_stereo_upmix_config_set_scene_front_side_keep(struct spa_stereo_upmix_config *config, float value); /* 0 = off, 0.05..0.85 */
+void spa_stereo_upmix_config_set_scene_place_commit(struct spa_stereo_upmix_config *config, float value);    /* 0..1 */
+void spa_stereo_upmix_config_set_scene_centre_gate(struct spa_stereo_upmix_config *config, float value);     /* 0..1 */
+void spa_stereo_upmix_config_set_scene_lookahead(struct spa_stereo_upmix_config *config, uint32_t controls);  /* 0..SPA_SCENE_LOOKAHEAD_MAX */
+/* The SCENE backend's whole input-to-output delay with this config: SPA_SCENE_LATENCY_FRAMES + the look-ahead. */
+uint32_t spa_stereo_upmix_scene_latency_frames(const struct spa_stereo_upmix_config *config);
 /* The calibrated scene the hook ships (both audio paths); a default config is the bare algorithm.
  * What the car plays is this plus the LFE assist (scene_render_hook --vehicle on sets both). */
 void spa_stereo_upmix_config_set_vehicle_scene(struct spa_stereo_upmix_config *config);
@@ -284,6 +380,7 @@ void spa_stereo_upmix_config_set_scene_mask_blob(struct spa_stereo_upmix_config 
 /* SCENE: hand the mask net to a worker (spa_scene_mask_worker_provider()).
  * NULL keeps the exact synchronous runtime the tools and the port tests use.
  * Timing with a worker: scene_mask_worker.h. */
+void spa_stereo_upmix_config_set_scene_voc(struct spa_stereo_upmix_config *config, struct scene_voc *voc);
 void spa_stereo_upmix_config_set_scene_mask_provider(struct spa_stereo_upmix_config *config,
                                                      const struct spa_scene_mask_provider *provider);
 
@@ -353,9 +450,11 @@ int spa_stereo_upmix_process_gain_f32(struct spa_stereo_upmix *state,
                                       const float *frame_gain);
 
 
-/* Profile-0/bank-1 J525 input matrix, first six inputs x eight buses, row-major.
+/* Profile-0/bank-1 J525 guard matrix, first six inputs x eight buses, row-major.
  * Static storage. Includes the verified -99 dB effective input-matrix floor.
- * For downstream peak detection only; not an acoustic model or an EQ inverse. */
+ * spa_stereo_upmix_input_matrix() returns the post-C4B4F/C4ED3 speaker-circuit
+ * weights.  For downstream peak detection only; not an acoustic model or an EQ
+ * inverse. */
 const float *spa_stereo_upmix_input_matrix(void);
 
 #ifdef SPA_STEREO_UPMIX_TESTING

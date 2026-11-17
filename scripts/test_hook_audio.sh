@@ -40,14 +40,14 @@ $CC $CFLAGS -Ihook tests/rt_upmix_guard_test.c -o "$OUT/rtguard" && "$OUT/rtguar
 
 echo "=== stereo_upmix_test ==="
 $CC $CFLAGS -DSPA_STEREO_UPMIX_TESTING tests/stereo_upmix_test.c hook/audio/stereo_upmix.c \
-    hook/audio/scene_engine_math.c hook/audio/scene_clusters.c hook/audio/scene_engine.c hook/audio/scene_mask.c \
+    hook/audio/scene_engine_math.c hook/audio/scene_clusters.c hook/audio/scene_engine.c hook/audio/scene_mask.c hook/audio/scene_voc.c \
     hook/audio/scene_mask_worker.c -lm -lpthread -o "$OUT/stereo_upmix_test"
 "$OUT/stereo_upmix_test"
 
 echo "=== buffered_pcm_switch_test ==="
 $CC $CFLAGS tests/buffered_pcm_switch_test.c hook/audio/spatial_downmix.c \
     hook/audio/stereo_upmix.c \
-    hook/audio/scene_engine_math.c hook/audio/scene_clusters.c hook/audio/scene_engine.c hook/audio/scene_mask.c -lm -o "$OUT/buffered_pcm_switch_test"
+    hook/audio/scene_engine_math.c hook/audio/scene_clusters.c hook/audio/scene_engine.c hook/audio/scene_mask.c hook/audio/scene_voc.c -lm -o "$OUT/buffered_pcm_switch_test"
 "$OUT/buffered_pcm_switch_test"
 
 echo "=== aac_fifo_test ==="

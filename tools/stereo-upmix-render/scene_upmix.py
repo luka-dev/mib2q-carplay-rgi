@@ -154,16 +154,21 @@ def erb_groups(n_bins, n_fft, sr=SR):
 def phase_table(n_bins, seed, sign):
     """Static per-bin phase for Ls/Rs decorrelation of the ambient layer (free in the STFT domain)."""
     rng = np.random.default_rng(seed)
-    # a random walk over frequency = a random group delay per bin within +-DECORR_MS, opposite in Ls and Rs:
-    # an independent phase per bin is a filter as long as the frame and smears every attack 10 ms ahead of itself
-    phi = np.cumsum(rng.uniform(-1.0, 1.0, n_bins)) * (2.0 * np.pi * (SR / 1024.0) * DECORR_MS / 1000.0)
-    # a static per-bin phase: the per-bin MSC stays 1 (LTI), what drops is the band-limited
-    # interaural correlation the ear uses; measure it as IACC over ERB bands, not Welch MSC.
-    return np.exp(1j * sign * phi)
+    # Causal random walk above 550 Hz with complementary weights u (Ls) and 1 - u (Rs):
+    # every bin has causal group delay in [0, DECORR_MS] (avoiding pre-echo ahead of attacks)
+    # while the inter-channel relative group delay stays uniform over [-DECORR_MS, +DECORR_MS].
+    step = 2.0 * np.pi * (SR / 1024.0) * DECORR_MS / 1000.0
+    freqs = np.arange(n_bins) * (SR / 1024.0)
+    hi = freqs > 550.0
+    u = rng.uniform(0.0, 1.0, int(hi.sum()))
+    w = u if sign >= 0 else (1.0 - u)
+    phi = np.zeros(n_bins)
+    phi[hi] = -np.cumsum(w) * step
+    return np.exp(1j * phi)
 
 
 
-DECORR_MS = 3.0
+DECORR_MS = 2.5
 ANCHOR_SPLIT_HZ = (600.0, 1900.0)   # front-anchor bands: hp_hz..600, 600..1900, 1900..6000 Hz
 
 
@@ -619,14 +624,16 @@ def _engine(cfg, F, G, group, freqs, duck_mask=None, inst_mask=None, prot_mask=N
                 e_now = e_now * smoothstep(e_long, cfg.inst_long_lo, cfg.inst_long_hi)
             up = e_now > e_inst
             e_inst = e_inst + np.where(up, a_iatt, a_irel) * (e_now - e_inst)
-            # the object is the masked part O = e * front; the conserving gains come from the constant
-            # fraction, NOT from alpha*e (sqrt(1-(1-a e)^2) ~ sqrt(2 a e) would amplify every small eligibility)
+            # Keep rear gain re = g_e * e_inst O(e_inst) while setting front subtraction
+            # se = 1 - sqrt(1 - re^2) so collinear front+rear bins conserve power for 0 < e_inst < 1.
             a_e = cfg.inst_alpha * (1.0 - D) * cold_gain * hp
             g_e = np.sqrt(np.maximum(1.0 - (1.0 - a_e) ** 2, 0.0)) if cfg.energy_conserving else a_e
-            oL = e_inst * (L - subL); oR = e_inst * (R - subR)
-            instL = g_e * oL; instR = g_e * oR
-            subL = subL + a_e * oL
-            subR = subR + a_e * oR
+            remL = L - subL; remR = R - subR
+            re = g_e * e_inst
+            se = (1.0 - np.sqrt(np.maximum(1.0 - re ** 2, 0.0))) if cfg.energy_conserving else (a_e * e_inst)
+            instL = re * remL; instR = re * remR
+            subL = subL + se * remL
+            subR = subR + se * remR
         # ambient: the residual as the room, decorrelated between Ls and Rs
         ambL = GA * bb * u * (1.0 - D)
         ambR = GA * (-ab) * np.exp(1j * th) * u * (1.0 - D)

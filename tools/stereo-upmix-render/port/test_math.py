@@ -184,11 +184,21 @@ def main():
     phL = np.empty(F, np.complex64); phR = np.empty(F, np.complex64); ph2 = np.empty(F, np.complex64); ph9 = np.empty(F, np.complex64)
     lib.scene_phase_table(F, 7, +1.0, phL); lib.scene_phase_table(F, 7, -1.0, phR); lib.scene_phase_table(F, 7, +1.0, ph2); lib.scene_phase_table(F, 9, +1.0, ph9)
     check("|phL| == 1", np.abs(phL.astype(np.complex128)), np.ones(F), TOL_HELP)
-    check("phR == conj(phL) (sign mirror)", phR, np.conj(phL), TOL_HELP)
+    check("|phR| == 1", np.abs(phR.astype(np.complex128)), np.ones(F), TOL_HELP)
+    lo_bins = freqs32 <= 550.0
+    check("phL == 1+0j at <= 550 Hz", phL[lo_bins], np.ones(int(lo_bins.sum()), np.complex64), 0.0)
+    check("phR == 1+0j at <= 550 Hz", phR[lo_bins], np.ones(int(lo_bins.sum()), np.complex64), 0.0)
     check_flag("deterministic for a seed, different across seeds", bool((phL == ph2).all()) and np.abs(phL - ph9).max() > 0.5)
-    dph = np.angle(phL[1:] * np.conj(phL[:-1])); step = 2 * np.pi * (SR / N) * 0.003    # a random walk: steps uniform within +-3 ms of group delay
-    check_flag(f"phase steps bounded by the +-3 ms group delay and spread: max |step|={np.abs(dph).max():.3f} (<= {step:.3f}), |mean step|={abs(dph.mean()):.3f} (< 0.1), rms={dph.std():.3f} (> 0.4)",
-               np.abs(dph).max() <= step * 1.001 and abs(dph.mean()) < 0.1 and dph.std() > 0.4)
+    k0 = int(np.flatnonzero(~lo_bins)[0])
+    dphL = np.angle(phL[k0:] * np.conj(phL[k0 - 1:-1]))
+    dphR = np.angle(phR[k0:] * np.conj(phR[k0 - 1:-1]))
+    step = 2 * np.pi * (SR / N) * 0.0025   # causal complementary walk: steps in [-step, 0], dphL + dphR == -step
+    rel_lr = dphL - dphR
+    check_flag(f"causal steps in [-step, 0]: L [{dphL.min():.3f}, {dphL.max():.3e}], R [{dphR.min():.3f}, {dphR.max():.3e}] (step {step:.3f})",
+               dphL.min() >= -step * 1.001 and dphL.max() <= 1e-6 and dphR.min() >= -step * 1.001 and dphR.max() <= 1e-6)
+    check("complementary L+R step == -step above 550 Hz", dphL + dphR, -np.full_like(dphL, step), 1e-5)
+    check_flag(f"L-R relative group-delay zero-mean spread: |mean|={abs(rel_lr.mean()):.3f} (< 0.1), rms={rel_lr.std():.3f} (> 0.35)",
+               abs(rel_lr.mean()) < 0.1 and rel_lr.std() > 0.35)
     check("fixture phL unit magnitude (structure the engine test loads)", np.abs(fx["phL"]), np.ones(F), 1e-12)
     check("fixture phR == conj(fixture phL)", fx["phR"], np.conj(fx["phL"]), 1e-12)
 

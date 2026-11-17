@@ -41,6 +41,7 @@ flowchart LR
 | [QNX Audio Topology](QNX_AUDIO_TOPOLOGY.md) | QSA, deva, CSD, LPASS, SAD and MOST |
 | [Virtual Cabin and Amp RE](VIRTUAL_CABIN_AND_AMP_RE.md) | B&O J525 matrices and DSP topology |
 | [J525 Wiring and Speakers](J525_WIRING_AND_SPEAKERS.md) | Speaker circuits and DSP slot mapping |
+| [Speaker Reference](SPEAKER_REFERENCE.md) | Every driver: position and aim, what it plays, its circuit, which band who can play, what is unknown |
 | [SHARC DSP Blocks](SHARC_DSP_BLOCKS.md) · [SHARC B Processors](SHARC_B_PROCESSORS.md) | Amplifier kernels, controls and calibration banks |
 | [APAC Codec](APAC_CODEC.md) · [Cinemo AAC Decoder](CINEMO_AAC_DECODER.md) | Decoder ABI, cookies, layouts and validation |
 | [Dolby Atmos](DOLBY_ATMOS.md) | Content formats and the CarPlay transport boundary |

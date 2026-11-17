@@ -27,6 +27,7 @@
 #include <stdint.h>
 
 #include "scene_mask.h"
+#include "scene_voc.h"
 
 /* What the audio thread takes from a completed control: the two 257-bin rows and the raw LFE V2
  * posteriors (spa_scene_mask_lfe_posteriors below; the backend smooths them). */
@@ -37,6 +38,11 @@ struct spa_scene_mask_row {
     float lfe_bass;
     float lfe_drum;
     float voc[SMASK_BINS];     /* the vocal posterior (post[0]): the centre (scene_engine_set_vocal) */
+    /* the centre move's section gate (scene_engine_set_vocal): the "other" posterior (post[3]) and
+     * post[0..3] summed.  A provider that leaves own at 0 keeps the ownership sum under the gate's
+     * threshold: the gate is inert, the move is as without the rows. */
+    float other[SMASK_BINS];
+    float own[SMASK_BINS];
 };
 
 /* The backend's view of a mask source (stereo_upmix.h spa_stereo_upmix_config.scene_mask_provider).
@@ -81,6 +87,8 @@ struct spa_scene_mask_worker {
     pthread_mutex_t _wake_lock;
     pthread_cond_t _wake_cond;
     struct scene_mask _net;             /* the worker thread's instance; the audio thread never touches it */
+    struct scene_voc *_voc;             /* the single split net, or NULL for plain net c */
+    float _voc_row[SMASK_BINS];
     struct spa_scene_mask_provider provider;
     struct spa_scene_mask_job _jobs[2];
     struct spa_scene_mask_result _results[2];
@@ -110,6 +118,12 @@ struct spa_scene_mask_worker {
 int  spa_scene_mask_worker_start(struct spa_scene_mask_worker *worker,
                                  const struct scene_mask_weights *blob,
                                  uint32_t initial_generation, int priority);
+/* The same with the vocal net: an initialised instance, caller owned, outliving the worker; NULL = none.
+ * The worker runs ONLY this net when present (shared FFT and frozen trunk),
+ * every job. Its rear/LFE and vocal outputs all describe t-K; reset clears every delay line. */
+int  spa_scene_mask_worker_start_voc(struct spa_scene_mask_worker *worker,
+                                     const struct scene_mask_weights *blob, struct scene_voc *voc,
+                                     uint32_t initial_generation, int priority);
 void spa_scene_mask_worker_stop(struct spa_scene_mask_worker *worker);
 const struct spa_scene_mask_provider *spa_scene_mask_worker_provider(struct spa_scene_mask_worker *worker);
 void spa_scene_mask_worker_get_stats(const struct spa_scene_mask_worker *worker,

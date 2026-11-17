@@ -18,13 +18,13 @@ if [ "${1:-}" = "-r" ]; then REF="$2"; shift 2; fi
 
 OUT="$ROOT/build/upmix_level_diff"
 MASK="$ROOT/models/scene-masknet-c/scene_masknet_c.bin"
-SOURCES=(stereo_upmix soundcheck scene_engine_math scene_clusters scene_engine scene_mask)
+SOURCES=(stereo_upmix soundcheck scene_engine_math scene_clusters scene_engine scene_mask scene_voc scene_mask_worker)
 rm -rf "$OUT"; mkdir -p "$OUT/ref"
 git -C "$ROOT" archive "$REF" hook/audio tools/stereo-upmix-render/scene_render_hook.c | tar -x -C "$OUT/ref"
 
 build() {   # source root, output binary
     local files=() s
-    for s in "${SOURCES[@]}"; do files+=("$1/hook/audio/$s.c"); done
+    for s in "${SOURCES[@]}"; do [ -f "$1/hook/audio/$s.c" ] && files+=("$1/hook/audio/$s.c"); done   # a REF from before a file existed builds without it
     "${CC:-cc}" -std=gnu99 -O2 -ffp-contract=off -I"$1/hook" -I"$1/hook/audio" \
         "$1/tools/stereo-upmix-render/scene_render_hook.c" "${files[@]}" -lm -lpthread -o "$2"
 }

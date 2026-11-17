@@ -1460,6 +1460,41 @@ static int64_t spa103_media_time_to_rtp(int64_t mediaValue, int64_t mediaScale);
  *   AUDIO_REPRIME_MS post-flush cushion default 160
  *
  * Clamped so a typo cannot produce a ring smaller than its own cushion. */
+/* AUDIO_UPMIX_REAR_FLOOR_DB in carplay_startup.sh: the INTENSE rear floor, set by ear in the car
+ * (0 = off, 3..20 dB under the front per band; unset = the library default). */
+static void spa_env_rear_floor(struct spa_stereo_upmix_config *upmix)
+{
+    const char *v = getenv("AUDIO_UPMIX_REAR_FLOOR_DB");
+    if (v && *v) spa_stereo_upmix_config_set_scene_rear_floor_db(upmix, (float)atof(v));
+}
+
+/* AUDIO_SCENE_CENTRE_GATE: the section gate on the centre move (0 = the guitars
+ * stay-centred behaviour off; unset or nonzero = on), for an in-car A/B without a rebuild. */
+static void spa_env_centre_gate(struct spa_stereo_upmix_config *upmix)
+{
+    const char *v = getenv("AUDIO_SCENE_CENTRE_GATE");
+    if (v && *v) spa_stereo_upmix_config_set_scene_centre_gate(upmix, (float)atof(v));
+}
+
+/* Buffered media only: the realtime rail has no matching latency negotiation.
+ * Unset/invalid keeps today's timing. Read at SETUP, never during rendering. */
+static int spa_env_scene_lookahead_value(void)
+{
+    const char *v = getenv("AUDIO_SCENE_LOOKAHEAD");
+    char *end;
+    unsigned long controls;
+    if (!v || !*v || *v < '0' || *v > '9') return -1;
+    controls = strtoul(v, &end, 10);
+    if (*end || controls > SPA_SCENE_LOOKAHEAD_MAX) return -1;
+    return (int)controls;
+}
+
+static void spa_env_scene_lookahead(struct spa_stereo_upmix_config *upmix)
+{
+    const int controls = spa_env_scene_lookahead_value();
+    if (controls >= 0) spa_stereo_upmix_config_set_scene_lookahead(upmix, (uint32_t)controls);
+}
+
 static unsigned spa103_ms_env(const char *name, unsigned defMs)
 {
     const char *v = getenv(name);
@@ -1474,7 +1509,14 @@ static unsigned spa103_ms_env(const char *name, unsigned defMs)
 static unsigned spa103_ring_frames(void)
 {
     static unsigned cached;
-    if (!cached) cached = (SPA_SR * spa103_ms_env("AUDIO_RING_MS", 500u)) / 1000u;
+    if (!cached) {
+        const int look = spa_env_scene_lookahead_value();
+        cached = (SPA_SR * spa103_ms_env("AUDIO_RING_MS", 500u)) / 1000u;
+        /* Extra capacity, not extra steady-state fill: leave the configured
+         * prime/high-water targets alone. A bypass transition can publish
+         * the complete delayed tail plus one decoder packet under this lock. */
+        if (look > 0) cached += SPA_SCENE_LATENCY_FRAMES + (unsigned)look * SCENE_MASK_HOP;
+    }
     return cached;
 }
 
@@ -1683,6 +1725,60 @@ static const struct scene_mask_weights *spa_scene_runtime_mask_blob(void)
     return spa_scene_mask_blob_status == 0 ? &spa_scene_mask_blob_value : NULL;
 }
 
+/* SCENE: the single split net's blob, AUDIO_SCENE_VOC_BLOB (default: none = net c's own
+ * vocal row drives the centre).  Read once; every worker builds its own net from it
+ * (scene_voc_init validates magic, widths, size and finiteness). */
+static unsigned char spa_scene_voc_blob_value[SVOC_BLOB_BYTES] SMASK_ALIGN16;
+static int spa_scene_voc_blob_status = -1;
+
+static void spa_scene_voc_blob_init_once(void)
+{
+    const char *path = getenv(SPA_AUDIO_SCENE_VOC_BLOB_ENV);
+    FILE *file;
+    size_t got;
+    int extra;
+
+    if (!path || !path[0]) return;
+    file = fopen(path, "rb");
+    if (!file) {
+        LOG_ERROR(LOG_MODULE, "SCENE: vocal net blob unreadable path=%s errno=%d; the centre keeps net c's vocal row", path, errno);
+        return;
+    }
+    got = fread(spa_scene_voc_blob_value, 1, sizeof(spa_scene_voc_blob_value), file);
+    extra = fgetc(file);
+    fclose(file);
+    if (got != sizeof(spa_scene_voc_blob_value) || extra != EOF) {
+        LOG_ERROR(LOG_MODULE, "SCENE: vocal net blob rejected path=%s bytes=%u%s (expected %u); the centre keeps net c's vocal row",
+                  path, (unsigned)got, extra != EOF ? "+" : "", (unsigned)sizeof(spa_scene_voc_blob_value));
+        return;
+    }
+    spa_scene_voc_blob_status = 0;
+    LOG_WARN(LOG_MODULE, "SCENE: vocal net blob read path=%s bytes=%u", path, (unsigned)got);
+}
+
+static struct scene_voc spa_scene_voc_103, spa_scene_voc_rt;   /* caller-owned stream state */
+
+/* An initialised vocal net in `voc` (one per worker: it holds stream state), or NULL. */
+static struct scene_voc *spa_scene_voc_for_worker(struct scene_voc *voc,
+                                                 const struct spa_stereo_upmix_config *upmix,
+                                                 const char *path)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, spa_scene_voc_blob_init_once);
+    if (spa_scene_voc_blob_status != 0) return NULL;
+    if (scene_voc_init(voc, spa_scene_voc_blob_value, sizeof(spa_scene_voc_blob_value)) != 0) {
+        LOG_ERROR(LOG_MODULE, "SCENE: vocal net blob is not one this build runs (magic, widths or a non-finite weight); the centre keeps net c's vocal row");
+        spa_scene_voc_blob_status = -1;
+        return NULL;
+    }
+    if (voc->late && (!strcmp(path, "rt") || upmix->scene_lookahead < (uint32_t)voc->late + 3u)) {
+        LOG_WARN(LOG_MODULE, "SCENE: split net K=%d requires buffered look-ahead >=%d controls; %s keeps net c",
+                 voc->late, voc->late + 3, path);
+        return NULL;
+    }
+    return voc;
+}
+
 /* SCENE: the blob onto an upmix config (NULL = no mask); the setter validates. */
 static void spa_apply_scene_mask_blob(struct spa_stereo_upmix_config *upmix)
 {
@@ -1698,11 +1794,12 @@ static void spa_apply_scene_mask_blob(struct spa_stereo_upmix_config *upmix)
  * audio thread (scene_mask_init builds tables). */
 static void spa_scene_mask_worker_attach(struct spa_scene_mask_worker *worker, int *started,
                                          struct spa_stereo_upmix_config *upmix,
-                                         const char *path)
+                                         const char *path, struct scene_voc *voc)
 {
-    if (!upmix->scene_mask_blob) return;
     if (!*started) {
-        if (spa_scene_mask_worker_start(worker, upmix->scene_mask_blob, 1u, 17) != 0) {
+        struct scene_voc *split = spa_scene_voc_for_worker(voc, upmix, path);
+        if (!upmix->scene_mask_blob && !split) return;
+        if (spa_scene_mask_worker_start_voc(worker, upmix->scene_mask_blob, split, 1u, 17) != 0) {
             LOG_WARN(LOG_MODULE,
                      "audio upmix %s: scene mask worker failed to start; "
                      "running spatial-only without mask net",
@@ -1882,13 +1979,16 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     upmixConfig.backend = config->stereoUpmixBackend;
     upmixConfig.lfe_gain_q15 = config->stereoLfeGainQ15;
     spa_stereo_upmix_config_set_vehicle_scene(&upmixConfig);
+    spa_env_rear_floor(&upmixConfig);
+    spa_env_centre_gate(&upmixConfig);
+    spa_env_scene_lookahead(&upmixConfig);
     (void)spa_settings_reload();
     upmixConfig.level = spa_upmix_level;
     if (upmixConfig.backend == SPA_STEREO_UPMIX_SCENE) {
         spa_apply_scene_mask_blob(&upmixConfig);
         spa_scene_mask_worker_attach(&spa103_render.sceneMaskWorker,
                                      &spa103_render.sceneMaskWorkerStarted,
-                                     &upmixConfig, "103");
+                                     &upmixConfig, "103", &spa_scene_voc_103);
     }
     spa_stereo_upmix_config_set_lfe(
         &upmixConfig,
@@ -2929,6 +3029,32 @@ static void spa103_observe_extension_locked(const spa_apap_extension_t *ext)
     }
 }
 
+/* Preserve the delayed tail before a transition to audio that bypasses the
+ * upmixer. FLUSH/seek/teardown intentionally discard stale audio instead.
+ * Caller holds render.lock; scratch and gain arrays hold at most MAX_FRAMES. */
+static int spa103_upmix_drain_locked(float *renderedF32, int32_t *rendered,
+                                     uint32_t packetSequence, uint32_t packetRTP)
+{
+    static const float silence[SPA_STEREO_UPMIX_MAX_FRAMES * 2];
+    size_t left = spa_stereo_upmix_scene_latency_frames(&spa103_render.stereoUpmix.config);
+    const unsigned out = spa103_render.outputChannels;
+    if (out != SPA_PCM_5_1_CHANNELS) return -1;
+    while (left) {
+        size_t f, run = left > SPA_STEREO_UPMIX_MAX_FRAMES ? SPA_STEREO_UPMIX_MAX_FRAMES : left;
+        for (f = 0; f < run; f++)
+            spa103_render.soundCheckGain[f] = spa103_render.upmixLastGain;
+        if (spa_stereo_upmix_process_gain_f32(&spa103_render.stereoUpmix, silence,
+                run, renderedF32, run, spa103_render.soundCheckGain) != SPA_STEREO_UPMIX_OK)
+            return -1;
+        spa_soundcheck_limit_f32(&spa103_render.soundCheck, renderedF32, run, out);
+        spa103_quantize_f32_to_s32_locked(renderedF32, rendered, out, run);
+        spa103_ring_push_locked(rendered, run, packetSequence, packetRTP);
+        spa103_render.framesIn += run;
+        left -= run;
+    }
+    return 0;
+}
+
 static int spa103_render_frame(const uint8_t *packet, size_t length)
 {
     static uint8_t plaintext[SPA_103_APAP_MAX_FRAME];
@@ -3408,6 +3534,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                 if (viaUpmix) {
                     /* stereo -> stereo across a decoder change: the plain reset */
                     if (spa103_render.upmixResetPending) {
+                        spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, spa_upmix_level);
                         (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
                         spa103_render.upmixResetPending = 0;
                         spa103_render.upmixLive = 0;
@@ -3416,31 +3543,16 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                     /* Upmixed audio is followed by audio that bypasses the
                      * upmixer (a stereo item into a discrete 5.1 one, or
                      * Spatial switched back on inside an item).  The bypass
-                     * has no latency, the upmixer 1024 frames: its tail is the
+                     * has no latency, the upmixer holds its configured latency: its tail is the
                      * end of what was playing.  Flush it with silence into the
                      * ring ahead of this run, at the gain it was playing at;
                      * the join is then sample-continuous.  Dropping it lost
                      * 21 ms at every such boundary, and keeping the state
                      * replayed it when the upmixer was next used. */
                     if (spa103_render.upmixLive && out == SPA_PCM_5_1_CHANNELS) {
-                        static const float silence[SPA_SCENE_LATENCY_FRAMES * 2];
-                        size_t f;
-
-                        for (f = 0; f < SPA_SCENE_LATENCY_FRAMES; f++)
-                            spa103_render.soundCheckGain[f] = spa103_render.upmixLastGain;
-                        if (spa_stereo_upmix_process_gain_f32(
-                                &spa103_render.stereoUpmix, silence,
-                                SPA_SCENE_LATENCY_FRAMES, renderedF32, SPA_SCENE_LATENCY_FRAMES,
-                                spa103_render.soundCheckGain) == SPA_STEREO_UPMIX_OK) {
-                            spa_soundcheck_limit_f32(&spa103_render.soundCheck, renderedF32,
-                                                     SPA_SCENE_LATENCY_FRAMES, out);
-                            spa103_quantize_f32_to_s32_locked(renderedF32, rendered,
-                                                              out, SPA_SCENE_LATENCY_FRAMES);
-                            spa103_ring_push_locked(rendered, SPA_SCENE_LATENCY_FRAMES,
-                                                    packetSequence, packetRTP);
-                            spa103_render.framesIn += SPA_SCENE_LATENCY_FRAMES;
-                        }
+                        (void)spa103_upmix_drain_locked(renderedF32, rendered, packetSequence, packetRTP);
                     }
+                    spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, spa_upmix_level);
                     (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
                     spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
                 }
@@ -4097,6 +4209,8 @@ static struct {
 static void spa_rt_upmix_reset_locked(void)
 {
     if (!spa_rt_upmix.ready) return;
+    spa_stereo_upmix_set_level(&spa_rt_upmix.upmix,
+                               spa_rt_upmix.guard.disabled ? SPA_UPMIX_LEVEL_OFF : spa_upmix_level);
     (void)spa_stereo_upmix_reset(&spa_rt_upmix.upmix);
     spa_rt_upmix.lastPeriodUpmixed = 0;
     spa_rt_upmix_guard_cold(&spa_rt_upmix.guard);
@@ -4133,11 +4247,13 @@ static void spa_rt_upmix_start(snd_pcm_t *handle)
     upmixConfig.backend = config->stereoUpmixBackend;
     upmixConfig.lfe_gain_q15 = config->stereoLfeGainQ15;
     spa_stereo_upmix_config_set_vehicle_scene(&upmixConfig);
+    spa_env_rear_floor(&upmixConfig);
+    spa_env_centre_gate(&upmixConfig);
     (void)spa_settings_reload();
     upmixConfig.level = spa_upmix_level;
     spa_apply_scene_mask_blob(&upmixConfig);
     spa_scene_mask_worker_attach(&spa_rt_upmix.sceneMaskWorker, &spa_rt_upmix.sceneMaskWorkerStarted,
-                                 &upmixConfig, "rt");
+                                 &upmixConfig, "rt", &spa_scene_voc_rt);
     spa_stereo_upmix_config_set_lfe(&upmixConfig, config->stereoLfeAssist);
     status = spa_stereo_upmix_init(&spa_rt_upmix.upmix, &upmixConfig);
     pthread_mutex_lock(&spa_pcm_sink.lock);
@@ -8765,10 +8881,10 @@ static int spa103_stop_receiver(void *session, int anySession, uint32_t expected
 }
 
 /* What the sender's arrivalToRenderLatencyMs must include for the stereo upmix. The SCENE backend emits
- * every sample SPA_SCENE_LATENCY_FRAMES (1024) late, 512 more than the retired Universal renderer's
+ * every sample its configured latency late, at least 512 more than the retired Universal renderer's
  * matched latency. Those 512 frames were never reported (the response has carried 0 since the first
  * build and the car is tuned to it), so OFF keeps reporting 0 and SCENE reports only the extra 512
- * frames: 10.7 ms at 48 kHz, rounded to 11 (the 44.1 k AAC formats would be 11.6 ms; the
+ * frames plus look-ahead: 10.7 ms at 48 kHz without look-ahead, rounded to 11 (the 44.1 k AAC formats would be 11.6 ms; the
  * difference is below the resolution of the field). Read under the render lock: render_start() has
  * already chosen the backend when the SETUP response is built. */
 #define SPA_UPMIX_REPORTED_LATENCY_BASE_FRAMES 512
@@ -8776,13 +8892,15 @@ static int spa103_stop_receiver(void *session, int anySession, uint32_t expected
 static int64_t spa103_upmix_extra_latency_ms(const char **backendName)
 {
     enum spa_stereo_upmix_backend backend;
+    uint32_t frames;
 
     pthread_mutex_lock(&spa103_render.lock);
     backend = spa103_render.stereoUpmix.config.backend;
+    frames = spa_stereo_upmix_scene_latency_frames(&spa103_render.stereoUpmix.config);
     pthread_mutex_unlock(&spa103_render.lock);
     *backendName = spa_stereo_upmix_backend_name(backend);
     if (backend != SPA_STEREO_UPMIX_SCENE) return 0;
-    return ((int64_t)(SPA_SCENE_LATENCY_FRAMES - SPA_UPMIX_REPORTED_LATENCY_BASE_FRAMES) * 1000 + SCENE_SR / 2) / SCENE_SR;
+    return ((int64_t)(frames - SPA_UPMIX_REPORTED_LATENCY_BASE_FRAMES) * 1000 + SCENE_SR / 2) / SCENE_SR;
 }
 
 int spa_buffered_wireless_offer(void *session)
@@ -8821,7 +8939,7 @@ static int spa_setup_buffered_receiver(void *session, void *request, void *respo
     int haveKey = 0;
     uint64_t streamID = 0;
     int64_t supportsDynamicStreamID = 0;
-    int64_t latencyMs = 0;              /* arrivalToRenderLatencyMs: 0 for OFF, SCENE's extra 512 frames */
+    int64_t latencyMs = 0;              /* arrivalToRenderLatencyMs: SCENE's extra latency, including look-ahead */
     const char *upmixName = "off";
     int haveSoundCheckTarget = 0;
     uint8_t soundCheckMediaKind = 0;
@@ -8997,9 +9115,9 @@ static int spa_setup_buffered_receiver(void *session, void *request, void *respo
     LOG_WARN(LOG_MODULE,
              "buffer103: response committed {type:103,dataPort:%d,audioBufferSize:%d,"
              "arrivalToRenderLatencyMs:%lld,streamID:%llu}; APAP receiver/render rail live "
-             "(upmix=%s: latency was 0 for every backend; SCENE adds its extra %d frames over the 512 the car is tuned to)",
+             "(upmix=%s: extra latency includes configured look-ahead over the 512 frames the car is tuned to)",
              port, audioBufferSize, (long long)latencyMs, (unsigned long long)streamID,
-             upmixName, (int)(SPA_SCENE_LATENCY_FRAMES - SPA_UPMIX_REPORTED_LATENCY_BASE_FRAMES));
+             upmixName);
     return 0;
 
 fail:

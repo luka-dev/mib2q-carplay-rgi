@@ -29,6 +29,8 @@ import time
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..")))
+import scene_upmix as su
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 HOOK = os.path.join(ROOT, "hook", "audio")
 HEADER = os.path.join(HOOK, "scene_engine.h")
@@ -48,7 +50,9 @@ def parse_header():
     text = open(HEADER).read()
     defs = {}
     for m in re.finditer(r"^#define[ \t]+(SCENE_\w+)[ \t]+([^\n]+?)[ \t]*(?:/\*.*)?$", text, re.M):
-        defs[m.group(1)] = int(eval(m.group(2), {}, dict(defs)))
+        # C float literals ("1000.0f", "(-0.15f)") parse too: strip the f suffix after digits;
+        # int-valued expressions stay int (the ctypes array dims below need them)
+        defs[m.group(1)] = eval(re.sub(r"(?<=[\d.])f(?![\w.])", "", m.group(2)), {}, dict(defs))
 
     class scene_cpx(ctypes.Structure):
         _fields_ = [("re", ctypes.c_float), ("im", ctypes.c_float)]
@@ -158,15 +162,45 @@ def mask_rows(fx):
     return np.ascontiguousarray(fx["inst_mask"], np.float32), np.ascontiguousarray(fx["prot_mask"], np.float32)
 
 
+def python_ref(fx, phL, phR):
+    """Evaluate scene_upmix.py on the fixture input with the injected phase tables so shared
+    engine math changes are compared directly against the live Python reference."""
+    cfg_dict = json.loads(str(fx["config"]))
+    cfg = su.SceneConfig(**cfg_dict)
+    masks = mask_rows(fx)
+    inst_mask, prot_mask = (masks[0], masks[1]) if masks is not None else (None, None)
+    XL = np.asarray(fx["XL"], np.complex128); XR = np.asarray(fx["XR"], np.complex128)
+    T = XL.shape[0]
+    freqs = np.arange(F) * SR / N
+    group, G = su.erb_groups(F, N) if cfg.erb_pool else (np.arange(F), F)
+    orig_pt = su.phase_table
+    su.phase_table = lambda n_bins, seed, sign: np.asarray(phL if sign >= 0 else phR, np.complex128)
+    try:
+        py_eng = su._engine(cfg, F, G, group, freqs, None, inst_mask, prot_mask)
+        next(py_eng)
+        refs = {k: np.zeros((T, F), np.complex128) for k in ("subL", "subR", "rearL", "rearR")}
+        n_clusters = np.zeros(T, int)
+        places = np.full((T, 8, 4), np.nan)
+        for t in range(T):
+            sL, sR, rL, rR, st = py_eng.send((XL[t], XR[t], t))
+            refs["subL"][t], refs["subR"][t], refs["rearL"][t], refs["rearR"][t] = sL, sR, rL, rR
+            n_clusters[t] = st["n_clusters"]
+            places[t] = st["places"]
+        out6 = su.stream_render(np.asarray(fx["x"], np.float64), cfg, block=768,
+                                inst_mask=inst_mask, prot_mask=prot_mask)
+    finally:
+        su.phase_table = orig_pt
+    return refs, n_clusters, places, out6
+
+
 # ----------------------------------------------------------------------------- 1. frame level
-def run_frames(lib, structs, fx, phL, phR, name):
+def run_frames(lib, structs, fx, phL, phR, name, py_gold):
     cfg = json.loads(str(fx["config"])); masks = mask_rows(fx)
     XL = np.ascontiguousarray(fx["XL"], np.complex64); XR = np.ascontiguousarray(fx["XR"], np.complex64)
     T = XL.shape[0]
     eng = Engine(lib, structs, cfg, phL, phR)
     keys = ("subL", "subR", "rearL", "rearR")
-    refs = {k: fx[k] for k in keys}                      # decompress the npz arrays once, not per access
-    n_clusters, places = fx["n_clusters"], fx["places"]
+    refs, n_clusters, places, _ = py_gold
     worst = {k: (0.0, -1) for k in keys}; bad_frames = []; first_bad = None
     n_bad, places_bad, place_err = 0, 0, 0.0
     cur = -1
@@ -243,8 +277,8 @@ def db(err, ref):
     return 20.0 * np.log10(max(np.sqrt((err ** 2).mean()), 1e-300) / np.sqrt((ref ** 2).mean()))
 
 
-def run_blocks(lib, structs, fx, phL, phR, name):
-    ref = fx["out6"]; n = len(ref)
+def run_blocks(lib, structs, fx, phL, phR, name, py_gold):
+    ref = py_gold[3]; n = len(ref)
     t0 = time.time(); y768 = stream(lib, structs, fx, phL, phR, 768); dt = time.time() - t0
     y1000 = stream(lib, structs, fx, phL, phR, 1000)
     ch = [0, 1, 4, 5]
@@ -276,8 +310,9 @@ def main():
     phL, phR = fn["phL"], fn["phR"]
     for name in ("spatial", "mask", "vehicle"):
         fx = np.load(os.path.join(args.fixtures, "stream_%s.npz" % name), allow_pickle=True)
-        run_frames(lib, structs, fx, phL, phR, name)
-        run_blocks(lib, structs, fx, phL, phR, name)
+        py_gold = python_ref(fx, phL, phR)
+        run_frames(lib, structs, fx, phL, phR, name, py_gold)
+        run_blocks(lib, structs, fx, phL, phR, name, py_gold)
     print("FAIL:", fails if fails else "none", "->", "ALL PASS" if not fails else "%d FAILED" % len(fails))
     return 1 if fails else 0
 

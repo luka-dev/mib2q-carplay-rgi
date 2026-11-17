@@ -12,16 +12,31 @@
  *      tools/stereo-upmix-render/scene_render_hook.c hook/audio/stereo_upmix.c \
  *      hook/audio/soundcheck.c \
  *      hook/audio/scene_engine_math.c hook/audio/scene_clusters.c hook/audio/scene_engine.c \
- *      hook/audio/scene_mask.c \
+ *      hook/audio/scene_mask.c hook/audio/scene_voc.c \
  *      -lm -lpthread -o build/scene_port/scene_render_hook
  *
  * Usage: scene_render_hook [--vehicle on] [--level off|normal|intense]
  *        [--mode scene|off] [--lfe off|assist] [--block 1..1024]
  *        [--alpha A] [--inst-alpha A] [--inst-gamma G] [--duck-depth D]
  *        [--rear-delay-ms MS] [--sigma-min S] [--side-lp-hz HZ] [--bleed-cancel K] [--front-keep-db DB]
- *        [--centre F] [--dynamics F]
- *        [--mask-blob masknet.bin] [--mask-rows rows.f32]
+ *        [--centre F] [--dynamics F] [--rear-floor-db DB] [--front-side-keep F] [--place-commit F]
+ *        [--gate 0|1] [--lookahead 0..8] [--mask-blob masknet.bin] [--mask-rows rows.f32] [--guard-trace out.f32]
+ *        [--gate-trace out.f32] [--vocal-attack 0..300] [--mask-worker 1]
  *        in.wav out.wav
+ *
+ * --guard-trace appends one float32 record [linked, rears-alone, centre-spill,
+ * tx_scale, centre_scale, bus2-held, last-bind-bus] per process call (the held
+ * state carried into the next call, sampled every `--block` frames): the cabin
+ * guard's reductions and the trims' caller-set scales, read from
+ * state._runtime after the call.  bus2-held is what centre bus 2 itself still
+ * asked of the linked events (its own required reduction after the spill),
+ * released but never applied (it feeds the centre trim); last-bind-bus is the
+ * bus that bound the last linked event in the call (0-7, 8 = a channel rail,
+ * 9 = the sub, -1 = none).  It is what upmix_dynamics.py turns into duty
+ * cycle, depth, per-bus attribution and modulation rate.
+ *
+ * --gate 0 turns the centre move's section gate off (A/B against the tree before
+ * the GUITAR round); --gate-trace writes the gate's own trace (above).
  *
  * Without --vehicle on this is the bare algorithm (what scene_upmix.py is compared with), not
  * what the car plays: --vehicle on applies spa_stereo_upmix_config_set_vehicle_scene() and the
@@ -39,8 +54,10 @@
  * Copyright (c) 2026 LuKa (@LuKa_dev)
  */
 #include "stereo_upmix.h"
+#include "scene_mask_worker.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -127,6 +144,25 @@ static void observe_rows(uint64_t pushed, const float *elig, const float *prot)
 }
 #endif
 
+static FILE *trace_file;    /* --guard-trace: float32 [linked, rears, spill, tx_scale, centre_scale, bus2, bus] per call */
+static FILE *gate_trace_file;
+
+/* Deterministic offline worker: compute on submit; receive is still one
+ * boundary later, exactly the minimum production-mailbox delay. No thread,
+ * sleeps or scheduling assumptions; useful for onset/alignment measurements. */
+static int offline_worker_submit(void *context, uint32_t generation,
+                                  uint32_t sequence, const float *input)
+{
+    struct spa_scene_mask_worker *worker = context;
+    const int accepted = worker->provider.submit(context, generation, sequence, input);
+    if (accepted) (void)spa_scene_mask_worker_step(worker);
+    return accepted;
+}
+/* --gate-trace: float32 [gate_g, gate_state, e_dif, e_sum] per process call: the centre
+ * move's section gate (scene_engine.c centre_vocal) read from state._runtime._scene after
+ * the call.  gate_g 1 = the full move, 0 = held phantom for the section; e_dif/e_sum are
+ * the smoothed voc-minus-other contrast and ownership sum the latch decides on. */
+
 static int parse_float(const char *text, float *value)
 {
     char *end = 0;
@@ -153,6 +189,10 @@ int main(int argc, char **argv)
     FILE *in = NULL, *out = NULL;
     long total, done = 0, block = 768;
     int i, n_paths = 0, status, vehicle = 0;
+    float vocal_attack_ms = -1.0f;
+    int mask_worker = 0;
+    static struct spa_scene_mask_worker worker;
+    static struct spa_scene_mask_provider worker_provider;
 
     spa_stereo_upmix_default_config(&config);
     config.backend = SPA_STEREO_UPMIX_SCENE;
@@ -199,6 +239,21 @@ int main(int argc, char **argv)
                 return 1;
             }
             blob_path = v;
+        } else if (!strcmp(a, "--voc-blob")) {               /* the vocal net (scene_voc.h, SCNSPLT1): one shared trunk and vocal tail */
+            static struct scene_voc vocnet;
+            static unsigned char vblob[SVOC_BLOB_BYTES + 1];
+            FILE *f = fopen(v, "rb");
+            size_t got = f ? fread(vblob, 1, sizeof vblob, f) : 0;
+
+            if (f) fclose(f);
+            if (scene_voc_init(&vocnet, vblob, got) != 0) {
+                fprintf(stderr, "error: %s is not a %u-byte %s blob of this build's widths\n", v, (unsigned)SVOC_BLOB_BYTES, SVOC_MAGIC);
+                return 1;
+            }
+            spa_stereo_upmix_config_set_scene_voc(&config, &vocnet);
+        } else if (!strcmp(a, "--voc-one-shot")) {            /* after --voc-blob: the vocal net's run in one control (scene_voc.h) */
+            if (!config.scene_voc || strcmp(v, "1")) goto usage;
+            scene_voc_set_one_shot(config.scene_voc, 1);
         } else if (!strcmp(a, "--mask-rows")) {
 #ifdef SPA_STEREO_UPMIX_TESTING
             rows_file = fopen(v, "wb");
@@ -208,6 +263,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "error: --mask-rows needs a -DSPA_STEREO_UPMIX_TESTING build\n");
             return 2;
 #endif
+        } else if (!strcmp(a, "--guard-trace")) {
+            trace_file = fopen(v, "wb");
+            if (!trace_file) { fprintf(stderr, "error: cannot create %s: %s\n", v, strerror(errno)); return 1; }
+        } else if (!strcmp(a, "--gate-trace")) {
+            gate_trace_file = fopen(v, "wb");
+            if (!gate_trace_file) { fprintf(stderr, "error: cannot create %s: %s\n", v, strerror(errno)); return 1; }
         } else if (!parse_float(v, &x)) {
             goto usage;
         } else if (!strcmp(a, "--alpha")) {
@@ -232,6 +293,23 @@ int main(int argc, char **argv)
             spa_stereo_upmix_config_set_scene_centre(&config, x);
         } else if (!strcmp(a, "--dynamics")) {
             spa_stereo_upmix_config_set_scene_dynamics(&config, x);
+        } else if (!strcmp(a, "--rear-floor-db")) {
+            spa_stereo_upmix_config_set_scene_rear_floor_db(&config, x);
+        } else if (!strcmp(a, "--front-side-keep")) {
+            spa_stereo_upmix_config_set_scene_front_side_keep(&config, x);
+        } else if (!strcmp(a, "--place-commit")) {
+            spa_stereo_upmix_config_set_scene_place_commit(&config, x);
+        } else if (!strcmp(a, "--gate")) {
+            spa_stereo_upmix_config_set_scene_centre_gate(&config, x);
+        } else if (!strcmp(a, "--lookahead")) {              /* controls of mask look-ahead (stereo_upmix.h scene_lookahead) */
+            if (!isfinite(x) || x < 0.0f || x > SPA_SCENE_LOOKAHEAD_MAX || floorf(x) != x) goto usage;
+            spa_stereo_upmix_config_set_scene_lookahead(&config, (uint32_t)x);
+        } else if (!strcmp(a, "--vocal-attack")) {
+            if (!isfinite(x) || x < 0.0f || x > 300.0f) goto usage;
+            vocal_attack_ms = x;
+        } else if (!strcmp(a, "--mask-worker")) {
+            if (x != 1.0f) goto usage;
+            mask_worker = 1;
         } else {
             goto usage;
         }
@@ -246,7 +324,19 @@ int main(int argc, char **argv)
     if (!in) { fprintf(stderr, "error: cannot open %s: %s\n", paths[0], strerror(errno)); return 1; }
     total = open_stereo_wav(in);
     if (total < 0) return 1;
+    if (mask_worker) {
+        if (spa_scene_mask_worker_start_voc(&worker, config.scene_mask_blob, config.scene_voc,
+                1u, SPA_SCENE_MASK_WORKER_NO_THREAD)) {
+            fprintf(stderr, "error: --mask-worker requires a valid mask or split blob\n"); return 1;
+        }
+        worker_provider = worker.provider;
+        worker_provider.submit = offline_worker_submit;
+        spa_stereo_upmix_config_set_scene_mask_provider(&config, &worker_provider);
+        config.scene_mask_blob = NULL;
+    }
     status = spa_stereo_upmix_init(&state, &config);
+    if (status == SPA_STEREO_UPMIX_OK && vocal_attack_ms >= 0.0f)
+        scene_engine_set_vocal_attack_ms(&state._runtime._scene, vocal_attack_ms);
     if (status != SPA_STEREO_UPMIX_OK) {
         fprintf(stderr, "error: upmixer initialisation failed (%d)\n", status);
         return 1;
@@ -263,12 +353,40 @@ int main(int argc, char **argv)
         for (s = 0; s < frames * 2; s++) pcm2[s] = (int16_t)rd16(in_bytes + 2 * s);
         status = spa_stereo_upmix_process_s16(&state, pcm2, frames, pcm6, frames);
         if (status != SPA_STEREO_UPMIX_OK) { fprintf(stderr, "error: upmixer failed (%d)\n", status); return 1; }
+        if (trace_file) {
+            const float rec[7] = { state._runtime._guard_reduction[0],
+                                   state._runtime._guard_reduction[1],
+                                   state._runtime._guard_reduction[2],
+                                   1.0f - state._runtime._tx_trim,
+                                   1.0f - state._runtime._centre_trim,
+                                   state._runtime._guard_reduction[3],
+                                   state._runtime._guard_reduction[0] > 0.0f
+                                       ? state._runtime._guard_reduction[4] : -1.0f };
+
+            if (fwrite(rec, sizeof rec, 1, trace_file) != 1) {
+                fprintf(stderr, "error: cannot write the guard trace\n");
+                return 1;
+            }
+        }
+        if (gate_trace_file) {
+            const float grec[4] = { state._runtime._scene.gate_g,
+                                    (float)state._runtime._scene.gate_state,
+                                    state._runtime._scene.e_dif,
+                                    state._runtime._scene.e_sum };
+
+            if (fwrite(grec, sizeof grec, 1, gate_trace_file) != 1) {
+                fprintf(stderr, "error: cannot write the gate trace\n");
+                return 1;
+            }
+        }
         for (s = 0; s < frames * 6; s++) wr16(out_bytes + 2 * s, (uint16_t)pcm6[s]);
         if (fwrite(out_bytes, 12, frames, out) != frames) { fprintf(stderr, "error: cannot write %s\n", paths[1]); return 1; }
         done += (long)frames;
     }
     if (fclose(out)) { fprintf(stderr, "error: cannot finish %s\n", paths[1]); return 1; }
     fclose(in);
+    if (trace_file && fclose(trace_file)) { fprintf(stderr, "error: cannot finish the guard trace\n"); return 1; }
+    if (gate_trace_file && fclose(gate_trace_file)) { fprintf(stderr, "error: cannot finish the gate trace\n"); return 1; }
 #ifdef SPA_STEREO_UPMIX_TESTING
     if (rows_file && fclose(rows_file)) { fprintf(stderr, "error: cannot finish the mask rows\n"); return 1; }
     if (!rows_cadence_ok) { fprintf(stderr, "error: mask control boundaries off the 256 + 512 r cadence\n"); return 1; }
@@ -282,7 +400,7 @@ int main(int argc, char **argv)
             "rear_delay_ms=%.2f sigma_min=%.3f side_lp_hz=%.0f bleed_cancel=%.3f\n%s\n",
             total, (double)total / 48000.0,
             state.config.backend == SPA_STEREO_UPMIX_SCENE ? "scene" : "off", block,
-            state.config.backend == SPA_STEREO_UPMIX_SCENE ? (int)SPA_SCENE_LATENCY_FRAMES : 0,
+            state.config.backend == SPA_STEREO_UPMIX_SCENE ? (int)spa_stereo_upmix_scene_latency_frames(&state.config) : 0,
             state.config.lfe_enabled ? "assist" : "off", blob_path ? blob_path : "none",
             (unsigned)state.config.front_gain_q15,
             (double)state._runtime._scene.cfg.alpha, (double)state._runtime._scene.cfg.inst_alpha,
@@ -294,7 +412,8 @@ int main(int argc, char **argv)
 usage:
     fprintf(stderr, "usage: %s [--vehicle on] [--level off|normal|intense] [--mode scene|off] [--lfe off|assist] [--block 1..1024] "
             "[--alpha A] [--inst-alpha A] [--inst-gamma G] [--duck-depth D] [--rear-delay-ms MS] "
-            "[--sigma-min S] [--side-lp-hz HZ] [--bleed-cancel K] [--front-keep-db DB] [--centre F] [--dynamics F] [--mask-blob masknet.bin] "
-            "[--mask-rows rows.f32] in.wav out.wav\n", argv[0]);
+            "[--sigma-min S] [--side-lp-hz HZ] [--bleed-cancel K] [--front-keep-db DB] [--centre F] [--dynamics F] "
+            "[--rear-floor-db DB] [--front-side-keep F] [--place-commit F] [--gate 0|1] [--lookahead 0..8] [--mask-blob masknet.bin] [--voc-blob vocnet.bin] "
+            "[--mask-rows rows.f32] [--guard-trace out.f32] [--gate-trace out.f32] [--vocal-attack 0..300] [--mask-worker 1] in.wav out.wav\n", argv[0]);
     return 2;
 }

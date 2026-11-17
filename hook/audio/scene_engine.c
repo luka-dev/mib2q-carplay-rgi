@@ -102,6 +102,7 @@ int scene_engine_init(struct scene_state *s, const struct scene_config *cfg)
     s->a_irel = scene_ema_alpha(cfg->inst_release_ms, H);
     s->a_long = cfg->inst_long_tau_s > 0.0f ? scene_ema_alpha(cfg->inst_long_tau_s * 1000.0f, H) : 0.0f;
     s->a_datt = scene_ema_alpha(cfg->duck_attack_ms, H);
+    s->a_vatt = s->a_datt;
     s->a_drel = scene_ema_alpha(cfg->duck_release_ms, H);
     s->a_anc_meas = scene_ema_alpha(1000.0f, H);
     s->a_anc_att  = scene_ema_alpha(300.0f, H);
@@ -144,6 +145,10 @@ int scene_engine_init(struct scene_state *s, const struct scene_config *cfg)
         if (s->blen < 0) s->blen = 0;
         if (s->blen > SCENE_DELAY_MAX) return -1;
     }
+    s->tx_scale = 1.0f;
+    s->centre_scale = 1.0f;
+    s->gate_on = 1;                                             /* the section gate (caller may disable; see reset_state) */
+    for (k = 0; k < SCENE_BINS + 3; k++) s->tx_top[k] = 1.0f;       /* the caller shapes it (stereo_upmix.c) */
     scene_rfft1024(s->window, s->XL, s->fft_scratch);                          /* builds the FFT tables before the audio thread */
     scene_engine_reset_state(s);
     return 0;
@@ -166,6 +171,14 @@ void scene_engine_reset_state(struct scene_state *s)
     s->delay_front = delay_front;
     s->blen = blen;
     s->anchor[0] = s->anchor[1] = s->anchor[2] = 1.0f;
+    /* the section gate (centre_vocal): the memset above cleared it like every smoother; the derived
+     * constants are rebuilt and it starts open and idle, seeded from the first control.  gate_on sits
+     * before PL on purpose: a caller-set switch that survives a reset (like centre_scale). */
+    s->a_gate = scene_ema_alpha(SCENE_GATE_TAU_MS, (int)SCENE_HOP);
+    s->gate_g = 1.0f; s->gate_state = 1; s->gate_cnt = 0; s->e_dif = 0.0f; s->e_sum = 0.0f;
+    s->gate_enter = (int)(SCENE_GATE_ENTER_S * (float)SCENE_SR / (float)SCENE_HOP);
+    s->gate_leave = (int)(SCENE_GATE_LEAVE_S * (float)SCENE_SR / (float)SCENE_HOP);
+    s->gate_slew = (float)SCENE_HOP / (SCENE_GATE_FADE_S * (float)SCENE_SR);
 }
 
 void scene_engine_reset(struct scene_state *s)
@@ -173,16 +186,27 @@ void scene_engine_reset(struct scene_state *s)
     s->pending_reset = 1;
 }
 
+void scene_engine_set_vocal_attack_ms(struct scene_state *s, float ms)
+{
+    if (s && isfinite(ms) && ms >= 0.0f && ms <= 300.0f)
+        s->a_vatt = scene_ema_alpha(ms, SCENE_HOP);
+}
+
 /* ----------------------------------------------------------------------------- masks */
 void scene_engine_clear_mask(struct scene_state *s)
 {
     s->have_mask = 0;
     s->have_voc = 0;
+    s->centre_on = 0;
+    s->voc_band = 0.0f;
     /* off = the smoothers of a stream that never had a mask: the next set_mask starts them from 0 */
     memset(s->e_inst, 0, sizeof s->e_inst);
     memset(s->e_long, 0, sizeof s->e_long);
     memset(s->d_prot, 0, sizeof s->d_prot);
     memset(s->e_voc, 0, sizeof s->e_voc);
+    /* the gate is centre state like e_voc: without rows it is inert, and the next stream re-seeds */
+    s->gate_g = 1.0f; s->gate_state = 1; s->gate_cnt = 0; s->e_dif = 0.0f; s->e_sum = 0.0f;
+    s->gate_seeded = 0;
 }
 
 void scene_engine_set_mask(struct scene_state *s, const float *elig, const float *prot, int mask_bins)
@@ -209,13 +233,20 @@ void scene_engine_set_mask(struct scene_state *s, const float *elig, const float
     s->have_mask = 1;
 }
 
-void scene_engine_set_vocal(struct scene_state *s, const float *voc, int mask_bins, float frac)
+void scene_engine_set_vocal(struct scene_state *s, const float *voc, const float *oth, const float *own,
+                            int mask_bins, float frac)
 {
     int i;
     s->centre_frac = frac > 0.0f ? (frac < 1.0f ? frac : 1.0f) : 0.0f;
     s->have_voc = voc && mask_bins == s->mask_bins;
     if (s->have_voc)
-        for (i = 0; i < mask_bins; i++) s->voc_row[i] = voc[i];
+        for (i = 0; i < mask_bins; i++) {
+            s->voc_row[i] = voc[i];
+            /* a provider that has not caught up (NULL rows): own = voc keeps the ownership sum at
+             * voc <= 1, under SCENE_GATE_SHUT_SUM, so the gate is inert and the move is as before */
+            s->oth_row[i] = oth ? oth[i] : 0.0f;
+            s->own_row[i] = own ? own[i] : voc[i];
+        }
 }
 
 /* ----------------------------------------------------------------------------- one frame (_engine loop body)
@@ -230,7 +261,7 @@ void scene_engine_set_vocal(struct scene_state *s, const float *voc, int mask_bi
 typedef char scene_scratch_fits[6 * SCENE_BINS4 + 4 <= 4 * SCENE_NFFT ? 1 : -1];
 
 struct frame_scratch { float *PN, *PS, *w_member, *q_b, *a_scale, *pc_eff; };   /* [SCENE_BINS4] each */
-struct frame_ctx { int unmix, inst_on, prot_on, gamma_on; float eps_bin; };
+struct frame_ctx { int unmix, inst_on, prot_on, gamma_on; float eps_bin, m; };
 
 /* statistics: 43 ms (Wiener scalar, slow pan), 8 ms (fast pan), 300 ms (direction); *bmax folds max(fPL + fPR) */
 static inline void stats_quad(struct scene_state *s, const scene_cpx *XL, const scene_cpx *XR, int k, int n, int first, scene_v4 *bmax)
@@ -342,6 +373,13 @@ static inline scene_v4 pow_lanes(scene_v4 e, const float *gamma, int n)
     return e;
 }
 
+/* smoothstep on [lo, hi] using precomputed 1 / (hi - lo) so ARMv7 NEON avoids four scalar vdiv.f32 per step */
+static inline scene_v4 commit_smoothstep(scene_v4 x, float lo, float inv_span)
+{
+    const scene_v4 t = v4_clip01(v4_mul(v4_sub(x, v4_s(lo)), v4_s(inv_span)));
+    return v4_mul(v4_mul(t, t), v4_sub(v4_s(3.0f), v4_mul(v4_s(2.0f), t)));
+}
+
 /* per-bin output: the direction (and the fast protection weight) must be the bin's own, otherwise a centred
  * drum bin inside a guitar-dominated group is projected onto the guitar's direction and transferred behind.
  * Direction for the residual from the long statistics (tau_dir): ambience exists only relative to an
@@ -351,11 +389,15 @@ static inline void output_quad(struct scene_state *s, const struct frame_scratch
 {
     const struct scene_config *cfg = &s->cfg;
     const scene_v4 one = v4_s(1.0f), half = v4_s(0.5f), zero = v4_zero(), cold = v4_ld_n(s->cold_bin + k, n);
+    /* the transfers (what is taken OUT of the front) fade out above 6 kHz: the top stays with the front
+     * tweeters, and the rear has it from the air term, which is a copy.  The ambient layer keeps cold. */
+    const scene_v4 coldt = v4_mul(cold, v4_ld_n(s->tx_top + k, n));
     const scene_v4 hp = v4_ld_n(s->hp + k, n);
     scene_v4 Lr, Li, Rr, Ri, dpl, dpr, dcr, dci, pn, Rt, ab, bb, th, pnb, psb, W, sn, cs;
     scene_v4 emr, emi, tr, ti, ur, ui, w_perm, q, alpha_b, w_bin, w_front, D, omD, omDo, a_r, a_f, g_r, cL, cR;
     scene_v4 objLr, objLi, objRr, objRi, subLr, subLi, subRr, subRi, instLr, instLi, instRr, instRi;
-    scene_v4 ambLr, ambLi, ambRr, ambRi, phLr, phLi, phRr, phRi, air, GA, rearLr, rearLi, rearRr, rearRi, t1, t2, br, bi;
+    scene_v4 ambLr, ambLi, ambRr, ambRi, ambAirLr, ambAirLi, ambAirRr, ambAirRi, amb_cold;
+    scene_v4 phLr, phLi, phRr, phRi, air, GA, rearLr, rearLi, rearRr, rearRi, t1, t2, br, bi;
 
     v4_ld2_n((const float *)(XL + k), n, &Lr, &Li);
     v4_ld2_n((const float *)(XR + k), n, &Rr, &Ri);
@@ -379,7 +421,24 @@ static inline void output_quad(struct scene_state *s, const struct frame_scratch
 
     w_perm = v4_ld_n(s->w_hold + k, n);
     q = v4_ld_n(s->q_hold + k, n);
-    alpha_b = v4_mul(v4_s(cfg->alpha), v4_ld_n(s->a_hold + k, n));
+    {
+        scene_v4 ah = v4_ld_n(s->a_hold + k, n);
+        /* INTENSE off-centre placement commitment: admitted places already passed 1.5 s dwell and
+         * algebraic centre cancellation (sr == 0 on L == R), but front_floor = 0.20 caps w_hold near
+         * mass / (0.20 + mass) ~= 0.30..0.55 on multi-instrument mixes, leaving coherent front copies
+         * inside Haas fusion against the 5.2 ms delayed rear doors.  Commit admitted w_perm (capped at
+         * 0.92) and moderate-pan a_hold smoothly upward; NORMAL keeps place_commit == 0 bit-for-bit. */
+        if (s->place_commit > 0.0f) {
+            const scene_v4 pc_amt = v4_s(s->place_commit);
+            const scene_v4 wc = v4_mul(v4_s(0.92f), commit_smoothstep(w_perm, 0.08f, 3.84615385f));
+            const scene_v4 w_hi = v4_sel(v4_gt(wc, w_perm), wc, w_perm);
+            const scene_v4 ah_c = commit_smoothstep(ah, 0.15f, 2.0f);
+            const scene_v4 ah_hi = v4_sel(v4_gt(ah_c, ah), ah_c, ah);
+            w_perm = v4_ema(w_perm, pc_amt, w_hi);
+            ah = v4_ema(ah, pc_amt, ah_hi);
+        }
+        alpha_b = v4_mul(v4_s(cfg->alpha), ah);
+    }
     if (fc->unmix) {
         w_bin = w_perm;                                         /* the centre is removed algebraically; no pan gate needed */
     } else {
@@ -408,8 +467,8 @@ static inline void output_quad(struct scene_state *s, const struct frame_scratch
     /* the place transfers may duck deeper (duck_obj_ratio > 1) to keep a protected hard-panned source
      * in front; at the default 1 this is omD */
     omDo = v4_sub(one, v4_min(one, v4_mul(v4_s(cfg->duck_obj_ratio), D)));
-    a_r = v4_mul(v4_mul(v4_mul(alpha_b, w_bin), omDo), cold);
-    a_f = v4_mul(v4_mul(v4_mul(alpha_b, w_front), omDo), cold);
+    a_r = v4_mul(v4_mul(v4_mul(alpha_b, w_bin), omDo), coldt);
+    a_f = v4_mul(v4_mul(v4_mul(alpha_b, w_front), omDo), coldt);
     g_r = cfg->energy_conserving ? v4_conserving(a_r) : a_r;   /* rear gain sqrt(1 - (1 - a)^2) (13.2 item 3) */
     /* object: widened constant-power image per group, coherent, undecorrelated */
     cL = v4_sqrt(v4_mul(v4_sub(one, q), half));
@@ -463,7 +522,8 @@ static inline void output_quad(struct scene_state *s, const struct frame_scratch
     /* semantic stage: the instrument part of what is still in front (external eligibility mask), at the cell's own pan */
     instLr = instLi = instRr = instRi = zero;
     if (fc->inst_on) {
-        scene_v4 e_now = v4_clip01(v4_gather_n(s->elig_row, s->mbin + k, n)), ei, a_e, g_e, oLr, oLi, oRr, oRi;
+        scene_v4 e_now = v4_clip01(v4_gather_n(s->elig_row, s->mbin + k, n)), ei, a_e, g_e;
+        scene_v4 remLr, remLi, remRr, remRi, re, se;
         if (cfg->inst_thresh > 0.0f)
             e_now = v4_clip01(v4_div(v4_sub(e_now, v4_s(cfg->inst_thresh)), v4_s(1.0f - cfg->inst_thresh)));
         if (fc->gamma_on)
@@ -476,16 +536,44 @@ static inline void output_quad(struct scene_state *s, const struct frame_scratch
         ei = v4_ld_n(s->e_inst + k, n);
         ei = v4_ema(ei, v4_sel(v4_gt(e_now, ei), v4_s(s->a_iatt), v4_s(s->a_irel)), e_now);
         v4_st_n(s->e_inst + k, ei, n);
-        /* the object is the masked part O = e * front; the conserving gains come from the constant fraction,
-         * NOT from alpha*e (sqrt(1-(1-a e)^2) ~ sqrt(2 a e) would amplify every small eligibility) */
-        a_e = v4_mul(v4_mul(v4_mul(v4_s(cfg->inst_alpha), omD), cold), hp);
+        /* Keep rear gain re = g_e * ei O(ei) so weak mask residuals are not amplified, while
+         * reducing front subtraction to se = 1 - sqrt(1 - re^2) because the unmasked (1 - ei)
+         * and residual (1 - a_e)*ei front parts are collinear in the same STFT bin. */
+        a_e = v4_mul(v4_mul(v4_mul(v4_s(cfg->inst_alpha), omD), coldt), hp);
         g_e = cfg->energy_conserving ? v4_conserving(a_e) : a_e;
-        oLr = v4_mul(v4_sub(Lr, subLr), ei); oLi = v4_mul(v4_sub(Li, subLi), ei);
-        oRr = v4_mul(v4_sub(Rr, subRr), ei); oRi = v4_mul(v4_sub(Ri, subRi), ei);
-        instLr = v4_mul(oLr, g_e); instLi = v4_mul(oLi, g_e);
-        instRr = v4_mul(oRr, g_e); instRi = v4_mul(oRi, g_e);
-        subLr = v4_add(subLr, v4_mul(oLr, a_e)); subLi = v4_add(subLi, v4_mul(oLi, a_e));
-        subRr = v4_add(subRr, v4_mul(oRr, a_e)); subRi = v4_add(subRi, v4_mul(oRi, a_e));
+        remLr = v4_sub(Lr, subLr); remLi = v4_sub(Li, subLi);
+        remRr = v4_sub(Rr, subRr); remRi = v4_sub(Ri, subRi);
+        {
+            scene_v4 ei_use = ei;
+            /* Off-centre semantic commitment (INTENSE): commit mid-eligibility off-centre bins
+             * (43 ms power balance bal = |PL - PR| / (PL + PR)) past the +10 dB rear precedence
+             * threshold while tapering strongly coherent centred bins (psi = 2 Re(C) / (PL + PR) -> 1)
+             * so centred vocals/drums do not leak behind or drain front_anchor headroom. */
+            if (s->place_commit > 0.0f) {
+                const scene_v4 pl4 = v4_ld_n(s->PL + k, n), pr4 = v4_ld_n(s->PR + k, n);
+                scene_v4 cr4, ci4;
+                v4_ld2_n((const float *)(s->C + k), n, &cr4, &ci4);
+                {
+                    const scene_v4 inv_p = v4_div(one, v4_add(v4_add(pl4, pr4), v4_s(1e-12f)));
+                    const scene_v4 bal = v4_mul(v4_abs(v4_sub(pl4, pr4)), inv_p);
+                    const scene_v4 psi = v4_mul(v4_mul(v4_s(2.0f), cr4), inv_p);
+                    const scene_v4 off_w = commit_smoothstep(bal, 0.20f, 3.84615385f);
+                    const scene_v4 ctr_keep = v4_sub(one, v4_mul(v4_s(0.68f), commit_smoothstep(psi, 0.80f, 6.66666651f)));
+                    const scene_v4 ei_sharp = v4_mul(v4_s(0.95f), commit_smoothstep(ei, 0.24f, 3.57142854f));
+                    const scene_v4 ei_off = v4_sel(v4_gt(ei_sharp, ei), v4_ema(ei, off_w, ei_sharp), ei);
+                    const scene_v4 ei_tgt = v4_mul(ei_off, ctr_keep);
+                    ei_use = v4_ema(ei, v4_s(s->place_commit), ei_tgt);
+                }
+            }
+            re = v4_mul(g_e, ei_use);
+        }
+        se = cfg->energy_conserving
+            ? v4_sub(one, v4_sqrt(v4_max0(v4_sub(one, v4_mul(re, re)))))
+            : v4_mul(a_e, ei);
+        instLr = v4_mul(remLr, re); instLi = v4_mul(remLi, re);
+        instRr = v4_mul(remRr, re); instRi = v4_mul(remRi, re);
+        subLr = v4_add(subLr, v4_mul(remLr, se)); subLi = v4_add(subLi, v4_mul(remLi, se));
+        subRr = v4_add(subRr, v4_mul(remRr, se)); subRi = v4_add(subRi, v4_mul(remRi, se));
     }
     /* ambient: the residual as the room, decorrelated between Ls and Rs */
     GA = v4_ld_n(s->GA + k, n);
@@ -504,18 +592,26 @@ static inline void output_quad(struct scene_state *s, const struct frame_scratch
         ambRr = v4_sel(ss, v4_neg(ambRr), ambRr);
         ambRi = v4_sel(ss, v4_neg(ambRi), ambRi);
     }
-    /* rear = obj + inst + ((amb + air L) ph) surround cold */
+    /* rear = obj + inst + ((amb + air L) ph) surround amb_cold:
+     * amb and air subtract nothing from L/R, so INTENSE decouples them from s->anchor (amb_uncold -> 1)
+     * while NORMAL keeps amb_cold == cold bit-for-bit. */
+    amb_cold = s->amb_uncold >= 1.0f ? v4_s(fc->m)
+        : (s->amb_uncold > 0.0f ? v4_ema(cold, v4_s(s->amb_uncold), v4_s(fc->m)) : cold);
     v4_cmul(ambLr, ambLi, phLr, phLi, &t1, &t2);
     v4_cmul(v4_mul(Lr, air), v4_mul(Li, air), phLr, phLi, &br, &bi);
-    rearLr = v4_add(v4_add(objLr, instLr), v4_mul(v4_mul(v4_add(t1, br), v4_s(cfg->surround)), cold));
-    rearLi = v4_add(v4_add(objLi, instLi), v4_mul(v4_mul(v4_add(t2, bi), v4_s(cfg->surround)), cold));
+    ambAirLr = v4_mul(v4_mul(v4_add(t1, br), v4_s(cfg->surround)), amb_cold);
+    ambAirLi = v4_mul(v4_mul(v4_add(t2, bi), v4_s(cfg->surround)), amb_cold);
+    rearLr = v4_add(v4_add(objLr, instLr), ambAirLr);
+    rearLi = v4_add(v4_add(objLi, instLi), ambAirLi);
     v4_cmul(ambRr, ambRi, phRr, phRi, &t1, &t2);
     v4_cmul(v4_mul(Rr, air), v4_mul(Ri, air), phRr, phRi, &br, &bi);
-    rearRr = v4_add(v4_add(objRr, instRr), v4_mul(v4_mul(v4_add(t1, br), v4_s(cfg->surround)), cold));
-    rearRi = v4_add(v4_add(objRi, instRi), v4_mul(v4_mul(v4_add(t2, bi), v4_s(cfg->surround)), cold));
+    ambAirRr = v4_mul(v4_mul(v4_add(t1, br), v4_s(cfg->surround)), amb_cold);
+    ambAirRi = v4_mul(v4_mul(v4_add(t2, bi), v4_s(cfg->surround)), amb_cold);
+    rearRr = v4_add(v4_add(objRr, instRr), ambAirRr);
+    rearRi = v4_add(v4_add(objRi, instRi), ambAirRi);
     if (cfg->wide_pair) {
         const scene_v4 w_prot = fc->prot_on ? v4_sub(one, v4_ld_n(s->d_prot + k, n)) : omD;
-        const scene_v4 wg = v4_mul(v4_mul(v4_mul(v4_mul(v4_s(cfg->wide_pair_alpha), v4_gather_n(wide, s->group + k, n)), hp), cold), w_prot);
+        const scene_v4 wg = v4_mul(v4_mul(v4_mul(v4_mul(v4_s(cfg->wide_pair_alpha), v4_gather_n(wide, s->group + k, n)), hp), coldt), w_prot);
         const scene_v4 gr = v4_conserving(wg);
         const scene_v4 remLr = v4_sub(Lr, subLr), remLi = v4_sub(Li, subLi);
         const scene_v4 remRr = v4_sub(Rr, subRr), remRi = v4_sub(Ri, subRi);
@@ -524,12 +620,36 @@ static inline void output_quad(struct scene_state *s, const struct frame_scratch
         subLr = v4_add(subLr, v4_mul(remLr, wg)); subLi = v4_add(subLi, v4_mul(remLi, wg));
         subRr = v4_add(subRr, v4_mul(remRr, wg)); subRi = v4_add(subRi, v4_mul(remRi, wg));
     }
-    if (cfg->bleed_cancel > 0.0f && s->blen == 0) {
-        const scene_v4 bc = v4_mul(v4_s(cfg->bleed_cancel), hp);
-        rearLr = v4_sub(rearLr, v4_mul(v4_sub(Lr, subLr), bc));
-        rearLi = v4_sub(rearLi, v4_mul(v4_sub(Li, subLi), bc));
-        rearRr = v4_sub(rearRr, v4_mul(v4_sub(Rr, subRr), bc));
-        rearRi = v4_sub(rearRi, v4_mul(v4_sub(Ri, subRi), bc));
+    /* INTENSE keeps the front's width: where a bin gives up more of its Side (L - R) than of its Mid
+     * (the unmix and the wide pairs take the difference of the channels and leave their sum), the Side
+     * taken is bounded at 1 - front_side_keep, and the rear's transferred Side comes down with it on the
+     * constant-power circle.  The bound is never under the Mid's own fraction: a part that leaves whole
+     * (a hard-panned place gives up Mid and Side alike) is not touched.  Bounding the Side alone left
+     * such a part in the front as an anti-phase pair: a left-only instrument reappeared inverted in R. */
+    if (s->front_side_keep > 0.0f) {
+        const scene_v4 inSr  = v4_mul(half, v4_sub(Lr, Rr)),       inSi  = v4_mul(half, v4_sub(Li, Ri));
+        const scene_v4 inMr  = v4_mul(half, v4_add(Lr, Rr)),       inMi  = v4_mul(half, v4_add(Li, Ri));
+        const scene_v4 subMr = v4_mul(half, v4_add(subLr, subRr)), subMi = v4_mul(half, v4_add(subLi, subRi));
+        const scene_v4 subSr = v4_mul(half, v4_sub(subLr, subRr)), subSi = v4_mul(half, v4_sub(subLi, subRi));
+        const scene_v4 e_inS = v4_add(v4_add(v4_mul(inSr, inSr), v4_mul(inSi, inSi)), v4_s(1e-18f));
+        const scene_v4 e_inM = v4_add(v4_add(v4_mul(inMr, inMr), v4_mul(inMi, inMi)), v4_s(1e-18f));
+        const scene_v4 frac  = v4_div(v4_add(v4_mul(subSr, inSr), v4_mul(subSi, inSi)), e_inS);
+        const scene_v4 fracM = v4_clip01(v4_div(v4_add(v4_mul(subMr, inMr), v4_mul(subMi, inMi)), e_inM));
+        const scene_v4 keep_a = v4_s(1.0f - s->front_side_keep);
+        const scene_v4 max_a = v4_sel(v4_gt(fracM, keep_a), fracM, keep_a);
+        const scene_m4 over  = v4_gt(frac, max_a);
+        const scene_v4 s_scl = v4_sel(over, v4_div(max_a, v4_add(v4_max0(frac), v4_s(1e-6f))), one);
+        const scene_v4 r_rat = v4_sel(over, v4_min(one, v4_div(v4_conserving(max_a),
+                                      v4_add(v4_conserving(v4_clip01(frac)), v4_s(1e-6f)))), one);
+        const scene_v4 trLr  = v4_sub(rearLr, ambAirLr), trLi = v4_sub(rearLi, ambAirLi);
+        const scene_v4 trRr  = v4_sub(rearRr, ambAirRr), trRi = v4_sub(rearRi, ambAirRi);
+        const scene_v4 trMr  = v4_mul(half, v4_add(trLr, trRr)), trMi = v4_mul(half, v4_add(trLi, trRi));
+        const scene_v4 trSr  = v4_mul(v4_mul(half, v4_sub(trLr, trRr)), r_rat);
+        const scene_v4 trSi  = v4_mul(v4_mul(half, v4_sub(trLi, trRi)), r_rat);
+        rearLr = v4_add(ambAirLr, v4_add(trMr, trSr)); rearLi = v4_add(ambAirLi, v4_add(trMi, trSi));
+        rearRr = v4_add(ambAirRr, v4_sub(trMr, trSr)); rearRi = v4_add(ambAirRi, v4_sub(trMi, trSi));
+        subLr  = v4_add(subMr, v4_mul(subSr, s_scl));  subLi  = v4_add(subMi, v4_mul(subSi, s_scl));
+        subRr  = v4_sub(subMr, v4_mul(subSr, s_scl));  subRi  = v4_sub(subMi, v4_mul(subSi, s_scl));
     }
     v4_st2_n((float *)(s->subL + k), subLr, subLi, n);
     v4_st2_n((float *)(s->subR + k), subRr, subRi, n);
@@ -590,16 +710,43 @@ static void front_anchor(struct scene_state *s, const scene_cpx *XL, const scene
  * kept. Runs after the front anchor: the anchor measures the rear transfers only. The amp's own centre
  * (derived from L + R) gets correspondingly less of the vocal.
  * ponytail: per-bin scalar loop plus one inverse FFT per hop; NEON lanes if the realtime budget gets tight. */
+/* The centre takes the voice up to here and leaves the top in L/R.  The net calls every centred sibilant,
+ * hat and cymbal "voice", so without a ceiling the centre held most of a song's 6-16 kHz (on one song the
+ * front L/R kept -8.1 dB of it and C -1.3 dB), and the centre's tweeter path is far weaker than the front
+ * doors' and A-pillars': the top was heard cut. */
+#ifndef SCENE_CENTRE_TOP_LO
+#define SCENE_CENTRE_TOP_LO 4000.0f
+#define SCENE_CENTRE_TOP_HI 6000.0f
+#endif
+/* The section gate (GUITAR round): per frame, the same power-weighted band sums that make voc_band
+ * also make the voc-minus-other contrast and the ownership sum; both EMAs run at 1 s and are seeded
+ * from the first control (a rock opener must not start with 3 s of un-gated move).  The latch is
+ * integer counters, no per-bin cost; the amount slews so a section change is a fade.  When the gate
+ * is shut w = 0 and the centre bus sees the phantom voice (0.808 M), never the partial move that the
+ * centre trim (stereo_upmix.c) identified as bus 2's worst case: the gate's steady states are full
+ * and off, like the trim's. */
 static void centre_vocal(struct scene_state *s, const scene_cpx *XL, const scene_cpx *XR)
 {
+    float voc_num = 0.0f, voc_den = 0.0f, oth_num = 0.0f, own_num = 0.0f;
     int k;
     for (k = 0; k < s->F; k++) {
         float v = s->voc_row[s->mbin[k]], ev = s->e_voc[k], psi, w, g, mr, mi;
         v = v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f;
-        ev += (v > ev ? s->a_datt : s->a_drel) * (v - ev);
+        ev += (v > ev ? s->a_vatt : s->a_drel) * (v - ev);
         s->e_voc[k] = ev;
+        if (s->freqs[k] >= 220.0f && s->freqs[k] <= 6000.0f) {
+            const float p = s->PL[k] + s->PR[k];
+            voc_num += ev * p;
+            voc_den += p;
+            oth_num += s->oth_row[s->mbin[k]] * p;
+            own_num += s->own_row[s->mbin[k]] * p;
+        }
         psi = 2.0f * s->C[k].re / (s->PL[k] + s->PR[k] + 1e-12f);
-        w = s->centre_frac * ev * scene_smoothstep(psi, 0.6f, 0.9f) * scene_smoothstep(s->freqs[k], 150.0f, 250.0f);
+        w = s->centre_frac * ev * scene_smoothstep(psi, 0.6f, 0.9f) * scene_smoothstep(s->freqs[k], 150.0f, 250.0f)
+            * (1.0f - scene_smoothstep(s->freqs[k], SCENE_CENTRE_TOP_LO, SCENE_CENTRE_TOP_HI));
+        /* the centre trim (stereo_upmix.c) and the section gate: gate_g stays exactly 1.0 while the
+         * gate is inert/open, so an open gate is the same multiply as before it existed */
+        w *= s->centre_scale * s->gate_g;
         mr = 0.5f * ((XL[k].re - s->subL[k].re) + (XR[k].re - s->subR[k].re));
         mi = 0.5f * ((XL[k].im - s->subL[k].im) + (XR[k].im - s->subR[k].im));
         g = sqrtf(2.0f * w * (2.0f - w));
@@ -607,6 +754,51 @@ static void centre_vocal(struct scene_state *s, const scene_cpx *XL, const scene
         s->subR[k].re += w * mr; s->subR[k].im += w * mi;
         s->ctrX[k].re = g * mr;  s->ctrX[k].im = g * mi;
     }
+    s->voc_band = voc_den > 1e-12f ? voc_num / voc_den : 0.0f;
+    if (s->gate_on && s->have_voc) {
+        const float den = voc_den > 1e-12f ? voc_den : 1.0f;
+        const float dif = (voc_num - oth_num) / den, sum = own_num / den;
+        const float step = (float)s->gate_state - s->gate_g;
+
+        if (!s->gate_seeded) {
+            s->e_dif = dif; s->e_sum = sum; s->gate_seeded = 1;
+        } else {
+            s->e_dif += s->a_gate * (dif - s->e_dif);
+            s->e_sum += s->a_gate * (sum - s->e_sum);
+        }
+        if (s->gate_state) {
+            if (s->e_dif < SCENE_GATE_SHUT_DIF && s->e_sum > SCENE_GATE_SHUT_SUM) {
+                if (++s->gate_cnt >= s->gate_enter) { s->gate_state = 0; s->gate_cnt = 0; }
+            } else s->gate_cnt = 0;
+        } else {
+            if (s->e_dif > SCENE_GATE_LEAVE_DIF) {
+                if (++s->gate_cnt >= s->gate_leave) { s->gate_state = 1; s->gate_cnt = 0; }
+            } else s->gate_cnt = 0;
+        }
+        s->gate_g += step > s->gate_slew ? s->gate_slew : (step < -s->gate_slew ? -s->gate_slew : step);
+    }
+}
+
+/* Bleed cancellation (s->blen == 0) opposes J525 Bank 1's -3 dB L/R -> surround feed.  It must
+ * see XL - subL AFTER centre_vocal moves the lead vocal to C (which has zero J525 surround gain),
+ * otherwise pre-centre L/R vocal energy over-cancels into anti-phase vocal on busLs/bus6. */
+static inline void bleed_cancel_quad(struct scene_state *s, const scene_cpx *XL, const scene_cpx *XR, int k, int n)
+{
+    const scene_v4 bc = v4_mul(v4_s(s->cfg.bleed_cancel), v4_ld_n(s->hp + k, n));
+    scene_v4 Lr, Li, Rr, Ri, subLr, subLi, subRr, subRi, rearLr, rearLi, rearRr, rearRi;
+
+    v4_ld2_n((const float *)(XL + k), n, &Lr, &Li);
+    v4_ld2_n((const float *)(XR + k), n, &Rr, &Ri);
+    v4_ld2_n((const float *)(s->subL + k), n, &subLr, &subLi);
+    v4_ld2_n((const float *)(s->subR + k), n, &subRr, &subRi);
+    v4_ld2_n((const float *)(s->rearL + k), n, &rearLr, &rearLi);
+    v4_ld2_n((const float *)(s->rearR + k), n, &rearRr, &rearRi);
+    rearLr = v4_sub(rearLr, v4_mul(v4_sub(Lr, subLr), bc));
+    rearLi = v4_sub(rearLi, v4_mul(v4_sub(Li, subLi), bc));
+    rearRr = v4_sub(rearRr, v4_mul(v4_sub(Rr, subRr), bc));
+    rearRi = v4_sub(rearRi, v4_mul(v4_sub(Ri, subRi), bc));
+    v4_st2_n((float *)(s->rearL + k), rearLr, rearLi, n);
+    v4_st2_n((float *)(s->rearR + k), rearRr, rearRi, n);
 }
 
 void scene_engine_frame(struct scene_state *s, const scene_cpx *XL, const scene_cpx *XR, int t)
@@ -628,8 +820,9 @@ void scene_engine_frame(struct scene_state *s, const scene_cpx *XL, const scene_
     fc.prot_on = s->have_mask && cfg->duck_from_mask;
     fc.gamma_on = cfg->inst_gamma != 1.0f || cfg->inst_gamma_lo > 0.0f;   /* some gamma_vec[k] != 1 */
     m = t + 1 >= SCENE_RAMP_HOPS ? 1.0f : (float)(t + 1) / (float)SCENE_RAMP_HOPS;   /* min(1, (t+1)/ramp_hops) */
+    fc.m = m * s->tx_scale;                                     /* the ambient layer comes down with the transfers */
     for (k = 0; k < F; k++)                                     /* times the band's anchor: 1 unless it holds the transfers back */
-        s->cold_bin[k] = m * s->anchor[s->anc_band[k]];
+        s->cold_bin[k] = m * s->anchor[s->anc_band[k]] * s->tx_scale;
     sc.PN = (float *)(((uintptr_t)s->fft_scratch + 15u) & ~(uintptr_t)15u);
     sc.PS = sc.PN + SCENE_BINS4;
     sc.w_member = sc.PS + SCENE_BINS4;
@@ -641,6 +834,10 @@ void scene_engine_frame(struct scene_state *s, const scene_cpx *XL, const scene_
     if (s->pending_reset) {                                     /* track change (Now Playing): song-level state only */
         if (use_clusters) scene_clusters_reset(&s->clusters);
         memset(s->e_long, 0, sizeof s->e_long);
+        /* the gate read the last song's sections: the next one starts with its move un-gated
+         * (like the centre trim in stereo_upmix.c, which the track change also ends) */
+        s->gate_g = 1.0f; s->gate_state = 1; s->gate_cnt = 0; s->e_dif = 0.0f; s->e_sum = 0.0f;
+        s->gate_seeded = 0;
         s->pending_reset = 0;
     }
 
@@ -757,6 +954,11 @@ void scene_engine_frame(struct scene_state *s, const scene_cpx *XL, const scene_
     if (cfg->front_keep_db > 0.0f) front_anchor(s, XL, XR);
     s->centre_on = s->have_voc && s->centre_frac > 0.0f;
     if (s->centre_on) centre_vocal(s, XL, XR);
+    else s->voc_band = 0.0f;
+    if (cfg->bleed_cancel > 0.0f && s->blen == 0) {
+        for (k = 0; k + 4 <= F; k += 4) bleed_cancel_quad(s, XL, XR, k, 4);
+        if (k < F) bleed_cancel_quad(s, XL, XR, k, F - k);
+    }
 }
 
 /* ----------------------------------------------------------------------------- block driver (SceneStream) */

@@ -35,7 +35,6 @@
 
 typedef char smask_weights_size_check[sizeof(struct scene_mask_weights) == 20 + 4 * SMASK_NPARAM ? 1 : -1];
 typedef char smask_cpx_size_check[sizeof(smask_cpx) == 2 * sizeof(float) ? 1 : -1];
-typedef char smask_debug_room_check[2 * 2 * SMASK_NFFT >= SMASK_CH * SMASK_BINS ? 1 : -1];
 typedef char smask_row_check[SMASK_PAD + 264 <= SMASK_ROW && 264 <= SMASK_OROW ? 1 : -1];   /* 8-bin steps to bin 263 */
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
@@ -323,6 +322,7 @@ const float *scene_mask_debug(struct scene_mask *m, int what)
     case SMASK_DBG_POST:   src = &m->post[0][0];         rows = SMASK_OUT;  stride = SMASK_OROW; break;
     default:               return NULL;
     }
+    if (rows * width > 2 * 2 * SMASK_NFFT) return NULL;   /* a wider build: no room in the dead block */
     for (r = 0; r < rows; r++) memcpy(d + r * width, src + r * stride, sizeof(float) * (size_t)width);
     return d;
 }
@@ -546,7 +546,7 @@ SMASK_STAGE void smask_head(struct scene_mask *m)
     }
 }
 
-int scene_mask_control(struct scene_mask *m, const float *in512, float *elig257, float *prot257)
+int scene_mask_feed(struct scene_mask *m, const float *in512)
 {
     /* history: the newest 2048 samples (ponytail: a shift of 12 KB per control, not a ring) */
     memmove(m->hist[0], m->hist[SMASK_HOP], sizeof(float) * 2 * (SMASK_NFFT - SMASK_HOP));
@@ -569,8 +569,11 @@ int scene_mask_control(struct scene_mask *m, const float *in512, float *elig257,
             m->hist[SMASK_NFFT / 2 - i][1] = m->hist[SMASK_NFFT / 2 + i][1];
         }
     }
-    if (m->calls < 3) return 0;              /* control 0 = frame 1 = x[-512, 1536) needs three calls */
+    return m->calls >= 3;                    /* control 0 = frame 1 = x[-512, 1536) needs three calls */
+}
 
+void scene_mask_compute(struct scene_mask *m)
+{
     smask_analysis(m);
     smask_features(m, m->feat);
     smask_conv1(m, m->h1);
@@ -578,6 +581,12 @@ int scene_mask_control(struct scene_mask *m, const float *in512, float *elig257,
     smask_conv5(m->c3_wt, m->c3_b, m->h2, m->h3);
     smask_gru(m);
     smask_head(m);
+}
+
+int scene_mask_control(struct scene_mask *m, const float *in512, float *elig257, float *prot257)
+{
+    if (!scene_mask_feed(m, in512)) return 0;
+    scene_mask_compute(m);
     if (elig257) memcpy(elig257, m->elig, sizeof(float) * SMASK_BINS);
     if (prot257) memcpy(prot257, m->prot, sizeof(float) * SMASK_BINS);
     return 1;

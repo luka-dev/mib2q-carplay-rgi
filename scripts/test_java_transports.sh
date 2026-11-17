@@ -15,6 +15,7 @@ trap 'rm -rf "$TEST_DIR"' EXIT
     "$PROJECT_DIR/tests/NowPlayingClearTest.java" \
     "$PROJECT_DIR/tests/CarPlaySettingsAvailabilityTest.java" \
     "$PROJECT_DIR/tests/SoundControlAvailabilityTest.java" \
+    "$PROJECT_DIR/tests/SoundProcessingPersistTest.java" \
     "$PROJECT_DIR/tests/CarPlaySettingsJumpTest.java" \
     "$PROJECT_DIR/tests/HuTimePresentationTest.java"
 for variant in us eu cn cn1404; do
@@ -38,6 +39,9 @@ for variant in us eu cn cn1404; do
     "$TEST_JDK/bin/java" -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         SoundControlAvailabilityTest
+    "$TEST_JDK/bin/java" -Xverify:none \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        SoundProcessingPersistTest
     "$TEST_JDK/bin/java" -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         CarPlaySettingsJumpTest

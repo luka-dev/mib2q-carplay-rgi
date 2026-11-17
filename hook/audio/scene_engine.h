@@ -30,6 +30,24 @@
 #define SCENE_HIST_BINS     21
 #define SCENE_MASK_HOP      512
 #define SCENE_MASK_BINS_MAX 1025
+/* The section gate on the centre move (GUITAR round): the band-level voc-minus-other contrast
+ * (the vocal posterior minus the "other" posterior, the net's own power shares) and the ownership
+ * sum (all four posteriors) are taken over the same 220-6000 Hz window centre_vocal() uses and
+ * smoothed at SCENE_GATE_TAU_MS; the move shuts when the net claims the centred mass as OTHER
+ * while hedging (dif < SHUT_DIF AND sum > SHUT_SUM) for ENTER_S - the teachers put distorted-guitar
+ * body into their vocal stems, so on a guitar wall every posterior inflates and "other" outweighs
+ * "voc" - and reopens when the contrast turns vocal for LEAVE_S.  The amount slews over FADE_S so
+ * a section change is a fade, not a jump.  A provider that does not fill the own row keeps the
+ * sum below SHUT_SUM: the gate is inert (the bare engine is unchanged without the rows). */
+#ifndef SCENE_GATE_TAU_MS
+#define SCENE_GATE_TAU_MS    1000.0f
+#define SCENE_GATE_SHUT_DIF  (-0.15f)
+#define SCENE_GATE_SHUT_SUM  1.35f
+#define SCENE_GATE_ENTER_S   3.0f
+#define SCENE_GATE_LEAVE_DIF 0.05f
+#define SCENE_GATE_LEAVE_S   3.0f
+#define SCENE_GATE_FADE_S    1.5f
+#endif
 #define SCENE_RING          (4 * SCENE_NFFT)          /* overlap-add ring, pad-index space */
 #define SCENE_DELAY_MAX     2400                      /* 50 ms of signed rear/front delay */
 #define SCENE_MAX_BLOCK     1024                      /* frames per push (the hook's packet) */
@@ -148,8 +166,19 @@ struct scene_state {
     int       same_sign[SCENE_BINS];
     int       anc_band[SCENE_BINS];               /* bin -> front-anchor band (0..2) */
     scene_cpx phL[SCENE_BINS], phR[SCENE_BINS];
+    float     front_side_keep;                    /* INTENSE front Side (L-R) amplitude floor 0..1 (0 = off; kept across resets) */
+    float     tx_top[SCENE_BINS + 3];             /* per bin, how much of it may leave the front at all (1 after init; set by the caller, kept across resets) */
+    float     tx_scale;                           /* 0..1 on every transfer (set by the caller, 1 after init; kept across resets):
+                                                   * what the rear cannot carry stays in the front (stereo_upmix.c, rear trim) */
+    float     centre_scale;                       /* 0..1 on centre_vocal's moved share (set by the caller, 1 after init; kept across resets):
+                                                   * on a loud master the voice stays partly phantom so the centre bus holds (stereo_upmix.c, centre trim) */
+    int       gate_on;                            /* the section gate on the centre move (1 after init; kept across resets; set by the caller):
+                                                   * 0 = the move behaves as before the gate existed (bit-exact A/B) */
+    float     amb_uncold;                         /* 0 = amb+air follow cold_bin (NORMAL), 1 = startup ramp only (INTENSE) */
+    float     place_commit;                       /* 0..1 INTENSE off-centre placement commitment (0 after init; kept across resets) */
     float     window[SCENE_NFFT];
     float     a_s, a_fast, a_dir, a_slow, a_rel, a_env, a_iatt, a_irel, a_long, a_datt, a_drel, theta_max, cos_theta_max;
+    float     a_vatt;                             /* vocal attack only; default a_datt, retained across resets */
     float     a_anc_meas, a_anc_att, a_anc_rel;      /* front anchor: demand statistics, gain down, gain back */
     int       mbin[SCENE_BINS];                   /* bin -> mask bin (nearest), both masks */
     float     gamma_vec[SCENE_BINS];              /* per-bin eligibility exponent */
@@ -179,8 +208,14 @@ struct scene_state {
     int       next_frame;                         /* frame t to compute next (covers pad[tH, tH+N)) */
     float     ola[SCENE_RING][4];                 /* subL, subR, rearL, rearR, pad-index space */
     /* centre (scene_engine_set_vocal): the centred lead vocal leaves L/R for C */
-    float     voc_row[SCENE_MASK_BINS_MAX], e_voc[SCENE_BINS], ola_c[SCENE_RING + 4];
-    float     centre_frac; int have_voc, centre_on;
+    float     voc_row[SCENE_MASK_BINS_MAX], oth_row[SCENE_MASK_BINS_MAX], own_row[SCENE_MASK_BINS_MAX];
+    float     e_voc[SCENE_BINS], ola_c[SCENE_RING + 4];
+    /* the section gate on the centre move: band-level voc-minus-other contrast and ownership sum
+     * (1 s EMA, seeded from the first control), the hysteresis latch and its counters, and the
+     * slewed amount (all after PL, so scene_engine_reset_state() clears them with the rest) */
+    float     gate_g, e_dif, e_sum, a_gate, gate_slew;
+    int       gate_state, gate_cnt, gate_enter, gate_leave, gate_seeded;
+    float     centre_frac, voc_band; int have_voc, centre_on;
     scene_cpx ctrX[SCENE_BINS];
     float     dline[SCENE_DELAY_MAX][2]; int dpos, dlen; int delay_rear, delay_front;
     float     bline[SCENE_DELAY_MAX][2]; int bpos, blen;
@@ -191,6 +226,9 @@ struct scene_state {
 
 /* defaults = SceneConfig() of the Python module (variant J) */
 void scene_config_defaults(struct scene_config *cfg);
+/* Experimental onset comparison; does not change the rear protection attack.
+ * 0..300 ms, finite; invalid input leaves the current coefficient unchanged. */
+void scene_engine_set_vocal_attack_ms(struct scene_state *s, float ms);
 
 /* Builds every table from cfg and zeroes the state. Returns 0, or -1 on an unsupported config
  * (n_fft != 1024, hop != 256, erb_pool 0, cluster 0 with unmix 1). */
@@ -214,8 +252,12 @@ void scene_engine_reset(struct scene_state *s);
 void scene_engine_set_mask(struct scene_state *s, const float *elig, const float *prot, int mask_bins);
 void scene_engine_clear_mask(struct scene_state *s);
 /* Centre: voc[mask_bins] = the net's vocal posterior row (after set_mask, same grid); frac 0..1 = how much
- * of the centred lead vocal leaves L/R for C (0 = off, C stays silent). Not part of the Python reference. */
-void scene_engine_set_vocal(struct scene_state *s, const float *voc, int mask_bins, float frac);
+ * of the centred lead vocal leaves L/R for C (0 = off, C stays silent).  oth/own = the gate's rows on the
+ * same grid: the "other" posterior and the sum of all four posteriors (the section gate's non-voice and
+ * hedge terms).  NULL/NULL leaves the gate inert (own = voc keeps the sum under SCENE_GATE_SHUT_SUM).
+ * Not part of the Python reference. */
+void scene_engine_set_vocal(struct scene_state *s, const float *voc, const float *oth, const float *own,
+                            int mask_bins, float frac);
 
 /* One analysis frame: XL/XR = rfft of the sine-windowed 1024-sample frame t; writes the frame's
  * subL/subR (what leaves the front) and rearL/rearR (Ls/Rs) spectra into the state scratch.

@@ -92,6 +92,14 @@ public final class SoundControlUi {
     private static volatile IFrameworkAccess framework;
     private static int surroundTerminal;
     private static boolean surroundGatingApplied;
+    /* Sound processing off does not survive a power cycle by itself: the amplifier comes back on and
+     * the stock tone app only forwards the command.  The choice is stored (CarPlaySettingsUi) and put
+     * back once the amplifier is known; if the amplifier then still reports "on" (it was not ready),
+     * it is sent again, at most SURROUND_RESENDS times. */
+    private static final int SURROUND_RESENDS = 2;
+    private static volatile boolean surroundRestoreStarted;
+    private static volatile boolean surroundSelecting;
+    private static volatile int surroundResendsLeft;
 
     private SoundControlUi() {}
 
@@ -223,6 +231,34 @@ public final class SoundControlUi {
             }
         } catch (Throwable t) { /* ignore */ }
         requestSurroundState();
+        restoreSurround();
+    }
+
+    /** Put a stored "Sound processing off" back, once, when both the model and the amplifier are known. */
+    static void restoreSurround() {
+        try {
+            if (surroundRestoreStarted || surroundModel == null || !surroundSupported()) return;
+            surroundRestoreStarted = true;
+            if (com.luka.carplay.connectivity.CarPlaySettingsUi.storedSoundProcessing() != 0) return;
+            surroundResendsLeft = SURROUND_RESENDS;
+            postSurroundOff();
+        } catch (Throwable t) { /* the amplifier stays on: the stock state */ }
+    }
+
+    /** The same path as the owner's click (the stock listener sends the command), on the HMI thread. */
+    private static void postSurroundOff() {
+        Runnable off = new Runnable() {
+            public void run() {
+                try {
+                    ChoiceModel m = surroundModel;
+                    if (m != null && surroundSupported()) m.itemSelected(0, surroundTerminal);
+                } catch (Throwable t) { /* ignore */ }
+            }
+        };
+        IFrameworkAccess fw = framework;
+        EventDispatcher dispatcher = fw != null && fw.getHMIService() != null ? fw.getHMIService().getEventDispatcher() : null;
+        if (dispatcher == null || dispatcher.isDispatchThread()) off.run();
+        else dispatcher.postEvent(new RunnableEvent(off));
     }
 
     /** Re-read the latest amplifier on the HMI thread, including after queued callbacks. */
@@ -282,10 +318,19 @@ public final class SoundControlUi {
                     public void setValue(int value) {
                         super.setValue(value);
                         requestSurroundState();
+                        /* a report from the amplifier, not the owner's click */
+                        if (!surroundSelecting && value != 0 && surroundRestoreStarted && surroundResendsLeft > 0
+                                && com.luka.carplay.connectivity.CarPlaySettingsUi.storedSoundProcessing() == 0) {
+                            surroundResendsLeft--;
+                            postSurroundOff();
+                        }
                     }
                     public void itemSelected(int value, int terminal) {
                         if (!surroundSupported()) return;
-                        this.setValue(value);
+                        surroundSelecting = true;
+                        try { this.setValue(value); } finally { surroundSelecting = false; }
+                        com.luka.carplay.connectivity.CarPlaySettingsUi.storeSoundProcessing(value);
+                        if (value != 0) surroundResendsLeft = 0;      /* the owner wants it on: nothing to put back */
                         if (!boseAudioPilotAmp()) {
                             super.itemSelected(value, terminal);
                         }
@@ -311,6 +356,7 @@ public final class SoundControlUi {
                 m.setValue(1);
                 this.models[i] = m;
                 surroundModel = m;
+                restoreSurround();
                 return;
             }
             if (i == INDEX_THREE_D) {

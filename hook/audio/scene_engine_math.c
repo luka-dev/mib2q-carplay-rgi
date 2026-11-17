@@ -231,13 +231,13 @@ int scene_erb_groups(int n_bins, int n_fft, int *group, float *group_freq, int *
  * interaural correlation the ear uses; measure it as IACC over ERB bands, not Welch MSC.
  * ponytail: xorshift32 instead of numpy's PCG64 stream — any static uniform phase does the job, so the
  * values differ from phase_table(); the stream fixture test loads the Python table (phL/phR) instead. */
-/* The decorrelation phase of Ls/Rs: a random walk over frequency, i.e. a random group delay per bin
- * bounded by +-SCENE_DECORR_MS, opposite in the two channels.  A phase drawn independently per bin
- * (the table until 2026-11-11) is a filter as long as the frame: it spread every attack of the side
- * layer over the 21 ms window, half of it BEFORE the onset (-17 dB at 7-11 ms ahead of a wide burst,
- * heard as a smeared rear from the back seats, where no front arrival masks it).  +-3 ms stays inside
- * pre-masking and still turns the phase by up to 1.8 rad per bin between the two channels. */
-#define SCENE_DECORR_MS 3.0f
+/* The decorrelation phase of Ls/Rs: a causal random walk over frequency above 550 Hz with complementary
+ * per-bin weights u on Ls and (1 - u) on Rs, bounded by [0, +SCENE_DECORR_MS] of causal group delay.
+ * A symmetric +-3 ms walk put negative group delay on half the bins and pushed onset energy backward toward
+ * the synthesis window peak (-24 dB centred / -12.5 dB wide at 2-5 ms before the hit); keeping every step
+ * negative pushes onset energy forward into the post-onset tail while preserving uniform [-2.5, +2.5] ms
+ * relative L/R group delay.  Bins <= 550 Hz stay at 1 + 0j (same-sign low band). */
+#define SCENE_DECORR_MS 2.5f
 void scene_phase_table(int n_bins, uint32_t seed, float sign, scene_cpx *out)
 {
     const float step = 2.0f * SCENE_PI * ((float)SCENE_SR / (float)SCENE_NFFT) * (SCENE_DECORR_MS / 1000.0f);
@@ -245,12 +245,20 @@ void scene_phase_table(int n_bins, uint32_t seed, float sign, scene_cpx *out)
     uint32_t s = seed * 2654435761u + 0x9E3779B9u;
     if (!s) s = 1u;                                   /* xorshift32 must not start at 0 */
     for (int k = 0; k < n_bins; k++) {
+        if ((float)k * ((float)SCENE_SR / (float)SCENE_NFFT) <= 550.0f) {
+            out[k].re = 1.0f;
+            out[k].im = 0.0f;
+            continue;
+        }
         s ^= s << 13; s ^= s >> 17; s ^= s << 5;
-        phi += ((float)(s >> 8) * (2.0f / 16777216.0f) - 1.0f) * step;            /* uniform [-step, step) */
-        if (phi > SCENE_PI) phi -= 2.0f * SCENE_PI;
+        {
+            const float u = (float)(s >> 8) * (1.0f / 16777216.0f);   /* [0, 1) */
+            const float w = sign >= 0.0f ? u : (1.0f - u);            /* causal [0, step], complementary L/R */
+            phi -= w * step;
+        }
         if (phi < -SCENE_PI) phi += 2.0f * SCENE_PI;
-        out[k].re = cosf(sign * phi);                 /* exp(1j * sign * phi) */
-        out[k].im = sinf(sign * phi);
+        out[k].re = cosf(phi);
+        out[k].im = sinf(phi);
     }
 }
 

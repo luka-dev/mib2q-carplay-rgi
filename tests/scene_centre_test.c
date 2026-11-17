@@ -22,7 +22,7 @@ static void run(float frac, double rms[6])
     for (i = 0; i < 257; i++) { elig[i] = 0.0f; prot[i] = 1.0f; voc[i] = 1.0f; }
     for (b = 0; b < 48000 / 512; b++) {
         scene_engine_set_mask(&st, elig, prot, 257);
-        scene_engine_set_vocal(&st, voc, 257, frac);
+        scene_engine_set_vocal(&st, voc, NULL, NULL, 257, frac);   /* NULL gate rows: the gate stays inert */
         n += scene_engine_push(&st, in + 2 * 512 * b, 512, out + 6 * n, 50000 - n);
     }
     for (c = 0; c < 6; c++) rms[c] = 0.0;

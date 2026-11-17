@@ -1085,8 +1085,91 @@ static void deva_policy_fixture(const char *value)
            patched ? "24 kHz voice + 48 kHz nav offered" : "stock formats");
 }
 
+/* The largest look-ahead exceeds one DSP block. Check actual delayed samples,
+ * tail length, APAP ownership and advertised latency, including level OFF. */
+static void scene_lookahead_fixture(void)
+{
+    static float in[SPA_STEREO_UPMIX_MAX_FRAMES * 2];
+    static float scratch[SPA_STEREO_UPMIX_MAX_FRAMES * 6];
+    static int32_t pcm[SPA_STEREO_UPMIX_MAX_FRAMES * 6];
+    const char *name;
+    struct spa_stereo_upmix_config cfg;
+    unsigned k;
+    const char *invalid[] = {"-1", "9", "3junk", "", "+3", "99999999999999999999999999999"};
+    spa_stereo_upmix_default_config(&cfg);
+    assert(!unsetenv("AUDIO_SCENE_LOOKAHEAD"));
+    spa_env_scene_lookahead(&cfg);
+    assert(cfg.scene_lookahead == 0);
+    for (k = 0; k < sizeof(invalid) / sizeof(*invalid); k++) {
+        assert(!setenv("AUDIO_SCENE_LOOKAHEAD", invalid[k], 1));
+        spa_env_scene_lookahead(&cfg);
+        assert(cfg.scene_lookahead == 0);
+    }
+    spa103_render.outputChannels = 6;
+    assert(!setenv("AUDIO_SCENE_LOOKAHEAD", "8", 1));
+    assert(spa103_ring_frames() == 24000u + SPA_SCENE_LATENCY_FRAMES + 8u * SCENE_MASK_HOP);
+    spa103_render.ring = calloc(spa103_ring_frames() * 6, sizeof(int32_t));
+    spa103_render.ringSequence = calloc(spa103_ring_frames(), sizeof(uint32_t));
+    spa103_render.ringRTP = calloc(spa103_ring_frames(), sizeof(uint32_t));
+    assert(spa103_render.ring && spa103_render.ringSequence && spa103_render.ringRTP);
+    for (k = 0; k <= SPA_SCENE_LOOKAHEAD_MAX; k++) {
+        char value[8];
+        size_t f, latency = SPA_SCENE_LATENCY_FRAMES + k * SCENE_MASK_HOP;
+        snprintf(value, sizeof value, "%u", k);
+        spa_stereo_upmix_default_config(&cfg);
+        cfg.backend = SPA_STEREO_UPMIX_SCENE;
+        cfg.level = SPA_UPMIX_LEVEL_OFF;
+        spa_stereo_upmix_config_set_lfe(&cfg, 0);
+        assert(!setenv("AUDIO_SCENE_LOOKAHEAD", value, 1));
+        spa_env_scene_lookahead(&cfg);
+        assert(cfg.scene_lookahead == k);
+        assert(spa_stereo_upmix_init(&spa103_render.stereoUpmix, &cfg) == SPA_STEREO_UPMIX_OK);
+        assert(spa103_upmix_extra_latency_ms(&name) ==
+               (int64_t)(((latency - 512) * 1000 + SCENE_SR / 2) / SCENE_SR));
+        assert(!strcmp(name, "scene"));
+        spa103_render.head = spa103_render.fill = 0;
+        spa103_render.framesIn = 0;
+        spa103_render.upmixLastGain = 0.5f;
+        memset(&spa103_render.soundCheck, 0, sizeof spa103_render.soundCheck);
+        for (f = 0; f < SPA_STEREO_UPMIX_MAX_FRAMES; f++) {
+            in[2 * f] = (float)(f + 1) / 16384.0f;
+            in[2 * f + 1] = -in[2 * f];
+        }
+        assert(spa_stereo_upmix_process_gain_f32(&spa103_render.stereoUpmix, in,
+               SPA_STEREO_UPMIX_MAX_FRAMES, scratch, SPA_STEREO_UPMIX_MAX_FRAMES, NULL) == SPA_STEREO_UPMIX_OK);
+        for (f = 0; f < SPA_STEREO_UPMIX_MAX_FRAMES * 6; f++) assert(scratch[f] == 0);
+        assert(spa103_upmix_drain_locked(scratch, pcm, 123, 456) == 0);
+        assert(spa103_render.fill == latency && spa103_render.framesIn == latency);
+        for (f = 0; f < latency; f++) {
+            int32_t expected = f < latency - SPA_STEREO_UPMIX_MAX_FRAMES ? 0 :
+                (int32_t)((f - (latency - SPA_STEREO_UPMIX_MAX_FRAMES) + 1) * 65536);
+            unsigned ch;
+            assert(spa103_render.ring[f * 6] == expected);
+            assert(spa103_render.ring[f * 6 + 1] == -expected);
+            for (ch = 2; ch < 6; ch++) assert(spa103_render.ring[f * 6 + ch] == 0);
+            assert(spa103_render.ringSequence[f] == 123 && spa103_render.ringRTP[f] == 456);
+        }
+    }
+    /* A transition near the cold-start target must retain the older queue,
+     * the largest look-ahead tail and a full following decoder packet. */
+    spa103_render.fill = spa103_prime_frames() - 1;
+    spa103_render.dropped = 0;
+    assert(spa103_upmix_drain_locked(scratch, pcm, 123, 456) == 0);
+    spa103_ring_push_locked(spa103_render.ring, SPA_103_RENDER_FRAMES, 123, 456);
+    assert(spa103_render.dropped == 0);
+    spa103_render.stereoUpmix.config.backend = SPA_STEREO_UPMIX_OFF;
+    assert(spa103_upmix_extra_latency_ms(&name) == 0 && !strcmp(name, "off"));
+    free(spa103_render.ring); free(spa103_render.ringSequence); free(spa103_render.ringRTP);
+    assert(!unsetenv("AUDIO_SCENE_LOOKAHEAD"));
+    puts("audio buffered scene look-ahead: samples, full tail and reported latency PASS");
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "scene-lookahead")) {
+        scene_lookahead_fixture();
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "deva-policy")) {
         deva_policy_fixture(argv[2]);
         return 0;

@@ -18,8 +18,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 case "$BENCH" in
-    engine) SRCS="scene_engine scene_engine_math scene_clusters scene_mask scene_mask_worker"; BIN=scene_engine_bench; OUTDIR=scene-engine-bench ;;
-    mask)   SRCS="scene_mask"; BIN=scene_mask_bench; OUTDIR=scene-mask-bench ;;
+    engine) SRCS="scene_engine scene_engine_math scene_clusters scene_mask scene_mask_worker scene_voc"; BIN=scene_engine_bench; OUTDIR=scene-engine-bench ;;
+    mask|voc) SRCS="scene_mask scene_voc"; BENCH=mask; BIN=scene_mask_bench; OUTDIR=scene-mask-bench ;;
     *) echo "error: unknown bench $BENCH (engine|mask)" >&2; exit 2 ;;
 esac
 

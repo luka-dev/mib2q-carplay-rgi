@@ -29,13 +29,20 @@
 #define SMASK_FBINS 1025                 /* fine bins of the 2048-point analysis (23.4 Hz) */
 #define SMASK_BINS  257                  /* output bins (the hook's 512-point grid): conv1 stride 4 */
 #define SMASK_FEAT  4                    /* log|L|^2, log|R|^2, cos IPD, sin IPD */
+/* The two widths are the shipped net c's unless the including unit sets them first (alternate experimental builds
+ * may reuse these kernels).  Kernels tile 8 channels and 4 GRU gates:
+ * SMASK_CH must be a multiple of 8, SMASK_HID of 4. */
+#ifndef SMASK_CH
 #define SMASK_CH    24                   /* ConvNet ch (checkpoint "ctx") */
 #define SMASK_HID   12                   /* GRU hidden */
+#endif
 #define SMASK_OUT   4                    /* vocals, drum_core, bass, other */
 #define SMASK_K1    8                    /* conv1 kernel (stride 4, pad 4) */
 #define SMASK_K2    5                    /* conv2 / conv3 kernel (pad 2) */
 #define SMASK_MAGIC "SMSKNET1"
-#define SMASK_NPARAM 8131                /* floats after the 20-byte header: 8116 weights + 15 constants */
+/* floats after the 20-byte header: the weights + 15 constants (8131 = 8116 + 15 for net c) */
+#define SMASK_NPARAM (SMASK_CH * SMASK_FEAT * SMASK_K1 + SMASK_CH + 2 * (SMASK_CH * SMASK_CH * SMASK_K2 + SMASK_CH) + \
+                      3 * SMASK_HID * (SMASK_CH + SMASK_HID + 2) + SMASK_OUT * (SMASK_CH + SMASK_HID + 1) + 15)
 
 /* Row layouts of the per-bin arrays (bins contiguous, four per NEON vector):
  *  - conv inputs and the GRU state keep SMASK_PAD zero columns on the left (the k-5 taps read two of them, the
@@ -72,10 +79,12 @@ struct scene_mask_weights {
 
 typedef struct { float re, im; } smask_cpx;
 
+#ifndef SMASK_ALIGN16
 #if defined(__GNUC__)
 #define SMASK_ALIGN16 __attribute__((aligned(16)))
 #else
 #define SMASK_ALIGN16
+#endif
 #endif
 
 struct scene_mask {
@@ -137,6 +146,12 @@ void scene_mask_reset(struct scene_mask *m);
  * while priming (the first two calls after reset). The posteriors stay in m->post. */
 int  scene_mask_control(struct scene_mask *m, const float *in512, float *elig257, float *prot257);
 
+/* The same call in two halves, for a net that does not run every control (scene_voc.h): feed() takes the 512
+ * samples into the history (and the level stage) and returns 1 once a control can be computed (0 while
+ * priming); compute() runs the net on the history as it stands.  control() = feed() then compute(). */
+int  scene_mask_feed(struct scene_mask *m, const float *in512);
+void scene_mask_compute(struct scene_mask *m);
+
 /* The net reads absolute level (log |L|^2, log |R|^2), so the same song 6 dB quieter got different rows
  * and a different rear (-8 dB residual against the scaled render; a normalising streaming app or an old
  * master is that case).  Its training mixes were peak-normalised, so the input is brought to one peak
@@ -152,8 +167,11 @@ void scene_mask_set_level_ref(struct scene_mask *m, float ref_peak);
 /* Test accessors: sizeof(struct scene_mask) for a foreign-language caller, and the per-control intermediates
  * of the last call as flat, unpadded float arrays ([rows][bins]; complex spectra interleaved re, im). The
  * padded rows are compacted into the dead FFT block on each call, so copy the result before the next one. */
+#ifndef SMASK_DBG_ENUM
+#define SMASK_DBG_ENUM
 enum { SMASK_DBG_L, SMASK_DBG_R, SMASK_DBG_FEAT, SMASK_DBG_H1, SMASK_DBG_H2, SMASK_DBG_H3,
        SMASK_DBG_GRU, SMASK_DBG_LOGITS, SMASK_DBG_POST, SMASK_DBG_ELIG, SMASK_DBG_PROT };
+#endif
 size_t       scene_mask_size(void);
 const float *scene_mask_debug(struct scene_mask *m, int what);
 

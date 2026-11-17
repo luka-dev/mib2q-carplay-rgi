@@ -16,6 +16,7 @@
 #include <sys/neutrino.h>
 #endif
 #include "scene_mask.h"   /* before <math.h>: the QNX 6.5 math.h sets GCC's _SIZE_T guard without the typedef */
+#include "scene_voc.h"    /* --voc: the vocal net (SCNSPLT1 blob) instead of net c */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,6 +28,8 @@ enum { MAX_CONTROLS = 8192 };
 
 static struct scene_mask g_mask;                          /* ~170 KB, static like the hook's */
 static struct scene_mask_weights g_weights;
+static struct scene_voc g_voc;                            /* ~1.6 MB */
+static unsigned char g_vblob[SVOC_BLOB_BYTES] SMASK_ALIGN16;
 static float g_in[SMASK_HOP * 2], g_elig[SMASK_BINS], g_prot[SMASK_BINS];
 static uint64_t g_elapsed[MAX_CONTROLS];
 
@@ -137,7 +140,7 @@ static double pct(unsigned n, unsigned p)
 int main(int argc, char **argv)
 {
     const char *weights = NULL;
-    unsigned seconds = 60, controls, k, icount = 0, done = 0;
+    unsigned seconds = 60, controls, k, icount = 0, done = 0, voc = 0;
     double scale = 1.0, total = 0.0, mean;
     FILE *f;
     int i;
@@ -146,6 +149,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--qemu-icount")) icount = 1;
         else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--weights") && i + 1 < argc) weights = argv[++i];
+        else if (!strcmp(argv[i], "--voc")) voc = 1;
         else seconds = 0;
     }
     controls = seconds * 48000u / SMASK_HOP;
@@ -159,12 +163,19 @@ int main(int argc, char **argv)
     if (icount) { fprintf(stderr, "error: --qemu-icount is valid only in the QNX guest\n"); return 2; }
 #endif
     f = fopen(weights, "rb");
+    if (voc) {
+        if (!f || fread(g_vblob, 1, sizeof g_vblob, f) != sizeof g_vblob || scene_voc_init(&g_voc, g_vblob, sizeof g_vblob) != 0) {
+            fprintf(stderr, "error: %s is not a %lu-byte SCNSPLT1 blob this build accepts\n", weights, (unsigned long)sizeof g_vblob);
+            return 1;
+        }
+        printf("vocal net: stride %d, sizeof %lu\n", g_voc.stride, (unsigned long)sizeof g_voc);
+    } else
     if (!f || fread(&g_weights, 1, sizeof g_weights, f) != sizeof g_weights) {
         fprintf(stderr, "error: cannot read %lu weight bytes from %s\n", (unsigned long)sizeof g_weights, weights);
         return 1;
     }
     fclose(f);
-    if (scene_mask_init(&g_mask, &g_weights) != 0) { fprintf(stderr, "error: scene_mask_init rejected the blob\n"); return 1; }
+    if (!voc && scene_mask_init(&g_mask, &g_weights) != 0) { fprintf(stderr, "error: scene_mask_init rejected the blob\n"); return 1; }
 
     printf("scene_mask_bench frames_per_control=%d seconds=%u controls=%u sizeof_mask=%lu\n",
            SMASK_HOP, seconds, controls, (unsigned long)sizeof g_mask);
@@ -181,7 +192,7 @@ int main(int argc, char **argv)
         int got;
         make_control();
         t0 = now_ticks();
-        got = scene_mask_control(&g_mask, g_in, g_elig, g_prot);
+        got = voc ? scene_voc_control(&g_voc, g_in, g_elig) : scene_mask_control(&g_mask, g_in, g_elig, g_prot);
         t1 = now_ticks();
         g_elapsed[k] = t1 - t0;
         total += (double)(t1 - t0);

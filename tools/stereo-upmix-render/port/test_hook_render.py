@@ -50,9 +50,9 @@ DEFAULT_FIX = _WS + "/upmix-data/scene_port_fixtures_2026-11-11"
 LATENCY, TOL_DB, FRONT_Q15 = 1024, -60.0, 31392
 MASK_HOP, MASK_BINS, MASK_PREFILL = 512, 257, 256
 LIB_SOURCES = ["stereo_upmix.c", "scene_engine_math.c",
-               "scene_clusters.c", "scene_engine.c", "scene_mask.c"]   # the backend too: its test guard
+               "scene_clusters.c", "scene_engine.c", "scene_mask.c", "scene_voc.c", "scene_mask_worker.c"]   # the backend too: its test guard
 SOURCES = ["stereo_upmix.c",
-           "soundcheck.c", "scene_engine_math.c", "scene_clusters.c", "scene_engine.c", "scene_mask.c"]
+           "soundcheck.c", "scene_engine_math.c", "scene_clusters.c", "scene_engine.c", "scene_mask.c", "scene_voc.c", "scene_mask_worker.c"]
 sys.path.insert(0, TOOLS)
 sys.path.insert(0, HERE)
 import scene_upmix as su  # noqa: E402

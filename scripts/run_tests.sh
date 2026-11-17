@@ -19,7 +19,7 @@ printf '%-32s ' stereo_upmix_test
 cc -std=gnu99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
     -DSPA_STEREO_UPMIX_TESTING \
     tests/stereo_upmix_test.c hook/audio/stereo_upmix.c \
-    hook/audio/scene_engine_math.c hook/audio/scene_clusters.c hook/audio/scene_engine.c hook/audio/scene_mask.c \
+    hook/audio/scene_engine_math.c hook/audio/scene_clusters.c hook/audio/scene_engine.c hook/audio/scene_mask.c hook/audio/scene_voc.c \
     hook/audio/scene_mask_worker.c -lm -lpthread -o "$OUT/upmix"
 "$OUT/upmix"
 
@@ -38,7 +38,7 @@ printf '%-32s ' buffered_pcm_switch_test
 cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
     tests/buffered_pcm_switch_test.c hook/audio/spatial_downmix.c \
     hook/audio/stereo_upmix.c \
-    hook/audio/scene_engine_math.c hook/audio/scene_clusters.c hook/audio/scene_engine.c hook/audio/scene_mask.c \
+    hook/audio/scene_engine_math.c hook/audio/scene_clusters.c hook/audio/scene_engine.c hook/audio/scene_mask.c hook/audio/scene_voc.c \
     -lm -o "$OUT/switch"
 "$OUT/switch"
 

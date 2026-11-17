@@ -100,6 +100,7 @@ static void smw_apply_reset(struct spa_scene_mask_worker *w)
 
     if (requested == w->_active_generation) return;
     scene_mask_reset(&w->_net);
+    if (w->_voc) scene_voc_reset(w->_voc);
     w->_active_generation = requested;
     smw_increment(&w->_resets);
 }
@@ -131,7 +132,8 @@ int spa_scene_mask_worker_step(struct spa_scene_mask_worker *w)
     }
     /* The net runs in place on the slot (it copies the frames into its own history); the slot is
      * handed back right after, so one job computes while one waits. */
-    have = spa_scene_mask_worker_test_control
+    const int split = w->_voc && !spa_scene_mask_worker_test_control;
+    have = split ? scene_voc_control(w->_voc, job->in, w->_voc_row) : spa_scene_mask_worker_test_control
         ? spa_scene_mask_worker_test_control(&w->_net, job->in, NULL, NULL)
         : scene_mask_control(&w->_net, job->in, NULL, NULL);
     smw_store(&w->_job_consumed, next);
@@ -152,10 +154,21 @@ int spa_scene_mask_worker_step(struct spa_scene_mask_worker *w)
     result = &w->_results[next & 1u];
     result->generation = generation;
     result->row.sequence = sequence;
-    memcpy(result->row.elig, w->_net.elig, sizeof(result->row.elig));
-    memcpy(result->row.prot, w->_net.prot, sizeof(result->row.prot));
-    spa_scene_mask_lfe_posteriors(&w->_net, &result->row.lfe_bass, &result->row.lfe_drum);
-    memcpy(result->row.voc, w->_net.post[0], sizeof(result->row.voc));
+    memcpy(result->row.elig, split ? w->_voc->elig : w->_net.elig, sizeof(result->row.elig));
+    memcpy(result->row.prot, split ? w->_voc->prot : w->_net.prot, sizeof(result->row.prot));
+    if (split) {
+        result->row.lfe_bass = w->_voc->lfe_bass;
+        result->row.lfe_drum = w->_voc->lfe_drum;
+    } else spa_scene_mask_lfe_posteriors(&w->_net, &result->row.lfe_bass, &result->row.lfe_drum);
+    memcpy(result->row.voc, split ? w->_voc_row : w->_net.post[0], sizeof(result->row.voc));
+    memcpy(result->row.other, split ? w->_voc->post[3] : w->_net.post[3], sizeof(result->row.other));
+    {
+        int b;                                                  /* the ownership sum: the centre gate's hedge term */
+        for (b = 0; b < SMASK_BINS; b++)
+            result->row.own[b] = split ?
+                result->row.voc[b] + w->_voc->post[1][b] + w->_voc->post[2][b] + w->_voc->post[3][b] :
+                result->row.voc[b] + w->_net.post[1][b] + w->_net.post[2][b] + w->_net.post[3][b];
+    }
     smw_store(&w->_result_published, next);
     return 1;
 }
@@ -209,10 +222,18 @@ int spa_scene_mask_worker_start(struct spa_scene_mask_worker *w,
                                 const struct scene_mask_weights *blob,
                                 uint32_t initial_generation, int priority)
 {
-    if (!w || !blob) return -1;
+    return spa_scene_mask_worker_start_voc(w, blob, NULL, initial_generation, priority);
+}
+
+int spa_scene_mask_worker_start_voc(struct spa_scene_mask_worker *w,
+                                    const struct scene_mask_weights *blob, struct scene_voc *voc,
+                                    uint32_t initial_generation, int priority)
+{
+    if (!w || (!blob && !voc)) return -1;
     if (!initial_generation) initial_generation = 1u;
     memset(w, 0, sizeof(*w));
-    if (scene_mask_init(&w->_net, blob) != 0) return -1;
+    if (!voc && scene_mask_init(&w->_net, blob) != 0) return -1;
+    w->_voc = voc;                           /* reset with net c by the first job's generation */
     w->_priority = priority;
     w->provider.context = w;
     w->provider.submit = smw_submit;
