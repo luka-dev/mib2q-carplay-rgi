@@ -85,21 +85,27 @@ def has_menu_labels(pixels):
     return rows_with_text >= 3
 
 
-def boot(args, directory, kit, engine, monitor):
-    command = [engine, "-M", "virt", "-cpu", "cortex-a15,cntfrq=12500000", "-m", "3072",
+def guest_command(directory, kit, engine, monitor, machine, image, devices):
+    command = [engine, "-M", machine, "-cpu", "cortex-a15,cntfrq=12500000", "-m", "3072",
                "-icount", "shift=auto,sleep=off", "-display", "none", "-monitor", "none",
                "-serial", "file:serial.log", "-qmp", f"unix:{monitor},server=on,wait=off"]
-    if args.mode == "menu":
-        command.extend(["-chardev", "null,id=keypad", "-netdev", "user,id=n0,restrict=on",
-                        "-device", "usb-net,netdev=n0"])
-    else:
-        command.extend(["-nic", "none"])
-    for path, address in [(kit / (args.mode + ".ifs"), "0x40200000"), (kit / "app.img", "0x80000000"),
+    command.extend(devices)
+    for path, address in [(image, "0x40200000"), (kit / "app.img", "0x80000000"),
                           (kit / "hmi.img", "0xc0000000"), (kit / "system.img", "0xd0000000"),
                           (directory / "patch.tar", "0xd1000000")]:
         escaped = str(path).replace(",", ",,")
         entry = f"loader,file={escaped},addr={address},force-raw=on"
         command.extend(["-device", entry + (",cpu-num=0" if address == "0x40200000" else "")])
+    return command
+
+
+def boot(args, directory, kit, engine, monitor):
+    if args.mode == "menu":
+        devices = ["-chardev", "null,id=keypad", "-netdev", "user,id=n0,restrict=on",
+                   "-device", "usb-net,netdev=n0"]
+    else:
+        devices = ["-nic", "none"]
+    command = guest_command(directory, kit, engine, monitor, "virt", kit / (args.mode + ".ifs"), devices)
     env = dict(os.environ)
     if args.mode == "menu":
         for key, name in (("GLP_TEX_DUMP_DIR", "textures"), ("GLP_SHADER_DUMP_DIR", "shaders"),

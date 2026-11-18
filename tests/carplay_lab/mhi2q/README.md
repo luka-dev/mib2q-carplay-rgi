@@ -49,4 +49,18 @@ The default controller is OHCI, matching the driver in the menu kit. The same ex
 
 To prepare the iOS side on a compatible Apple Silicon Mac, complete Launchpad Host Setup and run `scripts/carplay_lab.sh provision` at the repository root. [vphone setup](../../../docs/carplay-lab/VPHONE_LAB.md)
 
-The October wired experiment recorded Maps video from vphone. A fresh end-to-end run on this consolidated engine requires a compatible wired receiver guest and remains open. The menu guest still reports version warnings for `diag.jar` and `lang_data.zip`. [Historical wired measurements](../../../docs/altscreen-and-video/WIRED_30FPS_INVESTIGATION.md)
+Build the companion EHCI IFS from the prepared kit and the October BSP with the same QNX Docker toolchain. It uses the stock EHCI driver in the mounted MU1316 app image. Keep the generated `wired.ifs` and its sibling `wired.persist.img` together. QEMU loads the formatted QNX6 volume into private guest RAM on each boot. From this directory:
+
+```sh
+./lab.sh wired-prepare --bsp "$MHI2Q_BSP_ZIP"
+./lab.sh wired ncm --menu --installer "$WIRED_ZIP"
+./lab.sh wired usb --installer "$WIRED_ZIP"
+```
+
+Run the two transport checks sequentially. `ncm` joins the guest's high-speed USB Ethernet adapter to the owned vphone NCM interface. It reads the link-local address of iOS `en2` using the Launchpad guest RPC and checks for unicast echo replies from that address in the QNX serial log. `--menu` starts the stock `smartphone_integrator` with its service-manager arguments, keeps the link open through J9/DIO startup and saves the Audi home screen. The menu check fails if the integrator exits before the capture. The macOS user needs capture access on the owned NCM interface.
+
+`usb` tests direct enumeration of the Launchpad virtual iPhone. The guest must see the Apple vendor and iPhone product IDs in a single USB device descriptor. On the November 18 host QEMU found the virtual phone, but libusb reported ACCESS while trying to release the host driver; stock QNX saw the EHCI controller with no iPhone attached. A direct capture can briefly re-enumerate the virtual phone on macOS. Results from both checks appear under `build/mhi2q-lab/wired-{ncm,usb}-*/`.
+
+The guest can write the seeded QNX6 volume. The startup car-coding writer still logs a dead persistence proxy. Its service readiness remains open.
+
+The October receiver recorded Maps video from vphone. A fresh wired CarPlay session and first Maps frame on this stock HMI remain unverified. The menu guest still reports version warnings for `diag.jar` and `lang_data.zip`. [Historical wired measurements](../../../docs/altscreen-and-video/WIRED_30FPS_INVESTIGATION.md)
