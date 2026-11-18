@@ -1,63 +1,52 @@
-# MU1316 integration tests
+# MU1316 HMI lab
 
-Choose the entry point by the result you want to observe.
+This directory owns the head-unit emulator. The sibling [vphone](../vphone/) directory owns the iOS guest. Both MU1316 boot profiles run on the same patched QEMU 9.1.0 executable. The device sources were imported from the October 22 BSP (archive SHA-256 `662834d113a4089d9394c616c4817b2bb81278c3ce84578ef6adbb18f50cac97`). The base is the October 22 ARM `virt` machine with direct IFS loading, a virtual keypad and 1024×480 paravirtual graphics. The device sources, renderer and QEMU changes are in [engine/](engine/).
 
-| Result | Runner and evidence |
-| --- | --- |
-| Load the installer JAR in stock J9 and confirm the installer hook and stock AirPlay library are mapped in the same live `dio_manager` | `scripts/carplay_lab.sh hmi fast` runs headless on a generic ARM QEMU `virt` machine. |
-| Render the Audi menu from the split MU1316 images | `scripts/carplay_lab.sh hmi menu` runs J9/LSD/Kanzi on `virt` with the paravirtual graphics engine. The October 22 launcher is `mhi2q-qemu/scripts/run/run_hmi.sh` in `mhi2q-qemu.zip`. It loads the IFS directly and uses a 12.5 MHz guest counter and adaptive icount. Select the engine explicitly. |
-| Observe Maps and touch on a native wired iPhone VM | The [October wired receiver](../vphone/wired_native.py) used a private EHCI QEMU with native poll on Darwin. Its USB measurements and receiver prerequisites are in the [wired report](../../../docs/altscreen-and-video/WIRED_30FPS_INVESTIGATION.md). The native wireless profile has a [separate runbook](../../../docs/carplay-lab/NATIVE_WIRELESS_QNX.md). |
-| Observe the original MMX/RCC/IOC hardware and HMI together | Use the separate `mhi2q-emu` hardware-board project. Its tracked `docs/work-notes/W34/whole-board-speed-census-20261117.md` records the frozen private-COW profile and the first verified menu frame. The census is an instrumented run. |
+## Build and run
 
-## On a new host
-
-The vphone profile targets a compatible Apple Silicon Mac with the pinned Launchpad Core Bundle and Host Setup completed. To create or reuse that guest, run:
+From this directory on a Mac with Xcode command-line tools and Homebrew:
 
 ```sh
-scripts/carplay_lab.sh provision
+brew install python@3.12 ninja pkg-config glib pixman dtc libslirp
+./lab.sh build
+./lab.sh fast --installer "$WIRED_ZIP"
+./lab.sh menu --installer "$WIRED_ZIP"
 ```
 
-Provisioning checks the live iOS version, preserves the VM identity under the vphone library's parent directory and recreates the checkout-local receipt. [Launchpad setup](../../../docs/carplay-lab/VPHONE_LAB.md)
+The build downloads the official `qemu-9.1.0.tar.xz` and verifies its SHA-256 before extracting it. For an offline build use `./lab.sh build --archive /path/to/qemu-9.1.0.tar.xz`. The [builder](engine_build.py) applies the tracked changes and builds the renderer as part of QEMU. After editing files in `engine/`, repeat `./lab.sh build` for an incremental build. From the repository root the same commands are `scripts/carplay_lab.sh hmi-build` and `scripts/carplay_lab.sh hmi fast|menu --installer "$WIRED_ZIP"`.
 
-For the HMI test, copy the prepared `mu1316` fixture directory to `~/.local/share/mhi2-carplay/mu1316/`, or use `--kit DIR`. A kit contains `app.img`, `hmi.img`, `system.img`, `fast.ifs`, `menu.ifs` and `manifest.json`. Kits contain firmware-derived images and are stored outside the checkout. The scripts check the stock image fingerprints and the boot-image hashes before each run.
+| Profile | Passing evidence |
+| --- | --- |
+| `fast` | Stock J9 loads the installer JAR and stock `dio_manager` maps the installer hook alongside the stock AirPlay library. |
+| `menu` | The same checks, plus the Audi HMI startup event and a frame with visible menu labels. The run saves `menu.ppm`. |
 
-To prepare the kit from local inputs once:
+Each invocation starts a fresh guest and saves serial and host logs, binary and payload fingerprints, and elapsed host time in `build/mhi2q-lab/`. A prepared guest kit is required for both profiles. The two checks run independently of the phone.
+
+## Guest kit on a new host
+
+Copy the prepared `mu1316/` directory to `~/.local/share/mhi2-carplay/mu1316/`, or pass `--kit DIR`. It contains `app.img`, `hmi.img`, `system.img`, `fast.ifs`, `menu.ifs` and `manifest.json`. The launcher checks the fingerprints and boot recipe on each run. To rebuild it from your MU1316 firmware assets:
 
 ```sh
-scripts/carplay_lab.sh hmi-prepare --bsp "$MHI2Q_BSP_ZIP" --images "$MU1316_IMAGES" \
+./lab.sh prepare --bsp "$MHI2Q_BSP_ZIP" --images "$MU1316_IMAGES" \
   --firmware "$MU1316_EXTRACTED" --jdk "$JAVA8_HOME"
 ```
 
-The builder uses the pinned files from the October BSP archive, the original split images, three MU1316 shared libraries and a local Docker image with the QNX 6.5 ARM toolchain (`--toolchain`). The expected input hashes are in [mu1316.json](mu1316.json). A prepared kit is reusable across installer revisions. To transfer it to another Mac:
+The guest builder uses the October BSP, original split images, three MU1316 shared libraries, JDK 8 and the QNX 6.5 ARM toolchain Docker image (selectable with `--toolchain`). Input hashes are in [mu1316.json](mu1316.json). The prepared kit can be reused across installer revisions. To transfer it:
 
 ```sh
-# On the prepared host
+# Prepared host
 tar -C "$HOME/.local/share/mhi2-carplay" -cf - mu1316 | zstd -T2 -3 -o mu1316-virt-kit.tar.zst
 shasum -a 256 mu1316-virt-kit.tar.zst > mu1316-virt-kit.sha256
-# In the directory containing both transferred files, on the new host
+# New host, from the directory containing both transferred files
 shasum -a 256 -c mu1316-virt-kit.sha256
 mkdir -p "$HOME/.local/share/mhi2-carplay"
 test ! -e "$HOME/.local/share/mhi2-carplay/mu1316" && zstd -dc mu1316-virt-kit.tar.zst | tar -C "$HOME/.local/share/mhi2-carplay" -xf -
 ```
 
-```sh
-scripts/carplay_lab.sh hmi fast --installer "$WIRED_ZIP"
-scripts/carplay_lab.sh hmi menu --installer "$WIRED_ZIP" --qemu "$MHI2Q_MENU_QEMU" --timeout 300
-```
+## USB and vphone
 
-Each invocation starts a private guest and stores the serial log, host log, payload hashes, engine hash and timing in a fresh directory under `build/mhi2q-lab/`. Menu acceptance also requires the stock startup event and bright label regions on the 1024×480 home screen. The host saves the frame as `menu.ppm`. These tests can run with the phone stopped. A wired CarPlay session and gesture delivery require the receiver and phone profile above.
+The default controller is OHCI, matching the driver in the menu kit. The same executable accepts `-M virt,mhi2q-ehci=on` for a receiver guest with an EHCI driver. It includes high-speed USB network descriptors and native polling on Darwin. To check both device trees after building, run `python3 -m unittest tests.carplay_lab.mhi2q.test_engine` from the repository root.
 
-The October paravirtual engine can be rebuilt from that same BSP archive on macOS. This builds the host renderer and the QEMU sources in the archive in a private directory. It needs Xcode command-line tools, Python 3.12, Ninja and the QEMU host dependencies. The bundled libfdt source is selected explicitly.
+To prepare the iOS side on a compatible Apple Silicon Mac, complete Launchpad Host Setup and run `scripts/carplay_lab.sh provision` at the repository root. [vphone setup](../../../docs/carplay-lab/VPHONE_LAB.md)
 
-```sh
-tests/carplay_lab/mhi2q/build_engine.sh "$MHI2Q_BSP_ZIP" "$PWD/build/mu1316-engine"
-export MHI2Q_MENU_QEMU="$PWD/build/mu1316-engine/mhi2q-qemu/host/qemu/build/qemu-system-arm"
-```
-
-The wired receiver benchmark additionally changes the USB controller to EHCI and uses native poll. Its builder can take the explicit baseline build above through `--base-qemu`. That host binary requires a guest image built for EHCI. The split-image menu profile uses OHCI.
-
-## Verified on November 18, 2026
-
-With the continuous-pair wired installer, the headless J9/DIO check took 3.40 seconds. The October graphics engine showed the Audi home menu after 118.72 seconds of host time from QEMU launch. The screenshot showed Vehicle, Sound, Radio, Media and Telephone. The guest also reported version warnings for `diag.jar` and `lang_data.zip`. The menu check covers startup and rendering. These timings exclude kit preparation and the host build.
-
-The rebuilt EHCI variant exposed `platform-ehci-usb` in the running QEMU device tree. A fresh end-to-end vphone gesture measurement still needs a matching wired receiver guest.
+The October wired experiment recorded Maps video from vphone. A fresh end-to-end run on this consolidated engine requires a compatible wired receiver guest and remains open. The menu guest still reports version warnings for `diag.jar` and `lang_data.zip`. [Historical wired measurements](../../../docs/altscreen-and-video/WIRED_30FPS_INVESTIGATION.md)

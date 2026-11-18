@@ -1,0 +1,490 @@
+--- a/hw/arm/virt.c
++++ b/hw/arm/virt.c
+@@ -83,6 +83,9 @@
+ #include "hw/virtio/virtio-md-pci.h"
+ #include "hw/virtio/virtio-iommu.h"
+ #include "hw/char/pl011.h"
++#include "hw/misc/virt_keypad.h"
++#include "hw/misc/virt_gpu.h"
++#include "chardev/char.h"
+ #include "qemu/guest-random.h"
+ 
+ static GlobalProperty arm_virt_compat[] = {
+@@ -180,6 +183,9 @@
+     [VIRT_NVDIMM_ACPI] =        { 0x09090000, NVDIMM_ACPI_IO_LEN},
+     [VIRT_PVTIME] =             { 0x090a0000, 0x00010000 },
+     [VIRT_SECURE_GPIO] =        { 0x090b0000, 0x00001000 },
++    [VIRT_KEYPAD] =             { 0x090c0000, 0x00001000 },
++    [VIRT_USB] =                { 0x090d0000, 0x00001000 },
++    [VIRT_GPU] =                { 0x0b000000, 0x00900000 },
+     [VIRT_MMIO] =               { 0x0a000000, 0x00000200 },
+     /* ...repeating for a total of NUM_VIRTIO_TRANSPORTS, each of that size */
+     [VIRT_PLATFORM_BUS] =       { 0x0c000000, 0x02000000 },
+@@ -222,6 +228,8 @@
+     [VIRT_GPIO] = 7,
+     [VIRT_UART1] = 8,
+     [VIRT_ACPI_GED] = 9,
++    [VIRT_KEYPAD] = 11,
++    [VIRT_USB] = 12,
+     [VIRT_MMIO] = 16, /* ...to 16 + NUM_VIRTIO_TRANSPORTS - 1 */
+     [VIRT_GIC_V2M] = 48, /* ...to 48 + NUM_GICV2M_SPIS - 1 */
+     [VIRT_SMMU] = 74,    /* ...to 74 + NUM_SMMU_IRQS - 1 */
+@@ -1113,6 +1121,92 @@
+     } else {
+         create_secure_gpio_pwr(ms->fdt, pl061_dev, phandle);
+     }
++}
++
++static void create_virt_keypad(const VirtMachineState *vms, MemoryRegion *mem)
++{
++    char *nodename;
++    hwaddr base = vms->memmap[VIRT_KEYPAD].base;
++    hwaddr size = vms->memmap[VIRT_KEYPAD].size;
++    int irq = vms->irqmap[VIRT_KEYPAD];
++    MachineState *ms = MACHINE(vms);
++    DeviceState *dev = qdev_new(TYPE_VIRT_KEYPAD);
++    SysBusDevice *s = SYS_BUS_DEVICE(dev);
++    Chardev *chr;
++
++    /*
++     * The host attaches a socket via "-chardev socket,id=keypad,...".
++     * Look it up by the fixed id "keypad" and wire it to the device. If no
++     * such chardev was given, the device still exists (guest can probe the ID
++     * register) but simply never receives events.
++     */
++    chr = qemu_chr_find("keypad");
++    if (chr) {
++        qdev_prop_set_chr(dev, "chardev", chr);
++    }
++
++    sysbus_realize_and_unref(s, &error_fatal);
++    memory_region_add_subregion(mem, base, sysbus_mmio_get_region(s, 0));
++    sysbus_connect_irq(s, 0, qdev_get_gpio_in(vms->gic, irq));
++
++    nodename = g_strdup_printf("/virt-keypad@%" PRIx64, base);
++    qemu_fdt_add_subnode(ms->fdt, nodename);
++    qemu_fdt_setprop_string(ms->fdt, nodename, "compatible", "qemu,virt-keypad");
++    qemu_fdt_setprop_sized_cells(ms->fdt, nodename, "reg", 2, base, 2, size);
++    qemu_fdt_setprop_cells(ms->fdt, nodename, "interrupts",
++                           GIC_FDT_IRQ_TYPE_SPI, irq,
++                           GIC_FDT_IRQ_FLAGS_LEVEL_HI);
++    g_free(nodename);
++}
++
++static void create_virt_gpu(const VirtMachineState *vms, MemoryRegion *mem)
++{
++    hwaddr base = vms->memmap[VIRT_GPU].base;
++    DeviceState *dev = qdev_new(TYPE_VIRT_GPU);
++    SysBusDevice *s = SYS_BUS_DEVICE(dev);
++
++    /*
++     * The shm_region is exposed as a RAM BAR at VIRT_GPU.base. The guest shim
++     * maps it (GLPASS_SHM_PHYS=base) and writes the GL command ring; the
++     * device's render thread consumes it inside qemu.
++     */
++    sysbus_realize_and_unref(s, &error_fatal);
++    memory_region_add_subregion(mem, base, sysbus_mmio_get_region(s, 0));
++}
++
++/*
++ * A sysbus (MMIO) OHCI USB host controller — QNX 6.5 ARM has no PCI, but ships
++ * a full USB stack (io-usb + devu-ohci + devn-asix/devnp-ecmplus), exactly like
++ * the real MIB2Q which networks over a USB D-Link adapter. The guest drives this
++ * standard OHCI at VIRT_USB.base/irq; attach a "usb-net" (CDC-ECM) to its bus to
++ * give the guest real host<->guest networking. See memory guest-networking-landscape.
++ */
++static void create_virt_usb(const VirtMachineState *vms, MemoryRegion *mem)
++{
++    char *nodename;
++    hwaddr base = vms->memmap[VIRT_USB].base;
++    hwaddr size = vms->memmap[VIRT_USB].size;
++    int irq = vms->irqmap[VIRT_USB];
++    MachineState *ms = MACHINE(vms);
++    DeviceState *dev = qdev_new(vms->mhi2q_ehci ? "platform-ehci-usb" : "sysbus-ohci");
++    SysBusDevice *s = SYS_BUS_DEVICE(dev);
++
++    if (!vms->mhi2q_ehci) {
++        qdev_prop_set_uint32(dev, "num-ports", 3);
++    }
++    sysbus_realize_and_unref(s, &error_fatal);
++    memory_region_add_subregion(mem, base, sysbus_mmio_get_region(s, 0));
++    sysbus_connect_irq(s, 0, qdev_get_gpio_in(vms->gic, irq));
++
++    nodename = g_strdup_printf("/usb@%" PRIx64, base);
++    qemu_fdt_add_subnode(ms->fdt, nodename);
++    qemu_fdt_setprop_string(ms->fdt, nodename, "compatible",
++                            vms->mhi2q_ehci ? "generic-ehci" : "generic-ohci");
++    qemu_fdt_setprop_sized_cells(ms->fdt, nodename, "reg", 2, base, 2, size);
++    qemu_fdt_setprop_cells(ms->fdt, nodename, "interrupts",
++                           GIC_FDT_IRQ_TYPE_SPI, irq,
++                           GIC_FDT_IRQ_FLAGS_LEVEL_HI);
++    g_free(nodename);
+ }
+ 
+ static void create_virtio_devices(const VirtMachineState *vms)
+@@ -2393,6 +2487,12 @@
+         create_gpio_devices(vms, VIRT_SECURE_GPIO, secure_sysmem);
+     }
+ 
++    create_virt_keypad(vms, sysmem);
++
++    create_virt_gpu(vms, sysmem);
++
++    create_virt_usb(vms, sysmem);
++
+      /* connect powerdown request */
+      vms->powerdown_notifier.notify = virt_powerdown_req;
+      qemu_register_powerdown_notifier(&vms->powerdown_notifier);
+@@ -2459,6 +2559,16 @@
+     VirtMachineState *vms = VIRT_MACHINE(obj);
+ 
+     vms->virt = value;
++}
++
++static bool virt_get_mhi2q_ehci(Object *obj, Error **errp)
++{
++    return VIRT_MACHINE(obj)->mhi2q_ehci;
++}
++
++static void virt_set_mhi2q_ehci(Object *obj, bool value, Error **errp)
++{
++    VIRT_MACHINE(obj)->mhi2q_ehci = value;
+ }
+ 
+ static bool virt_get_highmem(Object *obj, Error **errp)
+@@ -3106,6 +3216,11 @@
+         NULL, NULL);
+     object_class_property_set_description(oc, "acpi",
+         "Enable ACPI");
++    object_class_property_add_bool(oc, "mhi2q-ehci", virt_get_mhi2q_ehci,
++                                   virt_set_mhi2q_ehci);
++    object_class_property_set_description(oc, "mhi2q-ehci",
++                                          "Use the MU1316 high-speed USB controller");
++
+     object_class_property_add_bool(oc, "secure", virt_get_secure,
+                                    virt_set_secure);
+     object_class_property_set_description(oc, "secure",
+--- a/include/hw/arm/virt.h
++++ b/include/hw/arm/virt.h
+@@ -79,6 +79,9 @@
+     VIRT_ACPI_GED,
+     VIRT_NVDIMM_ACPI,
+     VIRT_PVTIME,
++    VIRT_KEYPAD,
++    VIRT_GPU,
++    VIRT_USB,
+     VIRT_LOWMEMMAP_LAST,
+ };
+ 
+@@ -143,6 +146,7 @@
+     FWCfgState *fw_cfg;
+     PFlashCFI01 *flash[2];
+     bool secure;
++    bool mhi2q_ehci;
+     bool highmem;
+     bool highmem_compact;
+     bool highmem_ecam;
+--- a/hw/misc/meson.build
++++ b/hw/misc/meson.build
+@@ -24,6 +24,9 @@
+ 
+ # virt devices
+ system_ss.add(when: 'CONFIG_VIRT_CTRL', if_true: files('virt_ctrl.c'))
++
++subdir('mu1316')
++system_ss.add(when: 'CONFIG_ARM_VIRT', if_true: [files('virt_gpu.c', 'virt_keypad.c'), mu1316_renderer])
+ 
+ # RISC-V devices
+ system_ss.add(when: 'CONFIG_MCHP_PFSOC_DMC', if_true: files('mchp_pfsoc_dmc.c'))
+--- a/hw/usb/dev-network.c
++++ b/hw/usb/dev-network.c
+@@ -271,6 +271,19 @@
+     .bNumConfigurations            = 2,
+     .confs = (USBDescConfig[]) {
+         {
++            /*
++             * CDC-ECM listed FIRST so a host that selects the first config
++             * (QNX io-usb) lands on CDC-ECM, which devnp-ecmplus binds. The
++             * real MIB2Q D-Link dongle is CDC-ECM too. RNDIS kept as 2nd config.
++             */
++            .bNumInterfaces        = 2,
++            .bConfigurationValue   = DEV_CONFIG_VALUE,
++            .iConfiguration        = STRING_CDC,
++            .bmAttributes          = USB_CFG_ATT_ONE | USB_CFG_ATT_SELFPOWER,
++            .bMaxPower             = 0x32,
++            .nif = ARRAY_SIZE(desc_iface_cdc),
++            .ifs = desc_iface_cdc,
++        },{
+             .bNumInterfaces        = 2,
+             .bConfigurationValue   = DEV_RNDIS_CONFIG_VALUE,
+             .iConfiguration        = STRING_RNDIS,
+@@ -278,14 +291,190 @@
+             .bMaxPower             = 0x32,
+             .nif = ARRAY_SIZE(desc_iface_rndis),
+             .ifs = desc_iface_rndis,
+-        },{
++        }
++    },
++};
++
++static const USBDescIface desc_iface_rndis_high[] = {
++    {
++        /* RNDIS Control Interface */
++        .bInterfaceNumber              = 0,
++        .bNumEndpoints                 = 1,
++        .bInterfaceClass               = USB_CLASS_COMM,
++        .bInterfaceSubClass            = USB_CDC_SUBCLASS_ACM,
++        .bInterfaceProtocol            = USB_CDC_ACM_PROTO_VENDOR,
++        .iInterface                    = STRING_RNDIS_CONTROL,
++        .ndesc                         = 4,
++        .descs = (USBDescOther[]) {
++            {
++                /* Header Descriptor */
++                .data = (uint8_t[]) {
++                    0x05,                       /*  u8    bLength */
++                    USB_DT_CS_INTERFACE,        /*  u8    bDescriptorType */
++                    USB_CDC_HEADER_TYPE,        /*  u8    bDescriptorSubType */
++                    0x10, 0x01,                 /*  le16  bcdCDC */
++                },
++            },{
++                /* Call Management Descriptor */
++                .data = (uint8_t[]) {
++                    0x05,                       /*  u8    bLength */
++                    USB_DT_CS_INTERFACE,        /*  u8    bDescriptorType */
++                    USB_CDC_CALL_MANAGEMENT_TYPE, /*  u8    bDescriptorSubType */
++                    0x00,                       /*  u8    bmCapabilities */
++                    0x01,                       /*  u8    bDataInterface */
++                },
++            },{
++                /* ACM Descriptor */
++                .data = (uint8_t[]) {
++                    0x04,                       /*  u8    bLength */
++                    USB_DT_CS_INTERFACE,        /*  u8    bDescriptorType */
++                    USB_CDC_ACM_TYPE,           /*  u8    bDescriptorSubType */
++                    0x00,                       /*  u8    bmCapabilities */
++                },
++            },{
++                /* Union Descriptor */
++                .data = (uint8_t[]) {
++                    0x05,                       /*  u8    bLength */
++                    USB_DT_CS_INTERFACE,        /*  u8    bDescriptorType */
++                    USB_CDC_UNION_TYPE,         /*  u8    bDescriptorSubType */
++                    0x00,                       /*  u8    bMasterInterface0 */
++                    0x01,                       /*  u8    bSlaveInterface0 */
++                },
++            },
++        },
++        .eps = (USBDescEndpoint[]) {
++            {
++                .bEndpointAddress      = USB_DIR_IN | 0x01,
++                .bmAttributes          = USB_ENDPOINT_XFER_INT,
++                .wMaxPacketSize        = STATUS_BYTECOUNT,
++                .bInterval             = 9,
++            },
++        }
++    },{
++        /* RNDIS Data Interface */
++        .bInterfaceNumber              = 1,
++        .bNumEndpoints                 = 2,
++        .bInterfaceClass               = USB_CLASS_CDC_DATA,
++        .iInterface                    = STRING_DATA,
++        .eps = (USBDescEndpoint[]) {
++            {
++                .bEndpointAddress      = USB_DIR_IN | 0x02,
++                .bmAttributes          = USB_ENDPOINT_XFER_BULK,
++                .wMaxPacketSize        = 0x200,
++            },{
++                .bEndpointAddress      = USB_DIR_OUT | 0x02,
++                .bmAttributes          = USB_ENDPOINT_XFER_BULK,
++                .wMaxPacketSize        = 0x200,
++            }
++        }
++    }
++};
++
++static const USBDescIface desc_iface_cdc_high[] = {
++    {
++        /* CDC Control Interface */
++        .bInterfaceNumber              = 0,
++        .bNumEndpoints                 = 1,
++        .bInterfaceClass               = USB_CLASS_COMM,
++        .bInterfaceSubClass            = USB_CDC_SUBCLASS_ETHERNET,
++        .bInterfaceProtocol            = USB_CDC_PROTO_NONE,
++        .iInterface                    = STRING_CONTROL,
++        .ndesc                         = 3,
++        .descs = (USBDescOther[]) {
++            {
++                /* Header Descriptor */
++                .data = (uint8_t[]) {
++                    0x05,                       /*  u8    bLength */
++                    USB_DT_CS_INTERFACE,        /*  u8    bDescriptorType */
++                    USB_CDC_HEADER_TYPE,        /*  u8    bDescriptorSubType */
++                    0x10, 0x01,                 /*  le16  bcdCDC */
++                },
++            },{
++                /* Union Descriptor */
++                .data = (uint8_t[]) {
++                    0x05,                       /*  u8    bLength */
++                    USB_DT_CS_INTERFACE,        /*  u8    bDescriptorType */
++                    USB_CDC_UNION_TYPE,         /*  u8    bDescriptorSubType */
++                    0x00,                       /*  u8    bMasterInterface0 */
++                    0x01,                       /*  u8    bSlaveInterface0 */
++                },
++            },{
++                /* Ethernet Descriptor */
++                .data = (uint8_t[]) {
++                    0x0d,                       /*  u8    bLength */
++                    USB_DT_CS_INTERFACE,        /*  u8    bDescriptorType */
++                    USB_CDC_ETHERNET_TYPE,      /*  u8    bDescriptorSubType */
++                    STRING_ETHADDR,             /*  u8    iMACAddress */
++                    0x00, 0x00, 0x00, 0x00,     /*  le32  bmEthernetStatistics */
++                    ETH_FRAME_LEN & 0xff,
++                    ETH_FRAME_LEN >> 8,         /*  le16  wMaxSegmentSize */
++                    0x00, 0x00,                 /*  le16  wNumberMCFilters */
++                    0x00,                       /*  u8    bNumberPowerFilters */
++                },
++            },
++        },
++        .eps = (USBDescEndpoint[]) {
++            {
++                .bEndpointAddress      = USB_DIR_IN | 0x01,
++                .bmAttributes          = USB_ENDPOINT_XFER_INT,
++                .wMaxPacketSize        = STATUS_BYTECOUNT,
++                .bInterval             = 9,
++            },
++        }
++    },{
++        /* CDC Data Interface (off) */
++        .bInterfaceNumber              = 1,
++        .bAlternateSetting             = 0,
++        .bNumEndpoints                 = 0,
++        .bInterfaceClass               = USB_CLASS_CDC_DATA,
++    },{
++        /* CDC Data Interface */
++        .bInterfaceNumber              = 1,
++        .bAlternateSetting             = 1,
++        .bNumEndpoints                 = 2,
++        .bInterfaceClass               = USB_CLASS_CDC_DATA,
++        .iInterface                    = STRING_DATA,
++        .eps = (USBDescEndpoint[]) {
++            {
++                .bEndpointAddress      = USB_DIR_IN | 0x02,
++                .bmAttributes          = USB_ENDPOINT_XFER_BULK,
++                .wMaxPacketSize        = 0x200,
++            },{
++                .bEndpointAddress      = USB_DIR_OUT | 0x02,
++                .bmAttributes          = USB_ENDPOINT_XFER_BULK,
++                .wMaxPacketSize        = 0x200,
++            }
++        }
++    }
++};
++
++static const USBDescDevice desc_device_net_high = {
++    .bcdUSB                        = 0x0200,
++    .bDeviceClass                  = USB_CLASS_COMM,
++    .bMaxPacketSize0               = 0x40,
++    .bNumConfigurations            = 2,
++    .confs = (USBDescConfig[]) {
++        {
++            /*
++             * CDC-ECM listed FIRST so a host that selects the first config
++             * (QNX io-usb) lands on CDC-ECM, which devnp-ecmplus binds. The
++             * real MIB2Q D-Link dongle is CDC-ECM too. RNDIS kept as 2nd config.
++             */
+             .bNumInterfaces        = 2,
+             .bConfigurationValue   = DEV_CONFIG_VALUE,
+             .iConfiguration        = STRING_CDC,
+             .bmAttributes          = USB_CFG_ATT_ONE | USB_CFG_ATT_SELFPOWER,
+             .bMaxPower             = 0x32,
+-            .nif = ARRAY_SIZE(desc_iface_cdc),
+-            .ifs = desc_iface_cdc,
++            .nif = ARRAY_SIZE(desc_iface_cdc_high),
++            .ifs = desc_iface_cdc_high,
++        },{
++            .bNumInterfaces        = 2,
++            .bConfigurationValue   = DEV_RNDIS_CONFIG_VALUE,
++            .iConfiguration        = STRING_RNDIS,
++            .bmAttributes          = USB_CFG_ATT_ONE | USB_CFG_ATT_SELFPOWER,
++            .bMaxPower             = 0x32,
++            .nif = ARRAY_SIZE(desc_iface_rndis_high),
++            .ifs = desc_iface_rndis_high,
+         }
+     },
+ };
+@@ -300,6 +489,7 @@
+         .iSerialNumber     = STRING_SERIALNUMBER,
+     },
+     .full = &desc_device_net,
++    .high = &desc_device_net_high,
+     .str  = usb_net_stringtable,
+ };
+ 
+@@ -1187,7 +1377,7 @@
+     usb_packet_copy(p, &s->in_buf[s->in_ptr], len);
+     s->in_ptr += len;
+     if (s->in_ptr >= s->in_len &&
+-                    (is_rndis(s) || (s->in_len & (64 - 1)) || !len)) {
++                    (is_rndis(s) || (s->in_len & ((s->dev.speed == USB_SPEED_HIGH ? 512 : 64) - 1)) || !len)) {
+         /* no short packet necessary */
+         usb_net_reset_in_buf(s);
+     }
+@@ -1217,7 +1407,12 @@
+     s->out_ptr += sz;
+ 
+     if (!is_rndis(s)) {
+-        if (p->iov.size % 64 || p->iov.size == 0) {
++        if (p->iov.size % (s->dev.speed == USB_SPEED_HIGH ? 512 : 64) || p->iov.size == 0) {
++            int _i, _n = s->out_ptr < 48 ? s->out_ptr : 48;
++            fprintf(stderr, "[usbnet] CDC TX %d bytes -> slirp:", s->out_ptr);
++            for (_i = 0; _i < _n; _i++)
++                fprintf(stderr, " %02x", s->out_buf[_i]);
++            fprintf(stderr, "\n");
+             qemu_send_packet(qemu_get_queue(s->nic), s->out_buf, s->out_ptr);
+             s->out_ptr = 0;
+         }
+@@ -1288,6 +1483,8 @@
+     uint8_t *in_buf = s->in_buf;
+     size_t total_size = size;
+ 
++    fprintf(stderr, "[usbnet] RX from slirp %zu bytes (cfg=%p in_len=%d)\n",
++            size, (void *)s->dev.config, s->in_len);
+     if (!s->dev.config) {
+         return -1;
+     }
+@@ -1420,6 +1617,7 @@
+     uc->realize        = usb_net_realize;
+     uc->product_desc   = "QEMU USB Network Interface";
+     uc->usb_desc       = &desc_net;
++    uc->handle_attach  = usb_desc_attach;
+     uc->handle_reset   = usb_net_handle_reset;
+     uc->handle_control = usb_net_handle_control;
+     uc->handle_data    = usb_net_handle_data;
+--- a/util/qemu-timer.c
++++ b/util/qemu-timer.c
+@@ -23,6 +23,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifdef __APPLE__
++#include <poll.h>
++#endif
+ #include "qemu/main-loop.h"
+ #include "qemu/timer.h"
+ #include "qemu/lockable.h"
+@@ -351,7 +354,15 @@
+         return ppoll((struct pollfd *)fds, nfds, &ts, NULL);
+     }
+ #else
++#ifdef __APPLE__
++    _Static_assert(sizeof(GPollFD) == sizeof(struct pollfd), "pollfd size");
++    _Static_assert(offsetof(GPollFD, fd) == offsetof(struct pollfd, fd), "pollfd fd");
++    _Static_assert(offsetof(GPollFD, events) == offsetof(struct pollfd, events), "pollfd events");
++    _Static_assert(offsetof(GPollFD, revents) == offsetof(struct pollfd, revents), "pollfd revents");
++    return poll((struct pollfd *)fds, nfds, qemu_timeout_ns_to_ms(timeout));
++#else
+     return g_poll(fds, nfds, qemu_timeout_ns_to_ms(timeout));
++#endif
+ #endif
+ }
+ 

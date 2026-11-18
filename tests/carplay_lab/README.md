@@ -18,7 +18,7 @@ Wi-Fi/RFCOMM remain hardware tests.
 | Directory | Purpose |
 |---|---|
 | `vphone/` | Active vphone guest, Direct NCM bridge, input and sender observations |
-| [`mhi2q/`](mhi2q/README.md) | MU1316 installer tests on stock J9/DIO, optional paravirtual HMI graphics |
+| [`mhi2q/`](mhi2q/README.md) | Active MU1316 head-unit emulator, QEMU device sources, guest boot and installer tests |
 | `common/` | QNX controller, MFi signer, capture extraction and pacing reports |
 | `qnx/` | QEMU capture harness, synthetic phones, virtual HID/RAM capture and native tests |
 | `fixtures/diplay_mfi/` | Pinned public certificate/key fixture and provenance |

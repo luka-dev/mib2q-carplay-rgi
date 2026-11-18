@@ -13,6 +13,7 @@ import tempfile
 import time
 from zipfile import ZipFile
 
+from .engine_build import BINARY
 from .fixture import DEFAULT_KIT, digest, validate
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -114,6 +115,7 @@ def boot(args, directory, kit, engine, monitor):
         proc = subprocess.Popen(command, cwd=directory, stdout=log, stderr=subprocess.STDOUT, env=env)
         try:
             serial = directory / "serial.log"
+            trace = b""
             while time.monotonic() < deadline:
                 trace = serial.read_bytes() if serial.exists() else b""
                 if b"Unrecoverable HMI Error" in trace:
@@ -143,7 +145,7 @@ def main():
     ap.add_argument("mode", choices=("fast", "menu"))
     ap.add_argument("--installer", required=True, type=Path)
     ap.add_argument("--kit", type=Path, default=DEFAULT_KIT)
-    ap.add_argument("--qemu", help="ARM virt engine; menu requires the paravirtual MU1316 graphics fork")
+    ap.add_argument("--qemu", help="explicit executable override for comparing a development build")
     ap.add_argument("--out", type=Path, default=ROOT / "build/mhi2q-lab")
     ap.add_argument("--timeout", type=int)
     args = ap.parse_args()
@@ -151,12 +153,10 @@ def main():
         args.timeout = 300 if args.mode == "menu" else 120
     if args.timeout <= 0:
         ap.error("timeout must be positive")
-    selected = args.qemu or os.environ.get("MHI2Q_MENU_QEMU" if args.mode == "menu" else "MHI2Q_QEMU")
-    if args.mode == "menu" and not selected:
-        ap.error("menu requires an explicit paravirtual graphics engine via --qemu or MHI2Q_MENU_QEMU")
-    engine = shutil.which(selected or "qemu-system-arm")
+    engine = shutil.which(args.qemu or str(BINARY))
     if not engine:
-        ap.error("Missing qemu-system-arm; select a local engine with --qemu")
+        ap.error("Missing MU1316 engine. Run tests/carplay_lab/mhi2q/lab.sh build first"
+                 if not args.qemu else f"Cannot execute {args.qemu}")
     if args.mode == "menu":
         probe = subprocess.run([engine, "-device", "virt-gpu,help"], capture_output=True)
         if probe.returncode != 0:
