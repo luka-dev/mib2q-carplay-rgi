@@ -132,10 +132,19 @@ struct scene_config {
 
 struct scene_place {              /* StageClusters.clusters[i] */
     float centre, sigma, mass, seen_s, absent_s, gain;
-    int   admitted, present, dying;
+    int   admitted, present, dying, check_return;
 };
 
-struct scene_memory { float centre, last_s; };
+struct scene_signature {
+    float centroid, spread, decay;
+    int valid;
+};
+struct scene_memory {
+    float centre, last_s;
+    struct scene_signature sound;
+};
+/* Moments of off-centre energy between two pan-cluster decisions. */
+struct scene_observation { float power, octave_sum, octave_sq_sum, falling; };
 
 struct scene_clusters {           /* StageClusters */
     float hist[SCENE_HIST_BINS];
@@ -144,7 +153,9 @@ struct scene_clusters {           /* StageClusters */
     int   pick_every, frame, n;
     struct scene_place c[SCENE_PLACES_MAX];
     struct scene_memory memory[SCENE_MEMORY_MAX];
-    int   n_memory;
+    int   n_memory, profile_active;
+    struct scene_observation observation[SCENE_HIST_BINS];
+    float previous_power[SCENE_HIST_BINS];
     float song_s, tot_ref;
     int   silent;
     /* membership() outputs of the last call, used by _shadow() and the unmix pan */
@@ -161,6 +172,8 @@ struct scene_state {
     float     freqs[SCENE_BINS];
     int       group[SCENE_BINS];                  /* bin -> ERB group */
     int       group_count[SCENE_GROUPS_MAX];      /* bins per group */
+    int       match_return_sound;
+    float     group_octave[SCENE_GROUPS_MAX];
     float     group_freq[SCENE_GROUPS_MAX];       /* mean frequency per group */
     float     hp[SCENE_BINS], GA[SCENE_BINS], air[SCENE_BINS];
     int       same_sign[SCENE_BINS];

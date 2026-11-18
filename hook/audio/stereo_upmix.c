@@ -1170,12 +1170,30 @@ static inline float spa_upmix_allpass(float x, float *buf, uint32_t len, uint32_
     return y;
 }
 
+/* Shared 0..1 Normal-to-Intense glide. */
+enum { kIntenseMix = 9 };
+
+/* First-order high shelf, 7.2 kHz / -0.5 dB at the 48 kHz scene rate.
+ * At full mix H(z) = 1 - 0.0377706 (1-z^-1)/(1-0.35041788 z^-1).
+ * Keep the low-pass history warm through Normal for seamless level changes. */
+static void spa_upmix_treble_shelf(struct spa_stereo_upmix *state, float o[6])
+{
+    float *low = state->_runtime._treble_lowpass;
+    const float cut = 0.0377706f * state->_tune[kIntenseMix];
+    for (int ch = 0; ch < SPA_STEREO_UPMIX_OUTPUT_CHANNELS; ch++) {
+        if (ch == SPA_STEREO_UPMIX_CHANNEL_LFE) continue;
+        const float high = o[ch] - low[ch];
+        low[ch] += 0.64958212f * high;
+        o[ch] -= cut * high;
+    }
+}
+
 static void spa_upmix_rear_floor(struct spa_stereo_upmix *state, float o[6], float prog_gain)
 {
     struct spa_stereo_upmix_runtime *rt = &state->_runtime;
     const float db = state->config.scene_rear_floor_db;
-    const float flr_ratio = (db > 0.0f && state->_tune[9] > 0.0f)
-        ? state->_tune[9] * expf(-0.2302585093f * db) : 0.0f;
+    const float flr_ratio = (db > 0.0f && state->_tune[kIntenseMix] > 0.0f)
+        ? state->_tune[kIntenseMix] * expf(-0.2302585093f * db) : 0.0f;
     float fl, fr, fc, rl, rr, sv, v_canc, v_keep, src_l, src_r, d_l, d_r;
     float pf, pr, ps, gate, need, g_tgt = 0.0f, guard_yield, g_eff, fill_l, fill_r;
 
@@ -1292,7 +1310,7 @@ static void spa_upmix_set_tune_target(struct spa_stereo_upmix *state, int level)
         state->_tune_target[6] = c->surround;
         state->_tune_target[7] = state->config.scene_dynamics * kDynNormalShare;
         state->_tune_target[8] = state->_tune_target[7];
-        state->_tune_target[9] = 0.0f;
+        state->_tune_target[kIntenseMix] = 0.0f;
         state->_tune_target[10] = 1.0f;
         state->_tune_target[11] = 0.0f;
         state->_tune_target[12] = 0.0f;
@@ -1305,8 +1323,7 @@ static void spa_upmix_set_tune_target(struct spa_stereo_upmix *state, int level)
         state->_tune_target[7] = state->config.scene_dynamics;
         state->_tune_target[8] = 0.0f;      /* the rear keeps its own attacks: a part that lives there is placed by them */
         state->_tune_target[10] = 0.0f;     /* nor does it close in a quiet passage: the swell only opens */
-        /* _tune[9] glides the INTENSE rear-floor enable 0..1; spa_upmix_rear_floor scales by scene_rear_floor_db */
-        state->_tune_target[9] = 1.0f;
+        state->_tune_target[kIntenseMix] = 1.0f;
         state->_tune_target[11] = state->config.scene_front_side_keep;
         state->_tune_target[12] = 1.0f;
         state->_tune_target[13] = state->config.scene_place_commit;
@@ -1357,6 +1374,7 @@ static void spa_upmix_glide_tuning(struct spa_stereo_upmix *state, size_t frames
     state->_runtime._scene.cfg.front_keep_db = cur[4];
     state->_runtime._scene.cfg.wide_pair_alpha = cur[5];
     state->_runtime._scene.cfg.surround = cur[6];
+    state->_runtime._scene.match_return_sound = cur[kIntenseMix] > 0.5f;
     state->_runtime._scene.front_side_keep = cur[11];
     state->_runtime._scene.amb_uncold = cur[12];
     state->_runtime._scene.place_commit = cur[13];
@@ -1716,6 +1734,7 @@ static void spa_scene_process(struct spa_stereo_upmix *state, size_t frames,
         const float g_frame = spa_upmix_finite_gain(gain, frame);
         if (frame < pop)
             spa_upmix_rear_floor(state, o, g_frame);
+        spa_upmix_treble_shelf(state, o);
         w = state->_wet;
         if (w != target) {
             w = target > w ? (w + step < target ? w + step : target) : (w - step > target ? w - step : target);

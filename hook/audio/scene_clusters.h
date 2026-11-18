@@ -14,6 +14,8 @@ void scene_clusters_init(struct scene_clusters *c, const struct scene_config *cf
  * silence gate, the pick every pick_every frames, admission / shadow / song memory / gain ramps,
  * removal. Call once per analysis frame, before membership(). */
 void scene_clusters_update(struct scene_clusters *c, const float *p, const float *ps, const int *ok, int G);
+void scene_clusters_update_profile(struct scene_clusters *c, const float *p, const float *ps, const int *ok,
+                                   int G, const float *octave);
 
 /* membership(p_slow, e_slow): per element i < n (n <= SCENE_BINS) the member weight w in [0,1], the
  * image pan q and the alpha scale; the place pan goes to c->last_pc. e_slow may be NULL (= ones).

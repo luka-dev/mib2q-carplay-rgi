@@ -2,6 +2,7 @@
  * the OFF bypass, the LFE V2 assist and the cabin guard. */
 
 #include "audio/stereo_upmix.h"
+#include "audio/scene_clusters.h"
 
 #include <assert.h>
 #include <math.h>
@@ -2388,7 +2389,12 @@ static void test_top_ceilings_protect_centre_and_above_10k(void)
         /* Monotonic front retention: 5 kHz transfers most, 8 kHz tapers, 12 kHz unsubtracted */
         assert(keep_ratio[0] < 0.45);
         assert(keep_ratio[1] > keep_ratio[0] + 0.15 && keep_ratio[1] < 0.90);
-        assert(keep_ratio[2] > 0.96 && keep_ratio[2] < 1.04);
+        if (lv == SPA_UPMIX_LEVEL_INTENSE) {
+            /* At 12 kHz the 7.2 kHz shelf retains 91.2% of input power. */
+            assert(fabs(keep_ratio[2] - 0.912) < 0.015);
+        } else {
+            assert(keep_ratio[2] > 0.96 && keep_ratio[2] < 1.04);
+        }
     }
 }
 
@@ -2725,8 +2731,54 @@ static void test_scene_lookahead_programme_gain(void)
     assert(!memcmp(ob+6*D, oa, (N-D)*6*sizeof(float)));
 }
 
+/* Model one off-centre source, a 36 s break, then a return at the same pan.
+ * The descriptor sees only eligible group powers, as in the production path. */
+static int admission_on_return(float transpose, int sustained, float memory_boost)
+{
+    struct scene_clusters clusters;
+    struct scene_config cfg;
+    const float hop_s = (float)SCENE_HOP / SCENE_SR;
+    const float pan[2] = {-1.0f, -1.0f};
+    const int ok[2] = {1, 1};
+    float octaves[2] = {-0.5f, 0.5f};
+    scene_config_defaults(&cfg);
+    cfg.memory_boost = memory_boost;
+    scene_clusters_init(&clusters, &cfg, hop_s);
+    for (int f = 0; f < 9000; f++) {
+        const int returning = f >= 8250;
+        float power = expf(-0.06f * (float)(f % 60));
+        if (f >= 1500 && !returning) power = 0.0f;
+        if (f == 8250) {
+            assert(clusters.n == 0 && clusters.n_memory == 1);
+            octaves[0] += transpose;
+            octaves[1] += transpose;
+        }
+        if (returning) power = sustained ? 0.2f : 0.3f * power;
+        const float parts[2] = {power, 0.25f * power};
+        scene_clusters_update_profile(&clusters, pan, parts, ok, 2, octaves);
+        if (returning && clusters.n && clusters.c[0].admitted) {
+            scene_clusters_reset(&clusters);
+            assert(clusters.n_memory == 0);
+            return f - 8250;
+        }
+    }
+    assert(0 && "source failed to enter the stage");
+    return -1;
+}
+
+static void test_sound_memory(void)
+{
+    const int cold = admission_on_return(0.0f, 0, 0.0f);
+    const int repeat = admission_on_return(0.0f, 0, 0.75f);
+    assert(repeat < cold);
+    assert(admission_on_return(0.3f, 0, 0.75f) == repeat);
+    assert(admission_on_return(2.0f, 0, 0.75f) == cold);
+    assert(admission_on_return(0.0f, 1, 0.75f) == cold);
+}
+
 int main(void)
 {
+    test_sound_memory();
     test_default_validation_and_fail_closed();
     test_off_is_exact_and_overlap_safe();
     test_lfe_v2_phase_frequency_and_cabin_bounds();

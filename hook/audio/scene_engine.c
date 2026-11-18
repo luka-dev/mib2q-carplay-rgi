@@ -87,6 +87,8 @@ int scene_engine_init(struct scene_state *s, const struct scene_config *cfg)
     s->F = SCENE_BINS;
     s->G = scene_erb_groups(SCENE_BINS, N, s->group, s->group_freq, s->group_count);
     if (s->G > SCENE_GROUPS_MAX) return -1;
+    for (k = 0; k < s->G; k++)
+        s->group_octave[k] = logf(s->group_freq[k] / 440.0f) * 1.44269504f;
     for (k = 0; k < SCENE_BINS; k++)
         s->freqs[k] = (float)k * (float)SCENE_SR / (float)N;                    /* exact in float32 */
     for (k = 0; k < N; k++)                                                     /* sine window of stft()/istft() */
@@ -915,7 +917,8 @@ void scene_engine_frame(struct scene_state *s, const scene_cpx *XL, const scene_
                     && (gdC[g].re * gdC[g].re + gdC[g].im * gdC[g].im <= eps_abs * eps_abs
                         || angle_within(gdC[g].re, gdC[g].im, s->cos_theta_max))
                     && g > 0 && s->group_freq[g] >= cfg->hp_hz && s->group_freq[g] <= 6000.0f;
-        scene_clusters_update(&s->clusters, p, e_g, ok, G);
+        scene_clusters_update_profile(&s->clusters, p, e_g, ok, G,
+                                      s->match_return_sound ? s->group_octave : NULL);
         /* membership per BIN from the bin's own slow pan: a bin shared by a panned source and a
          * centred one sits between the place and the centre and gets ~no membership (stays front) */
         scene_clusters_membership(&s->clusters, s->p_slow_bin, s->pb_den, F, sc.w_member, sc.q_b, sc.a_scale);

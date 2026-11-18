@@ -223,6 +223,7 @@ struct spa_stereo_upmix_runtime {
     float _dyn_acc; uint32_t _dyn_acc_n, _dyn_hops;
     float _dyn_energy_short, _dyn_energy_long, _dyn_swell;
     float _dyn_gain;
+    float _treble_lowpass[SPA_STEREO_UPMIX_OUTPUT_CHANNELS];
     /* Time-domain rear floor (spa_upmix_rear_floor): 220-6000 Hz biquad states
      * for (L, R, C, Ls, Rs), prime pre-delays + 2 Schroeder all-pass sections
      * per surround channel, and 100 ms power / 40-300 ms gain smoothers. */
