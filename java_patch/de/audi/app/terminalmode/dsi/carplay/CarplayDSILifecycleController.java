@@ -51,6 +51,8 @@ import org.dsi.ifc.carplay.ResourceRequest;
 import org.dsi.ifc.carplay.ServiceConfiguration;
 import org.dsi.ifc.carplay.TelephonyState;
 import org.dsi.ifc.carplay.TouchEvent;
+import com.luka.carplay.core.CarPlayApp;
+import com.luka.carplay.input.CursorPad;
 import com.luka.carplay.input.TouchpadController;
 import com.luka.carplay.core.SteeringWheelInputModule;
 import org.dsi.ifc.carplay.TrackData;
@@ -178,6 +180,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
          * long-lived singleton, so leaving it set would let post-session touchpad gestures
          * inject into the torn-down DSI proxy (stale-DSI injection) and accumulate across
          * connect cycles. */
+        if (CarPlayApp.TOUCH_CURSOR_ENABLED) CursorPad.ending(this.dsiCarplaySafe);
         TouchpadController.getInstance().setTouchSink(null);
         GatedPhoneService.setCommands(null);
         this.dsiCarPlayListener.resetPlaybackState();
@@ -210,6 +213,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
     }
 
     protected void removeDSIService() {
+        if (CarPlayApp.TOUCH_CURSOR_ENABLED) CursorPad.stop(this.dsiCarplaySafe);
         this.dsiCarplayProxy.removeDSIService();
     }
 
@@ -295,6 +299,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 .getRequestedNightMode();
             serviceconfiguration.physicalDisplayHeight = this.this$0.configuration.getCarPlayPhysicalDisplayHeight();
             serviceconfiguration.physicalDisplayWidth = this.this$0.configuration.getCarPlayPhysicalDisplayWidth();
+            if (CarPlayApp.TOUCH_CURSOR_ENABLED && CursorPad.start(this.this$0.fw, this.this$0.configuration,
+                    this.this$0.dsiCarplaySafe)) b0 |= 4;
             serviceconfiguration.inputFeatures = b0;
             if (3 == this.this$0.configuration.getDSICarPlayScreenResolution()) {
                 serviceconfiguration.xResolution = this.this$0.configuration.getWindowResolutionX();
@@ -318,6 +324,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         public void stopService() {
+            if (CarPlayApp.TOUCH_CURSOR_ENABLED) CursorPad.ending(this.this$0.dsiCarplaySafe);
             this.this$0.logger.log(1000000, "[%1.stopService]", LOGCLASS);
             this.this$0.dsiCarPlayListener.resetPlaybackState();
         }
@@ -1154,6 +1161,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
              * CarPlay Main UI — it falls through to postButtonEvent below.  Never swallow it
              * here.  Cluster map zoom is driven separately by the steering-wheel MapScale
              * callback, never by this central-console select. */
+            if (CarPlayApp.TOUCH_CURSOR_ENABLED) CursorPad.stockInput(this.this$0.dsiCarplaySafe);
             if (TerminalModeUtils.isJoystickMiddleposition(key)) {
                 if (null != this.this$0.lastJoystickkey) {
                     this.this$0
@@ -1304,6 +1312,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             /* updateRotary = the CENTRAL console MMI knob → must drive the CarPlay Main UI
              * (next/prev). Cluster altScreen zoom comes from the steering-wheel MapScale BAP
              * callback and is sent as changeMapZoomLevel; it must never use this seam. */
+            if (CarPlayApp.TOUCH_CURSOR_ENABLED && i != 0) CursorPad.stockInput(this.this$0.dsiCarplaySafe);
             this.this$0.dsiCarplaySafe.postRotaryEvent(i);
         }
 

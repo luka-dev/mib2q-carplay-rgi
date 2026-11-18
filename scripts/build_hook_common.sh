@@ -67,6 +67,11 @@ carplay_build_hook() {
 
   local CFLAGS_EXTRA="-D__QNX__ -mfpu=neon -mfloat-abi=softfp"
   CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_WIRELESS=$HOOK_WIRELESS"
+  local CURSOR_SRC=""
+  if [ "${TOUCH_CURSOR_BUILD:-0}" = 1 ]; then
+      CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_TOUCH_CURSOR=1"
+      CURSOR_SRC="touch_cursor/pinch.c"
+  fi
   [ "$HTTP210_LAB" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_HTTP210_LAB=1"
   [ "$WIRELESS_ALT_QEMU" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_WIRELESS_ALT_QEMU=1"
   if [ "$HOOK_WIRELESS" = "1" ]; then
@@ -146,6 +151,7 @@ carplay_build_hook() {
     AUDIO_SRCS="audio/spatial_downmix.c audio/apap_crypto.c audio/apap_lifecycle.c \
           audio/apac_codec_loader.c audio/aac_bridge.c audio/audio_hook.c audio/upmix_level.c"
     HOOK_CFLAGS="-fPIC -O2 -std=gnu99 -fvisibility=hidden -fdata-sections -ffunction-sections '"$CFLAGS_EXTRA"' $EXTRA_CC -I. -I/src/apac_decoder/include"
+    SRCS="$SRCS '"$CURSOR_SRC"'"
     DSP_OBJS=""
     WIRELESS_LIB=""
     if [ "$HOOK_WIRELESS" = "1" ]; then

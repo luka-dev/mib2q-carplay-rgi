@@ -10,6 +10,9 @@
  * code that implements it. */
 
 #include "framework/hook_framework.h"
+#ifdef MHI2Q_TOUCH_CURSOR
+#include "touch_cursor/pinch.h"
+#endif
 
 #include "routeguidance/rgd_hook.h"
 #include "coverart/coverart_hook.h"
@@ -39,6 +42,9 @@ const hook_module_def_t* const hook_module_table[] = {
     &altscreen_module_def,
     &tel_module_def,
     &vehicle_module_def,
+#ifdef MHI2Q_TOUCH_CURSOR
+    &cursor_pinch_module,
+#endif
     &decoder_optimize_module_def,
 #if HOOK_AUDIO
     &audio_module_def,

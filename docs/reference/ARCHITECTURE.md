@@ -195,6 +195,8 @@ The main display uses knob focus mode. Java splits DSI touch batches per event: 
 
 The native trackpad-focus advertisement is disabled in the hook. Its historical iOS beta compatibility investigation is preserved in the [architecture snapshot](../archive/internal-reference-2026-10-29/reference/ARCHITECTURE.md); it is not an open defect in the selected Java input path. Sources: [TouchpadController](../../java_patch/com/luka/carplay/input/TouchpadController.java), [DSI lifecycle](../../java_patch/de/audi/app/terminalmode/dsi/carplay/CarplayDSILifecycleController.java).
 
+The optional MU1316 build enables the cursor and two-finger gestures with `--touch-cursor`. [MMI touch cursor](MMI_TOUCH_CURSOR.md)
+
 ### Cluster composition
 
 On non-G24 clusters (`kombiType != 4`) the patched DisplayManager declares two contexts (`java_patch/de/audi/tghu/fwhmi/DisplayManagerMIB2High.java`) **[code]**:

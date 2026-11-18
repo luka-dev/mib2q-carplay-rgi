@@ -51,7 +51,10 @@ abstract class LifecycleTestModule implements Module {
 final class AltScreenModule extends LifecycleTestModule { AltScreenModule() { super(0); } }
 final class RgdModule extends LifecycleTestModule { RgdModule() { super(1); } }
 final class SteeringWheelInputModule extends LifecycleTestModule { SteeringWheelInputModule() { super(2); } }
-final class VehicleDataModule extends LifecycleTestModule { VehicleDataModule() { super(3); } }
+final class VehicleDataModule extends LifecycleTestModule {
+    VehicleDataModule() { super(3); }
+    boolean moving() { return false; }
+}
 final class AltscreenControlServer { static void start() { } }
 final class FrameworkRef {
     static volatile boolean failNext;

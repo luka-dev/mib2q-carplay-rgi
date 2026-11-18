@@ -15,7 +15,13 @@
 # from java_stock/, target 1.4 (jclfoun11 = Foundation 1.1).  The installer picks one.
 set -e
 
-[ "$#" -eq 0 ] || { echo "usage: ./scripts/build_java.sh"; exit 2; }
+CURSOR_BUILD=0
+if [ "$#" -eq 1 ] && [ "$1" = --touch-cursor ]; then
+    CURSOR_BUILD=1
+elif [ "$#" -ne 0 ]; then
+    echo "usage: ./scripts/build_java.sh [--touch-cursor]"
+    exit 2
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -54,6 +60,9 @@ if [ -n "$PATCH_DIR" ]; then
             { echo "ERROR: $p no longer applies to java_patch/ - update it (java_patch_cn/README.md)"; exit 1; }
     done
 fi
+if [ "$CURSOR_BUILD" -eq 1 ]; then
+    BUILD_ID_RAW="$BUILD_ID_RAW-touch-cursor"
+fi
 CLASSPATH="$STOCK_JAR:$OSGI_CP"
 SOURCES_LIST="$WORK/$VARIANT-sources"
 find "$SRC_DIR" -name '*.java' -type f > "$SOURCES_LIST"
@@ -66,7 +75,11 @@ BUILD_ID=$(printf '%s' "$BUILD_ID_RAW" | tr -cd 'A-Za-z0-9._-')
 GEN_SRC_DIR="$WORK/$VARIANT-gen"
 GEN_APP="$GEN_SRC_DIR/com/luka/carplay/core/CarPlayApp.java"
 mkdir -p "$(dirname "$GEN_APP")"
-sed "s/@BUILD_ID@/$BUILD_ID/g" "$SRC_DIR/com/luka/carplay/core/CarPlayApp.java" > "$GEN_APP"
+cursor_enabled=false
+[ "$CURSOR_BUILD" -eq 0 ] || cursor_enabled=true
+sed -e "s/@BUILD_ID@/$BUILD_ID/g" \
+    -e "s/public static final boolean TOUCH_CURSOR_ENABLED = false;/public static final boolean TOUCH_CURSOR_ENABLED = $cursor_enabled;/" \
+    "$SRC_DIR/com/luka/carplay/core/CarPlayApp.java" > "$GEN_APP"
 grep -v '/com/luka/carplay/core/CarPlayApp.java$' "$SOURCES_LIST" > "$SOURCES_LIST.tmp"
 mv "$SOURCES_LIST.tmp" "$SOURCES_LIST"
 printf '%s\n' "$GEN_APP" >> "$SOURCES_LIST"
@@ -78,6 +91,10 @@ printf '%s\n' "$GEN_APP" >> "$SOURCES_LIST"
     -Xlint:-options \
     @"$SOURCES_LIST"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" TransportDevicePatch "$STOCK_JAR" "$OUTPUT_DIR"
+if [ "$CURSOR_BUILD" -eq 1 ]; then
+    "$JAVAC" -cp "$WORK/transport-tools:$ASM_CP" -d "$WORK/transport-tools" "$PROJECT_DIR/tools/java/TouchpadWidgetPatch.java"
+    "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" TouchpadWidgetPatch "$STOCK_JAR" "$OUTPUT_DIR"
+fi
 # Compact generated metrics/Unicode tables live inside the hook JAR. Ordinary
 # builds never read firmware fonts or invoke the offline generator.
 cp -R "$PROJECT_DIR/java_resources/." "$OUTPUT_DIR/"
@@ -107,7 +124,7 @@ receipt = {
     "commit": subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip(),
     "source_dirty": bool(subprocess.check_output([
         "git", "-C", root, "status", "--porcelain", "--", "java_patch", "java_patch_cn", "java_resources",
-        "scripts/build_java.sh", "tools/java/TransportDevicePatch.java"])),
+        "scripts/build_java.sh", "tools/java/TransportDevicePatch.java", "tools/java/TouchpadWidgetPatch.java"])),
     "transport_ui": {
         "stock_jar_sha256": digest(stock.read_bytes()), "classes": transport_classes,
         "sources": {name: digest((pathlib.Path(root) / name).read_bytes()) for name in (
@@ -120,5 +137,10 @@ jar.with_name(jar.stem + "-build.json").write_text(json.dumps(receipt, indent=2)
 PY
 }
 
+if [ "$CURSOR_BUILD" -eq 1 ]; then
+    mkdir -p "$BUILD_DIR/touch-cursor"
+    build_variant us "$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" "$BUILD_DIR/touch-cursor/carplay_hook.jar"
+    exit 0
+fi
 build_variant us "$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" "$BUILD_DIR/carplay_hook.jar"
 build_variant cn "$PROJECT_DIR/java_stock/CN_MU1003_lsd.jar" "$BUILD_DIR/carplay_hook_cn.jar" "$PROJECT_DIR/java_patch_cn"

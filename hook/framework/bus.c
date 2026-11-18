@@ -25,6 +25,9 @@
  */
 
 #include "bus.h"
+#ifdef MHI2Q_TOUCH_CURSOR
+#include "../touch_cursor/pinch.h"
+#endif
 #include "signal_guard.h"
 #include "logging.h"
 
@@ -749,6 +752,9 @@ static void* timer_main(void* arg) {
          * thread; expected to be cheap (no blocking I/O). */
         bus_tick_cb_t cb = g_tick_cb;
         if (cb) cb();
+#ifdef MHI2Q_TOUCH_CURSOR
+        cursor_pinch_tick();
+#endif
 
     }
     g_timer_up = false;

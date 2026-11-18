@@ -143,6 +143,13 @@ public final class VehicleDataModule implements Module {
         }
     }
 
+    boolean moving() {
+        synchronized (state) {
+            long age = System.currentTimeMillis() - speedAt;
+            return running && speedCms >= 84 && age >= 0 && age <= SPEED_FRESH_MS;
+        }
+    }
+
     private void sendLoop() {
         int loggedValid = -1;
         long nextLog = 0;

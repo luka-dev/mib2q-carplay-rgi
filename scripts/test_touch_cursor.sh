@@ -1,0 +1,25 @@
+#!/bin/bash
+# Build the standalone MU1316 candidate and exercise its Java and firmware ABI.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+. "$root/scripts/java_env.sh"
+bash "$root/scripts/build_java.sh" --touch-cursor
+jar="$root/build/touch-cursor/carplay_hook.jar"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+"$JAVA8_HOME/bin/javac" -cp "$jar" -d "$tmp" "$root/tests/PadGesturesTest.java" "$root/tests/TouchpadControllerTest.java"
+"$JAVA8_HOME/bin/java" -cp "$tmp:$jar" PadGesturesTest
+"$JAVA8_HOME/bin/java" -cp "$tmp:$jar" TouchpadControllerTest
+cc -std=c99 -D_DEFAULT_SOURCE -DENABLE_LOGGING=0 -fsanitize=address,undefined \
+    "$root/tests/cursor_pinch_test.c" -o "$tmp/pinch-test" -lpthread
+"$tmp/pinch-test"
+if [ -n "${MU1316_AIRPLAY:-}" ]; then
+    python3 "$root/tests/test_cursor_firmware_hid.py" "$MU1316_AIRPLAY"
+fi
+java_need_jxe2jar test_touch_cursor
+"$JAVA8_HOME/bin/javac" -cp "$ASM_CP" -d "$tmp" "$root/tests/JavaStockLinkageAudit.java"
+for stock in MU1316-final.jar MU1316-combined.jar; do
+    "$JAVA8_HOME/bin/java" -Xmx1g -cp "$tmp:$ASM_CP" JavaStockLinkageAudit "$jar" \
+        "$JXE2JAR/out/$stock" "$JXE2JAR/libs/jcl/MHI2Q_US_AUG22_P5087_MU1316/jcl.jar" \
+        "$root/toolchain/java/org.osgi.framework-1.10.0.jar" "$root/toolchain/java/org.osgi.util.tracker-1.5.4.jar"
+done

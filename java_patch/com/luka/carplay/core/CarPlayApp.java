@@ -21,6 +21,7 @@ package com.luka.carplay.core;
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.framework.Log;
+import com.luka.carplay.input.CursorPad;
 import com.luka.carplay.pdc.PdcSmallStageGuard;
 
 import de.audi.app.terminalmode.IContext;
@@ -30,9 +31,13 @@ public final class CarPlayApp {
     private static final String TAG = "App";
     public static final String BUILD_ID = "@BUILD_ID@";
 
+    // build_java.sh enables this only for the MU1316 cursor variant.
+    public static final boolean TOUCH_CURSOR_ENABLED = false;
+
+    private static final VehicleDataModule vehicleData = new VehicleDataModule();
     /* Modules, in start order. */
     private static final Module[] MODULES = new Module[] {
-        new AltScreenModule(), new RgdModule(), new SteeringWheelInputModule(), new VehicleDataModule()
+        new AltScreenModule(), new RgdModule(), new SteeringWheelInputModule(), vehicleData
     };
 
     private static final Object lock = new Object();
@@ -52,6 +57,8 @@ public final class CarPlayApp {
     private static final int SYSCONST_RIGHT_HAND_DRIVE = 464;
 
     private CarPlayApp() {}
+
+    public static boolean cursorVehicleMoving() { return vehicleData.moving(); }
 
     /** Current HMI framework access, or null before activate / after deactivate. */
     public static IFrameworkAccess framework() {
@@ -119,6 +126,7 @@ public final class CarPlayApp {
         synchronized (lock) {
             ensureLifecycleWorkerLocked();
             if (!active && desiredContext == null) return lifecycleGeneration;
+            if (TOUCH_CURSOR_ENABLED) CursorPad.disconnect();
             active = false;                          /* release stock HMI immediately */
             desiredContext = null;
             serviceChangeGeneration++;
