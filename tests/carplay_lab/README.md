@@ -18,6 +18,7 @@ Wi-Fi/RFCOMM remain hardware tests.
 | Directory | Purpose |
 |---|---|
 | `vphone/` | Active vphone guest, Direct NCM bridge, input and sender observations |
+| [`mhi2q/`](mhi2q/README.md) | MU1316 installer tests on stock J9/DIO, optional paravirtual HMI graphics |
 | `common/` | QNX controller, MFi signer, capture extraction and pacing reports |
 | `qnx/` | QEMU capture harness, synthetic phones, virtual HID/RAM capture and native tests |
 | `fixtures/diplay_mfi/` | Pinned public certificate/key fixture and provenance |
@@ -51,7 +52,7 @@ This source move does not relocate guest machines or historical artifacts.
 ## 🧪 Offline validation
 
 ```bash
-python3 -m unittest discover -s tests/carplay_lab/vphone -p 'test_*.py'
+python3 -m unittest discover -s tests/carplay_lab/vphone -t . -p 'test_*.py'
 PYTHONPATH=tests/carplay_lab/legacy_ios python3 -m unittest discover \
   -s tests/carplay_lab/legacy_ios -p 'test_*.py'
 clang -Wall -Wextra -Werror -Wframe-larger-than=4096 \

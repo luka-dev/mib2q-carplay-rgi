@@ -6,6 +6,12 @@ action="${1:-doctor}"
 if (( $# )); then shift; fi
 qnx_dir="build/vphone-lab/qnx-network"
 case "$action" in
+    provision)
+        exec python3 -m tests.carplay_lab.vphone.provision "$@" ;;
+    hmi-prepare)
+        exec python3 -m tests.carplay_lab.mhi2q.fixture "$@" ;;
+    hmi)
+        exec python3 -m tests.carplay_lab.mhi2q.run "$@" ;;
     bootstrap)
         exec python3 -m tests.carplay_lab.vphone.bootstrap "$@" ;;
     doctor|plan|create|recover-create|start|debug-start|stop|status|snapshot|diagnose|unlock|screenshot)

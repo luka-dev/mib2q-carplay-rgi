@@ -109,10 +109,11 @@ static void usb_net_cancel_packet(USBDevice *dev, USBPacket *p)
                         '    uc->cancel_packet  = usb_net_cancel_packet;\n    uc->handle_attach  = usb_desc_attach;')
 
 
-def build(controller="platform-ehci-usb", async_usb=False, native_poll=False, native_kqueue=False):
+def build(controller="platform-ehci-usb", async_usb=False, native_poll=False, native_kqueue=False, base_qemu=None):
+    base_qemu = Path(base_qemu or qemu_capture.QEMU).resolve()
     OUT.mkdir(parents=True, exist_ok=True)
-    directory = qemu_capture.QEMU.parent
-    baseline = hashlib.sha256(qemu_capture.QEMU.read_bytes()).hexdigest()
+    directory = base_qemu.parent
+    baseline = hashlib.sha256(base_qemu.read_bytes()).hexdigest()
     database = json.loads((directory / "compile_commands.json").read_text())
     replacements, executed, fingerprints = {}, [], {}
     units = [("virt", "hw/arm/virt.c"), ("usb", "hw/usb/dev-network.c")]
@@ -178,7 +179,7 @@ def build(controller="platform-ehci-usb", async_usb=False, native_poll=False, na
     subprocess.run(arguments, cwd=directory, check=True)
     subprocess.run(["codesign", "--force", "--sign", "-", str(temporary)], check=True)
     subprocess.run([str(temporary), "--version"], check=True)
-    if hashlib.sha256(qemu_capture.QEMU.read_bytes()).hexdigest() != baseline:
+    if hashlib.sha256(base_qemu.read_bytes()).hexdigest() != baseline:
         raise RuntimeError("shared QEMU changed during experiment")
     temporary.replace(binary)
     result = {"binary": str(binary), "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
@@ -194,6 +195,7 @@ def build(controller="platform-ehci-usb", async_usb=False, native_poll=False, na
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base-qemu", type=Path, help="rebuilt baseline executable beside compile_commands.json and build.ninja")
     parser.add_argument("--exynos", action="store_true", help="test the EHCI layout with operational registers at 0x10")
     parser.add_argument("--async-usb", action="store_true", help="experiment with pending bulk-IN requests instead of NAK polling")
     backend = parser.add_mutually_exclusive_group()
@@ -208,4 +210,4 @@ if __name__ == "__main__":
         OUT = OUT.with_name(OUT.name + "-poll")
     if args.native_kqueue:
         OUT = OUT.with_name(OUT.name + "-kqueue")
-    build("exynos4210-ehci-usb" if args.exynos else "platform-ehci-usb", args.async_usb, args.native_poll, args.native_kqueue)
+    build("exynos4210-ehci-usb" if args.exynos else "platform-ehci-usb", args.async_usb, args.native_poll, args.native_kqueue, args.base_qemu)
