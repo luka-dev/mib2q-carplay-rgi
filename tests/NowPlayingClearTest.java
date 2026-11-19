@@ -6,6 +6,8 @@ import java.util.ArrayList;
 import java.util.List;
 import sun.misc.Unsafe;
 import com.luka.carplay.core.CarPlayApp;
+import com.luka.carplay.bus.CarplayBus;
+import com.luka.carplay.coverart.CoverArt;
 import de.audi.atip.interapp.combi.bap.audio.CombiBAPServiceTerminalMode;
 import de.audi.atip.interapp.combi.bap.audio.data.CombiBAPCurrentStationInfo;
 import de.audi.atip.log.LogChannel;
@@ -19,6 +21,12 @@ import de.audi.app.terminalmode.events.IEventBus;
 import de.audi.app.terminalmode.events.TrackDataChangedEvent;
 import de.audi.app.terminalmode.events.TrackPlayPositionEvent;
 import org.dsi.ifc.carplay.TrackData;
+import de.audi.app.combi.bap.AbstractCombiConnector;
+import de.audi.app.combi.bap.app.audio.AppConnectorTerminalMode;
+import de.audi.app.combi.bap.app.audio.CombiModuleAudio;
+import de.audi.app.combi.bap.app.kombipictures.IPictureManager;
+import de.audi.app.combi.bap.app.kombipictures.IPictureProvider;
+import org.dsi.ifc.global.ResourceLocator;
 
 /**
  * Verifies metadata and explicit artwork clears reach MMI and Virtual Cockpit,
@@ -46,6 +54,80 @@ public final class NowPlayingClearTest {
 
     static void check(boolean ok, String message) {
         if (!ok) throw new AssertionError(message);
+    }
+
+    static void artwork(String title, int id) throws Exception {
+        String data = id == 0 ? "crc:n:0\nclear:n:1\n" :
+            "crc:n:" + id + "\npath:s:/tmp/cover.jpg\ntitle:s:" + title + "\nartist:s:Artist B\n";
+        byte[] bytes = data.getBytes("UTF-8");
+        CoverArt.getInstance().onFrame(CarplayBus.EVT_COVERART, 0, bytes, bytes.length);
+    }
+
+    static final class TestConnector extends AppConnectorTerminalMode {
+        boolean focused;
+        TestConnector() { super(null); }
+        protected boolean isAudioApplicationInFocus() { return focused; }
+    }
+
+    static final class TestAudioModule extends CombiModuleAudio {
+        IPictureManager manager;
+        TestAudioModule() { super(null, null); }
+        public IPictureManager getPictureManager() { return manager; }
+    }
+
+    /* Run the shipping connector, mux and provider. Capture the last boundary
+     * before the stock picture manager converts a null resource to its default. */
+    static void checkClusterPictures(List<CombiBAPCurrentStationInfo> stations) throws Exception {
+        TestConnector connector = (TestConnector)U.allocateInstance(TestConnector.class);
+        connector.focused = true;
+        TestAudioModule module = (TestAudioModule)U.allocateInstance(TestAudioModule.class);
+        List<Object[]> replies = new ArrayList<Object[]>();
+        module.manager = (IPictureManager)Proxy.newProxyInstance(IPictureManager.class.getClassLoader(),
+            new Class[]{IPictureManager.class}, (p, m, a) -> {
+                if ("responseCoverArt".equals(m.getName())) replies.add(a);
+                return null;
+            });
+        Field moduleField = AbstractCombiConnector.class.getDeclaredField("moduleFsg");
+        moduleField.setAccessible(true);
+        moduleField.set(connector, module);
+        Field providerField = AppConnectorTerminalMode.class.getDeclaredField("pictureProvider");
+        providerField.setAccessible(true);
+        Constructor<?> ctor = providerField.getType().getDeclaredConstructor(AppConnectorTerminalMode.class);
+        ctor.setAccessible(true);
+        Object provider = ctor.newInstance(connector);
+        providerField.set(connector, provider);
+        List<Long> forwarded = new ArrayList<Long>();
+        IPictureProvider stock = (IPictureProvider)Proxy.newProxyInstance(IPictureProvider.class.getClassLoader(),
+            new Class[]{IPictureProvider.class}, (p, m, a) -> { forwarded.add((Long)a[0]); return null; });
+        Constructor<?> muxCtor = Class.forName("de.audi.app.combi.bap.app.audio.CoverArtProviderMux")
+            .getDeclaredConstructor(IPictureProvider.class, providerField.getType());
+        muxCtor.setAccessible(true);
+        IPictureProvider mux = (IPictureProvider)muxCtor.newInstance(stock, provider);
+        Method push = AppConnectorTerminalMode.class.getDeclaredMethod("pushCoverArt", CombiBAPCurrentStationInfo.class);
+        push.setAccessible(true);
+        push.invoke(connector, stations.get(3));
+        mux.requestPicture(0, 21);
+        push.invoke(connector, stations.get(4));
+        push.invoke(connector, stations.get(4));
+        mux.requestPicture(0, 21);
+        check(replies.size() == 4 && forwarded.isEmpty(), "duplicate default push or wrong provider");
+        for (int i = 0; i < replies.size(); i++) {
+            Object[] reply = replies.get(i);
+            check(reply[0].equals(0L) && reply[1].equals(21) && reply[3].equals(i % 2 == 0),
+                "wrong picture entry, source or push flag");
+            ResourceLocator resource = (ResourceLocator)reply[2];
+            check(i < 2 ? resource != null && stations.get(3).getPictureURL().equals(resource.getUrl()) :
+                resource == null, "cluster re-request retained stale artwork");
+        }
+        push.invoke(connector, stations.get(5));
+        mux.requestPicture(0);
+        check(replies.size() == 6 && replies.get(5)[2] != null, "matching artwork after clear unavailable");
+        connector.focused = false;
+        mux.requestPicture(0);
+        connector.focused = true;
+        mux.requestPicture(42, 21);
+        check(forwarded.size() == 2 && forwarded.get(0) == 0 && forwarded.get(1) == 42,
+            "non-CarPlay requests must use the stock provider");
     }
 
     public static void main(String[] args) throws Exception {
@@ -100,7 +182,10 @@ public final class NowPlayingClearTest {
         Object evListener = evCtor.newInstance(ctorArgs);
         Method updateTrack = evClass.getDeclaredMethod("updateNowPlayingData", new Class[]{TrackDataChangedEvent.class});
         updateTrack.setAccessible(true);
-        Method applyCoverArt = evClass.getDeclaredMethod("applyCoverArt", new Class[]{String.class, int.class});
+        Field running = CoverArt.class.getDeclaredField("running");
+        running.setAccessible(true);
+        running.setBoolean(CoverArt.getInstance(), true);
+        Method applyCoverArt = evClass.getDeclaredMethod("refreshArtwork");
         applyCoverArt.setAccessible(true);
         Method resetCoverMerge = evClass.getDeclaredMethod("resetCoverMerge", new Class[0]);
         resetCoverMerge.setAccessible(true);
@@ -114,7 +199,8 @@ public final class NowPlayingClearTest {
                 if (i == 1) {
                     check("".equals(currentTitleField.get(evListener)), "metadata clear retained stale title");
                     /* Late artwork must not resurrect a cleared title. */
-                    applyCoverArt.invoke(evListener, new Object[]{"/tmp/cover.jpg", Integer.valueOf(7)});
+                    artwork("Song A", 6);
+                    applyCoverArt.invoke(evListener);
                     check(stations.size() == 2, "late artwork resurrected cleared metadata");
                 }
             }
@@ -124,17 +210,21 @@ public final class NowPlayingClearTest {
                     && stations.get(1).getPrimaryInformationType() == 0,
                 "empty metadata did not reach BAP");
 
-            applyCoverArt.invoke(evListener, new Object[]{"/tmp/cover.jpg", Integer.valueOf(7)});
+            artwork("Song B", 7);
+            applyCoverArt.invoke(evListener);
             check(stations.get(3).getPictureID() == 8, "late artwork was not attached");
-            applyCoverArt.invoke(evListener, new Object[]{"", Integer.valueOf(0)});
+            artwork("Song B", 0);
+            applyCoverArt.invoke(evListener);
             check(stations.size() == 5
                     && stations.get(4).getPictureID() == new CombiBAPCurrentStationInfo().getPictureID()
                     && stations.get(4).getPictureURL() == null
                     && "Song B".equals(stations.get(4).getPrimaryInformation()),
                 "explicit artwork clear must remove the picture and preserve track text");
-            applyCoverArt.invoke(evListener, new Object[]{"/tmp/cover.jpg", Integer.valueOf(7)});
+            artwork("Song B", 7);
+            applyCoverArt.invoke(evListener);
             check(stations.size() == 6 && stations.get(5).getPictureID() == 8,
                 "same artwork after clear must force a VC refresh");
+            checkClusterPictures(stations);
 
             /* Cache receives events even without audio focus. Reacquiring focus must
              * replay the clear, not the preceding song; a session reset replays nothing. */
@@ -165,6 +255,37 @@ public final class NowPlayingClearTest {
             /* Session reset clears state so a new session starts clean */
             resetCoverMerge.invoke(evListener, new Object[0]);
             check("".equals(currentTitleField.get(evListener)), "resetCoverMerge did not clear currentTitle");
+
+            int base = stations.size();
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("Song C", 0, "", "Artist B", "", ""));
+            check(stations.size() == base+1, "first partial track must publish immediately");
+            CombiBAPCurrentStationInfo c = stations.get(base);
+            check("Song C".equals(c.getPrimaryInformation()) && "Artist B".equals(c.getSecondaryInformation())
+                    && c.getTertiaryInformationType() == 0 && c.getPictureURL() == null,
+                    "immediate track text inherited stale album or art");
+            applyCoverArt.invoke(evListener); // previous song's queued notification
+            check(stations.size() == base+1, "unrelated art republished text-only station");
+            artwork("Song C", 7); // same CRC as B, different owner
+            applyCoverArt.invoke(evListener);
+            CombiBAPCurrentStationInfo withArt = stations.get(base+1);
+            check(withArt.getPictureURL() != null && withArt.getTertiaryInformationType() == 0,
+                    "artwork waited for album");
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("Song C", 5000, "Album C", "Artist B", "", ""));
+            check("Album C".equals(stations.get(base+2).getTertiaryInformation())
+                    && stations.get(base+2).getPictureID() == withArt.getPictureID(),
+                    "late album changed the cover or failed to publish");
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("Song D", 9000, "Невідомий альбом", "Artist B", "", ""));
+            check("Невідомий альбом".equals(stations.get(base+3).getTertiaryInformation())
+                    && stations.get(base+3).getPictureURL() == null, "album waited for artwork");
+            artwork("Song E", 12);
+            applyCoverArt.invoke(evListener);
+            check(stations.size() == base+4, "early E artwork attached to D");
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("Song E", 0, "", "Artist B", "", ""));
+            check("Song E".equals(stations.get(base+4).getPrimaryInformation())
+                    && stations.get(base+4).getPictureURL() != null, "early E artwork lost");
+            resetCoverMerge.invoke(evListener);
+            applyCoverArt.invoke(evListener);
+            check(stations.size() == base+5, "queued art crossed the session boundary");
         } finally {
             setCarPlayActive(false);
         }

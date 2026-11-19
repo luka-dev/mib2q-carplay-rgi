@@ -24,6 +24,15 @@ public class CoverArt implements CarplayBus.Listener {
     private volatile int artId = 0;
     private volatile String currentPath = COVERART_PATH;
 
+    private String title, artist;
+
+    /** Both fields come from the same iAP2 MediaItem as the artwork transfer ID.
+     * A missing title key identifies older hooks that only published a CRC. */
+    public synchronized boolean matches(String trackTitle, String trackArtist) {
+        return lastCrc != 0 && (title == null ||
+                (title.length() > 0 && title.equals(trackTitle) && artist.equals(trackArtist)));
+    }
+
     private Callback callback;
 
     public interface Callback {
@@ -55,6 +64,7 @@ public class CoverArt implements CarplayBus.Listener {
         if (!running) return;
         running = false;
         CarplayBus.getInstance().off(CarplayBus.EVT_COVERART);
+        title = artist = null;
         lastCrc = 0;
         artId = 0;
         currentPath = COVERART_PATH;
@@ -66,6 +76,7 @@ public class CoverArt implements CarplayBus.Listener {
     /** Projection-session boundary: do not let an identical CRC or stale path from the previous
      * phone/source suppress the first artwork event of the new CarPlay session. */
     public synchronized void resetSession() {
+        title = artist = null;
         lastCrc = 0;
         artId = 0;
         currentPath = COVERART_PATH;
@@ -82,12 +93,18 @@ public class CoverArt implements CarplayBus.Listener {
         long crc = d.num64("crc", 0);
         String path = d.str("path", COVERART_PATH);
         boolean clear = d.num64("clear", 0) == 1 && crc == 0;
+        String ownerTitle = d.str("title");
+        String ownerArtist = d.str("artist", "");
         Callback cb;
         int newArtId;
         String newPath;
         synchronized (this) {
-            if (!running || (!clear && (crc == 0 || crc == lastCrc))
+            boolean sameOwner = (title == null ? ownerTitle == null : title.equals(ownerTitle))
+                    && ownerArtist.equals(artist);
+            if (!running || (!clear && (crc == 0 || (crc == lastCrc && sameOwner)))
                     || (clear && lastCrc == 0 && currentPath.length() == 0)) return;
+            title = ownerTitle;
+            artist = ownerArtist;
             if (clear) currentPath = "";
             else if (path != null && path.length() > 0) currentPath = path;
             artId = (int) crc;  /* CRC doubles as picture ID (matches reference impl) */

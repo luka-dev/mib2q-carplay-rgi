@@ -76,7 +76,7 @@ flowchart LR
   dims{"Header ≤ 4096 px/side, ≤ 8 Mpx?"}
   decode["⚙️ stb_image decode, EXIF 4 flip, 256×256 contain, PNG"]
   gen{"Identify generation current?"}
-  swap["📄 coverart_N.png, symlink rename"]
+  swap["📄 CRC-named PNG and canonical symlink"]
   java["☕ EVT_COVERART → CoverArt → VC picture"]
   drop["❌ Dropped"]
   queue --> dup
@@ -96,9 +96,10 @@ flowchart LR
 
 - **Size before decode.** `stbi_info_from_memory` reads only the header; `coverart_image_dimensions_safe` (`hook/coverart/jpeg_safety.c`) rejects more than 4096 px per side or 8 Mpixel before `stb_image` allocates pixels (`coverart_hook.c:474-483`). **[code]**
 - **Orientation.** `coverart_jpeg_orientation` is a bounded EXIF parser that returns 1–8 or 0. Only orientation 4 (vertical flip) is applied; rotations are ignored, and there is no default flip, which once produced upside-down art (`coverart_hook.c:493-510`). **[code]**
-- **Atomic publish.** The PNG is written to `coverart_0.png` or `coverart_1.png` in turn; a temporary symlink to it is `rename()`d over `coverart.png`, then the old slot is unlinked, so a reader never sees a partial file (`coverart_hook.c:327-412`). **[code]**
+- **Publication.** The worker writes a staging file, renames it to a CRC-named PNG, then atomically updates the canonical symlink. Virtual Cockpit gets the CRC-named URL. A delayed request for retired art cannot return a newer image at that URL.
 - **Stale sessions.** A new iAP2 Identify bumps the receive generation; a decode that finishes for an older generation is discarded instead of overwriting the current session's art (`coverart_hook.c:535-540`). **[code]**
-- **Java.** `CoverArt` ignores `crc == 0` and repeats, and uses the CRC as the picture id (`java_patch/com/luka/carplay/coverart/CoverArt.java:88-90`). If track text already went to the VC without art, `TerminalModeBapCombi` resends it with id + 1 so the VC refreshes the picture (`java_patch/de/audi/app/terminalmode/combi/TerminalModeBapCombi.java:264-271`). **[code]**
+- **Track changes.** At Setup or the first data chunk, the native hook assigns the file transfer a serial. A Now Playing artwork announcement can claim that serial once. One early image can wait for the next track announcement. The decoder rechecks ownership before publishing. Omitted title and artist fields retain their last iAP2 values. The bus snapshot includes title and artist. Java compares them with the current DSI track before publishing the picture, including on a late callback. If no matching announcement arrives, the new hook omits the picture. Java also understands older CRC-only hooks, which cannot establish this association.
+- **Album updates.** Each DSI track update immediately publishes the available text to Virtual Cockpit. A missing album uses an empty BAP field of type zero. Matching artwork and later album metadata independently update the current station. When a displayed picture clears, the TerminalMode provider sends the stock default and serves that default on subsequent Virtual Cockpit requests until new artwork arrives.
 - **Tests.** `scripts/run_tests.sh` builds `coverart_stream_test` (framing, reorder, bounds, size-only Setup), `coverart_safety_test` (EXIF parser and size budget on malformed input) and `coverart_pipeline_test` (real decode and publish with an Identify reset mid-encode). **[code]**
 
 Sources: `MH2P_STOCK_COVERART_PIPELINE`

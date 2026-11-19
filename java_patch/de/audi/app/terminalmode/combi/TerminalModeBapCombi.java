@@ -1,5 +1,6 @@
 package de.audi.app.terminalmode.combi;
 
+import com.luka.carplay.coverart.CoverArt;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.ITerminalModeComponent;
 import de.audi.app.terminalmode.audio.AudioConnectionState;
@@ -67,6 +68,7 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
     }
 
     public void deinit() {
+        this.eventListener.suspendPresentation();
         try { com.luka.carplay.core.CarPlayApp.onDeactivateAndWait(); }
         catch (Throwable t) { /* optional lifecycle cleanup */ }
         try { com.luka.carplay.coverart.CoverArt.getInstance().stop(this.eventListener); }
@@ -166,9 +168,11 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         public void audioFocusChanged(boolean flag) {
             this.this$0.lc.log(10000000, "[%1.audioFocusChanged] %2", "TerminalModeBapCombi", new Boolean(flag));
             if (flag) {
+                this.this$0.eventListener.resumePresentation();
                 this.this$0.context.getEventBus().registerListener(this.this$0.eventListener);
                 this.this$0.cachingEventListener.sendCachedEvents();
             } else {
+                this.this$0.eventListener.suspendPresentation();
                 this.this$0.context.getEventBus().unregisterListener(this.this$0.eventListener);
             }
         }
@@ -247,7 +251,9 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         private String currentTitle = "";
         private String currentArtist = "";
         private String currentAlbum = "";
+        private boolean suspended;
         private boolean sentWithoutCover = false;
+        private int lastCoverId, lastPictureId;
         private boolean metadataFromCarPlay = false;
 
         private EventListener(TerminalModeBapCombi terminalmodebapcombi) {
@@ -259,46 +265,62 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         public void onNewCoverArt(final String path, final int artId) {
             try {
                 this.this$0.context.getDispatcher().execute(new Runnable() {
-                    public void run() { applyCoverArt(path, artId); }
+                    public void run() { refreshArtwork(); }
                 });
             } catch (Throwable t) { /* component is shutting down */ }
         }
 
-        private synchronized void applyCoverArt(String path, int artId) {
-            if (!com.luka.carplay.core.CarPlayApp.isActive() || !metadataFromCarPlay) return;
-            if (currentTitle.length() > 0 || currentArtist.length() > 0 || currentAlbum.length() > 0) {
-                boolean hasCover = path != null && path.length() > 0 && artId != 0;
-                int effId = hasCover ? artId : 0;
-                if (hasCover && sentWithoutCover) effId = artId + 1;  /* force VC refresh */
-                sentWithoutCover = !hasCover;
-                /* An explicit artwork clear must also reach the cluster. */
-                sendNowPlaying(currentTitle, currentArtist, currentAlbum, hasCover ? path : null, effId);
-            }
+        private synchronized void refreshArtwork() {
+            if (suspended || !metadataFromCarPlay ||
+                    !com.luka.carplay.core.CarPlayApp.isActive()) return;
+            if (currentTitle.length() + currentArtist.length() + currentAlbum.length() > 0)
+                publish(true);
         }
 
-        public synchronized void updateNowPlayingData(TrackDataChangedEvent trackdatachangedevent) {
-            String title = trackdatachangedevent.getTitle();
-            String artist = trackdatachangedevent.getArtist();
-            String album = trackdatachangedevent.getAlbum();
-            if (title == null) title = "";
-            if (artist == null) artist = "";
-            if (album == null) album = "";
-            boolean cpActive = com.luka.carplay.core.CarPlayApp.isActive();
-            currentTitle = title; currentArtist = artist; currentAlbum = album;
-            metadataFromCarPlay = cpActive;
-
-            com.luka.carplay.coverart.CoverArt ca = com.luka.carplay.coverart.CoverArt.getInstance();
-            if (cpActive && ca.hasCoverArt()) {
-                sentWithoutCover = false;
-                sendNowPlaying(title, artist, album, ca.getPath(), ca.getArtId());
-            } else {
-                sentWithoutCover = cpActive;
-                sendNowPlaying(title, artist, album, null, 0);
+        private void publish(boolean artworkUpdate) {
+            CoverArt art = CoverArt.getInstance();
+            String path = null;
+            int id = 0;
+            synchronized (art) {
+                if (metadataFromCarPlay && art.matches(currentTitle, currentArtist)) {
+                    path = art.getPath();
+                    id = art.getArtId();
+                    if (id != lastCoverId) {
+                        lastCoverId = id;
+                        lastPictureId = artworkUpdate && sentWithoutCover && id != -1 ? id + 1 : id;
+                    }
+                    id = lastPictureId;
+                }
             }
+            if (path == null) {
+                if (artworkUpdate && sentWithoutCover) return;
+                lastCoverId = lastPictureId = 0;
+            }
+            sentWithoutCover = metadataFromCarPlay && path == null;
+            sendNowPlaying(currentTitle, currentArtist, currentAlbum, path, id);
+        }
+
+        public synchronized void updateNowPlayingData(TrackDataChangedEvent event) {
+            if (suspended) return;
+            currentTitle = event.getTitle() == null ? "" : event.getTitle();
+            currentArtist = event.getArtist() == null ? "" : event.getArtist();
+            currentAlbum = event.getAlbum() == null ? "" : event.getAlbum();
+            metadataFromCarPlay = com.luka.carplay.core.CarPlayApp.isActive();
+            publish(false);
+        }
+
+        private synchronized void suspendPresentation() {
+            suspended = true;
+            resetCoverMerge();
+        }
+
+        private synchronized void resumePresentation() {
+            suspended = false;
         }
 
         /** Never merge a new session's artwork with metadata cached for the previous CP/AA source. */
         private synchronized void resetCoverMerge() {
+            lastCoverId = lastPictureId = 0;
             currentTitle = "";
             currentArtist = "";
             currentAlbum = "";

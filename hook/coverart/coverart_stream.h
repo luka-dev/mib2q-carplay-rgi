@@ -12,7 +12,7 @@
 typedef struct {
     uint8_t *data;
     size_t len, cap;
-    uint64_t expected;
+    uint64_t expected, transfer;
     uint32_t order;
     uint8_t session, kind, started;
 } coverart_file_t;
@@ -39,7 +39,11 @@ typedef struct {
     coverart_packet_t pending[256];
     size_t pending_bytes;
     uint32_t order, last_image_order;
-    uint8_t next_seq, have_seq, have_image_order;
+    /* Optional owner token captured at Setup (or first data without Setup). */
+    uint64_t (*begin_transfer)(uint8_t file);
+    void (*discard_transfer)(uint8_t file, uint64_t transfer);
+    uint64_t last_image_transfer;
+    uint8_t next_seq, have_seq, have_image_order, last_image_file;
     /* 0 unknown, 1 control, 2 file transfer, 3 external accessory. */
     uint8_t session_kind[256];
     int confirmed;

@@ -5,8 +5,16 @@
 #define LINK_MAX 65535u
 #define FILE_ARTWORK 2u
 
-static void file_clear(coverart_file_t *f)
+static void discard_token(coverart_stream_t *s, coverart_file_t *f)
 {
+    if (s->discard_transfer && f->transfer)
+        s->discard_transfer((uint8_t)(f - s->files), f->transfer);
+    f->transfer = 0;
+}
+
+static void file_clear(coverart_stream_t *s, coverart_file_t *f)
+{
+    discard_token(s, f);
     free(f->data);
     memset(f, 0, sizeof(*f));
 }
@@ -15,7 +23,7 @@ static void transfers_clear(coverart_stream_t *s)
 {
     unsigned i;
     for (i = 0; i < 256; ++i) {
-        file_clear(&s->files[i]);
+        file_clear(s, &s->files[i]);
         free(s->pending[i].data);
         memset(&s->pending[i], 0, sizeof(s->pending[i]));
     }
@@ -61,7 +69,16 @@ static void make_file_room(coverart_stream_t *s)
             oldest = i;
         }
     }
-    if (count >= COVERART_STREAM_MAX_ACTIVE) file_clear(&s->files[oldest]);
+    if (count >= COVERART_STREAM_MAX_ACTIVE) file_clear(s, &s->files[oldest]);
+}
+
+static void drop_output(coverart_stream_t *s, uint8_t **image, size_t *image_len)
+{
+    if (*image && s->discard_transfer)
+        s->discard_transfer(s->last_image_file, s->last_image_transfer);
+    free(*image);
+    *image = NULL;
+    *image_len = 0;
 }
 
 static void file_payload(coverart_stream_t *s, uint8_t session,
@@ -76,10 +93,10 @@ static void file_payload(coverart_stream_t *s, uint8_t session,
     f = &s->files[p[0]];
     s->stats.file = p[0]; s->stats.op = p[1];
     op = p[1]; p += 2; len -= 2;
-    if (f->session != session) file_clear(f);
+    if (f->session != session) file_clear(s, f);
     f->session = session;
     if (op == 4) { /* Setup: uint64 size, optionally uint16 type + metadata. */
-        file_clear(f);
+        file_clear(s, f);
         f->session = session;
         f->kind = 2; /* reject data after malformed/non-artwork Setup */
         ++s->stats.setups;
@@ -101,15 +118,19 @@ static void file_payload(coverart_stream_t *s, uint8_t session,
         f->expected = read_be64(p);
         if (f->expected > COVERART_STREAM_MAX_FILE) return;
         f->kind = 1;
+        if (s->begin_transfer) f->transfer = s->begin_transfer(s->stats.file);
         return;
     }
     if (op == 2 || op == 5 || op == 6) { /* Cancel, success, failure */
-        file_clear(f);
+        file_clear(s, f);
         return;
     }
     if (op != 0 && op != 0x40 && op != 0x80 && op != 0xc0) return;
     if (f->kind == 2) return;
     if (op & 0x80) {
+        if (f->started) discard_token(s, f);
+        if (s->begin_transfer && !f->transfer)
+            f->transfer = s->begin_transfer(s->stats.file);
         ++s->stats.starts;
         free(f->data); f->data = NULL; f->len = f->cap = 0; f->started = 0;
         make_file_room(s);
@@ -120,7 +141,7 @@ static void file_payload(coverart_stream_t *s, uint8_t session,
     }
     if (len > COVERART_STREAM_MAX_FILE - f->len ||
         (f->expected && len > f->expected - f->len)) {
-        file_clear(f);
+        file_clear(s, f);
         return;
     }
     need = f->len + len;
@@ -129,7 +150,7 @@ static void file_payload(coverart_stream_t *s, uint8_t session,
         while (cap < need) cap = cap > COVERART_STREAM_MAX_FILE / 2u ?
                                   COVERART_STREAM_MAX_FILE : cap * 2u;
         data = realloc(f->data, cap);
-        if (!data) { file_clear(f); return; }
+        if (!data) { file_clear(s, f); return; }
         f->data = data; f->cap = cap;
     }
     if (len) memcpy(f->data + f->len, p, len);
@@ -137,19 +158,22 @@ static void file_payload(coverart_stream_t *s, uint8_t session,
     /* Size-only Setup and transfers without Setup carry no type. Only accept
      * an image at offset zero; its signature may span data packets. */
     if (f->len >= 8 && !image_signature(f->data, f->len)) {
-        file_clear(f);
+        file_clear(s, f);
         return;
     }
     if (op & 0x40) {
         if ((!f->expected || f->expected == f->len) && image_signature(f->data, f->len) &&
             (!s->have_image_order || (int32_t)(f->order - s->last_image_order) > 0)) {
-            free(*image);
+            drop_output(s, image, image_len);
             *image = f->data; *image_len = f->len;
             f->data = NULL;
             s->last_image_order = f->order; s->have_image_order = 1;
+            s->last_image_file = (uint8_t)(f - s->files);
+            s->last_image_transfer = f->transfer;
+            f->transfer = 0;
             ++s->stats.completed;
         }
-        file_clear(f);
+        file_clear(s, f);
     }
 }
 
@@ -180,7 +204,7 @@ static void link_packet(coverart_stream_t *s, const uint8_t *p, size_t len,
         if (s->have_seq && control == 0xc0 && s->next_seq == (uint8_t)(seq + 1)) return;
         transfers_clear(s);
         memset(s->session_kind, 0, sizeof(s->session_kind));
-        free(*image); *image = NULL; *image_len = 0;
+        drop_output(s, image, image_len);
         if (control & 0x80) {
             size_t off;
             const uint8_t *lsp = p + LINK_HEADER;
@@ -206,7 +230,7 @@ static void link_packet(coverart_stream_t *s, const uint8_t *p, size_t len,
             /* Never splice a gap into an image. Abandon incomplete transfers
              * at the memory bound; a fresh first-data packet can restart. */
             transfers_clear(s);
-            free(*image); *image = NULL; *image_len = 0;
+            drop_output(s, image, image_len);
             s->have_seq = 1; s->next_seq = seq;
         } else {
             held->data = malloc(len);

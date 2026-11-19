@@ -67,16 +67,15 @@ public class AppConnectorTerminalMode extends AbstractAppConnectorAudio implemen
     }
 
     private void pushCoverArt(CombiBAPCurrentStationInfo stationInfo) {
-        if (!com.luka.carplay.core.CarPlayApp.isActive()) return;
-        if (!this.isAudioApplicationInFocus()) return;
-        String url = stationInfo.getPictureURL();
-        if (url == null || url.length() == 0) return;
         try {
-            ResourceLocator resource = new ResourceLocator(stationInfo.getPictureID(), url);
-            this.pictureProvider.clearMapping();
-            this.pictureProvider.addToMapping(stationInfo.getListRef(), resource);
-            ((AbstractCombiModule) this.moduleFsg).getPictureManager()
-                .responseCoverArt(stationInfo.getListRef(), SOURCE_TYPE_VC, resource, true);
+            if (!com.luka.carplay.core.CarPlayApp.isActive()) {
+                this.pictureProvider.reset();
+                return;
+            }
+            String url = stationInfo.getPictureURL();
+            ResourceLocator resource = url == null || url.length() == 0 ? null :
+                new ResourceLocator(stationInfo.getPictureID(), url);
+            this.pictureProvider.update(stationInfo.getListRef(), SOURCE_TYPE_VC, resource);
         } catch (Exception e) {
             this.logChannel.log(1000000, "[AppConnectorTerminalMode#pushCoverArt] error: " + e.getMessage());
         }
