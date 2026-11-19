@@ -206,6 +206,7 @@ void scene_engine_clear_mask(struct scene_state *s)
     memset(s->e_long, 0, sizeof s->e_long);
     memset(s->d_prot, 0, sizeof s->d_prot);
     memset(s->e_voc, 0, sizeof s->e_voc);
+    memset(s->e_voc_gate, 0, sizeof s->e_voc_gate);
     /* the gate is centre state like e_voc: without rows it is inert, and the next stream re-seeds */
     s->gate_g = 1.0f; s->gate_state = 1; s->gate_cnt = 0; s->e_dif = 0.0f; s->e_sum = 0.0f;
     s->gate_seeded = 0;
@@ -736,22 +737,49 @@ static void centre_vocal(struct scene_state *s, const scene_cpx *XL, const scene
         v = v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f;
         ev += (v > ev ? s->a_vatt : s->a_drel) * (v - ev);
         s->e_voc[k] = ev;
+        /* Changing the transfer attack must not change a section decision or
+         * the semantic confidence used by the rear floor. Keep their configured
+         * posterior (default 30/300 ms) independently; at the
+         * default attack both states follow the same arithmetic exactly. */
+        {
+            float eg = s->e_voc_gate[k];
+            eg += (v > eg ? s->a_datt : s->a_drel) * (v - eg);
+            s->e_voc_gate[k] = eg;
+        }
         if (s->freqs[k] >= 220.0f && s->freqs[k] <= 6000.0f) {
             const float p = s->PL[k] + s->PR[k];
-            voc_num += ev * p;
+            voc_num += s->e_voc_gate[k] * p;
             voc_den += p;
             oth_num += s->oth_row[s->mbin[k]] * p;
             own_num += s->own_row[s->mbin[k]] * p;
         }
         psi = 2.0f * s->C[k].re / (s->PL[k] + s->PR[k] + 1e-12f);
-        w = s->centre_frac * ev * scene_smoothstep(psi, 0.6f, 0.9f) * scene_smoothstep(s->freqs[k], 150.0f, 250.0f)
-            * (1.0f - scene_smoothstep(s->freqs[k], SCENE_CENTRE_TOP_LO, SCENE_CENTRE_TOP_HI));
+        const float low_taper = scene_smoothstep(s->freqs[k], 150.0f, 250.0f);
+        const float high_taper = (1.0f - scene_smoothstep(s->freqs[k], SCENE_CENTRE_TOP_LO, SCENE_CENTRE_TOP_HI));
+        w = s->centre_frac * ev * scene_smoothstep(psi, 0.6f, 0.9f) * low_taper * high_taper;
         /* the centre trim (stereo_upmix.c) and the section gate: gate_g stays exactly 1.0 while the
          * gate is inert/open, so an open gate is the same multiply as before it existed */
         w *= s->centre_scale * s->gate_g;
+        const float mid_fast=s->fPL[k]+s->fPR[k]+2.0f*s->fC[k].re;
+        const float mid_slow=s->dPL[k]+s->dPR[k]+2.0f*s->dC[k].re;
+        const float rise=(mid_fast>mid_slow && mid_fast>1e-12f)
+            ? 1.0f-(mid_slow>0.0f?mid_slow:0.0f)/mid_fast : 0.0f;
+        const float grab_weight=(v>ev?v:ev)*rise;
+
+        {
+            const float preserve = grab_weight * (1.0f-s->gate_g) * low_taper * high_taper;
+            const float mid_re = preserve*0.5f*(s->subL[k].re+s->subR[k].re);
+            const float mid_im = preserve*0.5f*(s->subL[k].im+s->subR[k].im);
+            s->subL[k].re-=mid_re; s->subR[k].re-=mid_re;
+            s->subL[k].im-=mid_im; s->subR[k].im-=mid_im;
+        }
         mr = 0.5f * ((XL[k].re - s->subL[k].re) + (XR[k].re - s->subR[k].re));
         mi = 0.5f * ((XL[k].im - s->subL[k].im) + (XR[k].im - s->subR[k].im));
-        g = sqrtf(2.0f * w * (2.0f - w));
+        {
+            const float front_bound = 1.5848931925f * w;
+            const float centre_bound = 1.4142135624f - 1.1246826504f * (1.0f - w);
+            g = front_bound < centre_bound ? front_bound : centre_bound;
+        }
         s->subL[k].re += w * mr; s->subL[k].im += w * mi;
         s->subR[k].re += w * mr; s->subR[k].im += w * mi;
         s->ctrX[k].re = g * mr;  s->ctrX[k].im = g * mi;

@@ -191,7 +191,7 @@ struct scene_state {
     float     place_commit;                       /* 0..1 INTENSE off-centre placement commitment (0 after init; kept across resets) */
     float     window[SCENE_NFFT];
     float     a_s, a_fast, a_dir, a_slow, a_rel, a_env, a_iatt, a_irel, a_long, a_datt, a_drel, theta_max, cos_theta_max;
-    float     a_vatt;                             /* vocal attack only; default a_datt, retained across resets */
+    float     a_vatt;                             /* transfer attack only; semantic band/gate retain a_datt, retained across resets */
     float     a_anc_meas, a_anc_att, a_anc_rel;      /* front anchor: demand statistics, gain down, gain back */
     int       mbin[SCENE_BINS];                   /* bin -> mask bin (nearest), both masks */
     float     gamma_vec[SCENE_BINS];              /* per-bin eligibility exponent */
@@ -222,7 +222,7 @@ struct scene_state {
     float     ola[SCENE_RING][4];                 /* subL, subR, rearL, rearR, pad-index space */
     /* centre (scene_engine_set_vocal): the centred lead vocal leaves L/R for C */
     float     voc_row[SCENE_MASK_BINS_MAX], oth_row[SCENE_MASK_BINS_MAX], own_row[SCENE_MASK_BINS_MAX];
-    float     e_voc[SCENE_BINS], ola_c[SCENE_RING + 4];
+    float     e_voc[SCENE_BINS], e_voc_gate[SCENE_BINS], ola_c[SCENE_RING + 4];
     /* the section gate on the centre move: band-level voc-minus-other contrast and ownership sum
      * (1 s EMA, seeded from the first control), the hysteresis latch and its counters, and the
      * slewed amount (all after PL, so scene_engine_reset_state() clears them with the rest) */
@@ -239,7 +239,7 @@ struct scene_state {
 
 /* defaults = SceneConfig() of the Python module (variant J) */
 void scene_config_defaults(struct scene_config *cfg);
-/* Experimental onset comparison; does not change the rear protection attack.
+/* Experimental onset comparison; leaves rear protection and semantic band/gate smoothing unchanged.
  * 0..300 ms, finite; invalid input leaves the current coefficient unchanged. */
 void scene_engine_set_vocal_attack_ms(struct scene_state *s, float ms);
 
