@@ -3,15 +3,19 @@ package com.luka.carplay.input;
 /** All positions sent to the phone are local to its negotiated video viewport. */
 public final class PadGestures {
     public interface Output {
+        void click(int x, int y);
+        boolean hasPairInput();
         void touch(int count, int x, int y, int secondX, int secondY, boolean pair);
     }
     private final int width, height, pad;
     private final boolean rightDock;
     private final Output output;
-    private int x, y, startX, startY, originX, originY, startDistance;
+    private int x, y, startX, startY, originX, originY;
+    private boolean pairInput;
+    private int halfX, halfY;
     private int fingers, sent, firstX, firstY, secondX, secondY;
-    private long downAt;
-    private boolean blocked, tap;
+    private long downAt, ignoreHardwareTapUntil = -1;
+    private boolean blocked, tap, hardwareClicked;
 
     public PadGestures(int w, int h, int resolution, boolean rhd, Output out) {
         width = w; height = h; pad = resolution; rightDock = rhd; output = out;
@@ -58,10 +62,25 @@ public final class PadGestures {
         output.touch(count, ax, ay, bx, by, count == 2);
     }
 
-    public void sample(int count, int px, int py, int distance, boolean palm, long now) {
+    public boolean hardwareTap(long now) {
+        if (blocked || fingers > 1 || now <= ignoreHardwareTapUntil || (fingers == 1 && hardwareClicked))
+            return false;
+        output.click(x(), y());
+        hardwareClicked = fingers == 1;
+        tap = false;
+        return true;
+    }
+
+    public void sample(int count, int px, int py, int distance, int angle, boolean palm, long now) {
         if (count == 0) {
-            if (!palm && !blocked && fingers == 1 && tap && now >= downAt && now - downAt <= 280)
-                contact(1, x(), y(), 0, 0);
+            if (fingers != 0) {
+                if (!palm && !blocked && fingers == 1 && tap && now >= downAt && now - downAt <= 280) {
+                    output.click(x(), y());
+                    ignoreHardwareTapUntil = now + 280;
+                } else if (hardwareClicked || blocked || fingers > 1 || palm) {
+                    ignoreHardwareTapUntil = now + 280;
+                }
+            }
             release();
             fingers = 0; blocked = false; tap = false;
             return;
@@ -70,15 +89,20 @@ public final class PadGestures {
             cancel(); blocked = true; fingers = count; return;
         }
         if (blocked) return;
-        distance = clip(distance, pad * 2);
         if (count != fingers) {
             if (fingers == 2) { cancel(); return; } // trailing finger cannot click
             // Start a two-finger gesture exactly where the pointer was displayed.
             if (count == 2) { int snappedX = x(); y = y(); x = snappedX; }
+            hardwareClicked = false;
+            ignoreHardwareTapUntil = -1;
             originX = x; originY = y; startX = px; startY = py;
-            startDistance = distance; downAt = now;
+            if (count == 2) {
+                pairInput = output.hasPairInput();
+                halfX = halfY = 0;
+            }
+            downAt = now;
             tap = count == 1; fingers = count;
-            return;
+            if (count == 1) return;
         }
         int dx = pixels(px - startX), dy = pixels(py - startY);
         if (count == 1) {
@@ -90,21 +114,37 @@ public final class PadGestures {
             return;
         }
 
-        int spread = pixels(distance - startDistance);
-        if (sent == 0) {
-            int motion = Math.max(Math.abs(dx), Math.abs(dy));
-            if (Math.max(motion, Math.abs(spread)) < 12) return;
-            if (Math.abs(spread) > motion) pinch(0, 0, 0);
-            else contact(1, originX, originY, 0, 0);
+        int cx = clip(originX + dx, width - 1), cy = clip(originY + dy, height - 1);
+        if (pairInput) {
+            updatePair(cx, cy, distance, angle);
+        } else {
+            // Older hooks have no two-contact device. Preserve their DSI drag.
+            if (sent == 0) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) < 12) return;
+                contact(1, originX, originY, 0, 0);
+            }
+            if (cx != firstX || cy != firstY) contact(1, cx, cy, 0, 0);
         }
-        if (sent == 2) pinch(dx, dy, spread);
-        else contact(1, clip(originX + dx, width - 1), clip(originY + dy, height - 1), 0, 0);
     }
 
-    private void pinch(int dx, int dy, int spread) {
-        int half = Math.max(4, Math.min(width / 2 - 1, height / 8 + spread / 2));
-        int mid = Math.max(half, Math.min(width - 1 - half, originX + dx));
-        int cy = clip(originY + dy, height - 1);
-        contact(2, mid - half, cy, mid + half, cy);
+    private void updatePair(int cx, int cy, int distance, int angle) {
+        if (distance > 0) {
+            // MU1316 TouchpadDebugController: half-span = distance * 10/7,
+            // angle unit = 1.5 degrees. The panel supplies an unoriented axis.
+            double radius = Math.min(distance, pad * 2) * (10.0 / 7.0) * width / pad;
+            double radians = (angle % 120) * (Math.PI / 120.0);
+            int hx = (int)Math.round(radius * Math.cos(radians));
+            int hy = (int)Math.round(radius * Math.sin(radians));
+            // Keep each HID slot on the nearest trajectory across an angle wrap.
+            if (hx * halfX + hy * halfY < 0) { hx = -hx; hy = -hy; }
+            halfX = hx;
+            halfY = hy;
+        } else if (sent == 0) {
+            return; // The first two-finger sample can lack its separation.
+        }
+        int ax = clip(cx - halfX, width - 1), ay = clip(cy - halfY, height - 1);
+        int bx = clip(cx + halfX, width - 1), by = clip(cy + halfY, height - 1);
+        if (sent == 0 || ax != firstX || ay != firstY || bx != secondX || by != secondY)
+            contact(2, ax, ay, bx, by);
     }
 }

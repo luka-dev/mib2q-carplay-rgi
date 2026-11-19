@@ -25,7 +25,24 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private final PinchTransport pinch = PinchTransport.get();
     private final int ox, oy;
     private boolean captured, visible, scheduled, failed, moving;
-    private long lastInput;
+    private long lastInput, lastPaint;
+    private Runnable pendingClickUp;
+    private int clickX, clickY;
+    private boolean paintQueued;
+    private final Runnable paint = new Runnable() {
+        public void run() {
+            synchronized (CursorPad.class) {
+                paintQueued = false;
+                if (current != CursorPad.this || !visible) return;
+                try {
+                    Screen screen = foreground();
+                    if (screen != null) visible = draw(screen, 1.0F);
+                    else { gestures.cancel(); finishClick(); visible = false; ring.clear(); }
+                } catch (RuntimeException e) { fail(e); }
+                catch (LinkageError e) { fail(e); }
+            }
+        }
+    };
 
     private CursorPad(IFrameworkAccess f, ITerminalModeConfiguration c, DSICarplaySafe d) {
         fw = f; hmi = f.getHMIService(); destination = d;
@@ -65,6 +82,8 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     public static synchronized void stop(DSICarplaySafe d) {
         if (current != null && current.destination == d) {
             CursorPad old = current;
+            try { old.finishClick(); }
+            catch (RuntimeException e) { Log.w("CursorPad", "Tap release during teardown: " + e); }
             old.pinch.release();
             current = null;
             // Abandon the old phone. A pending UI tick disposes only this instance's ring.
@@ -75,7 +94,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     public static synchronized void stockInput(DSICarplaySafe d) {
         if (current != null && current.destination == d) {
             current.visible = false;
-            try { current.gestures.cancel(); }
+            try { current.finishClick(); current.gestures.cancel(); }
             catch (RuntimeException e) { Log.w("CursorPad", "Touch release during knob takeover: " + e); }
         }
     }
@@ -94,14 +113,48 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         return screen;
     }
 
+    private void singleTouch(int count, int x, int y) {
+        org.dsi.ifc.carplay.TouchEvent a = new org.dsi.ifc.carplay.TouchEvent(x, y);
+        destination.postTouchEvent(1, count, new org.dsi.ifc.carplay.TouchEvent[]{a});
+    }
+
+    private void finishClick() {
+        if (pendingClickUp == null) return;
+        pendingClickUp = null;
+        singleTouch(0, clickX, clickY);
+    }
+
+    public void click(int x, int y) {
+        finishClick();
+        clickX = x; clickY = y;
+        pendingClickUp = new Runnable() {
+            public void run() {
+                synchronized (CursorPad.class) {
+                    if (pendingClickUp == this) {
+                        try { finishClick(); }
+                        catch (RuntimeException e) { fail(e); }
+                    }
+                }
+            }
+        };
+        try {
+            singleTouch(1, x, y);
+            hmi.getEventDispatcher().postEvent(new RunnableEvent(pendingClickUp), 45L);
+        } catch (RuntimeException e) {
+            finishClick();
+            throw e;
+        }
+    }
+
+    public boolean hasPairInput() { return pinch.available(); }
+
     public void touch(int count, int x, int y, int bx, int by, boolean pair) {
+        finishClick();
         if (pair) {
             pinch.touch(count, x, y, bx, by);
             return;
         }
-        org.dsi.ifc.carplay.TouchEvent a = new org.dsi.ifc.carplay.TouchEvent(x, y);
-        org.dsi.ifc.carplay.TouchEvent[] points = new org.dsi.ifc.carplay.TouchEvent[]{a};
-        destination.postTouchEvent(1, count, points);
+        singleTouch(count, x, y);
     }
 
     private void schedule() {
@@ -111,6 +164,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     }
 
     private boolean draw(Screen screen, float opacity) {
+        lastPaint = fw.getMonotonicTime();
         moving = CarPlayApp.cursorVehicleMoving();
         return ring.draw(screen, ox + gestures.x(), oy + gestures.y(), moving, opacity);
     }
@@ -119,7 +173,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         synchronized (CursorPad.class) {
             scheduled = false;
             try {
-                Screen screen = current == this && visible ? foreground() : null;
+                Screen screen = current == this && (visible || gestures.touching()) ? foreground() : null;
                 long elapsed = fw.getMonotonicTime() - lastInput;
                 // A lost pad-up must not refresh an old gesture indefinitely.
                 if (current == this && gestures.touching() && elapsed > 3000) gestures.cancel();
@@ -129,7 +183,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     visible = false; ring.clear();
                 } else {
                     pinch.renew();
-                    if (idle > 600 || moving != CarPlayApp.cursorVehicleMoving())
+                    if (visible && (idle > 600 || moving != CarPlayApp.cursorVehicleMoving()))
                         draw(screen, Math.min(1.0F, (850 - idle) / 250.0F));
                     schedule();
                 }
@@ -140,6 +194,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
 
     private void fail(Throwable e) {
         failed = true; visible = false;
+        try { finishClick(); } catch (RuntimeException ignored) { }
         try { gestures.cancel(); } catch (RuntimeException ignored) { }
         try { ring.clear(); } catch (RuntimeException ignored) { } catch (LinkageError ignored) { }
         Log.w("CursorPad", "Using stock input for this session: " + e);
@@ -150,27 +205,52 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         if (pad == null || terminal != 0
                 || (m.getID() != ICoreTerminalModeModelBank.TERMINAL_MODE_TOUCH_MEDIA_HANDLER_VIRTUAL_BUTTON
                     && m.getID() != ICoreTerminalModeModelBank.TERMINAL_MODE_VIRTUAL_BUTTON)) return false;
-        if (event == null || event.getID() != (phase == 0 ? TouchEvent.TOUCH_PAD_PRESSED
-                : phase == 2 ? TouchEvent.TOUCH_PAD_RELEASED : TouchEvent.TOUCH_PAD_MOVED_ABS)) return false;
+        if (event == null) return false;
+        int id = event.getID();
+        boolean hardwareTap = phase == 0 &&
+            (id == TouchEvent.TOUCH_PAD_TAPPED || id == TouchEvent.TOUCH_PAD_DOUBLETAPPED);
         boolean owned = pad.captured;
+        if (phase == 1 && (id == TouchEvent.TOUCH_PAD_MOVED_REL || id == TouchEvent.TOUCH_PAD_SCROLL))
+            return owned; // companion to the absolute stream during a captured gesture
+        if (!hardwareTap && id != (phase == 0 ? TouchEvent.TOUCH_PAD_PRESSED
+                : phase == 2 ? TouchEvent.TOUCH_PAD_RELEASED : TouchEvent.TOUCH_PAD_MOVED_ABS)) return false;
         try {
-            if (phase == 0 && owned) { pad.gestures.cancel(); pad.gestures.sample(0,0,0,0,true,0); pad.captured = false; }
-            if (pad.failed) return owned;
+            if (pad.failed) return false;
             Screen screen = pad.foreground();
             if (screen == null || event.isConsumed()) {
-                pad.gestures.cancel(); pad.visible = false;
+                pad.gestures.cancel(); pad.finishClick(); pad.visible = false;
                 return owned;
             }
+            if (hardwareTap) {
+                long now = pad.fw.getMonotonicTime();
+                if (!event.isPalm() && pad.gestures.hardwareTap(now)) {
+                    pad.lastInput = now;
+                    pad.visible = pad.draw(screen, 1.0F);
+                    pad.schedule();
+                }
+                return true;
+            }
             if (phase == 0) {
-                if (event.isPalm() || !pad.draw(screen, 1.0F)) return false;
+                if (event.isPalm()) { pad.gestures.cancel(); return owned; }
+                if (!owned && event.getFingerCount() == 1 && !pad.draw(screen, 1.0F)) return false;
                 pad.captured = true;
             } else if (!pad.captured) return false;
             pad.lastInput = pad.fw.getMonotonicTime();
             pad.gestures.sample(phase == 2 ? 0 : event.getFingerCount(), event.getX(), event.getY(),
-                event.getDistance(), event.isPalm(), pad.lastInput);
-            if (phase != 2 && pad.gestures.touching()) {
-                pad.visible = phase == 0 || pad.draw(screen, 1.0F);
-                if (!pad.visible) pad.gestures.cancel();
+                event.getDistance(), event.getAngle(), event.isPalm(), pad.lastInput);
+            if (event.getFingerCount() == 2 && phase != 2) {
+                if (pad.visible) pad.ring.clear();
+                pad.visible = false;
+            } else if (phase != 2 && pad.gestures.touching()) {
+                pad.visible = true;
+                if (phase == 1 && event.getFingerCount() == 1 && !pad.paintQueued) {
+                    long delay = 16L - (pad.lastInput - pad.lastPaint);
+                    if (delay <= 0) pad.visible = pad.draw(screen, 1.0F);
+                    else {
+                        pad.paintQueued = true;
+                        pad.hmi.getEventDispatcher().postEvent(new RunnableEvent(pad.paint), delay);
+                    }
+                }
             }
             pad.schedule();
             return true;
@@ -184,7 +264,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             if (phase == 2) {
                 pad.captured = false;
                 // Also clear a suppressed contact whose release arrived under a popup.
-                pad.gestures.sample(0,0,0,0,true,0);
+                pad.gestures.sample(0,0,0,0,0,true,0);
             }
         }
     }

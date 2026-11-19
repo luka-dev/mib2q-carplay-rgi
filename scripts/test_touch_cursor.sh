@@ -10,6 +10,9 @@ trap 'rm -rf "$tmp"' EXIT
 "$JAVA8_HOME/bin/javac" -cp "$jar" -d "$tmp" "$root/tests/PadGesturesTest.java" "$root/tests/TouchpadControllerTest.java"
 "$JAVA8_HOME/bin/java" -cp "$tmp:$jar" PadGesturesTest
 "$JAVA8_HOME/bin/java" -cp "$tmp:$jar" TouchpadControllerTest
+cursor_cp="$jar:$root/java_stock/US_MU1316_lsd.jar:$OSGI_CP"
+"$JAVA8_HOME/bin/javac" -cp "$cursor_cp" -d "$tmp" "$root/tests/CursorClickTest.java"
+"$JAVA8_HOME/bin/java" -Xverify:none -cp "$tmp:$cursor_cp" CursorClickTest
 cc -std=c99 -D_DEFAULT_SOURCE -DENABLE_LOGGING=0 -fsanitize=address,undefined \
     "$root/tests/cursor_pinch_test.c" -o "$tmp/pinch-test" -lpthread
 "$tmp/pinch-test"

@@ -13,6 +13,9 @@ final class CarPlayCursorRing {
     private EALManager manager;
     private IWrappedNode3D parent;
     private IWrappedNode3DQuickDraw ring;
+    private int lastX, lastY;
+    private float lastAlpha = -1.0F;
+    private boolean lastMoving;
     private static final int SIZE = 64;
 
     public boolean draw(Screen screen, int x, int y, boolean moving, float alpha) {
@@ -36,12 +39,14 @@ final class CarPlayCursorRing {
                 ring.add((float)(32 + 21 * Math.cos(angle)), (float)(32 + 21 * Math.sin(angle)));
             }
         }
+        if (x == lastX && y == lastY && moving == lastMoving && alpha == lastAlpha) return true;
         float scale = moving ? 1.25F : 0.85F;
-        ring.setScale(scale, scale, 1.0F);
+        if (lastAlpha < 0 || moving != lastMoving) ring.setScale(scale, scale, 1.0F);
         // The QuickDraw mesh is centred on its local origin (WrappedNode3DQuickDraw.add).
-        ring.setPosition(x, y, 0.0F);
-        ring.setVisible(true);
-        ring.setOpacity(alpha);
+        if (lastAlpha < 0 || x != lastX || y != lastY) ring.setPosition(x, y, 0.0F);
+        if (lastAlpha < 0) ring.setVisible(true);
+        if (alpha != lastAlpha) ring.setOpacity(alpha);
+        lastX = x; lastY = y; lastMoving = moving; lastAlpha = alpha;
         manager.getScreensLayer().setInvalid(true);
         manager.fireRenderEvent();
         return true;
@@ -54,6 +59,7 @@ final class CarPlayCursorRing {
             manager.getScreensLayer().setInvalid(true);
             manager.fireRenderEvent();
         }
+        lastAlpha = -1.0F;
         ring = null; parent = null; manager = null;
     }
 }
