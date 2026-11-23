@@ -69,8 +69,8 @@ carplay_build_hook() {
   CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_WIRELESS=$HOOK_WIRELESS"
   local CURSOR_SRC=""
   if [ "${TOUCH_CURSOR_BUILD:-0}" = 1 ]; then
-      CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_TOUCH_CURSOR=1"
-      CURSOR_SRC="touch_cursor/pinch.c"
+      CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_TOUCH_CURSOR=1 -I/src/toolchain/qnx65-abi/include"
+      CURSOR_SRC="touch_cursor/pinch.c touch_cursor/cursor_overlay.c touch_cursor/cursor_magnet.c"
   fi
   [ "$HTTP210_LAB" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_HTTP210_LAB=1"
   [ "$WIRELESS_ALT_QEMU" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_WIRELESS_ALT_QEMU=1"

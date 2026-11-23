@@ -12,6 +12,8 @@
 #include "framework/hook_framework.h"
 #ifdef MHI2Q_TOUCH_CURSOR
 #include "touch_cursor/pinch.h"
+#include "touch_cursor/cursor_overlay.h"
+#include "touch_cursor/cursor_magnet.h"
 #endif
 
 #include "routeguidance/rgd_hook.h"
@@ -44,6 +46,8 @@ const hook_module_def_t* const hook_module_table[] = {
     &vehicle_module_def,
 #ifdef MHI2Q_TOUCH_CURSOR
     &cursor_pinch_module,
+    &cursor_overlay_module,
+    &cursor_magnet_module,
 #endif
     &decoder_optimize_module_def,
 #if HOOK_AUDIO

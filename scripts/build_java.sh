@@ -43,7 +43,7 @@ trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 # Preserve the stock FSM and synthetic accessor ABI. These two pinned class
 # edits add presentation/default-checkbox calls; all other instructions remain.
 mkdir -p "$WORK/transport-tools"
-"$JAVAC" -cp "$ASM_CP" -d "$WORK/transport-tools" "$PROJECT_DIR/tools/java/TransportDevicePatch.java"
+"$JAVAC" -extdirs "" -cp "$ASM_CP" -d "$WORK/transport-tools" "$PROJECT_DIR/tools/java/TransportDevicePatch.java"
 
 # build_variant <name> <stock jar> <output jar> [patch dir]
 build_variant() {
@@ -53,7 +53,11 @@ echo "--- $VARIANT: against $(basename "$STOCK_JAR")"
 SRC_DIR="$WORK/$VARIANT-src"
 OUTPUT_DIR="$WORK/$VARIANT-classes"
 mkdir -p "$SRC_DIR" "$OUTPUT_DIR"
-cp -R "$PROJECT_DIR/java_patch/." "$SRC_DIR/"
+if git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    (cd "$PROJECT_DIR" && git ls-files -z java_patch/ | tar --null -T - -cf -) | (cd "$WORK" && tar -xf - && cp -R "$WORK/java_patch/." "$SRC_DIR/" && rm -rf "$WORK/java_patch")
+else
+    cp -R "$PROJECT_DIR/java_patch/." "$SRC_DIR/"
+fi
 if [ -n "$PATCH_DIR" ]; then
     for p in "$PATCH_DIR"/*.patch; do
         patch -p1 -F0 -s -d "$SRC_DIR" < "$p" ||
@@ -84,7 +88,7 @@ grep -v '/com/luka/carplay/core/CarPlayApp.java$' "$SOURCES_LIST" > "$SOURCES_LI
 mv "$SOURCES_LIST.tmp" "$SOURCES_LIST"
 printf '%s\n' "$GEN_APP" >> "$SOURCES_LIST"
 
-"$JAVAC" -source 1.4 -target 1.4 \
+"$JAVAC" -extdirs "" -source 1.4 -target 1.4 \
     -cp "$CLASSPATH" \
     -sourcepath "$GEN_SRC_DIR:$SRC_DIR" \
     -d "$OUTPUT_DIR" \
@@ -92,7 +96,7 @@ printf '%s\n' "$GEN_APP" >> "$SOURCES_LIST"
     @"$SOURCES_LIST"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" TransportDevicePatch "$STOCK_JAR" "$OUTPUT_DIR"
 if [ "$CURSOR_BUILD" -eq 1 ]; then
-    "$JAVAC" -cp "$WORK/transport-tools:$ASM_CP" -d "$WORK/transport-tools" "$PROJECT_DIR/tools/java/TouchpadWidgetPatch.java"
+    "$JAVAC" -extdirs "" -cp "$WORK/transport-tools:$ASM_CP" -d "$WORK/transport-tools" "$PROJECT_DIR/tools/java/TouchpadWidgetPatch.java"
     "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" TouchpadWidgetPatch "$STOCK_JAR" "$OUTPUT_DIR"
 fi
 # Compact generated metrics/Unicode tables live inside the hook JAR. Ordinary

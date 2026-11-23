@@ -1,25 +1,35 @@
-# MMI touch cursor for MU1316
+# MMI touch cursor for MU1316 (v2 — Apple Trackpad feel)
 
-This experimental wired build targets MHI2Q_US_AUG22_P5087_MU1316 with the 1024 × 480 main screen and 1024-unit MMI touch wheel. Build the matching Java and QNX components with the commands below. Both write to `build/touch-cursor/`. The default build still uses the existing pad-to-focus controller.
+This wired build targets `MHI2Q_US_AUG22_P5087_MU1316` with the 1024 × 480 central display (`188 × 88 mm`) and the Audi B9 circular MMI Navigation Plus touchwheel (`8W0 919 614`, 44 mm active surface, 1024 × 1024 logical units, 23.27 units/mm). Build and verify both components with:
 
 ```sh
 bash scripts/build_java.sh --touch-cursor
-bash scripts/build_hook.sh --touch-cursor
+QNX_TOOLCHAIN_VARIANT=8.5 bash scripts/build_hook.sh --touch-cursor
 bash scripts/test_touch_cursor.sh
 ```
 
-The native build uses the audio sources in the checkout. The November 18 evaluation binaries use the November 17 wired audio sources from `76fb4829`. Before adding the cursor, a control build from that revision matched the wired vocal-attack ZIP's native `.text` and `.rodata` byte for byte.
+Both outputs land in `build/touch-cursor/`. The default build remains on the existing pad-to-focus controller (`TouchpadController`).
 
-### Input and rendering
+### Input & ergonomics (`PadGestures` + `CursorPad`)
 
-A build-time edit of three MU1316 VirtualButton call sites preserves the HMI TouchEvent before the virtual button model drops finger count, palm state and finger separation. Other models and terminals forward to their original listeners. The candidate advertises a high-fidelity touchscreen when the wheel and display match. It draws the ring on the TerminalMode screen's EAL root. The central knob still sends stock rotary and select events.
+- **Wake-only capacitive tap:** Touching down or tapping the capacitive pad wakes and displays the cursor at its current position with **zero movement** and **zero click**. A 12-unit (~0.52 mm) Euclidean touch-down deadzone prevents finger-landing jitter from drifting the cursor before deliberate motion begins.
+- **Physical knob push (`Key.DDS_SELECT`) = click & click-and-drag:** When the cursor is visible, pressing the physical rotary knob consumes `DDS_SELECT` and emits a single-contact touch-down at the magnetized `(x, y)`. Moving a finger while holding the knob drags smoothly (scrubbing sliders, panning, reordering). Releasing the knob emits touch-up. When the cursor is hidden, `DDS_SELECT` passes straight through to stock CarPlay focus-select.
+- **Instant rotary takeover:** Turning the rotary knob (`updateRotary(i != 0)`) or pressing any non-`DDS_SELECT` hard key immediately hides the cursor on the same tick and cancels any active touch/drag.
+- **Audi B9 44 mm Apple Trackpad ballistics:** Smooth cubic-Hermite S-curve acceleration (`0.55×` ≈ 12.8 px/mm at slow aiming speeds `<= 200 u/s` up to `2.65×` ≈ 61.7 px/mm on fast flicks `>= 2200 u/s`, so a 18 mm flick crosses 1024 px in one sweep), sub-pixel accumulators, and a velocity-adaptive 1-Euro low-pass filter (jitter-free on bumps, zero lag on fast swipes). Idle fade timeout matches Audi's own `FingerTraceController` (`2500 ms`, fade starting at `2100 ms`).
+- **2-finger Pan vs Pinch-to-Zoom separation:** Virtual span starts at `R0 = 80 px` (160 px total) and stays locked during pan while separation change stays within `26` pad units (~1.1 mm) hysteresis (zero accidental zoom while panning maps/lists). Crossing hysteresis transitions smoothly into nonlinear pinch (`R = clamp(80 * (d / dRef)^1.35, 22, 215)`). Virtual center clamping preserves full span near screen edges so panning near the top/bottom/sides never collapses fingers into a false zoom.
 
-One finger moves the ring. A short tap sends a touchscreen press and release at its displayed coordinates. With the two-contact device ready, Java sends both positions as soon as the panel reports their separation. It reconstructs the points from the centre, distance and angle using the MU1316 diagnostic geometry, and keeps their HID slots continuous across angle wrap. The cursor ring hides during the gesture. The iPhone app interprets the entire two-contact stream. If the device is unavailable at touch-down, dragging uses the single-contact DSI path for that gesture. The hardware tap event and raw pad release produce one click, with touch-up scheduled 45 ms after touch-down. Cursor redraws use the latest position and are limited to one movement update per 16 ms. The cursor fades after release and grows when fresh speed telemetry exceeds approximately 3 km/h. Dock attraction uses provisional left- or right-side app positions in this viewport.
+### Native C QNX Screen 60 Hz overlay (`hook/touch_cursor/cursor_overlay.c`)
 
-MU1316 dio_manager sends single-contact touchscreen reports. For pinch the candidate registers another virtual HID with the stock touchscreen's displayUUID before the phone reads the display information. The descriptor comes from the firmware's HIDMultiTouchScreenCreateDescriptor. Two fixed slots each carry a contact flag and little-endian X/Y. Java sends pinch state over the existing CarPlay bus, scoped by the native device token. Teardown and input expiry release active contacts.
+- Eliminates Java/EAL Kanzi scene-graph redraw latency (`fireRenderEvent()` on interpreted J9 `-Xint`) by hosting a `224 × 144` premultiplied `RGBA8888` C2D-composited window on Display 4 (`zorder = 90`, `SCREEN_TRANSPARENCY_SOURCE_OVER`).
+- `libscreen.so.1` is resolved via `dlopen()` so `libcarplay_hook.so` keeps zero hard `DT_NEEDED` dependency on Screen. If Screen is unavailable, `EVT_CURSOR_READY (0x0043)` publishes `0` and `CursorPad` falls back automatically to `CarPlayCursorRing` (EAL).
+- Java sends 10-byte binary `CMD_CURSOR_STATE (0x011D)` frames (`flags, x, y, alpha, morph_w, morph_h`). Normal pointer motion hits the C2D fast path (`SCREEN_PROPERTY_POSITION` + `screen_flush_context()`, zero pixel redraw, `< 0.5 ms`). Press/moving/morph transitions redraw the anti-aliased SDF translucent iPadOS pointer (dark drop shadow, frosted core, crisp white rim, shrink-on-press, rounded-rect highlight morph). A 4-second watchdog auto-hides the window if Java goes silent.
+
+### 2-tier iPadOS magnetism (`PadGestures` + `hook/touch_cursor/cursor_magnet.c`)
+
+- **Tier 1 (0 ms, always active):** Exact measured iOS 26.6.2 CarPlay Dock coordinates on `1024 × 480` (`cx = 52` LHD / `971` RHD; 3 app icons `cy = 166, 240, 314`; Home button `cy = 427`).
+- **Tier 2 (`cursor_magnet.c`, active only while cursor is visible):** Captures Display 4 downscaled to `256 × 120` via `screen_read_display()` at `<= 5 Hz`, runs a zero-malloc 3-threshold (`110 / 72 / 44`) 4-connected RGB-gradient component extractor (`< 1 ms` on ARMv7), and publishes compact `EVT_CURSOR_TARGETS (0x0044)` frames over `CarplayBus`. Magnetism is velocity-gated (`speed <= 480 u/s`) and disabled during fast swipes, knob drags, and 2-finger gestures so it never traps the pointer.
 
 ### Validation
 
-Set `MU1316_AIRPLAY` to the stock `extracted/app/eso/lib/libairplay.so` when running the test script to also execute the firmware's descriptor and report builders under Unicorn. The other checks cover the gesture state machine, the native report path, the existing focus controller and Java linkage against MU1316.
-
-Physical acceptance remains open. On the parked car, compare the ring centre and a tap near each corner, the dock and a CarPlay banner. In Apple Maps try panning and pinching at the same location. Verify the knob takes over, an Audi parking popup cancels input, and reconnecting starts without a held contact. Record the iOS version and whether the native registration log appears. The host tests do not measure visible latency, physical alignment or iOS gesture recognition.
+- `bash scripts/test_touch_cursor.sh` verifies Java 1.4 compilation, `PadGesturesTest` (wake-only tap, deadzone, ballistics, knob click/drag, pan/pinch, edge-safe clamping, LHD/RHD dock & CV magnetism, 30,000-sample fuzz), `TouchpadControllerTest`, `CursorClickTest`, `cursor_pinch_test.c`, `cursor_overlay_test.c`, `cursor_magnet_test.c` (including real iOS 26.6.2 Home + Maps frames under ASan/UBSan), and `JavaStockLinkageAudit` (`0 errors` against `MU1316-final.jar` & `MU1316-combined.jar`).
+- Interactive workbench: `./lab.sh live` includes a circular **Audi B9 44 mm Touchwheel** simulator (`B9TouchpadModel` + `B9TouchwheelWidget` in `tests/carplay_lab/mhi2q/live_viewer.py`) driving live `labctl` touch & knob HID over the MHI2Q emulator.

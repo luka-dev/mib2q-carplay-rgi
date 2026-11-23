@@ -86,6 +86,10 @@
                                         /* battery (0-100, -1 unknown) and    */
                                         /* charging (0 off/1 charging/2 full, */
                                         /* -1 unknown) from PowerUpdate 0xAE01 */
+#define EVT_PINCH_READY         0x0042  /* sticky binary [u32 BE token]        */
+#define EVT_CURSOR_READY        0x0043  /* sticky binary [u8 0=off 1=ready]    */
+#define EVT_CURSOR_TARGETS      0x0044  /* binary [u8 count][u8 rsvd] +        */
+                                        /* count * [u16 LE cx,cy,hw,hh]        */
 
 /* ============================================================
  * Command types (Java -> Hook)
@@ -131,6 +135,9 @@
                                         /* value via /tmp/carplay_settings)    */
 #define CMD_ALT_CFG             0x011B  /* binary [u8 altscreen 0/1][u8 url_mode 0/1] */
                                         /* [u8 layout 0=left 1=center 2=right] */
+#define CMD_PINCH_INPUT         0x011C  /* binary [u32 BE tok][u8 op][4*u16 LE] */
+#define CMD_CURSOR_STATE        0x011D  /* binary [u8 flags][u16 LE x][u16 LE y] */
+                                        /* [u8 alpha][u16 LE mw][u16 LE mh] = 10 B */
 /* NOTE: dispatchable inbound types must be < MAX_TYPES in bus.c (grown to      */
 /* cover this 0x11x block).                                                     */
 

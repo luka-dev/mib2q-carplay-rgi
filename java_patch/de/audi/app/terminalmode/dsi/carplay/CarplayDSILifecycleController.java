@@ -1157,11 +1157,23 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 return;
             }
 
-            /* Central-console knob press (DDS_SELECT = Dreh-Drück-Steller) must SELECT in the
-             * CarPlay Main UI — it falls through to postButtonEvent below.  Never swallow it
-             * here.  Cluster map zoom is driven separately by the steering-wheel MapScale
-             * callback, never by this central-console select. */
-            if (CarPlayApp.TOUCH_CURSOR_ENABLED) CursorPad.stockInput(this.this$0.dsiCarplaySafe);
+            /* Central-console knob press (DDS_SELECT = Dreh-Drück-Steller):
+             * When touch-cursor is visible, pressing the physical knob clicks/drags
+             * at the cursor position instead of firing stock knob focus-select.
+             * When cursor is hidden, DDS_SELECT falls through to stock CarPlay select.
+             * Any other hard key immediately hides the cursor. */
+            if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
+                if (Key.DDS_SELECT.is(key)) {
+                    boolean pressed = keystate.is(KeyState.PRESSED);
+                    boolean released = keystate.is(KeyState.RELEASED);
+                    if ((pressed || released)
+                            && CursorPad.knobKey(this.this$0.dsiCarplaySafe, pressed)) {
+                        return;
+                    }
+                } else {
+                    CursorPad.stockInput(this.this$0.dsiCarplaySafe);
+                }
+            }
             if (TerminalModeUtils.isJoystickMiddleposition(key)) {
                 if (null != this.this$0.lastJoystickkey) {
                     this.this$0

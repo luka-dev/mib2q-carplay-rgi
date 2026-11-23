@@ -27,6 +27,7 @@
 #include "bus.h"
 #ifdef MHI2Q_TOUCH_CURSOR
 #include "../touch_cursor/pinch.h"
+#include "../touch_cursor/cursor_overlay.h"
 #endif
 #include "signal_guard.h"
 #include "logging.h"
@@ -754,6 +755,7 @@ static void* timer_main(void* arg) {
         if (cb) cb();
 #ifdef MHI2Q_TOUCH_CURSOR
         cursor_pinch_tick();
+        cursor_overlay_tick();
 #endif
 
     }

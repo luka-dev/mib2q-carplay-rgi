@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import mmap
 import os
 from pathlib import Path
@@ -141,6 +142,172 @@ def encode_upmix(level: int) -> bytes:
 
 def encode_spatial(enabled: bool) -> bytes:
     return encode_bus_packet(CMD_SPATIAL, bytes([1 if enabled else 0]))
+
+
+class B9TouchpadModel:
+    """Host mirror of Audi B9 44 mm circular touchpad ballistics (PadGestures.java).
+
+    Lets the interactive workbench exercise wake-only tap, 12-unit deadzone,
+    0.55x..2.65x Apple Trackpad S-curve acceleration, 1-Euro smoothing, Tier 1
+    iOS 26.6.2 Dock magnetism, physical knob click-and-drag, and instant rotary hide.
+    """
+    DEADZONE_PAD = 12.0
+    V_LOW_UPS = 200.0
+    V_HIGH_UPS = 2200.0
+    GAIN_MIN = 0.55
+    GAIN_MAX = 2.65
+    GAIN_EXP = 1.15
+    MAGNET_MAX_SPEED = 480.0
+    IDLE_HIDE_S = 2.5
+
+    def __init__(self, width: int = MAIN_W, height: int = MAIN_H, pad: int = 1024):
+        self.width = width
+        self.height = height
+        self.pad = pad
+        self.fx = width / 2.0
+        self.fy = height / 2.0
+        self.x = width // 2
+        self.y = height // 2
+        self.mag_x = self.x
+        self.mag_y = self.y
+        self.mag_w = 0
+        self.mag_h = 0
+        self.mag_active = False
+        self.visible = False
+        self.knob_held = False
+        self.touching = False
+        self.last_input = 0.0
+        self._down_px = 0
+        self._down_py = 0
+        self._prev_px = 0
+        self._prev_py = 0
+        self._prev_t = 0.0
+        self._moved = False
+        self._filt_dx = 0.0
+        self._filt_dy = 0.0
+        self._filt_speed = 0.0
+
+    @staticmethod
+    def _smoothstep(t: float) -> float:
+        t = max(0.0, min(1.0, t))
+        return t * t * (3.0 - 2.0 * t)
+
+    def _gain(self, speed_ups: float) -> float:
+        s = self._smoothstep((speed_ups - self.V_LOW_UPS) / (self.V_HIGH_UPS - self.V_LOW_UPS))
+        return self.GAIN_MIN + (self.GAIN_MAX - self.GAIN_MIN) * (s ** self.GAIN_EXP)
+
+    def _update_magnet(self) -> None:
+        self.mag_active = False
+        self.mag_x, self.mag_y = self.x, self.y
+        self.mag_w = self.mag_h = 0
+        if self.knob_held or self._filt_speed > self.MAGNET_MAX_SPEED:
+            return
+        dock_x = 52
+        dock_half = 32
+        if abs(self.x - dock_x) <= dock_half:
+            best_y = None
+            best_d = dock_half + 1
+            for ty in (166, 240, 314, 427):
+                d = abs(self.y - ty)
+                if d <= dock_half and d < best_d:
+                    best_d = d
+                    best_y = ty
+            if best_y is not None:
+                dist = math.hypot(self.x - dock_x, self.y - best_y)
+                norm = dist / float(dock_half)
+                if norm <= 1.15:
+                    pull = 0.62 * (1.0 - self._smoothstep(norm * 0.85))
+                    self.mag_x = max(0, min(self.width - 1, int(round(self.x + (dock_x - self.x) * pull))))
+                    self.mag_y = max(0, min(self.height - 1, int(round(self.y + (best_y - self.y) * pull))))
+                    self.mag_w = 62
+                    self.mag_h = 62
+                    self.mag_active = True
+
+    @property
+    def cursor_xy(self) -> tuple[int, int]:
+        return (self.mag_x, self.mag_y) if self.mag_active else (self.x, self.y)
+
+    def pad_down(self, px: int, py: int, now: float) -> None:
+        self.visible = True
+        self.touching = True
+        self.last_input = now
+        self._down_px = self._prev_px = px
+        self._down_py = self._prev_py = py
+        self._prev_t = now
+        self._moved = False
+        self._filt_dx = self._filt_dy = self._filt_speed = 0.0
+        self._update_magnet()
+
+    def pad_move(self, px: int, py: int, now: float) -> tuple[int, int]:
+        self.visible = True
+        self.last_input = now
+        if not self._moved:
+            if math.hypot(px - self._down_px, py - self._down_py) < self.DEADZONE_PAD:
+                self._prev_px, self._prev_py, self._prev_t = px, py, now
+                return self.cursor_xy
+            self._moved = True
+            self._prev_px, self._prev_py, self._prev_t = px, py, now
+            return self.cursor_xy
+        rdx = px - self._prev_px
+        rdy = py - self._prev_py
+        dt = max(0.005, min(0.100, now - self._prev_t if now > self._prev_t else 0.016))
+        self._prev_px, self._prev_py, self._prev_t = px, py, now
+        if rdx == 0 and rdy == 0:
+            return self.cursor_xy
+        inst_speed = math.hypot(rdx, rdy) / dt
+        self._filt_speed = inst_speed if self._filt_speed <= 0.0 else (0.55 * inst_speed + 0.45 * self._filt_speed)
+        cutoff = 8.0 + 0.025 * self._filt_speed
+        tau = 1.0 / (2.0 * math.pi * cutoff)
+        alpha = 1.0 / (1.0 + tau / dt)
+        self._filt_dx = alpha * rdx + (1.0 - alpha) * self._filt_dx
+        self._filt_dy = alpha * rdy + (1.0 - alpha) * self._filt_dy
+        scale = (self.width / float(self.pad)) * self._gain(self._filt_speed)
+        self.fx = max(0.0, min(self.width - 1.0, self.fx + self._filt_dx * scale))
+        self.fy = max(0.0, min(self.height - 1.0, self.fy + self._filt_dy * scale))
+        self.x = int(round(self.fx))
+        self.y = int(round(self.fy))
+        self._update_magnet()
+        return self.cursor_xy
+
+    def pad_up(self, now: float) -> None:
+        self.touching = False
+        self.last_input = now
+        self._moved = False
+        self._filt_speed = 0.0
+        self._update_magnet()
+
+    def knob_down(self, now: float) -> tuple[int, int] | None:
+        if not self.visible:
+            return None
+        cx, cy = self.cursor_xy
+        self.fx, self.fy = float(cx), float(cy)
+        self.x, self.y = cx, cy
+        self.knob_held = True
+        self.last_input = now
+        self._update_magnet()
+        return (cx, cy)
+
+    def knob_up(self, now: float) -> tuple[int, int] | None:
+        if not self.knob_held:
+            return None
+        self.knob_held = False
+        self.last_input = now
+        self._update_magnet()
+        return self.cursor_xy
+
+    def rotary_hide(self) -> tuple[int, int] | None:
+        was_held = self.knob_held
+        self.visible = False
+        self.knob_held = False
+        self.touching = False
+        return self.cursor_xy if was_held else None
+
+    def tick_idle(self, now: float) -> bool:
+        if self.visible and not self.touching and not self.knob_held:
+            if now - self.last_input >= self.IDLE_HIDE_S:
+                self.visible = False
+                return True
+        return False
 
 
 def parse_audio_header(data: bytes) -> tuple[int, int, int, int] | None:
@@ -309,7 +476,7 @@ class LiveAudioPlayer:
 
 def run_gui(session: dict, child_proc: subprocess.Popen | None = None) -> int:
     from PyQt6.QtCore import Qt, QTimer
-    from PyQt6.QtGui import QImage, QPixmap
+    from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
     from PyQt6.QtWidgets import (
         QApplication,
         QHBoxLayout,
@@ -323,6 +490,101 @@ def run_gui(session: dict, child_proc: subprocess.Popen | None = None) -> int:
     keypad = UnixChannel(session["keypad_sock"])
     labctl = UnixChannel(session["labctl_sock"])
     audio = LiveAudioPlayer(session["audio_sock"])
+    b9_pad = B9TouchpadModel()
+
+    class B9TouchwheelWidget(QWidget):
+        """Interactive 44 mm circular Audi B9 MMI touchwheel simulator."""
+
+        def __init__(self, on_redraw):
+            super().__init__()
+            self.setFixedSize(210, 210)
+            self._on_redraw = on_redraw
+            self._finger_pt: tuple[float, float] | None = None
+            self.setToolTip(
+                "Audi B9 44mm Touchwheel:\n"
+                "- Click/tap: wake cursor (no click, no drift)\n"
+                "- Left-drag: Apple Trackpad ballistic cursor\n"
+                "- Right-click or Space/Enter: physical knob click & drag\n"
+                "- Scroll wheel: rotary knob (instantly hides cursor)"
+            )
+
+        def _to_pad(self, pos) -> tuple[int, int]:
+            px = max(0, min(1023, int(pos.x() * 1024 / max(self.width(), 1))))
+            py = max(0, min(1023, int(pos.y() * 1024 / max(self.height(), 1))))
+            return px, py
+
+        def mousePressEvent(self, ev):
+            now = time.monotonic()
+            if ev.button() == Qt.MouseButton.RightButton:
+                pt = b9_pad.knob_down(now)
+                if pt is not None:
+                    labctl.send(encode_touch_packet(True, pt[0], pt[1]))
+                    self._on_redraw()
+                return
+            if ev.button() == Qt.MouseButton.LeftButton:
+                px, py = self._to_pad(ev.position())
+                self._finger_pt = (ev.position().x(), ev.position().y())
+                b9_pad.pad_down(px, py, now)
+                self.update()
+                self._on_redraw()
+
+        def mouseMoveEvent(self, ev):
+            if b9_pad.touching:
+                now = time.monotonic()
+                px, py = self._to_pad(ev.position())
+                self._finger_pt = (ev.position().x(), ev.position().y())
+                cx, cy = b9_pad.pad_move(px, py, now)
+                if b9_pad.knob_held:
+                    labctl.send(encode_touch_packet(True, cx, cy))
+                self.update()
+                self._on_redraw()
+
+        def mouseReleaseEvent(self, ev):
+            now = time.monotonic()
+            if ev.button() == Qt.MouseButton.RightButton:
+                pt = b9_pad.knob_up(now)
+                if pt is not None:
+                    labctl.send(encode_touch_packet(False, pt[0], pt[1]))
+                    self._on_redraw()
+                return
+            if ev.button() == Qt.MouseButton.LeftButton and b9_pad.touching:
+                self._finger_pt = None
+                b9_pad.pad_up(now)
+                self.update()
+                self._on_redraw()
+
+        def wheelEvent(self, ev):
+            rel = b9_pad.rotary_hide()
+            if rel is not None:
+                labctl.send(encode_touch_packet(False, rel[0], rel[1]))
+            delta = ev.angleDelta().y()
+            if delta > 0:
+                labctl.send(encode_knob_packet(wheel=+1))
+                keypad.send(bytes([KEYPANEL["WHEEL_CW"]]))
+            elif delta < 0:
+                labctl.send(encode_knob_packet(wheel=-1))
+                keypad.send(bytes([KEYPANEL["WHEEL_CCW"]]))
+            self._on_redraw()
+
+        def paintEvent(self, _ev):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            w, h = self.width(), self.height()
+            p.fillRect(0, 0, w, h, QColor(20, 22, 26))
+            # Outer rotary aluminum ring + 44mm matte capacitive surface
+            p.setPen(QPen(QColor(130, 138, 150), 4))
+            p.setBrush(QColor(34, 37, 43))
+            p.drawEllipse(10, 10, w - 20, h - 20)
+            p.setPen(QPen(QColor(72, 78, 88), 1))
+            p.drawEllipse(22, 22, w - 44, h - 44)
+            p.setPen(QColor(160, 168, 180))
+            p.drawText(0, h - 28, w, 18, Qt.AlignmentFlag.AlignCenter, "Audi B9 44mm Pad")
+            if self._finger_pt is not None:
+                fx, fy = self._finger_pt
+                p.setPen(QPen(QColor(255, 255, 255, 220), 2))
+                p.setBrush(QColor(255, 255, 255, 90))
+                p.drawEllipse(int(fx) - 10, int(fy) - 10, 20, 20)
+            p.end()
 
     class MainScreenLabel(QLabel):
         def __init__(self):
@@ -406,10 +668,32 @@ def run_gui(session: dict, child_proc: subprocess.Popen | None = None) -> int:
             layout.addWidget(self.alt_label, stretch=5)
 
             self.main_label = MainScreenLabel()
-            layout.addWidget(self.main_label, stretch=5)
+            self._last_main_img: QImage | None = None
+            main_row = QHBoxLayout()
+            main_row.addWidget(self.main_label, stretch=1)
+            self.b9_widget = B9TouchwheelWidget(self._render_main_frame)
+            main_row.addWidget(self.b9_widget)
+            layout.addLayout(main_row, stretch=5)
 
             # MMI / CarPlay Knob row
             def send_mmi(code: str):
+                if code in ("WHEEL_CW", "WHEEL_CCW"):
+                    rel = b9_pad.rotary_hide()
+                    if rel is not None:
+                        labctl.send(encode_touch_packet(False, rel[0], rel[1]))
+                    self._render_main_frame()
+                elif code == "WHEEL" and b9_pad.visible:
+                    now = time.monotonic()
+                    pt = b9_pad.knob_down(now)
+                    if pt is not None:
+                        labctl.send(encode_touch_packet(True, pt[0], pt[1]))
+                        self._render_main_frame()
+                        def _rel():
+                            pt2 = b9_pad.knob_up(time.monotonic())
+                            if pt2 is not None:
+                                labctl.send(encode_touch_packet(False, pt2[0], pt2[1]))
+                        threading.Timer(0.06, _rel).start()
+                    return
                 keypad.send(bytes([KEYPANEL[code]]))
                 if code == "WHEEL_CW":
                     labctl.send(encode_knob_packet(wheel=+1))
@@ -562,6 +846,34 @@ def run_gui(session: dict, child_proc: subprocess.Popen | None = None) -> int:
             self._mm = mmap.mmap(self._fd, LIVE_SIZE, access=mmap.ACCESS_READ)
             return True
 
+        def _render_main_frame(self):
+            if self._last_main_img is None:
+                return
+            img = self._last_main_img.copy()
+            if b9_pad.visible:
+                cx, cy = b9_pad.cursor_xy
+                p = QPainter(img)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                if b9_pad.mag_active and b9_pad.mag_w >= 32 and b9_pad.mag_h >= 32:
+                    w = int(b9_pad.mag_w * (0.94 if b9_pad.knob_held else 1.0))
+                    h = int(b9_pad.mag_h * (0.94 if b9_pad.knob_held else 1.0))
+                    p.setPen(QPen(QColor(255, 255, 255, 235), 2.5))
+                    p.setBrush(QColor(255, 255, 255, 72 if b9_pad.knob_held else 48))
+                    p.drawRoundedRect(cx - w // 2, cy - h // 2, w, h, 14, 14)
+                else:
+                    r = 14 if b9_pad.knob_held else 18
+                    p.setPen(QPen(QColor(0, 0, 0, 120), 5))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
+                    p.setPen(QPen(QColor(255, 255, 255, 235), 2.5))
+                    p.setBrush(QColor(255, 255, 255, 130 if b9_pad.knob_held else 88))
+                    p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
+                p.end()
+            pm = QPixmap.fromImage(img).scaled(
+                self.main_label.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation)
+            self.main_label.setPixmap(pm)
+
         def _tick(self):
             if not self._ensure_mmap():
                 return
@@ -570,15 +882,15 @@ def run_gui(session: dict, child_proc: subprocess.Popen | None = None) -> int:
                 return
 
             now = time.monotonic()
+            dirty_cursor = b9_pad.tick_idle(now)
             if hdr["main_seq"] != self._last_main_seq:
                 self._last_main_seq = hdr["main_seq"]
                 self._fps_main_cnt += 1
                 raw = self._mm[LIVE_MAIN_OFF:LIVE_MAIN_OFF + MAIN_BYTES]
-                img = QImage(raw, MAIN_W, MAIN_H, MAIN_W * 4, QImage.Format.Format_RGB32)
-                pm = QPixmap.fromImage(img).scaled(
-                    self.main_label.size(), Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation)
-                self.main_label.setPixmap(pm)
+                self._last_main_img = QImage(raw, MAIN_W, MAIN_H, MAIN_W * 4, QImage.Format.Format_RGB32).copy()
+                self._render_main_frame()
+            elif dirty_cursor:
+                self._render_main_frame()
 
             if hdr["alt_seq"] != self._last_alt_seq and hdr["alt_seq"] > 0:
                 self._last_alt_seq = hdr["alt_seq"]
