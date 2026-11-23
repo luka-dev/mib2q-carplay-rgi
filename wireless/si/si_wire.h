@@ -8,9 +8,10 @@
 #define SI_PHONE_KEY_SIZE 32u
 #define SI_PHONE_NAME_SIZE 96u
 #define SI_WIRE_VERSION 2u
+/* Opcode 8 is reserved for the private SIA3 child-state reply (si_state.c). */
 enum si_operation { SI_HELLO=1, SI_SNAPSHOT, SI_UPSERT_PHONE, SI_ACTIVATE,
                     SI_CANCEL, SI_REMOVE_PHONE, SI_DETACH_PEER,
-                    SI_SET_POLICY, SI_RECORD_REFUSAL, SI_CLEAR_REFUSAL };
+                    SI_SET_POLICY=9, SI_RECORD_REFUSAL=10, SI_CLEAR_REFUSAL=11 };
 /* Request flags byte (frame[6], bits 0..2; upper bits must stay 0). */
 #define SI_FLAG_MANUAL    0x01u  /* SI_ACTIVATE: explicit manual connect / handover */
 #define SI_FLAG_PERM      0x02u  /* SI_RECORD_REFUSAL: persist across reboots */

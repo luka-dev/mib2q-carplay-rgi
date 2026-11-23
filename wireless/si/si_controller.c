@@ -33,7 +33,7 @@ static struct {
 } control;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static uint64_t (*test_clock_fn)(void);
-#define SI_CHILD_EVENT 0xF0u
+#define SI_CHILD_EVENT 8u
 uint64_t si_control_epoch(void) { return control.epoch; }
 
 void si_control_set_clock_for_test(uint64_t (*fn)(void)) {

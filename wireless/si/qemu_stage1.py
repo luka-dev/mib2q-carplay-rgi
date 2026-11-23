@@ -36,15 +36,18 @@ import shlex
 import subprocess
 import sys
 import time
+import os
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 AUDI = REPO.parents[1]
 TOOLS = AUDI / "Tools"
-QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
+_DEFAULT_QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
+_LAB_QEMU = REPO / "build/mhi2q-lab/engine/qemu-9.1.0/build/qemu-system-arm"
+QEMU = Path(os.environ.get("MHI2Q_QEMU_ARM", str(_DEFAULT_QEMU if _DEFAULT_QEMU.is_file() else _LAB_QEMU)))
 BSP = TOOLS / "bsp-qemu-arm/extract"
 SDP_QEMU = TOOLS / "qnx-65-sdp-docker/tests/qemu"
-IMAGE = "qnx65-armv7-toolchain:latest"
+IMAGE = "qnx65-armv7-toolchain:" + os.environ.get("QNX_TOOLCHAIN_VARIANT", "latest")
 FW = (AUDI / "Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/advanced")
 ESO_LIB = FW / "MU1316-appimg/eso/lib"
 PRODUCTION = FW / "MU1316-system/etc/eso/production"

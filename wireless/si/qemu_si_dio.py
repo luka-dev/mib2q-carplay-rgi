@@ -6,6 +6,7 @@ Never deployed on the vehicle. Exact compressed delivery for hooked ELFs.
 from __future__ import annotations
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -41,9 +42,10 @@ def extend(buildfile: str, work: Path, fw: Path, repo: Path, payloads: dict,
                '/src/wireless/si/si_qemu_hmi.c '
                '/src/wireless/si/si_qemu_network.c '
                + ('/src/wireless/si/si_qemu_audio.c ' if integrated else '') + '-lsocket')
+    toolchain = 'qnx65-armv7-toolchain:' + os.environ.get('QNX_TOOLCHAIN_VARIANT', 'latest')
     subprocess.run(['docker', 'run', '--rm', '--platform=linux/amd64',
                     '-v', f'{audi}:/audi', '-v', f'{repo}:/src',
-                    'qnx65-armv7-toolchain:latest', 'bash', '-c', command], check=True)
+                    toolchain, 'bash', '-c', command], check=True)
     inputs = {}
     health_inputs = {}
     if peer_health or integrated:
