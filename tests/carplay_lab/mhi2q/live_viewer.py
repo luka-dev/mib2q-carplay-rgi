@@ -953,12 +953,24 @@ def run_gui(session: dict, child_proc: subprocess.Popen | None = None) -> int:
                     for amp_w, dx_w, dy_w, c_idx in ((bl, b9_pad.dir_x, b9_pad.dir_y, b9_pad.color_idx),
                                                      (tb, b9_pad.dir2_x, b9_pad.dir2_y, b9_pad.color2_idx)):
                         if amp_w > 0.02:
+                            from PyQt6.QtGui import QPolygonF
+                            from PyQt6.QtCore import QPointF
                             cr, cg, cb = palette[c_idx & 3]
-                            ang_deg = math.degrees(math.atan2(-dy_w, dx_w))
-                            p.setPen(QPen(QColor(cr, cg, cb, int(220 * amp_w)), max(2.0, 9.0 * amp_w), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                            p.setBrush(Qt.BrushStyle.NoBrush)
-                            rr = int(R + 3.5 * amp_w)
-                            p.drawArc(cx - rr, cy - rr, rr * 2, rr * 2, int((ang_deg - 48) * 16), int(96 * 16))
+                            base_ang = math.atan2(dy_w, dx_w)
+                            amp_px = 14.5 * amp_w
+                            outer_pts, inner_pts = [], []
+                            for k in range(-12, 13):
+                                da = k * (math.radians(72.0) / 12.0)
+                                s_ang = max(0.0, 1.0 - 1.45 * (1.0 - math.cos(da)))
+                                h = amp_px * (s_ang ** 3)
+                                ang = base_ang + da
+                                ca, sa = math.cos(ang), math.sin(ang)
+                                outer_pts.append(QPointF(cx + (R + h) * ca, cy + (R + h) * sa))
+                                inner_pts.append(QPointF(cx + max(2.0, R - h) * ca, cy + max(2.0, R - h) * sa))
+                            poly = QPolygonF(outer_pts + list(reversed(inner_pts)))
+                            p.setPen(Qt.PenStyle.NoPen)
+                            p.setBrush(QColor(cr, cg, cb, int(225 * amp_w)))
+                            p.drawPolygon(poly)
                     # Hollow crisp white baseline ring (zero center occlusion!)
                     p.setBrush(Qt.BrushStyle.NoBrush)
                     p.setPen(QPen(QColor(0, 0, 0, 125), 5.0))

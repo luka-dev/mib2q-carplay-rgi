@@ -209,45 +209,46 @@ static inline void render_ring_span_neon(uint32_t *row, int x_start, int x_end,
         float32x4_t w_cov = vzero;
         float32x4_t dark_aura = vzero;
 
-        /* 1. Primary single calm Siri wave along pull vector (+dir) */
+        /* 1. Primary single sculpted Siri wave PEAK along pull vector (+dir)
+         *    True concave-tapered bell peak: s = max(0, 1 - 1.45*(1 - cos_d)), env = s^3
+         *    Symmetric across the crisp white ring baseline (av = |r - R|). */
         if (has_w1) {
             float32x4_t al = vmlaq_f32(vmulq_f32(c1, vdupq_n_f32(rp->dir_x)), s1, vdupq_n_f32(rp->dir_y));
-            float32x4_t env = neon_smoothstep_inv(vdupq_n_f32(-0.15f), vdupq_n_f32(0.869565f), al, vzero, vone, vthree);
-            env = vmulq_f32(env, env);
+            float32x4_t s_ang = vmaxq_f32(vzero, vsubq_f32(vone, vmulq_f32(vdupq_n_f32(1.45f), vsubq_f32(vone, al))));
+            float32x4_t env = vmulq_f32(vmulq_f32(s_ang, s_ang), s_ang);
             float32x4_t h1 = vmulq_f32(vdupq_n_f32(rp->amp1), env);
-            /* Slight outward pull bias so wave stretches gracefully forward out of the ring */
-            float32x4_t vc = vabsq_f32(vsubq_f32(dv, vmulq_f32(h1, vdupq_n_f32(0.32f))));
-            float32x4_t hw = vmulq_f32(h1, vdupq_n_f32(0.68f));
-            float32x4_t f1 = vbslq_f32(vcgtq_f32(hw, vdupq_n_f32(0.30f)),
-                vsubq_f32(vone, neon_smoothstep_inv(vsubq_f32(hw, vdupq_n_f32(1.1f)), v_iwe, vc, vzero, vone, vthree)),
+            float32x4_t f1 = vbslq_f32(vcgtq_f32(h1, vdupq_n_f32(0.30f)),
+                vsubq_f32(vone, neon_smoothstep_inv(vsubq_f32(h1, vdupq_n_f32(1.1f)), v_iwe, av, vzero, vone, vthree)),
                 vzero);
-            ar = vmlaq_f32(ar, f1, vdupq_n_f32(rp->col1_r));
-            ag = vmlaq_f32(ag, f1, vdupq_n_f32(rp->col1_g));
-            ab = vmlaq_f32(ab, f1, vdupq_n_f32(rp->col1_b));
+            /* Subtle luminous white core glow right along the ring spine inside the peak */
+            float32x4_t core1 = vmulq_f32(f1, vmulq_f32(env, vsubq_f32(vone,
+                neon_smoothstep_inv(vzero, vdupq_n_f32(0.22f), av, vzero, vone, vthree))));
+            float32x4_t glow1 = vmulq_f32(core1, vdupq_n_f32(0.38f));
+            ar = vaddq_f32(vmlaq_f32(ar, f1, vdupq_n_f32(rp->col1_r)), glow1);
+            ag = vaddq_f32(vmlaq_f32(ag, f1, vdupq_n_f32(rp->col1_g)), glow1);
+            ab = vaddq_f32(vmlaq_f32(ab, f1, vdupq_n_f32(rp->col1_b)), glow1);
             w_cov = vmaxq_f32(w_cov, vmulq_f32(f1, vdupq_n_f32(0.88f * rp->bloom + 0.08f)));
             float32x4_t da1 = vmulq_f32(vdupq_n_f32(0.36f * rp->bloom),
-                vsubq_f32(vone, neon_smoothstep_inv(hw, v_iae, vc, vzero, vone, vthree)));
-            dark_aura = vmaxq_f32(dark_aura, vbslq_f32(vcgtq_f32(hw, vdupq_n_f32(0.4f)), da1, vzero));
+                vsubq_f32(vone, neon_smoothstep_inv(h1, v_iae, av, vzero, vone, vthree)));
+            dark_aura = vmaxq_f32(dark_aura, vbslq_f32(vcgtq_f32(h1, vdupq_n_f32(0.4f)), da1, vzero));
         }
 
-        /* 2. Secondary fading wave on vector turn (different Siri color -> additive white overlap!) */
+        /* 2. Secondary fading peaked wave on vector turn (new Siri color -> additive white overlap!) */
         if (has_w2) {
             float32x4_t al2 = vmlaq_f32(vmulq_f32(c1, vdupq_n_f32(rp->dir2_x)), s1, vdupq_n_f32(rp->dir2_y));
-            float32x4_t env2 = neon_smoothstep_inv(vdupq_n_f32(-0.15f), vdupq_n_f32(0.869565f), al2, vzero, vone, vthree);
-            env2 = vmulq_f32(env2, env2);
+            float32x4_t s_ang2 = vmaxq_f32(vzero, vsubq_f32(vone, vmulq_f32(vdupq_n_f32(1.45f), vsubq_f32(vone, al2))));
+            float32x4_t env2 = vmulq_f32(vmulq_f32(s_ang2, s_ang2), s_ang2);
             float32x4_t h2 = vmulq_f32(vdupq_n_f32(rp->amp2), env2);
-            float32x4_t vc2 = vabsq_f32(vsubq_f32(dv, vmulq_f32(h2, vdupq_n_f32(0.32f))));
-            float32x4_t hw2 = vmulq_f32(h2, vdupq_n_f32(0.68f));
-            float32x4_t f2 = vbslq_f32(vcgtq_f32(hw2, vdupq_n_f32(0.30f)),
-                vsubq_f32(vone, neon_smoothstep_inv(vsubq_f32(hw2, vdupq_n_f32(1.1f)), v_iwe, vc2, vzero, vone, vthree)),
+            float32x4_t f2 = vbslq_f32(vcgtq_f32(h2, vdupq_n_f32(0.30f)),
+                vsubq_f32(vone, neon_smoothstep_inv(vsubq_f32(h2, vdupq_n_f32(1.1f)), v_iwe, av, vzero, vone, vthree)),
                 vzero);
             ar = vmlaq_f32(ar, f2, vdupq_n_f32(rp->col2_r));
             ag = vmlaq_f32(ag, f2, vdupq_n_f32(rp->col2_g));
             ab = vmlaq_f32(ab, f2, vdupq_n_f32(rp->col2_b));
             w_cov = vmaxq_f32(w_cov, vmulq_f32(f2, vdupq_n_f32(0.86f * rp->turn_bloom)));
             float32x4_t da2 = vmulq_f32(vdupq_n_f32(0.34f * rp->turn_bloom),
-                vsubq_f32(vone, neon_smoothstep_inv(hw2, v_iae, vc2, vzero, vone, vthree)));
-            dark_aura = vmaxq_f32(dark_aura, vbslq_f32(vcgtq_f32(hw2, vdupq_n_f32(0.4f)), da2, vzero));
+                vsubq_f32(vone, neon_smoothstep_inv(h2, v_iae, av, vzero, vone, vthree)));
+            dark_aura = vmaxq_f32(dark_aura, vbslq_f32(vcgtq_f32(h2, vdupq_n_f32(0.4f)), da2, vzero));
         }
 
         /* 3. Multi-wave circular Siri burst (ONLY on wake-up & physical knob press!) */
@@ -361,46 +362,47 @@ static inline uint32_t render_ring_pixel_scalar(float dx, float dy, float dy2,
 
     if (has_w1) {
         float al = c1 * rp->dir_x + s1 * rp->dir_y;
-        float env = smoothstep_inv(-0.15f, 0.869565f, al);
-        env *= env;
-        float h1 = rp->amp1 * env;
-        float hw = h1 * 0.68f;
-        if (hw > 0.30f) {
-            float vc = fabsf(dv - h1 * 0.32f);
-            float f1 = 1.0f - smoothstep_inv(hw - 1.1f, INV_WAVE_EDGE, vc);
-            if (f1 > 0.002f) {
-                ar += f1 * rp->col1_r;
-                ag += f1 * rp->col1_g;
-                ab += f1 * rp->col1_b;
-                float c = f1 * (0.88f * rp->bloom + 0.08f);
-                if (c > w_cov) w_cov = c;
-            }
-            if (hw > 0.4f) {
-                float da1 = 0.36f * rp->bloom * (1.0f - smoothstep_inv(hw, INV_AURA_EDGE, vc));
-                if (da1 > dark_aura) dark_aura = da1;
+        float s_ang = 1.0f - 1.45f * (1.0f - al);
+        if (s_ang > 0.0f) {
+            float env = s_ang * s_ang * s_ang;
+            float h1 = rp->amp1 * env;
+            if (h1 > 0.30f) {
+                float f1 = 1.0f - smoothstep_inv(h1 - 1.1f, INV_WAVE_EDGE, av);
+                if (f1 > 0.002f) {
+                    float glow1 = f1 * env * (1.0f - smoothstep_inv(0.0f, 0.22f, av)) * 0.38f;
+                    ar += f1 * rp->col1_r + glow1;
+                    ag += f1 * rp->col1_g + glow1;
+                    ab += f1 * rp->col1_b + glow1;
+                    float c = f1 * (0.88f * rp->bloom + 0.08f);
+                    if (c > w_cov) w_cov = c;
+                }
+                if (h1 > 0.4f) {
+                    float da1 = 0.36f * rp->bloom * (1.0f - smoothstep_inv(h1, INV_AURA_EDGE, av));
+                    if (da1 > dark_aura) dark_aura = da1;
+                }
             }
         }
     }
 
     if (has_w2) {
         float al2 = c1 * rp->dir2_x + s1 * rp->dir2_y;
-        float env2 = smoothstep_inv(-0.15f, 0.869565f, al2);
-        env2 *= env2;
-        float h2 = rp->amp2 * env2;
-        float hw2 = h2 * 0.68f;
-        if (hw2 > 0.30f) {
-            float vc2 = fabsf(dv - h2 * 0.32f);
-            float f2 = 1.0f - smoothstep_inv(hw2 - 1.1f, INV_WAVE_EDGE, vc2);
-            if (f2 > 0.002f) {
-                ar += f2 * rp->col2_r;
-                ag += f2 * rp->col2_g;
-                ab += f2 * rp->col2_b;
-                float c = f2 * (0.86f * rp->turn_bloom);
-                if (c > w_cov) w_cov = c;
-            }
-            if (hw2 > 0.4f) {
-                float da2 = 0.34f * rp->turn_bloom * (1.0f - smoothstep_inv(hw2, INV_AURA_EDGE, vc2));
-                if (da2 > dark_aura) dark_aura = da2;
+        float s_ang2 = 1.0f - 1.45f * (1.0f - al2);
+        if (s_ang2 > 0.0f) {
+            float env2 = s_ang2 * s_ang2 * s_ang2;
+            float h2 = rp->amp2 * env2;
+            if (h2 > 0.30f) {
+                float f2 = 1.0f - smoothstep_inv(h2 - 1.1f, INV_WAVE_EDGE, av);
+                if (f2 > 0.002f) {
+                    ar += f2 * rp->col2_r;
+                    ag += f2 * rp->col2_g;
+                    ab += f2 * rp->col2_b;
+                    float c = f2 * (0.86f * rp->turn_bloom);
+                    if (c > w_cov) w_cov = c;
+                }
+                if (h2 > 0.4f) {
+                    float da2 = 0.34f * rp->turn_bloom * (1.0f - smoothstep_inv(h2, INV_AURA_EDGE, av));
+                    if (da2 > dark_aura) dark_aura = da2;
+                }
             }
         }
     }
@@ -571,8 +573,8 @@ void cursor_overlay_render_rgba_anim(uint8_t *buf, int stride_bytes,
     rp.col1_r = k_siri_palette[c1_i][0]; rp.col1_g = k_siri_palette[c1_i][1]; rp.col1_b = k_siri_palette[c1_i][2];
     rp.col2_r = k_siri_palette[c2_i][0]; rp.col2_g = k_siri_palette[c2_i][1]; rp.col2_b = k_siri_palette[c2_i][2];
 
-    rp.amp1      = (13.5f + 2.0f * sinf(phase * 1.4f)) * bloom;
-    rp.amp2      = (13.0f + 1.8f * cosf(phase * 1.3f)) * turn_bloom;
+    rp.amp1      = (14.5f + 2.0f * sinf(phase * 1.4f)) * bloom;
+    rp.amp2      = (14.0f + 1.8f * cosf(phase * 1.3f)) * turn_bloom;
     rp.burst_amp = 13.5f * burst;
 
     if (has_burst) {
