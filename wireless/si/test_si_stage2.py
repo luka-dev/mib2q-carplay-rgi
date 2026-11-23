@@ -48,7 +48,7 @@ def main():
         run(sys.executable,ROOT/'wireless/graft/test_rfcomm_peer.py')
         run(sys.executable,ROOT/'wireless/si/test_si_media_watch.py')
     run('cargo','test','--manifest-path',ROOT/'wireless/daemon/Cargo.toml')
-    for test in ('test_wireless_runtime.py','test_dio_owner_exec.py','test_launch_candidate.py','test_supervisor_env.py'):
+    for test in ('test_wireless_runtime.py','test_dio_owner_exec.py','test_launch_candidate.py','test_supervisor_env.py','test_install_si_wireless.py'):
         run(sys.executable,ROOT/'wireless/integration'/test)
     report={'status':'OFFLINE_PASS','scope':'host/Unicorn; separate QEMU native receipt required',
             'arm_trampoline_cases':arm,'native_guard_cases':guard,

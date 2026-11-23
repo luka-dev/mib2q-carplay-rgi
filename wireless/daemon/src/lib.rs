@@ -307,6 +307,7 @@ fn complete_receiver_starts(
     pending: &mut VecDeque<(u32, Vec<u8>)>,
     now_ms: u64,
     recovery: &mut recovery::Recovery,
+    lost_link: &mut recovery::LostLinkRecovery,
 ) -> io::Result<bool> {
     while let Some((generation,frame))=receiver.try_outgoing() {
         if link.generation()==Some(generation) && link.is_normal() { link.send_control(frame,now_ms)?; }
@@ -325,6 +326,14 @@ fn complete_receiver_starts(
     }
     let mut start_carplay = false;
     while let Some((generation, result)) = receiver.try_result()? {
+        if lost_link.is_synthetic(generation) {
+            if let Err(error) = result {
+                let denied = error.kind() == io::ErrorKind::PermissionDenied;
+                lost_link.probe_failed(generation, denied);
+                eprintln!("[wireless-recovery] synthetic START generation {generation}: {error}");
+            }
+            continue;
+        }
         let Some(index) = pending.iter().position(|(value, _)| *value == generation) else {
             continue; // An old generation finished after a reset.
         };
@@ -337,6 +346,7 @@ fn complete_receiver_starts(
             Err(error) => {
                 if error.kind() == io::ErrorKind::PermissionDenied {
                     recovery.denied(generation);
+                    lost_link.clear();
                 } else {
                     recovery.started(generation, false, now_ms);
                 }
@@ -396,6 +406,14 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
 
     let mut pending_starts = VecDeque::new();
     let mut recovery = recovery::Recovery::default();
+    let mut lost_link = recovery::LostLinkRecovery::default();
+    {
+        let policy_path = std::env::var("MHI2Q_SI_POLICY_PATH")
+            .unwrap_or_else(|_| "/mnt/persist/mhi2q-carplay/wireless_policy.conf".into());
+        if let Some(cold_peer) = recovery::read_cold_start_peer(std::path::Path::new(&policy_path)) {
+            lost_link.arm_cold_start(cold_peer, time_ms());
+        }
+    }
     #[cfg(target_os = "nto")]
     let mut connector = carplay_control::ConnectorSlot::default();
     let mut buf = [0u8; 4096];
@@ -419,6 +437,9 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                     link.handle(frame, time_ms());
                     if link.generation() != old_generation {
                         recovery.reset(link.generation());
+                        if link.generation().is_some() {
+                            lost_link.cancel_probe();
+                        }
                         receiver.reset()?;
                         current_peer = peer;
                         receiver.set_peer(current_peer.clone())?;
@@ -453,19 +474,26 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                         &mut pending_starts,
                         time_ms(),
                         &mut recovery,
+                        &mut lost_link,
                     )? {
                         if let (Some(peer), Some(generation)) = (&current_peer, link.generation()) {
+                            lost_link.remember(peer.clone());
                             connector.start(config.clone(), peer.key.clone(), generation);
                         }
                     }
                     #[cfg(not(target_os = "nto"))]
-                    let _ = complete_receiver_starts(
+                    if complete_receiver_starts(
                         &mut link,
                         &receiver,
                         &mut pending_starts,
                         time_ms(),
                         &mut recovery,
-                    )?;
+                        &mut lost_link,
+                    )? {
+                        if let Some(peer) = &current_peer {
+                            lost_link.remember(peer.clone());
+                        }
+                    }
                 }
             }
             Err(e)
@@ -496,43 +524,81 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
             &mut pending_starts,
             time_ms(),
             &mut recovery,
+            &mut lost_link,
         )? {
             if let (Some(peer), Some(generation)) = (&current_peer, link.generation()) {
+                lost_link.remember(peer.clone());
                 connector.start(config.clone(), peer.key.clone(), generation);
             }
         }
         #[cfg(not(target_os = "nto"))]
-        let _ = complete_receiver_starts(
+        if complete_receiver_starts(
             &mut link,
             &receiver,
             &mut pending_starts,
             time_ms(),
             &mut recovery,
-        )?;
+            &mut lost_link,
+        )? {
+            if let Some(peer) = &current_peer {
+                lost_link.remember(peer.clone());
+            }
+        }
         while let Some((generation, phase)) = receiver.try_phase() {
             if recovery.observe(generation, phase, time_ms()) {
                 eprintln!("[wireless-recovery] generation {generation}: {phase:?}");
+                #[cfg(target_os = "nto")]
+                connector.reset();
+            } else if link.generation().is_none()
+                && matches!(
+                    phase,
+                    receiver_control::ReceiverPhase::Ended
+                        | receiver_control::ReceiverPhase::Restarted
+                )
+            {
+                if lost_link.arm_after_media_end(time_ms()) {
+                    eprintln!("[wireless-recovery] RFCOMM absent after {phase:?}; armed bounded DNS-SD recovery");
+                }
                 #[cfg(target_os = "nto")]
                 connector.reset();
             }
         }
         #[cfg(target_os = "nto")]
         {
-            let available = machine.as_ref().is_some_and(|m| m.wireless_available());
-            if !available {
-                connector.reset();
-                recovery.probe_cancelled();
-            }
-            if let Some(generation) = connector.tick() {
-                if let Some(reply) = recovery.reachable(generation, available) {
-                    receiver.start(generation)?;
-                    pending_starts.push_back((generation, reply));
+            if link.generation().is_some() {
+                let available = machine.as_ref().is_some_and(|m| m.wireless_available());
+                if !available {
+                    connector.reset();
+                    recovery.probe_cancelled();
                 }
-            }
-            if let (Some(generation), Some(peer)) =
-                (recovery.probe_due(time_ms(), available), &current_peer)
-            {
-                connector.probe(config.clone(), peer.key.clone(), generation);
+                if let Some(generation) = connector.tick() {
+                    if let Some(reply) = recovery.reachable(generation, available) {
+                        receiver.start(generation)?;
+                        pending_starts.push_back((generation, reply));
+                    }
+                }
+                if let (Some(generation), Some(peer)) =
+                    (recovery.probe_due(time_ms(), available), &current_peer)
+                {
+                    connector.probe(config.clone(), peer.key.clone(), generation);
+                }
+            } else {
+                // RFCOMM absent: run bounded cold-start or post-media-end DNS-SD
+                // recovery for the exact last authenticated/last_used peer.
+                if let Some(generation) = connector.tick() {
+                    if let Some(peer) = lost_link.probe_reachable(generation) {
+                        eprintln!(
+                            "[wireless-recovery] reachable peer {} without RFCOMM; requesting SI admission",
+                            peer.key
+                        );
+                        receiver.set_peer(Some(peer.clone()))?;
+                        receiver.start(generation)?;
+                        connector.start(config.clone(), peer.key, generation);
+                    }
+                }
+                if let Some((generation, peer)) = lost_link.probe_due(time_ms()) {
+                    connector.probe(config.clone(), peer.key, generation);
+                }
             }
         }
         while let Some(frame) = link.next_outbound() {
@@ -576,8 +642,9 @@ mod tests {
         schedule_receiver_starts(&link, &receiver, &mut pending, vec![vec![1]]).unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
         let mut recovery = recovery::Recovery::default();
+        let mut lost_link = recovery::LostLinkRecovery::default();
         loop {
-            match complete_receiver_starts(&mut link, &receiver, &mut pending, 0, &mut recovery) {
+            match complete_receiver_starts(&mut link, &receiver, &mut pending, 0, &mut recovery, &mut lost_link) {
                 Ok(false) if pending.is_empty() => break,
                 Ok(false) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(1))

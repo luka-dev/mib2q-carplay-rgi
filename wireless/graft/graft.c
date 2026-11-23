@@ -221,6 +221,8 @@ static void *graft_worker(void *ignored) {
     u32 in_used = 0, in_need = 8;
     u32 tx_length = 0, tx_offset = 0, tx_generation = 0;
     u32 snapshot_generation = 0;
+    u8 snapshot_peer[6];
+    u8 snapshot_peer_valid = 0;
     int snapshot_pending = 0;
     int disconnect_requested = 0;
 #ifdef MHI2Q_GRAFT_QEMU_IAP2_MARKER
@@ -254,6 +256,8 @@ static void *graft_worker(void *ignored) {
             guard_lock(s);
             snapshot_pending = s->connected != 0;
             snapshot_generation = s->generation;
+            snapshot_peer_valid = s->peer_valid;
+            if (snapshot_peer_valid) bytes_copy(snapshot_peer, s->peer_address, 6);
             guard_unlock(s);
             out_offset = out_length = in_used = 0;
             in_need = 8;
@@ -323,10 +327,11 @@ static void *graft_worker(void *ignored) {
         if (!out_length) {
             if (snapshot_pending) {
                 struct BridgeFrame snap;
-                snap.type = FRAME_CONNECTED; snap.length = 0;
+                snap.type = FRAME_CONNECTED;
+                snap.length = snapshot_peer_valid ? 6u : 0u;
                 snap.generation = snapshot_generation;
                 frame_header(header, &snap);
-                out_length = 8;
+                out_length = 8u + snap.length;
             } else {
                 guard_lock(s);
                 if (s->queue_count) out = &s->queue[s->queue_read];
@@ -351,6 +356,9 @@ static void *graft_worker(void *ignored) {
             if (out_offset < 8) {
                 data = header + out_offset;
                 count = 8u - out_offset;
+            } else if (snapshot_pending) {
+                data = snapshot_peer + (out_offset - 8u);
+                count = out_length - out_offset;
             } else {
                 if (!out) out = &s->queue[s->queue_read];
                 data = out->data + out_offset - 8u;
