@@ -10,12 +10,13 @@ static int iap_stream_write(const unsigned char *bytes, unsigned long n) {
 }
 
 static int iap_stream_connect(const char *nonce) {
-    /* Only the owned VM's fixed host-side NAT bridge; no external destination. */
+    /* The host-side NAT gateway or tap address supplied by the lab job. */
     struct { unsigned char len,family;unsigned short port;unsigned address;unsigned char zero[8]; } address={16,2,0,0,{0}};
     struct {long seconds;int microseconds;} timeout={1,0};
     int enabled=1;
+    const char *host=getenv("VPHONE_IAP_HOST");
     address.port=htons(32505);
-    if(inet_pton(2,"192.168.64.1",&address.address)!=1)return -1;
+    if(inet_pton(2,host?host:"192.168.64.1",&address.address)!=1)return -1;
     iap_stream_fd=socket(2,1,0);
     if(iap_stream_fd<0)return -1;
     if(setsockopt(iap_stream_fd,0xffff,0x1006,&timeout,sizeof(timeout))||
@@ -39,12 +40,14 @@ static int iap_smoke_valid_frame(const unsigned char *bytes, unsigned long count
 }
 
 static int iap_smoke(const char *peer_nonce, unsigned peer_seconds, int bluetooth, int stream_mode) {
-    if(stream_mode&&(!peer_nonce||!bluetooth||iap_stream_connect(peer_nonce)))return 54;
+    if(stream_mode&&(!peer_nonce||iap_stream_connect(peer_nonce)))return 54;
     void *framework=dlopen("/System/Library/PrivateFrameworks/CoreAccessories.framework/CoreAccessories",2);
     if (!framework) return 45;
     const char **names=dlsym(framework,"kACCEndpoint_Protocol_Strings");
     const char **types=dlsym(framework,"kACCEndpoint_TransportType_Strings");
     const char **connections=dlsym(framework,"kACCConnection_Type_Strings");
+    for (unsigned i=0; types && i<12 && types[i]; i++) printf("native endpoint transport type %u=%s\n", i, types[i]);
+    fflush(0);
     if (!names || !types || !connections || strcmp(names[4],"iAP2") || strcmp(types[0],"USB Device Mode") || strcmp(connections[6],"USB") ||
             strcmp(types[2],"Bluetooth Classic") || strcmp(connections[2],"Bluetooth")) return 46;
     /* Fixed prototypes are required: arm64 C varargs use stack arguments. */
@@ -67,6 +70,9 @@ static int iap_smoke(const char *peer_nonce, unsigned peer_seconds, int bluetoot
     /* Bluetooth identifiers become IAPAppAccessoryMacAddressKey. Match the
      * owned daemon's advertised Bluetooth component, not a human label. */
     CFRef identifier=str(bluetooth?"02:00:00:00:00:01":"mhi2-vphone-native-iap2-smoke");
+    /* vphone is a USB device (to the Mac), so its accessory endpoint is "USB
+     * Device Mode"; the lab relay translates the head unit's transport
+     * component to match (usb4.IapRelay). */
     unsigned connection_type=bluetooth?2:6,endpoint_transport=bluetooth?2:0;
     printf("native iAP2 profile connection_type=%u endpoint_transport=%u endpoint_protocol=4\n",connection_type,endpoint_transport);
     void *connection=((void *(*)(void *,void *,u32,CFRef))send)(client,sel_registerName("createConnectionWithType:andIdentifier:"),connection_type,identifier);
@@ -86,7 +92,7 @@ static int iap_smoke(const char *peer_nonce, unsigned peer_seconds, int bluetoot
             hex[i*2+1] = "0123456789abcdef"[bytes[i] & 15];
         }
         hex[shown*2] = 0;
-        printf("native iAP2 outgoing length=%lu hex=%s\n",count,hex);fflush(0);
+        if(!stream_mode){printf("native iAP2 outgoing length=%lu hex=%s\n",count,hex);fflush(0);}
         if(stream_mode&&bytes&&count&&count<=8192){
             unsigned char header[4]={(unsigned char)(count>>24),(unsigned char)(count>>16),(unsigned char)(count>>8),(unsigned char)count};
             os_unfair_lock_lock(&iap_stream_lock);

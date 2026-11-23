@@ -12,6 +12,7 @@ import select
 import socket
 import struct
 import subprocess
+import sys
 import time
 
 from . import lab
@@ -47,7 +48,42 @@ def owned_interface(tree: list, udid: str, channel: str = "primary") -> dict:
             "usb_registry_id": device["IORegistryEntryID"], "interface_registry_id": rows[0]["IORegistryEntryID"]}
 
 
+def _linux_usb_ncm(channel: str) -> str | None:
+    """Find the Apple research VM's USB cdc_ncm interface (primary=.1, auxiliary=.3)."""
+    from pathlib import Path
+    suffix = ":1.1" if channel == "primary" else ":1.3"
+    net_root = Path("/sys/class/net")
+    if not net_root.is_dir():
+        return None
+    matches = []
+    for entry in sorted(net_root.iterdir()):
+        try:
+            driver = (entry / "device" / "driver").resolve().name
+            if driver != "cdc_ncm":
+                continue
+            dev_path = (entry / "device").resolve()
+            if not dev_path.name.endswith(suffix):
+                continue
+            usb_dev = dev_path.parent
+            vid = (usb_dev / "idVendor").read_text().strip().lower()
+            pid = (usb_dev / "idProduct").read_text().strip().lower()
+            if vid == "05ac" and pid == "12a8":
+                matches.append(entry.name)
+        except OSError:
+            continue
+    return matches[0] if len(matches) == 1 else None
+
+
 def discovery(udid: str, channel: str = "primary") -> dict:
+    if sys.platform == "linux":
+        if channel not in ("primary", "auxiliary"):
+            raise ValueError("expected an explicit vphone Ethernet channel")
+        interface = os.environ.get("VPHONE_NET_IFACE") or _linux_usb_ncm(channel) or "vphone0"
+        try:
+            index = socket.if_nametoindex(interface)
+        except OSError as error:
+            raise RuntimeError(f"vphone Ethernet interface {interface!r} is unavailable; set VPHONE_NET_IFACE") from error
+        return {"udid": udid, "channel": channel, "interface": interface, "interface_index": index}
     tree = plistlib.loads(subprocess.run(["ioreg", "-a", "-r", "-c", "IOUSBHostDevice"],
                                         capture_output=True, check=True, timeout=10).stdout)
     return owned_interface(tree, udid, channel)
@@ -79,7 +115,7 @@ class CaptureStats(c.Structure):
     _fields_=[('received',c.c_uint32),('dropped',c.c_uint32),('interface_dropped',c.c_uint32)]
 
 
-class Capture:
+class _BpfCapture:
     def __init__(self, interface: str, immediate: bool = True):
         self.lib = c.CDLL("/usr/lib/libpcap.A.dylib")
         signatures = {
@@ -150,26 +186,94 @@ class Capture:
             self.lib.pcap_close(self.handle); self.handle = None
 
 
+class _PacketCapture:
+    # Linux packet and timestamp options that Python does not expose.
+    ETH_P_ALL = 0x0003
+    SOL_PACKET = 263
+    PACKET_ADD_MEMBERSHIP = 1
+    PACKET_MR_PROMISC = 1
+    PACKET_STATISTICS = 6
+    PACKET_IGNORE_OUTGOING = 23
+    SO_TIMESTAMPNS_NEW = 64
+    MREQ = struct.Struct("=iHH8s")
+    TIMESPEC = struct.Struct("=qq")
+    STATS = struct.Struct("=II")
+
+    def __init__(self, interface: str, immediate: bool = True):
+        self.socket = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+        try:
+            # Match the BPF incoming-only capture so injected frames cannot loop.
+            self.socket.setsockopt(self.SOL_PACKET, self.PACKET_IGNORE_OUTGOING, 1)
+            self.socket.setsockopt(socket.SOL_SOCKET, self.SO_TIMESTAMPNS_NEW, 1)
+            self.socket.bind((interface, self.ETH_P_ALL))
+            # Receive frames addressed to the guest virtual MAC on the bridged USB NCM link.
+            self.socket.setsockopt(
+                self.SOL_PACKET,
+                self.PACKET_ADD_MEMBERSHIP,
+                self.MREQ.pack(socket.if_nametoindex(interface), self.PACKET_MR_PROMISC, 0, b""),
+            )
+            self.socket.setblocking(False)
+            self.fd = self.socket.fileno()
+        except BaseException:
+            self.close()
+            raise
+
+    def receive(self):
+        try:
+            frame, control, flags, _ = self.socket.recvmsg(MAX_FRAME, socket.CMSG_SPACE(self.TIMESPEC.size))
+        except BlockingIOError:
+            return None
+        if flags & socket.MSG_TRUNC or not 14 <= len(frame) <= MAX_FRAME:
+            raise ValueError("truncated or oversized vphone Ethernet frame")
+        for level, option, data in control:
+            if level == socket.SOL_SOCKET and option == self.SO_TIMESTAMPNS_NEW:
+                seconds, nanoseconds = self.TIMESPEC.unpack(data)
+                return seconds + nanoseconds / 1e9, frame
+        return time.time(), frame
+
+    def send(self, frame):
+        if self.socket.send(frame) != len(frame):
+            raise RuntimeError("short vphone Ethernet injection")
+
+    def statistics(self):
+        try:
+            data = self.socket.getsockopt(self.SOL_PACKET, self.PACKET_STATISTICS, self.STATS.size)
+        except OSError:
+            return {"available": False}
+        received, dropped = self.STATS.unpack(data)
+        return {"available": True, "received": received, "dropped": dropped}
+
+    def close(self):
+        self.socket.close()
+
+
+Capture = _PacketCapture if sys.platform == "linux" else _BpfCapture
+
+
 def _run(seconds: int, channel: str = "primary", trace_queues: bool = False, buffered_capture: bool = False) -> dict:
     if type(seconds) is not int or not 1 <= seconds <= 120 or channel not in ("primary", "auxiliary"):
         raise ValueError("bounded link duration is 1..120 seconds")
-    # Root is needed for BPF only. No Launchpad command is run as root.
-    recorded = json.loads((lab.OUT / "machine.json").read_text())
-    if recorded.get("name") != lab.profile()["machine"] or recorded.get("bundle") != lab.profile()["bundle"]:
-        raise RuntimeError("machine ledger does not match the laboratory profile")
-    if os.geteuid() != 0:
-        lab.require_machine(lab.profile(), "running")
+    if sys.platform == "linux":
+        recorded = lab.require_machine(lab.profile(), "running")
+    else:
+        # Root is needed for BPF only. No Launchpad command is run as root.
+        recorded = json.loads((lab.OUT / "machine.json").read_text())
+        if recorded.get("name") != lab.profile()["machine"] or recorded.get("bundle") != lab.profile()["bundle"]:
+            raise RuntimeError("machine ledger does not match the laboratory profile")
+        if os.geteuid() != 0:
+            lab.require_machine(lab.profile(), "running")
     owned = discovery(recorded["udid"], channel)
     qnx_receiver.set_output(lab.OUT / "qnx-network")
     pid = qnx_receiver.running()
     if not pid or (qnx_receiver.OUT / "transport.txt").read_text().strip() != "socket":
         raise RuntimeError("owned QNX socket receiver must already be running")
-    capture = Capture(owned["interface"], immediate=not buffered_capture)
+    immediate = sys.platform == "linux" or not buffered_capture
+    capture = Capture(owned["interface"], immediate=immediate)
     journal = None
     started = time.monotonic()
     result = {**owned, "qnx_pid": pid, "rx_frames": 0, "tx_frames": 0, "seconds": seconds,
               "complete": False, "pcap_clock": "host realtime",
-              "capture_immediate": not buffered_capture, "socket_nodelay": True, "trace_queues": trace_queues}
+              "capture_immediate": immediate, "socket_nodelay": True, "trace_queues": trace_queues}
     buffer = bytearray()
     try:
         with socket.create_connection(("127.0.0.1", 32501), timeout=2) as peer, \
@@ -177,7 +281,7 @@ def _run(seconds: int, channel: str = "primary", trace_queues: bool = False, buf
             peer.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
             if trace_queues:
                 journal=Journal(lab.OUT / 'bridge-queues.jsonl',{'qnx_pid':pid,'interface':owned['interface'],
-                    'capture_immediate':not buffered_capture,'socket_nodelay':True,'clock':'host monotonic; capture age uses host realtime'})
+                    'capture_immediate':immediate,'socket_nodelay':True,'clock':'host monotonic; capture age uses host realtime'})
             os.chmod(lab.OUT / "ethernet.pcap", 0o600)
             pcap.write(struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, MAX_FRAME, 1))
             def record(frame, stamp, direction):
@@ -250,6 +354,8 @@ def _run(seconds: int, channel: str = "primary", trace_queues: bool = False, buf
 
 
 def run(seconds: int, channel: str = "primary", trace_queues: bool = False, buffered_capture: bool = False) -> dict:
+    if sys.platform == "linux":
+        lab.OUT.mkdir(parents=True, exist_ok=True)
     with open(os.open(lab.OUT / ".ethernet.lock", os.O_RDWR | os.O_CREAT, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return _run(seconds, channel, trace_queues, buffered_capture)

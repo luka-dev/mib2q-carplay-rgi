@@ -1,0 +1,330 @@
+--- a/wfd_paravirt.c
++++ b/wfd_paravirt.c
+@@ -89,6 +89,7 @@
+ #define WFD_PIPELINE_PORTID        0x7721
+ #define WFD_PIPELINE_LAYER         0x7722
+ #define WFD_PIPELINE_MAX_SOURCE_SIZE 0x7725
++#define WFD_PIPELINE_SCALE_RANGE       0x772B
+ #define WFD_PIPELINE_SOURCE_RECTANGLE 0x7726
+ #define WFD_PIPELINE_DESTINATION_RECTANGLE 0x772D
+ #define WFD_PIPELINE_TRANSPARENCY_ENABLE 0x772E
+@@ -109,7 +110,7 @@
+ 
+ /* WFDEGLImage — the real QNX `screen` server treats this as a SHARED-ABI struct
+  * (not opaque): win_realize_reply reads image[+0x8]=FORMAT, [+0x30]=stride,
+- * [+0x0]=w [+0x4]=h [+0x10]=flags, and gmem_fdopen uses [+0x38]=fd [+0x20]=size.
++ * [+0x0]=w [+0x4]=h [+0x10]=flags, and gmem_fdopen uses [+0x14]=fd, [+0x20]=size, [+0x38]=offset.
+  * Our struct MUST match these byte offsets (RE of screen: win_realize_reply
+  * 0x13eab0 / win_handles_attr_init 0x13ebc0). All fields WFDint (4B, ARM32). */
+ struct win_image {
+@@ -118,7 +119,7 @@
+     WFDint   format;   /* +0x08 SCREEN_FORMAT enum  <-- screen reads this as FORMAT */
+     WFDint   usage;    /* +0x0c */
+     WFDint   flags;    /* +0x10 (keep bit 0x200 clear so screen wraps the buffer) */
+-    WFDint   _p14;     /* +0x14 gmem_fdopen arg3 */
++    WFDint   fd;       /* +0x14 backing shared-memory descriptor */
+     WFDint   _p18;     /* +0x18 */
+     WFDint   _p1c;     /* +0x1c */
+     WFDint   gsize;    /* +0x20 gmem_fdopen arg2 (buffer size) */
+@@ -127,7 +128,7 @@
+     WFDint   _p2c;     /* +0x2c */
+     WFDint   stride;   /* +0x30 */
+     WFDint   _p34;     /* +0x34 */
+-    WFDint   fd;       /* +0x38 gmem_fdopen arg1 (shm fd) */
++    WFDint   offset;   /* +0x38 byte offset in the shared-memory object */
+     /* --- private (beyond what screen reads) --- */
+     void    *pixels;   /* +0x3c mmap'd base */
+     WFDint   size;     /* +0x40 byte size */
+@@ -139,8 +140,8 @@
+ #define MAX_PIPES 8
+ #define MAX_SRCS  32
+ 
+-struct port_s  { WFDint id, w, h, refresh; WFDPipeline bound_pipe; int used; };
+-struct pipe_s  { WFDint id, portid, layer; WFDSource bound_src; int used; };
++struct port_s  { WFDint id, w, h, refresh; void *framebuffer; int used; };
++struct pipe_s  { WFDint id, portid, layer; WFDSource bound_src; int used; WFDPort bound_port; };
+ struct src_s   { WFDEGLImage img; WFDPipeline pipe; int used; };
+ 
+ static int          g_err = WFD_ERROR_NONE;
+@@ -149,27 +150,26 @@
+ static struct src_s  g_srcs[MAX_SRCS];   /* index+1 = source handle */
+ static int           g_dev_open = 0;
+ 
+-/* present target: interim shared-memory framebuffer a viewer / QEMU-fb reads.
+- * WFD_PRESENT_SHM names it; WFD_PRESENT_W/H override geometry. */
+-static void   *g_present = NULL;
+-static size_t  g_present_sz = 0;
+-static WFDint  g_present_w = 0, g_present_h = 0;
+-
+-static void present_init(WFDint w, WFDint h)
+-{
+-    if (g_present && g_present_w == w && g_present_h == h) return;
+-    const char *name = getenv("WFD_PRESENT_SHM");
+-    if (!name) name = "/wfd_fb";
+-    size_t sz = (size_t)w * h * 4;
++/* Keep the public center-display capture independent from the cluster. */
++static void present_init(struct port_s *port)
++{
++    if (port->framebuffer) return;
++    const char *base = getenv("WFD_PRESENT_SHM");
++    if (!base) base = "/wfd_fb";
++    char name[256];
++    int len = snprintf(name, sizeof name, "%s%s", base, port->id == 4 ? "" : "_cluster");
++    if (len < 0 || (size_t)len >= sizeof name) return;
++    size_t bytes = (size_t)port->w * port->h * 4;
+     int fd = shm_open(name, O_RDWR | O_CREAT, 0666);
+-    if (fd >= 0) {
+-        ftruncate(fd, sz);
+-        void *p = mmap(0, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+-        if (p != MAP_FAILED) { g_present = p; g_present_sz = sz; g_present_w = w; g_present_h = h;
+-            LOG("present target '%s' %dx%d (%zu bytes)\n", name, w, h, sz); close(fd); return; }
+-        close(fd);
+-    }
+-    LOG("present_init: shm_open('%s') failed, present disabled\n", name);
++    if (fd < 0) return;
++    if (ftruncate(fd, bytes) == 0) {
++        void *address = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++        if (address != MAP_FAILED) {
++            port->framebuffer = address;
++            LOG("present target '%s' %dx%d (%zu bytes)\n", name, port->w, port->h, bytes);
++        }
++    }
++    close(fd);
+ }
+ 
+ /* ================= Implementation info ================= */
+@@ -202,16 +202,33 @@
+     memset(g_ports,0,sizeof g_ports); memset(g_pipes,0,sizeof g_pipes); memset(g_srcs,0,sizeof g_srcs);
+     /* ports/pipelines from graphics_MMX2.conf winmgr: display1=1440x542(pipe1), display4=1024x480(pipe2) */
+     g_ports[0]=(struct port_s){1,1440,542,60,0,1};
+-    g_ports[1]=(struct port_s){2,1024,480,60,0,1};
+-    g_pipes[0]=(struct pipe_s){1,0,0,0,1};
+-    g_pipes[1]=(struct pipe_s){2,0,1,0,1};
+-    g_pipes[2]=(struct pipe_s){6,0,2,0,1};   /* media */
+-    g_pipes[3]=(struct pipe_s){7,0,3,0,1};   /* capture */
++    g_ports[1]=(struct port_s){4,1024,480,60,0,1};
++    g_pipes[0]=(struct pipe_s){1,1,0,0,1};
++    g_pipes[1]=(struct pipe_s){2,4,1,0,1};
++    g_pipes[2]=(struct pipe_s){6,4,2,0,1};   /* media */
++    g_pipes[3]=(struct pipe_s){7,4,3,0,1};   /* capture */
+     g_dev_open = 1;
+     LOG("wfdCreateDevice(%d) -> handle 1 (2 ports, 4 pipelines)\n", id);
+     return 1;
+ }
+-WFD_API int wfdDestroyDevice(WFDDevice d){ g_dev_open=0; return WFD_ERROR_NONE; }
++#ifdef __QNXNTO__
++static void close_scanout(void);
++#endif
++WFD_API int wfdDestroyDevice(WFDDevice d)
++{
++#ifdef __QNXNTO__
++    close_scanout();
++#endif
++    for (int i=0; i<MAX_PORTS; ++i) {
++        struct port_s *port = &g_ports[i];
++        if (port->framebuffer) {
++            munmap(port->framebuffer, (size_t)port->w * port->h * 4);
++            port->framebuffer = NULL;
++        }
++    }
++    g_dev_open=0;
++    return WFD_ERROR_NONE;
++}
+ WFD_API WFDint wfdGetDeviceAttribi(WFDDevice d, WFDint a){ return a==WFD_DEVICE_ID?1:0; }
+ WFD_API void   wfdSetDeviceAttribi(WFDDevice d, WFDint a, WFDint v){ (void)d;(void)a;(void)v; }
+ 
+@@ -240,14 +257,26 @@
+     return 0;
+ }
+ WFD_API WFDfloat wfdGetPortModeAttribf(WFDDevice d, WFDPort port, WFDPortMode m, WFDint a){ return (WFDfloat)wfdGetPortModeAttribi(d,port,m,a); }
+-WFD_API void wfdSetPortMode(WFDDevice d, WFDPort port, WFDPortMode m){ struct port_s*p=find_port((WFDint)port); if(p){ present_init(p->w,p->h); LOG("wfdSetPortMode port %d -> %dx%d\n",p->id,p->w,p->h);} }
++WFD_API void wfdSetPortMode(WFDDevice d, WFDPort port, WFDPortMode m){ struct port_s*p=find_port((WFDint)port); if(p){ present_init(p); LOG("wfdSetPortMode port %d -> %dx%d\n",p->id,p->w,p->h);} }
+ WFD_API WFDPortMode wfdGetCurrentPortMode(WFDDevice d, WFDPort port){ return (WFDPortMode)port; }
++/* Screen claims the bindable pipelines while opening each MU1316 display. */
++static WFDint port_pipelines(WFDPort port, WFDint *ids, WFDint capacity)
++{
++    WFDint n = 0;
++    for (int i = 0; i < MAX_PIPES; ++i) {
++        if (g_pipes[i].used && g_pipes[i].portid == (WFDint)port) {
++            if (ids && n < capacity) ids[n] = g_pipes[i].id;
++            ++n;
++        }
++    }
++    return n;
++}
+ WFD_API WFDint wfdGetPortAttribi(WFDDevice d, WFDPort port, WFDint a)
+ {
+     struct port_s*p=find_port((WFDint)port);
+     switch(a){ case WFD_PORT_ID:return p?p->id:0; case WFD_PORT_TYPE:return WFD_PORT_TYPE_INTERNAL;
+         case WFD_PORT_ATTACHED:return WFD_TRUE; case WFD_PORT_POWER_MODE:return WFD_POWER_MODE_ON;
+-        case WFD_PORT_FILL_PORT_AREA:return WFD_TRUE; case WFD_PORT_PIPELINE_ID_COUNT:return 4; }
++        case WFD_PORT_FILL_PORT_AREA:return WFD_TRUE; case WFD_PORT_PIPELINE_ID_COUNT:return port_pipelines(port, NULL, 0); }
+     return 0;
+ }
+ WFD_API WFDfloat wfdGetPortAttribf(WFDDevice d, WFDPort port, WFDint a){ return (WFDfloat)wfdGetPortAttribi(d,port,a); }
+@@ -255,7 +284,7 @@
+ {
+     if(!v) return;
+     if(a==WFD_PORT_NATIVE_RESOLUTION && count>=2){ struct port_s*p=find_port((WFDint)port); v[0]=p?p->w:0; v[1]=p?p->h:0; return; }
+-    if(a==WFD_PORT_BINDABLE_PIPELINE_IDS){ for(int i=0;i<count&&i<MAX_PIPES;i++) v[i]=g_pipes[i].used?g_pipes[i].id:0; return; }
++    if(a==WFD_PORT_BINDABLE_PIPELINE_IDS){ port_pipelines(port, v, count); return; }
+     for(int i=0;i<count;i++) v[i]=0;
+ }
+ WFD_API void wfdGetPortAttribfv(WFDDevice d, WFDPort port, WFDint a, WFDint count, WFDfloat *v){ for(int i=0;i<count&&v;i++) v[i]=0; }
+@@ -263,9 +292,14 @@
+ WFD_API void wfdSetPortAttribf(WFDDevice d, WFDPort port, WFDint a, WFDfloat v){}
+ WFD_API void wfdSetPortAttribiv(WFDDevice d, WFDPort port, WFDint a, WFDint count, const WFDint *v){}
+ WFD_API void wfdSetPortAttribfv(WFDDevice d, WFDPort port, WFDint a, WFDint count, const WFDfloat *v){}
++static struct pipe_s *find_pipe(WFDint id);
+ WFD_API void wfdBindPipelineToPort(WFDDevice d, WFDPort port, WFDPipeline pipe)
+ {
+-    struct port_s*p=find_port((WFDint)port); if(p){ p->bound_pipe=pipe; LOG("bind pipeline %u -> port %d\n",(unsigned)pipe,p->id);}
++    struct pipe_s *p = find_pipe((WFDint)pipe);
++    if (p && (!port || p->portid == (WFDint)port)) {
++        p->bound_port = port;
++        LOG("bind pipeline %u -> port %u\n", (unsigned)pipe, (unsigned)port);
++    }
+ }
+ WFD_API WFDint wfdGetDisplayDataFormats(WFDDevice d, WFDPort port, WFDint *f, WFDint c){ return 0; }
+ WFD_API WFDint wfdGetDisplayData(WFDDevice d, WFDPort port, WFDint fmt, WFDuint8 *data, WFDint c){ return 0; }
+@@ -286,7 +320,13 @@
+ }
+ WFD_API WFDfloat wfdGetPipelineAttribf(WFDDevice d, WFDPipeline pipe, WFDint a){ return 0; }
+ WFD_API void wfdGetPipelineAttribiv(WFDDevice d, WFDPipeline pipe, WFDint a, WFDint count, WFDint *v){ for(int i=0;i<count&&v;i++) v[i]=0; }
+-WFD_API void wfdGetPipelineAttribfv(WFDDevice d, WFDPipeline pipe, WFDint a, WFDint count, WFDfloat *v){ for(int i=0;i<count&&v;i++) v[i]=0; }
++WFD_API void wfdGetPipelineAttribfv(WFDDevice d, WFDPipeline pipe, WFDint a, WFDint count, WFDfloat *v)
++{
++    /* Screen rejects even a 1:1 window when unity is outside this range. */
++    for (int i = 0; v && i < count; ++i) {
++        v[i] = a == WFD_PIPELINE_SCALE_RANGE && i < 2 ? 1.0f : 0.0f;
++    }
++}
+ WFD_API void wfdSetPipelineAttribi(WFDDevice d, WFDPipeline pipe, WFDint a, WFDint v){}
+ WFD_API void wfdSetPipelineAttribf(WFDDevice d, WFDPipeline pipe, WFDint a, WFDfloat v){}
+ WFD_API void wfdSetPipelineAttribiv(WFDDevice d, WFDPipeline pipe, WFDint a, WFDint count, const WFDint *v){}
+@@ -315,24 +355,92 @@
+ WFD_API void wfdBindMaskToPipeline(WFDDevice d, WFDPipeline pipe, WFDMask m, WFDint transition){}
+ 
+ /* ================= Commit = PRESENT ================= */
+-static void present_image(WFDEGLImage img)
+-{
+-    if(!img || img->magic!=IMG_MAGIC || !img->pixels) return;
+-    present_init(img->w, img->h);
+-    if(!g_present) return;
+-    size_t n = img->size < g_present_sz ? img->size : g_present_sz;
+-    memcpy(g_present, img->pixels, n);
++#ifdef __QNXNTO__
++static volatile uint32_t *scanout_control;
++static void *scanout_pixels;
++static int scanout_checked;
++static int scanout_visible;
++
++static void publish_media(struct win_image *image)
++{
++    if (!scanout_checked) {
++        scanout_checked = 1;
++        void *ctrl = mmap_device_memory(NULL, 4096, PROT_READ|PROT_WRITE|PROT_NOCACHE, 0, 0x0bb00000);
++        if (ctrl != MAP_FAILED) {
++            if (*(volatile uint32_t *)ctrl == 0x57464434) {
++                void *pixels = mmap_device_memory(NULL, 1024*480*4, PROT_READ|PROT_WRITE, 0, 0x0b900000);
++                if (pixels != MAP_FAILED) {
++                    scanout_control = ctrl;
++                    scanout_pixels = pixels;
++                    scanout_control[1] = 0;
++                }
++            }
++            if (!scanout_control) munmap(ctrl, 4096);
++        }
++    }
++    if (!scanout_control) return;
++    if (image) {
++        memcpy(scanout_pixels, image->pixels, 1024*480*4);
++        __sync_synchronize();
++        scanout_control[1] = 1;
++        scanout_visible = 1;
++    } else if (scanout_visible) {
++        scanout_control[1] = 0;
++        scanout_visible = 0;
++    }
++}
++static void close_scanout(void)
++{
++    if (scanout_control) {
++        if (scanout_visible) scanout_control[1] = 0;
++        munmap((void *)scanout_control, 4096);
++        munmap(scanout_pixels, 1024*480*4);
++    }
++    scanout_control = NULL;
++    scanout_pixels = NULL;
++    scanout_checked = scanout_visible = 0;
++}
++#endif
++
++/* This capture backend handles the full-screen packed color planes of the
++ * fixture. Screen may bind an empty capture plane above the media plane. */
++static void present_port(struct port_s *port)
++{
++    struct pipe_s *visible = NULL;
++    for (int i = 0; i < MAX_PIPES; ++i) {
++        struct pipe_s *p = &g_pipes[i];
++        if (!p->used || p->bound_port != (WFDPort)port->id ||
++            p->bound_src < 1 || p->bound_src > MAX_SRCS) continue;
++        struct src_s *src = &g_srcs[p->bound_src - 1];
++        if (!src->used || src->pipe != (WFDPipeline)p->id) continue;
++        WFDEGLImage img = src->img;
++        if (!img || img->magic != IMG_MAGIC || !img->pixels ||
++            img->w != port->w || img->h != port->h) continue;
++        if (!visible || p->layer > visible->layer) visible = p;
++    }
++    present_init(port);
++    if (!port->framebuffer) return;
++    size_t bytes = (size_t)port->w * port->h * 4;
++    WFDEGLImage image = visible ? g_srcs[visible->bound_src-1].img : NULL;
++    if (image) memcpy(port->framebuffer, image->pixels, bytes);
++    else memset(port->framebuffer, 0, bytes);
++#ifdef __QNXNTO__
++    if (port->id == 4) {
++        /* The 3D HMI already presents through ANGLE. Only the native media
++         * overlay takes its place while an opaque RGB(A) buffer is bound. */
++        publish_media(visible && visible->id == 6 && (image->format == 8 || image->format == 9)
++                      ? image : NULL);
++    }
++#endif
+ }
+ WFD_API void wfdDeviceCommit(WFDDevice d, WFDint type, WFDHandle handle)
+ {
+-    /* find the port being committed, walk its bound pipeline -> source -> image, present */
+-    for(int i=0;i<MAX_PORTS;i++){
+-        struct port_s*p=&g_ports[i]; if(!p->used) continue;
+-        if(type==WFD_COMMIT_ENTIRE_PORT && (WFDPort)handle!=(WFDPort)p->id) continue;
+-        struct pipe_s*pp=find_pipe((WFDint)p->bound_pipe);
+-        if(pp && pp->bound_src>=1 && pp->bound_src<=MAX_SRCS && g_srcs[pp->bound_src-1].used)
+-            present_image(g_srcs[pp->bound_src-1].img);
+-        if(type==WFD_COMMIT_ENTIRE_PORT) break;
++    struct pipe_s *pipe = type == WFD_COMMIT_PIPELINE ? find_pipe((WFDint)handle) : NULL;
++    for (int i = 0; i < MAX_PORTS; ++i) {
++        struct port_s *port = &g_ports[i];
++        if (port->used && (type == WFD_COMMIT_ENTIRE_DEVICE ||
++            (type == WFD_COMMIT_ENTIRE_PORT && handle == (WFDPort)port->id) ||
++            (pipe && pipe->portid == port->id))) present_port(port);
+     }
+ }
+ 
+@@ -346,7 +454,7 @@
+         im->w=w; im->h=h; im->stride=w*4; im->format=format; im->usage=usage;
+         im->flags=0; im->size=im->stride*h; im->gsize=im->size;
+         im->magic=IMG_MAGIC; im->fd=-1;
+-        /* Back REAL buffers with a NAMED shm object (real fd at +0x38) so the Screen
++        /* Back REAL buffers with a NAMED shm object (real fd at +0x14) so the Screen
+          * server's gmem_fdopen can build a proper screen_buffer_t. 1x1 format-probe
+          * images don't need an fd — keep them MAP_ANON to avoid fd/shm exhaustion
+          * (dozens of probes would otherwise leak fds -> EBADF spawning fails). */
+@@ -368,7 +476,7 @@
+             im->pixels=mmap(0, im->size, PROT_READ|PROT_WRITE, MAP_ANON|MAP_SHARED, -1, 0);
+             if(im->pixels==MAP_FAILED) im->pixels=calloc(1,im->size);
+         }
+-        LOG("  img[%d]=%p %dx%d stride=%d fmt=0x%x(off+8) fd=%d(off+38) size=%d\n",i,(void*)im,w,h,im->stride,format,im->fd,im->size);
++        LOG("  img[%d]=%p %dx%d stride=%d fmt=0x%x(off+8) fd=%d(off+14) size=%d\n",i,(void*)im,w,h,im->stride,format,im->fd,im->size);
+         images[i]=im;
+     }
+     return WFD_ERROR_NONE;

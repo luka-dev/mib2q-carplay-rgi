@@ -35,13 +35,13 @@ class EthernetTests(unittest.TestCase):
         library.pcap_setnonblock.return_value=0
         library.pcap_get_selectable_fd.return_value=9
         with patch.object(ethernet.c,'CDLL',return_value=library):
-            capture=ethernet.Capture('en22')
+            capture=ethernet._BpfCapture('en22')
             library.pcap_set_immediate_mode.assert_called_once_with(123,1)
             methods=[call[0] for call in library.mock_calls]
             self.assertLess(methods.index('pcap_set_immediate_mode'),methods.index('pcap_activate'))
             capture.close()
             library.pcap_set_immediate_mode.return_value=-1
-            with self.assertRaises(RuntimeError):ethernet.Capture('en22')
+            with self.assertRaises(RuntimeError):ethernet._BpfCapture('en22')
             self.assertEqual(library.pcap_close.call_count,2)
 
     def test_owned_primary_selected_despite_other_devices_and_auxiliary(self):

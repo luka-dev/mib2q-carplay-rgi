@@ -14,8 +14,16 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef __APPLE__
 #include <OpenGL/OpenGL.h>   /* CGL */
 #include <OpenGL/gl.h>       /* legacy GL 2.1 + ARB_framebuffer_object */
+#else
+#define GL_GLEXT_PROTOTYPES 1
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GL/gl.h>
+#include <GL/glext.h>
+#endif
 #include "backend.h"
 #include "shm.h"
 
@@ -66,6 +74,7 @@ void glpass_gpu_set_present(void (*cb)(void *, const unsigned char *, int, int),
 
 static int gl_offscreen_init(int w, int h)
 {
+#ifdef __APPLE__
     CGLPixelFormatAttribute attrs[] = {
         kCGLPFAAccelerated,
         kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_Legacy,
@@ -86,6 +95,76 @@ static int gl_offscreen_init(int w, int h)
     }
     CGLSetCurrentContext(ctx);
     fprintf(stderr, "[gl-dev] CGL context up: GL_VERSION=%s\n", glGetString(GL_VERSION));
+#else
+    EGLDisplay dpy = EGL_NO_DISPLAY;
+    PFNEGLQUERYDEVICESEXTPROC query_devices =
+        (PFNEGLQUERYDEVICESEXTPROC)eglGetProcAddress("eglQueryDevicesEXT");
+    PFNEGLGETPLATFORMDISPLAYEXTPROC get_platform_display =
+        (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
+    if (query_devices && get_platform_display) {
+        EGLDeviceEXT devs[8];
+        EGLint ndev = 0;
+        if (query_devices(8, devs, &ndev) && ndev > 0) {
+            for (EGLint i = 0; i < ndev; i++) {
+                EGLDisplay cand = get_platform_display(EGL_PLATFORM_DEVICE_EXT, devs[i], NULL);
+                if (cand != EGL_NO_DISPLAY && eglInitialize(cand, NULL, NULL)) {
+                    dpy = cand;
+                    break;
+                }
+            }
+        }
+    }
+    if (dpy == EGL_NO_DISPLAY) {
+        dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+        if (dpy == EGL_NO_DISPLAY || !eglInitialize(dpy, NULL, NULL)) {
+            fprintf(stderr, "[gl-dev] eglInitialize failed (0x%x)\n", eglGetError());
+            return 1;
+        }
+    }
+    if (!eglBindAPI(EGL_OPENGL_API)) {
+        fprintf(stderr, "[gl-dev] eglBindAPI(EGL_OPENGL_API) failed (0x%x)\n", eglGetError());
+        return 1;
+    }
+    EGLint cfg_attrs[] = {
+        EGL_SURFACE_TYPE,    EGL_PBUFFER_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
+        EGL_RED_SIZE,        8,
+        EGL_GREEN_SIZE,      8,
+        EGL_BLUE_SIZE,       8,
+        EGL_ALPHA_SIZE,      8,
+        EGL_DEPTH_SIZE,      24,
+        EGL_NONE
+    };
+    EGLConfig cfg = 0;
+    EGLint ncfg = 0;
+    if (!eglChooseConfig(dpy, cfg_attrs, &cfg, 1, &ncfg) || ncfg < 1) {
+        fprintf(stderr, "[gl-dev] eglChooseConfig failed (0x%x)\n", eglGetError());
+        return 1;
+    }
+    EGLint pb_attrs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+    EGLSurface surf = eglCreatePbufferSurface(dpy, cfg, pb_attrs);
+    if (surf == EGL_NO_SURFACE) {
+        fprintf(stderr, "[gl-dev] eglCreatePbufferSurface failed (0x%x)\n", eglGetError());
+        return 1;
+    }
+    EGLint ctx_attrs[] = {
+        EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_COMPATIBILITY_PROFILE_BIT,
+        EGL_NONE
+    };
+    EGLContext ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctx_attrs);
+    if (ctx == EGL_NO_CONTEXT) {
+        ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, NULL);
+    }
+    if (ctx == EGL_NO_CONTEXT) {
+        fprintf(stderr, "[gl-dev] eglCreateContext failed (0x%x)\n", eglGetError());
+        return 1;
+    }
+    if (!eglMakeCurrent(dpy, surf, surf, ctx)) {
+        fprintf(stderr, "[gl-dev] eglMakeCurrent failed (0x%x)\n", eglGetError());
+        return 1;
+    }
+    fprintf(stderr, "[gl-dev] EGL context up: GL_VERSION=%s\n", glGetString(GL_VERSION));
+#endif
 
     /* Offscreen FBO = the default render target (the guest binds FB0 to composite). */
     glGenFramebuffers(1, &g_fbo);

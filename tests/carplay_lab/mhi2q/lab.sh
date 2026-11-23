@@ -6,7 +6,9 @@ case "${1:-}" in
     build) shift; exec python3 -m tests.carplay_lab.mhi2q.engine_build "$@" ;;
     prepare) shift; exec python3 -m tests.carplay_lab.mhi2q.fixture "$@" ;;
     wired-prepare) shift; exec python3 -m tests.carplay_lab.mhi2q.wired_guest "$@" ;;
+    display-check) shift; exec python3 -m tests.carplay_lab.mhi2q.display_check "$@" ;;
+    usb-capture) shift; exec python3 -m tests.carplay_lab.mhi2q.usb_capture "$@" ;;
     wired) shift; exec python3 -m tests.carplay_lab.mhi2q.wired "$@" ;;
     fast|menu) exec python3 -m tests.carplay_lab.mhi2q.run "$@" ;;
-    *) echo "usage: $0 {build|prepare|fast|menu|wired-prepare|wired} [options]" >&2; exit 2 ;;
+    *) echo "usage: $0 {build|prepare|fast|menu|wired-prepare|wired|display-check|usb-capture} [options]" >&2; exit 2 ;;
 esac

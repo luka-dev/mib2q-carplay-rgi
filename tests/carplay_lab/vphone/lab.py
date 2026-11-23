@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Control the dedicated vphone guest through its official Launchpad client."""
+"""Control the dedicated vphone guest through Launchpad or Linux vphoned."""
 from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from http.client import HTTPException, HTTPResponse
 import json
+import os
 from pathlib import Path
 import plistlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -21,6 +24,9 @@ OUT = ROOT / "build/vphone-lab"
 CLI = Path("/Applications/vphone-launchpad.app/Contents/MacOS/vphone-launchpad-cli")
 PROFILE_PATH = Path(__file__).with_name("profile.json")
 LIBRARY = Path.home() / ".vphone/machines"
+LINUX_VM = Path("/mnt/shared/vphone-linux/work/devices/mhi2-carplay")
+VPHONED_PORT = 1339
+VSOCK_BUFFER = 4 * 1024**2
 _rpc_batch = threading.local()
 
 
@@ -45,6 +51,8 @@ def profile() -> dict:
 
 
 def client(*arguments: str, timeout: int | None = 30):
+    if sys.platform == "linux":
+        return _linux_client(arguments, timeout)
     if not CLI.is_file():
         raise RuntimeError("Launchpad CLI missing; run tests/carplay_lab/vphone/bootstrap.py")
     # The app streams progress and owns long creation operations. Never kill a
@@ -64,6 +72,135 @@ def client(*arguments: str, timeout: int | None = 30):
     if isinstance(value, dict) and value.get("ok") is False:
         raise RuntimeError(str(value.get("error", "guest refused the request")))
     return value
+
+
+def _linux_cid() -> int:
+    value = os.environ.get("VPHONE_CID")
+    if value is None:
+        try:
+            value = (LINUX_VM / "cid").read_text().strip()
+        except FileNotFoundError:
+            value = "3"
+    cid = int(value) if re.fullmatch(r"[0-9]{1,10}", value) else -1
+    if not socket.VMADDR_CID_HOST < cid < socket.VMADDR_CID_ANY:
+        raise ValueError("VPHONE_CID or the Linux VM cid file must contain a valid guest CID")
+    return cid
+
+
+def _vphoned(cid: int, method: str, path: str, timeout: float | None, body: bytes = b"") -> dict:
+    uds = Path(os.environ.get("VSOCK_DIR") or "/tmp/vphone-vsock") / f"{cid}.sock"
+    use_uds = uds.is_socket()
+    family = socket.AF_UNIX if use_uds else socket.AF_VSOCK
+    request = f"{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+    if body:
+        request += f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as connection:
+            connection.settimeout(timeout)
+            if use_uds:
+                connection.connect(str(uds))
+                connection.sendall(f"CONNECT {VPHONED_PORT}\n".encode("ascii"))
+                # Read only the QEMU acknowledgement. HTTPResponse owns HTTP framing.
+                line = bytearray()
+                while len(line) < 64 and not line.endswith(b"\n"):
+                    part = connection.recv(1)
+                    if not part:
+                        break
+                    line.extend(part)
+                if not re.fullmatch(rb"OK [0-9]+\n", line):
+                    raise RuntimeError(f"vphoned CID {cid} refused the Unix-socket connection: {bytes(line)!r}")
+            else:
+                # Linux caps vsock send credit at this buffer. iOS waits for
+                # a nearly full receive window before sending more credit.
+                # Python marshals AF_VSOCK integer options as 64-bit values.
+                for option in (socket.SO_VM_SOCKETS_BUFFER_MAX_SIZE, socket.SO_VM_SOCKETS_BUFFER_SIZE):
+                    connection.setsockopt(socket.AF_VSOCK, option, VSOCK_BUFFER)
+                connection.connect((cid, VPHONED_PORT))
+            # The guest drops half-closed connections before answering.
+            connection.sendall(request.encode("ascii") + b"\r\n" + body)
+            with HTTPResponse(connection, method=method) as response:
+                response.begin()
+                status = response.status
+                raw = response.read()
+    except TimeoutError as error:
+        raise TimeoutError(f"vphoned CID {cid} timed out during {method} {path}") from error
+    except (HTTPException, OSError) as error:
+        raise RuntimeError(f"vphoned CID {cid} {method} {path} failed: {error}") from error
+    try:
+        value = json.loads(raw)
+    except (UnicodeDecodeError, ValueError) as error:
+        raise ValueError(f"vphoned returned invalid JSON (HTTP {status})") from error
+    if not isinstance(value, dict):
+        raise ValueError(f"vphoned returned an invalid response (HTTP {status})")
+    if status != 200 or "error" in value or value.get("ok") is False:
+        error = value.get("error", f"HTTP {status}")
+        if isinstance(error, dict):
+            error = error.get("message") or error.get("code") or error
+        raise RuntimeError(f"vphoned {path}: {error}")
+    return value
+
+
+def _linux_rpc(cid: int, method: str, parameters: dict, timeout: float | None):
+    batch = getattr(_rpc_batch, "value", None)
+    if batch is not None:
+        remaining = batch["deadline"] - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("bounded guest RPC batch expired")
+        timeout = remaining if timeout is None else min(timeout, remaining)
+    body = json.dumps({"method": method, "params": parameters, "id": 1}).encode()
+    reply = _vphoned(cid, "POST", "/v1/rpc", timeout, body)
+    if "result" not in reply:
+        raise ValueError(f"vphoned returned no result for {method}")
+    return {"ok": True, "result": reply["result"]}
+
+
+def _linux_client(arguments: tuple[str, ...], timeout: int | None):
+    command = arguments[:2]
+    if command not in (("guest", "rpc"), ("guest", "unlock")):
+        raise RuntimeError(f"Launchpad command unavailable on Linux: {' '.join(command)}")
+    batch = getattr(_rpc_batch, "value", None)
+    settings = batch["settings"] if batch is not None else profile()
+    words = arguments[2:]
+    # Existing callers pass the Launchpad --root. Linux selects the guest by CID.
+    if len(words) >= 3 and words[-2] == "--root":
+        words = words[:-2]
+    if not words or words[0] != settings["machine"]:
+        raise RuntimeError("expected the dedicated vphone guest")
+    if command == ("guest", "unlock") and len(words) == 1:
+        method, parameters = "screen.unlock", {}
+    elif command == ("guest", "rpc") and len(words) in (2, 3):
+        method = words[1]
+        parameters = json.loads(words[2]) if len(words) == 3 else {}
+        if not isinstance(parameters, dict):
+            raise ValueError("guest RPC parameters must be a JSON object")
+    else:
+        raise ValueError("expected a guest RPC method and optional JSON parameters")
+    cid = batch["machine"]["cid"] if batch is not None else _linux_cid()
+    return _linux_rpc(cid, method, parameters, timeout)
+
+
+def _linux_machine(settings: dict, state: str | None) -> dict:
+    if settings["machine"] != LINUX_VM.name:
+        raise RuntimeError("expected the dedicated Linux vphone guest")
+    if state not in (None, "running"):
+        raise RuntimeError("Linux guest lifecycle is managed by run-vphone.sh")
+    cid = _linux_cid()
+    health = _vphoned(cid, "GET", "/v1/health", 10)
+    if health.get("status") != "ok":
+        raise RuntimeError(f"vphoned CID {cid} did not report a healthy guest")
+    if settings.get("ios") and health.get("ios") != settings["ios"]:
+        raise RuntimeError(f"vphoned CID {cid} reported an unexpected iOS version: {health.get('ios')}")
+    # vphoned and the kernel build the USB identity from chip-id and ECID.
+    try:
+        ecid = (LINUX_VM / "ecid").read_text().strip()
+    except FileNotFoundError:
+        udid = ""
+    else:
+        if not re.fullmatch(r"(?:0[xX])?[0-9A-Fa-f]{1,16}", ecid):
+            raise ValueError("invalid ECID in the Linux VM bundle")
+        udid = f"0000FE01-{int(ecid, 16):016X}"
+    return {"name": settings["machine"], "libraryRoot": str(LINUX_VM.parent),
+            "bundle": settings["bundle"], "state": "running", "udid": udid, "cid": cid}
 
 
 def save(name: str, value) -> Path:
@@ -184,6 +321,8 @@ def require_machine(settings: dict, state: str | None = None) -> dict:
         if time.monotonic()>batch['deadline']:raise TimeoutError('bounded guest RPC batch expired')
         if state and state!=batch['machine']['state']:raise RuntimeError('guest RPC batch state mismatch')
         return dict(batch['machine'])
+    if sys.platform == "linux":
+        return _linux_machine(settings, state)
     machine = owned_machine(settings, client("vm", "list"))
     if machine is None:
         raise RuntimeError("dedicated vphone guest does not exist")
@@ -207,7 +346,7 @@ def require_machine(settings: dict, state: str | None = None) -> dict:
 def rpc_batch(settings: dict, seconds: int = 600):
     """Pin one verified running guest for a bounded, single-thread RPC job.
 
-    Each RPC still targets the exact machine/library through Launchpad. Avoid
+    Each RPC still targets the selected Launchpad machine or Linux CID. Avoid
     repeated UI vm-list requests during media: a slow inventory request must
     not interrupt an otherwise healthy native stream. No lifecycle operations
     belong inside this scope; unrelated threads do their own verification.
@@ -221,7 +360,9 @@ def rpc_batch(settings: dict, seconds: int = 600):
 
 
 def rpc(settings: dict, method: str, parameters: dict | None = None):
-    require_machine(settings, "running")
+    machine = require_machine(settings, "running")
+    if sys.platform == "linux":
+        return _linux_rpc(machine["cid"], method, parameters or {}, 60)
     return client("guest", "rpc", settings["machine"], method,
                   json.dumps(parameters or {}), "--root", str(LIBRARY), timeout=60)
 

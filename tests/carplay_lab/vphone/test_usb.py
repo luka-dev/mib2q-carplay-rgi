@@ -61,7 +61,7 @@ class NativeUSBTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_changed_model_and_firmware_fail_before_guest_writes(self):
-        for info in ({"model": "iPhone17,3", "ios_version": "26.6.2"},
+        for info in ({"model": "iPhone16,1", "ios_version": "26.6.2"},
                      {"model": "iPhone99,11", "ios_version": "26.7"}):
             self.calls.clear()
             self.info = info
@@ -125,6 +125,19 @@ class NativeUSBTests(unittest.TestCase):
                 if m == "files.write" and p["path"].endswith(".plist")]
         self.assertEqual(jobs[0]["ProgramArguments"][-1], "0123456789abcdef")
         self.assertEqual(observed, [jobs[0]["StandardOutPath"]])
+
+    def test_stream_guest_receives_the_host_override_in_its_job_environment(self):
+        options = {"peer_nonce": "0123456789abcdef", "on_launch": lambda _: None}
+        for host in ("::1", "0.0.0.0", "vphone0"):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                usb._run("iap-stream", iap_host=host, **options)
+        with self.assertRaises(ValueError):
+            usb._run("iap-peer", iap_host="192.168.64.2", **options)
+        self.assertEqual(self.calls, [])
+        usb._run("iap-stream", iap_host="192.168.64.2", **options)
+        job, = [plistlib.loads(p["content"].encode()) for m, p in self.calls
+                if m == "files.write" and p["path"].endswith(".plist")]
+        self.assertEqual(job["EnvironmentVariables"], {"VPHONE_IAP_HOST": "192.168.64.2"})
 
     def test_extended_peer_lifetime_is_bounded_and_scoped_before_rpc(self):
         for seconds in (None, True, 59, 181, "120"):

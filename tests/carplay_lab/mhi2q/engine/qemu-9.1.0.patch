@@ -16,7 +16,7 @@
      [VIRT_SECURE_GPIO] =        { 0x090b0000, 0x00001000 },
 +    [VIRT_KEYPAD] =             { 0x090c0000, 0x00001000 },
 +    [VIRT_USB] =                { 0x090d0000, 0x00001000 },
-+    [VIRT_GPU] =                { 0x0b000000, 0x00900000 },
++    [VIRT_GPU] =                { 0x0b000000, 0x00f00000 },
      [VIRT_MMIO] =               { 0x0a000000, 0x00000200 },
      /* ...repeating for a total of NUM_VIRTIO_TRANSPORTS, each of that size */
      [VIRT_PLATFORM_BUS] =       { 0x0c000000, 0x02000000 },
@@ -29,7 +29,7 @@
      [VIRT_MMIO] = 16, /* ...to 16 + NUM_VIRTIO_TRANSPORTS - 1 */
      [VIRT_GIC_V2M] = 48, /* ...to 48 + NUM_GICV2M_SPIS - 1 */
      [VIRT_SMMU] = 74,    /* ...to 74 + NUM_SMMU_IRQS - 1 */
-@@ -1113,6 +1121,92 @@
+@@ -1113,6 +1121,118 @@
      } else {
          create_secure_gpio_pwr(ms->fdt, pl061_dev, phandle);
      }
@@ -86,6 +86,32 @@
 +    memory_region_add_subregion(mem, base, sysbus_mmio_get_region(s, 0));
 +}
 +
++static void create_mhi2q_usb4(const VirtMachineState *vms, MemoryRegion *mem)
++{
++    DeviceState *dev = qdev_new("mhi2q-hsusb");
++    SysBusDevice *bus = SYS_BUS_DEVICE(dev);
++    const hwaddr base = 0x12530000;
++
++    /* USB4 parameters from the W12 diagnostic device-controller profile. */
++    object_property_add_child(OBJECT(vms), "usb4", OBJECT(dev));
++    qdev_prop_set_uint32(dev, "base", base);
++    qdev_prop_set_uint64(dev, "hcsparams", 0x11);
++    qdev_prop_set_uint64(dev, "hccparams", 0);
++    qdev_prop_set_uint32(dev, "pts-por", 2);
++    qdev_prop_set_uint32(dev, "usbmode-por", 0);
++    qdev_prop_set_uint64(dev, "port-reset-ns", 20000000);
++    qdev_prop_set_uint32(dev, "dccparams", 0x190);
++    qdev_prop_set_uint32(dev, "ci-id", 0xa55a0000);
++    qdev_prop_set_uint32(dev, "ci-hwdevice", 0x21);
++    qdev_prop_set_uint32(dev, "genconfig2-por", 0);
++    qdev_prop_set_uint32(dev, "otgsc-por", 0xf20);
++    qdev_prop_set_bit(dev, "diagnostic-atomic-udc", true);
++    sysbus_realize_and_unref(bus, &error_fatal);
++    /* USB4 is inside virt's PCI MMIO aperture. Override just this page. */
++    memory_region_add_subregion_overlap(mem, base, sysbus_mmio_get_region(bus, 0), 1);
++    sysbus_connect_irq(bus, 0, qdev_get_gpio_in(vms->gic, 247 - 32));
++}
++
 +/*
 + * A sysbus (MMIO) OHCI USB host controller — QNX 6.5 ARM has no PCI, but ships
 + * a full USB stack (io-usb + devu-ohci + devn-asix/devnp-ecmplus), exactly like
@@ -122,7 +148,7 @@
  }
  
  static void create_virtio_devices(const VirtMachineState *vms)
-@@ -2393,6 +2487,12 @@
+@@ -2393,6 +2513,15 @@
          create_gpio_devices(vms, VIRT_SECURE_GPIO, secure_sysmem);
      }
  
@@ -131,11 +157,14 @@
 +    create_virt_gpu(vms, sysmem);
 +
 +    create_virt_usb(vms, sysmem);
++    if (vms->mhi2q_usb4) {
++        create_mhi2q_usb4(vms, sysmem);
++    }
 +
       /* connect powerdown request */
       vms->powerdown_notifier.notify = virt_powerdown_req;
       qemu_register_powerdown_notifier(&vms->powerdown_notifier);
-@@ -2459,6 +2559,16 @@
+@@ -2459,6 +2588,26 @@
      VirtMachineState *vms = VIRT_MACHINE(obj);
  
      vms->virt = value;
@@ -149,10 +178,20 @@
 +static void virt_set_mhi2q_ehci(Object *obj, bool value, Error **errp)
 +{
 +    VIRT_MACHINE(obj)->mhi2q_ehci = value;
++}
++
++static bool virt_get_mhi2q_usb4(Object *obj, Error **errp)
++{
++    return VIRT_MACHINE(obj)->mhi2q_usb4;
++}
++
++static void virt_set_mhi2q_usb4(Object *obj, bool value, Error **errp)
++{
++    VIRT_MACHINE(obj)->mhi2q_usb4 = value;
  }
  
  static bool virt_get_highmem(Object *obj, Error **errp)
-@@ -3106,6 +3216,11 @@
+@@ -3106,6 +3255,15 @@
          NULL, NULL);
      object_class_property_set_description(oc, "acpi",
          "Enable ACPI");
@@ -160,6 +199,10 @@
 +                                   virt_set_mhi2q_ehci);
 +    object_class_property_set_description(oc, "mhi2q-ehci",
 +                                          "Use the MU1316 high-speed USB controller");
++    object_class_property_add_bool(oc, "mhi2q-usb4", virt_get_mhi2q_usb4,
++                                   virt_set_mhi2q_usb4);
++    object_class_property_set_description(oc, "mhi2q-usb4",
++                                          "Add the MU1316 USB4 OTG controller");
 +
      object_class_property_add_bool(oc, "secure", virt_get_secure,
                                     virt_set_secure);
@@ -176,11 +219,12 @@
      VIRT_LOWMEMMAP_LAST,
  };
  
-@@ -143,6 +146,7 @@
+@@ -143,6 +146,8 @@
      FWCfgState *fw_cfg;
      PFlashCFI01 *flash[2];
      bool secure;
 +    bool mhi2q_ehci;
++    bool mhi2q_usb4;
      bool highmem;
      bool highmem_compact;
      bool highmem_ecam;
@@ -488,3 +532,15 @@
  #endif
  }
  
+--- a/hw/usb/meson.build
++++ b/hw/usb/meson.build
+@@ -92,3 +92,9 @@
+ system_ss.add(when: ['CONFIG_USB', 'CONFIG_XEN_BUS', libusb], if_true: files('xen-usb.c'))
+ 
+ modules += { 'hw-usb': hw_usb_modules }
++
++system_ss.add(when: 'CONFIG_ARM_VIRT', if_true: files('mu1316/mhi2q_hsusb.c', 'mu1316/ci_udc_core.c'))
++# MediaConnector hub 0424:4502, HFC 0424:2530, S2530 bridge and MFi chip (mhi2q-emu W12/W33)
++system_ss.add(when: 'CONFIG_ARM_VIRT', if_true: files(
++  'mu1316/mc/W12/mhi2q_usb_mc.c', 'mu1316/mc/W12/hub4502_core.c', 'mu1316/mc/W12/usb_ep0.c',
++  'mu1316/mc/W33/mhi2q_s2530_bridge.c', 'mu1316/mc/W33/mhi2q_mfi_coproc.c', 'mu1316/apple_phone.c'))

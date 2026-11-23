@@ -1,4 +1,5 @@
 """Boot the MU1316 kit with artifacts taken directly from an installer ZIP."""
+from contextlib import contextmanager
 import argparse
 import hashlib
 import io
@@ -42,22 +43,36 @@ def payload(installer, target):
     return hashes
 
 
-def screendump(directory, monitor):
+@contextmanager
+def qmp_connection(monitor):
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(5)
         client.connect(str(monitor))
-        with client.makefile("rwb", buffering=0) as stream:
+        with client.makefile("rwb") as stream:
             if "QMP" not in json.loads(stream.readline()):
                 raise ValueError("Invalid QMP greeting")
-            for command in ({"execute": "qmp_capabilities"},
-                            {"execute": "screendump", "arguments": {"filename": "menu.ppm"}}):
-                stream.write(json.dumps(command).encode() + b"\n")
+
+            def execute(name, **arguments):
+                stream.write(json.dumps({"execute": name, "arguments": arguments}).encode() + b"\n")
+                stream.flush()
                 while True:
                     event = json.loads(stream.readline())
                     if "error" in event:
                         raise RuntimeError(str(event["error"]))
                     if "return" in event:
-                        break
+                        return event["return"]
+
+            execute("qmp_capabilities")
+            yield execute
+
+
+def screendump(directory, monitor):
+    with qmp_connection(monitor) as execute:
+        return capture_menu(directory, execute)
+
+
+def capture_menu(directory, execute):
+    execute("screendump", filename="menu.ppm")
     with (directory / "menu.ppm").open("rb") as f:
         if f.readline().strip() != b"P6" or f.readline().split() != [b"1024", b"480"] or f.readline().strip() != b"255":
             raise ValueError("Unexpected menu screenshot dimensions or color format")
@@ -86,9 +101,13 @@ def has_menu_labels(pixels):
 
 
 def guest_command(directory, kit, engine, monitor, machine, image, devices):
+    icount = os.environ.get("MHI2Q_ICOUNT", "shift=auto,sleep=off")
     command = [engine, "-M", machine, "-cpu", "cortex-a15,cntfrq=12500000", "-m", "3072",
-               "-icount", "shift=auto,sleep=off", "-display", "none", "-monitor", "none",
-               "-serial", "file:serial.log", "-qmp", f"unix:{monitor},server=on,wait=off"]
+               "-icount", icount, "-display", "none", "-serial", "file:serial.log"]
+    if monitor is None:
+        command.extend(["-monitor", "stdio"])
+    else:
+        command.extend(["-monitor", "none", "-qmp", f"unix:{monitor},server=on,wait=off"])
     command.extend(devices)
     for path, address in [(image, "0x40200000"), (kit / "app.img", "0x80000000"),
                           (kit / "hmi.img", "0xc0000000"), (kit / "system.img", "0xd0000000"),

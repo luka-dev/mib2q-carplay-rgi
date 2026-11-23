@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from .fixture import HERE, checked, digest
@@ -81,15 +82,20 @@ def main():
         build = BINARY.parent
         build.mkdir(exist_ok=True)
         if not (build / "build.ninja").exists():
-            python = os.environ.get("MHI2Q_BUILD_PYTHON", "python3.12")
-            dtc = subprocess.check_output(["brew", "--prefix", "dtc"], text=True).strip()
-            subprocess.run([SOURCE / "configure", "--target-list=arm-softmmu", "--enable-slirp",
-                            "--disable-capstone", "--disable-docs", "--disable-fuse", "--disable-werror",
-                            "--disable-debug-info", "--enable-fdt=system",
-                            f"--extra-cflags=-I{dtc}/include", f"--extra-ldflags=-L{dtc}/lib", "--disable-download",
-                            "--python=" + python], env=dict(os.environ, AR="/usr/bin/ar", RANLIB="/usr/bin/ranlib"),
-                           cwd=build, check=True)
-        subprocess.run(["ninja", "-j", os.environ.get("MHI2Q_BUILD_JOBS", "4"), "qemu-system-arm"],
+            default_python = "python3.12" if sys.platform == "darwin" else sys.executable
+            python = os.environ.get("MHI2Q_BUILD_PYTHON", default_python)
+            cfg = [SOURCE / "configure", "--target-list=arm-softmmu", "--enable-slirp",
+                   "--disable-capstone", "--disable-docs", "--disable-fuse", "--disable-libnfs",
+                   "--disable-werror", "--disable-debug-info", "--enable-fdt=system", "--disable-download",
+                   "--python=" + python]
+            env = dict(os.environ)
+            if sys.platform == "darwin":
+                dtc = subprocess.check_output(["brew", "--prefix", "dtc"], text=True).strip()
+                cfg.extend([f"--extra-cflags=-I{dtc}/include", f"--extra-ldflags=-L{dtc}/lib"])
+                env.update(AR="/usr/bin/ar", RANLIB="/usr/bin/ranlib")
+            subprocess.run(cfg, env=env, cwd=build, check=True)
+        default_jobs = "4" if sys.platform == "darwin" else str(min(os.cpu_count() or 8, 16))
+        subprocess.run(["ninja", "-j", os.environ.get("MHI2Q_BUILD_JOBS", default_jobs), "qemu-system-arm"],
                        cwd=build, check=True)
         subprocess.run([BINARY, "--version"], check=True)
         print(f"{BINARY}\nSHA-256 {digest(BINARY)}")

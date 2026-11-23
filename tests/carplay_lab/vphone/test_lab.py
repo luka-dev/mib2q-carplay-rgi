@@ -13,6 +13,9 @@ from tests.carplay_lab.common import qnx_receiver
 
 class VPhoneLabTests(unittest.TestCase):
     def setUp(self):
+        platform = patch.object(lab, "sys", SimpleNamespace(platform="darwin"))
+        platform.start()
+        self.addCleanup(platform.stop)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         out = patch.object(lab, "OUT", Path(directory.name))

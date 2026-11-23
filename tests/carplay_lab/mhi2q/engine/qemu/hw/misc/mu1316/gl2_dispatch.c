@@ -19,9 +19,15 @@
  * default (GLFW window / ANGLE pbuffer); set nonzero only by glpass_gpu_device_gl. */
 int glp_default_fbo = 0;
 #include <stdlib.h>
+#ifdef __APPLE__
 #define GL_SILENCE_DEPRECATION 1
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
+#else
+#define GL_GLEXT_PROTOTYPES 1
+#include <GL/gl.h>
+#include <GL/glext.h>
+#endif
 #include "gl2funcs.h"
 
 #define AI(k) (ai[k])

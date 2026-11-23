@@ -12,6 +12,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qemu/bswap.h"
 #include "qemu/thread.h"
 #include "qemu/main-loop.h"
 #include "qapi/error.h"
@@ -19,6 +20,7 @@
 #include "hw/misc/virt_gpu.h"
 #include "ui/console.h"
 #include "ui/surface.h"
+#include "exec/cpu-common.h"
 
 /* Mirror of guest/host shm.h — the SPSC region the guest shim writes. Keep in
  * lockstep with that header. */
@@ -76,7 +78,8 @@ static bool virt_gpu_blit_locked(VirtGpuState *s)
     /* surface is PIXMAN_x8r8g8b8, stride may exceed w*4 — copy row by row. */
     for (int y = 0; y < VIRT_GPU_H; y++) {
         memcpy((uint8_t *)surface_data(surface) + (size_t)y * surface_stride(surface),
-               s->fb + (size_t)y * VIRT_GPU_W * 4, (size_t)VIRT_GPU_W * 4);
+               (s->scanout_active ? (uint8_t *)s->scanout_frame : s->fb)
+                   + (size_t)y * VIRT_GPU_W * 4, (size_t)VIRT_GPU_W * 4);
     }
     s->fb_dirty = false;
     return true;
@@ -131,9 +134,12 @@ static void virt_gpu_present(void *u, const unsigned char *rgb, int w, int h)
             src += 3;
         }
     }
-    s->fb_dirty = true;
+    bool visible = !s->scanout_active;
+    s->fb_dirty |= visible;
     qemu_mutex_unlock(&s->fb_lock);
-    qemu_bh_schedule(s->bh);
+    if (visible) {
+        qemu_bh_schedule(s->bh);
+    }
 }
 
 static void *virt_gpu_render(void *opaque)
@@ -159,6 +165,112 @@ static void *virt_gpu_render(void *opaque)
     return NULL;
 }
 
+/* WFD port 4 publishes a complete RGBA8888 frame, then rings the
+ * doorbell. Keep a snapshot until the next commit or media-plane removal. */
+#define SCANOUT_MAGIC 0x57464434  /* WFD4 */
+#define SCANOUT_BYTES (VIRT_GPU_W * VIRT_GPU_H * 4)
+
+/* Lab H.264 decode on the same control page (mu1316/vdec.c). Two register
+ * banks, one per guest process so their writes never interleave: +0x10 is the
+ * main screen (dio_manager's OMX stand-in), +0x50 is AltScreen (the lab
+ * altscreen_render sink). Word registers in a bank: 0 input PA, 1 input bytes,
+ * 2 output PA, 3 output width, 4 output height, 5 command (1 decode, 2 reset),
+ * 6 status (1 frame written, 0 more data needed, 2 error), 7/8 coded size.
+ * The output is packed R,G,B,A rows, the layout of the media plane above. */
+#define VDEC_BANK_BASE 0x10
+#define VDEC_BANK_SIZE 0x40
+#define VDEC_BANKS_END (VDEC_BANK_BASE + 2 * VDEC_BANK_SIZE)
+extern int mu1316_vdec_decode(int stream, const uint8_t *in, int len, uint8_t *out, int out_w,
+                              int out_h, int *src_w, int *src_h);
+extern void mu1316_vdec_reset(int stream);
+
+static void vdec_command(VirtGpuState *s, unsigned bank, uint32_t command)
+{
+    uint32_t *r = s->vdec[bank];
+    int w = 0, h = 0, done;
+
+    r[6] = 2;
+    if (command == 2) {
+        mu1316_vdec_reset(bank);
+        r[6] = 0;
+        return;
+    }
+    if (command != 1 || !r[1] || r[1] > (4u << 20) || !r[3] || !r[4] || r[3] > 4096 || r[4] > 4096) {
+        return;
+    }
+    g_autofree uint8_t *in = g_malloc(r[1]);
+    g_autofree uint8_t *out = g_malloc((size_t)r[3] * r[4] * 4);
+    cpu_physical_memory_read(r[0], in, r[1]);
+    done = mu1316_vdec_decode(bank, in, r[1], out, r[3], r[4], &w, &h);
+    if (done > 0) {
+        cpu_physical_memory_write(r[2], out, (size_t)r[3] * r[4] * 4);
+        r[7] = w;
+        r[8] = h;
+        if (bank == 1) {
+            /* Same MMIO write as the pixels: a host read never sees one without the other. */
+            uint32_t *trailer = (uint32_t *)((uint8_t *)memory_region_get_ram_ptr(&s->cluster_ram)
+                                             + VIRT_GPU_CLUSTER_TRAILER);
+            trailer[0] = cpu_to_le32(VIRT_GPU_CLUSTER_MAGIC);
+            trailer[1] = cpu_to_le32(le32_to_cpu(trailer[1]) + 1);
+            trailer[2] = cpu_to_le32(w);
+            trailer[3] = cpu_to_le32(h);
+            memory_region_set_dirty(&s->cluster_ram, VIRT_GPU_CLUSTER_TRAILER, 16);
+        }
+    }
+    r[6] = done < 0 ? 2 : done;
+}
+
+static uint64_t scanout_read(void *opaque, hwaddr addr, unsigned size)
+{
+    VirtGpuState *s = opaque;
+    if (addr >= VDEC_BANK_BASE && addr < VDEC_BANKS_END) {
+        hwaddr reg = addr - VDEC_BANK_BASE;
+        return s->vdec[reg / VDEC_BANK_SIZE][reg % VDEC_BANK_SIZE / 4];
+    }
+    return addr == 0 ? SCANOUT_MAGIC : 0;
+}
+
+static void scanout_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+    VirtGpuState *s = opaque;
+    if (addr >= VDEC_BANK_BASE && addr < VDEC_BANKS_END) {
+        hwaddr reg = addr - VDEC_BANK_BASE;
+        unsigned bank = reg / VDEC_BANK_SIZE, index = reg % VDEC_BANK_SIZE / 4;
+        s->vdec[bank][index] = value;
+        if (index == 5) {
+            vdec_command(s, bank, value);
+        }
+        return;
+    }
+    if (addr != 4 || value > 1) {
+        return;
+    }
+    qemu_mutex_lock(&s->fb_lock);
+    if (value) {
+        const uint8_t *p = memory_region_get_ram_ptr(&s->scanout_ram);
+        for (size_t i = 0; i < VIRT_GPU_W * VIRT_GPU_H; ++i, p += 4) {
+            s->scanout_frame[i] = 0xff000000u | ((uint32_t)p[0] << 16)
+                                 | ((uint32_t)p[1] << 8) | p[2];
+        }
+    }
+    s->scanout_active = value != 0;
+    s->fb_dirty = true;
+    qemu_mutex_unlock(&s->fb_lock);
+    qemu_bh_schedule(s->bh);
+}
+
+static const MemoryRegionOps scanout_ops = {
+    .read = scanout_read,
+    .write = scanout_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void virt_gpu_reset(DeviceState *dev)
+{
+    scanout_write(VIRT_GPU_DEV(dev), 4, 0, 4);
+}
+
 static void virt_gpu_realize(DeviceState *dev, Error **errp)
 {
     VirtGpuState *s = VIRT_GPU_DEV(dev);
@@ -172,7 +284,28 @@ static void virt_gpu_realize(DeviceState *dev, Error **errp)
     }
     s->ram_ptr = memory_region_get_ram_ptr(&s->ram);
     memset(s->ram_ptr, 0, VIRT_GPU_RAM_SIZE);
-    sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->ram);
+    memory_region_init_ram(&s->scanout_ram, OBJECT(s), "virt-gpu-media",
+                           SCANOUT_BYTES, &err);
+    if (err) {
+        error_propagate(errp, err);
+        return;
+    }
+    memory_region_init_io(&s->scanout_control, OBJECT(s), &scanout_ops, s,
+                          "virt-gpu-media-control", 0x1000);
+    memory_region_init_ram(&s->cluster_ram, OBJECT(s), "virt-gpu-cluster",
+                           VIRT_GPU_CLUSTER_SIZE, &err);
+    if (err) {
+        error_propagate(errp, err);
+        return;
+    }
+    memset(memory_region_get_ram_ptr(&s->cluster_ram), 0, VIRT_GPU_CLUSTER_SIZE);
+    memory_region_init(&s->aperture, OBJECT(s), "virt-gpu", VIRT_GPU_APERTURE_SIZE);
+    memory_region_add_subregion(&s->aperture, 0, &s->ram);
+    memory_region_add_subregion(&s->aperture, 0x900000, &s->scanout_ram);
+    memory_region_add_subregion(&s->aperture, 0xb00000, &s->scanout_control);
+    memory_region_add_subregion(&s->aperture, VIRT_GPU_CLUSTER_OFFSET, &s->cluster_ram);
+    sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->aperture);
+    s->scanout_frame = g_malloc0(SCANOUT_BYTES);
 
     /* On-screen output: register a graphic console so the rendered FBO shows in
      * the -display cocoa window. All console setup runs here on the main loop. */
@@ -192,6 +325,7 @@ static void virt_gpu_class_init(ObjectClass *klass, void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     dc->realize = virt_gpu_realize;
+    dc->reset = virt_gpu_reset;
     dc->user_creatable = false;   /* the machine instantiates it */
 }
 

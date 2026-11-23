@@ -33,8 +33,25 @@ OBJECT_DECLARE_SIMPLE_TYPE(VirtGpuState, VIRT_GPU_DEV)
 #define VIRT_GPU_W 1024
 #define VIRT_GPU_H 480
 
+/* AltScreen (cluster) plane at aperture +0xc00000: pixels, then a 16-byte
+ * trailer {magic, frame counter, coded width, coded height} at +0x2ff000. */
+#define VIRT_GPU_CLUSTER_W 1440
+#define VIRT_GPU_CLUSTER_H 542
+#define VIRT_GPU_CLUSTER_OFFSET 0x00c00000
+#define VIRT_GPU_CLUSTER_SIZE 0x00300000
+#define VIRT_GPU_CLUSTER_TRAILER 0x002ff000
+#define VIRT_GPU_CLUSTER_MAGIC 0x434c5354
+#define VIRT_GPU_APERTURE_SIZE 0x00f00000
+
 struct VirtGpuState {
     SysBusDevice parent_obj;
+    MemoryRegion aperture;
+    MemoryRegion scanout_ram;
+    MemoryRegion scanout_control;
+    MemoryRegion cluster_ram;  /* AltScreen plane: 1440x542 RGBA + trailer */
+    uint32_t *scanout_frame;
+    bool scanout_active;
+    uint32_t vdec[2][16]; /* media-control +0x10 (main) / +0x50 (AltScreen): lab H.264 decode registers */
     MemoryRegion ram;     /* the shm_region, mapped at the device phys base */
     void        *ram_ptr; /* host pointer to the same bytes the guest writes */
     QemuThread   thread;  /* render thread (drains c2h; Phase 2: ANGLE dispatch) */

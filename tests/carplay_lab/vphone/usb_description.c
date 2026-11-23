@@ -20,6 +20,7 @@ extern const char *sel_getName(void *), *class_getName(void *);
 extern void **objc_copyClassList(unsigned int *);
 extern const char *class_getImageName(void *);
 extern char *strstr(const char *, const char *);
+extern char *getenv(const char *);
 extern void free(void *);
 extern void *xpc_connection_create_mach_service(const char *, void *, unsigned long long);
 extern void xpc_connection_set_event_handler(void *, void (^)(void *));
@@ -419,7 +420,8 @@ int main(int argc, char **argv) {
     alarm(20);
     unsigned peer_seconds = 60;
     int bluetooth=argc>1&&(!strcmp(argv[1],"iap-smoke-bluetooth")||!strcmp(argv[1],"iap-peer-bluetooth")||!strcmp(argv[1],"iap-stream-bluetooth"));
-    int peer_mode=argc>1&&(!strcmp(argv[1],"iap-peer")||!strcmp(argv[1],"iap-peer-bluetooth")||!strcmp(argv[1],"iap-stream-bluetooth"));
+    int stream=argc>1&&(!strcmp(argv[1],"iap-stream")||!strcmp(argv[1],"iap-stream-bluetooth"));
+    int peer_mode=argc>1&&(stream||!strcmp(argv[1],"iap-peer")||!strcmp(argv[1],"iap-peer-bluetooth"));
     if ((argc != 3 && !(argc == 5 && peer_mode) && !(argc == 4 && (!strcmp(argv[1], "iap-inspect") || !strcmp(argv[1], "port-prepare") || peer_mode))) || getuid() != 0 || (strcmp(argv[1], "probe") && strcmp(argv[1], "apply") && strcmp(argv[1], "restore") && strcmp(argv[1], "reconnect") && strcmp(argv[1], "network") && strcmp(argv[1], "wireless-network") && strcmp(argv[1], "wireless-profile") && strcmp(argv[1], "wireless-adapter-probe") && strcmp(argv[1], "network-classify") && strcmp(argv[1], "apply-destroy") && strcmp(argv[1], "ncm-direct") && strcmp(argv[1], "iap-list") && strcmp(argv[1], "iap-wake") && strcmp(argv[1], "iap-inspect") && strcmp(argv[1], "iap-registry") && strcmp(argv[1], "iap-smoke") && strcmp(argv[1], "iap-smoke-bluetooth") && !peer_mode && strcmp(argv[1], "manager-apply") && strcmp(argv[1], "manager-remove") && strcmp(argv[1], "port-prepare"))) return 2;
     if (!strcmp(argv[1], "port-prepare") && (argc != 4 || (strcmp(argv[3], "1") && strcmp(argv[3], "4") && strcmp(argv[3], "5")))) return 2;
     if (peer_mode) {
@@ -429,10 +431,10 @@ int main(int argc, char **argv) {
         if (argc == 5) {
             peer_seconds = 0;
             for (unsigned i = 0; argv[4][i]; i++) {
-                if (i >= 3 || argv[4][i] < '0' || argv[4][i] > '9') return 2;
+                if (i >= 4 || argv[4][i] < '0' || argv[4][i] > '9') return 2;
                 peer_seconds = peer_seconds * 10 + (unsigned)(argv[4][i] - '0');
             }
-            if (peer_seconds < 60 || peer_seconds > 180) return 2;
+            if (peer_seconds < 60 || peer_seconds > (stream ? 570u : 180u)) return 2;
         }
         alarm(peer_seconds + 10);
     }
@@ -459,7 +461,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "port-prepare")) return port_prepare(service, argv[3][0] - '0');
     if (!strcmp(argv[1], "iap-registry")) return iap_registry(service);
     if (!strcmp(argv[1], "iap-smoke") || !strcmp(argv[1], "iap-smoke-bluetooth")) return iap_smoke(0, 60, bluetooth, 0);
-    if (peer_mode) return iap_smoke(argv[3], peer_seconds, bluetooth, !strcmp(argv[1],"iap-stream-bluetooth"));
+    if (peer_mode) return iap_smoke(argv[3], peer_seconds, bluetooth, stream);
     if (!strcmp(argv[1], "iap-inspect")) return iap_inspect(argc == 4 ? argv[3] : "ACCTransportPluginIOAccessoryManager", argc == 3);
     if (!strcmp(argv[1], "iap-wake")) {
         void *connection = xpc_connection_create_mach_service("com.apple.iap2d.xpc", 0, 2);
