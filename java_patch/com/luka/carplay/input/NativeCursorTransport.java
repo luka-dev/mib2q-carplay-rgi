@@ -19,7 +19,10 @@ final class NativeCursorTransport implements CarplayBus.Listener {
 
     private volatile boolean ready;
     private final Object targetsLock = new Object();
-    private int[] latestTargets = new int[MAX_TARGETS * 4];
+    private final int[] latestTargets = new int[MAX_TARGETS * 4];
+    private final int[] syncScratch = new int[MAX_TARGETS * 4];
+    private final byte[] stateBuf = new byte[10];
+    private static final byte[] HIDE_BUF = new byte[10];
     private int latestTargetCount;
     private int targetsSeq;
 
@@ -65,19 +68,17 @@ final class NativeCursorTransport implements CarplayBus.Listener {
         return ready && CarplayBus.getInstance().isConnected();
     }
 
-    /** Copies latest CV targets into PadGestures if the sequence changed. Returns new seq. */
+    /** Copies latest CV targets into PadGestures if the sequence changed (zero allocation). */
     int syncTargets(PadGestures gestures, int lastSeq) {
         int curSeq;
         int count;
-        int[] copy;
         synchronized (targetsLock) {
             curSeq = targetsSeq;
             if (curSeq == lastSeq) return lastSeq;
             count = latestTargetCount;
-            copy = new int[count * 4];
-            if (count > 0) System.arraycopy(latestTargets, 0, copy, 0, count * 4);
+            if (count > 0) System.arraycopy(latestTargets, 0, syncScratch, 0, count * 4);
         }
-        gestures.setDynamicTargets(copy, count);
+        gestures.setDynamicTargets(syncScratch, count);
         return curSeq;
     }
 
@@ -99,7 +100,7 @@ final class NativeCursorTransport implements CarplayBus.Listener {
                 && alpha == lastAlpha && mw == lastMw && mh == lastMh) {
             return true;
         }
-        byte[] p = new byte[10];
+        byte[] p = stateBuf;
         p[0] = (byte)flags;
         put16(p, 1, x);
         put16(p, 3, y);
@@ -120,8 +121,7 @@ final class NativeCursorTransport implements CarplayBus.Listener {
         if (!lastSentVisible) return;
         lastSentVisible = false;
         if (CarplayBus.getInstance().isConnected()) {
-            byte[] p = new byte[10];
-            CarplayBus.getInstance().sendBinary(CarplayBus.CMD_CURSOR_STATE, p);
+            CarplayBus.getInstance().sendBinary(CarplayBus.CMD_CURSOR_STATE, HIDE_BUF);
         }
     }
 

@@ -100,6 +100,10 @@ static inline float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+/* Inline min/max — avoids QNX libm PLT calls to fminf/fmaxf in ARMv7 codegen! */
+static inline float minf(float a, float b) { return a < b ? a : b; }
+static inline float maxf(float a, float b) { return a > b ? a : b; }
+
 static inline float smoothstepf(float edge0, float edge1, float x) {
     float t = clampf((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
@@ -122,7 +126,7 @@ static inline float sd_round_box(float px, float py, float bx, float by, float r
     float ox = qx > 0.0f ? qx : 0.0f;
     float oy = qy > 0.0f ? qy : 0.0f;
     float outside = (ox > 0.0f && oy > 0.0f) ? sqrtf(ox * ox + oy * oy) : (ox + oy);
-    float inside = fminf(fmaxf(qx, qy), 0.0f);
+    float inside = minf(maxf(qx, qy), 0.0f);
     return outside + inside - r;
 }
 
@@ -415,7 +419,7 @@ static inline void scalar_add_luminous_peak(float c1, float s1, float dv,
     float out_mask = 1.0f - smoothstep_inv(h - 1.4f, INV_PEAK_AA, dv);
     float body = in_mask * out_mask;
 
-    float u_rad = clampf(dv / fmaxf(h, 1.0f), 0.0f, 1.0f);
+    float u_rad = clampf(dv / maxf(h, 1.0f), 0.0f, 1.0f);
     float rad_fall = 1.0f - 0.52f * u_rad * u_rad;
     float ridge = body * env * glow_curve(dv - 1.0f, 0.18f);
 
@@ -431,7 +435,7 @@ static inline void scalar_add_luminous_peak(float c1, float s1, float dv,
 
     float dl = body * rad_fall * 0.32f * strength;
     if (dl > *dark_lift) *dark_lift = dl;
-    float cov = fminf(0.88f, inten + w_ridge);
+    float cov = minf(0.88f, inten + w_ridge);
     if (cov > *w_cov) *w_cov = cov;
 }
 
@@ -494,32 +498,32 @@ static inline uint32_t render_ring_pixel_scalar(float dx, float dy, float dy2,
         float wb = wk * ((gbc * 1.30f + gbh * 0.76f) * mb + (goc * 0.14f + goh * 0.05f) * mo + (gpc * 0.74f + gph * 0.32f) * mp + gwc * 0.92f);
 
         er += wr; eg += wg; eb += wb;
-        float w_en = fmaxf(wr, fmaxf(wg, wb));
-        float wc = fminf(0.96f, w_en * 0.92f);
+        float w_en = maxf(wr, maxf(wg, wb));
+        float wc = minf(0.96f, w_en * 0.92f);
         if (wc > w_cov) w_cov = wc;
-        float dmin = fminf(fminf(fabsf(db), fabsf(d_o)), fminf(fabsf(dp), fabsf(dw)));
+        float dmin = minf(minf(fabsf(db), fabsf(d_o)), minf(fabsf(dp), fabsf(dw)));
         float dl = wk * 0.42f * glow_curve(dmin, 0.032f);
         if (dl > dark_lift) dark_lift = dl;
     }
 
-    float energy = fmaxf(er, fmaxf(eg, eb));
+    float energy = maxf(er, maxf(eg, eb));
     float hot = (energy > 0.88f) ? ((energy - 0.88f) * 0.50f) : 0.0f;
-    float wa = fminf(0.96f, w_cov);
-    float sr = fminf(1.0f, er + hot) * wa;
-    float sg = fminf(1.0f, eg + hot) * wa;
-    float sb = fminf(1.0f, eb + hot) * wa;
+    float wa = minf(0.96f, w_cov);
+    float sr = minf(1.0f, er + hot) * wa;
+    float sg = minf(1.0f, eg + hot) * wa;
+    float sb = minf(1.0f, eb + hot) * wa;
 
     /* Dual-tone Apple ring: crisp white rim + tight charcoal keyline outside */
     float ring_d = av - rp->ring_half_w;
     float ring_a = (1.0f - smoothstep_inv(-0.75f, INV_AA_EDGE, ring_d)) * 0.98f;
     float fill_a = has_press ? ((1.0f - smoothstep_inv(-0.5f, INV_AA_EDGE, dv)) * rp->press_fill) : 0.0f;
-    float head_a = fmaxf(ring_a, fill_a);
+    float head_a = maxf(ring_a, fill_a);
 
     float ko = smoothstep_inv(rp->ring_half_w - 0.3f, INV_KEY_EDGE, dv)
              * (1.0f - smoothstep_inv(rp->ring_half_w + 1.05f, INV_KEY_EDGE, dv)) * 0.64f;
     float ki = smoothstep_inv(rp->ring_half_w - 0.2f, INV_KEY_EDGE, -dv)
              * (1.0f - smoothstep_inv(rp->ring_half_w + 0.70f, INV_KEY_EDGE, -dv)) * 0.28f;
-    float bg_a = fmaxf(fmaxf(ko, ki), dark_lift);
+    float bg_a = maxf(maxf(ko, ki), dark_lift);
 
     float c1_a = wa + bg_a * (1.0f - wa);
     float inv_ha = 1.0f - head_a;
@@ -542,7 +546,7 @@ static void render_morphed_rgba(uint8_t *buf, int stride_bytes, int canvas_w, in
     if (h > (float)(canvas_h - 16)) h = (float)(canvas_h - 16);
     if (pressed) { w *= 0.94f; h *= 0.94f; }
     const float bx = w * 0.5f, by = h * 0.5f;
-    const float cr = fminf(16.0f, fminf(bx, by) * 0.55f);
+    const float cr = minf(16.0f, minf(bx, by) * 0.55f);
     const float cx = (float)canvas_w * 0.5f, cy = (float)canvas_h * 0.5f;
     const float fill_alpha = pressed ? 0.24f : 0.14f;
     const float rim_alpha  = pressed ? 0.99f : 0.96f;
@@ -568,7 +572,7 @@ static void render_morphed_rgba(uint8_t *buf, int stride_bytes, int canvas_w, in
             float inside = 1.0f - smoothstep_inv(-0.75f, INV_AA_EDGE, d);
             float fa = inside * fill_alpha;
             float ra = inside * smoothstep_inv(-2.5f - 0.75f, INV_AA_EDGE, d) * rim_alpha;
-            float head_a = fmaxf(fa, ra);
+            float head_a = maxf(fa, ra);
             /* Tight charcoal outer keyline matching the idle white ring */
             float key = smoothstep_inv(-0.2f, INV_KEY_EDGE, d)
                       * (1.0f - smoothstep_inv(1.35f, INV_KEY_EDGE, d)) * 0.62f;
@@ -635,9 +639,9 @@ void cursor_overlay_render_rgba_anim(uint8_t *buf, int stride_bytes,
         rp.cw2 = cosf(phase * 1.3f + 1.1f);  rp.sw2 = sinf(phase * 1.3f + 1.1f);
     }
 
-    float max_out = fmaxf(fmaxf(rp.amp1, rp.amp2) + 8.5f, has_wake ? (7.0f * wake_env + 12.0f) : 4.5f);
+    float max_out = maxf(maxf(rp.amp1, rp.amp2) + 8.5f, has_wake ? (7.0f * wake_env + 12.0f) : 4.5f);
     float outer_r = rp.R + max_out;
-    float inner_r = pressed ? 0.0f : fmaxf(0.0f, rp.R - (has_wake ? (7.0f * wake_env + 10.0f) : 4.5f));
+    float inner_r = pressed ? 0.0f : maxf(0.0f, rp.R - (has_wake ? (7.0f * wake_env + 10.0f) : 4.5f));
     rp.outer_r2 = outer_r * outer_r;
     rp.inner_r2 = inner_r * inner_r;
 
@@ -656,7 +660,7 @@ void cursor_overlay_render_rgba_anim(uint8_t *buf, int stride_bytes,
         uint32_t *row = (uint32_t *)(buf + (size_t)py * (size_t)stride_bytes);
         float dy = ((float)py + 0.5f) - cy;
         float dy2 = dy * dy;
-        float span = sqrtf(fmaxf(0.0f, rp.outer_r2 - dy2));
+        float span = sqrtf(maxf(0.0f, rp.outer_r2 - dy2));
         int rx0 = (int)floorf(cx - span); if (rx0 < 0) rx0 = 0;
         int rx1 = (int)ceilf(cx + span);  if (rx1 >= canvas_w) rx1 = canvas_w - 1;
 
@@ -935,7 +939,7 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
             anim->dir2_y     = anim->dir_y;
             anim->color2_idx = anim->color_idx;
             /* Brief soft residual (~45% strength) so turn feels like one continuous gesture */
-            anim->turn_bloom = fmaxf(anim->turn_bloom, anim->bloom * 0.45f);
+            anim->turn_bloom = maxf(anim->turn_bloom, anim->bloom * 0.45f);
             anim->color_idx  = (uint8_t)((anim->color_idx + 1u) & 3u);
             anim->dir_x      = nx;
             anim->dir_y      = ny;
@@ -960,7 +964,7 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
     }
 
     if (anim->bloom > 0.012f || anim->turn_bloom > 0.012f || anim->wake_env > 0.012f) {
-        anim->phase += dt * (4.5f + 5.0f * fmaxf(anim->bloom, anim->wake_env));
+        anim->phase += dt * (4.5f + 5.0f * maxf(anim->bloom, anim->wake_env));
         if (anim->phase > 628.3185f) anim->phase -= 628.3185f;
     }
 
