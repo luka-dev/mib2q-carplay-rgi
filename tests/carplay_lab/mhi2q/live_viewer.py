@@ -186,6 +186,13 @@ class B9TouchpadModel:
         self._filt_dx = 0.0
         self._filt_dy = 0.0
         self._filt_speed = 0.0
+        self.bloom = 0.0
+        self.dir_x = 1.0
+        self.dir_y = 0.0
+        self.phase = 0.0
+        self._vel_x = 0.0
+        self._vel_y = 0.0
+        self._last_anim_t = 0.0
 
     @staticmethod
     def _smoothstep(t: float) -> float:
@@ -262,8 +269,12 @@ class B9TouchpadModel:
         self._filt_dx = alpha * rdx + (1.0 - alpha) * self._filt_dx
         self._filt_dy = alpha * rdy + (1.0 - alpha) * self._filt_dy
         scale = (self.width / float(self.pad)) * self._gain(self._filt_speed)
-        self.fx = max(0.0, min(self.width - 1.0, self.fx + self._filt_dx * scale))
-        self.fy = max(0.0, min(self.height - 1.0, self.fy + self._filt_dy * scale))
+        step_x = self._filt_dx * scale
+        step_y = self._filt_dy * scale
+        self.fx = max(0.0, min(self.width - 1.0, self.fx + step_x))
+        self.fy = max(0.0, min(self.height - 1.0, self.fy + step_y))
+        self._vel_x = 0.55 * (step_x / dt) + 0.45 * self._vel_x
+        self._vel_y = 0.55 * (step_y / dt) + 0.45 * self._vel_y
         self.x = int(round(self.fx))
         self.y = int(round(self.fy))
         self._update_magnet()
@@ -303,11 +314,39 @@ class B9TouchpadModel:
         return self.cursor_xy if was_held else None
 
     def tick_idle(self, now: float) -> bool:
+        dirty = False
+        dt = 0.016 if self._last_anim_t <= 0.0 else max(0.004, min(0.08, now - self._last_anim_t))
+        self._last_anim_t = now
+        if self.visible:
+            decay = 1.0 - min(0.85, dt * 9.5)
+            self._vel_x *= decay
+            self._vel_y *= decay
+            spd = math.hypot(self._vel_x, self._vel_y)
+            target = 0.0 if (self.knob_held or self.mag_active) else self._smoothstep((spd - 45.0) / 855.0)
+            rate = 22.0 if target > self.bloom else 10.5
+            prev = self.bloom
+            self.bloom += (target - self.bloom) * min(1.0, dt * rate)
+            if self.bloom < 0.012 and target < 0.012:
+                self.bloom = 0.0
+            if spd > 25.0:
+                nx, ny = self._vel_x / spd, self._vel_y / spd
+                sl = min(1.0, dt * 18.0)
+                rx = self.dir_x + (nx - self.dir_x) * sl
+                ry = self.dir_y + (ny - self.dir_y) * sl
+                rl = math.hypot(rx, ry)
+                if rl > 0.001:
+                    self.dir_x, self.dir_y = rx / rl, ry / rl
+            if self.bloom > 0.012:
+                self.phase += dt * (4.5 + 7.5 * self.bloom)
+                dirty = True
+            elif prev > 0.012:
+                dirty = True
         if self.visible and not self.touching and not self.knob_held:
             if now - self.last_input >= self.IDLE_HIDE_S:
                 self.visible = False
+                self.bloom = 0.0
                 return True
-        return False
+        return dirty
 
 
 def parse_audio_header(data: bytes) -> tuple[int, int, int, int] | None:
@@ -861,13 +900,41 @@ def run_gui(session: dict, child_proc: subprocess.Popen | None = None) -> int:
                     p.setBrush(QColor(255, 255, 255, 72 if b9_pad.knob_held else 48))
                     p.drawRoundedRect(cx - w // 2, cy - h // 2, w, h, 14, 14)
                 else:
+                    bl = b9_pad.bloom if not b9_pad.knob_held else 0.0
+                    if bl > 0.02:
+                        # Siri chromatic liquid wave bloom (emerald + crimson + cobalt -> lilac & white core)
+                        p.save()
+                        p.translate(cx, cy)
+                        p.rotate(math.degrees(math.atan2(b9_pad.dir_y, b9_pad.dir_x)))
+                        L = 28.0 + 78.0 * bl
+                        lobes = (
+                            (-0.42 * L + 4.5 * math.sin(b9_pad.phase * 0.87 + 2.05), 0.50 * L, 7.0 + 17.5 * bl, QColor(36, 98, 245, int(195 * bl))),
+                            (-0.24 * L + 3.5 * math.cos(b9_pad.phase * 1.19 + 0.85), 0.44 * L, 6.5 + 17.0 * bl, QColor(220, 38, 88, int(195 * bl))),
+                            (-0.33 * L, 0.36 * L, 5.5 + 14.5 * bl, QColor(184, 112, 255, int(185 * bl))),
+                            (-0.04 * L + 4.0 * math.sin(b9_pad.phase), 0.54 * L, 7.5 + 19.0 * bl, QColor(36, 228, 144, int(205 * bl))),
+                        )
+                        p.setPen(Qt.PenStyle.NoPen)
+                        for ux, rx, ry, col in lobes:
+                            p.setBrush(col)
+                            p.drawEllipse(int(ux - rx), int(-ry), int(rx * 2), int(ry * 2))
+                        # Sculpted luminous white diamond core + razor-thin spine filament
+                        p.setBrush(QColor(255, 255, 255, int(235 * bl)))
+                        p.drawEllipse(int(-0.14 * L - 0.24 * L), int(-(4.0 + 9.0 * bl)), int(0.48 * L), int(8.0 + 18.0 * bl))
+                        p.setPen(QPen(QColor(255, 255, 255, int(230 * bl)), 1.6))
+                        p.drawLine(int(-0.88 * L), 0, int(0.24 * L), 0)
+                        p.restore()
+                    ring_vis = 1.0 - 0.84 * max(0.0, min(1.0, (bl - 0.12) / 0.76))
                     r = 14 if b9_pad.knob_held else 18
-                    p.setPen(QPen(QColor(0, 0, 0, 120), 5))
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                    p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
-                    p.setPen(QPen(QColor(255, 255, 255, 235), 2.5))
-                    p.setBrush(QColor(255, 255, 255, 130 if b9_pad.knob_held else 88))
-                    p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
+                    if ring_vis > 0.08:
+                        p.setPen(QPen(QColor(0, 0, 0, int(120 * ring_vis)), 5))
+                        p.setBrush(Qt.BrushStyle.NoBrush)
+                        p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
+                        p.setPen(QPen(QColor(255, 255, 255, int(235 * ring_vis)), 2.5))
+                        p.setBrush(QColor(255, 255, 255, int((130 if b9_pad.knob_held else 88) * ring_vis)))
+                        p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QColor(255, 255, 255, 245))
+                    p.drawEllipse(cx - 3, cy - 3, 6, 6)
                 p.end()
             pm = QPixmap.fromImage(img).scaled(
                 self.main_label.size(), Qt.AspectRatioMode.KeepAspectRatio,

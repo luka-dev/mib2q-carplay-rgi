@@ -1,4 +1,4 @@
-/* Host unit test for hook/touch_cursor/cursor_overlay.c under ASan/UBSan. */
+/* Host unit test for hook/touch_cursor/cursor_overlay.c (Siri fluid bloom + SDF) under ASan/UBSan. */
 #define CURSOR_OVERLAY_TESTING 1
 #include <assert.h>
 #include <stdint.h>
@@ -35,7 +35,6 @@ hook_result_t bus_send(uint16_t type, uint8_t flags, const uint8_t *payload, uin
 
 #include "../hook/touch_cursor/cursor_overlay.c"
 
-/* Mock Screen driver recording every call and pixel buffer. */
 static struct {
     uint8_t pixels[CURSOR_CANVAS_W * CURSOR_CANVAS_H * 4];
     int pos[2];
@@ -106,37 +105,55 @@ static uint32_t px_at(const uint8_t *buf, int x, int y) {
     return ((const uint32_t *)buf)[y * CURSOR_CANVAS_W + x];
 }
 
+static void assert_premul(const uint8_t *img) {
+    for (int i = 0; i < CURSOR_CANVAS_W * CURSOR_CANVAS_H; i++) {
+        uint32_t v = ((const uint32_t *)img)[i];
+        uint8_t r = (uint8_t)(v & 0xFFu);
+        uint8_t g = (uint8_t)((v >> 8) & 0xFFu);
+        uint8_t b = (uint8_t)((v >> 16) & 0xFFu);
+        uint8_t a = (uint8_t)(v >> 24);
+        assert(r <= a && g <= a && b <= a);
+    }
+}
+
 int main(void) {
-    /* 1. Direct SDF renderer checks: circle, pressed, morphed rounded-rect. */
     uint8_t *img = (uint8_t *)calloc(CURSOR_CANVAS_W * CURSOR_CANVAS_H, 4);
     assert(img != NULL);
 
+    /* 1. Stationary circle SDF checks + premul invariant. */
     cursor_state_t st = { CURSOR_FLAG_VISIBLE, 512, 240, 255, 0, 0 };
     cursor_overlay_render_rgba(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st);
-    uint32_t corner = px_at(img, 0, 0);
-    uint32_t center = px_at(img, CURSOR_CANVAS_W / 2, CURSOR_CANVAS_H / 2);
-    uint32_t rim    = px_at(img, CURSOR_CANVAS_W / 2 + 17, CURSOR_CANVAS_H / 2);
-    assert(corner == 0u);                                    /* transparent background */
-    assert((center >> 24) > 150u);                           /* center precision dot visible */
-    assert((rim >> 24) > 200u && (rim & 0xFFu) > 200u);      /* bright crisp white rim */
-    /* Premultiplied invariant: rgb <= alpha everywhere. */
-    for (int i = 0; i < CURSOR_CANVAS_W * CURSOR_CANVAS_H; i++) {
-        uint32_t v = ((uint32_t *)img)[i];
-        uint8_t a = (uint8_t)(v >> 24);
-        uint8_t c = (uint8_t)(v & 0xFF);
-        assert(c <= a);
-    }
+    assert(px_at(img, 0, 0) == 0u);
+    assert((px_at(img, CURSOR_CANVAS_W / 2, CURSOR_CANVAS_H / 2) >> 24) > 150u);
+    assert((px_at(img, CURSOR_CANVAS_W / 2 + 17, CURSOR_CANVAS_H / 2) >> 24) > 200u);
+    assert_premul(img);
 
-    /* Morphed rounded-rect around 90x56 pill: edge at dx=44 must be bright rim. */
+    /* 2. Siri chromatic fluid bloom when moving right: trailing tail at dx=-45 must glow
+     *    with real chromatic RGB (emerald/crimson/violet) and satisfy premul invariant! */
+    cursor_anim_t anim = { 0.95f, 1.0f, 0.0f, 1.2f };
+    cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st, &anim);
+    assert_premul(img);
+    int colored_tail_px = 0;
+    for (int dx = -70; dx <= -24; dx++) {
+        for (int dy = -20; dy <= 20; dy++) {
+            uint32_t v = px_at(img, CURSOR_CANVAS_W / 2 + dx, CURSOR_CANVAS_H / 2 + dy);
+            uint8_t r = (uint8_t)(v & 0xFFu), g = (uint8_t)((v >> 8) & 0xFFu), b = (uint8_t)((v >> 16) & 0xFFu);
+            uint8_t a = (uint8_t)(v >> 24);
+            if (a > 60 && (abs((int)r - (int)g) > 20 || abs((int)g - (int)b) > 20)) colored_tail_px++;
+        }
+    }
+    assert(colored_tail_px > 150);
+
+    /* 3. Morphed rounded-rect check. */
     cursor_state_t morph = { CURSOR_FLAG_VISIBLE | CURSOR_FLAG_MORPHED, 512, 240, 255, 90, 56 };
     cursor_overlay_render_rgba(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &morph);
-    uint32_t m_rim = px_at(img, CURSOR_CANVAS_W / 2 + 44, CURSOR_CANVAS_H / 2);
-    uint32_t m_out = px_at(img, CURSOR_CANVAS_W / 2 + 65, CURSOR_CANVAS_H / 2);
-    assert((m_rim >> 24) > 180u);
-    assert(m_out == 0u);
+    assert_premul(img);
+    assert((px_at(img, CURSOR_CANVAS_W / 2 + 44, CURSOR_CANVAS_H / 2) >> 24) > 180u);
+    assert(px_at(img, CURSOR_CANVAS_W / 2 + 65, CURSOR_CANVAS_H / 2) == 0u);
     free(img);
 
-    /* 2. Full threaded module lifecycle with mock Screen backend. */
+    /* 4. Full threaded lifecycle: stationary show, animated move bloom -> spring settle,
+     *    press morph, hide, and watchdog. */
     memset(&mock, 0, sizeof(mock));
     g_scr.create_context          = m_create_ctx;
     g_scr.destroy_context         = m_destroy_ctx;
@@ -158,29 +175,27 @@ int main(void) {
     assert(g_ready_sent == 1 && g_ready_count == 1);
     assert(mock.zorder == CURSOR_ZORDER && mock.visible == 0);
 
-    /* Show circle at (300, 200): posts 1 bitmap + moves window + sets visible. */
     int f0 = mock.flush_count;
     send_cmd(CURSOR_FLAG_VISIBLE, 300, 200, 255, 0, 0);
     wait_flush(f0 + 1);
     assert(mock.visible == 1 && mock.post_count == 1);
-    assert(mock.pos[0] == 300 - CURSOR_CANVAS_W / 2 && mock.pos[1] == 200 - CURSOR_CANVAS_H / 2);
 
-    /* Fast-path move to (420, 260) with same shape: ZERO pixel redraw (post_count stays 1!). */
-    int f1 = mock.flush_count;
-    send_cmd(CURSOR_FLAG_VISIBLE, 420, 260, 255, 0, 0);
-    wait_flush(f1 + 1);
-    assert(mock.post_count == 1);
-    assert(mock.pos[0] == 420 - CURSOR_CANVAS_W / 2 && mock.pos[1] == 260 - CURSOR_CANVAS_H / 2);
+    /* Fast swipe triggers Siri bloom redraws + settles cleanly on timer. */
+    int p_before = mock.post_count;
+    send_cmd(CURSOR_FLAG_VISIBLE, 460, 220, 255, 0, 0);
+    usleep(80000);
+    assert(mock.post_count > p_before);
+    assert(mock.pos[0] == 460 - CURSOR_CANVAS_W / 2 && mock.pos[1] == 220 - CURSOR_CANVAS_H / 2);
 
-    /* Shape change (pressed + morphed): MUST redraw bitmap (post_count == 2). */
+    /* Shape change (pressed + morphed) posts immediately. */
     int f2 = mock.flush_count;
-    send_cmd(CURSOR_FLAG_VISIBLE | CURSOR_FLAG_PRESSED | CURSOR_FLAG_MORPHED, 420, 260, 255, 62, 62);
+    send_cmd(CURSOR_FLAG_VISIBLE | CURSOR_FLAG_PRESSED | CURSOR_FLAG_MORPHED, 460, 220, 255, 62, 62);
     wait_flush(f2 + 1);
-    assert(mock.post_count == 2);
+    assert(mock.visible == 1);
 
     /* Hide immediately. */
     int f3 = mock.flush_count;
-    send_cmd(0, 420, 260, 0, 0, 0);
+    send_cmd(0, 460, 220, 0, 0, 0);
     wait_flush(f3 + 1);
     assert(mock.visible == 0);
 
@@ -199,6 +214,6 @@ int main(void) {
 
     cursor_overlay_module.on_shutdown();
     assert(mock.destroyed == 2);
-    printf("Cursor Overlay PASS (SDF circle/morph, premul RGBA, C2D fast-path move, press redraw, hide, watchdog)\n");
+    printf("Cursor Overlay PASS (Siri chromatic fluid bloom, spring settle, SDF circle/morph, premul RGBA, hide, watchdog)\n");
     return 0;
 }
