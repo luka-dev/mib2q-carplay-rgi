@@ -303,7 +303,6 @@ class B9TouchpadModel:
         self.fx, self.fy = float(cx), float(cy)
         self.x, self.y = cx, cy
         self.knob_held = True
-        self.wake = 0.12
         self.last_input = now
         self._update_magnet()
         return (cx, cy)
@@ -329,21 +328,21 @@ class B9TouchpadModel:
         self._last_anim_t = now
         if self.visible:
             if self.wake > 0.0:
-                self.wake += dt * 2.65
+                self.wake += dt * 3.85
                 if self.wake >= 1.0:
                     self.wake = 0.0
                 dirty = True
-            decay = 1.0 - min(0.85, dt * 9.5)
+            decay = 1.0 - min(0.85, dt * 10.0)
             self._vel_x *= decay
             self._vel_y *= decay
             spd = math.hypot(self._vel_x, self._vel_y)
-            target = 0.0 if (self.knob_held or self.mag_active) else self._smoothstep((spd - 45.0) / 775.0)
-            if spd > 85.0:
+            target = 0.0 if (self.knob_held or self.mag_active) else self._smoothstep((spd - 50.0) / 770.0)
+            if spd > 130.0:
                 nx, ny = self._vel_x / spd, self._vel_y / spd
-                if self.bloom > 0.25 and (nx * self.dir_x + ny * self.dir_y) < 0.82:
+                if self.bloom > 0.30 and (nx * self.dir_x + ny * self.dir_y) < 0.70:
                     self.dir2_x, self.dir2_y = self.dir_x, self.dir_y
                     self.color2_idx = self.color_idx
-                    self.turn_bloom = max(self.turn_bloom, self.bloom * 0.92)
+                    self.turn_bloom = max(self.turn_bloom, self.bloom * 0.45)
                     self.color_idx = (self.color_idx + 1) & 3
                     self.dir_x, self.dir_y = nx, ny
                 else:
@@ -353,18 +352,18 @@ class B9TouchpadModel:
                     rl = math.hypot(rx, ry)
                     if rl > 0.001:
                         self.dir_x, self.dir_y = rx / rl, ry / rl
-            rate = 20.0 if target > self.bloom else 10.5
+            rate = 20.0 if target > self.bloom else 11.0
             prev = self.bloom
             self.bloom += (target - self.bloom) * min(1.0, dt * rate)
             if self.bloom < 0.012 and target < 0.012:
                 self.bloom = 0.0
             if self.turn_bloom > 0.0:
-                self.turn_bloom *= (1.0 - min(0.85, dt * 6.5))
+                self.turn_bloom *= (1.0 - min(0.85, dt * 11.0))
                 if self.turn_bloom < 0.015:
                     self.turn_bloom = 0.0
                 dirty = True
             if self.bloom > 0.012 or self.turn_bloom > 0.012 or self.wake > 0.0:
-                self.phase += dt * (4.2 + 5.5 * max(self.bloom, 1.0 - self.wake if self.wake > 0.0 else 0.0))
+                self.phase += dt * (4.5 + 5.0 * max(self.bloom, 1.0 - self.wake if self.wake > 0.0 else 0.0))
                 dirty = True
             elif prev > 0.012:
                 dirty = True
@@ -928,26 +927,25 @@ def run_gui(session: dict, child_proc: subprocess.Popen | None = None) -> int:
                     p.drawRoundedRect(cx - w // 2, cy - h // 2, w, h, 14, 14)
                 else:
                     palette = (
-                        (41, 235, 158),  # Emerald Mint
-                        (51, 112, 255),  # Electric Cobalt
-                        (245, 56, 133),  # Rose Pink
-                        (173, 92, 255),  # Electric Violet
+                        (36, 230, 199),  # Electric Cyan-Mint
+                        (61, 128, 255),  # Electric Cobalt
+                        (250, 66, 148),  # Luminous Rose
+                        (255, 143, 46),  # Warm Amber-Coral
                     )
                     wk = b9_pad.wake
-                    burst = 0.0
-                    if 0.005 < wk < 0.995:
-                        burst = min(1.0, wk / 0.20) * max(0.0, 1.0 - max(0.0, wk - 0.32) / 0.68)
+                    wake_env = 0.0
+                    if 0.005 < wk < 0.995 and not b9_pad.knob_held:
+                        wake_env = min(1.0, wk / 0.18) * max(0.0, 1.0 - max(0.0, wk - 0.28) / 0.72)
                     bl = b9_pad.bloom if not b9_pad.knob_held else 0.0
                     tb = b9_pad.turn_bloom if not b9_pad.knob_held else 0.0
-                    R = 16 if b9_pad.knob_held else int(20 + 2.5 * bl + 3.0 * burst)
-                    if burst > 0.02:
-                        # Wake / Press: multi-wave circular Siri burst around hollow ring
-                        p.setPen(Qt.PenStyle.NoPen)
-                        for k, (cr, cg, cb) in enumerate(((41, 92, 245), (245, 56, 128), (51, 235, 158))):
-                            ang = b9_pad.phase * 1.2 + k * 2.094
-                            ox = int(math.cos(ang) * 5.0 * burst)
-                            oy = int(math.sin(ang) * 5.0 * burst)
-                            p.setPen(QPen(QColor(cr, cg, cb, int(215 * burst)), max(2.0, 7.0 * burst)))
+                    R = 18 if b9_pad.knob_held else 20
+                    if wake_env > 0.02:
+                        # Variant 2 glowing plasma strands resolving into white ring
+                        for k, (cr, cg, cb) in enumerate(((61, 128, 255), (255, 138, 42), (248, 64, 156))):
+                            ang = b9_pad.phase * 1.3 + k * 2.094
+                            ox = int(math.cos(ang) * 3.5 * wake_env)
+                            oy = int(math.sin(ang) * 3.5 * wake_env)
+                            p.setPen(QPen(QColor(cr, cg, cb, int(195 * wake_env)), 3.0))
                             p.setBrush(Qt.BrushStyle.NoBrush)
                             p.drawEllipse(cx + ox - R, cy + oy - R, R * 2, R * 2)
                     for amp_w, dx_w, dy_w, c_idx in ((bl, b9_pad.dir_x, b9_pad.dir_y, b9_pad.color_idx),
@@ -966,16 +964,17 @@ def run_gui(session: dict, child_proc: subprocess.Popen | None = None) -> int:
                                 ang = base_ang + da
                                 ca, sa = math.cos(ang), math.sin(ang)
                                 outer_pts.append(QPointF(cx + (R + h) * ca, cy + (R + h) * sa))
-                                inner_pts.append(QPointF(cx + max(2.0, R - h) * ca, cy + max(2.0, R - h) * sa))
+                                inner_pts.append(QPointF(cx + R * ca, cy + R * sa))
                             poly = QPolygonF(outer_pts + list(reversed(inner_pts)))
                             p.setPen(Qt.PenStyle.NoPen)
-                            p.setBrush(QColor(cr, cg, cb, int(225 * amp_w)))
+                            p.setBrush(QColor(cr, cg, cb, int(175 * amp_w)))
                             p.drawPolygon(poly)
-                    # Hollow crisp white baseline ring (zero center occlusion!)
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                    p.setPen(QPen(QColor(0, 0, 0, 125), 5.0))
+                    # Dual-tone Apple ring: tight charcoal outer keyline + crisp pure white rim + frosted press hold
+                    p.setBrush(QColor(255, 255, 255, 56) if b9_pad.knob_held else Qt.BrushStyle.NoBrush)
+                    p.setPen(QPen(QColor(15, 18, 22, 165), 4.6))
                     p.drawEllipse(cx - R, cy - R, R * 2, R * 2)
-                    p.setPen(QPen(QColor(255, 255, 255, 245), 2.8))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.setPen(QPen(QColor(255, 255, 255, 250), 3.2 if b9_pad.knob_held else 2.7))
                     p.drawEllipse(cx - R, cy - R, R * 2, R * 2)
                 p.end()
             pm = QPixmap.fromImage(img).scaled(

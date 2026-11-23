@@ -23,13 +23,14 @@ Both outputs land in `build/touch-cursor/`. The default build remains on the exi
 - Eliminates Java/EAL Kanzi scene-graph redraw latency (`fireRenderEvent()` on interpreted J9 `-Xint`) by hosting a `224 × 144` premultiplied `RGBA8888` C2D-composited window on Display 4 (`zorder = 90`, `SCREEN_TRANSPARENCY_SOURCE_OVER`).
 - `libscreen.so.1` is resolved via `dlopen()` so `libcarplay_hook.so` keeps zero hard `DT_NEEDED` dependency on Screen. If Screen is unavailable, `EVT_CURSOR_READY (0x0043)` publishes `0` and `CursorPad` falls back automatically to `CarPlayCursorRing` (EAL).
 - Java sends 10-byte binary `CMD_CURSOR_STATE (0x011D)` frames (`flags, x, y, alpha, morph_w, morph_h`).
-- **Hollow circular Siri ring animations (ARMv7 NEON):**
-  - **Idle:** crisp hollow pure-white ring (`R = 20 px`, zero UI occlusion in center, `~29 µs/frame` host `-O2`, `0% CPU` asleep on `pthread_cond_wait`).
-  - **Wake-up (`hidden -> visible`) & Knob Press (`DDS_SELECT`):** full 3-lobe circular Siri wave (Cobalt Blue, Rose Pink, Emerald Mint with additive cyan/violet/yellow/white intersections) traveling seamlessly around the ring (`~380 ms` on wake, contracted `R = 16 px` burst on click).
-  - **Steady glide:** ONE calm, sculpted single-color Siri wave on the leading arc of the ring along the pull vector (`~110 µs/frame` host `-O2`, zero noisy ripples).
-  - **Vector turn:** changing direction (>35°) smoothly advances to the next Siri palette color (`Emerald -> Cobalt -> Rose -> Violet`) while a 2nd wave fades out from the old direction (`~128 µs/frame` host `-O2`), then returns to a single calm wave.
-  - **ARMv7 NEON optimization:** zero `atan2f`/`sinf`/`cosf`/`expf`/`vdiv.f32` per pixel (Chebyshev harmonics + 4-pixel-wide `float32x4_t` kernel with `vrsqrteq_f32`/`vrsqrtsq_f32` + `vst1q_u32`, `414` NEON `q`-reg instructions verified in `cursor_overlay.o`) — expected APQ8064 Krait load during active 60 Hz glide is **`~0.20–0.35 ms/frame` (`~1.2–2.1%` of 1 core / `< 0.55%` of 4-core SoC)**, dropping to **`0% CPU`** when stopped.
-  - Magnetic morph draws a rounded-rect iPadOS highlight, and a 4-second watchdog auto-hides the window if Java goes silent.
+- **Apple Liquid Glass / Siri Ring animations (ARMv7 NEON):**
+  - **Idle:** crisp hollow pure-white ring (`R = 20 px`, zero UI occlusion in center) framed by a tight `1.4 px` charcoal outer keyline (invisible on dark UI, razor-sharp on bright white Apple Maps — zero muddy shadow, `~37 µs/frame` host `-O2`, `0% CPU` asleep on `pthread_cond_wait`).
+  - **Wake-up (`~260 ms`):** thin luminous plasma strands (electric cobalt, warm amber, neon rose + white-hot filament) swirl and tighten cleanly into the white ring (`~209 µs/frame` host `-O2`).
+  - **Steady glide:** ONE luminous, feathered Siri bell-peak rising **outward** from the rim along `+dir` (clear circular aperture preserved, incandescent white spine ridge + translucent Liquid Glass radial gradient + silky outer halo, `~133 µs/frame` host `-O2`).
+  - **Vector turn:** true `cmd_dt` velocity measurement + `>45°` / `180 ms` road-bump hysteresis; outgoing peak lingers briefly at `~45%` strength and fades cleanly in `~130 ms` while hue shifts smoothly (`Cyan-Mint -> Cobalt -> Rose -> Amber-Coral`, `~168 µs/frame` host `-O2`).
+  - **Knob press / drag:** distinct tactile `8%` compression (`R = 18.4 px`), brighter rim, subtle frosted-white Liquid Glass hold fill (zero rainbow noise, `~47 µs/frame` host `-O2`).
+  - **Magnetic morph:** matching dual-tone white + tight charcoal keyline rounded-rect frame (`~62 µs/frame` host `-O2`).
+  - **ARMv7 NEON optimization:** ALL modes vectorized in 4-pixel-wide `float32x4_t` (zero `atan2f`/`sinf`/`cosf`/`expf`/`vdiv.f32` per pixel; Chebyshev harmonics + rational Lorentzian glow via `vrecpeq_f32`/`vrecpsq_f32`, `562` NEON `q`-reg instructions verified in `cursor_overlay.o`) — expected APQ8064 Krait load during 60 Hz glide is **`~0.25–0.40 ms/frame` (`~1.5–2.4%` of 1 core / `< 0.6%` of 4-core SoC)**, dropping to **`0% CPU`** when stopped. A 4-second watchdog auto-hides the window if Java goes silent.
 
 ### 2-tier iPadOS magnetism (`PadGestures` + `hook/touch_cursor/cursor_magnet.c`)
 

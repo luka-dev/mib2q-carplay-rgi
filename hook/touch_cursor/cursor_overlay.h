@@ -24,18 +24,19 @@ typedef struct {
     uint16_t morph_h;
 } cursor_state_t;
 
-/* Fluid circular Siri ring animation parameters:
- * - Idle: clean hollow white ring (0% CPU).
- * - Wake / Press: full multi-wave circular Siri burst (`burst` > 0).
- * - Steady glide: 1 calm chromatic Siri wave on the leading edge (`bloom`, `dir_x/y`, `color_idx`).
- * - Vector turn: a 2nd wave blooms/fades in a new Siri color (`turn_bloom`, `dir2_x/y`, `color2_idx`). */
+/* Apple-grade hollow circular Siri ring animation parameters:
+ * - Idle: razor-sharp dual-tone hollow white ring + tight charcoal keyline (0% CPU).
+ * - Wake: Variant 2 luminous glowing plasma strands converging cleanly into the ring (`wake_env`).
+ * - Steady glide: ONE luminous feathered Siri peak rising outward along `+dir` (`bloom`).
+ * - Vector turn: brief soft residual peak (`turn_bloom`) + smooth hue shift on >45 deg turns.
+ * - Press / Drag: crisp 8% compression + frosted Liquid Glass hold fill (no rainbow noise). */
 typedef struct {
-    float   bloom;       /* 0.0 (idle white ring) .. 1.0 (single leading Siri wave) */
+    float   bloom;       /* 0.0 (idle) .. 1.0 (luminous outward Siri peak) */
     float   dir_x;       /* unit vector X of primary motion direction */
     float   dir_y;       /* unit vector Y of primary motion direction */
-    float   phase;       /* continuous wave phase in radians */
-    float   burst;       /* 0.0 .. 1.0 multi-wave circular Siri burst (wake-up & knob press) */
-    float   turn_bloom;  /* 0.0 .. 1.0 secondary fading wave during direction change */
+    float   phase;       /* continuous animation phase in radians */
+    float   wake_env;    /* 0.0 .. 1.0 Variant 2 glowing multi-strand wake envelope */
+    float   turn_bloom;  /* 0.0 .. 1.0 brief soft fading residual peak during turns */
     float   dir2_x;      /* unit vector X of previous direction during turn */
     float   dir2_y;      /* unit vector Y of previous direction during turn */
     uint8_t color_idx;   /* active Siri palette index (0..3) */
