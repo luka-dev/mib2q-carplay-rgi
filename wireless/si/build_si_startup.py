@@ -7,6 +7,7 @@ No rollback payload or automatic recovery is generated.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
@@ -43,9 +44,10 @@ def main():
     header.write_text(f'#define SI_STARTUP_DIR {json.dumps(str(directory))}\n'
                       f'#define SI_STARTUP_STAGE2 {int(args.stage2)}\n')
     source = ROOT / "wireless/si/si_startup.c"
+    toolchain = "qnx65-armv7-toolchain:" + os.environ.get("QNX_TOOLCHAIN_VARIANT", "latest")
     subprocess.run([
         "docker", "run", "--rm", "--platform=linux/amd64", "-v", f"{ROOT}:/src",
-        "-w", "/src", "qnx65-armv7-toolchain:latest",
+        "-w", "/src", toolchain,
         "arm-unknown-nto-qnx6.5.0eabi-gcc", "-std=c99", "-Os", "-Wall", "-Wextra", "-Werror",
         "-include", "/src/" + str(header.relative_to(ROOT)),
         "wireless/si/si_startup.c", "-o", "/src/" + str((out / "si_startup").relative_to(ROOT)),
