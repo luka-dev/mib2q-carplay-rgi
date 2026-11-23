@@ -4,8 +4,10 @@
 #include "media.h"
 #include "stock210_abi.h"
 #include "audio_stream.h"
+#include "mainhigh_control.h"
 #include "../audio/buffered_wireless.h"
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 #include <limits.h>
 
@@ -28,6 +30,7 @@ struct media_stream {
     uint8_t read_key[32], write_key[32];
     uint16_t send_sequence;
     int sequence_set;
+    cp_mainhigh_control *mh_ctrl;
 };
 struct media_session {
     void *owner, *session;
@@ -295,6 +298,17 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
         pending.used[pending.used_count++]=id;
     }
     *m=pending;
+    if(m->streams[0].active && m->streams[0].wire_type==102 && !m->streams[0].mh_ctrl) {
+        void *jitter=(uint8_t *)session+S_MAIN+32;
+        m->streams[0].mh_ctrl=cp_mainhigh_control_create(
+            m->streams[0].generation, m->streams[0].read_key, jitter,
+            cp_pair_open, cp_wireless_audio_receive);
+        if(!m->streams[0].mh_ctrl) {
+            erase(&m->streams[0],sizeof(m->streams[0]));
+            err=kNoResourcesErr;
+            goto exit;
+        }
+    }
     /* Publish only after validating the entire request and deriving all
      * keys. Native platform callbacks must see main100 as well. The response
      * restores the phone's 102; connection IDs and keys are unchanged. */
@@ -322,6 +336,10 @@ void cp_media_setup_response(hook_setup_ctx_t *setup)
             if(slot>=0 && m->streams[slot].active) {
                 set_number(desc,"streamConnectionID",(int64_t)m->streams[slot].id);
                 set_number(desc,"type",m->streams[slot].wire_type);
+                if(m->streams[slot].wire_type==102 && m->streams[slot].mh_ctrl) {
+                    uint16_t cport=cp_mainhigh_control_port(m->streams[slot].mh_ctrl);
+                    if(cport)set_number(desc,"controlPort",(int64_t)cport);
+                }
             }
         }
     }
@@ -346,6 +364,8 @@ void cp_media_teardown_request(void *session,void *request,int reason)
 void cp_media_teardown(void *session,void *request,int reason)
 {
     unsigned i;
+    cp_mainhigh_control *to_destroy[STREAMS];
+    unsigned destroy_count=0;
     (void)reason;
     struct media_ticket ticket=media_capture(session,0);
     if(!ticket.session)return;
@@ -356,20 +376,32 @@ void cp_media_teardown(void *session,void *request,int reason)
             int stopped=!request;
             if(request){void *a=stream_array(request);long j,n=a?cf.count(a):0;
                 for(j=0;j<n;++j)if(number(cf.at(a,j),"type",NULL)==m->streams[i].type)stopped=1;}
-            if(stopped && (!request || m->streams[i].generation==ticket.streams[i]))
+            if(stopped && (!request || m->streams[i].generation==ticket.streams[i])) {
+                if(m->streams[i].mh_ctrl)to_destroy[destroy_count++]=m->streams[i].mh_ctrl;
                 erase(&m->streams[i],sizeof(m->streams[i]));
+            }
         }
         if(!request){m->retired=1;erase(m->event_read,32);erase(m->event_write,32);}
     }
     media_mutation_unlock();
+    for(i=0;i<destroy_count;++i)cp_mainhigh_control_destroy(to_destroy[i]);
 }
 void cp_media_forget(void *owner)
 {
+    unsigned i;
+    cp_mainhigh_control *to_destroy[STREAMS];
+    unsigned destroy_count=0;
     struct media_ticket ticket=media_capture(owner,1);
     if(!ticket.session)return;
     media_mutation_lock();
-    if(media_matches(ticket))erase(ticket.session,sizeof(*ticket.session));
+    if(media_matches(ticket)) {
+        for(i=0;i<STREAMS;++i)
+            if(ticket.session->streams[i].mh_ctrl)
+                to_destroy[destroy_count++]=ticket.session->streams[i].mh_ctrl;
+        erase(ticket.session,sizeof(*ticket.session));
+    }
     media_mutation_unlock();
+    for(i=0;i<destroy_count;++i)cp_mainhigh_control_destroy(to_destroy[i]);
 }
 
 /* Events share stock HTTP message machinery but have their own transport. */
@@ -620,6 +652,13 @@ HOOK_EXPORT int SocketRecvFrom(int fd,void *buffer,size_t capacity,size_t *lengt
                 uint32_t stamp=((uint32_t)packet[4]<<24)|((uint32_t)packet[5]<<16)|
                                ((uint32_t)packet[6]<<8)|packet[7];
                 err=cp_wireless_audio_receive((uint8_t *)ctx+32,stamp,packet+12,n-36);
+                if(!err && s->wire_type==102 && s->mh_ctrl) {
+                    struct timespec ts;
+                    uint64_t now_ns=clock_gettime(CLOCK_MONOTONIC,&ts)==0
+                        ?(uint64_t)ts.tv_sec*UINT64_C(1000000000)+(uint64_t)ts.tv_nsec:0;
+                    uint16_t seq=(uint16_t)(((uint16_t)packet[2]<<8)|packet[3]);
+                    cp_mainhigh_control_on_rtp_seq(s->mh_ctrl,seq,now_ns);
+                }
             }
             if(!err)*length=n-24;
         }

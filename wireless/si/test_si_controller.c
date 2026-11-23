@@ -339,8 +339,30 @@ int main(void) {
         strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
         assert(execute(&pm, &actA).result == SI_OK);
 
-        unlink(pol_path); unlink(set_path);
-        puts("SI Stage 1 Policy: PASS (first-connected-wins, manual handover, last_used grace, USB priority, refusals)");
+        /* Active Bluetooth HFP phone call protects against background wireless takeover */
+        char hfp_path[96];
+        snprintf(hfp_path, sizeof(hfp_path), "/tmp/test_si_hfp_%d", (int)getpid());
+        unlink(hfp_path);
+        setenv("MHI2Q_SI_HFP_PATH", hfp_path, 1);
+        memset(&pm, 0, sizeof(pm)); pm.s.app = -1; serial = 0; g_fake_ms = 80000;
+        si_control_init(0x33445566778899AAULL, &ops);
+        h = request(SI_HELLO); h.si_epoch = 0; h.daemon_epoch = 9;
+        assert(execute(&pm, &h).result == SI_OK);
+        addA = request(SI_UPSERT_PHONE); addA.si_epoch = 0x33445566778899AAULL; addA.daemon_epoch = 9;
+        strcpy(addA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(addA.name, "PhoneA");
+        assert(execute(&pm, &addA).result == SI_OK);
+        FILE *hf = fopen(hfp_path, "w"); assert(hf); fputs("1\n", hf); fclose(hf);
+        actA = request(SI_ACTIVATE); actA.si_epoch = 0x33445566778899AAULL; actA.daemon_epoch = 9;
+        strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
+        assert(execute(&pm, &actA).result == SI_BUSY); /* Deferred while HFP call active! */
+        unlink(hfp_path); /* Call ended -> auto-activate succeeds */
+        g_fake_ms += SI_LAST_USED_GRACE_MS + 1000;
+        actA = request(SI_ACTIVATE); actA.si_epoch = 0x33445566778899AAULL; actA.daemon_epoch = 9;
+        strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
+        assert(execute(&pm, &actA).result == SI_OK);
+
+        unlink(pol_path); unlink(set_path); unlink(hfp_path);
+        puts("SI Stage 1 Policy: PASS (first-connected-wins, manual handover, last_used grace, USB priority, refusals, HFP call guard)");
     }
     return 0;
 }

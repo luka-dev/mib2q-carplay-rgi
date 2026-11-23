@@ -50,6 +50,25 @@ public class ExternalEventsListener
 
     public static final int ACTION_PROXY_DEBOUNCE_TIME = 70;
     private static final String LOGCLASS = "ExternalEventsListener";
+    public static final String HFP_ACTIVE_FILE = "/tmp/carplay_hfp_active";
+    private static volatile boolean hfpCallActive;
+
+    public static boolean isHfpCallActive() {
+        return hfpCallActive;
+    }
+
+    private static void publishHfpCallActive(boolean active) {
+        hfpCallActive = active;
+        java.io.FileOutputStream out = null;
+        try {
+            out = new java.io.FileOutputStream(HFP_ACTIVE_FILE);
+            out.write((active ? "1\n" : "0\n").getBytes("ISO-8859-1"));
+        } catch (Throwable t) {
+            /* best-effort mirror for native SI active-call protection */
+        } finally {
+            try { if (out != null) out.close(); } catch (Throwable t) { /* ignore */ }
+        }
+    }
     private final LogChannel logger;
     private final IContext context;
     private volatile ServiceRegistration phoneServiceRegistration;
@@ -197,20 +216,22 @@ public class ExternalEventsListener
                         "<- [%1.updateTelState]",
                         LOGCLASS
                     );
+                    boolean callActive = telState.getCallActive();
+                    publishHfpCallActive(callActive);
                     ExternalEventsListener.this.context
                         .getCommandListHelper()
                         .create()
                         .addSingle(
                             new PhoneStateUpdate(
                                 ExternalEventsListener.this.context,
-                                telState.getCallActive(),
+                                callActive,
                                 ExternalEventsListener.this.stateHandler
                             )
                         )
                         .execute("ExternalEventsListener.updateTelState");
                     ExternalEventsListener.this.smartphoneProperties
                         .getPropertyMUHFPPhonecallActive()
-                        .accept(new Boolean(telState.getCallActive()));
+                        .accept(new Boolean(callActive));
                 }
             },
             new Hashtable(0)

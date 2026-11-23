@@ -8,7 +8,7 @@
  import de.audi.app.terminalmode.statemachine.IStateHandler;
  import de.audi.app.terminalmode.statemachine.Resource;
  import de.audi.app.terminalmode.statemachine.commands.AbstractCommand;
-@@ -63,7 +62,6 @@
+@@ -82,7 +81,6 @@
      private boolean initialized;
      private int lifecycleGeneration;
      private HMIService hmiService;
@@ -16,7 +16,7 @@
  
      private static final class ActionProxyCall {
          final int id;
-@@ -77,17 +75,11 @@
+@@ -96,17 +94,11 @@
          public String toString() { return String.valueOf(id); }
      }
  
@@ -35,13 +35,13 @@
          this.eventBus = context.getEventBus();
          this.dispatcher = dispatcher;
          this.lastActionProxyCall = LoggingPropertyFactory.create().createProperty("lastActionProxyCall");
-@@ -208,9 +200,6 @@
+@@ -229,9 +221,6 @@
                              )
                          )
                          .execute("ExternalEventsListener.updateTelState");
 -                    ExternalEventsListener.this.smartphoneProperties
 -                        .getPropertyMUHFPPhonecallActive()
--                        .accept(new Boolean(telState.getCallActive()));
+-                        .accept(new Boolean(callActive));
                  }
              },
              new Hashtable(0)

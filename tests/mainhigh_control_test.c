@@ -1,0 +1,238 @@
+#define _POSIX_C_SOURCE 200809L
+#include "../hook/wireless/mainhigh_control.h"
+
+#include <arpa/inet.h>
+#include <assert.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+static void sleep_ms(unsigned ms)
+{
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000u);
+    ts.tv_nsec = (long)((ms % 1000u) * 1000000u);
+    nanosleep(&ts, NULL);
+}
+
+/* Deterministic XOR + simple keyed tag fixture for host unit tests (never used in production). */
+static uint8_t tag_byte(const uint8_t key[32], const uint8_t nonce[8],
+                        const uint8_t *aad, size_t aad_len,
+                        const uint8_t *ct, size_t len, unsigned idx)
+{
+    uint8_t acc = (uint8_t)(key[idx] ^ nonce[idx & 7u] ^ (uint8_t)len);
+    for (size_t i = 0; i < aad_len; ++i) acc ^= aad[i];
+    for (size_t i = 0; i < len; ++i) acc = (uint8_t)(acc + ct[i] + idx);
+    return acc;
+}
+
+static void fixture_seal(const uint8_t key[32], const uint8_t nonce[8],
+                         const uint8_t *aad, size_t aad_len,
+                         const uint8_t *pt, size_t len,
+                         uint8_t *ct, uint8_t tag[16])
+{
+    for (size_t i = 0; i < len; ++i) ct[i] = (uint8_t)(pt[i] ^ key[i & 31u] ^ nonce[i & 7u]);
+    for (unsigned i = 0; i < 16; ++i) tag[i] = tag_byte(key, nonce, aad, aad_len, ct, len, i);
+}
+
+static int fixture_open(const uint8_t key[32], const uint8_t nonce[8],
+                        const void *aad, size_t aad_len,
+                        const void *ct, size_t len,
+                        const uint8_t tag[16], void *pt)
+{
+    const uint8_t *c = (const uint8_t *)ct;
+    uint8_t *p = (uint8_t *)pt;
+    uint8_t diff = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        diff |= (uint8_t)(tag[i] ^ tag_byte(key, nonce, (const uint8_t *)aad, aad_len, c, len, i));
+    }
+    if (diff != 0) return -6754;
+    for (size_t i = 0; i < len; ++i) p[i] = (uint8_t)(c[i] ^ key[i & 31u] ^ nonce[i & 7u]);
+    return 0;
+}
+
+struct delivered_au {
+    pthread_mutex_t lock;
+    unsigned count;
+    uint32_t last_ts;
+    size_t last_len;
+    uint8_t last_data[256];
+};
+
+static int on_deliver(void *jitter, uint32_t ts, const void *au, size_t len)
+{
+    struct delivered_au *d = (struct delivered_au *)jitter;
+    pthread_mutex_lock(&d->lock);
+    d->count++;
+    d->last_ts = ts;
+    d->last_len = len;
+    if (len <= sizeof(d->last_data)) memcpy(d->last_data, au, len);
+    pthread_mutex_unlock(&d->lock);
+    return 0;
+}
+
+static int make_peer_udp(uint16_t *port_out)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    assert(fd >= 0);
+    struct timeval tv = {1, 0};
+    assert(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    assert(bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+    socklen_t len = sizeof(addr);
+    assert(getsockname(fd, (struct sockaddr *)&addr, &len) == 0);
+    *port_out = ntohs(addr.sin_port);
+    return fd;
+}
+
+static void test_sync_retx_and_aead_loopback(void)
+{
+    uint8_t key[32];
+    for (unsigned i = 0; i < 32; ++i) key[i] = (uint8_t)(0x40u + i);
+    struct delivered_au deliv = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+    cp_mainhigh_control *ctrl = cp_mainhigh_control_create(1, key, &deliv, fixture_open, on_deliver);
+    assert(ctrl != NULL);
+    uint16_t ctrl_port = cp_mainhigh_control_port(ctrl);
+    assert(ctrl_port > 0);
+
+    uint16_t peer_port = 0;
+    int peer_fd = make_peer_udp(&peer_port);
+
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(ctrl_port);
+
+    /* 1. Send PT 212 (0xD4) Sync packet from peer to receiver controlPort */
+    uint8_t sync_pkt[20] = {
+        0x90, 0xD4, 0x00, 0x04,
+        0x00, 0x01, 0x00, 0x00,                         /* rtp_minus_latency = 65536 */
+        0xE1, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, /* ntp */
+        0x00, 0x01, 0x20, 0x00                          /* rtp_at_ntp = 73728 */
+    };
+    assert(sendto(peer_fd, sync_pkt, sizeof(sync_pkt), 0, (struct sockaddr *)&dst, sizeof(dst)) == sizeof(sync_pkt));
+
+    struct cp_mh_clock_sync sync;
+    struct cp_mh_stats stats;
+    for (int i = 0; i < 50; ++i) {
+        cp_mainhigh_control_snapshot(ctrl, &sync, &stats);
+        if (sync.valid) break;
+        sleep_ms(10);
+    }
+    assert(sync.valid == 1);
+    assert(sync.rtp_minus_latency == 0x00010000u);
+    assert(sync.ntp_timestamp == UINT64_C(0xE123456789ABCDEF));
+    assert(sync.rtp_at_ntp == 0x00012000u);
+    assert(sync.sync_packets == 1u);
+    assert(stats.sync_rx == 1u);
+
+    /* 2. Simulate RTP sequence 100 -> 103 (missing 101, 102) => PT 213 Retransmit Request! */
+    cp_mainhigh_control_on_rtp_seq(ctrl, 100, UINT64_C(1000000000));
+    cp_mainhigh_control_on_rtp_seq(ctrl, 103, UINT64_C(1020000000));
+
+    uint8_t req[64];
+    ssize_t rn = recv(peer_fd, req, sizeof(req), 0);
+    assert(rn == 8);
+    assert(req[0] == 0x80 && req[1] == 213 && req[2] == 0 && req[3] == 1);
+    assert(((uint16_t)req[4] << 8 | req[5]) == 101u);
+    assert(((uint16_t)req[6] << 8 | req[7]) == 2u);
+
+    /* Large discontinuity (>64) must resync cleanly without emitting a flood request */
+    cp_mainhigh_control_on_rtp_seq(ctrl, 500, UINT64_C(2000000000));
+    cp_mainhigh_control_snapshot(ctrl, NULL, &stats);
+    assert(stats.retx_req_tx == 1u);
+
+    /* 3. Peer answers with PT 214 (0xD6) encrypted retransmit response for seq 101 */
+    const uint8_t au_plain[16] = "AAC-RETX-FRAME1";
+    uint8_t retx_resp[4 + 12 + 16 + 16 + 8];
+    memset(retx_resp, 0, sizeof(retx_resp));
+    retx_resp[0] = 0x80; retx_resp[1] = 214; retx_resp[2] = 0; retx_resp[3] = 13;
+    uint8_t *rtp = retx_resp + 4;
+    rtp[0] = 0x80; rtp[1] = 0x60;
+    rtp[2] = 0x00; rtp[3] = 101;
+    rtp[4] = 0x00; rtp[5] = 0x01; rtp[6] = 0x04; rtp[7] = 0x00; /* ts = 0x10400 */
+    rtp[8] = 0x11; rtp[9] = 0x22; rtp[10] = 0x33; rtp[11] = 0x44;
+    uint8_t nonce[8] = {1,2,3,4,5,6,7,8};
+    fixture_seal(key, nonce, rtp + 4, 8, au_plain, sizeof(au_plain),
+                 rtp + 12, rtp + 12 + sizeof(au_plain));
+    memcpy(rtp + 12 + sizeof(au_plain) + 16, nonce, 8);
+
+    assert(sendto(peer_fd, retx_resp, sizeof(retx_resp), 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)sizeof(retx_resp));
+    for (int i = 0; i < 50; ++i) {
+        pthread_mutex_lock(&deliv.lock);
+        unsigned c = deliv.count;
+        pthread_mutex_unlock(&deliv.lock);
+        if (c == 1) break;
+        sleep_ms(10);
+    }
+    pthread_mutex_lock(&deliv.lock);
+    assert(deliv.count == 1);
+    assert(deliv.last_ts == 0x00010400u);
+    assert(deliv.last_len == sizeof(au_plain));
+    assert(memcmp(deliv.last_data, au_plain, sizeof(au_plain)) == 0);
+    pthread_mutex_unlock(&deliv.lock);
+
+    /* 4. Tampered tag on PT 214 must be rejected with zero delivery */
+    retx_resp[sizeof(retx_resp) - 10] ^= 0xFF;
+    assert(sendto(peer_fd, retx_resp, sizeof(retx_resp), 0, (struct sockaddr *)&dst, sizeof(dst)) == (ssize_t)sizeof(retx_resp));
+    for (int i = 0; i < 50; ++i) {
+        cp_mainhigh_control_snapshot(ctrl, NULL, &stats);
+        if (stats.retx_auth_fail == 1u) break;
+        sleep_ms(10);
+    }
+    assert(stats.retx_auth_fail == 1u);
+    assert(stats.retx_resp_rx == 1u);
+    pthread_mutex_lock(&deliv.lock);
+    assert(deliv.count == 1u);
+    pthread_mutex_unlock(&deliv.lock);
+
+    close(peer_fd);
+    cp_mainhigh_control_destroy(ctrl);
+}
+
+static void test_fuzz_10000_mutations(void)
+{
+    uint8_t key[32] = {0};
+    struct delivered_au deliv = { .lock = PTHREAD_MUTEX_INITIALIZER };
+    cp_mainhigh_control *ctrl = cp_mainhigh_control_create(2, key, &deliv, fixture_open, on_deliver);
+    assert(ctrl != NULL);
+
+    uint32_t rng = 0xC0FFEE42u;
+    uint8_t buf[2200];
+    for (unsigned i = 0; i < 10000; ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        size_t len = rng % sizeof(buf);
+        for (size_t j = 0; j < len; ++j) {
+            rng = rng * 1664525u + 1013904223u;
+            buf[j] = (uint8_t)(rng >> 24);
+        }
+        /* Bias some packets to valid RTCP version / PT 212 / 214 */
+        if (len >= 2 && (i & 3u) == 0) {
+            buf[0] = 0x80;
+            buf[1] = (i & 4u) ? 212 : 214;
+        }
+        (void)cp_mainhigh_control_handle_packet(ctrl, buf, len, NULL, 0, (uint64_t)i * 1000000u);
+    }
+
+    cp_mainhigh_control_destroy(ctrl);
+}
+
+int main(void)
+{
+    test_sync_retx_and_aead_loopback();
+    test_fuzz_10000_mutations();
+    puts("MainHigh 102 control engine: PT 212 sync, PT 213 bounded retx, PT 214 AEAD + 10000 fuzz PASS");
+    return 0;
+}

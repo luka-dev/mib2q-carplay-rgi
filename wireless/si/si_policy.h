@@ -23,8 +23,12 @@ struct si_policy {
     struct si_policy_phone phones[SI_POLICY_MAX_PHONES];
     uint64_t settings_mtime;
     int settings_loaded;
+    int hfp_call_active;  /* 1 while native HU Bluetooth HFP call is active (defer auto wireless) */
+    uint64_t hfp_mtime;
+    int hfp_loaded;
     char store_path[160];
     char settings_path[160];
+    char hfp_path[160];
 };
 
 void si_policy_init(struct si_policy *p);

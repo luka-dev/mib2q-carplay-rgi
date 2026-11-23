@@ -63,6 +63,9 @@ void si_policy_init(struct si_policy *p) {
     const char *env_settings = getenv("MHI2Q_SI_SETTINGS_PATH");
     snprintf(p->settings_path, sizeof(p->settings_path), "%s",
              (env_settings && env_settings[0]) ? env_settings : "/tmp/carplay_settings");
+    const char *env_hfp = getenv("MHI2Q_SI_HFP_PATH");
+    snprintf(p->hfp_path, sizeof(p->hfp_path), "%s",
+             (env_hfp && env_hfp[0]) ? env_hfp : "/tmp/carplay_hfp_active");
 }
 
 static void trim_eol(char *s) {
@@ -124,8 +127,27 @@ int si_policy_save(const struct si_policy *p) {
 }
 
 void si_policy_sync_settings_file(struct si_policy *p) {
-    if (!p->settings_path[0]) return;
     struct stat st;
+    if (p->hfp_path[0]) {
+        if (stat(p->hfp_path, &st) != 0) {
+            p->hfp_call_active = 0;
+            p->hfp_loaded = 0;
+        } else {
+            uint64_t hm = (uint64_t)st.st_mtime;
+            if (!p->hfp_loaded || hm != p->hfp_mtime) {
+                FILE *hf = fopen(p->hfp_path, "r");
+                if (hf) {
+                    char hb[16] = {0};
+                    if (fgets(hb, sizeof(hb), hf)) p->hfp_call_active = (hb[0] == '1');
+                    else p->hfp_call_active = 0;
+                    fclose(hf);
+                    p->hfp_mtime = hm;
+                    p->hfp_loaded = 1;
+                }
+            }
+        }
+    }
+    if (!p->settings_path[0]) return;
     if (stat(p->settings_path, &st) != 0) return;
     uint64_t mtime = (uint64_t)st.st_mtime;
     if (p->settings_loaded && mtime == p->settings_mtime) return;

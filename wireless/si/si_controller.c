@@ -312,6 +312,7 @@ void si_control_execute(unsigned slot, void *ctx) {
         else if (!control.policy.wireless_enabled) result=SI_DENIED;
         else if (!manual && !control.policy.auto_connect) result=SI_DENIED;
         else if (!manual && si_policy_is_refused(&control.policy, p->key)) result=SI_DENIED;
+        else if (!manual && control.policy.hfp_call_active) result=SI_BUSY;
         else if (control.native.app!=-1 && control.native.device!=id) {
             /* Strict Single-Owner Rule:
              * - Auto-connect NEVER preempts an already active phone (First-Connected-Wins!).

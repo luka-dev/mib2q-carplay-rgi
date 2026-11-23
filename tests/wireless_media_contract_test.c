@@ -9,7 +9,7 @@
 #include <assert.h>
 #include <time.h>
 
-struct object { uint32_t kind; int type; uint64_t id, format; };
+struct object { uint32_t kind; int type; uint64_t id, format; int64_t control_port; };
 static struct object request={1}, array={2}, descriptions[4];
 static long stream_count;
 static int streams_present=1, encrypted=1, derive_error, derive_calls, derive_fail_call;
@@ -115,6 +115,7 @@ static void set_integer(void *d,const void *k,int64_t n) {
     struct object *o=d;
     if(!strcmp(k,"type"))o->type=(int)n;
     else if(!strcmp(k,"streamConnectionID"))o->id=(uint64_t)n;
+    else if(!strcmp(k,"controlPort"))o->control_port=n;
     else assert(!"unexpected mutation");
 }
 int cp_pair_is_encrypted(const cp_pair_connection *p) { (void)p;return encrypted; }
@@ -200,7 +201,7 @@ int run_media_contract_tests(void) {
     assert(sessions[0].streams[0].wire_type==102 && sessions[0].streams[0].id==77);
     hook_setup_ctx_t setup={0};setup.session=main_session;setup.response=&request;
     cp_media_setup_response(&setup);
-    assert(descriptions[0].type==102 && descriptions[0].id==77);
+    assert(descriptions[0].type==102 && descriptions[0].id==77 && descriptions[0].control_port>0 && descriptions[0].control_port<=65535);
     cp_media_teardown_request((void *)99,&request,0);
     assert(descriptions[0].type==102); /* Other sessions never borrow this alias. */
     cp_media_teardown_request(main_session,&request,0);

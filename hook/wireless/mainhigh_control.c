@@ -1,0 +1,453 @@
+#define _POSIX_C_SOURCE 200809L
+#include "mainhigh_control.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#define RTCP_PT_SYNC       212u /* 0xD4 */
+#define RTCP_PT_RETX_REQ   213u /* 0xD5 */
+#define RTCP_PT_RETX_RESP  214u /* 0xD6 */
+#define MH_PACKET_MAX      2048u
+
+struct retx_slot {
+    int used;
+    uint16_t seq;
+    uint8_t retries;
+    uint64_t last_sent_ns;
+};
+
+struct cp_mainhigh_control {
+    int fd;
+    uint16_t port;
+    uint64_t generation;
+    uint8_t read_key[32];
+    void *jitter;
+    cp_mh_open_fn open_fn;
+    cp_mh_deliver_fn deliver_fn;
+
+    pthread_t thread;
+    int thread_started;
+    pthread_mutex_t lock;
+    volatile int stop_flag;
+
+    struct sockaddr_storage peer_addr;
+    socklen_t peer_len;
+    int peer_valid;
+
+    struct cp_mh_clock_sync clock_sync;
+    struct cp_mh_stats stats;
+
+    int seq_initialized;
+    uint16_t expected_seq;
+    struct retx_slot retx[CP_MH_RETX_SLOTS];
+};
+
+static void mh_erase(void *p, size_t n)
+{
+    volatile uint8_t *b = (volatile uint8_t *)p;
+    while (n--) *b++ = 0;
+}
+
+static uint64_t mh_now_ns(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+static uint16_t be16(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
+}
+
+static uint32_t be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
+}
+
+static uint64_t be64(const uint8_t *p)
+{
+    return ((uint64_t)be32(p) << 32) | (uint64_t)be32(p + 4);
+}
+
+static void clear_retx_seq_locked(struct cp_mainhigh_control *c, uint16_t seq)
+{
+    for (unsigned i = 0; i < CP_MH_RETX_SLOTS; ++i) {
+        if (c->retx[i].used && c->retx[i].seq == seq) {
+            c->retx[i].used = 0;
+        }
+    }
+}
+
+static void prune_old_retx_locked(struct cp_mainhigh_control *c, uint16_t head)
+{
+    for (unsigned i = 0; i < CP_MH_RETX_SLOTS; ++i) {
+        if (!c->retx[i].used) continue;
+        uint16_t age = (uint16_t)(head - c->retx[i].seq);
+        if (age > CP_MH_MAX_JUMP || c->retx[i].retries >= CP_MH_RETX_MAX_RETRIES) {
+            c->retx[i].used = 0;
+        }
+    }
+}
+
+static int track_retx_seq_locked(struct cp_mainhigh_control *c, uint16_t seq, uint64_t now_ns)
+{
+    int free_idx = -1;
+    for (unsigned i = 0; i < CP_MH_RETX_SLOTS; ++i) {
+        if (c->retx[i].used && c->retx[i].seq == seq) {
+            if (c->retx[i].retries >= CP_MH_RETX_MAX_RETRIES) return 0;
+            if (now_ns < c->retx[i].last_sent_ns + CP_MH_RETX_MIN_GAP_NS) return 0;
+            c->retx[i].retries++;
+            c->retx[i].last_sent_ns = now_ns;
+            return 1;
+        }
+        if (!c->retx[i].used && free_idx < 0) free_idx = (int)i;
+    }
+    if (free_idx < 0) free_idx = 0; /* bounded overwrite of oldest slot */
+    c->retx[free_idx].used = 1;
+    c->retx[free_idx].seq = seq;
+    c->retx[free_idx].retries = 1;
+    c->retx[free_idx].last_sent_ns = now_ns;
+    return 1;
+}
+
+int cp_mainhigh_control_handle_packet(cp_mainhigh_control *c,
+                                      const uint8_t *packet, size_t length,
+                                      const void *peer_addr, size_t peer_len,
+                                      uint64_t now_ns)
+{
+    if (!c || !packet || length < 4u || length > MH_PACKET_MAX) {
+        if (c) {
+            pthread_mutex_lock(&c->lock);
+            c->stats.malformed_rx++;
+            pthread_mutex_unlock(&c->lock);
+        }
+        return -1;
+    }
+    /* RTCP version must be 2 (top two bits = 10b). */
+    if ((packet[0] >> 6) != 2u) {
+        pthread_mutex_lock(&c->lock);
+        c->stats.malformed_rx++;
+        pthread_mutex_unlock(&c->lock);
+        return -1;
+    }
+
+    uint8_t pt = packet[1];
+    if (pt == RTCP_PT_SYNC) {
+        if (length < 20u) {
+            pthread_mutex_lock(&c->lock);
+            c->stats.malformed_rx++;
+            pthread_mutex_unlock(&c->lock);
+            return -1;
+        }
+        uint32_t rtp_minus_lat = be32(packet + 4);
+        uint64_t ntp = be64(packet + 8);
+        uint32_t rtp_at_ntp = be32(packet + 16);
+
+        pthread_mutex_lock(&c->lock);
+        c->clock_sync.rtp_minus_latency = rtp_minus_lat;
+        c->clock_sync.ntp_timestamp = ntp;
+        c->clock_sync.rtp_at_ntp = rtp_at_ntp;
+        c->clock_sync.local_monotonic_ns = now_ns;
+        c->clock_sync.sync_packets++;
+        c->clock_sync.valid = 1;
+        c->stats.sync_rx++;
+        if (peer_addr && peer_len > 0 && peer_len <= sizeof(c->peer_addr)) {
+            memcpy(&c->peer_addr, peer_addr, peer_len);
+            c->peer_len = (socklen_t)peer_len;
+            c->peer_valid = 1;
+        }
+        pthread_mutex_unlock(&c->lock);
+        return 0;
+    }
+
+    if (pt == RTCP_PT_RETX_RESP) {
+        /* 4-byte RTCP header + 12-byte RTP header + >=1 byte AU + 16-byte tag + 8-byte nonce */
+        if (length <= 4u + 36u) {
+            pthread_mutex_lock(&c->lock);
+            c->stats.malformed_rx++;
+            pthread_mutex_unlock(&c->lock);
+            return -1;
+        }
+        const uint8_t *rtp = packet + 4;
+        size_t rtp_len = length - 4u;
+        if (rtp[0] != 0x80u) {
+            pthread_mutex_lock(&c->lock);
+            c->stats.malformed_rx++;
+            pthread_mutex_unlock(&c->lock);
+            return -1;
+        }
+        uint16_t seq = be16(rtp + 2);
+        uint32_t ts = be32(rtp + 4);
+        size_t au_len = rtp_len - 36u;
+        uint8_t plain[MH_PACKET_MAX];
+        uint8_t key_copy[32];
+        void *jitter = NULL;
+        cp_mh_open_fn open_fn = NULL;
+        cp_mh_deliver_fn deliver_fn = NULL;
+
+        pthread_mutex_lock(&c->lock);
+        if (c->stop_flag) {
+            pthread_mutex_unlock(&c->lock);
+            return -1;
+        }
+        memcpy(key_copy, c->read_key, sizeof(key_copy));
+        jitter = c->jitter;
+        open_fn = c->open_fn;
+        deliver_fn = c->deliver_fn;
+        pthread_mutex_unlock(&c->lock);
+
+        if (!open_fn || !deliver_fn) {
+            mh_erase(key_copy, sizeof(key_copy));
+            return -1;
+        }
+        int err = open_fn(key_copy, rtp + rtp_len - 8u, rtp + 4u, 8u,
+                          rtp + 12u, au_len, rtp + rtp_len - 24u, plain);
+        mh_erase(key_copy, sizeof(key_copy));
+        if (err != 0) {
+            mh_erase(plain, au_len);
+            pthread_mutex_lock(&c->lock);
+            c->stats.retx_auth_fail++;
+            pthread_mutex_unlock(&c->lock);
+            return -1;
+        }
+
+        /* Deliver AU without holding ctrl lock (audio_queue has its own rx_lock). */
+        int derr = deliver_fn(jitter, ts, plain, au_len);
+        mh_erase(plain, au_len);
+
+        pthread_mutex_lock(&c->lock);
+        clear_retx_seq_locked(c, seq);
+        c->stats.retx_resp_rx++;
+        pthread_mutex_unlock(&c->lock);
+        return derr;
+    }
+
+    pthread_mutex_lock(&c->lock);
+    c->stats.malformed_rx++;
+    pthread_mutex_unlock(&c->lock);
+    return -1;
+}
+
+static void *control_worker(void *arg)
+{
+    struct cp_mainhigh_control *c = (struct cp_mainhigh_control *)arg;
+    uint8_t buf[MH_PACKET_MAX];
+    while (!c->stop_flag) {
+        struct sockaddr_storage from;
+        socklen_t from_len = sizeof(from);
+        ssize_t n = recvfrom(c->fd, buf, sizeof(buf), 0,
+                             (struct sockaddr *)&from, &from_len);
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+            break;
+        }
+        if (c->stop_flag) break;
+        (void)cp_mainhigh_control_handle_packet(c, buf, (size_t)n,
+                                                &from, (size_t)from_len,
+                                                mh_now_ns());
+    }
+    mh_erase(buf, sizeof(buf));
+    return NULL;
+}
+
+cp_mainhigh_control *cp_mainhigh_control_create(
+    uint64_t stream_generation,
+    const uint8_t read_key[32],
+    void *jitter,
+    cp_mh_open_fn open_fn,
+    cp_mh_deliver_fn deliver_fn)
+{
+    if (!read_key || !open_fn || !deliver_fn) return NULL;
+    struct cp_mainhigh_control *c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    c->fd = -1;
+    c->generation = stream_generation;
+    memcpy(c->read_key, read_key, sizeof(c->read_key));
+    c->jitter = jitter;
+    c->open_fn = open_fn;
+    c->deliver_fn = deliver_fn;
+    if (pthread_mutex_init(&c->lock, NULL) != 0) {
+        mh_erase(c, sizeof(*c));
+        free(c);
+        return NULL;
+    }
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) goto fail;
+    int one = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = 100000; /* 100ms recv poll so destroy joins cleanly */
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) {
+        close(fd);
+        goto fail;
+    }
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = 0;
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        goto fail;
+    }
+    socklen_t alen = sizeof(addr);
+    if (getsockname(fd, (struct sockaddr *)&addr, &alen) != 0 || addr.sin_port == 0) {
+        close(fd);
+        goto fail;
+    }
+    c->fd = fd;
+    c->port = ntohs(addr.sin_port);
+
+    if (pthread_create(&c->thread, NULL, control_worker, c) != 0) {
+        close(c->fd);
+        c->fd = -1;
+        goto fail;
+    }
+    c->thread_started = 1;
+    return c;
+
+fail:
+    pthread_mutex_destroy(&c->lock);
+    mh_erase(c, sizeof(*c));
+    free(c);
+    return NULL;
+}
+
+void cp_mainhigh_control_destroy(cp_mainhigh_control *c)
+{
+    if (!c) return;
+    pthread_mutex_lock(&c->lock);
+    c->stop_flag = 1;
+    int fd = c->fd;
+    pthread_mutex_unlock(&c->lock);
+
+    if (fd >= 0) {
+        (void)shutdown(fd, SHUT_RDWR);
+    }
+    if (c->thread_started) {
+        (void)pthread_join(c->thread, NULL);
+        c->thread_started = 0;
+    }
+    if (c->fd >= 0) {
+        close(c->fd);
+        c->fd = -1;
+    }
+    pthread_mutex_destroy(&c->lock);
+    mh_erase(c, sizeof(*c));
+    free(c);
+}
+
+uint16_t cp_mainhigh_control_port(const cp_mainhigh_control *c)
+{
+    return c ? c->port : 0;
+}
+
+void cp_mainhigh_control_on_rtp_seq(cp_mainhigh_control *c, uint16_t seq, uint64_t now_ns)
+{
+    if (!c) return;
+    uint16_t req_first = 0;
+    uint16_t req_count = 0;
+    struct sockaddr_storage peer;
+    socklen_t peer_len = 0;
+    int fd = -1;
+
+    pthread_mutex_lock(&c->lock);
+    if (c->stop_flag) {
+        pthread_mutex_unlock(&c->lock);
+        return;
+    }
+    if (!c->seq_initialized) {
+        c->seq_initialized = 1;
+        c->expected_seq = (uint16_t)(seq + 1u);
+        pthread_mutex_unlock(&c->lock);
+        return;
+    }
+
+    int16_t delta = (int16_t)(seq - c->expected_seq);
+    if (delta == 0) {
+        c->expected_seq = (uint16_t)(seq + 1u);
+        clear_retx_seq_locked(c, seq);
+        prune_old_retx_locked(c, c->expected_seq);
+        pthread_mutex_unlock(&c->lock);
+        return;
+    }
+    if (delta < 0) {
+        /* Late/reordered packet arrived; clear from pending retransmit table. */
+        clear_retx_seq_locked(c, seq);
+        pthread_mutex_unlock(&c->lock);
+        return;
+    }
+    if ((uint16_t)delta > CP_MH_MAX_JUMP) {
+        /* Discontinuity/seek: resync cleanly without flooding retransmit requests. */
+        memset(c->retx, 0, sizeof(c->retx));
+        c->expected_seq = (uint16_t)(seq + 1u);
+        pthread_mutex_unlock(&c->lock);
+        return;
+    }
+
+    /* Small forward gap: request bounded contiguous range [first, first+count). */
+    uint16_t missing = (uint16_t)delta;
+    if (missing > CP_MH_RETX_MAX_COUNT) missing = (uint16_t)CP_MH_RETX_MAX_COUNT;
+    uint16_t start_seq = c->expected_seq;
+    c->expected_seq = (uint16_t)(seq + 1u);
+    prune_old_retx_locked(c, c->expected_seq);
+
+    if (c->peer_valid && c->fd >= 0) {
+        uint16_t actual_count = 0;
+        for (uint16_t i = 0; i < missing; ++i) {
+            uint16_t s = (uint16_t)(start_seq + i);
+            if (track_retx_seq_locked(c, s, now_ns)) {
+                if (actual_count == 0) req_first = s;
+                actual_count++;
+            } else if (actual_count > 0) {
+                break;
+            }
+        }
+        if (actual_count > 0) {
+            req_count = actual_count;
+            peer = c->peer_addr;
+            peer_len = c->peer_len;
+            fd = c->fd;
+            c->stats.retx_req_tx++;
+        }
+    }
+    pthread_mutex_unlock(&c->lock);
+
+    if (req_count > 0 && fd >= 0) {
+        uint8_t pkt[8];
+        pkt[0] = 0x80u;
+        pkt[1] = RTCP_PT_RETX_REQ;
+        pkt[2] = 0x00u;
+        pkt[3] = 0x01u;
+        pkt[4] = (uint8_t)(req_first >> 8);
+        pkt[5] = (uint8_t)(req_first & 0xFFu);
+        pkt[6] = (uint8_t)(req_count >> 8);
+        pkt[7] = (uint8_t)(req_count & 0xFFu);
+        (void)sendto(fd, pkt, sizeof(pkt), MSG_DONTWAIT,
+                     (const struct sockaddr *)&peer, peer_len);
+    }
+}
+
+void cp_mainhigh_control_snapshot(cp_mainhigh_control *c,
+                                  struct cp_mh_clock_sync *sync_out,
+                                  struct cp_mh_stats *stats_out)
+{
+    if (!c) return;
+    pthread_mutex_lock(&c->lock);
+    if (sync_out) *sync_out = c->clock_sync;
+    if (stats_out) *stats_out = c->stats;
+    pthread_mutex_unlock(&c->lock);
+}
