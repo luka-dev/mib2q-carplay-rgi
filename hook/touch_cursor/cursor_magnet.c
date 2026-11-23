@@ -499,18 +499,18 @@ static pthread_t        g_mtid;
 static bool             g_mthread = false;
 static bool             g_mstop = false;
 static bool             g_mactive = false;
-static bool             g_menabled = false;      /* OFF by default; opt-in via MMI settings */
+static bool             g_menabled = true;       /* ON by default; toggleable via MMI settings */
 static bool             g_mscreen_ready = false;
 static bool             g_mscreen_probed = false;
 
 static bool read_magnet_setting_file(void) {
     FILE *f = fopen("/tmp/carplay_settings", "r");
-    if (!f) return false;
+    if (!f) return true;
     char line[128];
-    bool enabled = false;
+    bool enabled = true;
     while (fgets(line, sizeof(line), f)) {
         if (strncmp(line, "cursor_magnet=", 14) == 0) {
-            enabled = (line[14] == '1');
+            enabled = (line[14] != '0');
             break;
         }
     }

@@ -35,8 +35,8 @@ Both outputs land in `build/touch-cursor/`. The default build remains on the exi
 ### 2-tier iPadOS magnetism (`PadGestures` + `hook/touch_cursor/cursor_magnet.c`)
 
 - **Tier 1 (always ON, 0 ms, zero-allocation):** Precomputed exact iOS 26.6.2 CarPlay Dock coordinates on `1024 × 480` (`cx = 52` LHD / `971` RHD; 3 app icons `cy = 166, 240, 314`; Home button `cy = 427`) with **Directional Breakaway** (moving away from icon center immediately drops pull to 0) and **Auto-Escape** (quick direction reversal suppresses snapping for 1.5 s so the user never fights a rubber band).
-- **Tier 2 (`cursor_magnet.c`, OFF by default — opt-in checkbox `"Cursor Snapping"` in MMI CarPlay Settings):**
-  - Persisted via `KEY_CURSOR_MAGNET = 1009` (`cursor_magnet=0|1` in `/tmp/carplay_settings`) and toggled live via `CMD_CURSOR_MAGNET (0x011E)`. When OFF, `libscreen.so.1` readback is never initialized (**0% CPU, 0 RAM**).
+- **Tier 2 (`cursor_magnet.c`, ON by default — toggleable OFF via `"Cursor Snapping"` in MMI CarPlay Settings):**
+  - Persisted via `KEY_CURSOR_MAGNET = 1009` (`cursor_magnet=1|0` in `/tmp/carplay_settings`) and toggled live via `CMD_CURSOR_MAGNET (0x011E)`. When switched OFF, CV scanning sleeps at **0% CPU** (lazy Screen init).
   - When enabled and cursor is visible, captures Display 4 downscaled to `128 × 60` (`30 KB`, L1-cache resident) via `screen_read_display()` at `<= 4 Hz`.
   - **Static early-exit:** 64-sample FNV-1a fingerprint skips CV completely (`~0.2 µs`) whenever the screen is unchanged.
   - **ARMv7 NEON SIMD forward-difference gradient** (`vld4.8` / `vabd.u8` / `vmax.u8` / `vqadd.u8` / `vst1.8`, 3 loads per 8 pixels) + generation-stamped `vis_gen` (zero `memset`, zero `malloc`) runs in **`~36–85 µs` (`0.04–0.085 ms`)** per changed frame.

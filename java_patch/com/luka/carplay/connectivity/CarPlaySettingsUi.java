@@ -108,7 +108,7 @@ public final class CarPlaySettingsUi {
 
     public static final int CURSOR_MAGNET_OFF = 0;
     public static final int CURSOR_MAGNET_ON = 1;
-    public static final int CURSOR_MAGNET_DEFAULT = CURSOR_MAGNET_OFF;
+    public static final int CURSOR_MAGNET_DEFAULT = CURSOR_MAGNET_ON;
 
     public static final String SETTINGS_FILE = "/tmp/carplay_settings"; // hook/audio/audio_hook.h (SPA_SETTINGS_FILE)
 
@@ -490,7 +490,7 @@ public final class CarPlaySettingsUi {
         Log.i(TAG, "selected rgi_far " + mode);
     }
 
-    /** The user toggled Cursor Snapping (Tier 2 CV magnetism: 0=Off default, 1=On). */
+    /** The user toggled Cursor Snapping (Tier 2 CV magnetism: 1=On default, 0=Off). */
     public static void selectCursorMagnet(int enable) {
         if (enable != CURSOR_MAGNET_OFF && enable != CURSOR_MAGNET_ON) return;
         currentCursorMagnet = enable;
@@ -1126,7 +1126,7 @@ public final class CarPlaySettingsUi {
             menu.addWithPosition(rgiFarItem, pos++);
             rgiFarMenuItem = rgiFarItem;
 
-            // Row 8 (touch-cursor build only): Cursor Snapping (Tier 2 CV magnetism, OFF by default)
+            // Row 8 (touch-cursor build only): Cursor Snapping (Tier 2 CV magnetism, ON by default)
             if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
                 MenuItemController cursorMagnetItem = createCheckboxItem(terminal, MODEL_CURSOR_MAGNET,
                     TEXT_CURSOR_MAGNET, TEXT_CURSOR_MAGNET_HINT, INTERNAL_ID_CURSOR_MAGNET);

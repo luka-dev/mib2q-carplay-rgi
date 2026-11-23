@@ -62,7 +62,7 @@ public final class PadGestures {
     private double filtDx, filtDy, filtSpeed;
     private double lastStepDx, lastStepDy;
     private long lastMoveTime, magnetEscapeUntil;
-    private boolean cvMagnetEnabled;
+    private boolean cvMagnetEnabled = true;
 
     /* 2-finger tracking state. */
     private int originX, originY, startPadX, startPadY;

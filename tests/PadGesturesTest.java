@@ -207,18 +207,13 @@ public final class PadGesturesTest implements PadGestures.Output {
         check(p.knobDown() && p.knobUp(), "dock knob click");
         check(t.events.get(0)[1] == mx && t.events.get(0)[2] == my, "knob click drifted from magnet");
 
-        /* Dynamic CV target magnetism (Tier 2): OFF by default, strictly inside-only when enabled,
-         * plus Directional Breakaway & Auto-Escape on reversal (never fight the magnet!). */
+        /* Dynamic CV target magnetism (Tier 2): ON by default (toggleable OFF in MMI settings),
+         * strictly inside-only, plus Directional Breakaway & Auto-Escape on reversal. */
         PadGesturesTest t2 = new PadGesturesTest();
         PadGestures p2 = new PadGestures(1024, 480, 1024, false, t2);
-        check(!p2.isCvMagnetEnabled(), "Tier 2 CV magnetism must be OFF by default");
+        check(p2.isCvMagnetEnabled(), "Tier 2 CV magnetism must be ON by default");
         p2.setDynamicTargets(new int[]{524, 246, 40, 24}, 1);
-        check(!p2.magnetActive(), "Tier 2 engaged while disabled");
-
-        /* Enable Tier 2 via MMI setting -> engages strictly inside target bounds. */
-        p2.setCvMagnetEnabled(true);
-        p2.setDynamicTargets(new int[]{524, 246, 40, 24}, 1);
-        check(p2.magnetActive(), "Tier 2 dynamic target did not engage when enabled");
+        check(p2.magnetActive(), "Tier 2 dynamic target did not engage by default");
         check(p2.x() > 512 && p2.x() <= 524 && p2.y() > 240 && p2.y() <= 246, "Tier 2 pull wrong");
         check(p2.magnetWidth() == 86 && p2.magnetHeight() == 54, "Tier 2 morph dimensions wrong");
 
