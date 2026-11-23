@@ -20,7 +20,9 @@ package com.luka.carplay.connectivity;
 
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.core.AltScreenModule;
+import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.framework.Log;
+import com.luka.carplay.input.CursorPad;
 import com.luka.carplay.rgd.RouteGuidance;
 import com.luka.carplay.tone.SoundControlUi;
 import de.audi.atip.base.IFrameworkAccess;
@@ -70,6 +72,7 @@ public final class CarPlaySettingsUi {
     /* 1007 is reserved for rgi_vc (see the header).  Sound -> "Sound processing": the amplifier takes the command and forgets
      * it over a power cycle, and the stock tone app keeps no copy, so the choice lives here. */
     private static final int KEY_SOUND_PROCESSING = 1008;
+    private static final int KEY_CURSOR_MAGNET    = 1009;
 
     public static final int LEVEL_OFF = 0;
     public static final int LEVEL_NORMAL = 1;
@@ -103,39 +106,46 @@ public final class CarPlaySettingsUi {
     public static final int RGI_FAR_STRAIGHT = 1;
     public static final int RGI_FAR_DEFAULT = RGI_FAR_NEXT;
 
+    public static final int CURSOR_MAGNET_OFF = 0;
+    public static final int CURSOR_MAGNET_ON = 1;
+    public static final int CURSOR_MAGNET_DEFAULT = CURSOR_MAGNET_OFF;
+
     public static final String SETTINGS_FILE = "/tmp/carplay_settings"; // hook/audio/audio_hook.h (SPA_SETTINGS_FILE)
 
-    public static final int MODEL_SPATIAL     = 2500500;       // module 25, index 500
-    public static final int MODEL_UPMIX       = 2500501;       // module 25, index 501
-    public static final int MODEL_ALTSCREEN   = 2500502;       // module 25, index 502
-    public static final int MODEL_ALT_URL     = 2500503;       // module 25, index 503
-    public static final int MODEL_ALT_LAYOUT  = 2500504;       // module 25, index 504
-    public static final int MODEL_RGI_ENABLED = 2500505;       // module 25, index 505
-    public static final int MODEL_RGI_FAR     = 2500506;       // module 25, index 506
+    public static final int MODEL_SPATIAL       = 2500500;     // module 25, index 500
+    public static final int MODEL_UPMIX         = 2500501;     // module 25, index 501
+    public static final int MODEL_ALTSCREEN     = 2500502;     // module 25, index 502
+    public static final int MODEL_ALT_URL       = 2500503;     // module 25, index 503
+    public static final int MODEL_ALT_LAYOUT    = 2500504;     // module 25, index 504
+    public static final int MODEL_RGI_ENABLED   = 2500505;     // module 25, index 505
+    public static final int MODEL_RGI_FAR       = 2500506;     // module 25, index 506
+    public static final int MODEL_CURSOR_MAGNET = 2500507;     // module 25, index 507
 
-    private static final int INDEX_SPATIAL     = MODEL_SPATIAL % 100000;
-    private static final int INDEX_UPMIX       = MODEL_UPMIX % 100000;
-    private static final int INDEX_ALTSCREEN   = MODEL_ALTSCREEN % 100000;
-    private static final int INDEX_ALT_URL     = MODEL_ALT_URL % 100000;
-    private static final int INDEX_ALT_LAYOUT  = MODEL_ALT_LAYOUT % 100000;
-    private static final int INDEX_RGI_ENABLED = MODEL_RGI_ENABLED % 100000;
-    private static final int INDEX_RGI_FAR     = MODEL_RGI_FAR % 100000;
+    private static final int INDEX_SPATIAL       = MODEL_SPATIAL % 100000;
+    private static final int INDEX_UPMIX         = MODEL_UPMIX % 100000;
+    private static final int INDEX_ALTSCREEN     = MODEL_ALTSCREEN % 100000;
+    private static final int INDEX_ALT_URL       = MODEL_ALT_URL % 100000;
+    private static final int INDEX_ALT_LAYOUT    = MODEL_ALT_LAYOUT % 100000;
+    private static final int INDEX_RGI_ENABLED   = MODEL_RGI_ENABLED % 100000;
+    private static final int INDEX_RGI_FAR       = MODEL_RGI_FAR % 100000;
+    private static final int INDEX_CURSOR_MAGNET = MODEL_CURSOR_MAGNET % 100000;
 
     private static final int DRAWER_CM_OPT        = 2500001;
     private static final int SCREEN_ABOUT_CARPLAY = 2500140;
     private static final int EVENT_ABOUT_CARPLAY  = 2500228; // SMEventConnectivity.RD_CM_OPT_ABOUT_CAR_PLAY
     private static final int EVENT_WLAN_SETTINGS  = 2500073; // SMEventConnectivity.RD_CM_OPT_WLAN_SETTINGS
 
-    private static final int INTERNAL_ID_OPT_CARPLAY = 2500271;
-    private static final int INTERNAL_ID_SPATIAL     = 2509910;
-    private static final int INTERNAL_ID_UPMIX       = 2509911;
-    private static final int INTERNAL_ID_ALTSCREEN   = 2509912;
-    private static final int INTERNAL_ID_ALT_LAYOUT  = 2509913;
-    private static final int INTERNAL_ID_RGI_ENABLED = 2509914;
-    private static final int INTERNAL_ID_ALT_URL     = 2509915;
-    private static final int INTERNAL_ID_RGI_FAR     = 2509916;
+    private static final int INTERNAL_ID_OPT_CARPLAY   = 2500271;
+    private static final int INTERNAL_ID_SPATIAL       = 2509910;
+    private static final int INTERNAL_ID_UPMIX         = 2509911;
+    private static final int INTERNAL_ID_ALTSCREEN     = 2509912;
+    private static final int INTERNAL_ID_ALT_LAYOUT    = 2509913;
+    private static final int INTERNAL_ID_RGI_ENABLED   = 2509914;
+    private static final int INTERNAL_ID_ALT_URL       = 2509915;
+    private static final int INTERNAL_ID_RGI_FAR       = 2509916;
+    private static final int INTERNAL_ID_CURSOR_MAGNET = 2509917;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1524 (text ids 2501500..2501524)
+    // HMIConnectivityEvoHigh string table slots 1500..1526 (text ids 2501500..2501526)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -161,6 +171,8 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_RGI_FAR_NEXT           = 2501522;
     public static final int TEXT_RGI_FAR_STRAIGHT       = 2501523;
     public static final int TEXT_RGI_FAR_HINT           = 2501524;
+    public static final int TEXT_CURSOR_MAGNET          = 2501525;
+    public static final int TEXT_CURSOR_MAGNET_HINT     = 2501526;
 
     private static final String[] FALLBACK_TEXTS = new String[]{
         "CarPlay settings",
@@ -187,7 +199,9 @@ public final class CarPlaySettingsUi {
         "Guidance Maneuver Preview",
         "Always next maneuver",
         "Follow road when far",
-        "Show the next turn in advance, or a straight arrow until you get closer"
+        "Show the next turn in advance, or a straight arrow until you get closer",
+        "Cursor Snapping",
+        "Gently snap the touchpad cursor onto CarPlay buttons and icons"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -202,6 +216,7 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel altLayoutModel;
     private static volatile ChoiceModel rgiEnabledModel;
     private static volatile ChoiceModel rgiFarModel;
+    private static volatile ChoiceModel cursorMagnetModel;
 
     private static volatile MenuItemController spatialMenuItem;
     private static volatile MenuItemController upmixMenuItem;
@@ -209,21 +224,23 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController altUrlMenuItem;
     private static volatile MenuItemController rgiFarMenuItem;
 
-    private static volatile int pendingSpatial    = SPATIAL_DEFAULT;
-    private static volatile int pendingUpmixChoice = CHOICE_NORMAL;
-    private static volatile int pendingAltScreen  = ALTSCREEN_DEFAULT;
-    private static volatile int pendingAltUrl     = ALT_URL_DEFAULT;
-    private static volatile int pendingAltLayout  = ALT_LAYOUT_DEFAULT;
-    private static volatile int pendingRgiEnabled = RGI_ENABLED_DEFAULT;
-    private static volatile int pendingRgiFar     = RGI_FAR_DEFAULT;
+    private static volatile int pendingSpatial      = SPATIAL_DEFAULT;
+    private static volatile int pendingUpmixChoice  = CHOICE_NORMAL;
+    private static volatile int pendingAltScreen    = ALTSCREEN_DEFAULT;
+    private static volatile int pendingAltUrl       = ALT_URL_DEFAULT;
+    private static volatile int pendingAltLayout    = ALT_LAYOUT_DEFAULT;
+    private static volatile int pendingRgiEnabled   = RGI_ENABLED_DEFAULT;
+    private static volatile int pendingRgiFar       = RGI_FAR_DEFAULT;
+    private static volatile int pendingCursorMagnet = CURSOR_MAGNET_DEFAULT;
 
-    private static volatile int currentSpatial    = SPATIAL_DEFAULT;
-    private static volatile int currentLevel      = LEVEL_NORMAL;
-    private static volatile int currentAltScreen  = ALTSCREEN_DEFAULT;
-    private static volatile int currentAltUrl     = ALT_URL_DEFAULT;
-    private static volatile int currentAltLayout  = ALT_LAYOUT_DEFAULT;
-    private static volatile int currentRgiEnabled = RGI_ENABLED_DEFAULT;
-    private static volatile int currentRgiFar     = RGI_FAR_DEFAULT;
+    private static volatile int currentSpatial      = SPATIAL_DEFAULT;
+    private static volatile int currentLevel        = LEVEL_NORMAL;
+    private static volatile int currentAltScreen    = ALTSCREEN_DEFAULT;
+    private static volatile int currentAltUrl       = ALT_URL_DEFAULT;
+    private static volatile int currentAltLayout    = ALT_LAYOUT_DEFAULT;
+    private static volatile int currentRgiEnabled   = RGI_ENABLED_DEFAULT;
+    private static volatile int currentRgiFar       = RGI_FAR_DEFAULT;
+    private static volatile int currentCursorMagnet = CURSOR_MAGNET_DEFAULT;
 
     private CarPlaySettingsUi() {}
 
@@ -314,6 +331,15 @@ public final class CarPlaySettingsUi {
         return currentRgiFar == RGI_FAR_STRAIGHT;
     }
 
+    public static boolean isCursorMagnetEnabled() {
+        return currentCursorMagnet == CURSOR_MAGNET_ON;
+    }
+
+    public static boolean sendCursorMagnetToHook() {
+        return CarplayBus.getInstance().sendBinary(
+            CarplayBus.CMD_CURSOR_MAGNET, new byte[]{(byte) currentCursorMagnet});
+    }
+
     /** Send active AltScreen enable, URL policy, and card placement to the C hook. */
     public static boolean sendAltConfigToHook() {
         byte[] payload = new byte[]{
@@ -337,6 +363,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_ENABLED);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR);
                 FlushValuesDict.register(NAMESPACE, KEY_SOUND_PROCESSING);
+                FlushValuesDict.register(NAMESPACE, KEY_CURSOR_MAGNET);
             } catch (Throwable t) {
                 Log.w(TAG, "flush key not registered: " + t);
             }
@@ -359,6 +386,7 @@ public final class CarPlaySettingsUi {
             currentAltLayout = readBounded(KEY_ALT_LAYOUT, ALT_LAYOUT_DEFAULT, 0, 2);
             currentRgiEnabled = readBounded(KEY_RGI_ENABLED, RGI_ENABLED_DEFAULT, 0, 1);
             currentRgiFar = readBounded(KEY_RGI_FAR, RGI_FAR_DEFAULT, 0, 1);
+            currentCursorMagnet = readBounded(KEY_CURSOR_MAGNET, CURSOR_MAGNET_DEFAULT, 0, 1);
             writeSettingsFile();
             show(currentSpatial, levelToChoice(currentLevel));
             showAltScreen(currentAltScreen);
@@ -366,12 +394,18 @@ public final class CarPlaySettingsUi {
             showAltLayout(currentAltLayout);
             showRgiEnabled(currentRgiEnabled);
             showRgiFar(currentRgiFar);
+            showCursorMagnet(currentCursorMagnet);
+            if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
+                CursorPad.setCvMagnetEnabled(currentCursorMagnet == CURSOR_MAGNET_ON);
+                sendCursorMagnetToHook();
+            }
             syncMenuEnabledStates();
             sendAltConfigToHook();
             Log.i(TAG, "boot level=" + currentLevel + " (choice=" + levelToChoice(currentLevel)
                 + "), spatial=" + currentSpatial + ", altscreen=" + currentAltScreen
                 + ", alt_url=" + currentAltUrl + ", alt_layout=" + currentAltLayout
-                + ", rgi=" + currentRgiEnabled + ", rgi_far=" + currentRgiFar);
+                + ", rgi=" + currentRgiEnabled + ", rgi_far=" + currentRgiFar
+                + ", cursor_magnet=" + currentCursorMagnet);
         } catch (Throwable t) {
             Log.w(TAG, "boot failed: " + t);
         }
@@ -454,6 +488,17 @@ public final class CarPlaySettingsUi {
         writeSettingsFile();
         RouteGuidance.onRgiSettingsChanged();
         Log.i(TAG, "selected rgi_far " + mode);
+    }
+
+    /** The user toggled Cursor Snapping (Tier 2 CV magnetism: 0=Off default, 1=On). */
+    public static void selectCursorMagnet(int enable) {
+        if (enable != CURSOR_MAGNET_OFF && enable != CURSOR_MAGNET_ON) return;
+        currentCursorMagnet = enable;
+        storeKey(KEY_CURSOR_MAGNET, enable);
+        writeSettingsFile();
+        CursorPad.setCvMagnetEnabled(enable == CURSOR_MAGNET_ON);
+        boolean sent = sendCursorMagnetToHook();
+        Log.i(TAG, "selected cursor_magnet " + enable + (sent ? "" : " (bus down)"));
     }
 
     static void syncMenuEnabledStates() {
@@ -562,7 +607,8 @@ public final class CarPlaySettingsUi {
         try {
             out = new FileOutputStream(SETTINGS_FILE);
             String content = formatSettings(currentSpatial, currentLevel, currentAltScreen,
-                currentAltUrl, currentAltLayout, currentRgiEnabled, currentRgiFar);
+                currentAltUrl, currentAltLayout, currentRgiEnabled, currentRgiFar)
+                + "cursor_magnet=" + currentCursorMagnet + "\n";
             out.write(content.getBytes("UTF-8"));
         } catch (Throwable t) {
             Log.w(TAG, "cannot write " + SETTINGS_FILE + ": " + t);
@@ -652,14 +698,23 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
+    public static void showCursorMagnet(int enable) {
+        try {
+            int v = enable != 0 ? 1 : 0;
+            pendingCursorMagnet = v;
+            ChoiceModel m = cursorMagnetModel;
+            if (m != null) m.setValue(v);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
     static final class Bank extends ConnectivityModelBank {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
-            MODEL_ALT_LAYOUT, MODEL_RGI_ENABLED, MODEL_RGI_FAR
+            MODEL_ALT_LAYOUT, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_CURSOR_MAGNET
         };
 
         Bank() {
-            int need = INDEX_RGI_FAR + 1;
+            int need = INDEX_CURSOR_MAGNET + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -795,6 +850,23 @@ public final class CarPlaySettingsUi {
                 rgiFarModel = m;
                 return;
             }
+            if (i == INDEX_CURSOR_MAGNET) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_CURSOR_MAGNET);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = value != 0 ? 1 : 0;
+                            m.setValue(v);
+                            selectCursorMagnet(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(pendingCursorMagnet);
+                this.models[i] = m;
+                cursorMagnetModel = m;
+                return;
+            }
             super.createModel(i);
         }
     }
@@ -827,7 +899,7 @@ public final class CarPlaySettingsUi {
 
         public String getText(int id) {
             String s = super.getText(id);
-            if ((s == null || s.length() == 0) && id >= TEXT_TITLE && id <= TEXT_RGI_FAR_HINT) {
+            if ((s == null || s.length() == 0) && id >= TEXT_TITLE && id <= TEXT_CURSOR_MAGNET_HINT) {
                 return FALLBACK_TEXTS[id - TEXT_TITLE];
             }
             return s;
@@ -835,7 +907,7 @@ public final class CarPlaySettingsUi {
 
         public int getTextStatus(int id) {
             int st = super.getTextStatus(id);
-            if (st == 0 && id >= TEXT_TITLE && id <= TEXT_RGI_FAR_HINT) {
+            if (st == 0 && id >= TEXT_TITLE && id <= TEXT_CURSOR_MAGNET_HINT) {
                 return 8;
             }
             return st;
@@ -1053,6 +1125,14 @@ public final class CarPlaySettingsUi {
             registerScreenView(screen, MODEL_RGI_FAR, rgiFarItem);
             menu.addWithPosition(rgiFarItem, pos++);
             rgiFarMenuItem = rgiFarItem;
+
+            // Row 8 (touch-cursor build only): Cursor Snapping (Tier 2 CV magnetism, OFF by default)
+            if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
+                MenuItemController cursorMagnetItem = createCheckboxItem(terminal, MODEL_CURSOR_MAGNET,
+                    TEXT_CURSOR_MAGNET, TEXT_CURSOR_MAGNET_HINT, INTERNAL_ID_CURSOR_MAGNET);
+                registerScreenView(screen, MODEL_CURSOR_MAGNET, cursorMagnetItem);
+                menu.addWithPosition(cursorMagnetItem, pos++);
+            }
 
             syncAudioRowsEnabledState();
             syncMenuEnabledStates();

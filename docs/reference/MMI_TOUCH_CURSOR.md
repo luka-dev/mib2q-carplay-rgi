@@ -26,13 +26,13 @@ Both outputs land in `build/touch-cursor/`. The default build remains on the exi
 
 ### 2-tier iPadOS magnetism (`PadGestures` + `hook/touch_cursor/cursor_magnet.c`)
 
-- **Tier 1 (0 ms, zero-allocation, always active):** Precomputed exact iOS 26.6.2 CarPlay Dock coordinates on `1024 × 480` (`cx = 52` LHD / `971` RHD; 3 app icons `cy = 166, 240, 314`; Home button `cy = 427`).
-- **Tier 2 (`cursor_magnet.c`, active only while cursor is visible):**
-  - Captures Display 4 downscaled to `128 × 60` (`30 KB`, 4× less DRAM bandwidth than `256 × 120`, fits inside Cortex-A9's 32 KB L1 data cache) via `screen_read_display()` at `<= 4 Hz`.
+- **Tier 1 (always ON, 0 ms, zero-allocation):** Precomputed exact iOS 26.6.2 CarPlay Dock coordinates on `1024 × 480` (`cx = 52` LHD / `971` RHD; 3 app icons `cy = 166, 240, 314`; Home button `cy = 427`) with **Directional Breakaway** (moving away from icon center immediately drops pull to 0) and **Auto-Escape** (quick direction reversal suppresses snapping for 1.5 s so the user never fights a rubber band).
+- **Tier 2 (`cursor_magnet.c`, OFF by default — opt-in checkbox `"Cursor Snapping"` in MMI CarPlay Settings):**
+  - Persisted via `KEY_CURSOR_MAGNET = 1009` (`cursor_magnet=0|1` in `/tmp/carplay_settings`) and toggled live via `CMD_CURSOR_MAGNET (0x011E)`. When OFF, `libscreen.so.1` readback is never initialized (**0% CPU, 0 RAM**).
+  - When enabled and cursor is visible, captures Display 4 downscaled to `128 × 60` (`30 KB`, L1-cache resident) via `screen_read_display()` at `<= 4 Hz`.
   - **Static early-exit:** 64-sample FNV-1a fingerprint skips CV completely (`~0.2 µs`) whenever the screen is unchanged.
   - **ARMv7 NEON SIMD forward-difference gradient** (`vld4.8` / `vabd.u8` / `vmax.u8` / `vqadd.u8` / `vst1.8`, 3 loads per 8 pixels) + generation-stamped `vis_gen` (zero `memset`, zero `malloc`) runs in **`~36–85 µs` (`0.04–0.085 ms`)** per changed frame.
-  - **Map-safe filtering:** Axis-aligned rounded-box border coverage rejects diagonal roads, rivers, and map polygons while locking CarPlay icons and floating Maps pills (`Q Search`, etc.); a 2-frame temporal stability filter drops moving map features when driving/panning while keeping fixed HUD buttons magnetized.
-  - Publishes compact `EVT_CURSOR_TARGETS (0x0044)` frames over `CarplayBus`. Magnetism is velocity-gated (`speed <= 480 u/s`, gentle `0.42` pull on Tier 2) and disabled during fast swipes, knob drags, and 2-finger gestures so it never traps the pointer.
+  - **Map-safe & zero-fight filtering:** Strict 4-sided border check (`>= 62%`), exterior halo cleanliness (`<= 42%`), HUD-perimeter-only gate on maps/photos/video, 2-frame temporal stability, strictly inside-only capture (no exterior bleed), gentle `0.28` pull + Directional Breakaway + Auto-Escape.
 
 ### Validation
 

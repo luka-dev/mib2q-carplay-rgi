@@ -499,6 +499,24 @@ static pthread_t        g_mtid;
 static bool             g_mthread = false;
 static bool             g_mstop = false;
 static bool             g_mactive = false;
+static bool             g_menabled = false;      /* OFF by default; opt-in via MMI settings */
+static bool             g_mscreen_ready = false;
+static bool             g_mscreen_probed = false;
+
+static bool read_magnet_setting_file(void) {
+    FILE *f = fopen("/tmp/carplay_settings", "r");
+    if (!f) return false;
+    char line[128];
+    bool enabled = false;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "cursor_magnet=", 14) == 0) {
+            enabled = (line[14] == '1');
+            break;
+        }
+    }
+    fclose(f);
+    return enabled;
+}
 
 static bool mag_init_screen(void) {
     g_mlib = dlopen("libscreen.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -573,14 +591,27 @@ static void *magnet_thread(void *arg) {
 
     for (;;) {
         pthread_mutex_lock(&g_mlock);
-        while (!g_mstop && !g_mactive) {
+        while (!g_mstop && (!g_mactive || !g_menabled)) {
             pthread_cond_wait(&g_mcond, &g_mlock);
         }
         if (g_mstop) {
             pthread_mutex_unlock(&g_mlock);
             break;
         }
+        if (!g_mscreen_probed) {
+            g_mscreen_probed = true;
+            g_mscreen_ready = mag_init_screen();
+            if (g_mscreen_ready) {
+                LOG_INFO(LOG_MODULE, "Tier 2 NEON CV magnetism enabled (128x60 @ 4 Hz, map-safe)");
+            }
+        }
+        bool can_scan = g_mscreen_ready && g_menabled;
         pthread_mutex_unlock(&g_mlock);
+
+        if (!can_scan) {
+            usleep(MAGNET_INTERVAL_MS * 1000u);
+            continue;
+        }
 
         if (g_mscr.read_display(g_mdisp, g_mbuf, 0, NULL, 0) == 0) {
             cursor_target_t targets[CURSOR_MAGNET_MAX_TARGETS];
@@ -596,33 +627,55 @@ static void *magnet_thread(void *arg) {
     return NULL;
 }
 
+static void on_magnet_cmd(uint16_t type, uint8_t flags,
+                          const uint8_t *p, uint32_t len, void *ctx) {
+    (void)type; (void)ctx;
+    if ((flags & BUS_FLAG_BINARY) == 0 || !p || len < 1u) return;
+    bool enable = (p[0] != 0u);
+    pthread_mutex_lock(&g_mlock);
+    bool changed = (g_menabled != enable);
+    g_menabled = enable;
+    if (enable && g_mactive) pthread_cond_signal(&g_mcond);
+    pthread_mutex_unlock(&g_mlock);
+
+    if (changed) {
+        LOG_INFO(LOG_MODULE, "Tier 2 CV magnetism %s via MMI settings", enable ? "ON" : "OFF");
+        if (!enable) {
+            uint8_t empty[2] = { 0u, 0u };
+            bus_send(EVT_CURSOR_TARGETS, BUS_FLAG_BINARY, empty, sizeof(empty));
+        }
+    }
+}
+
 void cursor_magnet_set_active(bool visible) {
     pthread_mutex_lock(&g_mlock);
     if (g_mactive != visible) {
         g_mactive = visible;
-        if (visible) pthread_cond_signal(&g_mcond);
+        if (visible && g_menabled) pthread_cond_signal(&g_mcond);
     }
     pthread_mutex_unlock(&g_mlock);
 }
 
 static void magnet_init(void) {
+    bus_on(CMD_CURSOR_MAGNET, on_magnet_cmd, NULL);
+
     pthread_mutex_lock(&g_mlock);
     g_mstop = false;
     g_mactive = false;
-    if (mag_init_screen()) {
-        if (pthread_create(&g_mtid, NULL, magnet_thread, NULL) == 0) {
-            g_mthread = true;
-            LOG_INFO(LOG_MODULE, "Tier 2 NEON CV magnetism active (128x60 @ 4 Hz, active-only, map-safe)");
-        } else {
-            g_mscr.destroy_pixmap(g_mpix); g_mpix = NULL;
-            g_mscr.destroy_context(g_mctx); g_mctx = NULL;
-            dlclose(g_mlib); g_mlib = NULL;
-        }
+    g_mscreen_ready = false;
+    g_mscreen_probed = false;
+    g_menabled = read_magnet_setting_file();
+    if (pthread_create(&g_mtid, NULL, magnet_thread, NULL) == 0) {
+        g_mthread = true;
+        LOG_INFO(LOG_MODULE, "Tier 2 CV magnetism ready (default=%s, lazy Screen init)",
+                 g_menabled ? "ON" : "OFF");
     }
     pthread_mutex_unlock(&g_mlock);
 }
 
 static void magnet_shutdown(void) {
+    bus_off(CMD_CURSOR_MAGNET);
+
     pthread_mutex_lock(&g_mlock);
     bool join = g_mthread;
     g_mstop = true;
@@ -633,6 +686,8 @@ static void magnet_shutdown(void) {
 
     pthread_mutex_lock(&g_mlock);
     g_mthread = false;
+    g_mscreen_ready = false;
+    g_mscreen_probed = false;
     if (g_mpix) { g_mscr.destroy_pixmap(g_mpix); g_mpix = NULL; }
     if (g_mctx) { g_mscr.destroy_context(g_mctx); g_mctx = NULL; }
     if (g_mlib) { dlclose(g_mlib); g_mlib = NULL; }

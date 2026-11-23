@@ -60,6 +60,9 @@ public final class PadGestures {
     private long prevTime;
     private boolean movedPastDeadzone;
     private double filtDx, filtDy, filtSpeed;
+    private double lastStepDx, lastStepDy;
+    private long lastMoveTime, magnetEscapeUntil;
+    private boolean cvMagnetEnabled;
 
     /* 2-finger tracking state. */
     private int originX, originY, startPadX, startPadY;
@@ -105,11 +108,25 @@ public final class PadGestures {
     public boolean touching() { return fingers > 0 && !blocked; }
     public boolean knobHeld() { return knobHeld; }
 
+    /** Enable/disable Tier 2 CV UI magnetism (MMI setting; Tier 1 Dock stays always on). */
+    public void setCvMagnetEnabled(boolean enabled) {
+        cvMagnetEnabled = enabled;
+        if (!enabled) dynTargetCount = 0;
+        updateMagnet();
+    }
+
+    public boolean isCvMagnetEnabled() { return cvMagnetEnabled; }
+
     /**
      * Install Tier 2 CV-detected UI targets: rects has count*4 ints
      * [cx, cy, halfW, halfH] in viewport pixel coordinates.
      */
     public void setDynamicTargets(int[] rects, int count) {
+        if (!cvMagnetEnabled) {
+            dynTargetCount = 0;
+            updateMagnet();
+            return;
+        }
         int n = (rects == null || count <= 0) ? 0 : Math.min(count, MAX_DYNAMIC_TARGETS);
         if (rects != null && n * 4 > rects.length) n = rects.length / 4;
         for (int i = 0; i < n * 4; i++) dynTargets[i] = rects[i];
@@ -130,16 +147,22 @@ public final class PadGestures {
     }
 
     /**
-     * 2-tier iPadOS-style soft magnetism. Raw (fx, fy) stays continuous underneath
-     * so crossing any target never traps the cursor. Disabled during fast swipes,
-     * 2-finger gestures, or active knob drag.
+     * 2-tier iPadOS-style soft magnetism with Directional Breakaway & Auto-Escape:
+     *  - Tier 1 (CarPlay Dock) is always enabled (0 ms, 100% deterministic).
+     *  - Tier 2 (CV UI boxes) is strictly inside-only (no exterior bleed) and
+     *    opt-in via MMI CarPlay Settings.
+     *  - Directional Breakaway: moving AWAY from a target center immediately drops
+     *    magnetic pull to 0 so the user NEVER fights a rubber band.
+     *  - Auto-Escape: reversing direction near a target suppresses magnetism for
+     *    1.5 s so fine-aiming next to any edge is 100% raw 1:1.
      */
     private void updateMagnet() {
         magActive = false;
         magX = x; magY = y; magW = 0; magH = 0;
         if (fingers == 2 || knobHeld || filtSpeed > MAGNET_MAX_SPEED) return;
+        if (lastMoveTime > 0L && lastMoveTime < magnetEscapeUntil) return;
 
-        /* Tier 1: exact iOS 26.6.2 CarPlay Dock (zero allocation, precomputed coords). */
+        /* Tier 1: exact iOS 26.6.2 CarPlay Dock (always on, zero allocation). */
         if (Math.abs(x - dockX) <= dockHalf) {
             int bestY = -1;
             int bestDist = dockHalf + 1;
@@ -148,24 +171,32 @@ public final class PadGestures {
             int d2 = Math.abs(y - dockY2); if (d2 <= dockHalf && d2 < bestDist) { bestDist = d2; bestY = dockY2; }
             int d3 = Math.abs(y - dockY3); if (d3 <= dockHalf && d3 < bestDist) { bestDist = d3; bestY = dockY3; }
             if (bestY >= 0) {
-                int ddx = x - dockX;
-                int ddy = y - bestY;
-                int distSq = ddx * ddx + ddy * ddy;
-                int maxSq = (dockHalf * dockHalf * 132) / 100; /* (1.15 * dockHalf)^2 */
+                int toX = dockX - x;
+                int toY = bestY - y;
+                int distSq = toX * toX + toY * toY;
+                int maxSq = (dockHalf * dockHalf * 115) / 100;
                 if (distSq <= maxSq) {
-                    double norm = Math.sqrt((double)distSq) / (double)dockHalf;
-                    double pull = 0.62 * (1.0 - smoothstep(norm * 0.85));
-                    magX = clip((int)Math.round(x + (dockX - x) * pull), width - 1);
-                    magY = clip((int)Math.round(y + (bestY - y) * pull), height - 1);
-                    magW = dockBox;
-                    magH = dockBox;
-                    magActive = true;
-                    return;
+                    /* Directional Breakaway: if finger is moving away from Dock icon, zero pull! */
+                    double dot = lastStepDx * toX + lastStepDy * toY;
+                    boolean movingAway = (lastStepDx != 0.0 || lastStepDy != 0.0) && dot < -0.5;
+                    if (!movingAway) {
+                        double norm = Math.sqrt((double)distSq) / (double)dockHalf;
+                        double pull = 0.42 * (1.0 - smoothstep(norm * 0.85));
+                        magX = clip((int)Math.round(x + toX * pull), width - 1);
+                        magY = clip((int)Math.round(y + toY * pull), height - 1);
+                        magW = dockBox;
+                        magH = dockBox;
+                        magActive = true;
+                        return;
+                    }
                 }
             }
         }
 
-        /* Tier 2: dynamic CV-detected UI targets (gentle 0.42 pull so map/UI never traps). */
+        if (!cvMagnetEnabled || dynTargetCount == 0) return;
+
+        /* Tier 2: opt-in CV UI targets — strictly INSIDE box (zero exterior bleed),
+         * gentle 0.28 pull + Directional Breakaway so user never fights it. */
         int bestI = -1;
         double bestScore = 1.0e9;
         for (int i = 0; i < dynTargetCount; i++) {
@@ -173,15 +204,13 @@ public final class PadGestures {
             int cx = dynTargets[o];
             int hw = dynTargets[o + 2];
             int dx = Math.abs(x - cx);
-            int padX = hw + 10;
-            if (dx > padX || hw < 12) continue;
+            if (dx > hw || hw < 12) continue;
             int cy = dynTargets[o + 1];
             int hh = dynTargets[o + 3];
             int dy = Math.abs(y - cy);
-            int padY = hh + 10;
-            if (dy > padY || hh < 12) continue;
-            double score = (double)(dx * dx) / (double)(padX * padX)
-                         + (double)(dy * dy) / (double)(padY * padY);
+            if (dy > hh || hh < 12) continue;
+            double score = (double)(dx * dx) / (double)(hw * hw)
+                         + (double)(dy * dy) / (double)(hh * hh);
             if (score < bestScore) {
                 bestScore = score;
                 bestI = i;
@@ -193,12 +222,18 @@ public final class PadGestures {
             int cy = dynTargets[o + 1];
             int hw = dynTargets[o + 2];
             int hh = dynTargets[o + 3];
-            double pull = 0.42 * (1.0 - smoothstep(Math.sqrt(bestScore) * 0.75));
-            magX = clip((int)Math.round(x + (cx - x) * pull), width - 1);
-            magY = clip((int)Math.round(y + (cy - y) * pull), height - 1);
-            magW = Math.min(220, hw * 2 + 8);
-            magH = Math.min(140, hh * 2 + 8);
-            magActive = true;
+            int toX = cx - x;
+            int toY = cy - y;
+            double dot = lastStepDx * toX + lastStepDy * toY;
+            boolean movingAway = (lastStepDx != 0.0 || lastStepDy != 0.0) && dot < -0.5;
+            if (!movingAway) {
+                double pull = 0.28 * (1.0 - smoothstep(Math.sqrt(bestScore) * 0.80));
+                magX = clip((int)Math.round(x + toX * pull), width - 1);
+                magY = clip((int)Math.round(y + toY * pull), height - 1);
+                magW = Math.min(220, hw * 2 + 6);
+                magH = Math.min(140, hh * 2 + 6);
+                magActive = true;
+            }
         }
     }
 
@@ -267,6 +302,7 @@ public final class PadGestures {
             fingers = 0; blocked = false;
             movedPastDeadzone = false;
             filtDx = 0.0; filtDy = 0.0; filtSpeed = 0.0;
+            lastStepDx = 0.0; lastStepDy = 0.0;
             p2Zooming = false; p2BaseDist = 0; p2RefDist = 0;
             updateMagnet();
             return;
@@ -329,6 +365,17 @@ public final class PadGestures {
             long dtMs = now - prevTime;
             prevPadX = px; prevPadY = py; prevTime = now;
             if (rawDx == 0 && rawDy == 0) return;
+
+            /* Auto-Escape on reversal: reversing direction quickly while magnetized
+             * ("no, let me aim right here!") suppresses magnetism for 1.5 s. */
+            if (magActive && (lastStepDx != 0.0 || lastStepDy != 0.0)
+                    && (lastStepDx * rawDx + lastStepDy * rawDy) < 0.0
+                    && now >= lastMoveTime && (now - lastMoveTime) <= 400L) {
+                magnetEscapeUntil = now + 1500L;
+            }
+            lastStepDx = rawDx;
+            lastStepDy = rawDy;
+            lastMoveTime = now;
 
             if (dtMs < 5L) dtMs = 16L;
             else if (dtMs > 100L) dtMs = 100L;

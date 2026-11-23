@@ -66,6 +66,7 @@ public final class CarplayBus {
     public static final int CMD_ALT_CFG        = 0x011B;   /* [u8 altscreen 0/1][u8 url_mode 0/1][u8 layout 0..2] */
     public static final int CMD_PINCH_INPUT    = 0x011C;   /* binary: [u32 BE tok][u8 op][4*u16 LE] */
     public static final int CMD_CURSOR_STATE   = 0x011D;   /* binary: [u8 flags][u16 LE x][u16 LE y][u8 alpha][u16 LE mw][u16 LE mh] */
+    public static final int CMD_CURSOR_MAGNET  = 0x011E;   /* binary: [u8 enable 0=off 1=on], MMI "Cursor Snapping" */
 
     public interface Listener {
         void onFrame(int type, int flags, byte[] payload, int len);

@@ -138,6 +138,9 @@
 #define CMD_PINCH_INPUT         0x011C  /* binary [u32 BE tok][u8 op][4*u16 LE] */
 #define CMD_CURSOR_STATE        0x011D  /* binary [u8 flags][u16 LE x][u16 LE y] */
                                         /* [u8 alpha][u16 LE mw][u16 LE mh] = 10 B */
+#define CMD_CURSOR_MAGNET       0x011E  /* binary [u8 enable 0=off 1=on], MMI    */
+                                        /* CarPlay settings "Cursor Snapping"    */
+                                        /* (boot value via /tmp/carplay_settings) */
 /* NOTE: dispatchable inbound types must be < MAX_TYPES in bus.c (grown to      */
 /* cover this 0x11x block).                                                     */
 

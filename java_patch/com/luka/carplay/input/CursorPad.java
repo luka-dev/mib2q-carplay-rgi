@@ -1,5 +1,6 @@
 package com.luka.carplay.input;
 
+import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.framework.Log;
 import de.audi.app.terminalmode.ITerminalModeConfiguration;
@@ -59,6 +60,12 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         ox = c.getScreenOffsetX(); oy = c.getScreenOffsetY();
         gestures = new PadGestures(c.getWindowResolutionX(), c.getWindowResolutionY(),
             c.getTouchPadResolutionX(), c.isRightHandDrive(), this);
+        gestures.setCvMagnetEnabled(CarPlaySettingsUi.isCursorMagnetEnabled());
+    }
+
+    /** Live toggle from MMI CarPlay Settings ("Cursor Snapping"). */
+    public static synchronized void setCvMagnetEnabled(boolean enabled) {
+        if (current != null) current.gestures.setCvMagnetEnabled(enabled);
     }
 
     public static synchronized boolean start(IFrameworkAccess fw, ITerminalModeConfiguration c, DSICarplaySafe d) {

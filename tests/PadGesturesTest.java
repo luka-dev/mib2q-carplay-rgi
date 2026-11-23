@@ -207,14 +207,36 @@ public final class PadGesturesTest implements PadGestures.Output {
         check(p.knobDown() && p.knobUp(), "dock knob click");
         check(t.events.get(0)[1] == mx && t.events.get(0)[2] == my, "knob click drifted from magnet");
 
-        /* Dynamic CV target magnetism (Tier 2). */
+        /* Dynamic CV target magnetism (Tier 2): OFF by default, strictly inside-only when enabled,
+         * plus Directional Breakaway & Auto-Escape on reversal (never fight the magnet!). */
         PadGesturesTest t2 = new PadGesturesTest();
         PadGestures p2 = new PadGestures(1024, 480, 1024, false, t2);
-        /* Cursor starts at (512, 240); place a dynamic button centered at (524, 246), 80x48. */
+        check(!p2.isCvMagnetEnabled(), "Tier 2 CV magnetism must be OFF by default");
         p2.setDynamicTargets(new int[]{524, 246, 40, 24}, 1);
-        check(p2.magnetActive(), "Tier 2 dynamic target did not engage");
+        check(!p2.magnetActive(), "Tier 2 engaged while disabled");
+
+        /* Enable Tier 2 via MMI setting -> engages strictly inside target bounds. */
+        p2.setCvMagnetEnabled(true);
+        p2.setDynamicTargets(new int[]{524, 246, 40, 24}, 1);
+        check(p2.magnetActive(), "Tier 2 dynamic target did not engage when enabled");
         check(p2.x() > 512 && p2.x() <= 524 && p2.y() > 240 && p2.y() <= 246, "Tier 2 pull wrong");
-        check(p2.magnetWidth() == 88 && p2.magnetHeight() == 56, "Tier 2 morph dimensions wrong");
+        check(p2.magnetWidth() == 86 && p2.magnetHeight() == 54, "Tier 2 morph dimensions wrong");
+
+        /* Strictly inside-only: target 5px outside cursor (cx=560, hw=40 -> left edge 520 > 512) must NOT pull. */
+        p2.setDynamicTargets(new int[]{560, 240, 40, 24}, 1);
+        check(!p2.magnetActive(), "Tier 2 pulled from outside target bounds");
+
+        /* Directional Breakaway: moving AWAY from center (524, 246) -> zero pull immediately! */
+        p2.setDynamicTargets(new int[]{524, 246, 40, 24}, 1);
+        check(p2.magnetActive(), "target active before breakaway");
+        p2.sample(1, 500, 500, 0, 0, false, 100);
+        p2.sample(1, 485, 500, 0, 0, false, 140); /* exit deadzone moving LEFT (away from 524) */
+        p2.sample(1, 475, 500, 0, 0, false, 180); /* step LEFT: dot(move, toCenter) < 0 */
+        check(!p2.magnetActive() && p2.x() == p2.rawX(), "Directional Breakaway did not release magnet");
+
+        /* Disabling Tier 2 immediately clears dynamic targets. */
+        p2.setCvMagnetEnabled(false);
+        check(!p2.magnetActive(), "disabling Tier 2 left stale magnet");
     }
 
     public static void main(String[] args) {
