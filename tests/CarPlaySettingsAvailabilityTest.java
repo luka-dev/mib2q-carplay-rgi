@@ -1,4 +1,5 @@
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
+import com.luka.carplay.core.CarPlayApp;
 import de.audi.atip.base.IFrameworkAccess;
 import de.audi.atip.hmi.HMIService;
 import de.audi.atip.hmi.event.EventDispatcher;
@@ -93,12 +94,17 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(factory,"buildCarPlaySettingsScreen",new Class[]{Screen.class,int.class},screen,0);
             audio=(MenuItemController)screen.findViews(2500500)[0];
             mix=(MenuItemController)screen.findViews(2500501)[0];
-            check(menu.getChildrenSize()==7,"all seven settings must exist for amp "+amp);
+            final int expectedRows=CarPlayApp.TOUCH_CURSOR_ENABLED?11:10;
+            check(menu.getChildrenSize()==expectedRows,"all settings must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
+            check(screen.findViews(CarPlaySettingsUi.MODEL_WIRELESS_CARPLAY).length==1,"missing wireless row");
+            check(screen.findViews(CarPlaySettingsUi.MODEL_USB_CARPLAY).length==1,"missing usb row");
+            check(screen.findViews(CarPlaySettingsUi.MODEL_AUTO_CONNECT).length==1,"missing auto_connect row");
             put(MenuController.class,menu,"focusedIndex",new MenuItemIndex(0,0));
         }
         void verify(boolean enabled) throws Exception {
+            final int expectedRows=CarPlayApp.TOUCH_CURSOR_ENABLED?11:10;
             check(audio.isEnabled()==enabled && mix.isEnabled()==enabled,"wrong native enabled state");
-            check(menu.getChildrenSize()==7 && menu.getChild(0)==audio && menu.getChild(1)==mix,"rows removed/reordered");
+            check(menu.getChildrenSize()==expectedRows && menu.getChild(0)==audio && menu.getChild(1)==mix,"rows removed/reordered");
             check(audio.getParent()==menu && mix.getParent()==menu,"row detached");
             check(menu.hasFocusedItem() && menu.getFocusedIndex().equals(new MenuItemIndex(0,0)),"focus lost");
             check(screen.findViews(2500500)[0]==audio && screen.findViews(2500501)[0]==mix,"bindings changed");

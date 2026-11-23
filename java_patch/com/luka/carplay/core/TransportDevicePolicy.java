@@ -1,5 +1,6 @@
 package com.luka.carplay.core;
 
+import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import java.util.Hashtable;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.device.TMDevice;
@@ -50,14 +51,18 @@ public final class TransportDevicePolicy {
     }
 
     /** Called before the initial popup becomes visible, never on Yes/No.
-     * Stock handlers still read the checkbox and persist the user's choice. */
+     * Stock handlers still read the checkbox and persist the user's choice.
+     * Only pre-check "Remember" when Auto-Connect CarPlay is enabled. */
     public static void prepareDisclaimer(IContext context, TMDevice device) {
-        if (wireless(device)) context.getChoiceModel(REMEMBER_CHOICE).setValue(1);
+        if (wireless(device) && CarPlaySettingsUi.isAutoConnectEnabled()) {
+            context.getChoiceModel(REMEMBER_CHOICE).setValue(1);
+        }
     }
 
     /** A mixed-device popup keeps the stock default. */
     public static void preparePopup(IContext context, GList devices) {
         if (devices == null || devices.isEmpty()) return;
+        if (!CarPlaySettingsUi.isAutoConnectEnabled()) return;
         GIterator iterator = devices.iterator();
         while (iterator.hasNext()) if (!wireless((TMDevice)iterator.next())) return;
         context.getChoiceModel(REMEMBER_CHOICE).setValue(1);

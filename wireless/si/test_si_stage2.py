@@ -28,13 +28,13 @@ def main():
         arm=run_arm_tests(candidate.read_bytes(),manifest);assert arm==320
         guard=run_guard_tests(SI,candidate.read_bytes(),manifest,work)
         for name,sources in (
-            ('controller',['si_wire.c','si_controller.c','si_envv.c','test_si_controller.c']),
+            ('controller',['si_wire.c','si_policy.c','si_controller.c','si_envv.c','test_si_controller.c']),
             ('receiver_guard',['test_si_receiver_guard.c']),
             ('receiver_listener',['../receiver_bridge/test_airplay_listener.c']),
             ('state_publisher',['../receiver_bridge/test_si_state_publisher.c']),
         ):
             executable=work/name
-            run('cc','-std=c99','-D_POSIX_C_SOURCE=200809L','-Wall','-Wextra','-Werror',
+            run('cc','-std=c99','-D_DEFAULT_SOURCE','-D_POSIX_C_SOURCE=200809L','-Wall','-Wextra','-Werror',
                 '-fsanitize=address,undefined','-g','-I',SI,*[SI/s for s in sources],'-pthread','-o',executable)
             run(executable)
         executable=work/'dio_transport_guard'

@@ -102,6 +102,13 @@ impl Recovery {
         self.probing = false;
         self.template.clone()
     }
+    pub fn denied(&mut self, generation: u32) {
+        if self.generation != Some(generation) {
+            return;
+        }
+        self.stage = Stage::Blocked;
+        self.probing = false;
+    }
     pub fn probe_cancelled(&mut self) {
         if self.stage == Stage::AwaitPeer {
             self.probing = false;
@@ -165,5 +172,17 @@ mod tests {
         assert_eq!(r.probe_due(999999, true), None);
         r.observe(1, ReceiverPhase::Ended, 1000);
         assert_eq!(r.probe_due(2000, true), Some(1));
+    }
+    #[test]
+    fn policy_denial_blocks_auto_retry_until_new_generation() {
+        let mut r = Recovery::default();
+        r.reset(Some(9));
+        assert!(r.offer(9, vec![1]));
+        r.denied(9);
+        assert!(!r.offer(9, vec![2]));
+        assert_eq!(r.probe_due(999_999, true), None);
+        assert_eq!(r.reachable(9, true), None);
+        r.reset(Some(10));
+        assert!(r.offer(10, vec![3]));
     }
 }

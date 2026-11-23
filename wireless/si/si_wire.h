@@ -9,11 +9,21 @@
 #define SI_PHONE_NAME_SIZE 96u
 #define SI_WIRE_VERSION 2u
 enum si_operation { SI_HELLO=1, SI_SNAPSHOT, SI_UPSERT_PHONE, SI_ACTIVATE,
-                    SI_CANCEL, SI_REMOVE_PHONE, SI_DETACH_PEER };
+                    SI_CANCEL, SI_REMOVE_PHONE, SI_DETACH_PEER,
+                    SI_SET_POLICY, SI_RECORD_REFUSAL, SI_CLEAR_REFUSAL };
+/* Request flags byte (frame[6], bits 0..2; upper bits must stay 0). */
+#define SI_FLAG_MANUAL    0x01u  /* SI_ACTIVATE: explicit manual connect / handover */
+#define SI_FLAG_PERM      0x02u  /* SI_RECORD_REFUSAL: persist across reboots */
+#define SI_POL_WIRELESS   0x01u  /* SI_SET_POLICY: allow Wireless CarPlay */
+#define SI_POL_USB        0x02u  /* SI_SET_POLICY: allow USB CarPlay & preemption */
+#define SI_POL_AUTO       0x04u  /* SI_SET_POLICY: allow automatic CarPlay activation */
+#define SI_FLAGS_MASK     0x07u
+
 enum si_result { SI_OK=0, SI_BAD_REQUEST=1, SI_STALE=2, SI_BUSY=3,
                  SI_NOT_FOUND=4, SI_UNAVAILABLE=5, SI_PENDING=6, SI_DENIED=7 };
 struct si_request {
     uint8_t operation;
+    uint8_t flags;
     uint32_t request_id, daemon_epoch, link_generation, session_generation;
     uint64_t si_epoch;
     char phone_key[SI_PHONE_KEY_SIZE];

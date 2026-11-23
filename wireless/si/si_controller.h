@@ -34,4 +34,7 @@ void si_control_child_started(uint32_t session, uint32_t pid);
 uint64_t si_control_epoch(void);
 uint32_t si_control_owner_pid(void);
 int si_control_submit_child_state(const struct si_child_state *,unsigned *,struct si_reply *);
+/* Test/diagnostic hooks for cold-start last_used clock and policy inspection. */
+void si_control_set_clock_for_test(uint64_t (*fn)(void));
+void si_control_policy_snapshot(int *wireless, int *usb, int *auto_conn, char *last_used, size_t last_cap);
 #endif

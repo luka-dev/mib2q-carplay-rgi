@@ -1,3 +1,4 @@
+import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.core.TransportDevicePolicy;
 import de.audi.app.terminalmode.*;
 import de.audi.app.terminalmode.device.*;
@@ -170,6 +171,18 @@ public final class TransportDevicePolicyTest {
         Fixture mixed=new Fixture(phone("wireless-hash"));
         mixed.popup(Generics.newArrayList(new TMDevice[]{mixed.device,phone("usb-hash")}));
         check(mixed.remember()==0,"changed mixed popup default");
+
+        // When Auto-Connect CarPlay is disabled, wireless popups do not pre-check Remember.
+        CarPlaySettingsUi.selectAutoConnect(0);
+        try {
+            Fixture noAuto=new Fixture(phone("wireless-hash"));
+            noAuto.disclaimer();
+            check(noAuto.remember()==0,"auto_connect=0 pre-checked wireless disclaimer");
+            noAuto.popup(Generics.newArrayList(new TMDevice[]{noAuto.device}));
+            check(noAuto.remember()==0,"auto_connect=0 pre-checked wireless popup");
+        } finally {
+            CarPlaySettingsUi.selectAutoConnect(1);
+        }
     }
     public static void main(String[] args) throws Exception {
         presentationAndStockOwnership(); consentAndPersistence();

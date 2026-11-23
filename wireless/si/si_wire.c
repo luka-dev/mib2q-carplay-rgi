@@ -35,18 +35,21 @@ static int text(const unsigned char *s, size_t capacity, int key) {
 
 int si_wire_decode(const unsigned char f[SI_WIRE_SIZE], struct si_request *out) {
     if (!f || !out || memcmp(f,"SIW2",4) || f[4]!=SI_WIRE_VERSION ||
-        f[5]<SI_HELLO || f[5]>SI_DETACH_PEER || f[6] || f[7] ||
+        f[5]<SI_HELLO || f[5]>SI_CLEAR_REFUSAL || (f[6] & ~SI_FLAGS_MASK) || f[7] ||
         get32(f+8)!=SI_WIRE_SIZE || !get32(f+12) || !get32(f+24)) return 0;
     for (size_t i=164; i<SI_WIRE_SIZE; ++i) if (f[i]) return 0;
     if (!text(f+32,SI_PHONE_KEY_SIZE,1) || !text(f+64,SI_PHONE_NAME_SIZE,0)) return 0;
     memset(out,0,sizeof(*out));
-    out->operation=f[5]; out->request_id=get32(f+12);
+    out->operation=f[5]; out->flags=f[6]; out->request_id=get32(f+12);
     out->si_epoch=get32(f+16)|((uint64_t)get32(f+20)<<32);
     out->daemon_epoch=get32(f+24); out->link_generation=get32(f+28);
     out->session_generation=get32(f+160);
     memcpy(out->phone_key,f+32,SI_PHONE_KEY_SIZE);
     memcpy(out->name,f+64,SI_PHONE_NAME_SIZE);
-    return out->operation==SI_HELLO || (out->si_epoch && out->link_generation);
+    if (out->operation==SI_HELLO) return 1;
+    if (out->operation==SI_SET_POLICY || out->operation==SI_RECORD_REFUSAL || out->operation==SI_CLEAR_REFUSAL)
+        return out->si_epoch!=0;
+    return out->si_epoch && out->link_generation;
 }
 
 void si_wire_reply(const struct si_reply *r, unsigned char f[SI_WIRE_SIZE]) {

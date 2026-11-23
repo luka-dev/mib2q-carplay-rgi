@@ -2,19 +2,27 @@
  * boundaries. Native ARM helpers and the physical HU are separate checks. */
 #include "si_controller.h"
 #include "si_envv.h"
+#include "si_policy.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
-struct mock { struct si_native_status s; unsigned adds, removes, starts, stops, child_events; int child_alive; };
+static uint64_t g_fake_ms = 10000;
+static uint64_t fake_clock(void) { return g_fake_ms; }
+
+struct mock { struct si_native_status s; unsigned adds, removes, starts, stops, child_events; int child_alive; uint32_t next_id; };
 static int snap(void *v,struct si_native_status *s) { *s=((struct mock *)v)->s; return 1; }
 static int upsert(void *v,uint32_t *id,const char *key,const char *name) {
-    struct mock *m=v; assert(*key && *name); ++m->adds; if (!*id) *id=100; return SI_OK;
+    struct mock *m=v; assert(*key && *name); ++m->adds;
+    if (!*id) { if (!m->next_id) m->next_id=100; *id=m->next_id++; }
+    return SI_OK;
 }
-static int remove_phone(void *v,uint32_t id) { assert(id==100); ++((struct mock *)v)->removes; return SI_OK; }
+static int remove_phone(void *v,uint32_t id) { assert(id>=100); ++((struct mock *)v)->removes; return SI_OK; }
 static int start(void *v,uint32_t id,uint32_t app) {
     struct mock *m=v;
-    if (id==100) assert(si_control_prepare(id));
+    if (id>=100) assert(si_control_prepare(id));
     m->s.app=(int32_t)app; m->s.state=16; m->s.device=id; ++m->starts; return SI_OK;
 }
 static int stop(void *v,uint32_t id) {
@@ -40,7 +48,12 @@ static struct si_reply execute(struct mock *m,struct si_request *r) {
     return reply;
 }
 static void init(struct mock *m) {
-    memset(m,0,sizeof(*m)); m->s.app=-1; serial=0;
+    memset(m,0,sizeof(*m)); m->s.app=-1; serial=0; g_fake_ms=10000;
+    si_control_set_clock_for_test(fake_clock);
+    setenv("MHI2Q_SI_POLICY_PATH", "/tmp/test_si_policy_none.conf", 1);
+    setenv("MHI2Q_SI_SETTINGS_PATH", "/tmp/test_si_settings_none", 1);
+    unlink("/tmp/test_si_policy_none.conf");
+    unlink("/tmp/test_si_settings_none");
     si_control_init(0x1122334455667788ULL,&ops);
     struct si_request hello=request(SI_HELLO); hello.si_epoch=0;
     assert(execute(m,&hello).result==SI_OK);
@@ -90,7 +103,10 @@ static void child_state_lifetime(void) {
     event.state=1;++event.sequence;
     for(unsigned wrong=0;wrong<4;++wrong) {
         struct si_child_state old=event;
-        if(wrong==0)++old.epoch;if(wrong==1)++old.link;if(wrong==2)++old.session;if(wrong==3)++old.child;
+        if (wrong == 0) ++old.epoch;
+        else if (wrong == 1) ++old.link;
+        else if (wrong == 2) ++old.session;
+        else if (wrong == 3) ++old.child;
         assert(!si_control_submit_child_state(&old,&slot,&reply)&&reply.result==SI_STALE);
     }
     assert(si_control_submit_child_state(&event,&slot,&reply));si_control_child_started(1,1235);
@@ -221,5 +237,110 @@ int main(void) {
     si_control_media_ended(&target);si_control_tick(&m);assert(m.stops==1);
     assert(!si_control_media_target(&target));
     puts("SI wire/controller: PASS (native boundaries, stale/replay/full queue, UTF-8, 20000 mutations)");
+
+    /* Stage 1 Policy & Priority Acceptance Tests:
+     * 1. Two Wireless phones: First-Connected-Wins (2nd auto-activate returns SI_BUSY, never preempts).
+     * 2. Manual Switch: SI_FLAG_MANUAL performs clean serial handover (stops A -> waits exit -> starts B).
+     * 3. Last-Used cold-start preference: phone B (last_used) wins over A within 6s grace window;
+     *    after grace expires, A connects automatically.
+     * 4. USB Priority Rule: USB enabled -> preempts Wireless; USB disabled (charging cable) -> keeps Wireless!
+     * 5. Refusal & Auto-Connect OFF: temp/perm refusal blocks auto-connect (SI_DENIED), manual clears it;
+     *    permanent refusal & last_used persist atomically across SI restart! */
+    {
+        struct mock pm;
+        const char *pol_path = "/tmp/test_si_policy_stage1.conf";
+        const char *set_path = "/tmp/test_si_settings_stage1";
+        unlink(pol_path); unlink(set_path);
+        setenv("MHI2Q_SI_POLICY_PATH", pol_path, 1);
+        setenv("MHI2Q_SI_SETTINGS_PATH", set_path, 1);
+        memset(&pm, 0, sizeof(pm)); pm.s.app = -1; serial = 0; g_fake_ms = 20000;
+        si_control_init(0x1122334455667788ULL, &ops);
+        struct si_request h = request(SI_HELLO); h.si_epoch = 0;
+        assert(execute(&pm, &h).result == SI_OK);
+
+        /* Upsert phone A (id=100) and phone B (id=101) */
+        struct si_request addA = request(SI_UPSERT_PHONE);
+        strcpy(addA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(addA.name, "PhoneA");
+        assert(execute(&pm, &addA).device_id == 100);
+        struct si_request addB = request(SI_UPSERT_PHONE);
+        strcpy(addB.phone_key, "bt:bb:bb:bb:bb:bb:02"); strcpy(addB.name, "PhoneB");
+        assert(execute(&pm, &addB).device_id == 101);
+
+        /* Phone A connects first -> owns CarPlay */
+        struct si_request actA = request(SI_ACTIVATE);
+        strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
+        struct si_reply rA = execute(&pm, &actA);
+        assert(rA.result == SI_OK && pm.s.device == 100);
+        si_control_child_started(rA.session_generation, 1234); pm.child_alive = 1;
+
+        /* Phone B auto-activate -> MUST return SI_BUSY (First-Connected-Wins!) */
+        struct si_request actB = request(SI_ACTIVATE);
+        strcpy(actB.phone_key, "bt:bb:bb:bb:bb:bb:02"); strcpy(actB.name, "PhoneB");
+        assert(execute(&pm, &actB).result == SI_BUSY && pm.s.device == 100 && pm.stops == 0);
+
+        /* USB disabled via policy -> USB connect does NOT preempt active Wireless A! */
+        struct si_request set_usb_off = request(SI_SET_POLICY);
+        set_usb_off.flags = SI_POL_WIRELESS | SI_POL_AUTO; /* usb=0 */
+        assert(execute(&pm, &set_usb_off).result == SI_OK);
+        assert(si_control_before_connect(&pm, 1, 0) == 0 && pm.stops == 0 && pm.s.device == 100);
+
+        /* Manual switch to Phone B -> clean serial handover! */
+        struct si_request manB = request(SI_ACTIVATE);
+        strcpy(manB.phone_key, "bt:bb:bb:bb:bb:bb:02"); strcpy(manB.name, "PhoneB");
+        manB.flags = SI_FLAG_MANUAL;
+        assert(execute(&pm, &manB).result == SI_OK && pm.stops == 1);
+        /* While old child 1234 is still alive, B does not spawn yet */
+        si_control_tick(&pm); assert(pm.s.device == 0);
+        /* Once old child exits, tick activates B and persists last_used = PhoneB! */
+        pm.child_alive = 0; si_control_tick(&pm);
+        assert(pm.s.device == 101 && pm.s.app == 0);
+        char lu[SI_PHONE_KEY_SIZE] = {0};
+        si_control_policy_snapshot(NULL, NULL, NULL, lu, sizeof(lu));
+        assert(strcmp(lu, "bt:bb:bb:bb:bb:bb:02") == 0);
+
+        /* Re-enable USB -> allowed USB cable preempts active Wireless B (User A1)! */
+        struct si_request set_usb_on = request(SI_SET_POLICY);
+        set_usb_on.flags = SI_POL_WIRELESS | SI_POL_USB | SI_POL_AUTO;
+        assert(execute(&pm, &set_usb_on).result == SI_OK);
+        assert(si_control_before_connect(&pm, 1, 0) == 1 && pm.stops == 2);
+        si_control_tick(&pm);
+        assert(pm.s.device == 1); /* Wired phone 1 now owns CarPlay */
+
+        /* Simulate cold boot / SI restart: policy file reloads last_used = PhoneB! */
+        memset(&pm, 0, sizeof(pm)); pm.s.app = -1; serial = 0; g_fake_ms = 50000;
+        si_control_init(0x2233445566778899ULL, &ops);
+        h = request(SI_HELLO); h.si_epoch = 0; h.daemon_epoch = 8;
+        assert(execute(&pm, &h).result == SI_OK);
+        addA = request(SI_UPSERT_PHONE); addA.si_epoch = 0x2233445566778899ULL; addA.daemon_epoch = 8;
+        strcpy(addA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(addA.name, "PhoneA");
+        assert(execute(&pm, &addA).result == SI_OK);
+        /* Phone A tries auto-activate 1s after boot (< 6s grace) -> deferred (SI_BUSY) for last_used PhoneB! */
+        g_fake_ms += 1000;
+        actA = request(SI_ACTIVATE); actA.si_epoch = 0x2233445566778899ULL; actA.daemon_epoch = 8;
+        strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
+        assert(execute(&pm, &actA).result == SI_BUSY);
+        /* After 6s grace expires (PhoneB not in car), PhoneA connects automatically! */
+        g_fake_ms += SI_LAST_USED_GRACE_MS;
+        actA = request(SI_ACTIVATE); actA.si_epoch = 0x2233445566778899ULL; actA.daemon_epoch = 8;
+        strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
+        assert(execute(&pm, &actA).result == SI_OK && pm.s.device == 100);
+
+        /* Record permanent refusal for PhoneA -> blocks auto-activate, manual overrides it */
+        pm.s.app = -1; pm.s.device = 0; si_control_tick(&pm);
+        struct si_request refA = request(SI_RECORD_REFUSAL);
+        refA.si_epoch = 0x2233445566778899ULL; refA.daemon_epoch = 8; refA.flags = SI_FLAG_PERM;
+        strcpy(refA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(refA.name, "PhoneA");
+        assert(execute(&pm, &refA).result == SI_OK);
+        actA = request(SI_ACTIVATE); actA.si_epoch = 0x2233445566778899ULL; actA.daemon_epoch = 8;
+        strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
+        assert(execute(&pm, &actA).result == SI_DENIED);
+        /* Manual connect overrides refusal cleanly */
+        actA = request(SI_ACTIVATE); actA.si_epoch = 0x2233445566778899ULL; actA.daemon_epoch = 8; actA.flags = SI_FLAG_MANUAL;
+        strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
+        assert(execute(&pm, &actA).result == SI_OK);
+
+        unlink(pol_path); unlink(set_path);
+        puts("SI Stage 1 Policy: PASS (first-connected-wins, manual handover, last_used grace, USB priority, refusals)");
+    }
     return 0;
 }

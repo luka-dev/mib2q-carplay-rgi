@@ -335,7 +335,11 @@ fn complete_receiver_starts(
         let id = match result {
             Ok(id) => id,
             Err(error) => {
-                recovery.started(generation, false, now_ms);
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    recovery.denied(generation);
+                } else {
+                    recovery.started(generation, false, now_ms);
+                }
                 eprintln!("[receiver-control] START generation {generation}: {error}");
                 continue;
             }

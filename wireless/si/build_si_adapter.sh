@@ -8,7 +8,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$REPO/wireless/si"
 OUT="$REPO/build/si-wireless-stage1"
-IMG="qnx65-armv7-toolchain:latest"
+IMG="qnx65-armv7-toolchain:${QNX_TOOLCHAIN_VARIANT:-latest}"
 OUT_NAME="libsi_adapter.so"
 SI_BUILD_STAGE2=0
 CANDIDATE_FLAGS=()
@@ -47,7 +47,7 @@ FLAGS="-O2 -fPIC -fvisibility=hidden -std=gnu99 -Wall -Wextra -Werror -mfpu=neon
 EXTRA_OBJECTS=
 if [ "${SI_BUILD_STAGE2:-0}" = 1 ]; then
     FLAGS="$FLAGS -DSI_STAGE2"
-    for module in si_wire si_controller si_native si_media_watch; do
+    for module in si_wire si_policy si_controller si_native si_media_watch; do
         $CC $FLAGS -I/src/wireless/si -c /src/wireless/si/$module.c -o $OBJ/$module.o
         EXTRA_OBJECTS="$EXTRA_OBJECTS $OBJ/$module.o"
     done
@@ -99,7 +99,7 @@ digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
 inputs = ["si_adapter.c", "si_envv.c", "si_envv.h", "si_runtime_guard.c",
           "si_runtime_guard.h", "si_protocol.h", "si_adapter.map", "build_si_adapter.sh"]
 if sys.argv[4] == "1":
-    inputs += ["si_wire.c", "si_wire.h", "si_controller.c", "si_media_watch.c", "si_media_watch.h", "si_controller.h", "si_child_state.h", "si_native.c", "si_native.h"]
+    inputs += ["si_wire.c", "si_wire.h", "si_policy.c", "si_policy.h", "si_controller.c", "si_media_watch.c", "si_media_watch.h", "si_controller.h", "si_child_state.h", "si_native.c", "si_native.h"]
 receipt = {"adapter": name, "sha256": digest(out / name),
            "diagnostic": name.endswith(".diagnostic.so"),
            "candidate_sha256": digest(out / "smartphone_integrator.si_wireless_stage1"),

@@ -23,7 +23,8 @@ EXPECTED_SHA = "d5a9493556aa3c6bb2d14ed1e12a809fe41f7d721a84ae7d84e3b6b65ed2547e
 # AUDIO_SCENE_FRONT_KEEP_DB policy only; every transformed seam is identical.
 REVIEWED_SHAS = {EXPECTED_SHA, "95a94cc9af658afc391195c6ba157907819ab8daf9553df2be3b27f431467362",
                  "23cb8b0ba24576c0187011473ed2c09aabf0a3083db633046ac32a6cd153efc4",
-                 "44f5593ed1a53e66de68e582f37b461830b7cc3caa2e198cad5702b2e93c06e9"}
+                 "44f5593ed1a53e66de68e582f37b461830b7cc3caa2e198cad5702b2e93c06e9",
+                 "a85099173a32db3c6a86a9cc7871aff52748654a610933b502258119892fdaf2"}
 CHECK = '''[ -r "$H/libcarplay_hook.so" ] || {
     echo "[startup] missing $H/libcarplay_hook.so" >> "$WLOG"
     exit 127

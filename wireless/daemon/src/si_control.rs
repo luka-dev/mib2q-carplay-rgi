@@ -200,6 +200,12 @@ impl Client {
                 6 if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
                 3 | 6 => return Err(io::Error::new(io::ErrorKind::WouldBlock, "SI busy")),
                 2 => return Err(invalid("stale SI session/link/daemon epoch")),
+                7 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "SI policy denied",
+                    ));
+                }
                 _ => {
                     return Err(io::Error::other(format!(
                         "SI operation {operation} rejected: {}",
