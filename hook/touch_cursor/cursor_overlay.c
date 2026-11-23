@@ -1,17 +1,17 @@
 /*
  * Native QNX Screen 60 Hz hardware-composited cursor overlay for MU1316
- * with Apple Siri chromatic liquid-wave motion bloom.
+ * with circular Siri ring wave animations (ARMv7 NEON accelerated).
  *
- * - Stationary / aiming: crisp translucent Apple circular pointer with subtle
- *   iridescent halo and dark drop shadow (readable on both white Maps & dark UI).
- * - Moving: smoothly blooms along the velocity vector into 3 additive-blended
- *   Siri chromatic waves (emerald/cyan, rose crimson, electric violet/cobalt)
- *   overlapping to a glowing pure-white core, plus a crisp white click anchor.
- * - Settling: 60 Hz spring-decay animates the bloom smoothly back to the compact
- *   circle over ~200 ms after motion stops, then sleeps on pthread_cond_wait
- *   with 0% CPU.
- * - Pressed: crisp 0.80x luminous pulse; Morphed: rounded-rect iPadOS halo with
- *   subtle chromatic shimmer around magnetized buttons.
+ * Visual language (hollow ring-only, zero UI occlusion):
+ * - Idle: crisp translucent-halo hollow white ring (`R = 18 px`, 0% CPU asleep).
+ * - Wake-up & Knob Press: full 3-lobe circular Siri wave (Cobalt Blue, Rose Pink,
+ *   Emerald Mint with additive cyan/violet/yellow/white intersections) running
+ *   seamlessly around the closed ring without expanding outward.
+ * - Steady movement: ONE single calm, sculpted chromatic Siri wave riding the
+ *   leading edge of the ring along the pull vector (no noisy ripples).
+ * - Direction change: smoothly shifts to a new Siri color while a 2nd wave fades
+ *   out from the previous vector, briefly creating a glowing white overlap handoff.
+ * - Morphed (magnetized button): rounded-rect iPadOS halo with subtle iridescent rim.
  *
  * Byte order verified against MU1316 display_check.c / display_check.py:
  * SCREEN_FORMAT_RGBA8888 little-endian uint32 = (A<<24) | (B<<16) | (G<<8) | R.
@@ -75,16 +75,23 @@ DEFINE_LOG_MODULE(CURSOR_OVL);
 #define CURSOR_DISPLAY_ID     4
 #define CURSOR_ZORDER         90
 #define CURSOR_WATCHDOG_MS    4000u
-#define CURSOR_ANIM_DT_MS     16u    /* ~60 Hz bloom spring settle */
+#define CURSOR_ANIM_DT_MS     16u    /* ~60 Hz animation tick */
 
 /* ============================================================
- * Ultra-fast math helpers (zero expf/sinf/division in pixel loop!)
+ * Fast math helpers (zero atan2f/sinf/cosf/expf/division per pixel!)
  * ============================================================ */
-#define INV_WAVE_EDGE 0.35714287f  /* 1.0f / 2.8f */
-#define INV_AURA_EDGE 0.18181819f  /* 1.0f / 5.5f */
 #define INV_AA_EDGE   0.66666669f  /* 1.0f / 1.5f */
 #define INV_SHADOW_SP 0.22222222f  /* 1.0f / 4.5f */
-#define INV_DOT_AA    0.71428573f  /* 1.0f / 1.4f */
+#define INV_WAVE_EDGE 0.45454547f  /* 1.0f / 2.2f */
+#define INV_AURA_EDGE 0.20000000f  /* 1.0f / 5.0f */
+
+/* 4-color Siri motion palette cycled smoothly when changing movement vector */
+static const float k_siri_palette[4][3] = {
+    { 0.16f, 0.92f, 0.62f }, /* 0: Emerald Mint */
+    { 0.20f, 0.44f, 1.00f }, /* 1: Electric Cobalt */
+    { 0.96f, 0.22f, 0.52f }, /* 2: Rose Pink */
+    { 0.68f, 0.36f, 1.00f }, /* 3: Electric Violet */
+};
 
 static inline float clampf(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
@@ -95,18 +102,9 @@ static inline float smoothstepf(float edge0, float edge1, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
-/* Division-free smoothstep when 1/(edge1 - edge0) is precomputed. */
 static inline float smoothstep_inv(float edge0, float inv_span, float x) {
     float t = clampf((x - edge0) * inv_span, 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
-}
-
-/* Smooth concave-tapered Siri bell curve in [0..1]: (1 - t^2)^3 for |t| < 1, else 0. */
-static inline float bellf(float t) {
-    float t2 = t * t;
-    if (t2 >= 1.0f) return 0.0f;
-    float s = 1.0f - t2;
-    return s * s * s;
 }
 
 static inline float sd_round_box(float px, float py, float bx, float by, float r) {
@@ -119,7 +117,6 @@ static inline float sd_round_box(float px, float py, float bx, float by, float r
     return outside + inside - r;
 }
 
-/* Pack premultiplied RGBA into MU1316 SCREEN_FORMAT_RGBA8888 (byte0=R,1=G,2=B,3=A). */
 static inline uint32_t pack_premul_rgba(float r, float g, float b, float a) {
     a = clampf(a, 0.0f, 1.0f);
     uint32_t a8 = (uint32_t)(a * 255.0f + 0.5f);
@@ -129,44 +126,26 @@ static inline uint32_t pack_premul_rgba(float r, float g, float b, float a) {
     return (a8 << 24) | (b8 << 16) | (g8 << 8) | r8;
 }
 
-/* Clip [xmin, xmax] against linear inequality: lo <= a*x + b <= hi. */
-static inline void clip_scanline_interval(float a, float b, float lo, float hi,
-                                          float *xmin, float *xmax) {
-    if (*xmin > *xmax) return;
-    if (fabsf(a) < 1e-6f) {
-        if (b < lo || b > hi) { *xmin = 1.0f; *xmax = -1.0f; }
-        return;
-    }
-    float inv_a = 1.0f / a;
-    float t1 = (lo - b) * inv_a;
-    float t2 = (hi - b) * inv_a;
-    if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
-    if (t1 > *xmin) *xmin = t1;
-    if (t2 < *xmax) *xmax = t2;
-}
-
 typedef struct {
-    float bloom;
-    float wake;
-    float dir_x, dir_y;
-    float u0, u1, u2, u_spine;
-    float inv_l0, inv_l1, inv_l2, inv_spine;
-    float amp0, amp1, amp2;
-    float siri_v_limit;
-    float cov_scale;
-    float aura_gain;
-    /* Concentric wake-up ripple rings (expanding outward from white orb on wake) */
-    float r_w0, r_w1, r_w2;
-    float a_w0, a_w1, a_w2;
-    float wake_max_r;
-} siri_params_t;
+    float R;              /* Ring baseline radius */
+    float ring_half_w;    /* Crisp white ring half-thickness */
+    float bloom;          /* Primary single-wave intensity [0..1] */
+    float turn_bloom;     /* Secondary turn-handoff wave intensity [0..1] */
+    float burst;          /* Multi-wave wake/press burst intensity [0..1] */
+    float dir_x, dir_y;   /* Primary pull direction */
+    float dir2_x, dir2_y; /* Previous direction during vector change */
+    float col1_r, col1_g, col1_b;
+    float col2_r, col2_g, col2_b;
+    float amp1, amp2;     /* Single/turn wave crest heights */
+    float burst_amp;      /* Multi-wave burst crest height */
+    /* Precomputed Chebyshev phase rotations for seamless 3-lobe circular Siri burst */
+    float cb1, sb1, cb2, sb2, cb3, sb3;
+    float cp1, sp1, cp2, sp2, cp3, sp3;
+    float cg1, sg1, cg2, sg2, cg3, sg3;
+    float inner_r2, outer_r2;
+} ring_params_t;
 
 #if CURSOR_HAVE_NEON
-static inline float32x4_t neon_bell(float32x4_t t, float32x4_t vzero, float32x4_t vone) {
-    float32x4_t s = vmaxq_f32(vzero, vsubq_f32(vone, vmulq_f32(t, t)));
-    return vmulq_f32(vmulq_f32(s, s), s);
-}
-
 static inline float32x4_t neon_smoothstep_inv(float32x4_t edge0, float32x4_t inv_span,
                                               float32x4_t x, float32x4_t vzero,
                                               float32x4_t vone, float32x4_t vthree) {
@@ -174,135 +153,186 @@ static inline float32x4_t neon_smoothstep_inv(float32x4_t edge0, float32x4_t inv
     return vmulq_f32(vmulq_f32(t, t), vsubq_f32(vthree, vaddq_f32(t, t)));
 }
 
-/* Fast ARMv7 NEON 23-bit reciprocal (1 Newton-Raphson step, 3 cycles for 4 lanes). */
-static inline float32x4_t neon_rcp(float32x4_t x) {
-    float32x4_t r = vrecpeq_f32(x);
-    return vmulq_f32(r, vrecpsq_f32(x, r));
+/* Fast ARMv7 NEON 23-bit inverse sqrt (1 Newton-Raphson step). */
+static inline float32x4_t neon_rsqrt(float32x4_t x) {
+    float32x4_t r = vrsqrteq_f32(x);
+    return vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(x, r), r));
 }
 
-/* 4-pixel-wide ARMv7 NEON Siri chromatic liquid wave shader (branchless, zero division). */
-static inline void render_siri_span_neon(uint32_t *row, int x_start, int x_end,
-                                         float dy, float cx, const siri_params_t *sp) {
+/* 4-pixel-wide ARMv7 NEON circular Siri ring shader (zero trig, zero division!). */
+static inline void render_ring_span_neon(uint32_t *row, int x_start, int x_end,
+                                         float dy, float cx, const ring_params_t *rp,
+                                         bool has_w1, bool has_w2, bool has_burst) {
     const float32x4_t vzero  = vdupq_n_f32(0.0f);
     const float32x4_t vone   = vdupq_n_f32(1.0f);
+    const float32x4_t vtwo   = vdupq_n_f32(2.0f);
     const float32x4_t vthree = vdupq_n_f32(3.0f);
-    const float32x4_t v_035  = vdupq_n_f32(0.35f);
     const float32x4_t v_05   = vdupq_n_f32(0.5f);
-    const float32x4_t v_14   = vdupq_n_f32(1.4f);
     const float32x4_t v_255  = vdupq_n_f32(255.0f);
     const float32x4_t v_002  = vdupq_n_f32(0.002f);
-
-    const float32x4_t v_u0   = vdupq_n_f32(sp->u0);
-    const float32x4_t v_u1   = vdupq_n_f32(sp->u1);
-    const float32x4_t v_u2   = vdupq_n_f32(sp->u2);
-    const float32x4_t v_usp  = vdupq_n_f32(sp->u_spine);
-    const float32x4_t v_il0  = vdupq_n_f32(sp->inv_l0);
-    const float32x4_t v_il1  = vdupq_n_f32(sp->inv_l1);
-    const float32x4_t v_il2  = vdupq_n_f32(sp->inv_l2);
-    const float32x4_t v_isp  = vdupq_n_f32(sp->inv_spine);
-    const float32x4_t v_a0   = vdupq_n_f32(sp->amp0);
-    const float32x4_t v_a1   = vdupq_n_f32(sp->amp1);
-    const float32x4_t v_a2   = vdupq_n_f32(sp->amp2);
+    const float32x4_t v_eps  = vdupq_n_f32(1e-5f);
+    const float32x4_t v_R    = vdupq_n_f32(rp->R);
+    const float32x4_t v_rhw  = vdupq_n_f32(rp->ring_half_w);
     const float32x4_t v_iwe  = vdupq_n_f32(INV_WAVE_EDGE);
     const float32x4_t v_iae  = vdupq_n_f32(INV_AURA_EDGE);
-    const float32x4_t v_blm  = vdupq_n_f32(sp->bloom);
-    const float32x4_t v_cov  = vdupq_n_f32(sp->cov_scale);
-    const float32x4_t v_ag   = vdupq_n_f32(sp->aura_gain);
+    const float32x4_t v_iaa  = vdupq_n_f32(INV_AA_EDGE);
+    const float32x4_t v_ish  = vdupq_n_f32(INV_SHADOW_SP);
+    const float32x4_t v_dy   = vdupq_n_f32(dy);
+    const float32x4_t v_dy2  = vdupq_n_f32(dy * dy);
+    const float32x4_t v_in2  = vdupq_n_f32(rp->inner_r2);
+    const float32x4_t v_out2 = vdupq_n_f32(rp->outer_r2);
+    const float32x4_t v_step = vdupq_n_f32(4.0f);
 
     const float dx0 = ((float)x_start + 0.5f) - cx;
-    const float du_step = 4.0f * sp->dir_x;
-    const float dv_step = -4.0f * sp->dir_y;
-    const float u_base = dx0 * sp->dir_x + dy * sp->dir_y;
-    const float v_base = -dx0 * sp->dir_y + dy * sp->dir_x;
-    const float u_init[4] = { u_base, u_base + sp->dir_x, u_base + 2.0f * sp->dir_x, u_base + 3.0f * sp->dir_x };
-    const float v_init[4] = { v_base, v_base - sp->dir_y, v_base - 2.0f * sp->dir_y, v_base - 3.0f * sp->dir_y };
-    float32x4_t vu = vld1q_f32(u_init);
-    float32x4_t vv = vld1q_f32(v_init);
-    const float32x4_t v_du = vdupq_n_f32(du_step);
-    const float32x4_t v_dv = vdupq_n_f32(dv_step);
+    const float dx_init[4] = { dx0, dx0 + 1.0f, dx0 + 2.0f, dx0 + 3.0f };
+    float32x4_t vdx = vld1q_f32(dx_init);
 
-    for (int px = x_start; px <= x_end; px += 4, vu = vaddq_f32(vu, v_du), vv = vaddq_f32(vv, v_dv)) {
-        float32x4_t av = vabsq_f32(vv);
+    for (int px = x_start; px <= x_end; px += 4, vdx = vaddq_f32(vdx, v_step)) {
+        float32x4_t r2 = vmlaq_f32(v_dy2, vdx, vdx);
+        uint32x4_t in_ann = vandq_u32(vcgeq_f32(r2, v_in2), vcleq_f32(r2, v_out2));
+        /* Quick skip if all 4 pixels are outside the annulus */
+        uint64x2_t m64 = vreinterpretq_u64_u32(in_ann);
+        if ((vgetq_lane_u64(m64, 0) | vgetq_lane_u64(m64, 1)) == 0u) {
+            vst1q_u32(row + px, vdupq_n_u32(0u));
+            continue;
+        }
 
-        float32x4_t e0 = neon_bell(vmulq_f32(vsubq_f32(vu, v_u0), v_il0), vzero, vone);
-        float32x4_t e1 = neon_bell(vmulq_f32(vsubq_f32(vu, v_u1), v_il1), vzero, vone);
-        float32x4_t e2 = neon_bell(vmulq_f32(vsubq_f32(vu, v_u2), v_il2), vzero, vone);
+        float32x4_t r2_safe = vmaxq_f32(r2, v_eps);
+        float32x4_t inv_r = neon_rsqrt(r2_safe);
+        float32x4_t dist  = vmulq_f32(r2_safe, inv_r);
+        float32x4_t c1    = vmulq_f32(vdx, inv_r);
+        float32x4_t s1    = vmulq_f32(v_dy, inv_r);
+        float32x4_t dv    = vsubq_f32(dist, v_R);
+        float32x4_t av    = vabsq_f32(dv);
 
-        float32x4_t h0 = vmulq_f32(v_a0, e0);
-        float32x4_t h1 = vmulq_f32(v_a1, e1);
-        float32x4_t h2 = vmulq_f32(v_a2, e2);
+        float32x4_t ar = vzero, ag = vzero, ab = vzero;
+        float32x4_t w_cov = vzero;
+        float32x4_t dark_aura = vzero;
 
-        float32x4_t w0 = vbslq_f32(vcgtq_f32(h0, v_035),
-            vsubq_f32(vone, neon_smoothstep_inv(vsubq_f32(h0, v_14), v_iwe, av, vzero, vone, vthree)), vzero);
-        float32x4_t w1 = vbslq_f32(vcgtq_f32(h1, v_035),
-            vsubq_f32(vone, neon_smoothstep_inv(vsubq_f32(h1, v_14), v_iwe, av, vzero, vone, vthree)), vzero);
-        float32x4_t w2 = vbslq_f32(vcgtq_f32(h2, v_035),
-            vsubq_f32(vone, neon_smoothstep_inv(vsubq_f32(h2, v_14), v_iwe, av, vzero, vone, vthree)), vzero);
+        /* 1. Primary single calm Siri wave along pull vector (+dir) */
+        if (has_w1) {
+            float32x4_t al = vmlaq_f32(vmulq_f32(c1, vdupq_n_f32(rp->dir_x)), s1, vdupq_n_f32(rp->dir_y));
+            float32x4_t env = neon_smoothstep_inv(vdupq_n_f32(-0.15f), vdupq_n_f32(0.869565f), al, vzero, vone, vthree);
+            env = vmulq_f32(env, env);
+            float32x4_t h1 = vmulq_f32(vdupq_n_f32(rp->amp1), env);
+            /* Slight outward pull bias so wave stretches gracefully forward out of the ring */
+            float32x4_t vc = vabsq_f32(vsubq_f32(dv, vmulq_f32(h1, vdupq_n_f32(0.32f))));
+            float32x4_t hw = vmulq_f32(h1, vdupq_n_f32(0.68f));
+            float32x4_t f1 = vbslq_f32(vcgtq_f32(hw, vdupq_n_f32(0.30f)),
+                vsubq_f32(vone, neon_smoothstep_inv(vsubq_f32(hw, vdupq_n_f32(1.1f)), v_iwe, vc, vzero, vone, vthree)),
+                vzero);
+            ar = vmlaq_f32(ar, f1, vdupq_n_f32(rp->col1_r));
+            ag = vmlaq_f32(ag, f1, vdupq_n_f32(rp->col1_g));
+            ab = vmlaq_f32(ab, f1, vdupq_n_f32(rp->col1_b));
+            w_cov = vmaxq_f32(w_cov, vmulq_f32(f1, vdupq_n_f32(0.88f * rp->bloom + 0.08f)));
+            float32x4_t da1 = vmulq_f32(vdupq_n_f32(0.36f * rp->bloom),
+                vsubq_f32(vone, neon_smoothstep_inv(hw, v_iae, vc, vzero, vone, vthree)));
+            dark_aura = vmaxq_f32(dark_aura, vbslq_f32(vcgtq_f32(hw, vdupq_n_f32(0.4f)), da1, vzero));
+        }
 
-        /* Razor-thin glowing Siri central filament */
-        float32x4_t sp_env = neon_bell(vmulq_f32(vsubq_f32(vu, v_usp), v_isp), vzero, vone);
-        float32x4_t f_inv = neon_rcp(vmlaq_f32(vdupq_n_f32(0.80f), vdupq_n_f32(1.45f), sp_env));
-        float32x4_t f_raw = vmulq_f32(
-            vsubq_f32(vone, neon_smoothstep_inv(v_035, f_inv, av, vzero, vone, vthree)),
-            vmulq_f32(vmlaq_f32(vdupq_n_f32(0.45f), vdupq_n_f32(0.55f), sp_env), v_blm));
-        uint32x4_t m_fil = vandq_u32(vcgtq_f32(sp_env, vdupq_n_f32(0.01f)), vcltq_f32(av, vdupq_n_f32(3.6f)));
-        float32x4_t filament = vbslq_f32(m_fil, f_raw, vzero);
+        /* 2. Secondary fading wave on vector turn (different Siri color -> additive white overlap!) */
+        if (has_w2) {
+            float32x4_t al2 = vmlaq_f32(vmulq_f32(c1, vdupq_n_f32(rp->dir2_x)), s1, vdupq_n_f32(rp->dir2_y));
+            float32x4_t env2 = neon_smoothstep_inv(vdupq_n_f32(-0.15f), vdupq_n_f32(0.869565f), al2, vzero, vone, vthree);
+            env2 = vmulq_f32(env2, env2);
+            float32x4_t h2 = vmulq_f32(vdupq_n_f32(rp->amp2), env2);
+            float32x4_t vc2 = vabsq_f32(vsubq_f32(dv, vmulq_f32(h2, vdupq_n_f32(0.32f))));
+            float32x4_t hw2 = vmulq_f32(h2, vdupq_n_f32(0.68f));
+            float32x4_t f2 = vbslq_f32(vcgtq_f32(hw2, vdupq_n_f32(0.30f)),
+                vsubq_f32(vone, neon_smoothstep_inv(vsubq_f32(hw2, vdupq_n_f32(1.1f)), v_iwe, vc2, vzero, vone, vthree)),
+                vzero);
+            ar = vmlaq_f32(ar, f2, vdupq_n_f32(rp->col2_r));
+            ag = vmlaq_f32(ag, f2, vdupq_n_f32(rp->col2_g));
+            ab = vmlaq_f32(ab, f2, vdupq_n_f32(rp->col2_b));
+            w_cov = vmaxq_f32(w_cov, vmulq_f32(f2, vdupq_n_f32(0.86f * rp->turn_bloom)));
+            float32x4_t da2 = vmulq_f32(vdupq_n_f32(0.34f * rp->turn_bloom),
+                vsubq_f32(vone, neon_smoothstep_inv(hw2, v_iae, vc2, vzero, vone, vthree)));
+            dark_aura = vmaxq_f32(dark_aura, vbslq_f32(vcgtq_f32(hw2, vdupq_n_f32(0.4f)), da2, vzero));
+        }
 
-        float32x4_t w_max = vmaxq_f32(w0, vmaxq_f32(w1, w2));
-        float32x4_t hmax  = vmaxq_f32(h0, vmaxq_f32(h1, h2));
+        /* 3. Multi-wave circular Siri burst (ONLY on wake-up & physical knob press!) */
+        if (has_burst) {
+            float32x4_t c2 = vsubq_f32(vmulq_f32(vtwo, vmulq_f32(c1, c1)), vone);
+            float32x4_t s2 = vmulq_f32(vtwo, vmulq_f32(s1, c1));
+            float32x4_t c3 = vsubq_f32(vmulq_f32(c2, c1), vmulq_f32(s2, s1));
+            float32x4_t s3 = vmlaq_f32(vmulq_f32(s2, c1), c2, s1);
 
-        float32x4_t dark_aura = vbslq_f32(vcgtq_f32(hmax, v_05),
-            vmulq_f32(v_ag, vsubq_f32(vone, neon_smoothstep_inv(hmax, v_iae, av, vzero, vone, vthree))), vzero);
+            float32x4_t wb = vabsq_f32(vmlaq_f32(
+                vmulq_f32(vmlaq_f32(vmulq_f32(c2, vdupq_n_f32(rp->cb2)), s2, vdupq_n_f32(rp->sb2)), vdupq_n_f32(0.72f)),
+                vmlaq_f32(vmulq_f32(c3, vdupq_n_f32(rp->cb3)), s3, vdupq_n_f32(rp->sb3)), vdupq_n_f32(0.34f)));
+            float32x4_t wp = vabsq_f32(vmlaq_f32(
+                vmulq_f32(vmlaq_f32(vmulq_f32(c2, vdupq_n_f32(rp->cp2)), s2, vdupq_n_f32(rp->sp2)), vdupq_n_f32(0.72f)),
+                vmlaq_f32(vmulq_f32(c3, vdupq_n_f32(rp->cp3)), s3, vdupq_n_f32(rp->sp3)), vdupq_n_f32(0.34f)));
+            float32x4_t wg = vabsq_f32(vmlaq_f32(
+                vmulq_f32(vmlaq_f32(vmulq_f32(c2, vdupq_n_f32(rp->cg2)), s2, vdupq_n_f32(rp->sg2)), vdupq_n_f32(0.72f)),
+                vmlaq_f32(vmulq_f32(c3, vdupq_n_f32(rp->cg3)), s3, vdupq_n_f32(rp->sg3)), vdupq_n_f32(0.34f)));
 
-        float32x4_t ov01 = vmulq_f32(w0, w1);
-        float32x4_t ov12 = vmulq_f32(w1, w2);
-        float32x4_t ov02 = vmulq_f32(w0, w2);
+            float32x4_t eb = vmlaq_f32(vdupq_n_f32(0.68f), vdupq_n_f32(0.32f),
+                vmlaq_f32(vmulq_f32(c1, vdupq_n_f32(rp->cb1)), s1, vdupq_n_f32(rp->sb1)));
+            float32x4_t ep = vmlaq_f32(vdupq_n_f32(0.68f), vdupq_n_f32(0.32f),
+                vmlaq_f32(vmulq_f32(c1, vdupq_n_f32(rp->cp1)), s1, vdupq_n_f32(rp->sp1)));
+            float32x4_t eg = vmlaq_f32(vdupq_n_f32(0.68f), vdupq_n_f32(0.32f),
+                vmlaq_f32(vmulq_f32(c1, vdupq_n_f32(rp->cg1)), s1, vdupq_n_f32(rp->sg1)));
 
-        float32x4_t cr_w = vmlaq_f32(vmlaq_f32(vmulq_f32(w0, vdupq_n_f32(0.14f)), w1, vdupq_n_f32(0.84f)), w2, vdupq_n_f32(0.14f));
-        float32x4_t cg_w = vmlaq_f32(vmlaq_f32(vmulq_f32(w0, vdupq_n_f32(0.88f)), w1, vdupq_n_f32(0.15f)), w2, vdupq_n_f32(0.38f));
-        float32x4_t cb_w = vmlaq_f32(vmlaq_f32(vmulq_f32(w0, vdupq_n_f32(0.56f)), w1, vdupq_n_f32(0.34f)), w2, vdupq_n_f32(0.95f));
+            /* Smooth concave pinch: x^1.5 = x * (x * rsqrt(x + eps)) */
+            float32x4_t vba = vdupq_n_f32(rp->burst_amp);
+            float32x4_t hb = vmulq_f32(vba, vmulq_f32(eb, vmulq_f32(wb, vmulq_f32(wb, neon_rsqrt(vaddq_f32(wb, v_eps))))));
+            float32x4_t hp = vmulq_f32(vba, vmulq_f32(ep, vmulq_f32(wp, vmulq_f32(wp, neon_rsqrt(vaddq_f32(wp, v_eps))))));
+            float32x4_t hg = vmulq_f32(vba, vmulq_f32(eg, vmulq_f32(wg, vmulq_f32(wg, neon_rsqrt(vaddq_f32(wg, v_eps))))));
 
-        /* Electric lilac-violet where crimson + cobalt overlap */
-        float32x4_t t12 = vminq_f32(vone, vmaxq_f32(vzero, vmulq_f32(ov12, vsubq_f32(vone, vmulq_f32(vdupq_n_f32(0.85f), w0)))));
-        cr_w = vmlaq_f32(cr_w, vsubq_f32(vdupq_n_f32(0.72f), cr_w), t12);
-        cg_w = vmlaq_f32(cg_w, vsubq_f32(vdupq_n_f32(0.44f), cg_w), t12);
-        cb_w = vmlaq_f32(cb_w, vsubq_f32(vone,               cb_w), t12);
+            float32x4_t v_03 = vdupq_n_f32(0.30f);
+            float32x4_t v_11 = vdupq_n_f32(1.1f);
+            float32x4_t fb = vbslq_f32(vcgtq_f32(hb, v_03), vsubq_f32(vone, neon_smoothstep_inv(vsubq_f32(hb, v_11), v_iwe, av, vzero, vone, vthree)), vzero);
+            float32x4_t fp = vbslq_f32(vcgtq_f32(hp, v_03), vsubq_f32(vone, neon_smoothstep_inv(vsubq_f32(hp, v_11), v_iwe, av, vzero, vone, vthree)), vzero);
+            float32x4_t fg = vbslq_f32(vcgtq_f32(hg, v_03), vsubq_f32(vone, neon_smoothstep_inv(vsubq_f32(hg, v_11), v_iwe, av, vzero, vone, vthree)), vzero);
 
-        /* Cyan glint where emerald meets cobalt */
-        float32x4_t t02 = vminq_f32(vone, vmulq_f32(ov02, vdupq_n_f32(0.65f)));
-        cg_w = vminq_f32(vone, vmlaq_f32(cg_w, vdupq_n_f32(0.25f), t02));
-        cb_w = vminq_f32(vone, vmlaq_f32(cb_w, vdupq_n_f32(0.35f), t02));
+            ar = vmlaq_f32(ar, fb, vdupq_n_f32(0.16f)); ar = vmlaq_f32(ar, fp, vdupq_n_f32(0.96f)); ar = vmlaq_f32(ar, fg, vdupq_n_f32(0.20f));
+            ag = vmlaq_f32(ag, fb, vdupq_n_f32(0.36f)); ag = vmlaq_f32(ag, fp, vdupq_n_f32(0.22f)); ag = vmlaq_f32(ag, fg, vdupq_n_f32(0.92f));
+            ab = vmlaq_f32(ab, fb, vdupq_n_f32(0.96f)); ab = vmlaq_f32(ab, fp, vdupq_n_f32(0.50f)); ab = vmlaq_f32(ab, fg, vdupq_n_f32(0.62f));
 
-        /* Sculpted pure-white Siri diamond core */
-        float32x4_t frac = vsubq_f32(vone, vmulq_f32(av, neon_rcp(vaddq_f32(h0, vone))));
-        float32x4_t diamond = vminq_f32(vone, vmaxq_f32(vzero,
-            vmulq_f32(ov01, vmlaq_f32(vdupq_n_f32(0.65f), vdupq_n_f32(0.35f), frac))));
-        float32x4_t wh = vminq_f32(vone, vmlaq_f32(vmulq_f32(diamond, vdupq_n_f32(0.96f)), filament, vdupq_n_f32(0.98f)));
-        float32x4_t inv_wh = vsubq_f32(vone, wh);
+            float32x4_t tri = vmulq_f32(vmulq_f32(fb, fp), fg);
+            float32x4_t w3 = vmulq_f32(vminq_f32(vone, vmulq_f32(tri, vdupq_n_f32(1.4f))), vdupq_n_f32(0.45f));
+            ar = vaddq_f32(ar, w3); ag = vaddq_f32(ag, w3); ab = vaddq_f32(ab, w3);
 
-        float32x4_t ar = vminq_f32(vone, vmlaq_f32(vmulq_f32(cr_w, inv_wh), vdupq_n_f32(0.98f), wh));
-        float32x4_t ag = vminq_f32(vone, vmlaq_f32(vmulq_f32(cg_w, inv_wh), vone,               wh));
-        float32x4_t ab = vminq_f32(vone, vmlaq_f32(vmulq_f32(cb_w, inv_wh), vone,               wh));
+            float32x4_t fm = vmaxq_f32(fb, vmaxq_f32(fp, fg));
+            float32x4_t hm = vmaxq_f32(hb, vmaxq_f32(hp, hg));
+            w_cov = vmaxq_f32(w_cov, vmulq_f32(fm, vdupq_n_f32(0.88f * rp->burst + 0.08f)));
+            float32x4_t dab = vmulq_f32(vdupq_n_f32(0.38f * rp->burst),
+                vsubq_f32(vone, neon_smoothstep_inv(hm, v_iae, av, vzero, vone, vthree)));
+            dark_aura = vmaxq_f32(dark_aura, vbslq_f32(vcgtq_f32(hm, vdupq_n_f32(0.4f)), dab, vzero));
+        }
 
-        float32x4_t sa = vminq_f32(vdupq_n_f32(0.96f), vmaxq_f32(vmulq_f32(w_max, v_cov), filament));
-        uint32x4_t has_w = vorrq_u32(vcgtq_f32(w_max, v_002), vcgtq_f32(filament, v_002));
-        sa = vbslq_f32(has_w, sa, vzero);
-        dark_aura = vbslq_f32(has_w, dark_aura, vzero);
+        /* 4. Crisp hollow white baseline ring (always stays crisp & pure white!) */
+        float32x4_t ring_d = vsubq_f32(av, v_rhw);
+        float32x4_t ring_a = vmulq_f32(vsubq_f32(vone, neon_smoothstep_inv(vdupq_n_f32(-0.75f), v_iaa, ring_d, vzero, vone, vthree)),
+                                       vdupq_n_f32(0.96f));
+        float32x4_t sh_s = vsubq_f32(vone, neon_smoothstep_inv(vzero, v_ish, ring_d, vzero, vone, vthree));
+        float32x4_t ring_sh = vmulq_f32(vdupq_n_f32(0.46f), vmulq_f32(sh_s, sh_s));
 
-        float32x4_t sr = vmulq_f32(ar, sa);
-        float32x4_t sg = vmulq_f32(ag, sa);
-        float32x4_t sb = vmulq_f32(ab, sa);
-        float32x4_t out_a = vminq_f32(vone, vmlaq_f32(sa, dark_aura, vsubq_f32(vone, sa)));
+        /* Composite: Shadow/Aura -> Additive Chromatic Siri Wave -> Crisp White Ring */
+        float32x4_t wa = vminq_f32(vdupq_n_f32(0.95f), w_cov);
+        float32x4_t sr = vmulq_f32(vminq_f32(vone, ar), wa);
+        float32x4_t sg = vmulq_f32(vminq_f32(vone, ag), wa);
+        float32x4_t sb = vmulq_f32(vminq_f32(vone, ab), wa);
 
-        uint32x4_t vis = vcgtq_f32(out_a, v_002);
-        sr    = vbslq_f32(vis, vminq_f32(sr, out_a), vzero);
-        sg    = vbslq_f32(vis, vminq_f32(sg, out_a), vzero);
-        sb    = vbslq_f32(vis, vminq_f32(sb, out_a), vzero);
+        float32x4_t bg_a = vmaxq_f32(ring_sh, dark_aura);
+        float32x4_t c1_a = vmlaq_f32(wa, bg_a, vsubq_f32(vone, wa));
+        float32x4_t inv_ra = vsubq_f32(vone, ring_a);
+
+        float32x4_t out_r = vmlaq_f32(ring_a, sr, inv_ra);
+        float32x4_t out_g = vmlaq_f32(ring_a, sg, inv_ra);
+        float32x4_t out_b = vmlaq_f32(ring_a, sb, inv_ra);
+        float32x4_t out_a = vminq_f32(vone, vmlaq_f32(ring_a, c1_a, inv_ra));
+
+        uint32x4_t vis = vandq_u32(in_ann, vcgtq_f32(out_a, v_002));
+        out_r = vbslq_f32(vis, vminq_f32(out_r, out_a), vzero);
+        out_g = vbslq_f32(vis, vminq_f32(out_g, out_a), vzero);
+        out_b = vbslq_f32(vis, vminq_f32(out_b, out_a), vzero);
         out_a = vbslq_f32(vis, out_a, vzero);
 
-        uint32x4_t r8 = vcvtq_u32_f32(vmlaq_f32(v_05, sr,    v_255));
-        uint32x4_t g8 = vcvtq_u32_f32(vmlaq_f32(v_05, sg,    v_255));
-        uint32x4_t b8 = vcvtq_u32_f32(vmlaq_f32(v_05, sb,    v_255));
+        uint32x4_t r8 = vcvtq_u32_f32(vmlaq_f32(v_05, out_r, v_255));
+        uint32x4_t g8 = vcvtq_u32_f32(vmlaq_f32(v_05, out_g, v_255));
+        uint32x4_t b8 = vcvtq_u32_f32(vmlaq_f32(v_05, out_b, v_255));
         uint32x4_t a8 = vcvtq_u32_f32(vmlaq_f32(v_05, out_a, v_255));
 
         uint32x4_t px32 = vorrq_u32(
@@ -313,398 +343,188 @@ static inline void render_siri_span_neon(uint32_t *row, int x_start, int x_end,
 }
 #endif /* CURSOR_HAVE_NEON */
 
-/* Fast scalar pixel shader (division-free wave + wake ripples + crisp white orb). */
-static inline uint32_t render_pixel_scalar(float dx, float dy, float adx, float ady,
-                                           bool has_siri, bool has_wake, bool in_head,
-                                           const siri_params_t *sp,
-                                           bool morphed, bool pressed,
-                                           float bx, float by, float cr,
-                                           float fill_alpha, float rim_width, float rim_alpha,
-                                           float shadow_alpha, float shadow_spread,
-                                           float cos_p, float sin_p, float inv_max_b) {
-    float sr = 0.0f, sg = 0.0f, sb = 0.0f, sa_wave = 0.0f, dark_aura = 0.0f;
+/* Portable scalar circular Siri ring pixel shader (exact match to ARMv7 NEON). */
+static inline uint32_t render_ring_pixel_scalar(float dx, float dy, float dy2,
+                                                const ring_params_t *rp,
+                                                bool has_w1, bool has_w2, bool has_burst) {
+    float r2 = dx * dx + dy2;
+    if (r2 < rp->inner_r2 || r2 > rp->outer_r2) return 0u;
+    float dist = sqrtf(r2);
+    float inv_r = (dist > 1e-4f) ? (1.0f / dist) : 0.0f;
+    float c1 = dx * inv_r;
+    float s1 = dy * inv_r;
+    float dv = dist - rp->R;
+    float av = fabsf(dv);
 
-    /* ---- Layer 1A: Expanding Siri Chromatic Wake Ripples (on pad touch wake) ---- */
-    if (has_wake) {
-        float r2 = dx * dx + dy * dy;
-        float maxr = sp->wake_max_r;
-        if (r2 <= maxr * maxr) {
-            float dist = sqrtf(r2);
-            /* 3 staggered chromatic rings: Emerald (outer), Rose Crimson (mid), Cobalt (inner) */
-            float k0 = sp->a_w0 * bellf((dist - sp->r_w0) * 0.105f);
-            float k1 = sp->a_w1 * bellf((dist - sp->r_w1) * 0.115f);
-            float k2 = sp->a_w2 * bellf((dist - sp->r_w2) * 0.125f);
-            float kmax = fmaxf(k0, fmaxf(k1, k2));
-            if (kmax > 0.004f) {
-                float ov01 = k0 * k1;
-                float ov12 = k1 * k2;
-                float wr = k0 * 0.14f + k1 * 0.88f + k2 * 0.18f;
-                float wg = k0 * 0.90f + k1 * 0.18f + k2 * 0.42f;
-                float wb = k0 * 0.62f + k1 * 0.42f + k2 * 0.98f;
-                if (ov12 > 0.005f) {
-                    float t = fminf(1.0f, ov12 * 1.4f);
-                    wr += (0.72f - wr) * t;
-                    wg += (0.44f - wg) * t;
-                    wb += (1.00f - wb) * t;
-                }
-                float wh = fminf(1.0f, ov01 * 1.6f);
-                float inv_wh = 1.0f - wh;
-                float ar = fminf(1.0f, wr * inv_wh + 0.98f * wh);
-                float ag = fminf(1.0f, wg * inv_wh + 1.00f * wh);
-                float ab = fminf(1.0f, wb * inv_wh + 1.00f * wh);
-                float wa = fminf(0.92f, kmax * 1.15f);
-                sa_wave = wa;
-                sr = ar * wa;
-                sg = ag * wa;
-                sb = ab * wa;
-                dark_aura = 0.28f * wa;
+    float ar = 0.0f, ag = 0.0f, ab = 0.0f;
+    float w_cov = 0.0f, dark_aura = 0.0f;
+
+    if (has_w1) {
+        float al = c1 * rp->dir_x + s1 * rp->dir_y;
+        float env = smoothstep_inv(-0.15f, 0.869565f, al);
+        env *= env;
+        float h1 = rp->amp1 * env;
+        float hw = h1 * 0.68f;
+        if (hw > 0.30f) {
+            float vc = fabsf(dv - h1 * 0.32f);
+            float f1 = 1.0f - smoothstep_inv(hw - 1.1f, INV_WAVE_EDGE, vc);
+            if (f1 > 0.002f) {
+                ar += f1 * rp->col1_r;
+                ag += f1 * rp->col1_g;
+                ab += f1 * rp->col1_b;
+                float c = f1 * (0.88f * rp->bloom + 0.08f);
+                if (c > w_cov) w_cov = c;
+            }
+            if (hw > 0.4f) {
+                float da1 = 0.36f * rp->bloom * (1.0f - smoothstep_inv(hw, INV_AURA_EDGE, vc));
+                if (da1 > dark_aura) dark_aura = da1;
             }
         }
     }
 
-    /* ---- Layer 1B: Siri Chromatic Wave Stretching Out in Pull Direction (+dir) ---- */
-    if (has_siri) {
-        float v = -dx * sp->dir_y + dy * sp->dir_x;
-        float av = fabsf(v);
-        if (av <= sp->siri_v_limit) {
-            float u = dx * sp->dir_x + dy * sp->dir_y;
-
-            float e0 = bellf((u - sp->u0) * sp->inv_l0);
-            float e1 = bellf((u - sp->u1) * sp->inv_l1);
-            float e2 = bellf((u - sp->u2) * sp->inv_l2);
-
-            float h0 = sp->amp0 * e0;
-            float h1 = sp->amp1 * e1;
-            float h2 = sp->amp2 * e2;
-
-            float w0 = (h0 > 0.35f) ? (1.0f - smoothstep_inv(h0 - 1.4f, INV_WAVE_EDGE, av)) : 0.0f;
-            float w1 = (h1 > 0.35f) ? (1.0f - smoothstep_inv(h1 - 1.4f, INV_WAVE_EDGE, av)) : 0.0f;
-            float w2 = (h2 > 0.35f) ? (1.0f - smoothstep_inv(h2 - 1.4f, INV_WAVE_EDGE, av)) : 0.0f;
-
-            float spine_env = bellf((u - sp->u_spine) * sp->inv_spine);
-            float filament = (spine_env > 0.01f && av < 3.6f)
-                ? (1.0f - smoothstep_inv(0.35f, 1.0f / (0.80f + 1.45f * spine_env), av))
-                  * (0.45f + 0.55f * spine_env) * sp->bloom
-                : 0.0f;
-
-            float w_max = fmaxf(w0, fmaxf(w1, w2));
-            if (w_max > 0.002f || filament > 0.002f) {
-                float hmax = fmaxf(h0, fmaxf(h1, h2));
-                if (hmax > 0.5f) {
-                    float da_siri = sp->aura_gain * (1.0f - smoothstep_inv(hmax, INV_AURA_EDGE, av));
-                    if (da_siri > dark_aura) dark_aura = da_siri;
-                }
-
-                float ov01 = w0 * w1;
-                float ov12 = w1 * w2;
-                float ov02 = w0 * w2;
-
-                float cr_w = w0 * 0.14f + w1 * 0.84f + w2 * 0.14f;
-                float cg_w = w0 * 0.88f + w1 * 0.15f + w2 * 0.38f;
-                float cb_w = w0 * 0.56f + w1 * 0.34f + w2 * 0.95f;
-
-                if (ov12 > 0.01f) {
-                    float t12 = clampf(ov12 * (1.0f - 0.85f * w0), 0.0f, 1.0f);
-                    cr_w += (0.72f - cr_w) * t12;
-                    cg_w += (0.44f - cg_w) * t12;
-                    cb_w += (1.00f - cb_w) * t12;
-                }
-                if (ov02 > 0.01f) {
-                    float t02 = clampf(ov02 * 0.65f, 0.0f, 1.0f);
-                    cg_w = fminf(1.0f, cg_w + 0.25f * t02);
-                    cb_w = fminf(1.0f, cb_w + 0.35f * t02);
-                }
-                float diamond = (ov01 > 0.002f)
-                    ? clampf(ov01 * (0.65f + 0.35f * (1.0f - av / (h0 + 1.0f))), 0.0f, 1.0f)
-                    : 0.0f;
-                float wh = clampf(diamond * 0.96f + filament * 0.98f, 0.0f, 1.0f);
-                float inv_wh = 1.0f - wh;
-
-                float ar = fminf(1.0f, cr_w * inv_wh + 0.98f * wh);
-                float ag = fminf(1.0f, cg_w * inv_wh + 1.00f * wh);
-                float ab = fminf(1.0f, cb_w * inv_wh + 1.00f * wh);
-
-                float sa_siri = fminf(0.96f, fmaxf(w_max * sp->cov_scale, filament));
-                /* Composite Siri pull wave over any active wake ripple */
-                float inv_ss = 1.0f - sa_siri;
-                sr = ar * sa_siri + sr * inv_ss;
-                sg = ag * sa_siri + sg * inv_ss;
-                sb = ab * sa_siri + sb * inv_ss;
-                sa_wave = sa_siri + sa_wave * inv_ss;
+    if (has_w2) {
+        float al2 = c1 * rp->dir2_x + s1 * rp->dir2_y;
+        float env2 = smoothstep_inv(-0.15f, 0.869565f, al2);
+        env2 *= env2;
+        float h2 = rp->amp2 * env2;
+        float hw2 = h2 * 0.68f;
+        if (hw2 > 0.30f) {
+            float vc2 = fabsf(dv - h2 * 0.32f);
+            float f2 = 1.0f - smoothstep_inv(hw2 - 1.1f, INV_WAVE_EDGE, vc2);
+            if (f2 > 0.002f) {
+                ar += f2 * rp->col2_r;
+                ag += f2 * rp->col2_g;
+                ab += f2 * rp->col2_b;
+                float c = f2 * (0.86f * rp->turn_bloom);
+                if (c > w_cov) w_cov = c;
+            }
+            if (hw2 > 0.4f) {
+                float da2 = 0.34f * rp->turn_bloom * (1.0f - smoothstep_inv(hw2, INV_AURA_EDGE, vc2));
+                if (da2 > dark_aura) dark_aura = da2;
             }
         }
     }
 
-    if (!in_head && sa_wave <= 0.002f && dark_aura <= 0.002f) return 0u;
+    if (has_burst) {
+        float c2 = 2.0f * c1 * c1 - 1.0f;
+        float s2 = 2.0f * s1 * c1;
+        float c3 = c2 * c1 - s2 * s1;
+        float s3 = s2 * c1 + c2 * s1;
 
-    /* ---- Layer 2: Crisp White Cursor Circle (always stays bright & white!) ---- */
-    float sh = 0.0f, head_a = 0.0f, hr = 0.0f, hg = 0.0f, hb = 0.0f;
-    if (in_head) {
-        float d = sd_round_box(dx, dy, bx, by, cr);
+        float wb = fabsf((c2 * rp->cb2 + s2 * rp->sb2) * 0.72f + (c3 * rp->cb3 + s3 * rp->sb3) * 0.34f);
+        float wp = fabsf((c2 * rp->cp2 + s2 * rp->sp2) * 0.72f + (c3 * rp->cp3 + s3 * rp->sp3) * 0.34f);
+        float wg = fabsf((c2 * rp->cg2 + s2 * rp->sg2) * 0.72f + (c3 * rp->cg3 + s3 * rp->sg3) * 0.34f);
 
-        if (d > -1.0f && d < shadow_spread) {
-            float s = 1.0f - smoothstep_inv(0.0f, INV_SHADOW_SP, d);
-            sh = shadow_alpha * s * s;
+        float eb = 0.68f + 0.32f * (c1 * rp->cb1 + s1 * rp->sb1);
+        float ep = 0.68f + 0.32f * (c1 * rp->cp1 + s1 * rp->sp1);
+        float eg = 0.68f + 0.32f * (c1 * rp->cg1 + s1 * rp->sg1);
+
+        float hb = rp->burst_amp * eb * wb * sqrtf(wb + 1e-5f);
+        float hp = rp->burst_amp * ep * wp * sqrtf(wp + 1e-5f);
+        float hg = rp->burst_amp * eg * wg * sqrtf(wg + 1e-5f);
+
+        float fb = (hb > 0.30f) ? (1.0f - smoothstep_inv(hb - 1.1f, INV_WAVE_EDGE, av)) : 0.0f;
+        float fp = (hp > 0.30f) ? (1.0f - smoothstep_inv(hp - 1.1f, INV_WAVE_EDGE, av)) : 0.0f;
+        float fg = (hg > 0.30f) ? (1.0f - smoothstep_inv(hg - 1.1f, INV_WAVE_EDGE, av)) : 0.0f;
+
+        float fm = fmaxf(fb, fmaxf(fp, fg));
+        if (fm > 0.002f) {
+            ar += fb * 0.16f + fp * 0.96f + fg * 0.20f;
+            ag += fb * 0.36f + fp * 0.22f + fg * 0.92f;
+            ab += fb * 0.96f + fp * 0.50f + fg * 0.62f;
+            float tri = fb * fp * fg;
+            if (tri > 0.01f) {
+                float w3 = fminf(1.0f, tri * 1.4f) * 0.45f;
+                ar += w3; ag += w3; ab += w3;
+            }
+            float cb = fm * (0.88f * rp->burst + 0.08f);
+            if (cb > w_cov) w_cov = cb;
         }
-        float inside = 1.0f - smoothstep_inv(-0.75f, INV_AA_EDGE, d);
-        float fa = inside * fill_alpha;
-
-        float rim_inner = smoothstep_inv(-rim_width - 0.75f, INV_AA_EDGE, d);
-        float ra = inside * rim_inner * rim_alpha;
-
-        head_a = fmaxf(fa, ra);
-        hr = head_a; hg = head_a; hb = head_a;
-        /* Subtle iridescent shimmer only on morphed button highlight rim */
-        if (morphed && ra > 0.05f) {
-            float ang_w = (dx * cos_p + dy * sin_p) * inv_max_b;
-            float t_c = 0.5f + 0.5f * clampf(ang_w, -1.0f, 1.0f);
-            float tr = 0.80f + 0.20f * (0.45f + 0.55f * (1.0f - t_c));
-            float tg = 0.82f + 0.18f * (0.92f * t_c + 0.45f * (1.0f - t_c));
-            hr = head_a * tr;
-            hg = head_a * tg;
+        float hm = fmaxf(hb, fmaxf(hp, hg));
+        if (hm > 0.4f) {
+            float dab = 0.38f * rp->burst * (1.0f - smoothstep_inv(hm, INV_AURA_EDGE, av));
+            if (dab > dark_aura) dark_aura = dab;
         }
     }
-    (void)adx; (void)ady; (void)pressed;
 
-    float bg_a = fmaxf(sh, dark_aura);
-    float c1_a = sa_wave + bg_a * (1.0f - sa_wave);
-    float inv_ha = 1.0f - head_a;
-    float out_r = hr + sr * inv_ha;
-    float out_g = hg + sg * inv_ha;
-    float out_b = hb + sb * inv_ha;
-    float out_a = head_a + c1_a * inv_ha;
+    /* Crisp hollow white baseline ring */
+    float ring_d = av - rp->ring_half_w;
+    float ring_a = (1.0f - smoothstep_inv(-0.75f, INV_AA_EDGE, ring_d)) * 0.96f;
+    float ring_sh = 0.0f;
+    if (ring_d > -1.0f && ring_d < 4.5f) {
+        float s = 1.0f - smoothstep_inv(0.0f, INV_SHADOW_SP, ring_d);
+        ring_sh = 0.46f * s * s;
+    }
+
+    float wa = fminf(0.95f, w_cov);
+    float sr = fminf(1.0f, ar) * wa;
+    float sg = fminf(1.0f, ag) * wa;
+    float sb = fminf(1.0f, ab) * wa;
+
+    float bg_a = fmaxf(ring_sh, dark_aura);
+    float c1_a = wa + bg_a * (1.0f - wa);
+    float inv_ra = 1.0f - ring_a;
+
+    float out_r = ring_a + sr * inv_ra;
+    float out_g = ring_a + sg * inv_ra;
+    float out_b = ring_a + sb * inv_ra;
+    float out_a = ring_a + c1_a * inv_ra;
 
     if (out_a <= 0.002f) return 0u;
     return pack_premul_rgba(out_r, out_g, out_b, out_a);
 }
 
-static void render_rgba_internal(uint8_t *buf, int stride_bytes,
-                                 int canvas_w, int canvas_h,
-                                 const cursor_state_t *st,
-                                 const cursor_anim_t *anim,
-                                 int *out_dirty_rect) {
-    if (!buf || stride_bytes < canvas_w * 4 || canvas_w <= 0 || canvas_h <= 0 || !st) return;
-
+static void render_morphed_rgba(uint8_t *buf, int stride_bytes, int canvas_w, int canvas_h,
+                                const cursor_state_t *st, float phase) {
     const bool pressed = (st->flags & CURSOR_FLAG_PRESSED) != 0;
-    const bool morphed = (st->flags & CURSOR_FLAG_MORPHED) != 0
-                         && st->morph_w >= 32 && st->morph_h >= 32;
+    float w = (float)st->morph_w;
+    float h = (float)st->morph_h;
+    if (w > (float)(canvas_w - 16)) w = (float)(canvas_w - 16);
+    if (h > (float)(canvas_h - 16)) h = (float)(canvas_h - 16);
+    if (pressed) { w *= 0.94f; h *= 0.94f; }
+    const float bx = w * 0.5f, by = h * 0.5f;
+    const float cr = fminf(16.0f, fminf(bx, by) * 0.55f);
+    const float cx = (float)canvas_w * 0.5f, cy = (float)canvas_h * 0.5f;
+    const float fill_alpha = pressed ? 0.28f : 0.16f;
+    const float rim_alpha  = pressed ? 0.96f : 0.92f;
+    const float inv_max_b  = 1.0f / (fmaxf(bx, by) + 1.0f);
+    const float cos_p = cosf(phase), sin_p = sinf(phase);
 
-    const float bloom = (anim && !pressed && !morphed) ? clampf(anim->bloom, 0.0f, 1.0f) : 0.0f;
-    const float wake  = (anim && !morphed) ? clampf(anim->wake, 0.0f, 1.0f) : 0.0f;
-    float dir_x = (anim && (anim->dir_x != 0.0f || anim->dir_y != 0.0f)) ? anim->dir_x : 1.0f;
-    float dir_y = (anim && (anim->dir_x != 0.0f || anim->dir_y != 0.0f)) ? anim->dir_y : 0.0f;
-    const float phase = anim ? anim->phase : 0.0f;
+    int x0 = (int)floorf(cx - bx - 6.5f); if (x0 < 0) x0 = 0;
+    int x1 = (int)ceilf(cx + bx + 6.5f);  if (x1 >= canvas_w) x1 = canvas_w - 1;
+    int y0 = (int)floorf(cy - by - 6.5f); if (y0 < 0) y0 = 0;
+    int y1 = (int)ceilf(cy + by + 6.5f);  if (y1 >= canvas_h) y1 = canvas_h - 1;
 
-    float bx, by, cr;
-    if (morphed) {
-        float w = (float)st->morph_w;
-        float h = (float)st->morph_h;
-        if (w > (float)(canvas_w - 16)) w = (float)(canvas_w - 16);
-        if (h > (float)(canvas_h - 16)) h = (float)(canvas_h - 16);
-        if (pressed) { w *= 0.94f; h *= 0.94f; }
-        bx = w * 0.5f;
-        by = h * 0.5f;
-        cr = fminf(16.0f, fminf(bx, by) * 0.55f);
-    } else {
-        /* Crisp pure-white cursor orb (gentle pop on wake, shrinks cleanly on press). */
-        float wake_pop = (wake > 0.001f && wake < 0.35f)
-            ? (0.72f + 0.28f * smoothstepf(0.0f, 0.35f, wake))
-            : 1.0f;
-        float r = 15.0f * wake_pop;
-        if (pressed) r *= 0.80f;
-        bx = r;
-        by = r;
-        cr = r;
-    }
-
-    const float cx = (float)canvas_w * 0.5f;
-    const float cy = (float)canvas_h * 0.5f;
-    /* White circle stays bright & crisp even while pulling the Siri wave! */
-    const float fill_alpha    = morphed ? (pressed ? 0.28f : 0.18f)
-                                        : (pressed ? 0.94f : 0.82f);
-    const float rim_width     = morphed ? 2.4f : 2.2f;
-    const float rim_alpha     = morphed ? (pressed ? 0.96f : 0.90f) : 0.98f;
-    const float shadow_alpha  = morphed ? 0.42f : 0.50f;
-    const float shadow_spread = 4.5f;
-    const float inv_max_b     = 1.0f / (fmaxf(bx, by) + 1.0f);
-
-    const bool has_siri = (bloom > 0.015f);
-    const bool has_wake = (wake > 0.005f && wake < 0.995f);
-
-    /* Siri chromatic wave stretches OUT of the white orb IN THE PULL DIRECTION (+dir)! */
-    const float tail_len = 26.0f + 78.0f * bloom;
-    siri_params_t sp;
-    sp.bloom     = bloom;
-    sp.wake      = wake;
-    sp.dir_x     = dir_x;
-    sp.dir_y     = dir_y;
-    sp.inv_l0    = 1.0f / (0.56f * tail_len);
-    sp.inv_l1    = 1.0f / (0.48f * tail_len);
-    sp.inv_l2    = 1.0f / (0.52f * tail_len);
-    sp.inv_spine = 1.0f / (0.78f * tail_len);
-    /* Wave emerges seamlessly from the white orb at u=0 and stretches forward along +dir */
-    sp.u0        = +0.20f * tail_len + 3.5f * sinf(phase);
-    sp.u1        = +0.38f * tail_len + 3.0f * cosf(phase * 1.19f + 0.85f);
-    sp.u2        = +0.54f * tail_len + 4.0f * sinf(phase * 0.87f + 2.05f);
-    sp.u_spine   = +0.36f * tail_len;
-    sp.amp0      = (7.5f + 17.5f * bloom) * (0.88f + 0.12f * cosf(phase * 1.3f));
-    sp.amp1      = (6.5f + 16.0f * bloom) * (0.88f + 0.12f * sinf(phase * 1.5f + 0.4f));
-    sp.amp2      = (6.8f + 16.5f * bloom) * (0.88f + 0.12f * cosf(phase * 1.1f + 0.9f));
-    sp.siri_v_limit = fmaxf(sp.amp0, fmaxf(sp.amp1, sp.amp2)) + 7.5f;
-    sp.cov_scale = 0.86f * bloom + 0.14f;
-    sp.aura_gain = 0.34f * bloom;
-
-    /* Concentric Siri wake-up ripple rings expanding outward from the white circle */
-    const float w_ease = 1.0f - (1.0f - wake) * (1.0f - wake);
-    const float w_fade = 1.0f - smoothstepf(0.18f, 1.0f, wake);
-    sp.r_w0 = 14.0f + 50.0f * w_ease;
-    sp.r_w1 = 12.0f + 38.0f * w_ease;
-    sp.r_w2 = 10.0f + 26.0f * w_ease;
-    sp.a_w0 = 0.90f * w_fade;
-    sp.a_w1 = 0.86f * (1.0f - smoothstepf(0.28f, 1.0f, wake));
-    sp.a_w2 = 0.82f * (1.0f - smoothstepf(0.38f, 1.0f, wake));
-    sp.wake_max_r = sp.r_w0 + 12.0f;
-
-    const float u_lo = fminf(fminf(sp.u0 - 0.56f * tail_len, sp.u1 - 0.48f * tail_len),
-                             fminf(sp.u2 - 0.52f * tail_len, sp.u_spine - 0.78f * tail_len)) - 1.5f;
-    const float u_hi = fmaxf(fmaxf(sp.u0 + 0.56f * tail_len, sp.u1 + 0.48f * tail_len),
-                             fmaxf(sp.u2 + 0.52f * tail_len, sp.u_spine + 0.78f * tail_len)) + 1.5f;
-
-    const float cos_p = cosf(phase);
-    const float sin_p = sinf(phase);
-
-    const float head_ext_x = bx + shadow_spread + 2.0f;
-    const float head_ext_y = by + shadow_spread + 2.0f;
-    int head_x0 = (int)floorf(cx - head_ext_x);
-    int head_x1 = (int)ceilf(cx + head_ext_x);
-    if (head_x0 < 0) head_x0 = 0;
-    if (head_x1 >= canvas_w) head_x1 = canvas_w - 1;
-
-    float ext_x = head_ext_x;
-    float ext_y = head_ext_y;
-    if (has_wake) {
-        if (sp.wake_max_r > ext_x) ext_x = sp.wake_max_r;
-        if (sp.wake_max_r > ext_y) ext_y = sp.wake_max_r;
-    }
-    if (has_siri) {
-        float reach = fmaxf(fabsf(u_lo), fabsf(u_hi)) + 2.0f;
-        float sx = fabsf(dir_x) * reach + fabsf(dir_y) * sp.siri_v_limit;
-        float sy = fabsf(dir_y) * reach + fabsf(dir_x) * sp.siri_v_limit;
-        if (sx > ext_x) ext_x = sx;
-        if (sy > ext_y) ext_y = sy;
-    }
-    int y0 = (int)floorf(cy - ext_y);
-    int y1 = (int)ceilf(cy + ext_y);
-    if (y0 < 0) y0 = 0;
-    if (y1 >= canvas_h) y1 = canvas_h - 1;
-
-    /* Zero rows above and below the active Y range (zero double-writes inside active rows). */
     if (y0 > 0) memset(buf, 0, (size_t)stride_bytes * (size_t)y0);
     if (y1 + 1 < canvas_h) {
         memset(buf + (size_t)(y1 + 1) * (size_t)stride_bytes, 0,
                (size_t)stride_bytes * (size_t)(canvas_h - 1 - y1));
     }
-
-    int dirty_x0 = canvas_w, dirty_x1 = -1;
     for (int py = y0; py <= y1; py++) {
         uint32_t *row = (uint32_t *)(buf + (size_t)py * (size_t)stride_bytes);
+        if (x0 > 0) memset(row, 0, (size_t)x0 * 4u);
+        if (x1 + 1 < canvas_w) memset(row + x1 + 1, 0, (size_t)(canvas_w - 1 - x1) * 4u);
         float dy = ((float)py + 0.5f) - cy;
-        float ady = fabsf(dy);
-        bool in_head_y = (ady <= head_ext_y);
-
-        /* Compute exact rotated scanline X-span [rx0..rx1] for this row! */
-        int rx0 = canvas_w, rx1 = -1;
-        if (in_head_y) {
-            rx0 = head_x0;
-            rx1 = head_x1;
-        }
-        if (has_wake && ady <= sp.wake_max_r) {
-            float wx = sqrtf(sp.wake_max_r * sp.wake_max_r - dy * dy);
-            int wx0 = (int)floorf(cx - wx);
-            int wx1 = (int)ceilf(cx + wx);
-            if (wx0 < 0) wx0 = 0;
-            if (wx1 >= canvas_w) wx1 = canvas_w - 1;
-            if (wx0 < rx0) rx0 = wx0;
-            if (wx1 > rx1) rx1 = wx1;
-        }
-        if (has_siri) {
-            float xlo = -cx, xhi = (float)canvas_w - cx;
-            clip_scanline_interval(dir_x,  dy * dir_y, u_lo, u_hi, &xlo, &xhi);
-            clip_scanline_interval(-dir_y, dy * dir_x, -sp.siri_v_limit, sp.siri_v_limit, &xlo, &xhi);
-            if (xlo <= xhi) {
-                int sx0 = (int)floorf(cx + xlo - 0.5f);
-                int sx1 = (int)ceilf(cx + xhi - 0.5f);
-                if (sx0 < 0) sx0 = 0;
-                if (sx1 >= canvas_w) sx1 = canvas_w - 1;
-                if (sx0 <= sx1) {
-                    if (sx0 < rx0) rx0 = sx0;
-                    if (sx1 > rx1) rx1 = sx1;
-                }
-            }
-        }
-
-        if (rx0 > rx1) {
-            memset(row, 0, (size_t)canvas_w * 4u);
-            continue;
-        }
-        if (rx0 < dirty_x0) dirty_x0 = rx0;
-        if (rx1 > dirty_x1) dirty_x1 = rx1;
-
-        /* Zero only the transparent prefix & suffix of this row. */
-        if (rx0 > 0) memset(row, 0, (size_t)rx0 * 4u);
-        if (rx1 + 1 < canvas_w) memset(row + rx1 + 1, 0, (size_t)(canvas_w - 1 - rx1) * 4u);
-
-        int px = rx0;
-#if CURSOR_HAVE_NEON
-        /* Pure 4-pixel-wide ARMv7 NEON path for Siri pull wave outside pointer head! */
-        if (has_siri && !has_wake) {
-            int left_end = in_head_y ? ((head_x0 - 1 < rx1) ? (head_x0 - 1) : rx1) : rx1;
-            int neon_end = px + ((left_end - px + 1) & ~3) - 1;
-            if (neon_end >= px) {
-                render_siri_span_neon(row, px, neon_end, dy, cx, &sp);
-                px = neon_end + 1;
-            }
-            int mid_end = in_head_y ? ((head_x1 < rx1) ? head_x1 : rx1) : rx1;
-            for (; px <= mid_end; px++) {
-                float dx = ((float)px + 0.5f) - cx;
-                float adx = fabsf(dx);
-                bool in_head = in_head_y && (px >= head_x0 && px <= head_x1);
-                row[px] = render_pixel_scalar(dx, dy, adx, ady, true, false, in_head, &sp,
-                                              morphed, pressed, bx, by, cr,
-                                              fill_alpha, rim_width, rim_alpha,
-                                              shadow_alpha, shadow_spread,
-                                              cos_p, sin_p, inv_max_b);
-            }
-            if (px <= rx1) {
-                int r_neon_end = px + ((rx1 - px + 1) & ~3) - 1;
-                if (r_neon_end >= px) {
-                    render_siri_span_neon(row, px, r_neon_end, dy, cx, &sp);
-                    px = r_neon_end + 1;
-                }
-            }
-        }
-#endif
-        for (; px <= rx1; px++) {
+        for (int px = x0; px <= x1; px++) {
             float dx = ((float)px + 0.5f) - cx;
-            float adx = fabsf(dx);
-            bool in_head = in_head_y && (px >= head_x0 && px <= head_x1);
-            row[px] = render_pixel_scalar(dx, dy, adx, ady, has_siri, has_wake, in_head, &sp,
-                                          morphed, pressed, bx, by, cr,
-                                          fill_alpha, rim_width, rim_alpha,
-                                          shadow_alpha, shadow_spread,
-                                          cos_p, sin_p, inv_max_b);
-        }
-    }
-
-    if (out_dirty_rect) {
-        if (dirty_x0 <= dirty_x1) {
-            out_dirty_rect[0] = dirty_x0;
-            out_dirty_rect[1] = y0;
-            out_dirty_rect[2] = dirty_x1 - dirty_x0 + 1;
-            out_dirty_rect[3] = y1 - y0 + 1;
-        } else {
-            out_dirty_rect[0] = 0; out_dirty_rect[1] = 0;
-            out_dirty_rect[2] = canvas_w; out_dirty_rect[3] = canvas_h;
+            float d = sd_round_box(dx, dy, bx, by, cr);
+            float sh = 0.0f;
+            if (d > -1.0f && d < 4.5f) {
+                float s = 1.0f - smoothstep_inv(0.0f, INV_SHADOW_SP, d);
+                sh = 0.42f * s * s;
+            }
+            float inside = 1.0f - smoothstep_inv(-0.75f, INV_AA_EDGE, d);
+            float fa = inside * fill_alpha;
+            float ra = inside * smoothstep_inv(-2.4f - 0.75f, INV_AA_EDGE, d) * rim_alpha;
+            float head_a = fmaxf(fa, ra);
+            float hr = head_a, hg = head_a, hb = head_a;
+            if (ra > 0.05f) {
+                float t_c = 0.5f + 0.5f * clampf((dx * cos_p + dy * sin_p) * inv_max_b, -1.0f, 1.0f);
+                hr = head_a * (0.80f + 0.20f * (0.45f + 0.55f * (1.0f - t_c)));
+                hg = head_a * (0.82f + 0.18f * (0.92f * t_c + 0.45f * (1.0f - t_c)));
+            }
+            float out_a = head_a + sh * (1.0f - head_a);
+            row[px] = (out_a > 0.002f) ? pack_premul_rgba(hr, hg, hb, out_a) : 0u;
         }
     }
 }
@@ -713,7 +533,106 @@ void cursor_overlay_render_rgba_anim(uint8_t *buf, int stride_bytes,
                                      int canvas_w, int canvas_h,
                                      const cursor_state_t *st,
                                      const cursor_anim_t *anim) {
-    render_rgba_internal(buf, stride_bytes, canvas_w, canvas_h, st, anim, NULL);
+    if (!buf || stride_bytes < canvas_w * 4 || canvas_w <= 0 || canvas_h <= 0 || !st) return;
+
+    const bool pressed = (st->flags & CURSOR_FLAG_PRESSED) != 0;
+    const bool morphed = (st->flags & CURSOR_FLAG_MORPHED) != 0
+                         && st->morph_w >= 32 && st->morph_h >= 32;
+    const float phase = anim ? anim->phase : 0.0f;
+
+    if (morphed) {
+        render_morphed_rgba(buf, stride_bytes, canvas_w, canvas_h, st, phase);
+        return;
+    }
+
+    const float bloom      = (anim && !pressed) ? clampf(anim->bloom, 0.0f, 1.0f) : 0.0f;
+    const float turn_bloom = (anim && !pressed) ? clampf(anim->turn_bloom, 0.0f, 1.0f) : 0.0f;
+    const float burst      = anim ? clampf(anim->burst, 0.0f, 1.0f) : 0.0f;
+    const bool  has_w1     = (bloom > 0.015f);
+    const bool  has_w2     = (turn_bloom > 0.015f);
+    const bool  has_burst  = (burst > 0.015f);
+
+    ring_params_t rp;
+    memset(&rp, 0, sizeof(rp));
+    float base_r = pressed ? 16.0f : (20.0f + 2.5f * bloom + 3.0f * burst);
+    rp.R           = base_r;
+    rp.ring_half_w = pressed ? 1.55f : 1.35f;
+    rp.bloom       = bloom;
+    rp.turn_bloom  = turn_bloom;
+    rp.burst       = burst;
+
+    rp.dir_x  = (anim && (anim->dir_x != 0.0f || anim->dir_y != 0.0f)) ? anim->dir_x : 1.0f;
+    rp.dir_y  = (anim && (anim->dir_x != 0.0f || anim->dir_y != 0.0f)) ? anim->dir_y : 0.0f;
+    rp.dir2_x = (anim && (anim->dir2_x != 0.0f || anim->dir2_y != 0.0f)) ? anim->dir2_x : -1.0f;
+    rp.dir2_y = (anim && (anim->dir2_x != 0.0f || anim->dir2_y != 0.0f)) ? anim->dir2_y : 0.0f;
+
+    uint8_t c1_i = anim ? (anim->color_idx & 3u) : 0u;
+    uint8_t c2_i = anim ? (anim->color2_idx & 3u) : 1u;
+    rp.col1_r = k_siri_palette[c1_i][0]; rp.col1_g = k_siri_palette[c1_i][1]; rp.col1_b = k_siri_palette[c1_i][2];
+    rp.col2_r = k_siri_palette[c2_i][0]; rp.col2_g = k_siri_palette[c2_i][1]; rp.col2_b = k_siri_palette[c2_i][2];
+
+    rp.amp1      = (13.5f + 2.0f * sinf(phase * 1.4f)) * bloom;
+    rp.amp2      = (13.0f + 1.8f * cosf(phase * 1.3f)) * turn_bloom;
+    rp.burst_amp = 13.5f * burst;
+
+    if (has_burst) {
+        rp.cb2 = cosf(phase * 1.15f + 0.4f);  rp.sb2 = sinf(phase * 1.15f + 0.4f);
+        rp.cb1 = cosf(phase * 0.55f + 0.9f);  rp.sb1 = sinf(phase * 0.55f + 0.9f);
+        rp.cp2 = cosf(phase * 1.15f + 2.45f); rp.sp2 = sinf(phase * 1.15f + 2.45f);
+        rp.cp1 = cosf(-phase * 0.65f + 2.1f); rp.sp1 = sinf(-phase * 0.65f + 2.1f);
+        rp.cg2 = cosf(phase * 1.15f + 4.40f); rp.sg2 = sinf(phase * 1.15f + 4.40f);
+        rp.cg1 = cosf(phase * 0.70f + 3.9f);  rp.sg1 = sinf(phase * 0.70f + 3.9f);
+        rp.cb3 = cosf(-phase * 1.6f + 1.1f);  rp.sb3 = sinf(-phase * 1.6f + 1.1f);
+        rp.cp3 = cosf(-phase * 1.4f + 3.1f);  rp.sp3 = sinf(-phase * 1.4f + 3.1f);
+        rp.cg3 = cosf(-phase * 1.5f + 5.1f);  rp.sg3 = sinf(-phase * 1.5f + 5.1f);
+    }
+
+    float max_bulge = fmaxf(fmaxf(rp.amp1, rp.amp2), rp.burst_amp);
+    float outer_r = rp.R + max_bulge + 7.5f;
+    float inner_r = fmaxf(0.0f, rp.R - max_bulge - 7.5f);
+    rp.outer_r2 = outer_r * outer_r;
+    rp.inner_r2 = inner_r * inner_r;
+
+    const float cx = (float)canvas_w * 0.5f;
+    const float cy = (float)canvas_h * 0.5f;
+    int y0 = (int)floorf(cy - outer_r); if (y0 < 0) y0 = 0;
+    int y1 = (int)ceilf(cy + outer_r);  if (y1 >= canvas_h) y1 = canvas_h - 1;
+
+    /* Zero rows above and below the active ring bbox (zero double-writes inside active rows). */
+    if (y0 > 0) memset(buf, 0, (size_t)stride_bytes * (size_t)y0);
+    if (y1 + 1 < canvas_h) {
+        memset(buf + (size_t)(y1 + 1) * (size_t)stride_bytes, 0,
+               (size_t)stride_bytes * (size_t)(canvas_h - 1 - y1));
+    }
+
+    for (int py = y0; py <= y1; py++) {
+        uint32_t *row = (uint32_t *)(buf + (size_t)py * (size_t)stride_bytes);
+        float dy = ((float)py + 0.5f) - cy;
+        float dy2 = dy * dy;
+        float span = sqrtf(fmaxf(0.0f, rp.outer_r2 - dy2));
+        int rx0 = (int)floorf(cx - span); if (rx0 < 0) rx0 = 0;
+        int rx1 = (int)ceilf(cx + span);  if (rx1 >= canvas_w) rx1 = canvas_w - 1;
+
+        if (rx0 > rx1) {
+            memset(row, 0, (size_t)canvas_w * 4u);
+            continue;
+        }
+        if (rx0 > 0) memset(row, 0, (size_t)rx0 * 4u);
+        if (rx1 + 1 < canvas_w) memset(row + rx1 + 1, 0, (size_t)(canvas_w - 1 - rx1) * 4u);
+
+        int px = rx0;
+#if CURSOR_HAVE_NEON
+        int neon_end = px + ((rx1 - px + 1) & ~3) - 1;
+        if (neon_end >= px) {
+            render_ring_span_neon(row, px, neon_end, dy, cx, &rp, has_w1, has_w2, has_burst);
+            px = neon_end + 1;
+        }
+#endif
+        for (; px <= rx1; px++) {
+            float dx = ((float)px + 0.5f) - cx;
+            row[px] = render_ring_pixel_scalar(dx, dy, dy2, &rp, has_w1, has_w2, has_burst);
+        }
+    }
 }
 
 void cursor_overlay_render_rgba(uint8_t *buf, int stride_bytes,
@@ -878,6 +797,7 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
                         cursor_state_t *last, bool *have_last,
                         bool *last_visible, int *last_pos, int *last_alpha,
                         cursor_anim_t *anim, float *vel_x, float *vel_y,
+                        float *burst_t, bool *was_pressed,
                         uint64_t *last_anim_ms, int *prev_x, int *prev_y) {
     bool want_vis = (st->flags & CURSOR_FLAG_VISIBLE) != 0 && st->alpha > 0;
 #ifndef CURSOR_OVERLAY_TESTING
@@ -892,7 +812,10 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
         }
         *vel_x = 0.0f; *vel_y = 0.0f;
         anim->bloom = 0.0f;
-        anim->wake = 0.0f;
+        anim->turn_bloom = 0.0f;
+        anim->burst = 0.0f;
+        *burst_t = 0.0f;
+        *was_pressed = false;
         return false;
     }
 
@@ -901,20 +824,27 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
         : clampf((float)(now - *last_anim_ms) * 0.001f, 0.004f, 0.080f);
     *last_anim_ms = now;
 
-    /* Update wake-up ripples + smoothed velocity & forward Siri pull wave. */
-    float prev_wake = anim->wake;
+    bool pressed = (st->flags & CURSOR_FLAG_PRESSED) != 0;
+    float prev_bloom = anim->bloom;
+    float prev_turn  = anim->turn_bloom;
+    float prev_burst = anim->burst;
+
     if (!*last_visible) {
         *prev_x = (int)st->x;
         *prev_y = (int)st->y;
         *vel_x = 0.0f; *vel_y = 0.0f;
         anim->bloom = 0.0f;
-        /* Trigger expanding concentric Siri ripples on wake-up (~340 ms)! */
-        anim->wake = 0.02f;
+        anim->turn_bloom = 0.0f;
+        /* Wake-up triggers the full 3-lobe circular Siri wave (~380 ms)! */
+        *burst_t = 0.01f;
+        *was_pressed = pressed;
     } else {
-        if (anim->wake > 0.0f) {
-            anim->wake += dt * 2.95f; /* 0.0 -> 1.0 in ~340 ms */
-            if (anim->wake >= 1.0f) anim->wake = 0.0f;
+        /* Physical knob click also triggers a crisp circular Siri burst! */
+        if (pressed && !*was_pressed) {
+            *burst_t = 0.12f;
         }
+        *was_pressed = pressed;
+
         if (new_cmd && ((int)st->x != *prev_x || (int)st->y != *prev_y)) {
             float dx = (float)((int)st->x - *prev_x);
             float dy = (float)((int)st->y - *prev_y);
@@ -925,40 +855,73 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
             *vel_x = 0.55f * ivx + 0.45f * (*vel_x);
             *vel_y = 0.55f * ivy + 0.45f * (*vel_y);
         } else {
-            /* Exponential velocity decay when finger slows/stops (~160 ms smooth settle). */
             float decay = 1.0f - clampf(dt * 9.5f, 0.0f, 0.85f);
             *vel_x *= decay;
             *vel_y *= decay;
         }
     }
 
+    /* Advance wake/press multi-wave burst envelope (rises quickly, fades smoothly over ~380 ms). */
+    if (*burst_t > 0.0f) {
+        *burst_t += dt * 2.65f;
+        if (*burst_t >= 1.0f) {
+            *burst_t = 0.0f;
+            anim->burst = 0.0f;
+        } else {
+            float rise = smoothstepf(0.0f, 0.20f, *burst_t);
+            float fall = 1.0f - smoothstepf(0.32f, 1.0f, *burst_t);
+            anim->burst = rise * fall;
+        }
+    } else {
+        anim->burst = 0.0f;
+    }
+
     float speed = sqrtf((*vel_x) * (*vel_x) + (*vel_y) * (*vel_y));
     float target_bloom = ((st->flags & (CURSOR_FLAG_PRESSED | CURSOR_FLAG_MORPHED)) != 0)
         ? 0.0f
-        : smoothstepf(45.0f, 900.0f, speed);
+        : smoothstepf(45.0f, 820.0f, speed);
 
-    /* Fast attack when starting to pull, silky spring settle when stopping. */
-    float rate = (target_bloom > anim->bloom) ? 22.0f : 10.5f;
-    float prev_bloom = anim->bloom;
+    /* Detect meaningful direction change -> spawn 2nd wave handoff & advance Siri color! */
+    if (speed > 85.0f) {
+        float nx = (*vel_x) / speed;
+        float ny = (*vel_y) / speed;
+        float dot = nx * anim->dir_x + ny * anim->dir_y;
+        if (anim->bloom > 0.25f && dot < 0.82f) {
+            /* Hand old vector & color off to fading Wave 2; start fresh Siri color on new vector! */
+            anim->dir2_x     = anim->dir_x;
+            anim->dir2_y     = anim->dir_y;
+            anim->color2_idx = anim->color_idx;
+            anim->turn_bloom = fmaxf(anim->turn_bloom, anim->bloom * 0.92f);
+            anim->color_idx  = (uint8_t)((anim->color_idx + 1u) & 3u);
+            anim->dir_x      = nx;
+            anim->dir_y      = ny;
+        } else {
+            float sl = clampf(dt * 18.0f, 0.0f, 1.0f);
+            float rx = anim->dir_x + (nx - anim->dir_x) * sl;
+            float ry = anim->dir_y + (ny - anim->dir_y) * sl;
+            float rlen = sqrtf(rx * rx + ry * ry);
+            if (rlen > 0.001f) { anim->dir_x = rx / rlen; anim->dir_y = ry / rlen; }
+        }
+    }
+
+    /* Smooth spring for primary wave + silky fade-out for turn handoff wave. */
+    float rate = (target_bloom > anim->bloom) ? 20.0f : 10.5f;
     anim->bloom += (target_bloom - anim->bloom) * clampf(dt * rate, 0.0f, 1.0f);
     if (anim->bloom < 0.012f && target_bloom < 0.012f) anim->bloom = 0.0f;
 
-    if (speed > 25.0f) {
-        float nx = (*vel_x) / speed;
-        float ny = (*vel_y) / speed;
-        float sl = clampf(dt * 18.0f, 0.0f, 1.0f);
-        float rx = anim->dir_x + (nx - anim->dir_x) * sl;
-        float ry = anim->dir_y + (ny - anim->dir_y) * sl;
-        float rlen = sqrtf(rx * rx + ry * ry);
-        if (rlen > 0.001f) { anim->dir_x = rx / rlen; anim->dir_y = ry / rlen; }
+    if (anim->turn_bloom > 0.0f) {
+        anim->turn_bloom *= (1.0f - clampf(dt * 6.5f, 0.0f, 0.85f));
+        if (anim->turn_bloom < 0.015f) anim->turn_bloom = 0.0f;
     }
-    if (anim->bloom > 0.012f) {
-        anim->phase += dt * (4.5f + 7.5f * anim->bloom);
+
+    if (anim->bloom > 0.012f || anim->turn_bloom > 0.012f || anim->burst > 0.012f) {
+        anim->phase += dt * (4.2f + 5.5f * fmaxf(anim->bloom, anim->burst));
         if (anim->phase > 628.3185f) anim->phase -= 628.3185f;
     }
 
-    bool wake_active = (anim->wake > 0.005f) || (prev_wake > 0.005f);
-    bool animating = (anim->bloom > 0.012f) || (prev_bloom > 0.012f) || wake_active;
+    bool animating = (anim->bloom > 0.012f) || (prev_bloom > 0.012f)
+                  || (anim->turn_bloom > 0.012f) || (prev_turn > 0.012f)
+                  || (anim->burst > 0.012f) || (prev_burst > 0.012f);
     bool posted = false;
     if (shape_differs(st, last, *have_last) || animating) {
         screen_buffer_t buffers[2] = { NULL, NULL };
@@ -970,11 +933,9 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
                 && pixels != NULL
                 && g_scr.get_buffer_property_iv(buffers[0], SCREEN_PROPERTY_STRIDE, &stride) == 0
                 && stride >= CURSOR_CANVAS_W * 4) {
+            cursor_overlay_render_rgba_anim(pixels, stride, CURSOR_CANVAS_W, CURSOR_CANVAS_H, st, anim);
             int dirty[4] = { 0, 0, CURSOR_CANVAS_W, CURSOR_CANVAS_H };
-            render_rgba_internal(pixels, stride, CURSOR_CANVAS_W, CURSOR_CANVAS_H, st, anim, dirty);
-            /* Always post full canvas when transitioning out of ripple/bloom so old outer pixels clear cleanly. */
-            int post_rect[4] = { 0, 0, CURSOR_CANVAS_W, CURSOR_CANVAS_H };
-            g_scr.post_window(g_win, buffers[0], 1, post_rect, 0);
+            g_scr.post_window(g_win, buffers[0], 1, dirty, 0);
             *last = *st;
             *have_last = true;
             posted = true;
@@ -1007,7 +968,7 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
     if (need_flush) {
         g_scr.flush_context(g_ctx, 0);
     }
-    return (anim->bloom > 0.012f) || (anim->wake > 0.005f);
+    return (anim->bloom > 0.012f) || (anim->turn_bloom > 0.012f) || (*burst_t > 0.0f);
 }
 
 static void *overlay_thread(void *arg) {
@@ -1020,8 +981,13 @@ static void *overlay_thread(void *arg) {
     int  last_alpha = -1;
     uint32_t seen_gen = 0;
 
-    cursor_anim_t anim = { 0.0f, 1.0f, 0.0f, 0.0f, 0.0f };
+    cursor_anim_t anim;
+    memset(&anim, 0, sizeof(anim));
+    anim.dir_x = 1.0f;
+    anim.dir2_x = -1.0f;
     float vel_x = 0.0f, vel_y = 0.0f;
+    float burst_t = 0.0f;
+    bool was_pressed = false;
     uint64_t last_anim_ms = 0;
     int prev_x = 512, prev_y = 240;
     bool keep_animating = false;
@@ -1056,7 +1022,8 @@ static void *overlay_thread(void *arg) {
 
         keep_animating = apply_state(&st, new_cmd, now_ms(), &last, &have_last,
                                      &last_visible, last_pos, &last_alpha,
-                                     &anim, &vel_x, &vel_y, &last_anim_ms, &prev_x, &prev_y);
+                                     &anim, &vel_x, &vel_y, &burst_t, &was_pressed,
+                                     &last_anim_ms, &prev_x, &prev_y);
     }
 
     if (last_visible && g_win && g_ctx) {
@@ -1124,7 +1091,7 @@ static void overlay_init(void) {
         if (pthread_create(&g_tid, NULL, overlay_thread, NULL) == 0) {
             g_thread_created = true;
             g_ready = true;
-            LOG_INFO(LOG_MODULE, "native QNX Screen Siri-bloom cursor overlay ready (%dx%d display=%d z=%d)",
+            LOG_INFO(LOG_MODULE, "native QNX Screen Siri-ring cursor overlay ready (%dx%d display=%d z=%d)",
                      CURSOR_CANVAS_W, CURSOR_CANVAS_H, CURSOR_DISPLAY_ID, CURSOR_ZORDER);
         } else {
             g_scr.destroy_window(g_win); g_win = NULL;

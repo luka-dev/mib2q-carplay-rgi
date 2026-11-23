@@ -23,12 +23,13 @@ Both outputs land in `build/touch-cursor/`. The default build remains on the exi
 - Eliminates Java/EAL Kanzi scene-graph redraw latency (`fireRenderEvent()` on interpreted J9 `-Xint`) by hosting a `224 × 144` premultiplied `RGBA8888` C2D-composited window on Display 4 (`zorder = 90`, `SCREEN_TRANSPARENCY_SOURCE_OVER`).
 - `libscreen.so.1` is resolved via `dlopen()` so `libcarplay_hook.so` keeps zero hard `DT_NEEDED` dependency on Screen. If Screen is unavailable, `EVT_CURSOR_READY (0x0043)` publishes `0` and `CursorPad` falls back automatically to `CarPlayCursorRing` (EAL).
 - Java sends 10-byte binary `CMD_CURSOR_STATE (0x011D)` frames (`flags, x, y, alpha, morph_w, morph_h`).
-- **White orb + Siri chromatic pull wave & wake ripples (ARMv7 NEON):**
-  - **Stationary:** crisp pure-white circular orb (`~34 µs/frame` host `-O2`, `0% CPU` asleep on `pthread_cond_wait`).
-  - **Wake-up (`hidden -> visible`):** 3 concentric Siri chromatic rings (emerald, rose-crimson, cobalt/lilac) ripple outward from the white orb over `~340 ms` and dissolve cleanly.
-  - **Dragging / moving:** the white orb stays solid and crisp at `(0, 0)` while a 3-lobe Siri chromatic wave (emerald, rose-crimson, cobalt -> lilac overlap + glowing white diamond core + razor-thin white filament) stretches OUT in the exact pull direction (`+dir`).
-  - **ARMv7 NEON optimization:** exact per-row rotated scanline clipping (cuts 35°/45° diagonal pixel work by ~65%), division-free `smoothstep_inv`, zero-double-write row clearing, and a 4-pixel-wide ARMv7 NEON `float32x4_t` kernel (`vrecpeq_f32`/`vrecpsq_f32` + `vmlaq_f32` + `vbslq_f32` + `vst1q_u32`) — expected active swipe load on APQ8064 Krait is **~0.5–0.8 ms/frame (`~3–5%` of 1 core / `< 1.3%` of 4-core SoC)**, dropping to **`0% CPU`** `~180 ms` after stopping.
-  - Press shrinks the white orb (`0.80×`), magnetic morph draws a rounded-rect iPadOS highlight, and a 4-second watchdog auto-hides the window if Java goes silent.
+- **Hollow circular Siri ring animations (ARMv7 NEON):**
+  - **Idle:** crisp hollow pure-white ring (`R = 20 px`, zero UI occlusion in center, `~29 µs/frame` host `-O2`, `0% CPU` asleep on `pthread_cond_wait`).
+  - **Wake-up (`hidden -> visible`) & Knob Press (`DDS_SELECT`):** full 3-lobe circular Siri wave (Cobalt Blue, Rose Pink, Emerald Mint with additive cyan/violet/yellow/white intersections) traveling seamlessly around the ring (`~380 ms` on wake, contracted `R = 16 px` burst on click).
+  - **Steady glide:** ONE calm, sculpted single-color Siri wave on the leading arc of the ring along the pull vector (`~110 µs/frame` host `-O2`, zero noisy ripples).
+  - **Vector turn:** changing direction (>35°) smoothly advances to the next Siri palette color (`Emerald -> Cobalt -> Rose -> Violet`) while a 2nd wave fades out from the old direction (`~128 µs/frame` host `-O2`), then returns to a single calm wave.
+  - **ARMv7 NEON optimization:** zero `atan2f`/`sinf`/`cosf`/`expf`/`vdiv.f32` per pixel (Chebyshev harmonics + 4-pixel-wide `float32x4_t` kernel with `vrsqrteq_f32`/`vrsqrtsq_f32` + `vst1q_u32`, `414` NEON `q`-reg instructions verified in `cursor_overlay.o`) — expected APQ8064 Krait load during active 60 Hz glide is **`~0.20–0.35 ms/frame` (`~1.2–2.1%` of 1 core / `< 0.55%` of 4-core SoC)**, dropping to **`0% CPU`** when stopped.
+  - Magnetic morph draws a rounded-rect iPadOS highlight, and a 4-second watchdog auto-hides the window if Java goes silent.
 
 ### 2-tier iPadOS magnetism (`PadGestures` + `hook/touch_cursor/cursor_magnet.c`)
 

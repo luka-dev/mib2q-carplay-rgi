@@ -120,49 +120,69 @@ int main(void) {
     uint8_t *img = (uint8_t *)calloc(CURSOR_CANVAS_W * CURSOR_CANVAS_H, 4);
     assert(img != NULL);
 
-    /* 1. Stationary bright white circle SDF checks + premul invariant. */
+    /* 1. Stationary hollow white ring SDF checks + premul invariant. */
     cursor_state_t st = { CURSOR_FLAG_VISIBLE, 512, 240, 255, 0, 0 };
     cursor_overlay_render_rgba(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st);
     assert(px_at(img, 0, 0) == 0u);
-    uint32_t c_px = px_at(img, CURSOR_CANVAS_W / 2, CURSOR_CANVAS_H / 2);
-    assert((c_px >> 24) > 200u);
-    assert((c_px & 0xFFu) > 190u && ((c_px >> 8) & 0xFFu) > 190u && ((c_px >> 16) & 0xFFu) > 190u);
-    assert((px_at(img, CURSOR_CANVAS_W / 2 + 14, CURSOR_CANVAS_H / 2) >> 24) > 200u);
+    /* Hollow center (zero UI occlusion!) */
+    assert((px_at(img, CURSOR_CANVAS_W / 2, CURSOR_CANVAS_H / 2) >> 24) == 0u);
+    /* Crisp white ring at r = 20 */
+    uint32_t r_px = px_at(img, CURSOR_CANVAS_W / 2 + 20, CURSOR_CANVAS_H / 2);
+    assert((r_px >> 24) > 200u);
+    assert((r_px & 0xFFu) > 190u && ((r_px >> 8) & 0xFFu) > 190u && ((r_px >> 16) & 0xFFu) > 190u);
     assert_premul(img);
 
-    /* 2. Wake-up expanding concentric Siri ripples around white circle. */
-    cursor_anim_t wake_anim = { 0.0f, 1.0f, 0.0f, 0.0f, 0.42f };
-    cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st, &wake_anim);
+    /* 2. Wake/Press multi-wave circular Siri burst around hollow ring. */
+    cursor_anim_t burst_anim = { 0.0f, 1.0f, 0.0f, 1.4f, 0.95f, 0.0f, -1.0f, 0.0f, 0, 1 };
+    cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st, &burst_anim);
     assert_premul(img);
-    int wake_ring_px = 0;
-    for (int dx = -60; dx <= 60; dx++) {
-        for (int dy = -60; dy <= 60; dy++) {
+    int burst_px = 0;
+    for (int dx = -42; dx <= 42; dx++) {
+        for (int dy = -42; dy <= 42; dy++) {
             int r2 = dx * dx + dy * dy;
-            if (r2 < 24 * 24 || r2 > 58 * 58) continue;
+            if (r2 < 10 * 10 || r2 > 40 * 40) continue;
             uint32_t v = px_at(img, CURSOR_CANVAS_W / 2 + dx, CURSOR_CANVAS_H / 2 + dy);
             uint8_t r = (uint8_t)(v & 0xFFu), g = (uint8_t)((v >> 8) & 0xFFu), b = (uint8_t)((v >> 16) & 0xFFu);
             uint8_t a = (uint8_t)(v >> 24);
-            if (a > 50 && (abs((int)r - (int)g) > 20 || abs((int)g - (int)b) > 20)) wake_ring_px++;
+            if (a > 50 && (abs((int)r - (int)g) > 20 || abs((int)g - (int)b) > 20)) burst_px++;
         }
     }
-    assert(wake_ring_px > 400);
+    assert(burst_px > 500);
 
-    /* 3. Siri chromatic wave stretches OUT in the pull direction (+dir_x) while white orb stays solid white! */
-    cursor_anim_t anim = { 0.95f, 1.0f, 0.0f, 1.2f, 0.0f };
-    cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st, &anim);
+    /* 3. Steady glide right: 1 clean chromatic wave on leading (+X) arc, calm back (-X) arc! */
+    cursor_anim_t glide_anim = { 0.95f, 1.0f, 0.0f, 1.2f, 0.0f, 0.0f, -1.0f, 0.0f, 0, 1 };
+    cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st, &glide_anim);
     assert_premul(img);
-    uint32_t orb_px = px_at(img, CURSOR_CANVAS_W / 2, CURSOR_CANVAS_H / 2);
-    assert((orb_px & 0xFFu) > 200u && ((orb_px >> 8) & 0xFFu) > 200u && ((orb_px >> 16) & 0xFFu) > 200u);
-    int colored_pull_px = 0;
-    for (int dx = 22; dx <= 90; dx++) {
-        for (int dy = -22; dy <= 22; dy++) {
+    int lead_px = 0, trail_px = 0;
+    for (int dx = 16; dx <= 40; dx++) {
+        for (int dy = -20; dy <= 20; dy++) {
             uint32_t v = px_at(img, CURSOR_CANVAS_W / 2 + dx, CURSOR_CANVAS_H / 2 + dy);
             uint8_t r = (uint8_t)(v & 0xFFu), g = (uint8_t)((v >> 8) & 0xFFu), b = (uint8_t)((v >> 16) & 0xFFu);
-            uint8_t a = (uint8_t)(v >> 24);
-            if (a > 60 && (abs((int)r - (int)g) > 20 || abs((int)g - (int)b) > 20)) colored_pull_px++;
+            if ((v >> 24) > 60 && (abs((int)r - (int)g) > 25 || abs((int)g - (int)b) > 25)) lead_px++;
         }
     }
-    assert(colored_pull_px > 180);
+    for (int dx = -40; dx <= -16; dx++) {
+        for (int dy = -20; dy <= 20; dy++) {
+            uint32_t v = px_at(img, CURSOR_CANVAS_W / 2 + dx, CURSOR_CANVAS_H / 2 + dy);
+            uint8_t r = (uint8_t)(v & 0xFFu), g = (uint8_t)((v >> 8) & 0xFFu), b = (uint8_t)((v >> 16) & 0xFFu);
+            if ((v >> 24) > 60 && (abs((int)r - (int)g) > 25 || abs((int)g - (int)b) > 25)) trail_px++;
+        }
+    }
+    assert(lead_px > 180 && trail_px == 0);
+
+    /* 4. Vector turn handoff: 2nd wave blooms in new color while previous wave fades! */
+    cursor_anim_t turn_anim = { 0.85f, 0.0f, 1.0f, 2.0f, 0.0f, 0.75f, 1.0f, 0.0f, 1, 0 };
+    cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st, &turn_anim);
+    assert_premul(img);
+    int bottom_blue = 0;
+    for (int dx = -18; dx <= 18; dx++) {
+        for (int dy = 18; dy <= 40; dy++) {
+            uint32_t v = px_at(img, CURSOR_CANVAS_W / 2 + dx, CURSOR_CANVAS_H / 2 + dy);
+            uint8_t r = (uint8_t)(v & 0xFFu), b = (uint8_t)((v >> 16) & 0xFFu);
+            if ((v >> 24) > 60 && (int)b > (int)r + 40) bottom_blue++;
+        }
+    }
+    assert(bottom_blue > 120);
 
     /* 3. Morphed rounded-rect check. */
     cursor_state_t morph = { CURSOR_FLAG_VISIBLE | CURSOR_FLAG_MORPHED, 512, 240, 255, 90, 56 };
