@@ -120,29 +120,49 @@ int main(void) {
     uint8_t *img = (uint8_t *)calloc(CURSOR_CANVAS_W * CURSOR_CANVAS_H, 4);
     assert(img != NULL);
 
-    /* 1. Stationary circle SDF checks + premul invariant. */
+    /* 1. Stationary bright white circle SDF checks + premul invariant. */
     cursor_state_t st = { CURSOR_FLAG_VISIBLE, 512, 240, 255, 0, 0 };
     cursor_overlay_render_rgba(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st);
     assert(px_at(img, 0, 0) == 0u);
-    assert((px_at(img, CURSOR_CANVAS_W / 2, CURSOR_CANVAS_H / 2) >> 24) > 150u);
-    assert((px_at(img, CURSOR_CANVAS_W / 2 + 17, CURSOR_CANVAS_H / 2) >> 24) > 200u);
+    uint32_t c_px = px_at(img, CURSOR_CANVAS_W / 2, CURSOR_CANVAS_H / 2);
+    assert((c_px >> 24) > 200u);
+    assert((c_px & 0xFFu) > 190u && ((c_px >> 8) & 0xFFu) > 190u && ((c_px >> 16) & 0xFFu) > 190u);
+    assert((px_at(img, CURSOR_CANVAS_W / 2 + 14, CURSOR_CANVAS_H / 2) >> 24) > 200u);
     assert_premul(img);
 
-    /* 2. Siri chromatic fluid bloom when moving right: trailing tail at dx=-45 must glow
-     *    with real chromatic RGB (emerald/crimson/violet) and satisfy premul invariant! */
-    cursor_anim_t anim = { 0.95f, 1.0f, 0.0f, 1.2f };
-    cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st, &anim);
+    /* 2. Wake-up expanding concentric Siri ripples around white circle. */
+    cursor_anim_t wake_anim = { 0.0f, 1.0f, 0.0f, 0.0f, 0.42f };
+    cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st, &wake_anim);
     assert_premul(img);
-    int colored_tail_px = 0;
-    for (int dx = -70; dx <= -24; dx++) {
-        for (int dy = -20; dy <= 20; dy++) {
+    int wake_ring_px = 0;
+    for (int dx = -60; dx <= 60; dx++) {
+        for (int dy = -60; dy <= 60; dy++) {
+            int r2 = dx * dx + dy * dy;
+            if (r2 < 24 * 24 || r2 > 58 * 58) continue;
             uint32_t v = px_at(img, CURSOR_CANVAS_W / 2 + dx, CURSOR_CANVAS_H / 2 + dy);
             uint8_t r = (uint8_t)(v & 0xFFu), g = (uint8_t)((v >> 8) & 0xFFu), b = (uint8_t)((v >> 16) & 0xFFu);
             uint8_t a = (uint8_t)(v >> 24);
-            if (a > 60 && (abs((int)r - (int)g) > 20 || abs((int)g - (int)b) > 20)) colored_tail_px++;
+            if (a > 50 && (abs((int)r - (int)g) > 20 || abs((int)g - (int)b) > 20)) wake_ring_px++;
         }
     }
-    assert(colored_tail_px > 150);
+    assert(wake_ring_px > 400);
+
+    /* 3. Siri chromatic wave stretches OUT in the pull direction (+dir_x) while white orb stays solid white! */
+    cursor_anim_t anim = { 0.95f, 1.0f, 0.0f, 1.2f, 0.0f };
+    cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st, &anim);
+    assert_premul(img);
+    uint32_t orb_px = px_at(img, CURSOR_CANVAS_W / 2, CURSOR_CANVAS_H / 2);
+    assert((orb_px & 0xFFu) > 200u && ((orb_px >> 8) & 0xFFu) > 200u && ((orb_px >> 16) & 0xFFu) > 200u);
+    int colored_pull_px = 0;
+    for (int dx = 22; dx <= 90; dx++) {
+        for (int dy = -22; dy <= 22; dy++) {
+            uint32_t v = px_at(img, CURSOR_CANVAS_W / 2 + dx, CURSOR_CANVAS_H / 2 + dy);
+            uint8_t r = (uint8_t)(v & 0xFFu), g = (uint8_t)((v >> 8) & 0xFFu), b = (uint8_t)((v >> 16) & 0xFFu);
+            uint8_t a = (uint8_t)(v >> 24);
+            if (a > 60 && (abs((int)r - (int)g) > 20 || abs((int)g - (int)b) > 20)) colored_pull_px++;
+        }
+    }
+    assert(colored_pull_px > 180);
 
     /* 3. Morphed rounded-rect check. */
     cursor_state_t morph = { CURSOR_FLAG_VISIBLE | CURSOR_FLAG_MORPHED, 512, 240, 255, 90, 56 };
@@ -178,7 +198,7 @@ int main(void) {
     int f0 = mock.flush_count;
     send_cmd(CURSOR_FLAG_VISIBLE, 300, 200, 255, 0, 0);
     wait_flush(f0 + 1);
-    assert(mock.visible == 1 && mock.post_count == 1);
+    assert(mock.visible == 1 && mock.post_count >= 1);
 
     /* Fast swipe triggers Siri bloom redraws + settles cleanly on timer. */
     int p_before = mock.post_count;

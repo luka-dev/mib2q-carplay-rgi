@@ -24,12 +24,13 @@ typedef struct {
     uint16_t morph_h;
 } cursor_state_t;
 
-/* Fluid Siri motion-bloom animation parameters driven by cursor velocity. */
+/* Fluid Siri motion-bloom & wake-ripple animation parameters. */
 typedef struct {
-    float bloom;   /* 0.0 (stationary crisp ring) .. 1.0 (full Siri chromatic fluid bloom) */
-    float dir_x;   /* unit vector X of motion direction */
-    float dir_y;   /* unit vector Y of motion direction */
+    float bloom;   /* 0.0 (stationary white circle) .. 1.0 (full Siri wave stretched in pull dir) */
+    float dir_x;   /* unit vector X of pull/motion direction */
+    float dir_y;   /* unit vector Y of pull/motion direction */
     float phase;   /* continuous wave phase in radians */
+    float wake;    /* 0.0 (inactive) .. 1.0 (expanding concentric Siri wake-up ripples) */
 } cursor_anim_t;
 
 extern const hook_module_def_t cursor_overlay_module;

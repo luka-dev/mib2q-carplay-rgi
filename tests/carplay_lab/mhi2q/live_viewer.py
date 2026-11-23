@@ -187,6 +187,7 @@ class B9TouchpadModel:
         self._filt_dy = 0.0
         self._filt_speed = 0.0
         self.bloom = 0.0
+        self.wake = 0.0
         self.dir_x = 1.0
         self.dir_y = 0.0
         self.phase = 0.0
@@ -235,7 +236,10 @@ class B9TouchpadModel:
         return (self.mag_x, self.mag_y) if self.mag_active else (self.x, self.y)
 
     def pad_down(self, px: int, py: int, now: float) -> None:
+        was_vis = self.visible
         self.visible = True
+        if not was_vis:
+            self.wake = 0.02
         self.touching = True
         self.last_input = now
         self._down_px = self._prev_px = px
@@ -318,6 +322,11 @@ class B9TouchpadModel:
         dt = 0.016 if self._last_anim_t <= 0.0 else max(0.004, min(0.08, now - self._last_anim_t))
         self._last_anim_t = now
         if self.visible:
+            if self.wake > 0.0:
+                self.wake += dt * 2.95
+                if self.wake >= 1.0:
+                    self.wake = 0.0
+                dirty = True
             decay = 1.0 - min(0.85, dt * 9.5)
             self._vel_x *= decay
             self._vel_y *= decay
@@ -900,41 +909,49 @@ def run_gui(session: dict, child_proc: subprocess.Popen | None = None) -> int:
                     p.setBrush(QColor(255, 255, 255, 72 if b9_pad.knob_held else 48))
                     p.drawRoundedRect(cx - w // 2, cy - h // 2, w, h, 14, 14)
                 else:
+                    wk = b9_pad.wake
+                    if 0.005 < wk < 0.995:
+                        # Expanding concentric Siri chromatic wake-up ripples
+                        we = 1.0 - (1.0 - wk) * (1.0 - wk)
+                        wf = max(0.0, 1.0 - wk)
+                        p.setBrush(Qt.BrushStyle.NoBrush)
+                        for rr, col in (
+                            (int(14 + 50 * we), QColor(36, 228, 144, int(220 * wf))),
+                            (int(12 + 38 * we), QColor(220, 42, 92, int(215 * wf))),
+                            (int(10 + 26 * we), QColor(72, 108, 255, int(210 * wf))),
+                        ):
+                            p.setPen(QPen(col, 4.0))
+                            p.drawEllipse(cx - rr, cy - rr, rr * 2, rr * 2)
                     bl = b9_pad.bloom if not b9_pad.knob_held else 0.0
                     if bl > 0.02:
-                        # Siri chromatic liquid wave bloom (emerald + crimson + cobalt -> lilac & white core)
+                        # Siri chromatic wave stretching OUT of the white circle in pull direction (+dir)
                         p.save()
                         p.translate(cx, cy)
                         p.rotate(math.degrees(math.atan2(b9_pad.dir_y, b9_pad.dir_x)))
-                        L = 28.0 + 78.0 * bl
+                        L = 26.0 + 78.0 * bl
                         lobes = (
-                            (-0.42 * L + 4.5 * math.sin(b9_pad.phase * 0.87 + 2.05), 0.50 * L, 7.0 + 17.5 * bl, QColor(36, 98, 245, int(195 * bl))),
-                            (-0.24 * L + 3.5 * math.cos(b9_pad.phase * 1.19 + 0.85), 0.44 * L, 6.5 + 17.0 * bl, QColor(220, 38, 88, int(195 * bl))),
-                            (-0.33 * L, 0.36 * L, 5.5 + 14.5 * bl, QColor(184, 112, 255, int(185 * bl))),
-                            (-0.04 * L + 4.0 * math.sin(b9_pad.phase), 0.54 * L, 7.5 + 19.0 * bl, QColor(36, 228, 144, int(205 * bl))),
+                            (+0.54 * L + 4.0 * math.sin(b9_pad.phase * 0.87 + 2.05), 0.48 * L, 6.8 + 16.5 * bl, QColor(36, 98, 245, int(200 * bl))),
+                            (+0.38 * L + 3.0 * math.cos(b9_pad.phase * 1.19 + 0.85), 0.44 * L, 6.5 + 16.0 * bl, QColor(220, 38, 88, int(200 * bl))),
+                            (+0.46 * L, 0.34 * L, 5.5 + 14.0 * bl, QColor(184, 112, 255, int(190 * bl))),
+                            (+0.20 * L + 3.5 * math.sin(b9_pad.phase), 0.52 * L, 7.5 + 17.5 * bl, QColor(36, 228, 144, int(210 * bl))),
                         )
                         p.setPen(Qt.PenStyle.NoPen)
                         for ux, rx, ry, col in lobes:
                             p.setBrush(col)
                             p.drawEllipse(int(ux - rx), int(-ry), int(rx * 2), int(ry * 2))
-                        # Sculpted luminous white diamond core + razor-thin spine filament
                         p.setBrush(QColor(255, 255, 255, int(235 * bl)))
-                        p.drawEllipse(int(-0.14 * L - 0.24 * L), int(-(4.0 + 9.0 * bl)), int(0.48 * L), int(8.0 + 18.0 * bl))
-                        p.setPen(QPen(QColor(255, 255, 255, int(230 * bl)), 1.6))
-                        p.drawLine(int(-0.88 * L), 0, int(0.24 * L), 0)
+                        p.drawEllipse(int(+0.28 * L - 0.22 * L), int(-(4.0 + 8.5 * bl)), int(0.44 * L), int(8.0 + 17.0 * bl))
+                        p.setPen(QPen(QColor(255, 255, 255, int(235 * bl)), 1.6))
+                        p.drawLine(0, 0, int(+0.94 * L), 0)
                         p.restore()
-                    ring_vis = 1.0 - 0.84 * max(0.0, min(1.0, (bl - 0.12) / 0.76))
-                    r = 14 if b9_pad.knob_held else 18
-                    if ring_vis > 0.08:
-                        p.setPen(QPen(QColor(0, 0, 0, int(120 * ring_vis)), 5))
-                        p.setBrush(Qt.BrushStyle.NoBrush)
-                        p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
-                        p.setPen(QPen(QColor(255, 255, 255, int(235 * ring_vis)), 2.5))
-                        p.setBrush(QColor(255, 255, 255, int((130 if b9_pad.knob_held else 88) * ring_vis)))
-                        p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
-                    p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(QColor(255, 255, 255, 245))
-                    p.drawEllipse(cx - 3, cy - 3, 6, 6)
+                    # Crisp bright white circle (always stays white!)
+                    r = 12 if b9_pad.knob_held else 15
+                    p.setPen(QPen(QColor(0, 0, 0, 130), 4.5))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
+                    p.setPen(QPen(QColor(255, 255, 255, 250), 2.2))
+                    p.setBrush(QColor(255, 255, 255, 240 if b9_pad.knob_held else 210))
+                    p.drawEllipse(cx - r, cy - r, r * 2, r * 2)
                 p.end()
             pm = QPixmap.fromImage(img).scaled(
                 self.main_label.size(), Qt.AspectRatioMode.KeepAspectRatio,
