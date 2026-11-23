@@ -155,11 +155,13 @@ static void compute_gradient_128x60(const uint8_t *rgba, int stride_bytes,
     }
 }
 
-/* Axis-aligned rounded-rectangle border verification:
- * Real CarPlay UI icons, Search bars, and floating Maps buttons have strong
- * horizontal edges along their top/bottom rows AND vertical edges along their
- * left/right columns.  Diagonal roads, curved rivers, and irregular map polygons
- * fail this check and are cleanly rejected! */
+/* Strict 4-sided axis-aligned rounded-rectangle + clean-halo verification:
+ * Real CarPlay icons, Search pills, and floating Maps controls have:
+ *  1. High edge coverage on ALL FOUR inset sides (>= 62% each, sum >= 290/400),
+ *     which rejects coastlines, islands, diagonal roads, rivers & irregular blobs.
+ *  2. Clean exterior halo margin (2 cells outside box <= 42% edge pixels),
+ *     which rejects rectangles buried inside noisy satellite photos, dense city
+ *     blocks, and busy album cover art. */
 static bool is_ui_box(const uint8_t mag[CURSOR_MAGNET_H][CURSOR_MAGNET_W],
                       uint8_t th, int r0, int r1, int c0, int c1) {
     int cw = c1 - c0 + 1;
@@ -187,15 +189,36 @@ static bool is_ui_box(const uint8_t mag[CURSOR_MAGNET_H][CURSOR_MAGNET_W],
         if (mag[r][c1] > th || (c1 - 1 >= c0 && mag[r][c1 - 1] > th)) right_hits++;
     }
 
-    /* Rounded pills & icons score 80-100% on inset edges; diagonal roads score < 30%. */
     int p_top   = (top_hits   * 100) / span_c;
     int p_bot   = (bot_hits   * 100) / span_c;
     int p_left  = (left_hits  * 100) / span_r;
     int p_right = (right_hits * 100) / span_r;
 
-    if (p_top < 40 || p_bot < 40 || p_left < 40 || p_right < 40) return false;
-    int strong = (p_top >= 55) + (p_bot >= 55) + (p_left >= 55) + (p_right >= 55);
-    return strong >= 3;
+    if (p_top < 62 || p_bot < 62 || p_left < 62 || p_right < 62) return false;
+    if ((p_top + p_bot + p_left + p_right) < 290) return false;
+
+    /* Exterior halo cleanliness check (2 cells outside the bounding box). */
+    int halo_tot = 0, halo_ed = 0;
+    int hc0 = c0 - 1; if (hc0 < MAGNET_DOCK_LEFT_X) hc0 = MAGNET_DOCK_LEFT_X;
+    int hc1 = c1 + 1; if (hc1 >= CURSOR_MAGNET_W - 1) hc1 = CURSOR_MAGNET_W - 2;
+    int hr0 = r0 - 1; if (hr0 < 1) hr0 = 1;
+    int hr1 = r1 + 1; if (hr1 >= CURSOR_MAGNET_H - 1) hr1 = CURSOR_MAGNET_H - 2;
+
+    if (r0 - 2 >= 1) {
+        for (int c = hc0; c <= hc1; c++) { halo_tot++; if (mag[r0 - 2][c] > 32u) halo_ed++; }
+    }
+    if (r1 + 2 < CURSOR_MAGNET_H - 1) {
+        for (int c = hc0; c <= hc1; c++) { halo_tot++; if (mag[r1 + 2][c] > 32u) halo_ed++; }
+    }
+    if (c0 - 2 >= MAGNET_DOCK_LEFT_X) {
+        for (int r = hr0; r <= hr1; r++) { halo_tot++; if (mag[r][c0 - 2] > 32u) halo_ed++; }
+    }
+    if (c1 + 2 < CURSOR_MAGNET_W - 1) {
+        for (int r = hr0; r <= hr1; r++) { halo_tot++; if (mag[r][c1 + 2] > 32u) halo_ed++; }
+    }
+    if (halo_tot > 0 && (halo_ed * 100) / halo_tot > 42) return false;
+
+    return true;
 }
 
 int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
@@ -215,6 +238,18 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
     static uint16_t stack_idx[CELL_COUNT];
 
     compute_gradient_128x60(rgba, stride_bytes, mag);
+
+    /* Measure center-canvas clutter density (224..848 x 112..400 px -> cols 28..105, rows 14..49).
+     * Maps, satellite photos, and video frames have high edge density (>14%) in the center. */
+    int center_edges = 0;
+    const int center_total = (50 - 14) * (106 - 28);
+    for (int r = 14; r < 50; r++) {
+        const uint8_t *mrow = mag[r];
+        for (int c = 28; c < 106; c++) {
+            if (mrow[c] > 28u) center_edges++;
+        }
+    }
+    bool busy_canvas = (center_edges * 100) > (center_total * 14);
 
     /* Fast multi-threshold scan on L1-resident 128x60 mag:
      * 104 separates high-contrast icons from bright wallpaper curves (Maps),
@@ -274,10 +309,10 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
 
                 int bw = (c1 - c0 + 1) * 8;
                 int bh = (r1 - r0 + 1) * 8;
-                if (bw >= 48 && bw <= 384 && bh >= 40 && bh <= 184 && cnt >= 9) {
+                if (bw >= 48 && bw <= 384 && bh >= 40 && bh <= 184 && cnt >= 10) {
                     int max_d = bw > bh ? bw : bh;
                     int min_d = bw < bh ? bw : bh;
-                    if (max_d <= min_d * 7 && is_ui_box(mag, th, r0, r1, c0, c1)
+                    if (max_d <= min_d * 6 && is_ui_box(mag, th, r0, r1, c0, c1)
                             && n_cands < MAX_CANDS) {
                         cands[n_cands].cx   = (c0 + c1) * 4 + 4;
                         cands[n_cands].cy   = (r0 + r1) * 4 + 4;
@@ -302,9 +337,32 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
         cands[j + 1] = key;
     }
 
-    /* Suppress overlapping / nested glyph boxes. */
+    /* Detect CarPlay 4x2 Home App Grid: >=3 distinct square-ish icons (~100-170 px)
+     * aligned on Row 0 (cy in 76..136).  Maps/photos/album-art never form a row of
+     * 3+ clean halo-separated app icons, so busy_canvas stays strict on maps/photos! */
+    int row0_xs[8];
+    int row0_count = 0;
+    for (int i = 0; i < n_cands; i++) {
+        int bw = cands[i].hw * 2, bh = cands[i].hh * 2;
+        if (cands[i].cy >= 76 && cands[i].cy <= 136
+                && bw >= 104 && bw <= 176 && bh >= 104 && bh <= 184) {
+            bool dup = false;
+            for (int k = 0; k < row0_count; k++) {
+                if (iabs_diff(cands[i].cx, row0_xs[k]) < 120) { dup = true; break; }
+            }
+            if (!dup && row0_count < 8) row0_xs[row0_count++] = cands[i].cx;
+        }
+    }
+    bool is_home_grid = (row0_count >= 3);
+
+    /* Suppress overlapping / nested glyph boxes AND enforce HUD-perimeter-only on
+     * busy map / photo / video scenes (zero false traps in central map viewport!). */
     int kept = 0;
     for (int i = 0; i < n_cands && kept < max_targets; i++) {
+        if (busy_canvas && !is_home_grid) {
+            bool in_hud_zone = (cands[i].cy <= 104) || (cands[i].cy >= 400) || (cands[i].cx >= 860);
+            if (!in_hud_zone) continue;
+        }
         bool overlap = false;
         for (int j = 0; j < kept; j++) {
             int dx = iabs_diff(cands[i].cx, out[j].cx);

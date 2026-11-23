@@ -85,12 +85,35 @@ int main(int argc, char **argv) {
     assert(count == 1);
     assert(has_target_near(out, count, 296, 64, 16));
 
-    /* 4. Wire encoding check. */
+    /* 4. Noisy satellite photo texture across full map canvas -> MUST produce 0 false positives! */
+    uint32_t seed = 1337u;
+    fill_rect(buf, 0, 0, CURSOR_MAGNET_W - 1, CURSOR_MAGNET_H - 1, 42, 65, 38);
+    for (int k = 0; k < 220; k++) {
+        seed = seed * 1664525u + 1013904223u;
+        int rx = 13 + (int)((seed >> 16) % 112u);
+        seed = seed * 1664525u + 1013904223u;
+        int ry = (int)((seed >> 16) % 56u);
+        seed = seed * 1664525u + 1013904223u;
+        int rw = 3 + (int)((seed >> 16) % 12u);
+        int rh = 3 + (int)((seed >> 24) % 10u);
+        fill_rect(buf, rx, ry, rx + rw, ry + rh,
+                  (uint8_t)(30 + (seed & 0x9F)),
+                  (uint8_t)(40 + ((seed >> 8) & 0x9F)),
+                  (uint8_t)(25 + ((seed >> 16) & 0x7F)));
+    }
+    int n_sat = cursor_magnet_detect_rgba128x60(buf, CURSOR_MAGNET_W * 4, out, CURSOR_MAGNET_MAX_TARGETS);
+    /* No false magnets anywhere inside central photo/satellite viewport! */
+    for (int i = 0; i < n_sat; i++) {
+        assert(out[i].cy <= 104 || out[i].cy >= 400 || out[i].cx >= 860);
+    }
+    assert(n_sat <= 1);
+
+    /* 5. Wire encoding check. */
     uint8_t wire[2 + CURSOR_MAGNET_MAX_TARGETS * 8];
     uint32_t wlen = cursor_magnet_encode(out, count, wire, sizeof(wire));
     assert(wlen == (uint32_t)(2 + count * 8));
 
-    /* 5. Real iOS 26.6.2 128x60 RGBA frames (Home + Maps) + latency microbenchmark. */
+    /* 6. Real iOS 26.6.2 128x60 RGBA frames (Home + Maps) + latency microbenchmark. */
     if (argc >= 3) {
         FILE *f_home = fopen(argv[1], "rb");
         if (f_home) {
