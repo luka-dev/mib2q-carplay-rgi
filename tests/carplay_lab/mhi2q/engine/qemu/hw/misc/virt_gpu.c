@@ -17,10 +17,94 @@
 #include "qemu/main-loop.h"
 #include "qapi/error.h"
 #include "hw/sysbus.h"
+#include "hw/qdev-properties.h"
+#include "hw/qdev-properties-system.h"
 #include "hw/misc/virt_gpu.h"
 #include "ui/console.h"
 #include "ui/surface.h"
 #include "exec/cpu-common.h"
+#include <sys/mman.h>
+#include <fcntl.h>
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t main_seq;
+    uint32_t main_w;
+    uint32_t main_h;
+    uint32_t scanout_active;
+    uint32_t alt_seq;
+    uint32_t alt_w;
+    uint32_t alt_h;
+    uint32_t alt_coded_w;
+    uint32_t alt_coded_h;
+    uint32_t _pad[5];
+} VirtGpuLiveHeader;
+
+static void live_shm_init(VirtGpuState *s)
+{
+    const char *path = getenv("MHI2Q_LIVE_SHM");
+    s->live_shm = NULL;
+    s->live_shm_fd = -1;
+    if (!path || !path[0]) {
+        return;
+    }
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        fprintf(stderr, "[virt-gpu] failed to open MHI2Q_LIVE_SHM=%s: %s\n", path, strerror(errno));
+        return;
+    }
+    if (ftruncate(fd, VIRT_GPU_LIVE_SIZE) != 0) {
+        fprintf(stderr, "[virt-gpu] failed to size MHI2Q_LIVE_SHM=%s: %s\n", path, strerror(errno));
+        close(fd);
+        return;
+    }
+    void *ptr = mmap(NULL, VIRT_GPU_LIVE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (ptr == MAP_FAILED) {
+        fprintf(stderr, "[virt-gpu] failed to mmap MHI2Q_LIVE_SHM=%s: %s\n", path, strerror(errno));
+        close(fd);
+        return;
+    }
+    memset(ptr, 0, sizeof(VirtGpuLiveHeader));
+    VirtGpuLiveHeader *hdr = (VirtGpuLiveHeader *)ptr;
+    hdr->version = VIRT_GPU_LIVE_VERSION;
+    hdr->main_w = VIRT_GPU_W;
+    hdr->main_h = VIRT_GPU_H;
+    hdr->alt_w = VIRT_GPU_CLUSTER_W;
+    hdr->alt_h = VIRT_GPU_CLUSTER_H;
+    __atomic_store_n(&hdr->magic, VIRT_GPU_LIVE_MAGIC, __ATOMIC_RELEASE);
+    s->live_shm = ptr;
+    s->live_shm_fd = fd;
+    fprintf(stderr, "[virt-gpu] live framebuffer mirror active: %s\n", path);
+}
+
+static void live_shm_publish_main_locked(VirtGpuState *s)
+{
+    if (!s->live_shm) {
+        return;
+    }
+    VirtGpuLiveHeader *hdr = (VirtGpuLiveHeader *)s->live_shm;
+    const void *src = s->scanout_active ? (const void *)s->scanout_frame : (const void *)s->fb;
+    if (!src) {
+        return;
+    }
+    memcpy((uint8_t *)s->live_shm + VIRT_GPU_LIVE_MAIN_OFF, src, (size_t)VIRT_GPU_W * VIRT_GPU_H * 4);
+    hdr->scanout_active = s->scanout_active ? 1u : 0u;
+    __atomic_add_fetch(&hdr->main_seq, 1u, __ATOMIC_RELEASE);
+}
+
+static void live_shm_publish_alt(VirtGpuState *s, const uint8_t *rgba, int coded_w, int coded_h)
+{
+    if (!s->live_shm || !rgba) {
+        return;
+    }
+    VirtGpuLiveHeader *hdr = (VirtGpuLiveHeader *)s->live_shm;
+    memcpy((uint8_t *)s->live_shm + VIRT_GPU_LIVE_ALT_OFF, rgba,
+           (size_t)VIRT_GPU_CLUSTER_W * VIRT_GPU_CLUSTER_H * 4);
+    hdr->alt_coded_w = (uint32_t)coded_w;
+    hdr->alt_coded_h = (uint32_t)coded_h;
+    __atomic_add_fetch(&hdr->alt_seq, 1u, __ATOMIC_RELEASE);
+}
 
 /* Mirror of guest/host shm.h — the SPSC region the guest shim writes. Keep in
  * lockstep with that header. */
@@ -136,6 +220,9 @@ static void virt_gpu_present(void *u, const unsigned char *rgb, int w, int h)
     }
     bool visible = !s->scanout_active;
     s->fb_dirty |= visible;
+    if (visible) {
+        live_shm_publish_main_locked(s);
+    }
     qemu_mutex_unlock(&s->fb_lock);
     if (visible) {
         qemu_bh_schedule(s->bh);
@@ -215,9 +302,57 @@ static void vdec_command(VirtGpuState *s, unsigned bank, uint32_t command)
             trailer[2] = cpu_to_le32(w);
             trailer[3] = cpu_to_le32(h);
             memory_region_set_dirty(&s->cluster_ram, VIRT_GPU_CLUSTER_TRAILER, 16);
+            if (r[3] == VIRT_GPU_CLUSTER_W && r[4] == VIRT_GPU_CLUSTER_H) {
+                live_shm_publish_alt(s, out, w, h);
+            }
         }
     }
     r[6] = done < 0 ? 2 : done;
+}
+
+static int labctl_can_receive(void *opaque)
+{
+    VirtGpuState *s = opaque;
+    qemu_mutex_lock(&s->labctl_lock);
+    int avail = (int)(VIRT_GPU_LABCTL_FIFO - s->labctl_count);
+    qemu_mutex_unlock(&s->labctl_lock);
+    return avail;
+}
+
+static void labctl_receive(void *opaque, const uint8_t *buf, int size)
+{
+    VirtGpuState *s = opaque;
+    qemu_mutex_lock(&s->labctl_lock);
+    for (int i = 0; i < size && s->labctl_count < VIRT_GPU_LABCTL_FIFO; i++) {
+        s->labctl_fifo[s->labctl_tail] = buf[i];
+        s->labctl_tail = (s->labctl_tail + 1u) % VIRT_GPU_LABCTL_FIFO;
+        s->labctl_count++;
+    }
+    qemu_mutex_unlock(&s->labctl_lock);
+}
+
+static void audio_emit_pcm(VirtGpuState *s)
+{
+    uint32_t pa = s->audio_regs[0];
+    uint32_t len = s->audio_regs[1];
+    uint32_t rate = s->audio_regs[2];
+    uint32_t fmt = s->audio_regs[3];
+    if (!qemu_chr_fe_backend_connected(&s->audio_chr)) {
+        return;
+    }
+    if (!len || len > 65536u || !rate) {
+        return;
+    }
+    g_autofree uint8_t *buf = g_malloc(16u + len);
+    uint16_t channels = (uint16_t)(fmt & 0xffffu);
+    uint16_t bits = (uint16_t)((fmt >> 16) & 0xffffu);
+    stl_le_p(buf + 0, VIRT_GPU_AUDIO_MAGIC);
+    stl_le_p(buf + 4, rate);
+    stw_le_p(buf + 8, channels);
+    stw_le_p(buf + 10, bits ? bits : 16u);
+    stl_le_p(buf + 12, len);
+    cpu_physical_memory_read(pa, buf + 16, len);
+    qemu_chr_fe_write_all(&s->audio_chr, buf, (int)(16u + len));
 }
 
 static uint64_t scanout_read(void *opaque, hwaddr addr, unsigned size)
@@ -226,6 +361,39 @@ static uint64_t scanout_read(void *opaque, hwaddr addr, unsigned size)
     if (addr >= VDEC_BANK_BASE && addr < VDEC_BANKS_END) {
         hwaddr reg = addr - VDEC_BANK_BASE;
         return s->vdec[reg / VDEC_BANK_SIZE][reg % VDEC_BANK_SIZE / 4];
+    }
+    if (addr == 0x100) {
+        qemu_mutex_lock(&s->labctl_lock);
+        uint32_t count = s->labctl_count;
+        qemu_mutex_unlock(&s->labctl_lock);
+        return (count > 0 ? 1u : 0u) | (count << 16);
+    }
+    if (addr == 0x104) {
+        uint32_t val = 0;
+        bool popped = false;
+        qemu_mutex_lock(&s->labctl_lock);
+        if (s->labctl_count > 0) {
+            val = s->labctl_fifo[s->labctl_head];
+            s->labctl_head = (s->labctl_head + 1u) % VIRT_GPU_LABCTL_FIFO;
+            s->labctl_count--;
+            popped = true;
+        }
+        qemu_mutex_unlock(&s->labctl_lock);
+        if (popped && qemu_chr_fe_backend_connected(&s->labctl_chr)) {
+            qemu_chr_fe_accept_input(&s->labctl_chr);
+        }
+        return val;
+    }
+    if (addr == 0x108) {
+        return VIRT_GPU_LABCTL_MAGIC;
+    }
+    if (addr >= 0x200 && addr < 0x220) {
+        unsigned idx = (addr - 0x200) / 4;
+        if (idx == 5) {
+            return qemu_chr_fe_backend_connected(&s->audio_chr)
+                       ? VIRT_GPU_AUDIO_MAGIC : VIRT_GPU_AUDIO_IDLE;
+        }
+        return s->audio_regs[idx];
     }
     return addr == 0 ? SCANOUT_MAGIC : 0;
 }
@@ -242,6 +410,14 @@ static void scanout_write(void *opaque, hwaddr addr, uint64_t value, unsigned si
         }
         return;
     }
+    if (addr >= 0x200 && addr < 0x220) {
+        unsigned idx = (addr - 0x200) / 4;
+        s->audio_regs[idx] = (uint32_t)value;
+        if (idx == 4 && value == 1) {
+            audio_emit_pcm(s);
+        }
+        return;
+    }
     if (addr != 4 || value > 1) {
         return;
     }
@@ -255,6 +431,7 @@ static void scanout_write(void *opaque, hwaddr addr, uint64_t value, unsigned si
     }
     s->scanout_active = value != 0;
     s->fb_dirty = true;
+    live_shm_publish_main_locked(s);
     qemu_mutex_unlock(&s->fb_lock);
     qemu_bh_schedule(s->bh);
 }
@@ -310,6 +487,10 @@ static void virt_gpu_realize(DeviceState *dev, Error **errp)
     /* On-screen output: register a graphic console so the rendered FBO shows in
      * the -display cocoa window. All console setup runs here on the main loop. */
     qemu_mutex_init(&s->fb_lock);
+    qemu_mutex_init(&s->labctl_lock);
+    qemu_chr_fe_set_handlers(&s->labctl_chr, labctl_can_receive, labctl_receive,
+                             NULL, NULL, s, NULL, true);
+    live_shm_init(s);
     s->fb = g_malloc0((size_t)VIRT_GPU_W * VIRT_GPU_H * 4);
     s->con = graphic_console_init(dev, 0, &virt_gpu_gfx_ops, s);
     qemu_console_resize(s->con, VIRT_GPU_W, VIRT_GPU_H);
@@ -321,12 +502,19 @@ static void virt_gpu_realize(DeviceState *dev, Error **errp)
                        virt_gpu_render, s, QEMU_THREAD_JOINABLE);
 }
 
+static Property virt_gpu_properties[] = {
+    DEFINE_PROP_CHR("labctl", VirtGpuState, labctl_chr),
+    DEFINE_PROP_CHR("audio", VirtGpuState, audio_chr),
+    DEFINE_PROP_END_OF_LIST(),
+};
+
 static void virt_gpu_class_init(ObjectClass *klass, void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     dc->realize = virt_gpu_realize;
     dc->reset = virt_gpu_reset;
     dc->user_creatable = false;   /* the machine instantiates it */
+    device_class_set_props(dc, virt_gpu_properties);
 }
 
 static const TypeInfo virt_gpu_info = {

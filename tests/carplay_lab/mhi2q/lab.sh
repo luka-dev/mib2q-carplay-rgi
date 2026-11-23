@@ -9,6 +9,7 @@ case "${1:-}" in
     display-check) shift; exec python3 -m tests.carplay_lab.mhi2q.display_check "$@" ;;
     usb-capture) shift; exec python3 -m tests.carplay_lab.mhi2q.usb_capture "$@" ;;
     wired) shift; exec python3 -m tests.carplay_lab.mhi2q.wired "$@" ;;
+    live) shift; exec python3 -m tests.carplay_lab.mhi2q.live_viewer "$@" ;;
     fast|menu) exec python3 -m tests.carplay_lab.mhi2q.run "$@" ;;
-    *) echo "usage: $0 {build|prepare|fast|menu|wired-prepare|wired|display-check|usb-capture} [options]" >&2; exit 2 ;;
+    *) echo "usage: $0 {build|prepare|fast|menu|wired-prepare|wired|live|display-check|usb-capture} [options]" >&2; exit 2 ;;
 esac

@@ -140,10 +140,12 @@ def command(transport: str = "user") -> list[str]:
             "-display", "none", "-serial", "stdio", "-monitor", "none",
             "-netdev", ("socket,id=n0,listen=127.0.0.1:32501" if transport == "socket" else
                         "user,id=n0,hostfwd=tcp:127.0.0.1:32500-:5000"), "-device", "usb-net,netdev=n0"]
-    if transport == "vmnet":
+    if transport in ("vmnet", "linux"):
         if not record_value.get("native_api_daemon"):
-            raise ValueError("vmnet transport requires the owned native API daemon profile")
-        result[result.index("-netdev")+1] = "vmnet-shared,id=n0,isolated=off"
+            raise ValueError(f"{transport} transport requires the owned native API daemon profile")
+        result[result.index("-netdev")+1] = (
+            "socket,id=n0,listen=127.0.0.1:32501" if transport == "linux" else "vmnet-shared,id=n0,isolated=off"
+        )
         mac=record_value.get('qnx_mac','40:54:00:12:34:56')
         if not re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}',mac) or int(mac[:2],16)&1:
             raise ValueError('invalid owned QNX virtual NIC MAC')
@@ -282,7 +284,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("build", "start", "stop", "status", "info"))
     parser.add_argument("--image", default="qnx65-armv7-toolchain:8.5")
-    parser.add_argument("--transport", choices=("user", "socket", "vmnet"), default="user")
+    parser.add_argument("--transport", choices=("user", "socket", "vmnet", "linux"), default="user")
     parser.add_argument("--trace-network", action="store_true", help="start the owned diagnostic QEMU with bounded TCP/USB stage timestamps")
     parser.add_argument("--lab-dir", type=Path, help="receiver artifacts inside the owned build tree")
     parser.add_argument("--pairing", action="store_true", help="build with the existing stock210 pairing hook and writable test store")

@@ -4,11 +4,16 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
+import socket
+import struct
 import subprocess
+import sys
 import tempfile
 import time
 
-from . import lab
+from . import ethernet, lab
 from tests.carplay_lab.common import qnx_receiver
 
 CONFIG="wireless-native-link-config.json"
@@ -64,11 +69,102 @@ def save_state(value: dict) -> None:
         if temporary is not None:temporary.unlink(missing_ok=True)
 
 
+def _linux_prepare(settings: dict, machine: dict, info: dict) -> dict:
+    if info.get("model") not in ("iPhone99,11", "iPhone17,3") or info.get("ios_version") != "26.6.2":
+        raise ValueError("owned native VM profile differs")
+    addresses = [row.split()[1] for row in info["network"]["addresses"]
+                 if re.fullmatch(r"en\d+ 192\.168\.64\.\d+", row)]
+    if len(addresses) != 1:
+        raise ValueError("owned VM has no unique 192.168.64.x address")
+    iface = os.environ.get("VPHONE_WIRELESS_IFACE", "vphone0").strip() or "vphone0"
+    sys_addr = Path("/sys/class/net") / iface / "address"
+    if not sys_addr.is_file():
+        raise ValueError(f"Linux wireless tap interface {iface} is not present")
+    host_mac = sys_addr.read_text().strip().replace(":", "").lower()
+    result = {
+        "transport": "linux-socket",
+        "udid": machine["udid"],
+        "vm_ip": addresses[0],
+        "host_iface": iface,
+        "host_mac": host_mac,
+        "qnx_socket": "127.0.0.1:32501",
+    }
+    lab.save(CONFIG, result)
+    path = lab.OUT / STATE
+    if not path.exists():
+        path.write_text("{}\n")
+        path.chmod(0o600)
+    save_state({"status": "prepared", **result})
+    return result
+
+
+def should_forward_to_qnx(frame: bytes, qnx_mac: bytes) -> bool:
+    """Forward unicast to QNX plus broadcast/multicast, dropping QNX's own reflections."""
+    if len(frame) < 14:
+        return False
+    dst, src = frame[0:6], frame[6:12]
+    if src == qnx_mac:
+        return False
+    return dst == qnx_mac or (dst[0] & 1) != 0
+
+
+def run_linux_bridge(iface: str, qnx_mac_hex: str, host: str = "127.0.0.1", port: int = 32501) -> None:
+    """Relay L2 Ethernet frames between Linux vphone0 tap and QEMU usb-net socket."""
+    qnx_mac = bytes.fromhex(qnx_mac_hex.replace(":", ""))
+    if len(qnx_mac) != 6:
+        raise ValueError("invalid QNX MAC")
+    stop = {"flag": False}
+
+    def _stop(_sig, _frame):
+        stop["flag"] = True
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    cap = ethernet.Capture(iface)
+    sock = None
+    try:
+        deadline = time.monotonic() + 15
+        while not stop["flag"] and time.monotonic() < deadline:
+            try:
+                sock = socket.create_connection((host, port), timeout=1.0)
+                break
+            except OSError:
+                time.sleep(0.1)
+        if sock is None:
+            raise RuntimeError(f"QEMU socket {host}:{port} did not accept connection")
+        sock.setblocking(False)
+        pending = bytearray()
+        while not stop["flag"]:
+            ready = select.select([sock, cap.fd], [], [], 0.1)[0]
+            if sock in ready:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                pending.extend(chunk)
+                for frame in ethernet.frames(pending):
+                    cap.send(frame)
+            if cap.fd in ready:
+                for _ in range(64):
+                    packet = cap.receive()
+                    if packet is None:
+                        break
+                    frame = packet[1]
+                    if should_forward_to_qnx(frame, qnx_mac):
+                        sock.sendall(struct.pack(">I", len(frame)) + frame)
+    finally:
+        if sock is not None:
+            sock.close()
+        cap.close()
+
+
 def prepare() -> dict:
     if os.geteuid()==0:raise PermissionError("prepare-link must run as the vphone owner")
     if state().get("status") in ("joined","moving"):raise RuntimeError("restore the previous owned link first")
     settings=lab.profile();machine=lab.require_machine(settings,"running")
     info=lab.rpc(settings,"device.info")["result"]
+    if sys.platform == "linux":
+        return _linux_prepare(settings, machine, info)
     if info.get("model")!="iPhone99,11" or info.get("ios_version")!="26.6.2":raise ValueError("owned native VM profile differs")
     addresses=[row.split()[1] for row in info["network"]["addresses"] if re.fullmatch(r"en0 192\.168\.64\.\d+",row)]
     if len(addresses)!=1:raise ValueError("owned VM has no unique NAT address")
@@ -112,10 +208,28 @@ def change(bridge: str, operation: str, member: str) -> None:
     subprocess.run(["/sbin/ifconfig",bridge,operation,member],check=True)
 
 
-def join(before: dict) -> dict:
-    if os.geteuid()!=0:raise PermissionError("vmnet link setup requires sudo")
+def join(before: dict | None = None) -> dict:
     if state().get("status")!="prepared":raise ValueError("run prepare-link before starting the native QNX VM")
     config=json.loads((lab.OUT/CONFIG).read_text())
+    if config.get("transport") == "linux-socket":
+        pid = qnx_receiver.running()
+        if not pid:
+            raise RuntimeError("owned QNX VM exited before Linux wireless bridge join")
+        record_path = qnx_receiver.OUT / "build-record.json"
+        qnx_mac = json.loads(record_path.read_text()).get("qnx_mac", "40:54:00:12:34:56") if record_path.exists() else "40:54:00:12:34:56"
+        log = (lab.OUT / "wireless-linux-bridge.log").open("w")
+        bridge = subprocess.Popen(
+            [sys.executable, "-m", "tests.carplay_lab.vphone.wireless_link",
+             "bridge", config["host_iface"], qnx_mac],
+            stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        time.sleep(0.4)
+        if bridge.poll() is not None:
+            raise RuntimeError("Linux wireless L2 bridge exited immediately; see wireless-linux-bridge.log")
+        record = {**config, "qnx_pid": pid, "qnx_mac": qnx_mac, "bridge_pid": bridge.pid, "status": "joined"}
+        save_state(record)
+        return record
+    if os.geteuid()!=0:raise PermissionError("vmnet link setup requires sudo")
     deadline=time.monotonic()+10
     while True:
         observed=snapshot()
@@ -141,6 +255,16 @@ def join(before: dict) -> dict:
 def leave() -> dict:
     record=state()
     if record.get("status") not in ("joined","moving"):return record
+    if record.get("transport") == "linux-socket":
+        bpid = record.get("bridge_pid")
+        if bpid:
+            try:
+                os.kill(int(bpid), signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        record["status"] = "restored"
+        save_state(record)
+        return record
     if os.geteuid()!=0:raise PermissionError("restoring the owned vmnet link requires sudo")
     observed=snapshot();member=record["qnx_member"];source=record["source_bridge"];target=record["target_bridge"]
     pid=qnx_receiver.running()
@@ -163,3 +287,10 @@ def leave() -> dict:
     if member not in observed["bridges"].get(source,set()):change(source,"addm",member)
     record["status"]="restored";save_state(record)
     return record
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "bridge":
+        run_linux_bridge(sys.argv[2], sys.argv[3])
+    else:
+        raise SystemExit("usage: wireless_link.py bridge <iface> <qnx_mac>")

@@ -12,6 +12,7 @@
 #define HW_MISC_VIRT_GPU_H
 
 #include "hw/sysbus.h"
+#include "chardev/char-fe.h"
 #include "qemu/thread.h"
 
 #define TYPE_VIRT_GPU "virt-gpu"
@@ -43,6 +44,20 @@ OBJECT_DECLARE_SIMPLE_TYPE(VirtGpuState, VIRT_GPU_DEV)
 #define VIRT_GPU_CLUSTER_MAGIC 0x434c5354
 #define VIRT_GPU_APERTURE_SIZE 0x00f00000
 
+/* Optional live host framebuffer mirror (MHI2Q_LIVE_SHM). */
+#define VIRT_GPU_LIVE_MAGIC    0x4d484932u /* "MHI2" */
+#define VIRT_GPU_LIVE_VERSION  1u
+#define VIRT_GPU_LIVE_MAIN_OFF 0x00001000u
+#define VIRT_GPU_LIVE_ALT_OFF  0x00200000u
+#define VIRT_GPU_LIVE_SIZE     0x00500000u
+
+/* Optional host->guest labctl byte FIFO and guest->host PCM audio tap
+ * mapped on scanout_control (+0x100 and +0x200). */
+#define VIRT_GPU_LABCTL_FIFO   1024u
+#define VIRT_GPU_LABCTL_MAGIC  0x4c43544cu /* "LCTL" */
+#define VIRT_GPU_AUDIO_MAGIC   0x4150434du /* "APCM" */
+#define VIRT_GPU_AUDIO_IDLE    0x41504330u /* "APC0" */
+
 struct VirtGpuState {
     SysBusDevice parent_obj;
     MemoryRegion aperture;
@@ -52,6 +67,16 @@ struct VirtGpuState {
     uint32_t *scanout_frame;
     bool scanout_active;
     uint32_t vdec[2][16]; /* media-control +0x10 (main) / +0x50 (AltScreen): lab H.264 decode registers */
+    CharBackend labctl_chr;
+    CharBackend audio_chr;
+    QemuMutex   labctl_lock;
+    uint8_t     labctl_fifo[VIRT_GPU_LABCTL_FIFO];
+    uint32_t    labctl_head;
+    uint32_t    labctl_tail;
+    uint32_t    labctl_count;
+    uint32_t    audio_regs[8];
+    void       *live_shm;
+    int         live_shm_fd;
     MemoryRegion ram;     /* the shm_region, mapped at the device phys base */
     void        *ram_ptr; /* host pointer to the same bytes the guest writes */
     QemuThread   thread;  /* render thread (drains c2h; Phase 2: ANGLE dispatch) */

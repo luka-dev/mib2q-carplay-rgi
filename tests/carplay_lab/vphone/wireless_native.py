@@ -12,6 +12,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import ipaddress
@@ -273,8 +274,9 @@ def run(seconds: int = 90, *, guest_logs: bool = False,
     state, packets = {}, []
     def worker():
         try:
+            extra = {"iap_host": "192.168.64.1"} if sys.platform == "linux" else {}
             state["native"] = usb.run("iap-stream-bluetooth", peer_nonce=nonce, peer_seconds=max(60,seconds+30),
-                                       on_launch=lambda log: state.update(native_log_path=log))
+                                       on_launch=lambda log: state.update(native_log_path=log), **extra)
         except Exception as error:
             state["error"] = str(error)
     build_record=json.loads((OUT/"build-record.json").read_text())
@@ -464,22 +466,23 @@ def main():
         print(json.dumps(wireless_link.prepare() if args.action=="prepare-link" else wireless_link.state(),indent=2))
     else:
         from . import wireless_link
+        import sys
+        transport = "linux" if sys.platform == "linux" else "vmnet"
         before=None
         if args.action=="start":
-            if os.geteuid()!=0:raise PermissionError("the native QNX vmnet adapter requires sudo")
+            if sys.platform != "linux" and os.geteuid()!=0:raise PermissionError("the native QNX vmnet adapter requires sudo")
             if wireless_link.state().get("status")!="prepared":raise RuntimeError("run prepare-link as the VM owner first")
-            before=wireless_link.snapshot()
+            before=None if sys.platform == "linux" else wireless_link.snapshot()
         elif args.action=="stop":wireless_link.leave()
-        sys_args=["qnx_receiver",args.action,"--lab-dir",str(OUT),"--transport","vmnet"]
-        import sys
+        sys_args=["qnx_receiver",args.action,"--lab-dir",str(OUT),"--transport",transport]
         old=sys.argv;sys.argv=sys_args
         try:
             qnx_receiver.main()
-            if before is not None:
+            if args.action=="start":
                 try:print(json.dumps(wireless_link.join(before)))
                 except BaseException:
                     wireless_link.leave()
-                    sys.argv=["qnx_receiver","stop","--lab-dir",str(OUT),"--transport","vmnet"]
+                    sys.argv=["qnx_receiver","stop","--lab-dir",str(OUT),"--transport",transport]
                     qnx_receiver.main()
                     raise
         finally:sys.argv=old

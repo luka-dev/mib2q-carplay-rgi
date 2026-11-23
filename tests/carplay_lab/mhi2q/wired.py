@@ -10,6 +10,7 @@ import plistlib
 from pathlib import Path
 import re
 import select
+import signal
 import socket
 import shutil
 import struct
@@ -238,7 +239,19 @@ def check(args):
     hashes = wired_payload(args.installer, directory / "patch.tar", ip, probe)
     with tempfile.TemporaryDirectory(prefix="mu1316-link-", dir="/tmp") as tmp:
         monitor, stream = Path(tmp) / "qmp", Path(tmp) / "net"
-        devices = ["-chardev", "null,id=keypad"]
+        live = getattr(args, "live", False)
+        keypad_sock = Path(tmp) / "keypad"
+        labctl_sock = Path(tmp) / "labctl"
+        audio_sock = Path(tmp) / "audio"
+        live_fb = (directory / "live.fb") if live else None
+        if live:
+            devices = [
+                "-chardev", f"socket,id=keypad,path={keypad_sock},server=on,wait=off",
+                "-chardev", f"socket,id=labctl,path={labctl_sock},server=on,wait=off",
+                "-chardev", f"socket,id=audio,path={audio_sock},server=on,wait=off",
+            ]
+        else:
+            devices = ["-chardev", "null,id=keypad"]
         backend = None
         if mc:
             sock = Path(tmp) / "mfi"
@@ -294,18 +307,51 @@ def check(args):
         enumeration = None
         iap_observation = None
         env = dict(os.environ)
+        if live and live_fb is not None:
+            directory.chmod(0o755)
+            Path(tmp).chmod(0o755)
+            env["MHI2Q_LIVE_SHM"] = str(live_fb)
+            session_info = {
+                "directory": str(directory),
+                "live_fb": str(live_fb),
+                "keypad_sock": str(keypad_sock),
+                "labctl_sock": str(labctl_sock),
+                "audio_sock": str(audio_sock),
+                "qmp_sock": str(monitor),
+                "transport": args.transport,
+                "pid": os.getpid(),
+            }
+            session_path = directory / "session.json"
+            session_path.write_text(json.dumps(session_info, indent=2) + "\n")
+            latest_session = LAB / "live-session.json"
+            latest_session.write_text(json.dumps(session_info, indent=2) + "\n")
+            print(f"LIVE_SESSION {session_path}", flush=True)
         for key, name in (("GLP_TEX_DUMP_DIR", "textures"), ("GLP_SHADER_DUMP_DIR", "shaders"),
                           ("GLP_TEXSWAP_DIR", "texswap")):
             (directory / name).mkdir()
             env[key] = str(directory / name)
+        stop_requested = {"flag": False}
+        prev_sigint = prev_sigterm = None
+        if live:
+            def _handle_stop(signum, frame):
+                stop_requested["flag"] = True
+            prev_sigint = signal.signal(signal.SIGINT, _handle_stop)
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_stop)
         try:
             with ExitStack() as stack, (directory / "host.log").open("wb") as log, subprocess.Popen(
                     cmd, cwd=directory, stdout=log, stderr=subprocess.STDOUT, env=env) as proc:
                 try:
-                    deadline = time.monotonic() + args.timeout
+                    deadline = (float("inf") if live else time.monotonic() + args.timeout)
                     verify = 0
                     incoming = bytearray()
-                    while time.monotonic() < deadline and proc.poll() is None:
+                    while time.monotonic() < deadline and proc.poll() is None and not stop_requested["flag"]:
+                        if live:
+                            for sock_p in (keypad_sock, labctl_sock, audio_sock):
+                                if sock_p.exists() and (sock_p.stat().st_mode & 0o777) != 0o666:
+                                    try:
+                                        sock_p.chmod(0o666)
+                                    except OSError:
+                                        pass
                         if endpoint and not mc and time.monotonic() >= verify:
                             verify_endpoint(vm, endpoint)
                             verify = time.monotonic() + 2
@@ -320,7 +366,7 @@ def check(args):
                             error = "boot race: persistence missed the service manager (kit ctul graft)"
                             break
                         # The central screen and cluster plane every 20 s once the HMI is up (mc).
-                        if mc and "HMI STARTUP FINISHED" in trace and time.monotonic() >= next_screen:
+                        if mc and not live and "HMI STARTUP FINISHED" in trace and time.monotonic() >= next_screen:
                             idx = len(list(directory.glob("screen-*.ppm")))
                             name = f"screen-{idx:03d}.ppm"
                             cname = f"cluster-{idx:03d}.rgba"
@@ -389,7 +435,7 @@ def check(args):
                                     continue
                             else:
                                 mc_wait = mc_wait or time.monotonic() + 150
-                                if relay or time.monotonic() < mc_wait:
+                                if live or relay or time.monotonic() < mc_wait:
                                     time.sleep(.002 if relay else .1)
                                     continue
                         if finished in trace:
@@ -460,6 +506,10 @@ def check(args):
         except (OSError, RuntimeError, ValueError, EOFError, subprocess.SubprocessError) as exc:
             error = f"{type(exc).__name__}: {exc}"
         finally:
+            if prev_sigint is not None:
+                signal.signal(signal.SIGINT, prev_sigint)
+            if prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
             if connection is not None:
                 connection.close()
             if capture:
@@ -558,6 +608,7 @@ if __name__ == "__main__":
     parser.add_argument("--image", type=Path, default=LAB / "wired.ifs")
     parser.add_argument("--kit", type=Path, default=DEFAULT_KIT)
     parser.add_argument("--menu", action="store_true", help="keep the link open until the stock home menu is visible")
+    parser.add_argument("--live", action="store_true", help="run interactively with live framebuffer mirror, keypad, labctl, and audio sockets")
     parser.add_argument("--no-phone", action="store_true", help="boot mc without attaching vphone (offline V3/V4 check)")
     parser.add_argument("--timeout", type=int, default=300)
     options = parser.parse_args()

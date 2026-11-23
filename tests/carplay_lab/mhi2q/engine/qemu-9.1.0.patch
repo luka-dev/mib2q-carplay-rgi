@@ -29,7 +29,7 @@
      [VIRT_MMIO] = 16, /* ...to 16 + NUM_VIRTIO_TRANSPORTS - 1 */
      [VIRT_GIC_V2M] = 48, /* ...to 48 + NUM_GICV2M_SPIS - 1 */
      [VIRT_SMMU] = 74,    /* ...to 74 + NUM_SMMU_IRQS - 1 */
-@@ -1113,6 +1121,118 @@
+@@ -1113,6 +1121,128 @@
      } else {
          create_secure_gpio_pwr(ms->fdt, pl061_dev, phandle);
      }
@@ -76,6 +76,16 @@
 +    hwaddr base = vms->memmap[VIRT_GPU].base;
 +    DeviceState *dev = qdev_new(TYPE_VIRT_GPU);
 +    SysBusDevice *s = SYS_BUS_DEVICE(dev);
++    Chardev *chr;
++
++    chr = qemu_chr_find("labctl");
++    if (chr) {
++        qdev_prop_set_chr(dev, "labctl", chr);
++    }
++    chr = qemu_chr_find("audio");
++    if (chr) {
++        qdev_prop_set_chr(dev, "audio", chr);
++    }
 +
 +    /*
 +     * The shm_region is exposed as a RAM BAR at VIRT_GPU.base. The guest shim

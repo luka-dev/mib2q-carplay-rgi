@@ -46,6 +46,10 @@ if test "$1" = services; then
         LD_PRELOAD= /lab/altscreen_render > /dev/shmem/altscreen_render.log 2>&1 &
         echo MHI2Q_ALT_RENDERER_STARTED
     fi
+    if test -x /proc/boot/kpsend; then
+        LD_PRELOAD= /proc/boot/kpsend &
+        echo MHI2Q_KPSEND_STARTED
+    fi
     /proc/boot/mkdir -p /ramdisk/pps_dummy_persist || exit 1
     LD_PRELOAD= /mnt/app/armle/usr/sbin/pps -m /ramdisk/pps -p /ramdisk/pps_dummy_persist
     /proc/boot/sleep 1

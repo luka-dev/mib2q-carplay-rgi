@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, call, patch
 
-from tests.carplay_lab.vphone import ethernet, iap_stream, lab
+from tests.carplay_lab.common import qnx_receiver
+from tests.carplay_lab.vphone import ethernet, iap_stream, lab, wireless_link
 
 
 def http_response(value, status="200 OK"):
@@ -151,3 +152,22 @@ class LinuxIOTests(unittest.TestCase):
             with stream:
                 self.assertGreaterEqual(stream.fileno(), 0)
         self.assertNotIn("error", stream.state)
+
+    def test_linux_wireless_frame_filter_and_qnx_command(self):
+        qnx_mac = bytes.fromhex("405400123456")
+        phone_mac = bytes.fromhex("525400aabb01")
+        bcast = b"\xff" * 6
+        mcast = bytes.fromhex("01005e0000fb")
+        other = bytes.fromhex("123456789abc")
+        self.assertTrue(wireless_link.should_forward_to_qnx(qnx_mac + phone_mac + b"\x08\x00", qnx_mac))
+        self.assertTrue(wireless_link.should_forward_to_qnx(bcast + phone_mac + b"\x08\x06", qnx_mac))
+        self.assertTrue(wireless_link.should_forward_to_qnx(mcast + phone_mac + b"\x08\x00", qnx_mac))
+        self.assertFalse(wireless_link.should_forward_to_qnx(bcast + qnx_mac + b"\x08\x06", qnx_mac))
+        self.assertFalse(wireless_link.should_forward_to_qnx(other + phone_mac + b"\x08\x00", qnx_mac))
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            (out / "build-record.json").write_text(json.dumps({"native_api_daemon": True}))
+            with patch.object(qnx_receiver, "OUT", out):
+                cmd = qnx_receiver.command("linux")
+            self.assertIn("socket,id=n0,listen=127.0.0.1:32501", cmd)
+            self.assertIn("usb-net,netdev=n0,mac=40:54:00:12:34:56", cmd)

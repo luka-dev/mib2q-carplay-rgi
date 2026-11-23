@@ -28,7 +28,9 @@ if __package__ in (None, ""):
 TOOLS = AUDI / "Tools"
 CARPLAY = TOOLS / "qnx-carplay-emu/carplay"
 SDP = TOOLS / "qnx-65-sdp-docker"
-QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
+_MAC_QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
+_MHI2Q_QEMU = REPO / "build/mhi2q-lab/engine/qemu-9.1.0/build/qemu-system-arm"
+QEMU = _MAC_QEMU if _MAC_QEMU.exists() else _MHI2Q_QEMU
 OUT = REPO / "wireless/receiver_bridge/out"
 IMAGE = "qnx65-armv7-toolchain:latest"
 RUST_IMAGE = os.environ.get("QNX_RUST_IMAGE", "qnx65-armv7-toolchain:8.5-rust")
