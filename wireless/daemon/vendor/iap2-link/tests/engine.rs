@@ -195,6 +195,25 @@ fn resync_skips_garbage() {
     assert_eq!(e.poll_event(), Some(Event::Control(b"x".to_vec())));
 }
 
+#[test]
+fn duplicate_out_of_order_packet_is_delivered_once() {
+    let mut e = handshaken();
+    e.feed(&frame(0x40, 0x2C, 99, 10, Some(b"two")), 0);
+    e.feed(&frame(0x40, 0x2C, 99, 10, Some(b"two")), 1);
+    e.feed(&frame(0x40, 0x2B, 99, 10, Some(b"one")), 2);
+    assert_eq!(e.poll_event(), Some(Event::Control(b"one".to_vec())));
+    assert_eq!(e.poll_event(), Some(Event::Control(b"two".to_vec())));
+    assert_eq!(e.poll_event(), None);
+}
+
+#[test]
+fn reset_with_ack_bit_does_not_emit_after_bailout() {
+    let mut e = handshaken();
+    e.feed(&frame(0x50, 0x2B, 99, 10, Some(b"nope")), 0);
+    assert_eq!(e.state(), LinkState::Dead);
+    assert!(e.take_output().is_empty());
+}
+
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
         .step_by(2)

@@ -1,7 +1,7 @@
 #[cfg(not(target_os = "nto"))]
 use mhi2q_wireless_daemon::control::UnavailableAuth;
 #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-use mhi2q_wireless_daemon::mfi::{MfiChip, qnx::QnxBus};
+use mhi2q_wireless_daemon::mfi::{MfiChip, SharedCertCache, qnx::QnxBus};
 #[cfg(not(unix))]
 use mhi2q_wireless_daemon::receiver_control::LoopbackReceiverControl;
 #[cfg(unix)]
@@ -41,11 +41,7 @@ fn main() -> std::io::Result<()> {
             QnxBus::from_env().map_err(std::io::Error::other)?;
             wifi_ie::monitor_seconds_from_env().map_err(std::io::Error::other)?;
             wifi_ie::parse_mac(&config.device_id).map_err(std::io::Error::other)?;
-            let index = std::env::var("MHI2Q_CP_IE_INDEX").map_err(std::io::Error::other)?;
-            let index = index.parse::<u8>().map_err(std::io::Error::other)?;
-            if index > 3 {
-                return Err(std::io::Error::other("custom IE index must be 0..3"));
-            }
+            wifi_ie::WifiIeConfig::from_env().map_err(std::io::Error::other)?;
         }
         #[cfg(not(target_os = "nto"))]
         let _ = config;
@@ -65,16 +61,34 @@ fn main() -> std::io::Result<()> {
     #[cfg(not(unix))]
     let receiver_control = LoopbackReceiverControl::new(config.airplay_port)?;
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-    let mfi_bus = QnxBus::from_env().map_err(std::io::Error::other)?;
+    let (mfi_bus, mfi_cert_cache) = (
+        QnxBus::from_env().map_err(std::io::Error::other)?,
+        SharedCertCache::default(),
+    );
     let receiver = ReceiverWorker::new(receiver_control);
     // Reserve the transport before advertising wireless CarPlay. If another
     // daemon owns the port, startup fails without leaving a fresh Wi-Fi IE.
     let listener = TcpListener::bind("127.0.0.1:57342")?;
     eprintln!("[bridge] listening on 127.0.0.1:57342");
     for accepted in listener.incoming() {
-        let mut stream = accepted?;
-        stream.set_read_timeout(Some(Duration::from_millis(20)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let mut stream = match accepted {
+            Ok(stream) => stream,
+            Err(error) => {
+                eprintln!("[bridge] accept error: {error}");
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                continue;
+            }
+        };
+        let _ = stream.set_nodelay(true);
+        if let Err(error) = stream
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(2))))
+        {
+            eprintln!("[bridge] stream timeout setup failed: {error}");
+            continue;
+        }
         #[cfg(target_os = "nto")]
         let (ie_active, ie_monitor) = {
             let bt_mac = config.bt_mac;
@@ -103,7 +117,7 @@ fn main() -> std::io::Result<()> {
         };
         let start = Instant::now();
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-        let auth_factory = || MfiChip::new(mfi_bus.clone());
+        let auth_factory = || MfiChip::with_shared_cache(mfi_bus.clone(), mfi_cert_cache.clone());
         #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
         let auth_factory = || mhi2q_wireless_daemon::native_api_mfi::NativeApiMfi;
         #[cfg(target_os = "nto")]
@@ -122,19 +136,26 @@ fn main() -> std::io::Result<()> {
             || UnavailableAuth,
             &receiver,
         );
-        receiver.reset()?;
-        receiver.set_peer(None)?;
+        let reset_err = receiver.reset().err();
+        let peer_err = receiver.set_peer(None).err();
         #[cfg(target_os = "nto")]
         {
             ie_active.store(false, Ordering::Release);
             if ie_monitor.join().is_err() {
                 eprintln!("[wifi-ie] monitor panicked");
             }
-            wifi_ie::remove_on_qnx(
-                config.bt_mac,
-                wifi_ie::parse_mac(&config.device_id).map_err(std::io::Error::other)?,
-            )
-            .map_err(std::io::Error::other)?;
+            match wifi_ie::parse_mac(&config.device_id)
+                .and_then(|id| wifi_ie::remove_on_qnx(config.bt_mac, id))
+            {
+                Ok(()) => {}
+                Err(error) => eprintln!("[wifi-ie] cleanup error: {error}"),
+            }
+        }
+        if let Some(error) = reset_err {
+            return Err(error);
+        }
+        if let Some(error) = peer_err {
+            return Err(error);
         }
         if let Err(error) = result {
             eprintln!("[bridge] session ended: {error}");

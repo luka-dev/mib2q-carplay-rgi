@@ -73,15 +73,25 @@ int mhi2q_i2c_open(const char *path) {
 
 int mhi2q_i2c_close(int fd) { return close(fd) == 0 ? 0 : -errno; }
 
-int mhi2q_i2c_lock(int fd) {
-    int result = devctl(fd, I2C_LOCK, 0, 0, 0);
-    return result == 0 ? 0 : -result;
+static int lock_devctl(int fd, int cmd) {
+    uint64_t now;
+    int clock_result = monotonic_ms(&now);
+    if (clock_result != 0) return clock_result;
+    const uint64_t deadline = now + 2000u;
+    for (;;) {
+        int result = devctl(fd, cmd, 0, 0, 0);
+        if (result == 0) return 0;
+        if (result != EINTR && result != EBUSY && result != EAGAIN) return -result;
+        clock_result = monotonic_ms(&now);
+        if (clock_result != 0) return clock_result;
+        if (now >= deadline) return -result;
+        usleep(5000);
+    }
 }
 
-int mhi2q_i2c_unlock(int fd) {
-    int result = devctl(fd, I2C_UNLOCK, 0, 0, 0);
-    return result == 0 ? 0 : -result;
-}
+int mhi2q_i2c_lock(int fd) { return lock_devctl(fd, I2C_LOCK); }
+
+int mhi2q_i2c_unlock(int fd) { return lock_devctl(fd, I2C_UNLOCK); }
 
 int mhi2q_i2c_write(int fd, unsigned address, unsigned char reg,
                     const unsigned char *data, unsigned length) {

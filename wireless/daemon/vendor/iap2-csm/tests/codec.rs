@@ -60,3 +60,16 @@ fn empty_list_is_omitted() {
     };
     assert_eq!(m.encode(), vec![0x40, 0x40, 0x00, 0x0A, 0x43, 0x01, 0x00, 0x04, 0x00, 0x00]);
 }
+
+#[test]
+fn string_without_trailing_nul_is_not_truncated() {
+    let mut frame = vec![0x40, 0x40, 0x00, 0x00, 0x57, 0x03];
+    // param 1 (ssid) = "Audi" without NUL, param 3 (security) = 2, param 4 (channel) = 11
+    frame.extend_from_slice(&[0x00, 0x08, 0x00, 0x01, b'A', b'u', b'd', b'i']);
+    frame.extend_from_slice(&[0x00, 0x05, 0x00, 0x03, 0x02]);
+    frame.extend_from_slice(&[0x00, 0x05, 0x00, 0x04, 0x0B]);
+    let len = frame.len() as u16;
+    frame[2..4].copy_from_slice(&len.to_be_bytes());
+    let decoded = iap2_csm::messages::wifi::AccessoryWiFiConfigurationInformation::decode(&frame).unwrap();
+    assert_eq!(decoded.ssid.as_deref(), Some("Audi"));
+}

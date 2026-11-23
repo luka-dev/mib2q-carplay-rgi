@@ -80,18 +80,8 @@ impl Config {
             Ok(value)
         };
         let mac = read("MHI2Q_CP_BT_MAC")?;
-        let parts: Vec<_> = mac.split(':').collect();
-        if parts.len() != 6 {
-            return Err("invalid MHI2Q_CP_BT_MAC".into());
-        }
-        let mut bt_mac = [0u8; 6];
-        for (dest, part) in bt_mac.iter_mut().zip(parts) {
-            if part.len() != 2 {
-                return Err("invalid MHI2Q_CP_BT_MAC".into());
-            }
-            *dest =
-                u8::from_str_radix(part, 16).map_err(|_| "invalid MHI2Q_CP_BT_MAC".to_string())?;
-        }
+        let bt_mac = crate::wifi_ie::parse_mac(&mac)
+            .map_err(|_| "invalid MHI2Q_CP_BT_MAC".to_string())?;
         let receiver = get("MHI2Q_CP_RECEIVER").unwrap_or_else(|| "stock210".into());
         let (expected_version, expected_port) = receiver_profile(&receiver)?;
         let source_version =
@@ -280,7 +270,11 @@ impl<A: AuthProvider> ControlMachine<A> {
             (Phase::Authenticated, 0x5001) => {
                 // Keep native wire validation authoritative, with a bounded
                 // backlog so metadata cannot starve the iAP2 timer loop.
-                if frame.len() <= 4096 && self.metadata.len() < 16 {
+                // Evict oldest updates so the cluster/MMI always shows the newest track.
+                if frame.len() <= 4096 {
+                    if self.metadata.len() >= 16 {
+                        self.metadata.pop_front();
+                    }
                     self.metadata.push_back(frame.to_vec());
                 }
                 Ok(None)
@@ -469,29 +463,40 @@ pub fn message_id(frame: &[u8]) -> Result<u16, String> {
     Ok(u16::from_be_bytes([frame[4], frame[5]]))
 }
 
+const MAX_CSM_BUFFER: usize = 128 * 1024;
+
 #[derive(Default)]
 pub struct CsmReader {
     bytes: Vec<u8>,
 }
 impl CsmReader {
     pub fn push(&mut self, data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+        if self.bytes.len().saturating_add(data.len()) > MAX_CSM_BUFFER {
+            self.bytes.clear();
+            return Err("CSM buffer overflow".into());
+        }
         self.bytes.extend_from_slice(data);
         let mut frames = vec![];
-        loop {
-            if self.bytes.len() < 6 {
-                break;
-            }
-            if self.bytes[..2] != [0x40, 0x40] {
+        let mut offset = 0usize;
+        while self.bytes.len() - offset >= 6 {
+            let slice = &self.bytes[offset..];
+            if slice[..2] != [0x40, 0x40] {
+                self.bytes.clear();
                 return Err("bad CSM marker".into());
             }
-            let len = u16::from_be_bytes([self.bytes[2], self.bytes[3]]) as usize;
+            let len = u16::from_be_bytes([slice[2], slice[3]]) as usize;
             if len < 6 {
+                self.bytes.clear();
                 return Err("bad CSM length".into());
             }
-            if self.bytes.len() < len {
+            if slice.len() < len {
                 break;
             }
-            frames.push(self.bytes.drain(..len).collect());
+            frames.push(slice[..len].to_vec());
+            offset += len;
+        }
+        if offset > 0 {
+            self.bytes.drain(..offset);
         }
         Ok(frames)
     }

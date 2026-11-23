@@ -337,7 +337,7 @@ static int probe_info(void)
     static const char request[] =
         "GET /info HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
     uint8_t reply[8192];
-    struct timeval timeout = { 1, 0 };
+    struct timeval timeout = { 3, 0 };
     size_t used = 0;
     size_t index;
     int fd = connect_airplay();

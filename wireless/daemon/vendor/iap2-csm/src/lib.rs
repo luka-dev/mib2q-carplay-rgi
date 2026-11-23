@@ -34,7 +34,9 @@ impl core::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub fn put_param(out: &mut Vec<u8>, id: u16, payload: &[u8]) {
-    out.extend_from_slice(&(payload.len() as u16 + 4).to_be_bytes());
+    let len = u16::try_from(payload.len().saturating_add(4))
+        .expect("iAP2 CSM parameter exceeds u16 length");
+    out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(&id.to_be_bytes());
     out.extend_from_slice(payload);
 }
@@ -78,8 +80,10 @@ pub trait CsmMessage: CsmParams {
         let mut params = Vec::new();
         self.encode_params(&mut params);
         let mut out = Vec::with_capacity(params.len() + 6);
+        let total = u16::try_from(params.len().saturating_add(6))
+            .expect("iAP2 CSM message exceeds u16 length");
         out.extend_from_slice(&CSM_START.to_be_bytes());
-        out.extend_from_slice(&(params.len() as u16 + 6).to_be_bytes());
+        out.extend_from_slice(&total.to_be_bytes());
         out.extend_from_slice(&Self::MSG_ID.to_be_bytes());
         out.extend_from_slice(&params);
         out
@@ -173,7 +177,7 @@ macro_rules! csm_val_decode {
     ($b:expr_2021, $n:expr_2021, u64) => { $crate::csm_int_decode!($b, $n, u64, 8) };
     ($b:expr_2021, $n:expr_2021, str) => {{
         let b: &[u8] = $b;
-        let cut = if b.is_empty() { b } else { &b[..b.len() - 1] };
+        let cut = b.strip_suffix(&[0]).unwrap_or(b);
         core::str::from_utf8(cut)
             .map(str::to_owned)
             .map_err(|_| $crate::Error::Utf8 { param: $n })
@@ -262,12 +266,15 @@ macro_rules! csm_field_decode {
             Some((_, b)) => $crate::csm_opt_decode!(*b, $n, $($k)+),
         }
     };
-    ($params:expr_2021, $pid:expr_2021, $msg:expr_2021, $n:expr_2021, list $($k:tt)+) => {
-        match $params.iter().find(|(id, _)| *id == $pid) {
-            None => Ok(Vec::new()),
-            Some((_, b)) => $crate::csm_val_decode!(*b, $n, $($k)+).map(|v| vec![v]),
+    ($params:expr_2021, $pid:expr_2021, $msg:expr_2021, $n:expr_2021, list $($k:tt)+) => {{
+        let mut items = Vec::new();
+        for (id, b) in $params.iter() {
+            if *id == $pid {
+                items.push($crate::csm_val_decode!(*b, $n, $($k)+)?);
+            }
         }
-    };
+        Ok::<_, $crate::Error>(items)
+    }};
     ($params:expr_2021, $pid:expr_2021, $msg:expr_2021, $n:expr_2021, flag) => {
         Ok::<_, $crate::Error>($params.iter().any(|(id, _)| *id == $pid))
     };

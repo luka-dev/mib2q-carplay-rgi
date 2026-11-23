@@ -180,18 +180,35 @@ pub fn uaputl_args(index: u8, ie: &[u8]) -> Result<Vec<String>, String> {
 }
 
 #[cfg(target_os = "nto")]
+pub struct WifiIeConfig {
+    pub index: u8,
+    pub binary: String,
+}
+
+#[cfg(target_os = "nto")]
+impl WifiIeConfig {
+    pub fn from_env() -> Result<Self, String> {
+        let index = std::env::var("MHI2Q_CP_IE_INDEX")
+            .map_err(|_| "missing MHI2Q_CP_IE_INDEX (must name a verified free slot)")?
+            .parse::<u8>()
+            .map_err(|_| "invalid MHI2Q_CP_IE_INDEX")?;
+        if index > 3 {
+            return Err("uaputl index must be 0..3".into());
+        }
+        let binary = std::env::var("MHI2Q_CP_UAPUTL")
+            .unwrap_or_else(|_| "/mnt/app/armle/sbin/uaputl".into());
+        Ok(Self { index, binary })
+    }
+}
+
+#[cfg(target_os = "nto")]
 pub fn install_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String> {
-    let index = std::env::var("MHI2Q_CP_IE_INDEX")
-        .map_err(|_| "missing MHI2Q_CP_IE_INDEX (must name a verified free slot)")?
-        .parse::<u8>()
-        .map_err(|_| "invalid MHI2Q_CP_IE_INDEX")?;
+    let cfg = WifiIeConfig::from_env()?;
     let ie = device_ie(bt_mac, device_id);
-    let args = uaputl_args(index, &ie)?;
-    let binary =
-        std::env::var("MHI2Q_CP_UAPUTL").unwrap_or_else(|_| "/mnt/app/armle/sbin/uaputl".into());
+    let args = uaputl_args(cfg.index, &ie)?;
     let mut last_error = String::new();
     for _ in 0..20 {
-        match ensure_on_qnx(&binary, index, &ie, &args) {
+        match ensure_on_qnx(&cfg.binary, cfg.index, &ie, &args) {
             Ok(()) => return Ok(()),
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
             Err(error) => last_error = error,
@@ -207,34 +224,26 @@ pub fn install_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String>
 /// configured index belongs to someone else and must never be overwritten.
 #[cfg(target_os = "nto")]
 pub fn remove_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String> {
-    let index = std::env::var("MHI2Q_CP_IE_INDEX")
-        .map_err(|_| "missing MHI2Q_CP_IE_INDEX")?
-        .parse::<u8>()
-        .map_err(|_| "invalid MHI2Q_CP_IE_INDEX")?;
-    if index > 3 {
-        return Err("uaputl index must be 0..3".into());
-    }
-    let binary =
-        std::env::var("MHI2Q_CP_UAPUTL").unwrap_or_else(|_| "/mnt/app/armle/sbin/uaputl".into());
+    let cfg = WifiIeConfig::from_env()?;
     let expected = device_ie(bt_mac, device_id);
-    let query = run_uaputl_command(&binary, &["-i", "uap0", "sys_cfg_custom_ie"])?;
-    let slot = parse_custom_ie_slot(&query, index)?;
+    let query = run_uaputl_command(&cfg.binary, &["-i", "uap0", "sys_cfg_custom_ie"])?;
+    let slot = parse_custom_ie_slot(&query, cfg.index)?;
     if slot.bytes.is_empty() {
         return Ok(());
     }
     if slot.bytes != expected {
         return Err("configured custom IE slot contains another entry".into());
     }
-    let slot_arg = index.to_string();
+    let slot_arg = cfg.index.to_string();
     let set = run_uaputl_command(
-        &binary,
+        &cfg.binary,
         &["-i", "uap0", "sys_cfg_custom_ie", &slot_arg, "0"],
     )?;
     if !set.contains("custom IE setting successful") {
         return Err("uaputl did not confirm custom IE removal".into());
     }
-    let verify = run_uaputl_command(&binary, &["-i", "uap0", "sys_cfg_custom_ie"])?;
-    if !parse_custom_ie_slot(&verify, index)?.bytes.is_empty() {
+    let verify = run_uaputl_command(&cfg.binary, &["-i", "uap0", "sys_cfg_custom_ie"])?;
+    if !parse_custom_ie_slot(&verify, cfg.index)?.bytes.is_empty() {
         return Err("custom IE remains after removal".into());
     }
     Ok(())
@@ -322,14 +331,9 @@ pub fn monitor_on_qnx(
     if interval == 0 {
         return Ok(());
     }
-    let index = std::env::var("MHI2Q_CP_IE_INDEX")
-        .map_err(|_| "missing MHI2Q_CP_IE_INDEX")?
-        .parse::<u8>()
-        .map_err(|_| "invalid MHI2Q_CP_IE_INDEX")?;
+    let cfg = WifiIeConfig::from_env()?;
     let ie = device_ie(bt_mac, device_id);
-    let args = uaputl_args(index, &ie)?;
-    let binary =
-        std::env::var("MHI2Q_CP_UAPUTL").unwrap_or_else(|_| "/mnt/app/armle/sbin/uaputl".into());
+    let args = uaputl_args(cfg.index, &ie)?;
     let mut last_error = String::new();
     while active.load(Ordering::Acquire) {
         for _ in 0..(interval * 2) {
@@ -341,7 +345,7 @@ pub fn monitor_on_qnx(
         if !active.load(Ordering::Acquire) {
             break;
         }
-        match ensure_on_qnx(&binary, index, &ie, &args) {
+        match ensure_on_qnx(&cfg.binary, cfg.index, &ie, &args) {
             Ok(()) => last_error.clear(),
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
             Err(error) if error != last_error => {

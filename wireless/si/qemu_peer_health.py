@@ -1,5 +1,6 @@
 """Independent paired timing peer for native SI/DIO health acceptance only."""
 import hashlib
+import os
 import shlex
 import subprocess
 from pathlib import Path
@@ -36,9 +37,10 @@ def stage(work: Path, repo: Path, integrated: bool = False) -> tuple[str, dict]:
          '/src/tests/carplay_lab/qnx/independent_srp_qemu.c',
          *(['/src/altscreen_render/frame_io.c'] if integrated else []), '-lcrypto', '-lsocket'],
     ]
+    toolchain = 'qnx65-armv7-toolchain:' + os.environ.get('QNX_TOOLCHAIN_VARIANT', 'latest')
     for command in commands:
         subprocess.run(['docker', 'run', '--rm', '--platform=linux/amd64',
-                        '-v', f'{repo}:/src', 'qnx65-armv7-toolchain:latest',
+                        '-v', f'{repo}:/src', toolchain,
                         'bash', '-c', shlex.join(command)], check=True)
     entries = ''.join(f'/proc/boot/{name}={guest}/{name}\n' for name in
                       ['libphone_crypto.so', 'independent-health-phone'])

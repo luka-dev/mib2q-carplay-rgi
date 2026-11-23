@@ -16,6 +16,9 @@ const CONTROL_RST: u8 = 0x10;
 
 const DETECT_RESEND_MS: u64 = 1000;
 const NEGOTIATE_RESEND_MS: u64 = 500;
+const MAX_RX_BUF: usize = 128 * 1024;
+const MAX_QUEUED_PACKETS: usize = 256;
+const MAX_OUT_OF_SEQ: usize = 64;
 
 pub fn gen_checksum(data: &[u8]) -> u8 {
     let sum = data.iter().fold(0u8, |a, b| a.wrapping_add(*b));
@@ -302,6 +305,11 @@ impl LinkEngine {
         if self.state == LinkState::Dead {
             return;
         }
+        if self.rx_buf.len().saturating_add(data.len()) > MAX_RX_BUF {
+            self.rx_buf.clear();
+            self.bailout(Some("iAP2 receive buffer overflow".into()));
+            return;
+        }
         self.rx_buf.extend_from_slice(data);
         loop {
             match &self.rx_state {
@@ -318,10 +326,20 @@ impl LinkEngine {
                     self.enter_negotiate(now);
                 }
                 RxState::Header => {
-                    while self.rx_buf.len() >= 2
-                        && u16::from_be_bytes([self.rx_buf[0], self.rx_buf[1]]) != LINK_START
+                    if let Some(pos) = self
+                        .rx_buf
+                        .windows(2)
+                        .position(|w| u16::from_be_bytes([w[0], w[1]]) == LINK_START)
                     {
-                        self.rx_buf.remove(0);
+                        if pos > 0 {
+                            self.rx_buf.drain(..pos);
+                        }
+                    } else {
+                        if self.rx_buf.len() > 1 {
+                            let keep = self.rx_buf.len() - 1;
+                            self.rx_buf.drain(..keep);
+                        }
+                        return;
                     }
                     if self.rx_buf.len() < 9 {
                         return;
@@ -418,7 +436,13 @@ impl LinkEngine {
         }
         self.cumulative_received = 0;
         let length = match payload {
-            Some(p) => p.len() as u16 + 10,
+            Some(p) => match u16::try_from(p.len().saturating_add(10)) {
+                Ok(n) => n,
+                Err(_) => {
+                    self.bailout(Some("iAP2 packet exceeds u16 length".into()));
+                    return;
+                }
+            },
             None => 9,
         };
         let header = LinkPacketHeader {
@@ -476,6 +500,10 @@ impl LinkEngine {
         if distance(self.sent_psn, self.last_sent_acknowledged_psn) > self.lsp.max_outgoing as u16
             || self.state != LinkState::Normal
         {
+            if self.queued_packets.len() >= MAX_QUEUED_PACKETS {
+                self.bailout(Some("iAP2 transmit queue overflow".into()));
+                return;
+            }
             self.queued_packets.push_back(p);
             self.set_writable(false);
             return;
@@ -499,6 +527,7 @@ impl LinkEngine {
     fn process_frame(&mut self, header: LinkPacketHeader, payload: Option<Vec<u8>>, now: u64) {
         if header.control & CONTROL_RST != 0 {
             self.bailout(Some("device sent reset message".into()));
+            return;
         }
         if header.control & CONTROL_SYN != 0 {
             let Some(lsp) = payload.as_deref().and_then(LinkSynchronizationPayload::parse) else {
@@ -589,7 +618,7 @@ impl LinkEngine {
             let p = &self.unack_packets[first];
             (p.psn, p.session_id, p.data.clone(), p.counter, p.timeout)
         };
-        if counter == self.lsp.max_retransmissions {
+        if counter >= self.lsp.max_retransmissions {
             self.bailout(Some(format!("unacknowledged packet psn={psn}")));
             return;
         }
@@ -606,10 +635,10 @@ impl LinkEngine {
                 continue;
             }
             self.unack_packets[i].counter += 1;
-            if self.unack_packets[i].counter == self.lsp.max_retransmissions {
+            if self.unack_packets[i].counter >= self.lsp.max_retransmissions {
                 let psn = self.unack_packets[i].psn;
                 self.bailout(Some(format!("unacknowledged packet psn={psn}")));
-                continue;
+                return;
             }
             let (psn, session_id, data, timeout) = {
                 let p = &self.unack_packets[i];
@@ -630,7 +659,17 @@ impl LinkEngine {
 
         if d > 1 {
             let trigger_psn = p.psn;
-            self.received_out_of_sequence.push(p);
+            if !self
+                .received_out_of_sequence
+                .iter()
+                .any(|existing| existing.psn == p.psn)
+            {
+                if self.received_out_of_sequence.len() >= MAX_OUT_OF_SEQ {
+                    self.send_ack();
+                    return;
+                }
+                self.received_out_of_sequence.push(p);
+            }
             if d >= self.lsp.max_outgoing as u16 {
                 let mut eak = Vec::new();
                 let mut x = self.last_received_in_sequence_psn;
@@ -652,6 +691,10 @@ impl LinkEngine {
                 self.received_out_of_sequence[0].psn,
                 Some(self.last_received_in_sequence_psn),
             );
+            if d == 0 {
+                self.received_out_of_sequence.remove(0);
+                continue;
+            }
             if d > 1 {
                 break;
             }
@@ -664,7 +707,7 @@ impl LinkEngine {
             return;
         }
         if distance(self.last_received_in_sequence_psn, self.last_acked_psn)
-            >= self.lsp.max_outgoing as u16 - self.max_outgoing_delta
+            >= (self.lsp.max_outgoing as u16).saturating_sub(self.max_outgoing_delta)
         {
             self.send_ack_deadline = None;
             self.last_acked_psn = Some(self.last_received_in_sequence_psn);

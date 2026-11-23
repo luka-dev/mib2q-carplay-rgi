@@ -2,9 +2,27 @@
 //! isolated in `qnx_i2c` so the register sequence can be checked offline.
 
 use crate::control::AuthProvider;
+use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "nto")]
 pub mod qnx;
+
+/// Process-lifetime MFi certificate cache shared across RFCOMM generations so
+/// reconnecting phones do not re-read 1.2 KiB over I2C on every handshake.
+#[derive(Clone, Default)]
+pub struct SharedCertCache(Arc<Mutex<Option<Vec<u8>>>>);
+
+impl SharedCertCache {
+    fn get(&self) -> Option<Vec<u8>> {
+        self.0.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    fn set(&self, cert: &[u8]) {
+        if let Ok(mut guard) = self.0.lock() {
+            *guard = Some(cert.to_vec());
+        }
+    }
+}
 
 const REG_STATUS: u8 = 0x10;
 const REG_SIGNATURE_LENGTH: u8 = 0x11;
@@ -28,14 +46,18 @@ pub trait RegisterBus {
 
 pub struct MfiChip<B: RegisterBus> {
     bus: B,
-    certificate_cache: Option<Vec<u8>>,
+    certificate_cache: SharedCertCache,
 }
 
 impl<B: RegisterBus> MfiChip<B> {
     pub fn new(bus: B) -> Self {
+        Self::with_shared_cache(bus, SharedCertCache::default())
+    }
+
+    pub fn with_shared_cache(bus: B, certificate_cache: SharedCertCache) -> Self {
         Self {
             bus,
-            certificate_cache: None,
+            certificate_cache,
         }
     }
 
@@ -54,8 +76,8 @@ impl<B: RegisterBus> MfiChip<B> {
     }
 
     pub fn certificate(&mut self) -> Result<Vec<u8>, String> {
-        if let Some(cached) = &self.certificate_cache {
-            return Ok(cached.clone());
+        if let Some(cached) = self.certificate_cache.get() {
+            return Ok(cached);
         }
         let certificate = self.locked(|bus| {
             let mut length_bytes = [0; 2];
@@ -66,7 +88,7 @@ impl<B: RegisterBus> MfiChip<B> {
             }
             read_blocks(bus, REG_CERT_DATA, length)
         })?;
-        self.certificate_cache = Some(certificate.clone());
+        self.certificate_cache.set(&certificate);
         Ok(certificate)
     }
 
@@ -189,5 +211,14 @@ mod tests {
         );
         assert!(!chip.bus.locked);
         assert!(chip.sign(&[0x12, 0x34]).is_err());
+
+        // Shared cache avoids re-reading certificate on a fresh MfiChip instance.
+        let cache = SharedCertCache::default();
+        let mut first = MfiChip::with_shared_cache(Bus::default(), cache.clone());
+        let c1 = first.certificate().unwrap();
+        assert!(!first.bus.calls.is_empty());
+        let mut second = MfiChip::with_shared_cache(Bus::default(), cache);
+        assert_eq!(second.certificate().unwrap(), c1);
+        assert!(second.bus.calls.is_empty());
     }
 }

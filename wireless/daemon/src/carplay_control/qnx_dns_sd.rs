@@ -6,7 +6,9 @@ use super::Controller;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -83,7 +85,6 @@ struct PollFd {
 }
 
 struct DnsSd {
-    handle: *mut c_void,
     browse: BrowseFn,
     resolve: ResolveFn,
     get_addr: GetAddrFn,
@@ -92,9 +93,21 @@ struct DnsSd {
     deallocate: DeallocateFn,
 }
 
+// SAFETY: DnsSd holds only immutable function pointers resolved from the
+// process-lifetime libdns_sd.so.1 library.
+unsafe impl Send for DnsSd {}
+unsafe impl Sync for DnsSd {}
+
+static DNS_SD: OnceLock<Result<DnsSd, String>> = OnceLock::new();
+
 impl DnsSd {
+    fn get() -> Result<&'static Self, String> {
+        DNS_SD.get_or_init(Self::open).as_ref().map_err(Clone::clone)
+    }
+
     fn open() -> Result<Self, String> {
-        // SAFETY: the literal is NUL terminated, and the handle is closed in Drop.
+        // SAFETY: the literal is NUL terminated; on success the system library
+        // stays mapped for process lifetime to avoid repeated dlopen/dlclose.
         let handle = unsafe { dlopen(c"libdns_sd.so.1".as_ptr(), 2) };
         if handle.is_null() {
             return Err("libdns_sd.so.1 is unavailable".into());
@@ -110,7 +123,6 @@ impl DnsSd {
         }
         let loaded = (|| unsafe {
             Ok(Self {
-                handle,
                 browse: symbol(handle, c"DNSServiceBrowse")?,
                 resolve: symbol(handle, c"DNSServiceResolve")?,
                 get_addr: symbol(handle, c"DNSServiceGetAddrInfo")?,
@@ -154,6 +166,9 @@ impl DnsSd {
             // SAFETY: pfd is a valid one-element pollfd array.
             let polled = unsafe { poll(&mut pfd, 1, timeout) };
             if polled < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
                 return Err("DNS-SD poll failed".into());
             }
             if polled > 0 {
@@ -168,13 +183,6 @@ impl DnsSd {
             }
         }
         Ok(())
-    }
-}
-
-impl Drop for DnsSd {
-    fn drop(&mut self) {
-        // SAFETY: handle was returned by dlopen.
-        unsafe { dlclose(self.handle) };
     }
 }
 
@@ -208,8 +216,13 @@ unsafe extern "C" fn browse_callback(
     domain: *const c_char,
     context: *mut c_void,
 ) {
+    if context.is_null() {
+        return;
+    }
     let result = unsafe { &*(context as *const RefCell<BrowseResult>) };
-    let mut result = result.borrow_mut();
+    let Ok(mut result) = result.try_borrow_mut() else {
+        return;
+    };
     result.error = error;
     if error != 0 || flags & 2 == 0 || name.is_null() || service_type.is_null() || domain.is_null()
     {
@@ -250,8 +263,13 @@ unsafe extern "C" fn resolve_callback(
     txt: *const u8,
     context: *mut c_void,
 ) {
+    if context.is_null() {
+        return;
+    }
     let result = unsafe { &*(context as *const RefCell<ResolveResult>) };
-    let mut result = result.borrow_mut();
+    let Ok(mut result) = result.try_borrow_mut() else {
+        return;
+    };
     result.error = error;
     result.done = true;
     if txt.is_null()
@@ -288,26 +306,37 @@ unsafe extern "C" fn address_callback(
     _ttl: u32,
     context: *mut c_void,
 ) {
+    if context.is_null() {
+        return;
+    }
     let result = unsafe { &*(context as *const RefCell<AddressResult>) };
-    let mut result = result.borrow_mut();
+    let Ok(mut result) = result.try_borrow_mut() else {
+        return;
+    };
     result.error = error;
     if error != 0 || flags & 2 == 0 || address.is_null() || interface != result.interface {
         return;
     }
-    // QNX 6.5 sockaddr_in begins with sa_len, sa_family, sin_port, s_addr.
-    let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, 8) };
-    if bytes[1] == 2 {
+    // QNX 6.5 sockaddr begins with sa_len, sa_family. Validate sa_len before
+    // reading family-specific bytes to avoid out-of-bounds reads in C callback.
+    let header = unsafe { std::slice::from_raw_parts(address as *const u8, 2) };
+    let sa_len = header[0] as usize;
+    let sa_family = header[1];
+    if sa_family == 2 && (sa_len == 0 || sa_len >= 8) {
+        let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, 8) };
         let ip = Ipv4Addr::new(bytes[4], bytes[5], bytes[6], bytes[7]);
         if !ip.is_link_local() && !ip.is_unspecified() {
             result.hit = Some(SocketAddr::V4(SocketAddrV4::new(ip, result.port)));
         }
-    } else if bytes[1] == 24 {
+    } else if sa_family == 24 && (sa_len == 0 || sa_len >= 28) {
         let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, 28) };
-        let ip = Ipv6Addr::from(<[u8; 16]>::try_from(&bytes[8..24]).unwrap());
+        let mut octets = [0u8; 16];
+        octets.copy_from_slice(&bytes[8..24]);
+        let ip = Ipv6Addr::from(octets);
         let scope = if ip.is_unicast_link_local() {
             interface
         } else {
-            u32::from_ne_bytes(bytes[24..28].try_into().unwrap())
+            u32::from_ne_bytes([bytes[24], bytes[25], bytes[26], bytes[27]])
         };
         if !ip.is_unspecified() && !ip.is_multicast() {
             result.hit = Some(SocketAddr::V6(SocketAddrV6::new(ip, result.port, 0, scope)));
@@ -326,7 +355,7 @@ pub fn discover_for(
     if interface == 0 {
         return Err(format!("interface {interface_name} is unavailable"));
     }
-    let dns = DnsSd::open()?;
+    let dns = DnsSd::get()?;
     let deadline = Instant::now() + timeout;
     let browse_result = RefCell::new(BrowseResult::default());
     let mut reference = std::ptr::null_mut();
@@ -346,7 +375,7 @@ pub fn discover_for(
     }
     let browse = ServiceRef {
         value: reference,
-        dns: &dns,
+        dns,
     };
     loop {
         dns.wait_until(browse.value, deadline, permission, || {
@@ -361,7 +390,7 @@ pub fn discover_for(
             continue;
         }
         if let Some(controller) = resolve_peer(
-            &dns, &service, &kind, &domain, index, peer, deadline, permission,
+            dns, &service, &kind, &domain, index, peer, deadline, permission,
         )? {
             return Ok(controller);
         }

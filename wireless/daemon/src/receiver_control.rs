@@ -179,11 +179,12 @@ impl LoopbackReceiverControl {
             }
         }
         let timeout = if operation == OP_START {
-            Duration::from_secs(8)
+            Duration::from_secs(12)
         } else {
             Duration::from_secs(2)
         };
         let mut stream = TcpStream::connect_timeout(&address.into(), timeout)?;
+        let _ = stream.set_nodelay(true);
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
         let mut request = [0u8; 16];
@@ -529,7 +530,10 @@ impl ReceiverWorker {
                                 semantic_ready=false;
                                 if worker_epoch.fetch_add(1,Ordering::AcqRel)==u32::MAX {break;}
                             }
-                            if let Some(generation) = current {
+                            if current.is_some()
+                                || matches!(phase, ReceiverPhase::Ended | ReceiverPhase::Restarted)
+                            {
+                                let generation = current.unwrap_or(0);
                                 if previous != Some(phase) {
                                     let _ = phase_tx.send((generation, phase));
                                     previous = Some(phase);
@@ -1098,5 +1102,40 @@ mod tests {
         )
         .unwrap();
         server.join().unwrap();
+    }
+    #[test]
+    fn worker_reports_ended_phase_even_after_rfcomm_reset() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct DetachedEnd(Arc<AtomicBool>);
+        impl ReceiverControl for DetachedEnd {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> io::Result<ReceiverPhase> {
+                if self.0.load(Ordering::Acquire) {
+                    Ok(ReceiverPhase::Ended)
+                } else {
+                    Ok(ReceiverPhase::Streaming)
+                }
+            }
+        }
+        let ended = Arc::new(AtomicBool::new(false));
+        let worker = ReceiverWorker::new(DetachedEnd(ended.clone()));
+        worker.reset().unwrap();
+        ended.store(true, Ordering::Release);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut observed = None;
+        while std::time::Instant::now() < deadline {
+            if let Some(item) = worker.try_phase() {
+                observed = Some(item);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(observed, Some((0, ReceiverPhase::Ended)));
+        drop(worker);
     }
 }

@@ -7,9 +7,11 @@ import zlib
 
 def extend(build, work, repo, payloads):
     audi=repo.parents[1];guest='/src/'+str(work.relative_to(repo))
+    c_image='qnx65-armv7-toolchain:'+os.environ.get('QNX_TOOLCHAIN_VARIANT','latest')
+    rust_image=os.environ.get('QNX_RUST_IMAGE','qnx65-armv7-toolchain:8.5-rust')
     def docker(command, rust=False):
         subprocess.run(['docker','run','--rm','--platform=linux/amd64','-v',f'{repo}:/src',
-                        '-w','/src','qnx65-armv7-toolchain:8.5-rust' if rust else 'qnx65-armv7-toolchain:latest',
+                        '-w','/src',rust_image if rust else c_image,
                         'bash','-c',command],check=True)
     for extra in ['--features qemu-probe --bin phone-qemu-probe','--bin mhi2q-wireless-daemon']:
         docker('/opt/rust/qnx-cargo build -q --manifest-path /src/wireless/daemon/Cargo.toml '+extra,True)

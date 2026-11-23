@@ -17,6 +17,7 @@ pub struct LostLinkRecovery {
     armed: bool,
     cold_start: bool,
     probing: bool,
+    starting: bool,
     attempts: u8,
     due: u64,
     synthetic_generation: u32,
@@ -29,6 +30,7 @@ impl Default for LostLinkRecovery {
             armed: false,
             cold_start: false,
             probing: false,
+            starting: false,
             attempts: 0,
             due: 0,
             synthetic_generation: 0x8000_0000,
@@ -42,6 +44,7 @@ impl LostLinkRecovery {
         self.armed = false;
         self.cold_start = false;
         self.probing = false;
+        self.starting = false;
         self.attempts = 0;
     }
 
@@ -50,12 +53,14 @@ impl LostLinkRecovery {
         self.armed = false;
         self.cold_start = false;
         self.probing = false;
+        self.starting = false;
         self.attempts = 0;
     }
 
     pub fn cancel_probe(&mut self) {
         self.armed = false;
         self.probing = false;
+        self.starting = false;
     }
 
     pub fn arm_cold_start(&mut self, peer: PeerIdentity, now: u64) {
@@ -63,6 +68,7 @@ impl LostLinkRecovery {
         self.armed = true;
         self.cold_start = true;
         self.probing = false;
+        self.starting = false;
         self.attempts = 0;
         self.due = now.saturating_add(COLD_START_BACKOFF_MS[0]);
     }
@@ -74,17 +80,24 @@ impl LostLinkRecovery {
         self.armed = true;
         self.cold_start = false;
         self.probing = false;
+        self.starting = false;
         self.attempts = 0;
         self.due = now.saturating_add(LOST_LINK_BACKOFF_MS[0]);
         true
     }
 
+    #[cfg(test)]
     pub fn peer(&self) -> Option<&PeerIdentity> {
         self.peer.as_ref()
     }
 
+    #[cfg(any(test, target_os = "nto"))]
     pub fn probe_due(&mut self, now: u64) -> Option<(u32, PeerIdentity)> {
-        if !self.armed || self.probing || self.attempts >= LOST_LINK_MAX_ATTEMPTS || now < self.due
+        if !self.armed
+            || self.probing
+            || self.starting
+            || self.attempts >= LOST_LINK_MAX_ATTEMPTS
+            || now < self.due
         {
             return None;
         }
@@ -105,11 +118,22 @@ impl LostLinkRecovery {
         Some((self.synthetic_generation, peer))
     }
 
+    #[cfg(any(test, target_os = "nto"))]
     pub fn probe_reachable(&mut self, generation: u32) -> Option<PeerIdentity> {
         if !self.probing || generation != self.synthetic_generation {
             return None;
         }
         self.probing = false;
+        self.starting = true;
+        self.armed = false;
+        self.peer.clone()
+    }
+
+    pub fn start_succeeded(&mut self, generation: u32) -> Option<PeerIdentity> {
+        if !self.starting || generation != self.synthetic_generation {
+            return None;
+        }
+        self.starting = false;
         self.armed = false;
         self.peer.clone()
     }
@@ -119,13 +143,16 @@ impl LostLinkRecovery {
             return;
         }
         self.probing = false;
+        self.starting = false;
         if denied {
             self.clear();
+        } else if self.peer.is_some() && self.attempts < LOST_LINK_MAX_ATTEMPTS {
+            self.armed = true;
         }
     }
 
     pub fn is_synthetic(&self, generation: u32) -> bool {
-        generation >= 0x8000_0001 && generation == self.synthetic_generation
+        generation >= 0x8000_0001
     }
 }
 
@@ -246,6 +273,7 @@ impl Recovery {
         self.due = now.saturating_add(1000);
         true // Cancel any old discovery/connect task on this native transition.
     }
+    #[cfg(any(test, target_os = "nto"))]
     pub fn probe_due(&mut self, now: u64, available: bool) -> Option<u32> {
         if !available
             || self.stage != Stage::AwaitPeer
@@ -258,6 +286,7 @@ impl Recovery {
         self.probing = true;
         self.generation
     }
+    #[cfg(any(test, target_os = "nto"))]
     pub fn reachable(&mut self, generation: u32, available: bool) -> Option<Vec<u8>> {
         if self.generation != Some(generation)
             || self.stage != Stage::AwaitPeer
@@ -277,6 +306,7 @@ impl Recovery {
         self.stage = Stage::Blocked;
         self.probing = false;
     }
+    #[cfg(target_os = "nto")]
     pub fn probe_cancelled(&mut self) {
         if self.stage == Stage::AwaitPeer {
             self.probing = false;
@@ -369,9 +399,14 @@ mod tests {
         assert!(l.probe_due(15999).is_none());
         let (g2, _) = l.probe_due(16000).unwrap();
         assert_ne!(g1, g2);
+        // Reachable probe waits for SI START before connect, and re-arms on transient failure.
+        assert!(l.probe_reachable(g2).is_some());
+        assert!(l.probe_due(999_999).is_none());
         l.probe_failed(g2, false);
+        assert!(l.probe_due(35999).is_none());
         let (g3, _) = l.probe_due(36000).unwrap();
-        l.probe_failed(g3, false);
+        assert!(l.probe_reachable(g3).is_some());
+        assert!(l.start_succeeded(g3).is_some());
         // Bounded: 3 attempts exhausted, never retries again.
         assert!(l.probe_due(999_999).is_none());
     }

@@ -118,10 +118,7 @@ impl Client {
             .map_err(|e| io::Error::new(e.kind(), format!("SI epoch random open: {e}")))?
             .read_exact(&mut random)
             .map_err(|e| io::Error::new(e.kind(), format!("SI epoch random read: {e}")))?;
-        let daemon = u32::from_ne_bytes(random);
-        if daemon == 0 {
-            return Err(invalid("zero SI daemon epoch"));
-        }
+        let daemon = u32::from_ne_bytes(random).max(1);
         Ok(Self {
             path,
             daemon,
@@ -318,7 +315,21 @@ impl SiReceiverControl {
                         self.binding.as_mut().unwrap().ready_at=Instant::now();
                         return Ok(());
                     },
-                    Err(error) => last = Some(error),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock
+                                | io::ErrorKind::TimedOut
+                                | io::ErrorKind::ConnectionRefused
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::ConnectionAborted
+                                | io::ErrorKind::BrokenPipe
+                                | io::ErrorKind::UnexpectedEof
+                        ) =>
+                    {
+                        last = Some(error);
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -420,10 +431,20 @@ impl ReceiverControl for SiReceiverControl {
                 "SI native cleanup pending",
             ));
         }
+        if state.app == -1 && state.child == 0 {
+            self.binding = None;
+            return Ok(());
+        }
+        if state.app != 0 || state.active_device != binding.device {
+            // Another owner (e.g., wired CarPlay) already preempted SI; do not
+            // cancel its context or retain a stale binding for our peer.
+            self.binding = None;
+            return Ok(());
+        }
         // A lost bootstrap link does not terminate established native IP media.
         // SI/DIO retain ownership; 3 is SERVICE_STARTED, 5 is INITIALIZED
         // while its native media notification may still be queued.
-        if state.app == 0 && state.active_device == binding.device && matches!(state.state, 3 | 5) {
+        if matches!(state.state, 3 | 5) {
             match self.receiver.stop(generation) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     // The receiver, rather than SI INITIALIZED alone, confirms
@@ -435,8 +456,10 @@ impl ReceiverControl for SiReceiverControl {
                     // SI has reaped it; UPSERT keeps that gate authoritative.
                     return Ok(());
                 }
-                Err(error) => return Err(error),
-                Ok(()) => (),
+                // Any non-BUSY error (e.g., BAD_REQUEST when START never became
+                // active, or ConnectionRefused if DIO is down) means there is no
+                // live media session to preserve; proceed to CANCEL + REMOVE.
+                Err(_) | Ok(()) => (),
             }
         }
         self.client.call(
@@ -1039,6 +1062,63 @@ mod tests {
             io::ErrorKind::ConnectionAborted
         );
         server.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn stop_after_failed_start_still_cancels_and_removes_when_bridge_not_active() {
+        use std::net::{SocketAddr, TcpListener};
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!("si-stop-inactive-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let unix = UnixListener::bind(&path).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let SocketAddr::V4(address) = tcp.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let si = std::thread::spawn(move || {
+            for op in [SNAPSHOT, CANCEL, REMOVE] {
+                let (mut stream, _) = unix.accept().unwrap();
+                let mut req = [0; SIZE];
+                stream.read_exact(&mut req).unwrap();
+                assert_eq!(req[5], op);
+                let mut rep = [0; SIZE];
+                rep[..4].copy_from_slice(b"SIR2");
+                rep[4] = 2;
+                rep[5] = op;
+                put(&mut rep, 8, SIZE as u32);
+                put(&mut rep, 12, word(&req, 12));
+                rep[16..24].copy_from_slice(&42u64.to_le_bytes());
+                for (o, v) in [(36, 101), (40, 19), (44, 0), (48, 5), (52, 101), (56, 200)] {
+                    put(&mut rep, o, v);
+                }
+                stream.write_all(&rep).unwrap();
+            }
+        });
+        let media = std::thread::spawn(move || {
+            let (mut stream, _) = tcp.accept().unwrap();
+            let mut req = [0; 32];
+            stream.read_exact(&mut req).unwrap();
+            assert_eq!(req[5], 2);
+            // Bridge returns BAD_REQUEST (2) because START never became active.
+            stream.write_all(b"CPRA\x02\x02\0\0").unwrap();
+        });
+        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
+        c.receiver.test_endpoint(address);
+        c.receiver.bind_si(42, 19);
+        c.binding = Some(Binding {
+            peer: PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]),
+            epoch: 42,
+            link: 8,
+            session: 19,
+            device: 101,
+            child: 200,
+            draining: false,
+            ready_at: Instant::now(),
+        });
+        assert_eq!(c.stop(8).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(c.binding.as_ref().unwrap().draining);
+        si.join().unwrap();
+        media.join().unwrap();
         std::fs::remove_file(path).unwrap();
     }
 }
