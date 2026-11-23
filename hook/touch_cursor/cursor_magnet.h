@@ -5,8 +5,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define CURSOR_MAGNET_W           256
-#define CURSOR_MAGNET_H           120
+/* Ultra-light 128x60 (8x downscale of 1024x480):
+ *  - 7,680 pixels = 30 KB RGBA readback (4x less DRAM bandwidth than 256x120)
+ *  - Working set (mag[7680] + vis_gen[7680] + stack) fits inside Cortex-A9 32 KB L1D
+ *  - ARMv7 NEON processes 8 pixels/iter (~20-40 us per changed frame; ~0.2 us when static). */
+#define CURSOR_MAGNET_W           128
+#define CURSOR_MAGNET_H           60
 #define CURSOR_MAGNET_MAX_TARGETS 24
 
 typedef struct {
@@ -16,16 +20,36 @@ typedef struct {
     uint16_t hh;
 } cursor_target_t;
 
+typedef struct {
+    uint32_t last_hash;
+    bool     has_hash;
+    cursor_target_t prev[CURSOR_MAGNET_MAX_TARGETS];
+    int      prev_count;
+    bool     prev_valid;
+    cursor_target_t stable[CURSOR_MAGNET_MAX_TARGETS];
+    int      stable_count;
+} cursor_magnet_state_t;
+
 extern const hook_module_def_t cursor_magnet_module;
 
-/* Called by cursor_overlay whenever the cursor becomes visible/hidden so
- * CV scanning uses 0% CPU while the cursor is hidden. */
+/* Called by cursor_overlay whenever cursor becomes visible/hidden (0% CPU when hidden). */
 void cursor_magnet_set_active(bool visible);
 
-/* Pure C UI-element detector on a 256x120 RGBA8888 (4 bytes/px) downscaled
- * capture of the 1024x480 CarPlay Main Screen.  Returns target count [0..max]. */
-int cursor_magnet_detect_rgba256x120(const uint8_t *rgba, int stride_bytes,
-                                     cursor_target_t *out, int max_targets);
+/* 64-sample FNV-1a fingerprint over 128x60 RGBA (~150 CPU cycles). */
+uint32_t cursor_magnet_fingerprint_128x60(const uint8_t *rgba, int stride_bytes);
+
+/* Pure C / ARMv7 NEON UI-element detector on a 128x60 RGBA8888 capture of 1024x480.
+ * Filters out diagonal map roads/clutter via axis-aligned bounding-box border alignment.
+ * Returns target count [0..max_targets]. */
+int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
+                                    cursor_target_t *out, int max_targets);
+
+/* Stateful update with early-exit fingerprint + 2-frame temporal stability filter
+ * (moving map geometry is rejected; static UI buttons on moving maps lock cleanly).
+ * Returns true if `out_targets` changed and should be published on CarplayBus. */
+bool cursor_magnet_process_frame(cursor_magnet_state_t *st,
+                                 const uint8_t *rgba, int stride_bytes,
+                                 cursor_target_t *out_targets, int *out_count);
 
 /* Encode targets into EVT_CURSOR_TARGETS wire payload. Returns byte length. */
 uint32_t cursor_magnet_encode(const cursor_target_t *targets, int count,

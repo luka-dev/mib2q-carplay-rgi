@@ -28,7 +28,7 @@ for src, dst in [
     ('$root/build/mhi2q-lab/proof-frames/interactive/main-before.png', '$tmp/home.rgba'),
     ('$root/build/mhi2q-lab/proof-frames/interactive/main-after-touch.png', '$tmp/maps.rgba'),
 ]:
-    open(dst, 'wb').write(Image.open(src).convert('RGBA').resize((256, 120), Image.Resampling.BILINEAR).tobytes())
+    open(dst, 'wb').write(Image.open(src).convert('RGBA').resize((128, 60), Image.Resampling.BILINEAR).tobytes())
 "
     "$tmp/magnet-test" "$tmp/home.rgba" "$tmp/maps.rgba"
 else

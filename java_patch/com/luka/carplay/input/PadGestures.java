@@ -47,6 +47,9 @@ public final class PadGestures {
     private final int width, height, pad;
     private final boolean rightDock;
     private final Output output;
+    /* Precomputed Tier 1 Dock geometry (zero per-sample allocation on J9 -Xint). */
+    private final int dockX, dockHalf, dockBox;
+    private final int dockY0, dockY1, dockY2, dockY3;
 
     /* Sub-pixel raw cursor state (never trapped by magnetism). */
     private double fx, fy;
@@ -75,6 +78,14 @@ public final class PadGestures {
 
     public PadGestures(int w, int h, int resolution, boolean rhd, Output out) {
         width = w; height = h; pad = resolution; rightDock = rhd; output = out;
+        int dx = w * 52 / 1024;
+        dockX = rhd ? (w - 1 - dx) : dx;
+        dockHalf = Math.max(20, w * 32 / 1024);
+        dockBox = Math.max(44, w * 62 / 1024);
+        dockY0 = h * 166 / 480;
+        dockY1 = h * 240 / 480;
+        dockY2 = h * 314 / 480;
+        dockY3 = h * 427 / 480;
         fx = w / 2.0; fy = h / 2.0;
         x = w / 2; y = h / 2;
         updateMagnet();
@@ -128,38 +139,24 @@ public final class PadGestures {
         magX = x; magY = y; magW = 0; magH = 0;
         if (fingers == 2 || knobHeld || filtSpeed > MAGNET_MAX_SPEED) return;
 
-        /* Tier 1: exact iOS 26.6.2 CarPlay Dock (measured on 1024x480:
-         * cx=52, icons cy=166/240/314 (58x58), Home cy=427 (58x58 hit)). */
-        int dockX = width * 52 / 1024;
-        if (rightDock) dockX = width - 1 - dockX;
-        int dockHalf = Math.max(20, width * 32 / 1024);
-        int dockBox = Math.max(44, width * 62 / 1024);
-
+        /* Tier 1: exact iOS 26.6.2 CarPlay Dock (zero allocation, precomputed coords). */
         if (Math.abs(x - dockX) <= dockHalf) {
-            int[] dockYs = new int[] {
-                height * 166 / 480,
-                height * 240 / 480,
-                height * 314 / 480,
-                height * 427 / 480
-            };
-            int bestIdx = -1;
+            int bestY = -1;
             int bestDist = dockHalf + 1;
-            for (int i = 0; i < dockYs.length; i++) {
-                int dy = Math.abs(y - dockYs[i]);
-                if (dy <= dockHalf && dy < bestDist) {
-                    bestDist = dy;
-                    bestIdx = i;
-                }
-            }
-            if (bestIdx >= 0) {
-                int ty = dockYs[bestIdx];
-                /* Smooth pull: stronger near center, fades cleanly at capture edge. */
-                double dist = Math.sqrt((double)(x - dockX) * (x - dockX) + (double)(y - ty) * (y - ty));
-                double norm = dist / (double)dockHalf;
-                if (norm <= 1.15) {
+            int d0 = Math.abs(y - dockY0); if (d0 <= dockHalf && d0 < bestDist) { bestDist = d0; bestY = dockY0; }
+            int d1 = Math.abs(y - dockY1); if (d1 <= dockHalf && d1 < bestDist) { bestDist = d1; bestY = dockY1; }
+            int d2 = Math.abs(y - dockY2); if (d2 <= dockHalf && d2 < bestDist) { bestDist = d2; bestY = dockY2; }
+            int d3 = Math.abs(y - dockY3); if (d3 <= dockHalf && d3 < bestDist) { bestDist = d3; bestY = dockY3; }
+            if (bestY >= 0) {
+                int ddx = x - dockX;
+                int ddy = y - bestY;
+                int distSq = ddx * ddx + ddy * ddy;
+                int maxSq = (dockHalf * dockHalf * 132) / 100; /* (1.15 * dockHalf)^2 */
+                if (distSq <= maxSq) {
+                    double norm = Math.sqrt((double)distSq) / (double)dockHalf;
                     double pull = 0.62 * (1.0 - smoothstep(norm * 0.85));
                     magX = clip((int)Math.round(x + (dockX - x) * pull), width - 1);
-                    magY = clip((int)Math.round(y + (ty - y) * pull), height - 1);
+                    magY = clip((int)Math.round(y + (bestY - y) * pull), height - 1);
                     magW = dockBox;
                     magH = dockBox;
                     magActive = true;
@@ -168,27 +165,26 @@ public final class PadGestures {
             }
         }
 
-        /* Tier 2: dynamic CV-detected UI targets (pills, icons, buttons). */
+        /* Tier 2: dynamic CV-detected UI targets (gentle 0.42 pull so map/UI never traps). */
         int bestI = -1;
         double bestScore = 1.0e9;
         for (int i = 0; i < dynTargetCount; i++) {
             int o = i * 4;
             int cx = dynTargets[o];
-            int cy = dynTargets[o + 1];
             int hw = dynTargets[o + 2];
-            int hh = dynTargets[o + 3];
-            if (hw < 12 || hh < 12) continue;
-            int padX = hw + 10;
-            int padY = hh + 10;
             int dx = Math.abs(x - cx);
+            int padX = hw + 10;
+            if (dx > padX || hw < 12) continue;
+            int cy = dynTargets[o + 1];
+            int hh = dynTargets[o + 3];
             int dy = Math.abs(y - cy);
-            if (dx <= padX && dy <= padY) {
-                double score = (double)(dx * dx) / (double)(padX * padX)
-                             + (double)(dy * dy) / (double)(padY * padY);
-                if (score < bestScore) {
-                    bestScore = score;
-                    bestI = i;
-                }
+            int padY = hh + 10;
+            if (dy > padY || hh < 12) continue;
+            double score = (double)(dx * dx) / (double)(padX * padX)
+                         + (double)(dy * dy) / (double)(padY * padY);
+            if (score < bestScore) {
+                bestScore = score;
+                bestI = i;
             }
         }
         if (bestI >= 0) {
@@ -197,7 +193,7 @@ public final class PadGestures {
             int cy = dynTargets[o + 1];
             int hw = dynTargets[o + 2];
             int hh = dynTargets[o + 3];
-            double pull = 0.50 * (1.0 - smoothstep(Math.sqrt(bestScore) * 0.75));
+            double pull = 0.42 * (1.0 - smoothstep(Math.sqrt(bestScore) * 0.75));
             magX = clip((int)Math.round(x + (cx - x) * pull), width - 1);
             magY = clip((int)Math.round(y + (cy - y) * pull), height - 1);
             magW = Math.min(220, hw * 2 + 8);
