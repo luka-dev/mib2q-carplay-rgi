@@ -288,6 +288,7 @@ SI_EXPORT int spawn(const char *path, int fd_count, const int *fd_map,
                                 (char *const *)entries);
 #ifdef SI_STAGE2
             if (wireless_child && rc>0) si_control_child_started(session,(uint32_t)rc);
+            else if (match && rc>0) si_control_wired_child_started((uint32_t)rc);
 #endif
             pthread_mutex_unlock(&g_spawn_lock);
             return rc;

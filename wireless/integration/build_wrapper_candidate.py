@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Prepare a review-only wrapper with dio ownership and receiver bridge."""
+"""Prepare a review-only wrapper with dio ownership and one DIO preload.
+
+The receiver bridge is compiled into libcarplay_hook.so (HOOK_WIRELESS=1), so
+wired and wireless dio_manager preload exactly one library. The wrapper only
+selects the transport: the owner helper exports MHI2Q_DIO_OWNER_MODE, and the
+hook keeps every wireless part inert unless that mode is "wireless".
+"""
 
 from __future__ import annotations
 
@@ -30,11 +36,6 @@ CHECK = '''[ -r "$H/libcarplay_hook.so" ] || {
     exit 127
 }
 '''
-BRIDGE_CHECK = '''[ -r "$H/libdio_receiver_bridge.so" ] || {
-    echo "[startup] missing $H/libdio_receiver_bridge.so" >> "$WLOG"
-    exit 127
-}
-'''
 OLD_PRELOAD = 'export LD_PRELOAD="$H/libcarplay_hook.so"'
 NEW_PRELOAD = '''if [ "${MHI2Q_DIO_OWNER_MODE:-}" = wireless ]; then
     CP_ENV=${MHI2Q_CP_ENV_FILE:-${MHI2Q_CP_CONFIG:-/mnt/persist/mhi2q-carplay/wireless_carplay.env}}
@@ -48,7 +49,7 @@ NEW_PRELOAD = '''if [ "${MHI2Q_DIO_OWNER_MODE:-}" = wireless ]; then
     fi
     WIRELESS_HOOK=${MHI2Q_CP_WIRELESS_HOOK:-$H/libcarplay_hook.so}
     [ -r "$WIRELESS_HOOK" ] || startup_fail
-    export LD_PRELOAD="$WIRELESS_HOOK:$H/libdio_receiver_bridge.so"
+    export LD_PRELOAD="$WIRELESS_HOOK"
 else
     export LD_PRELOAD="$H/libcarplay_hook.so"
 fi'''
@@ -135,7 +136,6 @@ def main() -> None:
             source.count(EXEC_DIO) != 1):
         raise RuntimeError("wrapper preload or file guard is not unique")
     candidate = (source.replace(OWNER_ANCHOR, OWNER_ANCHOR + OWNER_TRAMPOLINE)
-                       .replace(CHECK, CHECK + BRIDGE_CHECK)
                        .replace(OWNER_SOURCE, OWNER_PUBLISHED)
                        .replace(NCM_SOURCE, NCM_WIRELESS_GUARD)
                        .replace(MONITOR_SOURCE, MONITOR_WIRELESS_GUARD)
@@ -148,13 +148,12 @@ def main() -> None:
     if (candidate.replace(OWNER_TRAMPOLINE, "")
                  .replace(QUIESCE_EXPORT, "")
                  .replace(STOCK210_EXPORT, "")
-                 .replace(BRIDGE_CHECK, "")
                  .replace(OWNER_PUBLISHED, OWNER_SOURCE)
                  .replace(NCM_WIRELESS_GUARD, NCM_SOURCE)
                  .replace(MONITOR_WIRELESS_GUARD, MONITOR_SOURCE)
                  .replace(NEW_PRELOAD, OLD_PRELOAD)
                  .replace(EXEC_DIO_WITH_AIRPLAY, EXEC_DIO)) != source:
-        raise RuntimeError("candidate has changes outside the bridge guard/preload")
+        raise RuntimeError("candidate has changes outside the owner guard/preload")
     output = HANDOFF_OUT if args.property_handoff else OUT
     if args.stock210:
         output = OUT.parent / "carplay_startup.stock210.offline.sh"

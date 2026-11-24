@@ -42,7 +42,15 @@ cargo test --manifest-path wireless/daemon/Cargo.toml
 ```
 
 The dedicated build writes `build/wireless/libcarplay_hook.so`; the ordinary
-wired build keeps `HOOK_WIRELESS=0`. `HOOK_AUDIO=0` can isolate control testing.
+wired build keeps `HOOK_WIRELESS=0`. The wireless build also contains the
+production receiver bridge (`wireless/receiver_bridge`, formerly the separate
+`libdio_receiver_bridge.so`): `dio_bridge_*.c` compile each bridge source under
+`dio_bridge_profile.h`. It adds eight interposers to the export allowlist
+(`kill`, `bind`, `CFObjectSetPropertyCString`, `_ZnwjRKSt9nothrow_t`, `_ZdlPv`,
+`AirPlayReceiverServerCreate`, `AirPlayReceiverServerSetDelegate`,
+`DNSServiceRegister`) and serves CPRX on `127.0.0.1:57343`. All of them pass
+straight through to the stock symbol unless `MHI2Q_DIO_OWNER_MODE=wireless`,
+so the same library is the only DIO preload for wired and wireless. `HOOK_AUDIO=0` can isolate control testing.
 The SDK builder reads `Refferences/Carplay` in place, records source hashes,
 and renames SDK globals `cp280_*`. All those symbols remain hidden.
 The build requires the local `qnx65-armv7-toolchain:latest` Docker image.

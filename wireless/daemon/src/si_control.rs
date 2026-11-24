@@ -27,7 +27,12 @@ struct Reply {
     state: i32,
     active_device: u32,
     child: u32,
+    /// Word 60: bit 0 phone present, bit 1 wired CarPlay active, bits 8..31
+    /// SI's wired-release counter. An SI without the counter sends zero.
+    wired_active: bool,
+    wired_release: u32,
 }
+const WIRED_ACTIVE: u32 = 2;
 fn word(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
@@ -97,14 +102,51 @@ fn decode(bytes: &[u8; SIZE], operation: u8, request: u32) -> io::Result<Reply> 
         state: word(bytes, 48) as i32,
         active_device: word(bytes, 52),
         child: word(bytes, 56),
+        wired_active: word(bytes, 60) & WIRED_ACTIVE != 0,
+        wired_release: word(bytes, 60) >> 8,
     })
 }
+
+/// Edge detector over SI's wired-release counter. The counter belongs to one
+/// SI epoch: the first reply of an epoch is only a baseline, so neither a
+/// daemon start nor an SI restart is mistaken for a USB unplug.
+#[derive(Debug, Default)]
+struct WiredWatch {
+    epoch: u64,
+    counter: u32,
+    wired_active: bool,
+    pending: Option<u32>,
+}
+impl WiredWatch {
+    fn observe(&mut self, reply: &Reply) {
+        self.wired_active = reply.wired_active;
+        if self.epoch != reply.epoch {
+            self.epoch = reply.epoch;
+            self.counter = reply.wired_release;
+            self.pending = None;
+        } else if self.counter != reply.wired_release {
+            self.counter = reply.wired_release;
+            self.pending = Some(reply.wired_release);
+        }
+    }
+}
+
+/// A key no phone can have: SNAPSHOT for it reads SI state and touches no
+/// phone record or admission freshness.
+fn watch_identity() -> PeerIdentity {
+    PeerIdentity {
+        key: "wired-release-watch".into(),
+        name: "watch".into(),
+    }
+}
+const WATCH_DEADLINE: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 struct Client {
     path: PathBuf,
     daemon: u32,
     serial: Arc<Mutex<u32>>,
+    wired: Arc<Mutex<WiredWatch>>,
 }
 impl Client {
     fn new(path: PathBuf) -> io::Result<Self> {
@@ -123,6 +165,7 @@ impl Client {
             path,
             daemon,
             serial: Arc::new(Mutex::new(0)),
+            wired: Arc::new(Mutex::new(WiredWatch::default())),
         })
     }
     fn call(
@@ -132,6 +175,17 @@ impl Client {
         link: u32,
         session: u32,
         peer: &PeerIdentity,
+    ) -> io::Result<Reply> {
+        self.call_within(operation, epoch, link, session, peer, Duration::from_secs(5))
+    }
+    fn call_within(
+        &self,
+        operation: u8,
+        epoch: u64,
+        link: u32,
+        session: u32,
+        peer: &PeerIdentity,
+        budget: Duration,
     ) -> io::Result<Reply> {
         let request = {
             let mut counter = self
@@ -144,7 +198,7 @@ impl Client {
             *counter
         };
         let bytes = encode(operation, request, epoch, self.daemon, link, session, peer)?;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + budget;
         loop {
             let exchange = (|| -> io::Result<[u8; SIZE]> {
                 let mut stream = UnixStream::connect(&self.path)?;
@@ -193,7 +247,12 @@ impl Client {
                 ));
             }
             match reply.result {
-                0 => return Ok(reply),
+                0 => {
+                    if let Ok(mut wired) = self.wired.lock() {
+                        wired.observe(&reply);
+                    }
+                    return Ok(reply);
+                }
                 6 if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
                 3 | 6 => return Err(io::Error::new(io::ErrorKind::WouldBlock, "SI busy")),
                 2 => return Err(invalid("stale SI session/link/daemon epoch")),
@@ -242,6 +301,9 @@ pub struct SiReceiverControl {
     binding: Option<Binding>,
     feature_link: Option<u32>,
     startup_wait: Duration,
+    /// SI epoch the unbound wired-release watch last greeted.
+    watch_epoch: Option<u64>,
+    watch_failed: bool,
 }
 impl SiReceiverControl {
     pub fn new(path: impl AsRef<Path>, airplay_port: u32) -> io::Result<Self> {
@@ -252,7 +314,47 @@ impl SiReceiverControl {
             binding: None,
             feature_link: None,
             startup_wait: startup_wait(std::env::var("MHI2Q_CP_SI_STARTUP_WAIT_MS").ok().as_deref())?,
+            watch_epoch: None,
+            watch_failed: false,
         })
+    }
+    /// With no wireless admission nothing else talks to SI, so a wired-only
+    /// session would end unseen. Read SI's snapshot for a key that names no
+    /// phone; every accepted reply feeds the release counter. Failures are
+    /// expected while SI is down and are logged once per outage.
+    fn watch_unbound(&mut self) {
+        let peer = watch_identity();
+        let result = (|| -> io::Result<()> {
+            let epoch = match self.watch_epoch {
+                Some(epoch) => epoch,
+                None => {
+                    let hello = self
+                        .client
+                        .call_within(HELLO, 0, 1, 0, &peer, WATCH_DEADLINE)?;
+                    self.watch_epoch = Some(hello.epoch);
+                    hello.epoch
+                }
+            };
+            self.client
+                .call_within(SNAPSHOT, epoch, 1, 0, &peer, WATCH_DEADLINE)
+                .map(|_| ())
+        })();
+        match result {
+            Ok(()) => {
+                if self.watch_failed {
+                    eprintln!("[si-control] wired-release watch restored");
+                }
+                self.watch_failed = false;
+            }
+            Err(error) => {
+                // A restarted SI has a new epoch and a new counter: greet it again.
+                self.watch_epoch = None;
+                if !self.watch_failed {
+                    eprintln!("[si-control] wired-release watch unavailable: {error}");
+                }
+                self.watch_failed = true;
+            }
+        }
     }
     fn snapshot(&self, b: &Binding) -> io::Result<Reply> {
         let state = self
@@ -497,8 +599,18 @@ impl ReceiverControl for SiReceiverControl {
         }
         Ok(identity)
     }
+    fn take_wired_release(&mut self) -> Option<u32> {
+        let mut wired = self.client.wired.lock().ok()?;
+        let release = wired.pending.take()?;
+        eprintln!(
+            "[si-control] wired CarPlay released (SI release #{release}, epoch {:x})",
+            wired.epoch
+        );
+        Some(release)
+    }
     fn poll(&mut self) -> io::Result<ReceiverPhase> {
         let Some(binding) = self.binding.clone() else {
+            self.watch_unbound();
             return Ok(ReceiverPhase::Unknown);
         };
         let state = match self.snapshot(&binding) {
@@ -639,6 +751,12 @@ impl ReceiverControl for ConfiguredReceiverControl {
         match self {
             Self::Standalone(c) => c.poll(),
             Self::Si(c) => c.poll(),
+        }
+    }
+    fn take_wired_release(&mut self) -> Option<u32> {
+        match self {
+            Self::Standalone(c) => c.take_wired_release(),
+            Self::Si(c) => c.take_wired_release(),
         }
     }
 }
@@ -1010,6 +1128,93 @@ mod tests {
         assert!(decode(&r, UPSERT, 9).is_err());
         r[190] = 0;
         assert!(decode(&r, ACTIVATE, 9).is_err());
+    }
+    #[test]
+    fn unbound_watch_reports_each_wired_release_once_and_rebaselines_per_si_epoch() {
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!("si-wired-watch-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        // (operation, reply epoch, result, word 60)
+        let script: Vec<(u8, u64, u32, u32)> = vec![
+            (HELLO, 42, 0, 3 << 8),           // Daemon start: baseline, no event.
+            (SNAPSHOT, 42, 0, 3 << 8),
+            (SNAPSHOT, 42, 0, (3 << 8) | 2),  // Wired became active.
+            (SNAPSHOT, 42, 0, 4 << 8),        // Released.
+            (SNAPSHOT, 42, 0, 4 << 8),
+            (SNAPSHOT, 42, 0, 5 << 8),        // Second unplug: a new event.
+            (SNAPSHOT, 99, 2, 0),             // SI restarted: stale epoch.
+            (HELLO, 99, 0, 0),                // New baseline, counter restarted.
+            (SNAPSHOT, 99, 0, 0),
+            (SNAPSHOT, 99, 0, 1 << 8),
+        ];
+        let served = script.clone();
+        let server = std::thread::spawn(move || {
+            for (operation, epoch, result, flags) in served {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; SIZE];
+                stream.read_exact(&mut request).unwrap();
+                assert_eq!(request[5], operation);
+                assert_eq!(&request[32..52], b"wired-release-watch\0");
+                assert_eq!(word(&request, 28), 1);
+                let mut reply = [0; SIZE];
+                reply[..4].copy_from_slice(b"SIR2");
+                reply[4] = 2;
+                reply[5] = operation;
+                put(&mut reply, 8, SIZE as u32);
+                put(&mut reply, 12, word(&request, 12));
+                reply[16..24].copy_from_slice(&epoch.to_le_bytes());
+                put(&mut reply, 32, result);
+                put(&mut reply, 44, u32::MAX);
+                put(&mut reply, 60, flags);
+                stream.write_all(&reply).unwrap();
+            }
+        });
+        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
+        let poll = |c: &mut SiReceiverControl| {
+            assert_eq!(c.poll().unwrap(), ReceiverPhase::Unknown);
+            c.take_wired_release()
+        };
+        assert_eq!(poll(&mut c), None); // HELLO + SNAPSHOT
+        assert_eq!(poll(&mut c), None);
+        assert!(c.client.wired.lock().unwrap().wired_active);
+        assert_eq!(poll(&mut c), Some(4));
+        assert!(!c.client.wired.lock().unwrap().wired_active);
+        assert_eq!(poll(&mut c), None);
+        assert_eq!(poll(&mut c), Some(5));
+        assert_eq!(poll(&mut c), None); // Restart detected, watch re-greets next.
+        assert!(c.watch_failed && c.watch_epoch.is_none());
+        assert_eq!(poll(&mut c), None); // HELLO + SNAPSHOT at the new epoch.
+        assert!(!c.watch_failed);
+        assert_eq!(poll(&mut c), Some(1));
+        server.join().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        // SI absent: quiet Unknown, never an error for the heartbeat to repeat.
+        assert_eq!(poll(&mut c), None);
+        assert!(c.watch_failed);
+    }
+    #[test]
+    fn release_counter_shares_the_presence_word_and_old_si_reads_as_zero() {
+        let mut r = [0; SIZE];
+        r[..4].copy_from_slice(b"SIR2");
+        r[4] = 2;
+        r[5] = SNAPSHOT;
+        put(&mut r, 8, 192);
+        put(&mut r, 12, 9);
+        r[16..24].copy_from_slice(&7u64.to_le_bytes());
+        put(&mut r, 60, 1); // An SI without the counter: presence only.
+        let old = decode(&r, SNAPSHOT, 9).unwrap();
+        assert_eq!((old.wired_active, old.wired_release), (false, 0));
+        put(&mut r, 60, 0x00AB_CD03);
+        let new = decode(&r, SNAPSHOT, 9).unwrap();
+        assert_eq!((new.wired_active, new.wired_release), (true, 0xABCD));
+        let mut watch = WiredWatch::default();
+        watch.observe(&old);
+        assert_eq!(watch.pending, None);
+        watch.observe(&old);
+        assert_eq!(watch.pending, None); // A constant zero never fires.
+        watch.observe(&new);
+        assert_eq!(watch.pending, Some(0xABCD));
     }
     #[test]
     fn missing_peer_never_contacts_or_starts_si() {

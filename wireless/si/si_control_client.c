@@ -53,9 +53,10 @@ int main(int argc,char **argv) {
     close(fd);
     if(memcmp(f,"SIR2",4) || f[4]!=2 || get(f,8,4)!=SI_WIRE_SIZE ||
        get(f,12,4)!=checked.request_id || f[5]!=checked.operation) return 1;
-    printf("{\"epoch\":\"%llx\",\"result\":%u,\"device\":%u,\"session\":%u,\"app\":%d,\"state\":%d,\"active_device\":%u,\"child\":%u,\"present\":%u}\n",
+    printf("{\"epoch\":\"%llx\",\"result\":%u,\"device\":%u,\"session\":%u,\"app\":%d,\"state\":%d,\"active_device\":%u,\"child\":%u,\"present\":%u,\"wired_active\":%u,\"wired_release\":%u}\n",
         (unsigned long long)get(f,16,8),(unsigned)get(f,32,4),(unsigned)get(f,36,4),
         (unsigned)get(f,40,4),(int32_t)get(f,44,4),(int32_t)get(f,48,4),
-        (unsigned)get(f,52,4),(unsigned)get(f,56,4),(unsigned)get(f,60,4));
+        (unsigned)get(f,52,4),(unsigned)get(f,56,4),(unsigned)(get(f,60,4)&SI_REPLY_PRESENT),
+        (unsigned)((get(f,60,4)&SI_REPLY_WIRED_ACTIVE)!=0),(unsigned)(get(f,60,4)>>SI_REPLY_RELEASE_SHIFT));
     return get(f,32,4)==SI_OK?0:3;
 }

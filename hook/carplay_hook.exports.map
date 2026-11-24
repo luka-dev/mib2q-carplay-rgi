@@ -18,6 +18,14 @@
         SocketRecvFrom;
         sendto;
         close;
+        kill;
+        bind;
+        CFObjectSetPropertyCString;
+        _ZnwjRKSt9nothrow_t;
+        _ZdlPv;
+        AirPlayReceiverServerCreate;
+        AirPlayReceiverServerSetDelegate;
+        DNSServiceRegister;
         RTPJitterBufferInit;
         RTPJitterBufferRead;
         RTPJitterBufferFree;

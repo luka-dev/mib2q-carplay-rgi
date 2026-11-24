@@ -15,6 +15,18 @@ typedef unsigned int u32;
 #define FRAME_CONNECTED 1u
 #define FRAME_DISCONNECTED 3u
 #define POLL_FAILURES 0x1060u /* QNX 6.5 POLLNVAL | POLLHUP | POLLERR */
+/* Lifecycle diagnostics: a callback-side ring drained by the worker, and a
+ * line budget per time window. Data and transmit-complete events never log. */
+#define DIAG_SLOTS 16u
+#define DIAG_WINDOW_SECONDS 10u
+#define DIAG_WINDOW_LINES 24u
+#define DIAG_OPEN 1u
+#define DIAG_CONNECTED 2u
+#define DIAG_DISCONNECTED 3u
+#define SLOG_CODE 10000 /* _SLOG_SETCODE(_SLOGC_TEST, 0), QNX 6.5 sys/slogcodes.h */
+#define SLOG_WARNING 3
+#define SLOG_INFO 5
+#define QNX_CLOCK_MONOTONIC 2
 
 struct RfEvent {
     u8 code, reserved1;
@@ -29,6 +41,9 @@ struct SdpAttribute { u16 id, length; const u8 *value; u16 cache, reserved; };
 struct SdpRecord { u8 bytes[0x24]; } __attribute__((aligned(4)));
 struct BridgeFrame { u8 type, reserved; u16 length; u32 generation; u8 data[MAX_DATA]; };
 struct PollFd { int fd; short events, revents; };
+/* a: accepted/queued flag, b: bridge|overflow<<1 or SDK status, c: generation
+ * or RF_ACCEPT result, d: SDK detail<<8|reason. */
+struct DiagEvent { u8 kind, a; u16 b; u32 c, d; u8 peer[6], peer_valid, reserved; };
 struct SockAddrIn { u8 length, family, port_hi, port_lo, ip[4], zero[8]; };
 
 struct GraftState {
@@ -51,6 +66,10 @@ struct GraftState {
     volatile u32 discovery_ready;
     volatile u32 bridge_ready;
     u8 peer_address[6], peer_valid;
+    /* Appended only: offsets above are read by the QEMU state probe. */
+    volatile u32 diag_lock, diag_read, diag_write, diag_count, diag_dropped;
+    volatile u32 open_accepts, open_rejects, connects, disconnects, late_disconnects;
+    struct DiagEvent diag[DIAG_SLOTS];
 };
 
 typedef char check_event_size[(sizeof(struct RfEvent) == 16) ? 1 : -1];
@@ -84,6 +103,10 @@ typedef char check_granted_offset[(__builtin_offsetof(struct GraftState, granted
 #define RECV ((int (*)(int,void *,unsigned,int))0x117BE8u)
 #define CLOSE ((int (*)(int))0x1174B0u)
 #define USLEEP ((int (*)(unsigned))0x116E74u)
+/* btstack's own PLT stubs for libc slogf/clock_gettime (.rel.plt of the
+ * pinned image); resolved like the socket imports above. */
+#define SLOGF ((int (*)(int,int,const char *,...))0x11790Cu)
+#define CLOCK_GETTIME ((int (*)(int,void *))0x116E14u)
 
 static const u8 service_class_bytes[19] = {
     0x35,0x11,0x1c,0x00,0x00,0x00,0x00,0xde,0xca,0xfa,
@@ -122,6 +145,79 @@ static void guard_unlock(struct GraftState *s) {
 }
 static u16 event_u16(const struct RfEvent *e) { return e->length; }
 
+/* Bluetooth-callback side: record and return, no I/O. A full ring counts the
+ * loss instead of blocking the SDK thread. */
+static void diag_push(struct GraftState *s, u8 kind, u8 a, u16 b, u32 c, u32 d,
+                      const u8 *peer) {
+    while (__atomic_exchange_n(&s->diag_lock, 1u, __ATOMIC_ACQUIRE)) { }
+    if (s->diag_count == DIAG_SLOTS) {
+        ++s->diag_dropped;
+    } else {
+        struct DiagEvent *e = &s->diag[s->diag_write];
+        e->kind = kind; e->a = a; e->b = b; e->c = c; e->d = d;
+        e->peer_valid = peer != 0;
+        if (peer) bytes_copy(e->peer, peer, 6);
+        s->diag_write = (s->diag_write + 1u) & (DIAG_SLOTS - 1u);
+        ++s->diag_count;
+    }
+    __atomic_store_n(&s->diag_lock, 0u, __ATOMIC_RELEASE);
+}
+/* Repeated refusals (daemon down, phone retrying) are thinned to the first
+ * four and then every power of two; the counter keeps the exact total. */
+static int diag_sparse(u32 n) { return n <= 4u || (n & (n - 1u)) == 0; }
+
+/* Worker side. At most DIAG_WINDOW_LINES lines per window reach slogger; the
+ * number withheld is reported when the next window opens. */
+struct DiagBudget { u32 window, lines, withheld; };
+static int diag_allow(struct DiagBudget *budget) {
+    u32 now[4] = {0, 0, 0, 0};
+    u32 window = CLOCK_GETTIME(QNX_CLOCK_MONOTONIC, now) == 0 ?
+                 now[0] / DIAG_WINDOW_SECONDS + 1u : 0u;
+    if (window != budget->window) {
+        u32 withheld = budget->withheld;
+        budget->window = window; budget->lines = 0; budget->withheld = 0;
+        if (withheld) {
+            ++budget->lines;
+            (void)SLOGF(SLOG_CODE, SLOG_WARNING,
+                        "[cp-graft] %u diagnostic lines withheld", withheld);
+        }
+    }
+    if (budget->lines >= DIAG_WINDOW_LINES) { ++budget->withheld; return 0; }
+    ++budget->lines;
+    return 1;
+}
+static void diag_flush(struct GraftState *s, struct DiagBudget *budget) {
+    for (u32 n = 0; n < DIAG_SLOTS &&
+                    __atomic_load_n(&s->diag_count, __ATOMIC_ACQUIRE); ++n) {
+        while (__atomic_exchange_n(&s->diag_lock, 1u, __ATOMIC_ACQUIRE)) { }
+        struct DiagEvent e = s->diag[s->diag_read];
+        s->diag_read = (s->diag_read + 1u) & (DIAG_SLOTS - 1u);
+        --s->diag_count;
+        u32 dropped = s->diag_dropped;
+        s->diag_dropped = 0;
+        __atomic_store_n(&s->diag_lock, 0u, __ATOMIC_RELEASE);
+        if (dropped && diag_allow(budget))
+            (void)SLOGF(SLOG_CODE, SLOG_WARNING,
+                        "[cp-graft] %u rfcomm events not recorded (ring full)", dropped);
+        if (!diag_allow(budget)) continue;
+        if (e.kind == DIAG_OPEN) {
+            (void)SLOGF(SLOG_CODE, e.a ? SLOG_INFO : SLOG_WARNING,
+                        "[cp-graft] rfcomm open %s bridge=%u overflow=%u rc=%d accepts=%u rejects=%u",
+                        e.a ? "accept" : "REJECT", e.b & 1u, (e.b >> 1) & 1u, (int)e.c,
+                        s->open_accepts, s->open_rejects);
+        } else if (e.kind == DIAG_CONNECTED) {
+            (void)SLOGF(SLOG_CODE, e.a ? SLOG_INFO : SLOG_WARNING,
+                        "[cp-graft] rfcomm connected gen=%u peer=%02x:%02x:%02x:%02x:%02x:%02x id=%u %s",
+                        e.c, e.peer[0], e.peer[1], e.peer[2], e.peer[3], e.peer[4], e.peer[5],
+                        e.peer_valid, e.a ? "queued" : "QUEUE-OVERFLOW");
+        } else if (e.kind == DIAG_DISCONNECTED) {
+            (void)SLOGF(SLOG_CODE, SLOG_INFO,
+                        "[cp-graft] rfcomm disconnected gen=%u status=%u detail=%u reason=%u%s",
+                        e.c, e.b, e.d >> 8, e.d & 0xffu, e.a ? "" : " QUEUE-OVERFLOW");
+        }
+    }
+}
+
 /* Caller holds lock. On overflow the caller closes this iAP connection rather
  * than silently delivering a corrupt byte stream to the daemon. */
 static int queue_push(struct GraftState *s, u8 type, u32 generation,
@@ -141,9 +237,15 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
     struct GraftState *s = ST;
     if (!event || channel != &s->channel) return;
     if (event->code == 1u) {
-        int ready = __atomic_load_n(&s->bridge_ready, __ATOMIC_ACQUIRE) &&
-                    !__atomic_load_n(&s->overflow, __ATOMIC_ACQUIRE);
-        (void)RF_ACCEPT(channel, ready);
+        u32 bridge = __atomic_load_n(&s->bridge_ready, __ATOMIC_ACQUIRE);
+        u32 overflow = __atomic_load_n(&s->overflow, __ATOMIC_ACQUIRE);
+        int ready = bridge && !overflow;
+        int result = RF_ACCEPT(channel, ready);
+        u32 count = __atomic_add_fetch(ready ? &s->open_accepts : &s->open_rejects,
+                                       1u, __ATOMIC_RELAXED);
+        if (ready || diag_sparse(count))
+            diag_push(s, DIAG_OPEN, (u8)ready, (u16)((bridge ? 1u : 0u) | (overflow ? 2u : 0u)),
+                      (u32)result, 0, 0);
         return;
     }
     if (event->code == 2u) {
@@ -155,25 +257,37 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
          * Keep SDK byte order as an opaque stable peer key, not a USB serial. */
         s->peer_valid = event->data != 0;
         if (s->peer_valid) bytes_copy(s->peer_address,(const u8 *)event->data+13,6);
-        if (!queue_push(s, FRAME_CONNECTED, s->generation,
-                        s->peer_address, s->peer_valid?6:0))
+        int queued = queue_push(s, FRAME_CONNECTED, s->generation,
+                                s->peer_address, s->peer_valid?6:0);
+        if (!queued)
             __atomic_store_n(&s->overflow, 1u, __ATOMIC_RELEASE);
+        u32 generation = s->generation;
+        u8 peer[6]; int peer_valid = s->peer_valid;
+        if (peer_valid) bytes_copy(peer, s->peer_address, 6);
         guard_unlock(s);
+        (void)__atomic_add_fetch(&s->connects, 1u, __ATOMIC_RELAXED);
+        diag_push(s, DIAG_CONNECTED, (u8)queued, 0, generation, 0, peer_valid ? peer : 0);
         return;
     }
     if (event->code == 4u) {
         guard_lock(s);
         if (!s->connected) {
             guard_unlock(s);
+            /* Counted for the state probe; a duplicate is not worth a line. */
+            (void)__atomic_add_fetch(&s->late_disconnects, 1u, __ATOMIC_RELAXED);
             return;
         }
         u32 previous = s->generation;
         s->connected = 0;
         s->peer_valid = 0;
         ++s->generation;
-        if (!queue_push(s, FRAME_DISCONNECTED, previous, 0, 0))
+        int queued = queue_push(s, FRAME_DISCONNECTED, previous, 0, 0);
+        if (!queued)
             __atomic_store_n(&s->overflow, 1u, __ATOMIC_RELEASE);
         guard_unlock(s);
+        (void)__atomic_add_fetch(&s->disconnects, 1u, __ATOMIC_RELAXED);
+        diag_push(s, DIAG_DISCONNECTED, (u8)queued, event->status, previous,
+                  ((u32)event->detail << 8) | event->reason, 0);
         return;
     }
     if (event->code == 5u) {
@@ -225,12 +339,21 @@ static void *graft_worker(void *ignored) {
     u8 snapshot_peer_valid = 0;
     int snapshot_pending = 0;
     int disconnect_requested = 0;
+    struct DiagBudget budget = {0, 0, 0};
+    /* Why the bridge socket was dropped: 1 queue overflow, 2 poll/socket
+     * error, 3 daemon closed (send), 4 daemon closed (recv), 5 malformed
+     * daemon frame, 6 no RFCOMM payload limit, 7 RF_SEND refused. */
+    u32 cause = 0;
+    int waiting_logged = 0;
 #ifdef MHI2Q_GRAFT_QEMU_IAP2_MARKER
     u8 qemu_previous_reply_byte = 0;
 #endif
     for (;;) {
-        if (__atomic_load_n(&s->overflow, __ATOMIC_ACQUIRE))
+        diag_flush(s, &budget);
+        if (__atomic_load_n(&s->overflow, __ATOMIC_ACQUIRE)) {
+            cause = 1;
             goto bridge_broken;
+        }
         if (fd < 0) {
             /* After a daemon loss, never attach its old phone generation to
              * a fresh daemon socket. Event 4 must end the RFCOMM session. */
@@ -250,6 +373,13 @@ static void *graft_worker(void *ignored) {
             if (fd < 0 || CONNECT(fd, &endpoint, 16) != 0) {
                 if (fd >= 0) (void)CLOSE(fd);
                 fd = -1;
+                /* Once per outage: while this lasts every phone open is refused. */
+                if (!waiting_logged && diag_allow(&budget)) {
+                    waiting_logged = 1;
+                    (void)SLOGF(SLOG_CODE, SLOG_WARNING,
+                                "[cp-graft] bridge waiting for daemon on 127.0.0.1:%u; rfcomm opens refused",
+                                BRIDGE_PORT);
+                }
                 (void)USLEEP(200000);
                 continue;
             }
@@ -263,6 +393,12 @@ static void *graft_worker(void *ignored) {
             in_need = 8;
             tx_length = tx_offset = 0;
             __atomic_store_n(&s->bridge_ready, 1u, __ATOMIC_RELEASE);
+            waiting_logged = 0;
+            if (diag_allow(&budget))
+                (void)SLOGF(SLOG_CODE, SLOG_INFO,
+                            "[cp-graft] bridge up channel=%u gen=%u linked=%d rejects=%u",
+                            s->granted_channel, snapshot_generation, snapshot_pending,
+                            s->open_rejects);
 #ifdef MHI2Q_GRAFT_QEMU_IAP2_MARKER
             qemu_previous_reply_byte = 0;
 #endif
@@ -283,7 +419,7 @@ static void *graft_worker(void *ignored) {
 #else
                 int limit = RF_MAX_PAYLOAD(&s->channel);
 #endif
-                if (limit <= 0) goto bridge_broken;
+                if (limit <= 0) { cause = 6; goto bridge_broken; }
                 u32 part = tx_length - tx_offset;
                 if (part > (u32)limit) part = (u32)limit;
                 bytes_copy(s->tx_data, s->from_daemon + 8u + tx_offset, part);
@@ -312,6 +448,7 @@ static void *graft_worker(void *ignored) {
 #else
                 if (RF_SEND(&s->channel, &s->tx_packet) != 2) {
                     __atomic_store_n(&s->tx_busy, 0u, __ATOMIC_RELEASE);
+                    cause = 7;
                     goto bridge_broken;
                 }
 #endif
@@ -348,7 +485,7 @@ static void *graft_worker(void *ignored) {
         if (!tx_length && !__atomic_load_n(&s->tx_busy, __ATOMIC_ACQUIRE))
             pfd.events |= 0x0001; /* POLLRDNORM */
         int polled = POLL(&pfd, 1, 20);
-        if (polled < 0 || (pfd.revents & POLL_FAILURES)) goto bridge_broken;
+        if (polled < 0 || (pfd.revents & POLL_FAILURES)) { cause = 2; goto bridge_broken; }
 
         if ((pfd.revents & 0x0002) && out_length) {
             const u8 *data;
@@ -365,7 +502,7 @@ static void *graft_worker(void *ignored) {
                 count = out_length - out_offset;
             }
             int written = SEND(fd, data, count, 0x80); /* MSG_DONTWAIT */
-            if (written == 0) goto bridge_broken;
+            if (written == 0) { cause = 3; goto bridge_broken; }
             if (written > 0) out_offset += (u32)written;
             if (out_offset == out_length) {
                 u8 sent_type = header[0];
@@ -393,7 +530,7 @@ static void *graft_worker(void *ignored) {
 
         if (pfd.revents & 0x0001) {
             int got = RECV(fd, s->from_daemon + in_used, in_need - in_used, 0x80);
-            if (got == 0) goto bridge_broken;
+            if (got == 0) { cause = 4; goto bridge_broken; }
             if (got > 0) {
                 in_used += (u32)got;
                 if (in_used == 8 && in_need == 8) {
@@ -401,7 +538,7 @@ static void *graft_worker(void *ignored) {
                                  (u16)((u16)s->from_daemon[3] << 8);
                     if (s->from_daemon[0] != FRAME_DATA || s->from_daemon[1] != 0 ||
                         !length ||
-                        length > MAX_DATA) goto bridge_broken;
+                        length > MAX_DATA) { cause = 5; goto bridge_broken; }
                     in_need = 8u + length;
                 }
                 if (in_used == in_need && in_need > 8) {
@@ -435,6 +572,12 @@ bridge_broken:
         __atomic_store_n(&s->overflow, 0u, __ATOMIC_RELEASE);
         int was_connected = s->connected != 0;
         guard_unlock(s);
+        if (diag_allow(&budget))
+            (void)SLOGF(SLOG_CODE, SLOG_WARNING,
+                        "[cp-graft] bridge down cause=%u linked=%d; rfcomm %s",
+                        cause, was_connected,
+                        was_connected ? "disconnect requested" : "idle");
+        cause = 0;
         if (was_connected && !disconnect_requested) {
             (void)RF_DISCONNECT(&s->channel);
             disconnect_requested = 1;
@@ -459,7 +602,12 @@ void graft_init(void) {
     *(void **)(s->channel.bytes + 20) = s;
     s->granted_channel = 0;
     int status = RF_REGISTER(&s->channel, &s->granted_channel, 0);
-    if (status) { s->status = (u32)status; return; }
+    if (status) {
+        s->status = (u32)status;
+        (void)SLOGF(SLOG_CODE, SLOG_WARNING,
+                    "[cp-graft] init FAILED: rfcomm register status=%d", status);
+        return;
+    }
     s->protocol[13] = s->granted_channel;
     s->attributes[0].id = 1;
     s->attributes[0].length = 19;
@@ -473,6 +621,9 @@ void graft_init(void) {
     if (status) {
         (void)RF_DEREGISTER(&s->channel, &s->granted_channel);
         s->status = (u32)status;
+        (void)SLOGF(SLOG_CODE, SLOG_WARNING,
+                    "[cp-graft] init FAILED: iAP SDP record status=%d channel=%u",
+                    status, s->granted_channel);
         return;
     }
     s->carplay_attribute.id = 1;
@@ -485,6 +636,9 @@ void graft_init(void) {
         (void)SDP_REMOVE(&s->record);
         (void)RF_DEREGISTER(&s->channel, &s->granted_channel);
         s->status = (u32)status;
+        (void)SLOGF(SLOG_CODE, SLOG_WARNING,
+                    "[cp-graft] init FAILED: CarPlay SDP record status=%d channel=%u",
+                    status, s->granted_channel);
         return;
     }
     if (PTHREAD_CREATE(&s->worker_tid, 0, graft_worker, 0) != 0) {
@@ -492,12 +646,17 @@ void graft_init(void) {
         (void)SDP_REMOVE(&s->record);
         (void)RF_DEREGISTER(&s->channel, &s->granted_channel);
         s->status = 0xFFFF0001u;
+        (void)SLOGF(SLOG_CODE, SLOG_WARNING,
+                    "[cp-graft] init FAILED: worker thread; registration removed");
     } else {
         s->status = 0;
         __atomic_store_n(&s->discovery_ready, 1u, __ATOMIC_RELEASE);
         /* SDP_ADD queued its EIR refreshes before discovery_ready became
          * visible. Request one more refresh after complete registration. */
-        (void)EIR_REQUEST();
+        int eir = EIR_REQUEST();
+        (void)SLOGF(SLOG_CODE, SLOG_INFO,
+                    "[cp-graft] init ok: rfcomm channel=%u, iAP+CarPlay SDP records added, EIR refresh rc=%d",
+                    s->granted_channel, eir);
 #ifdef MHI2Q_GRAFT_QEMU_SYNTHETIC
         /* Disposable QEMU build only: drive the real callback and socket
          * worker without claiming a Blue SDK or phone connection. */

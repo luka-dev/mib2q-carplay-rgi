@@ -13,8 +13,37 @@
 # they clear their session state and accept the next hook/Java connection. Here
 # we only run Audi's stock mdnsd/PPS cleanup. Renderers exit on their own failure,
 # reboot, or an explicit maintenance action outside this identity-less callback.
+#
+# The stock cleanup ends with `slay mdnsd`.  While wireless_runtime supervises the
+# responder, that kill takes discovery away from the wireless daemon in the middle of
+# a wired teardown and invalidates its DNS-SD registrations.  The runtime publishes
+# its pid in a marker for exactly this callback; a marker naming a dead process is
+# ignored, so a crashed runtime restores the stock behaviour.
 
-WLOG=/tmp/carplay_wrapper.log
+# Same descriptor hygiene as carplay_ncm_cleanup.sh: SI's are not to be trusted.
+exec </dev/null
+( : >&1 ) 2>/dev/null || exec >/dev/null
+( : >&2 ) 2>/dev/null || exec 2>/dev/null
+
+WLOG=${WLOG:-/tmp/carplay_wrapper.log}
+MDNS_MARKER=${MHI2Q_CP_MDNS_MARKER:-/tmp/mhi2q_mdns_managed}
+
+MDNS_OWNER=
+[ -r "$MDNS_MARKER" ] && read MDNS_OWNER < "$MDNS_MARKER"
+case "$MDNS_OWNER" in
+    ''|*[!0-9]*) MDNS_OWNER= ;;
+    *) kill -0 "$MDNS_OWNER" 2>/dev/null || MDNS_OWNER= ;;
+esac
+
+if [ -n "$MDNS_OWNER" ]; then
+    echo "[cleanup] CarPlay cleanup requested; mdnsd managed by wireless_runtime pid=$MDNS_OWNER, left running" >> "$WLOG"
+    # The rest of the stock script: clear RouteGuidance PPS so the HUD/cluster
+    # does not keep stale data after a force-kill.
+    mkdir -p /ramdisk/pps/iap2
+    printf "msgId::0x0000\npayloadLen::0\npayloadHex::\n" > /ramdisk/pps/iap2/routeguidance
+    exit 0
+fi
+
 echo "[cleanup] CarPlay cleanup requested (persistent renderers left alive)" >> "$WLOG"
 
 # Must live under /mnt/app/root/hooks; the stock script below is a different file.

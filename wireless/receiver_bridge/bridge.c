@@ -27,6 +27,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include "listener_policy.h"
+#include "bridge_build.h"
 
 #define BRIDGE_PORT 57343
 #if defined(MHI2Q_BRIDGE_STOCK_QEMU) || defined(MHI2Q_BRIDGE_STOCK210)
@@ -82,13 +83,13 @@ static volatile unsigned int listener_started;
 static char advertised_pairing_id[MHI2Q_RBR_ID_MAX + 1];
 static pthread_mutex_t identity_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* True whenever this process must not act as a wireless receiver bridge. */
 static int wired_owner(void)
 {
-    const char *mode = getenv("MHI2Q_DIO_OWNER_MODE");
-    return mode && strcmp(mode, "wired") == 0;
+    return !mhi2q_bridge_owner_active();
 }
 
-int bind(int fd,const struct sockaddr *address,socklen_t length)
+MHI2Q_BRIDGE_EXPORT int bind(int fd,const struct sockaddr *address,socklen_t length)
 {
     typedef int (*bind_fn)(int,const struct sockaddr *,socklen_t);
     bind_fn real=(bind_fn)dlsym(RTLD_NEXT,"bind");
@@ -154,7 +155,7 @@ static void record_pairing_identity(const void *txt_record, uint16_t length)
     pthread_mutex_unlock(&identity_lock);
 }
 
-int AirPlayReceiverServerCreate(void *out_server)
+MHI2Q_BRIDGE_EXPORT int AirPlayReceiverServerCreate(void *out_server)
 {
     typedef int (*create_fn)(void *);
     typedef void *(*retain_fn)(void *);
@@ -174,11 +175,14 @@ int AirPlayReceiverServerCreate(void *out_server)
         }
         pthread_mutex_unlock(&server_lock);
     }
+#ifdef MHI2Q_BRIDGE_UNIFIED_HOOK
+    if (!wired_owner())
+#endif
     bridge_log("AirPlayReceiverServerCreate status", status);
     return status;
 }
 
-int DNSServiceRegister(void **out_ref, uint32_t flags, uint32_t interface_index,
+MHI2Q_BRIDGE_EXPORT int DNSServiceRegister(void **out_ref, uint32_t flags, uint32_t interface_index,
                        const char *name, const char *regtype,
                        const char *domain, const char *host, uint16_t port,
                        uint16_t txt_length, const void *txt_record,

@@ -2,6 +2,7 @@
 """Real-process lifecycle checks; DNS-SD itself is exercised in the QNX fixture."""
 import os
 import fcntl
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -10,6 +11,111 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
+DEPLOY = HERE.parents[1] / 'deploy/smartphone_integrator'
+
+
+def sandbox_script(name, root):
+    """Copy an SI callback with its absolute HU paths moved under root."""
+    # One pass: root itself may live under /tmp and must not be rewritten.
+    text = re.sub(r'(?<![\w.}])/(etc/scripts|tmp|ramdisk)/', lambda m: f'{root}{m.group(0)}',
+                  (DEPLOY / name).read_text())
+    script = root / name
+    script.write_text(text)
+    script.chmod(0o755)
+    return script
+
+
+def close_standard_fds():
+    for fd in (0, 1, 2):
+        try: os.close(fd)
+        except OSError: pass
+
+
+def script_checks(root):
+    """SI cleanup callbacks: closed descriptors, generation log, managed mDNS."""
+    for path in ('etc/scripts', 'tmp', 'ramdisk'):
+        (root / path).mkdir(parents=True)
+    calls = root / 'calls'
+    def stub(name, rc=0, fenced=True):
+        script = root / 'etc/scripts' / name
+        # Writing to stdout/stderr must work even when SI passed none. Only a
+        # generation-aware (fenced) stopncm.sh names NCM_EXPECT_GENERATION.
+        generation = '${NCM_EXPECT_GENERATION:-}' if fenced else ''
+        script.write_text('#!/bin/sh\necho out; echo err >&2\n'
+                          f'echo "{name} gen={generation} delay=${{NCM_STOP_DELAY:-}} '
+                          f'stdin=$(readlink /proc/$$/fd/0)" >> {calls}\nexit {rc}\n')
+        script.chmod(0o755)
+    def called(): return calls.read_text().splitlines() if calls.exists() else []
+    log = root / 'tmp/carplay_wrapper.log'
+    def logged(): return log.read_text().splitlines() if log.exists() else []
+    def fresh():
+        calls.unlink(missing_ok=True); log.unlink(missing_ok=True)
+    def run(script, closed=False, env=None):
+        return subprocess.run(['/bin/sh', str(script)], env=dict(os.environ, **(env or {})),
+                              preexec_fn=close_standard_fds if closed else None,
+                              stdin=None if closed else subprocess.DEVNULL,
+                              stdout=None if closed else subprocess.DEVNULL,
+                              stderr=None if closed else subprocess.DEVNULL, timeout=10)
+    ncm = sandbox_script('carplay_ncm_cleanup.sh', root)
+    generation = root / 'tmp/ncm_session_generation'
+    for closed in (False, True):
+        for rc in (0, 7):
+            fresh(); stub('stopncm.sh', rc)
+            generation.write_text('0:0x1:0x1:100\n')
+            # The SI-visible result never depends on the descriptors or on the
+            # background teardown, whose own result is logged with its generation.
+            assert run(ncm, closed).returncode == 0
+            wait_for(lambda: len(logged()) == 2)
+            assert called() == ['stopncm.sh gen=0:0x1:0x1:100 delay=0 stdin=/dev/null'], called()
+            first, second = sorted(logged(), key=lambda line: 'teardown rc=' in line)
+            assert ' generation=0:0x1:0x1:100 source=session teardown_pid=' in first and first.endswith(' rc=0'), first
+            assert second.endswith(f' generation=0:0x1:0x1:100 teardown rc={rc}'), second
+            assert first.split()[1] == second.split()[1] and first.split()[1].startswith('pid=')
+            assert not generation.exists()
+    # Without a session record the interface generation is the fallback.
+    fresh(); stub('stopncm.sh')
+    (root / 'tmp/ncm_generation_carplay0').write_text('0:0x1:0x1:200\n')
+    assert run(ncm, True).returncode == 0
+    wait_for(lambda: len(logged()) == 2)
+    assert called() == ['stopncm.sh gen=0:0x1:0x1:200 delay=0 stdin=/dev/null']
+    assert any(' source=interface ' in line for line in logged())
+    (root / 'tmp/ncm_generation_carplay0').unlink()
+    # No generation at all: a fenced stopncm.sh must not run (it would destroy
+    # carplay0 by name); an unfenced stock one keeps its stock call and result.
+    fresh(); stub('stopncm.sh', 5)
+    assert run(ncm, True).returncode == 0 and not called()
+    assert logged()[0].endswith('generation=none; interface already gone rc=0')
+    fresh(); stub('stopncm.sh', 5, fenced=False)
+    assert run(ncm, True).returncode == 5
+    assert called() == ['stopncm.sh gen= delay= stdin=/dev/null']
+    fresh(); (root / 'tmp/carlife_active').touch(); generation.write_text('0:0x1:0x1:300\n')
+    assert run(ncm, True).returncode == 5 and called() == ['stopncm.sh gen= delay= stdin=/dev/null']
+    assert generation.exists() and logged()[0].endswith('carlife active; stock stopncm')
+    (root / 'tmp/carlife_active').unlink(); generation.unlink()
+
+    cleanup = sandbox_script('carplay_cleanup.sh', root)
+    marker = root / 'tmp/mhi2q_mdns_managed'
+    pps = root / 'ramdisk/pps/iap2/routeguidance'
+    stub('carplay_cleanup.sh')
+    owner = subprocess.Popen(['sleep', '30'])
+    try:
+        for closed in (False, True):
+            # A live runtime owns mdnsd: the stock script (slay mdnsd) is not
+            # run, and its PPS reset is done here instead.
+            fresh(); pps.unlink(missing_ok=True); marker.write_text(f'{owner.pid}\n')
+            assert run(cleanup, closed).returncode == 0
+            assert not called() and pps.read_text() == 'msgId::0x0000\npayloadLen::0\npayloadHex::\n'
+            assert f'managed by wireless_runtime pid={owner.pid}' in logged()[0]
+    finally:
+        owner.kill(); owner.wait()
+    # Dead owner, garbage or no marker: stock cleanup exactly as before.
+    for content in (f'{owner.pid}\n', 'not-a-pid\n', '', '-1\n', None):
+        fresh(); marker.unlink(missing_ok=True)
+        if content is not None: marker.write_text(content)
+        assert run(cleanup, True).returncode == 0
+        assert called() == ['carplay_cleanup.sh gen= delay= stdin=/dev/null'], (content, called())
+    marker.unlink(missing_ok=True)
+
 
 
 def wait_for(check, timeout=6):
@@ -63,6 +169,7 @@ while True: time.sleep(.1)
         base = dict(os.environ, FAKE_ROOT=str(root), MHI2Q_CP_MDNS_PROBE=str(root / 'probe'),
                     MHI2Q_CP_MDNS_BINARY=str(root / 'mdns'), MHI2Q_CP_MDNS_LOCK=str(root / 'lock'),
                     MHI2Q_CP_MDNS_RUN_DIR=str(root / 'run'), MHI2Q_CP_MDNS_PROBE_MS='500',
+                    MHI2Q_CP_MDNS_MARKER=str(root / 'managed'),
                     MHI2Q_CP_MDNS_READY_MS='600', MHI2Q_CP_MDNS_HEALTH_MS='200',
                     MHI2Q_CP_RUNTIME_STOP_MS='1000', MHI2Q_DIO_OWNER_LOCK=str(root / 'owner'),
                     MHI2Q_DIO_WIRED_PRIORITY_LOCK=str(root / 'priority'))
@@ -76,10 +183,14 @@ while True: time.sleep(.1)
         reset(); p = launch()
         try:
             wait_for(lambda: 'supervisor start' in events())
+            # The marker names the supervising runtime for SI's cleanup script.
+            assert (root / 'managed').read_text() == f'{p.pid}\n'
             other = launch(); assert other.wait(timeout=3) == 75
+            assert (root / 'managed').read_text() == f'{p.pid}\n'
             stop(p)
             assert p.returncode == 0
             assert events() == ['mdns start', 'supervisor start', 'supervisor stop', 'mdns stop']
+            assert not (root / 'managed').exists()
         finally: stop(p)
         reset(); p = launch()
         try:
@@ -88,6 +199,8 @@ while True: time.sleep(.1)
                 fcntl.lockf(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 fcntl.lockf(priority,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 wait_for(lambda: 'supervisor stop' in events())
+                # A factory wired owner runs unsupervised: stock cleanup applies.
+                assert not (root / 'managed').exists()
                 # Factory wired DIO may stop discovery before releasing locks.
                 os.kill(int((root/'mdns.pid').read_text()),signal.SIGTERM)
                 wait_for(lambda: 'mdns stop' in events())
@@ -95,6 +208,7 @@ while True: time.sleep(.1)
                 assert events().count('mdns start')==1
             wait_for(lambda: events().count('supervisor start')==2)
             assert events().count('mdns start')==2
+            assert (root / 'managed').read_text() == f'{p.pid}\n'
             stop(p); assert p.returncode==0
             assert events()==['mdns start','supervisor start','supervisor stop','mdns stop',
                               'mdns start','supervisor start','supervisor stop','mdns stop']
@@ -163,13 +277,18 @@ while True: time.sleep(.1)
                 os.kill(old,signal.SIGTERM)
                 wait_for(lambda: events().count('mdns start')==2)
                 assert events().count('daemon start')==1 and p.poll() is None
+                # SI mode keeps supervising across wired ownership.
+                assert (root / 'managed').read_text() == f'{p.pid}\n'
             finally: stop(p)
+            assert not (root / 'managed').exists()
             # The live native DIO owns discovery at shutdown; our runtime must
             # preserve that responder, even though bootstrap has exited.
             assert p.returncode==1 and events().count('daemon stop')==1
             os.kill(int((root/'mdns.pid').read_text()),signal.SIGTERM)
             wait_for(lambda: events().count('mdns stop')==2)
-    print('runtime ASan/UBSan: ready ordering, wired suspension/discovery recovery, external adoption, exclusive owner, busy DIO preservation, IPC loss, crash, probe deadline and cleanup passed')
+        script_checks(root / 'scripts')
+    print('SI cleanup scripts: closed stdio (EBADF), generation+rc log, fenced/stock/CarLife paths, managed mDNS preserved, stale marker ignored passed')
+    print('runtime ASan/UBSan: managed-mDNS marker, ready ordering, wired suspension/discovery recovery, external adoption, exclusive owner, busy DIO preservation, IPC loss, crash, probe deadline and cleanup passed')
 
 
 if __name__ == '__main__': main()

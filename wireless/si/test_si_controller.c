@@ -147,8 +147,69 @@ static void child_state_lifetime(void) {
     }
     puts("SI all ASI controls: state/watchdog/flush/teardown/restart carry the original child context PASS");
 }
+static uint32_t get32(const unsigned char *p) {
+    return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;
+}
+static struct si_reply snapshot(struct mock *m) {
+    struct si_request s=request(SI_SNAPSHOT); struct si_reply r=execute(m,&s);
+    assert(r.result==SI_OK); return r;
+}
+/* SI publishes one wired-release per wired CarPlay session, only after the
+ * native context is idle and the wired DIO child has exited, and without
+ * any wireless phone ever having been bound. */
+static void wired_release(void) {
+    struct mock m; init(&m); struct si_reply r=snapshot(&m);
+    assert(!r.wired_release && !r.wired_active);
+    /* USB CarPlay starts natively: SI app 0 on a device that is no WLAN phone. */
+    m.s.app=0; m.s.state=5; m.s.device=1; si_control_wired_child_started(1234); m.child_alive=1;
+    si_control_tick(&m); r=snapshot(&m);
+    assert(r.wired_active && !r.wired_release && r.active_device==1 && !r.device_id && !r.session_generation);
+    /* STOPPED/DISCONNECTED reached, but the wired DIO child still runs. */
+    m.s.app=-1; m.s.state=0; m.s.device=0;
+    for(unsigned i=0;i<5;++i) { si_control_tick(&m); r=snapshot(&m); assert(!r.wired_active && !r.wired_release); }
+    m.child_alive=0; si_control_tick(&m); r=snapshot(&m);
+    assert(r.wired_release==1 && !r.wired_active);
+    for(unsigned i=0;i<5;++i) { si_control_tick(&m); assert(snapshot(&m).wired_release==1); } /* exactly once */
+    /* The same counter on the wire, inside the unchanged SIR2 v2 frame. */
+    unsigned char frame[SI_WIRE_SIZE]; r.present=1; r.wired_active=1; r.wired_release=0xABCDEFu;
+    si_wire_reply(&r,frame);
+    assert(!memcmp(frame,"SIR2",4) && frame[4]==SI_WIRE_VERSION && get32(frame+8)==SI_WIRE_SIZE);
+    assert(get32(frame+60)==(0xABCDEFu<<8|3u));
+    for(unsigned i=24;i<32;++i) assert(!frame[i]);
+    for(unsigned i=64;i<SI_WIRE_SIZE;++i) assert(!frame[i]); /* old daemons reject any nonzero tail */
+    r.present=0; r.wired_active=0; r.wired_release=0; si_wire_reply(&r,frame); assert(!get32(frame+60));
+    r.wired_release=UINT32_MAX; si_wire_reply(&r,frame); assert(get32(frame+60)==0xFFFFFF00u);
+    /* A child restarted inside one wired session is not a release. */
+    m.s.app=0; m.s.device=1; si_control_wired_child_started(1234); m.child_alive=1; si_control_tick(&m);
+    m.child_alive=0; si_control_tick(&m); si_control_wired_child_started(1235); m.child_alive=1; si_control_tick(&m);
+    r=snapshot(&m); assert(r.wired_active && r.wired_release==1);
+    /* A replug before the old child exits cancels the pending release. */
+    m.s.app=-1; m.s.device=0; si_control_tick(&m); assert(!snapshot(&m).wired_active);
+    m.s.app=0; m.s.device=1; si_control_tick(&m); r=snapshot(&m); assert(r.wired_active && r.wired_release==1);
+    m.s.app=-1; m.s.device=0; m.child_alive=0; si_control_tick(&m); assert(snapshot(&m).wired_release==2);
+    /* A wired child SI never reported still releases once the context is idle. */
+    m.s.app=0; m.s.device=2; si_control_tick(&m); m.s.app=-1; m.s.device=0; si_control_tick(&m);
+    assert(snapshot(&m).wired_release==3);
+    /* Wireless sessions and other SI apps never count as a wired release. */
+    struct si_request add=request(SI_UPSERT_PHONE),activate=request(SI_ACTIVATE);
+    assert(execute(&m,&add).result==SI_OK); r=execute(&m,&activate);
+    assert(r.result==SI_OK && !r.wired_active && r.wired_release==3);
+    si_control_child_started(r.session_generation,1234); m.child_alive=1; si_control_tick(&m);
+    /* USB preempts wireless, runs, and is unplugged: one more release. */
+    assert(si_control_before_connect(&m,1,0)==1); m.child_alive=0; si_control_tick(&m);
+    assert(m.s.device==1 && m.s.app==0); si_control_wired_child_started(1235); m.child_alive=1;
+    si_control_tick(&m); r=snapshot(&m); assert(r.wired_active && r.wired_release==3);
+    m.s.app=-1; m.s.device=0; m.child_alive=0; si_control_tick(&m);
+    r=snapshot(&m); assert(r.wired_release==4 && !r.wired_active);
+    m.s.app=1; m.s.device=1; si_control_tick(&m); m.s.app=-1; m.s.device=0; si_control_tick(&m);
+    assert(snapshot(&m).wired_release==4);
+    /* The counter belongs to an SI epoch: a restarted SI starts from zero. */
+    init(&m); assert(!snapshot(&m).wired_release);
+    puts("SI wired release: once per wired session after child exit, no wireless binding needed, SIR2 v2 frame unchanged PASS");
+}
 int main(void) {
     child_state_lifetime();
+    wired_release();
     parser(); struct mock m; init(&m);
     struct si_request add=request(SI_UPSERT_PHONE); struct si_reply result; unsigned slot;
     assert(si_control_submit(&add,&slot,&result)==1);

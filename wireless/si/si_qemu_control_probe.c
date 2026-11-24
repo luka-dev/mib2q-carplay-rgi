@@ -104,7 +104,7 @@ static void ask(unsigned op, uint32_t request, uint64_t epoch, const char *name,
     require(!memcmp(reply,"SIR2",4) && reply[4]==2 && reply[5]==op &&
             get(reply,8,4)==SI_WIRE_SIZE && get(reply,12,4)==request,"reply binding");
     printf("SI-NATIVE: op=%u req=%u result=%u device=%u present=%u\n",op,request,
-           (unsigned)get(reply,32,4),(unsigned)get(reply,36,4),(unsigned)get(reply,60,4));
+           (unsigned)get(reply,32,4),(unsigned)get(reply,36,4),(unsigned)(get(reply,60,4)&1u));
     require(get(reply,32,4)==expected,"operation result");
 }
 static uint32_t mdns_pid(void) {

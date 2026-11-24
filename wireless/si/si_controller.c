@@ -21,6 +21,9 @@ struct transaction {
 static struct {
     uint64_t epoch, serial, first_seen_ms;
     uint32_t generation, active, wired_pending, wired_app, handover_pending, daemon_epoch;
+    /* Wired CarPlay ownership as observed on the controller thread. */
+    uint32_t wired_device, wired_child, wired_release;
+    int wired_draining;
     int had_session;
     struct si_native_ops ops;
     struct si_policy policy;
@@ -61,6 +64,8 @@ static struct phone *phone_by_id(uint32_t id) {
 static void fill(struct si_reply *r, struct phone *p) {
     r->si_epoch=control.epoch; r->app=control.native.app;
     r->app_state=control.native.state; r->active_device=control.native.device;
+    r->wired_release=control.wired_release;
+    r->wired_active=control.wired_device && !control.wired_draining;
     if (p) {
         r->device_id=p->id; r->session_generation=p->session;
         r->child_pid=p->child; r->present=(uint32_t)p->present;
@@ -199,11 +204,25 @@ void si_control_tick(void *ctx) {
     control.native=state;
     struct phone *active=phone_by_id(control.active);
     uint32_t pid=active?active->child:0;
+    /* Wired CarPlay owns SI while app 0 runs for a device that is no
+     * wireless phone. Once that stops being true the session is draining. */
+    if (state.app==0 && state.device && !phone_by_id(state.device)) {
+        control.wired_device=state.device; control.wired_draining=0;
+    } else if (control.wired_device) control.wired_draining=1;
+    int wired_draining=control.wired_draining;
+    uint32_t wired_pid=wired_draining?control.wired_child:0;
     pthread_mutex_unlock(&lock);
     int alive=pid && control.ops.alive(ctx,pid);
+    int wired_alive=wired_pid && control.ops.alive(ctx,wired_pid);
     pthread_mutex_lock(&lock);
     if (active && state.app==-1 && !alive) {
         active->child=0; control.active=0;
+    }
+    if (wired_draining && control.wired_draining && !wired_alive) {
+        /* Published once per wired session, and only with its DIO child
+         * gone: the daemon may now look for the wireless peer again. */
+        control.wired_device=0; control.wired_child=0; control.wired_draining=0;
+        control.wired_release=(control.wired_release+1u)&SI_WIRED_RELEASE_MASK;
     }
     uint32_t media_cancel=0;
     if(control.media_pending) {
@@ -432,6 +451,9 @@ void si_control_child_started(uint32_t session, uint32_t pid) {
         p->child=pid;p->media_cancelled=0;
     }
     pthread_mutex_unlock(&lock);
+}
+void si_control_wired_child_started(uint32_t pid) {
+    pthread_mutex_lock(&lock); control.wired_child=pid; pthread_mutex_unlock(&lock);
 }
 uint32_t si_control_owner_pid(void) {
     pthread_mutex_lock(&lock); struct phone *p=phone_by_id(control.active);

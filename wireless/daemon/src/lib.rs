@@ -420,7 +420,7 @@ fn step_control<A: control::AuthProvider>(
     recovery: &mut recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
     #[cfg(target_os = "nto")] config: &control::Config,
-    #[cfg(target_os = "nto")] connector: &mut carplay_control::ConnectorSlot,
+    #[cfg(target_os = "nto")] connector: &mut carplay_control::ConnectorSlot<carplay_control::QnxOps>,
 ) -> io::Result<()> {
     let replies = drain_control(link, machine, csm_reader, now_ms)?;
     publish_peer_name(machine, current_peer, receiver, link.generation())?;
@@ -452,6 +452,128 @@ fn step_control<A: control::AuthProvider>(
     #[cfg(target_os = "nto")]
     if let Some((generation, peer_key)) = action.synthetic_connect {
         connector.start(config.clone(), peer_key, generation);
+    }
+    Ok(())
+}
+
+/// What the link loop must ask of the receiver after a recovery event.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(test, target_os = "nto")), allow(dead_code))]
+enum RecoveryAction {
+    Nothing,
+    /// Re-admit the authenticated RFCOMM generation with its gated reply.
+    RfcommStart(u32, Vec<u8>),
+    /// Ask SI to admit the reachable peer that has no RFCOMM link.
+    SyntheticStart(u32, String, String),
+}
+
+/// Route one terminal probe result into the ledger that launched it. A
+/// failure always clears the in-flight marker: the bounded lost-link ledger
+/// re-arms its next attempt, the RFCOMM ledger retries after a pause.
+#[cfg(any(test, target_os = "nto"))]
+fn apply_probe_outcome(
+    outcome: carplay_control::ProbeOutcome,
+    rfcomm_present: bool,
+    available: bool,
+    recovery: &mut recovery::Recovery,
+    lost_link: &mut recovery::LostLinkRecovery,
+    now_ms: u64,
+) -> RecoveryAction {
+    use carplay_control::ProbeOutcome;
+    match (outcome, rfcomm_present) {
+        (ProbeOutcome::Reachable(generation), true) => recovery
+            .reachable(generation, available)
+            .map_or(RecoveryAction::Nothing, |reply| {
+                RecoveryAction::RfcommStart(generation, reply)
+            }),
+        (ProbeOutcome::Failed(generation), true) => {
+            recovery.probe_failed(generation, now_ms);
+            RecoveryAction::Nothing
+        }
+        (ProbeOutcome::Reachable(generation), false) => lost_link
+            .probe_reachable(generation)
+            .map_or(RecoveryAction::Nothing, |peer| {
+                eprintln!(
+                    "[wireless-recovery] reachable peer {} without RFCOMM; requesting SI admission",
+                    peer.key
+                );
+                RecoveryAction::SyntheticStart(generation, peer.key, peer.name)
+            }),
+        (ProbeOutcome::Failed(generation), false) => {
+            lost_link.probe_failed(generation, false);
+            let (attempts, limit) = lost_link.attempts();
+            eprintln!(
+                "[wireless-recovery] probe generation {generation:#x} failed (attempt {attempts}/{limit}{})",
+                if attempts >= limit { ", giving up until the next event" } else { "" }
+            );
+            RecoveryAction::Nothing
+        }
+    }
+}
+
+/// SI finished releasing a wired CarPlay session. A live authenticated RFCOMM
+/// link takes precedence and is re-admitted directly; otherwise arm the
+/// bounded same-peer search, if SI's policy still allows automatic connects.
+fn apply_wired_release(
+    release: u32,
+    rfcomm: Option<u32>,
+    available: bool,
+    recovery: &mut recovery::Recovery,
+    lost_link: &mut recovery::LostLinkRecovery,
+    policy_path: &std::path::Path,
+    now_ms: u64,
+) -> RecoveryAction {
+    if let Some(generation) = rfcomm {
+        return match recovery.wired_released(generation, available) {
+            Some(reply) => {
+                eprintln!(
+                    "[wireless-recovery] wired release #{release}: re-admitting RFCOMM generation {generation}"
+                );
+                RecoveryAction::RfcommStart(generation, reply)
+            }
+            None => {
+                eprintln!(
+                    "[wireless-recovery] wired release #{release}: RFCOMM generation {generation} has no pending start"
+                );
+                RecoveryAction::Nothing
+            }
+        };
+    }
+    match recovery::wired_release_peer(policy_path, lost_link.peer()) {
+        Some(peer) => {
+            let key = peer.key.clone();
+            if lost_link.arm_wired_release(peer, now_ms) {
+                eprintln!(
+                    "[wireless-recovery] wired release #{release}: no RFCOMM; armed bounded DNS-SD recovery for {key}"
+                );
+            } else {
+                eprintln!(
+                    "[wireless-recovery] wired release #{release}: SI admission already in flight"
+                );
+            }
+        }
+        None => eprintln!(
+            "[wireless-recovery] wired release #{release}: no eligible peer (policy or no last-used phone)"
+        ),
+    }
+    RecoveryAction::Nothing
+}
+
+fn run_recovery_action(
+    action: RecoveryAction,
+    receiver: &receiver_control::ReceiverWorker,
+    pending_starts: &mut VecDeque<(u32, Vec<u8>)>,
+) -> io::Result<()> {
+    match action {
+        RecoveryAction::Nothing => {}
+        RecoveryAction::RfcommStart(generation, reply) => {
+            receiver.start(generation)?;
+            pending_starts.push_back((generation, reply));
+        }
+        RecoveryAction::SyntheticStart(generation, key, name) => {
+            receiver.set_peer(Some(receiver_control::PeerIdentity { key, name }))?;
+            receiver.start(generation)?;
+        }
     }
     Ok(())
 }
@@ -489,13 +611,16 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
     let mut pending_starts = VecDeque::new();
     let mut recovery = recovery::Recovery::default();
     let mut lost_link = recovery::LostLinkRecovery::default();
-    {
-        let policy_path = std::env::var("MHI2Q_SI_POLICY_PATH")
-            .unwrap_or_else(|_| "/mnt/persist/mhi2q-carplay/wireless_policy.conf".into());
-        if let Some(cold_peer) = recovery::read_cold_start_peer(std::path::Path::new(&policy_path)) {
-            lost_link.arm_cold_start(cold_peer, time_ms());
-        }
+    let policy_path = std::path::PathBuf::from(
+        std::env::var("MHI2Q_SI_POLICY_PATH")
+            .unwrap_or_else(|_| "/mnt/persist/mhi2q-carplay/wireless_policy.conf".into()),
+    );
+    if let Some(cold_peer) = recovery::read_cold_start_peer(&policy_path) {
+        lost_link.arm_cold_start(cold_peer, time_ms());
     }
+    // A release that happened while no graft socket was being served is
+    // history; the cold-start arm above already covers this stream.
+    while receiver.try_wired_release().is_some() {}
     #[cfg(target_os = "nto")]
     let mut connector = carplay_control::ConnectorSlot::default();
     let mut buf = [0u8; 4096];
@@ -612,43 +737,58 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                 connector.reset();
             }
         }
+        let available = machine.as_ref().is_some_and(|m| m.wireless_available());
+        while let Some(release) = receiver.try_wired_release() {
+            let action = apply_wired_release(
+                release,
+                link.generation(),
+                available,
+                &mut recovery,
+                &mut lost_link,
+                &policy_path,
+                time_ms(),
+            );
+            if action != RecoveryAction::Nothing {
+                // The re-admission supersedes any same-peer probe in flight.
+                #[cfg(target_os = "nto")]
+                connector.reset();
+            }
+            run_recovery_action(action, receiver, &mut pending_starts)?;
+        }
         #[cfg(target_os = "nto")]
         {
-            if link.generation().is_some() {
-                let available = machine.as_ref().is_some_and(|m| m.wireless_available());
-                if !available {
-                    connector.reset();
-                    recovery.probe_cancelled();
-                }
-                if let Some(generation) = connector.tick() {
-                    if let Some(reply) = recovery.reachable(generation, available) {
-                        receiver.start(generation)?;
-                        pending_starts.push_back((generation, reply));
-                    }
-                }
+            let rfcomm_present = link.generation().is_some();
+            if rfcomm_present && !available {
+                connector.reset();
+                recovery.probe_cancelled();
+            }
+            if let Some(outcome) = connector.tick(time_ms()) {
+                let action = apply_probe_outcome(
+                    outcome,
+                    rfcomm_present,
+                    available,
+                    &mut recovery,
+                    &mut lost_link,
+                    time_ms(),
+                );
+                run_recovery_action(action, receiver, &mut pending_starts)?;
+            }
+            if rfcomm_present {
                 if let (Some(generation), Some(peer)) =
                     (recovery.probe_due(time_ms(), available), &current_peer)
                 {
                     connector.probe(config.clone(), peer.key.clone(), generation);
                 }
-            } else {
-                // RFCOMM absent: run bounded cold-start or post-media-end DNS-SD
-                // recovery for the exact last authenticated/last_used peer.
-                // Launch CarPlay Control connect only after SI + DIO confirm START
-                // in complete_receiver_starts().
-                if let Some(generation) = connector.tick() {
-                    if let Some(peer) = lost_link.probe_reachable(generation) {
-                        eprintln!(
-                            "[wireless-recovery] reachable peer {} without RFCOMM; requesting SI admission",
-                            peer.key
-                        );
-                        receiver.set_peer(Some(peer))?;
-                        receiver.start(generation)?;
-                    }
-                }
-                if let Some((generation, peer)) = lost_link.probe_due(time_ms()) {
-                    connector.probe(config.clone(), peer.key, generation);
-                }
+            } else if let Some((generation, peer)) = lost_link.probe_due(time_ms()) {
+                // RFCOMM absent: bounded cold-start, post-media-end or
+                // wired-release DNS-SD recovery for the exact eligible peer.
+                // CarPlay Control connect is launched only after SI + DIO
+                // confirm START in complete_receiver_starts().
+                eprintln!(
+                    "[wireless-recovery] probing {} (generation {generation:#x})",
+                    peer.key
+                );
+                connector.probe(config.clone(), peer.key, generation);
             }
         }
         while let Some(frame) = link.next_outbound() {
@@ -989,5 +1129,169 @@ mod tests {
                 .unwrap()
                 .supports_car_play
         );
+    }
+
+    /// The production path from connector worker to recovery ledger, with a
+    /// scripted network and an injected clock. Before the fix a DNS-SD
+    /// timeout produced no outcome and left `probing` set forever.
+    fn probe_round(
+        slot: &mut carplay_control::ConnectorSlot<carplay_control::testing::ScriptedOps>,
+        lost_link: &mut recovery::LostLinkRecovery,
+        recovery: &mut recovery::Recovery,
+        now: u64,
+    ) -> Option<RecoveryAction> {
+        let (generation, peer) = lost_link.probe_due(now)?;
+        slot.probe(carplay_control::testing::config(), peer.key, generation);
+        let outcome = carplay_control::testing::settle(slot, now);
+        Some(apply_probe_outcome(outcome, false, false, recovery, lost_link, now))
+    }
+
+    #[test]
+    fn dns_sd_timeout_retries_on_backoff_until_the_peer_is_reachable() {
+        use carplay_control::testing::{ScriptedOps, Step};
+        let ops = ScriptedOps::new(&[Step::DiscoveryTimeout, Step::Unreachable, Step::Reachable]);
+        let mut slot = carplay_control::ConnectorSlot::new(ops.clone());
+        let mut recovery = recovery::Recovery::default();
+        let mut lost_link = recovery::LostLinkRecovery::default();
+        let peer = receiver_control::PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
+        lost_link.arm_cold_start(peer.clone(), 0);
+        assert_eq!(probe_round(&mut slot, &mut lost_link, &mut recovery, 1_999), None);
+        // Attempt 1: browse deadline passes with no peer.
+        assert_eq!(
+            probe_round(&mut slot, &mut lost_link, &mut recovery, 2_000),
+            Some(RecoveryAction::Nothing)
+        );
+        assert_eq!(lost_link.attempts(), (1, 3));
+        // The failure released the in-flight marker; backoff, not a strand.
+        assert_eq!(probe_round(&mut slot, &mut lost_link, &mut recovery, 7_999), None);
+        // Attempt 2: peer resolved but refused the TCP check.
+        assert_eq!(
+            probe_round(&mut slot, &mut lost_link, &mut recovery, 8_000),
+            Some(RecoveryAction::Nothing)
+        );
+        assert_eq!(probe_round(&mut slot, &mut lost_link, &mut recovery, 21_999), None);
+        // Attempt 3: reachable, so SI admission is requested for that peer.
+        let action = probe_round(&mut slot, &mut lost_link, &mut recovery, 22_000).unwrap();
+        let RecoveryAction::SyntheticStart(generation, key, _) = action else {
+            panic!("expected SI admission request, got {action:?}");
+        };
+        assert_eq!(key, peer.key);
+        assert!(lost_link.is_synthetic(generation));
+        assert_eq!(lost_link.start_succeeded(generation).unwrap().key, peer.key);
+        assert_eq!(ops.0.discoveries.load(std::sync::atomic::Ordering::Acquire), 3);
+        assert_eq!(probe_round(&mut slot, &mut lost_link, &mut recovery, u64::MAX), None);
+    }
+
+    #[test]
+    fn dns_sd_timeouts_exhaust_three_attempts_and_a_new_event_rearms() {
+        use carplay_control::testing::{ScriptedOps, Step};
+        let ops = ScriptedOps::new(&[]); // Every browse times out.
+        let mut slot = carplay_control::ConnectorSlot::new(ops.clone());
+        let mut recovery = recovery::Recovery::default();
+        let mut lost_link = recovery::LostLinkRecovery::default();
+        let peer = receiver_control::PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
+        lost_link.arm_cold_start(peer, 0);
+        for now in [2_000, 8_000, 22_000] {
+            assert_eq!(
+                probe_round(&mut slot, &mut lost_link, &mut recovery, now),
+                Some(RecoveryAction::Nothing)
+            );
+        }
+        assert_eq!(lost_link.attempts(), (3, 3));
+        for now in [22_001, 60_000, 3_600_000, u64::MAX] {
+            assert_eq!(probe_round(&mut slot, &mut lost_link, &mut recovery, now), None);
+        }
+        assert_eq!(ops.0.discoveries.load(std::sync::atomic::Ordering::Acquire), 3);
+        // Exhausted is not dead: a wired release starts a fresh bounded search.
+        let path = std::env::temp_dir().join(format!("mhi2q-exhaust-pol-{}.conf", std::process::id()));
+        std::fs::write(&path, "wireless=1\nauto=1\nlast_used=bt:01:02:03:04:05:06\n").unwrap();
+        ops.0.steps.lock().unwrap().push_back(Step::Reachable);
+        assert_eq!(
+            apply_wired_release(7, None, false, &mut recovery, &mut lost_link, &path, 100_000),
+            RecoveryAction::Nothing
+        );
+        assert_eq!(probe_round(&mut slot, &mut lost_link, &mut recovery, 101_999), None);
+        assert!(matches!(
+            probe_round(&mut slot, &mut lost_link, &mut recovery, 102_000),
+            Some(RecoveryAction::SyntheticStart(_, key, _)) if key == "bt:01:02:03:04:05:06"
+        ));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn late_probe_results_never_cross_between_rfcomm_and_lost_link_ledgers() {
+        use carplay_control::ProbeOutcome;
+        let mut recovery = recovery::Recovery::default();
+        let mut lost_link = recovery::LostLinkRecovery::default();
+        lost_link.arm_cold_start(receiver_control::PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]), 0);
+        let (synthetic, _) = lost_link.probe_due(2_000).unwrap();
+        // RFCOMM connected meanwhile: the probe was cancelled, a stale result is inert.
+        lost_link.cancel_probe();
+        recovery.reset(Some(5));
+        for outcome in [ProbeOutcome::Reachable(synthetic), ProbeOutcome::Failed(synthetic)] {
+            assert_eq!(
+                apply_probe_outcome(outcome, true, true, &mut recovery, &mut lost_link, 3_000),
+                RecoveryAction::Nothing
+            );
+        }
+        assert!(lost_link.probe_due(u64::MAX).is_none());
+        // RFCOMM ledger: a failed probe re-probes after its pause, then starts.
+        assert!(recovery.offer(5, vec![7]));
+        recovery.started(5, false, 3_000);
+        assert_eq!(recovery.probe_due(5_000, true), Some(5));
+        assert_eq!(
+            apply_probe_outcome(ProbeOutcome::Failed(5), true, true, &mut recovery, &mut lost_link, 20_000),
+            RecoveryAction::Nothing
+        );
+        assert_eq!(recovery.probe_due(24_999, true), None);
+        assert_eq!(recovery.probe_due(25_000, true), Some(5));
+        // A result for an RFCOMM generation that no longer has a link is dropped.
+        assert_eq!(
+            apply_probe_outcome(ProbeOutcome::Reachable(5), false, true, &mut recovery, &mut lost_link, 26_000),
+            RecoveryAction::Nothing
+        );
+        assert_eq!(
+            apply_probe_outcome(ProbeOutcome::Reachable(5), true, true, &mut recovery, &mut lost_link, 26_000),
+            RecoveryAction::RfcommStart(5, vec![7])
+        );
+    }
+
+    #[test]
+    fn wired_release_prefers_live_rfcomm_and_otherwise_obeys_si_policy() {
+        let path = std::env::temp_dir().join(format!("mhi2q-wired-rel-{}.conf", std::process::id()));
+        let mut recovery = recovery::Recovery::default();
+        let mut lost_link = recovery::LostLinkRecovery::default();
+        // Auto-connect disabled: a USB unplug must not start a background search.
+        std::fs::write(&path, "wireless=1\nauto=0\nlast_used=bt:01:02:03:04:05:06\n").unwrap();
+        assert_eq!(
+            apply_wired_release(1, None, false, &mut recovery, &mut lost_link, &path, 1_000),
+            RecoveryAction::Nothing
+        );
+        assert!(lost_link.probe_due(u64::MAX).is_none());
+        std::fs::write(&path, "wireless=1\nauto=1\nlast_used=bt:01:02:03:04:05:06\n").unwrap();
+        // RFCOMM up with a start refused while wired owned SI: re-admit it,
+        // and leave the no-RFCOMM search unarmed.
+        recovery.reset(Some(9));
+        assert!(recovery.offer(9, vec![4, 3]));
+        recovery.started(9, false, 1_000);
+        assert_eq!(
+            apply_wired_release(2, Some(9), true, &mut recovery, &mut lost_link, &path, 2_000),
+            RecoveryAction::RfcommStart(9, vec![4, 3])
+        );
+        assert_eq!(
+            apply_wired_release(3, Some(9), true, &mut recovery, &mut lost_link, &path, 2_100),
+            RecoveryAction::Nothing
+        );
+        assert!(lost_link.probe_due(u64::MAX).is_none());
+        // No RFCOMM: arm the bounded search for SI's last-used phone.
+        assert_eq!(
+            apply_wired_release(4, None, false, &mut recovery, &mut lost_link, &path, 10_000),
+            RecoveryAction::Nothing
+        );
+        assert!(lost_link.probe_due(11_999).is_none());
+        let (generation, peer) = lost_link.probe_due(12_000).unwrap();
+        assert_eq!(peer.key, "bt:01:02:03:04:05:06");
+        assert!(lost_link.is_synthetic(generation));
+        std::fs::remove_file(&path).unwrap();
     }
 }

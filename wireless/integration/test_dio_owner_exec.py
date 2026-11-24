@@ -110,7 +110,7 @@ while :; do sleep 1; done
         shutil.copy2(WRAPPER, hooks / "carplay_startup.sh")
         (hooks / "carplay_startup.sh").chmod(0o755)
         shutil.copy2(script, apps / "dio_manager")
-        for filename in ("libcarplay_hook.so", "libdio_receiver_bridge.so",
+        for filename in ("libcarplay_hook.so",
                          "carplay_processes.sh", "libcarplay_wireless_stock210.so",
                          "libcarplay_wireless_apac.so"):
             (hooks / filename).touch()
@@ -169,7 +169,7 @@ while :; do sleep 1; done
         # after the wired child's first log; wait for both observations.
         wait_for(lambda: any(x.startswith("monitor wired ") for x in lines()))
         timeline = lines()
-        assert f'wireless preload {hooks}/libcarplay_wireless_stock210.so:{hooks}/libdio_receiver_bridge.so apac {hooks}/libcarplay_wireless_apac.so' in timeline
+        assert f'wireless preload {hooks}/libcarplay_wireless_stock210.so apac {hooks}/libcarplay_wireless_apac.so' in timeline
         bridge.join(timeout=1)
         assert len(requests) == 1 and requests[0][:6] == b'CPRX\x02\x03'
         wired_preload = next(line for line in timeline if line.startswith(f'wired preload {hooks}/'))

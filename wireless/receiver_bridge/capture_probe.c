@@ -30,6 +30,7 @@
 #endif
 #include <string.h>
 #include <unistd.h>
+#include "bridge_build.h"
 #ifdef MHI2Q_BRIDGE_STOCK210
 #include <stdlib.h>
 #include <fcntl.h>
@@ -48,6 +49,14 @@
 #define PENDING_SLOTS      8
 
 static volatile unsigned int capture_enabled;
+#ifdef MHI2Q_BRIDGE_UNIFIED_HOOK
+/* No ELF constructor in libcarplay_hook.so: the image guard runs on the
+ * first interposed call, and only for a wireless owner. */
+static unsigned int capture_guard(void);
+#define CAPTURE_ENABLED() capture_guard()
+#else
+#define CAPTURE_ENABLED() capture_enabled
+#endif
 static volatile uintptr_t captured_manager;
 extern char *__progname;
 
@@ -1913,7 +1922,7 @@ static int managed_mdns_target(pid_t pid, int signo, uintptr_t caller)
     const char *mode = getenv("MHI2Q_DIO_OWNER_MODE");
     const char *managed = getenv("MHI2Q_CP_MDNS_MANAGED");
     const char *binary = getenv("MHI2Q_CP_MDNS_BINARY");
-    if (!capture_enabled || caller != 0x001472fcu || pid <= 1 ||
+    if (!CAPTURE_ENABLED() || caller != 0x001472fcu || pid <= 1 ||
         (signo != SIGTERM && signo != SIGKILL) || !mode || strcmp(mode,"wireless") ||
         !managed || strcmp(managed,"1") || !binary || binary[0] != '/' ||
         memcmp((const void *)0x001472e8u, stop_call, sizeof(stop_call))) return 0;
@@ -1929,7 +1938,7 @@ static int managed_mdns_target(pid_t pid, int signo, uintptr_t caller)
     return result == 0 && (!strcmp(debug.info.path, binary) ||
         (debug.info.path[0] != '/' && !strcmp(debug.info.path, binary+1)));
 }
-int kill(pid_t pid, int signo)
+MHI2Q_BRIDGE_EXPORT int kill(pid_t pid, int signo)
 {
     static int (*real)(pid_t, int);
     if (!real) real = (int (*)(pid_t, int))dlsym(RTLD_NEXT, "kill");
@@ -1947,7 +1956,7 @@ int kill(pid_t pid, int signo)
  * API still owns validation and storage; this only replaces its value at the
  * single identified call site. The default capture-only build omits it. */
 #ifdef MHI2Q_CAPTURE_INTERFACE_NAME
-int CFObjectSetPropertyCString(void *object, void *queue, void *setter,
+MHI2Q_BRIDGE_EXPORT int CFObjectSetPropertyCString(void *object, void *queue, void *setter,
                                uint32_t flags, void *property, void *qualifier,
                                const void *value, size_t length)
 {
@@ -1955,7 +1964,7 @@ int CFObjectSetPropertyCString(void *object, void *queue, void *setter,
                              void *, const void *, size_t);
     static setter_fn real;
     uintptr_t caller = (uintptr_t)__builtin_return_address(0);
-    int substitute = capture_enabled && __progname &&
+    int substitute = CAPTURE_ENABLED() && __progname &&
                      strcmp(__progname, "dio_manager") == 0 &&
                      caller == 0x0015c580u &&
                      property == (void *)0x00195ef8u &&
@@ -1976,7 +1985,10 @@ int CFObjectSetPropertyCString(void *object, void *queue, void *setter,
 /* The ELF constructor only enables the exact-image guard. Unlike the earlier
  * vtable-slot experiment, no stock data or text is modified. QEMU showed that
  * the controller's init is called directly, bypassing its vtable slot. */
-__attribute__((constructor)) static void enable_capture(void)
+#ifndef MHI2Q_BRIDGE_UNIFIED_HOOK
+__attribute__((constructor))
+#endif
+static void enable_capture(void)
 {
     static const uint8_t init_prefix[8] = {
         0xf0, 0x45, 0x2d, 0xe9, 0x00, 0x40, 0xa0, 0xe1
@@ -2035,13 +2047,28 @@ __attribute__((constructor)) static void enable_capture(void)
 #endif
 }
 
+#ifdef MHI2Q_BRIDGE_UNIFIED_HOOK
+/* The decision is idempotent, so a first-call race only repeats the same
+ * read-only comparison. The owner mode is fixed before exec. */
+static unsigned int capture_guard(void)
+{
+    static volatile unsigned int decided;
+    if (!__sync_val_compare_and_swap(&decided, 0, 0)) {
+        if (mhi2q_bridge_owner_active())
+            enable_capture();
+        __sync_lock_test_and_set(&decided, 1);
+    }
+    return capture_enabled;
+}
+#endif
+
 /* The stock controller allocates its manager at 0x171c44 and returns to
  * 0x171c48. It calls the ctor, stores controller+0x38, then allocates its
  * next object at 0x171c68 (return 0x171c6c). At that second return the
  * manager's constructor has completed. The two return addresses, size and
  * vptr avoid treating an unrelated allocation as a manager. A bounded
  * per-thread table prevents two concurrent controller inits from crossing. */
-void *_ZnwjRKSt9nothrow_t(unsigned int size, const void *nothrow_tag)
+MHI2Q_BRIDGE_EXPORT void *_ZnwjRKSt9nothrow_t(unsigned int size, const void *nothrow_tag)
 {
     static nothrow_new_fn real_new;
     uintptr_t caller = (uintptr_t)__builtin_return_address(0);
@@ -2054,7 +2081,7 @@ void *_ZnwjRKSt9nothrow_t(unsigned int size, const void *nothrow_tag)
     if (!real_new)
         return NULL;
     result = real_new(size, nothrow_tag);
-    if (!capture_enabled || !result)
+    if (!CAPTURE_ENABLED() || !result)
         return result;
     if ((size != 0x2f0u || caller != MANAGER_NEW_RETURN) &&
         (size != 0x70u || caller != NEXT_NEW_RETURN))
@@ -2113,7 +2140,7 @@ void *_ZnwjRKSt9nothrow_t(unsigned int size, const void *nothrow_tag)
 /* In the ordinary deleting-destructor path, clear the pointer before the
  * underlying operator delete frees the manager. Other ownership paths still
  * need tracing, and a future bridge must synchronize pointer use with stop. */
-void _ZdlPv(void *ptr)
+MHI2Q_BRIDGE_EXPORT void _ZdlPv(void *ptr)
 {
     static delete_fn real_delete;
     if (!real_delete)

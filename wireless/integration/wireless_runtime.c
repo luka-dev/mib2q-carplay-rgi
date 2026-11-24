@@ -123,6 +123,26 @@ static pid_t wired_owner(void)
     return owner > 1 && owner == priority ? owner : 0;
 }
 
+/* SI's identity-less CarPlay cleanup ends with a global `slay mdnsd`. While
+ * this runtime supervises discovery it publishes its pid here so that callback
+ * can leave the responder alone. The marker is a courtesy to a script, never
+ * an authority for this process: a stale one names a dead pid and is ignored. */
+static const char *marker_path(void)
+{
+    return value("MHI2Q_CP_MDNS_MARKER", "/tmp/mhi2q_mdns_managed");
+}
+static void marker_clear(void) { (void)unlink(marker_path()); }
+static void marker_publish(void)
+{
+    char text[32];
+    int length = snprintf(text, sizeof(text), "%ld\n", (long)getpid());
+    int fd = open(marker_path(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    int complete = length > 0 && write(fd, text, (size_t)length) == (ssize_t)length;
+    close(fd);
+    if (!complete) marker_clear();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !now_ms()) return 78;
@@ -187,6 +207,7 @@ restart:
     }
     if (setenv("MHI2Q_CP_MDNS_MANAGED", "1", 1) ||
         setenv("MHI2Q_CP_MDNS_BINARY", binary, 1)) goto done;
+    marker_publish();
     if (child <= 0) {
         child = launch(argv[1], 0);
         if (child < 0) goto done;
@@ -222,6 +243,9 @@ restart:
         (void)poll(NULL, 0, 100);
     }
 done:
+    /* From here discovery is no longer supervised (shutdown, failure, or a
+     * factory wired owner): the stock cleanup may act as it always did. */
+    marker_clear();
     /* The DIO supervisor may refuse to stop while a session is still active.
      * In that case keep mDNS alive and do not force-kill the supervisor. */
     if (child > 0 && stop_child(&child, stop_ms, 0)) {

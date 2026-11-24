@@ -59,5 +59,7 @@ void si_wire_reply(const struct si_reply *r, unsigned char f[SI_WIRE_SIZE]) {
     put32(f+16,(uint32_t)r->si_epoch); put32(f+20,(uint32_t)(r->si_epoch>>32));
     put32(f+32,r->result); put32(f+36,r->device_id); put32(f+40,r->session_generation);
     put32(f+44,(uint32_t)r->app); put32(f+48,(uint32_t)r->app_state);
-    put32(f+52,r->active_device); put32(f+56,r->child_pid); put32(f+60,r->present);
+    put32(f+52,r->active_device); put32(f+56,r->child_pid);
+    put32(f+60,(r->present?SI_REPLY_PRESENT:0u)|(r->wired_active?SI_REPLY_WIRED_ACTIVE:0u)|
+               ((r->wired_release&SI_WIRED_RELEASE_MASK)<<SI_REPLY_RELEASE_SHIFT));
 }

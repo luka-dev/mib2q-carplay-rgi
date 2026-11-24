@@ -15,6 +15,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include "bridge_build.h"
 
 extern char *__progname;
 extern void *mhi2q_probe_manager(void);
@@ -280,7 +281,7 @@ unsigned int mhi2q_property_handoff_quiesce(void)
     return 1;
 }
 
-void AirPlayReceiverServerSetDelegate(void *server, const void *delegate)
+MHI2Q_BRIDGE_EXPORT void AirPlayReceiverServerSetDelegate(void *server, const void *delegate)
 {
     static set_delegate_fn real;
 #ifdef MHI2Q_BRIDGE_STOCK210
@@ -292,8 +293,7 @@ void AirPlayReceiverServerSetDelegate(void *server, const void *delegate)
         real = (set_delegate_fn)dlsym(RTLD_NEXT, "AirPlayReceiverServerSetDelegate");
     if (!real)
         return;
-    const char *mode=getenv("MHI2Q_DIO_OWNER_MODE");
-    if(mode && !strcmp(mode,"wired")) {real(server,delegate);return;}
+    if(!mhi2q_bridge_owner_active()) {real(server,delegate);return;}
     if (!__progname || strcmp(__progname, "dio_manager") != 0 ||
         (uintptr_t)__builtin_return_address(0) != 0x0015c6c8u || !delegate) {
         real(server, delegate);

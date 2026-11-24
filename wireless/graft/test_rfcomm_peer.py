@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Execute the actual graft callback ARM with peer-bearing SDK events.
+"""Execute the actual graft callback ARM with peer-bearing SDK events, and
+the worker's lifecycle diagnostics against stubbed btstack imports.
 Does not emulate a real Bluetooth connection or validate SDK field semantics.
 """
 from pathlib import Path
@@ -8,7 +9,9 @@ import subprocess
 import tempfile
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc,UC_ARCH_ARM,UC_MODE_ARM,UC_HOOK_CODE
-from unicorn.arm_const import UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_SP,UC_ARM_REG_LR,UC_ARM_REG_PC
+from unicorn.arm_const import (UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3,
+                               UC_ARM_REG_SP,UC_ARM_REG_LR,UC_ARM_REG_PC,
+                               UC_ARM_REG_C1_C0_2,UC_ARM_REG_FPEXC)
 
 HERE=Path(__file__).resolve().parent
 STATE,INPUT,STACK,END=0x510000,0x600000,0x710000,0x720000
@@ -29,6 +32,7 @@ def main():
             e=ELFFile(f);section=e.get_section_by_name('.graft');code=section.data();base=section['sh_addr']
             symbols=e.get_section_by_name('.symtab')
             fn=symbols.get_symbol_by_name('graft_rf_callback')[0]['st_value']
+            worker=symbols.get_symbol_by_name('graft_worker')[0]['st_value']
             lo=symbols.get_symbol_by_name('test_layout')[0]['st_value']-base
             channel,queue,valid,stride=struct.unpack_from('<4I',code,lo)
         u=Uc(UC_ARCH_ARM,UC_MODE_ARM);u.mem_map(0x508000,0x8000);u.mem_write(base,code)
@@ -53,4 +57,112 @@ def main():
         event(2);assert bytes(u.mem_read(STATE+queue+2*stride,8))==struct.pack('<BBHI',1,0,0,3)
         u.mem_write(STATE+28,struct.pack('<I',8));event(2,peer);assert word(40)==1
         print('RFCOMM callback ARM: peer6, disconnect, missing identity, wrong channel, queue overflow PASS')
+        diagnostics(code,base,fn,worker,channel)
+
+# btstack imports the graft calls, by the fixed addresses in graft.c.
+RF_ACCEPT,RF_DISCONNECT=0x2774BC,0x277578
+SOCKET,CONNECT,POLL,CLOSE,USLEEP=0x117618,0x117660,0x116D00,0x1174B0,0x116E74
+SLOGF,CLOCK_GETTIME=0x11790C,0x116E14
+
+def diagnostics(code,base,fn,worker,channel):
+    """Open/connect/disconnect and bridge transitions reach slogger as a few
+    bounded lines; data events and idle retries add none."""
+    u=Uc(UC_ARCH_ARM,UC_MODE_ARM);u.mem_map(0x508000,0x8000);u.mem_write(base,code)
+    u.mem_map(STATE,0x20000);u.mem_map(INPUT,0x1000);u.mem_map(STACK-0x10000,0x10000);u.mem_map(END,0x1000)
+    u.mem_map(0x116000,0x2000);u.mem_map(0x277000,0x1000)
+    # The worker's block copies are NEON (as in the build before diagnostics).
+    u.reg_write(UC_ARM_REG_C1_C0_2,u.reg_read(UC_ARM_REG_C1_C0_2)|(0xf<<20))
+    u.reg_write(UC_ARM_REG_FPEXC,0x40000000)
+    lines=[];calls=[];world={'socket':-1,'poll':-1,'seconds':100,'sleeps':0,'limit':0,'accept':[],'advance':{}}
+    def text(address):
+        out=b''
+        while True:
+            byte=bytes(u.mem_read(address+len(out),1))
+            if byte==b'\0':return out.decode()
+            out+=byte
+    def slog(m):
+        fmt=text(m.reg_read(UC_ARM_REG_R2));sp=m.reg_read(UC_ARM_REG_SP)
+        values=[m.reg_read(UC_ARM_REG_R3)]+list(struct.unpack('<12I',m.mem_read(sp,48)))
+        out='';i=0
+        while i<len(fmt):
+            if fmt[i]!='%':out+=fmt[i];i+=1;continue
+            j=i+1
+            while fmt[j] in '0123456789':j+=1
+            value=values.pop(0);kind=fmt[j]
+            if kind=='s':out+=text(value)
+            elif kind=='d':out+=str(value-(1<<32) if value>>31 else value)
+            elif kind=='u':out+=str(value)
+            elif kind=='x':out+=format(value,'0'+fmt[i+2:j]+'x' if fmt[i+1]=='0' else 'x')
+            else:raise AssertionError(fmt)
+            i=j+1
+        lines.append((m.reg_read(UC_ARM_REG_R1),out));return 0
+    def clock(m):
+        m.mem_write(m.reg_read(UC_ARM_REG_R1),struct.pack('<II',world['seconds'],0));return 0
+    def sleep(m):
+        world['sleeps']+=1;world['seconds']+=world['advance'].get(world['sleeps'],0)
+        if world['sleeps']>=world['limit']:m.emu_stop()
+        return 0
+    def accept(m):world['accept'].append(m.reg_read(UC_ARM_REG_R1));return 2
+    stubs={SLOGF:slog,CLOCK_GETTIME:clock,USLEEP:sleep,RF_ACCEPT:accept,RF_DISCONNECT:lambda m:0,
+           SOCKET:lambda m:world['socket'],CONNECT:lambda m:0,POLL:lambda m:world['poll'],CLOSE:lambda m:0}
+    def hook(m,address,size,data):
+        if address==END:m.emu_stop()
+        elif address in stubs:
+            calls.append(address)
+            m.reg_write(UC_ARM_REG_R0,stubs[address](m)&0xffffffff)
+            m.reg_write(UC_ARM_REG_PC,m.reg_read(UC_ARM_REG_LR))
+    u.hook_add(UC_HOOK_CODE,hook)
+    def event(kind,pointer=0,status=0,detail=0,reason=0):
+        u.mem_write(INPUT,struct.pack('<BBHHBBHHI',kind,0,status,detail,reason,0,3,0,pointer))
+        u.reg_write(UC_ARM_REG_R0,STATE+channel);u.reg_write(UC_ARM_REG_R1,INPUT)
+        u.reg_write(UC_ARM_REG_SP,STACK-0x100);u.reg_write(UC_ARM_REG_LR,END)
+        u.emu_start(fn,0,count=20000);assert u.reg_read(UC_ARM_REG_PC)==END
+    def work(sleeps):
+        world['sleeps']=0;world['limit']=sleeps;del lines[:]
+        u.reg_write(UC_ARM_REG_R0,0);u.reg_write(UC_ARM_REG_SP,STACK-0x100);u.reg_write(UC_ARM_REG_LR,END)
+        u.emu_start(worker,0,count=2000000);assert world['sleeps']==sleeps
+        return [line for _,line in lines]
+    peer=INPUT+0x800;u.mem_write(peer+13,b'\x01\x23\x45\x67\x89\xab')
+    payload=INPUT+0x900;u.mem_write(payload,b'abc')
+    # The callback itself never logs: it records, the worker prints.
+    for _ in range(9):event(1)              # Daemon absent: every open is refused.
+    assert world['accept']==[0]*9 and SLOGF not in calls
+    out=work(8)                             # Eight idle connect retries.
+    refused=[line for line in out if 'rfcomm open REJECT' in line]
+    assert [line.split('rejects=')[1] for line in refused]==['9']*5,out  # 1,2,3,4,8 of 9
+    assert all('bridge=0 overflow=0 rc=2' in line for line in refused)
+    assert out.count('[cp-graft] bridge waiting for daemon on 127.0.0.1:57342; rfcomm opens refused')==1
+    assert len(out)==6,out                  # The outage itself is one line.
+    # Daemon back: one line for the bridge, then accept/connect/disconnect.
+    world['socket']=5;world['poll']=0
+    world['limit']=0;world['sleeps']=0;del lines[:]
+    u.reg_write(UC_ARM_REG_R0,0);u.reg_write(UC_ARM_REG_SP,STACK-0x100);u.reg_write(UC_ARM_REG_LR,END)
+    u.emu_start(worker,0,count=3000)        # Connects and enters its poll loop.
+    assert [line for _,line in lines]==['[cp-graft] bridge up channel=0 gen=0 linked=0 rejects=9'],lines
+    del world['accept'][:]
+    event(1);event(2,peer);event(5,payload);event(5,payload);event(4,0,status=7,detail=258,reason=19);event(4)
+    assert world['accept']==[1]
+    # The emulated worker cannot be resumed, so a fresh one reconnects (one
+    # more "bridge up"), drains the ring, and then loses the daemon socket.
+    world['poll']=-1
+    out=work(1)
+    assert out==['[cp-graft] rfcomm open accept bridge=1 overflow=0 rc=2 accepts=1 rejects=9',
+                 '[cp-graft] rfcomm connected gen=1 peer=01:23:45:67:89:ab id=1 queued',
+                 '[cp-graft] rfcomm disconnected gen=1 status=7 detail=258 reason=19',
+                 '[cp-graft] bridge up channel=0 gen=2 linked=0 rejects=9',
+                 '[cp-graft] bridge down cause=2 linked=0; rfcomm idle'],out
+    severities=[level for level,_ in lines];assert severities==[5,5,5,5,3],severities
+    # A flapping bridge is capped per window, and the loss is stated afterwards.
+    world['advance']={50:10}                # 50 flaps in one window, then the next.
+    out=work(51)
+    assert len(out)==27 and all('bridge up' in line or 'bridge down' in line for line in out[:24]),out
+    assert out[24]=='[cp-graft] 76 diagnostic lines withheld',out[24:]
+    world['advance']={}
+    # A burst larger than the ring is counted, not blocked on.
+    world['seconds']+=10
+    for _ in range(20):event(2,peer);event(4)
+    out=work(1)
+    assert '[cp-graft] 24 rfcomm events not recorded (ring full)' in out,out
+    print('graft diagnostics ARM: open accept/reject, connect, disconnect, bridge up/down/waiting, '
+          'sparse rejects, 24-line window, ring overflow; no line from data events PASS')
 if __name__=='__main__':main()

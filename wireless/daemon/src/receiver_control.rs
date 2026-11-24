@@ -58,6 +58,11 @@ pub trait ReceiverControl {
     fn poll(&mut self) -> io::Result<ReceiverPhase> {
         Ok(ReceiverPhase::Unknown)
     }
+    /// SI's wired-release counter, once per observed change. This is an
+    /// event rather than a receiver phase: it needs no wireless admission.
+    fn take_wired_release(&mut self) -> Option<u32> {
+        None
+    }
     fn start(&mut self, generation: u32) -> io::Result<()>;
     fn stop(&mut self, generation: u32) -> io::Result<()>;
     fn pairing_identity(&mut self, _generation: u32) -> io::Result<String> {
@@ -463,6 +468,7 @@ pub struct ReceiverWorker {
     results: Receiver<(u32, io::Result<String>)>,
     thread: Option<JoinHandle<()>>,
     phases: Receiver<(u32, ReceiverPhase)>,
+    wired_releases: Receiver<u32>,
 }
 
 impl ReceiverWorker {
@@ -474,6 +480,7 @@ impl ReceiverWorker {
         let delivery_epoch=Arc::new(AtomicU32::new(1));let worker_epoch=delivery_epoch.clone();
         let (results, replies) = mpsc::channel();
         let (phase_tx, phases) = mpsc::channel();
+        let (wired_tx, wired_releases) = mpsc::channel();
         let thread = thread::spawn(move || {
             const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -548,6 +555,9 @@ impl ReceiverWorker {
                         }
                         Err(error) => eprintln!("[receiver-control] heartbeat: {error}"),
                     }
+                    if let Some(release) = lease.control.take_wired_release() {
+                        let _ = wired_tx.send(release);
+                    }
                     polled = std::time::Instant::now();
                 }
                 let command = match requests.recv_timeout(
@@ -607,6 +617,7 @@ impl ReceiverWorker {
             results: replies,
             thread: Some(thread),
             phases,
+            wired_releases,
         }
     }
 
@@ -659,6 +670,9 @@ impl ReceiverWorker {
     }
     pub fn try_phase(&self) -> Option<(u32, ReceiverPhase)> {
         self.phases.try_recv().ok()
+    }
+    pub fn try_wired_release(&self) -> Option<u32> {
+        self.wired_releases.try_recv().ok()
     }
 }
 
@@ -716,9 +730,9 @@ mod tests {
     fn semantic_outgoing_discards_old_child_even_on_same_link_generation() {
         let (commands,_)=mpsc::channel();let (metadata,_)=mpsc::sync_channel(1);
         let (semantic,_)=mpsc::sync_channel(1);let (tx,outgoing)=mpsc::sync_channel(4);
-        let (_,results)=mpsc::channel();let (_,phases)=mpsc::channel();
+        let (_,results)=mpsc::channel();let (_,phases)=mpsc::channel();let (_,wired_releases)=mpsc::channel();
         let worker=ReceiverWorker{commands,metadata,semantic,outgoing,
-            delivery_epoch:Arc::new(AtomicU32::new(3)),results,phases,thread:None};
+            delivery_epoch:Arc::new(AtomicU32::new(3)),results,phases,wired_releases,thread:None};
         tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
         assert_eq!(worker.try_outgoing(),Some((7,vec![2])));
         tx.send((7,3,vec![3])).unwrap();worker.delivery_epoch.store(4,Ordering::Release);
@@ -1143,5 +1157,34 @@ mod tests {
         }
         assert_eq!(observed, Some((0, ReceiverPhase::Ended)));
         drop(worker);
+    }
+    #[test]
+    fn wired_release_reaches_the_link_loop_without_any_wireless_admission() {
+        use super::*;
+        struct Unbound(u32);
+        impl ReceiverControl for Unbound {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                panic!("a wired release must not start a receiver by itself")
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn take_wired_release(&mut self) -> Option<u32> {
+                self.0 += 1;
+                // Two distinct releases, then quiet: neither is deduplicated.
+                (self.0 <= 2).then_some(self.0)
+            }
+        }
+        let worker = ReceiverWorker::new(Unbound(0));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        while seen.len() < 2 && std::time::Instant::now() < deadline {
+            match worker.try_wired_release() {
+                Some(release) => seen.push(release),
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        assert_eq!(seen, vec![1, 2]);
+        assert!(worker.try_phase().is_none());
     }
 }
