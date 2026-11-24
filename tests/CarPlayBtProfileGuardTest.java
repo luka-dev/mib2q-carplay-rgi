@@ -174,7 +174,32 @@ public final class CarPlayBtProfileGuardTest {
         writeFile(settings, "wireless_carplay=0\nbt_carplay_guard=1\n");
         check(!CarPlayBtProfileGuard.isBlockedDevice("11:12:13:14:15:16"), "wireless_carplay=0 must unblock all");
 
-        policy.delete(); settings.delete(); fallback.delete(); rfcomm.delete(); dir.delete();
-        System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, A2DP immediate block, HFP 2.5s ACL grace, RFCOMM fast-path, bt_fallback, passenger exemption, MMI toggles)");
+        // 8. Early ignition boot before /tmp/carplay_wireless_ready exists:
+        //    HFP grace MUST NOT start or expire early (protects morning BT ACL wake!).
+        writeFile(settings, "wireless_carplay=1\nbt_carplay_guard=1\n");
+        fallback.delete();
+        rfcomm.delete();
+        File ready = new File(dir, "carplay_wireless_ready");
+        CarPlayBtProfileGuard.configurePathsForTest(
+            policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath(), ready.getPath());
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+        calls.clear();
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi,
+            new TrustedDevice[]{ device("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP) }, 1, 1000L);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi,
+            new TrustedDevice[]{ device("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP) }, 1, 20000L);
+        check(calls.isEmpty(), "HFP must not drop before wireless_ready marker exists, got " + calls);
+        // Once daemon+uap0 create ready file, the 2.5s window starts fresh and drops cleanly at +2.6s!
+        writeFile(ready, "1\n");
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi,
+            new TrustedDevice[]{ device("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP) }, 1, 21000L);
+        check(calls.isEmpty(), "fresh 2.5s grace begins when daemon becomes ready, got " + calls);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi,
+            new TrustedDevice[]{ device("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP) }, 1, 23600L);
+        check(calls.size() == 1 && calls.get(0).equals("disconnect:01:02:03:04:05:06:2"),
+            "HFP must drop 2.5s after daemon becomes ready, got " + calls);
+
+        policy.delete(); settings.delete(); fallback.delete(); rfcomm.delete(); ready.delete(); dir.delete();
+        System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, A2DP immediate block, HFP 2.5s ACL grace, RFCOMM fast-path, bt_fallback, passenger exemption, MMI toggles, early-boot ready gate)");
     }
 }

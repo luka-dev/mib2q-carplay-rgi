@@ -248,9 +248,12 @@ static int queue_push(struct GraftState *s, u8 type, u32 generation,
 }
 
 static void graft_cmgr_callback(void *handler, u8 event, int status) {
-    (void)handler; (void)status;
-    /* CMEVENT_DATA_LINK_DIS (2): remote ACL dropped; clear hold flag. */
-    if (event == 2u) {
+    (void)handler;
+    /* Verified in MU1316 btstack (154c1782):
+     *   event 3 (0x2446FC): CMEVENT_DATA_LINK_DIS (ACL lost) -> clear hold.
+     *   event 1 with status != 0 (0x2446C0): link create failed -> clear hold.
+     *   event 2 (0x2447E0): ACL-up notice to inactive handlers -> do NOT clear! */
+    if (event == 3u || (event == 1u && status != 0)) {
         __atomic_store_n(&ST->cmgr_held, 0u, __ATOMIC_RELEASE);
     }
 }
@@ -291,23 +294,29 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         return;
     }
     if (event->code == 2u) {
+        u8 peer[6];
+        int peer_valid = event->data != 0;
+        if (peer_valid) {
+            bytes_copy(peer, (const u8 *)event->data + 13, 6);
+            /* Acquire CMGR ACL refcount BEFORE publishing FRAME_CONNECTED to the daemon,
+             * so Java can never observe /tmp/carplay_rfcomm_active and drop HFP before
+             * Blue SDK actually holds our handler on remDev->linkHandlers! */
+            graft_hold_acl(s, peer);
+        }
         guard_lock(s);
         ++s->generation;
         s->connected = 1;
         /* Event 2 carries BtRemoteDevice*, as used by HfRfCallback 0x248370.
          * Its six address bytes are at +13 (copy in 0x248370 event-1 path).
          * Keep SDK byte order as an opaque stable peer key, not a USB serial. */
-        s->peer_valid = event->data != 0;
-        if (s->peer_valid) bytes_copy(s->peer_address,(const u8 *)event->data+13,6);
+        s->peer_valid = (u8)peer_valid;
+        if (peer_valid) bytes_copy(s->peer_address, peer, 6);
         int queued = queue_push(s, FRAME_CONNECTED, s->generation,
-                                s->peer_address, s->peer_valid?6:0);
+                                s->peer_address, peer_valid ? 6 : 0);
         if (!queued)
             __atomic_store_n(&s->overflow, 1u, __ATOMIC_RELEASE);
         u32 generation = s->generation;
-        u8 peer[6]; int peer_valid = s->peer_valid;
-        if (peer_valid) bytes_copy(peer, s->peer_address, 6);
         guard_unlock(s);
-        if (peer_valid) graft_hold_acl(s, peer);
         (void)__atomic_add_fetch(&s->connects, 1u, __ATOMIC_RELAXED);
         diag_push(s, DIAG_CONNECTED, (u8)queued, 0, generation, 0, peer_valid ? peer : 0);
         return;
@@ -686,6 +695,15 @@ void graft_init(void) {
                     status, s->granted_channel);
         return;
     }
+    /* Register CMGR handler BEFORE starting worker thread so bridge_ready can never
+     * become 1 (and accept RFCOMM opens) without CMGR ACL refcounting already armed. */
+    u32 cmgr_ok = 0;
+#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
+    if (CMGR_REGISTER(&s->cmgr, (void *)graft_cmgr_callback) == 0) {
+        __atomic_store_n(&s->cmgr_registered, 1u, __ATOMIC_RELEASE);
+        cmgr_ok = 1;
+    }
+#endif
     if (PTHREAD_CREATE(&s->worker_tid, 0, graft_worker, 0) != 0) {
         (void)SDP_REMOVE(&s->carplay_record);
         (void)SDP_REMOVE(&s->record);
@@ -695,13 +713,6 @@ void graft_init(void) {
                     "[cp-graft] init FAILED: worker thread; registration removed");
     } else {
         s->status = 0;
-        u32 cmgr_ok = 0;
-#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
-        if (CMGR_REGISTER(&s->cmgr, (void *)graft_cmgr_callback) == 0) {
-            __atomic_store_n(&s->cmgr_registered, 1u, __ATOMIC_RELEASE);
-            cmgr_ok = 1;
-        }
-#endif
         __atomic_store_n(&s->discovery_ready, 1u, __ATOMIC_RELEASE);
         /* SDP_ADD queued its EIR refreshes before discovery_ready became
          * visible. Request one more refresh after complete registration. */

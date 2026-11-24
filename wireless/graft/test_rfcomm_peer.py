@@ -25,7 +25,8 @@ def main():
             '__builtin_offsetof(struct GraftState,cmgr),'
             '__builtin_offsetof(struct GraftState,cmgr_registered),'
             '__builtin_offsetof(struct GraftState,cmgr_held),'
-            '__builtin_offsetof(struct GraftState,bridge_ready)};\n')
+            '__builtin_offsetof(struct GraftState,bridge_ready)};\n'
+            'void test_cmgr_cb(void *h, u8 ev, int st) { graft_cmgr_callback(h, ev, st); }\n')
         flags=['clang','-target','armv7-none-eabi','-march=armv7-a','-marm','-O2','-ffreestanding','-fno-builtin',
                '-fno-unwind-tables','-fno-asynchronous-unwind-tables','-fno-stack-protector','-fno-pic']
         subprocess.run([*flags,'-c',str(src),'-o',str(root/'graft.o')],check=True)
@@ -34,8 +35,9 @@ def main():
                         '--no-undefined',str(root/'graft.o'),str(root/'eir.o'),'-o',str(root/'graft.elf')],check=True)
         with (root/'graft.elf').open('rb') as f:
             e=ELFFile(f);section=e.get_section_by_name('.graft');code=section.data();base=section['sh_addr']
-            symbols=e.get_symbol_by_name if False else e.get_section_by_name('.symtab')
+            symbols=e.get_section_by_name('.symtab')
             fn=symbols.get_symbol_by_name('graft_rf_callback')[0]['st_value']
+            cmgr_cb=symbols.get_symbol_by_name('test_cmgr_cb')[0]['st_value']
             worker=symbols.get_symbol_by_name('graft_worker')[0]['st_value']
             lo=symbols.get_symbol_by_name('test_layout')[0]['st_value']-base
             channel,queue,valid,stride,cmgr_off,cmgr_reg_off,cmgr_held_off,bridge_ready_off=struct.unpack_from('<8I',code,lo)
@@ -61,7 +63,7 @@ def main():
         event(2);assert bytes(u.mem_read(STATE+queue+2*stride,8))==struct.pack('<BBHI',1,0,0,3)
         u.mem_write(STATE+28,struct.pack('<I',8));event(2,peer);assert word(40)==1
         print('RFCOMM callback ARM: peer6, disconnect, missing identity, wrong channel, queue overflow PASS')
-        cmgr_acl_hold(code,base,fn,channel,cmgr_off,cmgr_reg_off,cmgr_held_off,bridge_ready_off)
+        cmgr_acl_hold(code,base,fn,cmgr_cb,channel,cmgr_off,cmgr_reg_off,cmgr_held_off,bridge_ready_off)
         diagnostics(code,base,fn,worker,channel)
 
 # btstack imports the graft calls, by the fixed addresses in graft.c.
@@ -70,8 +72,8 @@ CMGR_CREATE_LINK,CMGR_REMOVE_LINK=0x2436AC,0x2432E0
 SOCKET,CONNECT,POLL,CLOSE,USLEEP=0x117618,0x117660,0x116D00,0x1174B0,0x116E74
 SLOGF,CLOCK_GETTIME=0x11790C,0x116E14
 
-def cmgr_acl_hold(code,base,fn,channel,cmgr_off,cmgr_reg_off,cmgr_held_off,bridge_ready_off):
-    """Verify CMGR ACL refcount hold on RFCOMM open and clean release on close."""
+def cmgr_acl_hold(code,base,fn,cmgr_cb,channel,cmgr_off,cmgr_reg_off,cmgr_held_off,bridge_ready_off):
+    """Verify CMGR ACL refcount hold on RFCOMM open, event 3/failed-1 clearing, and clean release on close."""
     u=Uc(UC_ARCH_ARM,UC_MODE_ARM);u.mem_map(0x508000,0x8000);u.mem_write(base,code)
     u.mem_map(STATE,0x20000);u.mem_map(INPUT,0x1000);u.mem_map(STACK-0x10000,0x10000);u.mem_map(END,0x1000)
     u.mem_map(0x277000,0x1000);u.mem_map(0x243000,0x1000)
@@ -95,23 +97,37 @@ def cmgr_acl_hold(code,base,fn,channel,cmgr_off,cmgr_reg_off,cmgr_held_off,bridg
         u.reg_write(UC_ARM_REG_R0,STATE+channel);u.reg_write(UC_ARM_REG_R1,INPUT)
         u.reg_write(UC_ARM_REG_SP,STACK-0x100);u.reg_write(UC_ARM_REG_LR,END)
         u.emu_start(fn,0,count=10000);assert u.reg_read(UC_ARM_REG_PC)==END
+    def call_cmgr_cb(ev,st):
+        u.reg_write(UC_ARM_REG_R0,STATE+cmgr_off);u.reg_write(UC_ARM_REG_R1,ev);u.reg_write(UC_ARM_REG_R2,st)
+        u.reg_write(UC_ARM_REG_SP,STACK-0x100);u.reg_write(UC_ARM_REG_LR,END)
+        u.emu_start(cmgr_cb,0,count=10000);assert u.reg_read(UC_ARM_REG_PC)==END
     peer=INPUT+0x800;addr=b'\xaa\xbb\xcc\xdd\xee\xff';u.mem_write(peer+13,addr)
     # 1. RFEVENT_OPEN_IND (1) accepted -> immediately holds CMGR ACL with peer6
     event(1,peer)
     assert created==[(STATE+cmgr_off,addr)],created
     assert struct.unpack('<I',u.mem_read(STATE+cmgr_held_off,4))[0]==1
-    # 2. RFEVENT_OPEN (2) does not double-call CMGR_CREATE_LINK
+    # 2. CMGR event 2 (ACL-up notice) must NOT clear hold; event 3 (ACL loss) MUST clear hold!
+    call_cmgr_cb(2,0)
+    assert struct.unpack('<I',u.mem_read(STATE+cmgr_held_off,4))[0]==1
+    call_cmgr_cb(3,0)
+    assert struct.unpack('<I',u.mem_read(STATE+cmgr_held_off,4))[0]==0
+    # 3. Re-acquire on RFEVENT_OPEN (2), then test event 1 failure (status=1) clears hold
     event(2,peer)
-    assert len(created)==1
-    # 3. RFEVENT_CLOSED (4) releases CMGR ACL once; duplicate event 4 is a no-op
+    assert len(created)==2 and struct.unpack('<I',u.mem_read(STATE+cmgr_held_off,4))[0]==1
+    call_cmgr_cb(1,0)
+    assert struct.unpack('<I',u.mem_read(STATE+cmgr_held_off,4))[0]==1
+    call_cmgr_cb(1,1)
+    assert struct.unpack('<I',u.mem_read(STATE+cmgr_held_off,4))[0]==0
+    # 4. Normal acquire + RFEVENT_CLOSED (4) releases CMGR ACL once; duplicate event 4 is a no-op
+    event(1,peer)
     event(4);event(4)
     assert removed==[STATE+cmgr_off],removed
     assert struct.unpack('<I',u.mem_read(STATE+cmgr_held_off,4))[0]==0
-    # 4. Rejected RFEVENT_OPEN_IND (bridge_ready=0) never holds CMGR ACL
+    # 5. Rejected RFEVENT_OPEN_IND (bridge_ready=0) never holds CMGR ACL
     u.mem_write(STATE+bridge_ready_off,struct.pack('<I',0))
     event(1,peer)
-    assert len(created)==1 and len(removed)==1
-    print('CMGR ACL refcount hold/release ARM: open_ind hold, no double-hold, close release, reject no-hold PASS')
+    assert len(created)==3 and len(removed)==1
+    print('CMGR ACL refcount hold/release ARM: open_ind hold, event 3/fail-1 clear, event 2 ignored, close release PASS')
 
 def diagnostics(code,base,fn,worker,channel):
     """Open/connect/disconnect and bridge transitions reach slogger as a few

@@ -64,6 +64,7 @@ public final class CarPlayBtProfileGuard {
     public static final String DEFAULT_SETTINGS_PATH = "/tmp/carplay_settings";
     public static final String DEFAULT_FALLBACK_PATH = "/tmp/carplay_bt_fallback";
     public static final String DEFAULT_RFCOMM_PATH = "/tmp/carplay_rfcomm_active";
+    public static final String DEFAULT_READY_PATH = "/tmp/carplay_wireless_ready";
 
     public static final long HFP_BOOTSTRAP_GRACE_MS = 2500L;
     public static final long HFP_GRACE_REARM_MS = 30000L;
@@ -112,11 +113,15 @@ public final class CarPlayBtProfileGuard {
     private static String settingsPath = DEFAULT_SETTINGS_PATH;
     private static String fallbackPath = DEFAULT_FALLBACK_PATH;
     private static String rfcommPath = DEFAULT_RFCOMM_PATH;
+    private static String readyPath = DEFAULT_READY_PATH;
 
     private static long policyMtime = Long.MIN_VALUE;
     private static long settingsMtime = Long.MIN_VALUE;
     private static long fallbackMtime = Long.MIN_VALUE;
     private static long rfcommMtime = Long.MIN_VALUE;
+    private static long readyMtime = Long.MIN_VALUE;
+    private static boolean wirelessDaemonReady = false;
+    private static boolean requireReadyFile = true;
 
     private static boolean policyWirelessEnabled = true;
     private static boolean policyBtGuardEnabled = true;
@@ -133,6 +138,7 @@ public final class CarPlayBtProfileGuard {
     private static final Map lastDisconnectMs = new HashMap();
     private static final Map hfpFirstSeenMs = new HashMap();
     private static Timer graceTimer;
+    private static long nextRecheckAtMs = 0L;
     private static volatile int carPlayActiveOverride = -1; /* -1 = use CarPlayApp.isActive(), 0/1 = test */
 
     private CarPlayBtProfileGuard() {}
@@ -150,15 +156,26 @@ public final class CarPlayBtProfileGuard {
 
     /** Package/test seam to point state files at temporary paths and reset caches. */
     public static void configurePathsForTest(String policy, String settings, String fallback, String rfcomm) {
+        configurePathsForTest(policy, settings, fallback, rfcomm, null);
+    }
+
+    /** Package/test seam with optional wireless-ready marker path (when non-null, requires ready file). */
+    public static void configurePathsForTest(String policy, String settings, String fallback,
+                                             String rfcomm, String ready) {
         synchronized (LOCK) {
             policyPath = policy != null ? policy : DEFAULT_POLICY_PATH;
             settingsPath = settings != null ? settings : DEFAULT_SETTINGS_PATH;
             fallbackPath = fallback != null ? fallback : DEFAULT_FALLBACK_PATH;
             rfcommPath = rfcomm != null ? rfcomm : DEFAULT_RFCOMM_PATH;
+            readyPath = ready != null ? ready : DEFAULT_READY_PATH;
             policyMtime = Long.MIN_VALUE;
             settingsMtime = Long.MIN_VALUE;
             fallbackMtime = Long.MIN_VALUE;
             rfcommMtime = Long.MIN_VALUE;
+            readyMtime = Long.MIN_VALUE;
+            requireReadyFile = (ready != null);
+            wirelessDaemonReady = !requireReadyFile;
+            nextRecheckAtMs = 0L;
             policyWirelessEnabled = true;
             policyBtGuardEnabled = true;
             settingsHasWireless = false;
@@ -411,6 +428,14 @@ public final class CarPlayBtProfileGuard {
                 }
             }
         }
+
+        if (requireReadyFile) {
+            long dm = fileStamp(readyPath);
+            if (dm != readyMtime) {
+                readyMtime = dm;
+                wirelessDaemonReady = (dm != -1L);
+            }
+        }
     }
 
     private static String firstLine(String text) {
@@ -494,8 +519,13 @@ public final class CarPlayBtProfileGuard {
     }
 
     private static boolean hfpGraceElapsedLocked(String normMac, long nowMs) {
+        /* Never start or burn the 2.5 s HFP bootstrap grace window before wireless-daemon
+         * and uap0 are ready at early ignition boot (prevents losing the morning BT wake). */
+        if (!wirelessDaemonReady) {
+            return false;
+        }
         Long first = (Long) hfpFirstSeenMs.get(normMac);
-        if (first == null || (nowMs - first.longValue()) > HFP_GRACE_REARM_MS) {
+        if (first == null || nowMs < first.longValue() || (nowMs - first.longValue()) > HFP_GRACE_REARM_MS) {
             hfpFirstSeenMs.put(normMac, new Long(nowMs));
             return false;
         }
@@ -504,6 +534,11 @@ public final class CarPlayBtProfileGuard {
 
     private static void scheduleRecheckLocked(final DSIBluetooth dsi, long delayMs) {
         if (dsi == null || dsi != activeDsi) return;
+        long now = System.currentTimeMillis();
+        long target = now + delayMs;
+        /* Deduplicate pending timer callbacks so timers never multiply recursively. */
+        if (nextRecheckAtMs > now && nextRecheckAtMs <= target) return;
+        nextRecheckAtMs = target;
         try {
             if (graceTimer == null) {
                 graceTimer = new Timer(true);
@@ -513,9 +548,11 @@ public final class CarPlayBtProfileGuard {
                     TrustedDevice[] devs;
                     DSIBluetooth cur;
                     synchronized (LOCK) {
+                        nextRecheckAtMs = 0L;
                         cur = activeDsi;
                         devs = cachedDevices;
                         rfcommMtime = Long.MIN_VALUE;
+                        readyMtime = Long.MIN_VALUE;
                     }
                     if (cur == dsi && devs != null) {
                         handleTrustedDevices(cur, devs, 1, System.currentTimeMillis());
@@ -523,7 +560,7 @@ public final class CarPlayBtProfileGuard {
                 }
             }, delayMs);
         } catch (Throwable t) {
-            /* ignore timer scheduling failure */
+            nextRecheckAtMs = 0L;
         }
     }
 

@@ -12,7 +12,7 @@
 static uint64_t g_fake_ms = 10000;
 static uint64_t fake_clock(void) { return g_fake_ms; }
 
-struct mock { struct si_native_status s; unsigned adds, removes, starts, stops, child_events; int child_alive; uint32_t next_id; };
+struct mock { struct si_native_status s; unsigned adds, removes, starts, stops, child_events; int child_alive; int fail_next_wired_start; uint32_t next_id; };
 static int snap(void *v,struct si_native_status *s) { *s=((struct mock *)v)->s; return 1; }
 static int upsert(void *v,uint32_t *id,const char *key,const char *name) {
     struct mock *m=v; assert(*key && *name); ++m->adds;
@@ -22,6 +22,7 @@ static int upsert(void *v,uint32_t *id,const char *key,const char *name) {
 static int remove_phone(void *v,uint32_t id) { assert(id>=100); ++((struct mock *)v)->removes; return SI_OK; }
 static int start(void *v,uint32_t id,uint32_t app) {
     struct mock *m=v;
+    if (id<100 && m->fail_next_wired_start) { m->fail_next_wired_start=0; return SI_UNAVAILABLE; }
     if (id>=100) assert(si_control_prepare(id));
     m->s.app=(int32_t)app; m->s.state=16; m->s.device=id; ++m->starts; return SI_OK;
 }
@@ -164,9 +165,10 @@ static void wired_release(void) {
     m.s.app=0; m.s.state=5; m.s.device=1; si_control_wired_child_started(1234); m.child_alive=1;
     si_control_tick(&m); r=snapshot(&m);
     assert(r.wired_active && !r.wired_release && r.active_device==1 && !r.device_id && !r.session_generation);
-    /* STOPPED/DISCONNECTED reached, but the wired DIO child still runs. */
+    /* STOPPED/DISCONNECTED reached, but the wired DIO child still runs: wired_active stays 1
+     * until the wired DIO child actually exits so wireless admission cannot race it! */
     m.s.app=-1; m.s.state=0; m.s.device=0;
-    for(unsigned i=0;i<5;++i) { si_control_tick(&m); r=snapshot(&m); assert(!r.wired_active && !r.wired_release); }
+    for(unsigned i=0;i<5;++i) { si_control_tick(&m); r=snapshot(&m); assert(r.wired_active && !r.wired_release); }
     m.child_alive=0; si_control_tick(&m); r=snapshot(&m);
     assert(r.wired_release==1 && !r.wired_active);
     for(unsigned i=0;i<5;++i) { si_control_tick(&m); assert(snapshot(&m).wired_release==1); } /* exactly once */
@@ -184,7 +186,7 @@ static void wired_release(void) {
     m.child_alive=0; si_control_tick(&m); si_control_wired_child_started(1235); m.child_alive=1; si_control_tick(&m);
     r=snapshot(&m); assert(r.wired_active && r.wired_release==1);
     /* A replug before the old child exits cancels the pending release. */
-    m.s.app=-1; m.s.device=0; si_control_tick(&m); assert(!snapshot(&m).wired_active);
+    m.s.app=-1; m.s.device=0; si_control_tick(&m); assert(snapshot(&m).wired_active);
     m.s.app=0; m.s.device=1; si_control_tick(&m); r=snapshot(&m); assert(r.wired_active && r.wired_release==1);
     m.s.app=-1; m.s.device=0; m.child_alive=0; si_control_tick(&m); assert(snapshot(&m).wired_release==2);
     /* A wired child SI never reported still releases once the context is idle,
@@ -497,6 +499,24 @@ int main(void) {
             struct si_reply r3 = execute(&pm, &snap);
             assert(r3.result == SI_OK && r3.wired_active == 0);
             assert(r3.wired_release == rel_before + 1);
+
+            /* Aborted USB preemption: USB arrives & preempts wireless, then wired activate fails
+             * -> wired_release MUST increment so displaced wireless session recovers immediately! */
+            actA = request(SI_ACTIVATE); actA.si_epoch = 0x33445566778899AAULL; actA.daemon_epoch = 9;
+            strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
+            struct si_reply rA2 = execute(&pm, &actA);
+            assert(rA2.result == SI_OK && pm.s.device == 100);
+            si_control_child_started(rA2.session_generation, 1234); pm.child_alive = 1;
+            assert(si_control_before_connect(&pm, 8, 0) == 1);
+            pm.s.app = -1; pm.s.device = 0; pm.child_alive = 0;
+            pm.fail_next_wired_start = 1;
+            si_control_tick(&pm);
+            assert(pm.s.app == -1 && pm.s.device == 0);
+            snap = request(SI_SNAPSHOT); snap.si_epoch = 0x33445566778899AAULL; snap.daemon_epoch = 9;
+            strcpy(snap.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(snap.name, "PhoneA");
+            struct si_reply r4 = execute(&pm, &snap);
+            assert(r4.result == SI_OK && r4.wired_active == 0);
+            assert(r4.wired_release == rel_before + 2);
         }
 
         unlink(pol_path); unlink(set_path); unlink(hfp_path);

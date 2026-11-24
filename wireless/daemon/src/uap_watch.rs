@@ -14,6 +14,7 @@ pub const POLL_INTERVAL_MS: u64 = 3_000;
 const RX_PACKET_DELTA_THRESHOLD: u64 = 2;
 
 const DEFAULT_LEASE_PATHS: &[&str] = &[
+    "/ramdisk/dnsmasq.leases",
     "/var/state/dhcp/dhcpd.leases",
     "/var/db/dhcpd.leases",
     "/var/dhcpd.leases",

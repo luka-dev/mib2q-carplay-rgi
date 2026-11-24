@@ -65,7 +65,7 @@ static void fill(struct si_reply *r, struct phone *p) {
     r->si_epoch=control.epoch; r->app=control.native.app;
     r->app_state=control.native.state; r->active_device=control.native.device;
     r->wired_release=control.wired_release;
-    r->wired_active=(control.wired_pending!=0) || (control.wired_device && !control.wired_draining) ||
+    r->wired_active=(control.wired_pending!=0) || (control.wired_device!=0) ||
         (control.native.app!=-1 && !phone_by_id(control.native.device));
     if (p) {
         r->device_id=p->id; r->session_generation=p->session;
@@ -236,7 +236,7 @@ void si_control_tick(void *ctx) {
         }
     }
     uint32_t wired=0, app=0, handover=0;
-    if (!control.active && state.app==-1) {
+    if (!control.active && state.app==-1 && !control.wired_draining) {
         if (control.wired_pending) {
             wired=control.wired_pending; app=control.wired_app; control.wired_pending=0;
             control.handover_pending=0;
@@ -266,8 +266,15 @@ void si_control_tick(void *ctx) {
         }
     }
     if(media_cancel)(void)control.ops.cancel(ctx,media_cancel);
-    if (wired) (void)control.ops.activate(ctx,wired,app);
-    else if (handover) {
+    if (wired) {
+        if (control.ops.activate(ctx,wired,app)!=SI_OK) {
+            /* Aborted USB preemption (cable pulled during wireless drain or native
+             * activate failed): publish wired_release so wireless recovers cleanly! */
+            pthread_mutex_lock(&lock);
+            control.wired_release=(control.wired_release+1u)&SI_WIRED_RELEASE_MASK;
+            pthread_mutex_unlock(&lock);
+        }
+    } else if (handover) {
         if (control.ops.activate(ctx,handover,0)!=SI_OK) {
             pthread_mutex_lock(&lock);
             if (control.active==handover) control.active=0;
@@ -329,7 +336,7 @@ void si_control_execute(unsigned slot, void *ctx) {
     uint32_t handover_cancel=0;
     int manual = (r.flags & SI_FLAG_MANUAL) != 0;
     if (result==SI_OK && r.operation==SI_ACTIVATE) {
-        if (!p->present || p->removing || control.wired_pending) result=SI_UNAVAILABLE;
+        if (!p->present || p->removing || control.wired_pending || control.wired_draining) result=SI_UNAVAILABLE;
         else if (!control.policy.wireless_enabled) result=SI_DENIED;
         else if (!manual && !control.policy.auto_connect) result=SI_DENIED;
         else if (!manual && si_policy_is_refused(&control.policy, p->key)) result=SI_DENIED;

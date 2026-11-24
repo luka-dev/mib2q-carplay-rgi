@@ -455,7 +455,6 @@ fn step_control<A: control::AuthProvider>(
     )?;
     if action.rfcomm_started {
         if let Some(peer) = current_peer.as_ref() {
-            bt_runtime.clear_fallback(&peer.key);
             lost_link.remember(peer.clone());
             #[cfg(target_os = "nto")]
             if let Some(generation) = link.generation() {
@@ -557,10 +556,15 @@ fn handle_phase_without_rfcomm(
     now_ms: u64,
 ) -> bool {
     match phase {
-        receiver_control::ReceiverPhase::Streaming
-        | receiver_control::ReceiverPhase::Waiting => {
+        receiver_control::ReceiverPhase::Streaming => {
             lost_link.cancel_probe();
             true
+        }
+        receiver_control::ReceiverPhase::Waiting => {
+            /* Keep any in-flight synthetic /ctrl-int/1/connect alive while the
+             * receiver is Waiting for AirPlay media! */
+            lost_link.cancel_probe();
+            false
         }
         receiver_control::ReceiverPhase::Ended
         | receiver_control::ReceiverPhase::Restarted => {
@@ -892,6 +896,12 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
             }
         }
         while let Some(release) = receiver.try_wired_release() {
+            if wired_active {
+                eprintln!(
+                    "[wireless-recovery] wired release #{release}: superseded by active wired session; ignoring"
+                );
+                continue;
+            }
             let action = apply_wired_release(
                 release,
                 link.generation(),

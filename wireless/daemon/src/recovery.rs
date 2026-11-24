@@ -9,7 +9,9 @@ const LOST_LINK_BACKOFF_MS: [u64; 3] = [5_000, 10_000, 20_000];
 const COLD_START_BACKOFF_MS: [u64; 3] = [2_000, 6_000, 14_000];
 const UAP_ACTIVITY_COOLDOWN_MS: u64 = 15_000;
 pub const SYNTHETIC_START_TIMEOUT_MS: u64 = 30_000;
-pub const AWAITING_MEDIA_TIMEOUT_MS: u64 = 30_000;
+/* Must fire BEFORE SI's ~20 s Waiting idle-teardown in si_control.rs so retry #2
+ * resends 0x4301 + /ctrl-int/1/connect while the receiver is still alive! */
+pub const AWAITING_MEDIA_TIMEOUT_MS: u64 = 15_000;
 pub const MAX_CONNECT_ATTEMPTS: u8 = 3;
 const MAX_SI_BUSY_RETRIES: u8 = 5;
 #[cfg(any(test, target_os = "nto"))]
@@ -42,6 +44,7 @@ pub fn canonical_mac_from_peer_key(key: &str) -> Option<String> {
 pub struct BtRuntimeState {
     fallback_path: PathBuf,
     rfcomm_path: PathBuf,
+    ready_path: PathBuf,
     fallback_macs: BTreeSet<String>,
     rfcomm_mac: Option<String>,
 }
@@ -56,19 +59,30 @@ impl BtRuntimeState {
             std::env::var("MHI2Q_CP_RFCOMM_ACTIVE_PATH")
                 .unwrap_or_else(|_| "/tmp/carplay_rfcomm_active".into()),
         );
-        Self::new(fallback_path, rfcomm_path)
+        let ready_path = PathBuf::from(
+            std::env::var("MHI2Q_CP_WIRELESS_READY_PATH")
+                .unwrap_or_else(|_| "/tmp/carplay_wireless_ready".into()),
+        );
+        Self::new_with_ready(fallback_path, rfcomm_path, ready_path)
     }
 
     pub fn new(fallback_path: PathBuf, rfcomm_path: PathBuf) -> Self {
-        let mut state = Self {
+        let ready_path = rfcomm_path.with_file_name("carplay_wireless_ready");
+        Self::new_with_ready(fallback_path, rfcomm_path, ready_path)
+    }
+
+    pub fn new_with_ready(fallback_path: PathBuf, rfcomm_path: PathBuf, ready_path: PathBuf) -> Self {
+        let state = Self {
             fallback_path,
             rfcomm_path,
+            ready_path,
             fallback_macs: BTreeSet::new(),
             rfcomm_mac: None,
         };
-        // Clean stale runtime markers from any previous daemon/ignition cycle.
+        // Clean stale runtime markers from any previous daemon/ignition cycle and mark daemon ready.
         state.write_fallback();
         state.write_rfcomm();
+        Self::write_atomic(&state.ready_path, "1\n");
         state
     }
 
@@ -112,7 +126,11 @@ impl BtRuntimeState {
         if std::fs::write(&tmp, content).is_ok() {
             if std::fs::rename(&tmp, path).is_err() {
                 let _ = std::fs::remove_file(&tmp);
+                /* QNX RAM /tmp can refuse cross-entry rename; fall back to direct write. */
+                let _ = std::fs::write(path, content);
             }
+        } else {
+            let _ = std::fs::write(path, content);
         }
     }
 
@@ -130,6 +148,14 @@ impl BtRuntimeState {
             Some(mac) => Self::write_atomic(&self.rfcomm_path, &format!("{mac}\n")),
             None => Self::write_atomic(&self.rfcomm_path, ""),
         }
+    }
+}
+
+impl Drop for BtRuntimeState {
+    fn drop(&mut self) {
+        /* Always clear ephemeral RFCOMM/ready markers on ANY exit path (including `?` errors). */
+        let _ = std::fs::remove_file(&self.rfcomm_path);
+        let _ = std::fs::remove_file(&self.ready_path);
     }
 }
 
@@ -568,6 +594,7 @@ pub struct Recovery {
     probing: bool,
     connect_attempts: u8,
     busy_retries: u8,
+    last_start_failed: bool,
     awaiting_media_since: u64,
 }
 impl Default for Recovery {
@@ -581,6 +608,7 @@ impl Default for Recovery {
             probing: false,
             connect_attempts: 0,
             busy_retries: 0,
+            last_start_failed: false,
             awaiting_media_since: 0,
         }
     }
@@ -604,6 +632,7 @@ impl Recovery {
         self.probing = false;
         self.connect_attempts = 0;
         self.busy_retries = 0;
+        self.last_start_failed = false;
         true
     }
     pub fn set_bound_reply(&mut self, generation: u32, reply: Vec<u8>) {
@@ -619,22 +648,25 @@ impl Recovery {
             self.stage = Stage::AwaitingMedia;
             self.connect_attempts = self.connect_attempts.saturating_add(1);
             self.busy_retries = 0;
+            self.last_start_failed = false;
             self.awaiting_media_since = now;
         } else {
             self.stage = Stage::AwaitPeer;
+            self.last_start_failed = true;
         }
         self.due = now.saturating_add(2000);
         self.probing = false;
     }
-    /// Bounded direct SI START retry when initial START failed (e.g. transient
-    /// `SI busy` right as a previous session finishes tearing down) before
-    /// `0x4301` was ever sent. The phone cannot join `uap0` Wi-Fi until it
+    /// Bounded direct SI START retry when a START request just failed (e.g.
+    /// transient `SI busy` right as a previous session finishes tearing down)
+    /// before `0x4301` was bound. The phone cannot join `uap0` Wi-Fi until it
     /// receives `0x4301`, so retrying SI admission directly avoids stalling on
     /// an unreachable DNS-SD probe.
     pub fn busy_retry_due(&mut self, generation: u32, now: u64, available: bool) -> Option<Vec<u8>> {
         if !available
             || self.generation != Some(generation)
             || self.stage != Stage::AwaitPeer
+            || !self.last_start_failed
             || self.bound_reply.is_some()
             || self.probing
             || self.busy_retries >= MAX_SI_BUSY_RETRIES
@@ -645,6 +677,7 @@ impl Recovery {
         let reply = self.template.clone()?;
         self.busy_retries = self.busy_retries.saturating_add(1);
         self.stage = Stage::Starting;
+        self.last_start_failed = false;
         self.probing = false;
         Some(reply)
     }
@@ -682,6 +715,7 @@ impl Recovery {
             if let Some(template) = self.template.clone() {
                 self.stage = Stage::Starting;
                 self.probing = false;
+                self.bound_reply = None;
                 return ConnectRetryAction::BounceReceiver(template);
             }
         }
@@ -700,12 +734,19 @@ impl Recovery {
                 Stage::Streaming
             }
             ReceiverPhase::Draining => Stage::Draining,
-            ReceiverPhase::Blocked => Stage::Blocked,
-            ReceiverPhase::Ended | ReceiverPhase::Restarted => Stage::AwaitPeer,
+            ReceiverPhase::Blocked => {
+                self.bound_reply = None;
+                Stage::Blocked
+            }
+            ReceiverPhase::Ended | ReceiverPhase::Restarted => {
+                self.bound_reply = None;
+                Stage::AwaitPeer
+            }
             _ => return false,
         };
         self.stage = next;
         self.probing = false;
+        self.last_start_failed = false;
         self.due = now.saturating_add(1000);
         true // Cancel any old discovery/connect task on this native transition.
     }
@@ -767,6 +808,7 @@ impl Recovery {
         self.probing = false;
         self.connect_attempts = 0;
         self.busy_retries = 0;
+        self.bound_reply = None;
         Some(reply)
     }
     pub fn denied(&mut self, generation: u32) {
