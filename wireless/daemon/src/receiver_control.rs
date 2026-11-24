@@ -469,13 +469,13 @@ impl<R: ReceiverControl> ReceiverLease<R> {
 
     pub fn reset(&mut self) {
         if let Some(generation) = self.active {
-            for attempt in 0..6 {
+            for attempt in 0..20 {
                 match self.control.stop(generation) {
                     Ok(()) => {
                         self.active = None;
                         return;
                     }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock && attempt < 5 => {
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock && attempt < 19 => {
                         thread::sleep(Duration::from_millis(100));
                     }
                     Err(error) => {
@@ -594,7 +594,9 @@ impl ReceiverWorker {
                         Ok(phase) => {
                             let is_active = matches!(
                                 phase,
-                                ReceiverPhase::Waiting | ReceiverPhase::Streaming
+                                ReceiverPhase::Waiting
+                                    | ReceiverPhase::Streaming
+                                    | ReceiverPhase::Draining
                             );
                             worker_media_active.store(is_active, Ordering::Release);
                             if matches!(phase, ReceiverPhase::Ended | ReceiverPhase::Restarted) {
@@ -660,9 +662,10 @@ impl ReceiverWorker {
                             }
                             identity
                         });
-                        if result.is_ok() {
-                            worker_media_active.store(true, Ordering::Release);
-                        }
+                        worker_media_active.store(
+                            result.is_ok() || lease.active.is_some(),
+                            Ordering::Release,
+                        );
                         let _ = results.send((generation, result));
                         worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
                     }
@@ -680,6 +683,7 @@ impl ReceiverWorker {
                         current = None;
                         previous = None;
                         lease.reset();
+                        worker_media_active.store(lease.active.is_some(), Ordering::Release);
                         worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
                     }
                     Command::TunnelClosed(gen_id) => {
@@ -1330,5 +1334,59 @@ mod tests {
         assert_eq!(client.poll().unwrap(), ReceiverPhase::Ended);
         assert_eq!(client.poll().unwrap(), ReceiverPhase::Unknown);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn worker_media_active_tracks_start_draining_and_reset() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        struct PhaseReceiver(Arc<AtomicU8>);
+        impl ReceiverControl for PhaseReceiver {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn pairing_identity(&mut self, _: u32) -> io::Result<String> {
+                Ok("id-123".into())
+            }
+            fn poll(&mut self) -> io::Result<ReceiverPhase> {
+                Ok(match self.0.load(Ordering::Acquire) {
+                    1 => ReceiverPhase::Waiting,
+                    2 => ReceiverPhase::Streaming,
+                    3 => ReceiverPhase::Draining,
+                    4 => ReceiverPhase::Ended,
+                    _ => ReceiverPhase::Unknown,
+                })
+            }
+        }
+        let phase = Arc::new(AtomicU8::new(0));
+        let worker = ReceiverWorker::new(PhaseReceiver(phase.clone()));
+        assert!(!worker.is_media_active());
+        phase.store(1, Ordering::Release);
+        worker.start(1).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while worker.try_result().unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(worker.is_media_active());
+        // Draining keeps media_active=true so uap_watcher does not self-cannibalize.
+        phase.store(3, Ordering::Release);
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        while worker.try_phase().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(worker.is_media_active());
+        // Reset clears media_active immediately once stop succeeds.
+        phase.store(0, Ordering::Release);
+        worker.reset().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while worker.is_media_active() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(worker);
     }
 }

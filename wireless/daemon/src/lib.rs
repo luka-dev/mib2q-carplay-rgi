@@ -956,11 +956,19 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
                 #[cfg(target_os = "nto")]
                 connector.reset();
             }
-            if wired_active || media_active {
+            if wired_active {
                 lost_link.cancel_probe();
                 uap_watcher.refresh_baseline(now_ms);
                 #[cfg(target_os = "nto")]
                 connector.reset();
+            } else if media_active {
+                /* Receiver is Waiting, Streaming, or Draining: suppress uap0/DNS-SD
+                 * discovery probes so we never spam multicast or self-cannibalize,
+                 * but NEVER reset `connector` here! While Waiting, `connector` runs
+                 * TaskMode::Connect (`GET /ctrl-int/1/connect`) to initiate AirPlay;
+                 * `handle_phase_without_rfcomm(Streaming)` resets it once media starts. */
+                lost_link.cancel_probe();
+                uap_watcher.refresh_baseline(now_ms);
             } else if uap_watcher.poll(now_ms) {
                 let peers = recovery::wired_release_peers(&policy_path, lost_link.peer());
                 if lost_link.on_uap_activity(peers, now_ms) {

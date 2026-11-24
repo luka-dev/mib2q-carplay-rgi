@@ -487,12 +487,23 @@ fn resolve_peer(
     });
     let mut reference = std::ptr::null_mut();
     let hostname = CString::new(host.clone()).map_err(|_| "invalid host")?;
+    // On uap0 (10.173.189.0/24), QNX 6.5 Rust TcpStream::connect_timeout fails
+    // with EAFNOSUPPORT (os error 247) when mDNSResponder delivers an IPv6 AAAA
+    // record ahead of the IPv4 A record. Query IPv4 only on uap0; keep
+    // dual-stack for native-api-lab (ecm0 link-local IPv6).
+    const K_DNS_SERVICE_PROTOCOL_IPV4: u32 = 1;
+    const K_DNS_SERVICE_PROTOCOL_BOTH: u32 = 3;
+    let protocol = if cfg!(feature = "native-api-lab") {
+        K_DNS_SERVICE_PROTOCOL_BOTH
+    } else {
+        K_DNS_SERVICE_PROTOCOL_IPV4
+    };
     let code = unsafe {
         (dns.get_addr)(
             &mut reference,
             0,
             interface,
-            3,
+            protocol,
             hostname.as_ptr(),
             address_callback,
             &result as *const _ as *mut c_void,
@@ -513,10 +524,12 @@ fn resolve_peer(
     if result.error != 0 {
         return Err(format!("DNS-SD address error: {}", result.error));
     }
+    let address = result.hit.ok_or("no CarPlay address")?;
+    eprintln!("[carplay-control] resolved peer={matched_key} addr={address} host={host}");
     Ok(Some((
         matched_key,
         Controller {
-            address: result.hit.ok_or("no CarPlay address")?,
+            address,
             host_name: host,
         },
     )))

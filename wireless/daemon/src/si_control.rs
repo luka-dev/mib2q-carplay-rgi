@@ -542,25 +542,44 @@ impl ReceiverControl for SiReceiverControl {
             return Err(invalid("wrong SI receiver generation"));
         }
         let state = self.snapshot(&binding)?;
+        if state.app == -1 && state.child == 0 {
+            self.binding = None;
+            return Ok(());
+        }
+        if state.app != -1 && (state.app != 0 || state.active_device != binding.device) {
+            // Another owner (e.g., wired CarPlay) already preempted SI; do not
+            // cancel its context or retain a stale binding for our peer.
+            self.binding = None;
+            return Ok(());
+        }
         if binding.draining {
-            if state.app == -1 && state.child == 0 {
-                self.binding = None;
-                return Ok(());
+            if state.app == 0
+                && state.active_device == binding.device
+                && state.child != 0
+                && state.child != binding.child
+            {
+                // SI watchdog respawned a child after an earlier CANCEL without
+                // REMOVE; escalate to CANCEL + REMOVE so SI stops respawning.
+                let _ = self.client.call(
+                    CANCEL,
+                    binding.epoch,
+                    binding.link,
+                    binding.session,
+                    &binding.peer,
+                );
+                let _ = self.client.call(
+                    REMOVE,
+                    binding.epoch,
+                    binding.link,
+                    binding.session,
+                    &binding.peer,
+                );
+                self.binding.as_mut().unwrap().child = state.child;
             }
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "SI native cleanup pending",
             ));
-        }
-        if state.app == -1 && state.child == 0 {
-            self.binding = None;
-            return Ok(());
-        }
-        if state.app != 0 || state.active_device != binding.device {
-            // Another owner (e.g., wired CarPlay) already preempted SI; do not
-            // cancel its context or retain a stale binding for our peer.
-            self.binding = None;
-            return Ok(());
         }
         // A lost bootstrap link does not terminate established native IP media.
         // SI/DIO retain ownership; 3 is SERVICE_STARTED, 5 is INITIALIZED
@@ -678,6 +697,27 @@ impl ReceiverControl for SiReceiverControl {
             return Ok(ReceiverPhase::Blocked);
         }
         if binding.draining {
+            if state.app == 0
+                && state.active_device == binding.device
+                && state.child != 0
+                && state.child != binding.child
+            {
+                let _ = self.client.call(
+                    CANCEL,
+                    binding.epoch,
+                    binding.link,
+                    binding.session,
+                    &binding.peer,
+                );
+                let _ = self.client.call(
+                    REMOVE,
+                    binding.epoch,
+                    binding.link,
+                    binding.session,
+                    &binding.peer,
+                );
+                self.binding.as_mut().unwrap().child = state.child;
+            }
             return Ok(ReceiverPhase::Draining);
         }
         if state.child != binding.child {
@@ -1373,6 +1413,62 @@ mod tests {
         assert!(c.binding.as_ref().unwrap().draining);
         si.join().unwrap();
         media.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn draining_stop_escalates_cancel_and_remove_if_si_respawns_child() {
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!("si-drain-respawn-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let unix = UnixListener::bind(&path).unwrap();
+        let si = std::thread::spawn(move || {
+            for (op, app, child) in [
+                (SNAPSHOT, 0i32, 300u32), // SI watchdog respawned child 300 != 200
+                (CANCEL, 0, 300),
+                (REMOVE, 0, 300),
+                (SNAPSHOT, -1, 0),        // Now cleanly drained!
+            ] {
+                let (mut stream, _) = unix.accept().unwrap();
+                let mut req = [0; SIZE];
+                stream.read_exact(&mut req).unwrap();
+                assert_eq!(req[5], op);
+                let mut rep = [0; SIZE];
+                rep[..4].copy_from_slice(b"SIR2");
+                rep[4] = 2;
+                rep[5] = op;
+                put(&mut rep, 8, SIZE as u32);
+                put(&mut rep, 12, word(&req, 12));
+                rep[16..24].copy_from_slice(&42u64.to_le_bytes());
+                for (o, v) in [
+                    (36, 101),
+                    (40, 19),
+                    (44, app as u32),
+                    (48, 5),
+                    (52, if app == 0 { 101 } else { 0 }),
+                    (56, child),
+                ] {
+                    put(&mut rep, o, v);
+                }
+                stream.write_all(&rep).unwrap();
+            }
+        });
+        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
+        c.binding = Some(Binding {
+            peer: PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]),
+            epoch: 42,
+            link: 8,
+            session: 19,
+            device: 101,
+            child: 200,
+            draining: true,
+            ready_at: Instant::now(),
+        });
+        assert_eq!(c.stop(8).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(c.binding.as_ref().unwrap().child, 300);
+        c.stop(8).unwrap();
+        assert!(c.binding.is_none());
+        si.join().unwrap();
         std::fs::remove_file(path).unwrap();
     }
 }
