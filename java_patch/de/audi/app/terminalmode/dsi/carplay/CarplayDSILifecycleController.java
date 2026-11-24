@@ -305,6 +305,9 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             serviceconfiguration.physicalDisplayWidth = this.this$0.configuration.getCarPlayPhysicalDisplayWidth();
             if (CarPlayApp.TOUCH_CURSOR_ENABLED && CursorPad.start(this.this$0.fw, this.this$0.configuration,
                     this.this$0.dsiCarplaySafe)) b0 |= 4;
+            try {
+                if (CarPlaySettingsUi.isConsoleKeysEnabled()) ConsoleKeyCarPlay.install(this.this$0.fw);
+            } catch (Throwable t) { }
             serviceconfiguration.inputFeatures = b0;
             if (3 == this.this$0.configuration.getDSICarPlayScreenResolution()) {
                 serviceconfiguration.xResolution = this.this$0.configuration.getWindowResolutionX();

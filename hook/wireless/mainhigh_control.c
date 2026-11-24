@@ -298,8 +298,19 @@ cp_mainhigh_control *cp_mainhigh_control_create(
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = 0;
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+    /* Prefer ports 6002/6003 (already open in MHI2Q pf.conf UDP 6000:6003)
+     * before falling back to an ephemeral port, so pf never drops incoming
+     * RTCP_PT_SYNC or RTCP_PT_RETX_RESP packets on uap0. */
+    static const uint16_t preferred_ports[] = { 6002, 6003, 0 };
+    int bound = 0;
+    for (unsigned p = 0; p < sizeof(preferred_ports) / sizeof(preferred_ports[0]); ++p) {
+        addr.sin_port = htons(preferred_ports[p]);
+        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+            bound = 1;
+            break;
+        }
+    }
+    if (!bound) {
         close(fd);
         goto fail;
     }

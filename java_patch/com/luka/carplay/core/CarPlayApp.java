@@ -21,6 +21,7 @@ package com.luka.carplay.core;
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.framework.Log;
+import com.luka.carplay.input.ConsoleKeyCarPlay;
 import com.luka.carplay.input.CursorPad;
 import com.luka.carplay.pdc.PdcSmallStageGuard;
 
@@ -212,6 +213,8 @@ public final class CarPlayApp {
 
                 if (!wantActive) {
                     Log.i(TAG, "onDeactivate async apply generation=" + generation);
+                    try { ConsoleKeyCarPlay.uninstall(framework()); }
+                    catch (Throwable t) { Log.w(TAG, "console keys uninstall: " + t); }
                     // Disconnect need not produce another HMI/parking callback.
                     // Restore the OPS screen and APS drawer on the lifecycle
                     // worker, outside the hot device callback/state lock.
@@ -229,6 +232,11 @@ public final class CarPlayApp {
 
                 Log.i(TAG, "onActivate async apply generation=" + generation
                     + " build=" + BUILD_ID);
+                try {
+                    if (CarPlaySettingsUi.isConsoleKeysEnabled()) {
+                        ConsoleKeyCarPlay.install(next.framework());
+                    }
+                } catch (Throwable t) { Log.w(TAG, "console keys install: " + t); }
                 CarplayBus.getInstance().start();        /* idempotent; off stock lifecycle thread */
                 stopModules();
                 if (!lifecycleCurrent(generation, true, context)) return;

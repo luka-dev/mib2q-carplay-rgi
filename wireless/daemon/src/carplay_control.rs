@@ -199,7 +199,10 @@ impl ConnectorSlot {
                                 }
                             }
                             Err(error) if permission.load(Ordering::Acquire) => {
-                                eprintln!("[carplay-control] discovery: {error}")
+                                eprintln!("[carplay-control] discovery: {error}");
+                                if worker.mode == TaskMode::Probe {
+                                    return;
+                                }
                             }
                             _ => return,
                         }

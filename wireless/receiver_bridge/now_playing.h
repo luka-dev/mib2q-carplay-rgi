@@ -78,6 +78,86 @@ static inline int np_decode(const uint8_t *frame,size_t length,struct np_update 
     }
     *out=next;return 0;
 }
+static inline int np_text_lenient(char *out,const uint8_t *p,size_t n) {
+    while(n && p[n-1]==0)--n;
+    size_t w=0;
+    for(size_t i=0;i<n;) {
+        uint8_t b=p[i];
+        if(b<0x80) {
+            if(w+1>NP_TEXT_MAX)break;
+            out[w++]=(b<32||b==127)?' ':(char)b;
+            ++i;
+            continue;
+        }
+        unsigned k=0;uint32_t c=b,min=0;
+        if(b>=0xc2&&b<=0xdf){k=1;min=0x80;c&=31;}
+        else if(b>=0xe0&&b<=0xef){k=2;min=0x800;c&=15;}
+        else if(b>=0xf0&&b<=0xf4){k=3;min=0x10000;c&=7;}
+        else {++i;continue;}
+        if(1+k>n-i)break;
+        int ok=1;
+        for(unsigned j=1;j<=k;++j) {
+            if((p[i+j]&0xc0)!=0x80){ok=0;break;}
+            c=(c<<6)|(p[i+j]&63);
+        }
+        if(!ok||c<min||c>0x10ffff||(c>=0xd800&&c<=0xdfff)){++i;continue;}
+        if(w+1+k>NP_TEXT_MAX)break;
+        memcpy(out+w,p+i,1+k);w+=1+k;i+=1+k;
+    }
+    out[w]=0;return 0;
+}
+static inline int np_decode_live(const uint8_t *frame,size_t length,struct np_update *out) {
+    struct np_update next;memset(&next,0,sizeof(next));
+    if(!frame||!out||length<6||length>NP_FRAME_MAX||memcmp(frame,"@@",2)||
+       np_be16(frame+2)!=length||np_be16(frame+4)!=0x5001)return -1;
+    for(size_t pos=6;pos<length;) {
+        if(length-pos<4)return -1;
+        size_t n=np_be16(frame+pos);unsigned group=np_be16(frame+pos+2);
+        if(n<4||n>length-pos)return -1;
+        if(group<=1) {
+            for(size_t at=pos+4;at<pos+n;) {
+                if(pos+n-at<4)return -1;
+                size_t size=np_be16(frame+at);unsigned id=np_be16(frame+at+2);
+                if(size<4||size>pos+n-at)return -1;
+                int field=-1,is_text=0;unsigned width=0;
+                if(group==0)switch(id) {
+                    case 1:field=NP_TITLE;is_text=1;break;
+                    case 4:field=NP_DURATION;width=4;break;
+                    case 6:field=NP_ALBUM;is_text=1;break;
+                    case 12:field=NP_ARTIST;is_text=1;break;
+                    case 16:field=NP_GENRE;is_text=1;break;
+                    case 18:field=NP_COMPOSER;is_text=1;break;
+                }
+                else switch(id) {
+                    case 0:field=NP_STATUS;width=1;break;
+                    case 1:field=NP_ELAPSED;width=4;break;
+                    case 2:field=NP_SHUFFLE;width=1;break;
+                    case 3:field=NP_REPEAT;width=1;break;
+                    case 7:field=NP_APP;is_text=1;break;
+                }
+                if(field>=0) {
+                    if(is_text) {
+                        np_text_lenient(next.text[field],frame+at+4,size-4);
+                        next.mask|=1u<<field;
+                    } else if(size==4+width) {
+                        uint32_t v=0;
+                        for(unsigned i=0;i<width;++i)v=(v<<8)|frame[at+4+i];
+                        if((field==NP_STATUS&&v>4)||
+                           ((field==NP_SHUFFLE||field==NP_REPEAT)&&v>2)) {
+                            /* Ignore unrecognized future enum values without dropping the frame. */
+                        } else {
+                            next.number[field]=v;
+                            next.mask|=1u<<field;
+                        }
+                    }
+                }
+                at+=size;
+            }
+        }
+        pos+=n;
+    }
+    *out=next;return 0;
+}
 int mhi2q_now_playing_capture(void *manager);
 int mhi2q_now_playing_submit(const uint8_t *frame,size_t length);
 #endif

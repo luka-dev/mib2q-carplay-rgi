@@ -8313,7 +8313,8 @@ static void *spa103_thread_main(void *opaque)
     const int isControl = arg->isControl;
     const char *transport = isControl ? "RTCP" : "APAP";
     const int diagnostics = ENABLE_AUDIO_DIAGNOSTICS && log_verbose();
-    const size_t captureLimit = diagnostics ?
+    const int dumpBinary = diagnostics && getenv("AUDIO_DUMP_APAP") != NULL;
+    const size_t captureLimit = dumpBinary ?
         (isControl ? SPA_103_CONTROL_CAPTURE_LIMIT : SPA_103_CAPTURE_LIMIT) : 0;
     uint8_t buffer[16384];
     uint8_t prefix[32];
@@ -8397,7 +8398,7 @@ static void *spa103_thread_main(void *opaque)
             LOG_WARN(LOG_MODULE, "buffer103: failed to set client socket non-blocking errno=%d",
                      errno);
     }
-    if (diagnostics) {
+    if (dumpBinary) {
         snprintf(path, sizeof(path), isControl ? "/tmp/spatial_rtcp_%u.bin"
                                                : "/tmp/spatial_apap_%u.bin",
                  (unsigned)sequence);
@@ -9487,6 +9488,7 @@ static void spa_on_control(hook_control_ctx_t *control)
                  "probe103 control[%u]: -> command=%s flags=%#x session=%p qualifier=%p params=%p",
                  (unsigned)control->trace_sequence, control->command_text,
                  (unsigned)control->flags, control->session, control->qualifier, control->params);
+        if (getenv("AUDIO_DUMP_CONTROL") != NULL) {
         if (control->qualifier) {
             snprintf(path, sizeof(path), "/tmp/spatial_controlcmd_%u_qualifier.bplist",
                      (unsigned)control->trace_sequence);
@@ -9496,6 +9498,7 @@ static void spa_on_control(hook_control_ctx_t *control)
             snprintf(path, sizeof(path), "/tmp/spatial_controlcmd_%u_params.bplist",
                      (unsigned)control->trace_sequence);
             spa_write_plist_path(control->params, path);
+        }
         }
         }
 #endif
@@ -9600,7 +9603,7 @@ static void spa_on_control_response(hook_control_ctx_t *control)
                  "probe103 control[%u]: <- command=%s result=%d%s response=%p",
                  (unsigned)control->trace_sequence, commandText, result, ap_status(result),
                  responseOut ? *responseOut : (void *)0);
-        if (responseOut && *responseOut) {
+        if (responseOut && *responseOut && getenv("AUDIO_DUMP_CONTROL") != NULL) {
             snprintf(path, sizeof(path), "/tmp/spatial_controlcmd_%u_response.bplist",
                      (unsigned)control->trace_sequence);
             spa_write_plist_path(*responseOut, path);

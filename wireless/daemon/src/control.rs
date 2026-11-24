@@ -254,11 +254,13 @@ impl<A: AuthProvider> ControlMachine<A> {
 
     pub fn handle(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let id = message_id(frame)?;
-        #[cfg(feature = "native-api-lab")]
-        eprintln!(
-            "[native-api-lab] control received=0x{id:04X} phase={:?}",
-            self.phase
-        );
+        if id != 0x5001 {
+            eprintln!(
+                "[iap2] rx=0x{id:04X} len={} phase={:?}",
+                frame.len(),
+                self.phase
+            );
+        }
         if self.phase == Phase::Failed {
             return Err("iAP2 control session failed; a new link generation is required".into());
         }
@@ -326,31 +328,42 @@ impl<A: AuthProvider> ControlMachine<A> {
                 self.phase = Phase::Failed;
                 Err("MFi authentication rejected by phone".into())
             }
-            (Phase::Authenticated, 0x5702) => Ok(Some(
-                AccessoryWiFiConfigurationInformation {
-                    ssid: Some(self.config.ssid.clone()),
-                    passphrase: Some(self.config.passphrase.clone()),
-                    security_type: SecurityType::WpaWpa2,
-                    channel: self.config.channel,
-                }
-                .encode(),
-            )),
+            (Phase::Authenticated, 0x5702) => {
+                eprintln!("[iap2] replying 0x5703 WiFi config (ch={})", self.config.channel);
+                Ok(Some(
+                    AccessoryWiFiConfigurationInformation {
+                        ssid: Some(self.config.ssid.clone()),
+                        passphrase: Some(self.config.passphrase.clone()),
+                        security_type: SecurityType::WpaWpa2,
+                        channel: self.config.channel,
+                    }
+                    .encode(),
+                ))
+            }
             (Phase::Authenticated, 0x4300) => {
                 let availability = CarPlayAvailability::decode(frame).map_err(|e| e.to_string())?;
                 self.wireless_available = availability
                     .wireless_attributes
                     .and_then(|wireless| wireless.available)
                     == Some(true);
+                eprintln!(
+                    "[iap2] 0x4300 CarPlayAvailability wireless_available={}",
+                    self.wireless_available
+                );
                 if !self.wireless_available {
                     return Ok(None);
                 }
                 Ok(Some(self.start_session()))
             }
             (Phase::Authenticated, 0x4E0D) => {
-                self.wireless_available = WirelessCarPlayUpdate::decode(frame)
+                let status = WirelessCarPlayUpdate::decode(frame)
                     .map_err(|e| e.to_string())?
-                    .status
-                    == WirelessCarPlayStatus::Available;
+                    .status;
+                self.wireless_available = status == WirelessCarPlayStatus::Available;
+                eprintln!(
+                    "[iap2] 0x4E0D WirelessCarPlayUpdate status={status:?} available={}",
+                    self.wireless_available
+                );
                 Ok(None)
             }
             (_, 0x5702 | 0x4300) => {

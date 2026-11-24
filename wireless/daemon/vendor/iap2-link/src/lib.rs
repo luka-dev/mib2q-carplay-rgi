@@ -222,7 +222,7 @@ impl LinkEngine {
             state: LinkState::Idle,
             lsp: LinkSynchronizationPayload {
                 max_outgoing: cfg.max_outgoing,
-                max_len: 65535,
+                max_len: 4096,
                 retransmission_timeout: if z { 0 } else { 4000 },
                 ack_timeout: if z { 0 } else { cfg.ack_timeout_ms },
                 max_retransmissions: if z { 0 } else { 4 },

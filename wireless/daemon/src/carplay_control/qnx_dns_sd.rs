@@ -236,6 +236,9 @@ unsafe extern "C" fn browse_callback(
         )
     };
     if let (Ok(name), Ok(service_type), Ok(domain)) = fields {
+        eprintln!(
+            "[carplay-control] browse hit name={name} type={service_type} domain={domain} if={interface}"
+        );
         let item = (name.into(), service_type.into(), domain.into(), interface);
         if result.seen.insert(item.clone()) {
             result.hits.push_back(item);
@@ -272,12 +275,23 @@ unsafe extern "C" fn resolve_callback(
     };
     result.error = error;
     result.done = true;
-    if txt.is_null()
-        || !super::txt_matches_peer(
-            unsafe { std::slice::from_raw_parts(txt, txt_len as usize) },
-            &result.expected,
-        )
-    {
+    let txt_slice = if txt.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(txt, txt_len as usize) }
+    };
+    if txt.is_null() || !super::txt_matches_peer(txt_slice, &result.expected) {
+        let host_s = if host.is_null() {
+            "<null>"
+        } else {
+            unsafe { CStr::from_ptr(host) }.to_str().unwrap_or("<utf8>")
+        };
+        eprintln!(
+            "[carplay-control] resolve txt mismatch host={host_s} port={} if={interface} expected={} txt={:?}",
+            u16::from_be(port),
+            result.expected,
+            String::from_utf8_lossy(txt_slice)
+        );
         return;
     }
     if error != 0 || host.is_null() {

@@ -216,10 +216,20 @@ impl BridgeLink {
                 Event::Control(data) => self.control.push_back(data),
                 Event::FileTransfer(data) => {
                     if !self.authenticated {continue;}
-                    if data.len()>MAX_DATA || self.files.len()==32 { self.dead=true; }
-                    else { self.files.push_back(data); }
+                    if data.len()>MAX_DATA {
+                        eprintln!("[iap2-link] dropping oversized FileTransfer packet len={}", data.len());
+                    } else {
+                        if self.files.len()>=32 {
+                            eprintln!("[iap2-link] FileTransfer queue full (32); evicting oldest");
+                            self.files.pop_front();
+                        }
+                        self.files.push_back(data);
+                    }
                 }
-                Event::Dead { .. } => self.dead = true,
+                Event::Dead { reason } => {
+                    eprintln!("[iap2-link] dead: {:?}", reason);
+                    self.dead = true;
+                }
                 _ => {}
             }
         }
@@ -503,8 +513,20 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                         None
                     };
                     #[cfg(target_os = "nto")]
-                    if frame.kind == TYPE_DATA && frame.data == iap2_link::IAP2_MARKER {
-                        eprintln!("[bridge] iAP2 marker received from RFCOMM");
+                    match frame.kind {
+                        TYPE_CONNECTED => eprintln!(
+                            "[bridge] RFCOMM connected gen={} peer={:?}",
+                            frame.generation,
+                            peer.as_ref().map(|p| p.key.as_str())
+                        ),
+                        TYPE_DISCONNECTED => eprintln!(
+                            "[bridge] RFCOMM disconnected gen={}",
+                            frame.generation
+                        ),
+                        TYPE_DATA if frame.data == iap2_link::IAP2_MARKER => {
+                            eprintln!("[bridge] iAP2 marker received from RFCOMM");
+                        }
+                        _ => {}
                     }
                     link.handle(frame, time_ms());
                     if link.generation() != old_generation {
@@ -564,6 +586,16 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
         while let Some((generation, phase)) = receiver.try_phase() {
             if recovery.observe(generation, phase, time_ms()) {
                 eprintln!("[wireless-recovery] generation {generation}: {phase:?}");
+                #[cfg(target_os = "nto")]
+                connector.reset();
+            } else if link.generation().is_none()
+                && matches!(
+                    phase,
+                    receiver_control::ReceiverPhase::Streaming
+                        | receiver_control::ReceiverPhase::Waiting
+                )
+            {
+                lost_link.cancel_probe();
                 #[cfg(target_os = "nto")]
                 connector.reset();
             } else if link.generation().is_none()

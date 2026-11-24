@@ -373,14 +373,18 @@ patch_pf() {
         need_widen=1
         grep -q ' 6030:6032,' "$src" && need_widen=0
         need_wlan=0
+        need_wlan_q=0
         if [ "${WIRELESS_ACTIVE:-0}" = 1 ]; then
             if ! grep -q 'Wireless CarPlay on the local access point' "$src" &&
                grep -q '^# WLAN to WLAN traffic$' "$src" &&
                grep -q '^block in quick on \$wlan_if from any to (\$wlan_if)$' "$src"; then
                 need_wlan=1
+            elif grep -q 'Wireless CarPlay on the local access point' "$src" &&
+                 grep -q 'port { 5000:5001, 5010,.*queue(med_out, med_ack)' "$src"; then
+                need_wlan_q=1
             fi
         fi
-        if [ "$need_widen" = 0 ] && [ "$need_wlan" = 0 ]; then
+        if [ "$need_widen" = 0 ] && [ "$need_wlan" = 0 ] && [ "$need_wlan_q" = 0 ]; then
             echo "  pf $profile already up to date"
             continue
         fi
@@ -393,14 +397,21 @@ patch_pf() {
                     done ;;
                 esac
             fi
+            if [ "$need_wlan_q" = 1 ]; then
+                case $line in
+                    'pass in quick on $wlan_if proto tcp from any to ($wlan_if) port { 5000:5001,'*'queue(med_out, med_ack)'|\
+                    'pass in quick on $wlan_if proto udp from any to ($wlan_if) port { 5001, 5020,'*'queue(med_out, med_ack)')
+                        line=${line%'queue(med_out, med_ack)'}'queue(audio_out, audio_ack)' ;;
+                esac
+            fi
             if [ "$need_wlan" = 1 ] && [ "$line" = '# WLAN to WLAN traffic' ]; then
                 wlan_hits=$((wlan_hits+1))
                 cat <<'PFWLAN' >> "$tmp"
 # Wireless CarPlay on the local access point (adapted from MH2p PF)
 pass in quick on $wlan_if inet proto udp from any to 224.0.0.251 port 5353
 pass in quick on $wlan_if inet6 proto udp from any to FF02::FB port 5353
-pass in quick on $wlan_if proto tcp from any to ($wlan_if) port { 5000:5001, 5010, 6000:6001, 6030:6032, 6100, 6200, 7000:7001, 7100 } keep state allow-opts queue(med_out, med_ack)
-pass in quick on $wlan_if proto udp from any to ($wlan_if) port { 5001, 5020, 5353, 6000:6003, 6010:6011, 6020:6021, 7010:7011, 7070:7071 } keep state allow-opts queue(med_out, med_ack)
+pass in quick on $wlan_if proto tcp from any to ($wlan_if) port { 5000:5001, 5010, 6000:6001, 6030:6032, 6100, 6200, 7000:7001, 7100 } keep state allow-opts queue(audio_out, audio_ack)
+pass in quick on $wlan_if proto udp from any to ($wlan_if) port { 5001, 5020, 5353, 6000:6003, 6010:6011, 6020:6021, 7010:7011, 7070:7071 } keep state allow-opts queue(audio_out, audio_ack)
 
 PFWLAN
             fi

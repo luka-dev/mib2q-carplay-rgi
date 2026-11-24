@@ -44,7 +44,13 @@ int mhi2q_now_playing_capture(void *manager) {
 }
 int mhi2q_now_playing_submit(const uint8_t *frame,size_t length) {
     struct np_update update;
-    if(np_decode(frame,length,&update))return -1;
+    if(np_decode_live(frame,length,&update)) {
+        fprintf(stderr,"[dio-si] Now Playing decode failed len=%u head=%02x%02x%02x%02x%02x%02x\n",
+                (unsigned)length,
+                length>0?frame[0]:0,length>1?frame[1]:0,length>2?frame[2]:0,
+                length>3?frame[3]:0,length>4?frame[4]:0,length>5?frame[5]:0);
+        return -1;
+    }
     typedef void (*ctor_fn)(void *);
     typedef void (*set_fn)(void *,const char *,int,unsigned,int);
     ctor_fn ctor=(ctor_fn)dlsym(RTLD_DEFAULT,"_ZN4util14UnicodeString8C1Ev");

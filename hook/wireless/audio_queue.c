@@ -8,7 +8,7 @@ struct au { uint32_t timestamp; unsigned length; uint8_t data[CP_AUDIO_AU_MAX]; 
 struct cp_audio_queue {
     cp_audio_codec *codec;
     cp_audio_geometry geometry;
-    unsigned count, latency_ms, started, have_input;
+    unsigned count, latency_ms, started, have_input, empty_frames;
     uint64_t deadline;
     uint32_t cursor, input_end;
     unsigned pcm_frames, pcm_offset;
@@ -37,7 +37,7 @@ void cp_audio_queue_destroy(cp_audio_queue *q)
 void cp_audio_queue_reset(cp_audio_queue *q)
 {
     if (!q) return;
-    q->count=q->started=q->have_input=q->pcm_frames=q->pcm_offset=0;
+    q->count=q->started=q->have_input=q->empty_frames=q->pcm_frames=q->pcm_offset=0;
     q->deadline=0;
     cp_audio_codec_reset(q->codec);
 }
@@ -80,6 +80,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
         if (!q->count || now<q->deadline) return 0;
         q->cursor=q->au[q->order[0]].timestamp;
         q->started=1;
+        q->empty_frames=0;
     }
     while (remaining) {
         unsigned n;
@@ -98,11 +99,19 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             memcpy(out,q->pcm+q->pcm_offset*channels,n*channels*sizeof(*out));
             q->pcm_offset+=n; q->cursor+=n;
         } else if (!q->count) {
-            /* Rebuffer without letting silence advance the source timeline. */
-            q->started=0; q->deadline=0; return 0;
+            /* Ride out transient Wi-Fi jitter with silence for this read rather
+             * than stalling a full latency_ms rebuffer on a single late packet.
+             * Drop back to rebuffer only after 200ms of sustained emptiness. */
+            q->cursor+=(uint32_t)remaining;
+            q->empty_frames+=(unsigned)remaining;
+            if (q->empty_frames >= q->geometry.rate / 5u) {
+                q->started=0; q->deadline=0; q->empty_frames=0;
+            }
+            return 0;
         } else {
             struct au *a=&q->au[q->order[0]];
             unsigned frames=0;
+            q->empty_frames=0;
             /* Never feed a retransmitted/overlapping AU to a predictive
              * decoder after a later source timestamp. */
             if(q->have_input && distance(a->timestamp,q->input_end)<0) { pop(q);continue; }

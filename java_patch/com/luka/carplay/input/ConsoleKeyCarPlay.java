@@ -44,6 +44,7 @@ public final class ConsoleKeyCarPlay {
 
     public static void install(IFrameworkAccess fw) {
         if (fw == null) return;
+        int wrapped = 0;
         synchronized (LOCK) {
             for (int i = 0; i < MODEL.length; i++) {
                 try {
@@ -51,13 +52,15 @@ public final class ConsoleKeyCarPlay {
                     if (!(model instanceof ButtonModel)) continue;
                     ButtonModel bm = (ButtonModel) model;
                     ButtonListener stock = RgiButtonAccess.getListener(bm);
-                    if (stock instanceof Wrapper) { installed[i] = (Wrapper) stock; continue; }
+                    if (stock instanceof Wrapper) { installed[i] = (Wrapper) stock; wrapped++; continue; }
                     Wrapper w = new Wrapper(stock, SCREEN[i], fw);
                     bm.setButtonListener(w);
                     installed[i] = w;
+                    wrapped++;
                 } catch (Throwable t) { Log.w(TAG, "wrap " + MODEL[i] + " failed: " + t); }
             }
         }
+        Log.i(TAG, "installed " + wrapped + "/" + MODEL.length + " button wrappers");
     }
 
     public static void uninstall(IFrameworkAccess fw) {

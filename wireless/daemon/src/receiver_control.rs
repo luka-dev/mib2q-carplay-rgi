@@ -494,6 +494,7 @@ impl ReceiverWorker {
                         match lease.control.semantic(generation,0,frame) {
                             Ok(())=>semantic_ready=true,
                             Err(error) if error.kind()==io::ErrorKind::Unsupported=>{},
+                            Err(error) if lease.active.is_none() && error.kind()==io::ErrorKind::InvalidData=>{},
                             Err(error)=>eprintln!("[receiver-control] semantic begin rejected: {error}"),
                         }
                     }
@@ -506,10 +507,13 @@ impl ReceiverWorker {
                                 }
                             }
                         }
-                        if semantic_polled.elapsed()>=Duration::from_millis(100) {
+                        if semantic_polled.elapsed()>=Duration::from_millis(250) {
                             semantic_polled=std::time::Instant::now();
                             match lease.control.semantic_outgoing(generation) {
-                                Ok(Some(frame))=> {if outgoing_tx.try_send((generation,worker_epoch.load(Ordering::Acquire),frame)).is_err(){semantic_ready=false;}},
+                                Ok(Some(frame))=> {
+                                    if outgoing_tx.try_send((generation,worker_epoch.load(Ordering::Acquire),frame)).is_err(){semantic_ready=false;}
+                                    else { semantic_polled = std::time::Instant::now() - Duration::from_millis(250); }
+                                },
                                 Ok(None)=>{},Err(error)=>eprintln!("[receiver-control] semantic poll rejected: {error}"),
                             }
                         }
@@ -522,7 +526,7 @@ impl ReceiverWorker {
                         }
                     }
                 } }
-                if polled.elapsed() >= Duration::from_secs(1) {
+                if polled.elapsed() >= Duration::from_secs(2) {
                     match lease.control.poll() {
                         Ok(phase) => {
                             if matches!(phase, ReceiverPhase::Ended | ReceiverPhase::Restarted) {
