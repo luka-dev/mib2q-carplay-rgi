@@ -37,6 +37,7 @@ struct RfEvent {
 };
 struct RfChannel { u8 bytes[0xB0]; } __attribute__((aligned(4)));
 struct RfPacket { u8 bytes[0x64]; } __attribute__((aligned(4)));
+struct CmgrHandler { u8 bytes[124]; } __attribute__((aligned(4)));
 struct SdpAttribute { u16 id, length; const u8 *value; u16 cache, reserved; };
 struct SdpRecord { u8 bytes[0x24]; } __attribute__((aligned(4)));
 struct BridgeFrame { u8 type, reserved; u16 length; u32 generation; u8 data[MAX_DATA]; };
@@ -70,11 +71,17 @@ struct GraftState {
     volatile u32 diag_lock, diag_read, diag_write, diag_count, diag_dropped;
     volatile u32 open_accepts, open_rejects, connects, disconnects, late_disconnects;
     struct DiagEvent diag[DIAG_SLOTS];
+    /* Blue SDK CMGR handler holding an official ACL refcount on remDev->linkHandlers
+     * while iAP2 RFCOMM ch 3 is active, so disconnecting HFP/A2DP/PBAP never tears
+     * down the Bluetooth ACL mid-handshake (OEM CarPlay-only BT stub). */
+    struct CmgrHandler cmgr;
+    volatile u32 cmgr_registered, cmgr_held;
 };
 
 typedef char check_event_size[(sizeof(struct RfEvent) == 16) ? 1 : -1];
 typedef char check_attr_size[(sizeof(struct SdpAttribute) == 12) ? 1 : -1];
 typedef char check_record_size[(sizeof(struct SdpRecord) == 0x24) ? 1 : -1];
+typedef char check_cmgr_size[(sizeof(struct CmgrHandler) == 124) ? 1 : -1];
 typedef char check_state_size[(sizeof(struct GraftState) <= STATE_BYTES - 4u) ? 1 : -1];
 typedef char check_packet_align[(__builtin_offsetof(struct GraftState, tx_packet) % 4 == 0) ? 1 : -1];
 typedef char check_granted_offset[(__builtin_offsetof(struct GraftState, granted_channel) == 0x30) ? 1 : -1];
@@ -95,6 +102,13 @@ typedef char check_granted_offset[(__builtin_offsetof(struct GraftState, granted
 #define RF_SEND ((int (*)(void *,void *))0x277378u)
 #define RF_MAX_PAYLOAD ((int (*)(void *))0x2771F4u)
 #define RF_CREDIT ((int (*)(void *,int))0x2772DCu)
+/* Verified Blue SDK CMGR API in pinned btstack (154c1782...):
+ * CMGR_RegisterHandler(CmgrHandler*, cb) @ 0x2436F4 (sizeof=124),
+ * CMGR_CreateDataLink(CmgrHandler*, addr6) @ 0x2436AC,
+ * CMGR_RemoveDataLink(CmgrHandler*) @ 0x2432E0. */
+#define CMGR_REGISTER ((int (*)(void *,void *))0x2436F4u)
+#define CMGR_CREATE_LINK ((int (*)(void *,const u8 *))0x2436ACu)
+#define CMGR_REMOVE_LINK ((int (*)(void *))0x2432E0u)
 #define PTHREAD_CREATE ((int (*)(u32 *,const void *,void *(*)(void *),void *))0x1173FCu)
 #define SOCKET ((int (*)(int,int,int))0x117618u)
 #define CONNECT ((int (*)(int,const void *,unsigned))0x117660u)
@@ -233,6 +247,29 @@ static int queue_push(struct GraftState *s, u8 type, u32 generation,
     return 1;
 }
 
+static void graft_cmgr_callback(void *handler, u8 event, int status) {
+    (void)handler; (void)status;
+    /* CMEVENT_DATA_LINK_DIS (2): remote ACL dropped; clear hold flag. */
+    if (event == 2u) {
+        __atomic_store_n(&ST->cmgr_held, 0u, __ATOMIC_RELEASE);
+    }
+}
+
+static void graft_hold_acl(struct GraftState *s, const u8 peer[6]) {
+    if (!__atomic_load_n(&s->cmgr_registered, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_exchange_n(&s->cmgr_held, 1u, __ATOMIC_ACQ_REL)) return;
+    int rc = CMGR_CREATE_LINK(&s->cmgr, peer);
+    if (rc != 0 && rc != 2) {
+        __atomic_store_n(&s->cmgr_held, 0u, __ATOMIC_RELEASE);
+    }
+}
+
+static void graft_release_acl(struct GraftState *s) {
+    if (!__atomic_load_n(&s->cmgr_registered, __ATOMIC_ACQUIRE)) return;
+    if (!__atomic_exchange_n(&s->cmgr_held, 0u, __ATOMIC_ACQ_REL)) return;
+    (void)CMGR_REMOVE_LINK(&s->cmgr);
+}
+
 void graft_rf_callback(void *channel, const struct RfEvent *event) {
     struct GraftState *s = ST;
     if (!event || channel != &s->channel) return;
@@ -241,6 +278,11 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         u32 overflow = __atomic_load_n(&s->overflow, __ATOMIC_ACQUIRE);
         int ready = bridge && !overflow;
         int result = RF_ACCEPT(channel, ready);
+        if (ready && (result == 0 || result == 2) && event->data != 0) {
+            u8 peer[6];
+            bytes_copy(peer, (const u8 *)event->data + 13, 6);
+            graft_hold_acl(s, peer);
+        }
         u32 count = __atomic_add_fetch(ready ? &s->open_accepts : &s->open_rejects,
                                        1u, __ATOMIC_RELAXED);
         if (ready || diag_sparse(count))
@@ -265,6 +307,7 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         u8 peer[6]; int peer_valid = s->peer_valid;
         if (peer_valid) bytes_copy(peer, s->peer_address, 6);
         guard_unlock(s);
+        if (peer_valid) graft_hold_acl(s, peer);
         (void)__atomic_add_fetch(&s->connects, 1u, __ATOMIC_RELAXED);
         diag_push(s, DIAG_CONNECTED, (u8)queued, 0, generation, 0, peer_valid ? peer : 0);
         return;
@@ -273,6 +316,7 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         guard_lock(s);
         if (!s->connected) {
             guard_unlock(s);
+            graft_release_acl(s);
             /* Counted for the state probe; a duplicate is not worth a line. */
             (void)__atomic_add_fetch(&s->late_disconnects, 1u, __ATOMIC_RELAXED);
             return;
@@ -285,6 +329,7 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         if (!queued)
             __atomic_store_n(&s->overflow, 1u, __ATOMIC_RELEASE);
         guard_unlock(s);
+        graft_release_acl(s);
         (void)__atomic_add_fetch(&s->disconnects, 1u, __ATOMIC_RELAXED);
         diag_push(s, DIAG_DISCONNECTED, (u8)queued, event->status, previous,
                   ((u32)event->detail << 8) | event->reason, 0);
@@ -650,13 +695,20 @@ void graft_init(void) {
                     "[cp-graft] init FAILED: worker thread; registration removed");
     } else {
         s->status = 0;
+        u32 cmgr_ok = 0;
+#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
+        if (CMGR_REGISTER(&s->cmgr, (void *)graft_cmgr_callback) == 0) {
+            __atomic_store_n(&s->cmgr_registered, 1u, __ATOMIC_RELEASE);
+            cmgr_ok = 1;
+        }
+#endif
         __atomic_store_n(&s->discovery_ready, 1u, __ATOMIC_RELEASE);
         /* SDP_ADD queued its EIR refreshes before discovery_ready became
          * visible. Request one more refresh after complete registration. */
         int eir = EIR_REQUEST();
         (void)SLOGF(SLOG_CODE, SLOG_INFO,
-                    "[cp-graft] init ok: rfcomm channel=%u, iAP+CarPlay SDP records added, EIR refresh rc=%d",
-                    s->granted_channel, eir);
+                    "[cp-graft] init ok: rfcomm channel=%u, iAP+CarPlay SDP records added, cmgr=%u, EIR refresh rc=%d",
+                    s->granted_channel, cmgr_ok, eir);
 #ifdef MHI2Q_GRAFT_QEMU_SYNTHETIC
         /* Disposable QEMU build only: drive the real callback and socket
          * worker without claiming a Blue SDK or phone connection. */

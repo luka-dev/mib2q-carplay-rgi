@@ -9,10 +9,14 @@
  *   - Immediately rejects/disconnects A2DP/AVRCP, PBAP (ADRDL), MAP/MAP2,
  *     SIMAP, and HEADSET profiles so stock BT audio never steals focus or
  *     races Wireless CarPlay.
- *   - Protects next-morning Bluetooth ACL wake-up: keeps HFP ONLY as Blue SDK's
- *     bare BT ACL anchor during the ~3-4 s iAP2 RFCOMM bootstrap (0x5703 ->
- *     0x4300 -> 0x4301), then rejects/disconnects HFP immediately once CarPlay
- *     activates (CarPlayApp.onActivate() -> onCarPlayActivated()).
+ *   - Protects next-morning Bluetooth ACL wake-up while acting as an OEM BT-stub
+ *     (zero BT profiles, including HFP, even when CarPlay is not active):
+ *       * Once iAP2 RFCOMM ch 3 opens (/tmp/carplay_rfcomm_active), btstack's
+ *         graft holds a Blue SDK CMGR ACL reference (CMGR_CreateDataLink), so
+ *         HFP is disconnected immediately (~0.5-0.8 s) WITHOUT dropping the ACL.
+ *       * If RFCOMM does not open within 2.5 s (e.g. CarPlay inactive/off), HFP
+ *         is still disconnected and immediate retries are rejected for 30 s so
+ *         a CarPlay-registered phone stays strictly without HFP/A2DP/PBAP.
  *   - Unblocks Bluetooth completely (never blocks) for:
  *       * non-CarPlay phones (passengers, work phones not in known=/last_used=)
  *       * phones in denied=
@@ -37,6 +41,8 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
+import java.util.Timer;
+import java.util.TimerTask;
 import org.dsi.ifc.bluetooth.DSIBluetooth;
 import org.dsi.ifc.bluetooth.DSIBluetoothListener;
 import org.dsi.ifc.bluetooth.DiscoveredDevice;
@@ -59,6 +65,8 @@ public final class CarPlayBtProfileGuard {
     public static final String DEFAULT_FALLBACK_PATH = "/tmp/carplay_bt_fallback";
     public static final String DEFAULT_RFCOMM_PATH = "/tmp/carplay_rfcomm_active";
 
+    public static final long HFP_BOOTSTRAP_GRACE_MS = 2500L;
+    public static final long HFP_GRACE_REARM_MS = 30000L;
     public static final long DISCONNECT_THROTTLE_MS = 3000L;
 
     private static final int[] WATCHED_ATTRS = new int[]{
@@ -123,6 +131,8 @@ public final class CarPlayBtProfileGuard {
     private static volatile String rfcommActiveMac = null;
 
     private static final Map lastDisconnectMs = new HashMap();
+    private static final Map hfpFirstSeenMs = new HashMap();
+    private static Timer graceTimer;
     private static volatile int carPlayActiveOverride = -1; /* -1 = use CarPlayApp.isActive(), 0/1 = test */
 
     private CarPlayBtProfileGuard() {}
@@ -160,6 +170,7 @@ public final class CarPlayBtProfileGuard {
             fallbackMacs.clear();
             rfcommActiveMac = null;
             lastDisconnectMs.clear();
+            hfpFirstSeenMs.clear();
             cachedDevices = null;
             carPlayActiveOverride = -1;
         }
@@ -271,6 +282,10 @@ public final class CarPlayBtProfileGuard {
         activeDsi = null;
         activeListener = null;
         cachedDevices = null;
+        if (graceTimer != null) {
+            try { graceTimer.cancel(); } catch (Throwable t) { /* ignore */ }
+            graceTimer = null;
+        }
     }
 
     /** Convert SI/btstack SDK-order key ("bt:06:05:04:03:02:01") to canonical
@@ -474,6 +489,44 @@ public final class CarPlayBtProfileGuard {
         }
     }
 
+    private static boolean isRfcommActiveLocked(String normMac) {
+        return normMac != null && normMac.equals(rfcommActiveMac);
+    }
+
+    private static boolean hfpGraceElapsedLocked(String normMac, long nowMs) {
+        Long first = (Long) hfpFirstSeenMs.get(normMac);
+        if (first == null || (nowMs - first.longValue()) > HFP_GRACE_REARM_MS) {
+            hfpFirstSeenMs.put(normMac, new Long(nowMs));
+            return false;
+        }
+        return (nowMs - first.longValue()) >= HFP_BOOTSTRAP_GRACE_MS;
+    }
+
+    private static void scheduleRecheckLocked(final DSIBluetooth dsi, long delayMs) {
+        if (dsi == null || dsi != activeDsi) return;
+        try {
+            if (graceTimer == null) {
+                graceTimer = new Timer(true);
+            }
+            graceTimer.schedule(new TimerTask() {
+                public void run() {
+                    TrustedDevice[] devs;
+                    DSIBluetooth cur;
+                    synchronized (LOCK) {
+                        cur = activeDsi;
+                        devs = cachedDevices;
+                        rfcommMtime = Long.MIN_VALUE;
+                    }
+                    if (cur == dsi && devs != null) {
+                        handleTrustedDevices(cur, devs, 1, System.currentTimeMillis());
+                    }
+                }
+            }, delayMs);
+        } catch (Throwable t) {
+            /* ignore timer scheduling failure */
+        }
+    }
+
     /** Public/testable handler for ATTR_INCOMINGSERVICEREQUEST. */
     public static void handleIncomingServiceRequest(DSIBluetooth dsi, RequestIncomingService req,
                                                     int validFlag, long nowMs) {
@@ -489,12 +542,16 @@ public final class CarPlayBtProfileGuard {
             if ((svc & IMMEDIATE_BLOCK_MASK) != 0) {
                 blockNow = true;
             } else if ((svc & HFP_MASK) != 0) {
-                /* Blue SDK tears down the BT ACL (killing grafted RFCOMM ch 3 mid-iAP2
-                 * handshake) if HFP is disconnected before CarPlay actually starts.
-                 * Keep HFP as the bare ACL anchor during bootstrap, then reject and
-                 * disconnect HFP immediately once CarPlay is active. */
-                if (isCarPlaySessionActive()) {
+                /* btstack graft holds Blue SDK CMGR ACL refcount once RFCOMM ch 3
+                 * opens, so HFP can be rejected immediately on RFCOMM active, CarPlay
+                 * active, or once the 2.5 s bootstrap window has elapsed (OEM BT-stub). */
+                if (isCarPlaySessionActive()
+                        || isRfcommActiveLocked(norm)
+                        || hfpGraceElapsedLocked(norm, nowMs)) {
                     blockNow = true;
+                } else {
+                    scheduleRecheckLocked(dsi, 800L);
+                    scheduleRecheckLocked(dsi, HFP_BOOTSTRAP_GRACE_MS + 150L);
                 }
             }
         }
@@ -522,7 +579,10 @@ public final class CarPlayBtProfileGuard {
                 String rawAddr = d.getDeviceAddress();
                 String norm = normalizeCanonicalMac(rawAddr);
                 if (norm == null) continue;
-                if (!isBlockedDeviceLocked(norm)) continue;
+                if (!isBlockedDeviceLocked(norm)) {
+                    hfpFirstSeenMs.remove(norm);
+                    continue;
+                }
                 int active = d.getActiveServiceTypes();
                 /* Always block A2DP/AVRCP, PBAP (contacts), MAP, SIMAP, HEADSET immediately
                  * so a CarPlay-paired phone never syncs contacts or steals BT media. */
@@ -535,15 +595,26 @@ public final class CarPlayBtProfileGuard {
                         }
                     }
                 }
-                /* Disconnect HFP only once CarPlay is active; prior to CarPlay activation
-                 * HFP holds Blue SDK's ACL open so RFCOMM ch 3 completes 0x5703->0x4300->0x4301. */
+                /* HFP OEM-stub policy:
+                 * - Disconnect immediately once RFCOMM ch 3 is active (btstack graft holds
+                 *   CMGR ACL refcount) or CarPlay is active.
+                 * - Otherwise allow at most 2.5 s for iPhone SDP -> RFCOMM ch 3, then cut HFP
+                 *   so the phone stays strictly without BT profiles even when CarPlay is off. */
                 int hfp = active & HFP_MASK;
-                if (hfp != 0 && cpActive) {
-                    for (int b = 0; b < HFP_BITS.length; b++) {
-                        int bit = HFP_BITS[b];
-                        if ((hfp & bit) != 0 && shouldSendDisconnectLocked(norm, bit, nowMs)) {
-                            disconnectQuietly(dsi, rawAddr, norm, bit);
+                if (hfp != 0) {
+                    boolean canDropHfp = cpActive
+                        || isRfcommActiveLocked(norm)
+                        || hfpGraceElapsedLocked(norm, nowMs);
+                    if (canDropHfp) {
+                        for (int b = 0; b < HFP_BITS.length; b++) {
+                            int bit = HFP_BITS[b];
+                            if ((hfp & bit) != 0 && shouldSendDisconnectLocked(norm, bit, nowMs)) {
+                                disconnectQuietly(dsi, rawAddr, norm, bit);
+                            }
                         }
+                    } else {
+                        scheduleRecheckLocked(dsi, 800L);
+                        scheduleRecheckLocked(dsi, HFP_BOOTSTRAP_GRACE_MS + 150L);
                     }
                 }
             }
