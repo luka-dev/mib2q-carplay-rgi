@@ -65,7 +65,7 @@ static void fill(struct si_reply *r, struct phone *p) {
     r->si_epoch=control.epoch; r->app=control.native.app;
     r->app_state=control.native.state; r->active_device=control.native.device;
     r->wired_release=control.wired_release;
-    r->wired_active=control.wired_device && !control.wired_draining;
+    r->wired_active=(control.wired_pending!=0) || (control.wired_device && !control.wired_draining);
     if (p) {
         r->device_id=p->id; r->session_generation=p->session;
         r->child_pid=p->child; r->present=(uint32_t)p->present;

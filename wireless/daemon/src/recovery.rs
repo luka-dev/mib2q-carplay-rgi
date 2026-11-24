@@ -551,7 +551,10 @@ enum Stage {
     AwaitingMedia,
     Streaming,
     Draining,
+    /// Temporarily preempted by another SI owner (e.g. wired USB CarPlay).
     Blocked,
+    /// Explicitly refused by SI policy (SI_DENIED); never auto-resumes.
+    Denied,
     AwaitPeer,
 }
 
@@ -722,11 +725,14 @@ impl Recovery {
         self.due = now.saturating_add(RFCOMM_PROBE_RETRY_MS);
     }
     /// SI released the wired session while this authenticated RFCOMM link was
-    /// waiting (its START was refused as busy). The phone holds no AP
-    /// credentials yet, so no DNS-SD probe can succeed: hand back the gated
-    /// start reply and admit it again now.
+    /// waiting (either its START was refused as busy -> AwaitPeer, or its live
+    /// wireless session was preempted by USB -> Blocked). Hand back the gated
+    /// start reply and admit it again now; explicit policy Denied stays refused.
     pub fn wired_released(&mut self, generation: u32, available: bool) -> Option<Vec<u8>> {
-        if self.generation != Some(generation) || self.stage != Stage::AwaitPeer || !available {
+        if self.generation != Some(generation)
+            || !matches!(self.stage, Stage::AwaitPeer | Stage::Blocked)
+            || !available
+        {
             return None;
         }
         let reply = self.template.clone()?;
@@ -739,7 +745,7 @@ impl Recovery {
         if self.generation != Some(generation) {
             return;
         }
-        self.stage = Stage::Blocked;
+        self.stage = Stage::Denied;
         self.probing = false;
     }
     #[cfg(target_os = "nto")]
@@ -925,10 +931,15 @@ mod tests {
         r.started(4, true, 3_000);
         r.observe(4, ReceiverPhase::Streaming, 3_100);
         assert_eq!(r.wired_released(4, true), None); // Never restarts live media.
+        // USB preempted live wireless session while RFCOMM remained open -> Stage::Blocked.
+        assert!(r.observe(4, ReceiverPhase::Blocked, 4_000));
+        // Once USB unplugs, wired_released must re-admit from Stage::Blocked!
+        assert_eq!(r.wired_released(4, true), Some(vec![9]));
+        assert_eq!(r.wired_released(4, true), None);
         r.reset(Some(6));
         assert!(r.offer(6, vec![1]));
         r.denied(6);
-        assert_eq!(r.wired_released(6, true), None); // Policy denial stays blocked.
+        assert_eq!(r.wired_released(6, true), None); // Explicit policy denial stays refused.
     }
     #[test]
     fn wired_release_arms_bounded_probes_and_rearms_after_exhaustion() {

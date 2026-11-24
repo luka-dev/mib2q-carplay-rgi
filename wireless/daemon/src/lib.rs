@@ -820,8 +820,10 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
             }
         }
         let available = machine.as_ref().is_some_and(|m| m.wireless_available());
-        // 3x15s Stage::AwaitingMedia connect retry watchdog on live RFCOMM.
+        // 3x30s Stage::AwaitingMedia connect retry watchdog on live RFCOMM
+        // (suppressed while wired USB CarPlay owns SI).
         if let Some(gen_id) = link.generation() {
+            if !wired_active {
             match recovery.awaiting_media_tick(gen_id, now_ms, available) {
                 recovery::ConnectRetryAction::None => {}
                 recovery::ConnectRetryAction::RetryConnect(bound_reply) => {
@@ -860,6 +862,7 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                         }
                     }
                 }
+            }
             }
         } else {
             if let Some(stale_gen) = lost_link.starting_timed_out(now_ms) {
@@ -919,7 +922,10 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                 run_recovery_action(action, receiver, &mut pending_starts)?;
             }
             if rfcomm_present {
-                if let (Some(generation), Some(peer)) =
+                if wired_active {
+                    connector.reset();
+                    recovery.probe_cancelled();
+                } else if let (Some(generation), Some(peer)) =
                     (recovery.probe_due(now_ms, available), &current_peer)
                 {
                     connector.probe(config.clone(), peer.key.clone(), generation);
@@ -1548,6 +1554,35 @@ mod tests {
             .unwrap();
         assert_eq!(matched.key, "bt:16:15:14:13:12:11");
         assert_eq!(lost_link.start_succeeded(g4).unwrap().key, "bt:16:15:14:13:12:11");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn wireless_to_wired_to_wireless_roundtrip_with_live_rfcomm() {
+        let path = std::env::temp_dir().join(format!("mhi2q-rt-pol-{}.conf", std::process::id()));
+        std::fs::write(&path, "wireless=1\nauto=1\nlast_used=bt:06:05:04:03:02:01\n").unwrap();
+        let mut recovery = recovery::Recovery::default();
+        let mut lost_link = recovery::LostLinkRecovery::default();
+        recovery.reset(Some(11));
+        assert!(recovery.offer(11, vec![0x43, 0x01]));
+        recovery.started(11, true, 1_000);
+        assert!(recovery.observe(11, receiver_control::ReceiverPhase::Streaming, 1_500));
+        // USB plugged in -> SI preempts wireless -> ReceiverPhase::Blocked.
+        assert!(recovery.observe(11, receiver_control::ReceiverPhase::Blocked, 5_000));
+        assert_eq!(recovery.probe_due(20_000, true), None);
+        // USB unplugged -> wired_release immediately re-admits live RFCOMM from Blocked!
+        assert_eq!(
+            apply_wired_release(1, Some(11), true, &mut recovery, &mut lost_link, &path, 30_000),
+            RecoveryAction::RfcommStart(11, vec![0x43, 0x01])
+        );
+        // Second round-trip where policy explicitly denied -> never auto-resumed on wired_release.
+        recovery.reset(Some(12));
+        assert!(recovery.offer(12, vec![0x43, 0x01]));
+        recovery.denied(12);
+        assert_eq!(
+            apply_wired_release(2, Some(12), true, &mut recovery, &mut lost_link, &path, 40_000),
+            RecoveryAction::Nothing
+        );
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -454,6 +454,45 @@ int main(void) {
             assert(foundA && foundB);
         }
 
+        /* Verify wired_active is true immediately during wired_pending handover
+         * window (before wired dio_manager starts) and releases cleanly once exited */
+        {
+            struct si_request snap;
+            /* PhoneA is currently active wireless (device 100); keep a live child PID */
+            pm.s.app = 0; pm.s.device = 100; pm.child_alive = 1;
+            si_control_child_started(1, 1234);
+            snap = request(SI_SNAPSHOT); snap.si_epoch = 0x33445566778899AAULL; snap.daemon_epoch = 9;
+            strcpy(snap.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(snap.name, "PhoneA");
+            struct si_reply r0 = execute(&pm, &snap);
+            assert(r0.result == SI_OK && r0.wired_active == 0);
+            uint32_t rel_before = r0.wired_release;
+            /* USB phone (device 7, <100 in mock) arrives and preempts wireless while child 1234 still draining */
+            assert(si_control_before_connect(&pm, 7, 0) == 1);
+            pm.s.app = -1; pm.s.device = 0; /* wireless cancelled, child still draining -> wired_pending still set */
+            snap = request(SI_SNAPSHOT); snap.si_epoch = 0x33445566778899AAULL; snap.daemon_epoch = 9;
+            strcpy(snap.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(snap.name, "PhoneA");
+            struct si_reply r1 = execute(&pm, &snap);
+            assert(r1.result == SI_OK && r1.wired_active == 1);
+            assert(r1.wired_release == rel_before);
+            /* Wireless child exits -> tick launches wired device 7 */
+            pm.child_alive = 0;
+            si_control_tick(&pm);
+            assert(pm.s.app == 0 && pm.s.device == 7);
+            pm.child_alive = 1;
+            si_control_wired_child_started(1235);
+            snap = request(SI_SNAPSHOT); snap.si_epoch = 0x33445566778899AAULL; snap.daemon_epoch = 9;
+            strcpy(snap.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(snap.name, "PhoneA");
+            struct si_reply r2 = execute(&pm, &snap);
+            assert(r2.result == SI_OK && r2.wired_active == 1);
+            /* USB unplugged -> wired app stops and child 1235 exits -> wired_release increments */
+            pm.s.app = -1; pm.s.device = 0; pm.child_alive = 0;
+            snap = request(SI_SNAPSHOT); snap.si_epoch = 0x33445566778899AAULL; snap.daemon_epoch = 9;
+            strcpy(snap.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(snap.name, "PhoneA");
+            struct si_reply r3 = execute(&pm, &snap);
+            assert(r3.result == SI_OK && r3.wired_active == 0);
+            assert(r3.wired_release == rel_before + 1);
+        }
+
         unlink(pol_path); unlink(set_path); unlink(hfp_path);
         puts("SI Stage 1 Policy: PASS (first-connected-wins, manual handover, last_used grace, USB priority, refusals, HFP call guard, known= roster, bt_guard)");
     }
