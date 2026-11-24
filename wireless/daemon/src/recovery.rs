@@ -9,9 +9,9 @@ const LOST_LINK_BACKOFF_MS: [u64; 3] = [5_000, 10_000, 20_000];
 const COLD_START_BACKOFF_MS: [u64; 3] = [2_000, 6_000, 14_000];
 const UAP_ACTIVITY_COOLDOWN_MS: u64 = 15_000;
 pub const SYNTHETIC_START_TIMEOUT_MS: u64 = 30_000;
-/* Must fire BEFORE SI's ~20 s Waiting idle-teardown in si_control.rs so retry #2
- * resends 0x4301 + /ctrl-int/1/connect while the receiver is still alive! */
-pub const AWAITING_MEDIA_TIMEOUT_MS: u64 = 15_000;
+/* Must exceed first-time Wi-Fi join + SRP-6a 3072-bit pair-setup/verify (~15-18 s
+ * under QEMU TCG or cold iOS join) while staying under SI's 55 s idle-teardown. */
+pub const AWAITING_MEDIA_TIMEOUT_MS: u64 = 25_000;
 pub const MAX_CONNECT_ATTEMPTS: u8 = 3;
 const MAX_SI_BUSY_RETRIES: u8 = 5;
 #[cfg(any(test, target_os = "nto"))]
@@ -636,6 +636,7 @@ enum Stage {
     Dormant,
     Starting,
     AwaitingMedia,
+    Connecting,
     Streaming,
     Draining,
     /// Temporarily preempted by another SI owner (e.g. wired USB CarPlay).
@@ -789,6 +790,7 @@ impl Recovery {
             return false;
         }
         let next = match phase {
+            ReceiverPhase::Connecting => Stage::Connecting,
             ReceiverPhase::Streaming => {
                 self.connect_attempts = 0;
                 Stage::Streaming
@@ -895,7 +897,7 @@ impl Recovery {
         self.stage = Stage::Denied;
         self.probing = false;
     }
-    #[cfg(target_os = "nto")]
+    #[cfg(any(test, target_os = "nto"))]
     pub fn probe_cancelled(&mut self) {
         if self.stage == Stage::AwaitPeer {
             self.probing = false;

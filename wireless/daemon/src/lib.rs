@@ -416,7 +416,10 @@ fn complete_receiver_starts<A: control::AuthProvider>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn step_control<A: control::AuthProvider>(
+fn step_control<
+    A: control::AuthProvider,
+    #[cfg(any(test, target_os = "nto"))] O: carplay_control::ConnectorOps,
+>(
     link: &mut BridgeLink,
     tunnel: &mut iap_tunnel::TunnelServer<A>,
     machine: &mut Option<control::ControlMachine<A>>,
@@ -428,8 +431,8 @@ fn step_control<A: control::AuthProvider>(
     recovery: &mut recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
     bt_runtime: &mut recovery::BtRuntimeState,
-    #[cfg(target_os = "nto")] config: &control::Config,
-    #[cfg(target_os = "nto")] connector: &mut carplay_control::ConnectorSlot<carplay_control::QnxOps>,
+    #[cfg(any(test, target_os = "nto"))] config: &control::Config,
+    #[cfg(any(test, target_os = "nto"))] connector: &mut carplay_control::ConnectorSlot<O>,
 ) -> io::Result<()> {
     let replies = drain_control(link, machine, csm_reader, now_ms)?;
     if machine.as_mut().is_some_and(|m| m.take_wireless_refused()) {
@@ -463,13 +466,13 @@ fn step_control<A: control::AuthProvider>(
     if action.rfcomm_started {
         if let Some(peer) = current_peer.as_ref() {
             lost_link.remember(peer.clone());
-            #[cfg(target_os = "nto")]
+            #[cfg(any(test, target_os = "nto"))]
             if let Some(generation) = link.generation() {
                 connector.start(config.clone(), peer.key.clone(), generation);
             }
         }
     }
-    #[cfg(target_os = "nto")]
+    #[cfg(any(test, target_os = "nto"))]
     if let Some((generation, peer_key)) = action.synthetic_connect {
         connector.start(config.clone(), peer_key, generation);
     }
@@ -563,7 +566,8 @@ fn handle_phase_without_rfcomm(
     now_ms: u64,
 ) -> bool {
     match phase {
-        receiver_control::ReceiverPhase::Streaming => {
+        receiver_control::ReceiverPhase::Connecting
+        | receiver_control::ReceiverPhase::Streaming => {
             lost_link.cancel_probe();
             true
         }
@@ -738,9 +742,38 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
     stream: &mut S,
     time_ms: impl Fn() -> u64,
     config: &control::Config,
+    auth_factory: impl FnMut() -> A,
+    receiver: &receiver_control::ReceiverWorker,
+    tunnel_listener: Option<&std::net::TcpListener>,
+) -> io::Result<()> {
+    #[cfg(target_os = "nto")]
+    let connector = carplay_control::ConnectorSlot::default();
+    #[cfg(all(test, not(target_os = "nto")))]
+    let connector = carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default());
+    serve_stream_inner(
+        stream,
+        time_ms,
+        config,
+        auth_factory,
+        receiver,
+        tunnel_listener,
+        #[cfg(any(test, target_os = "nto"))]
+        connector,
+    )
+}
+
+fn serve_stream_inner<
+    S: Read + Write,
+    A: control::AuthProvider,
+    #[cfg(any(test, target_os = "nto"))] O: carplay_control::ConnectorOps,
+>(
+    stream: &mut S,
+    time_ms: impl Fn() -> u64,
+    config: &control::Config,
     mut auth_factory: impl FnMut() -> A,
     receiver: &receiver_control::ReceiverWorker,
     tunnel_listener: Option<&std::net::TcpListener>,
+    #[cfg(any(test, target_os = "nto"))] mut connector: carplay_control::ConnectorSlot<O>,
 ) -> io::Result<()> {
     let mut decoder = FrameDecoder::default();
     let mut link = BridgeLink::default();
@@ -766,8 +799,6 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
     // history; the cold-start arm above already covers this stream.
     while receiver.try_wired_release().is_some() {}
     while receiver.try_manual_connect().is_some() {}
-    #[cfg(target_os = "nto")]
-    let mut connector = carplay_control::ConnectorSlot::default();
     let mut buf = [0u8; 4096];
     loop {
         match stream.read(&mut buf) {
@@ -812,7 +843,7 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
                         bt_runtime.set_rfcomm_active(current_peer.as_ref().map(|p| p.key.as_str()));
                         receiver.set_peer(current_peer.clone())?;
                         pending_starts.clear();
-                        #[cfg(target_os = "nto")]
+                        #[cfg(any(test, target_os = "nto"))]
                         connector.reset();
                         machine = link
                             .generation()
@@ -831,9 +862,9 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
                         &mut recovery,
                         &mut lost_link,
                         &mut bt_runtime,
-                        #[cfg(target_os = "nto")]
+                        #[cfg(any(test, target_os = "nto"))]
                         config,
-                        #[cfg(target_os = "nto")]
+                        #[cfg(any(test, target_os = "nto"))]
                         &mut connector,
                     )?;
                 }
@@ -861,9 +892,9 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
             &mut recovery,
             &mut lost_link,
             &mut bt_runtime,
-            #[cfg(target_os = "nto")]
+            #[cfg(any(test, target_os = "nto"))]
             config,
-            #[cfg(target_os = "nto")]
+            #[cfg(any(test, target_os = "nto"))]
             &mut connector,
         )?;
         let wired_active = receiver.is_wired_active();
@@ -886,17 +917,17 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
                         }
                     }
                 }
-                #[cfg(target_os = "nto")]
+                #[cfg(any(test, target_os = "nto"))]
                 connector.reset();
             } else if link.generation().is_none()
                 && handle_phase_without_rfcomm(phase, wired_active, &mut lost_link, now_ms)
             {
-                #[cfg(target_os = "nto")]
+                #[cfg(any(test, target_os = "nto"))]
                 connector.reset();
             }
         }
         let available = machine.as_ref().is_some_and(|m| m.wireless_available());
-        // 3x15s Stage::AwaitingMedia connect retry watchdog on live RFCOMM
+        // 3x25s Stage::AwaitingMedia connect retry watchdog on live RFCOMM
         // (suppressed while wired USB CarPlay owns SI).
         if let Some(gen_id) = link.generation() {
             if !wired_active {
@@ -911,12 +942,12 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
                 recovery::ConnectRetryAction::None => {}
                 recovery::ConnectRetryAction::RetryConnect(bound_reply) => {
                     eprintln!(
-                        "[wireless-recovery] generation {gen_id} AwaitingMedia timeout (15s); retrying 0x4301 + connect"
+                        "[wireless-recovery] generation {gen_id} AwaitingMedia timeout; retrying 0x4301 + connect"
                     );
                     if link.is_normal() {
                         link.send_control(bound_reply, now_ms)?;
                     }
-                    #[cfg(target_os = "nto")]
+                    #[cfg(any(test, target_os = "nto"))]
                     if let Some(peer) = current_peer.as_ref() {
                         connector.reset();
                         connector.start(config.clone(), peer.key.clone(), gen_id);
@@ -928,18 +959,18 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
                     );
                     receiver.reset()?;
                     pending_starts.clear();
-                    #[cfg(target_os = "nto")]
+                    #[cfg(any(test, target_os = "nto"))]
                     connector.reset();
                     receiver.start(gen_id)?;
                     pending_starts.push_back((gen_id, template));
                 }
                 recovery::ConnectRetryAction::Exhausted => {
-                    #[cfg(target_os = "nto")]
+                    #[cfg(any(test, target_os = "nto"))]
                     connector.reset();
                     if let Some(peer) = current_peer.as_ref() {
                         if bt_runtime.add_fallback(&peer.key) {
                             eprintln!(
-                                "[wireless-bt] 3x15s connect retries exhausted while RFCOMM alive; unblocked BT fallback for {}",
+                                "[wireless-bt] connect retries exhausted while RFCOMM alive; unblocked BT fallback for {}",
                                 peer.key
                             );
                         }
@@ -953,20 +984,21 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
                     "[wireless-recovery] synthetic START generation {stale_gen:#x} timed out; resetting idle receiver"
                 );
                 receiver.reset()?;
-                #[cfg(target_os = "nto")]
+                #[cfg(any(test, target_os = "nto"))]
                 connector.reset();
             }
             if wired_active {
                 lost_link.cancel_probe();
                 uap_watcher.refresh_baseline(now_ms);
-                #[cfg(target_os = "nto")]
+                #[cfg(any(test, target_os = "nto"))]
                 connector.reset();
             } else if media_active {
-                /* Receiver is Waiting, Streaming, or Draining: suppress uap0/DNS-SD
-                 * discovery probes so we never spam multicast or self-cannibalize,
-                 * but NEVER reset `connector` here! While Waiting, `connector` runs
-                 * TaskMode::Connect (`GET /ctrl-int/1/connect`) to initiate AirPlay;
-                 * `handle_phase_without_rfcomm(Streaming)` resets it once media starts. */
+                /* Receiver is Waiting, Connecting, Streaming, or Draining: suppress
+                 * uap0/DNS-SD discovery probes so we never spam multicast or
+                 * self-cannibalize, but NEVER reset `connector` here! While Waiting,
+                 * `connector` runs TaskMode::Connect (`GET /ctrl-int/1/connect`) to
+                 * initiate AirPlay; `handle_phase_without_rfcomm` resets it once
+                 * Connecting or Streaming begins. */
                 lost_link.cancel_probe();
                 uap_watcher.refresh_baseline(now_ms);
             } else if uap_watcher.poll(now_ms) {
@@ -996,7 +1028,7 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
             );
             if action != RecoveryAction::Nothing {
                 // The re-admission supersedes any same-peer probe in flight.
-                #[cfg(target_os = "nto")]
+                #[cfg(any(test, target_os = "nto"))]
                 connector.reset();
             }
             run_recovery_action(action, receiver, &mut pending_starts)?;
@@ -1017,13 +1049,13 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
                 &policy_path,
                 now_ms,
             );
-            #[cfg(target_os = "nto")]
+            #[cfg(any(test, target_os = "nto"))]
             if action != RecoveryAction::Nothing || link.generation().is_none() {
                 connector.reset();
             }
             run_recovery_action(action, receiver, &mut pending_starts)?;
         }
-        #[cfg(target_os = "nto")]
+        #[cfg(any(test, target_os = "nto"))]
         {
             let rfcomm_present = link.generation().is_some();
             if rfcomm_present && !available {
@@ -1720,5 +1752,173 @@ mod tests {
         assert!(lost_link.is_synthetic(mg));
         assert_eq!(mpeers[0].key, "bt:06:05:04:03:02:01");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn cold_boot_synthetic_start_sends_connect_and_media_active_blocks_uap_spam() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+
+        #[derive(Clone, Default)]
+        struct ColdBootOps {
+            connects: Arc<AtomicUsize>,
+            probes: Arc<AtomicUsize>,
+            phase: Arc<AtomicU8>,
+        }
+        impl carplay_control::ConnectorOps for ColdBootOps {
+            fn discover(
+                &self,
+                _: &str,
+                _: Duration,
+                _: &AtomicBool,
+            ) -> Result<carplay_control::Controller, String> {
+                Ok(carplay_control::Controller {
+                    address: "127.0.0.1:7001".parse().unwrap(),
+                    host_name: "iphone.local.".into(),
+                })
+            }
+            fn reach(&self, _: &carplay_control::Controller) -> io::Result<()> {
+                self.probes.fetch_add(1, Ordering::AcqRel);
+                Ok(())
+            }
+            fn connect(
+                &self,
+                _: &carplay_control::Controller,
+                _: u64,
+                _: &str,
+                permission: &AtomicBool,
+            ) -> io::Result<u16> {
+                assert!(permission.load(Ordering::Acquire), "Connect must not be cancelled while Waiting!");
+                self.connects.fetch_add(1, Ordering::AcqRel);
+                // Simulate iPhone immediately entering AirPlay Streaming after /ctrl-int/1/connect!
+                self.phase.store(2, Ordering::Release);
+                Ok(200)
+            }
+            fn pause(&self, permission: &AtomicBool) -> bool {
+                permission.load(Ordering::Acquire)
+            }
+        }
+
+        struct ColdBootReceiver {
+            starts: Arc<AtomicUsize>,
+            phase: Arc<AtomicU8>,
+        }
+        impl receiver_control::ReceiverControl for ColdBootReceiver {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                self.starts.fetch_add(1, Ordering::AcqRel);
+                self.phase.store(1, Ordering::Release);
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                self.phase.store(0, Ordering::Release);
+                Ok(())
+            }
+            fn pairing_identity(&mut self, _: u32) -> io::Result<String> {
+                Ok("cold-boot-id".into())
+            }
+            fn poll(&mut self) -> io::Result<receiver_control::ReceiverPhase> {
+                Ok(match self.phase.load(Ordering::Acquire) {
+                    1 => receiver_control::ReceiverPhase::Waiting,
+                    2 => receiver_control::ReceiverPhase::Streaming,
+                    _ => receiver_control::ReceiverPhase::Unknown,
+                })
+            }
+        }
+
+        struct IdleBridge {
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for IdleBridge {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                Err(io::Error::from(io::ErrorKind::WouldBlock))
+            }
+        }
+        impl Write for IdleBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let policy_path = std::env::temp_dir().join(format!("mhi2q-cold-e2e-{}.conf", std::process::id()));
+        let lease_path = std::env::temp_dir().join(format!("mhi2q-cold-lease-{}.leases", std::process::id()));
+        let fb_path = std::env::temp_dir().join(format!("mhi2q-cold-fb-{}", std::process::id()));
+        let rf_path = std::env::temp_dir().join(format!("mhi2q-cold-rf-{}", std::process::id()));
+        let ready_path = std::env::temp_dir().join(format!("mhi2q-cold-ready-{}", std::process::id()));
+        std::fs::write(&policy_path, "wireless=1\nauto=1\nlast_used=bt:06:05:04:03:02:01\n").unwrap();
+        std::fs::write(&lease_path, "lease1\n").unwrap();
+        // SAFETY: isolated test env vars for unique temp paths.
+        unsafe {
+            std::env::set_var("MHI2Q_SI_POLICY_PATH", &policy_path);
+            std::env::set_var("MHI2Q_CP_DHCP_LEASES", &lease_path);
+            std::env::set_var("MHI2Q_CP_BT_FALLBACK_PATH", &fb_path);
+            std::env::set_var("MHI2Q_CP_RFCOMM_ACTIVE_PATH", &rf_path);
+            std::env::set_var("MHI2Q_CP_WIRELESS_READY_PATH", &ready_path);
+        }
+
+        let phase = Arc::new(AtomicU8::new(0));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let ops = ColdBootOps {
+            connects: Arc::new(AtomicUsize::new(0)),
+            probes: Arc::new(AtomicUsize::new(0)),
+            phase: phase.clone(),
+        };
+        let receiver = receiver_control::ReceiverWorker::new(ColdBootReceiver {
+            starts: starts.clone(),
+            phase: phase.clone(),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let connects_bg = ops.connects.clone();
+        let lease_bg = lease_path.clone();
+        let t0 = Instant::now();
+        let clock_offset = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let clock_bg = clock_offset.clone();
+
+        let driver = std::thread::spawn(move || {
+            // Advance virtual clock past COLD_START_BACKOFF_MS[0] (2s) so probe fires immediately.
+            clock_bg.store(5_000, Ordering::Release);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while connects_bg.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Now touch lease file repeatedly while Streaming + advance clock > 30s:
+            // media_active MUST suppress any new uap0 probe!
+            for step in 1..=3u64 {
+                clock_bg.store(5_000 + step * 10_000, Ordering::Release);
+                let _ = std::fs::write(&lease_bg, format!("lease-update-{step}\n"));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            stop_bg.store(true, Ordering::Release);
+        });
+
+        let mut bridge = IdleBridge { stop };
+        serve_stream_inner(
+            &mut bridge,
+            || t0.elapsed().as_millis() as u64 + clock_offset.load(Ordering::Acquire),
+            &carplay_control::testing::config(),
+            || control::UnavailableAuth,
+            &receiver,
+            None,
+            carplay_control::ConnectorSlot::new(ops.clone()),
+        )
+        .unwrap();
+        driver.join().unwrap();
+
+        assert_eq!(ops.probes.load(Ordering::Acquire), 1, "must probe exactly once (no uap0 spam while Streaming)");
+        assert_eq!(starts.load(Ordering::Acquire), 1, "must START receiver once");
+        assert_eq!(ops.connects.load(Ordering::Acquire), 1, "media_active must NOT cancel GET /ctrl-int/1/connect while Waiting!");
+
+        let _ = std::fs::remove_file(&policy_path);
+        let _ = std::fs::remove_file(&lease_path);
+        let _ = std::fs::remove_file(&fb_path);
+        let _ = std::fs::remove_file(&rf_path);
+        let _ = std::fs::remove_file(&ready_path);
     }
 }

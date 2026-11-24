@@ -32,6 +32,8 @@ pub fn is_tunnel_generation(generation: u32) -> bool {
 pub enum ReceiverPhase {
     Unknown,
     Waiting,
+    /// Authenticated encrypted AirPlay session created (pair-verify done, SETUP running).
+    Connecting,
     Streaming,
     Draining,
     Ended,
@@ -296,7 +298,8 @@ impl LoopbackReceiverControl {
                 ));
             }
             Some(match state[0] {
-                0 | 5 => ReceiverPhase::Waiting,
+                0 => ReceiverPhase::Waiting,
+                5 => ReceiverPhase::Connecting,
                 7 => ReceiverPhase::Streaming,
                 4 => ReceiverPhase::Ended,
                 _ => {
@@ -595,6 +598,7 @@ impl ReceiverWorker {
                             let is_active = matches!(
                                 phase,
                                 ReceiverPhase::Waiting
+                                    | ReceiverPhase::Connecting
                                     | ReceiverPhase::Streaming
                                     | ReceiverPhase::Draining
                             );
@@ -951,7 +955,7 @@ mod tests {
     fn status_flags_are_strict_and_generation_bound() {
         for (flags, expected) in [
             (0, Some(ReceiverPhase::Waiting)),
-            (5, Some(ReceiverPhase::Waiting)),
+            (5, Some(ReceiverPhase::Connecting)),
             (7, Some(ReceiverPhase::Streaming)),
             (4, Some(ReceiverPhase::Ended)),
             (1, None),
@@ -1308,6 +1312,7 @@ mod tests {
         let server = thread::spawn(move || {
             for (expected_op, status, obs) in [
                 (OP_START, 0u8, None),
+                (OP_STATUS, 0u8, Some(0u8)),
                 (OP_STATUS, 0u8, Some(5u8)),
                 (OP_STATUS, 0u8, Some(7u8)),
                 (OP_STATUS, 2u8, None),
@@ -1329,6 +1334,7 @@ mod tests {
         assert_eq!(client.poll().unwrap(), ReceiverPhase::Unknown);
         client.start(1).unwrap();
         assert_eq!(client.poll().unwrap(), ReceiverPhase::Waiting);
+        assert_eq!(client.poll().unwrap(), ReceiverPhase::Connecting);
         assert_eq!(client.poll().unwrap(), ReceiverPhase::Streaming);
         // BAD_REQUEST (2) after receiver process restart clears active_generation and reports Ended.
         assert_eq!(client.poll().unwrap(), ReceiverPhase::Ended);

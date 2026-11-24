@@ -80,7 +80,7 @@ int DNSServiceGetAddrInfo(DNSServiceRef *out, uint32_t flags,
                           void *context)
 {
     (void)flags;
-    if (interface == 0 || protocol != 3 || !host ||
+    if (interface == 0 || (protocol != 1 && protocol != 3) || !host ||
         strcmp(host, "iphone.local.") != 0) return EINVAL;
     return make_ref(out, 3, (void *)callback, context);
 }

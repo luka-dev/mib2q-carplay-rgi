@@ -735,10 +735,11 @@ impl ReceiverControl for SiReceiverControl {
         }
         self.receiver.check_health(binding.link)?;
         let phase = self.receiver.observe(binding.link)?;
-        /* Must exceed the daemon's 2x15s AwaitingMedia retry + bounce schedule (30s) so
-         * Retry #2 gets its full 15s window and Attempt #3 can cleanly bounce the receiver. */
+        /* Must exceed the daemon's 2x25s AwaitingMedia retry + bounce schedule (50s) so
+         * Retry #2 gets its full 25s window and Attempt #3 can cleanly bounce the receiver.
+         * Only triggers on truly idle Waiting (0), never during active AirPlay SETUP (5). */
         let startup_idle =
-            phase == ReceiverPhase::Waiting && binding.ready_at.elapsed() > Duration::from_secs(35);
+            phase == ReceiverPhase::Waiting && binding.ready_at.elapsed() > Duration::from_secs(55);
         if phase == ReceiverPhase::Ended || startup_idle {
             // Serialized idle-stop checks the context again; a newly arriving
             // media SETUP wins over the startup timeout, never forcibly drains.
