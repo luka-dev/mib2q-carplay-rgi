@@ -125,6 +125,7 @@ carplay_build_hook() {
 
     HOOK_AUDIO='"$HOOK_AUDIO"'
     HOOK_WIRELESS='"$HOOK_WIRELESS"'
+    TOUCH_CURSOR_BUILD='"${TOUCH_CURSOR_BUILD:-0}"'
     EXTRA_OBJS=""; EXTRA_CC=""
 
     if [ "$HOOK_AUDIO" = "1" ]; then
@@ -250,6 +251,11 @@ carplay_build_hook() {
         grep -vE "^(RTPJitterBuffer(Init|Read|Free|Reset|PutBusyNode)|mhi2q_wireless_iap2_receive|mhi2q_wireless_iap2_outgoing|mhi2q_wireless_iap2_nmea|HTTPServerCreate|HTTPMessageReadMessage|SocketWriteData|carplay_wireless_copy_pairing_identity|carplay_wireless_receiver_ready|carplay_wireless_receiver_control|AirPlayGetFeatures|TXTRecordSetValue|HTTPServerSetDispatchQueue|HTTPClientCreateWithSocket|AirPlayReceiverSessionScreen_SetSecurityInfo|AirPlayReceiverSessionScreen_ProcessFrames|SocketRecvFrom|sendto|close|kill|bind|CFObjectSetPropertyCString|_ZnwjRKSt9nothrow_t|_ZdlPv|AirPlayReceiverServerCreate|AirPlayReceiverServerSetDelegate|DNSServiceRegister)$" \
             /tmp/hook_exports_expected > /tmp/hook_exports_expected_nowireless
         mv /tmp/hook_exports_expected_nowireless /tmp/hook_exports_expected
+    fi
+    if [ "$TOUCH_CURSOR_BUILD" = "0" ]; then
+        grep -v "^screen_post_window$" \
+            /tmp/hook_exports_expected > /tmp/hook_exports_expected_nocursor
+        mv /tmp/hook_exports_expected_nocursor /tmp/hook_exports_expected
     fi
     $NM -D --defined-only $SO | awk "NF >= 3 { print \$3 }" | sort \
         > /tmp/hook_exports_actual

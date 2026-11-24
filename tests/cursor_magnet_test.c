@@ -113,6 +113,79 @@ int main(int argc, char **argv) {
     uint32_t wlen = cursor_magnet_encode(out, count, wire, sizeof(wire));
     assert(wlen == (uint32_t)(2 + count * 8));
 
+    /* 5b. Qualcomm 0x1000c 64x32 tiled NV12 detile + BT.601 color + odd row 14 check! */
+    {
+        const int W = 1024, H = 480;
+        const size_t y_bytes = (size_t)W * (size_t)H;            /* 240 tiles = 491520 */
+        const size_t uv_bytes = (size_t)W * 256u;                /* 128 tiles = 262144 */
+        uint8_t *y_tiled = (uint8_t *)calloc(y_bytes, 1);
+        uint8_t *uv_tiled = (uint8_t *)malloc(uv_bytes);
+        assert(y_tiled && uv_tiled);
+        memset(y_tiled, 24, y_bytes);
+        memset(uv_tiled, 128, uv_bytes);
+
+        /* Paint a vivid red button at (240..360, 120..216) and a bright pill in odd tile row 14 (y=448..472) */
+        const int ntx = W >> 6, nty = H >> 5, nbx = ntx >> 1, full_pairs = nty >> 1;
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                bool in_btn = (x >= 240 && x < 368 && y >= 120 && y < 216);
+                bool in_odd = (x >= 640 && x < 768 && y >= 448 && y < 476);
+                if (!in_btn && !in_odd) continue;
+                int tx = x >> 6, ty = y >> 5;
+                int tidx;
+                if (ty < full_pairs * 2) {
+                    int by = ty >> 1, bx = tx >> 1, lx = tx & 1, ly = ty & 1;
+                    int sub = ((bx & 1) == 0) ? ((ly << 1) | lx) : (((ly ^ 1) << 1) | lx);
+                    tidx = (by * nbx + bx) * 4 + sub;
+                } else {
+                    tidx = full_pairs * nbx * 4 + tx;
+                }
+                y_tiled[(size_t)tidx * 2048u + (size_t)(y & 31) * 64u + (size_t)(x & 63)] = in_btn ? 160u : 220u;
+                if (in_btn && (x & 1) == 0 && (y & 1) == 0) {
+                    int syu = y >> 1, txu = x >> 6, tyu = syu >> 5;
+                    int byu = tyu >> 1, bxu = txu >> 1, lxu = txu & 1, lyu = tyu & 1;
+                    int subu = ((bxu & 1) == 0) ? ((lyu << 1) | lxu) : (((lyu ^ 1) << 1) | lxu);
+                    int tidu = (byu * nbx + bxu) * 4 + subu;
+                    size_t uoff = (size_t)tidu * 2048u + (size_t)(syu & 31) * 64u + (size_t)(x & 63);
+                    uv_tiled[uoff] = 90u;      /* U low */
+                    uv_tiled[uoff + 1u] = 220u; /* V high -> red! */
+                }
+            }
+        }
+        cursor_magnet_detile_0x1000c_to_rgba128x60(y_tiled, uv_tiled, W, H, buf);
+        /* Verify red button center (x=304 -> c=38, y=168 -> r=21) has R >> B */
+        const uint8_t *p_btn = buf + (21 * CURSOR_MAGNET_W + 38) * 4;
+        assert(p_btn[0] > 230 && p_btn[2] < 120);
+        /* Verify odd tile row 14 pixel (x=704 -> c=88, y=460 -> r=57) detiled accurately */
+        const uint8_t *p_odd = buf + (57 * CURSOR_MAGNET_W + 88) * 4;
+        assert(p_odd[0] == 220 && p_odd[1] == 220 && p_odd[2] == 220);
+        /* CV detector must find the detiled red button squarely at its center (~304, ~168)! */
+        int nd = cursor_magnet_detect_rgba128x60(buf, CURSOR_MAGNET_W * 4, out, CURSOR_MAGNET_MAX_TARGETS);
+        assert(nd >= 1 && has_target_near(out, nd, 304, 168, 12));
+        free(y_tiled);
+        free(uv_tiled);
+    }
+
+    /* 5c. Static scene-switch confirmation: switching from screen A to static screen B
+     *     publishes screen B on the very next scan even though hash doesn't change again! */
+    {
+        cursor_magnet_state_t sw;
+        memset(&sw, 0, sizeof(sw));
+        int sw_n = 0;
+        fill_rect(buf, 0, 0, CURSOR_MAGNET_W - 1, CURSOR_MAGNET_H - 1, 18, 20, 26);
+        fill_rect(buf, 24, 10, 40, 22, 220, 220, 220); /* Scene A button */
+        assert(cursor_magnet_process_frame(&sw, buf, CURSOR_MAGNET_W * 4, out, &sw_n));
+        assert(sw_n == 1);
+        /* Switch to Scene B (completely different button position) */
+        fill_rect(buf, 0, 0, CURSOR_MAGNET_W - 1, CURSOR_MAGNET_H - 1, 18, 20, 26);
+        fill_rect(buf, 70, 32, 92, 46, 220, 220, 220); /* Scene B button */
+        assert(cursor_magnet_process_frame(&sw, buf, CURSOR_MAGNET_W * 4, out, &sw_n));
+        assert(sw_n == 0 && sw.pending_confirm);
+        /* Identical Scene B frame confirms & publishes immediately! */
+        assert(cursor_magnet_process_frame(&sw, buf, CURSOR_MAGNET_W * 4, out, &sw_n));
+        assert(sw_n == 1 && !sw.pending_confirm);
+    }
+
     /* 6. Real iOS 26.6.2 128x60 RGBA frames (Home + Maps) + latency microbenchmark. */
     if (argc >= 3) {
         FILE *f_home = fopen(argv[1], "rb");

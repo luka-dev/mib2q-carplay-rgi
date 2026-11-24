@@ -23,6 +23,7 @@ typedef struct {
 typedef struct {
     uint32_t last_hash;
     bool     has_hash;
+    bool     pending_confirm;
     cursor_target_t prev[CURSOR_MAGNET_MAX_TARGETS];
     int      prev_count;
     bool     prev_valid;
@@ -34,6 +35,26 @@ extern const hook_module_def_t cursor_magnet_module;
 
 /* Called by cursor_overlay whenever cursor becomes visible/hidden (0% CPU when hidden). */
 void cursor_magnet_set_active(bool visible);
+
+/* Register our own cursor overlay screen_window_t so screen_post_window() skips it. */
+void cursor_magnet_ignore_window(void *win);
+
+/* Fast 128x60 downsamplers for live QNX Screen CarPlay video buffers:
+ *  - Qualcomm Adreno/Venus 64x32 macro-tiled NV12 (format 0x1000c; uv_plane optional).
+ *  - Linear NV12 (SCREEN_FORMAT_NV12; uv_plane optional).
+ *  - Linear RGBA8888 / RGBX8888 / BGRA8888 / BGRX8888. */
+void cursor_magnet_detile_0x1000c_to_rgba128x60(const uint8_t *y_plane,
+                                              const uint8_t *uv_plane,
+                                              int w, int h,
+                                              uint8_t *rgba_out);
+void cursor_magnet_downsample_nv12_to_rgba128x60(const uint8_t *y_plane,
+                                                const uint8_t *uv_plane,
+                                                int stride, int w, int h,
+                                                uint8_t *rgba_out);
+void cursor_magnet_downsample_rgba_to_rgba128x60(const uint8_t *src,
+                                                int stride, int w, int h,
+                                                bool swap_rb,
+                                                uint8_t *rgba_out);
 
 /* 64-sample FNV-1a fingerprint over 128x60 RGBA (~150 CPU cycles). */
 uint32_t cursor_magnet_fingerprint_128x60(const uint8_t *rgba, int stride_bytes);

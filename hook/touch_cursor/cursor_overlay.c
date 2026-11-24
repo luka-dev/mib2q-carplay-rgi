@@ -775,7 +775,17 @@ static uint64_t         g_last_cmd_ms = 0;
 static cursor_buf_slot_t g_slots[2];
 static int               g_slot_next = 0;
 static cursor_rect_t     g_shown;             /* sprite rect of the last posted frame */
+static bool              g_win_visible = false;
 static uint8_t           g_sprite[CURSOR_CANVAS_W * CURSOR_CANVAS_H * 4];
+
+static void set_window_visible(bool vis) {
+    if (!g_win || !g_ctx || g_win_visible == vis) return;
+    int v = vis ? 1 : 0;
+    if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_VISIBLE, &v) == 0) {
+        g_win_visible = vis;
+        (void)g_scr.flush_context(g_ctx, 0);
+    }
+}
 
 static uint64_t now_ms(void) {
     struct timespec ts;
@@ -894,10 +904,18 @@ static bool open_managed_window(void) {
     /* Managed-client handshake: the DisplayManager binds us to displayable 97. */
     if (g_scr.manage_window(g_win, CURSOR_MANAGE_GROUP) != 0) goto fail;
     if (g_scr.create_window_buffers(g_win, 2) != 0) goto fail;
+    g_win_visible = true;
+#ifndef CURSOR_OVERLAY_TESTING
+    cursor_magnet_ignore_window(g_win);
+#endif
     (void)g_scr.flush_context(g_ctx, 0);
     return true;
 
 fail:
+#ifndef CURSOR_OVERLAY_TESTING
+    cursor_magnet_ignore_window(NULL);
+#endif
+    g_win_visible = false;
     g_scr.destroy_window(g_win);
     g_win = NULL;
     return false;
@@ -1007,7 +1025,10 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
     if (!want_vis) {
         if (*last_visible) {
             (void)present_frame(false, 0, 0, 0);
+            set_window_visible(false);
             *last_visible = false;
+        } else if (g_win_visible) {
+            set_window_visible(false);
         }
         *vel_x = 0.0f; *vel_y = 0.0f;
         anim->bloom = 0.0f;
@@ -1131,6 +1152,7 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
     if (redraw || !*last_visible || pos[0] != last_pos[0] || pos[1] != last_pos[1]
             || alpha != *last_alpha) {
         if (present_frame(true, pos[0], pos[1], alpha)) {
+            set_window_visible(true);
             last_pos[0] = pos[0];
             last_pos[1] = pos[1];
             *last_alpha = alpha;
@@ -1158,6 +1180,10 @@ static bool probe_window(bool adopted, bool *recreated) {
         LOG_WARN(LOG_MODULE, "displayable %d %s (manager='%s' errno=%d); rebuilding window",
                  CURSOR_DISPLAYABLE_ID, invalid ? "window invalidated" : "disowned by DisplayManager",
                  mgr, e);
+#ifndef CURSOR_OVERLAY_TESTING
+        cursor_magnet_ignore_window(NULL);
+#endif
+        g_win_visible = false;
         g_scr.destroy_window(g_win);
         g_win = NULL;
     }
@@ -1250,8 +1276,12 @@ static void *overlay_thread(void *arg) {
                 }
                 pthread_mutex_unlock(&g_lock);
                 if (adopted) {
-                    /* Give the DisplayManager real (transparent) content to composite. */
+                    /* Give the DisplayManager one transparent buffer, then immediately hide
+                     * the window (VISIBLE=0) so Display 4 returns to stock 2-layer hardware
+                     * blending (preserving volume/climate/PDC popup translucency) until the
+                     * user actually touches the pad. */
                     (void)present_frame(false, 0, 0, 0);
+                    set_window_visible(false);
                     LOG_INFO(LOG_MODULE, "displayable %d adopted by DisplayManager; native cursor ready",
                              CURSOR_DISPLAYABLE_ID);
                 }
@@ -1274,8 +1304,9 @@ static void *overlay_thread(void *arg) {
                                      &prev_x, &prev_y);
     }
 
-    if (last_visible && g_win && g_ctx) {
-        (void)present_frame(false, 0, 0, 0);
+    if (g_win && g_ctx) {
+        if (last_visible) (void)present_frame(false, 0, 0, 0);
+        set_window_visible(false);
     }
     return NULL;
 }
@@ -1377,6 +1408,10 @@ static void overlay_shutdown(void) {
 
     pthread_mutex_lock(&g_lock);
     g_thread_created = false;
+#ifndef CURSOR_OVERLAY_TESTING
+    cursor_magnet_ignore_window(NULL);
+#endif
+    g_win_visible = false;
     if (g_win) { g_scr.destroy_window(g_win); g_win = NULL; }
     if (g_ctx) { g_scr.destroy_context(g_ctx); g_ctx = NULL; }
     g_display = NULL;

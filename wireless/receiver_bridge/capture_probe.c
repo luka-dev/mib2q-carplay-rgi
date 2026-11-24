@@ -1909,23 +1909,47 @@ static void *post_start_event(void *arg)
 #endif
 
 #ifdef MHI2Q_BRIDGE_STOCK210
-/* Factory CProcessHandler also kills a responder it did not start. In a
- * runtime-managed wireless generation its lifetime belongs to the runtime.
- * Retain stock behavior for every other caller, mode and executable. */
-static int managed_mdns_target(pid_t pid, int signo, uintptr_t caller)
+/* Factory CProcessHandler also kills a responder it did not start. Whenever
+ * wireless_runtime supervises mdnsd (in wireless mode OR during a wired
+ * session while wireless_runtime is alive), keep the shared responder alive so
+ * wired sessions never tear down mDNS and spawn a duplicate mdnsd. */
+static int managed_mdns_target(pid_t pid, int signo, uintptr_t caller,
+                               int (*real_kill)(pid_t, int))
 {
     static const uint8_t stop_call[] = {
         0x00,0x00,0x58,0xe3, 0x05,0x00,0xa0,0xe1,
         0x0f,0x10,0xa0,0x13, 0x09,0x10,0xa0,0x03,
         0xfc,0x2e,0xff,0xeb
     };
+    if (caller != 0x001472fcu || pid <= 1 ||
+        (signo != SIGTERM && signo != SIGKILL) ||
+        memcmp((const void *)0x001472e8u, stop_call, sizeof(stop_call))) return 0;
+
     const char *mode = getenv("MHI2Q_DIO_OWNER_MODE");
     const char *managed = getenv("MHI2Q_CP_MDNS_MANAGED");
     const char *binary = getenv("MHI2Q_CP_MDNS_BINARY");
-    if (!CAPTURE_ENABLED() || caller != 0x001472fcu || pid <= 1 ||
-        (signo != SIGTERM && signo != SIGKILL) || !mode || strcmp(mode,"wireless") ||
-        !managed || strcmp(managed,"1") || !binary || binary[0] != '/' ||
-        memcmp((const void *)0x001472e8u, stop_call, sizeof(stop_call))) return 0;
+    int active_managed = CAPTURE_ENABLED() && mode && !strcmp(mode, "wireless") &&
+                         managed && !strcmp(managed, "1") && binary && binary[0] == '/';
+    if (!active_managed) {
+        const char *marker = getenv("MHI2Q_CP_MDNS_MARKER");
+        if (!marker || !marker[0]) marker = "/tmp/mhi2q_mdns_managed";
+        int mfd = open(marker, O_RDONLY);
+        if (mfd >= 0) {
+            char mbuf[32];
+            ssize_t mn = read(mfd, mbuf, sizeof(mbuf) - 1);
+            close(mfd);
+            if (mn > 0) {
+                mbuf[mn] = 0;
+                long owner = strtol(mbuf, NULL, 10);
+                if (owner > 1 && real_kill && real_kill((pid_t)owner, 0) == 0) {
+                    active_managed = 1;
+                    if (!binary || binary[0] != '/') binary = "/mnt/app/armle/usr/sbin/mdnsd";
+                }
+            }
+        }
+    }
+    if (!active_managed || !binary || binary[0] != '/') return 0;
+
     char path[80];
     snprintf(path, sizeof(path), "/proc/%ld/as", (long)pid);
     int fd = open(path, O_RDONLY);
@@ -1942,7 +1966,7 @@ MHI2Q_BRIDGE_EXPORT int kill(pid_t pid, int signo)
 {
     static int (*real)(pid_t, int);
     if (!real) real = (int (*)(pid_t, int))dlsym(RTLD_NEXT, "kill");
-    if (managed_mdns_target(pid, signo, (uintptr_t)__builtin_return_address(0))) {
+    if (managed_mdns_target(pid, signo, (uintptr_t)__builtin_return_address(0), real)) {
         CAPTURE_TRACE("[dio-capture] runtime-managed mDNS stop delegated\n");
         return 0;
     }

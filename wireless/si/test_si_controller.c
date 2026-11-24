@@ -187,9 +187,15 @@ static void wired_release(void) {
     m.s.app=-1; m.s.device=0; si_control_tick(&m); assert(!snapshot(&m).wired_active);
     m.s.app=0; m.s.device=1; si_control_tick(&m); r=snapshot(&m); assert(r.wired_active && r.wired_release==1);
     m.s.app=-1; m.s.device=0; m.child_alive=0; si_control_tick(&m); assert(snapshot(&m).wired_release==2);
-    /* A wired child SI never reported still releases once the context is idle. */
-    m.s.app=0; m.s.device=2; si_control_tick(&m); m.s.app=-1; m.s.device=0; si_control_tick(&m);
-    assert(snapshot(&m).wired_release==3);
+    /* A wired child SI never reported still releases once the context is idle,
+     * but NEVER while native.app != -1 (otherwise immediate SI_ACTIVATE hits SI_BUSY). */
+    m.s.app=0; m.s.device=2; si_control_tick(&m);
+    m.s.device=0; /* app still 0 (not -1 yet!): draining, must not release yet */
+    si_control_tick(&m); r=snapshot(&m);
+    assert(r.wired_active && r.wired_release==2);
+    m.s.app=-1; m.s.device=0; si_control_tick(&m);
+    r=snapshot(&m);
+    assert(!r.wired_active && r.wired_release==3);
     /* Wireless sessions and other SI apps never count as a wired release. */
     struct si_request add=request(SI_UPSERT_PHONE),activate=request(SI_ACTIVATE);
     assert(execute(&m,&add).result==SI_OK); r=execute(&m,&activate);

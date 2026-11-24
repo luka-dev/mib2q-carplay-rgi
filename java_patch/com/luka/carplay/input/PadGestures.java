@@ -22,21 +22,31 @@ public final class PadGestures {
         void touch(int count, int x, int y, int secondX, int secondY, boolean pair);
     }
 
-    /* Audi B9 44 mm circular pad calibration (1024 units = 44 mm = 23.27 u/mm). */
-    private static final double DEADZONE_PAD = 12.0;        /* ~0.52 mm wake-tap jitter guard */
-    private static final double V_LOW_UPS = 200.0;          /* ~8.6 mm/s slow precision ceiling */
-    private static final double V_HIGH_UPS = 2200.0;        /* ~94.5 mm/s fast flick floor */
-    private static final double GAIN_MIN = 0.55;            /* ~12.8 px/mm slow precision */
-    private static final double GAIN_MAX = 2.65;            /* ~61.7 px/mm full-screen flick */
+    /* Audi B9 45 mm circular pad calibration (1024 units = 45 mm = 22.76 u/mm).
+     * Tuned for comfortable physical 1:1 slow aiming (~5.7 px/mm on the 188x88 mm MMI
+     * screen, ~1 mm on pad ~= 1 mm on screen) and effortless full-screen flick (~785 px). */
+    private static final double DEADZONE_PAD = 14.0;        /* ~0.62 mm wake-tap jitter guard */
+    private static final double V_LOW_UPS = 320.0;          /* ~14.1 mm/s slow precision ceiling */
+    private static final double V_HIGH_UPS = 3000.0;        /* ~132 mm/s fast flick floor */
+    private static final double GAIN_MIN = 0.25;            /* ~5.7 px/mm slow precision */
+    private static final double GAIN_MAX = 1.15;            /* ~26.2 px/mm full-screen flick */
     private static final double GAIN_EXP = 1.15;
-    private static final double MAGNET_MAX_SPEED = 480.0;   /* disable snap on brisk swipes */
+    private static final double MAGNET_MAX_SPEED = 650.0;   /* disable snap on brisk flicks */
 
-    /* 2-finger pan vs pinch calibration for 1024x480 viewport. */
+    /* 2-finger gesture disambiguation:
+     *  - Fingers moving together -> P2_SWIPE: single-contact (count=1) drag from safe
+     *    interior so iOS CarPlay flips Home pages, scrolls lists, and pans Maps natively!
+     *  - Fingers spreading/pinching -> P2_PINCH: two-contact (count=2) Pinch-to-Zoom! */
+    private static final int P2_UNDECIDED = 0;
+    private static final int P2_SWIPE = 1;
+    private static final int P2_PINCH = 2;
+    private static final double SWIPE_ENGAGE_PAD = 18.0;    /* ~0.8 mm move commits swipe */
+    private static final double SWIPE_GAIN = 2.2;           /* 15 mm swipe -> ~750 px CarPlay page flip */
     private static final double PAN_GAIN = 1.35;
     private static final double BASE_PINCH_RADIUS = 80.0;   /* 160 px virtual span */
     private static final double MIN_PINCH_RADIUS = 22.0;
     private static final double MAX_PINCH_RADIUS = 215.0;
-    private static final double PINCH_HYSTERESIS = 26.0;    /* ~1.1 mm spread to engage zoom */
+    private static final double PINCH_HYSTERESIS = 28.0;    /* ~1.2 mm spread commits pinch */
     private static final double PINCH_EXP = 1.35;
 
     /* Dynamic CV targets (Tier 2): packed [cx, cy, halfW, halfH] per target. */
@@ -65,10 +75,10 @@ public final class PadGestures {
     private boolean cvMagnetEnabled = true;
 
     /* 2-finger tracking state. */
-    private int originX, originY, startPadX, startPadY;
+    private int originX, originY, swipeOriginX, swipeOriginY, startPadX, startPadY;
     private boolean pairInput;
     private int halfX, halfY;
-    private int p2BaseDist, p2RefDist;
+    private int p2BaseDist, p2RefDist, p2Mode;
     private boolean p2Zooming;
 
     /* Contact / knob state. */
@@ -83,7 +93,7 @@ public final class PadGestures {
         width = w; height = h; pad = resolution; rightDock = rhd; output = out;
         int dx = w * 52 / 1024;
         dockX = rhd ? (w - 1 - dx) : dx;
-        dockHalf = Math.max(20, w * 32 / 1024);
+        dockHalf = Math.max(26, w * 40 / 1024);
         dockBox = Math.max(44, w * 62 / 1024);
         dockY0 = h * 166 / 480;
         dockY1 = h * 240 / 480;
@@ -95,6 +105,7 @@ public final class PadGestures {
     }
 
     private static int clip(int v, int max) { return Math.max(0, Math.min(max, v)); }
+    private static int clipRange(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
     private static double clipD(double v, double max) { return v < 0.0 ? 0.0 : (v > max ? max : v); }
     private int pixels(int delta) { return delta * width / pad; }
 
@@ -181,7 +192,7 @@ public final class PadGestures {
                     boolean movingAway = (lastStepDx != 0.0 || lastStepDy != 0.0) && dot < -0.5;
                     if (!movingAway) {
                         double norm = Math.sqrt((double)distSq) / (double)dockHalf;
-                        double pull = 0.42 * (1.0 - smoothstep(norm * 0.85));
+                        double pull = 0.82 * (1.0 - smoothstep(norm * 0.90));
                         magX = clip((int)Math.round(x + toX * pull), width - 1);
                         magY = clip((int)Math.round(y + toY * pull), height - 1);
                         magW = dockBox;
@@ -227,7 +238,7 @@ public final class PadGestures {
             double dot = lastStepDx * toX + lastStepDy * toY;
             boolean movingAway = (lastStepDx != 0.0 || lastStepDy != 0.0) && dot < -0.5;
             if (!movingAway) {
-                double pull = 0.28 * (1.0 - smoothstep(Math.sqrt(bestScore) * 0.80));
+                double pull = 0.78 * (1.0 - smoothstep(Math.sqrt(bestScore) * 0.85));
                 magX = clip((int)Math.round(x + toX * pull), width - 1);
                 magY = clip((int)Math.round(y + toY * pull), height - 1);
                 magW = Math.min(220, hw * 2 + 6);
@@ -303,7 +314,7 @@ public final class PadGestures {
             movedPastDeadzone = false;
             filtDx = 0.0; filtDy = 0.0; filtSpeed = 0.0;
             lastStepDx = 0.0; lastStepDy = 0.0;
-            p2Zooming = false; p2BaseDist = 0; p2RefDist = 0;
+            p2Zooming = false; p2BaseDist = 0; p2RefDist = 0; p2Mode = P2_UNDECIDED;
             updateMagnet();
             return;
         }
@@ -325,14 +336,22 @@ public final class PadGestures {
                 int snappedY = y();
                 fx = snappedX; fy = snappedY; x = snappedX; y = snappedY;
                 originX = x; originY = y;
+                /* Anchor 2-finger swipe inside the interactive canvas (away from Dock/edges)
+                 * so a swipe from anywhere reliably flips Home pages and scrolls lists. */
+                int safeX = Math.min(180, width / 4);
+                int safeY = Math.min(110, height / 4);
+                swipeOriginX = clipRange(originX, safeX, width - 1 - safeX);
+                swipeOriginY = clipRange(originY, safeY, height - 1 - safeY);
                 startPadX = px; startPadY = py;
                 pairInput = output.hasPairInput();
                 halfX = halfY = 0;
                 p2Zooming = false;
+                p2Mode = P2_UNDECIDED;
                 p2BaseDist = distance > 0 ? distance : 0;
                 p2RefDist = p2BaseDist;
                 fingers = 2;
                 updateMagnet();
+                return;
             } else {
                 /* 1-finger touch-down: wake cursor at current position with zero movement. */
                 downPadX = px; downPadY = py;
@@ -413,21 +432,43 @@ public final class PadGestures {
             return;
         }
 
-        /* 2-finger Pan / Pinch-to-Zoom */
-        int panDx = (int)Math.round((px - startPadX) * ((double)width / (double)pad) * PAN_GAIN);
-        int panDy = (int)Math.round((py - startPadY) * ((double)width / (double)pad) * PAN_GAIN);
+        /* 2-finger gesture disambiguation: Swipe/Scroll (1-contact) vs Pinch-to-Zoom (2-contact). */
+        int rawDx = px - startPadX;
+        int rawDy = py - startPadY;
+        double centerMove = Math.sqrt((double)rawDx * rawDx + (double)rawDy * rawDy);
+        if (distance > 0 && p2BaseDist <= 0) {
+            p2BaseDist = distance;
+            p2RefDist = distance;
+        }
+        int deltaDist = (distance > 0 && p2BaseDist > 0) ? Math.abs(distance - p2BaseDist) : 0;
+
+        if (p2Mode == P2_UNDECIDED) {
+            if (pairInput && deltaDist >= PINCH_HYSTERESIS && (double)deltaDist > 1.25 * centerMove) {
+                p2Mode = P2_PINCH;
+                p2Zooming = true;
+                p2RefDist = distance;
+            } else if (centerMove >= SWIPE_ENGAGE_PAD) {
+                p2Mode = P2_SWIPE;
+                contact(1, swipeOriginX, swipeOriginY, 0, 0);
+            } else {
+                return;
+            }
+        }
+
+        if (p2Mode == P2_SWIPE) {
+            int swipeDx = (int)Math.round((double)rawDx * ((double)width / (double)pad) * SWIPE_GAIN);
+            int swipeDy = (int)Math.round((double)rawDy * ((double)width / (double)pad) * SWIPE_GAIN);
+            int sx = clip(swipeOriginX + swipeDx, width - 1);
+            int sy = clip(swipeOriginY + swipeDy, height - 1);
+            if (sx != firstX || sy != firstY) contact(1, sx, sy, 0, 0);
+            return;
+        }
+
+        int panDx = (int)Math.round((double)rawDx * ((double)width / (double)pad) * PAN_GAIN);
+        int panDy = (int)Math.round((double)rawDy * ((double)width / (double)pad) * PAN_GAIN);
         int cx = clip(originX + panDx, width - 1);
         int cy = clip(originY + panDy, height - 1);
-        if (pairInput) {
-            updatePair(cx, cy, distance, angle);
-        } else {
-            /* Fallback for hooks without a registered two-contact HID device. */
-            if (sent == 0) {
-                if (Math.max(Math.abs(panDx), Math.abs(panDy)) < 12) return;
-                contact(1, originX, originY, 0, 0);
-            }
-            if (cx != firstX || cy != firstY) contact(1, cx, cy, 0, 0);
-        }
+        updatePair(cx, cy, distance, angle);
     }
 
     private void updatePair(int cx, int cy, int distance, int angle) {

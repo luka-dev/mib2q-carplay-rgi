@@ -102,45 +102,47 @@ public final class CarPlayBtProfileGuardTest {
         check(calls.size() == 1 && calls.get(0).equals("accept:01:02:03:04:05:06:32768:false"),
             "expected single A2DP reject for CarPlay phone, got " + calls);
 
-        // 3. Next-morning BT wake-up: incoming HFP before RFCOMM is NOT rejected prematurely;
-        //    on TrustedDevices, A2DP is disconnected immediately while HFP waits 2.5s ACL grace.
+        // 3. Before CarPlay activates: PBAP/A2DP/MAP are blocked immediately (zero contacts/BT music),
+        //    while HFP stays connected as Blue SDK's BT ACL anchor so RFCOMM ch 3 finishes iAP2!
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
         calls.clear();
         CarPlayBtProfileGuard.handleIncomingServiceRequest(dsi,
             incoming("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP), 1, 2000L);
-        check(calls.isEmpty(), "incoming HFP before RFCOMM must not tear down ACL: " + calls);
+        check(calls.isEmpty(), "incoming HFP before CarPlay active must not tear down ACL: " + calls);
 
         TrustedDevice[] devs = new TrustedDevice[]{
-            device("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK | DSIBluetooth.SERVICETYPE_TELEPHONY_HFP),
-            device("AA:BB:CC:DD:EE:FF", DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK | DSIBluetooth.SERVICETYPE_TELEPHONY_HFP)
+            device("01:02:03:04:05:06",
+                DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK | DSIBluetooth.SERVICETYPE_ADRDL | DSIBluetooth.SERVICETYPE_TELEPHONY_HFP),
+            device("AA:BB:CC:DD:EE:FF",
+                DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK | DSIBluetooth.SERVICETYPE_ADRDL | DSIBluetooth.SERVICETYPE_TELEPHONY_HFP)
         };
         CarPlayBtProfileGuard.handleTrustedDevices(dsi, devs, 1, 2000L);
-        check(calls.size() == 1 && calls.get(0).equals("disconnect:01:02:03:04:05:06:32768"),
-            "A2DP must disconnect immediately while HFP respects 2.5s ACL grace, got " + calls);
+        check(calls.size() == 2
+                && calls.contains("disconnect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK)
+                && calls.contains("disconnect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_ADRDL),
+            "A2DP and PBAP must disconnect immediately while HFP holds ACL, got " + calls);
 
-        // Before 2.5s grace expires: HFP still protected (and A2DP throttled for 3s)
+        // Even with RFCOMM active and >3s elapsed, HFP MUST stay connected until CarPlay activates!
+        writeFile(rfcomm, "01:02:03:04:05:06\n");
         calls.clear();
-        CarPlayBtProfileGuard.handleTrustedDevices(dsi, devs, 1, 4000L);
-        check(calls.isEmpty(), "HFP must stay protected inside 2.5s grace, got " + calls);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi,
+            new TrustedDevice[]{ device("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP) }, 1, 6000L);
+        check(calls.isEmpty(), "HFP must stay protected during RFCOMM bootstrap before CarPlay activates, got " + calls);
 
-        // After 2.5s grace expires: HFP cleanly disconnected!
-        calls.clear();
-        CarPlayBtProfileGuard.handleTrustedDevices(dsi, devs, 1, 4600L);
-        check(calls.contains("disconnect:01:02:03:04:05:06:2"),
-            "HFP must disconnect after 2.5s ACL grace, got " + calls);
-
-        // 4. When RFCOMM ch 3 is already active, HFP is rejected/disconnected immediately with 0ms wait!
-        writeFile(rfcomm, "11:12:13:14:15:16\n");
+        // 4. As soon as CarPlay activates, HFP is rejected and disconnected immediately!
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(1);
         calls.clear();
         CarPlayBtProfileGuard.handleIncomingServiceRequest(dsi,
-            incoming("11:12:13:14:15:16", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP), 1, 6000L);
+            incoming("11:12:13:14:15:16", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP), 1, 7000L);
         check(calls.size() == 1 && calls.get(0).equals("accept:11:12:13:14:15:16:2:false"),
-            "HFP must reject immediately once RFCOMM is active, got " + calls);
+            "HFP must reject immediately once CarPlay is active, got " + calls);
 
         calls.clear();
         CarPlayBtProfileGuard.handleTrustedDevices(dsi,
-            new TrustedDevice[]{ device("11:12:13:14:15:16", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP) }, 1, 6100L);
+            new TrustedDevice[]{ device("11:12:13:14:15:16", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP) }, 1, 7100L);
         check(calls.size() == 1 && calls.get(0).equals("disconnect:11:12:13:14:15:16:2"),
-            "HFP must disconnect immediately once RFCOMM is active, got " + calls);
+            "HFP must disconnect immediately once CarPlay is active, got " + calls);
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(-1);
 
         // 5. Daemon writes /tmp/carplay_bt_fallback (iOS refused or 3x15s Wi-Fi failed) -> unblocked!
         writeFile(fallback, "01:02:03:04:05:06\n");

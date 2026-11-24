@@ -824,6 +824,13 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
         // (suppressed while wired USB CarPlay owns SI).
         if let Some(gen_id) = link.generation() {
             if !wired_active {
+                if let Some(reply) = recovery.busy_retry_due(gen_id, now_ms, available) {
+                    eprintln!(
+                        "[wireless-recovery] generation {gen_id}: retrying SI START after transient busy"
+                    );
+                    receiver.start(gen_id)?;
+                    pending_starts.push_back((gen_id, reply));
+                }
             match recovery.awaiting_media_tick(gen_id, now_ms, available) {
                 recovery::ConnectRetryAction::None => {}
                 recovery::ConnectRetryAction::RetryConnect(bound_reply) => {

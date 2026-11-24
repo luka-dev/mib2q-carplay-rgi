@@ -11,6 +11,7 @@ const UAP_ACTIVITY_COOLDOWN_MS: u64 = 15_000;
 pub const SYNTHETIC_START_TIMEOUT_MS: u64 = 30_000;
 pub const AWAITING_MEDIA_TIMEOUT_MS: u64 = 30_000;
 pub const MAX_CONNECT_ATTEMPTS: u8 = 3;
+const MAX_SI_BUSY_RETRIES: u8 = 5;
 #[cfg(any(test, target_os = "nto"))]
 const RFCOMM_PROBE_RETRY_MS: u64 = 5_000;
 
@@ -566,6 +567,7 @@ pub struct Recovery {
     due: u64,
     probing: bool,
     connect_attempts: u8,
+    busy_retries: u8,
     awaiting_media_since: u64,
 }
 impl Default for Recovery {
@@ -578,6 +580,7 @@ impl Default for Recovery {
             due: 0,
             probing: false,
             connect_attempts: 0,
+            busy_retries: 0,
             awaiting_media_since: 0,
         }
     }
@@ -600,6 +603,7 @@ impl Recovery {
         self.stage = Stage::Starting;
         self.probing = false;
         self.connect_attempts = 0;
+        self.busy_retries = 0;
         true
     }
     pub fn set_bound_reply(&mut self, generation: u32, reply: Vec<u8>) {
@@ -614,12 +618,35 @@ impl Recovery {
         if success {
             self.stage = Stage::AwaitingMedia;
             self.connect_attempts = self.connect_attempts.saturating_add(1);
+            self.busy_retries = 0;
             self.awaiting_media_since = now;
         } else {
             self.stage = Stage::AwaitPeer;
         }
         self.due = now.saturating_add(2000);
         self.probing = false;
+    }
+    /// Bounded direct SI START retry when initial START failed (e.g. transient
+    /// `SI busy` right as a previous session finishes tearing down) before
+    /// `0x4301` was ever sent. The phone cannot join `uap0` Wi-Fi until it
+    /// receives `0x4301`, so retrying SI admission directly avoids stalling on
+    /// an unreachable DNS-SD probe.
+    pub fn busy_retry_due(&mut self, generation: u32, now: u64, available: bool) -> Option<Vec<u8>> {
+        if !available
+            || self.generation != Some(generation)
+            || self.stage != Stage::AwaitPeer
+            || self.bound_reply.is_some()
+            || self.probing
+            || self.busy_retries >= MAX_SI_BUSY_RETRIES
+            || now < self.due
+        {
+            return None;
+        }
+        let reply = self.template.clone()?;
+        self.busy_retries = self.busy_retries.saturating_add(1);
+        self.stage = Stage::Starting;
+        self.probing = false;
+        Some(reply)
     }
     /// Watchdog for `Stage::AwaitingMedia`: retries up to 3x15s if the phone
     /// does not establish AirPlay media after receiving 0x4301 / connect.
@@ -739,6 +766,7 @@ impl Recovery {
         self.stage = Stage::Starting;
         self.probing = false;
         self.connect_attempts = 0;
+        self.busy_retries = 0;
         Some(reply)
     }
     pub fn denied(&mut self, generation: u32) {
@@ -990,5 +1018,31 @@ mod tests {
             assert!(wired_release_peer(&path, Some(&remembered)).is_none(), "{blocked}");
         }
         let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn transient_si_busy_retries_start_directly_before_wifi_probe() {
+        let mut r = Recovery::default();
+        r.reset(Some(3));
+        assert!(r.offer(3, vec![0x43, 0x01]));
+        r.started(3, false, 1_000); // SI busy before 0x4301 was ever sent
+        assert_eq!(r.busy_retry_due(3, 2_999, true), None);
+        assert_eq!(r.busy_retry_due(3, 3_000, false), None);
+        // Up to 5 bounded direct retries, 2 s apart
+        let mut t = 3_000;
+        for _ in 0..5 {
+            assert_eq!(r.busy_retry_due(3, t, true), Some(vec![0x43, 0x01]));
+            assert_eq!(r.busy_retry_due(3, t + 10_000, true), None); // Starting in flight
+            r.started(3, false, t + 100);
+            t += 2_100;
+        }
+        // Exhausted: does not spin forever
+        assert_eq!(r.busy_retry_due(3, t + 10_000, true), None);
+        // Once bound_reply was sent, busy_retry_due never fires (normal Wi-Fi probe applies)
+        r.reset(Some(4));
+        assert!(r.offer(4, vec![0x43, 0x01]));
+        r.set_bound_reply(4, vec![0x43, 0x01, 0xAA]);
+        r.started(4, true, 1_000);
+        r.observe(4, ReceiverPhase::Ended, 2_000);
+        assert_eq!(r.busy_retry_due(4, 10_000, true), None);
     }
 }

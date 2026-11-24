@@ -234,6 +234,8 @@ public final class CarPlayApp {
 
                 Log.i(TAG, "onActivate async apply generation=" + generation
                     + " build=" + BUILD_ID);
+                try { CarPlayBtProfileGuard.onCarPlayActivated(); }
+                catch (Throwable t) { Log.w(TAG, "bt profile guard activate: " + t); }
                 try {
                     if (CarPlaySettingsUi.isConsoleKeysEnabled()) {
                         ConsoleKeyCarPlay.install(next.framework());

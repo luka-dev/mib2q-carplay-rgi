@@ -323,17 +323,20 @@ int main(void) {
     usleep(60000);
     assert(mock.post_count == 0);
 
-    /* 4b. DisplayManager adopts the window -> ready=1 and one transparent frame. */
+    /* 4b. DisplayManager adopts the window -> ready=1, one transparent frame,
+     *     then VISIBLE=0 so Display 4 popups keep stock 2-layer alpha blending. */
     mock.adopt = 1;
     wait_ready(1);
     wait_posts(1);
-    assert(front_stray(0, 0, 0, 0) == 0);
+    usleep(20000);
+    assert(front_stray(0, 0, 0, 0) == 0 && mock.visible == 0);
 
-    /* 4c. Show: the ring is blitted at the commanded screen position. */
+    /* 4c. Show: the ring is blitted at the commanded screen position and VISIBLE=1. */
     int p0 = mock.post_count;
     send_cmd(CURSOR_FLAG_VISIBLE, 300, 200, 255, 0, 0);
     wait_posts(p0 + 1);
     wait_idle();
+    assert(mock.visible == 1);
     assert((front_px(300 + 20, 200) >> 24) > 220u);          /* white rim */
     assert((front_px(300, 200) >> 24) == 0u);                /* hollow centre */
     assert(front_stray(300 - CURSOR_CANVAS_W / 2, 200 - CURSOR_CANVAS_H / 2,
@@ -382,27 +385,29 @@ int main(void) {
     send_cmd(CURSOR_FLAG_VISIBLE | CURSOR_FLAG_PRESSED | CURSOR_FLAG_MORPHED, 500, 240, 255, 62, 62);
     wait_posts(p0 + 1);
 
-    /* 4h. Hide = one fully transparent frame; the window itself stays managed. */
+    /* 4h. Hide = one transparent frame + VISIBLE=0 (restores stock popup blending). */
     p0 = mock.post_count;
     send_cmd(0, 500, 240, 0, 0, 0);
     wait_posts(p0 + 1);
-    assert(front_stray(0, 0, 0, 0) == 0 && mock.visible == 1);
+    usleep(20000);
+    assert(front_stray(0, 0, 0, 0) == 0 && mock.visible == 0);
     usleep(60000);
     assert(mock.post_count == p0 + 1);                        /* 0% CPU while hidden */
 
-    /* 4i. Watchdog timeout auto-hides a stuck cursor. */
+    /* 4i. Watchdog timeout auto-hides a stuck cursor and sets VISIBLE=0. */
     p0 = mock.post_count;
     send_cmd(CURSOR_FLAG_VISIBLE, 100, 100, 255, 0, 0);
     wait_posts(p0 + 1);
     wait_idle();
-    assert(front_stray(0, 0, 0, 0) > 0);
+    assert(front_stray(0, 0, 0, 0) > 0 && mock.visible == 1);
     pthread_mutex_lock(&g_lock);
     g_last_cmd_ms -= (CURSOR_WATCHDOG_MS + 500u);
     pthread_mutex_unlock(&g_lock);
     p0 = mock.post_count;
     cursor_overlay_tick();
     wait_posts(p0 + 1);
-    assert(front_stray(0, 0, 0, 0) == 0);
+    usleep(20000);
+    assert(front_stray(0, 0, 0, 0) == 0 && mock.visible == 0);
 
     /* 4j. DisplayManager disowns the window: ready drops to 0 (Java falls back to
      *     DPAD), the window is rebuilt and re-registered, re-adoption restores ready. */

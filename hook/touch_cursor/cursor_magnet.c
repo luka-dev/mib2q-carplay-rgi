@@ -42,14 +42,20 @@
 #else
 typedef void *screen_context_t;
 typedef void *screen_display_t;
+typedef void *screen_window_t;
 typedef void *screen_pixmap_t;
 typedef void *screen_buffer_t;
 #define SCREEN_APPLICATION_CONTEXT      0
 #define SCREEN_FORMAT_RGBA8888          8
+#define SCREEN_FORMAT_RGBX8888          9
+#define SCREEN_FORMAT_NV12              12
+#define SCREEN_FORMAT_BGRA8888          21
+#define SCREEN_FORMAT_BGRX8888          22
 #define SCREEN_USAGE_READ               (1 << 1)
 #define SCREEN_USAGE_WRITE              (1 << 2)
 #define SCREEN_PROPERTY_BUFFER_SIZE     5
 #define SCREEN_PROPERTY_FORMAT          14
+#define SCREEN_PROPERTY_PLANAR_OFFSETS  33
 #define SCREEN_PROPERTY_POINTER         34
 #define SCREEN_PROPERTY_RENDER_BUFFERS  37
 #define SCREEN_PROPERTY_STRIDE          44
@@ -58,6 +64,8 @@ typedef void *screen_buffer_t;
 #define SCREEN_PROPERTY_DISPLAYS        60
 #define SCREEN_PROPERTY_ID              87
 #endif
+
+#define SCREEN_FORMAT_NV12_TILED_64X32  0x1000c
 
 DEFINE_LOG_MODULE(CURSOR_MAG);
 
@@ -74,6 +82,148 @@ typedef struct {
 static inline int iabs_diff(int a, int b) {
     int d = a - b;
     return d < 0 ? -d : d;
+}
+
+static inline uint8_t clamp_u8(int v) {
+    return (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
+}
+
+/* Sample 128x60 RGBA8888 directly from Qualcomm Adreno/Venus 64x32 macro-tiled NV12
+ * (format 0x1000c) without detiling the full 1024x480 frame (~7,680 reads total). */
+void cursor_magnet_detile_0x1000c_to_rgba128x60(const uint8_t *y_plane,
+                                              const uint8_t *uv_plane,
+                                              int w, int h,
+                                              uint8_t *rgba_out) {
+    if (!y_plane || !rgba_out || w < 64 || h < 32 || (w & 63) != 0) return;
+    const int ntx = w >> 6;
+    const int nty = h >> 5;
+    const int nbx = ntx >> 1;
+    const int full_pairs = nty >> 1;
+    const int h_uv = h >> 1;
+    const int nty_uv = (h_uv + 31) >> 5;
+    const int full_pairs_uv = nty_uv >> 1;
+
+    for (int r = 0; r < CURSOR_MAGNET_H; r++) {
+        int sy = (r * h + (h >> 1)) / CURSOR_MAGNET_H;
+        if (sy >= h) sy = h - 1;
+        int ty = sy >> 5;
+        int y_in_tile = (sy & 31) << 6;
+
+        int sy_uv = sy >> 1;
+        int ty_u = sy_uv >> 5;
+        int y_in_tile_u = (sy_uv & 31) << 6;
+
+        uint8_t *dst = rgba_out + (size_t)r * (size_t)CURSOR_MAGNET_W * 4u;
+        for (int c = 0; c < CURSOR_MAGNET_W; c++) {
+            int sx = (c * w + (w >> 1)) / CURSOR_MAGNET_W;
+            if (sx >= w) sx = w - 1;
+            int tx = sx >> 6;
+            int tile_idx;
+            if (ty < full_pairs * 2) {
+                int by = ty >> 1;
+                int bx = tx >> 1;
+                int lx = tx & 1;
+                int ly = ty & 1;
+                int sub = ((bx & 1) == 0) ? ((ly << 1) | lx) : (((ly ^ 1) << 1) | lx);
+                tile_idx = (by * nbx + bx) * 4 + sub;
+            } else {
+                tile_idx = full_pairs * nbx * 4 + tx;
+            }
+            int y_val = (int)y_plane[(size_t)tile_idx * 2048u + (size_t)y_in_tile + (size_t)(sx & 63)];
+
+            if (uv_plane) {
+                int sx_u = sx & ~1;
+                int tx_u = sx_u >> 6;
+                int tile_u;
+                if (ty_u < full_pairs_uv * 2) {
+                    int by_u = ty_u >> 1;
+                    int bx_u = tx_u >> 1;
+                    int lx_u = tx_u & 1;
+                    int ly_u = ty_u & 1;
+                    int sub_u = ((bx_u & 1) == 0) ? ((ly_u << 1) | lx_u) : (((ly_u ^ 1) << 1) | lx_u);
+                    tile_u = (by_u * nbx + bx_u) * 4 + sub_u;
+                } else {
+                    tile_u = full_pairs_uv * nbx * 4 + tx_u;
+                }
+                size_t uv_off = (size_t)tile_u * 2048u + (size_t)y_in_tile_u + (size_t)(sx_u & 63);
+                int u = (int)uv_plane[uv_off] - 128;
+                int v = (int)uv_plane[uv_off + 1u] - 128;
+                dst[0] = clamp_u8(y_val + ((359 * v) >> 8));
+                dst[1] = clamp_u8(y_val - ((88 * u + 183 * v) >> 8));
+                dst[2] = clamp_u8(y_val + ((454 * u) >> 8));
+            } else {
+                uint8_t y8 = (uint8_t)y_val;
+                dst[0] = y8;
+                dst[1] = y8;
+                dst[2] = y8;
+            }
+            dst[3] = 255u;
+            dst += 4;
+        }
+    }
+}
+
+void cursor_magnet_downsample_nv12_to_rgba128x60(const uint8_t *y_plane,
+                                                const uint8_t *uv_plane,
+                                                int stride, int w, int h,
+                                                uint8_t *rgba_out) {
+    if (!y_plane || !rgba_out || stride < w || w < 64 || h < 32) return;
+    for (int r = 0; r < CURSOR_MAGNET_H; r++) {
+        int sy = (r * h + (h >> 1)) / CURSOR_MAGNET_H;
+        if (sy >= h) sy = h - 1;
+        const uint8_t *yrow = y_plane + (size_t)sy * (size_t)stride;
+        const uint8_t *uvrow = uv_plane ? (uv_plane + (size_t)(sy >> 1) * (size_t)stride) : NULL;
+        uint8_t *dst = rgba_out + (size_t)r * (size_t)CURSOR_MAGNET_W * 4u;
+        for (int c = 0; c < CURSOR_MAGNET_W; c++) {
+            int sx = (c * w + (w >> 1)) / CURSOR_MAGNET_W;
+            if (sx >= w) sx = w - 1;
+            int y_val = (int)yrow[sx];
+            if (uvrow) {
+                int sx_u = sx & ~1;
+                int u = (int)uvrow[sx_u] - 128;
+                int v = (int)uvrow[sx_u + 1] - 128;
+                dst[0] = clamp_u8(y_val + ((359 * v) >> 8));
+                dst[1] = clamp_u8(y_val - ((88 * u + 183 * v) >> 8));
+                dst[2] = clamp_u8(y_val + ((454 * u) >> 8));
+            } else {
+                uint8_t y8 = (uint8_t)y_val;
+                dst[0] = y8;
+                dst[1] = y8;
+                dst[2] = y8;
+            }
+            dst[3] = 255u;
+            dst += 4;
+        }
+    }
+}
+
+void cursor_magnet_downsample_rgba_to_rgba128x60(const uint8_t *src,
+                                                int stride, int w, int h,
+                                                bool swap_rb,
+                                                uint8_t *rgba_out) {
+    if (!src || !rgba_out || stride < w * 4 || w < 64 || h < 32) return;
+    for (int r = 0; r < CURSOR_MAGNET_H; r++) {
+        int sy = (r * h + (h >> 1)) / CURSOR_MAGNET_H;
+        if (sy >= h) sy = h - 1;
+        const uint8_t *srow = src + (size_t)sy * (size_t)stride;
+        uint8_t *dst = rgba_out + (size_t)r * (size_t)CURSOR_MAGNET_W * 4u;
+        for (int c = 0; c < CURSOR_MAGNET_W; c++) {
+            int sx = (c * w + (w >> 1)) / CURSOR_MAGNET_W;
+            if (sx >= w) sx = w - 1;
+            const uint8_t *sp = srow + (size_t)sx * 4u;
+            if (swap_rb) {
+                dst[0] = sp[2];
+                dst[1] = sp[1];
+                dst[2] = sp[0];
+            } else {
+                dst[0] = sp[0];
+                dst[1] = sp[1];
+                dst[2] = sp[2];
+            }
+            dst[3] = 255u;
+            dst += 4;
+        }
+    }
 }
 
 /* 64-sample FNV-1a over 8x8 strided grid of 128x60 RGBA (~150 cycles). */
@@ -198,6 +348,7 @@ static bool is_ui_box(const uint8_t mag[CURSOR_MAGNET_H][CURSOR_MAGNET_W],
     if ((p_top + p_bot + p_left + p_right) < 290) return false;
 
     /* Exterior halo cleanliness check (2 cells outside the bounding box). */
+    const uint8_t halo_th = (th < 32u) ? 24u : 32u;
     int halo_tot = 0, halo_ed = 0;
     int hc0 = c0 - 1; if (hc0 < MAGNET_DOCK_LEFT_X) hc0 = MAGNET_DOCK_LEFT_X;
     int hc1 = c1 + 1; if (hc1 >= CURSOR_MAGNET_W - 1) hc1 = CURSOR_MAGNET_W - 2;
@@ -205,16 +356,16 @@ static bool is_ui_box(const uint8_t mag[CURSOR_MAGNET_H][CURSOR_MAGNET_W],
     int hr1 = r1 + 1; if (hr1 >= CURSOR_MAGNET_H - 1) hr1 = CURSOR_MAGNET_H - 2;
 
     if (r0 - 2 >= 1) {
-        for (int c = hc0; c <= hc1; c++) { halo_tot++; if (mag[r0 - 2][c] > 32u) halo_ed++; }
+        for (int c = hc0; c <= hc1; c++) { halo_tot++; if (mag[r0 - 2][c] > halo_th) halo_ed++; }
     }
     if (r1 + 2 < CURSOR_MAGNET_H - 1) {
-        for (int c = hc0; c <= hc1; c++) { halo_tot++; if (mag[r1 + 2][c] > 32u) halo_ed++; }
+        for (int c = hc0; c <= hc1; c++) { halo_tot++; if (mag[r1 + 2][c] > halo_th) halo_ed++; }
     }
     if (c0 - 2 >= MAGNET_DOCK_LEFT_X) {
-        for (int r = hr0; r <= hr1; r++) { halo_tot++; if (mag[r][c0 - 2] > 32u) halo_ed++; }
+        for (int r = hr0; r <= hr1; r++) { halo_tot++; if (mag[r][c0 - 2] > halo_th) halo_ed++; }
     }
     if (c1 + 2 < CURSOR_MAGNET_W - 1) {
-        for (int r = hr0; r <= hr1; r++) { halo_tot++; if (mag[r][c1 + 2] > 32u) halo_ed++; }
+        for (int r = hr0; r <= hr1; r++) { halo_tot++; if (mag[r][c1 + 2] > halo_th) halo_ed++; }
     }
     if (halo_tot > 0 && (halo_ed * 100) / halo_tot > 42) return false;
 
@@ -255,13 +406,15 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
      * 104 separates high-contrast icons from bright wallpaper curves (Maps),
      * 72 catches vivid icons (Phone/Music/Messages/NowPlaying/Audiobooks),
      * 48 catches mid-contrast icons (Podcasts on blue wallpaper),
-     * 32 catches subtle dark-on-card pills (Apple Maps Search bar). */
-    static const uint8_t thresholds[4] = { 104u, 72u, 48u, 32u };
+     * 32 catches subtle dark-on-card pills (Apple Maps Search bar),
+     * 20 catches low-contrast iOS 26 Liquid Glass dark cards/pills (Spotify/Music). */
+    static const uint8_t thresholds[5] = { 104u, 72u, 48u, 32u, 20u };
     cand_t cands[MAX_CANDS];
     int n_cands = 0;
 
-    for (int pass = 0; pass < 4; pass++) {
+    for (int pass = 0; pass < 5; pass++) {
         uint8_t th = thresholds[pass];
+        if (pass == 4 && busy_canvas) continue; /* keep Maps/satellite crisp at th >= 32 */
         if (++cur_gen == 0) {
             memset(vis_gen, 0, sizeof(vis_gen));
             cur_gen = 1;
@@ -369,7 +522,8 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
             int dy = iabs_diff(cands[i].cy, out[j].cy);
             int lim_x = ((cands[i].hw + (int)out[j].hw) * 65) / 100;
             int lim_y = ((cands[i].hh + (int)out[j].hh) * 65) / 100;
-            if (dx < lim_x && dy < lim_y) {
+            bool nested = (dx <= (int)out[j].hw && dy <= (int)out[j].hh);
+            if (nested || (dx <= lim_x && dy <= lim_y)) {
                 overlap = true;
                 break;
             }
@@ -397,7 +551,7 @@ bool cursor_magnet_process_frame(cursor_magnet_state_t *st,
     if (!st || !rgba || !out_targets || !out_count) return false;
 
     uint32_t h = cursor_magnet_fingerprint_128x60(rgba, stride_bytes);
-    if (st->has_hash && h == st->last_hash) {
+    if (st->has_hash && h == st->last_hash && !st->pending_confirm) {
         return false; /* Screen unchanged — 0 CV work! */
     }
     st->last_hash = h;
@@ -414,8 +568,9 @@ bool cursor_magnet_process_frame(cursor_magnet_state_t *st,
         memcpy(filtered, raw, (size_t)raw_n * sizeof(cursor_target_t));
         filt_n = raw_n;
     } else {
-        /* Keep only targets temporally stable with the previous scan (+/-10 px),
-         * OR if the entire screen switched apps (zero overlap), accept new screen on next scan. */
+        /* Keep only targets temporally stable with the previous scan (+/-10 px).
+         * If the screen just switched apps (0 overlap, raw_n > 0), arm pending_confirm
+         * so even a static destination screen publishes on the very next scan! */
         for (int i = 0; i < raw_n; i++) {
             for (int j = 0; j < st->prev_count; j++) {
                 if (iabs_diff(raw[i].cx, st->prev[j].cx) <= 10
@@ -429,6 +584,7 @@ bool cursor_magnet_process_frame(cursor_magnet_state_t *st,
         }
     }
 
+    st->pending_confirm = (raw_n > 0 && filt_n == 0);
     memcpy(st->prev, raw, (size_t)raw_n * sizeof(cursor_target_t));
     st->prev_count = raw_n;
     st->prev_valid = true;
@@ -464,34 +620,32 @@ uint32_t cursor_magnet_encode(const cursor_target_t *targets, int count,
 }
 
 /* ============================================================
- * Optional QNX Screen C2D readback scanner (active only while cursor visible)
+ * Live QNX Screen CarPlay video frame tap via screen_post_window()
+ *
+ * On MU1316, screen_read_display() fails for non-privileged clients, whereas
+ * libairplay's CScreenRender::render posts CPU-mapped 1024x480 buffers
+ * (Qualcomm 64x32 tiled NV12 0x1000c, linear NV12, or RGBA8888) through
+ * screen_post_window(). We tap at most 4 Hz ONLY while the cursor is visible
+ * (1 relaxed atomic load when hidden -> 0.000% CPU overhead).
  * ============================================================ */
 #ifndef CURSOR_MAGNET_TESTING
 
-typedef struct {
-    int (*create_context)(screen_context_t *, int);
-    int (*destroy_context)(screen_context_t);
-    int (*get_context_property_iv)(screen_context_t, int, int *);
-    int (*get_context_property_pv)(screen_context_t, int, void **);
-    int (*get_display_property_iv)(screen_display_t, int, int *);
-    int (*create_pixmap)(screen_pixmap_t *, screen_context_t);
-    int (*destroy_pixmap)(screen_pixmap_t);
-    int (*set_pixmap_property_iv)(screen_pixmap_t, int, const int *);
-    int (*create_pixmap_buffer)(screen_pixmap_t);
-    int (*get_pixmap_property_pv)(screen_pixmap_t, int, void **);
-    int (*get_buffer_property_pv)(screen_buffer_t, int, void **);
-    int (*get_buffer_property_iv)(screen_buffer_t, int, int *);
-    int (*read_display)(screen_display_t, screen_buffer_t, int, const int *, int);
-} mag_screen_api_t;
+typedef int (*screen_post_window_fn)(screen_window_t, screen_buffer_t, int, const int *, int);
+typedef int (*screen_get_buf_pv_fn)(screen_buffer_t, int, void **);
+typedef int (*screen_get_buf_iv_fn)(screen_buffer_t, int, int *);
 
-static mag_screen_api_t g_mscr;
-static void            *g_mlib = NULL;
-static screen_context_t g_mctx = NULL;
-static screen_display_t g_mdisp = NULL;
-static screen_pixmap_t  g_mpix = NULL;
-static screen_buffer_t  g_mbuf = NULL;
-static uint8_t         *g_mpixels = NULL;
-static int              g_mstride = 0;
+typedef struct {
+    screen_buffer_t buf;
+    const uint8_t  *ptr;
+    const uint8_t  *uv_ptr;
+    int             fmt;
+    int             w;
+    int             h;
+    int             stride;
+    bool            usable;
+} buf_meta_slot_t;
+
+#define BUF_META_SLOTS 16
 
 static pthread_mutex_t  g_mlock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t   g_mcond = PTHREAD_COND_INITIALIZER;
@@ -500,8 +654,27 @@ static bool             g_mthread = false;
 static bool             g_mstop = false;
 static bool             g_mactive = false;
 static bool             g_menabled = true;       /* ON by default; toggleable via MMI settings */
-static bool             g_mscreen_ready = false;
-static bool             g_mscreen_probed = false;
+static int              g_mactive_atomic = 0;    /* lock-free fast-path gate for screen_post_window */
+static void            *g_ignore_win = NULL;     /* cursor overlay's own screen_window_t */
+
+static uint8_t          g_cap_rgba[CURSOR_MAGNET_W * CURSOR_MAGNET_H * 4];
+static bool             g_cap_ready = false;
+static uint64_t         g_last_cap_ms = 0;
+static bool             g_tap_logged = false;
+
+static void            *g_slib = NULL;
+static screen_post_window_fn g_real_post_window = NULL;
+static screen_get_buf_pv_fn  g_get_buf_pv = NULL;
+static screen_get_buf_iv_fn  g_get_buf_iv = NULL;
+static pthread_mutex_t       g_resolve_lock = PTHREAD_MUTEX_INITIALIZER;
+static buf_meta_slot_t       g_buf_cache[BUF_META_SLOTS];
+static int                   g_buf_cache_next = 0;
+
+static uint64_t mag_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
 
 static bool read_magnet_setting_file(void) {
     FILE *f = fopen("/tmp/carplay_settings", "r");
@@ -518,111 +691,157 @@ static bool read_magnet_setting_file(void) {
     return enabled;
 }
 
-static bool mag_init_screen(void) {
-    g_mlib = dlopen("libscreen.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!g_mlib) g_mlib = dlopen("/proc/boot/libscreen.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!g_mlib) return false;
-#define MLOAD(field, sym) do {                                   \
-        void *s = dlsym(g_mlib, sym);                            \
-        if (!s) { dlclose(g_mlib); g_mlib = NULL; return false; }\
-        memcpy(&g_mscr.field, &s, sizeof(s));                    \
-    } while (0)
-    MLOAD(create_context,          "screen_create_context");
-    MLOAD(destroy_context,         "screen_destroy_context");
-    MLOAD(get_context_property_iv, "screen_get_context_property_iv");
-    MLOAD(get_context_property_pv, "screen_get_context_property_pv");
-    MLOAD(get_display_property_iv, "screen_get_display_property_iv");
-    MLOAD(create_pixmap,           "screen_create_pixmap");
-    MLOAD(destroy_pixmap,          "screen_destroy_pixmap");
-    MLOAD(set_pixmap_property_iv,  "screen_set_pixmap_property_iv");
-    MLOAD(create_pixmap_buffer,    "screen_create_pixmap_buffer");
-    MLOAD(get_pixmap_property_pv,  "screen_get_pixmap_property_pv");
-    MLOAD(get_buffer_property_pv,  "screen_get_buffer_property_pv");
-    MLOAD(get_buffer_property_iv,  "screen_get_buffer_property_iv");
-    MLOAD(read_display,            "screen_read_display");
-#undef MLOAD
+static void resolve_screen_post_syms(void) {
+    if (__atomic_load_n(&g_real_post_window, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&g_resolve_lock);
+    if (!g_real_post_window) {
+        void *sp = dlsym(RTLD_NEXT, "screen_post_window");
+        void *gpv = dlsym(RTLD_NEXT, "screen_get_buffer_property_pv");
+        void *giv = dlsym(RTLD_NEXT, "screen_get_buffer_property_iv");
+        if (!sp || !gpv || !giv) {
+            g_slib = dlopen("libscreen.so.1", RTLD_NOW | RTLD_LOCAL);
+            if (!g_slib) g_slib = dlopen("/proc/boot/libscreen.so.1", RTLD_NOW | RTLD_LOCAL);
+            if (g_slib) {
+                if (!sp)  sp  = dlsym(g_slib, "screen_post_window");
+                if (!gpv) gpv = dlsym(g_slib, "screen_get_buffer_property_pv");
+                if (!giv) giv = dlsym(g_slib, "screen_get_buffer_property_iv");
+            }
+        }
+        screen_get_buf_pv_fn pv_fn = NULL;
+        screen_get_buf_iv_fn iv_fn = NULL;
+        screen_post_window_fn post_fn = NULL;
+        if (gpv) memcpy(&pv_fn, &gpv, sizeof(pv_fn));
+        if (giv) memcpy(&iv_fn, &giv, sizeof(iv_fn));
+        if (sp)  memcpy(&post_fn, &sp, sizeof(post_fn));
+        g_get_buf_pv = pv_fn;
+        g_get_buf_iv = iv_fn;
+        __atomic_store_n(&g_real_post_window, post_fn, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&g_resolve_lock);
+}
 
-    if (g_mscr.create_context(&g_mctx, SCREEN_APPLICATION_CONTEXT) != 0 || !g_mctx) goto fail;
-    int count = 0;
-    if (g_mscr.get_context_property_iv(g_mctx, SCREEN_PROPERTY_DISPLAY_COUNT, &count) != 0
-            || count <= 0 || count > 8) goto fail;
-    screen_display_t displays[8];
-    memset(displays, 0, sizeof(displays));
-    if (g_mscr.get_context_property_pv(g_mctx, SCREEN_PROPERTY_DISPLAYS, (void **)displays) != 0) goto fail;
-    g_mdisp = displays[0];
-    for (int i = 0; i < count; i++) {
-        int id = -1;
-        if (g_mscr.get_display_property_iv(displays[i], SCREEN_PROPERTY_ID, &id) == 0
-                && id == MAGNET_DISPLAY_ID) {
-            g_mdisp = displays[i];
-            break;
+static const buf_meta_slot_t *lookup_buf_meta(screen_buffer_t buf) {
+    for (int i = 0; i < BUF_META_SLOTS; i++) {
+        if (g_buf_cache[i].buf == buf) return &g_buf_cache[i];
+    }
+    buf_meta_slot_t *slot = &g_buf_cache[g_buf_cache_next];
+    g_buf_cache_next = (g_buf_cache_next + 1) % BUF_META_SLOTS;
+    memset(slot, 0, sizeof(*slot));
+    slot->buf = buf;
+
+    if (!g_get_buf_pv || !g_get_buf_iv) return slot;
+
+    int bsize[2] = { 0, 0 };
+    int fmt = 0, stride = 0;
+    void *ptr = NULL;
+    if (g_get_buf_iv(buf, SCREEN_PROPERTY_BUFFER_SIZE, bsize) != 0) return slot;
+    /* Match CarPlay main video dimensions (800..1280 x 400..540); skip cluster & widgets. */
+    if (bsize[0] < 768 || bsize[0] > 1280 || bsize[1] < 400 || bsize[1] > 540) return slot;
+    if (g_get_buf_iv(buf, SCREEN_PROPERTY_FORMAT, &fmt) != 0) return slot;
+    if (g_get_buf_pv(buf, SCREEN_PROPERTY_POINTER, &ptr) != 0 || !ptr) return slot;
+    (void)g_get_buf_iv(buf, SCREEN_PROPERTY_STRIDE, &stride);
+
+    const uint8_t *base = (const uint8_t *)ptr;
+    const uint8_t *uv = NULL;
+    if (fmt == SCREEN_FORMAT_NV12_TILED_64X32 || fmt == SCREEN_FORMAT_NV12) {
+        int offsets[3] = { 0, 0, 0 };
+        if (g_get_buf_iv(buf, SCREEN_PROPERTY_PLANAR_OFFSETS, offsets) == 0
+                && offsets[1] >= bsize[0] * bsize[1]
+                && offsets[1] <= bsize[0] * bsize[1] + 131072) {
+            uv = base + offsets[1];
+        } else if (fmt == SCREEN_FORMAT_NV12 && stride >= bsize[0]) {
+            uv = base + (size_t)stride * (size_t)bsize[1];
         }
     }
-    if (g_mscr.create_pixmap(&g_mpix, g_mctx) != 0 || !g_mpix) goto fail;
-    int size[2] = { CURSOR_MAGNET_W, CURSOR_MAGNET_H };
-    int fmt     = SCREEN_FORMAT_RGBA8888;
-    int usage   = SCREEN_USAGE_READ | SCREEN_USAGE_WRITE;
-    if (g_mscr.set_pixmap_property_iv(g_mpix, SCREEN_PROPERTY_FORMAT, &fmt) != 0) goto fail;
-    if (g_mscr.set_pixmap_property_iv(g_mpix, SCREEN_PROPERTY_USAGE, &usage) != 0) goto fail;
-    if (g_mscr.set_pixmap_property_iv(g_mpix, SCREEN_PROPERTY_BUFFER_SIZE, size) != 0) goto fail;
-    if (g_mscr.create_pixmap_buffer(g_mpix) != 0) goto fail;
-    if (g_mscr.get_pixmap_property_pv(g_mpix, SCREEN_PROPERTY_RENDER_BUFFERS, (void **)&g_mbuf) != 0 || !g_mbuf) goto fail;
-    if (g_mscr.get_buffer_property_pv(g_mbuf, SCREEN_PROPERTY_POINTER, (void **)&g_mpixels) != 0 || !g_mpixels) goto fail;
-    if (g_mscr.get_buffer_property_iv(g_mbuf, SCREEN_PROPERTY_STRIDE, &g_mstride) != 0 || g_mstride < CURSOR_MAGNET_W * 4) goto fail;
+    bool fmt_ok = (fmt == SCREEN_FORMAT_NV12_TILED_64X32 && (bsize[0] & 63) == 0 && (bsize[1] & 31) == 0)
+               || (fmt == SCREEN_FORMAT_NV12 && stride >= bsize[0])
+               || ((fmt == SCREEN_FORMAT_RGBA8888 || fmt == SCREEN_FORMAT_RGBX8888
+                    || fmt == SCREEN_FORMAT_BGRA8888 || fmt == SCREEN_FORMAT_BGRX8888)
+                   && stride >= bsize[0] * 4);
+    if (!fmt_ok) return slot;
 
-    if (g_mscr.read_display(g_mdisp, g_mbuf, 0, NULL, 0) != 0) {
-        LOG_INFO(LOG_MODULE, "screen_read_display unavailable; Tier 1 Dock magnetism only");
-        goto fail;
+    slot->ptr    = base;
+    slot->uv_ptr = uv;
+    slot->fmt    = fmt;
+    slot->w      = bsize[0];
+    slot->h      = bsize[1];
+    slot->stride = stride;
+    slot->usable = true;
+    return slot;
+}
+
+static void tap_video_buffer(screen_window_t win, screen_buffer_t buf) {
+    if (!buf || win == __atomic_load_n(&g_ignore_win, __ATOMIC_RELAXED)) return;
+    uint64_t now = mag_now_ms();
+    if (now < g_last_cap_ms + MAGNET_INTERVAL_MS) return;
+
+    if (pthread_mutex_trylock(&g_mlock) != 0) return;
+    if (!g_mactive || !g_menabled || g_mstop || now < g_last_cap_ms + MAGNET_INTERVAL_MS) {
+        pthread_mutex_unlock(&g_mlock);
+        return;
     }
-    return true;
+    const buf_meta_slot_t *meta = lookup_buf_meta(buf);
+    if (meta && meta->usable) {
+        if (meta->fmt == SCREEN_FORMAT_NV12_TILED_64X32) {
+            cursor_magnet_detile_0x1000c_to_rgba128x60(meta->ptr, meta->uv_ptr,
+                                                       meta->w, meta->h, g_cap_rgba);
+        } else if (meta->fmt == SCREEN_FORMAT_NV12) {
+            cursor_magnet_downsample_nv12_to_rgba128x60(meta->ptr, meta->uv_ptr,
+                                                        meta->stride, meta->w, meta->h, g_cap_rgba);
+        } else {
+            bool swap_rb = (meta->fmt == SCREEN_FORMAT_BGRA8888 || meta->fmt == SCREEN_FORMAT_BGRX8888);
+            cursor_magnet_downsample_rgba_to_rgba128x60(meta->ptr, meta->stride,
+                                                        meta->w, meta->h, swap_rb, g_cap_rgba);
+        }
+        g_last_cap_ms = now;
+        g_cap_ready = true;
+        if (!g_tap_logged) {
+            g_tap_logged = true;
+            LOG_INFO(LOG_MODULE, "Tier 2 NEON CV video tap active (fmt=0x%x %dx%d stride=%d uv=%d)",
+                     meta->fmt, meta->w, meta->h, meta->stride, meta->uv_ptr ? 1 : 0);
+        }
+        pthread_cond_signal(&g_mcond);
+    }
+    pthread_mutex_unlock(&g_mlock);
+}
 
-fail:
-    if (g_mpix) { g_mscr.destroy_pixmap(g_mpix); g_mpix = NULL; }
-    if (g_mctx) { g_mscr.destroy_context(g_mctx); g_mctx = NULL; }
-    if (g_mlib) { dlclose(g_mlib); g_mlib = NULL; }
-    g_mbuf = NULL; g_mpixels = NULL; g_mdisp = NULL;
-    return false;
+HOOK_EXPORT int screen_post_window(screen_window_t win, screen_buffer_t buf,
+                                   int count, const int *dirty_rects, int flags) {
+    resolve_screen_post_syms();
+    if (__atomic_load_n(&g_mactive_atomic, __ATOMIC_RELAXED) != 0 && hook_process_is_dio_manager()) {
+        tap_video_buffer(win, buf);
+    }
+    screen_post_window_fn real_fn = __atomic_load_n(&g_real_post_window, __ATOMIC_ACQUIRE);
+    if (!real_fn) return -1;
+    return real_fn(win, buf, count, dirty_rects, flags);
 }
 
 static void *magnet_thread(void *arg) {
     (void)arg;
     cursor_magnet_state_t state;
     memset(&state, 0, sizeof(state));
+    uint8_t local_rgba[CURSOR_MAGNET_W * CURSOR_MAGNET_H * 4];
 
     for (;;) {
         pthread_mutex_lock(&g_mlock);
-        while (!g_mstop && (!g_mactive || !g_menabled)) {
+        while (!g_mstop && (!g_cap_ready || !g_mactive || !g_menabled)) {
             pthread_cond_wait(&g_mcond, &g_mlock);
         }
         if (g_mstop) {
             pthread_mutex_unlock(&g_mlock);
             break;
         }
-        if (!g_mscreen_probed) {
-            g_mscreen_probed = true;
-            g_mscreen_ready = mag_init_screen();
-            if (g_mscreen_ready) {
-                LOG_INFO(LOG_MODULE, "Tier 2 NEON CV magnetism enabled (128x60 @ 4 Hz, map-safe)");
-            }
-        }
-        bool can_scan = g_mscreen_ready && g_menabled;
+        memcpy(local_rgba, g_cap_rgba, sizeof(local_rgba));
+        g_cap_ready = false;
         pthread_mutex_unlock(&g_mlock);
 
-        if (!can_scan) {
-            usleep(MAGNET_INTERVAL_MS * 1000u);
-            continue;
+        cursor_target_t targets[CURSOR_MAGNET_MAX_TARGETS];
+        int n = 0;
+        if (cursor_magnet_process_frame(&state, local_rgba, CURSOR_MAGNET_W * 4, targets, &n)) {
+            uint8_t wire[2 + CURSOR_MAGNET_MAX_TARGETS * 8];
+            uint32_t len = cursor_magnet_encode(targets, n, wire, sizeof(wire));
+            if (len > 0) bus_send(EVT_CURSOR_TARGETS, BUS_FLAG_BINARY, wire, len);
         }
-
-        if (g_mscr.read_display(g_mdisp, g_mbuf, 0, NULL, 0) == 0) {
-            cursor_target_t targets[CURSOR_MAGNET_MAX_TARGETS];
-            int n = 0;
-            if (cursor_magnet_process_frame(&state, g_mpixels, g_mstride, targets, &n)) {
-                uint8_t wire[2 + CURSOR_MAGNET_MAX_TARGETS * 8];
-                uint32_t len = cursor_magnet_encode(targets, n, wire, sizeof(wire));
-                if (len > 0) bus_send(EVT_CURSOR_TARGETS, BUS_FLAG_BINARY, wire, len);
-            }
-        }
-        usleep(MAGNET_INTERVAL_MS * 1000u);
     }
     return NULL;
 }
@@ -635,7 +854,11 @@ static void on_magnet_cmd(uint16_t type, uint8_t flags,
     pthread_mutex_lock(&g_mlock);
     bool changed = (g_menabled != enable);
     g_menabled = enable;
-    if (enable && g_mactive) pthread_cond_signal(&g_mcond);
+    __atomic_store_n(&g_mactive_atomic, (g_mactive && g_menabled) ? 1 : 0, __ATOMIC_RELAXED);
+    if (enable && g_mactive) {
+        g_last_cap_ms = 0;
+        pthread_cond_signal(&g_mcond);
+    }
     pthread_mutex_unlock(&g_mlock);
 
     if (changed) {
@@ -651,9 +874,17 @@ void cursor_magnet_set_active(bool visible) {
     pthread_mutex_lock(&g_mlock);
     if (g_mactive != visible) {
         g_mactive = visible;
-        if (visible && g_menabled) pthread_cond_signal(&g_mcond);
+        __atomic_store_n(&g_mactive_atomic, (g_mactive && g_menabled) ? 1 : 0, __ATOMIC_RELAXED);
+        if (visible && g_menabled) {
+            g_last_cap_ms = 0; /* scan next posted video frame immediately on wake */
+            pthread_cond_signal(&g_mcond);
+        }
     }
     pthread_mutex_unlock(&g_mlock);
+}
+
+void cursor_magnet_ignore_window(void *win) {
+    __atomic_store_n(&g_ignore_win, win, __ATOMIC_RELAXED);
 }
 
 static void magnet_init(void) {
@@ -662,12 +893,16 @@ static void magnet_init(void) {
     pthread_mutex_lock(&g_mlock);
     g_mstop = false;
     g_mactive = false;
-    g_mscreen_ready = false;
-    g_mscreen_probed = false;
+    g_cap_ready = false;
+    g_last_cap_ms = 0;
+    g_tap_logged = false;
+    memset(g_buf_cache, 0, sizeof(g_buf_cache));
+    g_buf_cache_next = 0;
     g_menabled = read_magnet_setting_file();
+    __atomic_store_n(&g_mactive_atomic, 0, __ATOMIC_RELAXED);
     if (pthread_create(&g_mtid, NULL, magnet_thread, NULL) == 0) {
         g_mthread = true;
-        LOG_INFO(LOG_MODULE, "Tier 2 CV magnetism ready (default=%s, lazy Screen init)",
+        LOG_INFO(LOG_MODULE, "Tier 2 CV magnetism ready (default=%s, screen_post_window tap)",
                  g_menabled ? "ON" : "OFF");
     }
     pthread_mutex_unlock(&g_mlock);
@@ -679,6 +914,8 @@ static void magnet_shutdown(void) {
     pthread_mutex_lock(&g_mlock);
     bool join = g_mthread;
     g_mstop = true;
+    g_mactive = false;
+    __atomic_store_n(&g_mactive_atomic, 0, __ATOMIC_RELAXED);
     pthread_cond_broadcast(&g_mcond);
     pthread_mutex_unlock(&g_mlock);
 
@@ -686,11 +923,7 @@ static void magnet_shutdown(void) {
 
     pthread_mutex_lock(&g_mlock);
     g_mthread = false;
-    g_mscreen_ready = false;
-    g_mscreen_probed = false;
-    if (g_mpix) { g_mscr.destroy_pixmap(g_mpix); g_mpix = NULL; }
-    if (g_mctx) { g_mscr.destroy_context(g_mctx); g_mctx = NULL; }
-    if (g_mlib) { dlclose(g_mlib); g_mlib = NULL; }
+    g_cap_ready = false;
     pthread_mutex_unlock(&g_mlock);
 }
 

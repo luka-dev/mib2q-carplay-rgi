@@ -66,53 +66,68 @@ public final class PadGesturesTest implements PadGestures.Output {
         check(previous == 0 && !pad.knobHeld(), "knobUp stuck");
         events.clear();
 
-        /* 3. Ballistics: slow move gives < 0.7x precision gain; fast flick crosses much further. */
+        /* 3. Audi B9 45 mm ballistics: slow precision (~0.25x = ~1:1 mm on screen);
+         *    fast flick accelerates cleanly across the display without being twitchy. */
         PadGesturesTest slowT = new PadGesturesTest();
         slowT.sample(1, 200, 200, 0, 0);
-        slowT.sample(1, 215, 200, 0, 100); /* exit deadzone */
-        int px = 215;
+        slowT.sample(1, 220, 200, 0, 100); /* exit deadzone (14 u) */
+        int px = 220;
         long ts = 100;
         for (int i = 0; i < 10; i++) { /* 100 pad units over 1.0 s = 100 u/s (slow) */
             px += 10; ts += 100;
             slowT.sample(1, px, 200, 0, ts);
         }
         int slowTravel = slowT.pad.rawX() - 512;
-        check(slowTravel > 35 && slowTravel < 72, "slow precision gain out of range: " + slowTravel);
+        check(slowTravel >= 18 && slowTravel <= 34, "slow precision gain out of range: " + slowTravel);
 
         PadGesturesTest fastT = new PadGesturesTest();
         fastT.sample(1, 100, 200, 0, 0);
-        fastT.sample(1, 115, 200, 0, 16); /* exit deadzone */
-        px = 115; ts = 16;
-        for (int i = 0; i < 6; i++) { /* 240 pad units in 96 ms = 2500 u/s (fast flick) */
-            px += 40; ts += 16;
+        fastT.sample(1, 120, 200, 0, 16); /* exit deadzone */
+        px = 120; ts = 16;
+        for (int i = 0; i < 8; i++) { /* 480 pad units in 128 ms = 3750 u/s (fast flick) */
+            px += 60; ts += 16;
             fastT.sample(1, px, 200, 0, ts);
         }
         int fastTravel = fastT.pad.rawX() - 512;
-        check(fastTravel > 380, "fast flick did not accelerate enough: " + fastTravel);
+        check(fastTravel > 360, "fast flick did not accelerate enough: " + fastTravel);
 
-        /* 4. 2-finger Pan keeps constant virtual span (no accidental zoom under jitter). */
+        /* 4. 2-finger Swipe/Scroll sends 1-contact (count=1) drag from safe interior
+         *    at SWIPE_GAIN=2.2 so CarPlay flips Home pages and scrolls lists natively! */
+        sample(2, 300, 300, 70, 700);
+        check(events.isEmpty(), "2-finger touch-down must wait for swipe vs pinch intent");
+        /* Small wobble inside SWIPE_ENGAGE_PAD (18) stays undecided */
+        sample(2, 308, 300, 75, 716);
+        check(events.isEmpty(), "2-finger micro-wobble committed prematurely");
+        /* Fingers move right together by 100 pad units (wobble 70->78 < 28 hysteresis) -> 1-contact swipe! */
+        sample(2, 330, 300, 78, 732);
+        sample(2, 400, 300, 76, 748);
+        check(events.size() >= 2 && events.get(0)[0] == 1 && events.get(events.size() - 1)[0] == 1,
+            "2-finger swipe must emit single-contact drag");
+        int swipeDist = events.get(events.size() - 1)[1] - events.get(0)[1];
+        check(swipeDist >= 200, "2-finger swipe gain too weak: " + swipeDist);
+        sample(0, 400, 300, 0, 764);
+        check(previous == 0, "2-finger swipe did not lift cleanly");
+        events.clear();
+
+        /* 5. 2-finger Pinch engages 2-contact PinchTransport ONLY when spread exceeds
+         *    hysteresis (28) AND dominates center movement (> 1.25x). */
         sample(2, 300, 300, 70, 800);
-        check(events.size() == 1 && events.get(0)[0] == 2 && span(0) == 160, "initial pair span=160");
-        /* Small separation wobble (70 -> 80, delta 10 < 26 hysteresis) + pan. */
-        sample(2, 320, 300, 80, 816);
-        check(events.size() == 2 && span(1) == 160, "pan wobble caused accidental zoom: " + span(1));
-        check(events.get(1)[1] > events.get(0)[1], "pan did not move contacts");
-
-        /* 5. 2-finger Pinch engages smoothly past hysteresis (>26 pad units). */
-        sample(2, 320, 300, 100, 832); /* crosses hysteresis, anchors ref=100 */
+        check(events.isEmpty(), "pinch start waited for intent");
+        sample(2, 300, 300, 100, 832); /* deltaDist=30 >= 28 -> commits P2_PINCH, span=160 */
         int spanAtEngage = span(events.size() - 1);
-        check(spanAtEngage == 160, "pinch jumped on hysteresis threshold: " + spanAtEngage);
-        sample(2, 320, 300, 150, 848); /* 1.5x spread -> nonlinear expand */
+        check(events.size() == 1 && events.get(0)[0] == 2 && spanAtEngage == 160,
+            "pinch jumped on hysteresis threshold: " + spanAtEngage);
+        sample(2, 300, 300, 150, 848); /* 1.5x spread -> nonlinear expand */
         int spanZoomed = span(events.size() - 1);
         check(spanZoomed > 250, "pinch did not expand nonlinearly: " + spanZoomed);
 
         /* 6. Vertical orientation + angle wrap continuity without slot swap. */
-        pad.sample(2, 320, 300, 100, 60, false, 864);
+        pad.sample(2, 300, 300, 100, 60, false, 864);
         int[] vertical = events.get(events.size() - 1);
         check(vertical[1] == vertical[3] && Math.abs(vertical[2] - vertical[4]) == 160, "vertical pair");
-        pad.sample(2, 320, 300, 100, 119, false, 880);
+        pad.sample(2, 300, 300, 100, 119, false, 880);
         int[] before = events.get(events.size() - 1);
-        pad.sample(2, 320, 300, 100, 0, false, 896);
+        pad.sample(2, 300, 300, 100, 0, false, 896);
         int[] after = events.get(events.size() - 1);
         check(Math.abs(before[1] - after[1]) <= 2 && Math.abs(before[2] - after[2]) <= 6,
             "slots swapped on angle wrap");
@@ -121,7 +136,7 @@ public final class PadGesturesTest implements PadGestures.Output {
         sample(2, 0, 0, 100, 912);
         int edgeSpan = span(events.size() - 1);
         check(edgeSpan == 160, "span collapsed at screen edge: " + edgeSpan);
-        for (int[] e : events) check(e[0] == 2, "spurious lift during 2-finger gesture");
+        for (int[] e : events) check(e[0] == 2, "spurious lift during 2-finger pinch");
 
         /* 8. Trailing finger release never clicks. */
         int size = events.size();
@@ -133,7 +148,9 @@ public final class PadGesturesTest implements PadGestures.Output {
 
         /* 9. Missing initial separation + palm rejection + fallback DSI drag. */
         sample(2, 300, 300, 0, 1000); check(events.isEmpty(), "unlocated pair pressed");
-        sample(2, 300, 300, 70, 1016); sample(2, 315, 300, 0, 1032);
+        sample(2, 300, 300, 70, 1016); /* establishes baseDist=70 */
+        sample(2, 300, 300, 100, 1024); /* commits P2_PINCH */
+        sample(2, 315, 300, 0, 1032);   /* missing distance holds existing geometry */
         check(events.size() == 2 && span(1) == span(0), "missing span lost held geometry");
         pad.cancel(); sample(0, 0, 0, 0, 1048);
         check(previous == 0, "cancellation left contacts down");

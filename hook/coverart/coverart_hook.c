@@ -522,9 +522,11 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
     int file = has_file && field.value_len == 1 ? field.value[0] : -1;
     pthread_mutex_lock(&worker_mutex);
     bool same_id = has_item && item && item == track.item;
-    /* Title and artist are what the consumer matches artwork against. */
+    /* Title and artist are what the consumer matches artwork against.
+     * Ignore artist-only partial deltas without item ID or title (iOS sends
+     * these ~2.5s after connect without announcing a new track/artwork). */
     bool text_new = !same_id && ((has_title && track.title[0] && strcmp(title, track.title)) ||
-        (has_artist && track.artist[0] && strcmp(artist, track.artist)));
+        (has_artist && (has_title || has_item) && track.artist[0] && strcmp(artist, track.artist)));
     bool new_item = text_new || (!same_id && has_item && track.item && item != track.item);
     bool relabel = (has_title && strcmp(title, track.title)) || (has_artist && strcmp(artist, track.artist));
     bool was_claimed = track.claimed;

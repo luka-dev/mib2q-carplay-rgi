@@ -65,7 +65,8 @@ static void fill(struct si_reply *r, struct phone *p) {
     r->si_epoch=control.epoch; r->app=control.native.app;
     r->app_state=control.native.state; r->active_device=control.native.device;
     r->wired_release=control.wired_release;
-    r->wired_active=(control.wired_pending!=0) || (control.wired_device && !control.wired_draining);
+    r->wired_active=(control.wired_pending!=0) || (control.wired_device && !control.wired_draining) ||
+        (control.native.app!=-1 && !phone_by_id(control.native.device));
     if (p) {
         r->device_id=p->id; r->session_generation=p->session;
         r->child_pid=p->child; r->present=(uint32_t)p->present;
@@ -218,9 +219,10 @@ void si_control_tick(void *ctx) {
     if (active && state.app==-1 && !alive) {
         active->child=0; control.active=0;
     }
-    if (wired_draining && control.wired_draining && !wired_alive) {
-        /* Published once per wired session, and only with its DIO child
-         * gone: the daemon may now look for the wireless peer again. */
+    if (wired_draining && control.wired_draining && !wired_alive && state.app==-1) {
+        /* Published once per wired session, and only once both the native SI
+         * context is idle (app == -1) and its DIO child is gone: the daemon
+         * may now admit the wireless peer without hitting SI_BUSY. */
         control.wired_device=0; control.wired_child=0; control.wired_draining=0;
         control.wired_release=(control.wired_release+1u)&SI_WIRED_RELEASE_MASK;
     }
