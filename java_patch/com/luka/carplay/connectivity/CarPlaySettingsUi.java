@@ -183,8 +183,12 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_CONSOLE_KEYS     = 2509921;
     private static final int INTERNAL_ID_TOUCHPAD_MODE    = 2509922;
     private static final int INTERNAL_ID_BT_CARPLAY_GUARD = 2509923;
+    private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
+    private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
+    private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
+    private static final int INTERNAL_ID_SEC_CONTROLS     = 2509933;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1538 (text ids 2501500..2501538)
+    // HMIConnectivityEvoHigh string table slots 1500..1544 (text ids 2501500..2501544)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -226,7 +230,11 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_TOUCHPAD_MODE_HINT     = 2501538;
     public static final int TEXT_BT_CARPLAY_GUARD       = 2501539;
     public static final int TEXT_BT_CARPLAY_GUARD_HINT  = 2501540;
-    private static final int TEXT_LAST                  = TEXT_BT_CARPLAY_GUARD_HINT;
+    public static final int TEXT_SECTION_CONNECTION     = 2501541;
+    public static final int TEXT_SECTION_AUDIO          = 2501542;
+    public static final int TEXT_SECTION_CLUSTER        = 2501543;
+    public static final int TEXT_SECTION_CONTROLS       = 2501544;
+    private static final int TEXT_LAST                  = TEXT_SECTION_CONTROLS;
 
     private static final String[] FALLBACK_TEXTS = new String[]{
         "CarPlay settings",
@@ -269,7 +277,11 @@ public final class CarPlaySettingsUi {
         "D-pad",
         "Move a cursor and press the knob to click, or swipe to move the selection",
         "CarPlay-Only Bluetooth",
-        "Block Bluetooth audio and hands-free for CarPlay phones unless CarPlay is unavailable"
+        "Block Bluetooth audio and hands-free for CarPlay phones unless CarPlay is unavailable",
+        "Connection",
+        "Audio",
+        "Cluster & Navigation",
+        "Controls"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -1395,6 +1407,27 @@ public final class CarPlaySettingsUi {
             return item;
         }
 
+        private MenuItemController createSectionHeaderItem(int terminal, int labelId,
+                                                           int internalId, boolean addTopGap) {
+            MenuItemController item = new MenuItemController();
+            CompositeRendererHigh r = new CompositeRendererHigh(item);
+            item.setRenderer(r);
+            r.setFonts(FontFactory.getFonts(1, terminal, this.getFramework()));
+            item.setLabelId(labelId);
+            item.setHasInfolineDisclaimer(false);
+            item.setGlassplateInsetsTop(addTopGap ? 14 : 4);
+            item.setGlassplateInsetsBottom(2);
+            if (addTopGap) {
+                item.topGap = 16;
+            }
+            item.setFocusable(false);
+            item.setEnabled(false);
+            item.setInternalID(internalId);
+            item.setType(MenuItemController.TYPE_LABEL);
+            item.setWidgetID(1);
+            return item;
+        }
+
         private void buildCarPlaySettingsScreen(Screen s, int terminal) {
             AbstractScreenWidget screen = (AbstractScreenWidget) s;
             updateScreenTitle(screen, TEXT_TITLE);
@@ -1431,77 +1464,10 @@ public final class CarPlaySettingsUi {
 
             int pos = 0;
 
-            // Always retain the audio rows and their persisted values. Availability
-            // only controls native enabled state, never the screen's widget tree.
-            MenuItemController spatialItem = createCheckboxItem(terminal, MODEL_SPATIAL,
-                TEXT_SPATIAL, TEXT_SPATIAL_HINT, INTERNAL_ID_SPATIAL);
-            spatialItem.setEnabled(false);
-            registerScreenView(screen, MODEL_SPATIAL, spatialItem);
-            menu.addWithPosition(spatialItem, pos++);
-            spatialMenuItem = spatialItem;
+            // --- Section 1: Connection ---
+            menu.addWithPosition(createSectionHeaderItem(terminal, TEXT_SECTION_CONNECTION,
+                INTERNAL_ID_SEC_CONNECTION, false), pos++);
 
-            // Row 2: UpMix (Off | Normal | Intense, external MOST amp only)
-            MenuItemController upmixItem = createComboItem(terminal, MODEL_UPMIX,
-                TEXT_UPMIX, new int[]{TEXT_UPMIX_OFF, TEXT_UPMIX_NORMAL, TEXT_UPMIX_INTENSE},
-                TEXT_UPMIX_HINT, INTERNAL_ID_UPMIX);
-            upmixItem.setEnabled(false);
-            registerScreenView(screen, MODEL_UPMIX, upmixItem);
-            menu.addWithPosition(upmixItem, pos++);
-            upmixMenuItem = upmixItem;
-
-            // Row 3: Maps on Cluster (checkbox)
-            MenuItemController altScreenItem = createCheckboxItem(terminal, MODEL_ALTSCREEN,
-                TEXT_ALTSCREEN, TEXT_ALTSCREEN_HINT, INTERNAL_ID_ALTSCREEN);
-            registerScreenView(screen, MODEL_ALTSCREEN, altScreenItem);
-            menu.addWithPosition(altScreenItem, pos++);
-
-            // Row 4: Maneuver Cards Position (Left | Center | Right)
-            MenuItemController altLayoutItem = createComboItem(terminal, MODEL_ALT_LAYOUT,
-                TEXT_ALT_LAYOUT, new int[]{TEXT_ALT_LAYOUT_LEFT, TEXT_ALT_LAYOUT_CENTER, TEXT_ALT_LAYOUT_RIGHT},
-                TEXT_ALT_LAYOUT_HINT, INTERNAL_ID_ALT_LAYOUT);
-            registerScreenView(screen, MODEL_ALT_LAYOUT, altLayoutItem);
-            menu.addWithPosition(altLayoutItem, pos++);
-            altLayoutMenuItem = altLayoutItem;
-
-            // Row 5: Route Guidance (checkbox — unlocks rows 6..7)
-            MenuItemController rgiEnabledItem = createCheckboxItem(terminal, MODEL_RGI_ENABLED,
-                TEXT_RGI_ENABLED, TEXT_RGI_ENABLED_HINT, INTERNAL_ID_RGI_ENABLED);
-            registerScreenView(screen, MODEL_RGI_ENABLED, rgiEnabledItem);
-            menu.addWithPosition(rgiEnabledItem, pos++);
-
-            // Row 6: Map Cards during Guidance (Hidden | Shown)
-            MenuItemController altUrlItem = createComboItem(terminal, MODEL_ALT_URL,
-                TEXT_ALT_URL, new int[]{TEXT_ALT_URL_MAP_WHEN_RGI, TEXT_ALT_URL_CARDS_ALWAYS},
-                TEXT_ALT_URL_HINT, INTERNAL_ID_ALT_URL);
-            registerScreenView(screen, MODEL_ALT_URL, altUrlItem);
-            menu.addWithPosition(altUrlItem, pos++);
-            altUrlMenuItem = altUrlItem;
-
-            // Row 7: Guidance Maneuver Preview (Always next maneuver | Follow road when far)
-            MenuItemController rgiFarItem = createComboItem(terminal, MODEL_RGI_FAR,
-                TEXT_RGI_FAR, new int[]{TEXT_RGI_FAR_NEXT, TEXT_RGI_FAR_STRAIGHT},
-                TEXT_RGI_FAR_HINT, INTERNAL_ID_RGI_FAR);
-            registerScreenView(screen, MODEL_RGI_FAR, rgiFarItem);
-            menu.addWithPosition(rgiFarItem, pos++);
-            rgiFarMenuItem = rgiFarItem;
-
-            // Rows 8..9 (touch-cursor build only): Touchpad Mode (Cursor | D-pad), then
-            // Cursor Snapping (Tier 2 CV magnetism, ON by default; greyed out in D-pad mode)
-            if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
-                MenuItemController touchpadModeItem = createComboItem(terminal, MODEL_TOUCHPAD_MODE,
-                    TEXT_TOUCHPAD_MODE, new int[]{TEXT_TOUCHPAD_MODE_CURSOR, TEXT_TOUCHPAD_MODE_DPAD},
-                    TEXT_TOUCHPAD_MODE_HINT, INTERNAL_ID_TOUCHPAD_MODE);
-                registerScreenView(screen, MODEL_TOUCHPAD_MODE, touchpadModeItem);
-                menu.addWithPosition(touchpadModeItem, pos++);
-
-                MenuItemController cursorMagnetItem = createCheckboxItem(terminal, MODEL_CURSOR_MAGNET,
-                    TEXT_CURSOR_MAGNET, TEXT_CURSOR_MAGNET_HINT, INTERNAL_ID_CURSOR_MAGNET);
-                registerScreenView(screen, MODEL_CURSOR_MAGNET, cursorMagnetItem);
-                menu.addWithPosition(cursorMagnetItem, pos++);
-                cursorMagnetMenuItem = cursorMagnetItem;
-            }
-
-            // Rows 9..11: Wireless CarPlay / USB CarPlay / Auto-Connect policy toggles (all ON by default)
             MenuItemController wirelessItem = createCheckboxItem(terminal, MODEL_WIRELESS_CARPLAY,
                 TEXT_WIRELESS_CARPLAY, TEXT_WIRELESS_CARPLAY_HINT, INTERNAL_ID_WIRELESS_CARPLAY);
             registerScreenView(screen, MODEL_WIRELESS_CARPLAY, wirelessItem);
@@ -1522,7 +1488,80 @@ public final class CarPlaySettingsUi {
             registerScreenView(screen, MODEL_BT_CARPLAY_GUARD, btGuardItem);
             menu.addWithPosition(btGuardItem, pos++);
 
-            // Console Keys Open CarPlay (checkbox)
+            // --- Section 2: Audio ---
+            // Always retain the audio rows and their persisted values. Availability
+            // only controls native enabled state, never the screen's widget tree.
+            menu.addWithPosition(createSectionHeaderItem(terminal, TEXT_SECTION_AUDIO,
+                INTERNAL_ID_SEC_AUDIO, true), pos++);
+
+            MenuItemController spatialItem = createCheckboxItem(terminal, MODEL_SPATIAL,
+                TEXT_SPATIAL, TEXT_SPATIAL_HINT, INTERNAL_ID_SPATIAL);
+            spatialItem.setEnabled(false);
+            registerScreenView(screen, MODEL_SPATIAL, spatialItem);
+            menu.addWithPosition(spatialItem, pos++);
+            spatialMenuItem = spatialItem;
+
+            MenuItemController upmixItem = createComboItem(terminal, MODEL_UPMIX,
+                TEXT_UPMIX, new int[]{TEXT_UPMIX_OFF, TEXT_UPMIX_NORMAL, TEXT_UPMIX_INTENSE},
+                TEXT_UPMIX_HINT, INTERNAL_ID_UPMIX);
+            upmixItem.setEnabled(false);
+            registerScreenView(screen, MODEL_UPMIX, upmixItem);
+            menu.addWithPosition(upmixItem, pos++);
+            upmixMenuItem = upmixItem;
+
+            // --- Section 3: Cluster & Navigation ---
+            menu.addWithPosition(createSectionHeaderItem(terminal, TEXT_SECTION_CLUSTER,
+                INTERNAL_ID_SEC_CLUSTER, true), pos++);
+
+            MenuItemController altScreenItem = createCheckboxItem(terminal, MODEL_ALTSCREEN,
+                TEXT_ALTSCREEN, TEXT_ALTSCREEN_HINT, INTERNAL_ID_ALTSCREEN);
+            registerScreenView(screen, MODEL_ALTSCREEN, altScreenItem);
+            menu.addWithPosition(altScreenItem, pos++);
+
+            MenuItemController altLayoutItem = createComboItem(terminal, MODEL_ALT_LAYOUT,
+                TEXT_ALT_LAYOUT, new int[]{TEXT_ALT_LAYOUT_LEFT, TEXT_ALT_LAYOUT_CENTER, TEXT_ALT_LAYOUT_RIGHT},
+                TEXT_ALT_LAYOUT_HINT, INTERNAL_ID_ALT_LAYOUT);
+            registerScreenView(screen, MODEL_ALT_LAYOUT, altLayoutItem);
+            menu.addWithPosition(altLayoutItem, pos++);
+            altLayoutMenuItem = altLayoutItem;
+
+            MenuItemController rgiEnabledItem = createCheckboxItem(terminal, MODEL_RGI_ENABLED,
+                TEXT_RGI_ENABLED, TEXT_RGI_ENABLED_HINT, INTERNAL_ID_RGI_ENABLED);
+            registerScreenView(screen, MODEL_RGI_ENABLED, rgiEnabledItem);
+            menu.addWithPosition(rgiEnabledItem, pos++);
+
+            MenuItemController altUrlItem = createComboItem(terminal, MODEL_ALT_URL,
+                TEXT_ALT_URL, new int[]{TEXT_ALT_URL_MAP_WHEN_RGI, TEXT_ALT_URL_CARDS_ALWAYS},
+                TEXT_ALT_URL_HINT, INTERNAL_ID_ALT_URL);
+            registerScreenView(screen, MODEL_ALT_URL, altUrlItem);
+            menu.addWithPosition(altUrlItem, pos++);
+            altUrlMenuItem = altUrlItem;
+
+            MenuItemController rgiFarItem = createComboItem(terminal, MODEL_RGI_FAR,
+                TEXT_RGI_FAR, new int[]{TEXT_RGI_FAR_NEXT, TEXT_RGI_FAR_STRAIGHT},
+                TEXT_RGI_FAR_HINT, INTERNAL_ID_RGI_FAR);
+            registerScreenView(screen, MODEL_RGI_FAR, rgiFarItem);
+            menu.addWithPosition(rgiFarItem, pos++);
+            rgiFarMenuItem = rgiFarItem;
+
+            // --- Section 4: Controls ---
+            menu.addWithPosition(createSectionHeaderItem(terminal, TEXT_SECTION_CONTROLS,
+                INTERNAL_ID_SEC_CONTROLS, true), pos++);
+
+            if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
+                MenuItemController touchpadModeItem = createComboItem(terminal, MODEL_TOUCHPAD_MODE,
+                    TEXT_TOUCHPAD_MODE, new int[]{TEXT_TOUCHPAD_MODE_CURSOR, TEXT_TOUCHPAD_MODE_DPAD},
+                    TEXT_TOUCHPAD_MODE_HINT, INTERNAL_ID_TOUCHPAD_MODE);
+                registerScreenView(screen, MODEL_TOUCHPAD_MODE, touchpadModeItem);
+                menu.addWithPosition(touchpadModeItem, pos++);
+
+                MenuItemController cursorMagnetItem = createCheckboxItem(terminal, MODEL_CURSOR_MAGNET,
+                    TEXT_CURSOR_MAGNET, TEXT_CURSOR_MAGNET_HINT, INTERNAL_ID_CURSOR_MAGNET);
+                registerScreenView(screen, MODEL_CURSOR_MAGNET, cursorMagnetItem);
+                menu.addWithPosition(cursorMagnetItem, pos++);
+                cursorMagnetMenuItem = cursorMagnetItem;
+            }
+
             MenuItemController consoleKeysItem = createCheckboxItem(terminal, MODEL_CONSOLE_KEYS,
                 TEXT_CONSOLE_KEYS, TEXT_CONSOLE_KEYS_HINT, INTERNAL_ID_CONSOLE_KEYS);
             registerScreenView(screen, MODEL_CONSOLE_KEYS, consoleKeysItem);

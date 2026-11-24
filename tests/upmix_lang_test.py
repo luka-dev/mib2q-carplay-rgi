@@ -37,12 +37,22 @@ assert ru[897:1000] == [""] * 103 and ru[:897] == strings(z, "resources/HMIToneE
 xx = strings(z, "resources/HMIToneEvoHigh/strings_xx_XX.data")[0]
 assert xx[1000:1009] == ["CarPlay UpMix", "Off"] + upmix_lang.LEVELS["en"] + upmix_lang.SURROUND_EXTRAS["en"] + ["CarPlay settings"]
 cm_ru = strings(z, "resources/HMIConnectivityEvoHigh/strings_ru_RU.data")[0]
-assert cm_ru[1500:1525] == upmix_lang.CM_TEXTS["ru"], cm_ru[1500:1525]
+assert cm_ru[1500:1545] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1545]
+assert len(upmix_lang.cm_texts("en_US")) == 45
 for loc, vals in upmix_lang.CM_TEXTS.items():
     assert len(vals) == 25, (loc, len(vals))
+for loc, vals in upmix_lang.CM_TEXTS_EXTRA.items():
+    assert len(vals) == 20, (loc, len(vals))
 assert raw["resources/HMICarEvoHigh/strings_ru_RU.data"] == car_before
 once = open(z, "rb").read()
 assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once            # idempotent
+# upgrade from older 25-slot Connectivity install extends cleanly to 45 slots
+names, meta, raw = ldzip.zip_read(once)
+ck = "resources/HMIConnectivityEvoHigh/strings_ru_RU.data"
+cs, cfl = ldzip.d_unpack(raw[ck]); body = ldzip.d_pack(cs[:1525], cfl[:1525])
+raw[ck] = body; meta[ck] = (0, ldzip.crc32(body), len(body))
+open(z, "wb").write(ldzip.zip_write(names, meta, raw))
+assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once
 # an install from before slot 1008 existed (eight texts): the ninth is added, the rest kept
 names, meta, raw = ldzip.zip_read(once)
 k = "resources/HMIToneEvoHigh/strings_ru_RU.data"
