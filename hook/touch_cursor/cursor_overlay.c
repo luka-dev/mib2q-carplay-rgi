@@ -761,6 +761,8 @@ static screen_display_t g_display = NULL;   /* Screen display 4, NULL = Screen d
 
 static pthread_mutex_t  g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t   g_cond = PTHREAD_COND_INITIALIZER;
+static bool             g_cond_init = false;
+static bool             g_cond_mono = false;
 static pthread_t        g_tid;
 static bool             g_thread_created = false;
 static bool             g_stop = false;
@@ -1230,7 +1232,7 @@ static void *overlay_thread(void *arg) {
                  * (re)creating the window (then the 1 Hz bus tick takes over). */
                 long wait_ms = anim_wait ? (long)CURSOR_ANIM_DT_MS : (long)CURSOR_ADOPT_POLL_MS;
                 struct timespec ts;
-                clock_gettime(CLOCK_REALTIME, &ts);
+                clock_gettime(g_cond_mono ? CLOCK_MONOTONIC : CLOCK_REALTIME, &ts);
                 ts.tv_nsec += wait_ms * 1000000L;
                 if (ts.tv_nsec >= 1000000000L) {
                     ts.tv_sec += 1;
@@ -1338,6 +1340,11 @@ static void on_cursor_state(uint16_t type, uint8_t flags,
         pthread_cond_signal(&g_cond);
     }
     pthread_mutex_unlock(&g_lock);
+#ifndef CURSOR_OVERLAY_TESTING
+    if ((p[0] & CURSOR_FLAG_VISIBLE) != 0) {
+        cursor_magnet_set_rhd((p[0] & 0x10u) != 0);
+    }
+#endif
 }
 
 void cursor_overlay_tick(void) {
@@ -1362,6 +1369,14 @@ static void overlay_init(void) {
     bus_on(CMD_CURSOR_STATE, on_cursor_state, NULL);
 
     pthread_mutex_lock(&g_lock);
+    if (!g_cond_init) {
+        pthread_condattr_t cattr;
+        pthread_condattr_init(&cattr);
+        g_cond_mono = (pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC) == 0);
+        pthread_cond_init(&g_cond, &cattr);
+        pthread_condattr_destroy(&cattr);
+        g_cond_init = true;
+    }
     g_stop = false;
     g_pending_gen = 0;
     g_probe_req = false;

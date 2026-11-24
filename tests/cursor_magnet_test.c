@@ -184,6 +184,14 @@ int main(int argc, char **argv) {
         /* Identical Scene B frame confirms & publishes immediately! */
         assert(cursor_magnet_process_frame(&sw, buf, CURSOR_MAGNET_W * 4, out, &sw_n));
         assert(sw_n == 1 && !sw.pending_confirm);
+
+        /* Partial-overlap scene change ({t1} -> {t1, t2}) MUST arm pending_confirm and
+         * publish BOTH buttons on the confirmation scan! */
+        fill_rect(buf, 24, 10, 40, 22, 220, 220, 220); /* Add t1 back alongside existing t2 */
+        cursor_magnet_process_frame(&sw, buf, CURSOR_MAGNET_W * 4, out, &sw_n);
+        assert(sw.pending_confirm);
+        assert(cursor_magnet_process_frame(&sw, buf, CURSOR_MAGNET_W * 4, out, &sw_n));
+        assert(sw_n == 2 && !sw.pending_confirm);
     }
 
     /* 5d. Leaf-over-container: a large card (304x168) containing an inner "Go" button
@@ -196,6 +204,48 @@ int main(int argc, char **argv) {
         assert(nl == 1);
         assert(out[0].hw * 2 <= 128 && out[0].hh * 2 <= 80);
         assert(has_target_near(out, nl, 324, 152, 16));
+    }
+
+    /* 5e. Non-Home album-art row (off-lattice 184 px pitch) MUST NOT trigger phantom Home slots! */
+    {
+        fill_rect(buf, 0, 0, CURSOR_MAGNET_W - 1, CURSOR_MAGNET_H - 1, 18, 20, 26);
+        const int off_cols[4] = { 21, 44, 67, 90 }; /* cx ~ 224, 408, 592, 776 (off-lattice!) */
+        for (int k = 0; k < 4; k++) {
+            fill_rect(buf, off_cols[k], 5, off_cols[k] + 15, 20, 210, 120, 80);
+        }
+        int na = cursor_magnet_detect_rgba128x60(buf, CURSOR_MAGNET_W * 4, out, CURSOR_MAGNET_MAX_TARGETS);
+        assert(na == 4);
+        /* Real album-art centers kept (cx ~ 408, 592), NOT snapped to LHD Home 456 / 666! */
+        assert(has_target_near(out, na, 408, 104, 12));
+        assert(has_target_near(out, na, 592, 104, 12));
+    }
+
+    /* 5f. RHD 4x2 Home Grid fixture (dock on right >= 920 px, icons at {148, 358, 568, 778}):
+     *     leftmost icon at cx=148 (88..208 px) MUST NOT be clipped by LHD left mask! */
+    {
+        fill_rect(buf, 0, 0, CURSOR_MAGNET_W - 1, CURSOR_MAGNET_H - 1, 16, 22, 34);
+        const int rhd_xs[4] = { 148, 358, 568, 778 };
+        const int grid_ys[2] = { 100, 294 };
+        for (int ri = 0; ri < 2; ri++) {
+            for (int ci = 0; ci < 4; ci++) {
+                int c0 = (rhd_xs[ci] - 60) / 8;
+                int c1 = (rhd_xs[ci] + 60) / 8 - 1;
+                int r0 = (grid_ys[ri] - 60) / 8;
+                int r1 = (grid_ys[ri] + 60) / 8 - 1;
+                fill_rect(buf, c0, r0, c1, r1, 220, 180, 90);
+                /* Paint realistic icon inner edges (glyph stripes) for edge-density check */
+                for (int k = 2; k <= 12; k += 2) {
+                    fill_rect(buf, c0 + 2, r0 + k, c1 - 2, r0 + k, (k & 2) ? 40 : 240, 80, (k & 2) ? 200 : 60);
+                }
+            }
+        }
+        int nr = cursor_magnet_detect_rgba128x60_ex(buf, CURSOR_MAGNET_W * 4, true, out, CURSOR_MAGNET_MAX_TARGETS);
+        assert(nr == 8);
+        for (int ri = 0; ri < 2; ri++) {
+            for (int ci = 0; ci < 4; ci++) {
+                assert(has_target_near(out, nr, rhd_xs[ci], grid_ys[ri], 2));
+            }
+        }
     }
 
     /* 6. Real iOS 26.6.2 128x60 RGBA frames (Home + Maps) + latency microbenchmark. */

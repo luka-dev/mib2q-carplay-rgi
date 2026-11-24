@@ -36,6 +36,9 @@ extern const hook_module_def_t cursor_magnet_module;
 /* Called by cursor_overlay whenever cursor becomes visible/hidden (0% CPU when hidden). */
 void cursor_magnet_set_active(bool visible);
 
+/* Inform CV detector whether CarPlay Dock sits on the right (RHD) vs left (LHD). */
+void cursor_magnet_set_rhd(bool rhd);
+
 /* Register our own cursor overlay screen_window_t so screen_post_window() skips it. */
 void cursor_magnet_ignore_window(void *win);
 
@@ -64,6 +67,9 @@ uint32_t cursor_magnet_fingerprint_128x60(const uint8_t *rgba, int stride_bytes)
  * Returns target count [0..max_targets]. */
 int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
                                     cursor_target_t *out, int max_targets);
+int cursor_magnet_detect_rgba128x60_ex(const uint8_t *rgba, int stride_bytes,
+                                       bool dock_right,
+                                       cursor_target_t *out, int max_targets);
 
 /* Stateful update with early-exit fingerprint + 2-frame temporal stability filter
  * (moving map geometry is rejected; static UI buttons on moving maps lock cleanly).
@@ -71,6 +77,10 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
 bool cursor_magnet_process_frame(cursor_magnet_state_t *st,
                                  const uint8_t *rgba, int stride_bytes,
                                  cursor_target_t *out_targets, int *out_count);
+bool cursor_magnet_process_frame_ex(cursor_magnet_state_t *st,
+                                    const uint8_t *rgba, int stride_bytes,
+                                    bool dock_right,
+                                    cursor_target_t *out_targets, int *out_count);
 
 /* Encode targets into EVT_CURSOR_TARGETS wire payload. Returns byte length. */
 uint32_t cursor_magnet_encode(const cursor_target_t *targets, int count,

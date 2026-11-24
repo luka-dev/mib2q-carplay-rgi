@@ -4,21 +4,24 @@ package com.luka.carplay.input;
  * Audi B9 circular MMI touchpad (45 mm active, 1024x1024 logical, 22.76 u/mm) ->
  * CarPlay viewport gesture engine.  Java 1.4 / Foundation 1.1 compatible.
  *
- * UX contract (v4):
+ * UX contract (v4.1):
  *  - Capacitive tap/touch-down wakes the cursor without moving or clicking.
  *  - 1-finger movement uses linear ballistics tuned for 25-30 mm adult-finger
  *    strokes on the 45 mm circular pad, position-filtered 1-Euro smoothing
- *    (zero undershoot), circular rim bevel damping, and brief ~150 ms flick
- *    coasting inertia with automatic target capture.
+ *    with residual draining, smooth circular rim bevel ramp (380..460 u), and
+ *    exact-integral ~150 ms flick coasting with swept target capture.
  *  - Capture magnetism (Tier 1 CarPlay Dock + Tier 2 leaf-CV UI boxes) centers
- *    the morphed highlight squarely on the button with subtle +/-4 px parallax,
- *    applies 0.60x motor stickiness + hysteresis release + neighbour hop, and
+ *    the morphed highlight squarely on the button with scaled parallax, applies
+ *    gentle stickiness ONLY on compact targets (<= 45 px half-width), bounds
+ *    escape to ~6.6 mm (150 u) on wide buttons, supports neighbour hop, and
  *    clicks dead-center on physical knob press.
- *  - Physical rotary knob push (knobDown / knobUp) includes ~85 ms pre-push
- *    rewind and anti-squish click-lock (~2 mm threshold) before unlocking drag.
- *  - 2-finger gestures use a 32 ms landing settle window, direction-aware swipe
- *    origin for maximum runway, separate X/Y swipe gains (2.2 / 1.1) for the
- *    ~15 mm dual-finger travel on a 45 mm circle, and nonlinear Pinch-to-Zoom.
+ *  - Physical rotary knob push (knobDown / knobUp) includes unbounded-age
+ *    ~85 ms pre-push rewind (works after resting finger too!), anti-squish
+ *    click-lock (~2 mm threshold), post-release 110 ms un-squish guard, and
+ *    controlled knob-drag gain (<= 0.80x).
+ *  - 2-finger gestures use an unconditional 32 ms landing settle window,
+ *    direction-aware swipe origin (top >= 110 px to avoid nav bar), separate
+ *    X/Y swipe gains (2.2 / 1.1), and nonlinear Pinch-to-Zoom.
  */
 public final class PadGestures {
     public interface Output {
@@ -34,36 +37,41 @@ public final class PadGestures {
     private static final double V_HIGH_UPS = 2048.0;         /* ~90 mm/s brisk flick floor */
     private static final double GAIN_MIN = 0.30;             /* ~6.8 px/mm crisp slow aim */
     private static final double GAIN_MAX = 1.50;             /* ~34 px/mm full-screen flick */
-    private static final double RIM_RADIUS_PAD = 420.0;      /* outer ~4 mm circular bevel */
+    private static final double KNOB_DRAG_GAIN_MAX = 0.80;   /* smooth map drag / scrubber */
+    private static final double RIM_RAMP_START = 380.0;      /* start gentle bevel ramp */
+    private static final double RIM_RAMP_END = 460.0;        /* outer bevel full damp */
     private static final double RIM_SLOW_DAMP = 0.72;        /* calm bevel centroid jitter */
     private static final double RIM_SLOW_SPEED = 500.0;
 
-    /* Capture magnetism tuning (iPadOS-style target lock + hysteresis + hop). */
+    /* Capture magnetism tuning (iPadOS-style target lock + bounded escape + hop). */
     private static final double MAGNET_CAPTURE_SPEED = 750.0;  /* ~33 mm/s max capture speed */
     private static final double MAGNET_ESCAPE_SPEED = 1100.0;  /* ~48 mm/s instant flick escape */
-    private static final double MAGNET_STICKY_GAIN = 0.60;     /* 0.60x motor stickiness inside target */
-    private static final int MAGNET_PARALLAX_MAX = 4;          /* +/-4 px center highlight parallax */
+    private static final double MAGNET_COMPACT_STICKY = 0.75;  /* gentle hold ONLY on compact <=45px */
+    private static final double MAGNET_MAX_ESCAPE_PAD = 150.0; /* ~6.6 mm max travel to exit wide pill */
 
-    /* Short coasting inertia on brisk 1-finger flick lift (~150 ms). */
+    /* Exact-integral coasting inertia on brisk 1-finger flick lift (~150 ms). */
     private static final double COAST_MIN_SPEED_PX = 520.0;    /* engage only on deliberate flicks */
+    private static final double COAST_MIN_GAIN_UPS = 550.0;    /* EMA guard against lift-off twitch */
     private static final double COAST_MAX_SPEED_PX = 2400.0;
     private static final double COAST_STOP_SPEED_PX = 85.0;
     private static final double COAST_CAPTURE_SPEED_PX = 650.0;
     private static final double COAST_TAU_SEC = 0.065;         /* half-life ~45 ms */
 
-    /* Anti-squish knob click-lock & ~85 ms pre-push rewind. */
-    private static final int HIST_SIZE = 8;
+    /* Anti-squish knob click-lock, unbounded-age pre-push rewind & post-click un-squish. */
+    private static final int HIST_SIZE = 16;                   /* covers >150 ms even at 100 Hz */
     private static final long REWIND_MIN_MS = 65L;
-    private static final long REWIND_MAX_MS = 140L;
+    private static final double REWIND_MAX_TRAVEL_PX = 45.0;   /* don't yank fast move-then-press */
     private static final double KNOB_DRAG_UNLOCK_PAD = 45.0;   /* ~2.0 mm intentional drag */
     private static final long KNOB_DRAG_HOLD_MS = 180L;
     private static final double KNOB_DRAG_HOLD_PAD = 16.0;
+    private static final long POST_KNOB_LOCK_MS = 110L;        /* absorb button-up finger rebound */
+    private static final double POST_KNOB_UNLOCK_PAD = 20.0;
 
     /* 2-finger gesture disambiguation (dual adult fingers ~28 mm -> ~15 mm stroke). */
     private static final int P2_UNDECIDED = 0;
     private static final int P2_SWIPE = 1;
     private static final int P2_PINCH = 2;
-    private static final long P2_SETTLE_MS = 32L;              /* 2 HID frames to settle 2nd finger */
+    private static final long P2_SETTLE_MS = 32L;              /* unconditional 2-frame settle */
     private static final double SWIPE_ENGAGE_PAD = 18.0;       /* ~0.8 mm move commits swipe */
     private static final double SWIPE_GAIN_X = 2.2;            /* 15 mm -> ~750 px Home page flip */
     private static final double SWIPE_GAIN_Y = 1.1;            /* 15 mm -> ~375 px smooth list scroll */
@@ -104,16 +112,18 @@ public final class PadGestures {
     private double coastVx, coastVy;
     private long coastLastTime;
 
-    /* Ring buffer for ~85 ms pre-knob-push rewind (anti-squish). */
+    /* Ring buffer for pre-knob-push rewind (anti-squish). */
     private final long[] histT = new long[HIST_SIZE];
     private final double[] histFx = new double[HIST_SIZE];
     private final double[] histFy = new double[HIST_SIZE];
     private int histHead, histCount;
 
-    /* Knob click-lock state. */
-    private boolean knobHeld, knobDragUnlocked, knobLockHadFinger;
+    /* Knob click-lock & post-release un-squish state. */
+    private boolean knobHeld, knobDragUnlocked;
     private int knobLockPadX, knobLockPadY;
     private long knobDownTime;
+    private long postKnobLockUntil;
+    private int postKnobLockPadX, postKnobLockPadY;
 
     /* 2-finger tracking state. */
     private int originX, originY, swipeOriginX, swipeOriginY, startPadX, startPadY;
@@ -130,6 +140,7 @@ public final class PadGestures {
     /* Capture magnetism state (Tier 1 Dock & Tier 2 CV leaf targets). */
     private boolean capActive, capIsDock;
     private int capCx, capCy, capHw, capHh, capBoxW, capBoxH;
+    private double capPadDx, capPadDy; /* raw pad travel accumulated while captured */
     private int magX, magY, magW, magH;
     private boolean magActive;
 
@@ -276,11 +287,12 @@ public final class PadGestures {
         return false;
     }
 
-    /** Re-verify an active Tier 2 capture against current dynTargets[] (handles screen changes). */
+    /** Re-verify an active Tier 2 capture against current dynTargets[] (includes size matching
+     *  so an enclosing container cannot steal an already-captured leaf button on CV jitter). */
     private boolean refreshCapturedDynamicTarget() {
         if (!cvMagnetEnabled || dynTargetCount == 0) return false;
         int bestI = -1;
-        int bestDist = Integer.MAX_VALUE;
+        int bestScore = Integer.MAX_VALUE;
         for (int i = 0; i < dynTargetCount; i++) {
             int o = i * 4;
             int cx = dynTargets[o];
@@ -288,10 +300,14 @@ public final class PadGestures {
             int hw = dynTargets[o + 2];
             int hh = dynTargets[o + 3];
             if (hw < 12 || hh < 12) continue;
-            int d = Math.abs(cx - capCx) + Math.abs(cy - capCy);
-            if (d <= 28 && d < bestDist) {
-                bestDist = d;
-                bestI = i;
+            int cd = Math.abs(cx - capCx) + Math.abs(cy - capCy);
+            int sd = Math.abs(hw - capHw) + Math.abs(hh - capHh);
+            if (cd <= 28 && sd <= 24) {
+                int score = cd + sd;
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestI = i;
+                }
             }
         }
         if (bestI < 0) return false;
@@ -314,16 +330,19 @@ public final class PadGestures {
         capHh = hitOut[4];
         capBoxW = hitOut[5];
         capBoxH = hitOut[6];
+        capPadDx = 0.0;
+        capPadDy = 0.0;
     }
 
     /**
      * Capture magnetism:
      *  - Captures on entry when speed <= MAGNET_CAPTURE_SPEED (750 u/s).
-     *  - Stays captured until raw cursor exits hysteresis margin (+clamp(h/5, 10..16) px)
+     *  - Stays captured until raw cursor exits hysteresis margin (+clamp(h/5, 10..16) px),
+     *    OR pad travel inside capture exceeds ~6.6 mm (150 u, preventing traps on wide pills),
      *    OR user flicks briskly (> MAGNET_ESCAPE_SPEED = 1100 u/s).
      *  - On exit, immediately hops if raw cursor entered an adjacent target.
-     *  - Visual position is centered squarely on (capCx, capCy) +/- 4 px parallax
-     *    so the morphed highlight NEVER hangs off a button corner!
+     *  - Visual position stays centered on (capCx, capCy) with scaled parallax so the
+     *    morphed highlight NEVER hangs off a button corner yet still shows push feedback!
      */
     private void updateMagnet() {
         magActive = false;
@@ -348,10 +367,15 @@ public final class PadGestures {
             } else {
                 int padX = clipRange(capHw / 5, 10, 16);
                 int padY = clipRange(capHh / 5, 10, 16);
-                if (Math.abs(x - capCx) > capHw + padX || Math.abs(y - capCy) > capHh + padY) {
+                double padTravel = Math.sqrt(capPadDx * capPadDx + capPadDy * capPadDy);
+                boolean outOfBox = Math.abs(x - capCx) > capHw + padX
+                                || Math.abs(y - capCy) > capHh + padY;
+                boolean outOfPadBudget = (capHw > 45 || capHh > 45)
+                                      && padTravel >= MAGNET_MAX_ESCAPE_PAD;
+                if (outOfBox || outOfPadBudget) {
                     capActive = false;
-                    /* Neighbour hop: if we crossed straight into an adjacent target, capture it. */
-                    if (gainSpeed <= MAGNET_CAPTURE_SPEED && findTargetAt(x, y)) {
+                    /* Neighbour hop: if we crossed straight into a different target, capture it. */
+                    if (outOfBox && gainSpeed <= MAGNET_CAPTURE_SPEED && findTargetAt(x, y)) {
                         latchCaptureFromHit();
                     }
                 }
@@ -373,8 +397,10 @@ public final class PadGestures {
         }
 
         if (capActive) {
-            int parX = clipRange((x - capCx) / 8, -MAGNET_PARALLAX_MAX, MAGNET_PARALLAX_MAX);
-            int parY = clipRange((y - capCy) / 8, -MAGNET_PARALLAX_MAX, MAGNET_PARALLAX_MAX);
+            int maxParX = clipRange(capHw / 6, 4, 12);
+            int maxParY = clipRange(capHh / 6, 4, 10);
+            int parX = clipRange((x - capCx) / 8, -maxParX, maxParX);
+            int parY = clipRange((y - capCy) / 8, -maxParY, maxParY);
             magX = clip(capCx + parX, width - 1);
             magY = clip(capCy + parY, height - 1);
             magW = capBoxW;
@@ -395,7 +421,7 @@ public final class PadGestures {
         release();
         knobHeld = false;
         knobDragUnlocked = false;
-        knobLockHadFinger = false;
+        postKnobLockUntil = 0L;
         coastActive = false;
         coastVx = 0.0;
         coastVy = 0.0;
@@ -440,10 +466,11 @@ public final class PadGestures {
     }
 
     /**
-     * Periodic tick (~80 ms from CursorPad):
+     * Periodic tick (20 ms while coasting, 80 ms idle from CursorPad):
      *  - Decays velocity estimates when finger pauses after a brisk flick so
      *    capture magnetism engages immediately on stop.
-     *  - Advances brief flick coasting inertia on lift and captures landed targets.
+     *  - Advances exact-integral flick coasting inertia on lift with swept
+     *    substep capture (never jumps over a Dock icon or compact button!).
      * Returns true if visible cursor coordinates or morph dimensions changed.
      */
     public boolean tick(long now) {
@@ -461,25 +488,54 @@ public final class PadGestures {
 
         if (coastActive) {
             long dtMs = now - coastLastTime;
-            coastLastTime = now;
-            if (dtMs < 10L) dtMs = 16L;
-            else if (dtMs > 100L) dtMs = 100L;
-            double dt = dtMs / 1000.0;
+            if (dtMs > 0L) {
+                coastLastTime = now;
+                if (dtMs > 100L) dtMs = 100L;
+                double dt = dtMs / 1000.0;
 
-            fx = clipD(fx + coastVx * dt, (double)(width - 1));
-            fy = clipD(fy + coastVy * dt, (double)(height - 1));
-            x = (int)Math.round(fx);
-            y = (int)Math.round(fy);
+                /* Exact continuous integral of v(t) = v0 * exp(-t / tau):
+                 * displacement = v0 * tau * (1 - exp(-dt / tau)). */
+                double decay = Math.exp(-dt / COAST_TAU_SEC);
+                double distFactor = COAST_TAU_SEC * (1.0 - decay);
+                double stepX = coastVx * distFactor;
+                double stepY = coastVy * distFactor;
+                double stepLen = Math.sqrt(stepX * stepX + stepY * stepY);
+                double endSpeed = Math.sqrt(coastVx * coastVx + coastVy * coastVy) * decay;
 
-            double decay = Math.exp(-dt / COAST_TAU_SEC);
-            coastVx *= decay;
-            coastVy *= decay;
-            if (Math.sqrt(coastVx * coastVx + coastVy * coastVy) < COAST_STOP_SPEED_PX) {
-                coastActive = false;
-                coastVx = 0.0;
-                coastVy = 0.0;
+                /* Swept capture along the step (<= 20 px substeps) so coasting
+                 * never skips over a 72 px Dock icon or 40 px pill! */
+                int substeps = Math.max(1, (int)Math.ceil(stepLen / 20.0));
+                double startFx = fx, startFy = fy;
+                boolean landed = false;
+                for (int s = 1; s <= substeps; s++) {
+                    double frac = (double)s / (double)substeps;
+                    double curSpeed = Math.sqrt(coastVx * coastVx + coastVy * coastVy)
+                                    * Math.exp(-(dt * frac) / COAST_TAU_SEC);
+                    fx = clipD(startFx + stepX * frac, (double)(width - 1));
+                    fy = clipD(startFy + stepY * frac, (double)(height - 1));
+                    x = (int)Math.round(fx);
+                    y = (int)Math.round(fy);
+                    if (curSpeed <= COAST_CAPTURE_SPEED_PX && findTargetAt(x, y)) {
+                        latchCaptureFromHit();
+                        coastActive = false;
+                        coastVx = 0.0;
+                        coastVy = 0.0;
+                        fx = capCx; fy = capCy; x = capCx; y = capCy;
+                        landed = true;
+                        break;
+                    }
+                }
+                if (!landed) {
+                    coastVx *= decay;
+                    coastVy *= decay;
+                    if (endSpeed < COAST_STOP_SPEED_PX) {
+                        coastActive = false;
+                        coastVx = 0.0;
+                        coastVy = 0.0;
+                    }
+                }
+                updateMagnet();
             }
-            updateMagnet();
         }
 
         return x() != oldX || y() != oldY || magnetWidth() != oldW || magnetHeight() != oldH;
@@ -487,8 +543,9 @@ public final class PadGestures {
 
     /**
      * Physical rotary push button (DDS_SELECT) pressed while cursor is visible.
-     * Uses exact center when captured on a magnetic target, or ~85 ms pre-push
-     * rewind when uncaptured, and locks drag until intentional ~2 mm motion.
+     * Uses exact center when captured on a magnetic target, or unbounded-age
+     * ~65+ ms pre-push rewind when uncaptured (works even after resting finger!),
+     * and locks drag until intentional ~2 mm motion.
      */
     public boolean knobDown() {
         return knobDown(lastMoveTime > 0L ? lastMoveTime : prevTime);
@@ -499,6 +556,7 @@ public final class PadGestures {
         coastActive = false;
         coastVx = 0.0;
         coastVy = 0.0;
+        postKnobLockUntil = 0L;
 
         int tx, ty;
         if (capActive) {
@@ -508,23 +566,35 @@ public final class PadGestures {
         } else {
             tx = x;
             ty = y;
-            /* Rewind ~85 ms on active 1-finger press to erase physical knob-push squish. */
+            /* Pre-push rewind: pick newest entry with age >= 65 ms (NO upper age bound so
+             * resting a finger for 300+ ms before pressing still erases squish!), falling
+             * back to oldest entry if all are younger. Skip if travel > 45 px (fast move). */
             if (fingers == 1 && histCount > 0 && now > 0L) {
                 double rFx = fx, rFy = fy;
                 boolean found = false;
                 for (int k = 0; k < histCount; k++) {
                     int idx = (histHead - 1 - k + HIST_SIZE) % HIST_SIZE;
                     long age = now - histT[idx];
-                    if (age >= REWIND_MIN_MS && age <= REWIND_MAX_MS) {
+                    if (age >= REWIND_MIN_MS) {
                         rFx = histFx[idx];
                         rFy = histFy[idx];
                         found = true;
                         break;
                     }
                 }
+                if (!found) {
+                    int oldestIdx = (histHead - histCount + HIST_SIZE) % HIST_SIZE;
+                    rFx = histFx[oldestIdx];
+                    rFy = histFy[oldestIdx];
+                    found = true;
+                }
                 if (found) {
-                    tx = clip((int)Math.round(rFx), width - 1);
-                    ty = clip((int)Math.round(rFy), height - 1);
+                    double dxR = fx - rFx;
+                    double dyR = fy - rFy;
+                    if (Math.sqrt(dxR * dxR + dyR * dyR) <= REWIND_MAX_TRAVEL_PX) {
+                        tx = clip((int)Math.round(rFx), width - 1);
+                        ty = clip((int)Math.round(rFy), height - 1);
+                    }
                 }
             }
         }
@@ -533,7 +603,6 @@ public final class PadGestures {
         knobHeld = true;
         knobDragUnlocked = false;
         knobDownTime = now;
-        knobLockHadFinger = (fingers == 1);
         knobLockPadX = prevPadX;
         knobLockPadY = prevPadY;
         capActive = false;
@@ -544,12 +613,23 @@ public final class PadGestures {
 
     /** Physical rotary push button (DDS_SELECT) released. */
     public boolean knobUp() {
+        return knobUp(prevTime);
+    }
+
+    public boolean knobUp(long now) {
         if (!knobHeld) return false;
         knobHeld = false;
         knobDragUnlocked = false;
-        knobLockHadFinger = false;
         filtSpeed = 0.0;
         gainSpeed = 0.0;
+        /* Brief post-release un-squish guard absorbs finger rebound as knob rises. */
+        if (now > 0L && fingers == 1) {
+            postKnobLockUntil = now + POST_KNOB_LOCK_MS;
+            postKnobLockPadX = prevPadX;
+            postKnobLockPadY = prevPadY;
+        } else {
+            postKnobLockUntil = 0L;
+        }
         release();
         updateMagnet();
         return true;
@@ -574,11 +654,14 @@ public final class PadGestures {
             if (!knobHeld) release();
             fingers = 0; blocked = false;
             movedPastDeadzone = false;
+            postKnobLockUntil = 0L;
             histCount = 0;
             p2Zooming = false; p2BaseDist = 0; p2RefDist = 0; p2Mode = P2_UNDECIDED;
 
-            /* Engage short flick coasting if lifted quickly after a recent fast stroke. */
-            if (wasOneFinger && !capActive && now >= lastMoveTime && (now - lastMoveTime) <= 60L) {
+            /* Engage short flick coasting ONLY when BOTH final screen velocity AND slower
+             * EMA gainSpeed confirm a deliberate flick (blocks 1-sample lift-off twitch!). */
+            if (wasOneFinger && !capActive && gainSpeed >= COAST_MIN_GAIN_UPS
+                    && now >= lastMoveTime && (now - lastMoveTime) <= 60L) {
                 double vPx = Math.sqrt(lastVelPxX * lastVelPxX + lastVelPxY * lastVelPxY);
                 if (vPx >= COAST_MIN_SPEED_PX) {
                     double scale = (vPx > COAST_MAX_SPEED_PX) ? (COAST_MAX_SPEED_PX / vPx) : 1.0;
@@ -608,13 +691,14 @@ public final class PadGestures {
             coastActive = false;
             coastVx = 0.0;
             coastVy = 0.0;
+            postKnobLockUntil = 0L;
             if (fingers == 2) {
                 /* Lifting one finger of a 2-finger gesture must never jump or click. */
                 cancel();
                 return;
             }
             if (count == 2) {
-                if (knobHeld) knobUp();
+                if (knobHeld) knobUp(now);
                 int snappedX = x();
                 int snappedY = y();
                 fx = snappedX; fy = snappedY; x = snappedX; y = snappedY;
@@ -645,8 +729,8 @@ public final class PadGestures {
                 lastVelPxX = 0.0;
                 lastVelPxY = 0.0;
                 histCount = 0;
-                if (knobHeld && !knobLockHadFinger) {
-                    knobLockHadFinger = true;
+                /* Always re-anchor click-lock on a fresh touch-down while knob is held. */
+                if (knobHeld && !knobDragUnlocked) {
                     knobLockPadX = px;
                     knobLockPadY = py;
                 }
@@ -657,6 +741,21 @@ public final class PadGestures {
         }
 
         if (count == 1) {
+            /* Brief post-knob-release un-squish guard: ignore small rebound for 110 ms. */
+            if (!knobHeld && postKnobLockUntil > 0L) {
+                double pdx = (double)(px - postKnobLockPadX);
+                double pdy = (double)(py - postKnobLockPadY);
+                if (now < postKnobLockUntil && Math.sqrt(pdx * pdx + pdy * pdy) < POST_KNOB_UNLOCK_PAD) {
+                    prevPadX = px; prevPadY = py; prevTime = now;
+                    rawAccumX = px; rawAccumY = py;
+                    filtPosX = px; filtPosY = py;
+                    return;
+                }
+                postKnobLockUntil = 0L;
+                rawAccumX = px; rawAccumY = py;
+                filtPosX = px; filtPosY = py;
+            }
+
             if (knobHeld && !knobDragUnlocked) {
                 double ldx = (double)(px - knobLockPadX);
                 double ldy = (double)(py - knobLockPadY);
@@ -697,6 +796,9 @@ public final class PadGestures {
             long dtMs = now - prevTime;
             prevPadX = px; prevPadY = py; prevTime = now;
             if (rawDx == 0 && rawDy == 0) {
+                /* Drain any small 1-Euro position residual cleanly when finger stops. */
+                rawAccumX = filtPosX;
+                rawAccumY = filtPosY;
                 filtSpeed *= 0.5;
                 gainSpeed *= 0.5;
                 if (filtSpeed < 15.0) filtSpeed = 0.0;
@@ -716,7 +818,7 @@ public final class PadGestures {
             filtSpeed = (filtSpeed <= 0.0) ? instSpeed : (0.50 * instSpeed + 0.50 * filtSpeed);
             gainSpeed = (gainSpeed <= 0.0) ? instSpeed : (0.30 * instSpeed + 0.70 * gainSpeed);
 
-            /* Position-filtered 1-Euro low-pass: smooth at low speed, zero undershoot. */
+            /* Position-filtered 1-Euro low-pass: smooth at low speed, zero lag on fast flicks. */
             rawAccumX += rawDx;
             rawAccumY += rawDy;
             double cutoff = 6.0 + 0.020 * filtSpeed;
@@ -729,19 +831,32 @@ public final class PadGestures {
             filtPosX = nextFiltX;
             filtPosY = nextFiltY;
 
-            double gain = knobHeld ? GAIN_MIN : ballisticGain(gainSpeed);
+            double gain = knobHeld
+                ? Math.min(KNOB_DRAG_GAIN_MAX, ballisticGain(gainSpeed))
+                : ballisticGain(gainSpeed);
 
-            /* Circular 45 mm rim bevel damping: calm slow centroid drift near outer metal ring. */
+            /* Smooth circular 45 mm rim bevel ramp over r=380..460 u at low speed. */
             double cxPad = (double)px - (double)pad * 0.5;
             double cyPad = (double)py - (double)pad * 0.5;
-            if (gainSpeed < RIM_SLOW_SPEED
-                    && (cxPad * cxPad + cyPad * cyPad) > (RIM_RADIUS_PAD * RIM_RADIUS_PAD)) {
-                gain *= RIM_SLOW_DAMP;
+            if (gainSpeed < RIM_SLOW_SPEED) {
+                double rPad = Math.sqrt(cxPad * cxPad + cyPad * cyPad);
+                if (rPad > RIM_RAMP_START) {
+                    double rt = (rPad - RIM_RAMP_START) / (RIM_RAMP_END - RIM_RAMP_START);
+                    if (rt > 1.0) rt = 1.0;
+                    gain *= (1.0 - rt * (1.0 - RIM_SLOW_DAMP));
+                }
             }
 
-            /* Motor stickiness while captured inside a target (calm road vibration). */
+            /* Gentle stickiness ONLY on compact targets (<= 45 px, e.g. Dock icons) inside
+             * their inner 60%; wide Home icons & Search pills stay at full 1.0x gain! */
             if (capActive && !knobHeld && gainSpeed <= MAGNET_ESCAPE_SPEED) {
-                gain *= MAGNET_STICKY_GAIN;
+                capPadDx += rawDx;
+                capPadDy += rawDy;
+                if (capHw <= 45 && capHh <= 45
+                        && Math.abs(x - capCx) <= (capHw * 6) / 10
+                        && Math.abs(y - capCy) <= (capHh * 6) / 10) {
+                    gain *= MAGNET_COMPACT_STICKY;
+                }
             }
 
             double scale = ((double)width / (double)pad) * gain;
@@ -771,18 +886,21 @@ public final class PadGestures {
         }
 
         /* 2-finger gesture disambiguation: Swipe/Scroll (1-contact) vs Pinch-to-Zoom (2-contact). */
-        int rawDx = px - startPadX;
-        int rawDy = py - startPadY;
-        double centerMove = Math.sqrt((double)rawDx * rawDx + (double)rawDy * rawDy);
-
-        /* 32 ms landing settle window: re-anchor pinch baseline while 2nd finger flattens. */
+        /* Unconditional 32 ms landing settle window: re-anchor BOTH centroid and span baseline
+         * while the 2nd adult finger flattens so landing shift never falsely locks swipe/pinch! */
         if (p2Mode == P2_UNDECIDED && now >= p2StartTime && (now - p2StartTime) < P2_SETTLE_MS) {
+            startPadX = px;
+            startPadY = py;
             if (distance > 0) {
                 p2BaseDist = distance;
                 p2RefDist = distance;
             }
-            if (centerMove < SWIPE_ENGAGE_PAD) return;
+            return;
         }
+
+        int rawDx = px - startPadX;
+        int rawDy = py - startPadY;
+        double centerMove = Math.sqrt((double)rawDx * rawDx + (double)rawDy * rawDy);
 
         if (distance > 0 && p2BaseDist <= 0) {
             p2BaseDist = distance;
@@ -797,13 +915,14 @@ public final class PadGestures {
                 p2RefDist = distance;
             } else if (centerMove >= SWIPE_ENGAGE_PAD) {
                 p2Mode = P2_SWIPE;
-                /* Direction-aware swipe origin for maximum runway across CarPlay viewport! */
+                /* Direction-aware swipe origin for maximum runway across CarPlay viewport
+                 * (top >= 110 px to stay below app navigation bars!). */
                 if (Math.abs(rawDx) >= Math.abs(rawDy)) {
                     swipeOriginX = (rawDx < 0) ? (width - 140) : 140;
-                    swipeOriginY = clipRange(originY, 100, height - 100);
+                    swipeOriginY = clipRange(originY, 110, height - 100);
                 } else {
                     swipeOriginX = clipRange(originX, 180, width - 180);
-                    swipeOriginY = (rawDy < 0) ? (height - 70) : 70;
+                    swipeOriginY = (rawDy < 0) ? (height - 70) : 110;
                 }
                 contact(1, swipeOriginX, swipeOriginY, 0, 0);
             } else {

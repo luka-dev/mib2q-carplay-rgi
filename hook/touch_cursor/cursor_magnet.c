@@ -24,6 +24,7 @@
 #include "../framework/logging.h"
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -248,10 +249,11 @@ uint32_t cursor_magnet_fingerprint_128x60(const uint8_t *rgba, int stride_bytes)
 }
 
 /* Compute saturated uint8_t forward-difference max-channel RGB gradient
- * (|p[c+1]-p[c]| + |p[r+1]-p[r]|) on 128x60.
+ * (|p[c+1]-p[c]| + |p[r+1]-p[r]|) on 128x60 over [c_min .. c_max).
  * Forward-diff is 1 px sharper than central-diff (separates tight Search pills
  * from outer Maps cards) AND loads only 3 NEON vectors per 8 pixels instead of 4! */
 static void compute_gradient_128x60(const uint8_t *rgba, int stride_bytes,
+                                    int c_min, int c_max,
                                     uint8_t mag[CURSOR_MAGNET_H][CURSOR_MAGNET_W]) {
     const int W = CURSOR_MAGNET_W;
     const int H = CURSOR_MAGNET_H;
@@ -263,13 +265,13 @@ static void compute_gradient_128x60(const uint8_t *rgba, int stride_bytes,
         const uint8_t *row_m = rgba + (size_t)r       * (size_t)stride_bytes;
         const uint8_t *row_d = rgba + (size_t)(r + 1) * (size_t)stride_bytes;
         uint8_t *dst = mag[r];
-        memset(dst, 0, MAGNET_DOCK_LEFT_X);
-        dst[W - 1] = 0;
+        if (c_min > 0) memset(dst, 0, (size_t)c_min);
+        if (c_max < W) memset(dst + c_max, 0, (size_t)(W - c_max));
 
-        int c = MAGNET_DOCK_LEFT_X;
+        int c = c_min;
 #if MAGNET_USE_NEON
-        /* ARMv7 NEON: 8 RGBA pixels per iteration (3 vld4_u8 loads, 14 iters/row). */
-        for (; c <= W - 1 - 8; c += 8) {
+        /* ARMv7 NEON: 8 RGBA pixels per iteration (3 vld4_u8 loads). */
+        for (; c <= c_max - 8; c += 8) {
             uint8x8x4_t pC = vld4_u8(row_m + c * 4);
             uint8x8x4_t pR = vld4_u8(row_m + (c + 1) * 4);
             uint8x8x4_t pD = vld4_u8(row_d + c * 4);
@@ -284,7 +286,7 @@ static void compute_gradient_128x60(const uint8_t *rgba, int stride_bytes,
             vst1_u8(dst + c, vqadd_u8(gx, gy));
         }
 #endif
-        for (; c < W - 1; c++) {
+        for (; c < c_max; c++) {
             int oC = c * 4;
             int oR = (c + 1) * 4;
             int gx0 = iabs_diff(row_m[oR + 0], row_m[oC + 0]);
@@ -313,7 +315,8 @@ static void compute_gradient_128x60(const uint8_t *rgba, int stride_bytes,
  *     which rejects rectangles buried inside noisy satellite photos, dense city
  *     blocks, and busy album cover art. */
 static bool is_ui_box(const uint8_t mag[CURSOR_MAGNET_H][CURSOR_MAGNET_W],
-                      uint8_t th, int r0, int r1, int c0, int c1) {
+                      uint8_t th, int c_min, int c_max,
+                      int r0, int r1, int c0, int c1) {
     int cw = c1 - c0 + 1;
     int rh = r1 - r0 + 1;
     if (cw < 5 || rh < 4) return false;
@@ -350,8 +353,8 @@ static bool is_ui_box(const uint8_t mag[CURSOR_MAGNET_H][CURSOR_MAGNET_W],
     /* Exterior halo cleanliness check (2 cells outside the bounding box). */
     const uint8_t halo_th = (th < 32u) ? 24u : 32u;
     int halo_tot = 0, halo_ed = 0;
-    int hc0 = c0 - 1; if (hc0 < MAGNET_DOCK_LEFT_X) hc0 = MAGNET_DOCK_LEFT_X;
-    int hc1 = c1 + 1; if (hc1 >= CURSOR_MAGNET_W - 1) hc1 = CURSOR_MAGNET_W - 2;
+    int hc0 = c0 - 1; if (hc0 < c_min) hc0 = c_min;
+    int hc1 = c1 + 1; if (hc1 >= c_max) hc1 = c_max - 1;
     int hr0 = r0 - 1; if (hr0 < 1) hr0 = 1;
     int hr1 = r1 + 1; if (hr1 >= CURSOR_MAGNET_H - 1) hr1 = CURSOR_MAGNET_H - 2;
 
@@ -361,10 +364,10 @@ static bool is_ui_box(const uint8_t mag[CURSOR_MAGNET_H][CURSOR_MAGNET_W],
     if (r1 + 2 < CURSOR_MAGNET_H - 1) {
         for (int c = hc0; c <= hc1; c++) { halo_tot++; if (mag[r1 + 2][c] > halo_th) halo_ed++; }
     }
-    if (c0 - 2 >= MAGNET_DOCK_LEFT_X) {
+    if (c0 - 2 >= c_min) {
         for (int r = hr0; r <= hr1; r++) { halo_tot++; if (mag[r][c0 - 2] > halo_th) halo_ed++; }
     }
-    if (c1 + 2 < CURSOR_MAGNET_W - 1) {
+    if (c1 + 2 < c_max) {
         for (int r = hr0; r <= hr1; r++) { halo_tot++; if (mag[r][c1 + 2] > halo_th) halo_ed++; }
     }
     if (halo_tot > 0 && (halo_ed * 100) / halo_tot > 42) return false;
@@ -374,6 +377,12 @@ static bool is_ui_box(const uint8_t mag[CURSOR_MAGNET_H][CURSOR_MAGNET_W],
 
 int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
                                     cursor_target_t *out, int max_targets) {
+    return cursor_magnet_detect_rgba128x60_ex(rgba, stride_bytes, false, out, max_targets);
+}
+
+int cursor_magnet_detect_rgba128x60_ex(const uint8_t *rgba, int stride_bytes,
+                                       bool dock_right,
+                                       cursor_target_t *out, int max_targets) {
     if (!rgba || stride_bytes < CURSOR_MAGNET_W * 4 || !out || max_targets <= 0)
         return 0;
     if (max_targets > CURSOR_MAGNET_MAX_TARGETS)
@@ -381,6 +390,9 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
 
     const int W = CURSOR_MAGNET_W;
     const int H = CURSOR_MAGNET_H;
+    /* Exclude Tier 1 Dock column (LHD left 0..103 px; RHD right 920..1023 px). */
+    const int c_min = dock_right ? 1 : MAGNET_DOCK_LEFT_X;
+    const int c_max = dock_right ? (W - MAGNET_DOCK_LEFT_X) : (W - 1);
 
     /* Compact L1-cache-resident scratch (~23 KB total, zero heap alloc). */
     static uint8_t  mag[CURSOR_MAGNET_H][CURSOR_MAGNET_W];
@@ -388,26 +400,21 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
     static uint8_t  cur_gen = 0;
     static uint16_t stack_idx[CELL_COUNT];
 
-    compute_gradient_128x60(rgba, stride_bytes, mag);
+    compute_gradient_128x60(rgba, stride_bytes, c_min, c_max, mag);
 
-    /* Measure center-canvas clutter density (224..848 x 112..400 px -> cols 28..105, rows 14..49).
-     * Maps, satellite photos, and video frames have high edge density (>14%) in the center. */
+    /* Measure center-canvas clutter density (mirror X span for RHD). */
+    int cc0 = dock_right ? 22 : 28;
+    int cc1 = dock_right ? 100 : 106;
     int center_edges = 0;
-    const int center_total = (50 - 14) * (106 - 28);
+    const int center_total = (50 - 14) * (cc1 - cc0);
     for (int r = 14; r < 50; r++) {
         const uint8_t *mrow = mag[r];
-        for (int c = 28; c < 106; c++) {
+        for (int c = cc0; c < cc1; c++) {
             if (mrow[c] > 28u) center_edges++;
         }
     }
     bool busy_canvas = (center_edges * 100) > (center_total * 14);
 
-    /* Fast multi-threshold scan on L1-resident 128x60 mag:
-     * 104 separates high-contrast icons from bright wallpaper curves (Maps),
-     * 72 catches vivid icons (Phone/Music/Messages/NowPlaying/Audiobooks),
-     * 48 catches mid-contrast icons (Podcasts on blue wallpaper),
-     * 32 catches subtle dark-on-card pills (Apple Maps Search bar),
-     * 20 catches low-contrast iOS 26 Liquid Glass dark cards/pills (Spotify/Music). */
     static const uint8_t thresholds[5] = { 104u, 72u, 48u, 32u, 20u };
     cand_t cands[MAX_CANDS];
     int n_cands = 0;
@@ -424,7 +431,7 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
         for (int r = 1; r < H - 1; r++) {
             const uint8_t *mrow = mag[r];
             uint8_t *vrow = vis_gen[r];
-            for (int c = MAGNET_DOCK_LEFT_X; c < W - 1; c++) {
+            for (int c = c_min; c < c_max; c++) {
                 if (mrow[c] <= th || vrow[c] == g) continue;
                 int sp = 0;
                 stack_idx[sp++] = (uint16_t)(r * W + c);
@@ -450,11 +457,11 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
                         vis_gen[cr + 1][cc] = g;
                         stack_idx[sp++] = (uint16_t)((cr + 1) * W + cc);
                     }
-                    if (cc > MAGNET_DOCK_LEFT_X && mag[cr][cc - 1] > th && vis_gen[cr][cc - 1] != g) {
+                    if (cc > c_min && mag[cr][cc - 1] > th && vis_gen[cr][cc - 1] != g) {
                         vis_gen[cr][cc - 1] = g;
                         stack_idx[sp++] = (uint16_t)(cr * W + (cc - 1));
                     }
-                    if (cc < W - 2 && mag[cr][cc + 1] > th && vis_gen[cr][cc + 1] != g) {
+                    if (cc < c_max - 1 && mag[cr][cc + 1] > th && vis_gen[cr][cc + 1] != g) {
                         vis_gen[cr][cc + 1] = g;
                         stack_idx[sp++] = (uint16_t)(cr * W + (cc + 1));
                     }
@@ -465,7 +472,7 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
                 if (bw >= 48 && bw <= 384 && bh >= 40 && bh <= 184 && cnt >= 10) {
                     int max_d = bw > bh ? bw : bh;
                     int min_d = bw < bh ? bw : bh;
-                    if (max_d <= min_d * 6 && is_ui_box(mag, th, r0, r1, c0, c1)
+                    if (max_d <= min_d * 6 && is_ui_box(mag, th, c_min, c_max, r0, r1, c0, c1)
                             && n_cands < MAX_CANDS) {
                         /* Forward-diff edge lies at left_cell-1 / right_cell-1 -> +8 corrects -4 px bias! */
                         int cx = (c0 + c1) * 4 + 8;
@@ -484,36 +491,41 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
         }
     }
 
-    /* Detect CarPlay 4x2 Home App Grid: >=3 distinct square-ish icons (~100-176 px)
-     * aligned on Row 0 (cy in 72..140).  Maps/photos/album-art never form a row of
-     * 3+ clean halo-separated app icons, so busy_canvas stays strict on maps/photos! */
-    int row0_xs[8];
-    int row0_count = 0;
-    int row0_min_x = 1024;
+    /* Strict CarPlay 4x2 Home App Grid lattice check (LHD or RHD):
+     * Require >=3 distinct Row-0 slots aligned within +/-16 px of the true CarPlay
+     * lattice AND ZERO icon-sized Row-0 candidates off-lattice by >24 px (prevents
+     * Music/Spotify/Podcasts album-art rows from triggering phantom Home slots!). */
+    static const int lhd_xs[4] = { 246, 456, 666, 876 };
+    static const int rhd_xs[4] = { 148, 358, 568, 778 };
+    static const int grid_ys[2] = { 100, 294 };
+    const int *xs = dock_right ? rhd_xs : lhd_xs;
+
+    uint8_t slot_hit = 0u;
+    bool off_lattice = false;
     for (int i = 0; i < n_cands; i++) {
         int bw = cands[i].hw * 2, bh = cands[i].hh * 2;
         if (cands[i].cy >= 72 && cands[i].cy <= 140
                 && bw >= 104 && bw <= 176 && bh >= 104 && bh <= 184) {
-            bool dup = false;
-            for (int k = 0; k < row0_count; k++) {
-                if (iabs_diff(cands[i].cx, row0_xs[k]) < 120) { dup = true; break; }
+            int best_s = -1, best_dx = 9999;
+            for (int s = 0; s < 4; s++) {
+                int d = iabs_diff(cands[i].cx, xs[s]);
+                if (d < best_dx) { best_dx = d; best_s = s; }
             }
-            if (!dup && row0_count < 8) {
-                row0_xs[row0_count++] = cands[i].cx;
-                if (cands[i].cx < row0_min_x) row0_min_x = cands[i].cx;
+            if (best_s >= 0 && best_dx <= 16 && iabs_diff(cands[i].cy, 100) <= 16) {
+                slot_hit |= (uint8_t)(1u << best_s);
+            } else if (best_dx > 24) {
+                off_lattice = true;
             }
         }
     }
-    bool is_home_grid = (row0_count >= 3);
+    int matched_slots = ((slot_hit & 1u) != 0) + ((slot_hit & 2u) != 0)
+                      + ((slot_hit & 4u) != 0) + ((slot_hit & 8u) != 0);
+    bool is_home_grid = (matched_slots >= 3) && !off_lattice;
 
     /* Deterministic 4x2 CarPlay Home Grid slots: emits pixel-exact centers for ALL
      * populated slots (including low-contrast icons like Podcasts & Audi MMI), while
      * verifying edge density per slot so empty slots on sparse pages are never emitted! */
     if (is_home_grid) {
-        static const int lhd_xs[4] = { 246, 456, 666, 876 };
-        static const int rhd_xs[4] = { 148, 358, 568, 778 };
-        static const int grid_ys[2] = { 100, 294 };
-        const int *xs = (row0_min_x < 190) ? rhd_xs : lhd_xs;
         int kept = 0;
         for (int ri = 0; ri < 2 && kept < max_targets; ri++) {
             int gy = grid_ys[ri];
@@ -521,8 +533,8 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
             int r1 = (gy + 60) / 8; if (r1 > H - 2) r1 = H - 2;
             for (int ci = 0; ci < 4 && kept < max_targets; ci++) {
                 int gx = xs[ci];
-                int c0 = (gx - 60) / 8; if (c0 < 1) c0 = 1;
-                int c1 = (gx + 60) / 8; if (c1 > W - 2) c1 = W - 2;
+                int c0 = (gx - 60) / 8; if (c0 < c_min) c0 = c_min;
+                int c1 = (gx + 60) / 8; if (c1 > c_max - 1) c1 = c_max - 1;
                 int ed = 0;
                 uint8_t mx = 0u;
                 for (int rr = r0; rr <= r1; rr++) {
@@ -543,12 +555,13 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
             }
         }
         if (kept >= 3) return kept;
+        is_home_grid = false; /* Keep busy_canvas HUD filter active if grid validation failed! */
     }
 
     /* Leaf-over-container sort: smallest area first (insertion sort, n <= 48).
      * Leaf buttons (e.g. Go / End / Play inside a large Maps/Media card) are kept
-     * while the enclosing large container (> 176x136) is skipped; conversely, a normal
-     * icon/button (<= 176x136) replaces a tiny inner symbol nested inside it! */
+     * while the enclosing large container (> 176x104) is skipped; conversely, a normal
+     * icon/button absorbs a tiny inner glyph nested inside it! */
     for (int i = 1; i < n_cands; i++) {
         cand_t key = cands[i];
         int j = i - 1;
@@ -563,7 +576,8 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
     int kept = 0;
     for (int i = 0; i < n_cands; i++) {
         if (busy_canvas && !is_home_grid) {
-            bool in_hud_zone = (cands[i].cy <= 104) || (cands[i].cy >= 400) || (cands[i].cx >= 860);
+            bool side_hud = dock_right ? (cands[i].cx <= 164) : (cands[i].cx >= 860);
+            bool in_hud_zone = (cands[i].cy <= 104) || (cands[i].cy >= 400) || side_hud;
             if (!in_hud_zone) continue;
         }
         /* A true multi-control card/container is BOTH wide (>176 px) AND tall (>104 px);
@@ -623,6 +637,13 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
 bool cursor_magnet_process_frame(cursor_magnet_state_t *st,
                                  const uint8_t *rgba, int stride_bytes,
                                  cursor_target_t *out_targets, int *out_count) {
+    return cursor_magnet_process_frame_ex(st, rgba, stride_bytes, false, out_targets, out_count);
+}
+
+bool cursor_magnet_process_frame_ex(cursor_magnet_state_t *st,
+                                    const uint8_t *rgba, int stride_bytes,
+                                    bool dock_right,
+                                    cursor_target_t *out_targets, int *out_count) {
     if (!st || !rgba || !out_targets || !out_count) return false;
 
     uint32_t h = cursor_magnet_fingerprint_128x60(rgba, stride_bytes);
@@ -633,7 +654,8 @@ bool cursor_magnet_process_frame(cursor_magnet_state_t *st,
     st->has_hash = true;
 
     cursor_target_t raw[CURSOR_MAGNET_MAX_TARGETS];
-    int raw_n = cursor_magnet_detect_rgba128x60(rgba, stride_bytes, raw, CURSOR_MAGNET_MAX_TARGETS);
+    int raw_n = cursor_magnet_detect_rgba128x60_ex(rgba, stride_bytes, dock_right,
+                                                   raw, CURSOR_MAGNET_MAX_TARGETS);
 
     cursor_target_t filtered[CURSOR_MAGNET_MAX_TARGETS];
     int filt_n = 0;
@@ -644,8 +666,8 @@ bool cursor_magnet_process_frame(cursor_magnet_state_t *st,
         filt_n = raw_n;
     } else {
         /* Keep only targets temporally stable with the previous scan (+/-10 px).
-         * If the screen just switched apps (0 overlap, raw_n > 0), arm pending_confirm
-         * so even a static destination screen publishes on the very next scan! */
+         * If ANY newly appearing target was not in the previous scan (raw_n > filt_n),
+         * arm pending_confirm so static screens publish new targets even with partial overlap! */
         for (int i = 0; i < raw_n; i++) {
             for (int j = 0; j < st->prev_count; j++) {
                 if (iabs_diff(raw[i].cx, st->prev[j].cx) <= 10
@@ -659,7 +681,7 @@ bool cursor_magnet_process_frame(cursor_magnet_state_t *st,
         }
     }
 
-    st->pending_confirm = (raw_n > 0 && filt_n == 0);
+    st->pending_confirm = (raw_n > filt_n);
     memcpy(st->prev, raw, (size_t)raw_n * sizeof(cursor_target_t));
     st->prev_count = raw_n;
     st->prev_valid = true;
@@ -723,18 +745,23 @@ typedef struct {
 #define BUF_META_SLOTS 16
 
 static pthread_mutex_t  g_mlock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t   g_mcond = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t  g_send_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t   g_mcond;
+static bool             g_mcond_init = false;
+static bool             g_mcond_mono = false;
 static pthread_t        g_mtid;
 static bool             g_mthread = false;
 static bool             g_mstop = false;
 static bool             g_mactive = false;
 static bool             g_menabled = true;       /* ON by default; toggleable via MMI settings */
+static bool             g_dock_right = false;    /* LHD default; updated from cursor overlay RHD flag */
 static int              g_mactive_atomic = 0;    /* lock-free fast-path gate for screen_post_window */
 static void            *g_ignore_win = NULL;     /* cursor overlay's own screen_window_t */
 
 static uint8_t          g_cap_rgba[CURSOR_MAGNET_W * CURSOR_MAGNET_H * 4];
 static bool             g_cap_ready = false;
 static bool             g_reset_state = false;
+static uint32_t         g_active_epoch = 0;      /* guards against stale publish after hide/disable */
 static uint64_t         g_last_cap_ms = 0;
 static bool             g_tap_logged = false;
 
@@ -848,10 +875,10 @@ static const buf_meta_slot_t *lookup_buf_meta(screen_buffer_t buf) {
 
 static void tap_video_buffer(screen_window_t win, screen_buffer_t buf) {
     if (!buf || win == __atomic_load_n(&g_ignore_win, __ATOMIC_RELAXED)) return;
-    uint64_t now = mag_now_ms();
-    if (now < g_last_cap_ms + MAGNET_INTERVAL_MS) return;
-
+    /* Lock-free fast path already checked g_mactive_atomic; take trylock before
+     * reading 64-bit g_last_cap_ms to avoid any unlocked 64-bit data race on ARMv7. */
     if (pthread_mutex_trylock(&g_mlock) != 0) return;
+    uint64_t now = mag_now_ms();
     if (!g_mactive || !g_menabled || g_mstop || now < g_last_cap_ms + MAGNET_INTERVAL_MS) {
         pthread_mutex_unlock(&g_mlock);
         return;
@@ -892,41 +919,65 @@ HOOK_EXPORT int screen_post_window(screen_window_t win, screen_buffer_t buf,
     return real_fn(win, buf, count, dirty_rects, flags);
 }
 
+static void send_empty_targets_serialized(void) {
+    uint8_t empty[2] = { 0u, 0u };
+    pthread_mutex_lock(&g_send_lock);
+    bus_send(EVT_CURSOR_TARGETS, BUS_FLAG_BINARY, empty, sizeof(empty));
+    pthread_mutex_unlock(&g_send_lock);
+}
+
 static void *magnet_thread(void *arg) {
     (void)arg;
     cursor_magnet_state_t state;
     memset(&state, 0, sizeof(state));
     uint8_t local_rgba[CURSOR_MAGNET_W * CURSOR_MAGNET_H * 4];
     bool have_local = false;
+    bool have_deadline = false;
+    struct timespec confirm_dl;
 
     for (;;) {
         bool run_confirm = false;
+        uint32_t my_epoch = 0;
+        bool my_rhd = false;
         pthread_mutex_lock(&g_mlock);
         for (;;) {
             if (g_mstop) break;
             if (g_reset_state) {
                 memset(&state, 0, sizeof(state));
                 have_local = false;
+                have_deadline = false;
                 g_reset_state = false;
             }
-            if (g_mactive && g_menabled && g_cap_ready) break;
+            if (g_mactive && g_menabled && g_cap_ready) {
+                have_deadline = false;
+                break;
+            }
             if (g_mactive && g_menabled && state.pending_confirm && have_local) {
-                /* Trailing-edge confirmation: if animation ended and screen went static,
-                 * re-scan the last captured frame after 260 ms so targets publish! */
-                struct timespec ts;
-                clock_gettime(CLOCK_REALTIME, &ts);
-                ts.tv_nsec += 260000000L;
-                if (ts.tv_nsec >= 1000000000L) {
-                    ts.tv_sec += 1;
-                    ts.tv_nsec -= 1000000000L;
+                /* Trailing-edge confirmation on a single monotonic deadline: if animation
+                 * ended and screen went static, re-scan once after 260 ms. */
+                if (!have_deadline) {
+                    clock_gettime(g_mcond_mono ? CLOCK_MONOTONIC : CLOCK_REALTIME, &confirm_dl);
+                    confirm_dl.tv_nsec += 260000000L;
+                    if (confirm_dl.tv_nsec >= 1000000000L) {
+                        confirm_dl.tv_sec += 1;
+                        confirm_dl.tv_nsec -= 1000000000L;
+                    }
+                    have_deadline = true;
                 }
-                int wr = pthread_cond_timedwait(&g_mcond, &g_mlock, &ts);
-                if (wr != 0 && !g_mstop && g_mactive && g_menabled
-                        && !g_cap_ready && !g_reset_state && state.pending_confirm && have_local) {
-                    run_confirm = true;
+                int wr = pthread_cond_timedwait(&g_mcond, &g_mlock, &confirm_dl);
+                if (wr == ETIMEDOUT) {
+                    have_deadline = false;
+                    if (!g_mstop && g_mactive && g_menabled
+                            && !g_cap_ready && !g_reset_state && state.pending_confirm && have_local) {
+                        run_confirm = true;
+                        break;
+                    }
+                } else if (wr != 0 && wr != EINTR) {
+                    have_deadline = false;
                     break;
                 }
             } else {
+                have_deadline = false;
                 pthread_cond_wait(&g_mcond, &g_mlock);
             }
         }
@@ -937,21 +988,43 @@ static void *magnet_thread(void *arg) {
         if (g_reset_state) {
             memset(&state, 0, sizeof(state));
             have_local = false;
+            have_deadline = false;
             g_reset_state = false;
+            pthread_mutex_unlock(&g_mlock);
+            continue;
         }
         if (!run_confirm) {
+            if (!g_cap_ready) {
+                pthread_mutex_unlock(&g_mlock);
+                continue;
+            }
             memcpy(local_rgba, g_cap_rgba, sizeof(local_rgba));
             g_cap_ready = false;
             have_local = true;
         }
+        my_epoch = g_active_epoch;
+        my_rhd = g_dock_right;
         pthread_mutex_unlock(&g_mlock);
 
         cursor_target_t targets[CURSOR_MAGNET_MAX_TARGETS];
         int n = 0;
-        if (cursor_magnet_process_frame(&state, local_rgba, CURSOR_MAGNET_W * 4, targets, &n)) {
+        if (cursor_magnet_process_frame_ex(&state, local_rgba, CURSOR_MAGNET_W * 4,
+                                           my_rhd, targets, &n)) {
             uint8_t wire[2 + CURSOR_MAGNET_MAX_TARGETS * 8];
             uint32_t len = cursor_magnet_encode(targets, n, wire, sizeof(wire));
-            if (len > 0) bus_send(EVT_CURSOR_TARGETS, BUS_FLAG_BINARY, wire, len);
+            if (len > 0) {
+                /* Serialize publication with hide/disable clear and verify epoch so an
+                 * in-flight scan can NEVER overwrite a newer hide's empty target list! */
+                pthread_mutex_lock(&g_send_lock);
+                pthread_mutex_lock(&g_mlock);
+                bool still_valid = !g_mstop && g_mactive && g_menabled
+                                && (my_epoch == g_active_epoch);
+                pthread_mutex_unlock(&g_mlock);
+                if (still_valid) {
+                    bus_send(EVT_CURSOR_TARGETS, BUS_FLAG_BINARY, wire, len);
+                }
+                pthread_mutex_unlock(&g_send_lock);
+            }
         }
     }
     return NULL;
@@ -965,6 +1038,7 @@ static void on_magnet_cmd(uint16_t type, uint8_t flags,
     pthread_mutex_lock(&g_mlock);
     bool changed = (g_menabled != enable);
     g_menabled = enable;
+    g_active_epoch++;
     __atomic_store_n(&g_mactive_atomic, (g_mactive && g_menabled) ? 1 : 0, __ATOMIC_RELAXED);
     if (enable && g_mactive) {
         g_last_cap_ms = 0;
@@ -973,16 +1047,25 @@ static void on_magnet_cmd(uint16_t type, uint8_t flags,
     } else if (!enable) {
         g_cap_ready = false;
         g_reset_state = true;
+        pthread_cond_signal(&g_mcond);
     }
     pthread_mutex_unlock(&g_mlock);
 
     if (changed) {
         LOG_INFO(LOG_MODULE, "Tier 2 CV magnetism %s via MMI settings", enable ? "ON" : "OFF");
-        if (!enable) {
-            uint8_t empty[2] = { 0u, 0u };
-            bus_send(EVT_CURSOR_TARGETS, BUS_FLAG_BINARY, empty, sizeof(empty));
-        }
+        if (!enable) send_empty_targets_serialized();
     }
+}
+
+void cursor_magnet_set_rhd(bool rhd) {
+    pthread_mutex_lock(&g_mlock);
+    if (g_dock_right != rhd) {
+        g_dock_right = rhd;
+        g_reset_state = true;
+        g_last_cap_ms = 0;
+        if (g_mactive && g_menabled) pthread_cond_signal(&g_mcond);
+    }
+    pthread_mutex_unlock(&g_mlock);
 }
 
 void cursor_magnet_set_active(bool visible) {
@@ -990,10 +1073,14 @@ void cursor_magnet_set_active(bool visible) {
     pthread_mutex_lock(&g_mlock);
     if (g_mactive != visible) {
         g_mactive = visible;
+        g_active_epoch++;
         __atomic_store_n(&g_mactive_atomic, (g_mactive && g_menabled) ? 1 : 0, __ATOMIC_RELAXED);
         g_reset_state = true;
         if (visible && g_menabled) {
-            g_last_cap_ms = 0; /* scan next posted video frame immediately on wake */
+            /* Invalidate cached screen_buffer_t pointers on wake (safe across session restarts). */
+            memset(g_buf_cache, 0, sizeof(g_buf_cache));
+            g_buf_cache_next = 0;
+            g_last_cap_ms = 0;
             pthread_cond_signal(&g_mcond);
         } else if (!visible) {
             g_cap_ready = false;
@@ -1004,10 +1091,7 @@ void cursor_magnet_set_active(bool visible) {
     pthread_mutex_unlock(&g_mlock);
 
     /* Never retain stale targets from a previous screen across hide/wake cycles. */
-    if (clear_now) {
-        uint8_t empty[2] = { 0u, 0u };
-        bus_send(EVT_CURSOR_TARGETS, BUS_FLAG_BINARY, empty, sizeof(empty));
-    }
+    if (clear_now) send_empty_targets_serialized();
 }
 
 void cursor_magnet_ignore_window(void *win) {
@@ -1018,10 +1102,19 @@ static void magnet_init(void) {
     bus_on(CMD_CURSOR_MAGNET, on_magnet_cmd, NULL);
 
     pthread_mutex_lock(&g_mlock);
+    if (!g_mcond_init) {
+        pthread_condattr_t cattr;
+        pthread_condattr_init(&cattr);
+        g_mcond_mono = (pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC) == 0);
+        pthread_cond_init(&g_mcond, &cattr);
+        pthread_condattr_destroy(&cattr);
+        g_mcond_init = true;
+    }
     g_mstop = false;
     g_mactive = false;
     g_cap_ready = false;
     g_reset_state = false;
+    g_active_epoch++;
     g_last_cap_ms = 0;
     g_tap_logged = false;
     memset(g_buf_cache, 0, sizeof(g_buf_cache));
@@ -1030,8 +1123,8 @@ static void magnet_init(void) {
     __atomic_store_n(&g_mactive_atomic, 0, __ATOMIC_RELAXED);
     if (pthread_create(&g_mtid, NULL, magnet_thread, NULL) == 0) {
         g_mthread = true;
-        LOG_INFO(LOG_MODULE, "Tier 2 CV magnetism ready (default=%s, screen_post_window tap)",
-                 g_menabled ? "ON" : "OFF");
+        LOG_INFO(LOG_MODULE, "Tier 2 CV magnetism ready (default=%s, clock=%s, screen_post_window tap)",
+                 g_menabled ? "ON" : "OFF", g_mcond_mono ? "MONOTONIC" : "REALTIME");
     }
     pthread_mutex_unlock(&g_mlock);
 }

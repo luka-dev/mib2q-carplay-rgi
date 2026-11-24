@@ -70,19 +70,23 @@ public final class PadGesturesTest implements PadGestures.Output {
         check(previous == 0 && !pad.knobHeld(), "knobUp stuck");
         events.clear();
 
-        /* 2b. ~85 ms pre-push rewind erases sudden push jolt right before knobDown! */
+        /* 2b. Pre-push rewind erases squish jolt EVEN AFTER finger rested >300 ms! */
         PadGesturesTest rwT = new PadGesturesTest();
         rwT.sample(1, 400, 400, 0, 100);
         rwT.sample(1, 420, 400, 0, 120); /* exit deadzone */
         rwT.sample(1, 430, 400, 0, 200); /* steady aim at t=200 */
         int aimedX = rwT.pad.rawX();
-        rwT.sample(1, 490, 440, 0, 270); /* sudden knob-push squish jolt at t=270 */
+        rwT.sample(1, 490, 440, 0, 560); /* rested 360 ms, then sudden push squish at t=560 */
         int joltedX = rwT.pad.rawX();
         check(joltedX > aimedX + 10, "setup jolt failed");
-        check(rwT.pad.knobDown(285), "rewind knobDown"); /* 285 - 200 = 85 ms! */
+        check(rwT.pad.knobDown(580), "rewind knobDown"); /* age of steady sample = 380 ms >= 65 ms! */
         check(Math.abs(rwT.events.get(0)[1] - aimedX) <= 2,
-            "knobDown did not rewind pre-push jolt: got " + rwT.events.get(0)[1] + " vs aimed " + aimedX);
-        rwT.pad.knobUp();
+            "knobDown did not rewind after 300ms rest: got " + rwT.events.get(0)[1] + " vs aimed " + aimedX);
+        /* Post-release un-squish guard: small rebound right after knobUp must not drift cursor! */
+        int preUpX = rwT.pad.rawX();
+        rwT.pad.knobUp(600);
+        rwT.sample(1, 502, 448, 0, 630); /* ~14 u rebound within 110 ms */
+        check(rwT.pad.rawX() == preUpX, "post-knobUp un-squish guard drifted cursor");
 
         /* 3. Audi B9 45 mm linear ballistics: slow precision (~0.30x) + brisk flick (~1.50x)
          *    + brief flick coasting inertia on lift! */
@@ -109,11 +113,12 @@ public final class PadGesturesTest implements PadGestures.Output {
         int beforeLiftX = fastT.pad.rawX();
         int fastTravel = beforeLiftX - 512;
         check(fastTravel > 320, "fast flick did not accelerate enough: " + fastTravel);
-        /* Lift right after flick -> brief coasting glides further in tick() and settles! */
+        /* Lift right after flick -> exact-integral coasting glides smoothly within continuous bound! */
         fastT.sample(0, px, 500, 0, ts + 16);
         check(fastT.pad.isCoasting(), "brisk flick lift did not start coasting");
-        for (int k = 1; k <= 8; k++) fastT.pad.tick(ts + 16 + k * 40L);
-        check(fastT.pad.rawX() > beforeLiftX, "coasting did not advance cursor");
+        for (int k = 1; k <= 12; k++) fastT.pad.tick(ts + 16 + k * 20L);
+        int coastDelta = fastT.pad.rawX() - beforeLiftX;
+        check(coastDelta > 20 && coastDelta <= 110, "exact-integral coast distance out of bound: " + coastDelta);
         check(!fastT.pad.isCoasting(), "coasting did not settle cleanly");
 
         /* 3b. Circular bezel clamp + softTimeout (no dead-pad trap after 3 s rest!). */
@@ -293,21 +298,21 @@ public final class PadGesturesTest implements PadGestures.Output {
         p3.setDynamicTargets(new int[]{560, 240, 40, 24}, 1);
         check(!p3.magnetActive(), "Tier 2 captured from outside target bounds");
 
-        /* Hysteresis + clean release when moving past box + margin. */
+        /* Hysteresis + bounded pad-travel escape on wide buttons (Search pill hw=160 never traps!). */
         PadGesturesTest t4 = new PadGesturesTest();
         PadGestures p4 = new PadGestures(1024, 480, 1024, false, t4);
-        p4.setDynamicTargets(new int[]{512, 240, 40, 24}, 1);
-        check(p4.magnetActive(), "captured on center");
+        p4.setDynamicTargets(new int[]{512, 240, 160, 32}, 1);
+        check(p4.magnetActive(), "captured on wide Search pill");
         p4.sample(1, 500, 500, 0, 0, false, 100);
-        p4.sample(1, 480, 500, 0, 0, false, 140); /* exit deadzone */
-        long tm = 140;
+        p4.sample(1, 480, 500, 0, 0, false, 180); /* exit deadzone slowly */
+        long tm = 180;
         int cur = 480;
-        /* Push steadily left past 512 - (40 + 10) = 462 -> must release cleanly! */
-        for (int i = 0; i < 20 && p4.magnetActive(); i++) {
-            cur -= 18; tm += 40;
+        /* Slow careful move of 160 u (~7 mm) MUST release wide pill cleanly! */
+        for (int i = 0; i < 16 && p4.magnetActive(); i++) {
+            cur -= 10; tm += 80;
             p4.sample(1, cur, 500, 0, 0, false, tm);
         }
-        check(!p4.magnetActive(), "capture magnet failed to release past hysteresis margin");
+        check(!p4.magnetActive(), "wide target trapped slow user beyond ~7mm escape budget");
 
         /* Disabling Tier 2 immediately clears dynamic targets & capture. */
         p2.setCvMagnetEnabled(false);

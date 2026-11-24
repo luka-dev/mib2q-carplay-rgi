@@ -12,6 +12,7 @@ final class NativeCursorTransport implements CarplayBus.Listener {
     static final int FLAG_PRESSED = 0x02;
     static final int FLAG_MOVING  = 0x04;
     static final int FLAG_MORPHED = 0x08;
+    static final int FLAG_RHD     = 0x10;
 
     private static final int MAX_TARGETS = 24;
     private static final NativeCursorTransport INSTANCE = new NativeCursorTransport();
@@ -25,9 +26,20 @@ final class NativeCursorTransport implements CarplayBus.Listener {
     private static final byte[] HIDE_BUF = new byte[10];
     private int latestTargetCount;
     private int targetsSeq;
+    private boolean rightHandDrive;
 
     private boolean lastSentVisible;
     private int lastFlags, lastX, lastY, lastAlpha, lastMw, lastMh;
+
+    void setRightHandDrive(boolean rhd) { rightHandDrive = rhd; }
+
+    /** Locally invalidate cached CV targets on hide/teardown so stale targets cannot leak. */
+    void clearTargets() {
+        synchronized (targetsLock) {
+            latestTargetCount = 0;
+            targetsSeq++;
+        }
+    }
 
     static synchronized NativeCursorTransport get() {
         if (!installed) {
@@ -87,6 +99,7 @@ final class NativeCursorTransport implements CarplayBus.Listener {
         int flags = FLAG_VISIBLE;
         if (pressed) flags |= FLAG_PRESSED;
         if (moving)  flags |= FLAG_MOVING;
+        if (rightHandDrive) flags |= FLAG_RHD;
         int mw = 0, mh = 0;
         if (morphW >= 32 && morphH >= 32) {
             flags |= FLAG_MORPHED;

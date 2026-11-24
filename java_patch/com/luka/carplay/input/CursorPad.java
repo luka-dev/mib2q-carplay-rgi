@@ -39,7 +39,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private final PinchTransport pinch = PinchTransport.get();
     private final NativeCursorTransport nativeCursor = NativeCursorTransport.get();
     private final int ox, oy;
-    private boolean captured, visible, scheduled, failed, moving;
+    private boolean captured, visible, scheduled, failed, moving, knobPressConsumed;
     private int targetsSeq;
     private long lastInput;
     private Runnable pendingClickUp;
@@ -50,8 +50,10 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private CursorPad(IFrameworkAccess f, ITerminalModeConfiguration c, DSICarplaySafe d) {
         fw = f; hmi = f.getHMIService(); destination = d;
         ox = c.getScreenOffsetX(); oy = c.getScreenOffsetY();
+        boolean rhd = c.isRightHandDrive();
+        nativeCursor.setRightHandDrive(rhd);
         gestures = new PadGestures(c.getWindowResolutionX(), c.getWindowResolutionY(),
-            c.getTouchPadResolutionX(), c.isRightHandDrive(), this);
+            c.getTouchPadResolutionX(), rhd, this);
         gestures.setCvMagnetEnabled(CarPlaySettingsUi.isCursorMagnetEnabled());
     }
 
@@ -167,30 +169,44 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         if (pad == null || pad.destination != d || pad.failed) return false;
         try {
             if (pressed) {
-                /* Swallow accidental knob push during 2-finger swipe/pinch (never leak to DPAD). */
-                if (pad.gestures.isTwoFingers()) return true;
-                if (!pad.visible) return false;
                 if (!pad.cursorUsable()) { pad.release(); return false; }
                 Screen screen = pad.foreground();
                 if (screen == null) {
                     pad.gestures.cancel(); pad.finishClick(); pad.visible = false; pad.hideVisual();
                     return false;
                 }
+                /* Swallow accidental knob push during 2-finger swipe/pinch (and its matching release). */
+                if (pad.gestures.isTwoFingers()) {
+                    pad.knobPressConsumed = true;
+                    return true;
+                }
+                if (!pad.visible) return false;
+                /* Synchronize latest CV targets BEFORE selecting click coordinates (no stale click). */
+                pad.targetsSeq = pad.nativeCursor.syncTargets(pad.gestures, pad.targetsSeq);
                 long now = pad.fw.getMonotonicTime();
                 if (!pad.gestures.knobDown(now)) return false;
+                pad.knobPressConsumed = true;
                 pad.lastInput = now;
                 pad.visible = pad.draw(1.0F);
                 pad.schedule();
                 return true;
             } else {
-                if (!pad.gestures.knobHeld()) return false;
-                pad.gestures.knobUp();
-                pad.lastInput = pad.fw.getMonotonicTime();
-                Screen screen = pad.foreground();
-                if (screen != null && pad.visible) pad.visible = pad.draw(1.0F);
-                else { pad.visible = false; pad.hideVisual(); }
-                pad.schedule();
-                return true;
+                if (pad.gestures.knobHeld()) {
+                    pad.knobPressConsumed = false;
+                    long now = pad.fw.getMonotonicTime();
+                    pad.gestures.knobUp(now);
+                    pad.lastInput = now;
+                    Screen screen = pad.foreground();
+                    if (screen != null && pad.visible) pad.visible = pad.draw(1.0F);
+                    else { pad.visible = false; pad.hideVisual(); }
+                    pad.schedule();
+                    return true;
+                }
+                if (pad.knobPressConsumed) {
+                    pad.knobPressConsumed = false;
+                    return true;
+                }
+                return false;
             }
         } catch (RuntimeException e) {
             pad.fail(e);
@@ -261,12 +277,15 @@ public final class CursorPad implements PadGestures.Output, Runnable {
 
     private void schedule() {
         if (scheduled) return;
-        hmi.getEventDispatcher().postEvent(new RunnableEvent(this), 80L);
+        long periodMs = gestures.isCoasting() ? 20L : 80L;
+        hmi.getEventDispatcher().postEvent(new RunnableEvent(this), periodMs);
         scheduled = true;
     }
 
     private void hideVisual() {
         nativeCursor.hide();
+        nativeCursor.clearTargets();
+        gestures.setDynamicTargets(null, 0);
     }
 
     /** Shows the native cursor.  False = it is not on screen, so the caller must not own the pad. */
@@ -281,16 +300,18 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     public void run() {
         synchronized (CursorPad.class) {
             scheduled = false;
+            /* Never let a superseded session's runnable touch the shared native overlay. */
+            if (current != this) return;
             try {
                 boolean active = gestures.touching() || gestures.knobHeld() || gestures.isCoasting();
-                Screen screen = current == this && (visible || active) ? foreground() : null;
+                Screen screen = (visible || active) ? foreground() : null;
                 long now = fw.getMonotonicTime();
                 long elapsed = now - lastInput;
                 /* Soft resting-finger timeout: releases stale touch without blocking future motion! */
-                if (current == this && gestures.touching() && !gestures.knobHeld() && elapsed > 3000L)
+                if (gestures.touching() && !gestures.knobHeld() && elapsed > 3000L)
                     gestures.softTimeout();
-                boolean moved = (current == this) && gestures.tick(now);
-                if (current == this && visible) {
+                boolean moved = gestures.tick(now);
+                if (visible) {
                     int nextSeq = nativeCursor.syncTargets(gestures, targetsSeq);
                     if (nextSeq != targetsSeq) {
                         targetsSeq = nextSeq;
@@ -299,7 +320,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 }
                 long idle = (gestures.touching() || gestures.knobHeld() || gestures.isCoasting()) ? 0L : elapsed;
                 if (screen == null || idle >= IDLE_HIDE_MS || !cursorUsable()) {
-                    if (current == this) { finishClick(); gestures.cancel(); }
+                    finishClick(); gestures.cancel();
                     visible = false; hideVisual();
                 } else {
                     pinch.renew();
