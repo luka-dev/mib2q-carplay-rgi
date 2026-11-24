@@ -715,7 +715,7 @@ patch_wireless() {
     if [ "$(uname -s 2>/dev/null)" = QNX ] && [ -x /mnt/app/root/hooks/wireless_autoconf ] &&
        [ -r /tmp/uaputl.cfg ] && [ -r /mnt/persist/var/fw/persistence.sqlite ]; then
         LD_LIBRARY_PATH=/mnt/app/armle/usr/lib:/mnt/app/eso/lib \
-            /mnt/app/root/hooks/wireless_autoconf --output /mnt/app/root/hooks/wireless_carplay.env ||
+            /mnt/app/root/hooks/wireless_autoconf --output /mnt/persist/mhi2q-carplay/wireless_carplay.env ||
             echo "  wireless_carplay.env will be auto-generated on boot by wireless_si_runtime.sh"
     else
         echo "  wireless_carplay.env will be auto-generated on boot by wireless_si_runtime.sh"

@@ -37,7 +37,8 @@ BRIDGE_CHECK = '''[ -r "$H/libdio_receiver_bridge.so" ] || {
 '''
 OLD_PRELOAD = 'export LD_PRELOAD="$H/libcarplay_hook.so"'
 NEW_PRELOAD = '''if [ "${MHI2Q_DIO_OWNER_MODE:-}" = wireless ]; then
-    CP_ENV=${MHI2Q_CP_ENV_FILE:-${MHI2Q_CP_CONFIG:-$H/wireless_carplay.env}}
+    CP_ENV=${MHI2Q_CP_ENV_FILE:-${MHI2Q_CP_CONFIG:-/mnt/persist/mhi2q-carplay/wireless_carplay.env}}
+    [ -r "$CP_ENV" ] || CP_ENV=$H/wireless_carplay.env
     [ -r "$CP_ENV" ] || startup_fail
     . "$CP_ENV" || startup_fail
     export MHI2Q_DIO_OWNER_MODE=wireless
