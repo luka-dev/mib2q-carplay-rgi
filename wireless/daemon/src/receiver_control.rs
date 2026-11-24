@@ -475,6 +475,8 @@ impl ReceiverWorker {
         let (results, replies) = mpsc::channel();
         let (phase_tx, phases) = mpsc::channel();
         let thread = thread::spawn(move || {
+            const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
+
             let mut lease = ReceiverLease::new(control);
             let mut current = None;
             let mut previous = None;
@@ -526,7 +528,7 @@ impl ReceiverWorker {
                         }
                     }
                 } }
-                if polled.elapsed() >= Duration::from_secs(2) {
+                if polled.elapsed() >= HEARTBEAT_INTERVAL {
                     match lease.control.poll() {
                         Ok(phase) => {
                             if matches!(phase, ReceiverPhase::Ended | ReceiverPhase::Restarted) {
@@ -550,7 +552,7 @@ impl ReceiverWorker {
                 }
                 let command = match requests.recv_timeout(
                     Duration::from_millis(10)
-                        .min(Duration::from_secs(1).saturating_sub(polled.elapsed())),
+                        .min(HEARTBEAT_INTERVAL.saturating_sub(polled.elapsed())),
                 ) {
                     Ok(command) => command,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,

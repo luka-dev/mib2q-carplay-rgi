@@ -35,6 +35,11 @@ public class DisplayManagerMIB2High extends DisplayManager implements IDisplayLi
     private static final int CTX_CARPLAY_MAP = 81, CTX_CARPLAY_STOCK_MAP_NAV = 82;   // 81: map only; 82: maneuver + backing + stock map
     private static final int FIRST_CARPLAY_CONTEXT = 80;   // every stock context id is < this
 
+    /* ---- main display: CarPlay screen ---- */
+    private static final int CTX_MAIN_CARPLAY = 78;            // stock: HMI 16 over CarPlay video 59
+    /** Native touch-cursor overlay; must match CURSOR_DISPLAYABLE_ID in hook/touch_cursor/cursor_overlay.h. */
+    public static final int DISPLAYABLE_CARPLAY_CURSOR = 97;
+
     /* ---- context-table sizing / G24 KDK variants ---- */
     private static final int DC_SIZE_A5  = 83;    // stock 0..78 + CarPlay 80/81/82
     private static final int DC_SIZE_G24 = 158;   // stock + the +79 KDK-hoisted variants
@@ -163,7 +168,19 @@ public class DisplayManagerMIB2High extends DisplayManager implements IDisplayLi
             }
         );
         this.dc[75] = new DisplayContext(75, new int[0]);
-        this.dc[78] = new DisplayContext(78, new int[]{16, 59});
+        /* Main CarPlay screen.  Stock: {16 HMI, 59 CarPlay video}.  The touch-cursor build adds
+         * displayable 97 = the native cursor overlay (hook/touch_cursor/cursor_overlay.c, a managed
+         * QNX Screen window with ID_STRING "97") between them: above the video, below HMI popups.
+         * z-order = array order (index 0 = front), the same rule that puts HMI 16 over the stock map
+         * 19 in dc[10].  The native DM only composites managed windows the ACTIVE context lists, so
+         * without this entry the cursor window exists but never reaches the MMI.  An id nobody has
+         * created yet is an empty slot (59 itself is empty until the video stream starts). */
+        if (com.luka.carplay.core.CarPlayApp.TOUCH_CURSOR_ENABLED) {
+            this.dc[CTX_MAIN_CARPLAY] = new DisplayContext(CTX_MAIN_CARPLAY,
+                new int[]{16, DISPLAYABLE_CARPLAY_CURSOR, 59});
+        } else {
+            this.dc[CTX_MAIN_CARPLAY] = new DisplayContext(CTX_MAIN_CARPLAY, new int[]{16, 59});
+        }
 
         /* --- CarPlay cluster: three custom contexts, A5-class only (not G24) ---
          *   z-order = array order (index 0 = front):

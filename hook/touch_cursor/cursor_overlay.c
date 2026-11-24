@@ -1,5 +1,6 @@
 /*
- * Native QNX Screen 60 Hz hardware-composited cursor overlay for MU1316
+ * Native QNX Screen 60 Hz cursor overlay for MU1316, composited by the
+ * DisplayManager as managed displayable 97 in main context 78
  * — Apple Liquid Glass / Siri Ring Cursor (ARMv7 NEON 4-pixel vectorized).
  *
  * Visual language (automotive CarPlay HIG, 1024x480 @ ~70 cm driving distance):
@@ -32,6 +33,7 @@
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -72,12 +74,20 @@ typedef void *screen_display_t;
 #define SCREEN_PROPERTY_DISPLAY_COUNT   59
 #define SCREEN_PROPERTY_DISPLAYS        60
 #define SCREEN_PROPERTY_ID              87
+#define SCREEN_PROPERTY_ID_STRING       20
+#define SCREEN_PROPERTY_MANAGER_STRING  152
 #endif
 
 DEFINE_LOG_MODULE(CURSOR_OVL);
 
+/* QNX Screen display id of the 1024x480 central MMI (graphics_MMX2.conf
+ * "display 4", also default-display).  Not the displaymanager.json id. */
 #define CURSOR_DISPLAY_ID     4
-#define CURSOR_ZORDER         90
+/* DisplayManager managed-window handshake, verified by RE (common/cluster_surface.h). */
+#define CURSOR_MANAGE_GROUP   "How are you gentlemen?"
+#define CURSOR_MANAGER_STRING "All your base are belong to us!"
+#define CURSOR_ADOPT_POLL_MS      100
+#define CURSOR_ADOPT_FAST_PROBES  30   /* ~3 s of fast polling, then the 1 Hz tick */
 #define CURSOR_WATCHDOG_MS    4000u
 #define CURSOR_ANIM_DT_MS     16u    /* ~60 Hz animation tick */
 
@@ -694,6 +704,25 @@ void cursor_overlay_render_rgba(uint8_t *buf, int stride_bytes,
 
 /* ============================================================
  * Screen backend seam (real libscreen.so.1 on QNX, mockable in host tests)
+ *
+ * MU1316 composition contract (why the first, unmanaged version was invisible):
+ *  - graphics_MMX2.conf: Screen display 4 = 1024x480 central MMI (default-display),
+ *    display 1 = 1440x542 cluster.  (displaymanager.json "id 4 = Cluster Display"
+ *    is the DisplayManager's own logical numbering, a different namespace.)
+ *  - The DisplayManager is the Screen window manager.  It only composites windows
+ *    that registered with it (screen_manage_window into its group) under a numeric
+ *    SCREEN_PROPERTY_ID_STRING = displayable id, and only while the ACTIVE display
+ *    context lists that id.  Stock CarPlay video is displayable 59 in main context
+ *    78; our cluster renderers are 98/99 in contexts 80..82 (common/cluster_surface.c).
+ *  - A plain application window with its own POSITION/ZORDER/VISIBLE is created
+ *    successfully and then never shown: nothing lists it in a context.
+ *
+ * So the cursor is ONE full-screen managed displayable (97), listed in main context
+ * 78 = {16, 97, 59} by DisplayManagerMIB2High.  Window geometry belongs to the
+ * DisplayManager, so the sprite is positioned by blitting it into the 1024x480
+ * buffer and posting only the damaged rectangle; hide = post a transparent frame.
+ * The overlay reports ready (EVT_CURSOR_READY=1) only once the DisplayManager has
+ * stamped SCREEN_PROPERTY_MANAGER_STRING on the window, i.e. really adopted it.
  * ============================================================ */
 typedef struct {
     int (*create_context)(screen_context_t *, int);
@@ -705,7 +734,10 @@ typedef struct {
     int (*destroy_window)(screen_window_t);
     int (*set_window_property_iv)(screen_window_t, int, const int *);
     int (*set_window_property_pv)(screen_window_t, int, void **);
+    int (*set_window_property_cv)(screen_window_t, int, int, const char *);
     int (*get_window_property_pv)(screen_window_t, int, void **);
+    int (*get_window_property_cv)(screen_window_t, int, int, char *);
+    int (*manage_window)(screen_window_t, const char *);
     int (*create_window_buffers)(screen_window_t, int);
     int (*get_buffer_property_pv)(screen_buffer_t, int, void **);
     int (*get_buffer_property_iv)(screen_buffer_t, int, int *);
@@ -713,21 +745,37 @@ typedef struct {
     int (*flush_context)(screen_context_t, int);
 } screen_api_t;
 
+typedef struct { int x, y, w, h; } cursor_rect_t;   /* w == 0: empty */
+
+typedef struct {
+    screen_buffer_t buf;
+    cursor_rect_t   drawn;    /* sprite pixels currently left in this buffer */
+    bool            used;
+} cursor_buf_slot_t;
+
 static screen_api_t     g_scr;
 static void            *g_scr_lib = NULL;
 static screen_context_t g_ctx = NULL;
 static screen_window_t  g_win = NULL;
+static screen_display_t g_display = NULL;   /* Screen display 4, NULL = Screen default */
 
 static pthread_mutex_t  g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t   g_cond = PTHREAD_COND_INITIALIZER;
 static pthread_t        g_tid;
 static bool             g_thread_created = false;
 static bool             g_stop = false;
-static bool             g_ready = false;
+static bool             g_ready = false;      /* adopted by the DisplayManager */
+static bool             g_probe_req = false;  /* 1 Hz adoption / disown probe */
 
 static cursor_state_t   g_pending;
 static uint32_t         g_pending_gen = 0;
 static uint64_t         g_last_cmd_ms = 0;
+
+/* Overlay-thread-only presentation state. */
+static cursor_buf_slot_t g_slots[2];
+static int               g_slot_next = 0;
+static cursor_rect_t     g_shown;             /* sprite rect of the last posted frame */
+static uint8_t           g_sprite[CURSOR_CANVAS_W * CURSOR_CANVAS_H * 4];
 
 static uint64_t now_ms(void) {
     struct timespec ts;
@@ -770,7 +818,10 @@ static bool resolve_screen_api(void) {
     LOAD_SYM(destroy_window,          "screen_destroy_window");
     LOAD_SYM(set_window_property_iv,  "screen_set_window_property_iv");
     LOAD_SYM(set_window_property_pv,  "screen_set_window_property_pv");
+    LOAD_SYM(set_window_property_cv,  "screen_set_window_property_cv");
     LOAD_SYM(get_window_property_pv,  "screen_get_window_property_pv");
+    LOAD_SYM(get_window_property_cv,  "screen_get_window_property_cv");
+    LOAD_SYM(manage_window,           "screen_manage_window");
     LOAD_SYM(create_window_buffers,   "screen_create_window_buffers");
     LOAD_SYM(get_buffer_property_pv,  "screen_get_buffer_property_pv");
     LOAD_SYM(get_buffer_property_iv,  "screen_get_buffer_property_iv");
@@ -781,67 +832,165 @@ static bool resolve_screen_api(void) {
 #endif
 }
 
-static bool open_screen_window(void) {
+static void reset_present_state(void) {
+    memset(g_slots, 0, sizeof(g_slots));
+    g_slot_next = 0;
+    memset(&g_shown, 0, sizeof(g_shown));
+}
+
+/* Screen context + the central-display handle.  Created once per hook lifetime. */
+static bool open_screen_context(void) {
     if (g_scr.create_context(&g_ctx, SCREEN_APPLICATION_CONTEXT) != 0 || !g_ctx) {
         g_ctx = NULL;
         return false;
     }
-
+    g_display = NULL;
     int count = 0;
-    if (g_scr.get_context_property_iv(g_ctx, SCREEN_PROPERTY_DISPLAY_COUNT, &count) != 0
-            || count <= 0 || count > 8) {
-        goto fail;
-    }
-
     screen_display_t displays[8];
     memset(displays, 0, sizeof(displays));
-    if (g_scr.get_context_property_pv(g_ctx, SCREEN_PROPERTY_DISPLAYS, (void **)displays) != 0)
-        goto fail;
-
-    int chosen = 0;
-    for (int i = 0; i < count; i++) {
-        int id = -1;
-        if (g_scr.get_display_property_iv(displays[i], SCREEN_PROPERTY_ID, &id) == 0
-                && id == CURSOR_DISPLAY_ID) {
-            chosen = i;
-            break;
+    if (g_scr.get_context_property_iv(g_ctx, SCREEN_PROPERTY_DISPLAY_COUNT, &count) == 0
+            && count > 0 && count <= 8
+            && g_scr.get_context_property_pv(g_ctx, SCREEN_PROPERTY_DISPLAYS, (void **)displays) == 0) {
+        for (int i = 0; i < count; i++) {
+            int id = -1;
+            if (g_scr.get_display_property_iv(displays[i], SCREEN_PROPERTY_ID, &id) == 0
+                    && id == CURSOR_DISPLAY_ID) {
+                g_display = displays[i];
+                break;
+            }
         }
     }
+    /* Display 4 is also winmgr default-display on MU1316, so a missing handle is
+     * not fatal: the window then lands on the Screen default display. */
+    return true;
+}
 
-    if (g_scr.create_window(&g_win, g_ctx) != 0 || !g_win) {
-        g_win = NULL;
-        goto fail;
-    }
-
-    int size[2] = { CURSOR_CANVAS_W, CURSOR_CANVAS_H };
-    int pos[2]  = { 512 - CURSOR_CANVAS_W / 2, 240 - CURSOR_CANVAS_H / 2 };
+/* One full-screen managed window, same recipe and order as common/cluster_surface.c. */
+static bool open_managed_window(void) {
+    char idstr[16];
+    int size[2] = { CURSOR_SCREEN_W, CURSOR_SCREEN_H };
     int fmt     = SCREEN_FORMAT_RGBA8888;
     int usage   = SCREEN_USAGE_WRITE;
     int alpha_m = SCREEN_PRE_MULTIPLIED_ALPHA;
     int transp  = SCREEN_TRANSPARENCY_SOURCE_OVER;
-    int zorder  = CURSOR_ZORDER;
-    int galpha  = 255;
-    int visible = 0;
+    int visible = 1;
 
-    if (g_scr.set_window_property_pv(g_win, SCREEN_PROPERTY_DISPLAY, (void **)&displays[chosen]) != 0) goto fail;
+    reset_present_state();
+    if (g_scr.create_window(&g_win, g_ctx) != 0 || !g_win) {
+        g_win = NULL;
+        return false;
+    }
+    snprintf(idstr, sizeof(idstr), "%d", CURSOR_DISPLAYABLE_ID);
+    if (g_scr.set_window_property_cv(g_win, SCREEN_PROPERTY_ID_STRING, (int)strlen(idstr), idstr) != 0) goto fail;
+    if (g_display
+            && g_scr.set_window_property_pv(g_win, SCREEN_PROPERTY_DISPLAY, (void **)&g_display) != 0) goto fail;
+    if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_VISIBLE, &visible) != 0) goto fail;
     if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_FORMAT, &fmt) != 0) goto fail;
     if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_USAGE, &usage) != 0) goto fail;
-    if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_BUFFER_SIZE, size) != 0) goto fail;
     if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_SIZE, size) != 0) goto fail;
-    if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_POSITION, pos) != 0) goto fail;
-    if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_ZORDER, &zorder) != 0) goto fail;
-    if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_GLOBAL_ALPHA, &galpha) != 0) goto fail;
+    if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_BUFFER_SIZE, size) != 0) goto fail;
+    if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_TRANSPARENCY, &transp) != 0) goto fail;
     (void)g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_ALPHA_MODE, &alpha_m);
-    (void)g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_TRANSPARENCY, &transp);
-    if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_VISIBLE, &visible) != 0) goto fail;
+    /* Managed-client handshake: the DisplayManager binds us to displayable 97. */
+    if (g_scr.manage_window(g_win, CURSOR_MANAGE_GROUP) != 0) goto fail;
     if (g_scr.create_window_buffers(g_win, 2) != 0) goto fail;
     (void)g_scr.flush_context(g_ctx, 0);
     return true;
 
 fail:
-    if (g_win) { g_scr.destroy_window(g_win); g_win = NULL; }
-    if (g_ctx) { g_scr.destroy_context(g_ctx); g_ctx = NULL; }
+    g_scr.destroy_window(g_win);
+    g_win = NULL;
     return false;
+}
+
+static cursor_rect_t rect_union(cursor_rect_t a, cursor_rect_t b) {
+    if (a.w <= 0 || a.h <= 0) return b;
+    if (b.w <= 0 || b.h <= 0) return a;
+    int x0 = a.x < b.x ? a.x : b.x;
+    int y0 = a.y < b.y ? a.y : b.y;
+    int x1 = (a.x + a.w) > (b.x + b.w) ? (a.x + a.w) : (b.x + b.w);
+    int y1 = (a.y + a.h) > (b.y + b.h) ? (a.y + a.h) : (b.y + b.h);
+    cursor_rect_t r = { x0, y0, x1 - x0, y1 - y0 };
+    return r;
+}
+
+/* Copy the cached sprite, centred on (cx, cy) and clipped to the screen, into a
+ * full-screen buffer.  alpha < 255 scales the premultiplied pixels (idle fade). */
+static cursor_rect_t blit_sprite(uint8_t *pixels, int stride, int cx, int cy, int alpha) {
+    cursor_rect_t r = { 0, 0, 0, 0 };
+    int dx0 = cx - CURSOR_CANVAS_W / 2, dy0 = cy - CURSOR_CANVAS_H / 2;
+    int x0 = dx0 < 0 ? 0 : dx0;
+    int y0 = dy0 < 0 ? 0 : dy0;
+    int x1 = dx0 + CURSOR_CANVAS_W; if (x1 > CURSOR_SCREEN_W) x1 = CURSOR_SCREEN_W;
+    int y1 = dy0 + CURSOR_CANVAS_H; if (y1 > CURSOR_SCREEN_H) y1 = CURSOR_SCREEN_H;
+    if (x1 <= x0 || y1 <= y0) return r;
+
+    const uint32_t a = (uint32_t)(alpha < 0 ? 0 : (alpha > 255 ? 255 : alpha));
+    for (int y = y0; y < y1; y++) {
+        const uint8_t *src = g_sprite + ((size_t)(y - dy0) * CURSOR_CANVAS_W + (size_t)(x0 - dx0)) * 4u;
+        uint8_t *dst = pixels + (size_t)y * (size_t)stride + (size_t)x0 * 4u;
+        size_t n = (size_t)(x1 - x0) * 4u;
+        if (a == 255u) {
+            memcpy(dst, src, n);
+        } else {
+            for (size_t i = 0; i < n; i++) {
+                dst[i] = (uint8_t)(((uint32_t)src[i] * a + 127u) / 255u);
+            }
+        }
+    }
+    r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0;
+    return r;
+}
+
+/* Draw (show == true) or clear the sprite in the next render buffer and post the
+ * damaged rectangle.  Each of the two buffers remembers what was left in it. */
+static bool present_frame(bool show, int cx, int cy, int alpha) {
+    screen_buffer_t buffers[2] = { NULL, NULL };
+    uint8_t *pixels = NULL;
+    int stride = 0;
+    if (!g_win) return false;
+    if (g_scr.get_window_property_pv(g_win, SCREEN_PROPERTY_RENDER_BUFFERS, (void **)buffers) != 0
+            || buffers[0] == NULL
+            || g_scr.get_buffer_property_pv(buffers[0], SCREEN_PROPERTY_POINTER, (void **)&pixels) != 0
+            || pixels == NULL
+            || g_scr.get_buffer_property_iv(buffers[0], SCREEN_PROPERTY_STRIDE, &stride) != 0
+            || stride < CURSOR_SCREEN_W * 4) {
+        return false;
+    }
+
+    cursor_buf_slot_t *slot = NULL;
+    for (int i = 0; i < 2; i++) {
+        if (g_slots[i].used && g_slots[i].buf == buffers[0]) { slot = &g_slots[i]; break; }
+    }
+    bool fresh = false;
+    if (!slot) {
+        /* First use of this buffer: Screen hands out uninitialised memory. */
+        slot = &g_slots[g_slot_next];
+        g_slot_next ^= 1;
+        slot->buf = buffers[0];
+        slot->used = true;
+        memset(&slot->drawn, 0, sizeof(slot->drawn));
+        memset(pixels, 0, (size_t)stride * (size_t)CURSOR_SCREEN_H);
+        fresh = true;
+    } else if (slot->drawn.w > 0) {
+        for (int y = slot->drawn.y; y < slot->drawn.y + slot->drawn.h; y++) {
+            memset(pixels + (size_t)y * (size_t)stride + (size_t)slot->drawn.x * 4u, 0,
+                   (size_t)slot->drawn.w * 4u);
+        }
+        memset(&slot->drawn, 0, sizeof(slot->drawn));
+    }
+
+    if (show) slot->drawn = blit_sprite(pixels, stride, cx, cy, alpha);
+
+    cursor_rect_t dirty = rect_union(g_shown, slot->drawn);
+    if (fresh || dirty.w <= 0) {
+        dirty.x = 0; dirty.y = 0; dirty.w = CURSOR_SCREEN_W; dirty.h = CURSOR_SCREEN_H;
+    }
+    int rect[4] = { dirty.x, dirty.y, dirty.x + dirty.w, dirty.y + dirty.h };
+    if (g_scr.post_window(g_win, buffers[0], 1, rect, 0) != 0) return false;
+    g_shown = slot->drawn;
+    g_scr.flush_context(g_ctx, 0);
+    return true;
 }
 
 static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
@@ -857,9 +1006,7 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
 #endif
     if (!want_vis) {
         if (*last_visible) {
-            int vis = 0;
-            g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_VISIBLE, &vis);
-            g_scr.flush_context(g_ctx, 0);
+            (void)present_frame(false, 0, 0, 0);
             *last_visible = false;
         }
         *vel_x = 0.0f; *vel_y = 0.0f;
@@ -971,53 +1118,54 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
     bool animating = (anim->bloom > 0.012f) || (prev_bloom > 0.012f)
                   || (anim->turn_bloom > 0.012f) || (prev_turn > 0.012f)
                   || (anim->wake_env > 0.012f) || (prev_wake > 0.012f);
-    bool posted = false;
-    if (shape_differs(st, last, *have_last) || animating) {
-        screen_buffer_t buffers[2] = { NULL, NULL };
-        uint8_t *pixels = NULL;
-        int stride = 0;
-        if (g_scr.get_window_property_pv(g_win, SCREEN_PROPERTY_RENDER_BUFFERS, (void **)buffers) == 0
-                && buffers[0] != NULL
-                && g_scr.get_buffer_property_pv(buffers[0], SCREEN_PROPERTY_POINTER, (void **)&pixels) == 0
-                && pixels != NULL
-                && g_scr.get_buffer_property_iv(buffers[0], SCREEN_PROPERTY_STRIDE, &stride) == 0
-                && stride >= CURSOR_CANVAS_W * 4) {
-            cursor_overlay_render_rgba_anim(pixels, stride, CURSOR_CANVAS_W, CURSOR_CANVAS_H, st, anim);
-            int dirty[4] = { 0, 0, CURSOR_CANVAS_W, CURSOR_CANVAS_H };
-            g_scr.post_window(g_win, buffers[0], 1, dirty, 0);
-            *last = *st;
-            *have_last = true;
-            posted = true;
-        }
+    bool redraw = shape_differs(st, last, *have_last) || animating;
+    if (redraw) {
+        cursor_overlay_render_rgba_anim(g_sprite, CURSOR_CANVAS_W * 4,
+                                        CURSOR_CANVAS_W, CURSOR_CANVAS_H, st, anim);
+        *last = *st;
+        *have_last = true;
     }
 
-    int pos[2] = {
-        (int)st->x - CURSOR_CANVAS_W / 2,
-        (int)st->y - CURSOR_CANVAS_H / 2
-    };
-    bool need_flush = posted;
-    if (!*last_visible || pos[0] != last_pos[0] || pos[1] != last_pos[1]) {
-        g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_POSITION, pos);
-        last_pos[0] = pos[0];
-        last_pos[1] = pos[1];
-        need_flush = true;
-    }
+    int pos[2] = { (int)st->x, (int)st->y };
     int alpha = (int)st->alpha;
-    if (!*last_visible || alpha != *last_alpha) {
-        g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_GLOBAL_ALPHA, &alpha);
-        *last_alpha = alpha;
-        need_flush = true;
-    }
-    if (!*last_visible) {
-        int vis = 1;
-        g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_VISIBLE, &vis);
-        *last_visible = true;
-        need_flush = true;
-    }
-    if (need_flush) {
-        g_scr.flush_context(g_ctx, 0);
+    if (redraw || !*last_visible || pos[0] != last_pos[0] || pos[1] != last_pos[1]
+            || alpha != *last_alpha) {
+        if (present_frame(true, pos[0], pos[1], alpha)) {
+            last_pos[0] = pos[0];
+            last_pos[1] = pos[1];
+            *last_alpha = alpha;
+            *last_visible = true;
+        }
     }
     return (anim->bloom > 0.012f) || (anim->turn_bloom > 0.012f) || (*wake_t > 0.0f);
+}
+
+/* Adoption / disown probe (overlay thread).  Returns the new adopted state.
+ * *recreated is set when the window had to be rebuilt. */
+static bool probe_window(bool adopted, bool *recreated) {
+    char mgr[64];
+    *recreated = false;
+    if (g_win) {
+        memset(mgr, 0, sizeof(mgr));
+        errno = 0;
+        int rc = g_scr.get_window_property_cv(g_win, SCREEN_PROPERTY_MANAGER_STRING,
+                                              (int)sizeof(mgr) - 1, mgr);
+        int e = errno;
+        if (rc == 0 && strcmp(mgr, CURSOR_MANAGER_STRING) == 0) return true;
+        bool invalid = (rc != 0) && (e == ENOENT || e == EBADF || e == EINVAL);
+        /* Not (yet) adopted and the window is still valid: keep waiting. */
+        if (!adopted && !invalid) return false;
+        LOG_WARN(LOG_MODULE, "displayable %d %s (manager='%s' errno=%d); rebuilding window",
+                 CURSOR_DISPLAYABLE_ID, invalid ? "window invalidated" : "disowned by DisplayManager",
+                 mgr, e);
+        g_scr.destroy_window(g_win);
+        g_win = NULL;
+    }
+    *recreated = true;
+    if (!open_managed_window()) {
+        LOG_WARN(LOG_MODULE, "displayable %d window rebuild failed; retrying", CURSOR_DISPLAYABLE_ID);
+    }
+    return false;
 }
 
 static void *overlay_thread(void *arg) {
@@ -1039,34 +1187,85 @@ static void *overlay_thread(void *arg) {
     uint64_t last_anim_ms = 0, last_pos_ms = 0, last_turn_ms = 0;
     int prev_x = 512, prev_y = 240;
     bool keep_animating = false;
+    bool adopted = false;
+    int  fast_probes = CURSOR_ADOPT_FAST_PROBES;
 
     for (;;) {
         cursor_state_t st;
         bool new_cmd = false;
+        bool probe = false;
         pthread_mutex_lock(&g_lock);
-        while (!g_stop && g_pending_gen == seen_gen) {
-            if (!keep_animating) {
+        while (!g_stop && g_pending_gen == seen_gen && !g_probe_req) {
+            bool anim_wait = keep_animating && adopted;
+            if (!anim_wait && (adopted || fast_probes <= 0)) {
                 pthread_cond_wait(&g_cond, &g_lock);
             } else {
+                /* 60 Hz animation tick, or the short adoption poll right after
+                 * (re)creating the window (then the 1 Hz bus tick takes over). */
+                long wait_ms = anim_wait ? (long)CURSOR_ANIM_DT_MS : (long)CURSOR_ADOPT_POLL_MS;
                 struct timespec ts;
                 clock_gettime(CLOCK_REALTIME, &ts);
-                ts.tv_nsec += (long)CURSOR_ANIM_DT_MS * 1000000L;
+                ts.tv_nsec += wait_ms * 1000000L;
                 if (ts.tv_nsec >= 1000000000L) {
                     ts.tv_sec += 1;
                     ts.tv_nsec -= 1000000000L;
                 }
                 int rc = pthread_cond_timedwait(&g_cond, &g_lock, &ts);
-                if (rc == ETIMEDOUT) break;
+                if (rc == ETIMEDOUT) {
+                    if (!anim_wait) { fast_probes--; g_probe_req = true; }
+                    break;
+                }
             }
         }
         if (g_stop) {
             pthread_mutex_unlock(&g_lock);
             break;
         }
+        probe = g_probe_req;
+        g_probe_req = false;
         new_cmd = (g_pending_gen != seen_gen);
         st = g_pending;
         seen_gen = g_pending_gen;
         pthread_mutex_unlock(&g_lock);
+
+        if (probe) {
+            bool recreated = false;
+            bool now_adopted = probe_window(adopted, &recreated);
+            if (recreated) {
+                have_last = false;
+                last_visible = false;
+                keep_animating = false;
+                fast_probes = CURSOR_ADOPT_FAST_PROBES;
+#ifndef CURSOR_OVERLAY_TESTING
+                cursor_magnet_set_active(false);
+#endif
+            }
+            if (now_adopted != adopted) {
+                adopted = now_adopted;
+                pthread_mutex_lock(&g_lock);
+                g_ready = adopted;
+                if (!adopted) {
+                    memset(&g_pending, 0, sizeof(g_pending));
+                    g_pending_gen++;
+                }
+                pthread_mutex_unlock(&g_lock);
+                if (adopted) {
+                    /* Give the DisplayManager real (transparent) content to composite. */
+                    (void)present_frame(false, 0, 0, 0);
+                    LOG_INFO(LOG_MODULE, "displayable %d adopted by DisplayManager; native cursor ready",
+                             CURSOR_DISPLAYABLE_ID);
+                }
+                publish_ready(adopted);
+            } else if (!adopted && fast_probes == 0) {
+                fast_probes = -1;
+                LOG_WARN(LOG_MODULE, "displayable %d not adopted by DisplayManager yet; touchpad stays on DPAD",
+                         CURSOR_DISPLAYABLE_ID);
+            }
+        }
+        if (!adopted || !g_win) {
+            keep_animating = false;
+            continue;
+        }
 
         keep_animating = apply_state(&st, new_cmd, now_ms(), &last, &have_last,
                                      &last_visible, last_pos, &last_alpha,
@@ -1076,9 +1275,7 @@ static void *overlay_thread(void *arg) {
     }
 
     if (last_visible && g_win && g_ctx) {
-        int vis = 0;
-        g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_VISIBLE, &vis);
-        g_scr.flush_context(g_ctx, 0);
+        (void)present_frame(false, 0, 0, 0);
     }
     return NULL;
 }
@@ -1094,8 +1291,8 @@ static void on_cursor_state(uint16_t type, uint8_t flags,
 
     uint16_t x = read_le16(p + 1);
     uint16_t y = read_le16(p + 3);
-    if (x >= 1024u) x = 1023u;
-    if (y >= 480u)  y = 479u;
+    if (x >= CURSOR_SCREEN_W) x = CURSOR_SCREEN_W - 1;
+    if (y >= CURSOR_SCREEN_H) y = CURSOR_SCREEN_H - 1;
 
     pthread_mutex_lock(&g_lock);
     if (g_ready) {
@@ -1120,8 +1317,11 @@ void cursor_overlay_tick(void) {
             g_pending.flags = 0;
             g_pending.alpha = 0;
             g_pending_gen++;
-            pthread_cond_signal(&g_cond);
         }
+    }
+    if (g_thread_created && !g_stop) {
+        g_probe_req = true;   /* adoption / disown health check */
+        pthread_cond_signal(&g_cond);
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -1133,26 +1333,32 @@ static void overlay_init(void) {
     pthread_mutex_lock(&g_lock);
     g_stop = false;
     g_pending_gen = 0;
+    g_probe_req = false;
     memset(&g_pending, 0, sizeof(g_pending));
     g_ready = false;
 
-    if (resolve_screen_api() && open_screen_window()) {
-        if (pthread_create(&g_tid, NULL, overlay_thread, NULL) == 0) {
+    bool created = false;
+    if (resolve_screen_api() && open_screen_context()) {
+        if (open_managed_window() && pthread_create(&g_tid, NULL, overlay_thread, NULL) == 0) {
             g_thread_created = true;
-            g_ready = true;
-            LOG_INFO(LOG_MODULE, "native QNX Screen Liquid-Glass Siri cursor overlay ready (%dx%d display=%d z=%d)",
-                     CURSOR_CANVAS_W, CURSOR_CANVAS_H, CURSOR_DISPLAY_ID, CURSOR_ZORDER);
+            created = true;
         } else {
-            g_scr.destroy_window(g_win); g_win = NULL;
+            if (g_win) { g_scr.destroy_window(g_win); g_win = NULL; }
             g_scr.destroy_context(g_ctx); g_ctx = NULL;
         }
-    } else {
-        LOG_WARN(LOG_MODULE, "native QNX Screen cursor unavailable; Java EAL fallback active");
     }
-    bool ready = g_ready;
     pthread_mutex_unlock(&g_lock);
 
-    publish_ready(ready);
+    if (created) {
+        LOG_INFO(LOG_MODULE, "managed cursor displayable %d created (%dx%d, Screen display %d%s); "
+                 "waiting for DisplayManager adoption",
+                 CURSOR_DISPLAYABLE_ID, CURSOR_SCREEN_W, CURSOR_SCREEN_H, CURSOR_DISPLAY_ID,
+                 g_display ? "" : " not enumerated, using default");
+    } else {
+        LOG_WARN(LOG_MODULE, "native QNX Screen cursor unavailable; touchpad stays on DPAD");
+    }
+    /* Not ready until the DisplayManager adopts the window (overlay thread). */
+    publish_ready(false);
 }
 
 static void overlay_shutdown(void) {
@@ -1173,6 +1379,7 @@ static void overlay_shutdown(void) {
     g_thread_created = false;
     if (g_win) { g_scr.destroy_window(g_win); g_win = NULL; }
     if (g_ctx) { g_scr.destroy_context(g_ctx); g_ctx = NULL; }
+    g_display = NULL;
     if (g_scr_lib) { dlclose(g_scr_lib); g_scr_lib = NULL; }
     pthread_mutex_unlock(&g_lock);
 }

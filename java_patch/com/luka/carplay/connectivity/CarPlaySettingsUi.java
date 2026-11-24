@@ -78,6 +78,7 @@ public final class CarPlaySettingsUi {
     private static final int KEY_USB_CARPLAY      = 1011;
     private static final int KEY_AUTO_CONNECT     = 1012;
     private static final int KEY_CONSOLE_KEYS     = 1013;
+    private static final int KEY_TOUCHPAD_MODE    = 1014;
 
     public static final int LEVEL_OFF = 0;
     public static final int LEVEL_NORMAL = 1;
@@ -123,6 +124,11 @@ public final class CarPlaySettingsUi {
     public static final int CONSOLE_KEYS_ON = 1;
     public static final int CONSOLE_KEYS_DEFAULT = CONSOLE_KEYS_ON;
 
+    /* Touch-cursor build: what the MMI touchpad drives on the CarPlay screen (combo index). */
+    public static final int TOUCHPAD_MODE_CURSOR = 0;   // free cursor, knob press clicks
+    public static final int TOUCHPAD_MODE_DPAD = 1;     // swipe = focus movement (TouchpadController)
+    public static final int TOUCHPAD_MODE_DEFAULT = TOUCHPAD_MODE_CURSOR;
+
     public static final String SETTINGS_FILE = "/tmp/carplay_settings"; // hook/audio/audio_hook.h (SPA_SETTINGS_FILE)
 
     public static final int MODEL_SPATIAL          = 2500500;     // module 25, index 500
@@ -137,6 +143,7 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_USB_CARPLAY      = 2500509;     // module 25, index 509
     public static final int MODEL_AUTO_CONNECT     = 2500510;     // module 25, index 510
     public static final int MODEL_CONSOLE_KEYS     = 2500511;     // module 25, index 511
+    public static final int MODEL_TOUCHPAD_MODE    = 2500512;     // module 25, index 512
 
     private static final int INDEX_SPATIAL          = MODEL_SPATIAL % 100000;
     private static final int INDEX_UPMIX            = MODEL_UPMIX % 100000;
@@ -150,6 +157,7 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_USB_CARPLAY      = MODEL_USB_CARPLAY % 100000;
     private static final int INDEX_AUTO_CONNECT     = MODEL_AUTO_CONNECT % 100000;
     private static final int INDEX_CONSOLE_KEYS     = MODEL_CONSOLE_KEYS % 100000;
+    private static final int INDEX_TOUCHPAD_MODE    = MODEL_TOUCHPAD_MODE % 100000;
 
     private static final int DRAWER_CM_OPT        = 2500001;
     private static final int SCREEN_ABOUT_CARPLAY = 2500140;
@@ -169,8 +177,9 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_USB_CARPLAY      = 2509919;
     private static final int INTERNAL_ID_AUTO_CONNECT     = 2509920;
     private static final int INTERNAL_ID_CONSOLE_KEYS     = 2509921;
+    private static final int INTERNAL_ID_TOUCHPAD_MODE    = 2509922;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1534 (text ids 2501500..2501534)
+    // HMIConnectivityEvoHigh string table slots 1500..1538 (text ids 2501500..2501538)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -206,6 +215,11 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_AUTO_CONNECT_HINT      = 2501532;
     public static final int TEXT_CONSOLE_KEYS           = 2501533;
     public static final int TEXT_CONSOLE_KEYS_HINT      = 2501534;
+    public static final int TEXT_TOUCHPAD_MODE          = 2501535;
+    public static final int TEXT_TOUCHPAD_MODE_CURSOR   = 2501536;
+    public static final int TEXT_TOUCHPAD_MODE_DPAD     = 2501537;
+    public static final int TEXT_TOUCHPAD_MODE_HINT     = 2501538;
+    private static final int TEXT_LAST                  = TEXT_TOUCHPAD_MODE_HINT;
 
     private static final String[] FALLBACK_TEXTS = new String[]{
         "CarPlay settings",
@@ -242,7 +256,11 @@ public final class CarPlaySettingsUi {
         "Auto-Connect CarPlay",
         "Automatically connect the last used iPhone when entering the vehicle",
         "Console Keys Open CarPlay",
-        "Tap NAV, MEDIA, TEL or RADIO to jump to the matching CarPlay screen"
+        "Tap NAV, MEDIA, TEL or RADIO to jump to the matching CarPlay screen",
+        "Touchpad Mode",
+        "Cursor",
+        "D-pad",
+        "Move a cursor and press the knob to click, or swipe to move the selection"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -262,12 +280,14 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel usbCarPlayModel;
     private static volatile ChoiceModel autoConnectModel;
     private static volatile ChoiceModel consoleKeysModel;
+    private static volatile ChoiceModel touchpadModeModel;
 
     private static volatile MenuItemController spatialMenuItem;
     private static volatile MenuItemController upmixMenuItem;
     private static volatile MenuItemController altLayoutMenuItem;
     private static volatile MenuItemController altUrlMenuItem;
     private static volatile MenuItemController rgiFarMenuItem;
+    private static volatile MenuItemController cursorMagnetMenuItem;
 
     private static volatile int pendingSpatial         = SPATIAL_DEFAULT;
     private static volatile int pendingUpmixChoice     = CHOICE_NORMAL;
@@ -281,6 +301,7 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingUsbCarPlay      = USB_CARPLAY_DEFAULT;
     private static volatile int pendingAutoConnect     = AUTO_CONNECT_DEFAULT;
     private static volatile int pendingConsoleKeys     = CONSOLE_KEYS_DEFAULT;
+    private static volatile int pendingTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
 
     private static volatile int currentSpatial         = SPATIAL_DEFAULT;
     private static volatile int currentLevel           = LEVEL_NORMAL;
@@ -294,6 +315,7 @@ public final class CarPlaySettingsUi {
     private static volatile int currentUsbCarPlay      = USB_CARPLAY_DEFAULT;
     private static volatile int currentAutoConnect     = AUTO_CONNECT_DEFAULT;
     private static volatile int currentConsoleKeys     = CONSOLE_KEYS_DEFAULT;
+    private static volatile int currentTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
 
     private CarPlaySettingsUi() {}
 
@@ -404,6 +426,11 @@ public final class CarPlaySettingsUi {
         return currentConsoleKeys == CONSOLE_KEYS_ON;
     }
 
+    /** True when the MMI touchpad should drive the cursor; false = DPAD focus movement. */
+    public static boolean isTouchpadCursorMode() {
+        return currentTouchpadMode == TOUCHPAD_MODE_CURSOR;
+    }
+
     public static boolean sendCursorMagnetToHook() {
         return CarplayBus.getInstance().sendBinary(
             CarplayBus.CMD_CURSOR_MAGNET, new byte[]{(byte) currentCursorMagnet});
@@ -437,6 +464,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_USB_CARPLAY);
                 FlushValuesDict.register(NAMESPACE, KEY_AUTO_CONNECT);
                 FlushValuesDict.register(NAMESPACE, KEY_CONSOLE_KEYS);
+                FlushValuesDict.register(NAMESPACE, KEY_TOUCHPAD_MODE);
             } catch (Throwable t) {
                 Log.w(TAG, "flush key not registered: " + t);
             }
@@ -464,6 +492,7 @@ public final class CarPlaySettingsUi {
             currentUsbCarPlay = readBounded(KEY_USB_CARPLAY, USB_CARPLAY_DEFAULT, 0, 1);
             currentAutoConnect = readBounded(KEY_AUTO_CONNECT, AUTO_CONNECT_DEFAULT, 0, 1);
             currentConsoleKeys = readBounded(KEY_CONSOLE_KEYS, CONSOLE_KEYS_DEFAULT, 0, 1);
+            currentTouchpadMode = readBounded(KEY_TOUCHPAD_MODE, TOUCHPAD_MODE_DEFAULT, 0, 1);
             writeSettingsFile();
             show(currentSpatial, levelToChoice(currentLevel));
             showAltScreen(currentAltScreen);
@@ -476,6 +505,7 @@ public final class CarPlaySettingsUi {
             showUsbCarPlay(currentUsbCarPlay);
             showAutoConnect(currentAutoConnect);
             showConsoleKeys(currentConsoleKeys);
+            showTouchpadMode(currentTouchpadMode);
             try {
                 if (currentConsoleKeys == CONSOLE_KEYS_ON && CarPlayApp.isActive()) ConsoleKeyCarPlay.install(fw);
                 else ConsoleKeyCarPlay.uninstall(fw);
@@ -483,6 +513,7 @@ public final class CarPlaySettingsUi {
             if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
                 CursorPad.setCvMagnetEnabled(currentCursorMagnet == CURSOR_MAGNET_ON);
                 sendCursorMagnetToHook();
+                CursorPad.touchpadModeChanged();
             }
             syncMenuEnabledStates();
             sendAltConfigToHook();
@@ -491,7 +522,8 @@ public final class CarPlaySettingsUi {
                 + ", alt_url=" + currentAltUrl + ", alt_layout=" + currentAltLayout
                 + ", rgi=" + currentRgiEnabled + ", rgi_far=" + currentRgiFar
                 + ", cursor_magnet=" + currentCursorMagnet
-                + ", console_keys=" + currentConsoleKeys);
+                + ", console_keys=" + currentConsoleKeys
+                + ", touchpad_mode=" + (currentTouchpadMode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad"));
         } catch (Throwable t) {
             Log.w(TAG, "boot failed: " + t);
         }
@@ -611,6 +643,17 @@ public final class CarPlaySettingsUi {
         Log.i(TAG, "selected auto_connect " + v);
     }
 
+    /** The user picked the Touchpad Mode (0=Cursor, 1=D-pad).  Applies to the running session. */
+    public static void selectTouchpadMode(int mode) {
+        if (mode != TOUCHPAD_MODE_CURSOR && mode != TOUCHPAD_MODE_DPAD) return;
+        currentTouchpadMode = mode;
+        storeKey(KEY_TOUCHPAD_MODE, mode);
+        try { CursorPad.touchpadModeChanged(); }
+        catch (Throwable t) { Log.w(TAG, "touchpad mode sync: " + t); }
+        syncMenuEnabledStates();
+        Log.i(TAG, "selected touchpad_mode " + (mode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad"));
+    }
+
     /** The user toggled the console hard-key -> CarPlay mapping (0=Off, 1=On). */
     public static void selectConsoleKeys(int enable) {
         if (enable != CONSOLE_KEYS_OFF && enable != CONSOLE_KEYS_ON) return;
@@ -633,6 +676,9 @@ public final class CarPlaySettingsUi {
             if (urlItem != null) urlItem.setEnabled(clusterOn && rgiOn);
             MenuItemController farItem = rgiFarMenuItem;
             if (farItem != null) farItem.setEnabled(rgiOn);
+            /* Cursor Snapping only means something while the pad drives the cursor. */
+            MenuItemController magnetItem = cursorMagnetMenuItem;
+            if (magnetItem != null) magnetItem.setEnabled(currentTouchpadMode == TOUCHPAD_MODE_CURSOR);
         } catch (Throwable t) { /* ignore */ }
     }
 
@@ -868,15 +914,25 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
+    public static void showTouchpadMode(int mode) {
+        try {
+            int v = mode == TOUCHPAD_MODE_DPAD ? TOUCHPAD_MODE_DPAD : TOUCHPAD_MODE_CURSOR;
+            pendingTouchpadMode = v;
+            ChoiceModel m = touchpadModeModel;
+            if (m != null) m.setValue(v);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
     static final class Bank extends ConnectivityModelBank {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
             MODEL_ALT_LAYOUT, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_CURSOR_MAGNET,
-            MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY, MODEL_AUTO_CONNECT, MODEL_CONSOLE_KEYS
+            MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY, MODEL_AUTO_CONNECT, MODEL_CONSOLE_KEYS,
+            MODEL_TOUCHPAD_MODE
         };
 
         Bank() {
-            int need = INDEX_CONSOLE_KEYS + 1;
+            int need = INDEX_TOUCHPAD_MODE + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1097,6 +1153,23 @@ public final class CarPlaySettingsUi {
                 consoleKeysModel = m;
                 return;
             }
+            if (i == INDEX_TOUCHPAD_MODE) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_TOUCHPAD_MODE);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = value == TOUCHPAD_MODE_DPAD ? TOUCHPAD_MODE_DPAD : TOUCHPAD_MODE_CURSOR;
+                            m.setValue(v);
+                            selectTouchpadMode(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(pendingTouchpadMode);
+                this.models[i] = m;
+                touchpadModeModel = m;
+                return;
+            }
             super.createModel(i);
         }
     }
@@ -1129,7 +1202,7 @@ public final class CarPlaySettingsUi {
 
         public String getText(int id) {
             String s = super.getText(id);
-            if ((s == null || s.length() == 0) && id >= TEXT_TITLE && id <= TEXT_CONSOLE_KEYS_HINT) {
+            if ((s == null || s.length() == 0) && id >= TEXT_TITLE && id <= TEXT_LAST) {
                 return FALLBACK_TEXTS[id - TEXT_TITLE];
             }
             return s;
@@ -1137,7 +1210,7 @@ public final class CarPlaySettingsUi {
 
         public int getTextStatus(int id) {
             int st = super.getTextStatus(id);
-            if (st == 0 && id >= TEXT_TITLE && id <= TEXT_CONSOLE_KEYS_HINT) {
+            if (st == 0 && id >= TEXT_TITLE && id <= TEXT_LAST) {
                 return 8;
             }
             return st;
@@ -1356,12 +1429,20 @@ public final class CarPlaySettingsUi {
             menu.addWithPosition(rgiFarItem, pos++);
             rgiFarMenuItem = rgiFarItem;
 
-            // Row 8 (touch-cursor build only): Cursor Snapping (Tier 2 CV magnetism, ON by default)
+            // Rows 8..9 (touch-cursor build only): Touchpad Mode (Cursor | D-pad), then
+            // Cursor Snapping (Tier 2 CV magnetism, ON by default; greyed out in D-pad mode)
             if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
+                MenuItemController touchpadModeItem = createComboItem(terminal, MODEL_TOUCHPAD_MODE,
+                    TEXT_TOUCHPAD_MODE, new int[]{TEXT_TOUCHPAD_MODE_CURSOR, TEXT_TOUCHPAD_MODE_DPAD},
+                    TEXT_TOUCHPAD_MODE_HINT, INTERNAL_ID_TOUCHPAD_MODE);
+                registerScreenView(screen, MODEL_TOUCHPAD_MODE, touchpadModeItem);
+                menu.addWithPosition(touchpadModeItem, pos++);
+
                 MenuItemController cursorMagnetItem = createCheckboxItem(terminal, MODEL_CURSOR_MAGNET,
                     TEXT_CURSOR_MAGNET, TEXT_CURSOR_MAGNET_HINT, INTERNAL_ID_CURSOR_MAGNET);
                 registerScreenView(screen, MODEL_CURSOR_MAGNET, cursorMagnetItem);
                 menu.addWithPosition(cursorMagnetItem, pos++);
+                cursorMagnetMenuItem = cursorMagnetItem;
             }
 
             // Rows 9..11: Wireless CarPlay / USB CarPlay / Auto-Connect policy toggles (all ON by default)

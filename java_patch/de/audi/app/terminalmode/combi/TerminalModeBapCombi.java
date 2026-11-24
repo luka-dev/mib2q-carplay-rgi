@@ -254,6 +254,11 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         private boolean suspended;
         private boolean sentWithoutCover = false;
         private int lastCoverId, lastPictureId;
+        /* Observed live: real artwork follows the iOS placeholder after 0.5 to 0.7 s. */
+        private static final long COVER_HOLD_MS = 1500L;
+        private String shownPath;       /* picture last sent to the VC, null for none */
+        private boolean holding;
+        private int holdSequence;
         private boolean metadataFromCarPlay = false;
 
         private EventListener(TerminalModeBapCombi terminalmodebapcombi) {
@@ -277,27 +282,76 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
                 publish(true);
         }
 
-        private void publish(boolean artworkUpdate) {
+        /* Resolve the artwork owned by the current track. A track change, an explicit clear or
+         * the iOS placeholder would each replace the picture on the VC with the default one for
+         * the fraction of a second until the real artwork arrives. Keep the presentation for at
+         * most COVER_HOLD_MS instead; real artwork ends the hold at once. */
+        private void publish(boolean artworkUpdate, boolean mayHold) {
             CoverArt art = CoverArt.getInstance();
             String path = null;
-            int id = 0;
+            int coverId = 0;
+            boolean provisional = false;
             synchronized (art) {
                 if (metadataFromCarPlay && art.matches(currentTitle, currentArtist)) {
                     path = art.getPath();
-                    id = art.getArtId();
-                    if (id != lastCoverId) {
-                        lastCoverId = id;
-                        lastPictureId = artworkUpdate && sentWithoutCover && id != -1 ? id + 1 : id;
-                    }
-                    id = lastPictureId;
+                    coverId = art.getArtId();
+                    provisional = art.isProvisional();
                 }
             }
-            if (path == null) {
+            boolean differs = path == null ? shownPath != null
+                    : shownPath == null || coverId != lastCoverId;
+            if (mayHold && metadataFromCarPlay && differs && (path == null || provisional)) {
+                if (!holding) startHold();
+                if (holding) {
+                    if (artworkUpdate) return;
+                    sentWithoutCover = shownPath == null;
+                    sendNowPlaying(currentTitle, currentArtist, currentAlbum, shownPath, lastPictureId);
+                    return;
+                }
+            }
+            cancelHold();
+            int id = 0;
+            if (path != null) {
+                if (coverId != lastCoverId) {
+                    lastCoverId = coverId;
+                    lastPictureId = artworkUpdate && sentWithoutCover && coverId != -1 ? coverId + 1 : coverId;
+                }
+                id = lastPictureId;
+            } else {
                 if (artworkUpdate && sentWithoutCover) return;
                 lastCoverId = lastPictureId = 0;
             }
             sentWithoutCover = metadataFromCarPlay && path == null;
+            shownPath = path != null && path.length() > 0 && id != 0 ? path : null;
             sendNowPlaying(currentTitle, currentArtist, currentAlbum, path, id);
+        }
+
+        private void publish(boolean artworkUpdate) {
+            publish(artworkUpdate, true);
+        }
+
+        /* Without a delayed dispatcher there is no hold: the change applies immediately. */
+        private void startHold() {
+            final int sequence = ++holdSequence;
+            try {
+                this.this$0.context.getDispatcher().execute(new Runnable() {
+                    public void run() { holdExpired(sequence); }
+                }, COVER_HOLD_MS);
+                holding = true;
+            } catch (Throwable t) { /* component is shutting down */ }
+        }
+
+        private void cancelHold() {
+            holding = false;
+            ++holdSequence;
+        }
+
+        private synchronized void holdExpired(int sequence) {
+            if (!holding || sequence != holdSequence) return;
+            holding = false;
+            if (suspended || !metadataFromCarPlay ||
+                    !com.luka.carplay.core.CarPlayApp.isActive()) return;
+            publish(true, false);
         }
 
         public synchronized void updateNowPlayingData(TrackDataChangedEvent event) {
@@ -321,6 +375,8 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         /** Never merge a new session's artwork with metadata cached for the previous CP/AA source. */
         private synchronized void resetCoverMerge() {
             lastCoverId = lastPictureId = 0;
+            shownPath = null;
+            cancelHold();
             currentTitle = "";
             currentArtist = "";
             currentAlbum = "";

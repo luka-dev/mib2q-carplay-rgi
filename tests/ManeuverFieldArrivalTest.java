@@ -317,7 +317,7 @@ public final class ManeuverFieldArrivalTest {
     private static void blinkGapPhases() throws Exception {
         Method tick = BAPBridge.class.getDeclaredMethod("sendActionBlinkTick", Integer.TYPE);
         tick.setAccessible(true);
-        for (int ticks = 1; ticks <= 2; ticks++) {
+        for (int ticks = 0; ticks <= 1; ticks++) {
             Fixture f = new Fixture();
             try {
                 // Hold the same lock as the blink worker so each tested phase
@@ -327,9 +327,9 @@ public final class ManeuverFieldArrivalTest {
                         + "maneuver_list:s:0\nm0_type:n:2\nm0_junction_type:n:0\ndist_maneuver_m:n:10\n");
                     int generation = field(BAPBridge.class, "actionBlinkGeneration").getInt(f.bridge);
                     for (int i = 0; i < ticks; i++) tick.invoke(f.bridge, Integer.valueOf(generation));
-                    int phase = ticks == 1 ? RendererServer.PROGRESS_BLINK_HIGH : RendererServer.PROGRESS_BLINK_LOW;
+                    int phase = ticks == 0 ? RendererServer.PROGRESS_BLINK_HIGH : RendererServer.PROGRESS_BLINK_LOW;
                     int bar = f.hud.bar;
-                    check(f.hud.barOn && bar == (ticks == 1 ? 100 : 0)
+                    check(f.hud.barOn && bar == (ticks == 0 ? 100 : 0)
                         && f.renderer.progressState == phase, "blink fixture phase missing");
                     f.feed("dist_maneuver_m:n:0\n");
                     f.renderer.failures = 1;

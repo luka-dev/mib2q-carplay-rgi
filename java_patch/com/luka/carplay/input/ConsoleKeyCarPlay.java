@@ -1,9 +1,16 @@
 /*
  * ConsoleKeyCarPlay - a tap on a console hard key jumps to CarPlay while it is connected.
  *
- * NAV/MAP (button model 116) opens the CarPlay map, MEDIA (114) Now Playing, TEL (118) the
- * phone and RADIO (119) the media app, through DSICarplay.requestUI and the stock
+ * NAV/MAP (button model 116) opens the navigation app, MEDIA (114) and RADIO (119) the app
+ * that is playing audio, TEL (118) the phone, through a DSICarplay requestUI URL and the stock
  * SWITCH_TO_TERMINAL_MODE flip that CarPlayDisclaimerSkip already uses for the TEL key.  The
+ * phone picks the app (iOS DashBoard -[DBDashboard _handleSessionURL:]):
+ *   maps:         the app that is navigating, else the default navigation app
+ *   nowplaying:   the Now Playing app (Spotify, Podcasts, Music...), else the last audio app
+ *   mobilephone:  the in-call screen during a call, else Phone
+ *   music:        always Apple Music, whatever is playing; no key uses it.
+ * Stock dio_manager turns requestUI(2..5) into mobilephone: / maps: / music: / nowplaying:.
+ * The
  * HMI fires keyTyped on press (and never keyLongTyped for these keys), so the tap is diverted
  * there; keyPressed / keyReleased still reach stock.  The stock listener is wrapped on CarPlay
  * connect and restored on disconnect, so with CarPlay off the keys behave as standard.  The
@@ -25,15 +32,23 @@ public final class ConsoleKeyCarPlay {
 
     private static final String TAG = "ConsoleKey";
 
-    // DSICarplay UI ids: PHONE 2, NAVIGATION 3, MEDIA 4, MEDIA_NOWPLAYING 5.
-    private static final int UI_PHONE = 2, UI_NAVIGATION = 3, UI_MEDIA = 4, UI_MEDIA_NOWPLAYING = 5;
+    // DSICarplay UI ids: PHONE 2, NAVIGATION 3, MEDIA_NOWPLAYING 5.  MEDIA 4 is music:, unused.
+    private static final int UI_PHONE = 2, UI_NAVIGATION = 3, UI_MEDIA_NOWPLAYING = 5;
+    private static final String URL_PHONE = "mobilephone:", URL_NAVIGATION = "maps:",
+                                URL_NOWPLAYING = "nowplaying:";
 
-    private static final int[] MODEL  = { 116, 114, 118, 119 };                 // NAV, MEDIA, TEL, RADIO
-    private static final int[] SCREEN = { UI_NAVIGATION, UI_MEDIA_NOWPLAYING, UI_PHONE, UI_MEDIA };
+    private static final int[]    MODEL  = { 116, 114, 118, 119 };              // NAV, MEDIA, TEL, RADIO
+    private static final int[]    SCREEN = { UI_NAVIGATION, UI_MEDIA_NOWPLAYING, UI_PHONE, UI_MEDIA_NOWPLAYING };
+    private static final String[] URL    = { URL_NAVIGATION, URL_NOWPLAYING, URL_PHONE, URL_NOWPLAYING };
 
     /** Supplied by CarplayDSILifecycleController; forwards to DSICarplay.requestUI. */
     public interface UiRequester { void open(int ui); }
     private static volatile UiRequester requester;
+
+    /** Optional, preferred over UiRequester: forwards the URL to DSICarplay.requestUI2 and can
+     *  hold it until CarPlay owns the screen. */
+    public interface UrlRequester { void open(String url); }
+    private static volatile UrlRequester urlRequester;
 
     private static final Object LOCK = new Object();
     private static final Wrapper[] installed = new Wrapper[MODEL.length];
@@ -41,6 +56,35 @@ public final class ConsoleKeyCarPlay {
     private ConsoleKeyCarPlay() {}
 
     public static void setUiRequester(UiRequester r) { requester = r; }
+    public static void setUrlRequester(UrlRequester r) { urlRequester = r; }
+
+    private static int indexOf(int model) {
+        for (int i = 0; i < MODEL.length; i++) if (MODEL[i] == model) return i;
+        return -1;
+    }
+
+    /** The requestUI URL a console key sends, or null for a key this class does not handle. */
+    public static String urlFor(int model) {
+        int i = indexOf(model);
+        return i < 0 ? null : URL[i];
+    }
+
+    /** The DSICarplay UI id for the same screen, or 0 (UI_UNKNOWN). */
+    public static int uiFor(int model) {
+        int i = indexOf(model);
+        return i < 0 ? 0 : SCREEN[i];
+    }
+
+    /** Asks the phone for the screen of a console key; false when nothing could be sent. */
+    public static boolean requestScreen(int model) {
+        int i = indexOf(model);
+        if (i < 0) return false;
+        UrlRequester u = urlRequester;
+        if (u != null) { u.open(URL[i]); return true; }
+        UiRequester r = requester;
+        if (r != null) { r.open(SCREEN[i]); return true; }
+        return false;
+    }
 
     public static void install(IFrameworkAccess fw) {
         if (fw == null) return;
@@ -53,7 +97,7 @@ public final class ConsoleKeyCarPlay {
                     ButtonModel bm = (ButtonModel) model;
                     ButtonListener stock = RgiButtonAccess.getListener(bm);
                     if (stock instanceof Wrapper) { installed[i] = (Wrapper) stock; wrapped++; continue; }
-                    Wrapper w = new Wrapper(stock, SCREEN[i], fw);
+                    Wrapper w = new Wrapper(stock, MODEL[i], fw);
                     bm.setButtonListener(w);
                     installed[i] = w;
                     wrapped++;
@@ -82,11 +126,11 @@ public final class ConsoleKeyCarPlay {
 
     static final class Wrapper implements ButtonListener {
         final ButtonListener stock;
-        final int screen;
+        final int model;
         final IFrameworkAccess fw;
 
-        Wrapper(ButtonListener stock, int screen, IFrameworkAccess fw) {
-            this.stock = stock; this.screen = screen; this.fw = fw;
+        Wrapper(ButtonListener stock, int model, IFrameworkAccess fw) {
+            this.stock = stock; this.model = model; this.fw = fw;
         }
 
         public void keyPressed(int id, int key, int terminal)   { if (stock != null) stock.keyPressed(id, key, terminal); }
@@ -97,8 +141,7 @@ public final class ConsoleKeyCarPlay {
             try {
                 if (terminal == 0 && CarPlayApp.isActive()
                         && CarPlaySettingsUi.isConsoleKeysEnabled()) {
-                    UiRequester r = requester;
-                    if (r != null) r.open(screen);
+                    requestScreen(model);
                     CarPlayDisclaimerSkip.press(fw, "console key");
                     return;
                 }

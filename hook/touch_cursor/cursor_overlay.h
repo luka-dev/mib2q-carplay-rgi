@@ -15,6 +15,12 @@
 #define CURSOR_CANVAS_W      224
 #define CURSOR_CANVAS_H      144
 
+/* Central MMI screen and the DisplayManager displayable the cursor is composited as.
+ * Must match dc[78] = {16, 97, 59} in DisplayManagerMIB2High.defineContexts(). */
+#define CURSOR_SCREEN_W        1024
+#define CURSOR_SCREEN_H        480
+#define CURSOR_DISPLAYABLE_ID  97
+
 typedef struct {
     uint8_t  flags;
     uint16_t x;
@@ -45,7 +51,8 @@ typedef struct {
 
 extern const hook_module_def_t cursor_overlay_module;
 
-/* 1 Hz watchdog tick from bus timer thread (hides overlay if Java goes silent). */
+/* 1 Hz tick from bus timer thread: hides the overlay if Java goes silent and
+ * probes DisplayManager adoption / disown of the managed window. */
 void cursor_overlay_tick(void);
 
 /* Pure premultiplied RGBA8888 (byte0=R, byte1=G, byte2=B, byte3=A, matching MU1316

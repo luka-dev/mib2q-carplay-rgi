@@ -63,6 +63,14 @@ public final class NowPlayingClearTest {
         CoverArt.getInstance().onFrame(CarplayBus.EVT_COVERART, 0, bytes, bytes.length);
     }
 
+    /* Hook event with a CRC-named path, as the native writer publishes it. */
+    static void artworkAt(String title, int id, boolean provisional) throws Exception {
+        String data = "crc:n:" + id + "\npath:s:/tmp/coverart_" + id + ".png\ntitle:s:" + title
+            + "\nartist:s:Artist B\n" + (provisional ? "provisional:n:1\n" : "");
+        byte[] bytes = data.getBytes("UTF-8");
+        CoverArt.getInstance().onFrame(CarplayBus.EVT_COVERART, 0, bytes, bytes.length);
+    }
+
     static final class TestConnector extends AppConnectorTerminalMode {
         boolean focused;
         TestConnector() { super(null); }
@@ -286,6 +294,95 @@ public final class NowPlayingClearTest {
             resetCoverMerge.invoke(evListener);
             applyCoverArt.invoke(evListener);
             check(stations.size() == base+5, "queued art crossed the session boundary");
+
+            /* 2b. With the stock delayed dispatcher a track change keeps the previous picture
+             *     until the real artwork arrives or the hold expires. Live MU1316 sequence:
+             *     clear, placeholder, real artwork, all within 0.7 s. */
+            final List<Runnable> holds = new ArrayList<Runnable>();
+            final List<Long> holdMs = new ArrayList<Long>();
+            final DispatcherBase holdDispatcher = new DispatcherBase(null, null, null, null) {
+                public Job execute(Object job) { ((Runnable)job).run(); return null; }
+                public Job execute(Object job, long delay) {
+                    holds.add((Runnable)job);
+                    holdMs.add(Long.valueOf(delay));
+                    return null;
+                }
+            };
+            Field contextField = TerminalModeBapCombi.class.getDeclaredField("context");
+            contextField.setAccessible(true);
+            contextField.set(combi, Proxy.newProxyInstance(contextField.getType().getClassLoader(),
+                new Class[]{contextField.getType()},
+                (p, m, a) -> "getDispatcher".equals(m.getName()) ? holdDispatcher : null));
+            CoverArt.getInstance().resetSession();
+            int h = stations.size();
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("Hold A", 0, "", "Artist B", "", ""));
+            artworkAt("Hold A", 30, false);
+            applyCoverArt.invoke(evListener);
+            check(stations.size() == h+2 && holds.isEmpty()
+                    && "/tmp/coverart_30.png".equals(stations.get(h+1).getPictureURL()),
+                "first artwork must attach without a hold");
+            int pictureA = stations.get(h+1).getPictureID();
+
+            artwork("Hold A", 0);                       /* native clear on the new title */
+            applyCoverArt.invoke(evListener);
+            check(stations.size() == h+2 && holds.size() == 1 && holdMs.get(0).longValue() == 1500L,
+                "clear must start one 1500 ms hold and send nothing");
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("Hold B", 0, "", "Artist B", "", ""));
+            check(stations.size() == h+3 && "Hold B".equals(stations.get(h+2).getPrimaryInformation())
+                    && "/tmp/coverart_30.png".equals(stations.get(h+2).getPictureURL())
+                    && stations.get(h+2).getPictureID() == pictureA && holds.size() == 1,
+                "track change flashed through the default picture");
+            artworkAt("Hold B", 40, true);              /* iOS placeholder */
+            applyCoverArt.invoke(evListener);
+            check(stations.size() == h+3 && holds.size() == 1, "placeholder replaced the held picture");
+            artworkAt("Hold B", 50, false);             /* real artwork */
+            applyCoverArt.invoke(evListener);
+            check(stations.size() == h+4 && "/tmp/coverart_50.png".equals(stations.get(h+3).getPictureURL())
+                    && stations.get(h+3).getPictureID() != pictureA
+                    && "Hold B".equals(stations.get(h+3).getPrimaryInformation()),
+                "real artwork must end the hold at once");
+            holds.remove(0).run();
+            check(stations.size() == h+4, "cancelled hold fired");
+
+            /* Track without artwork: text arrives first, the hold expires, default picture. */
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("Hold C", 0, "", "Artist B", "", ""));
+            check(stations.size() == h+5 && stations.get(h+4).getPictureURL() != null && holds.size() == 1,
+                "text-first track change flashed through the default picture");
+            artwork("Hold B", 0);
+            applyCoverArt.invoke(evListener);
+            check(stations.size() == h+5 && holds.size() == 1, "clear during a hold must not restart it");
+            holds.remove(0).run();
+            check(stations.size() == h+6 && stations.get(h+5).getPictureURL() == null
+                    && "Hold C".equals(stations.get(h+5).getPrimaryInformation()),
+                "expired hold kept stale artwork on a track without artwork");
+
+            /* A placeholder with no successor is shown once the hold expires. */
+            artworkAt("Hold C", 60, true);
+            applyCoverArt.invoke(evListener);
+            check(stations.size() == h+6 && holds.size() == 1, "placeholder shown without waiting");
+            holds.remove(0).run();
+            check(stations.size() == h+7 && "/tmp/coverart_60.png".equals(stations.get(h+6).getPictureURL()),
+                "placeholder without successor never shown");
+
+            /* Stopped playback clears the text at once; the picture follows after the hold. */
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("", 0, "", "", "", ""));
+            check(stations.size() == h+8 && "".equals(stations.get(h+7).getPrimaryInformation())
+                    && holds.size() == 1, "empty metadata did not reach BAP during a hold");
+            holds.remove(0).run();
+            check(stations.size() == h+9 && stations.get(h+8).getPictureURL() == null,
+                "stale picture survived cleared metadata");
+
+            /* A session boundary cancels a pending hold. */
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("Hold D", 0, "", "Artist B", "", ""));
+            artworkAt("Hold D", 70, false);
+            applyCoverArt.invoke(evListener);
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("Hold E", 0, "", "Artist B", "", ""));
+            int beforeReset = stations.size();
+            check(holds.size() == 1 && stations.get(beforeReset-1).getPictureURL() != null, "no hold before reset");
+            resetCoverMerge.invoke(evListener);
+            holds.remove(0).run();
+            check(stations.size() == beforeReset, "hold crossed the session boundary");
+            contextField.set(combi, null);
         } finally {
             setCarPlayActive(false);
         }
@@ -369,6 +466,6 @@ public final class NowPlayingClearTest {
         check(forwardedAudioTypes.size() == 5 && forwardedAudioTypes.get(4).intValue() == 0 && delayedTasks.isEmpty(),
             "updateMainAudioType(0) after explicit MMI audio borrow must be forwarded immediately");
 
-        System.out.println("NowPlayingClearTest: metadata/artwork clears, cache replay, and mainAudioType skip guard PASS");
+        System.out.println("NowPlayingClearTest: metadata/artwork clears, cache replay, artwork hold across track changes, and mainAudioType skip guard PASS");
     }
 }

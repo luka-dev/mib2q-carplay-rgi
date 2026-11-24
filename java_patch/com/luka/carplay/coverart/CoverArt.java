@@ -2,7 +2,8 @@
  * CarPlay Cover Art Module
  *
  * Subscribes to EVT_COVERART on CarplayBus, pushes to BAP service via a callback.
- * Bus: EVT_COVERART carries text payload "crc:n:<uint>\npath:s:<path>\n"
+ * Bus: EVT_COVERART carries text payload "crc:n:<uint>\npath:s:<path>\n", the owning
+ * "title"/"artist", and "provisional:n:1" for the placeholder iOS sends ahead of real artwork.
  * PNG file: /var/app/icab/tmp/37/coverart.png (path echoed in payload for sanity).
  *
  * Copyright (c) 2026 LuKa (@LuKa_dev)
@@ -23,6 +24,7 @@ public class CoverArt implements CarplayBus.Listener {
     private volatile long lastCrc = 0;
     private volatile int artId = 0;
     private volatile String currentPath = COVERART_PATH;
+    private volatile boolean provisional;
 
     private String title, artist;
 
@@ -67,6 +69,7 @@ public class CoverArt implements CarplayBus.Listener {
         title = artist = null;
         lastCrc = 0;
         artId = 0;
+        provisional = false;
         currentPath = COVERART_PATH;
         Log.i(TAG, "Stopped");
     }
@@ -79,12 +82,15 @@ public class CoverArt implements CarplayBus.Listener {
         title = artist = null;
         lastCrc = 0;
         artId = 0;
+        provisional = false;
         currentPath = COVERART_PATH;
     }
 
     public boolean hasCoverArt() { return lastCrc != 0; }
     public String getPath() { return currentPath; }
     public int getArtId() { return artId; }
+    /** The current image is a placeholder that real artwork normally replaces within a second. */
+    public boolean isProvisional() { return provisional; }
 
     public void onFrame(int type, int flags, byte[] payload, int len) {
         if (type != CarplayBus.EVT_COVERART) return;
@@ -107,6 +113,7 @@ public class CoverArt implements CarplayBus.Listener {
             artist = ownerArtist;
             if (clear) currentPath = "";
             else if (path != null && path.length() > 0) currentPath = path;
+            provisional = !clear && d.num64("provisional", 0) == 1;
             artId = (int) crc;  /* CRC doubles as picture ID (matches reference impl) */
             /* Publish last: hasCoverArt() seeing the new volatile CRC also sees matching path/id. */
             lastCrc = crc;

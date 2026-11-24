@@ -4,7 +4,12 @@ import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.framework.Log;
 import de.audi.atip.interapp.combi.bap.navi.CombiBAPServiceNavi;
 import de.audi.atip.interapp.combi.bap.navi.data.CombiBAPNaviManeuverDescriptor;
+import de.audi.tghu.navi.app.cluster.ClusterService;
 import java.lang.reflect.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import sun.misc.Unsafe;
 
 /** Actual parser, onFrame, cached replay and bridge; only the two output
  * endpoints and native presentation readiness are controlled on the host. */
@@ -23,12 +28,25 @@ public final class RgiDeliveryRecoveryTest {
     }
     static class HUD implements InvocationHandler {
         String failMethod;int failures;boolean lanes;int direction;int laneWrites;int bar;
+        final List<String> syncCalls = new ArrayList<String>();
+        int exitVariant;
         public Object invoke(Object proxy,Method m,Object[] args) {
             if(m.getName().equals(failMethod) && failures-->0)throw new IllegalStateException("injected BAP failure");
             if(m.getName().equals("updateLaneGuidance")){lanes=(Boolean)args[0];laneWrites++;}
             if(m.getName().equals("updateManeuverDescriptor"))
                 direction=((CombiBAPNaviManeuverDescriptor[])args[0])[0].direction;
             if(m.getName().equals("updateDistanceToNextManeuver"))bar=(Integer)args[3];
+            String name = m.getName();
+            if (name.equals("updateRGStatus") || name.equals("updateActiveRGType")) {
+                syncCalls.add(name + "=" + args[0]);
+            } else if (name.equals("updateManeuverDescriptor") || name.equals("updateDistanceToNextManeuver")
+                    || name.equals("updateExitView") || name.equals("updateManeuverState")) {
+                syncCalls.add(name);
+                if (name.equals("updateExitView")) {
+                    check(((Integer)args[1]).intValue() == 0, "exit view replaced HUD arrow");
+                    exitVariant = ((Integer)args[0]).intValue();
+                }
+            }
             return null;
         }
     }
@@ -59,6 +77,30 @@ public final class RgiDeliveryRecoveryTest {
         public boolean preparePresentation(){return renderer.ready;}
         public boolean isPresentationReady(){return renderer.ready;}
     }
+    public static class Cluster extends ClusterService {
+        boolean active;
+        Cluster() { super(null, null, null, null, null, null); }
+        public void setCarPlayRgiActive(boolean active) { this.active = active; }
+        public void updateRGIString(short[] data) { }
+        public void triggerRefreshRGIValid() { }
+    }
+    static class ColdRenderer extends Renderer {
+        boolean frameReady;
+        int primers, clears, disposals;
+        public boolean connect() { return true; }
+        public boolean isFrameReady() { return frameReady; }
+        public boolean sendManeuver(int icon, int dir, int exit, int side, int[] roads,
+                int level, int mode, int perspective) {
+            primers++;
+            return true;
+        }
+        public boolean sendClear() { clears++; return true; }
+        public void dispose() { disposals++; }
+    }
+    static void feed(RouteGuidance rg, String text) throws Exception {
+        byte[] payload = text.getBytes("UTF-8");
+        rg.onFrame(CarplayBus.EVT_RGD_UPDATE, 0, payload, payload.length);
+    }
     static class Fixture {
         final RouteGuidance rg=new RouteGuidance();final HUD hud=new HUD();final Renderer renderer=new Renderer();
         final Bridge bridge=new Bridge(renderer);final RouteGuidance.State state;
@@ -76,7 +118,7 @@ public final class RgiDeliveryRecoveryTest {
                 +"lg3_index:n:73\nlg3_lane_count:n:1\nlg3_lane_directions:s:-90\nlg3_lane_status:s:2\nlg3_lane_angles:s:-90\n");
             check(state.dirtyMask==0 && hud.lanes && renderer.lanes,"initial shared snapshot");
         }
-        void feed(String text)throws Exception{byte[] p=text.getBytes("UTF-8");rg.onFrame(CarplayBus.EVT_RGD_UPDATE,0,p,p.length);}
+        void feed(String text)throws Exception{RgiDeliveryRecoveryTest.feed(rg,text);}
         boolean replay()throws Exception{return (Boolean)method(RouteGuidance.class,"driveCachedPresentation").invoke(rg);}
         boolean confirmed()throws Exception{return (Boolean)get(rg,"presentationConfirmed");}
         boolean pending()throws Exception{return (Boolean)get(rg,"presentationDrivePending");}
@@ -124,6 +166,61 @@ public final class RgiDeliveryRecoveryTest {
         set(f.bridge,"rendererManeuverPending",true);int writes=f.renderer.progressWrites;
         tick.invoke(f.bridge,0);
         check(f.hud.bar==100 && f.renderer.progressWrites==writes,"blink crossed an unaccepted maneuver");
+    }
+    static void coldFirstRoute() throws Exception {
+        Field unsafeField = Unsafe.class.getDeclaredField("theUnsafe");
+        unsafeField.setAccessible(true);
+        Cluster cluster = (Cluster)((Unsafe)unsafeField.get(null)).allocateInstance(Cluster.class);
+        RouteGuidance rg = new RouteGuidance();
+        BAPBridge bridge = new BAPBridge();
+        ColdRenderer renderer = new ColdRenderer();
+        HUD hud = new HUD();
+        set(bridge, "initialized", true);
+        set(bridge, "nativeStopAttempted", true);
+        set(bridge, "csRef", cluster);
+        set(bridge, "rendererClient", renderer);
+        set(bridge, "appConnectorNavi", Proxy.newProxyInstance(RgiDeliveryRecoveryTest.class.getClassLoader(),
+            new Class[]{CombiBAPServiceNavi.class}, hud));
+        set(rg, "bap", bridge);
+        set(rg, "running", true);
+        renderer.ready = false;
+        try {
+            feed(rg, "route_generation:n:100\nroute_state:n:0\ndisconnect_reason:s:new_identify\n");
+            feed(rg, "route_generation:n:101\nroute_state:n:0\ndisconnect_reason:s:init\n");
+            check(hud.syncCalls.isEmpty() && renderer.disposals == 0 && renderer.clears == 0,
+                "idle connect resets withdrew BAP or tore down the renderer");
+            renderer.ready = true;
+            Method replay = method(RouteGuidance.class, "driveCachedPresentation");
+            replay.invoke(rg);
+            check(renderer.primers == 1 && !cluster.active, "idle renderer was exposed before guidance");
+            renderer.frameReady = true;
+            replay.invoke(rg);
+            check(renderer.primers == 1 && !cluster.active && hud.syncCalls.isEmpty(),
+                "frame-ready alone started guidance");
+
+            feed(rg, "route_generation:n:102\nroute_state:n:3\nsource_supports_rg:n:1\n");
+            List<String> start = Arrays.asList("updateRGStatus=1", "updateActiveRGType=0",
+                "updateManeuverDescriptor", "updateDistanceToNextManeuver", "updateExitView");
+            check(cluster.active && renderer.primers == 1 && bridge.isPresentationReady()
+                && hud.syncCalls.subList(0, start.size()).equals(start), "first route did not use warm renderer and sync(0)");
+            int priorExitVariant = hud.exitVariant;
+            hud.syncCalls.clear();
+            // Freeze the timer. This update must supply distance before its first tick.
+            set(bridge, "actionBlinkThreadRunning", true);
+            feed(rg, "maneuver_count:n:1\nmaneuver_list:s:0\nm0_ver:n:2\nm0_type:n:2\n"
+                + "m0_exit_angle:n:90\nm0_junction_type:n:0\ndist_maneuver_m:n:3\n");
+            List<String> maneuver = Arrays.asList("updateManeuverDescriptor", "updateDistanceToNextManeuver",
+                "updateExitView", "updateManeuverState");
+            check(hud.syncCalls.equals(maneuver) && hud.exitVariant != priorExitVariant && hud.bar == 100
+                && renderer.lastProgress == RendererServer.PROGRESS_BLINK_HIGH,
+                "first action-zone maneuver did not publish its complete HUD and renderer phase");
+            hud.syncCalls.clear();
+            check(!((Boolean)replay.invoke(rg)).booleanValue() && hud.syncCalls.equals(maneuver)
+                && hud.bar == 100, "cached replay omitted FctID 18 or advanced the blink phase");
+        } finally {
+            feed(rg, "route_generation:n:103\nroute_state:n:0\ndisconnect_reason:s:disconnect\n");
+        }
+        check(!cluster.active && renderer.clears == 1 && renderer.disposals == 1, "actual disconnect leaked renderer");
     }
     static void workerRetry()throws Exception {
         final Fixture f=new Fixture();set(f.rg,"presentationConfirmed",false);
@@ -174,7 +271,7 @@ public final class RgiDeliveryRecoveryTest {
         check((Long)remaining.invoke(f.bridge)>=600 && f.state.timeRemainingSampleSeconds>=sampled,"fresh estimate kept old age");
     }
     public static void main(String[] args)throws Exception {
-        Log.setLevel(-1);failedHudHide();failedManeuverAndSupersession();blinkPhase();workerRetry();generationTransition();sourceTimeAge();
+        Log.setLevel(-1);failedHudHide();failedManeuverAndSupersession();blinkPhase();coldFirstRoute();workerRetry();generationTransition();sourceTimeAge();
         System.out.println("RgiDeliveryRecoveryTest: shared HUD/renderer retry, latest state, no duplicate travel/flicker, backpressure, generation and source-time age PASS");
     }
 }

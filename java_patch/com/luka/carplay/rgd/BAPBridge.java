@@ -300,17 +300,31 @@ public class BAPBridge {
                 actionBlinkFull = true;
                 return true;
             }
-            int bargraph = actionBlinkFull ? 100 : 0;
-            actionBlinkFull = !actionBlinkFull;
-
             try {
-                sendDistanceToManeuverRaw(blinkDistM, true, bargraph,
-                    bargraph==100 ? RendererServer.PROGRESS_BLINK_HIGH : RendererServer.PROGRESS_BLINK_LOW);
+                publishNextBlinkPhase(blinkDistM);
             } catch (Exception e) {
                 Log.e(TAG, "Action blink tick failed", e);
             }
         }
         return true;
+    }
+
+    private void publishNextBlinkPhase(int meters) throws Exception {
+        int bargraph = actionBlinkFull ? 100 : 0;
+        int progress = actionBlinkFull ? RendererServer.PROGRESS_BLINK_HIGH : RendererServer.PROGRESS_BLINK_LOW;
+        actionBlinkFull = !actionBlinkFull;
+        sendDistanceToManeuverRaw(meters, true, bargraph, progress);
+    }
+
+    private synchronized void publishBlinkDistanceForManeuver(int meters) throws Exception {
+        boolean sameDistance;
+        synchronized (distanceToManeuverLock) {
+            sameDistance = hasLastDistM && lastDistM == meters
+                && (lastProgressState == RendererServer.PROGRESS_BLINK_HIGH
+                    || lastProgressState == RendererServer.PROGRESS_BLINK_LOW);
+        }
+        if (sameDistance) replayDistanceToManeuver();
+        else publishNextBlinkPhase(meters);
     }
 
     /** Withdraw the cached distance and progress when their maneuver changes. */
@@ -728,10 +742,10 @@ public class BAPBridge {
             /* Block native route-guidance BAP stream during CarPlay RG. */
             com.luka.carplay.core.AltScreenNavStatusGate.setRouteGuidanceBlocked(true);
 
-            /* Start renderer FIRST — maneuver_render owns its own managed
-             * displayable 98 (dc[80]={98,...}); bringing it up before we set
-             * rgActive/rgiValid avoids a one-frame KDK flicker. */
-            startCustomRenderer();                 /* non-blocking; readiness edges drive completion */
+            /* Expose the primed displayable 98 before publishing guidance when
+             * available. HUD startup can still proceed while the renderer connects. */
+            rendererPrewarming = false;
+            startCustomRenderer(true);            /* non-blocking; readiness edges drive completion */
 
             /* Now safe to set cluster state flags — our window is displayable 98;
              * ctx 80 makes the encoder read it via setActiveDisplayable(4,98). */
@@ -838,6 +852,7 @@ public class BAPBridge {
         if (!initialized) return;
 
         try {
+            rendererPrewarming = false;
             bapSessionStarted = false;
             clearPositionScroll();
             /* Defensive: stop action blink (it's also stopped on approach
@@ -1067,16 +1082,7 @@ public class BAPBridge {
             }
 
             /*
-             * 2. ExitView (FctID 49) - must change on every descriptor send so
-             *    AppConnectorNavi's sendStatusIfChanged actually sends it,
-             *    completing the FSG sync(1) window for {23,18,49}.
-             */
-            if (descriptorSent) {
-                sendExitView();
-            }
-
-            /*
-             * 3. Distance to maneuver (FctID 18)
+             * 2. Distance to maneuver (FctID 18)
              *
              * Distance is converted with native BAPDistanceFormatter rules.
              */
@@ -1102,8 +1108,9 @@ public class BAPBridge {
                         if (bargraph < 0) bargraph = 0;
                         if (bargraph > 100) bargraph = 100;
                         if (bargraph < BARGRAPH_BLINK_PERCENT) {
-                            /* Blink zone: the 600 ms worker sends FctID 18 and
-                             * maneuver_render together from one state snapshot. */
+                            /* A descriptor can open sync(1) even during blink.
+                             * Include distance now. Ordinary progress can wait for the tick. */
+                            if (descriptorSent) publishBlinkDistanceForManeuver(distM);
                         } else {
                             sendDistanceToManeuverRaw(distM, bargraphOn, bargraph);
                         }
@@ -1119,6 +1126,10 @@ public class BAPBridge {
                     }
                 }
             }
+
+            /* 3. Complete the maneuver update with FctID 49. Alternate the
+             * variant so stock sends ExitView even though its ID remains zero. */
+            if (descriptorSent) sendExitView();
 
             /* 4. All route text lives in CurrentPositionInfo (FctID 19).
              * Phase 0: angle-quoted exit/signpost, else next road, else current road.
@@ -1209,7 +1220,7 @@ public class BAPBridge {
              * distance; approach state controls only arrow progress timing. */
             /* Non-blocking state advance.  READY/FRAME_READY also wakes RouteGuidance when no
              * further iOS RGI delta arrives (the cold-boot case). */
-            if (!customRendererStarted && csRef != null) startCustomRenderer();
+            if (!customRendererStarted && csRef != null) startCustomRenderer(true);
 
             if (rendererClient != null && customRendererStarted) {
                 if (!refreshRendererViewport()) noteRendererSendResult(false);
@@ -1513,8 +1524,18 @@ public class BAPBridge {
 
     /** Advance the renderer handshake without waiting. Called by the presentation worker. */
     public boolean preparePresentation() {
-        startCustomRenderer();
+        startCustomRenderer(true);
         return isPresentationReady();
+    }
+
+    /** Establish the session's renderer and prime its hidden surface before the first route. */
+    void prewarmRenderer() {
+        rendererPrewarming = csRef != null;
+        continueRendererPrewarm();
+    }
+
+    void continueRendererPrewarm() {
+        if (rendererPrewarming) startCustomRenderer(false);
     }
 
     /* ============================================================
@@ -1880,8 +1901,10 @@ public class BAPBridge {
     private int crConsecutiveSendFailures = 0;
     private volatile int rendererSendFailureSerial;
     private static final int CR_SEND_FAIL_THRESHOLD = 3;
+    private boolean rendererPrewarming;
+    private volatile boolean rendererPeerChanged;
 
-    private synchronized boolean startCustomRenderer() {
+    private synchronized boolean startCustomRenderer(boolean exposeSurface) {
         if (csRef == null) {
             return false;
         }
@@ -1893,6 +1916,8 @@ public class BAPBridge {
                 rendererClient = new RendererServer();
                 rendererClient.setStateListener(new RendererServer.StateListener() {
                     public void onRendererStateChanged(String reason) {
+                        // READY for a new peer must prime that peer's surface.
+                        if ("connected".equals(reason)) rendererPeerChanged = true;
                         notifyPresentationStateChanged("renderer-" + reason);
                     }
                 });
@@ -1902,9 +1927,14 @@ public class BAPBridge {
                 return false;
             }
 
+            boolean peerChanged = rendererPeerChanged;
+            if (peerChanged) {
+                rendererPeerChanged = false;
+                rendererPrimed = false;
+            }
             /* If the current peer vanished/reconnected, withdraw the old presentation before
              * priming the replacement. All calls remain on RouteGuidance's worker/update path. */
-            if (customRendererStarted && !rendererClient.isFrameReady()) {
+            if (customRendererStarted && (peerChanged || !rendererClient.isFrameReady())) {
                 forceGfxAvailable(false);
                 customRendererStarted = false;
                 rendererPrimed = false;
@@ -1912,6 +1942,7 @@ public class BAPBridge {
             }
             if (customRendererStarted) return true;
             if (!rendererClient.isReady()) return false;
+            if (!exposeSurface && rendererClient.isFrameReady()) return true;
             if (!refreshRendererViewport()) return false;
 
             /* Paint a deterministic frame, but do not expose displayable 98 until the peer
@@ -1931,6 +1962,7 @@ public class BAPBridge {
                 if (!sent) return false;
             }
             if (!rendererClient.isFrameReady()) return false;
+            if (!exposeSurface) return true;
 
             /* BAP route info state for HUD icons.  onStart() also forces this,
              * but renderer respawn can happen mid-route without onStart(). */

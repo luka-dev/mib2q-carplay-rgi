@@ -111,6 +111,7 @@ static uint32_t recv_generation = 1;
 /* Module state */
 static struct {
     uint32_t last_crc;
+    bool provisional;   /* last_crc is a single-channel image, see save_artwork */
     int images_found;
     char image_path[256];
 } g_coverart = {
@@ -429,6 +430,7 @@ static void write_coverart_notify(uint32_t crc) {
         bus_text_str(&b, "path", g_coverart.image_path);
         bus_text_str(&b, "title", track.title);
         bus_text_str(&b, "artist", track.artist);
+        if (g_coverart.provisional) bus_text_uint(&b, "provisional", 1);
     } else {
         bus_text_uint(&b, "clear", 1);
         bus_text_str(&b, "path", "");
@@ -441,10 +443,18 @@ static bool cover_matches(void) {
            g_coverart.last_crc;
 }
 
+/* Publish only a change of the sticky state: a new claim, a claim whose image
+ * or labels changed (refresh), or the loss of a claim. */
+static void set_claim(bool claimed, bool refresh) {
+    bool was_claimed = track.claimed;
+    track.claimed = claimed;
+    if (claimed ? !was_claimed || refresh : was_claimed)
+        write_coverart_notify(claimed ? g_coverart.last_crc : 0);
+}
+
 static void publish_decoded(uint64_t owner) {
     track.decoded_transfer = owner;
-    track.claimed = cover_matches();
-    if (track.claimed) write_coverart_notify(g_coverart.last_crc);
+    set_claim(cover_matches(), true);
 }
 
 /* A file ID can be reused. Bind each individual transfer to at most one item,
@@ -512,12 +522,12 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
     int file = has_file && field.value_len == 1 ? field.value[0] : -1;
     pthread_mutex_lock(&worker_mutex);
     bool same_id = has_item && item && item == track.item;
-    bool new_item = !same_id && ((has_item && track.item && item != track.item) ||
-        (has_title && track.title[0] && strcmp(title, track.title)) ||
+    /* Title and artist are what the consumer matches artwork against. */
+    bool text_new = !same_id && ((has_title && track.title[0] && strcmp(title, track.title)) ||
         (has_artist && track.artist[0] && strcmp(artist, track.artist)));
+    bool new_item = text_new || (!same_id && has_item && track.item && item != track.item);
+    bool relabel = (has_title && strcmp(title, track.title)) || (has_artist && strcmp(artist, track.artist));
     bool was_claimed = track.claimed;
-    bool changed = new_item || (has_title && strcmp(title, track.title)) || (has_file && track.expected_file != file) ||
-        (has_artist && strcmp(artist, track.artist));
     if (new_item) {
         ++item_epoch;
         if (early_data && item_epoch - arrivals[early_file].epoch > 1) drop_early_image();
@@ -529,17 +539,29 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
     if (has_item) track.item = item;
     if (has_title) strcpy(track.title, title);
     if (has_artist) strcpy(track.artist, artist);
-    if (has_file && track.expected_file != file) {
+    bool refile = has_file && track.expected_file != file;
+    if (refile) {
         track.expected_file = file;
         track.transfer = 0;
     }
     bind_announced_file();
-    if (changed) {
-        track.claimed = cover_matches();
-        if (was_claimed || track.claimed)
-            write_coverart_notify(track.claimed ? g_coverart.last_crc : 0);
+    if (new_item || relabel || refile) {
+        /* The published image stays valid while the track text is unchanged:
+         * a new persistent ID or a re-announced artwork file alone must not
+         * blank it. A replacement file swaps in once it has decoded. Only a
+         * different title or artist retires the image. */
+        bool keep = was_claimed && !text_new && track.title[0] && g_coverart.last_crc;
+        set_claim(keep || cover_matches(), relabel);
     }
+    bool claimed = track.claimed;
+    unsigned long long transfer = track.transfer;
     pthread_mutex_unlock(&worker_mutex);
+    /* Flags only, never the text. Explains every claim transition on the unit. */
+    if (new_item || refile || claimed != was_claimed)
+        LOG_INFO(LOG_MODULE,
+                 "NowPlaying id=%d/%d title=%d artist=%d file=%d text_new=%d new_item=%d transfer=%llu claimed=%d->%d",
+                 has_item, same_id, has_title, has_artist, has_file ? file : -2, text_new, new_item,
+                 transfer, was_claimed, claimed);
     return false;
 }
 
@@ -679,6 +701,10 @@ static int save_artwork(const uint8_t* data, size_t len, uint32_t generation, ui
     }
     if (write_png_file(png, png_len, crc) == 0) {
         g_coverart.last_crc = crc;
+        /* iOS sends a generic single-channel placeholder ahead of the real
+         * artwork of a new track. Mark it so the consumer can wait for the
+         * real image before replacing what it shows. */
+        g_coverart.provisional = channels == 1;
         g_coverart.images_found++;
         LOG_INFO(LOG_MODULE, "Saved PNG #%d: %s (%zu bytes)",
                  g_coverart.images_found, COVERART_FILE, png_len);

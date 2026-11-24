@@ -456,14 +456,21 @@ public class RouteGuidance implements CarplayBus.Listener {
 
         /* Check for disconnect */
         if (state.disconnectReason != null) {
+            boolean sessionStart = "new_identify".equals(state.disconnectReason)
+                || "init".equals(state.disconnectReason);
             resetInfoPresentation();
-            if (bap != null) { bap.onStop(); bap.onShutdown(); }
+            // Identify and hook init both send a reset. An idle bridge can
+            // keep its hidden renderer and has no route to withdraw from BAP.
+            if (bap != null && (!sessionStart || rgActive)) { bap.onStop(); bap.onShutdown(); }
             rgActive = false;
             presentationConfirmed = false;
             routeWantsActive = false;
             com.luka.carplay.core.AltScreenModule.setNavActive(false);  /* hide layers (ctx 81) */
             hasRouteUpdate = false;
             state.reset();
+            if (bap != null && sessionStart && com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled()) {
+                bap.prewarmRenderer();
+            }
             return;
         }
 
@@ -803,6 +810,7 @@ public class RouteGuidance implements CarplayBus.Listener {
                 presentationConfirmed = false;
                 com.luka.carplay.core.AltScreenModule.setNavActive(false);
             }
+            if (com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled()) bap.continueRendererPrewarm();
             return false;
         }
 

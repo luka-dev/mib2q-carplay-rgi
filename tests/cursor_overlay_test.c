@@ -1,6 +1,7 @@
 /* Host unit test for hook/touch_cursor/cursor_overlay.c (Siri fluid bloom + SDF) under ASan/UBSan. */
 #define CURSOR_OVERLAY_TESTING 1
 #include <assert.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,20 +36,33 @@ hook_result_t bus_send(uint16_t type, uint8_t flags, const uint8_t *payload, uin
 
 #include "../hook/touch_cursor/cursor_overlay.c"
 
+/* Mock Screen: two full-screen render buffers that swap on every post, plus the
+ * DisplayManager managed-window handshake (ID_STRING + manage group + MANAGER_STRING). */
+#define SCR_BYTES (CURSOR_SCREEN_W * CURSOR_SCREEN_H * 4)
 static struct {
-    uint8_t pixels[CURSOR_CANVAS_W * CURSOR_CANVAS_H * 4];
-    int pos[2];
+    uint8_t *buf[2];
+    int render;                 /* index of the current render buffer */
+    uint8_t *front;             /* last posted buffer */
+    int dirty[4];
+    char id_string[32];
+    char group[64];
+    int manage_count;
+    int win_seq;                /* windows created so far */
+    int adopt;                  /* 1: DisplayManager stamps its manager string */
+    int invalid;                /* 1: window property reads fail with EBADF */
     int visible;
-    int alpha;
-    int zorder;
+    int display_set;
+    int transparency;
+    int usage;
+    int size[2], buffer_size[2];
+    int position_sets, zorder_sets;
     int post_count;
     int flush_count;
-    int pos_count;
-    int destroyed;
+    int win_destroyed, ctx_destroyed;
 } mock;
 
 static int m_create_ctx(screen_context_t *c, int t) { (void)t; *c = (screen_context_t)0x1111; return 0; }
-static int m_destroy_ctx(screen_context_t c) { (void)c; mock.destroyed++; return 0; }
+static int m_destroy_ctx(screen_context_t c) { (void)c; mock.ctx_destroyed++; return 0; }
 static int m_get_ctx_iv(screen_context_t c, int p, int *v) {
     (void)c; if (p == SCREEN_PROPERTY_DISPLAY_COUNT) { *v = 2; return 0; } return -1;
 }
@@ -58,29 +72,80 @@ static int m_get_ctx_pv(screen_context_t c, int p, void **v) {
 static int m_get_disp_iv(screen_display_t d, int p, int *v) {
     if (p == SCREEN_PROPERTY_ID) { *v = (d == (void*)0xD4) ? 4 : 1; return 0; } return -1;
 }
-static int m_create_win(screen_window_t *w, screen_context_t c) { (void)c; *w = (screen_window_t)0x2222; return 0; }
-static int m_destroy_win(screen_window_t w) { (void)w; mock.destroyed++; return 0; }
-static int m_set_win_iv(screen_window_t w, int p, const int *v) {
-    (void)w;
-    if (p == SCREEN_PROPERTY_POSITION) { mock.pos[0] = v[0]; mock.pos[1] = v[1]; mock.pos_count++; }
-    else if (p == SCREEN_PROPERTY_VISIBLE) mock.visible = v[0];
-    else if (p == SCREEN_PROPERTY_GLOBAL_ALPHA) mock.alpha = v[0];
-    else if (p == SCREEN_PROPERTY_ZORDER) mock.zorder = v[0];
+static int m_create_win(screen_window_t *w, screen_context_t c) {
+    (void)c;
+    mock.win_seq++;
+    mock.render = 0;
+    mock.front = NULL;
+    /* Screen hands out uninitialised buffers: poison them so a missing clear shows. */
+    memset(mock.buf[0], 0x5A, SCR_BYTES);
+    memset(mock.buf[1], 0xA5, SCR_BYTES);
+    *w = (screen_window_t)(uintptr_t)(0x2000 + mock.win_seq);
     return 0;
 }
-static int m_set_win_pv(screen_window_t w, int p, void **v) { (void)w; (void)p; (void)v; return 0; }
-static int m_get_win_pv(screen_window_t w, int p, void **v) {
-    (void)w; if (p == SCREEN_PROPERTY_RENDER_BUFFERS) { v[0] = (void*)0xB0; v[1] = (void*)0xB1; return 0; } return -1;
+static int m_destroy_win(screen_window_t w) { (void)w; mock.win_destroyed++; return 0; }
+static int m_set_win_iv(screen_window_t w, int p, const int *v) {
+    (void)w;
+    if (p == SCREEN_PROPERTY_POSITION) mock.position_sets++;
+    else if (p == SCREEN_PROPERTY_ZORDER) mock.zorder_sets++;
+    else if (p == SCREEN_PROPERTY_VISIBLE) mock.visible = v[0];
+    else if (p == SCREEN_PROPERTY_TRANSPARENCY) mock.transparency = v[0];
+    else if (p == SCREEN_PROPERTY_USAGE) mock.usage = v[0];
+    else if (p == SCREEN_PROPERTY_SIZE) { mock.size[0] = v[0]; mock.size[1] = v[1]; }
+    else if (p == SCREEN_PROPERTY_BUFFER_SIZE) { mock.buffer_size[0] = v[0]; mock.buffer_size[1] = v[1]; }
+    return 0;
 }
-static int m_create_bufs(screen_window_t w, int n) { (void)w; (void)n; return 0; }
+static int m_set_win_pv(screen_window_t w, int p, void **v) {
+    (void)w;
+    if (p == SCREEN_PROPERTY_DISPLAY && v[0] == (void*)0xD4) mock.display_set = 1;
+    return 0;
+}
+static int m_set_win_cv(screen_window_t w, int p, int len, const char *v) {
+    (void)w;
+    if (p == SCREEN_PROPERTY_ID_STRING && len < (int)sizeof(mock.id_string)) {
+        memcpy(mock.id_string, v, (size_t)len);
+        mock.id_string[len] = '\0';
+    }
+    return 0;
+}
+static int m_get_win_cv(screen_window_t w, int p, int len, char *v) {
+    (void)w;
+    if (p != SCREEN_PROPERTY_MANAGER_STRING) return -1;
+    if (mock.invalid) { errno = EBADF; return -1; }
+    snprintf(v, (size_t)len + 1, "%s", mock.adopt ? CURSOR_MANAGER_STRING : "");
+    return 0;
+}
+static int m_manage_win(screen_window_t w, const char *group) {
+    (void)w;
+    snprintf(mock.group, sizeof(mock.group), "%s", group);
+    mock.manage_count++;
+    return 0;
+}
+static int m_get_win_pv(screen_window_t w, int p, void **v) {
+    (void)w;
+    if (p == SCREEN_PROPERTY_RENDER_BUFFERS) {
+        v[0] = (void*)(uintptr_t)(0xB0 + mock.render);
+        v[1] = (void*)(uintptr_t)(0xB0 + (mock.render ^ 1));
+        return 0;
+    }
+    return -1;
+}
+static int m_create_bufs(screen_window_t w, int n) { (void)w; return n == 2 ? 0 : -1; }
 static int m_get_buf_pv(screen_buffer_t b, int p, void **v) {
-    (void)b; if (p == SCREEN_PROPERTY_POINTER) { *v = mock.pixels; return 0; } return -1;
+    if (p == SCREEN_PROPERTY_POINTER) { *v = mock.buf[(uintptr_t)b - 0xB0]; return 0; } return -1;
 }
 static int m_get_buf_iv(screen_buffer_t b, int p, int *v) {
-    (void)b; if (p == SCREEN_PROPERTY_STRIDE) { *v = CURSOR_CANVAS_W * 4; return 0; } return -1;
+    (void)b; if (p == SCREEN_PROPERTY_STRIDE) { *v = CURSOR_SCREEN_W * 4; return 0; } return -1;
 }
 static int m_post_win(screen_window_t w, screen_buffer_t b, int c, const int *r, int f) {
-    (void)w; (void)b; (void)c; (void)r; (void)f;
+    (void)w; (void)f;
+    assert(c == 1);
+    assert(r[0] >= 0 && r[1] >= 0 && r[2] <= CURSOR_SCREEN_W && r[3] <= CURSOR_SCREEN_H);
+    assert(r[0] < r[2] && r[1] < r[3]);
+    assert((uintptr_t)b - 0xB0 == (uintptr_t)mock.render);
+    memcpy(mock.dirty, r, sizeof(mock.dirty));
+    mock.front = mock.buf[mock.render];
+    mock.render ^= 1;
     mock.post_count++;
     return 0;
 }
@@ -97,8 +162,36 @@ static void send_cmd(uint8_t flags, uint16_t x, uint16_t y, uint8_t alpha, uint1
     g_cmd_handler(CMD_CURSOR_STATE, BUS_FLAG_BINARY, p, sizeof(p), g_cmd_ctx);
 }
 
-static void wait_flush(int target_flushes) {
-    for (int i = 0; i < 200 && mock.flush_count < target_flushes; i++) usleep(2000);
+static void wait_posts(int target) {
+    for (int i = 0; i < 1000 && mock.post_count < target; i++) usleep(2000);
+    assert(mock.post_count >= target);
+}
+
+static void wait_ready(uint8_t want) {
+    for (int i = 0; i < 2500 && g_ready_sent != want; i++) usleep(2000);
+    assert(g_ready_sent == want);
+}
+
+static uint32_t front_px(int x, int y) {
+    return ((const uint32_t *)mock.front)[y * CURSOR_SCREEN_W + x];
+}
+
+/* Count non-transparent pixels of the posted frame outside the given rectangle. */
+static int front_stray(int x0, int y0, int x1, int y1) {
+    int stray = 0;
+    const uint32_t *px = (const uint32_t *)mock.front;
+    for (int y = 0; y < CURSOR_SCREEN_H; y++) {
+        for (int x = 0; x < CURSOR_SCREEN_W; x++) {
+            if (px[y * CURSOR_SCREEN_W + x] != 0u && (x < x0 || x >= x1 || y < y0 || y >= y1)) stray++;
+        }
+    }
+    return stray;
+}
+
+/* Wait until the animation settled (no posts for 150 ms). */
+static void wait_idle(void) {
+    int last = -1;
+    for (int i = 0; i < 100 && last != mock.post_count; i++) { last = mock.post_count; usleep(150000); }
 }
 
 static uint32_t px_at(const uint8_t *buf, int x, int y) {
@@ -190,9 +283,11 @@ int main(void) {
     assert(px_at(img, CURSOR_CANVAS_W / 2 + 65, CURSOR_CANVAS_H / 2) == 0u);
     free(img);
 
-    /* 4. Full threaded lifecycle: stationary show, animated move bloom -> spring settle,
-     *    press morph, hide, and watchdog. */
+    /* 4. Full threaded lifecycle against the DisplayManager managed-window contract. */
     memset(&mock, 0, sizeof(mock));
+    mock.buf[0] = (uint8_t *)malloc(SCR_BYTES);
+    mock.buf[1] = (uint8_t *)malloc(SCR_BYTES);
+    assert(mock.buf[0] && mock.buf[1]);
     g_scr.create_context          = m_create_ctx;
     g_scr.destroy_context         = m_destroy_ctx;
     g_scr.get_context_property_iv = m_get_ctx_iv;
@@ -202,56 +297,148 @@ int main(void) {
     g_scr.destroy_window          = m_destroy_win;
     g_scr.set_window_property_iv  = m_set_win_iv;
     g_scr.set_window_property_pv  = m_set_win_pv;
+    g_scr.set_window_property_cv  = m_set_win_cv;
     g_scr.get_window_property_pv  = m_get_win_pv;
+    g_scr.get_window_property_cv  = m_get_win_cv;
+    g_scr.manage_window           = m_manage_win;
     g_scr.create_window_buffers   = m_create_bufs;
     g_scr.get_buffer_property_pv  = m_get_buf_pv;
     g_scr.get_buffer_property_iv  = m_get_buf_iv;
     g_scr.post_window             = m_post_win;
     g_scr.flush_context           = m_flush_ctx;
 
+    /* 4a. A created-but-unadopted window is NOT a working cursor: ready stays 0
+     *     (this is the live MU1316 failure: window "ready", nothing on the MMI). */
     cursor_overlay_module.on_init();
-    assert(g_ready_sent == 1 && g_ready_count == 1);
-    assert(mock.zorder == CURSOR_ZORDER && mock.visible == 0);
+    assert(g_ready_sent == 0 && g_ready_count == 1);
+    assert(strcmp(mock.id_string, "97") == 0 && CURSOR_DISPLAYABLE_ID == 97);
+    assert(mock.manage_count == 1 && strcmp(mock.group, "How are you gentlemen?") == 0);
+    assert(mock.display_set == 1 && mock.visible == 1);
+    assert(mock.size[0] == 1024 && mock.size[1] == 480);
+    assert(mock.buffer_size[0] == 1024 && mock.buffer_size[1] == 480);
+    assert(mock.transparency == SCREEN_TRANSPARENCY_SOURCE_OVER && mock.usage == SCREEN_USAGE_WRITE);
+    usleep(350000);
+    assert(g_ready_sent == 0 && mock.post_count == 0);
+    send_cmd(CURSOR_FLAG_VISIBLE, 300, 200, 255, 0, 0);   /* ignored while not ready */
+    usleep(60000);
+    assert(mock.post_count == 0);
 
-    int f0 = mock.flush_count;
+    /* 4b. DisplayManager adopts the window -> ready=1 and one transparent frame. */
+    mock.adopt = 1;
+    wait_ready(1);
+    wait_posts(1);
+    assert(front_stray(0, 0, 0, 0) == 0);
+
+    /* 4c. Show: the ring is blitted at the commanded screen position. */
+    int p0 = mock.post_count;
     send_cmd(CURSOR_FLAG_VISIBLE, 300, 200, 255, 0, 0);
-    wait_flush(f0 + 1);
-    assert(mock.visible == 1 && mock.post_count >= 1);
+    wait_posts(p0 + 1);
+    wait_idle();
+    assert((front_px(300 + 20, 200) >> 24) > 220u);          /* white rim */
+    assert((front_px(300, 200) >> 24) == 0u);                /* hollow centre */
+    assert(front_stray(300 - CURSOR_CANVAS_W / 2, 200 - CURSOR_CANVAS_H / 2,
+                       300 + CURSOR_CANVAS_W / 2, 200 + CURSOR_CANVAS_H / 2) == 0);
 
-    /* Fast swipe triggers Siri bloom redraws + settles cleanly on timer. */
-    int p_before = mock.post_count;
-    send_cmd(CURSOR_FLAG_VISIBLE, 460, 220, 255, 0, 0);
-    usleep(80000);
-    assert(mock.post_count > p_before);
-    assert(mock.pos[0] == 460 - CURSOR_CANVAS_W / 2 && mock.pos[1] == 220 - CURSOR_CANVAS_H / 2);
+    /* 4d. Move: new position drawn, old position erased in BOTH buffers, and
+     *     the dirty rectangle of the first move covers old + new sprite. */
+    p0 = mock.post_count;
+    send_cmd(CURSOR_FLAG_VISIBLE, 700, 260, 255, 0, 0);
+    wait_posts(p0 + 1);
+    wait_idle();
+    assert(mock.post_count >= p0 + 2);                       /* motion bloom animated */
+    assert((front_px(700 + 20, 260) >> 24) > 220u);
+    assert(front_stray(700 - CURSOR_CANVAS_W / 2, 260 - CURSOR_CANVAS_H / 2,
+                       700 + CURSOR_CANVAS_W / 2, 260 + CURSOR_CANVAS_H / 2) == 0);
+    assert(mock.position_sets == 0 && mock.zorder_sets == 0); /* geometry belongs to the DM */
 
-    /* Shape change (pressed + morphed) posts immediately. */
-    int f2 = mock.flush_count;
-    send_cmd(CURSOR_FLAG_VISIBLE | CURSOR_FLAG_PRESSED | CURSOR_FLAG_MORPHED, 460, 220, 255, 62, 62);
-    wait_flush(f2 + 1);
-    assert(mock.visible == 1);
+    /* 4e. Screen edge: sprite is clipped, no out-of-bounds write (ASan). */
+    p0 = mock.post_count;
+    send_cmd(CURSOR_FLAG_VISIBLE, 0, 0, 255, 0, 0);
+    wait_posts(p0 + 1);
+    wait_idle();
+    assert((front_px(20, 0) >> 24) > 150u);
+    assert(front_stray(0, 0, CURSOR_CANVAS_W / 2, CURSOR_CANVAS_H / 2) == 0);
+    p0 = mock.post_count;
+    send_cmd(CURSOR_FLAG_VISIBLE, 1023, 479, 255, 0, 0);
+    wait_posts(p0 + 1);
+    wait_idle();
+    assert(front_stray(1023 - CURSOR_CANVAS_W / 2, 479 - CURSOR_CANVAS_H / 2, 1024, 480) == 0);
 
-    /* Hide immediately. */
-    int f3 = mock.flush_count;
-    send_cmd(0, 460, 220, 0, 0, 0);
-    wait_flush(f3 + 1);
-    assert(mock.visible == 0);
+    /* 4f. Idle fade: half alpha scales the premultiplied sprite. */
+    p0 = mock.post_count;
+    send_cmd(CURSOR_FLAG_VISIBLE, 500, 240, 255, 0, 0);
+    wait_posts(p0 + 1);
+    wait_idle();
+    uint32_t full = front_px(500 + 20, 240) >> 24;
+    p0 = mock.post_count;
+    send_cmd(CURSOR_FLAG_VISIBLE, 500, 240, 128, 0, 0);
+    wait_posts(p0 + 1);
+    wait_idle();
+    uint32_t half = front_px(500 + 20, 240) >> 24;
+    assert(full > 220u && half > full / 2u - 6u && half < full / 2u + 6u);
 
-    /* Watchdog timeout auto-hides stuck cursor. */
-    int f4 = mock.flush_count;
+    /* 4g. Shape change (pressed + morphed) posts immediately. */
+    p0 = mock.post_count;
+    send_cmd(CURSOR_FLAG_VISIBLE | CURSOR_FLAG_PRESSED | CURSOR_FLAG_MORPHED, 500, 240, 255, 62, 62);
+    wait_posts(p0 + 1);
+
+    /* 4h. Hide = one fully transparent frame; the window itself stays managed. */
+    p0 = mock.post_count;
+    send_cmd(0, 500, 240, 0, 0, 0);
+    wait_posts(p0 + 1);
+    assert(front_stray(0, 0, 0, 0) == 0 && mock.visible == 1);
+    usleep(60000);
+    assert(mock.post_count == p0 + 1);                        /* 0% CPU while hidden */
+
+    /* 4i. Watchdog timeout auto-hides a stuck cursor. */
+    p0 = mock.post_count;
     send_cmd(CURSOR_FLAG_VISIBLE, 100, 100, 255, 0, 0);
-    wait_flush(f4 + 1);
-    assert(mock.visible == 1);
+    wait_posts(p0 + 1);
+    wait_idle();
+    assert(front_stray(0, 0, 0, 0) > 0);
     pthread_mutex_lock(&g_lock);
     g_last_cmd_ms -= (CURSOR_WATCHDOG_MS + 500u);
     pthread_mutex_unlock(&g_lock);
-    int f5 = mock.flush_count;
+    p0 = mock.post_count;
     cursor_overlay_tick();
-    wait_flush(f5 + 1);
-    assert(mock.visible == 0);
+    wait_posts(p0 + 1);
+    assert(front_stray(0, 0, 0, 0) == 0);
+
+    /* 4j. DisplayManager disowns the window: ready drops to 0 (Java falls back to
+     *     DPAD), the window is rebuilt and re-registered, re-adoption restores ready. */
+    send_cmd(CURSOR_FLAG_VISIBLE, 400, 300, 255, 0, 0);
+    wait_idle();
+    mock.adopt = 0;
+    cursor_overlay_tick();
+    wait_ready(0);
+    assert(mock.win_seq == 2 && mock.win_destroyed == 1 && mock.manage_count == 2);
+    p0 = mock.post_count;
+    send_cmd(CURSOR_FLAG_VISIBLE, 400, 300, 255, 0, 0);       /* ignored while not ready */
+    usleep(60000);
+    assert(mock.post_count == p0);
+    mock.adopt = 1;
+    wait_ready(1);
+    p0 = mock.post_count;
+    send_cmd(CURSOR_FLAG_VISIBLE, 400, 300, 255, 0, 0);
+    wait_posts(p0 + 1);
+    wait_idle();
+    assert((front_px(400 + 20, 300) >> 24) > 220u);
+    assert(front_stray(400 - CURSOR_CANVAS_W / 2, 300 - CURSOR_CANVAS_H / 2,
+                       400 + CURSOR_CANVAS_W / 2, 300 + CURSOR_CANVAS_H / 2) == 0);
+
+    /* 4k. Invalidated window handle is rebuilt as well. */
+    mock.invalid = 1;
+    cursor_overlay_tick();
+    wait_ready(0);
+    mock.invalid = 0;
+    wait_ready(1);
+    assert(mock.win_seq == 3 && mock.win_destroyed == 2);
 
     cursor_overlay_module.on_shutdown();
-    assert(mock.destroyed == 2);
-    printf("Cursor Overlay PASS (Siri chromatic fluid bloom, spring settle, SDF circle/morph, premul RGBA, hide, watchdog)\n");
+    assert(mock.win_destroyed == 3 && mock.ctx_destroyed == 1);
+    free(mock.buf[0]);
+    free(mock.buf[1]);
+    printf("Cursor Overlay PASS (Siri ring render, managed displayable 97 handshake, adoption-gated ready, "
+           "full-screen blit/erase/clip, fade, hide, watchdog, disown recovery)\n");
     return 0;
 }

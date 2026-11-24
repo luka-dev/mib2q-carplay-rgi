@@ -186,6 +186,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         TouchpadController.getInstance().setTouchSink(null);
         try { ConsoleKeyCarPlay.uninstall(this.fw); } catch (Throwable t) { }
         ConsoleKeyCarPlay.setUiRequester(null);
+        ConsoleKeyCarPlay.setUrlRequester(null);
         GatedPhoneService.setCommands(null);
         this.dsiCarPlayListener.resetPlaybackState();
         super.deinit();
@@ -1155,6 +1156,20 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 public void open(int ui) {
                     try { if (outer.dsiCarplaySafe != null) outer.dsiCarplaySafe.requestUI(ui); }
                     catch (Throwable t) { /* never break the DSI flow */ }
+                }
+            });
+            /* Preferred path: send the URL itself.  While the MMI is not showing CarPlay the
+             * URL is also parked, so the stock requestUI(0) of the mode switch and the screen
+             * hand-over repeat it instead of overriding it (same mechanism as the VC dial). */
+            ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
+                public void open(String url) {
+                    try {
+                        if (outer.dsiCarplaySafe == null) return;
+                        if (!outer.dsiCarPlayListener.isScreenOwnedByDevice()) {
+                            outer.dsiCarPlayListener.setPendingTelUrl(url);
+                        }
+                        outer.dsiCarplaySafe.requestUI2(url);
+                    } catch (Throwable t) { /* never break the DSI flow */ }
                 }
             });
             try { if (CarPlaySettingsUi.isConsoleKeysEnabled()) ConsoleKeyCarPlay.install(outer.fw); } catch (Throwable t) { }

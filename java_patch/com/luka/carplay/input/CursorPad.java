@@ -20,6 +20,12 @@ import de.audi.atip.model.ICoreTerminalModeModelBank;
  *  - Capacitive tap/touch-down wakes the cursor without moving or clicking.
  *  - Physical knob press (DDS_SELECT) clicks / click-and-drags while visible.
  *  - Physical knob turn (updateRotary) or other hard keys hide cursor immediately.
+ *
+ * The cursor has exactly one visual: the native QNX Screen overlay (displayable 97 in
+ * main context 78, hook/touch_cursor/cursor_overlay.c).  There is no Java-drawn
+ * fallback.  Whenever the pad is not in Cursor mode (MMI CarPlay settings, "Touchpad
+ * Mode") or the native overlay is not ready, every pad event is handed back to the
+ * stock path, which ends in TouchpadController's DPAD focus movement.
  */
 public final class CursorPad implements PadGestures.Output, Runnable {
     private static final long IDLE_FADE_START_MS = 2100L;
@@ -28,7 +34,6 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private static CursorPad current;
     private final IFrameworkAccess fw;
     private final DSICarplaySafe destination;
-    private final CarPlayCursorRing ring = new CarPlayCursorRing();
     private final PadGestures gestures;
     private final HMIService hmi;
     private final PinchTransport pinch = PinchTransport.get();
@@ -36,24 +41,11 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private final int ox, oy;
     private boolean captured, visible, scheduled, failed, moving;
     private int targetsSeq;
-    private long lastInput, lastPaint;
+    private long lastInput;
     private Runnable pendingClickUp;
     private int clickX, clickY;
-    private boolean paintQueued;
-    private final Runnable paint = new Runnable() {
-        public void run() {
-            synchronized (CursorPad.class) {
-                paintQueued = false;
-                if (current != CursorPad.this || !visible) return;
-                try {
-                    Screen screen = foreground();
-                    if (screen != null) visible = draw(screen, 1.0F);
-                    else { gestures.cancel(); finishClick(); visible = false; hideVisual(); }
-                } catch (RuntimeException e) { fail(e); }
-                catch (LinkageError e) { fail(e); }
-            }
-        }
-    };
+    /** Last logged input owner: 0 = not logged yet, 1 = cursor, 2 = DPAD. */
+    private int loggedOwner;
 
     private CursorPad(IFrameworkAccess f, ITerminalModeConfiguration c, DSICarplaySafe d) {
         fw = f; hmi = f.getHMIService(); destination = d;
@@ -61,6 +53,40 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         gestures = new PadGestures(c.getWindowResolutionX(), c.getWindowResolutionY(),
             c.getTouchPadResolutionX(), c.isRightHandDrive(), this);
         gestures.setCvMagnetEnabled(CarPlaySettingsUi.isCursorMagnetEnabled());
+    }
+
+    /**
+     * True while the pad drives the cursor: Cursor mode is selected and the native overlay
+     * is composited (EVT_CURSOR_READY=1).  False hands the pad to the stock DPAD path.
+     */
+    private boolean cursorUsable() {
+        boolean cursorMode = CarPlaySettingsUi.isTouchpadCursorMode();
+        boolean usable = cursorMode && nativeCursor.available();
+        int owner = usable ? 1 : 2;
+        if (owner != loggedOwner) {
+            loggedOwner = owner;
+            Log.i("CursorPad", usable ? "Touchpad input: cursor"
+                : cursorMode ? "Touchpad input: DPAD (native cursor overlay not ready)"
+                : "Touchpad input: DPAD (selected in settings)");
+        }
+        return usable;
+    }
+
+    /** Drop the cursor and any touch it holds; the next pad event goes to the stock path. */
+    private void release() {
+        visible = false;
+        finishClick();
+        gestures.cancel();
+        hideVisual();
+    }
+
+    /** Live toggle from MMI CarPlay Settings ("Touchpad Mode": Cursor / D-pad). */
+    public static synchronized void touchpadModeChanged() {
+        CursorPad pad = current;
+        if (pad == null || pad.failed || pad.cursorUsable()) return;
+        try { pad.release(); }
+        catch (RuntimeException e) { pad.fail(e); }
+        catch (LinkageError e) { pad.fail(e); }
     }
 
     /** Live toggle from MMI CarPlay Settings ("Cursor Snapping"). */
@@ -125,7 +151,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             } catch (RuntimeException e) {
                 Log.w("CursorPad", "Touch release during knob takeover: " + e);
             } catch (LinkageError e) {
-                Log.w("CursorPad", "Ring hide during knob takeover: " + e);
+                Log.w("CursorPad", "Cursor hide during knob takeover: " + e);
             }
         }
     }
@@ -142,6 +168,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         try {
             if (pressed) {
                 if (!pad.visible) return false;
+                if (!pad.cursorUsable()) { pad.release(); return false; }
                 Screen screen = pad.foreground();
                 if (screen == null) {
                     pad.gestures.cancel(); pad.finishClick(); pad.visible = false; pad.hideVisual();
@@ -149,7 +176,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 }
                 if (!pad.gestures.knobDown()) return false;
                 pad.lastInput = pad.fw.getMonotonicTime();
-                pad.visible = pad.draw(screen, 1.0F);
+                pad.visible = pad.draw(1.0F);
                 pad.schedule();
                 return true;
             } else {
@@ -157,7 +184,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 pad.gestures.knobUp();
                 pad.lastInput = pad.fw.getMonotonicTime();
                 Screen screen = pad.foreground();
-                if (screen != null && pad.visible) pad.visible = pad.draw(screen, 1.0F);
+                if (screen != null && pad.visible) pad.visible = pad.draw(1.0F);
                 else { pad.visible = false; pad.hideVisual(); }
                 pad.schedule();
                 return true;
@@ -237,22 +264,15 @@ public final class CursorPad implements PadGestures.Output, Runnable {
 
     private void hideVisual() {
         nativeCursor.hide();
-        ring.clear();
     }
 
-    private boolean draw(Screen screen, float opacity) {
-        lastPaint = fw.getMonotonicTime();
+    /** Shows the native cursor.  False = it is not on screen, so the caller must not own the pad. */
+    private boolean draw(float opacity) {
+        if (!cursorUsable()) return false;
         moving = CarPlayApp.cursorVehicleMoving();
         targetsSeq = nativeCursor.syncTargets(gestures, targetsSeq);
-        int cx = ox + gestures.x();
-        int cy = oy + gestures.y();
-        if (nativeCursor.available()
-                && nativeCursor.show(cx, cy, moving, gestures.knobHeld(), opacity,
-                    gestures.magnetWidth(), gestures.magnetHeight())) {
-            ring.clear();
-            return true;
-        }
-        return ring.draw(screen, cx, cy, moving, gestures.knobHeld(), opacity);
+        return nativeCursor.show(ox + gestures.x(), oy + gestures.y(), moving, gestures.knobHeld(),
+            opacity, gestures.magnetWidth(), gestures.magnetHeight());
     }
 
     public void run() {
@@ -266,8 +286,8 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 if (current == this && gestures.touching() && !gestures.knobHeld() && elapsed > 3000L)
                     gestures.cancel();
                 long idle = (gestures.touching() || gestures.knobHeld()) ? 0L : elapsed;
-                if (screen == null || idle >= IDLE_HIDE_MS) {
-                    if (current == this) gestures.cancel();
+                if (screen == null || idle >= IDLE_HIDE_MS || !cursorUsable()) {
+                    if (current == this) { finishClick(); gestures.cancel(); }
                     visible = false; hideVisual();
                 } else {
                     pinch.renew();
@@ -275,7 +295,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                         float alpha = idle > IDLE_FADE_START_MS
                             ? Math.min(1.0F, (IDLE_HIDE_MS - idle) / (float)(IDLE_HIDE_MS - IDLE_FADE_START_MS))
                             : 1.0F;
-                        draw(screen, alpha);
+                        draw(alpha);
                     }
                     schedule();
                 }
@@ -308,6 +328,12 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 : phase == 2 ? TouchEvent.TOUCH_PAD_RELEASED : TouchEvent.TOUCH_PAD_MOVED_ABS)) return false;
         try {
             if (pad.failed) return false;
+            if (!pad.cursorUsable()) {
+                /* DPAD mode, or no composited native cursor: stock owns the pad.  Only the
+                 * rest of a gesture the cursor already captured is swallowed. */
+                if (owned || pad.visible) pad.release();
+                return owned;
+            }
             Screen screen = pad.foreground();
             if (screen == null || event.isConsumed()) {
                 pad.gestures.cancel(); pad.finishClick(); pad.visible = false; pad.hideVisual();
@@ -318,14 +344,14 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 long now = pad.fw.getMonotonicTime();
                 if (!event.isPalm() && pad.gestures.hardwareTap(now)) {
                     pad.lastInput = now;
-                    pad.visible = pad.draw(screen, 1.0F);
+                    pad.visible = pad.draw(1.0F);
                     pad.schedule();
                 }
                 return true;
             }
             if (phase == 0) {
                 if (event.isPalm()) { pad.gestures.cancel(); return owned; }
-                if (!owned && event.getFingerCount() == 1 && !pad.draw(screen, 1.0F)) return false;
+                if (!owned && event.getFingerCount() == 1 && !pad.draw(1.0F)) return false;
                 pad.captured = true;
             } else if (!pad.captured) return false;
             pad.lastInput = pad.fw.getMonotonicTime();
@@ -336,18 +362,9 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 pad.visible = false;
             } else if (phase != 2 && pad.gestures.touching()) {
                 pad.visible = true;
-                if (phase == 1 && event.getFingerCount() == 1) {
-                    if (pad.nativeCursor.available()) {
-                        /* Native QNX Screen overlay moves via C2D (<0.5 ms); bypass Java EAL 16 ms throttle. */
-                        pad.visible = pad.draw(screen, 1.0F);
-                    } else if (!pad.paintQueued) {
-                        long delay = 16L - (pad.lastInput - pad.lastPaint);
-                        if (delay <= 0) pad.visible = pad.draw(screen, 1.0F);
-                        else {
-                            pad.paintQueued = true;
-                            pad.hmi.getEventDispatcher().postEvent(new RunnableEvent(pad.paint), delay);
-                        }
-                    }
+                if (phase == 1 && event.getFingerCount() == 1 && !pad.draw(1.0F)) {
+                    /* The overlay went away mid-gesture: never steer an invisible cursor. */
+                    pad.release();
                 }
             }
             pad.schedule();
