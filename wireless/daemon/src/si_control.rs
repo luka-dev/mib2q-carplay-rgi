@@ -27,12 +27,16 @@ struct Reply {
     state: i32,
     active_device: u32,
     child: u32,
-    /// Word 60: bit 0 phone present, bit 1 wired CarPlay active, bits 8..31
-    /// SI's wired-release counter. An SI without the counter sends zero.
+    /// Word 60: bit 0 phone present, bit 1 wired CarPlay active, bits 2..7
+    /// manual-connect counter from HMI taps, bits 8..31 SI's wired-release
+    /// counter. An SI without the counters sends zero.
     wired_active: bool,
+    manual_connect: u32,
     wired_release: u32,
 }
 const WIRED_ACTIVE: u32 = 2;
+const MANUAL_CONNECT_SHIFT: u32 = 2;
+const MANUAL_CONNECT_MASK: u32 = 0x3F;
 fn word(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
@@ -103,19 +107,22 @@ fn decode(bytes: &[u8; SIZE], operation: u8, request: u32) -> io::Result<Reply> 
         active_device: word(bytes, 52),
         child: word(bytes, 56),
         wired_active: word(bytes, 60) & WIRED_ACTIVE != 0,
+        manual_connect: (word(bytes, 60) >> MANUAL_CONNECT_SHIFT) & MANUAL_CONNECT_MASK,
         wired_release: word(bytes, 60) >> 8,
     })
 }
 
-/// Edge detector over SI's wired-release counter. The counter belongs to one
-/// SI epoch: the first reply of an epoch is only a baseline, so neither a
-/// daemon start nor an SI restart is mistaken for a USB unplug.
+/// Edge detector over SI's wired-release and manual-connect counters. Both
+/// belong to one SI epoch: the first reply of an epoch is only a baseline, so
+/// neither a daemon start nor an SI restart triggers a spurious edge.
 #[derive(Debug, Default)]
 struct WiredWatch {
     epoch: u64,
     counter: u32,
     wired_active: bool,
     pending: Option<u32>,
+    manual_counter: u32,
+    manual_pending: Option<u32>,
 }
 impl WiredWatch {
     fn observe(&mut self, reply: &Reply) {
@@ -124,9 +131,17 @@ impl WiredWatch {
             self.epoch = reply.epoch;
             self.counter = reply.wired_release;
             self.pending = None;
-        } else if self.counter != reply.wired_release {
-            self.counter = reply.wired_release;
-            self.pending = Some(reply.wired_release);
+            self.manual_counter = reply.manual_connect;
+            self.manual_pending = None;
+        } else {
+            if self.counter != reply.wired_release {
+                self.counter = reply.wired_release;
+                self.pending = Some(reply.wired_release);
+            }
+            if self.manual_counter != reply.manual_connect {
+                self.manual_counter = reply.manual_connect;
+                self.manual_pending = Some(reply.manual_connect);
+            }
         }
     }
 }
@@ -608,6 +623,15 @@ impl ReceiverControl for SiReceiverControl {
         );
         Some(release)
     }
+    fn take_manual_connect(&mut self) -> Option<u32> {
+        let mut wired = self.client.wired.lock().ok()?;
+        let seq = wired.manual_pending.take()?;
+        eprintln!(
+            "[si-control] manual HMI connect requested (SI seq #{seq}, epoch {:x})",
+            wired.epoch
+        );
+        Some(seq)
+    }
     fn wired_active(&self) -> bool {
         self.client
             .wired
@@ -766,6 +790,12 @@ impl ReceiverControl for ConfiguredReceiverControl {
         match self {
             Self::Standalone(c) => c.take_wired_release(),
             Self::Si(c) => c.take_wired_release(),
+        }
+    }
+    fn take_manual_connect(&mut self) -> Option<u32> {
+        match self {
+            Self::Standalone(c) => c.take_manual_connect(),
+            Self::Si(c) => c.take_manual_connect(),
         }
     }
     fn wired_active(&self) -> bool {

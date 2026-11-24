@@ -271,8 +271,27 @@ int main(int argc, char **argv)
     int status = wireless ? claim_wireless(priority_fd, owner_fd)
                           : claim_wired(priority_fd, owner_fd);
     if (status != 0) {
-        if (status != EXIT_DEFERRED)
+        if (status == EXIT_DEFERRED) {
+            pid_t owner_pid = lock_holder(owner_fd);
+            pid_t prio_pid = lock_holder(priority_fd);
+            fprintf(stderr, "dio_owner_exec: deferred mode=%s owner_pid=%ld priority_pid=%ld\n",
+                    argv[1], (long)owner_pid, (long)prio_pid);
+            const char *wlog = getenv("WLOG");
+#ifdef __QNX__
+            if (!wlog || !*wlog)
+                wlog = "/tmp/carplay_wrapper.log";
+#endif
+            if (wlog && *wlog) {
+                FILE *f = fopen(wlog, "a");
+                if (f) {
+                    fprintf(f, "[dio_owner_exec] deferred mode=%s owner_pid=%ld priority_pid=%ld\n",
+                            argv[1], (long)owner_pid, (long)prio_pid);
+                    fclose(f);
+                }
+            }
+        } else {
             fprintf(stderr, "dio_owner_exec: claim failed mode=%s errno=%d\n", argv[1], errno);
+        }
         return status == EXIT_DEFERRED ? EXIT_DEFERRED : EXIT_OWNER_FAILURE;
     }
     if (setenv("MHI2Q_DIO_OWNER_CLAIMED", "1", 1) != 0 ||

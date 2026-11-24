@@ -260,6 +260,24 @@ impl LostLinkRecovery {
         true
     }
 
+    /// Explicit HMI tap in Audi Smartphone Interface: immediately arm a fresh
+    /// bounded discovery (0 ms delay, bypassing `uap0` cooldown and `watching`
+    /// exhaustion) unless an SI admission is already in flight.
+    pub fn arm_manual_connect_peers(&mut self, peers: Vec<PeerIdentity>, now: u64) -> bool {
+        if self.starting || peers.is_empty() {
+            return false;
+        }
+        self.peers = peers;
+        self.armed = true;
+        self.cold_start = true;
+        self.probing = false;
+        self.starting = false;
+        self.watching = true;
+        self.attempts = 0;
+        self.due = now;
+        true
+    }
+
     pub fn arm_after_media_end(&mut self, now: u64) -> bool {
         if self.peers.is_empty() {
             return false;
@@ -560,6 +578,48 @@ pub fn wired_release_peer(path: &Path, remembered: Option<&PeerIdentity>) -> Opt
     wired_release_peers(path, remembered).into_iter().next()
 }
 
+/// Peers eligible for an explicit manual HMI connect tap. Respects global
+/// `wireless=0` disable, but allows connecting even when `auto=0` or a
+/// prior refusal was just cleared by the manual tap.
+pub fn manual_connect_peers(
+    path: &Path,
+    remembered: Option<&PeerIdentity>,
+) -> Vec<PeerIdentity> {
+    let policy = read_policy(path).unwrap_or_default();
+    if !policy.wireless {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut push_key = |key: &str| {
+        let Some(bytes) = key
+            .strip_prefix("bt:")
+            .and_then(|hex| crate::wifi_ie::parse_mac(hex).ok())
+        else {
+            return;
+        };
+        if bytes == [0; 6] || bytes == [0xFF; 6] || out.iter().any(|p: &PeerIdentity| p.key == key) {
+            return;
+        }
+        let name = remembered
+            .filter(|p| p.key == key)
+            .map_or_else(|| "iPhone".to_string(), |p| p.name.clone());
+        out.push(PeerIdentity {
+            key: key.to_string(),
+            name,
+        });
+    };
+    if let Some(lu) = &policy.last_used {
+        push_key(lu);
+    }
+    for key in &policy.known {
+        push_key(key);
+    }
+    if let Some(rem) = remembered {
+        push_key(&rem.key);
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectRetryAction {
     None,
@@ -799,6 +859,23 @@ impl Recovery {
     pub fn wired_released(&mut self, generation: u32, available: bool) -> Option<Vec<u8>> {
         if self.generation != Some(generation)
             || !matches!(self.stage, Stage::AwaitPeer | Stage::Blocked)
+            || !available
+        {
+            return None;
+        }
+        let reply = self.template.clone()?;
+        self.stage = Stage::Starting;
+        self.probing = false;
+        self.connect_attempts = 0;
+        self.busy_retries = 0;
+        self.bound_reply = None;
+        Some(reply)
+    }
+    /// Explicit HMI tap in Audi Smartphone Interface: re-admit a waiting,
+    /// blocked, or previously policy-denied live RFCOMM link immediately.
+    pub fn manual_connect(&mut self, generation: u32, available: bool) -> Option<Vec<u8>> {
+        if self.generation != Some(generation)
+            || !matches!(self.stage, Stage::AwaitPeer | Stage::Blocked | Stage::Denied)
             || !available
         {
             return None;

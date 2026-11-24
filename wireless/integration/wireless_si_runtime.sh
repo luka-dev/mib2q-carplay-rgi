@@ -5,6 +5,17 @@
 H=${H:-/mnt/app/root/hooks}
 export H
 unset LD_PRELOAD
+WLOG=${MHI2Q_CP_WIRELESS_LOG:-/tmp/carplay_wireless.log}
+if [ "$WLOG" != "-" ]; then
+    if [ -f "$WLOG" ]; then
+        WLOG_SZ=$(wc -c < "$WLOG" 2>/dev/null || echo 0)
+        if [ "${WLOG_SZ:-0}" -gt 262144 ] 2>/dev/null; then
+            mv -f "$WLOG" "${WLOG}.prev" 2>/dev/null || : > "$WLOG"
+        fi
+    fi
+    exec >> "$WLOG" 2>&1
+    echo "[wireless-si-runtime] start pid=$$ $(date 2>/dev/null || true)"
+fi
 IPL_CONFIG_DIR=${IPL_CONFIG_DIR:-/etc/eso/production}
 IPL_CONFIG_DIR_DIO_MANAGER=${IPL_CONFIG_DIR_DIO_MANAGER:-$IPL_CONFIG_DIR}
 LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-/mnt/app/root/lib-target:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/lib/dll:/mnt/app/armle/usr/lib}

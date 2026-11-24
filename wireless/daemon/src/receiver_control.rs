@@ -63,6 +63,11 @@ pub trait ReceiverControl {
     fn take_wired_release(&mut self) -> Option<u32> {
         None
     }
+    /// SI's manual-connect counter, incremented when the user taps a wireless
+    /// phone in Audi Smartphone Interface while idle.
+    fn take_manual_connect(&mut self) -> Option<u32> {
+        None
+    }
     /// True while SI reports an active wired CarPlay session. Used to suppress
     /// wireless DNS-SD probes during USB preemption until wired releases.
     fn wired_active(&self) -> bool {
@@ -504,6 +509,7 @@ pub struct ReceiverWorker {
     thread: Option<JoinHandle<()>>,
     phases: Receiver<(u32, ReceiverPhase)>,
     wired_releases: Receiver<u32>,
+    manual_connects: Receiver<u32>,
 }
 
 impl ReceiverWorker {
@@ -518,6 +524,7 @@ impl ReceiverWorker {
         let (results, replies) = mpsc::channel();
         let (phase_tx, phases) = mpsc::channel();
         let (wired_tx, wired_releases) = mpsc::channel();
+        let (manual_tx, manual_connects) = mpsc::channel();
         let thread = thread::spawn(move || {
             const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -598,6 +605,9 @@ impl ReceiverWorker {
                     if let Some(release) = lease.control.take_wired_release() {
                         let _ = wired_tx.send(release);
                     }
+                    if let Some(seq) = lease.control.take_manual_connect() {
+                        let _ = manual_tx.send(seq);
+                    }
                     polled = std::time::Instant::now();
                 }
                 let command = match requests.recv_timeout(
@@ -661,6 +671,7 @@ impl ReceiverWorker {
             thread: Some(thread),
             phases,
             wired_releases,
+            manual_connects,
         }
     }
 
@@ -716,6 +727,9 @@ impl ReceiverWorker {
     }
     pub fn try_wired_release(&self) -> Option<u32> {
         self.wired_releases.try_recv().ok()
+    }
+    pub fn try_manual_connect(&self) -> Option<u32> {
+        self.manual_connects.try_recv().ok()
     }
     pub fn is_wired_active(&self) -> bool {
         self.wired_active.load(Ordering::Acquire)
@@ -776,10 +790,10 @@ mod tests {
     fn semantic_outgoing_discards_old_child_even_on_same_link_generation() {
         let (commands,_)=mpsc::channel();let (metadata,_)=mpsc::sync_channel(1);
         let (semantic,_)=mpsc::sync_channel(1);let (tx,outgoing)=mpsc::sync_channel(4);
-        let (_,results)=mpsc::channel();let (_,phases)=mpsc::channel();let (_,wired_releases)=mpsc::channel();
+        let (_,results)=mpsc::channel();let (_,phases)=mpsc::channel();let (_,wired_releases)=mpsc::channel();let (_,manual_connects)=mpsc::channel();
         let worker=ReceiverWorker{commands,metadata,semantic,outgoing,
             delivery_epoch:Arc::new(AtomicU32::new(3)),wired_active:Arc::new(AtomicBool::new(false)),
-            results,phases,wired_releases,thread:None};
+            results,phases,wired_releases,manual_connects,thread:None};
         tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
         assert_eq!(worker.try_outgoing(),Some((7,vec![2])));
         tx.send((7,3,vec![3])).unwrap();worker.delivery_epoch.store(4,Ordering::Release);

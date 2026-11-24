@@ -35,11 +35,14 @@ struct si_request {
 };
 /* Reply word 60 is shared, so the 192-byte SIR2 frame keeps its size, its
  * version and every zero-checked byte: bit 0 phone present, bit 1 a wired
- * CarPlay session currently owns SI, bits 8..31 the wired-release counter.
- * A daemon that predates the counter never read this word; an SI that
- * predates it sends 0 or 1, which reads as "no release ever". */
+ * CarPlay session currently owns SI, bits 2..7 manual-connect counter from
+ * HMI connectDevice taps, bits 8..31 the wired-release counter.
+ * A daemon that predates the counters never read those bits; an SI that
+ * predates them sends 0, which reads as "no release / no manual connect". */
 #define SI_REPLY_PRESENT       0x01u
 #define SI_REPLY_WIRED_ACTIVE  0x02u
+#define SI_REPLY_MANUAL_SHIFT  2u
+#define SI_MANUAL_CONNECT_MASK 0x3Fu
 #define SI_REPLY_RELEASE_SHIFT 8u
 #define SI_WIRED_RELEASE_MASK  0x00FFFFFFu
 struct si_reply {
@@ -51,6 +54,9 @@ struct si_reply {
     /* Counts wired CarPlay sessions that SI has fully released (native
      * context idle and the wired DIO child gone) in this SI epoch. */
     uint32_t wired_release, wired_active;
+    /* Incremented whenever HMI clicks a wireless phone in SI while no
+     * wireless admission is active, waking wireless-daemon immediately. */
+    uint32_t manual_connect;
 };
 int si_wire_decode(const unsigned char frame[SI_WIRE_SIZE], struct si_request *out);
 void si_wire_reply(const struct si_reply *reply, unsigned char frame[SI_WIRE_SIZE]);

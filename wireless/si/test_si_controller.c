@@ -215,9 +215,47 @@ static void wired_release(void) {
     init(&m); assert(!snapshot(&m).wired_release);
     puts("SI wired release: once per wired session after child exit, no wireless binding needed, SIR2 v2 frame unchanged PASS");
 }
+static void manual_connect_wakeup(void) {
+    struct mock m; init(&m);
+    /* Upsert a phone, disable auto_connect, record refusal, then tap in HMI. */
+    struct si_request add=request(SI_UPSERT_PHONE);
+    struct si_reply r=execute(&m,&add);
+    assert(r.result==SI_OK && r.device_id==100 && r.manual_connect==0);
+    struct si_request pol=request(SI_SET_POLICY);
+    pol.flags=SI_POL_WIRELESS|SI_POL_USB; /* auto_connect=0 */
+    assert(execute(&m,&pol).result==SI_OK);
+    struct si_request ref=request(SI_RECORD_REFUSAL);
+    assert(execute(&m,&ref).result==SI_OK);
+    /* Automatic activate is denied while auto_connect=0 / refused. */
+    struct si_request act=request(SI_ACTIVATE);
+    assert(execute(&m,&act).result==SI_DENIED);
+    /* HMI tap calls si_control_manual_connect(100): bumps word-60 bits 2..7,
+     * clears refusal, and grants a 30s manual admission window! */
+    si_control_manual_connect(100);
+    r=snapshot(&m);
+    assert(r.manual_connect==1);
+    unsigned char frame[SI_WIRE_SIZE];
+    si_wire_reply(&r,frame);
+    assert(((get32(frame+60)>>SI_REPLY_MANUAL_SHIFT)&SI_MANUAL_CONNECT_MASK)==1u);
+    assert((get32(frame+60)&SI_REPLY_WIRED_ACTIVE)==0u);
+    assert((get32(frame+60)>>SI_REPLY_RELEASE_SHIFT)==0u);
+    for(unsigned i=24;i<32;++i) assert(!frame[i]);
+    for(unsigned i=64;i<SI_WIRE_SIZE;++i) assert(!frame[i]);
+    /* Daemon's follow-up SI_ACTIVATE (without SI_FLAG_MANUAL) succeeds within 30s! */
+    act=request(SI_ACTIVATE);
+    r=execute(&m,&act);
+    assert(r.result==SI_OK && r.session_generation==1 && m.starts==1);
+    /* If wireless is globally disabled, manual tap does NOT bump counter. */
+    pol=request(SI_SET_POLICY); pol.flags=SI_POL_USB; /* wireless=0 */
+    assert(execute(&m,&pol).result==SI_OK);
+    si_control_manual_connect(100);
+    assert(snapshot(&m).manual_connect==1);
+    puts("SI manual connect wakeup: word60 bits 2..7, refusal clear, 30s manual window, wireless=0 gate PASS");
+}
 int main(void) {
     child_state_lifetime();
     wired_release();
+    manual_connect_wakeup();
     parser(); struct mock m; init(&m);
     struct si_request add=request(SI_UPSERT_PHONE); struct si_reply result; unsigned slot;
     assert(si_control_submit(&add,&slot,&result)==1);

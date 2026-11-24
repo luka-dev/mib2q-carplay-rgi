@@ -23,6 +23,8 @@ static struct {
     uint32_t generation, active, wired_pending, wired_app, handover_pending, daemon_epoch;
     /* Wired CarPlay ownership as observed on the controller thread. */
     uint32_t wired_device, wired_child, wired_release;
+    uint32_t manual_connect;
+    uint64_t manual_connect_until_ms;
     int wired_draining;
     uint64_t wired_drain_since_ms;
     int had_session;
@@ -66,6 +68,7 @@ static void fill(struct si_reply *r, struct phone *p) {
     r->si_epoch=control.epoch; r->app=control.native.app;
     r->app_state=control.native.state; r->active_device=control.native.device;
     r->wired_release=control.wired_release;
+    r->manual_connect=control.manual_connect;
     r->wired_active=(control.wired_pending!=0) || (control.wired_device!=0) ||
         (control.native.app!=-1 && !phone_by_id(control.native.device));
     if (p) {
@@ -349,7 +352,10 @@ void si_control_execute(unsigned slot, void *ctx) {
     if (result==SI_OK && p && r.operation!=SI_UPSERT_PHONE) p->seen_ms=now_ms();
     uint32_t id=p?p->id:0;
     uint32_t handover_cancel=0;
-    int manual = (r.flags & SI_FLAG_MANUAL) != 0;
+    uint64_t activate_now=now_ms();
+    int manual_window = control.manual_connect_until_ms && activate_now &&
+        activate_now <= control.manual_connect_until_ms;
+    int manual = ((r.flags & SI_FLAG_MANUAL) != 0) || manual_window;
     if (result==SI_OK && r.operation==SI_ACTIVATE) {
         if (!p->present || p->removing || control.wired_pending || control.wired_draining) result=SI_UNAVAILABLE;
         else if (!control.policy.wireless_enabled) result=SI_DENIED;
@@ -362,13 +368,14 @@ void si_control_execute(unsigned slot, void *ctx) {
              * - Manual switch between two Wireless phones runs clean serial handover. */
             if (manual && control.active && control.active!=id && phone_by_id(control.active)) {
                 si_policy_clear_refusal(&control.policy, p->key);
+                control.manual_connect_until_ms = 0;
                 control.handover_pending = id;
                 handover_cancel = control.active;
             } else {
                 result=SI_BUSY;
             }
         } else if (!manual && si_policy_should_defer_for_last_used(&control.policy, p->key,
-                                                                   control.first_seen_ms, now_ms(),
+                                                                   control.first_seen_ms, activate_now,
                                                                    control.had_session)) {
             /* Cold-start preference: let last_used phone connect first during grace window. */
             result=SI_BUSY;
@@ -377,7 +384,10 @@ void si_control_execute(unsigned slot, void *ctx) {
         } else if (r.session_generation) result=SI_STALE;
         else if (control.generation==UINT32_MAX) result=SI_UNAVAILABLE;
         else {
-            if (manual) si_policy_clear_refusal(&control.policy, p->key);
+            if (manual) {
+                si_policy_clear_refusal(&control.policy, p->key);
+                control.manual_connect_until_ms = 0;
+            }
             p->session=++control.generation; p->media_cancelled=0; control.active=id;
         }
     }
@@ -449,6 +459,17 @@ int si_control_prepare(uint32_t id) {
     int yes=p && p->present && !p->removing && !control.wired_pending &&
         now_ms()-p->seen_ms<30000 && control.active==id && p->session;
     pthread_mutex_unlock(&lock); return yes;
+}
+void si_control_manual_connect(uint32_t id) {
+    pthread_mutex_lock(&lock);
+    if (control.policy.wireless_enabled && !control.wired_pending && !control.wired_draining) {
+        struct phone *p=phone_by_id(id);
+        if (p) si_policy_clear_refusal(&control.policy, p->key);
+        control.manual_connect=(control.manual_connect+1u)&SI_MANUAL_CONNECT_MASK;
+        uint64_t t=now_ms();
+        control.manual_connect_until_ms=t ? t+30000ULL : 0;
+    }
+    pthread_mutex_unlock(&lock);
 }
 int si_control_before_connect(void *ctx, uint32_t device, uint32_t app) {
     si_control_tick(ctx);

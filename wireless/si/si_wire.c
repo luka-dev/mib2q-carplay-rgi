@@ -61,5 +61,6 @@ void si_wire_reply(const struct si_reply *r, unsigned char f[SI_WIRE_SIZE]) {
     put32(f+44,(uint32_t)r->app); put32(f+48,(uint32_t)r->app_state);
     put32(f+52,r->active_device); put32(f+56,r->child_pid);
     put32(f+60,(r->present?SI_REPLY_PRESENT:0u)|(r->wired_active?SI_REPLY_WIRED_ACTIVE:0u)|
+               ((r->manual_connect&SI_MANUAL_CONNECT_MASK)<<SI_REPLY_MANUAL_SHIFT)|
                ((r->wired_release&SI_WIRED_RELEASE_MASK)<<SI_REPLY_RELEASE_SHIFT));
 }

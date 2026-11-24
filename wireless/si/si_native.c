@@ -184,9 +184,15 @@ int32_t si_native_connect(void *controller, uint32_t device, uint32_t app) {
     struct si_native_context ctx={(uint32_t)(uintptr_t)controller,get(controller,0xcc4)};
     void *dp=data(&ctx), *r=find(dp,device);
     /* Discovery alone cannot launch a receiver. The bootstrap must first
-     * admit this authenticated peer with ACTIVATE; ignore premature HMI
-     * auto-connect requests without creating a stock FSM context. */
-    if (r && get(r,28)==2) return app!=0 || !si_control_prepare(device);
+     * admit this authenticated peer with ACTIVATE; if the user explicitly
+     * taps a wireless device in HMI while idle, record a manual-connect
+     * wakeup so wireless-daemon immediately probes and admits it. */
+    if (r && get(r,28)==2) {
+        if (app!=0) return 1;
+        if (si_control_prepare(device)) return 0;
+        si_control_manual_connect(device);
+        return 1;
+    }
     if (!r || get(r,28)!=1 || app>3 ||
         !((int (*)(void *,uint32_t,uint32_t))(uintptr_t)0x16925c)(dp,app,device) ||
         !((int (*)(void *,uint32_t))(uintptr_t)0x169498)(dp,app) ||

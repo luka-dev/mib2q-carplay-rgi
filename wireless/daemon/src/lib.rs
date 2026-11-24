@@ -632,6 +632,55 @@ fn apply_wired_release(
     RecoveryAction::Nothing
 }
 
+/// User explicitly tapped a wireless phone in Audi Smartphone Interface while
+/// idle. Re-admit a live RFCOMM link immediately, or arm an immediate 0 ms
+/// DNS-SD probe for all known wireless peers (even if `auto=0` or `watching`).
+fn apply_manual_connect(
+    seq: u32,
+    rfcomm: Option<u32>,
+    available: bool,
+    recovery: &mut recovery::Recovery,
+    lost_link: &mut recovery::LostLinkRecovery,
+    policy_path: &std::path::Path,
+    now_ms: u64,
+) -> RecoveryAction {
+    if let Some(generation) = rfcomm {
+        return match recovery.manual_connect(generation, available) {
+            Some(reply) => {
+                eprintln!(
+                    "[wireless-recovery] manual connect #{seq}: re-admitting RFCOMM generation {generation}"
+                );
+                RecoveryAction::RfcommStart(generation, reply)
+            }
+            None => {
+                eprintln!(
+                    "[wireless-recovery] manual connect #{seq}: RFCOMM generation {generation} already active or unavailable"
+                );
+                RecoveryAction::Nothing
+            }
+        };
+    }
+    let peers = recovery::manual_connect_peers(policy_path, lost_link.peer());
+    if !peers.is_empty() {
+        let primary = peers[0].key.clone();
+        let count = peers.len();
+        if lost_link.arm_manual_connect_peers(peers, now_ms) {
+            eprintln!(
+                "[wireless-recovery] manual connect #{seq}: armed immediate DNS-SD probe ({count} peer(s), primary {primary})"
+            );
+        } else {
+            eprintln!(
+                "[wireless-recovery] manual connect #{seq}: SI admission already in flight"
+            );
+        }
+    } else {
+        eprintln!(
+            "[wireless-recovery] manual connect #{seq}: no eligible peer (wireless disabled or no known phone)"
+        );
+    }
+    RecoveryAction::Nothing
+}
+
 fn run_recovery_action(
     action: RecoveryAction,
     receiver: &receiver_control::ReceiverWorker,
@@ -694,9 +743,10 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
     if !cold_peers.is_empty() {
         lost_link.arm_cold_start_peers(cold_peers, time_ms());
     }
-    // A release that happened while no graft socket was being served is
+    // A release or manual tap that happened while no graft socket was served is
     // history; the cold-start arm above already covers this stream.
     while receiver.try_wired_release().is_some() {}
+    while receiver.try_manual_connect().is_some() {}
     #[cfg(target_os = "nto")]
     let mut connector = carplay_control::ConnectorSlot::default();
     let mut buf = [0u8; 4096];
@@ -915,6 +965,28 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
             if action != RecoveryAction::Nothing {
                 // The re-admission supersedes any same-peer probe in flight.
                 #[cfg(target_os = "nto")]
+                connector.reset();
+            }
+            run_recovery_action(action, receiver, &mut pending_starts)?;
+        }
+        while let Some(seq) = receiver.try_manual_connect() {
+            if receiver.is_wired_active() {
+                eprintln!(
+                    "[wireless-recovery] manual connect #{seq}: superseded by active wired session; ignoring"
+                );
+                continue;
+            }
+            let action = apply_manual_connect(
+                seq,
+                link.generation(),
+                available,
+                &mut recovery,
+                &mut lost_link,
+                &policy_path,
+                now_ms,
+            );
+            #[cfg(target_os = "nto")]
+            if action != RecoveryAction::Nothing || link.generation().is_none() {
                 connector.reset();
             }
             run_recovery_action(action, receiver, &mut pending_starts)?;
@@ -1601,6 +1673,19 @@ mod tests {
             apply_wired_release(2, Some(12), true, &mut recovery, &mut lost_link, &path, 40_000),
             RecoveryAction::Nothing
         );
+        // Manual HMI tap overrides Denied on live RFCOMM, and arms immediate 0ms probe when RFCOMM is absent even with auto=0!
+        assert_eq!(
+            apply_manual_connect(1, Some(12), true, &mut recovery, &mut lost_link, &path, 41_000),
+            RecoveryAction::RfcommStart(12, vec![0x43, 0x01])
+        );
+        std::fs::write(&path, "wireless=1\nauto=0\nlast_used=bt:06:05:04:03:02:01\ndenied=bt:06:05:04:03:02:01\n").unwrap();
+        assert_eq!(
+            apply_manual_connect(2, None, false, &mut recovery, &mut lost_link, &path, 50_000),
+            RecoveryAction::Nothing
+        );
+        let (mg, mpeers) = lost_link.probe_due_peers(50_000).unwrap();
+        assert!(lost_link.is_synthetic(mg));
+        assert_eq!(mpeers[0].key, "bt:06:05:04:03:02:01");
         let _ = std::fs::remove_file(&path);
     }
 }
