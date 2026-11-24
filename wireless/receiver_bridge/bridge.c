@@ -771,6 +771,11 @@ static void serve_client(int fd)
 #ifdef MHI2Q_BRIDGE_SI_TRANSPORT
                     if(active && active_generation==decoded.generation && metadata_length) {
                         int result=mhi2q_now_playing_submit(metadata,metadata_length);
+                        if(result>0) {
+                            /* Deliver 0x5001 to hook modules (coverart artwork-ID binding, audio NowPlaying). */
+                            int (*receive)(unsigned,const uint8_t *,size_t)=dlsym(RTLD_DEFAULT,"mhi2q_wireless_iap2_receive");
+                            if(receive)(void)receive(1,metadata,metadata_length);
+                        }
                         status=result<0?MHI2Q_RBR_BAD_REQUEST:result?MHI2Q_RBR_OK:MHI2Q_RBR_NOT_READY;
                     }
 #endif

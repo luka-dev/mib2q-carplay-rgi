@@ -16,7 +16,8 @@ class WirelessAudioCodec(unittest.TestCase):
                      '-fsanitize=address,undefined','-ffunction-sections','-fdata-sections',
                      '-I'+str(prefix/'include/opus'),'-L'+str(prefix/'lib'),
                      'tests/wireless_audio_concurrency_test.c','hook/wireless/audio_codec.c',
-                     'hook/wireless/audio_queue.c','hook/audio/aac_bridge.c',
+                     'hook/wireless/audio_queue.c','hook/wireless/mainhigh_control.c',
+                     'hook/audio/aac_bridge.c',
                      '-lopus','-lm','-o',str(binary)]
             if os.uname().sysname=='Darwin':command.append('-Wl,-dead_strip')
             else:command+=['-Wl,--gc-sections','-ldl']

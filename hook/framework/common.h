@@ -53,6 +53,16 @@ static inline int cp_dio_owner_is_wireless(void) {
     return mode && !strcmp(mode, "wireless");
 }
 
+/* In wireless owner mode, core wireless features (pairing, video/media,
+ * audio/MainHigh-102, AltScreen) are enabled by default unless explicitly
+ * disabled with "=0" for isolated tests or diagnostics. Wired mode is always 0. */
+static inline int cp_wireless_feature_enabled(const char *env_name) {
+    const char *flag;
+    if (!cp_dio_owner_is_wireless()) return 0;
+    flag = env_name ? getenv(env_name) : NULL;
+    return !(flag && !strcmp(flag, "0"));
+}
+
 /* Result codes */
 typedef enum {
     HOOK_OK = 0,

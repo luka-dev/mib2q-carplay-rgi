@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from hashlib import sha256
+import os
 from pathlib import Path
 import subprocess
 
@@ -12,7 +13,7 @@ import subprocess
 AUDI = Path(__file__).resolve().parents[4]
 REPO = Path(__file__).resolve().parents[2]
 OUT = REPO / "wireless/receiver_bridge/out"
-IMAGE = "qnx65-armv7-toolchain:latest"
+IMAGE = f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', '8.5')}"
 ARTIFACT = OUT / "libdio_receiver_bridge.offline.so"
 
 

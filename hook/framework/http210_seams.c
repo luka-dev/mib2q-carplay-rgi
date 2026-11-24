@@ -78,10 +78,8 @@ HOOK_EXPORT int HTTPServerCreate(void **out_server, const void *delegate)
     create_fn real = (create_fn)dlsym(RTLD_NEXT, "HTTPServerCreate");
     const uintptr_t *slots = delegate;
     uintptr_t copied[11];
-    const char *mode = getenv("MHI2Q_DIO_OWNER_MODE");
-    const char *enable = getenv("MHI2Q_CP_WIRELESS_PAIRING");
     if (!real) return kBadReferenceErr;
-    if (!mode || strcmp(mode, "wireless") || !enable || strcmp(enable, "1") ||
+    if (!cp_wireless_feature_enabled("MHI2Q_CP_WIRELESS_PAIRING") ||
         !slots || !cp210_matches((void *)real, (void *)slots[9])) return real(out_server, delegate);
     if (hook_framework_init() != HOOK_OK) return kBadReferenceErr;
     /* Module registration may have been denied by the build's VIN gate. */

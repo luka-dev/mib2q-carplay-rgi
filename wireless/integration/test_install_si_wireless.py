@@ -69,8 +69,6 @@ def build_mock_stage(stage: Path) -> tuple[dict[str, bytes], dict[str, bytes]]:
         "export MHI2Q_CP_RECEIVER=stock210\n"
         "export MHI2Q_CP_SOURCE_VERSION=210.81\n"
         "export MHI2Q_CP_AIRPLAY_PORT=5000\n"
-        "export MHI2Q_CP_WIRELESS_PAIRING=1\n"
-        "export MHI2Q_CP_WIRELESS_MEDIA=1\n"
         "export MHI2Q_CP_SI_CONTROL=/tmp/mhi2q_si_control.sock\n"
         "export MHI2Q_CP_WIRELESS_HOOK=/mnt/app/root/hooks/libcarplay_wireless_stock210.so\n"
         "export MHI2Q_CP_WIRELESS_APAC=/mnt/app/root/hooks/libcarplay_wireless_apac.so\n"

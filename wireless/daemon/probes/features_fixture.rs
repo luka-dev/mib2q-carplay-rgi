@@ -122,10 +122,16 @@ pub fn bus()->io::Result<()> {
                 if kind==0x20&&!lane&&text.contains("lg0_lane_count:n:1")&&text.contains("QNX Lane") {
                     lane=true;println!("[integrated-features] native lane guidance reached Java bus protocol peer PASS");
                 }
-                if kind==0x10&&!art&&text.contains("path:s:/var/app/icab/tmp/37/coverart.png") {
-                    let image=std::fs::read("/var/app/icab/tmp/37/coverart.png").unwrap_or_default();
-                    if image.starts_with(b"\x89PNG\r\n\x1a\n")&&image.get(16..24)==Some(&[0,0,1,0,0,0,1,0]) {
-                        art=true;println!("[integrated-features] artwork decoded 256x256 PNG and published over Java bus PASS");
+                if kind==0x10&&!art {
+                    if let Some(rest)=text.split("path:s:").nth(1) {
+                        let published=rest.split(['\n','\r']).next().unwrap_or("");
+                        if published.starts_with("/var/app/icab/tmp/37/coverart")&&published.ends_with(".png") {
+                            let image=std::fs::read(published).unwrap_or_default();
+                            let link=std::fs::read("/var/app/icab/tmp/37/coverart.png").unwrap_or_default();
+                            if image.starts_with(b"\x89PNG\r\n\x1a\n")&&image.get(16..24)==Some(&[0,0,1,0,0,0,1,0])&&link==image {
+                                art=true;println!("[integrated-features] artwork decoded 256x256 PNG and published over Java bus PASS");
+                            }
+                        }
                     }
                 }
                 buffered.drain(..16+length);

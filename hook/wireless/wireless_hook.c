@@ -35,11 +35,9 @@ static struct connection *find_connection(void *http, int fd)
 
 static void wireless_init(void)
 {
-    const char *mode = getenv("MHI2Q_DIO_OWNER_MODE");
-    const char *flag = getenv("MHI2Q_CP_WIRELESS_PAIRING");
     const char *directory = getenv("MHI2Q_CP_PAIRING_DIR");
     int err;
-    if (!mode || strcmp(mode, "wireless") || !flag || strcmp(flag, "1")) return;
+    if (!cp_wireless_feature_enabled("MHI2Q_CP_WIRELESS_PAIRING")) return;
     if (!directory) directory = "/mnt/persist/mhi2q-carplay/pairing";
     if (!strcmp(directory, "/mnt/persist/mhi2q-carplay/pairing")) {
         if (mkdir("/mnt/persist/mhi2q-carplay", 0700) != 0 && errno != EEXIST) {

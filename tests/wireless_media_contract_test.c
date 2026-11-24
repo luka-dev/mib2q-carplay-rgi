@@ -259,9 +259,16 @@ int run_media_contract_tests(void) {
         assert(cp_media_prepare((void *)i,(void *)(i+SESSIONS),&request,(void *)30)==0);
     assert(cp_media_prepare((void *)31,(void *)32,&request,(void *)33)==kStateErr);
 #ifdef MHI2Q_WIRELESS_ALT
+    /* Wireless mode enables media and AltScreen by default without extra flags;
+     * explicit "=0" disables them, and wired/unset mode keeps them disabled. */
+    unsetenv("MHI2Q_CP_WIRELESS_MEDIA");
+    unsetenv("MHI2Q_CP_WIRELESS_ALT");
+    unsetenv("MHI2Q_CP_WIRELESS_ALT_QEMU");
     setenv("MHI2Q_DIO_OWNER_MODE","wireless",1);
-    setenv("MHI2Q_CP_WIRELESS_MEDIA","1",1);
-    setenv("MHI2Q_CP_WIRELESS_ALT","1",1);
+    assert(cp_media_enabled() && cp_media_alt_available());
+    setenv("MHI2Q_CP_WIRELESS_ALT","0",1);
+    assert(!cp_media_alt_available());
+    unsetenv("MHI2Q_CP_WIRELESS_ALT");
     assert(cp_media_alt_available());
     reset();descriptions[0].type=111;
     assert(!cp_media_prepare((void *)1,(void *)2,&request,(void *)3));

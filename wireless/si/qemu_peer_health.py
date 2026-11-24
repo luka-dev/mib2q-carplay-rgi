@@ -37,7 +37,7 @@ def stage(work: Path, repo: Path, integrated: bool = False) -> tuple[str, dict]:
          '/src/tests/carplay_lab/qnx/independent_srp_qemu.c',
          *(['/src/altscreen_render/frame_io.c'] if integrated else []), '-lcrypto', '-lsocket'],
     ]
-    toolchain = 'qnx65-armv7-toolchain:' + os.environ.get('QNX_TOOLCHAIN_VARIANT', 'latest')
+    toolchain = 'qnx65-armv7-toolchain:' + os.environ.get('QNX_TOOLCHAIN_VARIANT', '8.5')
     for command in commands:
         subprocess.run(['docker', 'run', '--rm', '--platform=linux/amd64',
                         '-v', f'{repo}:/src', toolchain,

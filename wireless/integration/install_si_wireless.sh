@@ -100,8 +100,6 @@ check_config() {
         [ "${MHI2Q_CP_RECEIVER:-}" = stock210 ] &&
         [ "${MHI2Q_CP_SOURCE_VERSION:-}" = 210.81 ] &&
         [ "${MHI2Q_CP_AIRPLAY_PORT:-}" = 5000 ] &&
-        [ "${MHI2Q_CP_WIRELESS_PAIRING:-}" = 1 ] &&
-        [ "${MHI2Q_CP_WIRELESS_MEDIA:-}" = 1 ] &&
         [ "${MHI2Q_CP_SI_CONTROL:-}" = /tmp/mhi2q_si_control.sock ] &&
         [ "${MHI2Q_CP_WIRELESS_HOOK:-}" = /mnt/app/root/hooks/libcarplay_wireless_stock210.so ] &&
         [ "${MHI2Q_CP_WIRELESS_APAC:-}" = /mnt/app/root/hooks/libcarplay_wireless_apac.so ] &&

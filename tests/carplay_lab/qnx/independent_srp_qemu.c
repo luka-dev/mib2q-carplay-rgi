@@ -241,9 +241,10 @@ static int verify_srp(const struct tlv_value values[MAX_TLV_TYPES],
     SHA512_CTX hash;
     int slen, i, status = -1;
     if (!ctx || !g || !a || !A || !gx || !kgx || !base || !ux ||
-        !exponent || !S || values[2].length != 16 || values[3].length != N_BYTES ||
+        !exponent || !S || values[2].length != 16 ||
+        !values[3].length || values[3].length > N_BYTES ||
         !BN_hex2bn(&N, group_hex) || !BN_set_word(g, 5)) goto exit;
-    B = BN_bin2bn(values[3].data, N_BYTES, NULL);
+    B = BN_bin2bn(values[3].data, (int)values[3].length, NULL);
     if (!B || BN_is_zero(B) || BN_cmp(B, N) >= 0 ||
         !BN_mod_exp(A, g, a, N, ctx) || padded_bn(A, client_a) ||
         padded_bn(g, padded_g) || padded_bn(B, padded_b)) goto exit;
@@ -277,7 +278,7 @@ static int verify_srp(const struct tlv_value values[MAX_TLV_TYPES],
     SHA512_Update(&hash, hI, sizeof(hI));
     SHA512_Update(&hash, values[2].data, values[2].length);
     SHA512_Update(&hash, client_a, N_BYTES);
-    SHA512_Update(&hash, padded_b, N_BYTES);
+    SHA512_Update(&hash, values[3].data, values[3].length);
     SHA512_Update(&hash, shared, 64);
     SHA512_Final(proof, &hash);
     sha_parts(expected_server, client_a, N_BYTES, proof, 64, shared, 64);

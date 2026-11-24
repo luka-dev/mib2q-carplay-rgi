@@ -42,7 +42,7 @@ def extend(buildfile: str, work: Path, fw: Path, repo: Path, payloads: dict,
                '/src/wireless/si/si_qemu_hmi.c '
                '/src/wireless/si/si_qemu_network.c '
                + ('/src/wireless/si/si_qemu_audio.c ' if integrated else '') + '-lsocket')
-    toolchain = 'qnx65-armv7-toolchain:' + os.environ.get('QNX_TOOLCHAIN_VARIANT', 'latest')
+    toolchain = 'qnx65-armv7-toolchain:' + os.environ.get('QNX_TOOLCHAIN_VARIANT', '8.5')
     subprocess.run(['docker', 'run', '--rm', '--platform=linux/amd64',
                     '-v', f'{audi}:/audi', '-v', f'{repo}:/src',
                     toolchain, 'bash', '-c', command], check=True)
@@ -142,8 +142,9 @@ def extend(buildfile: str, work: Path, fw: Path, repo: Path, payloads: dict,
         buildfile += '[type=link] /var/app=/ramdisk/var/app\n'
         buildfile=buildfile.replace('    /proc/boot/mkdir -p /mnt/persist/pairing\n',
             '    /proc/boot/mkdir -p /mnt/persist/pairing /ramdisk/var/app/icab/tmp/37\n')
-    env = ('export MHI2Q_CP_WIRELESS_PAIRING=1 MHI2Q_CP_WIRELESS_MEDIA=1\n'
-           'export MHI2Q_CP_WIRELESS_ALT=1\n'
+    # Pairing, media and AltScreen are ON by default in wireless mode.
+    # This minimal QEMU IFS omits Cinemo AAC plugins and tests the PCM-only audio oracle.
+    env = ('export MHI2Q_CP_WIRELESS_AUDIO=0\n'
            'export MHI2Q_CP_PAIRING_DIR=/mnt/persist/pairing\n'
            'export MHI2Q_CP_MDNS_BINARY=/proc/boot/mdnsd\n')
     (work / 'wireless_carplay.env').write_text(env)

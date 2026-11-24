@@ -113,17 +113,18 @@ static void set_number(void *dict,const char *name,int64_t n)
 static void *stream_array(void *dict)
 { void *a=get(dict,"streams"); return a && cf.type(a)==cf.array_type()?a:NULL; }
 int cp_media_enabled(void)
-{ const char *s=getenv("MHI2Q_CP_WIRELESS_MEDIA"); return s && !strcmp(s,"1"); }
+{ return cp_wireless_feature_enabled("MHI2Q_CP_WIRELESS_MEDIA"); }
 int cp_media_available(void)
 { pthread_once(&cf_once,resolve_cf); return cp_media_enabled() && cf.ready; }
 #ifdef MHI2Q_WIRELESS_ALT
 int cp_media_alt_available(void)
 {
-    const char *flag=getenv("MHI2Q_CP_WIRELESS_ALT");
+    if (!cp_media_available()) return 0;
+    if (!cp_wireless_feature_enabled("MHI2Q_CP_WIRELESS_ALT")) return 0;
 #ifdef MHI2Q_WIRELESS_ALT_QEMU
-    if(!flag)flag=getenv("MHI2Q_CP_WIRELESS_ALT_QEMU");
+    if (!cp_wireless_feature_enabled("MHI2Q_CP_WIRELESS_ALT_QEMU")) return 0;
 #endif
-    return cp_dio_owner_is_wireless() && flag && !strcmp(flag,"1") && cp_media_available();
+    return 1;
 }
 #endif
 

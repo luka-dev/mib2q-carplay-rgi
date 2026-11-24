@@ -6,6 +6,7 @@ from __future__ import annotations
 from hashlib import sha256
 from pathlib import Path
 import argparse
+import os
 import shutil
 import struct
 import subprocess
@@ -15,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 AUDI = HERE.parents[3]
 OUT = HERE / "out"
-IMAGE = "qnx65-armv7-toolchain:latest"
+IMAGE = f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', '8.5')}"
 
 
 def report(path: Path) -> None:

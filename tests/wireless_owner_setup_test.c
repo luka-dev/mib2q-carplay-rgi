@@ -45,14 +45,20 @@ int main(int argc,char **argv) {
         else unsetenv("MHI2Q_DIO_OWNER_MODE");
         enabled=0;wireless_init();assert(!enabled && !store_calls);
     }
-    // Wireless initialization failure must still reject a flagged SETUP.
+    // Wireless initialization works by default without MHI2Q_CP_WIRELESS_PAIRING=1
+    // and still rejects a SETUP when pairing store open fails.
+    unsetenv("MHI2Q_CP_WIRELESS_PAIRING");
+    unsetenv("MHI2Q_CP_WIRELESS_MEDIA");
     setenv("MHI2Q_DIO_OWNER_MODE","wireless",1);
     setenv("MHI2Q_CP_PAIRING_DIR","/unused-test-store",1);
-    setenv("MHI2Q_CP_WIRELESS_MEDIA","1",1);
     memset(connections,0,sizeof(connections));wireless_init();
     assert(!enabled && store_calls==1);
     hook_setup_ctx_t failed={0};failed.session=&session_object;
     wireless_setup(&failed);assert(failed.result==-6709);
+    // Explicit "=0" opts out of wireless pairing init.
+    setenv("MHI2Q_CP_WIRELESS_PAIRING","0",1);
+    wireless_init();assert(!enabled && store_calls==1);
+    unsetenv("MHI2Q_CP_WIRELESS_PAIRING");
     puts("wireless owner SETUP: mode/flags/init/verification matrix and init failure PASS");
     return 0;
 }

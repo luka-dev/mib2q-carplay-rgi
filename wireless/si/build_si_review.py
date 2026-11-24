@@ -86,7 +86,7 @@ def main():
                 assert record['build']['payloads'][key]['sha256']==digest(path.read_bytes()), f'integrated payload differs: {key}'
             integrated.append((fault,work))
     run('docker','run','--rm','--platform=linux/amd64','-v',f'{ROOT}:/src',
-        '-w','/src','qnx65-armv7-toolchain:latest','arm-unknown-nto-qnx6.5.0eabi-gcc',
+        '-w','/src',f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', '8.5')}",'arm-unknown-nto-qnx6.5.0eabi-gcc',
         '-std=c99','-Wall','-Wextra','-Werror','wireless/si/si_control_client.c','wireless/si/si_wire.c',
         '-lsocket','-o','build/si-wireless-stage2/si_control_client')
     paths={

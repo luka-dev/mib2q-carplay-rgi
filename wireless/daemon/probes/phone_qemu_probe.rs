@@ -308,7 +308,7 @@ fn handle_csm(
                         persistent_id: None,
                         album_artist: None,
                         genre: None,
-                        artwork_ftid: None,
+                        artwork_ftid: features_fixture::enabled().then_some(129),
                     }),
                     playback_attributes: Some(PlaybackAttributes {
                         status: Some(PlaybackStatus::Paused),

@@ -15,9 +15,13 @@ Implemented here:
 - Pinned 210 ABI guard, at most eight connections, bounded pairing bodies,
   private SDK symbols, and no private CF object crossing into stock 210.
 
-Events and media adapters are implemented behind the additional development
-flag `MHI2Q_CP_WIRELESS_MEDIA=1`: events, screen 110 and 16-bit PCM 100/101,
-including microphone encryption. Without this flag, encrypted SETUP returns 461.
+Events, media (screen 110, AltScreen 111), compressed audio (MainHigh-102 AAC-LC
+and Opus voice 100/101), and 16-bit PCM fallback are all enabled by default in
+wireless owner mode (`MHI2Q_DIO_OWNER_MODE=wireless`). Individual subsystems can
+be disabled with `=0` (`MHI2Q_CP_WIRELESS_PAIRING=0`, `MHI2Q_CP_WIRELESS_MEDIA=0`,
+`MHI2Q_CP_WIRELESS_AUDIO=0`, `MHI2Q_CP_WIRELESS_ALT=0`) for isolated tests or
+diagnostics. Wired mode (`MHI2Q_DIO_OWNER_MODE=wired` or unset) never enables
+any wireless hook feature.
 Bonjour and `/info` now publish the persisted `pi` and supported capabilities.
 The stock210 bridge acknowledges readiness only after the hook, advertisement
 and listener agree; iAP2 StartSession uses that same identity.
@@ -47,8 +51,6 @@ Runtime configuration for the offline candidate:
 
 ```text
 MHI2Q_DIO_OWNER_MODE=wireless
-MHI2Q_CP_WIRELESS_PAIRING=1
-MHI2Q_CP_WIRELESS_MEDIA=1
 MHI2Q_CP_PAIRING_DIR=/mnt/persist/mhi2q-carplay/pairing
 ```
 

@@ -80,8 +80,8 @@ def main() -> None:
             "# Original AirPlay 210.81 + hook; port 5000. No libairplay replacement.")
         text=text.replace("export MHI2Q_CP_AIRPLAY_PORT=''", "export MHI2Q_CP_AIRPLAY_PORT=5000")
         text=text.replace("# The bundled AirPlay receiver reports sourceVersion 280.33.8.",
+            "# Pairing, video/media, audio (AAC/Opus/MainHigh-102) and AltScreen are ON by default in wireless mode.\n"
             "export MHI2Q_CP_RECEIVER=stock210\nexport MHI2Q_CP_SOURCE_VERSION=210.81\n"
-            "export MHI2Q_CP_WIRELESS_PAIRING=1\nexport MHI2Q_CP_WIRELESS_MEDIA=1\n"
             "export MHI2Q_CP_PAIRING_DIR=/mnt/persist/mhi2q-carplay/pairing\n"
             "export OWNER_FILE=/mnt/persist/.mhi2q_dio_generation")
         example.write_text(text)
@@ -91,7 +91,7 @@ def main() -> None:
     if args.si_owned:
         with example.open("a") as stream:
             stream.write("export MHI2Q_CP_SI_CONTROL=/tmp/mhi2q_si_control.sock\n")
-            stream.write("export MHI2Q_CP_WIRELESS_ALT=1\nexport IAP2_VEHICLE_STATUS=1\nexport IAP2_VEHICLE_SPEED=1\n")
+            stream.write("export IAP2_VEHICLE_STATUS=1\nexport IAP2_VEHICLE_SPEED=1\n")
     subprocess.run(["sh", "-n", str(example)], check=True)
     print("review-only rc.local and per-unit environment candidates generated")
 
