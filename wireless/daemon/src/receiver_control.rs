@@ -104,6 +104,7 @@ pub struct LoopbackReceiverControl {
     semantic_input: u32,
     semantic_output: u32,
     semantic_child: u32,
+    active_generation: Option<u32>,
 }
 
 impl LoopbackReceiverControl {
@@ -117,6 +118,7 @@ impl LoopbackReceiverControl {
             si: None,
             address: ADDRESS,
             semantic_input:0,semantic_output:0,semantic_child:0,
+            active_generation: None,
         })
     }
 
@@ -378,11 +380,38 @@ impl ReceiverControl for LoopbackReceiverControl {
         unreachable!()
     }
     fn start(&mut self, generation: u32) -> io::Result<()> {
-        self.request(OP_START, generation)
+        self.request(OP_START, generation)?;
+        self.active_generation = Some(generation);
+        Ok(())
     }
 
     fn stop(&mut self, generation: u32) -> io::Result<()> {
-        self.request(OP_STOP, generation)
+        let result = self.request(OP_STOP, generation);
+        if result.is_ok() {
+            self.active_generation = None;
+        }
+        result
+    }
+
+    fn poll(&mut self) -> io::Result<ReceiverPhase> {
+        let Some(generation) = self.active_generation else {
+            return Ok(ReceiverPhase::Unknown);
+        };
+        match self.observe(generation) {
+            Ok(phase) => {
+                if phase == ReceiverPhase::Ended {
+                    self.active_generation = None;
+                }
+                Ok(phase)
+            }
+            // Bridge rejects OP_STATUS with BAD_REQUEST (2) when the receiver
+            // process restarted without this generation active.
+            Err(error) if error.kind() == io::ErrorKind::Other && error.to_string().ends_with(": 2") => {
+                self.active_generation = None;
+                Ok(ReceiverPhase::Ended)
+            }
+            Err(error) => Err(error),
+        }
     }
     fn pairing_identity(&mut self, generation: u32) -> io::Result<String> {
         Self::exchange_bound(
@@ -1202,5 +1231,42 @@ mod tests {
         }
         assert_eq!(seen, vec![1, 2]);
         assert!(worker.try_phase().is_none());
+    }
+    #[test]
+    fn standalone_loopback_poll_tracks_streaming_and_ended() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = match listener.local_addr().unwrap() {
+            std::net::SocketAddr::V4(v4) => v4,
+            _ => unreachable!(),
+        };
+        let server = thread::spawn(move || {
+            for (expected_op, status, obs) in [
+                (OP_START, 0u8, None),
+                (OP_STATUS, 0u8, Some(5u8)),
+                (OP_STATUS, 0u8, Some(7u8)),
+                (OP_STATUS, 2u8, None),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req = [0u8; 16];
+                stream.read_exact(&mut req).unwrap();
+                assert_eq!(&req[..4], b"CPRX");
+                assert_eq!(req[4], VERSION);
+                assert_eq!(req[5], expected_op);
+                stream.write_all(&[b'C', b'P', b'R', b'A', VERSION, status, 0, 0]).unwrap();
+                if let Some(flags) = obs {
+                    stream.write_all(&[flags, 0, 0, 0]).unwrap();
+                }
+            }
+        });
+        let mut client = LoopbackReceiverControl::new(5000).unwrap();
+        client.test_endpoint(address);
+        assert_eq!(client.poll().unwrap(), ReceiverPhase::Unknown);
+        client.start(1).unwrap();
+        assert_eq!(client.poll().unwrap(), ReceiverPhase::Waiting);
+        assert_eq!(client.poll().unwrap(), ReceiverPhase::Streaming);
+        // BAD_REQUEST (2) after receiver process restart clears active_generation and reports Ended.
+        assert_eq!(client.poll().unwrap(), ReceiverPhase::Ended);
+        assert_eq!(client.poll().unwrap(), ReceiverPhase::Unknown);
+        server.join().unwrap();
     }
 }
