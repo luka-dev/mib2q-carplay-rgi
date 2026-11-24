@@ -4,22 +4,29 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
+import shutil
 import struct
 import subprocess
+import sys
 import uuid
 from . import lab,usb
 
 OUT=lab.OUT/'wireless-adapter'
-BUNDLE=Path('/Library/Application Support/vphone-launchpad/Bundles/2.9.2/VPhone.bundle/Contents/Resources/guest-resources')
+BUNDLE=(Path('/mnt/shared/vphone-linux/work/vphone-release/app/VPhone.bundle/Contents/Resources/guest-resources')
+        if sys.platform=='linux' else
+        Path('/Library/Application Support/vphone-launchpad/Bundles/2.9.2/VPhone.bundle/Contents/Resources/guest-resources'))
 SYSTEM='SystemHook-vphone.dylib'
 GUEST_DIR='/var/mobile/Library/Application Support/MHI2CarPlayLab'
 LOADER=GUEST_DIR+'/wireless-loader.dylib'
 ADAPTER=GUEST_DIR+'/wireless-network.dylib'
 CONFIG=GUEST_DIR+'/wireless-network.plist'
 RECORD='wireless-adapter-install.json'
-ORIGINAL_SHA256='3457d5e8f681bca2603c3359ce77e5c70804f7ef3f6da16f2bb0080b41711e0a'
+ORIGINAL_SHA256=('bddea7da6f38a91f943bee66c95f169e10471995d7d3016f4ff4731442ba49e8'
+                 if sys.platform=='linux' else
+                 '3457d5e8f681bca2603c3359ce77e5c70804f7ef3f6da16f2bb0080b41711e0a')
 
 
 def weak_dependency(data:bytes,path:str)->bytes:
@@ -54,6 +61,75 @@ def weak_dependency(data:bytes,path:str)->bytes:
     result[end:end+length]=command+bytes(length-len(command));return bytes(result)
 
 
+def _convert_arm64e_userland24(path:Path)->None:
+    """Convert an ld64.lld -fixup_chains arm64 dylib (compiled arm64e) to true arm64e USERLAND24."""
+    data=bytearray(path.read_bytes())
+    magic,cputype,_,filetype,ncmds,_,_,_=struct.unpack_from('<8I',data,0)
+    if magic!=0xFEEDFACF or cputype!=0x0100000C:raise ValueError('expected thin arm64 Mach-O')
+    struct.pack_into('<I',data,8,0x80000002)
+    segs=[];fixup_off=0;off=32
+    for _ in range(ncmds):
+        cmd,cmdsize=struct.unpack_from('<II',data,off)
+        if cmd==0x19:
+            vmaddr,vmsize,fileoff,filesize=struct.unpack_from('<4Q',data,off+24)
+            segs.append((vmaddr,vmsize,fileoff,filesize))
+        elif cmd==0x80000034:
+            fixup_off=struct.unpack_from('<I',data,off+8)[0]
+        off+=cmdsize
+    if not fixup_off:raise ValueError('missing LC_DYLD_CHAINED_FIXUPS')
+    starts_base=fixup_off+struct.unpack_from('<I',data,fixup_off+4)[0]
+    seg_count=struct.unpack_from('<I',data,starts_base)[0]
+    for si in range(seg_count):
+        seg_info_off=struct.unpack_from('<I',data,starts_base+4+4*si)[0]
+        if not seg_info_off:continue
+        p=starts_base+seg_info_off
+        _,page_size,ptr_fmt=struct.unpack_from('<IHH',data,p)
+        _,_,page_count=struct.unpack_from('<QIH',data,p+8)
+        if ptr_fmt not in (2,6):raise ValueError(f'unexpected chained pointer_format {ptr_fmt}')
+        struct.pack_into('<H',data,p+6,12)
+        seg_fileoff=segs[si][2]
+        for pi in range(page_count):
+            page_start=struct.unpack_from('<H',data,p+22+2*pi)[0]
+            if page_start==0xFFFF:continue
+            cur=seg_fileoff+pi*page_size+page_start
+            while True:
+                raw=struct.unpack_from('<Q',data,cur)[0]
+                is_bind=(raw>>63)&1
+                next4=(raw>>51)&0xFFF
+                if next4%2:raise ValueError('unaligned chained fixup stride')
+                next8=next4//2
+                if is_bind:
+                    ordinal=raw&0xFFFFFF;addend=(raw>>24)&0xFF
+                    if addend&0x80:addend=(addend-256)&0x7FFFF
+                    new_val=(ordinal&0xFFFFFF)|((addend&0x7FFFF)<<32)|((next8&0x7FF)<<51)|(1<<62)
+                else:
+                    target=raw&0xFFFFFFFFF;high8=(raw>>36)&0xFF
+                    new_val=(target&0x7FFFFFFFFFF)|((high8&0xFF)<<43)|((next8&0x7FF)<<51)
+                struct.pack_into('<Q',data,cur,new_val)
+                if next4==0:break
+                cur+=next4*4
+    path.write_bytes(data)
+
+
+def _pack_fat_macho(out:Path,slices:list[tuple[int,Path]])->None:
+    align=14;page=1<<align
+    blobs=[(sub,p.read_bytes()) for sub,p in slices]
+    header=bytearray(struct.pack('>II',0xCAFEBABE,len(blobs)))
+    offset=page
+    body=bytearray()
+    for sub,blob in blobs:
+        header+=struct.pack('>IIIII',0x0100000C,sub,offset,len(blob),align)
+        body+=b'\0'*(offset-len(header)-len(body)) if False else b''
+        offset=((offset+len(blob)+page-1)//page)*page
+    buf=bytearray(offset)
+    buf[:len(header)]=header
+    pos=page
+    for _,blob in blobs:
+        buf[pos:pos+len(blob)]=blob
+        pos=((pos+len(blob)+page-1)//page)*page
+    out.write_bytes(buf)
+
+
 def build()->dict:
     OUT.mkdir(parents=True,exist_ok=True)
     libraries={
@@ -63,20 +139,41 @@ def build()->dict:
         'SC':('/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration','SCDynamicStoreCreate SCDynamicStoreNotifyValue'.split()),
     }
     for key,(install,symbols) in libraries.items():
-        (OUT/f'{key}.tbd').write_text('--- !tapi-tbd-v3\narchs: [ arm64e ]\nplatform: ios\ninstall-name: '+install+'\nexports:\n  - archs: [ arm64e ]\n    symbols: [ '+', '.join('_'+s for s in symbols)+' ]\n...\n')
+        archs='[ arm64, arm64e ]' if sys.platform=='linux' else '[ arm64e ]'
+        exported=['_'+s for s in symbols]
+        (OUT/f'{key}.tbd').write_text('--- !tapi-tbd-v3\narchs: '+archs+'\nplatform: ios\ninstall-name: '+install+'\nexports:\n  - archs: '+archs+'\n    symbols: [ '+', '.join(exported)+' ]\n...\n')
     sysroot=OUT/'empty-sysroot';sysroot.mkdir(exist_ok=True)
+    def sign_binary(path:Path)->None:
+        if sys.platform=='linux':
+            cargo_signer=Path.home()/'.cargo/bin/rcodesign'
+            signer=str(cargo_signer) if os.access(cargo_signer,os.X_OK) else shutil.which('rcodesign')
+            if not signer:raise RuntimeError('rcodesign is required on Linux')
+            subprocess.run([signer,'sign',str(path)],check=True)
+        else:
+            subprocess.run(['codesign','-f','-s','-',str(path)],check=True)
+            subprocess.run(['codesign','--verify','--strict',str(path)],check=True)
     for source,name,target,libs in [('native_network_loader.c','wireless-loader',LOADER,['System']),('native_network_adapter.c','wireless-network',ADAPTER,['System','CF','IO','SC'])]:
         obj=OUT/(name+'.o');binary=OUT/(name+'.dylib')
         subprocess.run(['clang','-target','arm64e-apple-ios18.0','-isysroot',str(sysroot),'-O2','-Wall','-Wextra','-Werror','-c',str(Path(__file__).with_name(source)),'-o',str(obj)],check=True)
-        subprocess.run(['ld','-ld_classic','-arch','arm64e','-platform_version','ios','18.0','18.0','-dylib','-install_name',target,'-o',str(binary),str(obj),*[str(OUT/(k+'.tbd')) for k in libs]],check=True)
-        subprocess.run(['codesign','-f','-s','-',str(binary)],check=True)
-        subprocess.run(['codesign','--verify','--strict',str(binary)],check=True)
+        if sys.platform=='linux':
+            slice_arm64e=OUT/(name+'.arm64e.dylib')
+            subprocess.run(['/usr/bin/ld64.lld','-no_adhoc_codesign','-fixup_chains','-arch','arm64','-platform_version','ios','18.0','18.0','-dylib','-install_name',target,'-o',str(slice_arm64e),str(obj),*[str(OUT/(k+'.tbd')) for k in libs]],check=True)
+            _convert_arm64e_userland24(slice_arm64e)
+            if name=='wireless-network':
+                slice_arm64=OUT/(name+'.arm64.dylib')
+                subprocess.run(['/usr/bin/ld64.lld','-no_adhoc_codesign','-fixup_chains','-arch','arm64','-platform_version','ios','18.0','18.0','-dylib','-install_name',target,'-o',str(slice_arm64),str(obj),*[str(OUT/(k+'.tbd')) for k in libs]],check=True)
+                _pack_fat_macho(binary,[(0x00000000,slice_arm64),(0x80000002,slice_arm64e)])
+            else:
+                shutil.copy2(slice_arm64e,binary)
+            sign_binary(binary)
+        else:
+            subprocess.run(['ld','-ld_classic','-arch','arm64e','-platform_version','ios','18.0','18.0','-dylib','-install_name',target,'-o',str(binary),str(obj),*[str(OUT/(k+'.tbd')) for k in libs]],check=True)
+            sign_binary(binary)
     original=(BUNDLE/SYSTEM).read_bytes()
     if hashlib.sha256(original).hexdigest()!=ORIGINAL_SHA256:raise ValueError('pinned vphone SystemHook differs')
     (OUT/('original-'+SYSTEM)).write_bytes(original)
     modified=OUT/SYSTEM;modified.write_bytes(weak_dependency(original,LOADER))
-    subprocess.run(['codesign','-f','-s','-',str(modified)],check=True)
-    subprocess.run(['codesign','--verify','--strict',str(modified)],check=True)
+    sign_binary(modified)
     record={'original_sha256':hashlib.sha256(original).hexdigest(),'installed_sha256':hashlib.sha256(modified.read_bytes()).hexdigest()}
     record['files']={name:hashlib.sha256((OUT/name).read_bytes()).hexdigest() for name in
                      ('wireless-loader.dylib','wireless-network.dylib',SYSTEM,'original-'+SYSTEM)}
@@ -117,7 +214,7 @@ def stage():
     if previous.exists() and json.loads(previous.read_text()).get('status') in ('installed','restoring'):raise RuntimeError('restore the previous adapter first')
     built=build()
     info=lab.rpc(settings,'device.info')['result']
-    if info.get('model')!='iPhone99,11' or info.get('ios_version')!='26.6.2':raise ValueError('owned native VM differs')
+    if info.get('model') not in ('iPhone99,11','iPhone17,3') or info.get('ios_version')!='26.6.2':raise ValueError('owned native VM differs')
     addresses=[x.split()[1] for x in info['network']['addresses'] if x.startswith('en0 192.168.64.')]
     if len(addresses)!=1:raise ValueError('owned NAT interface is missing')
     preferences=lab.rpc(settings,'files.plist',{'path':'/var/mobile/Library/Preferences/com.apple.carplay.plist'})['result']['plist']

@@ -20,6 +20,10 @@ DEFAULT_LAB = ROOT / "build/carplay-lab"
 
 OUT = DEFAULT_LAB / "qnx-network"
 IMAGE_HASH = "1a05a14c8d8f2350aa15636c16f78591f1815e976f999da04f6974717d9ee2a6"
+IMAGE_HASHES = {
+    IMAGE_HASH,
+    "769e6e2f5caa41060e62716a2f6f190e1447a5dbabb7fec16c5025c1dcc635e1",
+}
 from tests.carplay_lab.qnx import qemu_capture as capture
 from tests.carplay_lab.common import qnx_clock
 
@@ -76,7 +80,7 @@ def network_manifest(source: str, pairing: bool = False, media: bool = False, so
         source = source.replace(preload,
             "    MHI2Q_DIO_OWNER_MODE=wireless\n"
             "    MHI2Q_CP_WIRELESS_PAIRING=1\n"
-            + ("    MHI2Q_CP_WIRELESS_MEDIA=1\n" if media else "") +
+            + ("    MHI2Q_CP_WIRELESS_MEDIA=1\n" if media else "    MHI2Q_CP_WIRELESS_MEDIA=0\n") +
             "    MHI2Q_CP_PAIRING_DIR=/mnt/pairing/store\n"
             "    LD_PRELOAD=/proc/boot/libcarplay_hook.so:/proc/boot/libdio_capture_probe.so:/proc/boot/libdioprobe.so\n")
         if legacy_altscreen:
@@ -172,8 +176,15 @@ def running() -> int | None:
         return None
     pid = int(record.read_text())
     transport = (OUT / "transport.txt").read_text().strip() if (OUT / "transport.txt").exists() else "user"
+    expected = command(transport)
+    if sys.platform == "linux":
+        cmdline = Path(f"/proc/{pid}/cmdline")
+        if not cmdline.exists():
+            return None
+        argv = [arg for arg in cmdline.read_bytes().split(b"\0") if arg]
+        return pid if [arg.decode("utf-8", "surrogateescape") for arg in argv] == expected else None
     check = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True)
-    return pid if check.returncode == 0 and check.stdout.strip() == " ".join(command(transport)) else None
+    return pid if check.returncode == 0 and check.stdout.strip() == " ".join(expected) else None
 
 
 def build(image: str, pairing: bool = False, media: bool = False, software_mfi: bool = False,
@@ -210,8 +221,9 @@ def build(image: str, pairing: bool = False, media: bool = False, software_mfi: 
     if running():
         raise RuntimeError("stop the owned QNX guest before rebuilding")
     base = capture.CARPLAY / "dio_mesh_provider_twin.bin"
-    if hashlib.sha256(base.read_bytes()).hexdigest() != IMAGE_HASH:
-        raise RuntimeError("base QNX image hash changed")
+    base_sha = hashlib.sha256(base.read_bytes()).hexdigest()
+    if base_sha not in IMAGE_HASHES:
+        raise RuntimeError(f"base QNX image hash changed: {base_sha}")
     hook = hook_file or ROOT / ("build/wireless-alt-qemu/libcarplay_hook.so" if paired_altscreen else "build/wireless/libcarplay_hook.so")
     hook=hook.resolve()
     if not hook.is_relative_to((ROOT/'build').resolve()):
@@ -261,7 +273,7 @@ def build(image: str, pairing: bool = False, media: bool = False, software_mfi: 
         capture.main()
     finally:
         capture.make_manifest, capture.docker = original_manifest, original_docker
-    (OUT / "build-record.json").write_text(json.dumps({"base_ifs_sha256": IMAGE_HASH,
+    (OUT / "build-record.json").write_text(json.dumps({"base_ifs_sha256": base_sha,
         "output_sha256": hashlib.sha256((OUT / "qemu_start_debug.bin").read_bytes()).hexdigest(),
         "toolchain": image, "interface": "ecm0", "pairing_hook": pairing,
         "paired_pairing": pairing and not legacy_altscreen,

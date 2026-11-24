@@ -98,6 +98,75 @@ def _linux_prepare(settings: dict, machine: dict, info: dict) -> dict:
     return result
 
 
+def _ones_complement(data: bytes | memoryview) -> int:
+    total = 0
+    length = len(data)
+    even = length & ~1
+    if even:
+        total = sum(struct.unpack_from(f"!{even // 2}H", data, 0))
+    if length & 1:
+        total += data[even] << 8
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return (~total) & 0xFFFF
+
+
+def fix_offloaded_checksums(frame: bytes) -> bytes:
+    """Complete virtio-net TX-offloaded TCP/UDP checksums before injecting into QNX."""
+    if len(frame) < 34:
+        return frame
+    ethertype = struct.unpack_from("!H", frame, 12)[0]
+    if ethertype == 0x0800:  # IPv4
+        ihl = (frame[14] & 0x0F) * 4
+        if ihl < 20 or len(frame) < 14 + ihl:
+            return frame
+        total_len = struct.unpack_from("!H", frame, 16)[0]
+        if total_len < ihl or 14 + total_len > len(frame):
+            return frame
+        proto = frame[23]
+        if proto not in (6, 17):
+            return frame
+        # Skip fragmented IPv4 packets
+        if struct.unpack_from("!H", frame, 20)[0] & 0x3FFF:
+            return frame
+        l4_off = 14 + ihl
+        l4_len = total_len - ihl
+        csum_field = 16 if proto == 6 else 6
+        if l4_len < csum_field + 2:
+            return frame
+        out = bytearray(frame)
+        # Recompute IPv4 header checksum too in case it was offloaded
+        out[24] = 0
+        out[25] = 0
+        struct.pack_into("!H", out, 24, _ones_complement(memoryview(out)[14:14 + ihl]))
+        out[l4_off + csum_field] = 0
+        out[l4_off + csum_field + 1] = 0
+        pseudo = bytes(out[26:34]) + struct.pack("!BBH", 0, proto, l4_len)
+        ck = _ones_complement(pseudo + bytes(out[l4_off:l4_off + l4_len]))
+        if proto == 17 and ck == 0:
+            ck = 0xFFFF
+        struct.pack_into("!H", out, l4_off + csum_field, ck)
+        return bytes(out)
+    if ethertype == 0x86DD and len(frame) >= 54:  # IPv6 (no extension headers)
+        payload_len = struct.unpack_from("!H", frame, 18)[0]
+        proto = frame[20]
+        if proto not in (6, 17) or 54 + payload_len > len(frame):
+            return frame
+        csum_field = 16 if proto == 6 else 6
+        if payload_len < csum_field + 2:
+            return frame
+        out = bytearray(frame)
+        out[54 + csum_field] = 0
+        out[54 + csum_field + 1] = 0
+        pseudo = bytes(out[22:54]) + struct.pack("!II", payload_len, proto)
+        ck = _ones_complement(pseudo + bytes(out[54:54 + payload_len]))
+        if proto == 17 and ck == 0:
+            ck = 0xFFFF
+        struct.pack_into("!H", out, 54 + csum_field, ck)
+        return bytes(out)
+    return frame
+
+
 def should_forward_to_qnx(frame: bytes, qnx_mac: bytes) -> bool:
     """Forward unicast to QNX plus broadcast/multicast, dropping QNX's own reflections."""
     if len(frame) < 14:
@@ -151,6 +220,7 @@ def run_linux_bridge(iface: str, qnx_mac_hex: str, host: str = "127.0.0.1", port
                         break
                     frame = packet[1]
                     if should_forward_to_qnx(frame, qnx_mac):
+                        frame = fix_offloaded_checksums(frame)
                         sock.sendall(struct.pack(">I", len(frame)) + frame)
     finally:
         if sock is not None:

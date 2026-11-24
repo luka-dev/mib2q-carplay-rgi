@@ -32,7 +32,7 @@ _MAC_QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
 _MHI2Q_QEMU = REPO / "build/mhi2q-lab/engine/qemu-9.1.0/build/qemu-system-arm"
 QEMU = _MAC_QEMU if _MAC_QEMU.exists() else _MHI2Q_QEMU
 OUT = REPO / "wireless/receiver_bridge/out"
-IMAGE = "qnx65-armv7-toolchain:latest"
+IMAGE = f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', '8.5')}"
 RUST_IMAGE = os.environ.get("QNX_RUST_IMAGE", "qnx65-armv7-toolchain:8.5-rust")
 
 

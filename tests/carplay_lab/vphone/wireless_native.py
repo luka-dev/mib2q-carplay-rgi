@@ -103,6 +103,10 @@ def build(*, paired_altscreen: bool = False, hook_file: Path | None = None,
             plugins=capture.AUDI/'Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/advanced/MU1316-appimg/armle/usr/lib/cinemo'
             for name in ('cinemo_classes.xml','libNmeAudioAAC.so','libNmeEncoder.so'):
                 audio_assets+=f'[type=file perms=0755 data=copy] /mnt/app/armle/usr/lib/cinemo/{name}=/src/{(plugins/name).relative_to(capture.AUDI)}\n'
+        else:
+            # Non-audio lab IFS omits Cinemo AAC plugins; opt out of compressed wireless audio.
+            text=text.replace('    MHI2Q_CP_WIRELESS_MEDIA=1\n',
+                '    MHI2Q_CP_WIRELESS_MEDIA=1\n    MHI2Q_CP_WIRELESS_AUDIO=0\n')
         if spatial:
             text=text.replace('    MHI2Q_CP_WIRELESS_AUDIO=1\n',
                 '    MHI2Q_CP_WIRELESS_AUDIO=1\n    AUDIO_SPATIAL=1\n    AUDIO_SPATIAL_ATMOS=0\n'
@@ -446,19 +450,23 @@ def main():
     parser.add_argument("action", choices=("build","start","stop","status","run","recover","prepare-link","link-status"))
     parser.add_argument("--seconds",type=int,default=90)
     parser.add_argument("--guest-logs",action="store_true")
-    parser.add_argument("--require-video",action="store_true",help="fail run unless fresh native wireless H.264 independently decodes")
+    parser.add_argument("--require-video",action="store_true",help="(default with --guest-logs) fail run unless fresh native wireless H.264 independently decodes")
+    parser.add_argument("--no-require-video",action="store_true",help="do not fail run --guest-logs when H.264 video was not decoded")
     parser.add_argument("--paired-altscreen",action="store_true",help="build authenticated stream111 with independent capture of both screens")
     args=parser.parse_args()
     if args.paired_altscreen and args.action!="build":
         parser.error("--paired-altscreen requires build")
+    if args.require_video and args.no_require_video:
+        parser.error("--require-video and --no-require-video are mutually exclusive")
     if args.require_video and (args.action!="run" or not args.guest_logs):
         parser.error("--require-video requires run --guest-logs")
+    require_video = args.action=="run" and args.guest_logs and not args.no_require_video
     qnx_receiver.set_output(OUT)
     if args.action=="build":build(paired_altscreen=args.paired_altscreen)
     elif args.action in ("run","recover"):
         result=run(args.seconds,guest_logs=args.guest_logs) if args.action=="run" else recover(args.seconds)
         print(json.dumps(result,indent=2))
-        if (result.get("error") or args.require_video and not result.get("video_verified") or
+        if (result.get("error") or require_video and not result.get("video_verified") or
             args.action=="recover" and not result.get("recovery_verified")):
             raise SystemExit(1)
     elif args.action in ("prepare-link","link-status"):
