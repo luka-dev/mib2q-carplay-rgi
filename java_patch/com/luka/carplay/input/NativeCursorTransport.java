@@ -73,6 +73,7 @@ final class NativeCursorTransport implements CarplayBus.Listener {
                 latestTargetCount = count;
                 targetsSeq++;
             }
+            com.luka.carplay.framework.Log.d("CursorPad", "EVT_CURSOR_TARGETS count=" + count);
         }
     }
 

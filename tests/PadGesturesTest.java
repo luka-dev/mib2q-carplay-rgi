@@ -88,38 +88,38 @@ public final class PadGesturesTest implements PadGestures.Output {
         rwT.sample(1, 502, 448, 0, 630); /* ~14 u rebound within 110 ms */
         check(rwT.pad.rawX() == preUpX, "post-knobUp un-squish guard drifted cursor");
 
-        /* 3. Audi B9 45 mm linear ballistics: slow precision (~0.30x) + brisk flick (~1.50x)
-         *    + brief flick coasting inertia on lift! */
+        /* 3. Constant linear 1:1 pointer (0.50 gain -> ~11.4 px/mm):
+         *    Slow and fast strokes of identical pad length MUST produce IDENTICAL
+         *    screen displacement (zero acceleration curve, zero coasting drift on lift)! */
         PadGesturesTest slowT = new PadGesturesTest();
         slowT.sample(1, 200, 200, 0, 0);
-        slowT.sample(1, 220, 200, 0, 100); /* exit deadzone (14 u) */
-        int px = 220;
+        slowT.sample(1, 215, 200, 0, 100); /* exit deadzone (10 u) */
+        int px = 215;
         long ts = 100;
-        for (int i = 0; i < 10; i++) { /* 100 pad units over 1.0 s = 100 u/s (slow) */
-            px += 10; ts += 100;
+        for (int i = 0; i < 10; i++) { /* 200 pad units over 1.0 s = 200 u/s (slow) */
+            px += 20; ts += 100;
             slowT.sample(1, px, 200, 0, ts);
         }
         int slowTravel = slowT.pad.rawX() - 512;
-        check(slowTravel >= 24 && slowTravel <= 38, "slow precision gain out of range: " + slowTravel);
+        check(slowTravel >= 98 && slowTravel <= 102, "slow linear gain out of range: " + slowTravel);
 
         PadGesturesTest fastT = new PadGesturesTest();
-        fastT.sample(1, 100, 500, 0, 0);
-        fastT.sample(1, 120, 500, 0, 16); /* exit deadzone */
-        px = 120; ts = 16;
-        for (int i = 0; i < 6; i++) { /* 300 pad units in 96 ms = 3125 u/s (brisk flick) */
+        fastT.sample(1, 200, 200, 0, 0);
+        fastT.sample(1, 215, 200, 0, 16); /* exit deadzone */
+        px = 215; ts = 16;
+        for (int i = 0; i < 4; i++) { /* SAME 200 pad units in 64 ms = 3125 u/s (15x faster!) */
             px += 50; ts += 16;
-            fastT.sample(1, px, 500, 0, ts);
+            fastT.sample(1, px, 200, 0, ts);
         }
         int beforeLiftX = fastT.pad.rawX();
         int fastTravel = beforeLiftX - 512;
-        check(fastTravel > 320, "fast flick did not accelerate enough: " + fastTravel);
-        /* Lift right after flick -> exact-integral coasting glides smoothly within continuous bound! */
-        fastT.sample(0, px, 500, 0, ts + 16);
-        check(fastT.pad.isCoasting(), "brisk flick lift did not start coasting");
-        for (int k = 1; k <= 12; k++) fastT.pad.tick(ts + 16 + k * 20L);
-        int coastDelta = fastT.pad.rawX() - beforeLiftX;
-        check(coastDelta > 20 && coastDelta <= 110, "exact-integral coast distance out of bound: " + coastDelta);
-        check(!fastT.pad.isCoasting(), "coasting did not settle cleanly");
+        check(Math.abs(fastTravel - slowTravel) <= 2,
+            "pointer is not speed-invariant: fast=" + fastTravel + " slow=" + slowTravel);
+        /* Lift right after fast swipe -> MUST stop dead with ZERO coasting drift! */
+        fastT.sample(0, px, 200, 0, ts + 16);
+        check(!fastT.pad.isCoasting(), "coasting must be disabled");
+        for (int k = 1; k <= 6; k++) fastT.pad.tick(ts + 16 + k * 20L);
+        check(fastT.pad.rawX() == beforeLiftX, "cursor drifted after lift");
 
         /* 3b. Circular bezel clamp + softTimeout (no dead-pad trap after 3 s rest!). */
         PadGesturesTest rimT = new PadGesturesTest();
@@ -307,12 +307,16 @@ public final class PadGesturesTest implements PadGestures.Output {
         p4.sample(1, 480, 500, 0, 0, false, 180); /* exit deadzone slowly */
         long tm = 180;
         int cur = 480;
-        /* Slow careful move of 160 u (~7 mm) MUST release wide pill cleanly! */
-        for (int i = 0; i < 16 && p4.magnetActive(); i++) {
+        /* Slow careful move of 190 u (~8.3 mm) MUST release wide pill cleanly AND NOT re-capture it! */
+        for (int i = 0; i < 19 && p4.magnetActive(); i++) {
             cur -= 10; tm += 80;
             p4.sample(1, cur, 500, 0, 0, false, tm);
         }
-        check(!p4.magnetActive(), "wide target trapped slow user beyond ~7mm escape budget");
+        check(!p4.magnetActive(), "wide target trapped slow user beyond ~8mm escape budget");
+        /* Continuing to move slightly while still inside the escaped wide pill must NOT re-capture it! */
+        cur -= 10; tm += 80;
+        p4.sample(1, cur, 500, 0, 0, false, tm);
+        check(!p4.magnetActive(), "escaped wide target re-captured immediately");
 
         /* Disabling Tier 2 immediately clears dynamic targets & capture. */
         p2.setCvMagnetEnabled(false);
@@ -323,6 +327,6 @@ public final class PadGesturesTest implements PadGestures.Output {
         new PadGesturesTest().test();
         testMagnetism(false);
         testMagnetism(true);
-        System.out.println("PadGesturesTest PASS (wake-only tap, click-lock+85ms rewind, linear ballistics, coasting, rim clamp, softTimeout, capture magnet, dir-aware 2f swipe+settle, 30000 fuzz)");
+        System.out.println("PadGesturesTest PASS (wake-only tap, click-lock+65ms rewind, constant linear 1:1, zero coasting, rim clamp, softTimeout, non-sticky capture magnet, dir-aware 2f swipe+settle, 30000 fuzz)");
     }
 }

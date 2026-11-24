@@ -78,11 +78,70 @@ DEFINE_LOG_MODULE(CURSOR_MAG);
 
 typedef struct {
     int cx, cy, hw, hh, area;
+    bool is_circle;
 } cand_t;
+
+typedef struct {
+    int16_t c0, c1;
+    uint8_t above[3];
+    uint8_t below[3];
+} hrun_t;
+
+typedef struct {
+    int8_t dx, dy;
+} off8_t;
+
+typedef struct {
+    int px_r;
+    int margin;
+    int bonus;
+    off8_t in_pts[16];
+    off8_t out_pts[16];
+} ios_circle_spec_t;
+
+/* Official iOS 26.6 CarPlay circular button outer contours extracted from
+ * CarPlaySupport / DashBoard / CarPlay (@2x on 1024x480 -> 8 px per 128x60 cell):
+ *  - InCall action buttons (End / Mute / Add): 52-56 pt = 104-112 px (R = 6.5 cells)
+ *  - NowPlaying transport buttons (Play / Next): 44 pt = 88 px (R = 5.5 cells)
+ *  - CPSMapButton / Floating map buttons: 36 pt = 72 px (R = 4.5 cells) */
+static const ios_circle_spec_t k_ios_circles[3] = {
+    {
+        /* R = 6.5 cells -> 104x104 px (InCall End/Mute/Add) */
+        52, 10, 26,
+        { { 5, 0}, { 4, 2}, { 3, 3}, { 2, 4}, { 0, 5}, {-2, 4}, {-3, 3}, {-4, 2},
+          {-5, 0}, {-4,-2}, {-3,-3}, {-2,-4}, { 0,-5}, { 2,-4}, { 3,-3}, { 4,-2} },
+        { { 8, 0}, { 8, 3}, { 6, 6}, { 3, 8}, { 0, 8}, {-3, 8}, {-6, 6}, {-8, 3},
+          {-8, 0}, {-8,-3}, {-6,-6}, {-3,-8}, { 0,-8}, { 3,-8}, { 6,-6}, { 8,-3} }
+    },
+    {
+        /* R = 5.5 cells -> 88x88 px (NowPlaying circular controls) */
+        44, 9, 22,
+        { { 4, 0}, { 4, 2}, { 3, 3}, { 2, 4}, { 0, 4}, {-2, 4}, {-3, 3}, {-4, 2},
+          {-4, 0}, {-4,-2}, {-3,-3}, {-2,-4}, { 0,-4}, { 2,-4}, { 3,-3}, { 4,-2} },
+        { { 7, 0}, { 7, 3}, { 5, 5}, { 3, 7}, { 0, 7}, {-3, 7}, {-5, 5}, {-7, 3},
+          {-7, 0}, {-7,-3}, {-5,-5}, {-3,-7}, { 0,-7}, { 3,-7}, { 5,-5}, { 7,-3} }
+    },
+    {
+        /* R = 4.5 cells -> 72x72 px (CPSMapButton 36pt) */
+        36, 7, 18,
+        { { 3, 0}, { 3, 1}, { 2, 2}, { 1, 3}, { 0, 3}, {-1, 3}, {-2, 2}, {-3, 1},
+          {-3, 0}, {-3,-1}, {-2,-2}, {-1,-3}, { 0,-3}, { 1,-3}, { 2,-2}, { 3,-1} },
+        { { 6, 0}, { 5, 2}, { 4, 4}, { 2, 5}, { 0, 6}, {-2, 5}, {-4, 4}, {-5, 2},
+          {-6, 0}, {-5,-2}, {-4,-4}, {-2,-5}, { 0,-6}, { 2,-5}, { 4,-4}, { 5,-2} }
+    }
+};
 
 static inline int iabs_diff(int a, int b) {
     int d = a - b;
     return d < 0 ? -d : d;
+}
+
+static inline int rgb_max_diff(const uint8_t *a, const uint8_t *b) {
+    int d0 = iabs_diff((int)a[0], (int)b[0]);
+    int d1 = iabs_diff((int)a[1], (int)b[1]);
+    int d2 = iabs_diff((int)a[2], (int)b[2]);
+    int m = d0 > d1 ? d0 : d1;
+    return d2 > m ? d2 : m;
 }
 
 static inline uint8_t clamp_u8(int v) {
@@ -307,72 +366,316 @@ static void compute_gradient_128x60(const uint8_t *rgba, int stride_bytes,
     }
 }
 
-/* Strict 4-sided axis-aligned rounded-rectangle + clean-halo verification:
- * Real CarPlay icons, Search pills, and floating Maps controls have:
- *  1. High edge coverage on ALL FOUR inset sides (>= 62% each, sum >= 290/400),
- *     which rejects coastlines, islands, diagonal roads, rivers & irregular blobs.
- *  2. Clean exterior halo margin (2 cells outside box <= 42% edge pixels),
- *     which rejects rectangles buried inside noisy satellite photos, dense city
- *     blocks, and busy album cover art. */
-static bool is_ui_box(const uint8_t mag[CURSOR_MAGNET_H][CURSOR_MAGNET_W],
-                      uint8_t th, int c_min, int c_max,
-                      int r0, int r1, int c0, int c1) {
+/* 4-sided edge-alignment verifier used strictly for Class 1 iOS Home Grid (DBIconView). */
+static bool is_home_icon_contour(const uint8_t mag[CURSOR_MAGNET_H][CURSOR_MAGNET_W],
+                                 uint8_t th, int r0, int r1, int c0, int c1) {
     int cw = c1 - c0 + 1;
     int rh = r1 - r0 + 1;
-    if (cw < 5 || rh < 4) return false;
-
-    /* Check top & bottom horizontal edge coverage (inset corners for rounded pills/icons). */
-    int top_hits = 0, bot_hits = 0;
-    int inset_c = cw >= 8 ? (cw / 5) : (cw >= 6 ? 1 : 0);
-    if (inset_c > rh / 2) inset_c = rh / 2;
+    if (cw < 10 || rh < 10) return false;
+    int inset_c = cw / 5;
+    int inset_r = rh / 4;
     int span_c = (c1 - inset_c) - (c0 + inset_c) + 1;
-    if (span_c <= 0) span_c = 1;
+    int span_r = (r1 - inset_r) - (r0 + inset_r) + 1;
+    if (span_c <= 0 || span_r <= 0) return false;
+
+    int top_hits = 0, bot_hits = 0, left_hits = 0, right_hits = 0;
     for (int c = c0 + inset_c; c <= c1 - inset_c; c++) {
         if (mag[r0][c] > th || (r0 + 1 <= r1 && mag[r0 + 1][c] > th)) top_hits++;
         if (mag[r1][c] > th || (r1 - 1 >= r0 && mag[r1 - 1][c] > th)) bot_hits++;
     }
-
-    /* Check left & right vertical edge coverage (inset corners for semicircular pill ends). */
-    int left_hits = 0, right_hits = 0;
-    int inset_r = rh >= 6 ? (rh / 4) : 0;
-    int span_r = (r1 - inset_r) - (r0 + inset_r) + 1;
-    if (span_r <= 0) span_r = 1;
     for (int r = r0 + inset_r; r <= r1 - inset_r; r++) {
         if (mag[r][c0] > th || (c0 + 1 <= c1 && mag[r][c0 + 1] > th)) left_hits++;
         if (mag[r][c1] > th || (c1 - 1 >= c0 && mag[r][c1 - 1] > th)) right_hits++;
     }
+    return (top_hits * 100 >= span_c * 62) && (bot_hits * 100 >= span_c * 62)
+        && (left_hits * 100 >= span_r * 62) && (right_hits * 100 >= span_r * 62);
+}
 
-    int p_top   = (top_hits   * 100) / span_c;
-    int p_bot   = (bot_hits   * 100) / span_c;
-    int p_left  = (left_hits  * 100) / span_r;
-    int p_right = (right_hits * 100) / span_r;
+/* Class 2: Official iOS Circular Buttons (InCall 104px, NowPlaying 88px, CPSMapButton 72px).
+ * Matches 16-angle outer halo ring (1.28*R) vs inner solid disc ring (0.72*R) with a
+ * 4-cardinal fast pre-filter so non-circles reject in 4 pixel lookups (< 0.3 ms on ARMv7).
+ * Checking diagonal outer points (45/135/225/315 deg) separates true circles from squares
+ * and rejects bare text, map roads, and noisy clutter! */
+static int detect_ios_circles(const uint8_t *rgba, int stride_bytes,
+                              int c_min, int c_max,
+                              cand_t *out_cands, int max_cands) {
+    typedef struct { int score; int16_t cx, cy; uint8_t px_r; } c_hit_t;
+    c_hit_t hits[64];
+    int n_hits = 0;
 
-    if (p_top < 62 || p_bot < 62 || p_left < 62 || p_right < 62) return false;
-    if ((p_top + p_bot + p_left + p_right) < 290) return false;
+    for (int si = 0; si < 3; si++) {
+        const ios_circle_spec_t *sp = &k_ios_circles[si];
+        int r_lo = sp->margin;
+        int r_hi = CURSOR_MAGNET_H - sp->margin;
+        int c_lo = c_min + 1;
+        if (c_lo < sp->margin) c_lo = sp->margin;
+        int c_hi = c_max - 1;
+        if (c_hi > CURSOR_MAGNET_W - sp->margin) c_hi = CURSOR_MAGNET_W - sp->margin;
 
-    /* Exterior halo cleanliness check (2 cells outside the bounding box). */
-    const uint8_t halo_th = (th < 32u) ? 24u : 32u;
-    int halo_tot = 0, halo_ed = 0;
-    int hc0 = c0 - 1; if (hc0 < c_min) hc0 = c_min;
-    int hc1 = c1 + 1; if (hc1 >= c_max) hc1 = c_max - 1;
-    int hr0 = r0 - 1; if (hr0 < 1) hr0 = 1;
-    int hr1 = r1 + 1; if (hr1 >= CURSOR_MAGNET_H - 1) hr1 = CURSOR_MAGNET_H - 2;
+        for (int cy = r_lo; cy < r_hi; cy++) {
+            for (int cx = c_lo; cx < c_hi; cx++) {
+                /* Fast 4-cardinal outer backdrop uniformity pre-filter (k=0,4,8,12). */
+                const uint8_t *o0  = rgba + (size_t)(cy + sp->out_pts[0].dy)  * (size_t)stride_bytes + (size_t)(cx + sp->out_pts[0].dx)  * 4u;
+                const uint8_t *o4  = rgba + (size_t)(cy + sp->out_pts[4].dy)  * (size_t)stride_bytes + (size_t)(cx + sp->out_pts[4].dx)  * 4u;
+                if (rgb_max_diff(o0, o4) > 22) continue;
+                const uint8_t *o8  = rgba + (size_t)(cy + sp->out_pts[8].dy)  * (size_t)stride_bytes + (size_t)(cx + sp->out_pts[8].dx)  * 4u;
+                if (rgb_max_diff(o0, o8) > 22) continue;
+                const uint8_t *o12 = rgba + (size_t)(cy + sp->out_pts[12].dy) * (size_t)stride_bytes + (size_t)(cx + sp->out_pts[12].dx) * 4u;
+                if (rgb_max_diff(o0, o12) > 22) continue;
 
-    if (r0 - 2 >= 1) {
-        for (int c = hc0; c <= hc1; c++) { halo_tot++; if (mag[r0 - 2][c] > halo_th) halo_ed++; }
+                /* Fast 4-cardinal inner body uniformity pre-filter. */
+                const uint8_t *i0  = rgba + (size_t)(cy + sp->in_pts[0].dy)   * (size_t)stride_bytes + (size_t)(cx + sp->in_pts[0].dx)   * 4u;
+                const uint8_t *i8  = rgba + (size_t)(cy + sp->in_pts[8].dy)   * (size_t)stride_bytes + (size_t)(cx + sp->in_pts[8].dx)   * 4u;
+                if (rgb_max_diff(i0, i8) > 22) continue;
+                const uint8_t *i4  = rgba + (size_t)(cy + sp->in_pts[4].dy)   * (size_t)stride_bytes + (size_t)(cx + sp->in_pts[4].dx)   * 4u;
+                const uint8_t *i12 = rgba + (size_t)(cy + sp->in_pts[12].dy)  * (size_t)stride_bytes + (size_t)(cx + sp->in_pts[12].dx)  * 4u;
+
+                uint8_t bg[3] = {
+                    (uint8_t)(((int)o0[0] + (int)o4[0] + (int)o8[0] + (int)o12[0]) >> 2),
+                    (uint8_t)(((int)o0[1] + (int)o4[1] + (int)o8[1] + (int)o12[1]) >> 2),
+                    (uint8_t)(((int)o0[2] + (int)o4[2] + (int)o8[2] + (int)o12[2]) >> 2)
+                };
+                uint8_t fg[3] = {
+                    (uint8_t)(((int)i0[0] + (int)i4[0] + (int)i8[0] + (int)i12[0]) >> 2),
+                    (uint8_t)(((int)i0[1] + (int)i4[1] + (int)i8[1] + (int)i12[1]) >> 2),
+                    (uint8_t)(((int)i0[2] + (int)i4[2] + (int)i8[2] + (int)i12[2]) >> 2)
+                };
+                int contrast = rgb_max_diff(fg, bg);
+                if (contrast < 10) continue;
+
+                int out_ok = 0, in_ok = 0, step_ok = 0, diag_out_ok = 0;
+                for (int k = 0; k < 16; k++) {
+                    const uint8_t *po = rgba + (size_t)(cy + sp->out_pts[k].dy) * (size_t)stride_bytes + (size_t)(cx + sp->out_pts[k].dx) * 4u;
+                    const uint8_t *pi = rgba + (size_t)(cy + sp->in_pts[k].dy)  * (size_t)stride_bytes + (size_t)(cx + sp->in_pts[k].dx)  * 4u;
+                    if (rgb_max_diff(po, bg) <= 16) {
+                        out_ok++;
+                        if ((k & 3) == 2) diag_out_ok++;
+                    }
+                    if (rgb_max_diff(pi, fg) <= 18) in_ok++;
+                    if (rgb_max_diff(pi, po) >= 8)  step_ok++;
+                }
+                if (out_ok >= 14 && in_ok >= 14 && step_ok >= 13 && diag_out_ok >= 3) {
+                    int c_cap = contrast > 80 ? 80 : contrast;
+                    int score = (out_ok + in_ok + step_ok) * 8 + c_cap * 3 + sp->bonus;
+                    if (n_hits < 64) {
+                        hits[n_hits].score = score;
+                        hits[n_hits].cx    = (int16_t)(cx * 8 + 4);
+                        hits[n_hits].cy    = (int16_t)(cy * 8 + 4);
+                        hits[n_hits].px_r  = (uint8_t)sp->px_r;
+                        n_hits++;
+                    } else {
+                        /* Replace lowest-scoring slot if better. */
+                        int worst = 0;
+                        for (int w = 1; w < 64; w++) {
+                            if (hits[w].score < hits[worst].score) worst = w;
+                        }
+                        if (score > hits[worst].score) {
+                            hits[worst].score = score;
+                            hits[worst].cx    = (int16_t)(cx * 8 + 4);
+                            hits[worst].cy    = (int16_t)(cy * 8 + 4);
+                            hits[worst].px_r  = (uint8_t)sp->px_r;
+                        }
+                    }
+                }
+            }
+        }
     }
-    if (r1 + 2 < CURSOR_MAGNET_H - 1) {
-        for (int c = hc0; c <= hc1; c++) { halo_tot++; if (mag[r1 + 2][c] > halo_th) halo_ed++; }
-    }
-    if (c0 - 2 >= c_min) {
-        for (int r = hr0; r <= hr1; r++) { halo_tot++; if (mag[r][c0 - 2] > halo_th) halo_ed++; }
-    }
-    if (c1 + 2 < c_max) {
-        for (int r = hr0; r <= hr1; r++) { halo_tot++; if (mag[r][c1 + 2] > halo_th) halo_ed++; }
-    }
-    if (halo_tot > 0 && (halo_ed * 100) / halo_tot > 42) return false;
 
-    return true;
+    /* Sort descending by score (insertion sort, n_hits <= 64) and apply radial NMS. */
+    for (int i = 1; i < n_hits; i++) {
+        c_hit_t key = hits[i];
+        int j = i - 1;
+        while (j >= 0 && hits[j].score < key.score) {
+            hits[j + 1] = hits[j];
+            j--;
+        }
+        hits[j + 1] = key;
+    }
+
+    int kept = 0;
+    for (int i = 0; i < n_hits && kept < max_cands; i++) {
+        int px_cx = hits[i].cx;
+        int px_cy = hits[i].cy;
+        int px_r  = hits[i].px_r;
+        bool dup = false;
+        for (int j = 0; j < kept; j++) {
+            if (iabs_diff(out_cands[j].cx, px_cx) <= px_r + out_cands[j].hw
+                    && iabs_diff(out_cands[j].cy, px_cy) <= px_r + out_cands[j].hh) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            out_cands[kept].cx        = px_cx;
+            out_cands[kept].cy        = px_cy;
+            out_cands[kept].hw        = px_r;
+            out_cands[kept].hh        = px_r;
+            out_cands[kept].area      = (px_r * 2) * (px_r * 2);
+            out_cands[kept].is_circle = true;
+            kept++;
+        }
+    }
+    return kept;
+}
+
+/* Class 3: Official iOS Filled Pill / Rounded-Rect Action Buttons
+ * (CPSActionButton h=56px, Maps Search / CPSNavigationAlertFocusButton h=72-80px,
+ *  CPSGridButton / Album Cards h=80-160px).
+ * Matches paired opposite-polarity horizontal contour runs (bg->fg at r_top, fg->bg at r_bot)
+ * at official iOS pill heights (56..168 px -> mathematically excludes all 36-44px bare text!),
+ * then locates exact left/right caps (accommodating semicircular pill ends) and verifies
+ * consistent (fg, bg) contrast on ALL 4 sides without ever merging adjacent card borders. */
+#define MAX_HRUNS_PER_ROW 16
+static int detect_ios_pills(const uint8_t *rgba, int stride_bytes,
+                            int c_min, int c_max,
+                            cand_t *out_cands, int max_cands) {
+    static hrun_t runs[CURSOR_MAGNET_H][MAX_HRUNS_PER_ROW];
+    static uint8_t run_cnt[CURSOR_MAGNET_H];
+    memset(run_cnt, 0, sizeof(run_cnt));
+
+    const int H = CURSOR_MAGNET_H;
+    for (int r = 1; r < H - 1; r++) {
+        const uint8_t *row_a = rgba + (size_t)(r - 1) * (size_t)stride_bytes;
+        const uint8_t *row_b = rgba + (size_t)(r + 1) * (size_t)stride_bytes;
+        int c = c_min + 1;
+        while (c < c_max - 1) {
+            if (rgb_max_diff(row_a + c * 4, row_b + c * 4) < 20) {
+                c++;
+                continue;
+            }
+            int c0 = c;
+            const uint8_t *ref_a = row_a + c * 4;
+            const uint8_t *ref_b = row_b + c * 4;
+            c++;
+            while (c < c_max - 1) {
+                if (rgb_max_diff(row_a + c * 4, ref_a) <= 22
+                        && rgb_max_diff(row_b + c * 4, ref_b) <= 22) {
+                    c++;
+                } else {
+                    break;
+                }
+            }
+            int c1 = c - 1;
+            if (c1 - c0 + 1 >= 4 && run_cnt[r] < MAX_HRUNS_PER_ROW) {
+                int mid = (c0 + c1) >> 1;
+                hrun_t *hr = &runs[r][run_cnt[r]++];
+                hr->c0 = (int16_t)c0;
+                hr->c1 = (int16_t)c1;
+                hr->above[0] = row_a[mid * 4 + 0];
+                hr->above[1] = row_a[mid * 4 + 1];
+                hr->above[2] = row_a[mid * 4 + 2];
+                hr->below[0] = row_b[mid * 4 + 0];
+                hr->below[1] = row_b[mid * 4 + 1];
+                hr->below[2] = row_b[mid * 4 + 2];
+            }
+        }
+    }
+
+    int n_cands = 0;
+    for (int r_top = 1; r_top < H - 7; r_top++) {
+        for (int ti = 0; ti < (int)run_cnt[r_top]; ti++) {
+            const hrun_t *tr = &runs[r_top][ti];
+            int r_bot_max = r_top + 20;
+            if (r_bot_max > H - 2) r_bot_max = H - 2;
+
+            for (int r_bot = r_top + 6; r_bot <= r_bot_max; r_bot++) {
+                int rh = r_bot - r_top + 1;
+                for (int bi = 0; bi < (int)run_cnt[r_bot]; bi++) {
+                    const hrun_t *br = &runs[r_bot][bi];
+                    int ov0 = tr->c0 > br->c0 ? tr->c0 : br->c0;
+                    int ov1 = tr->c1 < br->c1 ? tr->c1 : br->c1;
+                    if (ov1 - ov0 + 1 < 4) continue;
+                    if (iabs_diff(tr->c0, br->c0) > 4 || iabs_diff(tr->c1, br->c1) > 4) continue;
+                    /* Top: bg=above, fg=below; Bottom: fg=above, bg=below (opposite polarity!). */
+                    if (rgb_max_diff(tr->below, br->above) > 22) continue;
+                    if (rgb_max_diff(tr->above, br->below) > 24) continue;
+                    if (rgb_max_diff(tr->below, tr->above) < 20) continue;
+
+                    uint8_t fg[3] = {
+                        (uint8_t)(((int)tr->below[0] + (int)br->above[0]) >> 1),
+                        (uint8_t)(((int)tr->below[1] + (int)br->above[1]) >> 1),
+                        (uint8_t)(((int)tr->below[2] + (int)br->above[2]) >> 1)
+                    };
+                    uint8_t bg[3] = {
+                        (uint8_t)(((int)tr->above[0] + (int)br->below[0]) >> 1),
+                        (uint8_t)(((int)tr->above[1] + (int)br->below[1]) >> 1),
+                        (uint8_t)(((int)tr->above[2] + (int)br->below[2]) >> 1)
+                    };
+
+                    int m_off = rh / 3;
+                    if (m_off < 2) m_off = 2;
+                    int r_mid0 = r_top + m_off;
+                    int r_mid1 = r_bot - m_off;
+                    if (r_mid1 < r_mid0) r_mid0 = r_mid1 = (r_top + r_bot) >> 1;
+                    int span_mid = r_mid1 - r_mid0 + 1;
+                    int max_cap = rh / 2 + 2;
+                    if (max_cap > 8) max_cap = 8;
+
+                    int min_c0 = tr->c0 < br->c0 ? tr->c0 : br->c0;
+                    int max_c1 = tr->c1 > br->c1 ? tr->c1 : br->c1;
+
+                    int cl_lo = min_c0 - max_cap; if (cl_lo < c_min + 1) cl_lo = c_min + 1;
+                    int cl_hi = ov0 + 2;          if (cl_hi > c_max - 2) cl_hi = c_max - 2;
+                    int best_cl = -1, best_cl_hits = 0;
+                    for (int cl = cl_lo; cl <= cl_hi; cl++) {
+                        int hits = 0;
+                        for (int rr = r_mid0; rr <= r_mid1; rr++) {
+                            const uint8_t *row = rgba + (size_t)rr * (size_t)stride_bytes;
+                            if (rgb_max_diff(row + (cl + 1) * 4, fg) <= 28) {
+                                if (rgb_max_diff(row + (cl - 1) * 4, bg) <= 26
+                                        || (cl >= c_min + 2 && rgb_max_diff(row + (cl - 2) * 4, bg) <= 26)) {
+                                    hits++;
+                                }
+                            }
+                        }
+                        if (hits > best_cl_hits) { best_cl_hits = hits; best_cl = cl; }
+                    }
+
+                    int cr_lo = ov1 - 2;          if (cr_lo < c_min + 2) cr_lo = c_min + 2;
+                    int cr_hi = max_c1 + max_cap; if (cr_hi > c_max - 2) cr_hi = c_max - 2;
+                    int best_cr = -1, best_cr_hits = 0;
+                    for (int cr = cr_lo; cr <= cr_hi; cr++) {
+                        int hits = 0;
+                        for (int rr = r_mid0; rr <= r_mid1; rr++) {
+                            const uint8_t *row = rgba + (size_t)rr * (size_t)stride_bytes;
+                            if (rgb_max_diff(row + (cr - 1) * 4, fg) <= 28) {
+                                if (rgb_max_diff(row + (cr + 1) * 4, bg) <= 26
+                                        || (cr <= c_max - 3 && rgb_max_diff(row + (cr + 2) * 4, bg) <= 26)) {
+                                    hits++;
+                                }
+                            }
+                        }
+                        if (hits > best_cr_hits) { best_cr_hits = hits; best_cr = cr; }
+                    }
+
+                    if (best_cl < 0 || best_cr < 0 || best_cr <= best_cl + 5) continue;
+                    if (best_cl_hits * 100 < span_mid * 65 || best_cr_hits * 100 < span_mid * 65) continue;
+
+                    int bw = (best_cr - best_cl + 1) * 8;
+                    int bh = rh * 8;
+                    if (bw < 64 || bw > 384 || bh < 56 || bh > 168) continue;
+                    int max_d = bw > bh ? bw : bh;
+                    int min_d = bw < bh ? bw : bh;
+                    if (max_d > min_d * 6) continue;
+
+                    if (n_cands < max_cands) {
+                        int cx = (best_cl + best_cr + 1) * 4;
+                        int cy = (r_top + r_bot + 1) * 4;
+                        if (cx > 1023) cx = 1023;
+                        if (cy > 479)  cy = 479;
+                        out_cands[n_cands].cx        = cx;
+                        out_cands[n_cands].cy        = cy;
+                        out_cands[n_cands].hw        = bw / 2;
+                        out_cands[n_cands].hh        = bh / 2;
+                        out_cands[n_cands].area      = bw * bh;
+                        out_cands[n_cands].is_circle = false;
+                        n_cands++;
+                    }
+                }
+            }
+        }
+    }
+    return n_cands;
 }
 
 int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
@@ -415,20 +718,28 @@ int cursor_magnet_detect_rgba128x60_ex(const uint8_t *rgba, int stride_bytes,
     }
     bool busy_canvas = (center_edges * 100) > (center_total * 14);
 
-    static const uint8_t thresholds[5] = { 104u, 72u, 48u, 32u, 20u };
-    cand_t cands[MAX_CANDS];
-    int n_cands = 0;
+    /* Class 1: Strict iOS 26.6 4x2 Home App Grid (DBIconView 60x60pt = 120x120px, LHD/RHD).
+     * Require >=3 distinct Row-0 squircles aligned within +/-16 px of the true CarPlay
+     * lattice AND ZERO icon-sized Row-0 contours off-lattice by >24 px (prevents
+     * Music/Spotify/Podcasts album-art rows from triggering phantom Home slots!). */
+    static const int lhd_xs[4] = { 246, 456, 666, 876 };
+    static const int rhd_xs[4] = { 148, 358, 568, 778 };
+    static const int grid_ys[2] = { 100, 294 };
+    const int *xs = dock_right ? rhd_xs : lhd_xs;
+    static const uint8_t home_ths[4] = { 104u, 72u, 48u, 32u };
 
-    for (int pass = 0; pass < 5; pass++) {
-        uint8_t th = thresholds[pass];
-        if (pass == 4 && busy_canvas) continue; /* keep Maps/satellite crisp at th >= 32 */
+    uint8_t slot_hit = 0u;
+    bool off_lattice = false;
+    for (int pass = 0; pass < 4; pass++) {
+        uint8_t th = home_ths[pass];
         if (++cur_gen == 0) {
             memset(vis_gen, 0, sizeof(vis_gen));
             cur_gen = 1;
         }
         uint8_t g = cur_gen;
 
-        for (int r = 1; r < H - 1; r++) {
+        /* Only Row-0 band (r=1..28) needs BFS to verify the Home Grid lattice! */
+        for (int r = 1; r < 28; r++) {
             const uint8_t *mrow = mag[r];
             uint8_t *vrow = vis_gen[r];
             for (int c = c_min; c < c_max; c++) {
@@ -448,7 +759,6 @@ int cursor_magnet_detect_rgba128x60_ex(const uint8_t *rgba, int stride_bytes,
                     if (cc < c0) c0 = cc;
                     if (cc > c1) c1 = cc;
 
-                    /* Unrolled 4-neighbor check (faster than inner loop on ARMv7). */
                     if (cr > 1 && mag[cr - 1][cc] > th && vis_gen[cr - 1][cc] != g) {
                         vis_gen[cr - 1][cc] = g;
                         stack_idx[sp++] = (uint16_t)((cr - 1) * W + cc);
@@ -469,63 +779,29 @@ int cursor_magnet_detect_rgba128x60_ex(const uint8_t *rgba, int stride_bytes,
 
                 int bw = (c1 - c0 + 1) * 8;
                 int bh = (r1 - r0 + 1) * 8;
-                if (bw >= 48 && bw <= 384 && bh >= 40 && bh <= 184 && cnt >= 10) {
-                    int max_d = bw > bh ? bw : bh;
-                    int min_d = bw < bh ? bw : bh;
-                    if (max_d <= min_d * 6 && is_ui_box(mag, th, c_min, c_max, r0, r1, c0, c1)
-                            && n_cands < MAX_CANDS) {
-                        /* Forward-diff edge lies at left_cell-1 / right_cell-1 -> +8 corrects -4 px bias! */
-                        int cx = (c0 + c1) * 4 + 8;
-                        int cy = (r0 + r1) * 4 + 8;
-                        if (cx > 1023) cx = 1023;
-                        if (cy > 479)  cy = 479;
-                        cands[n_cands].cx   = cx;
-                        cands[n_cands].cy   = cy;
-                        cands[n_cands].hw   = bw / 2;
-                        cands[n_cands].hh   = bh / 2;
-                        cands[n_cands].area = bw * bh;
-                        n_cands++;
+                int cx = (c0 + c1) * 4 + 8;
+                int cy = (r0 + r1) * 4 + 8;
+                if (cy >= 72 && cy <= 140 && bw >= 104 && bw <= 176
+                        && bh >= 104 && bh <= 184 && cnt >= 24
+                        && is_home_icon_contour(mag, th, r0, r1, c0, c1)) {
+                    int best_s = -1, best_dx = 9999;
+                    for (int s = 0; s < 4; s++) {
+                        int d = iabs_diff(cx, xs[s]);
+                        if (d < best_dx) { best_dx = d; best_s = s; }
+                    }
+                    if (best_s >= 0 && best_dx <= 16 && iabs_diff(cy, 100) <= 16) {
+                        slot_hit |= (uint8_t)(1u << best_s);
+                    } else if (best_dx > 24) {
+                        off_lattice = true;
                     }
                 }
             }
         }
     }
 
-    /* Strict CarPlay 4x2 Home App Grid lattice check (LHD or RHD):
-     * Require >=3 distinct Row-0 slots aligned within +/-16 px of the true CarPlay
-     * lattice AND ZERO icon-sized Row-0 candidates off-lattice by >24 px (prevents
-     * Music/Spotify/Podcasts album-art rows from triggering phantom Home slots!). */
-    static const int lhd_xs[4] = { 246, 456, 666, 876 };
-    static const int rhd_xs[4] = { 148, 358, 568, 778 };
-    static const int grid_ys[2] = { 100, 294 };
-    const int *xs = dock_right ? rhd_xs : lhd_xs;
-
-    uint8_t slot_hit = 0u;
-    bool off_lattice = false;
-    for (int i = 0; i < n_cands; i++) {
-        int bw = cands[i].hw * 2, bh = cands[i].hh * 2;
-        if (cands[i].cy >= 72 && cands[i].cy <= 140
-                && bw >= 104 && bw <= 176 && bh >= 104 && bh <= 184) {
-            int best_s = -1, best_dx = 9999;
-            for (int s = 0; s < 4; s++) {
-                int d = iabs_diff(cands[i].cx, xs[s]);
-                if (d < best_dx) { best_dx = d; best_s = s; }
-            }
-            if (best_s >= 0 && best_dx <= 16 && iabs_diff(cands[i].cy, 100) <= 16) {
-                slot_hit |= (uint8_t)(1u << best_s);
-            } else if (best_dx > 24) {
-                off_lattice = true;
-            }
-        }
-    }
     int matched_slots = ((slot_hit & 1u) != 0) + ((slot_hit & 2u) != 0)
                       + ((slot_hit & 4u) != 0) + ((slot_hit & 8u) != 0);
-    bool is_home_grid = (matched_slots >= 3) && !off_lattice;
-
-    /* Deterministic 4x2 CarPlay Home Grid slots: emits pixel-exact centers for ALL
-     * populated slots (including low-contrast icons like Podcasts & Audi MMI), while
-     * verifying edge density per slot so empty slots on sparse pages are never emitted! */
-    if (is_home_grid) {
+    if (matched_slots >= 3 && !off_lattice) {
         int kept = 0;
         for (int ri = 0; ri < 2 && kept < max_targets; ri++) {
             int gy = grid_ys[ri];
@@ -555,17 +831,21 @@ int cursor_magnet_detect_rgba128x60_ex(const uint8_t *rgba, int stride_bytes,
             }
         }
         if (kept >= 3) return kept;
-        is_home_grid = false; /* Keep busy_canvas HUD filter active if grid validation failed! */
     }
 
-    /* Leaf-over-container sort: smallest area first (insertion sort, n <= 48).
-     * Leaf buttons (e.g. Go / End / Play inside a large Maps/Media card) are kept
-     * while the enclosing large container (> 176x104) is skipped; conversely, a normal
-     * icon/button absorbs a tiny inner glyph nested inside it! */
-    for (int i = 1; i < n_cands; i++) {
+    /* Class 2 (iOS Circular Buttons) + Class 3 (iOS Filled Pill / Rounded-Rect Buttons). */
+    cand_t cands[MAX_CANDS];
+    int n_circ = detect_ios_circles(rgba, stride_bytes, c_min, c_max, cands, MAX_CANDS / 2);
+    int n_pill = detect_ios_pills(rgba, stride_bytes, c_min, c_max,
+                                  cands + n_circ, MAX_CANDS - n_circ);
+    int n_cands = n_circ + n_pill;
+
+    /* Sort pill candidates smallest-area first (leaf-over-container), keeping circles ahead
+     * so matched iOS circular buttons always take priority over overlapping bounding rects. */
+    for (int i = n_circ + 1; i < n_cands; i++) {
         cand_t key = cands[i];
         int j = i - 1;
-        while (j >= 0 && cands[j].area > key.area) {
+        while (j >= n_circ && cands[j].area > key.area) {
             cands[j + 1] = cands[j];
             j--;
         }
@@ -573,15 +853,14 @@ int cursor_magnet_detect_rgba128x60_ex(const uint8_t *rgba, int stride_bytes,
     }
 
     /* Suppress overlapping boxes AND enforce HUD-perimeter-only on busy maps/video. */
+    bool out_is_circ[CURSOR_MAGNET_MAX_TARGETS];
     int kept = 0;
     for (int i = 0; i < n_cands; i++) {
-        if (busy_canvas && !is_home_grid) {
+        if (busy_canvas) {
             bool side_hud = dock_right ? (cands[i].cx <= 164) : (cands[i].cx >= 860);
             bool in_hud_zone = (cands[i].cy <= 104) || (cands[i].cy >= 400) || side_hud;
             if (!in_hud_zone) continue;
         }
-        /* A true multi-control card/container is BOTH wide (>176 px) AND tall (>104 px);
-         * wide single-row pills like Apple Maps' Search bar (~330x72) stay whole buttons! */
         bool is_container = (cands[i].hw * 2 > 176) && (cands[i].hh * 2 > 104);
         bool skip = false;
         int replace_idx = -1;
@@ -590,15 +869,12 @@ int cursor_magnet_detect_rgba128x60_ex(const uint8_t *rgba, int stride_bytes,
             int dy = iabs_diff(cands[i].cy, out[j].cy);
             int lim_x = ((cands[i].hw + (int)out[j].hw) * 65) / 100;
             int lim_y = ((cands[i].hh + (int)out[j].hh) * 65) / 100;
-            /* Check if smaller already-kept box out[j] sits inside cands[i]. */
             bool j_inside_i = (dx <= cands[i].hw && dy <= cands[i].hh);
             if (j_inside_i) {
-                if (is_container) {
-                    /* Leaf button out[j] beats outer container card cands[i]! */
+                if (is_container || out_is_circ[j]) {
                     skip = true;
                     break;
                 } else if (replace_idx < 0) {
-                    /* Normal icon/button cands[i] absorbs tiny inner glyph out[j]. */
                     replace_idx = j;
                     continue;
                 } else {
@@ -617,11 +893,13 @@ int cursor_magnet_detect_rgba128x60_ex(const uint8_t *rgba, int stride_bytes,
             out[replace_idx].cy = (uint16_t)cands[i].cy;
             out[replace_idx].hw = (uint16_t)cands[i].hw;
             out[replace_idx].hh = (uint16_t)cands[i].hh;
+            out_is_circ[replace_idx] = cands[i].is_circle;
         } else if (kept < max_targets) {
             out[kept].cx = (uint16_t)cands[i].cx;
             out[kept].cy = (uint16_t)cands[i].cy;
             out[kept].hw = (uint16_t)cands[i].hw;
             out[kept].hh = (uint16_t)cands[i].hh;
+            out_is_circ[kept] = cands[i].is_circle;
             kept++;
         }
     }
@@ -779,6 +1057,12 @@ static uint64_t mag_now_ms(void) {
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
+static uint64_t mag_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+}
+
 static bool read_magnet_setting_file(void) {
     FILE *f = fopen("/tmp/carplay_settings", "r");
     if (!f) return true;
@@ -885,6 +1169,7 @@ static void tap_video_buffer(screen_window_t win, screen_buffer_t buf) {
     }
     const buf_meta_slot_t *meta = lookup_buf_meta(buf);
     if (meta && meta->usable) {
+        uint64_t t0 = log_verbose() ? mag_now_us() : 0;
         if (meta->fmt == SCREEN_FORMAT_NV12_TILED_64X32) {
             cursor_magnet_detile_0x1000c_to_rgba128x60(meta->ptr, meta->uv_ptr,
                                                        meta->w, meta->h, g_cap_rgba);
@@ -896,12 +1181,13 @@ static void tap_video_buffer(screen_window_t win, screen_buffer_t buf) {
             cursor_magnet_downsample_rgba_to_rgba128x60(meta->ptr, meta->stride,
                                                         meta->w, meta->h, swap_rb, g_cap_rgba);
         }
+        uint64_t detile_us = log_verbose() ? (mag_now_us() - t0) : 0;
         g_last_cap_ms = now;
         g_cap_ready = true;
         if (!g_tap_logged) {
             g_tap_logged = true;
-            LOG_INFO(LOG_MODULE, "Tier 2 NEON CV video tap active (fmt=0x%x %dx%d stride=%d uv=%d)",
-                     meta->fmt, meta->w, meta->h, meta->stride, meta->uv_ptr ? 1 : 0);
+            LOG_INFO(LOG_MODULE, "Tier 2 NEON CV video tap active (fmt=0x%x %dx%d stride=%d uv=%d detile=%uus)",
+                     meta->fmt, meta->w, meta->h, meta->stride, meta->uv_ptr ? 1 : 0, (unsigned)detile_us);
         }
         pthread_cond_signal(&g_mcond);
     }
@@ -1008,8 +1294,23 @@ static void *magnet_thread(void *arg) {
 
         cursor_target_t targets[CURSOR_MAGNET_MAX_TARGETS];
         int n = 0;
-        if (cursor_magnet_process_frame_ex(&state, local_rgba, CURSOR_MAGNET_W * 4,
-                                           my_rhd, targets, &n)) {
+        uint64_t t_cv0 = log_verbose() ? mag_now_us() : 0;
+        bool pub = cursor_magnet_process_frame_ex(&state, local_rgba, CURSOR_MAGNET_W * 4,
+                                                  my_rhd, targets, &n);
+        if (log_verbose()) {
+            uint64_t cv_us = mag_now_us() - t_cv0;
+            static uint64_t s_mag_log_ms = 0;
+            uint64_t now_m = mag_now_ms();
+            if (pub || now_m >= s_mag_log_ms + 2000u) {
+                s_mag_log_ms = now_m;
+                LOG_INFO(LOG_MODULE, "CV scan pub=%d targets=%d raw=%d pending=%d cv=%uus rhd=%d first=(%u,%u %ux%u)",
+                         pub ? 1 : 0, n, state.prev_count, state.pending_confirm ? 1 : 0,
+                         (unsigned)cv_us, my_rhd ? 1 : 0,
+                         n > 0 ? targets[0].cx : 0u, n > 0 ? targets[0].cy : 0u,
+                         n > 0 ? targets[0].hw * 2u : 0u, n > 0 ? targets[0].hh * 2u : 0u);
+            }
+        }
+        if (pub) {
             uint8_t wire[2 + CURSOR_MAGNET_MAX_TARGETS * 8];
             uint32_t len = cursor_magnet_encode(targets, n, wire, sizeof(wire));
             if (len > 0) {

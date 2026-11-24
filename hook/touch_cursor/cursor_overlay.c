@@ -89,7 +89,7 @@ DEFINE_LOG_MODULE(CURSOR_OVL);
 #define CURSOR_ADOPT_POLL_MS      100
 #define CURSOR_ADOPT_FAST_PROBES  30   /* ~3 s of fast polling, then the 1 Hz tick */
 #define CURSOR_WATCHDOG_MS    4000u
-#define CURSOR_ANIM_DT_MS     16u    /* ~60 Hz animation tick */
+#define CURSOR_ANIM_DT_MS     33u    /* ~30 Hz animation tick (matches Display 4 hardware vsync, prevents present pile-up) */
 
 /* ============================================================
  * Fast math helpers (zero atan2f/sinf/cosf/expf/division per pixel!)
@@ -779,6 +779,13 @@ static int               g_slot_next = 0;
 static cursor_rect_t     g_shown;             /* sprite rect of the last posted frame */
 static bool              g_win_visible = false;
 static uint8_t           g_sprite[CURSOR_CANVAS_W * CURSOR_CANVAS_H * 4];
+static cursor_rect_t     g_sprite_box = { 0, 0, CURSOR_CANVAS_W, CURSOR_CANVAS_H };
+
+static uint64_t now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+}
 
 static void set_window_visible(bool vis) {
     if (!g_win || !g_ctx || g_win_visible == vis) return;
@@ -934,20 +941,30 @@ static cursor_rect_t rect_union(cursor_rect_t a, cursor_rect_t b) {
     return r;
 }
 
-/* Copy the cached sprite, centred on (cx, cy) and clipped to the screen, into a
- * full-screen buffer.  alpha < 255 scales the premultiplied pixels (idle fade). */
+/* Copy only the active tight bounding box of the cached sprite (5-17x less
+ * uncached Screen framebuffer bandwidth than copying full 256x176!), centred on
+ * (cx, cy) and clipped to the screen.  alpha < 255 scales premultiplied pixels. */
 static cursor_rect_t blit_sprite(uint8_t *pixels, int stride, int cx, int cy, int alpha) {
     cursor_rect_t r = { 0, 0, 0, 0 };
-    int dx0 = cx - CURSOR_CANVAS_W / 2, dy0 = cy - CURSOR_CANVAS_H / 2;
-    int x0 = dx0 < 0 ? 0 : dx0;
-    int y0 = dy0 < 0 ? 0 : dy0;
-    int x1 = dx0 + CURSOR_CANVAS_W; if (x1 > CURSOR_SCREEN_W) x1 = CURSOR_SCREEN_W;
-    int y1 = dy0 + CURSOR_CANVAS_H; if (y1 > CURSOR_SCREEN_H) y1 = CURSOR_SCREEN_H;
+    int bx0 = g_sprite_box.x, by0 = g_sprite_box.y;
+    int bx1 = bx0 + g_sprite_box.w, by1 = by0 + g_sprite_box.h;
+    if (bx0 < 0) bx0 = 0;
+    if (by0 < 0) by0 = 0;
+    if (bx1 > CURSOR_CANVAS_W) bx1 = CURSOR_CANVAS_W;
+    if (by1 > CURSOR_CANVAS_H) by1 = CURSOR_CANVAS_H;
+    if (bx1 <= bx0 || by1 <= by0) { bx0 = 0; by0 = 0; bx1 = CURSOR_CANVAS_W; by1 = CURSOR_CANVAS_H; }
+
+    int origin_x = cx - CURSOR_CANVAS_W / 2;
+    int origin_y = cy - CURSOR_CANVAS_H / 2;
+    int x0 = origin_x + bx0; if (x0 < 0) x0 = 0;
+    int y0 = origin_y + by0; if (y0 < 0) y0 = 0;
+    int x1 = origin_x + bx1; if (x1 > CURSOR_SCREEN_W) x1 = CURSOR_SCREEN_W;
+    int y1 = origin_y + by1; if (y1 > CURSOR_SCREEN_H) y1 = CURSOR_SCREEN_H;
     if (x1 <= x0 || y1 <= y0) return r;
 
     const uint32_t a = (uint32_t)(alpha < 0 ? 0 : (alpha > 255 ? 255 : alpha));
     for (int y = y0; y < y1; y++) {
-        const uint8_t *src = g_sprite + ((size_t)(y - dy0) * CURSOR_CANVAS_W + (size_t)(x0 - dx0)) * 4u;
+        const uint8_t *src = g_sprite + ((size_t)(y - origin_y) * CURSOR_CANVAS_W + (size_t)(x0 - origin_x)) * 4u;
         uint8_t *dst = pixels + (size_t)y * (size_t)stride + (size_t)x0 * 4u;
         size_t n = (size_t)(x1 - x0) * 4u;
         if (a == 255u) {
@@ -1142,9 +1159,29 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
                   || (anim->turn_bloom > 0.012f) || (prev_turn > 0.012f)
                   || (anim->wake_env > 0.012f) || (prev_wake > 0.012f);
     bool redraw = shape_differs(st, last, *have_last) || animating;
+    uint64_t t_r0 = 0, t_r1 = 0, t_p0 = 0, t_p1 = 0;
     if (redraw) {
+        if (log_verbose()) t_r0 = now_us();
         cursor_overlay_render_rgba_anim(g_sprite, CURSOR_CANVAS_W * 4,
                                         CURSOR_CANVAS_W, CURSOR_CANVAS_H, st, anim);
+        /* Compute tight sprite box to minimize uncached Screen framebuffer blits. */
+        bool is_morph = (st->flags & CURSOR_FLAG_MORPHED) != 0 && st->morph_w >= 32 && st->morph_h >= 32;
+        if (is_morph) {
+            int hw = ((int)st->morph_w / 2) + 8;
+            int hh = ((int)st->morph_h / 2) + 8;
+            int x0 = CURSOR_CANVAS_W / 2 - hw; if (x0 < 0) x0 = 0;
+            int y0 = CURSOR_CANVAS_H / 2 - hh; if (y0 < 0) y0 = 0;
+            int x1 = CURSOR_CANVAS_W / 2 + hw; if (x1 > CURSOR_CANVAS_W) x1 = CURSOR_CANVAS_W;
+            int y1 = CURSOR_CANVAS_H / 2 + hh; if (y1 > CURSOR_CANVAS_H) y1 = CURSOR_CANVAS_H;
+            g_sprite_box.x = x0; g_sprite_box.y = y0; g_sprite_box.w = x1 - x0; g_sprite_box.h = y1 - y0;
+        } else {
+            int rad = (anim->bloom > 0.015f || anim->turn_bloom > 0.015f || anim->wake_env > 0.015f) ? 48 : 28;
+            g_sprite_box.x = CURSOR_CANVAS_W / 2 - rad;
+            g_sprite_box.y = CURSOR_CANVAS_H / 2 - rad;
+            g_sprite_box.w = rad * 2;
+            g_sprite_box.h = rad * 2;
+        }
+        if (log_verbose()) t_r1 = now_us();
         *last = *st;
         *have_last = true;
     }
@@ -1153,12 +1190,28 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
     int alpha = (int)st->alpha;
     if (redraw || !*last_visible || pos[0] != last_pos[0] || pos[1] != last_pos[1]
             || alpha != *last_alpha) {
+        if (log_verbose()) t_p0 = now_us();
         if (present_frame(true, pos[0], pos[1], alpha)) {
             set_window_visible(true);
             last_pos[0] = pos[0];
             last_pos[1] = pos[1];
             *last_alpha = alpha;
             *last_visible = true;
+        }
+        if (log_verbose()) {
+            t_p1 = now_us();
+            static uint64_t s_perf_last_ms = 0;
+            static uint32_t s_frames = 0, s_max_r = 0, s_max_p = 0;
+            uint32_t ru = (uint32_t)(t_r1 - t_r0);
+            uint32_t pu = (uint32_t)(t_p1 - t_p0);
+            s_frames++;
+            if (ru > s_max_r) s_max_r = ru;
+            if (pu > s_max_p) s_max_p = pu;
+            if (now >= s_perf_last_ms + 2000u) {
+                LOG_INFO(LOG_MODULE, "cursor perf: frames=%u max_render=%uus max_present=%uus box=%dx%d",
+                         s_frames, s_max_r, s_max_p, g_sprite_box.w, g_sprite_box.h);
+                s_perf_last_ms = now; s_frames = 0; s_max_r = 0; s_max_p = 0;
+            }
         }
     }
     return (anim->bloom > 0.012f) || (anim->turn_bloom > 0.012f) || (*wake_t > 0.0f);

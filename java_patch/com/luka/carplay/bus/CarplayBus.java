@@ -219,6 +219,22 @@ public final class CarplayBus {
         synchronized (lock) {
             if (!running || out == null || generation != connectionGeneration) return false;
             synchronized (writeLock) {
+                /* Coalesce queued visible CMD_CURSOR_STATE frames (latest-wins): never let
+                 * stale cursor positions pile up behind socket I/O and add pointer lag!
+                 * Never overwrite a HIDE frame (flags == 0) or non-cursor commands. */
+                if (type == CMD_CURSOR_STATE && len >= 1 && (payload[0] & 0x01) != 0 && writeCount > 0) {
+                    int lastIdx = (writeTail - 1 + WRITE_QUEUE_CAPACITY) % WRITE_QUEUE_CAPACITY;
+                    PendingWrite prev = writeQueue[lastIdx];
+                    if (prev != null && prev.type == CMD_CURSOR_STATE
+                            && prev.generation == generation
+                            && prev.packet.length > HEADER_SIZE
+                            && (prev.packet[HEADER_SIZE] & 0x01) != 0) {
+                        putBE32(packet, 4, txSeq++);
+                        prev.packet = packet;
+                        writeLock.notifyAll();
+                        return true;
+                    }
+                }
                 PendingWrite pending = new PendingWrite();
                 putBE32(packet, 4, txSeq++);
                 if (writeCount == WRITE_QUEUE_CAPACITY) {

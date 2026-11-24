@@ -33,6 +33,19 @@ static void draw_diag_road(uint8_t *rgba, int x0, int y0, int len, int dx, int d
     }
 }
 
+static void fill_circle(uint8_t *rgba, int cx, int cy, int r2,
+                        uint8_t r, uint8_t g, uint8_t b) {
+    for (int y = 0; y < CURSOR_MAGNET_H; y++) {
+        for (int x = 0; x < CURSOR_MAGNET_W; x++) {
+            int dx = x - cx, dy = y - cy;
+            if (dx * dx + dy * dy <= r2) {
+                uint8_t *p = rgba + (y * CURSOR_MAGNET_W + x) * 4;
+                p[0] = r; p[1] = g; p[2] = b; p[3] = 255;
+            }
+        }
+    }
+}
+
 static bool has_target_near(const cursor_target_t *t, int n, int ex, int ey, int tol) {
     for (int i = 0; i < n; i++) {
         if (abs((int)t[i].cx - ex) <= tol && abs((int)t[i].cy - ey) <= tol) return true;
@@ -248,7 +261,34 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* 6. Real iOS 26.6.2 128x60 RGBA frames (Home + Maps) + latency microbenchmark. */
+    /* 5g. iOS Circular Buttons (InCall 104px + CPSMapButton 72px) + bare text rejection!
+     *     Draws 3 InCall circular buttons (including low-contrast gray Mute) AND raw text-height
+     *     letter strokes ("Мама", height 4 cells = 32 px). MUST find ONLY the 3 circles! */
+    {
+        fill_rect(buf, 0, 0, CURSOR_MAGNET_W - 1, CURSOR_MAGNET_H - 1, 52, 54, 59);
+        /* Raw text glyphs at top (height 4 cells = 32 px, NO solid button fill) -> MUST REJECT! */
+        for (int x = 58; x <= 84; x += 4) {
+            fill_rect(buf, x, 13, x + 1, 16, 240, 240, 244);
+        }
+        /* 3 iOS InCall circles: red End, subtle gray Mute (delta=11), dark Add (R=6.5 -> r^2=42) */
+        fill_circle(buf, 36, 45, 42, 230, 38, 32);
+        fill_circle(buf, 70, 45, 42, 63, 64, 70);
+        fill_circle(buf, 103, 45, 42, 16, 18, 22);
+        int nc = cursor_magnet_detect_rgba128x60(buf, CURSOR_MAGNET_W * 4, out, CURSOR_MAGNET_MAX_TARGETS);
+        assert(nc == 3);
+        assert(has_target_near(out, nc, 292, 364, 16));
+        assert(has_target_near(out, nc, 564, 364, 16));
+        assert(has_target_near(out, nc, 828, 364, 16));
+
+        /* Compact CPSMapButton 36pt = 72px circle (R=4.5 -> r^2=20) on light map canvas */
+        fill_rect(buf, 0, 0, CURSOR_MAGNET_W - 1, CURSOR_MAGNET_H - 1, 238, 236, 226);
+        fill_circle(buf, 114, 14, 20, 40, 42, 46);
+        int nmc = cursor_magnet_detect_rgba128x60(buf, CURSOR_MAGNET_W * 4, out, CURSOR_MAGNET_MAX_TARGETS);
+        assert(nmc == 1);
+        assert(has_target_near(out, nmc, 916, 116, 12));
+    }
+
+    /* 6. Real iOS 26.6.2 128x60 RGBA frames (Home + Maps + optional live HU InCall). */
     if (argc >= 3) {
         FILE *f_home = fopen(argv[1], "rb");
         if (f_home) {
@@ -284,11 +324,29 @@ int main(int argc, char **argv) {
             for (int i = 0; i < nm; i++) printf(" (%u,%u %ux%u)", out[i].cx, out[i].cy, out[i].hw*2, out[i].hh*2);
             printf("\n");
             assert(nm == 1);
-            assert(has_target_near(out, nm, 224, 64, 48)); /* Search pill */
+            /* Full Maps Search pill (~336x80 centered at ~288, 64)! */
+            assert(has_target_near(out, nm, 288, 64, 24));
+            assert(out[0].hw * 2 >= 260 && out[0].hh * 2 >= 56);
+        }
+        if (argc >= 4) {
+            FILE *f_live = fopen(argv[3], "rb");
+            if (f_live) {
+                size_t got = fread(buf, 1, CURSOR_MAGNET_W * CURSOR_MAGNET_H * 4, f_live);
+                fclose(f_live);
+                assert(got == CURSOR_MAGNET_W * CURSOR_MAGNET_H * 4);
+                int nl = cursor_magnet_detect_rgba128x60(buf, CURSOR_MAGNET_W * 4, out, CURSOR_MAGNET_MAX_TARGETS);
+                printf("  Live HU InCall 128x60 CV: %d target(s)", nl);
+                for (int i = 0; i < nl; i++) printf(" (%u,%u %ux%u)", out[i].cx, out[i].cy, out[i].hw*2, out[i].hh*2);
+                printf("\n");
+                assert(nl == 3);
+                assert(has_target_near(out, nl, 292, 364, 20));
+                assert(has_target_near(out, nl, 556, 356, 20));
+                assert(has_target_near(out, nl, 828, 356, 20));
+            }
         }
     }
 
     free(buf);
-    printf("Cursor Magnet CV PASS (128x60 L1-cache, map-road reject, temporal stability, FNV early-exit, real iOS 26.6.2)\n");
+    printf("Cursor Magnet CV PASS (iOS 26.6 3-class contours: Home 8/8, Maps Search pill, InCall 3/3 circles, 0 text, temporal stability)\n");
     return 0;
 }
