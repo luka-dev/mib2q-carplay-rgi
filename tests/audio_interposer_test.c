@@ -372,7 +372,9 @@ static int fake_string_copy(const void *p, char *out, size_t size)
 
 static void buffered_audio_mode_tests(void)
 {
-    const char *modes[] = { NULL, "default", "spokenAudio", "futureMediaMode", "" };
+    const char *modes[] = {
+        NULL, "default", "spokenAudio", "moviePlayback", "futureMediaMode", ""
+    };
     size_t i;
     cfa_str = fake_string; cfa_rel = fake_release;
     cfa_dictget = fake_dict_get; cfa_dictgeti = fake_dict_int;
@@ -382,7 +384,7 @@ static void buffered_audio_mode_tests(void)
         assert(spa103_validate_setup_stream(&desc_object, 65, 1));
     }
     fake_audio_mode = NULL;
-    puts("audio_interposer_test: buffered spokenAudio/unknown/fallback modes PASS");
+    puts("audio_interposer_test: buffered spokenAudio/moviePlayback/unknown/fallback modes PASS");
 }
 static void *fake_typed_get(const void *dict, const void *key, uint32_t type, int32_t *error)
 { (void)type; if (error) *error = 0; return fake_dict_get(dict, key); }

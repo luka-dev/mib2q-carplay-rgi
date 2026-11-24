@@ -477,8 +477,11 @@ int spa_apap_parse_extension(const uint8_t *plaintext, size_t length,
         if (fieldLength > length || at + (size_t)fieldLength > length) return 0;
         end = at + (size_t)fieldLength;
 
+        /* Apple encodes every APAP integer TLV with APSCMBlockBufferCreateBigUIntWithUInt64
+         * and decodes with APSCMBlockBufferGetBigUIntAsUInt64: 0..8 big-endian bytes, where
+         * value 0 is encoded as an empty (0-byte) payload. */
         if (fieldId == SPA_APAP_TLV_FORMAT_INDEX) {
-            if (!fieldLength || fieldLength > 8) return 0;
+            if (fieldLength > 8) return 0;
             state->formatIndex = spa_be_bytes(plaintext + at, (size_t)fieldLength);
             state->hasFormatIndex = 1;
         } else if (fieldId == SPA_APAP_TLV_TRIM_AT_START) {
@@ -495,11 +498,11 @@ int spa_apap_parse_extension(const uint8_t *plaintext, size_t length,
             state->soundCheckInfoLength = (size_t)fieldLength;
             state->soundCheckRecordCount = (size_t)fieldLength / 20u;
         } else if (fieldId == SPA_APAP_TLV_SAMPLES_PER_FRAME) {
-            if (!fieldLength || fieldLength > 8) return 0;
+            if (fieldLength > 8) return 0;
             state->samplesPerFrame = spa_be_bytes(plaintext + at, (size_t)fieldLength);
             state->hasSamplesPerFrame = 1;
         } else if (fieldId == SPA_APAP_TLV_TRANSITION_ID) {
-            if (!fieldLength || fieldLength > 8) return 0;
+            if (fieldLength > 8) return 0;
             state->transitionId = spa_be_bytes(plaintext + at, (size_t)fieldLength);
             state->hasTransitionId = 1;
         } else if (fieldId == SPA_APAP_TLV_LOUDNESS_PARAMETERS) {
@@ -509,21 +512,22 @@ int spa_apap_parse_extension(const uint8_t *plaintext, size_t length,
             state->loudnessParameters[2] = spa_be_float(plaintext + at + 8);
             state->hasLoudnessParameters = 1;
         } else if (fieldId == SPA_APAP_TLV_MEDIA_KIND) {
-            /* iOS can encode media kind 0 with an empty payload. */
+            /* iOS encodes media kind enum 0..11 as BigUInt (0 = empty, 1..11 = 1 byte). */
             if (fieldLength > 1) return 0;
             state->mediaKind = fieldLength ? plaintext[at] : 0;
             state->hasMediaKind = 1;
         } else if (fieldId == SPA_APAP_TLV_MAGIC_COOKIE && fieldLength) {
             state->magicCookie = plaintext + at;
             state->magicCookieLength = (size_t)fieldLength;
-        } else if (fieldId == SPA_APAP_TLV_MAGIC_COOKIE_ID && fieldLength <= 8) {
+        } else if (fieldId == SPA_APAP_TLV_MAGIC_COOKIE_ID) {
+            if (fieldLength > 8) return 0;
             state->magicCookieId = spa_be_bytes(plaintext + at, (size_t)fieldLength);
             state->hasMagicCookieId = 1;
         } else if (fieldId == SPA_APAP_TLV_SBUF_TRACER) {
             state->hasSbufTracer = 1;
             state->sbufTracerLength = (size_t)fieldLength;
         } else if (fieldId == SPA_APAP_TLV_SOURCE_FORMAT_INDEX) {
-            if (!fieldLength || fieldLength > 8) return 0;
+            if (fieldLength > 8) return 0;
             state->sourceFormatIndex = spa_be_bytes(plaintext + at,
                                                      (size_t)fieldLength);
             state->hasSourceFormatIndex = 1;

@@ -819,11 +819,15 @@ static int spa103_validate_setup_stream(const void *streamDesc,
                   text[0] ? text : "<absent>");
         return 0;
     }
-    /* iOS copies the endpoint/session mode, not a fixed codec requirement.
-     * Podcasts and even Music transitions can send spokenAudio. audioType,
-     * not audioMode, owns routing; unknown modes retain the media contract. */
+    /* iOS APSenderSessionUtilityGetAudioModeForEndpointStream returns exactly
+     * "default", "spokenAudio", or "moviePlayback" from the endpoint/session
+     * (never codec-binding; AirPlayReceiver only maps it to AVAudioSessionMode).
+     * Podcasts and Music transitions can send spokenAudio, and video apps send
+     * moviePlayback. audioType, not audioMode, owns routing. */
     if (spa_cf_get_string(streamDesc, "audioMode", text, sizeof(text)) &&
-        !(strcmp(text, "default") == 0 || strcmp(text, "spokenAudio") == 0)) {
+        !(strcmp(text, "default") == 0 ||
+          strcmp(text, "spokenAudio") == 0 ||
+          strcmp(text, "moviePlayback") == 0)) {
         LOG_WARN(LOG_MODULE,
                  "buffer103: unfamiliar audioMode='%s' accepted for compatibility", text);
     }

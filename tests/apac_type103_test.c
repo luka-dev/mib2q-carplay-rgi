@@ -447,6 +447,45 @@ static void test_extension_metadata(void)
                                          &ext, &audio, &audioLength));
     }
 
+    /* All 64-bit BigUInt TLVs accept 0-byte (zero) payloads per Apple's
+     * APSCMBlockBufferGetBigUIntAsUInt64 and fail closed above 8 bytes. */
+    {
+        static const unsigned char zeroBigUints[] = {
+            SPA_APAP_TLV_FORMAT_INDEX, 0,
+            SPA_APAP_TLV_SAMPLES_PER_FRAME, 0,
+            SPA_APAP_TLV_TRANSITION_ID, 0,
+            SPA_APAP_TLV_MAGIC_COOKIE_ID, 0,
+            SPA_APAP_TLV_SOURCE_FORMAT_INDEX, 0,
+            SPA_APAP_TLV_END, 0xcd
+        };
+        static const unsigned char oversizedCookieId[] = {
+            SPA_APAP_TLV_MAGIC_COOKIE_ID, 9,
+            0, 0, 0, 0, 0, 0, 0, 0, 1,
+            SPA_APAP_TLV_END
+        };
+        static const unsigned char oversizedTransition[] = {
+            SPA_APAP_TLV_TRANSITION_ID, 9,
+            0, 0, 0, 0, 0, 0, 0, 0, 1,
+            SPA_APAP_TLV_END
+        };
+        memset(&ext, 0, sizeof(ext));
+        assert(spa_apap_parse_extension(zeroBigUints, sizeof(zeroBigUints),
+                                        &ext, &audio, &audioLength));
+        assert(ext.hasFormatIndex && ext.formatIndex == 0);
+        assert(ext.hasSamplesPerFrame && ext.samplesPerFrame == 0);
+        assert(ext.hasTransitionId && ext.transitionId == 0);
+        assert(ext.hasMagicCookieId && ext.magicCookieId == 0);
+        assert(ext.hasSourceFormatIndex && ext.sourceFormatIndex == 0);
+        assert(audioLength == 1 && audio[0] == 0xcd);
+
+        memset(&ext, 0, sizeof(ext));
+        assert(!spa_apap_parse_extension(oversizedCookieId, sizeof(oversizedCookieId),
+                                         &ext, &audio, &audioLength));
+        memset(&ext, 0, sizeof(ext));
+        assert(!spa_apap_parse_extension(oversizedTransition, sizeof(oversizedTransition),
+                                         &ext, &audio, &audioLength));
+    }
+
     /* Known fields fail closed on an impossible shape. */
     {
         static const unsigned char malformedLoudness[] = {

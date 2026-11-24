@@ -79,10 +79,10 @@ def read_uleb128(data: bytes, offset: int) -> tuple[int, int]:
 def decode_extension_value(field_id: int, payload: bytes) -> dict[str, object]:
     decoded: dict[str, object] = {"payload_hex": payload.hex()}
     if field_id in (2, 8, 10, 17, 20):
-        minimum = 0 if field_id == 17 else 1
-        if not minimum <= len(payload) <= 8:
+        # Apple APSCMBlockBufferCreateBigUIntWithUInt64 encodes 0 as 0 bytes.
+        if len(payload) > 8:
             raise ValueError(
-                f"integer field {field_id} must be 1..8 bytes, got {len(payload)}"
+                f"integer field {field_id} must be 0..8 bytes, got {len(payload)}"
             )
         decoded["value"] = int.from_bytes(payload, "big")
     elif field_id == 12:
