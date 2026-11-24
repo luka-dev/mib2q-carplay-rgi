@@ -186,6 +186,18 @@ int main(int argc, char **argv) {
         assert(sw_n == 1 && !sw.pending_confirm);
     }
 
+    /* 5d. Leaf-over-container: a large card (304x168) containing an inner "Go" button
+     *     (96x56) MUST emit the leaf "Go" button and skip the enclosing container card! */
+    {
+        fill_rect(buf, 0, 0, CURSOR_MAGNET_W - 1, CURSOR_MAGNET_H - 1, 18, 22, 28);
+        fill_rect(buf, 22, 8, 60, 29, 45, 50, 58);      /* Large container card (312x176) */
+        fill_rect(buf, 34, 15, 46, 22, 40, 200, 90);    /* Leaf "Go" button (104x64) inside card */
+        int nl = cursor_magnet_detect_rgba128x60(buf, CURSOR_MAGNET_W * 4, out, CURSOR_MAGNET_MAX_TARGETS);
+        assert(nl == 1);
+        assert(out[0].hw * 2 <= 128 && out[0].hh * 2 <= 80);
+        assert(has_target_near(out, nl, 324, 152, 16));
+    }
+
     /* 6. Real iOS 26.6.2 128x60 RGBA frames (Home + Maps) + latency microbenchmark. */
     if (argc >= 3) {
         FILE *f_home = fopen(argv[1], "rb");
@@ -202,12 +214,15 @@ int main(int argc, char **argv) {
             clock_gettime(CLOCK_MONOTONIC, &t1);
             double us = ((t1.tv_sec - t0.tv_sec) * 1e6 + (t1.tv_nsec - t0.tv_nsec) * 1e-3) / 100.0;
             printf("  Home 128x60 CV: %d targets, %.1f us/frame (host ASan)\n", nh, us);
-            assert(nh >= 5);
-            assert(has_target_near(out, nh, 244, 104, 20)); /* Phone */
-            assert(has_target_near(out, nh, 456, 104, 20)); /* Music */
-            assert(has_target_near(out, nh, 876, 100, 20)); /* Messages */
-            assert(has_target_near(out, nh, 240, 292, 24)); /* Now Playing */
-            assert(has_target_near(out, nh, 880, 292, 24)); /* Audiobooks */
+            /* All 8 CarPlay 4x2 Home Grid icons detected dead-center (including Podcasts & Audi MMI)! */
+            assert(nh == 8);
+            const int ex_xs[4] = { 246, 456, 666, 876 };
+            const int ex_ys[2] = { 100, 294 };
+            for (int ri = 0; ri < 2; ri++) {
+                for (int ci = 0; ci < 4; ci++) {
+                    assert(has_target_near(out, nh, ex_xs[ci], ex_ys[ri], 2));
+                }
+            }
         }
         FILE *f_maps = fopen(argv[2], "rb");
         if (f_maps) {

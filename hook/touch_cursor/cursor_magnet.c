@@ -467,8 +467,13 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
                     int min_d = bw < bh ? bw : bh;
                     if (max_d <= min_d * 6 && is_ui_box(mag, th, r0, r1, c0, c1)
                             && n_cands < MAX_CANDS) {
-                        cands[n_cands].cx   = (c0 + c1) * 4 + 4;
-                        cands[n_cands].cy   = (r0 + r1) * 4 + 4;
+                        /* Forward-diff edge lies at left_cell-1 / right_cell-1 -> +8 corrects -4 px bias! */
+                        int cx = (c0 + c1) * 4 + 8;
+                        int cy = (r0 + r1) * 4 + 8;
+                        if (cx > 1023) cx = 1023;
+                        if (cy > 479)  cy = 479;
+                        cands[n_cands].cx   = cx;
+                        cands[n_cands].cy   = cy;
                         cands[n_cands].hw   = bw / 2;
                         cands[n_cands].hh   = bh / 2;
                         cands[n_cands].area = bw * bh;
@@ -479,56 +484,126 @@ int cursor_magnet_detect_rgba128x60(const uint8_t *rgba, int stride_bytes,
         }
     }
 
-    /* Sort largest area first (insertion sort, n <= 48). */
+    /* Detect CarPlay 4x2 Home App Grid: >=3 distinct square-ish icons (~100-176 px)
+     * aligned on Row 0 (cy in 72..140).  Maps/photos/album-art never form a row of
+     * 3+ clean halo-separated app icons, so busy_canvas stays strict on maps/photos! */
+    int row0_xs[8];
+    int row0_count = 0;
+    int row0_min_x = 1024;
+    for (int i = 0; i < n_cands; i++) {
+        int bw = cands[i].hw * 2, bh = cands[i].hh * 2;
+        if (cands[i].cy >= 72 && cands[i].cy <= 140
+                && bw >= 104 && bw <= 176 && bh >= 104 && bh <= 184) {
+            bool dup = false;
+            for (int k = 0; k < row0_count; k++) {
+                if (iabs_diff(cands[i].cx, row0_xs[k]) < 120) { dup = true; break; }
+            }
+            if (!dup && row0_count < 8) {
+                row0_xs[row0_count++] = cands[i].cx;
+                if (cands[i].cx < row0_min_x) row0_min_x = cands[i].cx;
+            }
+        }
+    }
+    bool is_home_grid = (row0_count >= 3);
+
+    /* Deterministic 4x2 CarPlay Home Grid slots: emits pixel-exact centers for ALL
+     * populated slots (including low-contrast icons like Podcasts & Audi MMI), while
+     * verifying edge density per slot so empty slots on sparse pages are never emitted! */
+    if (is_home_grid) {
+        static const int lhd_xs[4] = { 246, 456, 666, 876 };
+        static const int rhd_xs[4] = { 148, 358, 568, 778 };
+        static const int grid_ys[2] = { 100, 294 };
+        const int *xs = (row0_min_x < 190) ? rhd_xs : lhd_xs;
+        int kept = 0;
+        for (int ri = 0; ri < 2 && kept < max_targets; ri++) {
+            int gy = grid_ys[ri];
+            int r0 = (gy - 60) / 8; if (r0 < 1) r0 = 1;
+            int r1 = (gy + 60) / 8; if (r1 > H - 2) r1 = H - 2;
+            for (int ci = 0; ci < 4 && kept < max_targets; ci++) {
+                int gx = xs[ci];
+                int c0 = (gx - 60) / 8; if (c0 < 1) c0 = 1;
+                int c1 = (gx + 60) / 8; if (c1 > W - 2) c1 = W - 2;
+                int ed = 0;
+                uint8_t mx = 0u;
+                for (int rr = r0; rr <= r1; rr++) {
+                    const uint8_t *mrow = mag[rr];
+                    for (int cc = c0; cc <= c1; cc++) {
+                        uint8_t v = mrow[cc];
+                        if (v > 20u) ed++;
+                        if (v > mx) mx = v;
+                    }
+                }
+                if (ed >= 85 && mx >= 110u) {
+                    out[kept].cx = (uint16_t)gx;
+                    out[kept].cy = (uint16_t)gy;
+                    out[kept].hw = 60u;
+                    out[kept].hh = 60u;
+                    kept++;
+                }
+            }
+        }
+        if (kept >= 3) return kept;
+    }
+
+    /* Leaf-over-container sort: smallest area first (insertion sort, n <= 48).
+     * Leaf buttons (e.g. Go / End / Play inside a large Maps/Media card) are kept
+     * while the enclosing large container (> 176x136) is skipped; conversely, a normal
+     * icon/button (<= 176x136) replaces a tiny inner symbol nested inside it! */
     for (int i = 1; i < n_cands; i++) {
         cand_t key = cands[i];
         int j = i - 1;
-        while (j >= 0 && cands[j].area < key.area) {
+        while (j >= 0 && cands[j].area > key.area) {
             cands[j + 1] = cands[j];
             j--;
         }
         cands[j + 1] = key;
     }
 
-    /* Detect CarPlay 4x2 Home App Grid: >=3 distinct square-ish icons (~100-170 px)
-     * aligned on Row 0 (cy in 76..136).  Maps/photos/album-art never form a row of
-     * 3+ clean halo-separated app icons, so busy_canvas stays strict on maps/photos! */
-    int row0_xs[8];
-    int row0_count = 0;
-    for (int i = 0; i < n_cands; i++) {
-        int bw = cands[i].hw * 2, bh = cands[i].hh * 2;
-        if (cands[i].cy >= 76 && cands[i].cy <= 136
-                && bw >= 104 && bw <= 176 && bh >= 104 && bh <= 184) {
-            bool dup = false;
-            for (int k = 0; k < row0_count; k++) {
-                if (iabs_diff(cands[i].cx, row0_xs[k]) < 120) { dup = true; break; }
-            }
-            if (!dup && row0_count < 8) row0_xs[row0_count++] = cands[i].cx;
-        }
-    }
-    bool is_home_grid = (row0_count >= 3);
-
-    /* Suppress overlapping / nested glyph boxes AND enforce HUD-perimeter-only on
-     * busy map / photo / video scenes (zero false traps in central map viewport!). */
+    /* Suppress overlapping boxes AND enforce HUD-perimeter-only on busy maps/video. */
     int kept = 0;
-    for (int i = 0; i < n_cands && kept < max_targets; i++) {
+    for (int i = 0; i < n_cands; i++) {
         if (busy_canvas && !is_home_grid) {
             bool in_hud_zone = (cands[i].cy <= 104) || (cands[i].cy >= 400) || (cands[i].cx >= 860);
             if (!in_hud_zone) continue;
         }
-        bool overlap = false;
+        /* A true multi-control card/container is BOTH wide (>176 px) AND tall (>104 px);
+         * wide single-row pills like Apple Maps' Search bar (~330x72) stay whole buttons! */
+        bool is_container = (cands[i].hw * 2 > 176) && (cands[i].hh * 2 > 104);
+        bool skip = false;
+        int replace_idx = -1;
         for (int j = 0; j < kept; j++) {
             int dx = iabs_diff(cands[i].cx, out[j].cx);
             int dy = iabs_diff(cands[i].cy, out[j].cy);
             int lim_x = ((cands[i].hw + (int)out[j].hw) * 65) / 100;
             int lim_y = ((cands[i].hh + (int)out[j].hh) * 65) / 100;
-            bool nested = (dx <= (int)out[j].hw && dy <= (int)out[j].hh);
-            if (nested || (dx <= lim_x && dy <= lim_y)) {
-                overlap = true;
+            /* Check if smaller already-kept box out[j] sits inside cands[i]. */
+            bool j_inside_i = (dx <= cands[i].hw && dy <= cands[i].hh);
+            if (j_inside_i) {
+                if (is_container) {
+                    /* Leaf button out[j] beats outer container card cands[i]! */
+                    skip = true;
+                    break;
+                } else if (replace_idx < 0) {
+                    /* Normal icon/button cands[i] absorbs tiny inner glyph out[j]. */
+                    replace_idx = j;
+                    continue;
+                } else {
+                    skip = true;
+                    break;
+                }
+            }
+            if (dx <= lim_x && dy <= lim_y) {
+                skip = true;
                 break;
             }
         }
-        if (!overlap) {
+        if (skip) continue;
+        if (replace_idx >= 0) {
+            out[replace_idx].cx = (uint16_t)cands[i].cx;
+            out[replace_idx].cy = (uint16_t)cands[i].cy;
+            out[replace_idx].hw = (uint16_t)cands[i].hw;
+            out[replace_idx].hh = (uint16_t)cands[i].hh;
+        } else if (kept < max_targets) {
             out[kept].cx = (uint16_t)cands[i].cx;
             out[kept].cy = (uint16_t)cands[i].cy;
             out[kept].hw = (uint16_t)cands[i].hw;
@@ -659,6 +734,7 @@ static void            *g_ignore_win = NULL;     /* cursor overlay's own screen_
 
 static uint8_t          g_cap_rgba[CURSOR_MAGNET_W * CURSOR_MAGNET_H * 4];
 static bool             g_cap_ready = false;
+static bool             g_reset_state = false;
 static uint64_t         g_last_cap_ms = 0;
 static bool             g_tap_logged = false;
 
@@ -821,18 +897,53 @@ static void *magnet_thread(void *arg) {
     cursor_magnet_state_t state;
     memset(&state, 0, sizeof(state));
     uint8_t local_rgba[CURSOR_MAGNET_W * CURSOR_MAGNET_H * 4];
+    bool have_local = false;
 
     for (;;) {
+        bool run_confirm = false;
         pthread_mutex_lock(&g_mlock);
-        while (!g_mstop && (!g_cap_ready || !g_mactive || !g_menabled)) {
-            pthread_cond_wait(&g_mcond, &g_mlock);
+        for (;;) {
+            if (g_mstop) break;
+            if (g_reset_state) {
+                memset(&state, 0, sizeof(state));
+                have_local = false;
+                g_reset_state = false;
+            }
+            if (g_mactive && g_menabled && g_cap_ready) break;
+            if (g_mactive && g_menabled && state.pending_confirm && have_local) {
+                /* Trailing-edge confirmation: if animation ended and screen went static,
+                 * re-scan the last captured frame after 260 ms so targets publish! */
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_nsec += 260000000L;
+                if (ts.tv_nsec >= 1000000000L) {
+                    ts.tv_sec += 1;
+                    ts.tv_nsec -= 1000000000L;
+                }
+                int wr = pthread_cond_timedwait(&g_mcond, &g_mlock, &ts);
+                if (wr != 0 && !g_mstop && g_mactive && g_menabled
+                        && !g_cap_ready && !g_reset_state && state.pending_confirm && have_local) {
+                    run_confirm = true;
+                    break;
+                }
+            } else {
+                pthread_cond_wait(&g_mcond, &g_mlock);
+            }
         }
         if (g_mstop) {
             pthread_mutex_unlock(&g_mlock);
             break;
         }
-        memcpy(local_rgba, g_cap_rgba, sizeof(local_rgba));
-        g_cap_ready = false;
+        if (g_reset_state) {
+            memset(&state, 0, sizeof(state));
+            have_local = false;
+            g_reset_state = false;
+        }
+        if (!run_confirm) {
+            memcpy(local_rgba, g_cap_rgba, sizeof(local_rgba));
+            g_cap_ready = false;
+            have_local = true;
+        }
         pthread_mutex_unlock(&g_mlock);
 
         cursor_target_t targets[CURSOR_MAGNET_MAX_TARGETS];
@@ -857,7 +968,11 @@ static void on_magnet_cmd(uint16_t type, uint8_t flags,
     __atomic_store_n(&g_mactive_atomic, (g_mactive && g_menabled) ? 1 : 0, __ATOMIC_RELAXED);
     if (enable && g_mactive) {
         g_last_cap_ms = 0;
+        g_reset_state = true;
         pthread_cond_signal(&g_mcond);
+    } else if (!enable) {
+        g_cap_ready = false;
+        g_reset_state = true;
     }
     pthread_mutex_unlock(&g_mlock);
 
@@ -871,16 +986,28 @@ static void on_magnet_cmd(uint16_t type, uint8_t flags,
 }
 
 void cursor_magnet_set_active(bool visible) {
+    bool clear_now = false;
     pthread_mutex_lock(&g_mlock);
     if (g_mactive != visible) {
         g_mactive = visible;
         __atomic_store_n(&g_mactive_atomic, (g_mactive && g_menabled) ? 1 : 0, __ATOMIC_RELAXED);
+        g_reset_state = true;
         if (visible && g_menabled) {
             g_last_cap_ms = 0; /* scan next posted video frame immediately on wake */
+            pthread_cond_signal(&g_mcond);
+        } else if (!visible) {
+            g_cap_ready = false;
+            clear_now = true;
             pthread_cond_signal(&g_mcond);
         }
     }
     pthread_mutex_unlock(&g_mlock);
+
+    /* Never retain stale targets from a previous screen across hide/wake cycles. */
+    if (clear_now) {
+        uint8_t empty[2] = { 0u, 0u };
+        bus_send(EVT_CURSOR_TARGETS, BUS_FLAG_BINARY, empty, sizeof(empty));
+    }
 }
 
 void cursor_magnet_ignore_window(void *win) {
@@ -894,6 +1021,7 @@ static void magnet_init(void) {
     g_mstop = false;
     g_mactive = false;
     g_cap_ready = false;
+    g_reset_state = false;
     g_last_cap_ms = 0;
     g_tap_logged = false;
     memset(g_buf_cache, 0, sizeof(g_buf_cache));

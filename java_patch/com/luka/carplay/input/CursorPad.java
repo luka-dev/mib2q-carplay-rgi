@@ -28,8 +28,8 @@ import de.audi.atip.model.ICoreTerminalModeModelBank;
  * stock path, which ends in TouchpadController's DPAD focus movement.
  */
 public final class CursorPad implements PadGestures.Output, Runnable {
-    private static final long IDLE_FADE_START_MS = 2100L;
-    private static final long IDLE_HIDE_MS = 2500L;
+    private static final long IDLE_FADE_START_MS = 3800L;
+    private static final long IDLE_HIDE_MS = 4500L;
 
     private static CursorPad current;
     private final IFrameworkAccess fw;
@@ -167,6 +167,8 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         if (pad == null || pad.destination != d || pad.failed) return false;
         try {
             if (pressed) {
+                /* Swallow accidental knob push during 2-finger swipe/pinch (never leak to DPAD). */
+                if (pad.gestures.isTwoFingers()) return true;
                 if (!pad.visible) return false;
                 if (!pad.cursorUsable()) { pad.release(); return false; }
                 Screen screen = pad.foreground();
@@ -174,8 +176,9 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     pad.gestures.cancel(); pad.finishClick(); pad.visible = false; pad.hideVisual();
                     return false;
                 }
-                if (!pad.gestures.knobDown()) return false;
-                pad.lastInput = pad.fw.getMonotonicTime();
+                long now = pad.fw.getMonotonicTime();
+                if (!pad.gestures.knobDown(now)) return false;
+                pad.lastInput = now;
                 pad.visible = pad.draw(1.0F);
                 pad.schedule();
                 return true;
@@ -279,19 +282,28 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         synchronized (CursorPad.class) {
             scheduled = false;
             try {
-                boolean active = gestures.touching() || gestures.knobHeld();
+                boolean active = gestures.touching() || gestures.knobHeld() || gestures.isCoasting();
                 Screen screen = current == this && (visible || active) ? foreground() : null;
-                long elapsed = fw.getMonotonicTime() - lastInput;
-                /* A lost pad-up must not refresh an old gesture indefinitely. */
+                long now = fw.getMonotonicTime();
+                long elapsed = now - lastInput;
+                /* Soft resting-finger timeout: releases stale touch without blocking future motion! */
                 if (current == this && gestures.touching() && !gestures.knobHeld() && elapsed > 3000L)
-                    gestures.cancel();
-                long idle = (gestures.touching() || gestures.knobHeld()) ? 0L : elapsed;
+                    gestures.softTimeout();
+                boolean moved = (current == this) && gestures.tick(now);
+                if (current == this && visible) {
+                    int nextSeq = nativeCursor.syncTargets(gestures, targetsSeq);
+                    if (nextSeq != targetsSeq) {
+                        targetsSeq = nextSeq;
+                        moved = true;
+                    }
+                }
+                long idle = (gestures.touching() || gestures.knobHeld() || gestures.isCoasting()) ? 0L : elapsed;
                 if (screen == null || idle >= IDLE_HIDE_MS || !cursorUsable()) {
                     if (current == this) { finishClick(); gestures.cancel(); }
                     visible = false; hideVisual();
                 } else {
                     pinch.renew();
-                    if (visible && (idle > IDLE_FADE_START_MS || moving != CarPlayApp.cursorVehicleMoving())) {
+                    if (visible && (moved || idle > IDLE_FADE_START_MS || moving != CarPlayApp.cursorVehicleMoving())) {
                         float alpha = idle > IDLE_FADE_START_MS
                             ? Math.min(1.0F, (IDLE_HIDE_MS - idle) / (float)(IDLE_HIDE_MS - IDLE_FADE_START_MS))
                             : 1.0F;
@@ -326,6 +338,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             return owned; /* companion to the absolute stream during a captured gesture */
         if (!hardwareTap && id != (phase == 0 ? TouchEvent.TOUCH_PAD_PRESSED
                 : phase == 2 ? TouchEvent.TOUCH_PAD_RELEASED : TouchEvent.TOUCH_PAD_MOVED_ABS)) return false;
+        boolean released = false;
         try {
             if (pad.failed) return false;
             if (!pad.cursorUsable()) {
@@ -357,10 +370,14 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             pad.lastInput = pad.fw.getMonotonicTime();
             pad.gestures.sample(phase == 2 ? 0 : event.getFingerCount(), event.getX(), event.getY(),
                 event.getDistance(), event.getAngle(), event.isPalm(), pad.lastInput);
+            if (phase == 2) released = true;
             if (event.getFingerCount() == 2 && phase != 2) {
                 if (pad.visible) pad.hideVisual();
                 pad.visible = false;
-            } else if (phase != 2 && pad.gestures.touching()) {
+            } else if (phase == 2) {
+                /* Sync visual immediately on lift so captured/magnetized state never desyncs. */
+                if (pad.visible) pad.visible = pad.draw(1.0F);
+            } else if (pad.gestures.touching()) {
                 pad.visible = true;
                 if (phase == 1 && event.getFingerCount() == 1 && !pad.draw(1.0F)) {
                     /* The overlay went away mid-gesture: never steer an invisible cursor. */
@@ -378,8 +395,9 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         } finally {
             if (phase == 2) {
                 pad.captured = false;
-                /* Also clear a suppressed contact whose release arrived under a popup. */
-                pad.gestures.sample(0,0,0,0,0,true,0);
+                /* Also clear a suppressed contact whose release arrived under a popup
+                 * (without wiping flick coasting started by a normal release above). */
+                if (!released) pad.gestures.sample(0,0,0,0,0,true,0);
             }
         }
     }
