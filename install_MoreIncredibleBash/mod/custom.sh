@@ -682,6 +682,7 @@ SI_STAGE2_DIR=/mnt/app/root/si-wireless-stage2
 RC_LOCAL=/mnt/app/root/rc.local
 BOOT_SH=/mnt/system/etc/boot/boot.sh
 WIRELESS_PAIRING_DIR=/mnt/persist/mhi2q-carplay/pairing
+WIRELESS_ENV=/mnt/persist/mhi2q-carplay/wireless_carplay.env
 WIRELESS_ACTIVE=0
 
 install_one() {
@@ -710,12 +711,27 @@ patch_wireless() {
     install_one "$WDIR/si_stage2/smartphone_integrator" "$SI_STAGE2_DIR/smartphone_integrator" 755 || return 1
     install_one "$WDIR/si_stage2/libsi_adapter.so" "$SI_STAGE2_DIR/libsi_adapter.so" 755 || return 1
     install_one "$WDIR/si_startup" "$SI_BIN" 755 || return 1
-    for name in mhi2q-wireless-daemon dio_owner_exec wireless_runtime mhi2q_mdns_probe \
-                wireless_autoconf libdio_receiver_bridge.so carplay_startup.sh \
+    for name in wireless-daemon dio_owner_exec wireless_runtime mhi2q_mdns_probe \
+                wireless_autoconf carplay_startup.sh \
                 wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
         install_one "$WDIR/hooks/$name" "/mnt/app/root/hooks/$name" 755 || return 1
     done
     mkdir -p "$WIRELESS_PAIRING_DIR" || { echo "FAILED mkdir $WIRELESS_PAIRING_DIR"; return 1; }
+    # Upgrade from an older kit: the receiver bridge now lives in libcarplay_hook.so, the daemon
+    # is hooks/wireless-daemon, and settings exist only under /mnt/persist/mhi2q-carplay/.
+    # A hand-made hooks/wireless_carplay.env moves there once (its pins are kept by
+    # wireless_autoconf) unless the unit already has a generated one.
+    if [ -f /mnt/app/root/hooks/wireless_carplay.env ]; then
+        if [ ! -e "$WIRELESS_ENV" ]; then
+            install_one /mnt/app/root/hooks/wireless_carplay.env "$WIRELESS_ENV" 600 ||
+                { echo "FAILED migrate wireless_carplay.env to $WIRELESS_ENV"; return 1; }
+            echo "  migrated wireless_carplay.env to $WIRELESS_ENV"
+        fi
+        rm -f /mnt/app/root/hooks/wireless_carplay.env
+    fi
+    rm -f /mnt/app/root/hooks/libdio_receiver_bridge.so \
+          /mnt/app/root/hooks/mhi2q-wireless-daemon \
+          /mnt/app/root/hooks/mhi2q-wireless-daemon.conf
     if [ -f "$BOOT_SH" ]; then
         /bin/sh "$WDIR/hooks/rc_local_manage.sh" install "$RC_LOCAL" "$BOOT_SH" ||
             { echo "FAILED wireless autostart install ($RC_LOCAL / $BOOT_SH)"; return 1; }
@@ -726,7 +742,7 @@ patch_wireless() {
     if [ "$(uname -s 2>/dev/null)" = QNX ] && [ -x /mnt/app/root/hooks/wireless_autoconf ] &&
        [ -r /tmp/uaputl.cfg ] && [ -r /mnt/persist/var/fw/persistence.sqlite ]; then
         LD_LIBRARY_PATH=/mnt/app/armle/usr/lib:/mnt/app/eso/lib \
-            /mnt/app/root/hooks/wireless_autoconf --output /mnt/persist/mhi2q-carplay/wireless_carplay.env ||
+            /mnt/app/root/hooks/wireless_autoconf --output "$WIRELESS_ENV" ||
             echo "  wireless_carplay.env will be auto-generated on boot by wireless_si_runtime.sh"
     else
         echo "  wireless_carplay.env will be auto-generated on boot by wireless_si_runtime.sh"
@@ -748,7 +764,11 @@ uninstall_wireless() {
         fi
     fi
     [ -e "$BT_BIN.carplay-stock" ] && mv -f "$BT_BIN.carplay-stock" "$BT_BIN" && echo "  restored $BT_BIN"
-    for f in /mnt/app/root/hooks/mhi2q-wireless-daemon \
+    # includes the names older kits installed (mhi2q-wireless-daemon, the separate bridge,
+    # settings under hooks) so any kit version uninstalls cleanly
+    for f in /mnt/app/root/hooks/wireless-daemon \
+             /mnt/app/root/hooks/mhi2q-wireless-daemon \
+             /mnt/app/root/hooks/mhi2q-wireless-daemon.conf \
              /mnt/app/root/hooks/dio_owner_exec \
              /mnt/app/root/hooks/wireless_runtime \
              /mnt/app/root/hooks/mhi2q_mdns_probe \

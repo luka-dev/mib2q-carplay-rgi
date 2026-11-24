@@ -37,7 +37,9 @@ OWNED="/mnt/app/root/hooks/libcarplay_hook.so
 /mnt/app/root/hooks/carplay_processes.sh
 /mnt/app/root/hooks/carplay_cleanup.sh
 /mnt/app/root/hooks/carplay_ncm_cleanup.sh
+/mnt/app/root/hooks/wireless-daemon
 /mnt/app/root/hooks/mhi2q-wireless-daemon
+/mnt/app/root/hooks/mhi2q-wireless-daemon.conf
 /mnt/app/root/hooks/dio_owner_exec
 /mnt/app/root/hooks/wireless_runtime
 /mnt/app/root/hooks/mhi2q_mdns_probe

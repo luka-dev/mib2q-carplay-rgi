@@ -148,11 +148,19 @@ cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$MOD/carplay/wireless/si
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail fresh "SI stock backup wrong"
 cmp -s "$U/mnt/app/root/si-wireless-stage2/smartphone_integrator" "$MOD/carplay/wireless/si_stage2/smartphone_integrator" || fail fresh "stage2 SI missing"
 cmp -s "$U/mnt/app/root/si-wireless-stage2/libsi_adapter.so" "$MOD/carplay/wireless/si_stage2/libsi_adapter.so" || fail fresh "stage2 adapter missing"
-for h in libcarplay_hook.so libcarplay_apac.so mhi2q-wireless-daemon dio_owner_exec wireless_runtime \
-         mhi2q_mdns_probe wireless_autoconf libdio_receiver_bridge.so carplay_startup.sh \
+for h in libcarplay_hook.so libcarplay_apac.so wireless-daemon dio_owner_exec wireless_runtime \
+         mhi2q_mdns_probe wireless_autoconf carplay_startup.sh \
          wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
     [ -x "$U/mnt/app/root/hooks/$h" ] || fail fresh "missing executable hook $h"
 done
+# one hook (bridge merged), one daemon name, settings only under /mnt/persist/mhi2q-carplay
+for h in libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.conf wireless_carplay.env; do
+    [ ! -e "$U/mnt/app/root/hooks/$h" ] || fail fresh "legacy $h installed"
+done
+[ ! -e "$MOD/carplay/wireless/hooks/libdio_receiver_bridge.so" ] || fail fresh "kit still ships the separate bridge"
+grep -q 'wireless-daemon' "$U/mnt/app/root/hooks/wireless_si_runtime.sh" &&
+    ! grep -q 'mhi2q-wireless-daemon\|\$H/wireless_carplay.env' "$U/mnt/app/root/hooks/wireless_si_runtime.sh" ||
+    fail fresh "wireless_si_runtime.sh still uses the legacy daemon name or hooks env"
 grep -qx 'export AUDIO_EXTERNAL_AMP=1' "$U/mnt/app/root/hooks/carplay_startup.sh" || fail fresh "gate_audio did not run on wireless carplay_startup.sh"
 grep -q 'MHI2Q_DIO_OWNER_CLAIMED' "$U/mnt/app/root/hooks/carplay_startup.sh" || fail fresh "carplay_startup.sh is not wireless-capable"
 [ -d "$U/mnt/persist/mhi2q-carplay/pairing" ] || fail fresh "pairing dir missing"
@@ -167,8 +175,23 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
         fail fresh "pf $profile stock backup wrong"
 done
 
-# ---- 2. Idempotent upgrade re-run ----
+# ---- 2. Idempotent upgrade re-run (over the leftovers of an older kit) ----
+for h in libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.conf; do
+    printf 'legacy\n' > "$U/mnt/app/root/hooks/$h"
+done
+printf "export MHI2Q_CP_IE_INDEX='2'\n" > "$U/mnt/app/root/hooks/wireless_carplay.env"
 run_install "cat $T/us" || fail upgrade "re-run install failed"
+for h in libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.conf wireless_carplay.env; do
+    [ ! -e "$U/mnt/app/root/hooks/$h" ] || fail upgrade "stale $h not removed"
+done
+[ -x "$U/mnt/app/root/hooks/wireless-daemon" ] || fail upgrade "wireless-daemon missing after upgrade"
+grep -qx "export MHI2Q_CP_IE_INDEX='2'" "$U/mnt/persist/mhi2q-carplay/wireless_carplay.env" ||
+    fail upgrade "legacy hooks env not migrated to persist"
+# a later upgrade must never overwrite the persisted settings with a stray hooks copy
+printf "export MHI2Q_CP_IE_INDEX='3'\n" > "$U/mnt/app/root/hooks/wireless_carplay.env"
+run_install "cat $T/us" || fail upgrade "third install failed"
+grep -qx "export MHI2Q_CP_IE_INDEX='2'" "$U/mnt/persist/mhi2q-carplay/wireless_carplay.env" &&
+    [ ! -e "$U/mnt/app/root/hooks/wireless_carplay.env" ] || fail upgrade "persisted settings overwritten by hooks copy"
 grep -q "already has the wireless SI launcher" "$T/log" || fail upgrade "patch_si did not recognize si_startup"
 cmp -s "$U/mnt/app/eso/bin/apps/btstack.carplay-stock" "$US_APP/eso/bin/apps/btstack" || fail upgrade "btstack backup clobbered"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail upgrade "SI backup clobbered"
@@ -178,8 +201,14 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" || fail upgrade "pf $profile changed on re-run"
 done
 
-# ---- 3. Standalone uninstall back to byte-exact stock ----
+# ---- 3. Standalone uninstall back to byte-exact stock (also clears older kits' names) ----
+for h in libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.conf wireless_carplay.env; do
+    printf 'legacy\n' > "$U/mnt/app/root/hooks/$h"
+done
 run_uninstall || fail uninstall "uninstall failed"
+for h in wireless-daemon libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.conf wireless_carplay.env; do
+    [ ! -e "$U/mnt/app/root/hooks/$h" ] || fail uninstall "$h not removed"
+done
 cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$US_APP/eso/bin/apps/btstack" || fail uninstall "btstack not restored"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$US_APP/eso/bin/apps/smartphone_integrator" || fail uninstall "SI not restored"
 cmp -s "$U/mnt/app/eso/lib/libairplay.so" "$US_APP/eso/lib/libairplay.so" || fail uninstall "libairplay not restored"
@@ -189,7 +218,6 @@ cmp -s "$U/mnt/system/etc/boot/boot.sh" "$STOCK_BOOT" || fail uninstall "boot.sh
 [ ! -e "$U/mnt/app/root/rc.local" ] || fail uninstall "created rc.local not removed"
 [ ! -e "$U/mnt/app/root/si-wireless-stage2" ] || fail uninstall "si-wireless-stage2 not removed"
 [ ! -e "$U/mnt/persist/mhi2q-carplay" ] || fail uninstall "pairing dir not removed"
-[ ! -e "$U/mnt/app/root/hooks/mhi2q-wireless-daemon" ] || fail uninstall "daemon not removed"
 [ ! -e "$U/mnt/app/root/hooks/libcarplay_hook.so" ] || fail uninstall "hook not removed"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     cmp -s "$U/mnt/system/etc/$profile" "$PF_STOCK/$profile" || fail uninstall "pf $profile not restored"
@@ -238,7 +266,7 @@ grep -q 'wireless CarPlay skipped' "$T/log" || fail cn-fallback "no wireless ski
 grep -qx 'foreign-cn-btstack' "$U/mnt/app/eso/bin/apps/btstack" || fail cn-fallback "CN btstack touched"
 [ ! -e "$U/mnt/app/root/rc.local" ] || fail cn-fallback "rc.local created on CN"
 cmp -s "$U/mnt/system/etc/boot/boot.sh" "$STOCK_BOOT" || fail cn-fallback "boot.sh touched on CN"
-[ ! -e "$U/mnt/app/root/hooks/mhi2q-wireless-daemon" ] || fail cn-fallback "wireless daemon installed on CN"
+[ ! -e "$U/mnt/app/root/hooks/wireless-daemon" ] || fail cn-fallback "wireless daemon installed on CN"
 [ -f "$U/mnt/app/eso/hmi/lsd/jars/carplay_hook_cn.jar" ] || fail cn-fallback "CN jar missing"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     grep -q ' 6030:6032,' "$U/mnt/system/etc/$profile" || fail cn-fallback "wired PF rule missing on CN"

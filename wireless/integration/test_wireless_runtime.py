@@ -263,6 +263,16 @@ while True: time.sleep(.1)
             stop(p)
             assert events() == ['mdns start', 'mdns stop']
         finally: stop(p)
+        # Without an argument the runtime supervises the installed $H/wireless-daemon.
+        (root / 'wireless-daemon').symlink_to(fake)
+        reset(); p = subprocess.Popen([str(binary)], env=base | {'H': str(root)})
+        try:
+            wait_for(lambda: 'wireless-daemon start' in events())
+            stop(p)
+            assert p.returncode == 0 and 'wireless-daemon stop' in events()
+        finally: stop(p)
+        extra_args = subprocess.run([str(binary), str(root / 'daemon'), 'extra'], env=base)
+        assert extra_args.returncode == 78
         # SI mode retains the bootstrap across wired ownership and replaces a
         # responder lost to factory teardown without restarting the daemon.
         reset()

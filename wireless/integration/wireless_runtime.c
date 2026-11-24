@@ -145,17 +145,21 @@ static void marker_publish(void)
 
 int main(int argc, char **argv)
 {
-    if (argc != 2 || !now_ms()) return 78;
+    if (argc > 2 || !now_ms()) return 78;
+    const char *home = value("H", "/mnt/app/root/hooks");
+    /* No argument: supervise the installed bootstrap daemon. */
+    char default_program[512];
+    if (snprintf(default_program, sizeof(default_program), "%s/wireless-daemon", home) >= (int)sizeof(default_program)) return 78;
+    const char *program = argc == 2 ? argv[1] : default_program;
     const char *si_endpoint = getenv("MHI2Q_CP_SI_CONTROL");
     int si_mode = si_endpoint != NULL;
     if (si_mode && (si_endpoint[0] != '/' || strlen(si_endpoint)>100 ||
-                    strstr(argv[1], "wireless_dio_supervisor"))) return 78;
+                    strstr(program, "wireless_dio_supervisor"))) return 78;
     struct sigaction action;
     memset(&action, 0, sizeof(action)); action.sa_handler = stop_signal;
     sigemptyset(&action.sa_mask);
     sigaction(SIGTERM, &action, NULL); sigaction(SIGINT, &action, NULL);
     sigaction(SIGHUP, &action, NULL);
-    const char *home = value("H", "/mnt/app/root/hooks");
     char default_probe[512];
     if (snprintf(default_probe, sizeof(default_probe), "%s/mhi2q_mdns_probe", home) >= (int)sizeof(default_probe)) return 78;
     const char *check = value("MHI2Q_CP_MDNS_PROBE", default_probe);
@@ -171,7 +175,7 @@ int main(int argc, char **argv)
     pid_t handoff = 0;
 restart:
     result = 1; handoff = 0;
-    if (access(check, X_OK) || access(argv[1], X_OK)) goto done;
+    if (access(check, X_OK) || access(program, X_OK)) goto done;
     handoff = si_mode ? 0 : wired_owner();
     if (handoff > 1) goto done;
     int ready = probe(check, probe_ms);
@@ -209,7 +213,7 @@ restart:
         setenv("MHI2Q_CP_MDNS_BINARY", binary, 1)) goto done;
     marker_publish();
     if (child <= 0) {
-        child = launch(argv[1], 0);
+        child = launch(program, 0);
         if (child < 0) goto done;
         fprintf(stderr, "[wireless-runtime] %s child=%ld\n", si_mode ? "bootstrap" : "supervisor", (long)child);
     }

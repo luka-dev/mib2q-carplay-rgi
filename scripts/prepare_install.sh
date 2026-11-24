@@ -39,6 +39,24 @@ if [ "$(basename "$IN")" = unprotected ] && [ "${INCLUDE_WIRELESS_FORCE:-0}" != 
 fi
 INCLUDE_TOUCH_CURSOR=${INCLUDE_TOUCH_CURSOR:-$INCLUDE_WIRELESS}
 
+if [ "$INCLUDE_WIRELESS" = 1 ]; then
+  # The receiver bridge ships inside libcarplay_hook.so (no libdio_receiver_bridge.so). A wired-only
+  # hook (HOOK_WIRELESS=0) has none of its interposers, so it must never be packaged with wireless.
+  READELF=
+  for tool in readelf llvm-readelf greadelf; do
+    command -v "$tool" >/dev/null 2>&1 && { READELF=$tool; break; }
+  done
+  [ -n "$READELF" ] || { echo "error: readelf is required to verify the wireless hook" >&2; exit 1; }
+  HOOK_EXPORTS=$("$READELF" -Ws --dyn-syms "$IN/libcarplay_hook.so" | awk '$7 != "UND" && $5 == "GLOBAL" { print $8 }')
+  for sym in kill bind AirPlayReceiverServerCreate AirPlayReceiverServerSetDelegate; do
+    printf '%s\n' "$HOOK_EXPORTS" | grep -qx "$sym" || {
+      echo "error: $IN/libcarplay_hook.so does not export '$sym': it is a wired-only hook without the receiver bridge;" >&2
+      echo "       build it with scripts/build_hook_wireless.sh or package with INCLUDE_WIRELESS=0" >&2
+      exit 1
+    }
+  done
+fi
+
 if [ -z "${SKIP_BUILD:-}" ]; then
   "$SCRIPT_DIR/build_java.sh"
   if [ "$INCLUDE_TOUCH_CURSOR" = 1 ]; then
@@ -108,7 +126,6 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
       "$PROJECT_DIR/wireless/integration/out/wireless_runtime" \
       "$PROJECT_DIR/wireless/integration/out/mhi2q_mdns_probe" \
       "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" \
-      "$PROJECT_DIR/wireless/receiver_bridge/out/libdio_receiver_bridge.stock210.offline.so" \
       "$PROJECT_DIR/wireless/integration/out/carplay_startup.stock210.offline.sh" \
       "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" \
       "$PROJECT_DIR/wireless/integration/pf_reload_wireless.sh" \
@@ -119,12 +136,11 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
   cp "$SI_STARTUP_BIN" "$WSTAGE/si_startup"
   cp "$SI_S2/smartphone_integrator.si_wireless_stage1" "$WSTAGE/si_stage2/smartphone_integrator"
   cp "$SI_S2/libsi_adapter.so" "$WSTAGE/si_stage2/libsi_adapter.so"
-  cp "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon" "$WSTAGE/hooks/mhi2q-wireless-daemon"
+  cp "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon" "$WSTAGE/hooks/wireless-daemon"
   cp "$PROJECT_DIR/wireless/integration/out/dio_owner_exec.handoff.offline" "$WSTAGE/hooks/dio_owner_exec"
   cp "$PROJECT_DIR/wireless/integration/out/wireless_runtime" "$WSTAGE/hooks/wireless_runtime"
   cp "$PROJECT_DIR/wireless/integration/out/mhi2q_mdns_probe" "$WSTAGE/hooks/mhi2q_mdns_probe"
   cp "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" "$WSTAGE/hooks/wireless_autoconf"
-  cp "$PROJECT_DIR/wireless/receiver_bridge/out/libdio_receiver_bridge.stock210.offline.so" "$WSTAGE/hooks/libdio_receiver_bridge.so"
   cp "$PROJECT_DIR/wireless/integration/out/carplay_startup.stock210.offline.sh" "$WSTAGE/hooks/carplay_startup.sh"
   cp "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" "$WSTAGE/hooks/wireless_si_runtime.sh"
   cp "$PROJECT_DIR/wireless/integration/pf_reload_wireless.sh" "$WSTAGE/hooks/pf_reload_wireless.sh"
