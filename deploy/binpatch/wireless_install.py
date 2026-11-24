@@ -83,24 +83,32 @@ def check_compat(wdir, bt_path, si_path):
 
     bt_sha = sha256_file(bt_path)
     bt_bak = bt_path + '.carplay-stock'
+    bt_bak_sha = sha256_file(bt_bak) if stat_reg(bt_bak) is not None else None
     if bt_sha == bt_stock:
         bt_ok = True
     elif bt_sha in bt_known_grafts:
-        if stat_reg(bt_bak) is not None and sha256_file(bt_bak) != bt_stock:
+        if bt_bak_sha is not None and bt_bak_sha != bt_stock:
             raise ValueError('btstack.carplay-stock does not match stock MU1316')
+        bt_ok = True
+    elif bt_bak_sha == bt_stock:
+        # Upgrading from an earlier CarPlay btstack graft on a verified stock MU1316 unit.
         bt_ok = True
     else:
         bt_ok = False
 
     si_sha = sha256_file(si_path)
     si_bak = si_path + '.carplay-stock'
+    si_bak_sha = sha256_file(si_bak) if stat_reg(si_bak) is not None else None
     if si_sha in si_stocks or si_sha in si_rearms:
-        if stat_reg(si_bak) is not None and sha256_file(si_bak) not in si_stocks:
+        if si_bak_sha is not None and si_bak_sha not in si_stocks:
             raise ValueError('smartphone_integrator.carplay-stock does not match stock MU1316')
         si_ok = True
     elif si_sha in si_launchers:
-        if stat_reg(si_bak) is not None and sha256_file(si_bak) not in si_stocks:
+        if si_bak_sha is not None and si_bak_sha not in si_stocks:
             raise ValueError('smartphone_integrator.carplay-stock does not match stock MU1316')
+        si_ok = True
+    elif si_bak_sha in si_stocks:
+        # Upgrading from an earlier CarPlay SI launcher on a verified stock MU1316 unit.
         si_ok = True
     else:
         si_ok = False

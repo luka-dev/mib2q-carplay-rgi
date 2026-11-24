@@ -380,7 +380,8 @@ patch_pf() {
                grep -q '^block in quick on \$wlan_if from any to (\$wlan_if)$' "$src"; then
                 need_wlan=1
             elif grep -q 'Wireless CarPlay on the local access point' "$src" &&
-                 grep -qE 'port \{ 5000:5001, 5010, 6000:6001, 6030:6032,|port \{ 5001, 5020,.*queue\(med_out, med_ack\)' "$src"; then
+                 { grep -q 'port { 5000:5001, 5010, 6000:6001, 6030:6032,' "$src" ||
+                   grep -q 'port { 5001, 5020,.*queue(med_out, med_ack)' "$src"; }; then
                 need_wlan_q=1
             fi
         fi
@@ -520,7 +521,7 @@ LANG_ZIP=/mnt/app/eso/hmi/lsd/jars/lang_data.zip
 find_mp() {   # M.I.B.'s micropython (apps/sbin/beta on the SD, or one M.I.B. tools installed)
     mp=${CARPLAY_MICROPYTHON:-}
     [ -n "$mp" ] && return 0
-    for c in "$D/../apps/sbin/beta/micropython" "$(command -v micropython 2>/dev/null)"; do
+    for c in "$D/../apps/sbin/beta/micropython" /fs/sda0/apps/sbin/beta/micropython /fs/sdb0/apps/sbin/beta/micropython "$(command -v micropython 2>/dev/null)"; do
         [ -n "$c" ] && [ -f "$c" ] && { mp=$c; return 0; }
     done
     return 1
