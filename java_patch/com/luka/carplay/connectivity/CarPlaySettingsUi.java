@@ -121,7 +121,7 @@ public final class CarPlaySettingsUi {
 
     public static final int CONSOLE_KEYS_OFF = 0;
     public static final int CONSOLE_KEYS_ON = 1;
-    public static final int CONSOLE_KEYS_DEFAULT = CONSOLE_KEYS_OFF;
+    public static final int CONSOLE_KEYS_DEFAULT = CONSOLE_KEYS_ON;
 
     public static final String SETTINGS_FILE = "/tmp/carplay_settings"; // hook/audio/audio_hook.h (SPA_SETTINGS_FILE)
 
@@ -476,6 +476,10 @@ public final class CarPlaySettingsUi {
             showUsbCarPlay(currentUsbCarPlay);
             showAutoConnect(currentAutoConnect);
             showConsoleKeys(currentConsoleKeys);
+            try {
+                if (currentConsoleKeys == CONSOLE_KEYS_ON && CarPlayApp.isActive()) ConsoleKeyCarPlay.install(fw);
+                else ConsoleKeyCarPlay.uninstall(fw);
+            } catch (Throwable t) { Log.w(TAG, "console keys boot sync: " + t); }
             if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
                 CursorPad.setCvMagnetEnabled(currentCursorMagnet == CURSOR_MAGNET_ON);
                 sendCursorMagnetToHook();

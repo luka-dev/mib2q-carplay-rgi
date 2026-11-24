@@ -7,11 +7,12 @@
  * HMI fires keyTyped on press (and never keyLongTyped for these keys), so the tap is diverted
  * there; keyPressed / keyReleased still reach stock.  The stock listener is wrapped on CarPlay
  * connect and restored on disconnect, so with CarPlay off the keys behave as standard.  The
- * feature is gated by the "Console Keys Open CarPlay" setting (default off).
+ * feature is gated by the "Console Keys Open CarPlay" setting (default on).
  * Java 1.4 / Foundation 1.1.
  */
 package com.luka.carplay.input;
 
+import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.framework.Log;
 import com.luka.carplay.telephony.CarPlayDisclaimerSkip;
@@ -91,7 +92,8 @@ public final class ConsoleKeyCarPlay {
 
         public void keyTyped(int id, int key, int terminal) {
             try {
-                if (terminal == 0 && CarPlayApp.isActive()) {
+                if (terminal == 0 && CarPlayApp.isActive()
+                        && CarPlaySettingsUi.isConsoleKeysEnabled()) {
                     UiRequester r = requester;
                     if (r != null) r.open(screen);
                     CarPlayDisclaimerSkip.press(fw, "console key");
