@@ -20,41 +20,55 @@ pub fn receiver_device_id(mac: [u8; 6]) -> u64 {
     u64::from_be_bytes([0, 0, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]])
 }
 
-/// The authenticated RFCOMM peer is mandatory: never select another phone
-/// merely because its Bonjour response arrived first.
-pub fn txt_matches_peer(txt: &[u8], peer: &str) -> bool {
-    let Some(mut address) = peer
-        .strip_prefix("bt:")
-        .and_then(|s| crate::wifi_ie::parse_mac(s).ok())
-    else {
-        return false;
-    };
-    // Pinned btstack helper 0x157A8C formats SDK bytes [5]..[0]. Keep the
-    // established SI key unchanged; reverse only for conventional TXT MAC.
-    address.reverse();
+/// Parse the single `id=` MAC from a CarPlay Control TXT record and return the
+/// first matching peer key in `peers` (preserving priority order, e.g. `last_used`
+/// first). Rejects missing, malformed, or duplicate `id=` fields.
+pub fn txt_matching_peer<'a>(txt: &[u8], peers: &'a [String]) -> Option<&'a str> {
     let mut remaining = txt;
     let mut id = None;
     while !remaining.is_empty() {
         let size = remaining[0] as usize;
         remaining = &remaining[1..];
         if size == 0 || size > remaining.len() {
-            return false;
+            return None;
         }
         let field = &remaining[..size];
         remaining = &remaining[size..];
         if field.len() >= 3 && field[..3].eq_ignore_ascii_case(b"id=") {
             if id.is_some() {
-                return false;
+                return None;
             }
             id = std::str::from_utf8(&field[3..])
                 .ok()
                 .and_then(|s| crate::wifi_ie::parse_mac(s).ok());
             if id.is_none() {
-                return false;
+                return None;
             }
         }
     }
-    id == Some(address)
+    let advertised = id?;
+    for peer in peers {
+        let Some(mut address) = peer
+            .strip_prefix("bt:")
+            .and_then(|s| crate::wifi_ie::parse_mac(s).ok())
+        else {
+            continue;
+        };
+        // Pinned btstack helper 0x157A8C formats SDK bytes [5]..[0]. Keep the
+        // established SI key unchanged; reverse only for conventional TXT MAC.
+        address.reverse();
+        if advertised == address {
+            return Some(peer.as_str());
+        }
+    }
+    None
+}
+
+/// The authenticated RFCOMM peer is mandatory: never select another phone
+/// merely because its Bonjour response arrived first.
+pub fn txt_matches_peer(txt: &[u8], peer: &str) -> bool {
+    let single = [peer.to_string()];
+    txt_matching_peer(txt, &single).is_some()
 }
 
 /// Terminal result of one same-peer reachability probe. Cancelled work has
@@ -81,6 +95,16 @@ pub trait ConnectorOps: Send + Sync + 'static {
         timeout: Duration,
         permission: &std::sync::atomic::AtomicBool,
     ) -> Result<Controller, String>;
+    fn discover_any(
+        &self,
+        peers: &[String],
+        timeout: Duration,
+        permission: &std::sync::atomic::AtomicBool,
+    ) -> Result<(String, Controller), String> {
+        let first = peers.first().ok_or_else(|| "no eligible peers".to_string())?;
+        self.discover(first, timeout, permission)
+            .map(|controller| (first.clone(), controller))
+    }
     fn reach(&self, controller: &Controller) -> io::Result<()>;
     fn connect(
         &self,
@@ -119,6 +143,19 @@ impl ConnectorOps for QnxOps {
         };
         qnx_dns_sd::discover_for(interface, peer, timeout, permission)
     }
+    fn discover_any(
+        &self,
+        peers: &[String],
+        timeout: Duration,
+        permission: &std::sync::atomic::AtomicBool,
+    ) -> Result<(String, Controller), String> {
+        let interface = if cfg!(feature = "native-api-lab") {
+            "ecm0"
+        } else {
+            "uap0"
+        };
+        qnx_dns_sd::discover_for_any(interface, peers, timeout, permission)
+    }
     fn reach(&self, controller: &Controller) -> io::Result<()> {
         TcpStream::connect_timeout(&controller.address, Duration::from_secs(2)).map(|_| ())
     }
@@ -143,7 +180,7 @@ enum TaskMode {
 #[derive(Clone)]
 struct TaskSpec {
     config: crate::control::Config,
-    peer: String,
+    peers: Vec<String>,
     generation: u32,
     mode: TaskMode,
 }
@@ -152,6 +189,7 @@ struct Task {
     spec: TaskSpec,
     active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     success: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    matched_peer: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     handle: std::thread::JoinHandle<()>,
     deadline_ms: u64,
     reported: bool,
@@ -163,6 +201,7 @@ pub struct ConnectorSlot<O: ConnectorOps> {
     /// Successor waiting for the previous worker to exit, with the deadline
     /// it was given when `tick` first saw it blocked.
     pending: Option<(TaskSpec, Option<u64>)>,
+    last_matched_peer: Option<String>,
 }
 #[cfg(target_os = "nto")]
 impl Default for ConnectorSlot<QnxOps> {
@@ -178,6 +217,7 @@ fn run_task<O: ConnectorOps>(
     ops: &O,
     spec: &TaskSpec,
     permission: &std::sync::atomic::AtomicBool,
+    matched_peer: &std::sync::Mutex<Option<String>>,
 ) -> bool {
     use std::sync::atomic::Ordering;
     let device_id = match crate::wifi_ie::parse_mac(&spec.config.device_id) {
@@ -189,8 +229,14 @@ fn run_task<O: ConnectorOps>(
     };
     let probe = spec.mode == TaskMode::Probe;
     while permission.load(Ordering::Acquire) {
-        match ops.discover(&spec.peer, Duration::from_secs(15), permission) {
-            Ok(controller) if permission.load(Ordering::Acquire) => {
+        let discovered = if spec.peers.len() == 1 {
+            ops.discover(&spec.peers[0], Duration::from_secs(15), permission)
+                .map(|c| (spec.peers[0].clone(), c))
+        } else {
+            ops.discover_any(&spec.peers, Duration::from_secs(15), permission)
+        };
+        match discovered {
+            Ok((peer_key, controller)) if permission.load(Ordering::Acquire) => {
                 let result = if probe {
                     ops.reach(&controller).map(|()| 200)
                 } else {
@@ -203,11 +249,14 @@ fn run_task<O: ConnectorOps>(
                 };
                 match result {
                     Ok(status) if permission.load(Ordering::Acquire) => {
+                        if let Ok(mut slot) = matched_peer.lock() {
+                            *slot = Some(peer_key.clone());
+                        }
                         if probe {
-                            eprintln!("[carplay-control] same-peer reachability accepted");
+                            eprintln!("[carplay-control] peer {peer_key} reachability accepted");
                         } else {
                             eprintln!(
-                                "[carplay-control] connect accepted: HTTP {status} (same RFCOMM peer)"
+                                "[carplay-control] connect accepted: HTTP {status} (peer {peer_key})"
                             );
                         }
                         return true;
@@ -243,18 +292,19 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
             ops: std::sync::Arc::new(ops),
             task: None,
             pending: None,
+            last_matched_peer: None,
         }
     }
     fn request(
         &mut self,
         config: crate::control::Config,
-        peer: String,
+        peers: Vec<String>,
         generation: u32,
         mode: TaskMode,
     ) {
         if self.task.as_ref().is_some_and(|t| {
             t.spec.generation == generation
-                && t.spec.peer == peer
+                && t.spec.peers == peers
                 && t.spec.mode == mode
                 && t.active.load(std::sync::atomic::Ordering::Acquire)
         }) {
@@ -264,7 +314,7 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
         self.pending = Some((
             TaskSpec {
                 config,
-                peer,
+                peers,
                 generation,
                 mode,
             },
@@ -272,13 +322,20 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
         ));
     }
     pub fn start(&mut self, config: crate::control::Config, peer: String, generation: u32) {
-        self.request(config, peer, generation, TaskMode::Connect);
+        self.request(config, vec![peer], generation, TaskMode::Connect);
     }
     pub fn probe(&mut self, config: crate::control::Config, peer: String, generation: u32) {
-        self.request(config, peer, generation, TaskMode::Probe);
+        self.request(config, vec![peer], generation, TaskMode::Probe);
+    }
+    pub fn probe_any(&mut self, config: crate::control::Config, peers: Vec<String>, generation: u32) {
+        self.request(config, peers, generation, TaskMode::Probe);
+    }
+    pub fn take_matched_peer(&mut self) -> Option<String> {
+        self.last_matched_peer.take()
     }
     pub fn reset(&mut self) {
         self.pending = None;
+        self.last_matched_peer = None;
         if let Some(task) = &self.task {
             task.active
                 .store(false, std::sync::atomic::Ordering::Release);
@@ -289,7 +346,7 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
     /// was not cancelled yields exactly one `ProbeOutcome`.
     pub fn tick(&mut self, now_ms: u64) -> Option<ProbeOutcome> {
         use std::sync::{
-            Arc,
+            Arc, Mutex,
             atomic::{AtomicBool, Ordering},
         };
         let mut outcome = None;
@@ -301,8 +358,10 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
                 && task.active.load(Ordering::Acquire)
             {
                 outcome = Some(if joined && task.success.load(Ordering::Acquire) {
+                    self.last_matched_peer = task.matched_peer.lock().ok().and_then(|mut m| m.take());
                     ProbeOutcome::Reachable(task.spec.generation)
                 } else {
+                    self.last_matched_peer = None;
                     ProbeOutcome::Failed(task.spec.generation)
                 });
             }
@@ -316,6 +375,7 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
                 // reported, and fail the attempt once.
                 task.active.store(false, Ordering::Release);
                 task.reported = true;
+                self.last_matched_peer = None;
                 eprintln!(
                     "[carplay-control] probe generation {} overran {PROBE_DEADLINE_MS} ms",
                     task.spec.generation
@@ -343,10 +403,12 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
             let permission = active.clone();
             let success = Arc::new(AtomicBool::new(false));
             let complete = success.clone();
+            let matched_peer = Arc::new(Mutex::new(None));
+            let matched_out = matched_peer.clone();
             let worker = spec.clone();
             let ops = self.ops.clone();
             let handle = std::thread::spawn(move || {
-                if run_task(&*ops, &worker, &permission) {
+                if run_task(&*ops, &worker, &permission, &matched_out) {
                     complete.store(true, Ordering::Release);
                 }
             });
@@ -354,6 +416,7 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
                 spec,
                 active,
                 success,
+                matched_peer,
                 handle,
                 deadline_ms: now_ms.saturating_add(PROBE_DEADLINE_MS),
                 reported: false,

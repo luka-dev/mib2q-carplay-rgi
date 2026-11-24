@@ -11,6 +11,7 @@
  * (or MHI2Q_SI_POLICY_PATH in host/QEMU tests). */
 struct si_policy_phone {
     char key[SI_PHONE_KEY_SIZE];
+    int known;            /* Persisted phone previously authorized for Wireless CarPlay */
     int denied;           /* Persisted "No + Remember" refusal */
     int trip_suppressed;  /* Trip-scoped "No" / manual Disconnect (resets on cold boot) */
 };
@@ -19,6 +20,7 @@ struct si_policy {
     int wireless_enabled; /* Default 1: allow Wireless CarPlay activation */
     int usb_enabled;      /* Default 1: allow Wired USB CarPlay (& USB preemption of Wireless) */
     int auto_connect;     /* Default 1: allow background auto-activation */
+    int bt_guard;         /* Default 1: suppress non-CarPlay BT profiles for known CarPlay phones */
     char last_used_key[SI_PHONE_KEY_SIZE];
     struct si_policy_phone phones[SI_POLICY_MAX_PHONES];
     uint64_t settings_mtime;

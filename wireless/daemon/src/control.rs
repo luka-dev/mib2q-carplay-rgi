@@ -178,6 +178,7 @@ pub struct ControlMachine<A: AuthProvider> {
     authentication_complete: bool,
     pending_peer_name: Option<String>,
     wireless_available: bool,
+    wireless_refused: bool,
     metadata: std::collections::VecDeque<Vec<u8>>,
     semantic: std::collections::VecDeque<Vec<u8>>,
     identification_published: bool,
@@ -193,6 +194,7 @@ impl<A: AuthProvider> ControlMachine<A> {
             authentication_complete: false,
             pending_peer_name: None,
             wireless_available: false,
+            wireless_refused: false,
             metadata: std::collections::VecDeque::new(),
             semantic: std::collections::VecDeque::new(),
             identification_published: false,
@@ -203,6 +205,11 @@ impl<A: AuthProvider> ControlMachine<A> {
     }
     pub fn wireless_available(&self) -> bool {
         self.phase == Phase::Authenticated && self.wireless_available
+    }
+    /// Returns true once after iOS explicitly reported wireless_available=false
+    /// in 0x4300 (user declined or disabled Wireless CarPlay on the phone).
+    pub fn take_wireless_refused(&mut self) -> bool {
+        std::mem::take(&mut self.wireless_refused)
     }
     pub fn take_metadata(&mut self) -> Option<Vec<u8>> {
         self.metadata.pop_front()
@@ -351,8 +358,10 @@ impl<A: AuthProvider> ControlMachine<A> {
                     self.wireless_available
                 );
                 if !self.wireless_available {
+                    self.wireless_refused = true;
                     return Ok(None);
                 }
+                self.wireless_refused = false;
                 Ok(Some(self.start_session()))
             }
             (Phase::Authenticated, 0x4E0D) => {

@@ -95,11 +95,12 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(factory,"buildCarPlaySettingsScreen",new Class[]{Screen.class,int.class},screen,0);
             audio=(MenuItemController)screen.findViews(2500500)[0];
             mix=(MenuItemController)screen.findViews(2500501)[0];
-            final int expectedRows=CarPlayApp.TOUCH_CURSOR_ENABLED?13:11;
+            final int expectedRows=CarPlayApp.TOUCH_CURSOR_ENABLED?14:12;
             check(menu.getChildrenSize()==expectedRows,"all settings must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
             check(screen.findViews(CarPlaySettingsUi.MODEL_WIRELESS_CARPLAY).length==1,"missing wireless row");
             check(screen.findViews(CarPlaySettingsUi.MODEL_USB_CARPLAY).length==1,"missing usb row");
             check(screen.findViews(CarPlaySettingsUi.MODEL_AUTO_CONNECT).length==1,"missing auto_connect row");
+            check(screen.findViews(CarPlaySettingsUi.MODEL_BT_CARPLAY_GUARD).length==1,"missing bt_carplay_guard row");
             check(screen.findViews(CarPlaySettingsUi.MODEL_CONSOLE_KEYS).length==1,"missing console_keys row");
             /* Touchpad Mode (Cursor | D-pad) and Cursor Snapping exist only in the touch-cursor build. */
             HMIView[] padMode=screen.findViews(CarPlaySettingsUi.MODEL_TOUCHPAD_MODE);
@@ -121,7 +122,7 @@ public final class CarPlaySettingsAvailabilityTest {
             put(MenuController.class,menu,"focusedIndex",new MenuItemIndex(0,0));
         }
         void verify(boolean enabled) throws Exception {
-            final int expectedRows=CarPlayApp.TOUCH_CURSOR_ENABLED?13:11;
+            final int expectedRows=CarPlayApp.TOUCH_CURSOR_ENABLED?14:12;
             check(audio.isEnabled()==enabled && mix.isEnabled()==enabled,"wrong native enabled state");
             check(menu.getChildrenSize()==expectedRows && menu.getChild(0)==audio && menu.getChild(1)==mix,"rows removed/reordered");
             check(audio.getParent()==menu && mix.getParent()==menu,"row detached");

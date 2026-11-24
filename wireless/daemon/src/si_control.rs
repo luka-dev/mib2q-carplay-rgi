@@ -608,6 +608,13 @@ impl ReceiverControl for SiReceiverControl {
         );
         Some(release)
     }
+    fn wired_active(&self) -> bool {
+        self.client
+            .wired
+            .lock()
+            .ok()
+            .is_some_and(|w| w.wired_active)
+    }
     fn poll(&mut self) -> io::Result<ReceiverPhase> {
         let Some(binding) = self.binding.clone() else {
             self.watch_unbound();
@@ -757,6 +764,12 @@ impl ReceiverControl for ConfiguredReceiverControl {
         match self {
             Self::Standalone(c) => c.take_wired_release(),
             Self::Si(c) => c.take_wired_release(),
+        }
+    }
+    fn wired_active(&self) -> bool {
+        match self {
+            Self::Standalone(c) => c.wired_active(),
+            Self::Si(c) => c.wired_active(),
         }
     }
 }

@@ -39,9 +39,16 @@ static struct si_policy_phone *find_or_alloc_phone(struct si_policy *p, const ch
             return &p->phones[i];
         }
     }
-    /* Evict first non-denied slot if full, else slot 0 */
+    /* Evict first non-denied, non-known slot if full, then non-denied non-last_used, else slot 0 */
     for (unsigned i = 0; i < SI_POLICY_MAX_PHONES; ++i) {
-        if (!p->phones[i].denied) {
+        if (!p->phones[i].denied && !p->phones[i].known) {
+            memset(&p->phones[i], 0, sizeof(p->phones[i]));
+            copy_key(p->phones[i].key, key);
+            return &p->phones[i];
+        }
+    }
+    for (unsigned i = 0; i < SI_POLICY_MAX_PHONES; ++i) {
+        if (!p->phones[i].denied && strcmp(p->phones[i].key, p->last_used_key) != 0) {
             memset(&p->phones[i], 0, sizeof(p->phones[i]));
             copy_key(p->phones[i].key, key);
             return &p->phones[i];
@@ -57,6 +64,7 @@ void si_policy_init(struct si_policy *p) {
     p->wireless_enabled = 1;
     p->usb_enabled = 1;
     p->auto_connect = 1;
+    p->bt_guard = 1;
     const char *env_store = getenv("MHI2Q_SI_POLICY_PATH");
     snprintf(p->store_path, sizeof(p->store_path), "%s",
              (env_store && env_store[0]) ? env_store : "/mnt/persist/mhi2q-carplay/wireless_policy.conf");
@@ -83,8 +91,14 @@ void si_policy_load(struct si_policy *p) {
         if (strncmp(line, "wireless=", 9) == 0) p->wireless_enabled = (line[9] != '0');
         else if (strncmp(line, "usb=", 4) == 0) p->usb_enabled = (line[4] != '0');
         else if (strncmp(line, "auto=", 5) == 0) p->auto_connect = (line[5] != '0');
+        else if (strncmp(line, "bt_guard=", 9) == 0) p->bt_guard = (line[9] != '0');
         else if (strncmp(line, "last_used=", 10) == 0 && valid_key_str(line + 10)) {
             copy_key(p->last_used_key, line + 10);
+            struct si_policy_phone *ph = find_or_alloc_phone(p, line + 10, 1);
+            if (ph) ph->known = 1;
+        } else if (strncmp(line, "known=", 6) == 0 && valid_key_str(line + 6)) {
+            struct si_policy_phone *ph = find_or_alloc_phone(p, line + 6, 1);
+            if (ph) ph->known = 1;
         } else if (strncmp(line, "denied=", 7) == 0 && valid_key_str(line + 7)) {
             struct si_policy_phone *ph = find_or_alloc_phone(p, line + 7, 1);
             if (ph) ph->denied = 1;
@@ -99,16 +113,23 @@ int si_policy_save(const struct si_policy *p) {
     if (snprintf(tmp, sizeof(tmp), "%s.tmp", p->store_path) >= (int)sizeof(tmp)) return 0;
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) return 0;
-    char buf[1024];
+    char buf[2048];
     int len = snprintf(buf, sizeof(buf),
-                       "version=1\nwireless=%d\nusb=%d\nauto=%d\n",
+                       "version=1\nwireless=%d\nusb=%d\nauto=%d\nbt_guard=%d\n",
                        p->wireless_enabled ? 1 : 0,
                        p->usb_enabled ? 1 : 0,
-                       p->auto_connect ? 1 : 0);
+                       p->auto_connect ? 1 : 0,
+                       p->bt_guard ? 1 : 0);
     if (len < 0 || (size_t)len >= sizeof(buf)) { close(fd); unlink(tmp); return 0; }
     if (p->last_used_key[0]) {
         int n = snprintf(buf + len, sizeof(buf) - (size_t)len, "last_used=%s\n", p->last_used_key);
         if (n > 0 && (size_t)(len + n) < sizeof(buf)) len += n;
+    }
+    for (unsigned i = 0; i < SI_POLICY_MAX_PHONES; ++i) {
+        if (p->phones[i].key[0] && p->phones[i].known) {
+            int n = snprintf(buf + len, sizeof(buf) - (size_t)len, "known=%s\n", p->phones[i].key);
+            if (n > 0 && (size_t)(len + n) < sizeof(buf)) len += n;
+        }
     }
     for (unsigned i = 0; i < SI_POLICY_MAX_PHONES; ++i) {
         if (p->phones[i].key[0] && p->phones[i].denied) {
@@ -166,6 +187,9 @@ void si_policy_sync_settings_file(struct si_policy *p) {
         } else if (strncmp(line, "auto_connect=", 13) == 0) {
             int v = (line[13] != '0');
             if (p->auto_connect != v) { p->auto_connect = v; changed = 1; }
+        } else if (strncmp(line, "bt_carplay_guard=", 17) == 0) {
+            int v = (line[17] != '0');
+            if (p->bt_guard != v) { p->bt_guard = v; changed = 1; }
         }
     }
     fclose(f);
@@ -188,9 +212,17 @@ void si_policy_set_flags(struct si_policy *p, uint8_t pol_flags) {
 
 void si_policy_set_last_used(struct si_policy *p, const char *key) {
     if (!valid_key_str(key)) return;
-    if (strcmp(p->last_used_key, key) == 0) return;
-    copy_key(p->last_used_key, key);
-    (void)si_policy_save(p);
+    int changed = 0;
+    if (strcmp(p->last_used_key, key) != 0) {
+        copy_key(p->last_used_key, key);
+        changed = 1;
+    }
+    struct si_policy_phone *ph = find_or_alloc_phone(p, key, 1);
+    if (ph && !ph->known) {
+        ph->known = 1;
+        changed = 1;
+    }
+    if (changed) (void)si_policy_save(p);
 }
 
 void si_policy_record_refusal(struct si_policy *p, const char *key, int permanent) {

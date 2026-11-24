@@ -422,8 +422,40 @@ int main(void) {
         strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
         assert(execute(&pm, &actA).result == SI_OK);
 
+        /* Verify Phase 3 known= roster & bt_carplay_guard -> bt_guard persistence */
+        {
+            FILE *sf = fopen(set_path, "w");
+            assert(sf);
+            fputs("wireless_carplay=1\nusb_carplay=1\nauto_connect=1\nbt_carplay_guard=0\n", sf);
+            fclose(sf);
+            struct si_policy pol;
+            si_policy_init(&pol);
+            si_policy_load(&pol);
+            /* Both PhoneA and PhoneB activated earlier, so both must be in known= roster */
+            int foundA = 0, foundB = 0;
+            for (unsigned i = 0; i < SI_POLICY_MAX_PHONES; ++i) {
+                if (strcmp(pol.phones[i].key, "bt:aa:aa:aa:aa:aa:01") == 0 && pol.phones[i].known) foundA = 1;
+                if (strcmp(pol.phones[i].key, "bt:bb:bb:bb:bb:bb:02") == 0 && pol.phones[i].known) foundB = 1;
+            }
+            assert(foundA && foundB);
+            assert(pol.bt_guard == 1);
+            si_policy_sync_settings_file(&pol);
+            assert(pol.bt_guard == 0);
+            /* Reload from persisted policy file and confirm bt_guard=0 and known= survived */
+            struct si_policy pol2;
+            si_policy_init(&pol2);
+            si_policy_load(&pol2);
+            assert(pol2.bt_guard == 0);
+            foundA = foundB = 0;
+            for (unsigned i = 0; i < SI_POLICY_MAX_PHONES; ++i) {
+                if (strcmp(pol2.phones[i].key, "bt:aa:aa:aa:aa:aa:01") == 0 && pol2.phones[i].known) foundA = 1;
+                if (strcmp(pol2.phones[i].key, "bt:bb:bb:bb:bb:bb:02") == 0 && pol2.phones[i].known) foundB = 1;
+            }
+            assert(foundA && foundB);
+        }
+
         unlink(pol_path); unlink(set_path); unlink(hfp_path);
-        puts("SI Stage 1 Policy: PASS (first-connected-wins, manual handover, last_used grace, USB priority, refusals, HFP call guard)");
+        puts("SI Stage 1 Policy: PASS (first-connected-wins, manual handover, last_used grace, USB priority, refusals, HFP call guard, known= roster, bt_guard)");
     }
     return 0;
 }

@@ -7,7 +7,7 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
-use std::sync::{Arc,atomic::{AtomicU32,Ordering}};
+use std::sync::{Arc,atomic::{AtomicBool,AtomicU32,Ordering}};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -62,6 +62,11 @@ pub trait ReceiverControl {
     /// event rather than a receiver phase: it needs no wireless admission.
     fn take_wired_release(&mut self) -> Option<u32> {
         None
+    }
+    /// True while SI reports an active wired CarPlay session. Used to suppress
+    /// wireless DNS-SD probes during USB preemption until wired releases.
+    fn wired_active(&self) -> bool {
+        false
     }
     fn start(&mut self, generation: u32) -> io::Result<()>;
     fn stop(&mut self, generation: u32) -> io::Result<()>;
@@ -465,6 +470,7 @@ pub struct ReceiverWorker {
     semantic: SyncSender<(u32,u8,Vec<u8>)>,
     outgoing: Receiver<(u32,u32,Vec<u8>)>,
     delivery_epoch: Arc<AtomicU32>,
+    wired_active: Arc<AtomicBool>,
     results: Receiver<(u32, io::Result<String>)>,
     thread: Option<JoinHandle<()>>,
     phases: Receiver<(u32, ReceiverPhase)>,
@@ -478,6 +484,8 @@ impl ReceiverWorker {
         let (semantic,semantic_rx)=mpsc::sync_channel::<(u32,u8,Vec<u8>)>(32);
         let (outgoing_tx,outgoing)=mpsc::sync_channel::<(u32,u32,Vec<u8>)>(16);
         let delivery_epoch=Arc::new(AtomicU32::new(1));let worker_epoch=delivery_epoch.clone();
+        let wired_active = Arc::new(AtomicBool::new(false));
+        let worker_wired_active = wired_active.clone();
         let (results, replies) = mpsc::channel();
         let (phase_tx, phases) = mpsc::channel();
         let (wired_tx, wired_releases) = mpsc::channel();
@@ -558,6 +566,7 @@ impl ReceiverWorker {
                     if let Some(release) = lease.control.take_wired_release() {
                         let _ = wired_tx.send(release);
                     }
+                    worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
                     polled = std::time::Instant::now();
                 }
                 let command = match requests.recv_timeout(
@@ -596,6 +605,7 @@ impl ReceiverWorker {
                             identity
                         });
                         let _ = results.send((generation, result));
+                        worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
                     }
                     Command::Reset => {
                         if worker_epoch.fetch_add(1,Ordering::AcqRel)==u32::MAX {break;}
@@ -604,6 +614,7 @@ impl ReceiverWorker {
                         current = None;
                         previous = None;
                         lease.reset();
+                        worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
                     }
                 }
             }
@@ -614,6 +625,7 @@ impl ReceiverWorker {
             semantic,
             outgoing,
             delivery_epoch,
+            wired_active,
             results: replies,
             thread: Some(thread),
             phases,
@@ -674,6 +686,9 @@ impl ReceiverWorker {
     pub fn try_wired_release(&self) -> Option<u32> {
         self.wired_releases.try_recv().ok()
     }
+    pub fn is_wired_active(&self) -> bool {
+        self.wired_active.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for ReceiverWorker {
@@ -732,7 +747,8 @@ mod tests {
         let (semantic,_)=mpsc::sync_channel(1);let (tx,outgoing)=mpsc::sync_channel(4);
         let (_,results)=mpsc::channel();let (_,phases)=mpsc::channel();let (_,wired_releases)=mpsc::channel();
         let worker=ReceiverWorker{commands,metadata,semantic,outgoing,
-            delivery_epoch:Arc::new(AtomicU32::new(3)),results,phases,wired_releases,thread:None};
+            delivery_epoch:Arc::new(AtomicU32::new(3)),wired_active:Arc::new(AtomicBool::new(false)),
+            results,phases,wired_releases,thread:None};
         tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
         assert_eq!(worker.try_outgoing(),Some((7,vec![2])));
         tx.send((7,3,vec![3])).unwrap();worker.delivery_epoch.store(4,Ordering::Release);

@@ -4,11 +4,14 @@
 #include <stdlib.h>
 #include <string.h>
 #define AU_COUNT 64u
+#define RAMP_FRAMES 64u /* ~1.3 ms @ 48 kHz micro-fade on jitter silence */
 struct au { uint32_t timestamp; unsigned length; uint8_t data[CP_AUDIO_AU_MAX]; };
 struct cp_audio_queue {
     cp_audio_codec *codec;
     cp_audio_geometry geometry;
     unsigned count, latency_ms, started, have_input, empty_frames;
+    unsigned fade_in;
+    int16_t last_sample[2];
     uint64_t deadline;
     uint32_t cursor, input_end;
     unsigned pcm_frames, pcm_offset;
@@ -38,6 +41,7 @@ void cp_audio_queue_reset(cp_audio_queue *q)
 {
     if (!q) return;
     q->count=q->started=q->have_input=q->empty_frames=q->pcm_frames=q->pcm_offset=0;
+    q->fade_in=0; q->last_sample[0]=0; q->last_sample[1]=0;
     q->deadline=0;
     cp_audio_codec_reset(q->codec);
 }
@@ -97,11 +101,49 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             }
             if (n>remaining) n=(unsigned)remaining;
             memcpy(out,q->pcm+q->pcm_offset*channels,n*channels*sizeof(*out));
+            if (q->fade_in) {
+                unsigned ramp = n < q->fade_in ? n : q->fade_in;
+                for (unsigned f = 0; f < ramp; ++f) {
+                    unsigned pos = (RAMP_FRAMES - q->fade_in) + f + 1u;
+                    for (unsigned c = 0; c < channels; ++c) {
+                        int32_t v = out[f * channels + c];
+                        out[f * channels + c] = (int16_t)((v * (int32_t)pos) / (int32_t)RAMP_FRAMES);
+                    }
+                }
+                q->fade_in -= ramp;
+            }
+            if (n) {
+                q->last_sample[0] = out[(n - 1u) * channels];
+                q->last_sample[1] = channels > 1u ? out[(n - 1u) * channels + 1u] : out[(n - 1u) * channels];
+            }
             q->pcm_offset+=n; q->cursor+=n;
         } else if (!q->count) {
+            /* A zero-latency queue has no jitter ride-out window; drop straight
+             * back to rebuffer so the next AU re-locks cleanly. */
+            if (!q->latency_ms) {
+                q->started=0; q->deadline=0; q->empty_frames=0;
+                q->fade_in=0; q->last_sample[0]=0; q->last_sample[1]=0;
+                return 0;
+            }
             /* Ride out transient Wi-Fi jitter with silence for this read rather
              * than stalling a full latency_ms rebuffer on a single late packet.
-             * Drop back to rebuffer only after 200ms of sustained emptiness. */
+             * On full audio periods (>= RAMP_FRAMES), micro-ramp out/in over 64
+             * frames (~1.3 ms) to avoid clicks; drop back to rebuffer only after
+             * 200ms of sustained emptiness. */
+            if (remaining >= RAMP_FRAMES) {
+                if (!q->empty_frames && (q->last_sample[0] || q->last_sample[1])) {
+                    for (unsigned f = 0; f < RAMP_FRAMES; ++f) {
+                        int32_t scale = (int32_t)(RAMP_FRAMES - 1u - f);
+                        for (unsigned c = 0; c < channels; ++c) {
+                            int32_t v = q->last_sample[c < 2u ? c : 0u];
+                            out[f * channels + c] = (int16_t)((v * scale) / (int32_t)RAMP_FRAMES);
+                        }
+                    }
+                    q->last_sample[0] = 0;
+                    q->last_sample[1] = 0;
+                }
+                q->fade_in = RAMP_FRAMES;
+            }
             q->cursor+=(uint32_t)remaining;
             q->empty_frames+=(unsigned)remaining;
             if (q->empty_frames >= q->geometry.rate / 5u) {

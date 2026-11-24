@@ -16,6 +16,7 @@ mod recovery;
 pub mod si_control;
 #[cfg(all(feature = "software-mfi-test", unix, not(target_os = "nto")))]
 pub mod software_mfi_test;
+mod uap_watch;
 pub mod wifi_ie;
 
 use iap2_link::{CONTROL_SESSION_ID, Event, LinkConfig, LinkEngine, LinkState};
@@ -397,11 +398,12 @@ fn complete_receiver_starts(
                 continue;
             }
         };
-        link.send_control(reply, now_ms)?;
+        link.send_control(reply.clone(), now_ms)?;
         link.send_control(
             control::ControlMachine::<control::UnavailableAuth>::metadata_subscription(),
             now_ms,
         )?;
+        recovery.set_bound_reply(generation, reply);
         recovery.started(generation, true, now_ms);
         action.rfcomm_started = true;
     }
@@ -419,10 +421,21 @@ fn step_control<A: control::AuthProvider>(
     now_ms: u64,
     recovery: &mut recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
+    bt_runtime: &mut recovery::BtRuntimeState,
     #[cfg(target_os = "nto")] config: &control::Config,
     #[cfg(target_os = "nto")] connector: &mut carplay_control::ConnectorSlot<carplay_control::QnxOps>,
 ) -> io::Result<()> {
     let replies = drain_control(link, machine, csm_reader, now_ms)?;
+    if machine.as_mut().is_some_and(|m| m.take_wireless_refused()) {
+        if let Some(peer) = current_peer.as_ref() {
+            if bt_runtime.add_fallback(&peer.key) {
+                eprintln!(
+                    "[wireless-bt] iOS declined Wireless CarPlay (0x4300 available=false); unblocked BT fallback for {}",
+                    peer.key
+                );
+            }
+        }
+    }
     publish_peer_name(machine, current_peer, receiver, link.generation())?;
     let replies = replies
         .into_iter()
@@ -442,6 +455,7 @@ fn step_control<A: control::AuthProvider>(
     )?;
     if action.rfcomm_started {
         if let Some(peer) = current_peer.as_ref() {
+            bt_runtime.clear_fallback(&peer.key);
             lost_link.remember(peer.clone());
             #[cfg(target_os = "nto")]
             if let Some(generation) = link.generation() {
@@ -471,8 +485,9 @@ enum RecoveryAction {
 /// failure always clears the in-flight marker: the bounded lost-link ledger
 /// re-arms its next attempt, the RFCOMM ledger retries after a pause.
 #[cfg(any(test, target_os = "nto"))]
-fn apply_probe_outcome(
+fn apply_probe_outcome_with_peer(
     outcome: carplay_control::ProbeOutcome,
+    matched_peer: Option<&str>,
     rfcomm_present: bool,
     available: bool,
     recovery: &mut recovery::Recovery,
@@ -491,7 +506,7 @@ fn apply_probe_outcome(
             RecoveryAction::Nothing
         }
         (ProbeOutcome::Reachable(generation), false) => lost_link
-            .probe_reachable(generation)
+            .probe_reachable_peer(generation, matched_peer, now_ms)
             .map_or(RecoveryAction::Nothing, |peer| {
                 eprintln!(
                     "[wireless-recovery] reachable peer {} without RFCOMM; requesting SI admission",
@@ -504,16 +519,70 @@ fn apply_probe_outcome(
             let (attempts, limit) = lost_link.attempts();
             eprintln!(
                 "[wireless-recovery] probe generation {generation:#x} failed (attempt {attempts}/{limit}{})",
-                if attempts >= limit { ", giving up until the next event" } else { "" }
+                if attempts >= limit { ", entering passive uap0 watch" } else { "" }
             );
             RecoveryAction::Nothing
         }
     }
 }
 
+#[cfg(any(test, target_os = "nto"))]
+#[cfg_attr(target_os = "nto", allow(dead_code))]
+fn apply_probe_outcome(
+    outcome: carplay_control::ProbeOutcome,
+    rfcomm_present: bool,
+    available: bool,
+    recovery: &mut recovery::Recovery,
+    lost_link: &mut recovery::LostLinkRecovery,
+    now_ms: u64,
+) -> RecoveryAction {
+    apply_probe_outcome_with_peer(
+        outcome,
+        None,
+        rfcomm_present,
+        available,
+        recovery,
+        lost_link,
+        now_ms,
+    )
+}
+
+/// Handle receiver phase transitions when no RFCOMM link is open.
+/// Suppresses wireless DNS-SD probing while wired USB CarPlay owns SI
+/// (Workstream A), deferring recovery until SI reports wired release.
+fn handle_phase_without_rfcomm(
+    phase: receiver_control::ReceiverPhase,
+    wired_active: bool,
+    lost_link: &mut recovery::LostLinkRecovery,
+    now_ms: u64,
+) -> bool {
+    match phase {
+        receiver_control::ReceiverPhase::Streaming
+        | receiver_control::ReceiverPhase::Waiting => {
+            lost_link.cancel_probe();
+            true
+        }
+        receiver_control::ReceiverPhase::Ended
+        | receiver_control::ReceiverPhase::Restarted => {
+            if wired_active {
+                lost_link.cancel_probe();
+                eprintln!(
+                    "[wireless-recovery] wired CarPlay active after {phase:?}; deferring wireless recovery until wired release"
+                );
+            } else if lost_link.arm_after_media_end(now_ms) {
+                eprintln!(
+                    "[wireless-recovery] RFCOMM absent after {phase:?}; armed bounded DNS-SD recovery"
+                );
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 /// SI finished releasing a wired CarPlay session. A live authenticated RFCOMM
 /// link takes precedence and is re-admitted directly; otherwise arm the
-/// bounded same-peer search, if SI's policy still allows automatic connects.
+/// bounded multi-peer search, if SI's policy still allows automatic connects.
 fn apply_wired_release(
     release: u32,
     rfcomm: Option<u32>,
@@ -539,22 +608,23 @@ fn apply_wired_release(
             }
         };
     }
-    match recovery::wired_release_peer(policy_path, lost_link.peer()) {
-        Some(peer) => {
-            let key = peer.key.clone();
-            if lost_link.arm_wired_release(peer, now_ms) {
-                eprintln!(
-                    "[wireless-recovery] wired release #{release}: no RFCOMM; armed bounded DNS-SD recovery for {key}"
-                );
-            } else {
-                eprintln!(
-                    "[wireless-recovery] wired release #{release}: SI admission already in flight"
-                );
-            }
+    let peers = recovery::wired_release_peers(policy_path, lost_link.peer());
+    if !peers.is_empty() {
+        let primary = peers[0].key.clone();
+        let count = peers.len();
+        if lost_link.arm_wired_release_peers(peers, now_ms) {
+            eprintln!(
+                "[wireless-recovery] wired release #{release}: no RFCOMM; armed bounded DNS-SD recovery ({count} peer(s), primary {primary})"
+            );
+        } else {
+            eprintln!(
+                "[wireless-recovery] wired release #{release}: SI admission already in flight"
+            );
         }
-        None => eprintln!(
-            "[wireless-recovery] wired release #{release}: no eligible peer (policy or no last-used phone)"
-        ),
+    } else {
+        eprintln!(
+            "[wireless-recovery] wired release #{release}: no eligible peer (policy or no known phone)"
+        );
     }
     RecoveryAction::Nothing
 }
@@ -611,12 +681,15 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
     let mut pending_starts = VecDeque::new();
     let mut recovery = recovery::Recovery::default();
     let mut lost_link = recovery::LostLinkRecovery::default();
+    let mut bt_runtime = recovery::BtRuntimeState::from_env();
+    let mut uap_watcher = uap_watch::UapWatcher::from_env();
     let policy_path = std::path::PathBuf::from(
         std::env::var("MHI2Q_SI_POLICY_PATH")
             .unwrap_or_else(|_| "/mnt/persist/mhi2q-carplay/wireless_policy.conf".into()),
     );
-    if let Some(cold_peer) = recovery::read_cold_start_peer(&policy_path) {
-        lost_link.arm_cold_start(cold_peer, time_ms());
+    let cold_peers = recovery::read_eligible_peers(&policy_path);
+    if !cold_peers.is_empty() {
+        lost_link.arm_cold_start_peers(cold_peers, time_ms());
     }
     // A release that happened while no graft socket was being served is
     // history; the cold-start arm above already covers this stream.
@@ -626,7 +699,10 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
     let mut buf = [0u8; 4096];
     loop {
         match stream.read(&mut buf) {
-            Ok(0) => return Ok(()),
+            Ok(0) => {
+                bt_runtime.set_rfcomm_active(None);
+                return Ok(());
+            }
             Ok(n) => {
                 for frame in decoder.feed(&buf[..n])? {
                     let old_generation = link.generation();
@@ -661,6 +737,7 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                         }
                         receiver.reset()?;
                         current_peer = peer;
+                        bt_runtime.set_rfcomm_active(current_peer.as_ref().map(|p| p.key.as_str()));
                         receiver.set_peer(current_peer.clone())?;
                         pending_starts.clear();
                         #[cfg(target_os = "nto")]
@@ -680,6 +757,7 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                         time_ms(),
                         &mut recovery,
                         &mut lost_link,
+                        &mut bt_runtime,
                         #[cfg(target_os = "nto")]
                         config,
                         #[cfg(target_os = "nto")]
@@ -690,9 +768,13 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
             Err(e)
                 if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                bt_runtime.set_rfcomm_active(None);
+                return Err(e);
+            }
         }
-        link.advance(time_ms());
+        let now_ms = time_ms();
+        link.advance(now_ms);
         step_control(
             &mut link,
             &mut machine,
@@ -700,44 +782,105 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
             &mut current_peer,
             receiver,
             &mut pending_starts,
-            time_ms(),
+            now_ms,
             &mut recovery,
             &mut lost_link,
+            &mut bt_runtime,
             #[cfg(target_os = "nto")]
             config,
             #[cfg(target_os = "nto")]
             &mut connector,
         )?;
+        let wired_active = receiver.is_wired_active();
         while let Some((generation, phase)) = receiver.try_phase() {
-            if recovery.observe(generation, phase, time_ms()) {
-                eprintln!("[wireless-recovery] generation {generation}: {phase:?}");
-                #[cfg(target_os = "nto")]
-                connector.reset();
-            } else if link.generation().is_none()
-                && matches!(
-                    phase,
-                    receiver_control::ReceiverPhase::Streaming
-                        | receiver_control::ReceiverPhase::Waiting
-                )
-            {
-                lost_link.cancel_probe();
-                #[cfg(target_os = "nto")]
-                connector.reset();
-            } else if link.generation().is_none()
-                && matches!(
-                    phase,
-                    receiver_control::ReceiverPhase::Ended
-                        | receiver_control::ReceiverPhase::Restarted
-                )
-            {
-                if lost_link.arm_after_media_end(time_ms()) {
-                    eprintln!("[wireless-recovery] RFCOMM absent after {phase:?}; armed bounded DNS-SD recovery");
+            if phase == receiver_control::ReceiverPhase::Streaming {
+                if let Some(peer) = current_peer.as_ref().or_else(|| lost_link.peer()) {
+                    bt_runtime.clear_fallback(&peer.key);
                 }
+            }
+            if recovery.observe(generation, phase, now_ms) {
+                eprintln!("[wireless-recovery] generation {generation}: {phase:?}");
+                if recovery.connect_attempts_exhausted() {
+                    if let Some(peer) = current_peer.as_ref() {
+                        if bt_runtime.add_fallback(&peer.key) {
+                            eprintln!(
+                                "[wireless-bt] connect attempts exhausted after {phase:?} while RFCOMM alive; unblocked BT fallback for {}",
+                                peer.key
+                            );
+                        }
+                    }
+                }
+                #[cfg(target_os = "nto")]
+                connector.reset();
+            } else if link.generation().is_none()
+                && handle_phase_without_rfcomm(phase, wired_active, &mut lost_link, now_ms)
+            {
                 #[cfg(target_os = "nto")]
                 connector.reset();
             }
         }
         let available = machine.as_ref().is_some_and(|m| m.wireless_available());
+        // 3x15s Stage::AwaitingMedia connect retry watchdog on live RFCOMM.
+        if let Some(gen_id) = link.generation() {
+            match recovery.awaiting_media_tick(gen_id, now_ms, available) {
+                recovery::ConnectRetryAction::None => {}
+                recovery::ConnectRetryAction::RetryConnect(bound_reply) => {
+                    eprintln!(
+                        "[wireless-recovery] generation {gen_id} AwaitingMedia timeout (15s); retrying 0x4301 + connect"
+                    );
+                    if link.is_normal() {
+                        link.send_control(bound_reply, now_ms)?;
+                    }
+                    #[cfg(target_os = "nto")]
+                    if let Some(peer) = current_peer.as_ref() {
+                        connector.reset();
+                        connector.start(config.clone(), peer.key.clone(), gen_id);
+                    }
+                }
+                recovery::ConnectRetryAction::BounceReceiver(template) => {
+                    eprintln!(
+                        "[wireless-recovery] generation {gen_id} AwaitingMedia timeout #2; bouncing idle receiver for final attempt"
+                    );
+                    receiver.reset()?;
+                    pending_starts.clear();
+                    #[cfg(target_os = "nto")]
+                    connector.reset();
+                    receiver.start(gen_id)?;
+                    pending_starts.push_back((gen_id, template));
+                }
+                recovery::ConnectRetryAction::Exhausted => {
+                    #[cfg(target_os = "nto")]
+                    connector.reset();
+                    if let Some(peer) = current_peer.as_ref() {
+                        if bt_runtime.add_fallback(&peer.key) {
+                            eprintln!(
+                                "[wireless-bt] 3x15s connect retries exhausted while RFCOMM alive; unblocked BT fallback for {}",
+                                peer.key
+                            );
+                        }
+                    }
+                }
+            }
+        } else {
+            if let Some(stale_gen) = lost_link.starting_timed_out(now_ms) {
+                eprintln!(
+                    "[wireless-recovery] synthetic START generation {stale_gen:#x} timed out; resetting idle receiver"
+                );
+                receiver.reset()?;
+                #[cfg(target_os = "nto")]
+                connector.reset();
+            }
+            if wired_active {
+                lost_link.cancel_probe();
+                #[cfg(target_os = "nto")]
+                connector.reset();
+            } else if uap_watcher.poll(now_ms) {
+                let peers = recovery::wired_release_peers(&policy_path, lost_link.peer());
+                if lost_link.on_uap_activity(peers, now_ms) {
+                    eprintln!("[wireless-recovery] uap0 client activity detected; re-armed multi-peer DNS-SD probe");
+                }
+            }
+        }
         while let Some(release) = receiver.try_wired_release() {
             let action = apply_wired_release(
                 release,
@@ -746,7 +889,7 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                 &mut recovery,
                 &mut lost_link,
                 &policy_path,
-                time_ms(),
+                now_ms,
             );
             if action != RecoveryAction::Nothing {
                 // The re-admission supersedes any same-peer probe in flight.
@@ -762,39 +905,41 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                 connector.reset();
                 recovery.probe_cancelled();
             }
-            if let Some(outcome) = connector.tick(time_ms()) {
-                let action = apply_probe_outcome(
+            if let Some(outcome) = connector.tick(now_ms) {
+                let matched = connector.take_matched_peer();
+                let action = apply_probe_outcome_with_peer(
                     outcome,
+                    matched.as_deref(),
                     rfcomm_present,
                     available,
                     &mut recovery,
                     &mut lost_link,
-                    time_ms(),
+                    now_ms,
                 );
                 run_recovery_action(action, receiver, &mut pending_starts)?;
             }
             if rfcomm_present {
                 if let (Some(generation), Some(peer)) =
-                    (recovery.probe_due(time_ms(), available), &current_peer)
+                    (recovery.probe_due(now_ms, available), &current_peer)
                 {
                     connector.probe(config.clone(), peer.key.clone(), generation);
                 }
-            } else if let Some((generation, peer)) = lost_link.probe_due(time_ms()) {
-                // RFCOMM absent: bounded cold-start, post-media-end or
-                // wired-release DNS-SD recovery for the exact eligible peer.
-                // CarPlay Control connect is launched only after SI + DIO
-                // confirm START in complete_receiver_starts().
-                eprintln!(
-                    "[wireless-recovery] probing {} (generation {generation:#x})",
-                    peer.key
-                );
-                connector.probe(config.clone(), peer.key, generation);
+            } else if !wired_active {
+                if let Some((generation, peers)) = lost_link.probe_due_peers(now_ms) {
+                    let keys: Vec<String> = peers.into_iter().map(|p| p.key).collect();
+                    eprintln!(
+                        "[wireless-recovery] probing {:?} (generation {generation:#x})",
+                        keys
+                    );
+                    connector.probe_any(config.clone(), keys, generation);
+                }
             }
         }
         while let Some(frame) = link.next_outbound() {
             stream.write_all(&frame.encode()?)?;
         }
         if link.dead() {
+            bt_runtime.set_rfcomm_active(None);
             return Err(io::Error::new(
                 io::ErrorKind::ConnectionAborted,
                 "iAP2 link dead",
@@ -1293,5 +1438,116 @@ mod tests {
         assert_eq!(peer.key, "bt:01:02:03:04:05:06");
         assert!(lost_link.is_synthetic(generation));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn wired_preemption_suppresses_arm_after_media_end_until_wired_release() {
+        let mut lost_link = recovery::LostLinkRecovery::default();
+        let peer = receiver_control::PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]);
+        lost_link.remember(peer.clone());
+        // Wireless session ends because USB CarPlay preempted SI (`wired_active = true`).
+        assert!(handle_phase_without_rfcomm(
+            receiver_control::ReceiverPhase::Ended,
+            true,
+            &mut lost_link,
+            10_000,
+        ));
+        // Must NOT launch any wireless DNS-SD probes while wired CarPlay owns SI.
+        assert!(lost_link.probe_due(15_000).is_none());
+        assert!(lost_link.probe_due(100_000).is_none());
+        // Once USB is unplugged, wired release arms bounded recovery cleanly.
+        let path = std::env::temp_dir().join(format!("mhi2q-preempt-pol-{}.conf", std::process::id()));
+        std::fs::write(&path, "wireless=1\nauto=1\nlast_used=bt:06:05:04:03:02:01\n").unwrap();
+        let mut recovery = recovery::Recovery::default();
+        assert_eq!(
+            apply_wired_release(1, None, false, &mut recovery, &mut lost_link, &path, 200_000),
+            RecoveryAction::Nothing
+        );
+        let (_, chosen) = lost_link.probe_due(202_000).unwrap();
+        assert_eq!(chosen.key, peer.key);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn awaiting_media_retries_three_times_then_releases_bt_fallback() {
+        let fb = std::env::temp_dir().join(format!("mhi2q-fb-retry-{}", std::process::id()));
+        let rf = std::env::temp_dir().join(format!("mhi2q-rf-retry-{}", std::process::id()));
+        let mut bt = recovery::BtRuntimeState::new(fb.clone(), rf.clone());
+        let peer = receiver_control::PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]);
+        bt.set_rfcomm_active(Some(&peer.key));
+        assert_eq!(std::fs::read_to_string(&rf).unwrap().trim(), "01:02:03:04:05:06");
+        assert!(!fb.exists());
+
+        let mut r = recovery::Recovery::default();
+        r.reset(Some(7));
+        assert!(r.offer(7, vec![0x43, 0x01]));
+        r.set_bound_reply(7, vec![0x43, 0x01, 0x99]);
+        r.started(7, true, 1_000);
+        let t = recovery::AWAITING_MEDIA_TIMEOUT_MS;
+        // Before timeout: nothing (never interrupts an active AirPlay pairing/SETUP)
+        assert_eq!(
+            r.awaiting_media_tick(7, 1_000 + t - 1, true),
+            recovery::ConnectRetryAction::None
+        );
+        // Attempt 1 timed out -> attempt 2 retries bound 0x4301 + connect
+        assert_eq!(
+            r.awaiting_media_tick(7, 1_000 + t, true),
+            recovery::ConnectRetryAction::RetryConnect(vec![0x43, 0x01, 0x99])
+        );
+        assert!(!fb.exists());
+        // Attempt 2 timed out -> attempt 3 bounces idle receiver
+        assert_eq!(
+            r.awaiting_media_tick(7, 1_000 + 2 * t, true),
+            recovery::ConnectRetryAction::BounceReceiver(vec![0x43, 0x01])
+        );
+        r.started(7, true, 2_000 + 2 * t);
+        // Attempt 3 timed out -> Exhausted -> unblock BT fallback!
+        assert_eq!(
+            r.awaiting_media_tick(7, 2_000 + 3 * t, true),
+            recovery::ConnectRetryAction::Exhausted
+        );
+        assert!(bt.add_fallback(&peer.key));
+        assert_eq!(std::fs::read_to_string(&fb).unwrap().trim(), "01:02:03:04:05:06");
+        // Streaming clears fallback again.
+        assert!(bt.clear_fallback(&peer.key));
+        assert!(!fb.exists());
+        bt.set_rfcomm_active(None);
+        assert!(!rf.exists());
+    }
+
+    #[test]
+    fn dead_battery_exhaustion_enters_passive_watch_and_rearms_on_uap_activity() {
+        let path = std::env::temp_dir().join(format!("mhi2q-multi-pol-{}.conf", std::process::id()));
+        std::fs::write(
+            &path,
+            "version=1\nwireless=1\nusb=1\nauto=1\nbt_guard=1\nlast_used=bt:06:05:04:03:02:01\nknown=bt:06:05:04:03:02:01\nknown=bt:16:15:14:13:12:11\ndenied=bt:26:25:24:23:22:21\n",
+        )
+        .unwrap();
+        let peers = recovery::read_eligible_peers(&path);
+        assert_eq!(peers.len(), 2);
+        assert_eq!(peers[0].key, "bt:06:05:04:03:02:01");
+        assert_eq!(peers[1].key, "bt:16:15:14:13:12:11");
+
+        let mut lost_link = recovery::LostLinkRecovery::default();
+        lost_link.arm_cold_start_peers(peers.clone(), 0);
+        for now in [2_000u64, 8_000, 22_000] {
+            let (g, list) = lost_link.probe_due_peers(now).unwrap();
+            assert_eq!(list.len(), 2);
+            lost_link.probe_failed(g, false);
+        }
+        // Exhausted -> silent passive watching mode (zero probes until uap0 activity).
+        assert!(lost_link.is_watching());
+        assert!(lost_link.probe_due_peers(300_000).is_none());
+        // Second phone joins uap0 later -> uap0 watcher re-arms immediately!
+        assert!(lost_link.on_uap_activity(peers.clone(), 300_000));
+        // Cooldown prevents re-arm spam within 15s.
+        let (g4, _) = lost_link.probe_due_peers(300_000).unwrap();
+        // Multi-peer discovery matches the second phone!
+        let matched = lost_link
+            .probe_reachable_peer(g4, Some("bt:16:15:14:13:12:11"), 301_000)
+            .unwrap();
+        assert_eq!(matched.key, "bt:16:15:14:13:12:11");
+        assert_eq!(lost_link.start_succeeded(g4).unwrap().key, "bt:16:15:14:13:12:11");
+        let _ = std::fs::remove_file(&path);
     }
 }

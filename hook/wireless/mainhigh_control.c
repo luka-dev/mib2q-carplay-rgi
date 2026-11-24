@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -242,6 +243,14 @@ static void *control_worker(void *arg)
 {
     struct cp_mainhigh_control *c = (struct cp_mainhigh_control *)arg;
     uint8_t buf[MH_PACKET_MAX];
+#ifdef __QNX__
+    {
+        struct sched_param sp;
+        memset(&sp, 0, sizeof(sp));
+        sp.sched_priority = 18;
+        (void)pthread_setschedparam(pthread_self(), SCHED_RR, &sp);
+    }
+#endif
     while (!c->stop_flag) {
         struct sockaddr_storage from;
         socklen_t from_len = sizeof(from);
@@ -286,6 +295,8 @@ cp_mainhigh_control *cp_mainhigh_control_create(
     if (fd < 0) goto fail;
     int one = 1;
     (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    int rcvbuf = 262144;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
     struct timeval tv;
     tv.tv_sec = 0;
     tv.tv_usec = 100000; /* 100ms recv poll so destroy joins cleanly */

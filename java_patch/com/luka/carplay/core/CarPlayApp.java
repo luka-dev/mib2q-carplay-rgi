@@ -19,6 +19,7 @@
 package com.luka.carplay.core;
 
 import com.luka.carplay.bus.CarplayBus;
+import com.luka.carplay.connectivity.CarPlayBtProfileGuard;
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.framework.Log;
 import com.luka.carplay.input.ConsoleKeyCarPlay;
@@ -99,6 +100,7 @@ public final class CarPlayApp {
             }
             /* the class itself may fail to link on an odd firmware: guard at the call */
             try { CarPlaySettingsUi.boot(fwRef.framework()); } catch (Throwable t) { Log.w(TAG, "carplay settings: " + t); }
+            try { CarPlayBtProfileGuard.start(fwRef.framework()); } catch (Throwable t) { Log.w(TAG, "carplay bt guard: " + t); }
         }
         Log.i(TAG, "transport up (bus always-on) build=" + BUILD_ID);
     }

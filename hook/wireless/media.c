@@ -29,7 +29,7 @@ struct media_stream {
     int failed;
     uint8_t read_key[32], write_key[32];
     uint16_t send_sequence;
-    int sequence_set;
+    int sequence_set, rcvbuf_tuned;
     cp_mainhigh_control *mh_ctrl;
 };
 struct media_session {
@@ -654,6 +654,11 @@ HOOK_EXPORT int SocketRecvFrom(int fd,void *buffer,size_t capacity,size_t *lengt
                                ((uint32_t)packet[6]<<8)|packet[7];
                 err=cp_wireless_audio_receive((uint8_t *)ctx+32,stamp,packet+12,n-36);
                 if(!err && s->wire_type==102 && s->mh_ctrl) {
+                    if(!s->rcvbuf_tuned && fd>2) {
+                        int rcvbuf=262144;
+                        (void)setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&rcvbuf,sizeof(rcvbuf));
+                        s->rcvbuf_tuned=1;
+                    }
                     struct timespec ts;
                     uint64_t now_ns=clock_gettime(CLOCK_MONOTONIC,&ts)==0
                         ?(uint64_t)ts.tv_sec*UINT64_C(1000000000)+(uint64_t)ts.tv_nsec:0;

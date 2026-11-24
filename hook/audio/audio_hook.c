@@ -55,6 +55,8 @@
 #include <time.h>
 #include <sys/asoundlib.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 
 /* MMI "CarPlay settings" controls (SPA_SETTINGS_FILE "/tmp/carplay_settings"):
  *   - upmix=<0..2> (enum spa_upmix_level), updated live by CMD_UPMIX
@@ -1501,6 +1503,12 @@ static void spa_env_scene_lookahead(struct spa_stereo_upmix_config *upmix)
     if (controls >= 0) spa_stereo_upmix_config_set_scene_lookahead(upmix, (uint32_t)controls);
 }
 
+static int spa103_is_wireless_owner(void)
+{
+    const char *mode = getenv("MHI2Q_DIO_OWNER_MODE");
+    return mode && strcmp(mode, "wireless") == 0;
+}
+
 static unsigned spa103_ms_env(const char *name, unsigned defMs)
 {
     const char *v = getenv(name);
@@ -1517,7 +1525,8 @@ static unsigned spa103_ring_frames(void)
     static unsigned cached;
     if (!cached) {
         const int look = spa_env_scene_lookahead_value();
-        cached = (SPA_SR * spa103_ms_env("AUDIO_RING_MS", 500u)) / 1000u;
+        const unsigned defMs = spa103_is_wireless_owner() ? 1000u : 500u;
+        cached = (SPA_SR * spa103_ms_env("AUDIO_RING_MS", defMs)) / 1000u;
         /* Extra capacity, not extra steady-state fill: leave the configured
          * prime/high-water targets alone. A bypass transition can publish
          * the complete delayed tail plus one decoder packet under this lock. */
@@ -1531,7 +1540,8 @@ static unsigned spa103_high_frames(void)
     static unsigned cached;
     if (!cached) {
         unsigned ring = spa103_ring_frames();
-        cached = (SPA_SR * spa103_ms_env("AUDIO_HIGH_MS", 250u)) / 1000u;
+        const unsigned defMs = spa103_is_wireless_owner() ? 600u : 250u;
+        cached = (SPA_SR * spa103_ms_env("AUDIO_HIGH_MS", defMs)) / 1000u;
         if (cached >= ring) cached = ring / 2u;
     }
     return cached;
@@ -1553,10 +1563,11 @@ static unsigned spa103_reprime_frames(void)
     static unsigned cached;
     if (!cached) {
         unsigned ring = spa103_ring_frames();
+        const unsigned defMs = spa103_is_wireless_owner()
+            ? 280u
+            : (SPA_103_REPRIME_FRAMES * 1000u / SPA_SR);
 
-        cached = (SPA_SR * spa103_ms_env(
-            "AUDIO_REPRIME_MS",
-            SPA_103_REPRIME_FRAMES * 1000u / SPA_SR)) / 1000u;
+        cached = (SPA_SR * spa103_ms_env("AUDIO_REPRIME_MS", defMs)) / 1000u;
         /* QSA only accepts complete periods.  Round up so crossing this
          * threshold can always seed an integral START_FULL queue. */
         cached = ((cached + SPA_PCM_SINK_PERIOD_FRAMES - 1u) /
@@ -8397,6 +8408,12 @@ static void *spa103_thread_main(void *opaque)
         if (flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0)
             LOG_WARN(LOG_MODULE, "buffer103: failed to set client socket non-blocking errno=%d",
                      errno);
+        if (!isControl) {
+            int one = 1;
+            int rcvbuf = 262144;
+            (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+            (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+        }
     }
     if (dumpBinary) {
         snprintf(path, sizeof(path), isControl ? "/tmp/spatial_rtcp_%u.bin"

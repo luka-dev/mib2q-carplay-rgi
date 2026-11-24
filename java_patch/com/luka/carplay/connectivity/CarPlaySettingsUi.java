@@ -79,6 +79,7 @@ public final class CarPlaySettingsUi {
     private static final int KEY_AUTO_CONNECT     = 1012;
     private static final int KEY_CONSOLE_KEYS     = 1013;
     private static final int KEY_TOUCHPAD_MODE    = 1014;
+    private static final int KEY_BT_CARPLAY_GUARD = 1015;
 
     public static final int LEVEL_OFF = 0;
     public static final int LEVEL_NORMAL = 1;
@@ -119,6 +120,7 @@ public final class CarPlaySettingsUi {
     public static final int WIRELESS_CARPLAY_DEFAULT = 1;
     public static final int USB_CARPLAY_DEFAULT      = 1;
     public static final int AUTO_CONNECT_DEFAULT     = 1;
+    public static final int BT_CARPLAY_GUARD_DEFAULT = 1;
 
     public static final int CONSOLE_KEYS_OFF = 0;
     public static final int CONSOLE_KEYS_ON = 1;
@@ -144,6 +146,7 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_AUTO_CONNECT     = 2500510;     // module 25, index 510
     public static final int MODEL_CONSOLE_KEYS     = 2500511;     // module 25, index 511
     public static final int MODEL_TOUCHPAD_MODE    = 2500512;     // module 25, index 512
+    public static final int MODEL_BT_CARPLAY_GUARD = 2500513;     // module 25, index 513
 
     private static final int INDEX_SPATIAL          = MODEL_SPATIAL % 100000;
     private static final int INDEX_UPMIX            = MODEL_UPMIX % 100000;
@@ -158,6 +161,7 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_AUTO_CONNECT     = MODEL_AUTO_CONNECT % 100000;
     private static final int INDEX_CONSOLE_KEYS     = MODEL_CONSOLE_KEYS % 100000;
     private static final int INDEX_TOUCHPAD_MODE    = MODEL_TOUCHPAD_MODE % 100000;
+    private static final int INDEX_BT_CARPLAY_GUARD = MODEL_BT_CARPLAY_GUARD % 100000;
 
     private static final int DRAWER_CM_OPT        = 2500001;
     private static final int SCREEN_ABOUT_CARPLAY = 2500140;
@@ -178,6 +182,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_AUTO_CONNECT     = 2509920;
     private static final int INTERNAL_ID_CONSOLE_KEYS     = 2509921;
     private static final int INTERNAL_ID_TOUCHPAD_MODE    = 2509922;
+    private static final int INTERNAL_ID_BT_CARPLAY_GUARD = 2509923;
 
     // HMIConnectivityEvoHigh string table slots 1500..1538 (text ids 2501500..2501538)
     public static final int TEXT_TITLE                  = 2501500;
@@ -219,7 +224,9 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_TOUCHPAD_MODE_CURSOR   = 2501536;
     public static final int TEXT_TOUCHPAD_MODE_DPAD     = 2501537;
     public static final int TEXT_TOUCHPAD_MODE_HINT     = 2501538;
-    private static final int TEXT_LAST                  = TEXT_TOUCHPAD_MODE_HINT;
+    public static final int TEXT_BT_CARPLAY_GUARD       = 2501539;
+    public static final int TEXT_BT_CARPLAY_GUARD_HINT  = 2501540;
+    private static final int TEXT_LAST                  = TEXT_BT_CARPLAY_GUARD_HINT;
 
     private static final String[] FALLBACK_TEXTS = new String[]{
         "CarPlay settings",
@@ -260,7 +267,9 @@ public final class CarPlaySettingsUi {
         "Touchpad Mode",
         "Cursor",
         "D-pad",
-        "Move a cursor and press the knob to click, or swipe to move the selection"
+        "Move a cursor and press the knob to click, or swipe to move the selection",
+        "CarPlay-Only Bluetooth",
+        "Block Bluetooth audio and hands-free for CarPlay phones unless CarPlay is unavailable"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -281,6 +290,7 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel autoConnectModel;
     private static volatile ChoiceModel consoleKeysModel;
     private static volatile ChoiceModel touchpadModeModel;
+    private static volatile ChoiceModel btCarPlayGuardModel;
 
     private static volatile MenuItemController spatialMenuItem;
     private static volatile MenuItemController upmixMenuItem;
@@ -302,6 +312,7 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingAutoConnect     = AUTO_CONNECT_DEFAULT;
     private static volatile int pendingConsoleKeys     = CONSOLE_KEYS_DEFAULT;
     private static volatile int pendingTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
+    private static volatile int pendingBtCarPlayGuard  = BT_CARPLAY_GUARD_DEFAULT;
 
     private static volatile int currentSpatial         = SPATIAL_DEFAULT;
     private static volatile int currentLevel           = LEVEL_NORMAL;
@@ -316,6 +327,7 @@ public final class CarPlaySettingsUi {
     private static volatile int currentAutoConnect     = AUTO_CONNECT_DEFAULT;
     private static volatile int currentConsoleKeys     = CONSOLE_KEYS_DEFAULT;
     private static volatile int currentTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
+    private static volatile int currentBtCarPlayGuard  = BT_CARPLAY_GUARD_DEFAULT;
 
     private CarPlaySettingsUi() {}
 
@@ -422,6 +434,10 @@ public final class CarPlaySettingsUi {
         return currentAutoConnect != 0;
     }
 
+    public static boolean isBtCarPlayGuardEnabled() {
+        return currentBtCarPlayGuard != 0;
+    }
+
     public static boolean isConsoleKeysEnabled() {
         return currentConsoleKeys == CONSOLE_KEYS_ON;
     }
@@ -465,6 +481,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_AUTO_CONNECT);
                 FlushValuesDict.register(NAMESPACE, KEY_CONSOLE_KEYS);
                 FlushValuesDict.register(NAMESPACE, KEY_TOUCHPAD_MODE);
+                FlushValuesDict.register(NAMESPACE, KEY_BT_CARPLAY_GUARD);
             } catch (Throwable t) {
                 Log.w(TAG, "flush key not registered: " + t);
             }
@@ -493,6 +510,7 @@ public final class CarPlaySettingsUi {
             currentAutoConnect = readBounded(KEY_AUTO_CONNECT, AUTO_CONNECT_DEFAULT, 0, 1);
             currentConsoleKeys = readBounded(KEY_CONSOLE_KEYS, CONSOLE_KEYS_DEFAULT, 0, 1);
             currentTouchpadMode = readBounded(KEY_TOUCHPAD_MODE, TOUCHPAD_MODE_DEFAULT, 0, 1);
+            currentBtCarPlayGuard = readBounded(KEY_BT_CARPLAY_GUARD, BT_CARPLAY_GUARD_DEFAULT, 0, 1);
             writeSettingsFile();
             show(currentSpatial, levelToChoice(currentLevel));
             showAltScreen(currentAltScreen);
@@ -506,6 +524,7 @@ public final class CarPlaySettingsUi {
             showAutoConnect(currentAutoConnect);
             showConsoleKeys(currentConsoleKeys);
             showTouchpadMode(currentTouchpadMode);
+            showBtCarPlayGuard(currentBtCarPlayGuard);
             try {
                 if (currentConsoleKeys == CONSOLE_KEYS_ON && CarPlayApp.isActive()) ConsoleKeyCarPlay.install(fw);
                 else ConsoleKeyCarPlay.uninstall(fw);
@@ -624,6 +643,7 @@ public final class CarPlaySettingsUi {
         currentWirelessCarPlay = v;
         storeKey(KEY_WIRELESS_CARPLAY, v);
         writeSettingsFile();
+        try { CarPlayBtProfileGuard.onSettingsChanged(); } catch (Throwable t) { /* ignore */ }
         Log.i(TAG, "selected wireless_carplay " + v);
     }
 
@@ -641,6 +661,15 @@ public final class CarPlaySettingsUi {
         storeKey(KEY_AUTO_CONNECT, v);
         writeSettingsFile();
         Log.i(TAG, "selected auto_connect " + v);
+    }
+
+    public static void selectBtCarPlayGuard(int enable) {
+        int v = enable != 0 ? 1 : 0;
+        currentBtCarPlayGuard = v;
+        storeKey(KEY_BT_CARPLAY_GUARD, v);
+        writeSettingsFile();
+        try { CarPlayBtProfileGuard.onSettingsChanged(); } catch (Throwable t) { /* ignore */ }
+        Log.i(TAG, "selected bt_carplay_guard " + v);
     }
 
     /** The user picked the Touchpad Mode (0=Cursor, 1=D-pad).  Applies to the running session. */
@@ -779,7 +808,8 @@ public final class CarPlaySettingsUi {
                 + "cursor_magnet=" + currentCursorMagnet + "\n"
                 + "wireless_carplay=" + currentWirelessCarPlay + "\n"
                 + "usb_carplay=" + currentUsbCarPlay + "\n"
-                + "auto_connect=" + currentAutoConnect + "\n";
+                + "auto_connect=" + currentAutoConnect + "\n"
+                + "bt_carplay_guard=" + currentBtCarPlayGuard + "\n";
             out.write(content.getBytes("UTF-8"));
         } catch (Throwable t) {
             Log.w(TAG, "cannot write " + SETTINGS_FILE + ": " + t);
@@ -923,16 +953,25 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
+    public static void showBtCarPlayGuard(int enable) {
+        try {
+            int v = enable != 0 ? 1 : 0;
+            pendingBtCarPlayGuard = v;
+            ChoiceModel m = btCarPlayGuardModel;
+            if (m != null) m.setValue(v);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
     static final class Bank extends ConnectivityModelBank {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
             MODEL_ALT_LAYOUT, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_CURSOR_MAGNET,
             MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY, MODEL_AUTO_CONNECT, MODEL_CONSOLE_KEYS,
-            MODEL_TOUCHPAD_MODE
+            MODEL_TOUCHPAD_MODE, MODEL_BT_CARPLAY_GUARD
         };
 
         Bank() {
-            int need = INDEX_TOUCHPAD_MODE + 1;
+            int need = INDEX_BT_CARPLAY_GUARD + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1168,6 +1207,23 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingTouchpadMode);
                 this.models[i] = m;
                 touchpadModeModel = m;
+                return;
+            }
+            if (i == INDEX_BT_CARPLAY_GUARD) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_BT_CARPLAY_GUARD);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = value != 0 ? 1 : 0;
+                            m.setValue(v);
+                            selectBtCarPlayGuard(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(pendingBtCarPlayGuard);
+                this.models[i] = m;
+                btCarPlayGuardModel = m;
                 return;
             }
             super.createModel(i);
@@ -1460,6 +1516,11 @@ public final class CarPlaySettingsUi {
                 TEXT_AUTO_CONNECT, TEXT_AUTO_CONNECT_HINT, INTERNAL_ID_AUTO_CONNECT);
             registerScreenView(screen, MODEL_AUTO_CONNECT, autoItem);
             menu.addWithPosition(autoItem, pos++);
+
+            MenuItemController btGuardItem = createCheckboxItem(terminal, MODEL_BT_CARPLAY_GUARD,
+                TEXT_BT_CARPLAY_GUARD, TEXT_BT_CARPLAY_GUARD_HINT, INTERNAL_ID_BT_CARPLAY_GUARD);
+            registerScreenView(screen, MODEL_BT_CARPLAY_GUARD, btGuardItem);
+            menu.addWithPosition(btGuardItem, pos++);
 
             // Console Keys Open CarPlay (checkbox)
             MenuItemController consoleKeysItem = createCheckboxItem(terminal, MODEL_CONSOLE_KEYS,

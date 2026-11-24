@@ -249,8 +249,8 @@ unsafe extern "C" fn browse_callback(
 #[derive(Default)]
 struct ResolveResult {
     done: bool,
-    expected: String,
-    hit: Option<(String, u16, u32)>,
+    expected: Vec<String>,
+    hit: Option<(String, String, u16, u32)>,
     error: i32,
 }
 
@@ -280,25 +280,30 @@ unsafe extern "C" fn resolve_callback(
     } else {
         unsafe { std::slice::from_raw_parts(txt, txt_len as usize) }
     };
-    if txt.is_null() || !super::txt_matches_peer(txt_slice, &result.expected) {
+    let matched = if txt.is_null() {
+        None
+    } else {
+        super::txt_matching_peer(txt_slice, &result.expected).map(str::to_string)
+    };
+    let Some(matched_key) = matched else {
         let host_s = if host.is_null() {
             "<null>"
         } else {
             unsafe { CStr::from_ptr(host) }.to_str().unwrap_or("<utf8>")
         };
         eprintln!(
-            "[carplay-control] resolve txt mismatch host={host_s} port={} if={interface} expected={} txt={:?}",
+            "[carplay-control] resolve txt mismatch host={host_s} port={} if={interface} expected={:?} txt={:?}",
             u16::from_be(port),
             result.expected,
             String::from_utf8_lossy(txt_slice)
         );
         return;
-    }
+    };
     if error != 0 || host.is_null() {
         return;
     }
     if let Ok(host) = unsafe { CStr::from_ptr(host) }.to_str() {
-        result.hit = Some((host.into(), u16::from_be(port), interface));
+        result.hit = Some((matched_key, host.into(), u16::from_be(port), interface));
     }
 }
 
@@ -364,6 +369,19 @@ pub fn discover_for(
     timeout: Duration,
     permission: &AtomicBool,
 ) -> Result<Controller, String> {
+    let peers = [peer.to_string()];
+    discover_for_any(interface_name, &peers, timeout, permission).map(|(_, c)| c)
+}
+
+pub fn discover_for_any(
+    interface_name: &str,
+    peers: &[String],
+    timeout: Duration,
+    permission: &AtomicBool,
+) -> Result<(String, Controller), String> {
+    if peers.is_empty() {
+        return Err("no eligible CarPlay peers".into());
+    }
     let name = CString::new(interface_name).map_err(|_| "invalid interface name")?;
     let interface = unsafe { if_nametoindex(name.as_ptr()) };
     if interface == 0 {
@@ -403,10 +421,10 @@ pub fn discover_for(
         if index != interface {
             continue;
         }
-        if let Some(controller) = resolve_peer(
-            dns, &service, &kind, &domain, index, peer, deadline, permission,
+        if let Some(found) = resolve_peer(
+            dns, &service, &kind, &domain, index, peers, deadline, permission,
         )? {
-            return Ok(controller);
+            return Ok(found);
         }
     }
 }
@@ -417,12 +435,12 @@ fn resolve_peer(
     kind: &str,
     domain: &str,
     interface: u32,
-    peer: &str,
+    peers: &[String],
     deadline: Instant,
     permission: &AtomicBool,
-) -> Result<Option<Controller>, String> {
+) -> Result<Option<(String, Controller)>, String> {
     let result = RefCell::new(ResolveResult {
-        expected: peer.into(),
+        expected: peers.to_vec(),
         ..ResolveResult::default()
     });
     let mut reference = std::ptr::null_mut();
@@ -455,7 +473,7 @@ fn resolve_peer(
     if result.error != 0 {
         return Err(format!("DNS-SD resolve error: {}", result.error));
     }
-    let Some((host, port, index)) = result.hit else {
+    let Some((matched_key, host, port, index)) = result.hit else {
         return Ok(None);
     };
     if index != interface || port == 0 {
@@ -495,8 +513,11 @@ fn resolve_peer(
     if result.error != 0 {
         return Err(format!("DNS-SD address error: {}", result.error));
     }
-    Ok(Some(Controller {
-        address: result.hit.ok_or("no CarPlay address")?,
-        host_name: host,
-    }))
+    Ok(Some((
+        matched_key,
+        Controller {
+            address: result.hit.ok_or("no CarPlay address")?,
+            host_name: host,
+        },
+    )))
 }

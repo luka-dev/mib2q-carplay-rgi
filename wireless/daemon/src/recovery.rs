@@ -1,40 +1,171 @@
 //! RFCOMM is a bootstrap lifetime, not a media-session lifetime. This ledger
 //! never infers native teardown from TCP/DNS failure or SI INITIALIZED alone.
 use crate::receiver_control::{PeerIdentity, ReceiverPhase};
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 const LOST_LINK_MAX_ATTEMPTS: u8 = 3;
 const LOST_LINK_BACKOFF_MS: [u64; 3] = [5_000, 10_000, 20_000];
 const COLD_START_BACKOFF_MS: [u64; 3] = [2_000, 6_000, 14_000];
+const UAP_ACTIVITY_COOLDOWN_MS: u64 = 15_000;
+pub const SYNTHETIC_START_TIMEOUT_MS: u64 = 30_000;
+pub const AWAITING_MEDIA_TIMEOUT_MS: u64 = 30_000;
+pub const MAX_CONNECT_ATTEMPTS: u8 = 3;
 #[cfg(any(test, target_os = "nto"))]
 const RFCOMM_PROBE_RETRY_MS: u64 = 5_000;
 
-/// Bounded recovery for a previously authenticated peer when RFCOMM is absent
-/// (either after RFCOMM drop + IP media end, or at cold boot for `last_used`).
-/// Never loops indefinitely and always yields to a live RFCOMM connection or
+/// Convert an SI/btstack SDK-order peer key (`bt:06:05:04:03:02:01`) into a
+/// canonical uppercase Bluetooth MAC (`01:02:03:04:05:06`) matching DSIBluetooth
+/// and DNS-SD TXT `id=`.
+pub fn canonical_mac_from_peer_key(key: &str) -> Option<String> {
+    let mut bytes = key
+        .strip_prefix("bt:")
+        .and_then(|hex| crate::wifi_ie::parse_mac(hex).ok())?;
+    if bytes == [0; 6] || bytes == [0xFF; 6] {
+        return None;
+    }
+    bytes.reverse();
+    Some(format!(
+        "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]
+    ))
+}
+
+/// Manages runtime coordination files read by Java `CarPlayBtProfileGuard`:
+/// - `/tmp/carplay_rfcomm_active`: canonical MAC of the currently connected
+///   iAP2 RFCOMM peer (allows immediate HFP disconnect once ACL+RFCOMM is up).
+/// - `/tmp/carplay_bt_fallback`: canonical MACs explicitly released back to
+///   ordinary Bluetooth HFP/A2DP (ONLY on iOS 0x4300 refusal or 3x15s Wi-Fi
+///   connect failure while BT RFCOMM is alive — NEVER on dead battery/absent phone).
+#[derive(Debug, Clone)]
+pub struct BtRuntimeState {
+    fallback_path: PathBuf,
+    rfcomm_path: PathBuf,
+    fallback_macs: BTreeSet<String>,
+    rfcomm_mac: Option<String>,
+}
+
+impl BtRuntimeState {
+    pub fn from_env() -> Self {
+        let fallback_path = PathBuf::from(
+            std::env::var("MHI2Q_CP_BT_FALLBACK_PATH")
+                .unwrap_or_else(|_| "/tmp/carplay_bt_fallback".into()),
+        );
+        let rfcomm_path = PathBuf::from(
+            std::env::var("MHI2Q_CP_RFCOMM_ACTIVE_PATH")
+                .unwrap_or_else(|_| "/tmp/carplay_rfcomm_active".into()),
+        );
+        Self::new(fallback_path, rfcomm_path)
+    }
+
+    pub fn new(fallback_path: PathBuf, rfcomm_path: PathBuf) -> Self {
+        let mut state = Self {
+            fallback_path,
+            rfcomm_path,
+            fallback_macs: BTreeSet::new(),
+            rfcomm_mac: None,
+        };
+        // Clean stale runtime markers from any previous daemon/ignition cycle.
+        state.write_fallback();
+        state.write_rfcomm();
+        state
+    }
+
+    pub fn set_rfcomm_active(&mut self, peer_key: Option<&str>) {
+        let next = peer_key.and_then(canonical_mac_from_peer_key);
+        if self.rfcomm_mac == next {
+            return;
+        }
+        self.rfcomm_mac = next;
+        self.write_rfcomm();
+    }
+
+    pub fn add_fallback(&mut self, peer_key: &str) -> bool {
+        let Some(mac) = canonical_mac_from_peer_key(peer_key) else {
+            return false;
+        };
+        if !self.fallback_macs.insert(mac) {
+            return false;
+        }
+        self.write_fallback();
+        true
+    }
+
+    pub fn clear_fallback(&mut self, peer_key: &str) -> bool {
+        let Some(mac) = canonical_mac_from_peer_key(peer_key) else {
+            return false;
+        };
+        if !self.fallback_macs.remove(&mac) {
+            return false;
+        }
+        self.write_fallback();
+        true
+    }
+
+    fn write_atomic(path: &Path, content: &str) {
+        if content.is_empty() {
+            let _ = std::fs::remove_file(path);
+            return;
+        }
+        let tmp = PathBuf::from(format!("{}.tmp.{}", path.display(), std::process::id()));
+        if std::fs::write(&tmp, content).is_ok() {
+            if std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+
+    fn write_fallback(&self) {
+        let mut out = String::new();
+        for mac in &self.fallback_macs {
+            out.push_str(mac);
+            out.push('\n');
+        }
+        Self::write_atomic(&self.fallback_path, &out);
+    }
+
+    fn write_rfcomm(&self) {
+        match &self.rfcomm_mac {
+            Some(mac) => Self::write_atomic(&self.rfcomm_path, &format!("{mac}\n")),
+            None => Self::write_atomic(&self.rfcomm_path, ""),
+        }
+    }
+}
+
+/// Bounded recovery for previously authenticated peers when RFCOMM is absent
+/// (either after RFCOMM drop + IP media end, at cold boot for `known=` peers,
+/// after wired CarPlay release, or when a known phone re-joins `uap0`).
+/// Never loops indefinitely when no phone is present; transitions silently into
+/// zero-TX `watching` mode and always yields to live RFCOMM, wired CarPlay, or
 /// SI policy denial.
 #[derive(Debug, Clone)]
 pub struct LostLinkRecovery {
-    peer: Option<PeerIdentity>,
+    peers: Vec<PeerIdentity>,
     armed: bool,
     cold_start: bool,
     probing: bool,
     starting: bool,
+    watching: bool,
     attempts: u8,
     due: u64,
+    starting_since: u64,
+    uap_cooldown_until: u64,
     synthetic_generation: u32,
 }
 
 impl Default for LostLinkRecovery {
     fn default() -> Self {
         Self {
-            peer: None,
+            peers: Vec::new(),
             armed: false,
             cold_start: false,
             probing: false,
             starting: false,
+            watching: false,
             attempts: 0,
             due: 0,
+            starting_since: 0,
+            uap_cooldown_until: 0,
             synthetic_generation: 0x8000_0000,
         }
     }
@@ -42,20 +173,23 @@ impl Default for LostLinkRecovery {
 
 impl LostLinkRecovery {
     pub fn remember(&mut self, peer: PeerIdentity) {
-        self.peer = Some(peer);
+        self.peers.retain(|p| p.key != peer.key);
+        self.peers.insert(0, peer);
         self.armed = false;
         self.cold_start = false;
         self.probing = false;
         self.starting = false;
+        self.watching = true;
         self.attempts = 0;
     }
 
     pub fn clear(&mut self) {
-        self.peer = None;
+        self.peers.clear();
         self.armed = false;
         self.cold_start = false;
         self.probing = false;
         self.starting = false;
+        self.watching = false;
         self.attempts = 0;
     }
 
@@ -66,42 +200,87 @@ impl LostLinkRecovery {
     }
 
     pub fn arm_cold_start(&mut self, peer: PeerIdentity, now: u64) {
-        self.peer = Some(peer);
+        self.arm_cold_start_peers(vec![peer], now);
+    }
+
+    pub fn arm_cold_start_peers(&mut self, peers: Vec<PeerIdentity>, now: u64) {
+        if peers.is_empty() {
+            return;
+        }
+        self.peers = peers;
         self.armed = true;
         self.cold_start = true;
         self.probing = false;
         self.starting = false;
+        self.watching = true;
         self.attempts = 0;
         self.due = now.saturating_add(COLD_START_BACKOFF_MS[0]);
     }
 
     /// SI reported that a wired CarPlay session ended and its DIO child is
     /// gone. A phone that only brings its ordinary Bluetooth profiles back
-    /// never opens the iAP2 RFCOMM channel, so look for the eligible peer on
+    /// never opens the iAP2 RFCOMM channel, so look for eligible peers on
     /// the AP ourselves. An SI admission already in flight is left alone.
     pub fn arm_wired_release(&mut self, peer: PeerIdentity, now: u64) -> bool {
-        if self.starting {
+        self.arm_wired_release_peers(vec![peer], now)
+    }
+
+    pub fn arm_wired_release_peers(&mut self, peers: Vec<PeerIdentity>, now: u64) -> bool {
+        if self.starting || peers.is_empty() {
             return false;
         }
-        self.arm_cold_start(peer, now);
+        self.arm_cold_start_peers(peers, now);
         true
     }
 
     pub fn arm_after_media_end(&mut self, now: u64) -> bool {
-        if self.peer.is_none() {
+        if self.peers.is_empty() {
             return false;
         }
         self.armed = true;
         self.cold_start = false;
         self.probing = false;
         self.starting = false;
+        self.watching = true;
         self.attempts = 0;
         self.due = now.saturating_add(LOST_LINK_BACKOFF_MS[0]);
         true
     }
 
+    /// Passive `uap0` client activity (DHCP lease update or RX burst) arrived
+    /// while idle in `watching` mode (e.g., driver entered car late, or a dead
+    /// phone booted on charger). Arm a fresh bounded discovery with a 15s cooldown.
+    pub fn on_uap_activity(&mut self, peers: Vec<PeerIdentity>, now: u64) -> bool {
+        if self.armed
+            || self.probing
+            || self.starting
+            || peers.is_empty()
+            || now < self.uap_cooldown_until
+        {
+            return false;
+        }
+        self.peers = peers;
+        self.armed = true;
+        self.cold_start = true;
+        self.probing = false;
+        self.starting = false;
+        self.watching = true;
+        self.attempts = 0;
+        self.due = now;
+        self.uap_cooldown_until = now.saturating_add(UAP_ACTIVITY_COOLDOWN_MS);
+        true
+    }
+
+    pub fn is_watching(&self) -> bool {
+        self.watching
+    }
+
     pub fn peer(&self) -> Option<&PeerIdentity> {
-        self.peer.as_ref()
+        self.peers.first()
+    }
+
+    pub fn peers(&self) -> &[PeerIdentity] {
+        &self.peers
     }
 
     /// Probes launched since the last arm, and the bound.
@@ -111,16 +290,17 @@ impl LostLinkRecovery {
     }
 
     #[cfg(any(test, target_os = "nto"))]
-    pub fn probe_due(&mut self, now: u64) -> Option<(u32, PeerIdentity)> {
+    pub fn probe_due_peers(&mut self, now: u64) -> Option<(u32, Vec<PeerIdentity>)> {
         if !self.armed
             || self.probing
             || self.starting
             || self.attempts >= LOST_LINK_MAX_ATTEMPTS
             || now < self.due
+            || self.peers.is_empty()
         {
             return None;
         }
-        let peer = self.peer.clone()?;
+        let peers = self.peers.clone();
         self.synthetic_generation = self.synthetic_generation.wrapping_add(1).max(0x8000_0001);
         self.probing = true;
         self.attempts = self.attempts.saturating_add(1);
@@ -134,18 +314,63 @@ impl LostLinkRecovery {
         if self.attempts >= LOST_LINK_MAX_ATTEMPTS {
             self.armed = false;
         }
-        Some((self.synthetic_generation, peer))
+        Some((self.synthetic_generation, peers))
+    }
+
+    #[cfg(any(test, target_os = "nto"))]
+    pub fn probe_due(&mut self, now: u64) -> Option<(u32, PeerIdentity)> {
+        self.probe_due_peers(now)
+            .map(|(gen_id, mut peers)| (gen_id, peers.remove(0)))
+    }
+
+    #[cfg(any(test, target_os = "nto"))]
+    pub fn probe_reachable_peer(
+        &mut self,
+        generation: u32,
+        matched_key: Option<&str>,
+        now: u64,
+    ) -> Option<PeerIdentity> {
+        if !self.probing || generation != self.synthetic_generation {
+            return None;
+        }
+        let chosen = if let Some(key) = matched_key {
+            if let Some(pos) = self.peers.iter().position(|p| p.key == key) {
+                let p = self.peers.remove(pos);
+                self.peers.insert(0, p.clone());
+                p
+            } else {
+                PeerIdentity {
+                    key: key.to_string(),
+                    name: "iPhone".into(),
+                }
+            }
+        } else {
+            self.peers.first()?.clone()
+        };
+        self.probing = false;
+        self.starting = true;
+        self.starting_since = now;
+        self.armed = false;
+        Some(chosen)
     }
 
     #[cfg(any(test, target_os = "nto"))]
     pub fn probe_reachable(&mut self, generation: u32) -> Option<PeerIdentity> {
-        if !self.probing || generation != self.synthetic_generation {
+        self.probe_reachable_peer(generation, None, 0)
+    }
+
+    pub fn starting_timed_out(&mut self, now: u64) -> Option<u32> {
+        if !self.starting
+            || now.saturating_sub(self.starting_since) < SYNTHETIC_START_TIMEOUT_MS
+        {
             return None;
         }
-        self.probing = false;
-        self.starting = true;
-        self.armed = false;
-        self.peer.clone()
+        let gen_id = self.synthetic_generation;
+        self.starting = false;
+        if !self.peers.is_empty() && self.attempts < LOST_LINK_MAX_ATTEMPTS {
+            self.armed = true;
+        }
+        Some(gen_id)
     }
 
     pub fn start_succeeded(&mut self, generation: u32) -> Option<PeerIdentity> {
@@ -154,7 +379,7 @@ impl LostLinkRecovery {
         }
         self.starting = false;
         self.armed = false;
-        self.peer.clone()
+        self.peers.first().cloned()
     }
 
     pub fn probe_failed(&mut self, generation: u32, denied: bool) {
@@ -165,7 +390,7 @@ impl LostLinkRecovery {
         self.starting = false;
         if denied {
             self.clear();
-        } else if self.peer.is_some() && self.attempts < LOST_LINK_MAX_ATTEMPTS {
+        } else if !self.peers.is_empty() && self.attempts < LOST_LINK_MAX_ATTEMPTS {
             self.armed = true;
         }
     }
@@ -180,27 +405,43 @@ impl LostLinkRecovery {
 struct Policy {
     wireless: bool,
     auto_connect: bool,
+    bt_guard: bool,
     last_used: Option<String>,
+    known: Vec<String>,
     denied: Vec<String>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            wireless: true,
+            auto_connect: true,
+            bt_guard: true,
+            last_used: None,
+            known: Vec::new(),
+            denied: Vec::new(),
+        }
+    }
 }
 
 fn read_policy(path: &Path) -> Option<Policy> {
     let text = std::fs::read_to_string(path).ok()?;
-    let mut policy = Policy {
-        wireless: true,
-        auto_connect: true,
-        last_used: None,
-        denied: Vec::new(),
-    };
+    let mut policy = Policy::default();
     for raw in text.lines() {
         let line = raw.trim();
         if let Some(v) = line.strip_prefix("wireless=") {
             policy.wireless = v != "0";
         } else if let Some(v) = line.strip_prefix("auto=") {
             policy.auto_connect = v != "0";
+        } else if let Some(v) = line.strip_prefix("bt_guard=") {
+            policy.bt_guard = v != "0";
         } else if let Some(v) = line.strip_prefix("last_used=") {
             if v.starts_with("bt:") && v.len() == 20 {
                 policy.last_used = Some(v.to_string());
+            }
+        } else if let Some(v) = line.strip_prefix("known=") {
+            if v.starts_with("bt:") && v.len() == 20 && !policy.known.iter().any(|k| k == v) {
+                policy.known.push(v.to_string());
             }
         } else if let Some(v) = line.strip_prefix("denied=") {
             policy.denied.push(v.to_string());
@@ -222,39 +463,85 @@ fn eligible(policy: &Policy, key: &str) -> bool {
     bytes != [0; 6] && bytes != [0xFF; 6]
 }
 
+/// Read all eligible persisted peers (`last_used` first, followed by other
+/// `known=` peers, excluding `denied=`) for multi-phone cold-start and `uap0`
+/// presence discovery.
+pub fn read_eligible_peers(path: &Path) -> Vec<PeerIdentity> {
+    let Some(policy) = read_policy(path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut push_if = |key: &str| {
+        if eligible(&policy, key) && !out.iter().any(|p: &PeerIdentity| p.key == key) {
+            out.push(PeerIdentity {
+                key: key.to_string(),
+                name: "iPhone".to_string(),
+            });
+        }
+    };
+    if let Some(lu) = &policy.last_used {
+        push_if(lu);
+    }
+    for key in &policy.known {
+        push_if(key);
+    }
+    out
+}
+
 /// Read the persisted SI Stage 1 policy store (`wireless_policy.conf`) to find
-/// an eligible `last_used` peer for cold-start discovery. Returns `None` if
-/// wireless or auto-connect is disabled, or if `last_used` is permanently denied.
+/// an eligible `last_used` (or first `known`) peer for cold-start discovery.
 pub fn read_cold_start_peer(path: &Path) -> Option<PeerIdentity> {
-    let policy = read_policy(path)?;
-    let key = policy.last_used.clone()?;
-    eligible(&policy, &key).then(|| PeerIdentity {
-        key,
-        name: "iPhone".to_string(),
-    })
+    read_eligible_peers(path).into_iter().next()
+}
+
+/// Eligible peers to look for after a wired release (`last_used` first, then
+/// `known=`, falling back to the daemon's remembered peer).
+pub fn wired_release_peers(
+    path: &Path,
+    remembered: Option<&PeerIdentity>,
+) -> Vec<PeerIdentity> {
+    let policy = read_policy(path).unwrap_or_default();
+    let mut out = Vec::new();
+    let mut push_key = |key: &str| {
+        if eligible(&policy, key) && !out.iter().any(|p: &PeerIdentity| p.key == key) {
+            let name = remembered
+                .filter(|p| p.key == key)
+                .map_or_else(|| "iPhone".to_string(), |p| p.name.clone());
+            out.push(PeerIdentity {
+                key: key.to_string(),
+                name,
+            });
+        }
+    };
+    if let Some(lu) = &policy.last_used {
+        push_key(lu);
+    }
+    for key in &policy.known {
+        push_key(key);
+    }
+    if policy.last_used.is_none() && policy.known.is_empty() {
+        if let Some(rem) = remembered {
+            push_key(&rem.key);
+        }
+    }
+    out
 }
 
 /// Peer to look for after a wired release. SI's `last_used` wins; the peer
 /// this daemon last authenticated is the fallback when SI has recorded none.
-/// A missing store means SI's defaults (wireless and auto-connect allowed).
-/// Disabled wireless/auto-connect or a permanent refusal yields `None`.
 pub fn wired_release_peer(path: &Path, remembered: Option<&PeerIdentity>) -> Option<PeerIdentity> {
-    let policy = read_policy(path).unwrap_or(Policy {
-        wireless: true,
-        auto_connect: true,
-        last_used: None,
-        denied: Vec::new(),
-    });
-    let peer = match &policy.last_used {
-        Some(key) => PeerIdentity {
-            key: key.clone(),
-            name: remembered
-                .filter(|p| &p.key == key)
-                .map_or_else(|| "iPhone".to_string(), |p| p.name.clone()),
-        },
-        None => remembered?.clone(),
-    };
-    eligible(&policy, &peer.key).then_some(peer)
+    wired_release_peers(path, remembered).into_iter().next()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectRetryAction {
+    None,
+    /// Attempt 2: re-send bound 0x4301 and re-trigger /ctrl-int/1/connect.
+    RetryConnect(Vec<u8>),
+    /// Attempt 3: bounce idle receiver (reset -> start -> 0x4301 + connect).
+    BounceReceiver(Vec<u8>),
+    /// All 3x15s attempts failed while RFCOMM is live -> release BT fallback.
+    Exhausted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,18 +558,24 @@ enum Stage {
 pub struct Recovery {
     generation: Option<u32>,
     template: Option<Vec<u8>>,
+    bound_reply: Option<Vec<u8>>,
     stage: Stage,
     due: u64,
     probing: bool,
+    connect_attempts: u8,
+    awaiting_media_since: u64,
 }
 impl Default for Recovery {
     fn default() -> Self {
         Self {
             generation: None,
             template: None,
+            bound_reply: None,
             stage: Stage::Dormant,
             due: 0,
             probing: false,
+            connect_attempts: 0,
+            awaiting_media_since: 0,
         }
     }
 }
@@ -303,26 +596,79 @@ impl Recovery {
         }
         self.stage = Stage::Starting;
         self.probing = false;
+        self.connect_attempts = 0;
         true
+    }
+    pub fn set_bound_reply(&mut self, generation: u32, reply: Vec<u8>) {
+        if self.generation == Some(generation) {
+            self.bound_reply = Some(reply);
+        }
     }
     pub fn started(&mut self, generation: u32, success: bool, now: u64) {
         if self.generation != Some(generation) || self.stage != Stage::Starting {
             return;
         }
-        self.stage = if success {
-            Stage::AwaitingMedia
+        if success {
+            self.stage = Stage::AwaitingMedia;
+            self.connect_attempts = self.connect_attempts.saturating_add(1);
+            self.awaiting_media_since = now;
         } else {
-            Stage::AwaitPeer
-        };
+            self.stage = Stage::AwaitPeer;
+        }
         self.due = now.saturating_add(2000);
         self.probing = false;
+    }
+    /// Watchdog for `Stage::AwaitingMedia`: retries up to 3x15s if the phone
+    /// does not establish AirPlay media after receiving 0x4301 / connect.
+    /// Attempt 2 re-sends bound 0x4301 + connect; attempt 3 bounces the idle
+    /// receiver; after attempt 3 fails while RFCOMM is alive, reports Exhausted
+    /// so Bluetooth HFP/A2DP fallback is unblocked.
+    pub fn awaiting_media_tick(
+        &mut self,
+        generation: u32,
+        now: u64,
+        available: bool,
+    ) -> ConnectRetryAction {
+        if self.generation != Some(generation)
+            || self.stage != Stage::AwaitingMedia
+            || now.saturating_sub(self.awaiting_media_since) < AWAITING_MEDIA_TIMEOUT_MS
+        {
+            return ConnectRetryAction::None;
+        }
+        if !available {
+            self.stage = Stage::AwaitPeer;
+            self.due = now.saturating_add(2000);
+            self.probing = false;
+            return ConnectRetryAction::None;
+        }
+        if self.connect_attempts < MAX_CONNECT_ATTEMPTS - 1 {
+            self.connect_attempts = self.connect_attempts.saturating_add(1);
+            self.awaiting_media_since = now;
+            if let Some(reply) = self.bound_reply.clone().or_else(|| self.template.clone()) {
+                return ConnectRetryAction::RetryConnect(reply);
+            }
+        }
+        if self.connect_attempts == MAX_CONNECT_ATTEMPTS - 1 {
+            if let Some(template) = self.template.clone() {
+                self.stage = Stage::Starting;
+                self.probing = false;
+                return ConnectRetryAction::BounceReceiver(template);
+            }
+        }
+        self.stage = Stage::AwaitPeer;
+        self.probing = false;
+        self.due = now.saturating_add(5_000);
+        ConnectRetryAction::Exhausted
     }
     pub fn observe(&mut self, generation: u32, phase: ReceiverPhase, now: u64) -> bool {
         if self.generation != Some(generation) {
             return false;
         }
         let next = match phase {
-            ReceiverPhase::Streaming => Stage::Streaming,
+            ReceiverPhase::Streaming => {
+                self.connect_attempts = 0;
+                Stage::Streaming
+            }
             ReceiverPhase::Draining => Stage::Draining,
             ReceiverPhase::Blocked => Stage::Blocked,
             ReceiverPhase::Ended | ReceiverPhase::Restarted => Stage::AwaitPeer,
@@ -332,6 +678,11 @@ impl Recovery {
         self.probing = false;
         self.due = now.saturating_add(1000);
         true // Cancel any old discovery/connect task on this native transition.
+    }
+    /// True after an Ended/Restarted transition when MAX_CONNECT_ATTEMPTS
+    /// failed before ever reaching Streaming on the current RFCOMM link.
+    pub fn connect_attempts_exhausted(&self) -> bool {
+        self.stage == Stage::AwaitPeer && self.connect_attempts >= MAX_CONNECT_ATTEMPTS
     }
     #[cfg(any(test, target_os = "nto"))]
     pub fn probe_due(&mut self, now: u64, available: bool) -> Option<u32> {
@@ -381,6 +732,7 @@ impl Recovery {
         let reply = self.template.clone()?;
         self.stage = Stage::Starting;
         self.probing = false;
+        self.connect_attempts = 0;
         Some(reply)
     }
     pub fn denied(&mut self, generation: u32) {

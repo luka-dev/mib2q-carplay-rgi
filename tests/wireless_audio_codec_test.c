@@ -136,6 +136,46 @@ int main(void)
     }
     assert(cp_audio_queue_read(q,out,SIZE_MAX,0));
     cp_audio_queue_destroy(q);
-    puts("wireless audio: real Opus encode/decode, reorder, duplicate, wrap, split reads, reset, bounds PASS");
+    /* Verify transient jitter ride-out with 64-frame micro-ramp fade-out/fade-in
+     * on a production latency_ms > 0 queue, and rebuffer drop after >= 200ms empty. */
+    {
+        uint64_t fmt = UINT64_C(1) << 30; /* 48 kHz mono Opus, 960 frames */
+        cp_audio_geometry mg;
+        assert(!cp_audio_geometry_for(fmt, &mg));
+        cp_audio_codec *enc = cp_audio_codec_create(fmt, 1);
+        cp_audio_queue *mq = cp_audio_queue_create(fmt, 60);
+        assert(enc && mq);
+        int16_t tone[960], buf[960];
+        uint8_t pkt[CP_AUDIO_AU_MAX];
+        for (unsigned j = 0; j < mg.frames; ++j)
+            tone[j] = (int16_t)(16000 * cos(2 * 3.141592653589793 * 200.0 * j / mg.rate));
+        /* Feed 3 packets to warm up encoder so last_sample is non-zero. */
+        for (unsigned k = 0; k < 3; ++k) {
+            int n = cp_audio_codec_encode(enc, tone, mg.frames, pkt, sizeof(pkt));
+            assert(n > 0);
+            assert(!cp_audio_queue_put(mq, 1000 + k * mg.frames, pkt, (unsigned)n, 1000000));
+        }
+        for (unsigned k = 0; k < 3; ++k) {
+            assert(!cp_audio_queue_read(mq, buf, mg.frames, 100000000));
+        }
+        int16_t end_sample = buf[mg.frames - 1];
+        assert(abs(end_sample) > 1000);
+        /* Underrun read: first 64 frames ramp smoothly down from end_sample to 0. */
+        assert(!cp_audio_queue_read(mq, buf, mg.frames, 120000000));
+        assert(abs(buf[0]) > 0 && abs(buf[0]) < abs(end_sample));
+        assert(buf[63] == 0 && buf[64] == 0 && buf[mg.frames - 1] == 0);
+        /* Next AU arrives right after the 1-period gap -> fades in over 64 frames without stalling. */
+        int n = cp_audio_codec_encode(enc, tone, mg.frames, pkt, sizeof(pkt));
+        assert(n > 0);
+        assert(!cp_audio_queue_put(mq, 1000 + 4 * mg.frames, pkt, (unsigned)n, 130000000));
+        assert(!cp_audio_queue_read(mq, buf, mg.frames, 140000000));
+        int32_t peak_after_ramp = 0;
+        for (unsigned j = 64; j < mg.frames; ++j)
+            if (abs(buf[j]) > peak_after_ramp) peak_after_ramp = abs(buf[j]);
+        assert(abs(buf[0]) < 1000 && peak_after_ramp > 4000);
+        cp_audio_queue_destroy(mq);
+        cp_audio_codec_destroy(enc);
+    }
+    puts("wireless audio: real Opus encode/decode, reorder, duplicate, wrap, split reads, reset, micro-ramp, bounds PASS");
     return 0;
 }
