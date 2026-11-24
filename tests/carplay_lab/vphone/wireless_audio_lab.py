@@ -7,17 +7,19 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import sys
 import time
 from . import lab,wireless_native as native,wireless_link as link
 from tests.carplay_lab.common import qnx_receiver
 
 OUT=lab.ROOT/'build/wireless-validation-20261022/native-audio'
-HOOK=OUT.parent/'hook-audio/libcarplay_hook.so'
+HOOK=lab.ROOT/'build/wireless/libcarplay_hook.so'
 
 def configure(spatial=False):
     global OUT,HOOK
     OUT=lab.ROOT/'build/wireless-validation-20261022'/('native-spatial' if spatial else 'native-audio')
-    HOOK=OUT.parent/('hook-spatial-lab' if spatial else 'hook-audio')/'libcarplay_hook.so'
+    dated=OUT.parent/('hook-spatial-lab' if spatial else 'hook-audio')/'libcarplay_hook.so'
+    HOOK=dated if dated.is_file() else lab.ROOT/'build/wireless/libcarplay_hook.so'
     native.OUT=OUT
     qnx_receiver.set_output(OUT)
     prefix='wireless-spatial' if spatial else 'wireless-audio'
@@ -53,7 +55,8 @@ def verify_audio_delivery():
     return delivery
 
 def start():
-    if os.geteuid()!=0:raise PermissionError('vmnet join requires sudo')
+    transport='linux' if sys.platform=='linux' else 'vmnet'
+    if os.geteuid()!=0:raise PermissionError(f'{transport} join requires sudo')
     if qnx_receiver.running():raise RuntimeError('isolated audio QNX already runs')
     if link.state().get('status')!='prepared':raise RuntimeError('prepare-link as owner first')
     record=json.loads((OUT/'build-record.json').read_text())
@@ -62,11 +65,14 @@ def start():
         raise RuntimeError('rebuild the isolated audio fixture for the current hook')
     for port in (32513,32514):
         with socket.socket() as s:s.bind(('127.0.0.1',port))
-    before=link.snapshot()
+    before=None if transport=='linux' else link.snapshot()
     with (OUT/'serial.log').open('w') as serial,(OUT/'qemu-host.log').open('w') as host:
-        process=subprocess.Popen(qnx_receiver.command('vmnet'),stdin=subprocess.DEVNULL,
+        process=subprocess.Popen(qnx_receiver.command(transport),stdin=subprocess.DEVNULL,
             stdout=serial,stderr=host,start_new_session=True)
-    (OUT/'qnx.pid').write_text(str(process.pid)+'\n');(OUT/'transport.txt').write_text('vmnet\n')
+    (OUT/'qnx.pid').write_text(str(process.pid)+'\n');(OUT/'transport.txt').write_text(transport+'\n')
+    deadline=time.monotonic()+3
+    while time.monotonic()<deadline and process.poll() is None and qnx_receiver.running()!=process.pid:
+        time.sleep(0.05)
     try:return link.join(before)
     except BaseException:
         link.leave()

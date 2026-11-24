@@ -8,8 +8,10 @@ import math
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import struct
 import subprocess
+import sys
 import time
 import wave
 from . import lab,usb
@@ -27,9 +29,18 @@ def build():
     subprocess.run(['clang','-target','arm64-apple-ios18.0','-isysroot',str(lab.OUT/'usb/empty-sysroot'),
         '-O2','-Wall','-Wextra','-Werror','-c',str(Path(__file__).with_suffix('.c')),'-o',str(OUT/'player.o')],env=env,check=True)
     binary=OUT/'audio-playback'
-    subprocess.run(['ld','-ld_classic','-arch','arm64','-platform_version','ios','18.0','18.0',
-        '-o',str(binary),str(OUT/'player.o'),*[str(OUT/f'{name}.tbd') for name in ('libSystem','objc','CoreFoundation')]],check=True)
-    subprocess.run(['codesign','-f','-s','-',str(binary)],check=True)
+    if sys.platform=='linux':
+        subprocess.run(['ld64.lld','-arch','arm64','-platform_version','ios','18.0','18.0',
+            '-no_adhoc_codesign','-o',str(binary),str(OUT/'player.o'),
+            *[str(OUT/f'{name}.tbd') for name in ('libSystem','objc','CoreFoundation')]],check=True)
+        cargo_signer=Path.home()/'.cargo/bin/rcodesign'
+        signer=str(cargo_signer) if os.access(cargo_signer,os.X_OK) else shutil.which('rcodesign')
+        if not signer:raise RuntimeError('rcodesign is required on Linux')
+        subprocess.run([signer,'sign',str(binary)],check=True)
+    else:
+        subprocess.run(['ld','-ld_classic','-arch','arm64','-platform_version','ios','18.0','18.0',
+            '-o',str(binary),str(OUT/'player.o'),*[str(OUT/f'{name}.tbd') for name in ('libSystem','objc','CoreFoundation')]],check=True)
+        subprocess.run(['codesign','-f','-s','-',str(binary)],check=True)
     return binary
 
 FREQUENCIES=(997,701,503,73,1103,1301)
@@ -55,7 +66,7 @@ def _run(seconds,channels=2,engine='avaudio'):
     if type(seconds) is not int or not 10<=seconds<=120:raise ValueError('bounded playback is 10..120s')
     settings=lab.profile();machine=lab.require_machine(settings,'running')
     info=lab.rpc(settings,'device.info')['result']
-    if info.get('model')!='iPhone99,11' or info.get('ios_version')!='26.6.2':raise RuntimeError('owned vphone profile changed')
+    if info.get('model') not in ('iPhone99,11','iPhone17,3') or info.get('ios_version')!='26.6.2':raise RuntimeError('owned vphone profile changed')
     binary=build();nonce=str(time.monotonic_ns());base=usb.GUEST_DIR+'/audio-'+nonce
     label='com.mhi2.vphone.audio-'+nonce
     remote=base+'.bin';audio=base+'.wav';job=base+'.plist';log=base+'.log'
