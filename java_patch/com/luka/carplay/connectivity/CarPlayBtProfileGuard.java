@@ -138,6 +138,7 @@ public final class CarPlayBtProfileGuard {
     private static final Map lastDisconnectMs = new HashMap();
     private static final Map hfpFirstSeenMs = new HashMap();
     private static Timer graceTimer;
+    private static TimerTask pendingRecheckTask;
     private static long nextRecheckAtMs = 0L;
     private static volatile int carPlayActiveOverride = -1; /* -1 = use CarPlayApp.isActive(), 0/1 = test */
 
@@ -176,6 +177,7 @@ public final class CarPlayBtProfileGuard {
             requireReadyFile = (ready != null);
             wirelessDaemonReady = !requireReadyFile;
             nextRecheckAtMs = 0L;
+            pendingRecheckTask = null;
             policyWirelessEnabled = true;
             policyBtGuardEnabled = true;
             settingsHasWireless = false;
@@ -299,6 +301,11 @@ public final class CarPlayBtProfileGuard {
         activeDsi = null;
         activeListener = null;
         cachedDevices = null;
+        nextRecheckAtMs = 0L;
+        if (pendingRecheckTask != null) {
+            try { pendingRecheckTask.cancel(); } catch (Throwable t) { /* ignore */ }
+            pendingRecheckTask = null;
+        }
         if (graceTimer != null) {
             try { graceTimer.cancel(); } catch (Throwable t) { /* ignore */ }
             graceTimer = null;
@@ -433,7 +440,13 @@ public final class CarPlayBtProfileGuard {
             long dm = fileStamp(readyPath);
             if (dm != readyMtime) {
                 readyMtime = dm;
+                boolean wasReady = wirelessDaemonReady;
                 wirelessDaemonReady = (dm != -1L);
+                /* Reset per-MAC HFP grace timestamps on daemon ready edge so a quick
+                 * daemon restart never expires against a pre-restart timestamp. */
+                if (!wasReady && wirelessDaemonReady) {
+                    hfpFirstSeenMs.clear();
+                }
             }
         }
     }
@@ -537,18 +550,25 @@ public final class CarPlayBtProfileGuard {
         long now = System.currentTimeMillis();
         long target = now + delayMs;
         /* Deduplicate pending timer callbacks so timers never multiply recursively. */
-        if (nextRecheckAtMs > now && nextRecheckAtMs <= target) return;
+        if (pendingRecheckTask != null && nextRecheckAtMs > now && nextRecheckAtMs <= target) return;
+        if (pendingRecheckTask != null) {
+            try { pendingRecheckTask.cancel(); } catch (Throwable t) { /* ignore */ }
+            pendingRecheckTask = null;
+        }
         nextRecheckAtMs = target;
         try {
             if (graceTimer == null) {
                 graceTimer = new Timer(true);
             }
-            graceTimer.schedule(new TimerTask() {
+            final TimerTask task = new TimerTask() {
                 public void run() {
                     TrustedDevice[] devs;
                     DSIBluetooth cur;
                     synchronized (LOCK) {
-                        nextRecheckAtMs = 0L;
+                        if (pendingRecheckTask == this) {
+                            nextRecheckAtMs = 0L;
+                            pendingRecheckTask = null;
+                        }
                         cur = activeDsi;
                         devs = cachedDevices;
                         rfcommMtime = Long.MIN_VALUE;
@@ -558,9 +578,12 @@ public final class CarPlayBtProfileGuard {
                         handleTrustedDevices(cur, devs, 1, System.currentTimeMillis());
                     }
                 }
-            }, delayMs);
+            };
+            pendingRecheckTask = task;
+            graceTimer.schedule(task, delayMs);
         } catch (Throwable t) {
             nextRecheckAtMs = 0L;
+            pendingRecheckTask = null;
         }
     }
 
@@ -587,8 +610,7 @@ public final class CarPlayBtProfileGuard {
                         || hfpGraceElapsedLocked(norm, nowMs)) {
                     blockNow = true;
                 } else {
-                    scheduleRecheckLocked(dsi, 800L);
-                    scheduleRecheckLocked(dsi, HFP_BOOTSTRAP_GRACE_MS + 150L);
+                    scheduleRecheckLocked(dsi, wirelessDaemonReady ? 800L : 2000L);
                 }
             }
         }

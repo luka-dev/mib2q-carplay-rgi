@@ -517,6 +517,22 @@ int main(void) {
             struct si_reply r4 = execute(&pm, &snap);
             assert(r4.result == SI_OK && r4.wired_active == 0);
             assert(r4.wired_release == rel_before + 2);
+
+            /* Stuck wired child PID (>10s after app==-1) must time out and release cleanly! */
+            pm.s.app = 0; pm.s.device = 9; pm.child_alive = 1;
+            si_control_wired_child_started(1235);
+            si_control_tick(&pm);
+            pm.s.app = -1; pm.s.device = 0; /* app idle, but child 1235 hung alive! */
+            si_control_tick(&pm);
+            snap = request(SI_SNAPSHOT); snap.si_epoch = 0x33445566778899AAULL; snap.daemon_epoch = 9;
+            strcpy(snap.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(snap.name, "PhoneA");
+            struct si_reply r5 = execute(&pm, &snap);
+            assert(r5.result == SI_OK && r5.wired_active == 1 && r5.wired_release == rel_before + 2);
+            g_fake_ms += 10001;
+            snap = request(SI_SNAPSHOT); snap.si_epoch = 0x33445566778899AAULL; snap.daemon_epoch = 9;
+            strcpy(snap.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(snap.name, "PhoneA");
+            struct si_reply r6 = execute(&pm, &snap);
+            assert(r6.result == SI_OK && r6.wired_active == 0 && r6.wired_release == rel_before + 3);
         }
 
         unlink(pol_path); unlink(set_path); unlink(hfp_path);

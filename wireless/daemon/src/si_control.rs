@@ -667,8 +667,10 @@ impl ReceiverControl for SiReceiverControl {
         }
         self.receiver.check_health(binding.link)?;
         let phase = self.receiver.observe(binding.link)?;
+        /* Must exceed the daemon's 2x15s AwaitingMedia retry + bounce schedule (30s) so
+         * Retry #2 gets its full 15s window and Attempt #3 can cleanly bounce the receiver. */
         let startup_idle =
-            phase == ReceiverPhase::Waiting && binding.ready_at.elapsed() > Duration::from_secs(20);
+            phase == ReceiverPhase::Waiting && binding.ready_at.elapsed() > Duration::from_secs(35);
         if phase == ReceiverPhase::Ended || startup_idle {
             // Serialized idle-stop checks the context again; a newly arriving
             // media SETUP wins over the startup timeout, never forcibly drains.

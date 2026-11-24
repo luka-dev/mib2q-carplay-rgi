@@ -592,10 +592,12 @@ impl ReceiverWorker {
                         }
                         Err(error) => eprintln!("[receiver-control] heartbeat: {error}"),
                     }
+                    /* Publish updated wired_active BEFORE enqueuing wired_release so the link
+                     * loop never observes the release paired with a stale wired_active=true! */
+                    worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
                     if let Some(release) = lease.control.take_wired_release() {
                         let _ = wired_tx.send(release);
                     }
-                    worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
                     polled = std::time::Instant::now();
                 }
                 let command = match requests.recv_timeout(

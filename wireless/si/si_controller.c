@@ -24,6 +24,7 @@ static struct {
     /* Wired CarPlay ownership as observed on the controller thread. */
     uint32_t wired_device, wired_child, wired_release;
     int wired_draining;
+    uint64_t wired_drain_since_ms;
     int had_session;
     struct si_native_ops ops;
     struct si_policy policy;
@@ -208,23 +209,34 @@ void si_control_tick(void *ctx) {
     /* Wired CarPlay owns SI while app 0 runs for a device that is no
      * wireless phone. Once that stops being true the session is draining. */
     if (state.app==0 && state.device && !phone_by_id(state.device)) {
-        control.wired_device=state.device; control.wired_draining=0;
-    } else if (control.wired_device) control.wired_draining=1;
+        control.wired_device=state.device; control.wired_draining=0; control.wired_drain_since_ms=0;
+    } else if (control.wired_device) {
+        if (!control.wired_draining) control.wired_drain_since_ms=now_ms();
+        control.wired_draining=1;
+    }
     int wired_draining=control.wired_draining;
     uint32_t wired_pid=wired_draining?control.wired_child:0;
     pthread_mutex_unlock(&lock);
     int alive=pid && control.ops.alive(ctx,pid);
     int wired_alive=wired_pid && control.ops.alive(ctx,wired_pid);
+    uint64_t t_now=now_ms();
     pthread_mutex_lock(&lock);
     if (active && state.app==-1 && !alive) {
         active->child=0; control.active=0;
     }
-    if (wired_draining && control.wired_draining && !wired_alive && state.app==-1) {
+    /* Bound a hung wired DIO child so it cannot permanently block wireless admission. */
+    int wired_drain_timed_out = wired_draining && control.wired_draining && state.app==-1
+        && control.wired_drain_since_ms && t_now>=control.wired_drain_since_ms
+        && (t_now - control.wired_drain_since_ms) >= 10000ULL;
+    if (wired_draining && control.wired_draining && (!wired_alive || wired_drain_timed_out) && state.app==-1) {
         /* Published once per wired session, and only once both the native SI
-         * context is idle (app == -1) and its DIO child is gone: the daemon
-         * may now admit the wireless peer without hitting SI_BUSY. */
+         * context is idle (app == -1) and its DIO child is gone (or timed out)
+         * AND no replacement USB device is already queued in wired_pending. */
         control.wired_device=0; control.wired_child=0; control.wired_draining=0;
-        control.wired_release=(control.wired_release+1u)&SI_WIRED_RELEASE_MASK;
+        control.wired_drain_since_ms=0;
+        if (!control.wired_pending) {
+            control.wired_release=(control.wired_release+1u)&SI_WIRED_RELEASE_MASK;
+        }
     }
     uint32_t media_cancel=0;
     if(control.media_pending) {
@@ -239,6 +251,7 @@ void si_control_tick(void *ctx) {
     if (!control.active && state.app==-1 && !control.wired_draining) {
         if (control.wired_pending) {
             wired=control.wired_pending; app=control.wired_app; control.wired_pending=0;
+            control.wired_device=wired; control.wired_draining=0; control.wired_drain_since_ms=0;
             control.handover_pending=0;
         } else if (control.handover_pending) {
             struct phone *hp=phone_by_id(control.handover_pending);
@@ -269,8 +282,10 @@ void si_control_tick(void *ctx) {
     if (wired) {
         if (control.ops.activate(ctx,wired,app)!=SI_OK) {
             /* Aborted USB preemption (cable pulled during wireless drain or native
-             * activate failed): publish wired_release so wireless recovers cleanly! */
+             * activate failed): clear wired_device & publish wired_release so wireless recovers! */
             pthread_mutex_lock(&lock);
+            if (control.wired_device==wired) control.wired_device=0;
+            control.wired_draining=0; control.wired_drain_since_ms=0;
             control.wired_release=(control.wired_release+1u)&SI_WIRED_RELEASE_MASK;
             pthread_mutex_unlock(&lock);
         }

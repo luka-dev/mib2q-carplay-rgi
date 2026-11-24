@@ -561,9 +561,8 @@ fn handle_phase_without_rfcomm(
             true
         }
         receiver_control::ReceiverPhase::Waiting => {
-            /* Keep any in-flight synthetic /ctrl-int/1/connect alive while the
-             * receiver is Waiting for AirPlay media! */
-            lost_link.cancel_probe();
+            /* Keep both an in-flight synthetic START (lost_link.starting) and an in-flight
+             * /ctrl-int/1/connect alive while the receiver is Waiting for AirPlay media! */
             false
         }
         receiver_control::ReceiverPhase::Ended
@@ -824,7 +823,7 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
             }
         }
         let available = machine.as_ref().is_some_and(|m| m.wireless_available());
-        // 3x30s Stage::AwaitingMedia connect retry watchdog on live RFCOMM
+        // 3x15s Stage::AwaitingMedia connect retry watchdog on live RFCOMM
         // (suppressed while wired USB CarPlay owns SI).
         if let Some(gen_id) = link.generation() {
             if !wired_active {
@@ -896,7 +895,9 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
             }
         }
         while let Some(release) = receiver.try_wired_release() {
-            if wired_active {
+            /* Re-read live wired_active (published before wired_tx.send in ReceiverWorker)
+             * so a normal unplug release is never discarded against an older loop snapshot. */
+            if receiver.is_wired_active() {
                 eprintln!(
                     "[wireless-recovery] wired release #{release}: superseded by active wired session; ignoring"
                 );
