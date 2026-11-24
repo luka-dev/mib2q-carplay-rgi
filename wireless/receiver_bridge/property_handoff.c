@@ -162,21 +162,25 @@ static int delegate_copy_matches(set_delegate_fn set_delegate)
     if (memcmp((const uint8_t *)(uintptr_t)set_delegate + copy_offset,
                copy_bytes, sizeof(copy_bytes)) == 0)
         return 1;
-#ifdef MHI2Q_PROPERTY_HANDOFF_ALLOW_DIOPROBE_QEMU
-    /* The QEMU IFS places libdioprobe between this preload and libairplay.
-     * It forwards SetDelegate to the receiver. This exception is never built
-     * into the on-unit candidate. */
+#if defined(MHI2Q_PROPERTY_HANDOFF_ALLOW_DIOPROBE_QEMU) || defined(MHI2Q_SI_QEMU_HMI)
+    /* The QEMU IFS places libdioprobe or the unified libcarplay_hook between
+     * this lab preload and libairplay. It forwards SetDelegate to the receiver.
+     * This exception is never built into the on-unit candidate. */
     {
         Dl_info owner = {0};
         void *handle;
         set_delegate_fn receiver;
         int match;
         if (!dladdr((void *)set_delegate, &owner) || !owner.dli_fname ||
-            !strstr(owner.dli_fname, "libdioprobe.so"))
+            (!strstr(owner.dli_fname, "libdioprobe.so") &&
+             !strstr(owner.dli_fname, "libcarplay_hook.so")))
             return 0;
         handle = dlopen("libairplay.so", RTLD_NOW | RTLD_NOLOAD);
         if (!handle)
             handle = dlopen("/mnt/app/eso/lib/libairplay.so",
+                            RTLD_NOW | RTLD_NOLOAD);
+        if (!handle)
+            handle = dlopen("/ramdisk/libairplay.so",
                             RTLD_NOW | RTLD_NOLOAD);
         if (!handle)
             handle = dlopen("/proc/boot/libairplay.so",

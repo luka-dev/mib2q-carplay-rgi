@@ -125,10 +125,17 @@ def extend(buildfile: str, work: Path, fw: Path, repo: Path, payloads: dict,
     for name, path in scripts.items():
         staged = work / name
         staged.write_bytes(path.read_bytes())
-        if integrated and name=='carplay_startup.sh':
-            # Test baseline: real-time stereo PCM, not the optional DSP policy.
-            text=staged.read_text().replace('export AUDIO_SPATIAL=1','export AUDIO_SPATIAL=0')
-            text=text.replace('export AUDIO_REALTIME_UPMIX=on','export AUDIO_REALTIME_UPMIX=off')
+        if name == 'carplay_startup.sh':
+            # Production carplay_startup.sh preloads only the unified hook; this
+            # QEMU fixture appends its lab-only bridge (si_qemu_hmi/audio/network).
+            text = staged.read_text().replace(
+                'export LD_PRELOAD="$WIRELESS_HOOK"',
+                'export LD_PRELOAD="/ramdisk/libdio_receiver_bridge.so:$WIRELESS_HOOK"',
+            )
+            if integrated:
+                # Test baseline: real-time stereo PCM, not the optional DSP policy.
+                text = text.replace('export AUDIO_SPATIAL=1', 'export AUDIO_SPATIAL=0')
+                text = text.replace('export AUDIO_REALTIME_UPMIX=on', 'export AUDIO_REALTIME_UPMIX=off')
             staged.write_text(text)
         staged.chmod(0o755)
         buildfile += f'/proc/boot/{name}={guest}/{name}\n'
