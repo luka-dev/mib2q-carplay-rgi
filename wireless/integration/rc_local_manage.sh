@@ -5,6 +5,8 @@
 # Preserves all existing user daemons (wlan_watchdog, ecm_watch, tailscale, etc.).
 # Usage: rc_local_manage.sh install|rollback|check|preflight [rc_local_path] [boot_sh_path]
 set -eu
+PATH=/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin:/mnt/app/armle/bin:/mnt/app/armle/usr/bin:${PATH:-}
+export PATH
 
 ACTION=${1:-}
 RC_PATH=${2:-/mnt/app/root/rc.local}

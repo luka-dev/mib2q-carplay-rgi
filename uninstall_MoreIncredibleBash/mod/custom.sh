@@ -37,6 +37,19 @@ OWNED="/mnt/app/root/hooks/libcarplay_hook.so
 /mnt/app/root/hooks/carplay_processes.sh
 /mnt/app/root/hooks/carplay_cleanup.sh
 /mnt/app/root/hooks/carplay_ncm_cleanup.sh
+/mnt/app/root/hooks/mhi2q-wireless-daemon
+/mnt/app/root/hooks/dio_owner_exec
+/mnt/app/root/hooks/wireless_runtime
+/mnt/app/root/hooks/mhi2q_mdns_probe
+/mnt/app/root/hooks/wireless_autoconf
+/mnt/app/root/hooks/libdio_receiver_bridge.so
+/mnt/app/root/hooks/libcarplay_wireless_stock210.so
+/mnt/app/root/hooks/libcarplay_wireless_apac.so
+/mnt/app/root/hooks/wireless_si_runtime.sh
+/mnt/app/root/hooks/wireless_dio_supervisor.sh
+/mnt/app/root/hooks/pf_reload_wireless.sh
+/mnt/app/root/hooks/rc_local_manage.sh
+/mnt/app/root/hooks/wireless_carplay.env
 /mnt/app/eso/hmi/lsd/jars/carplay_hook.jar
 /mnt/app/eso/hmi/lsd/jars/carplay_hook_cn.jar
 /mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh/2199999.png
@@ -63,7 +76,24 @@ restore_wifi_verified() {
     case $rc in 0|3) : ;; *) echo "  WARN Wi-Fi restore refused; current driver and backups preserved" ;; esac
 }
 
-# 1. restore stock: every *.carplay-stock -> original (firmware, SI json, pf).
+# 0. roll back Wireless CarPlay autostart in rc.local + boot.sh before removing helpers.
+RCM=
+for candidate in "$D/carplay/rc_local_manage.sh" /mnt/app/root/hooks/rc_local_manage.sh; do
+    [ -f "$candidate" ] && { RCM=$candidate; break; }
+done
+if [ -n "$RCM" ]; then
+    if [ -f /mnt/system/etc/boot/boot.sh ]; then
+        /bin/sh "$RCM" rollback /mnt/app/root/rc.local /mnt/system/etc/boot/boot.sh &&
+            echo "  rolled back wireless autostart (rc.local / boot.sh)" ||
+            echo "  WARN rc.local/boot.sh rollback failed"
+    else
+        /bin/sh "$RCM" rollback /mnt/app/root/rc.local &&
+            echo "  rolled back wireless autostart (rc.local)" ||
+            echo "  WARN rc.local rollback failed"
+    fi
+fi
+
+# 1. restore stock: every *.carplay-stock -> original (firmware, btstack, SI, json, pf).
 LIST=/tmp/carplay_stock.$$
 find /mnt/app /mnt/system -name '*.carplay-stock' > "$LIST" 2>/dev/null || : > "$LIST"
 while IFS= read -r bak; do
@@ -78,8 +108,13 @@ rm -f "$LIST"
 for f in $OWNED; do
     [ -e "$f" ] && rm -f "$f" && echo "  removed $f"
 done
+# wireless Stage 2 directory, pairing store, kernel lock/generation markers, and
 # renderers' GL program-binary cache (common/gl_program_cache.h)
-rm -rf /mnt/persist/var/app/luka_carplay_altscreen /mnt/persist/var/app/luka_carplay_maneuver
+rm -rf /mnt/app/root/si-wireless-stage2 /mnt/persist/mhi2q-carplay \
+       /mnt/persist/var/app/luka_carplay_altscreen /mnt/persist/var/app/luka_carplay_maneuver
+rm -f /mnt/persist/.mhi2q_dio_generation /mnt/persist/.mhi2q_dio_owner.lock \
+      /mnt/persist/.mhi2q_dio_wired_priority.lock /mnt/persist/.mhi2q_mdns_runtime.lock \
+      /tmp/mhi2q_wifi_control.pending /tmp/mhi2q_si_control.sock
 
 sync
 echo "Making sure it is saved (20 s)..."

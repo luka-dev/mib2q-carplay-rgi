@@ -1,22 +1,31 @@
 #!/bin/bash
-# Assemble an M.I.B. install folder + zip from one hook build folder.
+# Assemble the unified full M.I.B. install + uninstall package (wired + wireless CarPlay).
 #
-#   ./scripts/prepare_install.sh build/unprotected
-#   SKIP_BUILD=1 ./scripts/prepare_install.sh build/unprotected   # reuse build/ jar + renderers
+#   ./scripts/prepare_install.sh                    # defaults to build/wireless (full package)
+#   ./scripts/prepare_install.sh build/wireless     # full wired + wireless package
+#   SKIP_BUILD=1 ./scripts/prepare_install.sh       # reuse existing build/ jar + renderers + autoconf
 #
 # Takes libcarplay_hook.so (+ libcarplay_apac.so if the build has audio) from the
-# given folder, rebuilds the jar and renderers from the current tree, and stages
-# everything at its on-unit path (docs/build-and-deploy/DEPLOY_AND_RELEASE.md, artifact map).
-# No libcarplay_apac.so (HOOK_AUDIO=0) -> the upmix mask net is left out too.
-# Output: build/install_<name>/install_MoreIncredibleBash/ and build/install_<name>.zip
+# given folder, rebuilds the jar, renderers and wireless_autoconf from the current tree,
+# stages the wireless stack under mod/carplay/wireless/ (outside root/manifest so only
+# verified MU1316 btstack/SI units activate it; other trains stay wired cleanly), and
+# builds build/install_<name>/install_MoreIncredibleBash/, uninstall_MoreIncredibleBash/,
+# and build/install_<name>.zip.
 set -e
-[ "$#" -eq 1 ] || { [ "$#" -eq 3 ] && [ "$2" = --network-stage ]; } || {
-  echo "usage: $0 <hook build dir> [--network-stage <verified network directory>]" >&2; exit 2;
-}
-
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-IN="$(cd "$1" && pwd)"
+
+if [ "$#" -eq 0 ]; then
+  IN_ARG="$PROJECT_DIR/build/wireless"
+elif [ "$#" -eq 1 ]; then
+  IN_ARG="$1"
+elif [ "$#" -eq 3 ] && [ "$2" = --network-stage ]; then
+  IN_ARG="$1"
+else
+  echo "usage: $0 [hook build dir (default: build/wireless)] [--network-stage <verified network directory>]" >&2; exit 2
+fi
+
+IN="$(cd "$IN_ARG" && pwd)"
 [ -f "$IN/libcarplay_hook.so" ] || { echo "error: no libcarplay_hook.so in $IN" >&2; exit 1; }
 NETWORK_STAGE=
 if [ "$#" -eq 3 ]; then
@@ -24,9 +33,17 @@ if [ "$#" -eq 3 ]; then
   python3 "$SCRIPT_DIR/network_patcher.py" verify "$NETWORK_STAGE" > /dev/null
 fi
 
+INCLUDE_WIRELESS=${INCLUDE_WIRELESS:-1}
+if [ "$(basename "$IN")" = unprotected ] && [ "${INCLUDE_WIRELESS_FORCE:-0}" != 1 ]; then
+  INCLUDE_WIRELESS=0
+fi
+
 if [ -z "${SKIP_BUILD:-}" ]; then
   "$SCRIPT_DIR/build_java.sh"
   "$SCRIPT_DIR/build_renderers.sh"
+  if [ "$INCLUDE_WIRELESS" = 1 ]; then
+    python3 "$PROJECT_DIR/wireless/integration/build_autoconf.py"
+  fi
 fi
 
 NAME="install_$(basename "$IN")"
@@ -64,6 +81,70 @@ UMOD="$OUT/uninstall_MoreIncredibleBash/mod"
 mkdir -p "$UMOD/carplay/wifi"
 cp "$PROJECT_DIR/deploy/binpatch/wifi_runtime.py" "$UMOD/carplay/"
 cp -R "$PROJECT_DIR/deploy/wifi/runtime" "$UMOD/carplay/wifi/"
+cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$UMOD/carplay/"
+
+# Wireless CarPlay stack stays OUTSIDE root/manifest so custom.sh activates it only on
+# verified compatible btstack/SI binaries (MU1316 P5087); other trains stay wired cleanly.
+WIRELESS_STAGED=no
+if [ "$INCLUDE_WIRELESS" = 1 ]; then
+  WSTAGE="$MOD/carplay/wireless"
+  mkdir -p "$WSTAGE/si_stage2" "$WSTAGE/hooks"
+  cp "$PROJECT_DIR/deploy/binpatch/wireless_install.py" "$MOD/carplay/"
+  SI_KIT="$PROJECT_DIR/build/si-wireless-stage2-kit"
+  SI_S2="$PROJECT_DIR/build/si-wireless-stage2"
+  SI_STARTUP_BIN="$SI_KIT/si_startup"
+  [ -f "$SI_STARTUP_BIN" ] || SI_STARTUP_BIN="$PROJECT_DIR/build/si-boot-fix/si_startup"
+  for req in \
+      "$PROJECT_DIR/wireless/graft/out/btstack.graft.offline" \
+      "$SI_STARTUP_BIN" \
+      "$SI_S2/smartphone_integrator.si_wireless_stage1" \
+      "$SI_S2/libsi_adapter.so" \
+      "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon" \
+      "$PROJECT_DIR/wireless/integration/out/dio_owner_exec.handoff.offline" \
+      "$PROJECT_DIR/wireless/integration/out/wireless_runtime" \
+      "$PROJECT_DIR/wireless/integration/out/mhi2q_mdns_probe" \
+      "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" \
+      "$PROJECT_DIR/wireless/receiver_bridge/out/libdio_receiver_bridge.stock210.offline.so" \
+      "$PROJECT_DIR/wireless/integration/out/carplay_startup.stock210.offline.sh" \
+      "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" \
+      "$PROJECT_DIR/wireless/integration/pf_reload_wireless.sh" \
+      "$PROJECT_DIR/wireless/integration/rc_local_manage.sh"; do
+    [ -f "$req" ] || { echo "error: missing wireless build artifact: $req" >&2; exit 1; }
+  done
+  cp "$PROJECT_DIR/wireless/graft/out/btstack.graft.offline" "$WSTAGE/btstack"
+  cp "$SI_STARTUP_BIN" "$WSTAGE/si_startup"
+  cp "$SI_S2/smartphone_integrator.si_wireless_stage1" "$WSTAGE/si_stage2/smartphone_integrator"
+  cp "$SI_S2/libsi_adapter.so" "$WSTAGE/si_stage2/libsi_adapter.so"
+  cp "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon" "$WSTAGE/hooks/mhi2q-wireless-daemon"
+  cp "$PROJECT_DIR/wireless/integration/out/dio_owner_exec.handoff.offline" "$WSTAGE/hooks/dio_owner_exec"
+  cp "$PROJECT_DIR/wireless/integration/out/wireless_runtime" "$WSTAGE/hooks/wireless_runtime"
+  cp "$PROJECT_DIR/wireless/integration/out/mhi2q_mdns_probe" "$WSTAGE/hooks/mhi2q_mdns_probe"
+  cp "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" "$WSTAGE/hooks/wireless_autoconf"
+  cp "$PROJECT_DIR/wireless/receiver_bridge/out/libdio_receiver_bridge.stock210.offline.so" "$WSTAGE/hooks/libdio_receiver_bridge.so"
+  cp "$PROJECT_DIR/wireless/integration/out/carplay_startup.stock210.offline.sh" "$WSTAGE/hooks/carplay_startup.sh"
+  cp "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" "$WSTAGE/hooks/wireless_si_runtime.sh"
+  cp "$PROJECT_DIR/wireless/integration/pf_reload_wireless.sh" "$WSTAGE/hooks/pf_reload_wireless.sh"
+  cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$WSTAGE/hooks/rc_local_manage.sh"
+  chmod 755 "$WSTAGE/btstack" "$WSTAGE/si_startup" "$WSTAGE/si_stage2"/* "$WSTAGE/hooks"/*
+  python3 - "$WSTAGE" <<'PYWMAN'
+import hashlib, json, sys
+from pathlib import Path
+wdir = Path(sys.argv[1])
+files = {}
+for p in sorted(wdir.rglob('*')):
+    if p.is_file() and p.name != 'manifest.json':
+        files[str(p.relative_to(wdir))] = hashlib.sha256(p.read_bytes()).hexdigest()
+manifest = {
+    'profile': 'mu1316-si-stage2-wireless',
+    'btstack_stock_sha256': '154c17826f0773a57b2004f5b17d818e3437c46fcbb6a857d40c696898c29bc5',
+    'si_stock_sha256s': ['a25dc981e5591cb3c6b09f00fd95de23803dd3daa0f562e7e8d60b6d0e1b0d02'],
+    'si_rearm_sha256s': ['606236a81c7c4dafda6fdd08fe6eb27c43252796784da25d9760a7d552ee2af3'],
+    'files': files,
+}
+(wdir / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+PYWMAN
+  WIRELESS_STAGED=yes
+fi
 # the knob values recorded beside each model must be the ones the startup script ships
 python3 "$PROJECT_DIR/scripts/check_model_settings.py" "$SI/carplay_startup.sh" "$PROJECT_DIR"/models/*/settings.json
 
@@ -103,7 +184,7 @@ chmod 755 "$MOD/custom.sh" "$MOD/command.sh" "$HOOKS"/*.so "$HOOKS"/*_render "$H
 ( cd "$OUT" && set -- install_MoreIncredibleBash uninstall_MoreIncredibleBash
   COPYFILE_DISABLE=1 zip -qrX "$OUT.zip" "$@" )
 
-echo "Built from $(git -C "$PROJECT_DIR" rev-parse --short HEAD)$(git -C "$PROJECT_DIR" diff --quiet HEAD || echo ' (dirty)'), audio: $AUDIO"
+echo "Built from $(git -C "$PROJECT_DIR" rev-parse --short HEAD)$(git -C "$PROJECT_DIR" diff --quiet HEAD || echo ' (dirty)'), audio: $AUDIO, wireless: $WIRELESS_STAGED"
 ( cd "$PKG" && find . -type f | sort )
 echo "Folder: build/$NAME/install_MoreIncredibleBash"
 echo "Zip:    build/$NAME.zip  (copy mod/ onto the M.I.B. SD card)"

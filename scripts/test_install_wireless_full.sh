@@ -1,0 +1,248 @@
+#!/bin/bash
+# End-to-end verification of the unified full M.I.B. package (wired + wireless):
+#   1) Fresh MU1316 P5087 install (stock btstack/SI/pf/boot.sh, NO rc.local)
+#   2) Idempotent upgrade re-run on already-installed wireless unit
+#   3) Standalone uninstall_MoreIncredibleBash back to byte-exact stock
+#   4) Pre-existing custom rc.local preserved across install + uninstall
+#   5) Upgrade from legacy wired-only install (already-widened PF + re-arm SI)
+#   6) Non-MU1316 firmware (CN K1004) skips wireless cleanly and keeps wired CarPlay
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+PKG_OUT=${PKG_OUT:-$ROOT/build/install_wireless}
+MOD=$PKG_OUT/install_MoreIncredibleBash/mod
+UMOD=$PKG_OUT/uninstall_MoreIncredibleBash/mod
+
+US_APP=${CARPLAY_US_APP:-$ROOT/../../Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/advanced/MU1316-appimg}
+CN_DIR=${CARPLAY_CN_DIR:-$ROOT/build/profile-audit/CN_K1004}
+NCM_STOCK=$ROOT/deploy/experimental/usb_replug_recovery/bundle_mu1316_p5087/stock
+PF_STOCK=$ROOT/deploy/pf/stock
+MCD_STOCK=$ROOT/mcd/mcd.conf.stock
+MP=$(command -v micropython || command -v python3)
+SH=$(command -v mksh || command -v ksh || command -v bash)
+
+[ -f "$MOD/custom.sh" ] && [ -f "$UMOD/custom.sh" ] && [ -d "$MOD/carplay/wireless" ] || {
+    echo "FAIL: missing staged wireless package at $PKG_OUT (run prepare_install.sh build/wireless)"
+    exit 1
+}
+[ -f "$US_APP/eso/bin/apps/btstack" ] && [ -f "$US_APP/eso/bin/apps/smartphone_integrator" ] && [ -d "$CN_DIR" ] || {
+    echo "SKIP (missing stock MU1316-appimg or CN_K1004 fixtures)"
+    exit 0
+}
+
+T=$(mktemp -d)
+trap '[ -n "${KEEP:-}" ] && echo "kept $T" || rm -rf "$T"' EXIT
+fail() { echo "FAIL ($1): $2"; tail -n 60 "$T/log" 2>/dev/null || true; exit 1; }
+
+e2p() { printf '0x000003a0 '; { printf '%s' "$1"; head -c $((25 - ${#1})) /dev/zero; } | od -An -tx1 | tr -s ' \n' ' '; echo; }
+e2p MHI2Q_US_AUG22_P5087 > "$T/us"
+e2p MHI2Q_CN_AUG22_K1004 > "$T/cn"
+
+STOCK_BOOT="$T/stock_boot.sh"
+cat > "$STOCK_BOOT" <<'BOOT'
+#!/bin/sh
+export PATH=/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin
+sh /etc/boot/startup.sh &
+BOOT
+chmod 755 "$STOCK_BOOT"
+
+STOCK_SI_JSON="$T/smartphone_integrator.json"
+cat > "$STOCK_SI_JSON" <<'SIJSON'
+{
+    "usb": {
+        "otgStackCleanupScript":"/etc/scripts/stopncm.sh"
+    },
+    "children": {
+        "carplay": {
+            "exec": "dio_manager",
+            "args": []
+        }
+    }
+}
+SIJSON
+
+STOCK_DIO_JSON="$T/dio_manager.json"
+cat > "$STOCK_DIO_JSON" <<'DIOJSON'
+{
+    "iap2": {
+        "MessagesSentByAccessory": ["0x5000"],
+        "MessagesReceivedFromDevice": ["0x5001"],
+        "nmea":"0x0003"
+    }
+}
+DIOJSON
+
+make_unit() {
+    local kind=${1:-us}
+    U=$T/u
+    rm -rf "$U" "$T/mod" "$T/umod"
+    mkdir -p "$U/mnt/app/eso/hmi/lsd/jars" \
+             "$U/mnt/app/eso/bin/apps" \
+             "$U/mnt/app/armle/lib/dll" \
+             "$U/sbin" \
+             "$U/mnt/app/armle/usr/sbin" \
+             "$U/mnt/app/root/hooks" \
+             "$U/mnt/app/eso/lib" \
+             "$U/mnt/system/etc/scripts" \
+             "$U/mnt/system/etc/eso/production" \
+             "$U/mnt/system/etc/boot" \
+             "$U/mnt/persist" \
+             "$U/tmp"
+
+    cp "$STOCK_SI_JSON" "$U/mnt/system/etc/eso/production/smartphone_integrator.json"
+    cp "$STOCK_DIO_JSON" "$U/mnt/system/etc/eso/production/dio_manager.json"
+    cp "$PF_STOCK"/pf.*conf "$U/mnt/system/etc/"
+    cp "$NCM_STOCK/usblauncher_otg.lua" "$U/mnt/system/etc/"
+    cp "$NCM_STOCK/startncm.sh" "$NCM_STOCK/stopncm.sh" "$U/mnt/system/etc/scripts/"
+    cp "$MCD_STOCK" "$U/mnt/system/etc/mcd.conf"
+    cp "$STOCK_BOOT" "$U/mnt/system/etc/boot/boot.sh"
+
+    if [ "$kind" = us ]; then
+        cp "$US_APP/eso/bin/apps/btstack" "$U/mnt/app/eso/bin/apps/btstack"
+        cp "$US_APP/eso/bin/apps/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
+        cp "$US_APP/eso/lib/libairplay.so" "$U/mnt/app/eso/lib/libairplay.so"
+        cp "$MOD/carplay/wifi/runtime/stock.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
+        cp "$US_APP/armle/sbin/io-pkt-v6-hc" "$U/sbin/io-pkt-v6-hc"
+        cp "$US_APP/armle/usr/sbin/mcd" "$U/mnt/app/armle/usr/sbin/mcd"
+        cp "$US_APP/armle/lib/dll/deva-ctrl-qc.so" "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so"
+    else
+        printf 'foreign-cn-btstack\n' > "$U/mnt/app/eso/bin/apps/btstack"
+        cp "$CN_DIR/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
+        cp "$CN_DIR/libairplay.so" "$U/mnt/app/eso/lib/libairplay.so"
+        cp "$CN_DIR/devnp-mrvl_wlan-sdiorm.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
+        cp "$US_APP/armle/sbin/io-pkt-v6-hc" "$U/sbin/io-pkt-v6-hc"
+        cp "$CN_DIR/mcd" "$U/mnt/app/armle/usr/sbin/mcd"
+        cp "$CN_DIR/deva-ctrl-qc.so" "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so"
+    fi
+
+    cp -R "$MOD" "$T/mod"
+    cp -R "$UMOD" "$T/umod"
+    sed -e "/carlife_active/!s#/tmp/#$U/tmp/#g" \
+        -e "s#/mnt/#$U/mnt/#g" \
+        -e "s#WIFI_STACK=/sbin/#WIFI_STACK=$U/sbin/#" \
+        -e "s#dest=/\${f\#./}#dest=$U/\${f\#./}#" \
+        "$MOD/custom.sh" > "$T/mod/custom.sh"
+    sed -e "s#/tmp/#$U/tmp/#g" \
+        -e "s#/mnt/#$U/mnt/#g" \
+        "$UMOD/custom.sh" > "$T/umod/custom.sh"
+    chmod 755 "$T/mod/custom.sh" "$T/umod/custom.sh"
+}
+
+run_install() {
+    CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP E2P_READ="$1" \
+        E2P_AMP_READ="${2:-echo 0x000000fc 02}" \
+        "$SH" "$T/mod/custom.sh" install > "$T/log" 2>&1
+}
+
+run_uninstall() {
+    CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP \
+        "$SH" "$T/umod/custom.sh" > "$T/log" 2>&1
+}
+
+# ---- 1. Fresh MU1316 install (no rc.local) ----
+make_unit us
+run_install "cat $T/us" || fail fresh "install failed"
+grep -q "Wireless CarPlay installed" "$T/log" || fail fresh "wireless install message missing"
+cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$MOD/carplay/wireless/btstack" || fail fresh "btstack graft not installed"
+cmp -s "$U/mnt/app/eso/bin/apps/btstack.carplay-stock" "$US_APP/eso/bin/apps/btstack" || fail fresh "btstack stock backup wrong"
+cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$MOD/carplay/wireless/si_startup" || fail fresh "si_startup not installed"
+cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail fresh "SI stock backup wrong"
+cmp -s "$U/mnt/app/root/si-wireless-stage2/smartphone_integrator" "$MOD/carplay/wireless/si_stage2/smartphone_integrator" || fail fresh "stage2 SI missing"
+cmp -s "$U/mnt/app/root/si-wireless-stage2/libsi_adapter.so" "$MOD/carplay/wireless/si_stage2/libsi_adapter.so" || fail fresh "stage2 adapter missing"
+for h in libcarplay_hook.so libcarplay_apac.so mhi2q-wireless-daemon dio_owner_exec wireless_runtime \
+         mhi2q_mdns_probe wireless_autoconf libdio_receiver_bridge.so carplay_startup.sh \
+         wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
+    [ -x "$U/mnt/app/root/hooks/$h" ] || fail fresh "missing executable hook $h"
+done
+grep -qx 'export AUDIO_EXTERNAL_AMP=1' "$U/mnt/app/root/hooks/carplay_startup.sh" || fail fresh "gate_audio did not run on wireless carplay_startup.sh"
+grep -q 'MHI2Q_DIO_OWNER_CLAIMED' "$U/mnt/app/root/hooks/carplay_startup.sh" || fail fresh "carplay_startup.sh is not wireless-capable"
+[ -d "$U/mnt/persist/mhi2q-carplay/pairing" ] || fail fresh "pairing dir missing"
+[ -x "$U/mnt/app/root/rc.local" ] || fail fresh "rc.local not created"
+grep -q 'wireless_si_runtime.sh' "$U/mnt/app/root/rc.local" || fail fresh "rc.local missing wireless block"
+grep -q 'pf_reload_wireless.sh' "$U/mnt/app/root/rc.local" || fail fresh "rc.local missing pf reload"
+grep -q 'rc.local' "$U/mnt/system/etc/boot/boot.sh" || fail fresh "boot.sh not hooked"
+for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
+    cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" ||
+        fail fresh "pf $profile does not match reviewed wireless/firewall/out/$profile"
+    cmp -s "$U/mnt/system/etc/$profile.carplay-stock" "$PF_STOCK/$profile" ||
+        fail fresh "pf $profile stock backup wrong"
+done
+
+# ---- 2. Idempotent upgrade re-run ----
+run_install "cat $T/us" || fail upgrade "re-run install failed"
+grep -q "already has the wireless SI launcher" "$T/log" || fail upgrade "patch_si did not recognize si_startup"
+cmp -s "$U/mnt/app/eso/bin/apps/btstack.carplay-stock" "$US_APP/eso/bin/apps/btstack" || fail upgrade "btstack backup clobbered"
+cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail upgrade "SI backup clobbered"
+[ "$(grep -c 'mhi2q-wireless-carplay-autostart' "$U/mnt/app/root/rc.local")" = 2 ] || fail upgrade "duplicate rc.local markers"
+[ "$(grep -c 'rc.local' "$U/mnt/system/etc/boot/boot.sh")" = 1 ] || fail upgrade "duplicate boot.sh hook"
+for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
+    cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" || fail upgrade "pf $profile changed on re-run"
+done
+
+# ---- 3. Standalone uninstall back to byte-exact stock ----
+run_uninstall || fail uninstall "uninstall failed"
+cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$US_APP/eso/bin/apps/btstack" || fail uninstall "btstack not restored"
+cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$US_APP/eso/bin/apps/smartphone_integrator" || fail uninstall "SI not restored"
+cmp -s "$U/mnt/app/eso/lib/libairplay.so" "$US_APP/eso/lib/libairplay.so" || fail uninstall "libairplay not restored"
+cmp -s "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so" "$US_APP/armle/lib/dll/deva-ctrl-qc.so" || fail uninstall "deva not restored"
+cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$MOD/carplay/wifi/runtime/stock.so" || fail uninstall "wifi driver not restored"
+cmp -s "$U/mnt/system/etc/boot/boot.sh" "$STOCK_BOOT" || fail uninstall "boot.sh not restored"
+[ ! -e "$U/mnt/app/root/rc.local" ] || fail uninstall "created rc.local not removed"
+[ ! -e "$U/mnt/app/root/si-wireless-stage2" ] || fail uninstall "si-wireless-stage2 not removed"
+[ ! -e "$U/mnt/persist/mhi2q-carplay" ] || fail uninstall "pairing dir not removed"
+[ ! -e "$U/mnt/app/root/hooks/mhi2q-wireless-daemon" ] || fail uninstall "daemon not removed"
+[ ! -e "$U/mnt/app/root/hooks/libcarplay_hook.so" ] || fail uninstall "hook not removed"
+for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
+    cmp -s "$U/mnt/system/etc/$profile" "$PF_STOCK/$profile" || fail uninstall "pf $profile not restored"
+done
+# Second uninstall is an idempotent no-op
+run_uninstall || fail uninstall-again "second uninstall failed"
+
+# ---- 4. Pre-existing custom rc.local preserved across install + uninstall ----
+make_unit us
+cat > "$U/mnt/app/root/rc.local" <<'CUSTOMRC'
+#!/bin/sh
+LOG=/tmp/rc.local.log
+respawn() { ( while true; do "$@" >>"$LOG" 2>&1; sleep 3; done ) & }
+/mnt/app/root/my_custom_daemon &
+echo "rc.local: done" >> "$LOG"
+CUSTOMRC
+chmod 755 "$U/mnt/app/root/rc.local"
+cp "$U/mnt/app/root/rc.local" "$T/orig_rc.local"
+printf '[ -x /mnt/app/root/rc.local ] && on -p 10 /mnt/app/root/rc.local &\n' >> "$U/mnt/system/etc/boot/boot.sh"
+run_install "cat $T/us" || fail custom-rc "install failed"
+grep -q 'my_custom_daemon' "$U/mnt/app/root/rc.local" && grep -q 'wireless_si_runtime.sh' "$U/mnt/app/root/rc.local" ||
+    fail custom-rc "custom rc.local not merged"
+run_uninstall || fail custom-rc "uninstall failed"
+cmp -s "$U/mnt/app/root/rc.local" "$T/orig_rc.local" || fail custom-rc "custom rc.local not restored cleanly"
+
+# ---- 5. Upgrade from legacy wired-only install ----
+make_unit us
+cp "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock"
+cp "$ROOT/deploy/smartphone_integrator/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
+for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
+    cp "$U/mnt/system/etc/$profile" "$U/mnt/system/etc/$profile.carplay-stock"
+    cp "$ROOT/deploy/pf/patched/$profile" "$U/mnt/system/etc/$profile"
+done
+run_install "cat $T/us" || fail wired-upgrade "upgrade from wired failed"
+cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$MOD/carplay/wireless/si_startup" || fail wired-upgrade "SI not upgraded to si_startup"
+cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail wired-upgrade "stock SI backup lost"
+for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
+    cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" || fail wired-upgrade "pf $profile not upgraded to wireless"
+    cmp -s "$U/mnt/system/etc/$profile.carplay-stock" "$PF_STOCK/$profile" || fail wired-upgrade "pf stock backup lost"
+done
+
+# ---- 6. Non-MU1316 firmware (CN K1004) skips wireless cleanly ----
+make_unit cn
+run_install "cat $T/cn" || fail cn-fallback "CN install failed"
+grep -q 'wireless CarPlay skipped' "$T/log" || fail cn-fallback "no wireless skip warning"
+grep -qx 'foreign-cn-btstack' "$U/mnt/app/eso/bin/apps/btstack" || fail cn-fallback "CN btstack touched"
+[ ! -e "$U/mnt/app/root/rc.local" ] || fail cn-fallback "rc.local created on CN"
+cmp -s "$U/mnt/system/etc/boot/boot.sh" "$STOCK_BOOT" || fail cn-fallback "boot.sh touched on CN"
+[ ! -e "$U/mnt/app/root/hooks/mhi2q-wireless-daemon" ] || fail cn-fallback "wireless daemon installed on CN"
+[ -f "$U/mnt/app/eso/hmi/lsd/jars/carplay_hook_cn.jar" ] || fail cn-fallback "CN jar missing"
+for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
+    grep -q ' 6030:6032,' "$U/mnt/system/etc/$profile" || fail cn-fallback "wired PF rule missing on CN"
+    ! grep -q 'Wireless CarPlay on the local access point' "$U/mnt/system/etc/$profile" || fail cn-fallback "wireless PF rule leaked on CN"
+done
+
+echo "Unified full M.I.B. wireless+wired installer/uninstaller E2E ($SH): PASS"

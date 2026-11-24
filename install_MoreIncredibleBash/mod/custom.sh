@@ -362,25 +362,59 @@ patch_ncm() {
 }
 
 # ---- pf: widen the CarPlay TCP rule in every profile (MANDATORY) --------------
+# When WIRELESS_ACTIVE=1, also insert the 4 uap0 ($wlan_if) rules before
+# "# WLAN to WLAN traffic" (identical to wireless/firewall/build_offline.py).
 patch_pf() {
     seen=0
     for profile in $PROFILES; do
         src=/mnt/system/etc/$profile
         [ -f "$src" ] || continue
         seen=$((seen+1))
-        if grep -q ' 6030:6032,' "$src"; then echo "  pf $profile already widened"; continue; fi
-        tmp=$src.carplay-new.$$; : > "$tmp"; hits=0
+        need_widen=1
+        grep -q ' 6030:6032,' "$src" && need_widen=0
+        need_wlan=0
+        if [ "${WIRELESS_ACTIVE:-0}" = 1 ]; then
+            if ! grep -q 'Wireless CarPlay on the local access point' "$src" &&
+               grep -q '^# WLAN to WLAN traffic$' "$src" &&
+               grep -q '^block in quick on \$wlan_if from any to (\$wlan_if)$' "$src"; then
+                need_wlan=1
+            fi
+        fi
+        if [ "$need_widen" = 0 ] && [ "$need_wlan" = 0 ]; then
+            echo "  pf $profile already up to date"
+            continue
+        fi
+        tmp=$src.carplay-new.$$; : > "$tmp"; hits=0; wlan_hits=0
         while IFS= read -r line || [ -n "$line" ]; do
-            case $line in 'pass in quick on carplay0 proto tcp from any to any port {'*)
-                for tok in ' 6030,' ' 6030:6031,' ' 6030:6033,'; do
-                    case $line in *"$tok"*) line=${line%%"$tok"*}' 6030:6032,'${line#*"$tok"}; hits=$((hits+1)); break ;; esac
-                done ;;
-            esac
+            if [ "$need_widen" = 1 ]; then
+                case $line in 'pass in quick on carplay0 proto tcp from any to any port {'*)
+                    for tok in ' 6030,' ' 6030:6031,' ' 6030:6033,'; do
+                        case $line in *"$tok"*) line=${line%%"$tok"*}' 6030:6032,'${line#*"$tok"}; hits=$((hits+1)); break ;; esac
+                    done ;;
+                esac
+            fi
+            if [ "$need_wlan" = 1 ] && [ "$line" = '# WLAN to WLAN traffic' ]; then
+                wlan_hits=$((wlan_hits+1))
+                cat <<'PFWLAN' >> "$tmp"
+# Wireless CarPlay on the local access point (adapted from MH2p PF)
+pass in quick on $wlan_if inet proto udp from any to 224.0.0.251 port 5353
+pass in quick on $wlan_if inet6 proto udp from any to FF02::FB port 5353
+pass in quick on $wlan_if proto tcp from any to ($wlan_if) port { 5000:5001, 5010, 6000:6001, 6030:6032, 6100, 6200, 7000:7001, 7100 } keep state allow-opts queue(med_out, med_ack)
+pass in quick on $wlan_if proto udp from any to ($wlan_if) port { 5001, 5020, 5353, 6000:6003, 6010:6011, 6020:6021, 7010:7011, 7070:7071 } keep state allow-opts queue(med_out, med_ack)
+
+PFWLAN
+            fi
             printf '%s\n' "$line" >> "$tmp"
         done < "$src"
-        if [ "$hits" != 1 ]; then echo "  WARN pf $profile: rule hits=$hits (expected 1); left as-is"; rm -f "$tmp"; continue; fi
+        if [ "$need_widen" = 1 ] && [ "$hits" != 1 ]; then
+            echo "  WARN pf $profile: rule hits=$hits (expected 1); left as-is"; rm -f "$tmp"; continue
+        fi
+        if [ "$need_wlan" = 1 ] && [ "$wlan_hits" != 1 ]; then
+            echo "  WARN pf $profile: WLAN anchor hits=$wlan_hits (expected 1); left as-is"; rm -f "$tmp"; continue
+        fi
         backup_once "$src" "$src.carplay-stock" || { rm -f "$tmp"; continue; }
-        chmod 644 "$tmp"; mv -f "$tmp" "$src" && echo "  pf $profile widened"
+        chmod 644 "$tmp"; mv -f "$tmp" "$src" &&
+            echo "  pf $profile updated (widen=$need_widen wireless=$need_wlan)"
     done
     [ "$seen" -gt 0 ] || echo "  WARN no pf profiles found"
 }
@@ -496,6 +530,12 @@ SI_BIN=/mnt/app/eso/bin/apps/smartphone_integrator
 patch_si() {
     find_mp || { echo "  smartphone_integrator left stock (the USB reconnect fix needs M.I.B. micropython)"; return 0; }
     [ -f "$SI_BIN" ] || { echo "  WARN no $SI_BIN"; return 0; }
+    if [ -d "$RES/wireless" ] && [ -f "$RES/wireless_install.py" ]; then
+        if "$mp" -X heapsize=8M "$RES/wireless_install.py" is-si-launcher "$RES/wireless" "$SI_BIN" > /dev/null 2>&1; then
+            echo "  $SI_BIN already has the wireless SI launcher"
+            return 0
+        fi
+    fi
     src=$SI_BIN
     rm -f "$SI_BIN.carplay-new"
     # the SI is read whole (0.8 MB): default micropython heaps are smaller (MemoryError on the unit)
@@ -621,6 +661,102 @@ wifi_runtime_action() {
 }
 patch_wifi() { wifi_runtime_action install; }
 restore_wifi() { wifi_runtime_action restore || echo "  WARN Wi-Fi preserved; continuing other uninstall restores"; }
+
+# ---- Wireless CarPlay stack (btstack graft + SI stage 2 + daemon + autostart) ---------
+# Installed only on verified compatible btstack/SI binaries (MU1316 P5087); other trains
+# skip wireless cleanly and keep full wired CarPlay. Upgrade-safe, idempotent; rollback
+# lives in uninstall.
+BT_BIN=/mnt/app/eso/bin/apps/btstack
+SI_STAGE2_DIR=/mnt/app/root/si-wireless-stage2
+RC_LOCAL=/mnt/app/root/rc.local
+BOOT_SH=/mnt/system/etc/boot/boot.sh
+WIRELESS_PAIRING_DIR=/mnt/persist/mhi2q-carplay/pairing
+WIRELESS_ACTIVE=0
+
+install_one() {
+    src=$1; dst=$2; mode=$3; dir=${dst%/*}
+    mkdir -p "$dir" || { echo "FAILED mkdir $dir"; return 1; }
+    tmp=$dst.carplay-new.$$
+    cp -p "$src" "$tmp" && chmod "$mode" "$tmp" && mv -f "$tmp" "$dst" ||
+        { rm -f "$tmp"; echo "FAILED install $dst"; return 1; }
+}
+
+patch_wireless() {
+    WIRELESS_ACTIVE=0
+    WDIR=$RES/wireless
+    [ -d "$WDIR" ] && [ -f "$WDIR/manifest.json" ] || return 0
+    find_mp || { echo "  WARN no M.I.B. micropython - wireless CarPlay skipped (wired stays active)"; return 0; }
+    [ -f "$RES/wireless_install.py" ] || { echo "FAILED missing wireless_install.py"; return 1; }
+    "$mp" -X heapsize=8M "$RES/wireless_install.py" check "$WDIR" "$BT_BIN" "$SI_BIN"; rc=$?
+    case $rc in
+        0) ;;
+        4) echo "  WARN wireless CarPlay skipped (firmware btstack/SI differs) - wired CarPlay active"; return 0 ;;
+        *) echo "FAILED wireless payload or compatibility check"; return 1 ;;
+    esac
+    backup_once "$BT_BIN" "$BT_BIN.carplay-stock" || return 1
+    backup_once "$SI_BIN" "$SI_BIN.carplay-stock" || return 1
+    install_one "$WDIR/btstack" "$BT_BIN" 755 || return 1
+    install_one "$WDIR/si_stage2/smartphone_integrator" "$SI_STAGE2_DIR/smartphone_integrator" 755 || return 1
+    install_one "$WDIR/si_stage2/libsi_adapter.so" "$SI_STAGE2_DIR/libsi_adapter.so" 755 || return 1
+    install_one "$WDIR/si_startup" "$SI_BIN" 755 || return 1
+    for name in mhi2q-wireless-daemon dio_owner_exec wireless_runtime mhi2q_mdns_probe \
+                wireless_autoconf libdio_receiver_bridge.so carplay_startup.sh \
+                wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
+        install_one "$WDIR/hooks/$name" "/mnt/app/root/hooks/$name" 755 || return 1
+    done
+    mkdir -p "$WIRELESS_PAIRING_DIR" || { echo "FAILED mkdir $WIRELESS_PAIRING_DIR"; return 1; }
+    if [ -f "$BOOT_SH" ]; then
+        /bin/sh "$WDIR/hooks/rc_local_manage.sh" install "$RC_LOCAL" "$BOOT_SH" ||
+            { echo "FAILED wireless autostart install ($RC_LOCAL / $BOOT_SH)"; return 1; }
+    else
+        /bin/sh "$WDIR/hooks/rc_local_manage.sh" install "$RC_LOCAL" ||
+            { echo "FAILED wireless autostart install ($RC_LOCAL)"; return 1; }
+    fi
+    if [ "$(uname -s 2>/dev/null)" = QNX ] && [ -x /mnt/app/root/hooks/wireless_autoconf ] &&
+       [ -r /tmp/uaputl.cfg ] && [ -r /mnt/persist/var/fw/persistence.sqlite ]; then
+        LD_LIBRARY_PATH=/mnt/app/armle/usr/lib:/mnt/app/eso/lib \
+            /mnt/app/root/hooks/wireless_autoconf --output /mnt/app/root/hooks/wireless_carplay.env ||
+            echo "  wireless_carplay.env will be auto-generated on boot by wireless_si_runtime.sh"
+    else
+        echo "  wireless_carplay.env will be auto-generated on boot by wireless_si_runtime.sh"
+    fi
+    WIRELESS_ACTIVE=1
+    echo "  Wireless CarPlay installed (btstack + SI stage2 + daemon + rc.local autostart)"
+}
+
+uninstall_wireless() {
+    rcm=
+    for c in "$RES/wireless/hooks/rc_local_manage.sh" "$RES/rc_local_manage.sh" /mnt/app/root/hooks/rc_local_manage.sh; do
+        [ -f "$c" ] && { rcm=$c; break; }
+    done
+    if [ -n "$rcm" ]; then
+        if [ -f "$BOOT_SH" ]; then
+            /bin/sh "$rcm" rollback "$RC_LOCAL" "$BOOT_SH" || echo "  WARN rc.local/boot.sh rollback failed"
+        else
+            /bin/sh "$rcm" rollback "$RC_LOCAL" || echo "  WARN rc.local rollback failed"
+        fi
+    fi
+    [ -e "$BT_BIN.carplay-stock" ] && mv -f "$BT_BIN.carplay-stock" "$BT_BIN" && echo "  restored $BT_BIN"
+    for f in /mnt/app/root/hooks/mhi2q-wireless-daemon \
+             /mnt/app/root/hooks/dio_owner_exec \
+             /mnt/app/root/hooks/wireless_runtime \
+             /mnt/app/root/hooks/mhi2q_mdns_probe \
+             /mnt/app/root/hooks/wireless_autoconf \
+             /mnt/app/root/hooks/libdio_receiver_bridge.so \
+             /mnt/app/root/hooks/libcarplay_wireless_stock210.so \
+             /mnt/app/root/hooks/libcarplay_wireless_apac.so \
+             /mnt/app/root/hooks/wireless_si_runtime.sh \
+             /mnt/app/root/hooks/wireless_dio_supervisor.sh \
+             /mnt/app/root/hooks/pf_reload_wireless.sh \
+             /mnt/app/root/hooks/rc_local_manage.sh \
+             /mnt/app/root/hooks/wireless_carplay.env; do
+        [ -e "$f" ] && rm -f "$f"
+    done
+    rm -rf "$SI_STAGE2_DIR" /mnt/persist/mhi2q-carplay
+    rm -f /mnt/persist/.mhi2q_dio_generation /mnt/persist/.mhi2q_dio_owner.lock \
+          /mnt/persist/.mhi2q_dio_wired_priority.lock /mnt/persist/.mhi2q_mdns_runtime.lock \
+          /tmp/mhi2q_wifi_control.pending /tmp/mhi2q_si_control.sock
+}
 
 echo "custom.sh: CarPlay $ACTION"
 echo "Remounting app and system read-write..."
@@ -772,6 +908,7 @@ EOF
     patch_wifi || exit 1
     patch_mcd || exit 1
     patch_mcd_conf || exit 1
+    patch_wireless || exit 1
     gate_audio || exit 1
     patch_json
     patch_ncm
@@ -785,6 +922,7 @@ EOF
     echo "DONE (install). Reboot the HU to load."
     ;;
 uninstall)
+    uninstall_wireless
     rm -f /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch
     cd "$ROOT" || { rm -f "$LIST"; exit 1; }
     while IFS= read -r f; do
