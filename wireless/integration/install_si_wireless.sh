@@ -166,10 +166,10 @@ remove_one() { rm -f "$(dest "$2")"; }
 restore_all() {
     replaced check_restore && owned check_remove &&
         replaced restore_one && owned remove_one &&
-        sh "$STAGE/integration/rc_local_manage.sh" rollback "$(dest /mnt/app/root/rc.local)" &&
+        sh "$STAGE/integration/rc_local_manage.sh" rollback "$(dest /mnt/app/root/rc.local)" "$(dest /mnt/system/etc/boot/boot.sh)" &&
         rmdir "$(dest /mnt/app/root/si-wireless-stage2)" 2>/dev/null || true
     # Re-verify rc.local rollback succeeded cleanly
-    ! sh "$STAGE/integration/rc_local_manage.sh" check "$(dest /mnt/app/root/rc.local)"
+    ! sh "$STAGE/integration/rc_local_manage.sh" check "$(dest /mnt/app/root/rc.local)" "$(dest /mnt/system/etc/boot/boot.sh)"
 }
 
 prepare_writable() {
@@ -199,6 +199,9 @@ if [ "$ACTION" != rollback ]; then
     replaced check_original
     owned check_owned
     check_config
+    sh "$STAGE/integration/rc_local_manage.sh" preflight "$(dest /mnt/app/root/rc.local)" "$(dest /mnt/system/etc/boot/boot.sh)" || {
+        fail 'boot.sh preflight failed'; exit 1
+    }
     if [ "$ACTION" = preflight ]; then
         echo 'si-wireless: preflight passed; no target files changed'
         exit 0
@@ -234,8 +237,11 @@ fi
 if [ -n "$TARGET_ROOT" ] && [ "${MHI2Q_TEST_FAIL_PATH:-}" = "/mnt/app/root/rc.local" ]; then
     fail 'rc.local update failed; attempting automatic rollback'; exit 1
 fi
-if ! sh "$STAGE/integration/rc_local_manage.sh" install "$(dest /mnt/app/root/rc.local)"; then
-    fail 'rc.local autostart install failed; attempting automatic rollback'; exit 1
+if [ -n "$TARGET_ROOT" ] && [ "${MHI2Q_TEST_FAIL_PATH:-}" = "/mnt/system/etc/boot/boot.sh" ]; then
+    fail 'boot.sh hook update failed; attempting automatic rollback'; exit 1
+fi
+if ! sh "$STAGE/integration/rc_local_manage.sh" install "$(dest /mnt/app/root/rc.local)" "$(dest /mnt/system/etc/boot/boot.sh)"; then
+    fail 'rc.local/boot.sh autostart install failed; attempting automatic rollback'; exit 1
 fi
 INSTALLING=0
-echo 'si-wireless: SI Stage 2 payloads and idempotent rc.local autostart installed'
+echo 'si-wireless: SI Stage 2 payloads and idempotent rc.local + boot.sh autostart installed'
