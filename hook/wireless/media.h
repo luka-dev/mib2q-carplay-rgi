@@ -5,6 +5,7 @@
 int cp_media_enabled(void);
 int cp_media_available(void);
 uint64_t cp_media_audio_format(void *jitter);
+unsigned cp_media_audio_latency(void *jitter);
 #ifdef MHI2Q_WIRELESS_ALT
 int cp_media_alt_available(void);
 int cp_media_alt_claim(void *session, uint64_t connection_id, uint8_t key[32]);

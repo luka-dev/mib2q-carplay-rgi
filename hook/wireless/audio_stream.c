@@ -87,6 +87,9 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     typedef int (*fn)(void *,int,int,int);
     fn real=(fn)dlsym(RTLD_NEXT,"RTPJitterBufferInit");
     uint64_t format=cp_media_audio_format(jitter);
+    unsigned media_latency=cp_media_audio_latency(jitter);
+    unsigned eff_latency=latency<0?0:(unsigned)latency;
+    if(media_latency>eff_latency)eff_latency=media_latency;
     cp_audio_geometry geometry;
     struct stream *s=NULL;
     unsigned i;
@@ -102,7 +105,7 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     for(i=0;i<AUDIO_STREAMS;++i) if(!streams[i].jitter) { s=&streams[i]; break; }
     if(!s || stream_generation==UINT64_MAX || rate!=(int)geometry.rate || bpf!=(int)(geometry.channels*2)) err=kStateErr;
     else {
-        s->queue=cp_audio_queue_create(format,latency<0?0:(unsigned)latency);
+        s->queue=cp_audio_queue_create(format,eff_latency);
         if(!s->queue) err=kUnsupportedErr;
         else { s->format=format; s->geometry=geometry;s->generation=++stream_generation;s->jitter=jitter; }
     }
@@ -113,8 +116,8 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
         if(release) release(jitter);
     }
     stream_mutation_unlock();
-    LOG_INFO(LOG_MODULE,"compressed stream format=%#llx rate=%d bpf=%d status=%d",
-             (unsigned long long)format,rate,bpf,err);
+    LOG_INFO(LOG_MODULE,"compressed stream format=%#llx rate=%d bpf=%d latency=%d eff=%u status=%d",
+             (unsigned long long)format,rate,bpf,latency,eff_latency,err);
     return err;
 }
 HOOK_EXPORT int RTPJitterBufferPutBusyNode(void *jitter,void *node)

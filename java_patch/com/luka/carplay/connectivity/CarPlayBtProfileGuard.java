@@ -36,6 +36,7 @@ import com.luka.carplay.framework.Log;
 import de.audi.atip.base.IFrameworkAccess;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -65,10 +66,12 @@ public final class CarPlayBtProfileGuard {
     public static final String DEFAULT_FALLBACK_PATH = "/tmp/carplay_bt_fallback";
     public static final String DEFAULT_RFCOMM_PATH = "/tmp/carplay_rfcomm_active";
     public static final String DEFAULT_READY_PATH = "/tmp/carplay_wireless_ready";
+    public static final String DEFAULT_BT_WAKE_PATH = "/tmp/carplay_bt_wake";
 
     public static final long HFP_BOOTSTRAP_GRACE_MS = 2500L;
     public static final long HFP_GRACE_REARM_MS = 30000L;
     public static final long DISCONNECT_THROTTLE_MS = 3000L;
+    public static final long BT_WAKE_THROTTLE_MS = 15000L;
 
     private static final int[] WATCHED_ATTRS = new int[]{
         DSIBluetooth.ATTR_TRUSTEDDEVICES,
@@ -114,6 +117,8 @@ public final class CarPlayBtProfileGuard {
     private static String fallbackPath = DEFAULT_FALLBACK_PATH;
     private static String rfcommPath = DEFAULT_RFCOMM_PATH;
     private static String readyPath = DEFAULT_READY_PATH;
+    private static String btWakePath = DEFAULT_BT_WAKE_PATH;
+    private static long lastBtWakeMs = 0L;
 
     private static long policyMtime = Long.MIN_VALUE;
     private static long settingsMtime = Long.MIN_VALUE;
@@ -169,6 +174,8 @@ public final class CarPlayBtProfileGuard {
             fallbackPath = fallback != null ? fallback : DEFAULT_FALLBACK_PATH;
             rfcommPath = rfcomm != null ? rfcomm : DEFAULT_RFCOMM_PATH;
             readyPath = ready != null ? ready : DEFAULT_READY_PATH;
+            btWakePath = (rfcomm != null) ? (rfcomm + ".wake") : DEFAULT_BT_WAKE_PATH;
+            lastBtWakeMs = 0L;
             policyMtime = Long.MIN_VALUE;
             settingsMtime = Long.MIN_VALUE;
             fallbackMtime = Long.MIN_VALUE;
@@ -643,6 +650,12 @@ public final class CarPlayBtProfileGuard {
                     continue;
                 }
                 int active = d.getActiveServiceTypes();
+                /* Signal wireless-daemon whenever a known CarPlay phone appears on BT
+                 * without an active CarPlay/RFCOMM session (e.g. cold boot where iPhone
+                 * reconnected A2DP before HMI started and daemon's initial probes slept). */
+                if (active != 0 && !cpActive && !isRfcommActiveLocked(norm) && wirelessDaemonReady) {
+                    signalBtWakeLocked(norm, nowMs);
+                }
                 /* Always block A2DP/AVRCP, PBAP (contacts), MAP, SIMAP, HEADSET immediately
                  * so a CarPlay-paired phone never syncs contacts or steals BT media. */
                 int imm = active & IMMEDIATE_BLOCK_MASK;
@@ -710,6 +723,26 @@ public final class CarPlayBtProfileGuard {
             if (ts == null || (nowMs - ts.longValue()) > 60000L) {
                 it.remove();
             }
+        }
+    }
+
+    private static void signalBtWakeLocked(String norm, long nowMs) {
+        if (btWakePath == null) return;
+        if (lastBtWakeMs != 0L && nowMs >= lastBtWakeMs && (nowMs - lastBtWakeMs) < BT_WAKE_THROTTLE_MS) {
+            return;
+        }
+        lastBtWakeMs = nowMs;
+        FileOutputStream out = null;
+        try {
+            out = new FileOutputStream(btWakePath);
+            String payload = norm + " " + nowMs + "\n";
+            out.write(payload.getBytes("ISO-8859-1"));
+            out.flush();
+            Log.i(TAG, "signaled wireless-daemon BT wake for CarPlay peer " + norm);
+        } catch (Throwable t) {
+            /* best-effort */
+        } finally {
+            try { if (out != null) out.close(); } catch (Throwable t) { /* ignore */ }
         }
     }
 

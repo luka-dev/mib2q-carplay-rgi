@@ -1,0 +1,461 @@
+//! Wi-Fi iAP2-over-CarPlay tunnel server (`127.0.0.1:57344`).
+//!
+//! `hook/wireless/iap_channel.c` relays raw iAP2 link bytes here from AirPlay
+//! DataStream type 130 (`E9459FD0-BCAD-4C45-820F-1E72447EF2F2`) and
+//! `iAPSendMessage` commands, and forwards our outbound bytes back to iPhone
+//! via `AirPlayReceiverSessionSendCommand("iAPSendMessage")`.
+//!
+//! Runs the exact same `iap2_link::LinkEngine` + `control::ControlMachine`
+//! (real MFi auth + Identification + RGI/PASCD/VehicleStatus/NowPlaying/CoverArt)
+//! over Wi-Fi so Bluetooth can be disabled cleanly on `disableBluetooth`!
+
+use crate::control::{AuthProvider, Config, ControlMachine, CsmReader, Phase, message_id};
+use crate::file_transfer::Transfers;
+use crate::receiver_control::{ReceiverWorker, TUNNEL_GEN_BASE};
+use iap2_link::{
+    CONTROL_SESSION_ID, Event, FILE_TRANSFER_SESSION_ID, LinkConfig, LinkEngine, LinkState,
+};
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
+
+pub const TUNNEL_ADDR: &str = "127.0.0.1:57344";
+
+struct ActiveTunnel<A: AuthProvider> {
+    generation: u32,
+    stream: TcpStream,
+    engine: LinkEngine,
+    machine: ControlMachine<A>,
+    csm_reader: CsmReader,
+    transfers: Transfers,
+    tx_buf: VecDeque<u8>,
+    authenticated: bool,
+    subscribed: bool,
+}
+
+impl<A: AuthProvider> ActiveTunnel<A> {
+    fn new(generation: u32, stream: TcpStream, config: Config, auth: A, now_ms: u64) -> Self {
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_nonblocking(true);
+        // Match LIVI livi_sock.rs:328-334: Wi-Fi iAPChannel uses control_version=2,
+        // max_outgoing=4, zero_ack=true, and the accessory initiates detection!
+        let link_cfg = LinkConfig {
+            max_outgoing: 4,
+            control_version: 2,
+            zero_ack: true,
+            ..LinkConfig::default()
+        };
+        let mut engine = LinkEngine::new(link_cfg);
+        engine.start(true, now_ms);
+        let mut tx_buf = VecDeque::new();
+        tx_buf.extend(engine.take_output());
+        Self {
+            generation,
+            stream,
+            engine,
+            machine: ControlMachine::new(config, auth),
+            csm_reader: CsmReader::default(),
+            transfers: Transfers::default(),
+            tx_buf,
+            authenticated: false,
+            subscribed: false,
+        }
+    }
+
+    fn flush_tx(&mut self) -> io::Result<()> {
+        while !self.tx_buf.is_empty() {
+            let (slice, _) = self.tx_buf.as_slices();
+            match self.stream.write(slice) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "iAPChannel tunnel closed during write",
+                    ));
+                }
+                Ok(n) => {
+                    self.tx_buf.drain(..n);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn send_control(&mut self, frame: Vec<u8>, now_ms: u64) {
+        if self.engine.state() != LinkState::Normal {
+            return;
+        }
+        self.engine.send(CONTROL_SESSION_ID, frame, now_ms);
+        self.tx_buf.extend(self.engine.take_output());
+        let _ = self.flush_tx();
+    }
+
+    /// Returns `Ok(true)` to keep alive, `Ok(false)` on clean EOF / dead link.
+    fn step(&mut self, now_ms: u64, receiver: &ReceiverWorker) -> io::Result<bool> {
+        let mut buf = [0u8; 4096];
+        loop {
+            match self.stream.read(&mut buf) {
+                Ok(0) => {
+                    self.engine.feed_eof();
+                    return Ok(false);
+                }
+                Ok(n) => {
+                    self.engine.feed(&buf[..n], now_ms);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+
+        self.engine.advance_time(now_ms);
+        self.tx_buf.extend(self.engine.take_output());
+
+        let mut control_chunks = Vec::new();
+        let mut file_chunks = Vec::new();
+        let mut dead = false;
+        while let Some(ev) = self.engine.poll_event() {
+            match ev {
+                Event::Control(bytes) => control_chunks.push(bytes),
+                Event::FileTransfer(bytes) => {
+                    if self.authenticated {
+                        file_chunks.push(bytes);
+                    }
+                }
+                Event::Dead { reason } => {
+                    eprintln!("[iap-tunnel] link dead gen={:#x}: {:?}", self.generation, reason);
+                    dead = true;
+                }
+                _ => {}
+            }
+        }
+
+        for chunk in control_chunks {
+            for frame in self.csm_reader.push(&chunk).map_err(io::Error::other)? {
+                if let Some(reply) = self.machine.handle(&frame).map_err(io::Error::other)? {
+                    // Never emit 0x4301 CarPlayStartSession over the in-session Wi-Fi iAPChannel.
+                    if message_id(&reply).map_err(io::Error::other)? != 0x4301 {
+                        self.engine.send(CONTROL_SESSION_ID, reply, now_ms);
+                    }
+                }
+                self.authenticated = self.machine.phase() == Phase::Authenticated;
+            }
+        }
+
+        if let Some(identify) = self.machine.take_identification() {
+            let _ = receiver.identification(self.generation, identify);
+        }
+        if self.authenticated && !self.subscribed {
+            self.subscribed = true;
+            eprintln!(
+                "[iap-tunnel] authenticated gen={:#x}; subscribing NowPlaying (RGD/PASCD via hook)",
+                self.generation
+            );
+            self.engine.send(
+                CONTROL_SESSION_ID,
+                ControlMachine::<crate::control::UnavailableAuth>::metadata_subscription(),
+                now_ms,
+            );
+        }
+        while let Some(frame) = self.machine.take_semantic() {
+            let _ = receiver.semantic(self.generation, 1, frame);
+        }
+        while let Some(frame) = self.machine.take_metadata() {
+            let _ = receiver.now_playing(self.generation, frame);
+        }
+
+        for file_frame in file_chunks {
+            let (forward, replies) = self.transfers.accept(&file_frame);
+            if forward {
+                let _ = receiver.semantic(self.generation, 2, file_frame);
+            }
+            for reply in replies {
+                self.engine
+                    .send(FILE_TRANSFER_SESSION_ID, reply.to_vec(), now_ms);
+            }
+        }
+
+        self.tx_buf.extend(self.engine.take_output());
+        self.flush_tx()?;
+
+        if dead || self.engine.state() == LinkState::Dead {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
+
+pub struct TunnelServer<A: AuthProvider> {
+    next_gen: u32,
+    active: Option<ActiveTunnel<A>>,
+}
+
+impl<A: AuthProvider> Default for TunnelServer<A> {
+    fn default() -> Self {
+        Self {
+            next_gen: TUNNEL_GEN_BASE,
+            active: None,
+        }
+    }
+}
+
+impl<A: AuthProvider> TunnelServer<A> {
+    pub fn generation(&self) -> Option<u32> {
+        self.active.as_ref().map(|t| t.generation)
+    }
+
+    pub fn send_control(&mut self, generation: u32, frame: Vec<u8>, now_ms: u64) -> bool {
+        if let Some(t) = self.active.as_mut() {
+            if t.generation == generation {
+                t.send_control(frame, now_ms);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn poll(
+        &mut self,
+        listener: Option<&TcpListener>,
+        now_ms: u64,
+        config: &Config,
+        auth_factory: &mut impl FnMut() -> A,
+        receiver: &ReceiverWorker,
+    ) {
+        if let Some(listener) = listener {
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        if let Some(old) = self.active.take() {
+                            let _ = receiver.tunnel_closed(old.generation);
+                        }
+                        self.next_gen = self.next_gen.wrapping_add(1);
+                        if self.next_gen < TUNNEL_GEN_BASE || self.next_gen >= 0x8000_0000 {
+                            self.next_gen = TUNNEL_GEN_BASE + 1;
+                        }
+                        let gen_id = self.next_gen;
+                        eprintln!("[iap-tunnel] Wi-Fi iAPChannel connected gen={gen_id:#x}");
+                        self.active = Some(ActiveTunnel::new(
+                            gen_id,
+                            stream,
+                            config.clone(),
+                            auth_factory(),
+                            now_ms,
+                        ));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        eprintln!("[iap-tunnel] accept error: {e}");
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(t) = self.active.as_mut() {
+            match t.step(now_ms, receiver) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let gen_id = t.generation;
+                    eprintln!("[iap-tunnel] Wi-Fi iAPChannel closed gen={gen_id:#x}");
+                    self.active = None;
+                    let _ = receiver.tunnel_closed(gen_id);
+                }
+                Err(e) => {
+                    let gen_id = t.generation;
+                    eprintln!("[iap-tunnel] Wi-Fi iAPChannel error gen={gen_id:#x}: {e}");
+                    self.active = None;
+                    let _ = receiver.tunnel_closed(gen_id);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::AuthProvider;
+    use crate::receiver_control::{ReceiverControl, ReceiverPhase};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[derive(Clone, Default)]
+    struct MockAuth;
+    impl AuthProvider for MockAuth {
+        fn certificate(&mut self) -> Result<Vec<u8>, String> {
+            Ok(vec![0x30, 0x82, 0x01, 0x00])
+        }
+        fn sign(&mut self, challenge: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(challenge.to_vec())
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct MockReceiver {
+        semantic_in: Arc<Mutex<Vec<(u32, u8, Vec<u8>)>>>,
+        outgoing: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    }
+    impl ReceiverControl for MockReceiver {
+        fn semantic(&mut self, generation: u32, kind: u8, data: &[u8]) -> io::Result<()> {
+            self.semantic_in
+                .lock()
+                .unwrap()
+                .push((generation, kind, data.to_vec()));
+            Ok(())
+        }
+        fn semantic_outgoing(&mut self, _generation: u32) -> io::Result<Option<Vec<u8>>> {
+            Ok(self.outgoing.lock().unwrap().pop_front())
+        }
+        fn now_playing(&mut self, _generation: u32, _frame: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self) -> io::Result<ReceiverPhase> {
+            Ok(ReceiverPhase::Streaming)
+        }
+        fn start(&mut self, _generation: u32) -> io::Result<()> {
+            Ok(())
+        }
+        fn stop(&mut self, _generation: u32) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn csm(id: u16, body: &[u8]) -> Vec<u8> {
+        let len = (6 + body.len()) as u16;
+        let mut out = vec![0x40, 0x40];
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(&id.to_be_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn wifi_iap_tunnel_authenticates_and_exchanges_rgi_without_bt() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let mock = MockReceiver::default();
+        // Queue a 0x5200 StartRouteGuidanceUpdates from hook side.
+        mock.outgoing.lock().unwrap().push_back(csm(0x5200, &[0, 6, 0, 0, 0, 16]));
+        let worker = ReceiverWorker::new(mock.clone());
+        let cfg = Config {
+            name: "CarPlay".into(),
+            manufacturer: "Audi".into(),
+            model: "MHI2Q".into(),
+            serial: "MHI2Q-TEST".into(),
+            firmware: "1.0".into(),
+            hardware: "MHI2Q".into(),
+            bt_mac: [0x2C, 0xDC, 0xAD, 0x56, 0x64, 0x3E],
+            ssid: "Audi_MMI_9137".into(),
+            passphrase: "password123".into(),
+            channel: 1,
+            ip_address: "10.173.189.1".into(),
+            airplay_port: 5000,
+            device_id: "00:05:04:03:02:01".into(),
+            pairing_id: Some("TEST-PAIR-ID".into()),
+            source_version: "210.81".into(),
+            vehicle_engine: iap2_csm::messages::identification::EngineType::Gas,
+        };
+        let mut server = TunnelServer::<MockAuth>::default();
+
+        // Phone side connects through iap_channel.c loopback relay.
+        let mut phone_sock = TcpStream::connect(addr).unwrap();
+        phone_sock.set_nonblocking(true).unwrap();
+        let mut phone_link = LinkEngine::new(LinkConfig {
+            max_outgoing: 4,
+            control_version: 2,
+            zero_ack: true,
+            ..LinkConfig::default()
+        });
+        phone_link.start(false, 0);
+
+        let mut phone_csm = CsmReader::default();
+        let mut sent_req_ident = false;
+        let mut sent_auth_req = false;
+        let mut sent_auth_ok = false;
+        let mut sent_rgi_5201 = false;
+        let mut phone_saw_5200 = false;
+
+        for tick in 0..120u64 {
+            let now = tick * 20;
+            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+            while let Some((gen_id, frame)) = worker.try_outgoing() {
+                server.send_control(gen_id, frame, now);
+            }
+
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = phone_sock.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                phone_link.feed(&buf[..n], now);
+            }
+            phone_link.advance_time(now);
+
+            while let Some(ev) = phone_link.poll_event() {
+                if let Event::Control(bytes) = ev {
+                    for f in phone_csm.push(&bytes).unwrap() {
+                        match message_id(&f).unwrap() {
+                            0x1D01 => {
+                                phone_link.send(CONTROL_SESSION_ID, csm(0x1D02, &[]), now);
+                                if !sent_auth_req {
+                                    sent_auth_req = true;
+                                    phone_link.send(CONTROL_SESSION_ID, csm(0xAA00, &[]), now);
+                                }
+                            }
+                            0xAA01 if !sent_auth_ok => {
+                                sent_auth_ok = true;
+                                phone_link.send(CONTROL_SESSION_ID, csm(0xAA05, &[]), now);
+                            }
+                            0x5200 => {
+                                phone_saw_5200 = true;
+                                if !sent_rgi_5201 {
+                                    sent_rgi_5201 = true;
+                                    phone_link.send(
+                                        CONTROL_SESSION_ID,
+                                        csm(0x5201, &[0, 6, 0, 0, 0, 16, 0, 5, 0, 1, 1]),
+                                        now,
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if phone_link.state() == LinkState::Normal && !sent_req_ident {
+                sent_req_ident = true;
+                phone_link.send(CONTROL_SESSION_ID, csm(0x1D00, &[]), now);
+            }
+            let out = phone_link.take_output();
+            if !out.is_empty() {
+                phone_sock.write_all(&out).unwrap();
+            }
+            if phone_saw_5200
+                && mock
+                    .semantic_in
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, k, d)| *k == 1 && message_id(d).ok() == Some(0x5201))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(phone_saw_5200, "phone never received 0x5200 over Wi-Fi iAPChannel");
+        let received = mock.semantic_in.lock().unwrap();
+        assert!(
+            received
+                .iter()
+                .any(|(g, k, d)| *g >= TUNNEL_GEN_BASE && *k == 1 && message_id(d).ok() == Some(0x5201)),
+            "hook never received 0x5201 RGI over Wi-Fi iAPChannel"
+        );
+    }
+}

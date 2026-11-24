@@ -20,6 +20,7 @@ const DEFAULT_LEASE_PATHS: &[&str] = &[
     "/var/dhcpd.leases",
     "/tmp/dhcpd.leases",
     "/dev/shmem/dhcpd.leases",
+    "/tmp/carplay_bt_wake",
 ];
 
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
@@ -143,6 +144,13 @@ impl UapWatcher {
             next_poll_ms: 0,
             initialized: false,
         }
+    }
+
+    /// Silently advance baseline while wireless CarPlay is actively streaming
+    /// so its own Wi-Fi packets never trigger DNS-SD multicast probes during
+    /// playback or immediately after session teardown.
+    pub fn refresh_baseline(&mut self, now_ms: u64) {
+        let _ = self.poll(now_ms);
     }
 
     /// Poll at most once every `POLL_INTERVAL_MS`. Returns `true` when new

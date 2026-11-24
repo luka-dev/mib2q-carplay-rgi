@@ -459,20 +459,23 @@ impl SiReceiverControl {
 impl ReceiverControl for SiReceiverControl {
     fn semantic(&mut self,generation:u32,kind:u8,data:&[u8])->io::Result<()> {
         let b=self.binding.as_ref().ok_or_else(||invalid("semantic input without admission"))?;
+        let tunnel = crate::receiver_control::is_tunnel_generation(generation);
         if generation==0||(kind!=0&&self.feature_link.unwrap_or(b.link)!=generation)||
-           b.draining||self.peer.as_ref().is_none_or(|p|p.key!=b.peer.key){return Err(invalid("stale semantic peer/link"));}
+           b.draining||(!tunnel && self.peer.as_ref().is_none_or(|p|p.key!=b.peer.key)){return Err(invalid("stale semantic peer/link"));}
         let s=self.snapshot(b)?;
         if s.app!=0||s.active_device!=b.device||s.child!=b.child{return Err(invalid("semantic child changed"));}
-        // A fresh authenticated Identify may reattach iAP2 to retained IP
-        // media. Never rewrite the immutable native child's SI birth link.
+        // A fresh authenticated Identify (or Wi-Fi iAPChannel tunnel after
+        // disableBluetooth) may reattach iAP2 to retained IP media. Never
+        // rewrite the immutable native child's SI birth link.
         self.receiver.semantic(b.link,kind,data)?;
         if kind==0 {self.feature_link=Some(generation);}
         Ok(())
     }
     fn semantic_outgoing(&mut self,generation:u32)->io::Result<Option<Vec<u8>>> {
         let b=self.binding.as_ref().ok_or_else(||invalid("semantic output without admission"))?;
+        let tunnel = crate::receiver_control::is_tunnel_generation(generation);
         if self.feature_link.unwrap_or(b.link)!=generation||b.draining||
-           self.peer.as_ref().is_none_or(|p|p.key!=b.peer.key){return Err(invalid("stale semantic output"));}
+           (!tunnel && self.peer.as_ref().is_none_or(|p|p.key!=b.peer.key)){return Err(invalid("stale semantic output"));}
         let s=self.snapshot(b)?;
         if s.app!=0||s.active_device!=b.device||s.child!=b.child{return Err(invalid("semantic output child changed"));}
         self.receiver.semantic_outgoing(b.link)
@@ -482,9 +485,10 @@ impl ReceiverControl for SiReceiverControl {
             .binding
             .as_ref()
             .ok_or_else(|| invalid("metadata without admission"))?;
+        let tunnel = crate::receiver_control::is_tunnel_generation(generation);
         if self.feature_link.unwrap_or(binding.link) != generation
             || binding.draining
-            || self.peer.as_ref().is_none_or(|p| p.key != binding.peer.key)
+            || (!tunnel && self.peer.as_ref().is_none_or(|p| p.key != binding.peer.key))
         {
             return Err(invalid("metadata from stale peer/generation"));
         }

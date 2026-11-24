@@ -22,6 +22,12 @@ const OP_NOW_PLAYING: u8 = 8;
 const OP_IAP2: u8 = 9;
 const OP_IAP2_POLL: u8 = 10;
 
+pub const TUNNEL_GEN_BASE: u32 = 0x4000_0000;
+
+pub fn is_tunnel_generation(generation: u32) -> bool {
+    (TUNNEL_GEN_BASE..0x8000_0000).contains(&generation)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiverPhase {
     Unknown,
@@ -491,6 +497,7 @@ impl<R: ReceiverControl> Drop for ReceiverLease<R> {
 enum Command {
     Start(u32),
     Reset,
+    TunnelClosed(u32),
     Peer(Option<PeerIdentity>),
     Identification(u32,Vec<u8>),
 }
@@ -505,6 +512,7 @@ pub struct ReceiverWorker {
     outgoing: Receiver<(u32,u32,Vec<u8>)>,
     delivery_epoch: Arc<AtomicU32>,
     wired_active: Arc<AtomicBool>,
+    media_active: Arc<AtomicBool>,
     results: Receiver<(u32, io::Result<String>)>,
     thread: Option<JoinHandle<()>>,
     phases: Receiver<(u32, ReceiverPhase)>,
@@ -521,6 +529,8 @@ impl ReceiverWorker {
         let delivery_epoch=Arc::new(AtomicU32::new(1));let worker_epoch=delivery_epoch.clone();
         let wired_active = Arc::new(AtomicBool::new(false));
         let worker_wired_active = wired_active.clone();
+        let media_active = Arc::new(AtomicBool::new(false));
+        let worker_media_active = media_active.clone();
         let (results, replies) = mpsc::channel();
         let (phase_tx, phases) = mpsc::channel();
         let (wired_tx, wired_releases) = mpsc::channel();
@@ -582,6 +592,11 @@ impl ReceiverWorker {
                 if polled.elapsed() >= HEARTBEAT_INTERVAL {
                     match lease.control.poll() {
                         Ok(phase) => {
+                            let is_active = matches!(
+                                phase,
+                                ReceiverPhase::Waiting | ReceiverPhase::Streaming
+                            );
+                            worker_media_active.store(is_active, Ordering::Release);
                             if matches!(phase, ReceiverPhase::Ended | ReceiverPhase::Restarted) {
                                 lease.active = None;
                                 semantic_ready=false;
@@ -645,17 +660,36 @@ impl ReceiverWorker {
                             }
                             identity
                         });
+                        if result.is_ok() {
+                            worker_media_active.store(true, Ordering::Release);
+                        }
                         let _ = results.send((generation, result));
                         worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
                     }
                     Command::Reset => {
-                        if worker_epoch.fetch_add(1,Ordering::AcqRel)==u32::MAX {break;}
-                        while semantic_rx.try_recv().is_ok(){}semantic_ready=false;identification=None;
-                        while metadata_rx.try_recv().is_ok() {}
+                        /* BT RFCOMM loss after disableBluetooth must NOT tear down a live
+                         * Wi-Fi iAPChannel semantic session on TUNNEL_GEN_BASE. */
+                        let keep_tunnel = identification
+                            .as_ref()
+                            .is_some_and(|(g, _)| is_tunnel_generation(*g));
+                        if !keep_tunnel {
+                            if worker_epoch.fetch_add(1,Ordering::AcqRel)==u32::MAX {break;}
+                            while semantic_rx.try_recv().is_ok(){}semantic_ready=false;identification=None;
+                            while metadata_rx.try_recv().is_ok() {}
+                        }
                         current = None;
                         previous = None;
                         lease.reset();
                         worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
+                    }
+                    Command::TunnelClosed(gen_id) => {
+                        if identification.as_ref().is_some_and(|(g, _)| *g == gen_id) {
+                            if worker_epoch.fetch_add(1,Ordering::AcqRel)==u32::MAX {break;}
+                            while semantic_rx.try_recv().is_ok(){}
+                            semantic_ready = false;
+                            identification = None;
+                            while metadata_rx.try_recv().is_ok() {}
+                        }
                     }
                 }
             }
@@ -667,6 +701,7 @@ impl ReceiverWorker {
             outgoing,
             delivery_epoch,
             wired_active,
+            media_active,
             results: replies,
             thread: Some(thread),
             phases,
@@ -704,6 +739,16 @@ impl ReceiverWorker {
         self.commands
             .send(Command::Reset)
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "receiver worker stopped"))
+    }
+
+    pub fn tunnel_closed(&self, generation: u32) -> io::Result<()> {
+        self.commands
+            .send(Command::TunnelClosed(generation))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "receiver worker stopped"))
+    }
+
+    pub fn is_media_active(&self) -> bool {
+        self.media_active.load(Ordering::Acquire)
     }
 
     pub fn set_peer(&self, peer: Option<PeerIdentity>) -> io::Result<()> {
@@ -793,6 +838,7 @@ mod tests {
         let (_,results)=mpsc::channel();let (_,phases)=mpsc::channel();let (_,wired_releases)=mpsc::channel();let (_,manual_connects)=mpsc::channel();
         let worker=ReceiverWorker{commands,metadata,semantic,outgoing,
             delivery_epoch:Arc::new(AtomicU32::new(3)),wired_active:Arc::new(AtomicBool::new(false)),
+            media_active:Arc::new(AtomicBool::new(false)),
             results,phases,wired_releases,manual_connects,thread:None};
         tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
         assert_eq!(worker.try_outgoing(),Some((7,vec![2])));

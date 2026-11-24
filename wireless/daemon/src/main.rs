@@ -9,7 +9,8 @@ use mhi2q_wireless_daemon::si_control::ConfiguredReceiverControl;
 #[cfg(target_os = "nto")]
 use mhi2q_wireless_daemon::wifi_ie;
 use mhi2q_wireless_daemon::{
-    control::Config, receiver_control::ReceiverWorker, serve_stream_with_receiver,
+    control::Config, iap_tunnel::TUNNEL_ADDR, receiver_control::ReceiverWorker,
+    serve_stream_with_receiver_and_tunnel,
 };
 use std::net::TcpListener;
 #[cfg(target_os = "nto")]
@@ -70,6 +71,17 @@ fn main() -> std::io::Result<()> {
     // daemon owns the port, startup fails without leaving a fresh Wi-Fi IE.
     let listener = TcpListener::bind("127.0.0.1:57342")?;
     eprintln!("[bridge] listening on 127.0.0.1:57342");
+    let tunnel_listener = match TcpListener::bind(TUNNEL_ADDR) {
+        Ok(l) => {
+            let _ = l.set_nonblocking(true);
+            eprintln!("[iap-tunnel] listening on {TUNNEL_ADDR}");
+            Some(l)
+        }
+        Err(error) => {
+            eprintln!("[iap-tunnel] bind {TUNNEL_ADDR} failed (continuing without Wi-Fi iAPChannel): {error}");
+            None
+        }
+    };
     for accepted in listener.incoming() {
         let mut stream = match accepted {
             Ok(stream) => stream,
@@ -121,20 +133,22 @@ fn main() -> std::io::Result<()> {
         #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
         let auth_factory = || mhi2q_wireless_daemon::native_api_mfi::NativeApiMfi;
         #[cfg(target_os = "nto")]
-        let result = serve_stream_with_receiver(
+        let result = serve_stream_with_receiver_and_tunnel(
             &mut stream,
             || start.elapsed().as_millis() as u64,
             &config,
             auth_factory,
             &receiver,
+            tunnel_listener.as_ref(),
         );
         #[cfg(not(target_os = "nto"))]
-        let result = serve_stream_with_receiver(
+        let result = serve_stream_with_receiver_and_tunnel(
             &mut stream,
             || start.elapsed().as_millis() as u64,
             &config,
             || UnavailableAuth,
             &receiver,
+            tunnel_listener.as_ref(),
         );
         let reset_err = receiver.reset().err();
         let peer_err = receiver.set_peer(None).err();

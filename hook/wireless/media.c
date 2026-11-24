@@ -5,7 +5,9 @@
 #include "stock210_abi.h"
 #include "audio_stream.h"
 #include "mainhigh_control.h"
+#include "iap_channel.h"
 #include "../audio/buffered_wireless.h"
+#include <strings.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -26,6 +28,7 @@ enum { S_EVENT_CLIENT=704, S_MAIN=720, S_ALT=2896, S_SCREEN=5140,
 struct media_stream {
     int active, type, wire_type;
     uint64_t id, generation, send_nonce, receive_nonce, audio_format;
+    unsigned audio_latency_ms;
     int failed;
     uint8_t read_key[32], write_key[32];
     uint16_t send_sequence;
@@ -84,6 +87,7 @@ static struct {
     const uint8_t *(*bytes)(const void *);
     long (*length)(const void *);
     int (*body_length)(void *, size_t);
+    int (*str_cstr)(const void *, char *, long, unsigned);
     int ready;
 } cf;
 static pthread_once_t cf_once = PTHREAD_ONCE_INIT;
@@ -99,6 +103,7 @@ static void resolve_cf(void)
     RESOLVE(serialize,"CFPropertyListCreateData"); RESOLVE(bytes,"CFDataGetBytePtr");
     RESOLVE(length,"CFDataGetLength"); RESOLVE(body_length,"HTTPMessageSetBodyLength");
 #undef RESOLVE
+    *(void **)(&cf.str_cstr)=dlsym(RTLD_NEXT,"CFStringGetCString");
     cf.ready=1;
 }
 static void *key(const char *s) { return cf.string(NULL,s,0x08000100); }
@@ -194,6 +199,18 @@ uint64_t cp_media_audio_format(void *jitter)
     pthread_mutex_unlock(&media_lock);
     return format;
 }
+unsigned cp_media_audio_latency(void *jitter)
+{
+    unsigned latency=0;
+    unsigned i,j;
+    pthread_mutex_lock(&media_lock);
+    for(i=0;i<SESSIONS;++i)if(sessions[i].owner)for(j=0;j<2;++j)
+        if(sessions[i].streams[j].active &&
+           (uint8_t *)sessions[i].session+(j?S_ALT:S_MAIN)+32==(uint8_t *)jitter)
+            latency=sessions[i].streams[j].audio_latency_ms;
+    pthread_mutex_unlock(&media_lock);
+    return latency;
+}
 static int slot_for(int type) {
 #ifdef MHI2Q_WIRELESS_ALT
     if(type==111 && cp_media_alt_available())return 3;
@@ -271,11 +288,32 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
             if(err)goto exit;
             continue;
         }
+        if(!err && type==CP_IAP_STREAM_TYPE){
+            /* DataStream type 130 (iAPChannel): validate UUID + derive output key
+             * from "DataStream-Salt<seed>" just like LIVI iapTunnel.ts. */
+            void *uobj=get(desc,"clientTypeUUID");
+            char ubuf[64]={0};
+            int seed_err=0;
+            uint64_t seed=(uint64_t)number(desc,"seed",&seed_err);
+            if(!cf.str_cstr || !uobj || !cf.str_cstr(uobj,ubuf,(long)sizeof(ubuf),0x08000100) ||
+               strcasecmp(ubuf,CP_IAP_DATASTREAM_UUID)!=0 || seed_err){
+                err=kUnsupportedErr;goto exit;
+            }
+            char salt[64];
+            uint8_t iap_key[32];
+            snprintf(salt,sizeof(salt),"DataStream-Salt%llu",(unsigned long long)seed);
+            err=cp_pair_derive(pair,salt,"DataStream-Output-Encryption-Key",iap_key);
+            if(!err)err=cp_iap_channel_stage(session,iap_key,seed);
+            erase(iap_key,sizeof(iap_key));
+            if(err)goto exit;
+            continue;
+        }
         if(err || slot<0){err=kUnsupportedErr;goto exit;}
         struct media_stream *s=&pending.streams[slot];
         if(s->active || pending.used_count==HISTORY){err=kStateErr;goto exit;}
         uint64_t id=(uint64_t)number(desc,"streamConnectionID",&err);
         uint64_t format=0;
+        unsigned audio_latency=0;
         if(err || !id){err=kParamErr;goto exit;}
         for(j=0;j<pending.used_count;++j)if(pending.used[j]==id){err=kStateErr;goto exit;}
         if(type!=110 && type!=111){
@@ -290,9 +328,23 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
              * never calls/PCM or buffered103. */
             if(type==102) supported&=CP_AUDIO_AAC;
             if(err || !format || (format&(format-1)) || !(format&supported)) {err=kUnsupportedErr;goto exit;}
+            if(type==102) {
+                /* Wireless MainHigh AAC-LC is burst-delivered (LIVI cpStack.ts:
+                 * audioLatencyMs=1000). Honour phone's audioLatencyMs [250..1000]
+                 * instead of stock libairplay's 50ms wired floor. */
+                int lat_err=0;
+                int64_t req_lat=number(desc,"audioLatencyMs",&lat_err);
+                if(!lat_err && req_lat>0) {
+                    if(req_lat<250) req_lat=250;
+                    if(req_lat>1000) req_lat=1000;
+                    audio_latency=(unsigned)req_lat;
+                } else {
+                    audio_latency=600u;
+                }
+            }
         }
         memset(s,0,sizeof(*s));s->wire_type=type;s->type=type==102?100:type;
-        s->id=id;s->active=1;s->audio_format=format;
+        s->id=id;s->active=1;s->audio_format=format;s->audio_latency_ms=audio_latency;
         err=derive_stream(pair,s);if(err)goto exit;
         if(media_generation==UINT64_MAX){err=kStateErr;goto exit;}
         s->generation=++media_generation;

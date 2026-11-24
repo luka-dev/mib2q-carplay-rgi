@@ -3,7 +3,7 @@
 #include "audio_queue.h"
 #include <stdlib.h>
 #include <string.h>
-#define AU_COUNT 64u
+#define AU_COUNT 128u
 #define RAMP_FRAMES 64u /* ~1.3 ms @ 48 kHz micro-fade on jitter silence */
 struct au { uint32_t timestamp; unsigned length; uint8_t data[CP_AUDIO_AU_MAX]; };
 struct cp_audio_queue {
@@ -30,7 +30,9 @@ cp_audio_queue *cp_audio_queue_create(uint64_t format,unsigned latency_ms)
     q->codec=cp_audio_codec_create(format,0);
     if (!q->codec) goto failed;
     for (unsigned i=0;i<AU_COUNT;++i) q->order[i]=(uint8_t)i;
-    q->latency_ms=latency_ms>300?300:latency_ms;
+    /* Wireless MainHigh AAC-LC (type 102) arrives in bursts with audioLatencyMs=1000;
+     * allow up to 1200 ms buffering (128 slots = ~2.97 s @ 44.1 kHz). */
+    q->latency_ms=latency_ms>1200?1200:latency_ms;
     return q;
 failed:
     cp_audio_queue_destroy(q); return NULL;

@@ -2,6 +2,7 @@
 #include "pairing.h"
 #include "stock210_abi.h"
 #include "media.h"
+#include "iap_channel.h"
 #include "advertisement.h"
 #include "peer_health.h"
 #include <sys/socket.h>
@@ -345,6 +346,7 @@ static void wireless_shutdown(void)
 {
     size_t i;
     int active = 0;
+    cp_iap_channel_shutdown();
     pthread_mutex_lock(&lock);
     enabled = 0;
     for (i = 0; i < CONNECTIONS; ++i) if (connections[i].http) {
@@ -375,13 +377,26 @@ static void wireless_setup(hook_setup_ctx_t *setup)
     pthread_mutex_unlock(&lock);
 }
 
+static void wireless_setup_response(hook_setup_ctx_t *setup)
+{
+    cp_media_setup_response(setup);
+    cp_iap_channel_on_setup_response(setup);
+}
+
+static void wireless_teardown_request(void *session, void *request, int reason)
+{
+    cp_iap_channel_teardown(session, request);
+    cp_media_teardown_request(session, request, reason);
+}
+
 const hook_module_def_t wireless_module_def = {
     .name = "wireless", .priority = HOOK_PRIORITY_FIRST,
     .on_init = wireless_init, .on_shutdown = wireless_shutdown,
     .airplay = { .on_setup_request = wireless_setup,
                  .on_server_info_final = cp_advertisement_info,
-                 .on_setup_response = cp_media_setup_response,
-                 .on_teardown = cp_media_teardown_request,
+                 .on_setup_response = wireless_setup_response,
+                 .on_control = cp_iap_channel_on_control,
+                 .on_teardown = wireless_teardown_request,
                  .on_teardown_final = cp_media_teardown },
     .http = { .on_open = wireless_open, .on_close = wireless_close,
               .on_close_final = cp_media_forget,

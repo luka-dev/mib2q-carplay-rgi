@@ -6,6 +6,7 @@ pub mod control;
 mod device_name;
 mod factory_identity;
 mod file_transfer;
+pub mod iap_tunnel;
 pub mod mfi;
 #[cfg(feature = "native-api-lab")]
 #[path = "../probes/native_api_mfi.rs"]
@@ -329,8 +330,9 @@ struct StartAction {
     synthetic_connect: Option<(u32, String)>,
 }
 
-fn complete_receiver_starts(
+fn complete_receiver_starts<A: control::AuthProvider>(
     link: &mut BridgeLink,
+    tunnel: &mut iap_tunnel::TunnelServer<A>,
     receiver: &receiver_control::ReceiverWorker,
     pending: &mut VecDeque<(u32, Vec<u8>)>,
     now_ms: u64,
@@ -338,6 +340,9 @@ fn complete_receiver_starts(
     lost_link: &mut recovery::LostLinkRecovery,
 ) -> io::Result<StartAction> {
     while let Some((generation,frame))=receiver.try_outgoing() {
+        if tunnel.send_control(generation, frame.clone(), now_ms) {
+            continue;
+        }
         if link.generation()==Some(generation) && link.is_normal() { link.send_control(frame,now_ms)?; }
     }
     while let Some(frame)=link.next_file() {
@@ -413,6 +418,7 @@ fn complete_receiver_starts(
 #[allow(clippy::too_many_arguments)]
 fn step_control<A: control::AuthProvider>(
     link: &mut BridgeLink,
+    tunnel: &mut iap_tunnel::TunnelServer<A>,
     machine: &mut Option<control::ControlMachine<A>>,
     csm_reader: &mut control::CsmReader,
     current_peer: &mut Option<receiver_control::PeerIdentity>,
@@ -447,6 +453,7 @@ fn step_control<A: control::AuthProvider>(
     schedule_receiver_starts(link, receiver, pending_starts, replies)?;
     let action = complete_receiver_starts(
         link,
+        tunnel,
         receiver,
         pending_starts,
         now_ms,
@@ -721,11 +728,23 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
     stream: &mut S,
     time_ms: impl Fn() -> u64,
     config: &control::Config,
+    auth_factory: impl FnMut() -> A,
+    receiver: &receiver_control::ReceiverWorker,
+) -> io::Result<()> {
+    serve_stream_with_receiver_and_tunnel(stream, time_ms, config, auth_factory, receiver, None)
+}
+
+pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthProvider>(
+    stream: &mut S,
+    time_ms: impl Fn() -> u64,
+    config: &control::Config,
     mut auth_factory: impl FnMut() -> A,
     receiver: &receiver_control::ReceiverWorker,
+    tunnel_listener: Option<&std::net::TcpListener>,
 ) -> io::Result<()> {
     let mut decoder = FrameDecoder::default();
     let mut link = BridgeLink::default();
+    let mut tunnel = iap_tunnel::TunnelServer::<A>::default();
     let mut machine: Option<control::ControlMachine<A>> = None;
     let mut current_peer = None;
     let mut csm_reader = control::CsmReader::default();
@@ -802,6 +821,7 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                     }
                     step_control(
                         &mut link,
+                        &mut tunnel,
                         &mut machine,
                         &mut csm_reader,
                         &mut current_peer,
@@ -827,9 +847,11 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
             }
         }
         let now_ms = time_ms();
+        tunnel.poll(tunnel_listener, now_ms, config, &mut auth_factory, receiver);
         link.advance(now_ms);
         step_control(
             &mut link,
+            &mut tunnel,
             &mut machine,
             &mut csm_reader,
             &mut current_peer,
@@ -845,6 +867,7 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
             &mut connector,
         )?;
         let wired_active = receiver.is_wired_active();
+        let media_active = receiver.is_media_active();
         while let Some((generation, phase)) = receiver.try_phase() {
             if phase == receiver_control::ReceiverPhase::Streaming {
                 if let Some(peer) = current_peer.as_ref().or_else(|| lost_link.peer()) {
@@ -933,8 +956,9 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                 #[cfg(target_os = "nto")]
                 connector.reset();
             }
-            if wired_active {
+            if wired_active || media_active {
                 lost_link.cancel_probe();
+                uap_watcher.refresh_baseline(now_ms);
                 #[cfg(target_os = "nto")]
                 connector.reset();
             } else if uap_watcher.poll(now_ms) {
@@ -1020,7 +1044,7 @@ pub fn serve_stream_with_receiver<S: Read + Write, A: control::AuthProvider>(
                 {
                     connector.probe(config.clone(), peer.key.clone(), generation);
                 }
-            } else if !wired_active {
+            } else if !wired_active && !media_active {
                 if let Some((generation, peers)) = lost_link.probe_due_peers(now_ms) {
                     let keys: Vec<String> = peers.into_iter().map(|p| p.key).collect();
                     eprintln!(
@@ -1074,8 +1098,9 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(1);
         let mut recovery = recovery::Recovery::default();
         let mut lost_link = recovery::LostLinkRecovery::default();
+        let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
         loop {
-            match complete_receiver_starts(&mut link, &receiver, &mut pending, 0, &mut recovery, &mut lost_link) {
+            match complete_receiver_starts(&mut link, &mut tunnel, &receiver, &mut pending, 0, &mut recovery, &mut lost_link) {
                 Ok(action) if !action.rfcomm_started && action.synthetic_connect.is_none() && pending.is_empty() => break,
                 Ok(action) if !action.rfcomm_started && action.synthetic_connect.is_none() && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(1))

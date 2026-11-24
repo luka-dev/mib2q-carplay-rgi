@@ -10,6 +10,17 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 class WirelessHookContract(unittest.TestCase):
+    def test_iap_channel_parser(self):
+        with tempfile.TemporaryDirectory(prefix="iap-channel-") as directory:
+            binary = Path(directory) / "iap_channel_test"
+            command = [os.environ.get("CC", "cc"), "-std=c99", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                       "-DCP_IAP_CHANNEL_PARSER_ONLY=1", "-DENABLE_LOGGING=0",
+                       "-fsanitize=address,undefined",
+                       "hook/wireless/iap_channel.c", "tests/iap_channel_test.c",
+                       "-o", str(binary)]
+            subprocess.run(command, cwd=ROOT, check=True)
+            subprocess.run([str(binary)], cwd=ROOT, check=True, timeout=20)
+
     def test_mainhigh_control_engine(self):
         with tempfile.TemporaryDirectory(prefix="mainhigh-ctrl-") as directory:
             binary = Path(directory) / "mainhigh_control_test"
@@ -40,7 +51,7 @@ class WirelessHookContract(unittest.TestCase):
                        "-DENABLE_LOGGING=0", "-fsanitize=address,undefined",
                        "tests/wireless_owner_setup_test.c", "tests/wireless_media_contract_test.c",
                        "tests/wireless_altscreen_policy_test.c", "hook/altscreen/altscreen_av.c",
-                       "hook/wireless/mainhigh_control.c",
+                       "hook/wireless/mainhigh_control.c", "hook/wireless/iap_channel.c",
                        *flags, "-o", str(binary)]
             if paired_alt:
                 command.insert(1,"-DMHI2Q_WIRELESS_ALT=1")
