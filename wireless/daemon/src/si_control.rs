@@ -291,7 +291,11 @@ impl Client {
 struct Binding {
     peer: PeerIdentity,
     epoch: u64,
+    /// Monotonic SI-side link ID for this daemon epoch (never poisoned by high
+    /// synthetic recovery generations when RFCOMM reconnects with low IDs).
     link: u32,
+    /// Caller-side generation (RFCOMM or synthetic) for stop/identity validation.
+    caller_link: u32,
     session: u32,
     device: u32,
     child: u32,
@@ -315,6 +319,7 @@ pub struct SiReceiverControl {
     peer: Option<PeerIdentity>,
     binding: Option<Binding>,
     feature_link: Option<u32>,
+    next_si_link: u32,
     startup_wait: Duration,
     /// SI epoch the unbound wired-release watch last greeted.
     watch_epoch: Option<u64>,
@@ -328,6 +333,7 @@ impl SiReceiverControl {
             peer: None,
             binding: None,
             feature_link: None,
+            next_si_link: 0,
             startup_wait: startup_wait(std::env::var("MHI2Q_CP_SI_STARTUP_WAIT_MS").ok().as_deref())?,
             watch_epoch: None,
             watch_failed: false,
@@ -381,10 +387,15 @@ impl SiReceiverControl {
         Ok(state)
     }
     fn begin(&mut self, generation: u32, peer: PeerIdentity) -> io::Result<()> {
-        let hello = self.client.call(HELLO, 0, generation, 0, &peer)?;
+        let si_link = self
+            .next_si_link
+            .checked_add(1)
+            .ok_or_else(|| invalid("SI link sequence exhausted"))?;
+        self.next_si_link = si_link;
+        let hello = self.client.call(HELLO, 0, si_link, 0, &peer)?;
         let present = self
             .client
-            .call(UPSERT, hello.epoch, generation, hello.session, &peer)?;
+            .call(UPSERT, hello.epoch, si_link, hello.session, &peer)?;
         let existing = if present.app == 0 && present.active_device == present.device {
             present.session
         } else {
@@ -392,14 +403,15 @@ impl SiReceiverControl {
         };
         let started = self
             .client
-            .call(ACTIVATE, hello.epoch, generation, existing, &peer)?;
+            .call(ACTIVATE, hello.epoch, si_link, existing, &peer)?;
         if started.device == 0 || started.session == 0 {
             return Err(invalid("SI returned an empty admission"));
         }
         let mut binding = Binding {
             peer,
             epoch: hello.epoch,
-            link: generation,
+            link: si_link,
+            caller_link: generation,
             session: started.session,
             device: started.device,
             child: 0,
@@ -425,7 +437,7 @@ impl SiReceiverControl {
                 binding.child = state.child;
                 self.receiver.bind_child(state.child);
                 self.binding = Some(binding.clone());
-                match self.receiver.start(generation) {
+                match self.receiver.start(si_link) {
                     Ok(()) => {
                         // The phone's pre-media grace starts at receiver
                         // READY, not at SI admission before native startup.
@@ -460,7 +472,7 @@ impl ReceiverControl for SiReceiverControl {
     fn semantic(&mut self,generation:u32,kind:u8,data:&[u8])->io::Result<()> {
         let b=self.binding.as_ref().ok_or_else(||invalid("semantic input without admission"))?;
         let tunnel = crate::receiver_control::is_tunnel_generation(generation);
-        if generation==0||(kind!=0&&self.feature_link.unwrap_or(b.link)!=generation)||
+        if generation==0||(kind!=0&&self.feature_link.unwrap_or(b.caller_link)!=generation)||
            b.draining||(!tunnel && self.peer.as_ref().is_none_or(|p|p.key!=b.peer.key)){return Err(invalid("stale semantic peer/link"));}
         let s=self.snapshot(b)?;
         if s.app!=0||s.active_device!=b.device||s.child!=b.child{return Err(invalid("semantic child changed"));}
@@ -474,7 +486,7 @@ impl ReceiverControl for SiReceiverControl {
     fn semantic_outgoing(&mut self,generation:u32)->io::Result<Option<Vec<u8>>> {
         let b=self.binding.as_ref().ok_or_else(||invalid("semantic output without admission"))?;
         let tunnel = crate::receiver_control::is_tunnel_generation(generation);
-        if self.feature_link.unwrap_or(b.link)!=generation||b.draining||
+        if self.feature_link.unwrap_or(b.caller_link)!=generation||b.draining||
            (!tunnel && self.peer.as_ref().is_none_or(|p|p.key!=b.peer.key)){return Err(invalid("stale semantic output"));}
         let s=self.snapshot(b)?;
         if s.app!=0||s.active_device!=b.device||s.child!=b.child{return Err(invalid("semantic output child changed"));}
@@ -486,7 +498,7 @@ impl ReceiverControl for SiReceiverControl {
             .as_ref()
             .ok_or_else(|| invalid("metadata without admission"))?;
         let tunnel = crate::receiver_control::is_tunnel_generation(generation);
-        if self.feature_link.unwrap_or(binding.link) != generation
+        if self.feature_link.unwrap_or(binding.caller_link) != generation
             || binding.draining
             || (!tunnel && self.peer.as_ref().is_none_or(|p| p.key != binding.peer.key))
         {
@@ -538,7 +550,7 @@ impl ReceiverControl for SiReceiverControl {
         let Some(binding) = self.binding.clone() else {
             return Ok(());
         };
-        if generation != binding.link {
+        if generation != binding.caller_link {
             return Err(invalid("wrong SI receiver generation"));
         }
         let state = self.snapshot(&binding)?;
@@ -585,7 +597,7 @@ impl ReceiverControl for SiReceiverControl {
         // SI/DIO retain ownership; 3 is SERVICE_STARTED, 5 is INITIALIZED
         // while its native media notification may still be queued.
         if matches!(state.state, 3 | 5) {
-            match self.receiver.stop(generation) {
+            match self.receiver.stop(binding.link) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     // The receiver, rather than SI INITIALIZED alone, confirms
                     // an active native media session that must survive BT loss.
@@ -627,10 +639,10 @@ impl ReceiverControl for SiReceiverControl {
             .binding
             .as_ref()
             .ok_or_else(|| invalid("SI receiver is not admitted"))?;
-        if binding.link != generation {
+        if binding.caller_link != generation {
             return Err(invalid("wrong receiver generation"));
         }
-        let identity = self.receiver.pairing_identity(generation)?;
+        let identity = self.receiver.pairing_identity(binding.link)?;
         let state = self.snapshot(binding)?;
         if state.app != 0 || state.active_device != binding.device || state.child != binding.child {
             return Err(invalid("SI receiver changed before StartSession"));
@@ -915,7 +927,7 @@ mod tests {
         });
         let peer=PeerIdentity::from_sdk_address([6,5,4,3,2,1]);let mut c=SiReceiverControl::new(&path,5000).unwrap();
         c.receiver.test_endpoint(address);c.receiver.bind_si(42,19);c.peer=Some(peer.clone());
-        c.binding=Some(Binding{peer,epoch:42,link:8,session:19,device:101,child:200,draining:false,ready_at:Instant::now()});
+        c.binding=Some(Binding{peer,epoch:42,link:8,caller_link:8,session:19,device:101,child:200,draining:false,ready_at:Instant::now()});
         assert!(c.semantic(9,1,b"@@\0\x06\x52\x01").is_err());
         c.semantic(9,0,b"@@\0\x06\x1d\x01").unwrap();
         c.semantic(9,1,b"@@\0\x06\x52\x01").unwrap();
@@ -995,6 +1007,7 @@ mod tests {
             peer,
             epoch: 42,
             link: 8,
+            caller_link: 8,
             session: 19,
             device: 101,
             child: 200,
@@ -1049,6 +1062,7 @@ mod tests {
             peer: PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]),
             epoch: 42,
             link: 8,
+            caller_link: 8,
             session: 19,
             device: 101,
             child: 200,
@@ -1125,6 +1139,7 @@ mod tests {
             peer: PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]),
             epoch: 42,
             link: 8,
+            caller_link: 8,
             session: 19,
             device: 101,
             child: 200,
@@ -1153,6 +1168,7 @@ mod tests {
             peer: peer.clone(),
             epoch: 42,
             link: 8,
+            caller_link: 8,
             session: 19,
             device: 101,
             child: 200,
@@ -1404,6 +1420,7 @@ mod tests {
             peer: PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]),
             epoch: 42,
             link: 8,
+            caller_link: 8,
             session: 19,
             device: 101,
             child: 200,
@@ -1459,6 +1476,7 @@ mod tests {
             peer: PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]),
             epoch: 42,
             link: 8,
+            caller_link: 8,
             session: 19,
             device: 101,
             child: 200,
@@ -1470,6 +1488,85 @@ mod tests {
         c.stop(8).unwrap();
         assert!(c.binding.is_none());
         si.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn synthetic_high_generation_never_poisons_subsequent_rfcomm_si_link() {
+        use std::net::{SocketAddr, TcpListener};
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!("si-monotonic-link-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let unix = UnixListener::bind(&path).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let SocketAddr::V4(address) = tcp.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let si = std::thread::spawn(move || {
+            let mut max_seen_link = 0u32;
+            let mut seen_links = Vec::new();
+            // 1) Synthetic 0x8000_0001: HELLO, UPSERT, ACTIVATE (returns SI_BUSY=3 -> stops)
+            // 2) RFCOMM 1: HELLO, UPSERT, ACTIVATE (succeeds), SNAPSHOT (child ready)
+            for (op, result, child, session) in [
+                (HELLO, 0u32, 0u32, 0u32),
+                (UPSERT, 0, 0, 0),
+                (ACTIVATE, 3, 0, 0),
+                (HELLO, 0, 0, 0),
+                (UPSERT, 0, 0, 0),
+                (ACTIVATE, 0, 0, 21),
+                (SNAPSHOT, 0, 305, 21),
+            ] {
+                let (mut stream, _) = unix.accept().unwrap();
+                let mut req = [0; SIZE];
+                stream.read_exact(&mut req).unwrap();
+                assert_eq!(req[5], op);
+                let req_link = word(&req, 28);
+                if op == UPSERT {
+                    // Mimic si_controller.c:351: reject any lower link within same daemon epoch!
+                    assert!(
+                        req_link >= max_seen_link,
+                        "SI_STALE poison: req_link={req_link} < max_seen_link={max_seen_link}"
+                    );
+                    max_seen_link = req_link;
+                    seen_links.push(req_link);
+                }
+                let mut rep = [0; SIZE];
+                rep[..4].copy_from_slice(b"SIR2");
+                rep[4] = 2;
+                rep[5] = op;
+                put(&mut rep, 8, SIZE as u32);
+                put(&mut rep, 12, word(&req, 12));
+                rep[16..24].copy_from_slice(&77u64.to_le_bytes());
+                put(&mut rep, 32, result);
+                put(&mut rep, 36, 101);
+                put(&mut rep, 40, session);
+                put(&mut rep, 44, if session != 0 { 0 } else { u32::MAX });
+                put(&mut rep, 48, 5);
+                put(&mut rep, 52, if session != 0 { 101 } else { 0 });
+                put(&mut rep, 56, child);
+                stream.write_all(&rep).unwrap();
+            }
+            assert_eq!(seen_links, vec![1, 2]);
+        });
+        let media = std::thread::spawn(move || {
+            let (mut stream, _) = tcp.accept().unwrap();
+            let mut req = [0; 32];
+            stream.read_exact(&mut req).unwrap();
+            assert_eq!(req[5], 1);
+            assert_eq!(word(&req, 8), 2);
+            stream.write_all(b"CPRA\x02\0\0\0").unwrap();
+        });
+        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
+        c.receiver.test_endpoint(address);
+        c.set_peer(Some(PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]))).unwrap();
+        // Synthetic high generation fails ACTIVATE after UPSERT:
+        assert!(c.start(0x8000_0001).is_err());
+        // Subsequent genuine RFCOMM gen=1 must get strictly higher SI link (2 > 1) and succeed!
+        c.start(1).unwrap();
+        assert_eq!(c.binding.as_ref().unwrap().link, 2);
+        assert_eq!(c.binding.as_ref().unwrap().caller_link, 1);
+        si.join().unwrap();
+        media.join().unwrap();
         std::fs::remove_file(path).unwrap();
     }
 }

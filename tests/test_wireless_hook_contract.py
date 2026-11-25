@@ -21,6 +21,17 @@ class WirelessHookContract(unittest.TestCase):
             subprocess.run(command, cwd=ROOT, check=True)
             subprocess.run([str(binary)], cwd=ROOT, check=True, timeout=20)
 
+    def test_iap_channel_runtime(self):
+        with tempfile.TemporaryDirectory(prefix="iap-runtime-") as directory:
+            binary = Path(directory) / "iap_channel_runtime_test"
+            command = [os.environ.get("CC", "cc"), "-std=c99", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                       "-pthread", "-DENABLE_LOGGING=0", "-DCP_IAP_DAEMON_PORT=57394u",
+                       "-fsanitize=address,undefined",
+                       "hook/wireless/iap_channel.c", "tests/iap_channel_runtime_test.c",
+                       "-ldl", "-rdynamic", "-o", str(binary)]
+            subprocess.run(command, cwd=ROOT, check=True)
+            subprocess.run([str(binary)], cwd=ROOT, check=True, timeout=20)
+
     def test_mainhigh_control_engine(self):
         with tempfile.TemporaryDirectory(prefix="mainhigh-ctrl-") as directory:
             binary = Path(directory) / "mainhigh_control_test"

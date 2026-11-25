@@ -3,14 +3,16 @@
 #include "audio_queue.h"
 #include <stdlib.h>
 #include <string.h>
-#define AU_COUNT 128u
+#define AU_COUNT 192u /* ~4.46 s @ 44.1 kHz / ~4.09 s @ 48 kHz; fits uint8_t order[] */
 #define RAMP_FRAMES 64u /* ~1.3 ms @ 48 kHz micro-fade on jitter silence */
+#define CONSEC_LATE_RESET_LIMIT 16u
 struct au { uint32_t timestamp; unsigned length; uint8_t data[CP_AUDIO_AU_MAX]; };
 struct cp_audio_queue {
     cp_audio_codec *codec;
     cp_audio_geometry geometry;
     unsigned count, latency_ms, started, have_input, empty_frames;
-    unsigned fade_in;
+    unsigned fade_in, consec_late_drops;
+    struct cp_audio_queue_stats stats;
     int16_t last_sample[2];
     uint64_t deadline;
     uint32_t cursor, input_end;
@@ -43,9 +45,15 @@ void cp_audio_queue_reset(cp_audio_queue *q)
 {
     if (!q) return;
     q->count=q->started=q->have_input=q->empty_frames=q->pcm_frames=q->pcm_offset=0;
-    q->fade_in=0; q->last_sample[0]=0; q->last_sample[1]=0;
+    q->fade_in=0; q->consec_late_drops=0; q->last_sample[0]=0; q->last_sample[1]=0;
     q->deadline=0;
     cp_audio_codec_reset(q->codec);
+}
+void cp_audio_queue_get_stats(const cp_audio_queue *q, struct cp_audio_queue_stats *out)
+{
+    if (!out) return;
+    if (!q) { memset(out, 0, sizeof(*out)); return; }
+    *out = q->stats;
 }
 static void pop(cp_audio_queue *q)
 {
@@ -59,13 +67,38 @@ int cp_audio_queue_put(cp_audio_queue *q,uint32_t timestamp,const void *au,
 {
     unsigned i;
     if (!q || !au || !length || length>CP_AUDIO_AU_MAX) return -1;
-    if (q->started && distance(timestamp+q->geometry.frames,q->cursor)<=0) return 0;
-    if (q->have_input && distance(timestamp+q->geometry.frames,q->input_end)<=0) return 0;
+    if (q->started && distance(timestamp+q->geometry.frames,q->cursor)<=0) {
+        q->stats.late_drops++;
+        if (!q->count && q->pcm_offset>=q->pcm_frames) {
+            if (++q->consec_late_drops >= CONSEC_LATE_RESET_LIMIT) {
+                /* Escape hatch: anchor drifted permanently ahead of sender; re-lock. */
+                q->stats.resets++;
+                cp_audio_queue_reset(q);
+            } else {
+                return 0;
+            }
+        } else {
+            return 0;
+        }
+    }
+    if (q->have_input && distance(timestamp+q->geometry.frames,q->input_end)<=0) {
+        q->stats.late_drops++;
+        return 0;
+    }
+    q->consec_late_drops=0;
     for (i=0;i<q->count;++i) if (q->au[q->order[i]].timestamp==timestamp) return 0;
-    /* A bounded discontinuity/overflow recovery clears codec history too.
-     * Never retain seconds of old audio while accepting newer AUs. */
-    if (q->count==AU_COUNT || ((q->started || q->have_input) &&
-        distance(timestamp,q->cursor)>(int32_t)(2*q->geometry.rate))) cp_audio_queue_reset(q);
+    /* Forward lead window scales with latency_ms (+2000 ms burst headroom) so
+     * MainHigh audioLatencyMs=1000 bursts never wipe the queue at 2.0 s. */
+    int32_t fwd_limit=(int32_t)(((uint64_t)q->geometry.rate*(uint64_t)(q->latency_ms+2000u))/1000u);
+    int32_t lead=(q->started || q->have_input)?distance(timestamp,q->cursor):0;
+    if (lead > 0) {
+        uint32_t lead_ms=(uint32_t)(((uint64_t)(uint32_t)lead*1000u)/q->geometry.rate);
+        if (lead_ms > q->stats.max_lead_ms) q->stats.max_lead_ms=lead_ms;
+    }
+    if (q->count==AU_COUNT || ((q->started || q->have_input) && lead>fwd_limit)) {
+        q->stats.resets++;
+        cp_audio_queue_reset(q);
+    }
     uint8_t slot=q->order[q->count];
     for (i=q->count;i && distance(timestamp,q->au[q->order[i-1]].timestamp)<0;--i)
         q->order[i]=q->order[i-1];
@@ -148,7 +181,12 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             }
             q->cursor+=(uint32_t)remaining;
             q->empty_frames+=(unsigned)remaining;
-            if (q->empty_frames >= q->geometry.rate / 5u) {
+            /* Short-latency streams re-anchor after 200 ms; buffered MainHigh
+             * (>= 250 ms) holds timeline up to 2.0 s so a brief Wi-Fi stall
+             * does not trigger a full 1000 ms rebuffer silence. */
+            unsigned empty_limit = q->latency_ms < 250u ? (q->geometry.rate / 5u) : (2u * q->geometry.rate);
+            if (q->empty_frames >= empty_limit) {
+                q->stats.reanchors++;
                 q->started=0; q->deadline=0; q->empty_frames=0;
             }
             return 0;

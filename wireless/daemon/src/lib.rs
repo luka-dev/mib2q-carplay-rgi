@@ -746,6 +746,28 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
     receiver: &receiver_control::ReceiverWorker,
     tunnel_listener: Option<&std::net::TcpListener>,
 ) -> io::Result<()> {
+    let mut tunnel = iap_tunnel::TunnelServer::<A>::default();
+    serve_stream_with_tunnel_server(
+        stream,
+        time_ms,
+        config,
+        auth_factory,
+        receiver,
+        tunnel_listener,
+        &mut tunnel,
+    )
+}
+
+/// Daemon-lifetime Wi-Fi iAPChannel tunnel survives graft EOF/reconnects.
+pub fn serve_stream_with_tunnel_server<S: Read + Write, A: control::AuthProvider>(
+    stream: &mut S,
+    time_ms: impl Fn() -> u64,
+    config: &control::Config,
+    auth_factory: impl FnMut() -> A,
+    receiver: &receiver_control::ReceiverWorker,
+    tunnel_listener: Option<&std::net::TcpListener>,
+    tunnel: &mut iap_tunnel::TunnelServer<A>,
+) -> io::Result<()> {
     #[cfg(target_os = "nto")]
     let connector = carplay_control::ConnectorSlot::default();
     #[cfg(all(test, not(target_os = "nto")))]
@@ -757,6 +779,7 @@ pub fn serve_stream_with_receiver_and_tunnel<S: Read + Write, A: control::AuthPr
         auth_factory,
         receiver,
         tunnel_listener,
+        tunnel,
         #[cfg(any(test, target_os = "nto"))]
         connector,
     )
@@ -773,11 +796,11 @@ fn serve_stream_inner<
     mut auth_factory: impl FnMut() -> A,
     receiver: &receiver_control::ReceiverWorker,
     tunnel_listener: Option<&std::net::TcpListener>,
+    tunnel: &mut iap_tunnel::TunnelServer<A>,
     #[cfg(any(test, target_os = "nto"))] mut connector: carplay_control::ConnectorSlot<O>,
 ) -> io::Result<()> {
     let mut decoder = FrameDecoder::default();
     let mut link = BridgeLink::default();
-    let mut tunnel = iap_tunnel::TunnelServer::<A>::default();
     let mut machine: Option<control::ControlMachine<A>> = None;
     let mut current_peer = None;
     let mut csm_reader = control::CsmReader::default();
@@ -852,7 +875,7 @@ fn serve_stream_inner<
                     }
                     step_control(
                         &mut link,
-                        &mut tunnel,
+                        tunnel,
                         &mut machine,
                         &mut csm_reader,
                         &mut current_peer,
@@ -882,7 +905,7 @@ fn serve_stream_inner<
         link.advance(now_ms);
         step_control(
             &mut link,
-            &mut tunnel,
+            tunnel,
             &mut machine,
             &mut csm_reader,
             &mut current_peer,
@@ -930,6 +953,9 @@ fn serve_stream_inner<
         // 3x25s Stage::AwaitingMedia connect retry watchdog on live RFCOMM
         // (suppressed while wired USB CarPlay owns SI).
         if let Some(gen_id) = link.generation() {
+            /* Continuously advance uap0 baseline while RFCOMM is open so accumulated
+             * CarPlay Wi-Fi packets never trigger a false uap0 probe on BT drop. */
+            uap_watcher.refresh_baseline(now_ms);
             if !wired_active {
                 if let Some(reply) = recovery.busy_retry_due(gen_id, now_ms, available) {
                     eprintln!(
@@ -979,13 +1005,15 @@ fn serve_stream_inner<
             }
             }
         } else {
-            if let Some(stale_gen) = lost_link.starting_timed_out(now_ms) {
-                eprintln!(
-                    "[wireless-recovery] synthetic START generation {stale_gen:#x} timed out; resetting idle receiver"
-                );
-                receiver.reset()?;
-                #[cfg(any(test, target_os = "nto"))]
-                connector.reset();
+            if !media_active {
+                if let Some(stale_gen) = lost_link.starting_timed_out(now_ms) {
+                    eprintln!(
+                        "[wireless-recovery] synthetic START generation {stale_gen:#x} timed out; resetting idle receiver"
+                    );
+                    receiver.reset()?;
+                    #[cfg(any(test, target_os = "nto"))]
+                    connector.reset();
+                }
             }
             if wired_active {
                 lost_link.cancel_probe();
@@ -1899,6 +1927,7 @@ mod tests {
         });
 
         let mut bridge = IdleBridge { stop };
+        let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
         serve_stream_inner(
             &mut bridge,
             || t0.elapsed().as_millis() as u64 + clock_offset.load(Ordering::Acquire),
@@ -1906,6 +1935,7 @@ mod tests {
             || control::UnavailableAuth,
             &receiver,
             None,
+            &mut tunnel,
             carplay_control::ConnectorSlot::new(ops.clone()),
         )
         .unwrap();
@@ -1920,5 +1950,80 @@ mod tests {
         let _ = std::fs::remove_file(&fb_path);
         let _ = std::fs::remove_file(&rf_path);
         let _ = std::fs::remove_file(&ready_path);
+    }
+
+    #[test]
+    fn bt_reset_with_retained_streaming_media_keeps_media_active_true() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct RetainedStreamingReceiver {
+            streaming: Arc<AtomicBool>,
+        }
+        impl receiver_control::ReceiverControl for RetainedStreamingReceiver {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                self.streaming.store(true, Ordering::Release);
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                // Simulate SiReceiverControl retaining live Wi-Fi media across BT disableBluetooth:
+                // stop() returns Ok(()) while poll() continues returning Streaming!
+                Ok(())
+            }
+            fn pairing_identity(&mut self, _: u32) -> io::Result<String> {
+                Ok("retained-id".into())
+            }
+            fn poll(&mut self) -> io::Result<receiver_control::ReceiverPhase> {
+                if self.streaming.load(Ordering::Acquire) {
+                    Ok(receiver_control::ReceiverPhase::Streaming)
+                } else {
+                    Ok(receiver_control::ReceiverPhase::Ended)
+                }
+            }
+        }
+
+        let streaming = Arc::new(AtomicBool::new(false));
+        let worker = receiver_control::ReceiverWorker::new(RetainedStreamingReceiver {
+            streaming: streaming.clone(),
+        });
+        worker.start(1).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while worker.try_result().unwrap().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(worker.is_media_active());
+        // BT drops -> worker.reset() runs -> media_active MUST remain true immediately!
+        worker.reset().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            worker.is_media_active(),
+            "Command::Reset must NOT drop media_active to false while SI retains Streaming media"
+        );
+        // Once media truly ends, next reset/poll clears media_active.
+        streaming.store(false, Ordering::Release);
+        worker.reset().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while worker.is_media_active() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn cancel_probe_preserves_in_flight_synthetic_starting() {
+        let mut lost = recovery::LostLinkRecovery::default();
+        let peer = receiver_control::PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]);
+        lost.arm_cold_start_peers(vec![peer.clone()], 0);
+        let (gen_id, _) = lost.probe_due_peers(3_000).unwrap();
+        let chosen = lost.probe_reachable_peer(gen_id, Some(&peer.key), 3_100).unwrap();
+        assert_eq!(chosen.key, peer.key);
+        // Even if media_active triggers cancel_probe() before start_succeeded() drains:
+        lost.cancel_probe();
+        assert_eq!(
+            lost.start_succeeded(gen_id).map(|p| p.key),
+            Some(peer.key),
+            "cancel_probe() must not drop an in-flight synthetic START result"
+        );
     }
 }

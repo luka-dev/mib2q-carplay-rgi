@@ -666,11 +666,9 @@ impl ReceiverWorker {
                             }
                             identity
                         });
-                        worker_media_active.store(
-                            result.is_ok() || lease.active.is_some(),
-                            Ordering::Release,
-                        );
+                        let is_active = result.is_ok() || lease.active.is_some();
                         let _ = results.send((generation, result));
+                        worker_media_active.store(is_active, Ordering::Release);
                         worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
                     }
                     Command::Reset => {
@@ -687,7 +685,22 @@ impl ReceiverWorker {
                         current = None;
                         previous = None;
                         lease.reset();
-                        worker_media_active.store(lease.active.is_some(), Ordering::Release);
+                        /* Synchronously query SI/receiver phase after reset: when SI retains
+                         * live Wi-Fi media across a BT RFCOMM drop (disableBluetooth),
+                         * lease.active becomes None while media is still Streaming! Never
+                         * drop media_active to false while live media survives. */
+                        if lease.active.is_some() {
+                            worker_media_active.store(true, Ordering::Release);
+                        } else if let Ok(phase) = lease.control.poll() {
+                            let is_active = matches!(
+                                phase,
+                                ReceiverPhase::Waiting
+                                    | ReceiverPhase::Connecting
+                                    | ReceiverPhase::Streaming
+                                    | ReceiverPhase::Draining
+                            );
+                            worker_media_active.store(is_active, Ordering::Release);
+                        }
                         worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
                     }
                     Command::TunnelClosed(gen_id) => {

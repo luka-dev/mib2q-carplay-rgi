@@ -223,7 +223,6 @@ impl LostLinkRecovery {
     pub fn cancel_probe(&mut self) {
         self.armed = false;
         self.probing = false;
-        self.starting = false;
     }
 
     pub fn arm_cold_start(&mut self, peer: PeerIdentity, now: u64) {

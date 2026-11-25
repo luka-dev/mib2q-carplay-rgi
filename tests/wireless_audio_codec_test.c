@@ -176,6 +176,70 @@ int main(void)
         cp_audio_queue_destroy(mq);
         cp_audio_codec_destroy(enc);
     }
-    puts("wireless audio: real Opus encode/decode, reorder, duplicate, wrap, split reads, reset, micro-ramp, bounds PASS");
+    /* MainHigh buffered burst test (latency_ms=1000): 1.2 s bursts ahead of cursor
+     * (total lead 2.2 s > old 2.0 s wipe cliff!) must produce ZERO resets and
+     * bit-exact PCM, and a 300 ms Wi-Fi hole must NOT trigger a 1000 ms re-anchor. */
+    {
+        uint64_t fmt = UINT64_C(1) << 30; /* 48 kHz mono Opus, 960 frames = 20 ms/AU */
+        cp_audio_geometry mg;
+        assert(!cp_audio_geometry_for(fmt, &mg));
+        cp_audio_codec *enc = cp_audio_codec_create(fmt, 1);
+        cp_audio_codec *refdec = cp_audio_codec_create(fmt, 0);
+        cp_audio_queue *bq = cp_audio_queue_create(fmt, 1000);
+        assert(enc && refdec && bq);
+        enum { TOTAL_AUS = 200 }; /* 4.0 s of audio in 60-AU (1.2 s) bursts */
+        int16_t src[960], ref_pcm[TOTAL_AUS * 960], got_pcm[TOTAL_AUS * 960];
+        uint8_t pkts[TOTAL_AUS][CP_AUDIO_AU_MAX];
+        unsigned lens[TOTAL_AUS], dec_frames = 0;
+        for (unsigned k = 0; k < TOTAL_AUS; ++k) {
+            for (unsigned j = 0; j < mg.frames; ++j)
+                src[j] = (int16_t)(12000 * sin(2 * 3.141592653589793 * 330.0 * (k * mg.frames + j) / mg.rate));
+            int n = cp_audio_codec_encode(enc, src, mg.frames, pkts[k], CP_AUDIO_AU_MAX);
+            assert(n > 0);
+            lens[k] = (unsigned)n;
+            assert(!cp_audio_codec_decode(refdec, pkts[k], (size_t)n, ref_pcm + k * mg.frames, mg.frames, &dec_frames));
+            assert(dec_frames == mg.frames);
+        }
+        uint64_t now = 1000000000ULL;
+        /* Burst 1 (AUs 0..109 = 2.2 s delivered upfront at t=0, lead > old 2.0 s wipe!). */
+        for (unsigned k = 0; k < 110; ++k)
+            assert(!cp_audio_queue_put(bq, 10000u + k * mg.frames, pkts[k], lens[k], now));
+        now += 1000000000ULL + 1000000ULL; /* Start playout after 1000 ms latency_ms */
+        for (unsigned k = 0; k < 50; ++k) {
+            assert(!cp_audio_queue_read(bq, got_pcm + k * mg.frames, mg.frames, now));
+            now += 20000000ULL;
+        }
+        /* Burst 2 (AUs 110..199 = 1.8 s more, pushing lead to 2.8 s!). */
+        for (unsigned k = 110; k < TOTAL_AUS; ++k)
+            assert(!cp_audio_queue_put(bq, 10000u + k * mg.frames, pkts[k], lens[k], now));
+        for (unsigned k = 50; k < TOTAL_AUS; ++k) {
+            assert(!cp_audio_queue_read(bq, got_pcm + k * mg.frames, mg.frames, now));
+            now += 20000000ULL;
+        }
+        struct cp_audio_queue_stats st;
+        cp_audio_queue_get_stats(bq, &st);
+        assert(st.resets == 0);
+        assert(st.late_drops == 0);
+        assert(st.reanchors == 0);
+        assert(st.max_lead_ms >= 2100u);
+        assert(!memcmp(got_pcm, ref_pcm, sizeof(ref_pcm)));
+        /* 300 ms hole (15 periods of 20 ms) must NOT re-anchor when latency_ms >= 250! */
+        int16_t hole_buf[960];
+        for (unsigned k = 0; k < 15; ++k) {
+            assert(!cp_audio_queue_read(bq, hole_buf, mg.frames, now));
+            now += 20000000ULL;
+        }
+        cp_audio_queue_get_stats(bq, &st);
+        assert(st.reanchors == 0);
+        /* Escape hatch: 16 consecutive late drops on an empty queue trigger re-lock reset. */
+        for (unsigned k = 0; k < 16; ++k)
+            assert(!cp_audio_queue_put(bq, 10000u, pkts[0], lens[0], now));
+        cp_audio_queue_get_stats(bq, &st);
+        assert(st.resets == 1);
+        cp_audio_queue_destroy(bq);
+        cp_audio_codec_destroy(refdec);
+        cp_audio_codec_destroy(enc);
+    }
+    puts("wireless audio: real Opus encode/decode, reorder, duplicate, wrap, split reads, reset, micro-ramp, MainHigh bursts, bounds PASS");
     return 0;
 }

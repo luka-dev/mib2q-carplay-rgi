@@ -82,6 +82,12 @@ fn main() -> std::io::Result<()> {
             None
         }
     };
+    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+    let mut tunnel = mhi2q_wireless_daemon::iap_tunnel::TunnelServer::<MfiChip<QnxBus>>::default();
+    #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
+    let mut tunnel = mhi2q_wireless_daemon::iap_tunnel::TunnelServer::<mhi2q_wireless_daemon::native_api_mfi::NativeApiMfi>::default();
+    #[cfg(not(target_os = "nto"))]
+    let mut tunnel = mhi2q_wireless_daemon::iap_tunnel::TunnelServer::<UnavailableAuth>::default();
     for accepted in listener.incoming() {
         let mut stream = match accepted {
             Ok(stream) => stream,
@@ -133,22 +139,24 @@ fn main() -> std::io::Result<()> {
         #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
         let auth_factory = || mhi2q_wireless_daemon::native_api_mfi::NativeApiMfi;
         #[cfg(target_os = "nto")]
-        let result = serve_stream_with_receiver_and_tunnel(
+        let result = mhi2q_wireless_daemon::serve_stream_with_tunnel_server(
             &mut stream,
             || start.elapsed().as_millis() as u64,
             &config,
             auth_factory,
             &receiver,
             tunnel_listener.as_ref(),
+            &mut tunnel,
         );
         #[cfg(not(target_os = "nto"))]
-        let result = serve_stream_with_receiver_and_tunnel(
+        let result = mhi2q_wireless_daemon::serve_stream_with_tunnel_server(
             &mut stream,
             || start.elapsed().as_millis() as u64,
             &config,
             || UnavailableAuth,
             &receiver,
             tunnel_listener.as_ref(),
+            &mut tunnel,
         );
         let reset_err = receiver.reset().err();
         let peer_err = receiver.set_peer(None).err();

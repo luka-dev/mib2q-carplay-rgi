@@ -159,6 +159,10 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
     struct stream *s=find(jitter);
     pthread_mutex_unlock(&lock);
     if(s) {
+        struct cp_audio_queue_stats st;
+        cp_audio_queue_get_stats(s->queue, &st);
+        LOG_INFO(LOG_MODULE,"stream stats format=%#llx resets=%u late_drops=%u reanchors=%u max_lead_ms=%u",
+                 (unsigned long long)s->format,st.resets,st.late_drops,st.reanchors,st.max_lead_ms);
         cp_audio_queue_destroy(s->queue); cp_audio_codec_destroy(s->encoder);
     }
     fn real=(fn)dlsym(RTLD_NEXT,"RTPJitterBufferFree");

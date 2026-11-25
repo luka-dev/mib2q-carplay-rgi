@@ -286,19 +286,24 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
             if(buffered_seen++ || !spa_buffered_wireless_validate){err=kUnsupportedErr;goto exit;}
             err=spa_buffered_wireless_validate(session,desc);
             if(err)goto exit;
+            LOG_INFO(LOG_MODULE,"SETUP wireless audio stream type=103 (APAP buffered TCP)");
             continue;
         }
         if(!err && type==CP_IAP_STREAM_TYPE){
             /* DataStream type 130 (iAPChannel): validate UUID + derive output key
-             * from "DataStream-Salt<seed>" just like LIVI iapTunnel.ts. */
+             * from "DataStream-Salt<seed>" just like LIVI iapTunnel.ts.
+             * Foreign/unknown DataStream UUIDs are skipped cleanly (LIVI cpStack.ts:1044). */
             void *uobj=get(desc,"clientTypeUUID");
             char ubuf[64]={0};
+            if(!cf.str_cstr || !uobj || !cf.str_cstr(uobj,ubuf,(long)sizeof(ubuf),0x08000100) ||
+               strcasecmp(ubuf,CP_IAP_DATASTREAM_UUID)!=0){
+                LOG_INFO(LOG_MODULE,"SETUP skipping non-iAPChannel DataStream 130 uuid=%s",
+                         ubuf[0]?ubuf:"<missing>");
+                continue;
+            }
             int seed_err=0;
             uint64_t seed=(uint64_t)number(desc,"seed",&seed_err);
-            if(!cf.str_cstr || !uobj || !cf.str_cstr(uobj,ubuf,(long)sizeof(ubuf),0x08000100) ||
-               strcasecmp(ubuf,CP_IAP_DATASTREAM_UUID)!=0 || seed_err){
-                err=kUnsupportedErr;goto exit;
-            }
+            if(seed_err){err=kParamErr;goto exit;}
             char salt[64];
             uint8_t iap_key[32];
             snprintf(salt,sizeof(salt),"DataStream-Salt%llu",(unsigned long long)seed);
@@ -341,6 +346,8 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
                 } else {
                     audio_latency=600u;
                 }
+                LOG_INFO(LOG_MODULE,"SETUP wireless audio stream type=102 (MainHigh AAC) fmt=%#llx latency=%ums",
+                         (unsigned long long)format,audio_latency);
             }
         }
         memset(s,0,sizeof(*s));s->wire_type=type;s->type=type==102?100:type;

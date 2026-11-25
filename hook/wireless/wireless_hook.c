@@ -281,6 +281,14 @@ static int wireless_request(void *http, void *message, int *result)
             pthread_mutex_unlock(&lock);
             return 1;
         }
+        if (token(message, CP210_MSG_METHOD_PTR, CP210_MSG_METHOD_LENGTH, "RECORD") &&
+            cp_pair_is_encrypted(c->pair)) {
+            void *context = cp210_ptr(http, 8);
+            void *session = context ? cp210_ptr(context, 244) : NULL;
+            pthread_mutex_unlock(&lock);
+            if (session) cp_iap_channel_on_record(session);
+            return 0;
+        }
         pthread_mutex_unlock(&lock);
         return 0;
     }

@@ -13,7 +13,9 @@
 #define CP_IAP_DATASTREAM_UUID  "E9459FD0-BCAD-4C45-820F-1E72447EF2F2"
 #define CP_IAP_PKG_HEADER       32u
 #define CP_IAP_MSG_TYPE_COMM    UINT32_C(0x636f6d6d) /* 'comm' */
+#ifndef CP_IAP_DAEMON_PORT
 #define CP_IAP_DAEMON_PORT      57344u
+#endif
 
 /* Testable framing helpers (pure byte-buffer state machines, no CF/socket deps). */
 typedef int (*cp_iap_open_fn)(const uint8_t key[32], const uint8_t nonce[8],
@@ -44,6 +46,7 @@ int cp_iap_parser_feed(struct cp_iap_parser *p, const uint8_t *data, size_t len,
 int cp_iap_channel_stage(void *session, const uint8_t read_key[32], uint64_t seed);
 void cp_iap_channel_clear_staged(void *session);
 void cp_iap_channel_on_setup_response(hook_setup_ctx_t *setup);
+void cp_iap_channel_on_record(void *session);
 void cp_iap_channel_on_control(hook_control_ctx_t *control);
 void cp_iap_channel_teardown(void *session, void *request);
 void cp_iap_channel_shutdown(void);

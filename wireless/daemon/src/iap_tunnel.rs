@@ -208,7 +208,7 @@ impl<A: AuthProvider> TunnelServer<A> {
 
     pub fn send_control(&mut self, generation: u32, frame: Vec<u8>, now_ms: u64) -> bool {
         if let Some(t) = self.active.as_mut() {
-            if t.generation == generation {
+            if t.generation == generation && t.engine.state() == LinkState::Normal {
                 t.send_control(frame, now_ms);
                 return true;
             }
