@@ -22,6 +22,7 @@ static struct connection {
     void *http;
     int fd, commit_pending;
     void *record_pending_session;
+    int record_pending_state; /* 0=none, 1=awaiting status line, 2=200 OK in flight */
     cp_pair_connection *pair;
     struct cp_peer_health health;
 } connections[CONNECTIONS];
@@ -263,6 +264,8 @@ static int wireless_request(void *http, void *message, int *result)
     pthread_mutex_lock(&lock);
     struct connection *c = find_connection(http, -1);
     if (!c) { pthread_mutex_unlock(&lock); return 0; }
+    c->record_pending_session = NULL;
+    c->record_pending_state = 0;
     verify = token(message, CP210_MSG_PATH_PTR, CP210_MSG_PATH_LENGTH, "/pair-verify");
     setup = token(message, CP210_MSG_PATH_PTR, CP210_MSG_PATH_LENGTH, "/pair-setup");
     if (!verify && !setup) {
@@ -286,7 +289,10 @@ static int wireless_request(void *http, void *message, int *result)
             cp_pair_is_encrypted(c->pair)) {
             void *context = cp210_ptr(http, 8);
             void *session = context ? cp210_ptr(context, 244) : NULL;
-            if (session) c->record_pending_session = session;
+            if (session) {
+                c->record_pending_session = session;
+                c->record_pending_state = 1;
+            }
             pthread_mutex_unlock(&lock);
             return 0;
         }
@@ -326,34 +332,63 @@ static int wireless_read(int fd, void *message, int *result)
     return handled ? 1 : cp_media_event_read(fd, message, result);
 }
 
+static int response_status_ok(struct iovec *const *vectors, const int *count)
+{
+    if (!vectors || !*vectors || !count || *count <= 0) return 0;
+    const char *p = (const char *)(*vectors)[0].iov_base;
+    size_t n = (*vectors)[0].iov_len;
+    if (!p || n < 12) return 0;
+    if (memcmp(p, "RTSP/", 5) != 0 && memcmp(p, "HTTP/", 5) != 0) return 0;
+    size_t line_end = 0;
+    while (line_end < n && p[line_end] != '\r' && p[line_end] != '\n') ++line_end;
+    const char *sp = (const char *)memchr(p, ' ', line_end);
+    if (!sp || (size_t)(sp - p) + 4 > line_end) return 0;
+    return sp[1] == '2' && sp[2] == '0' && sp[3] == '0' &&
+           ((size_t)(sp - p) + 4 == line_end || sp[4] == ' ');
+}
+
 static int wireless_write(int fd, struct iovec **vectors, int *count, int *result)
 {
     int handled = 0;
+    void *record_session = NULL;
     pthread_mutex_lock(&lock);
     struct connection *c = find_connection(NULL, fd);
     if (c && cp_pair_is_encrypted(c->pair)) {
+        if (c->record_pending_session && c->record_pending_state == 1) {
+            if (response_status_ok(vectors, count)) {
+                c->record_pending_state = 2;
+            } else {
+                c->record_pending_session = NULL;
+                c->record_pending_state = 0;
+            }
+        }
         *result = cp_pair_writev(c->pair, vectors, count);
         handled = 1;
+        if (c->record_pending_session && c->record_pending_state == 2) {
+            if (*result == 0) {
+                record_session = c->record_pending_session;
+                c->record_pending_session = NULL;
+                c->record_pending_state = 0;
+            } else if (*result != EWOULDBLOCK && *result != EAGAIN) {
+                c->record_pending_session = NULL;
+                c->record_pending_state = 0;
+            }
+        }
     }
     pthread_mutex_unlock(&lock);
+    if (record_session) cp_iap_channel_on_record(record_session);
     return handled ? 1 : cp_media_event_write(fd, vectors, count, result);
 }
 
 static int wireless_write_done(int fd, int result)
 {
-    void *record_session = NULL;
     pthread_mutex_lock(&lock);
     struct connection *c = find_connection(NULL, fd);
     if (c && c->commit_pending && result == 0) {
         c->commit_pending = 0;
         result = cp_pair_commit(c->pair, fd);
     }
-    if (c && c->record_pending_session) {
-        record_session = (result == 0) ? c->record_pending_session : NULL;
-        c->record_pending_session = NULL;
-    }
     pthread_mutex_unlock(&lock);
-    if (record_session) cp_iap_channel_on_record(record_session);
     return result;
 }
 

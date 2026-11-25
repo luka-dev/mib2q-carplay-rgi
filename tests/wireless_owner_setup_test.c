@@ -7,9 +7,20 @@ static void *fixture_pointer(const void *p,size_t offset) {
     if(p==&context_object && offset==244)return &session_object;
     return NULL;
 }
+static int mock_writev_rc;
+static int mock_record_calls;
+static void *mock_record_session;
+void test_on_record(void *session) { ++mock_record_calls; mock_record_session = session; }
 #define cp210_ptr fixture_pointer
+#define cp_iap_channel_on_record test_on_record
 #include "../hook/wireless/wireless_hook.c"
+#undef cp_iap_channel_on_record
 #undef cp210_ptr
+int cp_pair_writev(cp_pair_connection *c, struct iovec **vectors, int *count)
+{
+    (void)c; (void)vectors; (void)count;
+    return mock_writev_rc;
+}
 #include <assert.h>
 int run_media_contract_tests(void);
 void *test_media_request(void);
@@ -59,6 +70,53 @@ int main(int argc,char **argv) {
     setenv("MHI2Q_CP_WIRELESS_PAIRING","0",1);
     wireless_init();assert(!enabled && store_calls==1);
     unsetenv("MHI2Q_CP_WIRELESS_PAIRING");
-    puts("wireless owner SETUP: mode/flags/init/verification matrix and init failure PASS");
+
+    // Encrypted RECORD response completion must trigger cp_iap_channel_on_record from wireless_write:
+    // 1) Non-200 response cancels pending RECORD; 2) EWOULDBLOCK holds until final 0 completion;
+    // 3) Fatal write error cancels without firing.
+    test_media_encrypted(1);
+    memset(connections,0,sizeof(connections));
+    connections[0].http=&http_object;
+    connections[0].fd=42;
+    connections[0].pair=(void *)3;
+    connections[0].record_pending_session=&session_object;
+    connections[0].record_pending_state=1;
+    mock_record_calls=0; mock_record_session=NULL;
+    {
+        char err_resp[]="RTSP/1.0 500 Internal Server Error\r\n\r\n";
+        struct iovec iov={ .iov_base=err_resp, .iov_len=sizeof(err_resp)-1 };
+        struct iovec *vecs=&iov; int cnt=1, wres=-1;
+        mock_writev_rc=0;
+        assert(wireless_write(42,&vecs,&cnt,&wres)==1 && wres==0);
+        assert(mock_record_calls==0 && connections[0].record_pending_session==NULL);
+    }
+    connections[0].record_pending_session=&session_object;
+    connections[0].record_pending_state=1;
+    {
+        char ok_resp[]="RTSP/1.0 200 OK\r\nCSeq: 5\r\n\r\n";
+        struct iovec iov={ .iov_base=ok_resp, .iov_len=sizeof(ok_resp)-1 };
+        struct iovec *vecs=&iov; int cnt=1, wres=-1;
+        mock_writev_rc=EWOULDBLOCK;
+        assert(wireless_write(42,&vecs,&cnt,&wres)==1 && wres==EWOULDBLOCK);
+        assert(mock_record_calls==0 && connections[0].record_pending_state==2);
+        /* Retry with remaining tail bytes (no status line on retry chunk!) completes and fires once. */
+        char tail[]="\r\n";
+        iov.iov_base=tail; iov.iov_len=sizeof(tail)-1;
+        mock_writev_rc=0;
+        assert(wireless_write(42,&vecs,&cnt,&wres)==1 && wres==0);
+        assert(mock_record_calls==1 && mock_record_session==&session_object);
+        assert(connections[0].record_pending_session==NULL && connections[0].record_pending_state==0);
+    }
+    connections[0].record_pending_session=&session_object;
+    connections[0].record_pending_state=1;
+    {
+        char ok_resp[]="HTTP/1.1 200 OK\r\n\r\n";
+        struct iovec iov={ .iov_base=ok_resp, .iov_len=sizeof(ok_resp)-1 };
+        struct iovec *vecs=&iov; int cnt=1, wres=-1;
+        mock_writev_rc=EPIPE;
+        assert(wireless_write(42,&vecs,&cnt,&wres)==1 && wres==EPIPE);
+        assert(mock_record_calls==1 && connections[0].record_pending_session==NULL);
+    }
+    puts("wireless owner SETUP: mode/flags/init/verification matrix, encrypted RECORD write completion, and init failure PASS");
     return 0;
 }
