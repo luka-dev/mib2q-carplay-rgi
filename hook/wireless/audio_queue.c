@@ -5,13 +5,17 @@
 #include <string.h>
 #define AU_COUNT 192u /* ~4.46 s @ 44.1 kHz / ~4.09 s @ 48 kHz; fits uint8_t order[] */
 #define RAMP_FRAMES 64u /* ~1.3 ms @ 48 kHz micro-fade on jitter silence */
-#define CONSEC_LATE_RESET_LIMIT 16u
+/* Require ~2.1-2.2 s of distinct advancing late AUs before reset so the escape
+ * hatch never fights the 2.0 s buffered hold and duplicate retransmits of one
+ * stale timestamp can never anchor playout. */
+#define CONSEC_LATE_RESET_LIMIT 96u
 struct au { uint32_t timestamp; unsigned length; uint8_t data[CP_AUDIO_AU_MAX]; };
 struct cp_audio_queue {
     cp_audio_codec *codec;
     cp_audio_geometry geometry;
     unsigned count, latency_ms, started, have_input, empty_frames;
-    unsigned fade_in, consec_late_drops;
+    unsigned fade_in, consec_late_drops, have_last_late;
+    uint32_t last_late_ts;
     struct cp_audio_queue_stats stats;
     int16_t last_sample[2];
     uint64_t deadline;
@@ -33,7 +37,7 @@ cp_audio_queue *cp_audio_queue_create(uint64_t format,unsigned latency_ms)
     if (!q->codec) goto failed;
     for (unsigned i=0;i<AU_COUNT;++i) q->order[i]=(uint8_t)i;
     /* Wireless MainHigh AAC-LC (type 102) arrives in bursts with audioLatencyMs=1000;
-     * allow up to 1200 ms buffering (128 slots = ~2.97 s @ 44.1 kHz). */
+     * allow up to 1200 ms buffering (192 slots = ~4.46 s @ 44.1 kHz). */
     q->latency_ms=latency_ms>1200?1200:latency_ms;
     return q;
 failed:
@@ -45,7 +49,8 @@ void cp_audio_queue_reset(cp_audio_queue *q)
 {
     if (!q) return;
     q->count=q->started=q->have_input=q->empty_frames=q->pcm_frames=q->pcm_offset=0;
-    q->fade_in=0; q->consec_late_drops=0; q->last_sample[0]=0; q->last_sample[1]=0;
+    q->fade_in=0; q->consec_late_drops=0; q->have_last_late=0; q->last_late_ts=0;
+    q->last_sample[0]=0; q->last_sample[1]=0;
     q->deadline=0;
     cp_audio_codec_reset(q->codec);
 }
@@ -68,16 +73,26 @@ int cp_audio_queue_put(cp_audio_queue *q,uint32_t timestamp,const void *au,
     unsigned i;
     if (!q || !au || !length || length>CP_AUDIO_AU_MAX) return -1;
     if (q->started && distance(timestamp+q->geometry.frames,q->cursor)<=0) {
-        q->stats.late_drops++;
         if (!q->count && q->pcm_offset>=q->pcm_frames) {
-            if (++q->consec_late_drops >= CONSEC_LATE_RESET_LIMIT) {
-                /* Escape hatch: anchor drifted permanently ahead of sender; re-lock. */
-                q->stats.resets++;
-                cp_audio_queue_reset(q);
+            /* Only count strictly advancing late timestamps (never repeated
+             * retransmits of one stale packet). */
+            if (!q->have_last_late || distance(timestamp, q->last_late_ts) > 0) {
+                q->have_last_late = 1;
+                q->last_late_ts = timestamp;
+                if (++q->consec_late_drops >= CONSEC_LATE_RESET_LIMIT) {
+                    q->stats.resets++;
+                    cp_audio_queue_reset(q);
+                    /* Fall through to accept this advancing AU as fresh anchor. */
+                } else {
+                    q->stats.late_drops++;
+                    return 0;
+                }
             } else {
+                q->stats.late_drops++;
                 return 0;
             }
         } else {
+            q->stats.late_drops++;
             return 0;
         }
     }
@@ -86,6 +101,7 @@ int cp_audio_queue_put(cp_audio_queue *q,uint32_t timestamp,const void *au,
         return 0;
     }
     q->consec_late_drops=0;
+    q->have_last_late=0;
     for (i=0;i<q->count;++i) if (q->au[q->order[i]].timestamp==timestamp) return 0;
     /* Forward lead window scales with latency_ms (+2000 ms burst headroom) so
      * MainHigh audioLatencyMs=1000 bursts never wipe the queue at 2.0 s. */
@@ -187,7 +203,9 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             unsigned empty_limit = q->latency_ms < 250u ? (q->geometry.rate / 5u) : (2u * q->geometry.rate);
             if (q->empty_frames >= empty_limit) {
                 q->stats.reanchors++;
-                q->started=0; q->deadline=0; q->empty_frames=0;
+                q->started=0; q->have_input=0; q->deadline=0; q->empty_frames=0;
+                q->consec_late_drops=0; q->have_last_late=0;
+                cp_audio_codec_reset(q->codec);
             }
             return 0;
         } else {

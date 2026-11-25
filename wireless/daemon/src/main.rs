@@ -10,7 +10,7 @@ use mhi2q_wireless_daemon::si_control::ConfiguredReceiverControl;
 use mhi2q_wireless_daemon::wifi_ie;
 use mhi2q_wireless_daemon::{
     control::Config, iap_tunnel::TUNNEL_ADDR, receiver_control::ReceiverWorker,
-    serve_stream_with_receiver_and_tunnel,
+    serve_stream_with_tunnel_server,
 };
 use std::net::TcpListener;
 #[cfg(target_os = "nto")]
@@ -70,6 +70,7 @@ fn main() -> std::io::Result<()> {
     // Reserve the transport before advertising wireless CarPlay. If another
     // daemon owns the port, startup fails without leaving a fresh Wi-Fi IE.
     let listener = TcpListener::bind("127.0.0.1:57342")?;
+    let _ = listener.set_nonblocking(true);
     eprintln!("[bridge] listening on 127.0.0.1:57342");
     let tunnel_listener = match TcpListener::bind(TUNNEL_ADDR) {
         Ok(l) => {
@@ -82,15 +83,35 @@ fn main() -> std::io::Result<()> {
             None
         }
     };
+    let daemon_start = Instant::now();
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     let mut tunnel = mhi2q_wireless_daemon::iap_tunnel::TunnelServer::<MfiChip<QnxBus>>::default();
     #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
     let mut tunnel = mhi2q_wireless_daemon::iap_tunnel::TunnelServer::<mhi2q_wireless_daemon::native_api_mfi::NativeApiMfi>::default();
     #[cfg(not(target_os = "nto"))]
     let mut tunnel = mhi2q_wireless_daemon::iap_tunnel::TunnelServer::<UnavailableAuth>::default();
-    for accepted in listener.incoming() {
-        let mut stream = match accepted {
-            Ok(stream) => stream,
+    loop {
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                stream
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                // Keep Wi-Fi iAPChannel tunnel alive even while no BT graft is connected!
+                let now_ms = daemon_start.elapsed().as_millis() as u64;
+                #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+                let mut auth_factory = || MfiChip::with_shared_cache(mfi_bus.clone(), mfi_cert_cache.clone());
+                #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
+                let mut auth_factory = || mhi2q_wireless_daemon::native_api_mfi::NativeApiMfi;
+                #[cfg(not(target_os = "nto"))]
+                let mut auth_factory = || UnavailableAuth;
+                tunnel.poll(tunnel_listener.as_ref(), now_ms, &config, &mut auth_factory, &receiver);
+                while let Some((gen_id, frame)) = receiver.try_outgoing() {
+                    let _ = tunnel.send_control(gen_id, frame, now_ms);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             Err(error) => {
                 eprintln!("[bridge] accept error: {error}");
                 if error.kind() != std::io::ErrorKind::Interrupted {
@@ -133,15 +154,14 @@ fn main() -> std::io::Result<()> {
             };
             (active, monitor)
         };
-        let start = Instant::now();
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
         let auth_factory = || MfiChip::with_shared_cache(mfi_bus.clone(), mfi_cert_cache.clone());
         #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
         let auth_factory = || mhi2q_wireless_daemon::native_api_mfi::NativeApiMfi;
         #[cfg(target_os = "nto")]
-        let result = mhi2q_wireless_daemon::serve_stream_with_tunnel_server(
+        let result = serve_stream_with_tunnel_server(
             &mut stream,
-            || start.elapsed().as_millis() as u64,
+            || daemon_start.elapsed().as_millis() as u64,
             &config,
             auth_factory,
             &receiver,
@@ -149,9 +169,9 @@ fn main() -> std::io::Result<()> {
             &mut tunnel,
         );
         #[cfg(not(target_os = "nto"))]
-        let result = mhi2q_wireless_daemon::serve_stream_with_tunnel_server(
+        let result = serve_stream_with_tunnel_server(
             &mut stream,
-            || start.elapsed().as_millis() as u64,
+            || daemon_start.elapsed().as_millis() as u64,
             &config,
             || UnavailableAuth,
             &receiver,
@@ -183,5 +203,4 @@ fn main() -> std::io::Result<()> {
             eprintln!("[bridge] session ended: {error}");
         }
     }
-    Ok(())
 }

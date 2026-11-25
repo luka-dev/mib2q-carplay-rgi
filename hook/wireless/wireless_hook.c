@@ -21,6 +21,7 @@ static void (*queue_sync)(void *,void *,void (*)(void *));
 static struct connection {
     void *http;
     int fd, commit_pending;
+    void *record_pending_session;
     cp_pair_connection *pair;
     struct cp_peer_health health;
 } connections[CONNECTIONS];
@@ -285,8 +286,8 @@ static int wireless_request(void *http, void *message, int *result)
             cp_pair_is_encrypted(c->pair)) {
             void *context = cp210_ptr(http, 8);
             void *session = context ? cp210_ptr(context, 244) : NULL;
+            if (session) c->record_pending_session = session;
             pthread_mutex_unlock(&lock);
-            if (session) cp_iap_channel_on_record(session);
             return 0;
         }
         pthread_mutex_unlock(&lock);
@@ -340,13 +341,19 @@ static int wireless_write(int fd, struct iovec **vectors, int *count, int *resul
 
 static int wireless_write_done(int fd, int result)
 {
+    void *record_session = NULL;
     pthread_mutex_lock(&lock);
     struct connection *c = find_connection(NULL, fd);
     if (c && c->commit_pending && result == 0) {
         c->commit_pending = 0;
         result = cp_pair_commit(c->pair, fd);
     }
+    if (c && c->record_pending_session) {
+        record_session = (result == 0) ? c->record_pending_session : NULL;
+        c->record_pending_session = NULL;
+    }
     pthread_mutex_unlock(&lock);
+    if (record_session) cp_iap_channel_on_record(record_session);
     return result;
 }
 
@@ -397,6 +404,12 @@ static void wireless_teardown_request(void *session, void *request, int reason)
     cp_media_teardown_request(session, request, reason);
 }
 
+static void wireless_teardown_final(void *session, void *request, int reason)
+{
+    if (!request) cp_iap_channel_teardown(session, NULL);
+    cp_media_teardown(session, request, reason);
+}
+
 const hook_module_def_t wireless_module_def = {
     .name = "wireless", .priority = HOOK_PRIORITY_FIRST,
     .on_init = wireless_init, .on_shutdown = wireless_shutdown,
@@ -405,7 +418,7 @@ const hook_module_def_t wireless_module_def = {
                  .on_setup_response = wireless_setup_response,
                  .on_control = cp_iap_channel_on_control,
                  .on_teardown = wireless_teardown_request,
-                 .on_teardown_final = cp_media_teardown },
+                 .on_teardown_final = wireless_teardown_final },
     .http = { .on_open = wireless_open, .on_close = wireless_close,
               .on_close_final = cp_media_forget,
               .on_request = wireless_request, .on_read = wireless_read,

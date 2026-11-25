@@ -387,11 +387,23 @@ impl SiReceiverControl {
         Ok(state)
     }
     fn begin(&mut self, generation: u32, peer: PeerIdentity) -> io::Result<()> {
-        let si_link = self
-            .next_si_link
-            .checked_add(1)
-            .ok_or_else(|| invalid("SI link sequence exhausted"))?;
-        self.next_si_link = si_link;
+        // Reuse the active SI link when re-admitting the SAME caller generation
+        // (e.g. after SI watchdog `Restarted`) so SI UPSERT re-attaches in-place
+        // instead of rejecting with SI_BUSY. Allocate a strictly monotonic new
+        // SI link for every distinct caller generation so high synthetic IDs
+        // never poison subsequent low RFCOMM IDs.
+        let si_link = if let Some(b) = self.binding.as_ref().filter(|b| {
+            b.caller_link == generation && b.peer.key == peer.key && !b.draining
+        }) {
+            b.link
+        } else {
+            let next = self
+                .next_si_link
+                .checked_add(1)
+                .ok_or_else(|| invalid("SI link sequence exhausted"))?;
+            self.next_si_link = next;
+            next
+        };
         let hello = self.client.call(HELLO, 0, si_link, 0, &peer)?;
         let present = self
             .client
@@ -1565,6 +1577,73 @@ mod tests {
         c.start(1).unwrap();
         assert_eq!(c.binding.as_ref().unwrap().link, 2);
         assert_eq!(c.binding.as_ref().unwrap().caller_link, 1);
+        si.join().unwrap();
+        media.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn same_caller_restarted_reuses_si_link_without_si_busy() {
+        use std::net::{SocketAddr, TcpListener};
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!("si-reuse-link-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let unix = UnixListener::bind(&path).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let SocketAddr::V4(address) = tcp.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let si = std::thread::spawn(move || {
+            for op in [HELLO, UPSERT, ACTIVATE, SNAPSHOT] {
+                let (mut stream, _) = unix.accept().unwrap();
+                let mut req = [0; SIZE];
+                stream.read_exact(&mut req).unwrap();
+                assert_eq!(req[5], op);
+                if matches!(op, UPSERT | ACTIVATE | SNAPSHOT) {
+                    // Must reuse existing binding.link=8, never allocate a new link that hits SI_BUSY!
+                    assert_eq!(word(&req, 28), 8);
+                }
+                let mut rep = [0; SIZE];
+                rep[..4].copy_from_slice(b"SIR2");
+                rep[4] = 2;
+                rep[5] = op;
+                put(&mut rep, 8, SIZE as u32);
+                put(&mut rep, 12, word(&req, 12));
+                rep[16..24].copy_from_slice(&42u64.to_le_bytes());
+                for (o, v) in [(36, 101), (40, 19), (44, 0), (48, 5), (52, 101), (56, 201)] {
+                    put(&mut rep, o, v);
+                }
+                stream.write_all(&rep).unwrap();
+            }
+        });
+        let media = std::thread::spawn(move || {
+            let (mut stream, _) = tcp.accept().unwrap();
+            let mut req = [0; 32];
+            stream.read_exact(&mut req).unwrap();
+            assert_eq!(req[5], 1);
+            assert_eq!(word(&req, 8), 8);
+            stream.write_all(b"CPRA\x02\0\0\0").unwrap();
+        });
+        let peer = PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]);
+        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
+        c.receiver.test_endpoint(address);
+        c.peer = Some(peer.clone());
+        c.next_si_link = 8;
+        c.binding = Some(Binding {
+            peer,
+            epoch: 42,
+            link: 8,
+            caller_link: 5,
+            session: 19,
+            device: 101,
+            child: 200,
+            draining: false,
+            ready_at: Instant::now(),
+        });
+        c.start(5).unwrap();
+        assert_eq!(c.binding.as_ref().unwrap().link, 8);
+        assert_eq!(c.binding.as_ref().unwrap().caller_link, 5);
+        assert_eq!(c.binding.as_ref().unwrap().child, 201);
         si.join().unwrap();
         media.join().unwrap();
         std::fs::remove_file(path).unwrap();

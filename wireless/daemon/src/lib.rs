@@ -362,7 +362,10 @@ fn complete_receiver_starts<A: control::AuthProvider>(
         if lost_link.is_synthetic(generation) {
             match result {
                 Ok(_) => {
-                    if let Some(peer) = lost_link.start_succeeded(generation) {
+                    // Never launch synthetic /ctrl-int/1/connect after real RFCOMM arrived.
+                    if link.generation().is_some() {
+                        let _ = lost_link.start_succeeded(generation);
+                    } else if let Some(peer) = lost_link.start_succeeded(generation) {
                         action.synthetic_connect = Some((generation, peer.key));
                     }
                 }

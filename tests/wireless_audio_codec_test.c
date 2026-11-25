@@ -231,9 +231,28 @@ int main(void)
         }
         cp_audio_queue_get_stats(bq, &st);
         assert(st.reanchors == 0);
-        /* Escape hatch: 16 consecutive late drops on an empty queue trigger re-lock reset. */
-        for (unsigned k = 0; k < 16; ++k)
+        /* Duplicate stale retransmits (100 copies of one old timestamp) must NOT reset! */
+        for (unsigned k = 0; k < 100; ++k)
             assert(!cp_audio_queue_put(bq, 10000u, pkts[0], lens[0], now));
+        cp_audio_queue_get_stats(bq, &st);
+        assert(st.resets == 0);
+        /* 96 distinct advancing late timestamps DO trigger escape-hatch reset and re-anchor. */
+        for (unsigned k = 0; k < 96; ++k)
+            assert(!cp_audio_queue_put(bq, 10000u + k * mg.frames, pkts[k % TOTAL_AUS], lens[k % TOTAL_AUS], now));
+        cp_audio_queue_get_stats(bq, &st);
+        assert(st.resets == 1);
+        /* Re-anchor after >= 2.0 s silence (105 periods) clears have_input so resumed
+         * stream with restarted/lower timestamps plays cleanly instead of blackholing. */
+        now += 1000000000ULL + 1000000ULL;
+        for (unsigned k = 0; k < 110; ++k) {
+            assert(!cp_audio_queue_read(bq, hole_buf, mg.frames, now));
+            now += 20000000ULL;
+        }
+        cp_audio_queue_get_stats(bq, &st);
+        assert(st.reanchors >= 1);
+        assert(!cp_audio_queue_put(bq, 500u, pkts[0], lens[0], now));
+        now += 1000000000ULL + 1000000ULL;
+        assert(!cp_audio_queue_read(bq, hole_buf, mg.frames, now));
         cp_audio_queue_get_stats(bq, &st);
         assert(st.resets == 1);
         cp_audio_queue_destroy(bq);

@@ -687,8 +687,9 @@ impl ReceiverWorker {
                         lease.reset();
                         /* Synchronously query SI/receiver phase after reset: when SI retains
                          * live Wi-Fi media across a BT RFCOMM drop (disableBluetooth),
-                         * lease.active becomes None while media is still Streaming! Never
-                         * drop media_active to false while live media survives. */
+                         * lease.active becomes None while media is still Streaming! Route
+                         * any one-shot Ended/Restarted edge through the same publication
+                         * and epoch-invalidation path as heartbeat so no edge is swallowed. */
                         if lease.active.is_some() {
                             worker_media_active.store(true, Ordering::Release);
                         } else if let Ok(phase) = lease.control.poll() {
@@ -700,6 +701,15 @@ impl ReceiverWorker {
                                     | ReceiverPhase::Draining
                             );
                             worker_media_active.store(is_active, Ordering::Release);
+                            if matches!(phase, ReceiverPhase::Ended | ReceiverPhase::Restarted) {
+                                lease.active = None;
+                                semantic_ready = false;
+                                if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
+                                    break;
+                                }
+                                let _ = phase_tx.send((0, phase));
+                                previous = Some(phase);
+                            }
                         }
                         worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
                     }
@@ -1406,6 +1416,61 @@ mod tests {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
         }
+        drop(worker);
+    }
+
+    #[test]
+    fn worker_reset_forwards_one_shot_ended_from_sync_poll() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct OneShotEnd {
+            fired: AtomicBool,
+            reset_called: Arc<AtomicBool>,
+        }
+        impl ReceiverControl for OneShotEnd {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                self.reset_called.store(true, Ordering::Release);
+                Ok(())
+            }
+            fn pairing_identity(&mut self, _: u32) -> io::Result<String> {
+                Ok("id-123".into())
+            }
+            fn poll(&mut self) -> io::Result<ReceiverPhase> {
+                if self.reset_called.load(Ordering::Acquire)
+                    && !self.fired.swap(true, Ordering::AcqRel)
+                {
+                    Ok(ReceiverPhase::Ended)
+                } else {
+                    Ok(ReceiverPhase::Streaming)
+                }
+            }
+        }
+        let reset_called = Arc::new(AtomicBool::new(false));
+        let worker = ReceiverWorker::new(OneShotEnd {
+            fired: AtomicBool::new(false),
+            reset_called,
+        });
+        worker.start(1).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while worker.try_result().unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        worker.reset().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut got_ended = false;
+        while std::time::Instant::now() < deadline {
+            if let Some((_, phase)) = worker.try_phase() {
+                if phase == ReceiverPhase::Ended {
+                    got_ended = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(got_ended, "Command::Reset sync poll swallowed one-shot Ended!");
         drop(worker);
     }
 }

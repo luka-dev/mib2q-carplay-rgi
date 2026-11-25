@@ -268,6 +268,7 @@ static int array_contains_str(const void *arr, const char *needle)
     return found;
 }
 
+static pthread_mutex_t g_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *g_negotiated_session;
 
@@ -281,19 +282,23 @@ static uint64_t g_staged_seed;
  * INVARIANT: the worker thread is the SOLE owner of all runtime socket FDs
  * (listen_fd4, listen_fd6, client_fd, daemon_fd). Other threads NEVER read,
  * write, shutdown, or close them — they only hand off newly created listen FDs
- * via pending_ds_ready or enqueue bytes into rx_ring + wake_pipe[1]. */
+ * via pending_ds_ready, signal pending_ds_clear on scoped type-130 TEARDOWN,
+ * or enqueue bytes into rx_ring + wake_pipe[1].
+ * Lifecycle transitions (start/stop/join) are serialized by g_lifecycle_lock. */
 static struct {
     int active;
     int stop;
     uint32_t generation;
+    uint32_t daemon_conn_gen;
     void *session;
     int record_seen;
     uint64_t record_at_ms;
     int daemon_connected;
     uint32_t tx_ok_count;
     uint32_t rx_from_phone_count;
-    /* Pending DataStream 130 listener handoff from stream SETUP -> worker. */
+    /* Pending DataStream 130 listener handoff / scoped teardown -> worker. */
     int pending_ds_ready;
+    int pending_ds_clear;
     int pending_listen4;
     int pending_listen6;
     uint8_t pending_key[32];
@@ -325,7 +330,7 @@ static void wake_worker_locked(void)
     }
 }
 
-static void rx_ring_push_locked(const uint8_t *bytes, size_t len)
+static int rx_ring_push_locked(const uint8_t *bytes, size_t len)
 {
     if (len == 0 || len > IAP_RX_RING_CAP - g_ch.rx_len) {
         if (g_ch.rx_dropped == 0) {
@@ -333,7 +338,7 @@ static void rx_ring_push_locked(const uint8_t *bytes, size_t len)
                      len, IAP_RX_RING_CAP - g_ch.rx_len);
         }
         g_ch.rx_dropped++;
-        return;
+        return -1;
     }
     size_t tail = (g_ch.rx_head + g_ch.rx_len) % IAP_RX_RING_CAP;
     size_t first = IAP_RX_RING_CAP - tail;
@@ -341,6 +346,7 @@ static void rx_ring_push_locked(const uint8_t *bytes, size_t len)
     memcpy(g_ch.rx_ring + tail, bytes, first);
     if (len > first) memcpy(g_ch.rx_ring, bytes + first, len - first);
     g_ch.rx_len += len;
+    return 0;
 }
 
 static size_t rx_ring_pop_locked(uint8_t *out, size_t cap)
@@ -359,11 +365,11 @@ static size_t rx_ring_pop_locked(uint8_t *out, size_t cap)
 
 static void iap_send_completion(int status, void *response, void *ctx)
 {
-    uint32_t gen = (uint32_t)(uintptr_t)ctx;
+    uint32_t conn_gen = (uint32_t)(uintptr_t)ctx;
     (void)response;
     if (status == 0) {
         pthread_mutex_lock(&g_lock);
-        if (g_ch.active && g_ch.generation == gen) {
+        if (g_ch.active && g_ch.daemon_connected && g_ch.daemon_conn_gen == conn_gen) {
             if (g_ch.tx_ok_count < UINT32_MAX) g_ch.tx_ok_count++;
         }
         pthread_mutex_unlock(&g_lock);
@@ -432,6 +438,7 @@ static int open_listen_sockets(int *out_fd4, int *out_fd6, uint16_t *out_port)
             close(fd4);
             continue;
         }
+        (void)fcntl(fd4, F_SETFL, O_NONBLOCK);
 
         int fd6 = socket(AF_INET6, SOCK_STREAM, 0);
         if (fd6 >= 0) {
@@ -446,6 +453,8 @@ static int open_listen_sockets(int *out_fd4, int *out_fd6, uint16_t *out_port)
                 if (bind(fd6, (struct sockaddr *)&a6, sizeof(a6)) != 0 || listen(fd6, 2) != 0) {
                     close(fd6);
                     fd6 = -1;
+                } else {
+                    (void)fcntl(fd6, F_SETFL, O_NONBLOCK);
                 }
             } else {
                 close(fd6);
@@ -498,25 +507,29 @@ struct worker_deliver_ctx {
 static int worker_deliver_to_daemon(const uint8_t *bytes, size_t len, void *vctx)
 {
     struct worker_deliver_ctx *c = (struct worker_deliver_ctx *)vctx;
-    pthread_mutex_lock(&g_lock);
-    if (g_ch.active && g_ch.generation == c->gen) {
-        if (g_ch.rx_from_phone_count < UINT32_MAX) g_ch.rx_from_phone_count++;
-    }
-    pthread_mutex_unlock(&g_lock);
-
     if (*c->daemon_fd >= 0) {
         if (write_all_fd(*c->daemon_fd, bytes, len) != 0) {
             LOG_WARN(LOG_MODULE, "daemon relay write failed errno=%d", errno);
             close(*c->daemon_fd);
             *c->daemon_fd = -1;
             pthread_mutex_lock(&g_lock);
-            if (g_ch.active && g_ch.generation == c->gen) g_ch.daemon_connected = 0;
+            if (g_ch.active && g_ch.generation == c->gen) {
+                g_ch.daemon_connected = 0;
+                g_ch.tx_ok_count = 0;
+                g_ch.rx_from_phone_count = 0;
+            }
+            pthread_mutex_unlock(&g_lock);
+        } else {
+            pthread_mutex_lock(&g_lock);
+            if (g_ch.active && g_ch.generation == c->gen && g_ch.daemon_connected) {
+                if (g_ch.rx_from_phone_count < UINT32_MAX) g_ch.rx_from_phone_count++;
+            }
             pthread_mutex_unlock(&g_lock);
         }
     } else {
         pthread_mutex_lock(&g_lock);
         if (g_ch.active && g_ch.generation == c->gen) {
-            rx_ring_push_locked(bytes, len);
+            (void)rx_ring_push_locked(bytes, len);
         }
         pthread_mutex_unlock(&g_lock);
     }
@@ -543,6 +556,7 @@ static void *iap_channel_worker(void *arg)
     int listen_fd6 = -1;
     int client_fd = -1;
     int daemon_fd = -1;
+    uint32_t conn_gen = 0;
     int have_parser = 0;
     uint8_t ds_key[32];
     memset(ds_key, 0, sizeof(ds_key));
@@ -555,6 +569,7 @@ static void *iap_channel_worker(void *arg)
     for (;;) {
         int stop = 0;
         int record_ready = 0;
+        int clear_ds = 0;
         int adopt_ds = 0;
         int new_l4 = -1, new_l6 = -1;
         uint8_t new_key[32];
@@ -564,6 +579,10 @@ static void *iap_channel_worker(void *arg)
         pthread_mutex_lock(&g_lock);
         stop = g_ch.stop || !g_ch.active || g_ch.generation != gen;
         if (!stop) {
+            if (g_ch.pending_ds_clear) {
+                clear_ds = 1;
+                g_ch.pending_ds_clear = 0;
+            }
             if (g_ch.pending_ds_ready) {
                 adopt_ds = 1;
                 new_l4 = g_ch.pending_listen4;
@@ -587,6 +606,15 @@ static void *iap_channel_worker(void *arg)
         pthread_mutex_unlock(&g_lock);
         if (stop) break;
 
+        if (clear_ds) {
+            close_fd(&client_fd);
+            close_fd(&listen_fd4);
+            close_fd(&listen_fd6);
+            if (have_parser) { cp_iap_parser_free(&parser); have_parser = 0; }
+            erase_mem(ds_key, sizeof(ds_key));
+            LOG_INFO(LOG_MODULE, "iAPChannel scoped type-130 DataStream cleared (relay kept alive) gen=%u", gen);
+        }
+
         if (adopt_ds) {
             close_fd(&client_fd);
             close_fd(&listen_fd4);
@@ -608,9 +636,18 @@ static void *iap_channel_worker(void *arg)
                 LOG_WARN(LOG_MODULE, "iAPChannel daemon write failed errno=%d gen=%u", errno, gen);
                 close_fd(&daemon_fd);
                 pthread_mutex_lock(&g_lock);
-                if (g_ch.active && g_ch.generation == gen) g_ch.daemon_connected = 0;
+                if (g_ch.active && g_ch.generation == gen) {
+                    g_ch.daemon_connected = 0;
+                    g_ch.tx_ok_count = 0;
+                    g_ch.rx_from_phone_count = 0;
+                }
                 pthread_mutex_unlock(&g_lock);
             } else {
+                pthread_mutex_lock(&g_lock);
+                if (g_ch.active && g_ch.generation == gen && g_ch.daemon_connected) {
+                    if (g_ch.rx_from_phone_count < UINT32_MAX) g_ch.rx_from_phone_count++;
+                }
+                pthread_mutex_unlock(&g_lock);
                 /* Keep draining immediately if ring still has more data. */
                 continue;
             }
@@ -624,11 +661,18 @@ static void *iap_channel_worker(void *arg)
                 daemon_fd = dfd;
                 pthread_mutex_lock(&g_lock);
                 if (g_ch.active && g_ch.generation == gen) {
+                    g_ch.daemon_conn_gen++;
+                    if (g_ch.daemon_conn_gen == 0) g_ch.daemon_conn_gen = 1;
+                    conn_gen = g_ch.daemon_conn_gen;
                     g_ch.daemon_connected = 1;
+                    /* Reset readiness counters per daemon connection so a new
+                     * tunnel never inherits stale proof from a dead one. */
+                    g_ch.tx_ok_count = 0;
+                    g_ch.rx_from_phone_count = 0;
                 }
                 pthread_mutex_unlock(&g_lock);
-                LOG_INFO(LOG_MODULE, "iAPChannel connected to wireless-daemon 127.0.0.1:%u gen=%u",
-                         CP_IAP_DAEMON_PORT, gen);
+                LOG_INFO(LOG_MODULE, "iAPChannel connected to wireless-daemon 127.0.0.1:%u gen=%u conn=%u",
+                         CP_IAP_DAEMON_PORT, gen, conn_gen);
                 /* Loop back immediately to flush any queued rx_ring bytes. */
                 continue;
             }
@@ -720,11 +764,15 @@ static void *iap_channel_worker(void *arg)
                 LOG_WARN(LOG_MODULE, "iAPChannel daemon relay closed gen=%u n=%zd", gen, n);
                 close_fd(&daemon_fd);
                 pthread_mutex_lock(&g_lock);
-                if (g_ch.active && g_ch.generation == gen) g_ch.daemon_connected = 0;
+                if (g_ch.active && g_ch.generation == gen) {
+                    g_ch.daemon_connected = 0;
+                    g_ch.tx_ok_count = 0;
+                    g_ch.rx_from_phone_count = 0;
+                }
                 pthread_mutex_unlock(&g_lock);
                 continue;
             }
-            int rc = send_iap_event_to_phone(session, gen, buf, (size_t)n);
+            int rc = send_iap_event_to_phone(session, conn_gen, buf, (size_t)n);
             if (rc != 0) {
                 LOG_WARN(LOG_MODULE, "iAPChannel iAPSendMessage send failed rc=%d%s len=%zd",
                          rc, ap_status(rc), n);
@@ -739,20 +787,29 @@ static void *iap_channel_worker(void *arg)
     close_fd(&listen_fd6);
     close_fd(&daemon_fd);
     pthread_mutex_lock(&g_lock);
-    if (g_ch.generation == gen) g_ch.daemon_connected = 0;
+    if (g_ch.generation == gen) {
+        g_ch.active = 0;
+        g_ch.daemon_connected = 0;
+        g_ch.tx_ok_count = 0;
+        g_ch.rx_from_phone_count = 0;
+    }
     pthread_mutex_unlock(&g_lock);
     if (session) icf.release(session);
     LOG_INFO(LOG_MODULE, "iAPChannel worker exited gen=%u", gen);
     return NULL;
 }
 
+/* Caller MUST hold g_lifecycle_lock AND g_lock. Returns holding both. */
 static void stop_worker_locked_and_join(void)
 {
     int had_thread = g_ch.thread_created;
     pthread_t th = g_ch.thread;
+    g_ch.thread_created = 0;
     g_ch.stop = 1;
     g_ch.active = 0;
     g_ch.daemon_connected = 0;
+    g_ch.tx_ok_count = 0;
+    g_ch.rx_from_phone_count = 0;
     wake_worker_locked();
     pthread_mutex_unlock(&g_lock);
 
@@ -762,27 +819,26 @@ static void stop_worker_locked_and_join(void)
     close_fd(&g_ch.pending_listen4);
     close_fd(&g_ch.pending_listen6);
     g_ch.pending_ds_ready = 0;
+    g_ch.pending_ds_clear = 0;
     erase_mem(g_ch.pending_key, sizeof(g_ch.pending_key));
     close_fd(&g_ch.wake_pipe[0]);
     close_fd(&g_ch.wake_pipe[1]);
-    if (g_ch.session) {
-        void *old = g_ch.session;
-        g_ch.session = NULL;
+    void *old = g_ch.session;
+    g_ch.session = NULL;
+    g_ch.record_seen = 0;
+    g_ch.record_at_ms = 0;
+    g_ch.rx_head = 0;
+    g_ch.rx_len = 0;
+    g_ch.rx_dropped = 0;
+    g_ch.stop = 0;
+    if (old) {
         pthread_mutex_unlock(&g_lock);
         icf.release(old);
         pthread_mutex_lock(&g_lock);
     }
-    g_ch.record_seen = 0;
-    g_ch.record_at_ms = 0;
-    g_ch.tx_ok_count = 0;
-    g_ch.rx_from_phone_count = 0;
-    g_ch.rx_head = 0;
-    g_ch.rx_len = 0;
-    g_ch.rx_dropped = 0;
-    g_ch.thread_created = 0;
-    g_ch.stop = 0;
 }
 
+/* Caller MUST hold g_lifecycle_lock AND g_lock. Returns holding both. */
 static int ensure_worker_started_locked(void *session)
 {
     if (g_ch.active && g_ch.thread_created && g_ch.session == session) return 0;
@@ -806,6 +862,7 @@ static int ensure_worker_started_locked(void *session)
     g_ch.tx_ok_count = 0;
     g_ch.rx_from_phone_count = 0;
     g_ch.pending_ds_ready = 0;
+    g_ch.pending_ds_clear = 0;
     g_ch.pending_listen4 = -1;
     g_ch.pending_listen6 = -1;
     g_ch.rx_head = 0;
@@ -914,6 +971,7 @@ void cp_iap_channel_on_setup_response(hook_setup_ctx_t *setup)
             icf.release(k_enab);
         }
         if (feature_merged) {
+            pthread_mutex_lock(&g_lifecycle_lock);
             pthread_mutex_lock(&g_lock);
             if (ensure_worker_started_locked(setup->session) == 0) {
                 g_negotiated_session = setup->session;
@@ -921,6 +979,7 @@ void cp_iap_channel_on_setup_response(hook_setup_ctx_t *setup)
                          setup->session, g_ch.generation);
             }
             pthread_mutex_unlock(&g_lock);
+            pthread_mutex_unlock(&g_lifecycle_lock);
         }
     }
 
@@ -953,10 +1012,12 @@ void cp_iap_channel_on_setup_response(hook_setup_ctx_t *setup)
     }
 
     uint32_t gen = 0;
+    pthread_mutex_lock(&g_lifecycle_lock);
     pthread_mutex_lock(&g_lock);
     if (ensure_worker_started_locked(setup->session) != 0) {
         if (g_negotiated_session == setup->session) g_negotiated_session = NULL;
         pthread_mutex_unlock(&g_lock);
+        pthread_mutex_unlock(&g_lifecycle_lock);
         close_fd(&lfd4);
         close_fd(&lfd6);
         erase_mem(key, sizeof(key));
@@ -964,6 +1025,7 @@ void cp_iap_channel_on_setup_response(hook_setup_ctx_t *setup)
     }
     close_fd(&g_ch.pending_listen4);
     close_fd(&g_ch.pending_listen6);
+    g_ch.pending_ds_clear = 0;
     g_ch.pending_listen4 = lfd4;
     g_ch.pending_listen6 = lfd6;
     memcpy(g_ch.pending_key, key, 32);
@@ -972,6 +1034,7 @@ void cp_iap_channel_on_setup_response(hook_setup_ctx_t *setup)
     gen = g_ch.generation;
     wake_worker_locked();
     pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_lifecycle_lock);
 
     /* Append { type: 130, streamID: 1, dataPort: port } to response["streams"]. */
     void *k_streams = icf.string(NULL, "streams", 0x08000100);
@@ -1026,12 +1089,13 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
         long n = icf.data_len(cfdata);
         if (!bytes || n <= 0) return;
 
-        /* Enqueue into worker ring buffer ONLY — never call send()/close() here! */
+        /* Enqueue into worker ring buffer ONLY — never call send()/close() here!
+         * rx_from_phone_count is incremented by worker ONLY after daemon write succeeds. */
         pthread_mutex_lock(&g_lock);
         if (g_ch.active && g_ch.session == control->session) {
-            if (g_ch.rx_from_phone_count < UINT32_MAX) g_ch.rx_from_phone_count++;
-            rx_ring_push_locked(bytes, (size_t)n);
-            wake_worker_locked();
+            if (rx_ring_push_locked(bytes, (size_t)n) == 0) {
+                wake_worker_locked();
+            }
         }
         pthread_mutex_unlock(&g_lock);
         return;
@@ -1065,8 +1129,9 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
 
 void cp_iap_channel_teardown(void *session, void *request)
 {
-    int stop = (request == NULL);
-    if (!stop && request && icf_init()) {
+    int full_teardown = (request == NULL);
+    int scoped_130 = 0;
+    if (!full_teardown && request && icf_init()) {
         void *k_streams = icf.string(NULL, "streams", 0x08000100);
         const void *arr = k_streams ? icf.dict_get(request, k_streams) : NULL;
         if (k_streams) icf.release(k_streams);
@@ -1077,17 +1142,41 @@ void cp_iap_channel_teardown(void *session, void *request)
                 const void *d = icf.arr_at(arr, i);
                 if (d && icf.type(d) == icf.dict_type() &&
                     icf.dict_i64(d, k_type, NULL) == CP_IAP_STREAM_TYPE) {
-                    stop = 1;
+                    scoped_130 = 1;
                     break;
                 }
             }
             if (k_type) icf.release(k_type);
         }
     }
-    if (!stop) return;
+    if (!full_teardown && !scoped_130) return;
 
+    if (scoped_130) {
+        /* Scoped type-130 TEARDOWN: clear DataStream listener/client/key ONLY;
+         * preserve the session-wide worker, RECORD state, and iAPSendMessage relay
+         * (matching LIVI cpStack.ts:405-436). */
+        pthread_mutex_lock(&g_lock);
+        if (!session || g_staged_session == session) {
+            g_staged = 0;
+            g_staged_session = NULL;
+            erase_mem(g_staged_key, sizeof(g_staged_key));
+            g_staged_seed = 0;
+        }
+        if (g_ch.active && (!session || g_ch.session == session)) {
+            close_fd(&g_ch.pending_listen4);
+            close_fd(&g_ch.pending_listen6);
+            g_ch.pending_ds_ready = 0;
+            erase_mem(g_ch.pending_key, sizeof(g_ch.pending_key));
+            g_ch.pending_ds_clear = 1;
+            wake_worker_locked();
+        }
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+
+    pthread_mutex_lock(&g_lifecycle_lock);
     pthread_mutex_lock(&g_lock);
-    if (!request && (!session || g_negotiated_session == session)) {
+    if (!session || g_negotiated_session == session) {
         g_negotiated_session = NULL;
     }
     if (!session || g_staged_session == session) {
@@ -1100,6 +1189,7 @@ void cp_iap_channel_teardown(void *session, void *request)
         stop_worker_locked_and_join();
     }
     pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_lifecycle_lock);
 }
 
 void cp_iap_channel_shutdown(void)

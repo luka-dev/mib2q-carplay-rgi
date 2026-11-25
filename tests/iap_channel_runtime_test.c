@@ -355,6 +355,39 @@ int main(void)
     hook_control_ctx_t c_dbt2 = { .session = session, .command = cmd_dbt, .handled = 0, .result = 0 };
     cp_iap_channel_on_control(&c_dbt2);
     assert(c_dbt2.handled == 0);
+
+    /* 8b. Scoped type-130 TEARDOWN clears DataStream listener/client ONLY, preserving worker + iAPSendMessage relay! */
+    void *treq = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+    void *tarr = CFArrayCreateMutable(NULL, 0, NULL);
+    void *tentry = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+    void *tk_streams = CFStringCreateWithCString(NULL, "streams", 0x08000100);
+    void *tk_type = CFStringCreateWithCString(NULL, "type", 0x08000100);
+    CFDictionarySetInt64(tentry, tk_type, CP_IAP_STREAM_TYPE);
+    CFArrayAppendValue(tarr, tentry);
+    CFDictionarySetValue(treq, tk_streams, tarr);
+    cp_iap_channel_teardown(session, treq);
+    CFRelease(tk_type); CFRelease(tk_streams); CFRelease(tentry); CFRelease(tarr); CFRelease(treq);
+    usleep(50000);
+    /* iAPSendMessage MUST still relay to daemon after scoped type-130 teardown! */
+    void *cmd_iap2 = CFStringCreateWithCString(NULL, "iAPSendMessage", 0x08000100);
+    void *cparams2 = CFDictionaryCreateMutable(NULL, 0, NULL, NULL);
+    void *k_data2 = CFStringCreateWithCString(NULL, "data", 0x08000100);
+    void *payload2 = CFDataCreate(NULL, (const uint8_t *)"STIL", 4);
+    CFDictionarySetValue(cparams2, k_data2, payload2);
+    hook_control_ctx_t c_iap2 = { .session = session, .command = cmd_iap2, .params = cparams2 };
+    cp_iap_channel_on_control(&c_iap2);
+    assert(c_iap2.handled == 1 && c_iap2.result == 0);
+    assert(recv(dfd, rx, 4, MSG_WAITALL) == 4 && memcmp(rx, "STIL", 4) == 0);
+    CFRelease(payload2); CFRelease(k_data2); CFRelease(cparams2); CFRelease(cmd_iap2);
+
+    /* 8c. Daemon disconnect + reconnect MUST reset disableBluetooth readiness until new bidirectional proof! */
+    close(dfd);
+    dfd = accept(daemon_lfd, NULL, NULL);
+    assert(dfd >= 0);
+    usleep(30000);
+    hook_control_ctx_t c_dbt3 = { .session = session, .command = cmd_dbt, .handled = 0, .result = 0 };
+    cp_iap_channel_on_control(&c_dbt3);
+    assert(c_dbt3.handled == 1 && c_dbt3.result == 0);
     CFRelease(cmd_dbt);
 
     /* 9. Clean teardown joins worker without leaks or double-close. */
@@ -362,6 +395,6 @@ int main(void)
     close(dfd);
     close(daemon_lfd);
     CFRelease(session);
-    puts("iap_channel runtime: CFString key, PF fixed port, RECORD relay, DataStream close survival, strong disableBluetooth gate PASS");
+    puts("iap_channel runtime: CFString key, PF fixed port, RECORD relay, scoped 130 teardown, reconnect gate reset PASS");
     return 0;
 }

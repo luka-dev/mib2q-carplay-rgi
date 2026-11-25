@@ -180,6 +180,10 @@ pub struct LostLinkRecovery {
     synthetic_generation: u32,
 }
 
+#[cfg(any(test, target_os = "nto"))]
+static NEXT_SYNTHETIC_GEN: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x8000_0001);
+
 impl Default for LostLinkRecovery {
     fn default() -> Self {
         Self {
@@ -345,7 +349,19 @@ impl LostLinkRecovery {
             return None;
         }
         let peers = self.peers.clone();
-        self.synthetic_generation = self.synthetic_generation.wrapping_add(1).max(0x8000_0001);
+        // Process-monotonic synthetic generation so recreating LostLinkRecovery
+        // across a graft reconnect can never collide with an in-flight START.
+        let mut next = NEXT_SYNTHETIC_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if next < 0x8000_0001 {
+            let _ = NEXT_SYNTHETIC_GEN.compare_exchange(
+                next.wrapping_add(1),
+                0x8000_0002,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            next = 0x8000_0001;
+        }
+        self.synthetic_generation = next;
         self.probing = true;
         self.attempts = self.attempts.saturating_add(1);
         let schedule = if self.cold_start {
