@@ -58,6 +58,7 @@ void coverart_stream_feed(coverart_stream_t *s, const uint8_t *bytes, size_t len
                          uint8_t **image, size_t *image_len);
 /* Identify resets transfers and sequencing but keeps negotiated session IDs. */
 void coverart_stream_reset(coverart_stream_t *s);
+void coverart_stream_clear_file(coverart_stream_t *s, uint8_t file_id);
 void coverart_stream_dispose(coverart_stream_t *s);
 /* Ordered payload from a link engine which already checked sequencing and
  * the negotiated file-transfer session. Same file parser and limits. */

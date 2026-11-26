@@ -812,17 +812,41 @@ public final class CarPlaySettingsUi {
     }
 
     private static void writeSettingsFile() {
+        String content = formatSettings(currentSpatial, currentLevel, currentAltScreen,
+            currentAltUrl, currentAltLayout, currentRgiEnabled, currentRgiFar)
+            + "cursor_magnet=" + currentCursorMagnet + "\n"
+            + "wireless_carplay=" + currentWirelessCarPlay + "\n"
+            + "usb_carplay=" + currentUsbCarPlay + "\n"
+            + "auto_connect=" + currentAutoConnect + "\n"
+            + "bt_carplay_guard=" + currentBtCarPlayGuard + "\n";
+        byte[] bytes;
+        try {
+            bytes = content.getBytes("UTF-8");
+        } catch (Throwable t) {
+            Log.w(TAG, "cannot encode " + SETTINGS_FILE + ": " + t);
+            return;
+        }
+        java.io.File tmp = new java.io.File(SETTINGS_FILE + ".tmp");
+        java.io.File dst = new java.io.File(SETTINGS_FILE);
         FileOutputStream out = null;
         try {
-            out = new FileOutputStream(SETTINGS_FILE);
-            String content = formatSettings(currentSpatial, currentLevel, currentAltScreen,
-                currentAltUrl, currentAltLayout, currentRgiEnabled, currentRgiFar)
-                + "cursor_magnet=" + currentCursorMagnet + "\n"
-                + "wireless_carplay=" + currentWirelessCarPlay + "\n"
-                + "usb_carplay=" + currentUsbCarPlay + "\n"
-                + "auto_connect=" + currentAutoConnect + "\n"
-                + "bt_carplay_guard=" + currentBtCarPlayGuard + "\n";
-            out.write(content.getBytes("UTF-8"));
+            out = new FileOutputStream(tmp);
+            out.write(bytes);
+            out.flush();
+            out.close();
+            out = null;
+            if (tmp.renameTo(dst)) {
+                return;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "atomic write " + tmp + " failed: " + t);
+        } finally {
+            try { if (out != null) out.close(); } catch (Throwable t) { /* ignore */ }
+        }
+        try {
+            out = new FileOutputStream(dst);
+            out.write(bytes);
+            out.flush();
         } catch (Throwable t) {
             Log.w(TAG, "cannot write " + SETTINGS_FILE + ": " + t);
         } finally {

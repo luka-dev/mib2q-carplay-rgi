@@ -87,4 +87,28 @@ void tel_merge_power(tel_power_t* last, const tel_power_t* upd);
  * stock already asks for both (nothing to add), on a malformed payload or overflow. */
 size_t tel_build_power_union(const uint8_t* stock, size_t stock_len, uint8_t* out, size_t out_max);
 
+/* CallStateUpdate 0x4155 (iAP2 R29 Communications): live call table published as
+ * EVT_TEL_CALLS so wireless CarPlay (where stock DSICarplay.updateCallState is not
+ * populated over Wi-Fi) shows incoming/active/held calls on the cluster.
+ * Status is mapped to stock DSICarplay CallState values: 0 disconnected, 1 active,
+ * 2 holding, 3 connecting (sending/ringing/connecting); direction: 0 incoming, 1 outgoing. */
+#define TEL_CALLS_MAX     7
+
+typedef struct {
+    bool has_id, has_num, has_name, has_status, has_direction;
+    char id[TEL_TEXT_MAX];      /* param 4: CallUUID */
+    char num[TEL_TEXT_MAX];     /* param 0: RemoteID */
+    char name[TEL_TEXT_MAX];    /* param 1: DisplayName */
+    uint8_t status;             /* mapped DSI status: 0..3 */
+    uint8_t direction;          /* 0 incoming, 1 outgoing */
+} tel_call_t;
+
+typedef struct {
+    size_t n;
+    tel_call_t e[TEL_CALLS_MAX];
+} tel_calls_t;
+
+bool tel_parse_call_state_update(const uint8_t* payload, size_t len, tel_call_t* out);
+void tel_merge_call_state(tel_calls_t* calls, const tel_call_t* upd);
+
 #endif /* TEL_HOOK_H */

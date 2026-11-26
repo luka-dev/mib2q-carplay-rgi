@@ -65,10 +65,23 @@ int main(void) {
     assert(mhi2q_wireless_iap2_receive(2,first,sizeof(first))==1&&!files);
     assert(mhi2q_wireless_iap2_receive(2,last,sizeof(last))==1&&files==1);
     uint8_t request[]={0x40,0x40,0,6,0x52,0};
-    for(unsigned i=0;i<16;++i)assert(hook_inject_frame(request,sizeof(request))==HOOK_OK);
+    for(unsigned i=0;i<64;++i)assert(hook_inject_frame(request,sizeof(request))==HOOK_OK);
     assert(hook_inject_frame(request,sizeof(request))==HOOK_ERR_IO);
-    for(unsigned i=0;i<16;++i)assert(mhi2q_wireless_iap2_outgoing(out,sizeof(out))==6);
+    for(unsigned i=0;i<64;++i)assert(mhi2q_wireless_iap2_outgoing(out,sizeof(out))==6);
     assert(!mhi2q_wireless_iap2_outgoing(out,sizeof(out)));
+    /* Periodic GPS 0xFFFB filling all 64 slots must never block CMD_TEL / RGI control frames. */
+    uint8_t gps[]={0x40,0x40,0,6,0xff,0xfb};
+    uint8_t accept_call[]={0x40,0x40,0,6,0x41,0x5b};
+    for(unsigned i=0;i<64;++i)assert(hook_inject_frame(gps,sizeof(gps))==HOOK_OK);
+    assert(hook_inject_frame(gps,sizeof(gps))==HOOK_ERR_IO);
+    assert(hook_inject_frame(accept_call,sizeof(accept_call))==HOOK_OK);
+    int saw_accept=0;
+    for(unsigned i=0;i<64;++i){
+        size=mhi2q_wireless_iap2_outgoing(out,sizeof(out));
+        assert(size==6&&iap2_find_frame(out,(size_t)size,&parsed));
+        if(parsed.msgid==0x415b)saw_accept=1;
+    }
+    assert(saw_accept&&!mhi2q_wireless_iap2_outgoing(out,sizeof(out)));
     assert(mhi2q_wireless_iap2_receive(0,begin,sizeof(begin))==1);
     size=mhi2q_wireless_iap2_outgoing(out,sizeof(out));
     assert(size==150&&iap2_find_frame(out,(size_t)size,&parsed)&&parsed.msgid==0x5000);

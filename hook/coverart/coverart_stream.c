@@ -42,6 +42,12 @@ void coverart_stream_reset(coverart_stream_t *s)
     memset(&s->stats, 0, sizeof(s->stats));
 }
 
+void coverart_stream_clear_file(coverart_stream_t *s, uint8_t file_id)
+{
+    if (!s) return;
+    file_clear(s, &s->files[file_id]);
+}
+
 void coverart_stream_dispose(coverart_stream_t *s)
 {
     transfers_clear(s);

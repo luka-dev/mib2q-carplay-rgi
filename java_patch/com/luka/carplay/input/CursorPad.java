@@ -30,6 +30,7 @@ import de.audi.atip.model.ICoreTerminalModeModelBank;
 public final class CursorPad implements PadGestures.Output, Runnable {
     private static final long IDLE_FADE_START_MS = 3800L;
     private static final long IDLE_HIDE_MS = 4500L;
+    private static final long POPUP_FADE_COOLDOWN_MS = 350L;
 
     private static CursorPad current;
     private final IFrameworkAccess fw;
@@ -42,6 +43,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private boolean captured, visible, scheduled, failed, moving, knobPressConsumed;
     private int targetsSeq;
     private long lastInput;
+    private long popupCooldownUntil;
     private Runnable pendingClickUp;
     private int clickX, clickY;
     /** Last logged input owner: 0 = not logged yet, 1 = cursor, 2 = DPAD. */
@@ -149,6 +151,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             boolean wasActive = pad.visible || pad.captured || pad.gestures.touching() || pad.gestures.knobHeld();
             pad.visible = false;
             try {
+                pad.popupCooldownUntil = pad.fw.getMonotonicTime() + POPUP_FADE_COOLDOWN_MS;
                 pad.setCursorLayer(false);
                 if (wasActive) {
                     pad.finishClick();
@@ -157,6 +160,17 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 }
             } catch (RuntimeException ignored) {
             } catch (LinkageError ignored) {
+            }
+        }
+    }
+
+    /** Keep cursor suppressed through a partial popup's fade-out animation. */
+    public static synchronized void notePopupHiding() {
+        CursorPad pad = current;
+        if (pad != null) {
+            try {
+                pad.popupCooldownUntil = pad.fw.getMonotonicTime() + POPUP_FADE_COOLDOWN_MS;
+            } catch (RuntimeException ignored) {
             }
         }
     }
@@ -242,6 +256,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
 
     private Screen foreground() {
         if (!CarPlayApp.isActive()) return null;
+        if (popupCooldownUntil > 0L && fw.getMonotonicTime() < popupCooldownUntil) return null;
         Screen screen = hmi.getRootWindow(0).getCurrentScreen();
         int ctx = hmi.getDisplayManager().getCurrentContextID(0);
         if (screen == null || screen.getID() != 3200000

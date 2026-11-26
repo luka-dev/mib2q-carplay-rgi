@@ -222,11 +222,11 @@ impl<A: AuthProvider> ControlMachine<A> {
         self.identification_published=true; Some(self.identification_frame())
     }
     pub fn metadata_subscription() -> Vec<u8> {
-        // Stock requests these groups as empty attribute TLVs. Advertise
-        // only fields consumed by the native DIO queue adapter.
+        // Stock requests these groups as empty attribute TLVs. Include persistent_id
+        // (attr 0) so coverart_hook tracks item boundaries identically to wired CarPlay.
         let mut frame = vec![0x40, 0x40, 0, 0, 0x50, 0];
         for (group, attributes) in [
-            (0u16, &[1u16, 4, 6, 12, 16, 18, 26][..]),
+            (0u16, &[0u16, 1, 4, 6, 12, 16, 18, 26][..]),
             (1, &[0u16, 1, 2, 3, 7][..]),
         ] {
             frame.extend_from_slice(&((4 + attributes.len() * 4) as u16).to_be_bytes());
@@ -239,6 +239,23 @@ impl<A: AuthProvider> ControlMachine<A> {
         let length = frame.len() as u16;
         frame[2..4].copy_from_slice(&length.to_be_bytes());
         frame
+    }
+    pub fn call_state_subscription() -> Vec<u8> {
+        StartCallStateUpdates {
+            remote_id: true,
+            display_name: true,
+            status: true,
+            direction: true,
+            call_uuid: true,
+            address_book_id: false,
+            label: false,
+            service: false,
+            is_conferenced: false,
+            conference_group: false,
+            disconnect_reason: true,
+            start_timestamp: false,
+        }
+        .encode()
     }
     pub fn communications_subscription() -> Vec<u8> {
         StartCommunicationsUpdates {

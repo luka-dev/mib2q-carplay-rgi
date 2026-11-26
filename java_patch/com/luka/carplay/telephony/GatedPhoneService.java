@@ -137,7 +137,12 @@ public class GatedPhoneService implements CombiBAPServicePhone {
      * the disconnect event erases only one key while the other node stays in dio_manager's
      * RB-tree for the rest of the session.  ignoredCallKeys filters those orphaned nodes. */
     private CallState[] calls = new CallState[0];
-    private final java.util.HashSet ignoredCallKeys = new java.util.HashSet();
+    private final java.util.HashMap ignoredCallKeys = new java.util.HashMap();
+    private static final long IGNORED_CALL_TTL_MS = 15000L;
+    private static final long GATE_CLEAR_DEBOUNCE_MS = 3000L;
+    private boolean dsiLiveCalls;
+    private boolean busCallsOwned;
+    private int gateSeq;
     private int hangupSeq;
     private final String[] activeIds = new String[SLOTS];
     private final long[] activeSince = new long[SLOTS];
@@ -155,6 +160,11 @@ public class GatedPhoneService implements CombiBAPServicePhone {
                 setComm(CarplayBus.parseText(payload, len));
             }
         });
+        CarplayBus.getInstance().on(CarplayBus.EVT_TEL_CALLS, new CarplayBus.Listener() {
+            public void onFrame(int type, int flags, byte[] payload, int len) {
+                setBusCalls(CarplayBus.parseText(payload, len));
+            }
+        });
     }
 
     /** Wraps once: a second registration must not stack wrappers. */
@@ -167,7 +177,7 @@ public class GatedPhoneService implements CombiBAPServicePhone {
     public static void onCarPlayCalls(CallState[] cs) {
         GatedPhoneService g;
         synchronized (GatedPhoneService.class) { g = instance; }
-        if (g != null) g.setCalls(cs);
+        if (g != null) g.setDsiCalls(cs);
     }
 
     /** True while at least one CarPlay call is ringing, dialing, active, or held. */
@@ -281,8 +291,64 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         return n;
     }
 
+    private void pruneIgnoredKeys(long now) {
+        if (ignoredCallKeys.isEmpty()) return;
+        java.util.Iterator it = ignoredCallKeys.entrySet().iterator();
+        while (it.hasNext()) {
+            java.util.Map.Entry e = (java.util.Map.Entry)it.next();
+            Long ts = (Long)e.getValue();
+            if (ts == null || now < ts.longValue() || (now - ts.longValue()) >= IGNORED_CALL_TTL_MS) {
+                it.remove();
+            }
+        }
+    }
+
+    private synchronized void setDsiCalls(CallState[] cs) {
+        boolean nonEmpty = false;
+        if (cs != null) {
+            for (int i = 0; i < cs.length; i++) {
+                if (cs[i] != null && cs[i].status != DSI_DISCONNECTED) { nonEmpty = true; break; }
+            }
+        }
+        if (nonEmpty) {
+            dsiLiveCalls = true;
+            busCallsOwned = false;
+            setCalls(cs);
+        } else {
+            dsiLiveCalls = false;
+            if (!busCallsOwned) setCalls(cs);
+        }
+    }
+
+    private synchronized void setBusCalls(CarplayBus.Data d) {
+        int n = Math.max(0, Math.min(SLOTS, d.num("c.n", 0)));
+        if (n == 0) {
+            if (busCallsOwned) {
+                busCallsOwned = false;
+                if (!dsiLiveCalls) setCalls(new CallState[0]);
+            }
+            return;
+        }
+        /* On wired CarPlay stock DSICarplay already drives live calls; on wireless
+         * CarPlay stock DSICarplay stays empty and EVT_TEL_CALLS (iAP2 0x4155) owns them. */
+        if (dsiLiveCalls) return;
+        CallState[] cs = new CallState[n];
+        for (int i = 0; i < n; i++) {
+            String id = d.str("c." + i + ".id", "");
+            String num = d.str("c." + i + ".num", "");
+            String name = d.str("c." + i + ".name", "");
+            int st = d.num("c." + i + ".st", 0);
+            int dir = d.num("c." + i + ".dir", 0);
+            cs[i] = new CallState(num, name, st, dir, id);
+        }
+        busCallsOwned = true;
+        setCalls(cs);
+    }
+
     private synchronized void setCalls(CallState[] cs) {
         hangupSeq++;
+        long now = System.currentTimeMillis();
+        pruneIgnoredKeys(now);
         if (cs == null || cs.length == 0) {
             ignoredCallKeys.clear();
             calls = new CallState[0];
@@ -305,7 +371,7 @@ public class GatedPhoneService implements CombiBAPServicePhone {
                     CallState b = cs[j];
                     if (b == null || b == a || b.status == DSI_DISCONNECTED) continue;
                     if (sameOrOrphanedCall(b, a)) {
-                        ignoredCallKeys.add(callKey(b));
+                        ignoredCallKeys.put(callKey(b), new Long(now));
                     }
                 }
             } else if (str(a.uniqueCallID).length() > 0) {
@@ -313,24 +379,25 @@ public class GatedPhoneService implements CombiBAPServicePhone {
                     CallState b = cs[j];
                     if (b == null || b == a || b.status == DSI_DISCONNECTED) continue;
                     if (str(b.uniqueCallID).length() == 0 && sameOrOrphanedCall(b, a)) {
-                        ignoredCallKeys.add(callKey(b));
+                        ignoredCallKeys.put(callKey(b), new Long(now));
                     }
                 }
             }
         }
 
         /* 2. If no entry is disconnecting on this update and an ignored key transitions
-         *    to DSI_ACTIVE with a new uniqueCallID, allow it again; if all remaining
-         *    non-ignored entries are gone, keep orphans suppressed. */
+         *    to DSI_ACTIVE or DSI_CONNECTING with a new uniqueCallID, allow it again;
+         *    expired keys are pruned by TTL so a repeat call never stays hidden forever. */
         java.util.ArrayList filtered = new java.util.ArrayList(cs.length);
         for (int i = 0; i < cs.length; i++) {
             CallState c = cs[i];
             if (c == null || c.status == DSI_DISCONNECTED) continue;
             String key = callKey(c);
-            if (!anyDisconnected && c.status == DSI_ACTIVE && str(c.uniqueCallID).length() > 0) {
+            if (!anyDisconnected && (c.status == DSI_ACTIVE || c.status == DSI_CONNECTING)
+                    && str(c.uniqueCallID).length() > 0) {
                 ignoredCallKeys.remove(key);
             }
-            if (!ignoredCallKeys.contains(key)) {
+            if (!ignoredCallKeys.containsKey(key)) {
                 filtered.add(c);
             }
         }
@@ -356,6 +423,7 @@ public class GatedPhoneService implements CombiBAPServicePhone {
                 }
                 synchronized (GatedPhoneService.this) {
                     if (!gated || hangupSeq != seq) return;
+                    long now = System.currentTimeMillis();
                     boolean changed = false;
                     java.util.ArrayList remaining = new java.util.ArrayList(calls.length);
                     for (int i = 0; i < calls.length; i++) {
@@ -363,7 +431,7 @@ public class GatedPhoneService implements CombiBAPServicePhone {
                         if (c == null) continue;
                         String k = callKey(c);
                         if (snapshotKeys.contains(k)) {
-                            ignoredCallKeys.add(k);
+                            ignoredCallKeys.put(k, new Long(now));
                             changed = true;
                         } else {
                             remaining.add(c);
@@ -419,10 +487,32 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         boolean carplay = f != null && f.getMobileConnectionType() == MCT_APPLE_LINK;
         if (carplay != gated) {
             gated = carplay;
+            final int seq = ++gateSeq;
             Log.i(TAG, "cluster phone tab " + (gated ? "-> CarPlay calls" : "-> stock"));
             GatedAddressBook.setCarPlay(gated);                /* Directory: no phonebook */
-            if (gated) publishCarPlay();
-            else { ignoredCallKeys.clear(); calls = new CallState[0]; replayStock(); }  /* no stale call on the next session */
+            if (gated) {
+                publishCarPlay();
+            } else {
+                replayStock();
+                /* Debounce clearing live calls so a brief TerminalModeDevice bounce
+                 * (60 ms - 2 s) never wipes an active call when CarPlay returns. */
+                Thread t = new Thread(new Runnable() {
+                    public void run() {
+                        try { Thread.sleep(GATE_CLEAR_DEBOUNCE_MS); }
+                        catch (InterruptedException e) { return; }
+                        synchronized (GatedPhoneService.this) {
+                            if (!gated && gateSeq == seq) {
+                                ignoredCallKeys.clear();
+                                calls = new CallState[0];
+                                dsiLiveCalls = false;
+                                busCallsOwned = false;
+                            }
+                        }
+                    }
+                }, "CPPhoneGateClear");
+                t.setDaemon(true);
+                t.start();
+            }
             return;
         }
         real.updateFsgSetup(gated ? asHfp(f) : f);

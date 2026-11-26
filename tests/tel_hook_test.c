@@ -255,6 +255,46 @@ int main(void) {
         assert(sent_count == before + 2);
     }
 
+    /* CallStateUpdate 0x4155: wireless live calls lifecycle (ringing -> active -> held -> disconnected). */
+    {
+        /* Ringing incoming call without UUID first, then active with UUID (upgrades orphan), then disconnected. */
+        static const uint8_t ring[] =
+            "\x00\x0b\x00\x00" "+15551\0"
+            "\x00\x0a\x00\x01" "Alice\0"
+            "\x00\x05\x00\x02\x02"
+            "\x00\x05\x00\x03\x00";
+        static const uint8_t active[] =
+            "\x00\x0b\x00\x00" "+15551\0"
+            "\x00\x05\x00\x02\x04"
+            "\x00\x0b\x00\x04" "uuid-1\0";
+        static const uint8_t held[] =
+            "\x00\x05\x00\x02\x05"
+            "\x00\x0b\x00\x04" "uuid-1\0";
+        static const uint8_t disc[] =
+            "\x00\x05\x00\x02\x00"
+            "\x00\x0b\x00\x04" "uuid-1\0";
+        tel_calls_t cs;
+        tel_call_t u;
+        memset(&cs, 0, sizeof(cs));
+        assert(tel_parse_call_state_update(ring, sizeof(ring) - 1, &u));
+        assert(u.status == 3 && u.direction == 0 && strcmp(u.num, "+15551") == 0 && strcmp(u.name, "Alice") == 0);
+        tel_merge_call_state(&cs, &u);
+        assert(cs.n == 1 && cs.e[0].status == 3 && cs.e[0].direction == 0);
+
+        assert(tel_parse_call_state_update(active, sizeof(active) - 1, &u));
+        assert(u.status == 1 && strcmp(u.id, "uuid-1") == 0);
+        tel_merge_call_state(&cs, &u);
+        assert(cs.n == 1 && cs.e[0].status == 1 && strcmp(cs.e[0].id, "uuid-1") == 0 && strcmp(cs.e[0].name, "Alice") == 0);
+
+        assert(tel_parse_call_state_update(held, sizeof(held) - 1, &u));
+        tel_merge_call_state(&cs, &u);
+        assert(cs.n == 1 && cs.e[0].status == 2);
+
+        assert(tel_parse_call_state_update(disc, sizeof(disc) - 1, &u));
+        tel_merge_call_state(&cs, &u);
+        assert(cs.n == 0);
+    }
+
     /* Truncated / garbage: never reads past len, reports failure. */
     assert(!tel_parse_list_update(cap_entries + 6, sizeof(cap_entries) - 1 - 6 - 3, &l));
     srand(7);
@@ -265,10 +305,11 @@ int main(void) {
         tel_merge_lists(&last, &l);
         { tel_comm_t c; (void)tel_parse_comm_update(buf, len, &c); assert(strlen(c.carrier) < TEL_TEXT_MAX); }
         { tel_power_t pw; (void)tel_parse_power_update(buf, len, &pw); assert(pw.level <= 100); }
+        { tel_call_t ca; (void)tel_parse_call_state_update(buf, len, &ca); assert(strlen(ca.id) < TEL_TEXT_MAX && strlen(ca.num) < TEL_TEXT_MAX); }
         { uint8_t o[80]; size_t n = tel_build_power_union(buf, len, o, sizeof(o)); assert(n <= sizeof(o)); }
         assert(l.recents.n <= TEL_LIST_MAX && l.favorites.n <= TEL_LIST_MAX);
         assert(last.recents.n <= TEL_LIST_MAX && last.favorites.n <= TEL_LIST_MAX);
     }
-    puts("tel_hook_test: verified 0x4170 bytes, R29 hold/mute, AcceptCall/EndCall/SwapCalls commands, 3 captured 0x4171 frames, split/shrink merge, captured 0x4158, PowerUpdate battery + StartPowerUpdates union, 100000 malformed inputs PASS");
+    puts("tel_hook_test: verified 0x4170 bytes, R29 hold/mute, AcceptCall/EndCall/SwapCalls commands, 3 captured 0x4171 frames, split/shrink merge, captured 0x4158, 0x4155 live calls, PowerUpdate battery + StartPowerUpdates union, 100000 malformed inputs PASS");
     return 0;
 }

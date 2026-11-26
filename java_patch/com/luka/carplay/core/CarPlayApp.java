@@ -223,6 +223,8 @@ public final class CarPlayApp {
                     try { PdcSmallStageGuard.carPlayDisconnected(); }
                     catch (Throwable t) { Log.w(TAG, "OPS presentation cleanup: " + t); }
                     stopModules();
+                    try { CarPlayBtProfileGuard.onCarPlayDeactivated(); }
+                    catch (Throwable t) { Log.w(TAG, "bt profile guard deactivate: " + t); }
                     return;
                 }
 

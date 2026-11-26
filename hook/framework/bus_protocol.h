@@ -90,6 +90,8 @@
 #define EVT_CURSOR_READY        0x0043  /* sticky binary [u8 0=off 1=ready]    */
 #define EVT_CURSOR_TARGETS      0x0044  /* binary [u8 count][u8 rsvd] +        */
                                         /* count * [u16 LE cx,cy,hw,hh]        */
+#define EVT_TEL_CALLS           0x0045  /* sticky text: c.n / c.<i>.id|num|    */
+                                        /* name|st|dir (iAP2 0x4155 calls)     */
 
 /* ============================================================
  * Command types (Java -> Hook)

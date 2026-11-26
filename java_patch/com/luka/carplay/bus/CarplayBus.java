@@ -52,6 +52,7 @@ public final class CarplayBus {
     public static final int EVT_PINCH_READY = 0x0042;   /* sticky binary: [u32 BE token] */
     public static final int EVT_CURSOR_READY   = 0x0043; /* sticky binary: [u8 0=off 1=ready] */
     public static final int EVT_CURSOR_TARGETS = 0x0044; /* binary: [u8 count][u8 rsvd] + count*[u16 LE cx,cy,hw,hh] */
+    public static final int EVT_TEL_CALLS      = 0x0045; /* sticky text: c.n / c.<i>.{id,num,name,st,dir} */
 
     /* commands Java -> hook (mirror bus_protocol.h) */
     public static final int CMD_SYNC_REQ       = 0x0100;   /* replay all sticky state       */

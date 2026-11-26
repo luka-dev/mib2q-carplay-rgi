@@ -23,16 +23,42 @@ DEFINE_LOG_MODULE(HOOK);
 
 #if HOOK_WIRELESS
 #include "../wireless/iap2_semantic.h"
+#define SEMANTIC_QUEUE_CAP 64u
 static pthread_mutex_t semantic_rx=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t semantic_tx=PTHREAD_MUTEX_INITIALIZER;
-static struct { uint8_t bytes[512];size_t length; } semantic_queue[16];
+static struct { uint8_t bytes[512];size_t length; } semantic_queue[SEMANTIC_QUEUE_CAP];
 static unsigned semantic_head,semantic_count;
 static int semantic_active;
 static unsigned semantic_location;
+static uint16_t semantic_msgid(const uint8_t *frame, size_t size) {
+    return (frame && size >= 6) ? (uint16_t)(((uint16_t)frame[4] << 8) | frame[5]) : 0;
+}
 static hook_result_t semantic_send(const uint8_t *frame,size_t size) {
     pthread_mutex_lock(&semantic_tx);
-    if(!semantic_active||semantic_count==16){pthread_mutex_unlock(&semantic_tx);return HOOK_ERR_IO;}
-    unsigned i=(semantic_head+semantic_count)%16;
+    if(!semantic_active||!frame||!size||size>512){pthread_mutex_unlock(&semantic_tx);return HOOK_ERR_IO;}
+    if(semantic_count==SEMANTIC_QUEUE_CAP) {
+        /* Never let periodic GPS/NMEA (0xFFFB) starve telephony or RGI commands:
+         * drop incoming GPS when full, or evict the oldest queued 0xFFFB for control frames. */
+        if(semantic_msgid(frame,size)==0xfffbu) {
+            pthread_mutex_unlock(&semantic_tx);return HOOK_ERR_IO;
+        }
+        unsigned evicted=SEMANTIC_QUEUE_CAP;
+        for(unsigned k=0;k<semantic_count;++k) {
+            unsigned idx=(semantic_head+k)%SEMANTIC_QUEUE_CAP;
+            if(semantic_msgid(semantic_queue[idx].bytes,semantic_queue[idx].length)==0xfffbu) {
+                evicted=k;
+                break;
+            }
+        }
+        if(evicted==SEMANTIC_QUEUE_CAP){pthread_mutex_unlock(&semantic_tx);return HOOK_ERR_IO;}
+        for(unsigned k=evicted;k+1<semantic_count;++k) {
+            unsigned dst=(semantic_head+k)%SEMANTIC_QUEUE_CAP;
+            unsigned src=(semantic_head+k+1)%SEMANTIC_QUEUE_CAP;
+            semantic_queue[dst]=semantic_queue[src];
+        }
+        --semantic_count;
+    }
+    unsigned i=(semantic_head+semantic_count)%SEMANTIC_QUEUE_CAP;
     memcpy(semantic_queue[i].bytes,frame,size);semantic_queue[i].length=size;++semantic_count;
     pthread_mutex_unlock(&semantic_tx);return HOOK_OK;
 }
@@ -48,17 +74,27 @@ static hook_result_t semantic_send(const uint8_t *frame,size_t size) {
  * churn the server (Java keeps only the last) and steal it from dio_manager — where iAP2 +
  * libairplay + the cover-art tap actually run — so RGI/cover-art frames from dio_manager's
  * connection are silently dropped.  Gate the bus to dio_manager only.  Fail-open if /proc is
- * unreadable (unchanged behaviour). */
+ * unreadable (unchanged behaviour).  Cached per PID so 60 Hz callers (cursor_magnet) never
+ * re-open /proc/self/cmdline on every frame. */
 int hook_process_is_dio_manager(void) {
+    static pid_t cached_pid = -1;
+    static int cached_val = 1;
+    pid_t pid = getpid();
+    if (cached_pid == pid) return cached_val;
     char buf[256];
     int fd = open("/proc/self/cmdline", O_RDONLY);
-    int n;
-    if (fd < 0) return 1;
-    n = (int)read(fd, buf, sizeof(buf) - 1);
-    close(fd);
-    if (n <= 0) return 1;
-    buf[n] = 0;
-    return strstr(buf, "dio_manager") != NULL;
+    int n, res = 1;
+    if (fd >= 0) {
+        n = (int)read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n > 0) {
+            buf[n] = 0;
+            res = strstr(buf, "dio_manager") != NULL;
+        }
+    }
+    cached_val = res;
+    cached_pid = pid;
+    return res;
 }
 
 struct hook_module {
@@ -776,6 +812,17 @@ void hook_framework_shutdown(void) {
     memset(&g_fw.ctx.inject, 0, sizeof(g_fw.ctx.inject));
     pthread_mutex_unlock(&g_fw.lock);
 
+#if HOOK_WIRELESS
+    /* Fence in-flight wireless semantic / NMEA callbacks before tearing down modules. */
+    pthread_mutex_lock(&semantic_rx);
+    pthread_mutex_lock(&semantic_tx);
+    semantic_active = 0;
+    semantic_head = semantic_count = 0;
+    semantic_location = 0;
+    pthread_mutex_unlock(&semantic_tx);
+    pthread_mutex_unlock(&semantic_rx);
+#endif
+
     notify_state(HOOK_EVENT_SHUTDOWN, NULL);
     if ((g_fw.ctx.identify_accepted || g_fw.ctx.auth_done) &&
         !g_fw.ncm_airplay_info_seen) {
@@ -1254,6 +1301,7 @@ HOOK_EXPORT int mhi2q_wireless_iap2_receive(unsigned kind,const uint8_t *data,si
        (kind==CP_IAP2_BEGIN&&size>4096)||kind>CP_IAP2_FILE)return -1;
     if(hook_framework_init()!=HOOK_OK||g_fw.shutting_down)return 0;
     pthread_mutex_lock(&semantic_rx);
+    if(g_fw.shutting_down){pthread_mutex_unlock(&semantic_rx);return 0;}
     int result=-1;
     if(kind==CP_IAP2_BEGIN) {
         iap2_tlv_t component,id;
@@ -1322,7 +1370,7 @@ HOOK_EXPORT int mhi2q_wireless_iap2_outgoing(uint8_t *data,size_t capacity) {
     pthread_mutex_lock(&semantic_tx);int result=0;
     if(semantic_active&&semantic_count) {
         size_t size=semantic_queue[semantic_head].length;memcpy(data,semantic_queue[semantic_head].bytes,size);
-        semantic_head=(semantic_head+1)%16;--semantic_count;result=(int)size;
+        semantic_head=(semantic_head+1)%SEMANTIC_QUEUE_CAP;--semantic_count;result=(int)size;
     }
     pthread_mutex_unlock(&semantic_tx);return result;
 }
@@ -1339,6 +1387,7 @@ HOOK_EXPORT int mhi2q_wireless_iap2_nmea(const char *sentence,size_t length) {
     if(checksum!=expected)return -1;
     unsigned type=!memcmp(sentence+3,"GGA,",4)?1:!memcmp(sentence+3,"RMC,",4)?2:0;
     pthread_mutex_lock(&semantic_rx);
+    if(g_fw.shutting_down){pthread_mutex_unlock(&semantic_rx);return 0;}
     int result=0;
     if(semantic_active&&(semantic_location&type)) {
         uint8_t payload[168];char text[161];memcpy(text,sentence,length);text[length]=0;

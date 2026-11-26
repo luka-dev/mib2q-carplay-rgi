@@ -264,8 +264,21 @@ public class PartialPopupManagerEvoHigh extends AbstractPartialPopupManager impl
             ((HMITerminalEvo)this.terminal).setSkin(0);
             return 2;
         } else {
+            if (this.terminal != null
+                && this.terminal.getTerminalID() == PdcSmallStageGuard.MAIN_TERMINAL
+                && i != 62) {
+                com.luka.carplay.input.CursorPad.notePopupHiding();
+            }
             return super.hidePopup(i);
         }
+    }
+
+    public void checkPriosAgainstFullScreenPopup() {
+        if (this.terminal != null
+            && this.terminal.getTerminalID() == PdcSmallStageGuard.MAIN_TERMINAL) {
+            com.luka.carplay.input.CursorPad.hideForPopup();
+        }
+        super.checkPriosAgainstFullScreenPopup();
     }
 
     public void initializeDrawerAnimation(float[] afloat, float[] afloat1) {

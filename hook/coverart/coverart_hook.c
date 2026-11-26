@@ -493,7 +493,12 @@ static uint64_t begin_artwork_transfer(uint8_t file) {
     arrivals[file].serial = serial;
     arrivals[file].epoch = item_epoch;
     arrivals[file].bound = false;
-    if (file == track.expected_file) bind_announced_file();
+    if (file == track.expected_file) {
+        /* Allow a newer transfer reusing the same file_id (e.g., real artwork
+         * replacing a generic placeholder or radio stream cover update) to bind. */
+        if (track.transfer && track.transfer != serial) track.transfer = 0;
+        bind_announced_file();
+    }
     pthread_mutex_unlock(&worker_mutex);
     return serial;
 }
@@ -541,7 +546,9 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
     if (has_item) track.item = item;
     if (has_title) strcpy(track.title, title);
     if (has_artist) strcpy(track.artist, artist);
-    bool refile = has_file && track.expected_file != file;
+    bool refile = has_file && (track.expected_file != file ||
+        (file >= 0 && arrivals[file].serial && !arrivals[file].bound &&
+         arrivals[file].serial != track.transfer));
     if (refile) {
         track.expected_file = file;
         track.transfer = 0;
@@ -956,25 +963,28 @@ void coverart_wireless_file(const uint8_t *data,size_t length) {
     if(!data||!length||length>65535||!coverart_callback_enter())return;
     pthread_mutex_lock(&recv_mutex);
     if(length>=12&&data[1]==4&&!read_be64(data+2)&&read_be16(data+10)==2) {
-        uint8_t *clear=malloc(1);
-        if(clear) {
-            /* Invalidate an older decode already in flight before queuing
-             * the explicit empty artwork update. No receive-thread I/O. */
-            coverart_stream_reset(&g_recv_stream);++recv_generation;
-            pthread_mutex_lock(&worker_mutex);
-            worker_generation = recv_generation;
-            memset(arrivals, 0, sizeof(arrivals));
-            free(early_data);
-            early_data = NULL;
-            track.transfer = 0;
-            track.decoded_transfer = 0;
-            /* A following file can coalesce the queued disk cleanup. Clear the
-             * sticky state now so the previous image cannot survive that race. */
-            track.claimed = false;
-            write_coverart_notify(0);
-            queue_image_locked(clear, 0, 0);
-            pthread_mutex_unlock(&worker_mutex);
+        uint8_t file = data[0];
+        /* Clear only this file_id so a concurrent transfer for the next track
+         * survives an explicit 0-byte artwork Setup for an older/other file_id. */
+        coverart_stream_clear_file(&g_recv_stream, file);
+        pthread_mutex_lock(&worker_mutex);
+        memset(&arrivals[file], 0, sizeof(arrivals[file]));
+        if (early_data && early_file == file) drop_early_image();
+        if (track.expected_file == (int)file || track.expected_file < 0) {
+            uint8_t *clear = malloc(1);
+            if (clear) {
+                ++recv_generation;
+                worker_generation = recv_generation;
+                track.transfer = 0;
+                track.decoded_transfer = 0;
+                /* A following file can coalesce the queued disk cleanup. Clear the
+                 * sticky state now so the previous image cannot survive that race. */
+                track.claimed = false;
+                write_coverart_notify(0);
+                queue_image_locked(clear, 0, 0);
+            }
         }
+        pthread_mutex_unlock(&worker_mutex);
         pthread_mutex_unlock(&recv_mutex);coverart_callback_leave();return;
     }
     uint8_t *image=NULL;size_t size=0;

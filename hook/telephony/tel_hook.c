@@ -29,6 +29,7 @@
 DEFINE_LOG_MODULE(TELEPHONY);
 
 #define MSG_START_CALL_STATE    0x4154  /* stock subscription = link is up */
+#define MSG_CALL_STATE_UPDATE   0x4155  /* live call state (wireless VC calls) */
 #define MSG_COMM_UPDATE         0x4158  /* stock subscription, read-only here */
 #define MSG_ACCEPT_CALL         0x415B
 #define MSG_END_CALL            0x415C
@@ -49,7 +50,8 @@ DEFINE_LOG_MODULE(TELEPHONY);
 #define TEL_CMD_END             4       /* [u8 action]: 0 end, 1 end all */
 #define TEL_CMD_SWAP            5       /* [u8 ignored]: SwapCalls has no params */
 
-static const uint16_t tel_msg_filter[] = { MSG_START_CALL_STATE, MSG_COMM_UPDATE, MSG_LIST_UPDATE,
+static const uint16_t tel_msg_filter[] = { MSG_START_CALL_STATE, MSG_CALL_STATE_UPDATE,
+                                           MSG_COMM_UPDATE, MSG_LIST_UPDATE,
                                            MSG_START_POWER_UPDATES, MSG_POWER_UPDATE };
 
 static pthread_mutex_t tel_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -251,6 +253,118 @@ size_t tel_build_power_union(const uint8_t* stock, size_t stock_len, uint8_t* ou
     return off;
 }
 
+static uint8_t map_iap2_call_status(uint8_t s) {
+    switch (s) {
+        case 4: return 1;               /* Active -> DSI_ACTIVE */
+        case 5: return 2;               /* Held -> DSI_HOLDING */
+        case 1:                         /* Sending/Dialing */
+        case 2:                         /* Ringing */
+        case 3: return 3;               /* Connecting -> DSI_CONNECTING */
+        case 0:                         /* Disconnected */
+        case 6:                         /* Disconnecting */
+        default: return 0;              /* DSI_DISCONNECTED */
+    }
+}
+
+bool tel_parse_call_state_update(const uint8_t* payload, size_t len, tel_call_t* out) {
+    iap2_tlv_t t;
+    size_t off = 0;
+    uint8_t raw_status = 0;
+    memset(out, 0, sizeof(*out));
+    if (!payload) return false;
+    while (off < len && iap2_parse_tlv(payload + off, len - off, &t)) {
+        switch (t.id) {
+            case 0: out->has_num = true; copy_str(out->num, &t); break;
+            case 1: out->has_name = true; copy_str(out->name, &t); break;
+            case 2:
+                if (t.value_len == 1) {
+                    raw_status = t.value[0];
+                    out->has_status = true;
+                    out->status = map_iap2_call_status(raw_status);
+                }
+                break;
+            case 3:
+                if (t.value_len == 1) {
+                    out->has_direction = true;
+                    out->direction = t.value[0] == 0 ? 0 : 1;
+                }
+                break;
+            case 4: out->has_id = true; copy_str(out->id, &t); break;
+            default: break;
+        }
+        off += t.len;
+    }
+    if (off != len) return false;
+    if (!out->has_direction && out->has_status) {
+        if (raw_status == 2) { out->has_direction = true; out->direction = 0; }
+        else if (raw_status == 1) { out->has_direction = true; out->direction = 1; }
+    }
+    return true;
+}
+
+void tel_merge_call_state(tel_calls_t* calls, const tel_call_t* upd) {
+    size_t i;
+    int idx = -1;
+    if (!calls || !upd) return;
+    if (upd->id[0]) {
+        for (i = 0; i < calls->n; i++) {
+            if (calls->e[i].id[0] && strcmp(calls->e[i].id, upd->id) == 0) { idx = (int)i; break; }
+        }
+    }
+    if (idx < 0 && upd->num[0]) {
+        for (i = 0; i < calls->n; i++) {
+            if ((!upd->id[0] || !calls->e[i].id[0]) && calls->e[i].num[0] &&
+                strcmp(calls->e[i].num, upd->num) == 0) {
+                idx = (int)i;
+                break;
+            }
+        }
+    }
+    if (upd->has_status && upd->status == 0) {
+        if (idx >= 0) {
+            for (i = (size_t)idx; i + 1 < calls->n; i++) calls->e[i] = calls->e[i + 1];
+            calls->n--;
+        }
+        if (upd->num[0]) {
+            for (i = 0; i < calls->n; ) {
+                if (!calls->e[i].id[0] && strcmp(calls->e[i].num, upd->num) == 0) {
+                    size_t j;
+                    for (j = i; j + 1 < calls->n; j++) calls->e[j] = calls->e[j + 1];
+                    calls->n--;
+                } else {
+                    i++;
+                }
+            }
+        }
+        return;
+    }
+    if (idx < 0) {
+        if (!upd->has_status || upd->status == 0 || calls->n >= TEL_CALLS_MAX) return;
+        idx = (int)calls->n++;
+        memset(&calls->e[idx], 0, sizeof(calls->e[idx]));
+    }
+    if (upd->has_id && upd->id[0]) {
+        calls->e[idx].has_id = true;
+        memcpy(calls->e[idx].id, upd->id, sizeof(calls->e[idx].id));
+    }
+    if (upd->has_num && upd->num[0]) {
+        calls->e[idx].has_num = true;
+        memcpy(calls->e[idx].num, upd->num, sizeof(calls->e[idx].num));
+    }
+    if (upd->has_name) {
+        calls->e[idx].has_name = true;
+        memcpy(calls->e[idx].name, upd->name, sizeof(calls->e[idx].name));
+    }
+    if (upd->has_status) {
+        calls->e[idx].has_status = true;
+        calls->e[idx].status = upd->status;
+    }
+    if (upd->has_direction) {
+        calls->e[idx].has_direction = true;
+        calls->e[idx].direction = upd->direction;
+    }
+}
+
 /* ---------------- bus ---------------- */
 
 static void add_list(bus_text_builder_t* b, const char* p, const tel_entry_t* e, size_t n,
@@ -311,6 +425,31 @@ static void publish_comm(const tel_comm_t* upd, const tel_power_t* pwr) {
         bus_text_int(&b, "charging", tel_power.has_state ? tel_power.state : -1);
         bus_send_text(EVT_TEL_COMM, BUS_FLAG_STICKY, &b);
     }
+    pthread_mutex_unlock(&tel_lock);
+}
+
+/* Running CallStateUpdate (0x4155) table for wireless VC live calls. */
+static tel_calls_t tel_calls;
+
+static void publish_calls(const tel_call_t* upd) {
+    bus_text_builder_t b;
+    char key[24];
+    size_t i;
+    pthread_mutex_lock(&tel_lock);
+    if (!upd) memset(&tel_calls, 0, sizeof(tel_calls));
+    else tel_merge_call_state(&tel_calls, upd);
+    if (bus_text_begin_heap(&b, "telephony_calls", BUS_TEXT_BUILDER_DEFAULT_CAP) == HOOK_OK) {
+        bus_text_int(&b, "c.n", (int64_t)tel_calls.n);
+        for (i = 0; i < tel_calls.n; i++) {
+            snprintf(key, sizeof(key), "c.%u.id", (unsigned)i); bus_text_str(&b, key, tel_calls.e[i].id);
+            snprintf(key, sizeof(key), "c.%u.num", (unsigned)i); bus_text_str(&b, key, tel_calls.e[i].num);
+            snprintf(key, sizeof(key), "c.%u.name", (unsigned)i); bus_text_str(&b, key, tel_calls.e[i].name);
+            snprintf(key, sizeof(key), "c.%u.st", (unsigned)i); bus_text_int(&b, key, tel_calls.e[i].status);
+            snprintf(key, sizeof(key), "c.%u.dir", (unsigned)i); bus_text_int(&b, key, tel_calls.e[i].direction);
+        }
+        bus_send_text(EVT_TEL_CALLS, BUS_FLAG_STICKY, &b);
+    }
+    LOG_INFO(LOG_MODULE, "calls: active=%u", (unsigned)tel_calls.n);
     pthread_mutex_unlock(&tel_lock);
 }
 
@@ -428,6 +567,10 @@ static bool tel_on_message(hook_context_t* ctx, const iap2_frame_t* f) {
         } else {
             LOG_WARN(LOG_MODULE, "malformed PowerUpdate len=%u", (unsigned)f->payload_len);
         }
+    } else if (ctx->direction == MSG_DIR_INCOMING && f->msgid == MSG_CALL_STATE_UPDATE) {
+        tel_call_t upd;
+        if (tel_parse_call_state_update(f->payload, f->payload_len, &upd)) publish_calls(&upd);
+        else LOG_WARN(LOG_MODULE, "malformed CallStateUpdate len=%u", (unsigned)f->payload_len);
     } else if (ctx->direction == MSG_DIR_INCOMING && f->msgid == MSG_LIST_UPDATE) {
         static tel_lists_t upd;                 /* Cinemo's receive thread only */
         if (tel_parse_list_update(f->payload, f->payload_len, &upd)) publish_lists(&upd);
@@ -446,16 +589,19 @@ static void tel_on_state(hook_context_t* ctx, int event, void* data) {
         pthread_mutex_unlock(&tel_lock);
         publish_lists(NULL);
         publish_comm(NULL, NULL);
+        publish_calls(NULL);
     }
 }
 
 static void tel_init(void) {
     bus_set_sticky(EVT_TEL_LISTS, true);
     bus_set_sticky(EVT_TEL_COMM, true);
+    bus_set_sticky(EVT_TEL_CALLS, true);
     bus_on(CMD_TEL, tel_on_cmd, NULL);
     tel_battery_enabled = tel_env_on("IAP2_PHONE_BATTERY", true);
     publish_lists(NULL);                        /* known baseline for Java */
     publish_comm(NULL, NULL);
+    publish_calls(NULL);
 }
 
 static void tel_shutdown(void) {

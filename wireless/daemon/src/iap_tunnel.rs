@@ -155,6 +155,7 @@ impl<A: AuthProvider> ActiveTunnel<A> {
             );
             for sub in [
                 ControlMachine::<crate::control::UnavailableAuth>::metadata_subscription(),
+                ControlMachine::<crate::control::UnavailableAuth>::call_state_subscription(),
                 ControlMachine::<crate::control::UnavailableAuth>::communications_subscription(),
                 ControlMachine::<crate::control::UnavailableAuth>::list_updates_subscription(20, 20),
                 ControlMachine::<crate::control::UnavailableAuth>::power_subscription(),

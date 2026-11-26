@@ -35,6 +35,8 @@ public final class CarPlayBtProfileGuardTest {
                         calls.add("disconnect:" + args[0] + ":" + args[1]);
                     } else if ("requestAcceptIncomingServiceRequest".equals(name)) {
                         calls.add("accept:" + args[0] + ":" + args[1] + ":" + args[2]);
+                    } else if ("requestConnectService".equals(name)) {
+                        calls.add("connect:" + args[0] + ":" + args[1]);
                     }
                     return null;
                 }
@@ -126,7 +128,8 @@ public final class CarPlayBtProfileGuardTest {
         check(calls.isEmpty(), "must keep BT ACL intact during RFCOMM until CarPlay activates, got " + calls);
 
         // 3. Once CarPlay IS active: immediately reject & disconnect A2DP, PBAP, and HFP
-        //    for CarPlay peers while leaving passenger phones completely untouched!
+        //    ONLY for the active CarPlay peer (last_used when rfcomm unset, or rfcommActiveMac
+        //    when set) while leaving both passenger phones and non-active known CarPlay phones untouched!
         rfcomm.delete();
         CarPlayBtProfileGuard.setCarPlayActiveForTest(1);
         calls.clear();
@@ -136,10 +139,9 @@ public final class CarPlayBtProfileGuardTest {
             incoming("11:12:13:14:15:16", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP), 1, 50000L);
         CarPlayBtProfileGuard.handleIncomingServiceRequest(dsi,
             incoming("AA:BB:CC:DD:EE:FF", DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK), 1, 50000L);
-        check(calls.size() == 2
-                && calls.contains("accept:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK + ":false")
-                && calls.contains("accept:11:12:13:14:15:16:" + DSIBluetooth.SERVICETYPE_TELEPHONY_HFP + ":false"),
-            "CarPlay active must reject CarPlay peers and ignore passenger phone, got " + calls);
+        check(calls.size() == 1
+                && calls.contains("accept:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK + ":false"),
+            "CarPlay active must reject ONLY active CarPlay peer (last_used) and spare non-active known/passenger phones, got " + calls);
 
         calls.clear();
         CarPlayBtProfileGuard.handleTrustedDevices(dsi, devs, 1, 50100L);
@@ -147,7 +149,29 @@ public final class CarPlayBtProfileGuardTest {
                 && calls.contains("disconnect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK)
                 && calls.contains("disconnect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_ADRDL)
                 && calls.contains("disconnect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_TELEPHONY_HFP),
-            "CarPlay active must disconnect A2DP, PBAP, and HFP for CarPlay peer only, got " + calls);
+            "CarPlay active must disconnect A2DP, PBAP, and HFP for active CarPlay peer only, got " + calls);
+
+        // Switching rfcomm active peer to phone B targets B and spares A.
+        writeFile(rfcomm, "11:12:13:14:15:16\n");
+        calls.clear();
+        CarPlayBtProfileGuard.handleIncomingServiceRequest(dsi,
+            incoming("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK), 1, 50200L);
+        CarPlayBtProfileGuard.handleIncomingServiceRequest(dsi,
+            incoming("11:12:13:14:15:16", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP), 1, 50200L);
+        check(calls.size() == 1
+                && calls.contains("accept:11:12:13:14:15:16:" + DSIBluetooth.SERVICETYPE_TELEPHONY_HFP + ":false"),
+            "RFCOMM active peer must override last_used, got " + calls);
+        rfcomm.delete();
+
+        // 3b. When CarPlay deactivates, disconnected BT profiles are restored cleanly.
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+        calls.clear();
+        CarPlayBtProfileGuard.restoreDisconnectedProfilesForTest(dsi);
+        check(calls.size() == 3
+                && calls.contains("connect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK)
+                && calls.contains("connect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_ADRDL)
+                && calls.contains("connect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_TELEPHONY_HFP),
+            "CarPlay exit must restore disconnected BT profiles, got " + calls);
         CarPlayBtProfileGuard.setCarPlayActiveForTest(-1);
 
         // 4. Daemon writes /tmp/carplay_bt_fallback -> unblocked!

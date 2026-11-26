@@ -426,6 +426,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
         link.send_control(reply.clone(), now_ms)?;
         for sub in [
             control::ControlMachine::<control::UnavailableAuth>::metadata_subscription(),
+            control::ControlMachine::<control::UnavailableAuth>::call_state_subscription(),
             control::ControlMachine::<control::UnavailableAuth>::communications_subscription(),
             control::ControlMachine::<control::UnavailableAuth>::list_updates_subscription(20, 20),
             control::ControlMachine::<control::UnavailableAuth>::power_subscription(),
