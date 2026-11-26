@@ -20,7 +20,7 @@ DEFINE_LOG_MODULE(WMEDIA);
 #else
 #define STREAMS 3
 #endif
-#define HISTORY 32
+#define HISTORY 1024
 #define FRAME_LIMIT (16u * 1024u * 1024u)
 
 enum { S_EVENT_CLIENT=704, S_MAIN=720, S_ALT=2896, S_SCREEN=5140,
@@ -42,7 +42,7 @@ struct media_session {
     uint8_t event_read[32], event_write[32];
     struct media_stream streams[STREAMS];
     uint64_t used[HISTORY];
-    unsigned used_count;
+    unsigned used_count, used_next;
 };
 static struct media_session sessions[SESSIONS];
 static pthread_mutex_t media_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -67,6 +67,26 @@ static void media_mutation_unlock(void)
 }
 static pthread_mutex_t event_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct { int used, fd; cp_pair_connection *transport; } events[SESSIONS];
+static volatile int event_fds[SESSIONS] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+static volatile unsigned event_active_count;
+static struct {
+    int (*close_fn)(int);
+    int (*http_client_create)(void **, int);
+    int (*screen_set_sec)(void *, const void *, const void *);
+    int (*screen_process)(void *, void *, int);
+    int (*socket_recv_from)(int, void *, size_t, size_t *, void *, size_t, size_t *, uint64_t *, uint32_t *, char *);
+    ssize_t (*sendto_fn)(int, const void *, size_t, int, const struct sockaddr *, socklen_t);
+} libc;
+static pthread_once_t libc_once = PTHREAD_ONCE_INIT;
+static void resolve_libc(void)
+{
+    *(void **)(&libc.close_fn) = dlsym(RTLD_NEXT, "close");
+    *(void **)(&libc.http_client_create) = dlsym(RTLD_NEXT, "HTTPClientCreateWithSocket");
+    *(void **)(&libc.screen_set_sec) = dlsym(RTLD_NEXT, "AirPlayReceiverSessionScreen_SetSecurityInfo");
+    *(void **)(&libc.screen_process) = dlsym(RTLD_NEXT, "AirPlayReceiverSessionScreen_ProcessFrames");
+    *(void **)(&libc.socket_recv_from) = dlsym(RTLD_NEXT, "SocketRecvFrom");
+    *(void **)(&libc.sendto_fn) = dlsym(RTLD_NEXT, "sendto");
+}
 static void erase(void *p, size_t n) { volatile uint8_t *b=p; while (n--) *b++=0; }
 static void nonce_bytes(uint64_t value, uint8_t out[8])
 { unsigned i; for (i=0;i<8;++i) out[i]=(uint8_t)(value>>(8*i)); }
@@ -211,6 +231,19 @@ unsigned cp_media_audio_latency(void *jitter)
     pthread_mutex_unlock(&media_lock);
     return latency;
 }
+int cp_media_audio_is_alt(void *jitter)
+{
+    int alt=0;
+    unsigned i;
+    pthread_mutex_lock(&media_lock);
+    for(i=0;i<SESSIONS;++i)if(sessions[i].owner && sessions[i].streams[1].active &&
+        (uint8_t *)sessions[i].session+S_ALT+32==(uint8_t *)jitter) {
+        alt=1;
+        break;
+    }
+    pthread_mutex_unlock(&media_lock);
+    return alt;
+}
 static int slot_for(int type) {
 #ifdef MHI2Q_WIRELESS_ALT
     if(type==111 && cp_media_alt_available())return 3;
@@ -315,7 +348,7 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
         }
         if(err || slot<0){err=kUnsupportedErr;goto exit;}
         struct media_stream *s=&pending.streams[slot];
-        if(s->active || pending.used_count==HISTORY){err=kStateErr;goto exit;}
+        if(s->active){err=kStateErr;goto exit;}
         uint64_t id=(uint64_t)number(desc,"streamConnectionID",&err);
         uint64_t format=0;
         unsigned audio_latency=0;
@@ -355,7 +388,9 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
         err=derive_stream(pair,s);if(err)goto exit;
         if(media_generation==UINT64_MAX){err=kStateErr;goto exit;}
         s->generation=++media_generation;
-        pending.used[pending.used_count++]=id;
+        pending.used[pending.used_next]=id;
+        pending.used_next=(pending.used_next+1u)%HISTORY;
+        if(pending.used_count<HISTORY)++pending.used_count;
     }
     *m=pending;
     if(m->streams[0].active && m->streams[0].wire_type==102 && !m->streams[0].mh_ctrl) {
@@ -467,31 +502,34 @@ void cp_media_forget(void *owner)
 /* Events share stock HTTP message machinery but have their own transport. */
 HOOK_EXPORT int HTTPClientCreateWithSocket(void **out,int fd)
 {
-    typedef int (*fn)(void **,int);
-    fn real=(fn)dlsym(RTLD_NEXT,"HTTPClientCreateWithSocket");
     uint8_t r[32],w[32];
     unsigned i;
     int matched=0,err;
-    if(!real)return kUnsupportedErr;
+    pthread_once(&libc_once,resolve_libc);
+    if(!libc.http_client_create)return kUnsupportedErr;
     pthread_mutex_lock(&media_lock);
     for(i=0;i<SESSIONS;++i)if(sessions[i].owner && !sessions[i].retired &&
         (uint8_t *)out==(uint8_t *)sessions[i].session+S_EVENT_CLIENT){
         memcpy(r,sessions[i].event_read,32);memcpy(w,sessions[i].event_write,32);matched=1;break;
     }
     pthread_mutex_unlock(&media_lock);
-    if(!matched)return real(out,fd);
+    if(!matched)return libc.http_client_create(out,fd);
     pthread_mutex_lock(&event_lock);
     for(i=0;i<SESSIONS;++i)if(!events[i].used)break;
     err=i==SESSIONS?kNoResourcesErr:cp_pair_transport_create(fd,r,w,&events[i].transport);
     erase(r,32);erase(w,32);
-    if(!err){events[i].used=1;events[i].fd=fd;}
+    if(!err){
+        events[i].used=1;events[i].fd=fd;
+        event_fds[i]=fd;__sync_synchronize();++event_active_count;
+    }
     pthread_mutex_unlock(&event_lock);
     if(err)return err;
-    err=real(out,fd);
+    err=libc.http_client_create(out,fd);
     if(err){
         pthread_mutex_lock(&event_lock);
         if(events[i].used && events[i].fd==fd){
             cp_pair_connection_free(events[i].transport);memset(&events[i],0,sizeof(events[i]));
+            event_fds[i]=-1;__sync_synchronize();if(event_active_count)--event_active_count;
         }
         pthread_mutex_unlock(&event_lock);
     }
@@ -516,19 +554,29 @@ int cp_media_event_write(int fd,struct iovec **vectors,int *count,int *result)
     pthread_mutex_unlock(&event_lock);return handled;
 }
 /* HTTPClientInvalidate is asynchronous. Only the actual close relinquishes
- * the fd. Keep crypto attached until then, under the same lock as I/O. */
+ * the fd. Keep crypto attached until then, under the same lock as I/O, but
+ * skip event_lock completely on the 99.99% of fds that are not event sockets. */
 HOOK_EXPORT int close(int fd)
 {
-    typedef int (*fn)(int);
-    fn real=(fn)dlsym(RTLD_NEXT,"close");
-    unsigned i;int result,saved;
-    if(!real){errno=ENOSYS;return -1;}
-    pthread_mutex_lock(&event_lock);
-    result=real(fd);saved=errno;
-    for(i=0;i<SESSIONS;++i)if((result==0 || saved==EBADF) && events[i].used && events[i].fd==fd){
-        cp_pair_connection_free(events[i].transport);memset(&events[i],0,sizeof(events[i]));break;
+    pthread_once(&libc_once,resolve_libc);
+    if(!libc.close_fn){errno=ENOSYS;return -1;}
+    if(fd>=0 && event_active_count){
+        unsigned i;int maybe_event=0;
+        __sync_synchronize();
+        for(i=0;i<SESSIONS;++i)if(event_fds[i]==fd){maybe_event=1;break;}
+        if(maybe_event){
+            int result,saved;
+            pthread_mutex_lock(&event_lock);
+            result=libc.close_fn(fd);saved=errno;
+            for(i=0;i<SESSIONS;++i)if((result==0 || saved==EBADF) && events[i].used && events[i].fd==fd){
+                cp_pair_connection_free(events[i].transport);memset(&events[i],0,sizeof(events[i]));
+                event_fds[i]=-1;__sync_synchronize();if(event_active_count)--event_active_count;
+                break;
+            }
+            pthread_mutex_unlock(&event_lock);errno=saved;return result;
+        }
     }
-    pthread_mutex_unlock(&event_lock);errno=saved;return result;
+    return libc.close_fn(fd);
 }
 
 /* A wrapper for this one NetSocket instance preserves stock timing, command
@@ -591,24 +639,22 @@ static int screen_read(void *net,size_t min,size_t max,void *buffer,size_t *leng
 }
 HOOK_EXPORT int AirPlayReceiverSessionScreen_SetSecurityInfo(void *screen,const void *key_bytes,const void *iv)
 {
-    typedef int (*fn)(void *,const void *,const void *);
-    fn real=(fn)dlsym(RTLD_NEXT,"AirPlayReceiverSessionScreen_SetSecurityInfo");
     int matched;
+    pthread_once(&libc_once,resolve_libc);
     pthread_mutex_lock(&media_lock);matched=screen_stream(screen)!=NULL;pthread_mutex_unlock(&media_lock);
-    if(!matched)return real?real(screen,key_bytes,iv):kUnsupportedErr;
+    if(!matched)return libc.screen_set_sec?libc.screen_set_sec(screen,key_bytes,iv):kUnsupportedErr;
     /* A fresh stock screen object must have no previously initialized AES. */
     return ((uint8_t *)screen)[SCREEN_AES_VALID]?kStateErr:0;
 }
 HOOK_EXPORT int AirPlayReceiverSessionScreen_ProcessFrames(void *screen,void *net,int timeout)
 {
-    typedef int (*fn)(void *,void *,int);
-    fn real=(fn)dlsym(RTLD_NEXT,"AirPlayReceiverSessionScreen_ProcessFrames");
     struct screen_reader r;unsigned i;int result;
-    if(!real)return kUnsupportedErr;
+    pthread_once(&libc_once,resolve_libc);
+    if(!libc.screen_process)return kUnsupportedErr;
     memset(&r,0,sizeof(r));
     pthread_mutex_lock(&media_lock);
     struct media_stream *stream=screen_stream(screen);
-    if(!stream){pthread_mutex_unlock(&media_lock);return real(screen,net,timeout);}
+    if(!stream){pthread_mutex_unlock(&media_lock);return libc.screen_process(screen,net,timeout);}
     if(stream->failed){pthread_mutex_unlock(&media_lock);return kAuthenticationErr;}
     pthread_mutex_lock(&screen_readers_lock);
     for(i=0;i<SESSIONS;++i)if(!readers[i])break;
@@ -621,7 +667,7 @@ HOOK_EXPORT int AirPlayReceiverSessionScreen_ProcessFrames(void *screen,void *ne
     readers[i]=&r;cp210_set(net,NET_READ,(uint32_t)(uintptr_t)screen_read);
     pthread_mutex_unlock(&screen_readers_lock);
     pthread_mutex_unlock(&media_lock);
-    result=real(screen,net,timeout);
+    result=libc.screen_process(screen,net,timeout);
     pthread_mutex_lock(&media_lock);
     pthread_mutex_lock(&screen_readers_lock);
     cp210_set(net,NET_READ,(uint32_t)(uintptr_t)r.real);readers[i]=NULL;
@@ -673,18 +719,18 @@ static int audio_begin(const struct audio_ticket *t,pthread_mutex_t *direction)
 HOOK_EXPORT int SocketRecvFrom(int fd,void *buffer,size_t capacity,size_t *length,void *from,
                                size_t from_max,size_t *from_len,uint64_t *ticks,uint32_t *ifindex,char *ifname)
 {
-    typedef int (*fn)(int,void *,size_t,size_t *,void *,size_t,size_t *,uint64_t *,uint32_t *,char *);
-    fn real=(fn)dlsym(RTLD_NEXT,"SocketRecvFrom");
     int err;uint8_t *packet=buffer;
-    if(!real)return kUnsupportedErr;
+    pthread_once(&libc_once,resolve_libc);
+    if(!libc.socket_recv_from)return kUnsupportedErr;
     struct audio_ticket ticket=audio_capture(fd);
-    err=real(fd,buffer,capacity,length,from,from_max,from_len,ticks,ifindex,ifname);
+    err=libc.socket_recv_from(fd,buffer,capacity,length,from,from_max,from_len,ticks,ifindex,ifname);
     if(err){
-        /* Stock TimingThread ignores recv errors and spins at priority19 on
-         * ICMP readiness. Keep this fd until native teardown has joined the
-         * threads: HTTP on_close runs BEFORE AudioStreamStop/TimingFinalize. */
+        /* Stock TimingThread ignores hard recv errors (e.g. ICMP ECONNREFUSED)
+         * and spins at priority19. Never stall normal non-blocking EAGAIN/EWOULDBLOCK
+         * or timeout polls (which would skew NTP sync by >100 ms). */
         int owned=0;
-        if(fd>2 && err!=EINTR) {
+        if(fd>2 && err!=EINTR && err!=EAGAIN && err!=EWOULDBLOCK && err!=ETIMEDOUT &&
+           err!=-6722 && err!=-6740) {
             pthread_mutex_lock(&media_lock);
             for(unsigned i=0;i<SESSIONS;++i)
                 if(sessions[i].owner && !sessions[i].retired && sessions[i].timing_fd==fd){owned=1;break;}
@@ -760,13 +806,12 @@ static int send_compressed(void *context,const uint8_t *au,size_t length,uint32_
 }
 HOOK_EXPORT ssize_t sendto(int fd,const void *buffer,size_t length,int flags,const struct sockaddr *to,socklen_t to_len)
 {
-    typedef ssize_t (*fn)(int,const void *,size_t,int,const struct sockaddr *,socklen_t);
-    fn real=(fn)dlsym(RTLD_NEXT,"sendto");
     ssize_t result;size_t offset=0;
     uint8_t packet[1452],nonce[8];const uint8_t *source=buffer;
-    if(!real){errno=ENOSYS;return -1;}
+    pthread_once(&libc_once,resolve_libc);
+    if(!libc.sendto_fn){errno=ENOSYS;return -1;}
     struct audio_ticket ticket=audio_capture(fd);
-    if(!ticket.stream)return real(fd,buffer,length,flags,to,to_len);
+    if(!ticket.stream)return libc.sendto_fn(fd,buffer,length,flags,to,to_len);
     if(!audio_begin(&ticket,&media_tx_lock)){errno=ECANCELED;return -1;}
     void *ctx=ticket.context;
     struct media_stream *s=ticket.stream;
@@ -776,7 +821,7 @@ HOOK_EXPORT ssize_t sendto(int fd,const void *buffer,size_t length,int flags,con
     if(!s->sequence_set){s->send_sequence=(uint16_t)((source[2]<<8)|source[3]);s->sequence_set=1;}
     uint32_t timestamp=((uint32_t)source[4]<<24)|((uint32_t)source[5]<<16)|((uint32_t)source[6]<<8)|source[7];
     if(s->audio_format&(CP_AUDIO_AAC|CP_AUDIO_OPUS)) {
-        struct audio_send context={real,s,source,fd,flags,to,to_len};
+        struct audio_send context={libc.sendto_fn,s,source,fd,flags,to,to_len};
         int err=cp_wireless_audio_encode((uint8_t *)ctx+32,timestamp,source+12,length-12,
                                          send_compressed,&context);
         result=err?-1:(ssize_t)length;
@@ -794,7 +839,7 @@ HOOK_EXPORT ssize_t sendto(int fd,const void *buffer,size_t length,int flags,con
         nonce_bytes(s->send_nonce++,nonce);
         cp_pair_seal(s->write_key,nonce,packet+4,8,source+12+offset,n,packet+12,packet+12+n);
         memcpy(packet+12+n+16,nonce,8);
-        result=real(fd,packet,12+n+24,flags,to,to_len);
+        result=libc.sendto_fn(fd,packet,12+n+24,flags,to,to_len);
         if(result!=(ssize_t)(12+n+24)){if(result>=0)errno=EIO;result=-1;goto exit;}
         offset+=n;
     }

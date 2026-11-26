@@ -41,6 +41,8 @@ int carplay_wireless_copy_pairing_identity(char *id,size_t size,uint8_t key[32])
 { snprintf(id,size,"QNX-AUDIO-UNIT");if(key)memset(key,0,32);return 0; }
 void cp_wireless_advertisement_failed(void) { ++advertisement_failed; }
 uint64_t cp_media_audio_format(void *j) { return j==owned?format:j==owned_aac?(UINT64_C(1)<<23):0; }
+unsigned cp_media_audio_latency(void *j) { (void)j; return 0; }
+int cp_media_audio_is_alt(void *j) { (void)j; return 0; }
 int cp_media_enabled(void) { return 1; }
 static unsigned emissions;
 static cp_audio_codec *mic_decoder;

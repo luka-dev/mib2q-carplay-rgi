@@ -41,6 +41,19 @@ impl ControlLease {
     // Deliberately no Drop cleanup: unwinding is not proof of ioctl completion.
 }
 
+pub const DEFAULT_MONITOR_SECONDS: &str = "0";
+
+/// Stock /eso/telephone/start-ap.sh disables A-MPDU for TID 4..7 (WMM Video/Voice),
+/// leaving iPhone AirPlay video (WMM AC_VI, TID 4/5) unaggregated over 2.4 GHz.
+/// Enable A-MPDU for TID 4 and 5 while keeping stock TID 0..3 intact, and raise
+/// the 802.11n Block Ack window from 16 to 32 frames.
+pub const WMM_AGGRPRIOTBL_ARGS: &[&str] = &[
+    "-i", "uap0", "aggrpriotbl",
+    "2", "255", "0", "255", "1", "255", "3", "255",
+    "4", "255", "5", "255", "255", "255", "255", "255",
+];
+pub const WMM_ADDBAPARA_ARGS: &[&str] = &["-i", "uap0", "addbapara", "65535", "32", "32"];
+
 pub fn parse_monitor_seconds(value: &str) -> Result<u64, String> {
     let seconds = value
         .parse::<u64>()
@@ -51,11 +64,18 @@ pub fn parse_monitor_seconds(value: &str) -> Result<u64, String> {
     Ok(seconds)
 }
 
+pub fn parse_monitor_seconds_or_default(value: Option<&str>) -> Result<u64, String> {
+    parse_monitor_seconds(value.unwrap_or(DEFAULT_MONITOR_SECONDS))
+}
+
+pub fn wmm_tune_enabled(value: Option<&str>) -> bool {
+    !matches!(value, Some("0"))
+}
+
 #[cfg(target_os = "nto")]
 pub fn monitor_seconds_from_env() -> Result<u64, String> {
-    parse_monitor_seconds(
-        &std::env::var("MHI2Q_CP_IE_MONITOR_SECONDS").unwrap_or_else(|_| "5".into()),
-    )
+    let value = std::env::var("MHI2Q_CP_IE_MONITOR_SECONDS").ok();
+    parse_monitor_seconds_or_default(value.as_deref())
 }
 
 #[cfg(any(test, target_os = "nto"))]
@@ -202,6 +222,25 @@ impl WifiIeConfig {
 }
 
 #[cfg(target_os = "nto")]
+fn tune_wmm_on_qnx(binary: &str) -> Result<(), String> {
+    let toggle = std::env::var("MHI2Q_CP_WIFI_WMM_TUNE").ok();
+    if !wmm_tune_enabled(toggle.as_deref()) {
+        return Ok(());
+    }
+    for (label, args) in [
+        ("aggrpriotbl", WMM_AGGRPRIOTBL_ARGS),
+        ("addbapara", WMM_ADDBAPARA_ARGS),
+    ] {
+        match run_uaputl_command(binary, args) {
+            Ok(_) => eprintln!("[wifi-ie] WMM {label} applied"),
+            Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
+            Err(error) => eprintln!("[wifi-ie] WMM {label} skipped: {error}"),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "nto")]
 pub fn install_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String> {
     let cfg = WifiIeConfig::from_env()?;
     let ie = device_ie(bt_mac, device_id);
@@ -209,7 +248,10 @@ pub fn install_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String>
     let mut last_error = String::new();
     for _ in 0..20 {
         match ensure_on_qnx(&cfg.binary, cfg.index, &ie, &args) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                tune_wmm_on_qnx(&cfg.binary)?;
+                return Ok(());
+            }
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
             Err(error) => last_error = error,
         }
@@ -382,12 +424,21 @@ mod tests {
 
     #[test]
     fn first_test_can_disable_periodic_radio_queries() {
+        assert_eq!(parse_monitor_seconds_or_default(None).unwrap(), 0);
         assert_eq!(parse_monitor_seconds("0").unwrap(), 0);
         assert_eq!(parse_monitor_seconds("5").unwrap(), 5);
         assert_eq!(parse_monitor_seconds("3600").unwrap(), 3600);
         for invalid in ["", "-1", "1", "4", "3601", "no"] {
             assert!(parse_monitor_seconds(invalid).is_err());
         }
+        assert!(wmm_tune_enabled(None));
+        assert!(wmm_tune_enabled(Some("1")));
+        assert!(!wmm_tune_enabled(Some("0")));
+        // 3 prefix args (-i uap0 aggrpriotbl) + 16 TID AMPDU/AMSDU priority entries.
+        assert_eq!(WMM_AGGRPRIOTBL_ARGS.len(), 19);
+        assert_eq!(WMM_AGGRPRIOTBL_ARGS[11], "4");
+        assert_eq!(WMM_AGGRPRIOTBL_ARGS[13], "5");
+        assert_eq!(WMM_ADDBAPARA_ARGS, &["-i", "uap0", "addbapara", "65535", "32", "32"]);
     }
 
     #[test]

@@ -252,8 +252,16 @@ int run_media_contract_tests(void) {
         assert(cp_media_prepare((void *)1,(void *)2,&request,(void *)3)==0);
         cp_media_teardown((void *)2,&request,0);
     }
-    descriptions[0].id=HISTORY+1;
+    /* Duplicate ID within the rolling HISTORY window is still rejected. */
+    descriptions[0].id=HISTORY;
     assert(cp_media_prepare((void *)1,(void *)2,&request,(void *)3)==kStateErr);
+    /* Fresh ID beyond HISTORY evicts the oldest entry and succeeds (no 8-minute cap). */
+    descriptions[0].id=HISTORY+1;
+    assert(cp_media_prepare((void *)1,(void *)2,&request,(void *)3)==0);
+    cp_media_teardown((void *)2,&request,0);
+    descriptions[0].id=HISTORY+2;
+    assert(cp_media_prepare((void *)1,(void *)2,&request,(void *)3)==0);
+    cp_media_teardown((void *)2,&request,0);
     reset();
     for(uintptr_t i=1;i<=SESSIONS;++i)
         assert(cp_media_prepare((void *)i,(void *)(i+SESSIONS),&request,(void *)30)==0);

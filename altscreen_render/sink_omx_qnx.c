@@ -1302,34 +1302,35 @@ static void _Teardown(ScreenSink *me, int destroyPresent) {
 static int _StartDecoder(ScreenSink *me) {
     OMX_U32 i, outCount;
     int waitRc;
+    int wasLoaderReady = 0;
     uint64_t begin = _NowMs(), sourcesReady;
     fprintf(stderr, "altscreen_render[qnx]: decoder start begin at %llu ms\n",
             (unsigned long long)begin);
     if (me->present) {
-        int wasLoaderReady;
         pthread_mutex_lock(&me->lock);
         wasLoaderReady = me->loaderReady;
         pthread_mutex_unlock(&me->lock);
         if (_StartLoader(me) != 0) goto fail;
-        {
-            long settleMs = 0;
-            const char *es = getenv("ALTSCREEN_OMX_SETTLE_MS");
-            if (es && *es) settleMs = atol(es);
+    }
+    {
+        long settleMs = 0;
+        const char *es = getenv("ALTSCREEN_OMX_SETTLE_MS");
+        if (es && *es) settleMs = atol(es);
 #if defined(__QNX__) && !defined(__APPLE__)
-            else settleMs = wasLoaderReady ? 400L : 2000L;
+        else settleMs = wasLoaderReady ? 400L : 2000L;
 #endif
-            if (settleMs > 0 && settleMs <= 5000L) {
-                /* Wait for Java AltScreenModule to finish LOADER_READY -> bounce -> ctx 81
-                 * so stock devp-iso-mmx[isoTX2] (Venc1) fully closes before Vdec2 opens videoCore.
-                 * Under rear-camera VFE / maneuver_render load, isoTX2 took ~1.1 s to stop;
-                 * 650 ms let Vdec2 collide with Venc1 teardown and triggered VCD_HWTimeoutHandler
-                 * which deadlocked both Vdec1 (main screen) and Vdec2 in videoCore. */
-                struct timespec settleTs = { settleMs / 1000L, (settleMs % 1000L) * 1000000L };
-                fprintf(stderr,
-                        "altscreen_render[qnx]: waiting %ld ms for VC ctx81/isoTX2 settle before OMX start (loaderWasReady=%d)\n",
-                        settleMs, wasLoaderReady);
-                nanosleep(&settleTs, NULL);
-            }
+        if (settleMs > 0 && settleMs <= 5000L) {
+            /* Wait for Java AltScreenModule to finish LOADER_READY -> bounce -> ctx 81
+             * so stock devp-iso-mmx[isoTX2] (Venc1) fully closes before Vdec2 opens videoCore.
+             * Apply unconditionally (including cold start / full EGL rebuild when present == NULL):
+             * under rear-camera VFE / maneuver_render load, isoTX2 took ~1.1 s to stop;
+             * entering OMX_Init/OMX_GetHandle early collided with Venc1 teardown and triggered
+             * VCD_HWTimeoutHandler which deadlocked both Vdec1 (main screen) and Vdec2. */
+            struct timespec settleTs = { settleMs / 1000L, (settleMs % 1000L) * 1000000L };
+            fprintf(stderr,
+                    "altscreen_render[qnx]: waiting %ld ms for VC ctx81/isoTX2 settle before OMX start (loaderWasReady=%d present=%d)\n",
+                    settleMs, wasLoaderReady, me->present != NULL);
+            nanosleep(&settleTs, NULL);
         }
     }
     screen_egl_present_set_stream_pending(me->present, 1);

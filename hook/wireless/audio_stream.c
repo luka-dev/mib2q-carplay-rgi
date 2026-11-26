@@ -24,6 +24,26 @@ struct stream {
     int16_t input_pcm[960];
 };
 static struct stream streams[AUDIO_STREAMS];
+static struct {
+    int (*init)(void *,int,int,int);
+    int (*put_free)(void *,void *);
+    int (*put_busy)(void *,void *);
+    int (*read)(void *,void *,size_t);
+    void (*free)(void *);
+    int (*reset)(void *);
+    uint32_t (*to_asbd)(uint64_t,uint32_t *,uint32_t *);
+} real_jb;
+static pthread_once_t jb_once=PTHREAD_ONCE_INIT;
+static void resolve_jb(void)
+{
+    *(void **)(&real_jb.init)=dlsym(RTLD_NEXT,"RTPJitterBufferInit");
+    *(void **)(&real_jb.put_free)=dlsym(RTLD_NEXT,"RTPJitterBufferPutFreeNode");
+    *(void **)(&real_jb.put_busy)=dlsym(RTLD_NEXT,"RTPJitterBufferPutBusyNode");
+    *(void **)(&real_jb.read)=dlsym(RTLD_NEXT,"RTPJitterBufferRead");
+    *(void **)(&real_jb.free)=dlsym(RTLD_NEXT,"RTPJitterBufferFree");
+    *(void **)(&real_jb.reset)=dlsym(RTLD_NEXT,"RTPJitterBufferReset");
+    *(void **)(&real_jb.to_asbd)=dlsym(RTLD_NEXT,"AirPlayAudioFormatToASBD");
+}
 /* Registry only. RX owns queue/decoder, TX owns encoder/PCM accumulation.
  * Init/free/reset take TX -> RX before changing either side. Media direction
  * gates precede these gates; never call media lifecycle from an emit callback. */
@@ -84,15 +104,15 @@ static int stream_mutation_matches(void *jitter,struct stream_ticket t)
 }
 HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
 {
-    typedef int (*fn)(void *,int,int,int);
-    fn real=(fn)dlsym(RTLD_NEXT,"RTPJitterBufferInit");
+    pthread_once(&jb_once,resolve_jb);
     uint64_t format=cp_media_audio_format(jitter);
     unsigned media_latency=cp_media_audio_latency(jitter);
     unsigned eff_latency=latency<0?0:(unsigned)latency;
     if(media_latency>eff_latency)eff_latency=media_latency;
     /* 2.4 GHz Wi-Fi RTT jitter can reach 80-120 ms; raise non-zero wireless
-     * AltAudio (e.g. 80 ms) floor to 160 ms so brief spikes never drop AUs. */
-    if(eff_latency>0u && eff_latency<160u)eff_latency=160u;
+     * AltAudio (slot 101, e.g. 80 ms) floor to 160 ms so brief spikes never
+     * drop AUs, without adding 80 ms latency to bidirectional telephony (100). */
+    if(eff_latency>0u && eff_latency<160u && cp_media_audio_is_alt(jitter))eff_latency=160u;
     cp_audio_geometry geometry;
     struct stream *s=NULL;
     unsigned i;
@@ -102,7 +122,7 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     int duplicate=find(jitter)!=NULL;
     pthread_mutex_unlock(&lock);
     if(duplicate){stream_mutation_unlock();return kStateErr;}
-    err=real?real(jitter,rate,bpf,latency):kUnsupportedErr;
+    err=real_jb.init?real_jb.init(jitter,rate,bpf,latency):kUnsupportedErr;
     if(err || cp_audio_geometry_for(format,&geometry)) {stream_mutation_unlock();return err;}
     pthread_mutex_lock(&lock);
     for(i=0;i<AUDIO_STREAMS;++i) if(!streams[i].jitter) { s=&streams[i]; break; }
@@ -114,9 +134,7 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     }
     pthread_mutex_unlock(&lock);
     if(err) {
-        typedef void (*free_fn)(void *);
-        free_fn release=(free_fn)dlsym(RTLD_NEXT,"RTPJitterBufferFree");
-        if(release) release(jitter);
+        if(real_jb.free) real_jb.free(jitter);
     }
     stream_mutation_unlock();
     LOG_INFO(LOG_MODULE,"compressed stream format=%#llx rate=%d bpf=%d latency=%d eff=%u status=%d",
@@ -125,21 +143,21 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
 }
 HOOK_EXPORT int RTPJitterBufferPutBusyNode(void *jitter,void *node)
 {
-    typedef int (*fn)(void *,void *);
+    pthread_once(&jb_once,resolve_jb);
     struct stream_ticket ticket=stream_capture(jitter);
     struct stream *s=stream_begin(ticket,&rx_lock);
     if(ticket.stream && !s)return kStateErr;
     /* SocketRecvFrom already queued the authenticated AU before stock's
      * unconditional Swap16Mem. Return this unused native node exactly once. */
-    fn real=(fn)dlsym(RTLD_NEXT,s?"RTPJitterBufferPutFreeNode":"RTPJitterBufferPutBusyNode");
+    int (*real)(void *,void *)=s?real_jb.put_free:real_jb.put_busy;
     int result=real?real(jitter,node):kUnsupportedErr;
     if(s)pthread_mutex_unlock(&rx_lock);
     return result;
 }
 HOOK_EXPORT int RTPJitterBufferRead(void *jitter,void *buffer,size_t bytes)
 {
-    typedef int (*fn)(void *,void *,size_t);
     int result;
+    pthread_once(&jb_once,resolve_jb);
     struct stream_ticket ticket=stream_capture(jitter);
     struct stream *s=stream_begin(ticket,&rx_lock);
     if(s) {
@@ -147,12 +165,11 @@ HOOK_EXPORT int RTPJitterBufferRead(void *jitter,void *buffer,size_t bytes)
         pthread_mutex_unlock(&rx_lock); return result;
     }
     if(ticket.stream)return kStateErr; /* Never fall through a stale owned call. */
-    fn real=(fn)dlsym(RTLD_NEXT,"RTPJitterBufferRead");
-    return real?real(jitter,buffer,bytes):kUnsupportedErr;
+    return real_jb.read?real_jb.read(jitter,buffer,bytes):kUnsupportedErr;
 }
 HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
 {
-    typedef void (*fn)(void *);
+    pthread_once(&jb_once,resolve_jb);
     struct stream_ticket ticket=stream_capture(jitter);
     stream_mutation_lock();
     pthread_mutex_lock(&lock);
@@ -168,8 +185,7 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
                  (unsigned long long)s->format,st.resets,st.late_drops,st.reanchors,st.max_lead_ms);
         cp_audio_queue_destroy(s->queue); cp_audio_codec_destroy(s->encoder);
     }
-    fn real=(fn)dlsym(RTLD_NEXT,"RTPJitterBufferFree");
-    if(real) real(jitter);
+    if(real_jb.free) real_jb.free(jitter);
     pthread_mutex_lock(&lock);
     if(s)memset(s,0,sizeof(*s));
     pthread_mutex_unlock(&lock);
@@ -177,7 +193,7 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
 }
 HOOK_EXPORT int RTPJitterBufferReset(void *jitter)
 {
-    typedef int (*fn)(void *);
+    pthread_once(&jb_once,resolve_jb);
     struct stream_ticket ticket=stream_capture(jitter);
     stream_mutation_lock();
     pthread_mutex_lock(&lock);
@@ -194,8 +210,7 @@ HOOK_EXPORT int RTPJitterBufferReset(void *jitter)
         cp_audio_queue_reset(s->queue); cp_audio_codec_reset(s->encoder);
         s->input_frames=0;
     }
-    fn real=(fn)dlsym(RTLD_NEXT,"RTPJitterBufferReset");
-    int result=real?real(jitter):kUnsupportedErr;
+    int result=real_jb.reset?real_jb.reset(jitter):kUnsupportedErr;
     stream_mutation_unlock();return result;
 }
 int cp_wireless_audio_receive(void *jitter,uint32_t timestamp,const void *au,size_t length)
@@ -238,9 +253,8 @@ exit:
 #if !HOOK_AUDIO
 HOOK_EXPORT uint32_t AirPlayAudioFormatToASBD(uint64_t fmt,uint32_t *asbd,uint32_t *bits)
 {
-    typedef uint32_t (*fn)(uint64_t,uint32_t *,uint32_t *);
+    pthread_once(&jb_once,resolve_jb);
     if(cp_wireless_audio_asbd(fmt,asbd,bits)) return 0;
-    fn real=(fn)dlsym(RTLD_NEXT,"AirPlayAudioFormatToASBD");
-    return real?real(fmt,asbd,bits):(uint32_t)kUnsupportedErr;
+    return real_jb.to_asbd?real_jb.to_asbd(fmt,asbd,bits):(uint32_t)kUnsupportedErr;
 }
 #endif

@@ -180,11 +180,11 @@ for h in libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.c
     printf 'legacy\n' > "$U/mnt/app/root/hooks/$h"
 done
 printf "export MHI2Q_CP_IE_INDEX='2'\n" > "$U/mnt/app/root/hooks/wireless_carplay.env"
-# Simulate an older grafted btstack + pre-split wireless pf.conf (exact live-HU upgrade shape)
+# Simulate an older grafted btstack + older med_out wireless pf.conf (exact live-HU upgrade shape)
 printf 'older-pre-diag-btstack-graft\n' > "$U/mnt/app/eso/bin/apps/btstack"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
-    sed -e 's#port { 5000:5001, 5010, 6000:6001, 6032 } keep state allow-opts queue(audio_out, audio_ack)#port { 5000:5001, 5010, 6000:6001, 6030:6032, 6100, 6200, 7000:7001, 7100 } keep state allow-opts queue(audio_out, audio_ack)#' \
-        -e '/port { 6030:6031, 6100, 6200, 7000:7001, 7100 }/d' \
+    sed -e 's#port { 6030:6031, 6100, 7000:7001, 7100 } keep state allow-opts queue(video_out, video_ack)#port { 6030:6031, 6100, 6200, 7000:7001, 7100 } keep state allow-opts queue(med_out, med_ack)#' \
+        -e '/^pass out quick on \$wlan_if.*\(5353\|6200\)/d' \
         "$U/mnt/system/etc/$profile" > "$U/mnt/system/etc/$profile.old"
     mv -f "$U/mnt/system/etc/$profile.old" "$U/mnt/system/etc/$profile"
 done

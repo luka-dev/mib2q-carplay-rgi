@@ -8,6 +8,10 @@ static int reuse(int fd) {
     int value=-1;socklen_t size=sizeof(value);
     assert(!getsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&value,&size));return value;
 }
+static int rcvbuf(int fd) {
+    int value=-1;socklen_t size=sizeof(value);
+    assert(!getsockopt(fd,SOL_SOCKET,SO_RCVBUF,&value,&size));return value;
+}
 int main(void) {
     struct sockaddr_in address;memset(&address,0,sizeof(address));
     address.sin_family=AF_INET;assert(inet_pton(AF_INET,"127.0.0.1",&address.sin_addr)==1);
@@ -17,7 +21,19 @@ int main(void) {
     assert(!reuse(server));
     address.sin_port=htons(5001);
     assert(!mhi2q_prepare_airplay_listener(server,(const struct sockaddr *)&address,sizeof(address),1));
-    assert(!reuse(server));address.sin_port=htons(5000);
+    assert(!reuse(server));
+    /* Video TCP listeners (6030 main 110, 6031 alt 111) raise SO_RCVBUF without SO_REUSEADDR. */
+    for(unsigned p=6030u;p<=6031u;++p) {
+        int video=socket(AF_INET,SOCK_STREAM,0);assert(video>=0);
+        int base=rcvbuf(video);
+        address.sin_port=htons((uint16_t)p);
+        assert(!mhi2q_prepare_airplay_listener(video,(const struct sockaddr *)&address,sizeof(address),0));
+        assert(!reuse(video) && rcvbuf(video)==base);
+        assert(!mhi2q_prepare_airplay_listener(video,(const struct sockaddr *)&address,sizeof(address),1));
+        assert(!reuse(video) && rcvbuf(video)>=262144);
+        close(video);
+    }
+    address.sin_port=htons(5000);
     int udp=socket(AF_INET,SOCK_DGRAM,0);assert(udp>=0);
     assert(!mhi2q_prepare_airplay_listener(udp,(const struct sockaddr *)&address,sizeof(address),1));
     assert(!reuse(udp));close(udp);

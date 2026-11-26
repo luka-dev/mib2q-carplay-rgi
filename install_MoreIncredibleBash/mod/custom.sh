@@ -380,8 +380,9 @@ patch_pf() {
                grep -q '^block in quick on \$wlan_if from any to (\$wlan_if)$' "$src"; then
                 need_wlan=1
             elif grep -q 'Wireless CarPlay on the local access point' "$src" &&
-                 { grep -q 'port { 5000:5001, 5010, 6000:6001, 6030:6032,' "$src" ||
-                   grep -q 'port { 5001, 5020,.*queue(med_out, med_ack)' "$src"; }; then
+                 grep -q '^# WLAN to WLAN traffic$' "$src" &&
+                 { ! grep -q 'port { 6030:6031, 6100, 7000:7001, 7100 } keep state allow-opts queue(video_out, video_ack)' "$src" ||
+                   ! grep -q '^pass out quick on \$wlan_if inet proto udp from any to 224\.0\.0\.251 port 5353 allow-opts queue(control_out, control_ack)$' "$src"; }; then
                 need_wlan_q=1
             fi
         fi
@@ -389,7 +390,7 @@ patch_pf() {
             echo "  pf $profile already up to date"
             continue
         fi
-        tmp=$src.carplay-new.$$; : > "$tmp"; hits=0; wlan_hits=0
+        tmp=$src.carplay-new.$$; : > "$tmp"; hits=0; wlan_hits=0; skip_wlan=0
         while IFS= read -r line || [ -n "$line" ]; do
             if [ "$need_widen" = 1 ]; then
                 case $line in 'pass in quick on carplay0 proto tcp from any to any port {'*)
@@ -399,23 +400,28 @@ patch_pf() {
                 esac
             fi
             if [ "$need_wlan_q" = 1 ]; then
-                case $line in
-                    'pass in quick on $wlan_if proto tcp from any to ($wlan_if) port { 5000:5001, 5010, 6000:6001, 6030:6032, 6100, 6200, 7000:7001, 7100 }'*)
-                        printf '%s\n' 'pass in quick on $wlan_if proto tcp from any to ($wlan_if) port { 5000:5001, 5010, 6000:6001, 6032 } keep state allow-opts queue(audio_out, audio_ack)' >> "$tmp"
-                        line='pass in quick on $wlan_if proto tcp from any to ($wlan_if) port { 6030:6031, 6100, 6200, 7000:7001, 7100 } keep state allow-opts queue(med_out, med_ack)' ;;
-                    'pass in quick on $wlan_if proto udp from any to ($wlan_if) port { 5001, 5020,'*'queue(med_out, med_ack)')
-                        line=${line%'queue(med_out, med_ack)'}'queue(audio_out, audio_ack)' ;;
-                esac
+                if [ "$skip_wlan" = 0 ]; then
+                    case $line in '# Wireless CarPlay on the local access point'*)
+                        skip_wlan=1; continue ;;
+                    esac
+                elif [ "$line" = '# WLAN to WLAN traffic' ]; then
+                    skip_wlan=0
+                else
+                    continue
+                fi
             fi
-            if [ "$need_wlan" = 1 ] && [ "$line" = '# WLAN to WLAN traffic' ]; then
+            if { [ "$need_wlan" = 1 ] || [ "$need_wlan_q" = 1 ]; } && [ "$line" = '# WLAN to WLAN traffic' ]; then
                 wlan_hits=$((wlan_hits+1))
                 cat <<'PFWLAN' >> "$tmp"
 # Wireless CarPlay on the local access point (adapted from MH2p PF)
-pass in quick on $wlan_if inet proto udp from any to 224.0.0.251 port 5353
-pass in quick on $wlan_if inet6 proto udp from any to FF02::FB port 5353
-pass in quick on $wlan_if proto tcp from any to ($wlan_if) port { 5000:5001, 5010, 6000:6001, 6032 } keep state allow-opts queue(audio_out, audio_ack)
-pass in quick on $wlan_if proto tcp from any to ($wlan_if) port { 6030:6031, 6100, 6200, 7000:7001, 7100 } keep state allow-opts queue(med_out, med_ack)
+pass in quick on $wlan_if inet proto udp from any to 224.0.0.251 port 5353 allow-opts queue(control_out, control_ack)
+pass in quick on $wlan_if inet6 proto udp from any to FF02::FB port 5353 allow-opts queue(control_out, control_ack)
+pass in quick on $wlan_if proto tcp from any to ($wlan_if) port { 5000:5001, 5010, 6000:6001, 6032, 6200 } keep state allow-opts queue(control_out, control_ack)
+pass in quick on $wlan_if proto tcp from any to ($wlan_if) port { 6030:6031, 6100, 7000:7001, 7100 } keep state allow-opts queue(video_out, video_ack)
 pass in quick on $wlan_if proto udp from any to ($wlan_if) port { 5001, 5020, 5353, 6000:6003, 6010:6011, 6020:6021, 7010:7011, 7070:7071 } keep state allow-opts queue(audio_out, audio_ack)
+pass out quick on $wlan_if inet proto udp from any to 224.0.0.251 port 5353 allow-opts queue(control_out, control_ack)
+pass out quick on $wlan_if inet6 proto udp from any to FF02::FB port 5353 allow-opts queue(control_out, control_ack)
+pass out quick on $wlan_if proto tcp from ($wlan_if) to any port { 5000:5001, 5010, 6000:6001, 6032, 6200, 7000:7001 } keep state allow-opts queue(control_out, control_ack)
 
 PFWLAN
             fi
@@ -424,7 +430,7 @@ PFWLAN
         if [ "$need_widen" = 1 ] && [ "$hits" != 1 ]; then
             echo "  WARN pf $profile: rule hits=$hits (expected 1); left as-is"; rm -f "$tmp"; continue
         fi
-        if [ "$need_wlan" = 1 ] && [ "$wlan_hits" != 1 ]; then
+        if { [ "$need_wlan" = 1 ] || [ "$need_wlan_q" = 1 ]; } && [ "$wlan_hits" != 1 ]; then
             echo "  WARN pf $profile: WLAN anchor hits=$wlan_hits (expected 1); left as-is"; rm -f "$tmp"; continue
         fi
         backup_once "$src" "$src.carplay-stock" || { rm -f "$tmp"; continue; }

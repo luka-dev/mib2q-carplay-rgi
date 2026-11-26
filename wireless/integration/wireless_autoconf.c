@@ -675,7 +675,7 @@ static int format_env_text(char *buf, size_t cap,
         { "IAP2_VEHICLE_STATUS", "1" },
         { "IAP2_VEHICLE_SPEED", "1" },
         { "MHI2Q_CP_PAIRING_ID", pins->pairing_id[0] ? pins->pairing_id : NULL },
-        { "MHI2Q_CP_IE_MONITOR_SECONDS", pins->ie_monitor[0] ? pins->ie_monitor : NULL },
+        { "MHI2Q_CP_IE_MONITOR_SECONDS", pins->ie_monitor[0] ? pins->ie_monitor : "0" },
         { "IAP2_VEHICLE_ENGINE", pins->vehicle_engine[0] ? pins->vehicle_engine : NULL },
     };
     for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
