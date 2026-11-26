@@ -38,10 +38,15 @@ emit_block() {
 # >>> mhi2q-wireless-carplay-autostart >>>
 # Wireless CarPlay SI-owned bootstrap + mDNS + PF reload (single-instance via wireless_runtime)
 if [ -x /mnt/app/root/hooks/wireless_si_runtime.sh ]; then
+    _CP_LOG=${LOG:-/tmp/rc.local.log}
     if [ -x /mnt/app/root/hooks/pf_reload_wireless.sh ]; then
-        /bin/sh /mnt/app/root/hooks/pf_reload_wireless.sh >> "$LOG" 2>&1
+        /bin/sh /mnt/app/root/hooks/pf_reload_wireless.sh >> "$_CP_LOG" 2>&1
     fi
-    respawn /bin/sh /mnt/app/root/hooks/wireless_si_runtime.sh
+    if type respawn >/dev/null 2>&1; then
+        respawn /bin/sh /mnt/app/root/hooks/wireless_si_runtime.sh
+    else
+        ( while true; do /bin/sh /mnt/app/root/hooks/wireless_si_runtime.sh >>"$_CP_LOG" 2>&1; sleep 3; done ) &
+    fi
 fi
 # <<< mhi2q-wireless-carplay-autostart <<<
 BLOCK

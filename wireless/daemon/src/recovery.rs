@@ -451,6 +451,10 @@ impl LostLinkRecovery {
     }
 
     pub fn probe_failed(&mut self, generation: u32, denied: bool) {
+        self.probe_failed_at(generation, denied, 0);
+    }
+
+    pub fn probe_failed_at(&mut self, generation: u32, denied: bool, now: u64) {
         if generation != self.synthetic_generation {
             return;
         }
@@ -459,6 +463,18 @@ impl LostLinkRecovery {
         if denied {
             self.clear();
         } else if !self.peers.is_empty() && self.attempts < LOST_LINK_MAX_ATTEMPTS {
+            if now > 0 {
+                let schedule = if self.cold_start {
+                    &COLD_START_BACKOFF_MS
+                } else {
+                    &LOST_LINK_BACKOFF_MS
+                };
+                let next_idx = (self.attempts as usize).min(schedule.len() - 1);
+                let after_finish = now.saturating_add(schedule[next_idx]);
+                if after_finish > self.due {
+                    self.due = after_finish;
+                }
+            }
             self.armed = true;
         }
     }

@@ -80,7 +80,7 @@ export ALTSCREEN_ADVERT_DISPLAYS=1
 # IAP2_PHONE_BATTERY: iPhone battery and charging state (PowerUpdate 0xAE01) to the cluster phone tab.
 # Values are read by value (on/off), never by presence.
 export IAP2_VEHICLE_STATUS=on
-export IAP2_VEHICLE_ENGINE=gasoline
+export IAP2_VEHICLE_ENGINE="${IAP2_VEHICLE_ENGINE:-gasoline}"
 export IAP2_VEHICLE_SPEED=on
 export IAP2_PHONE_BATTERY=on
 

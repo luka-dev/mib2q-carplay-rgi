@@ -119,6 +119,20 @@ int si_control_submit(const struct si_request *r, unsigned *slot, struct si_repl
         reply->result=SI_STALE; pthread_mutex_unlock(&lock); return 0;
     }
     if (daemon==8) for (unsigned i=0;i<8;++i) if (!control.daemons[i].epoch) { daemon=i; break; }
+    if (daemon==8 && r->operation==SI_HELLO) {
+        /* Evict the oldest inactive daemon epoch so >8 daemon restarts never wedge SI_BUSY. */
+        uint32_t oldest_epoch=UINT32_MAX;
+        for (unsigned i=0;i<8;++i) {
+            if (control.daemons[i].epoch!=control.daemon_epoch && control.daemons[i].epoch<oldest_epoch) {
+                oldest_epoch=control.daemons[i].epoch;
+                daemon=i;
+            }
+        }
+        if (daemon!=8) {
+            control.daemons[daemon].epoch=0;
+            control.daemons[daemon].high=0;
+        }
+    }
     if (daemon==8 || (control.daemons[daemon].epoch && r->request_id<=control.daemons[daemon].high)) {
         reply->result=daemon==8?SI_BUSY:SI_STALE; pthread_mutex_unlock(&lock); return 0;
     }

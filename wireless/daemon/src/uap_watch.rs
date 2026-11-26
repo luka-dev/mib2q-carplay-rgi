@@ -11,7 +11,9 @@ use std::time::UNIX_EPOCH;
 pub const POLL_INTERVAL_MS: u64 = 3_000;
 
 #[cfg(target_os = "nto")]
-const RX_PACKET_DELTA_THRESHOLD: u64 = 2;
+const RX_PACKET_DELTA_THRESHOLD: u64 = 25;
+#[cfg(target_os = "nto")]
+const RX_TRIGGER_COOLDOWN_MS: u64 = 30_000;
 
 const DEFAULT_LEASE_PATHS: &[&str] = &[
     "/ramdisk/dnsmasq.leases",
@@ -115,6 +117,8 @@ pub struct UapWatcher {
     iface_name: String,
     #[cfg(target_os = "nto")]
     last_rx_packets: Option<u64>,
+    #[cfg(target_os = "nto")]
+    rx_cooldown_until: u64,
     next_poll_ms: u64,
     initialized: bool,
 }
@@ -141,6 +145,8 @@ impl UapWatcher {
             },
             #[cfg(target_os = "nto")]
             last_rx_packets: None,
+            #[cfg(target_os = "nto")]
+            rx_cooldown_until: 0,
             next_poll_ms: 0,
             initialized: false,
         }
@@ -174,10 +180,11 @@ impl UapWatcher {
         #[cfg(target_os = "nto")]
         {
             if let Some(rx) = read_interface_rx_packets(&self.iface_name) {
-                if self.initialized {
+                if self.initialized && now_ms >= self.rx_cooldown_until {
                     if let Some(prev) = self.last_rx_packets {
                         if rx.saturating_sub(prev) >= RX_PACKET_DELTA_THRESHOLD {
                             changed = true;
+                            self.rx_cooldown_until = now_ms.saturating_add(RX_TRIGGER_COOLDOWN_MS);
                         }
                     }
                 }

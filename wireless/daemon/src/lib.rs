@@ -388,7 +388,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
                 }
                 Err(error) => {
                     let denied = error.kind() == io::ErrorKind::PermissionDenied;
-                    lost_link.probe_failed(generation, denied);
+                    lost_link.probe_failed_at(generation, denied, now_ms);
                     eprintln!("[wireless-recovery] synthetic START generation {generation}: {error}");
                 }
             }
@@ -557,7 +557,7 @@ fn apply_probe_outcome_with_peer(
                 RecoveryAction::SyntheticStart(generation, peer.key, peer.name)
             }),
         (ProbeOutcome::Failed(generation), false) => {
-            lost_link.probe_failed(generation, false);
+            lost_link.probe_failed_at(generation, false, now_ms);
             let (attempts, limit) = lost_link.attempts();
             eprintln!(
                 "[wireless-recovery] probe generation {generation:#x} failed (attempt {attempts}/{limit}{})",

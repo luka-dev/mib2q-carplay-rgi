@@ -392,14 +392,34 @@ static void iap_send_completion(int status, void *response, void *ctx)
 static int write_all_fd(int fd, const uint8_t *buf, size_t len)
 {
     size_t off = 0;
+    uint64_t deadline = iap_monotonic_ms() + 250u;
     while (off < len) {
-        ssize_t n = send(fd, buf + off, len - off, 0);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return -1;
+        ssize_t n = send(fd, buf + off, len - off, MSG_NOSIGNAL);
+        if (n > 0) {
+            off += (size_t)n;
+            continue;
         }
         if (n == 0) return -1;
-        off += (size_t)n;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            pthread_mutex_lock(&g_lock);
+            int stopping = g_ch.stop;
+            pthread_mutex_unlock(&g_lock);
+            if (stopping) return -1;
+            uint64_t now = iap_monotonic_ms();
+            if (now >= deadline) return -1;
+            int wait_ms = (int)(deadline - now);
+            if (wait_ms > 50) wait_ms = 50;
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int pr = poll(&pfd, 1, wait_ms);
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) return -1;
+            continue;
+        }
+        return -1;
     }
     return 0;
 }
@@ -411,8 +431,8 @@ static int connect_daemon_loopback(void)
     int one = 1;
     (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     struct timeval tv;
-    tv.tv_sec = 2;
-    tv.tv_usec = 0;
+    tv.tv_sec = 0;
+    tv.tv_usec = 250000;
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -423,6 +443,7 @@ static int connect_daemon_loopback(void)
         close(fd);
         return -1;
     }
+    (void)fcntl(fd, F_SETFL, O_NONBLOCK);
     return fd;
 }
 

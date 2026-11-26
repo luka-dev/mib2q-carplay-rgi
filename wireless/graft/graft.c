@@ -306,6 +306,8 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         guard_lock(s);
         ++s->generation;
         s->connected = 1;
+        /* Clear any stranded tx_busy from a prior link whose event 6 never arrived. */
+        __atomic_store_n(&s->tx_busy, 0u, __ATOMIC_RELEASE);
         /* Event 2 carries BtRemoteDevice*, as used by HfRfCallback 0x248370.
          * Its six address bytes are at +13 (copy in 0x248370 event-1 path).
          * Keep SDK byte order as an opaque stable peer key, not a USB serial. */
@@ -333,6 +335,7 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         u32 previous = s->generation;
         s->connected = 0;
         s->peer_valid = 0;
+        __atomic_store_n(&s->tx_busy, 0u, __ATOMIC_RELEASE);
         ++s->generation;
         int queued = queue_push(s, FRAME_DISCONNECTED, previous, 0, 0);
         if (!queued)
@@ -418,6 +421,21 @@ static void *graft_worker(void *ignored) {
                 if (!disconnect_requested) {
                     (void)RF_DISCONNECT(&s->channel);
                     disconnect_requested = 1;
+                } else if (++disconnect_requested >= 25) {
+                    /* 5 s with no RF_DISCONNECT event 4: force-clear stranded link so
+                     * the bridge reconnects instead of spinning forever. */
+                    guard_lock(s);
+                    s->connected = 0;
+                    s->peer_valid = 0;
+                    ++s->generation;
+                    __atomic_store_n(&s->tx_busy, 0u, __ATOMIC_RELEASE);
+                    guard_unlock(s);
+                    graft_release_acl(s);
+                    disconnect_requested = 0;
+                    if (diag_allow(&budget))
+                        (void)SLOGF(SLOG_CODE, SLOG_WARNING,
+                                    "[cp-graft] disconnect timeout (5s); forcing link idle");
+                    continue;
                 }
                 (void)USLEEP(200000);
                 continue;
