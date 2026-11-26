@@ -214,6 +214,14 @@ impl LostLinkRecovery {
         self.attempts = 0;
     }
 
+    pub fn update_peer_name(&mut self, key: &str, name: &str) {
+        for peer in &mut self.peers {
+            if peer.key == key {
+                peer.name = name.to_string();
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         self.peers.clear();
         self.armed = false;
@@ -510,10 +518,7 @@ fn read_policy(path: &Path) -> Option<Policy> {
     Some(policy)
 }
 
-fn eligible(policy: &Policy, key: &str) -> bool {
-    if !policy.wireless || !policy.auto_connect || policy.denied.iter().any(|d| d == key) {
-        return false;
-    }
+fn valid_bt_peer_key(key: &str) -> bool {
     let Some(bytes) = key
         .strip_prefix("bt:")
         .and_then(|hex| crate::wifi_ie::parse_mac(hex).ok())
@@ -523,6 +528,113 @@ fn eligible(policy: &Policy, key: &str) -> bool {
     bytes != [0; 6] && bytes != [0xFF; 6]
 }
 
+fn peer_names_path(policy_path: &Path) -> PathBuf {
+    policy_path.with_file_name("wireless_peer_names.conf")
+}
+
+/// Load persisted custom phone display names (`bt:XX:...\t<UTF-8 name>`) stored
+/// alongside `wireless_policy.conf` so cold-start and Wi-Fi-only discovery keep
+/// each iPhone's real name without altering `si_adapter.so`'s policy format.
+pub fn load_peer_names(policy_path: &Path) -> Vec<(String, String)> {
+    let path = peer_names_path(policy_path);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for raw in text.lines() {
+        let Some((key, name_raw)) = raw.split_once('\t') else {
+            continue;
+        };
+        let key = key.trim();
+        if !valid_bt_peer_key(key) {
+            continue;
+        }
+        let Ok(name) = crate::device_name::normalize(name_raw) else {
+            continue;
+        };
+        if let Some(slot) = out.iter_mut().find(|(k, _)| k == key) {
+            slot.1 = name;
+        } else if out.len() < 16 {
+            out.push((key.to_string(), name));
+        }
+    }
+    out
+}
+
+pub fn lookup_peer_name(policy_path: &Path, key: &str) -> Option<String> {
+    if !valid_bt_peer_key(key) {
+        return None;
+    }
+    load_peer_names(policy_path)
+        .into_iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, name)| name)
+}
+
+/// Persist a verified phone display name alongside `wireless_policy.conf`.
+/// Skips flash writes when the stored name is already identical.
+pub fn save_peer_name(policy_path: &Path, key: &str, name: &str) {
+    if !valid_bt_peer_key(key) {
+        return;
+    }
+    let Ok(clean) = crate::device_name::normalize(name) else {
+        return;
+    };
+    let mut entries = load_peer_names(policy_path);
+    if entries.iter().any(|(k, v)| k == key && v == &clean) {
+        return;
+    }
+    entries.retain(|(k, _)| k != key);
+    entries.insert(0, (key.to_string(), clean));
+    entries.truncate(16);
+    let mut body = String::new();
+    for (k, v) in &entries {
+        body.push_str(k);
+        body.push('\t');
+        body.push_str(v);
+        body.push('\n');
+    }
+    let path = peer_names_path(policy_path);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        return;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::write(&path, &body);
+}
+
+fn cached_name(names: &[(String, String)], key: &str) -> Option<String> {
+    names.iter().find(|(k, _)| k == key).map(|(_, n)| n.clone())
+}
+
+fn resolve_peer_name(
+    key: &str,
+    remembered: Option<&PeerIdentity>,
+    names: &[(String, String)],
+) -> String {
+    if let Some(rem) = remembered.filter(|p| p.key == key) {
+        if rem.name != "iPhone" {
+            return rem.name.clone();
+        }
+    }
+    if let Some(saved) = cached_name(names, key) {
+        return saved;
+    }
+    remembered
+        .filter(|p| p.key == key)
+        .map_or_else(|| "iPhone".to_string(), |p| p.name.clone())
+}
+
+fn eligible(policy: &Policy, key: &str) -> bool {
+    if !policy.wireless || !policy.auto_connect || policy.denied.iter().any(|d| d == key) {
+        return false;
+    }
+    valid_bt_peer_key(key)
+}
+
 /// Read all eligible persisted peers (`last_used` first, followed by other
 /// `known=` peers, excluding `denied=`) for multi-phone cold-start and `uap0`
 /// presence discovery.
@@ -530,12 +642,13 @@ pub fn read_eligible_peers(path: &Path) -> Vec<PeerIdentity> {
     let Some(policy) = read_policy(path) else {
         return Vec::new();
     };
+    let names = load_peer_names(path);
     let mut out = Vec::new();
     let mut push_if = |key: &str| {
         if eligible(&policy, key) && !out.iter().any(|p: &PeerIdentity| p.key == key) {
             out.push(PeerIdentity {
                 key: key.to_string(),
-                name: "iPhone".to_string(),
+                name: resolve_peer_name(key, None, &names),
             });
         }
     };
@@ -561,15 +674,13 @@ pub fn wired_release_peers(
     remembered: Option<&PeerIdentity>,
 ) -> Vec<PeerIdentity> {
     let policy = read_policy(path).unwrap_or_default();
+    let names = load_peer_names(path);
     let mut out = Vec::new();
     let mut push_key = |key: &str| {
         if eligible(&policy, key) && !out.iter().any(|p: &PeerIdentity| p.key == key) {
-            let name = remembered
-                .filter(|p| p.key == key)
-                .map_or_else(|| "iPhone".to_string(), |p| p.name.clone());
             out.push(PeerIdentity {
                 key: key.to_string(),
-                name,
+                name: resolve_peer_name(key, remembered, &names),
             });
         }
     };
@@ -604,23 +715,15 @@ pub fn manual_connect_peers(
     if !policy.wireless {
         return Vec::new();
     }
+    let names = load_peer_names(path);
     let mut out = Vec::new();
     let mut push_key = |key: &str| {
-        let Some(bytes) = key
-            .strip_prefix("bt:")
-            .and_then(|hex| crate::wifi_ie::parse_mac(hex).ok())
-        else {
-            return;
-        };
-        if bytes == [0; 6] || bytes == [0xFF; 6] || out.iter().any(|p: &PeerIdentity| p.key == key) {
+        if !valid_bt_peer_key(key) || out.iter().any(|p: &PeerIdentity| p.key == key) {
             return;
         }
-        let name = remembered
-            .filter(|p| p.key == key)
-            .map_or_else(|| "iPhone".to_string(), |p| p.name.clone());
         out.push(PeerIdentity {
             key: key.to_string(),
-            name,
+            name: resolve_peer_name(key, remembered, &names),
         });
     };
     if let Some(lu) = &policy.last_used {
@@ -1180,5 +1283,44 @@ mod tests {
         r.started(4, true, 1_000);
         r.observe(4, ReceiverPhase::Ended, 2_000);
         assert_eq!(r.busy_retry_due(4, 10_000, true), None);
+    }
+
+    #[test]
+    fn peer_name_cache_persists_custom_utf8_names_across_cold_start_and_wired_release() {
+        let dir = std::env::temp_dir().join(format!("mhi2q-peer-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let policy = dir.join("wireless_policy.conf");
+        std::fs::write(
+            &policy,
+            "version=1\nwireless=1\nauto=1\nlast_used=bt:01:02:03:04:05:06\nknown=bt:AA:BB:CC:DD:EE:FF\n",
+        )
+        .unwrap();
+
+        save_peer_name(&policy, "bt:01:02:03:04:05:06", "Лука iPhone 16");
+        save_peer_name(&policy, "bt:AA:BB:CC:DD:EE:FF", "Anna's iPhone");
+        // Control chars / invalid MACs must be ignored cleanly.
+        save_peer_name(&policy, "bt:00:00:00:00:00:00", "BadMac");
+        save_peer_name(&policy, "bt:01:02:03:04:05:06", "Bad\nName");
+
+        assert_eq!(
+            lookup_peer_name(&policy, "bt:01:02:03:04:05:06").as_deref(),
+            Some("Лука iPhone 16")
+        );
+        let peers = read_eligible_peers(&policy);
+        assert_eq!(peers.len(), 2);
+        assert_eq!(peers[0].key, "bt:01:02:03:04:05:06");
+        assert_eq!(peers[0].name, "Лука iPhone 16");
+        assert_eq!(peers[1].key, "bt:AA:BB:CC:DD:EE:FF");
+        assert_eq!(peers[1].name, "Anna's iPhone");
+
+        // Wired release and manual connect preserve cached custom names even when remembered is default.
+        let default_rem = PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
+        let wr = wired_release_peers(&policy, Some(&default_rem));
+        assert_eq!(wr[0].name, "Лука iPhone 16");
+        let mc = manual_connect_peers(&policy, Some(&default_rem));
+        assert_eq!(mc[0].name, "Лука iPhone 16");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

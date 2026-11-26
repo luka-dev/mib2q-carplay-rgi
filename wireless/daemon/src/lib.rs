@@ -13,6 +13,7 @@ pub mod mfi;
 pub mod native_api_mfi;
 pub mod receiver_control;
 mod recovery;
+pub use recovery::save_peer_name;
 #[cfg(unix)]
 pub mod si_control;
 #[cfg(all(feature = "software-mfi-test", unix, not(target_os = "nto")))]
@@ -297,6 +298,8 @@ fn publish_peer_name<A: control::AuthProvider>(
     peer: &mut Option<receiver_control::PeerIdentity>,
     receiver: &receiver_control::ReceiverWorker,
     generation: Option<u32>,
+    lost_link: &mut recovery::LostLinkRecovery,
+    policy_path: &std::path::Path,
 ) -> io::Result<()> {
     if let Some(control) = machine.as_mut() {
         if let (Some(generation),Some(identify))=(generation,control.take_identification()) {
@@ -315,6 +318,8 @@ fn publish_peer_name<A: control::AuthProvider>(
     }
     if let Some(name) = machine.as_mut().and_then(|m| m.take_peer_name()) {
         if let Some(identity) = peer.as_mut() {
+            recovery::save_peer_name(policy_path, &identity.key, &name);
+            lost_link.update_peer_name(&identity.key, &name);
             if identity.name != name {
                 identity.name = name;
                 receiver.set_peer(Some(identity.clone()))?;
@@ -434,6 +439,7 @@ fn step_control<
     recovery: &mut recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
     bt_runtime: &mut recovery::BtRuntimeState,
+    policy_path: &std::path::Path,
     #[cfg(any(test, target_os = "nto"))] config: &control::Config,
     #[cfg(any(test, target_os = "nto"))] connector: &mut carplay_control::ConnectorSlot<O>,
 ) -> io::Result<()> {
@@ -448,7 +454,14 @@ fn step_control<
             }
         }
     }
-    publish_peer_name(machine, current_peer, receiver, link.generation())?;
+    publish_peer_name(
+        machine,
+        current_peer,
+        receiver,
+        link.generation(),
+        lost_link,
+        policy_path,
+    )?;
     let replies = replies
         .into_iter()
         .filter(|reply| {
@@ -836,9 +849,13 @@ fn serve_stream_inner<
                 for frame in decoder.feed(&buf[..n])? {
                     let old_generation = link.generation();
                     let peer = if frame.kind == TYPE_CONNECTED && frame.data.len() == 6 {
-                        Some(receiver_control::PeerIdentity::from_sdk_address(
+                        let mut p = receiver_control::PeerIdentity::from_sdk_address(
                             frame.data.as_slice().try_into().unwrap(),
-                        ))
+                        );
+                        if let Some(saved) = recovery::lookup_peer_name(&policy_path, &p.key) {
+                            p.name = saved;
+                        }
+                        Some(p)
                     } else {
                         None
                     };
@@ -888,6 +905,7 @@ fn serve_stream_inner<
                         &mut recovery,
                         &mut lost_link,
                         &mut bt_runtime,
+                        &policy_path,
                         #[cfg(any(test, target_os = "nto"))]
                         config,
                         #[cfg(any(test, target_os = "nto"))]
@@ -905,6 +923,15 @@ fn serve_stream_inner<
         }
         let now_ms = time_ms();
         tunnel.poll(tunnel_listener, now_ms, config, &mut auth_factory, receiver);
+        while let Some((key, name)) = receiver.try_renamed_peer() {
+            recovery::save_peer_name(&policy_path, &key, &name);
+            lost_link.update_peer_name(&key, &name);
+            if let Some(peer) = current_peer.as_mut() {
+                if peer.key == key {
+                    peer.name = name;
+                }
+            }
+        }
         link.advance(now_ms);
         step_control(
             &mut link,
@@ -918,6 +945,7 @@ fn serve_stream_inner<
             &mut recovery,
             &mut lost_link,
             &mut bt_runtime,
+            &policy_path,
             #[cfg(any(test, target_os = "nto"))]
             config,
             #[cfg(any(test, target_os = "nto"))]

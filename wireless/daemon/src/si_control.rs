@@ -541,6 +541,38 @@ impl ReceiverControl for SiReceiverControl {
         self.peer = peer;
         Ok(())
     }
+    fn update_peer_name(&mut self, name: &str) -> io::Result<Option<String>> {
+        if let Some(binding) = &self.binding {
+            if !binding.draining {
+                let mut updated = binding.peer.clone();
+                if updated.name != name {
+                    updated.name = name.to_string();
+                    let reply = self.client.call(
+                        UPSERT,
+                        binding.epoch,
+                        binding.link,
+                        binding.session,
+                        &updated,
+                    )?;
+                    if reply.device != binding.device || reply.session != binding.session {
+                        return Err(invalid("SI changed identity during phone rename"));
+                    }
+                    self.binding.as_mut().unwrap().peer = updated.clone();
+                }
+                if let Some(peer) = self.peer.as_mut() {
+                    if peer.key == updated.key {
+                        peer.name = updated.name.clone();
+                    }
+                }
+                return Ok(Some(updated.key));
+            }
+        }
+        if let Some(peer) = self.peer.as_mut() {
+            peer.name = name.to_string();
+            return Ok(Some(peer.key.clone()));
+        }
+        Ok(None)
+    }
     fn start(&mut self, generation: u32) -> io::Result<()> {
         if generation == 0 {
             return Err(invalid("zero RFCOMM generation"));
@@ -829,6 +861,12 @@ impl ReceiverControl for ConfiguredReceiverControl {
         match self {
             Self::Standalone(c) => c.set_peer(p),
             Self::Si(c) => c.set_peer(p),
+        }
+    }
+    fn update_peer_name(&mut self, name: &str) -> io::Result<Option<String>> {
+        match self {
+            Self::Standalone(c) => c.update_peer_name(name),
+            Self::Si(c) => c.update_peer_name(name),
         }
     }
     fn start(&mut self, g: u32) -> io::Result<()> {
@@ -1646,6 +1684,57 @@ mod tests {
         assert_eq!(c.binding.as_ref().unwrap().child, 201);
         si.join().unwrap();
         media.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn update_peer_name_renames_active_binding_in_place_without_rfcomm_peer() {
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!("si-wifi-rename-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut control = SiReceiverControl::new(&path, 5000).unwrap();
+        let peer = PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
+        // Simulate Wi-Fi iAPChannel after disableBluetooth: RFCOMM peer is None, binding is live!
+        control.peer = None;
+        control.binding = Some(Binding {
+            peer,
+            epoch: 42,
+            link: 8,
+            caller_link: 8,
+            session: 19,
+            device: 101,
+            child: 200,
+            draining: false,
+            ready_at: Instant::now(),
+        });
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = [0; SIZE];
+            stream.read_exact(&mut request).unwrap();
+            assert_eq!(request[5], UPSERT);
+            assert_eq!(&request[32..53], b"bt:01:02:03:04:05:06\0");
+            assert_eq!(&request[64..76], b"Luka iPhone\0");
+            assert_eq!(word(&request, 28), 8);
+            let mut reply = [0; SIZE];
+            reply[..4].copy_from_slice(b"SIR2");
+            reply[4] = 2;
+            reply[5] = UPSERT;
+            put(&mut reply, 8, SIZE as u32);
+            put(&mut reply, 12, word(&request, 12));
+            reply[16..24].copy_from_slice(&42u64.to_le_bytes());
+            for (o, v) in [(36, 101), (40, 19), (44, 0), (48, 5), (52, 101), (56, 200)] {
+                put(&mut reply, o, v);
+            }
+            stream.write_all(&reply).unwrap();
+        });
+        let key = control.update_peer_name("Luka iPhone").unwrap();
+        assert_eq!(key.as_deref(), Some("bt:01:02:03:04:05:06"));
+        assert_eq!(control.binding.as_ref().unwrap().peer.name, "Luka iPhone");
+        server.join().unwrap();
         std::fs::remove_file(path).unwrap();
     }
 }

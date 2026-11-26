@@ -84,6 +84,10 @@ fn main() -> std::io::Result<()> {
         }
     };
     let daemon_start = Instant::now();
+    let policy_path = std::path::PathBuf::from(
+        std::env::var("MHI2Q_SI_POLICY_PATH")
+            .unwrap_or_else(|_| "/mnt/persist/mhi2q-carplay/wireless_policy.conf".into()),
+    );
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     let mut tunnel = mhi2q_wireless_daemon::iap_tunnel::TunnelServer::<MfiChip<QnxBus>>::default();
     #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
@@ -106,6 +110,9 @@ fn main() -> std::io::Result<()> {
                 #[cfg(not(target_os = "nto"))]
                 let mut auth_factory = || UnavailableAuth;
                 tunnel.poll(tunnel_listener.as_ref(), now_ms, &config, &mut auth_factory, &receiver);
+                while let Some((key, name)) = receiver.try_renamed_peer() {
+                    mhi2q_wireless_daemon::save_peer_name(&policy_path, &key, &name);
+                }
                 while let Some((gen_id, frame)) = receiver.try_outgoing() {
                     let _ = tunnel.send_control(gen_id, frame, now_ms);
                 }

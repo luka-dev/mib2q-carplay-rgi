@@ -165,6 +165,9 @@ impl<A: AuthProvider> ActiveTunnel<A> {
         while let Some(frame) = self.machine.take_metadata() {
             let _ = receiver.now_playing(self.generation, frame);
         }
+        if let Some(name) = self.machine.take_peer_name() {
+            let _ = receiver.update_peer_name(name);
+        }
 
         for file_frame in file_chunks {
             let (forward, replies) = self.transfers.accept(&file_frame);
@@ -298,6 +301,7 @@ mod tests {
     struct MockReceiver {
         semantic_in: Arc<Mutex<Vec<(u32, u8, Vec<u8>)>>>,
         outgoing: Arc<Mutex<VecDeque<Vec<u8>>>>,
+        peer_names: Arc<Mutex<Vec<String>>>,
     }
     impl ReceiverControl for MockReceiver {
         fn semantic(&mut self, generation: u32, kind: u8, data: &[u8]) -> io::Result<()> {
@@ -312,6 +316,10 @@ mod tests {
         }
         fn now_playing(&mut self, _generation: u32, _frame: &[u8]) -> io::Result<()> {
             Ok(())
+        }
+        fn update_peer_name(&mut self, name: &str) -> io::Result<Option<String>> {
+            self.peer_names.lock().unwrap().push(name.to_string());
+            Ok(Some("bt:01:02:03:04:05:06".into()))
         }
         fn poll(&mut self) -> io::Result<ReceiverPhase> {
             Ok(ReceiverPhase::Streaming)
@@ -411,6 +419,11 @@ mod tests {
                             0xAA01 if !sent_auth_ok => {
                                 sent_auth_ok = true;
                                 phone_link.send(CONTROL_SESSION_ID, csm(0xAA05, &[]), now);
+                                phone_link.send(
+                                    CONTROL_SESSION_ID,
+                                    crate::device_name::frame("Luka's iPhone\0".as_bytes()),
+                                    now,
+                                );
                             }
                             0x5200 => {
                                 phone_saw_5200 = true;
@@ -437,6 +450,7 @@ mod tests {
                 phone_sock.write_all(&out).unwrap();
             }
             if phone_saw_5200
+                && !mock.peer_names.lock().unwrap().is_empty()
                 && mock
                     .semantic_in
                     .lock()
@@ -450,6 +464,14 @@ mod tests {
         }
 
         assert!(phone_saw_5200, "phone never received 0x5200 over Wi-Fi iAPChannel");
+        assert_eq!(
+            mock.peer_names.lock().unwrap().as_slice(),
+            ["Luka's iPhone"]
+        );
+        assert_eq!(
+            worker.try_renamed_peer(),
+            Some(("bt:01:02:03:04:05:06".into(), "Luka's iPhone".into()))
+        );
         let received = mock.semantic_in.lock().unwrap();
         assert!(
             received

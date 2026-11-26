@@ -63,6 +63,12 @@ pub trait ReceiverControl {
     fn set_peer(&mut self, _peer: Option<PeerIdentity>) -> io::Result<()> {
         Ok(())
     }
+    /// Live in-place rename for the active admission (used by Wi-Fi iAPChannel
+    /// when DeviceInformationUpdate arrives without a live BT RFCOMM link).
+    /// Returns the active peer key if an active peer/binding was updated.
+    fn update_peer_name(&mut self, _name: &str) -> io::Result<Option<String>> {
+        Ok(None)
+    }
     fn poll(&mut self) -> io::Result<ReceiverPhase> {
         Ok(ReceiverPhase::Unknown)
     }
@@ -502,6 +508,7 @@ enum Command {
     Reset,
     TunnelClosed(u32),
     Peer(Option<PeerIdentity>),
+    PeerName(String),
     Identification(u32,Vec<u8>),
 }
 
@@ -521,6 +528,7 @@ pub struct ReceiverWorker {
     phases: Receiver<(u32, ReceiverPhase)>,
     wired_releases: Receiver<u32>,
     manual_connects: Receiver<u32>,
+    renamed_peers: Receiver<(String, String)>,
 }
 
 impl ReceiverWorker {
@@ -538,6 +546,7 @@ impl ReceiverWorker {
         let (phase_tx, phases) = mpsc::channel();
         let (wired_tx, wired_releases) = mpsc::channel();
         let (manual_tx, manual_connects) = mpsc::channel();
+        let (renamed_tx, renamed_peers) = mpsc::channel();
         let thread = thread::spawn(move || {
             const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -652,6 +661,15 @@ impl ReceiverWorker {
                             eprintln!("[receiver-control] peer identity rejected: {error}");
                         }
                     }
+                    Command::PeerName(name) => match lease.control.update_peer_name(&name) {
+                        Ok(Some(key)) => {
+                            let _ = renamed_tx.send((key, name));
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            eprintln!("[receiver-control] peer rename rejected: {error}");
+                        }
+                    },
                     Command::Start(generation) => {
                         if worker_epoch.fetch_add(1,Ordering::AcqRel)==u32::MAX {break;}
                         while semantic_rx.try_recv().is_ok(){}semantic_ready=false;
@@ -738,6 +756,7 @@ impl ReceiverWorker {
             phases,
             wired_releases,
             manual_connects,
+            renamed_peers,
         }
     }
 
@@ -786,6 +805,16 @@ impl ReceiverWorker {
         self.commands
             .send(Command::Peer(peer))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "receiver worker stopped"))
+    }
+
+    pub fn update_peer_name(&self, name: String) -> io::Result<()> {
+        self.commands
+            .send(Command::PeerName(name))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "receiver worker stopped"))
+    }
+
+    pub fn try_renamed_peer(&self) -> Option<(String, String)> {
+        self.renamed_peers.try_recv().ok()
     }
 
     pub fn try_result(&self) -> io::Result<Option<(u32, io::Result<String>)>> {
@@ -866,11 +895,11 @@ mod tests {
     fn semantic_outgoing_discards_old_child_even_on_same_link_generation() {
         let (commands,_)=mpsc::channel();let (metadata,_)=mpsc::sync_channel(1);
         let (semantic,_)=mpsc::sync_channel(1);let (tx,outgoing)=mpsc::sync_channel(4);
-        let (_,results)=mpsc::channel();let (_,phases)=mpsc::channel();let (_,wired_releases)=mpsc::channel();let (_,manual_connects)=mpsc::channel();
+        let (_,results)=mpsc::channel();let (_,phases)=mpsc::channel();let (_,wired_releases)=mpsc::channel();let (_,manual_connects)=mpsc::channel();let (_,renamed_peers)=mpsc::channel();
         let worker=ReceiverWorker{commands,metadata,semantic,outgoing,
             delivery_epoch:Arc::new(AtomicU32::new(3)),wired_active:Arc::new(AtomicBool::new(false)),
             media_active:Arc::new(AtomicBool::new(false)),
-            results,phases,wired_releases,manual_connects,thread:None};
+            results,phases,wired_releases,manual_connects,renamed_peers,thread:None};
         tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
         assert_eq!(worker.try_outgoing(),Some((7,vec![2])));
         tx.send((7,3,vec![3])).unwrap();worker.delivery_epoch.store(4,Ordering::Release);
