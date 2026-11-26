@@ -306,7 +306,11 @@ fn publish_peer_name<A: control::AuthProvider>(
             receiver.identification(generation,identify)?;
         }
         while let Some(frame)=control.take_semantic() {
-            if let Some(generation)=generation { receiver.semantic(generation,1,frame)?; }
+            if let Some(generation)=generation {
+                if let Err(error) = receiver.semantic(generation, 1, frame) {
+                    eprintln!("[bridge] semantic drop gen={generation}: {error}");
+                }
+            }
         }
         // Metadata stays off the link timer thread. The receiver worker
         // rechecks native SI identity before forwarding the raw CSM frame.

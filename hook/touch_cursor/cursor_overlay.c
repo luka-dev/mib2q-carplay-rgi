@@ -140,12 +140,17 @@ static inline float sd_round_box(float px, float py, float bx, float by, float r
     return outside + inside - r;
 }
 
-static inline uint32_t pack_premul_rgba(float r, float g, float b, float a) {
+/* Convert internally premultiplied composited channels (r,g,b <= a) to straight
+ * RGBA8888 matching Display 4 HMI (displayable 16) and maneuver_render (98),
+ * neither of which sets WIN_FLAG_PREMULTIPLIED. */
+static inline uint32_t pack_straight_rgba(float r, float g, float b, float a) {
     a = clampf(a, 0.0f, 1.0f);
+    if (a <= 0.002f) return 0u;
+    float inv_a = 1.0f / a;
     uint32_t a8 = (uint32_t)(a * 255.0f + 0.5f);
-    uint32_t r8 = (uint32_t)(clampf(r, 0.0f, a) * 255.0f + 0.5f);
-    uint32_t g8 = (uint32_t)(clampf(g, 0.0f, a) * 255.0f + 0.5f);
-    uint32_t b8 = (uint32_t)(clampf(b, 0.0f, a) * 255.0f + 0.5f);
+    uint32_t r8 = (uint32_t)(clampf(r * inv_a, 0.0f, 1.0f) * 255.0f + 0.5f);
+    uint32_t g8 = (uint32_t)(clampf(g * inv_a, 0.0f, 1.0f) * 255.0f + 0.5f);
+    uint32_t b8 = (uint32_t)(clampf(b * inv_a, 0.0f, 1.0f) * 255.0f + 0.5f);
     return (a8 << 24) | (b8 << 16) | (g8 << 8) | r8;
 }
 
@@ -393,9 +398,13 @@ static inline void render_ring_span_neon(uint32_t *row, int x_start, int x_end,
         float32x4_t out_a = vminq_f32(vone, vmlaq_f32(head_a, c1_a, inv_ha));
 
         uint32x4_t vis = vandq_u32(in_ann, vcgtq_f32(out_a, v_002));
-        out_r = vbslq_f32(vis, vminq_f32(out_r, out_a), vzero);
-        out_g = vbslq_f32(vis, vminq_f32(out_g, out_a), vzero);
-        out_b = vbslq_f32(vis, vminq_f32(out_b, out_a), vzero);
+        float32x4_t safe_a = vbslq_f32(vis, out_a, vone);
+        float32x4_t inv_a = vrecpeq_f32(safe_a);
+        inv_a = vmulq_f32(inv_a, vrecpsq_f32(safe_a, inv_a));
+        inv_a = vmulq_f32(inv_a, vrecpsq_f32(safe_a, inv_a));
+        out_r = vbslq_f32(vis, vminq_f32(vone, vmaxq_f32(vzero, vmulq_f32(out_r, inv_a))), vzero);
+        out_g = vbslq_f32(vis, vminq_f32(vone, vmaxq_f32(vzero, vmulq_f32(out_g, inv_a))), vzero);
+        out_b = vbslq_f32(vis, vminq_f32(vone, vmaxq_f32(vzero, vmulq_f32(out_b, inv_a))), vzero);
         out_a = vbslq_f32(vis, out_a, vzero);
 
         uint32x4_t r8 = vcvtq_u32_f32(vmlaq_f32(v_05, out_r, v_255));
@@ -543,7 +552,7 @@ static inline uint32_t render_ring_pixel_scalar(float dx, float dy, float dy2,
     float out_a = head_a + c1_a * inv_ha;
 
     if (out_a <= 0.002f) return 0u;
-    return pack_premul_rgba(out_r, out_g, out_b, out_a);
+    return pack_straight_rgba(out_r, out_g, out_b, out_a);
 }
 
 /* Dual-tone white + tight charcoal keyline rounded-rect highlight for magnetized buttons. */
@@ -587,7 +596,7 @@ static void render_morphed_rgba(uint8_t *buf, int stride_bytes, int canvas_w, in
             float key = smoothstep_inv(-0.2f, INV_KEY_EDGE, d)
                       * (1.0f - smoothstep_inv(1.35f, INV_KEY_EDGE, d)) * 0.62f;
             float out_a = head_a + key * (1.0f - head_a);
-            row[px] = (out_a > 0.002f) ? pack_premul_rgba(head_a, head_a, head_a, out_a) : 0u;
+            row[px] = (out_a > 0.002f) ? pack_straight_rgba(head_a, head_a, head_a, out_a) : 0u;
         }
     }
 }
@@ -890,7 +899,6 @@ static bool open_managed_window(void) {
     int size[2] = { CURSOR_SCREEN_W, CURSOR_SCREEN_H };
     int fmt     = SCREEN_FORMAT_RGBA8888;
     int usage   = SCREEN_USAGE_WRITE;
-    int alpha_m = SCREEN_PRE_MULTIPLIED_ALPHA;
     int transp  = SCREEN_TRANSPARENCY_SOURCE_OVER;
     int visible = 1;
 
@@ -909,7 +917,8 @@ static bool open_managed_window(void) {
     if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_SIZE, size) != 0) goto fail;
     if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_BUFFER_SIZE, size) != 0) goto fail;
     if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_TRANSPARENCY, &transp) != 0) goto fail;
-    (void)g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_ALPHA_MODE, &alpha_m);
+    /* Omit SCREEN_PROPERTY_ALPHA_MODE (no WIN_FLAG_PREMULTIPLIED) to match stock HMI 16 and
+     * maneuver_render 98 on Display 4 so MDP4 popup alpha compositing stays intact. */
     /* Managed-client handshake: the DisplayManager binds us to displayable 97. */
     if (g_scr.manage_window(g_win, CURSOR_MANAGE_GROUP) != 0) goto fail;
     if (g_scr.create_window_buffers(g_win, 2) != 0) goto fail;
@@ -970,8 +979,16 @@ static cursor_rect_t blit_sprite(uint8_t *pixels, int stride, int cx, int cy, in
         if (a == 255u) {
             memcpy(dst, src, n);
         } else {
-            for (size_t i = 0; i < n; i++) {
-                dst[i] = (uint8_t)(((uint32_t)src[i] * a + 127u) / 255u);
+            for (size_t i = 0; i < n; i += 4u) {
+                uint32_t sa = ((uint32_t)src[i + 3u] * a + 127u) / 255u;
+                if (sa == 0u) {
+                    dst[i] = 0u; dst[i + 1u] = 0u; dst[i + 2u] = 0u; dst[i + 3u] = 0u;
+                } else {
+                    dst[i]      = src[i];
+                    dst[i + 1u] = src[i + 1u];
+                    dst[i + 2u] = src[i + 2u];
+                    dst[i + 3u] = (uint8_t)sa;
+                }
             }
         }
     }

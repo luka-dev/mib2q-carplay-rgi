@@ -139,6 +139,23 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     }
 
     /**
+     * Immediately hide the cursor overlay whenever a native HMI popup (volume,
+     * climate, OPS, user hint) opens over CarPlay so Display 4 returns to stock
+     * 2-layer hardware blending ({16, 59}) before the popup composites.
+     */
+    public static synchronized void hideForPopup() {
+        CursorPad pad = current;
+        if (pad != null && pad.visible) {
+            pad.visible = false;
+            try {
+                pad.hideVisual();
+            } catch (RuntimeException ignored) {
+            } catch (LinkageError ignored) {
+            }
+        }
+    }
+
+    /**
      * Physical rotary turn or non-DDS_SELECT hard key: immediately hide cursor
      * and release any active touch/drag with zero timer lag.
      */

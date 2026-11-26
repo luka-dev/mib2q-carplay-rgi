@@ -53,6 +53,7 @@ static struct {
     int visible;
     int display_set;
     int transparency;
+    int alpha_mode_sets;
     int usage;
     int size[2], buffer_size[2];
     int position_sets, zorder_sets;
@@ -90,6 +91,7 @@ static int m_set_win_iv(screen_window_t w, int p, const int *v) {
     else if (p == SCREEN_PROPERTY_ZORDER) mock.zorder_sets++;
     else if (p == SCREEN_PROPERTY_VISIBLE) mock.visible = v[0];
     else if (p == SCREEN_PROPERTY_TRANSPARENCY) mock.transparency = v[0];
+    else if (p == SCREEN_PROPERTY_ALPHA_MODE) mock.alpha_mode_sets++;
     else if (p == SCREEN_PROPERTY_USAGE) mock.usage = v[0];
     else if (p == SCREEN_PROPERTY_SIZE) { mock.size[0] = v[0]; mock.size[1] = v[1]; }
     else if (p == SCREEN_PROPERTY_BUFFER_SIZE) { mock.buffer_size[0] = v[0]; mock.buffer_size[1] = v[1]; }
@@ -199,13 +201,10 @@ static uint32_t px_at(const uint8_t *buf, int x, int y) {
 }
 
 static void assert_premul(const uint8_t *img) {
+    /* Straight-alpha contract: transparent pixels must carry zero RGB. */
     for (int i = 0; i < CURSOR_CANVAS_W * CURSOR_CANVAS_H; i++) {
         uint32_t v = ((const uint32_t *)img)[i];
-        uint8_t r = (uint8_t)(v & 0xFFu);
-        uint8_t g = (uint8_t)((v >> 8) & 0xFFu);
-        uint8_t b = (uint8_t)((v >> 16) & 0xFFu);
-        uint8_t a = (uint8_t)(v >> 24);
-        assert(r <= a && g <= a && b <= a);
+        if ((v >> 24) == 0u) assert(v == 0u);
     }
 }
 
@@ -317,6 +316,7 @@ int main(void) {
     assert(mock.size[0] == 1024 && mock.size[1] == 480);
     assert(mock.buffer_size[0] == 1024 && mock.buffer_size[1] == 480);
     assert(mock.transparency == SCREEN_TRANSPARENCY_SOURCE_OVER && mock.usage == SCREEN_USAGE_WRITE);
+    assert(mock.alpha_mode_sets == 0);
     usleep(350000);
     assert(g_ready_sent == 0 && mock.post_count == 0);
     send_cmd(CURSOR_FLAG_VISIBLE, 300, 200, 255, 0, 0);   /* ignored while not ready */
