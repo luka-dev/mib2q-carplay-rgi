@@ -237,7 +237,9 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private Screen foreground() {
         if (!CarPlayApp.isActive()) return null;
         Screen screen = hmi.getRootWindow(0).getCurrentScreen();
-        if (screen == null || screen.getID() != 3200000 || hmi.getDisplayManager().getCurrentContextID(0) != 78)
+        int ctx = hmi.getDisplayManager().getCurrentContextID(0);
+        if (screen == null || screen.getID() != 3200000
+                || (ctx != 78 && ctx != de.audi.tghu.fwhmi.DisplayManagerMIB2High.CTX_MAIN_CARPLAY_CURSOR))
             return null;
         IScreenManager screens = hmi.getScreenManager(0);
         if (screens.getCurrentConnectedScreen() != screen || screens.isScreenChangePending()
@@ -299,7 +301,18 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         scheduled = true;
     }
 
+    private void setCursorLayer(boolean on) {
+        try {
+            Object dm = hmi != null ? hmi.getDisplayManager() : null;
+            if (dm instanceof de.audi.tghu.fwhmi.DisplayManagerMIB2High) {
+                ((de.audi.tghu.fwhmi.DisplayManagerMIB2High) dm).setCarPlayCursorVisible(on);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void hideVisual() {
+        setCursorLayer(false);
         nativeCursor.hide();
         nativeCursor.clearTargets();
         gestures.setDynamicTargets(null, 0);
@@ -310,8 +323,10 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         if (!cursorUsable()) return false;
         moving = CarPlayApp.cursorVehicleMoving();
         targetsSeq = nativeCursor.syncTargets(gestures, targetsSeq);
-        return nativeCursor.show(ox + gestures.x(), oy + gestures.y(), moving, gestures.knobHeld(),
+        boolean shown = nativeCursor.show(ox + gestures.x(), oy + gestures.y(), moving, gestures.knobHeld(),
             opacity, gestures.magnetWidth(), gestures.magnetHeight());
+        if (shown) setCursorLayer(true);
+        return shown;
     }
 
     public void run() {

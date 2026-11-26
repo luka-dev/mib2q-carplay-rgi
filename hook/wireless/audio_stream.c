@@ -90,6 +90,9 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     unsigned media_latency=cp_media_audio_latency(jitter);
     unsigned eff_latency=latency<0?0:(unsigned)latency;
     if(media_latency>eff_latency)eff_latency=media_latency;
+    /* 2.4 GHz Wi-Fi RTT jitter can reach 80-120 ms; raise non-zero wireless
+     * AltAudio (e.g. 80 ms) floor to 160 ms so brief spikes never drop AUs. */
+    if(eff_latency>0u && eff_latency<160u)eff_latency=160u;
     cp_audio_geometry geometry;
     struct stream *s=NULL;
     unsigned i;

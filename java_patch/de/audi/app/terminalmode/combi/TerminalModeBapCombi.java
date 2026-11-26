@@ -277,9 +277,16 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
 
         private synchronized void refreshArtwork() {
             if (suspended || !metadataFromCarPlay ||
-                    !com.luka.carplay.core.CarPlayApp.isActive()) return;
+                    !com.luka.carplay.core.CarPlayApp.isActive()) {
+                com.luka.carplay.framework.Log.i("CoverArt", "BAP refresh skipped: suspended="
+                    + suspended + " metaCP=" + metadataFromCarPlay
+                    + " active=" + com.luka.carplay.core.CarPlayApp.isActive());
+                return;
+            }
             if (currentTitle.length() + currentArtist.length() + currentAlbum.length() > 0)
                 publish(true);
+            else
+                com.luka.carplay.framework.Log.i("CoverArt", "BAP refresh deferred: empty track text");
         }
 
         /* Resolve the artwork owned by the current track. A track change, an explicit clear or

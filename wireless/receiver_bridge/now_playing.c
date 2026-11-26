@@ -60,12 +60,21 @@ int mhi2q_now_playing_submit(const uint8_t *frame,size_t length) {
     pthread_mutex_lock(&lock);
     if(!ready){pthread_mutex_unlock(&lock);return 0;}
     struct np_update next=retained;
+    const unsigned track_mask=(1u<<NP_STATUS)-1;
+    const unsigned playback_mask=(1u<<NP_STATUS)|(1u<<NP_SHUFFLE)|(1u<<NP_REPEAT)|(1u<<NP_APP);
+    /* When a new track title arrives, drop stale album/artist/duration from the
+     * previous song; otherwise preserve retained track fields across partial
+     * 0x5001 updates (e.g. duration-only or artwork-ID packets) so DSI never
+     * receives empty title/artist and breaks CoverArt.matches(). */
+    if((update.mask&(1u<<NP_TITLE)) &&
+       (!(retained.mask&(1u<<NP_TITLE)) || strcmp(update.text[NP_TITLE],retained.text[NP_TITLE])!=0)) {
+        next.mask&=~track_mask;
+        for(unsigned i=0;i<NP_STATUS;++i){next.number[i]=0;next.text[i][0]=0;}
+    }
     for(unsigned i=0;i<NP_FIELDS;++i)if(update.mask&(1u<<i)) {
         next.mask|=1u<<i;next.number[i]=update.number[i];
         memcpy(next.text[i],update.text[i],sizeof(next.text[i]));
     }
-    const unsigned track_mask=(1u<<NP_STATUS)-1;
-    const unsigned playback_mask=(1u<<NP_STATUS)|(1u<<NP_SHUFFLE)|(1u<<NP_REPEAT)|(1u<<NP_APP);
     int result=1;
     if(update.mask&track_mask) {
         union {uint64_t alignment;unsigned char bytes[228];} info;
@@ -74,13 +83,13 @@ int mhi2q_now_playing_submit(const uint8_t *frame,size_t length) {
         const unsigned offsets[]={4,56,100,144,188};
         for(unsigned i=0;i<5;++i) {
             ctor(info.bytes+offsets[i]);
-            if(update.mask&(1u<<fields[i])) {
+            if(next.mask&(1u<<fields[i])) {
                 info.bytes[offsets[i]-4]=1;
-                set_string(info.bytes+offsets[i],update.text[fields[i]],3,0,0);
+                set_string(info.bytes+offsets[i],next.text[fields[i]],3,0,0);
             }
         }
-        if(update.mask&(1u<<NP_DURATION)) {
-            info.bytes[44]=1;memcpy(info.bytes+48,&update.number[NP_DURATION],4);
+        if(next.mask&(1u<<NP_DURATION)) {
+            info.bytes[44]=1;memcpy(info.bytes+48,&next.number[NP_DURATION],4);
         }
         result=((int (*)(void *,const void *))(uintptr_t)0x129c00)(registration,info.bytes)!=0;
         for(unsigned i=0;i<5;++i)destroy(info.bytes+offsets[i]);

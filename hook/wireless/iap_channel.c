@@ -209,6 +209,7 @@ static struct {
     const uint8_t *(*data_bytes)(const void *);
     long (*data_len)(const void *);
     int (*send_cmd)(void *, void *, void *, void *);
+    int (*sess_ctrl)(void *, uint32_t, const void *, const void *, const void *, void **);
     void *dict_kcb, *dict_vcb, *arr_cb;
     int ready;
 } icf;
@@ -244,6 +245,8 @@ static void resolve_icf(void)
     R(dict_vcb, "kCFLDictionaryValueCallBacksCFLTypes");
     R(arr_cb, "kCFLArrayCallBacksCFLTypes");
 #undef R
+    /* Optional: real stock AirPlayReceiverSessionControl for deferred disableBluetooth replay. */
+    *(void **)(&icf.sess_ctrl) = dlsym(RTLD_NEXT, "AirPlayReceiverSessionControl");
     icf.ready = 1;
 }
 
@@ -296,6 +299,11 @@ static struct {
     int daemon_connected;
     uint32_t tx_ok_count;
     uint32_t rx_from_phone_count;
+    /* Deferred disableBluetooth captured before iAPChannel reached tx>0 && rx>0. */
+    int pending_disable_bt;
+    uint32_t disable_bt_flags;
+    void *disable_bt_qual;
+    void *disable_bt_params;
     /* Pending DataStream 130 listener handoff / scoped teardown -> worker. */
     int pending_ds_ready;
     int pending_ds_clear;
@@ -371,6 +379,9 @@ static void iap_send_completion(int status, void *response, void *ctx)
         pthread_mutex_lock(&g_lock);
         if (g_ch.active && g_ch.daemon_connected && g_ch.daemon_conn_gen == conn_gen) {
             if (g_ch.tx_ok_count < UINT32_MAX) g_ch.tx_ok_count++;
+            if (g_ch.pending_disable_bt && g_ch.rx_from_phone_count > 0) {
+                wake_worker_locked();
+            }
         }
         pthread_mutex_unlock(&g_lock);
     } else {
@@ -571,10 +582,13 @@ static void *iap_channel_worker(void *arg)
         int record_ready = 0;
         int clear_ds = 0;
         int adopt_ds = 0;
+        int replay_bt = 0;
         int new_l4 = -1, new_l6 = -1;
         uint8_t new_key[32];
         size_t drain_len = 0;
         uint8_t drain_buf[4096];
+        uint32_t bt_flags = 0, bt_tx = 0, bt_rx = 0;
+        void *bt_qual = NULL, *bt_params = NULL;
 
         pthread_mutex_lock(&g_lock);
         stop = g_ch.stop || !g_ch.active || g_ch.generation != gen;
@@ -602,9 +616,40 @@ static void *iap_channel_worker(void *arg)
             if (daemon_fd >= 0 && g_ch.rx_len > 0) {
                 drain_len = rx_ring_pop_locked(drain_buf, sizeof(drain_buf));
             }
+            if (g_ch.pending_disable_bt && g_ch.daemon_connected &&
+                g_ch.tx_ok_count > 0 && g_ch.rx_from_phone_count > 0) {
+                replay_bt = 1;
+                g_ch.pending_disable_bt = 0;
+                bt_flags = g_ch.disable_bt_flags;
+                bt_qual = g_ch.disable_bt_qual;
+                bt_params = g_ch.disable_bt_params;
+                g_ch.disable_bt_qual = NULL;
+                g_ch.disable_bt_params = NULL;
+                bt_tx = g_ch.tx_ok_count;
+                bt_rx = g_ch.rx_from_phone_count;
+            }
         }
         pthread_mutex_unlock(&g_lock);
         if (stop) break;
+
+        if (replay_bt) {
+            int rc = kNotHandledErr;
+            if (icf.sess_ctrl && session) {
+                void *cf_cmd = icf.string(NULL, "disableBluetooth", 0x08000100);
+                if (cf_cmd) {
+                    rc = icf.sess_ctrl(session, bt_flags, cf_cmd, bt_qual, bt_params, NULL);
+                    icf.release(cf_cmd);
+                }
+            }
+            if (bt_qual) icf.release(bt_qual);
+            if (bt_params) icf.release(bt_params);
+            (void)rc;
+            (void)bt_tx;
+            (void)bt_rx;
+            LOG_INFO(LOG_MODULE,
+                     "replayed deferred disableBluetooth (iAPChannel proven daemon=1 tx=%u rx=%u rc=%d)",
+                     bt_tx, bt_rx, rc);
+        }
 
         if (clear_ds) {
             close_fd(&client_fd);
@@ -824,16 +869,24 @@ static void stop_worker_locked_and_join(void)
     close_fd(&g_ch.wake_pipe[0]);
     close_fd(&g_ch.wake_pipe[1]);
     void *old = g_ch.session;
+    void *old_qual = g_ch.disable_bt_qual;
+    void *old_params = g_ch.disable_bt_params;
     g_ch.session = NULL;
+    g_ch.pending_disable_bt = 0;
+    g_ch.disable_bt_flags = 0;
+    g_ch.disable_bt_qual = NULL;
+    g_ch.disable_bt_params = NULL;
     g_ch.record_seen = 0;
     g_ch.record_at_ms = 0;
     g_ch.rx_head = 0;
     g_ch.rx_len = 0;
     g_ch.rx_dropped = 0;
     g_ch.stop = 0;
-    if (old) {
+    if (old || old_qual || old_params) {
         pthread_mutex_unlock(&g_lock);
-        icf.release(old);
+        if (old_qual) icf.release(old_qual);
+        if (old_params) icf.release(old_params);
+        if (old) icf.release(old);
         pthread_mutex_lock(&g_lock);
     }
 }
@@ -1105,17 +1158,38 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
         int ready = 0;
         int active = 0, dconn = 0;
         uint32_t tx_ok = 0, rx_cnt = 0;
+        void *new_qual = control->qualifier ? icf.retain(control->qualifier) : NULL;
+        void *new_params = control->params ? icf.retain(control->params) : NULL;
+        void *drop_qual = NULL, *drop_params = NULL;
+
         pthread_mutex_lock(&g_lock);
         active = (g_ch.active && control->session != NULL && g_ch.session == control->session);
         dconn = g_ch.daemon_connected;
         tx_ok = g_ch.tx_ok_count;
         rx_cnt = g_ch.rx_from_phone_count;
         ready = active && dconn && tx_ok > 0 && rx_cnt > 0;
+        if (!ready && active) {
+            drop_qual = g_ch.disable_bt_qual;
+            drop_params = g_ch.disable_bt_params;
+            g_ch.pending_disable_bt = 1;
+            g_ch.disable_bt_flags = control->flags;
+            g_ch.disable_bt_qual = new_qual;
+            g_ch.disable_bt_params = new_params;
+            new_qual = NULL;
+            new_params = NULL;
+            wake_worker_locked();
+        }
         pthread_mutex_unlock(&g_lock);
+
+        if (drop_qual) icf.release(drop_qual);
+        if (drop_params) icf.release(drop_params);
+        if (new_qual) icf.release(new_qual);
+        if (new_params) icf.release(new_params);
 
         if (!ready) {
             LOG_WARN(LOG_MODULE,
-                     "suppressing disableBluetooth (iAPChannel not proven active=%d daemon=%d tx=%u rx=%u; keeping BT RFCOMM)",
+                     "%s disableBluetooth (iAPChannel not proven active=%d daemon=%d tx=%u rx=%u; keeping BT RFCOMM)",
+                     active ? "deferring" : "suppressing",
                      active, dconn, tx_ok, rx_cnt);
             control->handled = 1;
             control->result = 0;
