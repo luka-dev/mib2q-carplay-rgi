@@ -6,23 +6,21 @@
  *
  * For phones previously authorized for Wireless CarPlay (last_used= / known=
  * in /mnt/persist/mhi2q-carplay/wireless_policy.conf):
- *   - Immediately rejects/disconnects A2DP/AVRCP, PBAP (ADRDL), MAP/MAP2,
- *     SIMAP, and HEADSET profiles so stock BT audio never steals focus or
- *     races Wireless CarPlay.
- *   - Protects next-morning Bluetooth ACL wake-up while acting as an OEM BT-stub
- *     (zero BT profiles, including HFP, even when CarPlay is not active):
- *       * Once iAP2 RFCOMM ch 3 opens (/tmp/carplay_rfcomm_active), btstack's
- *         graft holds a Blue SDK CMGR ACL reference (CMGR_CreateDataLink), so
- *         HFP is disconnected immediately (~0.5-0.8 s) WITHOUT dropping the ACL.
- *       * If RFCOMM does not open within 2.5 s (e.g. CarPlay inactive/off), HFP
- *         is still disconnected and immediate retries are rejected for 30 s so
- *         a CarPlay-registered phone stays strictly without HFP/A2DP/PBAP.
+ *   - While CarPlay is NOT active (CarPlayApp.isActive() == false): NEVER
+ *     reject or disconnect Bluetooth profiles (A2DP/AVRCP, HFP, PBAP, MAP,
+ *     SIMAP, HEADSET). Keeping BT profiles intact preserves the Blue SDK ACL
+ *     so iOS reliably completes SDP -> RFCOMM ch 4 -> 0x5703 -> 0x4300 ->
+ *     Wireless CarPlay auto-connect, and ensures normal BT audio/calls work
+ *     whenever CarPlay is not running.
+ *   - As soon as CarPlay activates (CarPlayApp.onActivate() ->
+ *     onCarPlayActivated()) and while CarPlayApp.isActive() == true:
+ *     immediately disconnects and rejects all stock BT profiles (A2DP/AVRCP,
+ *     HFP, PBAP, MAP/MAP2, SIMAP, HEADSET) for the CarPlay phone so stock BT
+ *     audio/telephony never collides with CarPlay.
  *   - Unblocks Bluetooth completely (never blocks) for:
  *       * non-CarPlay phones (passengers, work phones not in known=/last_used=)
  *       * phones in denied=
- *       * phones written to /tmp/carplay_bt_fallback by the daemon (ONLY on
- *         explicit iOS 0x4300 refusal or 3x15s Wi-Fi connect failure while BT
- *         RFCOMM is alive — never when a phone dies or leaves the car)
+ *       * phones written to /tmp/carplay_bt_fallback by the daemon
  *       * whenever Wireless CarPlay or "CarPlay-Only Bluetooth" is turned OFF.
  *
  * Java 1.4 / Foundation 1.1 compatible (no generics, no autoboxing).
@@ -594,6 +592,20 @@ public final class CarPlayBtProfileGuard {
         }
     }
 
+    private static final int[] ALL_BLOCKED_BITS = new int[]{
+        DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK,
+        DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE,
+        DSIBluetooth.SERVICETYPE_ADRDL,
+        DSIBluetooth.SERVICETYPE_MAP,
+        DSIBluetooth.SERVICETYPE_MAP2,
+        DSIBluetooth.SERVICETYPE_TELEPHONY_SIMAP,
+        DSIBluetooth.SERVICETYPE_TELEPHONY_HEADSET,
+        DSIBluetooth.SERVICETYPE_TELEPHONY_HFP,
+        DSIBluetooth.SERVICETYPE_TELEPHONY_HFP_HF
+    };
+
+    private static final int ALL_BLOCKED_MASK = IMMEDIATE_BLOCK_MASK | HFP_MASK;
+
     /** Public/testable handler for ATTR_INCOMINGSERVICEREQUEST. */
     public static void handleIncomingServiceRequest(DSIBluetooth dsi, RequestIncomingService req,
                                                     int validFlag, long nowMs) {
@@ -602,23 +614,13 @@ public final class CarPlayBtProfileGuard {
         String norm = normalizeCanonicalMac(rawAddr);
         if (norm == null) return;
         int svc = req.getBtServiceType();
+        if (!isCarPlaySessionActive()) return;
         boolean blockNow = false;
         synchronized (LOCK) {
             refreshLocked();
             if (!isBlockedDeviceLocked(norm)) return;
-            if ((svc & IMMEDIATE_BLOCK_MASK) != 0) {
+            if ((svc & ALL_BLOCKED_MASK) != 0) {
                 blockNow = true;
-            } else if ((svc & HFP_MASK) != 0) {
-                /* btstack graft holds Blue SDK CMGR ACL refcount once RFCOMM ch 3
-                 * opens, so HFP can be rejected immediately on RFCOMM active, CarPlay
-                 * active, or once the 2.5 s bootstrap window has elapsed (OEM BT-stub). */
-                if (isCarPlaySessionActive()
-                        || isRfcommActiveLocked(norm)
-                        || hfpGraceElapsedLocked(norm, nowMs)) {
-                    blockNow = true;
-                } else {
-                    scheduleRecheckLocked(dsi, wirelessDaemonReady ? 800L : 2000L);
-                }
             }
         }
         if (blockNow) {
@@ -652,41 +654,23 @@ public final class CarPlayBtProfileGuard {
                 int active = d.getActiveServiceTypes();
                 /* Signal wireless-daemon whenever a known CarPlay phone appears on BT
                  * without an active CarPlay/RFCOMM session (e.g. cold boot where iPhone
-                 * reconnected A2DP before HMI started and daemon's initial probes slept). */
+                 * reconnected before HMI started and daemon's initial probes slept). */
                 if (active != 0 && !cpActive && !isRfcommActiveLocked(norm) && wirelessDaemonReady) {
                     signalBtWakeLocked(norm, nowMs);
                 }
-                /* Always block A2DP/AVRCP, PBAP (contacts), MAP, SIMAP, HEADSET immediately
-                 * so a CarPlay-paired phone never syncs contacts or steals BT media. */
-                int imm = active & IMMEDIATE_BLOCK_MASK;
-                if (imm != 0) {
-                    for (int b = 0; b < IMMEDIATE_BITS.length; b++) {
-                        int bit = IMMEDIATE_BITS[b];
-                        if ((imm & bit) != 0 && shouldSendDisconnectLocked(norm, bit, nowMs)) {
+                /* Never disconnect A2DP/HFP/PBAP before CarPlay is actually active:
+                 * cutting the last BT profile drops the Blue SDK ACL before iOS can
+                 * open RFCOMM ch 4 (and breaks BT audio if CarPlay isn't running). */
+                if (!cpActive) {
+                    continue;
+                }
+                int toDrop = active & ALL_BLOCKED_MASK;
+                if (toDrop != 0) {
+                    for (int b = 0; b < ALL_BLOCKED_BITS.length; b++) {
+                        int bit = ALL_BLOCKED_BITS[b];
+                        if ((toDrop & bit) != 0 && shouldSendDisconnectLocked(norm, bit, nowMs)) {
                             disconnectQuietly(dsi, rawAddr, norm, bit);
                         }
-                    }
-                }
-                /* HFP OEM-stub policy:
-                 * - Disconnect immediately once RFCOMM ch 3 is active (btstack graft holds
-                 *   CMGR ACL refcount) or CarPlay is active.
-                 * - Otherwise allow at most 2.5 s for iPhone SDP -> RFCOMM ch 3, then cut HFP
-                 *   so the phone stays strictly without BT profiles even when CarPlay is off. */
-                int hfp = active & HFP_MASK;
-                if (hfp != 0) {
-                    boolean canDropHfp = cpActive
-                        || isRfcommActiveLocked(norm)
-                        || hfpGraceElapsedLocked(norm, nowMs);
-                    if (canDropHfp) {
-                        for (int b = 0; b < HFP_BITS.length; b++) {
-                            int bit = HFP_BITS[b];
-                            if ((hfp & bit) != 0 && shouldSendDisconnectLocked(norm, bit, nowMs)) {
-                                disconnectQuietly(dsi, rawAddr, norm, bit);
-                            }
-                        }
-                    } else {
-                        scheduleRecheckLocked(dsi, 800L);
-                        scheduleRecheckLocked(dsi, HFP_BOOTSTRAP_GRACE_MS + 150L);
                     }
                 }
             }
