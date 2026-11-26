@@ -222,8 +222,8 @@ impl BridgeLink {
                     if data.len()>MAX_DATA {
                         eprintln!("[iap2-link] dropping oversized FileTransfer packet len={}", data.len());
                     } else {
-                        if self.files.len()>=32 {
-                            eprintln!("[iap2-link] FileTransfer queue full (32); evicting oldest");
+                        if self.files.len()>=512 {
+                            eprintln!("[iap2-link] FileTransfer queue full (512); evicting oldest");
                             self.files.pop_front();
                         }
                         self.files.push_back(data);
@@ -358,8 +358,16 @@ fn complete_receiver_starts<A: control::AuthProvider>(
         /* Only authenticated control can start a receiver. Worker also checks
          * the native SI admission before accepting any transfer payload. */
         if let Some(generation)=link.generation() {
-            let (forward,replies)=link.transfers.accept(&frame);
-            if forward {receiver.semantic(generation,2,frame)?;}
+            let file_id = frame.first().copied().unwrap_or(0);
+            let file_len = frame.len();
+            let (forward, mut replies)=link.transfers.accept(&frame);
+            if forward {
+                if let Err(err) = receiver.semantic(generation, 2, frame) {
+                    eprintln!("[bridge] semantic file drop gen={generation} id={file_id} len={file_len}: {err}");
+                    replies.retain(|r| r[0] != file_id);
+                    replies.push([file_id, 2]);
+                }
+            }
             for reply in replies {
                 if let Some(engine)=&mut link.engine {engine.send(iap2_link::FILE_TRANSFER_SESSION_ID,reply.to_vec(),now_ms);}
             }
@@ -416,10 +424,14 @@ fn complete_receiver_starts<A: control::AuthProvider>(
             }
         };
         link.send_control(reply.clone(), now_ms)?;
-        link.send_control(
+        for sub in [
             control::ControlMachine::<control::UnavailableAuth>::metadata_subscription(),
-            now_ms,
-        )?;
+            control::ControlMachine::<control::UnavailableAuth>::communications_subscription(),
+            control::ControlMachine::<control::UnavailableAuth>::list_updates_subscription(20, 20),
+            control::ControlMachine::<control::UnavailableAuth>::power_subscription(),
+        ] {
+            link.send_control(sub, now_ms)?;
+        }
         recovery.set_bound_reply(generation, reply);
         recovery.started(generation, true, now_ms);
         action.rfcomm_started = true;

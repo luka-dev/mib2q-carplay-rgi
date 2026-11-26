@@ -42,6 +42,12 @@ int main(void) {
     assert(mhi2q_wireless_iap2_receive(1,location,sizeof(location))==1&&messages==1);
     uint8_t now_playing[]={0x40,0x40,0,6,0x50,1};
     assert(mhi2q_wireless_iap2_receive(1,now_playing,sizeof(now_playing))==1&&messages==2);
+    uint8_t comm[]={0x40,0x40,0,6,0x41,0x58};
+    uint8_t power[]={0x40,0x40,0,6,0xae,0x01};
+    uint8_t big_list[5000]={0x40,0x40,(uint8_t)(5000>>8),(uint8_t)(5000&0xff),0x41,0x71};
+    assert(mhi2q_wireless_iap2_receive(1,comm,sizeof(comm))==1&&messages==3);
+    assert(mhi2q_wireless_iap2_receive(1,power,sizeof(power))==1&&messages==4);
+    assert(mhi2q_wireless_iap2_receive(1,big_list,sizeof(big_list))==1&&messages==5);
     char sentence[161];nmea(sentence,"GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,");
     assert(mhi2q_wireless_iap2_nmea(sentence,strlen(sentence))==1);
     int size=mhi2q_wireless_iap2_outgoing(out,sizeof(out));iap2_frame_t parsed;iap2_tlv_t text;

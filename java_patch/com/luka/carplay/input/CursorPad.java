@@ -145,10 +145,16 @@ public final class CursorPad implements PadGestures.Output, Runnable {
      */
     public static synchronized void hideForPopup() {
         CursorPad pad = current;
-        if (pad != null && pad.visible) {
+        if (pad != null) {
+            boolean wasActive = pad.visible || pad.captured || pad.gestures.touching() || pad.gestures.knobHeld();
             pad.visible = false;
             try {
-                pad.hideVisual();
+                pad.setCursorLayer(false);
+                if (wasActive) {
+                    pad.finishClick();
+                    pad.gestures.cancel();
+                    pad.hideVisual();
+                }
             } catch (RuntimeException ignored) {
             } catch (LinkageError ignored) {
             }
@@ -245,8 +251,14 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         if (screens.getCurrentConnectedScreen() != screen || screens.isScreenChangePending()
                 || hmi.getPopupManager(0).isPopupVisible()) return null;
         IPartialPopupManager popups = hmi.getHMITerminal(0).getPartialPopupManager();
-        if (popups.hasVisiblePopupInSlot(4) || popups.hasVisiblePopupInSlot(8)
-                || popups.hasVisiblePopupInSlot(9)) return null;
+        if (popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_DEFAULT_POPUPS)
+                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_POPINS_LEFT)
+                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_POPINS_RIGHT)
+                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS)
+                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS_2)
+                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS_3)
+                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_USER_HINTS)
+                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_OSD)) return null;
         return screen;
     }
 

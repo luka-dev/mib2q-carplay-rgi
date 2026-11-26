@@ -221,7 +221,9 @@ public class PartialPopupManagerEvoHigh extends AbstractPartialPopupManager impl
             if (popup.getID() == 62) return 2;
             this.hideFooter();
         }
-        if (hideStatusLine && popup.getID() != 62) {
+        if (this.terminal != null
+            && this.terminal.getTerminalID() == PdcSmallStageGuard.MAIN_TERMINAL
+            && popup.getID() != 62) {
             com.luka.carplay.input.CursorPad.hideForPopup();
         }
         return super.doShowPopup(popup, style);
@@ -232,6 +234,11 @@ public class PartialPopupManagerEvoHigh extends AbstractPartialPopupManager impl
             && this.keepCarPlayStatusLineHidden()) {
             this.hideFooter();
             if (i == 62) return 2;
+        }
+        if (this.terminal != null
+            && this.terminal.getTerminalID() == PdcSmallStageGuard.MAIN_TERMINAL
+            && i != 62 && i != PP_SKIN_CHANGE) {
+            com.luka.carplay.input.CursorPad.hideForPopup();
         }
         int j = 3;
         if (i == 95) {

@@ -290,7 +290,25 @@ impl LoopbackReceiverControl {
             if size==0 { None } else {
                 let mut frame=vec![0;size];stream.read_exact(&mut frame)?;
                 let id=crate::control::message_id(&frame).map_err(io::Error::other)?;
-                if !matches!(id,0x5000|0x5200|0x5203|0xa101|0xfffb) {return Err(io::Error::other("forbidden semantic output"));}
+                if !matches!(
+                    id,
+                    0x5000
+                        | 0x5200
+                        | 0x5203
+                        | 0xa101
+                        | 0xfffb
+                        | 0x4154
+                        | 0x4157
+                        | 0x415b
+                        | 0x415c
+                        | 0x415d
+                        | 0x415f
+                        | 0x4160
+                        | 0x4170
+                        | 0xae00
+                ) {
+                    return Err(io::Error::other("forbidden semantic output"));
+                }
                 Some(frame)
             }
         } else {None};
@@ -534,9 +552,11 @@ pub struct ReceiverWorker {
 impl ReceiverWorker {
     pub fn new<R: ReceiverControl + Send + 'static>(control: R) -> Self {
         let (commands, requests) = mpsc::channel();
-        let (metadata, metadata_rx) = mpsc::sync_channel::<(u32, Vec<u8>)>(16);
-        let (semantic,semantic_rx)=mpsc::sync_channel::<(u32,u8,Vec<u8>)>(32);
-        let (outgoing_tx,outgoing)=mpsc::sync_channel::<(u32,u32,Vec<u8>)>(16);
+        let (metadata, metadata_rx) = mpsc::sync_channel::<(u32, Vec<u8>)>(32);
+        // Wi-Fi iAPChannel delivers cover-art JPEGs (up to 800 KB) in rapid bursts of
+        // 50-800 FileTransfer chunks; keep generous headroom so no chunk drops mid-image.
+        let (semantic, semantic_rx) = mpsc::sync_channel::<(u32, u8, Vec<u8>)>(1024);
+        let (outgoing_tx, outgoing) = mpsc::sync_channel::<(u32, u32, Vec<u8>)>(32);
         let delivery_epoch=Arc::new(AtomicU32::new(1));let worker_epoch=delivery_epoch.clone();
         let wired_active = Arc::new(AtomicBool::new(false));
         let worker_wired_active = wired_active.clone();
@@ -562,45 +582,54 @@ impl ReceiverWorker {
                 /* Authenticated bootstrap and native media have independent
                  * lifetimes. SI can retain IP media across an RFCOMM reset;
                  * the control implementation revalidates that admission. */
+                let mut did_work = false;
                 if let Some((generation,frame))=&identification {
                     let generation=*generation;
                     if !semantic_ready && std::time::Instant::now()>=semantic_retry {
                         semantic_retry=std::time::Instant::now()+Duration::from_millis(250);
                         match lease.control.semantic(generation,0,frame) {
-                            Ok(())=>semantic_ready=true,
+                            Ok(())=>{semantic_ready=true;did_work=true;},
                             Err(error) if error.kind()==io::ErrorKind::Unsupported=>{},
                             Err(error) if lease.active.is_none() && error.kind()==io::ErrorKind::InvalidData=>{},
                             Err(error)=>eprintln!("[receiver-control] semantic begin rejected: {error}"),
                         }
                     }
                     if semantic_ready {
-                        if let Ok((origin,kind,data))=semantic_rx.try_recv() {
+                        for _ in 0..32 {
+                            let Ok((origin,kind,data))=semantic_rx.try_recv() else { break; };
+                            did_work = true;
                             if origin==generation {
                                 if let Err(error)=lease.control.semantic(generation,kind,&data) {
                                     eprintln!("[receiver-control] semantic input rejected: {error}");
                                     while semantic_rx.try_recv().is_ok(){}semantic_ready=false;
+                                    break;
                                 }
                             }
                         }
-                        if semantic_polled.elapsed()>=Duration::from_millis(250) {
+                        if semantic_ready && semantic_polled.elapsed()>=Duration::from_millis(50) {
                             semantic_polled=std::time::Instant::now();
                             match lease.control.semantic_outgoing(generation) {
                                 Ok(Some(frame))=> {
+                                    did_work = true;
                                     if outgoing_tx.try_send((generation,worker_epoch.load(Ordering::Acquire),frame)).is_err(){semantic_ready=false;}
-                                    else { semantic_polled = std::time::Instant::now() - Duration::from_millis(250); }
+                                    else { semantic_polled = std::time::Instant::now() - Duration::from_millis(50); }
                                 },
                                 Ok(None)=>{},Err(error)=>eprintln!("[receiver-control] semantic poll rejected: {error}"),
                             }
                         }
                     }
                 } else { while semantic_rx.try_recv().is_ok(){} }
-                if semantic_ready { if let Ok((generation, frame)) = metadata_rx.try_recv() {
-                    if identification.as_ref().is_some_and(|(g,_)|*g==generation) {
-                        if let Err(error) = lease.control.now_playing(generation, &frame) {
-                            eprintln!("[receiver-control] metadata rejected: {error}");
+                if semantic_ready {
+                    for _ in 0..16 {
+                        let Ok((generation, frame)) = metadata_rx.try_recv() else { break; };
+                        did_work = true;
+                        if identification.as_ref().is_some_and(|(g,_)|*g==generation) {
+                            if let Err(error) = lease.control.now_playing(generation, &frame) {
+                                eprintln!("[receiver-control] metadata rejected: {error}");
+                            }
                         }
                     }
-                } }
+                }
                 if polled.elapsed() >= HEARTBEAT_INTERVAL {
                     match lease.control.poll() {
                         Ok(phase) => {
@@ -640,13 +669,21 @@ impl ReceiverWorker {
                     }
                     polled = std::time::Instant::now();
                 }
-                let command = match requests.recv_timeout(
-                    Duration::from_millis(10)
-                        .min(HEARTBEAT_INTERVAL.saturating_sub(polled.elapsed())),
-                ) {
-                    Ok(command) => command,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                let command = if did_work {
+                    match requests.try_recv() {
+                        Ok(command) => command,
+                        Err(TryRecvError::Disconnected) => break,
+                        Err(TryRecvError::Empty) => continue,
+                    }
+                } else {
+                    match requests.recv_timeout(
+                        Duration::from_millis(10)
+                            .min(HEARTBEAT_INTERVAL.saturating_sub(polled.elapsed())),
+                    ) {
+                        Ok(command) => command,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    }
                 };
                 match command {
                     Command::Identification(generation,frame)=> {
@@ -890,6 +927,29 @@ mod tests {
         kinds.sort();assert_eq!(kinds,vec![(9,1),(9,8)]);
         worker.semantic(8,1,vec![4]).unwrap();worker.reset().unwrap();drop(worker);
         assert!(rx.try_recv().is_err());
+    }
+    #[test]
+    fn semantic_file_burst_drains_without_dropping_chunks() {
+        struct BurstSink(Sender<(u32, u8, Vec<u8>)>);
+        impl ReceiverControl for BurstSink {
+            fn start(&mut self, _: u32) -> io::Result<()> { Ok(()) }
+            fn stop(&mut self, _: u32) -> io::Result<()> { Ok(()) }
+            fn semantic(&mut self, g: u32, k: u8, d: &[u8]) -> io::Result<()> {
+                self.0.send((g, k, d.to_vec())).unwrap();
+                Ok(())
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let worker = ReceiverWorker::new(BurstSink(tx));
+        worker.identification(0x4000_0001, vec![1]).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().1, 0);
+        for i in 0..128u8 {
+            worker.semantic(0x4000_0001, 2, vec![134, 0, i]).unwrap();
+        }
+        for i in 0..128u8 {
+            let (gen_id, kind, data) = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!((gen_id, kind, data), (0x4000_0001, 2, vec![134, 0, i]));
+        }
     }
     #[test]
     fn semantic_outgoing_discards_old_child_even_on_same_link_generation() {

@@ -150,17 +150,25 @@ impl<A: AuthProvider> ActiveTunnel<A> {
         if self.authenticated && !self.subscribed {
             self.subscribed = true;
             eprintln!(
-                "[iap-tunnel] authenticated gen={:#x}; subscribing NowPlaying (RGD/PASCD via hook)",
+                "[iap-tunnel] authenticated gen={:#x}; subscribing NowPlaying/Telephony/Power (RGD/PASCD via hook)",
                 self.generation
             );
-            self.engine.send(
-                CONTROL_SESSION_ID,
+            for sub in [
                 ControlMachine::<crate::control::UnavailableAuth>::metadata_subscription(),
-                now_ms,
-            );
+                ControlMachine::<crate::control::UnavailableAuth>::communications_subscription(),
+                ControlMachine::<crate::control::UnavailableAuth>::list_updates_subscription(20, 20),
+                ControlMachine::<crate::control::UnavailableAuth>::power_subscription(),
+            ] {
+                self.engine.send(CONTROL_SESSION_ID, sub, now_ms);
+            }
         }
         while let Some(frame) = self.machine.take_semantic() {
-            let _ = receiver.semantic(self.generation, 1, frame);
+            if let Err(err) = receiver.semantic(self.generation, 1, frame) {
+                eprintln!(
+                    "[iap-tunnel] semantic control drop gen={:#x}: {err}",
+                    self.generation
+                );
+            }
         }
         while let Some(frame) = self.machine.take_metadata() {
             let _ = receiver.now_playing(self.generation, frame);
@@ -170,9 +178,18 @@ impl<A: AuthProvider> ActiveTunnel<A> {
         }
 
         for file_frame in file_chunks {
-            let (forward, replies) = self.transfers.accept(&file_frame);
+            let file_id = file_frame.first().copied().unwrap_or(0);
+            let file_len = file_frame.len();
+            let (forward, mut replies) = self.transfers.accept(&file_frame);
             if forward {
-                let _ = receiver.semantic(self.generation, 2, file_frame);
+                if let Err(err) = receiver.semantic(self.generation, 2, file_frame) {
+                    eprintln!(
+                        "[iap-tunnel] semantic file drop gen={:#x} id={file_id} len={file_len}: {err}",
+                        self.generation
+                    );
+                    replies.retain(|r| r[0] != file_id);
+                    replies.push([file_id, 2]);
+                }
             }
             for reply in replies {
                 self.engine
@@ -388,6 +405,9 @@ mod tests {
         let mut sent_auth_ok = false;
         let mut sent_rgi_5201 = false;
         let mut phone_saw_5200 = false;
+        let mut phone_saw_4157 = false;
+        let mut phone_saw_4170 = false;
+        let mut phone_saw_ae00 = false;
 
         for tick in 0..120u64 {
             let now = tick * 20;
@@ -425,6 +445,18 @@ mod tests {
                                     now,
                                 );
                             }
+                            0x4157 => {
+                                phone_saw_4157 = true;
+                                phone_link.send(CONTROL_SESSION_ID, csm(0x4158, &[0, 5, 0, 0, 4]), now);
+                            }
+                            0x4170 => {
+                                phone_saw_4170 = true;
+                                phone_link.send(CONTROL_SESSION_ID, csm(0x4171, &[0, 5, 0, 0, 1]), now);
+                            }
+                            0xAE00 => {
+                                phone_saw_ae00 = true;
+                                phone_link.send(CONTROL_SESSION_ID, csm(0xAE01, &[0, 6, 0, 6, 0, 88]), now);
+                            }
                             0x5200 => {
                                 phone_saw_5200 = true;
                                 if !sent_rgi_5201 {
@@ -449,14 +481,23 @@ mod tests {
             if !out.is_empty() {
                 phone_sock.write_all(&out).unwrap();
             }
+            let sem_ids: Vec<u16> = mock
+                .semantic_in
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, k, _)| *k == 1)
+                .filter_map(|(_, _, d)| message_id(d).ok())
+                .collect();
             if phone_saw_5200
+                && phone_saw_4157
+                && phone_saw_4170
+                && phone_saw_ae00
                 && !mock.peer_names.lock().unwrap().is_empty()
-                && mock
-                    .semantic_in
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(_, k, d)| *k == 1 && message_id(d).ok() == Some(0x5201))
+                && sem_ids.contains(&0x5201)
+                && sem_ids.contains(&0x4158)
+                && sem_ids.contains(&0x4171)
+                && sem_ids.contains(&0xAE01)
             {
                 break;
             }
@@ -464,6 +505,9 @@ mod tests {
         }
 
         assert!(phone_saw_5200, "phone never received 0x5200 over Wi-Fi iAPChannel");
+        assert!(phone_saw_4157, "phone never received 0x4157 StartCommunicationsUpdates");
+        assert!(phone_saw_4170, "phone never received 0x4170 StartListUpdates");
+        assert!(phone_saw_ae00, "phone never received 0xAE00 StartPowerUpdates");
         assert_eq!(
             mock.peer_names.lock().unwrap().as_slice(),
             ["Luka's iPhone"]
@@ -473,11 +517,13 @@ mod tests {
             Some(("bt:01:02:03:04:05:06".into(), "Luka's iPhone".into()))
         );
         let received = mock.semantic_in.lock().unwrap();
-        assert!(
-            received
-                .iter()
-                .any(|(g, k, d)| *g >= TUNNEL_GEN_BASE && *k == 1 && message_id(d).ok() == Some(0x5201)),
-            "hook never received 0x5201 RGI over Wi-Fi iAPChannel"
-        );
+        for want in [0x5201u16, 0x4158, 0x4171, 0xAE01] {
+            assert!(
+                received
+                    .iter()
+                    .any(|(g, k, d)| *g >= TUNNEL_GEN_BASE && *k == 1 && message_id(d).ok() == Some(want)),
+                "hook never received {want:#06x} over Wi-Fi iAPChannel"
+            );
+        }
     }
 }

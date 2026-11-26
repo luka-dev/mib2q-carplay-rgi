@@ -11,9 +11,15 @@ impl Transfers {
         let id=data[0];let flags=data[1];let op=flags&15;
         if op==4 {
             self.pending.retain(|t|t.id!=id);
-            if !matches!(data.len(),10|12..=8191) { return (true,vec![[id,2]]); }
+            if !matches!(data.len(),10|12..=8191) {
+                eprintln!("[file-transfer] cancel id={id} bad setup len={}", data.len());
+                return (true,vec![[id,2]]);
+            }
             let size=u64::from_be_bytes(data[2..10].try_into().unwrap());
-            if size>800_000 || (data.len()>=12&&data[10..12]!=[0,2]) {return (true,vec![[id,2]]);}
+            if size>800_000 || (data.len()>=12&&data[10..12]!=[0,2]) {
+                eprintln!("[file-transfer] cancel id={id} size={size} len={}", data.len());
+                return (true,vec![[id,2]]);
+            }
             if size==0&&data.len()>=12 {return (true,vec![[id,1],[id,5]]);}
             let mut replies=vec![];
             if self.pending.len()==4 {replies.push([self.pending.remove(0).id,2]);}
@@ -26,11 +32,17 @@ impl Transfers {
         let t=&mut self.pending[index];
         if flags&0x80!=0 {t.received=0;t.started=true;}
         if !t.started || data.len()-2>800_000-t.received || t.expected.is_some_and(|n|data.len()-2>n-t.received) {
+            eprintln!("[file-transfer] cancel id={id} bounds started={} recv={} chunk={} expected={:?}",
+                t.started, t.received, data.len()-2, t.expected);
             self.pending.remove(index);return (false,vec![[id,2]]);
         }
         t.received+=data.len()-2;
         if flags&0x40!=0 {
-            let valid=t.expected.is_none_or(|n|n==t.received);self.pending.remove(index);
+            let valid=t.expected.is_none_or(|n|n==t.received);
+            if !valid {
+                eprintln!("[file-transfer] cancel id={id} short recv={} expected={:?}", t.received, t.expected);
+            }
+            self.pending.remove(index);
             return (valid,vec![[id,if valid{5}else{2}]]);
         }
         (true,vec![])

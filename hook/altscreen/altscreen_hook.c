@@ -474,6 +474,22 @@ fail:
 
 #define CLUSTER_DISPLAY_UUID "C1057E12-A0D1-4E20-B0C0-1057E12A0D10"
 
+static int alt_cluster_max_fps(void)
+{
+    if (cp_dio_owner_is_wireless()) {
+        const char *v = getenv("ALTSCREEN_WIRELESS_MAX_FPS");
+        if (v && *v) {
+            long n = strtol(v, NULL, 10);
+            if (n >= 5 && n <= 60) return (int)n;
+        }
+        /* Wireless 2.4 GHz HT20 (~12.4 Mbps usable) shares airtime between main 110
+         * (1024x480@30) and cluster 111 (1440x542). Capping cluster maps to 15 FPS
+         * frees ~4 Mbps of encoder headroom for main 110 during fast motion. */
+        return 15;
+    }
+    return 30;
+}
+
 static void *build_cluster_dict(int night, int zone_mode)
 {
     int properties_ok = 0;
@@ -485,11 +501,9 @@ static void *build_cluster_dict(int night, int zone_mode)
     if (!d) return 0;
     if (set_str(d, "name", "Instrument Cluster") != 0 ||
         set_i64(d, "type", 111) != 0 ||
-        /* Match the stock maximum: dio_manager.json declares screen.maxFPS=30.
-         * This is a video limit, not a measured source/presentation cadence.
-         * Maps can independently request 15; the vphone capabilities control
-         * mapsRefreshRate=30 changes that map policy without changing maxFPS. */
-        set_i64(d, "maxFPS", 30) != 0 ||
+        /* Wired keeps stock dio_manager.json maxFPS=30; wireless defaults to 15
+         * (overridable via ALTSCREEN_WIRELESS_MAX_FPS) to protect main 110 bitrate. */
+        set_i64(d, "maxFPS", alt_cluster_max_fps()) != 0 ||
         set_i64(d, "widthPixels", CLUSTER_W) != 0 ||
         set_i64(d, "heightPixels", CLUSTER_H) != 0 ||
         set_i64(d, "widthPhysical", CLUSTER_PHYS_W) != 0 ||
@@ -1545,8 +1559,8 @@ static void alt_recv_loop(altslot_t *slot, int fd, uint32_t av_gen)
     aes_ready = use_aes;
 #if ENABLE_LOGGING || ENABLE_ALTSCREEN_PACE_TRACE
     if (sender_trace) sender_ready = alt_sender_parser_init(&sender_parser, RTLD_DEFAULT) == 0;
-    log_write(LOG_LEVEL_WARN, "altscreen", "111 pace begin gen=%u maxFPS=30; times are mean/max microseconds",
-              (unsigned)av_gen);
+    log_write(LOG_LEVEL_WARN, "altscreen", "111 pace begin gen=%u maxFPS=%d; times are mean/max microseconds",
+              (unsigned)av_gen, alt_cluster_max_fps());
 #endif
 
     /* iOS starts stream 111 with an IDR access unit; only ask for a keyframe

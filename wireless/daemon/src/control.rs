@@ -4,7 +4,9 @@
 use iap2_csm::CsmMessage;
 use iap2_csm::messages::authentication::*;
 use iap2_csm::messages::car_play::*;
+use iap2_csm::messages::communications::*;
 use iap2_csm::messages::identification::*;
+use iap2_csm::messages::power::*;
 use iap2_csm::messages::wifi::*;
 
 // The production candidate extends the original MU1316 receiver in place.
@@ -238,6 +240,52 @@ impl<A: AuthProvider> ControlMachine<A> {
         frame[2..4].copy_from_slice(&length.to_be_bytes());
         frame
     }
+    pub fn communications_subscription() -> Vec<u8> {
+        StartCommunicationsUpdates {
+            signal_strength: true,
+            registration_status: true,
+            airplane_mode_status: true,
+            carrier_name: true,
+            cellular_supported: true,
+        }
+        .encode()
+    }
+    /// Exact wire-equivalent of `tel_build_start_list_updates` (0x4170) for recents + favorites.
+    pub fn list_updates_subscription(recents_max: u16, favorites_max: u16) -> Vec<u8> {
+        let mut frame = vec![0x40, 0x40, 0, 0, 0x41, 0x70];
+        let mut put_tlv = |buf: &mut Vec<u8>, id: u16, value: &[u8]| {
+            buf.extend_from_slice(&((4 + value.len()) as u16).to_be_bytes());
+            buf.extend_from_slice(&id.to_be_bytes());
+            buf.extend_from_slice(value);
+        };
+        let mut recent_grp = Vec::with_capacity(40);
+        for prop in 0u16..=9 {
+            put_tlv(&mut recent_grp, prop, &[]);
+        }
+        put_tlv(&mut frame, 1, &recent_grp);
+        put_tlv(&mut frame, 3, &recents_max.to_be_bytes());
+        put_tlv(&mut frame, 4, &[1]);
+        let mut fav_grp = Vec::with_capacity(24);
+        for prop in 0u16..=5 {
+            put_tlv(&mut fav_grp, prop, &[]);
+        }
+        put_tlv(&mut frame, 6, &fav_grp);
+        put_tlv(&mut frame, 8, &favorites_max.to_be_bytes());
+        let length = frame.len() as u16;
+        frame[2..4].copy_from_slice(&length.to_be_bytes());
+        frame
+    }
+    pub fn power_subscription() -> Vec<u8> {
+        StartPowerUpdates {
+            maximum_current_drawn_from_accessory: false,
+            device_battery_will_charge_if_power_is_present: false,
+            accessory_power_mode: false,
+            is_external_charger_connected: false,
+            battery_charging_state: true,
+            battery_charge_level: true,
+        }
+        .encode()
+    }
 
     /// A pre-auth notification is only display text; publish it after both
     /// exchanges succeed. This machine is discarded on every link generation.
@@ -272,9 +320,16 @@ impl<A: AuthProvider> ControlMachine<A> {
             return Err("iAP2 control session failed; a new link generation is required".into());
         }
         match (self.phase, id) {
-            (Phase::Authenticated, 0x5201|0x5202|0x5204|0xa100|0xa102|0xfffa|0xfffc) => {
-                if frame.len()>4095 || self.semantic.len()==32 { return Err("semantic iAP2 backlog exceeded".into()); }
-                self.semantic.push_back(frame.to_vec()); Ok(None)
+            (
+                Phase::Authenticated,
+                0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | 0xfffa | 0xfffc | 0x4155 | 0x4158
+                | 0x4171 | 0xae01,
+            ) => {
+                if frame.len() > 8187 || self.semantic.len() == 128 {
+                    return Err("semantic iAP2 backlog exceeded".into());
+                }
+                self.semantic.push_back(frame.to_vec());
+                Ok(None)
             }
             (Phase::Authenticated, 0x5001) => {
                 // Keep native wire validation authoritative, with a bounded
@@ -427,10 +482,14 @@ impl<A: AuthProvider> ControlMachine<A> {
             hardware_version: self.config.hardware.clone(),
             // Native iOS 26.6.2 rejects the Identification exchange itself in
             // these capability lists (1D03 parameters 6/7 name all four IDs).
-            messages_sent_by_accessory: ids(&[0xAA01, 0xAA03, 0x5703, 0x4301, 0x5000,0x5002,0x5200,0x5203,0xa101,0xfffb]),
+            messages_sent_by_accessory: ids(&[
+                0xAA01, 0xAA03, 0x5703, 0x4301, 0x5000, 0x5002, 0x5200, 0x5203, 0xa101, 0xfffb,
+                0x4154, 0x4156, 0x4157, 0x4159, 0x415B, 0x415C, 0x415D, 0x415F, 0x4160, 0x4170,
+                0xAE00, 0xAE02,
+            ]),
             messages_received_from_accessory: ids(&[
-                0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x5702, 0x4300, 0x4E09, 0x4E0D, 0x5001,
-                0x5201,0x5202,0x5204,0xa100,0xa102,0xfffa,0xfffc,
+                0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x5702, 0x4300, 0x4E09, 0x4E0D, 0x5001, 0x5201,
+                0x5202, 0x5204, 0xa100, 0xa102, 0xfffa, 0xfffc, 0x4155, 0x4158, 0x4171, 0xAE01,
             ]),
             power_providing_capability: PowerProvidingCapability::None,
             maximum_current_drawn_from_device: 0,
@@ -601,13 +660,18 @@ mod tests {
         assert_eq!(identity.hardware_version, "explicit unit value");
         assert_eq!(
             identity.messages_sent_by_accessory,
-            vec![0xAA,1,0xAA,3,0x57,3,0x43,1,0x50,0,0x50,2,0x52,0,0x52,3,0xa1,1,0xff,0xfb]
+            vec![
+                0xAA, 1, 0xAA, 3, 0x57, 3, 0x43, 1, 0x50, 0, 0x50, 2, 0x52, 0, 0x52, 3, 0xa1, 1,
+                0xff, 0xfb, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x41, 0x59, 0x41, 0x5b, 0x41,
+                0x5c, 0x41, 0x5d, 0x41, 0x5f, 0x41, 0x60, 0x41, 0x70, 0xae, 0x00, 0xae, 0x02,
+            ]
         );
         assert_eq!(
             identity.messages_received_from_accessory,
             vec![
                 0xAA, 0, 0xAA, 2, 0xAA, 4, 0xAA, 5, 0x57, 2, 0x43, 0, 0x4E, 0x09, 0x4E, 0x0D, 0x50,
-                1,0x52,1,0x52,2,0x52,4,0xa1,0,0xa1,2,0xff,0xfa,0xff,0xfc
+                1, 0x52, 1, 0x52, 2, 0x52, 4, 0xa1, 0, 0xa1, 2, 0xff, 0xfa, 0xff, 0xfc, 0x41,
+                0x55, 0x41, 0x58, 0x41, 0x71, 0xae, 0x01,
             ]
         );
         assert!(identity.usb_host_transport_component.is_empty());
@@ -1036,5 +1100,52 @@ mod tests {
             .unwrap();
         assert!(subscription.media_item_attributes.unwrap().title);
         assert!(subscription.playback_attributes.unwrap().elapsed_ms);
+    }
+
+    #[test]
+    fn telephony_and_power_subscriptions_and_large_list_updates_route_through_semantic() {
+        // Matches car-verified tests/tel_hook_test.c verified_start (recents=25, favorites=0).
+        let list_req = ControlMachine::<UnavailableAuth>::list_updates_subscription(25, 0);
+        let expected_payload: &[u8] = &[
+            0x00, 0x2c, 0x00, 0x01,
+            0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x04, 0x00, 0x02,
+            0x00, 0x04, 0x00, 0x03, 0x00, 0x04, 0x00, 0x04, 0x00, 0x04, 0x00, 0x05,
+            0x00, 0x04, 0x00, 0x06, 0x00, 0x04, 0x00, 0x07, 0x00, 0x04, 0x00, 0x08,
+            0x00, 0x04, 0x00, 0x09,
+            0x00, 0x06, 0x00, 0x03, 0x00, 0x19,
+            0x00, 0x05, 0x00, 0x04, 0x01,
+            0x00, 0x1c, 0x00, 0x06,
+            0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x04, 0x00, 0x02,
+            0x00, 0x04, 0x00, 0x03, 0x00, 0x04, 0x00, 0x04, 0x00, 0x04, 0x00, 0x05,
+            0x00, 0x06, 0x00, 0x08, 0x00, 0x00,
+        ];
+        assert_eq!(message_id(&list_req).unwrap(), 0x4170);
+        assert_eq!(&list_req[6..], expected_payload);
+
+        let comm_req = ControlMachine::<UnavailableAuth>::communications_subscription();
+        assert_eq!(message_id(&comm_req).unwrap(), 0x4157);
+        let decoded_comm = StartCommunicationsUpdates::decode(&comm_req).unwrap();
+        assert!(decoded_comm.signal_strength && decoded_comm.carrier_name);
+
+        let power_req = ControlMachine::<UnavailableAuth>::power_subscription();
+        assert_eq!(message_id(&power_req).unwrap(), 0xAE00);
+        let decoded_power = StartPowerUpdates::decode(&power_req).unwrap();
+        assert!(decoded_power.battery_charging_state && decoded_power.battery_charge_level);
+        assert!(!decoded_power.maximum_current_drawn_from_accessory);
+
+        let mut machine = ControlMachine::new(config(), TestAuth);
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+        machine.handle(&AuthenticationSucceeded {}.encode()).unwrap();
+
+        let comm = [0x40, 0x40, 0, 6, 0x41, 0x58];
+        let power = [0x40, 0x40, 0, 6, 0xAE, 0x01];
+        let mut large_list = vec![0u8; 5000];
+        large_list[..6].copy_from_slice(&[0x40, 0x40, (5000 >> 8) as u8, (5000 & 0xff) as u8, 0x41, 0x71]);
+        machine.handle(&comm).unwrap();
+        machine.handle(&power).unwrap();
+        machine.handle(&large_list).unwrap();
+        assert_eq!(machine.take_semantic().as_deref(), Some(&comm[..]));
+        assert_eq!(machine.take_semantic().as_deref(), Some(&power[..]));
+        assert_eq!(machine.take_semantic().as_deref(), Some(&large_list[..]));
     }
 }
