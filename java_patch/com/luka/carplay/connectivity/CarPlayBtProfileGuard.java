@@ -21,7 +21,7 @@
  *       * non-CarPlay phones (passengers, work phones not in known=/last_used=)
  *       * phones in denied=
  *       * phones written to /tmp/carplay_bt_fallback by the daemon
- *       * whenever Wireless CarPlay or "CarPlay-Only Bluetooth" is turned OFF.
+ *       * whenever Wireless CarPlay is turned OFF.
  *
  * Java 1.4 / Foundation 1.1 compatible (no generics, no autoboxing).
  *
@@ -127,11 +127,8 @@ public final class CarPlayBtProfileGuard {
     private static boolean requireReadyFile = true;
 
     private static boolean policyWirelessEnabled = true;
-    private static boolean policyBtGuardEnabled = true;
     private static boolean settingsHasWireless = false;
     private static boolean settingsWirelessEnabled = true;
-    private static boolean settingsHasBtGuard = false;
-    private static boolean settingsBtGuardEnabled = true;
 
     private static final Set knownMacs = new HashSet();
     private static final Set deniedMacs = new HashSet();
@@ -194,11 +191,8 @@ public final class CarPlayBtProfileGuard {
                 pendingRestoreTask = null;
             }
             policyWirelessEnabled = true;
-            policyBtGuardEnabled = true;
             settingsHasWireless = false;
             settingsWirelessEnabled = true;
-            settingsHasBtGuard = false;
-            settingsBtGuardEnabled = true;
             knownMacs.clear();
             deniedMacs.clear();
             fallbackMacs.clear();
@@ -491,7 +485,6 @@ public final class CarPlayBtProfileGuard {
         if (pm != policyMtime) {
             policyMtime = pm;
             policyWirelessEnabled = true;
-            policyBtGuardEnabled = true;
             knownMacs.clear();
             deniedMacs.clear();
             lastUsedMac = null;
@@ -506,8 +499,6 @@ public final class CarPlayBtProfileGuard {
             settingsMtime = sm;
             settingsHasWireless = false;
             settingsWirelessEnabled = true;
-            settingsHasBtGuard = false;
-            settingsBtGuardEnabled = true;
             if (sm != -1L) {
                 String text = readSmallFile(settingsPath);
                 if (text != null) parseSettingsLocked(text);
@@ -568,8 +559,6 @@ public final class CarPlayBtProfileGuard {
             if (line.length() == 0) continue;
             if (line.startsWith("wireless=")) {
                 policyWirelessEnabled = !"0".equals(line.substring(9).trim());
-            } else if (line.startsWith("bt_guard=")) {
-                policyBtGuardEnabled = !"0".equals(line.substring(9).trim());
             } else if (line.startsWith("last_used=")) {
                 String mac = normalizeSdkPeerKey(line.substring(10));
                 if (mac != null) {
@@ -596,9 +585,6 @@ public final class CarPlayBtProfileGuard {
             if (line.startsWith("wireless_carplay=")) {
                 settingsHasWireless = true;
                 settingsWirelessEnabled = !"0".equals(line.substring(17).trim());
-            } else if (line.startsWith("bt_carplay_guard=")) {
-                settingsHasBtGuard = true;
-                settingsBtGuardEnabled = !"0".equals(line.substring(17).trim());
             }
         }
     }
@@ -621,13 +607,7 @@ public final class CarPlayBtProfileGuard {
         if (norm == null) return false;
         synchronized (LOCK) {
             refreshLocked();
-            boolean wirelessOn = settingsHasWireless ? settingsWirelessEnabled : policyWirelessEnabled;
-            boolean guardOn = settingsHasBtGuard ? settingsBtGuardEnabled : policyBtGuardEnabled;
-            if (!wirelessOn || !guardOn) return false;
-            if (!knownMacs.contains(norm)) return false;
-            if (deniedMacs.contains(norm)) return false;
-            if (fallbackMacs.contains(norm)) return false;
-            return true;
+            return isBlockedDeviceLocked(norm);
         }
     }
 
@@ -788,8 +768,7 @@ public final class CarPlayBtProfileGuard {
 
     private static boolean isBlockedDeviceLocked(String norm) {
         boolean wirelessOn = settingsHasWireless ? settingsWirelessEnabled : policyWirelessEnabled;
-        boolean guardOn = settingsHasBtGuard ? settingsBtGuardEnabled : policyBtGuardEnabled;
-        if (!wirelessOn || !guardOn) return false;
+        if (!wirelessOn) return false;
         if (!knownMacs.contains(norm)) return false;
         if (deniedMacs.contains(norm)) return false;
         if (fallbackMacs.contains(norm)) return false;

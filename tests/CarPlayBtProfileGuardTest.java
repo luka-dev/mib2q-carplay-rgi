@@ -179,12 +179,12 @@ public final class CarPlayBtProfileGuardTest {
         check(!CarPlayBtProfileGuard.isBlockedDevice("01:02:03:04:05:06"), "bt_fallback phone must be unblocked");
         check(CarPlayBtProfileGuard.isBlockedDevice("11:12:13:14:15:16"), "other CarPlay phone stays blocked");
 
-        // 5. User turns CarPlay-Only Bluetooth OFF in MMI settings -> all phones unblocked!
+        // 5. BT profile guard is always tied to Wireless CarPlay (ignores any legacy bt_carplay_guard=0)!
         writeFile(settings, "wireless_carplay=1\nbt_carplay_guard=0\n");
-        check(!CarPlayBtProfileGuard.isBlockedDevice("11:12:13:14:15:16"), "bt_carplay_guard=0 must unblock all");
+        check(CarPlayBtProfileGuard.isBlockedDevice("11:12:13:14:15:16"), "wireless_carplay=1 must keep BT guard active");
 
         // 6. User turns Wireless CarPlay OFF -> all phones unblocked!
-        writeFile(settings, "wireless_carplay=0\nbt_carplay_guard=1\n");
+        writeFile(settings, "wireless_carplay=0\n");
         check(!CarPlayBtProfileGuard.isBlockedDevice("11:12:13:14:15:16"), "wireless_carplay=0 must unblock all");
 
         policy.delete(); settings.delete(); fallback.delete(); rfcomm.delete(); dir.delete();
