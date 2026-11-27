@@ -5,6 +5,9 @@
 
 #include "iap2_protocol.h"
 #include "logging.h"
+#ifdef MHI2Q_TOUCH_CURSOR
+#include "../touch_cursor/pinch.h"
+#endif
 
 #define STATE_TRACE_RX_CAP 65536u
 #define STATE_TRACE_ACK_EVENTS_MAX 32u
@@ -410,7 +413,11 @@ HOOK_EXPORT int HIDDevicePostReport(void *hid_device, const void *report, size_t
         return -1;
     }
 
+#ifdef MHI2Q_TOUCH_CURSOR
+    result = cursor_pinch_intercept_post(hid_device, report, report_len, real);
+#else
     result = real(hid_device, report, report_len);
+#endif
     ordinal = __sync_add_and_fetch(&g_trace_hid_events, 1);
     if (ordinal <= STATE_TRACE_HID_EVENTS_MAX) {
         const uint8_t *bytes = (const uint8_t *)report;

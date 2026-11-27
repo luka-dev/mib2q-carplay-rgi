@@ -1,47 +1,173 @@
+#define CURSOR_PINCH_TESTING 1
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "../hook/touch_cursor/pinch.c"
 
-/* Exercise the real bus command path, substituting only the final HID API. */
-static int posts, deregisters, releases;
-static uint8_t observed[10];
-static int post(ref d,const void *p,size_t size) {
-    assert(d == device && size == sizeof(observed));
-    memcpy(observed,p,size); posts++; return 0;
+/* Exercise in-place Eso_TouchScreen upgrade, 5->10 byte single-touch promotion,
+ * pass-through for non-touchscreen HIDs, and 2-contact pinch lifecycle. */
+static int posts, retained, released, desc_sets, ready_publishes;
+static uint32_t last_ready_token;
+static uint8_t observed[16];
+static size_t observed_len;
+static void *observed_dev;
+
+static int fake_touch_dev, fake_knob_dev;
+static int fake_list_obj, fake_old_desc, fake_new_desc;
+
+static ref mock_devices(int *err) { if (err) *err = 0; return &fake_list_obj; }
+static long mock_count(ref a) { assert(a == &fake_list_obj); return 2; }
+static ref mock_at(ref a, long i) {
+    assert(a == &fake_list_obj);
+    return i == 0 ? (ref)&fake_knob_dev : (ref)&fake_touch_dev;
 }
-static int dereg(ref d) { assert(d == device); deregisters++; return 0; }
-static void drop(ref d) { assert(d == device); releases++; }
-void bus_set_sticky(uint16_t t,bool s) { (void)t; (void)s; }
-hook_result_t bus_on(uint16_t t,bus_handler_t h,void *c) { (void)t; (void)h; (void)c; return HOOK_OK; }
+static ref mock_string(ref alloc, const char *s, uint32_t enc) {
+    (void)alloc; (void)enc;
+    return (ref)s;
+}
+static ref mock_data(ref alloc, const uint8_t *b, long len) {
+    (void)alloc; (void)b;
+    assert(len == 117);
+    return &fake_new_desc;
+}
+static long mock_data_len(ref d) { return d == &fake_old_desc ? 61 : 117; }
+static ref mock_copy(ref d, ref k, ref q, int *err) {
+    (void)q; if (err) *err = 0;
+    const char *ks = (const char *)k;
+    if (strcmp(ks, "name") == 0) {
+        return d == &fake_touch_dev ? (ref)"Eso_TouchScreen" : (ref)"Eso_Knob";
+    }
+    if (strcmp(ks, "hidDescriptor") == 0) {
+        return &fake_old_desc;
+    }
+    return NULL;
+}
+static int mock_set(ref d, ref k, ref q, ref v) {
+    (void)q;
+    assert(d == &fake_touch_dev && strcmp((const char *)k, "hidDescriptor") == 0 && v == &fake_new_desc);
+    desc_sets++;
+    return 0;
+}
+static int mock_descriptor(uint8_t **out, size_t *len, const geometry_t *g) {
+    assert(g->max_x == 1023 && g->max_y == 479 && g->slots == 2);
+    *out = (uint8_t *)calloc(117, 1);
+    *len = 117;
+    return 0;
+}
+static unsigned char mock_equal(ref a, ref b) {
+    return strcmp((const char *)a, (const char *)b) == 0 ? 1 : 0;
+}
+static ref mock_retain(ref o) { if (o == &fake_touch_dev) retained++; return o; }
+static void mock_release(ref o) { if (o == &fake_touch_dev) released++; }
+
+static int post(ref d, const void *p, size_t size) {
+    assert(size <= sizeof(observed));
+    observed_dev = d;
+    observed_len = size;
+    memcpy(observed, p, size);
+    posts++;
+    return 0;
+}
+
+void bus_set_sticky(uint16_t t, bool s) { (void)t; (void)s; }
+hook_result_t bus_on(uint16_t t, bus_handler_t h, void *c) { (void)t; (void)h; (void)c; return HOOK_OK; }
 void bus_off(uint16_t t) { (void)t; }
-hook_result_t bus_send(uint16_t t,uint8_t f,const uint8_t *p,uint32_t n) {
+hook_result_t bus_send(uint16_t t, uint8_t f, const uint8_t *p, uint32_t n) {
     assert(t == PINCH_READY && f == (BUS_FLAG_BINARY | BUS_FLAG_STICKY) && n == 4 && p);
+    last_ready_token = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+    ready_publishes++;
     return HOOK_OK;
 }
+
 int main(void) {
-    uint8_t p[] = {1,2,3,4,1, 100,0,17,0, 0xab,3,0x37,1};
-    uint8_t expected[] = {1,100,0,17,0, 1,0xab,3,0x37,1};
-    device = &device; owner = &owner; token = 0x01020304;
-    api.post=post; api.release=drop; api.dereg=dereg;
-    command(0,0,p,sizeof(p),NULL);
-    command(0,BUS_FLAG_BINARY,p,sizeof(p)-1,NULL);
-    p[3] = 0; command(0,BUS_FLAG_BINARY,p,sizeof(p),NULL); p[3] = 4;
-    p[4] = 2; command(0,BUS_FLAG_BINARY,p,sizeof(p),NULL);
-    assert(!posts);
-    p[4] = 1; command(0,BUS_FLAG_BINARY,p,sizeof(p),NULL);
-    assert(held && posts == 1 && !memcmp(observed,expected,10));
-    p[4] = 3; command(0,BUS_FLAG_BINARY,p,sizeof(p),NULL);
-    assert(held && posts == 1);
-    p[4] = 2; p[5] = 110; command(0,BUS_FLAG_BINARY,p,sizeof(p),NULL);
-    assert(held && posts == 2 && observed[1] == 110);
-    last_sample = now_ms()-501; cursor_pinch_tick();
-    assert(!held && posts == 3 && !observed[0] && !observed[5]);
-    command(0,BUS_FLAG_BINARY,p,sizeof(p),NULL);
+    api.devices    = mock_devices;
+    api.count      = mock_count;
+    api.at         = mock_at;
+    api.string     = mock_string;
+    api.data       = mock_data;
+    api.data_len   = mock_data_len;
+    api.copy       = mock_copy;
+    api.set        = mock_set;
+    api.descriptor = mock_descriptor;
+    api.post       = post;
+    api.equal      = mock_equal;
+    api.retain     = mock_retain;
+    api.release    = mock_release;
+    token = 0x01020303;
+    ready = true;
+
+    /* 1. Pre-SETUP /info #1 (session == NULL!) upgrades Eso_TouchScreen in-place! */
+    cursor_pinch_prepare(NULL);
+    assert(device == &fake_touch_dev && g_upgraded_dev == &fake_touch_dev);
+    assert(desc_sets == 1 && retained == 1 && released == 0);
+    assert(token == 0x01020304 && last_ready_token == 0x01020304 && ready_publishes == 1);
+
+    /* Calling prepare again with real session binds owner without re-upgrading descriptor. */
+    int fake_session = 0;
+    cursor_pinch_prepare(&fake_session);
+    assert(desc_sets == 1 && owner == &fake_session && retained == 2 && released == 1);
+
+    /* 2. Stock 5-byte single-touch report on Eso_TouchScreen is promoted to 10 bytes (slot 1 lifted). */
+    uint8_t single5[] = { 1, 100, 0, 17, 0 };
+    uint8_t expect10[] = { 1, 100, 0, 17, 0, 0, 0, 0, 0, 0 };
+    assert(cursor_pinch_intercept_post(&fake_touch_dev, single5, 5, post) == 0);
+    assert(posts == 1 && observed_dev == &fake_touch_dev && observed_len == 10 && memcmp(observed, expect10, 10) == 0);
+
+    /* Active single-touch at (0,0) clamps to (1,1) to satisfy descriptor LogicalMin=1. */
+    uint8_t zero5[] = { 1, 0, 0, 0, 0 };
+    uint8_t expect_min[] = { 1, 1, 0, 1, 0, 0, 0, 0, 0, 0 };
+    assert(cursor_pinch_intercept_post(&fake_touch_dev, zero5, 5, post) == 0);
+    assert(posts == 2 && observed_len == 10 && memcmp(observed, expect_min, 10) == 0);
+
+    /* Non-touchscreen HID (Eso_Knob) passes straight through untouched. */
+    uint8_t knob3[] = { 0x01, 0x00, 0xff };
+    assert(cursor_pinch_intercept_post(&fake_knob_dev, knob3, 3, post) == 0);
+    assert(posts == 3 && observed_dev == &fake_knob_dev && observed_len == 3 && memcmp(observed, knob3, 3) == 0);
+
+    /* 3. Two-contact pinch press/move/heartbeat/watchdog/lift directly on Eso_TouchScreen. */
+    uint8_t p[] = { 1,2,3,4,1, 100,0,17,0, 0xab,3,0x37,1 };
+    uint8_t expected_pinch[] = { 1,100,0,17,0, 1,0xab,3,0x37,1 };
+    command(0, 0, p, sizeof(p), NULL);
+    command(0, BUS_FLAG_BINARY, p, sizeof(p) - 1, NULL);
+    p[3] = 0; command(0, BUS_FLAG_BINARY, p, sizeof(p), NULL); p[3] = 4;
+    p[4] = 2; command(0, BUS_FLAG_BINARY, p, sizeof(p), NULL);
     assert(posts == 3);
-    p[4] = 1; command(0,BUS_FLAG_BINARY,p,sizeof(p),NULL);
-    teardown(&device,NULL,0); teardown(owner,&p,0);
-    assert(device && held);
-    teardown(owner,NULL,0);
-    assert(!device && !held && posts == 5 && deregisters == 1 && releases == 1);
-    puts("Pinch HID PASS (reports, stale input, watchdog release, scoped teardown)");
+    p[4] = 1; command(0, BUS_FLAG_BINARY, p, sizeof(p), NULL);
+    assert(held && posts == 4 && observed_dev == &fake_touch_dev && observed_len == 10
+           && memcmp(observed, expected_pinch, 10) == 0);
+
+    /* While 2-contact pinch is held, stray 5-byte single-touch report is suppressed. */
+    assert(cursor_pinch_intercept_post(&fake_touch_dev, single5, 5, post) == 0);
+    assert(posts == 4);
+
+    p[4] = 3; command(0, BUS_FLAG_BINARY, p, sizeof(p), NULL);
+    assert(held && posts == 4);
+    p[4] = 2; p[5] = 110; command(0, BUS_FLAG_BINARY, p, sizeof(p), NULL);
+    assert(held && posts == 5 && observed[1] == 110);
+
+    /* Watchdog timeout lifts pinch cleanly and re-enables 5->10 single-touch promotion. */
+    last_sample = now_ms() - 501;
+    cursor_pinch_tick();
+    assert(!held && posts == 6 && !observed[0] && !observed[5]);
+    assert(cursor_pinch_intercept_post(&fake_touch_dev, single5, 5, post) == 0);
+    assert(posts == 7 && observed_len == 10);
+
+    /* 4. Session teardown lifts active pinch but keeps Eso_TouchScreen 5->10 promotion active! */
+    p[4] = 1; command(0, BUS_FLAG_BINARY, p, sizeof(p), NULL);
+    assert(held && posts == 8);
+    teardown(&fake_knob_dev, NULL, 0);
+    teardown(&fake_session, &p, 0);
+    assert(held);
+    teardown(&fake_session, NULL, 0);
+    assert(!held && posts == 9 && !observed[0] && !observed[5]);
+    assert(device == &fake_touch_dev && g_upgraded_dev == &fake_touch_dev && owner == NULL);
+    assert(cursor_pinch_intercept_post(&fake_touch_dev, single5, 5, post) == 0);
+    assert(posts == 10 && observed_len == 10);
+
+    /* 5. Module shutdown clears upgraded hook and releases retained ref. */
+    shutdown_module();
+    assert(!device && !g_upgraded_dev && retained == released && released == 2 && last_ready_token == 0);
+    puts("Pinch HID PASS (in-place Eso_TouchScreen upgrade on /info #1, 5->10 single-touch promotion, pinch press/move/watchdog/teardown)");
+    return 0;
 }

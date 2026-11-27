@@ -214,14 +214,16 @@ carplay_build_hook() {
     n=$($NM -D $SO | grep -cE " T HID(RemotePlaybackFillReport|DevicePostReport)$" || true)
     if [ "$TRACE_ENABLED" = "1" ]; then
         [ "$n" = "2" ] || fail "state-trace HID seam exports=$n (expected 2)"
+    elif [ "$TOUCH_CURSOR_BUILD" = "1" ]; then
+        [ "$n" = "1" ] || fail "touch-cursor HIDDevicePostReport export=$n (expected 1)"
     else
         [ "$n" = "0" ] || fail "quiet build unexpectedly exports $n state-trace HID seams"
     fi
 
     # The LD_PRELOAD ABI is an exact allowlist.  Hidden-by-default compilation
     # prevents accidental compiler exports; the version script prevents a missed
-    # annotation from widening it again.  Quiet builds omit the two trace-only HID
-    # seams, while diagnostic builds must expose them.
+    # annotation from widening it again.  Quiet builds omit the trace-only HID
+    # seams (touch-cursor keeps HIDDevicePostReport for 5->10 byte multitouch promotion).
     awk "
         /global:/ { in_global=1; next }
         /local:/  { in_global=0 }
@@ -232,6 +234,9 @@ carplay_build_hook() {
     " /src/hook/carplay_hook.exports.map | sort > /tmp/hook_exports_expected_all
     if [ "$TRACE_ENABLED" = "1" ]; then
         cp /tmp/hook_exports_expected_all /tmp/hook_exports_expected
+    elif [ "$TOUCH_CURSOR_BUILD" = "1" ]; then
+        grep -v "^HIDRemotePlaybackFillReport$" \
+            /tmp/hook_exports_expected_all > /tmp/hook_exports_expected
     else
         grep -vE "^HID(DevicePostReport|RemotePlaybackFillReport)$" \
             /tmp/hook_exports_expected_all > /tmp/hook_exports_expected
