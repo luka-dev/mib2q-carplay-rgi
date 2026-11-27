@@ -56,8 +56,12 @@ else
 fi'''
 OWNER_ANCHOR = 'WLOG=${WLOG:-/tmp/carplay_wrapper.log}\n'
 QUIESCE_EXPORT = 'export MHI2Q_REQUIRE_BRIDGE_QUIESCE=1\n'
-STOCK210_EXPORT = '''# Native owner publication needs filesystem rename; QNX RAM /tmp lacks it.
-export OWNER_FILE=${OWNER_FILE:-/mnt/persist/.mhi2q_dio_generation}
+STOCK210_EXPORT = '''# Native owner publication needs filesystem rename (qnx4 /ramdisk/var/run; QNX /tmp lacks it).
+if [ -d /ramdisk/var/run ] && [ -w /ramdisk/var/run ]; then
+    export OWNER_FILE=${OWNER_FILE:-/ramdisk/var/run/.mhi2q_dio_generation}
+else
+    export OWNER_FILE=${OWNER_FILE:-/mnt/persist/.mhi2q_dio_generation}
+fi
 export MHI2Q_CP_AIRPLAY_PORT=5000
 '''
 OWNER_TRAMPOLINE = '''# Claim dio ownership before publishing the generation or forking its monitor.

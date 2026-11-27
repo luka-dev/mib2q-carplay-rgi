@@ -631,7 +631,9 @@ static int format_env_text(char *buf, size_t cap,
         { "MHI2Q_CP_RECEIVER", "stock210" },
         { "MHI2Q_CP_SOURCE_VERSION", "210.81" },
         { "MHI2Q_CP_PAIRING_DIR", "/mnt/persist/mhi2q-carplay/pairing" },
-        { "OWNER_FILE", "/mnt/persist/.mhi2q_dio_generation" },
+        { "OWNER_FILE", (access("/ramdisk/var/run", W_OK) == 0)
+            ? "/ramdisk/var/run/.mhi2q_dio_generation"
+            : "/mnt/persist/.mhi2q_dio_generation" },
         { "MHI2Q_CP_SI_CONTROL", "/tmp/mhi2q_si_control.sock" },
         { "MHI2Q_REQUIRE_BRIDGE_QUIESCE", "1" },
         { "IAP2_VEHICLE_STATUS", "1" },

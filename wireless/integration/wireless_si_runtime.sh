@@ -39,6 +39,11 @@ fi
 [ -r "$IPL_CONFIG_DIR_DIO_MANAGER/dio_manager.json" ] || exit 78
 export MHI2Q_CP_SI_CONTROL=${MHI2Q_CP_SI_CONTROL:-/tmp/mhi2q_si_control.sock}
 case "$MHI2Q_CP_SI_CONTROL" in /*) ;; *) exit 78 ;; esac
+if [ -d /ramdisk/var/run ] && [ -w /ramdisk/var/run ]; then
+    export MHI2Q_CP_MDNS_LOCK=${MHI2Q_CP_MDNS_LOCK:-/ramdisk/var/run/.mhi2q_mdns_runtime.lock}
+    export MHI2Q_DIO_OWNER_LOCK=${MHI2Q_DIO_OWNER_LOCK:-/ramdisk/var/run/.mhi2q_dio_owner.lock}
+    export MHI2Q_DIO_WIRED_PRIORITY_LOCK=${MHI2Q_DIO_WIRED_PRIORITY_LOCK:-/ramdisk/var/run/.mhi2q_dio_wired_priority.lock}
+fi
 [ -x "$H/wireless-daemon" ] && [ -x "$H/wireless_runtime" ] || exit 78
 "$H/wireless-daemon" --check-config || exit 78
 # Low-latency QNX TCP stack tuning for Wireless CarPlay video streams (110/111):

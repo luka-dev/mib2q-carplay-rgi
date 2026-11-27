@@ -29,6 +29,14 @@ static const char *value(const char *key, const char *fallback)
     const char *s = getenv(key);
     return s && *s ? s : fallback;
 }
+/* Prefer QNX4 in-RAM /ramdisk/var/run (supports fcntl F_SETLK/F_GETLK without
+ * holding open O_RDWR descriptors on flash /mnt/persist during shutdown). */
+static const char *default_lock_path(const char *key, const char *ramdisk_path, const char *persist_path)
+{
+    const char *s = getenv(key);
+    if (s && *s) return s;
+    return access("/ramdisk/var/run", W_OK) == 0 ? ramdisk_path : persist_path;
+}
 static int number(const char *key, int fallback, int minimum, int maximum)
 {
     const char *s = getenv(key); char *end;
@@ -118,8 +126,10 @@ static pid_t lock_owner(const char *path)
 }
 static pid_t wired_owner(void)
 {
-    pid_t owner = lock_owner(value("MHI2Q_DIO_OWNER_LOCK", "/mnt/persist/.mhi2q_dio_owner.lock"));
-    pid_t priority = lock_owner(value("MHI2Q_DIO_WIRED_PRIORITY_LOCK", "/mnt/persist/.mhi2q_dio_wired_priority.lock"));
+    pid_t owner = lock_owner(default_lock_path("MHI2Q_DIO_OWNER_LOCK",
+        "/ramdisk/var/run/.mhi2q_dio_owner.lock", "/mnt/persist/.mhi2q_dio_owner.lock"));
+    pid_t priority = lock_owner(default_lock_path("MHI2Q_DIO_WIRED_PRIORITY_LOCK",
+        "/ramdisk/var/run/.mhi2q_dio_wired_priority.lock", "/mnt/persist/.mhi2q_dio_wired_priority.lock"));
     return owner > 1 && owner == priority ? owner : 0;
 }
 
@@ -168,7 +178,8 @@ int main(int argc, char **argv)
     int probe_ms = number("MHI2Q_CP_MDNS_PROBE_MS", 1000, 100, 3000);
     int health_ms = number("MHI2Q_CP_MDNS_HEALTH_MS", 5000, 200, 30000);
     int stop_ms = number("MHI2Q_CP_RUNTIME_STOP_MS", 25000, 1000, 60000);
-    int lock = runtime_lock(value("MHI2Q_CP_MDNS_LOCK", "/mnt/persist/.mhi2q_mdns_runtime.lock"));
+    int lock = runtime_lock(default_lock_path("MHI2Q_CP_MDNS_LOCK",
+        "/ramdisk/var/run/.mhi2q_mdns_runtime.lock", "/mnt/persist/.mhi2q_mdns_runtime.lock"));
     if (lock < 0) { fprintf(stderr, "[wireless-runtime] runtime already owned or lock unavailable\n"); return 75; }
     pid_t mdns = -1, child = -1;
     int result = 1, status = 0;
@@ -263,19 +274,22 @@ done:
             pid_t priority;
             do {
                 if (mdns > 0) (void)reaped(&mdns, &status);
-                priority = lock_owner(value("MHI2Q_DIO_WIRED_PRIORITY_LOCK", "/mnt/persist/.mhi2q_dio_wired_priority.lock"));
+                priority = lock_owner(default_lock_path("MHI2Q_DIO_WIRED_PRIORITY_LOCK",
+                    "/ramdisk/var/run/.mhi2q_dio_wired_priority.lock", "/mnt/persist/.mhi2q_dio_wired_priority.lock"));
                 if (!stopping && priority > 0) (void)poll(NULL, 0, 100);
             } while (!stopping && priority > 0);
             if (mdns > 0) (void)reaped(&mdns, &status);
             if (stopping) { result = mdns > 0 ? 1 : 0; goto finish; }
-            if (priority < 0 || lock_owner(value("MHI2Q_DIO_OWNER_LOCK", "/mnt/persist/.mhi2q_dio_owner.lock")) != 0)
+            if (priority < 0 || lock_owner(default_lock_path("MHI2Q_DIO_OWNER_LOCK",
+                    "/ramdisk/var/run/.mhi2q_dio_owner.lock", "/mnt/persist/.mhi2q_dio_owner.lock")) != 0)
                 goto finish;
             fprintf(stderr, "[wireless-runtime] wired release; restoring mDNS and supervisor\n");
             goto restart;
         }
         /* A supervisor can leave an owner after refusing QUIESCE.
          * Preserve discovery if an owner lock is still held. */
-        const char *owner_path = value("MHI2Q_DIO_OWNER_LOCK", "/mnt/persist/.mhi2q_dio_owner.lock");
+        const char *owner_path = default_lock_path("MHI2Q_DIO_OWNER_LOCK",
+            "/ramdisk/var/run/.mhi2q_dio_owner.lock", "/mnt/persist/.mhi2q_dio_owner.lock");
         int fd = open(owner_path, O_RDWR); struct flock held;
         memset(&held, 0, sizeof(held)); held.l_type = F_WRLCK; held.l_whence = SEEK_SET;
         int busy = fd < 0 ? errno != ENOENT :

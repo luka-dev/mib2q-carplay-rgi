@@ -51,7 +51,7 @@ if [ -x /mnt/app/root/hooks/wireless_si_runtime.sh ]; then
     if type respawn >/dev/null 2>&1; then
         respawn /bin/sh /mnt/app/root/hooks/wireless_si_runtime.sh
     else
-        ( while true; do /bin/sh /mnt/app/root/hooks/wireless_si_runtime.sh >>"$_CP_LOG" 2>&1; sleep 3; done ) &
+        ( trap 'exit 0' 1 2 15; while true; do /bin/sh /mnt/app/root/hooks/wireless_si_runtime.sh >>"$_CP_LOG" 2>&1; sleep 3; done ) &
     fi
 fi
 # <<< mhi2q-wireless-carplay-autostart <<<
@@ -67,7 +67,7 @@ export PATH
 LOG=/tmp/rc.local.log
 echo "rc.local: start" >> "$LOG"
 
-respawn() { ( while true; do "$@" >>"$LOG" 2>&1; echo "rc.local: $1 exited, restart in 3s" >>"$LOG"; sleep 3; done ) & }
+respawn() { ( trap 'exit 0' 1 2 15; while true; do "$@" >>"$LOG" 2>&1; echo "rc.local: $1 exited, restart in 3s" >>"$LOG"; sleep 3; done ) & }
 
 echo "rc.local: done" >> "$LOG"
 SCAFFOLD
@@ -202,7 +202,7 @@ export PATH
 LOG=/tmp/rc.local.log
 echo "rc.local: start" >> "$LOG"
 
-respawn() { ( while true; do "$@" >>"$LOG" 2>&1; echo "rc.local: $1 exited, restart in 3s" >>"$LOG"; sleep 3; done ) & }
+respawn() { ( trap 'exit 0' 1 2 15; while true; do "$@" >>"$LOG" 2>&1; echo "rc.local: $1 exited, restart in 3s" >>"$LOG"; sleep 3; done ) & }
 
 SCAFFOLD
         emit_block >> "$TMP"

@@ -16,10 +16,21 @@
 #include <unistd.h>
 #include "bridge_quiesce.h"
 
-/* /tmp is /dev/shmem and returns ENOSYS for F_SETLK. The app partition is
- * mounted read-only at boot; /mnt/persist is the writable QNX6 partition. */
+/* /tmp is /dev/shmem and returns ENOSYS for F_SETLK. Prefer QNX4 in-RAM
+ * /ramdisk/var/run (supports F_SETLK without holding open O_RDWR descriptors
+ * on flash /mnt/persist during shutdown), falling back to /mnt/persist. */
+#define RAMDISK_OWNER_LOCK "/ramdisk/var/run/.mhi2q_dio_owner.lock"
+#define RAMDISK_PRIORITY_LOCK "/ramdisk/var/run/.mhi2q_dio_wired_priority.lock"
 #define DEFAULT_OWNER_LOCK "/mnt/persist/.mhi2q_dio_owner.lock"
 #define DEFAULT_PRIORITY_LOCK "/mnt/persist/.mhi2q_dio_wired_priority.lock"
+
+static const char *resolve_lock_path(const char *env_key, const char *ramdisk_path, const char *persist_path)
+{
+    const char *value = getenv(env_key);
+    if (value && *value)
+        return value;
+    return access("/ramdisk/var/run", W_OK) == 0 ? ramdisk_path : persist_path;
+}
 #define EXIT_DEFERRED 75
 #define EXIT_OWNER_FAILURE 127
 #define WIRED_DEADLINE_MS 7000
@@ -237,12 +248,8 @@ static int publish_generation(void)
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--check-locks") == 0) {
-        const char *owner = getenv("MHI2Q_DIO_OWNER_LOCK");
-        const char *priority = getenv("MHI2Q_DIO_WIRED_PRIORITY_LOCK");
-        if (!owner || !*owner)
-            owner = DEFAULT_OWNER_LOCK;
-        if (!priority || !*priority)
-            priority = DEFAULT_PRIORITY_LOCK;
+        const char *owner = resolve_lock_path("MHI2Q_DIO_OWNER_LOCK", RAMDISK_OWNER_LOCK, DEFAULT_OWNER_LOCK);
+        const char *priority = resolve_lock_path("MHI2Q_DIO_WIRED_PRIORITY_LOCK", RAMDISK_PRIORITY_LOCK, DEFAULT_PRIORITY_LOCK);
         if (probe_lock_path(owner) != 0 || probe_lock_path(priority) != 0) {
             fprintf(stderr, "dio_owner_exec: lock filesystem check failed\n");
             return EXIT_OWNER_FAILURE;
@@ -253,12 +260,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: dio_owner_exec wired|wireless startup_script [args...]\n");
         return EXIT_OWNER_FAILURE;
     }
-    const char *priority_name = getenv("MHI2Q_DIO_WIRED_PRIORITY_LOCK");
-    const char *owner_name = getenv("MHI2Q_DIO_OWNER_LOCK");
-    if (!priority_name || !*priority_name)
-        priority_name = DEFAULT_PRIORITY_LOCK;
-    if (!owner_name || !*owner_name)
-        owner_name = DEFAULT_OWNER_LOCK;
+    const char *priority_name = resolve_lock_path("MHI2Q_DIO_WIRED_PRIORITY_LOCK", RAMDISK_PRIORITY_LOCK, DEFAULT_PRIORITY_LOCK);
+    const char *owner_name = resolve_lock_path("MHI2Q_DIO_OWNER_LOCK", RAMDISK_OWNER_LOCK, DEFAULT_OWNER_LOCK);
 
     int priority_fd = open_lock(priority_name);
     int owner_fd = open_lock(owner_name);

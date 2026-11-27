@@ -540,7 +540,11 @@ static void *worker_main(void *arg) {
     /* One native SI control endpoint. Kernel ownership, never a PID file,
      * decides whether an old pathname may be removed after a restart. */
     disabled_stage="control endpoint lock";
-    g_endpoint_lock=real_open("/mnt/persist/.mhi2q_si_adapter.lock",O_RDWR|O_CREAT,0600);
+    const char *endpoint_lock_path =
+        (access("/ramdisk/var/run", W_OK) == 0)
+            ? "/ramdisk/var/run/.mhi2q_si_adapter.lock"
+            : "/mnt/persist/.mhi2q_si_adapter.lock";
+    g_endpoint_lock=real_open(endpoint_lock_path,O_RDWR|O_CREAT,0600);
     struct stat lock_stat; struct flock endpoint;
     memset(&endpoint,0,sizeof(endpoint)); endpoint.l_type=F_WRLCK; endpoint.l_whence=SEEK_SET;
     if (g_endpoint_lock<0 || fstat(g_endpoint_lock,&lock_stat) ||
