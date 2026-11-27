@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Build the entire Wireless CarPlay QNX/ARMv7 stack fresh from source:
+#   1. btstack universal PIC graft  (wireless/graft/out/btstack_graft.{bin,json})
+#   2. SI stage2 adapter            (build/si-wireless-stage2/libsi_adapter.so)
+#   3. SI exec-only launcher        (build/si-wireless-stage2/si_startup)
+#   4. DIO owner + runtime + mDNS   (wireless/integration/out/{dio_owner_exec.handoff.offline,wireless_runtime,mdns_probe,carplay_startup.stock210.offline.sh})
+#   5. Per-unit autoconf helper     (wireless/integration/out/wireless_autoconf)
+#   6. Rust wireless-daemon         (wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon)
+#   7. Unified CarPlay hook + APAC  (build/wireless/{libcarplay_hook.so,libcarplay_apac.so})
+#
+# No HU access or install is performed.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+. "$SCRIPT_DIR/qnx_toolchain.sh"
+
+QNX_TOOLCHAIN_VARIANT="$(resolve_qnx_toolchain_variant)"
+QNX_RUST_IMAGE="$(resolve_qnx_rust_image)"
+export QNX_TOOLCHAIN_VARIANT QNX_RUST_IMAGE
+IMG="qnx65-armv7-toolchain:$QNX_TOOLCHAIN_VARIANT"
+
+echo "=== Full Wireless Stack Build (C=$IMG, Rust=$QNX_RUST_IMAGE) ==="
+
+echo "--- 1/7 btstack universal PIC graft ---"
+python3 "$PROJECT_DIR/wireless/graft/build_universal_blob.py"
+
+echo "--- 2/7 SI stage2 adapter (libsi_adapter.so) ---"
+bash "$PROJECT_DIR/wireless/si/build_si_adapter.sh" --stage2
+
+echo "--- 3/7 SI stage2 exec launcher (si_startup) ---"
+SI_S2_OUT="$PROJECT_DIR/build/si-wireless-stage2"
+mkdir -p "$SI_S2_OUT"
+rm -f "$SI_S2_OUT/si_startup"
+docker run --rm --platform=linux/amd64 \
+    -u "$(id -u):$(id -g)" \
+    -v "$PROJECT_DIR":/src -w /src "$IMG" \
+    arm-unknown-nto-qnx6.5.0eabi-gcc -std=c99 -Os -Wall -Wextra -Werror \
+    -DSI_STARTUP_DIR='"/mnt/app/root/si-wireless-stage2"' \
+    -DSI_STARTUP_STAGE2=1 \
+    wireless/si/si_startup.c \
+    -o /src/build/si-wireless-stage2/si_startup
+chmod 755 "$SI_S2_OUT/si_startup"
+sha256sum "$SI_S2_OUT/si_startup"
+
+echo "--- 4/7 dio_owner_exec, wireless_runtime, mdns_probe, carplay_startup ---"
+python3 "$PROJECT_DIR/wireless/integration/build_owner_offline.py" --property-handoff --stock210
+
+echo "--- 5/7 wireless_autoconf ---"
+python3 "$PROJECT_DIR/wireless/integration/build_autoconf.py"
+
+echo "--- 6/7 Rust wireless-daemon (QNX ARMv7) ---"
+docker run --rm --platform=linux/amd64 \
+    -v "$PROJECT_DIR":/src -w /src "$QNX_RUST_IMAGE" \
+    /opt/rust/qnx-cargo build \
+    --manifest-path /src/wireless/daemon/Cargo.toml \
+    --bin wireless-daemon
+DAEMON_BIN="$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon"
+[ -f "$DAEMON_BIN" ] || { echo "error: wireless-daemon build output missing: $DAEMON_BIN" >&2; exit 1; }
+sha256sum "$DAEMON_BIN"
+
+echo "--- 7/7 Unified CarPlay wireless hook + APAC ---"
+bash "$SCRIPT_DIR/build_hook_wireless.sh"
+
+echo "=== Full Wireless Stack Build: DONE ==="

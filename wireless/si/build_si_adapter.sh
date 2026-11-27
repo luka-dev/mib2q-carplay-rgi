@@ -6,9 +6,10 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$REPO/scripts/qnx_toolchain.sh"
 SRC="$REPO/wireless/si"
 OUT="$REPO/build/si-wireless-stage1"
-IMG="qnx65-armv7-toolchain:${QNX_TOOLCHAIN_VARIANT:-latest}"
+IMG="qnx65-armv7-toolchain:$(resolve_qnx_toolchain_variant)"
 OUT_NAME="libsi_adapter.so"
 SI_BUILD_STAGE2=0
 CANDIDATE_FLAGS=()

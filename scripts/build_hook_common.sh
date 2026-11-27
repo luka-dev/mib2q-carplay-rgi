@@ -16,6 +16,7 @@
 # exceptions=0, rtti=0, stl=0), applied to the object that actually ships.
 
 _BHC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$_BHC_DIR/qnx_toolchain.sh"
 
 carplay_build_hook() {
   local PROJECT_DIR OUTDIR_REL IMG
@@ -23,7 +24,8 @@ carplay_build_hook() {
 
   OUTDIR_REL="${OUTDIR_REL:?carplay_build_hook: OUTDIR_REL must be set}"
 
-  local QNX_TOOLCHAIN_VARIANT="${QNX_TOOLCHAIN_VARIANT:-latest}"
+  local QNX_TOOLCHAIN_VARIANT
+  QNX_TOOLCHAIN_VARIANT="$(resolve_qnx_toolchain_variant)"
   case "$QNX_TOOLCHAIN_VARIANT" in
     latest|4.9|8.5) ;;
     *) echo "Invalid QNX_TOOLCHAIN_VARIANT=$QNX_TOOLCHAIN_VARIANT (latest|4.9|8.5)"; return 1 ;;

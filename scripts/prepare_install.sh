@@ -25,8 +25,8 @@ else
   echo "usage: $0 [hook build dir (default: build/wireless)] [--network-stage <verified network directory>]" >&2; exit 2
 fi
 
+mkdir -p "$IN_ARG"
 IN="$(cd "$IN_ARG" && pwd)"
-[ -f "$IN/libcarplay_hook.so" ] || { echo "error: no libcarplay_hook.so in $IN" >&2; exit 1; }
 NETWORK_STAGE=
 if [ "$#" -eq 3 ]; then
   NETWORK_STAGE="$(cd "$3" && pwd)"
@@ -37,6 +37,18 @@ INCLUDE_WIRELESS=${INCLUDE_WIRELESS:-1}
 if [ "$(basename "$IN")" = unprotected ] && [ "${INCLUDE_WIRELESS_FORCE:-0}" != 1 ]; then
   INCLUDE_WIRELESS=0
 fi
+
+if [ -z "${SKIP_BUILD:-}" ]; then
+  "$SCRIPT_DIR/build_java.sh"
+  "$SCRIPT_DIR/build_renderers.sh"
+  if [ "$INCLUDE_WIRELESS" = 1 ]; then
+    "$SCRIPT_DIR/build_wireless.sh"
+  elif [ "$(basename "$IN")" = unprotected ]; then
+    "$SCRIPT_DIR/build_hook.sh"
+  fi
+fi
+
+[ -f "$IN/libcarplay_hook.so" ] || { echo "error: no libcarplay_hook.so in $IN" >&2; exit 1; }
 
 if [ "$INCLUDE_WIRELESS" = 1 ]; then
   # The receiver bridge ships inside libcarplay_hook.so (no libdio_receiver_bridge.so). A wired-only
@@ -54,15 +66,6 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
       exit 1
     }
   done
-fi
-
-if [ -z "${SKIP_BUILD:-}" ]; then
-  "$SCRIPT_DIR/build_java.sh"
-  "$SCRIPT_DIR/build_renderers.sh"
-  if [ "$INCLUDE_WIRELESS" = 1 ]; then
-    python3 "$PROJECT_DIR/wireless/integration/build_autoconf.py"
-    python3 "$PROJECT_DIR/wireless/graft/build_universal_blob.py"
-  fi
 fi
 
 NAME="install_$(basename "$IN")"
@@ -116,10 +119,9 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
      "$PROJECT_DIR/deploy/binpatch/btstack_patcher.py" \
      "$PROJECT_DIR/deploy/binpatch/si_stage2_patcher.py" \
      "$MOD/carplay/"
-  SI_KIT="$PROJECT_DIR/build/si-wireless-stage2-kit"
   SI_S2="$PROJECT_DIR/build/si-wireless-stage2"
-  SI_STARTUP_BIN="$SI_KIT/si_startup"
-  [ -f "$SI_STARTUP_BIN" ] || SI_STARTUP_BIN="$PROJECT_DIR/build/si-boot-fix/si_startup"
+  SI_STARTUP_BIN="$SI_S2/si_startup"
+  [ -f "$SI_STARTUP_BIN" ] || SI_STARTUP_BIN="$PROJECT_DIR/build/si-wireless-stage2-kit/si_startup"
   for req in \
       "$PROJECT_DIR/wireless/graft/out/btstack_graft.bin" \
       "$PROJECT_DIR/wireless/graft/out/btstack_graft.json" \
