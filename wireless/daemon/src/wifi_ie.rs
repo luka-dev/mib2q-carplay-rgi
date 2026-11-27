@@ -382,6 +382,24 @@ pub fn remove_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String> 
     Ok(())
 }
 
+#[cfg(any(test, target_os = "nto"))]
+fn uaputl_capture_error(args: &[&str], errno: i32, output: &[u8]) -> String {
+    let error = format!("uaputl command failed (capture errno {errno})");
+    if args != WMM_AGGRPRIOTBL_ARGS && args != WMM_ADDBAPARA_ARGS {
+        return error;
+    }
+    // Capture reports EIO for any nonzero child exit or signal. The utility's
+    // response can distinguish a bad argument from a rejected driver request.
+    let detail = &output[..output.len().min(512)];
+    let detail = detail.split(|byte| *byte == 0).next().unwrap_or_default();
+    let detail = String::from_utf8_lossy(detail);
+    let detail = detail.trim();
+    if detail.is_empty() {
+        return error;
+    }
+    format!("{error}: {detail:?}")
+}
+
 #[cfg(target_os = "nto")]
 pub fn run_uaputl_command(binary: &str, args: &[&str]) -> Result<String, String> {
     use std::ffi::{CString, c_char};
@@ -428,7 +446,7 @@ pub fn run_uaputl_command(binary: &str, args: &[&str]) -> Result<String, String>
     }
     lease.complete()?;
     if length < 0 {
-        return Err(format!("uaputl spawn/capture failed: errno {}", -length));
+        return Err(uaputl_capture_error(args, -length, &output));
     }
     Ok(String::from_utf8_lossy(&output[..length as usize]).into_owned())
 }
@@ -550,6 +568,28 @@ mod tests {
         assert_eq!(parse_tx_power_readback("noise\n  Tx power = 15 dBm  \n"), Some(15));
         assert_eq!(parse_tx_power_readback("ERR:Could not get tx power!\n"), None);
         assert_eq!(parse_tx_power_readback("Tx power setting successful\n"), None);
+    }
+
+    #[test]
+    fn wmm_capture_errors_include_bounded_child_output() {
+        let output = b"dev_name:uap0\nERR: priority table failed\n\0unused";
+        let error = uaputl_capture_error(WMM_AGGRPRIOTBL_ARGS, 5, output);
+        assert_eq!(
+            error,
+            "uaputl command failed (capture errno 5): \"dev_name:uap0\\nERR: priority table failed\""
+        );
+        let generic = "uaputl command failed (capture errno 5)";
+        assert_eq!(uaputl_capture_error(WMM_ADDBAPARA_ARGS, 5, b"\0"), generic);
+        assert_eq!(
+            uaputl_capture_error(&["-i", "uap0", "sys_cfg_custom_ie"], 5, output),
+            generic
+        );
+        let mut long_output = vec![b'x'; 512];
+        long_output.extend_from_slice(b"hidden");
+        assert_eq!(
+            uaputl_capture_error(WMM_ADDBAPARA_ARGS, 5, &long_output),
+            format!("{generic}: \"{}\"", "x".repeat(512)),
+        );
     }
 
     #[test]
