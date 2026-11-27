@@ -102,6 +102,102 @@ typedef char check_state_size[(sizeof(struct GraftState) <= STATE_BYTES - 4u) ? 
 typedef char check_packet_align[(__builtin_offsetof(struct GraftState, tx_packet) % 4 == 0) ? 1 : -1];
 typedef char check_granted_offset[(__builtin_offsetof(struct GraftState, granted_channel) == 0x30) ? 1 : -1];
 
+#ifdef MHI2Q_GRAFT_DYNAMIC
+/* Firmware-agnostic PIC graft table populated on-device by btstack_patcher.py.
+ * Placed at offset 0 of the .graft blob; every address is resolved from the
+ * target unit's own btstack ELF (.rel.plt, .rel.dyn 'bt', masked ARM sigs). */
+struct GraftTable {
+    u32 magic;             /* 0x58475442 'BTGX' */
+    u32 abi_version;       /* 2 */
+    u32 code_va;           /* relocated base VA of this blob */
+    u32 state_va;          /* RW state segment VA */
+    u32 hook_entry_off;    /* byte offset of graft_hook from code_va */
+    u32 eir_entry_off;     /* byte offset of graft_eir_hook from code_va */
+    u32 hook_resume_off;   /* byte offset of graft_hook_resume_lit from code_va */
+    u32 eir_resume_off;    /* byte offset of graft_eir_resume_lit from code_va */
+    u32 local_sdk_ctx_va;
+    u32 sdk_lock;
+    u32 sdk_unlock;
+    u32 sdp_query;
+    u32 rf_open;
+    u32 rf_owned;
+    u32 cmgr_remote;
+    u32 rf_register;
+    u32 rf_deregister;
+    u32 sdp_add;
+    u32 sdp_remove;
+    u32 eir_request;
+    u32 rf_accept;
+    u32 rf_disconnect;
+    u32 rf_send;
+    u32 rf_max_payload;
+    u32 rf_credit;
+    u32 cmgr_register;
+    u32 cmgr_create_link;
+    u32 cmgr_remove_link;
+    u32 fn_pthread_create;
+    u32 fn_socket;
+    u32 fn_connect;
+    u32 fn_poll;
+    u32 fn_send;
+    u32 fn_recv;
+    u32 fn_open64;
+    u32 fn_write;
+    u32 fn_unlink;
+    u32 fn_close;
+    u32 fn_usleep;
+    u32 fn_slogf;
+    u32 fn_clock_gettime;
+    u32 reserved[3];
+};
+
+__attribute__((section(".graft.header"), used, visibility("default")))
+const volatile struct GraftTable graft_table = {
+    .magic = 0x58475442u,
+    .abi_version = 2u,
+};
+
+#define GT (&graft_table)
+#define ST ((struct GraftState *)(u32)(GT->state_va))
+#ifdef MHI2Q_GRAFT_QEMU_IAP2_MARKER
+#define QEMU_REPLY_FLAGS ((volatile u32 *)(GT->state_va + STATE_BYTES - 4u))
+#endif
+#define SDK_LOCK ((void (*)(void))(u32)(GT->sdk_lock))
+#define SDK_UNLOCK ((void (*)(void))(u32)(GT->sdk_unlock))
+#define LOCAL_SDK_CONTEXT (*(const u8 *volatile *)(u32)(GT->local_sdk_ctx_va))
+#define LOCAL_BD_ADDR_OFFSET 0x1B4Cu
+#define SDP_QUERY ((u8 (*)(void *,u8))(u32)(GT->sdp_query))
+#define RF_OPEN ((u8 (*)(void *,u8,void *,u8))(u32)(GT->rf_open))
+#define RF_OWNED ((int (*)(void *))(u32)(GT->rf_owned))
+#define CMGR_REMOTE ((void *(*)(void *))(u32)(GT->cmgr_remote))
+#define RF_REGISTER ((int (*)(void *,u8 *,u16))(u32)(GT->rf_register))
+#define RF_DEREGISTER ((int (*)(void *,u8 *))(u32)(GT->rf_deregister))
+#define SDP_ADD ((int (*)(void *))(u32)(GT->sdp_add))
+#define SDP_REMOVE ((int (*)(void *))(u32)(GT->sdp_remove))
+#define EIR_REQUEST ((int (*)(void))(u32)(GT->eir_request))
+#define RF_ACCEPT ((int (*)(void *,int))(u32)(GT->rf_accept))
+#define RF_DISCONNECT ((int (*)(void *))(u32)(GT->rf_disconnect))
+#define RF_SEND ((int (*)(void *,void *))(u32)(GT->rf_send))
+#define RF_MAX_PAYLOAD ((int (*)(void *))(u32)(GT->rf_max_payload))
+#define RF_CREDIT ((int (*)(void *,int))(u32)(GT->rf_credit))
+#define CMGR_REGISTER ((int (*)(void *,void *))(u32)(GT->cmgr_register))
+#define CMGR_CREATE_LINK ((int (*)(void *,const u8 *))(u32)(GT->cmgr_create_link))
+#define CMGR_REMOVE_LINK ((int (*)(void *))(u32)(GT->cmgr_remove_link))
+#define PTHREAD_CREATE ((int (*)(u32 *,const void *,void *(*)(void *),void *))(u32)(GT->fn_pthread_create))
+#define SOCKET ((int (*)(int,int,int))(u32)(GT->fn_socket))
+#define CONNECT ((int (*)(int,const void *,unsigned))(u32)(GT->fn_connect))
+#define POLL ((int (*)(struct PollFd *,unsigned,int))(u32)(GT->fn_poll))
+#define SEND ((int (*)(int,const void *,unsigned,int))(u32)(GT->fn_send))
+#define RECV ((int (*)(int,void *,unsigned,int))(u32)(GT->fn_recv))
+#define OPEN64 ((int (*)(const char *,int,...))(u32)(GT->fn_open64))
+#define WRITE ((int (*)(int,const void *,unsigned))(u32)(GT->fn_write))
+#define UNLINK ((int (*)(const char *))(u32)(GT->fn_unlink))
+#define LOCAL_ADDRESS_FILE "/tmp/mhi2q_carplay_bdaddr"
+#define CLOSE ((int (*)(int))(u32)(GT->fn_close))
+#define USLEEP ((int (*)(unsigned))(u32)(GT->fn_usleep))
+#define SLOGF ((int (*)(int,int,const char *,...))(u32)(GT->fn_slogf))
+#define CLOCK_GETTIME ((int (*)(int,void *))(u32)(GT->fn_clock_gettime))
+#else
 #define ST ((struct GraftState *)STATE_ADDR)
 #ifdef MHI2Q_GRAFT_QEMU_IAP2_MARKER
 /* Dedicated tail word of the disposable QEMU RW segment, outside GraftState. */
@@ -149,6 +245,7 @@ typedef char check_granted_offset[(__builtin_offsetof(struct GraftState, granted
  * pinned image); resolved like the socket imports above. */
 #define SLOGF ((int (*)(int,int,const char *,...))0x11790Cu)
 #define CLOCK_GETTIME ((int (*)(int,void *))0x116E14u)
+#endif
 
 #include "phone_sdp.h"
 
@@ -1045,9 +1142,9 @@ void graft_init(void) {
     }
 }
 
-/* At 0x12A710: r7 is the EIR buffer, r0/r2 its current length, r6 is the
+/* At EIR_HOOK: r7 is the EIR buffer, r0/r2 its current length, r6 is the
  * BluetoothServices instance. Replay its displaced store before resuming. */
-__attribute__((naked)) void graft_eir_hook(void) {
+__attribute__((naked, visibility("default"))) void graft_eir_hook(void) {
     __asm__ volatile(
         "stmdb sp!, {r1,r3,r12,lr}\n"
         "mov r1, r2\n"
@@ -1056,16 +1153,28 @@ __attribute__((naked)) void graft_eir_hook(void) {
         "mov r2, r0\n"
         "ldmia sp!, {r1,r3,r12,lr}\n"
         "strb r0, [r6,#0x40c]\n"
+#ifdef MHI2Q_GRAFT_DYNAMIC
+        "ldr pc, graft_eir_resume_lit\n"
+        ".global graft_eir_resume_lit\n"
+        "graft_eir_resume_lit: .word 0\n"
+#else
         "ldr pc, =0x12a714\n"
+#endif
     );
 }
 
-__attribute__((naked)) void graft_hook(void) {
+__attribute__((naked, visibility("default"))) void graft_hook(void) {
     __asm__ volatile(
         "stmdb sp!, {r0-r3,r12,lr}\n"
         "bl graft_init\n"
         "ldmia sp!, {r0-r3,r12,lr}\n"
         "ldrb r3, [r5,#0x764]\n"
+#ifdef MHI2Q_GRAFT_DYNAMIC
+        "ldr pc, graft_hook_resume_lit\n"
+        ".global graft_hook_resume_lit\n"
+        "graft_hook_resume_lit: .word 0\n"
+#else
         "ldr pc, =0x11ecd4\n"
+#endif
     );
 }

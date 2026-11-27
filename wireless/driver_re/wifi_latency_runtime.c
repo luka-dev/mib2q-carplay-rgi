@@ -1,6 +1,25 @@
 #include "wifi_latency_runtime.h"
 #include "wifi_latency_policy.h"
+#ifdef WL_DYNAMIC_CONFIG
+#include "wifi_latency_dynamic.h"
+__attribute__((section(".rodata.wl_patch_cfg"), used, visibility("default")))
+const volatile struct wl_patch_config wl_patch_cfg = {
+    .magic = WL_CONFIG_MAGIC,
+    .abi_version = WL_CONFIG_ABI,
+};
+#define WL_IO_MUTEX_LOCK        (wl_patch_cfg.io_mutex_lock)
+#define WL_IO_MUTEX_UNLOCK      (wl_patch_cfg.io_mutex_unlock)
+#define WL_IO_MUTEX_TRYLOCK     (wl_patch_cfg.io_mutex_trylock)
+#define WL_IO_DLSYM             (wl_patch_cfg.io_dlsym)
+#define WL_IO_DLOPEN            (wl_patch_cfg.io_dlopen)
+#define WL_IO_TICKS             (wl_patch_cfg.io_ticks)
+#define WL_IO_HZ                (wl_patch_cfg.io_hz)
+#define WL_IO_CONTEXT_CALLBACK  (wl_patch_cfg.io_context_callback)
+#define WL_STACK_GUARD_COUNT    (wl_patch_cfg.guard_count)
+#define wl_stack_guards         (wl_patch_cfg.guards)
+#else
 #include "wifi_latency_build.h"
+#endif
 
 typedef uint32_t u32;
 typedef int (*mutex_fn)(void *);

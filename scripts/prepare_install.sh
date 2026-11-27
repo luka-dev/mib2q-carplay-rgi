@@ -65,6 +65,7 @@ if [ -z "${SKIP_BUILD:-}" ]; then
   "$SCRIPT_DIR/build_renderers.sh"
   if [ "$INCLUDE_WIRELESS" = 1 ]; then
     python3 "$PROJECT_DIR/wireless/integration/build_autoconf.py"
+    python3 "$PROJECT_DIR/wireless/graft/build_universal_blob.py"
   fi
 fi
 
@@ -86,40 +87,47 @@ cp "$SI/carplay_child.json" "$MOD/carplay/"
 cp "$PROJECT_DIR/deploy/lang/ldzip.py" "$PROJECT_DIR/deploy/lang/upmix_lang.py" "$MOD/carplay/"   # UpMix row texts (patch_lang)
 cp "$PROJECT_DIR/deploy/binpatch/binpatch.py" "$MOD/carplay/"   # the unit's own SI re-arm (patch_si)
 
-# Executable Wi-Fi runtime stays OUTSIDE root/manifest: only the verified helper may activate it.
+# Executable Wi-Fi runtime stays OUTSIDE root/manifest: universal PIC blobs patched on-device.
 cp "$PROJECT_DIR/deploy/binpatch/wifi_runtime.py" "$MOD/carplay/"
-mkdir -p "$MOD/carplay/wifi"
-cp -R "$PROJECT_DIR/deploy/wifi/runtime" "$MOD/carplay/wifi/"
+mkdir -p "$MOD/carplay/wifi/runtime"
+for wf in wifi_code.bin wifi_state.bin payload_manifest.json; do
+  cp "$PROJECT_DIR/deploy/wifi/runtime/$wf" "$MOD/carplay/wifi/runtime/$wf"
+done
 python3 - "$MOD/carplay/wifi/runtime" <<'PYVERIFY'
 import hashlib,json,sys
 from pathlib import Path
-p=Path(sys.argv[1]);m=json.loads((p/'manifest.json').read_text())
-for name,key in [('driver.so','target_sha256'),('stock.so','stock_sha256')]:
+p=Path(sys.argv[1]);m=json.loads((p/'payload_manifest.json').read_text())
+for name,key in [('wifi_code.bin','code_sha256'),('wifi_state.bin','state_init_sha256')]:
     if hashlib.sha256((p/name).read_bytes()).hexdigest()!=m[key]: raise SystemExit('network resource SHA mismatch: '+name)
 PYVERIFY
 # Standalone uninstall has the same authenticated rollback path; unknown drivers are preserved.
 cp -R "$PROJECT_DIR/uninstall_MoreIncredibleBash" "$OUT/"
 UMOD="$OUT/uninstall_MoreIncredibleBash/mod"
-mkdir -p "$UMOD/carplay/wifi"
+mkdir -p "$UMOD/carplay/wifi/runtime"
 cp "$PROJECT_DIR/deploy/binpatch/wifi_runtime.py" "$UMOD/carplay/"
-cp -R "$PROJECT_DIR/deploy/wifi/runtime" "$UMOD/carplay/wifi/"
+for wf in wifi_code.bin wifi_state.bin payload_manifest.json; do
+  cp "$PROJECT_DIR/deploy/wifi/runtime/$wf" "$UMOD/carplay/wifi/runtime/$wf"
+done
 cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$UMOD/carplay/"
 
-# Wireless CarPlay stack stays OUTSIDE root/manifest so custom.sh activates it only on
-# verified compatible btstack/SI binaries (MU1316 P5087); other trains stay wired cleanly.
+# Wireless CarPlay stack stays OUTSIDE root/manifest and patches THIS unit's own btstack + SI
+# dynamically on-device (firmware-agnostic across US/ER/JP/etc.; unsupported trains stay wired).
 WIRELESS_STAGED=no
 if [ "$INCLUDE_WIRELESS" = 1 ]; then
   WSTAGE="$MOD/carplay/wireless"
   mkdir -p "$WSTAGE/si_stage2" "$WSTAGE/hooks"
-  cp "$PROJECT_DIR/deploy/binpatch/wireless_install.py" "$MOD/carplay/"
+  cp "$PROJECT_DIR/deploy/binpatch/wireless_install.py" \
+     "$PROJECT_DIR/deploy/binpatch/btstack_patcher.py" \
+     "$PROJECT_DIR/deploy/binpatch/si_stage2_patcher.py" \
+     "$MOD/carplay/"
   SI_KIT="$PROJECT_DIR/build/si-wireless-stage2-kit"
   SI_S2="$PROJECT_DIR/build/si-wireless-stage2"
   SI_STARTUP_BIN="$SI_KIT/si_startup"
   [ -f "$SI_STARTUP_BIN" ] || SI_STARTUP_BIN="$PROJECT_DIR/build/si-boot-fix/si_startup"
   for req in \
-      "$PROJECT_DIR/wireless/graft/out/btstack.graft.offline" \
+      "$PROJECT_DIR/wireless/graft/out/btstack_graft.bin" \
+      "$PROJECT_DIR/wireless/graft/out/btstack_graft.json" \
       "$SI_STARTUP_BIN" \
-      "$SI_S2/smartphone_integrator.si_wireless_stage1" \
       "$SI_S2/libsi_adapter.so" \
       "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon" \
       "$PROJECT_DIR/wireless/integration/out/dio_owner_exec.handoff.offline" \
@@ -132,9 +140,9 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
       "$PROJECT_DIR/wireless/integration/rc_local_manage.sh"; do
     [ -f "$req" ] || { echo "error: missing wireless build artifact: $req" >&2; exit 1; }
   done
-  cp "$PROJECT_DIR/wireless/graft/out/btstack.graft.offline" "$WSTAGE/btstack"
+  cp "$PROJECT_DIR/wireless/graft/out/btstack_graft.bin" "$WSTAGE/btstack_graft.bin"
+  cp "$PROJECT_DIR/wireless/graft/out/btstack_graft.json" "$WSTAGE/btstack_graft.json"
   cp "$SI_STARTUP_BIN" "$WSTAGE/si_startup"
-  cp "$SI_S2/smartphone_integrator.si_wireless_stage1" "$WSTAGE/si_stage2/smartphone_integrator"
   cp "$SI_S2/libsi_adapter.so" "$WSTAGE/si_stage2/libsi_adapter.so"
   cp "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon" "$WSTAGE/hooks/wireless-daemon"
   cp "$PROJECT_DIR/wireless/integration/out/dio_owner_exec.handoff.offline" "$WSTAGE/hooks/dio_owner_exec"
@@ -145,7 +153,8 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
   cp "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" "$WSTAGE/hooks/wireless_si_runtime.sh"
   cp "$PROJECT_DIR/wireless/integration/pf_reload_wireless.sh" "$WSTAGE/hooks/pf_reload_wireless.sh"
   cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$WSTAGE/hooks/rc_local_manage.sh"
-  chmod 755 "$WSTAGE/btstack" "$WSTAGE/si_startup" "$WSTAGE/si_stage2"/* "$WSTAGE/hooks"/*
+  chmod 755 "$WSTAGE/si_startup" "$WSTAGE/si_stage2"/* "$WSTAGE/hooks"/*
+  chmod 644 "$WSTAGE/btstack_graft.bin" "$WSTAGE/btstack_graft.json"
   python3 - "$WSTAGE" <<'PYWMAN'
 import hashlib, json, sys
 from pathlib import Path
@@ -155,10 +164,9 @@ for p in sorted(wdir.rglob('*')):
     if p.is_file() and p.name != 'manifest.json':
         files[str(p.relative_to(wdir))] = hashlib.sha256(p.read_bytes()).hexdigest()
 manifest = {
-    'profile': 'mu1316-si-stage2-wireless',
-    'btstack_stock_sha256': '154c17826f0773a57b2004f5b17d818e3437c46fcbb6a857d40c696898c29bc5',
-    'si_stock_sha256s': ['a25dc981e5591cb3c6b09f00fd95de23803dd3daa0f562e7e8d60b6d0e1b0d02'],
-    'si_rearm_sha256s': ['606236a81c7c4dafda6fdd08fe6eb27c43252796784da25d9760a7d552ee2af3'],
+    'profile': 'mhi2q-si-stage2-wireless-universal',
+    'si_abi_version': 3,
+    'btstack_graft_abi': 2,
     'files': files,
 }
 (wdir / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')

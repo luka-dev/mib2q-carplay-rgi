@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare and verify Wi-Fi-only resources; SDIO and PF QoS are not selected."""
+"""Prepare and verify Wi-Fi-only universal resources; SDIO and PF QoS are not selected."""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -11,14 +11,17 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
+
 def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
 
 def wifi_helper():
     spec = importlib.util.spec_from_file_location('reviewed_wifi_runtime', ROOT / 'deploy/binpatch/wifi_runtime.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
 
 def regular_files(directory: Path):
     result = {}
@@ -29,24 +32,37 @@ def regular_files(directory: Path):
             result[str(path.relative_to(directory))] = sha(path)
     return result
 
+
 def selected_files():
-    return {'wifi/wifi_runtime.py', *('wifi/runtime/' + name for name in
-            ('driver.so', 'stock.so', 'manifest.json', 'build-receipt.json'))}
+    return {
+        'wifi/wifi_runtime.py',
+        'wifi/runtime/wifi_code.bin',
+        'wifi/runtime/wifi_state.bin',
+        'wifi/runtime/payload_manifest.json',
+    }
+
 
 def status():
     helper = wifi_helper()
-    helper.resources(str(ROOT / 'deploy/wifi/runtime'))
+    meta, _, _ = helper.load_resources(str(ROOT / 'deploy/wifi/runtime'))
     return {
         'status': 'wifi-only-resources-verified',
-        'wifi': {'sha256': helper.TARGET, 'stock_sha256': helper.STOCK,
-                 'supported_train': 'MHI2Q_US_AUG22_P5087',
-                 'io_pkt_sha256_allowlist': list(helper.STACKS),
-                 'installation': 'M.I.B. verified disk replacement and stock rollback'},
+        'wifi': {
+            'profile': meta['profile'],
+            'code_sha256': meta['code_sha256'],
+            'state_init_sha256': meta['state_init_sha256'],
+            'installation': 'M.I.B. firmware-agnostic on-device patcher and stock rollback',
+        },
         'sdio': {'selected': False, 'mode': 'stock; no replacement'},
-        'pf': {'qos_selected': False, 'active_session_updater': False,
-               'required_carplay_ports': '6030:6032 retained by M.I.B. installer'},
-        'io_pkt': 'stock binary; no replacement',
-        'activation': 'No HU write, PF load, service restart or reboot.'}
+        'pf': {
+            'qos_selected': False,
+            'active_session_updater': False,
+            'required_carplay_ports': '6030:6032 retained by M.I.B. installer',
+        },
+        'io_pkt': 'stock binary; symbols resolved dynamically via PT_DYNAMIC',
+        'activation': 'No HU write, PF load, service restart or reboot.',
+    }
+
 
 def verify_stage(out: Path):
     out = out.resolve()
@@ -62,18 +78,22 @@ def verify_stage(out: Path):
     if actual != manifest.get('files'):
         raise ValueError('network stage files changed, missing, or added')
     helper = wifi_helper()
-    helper.resources(str(out / 'wifi/runtime'))
+    helper.load_resources(str(out / 'wifi/runtime'))
     if sha(out / 'wifi/wifi_runtime.py') != sha(ROOT / 'deploy/binpatch/wifi_runtime.py'):
         raise ValueError('unrecognized staged Wi-Fi installer')
-    return {'status': 'verified', 'directory': str(out), 'files': len(actual),
-            'components': ['wifi'], 'manifest_sha256': sha(out / 'network-manifest.json'),
-            'activation': 'none'}
+    return {
+        'status': 'verified',
+        'directory': str(out),
+        'files': len(actual),
+        'components': ['wifi'],
+        'manifest_sha256': sha(out / 'network-manifest.json'),
+        'activation': 'none',
+    }
+
 
 def stage(out: Path, *, stack: Path | None = None, recipe=None,
           pf_input=None, phones=(), pf_mode=None, link_mbps=None,
           background_mbps=None, control_evidence=None, dynamic_phone=False):
-    # Reject old API callers before creating output; never silently ignore their
-    # requested SDIO or PF profile and package something different.
     if (recipe is not None or pf_input is not None or phones or pf_mode is not None
             or link_mbps is not None or background_mbps is not None
             or control_evidence is not None or dynamic_phone):
@@ -81,10 +101,10 @@ def stage(out: Path, *, stack: Path | None = None, recipe=None,
     reviewed = status()
     stack_evidence = None
     if stack is not None:
-        value = sha(stack)
-        if value not in wifi_helper().STACKS:
-            raise ValueError('unsupported io-pkt input; nothing staged')
-        stack_evidence = {'path': str(stack.resolve()), 'sha256': value}
+        iopkt, err = wifi_helper().resolve_iopkt(str(stack))
+        if iopkt is None:
+            raise ValueError('unsupported io-pkt input: ' + str(err))
+        stack_evidence = {'path': str(stack.resolve()), 'sha256': sha(stack)}
     out = out.resolve()
     for protected in (ROOT / n for n in ('deploy', 'wireless', 'scripts', 'tests',
                       'install_MoreIncredibleBash', 'uninstall_MoreIncredibleBash')):
@@ -92,16 +112,25 @@ def stage(out: Path, *, stack: Path | None = None, recipe=None,
             raise ValueError('output overlaps project sources')
     out.mkdir(parents=True, exist_ok=False)
     try:
-        shutil.copytree(ROOT / 'deploy/wifi/runtime', out / 'wifi/runtime')
+        rt = out / 'wifi/runtime'
+        rt.mkdir(parents=True, exist_ok=True)
+        for name in ('wifi_code.bin', 'wifi_state.bin', 'payload_manifest.json'):
+            shutil.copyfile(ROOT / 'deploy/wifi/runtime' / name, rt / name)
         shutil.copyfile(ROOT / 'deploy/binpatch/wifi_runtime.py', out / 'wifi/wifi_runtime.py')
-        manifest = {'schema_version': 2, 'status': 'wifi-only-staged-no-activation',
-                    'components': ['wifi'], 'reviewed_resources': reviewed,
-                    'io_pkt_evidence': stack_evidence, 'files': regular_files(out)}
+        manifest = {
+            'schema_version': 2,
+            'status': 'wifi-only-staged-no-activation',
+            'components': ['wifi'],
+            'reviewed_resources': reviewed,
+            'io_pkt_evidence': stack_evidence,
+            'files': regular_files(out),
+        }
         (out / 'network-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         return verify_stage(out)
     except BaseException:
         shutil.rmtree(out)
         raise
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -125,6 +154,7 @@ def main(argv=None):
     except (OSError, ValueError, KeyError) as error:
         print('Network patcher refused: ' + str(error), file=sys.stderr)
         return 1
+
 
 if __name__ == '__main__':
     raise SystemExit(main())

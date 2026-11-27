@@ -1,14 +1,15 @@
-"""Compatibility and integrity verifier for MHI2Q Wireless CarPlay payloads.
+"""Firmware-agnostic verifier for MHI2Q Wireless CarPlay staged payloads.
 
-Runs under either CPython or M.I.B. MicroPython on QNX 6.5.
+Runs under CPython or M.I.B. MicroPython on QNX 6.5.
 Exit codes:
-  0 - compatible / verified
-  3 - already matched (for is-si-launcher)
-  4 - foreign firmware btstack/SI (skip wireless cleanly; keep wired CarPlay)
+  0 - verified / compatible / is launcher
+  3 - not launcher (for is-si-launcher)
+  4 - incompatible libairplay.so (skip wireless cleanly; keep wired CarPlay)
   1 - corrupt/missing staged payload or invalid state
 """
 import os
 import sys
+
 try:
     import hashlib
 except ImportError:
@@ -21,6 +22,12 @@ try:
     import json
 except ImportError:
     import ujson as json
+
+# libairplay 210.81 prologues required by hook/wireless/stock210_abi.c (US/ER/JP)
+AIRPLAY_210_CHECKS = (
+    (0x6c324, binascii.unhexlify('f0452de90cd04de20140a0e100a0a0e1')),
+    (0x302e0, binascii.unhexlify('f04f2de91c3002e3a1df4de2202002e3')),
+)
 
 
 def stat_reg(path):
@@ -56,92 +63,55 @@ def load_manifest(wdir):
         return json.load(fp)
 
 
-def verify_stage(wdir, meta):
+def verify_stage(wdir):
+    meta = load_manifest(wdir)
     files = meta.get('files') or {}
     if not files:
         raise ValueError('empty wireless manifest')
     for rel, expected in files.items():
         if sha256_file(wdir + '/' + rel) != expected:
             raise ValueError('staged wireless payload SHA mismatch: ' + rel)
+    return 0, {'status': 'stage-verified', 'files': len(files)}
 
 
-def check_compat(wdir, bt_path, si_path):
-    meta = load_manifest(wdir)
-    verify_stage(wdir, meta)
-
-    if stat_reg(bt_path) is None or stat_reg(si_path) is None:
-        return 4, {'status': 'skipped', 'reason': 'missing btstack or smartphone_integrator'}
-
-    bt_stock = meta['btstack_stock_sha256']
-    bt_known_grafts = set(meta.get('btstack_graft_sha256s') or ())
-    bt_known_grafts.add(meta['files']['btstack'])
-
-    si_stocks = set(meta.get('si_stock_sha256s') or ())
-    si_rearms = set(meta.get('si_rearm_sha256s') or ())
-    si_launchers = set(meta.get('si_launcher_sha256s') or ())
-    si_launchers.add(meta['files']['si_startup'])
-
-    bt_sha = sha256_file(bt_path)
-    bt_bak = bt_path + '.carplay-stock'
-    bt_bak_sha = sha256_file(bt_bak) if stat_reg(bt_bak) is not None else None
-    if bt_sha == bt_stock:
-        bt_ok = True
-    elif bt_sha in bt_known_grafts:
-        if bt_bak_sha is not None and bt_bak_sha != bt_stock:
-            raise ValueError('btstack.carplay-stock does not match stock MU1316')
-        bt_ok = True
-    elif bt_bak_sha == bt_stock:
-        # Upgrading from an earlier CarPlay btstack graft on a verified stock MU1316 unit.
-        bt_ok = True
-    else:
-        bt_ok = False
-
-    si_sha = sha256_file(si_path)
-    si_bak = si_path + '.carplay-stock'
-    si_bak_sha = sha256_file(si_bak) if stat_reg(si_bak) is not None else None
-    if si_sha in si_stocks or si_sha in si_rearms:
-        if si_bak_sha is not None and si_bak_sha not in si_stocks:
-            raise ValueError('smartphone_integrator.carplay-stock does not match stock MU1316')
-        si_ok = True
-    elif si_sha in si_launchers:
-        if si_bak_sha is not None and si_bak_sha not in si_stocks:
-            raise ValueError('smartphone_integrator.carplay-stock does not match stock MU1316')
-        si_ok = True
-    elif si_bak_sha in si_stocks:
-        # Upgrading from an earlier CarPlay SI launcher on a verified stock MU1316 unit.
-        si_ok = True
-    else:
-        si_ok = False
-
-    if not (bt_ok and si_ok):
-        return 4, {
-            'status': 'skipped',
-            'reason': 'firmware btstack/SI differs from supported MU1316 layout',
-            'bt_ok': bt_ok,
-            'si_ok': si_ok,
-        }
-    return 0, {'status': 'ready', 'bt_sha256': bt_sha, 'si_sha256': si_sha}
+def check_airplay(airplay_path):
+    if stat_reg(airplay_path) is None:
+        return 4, {'status': 'skipped', 'reason': 'missing libairplay.so'}
+    with open(airplay_path, 'rb') as fp:
+        for off, expected in AIRPLAY_210_CHECKS:
+            fp.seek(off)
+            if fp.read(len(expected)) != expected:
+                return 4, {'status': 'skipped', 'reason': 'libairplay.so differs from stock 210.81'}
+    return 0, {'status': 'ready', 'airplay': '210.81'}
 
 
 def is_si_launcher(wdir, si_path):
-    if stat_reg(si_path) is None:
+    st = stat_reg(si_path)
+    if st is None:
         return 1, {'launcher': False}
     meta = load_manifest(wdir)
-    launchers = set(meta.get('si_launcher_sha256s') or ())
-    launchers.add(meta['files']['si_startup'])
-    if sha256_file(si_path) in launchers:
+    expected = (meta.get('files') or {}).get('si_startup')
+    if expected and sha256_file(si_path) == expected:
         return 0, {'launcher': True}
+    # Also recognize any earlier si_startup launcher binary (< 128 KB with si-startup marker)
+    if st[6] < 131072:
+        with open(si_path, 'rb') as fp:
+            data = fp.read()
+        if b'si-startup:' in data and b'/si-wireless-stage2/smartphone_integrator' in data:
+            return 0, {'launcher': True, 'legacy': True}
     return 3, {'launcher': False}
 
 
 def main(argv):
     try:
-        if len(argv) == 5 and argv[1] == 'check':
-            code, info = check_compat(argv[2], argv[3], argv[4])
+        if len(argv) == 3 and argv[1] == 'verify-stage':
+            code, info = verify_stage(argv[2])
+        elif len(argv) == 3 and argv[1] == 'check-airplay':
+            code, info = check_airplay(argv[2])
         elif len(argv) == 4 and argv[1] == 'is-si-launcher':
             code, info = is_si_launcher(argv[2], argv[3])
         else:
-            print('usage: wireless_install.py check WDIR BT_BIN SI_BIN | is-si-launcher WDIR SI_BIN')
+            print('usage: wireless_install.py verify-stage WDIR | check-airplay LIBAIRPLAY | is-si-launcher WDIR SI_BIN')
             return 1
         print(json.dumps(info))
         return code

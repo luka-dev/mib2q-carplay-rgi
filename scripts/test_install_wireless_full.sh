@@ -35,6 +35,7 @@ fail() { echo "FAIL ($1): $2"; tail -n 60 "$T/log" 2>/dev/null || true; exit 1; 
 
 e2p() { printf '0x000003a0 '; { printf '%s' "$1"; head -c $((25 - ${#1})) /dev/zero; } | od -An -tx1 | tr -s ' \n' ' '; echo; }
 e2p MHI2Q_US_AUG22_P5087 > "$T/us"
+e2p MHI2Q_ER_AUG22_P5092 > "$T/er"
 e2p MHI2Q_CN_AUG22_K1004 > "$T/cn"
 
 STOCK_BOOT="$T/stock_boot.sh"
@@ -100,16 +101,35 @@ make_unit() {
         cp "$US_APP/eso/bin/apps/btstack" "$U/mnt/app/eso/bin/apps/btstack"
         cp "$US_APP/eso/bin/apps/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
         cp "$US_APP/eso/lib/libairplay.so" "$U/mnt/app/eso/lib/libairplay.so"
-        cp "$MOD/carplay/wifi/runtime/stock.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
+        cp "$US_APP/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
         cp "$US_APP/armle/sbin/io-pkt-v6-hc" "$U/sbin/io-pkt-v6-hc"
         cp "$US_APP/armle/usr/sbin/mcd" "$U/mnt/app/armle/usr/sbin/mcd"
         cp "$US_APP/armle/lib/dll/deva-ctrl-qc.so" "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so"
+    elif [ "$kind" = er ]; then
+        ER_AUDIT=/tmp/fw_audit/ER_P5092
+        ER_DIR="$ROOT/build/profile-audit/ER_P5092"
+        if [ -f "$ER_AUDIT/btstack" ]; then
+            cp "$ER_AUDIT/btstack" "$U/mnt/app/eso/bin/apps/btstack"
+            cp "$ER_AUDIT/io-pkt-v6-hc" "$U/sbin/io-pkt-v6-hc"
+        else
+            cp "$US_APP/eso/bin/apps/btstack" "$U/mnt/app/eso/bin/apps/btstack"
+            cp "$US_APP/armle/sbin/io-pkt-v6-hc" "$U/sbin/io-pkt-v6-hc"
+        fi
+        cp "$ER_DIR/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
+        cp "$ER_DIR/libairplay.so" "$U/mnt/app/eso/lib/libairplay.so"
+        cp "$ER_DIR/devnp-mrvl_wlan-sdiorm.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
+        cp "$ER_DIR/mcd" "$U/mnt/app/armle/usr/sbin/mcd"
+        cp "$ER_DIR/deva-ctrl-qc.so" "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so"
     else
         printf 'foreign-cn-btstack\n' > "$U/mnt/app/eso/bin/apps/btstack"
         cp "$CN_DIR/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
         cp "$CN_DIR/libairplay.so" "$U/mnt/app/eso/lib/libairplay.so"
         cp "$CN_DIR/devnp-mrvl_wlan-sdiorm.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
-        cp "$US_APP/armle/sbin/io-pkt-v6-hc" "$U/sbin/io-pkt-v6-hc"
+        if [ -f /tmp/fw_audit/CN_K1004/io-pkt-v6-hc ]; then
+            cp /tmp/fw_audit/CN_K1004/io-pkt-v6-hc "$U/sbin/io-pkt-v6-hc"
+        else
+            cp "$US_APP/armle/sbin/io-pkt-v6-hc" "$U/sbin/io-pkt-v6-hc"
+        fi
         cp "$CN_DIR/mcd" "$U/mnt/app/armle/usr/sbin/mcd"
         cp "$CN_DIR/deva-ctrl-qc.so" "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so"
     fi
@@ -142,12 +162,16 @@ run_uninstall() {
 make_unit us
 run_install "cat $T/us" || fail fresh "install failed"
 grep -q "Wireless CarPlay installed" "$T/log" || fail fresh "wireless install message missing"
-cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$MOD/carplay/wireless/btstack" || fail fresh "btstack graft not installed"
+! cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$US_APP/eso/bin/apps/btstack" || fail fresh "btstack was not dynamically grafted"
+grep -a -q 'BTGX' "$U/mnt/app/eso/bin/apps/btstack" || fail fresh "btstack missing BTGX graft header"
 cmp -s "$U/mnt/app/eso/bin/apps/btstack.carplay-stock" "$US_APP/eso/bin/apps/btstack" || fail fresh "btstack stock backup wrong"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$MOD/carplay/wireless/si_startup" || fail fresh "si_startup not installed"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail fresh "SI stock backup wrong"
-cmp -s "$U/mnt/app/root/si-wireless-stage2/smartphone_integrator" "$MOD/carplay/wireless/si_stage2/smartphone_integrator" || fail fresh "stage2 SI missing"
+[ -x "$U/mnt/app/root/si-wireless-stage2/smartphone_integrator" ] || fail fresh "stage2 SI missing"
+grep -a -q 'SIHX' "$U/mnt/app/root/si-wireless-stage2/smartphone_integrator" || fail fresh "stage2 SI missing SIHX cave"
 cmp -s "$U/mnt/app/root/si-wireless-stage2/libsi_adapter.so" "$MOD/carplay/wireless/si_stage2/libsi_adapter.so" || fail fresh "stage2 adapter missing"
+grep -a -q 'MWLX' "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail fresh "Wi-Fi driver missing MWLX payload"
+cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" "$US_APP/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail fresh "Wi-Fi stock backup wrong"
 for h in libcarplay_hook.so libcarplay_apac.so wireless-daemon dio_owner_exec wireless_runtime \
          mhi2q_mdns_probe wireless_autoconf carplay_startup.sh \
          wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
@@ -191,7 +215,7 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     mv -f "$U/mnt/system/etc/$profile.old" "$U/mnt/system/etc/$profile"
 done
 run_install "cat $T/us" || fail upgrade "re-run install failed"
-cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$MOD/carplay/wireless/btstack" || fail upgrade "older btstack graft not upgraded"
+grep -a -q 'BTGX' "$U/mnt/app/eso/bin/apps/btstack" || fail upgrade "older btstack graft not upgraded"
 for h in libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.conf wireless_carplay.env; do
     [ ! -e "$U/mnt/app/root/hooks/$h" ] || fail upgrade "stale $h not removed"
 done
@@ -224,12 +248,12 @@ cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$US_APP/eso/bin/apps/btstack" || fail 
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$US_APP/eso/bin/apps/smartphone_integrator" || fail uninstall "SI not restored"
 cmp -s "$U/mnt/app/eso/lib/libairplay.so" "$US_APP/eso/lib/libairplay.so" || fail uninstall "libairplay not restored"
 cmp -s "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so" "$US_APP/armle/lib/dll/deva-ctrl-qc.so" || fail uninstall "deva not restored"
-cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$MOD/carplay/wifi/runtime/stock.so" || fail uninstall "wifi driver not restored"
+cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$US_APP/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail uninstall "wifi driver not restored"
 cmp -s "$U/mnt/system/etc/boot/boot.sh" "$STOCK_BOOT" || fail uninstall "boot.sh not restored"
 [ ! -e "$U/mnt/system/etc/boot/boot.sh.carplay-stock" ] || fail uninstall "boot.sh.carplay-stock left behind"
 [ ! -e "$U/mnt/app/root/rc.local" ] || fail uninstall "created rc.local not removed"
 [ ! -e "$U/mnt/app/root/rc.local.carplay-created" ] || fail uninstall "rc.local.carplay-created left behind"
-[ -z "$(find "$U/mnt" \( -name '*.carplay-stock' ! -name 'devnp-mrvl_wlan-sdiorm.so.carplay-stock' -o -name '*.carplay-created' -o -name '*.si-wireless-*' \) 2>/dev/null)" ] ||
+[ -z "$(find "$U/mnt" \( -name '*.carplay-stock' -o -name '*.carplay-created' -o -name '*.si-wireless-*' \) 2>/dev/null)" ] ||
     fail uninstall "leftover backup/marker files after uninstall"
 [ ! -e "$U/mnt/app/root/si-wireless-stage2" ] || fail uninstall "si-wireless-stage2 not removed"
 [ ! -e "$U/mnt/persist/mhi2q-carplay" ] || fail uninstall "pairing dir not removed"
@@ -285,7 +309,25 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     cmp -s "$U/mnt/system/etc/$profile.carplay-stock" "$PF_STOCK/$profile" || fail wired-upgrade "pf stock backup lost"
 done
 
-# ---- 6. Non-MU1316 firmware (CN K1004) skips wireless cleanly ----
+# ---- 6. ER P5092 (MU1329) full wireless + Wi-Fi + wired install & uninstall ----
+make_unit er
+run_install "cat $T/er" || fail er-p5092 "ER P5092 install failed"
+grep -q "Wireless CarPlay installed" "$T/log" || fail er-p5092 "wireless did not activate on ER P5092"
+grep -a -q 'BTGX' "$U/mnt/app/eso/bin/apps/btstack" || fail er-p5092 "ER btstack not grafted"
+grep -a -q 'SIHX' "$U/mnt/app/root/si-wireless-stage2/smartphone_integrator" || fail er-p5092 "ER SI stage2 not patched"
+grep -a -q 'MWLX' "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail er-p5092 "ER Wi-Fi driver not patched"
+[ -x "$U/mnt/app/root/rc.local" ] && grep -q 'rc.local' "$U/mnt/system/etc/boot/boot.sh" || fail er-p5092 "ER autostart missing"
+# Idempotent re-run on ER P5092
+run_install "cat $T/er" || fail er-p5092-rerun "ER P5092 re-run install failed"
+grep -q "Wireless CarPlay installed" "$T/log" || fail er-p5092-rerun "ER P5092 re-run wireless failed"
+# Full uninstall on ER P5092 back to byte-exact stock
+run_uninstall || fail er-p5092-uninstall "ER P5092 uninstall failed"
+cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$ROOT/build/profile-audit/ER_P5092/smartphone_integrator" || fail er-p5092-uninstall "ER SI not restored"
+cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$ROOT/build/profile-audit/ER_P5092/devnp-mrvl_wlan-sdiorm.so" || fail er-p5092-uninstall "ER Wi-Fi not restored"
+cmp -s "$U/mnt/system/etc/boot/boot.sh" "$STOCK_BOOT" || fail er-p5092-uninstall "ER boot.sh not restored"
+[ ! -e "$U/mnt/app/root/rc.local" ] || fail er-p5092-uninstall "ER rc.local not removed"
+
+# ---- 7. CN K1004 (MU1003): Wi-Fi patches dynamically; wireless skips cleanly (libairplay != 210.81) ----
 make_unit cn
 run_install "cat $T/cn" || fail cn-fallback "CN install failed"
 grep -q 'wireless CarPlay skipped' "$T/log" || fail cn-fallback "no wireless skip warning"
@@ -294,9 +336,12 @@ grep -qx 'foreign-cn-btstack' "$U/mnt/app/eso/bin/apps/btstack" || fail cn-fallb
 cmp -s "$U/mnt/system/etc/boot/boot.sh" "$STOCK_BOOT" || fail cn-fallback "boot.sh touched on CN"
 [ ! -e "$U/mnt/app/root/hooks/wireless-daemon" ] || fail cn-fallback "wireless daemon installed on CN"
 [ -f "$U/mnt/app/eso/hmi/lsd/jars/carplay_hook_cn.jar" ] || fail cn-fallback "CN jar missing"
+grep -a -q 'MWLX' "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail cn-fallback "CN Wi-Fi driver not dynamically patched"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     grep -q ' 6030:6032,' "$U/mnt/system/etc/$profile" || fail cn-fallback "wired PF rule missing on CN"
     ! grep -q 'Wireless CarPlay on the local access point' "$U/mnt/system/etc/$profile" || fail cn-fallback "wireless PF rule leaked on CN"
 done
+run_uninstall || fail cn-uninstall "CN uninstall failed"
+cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$CN_DIR/devnp-mrvl_wlan-sdiorm.so" || fail cn-uninstall "CN Wi-Fi not restored"
 
 echo "Unified full M.I.B. wireless+wired installer/uninstaller E2E ($SH): PASS"

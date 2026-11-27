@@ -21,10 +21,8 @@ for arg in "$@"; do
 done
 
 mkdir -p "$OUT"
-# Generate the exact immutable runtime fingerprint from the current candidate.
-python3 "$SRC/build_candidate.py" --apply --outdir "$OUT" "${CANDIDATE_FLAGS[@]}"
-# The docker command runs from a generated file so the awk/grep quoting stays
-# readable; the heredoc is quoted ('EOF') and passes through verbatim.
+# ABI 3 libsi_adapter.so is firmware-agnostic (reads CRC32-verified si_cave_header
+# from the target SI's 'SIHX' PT_LOAD at runtime; no per-firmware guard header).
 cat > "$OUT/.docker_build.sh" <<'EOF'
 set -e
 export PATH=/opt/qnx650/host/linux/x86/usr/bin:$PATH
@@ -101,9 +99,8 @@ inputs = ["si_adapter.c", "si_envv.c", "si_envv.h", "si_runtime_guard.c",
 if sys.argv[4] == "1":
     inputs += ["si_wire.c", "si_wire.h", "si_policy.c", "si_policy.h", "si_controller.c", "si_media_watch.c", "si_media_watch.h", "si_controller.h", "si_child_state.h", "si_native.c", "si_native.h"]
 receipt = {"adapter": name, "sha256": digest(out / name),
+           "abi_version": 3 if sys.argv[4] == "1" else 1,
            "diagnostic": name.endswith(".diagnostic.so"),
-           "candidate_sha256": digest(out / "smartphone_integrator.si_wireless_stage1"),
-           "guard_sha256": digest(out / "si_candidate_guard.h"),
            "sources": {n: digest(root / "wireless/si" / n) for n in inputs},
            "qemu_validated": False, "hu_deployed": False}
 (out / (name + ".receipt.json")).write_text(json.dumps(receipt, indent=2) + "\n")

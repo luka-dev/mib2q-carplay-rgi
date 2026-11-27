@@ -666,7 +666,7 @@ patch_deva() {
 }
 
 
-# Full MU1316/MU1329 runtime replaces all legacy Wi-Fi fragments. No process is restarted.
+# Firmware-agnostic Wi-Fi latency patcher (resolves io-pkt + driver symbols on-device).
 WIFI_SO=/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so
 WIFI_STACK=/sbin/io-pkt-v6-hc
 wifi_runtime_action() {
@@ -674,19 +674,19 @@ wifi_runtime_action() {
     find_mp || { echo "  FAILED no MicroPython for verified Wi-Fi operation"; return 1; }
     [ -f "$RES/wifi_runtime.py" ] || { echo "  FAILED missing verified Wi-Fi helper"; return 1; }
     if [ "$1" = restore ]; then
-        "$mp" -X heapsize=8M "$RES/wifi_runtime.py" restore "$RES/wifi/runtime" "$WIFI_SO"; rc=$?
+        "$mp" -X heapsize=16M "$RES/wifi_runtime.py" restore "$RES/wifi/runtime" "$WIFI_SO"; rc=$?
     else
-        "$mp" -X heapsize=8M "$RES/wifi_runtime.py" "$1" "$RES/wifi/runtime" "$WIFI_SO" "$WIFI_STACK"; rc=$?
+        "$mp" -X heapsize=16M "$RES/wifi_runtime.py" "$1" "$RES/wifi/runtime" "$WIFI_SO" "$WIFI_STACK"; rc=$?
     fi
     case $rc in 0|3|4) return 0 ;; *) echo "  FAILED verified Wi-Fi operation; file preserved"; return 1 ;; esac
 }
 patch_wifi() { wifi_runtime_action install; }
 restore_wifi() { wifi_runtime_action restore || echo "  WARN Wi-Fi preserved; continuing other uninstall restores"; }
 
-# ---- Wireless CarPlay stack (btstack graft + SI stage 2 + daemon + autostart) ---------
-# Installed only on verified compatible btstack/SI binaries (MU1316 P5087); other trains
-# skip wireless cleanly and keep full wired CarPlay. Upgrade-safe, idempotent; rollback
-# lives in uninstall.
+# ---- Wireless CarPlay stack (firmware-agnostic btstack + SI stage 2 + daemon + autostart) ----
+# Patches THIS unit's own btstack and smartphone_integrator on-device using verified
+# symbol/signature patchers (works on US, ER, JP, and any compatible MHI2Q train).
+# Foreign/unsupported binaries skip wireless cleanly (rc=4) and keep full wired CarPlay.
 BT_BIN=/mnt/app/eso/bin/apps/btstack
 SI_STAGE2_DIR=/mnt/app/root/si-wireless-stage2
 RC_LOCAL=/mnt/app/root/rc.local
@@ -708,17 +708,42 @@ patch_wireless() {
     WDIR=$RES/wireless
     [ -d "$WDIR" ] && [ -f "$WDIR/manifest.json" ] || return 0
     find_mp || { echo "  WARN no M.I.B. micropython - wireless CarPlay skipped (wired stays active)"; return 0; }
-    [ -f "$RES/wireless_install.py" ] || { echo "FAILED missing wireless_install.py"; return 1; }
-    "$mp" -X heapsize=8M "$RES/wireless_install.py" check "$WDIR" "$BT_BIN" "$SI_BIN"; rc=$?
+    for helper in wireless_install.py btstack_patcher.py si_stage2_patcher.py; do
+        [ -f "$RES/$helper" ] || { echo "FAILED missing $helper"; return 1; }
+    done
+    "$mp" -X heapsize=16M "$RES/wireless_install.py" verify-stage "$WDIR" ||
+        { echo "FAILED wireless payload verification"; return 1; }
+    "$mp" -X heapsize=8M "$RES/wireless_install.py" check-airplay "$AIRPLAY_LIB"; rc=$?
     case $rc in
         0) ;;
-        4) echo "  WARN wireless CarPlay skipped (firmware btstack/SI differs) - wired CarPlay active"; return 0 ;;
-        *) echo "FAILED wireless payload or compatibility check"; return 1 ;;
+        4) echo "  WARN wireless CarPlay skipped (libairplay differs from 210.81) - wired CarPlay active"; return 0 ;;
+        *) echo "FAILED wireless libairplay compatibility check"; return 1 ;;
+    esac
+    "$mp" -X heapsize=32M "$RES/btstack_patcher.py" check "$WDIR" "$BT_BIN"; rc=$?
+    case $rc in
+        0|3) ;;
+        4) echo "  WARN wireless CarPlay skipped (btstack layout unsupported) - wired CarPlay active"; return 0 ;;
+        *) echo "FAILED wireless btstack compatibility check"; return 1 ;;
+    esac
+    "$mp" -X heapsize=32M "$RES/si_stage2_patcher.py" check "$SI_BIN"; rc=$?
+    case $rc in
+        0|3) ;;
+        4) echo "  WARN wireless CarPlay skipped (smartphone_integrator layout unsupported) - wired CarPlay active"; return 0 ;;
+        *) echo "FAILED wireless SI compatibility check"; return 1 ;;
     esac
     backup_once "$BT_BIN" "$BT_BIN.carplay-stock" || return 1
     backup_once "$SI_BIN" "$SI_BIN.carplay-stock" || return 1
-    install_one "$WDIR/btstack" "$BT_BIN" 755 || return 1
-    install_one "$WDIR/si_stage2/smartphone_integrator" "$SI_STAGE2_DIR/smartphone_integrator" 755 || return 1
+    mkdir -p "$SI_STAGE2_DIR" || { echo "FAILED mkdir $SI_STAGE2_DIR"; return 1; }
+    rm -f "$BT_BIN.carplay-new" "$SI_STAGE2_DIR/smartphone_integrator.carplay-new"
+    "$mp" -X heapsize=32M "$RES/btstack_patcher.py" patch "$WDIR" "$BT_BIN.carplay-stock" "$BT_BIN.carplay-new" ||
+        { rm -f "$BT_BIN.carplay-new"; echo "FAILED on-device btstack graft"; return 1; }
+    chmod 755 "$BT_BIN.carplay-new" && mv -f "$BT_BIN.carplay-new" "$BT_BIN" ||
+        { rm -f "$BT_BIN.carplay-new"; echo "FAILED activate $BT_BIN"; return 1; }
+    "$mp" -X heapsize=32M "$RES/si_stage2_patcher.py" patch "$SI_BIN.carplay-stock" "$SI_STAGE2_DIR/smartphone_integrator.carplay-new" ||
+        { rm -f "$SI_STAGE2_DIR/smartphone_integrator.carplay-new"; echo "FAILED on-device SI stage2 patch"; return 1; }
+    chmod 755 "$SI_STAGE2_DIR/smartphone_integrator.carplay-new" &&
+        mv -f "$SI_STAGE2_DIR/smartphone_integrator.carplay-new" "$SI_STAGE2_DIR/smartphone_integrator" ||
+        { rm -f "$SI_STAGE2_DIR/smartphone_integrator.carplay-new"; echo "FAILED activate stage2 SI"; return 1; }
     install_one "$WDIR/si_stage2/libsi_adapter.so" "$SI_STAGE2_DIR/libsi_adapter.so" 755 || return 1
     install_one "$WDIR/si_startup" "$SI_BIN" 755 || return 1
     for name in wireless-daemon dio_owner_exec wireless_runtime mhi2q_mdns_probe \

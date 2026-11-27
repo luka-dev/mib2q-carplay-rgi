@@ -44,6 +44,15 @@ extern void *wl_test_lookup(void *, uint32_t, const void *);
 #define co_reset wl_test_co_reset
 #define co_stop wl_test_co_stop
 #define lookup wl_test_lookup
+#elif defined(WL_DYNAMIC_CONFIG)
+#include "wifi_latency_dynamic.h"
+_Static_assert(sizeof(void *) == 4, "pinned ARM32 only");
+#define co_init ((void (*)(void *))(uintptr_t)(wl_patch_cfg.io_co_init))
+#define co_reset ((void (*)(void *, int, void (*)(void *), void *))(uintptr_t)(wl_patch_cfg.io_co_reset))
+#define co_stop ((void (*)(void *))(uintptr_t)(wl_patch_cfg.io_co_stop))
+static void *lookup(void *priv, uint32_t tid, const void *peer) {
+    return ((void *(*)(void *, uint32_t, const void *))(wl_native_base()+wl_patch_cfg.va_lookup))(priv,tid,peer);
+}
 #else
 _Static_assert(sizeof(void *) == 4, "pinned ARM32 only");
 #define co_init ((void (*)(void *))(uintptr_t)0x1af650u)

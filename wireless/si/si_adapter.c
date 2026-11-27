@@ -163,12 +163,12 @@ static void cfg_load(void) {
         return;
     }
     v = getenv("MHI2Q_SI_HOOK_ROOT");
-    g_cfg.root_va = SI_HOOK_DEFAULT_ROOT_VA;
-    if (v) {
+    g_cfg.root_va = 0; /* discovered dynamically from 'SIHX' cave header */
+    if (v && *v) {
         char *end;
         errno = 0;
         g_cfg.root_va = strtoul(v, &end, 0);
-        if (errno || end == v || *end || g_cfg.root_va != SI_HOOK_DEFAULT_ROOT_VA) {
+        if (errno || end == v || *end || !g_cfg.root_va) {
             g_cfg.env_on = 0;
             return;
         }
@@ -415,10 +415,12 @@ static int32_t cb_job(const void *job) {
 
 static void *noop_deleting_destructor(void *job) {
     typedef void *(*destructor_fn)(void *);
-    destructor_fn native = (destructor_fn)(uintptr_t)SI_VA_JOB_DELETE;
+    const struct si_cave_header *h = si_guard_header();
+    if (!h) return NULL;
+    destructor_fn native = (destructor_fn)(uintptr_t)h->job_delete;
     /* Restore the native type before entering its original deleting
      * destructor. Never read the object after the native deallocator returns. */
-    *(uint32_t *)job = SI_VA_JOB_VTABLE;
+    *(uint32_t *)job = h->job_vtable;
     void *result = native(job);
     __sync_fetch_and_add(&g_stat.job_deleted, 1UL);
     log_line("native NOOP deleting destructor returned");
@@ -509,8 +511,6 @@ static void *worker_main(void *arg) {
     sigemptyset(&blocked);
     sigaddset(&blocked, SIGPIPE);
     if (pthread_sigmask(SIG_BLOCK, &blocked, NULL)) goto disabled;
-    disabled_stage="root configuration";
-    if (g_cfg.root_va != SI_HOOK_DEFAULT_ROOT_VA) goto disabled;
     if (!real_open) real_open = (open_fn)dlsym_next("open");
     if (!real_open) goto disabled;
     snprintf(path, sizeof(path), "/proc/%d/as", (int)getpid());
@@ -518,6 +518,11 @@ static void *worker_main(void *arg) {
     g_memfd = real_open(path, O_RDONLY);
     if (g_memfd < 0 || fcntl(g_memfd, F_SETFD, FD_CLOEXEC) < 0 ||
         !si_guard_candidate(read_memory, &g_memfd)) goto disabled;
+    disabled_stage="root configuration";
+    const struct si_cave_header *ch = si_guard_header();
+    if (!ch) goto disabled;
+    if (g_cfg.root_va && g_cfg.root_va != ch->root_va) goto disabled;
+    g_cfg.root_va = ch->root_va;
     /* A controller pointer alone is insufficient: require DSI startup plus
      * the registered native CarPlay listener. Timeout leaves root unpublished. */
     disabled_stage="controller readiness";
@@ -553,7 +558,7 @@ static void *worker_main(void *arg) {
     si_control_init(epoch,&si_native_operations);
 #endif
     if (g_cfg.track_jobs) {
-        memcpy(g_noop_vtable, (const void *)(uintptr_t)(SI_VA_JOB_VTABLE - 8), sizeof(g_noop_vtable));
+        memcpy(g_noop_vtable, (const void *)(uintptr_t)(ch->job_vtable - 8u), sizeof(g_noop_vtable));
         g_noop_vtable[3] = (uint32_t)(uintptr_t)noop_deleting_destructor;
     }
     /* Recheck the immutable image and unclaimed root after the wait. */
@@ -710,11 +715,11 @@ static void status_socket_loop(void) {
 }
 
 static int enqueue_adapter_job(uint32_t device_id, uint32_t opcode) {
-    /* SI addresses from the manifest: fixed VAs, ET_EXEC base 0x100000.
-     * Allocation and enqueue reuse SI's own job machinery, so ownership and
-     * deletion stay on the SI side (see the comparative RE report, Q3). */
-    job_alloc_fn alloc = (job_alloc_fn)(uintptr_t)SI_VA_JOB_ALLOC;
-    job_enq_fn enq = (job_enq_fn)(uintptr_t)SI_VA_JOB_ENQUEUE;
+    /* SI addresses from the CRC32-verified cave header (ABI 3). */
+    const struct si_cave_header *h = si_guard_header();
+    if (!h) return -1;
+    job_alloc_fn alloc = (job_alloc_fn)(uintptr_t)h->job_alloc;
+    job_enq_fn enq = (job_enq_fn)(uintptr_t)h->job_enqueue;
     if ((opcode != SI_JOB_OP_NOOP
 #ifdef SI_STAGE2
          && opcode != SI_JOB_OP_CONTROL && opcode != SI_JOB_OP_TICK

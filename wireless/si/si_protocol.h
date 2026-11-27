@@ -1,67 +1,73 @@
 #ifndef MHI2Q_SI_HOOK_PROTOCOL_H
 #define MHI2Q_SI_HOOK_PROTOCOL_H
 
+#include <stdint.h>
+
 /* Contract between the SI ELF graft (cave + trampolines) and si_adapter.so.
- * Both sides pin the same SI input hash; the graft manifest repeats these
- * constants so a mismatch fails at install time instead of at runtime.
+ * ABI 3 (firmware-agnostic): the on-device patcher resolves every native SI
+ * address from the target unit's own smartphone_integrator binary and writes
+ * a CRC32-verified struct si_cave_header at offset 0 of the R+X cave page.
  * ARM EABI, little-endian, 32-bit. */
 
 #define SI_HOOK_MAGIC_SIG  0x58484953u  /* 'SIHX' little endian */
 #ifdef SI_STAGE2
-#define SI_HOOK_ABI_VER    2u
+#define SI_HOOK_ABI_VER    3u
 #else
 #define SI_HOOK_ABI_VER    1u
 #endif
 
-/* Immutable hook page is R+X. The separate root is in the RW bss page tail. */
 #define SI_CAVE_OFF_SIG     0x00u
 #define SI_CAVE_OFF_VER     0x04u
 
-/* Slot offsets inside struct si_adapter_table (see below). */
+/* Slot offsets inside struct si_adapter_table. */
 #define SI_SLOT_OFF_PREPARE 12u
 #define SI_SLOT_OFF_CLEANUP 16u
 #define SI_SLOT_OFF_JOB     20u
 
-/* struct si_adapter_table — owned by si_adapter.so, single-writer publish:
- * table filled first, then dmb, then one 32-bit store of the pointer into the
- * RW root. Trampolines re-read the root on every hit; never cached.
- * Handlers use C calling convention (AAPCS) and must be exception-free.
- * Stage 1: prepare/cleanup are notifications; the verdict is ignored.
- * Wireless routing requires a new reviewed handler ABI before stage 2.
- *   job: non-zero = job consumed (dispatcher returns 0), 0 = original dispatch.
- * The trampoline itself never routes a native USB device record to the
- * adapter: gating on the record's connectionType stays in the adapter. */
-
-/* Adapter job opcodes carried in the FakeConnectDevice `method` dword.
- * Values outside SI's method-mask namespace: SI masks use bits 0..5 (0x01..0x20),
- * so opcodes start at 0x1000. The dispatcher trampoline calls the adapter for
- * every job; the adapter filters opcodes itself. */
-#define SI_JOB_OP_NOOP     0x1000u  /* contour proof: consumed, no state change */
+/* Adapter job opcodes carried in the FakeConnectDevice `method` dword. */
+#define SI_JOB_OP_NOOP     0x1000u
 #define SI_JOB_OP_CONTROL  0x1001u
 #define SI_JOB_OP_TICK     0x1002u
 
-/* Absolute SI addresses pinned by the manifest (MHI2Q re-arm SI 606236a8...).
- * The adapter resolves them as fixed VAs (ET_EXEC, base 0x100000). */
-#define SI_VA_JOB_ALLOC    0x001293D8u  /* FakeConnectJob_allocCtor -> 0x28B job */
-#define SI_VA_JOB_ENQUEUE  0x0013F4F4u  /* Mediator_enqueueJob(job, oob)         */
-#define SI_VA_JOB_VTABLE   0x001BF248u  /* FakeConnectJob vtable address point */
-#define SI_VA_JOB_DELETE   0x00129050u  /* Native deleting destructor         */
-#define SI_VA_CTRL_AO_ID   0x00000001u  /* CarPlay AO id = app index 0 + 1;
-                                           * живое подтверждение — в QEMU-контуре */
-#define SI_VA_UPSERT       0x0016EEF4u  /* DataProxy::addUniqueID(proxy, entry):
-                                           * дедуп по uniqueID + аллокация
-                                           * deviceID (лимит/вычистка) + вставка;
-                                           * entry+0 результата = deviceID        */
+#define SI_VA_CTRL_AO_ID   0x00000001u
 
-/* Default cave root VA from build_candidate.py (manifest may override it via
- * MHI2Q_SI_HOOK_ROOT). */
+/* Immutable header written at offset 0 of the R+X 'SIHX' cave page (ABI 3).
+ * Trampolines start at CAVE_VA + 0x100. */
+struct si_cave_header {
+    uint32_t magic;               /* SI_HOOK_MAGIC_SIG */
+    uint32_t abi_version;         /* 3 */
+    uint32_t header_size;         /* sizeof(struct si_cave_header) */
+    uint32_t crc32;               /* IEEE CRC-32 with this field = 0 */
+    uint32_t cave_va;             /* p_vaddr of this R+X cave PT_LOAD */
+    uint32_t root_va;             /* RW 4-byte root pointer in BSS tail */
+    uint32_t controller_ptr;      /* CSmartphoneIntegratorController::s_pInstance */
+    uint32_t registration_array;  /* CControllerInternalJobListener::s_listenerArray */
+    uint32_t listener_dispatch;   /* expected listener vtable+24 method VA */
+    uint32_t job_alloc;           /* FakeConnectJob_allocCtor */
+    uint32_t job_enqueue;         /* Mediator_enqueueJob(job, oob) */
+    uint32_t job_vtable;          /* FakeConnectJob vtable address point (+8) */
+    uint32_t job_delete;          /* FakeConnectJob deleting destructor */
+    uint32_t publish;             /* DataProxy publish/update callback */
+    uint32_t string_set_plt;      /* util::UnicodeString8::setString PLT */
+    uint32_t string_dtor_plt;     /* util::UnicodeString8::~UnicodeString8 PLT */
+    uint32_t record_ctor;         /* device record ctor */
+    uint32_t upsert;              /* DataProxy::addUniqueID */
+    uint32_t upsert_commit;       /* DataProxy::updateDeviceInfo */
+    uint32_t remove_phone;        /* DataProxy::removeDevice */
+    uint32_t connect_fn;          /* controller onJob_connect */
+    uint32_t get_state;           /* controller getCurrentState */
+    uint32_t ev_ctors[5];         /* 5 ASI child-state event constructors */
+    uint32_t enum_conv;           /* ASI state enum converter */
+    uint32_t handler_event;       /* MediaConnectorHandler state event helper */
+    uint32_t handler_kick;        /* MediaConnectorHandler kick helper */
+    uint32_t chk_app_dev;         /* connect guard 1 */
+    uint32_t chk_app_ok;          /* connect guard 2 */
+    uint32_t chk_dev_app;         /* connect guard 3 */
+};
+
+/* Legacy Stage-1 fallback constants (unused in Stage-2 ABI 3). */
 #ifndef SI_HOOK_DEFAULT_ROOT_VA
 #define SI_HOOK_DEFAULT_ROOT_VA 0x01C5E00u
-#endif
-/* Адрес указателя на DataProxy (заполняется адаптером после готовности SI;
- * финальный адрес закрепляет live-прогон — см. "Открытое" в STAGE1_RESULTS). */
-#ifndef SI_VA_DATAPROXY_PTR
-#define SI_VA_DATAPROXY_PTR 0x00000000u  /* 0 = этап 2 не активен */
 #endif
 
 #endif /* MHI2Q_SI_HOOK_PROTOCOL_H */

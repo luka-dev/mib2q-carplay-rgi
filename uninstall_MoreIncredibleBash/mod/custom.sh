@@ -74,7 +74,7 @@ restore_wifi_verified() {
         echo "  WARN Wi-Fi preserved: verified helper/resources or MicroPython unavailable"
         return 0
     fi
-    "$mp" -X heapsize=8M "$D/carplay/wifi_runtime.py" restore "$D/carplay/wifi/runtime" "$1"; rc=$?
+    "$mp" -X heapsize=16M "$D/carplay/wifi_runtime.py" restore "$D/carplay/wifi/runtime" "$1"; rc=$?
     case $rc in 0|3) : ;; *) echo "  WARN Wi-Fi restore refused; current driver and backups preserved" ;; esac
 }
 
