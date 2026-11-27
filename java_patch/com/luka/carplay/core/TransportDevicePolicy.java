@@ -124,9 +124,9 @@ public final class TransportDevicePolicy {
 
     /** Called before the initial popup becomes visible, never on Yes/No.
      * Stock handlers still read the checkbox and persist the user's choice.
-     * Only pre-check "Remember" when Auto-Connect CarPlay is enabled. */
+     * Pre-check "Remember" for wireless CarPlay devices when Wireless CarPlay is enabled. */
     public static void prepareDisclaimer(IContext context, TMDevice device) {
-        if (wireless(device) && CarPlaySettingsUi.isAutoConnectEnabled()) {
+        if (wireless(device) && CarPlaySettingsUi.isWirelessCarPlayEnabled()) {
             context.getChoiceModel(REMEMBER_CHOICE).setValue(1);
         }
     }
@@ -134,7 +134,7 @@ public final class TransportDevicePolicy {
     /** A mixed-device popup keeps the stock default. */
     public static void preparePopup(IContext context, GList devices) {
         if (devices == null || devices.isEmpty()) return;
-        if (!CarPlaySettingsUi.isAutoConnectEnabled()) return;
+        if (!CarPlaySettingsUi.isWirelessCarPlayEnabled()) return;
         GIterator iterator = devices.iterator();
         while (iterator.hasNext()) if (!wireless((TMDevice)iterator.next())) return;
         context.getChoiceModel(REMEMBER_CHOICE).setValue(1);

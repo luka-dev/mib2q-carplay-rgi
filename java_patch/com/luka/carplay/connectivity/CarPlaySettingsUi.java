@@ -76,7 +76,6 @@ public final class CarPlaySettingsUi {
     private static final int KEY_CURSOR_MAGNET    = 1009;
     private static final int KEY_WIRELESS_CARPLAY = 1010;
     private static final int KEY_USB_CARPLAY      = 1011;
-    private static final int KEY_AUTO_CONNECT     = 1012;
     private static final int KEY_CONSOLE_KEYS     = 1013;
     private static final int KEY_TOUCHPAD_MODE    = 1014;
 
@@ -118,7 +117,6 @@ public final class CarPlaySettingsUi {
 
     public static final int WIRELESS_CARPLAY_DEFAULT = 1;
     public static final int USB_CARPLAY_DEFAULT      = 1;
-    public static final int AUTO_CONNECT_DEFAULT     = 1;
 
     public static final int CONSOLE_KEYS_OFF = 0;
     public static final int CONSOLE_KEYS_ON = 1;
@@ -141,7 +139,6 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_CURSOR_MAGNET    = 2500507;     // module 25, index 507
     public static final int MODEL_WIRELESS_CARPLAY = 2500508;     // module 25, index 508
     public static final int MODEL_USB_CARPLAY      = 2500509;     // module 25, index 509
-    public static final int MODEL_AUTO_CONNECT     = 2500510;     // module 25, index 510
     public static final int MODEL_CONSOLE_KEYS     = 2500511;     // module 25, index 511
     public static final int MODEL_TOUCHPAD_MODE    = 2500512;     // module 25, index 512
 
@@ -155,7 +152,6 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_CURSOR_MAGNET    = MODEL_CURSOR_MAGNET % 100000;
     private static final int INDEX_WIRELESS_CARPLAY = MODEL_WIRELESS_CARPLAY % 100000;
     private static final int INDEX_USB_CARPLAY      = MODEL_USB_CARPLAY % 100000;
-    private static final int INDEX_AUTO_CONNECT     = MODEL_AUTO_CONNECT % 100000;
     private static final int INDEX_CONSOLE_KEYS     = MODEL_CONSOLE_KEYS % 100000;
     private static final int INDEX_TOUCHPAD_MODE    = MODEL_TOUCHPAD_MODE % 100000;
 
@@ -175,7 +171,6 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_CURSOR_MAGNET    = 2509917;
     private static final int INTERNAL_ID_WIRELESS_CARPLAY = 2509918;
     private static final int INTERNAL_ID_USB_CARPLAY      = 2509919;
-    private static final int INTERNAL_ID_AUTO_CONNECT     = 2509920;
     private static final int INTERNAL_ID_CONSOLE_KEYS     = 2509921;
     private static final int INTERNAL_ID_TOUCHPAD_MODE    = 2509922;
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
@@ -183,7 +178,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
     private static final int INTERNAL_ID_SEC_CONTROLS     = 2509933;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1542 (text ids 2501500..2501542)
+    // HMIConnectivityEvoHigh string table slots 1500..1540 (text ids 2501500..2501540)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -215,18 +210,16 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_WIRELESS_CARPLAY_HINT  = 2501528;
     public static final int TEXT_USB_CARPLAY            = 2501529;
     public static final int TEXT_USB_CARPLAY_HINT       = 2501530;
-    public static final int TEXT_AUTO_CONNECT           = 2501531;
-    public static final int TEXT_AUTO_CONNECT_HINT      = 2501532;
-    public static final int TEXT_CONSOLE_KEYS           = 2501533;
-    public static final int TEXT_CONSOLE_KEYS_HINT      = 2501534;
-    public static final int TEXT_TOUCHPAD_MODE          = 2501535;
-    public static final int TEXT_TOUCHPAD_MODE_CURSOR   = 2501536;
-    public static final int TEXT_TOUCHPAD_MODE_DPAD     = 2501537;
-    public static final int TEXT_TOUCHPAD_MODE_HINT     = 2501538;
-    public static final int TEXT_SECTION_CONNECTION     = 2501539;
-    public static final int TEXT_SECTION_AUDIO          = 2501540;
-    public static final int TEXT_SECTION_CLUSTER        = 2501541;
-    public static final int TEXT_SECTION_CONTROLS       = 2501542;
+    public static final int TEXT_CONSOLE_KEYS           = 2501531;
+    public static final int TEXT_CONSOLE_KEYS_HINT      = 2501532;
+    public static final int TEXT_TOUCHPAD_MODE          = 2501533;
+    public static final int TEXT_TOUCHPAD_MODE_CURSOR   = 2501534;
+    public static final int TEXT_TOUCHPAD_MODE_DPAD     = 2501535;
+    public static final int TEXT_TOUCHPAD_MODE_HINT     = 2501536;
+    public static final int TEXT_SECTION_CONNECTION     = 2501537;
+    public static final int TEXT_SECTION_AUDIO          = 2501538;
+    public static final int TEXT_SECTION_CLUSTER        = 2501539;
+    public static final int TEXT_SECTION_CONTROLS       = 2501540;
     private static final int TEXT_LAST                  = TEXT_SECTION_CONTROLS;
 
     private static final String[] FALLBACK_TEXTS = new String[]{
@@ -261,8 +254,6 @@ public final class CarPlaySettingsUi {
         "Allow wireless CarPlay connections (first connected phone stays active)",
         "USB CarPlay",
         "Allow wired CarPlay over USB (uncheck to use USB for charging only)",
-        "Auto-Connect CarPlay",
-        "Automatically connect the last used iPhone when entering the vehicle",
         "Console Keys Open CarPlay",
         "Tap NAV, MEDIA, TEL or RADIO to jump to the matching CarPlay screen",
         "Touchpad Mode",
@@ -290,7 +281,6 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel cursorMagnetModel;
     private static volatile ChoiceModel wirelessCarPlayModel;
     private static volatile ChoiceModel usbCarPlayModel;
-    private static volatile ChoiceModel autoConnectModel;
     private static volatile ChoiceModel consoleKeysModel;
     private static volatile ChoiceModel touchpadModeModel;
 
@@ -311,7 +301,6 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingCursorMagnet    = CURSOR_MAGNET_DEFAULT;
     private static volatile int pendingWirelessCarPlay = WIRELESS_CARPLAY_DEFAULT;
     private static volatile int pendingUsbCarPlay      = USB_CARPLAY_DEFAULT;
-    private static volatile int pendingAutoConnect     = AUTO_CONNECT_DEFAULT;
     private static volatile int pendingConsoleKeys     = CONSOLE_KEYS_DEFAULT;
     private static volatile int pendingTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
 
@@ -325,7 +314,6 @@ public final class CarPlaySettingsUi {
     private static volatile int currentCursorMagnet    = CURSOR_MAGNET_DEFAULT;
     private static volatile int currentWirelessCarPlay = WIRELESS_CARPLAY_DEFAULT;
     private static volatile int currentUsbCarPlay      = USB_CARPLAY_DEFAULT;
-    private static volatile int currentAutoConnect     = AUTO_CONNECT_DEFAULT;
     private static volatile int currentConsoleKeys     = CONSOLE_KEYS_DEFAULT;
     private static volatile int currentTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
 
@@ -430,10 +418,6 @@ public final class CarPlaySettingsUi {
         return currentUsbCarPlay != 0;
     }
 
-    public static boolean isAutoConnectEnabled() {
-        return currentAutoConnect != 0;
-    }
-
     public static boolean isConsoleKeysEnabled() {
         return currentConsoleKeys == CONSOLE_KEYS_ON;
     }
@@ -474,7 +458,6 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_CURSOR_MAGNET);
                 FlushValuesDict.register(NAMESPACE, KEY_WIRELESS_CARPLAY);
                 FlushValuesDict.register(NAMESPACE, KEY_USB_CARPLAY);
-                FlushValuesDict.register(NAMESPACE, KEY_AUTO_CONNECT);
                 FlushValuesDict.register(NAMESPACE, KEY_CONSOLE_KEYS);
                 FlushValuesDict.register(NAMESPACE, KEY_TOUCHPAD_MODE);
             } catch (Throwable t) {
@@ -502,7 +485,6 @@ public final class CarPlaySettingsUi {
             currentCursorMagnet = readBounded(KEY_CURSOR_MAGNET, CURSOR_MAGNET_DEFAULT, 0, 1);
             currentWirelessCarPlay = readBounded(KEY_WIRELESS_CARPLAY, WIRELESS_CARPLAY_DEFAULT, 0, 1);
             currentUsbCarPlay = readBounded(KEY_USB_CARPLAY, USB_CARPLAY_DEFAULT, 0, 1);
-            currentAutoConnect = readBounded(KEY_AUTO_CONNECT, AUTO_CONNECT_DEFAULT, 0, 1);
             currentConsoleKeys = readBounded(KEY_CONSOLE_KEYS, CONSOLE_KEYS_DEFAULT, 0, 1);
             currentTouchpadMode = readBounded(KEY_TOUCHPAD_MODE, TOUCHPAD_MODE_DEFAULT, 0, 1);
             writeSettingsFile();
@@ -515,7 +497,6 @@ public final class CarPlaySettingsUi {
             showCursorMagnet(currentCursorMagnet);
             showWirelessCarPlay(currentWirelessCarPlay);
             showUsbCarPlay(currentUsbCarPlay);
-            showAutoConnect(currentAutoConnect);
             showConsoleKeys(currentConsoleKeys);
             showTouchpadMode(currentTouchpadMode);
             try {
@@ -646,14 +627,6 @@ public final class CarPlaySettingsUi {
         storeKey(KEY_USB_CARPLAY, v);
         writeSettingsFile();
         Log.i(TAG, "selected usb_carplay " + v);
-    }
-
-    public static void selectAutoConnect(int enable) {
-        int v = enable != 0 ? 1 : 0;
-        currentAutoConnect = v;
-        storeKey(KEY_AUTO_CONNECT, v);
-        writeSettingsFile();
-        Log.i(TAG, "selected auto_connect " + v);
     }
 
     /** The user picked the Touchpad Mode (0=Cursor, 1=D-pad).  Applies to the running session. */
@@ -789,7 +762,7 @@ public final class CarPlaySettingsUi {
             + "cursor_magnet=" + currentCursorMagnet + "\n"
             + "wireless_carplay=" + currentWirelessCarPlay + "\n"
             + "usb_carplay=" + currentUsbCarPlay + "\n"
-            + "auto_connect=" + currentAutoConnect + "\n";
+            + "auto_connect=1\n";
         byte[] bytes;
         try {
             bytes = content.getBytes("UTF-8");
@@ -933,15 +906,6 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
-    public static void showAutoConnect(int enable) {
-        try {
-            int v = enable != 0 ? 1 : 0;
-            pendingAutoConnect = v;
-            ChoiceModel m = autoConnectModel;
-            if (m != null) m.setValue(v);
-        } catch (Throwable t) { /* UI mirror only */ }
-    }
-
     public static void showConsoleKeys(int enable) {
         try {
             int v = enable != 0 ? 1 : 0;
@@ -964,7 +928,7 @@ public final class CarPlaySettingsUi {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
             MODEL_ALT_LAYOUT, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_CURSOR_MAGNET,
-            MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY, MODEL_AUTO_CONNECT, MODEL_CONSOLE_KEYS,
+            MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY, MODEL_CONSOLE_KEYS,
             MODEL_TOUCHPAD_MODE
         };
 
@@ -1154,23 +1118,6 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingUsbCarPlay);
                 this.models[i] = m;
                 usbCarPlayModel = m;
-                return;
-            }
-            if (i == INDEX_AUTO_CONNECT) {
-                if (this.models[i] != null) return;
-                final ChoiceModel m = new ChoiceModel(MODEL_AUTO_CONNECT);
-                m.setChoiceListener(new DefaultChoiceListener() {
-                    public void itemSelected(int id, int value, int unused, int terminal) {
-                        try {
-                            int v = value != 0 ? 1 : 0;
-                            m.setValue(v);
-                            selectAutoConnect(v);
-                        } catch (Throwable t) { /* never into the HMI thread */ }
-                    }
-                });
-                m.setValue(pendingAutoConnect);
-                this.models[i] = m;
-                autoConnectModel = m;
                 return;
             }
             if (i == INDEX_CONSOLE_KEYS) {
@@ -1449,11 +1396,6 @@ public final class CarPlaySettingsUi {
                 TEXT_USB_CARPLAY, TEXT_USB_CARPLAY_HINT, INTERNAL_ID_USB_CARPLAY);
             registerScreenView(screen, MODEL_USB_CARPLAY, usbItem);
             menu.addWithPosition(usbItem, pos++);
-
-            MenuItemController autoItem = createCheckboxItem(terminal, MODEL_AUTO_CONNECT,
-                TEXT_AUTO_CONNECT, TEXT_AUTO_CONNECT_HINT, INTERNAL_ID_AUTO_CONNECT);
-            registerScreenView(screen, MODEL_AUTO_CONNECT, autoItem);
-            menu.addWithPosition(autoItem, pos++);
 
             // --- Section 2: Audio ---
             // Always retain the audio rows and their persisted values. Availability

@@ -305,16 +305,16 @@ public final class TransportDevicePolicyTest {
         mixed.popup(Generics.newArrayList(new TMDevice[]{mixed.device,phone("usb-hash")}));
         check(mixed.remember()==0,"changed mixed popup default");
 
-        // When Auto-Connect CarPlay is disabled, wireless popups do not pre-check Remember.
-        CarPlaySettingsUi.selectAutoConnect(0);
+        // When Wireless CarPlay is disabled, wireless popups do not pre-check Remember.
+        CarPlaySettingsUi.selectWirelessCarPlay(0);
         try {
-            Fixture noAuto=new Fixture(phone("wireless-hash"));
-            noAuto.disclaimer();
-            check(noAuto.remember()==0,"auto_connect=0 pre-checked wireless disclaimer");
-            noAuto.popup(Generics.newArrayList(new TMDevice[]{noAuto.device}));
-            check(noAuto.remember()==0,"auto_connect=0 pre-checked wireless popup");
+            Fixture noWireless=new Fixture(phone("wireless-hash"));
+            noWireless.disclaimer();
+            check(noWireless.remember()==0,"wireless_carplay=0 pre-checked wireless disclaimer");
+            noWireless.popup(Generics.newArrayList(new TMDevice[]{noWireless.device}));
+            check(noWireless.remember()==0,"wireless_carplay=0 pre-checked wireless popup");
         } finally {
-            CarPlaySettingsUi.selectAutoConnect(1);
+            CarPlaySettingsUi.selectWirelessCarPlay(1);
         }
     }
     static IconController findIconCol5(AbstractWidget w) {
