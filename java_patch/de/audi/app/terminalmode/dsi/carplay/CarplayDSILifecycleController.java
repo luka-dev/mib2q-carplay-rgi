@@ -1336,8 +1336,12 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     1, screenActive, (TouchEvent[])screen.toArray(new TouchEvent[screen.size()]));
             }
             if (padCount > 0 && padActive == 1) {
-                c.onOneFinger(atouchevent[padFirstActive].getCurrentX(),
-                    atouchevent[padFirstActive].getCurrentY());
+                if (CarPlayApp.TOUCH_CURSOR_ENABLED && CarPlaySettingsUi.isTouchpadCursorMode()) {
+                    c.onTouchEnd();
+                } else {
+                    c.onOneFinger(atouchevent[padFirstActive].getCurrentX(),
+                        atouchevent[padFirstActive].getCurrentY());
+                }
             } else {
                 c.onTouchEnd();
             }

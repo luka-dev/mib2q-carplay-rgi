@@ -95,22 +95,10 @@ public final class PadTraceReplay {
                     int h = parseInt(c, 3, 480);
                     int pad = parseInt(c, 4, 1024);
                     boolean rhd = parseInt(c, 5, 0) != 0;
-                    boolean cvMag = parseInt(c, 6, 1) != 0;
                     pairAvail[0] = parseInt(c, 7, 1) != 0;
                     g = new PadGestures(w, h, pad, rhd, out);
-                    g.setCvMagnetEnabled(cvMag);
                 } else if ("TGT".equals(kind)) {
                     s.tgtSnapshots++;
-                    int count = parseInt(c, 2, 0);
-                    int[] arr = new int[count * 4];
-                    for (int i = 0; i < count; i++) {
-                        int base = 3 + i * 4;
-                        arr[i * 4]     = parseInt(c, base, 0);
-                        arr[i * 4 + 1] = parseInt(c, base + 1, 0);
-                        arr[i * 4 + 2] = parseInt(c, base + 2, 0);
-                        arr[i * 4 + 3] = parseInt(c, base + 3, 0);
-                    }
-                    g.setDynamicTargets(arr, count);
                 } else if ("PAD".equals(kind)) {
                     s.padEvents++;
                     int phase = parseInt(c, 2, 1);
@@ -150,14 +138,12 @@ public final class PadTraceReplay {
 
                     g.sample(phase == 2 ? 0 : fingers, px, py, dist, angle, palm, t);
                     int rx = g.x(), ry = g.y();
-                    int mw = g.magnetWidth(), mh = g.magnetHeight();
-                    if (mw > 0 && mh > 0) s.magnetSamples++;
                     double delta = Math.hypot(rx - origX, ry - origY);
                     if (delta > s.maxCursorDeltaPx) s.maxCursorDeltaPx = delta;
                     if (csvOut != null) {
                         csvOut.println(t + ",PAD," + phase + "," + fingers + "," + px + "," + py
                             + "," + origX + "," + origY + "," + rx + "," + ry
-                            + "," + (rx - origX) + "," + (ry - origY) + "," + mw + "," + mh);
+                            + "," + (rx - origX) + "," + (ry - origY) + ",0,0");
                     }
                 } else if ("HTAP".equals(kind)) {
                     s.htapEvents++;
@@ -173,8 +159,7 @@ public final class PadTraceReplay {
                     if (csvOut != null) {
                         csvOut.println(t + ",KNOB," + (pressed ? 1 : 0) + ",0,0,0,"
                             + origX + "," + origY + "," + g.x() + "," + g.y()
-                            + "," + (g.x() - origX) + "," + (g.y() - origY) + ","
-                            + g.magnetWidth() + "," + g.magnetHeight());
+                            + "," + (g.x() - origX) + "," + (g.y() - origY) + ",0,0");
                     }
                 } else if ("CLICK".equals(kind)) {
                     s.origClicks++;
@@ -240,32 +225,29 @@ public final class PadTraceReplay {
                     PadTrace.touch(nowRef[0], count, x, y, sx, sy, pair);
                 }
             });
-            PadTrace.init(1000L, 1024, 480, 1024, false, true, true);
-            int[] tgts = new int[]{ 600, 240, 44, 44 };
-            g.setDynamicTargets(tgts, 1);
-            PadTrace.targets(1010L, tgts, 1);
+            PadTrace.init(1000L, 1024, 480, 1024, false, false, true);
 
-            // 1-finger stroke moving cursor into CV target (600, 240) then knob push click.
+            // 1-finger stroke then knob push click.
             long t = 1020L;
             int px = 512, py = 512;
             nowRef[0] = t;
             g.sample(1, px, py, 0, 0, false, t);
-            PadTrace.pad(t, 0, 1, 1, px, py, 0, 0, false, false, true, g.x(), g.y(), g.magnetWidth(), g.magnetHeight(), true);
+            PadTrace.pad(t, 0, 1, 1, px, py, 0, 0, false, false, true, g.x(), g.y(), 0, 0, true);
             for (int step = 1; step <= 10; step++) {
                 t += 16L; nowRef[0] = t;
                 px = 512 + step * 18;
                 g.sample(1, px, py, 0, 0, false, t);
-                PadTrace.pad(t, 1, 2, 1, px, py, 0, 0, false, false, true, g.x(), g.y(), g.magnetWidth(), g.magnetHeight(), true);
+                PadTrace.pad(t, 1, 2, 1, px, py, 0, 0, false, false, true, g.x(), g.y(), 0, 0, true);
             }
             t += 16L; nowRef[0] = t;
             g.knobDown(t);
-            PadTrace.knob(t, true, true, g.x(), g.y(), g.magnetWidth(), g.magnetHeight());
+            PadTrace.knob(t, true, true, g.x(), g.y(), 0, 0);
             t += 50L; nowRef[0] = t;
             g.knobUp(t);
-            PadTrace.knob(t, false, true, g.x(), g.y(), g.magnetWidth(), g.magnetHeight());
+            PadTrace.knob(t, false, true, g.x(), g.y(), 0, 0);
             t += 20L; nowRef[0] = t;
             g.sample(0, px, py, 0, 0, false, t);
-            PadTrace.pad(t, 2, 3, 0, px, py, 0, 0, false, false, true, g.x(), g.y(), g.magnetWidth(), g.magnetHeight(), true);
+            PadTrace.pad(t, 2, 3, 0, px, py, 0, 0, false, false, true, g.x(), g.y(), 0, 0, true);
 
             // 2-finger swipe.
             t = 1900L; nowRef[0] = t;
@@ -289,11 +271,9 @@ public final class PadTraceReplay {
                 throw new AssertionError("expected exact replay cursor match, maxDelta=" + s.maxCursorDeltaPx);
             if (s.origTouches < 4 || s.origTouches != s.replayTouches)
                 throw new AssertionError("touch mismatch orig=" + s.origTouches + " replay=" + s.replayTouches);
-            if (s.magnetSamples == 0)
-                throw new AssertionError("expected CV magnet capture samples > 0");
             System.out.println("PadTraceReplay self-test: PASS (22 PAD, exact 0-diff replay of "
                 + s.replayTouches + " touches incl. knob click at " + lastTouchPos[0] + "," + lastTouchPos[1]
-                + ", magnetSamples=" + s.magnetSamples + ", maxDeltaPx=" + s.maxCursorDeltaPx + ")");
+                + ", maxDeltaPx=" + s.maxCursorDeltaPx + ")");
         } finally {
             PadTrace.close();
             tmp.delete();

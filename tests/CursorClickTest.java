@@ -80,9 +80,10 @@ public class CursorClickTest {
         CursorPad.stockInput(dsi);
         if (fVis.getBoolean(pad)) throw new AssertionError("stockInput did not immediately hide cursor");
 
-        /* No Java-drawn fallback: without a composited native overlay (EVT_CURSOR_READY never
-         * arrived here) Cursor mode must hand every pad event to the stock DPAD path, post no
-         * CarPlay touch, and never claim a visible cursor. */
+        /* Touchpad Mode = Cursor: DPAD is strictly OFF with NO fallback even when the native
+         * overlay is not ready (EVT_CURSOR_READY never arrived here) — pad events are swallowed,
+         * no CarPlay touch is posted, and cursor is never claimed visible.
+         * Touchpad Mode = D-pad: pad events reach the stock DPAD path normally. */
         final int[] stock = new int[3];
         VirtualButtonModelGUI model = mock(VirtualButtonModelGUI.class, (p, m, a) -> {
             if (m.getName().equals("getID"))
@@ -99,18 +100,27 @@ public class CursorClickTest {
         int[] modes = { CarPlaySettingsUi.TOUCHPAD_MODE_CURSOR, CarPlaySettingsUi.TOUCHPAD_MODE_DPAD };
         for (int i = 0; i < modes.length; i++) {
             fMode.setInt(null, modes[i]);
-            if (CarPlaySettingsUi.isTouchpadCursorMode() != (i == 0)) throw new AssertionError("mode getter");
+            boolean isCursor = (i == 0);
+            if (CarPlaySettingsUi.isTouchpadCursorMode() != isCursor) throw new AssertionError("mode getter");
             int before = contacts.size();
             stock[0] = stock[1] = stock[2] = 0;
             CursorPad.touchPadPressed(model, 500, 500, 0, padEvent(
                 de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED));
             CursorPad.touchPadPositionMoved(model, 500, 500, 520, 510, 0, padEvent(
                 de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS));
+            CursorPad.touchPadPositionMoved(model, 500, 500, 525, 512, 0, padEvent(
+                de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_REL));
             CursorPad.touchPadReleased(model, 520, 510, 0, padEvent(
                 de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED));
-            if (stock[0] != 1 || stock[1] != 1 || stock[2] != 1)
-                throw new AssertionError("pad gesture did not reach the stock DPAD path in mode " + modes[i]
-                    + ": " + Arrays.toString(stock));
+            if (isCursor) {
+                if (stock[0] != 0 || stock[1] != 0 || stock[2] != 0)
+                    throw new AssertionError("Cursor mode fell back to stock DPAD path: "
+                        + Arrays.toString(stock));
+            } else {
+                if (stock[0] != 1 || stock[1] != 2 || stock[2] != 1)
+                    throw new AssertionError("D-pad mode did not reach the stock DPAD path: "
+                        + Arrays.toString(stock));
+            }
             if (contacts.size() != before) throw new AssertionError("CarPlay touch posted without a cursor");
             if (fVis.getBoolean(pad)) throw new AssertionError("cursor claimed visible without native overlay");
             /* A stale visible flag must not let the knob click at an invisible cursor. */
@@ -133,6 +143,6 @@ public class CursorClickTest {
         fCur.set(null, null);
 
         System.out.println("CursorClickTest PASS (DSI press, scheduled release, rapid retap, knobKey gate, instant stockInput hide, "
-            + "DPAD hand-off without native cursor, Cursor/D-pad mode, no EAL ring)");
+            + "no DPAD fallback in Cursor mode, D-pad mode stock path, no EAL ring)");
     }
 }

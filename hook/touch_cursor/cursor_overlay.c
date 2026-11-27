@@ -16,7 +16,6 @@
  *   over ~140 ms while hue transitions smoothly to the next Siri palette color.
  * - Knob press / drag: crisp 8% compression, brighter rim, subtle frosted-white
  *   Liquid Glass hold fill (distinct tactile click/drag feedback, zero rainbow noise).
- * - Morphed (magnetized button): matching dual-tone white + charcoal keyline frame.
  *
  * Byte order verified against MU1316 display_check.c / display_check.py:
  * SCREEN_FORMAT_RGBA8888 little-endian uint32 = (A<<24) | (B<<16) | (G<<8) | R.
@@ -24,7 +23,6 @@
  * Copyright (c) 2026 LuKa (@LuKa_dev)
  */
 #include "cursor_overlay.h"
-#include "cursor_magnet.h"
 #include "../framework/bus.h"
 #include "../framework/bus_protocol.h"
 #include "../framework/logging.h"
@@ -128,16 +126,6 @@ static inline float smoothstep_inv(float edge0, float inv_span, float x) {
 static inline float glow_curve(float d, float inv_w2) {
     float q = 1.0f / (1.0f + d * d * inv_w2);
     return q * q;
-}
-
-static inline float sd_round_box(float px, float py, float bx, float by, float r) {
-    float qx = fabsf(px) - (bx - r);
-    float qy = fabsf(py) - (by - r);
-    float ox = qx > 0.0f ? qx : 0.0f;
-    float oy = qy > 0.0f ? qy : 0.0f;
-    float outside = (ox > 0.0f && oy > 0.0f) ? sqrtf(ox * ox + oy * oy) : (ox + oy);
-    float inside = minf(maxf(qx, qy), 0.0f);
-    return outside + inside - r;
 }
 
 /* Convert internally premultiplied composited channels (r,g,b <= a) to straight
@@ -555,52 +543,6 @@ static inline uint32_t render_ring_pixel_scalar(float dx, float dy, float dy2,
     return pack_straight_rgba(out_r, out_g, out_b, out_a);
 }
 
-/* Dual-tone white + tight charcoal keyline rounded-rect highlight for magnetized buttons. */
-static void render_morphed_rgba(uint8_t *buf, int stride_bytes, int canvas_w, int canvas_h,
-                                const cursor_state_t *st) {
-    const bool pressed = (st->flags & CURSOR_FLAG_PRESSED) != 0;
-    float w = (float)st->morph_w;
-    float h = (float)st->morph_h;
-    if (w > (float)(canvas_w - 16)) w = (float)(canvas_w - 16);
-    if (h > (float)(canvas_h - 16)) h = (float)(canvas_h - 16);
-    if (pressed) { w *= 0.94f; h *= 0.94f; }
-    const float bx = w * 0.5f, by = h * 0.5f;
-    const float cr = minf(16.0f, minf(bx, by) * 0.55f);
-    const float cx = (float)canvas_w * 0.5f, cy = (float)canvas_h * 0.5f;
-    const float fill_alpha = pressed ? 0.24f : 0.14f;
-    const float rim_alpha  = pressed ? 0.99f : 0.96f;
-
-    int x0 = (int)floorf(cx - bx - 4.5f); if (x0 < 0) x0 = 0;
-    int x1 = (int)ceilf(cx + bx + 4.5f);  if (x1 >= canvas_w) x1 = canvas_w - 1;
-    int y0 = (int)floorf(cy - by - 4.5f); if (y0 < 0) y0 = 0;
-    int y1 = (int)ceilf(cy + by + 4.5f);  if (y1 >= canvas_h) y1 = canvas_h - 1;
-
-    if (y0 > 0) memset(buf, 0, (size_t)stride_bytes * (size_t)y0);
-    if (y1 + 1 < canvas_h) {
-        memset(buf + (size_t)(y1 + 1) * (size_t)stride_bytes, 0,
-               (size_t)stride_bytes * (size_t)(canvas_h - 1 - y1));
-    }
-    for (int py = y0; py <= y1; py++) {
-        uint32_t *row = (uint32_t *)(buf + (size_t)py * (size_t)stride_bytes);
-        if (x0 > 0) memset(row, 0, (size_t)x0 * 4u);
-        if (x1 + 1 < canvas_w) memset(row + x1 + 1, 0, (size_t)(canvas_w - 1 - x1) * 4u);
-        float dy = ((float)py + 0.5f) - cy;
-        for (int px = x0; px <= x1; px++) {
-            float dx = ((float)px + 0.5f) - cx;
-            float d = sd_round_box(dx, dy, bx, by, cr);
-            float inside = 1.0f - smoothstep_inv(-0.75f, INV_AA_EDGE, d);
-            float fa = inside * fill_alpha;
-            float ra = inside * smoothstep_inv(-2.5f - 0.75f, INV_AA_EDGE, d) * rim_alpha;
-            float head_a = maxf(fa, ra);
-            /* Tight charcoal outer keyline matching the idle white ring */
-            float key = smoothstep_inv(-0.2f, INV_KEY_EDGE, d)
-                      * (1.0f - smoothstep_inv(1.35f, INV_KEY_EDGE, d)) * 0.62f;
-            float out_a = head_a + key * (1.0f - head_a);
-            row[px] = (out_a > 0.002f) ? pack_straight_rgba(head_a, head_a, head_a, out_a) : 0u;
-        }
-    }
-}
-
 void cursor_overlay_render_rgba_anim(uint8_t *buf, int stride_bytes,
                                      int canvas_w, int canvas_h,
                                      const cursor_state_t *st,
@@ -608,14 +550,7 @@ void cursor_overlay_render_rgba_anim(uint8_t *buf, int stride_bytes,
     if (!buf || stride_bytes < canvas_w * 4 || canvas_w <= 0 || canvas_h <= 0 || !st) return;
 
     const bool pressed = (st->flags & CURSOR_FLAG_PRESSED) != 0;
-    const bool morphed = (st->flags & CURSOR_FLAG_MORPHED) != 0
-                         && st->morph_w >= 32 && st->morph_h >= 32;
     const float phase = anim ? anim->phase : 0.0f;
-
-    if (morphed) {
-        render_morphed_rgba(buf, stride_bytes, canvas_w, canvas_h, st);
-        return;
-    }
 
     const float bloom      = (anim && !pressed) ? clampf(anim->bloom, 0.0f, 1.0f) : 0.0f;
     const float turn_bloom = (anim && !pressed) ? clampf(anim->turn_bloom, 0.0f, 1.0f) : 0.0f;
@@ -813,11 +748,8 @@ static uint64_t now_ms(void) {
 
 static bool shape_differs(const cursor_state_t *a, const cursor_state_t *b, bool valid) {
     if (!valid) return true;
-    const uint8_t mask = CURSOR_FLAG_PRESSED | CURSOR_FLAG_MOVING | CURSOR_FLAG_MORPHED;
-    if ((a->flags & mask) != (b->flags & mask)) return true;
-    if ((a->flags & CURSOR_FLAG_MORPHED) && (a->morph_w != b->morph_w || a->morph_h != b->morph_h))
-        return true;
-    return false;
+    const uint8_t mask = CURSOR_FLAG_PRESSED | CURSOR_FLAG_MOVING;
+    return (a->flags & mask) != (b->flags & mask);
 }
 
 static void publish_ready(bool is_ready) {
@@ -923,16 +855,10 @@ static bool open_managed_window(void) {
     if (g_scr.manage_window(g_win, CURSOR_MANAGE_GROUP) != 0) goto fail;
     if (g_scr.create_window_buffers(g_win, 2) != 0) goto fail;
     g_win_visible = true;
-#ifndef CURSOR_OVERLAY_TESTING
-    cursor_magnet_ignore_window(g_win);
-#endif
     (void)g_scr.flush_context(g_ctx, 0);
     return true;
 
 fail:
-#ifndef CURSOR_OVERLAY_TESTING
-    cursor_magnet_ignore_window(NULL);
-#endif
     g_win_visible = false;
     g_scr.destroy_window(g_win);
     g_win = NULL;
@@ -1056,9 +982,6 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
                         int *prev_x, int *prev_y,
                         float *disp_x, float *disp_y) {
     bool want_vis = (st->flags & CURSOR_FLAG_VISIBLE) != 0 && st->alpha > 0;
-#ifndef CURSOR_OVERLAY_TESTING
-    if (want_vis != *last_visible) cursor_magnet_set_active(want_vis);
-#endif
     if (!want_vis) {
         if (*last_visible) {
             (void)present_frame(false, 0, 0, 0);
@@ -1131,7 +1054,7 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
     }
 
     float speed = sqrtf((*vel_x) * (*vel_x) + (*vel_y) * (*vel_y));
-    float target_bloom = ((st->flags & (CURSOR_FLAG_PRESSED | CURSOR_FLAG_MORPHED)) != 0)
+    float target_bloom = ((st->flags & CURSOR_FLAG_PRESSED) != 0)
         ? 0.0f
         : smoothstepf(50.0f, 820.0f, speed);
 
@@ -1185,28 +1108,17 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
         cursor_overlay_render_rgba_anim(g_sprite, CURSOR_CANVAS_W * 4,
                                         CURSOR_CANVAS_W, CURSOR_CANVAS_H, st, anim);
         /* Compute tight sprite box to minimize uncached Screen framebuffer blits. */
-        bool is_morph = (st->flags & CURSOR_FLAG_MORPHED) != 0 && st->morph_w >= 32 && st->morph_h >= 32;
-        if (is_morph) {
-            int hw = ((int)st->morph_w / 2) + 8;
-            int hh = ((int)st->morph_h / 2) + 8;
-            int x0 = CURSOR_CANVAS_W / 2 - hw; if (x0 < 0) x0 = 0;
-            int y0 = CURSOR_CANVAS_H / 2 - hh; if (y0 < 0) y0 = 0;
-            int x1 = CURSOR_CANVAS_W / 2 + hw; if (x1 > CURSOR_CANVAS_W) x1 = CURSOR_CANVAS_W;
-            int y1 = CURSOR_CANVAS_H / 2 + hh; if (y1 > CURSOR_CANVAS_H) y1 = CURSOR_CANVAS_H;
-            g_sprite_box.x = x0; g_sprite_box.y = y0; g_sprite_box.w = x1 - x0; g_sprite_box.h = y1 - y0;
-        } else {
-            int rad = (anim->bloom > 0.015f || anim->turn_bloom > 0.015f || anim->wake_env > 0.015f) ? 48 : 28;
-            g_sprite_box.x = CURSOR_CANVAS_W / 2 - rad;
-            g_sprite_box.y = CURSOR_CANVAS_H / 2 - rad;
-            g_sprite_box.w = rad * 2;
-            g_sprite_box.h = rad * 2;
-        }
+        int rad = (anim->bloom > 0.015f || anim->turn_bloom > 0.015f || anim->wake_env > 0.015f) ? 48 : 28;
+        g_sprite_box.x = CURSOR_CANVAS_W / 2 - rad;
+        g_sprite_box.y = CURSOR_CANVAS_H / 2 - rad;
+        g_sprite_box.w = rad * 2;
+        g_sprite_box.h = rad * 2;
         if (log_verbose()) t_r1 = now_us();
         *last = *st;
         *have_last = true;
     }
 
-    /* Smooth 60 Hz visual glide between 25-33 Hz touchpad samples and magnet snaps
+    /* Smooth 60 Hz visual glide between 25-33 Hz touchpad samples
      * (purely visual — presses snap immediately so clicks never lag). */
     bool gliding = false;
     float tgt_x = (float)st->x;
@@ -1222,9 +1134,7 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
             *disp_x = tgt_x;
             *disp_y = tgt_y;
         } else {
-            /* 30/s follow for crisp pointer tracking, 20/s for iPadOS-like magnet flight. */
-            float k = ((st->flags & CURSOR_FLAG_MORPHED) != 0) ? 20.0f : 30.0f;
-            float kd = k * dt;
+            float kd = 30.0f * dt;
             float s = clampf(1.0f - 1.0f / (1.0f + kd + 0.5f * kd * kd), 0.18f, 1.0f);
             *disp_x += ex * s;
             *disp_y += ey * s;
@@ -1292,9 +1202,6 @@ static bool probe_window(bool adopted, bool *recreated) {
         LOG_WARN(LOG_MODULE, "displayable %d %s (manager='%s' errno=%d); rebuilding window",
                  CURSOR_DISPLAYABLE_ID, invalid ? "window invalidated" : "disowned by DisplayManager",
                  mgr, e);
-#ifndef CURSOR_OVERLAY_TESTING
-        cursor_magnet_ignore_window(NULL);
-#endif
         g_win_visible = false;
         g_scr.destroy_window(g_win);
         g_win = NULL;
@@ -1375,9 +1282,6 @@ static void *overlay_thread(void *arg) {
                 last_visible = false;
                 keep_animating = false;
                 fast_probes = CURSOR_ADOPT_FAST_PROBES;
-#ifndef CURSOR_OVERLAY_TESTING
-                cursor_magnet_set_active(false);
-#endif
             }
             if (now_adopted != adopted) {
                 adopted = now_adopted;
@@ -1401,7 +1305,7 @@ static void *overlay_thread(void *arg) {
                 publish_ready(adopted);
             } else if (!adopted && fast_probes == 0) {
                 fast_probes = -1;
-                LOG_WARN(LOG_MODULE, "displayable %d not adopted by DisplayManager yet; touchpad stays on DPAD",
+                LOG_WARN(LOG_MODULE, "displayable %d not adopted by DisplayManager yet",
                          CURSOR_DISPLAYABLE_ID);
             }
         }
@@ -1440,22 +1344,15 @@ static void on_cursor_state(uint16_t type, uint8_t flags,
 
     pthread_mutex_lock(&g_lock);
     if (g_ready) {
-        g_pending.flags   = p[0];
-        g_pending.x       = x;
-        g_pending.y       = y;
-        g_pending.alpha   = p[5];
-        g_pending.morph_w = read_le16(p + 6);
-        g_pending.morph_h = read_le16(p + 8);
+        g_pending.flags = p[0];
+        g_pending.x     = x;
+        g_pending.y     = y;
+        g_pending.alpha = p[5];
         g_pending_gen++;
         g_last_cmd_ms = now_ms();
         pthread_cond_signal(&g_cond);
     }
     pthread_mutex_unlock(&g_lock);
-#ifndef CURSOR_OVERLAY_TESTING
-    if ((p[0] & CURSOR_FLAG_VISIBLE) != 0) {
-        cursor_magnet_set_rhd((p[0] & 0x10u) != 0);
-    }
-#endif
 }
 
 void cursor_overlay_tick(void) {
@@ -1512,7 +1409,7 @@ static void overlay_init(void) {
                  CURSOR_DISPLAYABLE_ID, CURSOR_SCREEN_W, CURSOR_SCREEN_H, CURSOR_DISPLAY_ID,
                  g_display ? "" : " not enumerated, using default");
     } else {
-        LOG_WARN(LOG_MODULE, "native QNX Screen cursor unavailable; touchpad stays on DPAD");
+        LOG_WARN(LOG_MODULE, "native QNX Screen cursor unavailable");
     }
     /* Not ready until the DisplayManager adopts the window (overlay thread). */
     publish_ready(false);
@@ -1534,9 +1431,6 @@ static void overlay_shutdown(void) {
 
     pthread_mutex_lock(&g_lock);
     g_thread_created = false;
-#ifndef CURSOR_OVERLAY_TESTING
-    cursor_magnet_ignore_window(NULL);
-#endif
     g_win_visible = false;
     if (g_win) { g_scr.destroy_window(g_win); g_win = NULL; }
     if (g_ctx) { g_scr.destroy_context(g_ctx); g_ctx = NULL; }

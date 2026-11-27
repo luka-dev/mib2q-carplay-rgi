@@ -70,7 +70,7 @@ carplay_build_hook() {
   local CURSOR_SRC=""
   if [ "${TOUCH_CURSOR_BUILD:-0}" = 1 ]; then
       CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_TOUCH_CURSOR=1 -I/src/toolchain/qnx65-abi/include"
-      CURSOR_SRC="touch_cursor/pinch.c touch_cursor/cursor_overlay.c touch_cursor/cursor_magnet.c"
+      CURSOR_SRC="touch_cursor/pinch.c touch_cursor/cursor_overlay.c"
   fi
   [ "$HTTP210_LAB" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_HTTP210_LAB=1"
   [ "$WIRELESS_ALT_QEMU" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_WIRELESS_ALT_QEMU=1"
@@ -251,11 +251,6 @@ carplay_build_hook() {
         grep -vE "^(RTPJitterBuffer(Init|Read|Free|Reset|PutBusyNode)|mhi2q_wireless_iap2_receive|mhi2q_wireless_iap2_outgoing|mhi2q_wireless_iap2_nmea|HTTPServerCreate|HTTPMessageReadMessage|SocketWriteData|carplay_wireless_copy_pairing_identity|carplay_wireless_receiver_ready|carplay_wireless_receiver_control|AirPlayGetFeatures|TXTRecordSetValue|HTTPServerSetDispatchQueue|HTTPClientCreateWithSocket|AirPlayReceiverSessionScreen_SetSecurityInfo|AirPlayReceiverSessionScreen_ProcessFrames|SocketRecvFrom|sendto|close|kill|bind|CFObjectSetPropertyCString|_ZnwjRKSt9nothrow_t|_ZdlPv|AirPlayReceiverServerCreate|AirPlayReceiverServerSetDelegate|DNSServiceRegister)$" \
             /tmp/hook_exports_expected > /tmp/hook_exports_expected_nowireless
         mv /tmp/hook_exports_expected_nowireless /tmp/hook_exports_expected
-    fi
-    if [ "$TOUCH_CURSOR_BUILD" = "0" ]; then
-        grep -v "^screen_post_window$" \
-            /tmp/hook_exports_expected > /tmp/hook_exports_expected_nocursor
-        mv /tmp/hook_exports_expected_nocursor /tmp/hook_exports_expected
     fi
     $NM -D --defined-only $SO | awk "NF >= 3 { print \$3 }" | sort \
         > /tmp/hook_exports_actual

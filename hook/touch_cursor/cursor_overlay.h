@@ -9,11 +9,10 @@
 #define CURSOR_FLAG_VISIBLE  0x01u
 #define CURSOR_FLAG_PRESSED  0x02u
 #define CURSOR_FLAG_MOVING   0x04u
-#define CURSOR_FLAG_MORPHED  0x08u
 
-/* Overlay sprite canvas dimensions (covers Siri chromatic trail + morphed UI pills). */
-#define CURSOR_CANVAS_W      224
-#define CURSOR_CANVAS_H      144
+/* Overlay sprite canvas dimensions (covers Siri chromatic trail + wake strands). */
+#define CURSOR_CANVAS_W      128
+#define CURSOR_CANVAS_H      128
 
 /* Central MMI screen and the DisplayManager displayable the cursor is composited as.
  * Must match dc[78] = {16, 97, 59} in DisplayManagerMIB2High.defineContexts(). */
@@ -26,8 +25,6 @@ typedef struct {
     uint16_t x;
     uint16_t y;
     uint8_t  alpha;
-    uint16_t morph_w;
-    uint16_t morph_h;
 } cursor_state_t;
 
 /* Apple-grade hollow circular Siri ring animation parameters:

@@ -277,12 +277,13 @@ public final class PadGesturesTest implements PadGestures.Output {
         check(previous == 0 && !pad.knobHeld(), "stuck contact after fuzz");
     }
 
-    static void testMagnetism(boolean right) {
+    static void testNoSnapping(boolean right) {
         PadGesturesTest t = new PadGesturesTest();
         PadGestures p = new PadGestures(1024, 480, 1024, right, t);
-        /* Move smoothly toward Dock Icon 1 (LHD cx=52, RHD cx=971, cy=166). */
+        /* Move smoothly into the former Dock region (LHD x=52, RHD x=971, y=166):
+         * pointer must stay strictly 1:1 with zero snapping or offset! */
         int dir = right ? 1 : -1;
-        int dockX = right ? 1023 - 52 : 52;
+        int targetX = right ? 1023 - 60 : 60;
         long now = 0;
         for (int stroke = 0; stroke < 4; stroke++) {
             int curPx = right ? 200 : 824;
@@ -292,8 +293,8 @@ public final class PadGesturesTest implements PadGestures.Output {
             curPx += dir * 15;
             p.sample(1, curPx, curPy, 0, 0, false, now); /* exit deadzone */
             for (int step = 0; step < 30; step++) {
-                int remX = dockX - p.rawX();
-                int remY = 166 - p.rawY();
+                int remX = targetX - p.rawX();
+                int remY = 175 - p.rawY();
                 if (Math.abs(remX) <= 10 && Math.abs(remY) <= 10) break;
                 int stepX = Math.max(-24, Math.min(24, remX));
                 int stepY = Math.max(-16, Math.min(16, remY));
@@ -301,72 +302,26 @@ public final class PadGesturesTest implements PadGestures.Output {
                 curPy = Math.max(0, Math.min(1023, curPy + stepY));
                 now += 80;
                 p.sample(1, curPx, curPy, 0, 0, false, now);
+                check(p.x() == p.rawX() && p.y() == p.rawY(), "pointer diverged from raw 1:1 coordinates");
             }
             now += 40;
             p.sample(0, curPx, curPy, 0, 0, false, now);
             now += 40;
-            if (Math.abs(dockX - p.rawX()) <= 16 && Math.abs(166 - p.rawY()) <= 16) break;
+            if (Math.abs(targetX - p.rawX()) <= 16 && Math.abs(175 - p.rawY()) <= 16) break;
         }
-        check(p.magnetActive() && p.magnetWidth() >= 58, "dock magnet did not capture (right=" + right + ")");
-        /* Highlight stays centered squarely on Dock icon (+/-4 px parallax). */
-        check(Math.abs(p.x() - dockX) <= 4 && Math.abs(p.y() - 166) <= 4,
-            "dock highlight not centered: (" + p.x() + "," + p.y() + ") vs (" + dockX + ",166)");
-
-        /* Physical knob click lands on EXACT dead-center (dockX, 166)! */
-        check(p.knobDown(now) && p.knobUp(), "dock knob click");
-        check(t.events.get(0)[1] == dockX && t.events.get(0)[2] == 166,
-            "knob click did not hit exact target center: " + t.events.get(0)[1] + "," + t.events.get(0)[2]);
-
-        /* Tier 2 Capture Magnetism: centered highlight, leaf wins over container,
-         * hysteresis retention, clean exit, and neighbour hop! */
-        PadGesturesTest t2 = new PadGesturesTest();
-        PadGestures p2 = new PadGestures(1024, 480, 1024, false, t2);
-        check(p2.isCvMagnetEnabled(), "Tier 2 CV magnetism must be ON by default");
-        /* Overlapping container (520,240 160x100) + leaf button (524,246 40x24): leaf MUST win! */
-        p2.setDynamicTargets(new int[]{520, 240, 160, 100, 524, 246, 40, 24}, 2);
-        check(p2.magnetActive(), "Tier 2 dynamic target did not capture");
-        check(p2.magnetWidth() == 86 && p2.magnetHeight() == 54, "leaf target did not win over container");
-        check(Math.abs(p2.x() - 524) <= 4 && Math.abs(p2.y() - 246) <= 4,
-            "Tier 2 highlight not centered on button: (" + p2.x() + "," + p2.y() + ")");
-        /* Click hits exact leaf center (524, 246)! */
-        check(p2.knobDown(100) && p2.knobUp(), "Tier 2 knob click");
-        check(t2.events.get(0)[1] == 524 && t2.events.get(0)[2] == 246, "Tier 2 click missed exact center");
-
-        /* Strictly inside-only: target outside cursor (cx=560, hw=40 -> left edge 520 > 512) must NOT capture. */
-        PadGesturesTest t3 = new PadGesturesTest();
-        PadGestures p3 = new PadGestures(1024, 480, 1024, false, t3);
-        p3.setDynamicTargets(new int[]{560, 240, 40, 24}, 1);
-        check(!p3.magnetActive(), "Tier 2 captured from outside target bounds");
-
-        /* Hysteresis + bounded pad-travel escape on wide buttons (Search pill hw=160 never traps!). */
-        PadGesturesTest t4 = new PadGesturesTest();
-        PadGestures p4 = new PadGestures(1024, 480, 1024, false, t4);
-        p4.setDynamicTargets(new int[]{512, 240, 160, 32}, 1);
-        check(p4.magnetActive(), "captured on wide Search pill");
-        p4.sample(1, 500, 500, 0, 0, false, 100);
-        p4.sample(1, 480, 500, 0, 0, false, 180); /* exit deadzone slowly */
-        long tm = 180;
-        int cur = 480;
-        /* Slow careful move of 190 u (~8.3 mm) MUST release wide pill cleanly AND NOT re-capture it! */
-        for (int i = 0; i < 19 && p4.magnetActive(); i++) {
-            cur -= 10; tm += 80;
-            p4.sample(1, cur, 500, 0, 0, false, tm);
-        }
-        check(!p4.magnetActive(), "wide target trapped slow user beyond ~8mm escape budget");
-        /* Continuing to move slightly while still inside the escaped wide pill must NOT re-capture it! */
-        cur -= 10; tm += 80;
-        p4.sample(1, cur, 500, 0, 0, false, tm);
-        check(!p4.magnetActive(), "escaped wide target re-captured immediately");
-
-        /* Disabling Tier 2 immediately clears dynamic targets & capture. */
-        p2.setCvMagnetEnabled(false);
-        check(!p2.magnetActive(), "disabling Tier 2 left stale capture");
+        int clickX = p.x(), clickY = p.y();
+        check(clickX == p.rawX() && clickY == p.rawY(), "pointer snapped on lift");
+        /* Physical knob click lands on the exact pointer coordinates (no snapping)! */
+        check(p.knobDown(now) && p.knobUp(), "knob click in dock region");
+        check(t.events.get(0)[1] == clickX && t.events.get(0)[2] == clickY,
+            "knob click snapped away from raw pointer: " + t.events.get(0)[1] + "," + t.events.get(0)[2]
+            + " vs " + clickX + "," + clickY);
     }
 
     public static void main(String[] args) {
         new PadGesturesTest().test();
-        testMagnetism(false);
-        testMagnetism(true);
-        System.out.println("PadGesturesTest PASS (wake-only tap, click-lock+65ms rewind, constant linear 1:1, zero coasting, rim clamp, softTimeout, non-sticky capture magnet, dir-aware 2f swipe+settle, 30000 fuzz)");
+        testNoSnapping(false);
+        testNoSnapping(true);
+        System.out.println("PadGesturesTest PASS (wake-only tap, click-lock+65ms rewind, constant linear 1:1, zero snapping, zero coasting, rim clamp, softTimeout, dir-aware 2f swipe+settle, 30000 fuzz)");
     }
 }

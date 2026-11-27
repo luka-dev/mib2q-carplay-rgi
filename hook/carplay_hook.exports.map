@@ -60,7 +60,6 @@
         snd_pcm_plugin_setup;
         snd_pcm_plugin_write;
         snd_pcm_write_internal;
-        screen_post_window;
     local:
         *;
 };

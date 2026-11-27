@@ -88,8 +88,7 @@
                                         /* -1 unknown) from PowerUpdate 0xAE01 */
 #define EVT_PINCH_READY         0x0042  /* sticky binary [u32 BE token]        */
 #define EVT_CURSOR_READY        0x0043  /* sticky binary [u8 0=off 1=ready]    */
-#define EVT_CURSOR_TARGETS      0x0044  /* binary [u8 count][u8 rsvd] +        */
-                                        /* count * [u16 LE cx,cy,hw,hh]        */
+/* 0x0044 reserved (formerly EVT_CURSOR_TARGETS).                              */
 #define EVT_TEL_CALLS           0x0045  /* sticky text: c.n / c.<i>.id|num|    */
                                         /* name|st|dir (iAP2 0x4155 calls)     */
 
@@ -139,10 +138,8 @@
                                         /* [u8 layout 0=left 1=center 2=right] */
 #define CMD_PINCH_INPUT         0x011C  /* binary [u32 BE tok][u8 op][4*u16 LE] */
 #define CMD_CURSOR_STATE        0x011D  /* binary [u8 flags][u16 LE x][u16 LE y] */
-                                        /* [u8 alpha][u16 LE mw][u16 LE mh] = 10 B */
-#define CMD_CURSOR_MAGNET       0x011E  /* binary [u8 enable 0=off 1=on], MMI    */
-                                        /* CarPlay settings "Cursor Snapping"    */
-                                        /* (boot value via /tmp/carplay_settings) */
+                                        /* [u8 alpha][4B rsvd=0] = 10 B          */
+/* 0x011E reserved (formerly CMD_CURSOR_MAGNET).                                */
 /* NOTE: dispatchable inbound types must be < MAX_TYPES in bus.c (grown to      */
 /* cover this 0x11x block).                                                     */
 

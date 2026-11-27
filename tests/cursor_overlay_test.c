@@ -213,7 +213,7 @@ int main(void) {
     assert(img != NULL);
 
     /* 1. Stationary dual-tone hollow white ring + tight charcoal outer keyline. */
-    cursor_state_t st = { CURSOR_FLAG_VISIBLE, 512, 240, 255, 0, 0 };
+    cursor_state_t st = { CURSOR_FLAG_VISIBLE, 512, 240, 255 };
     cursor_overlay_render_rgba(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st);
     assert(px_at(img, 0, 0) == 0u);
     /* Hollow center (zero UI occlusion!) */
@@ -267,19 +267,12 @@ int main(void) {
     assert(lead_px > 120 && trail_px == 0);
 
     /* 4. Knob press: tactile 8% compression + subtle frosted Liquid Glass hold fill (no rainbow). */
-    cursor_state_t press_st = { CURSOR_FLAG_VISIBLE | CURSOR_FLAG_PRESSED, 512, 240, 255, 0, 0 };
+    cursor_state_t press_st = { CURSOR_FLAG_VISIBLE | CURSOR_FLAG_PRESSED, 512, 240, 255 };
     cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &press_st, &wake_anim);
     assert_premul(img);
     uint32_t hold_c = px_at(img, CURSOR_CANVAS_W / 2, CURSOR_CANVAS_H / 2);
     assert((hold_c >> 24) > 40u && (hold_c >> 24) < 90u); /* subtle frosted fill */
     assert(abs((int)(hold_c & 0xFFu) - (int)((hold_c >> 8) & 0xFFu)) <= 2); /* neutral white */
-
-    /* 3. Morphed rounded-rect check. */
-    cursor_state_t morph = { CURSOR_FLAG_VISIBLE | CURSOR_FLAG_MORPHED, 512, 240, 255, 90, 56 };
-    cursor_overlay_render_rgba(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &morph);
-    assert_premul(img);
-    assert((px_at(img, CURSOR_CANVAS_W / 2 + 44, CURSOR_CANVAS_H / 2) >> 24) > 180u);
-    assert(px_at(img, CURSOR_CANVAS_W / 2 + 65, CURSOR_CANVAS_H / 2) == 0u);
     free(img);
 
     /* 4. Full threaded lifecycle against the DisplayManager managed-window contract. */
@@ -380,9 +373,9 @@ int main(void) {
     uint32_t half = front_px(500 + 20, 240) >> 24;
     assert(full > 220u && half > full / 2u - 6u && half < full / 2u + 6u);
 
-    /* 4g. Shape change (pressed + morphed) posts immediately. */
+    /* 4g. Shape change (pressed) posts immediately. */
     p0 = mock.post_count;
-    send_cmd(CURSOR_FLAG_VISIBLE | CURSOR_FLAG_PRESSED | CURSOR_FLAG_MORPHED, 500, 240, 255, 62, 62);
+    send_cmd(CURSOR_FLAG_VISIBLE | CURSOR_FLAG_PRESSED, 500, 240, 255, 0, 0);
     wait_posts(p0 + 1);
 
     /* 4h. Hide = one transparent frame + VISIBLE=0 (restores stock popup blending). */

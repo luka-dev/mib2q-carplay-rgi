@@ -73,7 +73,7 @@ public final class CarPlaySettingsUi {
     /* 1007 is reserved for rgi_vc (see the header).  Sound -> "Sound processing": the amplifier takes the command and forgets
      * it over a power cycle, and the stock tone app keeps no copy, so the choice lives here. */
     private static final int KEY_SOUND_PROCESSING = 1008;
-    private static final int KEY_CURSOR_MAGNET    = 1009;
+    /* 1009 reserved (formerly cursor_magnet). */
     private static final int KEY_WIRELESS_CARPLAY = 1010;
     private static final int KEY_USB_CARPLAY      = 1011;
     private static final int KEY_CONSOLE_KEYS     = 1013;
@@ -111,10 +111,6 @@ public final class CarPlaySettingsUi {
     public static final int RGI_FAR_STRAIGHT = 1;
     public static final int RGI_FAR_DEFAULT = RGI_FAR_NEXT;
 
-    public static final int CURSOR_MAGNET_OFF = 0;
-    public static final int CURSOR_MAGNET_ON = 1;
-    public static final int CURSOR_MAGNET_DEFAULT = CURSOR_MAGNET_ON;
-
     public static final int WIRELESS_CARPLAY_DEFAULT = 1;
     public static final int USB_CARPLAY_DEFAULT      = 1;
 
@@ -136,7 +132,7 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_ALT_LAYOUT       = 2500504;     // module 25, index 504
     public static final int MODEL_RGI_ENABLED      = 2500505;     // module 25, index 505
     public static final int MODEL_RGI_FAR          = 2500506;     // module 25, index 506
-    public static final int MODEL_CURSOR_MAGNET    = 2500507;     // module 25, index 507
+    /* 2500507 reserved (formerly cursor_magnet). */
     public static final int MODEL_WIRELESS_CARPLAY = 2500508;     // module 25, index 508
     public static final int MODEL_USB_CARPLAY      = 2500509;     // module 25, index 509
     public static final int MODEL_CONSOLE_KEYS     = 2500511;     // module 25, index 511
@@ -149,7 +145,6 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_ALT_LAYOUT       = MODEL_ALT_LAYOUT % 100000;
     private static final int INDEX_RGI_ENABLED      = MODEL_RGI_ENABLED % 100000;
     private static final int INDEX_RGI_FAR          = MODEL_RGI_FAR % 100000;
-    private static final int INDEX_CURSOR_MAGNET    = MODEL_CURSOR_MAGNET % 100000;
     private static final int INDEX_WIRELESS_CARPLAY = MODEL_WIRELESS_CARPLAY % 100000;
     private static final int INDEX_USB_CARPLAY      = MODEL_USB_CARPLAY % 100000;
     private static final int INDEX_CONSOLE_KEYS     = MODEL_CONSOLE_KEYS % 100000;
@@ -168,7 +163,6 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_RGI_ENABLED      = 2509914;
     private static final int INTERNAL_ID_ALT_URL          = 2509915;
     private static final int INTERNAL_ID_RGI_FAR          = 2509916;
-    private static final int INTERNAL_ID_CURSOR_MAGNET    = 2509917;
     private static final int INTERNAL_ID_WIRELESS_CARPLAY = 2509918;
     private static final int INTERNAL_ID_USB_CARPLAY      = 2509919;
     private static final int INTERNAL_ID_CONSOLE_KEYS     = 2509921;
@@ -204,22 +198,20 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_RGI_FAR_NEXT           = 2501522;
     public static final int TEXT_RGI_FAR_STRAIGHT       = 2501523;
     public static final int TEXT_RGI_FAR_HINT           = 2501524;
-    public static final int TEXT_CURSOR_MAGNET          = 2501525;
-    public static final int TEXT_CURSOR_MAGNET_HINT     = 2501526;
-    public static final int TEXT_WIRELESS_CARPLAY       = 2501527;
-    public static final int TEXT_WIRELESS_CARPLAY_HINT  = 2501528;
-    public static final int TEXT_USB_CARPLAY            = 2501529;
-    public static final int TEXT_USB_CARPLAY_HINT       = 2501530;
-    public static final int TEXT_CONSOLE_KEYS           = 2501531;
-    public static final int TEXT_CONSOLE_KEYS_HINT      = 2501532;
-    public static final int TEXT_TOUCHPAD_MODE          = 2501533;
-    public static final int TEXT_TOUCHPAD_MODE_CURSOR   = 2501534;
-    public static final int TEXT_TOUCHPAD_MODE_DPAD     = 2501535;
-    public static final int TEXT_TOUCHPAD_MODE_HINT     = 2501536;
-    public static final int TEXT_SECTION_CONNECTION     = 2501537;
-    public static final int TEXT_SECTION_AUDIO          = 2501538;
-    public static final int TEXT_SECTION_CLUSTER        = 2501539;
-    public static final int TEXT_SECTION_CONTROLS       = 2501540;
+    public static final int TEXT_WIRELESS_CARPLAY       = 2501525;
+    public static final int TEXT_WIRELESS_CARPLAY_HINT  = 2501526;
+    public static final int TEXT_USB_CARPLAY            = 2501527;
+    public static final int TEXT_USB_CARPLAY_HINT       = 2501528;
+    public static final int TEXT_CONSOLE_KEYS           = 2501529;
+    public static final int TEXT_CONSOLE_KEYS_HINT      = 2501530;
+    public static final int TEXT_TOUCHPAD_MODE          = 2501531;
+    public static final int TEXT_TOUCHPAD_MODE_CURSOR   = 2501532;
+    public static final int TEXT_TOUCHPAD_MODE_DPAD     = 2501533;
+    public static final int TEXT_TOUCHPAD_MODE_HINT     = 2501534;
+    public static final int TEXT_SECTION_CONNECTION     = 2501535;
+    public static final int TEXT_SECTION_AUDIO          = 2501536;
+    public static final int TEXT_SECTION_CLUSTER        = 2501537;
+    public static final int TEXT_SECTION_CONTROLS       = 2501538;
     private static final int TEXT_LAST                  = TEXT_SECTION_CONTROLS;
 
     private static final String[] FALLBACK_TEXTS = new String[]{
@@ -248,8 +240,6 @@ public final class CarPlaySettingsUi {
         "Always next maneuver",
         "Follow road when far",
         "Show the next turn in advance, or a straight arrow until you get closer",
-        "Cursor Snapping",
-        "Gently snap the touchpad cursor onto CarPlay buttons and icons",
         "Wireless CarPlay",
         "Allow wireless CarPlay connections (first connected phone stays active)",
         "USB CarPlay",
@@ -278,7 +268,6 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel altLayoutModel;
     private static volatile ChoiceModel rgiEnabledModel;
     private static volatile ChoiceModel rgiFarModel;
-    private static volatile ChoiceModel cursorMagnetModel;
     private static volatile ChoiceModel wirelessCarPlayModel;
     private static volatile ChoiceModel usbCarPlayModel;
     private static volatile ChoiceModel consoleKeysModel;
@@ -289,7 +278,6 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController altLayoutMenuItem;
     private static volatile MenuItemController altUrlMenuItem;
     private static volatile MenuItemController rgiFarMenuItem;
-    private static volatile MenuItemController cursorMagnetMenuItem;
 
     private static volatile int pendingSpatial         = SPATIAL_DEFAULT;
     private static volatile int pendingUpmixChoice     = CHOICE_NORMAL;
@@ -298,7 +286,6 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingAltLayout       = ALT_LAYOUT_DEFAULT;
     private static volatile int pendingRgiEnabled      = RGI_ENABLED_DEFAULT;
     private static volatile int pendingRgiFar          = RGI_FAR_DEFAULT;
-    private static volatile int pendingCursorMagnet    = CURSOR_MAGNET_DEFAULT;
     private static volatile int pendingWirelessCarPlay = WIRELESS_CARPLAY_DEFAULT;
     private static volatile int pendingUsbCarPlay      = USB_CARPLAY_DEFAULT;
     private static volatile int pendingConsoleKeys     = CONSOLE_KEYS_DEFAULT;
@@ -311,7 +298,6 @@ public final class CarPlaySettingsUi {
     private static volatile int currentAltLayout       = ALT_LAYOUT_DEFAULT;
     private static volatile int currentRgiEnabled      = RGI_ENABLED_DEFAULT;
     private static volatile int currentRgiFar          = RGI_FAR_DEFAULT;
-    private static volatile int currentCursorMagnet    = CURSOR_MAGNET_DEFAULT;
     private static volatile int currentWirelessCarPlay = WIRELESS_CARPLAY_DEFAULT;
     private static volatile int currentUsbCarPlay      = USB_CARPLAY_DEFAULT;
     private static volatile int currentConsoleKeys     = CONSOLE_KEYS_DEFAULT;
@@ -406,10 +392,6 @@ public final class CarPlaySettingsUi {
         return currentRgiFar == RGI_FAR_STRAIGHT;
     }
 
-    public static boolean isCursorMagnetEnabled() {
-        return currentCursorMagnet == CURSOR_MAGNET_ON;
-    }
-
     public static boolean isWirelessCarPlayEnabled() {
         return currentWirelessCarPlay != 0;
     }
@@ -425,11 +407,6 @@ public final class CarPlaySettingsUi {
     /** True when the MMI touchpad should drive the cursor; false = DPAD focus movement. */
     public static boolean isTouchpadCursorMode() {
         return currentTouchpadMode == TOUCHPAD_MODE_CURSOR;
-    }
-
-    public static boolean sendCursorMagnetToHook() {
-        return CarplayBus.getInstance().sendBinary(
-            CarplayBus.CMD_CURSOR_MAGNET, new byte[]{(byte) currentCursorMagnet});
     }
 
     /** Send active AltScreen enable, URL policy, and card placement to the C hook. */
@@ -455,7 +432,6 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_ENABLED);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR);
                 FlushValuesDict.register(NAMESPACE, KEY_SOUND_PROCESSING);
-                FlushValuesDict.register(NAMESPACE, KEY_CURSOR_MAGNET);
                 FlushValuesDict.register(NAMESPACE, KEY_WIRELESS_CARPLAY);
                 FlushValuesDict.register(NAMESPACE, KEY_USB_CARPLAY);
                 FlushValuesDict.register(NAMESPACE, KEY_CONSOLE_KEYS);
@@ -482,7 +458,6 @@ public final class CarPlaySettingsUi {
             currentAltLayout = readBounded(KEY_ALT_LAYOUT, ALT_LAYOUT_DEFAULT, 0, 2);
             currentRgiEnabled = readBounded(KEY_RGI_ENABLED, RGI_ENABLED_DEFAULT, 0, 1);
             currentRgiFar = readBounded(KEY_RGI_FAR, RGI_FAR_DEFAULT, 0, 1);
-            currentCursorMagnet = readBounded(KEY_CURSOR_MAGNET, CURSOR_MAGNET_DEFAULT, 0, 1);
             currentWirelessCarPlay = readBounded(KEY_WIRELESS_CARPLAY, WIRELESS_CARPLAY_DEFAULT, 0, 1);
             currentUsbCarPlay = readBounded(KEY_USB_CARPLAY, USB_CARPLAY_DEFAULT, 0, 1);
             currentConsoleKeys = readBounded(KEY_CONSOLE_KEYS, CONSOLE_KEYS_DEFAULT, 0, 1);
@@ -494,7 +469,6 @@ public final class CarPlaySettingsUi {
             showAltLayout(currentAltLayout);
             showRgiEnabled(currentRgiEnabled);
             showRgiFar(currentRgiFar);
-            showCursorMagnet(currentCursorMagnet);
             showWirelessCarPlay(currentWirelessCarPlay);
             showUsbCarPlay(currentUsbCarPlay);
             showConsoleKeys(currentConsoleKeys);
@@ -504,8 +478,6 @@ public final class CarPlaySettingsUi {
                 else ConsoleKeyCarPlay.uninstall(fw);
             } catch (Throwable t) { Log.w(TAG, "console keys boot sync: " + t); }
             if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
-                CursorPad.setCvMagnetEnabled(currentCursorMagnet == CURSOR_MAGNET_ON);
-                sendCursorMagnetToHook();
                 CursorPad.touchpadModeChanged();
             }
             syncMenuEnabledStates();
@@ -514,7 +486,6 @@ public final class CarPlaySettingsUi {
                 + "), spatial=" + currentSpatial + ", altscreen=" + currentAltScreen
                 + ", alt_url=" + currentAltUrl + ", alt_layout=" + currentAltLayout
                 + ", rgi=" + currentRgiEnabled + ", rgi_far=" + currentRgiFar
-                + ", cursor_magnet=" + currentCursorMagnet
                 + ", console_keys=" + currentConsoleKeys
                 + ", touchpad_mode=" + (currentTouchpadMode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad"));
         } catch (Throwable t) {
@@ -601,17 +572,6 @@ public final class CarPlaySettingsUi {
         Log.i(TAG, "selected rgi_far " + mode);
     }
 
-    /** The user toggled Cursor Snapping (Tier 2 CV magnetism: 1=On default, 0=Off). */
-    public static void selectCursorMagnet(int enable) {
-        if (enable != CURSOR_MAGNET_OFF && enable != CURSOR_MAGNET_ON) return;
-        currentCursorMagnet = enable;
-        storeKey(KEY_CURSOR_MAGNET, enable);
-        writeSettingsFile();
-        CursorPad.setCvMagnetEnabled(enable == CURSOR_MAGNET_ON);
-        boolean sent = sendCursorMagnetToHook();
-        Log.i(TAG, "selected cursor_magnet " + enable + (sent ? "" : " (bus down)"));
-    }
-
     public static void selectWirelessCarPlay(int enable) {
         int v = enable != 0 ? 1 : 0;
         currentWirelessCarPlay = v;
@@ -662,9 +622,6 @@ public final class CarPlaySettingsUi {
             if (urlItem != null) urlItem.setEnabled(clusterOn && rgiOn);
             MenuItemController farItem = rgiFarMenuItem;
             if (farItem != null) farItem.setEnabled(rgiOn);
-            /* Cursor Snapping only means something while the pad drives the cursor. */
-            MenuItemController magnetItem = cursorMagnetMenuItem;
-            if (magnetItem != null) magnetItem.setEnabled(currentTouchpadMode == TOUCHPAD_MODE_CURSOR);
         } catch (Throwable t) { /* ignore */ }
     }
 
@@ -759,7 +716,6 @@ public final class CarPlaySettingsUi {
     private static void writeSettingsFile() {
         String content = formatSettings(currentSpatial, currentLevel, currentAltScreen,
             currentAltUrl, currentAltLayout, currentRgiEnabled, currentRgiFar)
-            + "cursor_magnet=" + currentCursorMagnet + "\n"
             + "wireless_carplay=" + currentWirelessCarPlay + "\n"
             + "usb_carplay=" + currentUsbCarPlay + "\n"
             + "auto_connect=1\n";
@@ -879,15 +835,6 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
-    public static void showCursorMagnet(int enable) {
-        try {
-            int v = enable != 0 ? 1 : 0;
-            pendingCursorMagnet = v;
-            ChoiceModel m = cursorMagnetModel;
-            if (m != null) m.setValue(v);
-        } catch (Throwable t) { /* UI mirror only */ }
-    }
-
     public static void showWirelessCarPlay(int enable) {
         try {
             int v = enable != 0 ? 1 : 0;
@@ -927,7 +874,7 @@ public final class CarPlaySettingsUi {
     static final class Bank extends ConnectivityModelBank {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
-            MODEL_ALT_LAYOUT, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_CURSOR_MAGNET,
+            MODEL_ALT_LAYOUT, MODEL_RGI_ENABLED, MODEL_RGI_FAR,
             MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY, MODEL_CONSOLE_KEYS,
             MODEL_TOUCHPAD_MODE
         };
@@ -1067,23 +1014,6 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingRgiFar);
                 this.models[i] = m;
                 rgiFarModel = m;
-                return;
-            }
-            if (i == INDEX_CURSOR_MAGNET) {
-                if (this.models[i] != null) return;
-                final ChoiceModel m = new ChoiceModel(MODEL_CURSOR_MAGNET);
-                m.setChoiceListener(new DefaultChoiceListener() {
-                    public void itemSelected(int id, int value, int unused, int terminal) {
-                        try {
-                            int v = value != 0 ? 1 : 0;
-                            m.setValue(v);
-                            selectCursorMagnet(v);
-                        } catch (Throwable t) { /* never into the HMI thread */ }
-                    }
-                });
-                m.setValue(pendingCursorMagnet);
-                this.models[i] = m;
-                cursorMagnetModel = m;
                 return;
             }
             if (i == INDEX_WIRELESS_CARPLAY) {
@@ -1463,12 +1393,6 @@ public final class CarPlaySettingsUi {
                     TEXT_TOUCHPAD_MODE_HINT, INTERNAL_ID_TOUCHPAD_MODE);
                 registerScreenView(screen, MODEL_TOUCHPAD_MODE, touchpadModeItem);
                 menu.addWithPosition(touchpadModeItem, pos++);
-
-                MenuItemController cursorMagnetItem = createCheckboxItem(terminal, MODEL_CURSOR_MAGNET,
-                    TEXT_CURSOR_MAGNET, TEXT_CURSOR_MAGNET_HINT, INTERNAL_ID_CURSOR_MAGNET);
-                registerScreenView(screen, MODEL_CURSOR_MAGNET, cursorMagnetItem);
-                menu.addWithPosition(cursorMagnetItem, pos++);
-                cursorMagnetMenuItem = cursorMagnetItem;
             }
 
             MenuItemController consoleKeysItem = createCheckboxItem(terminal, MODEL_CONSOLE_KEYS,

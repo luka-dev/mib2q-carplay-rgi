@@ -19,21 +19,6 @@ cc -std=c99 -D_DEFAULT_SOURCE -DENABLE_LOGGING=0 -fsanitize=address,undefined \
 cc -std=c99 -D_DEFAULT_SOURCE -DENABLE_LOGGING=0 -fsanitize=address,undefined \
     "$root/tests/cursor_overlay_test.c" -o "$tmp/overlay-test" -lpthread -lm
 "$tmp/overlay-test"
-cc -std=c99 -D_DEFAULT_SOURCE -DENABLE_LOGGING=0 -fsanitize=address,undefined \
-    "$root/tests/cursor_magnet_test.c" -o "$tmp/magnet-test"
-if [ -f "$root/build/mhi2q-lab/proof-frames/interactive/main-before.png" ] && [ -f "$root/build/mhi2q-lab/proof-frames/interactive/main-after-touch.png" ]; then
-    python3 -c "
-from PIL import Image
-for src, dst in [
-    ('$root/build/mhi2q-lab/proof-frames/interactive/main-before.png', '$tmp/home.rgba'),
-    ('$root/build/mhi2q-lab/proof-frames/interactive/main-after-touch.png', '$tmp/maps.rgba'),
-]:
-    open(dst, 'wb').write(Image.open(src).convert('RGBA').resize((128, 60), Image.Resampling.BILINEAR).tobytes())
-"
-    "$tmp/magnet-test" "$tmp/home.rgba" "$tmp/maps.rgba"
-else
-    "$tmp/magnet-test"
-fi
 if [ -n "${MU1316_AIRPLAY:-}" ]; then
     python3 "$root/tests/test_cursor_firmware_hid.py" "$MU1316_AIRPLAY"
 fi
