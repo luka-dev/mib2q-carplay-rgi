@@ -459,111 +459,82 @@ CM_TEXTS = {
         "\u63d0\u524d\u986f\u793a\u4e0b\u4e00\u8f49\u5411\uff0c\u6216\u5728\u63a5\u8fd1\u8def\u53e3\u524d\u986f\u793a\u76f4\u884c\u7bad\u982d",
     ],
 }
-# Slots 1525..1544 in HMIConnectivityEvoHigh (text ids 2501525..2501544):
-# 25: TEXT_CURSOR_MAGNET         (2501525)
-# 26: TEXT_CURSOR_MAGNET_HINT    (2501526)
-# 27: TEXT_WIRELESS_CARPLAY      (2501527)
-# 28: TEXT_WIRELESS_CARPLAY_HINT (2501528)
-# 29: TEXT_USB_CARPLAY           (2501529)
-# 30: TEXT_USB_CARPLAY_HINT      (2501530)
-# 31: TEXT_AUTO_CONNECT          (2501531)
-# 32: TEXT_AUTO_CONNECT_HINT     (2501532)
-# 33: TEXT_CONSOLE_KEYS          (2501533)
-# 34: TEXT_CONSOLE_KEYS_HINT     (2501534)
-# 35: TEXT_TOUCHPAD_MODE         (2501535)
-# 36: TEXT_TOUCHPAD_MODE_CURSOR  (2501536)
-# 37: TEXT_TOUCHPAD_MODE_DPAD    (2501537)
-# 38: TEXT_TOUCHPAD_MODE_HINT    (2501538)
-# 39: TEXT_BT_CARPLAY_GUARD      (2501539)
-# 40: TEXT_BT_CARPLAY_GUARD_HINT (2501540)
-# 41: TEXT_SECTION_CONNECTION    (2501541)
-# 42: TEXT_SECTION_AUDIO         (2501542)
-# 43: TEXT_SECTION_CLUSTER       (2501543)
-# 44: TEXT_SECTION_CONTROLS      (2501544)
+# Slots 1525..1538 in HMIConnectivityEvoHigh (text ids 2501525..2501538),
+# kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
+# 25: TEXT_WIRELESS_CARPLAY      (2501525)
+# 26: TEXT_WIRELESS_CARPLAY_HINT (2501526)
+# 27: TEXT_USB_CARPLAY           (2501527)
+# 28: TEXT_USB_CARPLAY_HINT      (2501528)
+# 29: TEXT_CONSOLE_KEYS          (2501529)
+# 30: TEXT_CONSOLE_KEYS_HINT     (2501530)
+# 31: TEXT_TOUCHPAD_MODE         (2501531)
+# 32: TEXT_TOUCHPAD_MODE_CURSOR  (2501532)
+# 33: TEXT_TOUCHPAD_MODE_DPAD    (2501533)
+# 34: TEXT_TOUCHPAD_MODE_HINT    (2501534)
+# 35: TEXT_SECTION_CONNECTION    (2501535)
+# 36: TEXT_SECTION_AUDIO         (2501536)
+# 37: TEXT_SECTION_CLUSTER       (2501537)
+# 38: TEXT_SECTION_CONTROLS      (2501538)
 CM_TEXTS_EXTRA = {
     "en": [
-        "Cursor Snapping",
-        "Gently snap the touchpad cursor onto CarPlay buttons and icons",
         "Wireless CarPlay",
         "Allow wireless CarPlay connections (first connected phone stays active)",
         "USB CarPlay",
         "Allow wired CarPlay over USB (uncheck to use USB for charging only)",
-        "Auto-Connect CarPlay",
-        "Automatically connect the last used iPhone when entering the vehicle",
         "Console Keys Open CarPlay",
         "Tap NAV, MEDIA, TEL or RADIO to jump to the matching CarPlay screen",
         "Touchpad Mode",
         "Cursor",
         "D-pad",
         "Move a cursor and press the knob to click, or swipe to move the selection",
-        "CarPlay-Only Bluetooth",
-        "Block Bluetooth audio and hands-free for CarPlay phones unless CarPlay is unavailable",
         "Connection",
         "Audio",
         "Cluster & Navigation",
         "Controls",
     ],
     "de": [
-        "Cursor-Einrasten",
-        "Touchpad-Cursor sanft an CarPlay-Tasten und Symbolen ausrichten",
         "Kabelloses CarPlay",
         "Kabellose CarPlay-Verbindungen zulassen (erstes verbundenes Telefon bleibt aktiv)",
         "USB-CarPlay",
         "Kabelgebundenes CarPlay \u00fcber USB zulassen (deaktivieren zum reinen Laden)",
-        "CarPlay automatisch verbinden",
-        "Zuletzt verwendetes iPhone beim Einsteigen automatisch verbinden",
         "Konsolentasten \u00f6ffnen CarPlay",
         "NAV, MEDIA, TEL oder RADIO antippen, um den CarPlay-Bereich zu \u00f6ffnen",
         "Touchpad-Modus",
         "Cursor",
         "Steuerkreuz",
         "Cursor bewegen und Drehregler dr\u00fccken, oder wischen zum Ausw\u00e4hlen",
-        "Bluetooth nur f\u00fcr CarPlay",
-        "Bluetooth-Audio und Freisprechen f\u00fcr CarPlay-Telefone blockieren, au\u00dfer CarPlay ist nicht verf\u00fcgbar",
         "Verbindung",
         "Audio",
         "Kombiinstrument & Navigation",
         "Bedienung",
     ],
     "ru": [
-        "\u041f\u0440\u0438\u043b\u0438\u043f\u0430\u043d\u0438\u0435 \u043a\u0443\u0440\u0441\u043e\u0440\u0430",
-        "\u041f\u043b\u0430\u0432\u043d\u043e \u043f\u0440\u0438\u0442\u044f\u0433\u0438\u0432\u0430\u0442\u044c \u043a\u0443\u0440\u0441\u043e\u0440 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u043a \u043a\u043d\u043e\u043f\u043a\u0430\u043c \u0438 \u0438\u043a\u043e\u043d\u043a\u0430\u043c CarPlay",
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
         "\u0420\u0430\u0437\u0440\u0435\u0448\u0438\u0442\u044c \u0431\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0435 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435 CarPlay (\u043f\u0435\u0440\u0432\u044b\u0439 \u0442\u0435\u043b\u0435\u0444\u043e\u043d \u043e\u0441\u0442\u0430\u0451\u0442\u0441\u044f \u0430\u043a\u0442\u0438\u0432\u043d\u044b\u043c)",
         "USB CarPlay",
         "\u0420\u0430\u0437\u0440\u0435\u0448\u0438\u0442\u044c \u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay \u043f\u043e USB (\u043e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u0435, \u0447\u0442\u043e\u0431\u044b USB \u0442\u043e\u043b\u044c\u043a\u043e \u0437\u0430\u0440\u044f\u0436\u0430\u043b)",
-        "\u0410\u0432\u0442\u043e\u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435 CarPlay",
-        "\u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0430\u0442\u044c \u043f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0439 iPhone \u043f\u0440\u0438 \u043f\u043e\u0441\u0430\u0434\u043a\u0435 \u0432 \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044c",
         "\u041a\u043b\u0430\u0432\u0438\u0448\u0438 \u043a\u043e\u043d\u0441\u043e\u043b\u0438 \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u044e\u0442 CarPlay",
         "\u041d\u0430\u0436\u0430\u0442\u0438\u0435 NAV, MEDIA, TEL \u0438\u043b\u0438 RADIO \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u0441\u043e\u043e\u0442\u0432\u0435\u0442\u0441\u0442\u0432\u0443\u044e\u0449\u0438\u0439 \u044d\u043a\u0440\u0430\u043d CarPlay",
         "\u0420\u0435\u0436\u0438\u043c \u0442\u0430\u0447\u043f\u0430\u0434\u0430",
         "\u041a\u0443\u0440\u0441\u043e\u0440",
         "\u041a\u0440\u0435\u0441\u0442\u043e\u0432\u0438\u043d\u0430",
         "\u0423\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435 \u043a\u0443\u0440\u0441\u043e\u0440\u043e\u043c \u0441 \u043a\u043b\u0438\u043a\u043e\u043c \u0448\u0430\u0439\u0431\u043e\u0439 \u0438\u043b\u0438 \u0441\u0432\u0430\u0439\u043f\u044b \u043f\u043e \u044d\u043b\u0435\u043c\u0435\u043d\u0442\u0430\u043c",
-        "Bluetooth \u0442\u043e\u043b\u044c\u043a\u043e \u0434\u043b\u044f CarPlay",
-        "\u0411\u043b\u043e\u043a\u0438\u0440\u043e\u0432\u0430\u0442\u044c BT-\u0430\u0443\u0434\u0438\u043e \u0438 \u0433\u0440\u043e\u043c\u043a\u0443\u044e \u0441\u0432\u044f\u0437\u044c \u0434\u043b\u044f \u0442\u0435\u043b\u0435\u0444\u043e\u043d\u043e\u0432 CarPlay, \u043f\u043e\u043a\u0430 CarPlay \u0434\u043e\u0441\u0442\u0443\u043f\u0435\u043d",
         "\u041f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435",
         "\u0410\u0443\u0434\u0438\u043e",
         "\u041f\u0440\u0438\u0431\u043e\u0440\u043d\u0430\u044f \u043f\u0430\u043d\u0435\u043b\u044c \u0438 \u043d\u0430\u0432\u0438\u0433\u0430\u0446\u0438\u044f",
         "\u0423\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435",
     ],
     "uk": [
-        "\u041f\u0440\u0438\u043b\u0438\u043f\u0430\u043d\u043d\u044f \u043a\u0443\u0440\u0441\u043e\u0440\u0430",
-        "\u041f\u043b\u0430\u0432\u043d\u043e \u043f\u0440\u0438\u0442\u044f\u0433\u0443\u0432\u0430\u0442\u0438 \u043a\u0443\u0440\u0441\u043e\u0440 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u0434\u043e \u043a\u043d\u043e\u043f\u043e\u043a \u0442\u0430 \u0456\u043a\u043e\u043d\u043e\u043a CarPlay",
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
         "\u0414\u043e\u0437\u0432\u043e\u043b\u0438\u0442\u0438 \u0431\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0435 \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043d\u044f CarPlay (\u043f\u0435\u0440\u0448\u0438\u0439 \u0442\u0435\u043b\u0435\u0444\u043e\u043d \u0437\u0430\u043b\u0438\u0448\u0430\u0454\u0442\u044c\u0441\u044f \u0430\u043a\u0442\u0438\u0432\u043d\u0438\u043c)",
         "USB CarPlay",
         "\u0414\u043e\u0437\u0432\u043e\u043b\u0438\u0442\u0438 \u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay \u0447\u0435\u0440\u0435\u0437 USB (\u0432\u0438\u043c\u043a\u043d\u0456\u0442\u044c \u043b\u0438\u0448\u0435 \u0434\u043b\u044f \u0437\u0430\u0440\u044f\u0434\u0436\u0430\u043d\u043d\u044f)",
-        "\u0410\u0432\u0442\u043e\u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043d\u044f CarPlay",
-        "\u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u043d\u043e \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0430\u0442\u0438 \u043e\u0441\u0442\u0430\u043d\u043d\u0456\u0439 iPhone \u043f\u0440\u0438 \u043f\u043e\u0441\u0430\u0434\u0446\u0456 \u0432 \u0430\u0432\u0442\u043e",
         "\u041a\u043b\u0430\u0432\u0456\u0448\u0456 \u043a\u043e\u043d\u0441\u043e\u043b\u0456 \u0432\u0456\u0434\u043a\u0440\u0438\u0432\u0430\u044e\u0442\u044c CarPlay",
         "\u041d\u0430\u0442\u0438\u0441\u043a\u0430\u043d\u043d\u044f NAV, MEDIA, TEL \u0430\u0431\u043e RADIO \u0432\u0456\u0434\u043a\u0440\u0438\u0432\u0430\u0454 \u0432\u0456\u0434\u043f\u043e\u0432\u0456\u0434\u043d\u0438\u0439 \u0435\u043a\u0440\u0430\u043d CarPlay",
         "\u0420\u0435\u0436\u0438\u043c \u0442\u0430\u0447\u043f\u0430\u0434\u0430",
         "\u041a\u0443\u0440\u0441\u043e\u0440",
         "\u0425\u0440\u0435\u0441\u0442\u043e\u0432\u0438\u043d\u0430",
         "\u041a\u0435\u0440\u0443\u0432\u0430\u043d\u043d\u044f \u043a\u0443\u0440\u0441\u043e\u0440\u043e\u043c \u0437 \u043a\u043b\u0456\u043a\u043e\u043c \u0448\u0430\u0439\u0431\u043e\u044e \u0430\u0431\u043e \u0441\u0432\u0430\u0439\u043f\u0438 \u043f\u043e \u0435\u043b\u0435\u043c\u0435\u043d\u0442\u0430\u0445",
-        "Bluetooth \u043b\u0438\u0448\u0435 \u0434\u043b\u044f CarPlay",
-        "\u0411\u043b\u043e\u043a\u0443\u0432\u0430\u0442\u0438 BT-\u0430\u0443\u0434\u0456\u043e \u0442\u0430 \u0433\u0443\u0447\u043d\u0438\u0439 \u0437\u0432'\u044f\u0437\u043e\u043a \u0434\u043b\u044f \u0442\u0435\u043b\u0435\u0444\u043e\u043d\u0456\u0432 CarPlay, \u043f\u043e\u043a\u0438 CarPlay \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0438\u0439",
         "\u041f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043d\u044f",
         "\u0410\u0443\u0434\u0456\u043e",
         "\u041f\u0430\u043d\u0435\u043b\u044c \u043f\u0440\u0438\u043b\u0430\u0434\u0456\u0432 \u0456 \u043d\u0430\u0432\u0456\u0433\u0430\u0446\u0456\u044f",
@@ -604,13 +575,15 @@ def zip_write_to(f, names, meta, raw):
     f.write(b"PK\x05\x06" + struct.pack("<HH", 0, 0) + struct.pack("<HH", len(names), len(names))
             + struct.pack("<I", clen) + struct.pack("<I", off) + struct.pack("<H", 0))
 
-def patch_table(n, loc, slot, want, our_labels, meta, raw, added_from=None, added_ok=()):
+def patch_table(n, loc, slot, want, our_labels, meta, raw, added_from=None, added_ok=(), trim_max=None):
     m = meta[n][0]
     strs, flags = ldzip.d_unpack(ldzip.inflate(raw[n]) if m == 8 else raw[n])
     if callable(want):
         want = want(loc, strs)
     have = strs[slot:slot + len(want)]
-    if have == want:
+    end = slot + len(want)
+    trim = trim_max is not None and len(strs) > end and len(strs) <= trim_max and have and have[0] in our_labels
+    if have == want and not trim:
         return (0, 1, 0)
     # slots added to our block later (added_from..): an older install of ours left them empty,
     # so a text there that is not one of ours belongs to someone else
@@ -619,10 +592,12 @@ def patch_table(n, loc, slot, want, our_labels, meta, raw, added_from=None, adde
         print("UpMix texts: %s slots %d.. hold other text %r - skipped" % (loc, slot, have))
         return (0, 0, 1)
     flags = bytearray(flags)
-    while len(strs) < slot + len(want):
+    while len(strs) < end:
         strs.append(""); flags.append(0)
     for k in range(len(want)):
         strs[slot + k] = want[k]; flags[slot + k] = 8
+    if trim:
+        del strs[end:]; del flags[end:]
     d = ldzip.d_pack(strs, flags)
     raw[n] = d; meta[n] = (0, ldzip.crc32(d), len(d))
     return (1, 0, 0)
@@ -639,7 +614,7 @@ def patch(zp):
             added += a; present += p; taken += t
         elif n.startswith(pre_cm) and n.endswith(".data"):
             loc = n[len(pre_cm):-len(".data")]
-            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw)
+            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw, trim_max=1545)
             added += a; present += p; taken += t
     if added + present + taken == 0:
         print("UpMix texts: no %s tables in %s" % (SCREEN, zp)); return 1
