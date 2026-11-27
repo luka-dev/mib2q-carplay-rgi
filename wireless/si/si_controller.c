@@ -519,8 +519,15 @@ int si_control_before_connect(void *ctx, uint32_t device, uint32_t app) {
     pthread_mutex_lock(&lock);
     uint32_t current=control.active;
     int is_wired = !phone_by_id(device);
-    /* Allowed USB always preempts active Wireless; disabled USB (charging cable) does NOT! */
-    int preempt = current && current!=device && is_wired && control.policy.usb_enabled;
+    if (is_wired && app == 0 && !control.policy.usb_enabled) {
+        /* USB CarPlay is disabled (charge-only mode): consume/block wired CarPlay
+         * connect at SI entry so stock SI never launches wired CarPlay and never
+         * disturbs an active wireless session. */
+        pthread_mutex_unlock(&lock);
+        return 1;
+    }
+    /* Allowed USB always preempts active Wireless cleanly via serial handover. */
+    int preempt = current && current!=device && is_wired;
     if (preempt && !control.wired_pending) { control.wired_pending=device; control.wired_app=app; }
     pthread_mutex_unlock(&lock);
     if (preempt) (void)control.ops.cancel(ctx,current);

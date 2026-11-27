@@ -120,7 +120,8 @@ with ZipFile(stock) as original, ZipFile(jar) as patch:
         name: {"stock_sha256": digest(original.read(name)),
                "patch_sha256": digest(patch.read(name))}
         for name in ("de/audi/app/terminalmode/device/PhysicalDevice.class",
-                     "de/audi/app/terminalmode/hmi/NewDeviceHMIHandler.class")
+                     "de/audi/app/terminalmode/hmi/NewDeviceHMIHandler.class",
+                     "de/audi/app/terminalmode/AutomaticDeviceActivator$EventListener.class")
     }
 receipt = {
     "jar": str(jar), "bytes": jar.stat().st_size,

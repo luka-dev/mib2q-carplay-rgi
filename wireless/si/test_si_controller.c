@@ -410,11 +410,22 @@ int main(void) {
         strcpy(actB.phone_key, "bt:bb:bb:bb:bb:bb:02"); strcpy(actB.name, "PhoneB");
         assert(execute(&pm, &actB).result == SI_BUSY && pm.s.device == 100 && pm.stops == 0);
 
-        /* USB disabled via policy -> USB connect does NOT preempt active Wireless A! */
+        /* USB disabled via policy -> USB CarPlay connect is blocked (returns 1 = consumed)
+         * and does NOT preempt active Wireless A! */
         struct si_request set_usb_off = request(SI_SET_POLICY);
         set_usb_off.flags = SI_POL_WIRELESS | SI_POL_AUTO; /* usb=0 */
         assert(execute(&pm, &set_usb_off).result == SI_OK);
-        assert(si_control_before_connect(&pm, 1, 0) == 0 && pm.stops == 0 && pm.s.device == 100);
+        assert(si_control_before_connect(&pm, 1, 0) == 1 && pm.stops == 0 && pm.s.device == 100);
+        /* Android Auto (app=1) is unaffected by usb_enabled=0 when idle; wired CarPlay (app=0) is still blocked when idle! */
+        pm.s.app = -1; pm.s.device = 0; pm.child_alive = 0; si_control_tick(&pm);
+        assert(si_control_before_connect(&pm, 1, 0) == 1 && pm.stops == 0);
+        assert(si_control_before_connect(&pm, 1, 1) == 0);
+        /* Re-activate Phone A for the manual switch test below */
+        actA = request(SI_ACTIVATE);
+        strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
+        rA = execute(&pm, &actA);
+        assert(rA.result == SI_OK && pm.s.device == 100);
+        si_control_child_started(rA.session_generation, 1234); pm.child_alive = 1;
 
         /* Manual switch to Phone B -> clean serial handover! */
         struct si_request manB = request(SI_ACTIVATE);

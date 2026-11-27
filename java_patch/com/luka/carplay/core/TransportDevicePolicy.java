@@ -1,16 +1,19 @@
 package com.luka.carplay.core;
 
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
+import com.luka.carplay.framework.Log;
 import java.util.Hashtable;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.device.TMDevice;
+import de.audi.app.terminalmode.device.TMDeviceControl;
 import de.audi.atip.utils.generics.GIterator;
 import de.audi.atip.utils.generics.GList;
 import org.dsi.ifc.smartphoneintegration.Device;
 
-/** Presentation and initial checkbox defaults only. SI owns identities,
- * availability, connection methods and every connect/disconnect operation. */
+/** Presentation, initial checkbox defaults, and USB CarPlay handover / charge-only policy.
+ * SI owns identities, availability and connection methods. */
 public final class TransportDevicePolicy {
+    private static final String TAG = "TransportPolicy";
     /** Matches stock DeviceManager.getSmartphoneTypes: CARPLAY (2) | CARPLAYVERIFIED (4). */
     private static final int CARPLAY_MASK = 6;
     private static final int USB = 1;
@@ -66,6 +69,57 @@ public final class TransportDevicePolicy {
     private static synchronized boolean wireless(TMDevice device) {
         if (device == null || !device.isCarplayDevice()) return false;
         return isWirelessAddress(device.getUniqueID().address);
+    }
+
+    /** True for a wired USB CarPlay iPhone (never WLAN / bt:, never Android Auto / MirrorLink). */
+    public static synchronized boolean isWiredCarPlayDevice(TMDevice device) {
+        if (device == null || !device.isCarplayDevice()) return false;
+        return !isWirelessAddress(device.getUniqueID().address);
+    }
+
+    /** True when USB CarPlay is disabled (charge-only mode) and this is a wired USB CarPlay iPhone:
+     * ignore auto-activation and new-device popups without calling SI.disconnectDevice (no iPod). */
+    public static boolean shouldIgnoreAutoActivation(TMDevice device) {
+        return isWiredCarPlayDevice(device) && !CarPlaySettingsUi.isUsbCarPlayEnabled();
+    }
+
+    /** Called from AutomaticDeviceActivator$EventListener.readyForActivation when another
+     * TerminalMode device is already active (e.g. Wireless CarPlay running when USB is plugged in).
+     * Stock called deactivateDevice() -> SI.disconnectDevice(usbId) -> SI released the iPhone to
+     * media (iPod), stealing audio focus. Instead:
+     * - USB CarPlay = On: activate the wired USB device (clean handover to full Wired CarPlay).
+     * - USB CarPlay = Off: charge-only (do nothing; keep Wireless CarPlay running, zero iPod). */
+    public static void handleAlreadyActive(TMDeviceControl control, TMDevice device) {
+        if (control == null) return;
+        if (isWiredCarPlayDevice(device)) {
+            if (CarPlaySettingsUi.isUsbCarPlayEnabled()) {
+                Log.i(TAG, "USB CarPlay handover: activating wired device over active session");
+                control.activateDevice();
+            } else {
+                Log.i(TAG, "USB CarPlay disabled: keeping USB iPhone charge-only (no iPod)");
+            }
+            return;
+        }
+        control.deactivateDevice();
+    }
+
+    /** Guard PhysicalDevice.disconnectDevice before calling SI.disconnectDevice(id).
+     * For a wired USB CarPlay iPhone that was NEVER connected (previousState != connectedSentinel),
+     * SI.disconnectDevice(id) tells smartphone_integrator to hand the iPhone over to media (iPod)
+     * via ISmartphoneMedia. Block that iPod fallback so USB stays either full CarPlay or charge-only.
+     * Active Wired CarPlay sessions (previousState == connectedSentinel), Wireless CarPlay, and
+     * non-CarPlay devices (Android Auto, MirrorLink, CarLife) pass through untouched. */
+    public static boolean allowDisconnectDevice(Device device, Object previousState, Object connectedSentinel) {
+        if (device != null && device.connectionType == USB
+                && (device.connectionMethod & CARPLAY_MASK) != 0) {
+            boolean wasConnected = (previousState != null && previousState == connectedSentinel);
+            if (!wasConnected) {
+                Log.i(TAG, "Blocked idle USB disconnectDevice(id=" + device.deviceID
+                    + ") to prevent iPod takeover");
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Called before the initial popup becomes visible, never on Yes/No.

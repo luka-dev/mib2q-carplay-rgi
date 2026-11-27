@@ -166,6 +166,118 @@ public final class TransportDevicePolicyTest {
         physical.connectDevice(second);
         check(!physical.disconnectDevice(first) && disconnects[0]==0,"disconnected another active mode");
         check(physical.disconnectDevice(second) && disconnects[0]==1,"stock disconnect did not run");
+
+        // Wired USB CarPlay idle disconnectDevice is blocked (prevents SI->media iPod takeover),
+        // while active Wired CarPlay disconnectDevice (after connectDevice) and non-CarPlay USB pass through.
+        int[] usbDisconnects={0};
+        ISmartphoneIntegrationDSIController usbDsi=proxy(ISmartphoneIntegrationDSIController.class,(n,a)->{
+            check(n.equals("disconnectDevice"),"unexpected DSI call: "+n);
+            usbDisconnects[0]++; return null;
+        });
+        PhysicalDevice wiredPhysical=new PhysicalDevice(new Device(42,"iPhone Луки",1,"usb-hash",4),usbDsi);
+        TMDeviceControl wiredCtrl=(TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
+        wiredPhysical.addTMDeviceControl(wiredCtrl);
+        check(!wiredPhysical.disconnectDevice(wiredCtrl) && usbDisconnects[0]==0,
+              "idle wired USB CarPlay disconnectDevice leaked to SI (would mount iPod!)");
+        wiredPhysical.connectDevice(wiredCtrl);
+        check(wiredPhysical.disconnectDevice(wiredCtrl) && usbDisconnects[0]==1,
+              "active wired USB CarPlay disconnectDevice was blocked!");
+
+        PhysicalDevice aaPhysical=new PhysicalDevice(new Device(43,"Pixel",1,"aa-hash",1),usbDsi);
+        TMDeviceControl aaCtrl=(TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
+        aaPhysical.addTMDeviceControl(aaCtrl);
+        check(aaPhysical.disconnectDevice(aaCtrl) && usbDisconnects[0]==2,
+              "non-CarPlay Android Auto disconnectDevice was altered");
+    }
+    static final class SpyControl extends TMDeviceControl {
+        int[] act, deact;
+        SpyControl() { super(null, null, null, null, null, null, null); }
+        public void activateDevice() { act[0]++; }
+        public void deactivateDevice() { deact[0]++; }
+    }
+    static TMDeviceControl makeSpy(int[] act, int[] deact) throws Exception {
+        SpyControl s = (SpyControl)U.allocateInstance(SpyControl.class);
+        s.act = act; s.deact = deact;
+        return s;
+    }
+    static void usbHandoverAndChargeOnly() throws Exception {
+        // Exercise the ACTUAL patched AutomaticDeviceActivator$EventListener and NewDeviceHMIHandler!
+        TMDevice wirelessPhone=phone("bt:54:D4:A9:52:E2:F8");
+        TMDevice wirelessPhone2=phone("bt:11:22:33:44:55:66");
+        TMDevice usbPhone=phone("usb-hash");
+        usbPhone.setUserAcceptState(TMDevice.UserAcceptState.DISCLAIMER_ACCEPTED);
+        wirelessPhone2.setUserAcceptState(TMDevice.UserAcceptState.DISCLAIMER_ACCEPTED);
+
+        int[] usbAct={0}, usbDeact={0}, wl2Act={0}, wl2Deact={0};
+        TMDeviceControl usbSpy = makeSpy(usbAct, usbDeact);
+        TMDeviceControl wl2Spy = makeSpy(wl2Act, wl2Deact);
+        IDeviceManager dm = proxy(IDeviceManager.class, (n, a) -> {
+            check(n.equals("control"), "unexpected IDeviceManager call: " + n);
+            return a[0] == usbPhone ? usbSpy : wl2Spy;
+        });
+        AutomaticDeviceActivator activator = (AutomaticDeviceActivator)U.allocateInstance(AutomaticDeviceActivator.class);
+        put(activator, "logger", LOG);
+        put(activator, "deviceManager", dm);
+        put(activator, "configuration", proxy(ITerminalModeConfiguration.class, (n, a) -> false));
+        put(activator, "activeDevice", wirelessPhone);
+        put(activator, "activeDevicePreference", proxy(de.audi.atip.utils.reactive.properties.Preference.class,
+            (n, a) -> n.equals("get") ? "no_lastmode_id" : null));
+
+        Class listenerCls = Class.forName("de.audi.app.terminalmode.AutomaticDeviceActivator$EventListener");
+        Object listener = U.allocateInstance(listenerCls);
+        put(listener, "this$0", activator);
+        Method ready = listenerCls.getDeclaredMethod("readyForActivation", TMDevice.class);
+        ready.setAccessible(true);
+
+        try {
+            // 1) USB CarPlay = ON + Wireless active -> wired USB hands over to activateDevice(), NEVER deactivateDevice()!
+            CarPlaySettingsUi.selectUsbCarPlay(1);
+            ready.invoke(listener, usbPhone);
+            check(usbAct[0] == 1 && usbDeact[0] == 0,
+                  "USB CarPlay=ON over active Wireless did not activate wired CarPlay: act=" + usbAct[0] + " deact=" + usbDeact[0]);
+
+            // 2) USB CarPlay = OFF + Wireless active -> charge-only: NEITHER activate NOR deactivate (no iPod)!
+            CarPlaySettingsUi.selectUsbCarPlay(0);
+            ready.invoke(listener, usbPhone);
+            check(usbAct[0] == 1 && usbDeact[0] == 0,
+                  "USB CarPlay=OFF over active Wireless triggered action: act=" + usbAct[0] + " deact=" + usbDeact[0]);
+
+            // 3) USB CarPlay = OFF + IDLE -> charge-only: NEITHER activate NOR deactivate!
+            put(activator, "activeDevice", TMDevice.INVALID);
+            ready.invoke(listener, usbPhone);
+            check(usbAct[0] == 1 && usbDeact[0] == 0,
+                  "USB CarPlay=OFF while idle triggered action: act=" + usbAct[0] + " deact=" + usbDeact[0]);
+
+            // 4) USB CarPlay = ON + IDLE -> normal wired activation!
+            CarPlaySettingsUi.selectUsbCarPlay(1);
+            ready.invoke(listener, usbPhone);
+            check(usbAct[0] == 2 && usbDeact[0] == 0,
+                  "USB CarPlay=ON while idle did not activate: act=" + usbAct[0] + " deact=" + usbDeact[0]);
+
+            // 5) Second wireless phone while Wireless active -> stock deactivateDevice() preserved!
+            put(activator, "activeDevice", wirelessPhone);
+            ready.invoke(listener, wirelessPhone2);
+            check(wl2Act[0] == 0 && wl2Deact[0] == 1,
+                  "second wireless phone did not preserve stock First-Connected-Wins: act=" + wl2Act[0] + " deact=" + wl2Deact[0]);
+
+            // 6) NewDeviceHMIHandler.readyForActivation suppresses USB popup when USB CarPlay = OFF!
+            int[] popupAccepts = {0};
+            NewDeviceHMIHandler nh = (NewDeviceHMIHandler)U.allocateInstance(NewDeviceHMIHandler.class);
+            put(nh, "readyForActivation", proxy(de.audi.atip.utils.reactive.properties.Property.class, (n, a) -> {
+                if (n.equals("accept")) popupAccepts[0]++;
+                return null;
+            }));
+            CarPlaySettingsUi.selectUsbCarPlay(0);
+            nh.readyForActivation(usbPhone);
+            check(popupAccepts[0] == 0, "USB CarPlay=OFF did not suppress NewDeviceHMIHandler popup");
+            nh.readyForActivation(wirelessPhone);
+            check(popupAccepts[0] == 1, "USB CarPlay=OFF wrongly suppressed wireless NewDeviceHMIHandler popup");
+            CarPlaySettingsUi.selectUsbCarPlay(1);
+            nh.readyForActivation(usbPhone);
+            check(popupAccepts[0] == 2, "USB CarPlay=ON suppressed wired NewDeviceHMIHandler popup");
+        } finally {
+            CarPlaySettingsUi.selectUsbCarPlay(1);
+        }
     }
     static void consentAndPersistence() throws Exception {
         Fixture f=new Fixture(phone("wireless-hash"));
@@ -279,7 +391,7 @@ public final class TransportDevicePolicyTest {
         Field field=cls.getDeclaredField(name); field.setAccessible(true); field.set(obj,value);
     }
     public static void main(String[] args) throws Exception {
-        presentationAndStockOwnership(); consentAndPersistence(); cMMainIconWidgetWiring();
-        System.out.println("TransportDevicePolicyTest: icons, separate IDs, stock ownership, explicit Yes/No, persistence, rediscovery and opt-out PASS");
+        presentationAndStockOwnership(); usbHandoverAndChargeOnly(); consentAndPersistence(); cMMainIconWidgetWiring();
+        System.out.println("TransportDevicePolicyTest: icons, USB handover/charge-only, zero-iPod guard, separate IDs, explicit Yes/No, persistence, rediscovery PASS");
     }
 }
