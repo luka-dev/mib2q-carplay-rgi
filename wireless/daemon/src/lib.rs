@@ -1115,8 +1115,11 @@ fn serve_stream_inner<
                 uap_watcher.refresh_baseline(now_ms);
             } else if uap_watcher.poll(now_ms) {
                 let peers = recovery::wired_release_peers(&policy_path, lost_link.peer());
+                if !peers.is_empty() {
+                    bt_reconnect.arm(now_ms);
+                }
                 if lost_link.on_uap_activity(peers, now_ms) {
-                    eprintln!("[wireless-recovery] uap0 client activity detected; re-armed multi-peer DNS-SD probe");
+                    eprintln!("[wireless-recovery] uap0 client activity detected; re-armed multi-peer DNS-SD + BT reconnect");
                 }
             }
         }

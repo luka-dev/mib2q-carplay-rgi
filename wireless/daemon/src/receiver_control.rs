@@ -737,6 +737,8 @@ impl ReceiverWorker {
                             while semantic_rx.try_recv().is_ok(){}semantic_ready=false;identification=None;
                             while metadata_rx.try_recv().is_ok() {}
                         }
+                        let had_active = lease.active.is_some()
+                            || worker_media_active.load(Ordering::Acquire);
                         current = None;
                         previous = None;
                         lease.reset();
@@ -744,26 +746,37 @@ impl ReceiverWorker {
                          * live Wi-Fi media across a BT RFCOMM drop (disableBluetooth),
                          * lease.active becomes None while media is still Streaming! Route
                          * any one-shot Ended/Restarted edge through the same publication
-                         * and epoch-invalidation path as heartbeat so no edge is swallowed. */
+                         * and epoch-invalidation path as heartbeat so no edge is swallowed.
+                         * If stop() already observed SI idle (app=-1, child=0) and cleared
+                         * its binding so poll() returns Unknown, synthesize Ended so the
+                         * daemon rearms BT reconnect and lost-link recovery immediately. */
                         if lease.active.is_some() {
                             worker_media_active.store(true, Ordering::Release);
                         } else if let Ok(phase) = lease.control.poll() {
+                            let effective_phase = if phase == ReceiverPhase::Unknown && had_active {
+                                ReceiverPhase::Ended
+                            } else {
+                                phase
+                            };
                             let is_active = matches!(
-                                phase,
+                                effective_phase,
                                 ReceiverPhase::Waiting
                                     | ReceiverPhase::Connecting
                                     | ReceiverPhase::Streaming
                                     | ReceiverPhase::Draining
                             );
                             worker_media_active.store(is_active, Ordering::Release);
-                            if matches!(phase, ReceiverPhase::Ended | ReceiverPhase::Restarted) {
+                            if matches!(
+                                effective_phase,
+                                ReceiverPhase::Ended | ReceiverPhase::Restarted
+                            ) {
                                 lease.active = None;
                                 semantic_ready = false;
                                 if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
                                     break;
                                 }
-                                let _ = phase_tx.send((0, phase));
-                                previous = Some(phase);
+                                let _ = phase_tx.send((0, effective_phase));
+                                previous = Some(effective_phase);
                             }
                         }
                         worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
@@ -1560,6 +1573,62 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(got_ended, "Command::Reset sync poll swallowed one-shot Ended!");
+        drop(worker);
+    }
+
+    #[test]
+    fn worker_reset_synthesizes_ended_when_stop_already_cleared_binding() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct ClearedOnStop {
+            cleared: AtomicBool,
+        }
+        impl ReceiverControl for ClearedOnStop {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                // Mirrors SiReceiverControl::stop() seeing app=-1, child=0 and clearing binding.
+                self.cleared.store(true, Ordering::Release);
+                Ok(())
+            }
+            fn pairing_identity(&mut self, _: u32) -> io::Result<String> {
+                Ok("id-123".into())
+            }
+            fn poll(&mut self) -> io::Result<ReceiverPhase> {
+                if self.cleared.load(Ordering::Acquire) {
+                    Ok(ReceiverPhase::Unknown)
+                } else {
+                    Ok(ReceiverPhase::Streaming)
+                }
+            }
+        }
+        let worker = ReceiverWorker::new(ClearedOnStop {
+            cleared: AtomicBool::new(false),
+        });
+        worker.start(1).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while worker.try_result().unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(worker.is_media_active());
+        worker.reset().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut got_ended = false;
+        while std::time::Instant::now() < deadline {
+            if let Some((_, phase)) = worker.try_phase() {
+                if phase == ReceiverPhase::Ended {
+                    got_ended = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            got_ended,
+            "Command::Reset must synthesize Ended when stop() already cleared SI binding"
+        );
+        assert!(!worker.is_media_active());
         drop(worker);
     }
 }
