@@ -852,6 +852,12 @@ fn serve_stream_inner<
     let mut uap_watcher = uap_watch::UapWatcher::from_env();
     let mut bt_wake = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_wake".into());
     let mut bt_reconnect = bt_reconnect::BtReconnect::default();
+    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+    let boot_started_ms = time_ms();
+    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+    let mut hmi_ready_at: Option<u64> = None;
+    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+    let mut logged_hmi_wait = false;
     let policy_path = std::path::PathBuf::from(
         std::env::var("MHI2Q_SI_POLICY_PATH")
             .unwrap_or_else(|_| "/mnt/persist/mhi2q-carplay/wireless_policy.conf".into()),
@@ -1204,6 +1210,28 @@ fn serve_stream_inner<
                 }
             }
         }
+        #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+        let waiting_for_hmi = {
+            if hmi_ready_at.is_none() {
+                if std::path::Path::new("/tmp/carplay_settings").exists()
+                    || std::path::Path::new("/tmp/startupFinishedFlag").exists()
+                {
+                    // /tmp/carplay_settings is written by Java TerminalModeBapCombi init (~28s);
+                    // add a 2s grace so StartupManager#startFull() and SI finish before first ACTIVATE.
+                    hmi_ready_at = Some(now_ms.saturating_add(2_000));
+                    eprintln!("[wireless-bt] HMI ready marker seen; arming cold-boot reconnect in 2s");
+                } else if now_ms >= boot_started_ms.saturating_add(30_000) {
+                    hmi_ready_at = Some(now_ms);
+                    eprintln!("[wireless-bt] HMI wait fallback elapsed (30s); proceeding with reconnect");
+                } else if !logged_hmi_wait {
+                    logged_hmi_wait = true;
+                    eprintln!("[wireless-bt] deferring cold-boot outbound iAP2 until HMI is ready");
+                }
+            }
+            hmi_ready_at.is_none_or(|ready_ms| now_ms < ready_ms)
+        };
+        #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
+        let waiting_for_hmi = false;
         let wake = bt_wake.poll(now_ms);
         let occupied = link.generation().is_some()
             || receiver.is_wired_active()
@@ -1213,7 +1241,9 @@ fn serve_stream_inner<
         {
             stream.write_all(&cancel.encode()?)?;
         }
-        if let Some(frame) = bt_reconnect.tick(now_ms, occupied, &policy_path) {
+        if !waiting_for_hmi
+            && let Some(frame) = bt_reconnect.tick(now_ms, occupied, &policy_path)
+        {
             if frame.kind == TYPE_CONNECT_REQUEST {
                 let peer = receiver_control::PeerIdentity::from_sdk_address(
                     frame.data.as_slice().try_into().unwrap(),
