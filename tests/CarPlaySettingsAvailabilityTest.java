@@ -95,10 +95,10 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(factory,"buildCarPlaySettingsScreen",new Class[]{Screen.class,int.class},screen,0);
             audio=(MenuItemController)screen.findViews(2500500)[0];
             mix=(MenuItemController)screen.findViews(2500501)[0];
-            final int expectedRows=CarPlayApp.TOUCH_CURSOR_ENABLED?15:14;
+            final int expectedRows=CarPlayApp.TOUCH_CURSOR_ENABLED?16:15;
             check(menu.getChildrenSize()==expectedRows,"all settings + 4 section headers must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
             // Verify all 4 non-focusable section headers (Connection, Audio, Cluster & Navigation, Controls)
-            int[] headerIndices=new int[]{0,3,6,12};
+            int[] headerIndices=new int[]{0,4,7,13};
             int[] headerLabels=new int[]{
                 CarPlaySettingsUi.TEXT_SECTION_CONNECTION,
                 CarPlaySettingsUi.TEXT_SECTION_AUDIO,
@@ -115,31 +115,32 @@ public final class CarPlaySettingsAvailabilityTest {
             }
             check(screen.findViews(CarPlaySettingsUi.MODEL_WIRELESS_CARPLAY).length==1,"missing wireless row");
             check(screen.findViews(CarPlaySettingsUi.MODEL_USB_CARPLAY).length==1,"missing usb row");
+            check(screen.findViews(CarPlaySettingsUi.MODEL_WIFI_INTERNET).length==1,"missing wifi_internet row");
+            check(!CarPlaySettingsUi.isWifiInternetEnabled(),"wifi_internet must default off");
             check(screen.findViews(CarPlaySettingsUi.MODEL_CONSOLE_KEYS).length==1,"missing console_keys row");
-            check(menu.getChild(4)==audio && menu.getChild(5)==mix,"audio rows must live under Audio section");
-            /* Touchpad Mode (Cursor | D-pad) exists only in the touch-cursor build,
-             * grouped together with Console Keys under Controls (Cursor Snapping removed). */
+            check(menu.getChild(5)==audio && menu.getChild(6)==mix,"audio rows must live under Audio section");
+            /* Touchpad Mode (Cursor | D-pad) is grouped with Console Keys under Controls. */
             HMIView[] padMode=screen.findViews(CarPlaySettingsUi.MODEL_TOUCHPAD_MODE);
             check((padMode!=null && padMode.length==1)==CarPlayApp.TOUCH_CURSOR_ENABLED,"touchpad mode row does not match the build");
             if(CarPlayApp.TOUCH_CURSOR_ENABLED) {
                 MenuItemController mode=(MenuItemController)padMode[0];
                 check(mode.getType()==MenuItemController.TYPE_COMBO_BOX,"touchpad mode must be a two-choice combo");
-                check(menu.getChild(13)==mode,"touchpad mode must sit directly under Controls");
-                check(menu.getChild(14)==screen.findViews(CarPlaySettingsUi.MODEL_CONSOLE_KEYS)[0],"console keys must sit under Controls");
+                check(menu.getChild(14)==mode,"touchpad mode must sit directly under Controls");
+                check(menu.getChild(15)==screen.findViews(CarPlaySettingsUi.MODEL_CONSOLE_KEYS)[0],"console keys must sit under Controls");
                 check(CarPlaySettingsUi.isTouchpadCursorMode(),"cursor is the default touchpad mode");
                 put(UI,null,"currentTouchpadMode",Integer.valueOf(CarPlaySettingsUi.TOUCHPAD_MODE_DPAD));
                 check(!CarPlaySettingsUi.isTouchpadCursorMode(),"D-pad mode getter mismatch");
                 put(UI,null,"currentTouchpadMode",Integer.valueOf(CarPlaySettingsUi.TOUCHPAD_MODE_CURSOR));
                 check(CarPlaySettingsUi.isTouchpadCursorMode(),"cursor mode getter mismatch");
             } else {
-                check(menu.getChild(13)==screen.findViews(CarPlaySettingsUi.MODEL_CONSOLE_KEYS)[0],"console keys must sit under Controls");
+                check(menu.getChild(14)==screen.findViews(CarPlaySettingsUi.MODEL_CONSOLE_KEYS)[0],"console keys must sit under Controls");
             }
             put(MenuController.class,menu,"focusedIndex",new MenuItemIndex(1,0));
         }
         void verify(boolean enabled) throws Exception {
-            final int expectedRows=CarPlayApp.TOUCH_CURSOR_ENABLED?15:14;
+            final int expectedRows=CarPlayApp.TOUCH_CURSOR_ENABLED?16:15;
             check(audio.isEnabled()==enabled && mix.isEnabled()==enabled,"wrong native enabled state");
-            check(menu.getChildrenSize()==expectedRows && menu.getChild(4)==audio && menu.getChild(5)==mix,"rows removed/reordered");
+            check(menu.getChildrenSize()==expectedRows && menu.getChild(5)==audio && menu.getChild(6)==mix,"rows removed/reordered");
             check(audio.getParent()==menu && mix.getParent()==menu,"row detached");
             check(menu.hasFocusedItem() && menu.getFocusedIndex().equals(new MenuItemIndex(1,0)),"focus lost");
             check(screen.findViews(2500500)[0]==audio && screen.findViews(2500501)[0]==mix,"bindings changed");

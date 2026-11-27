@@ -78,6 +78,7 @@ public final class CarPlaySettingsUi {
     private static final int KEY_USB_CARPLAY      = 1011;
     private static final int KEY_CONSOLE_KEYS     = 1013;
     private static final int KEY_TOUCHPAD_MODE    = 1014;
+    private static final int KEY_WIFI_INTERNET    = 1015;
 
     public static final int LEVEL_OFF = 0;
     public static final int LEVEL_NORMAL = 1;
@@ -113,6 +114,7 @@ public final class CarPlaySettingsUi {
 
     public static final int WIRELESS_CARPLAY_DEFAULT = 1;
     public static final int USB_CARPLAY_DEFAULT      = 1;
+    public static final int WIFI_INTERNET_DEFAULT    = 0;
 
     public static final int CONSOLE_KEYS_OFF = 0;
     public static final int CONSOLE_KEYS_ON = 1;
@@ -137,6 +139,7 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_USB_CARPLAY      = 2500509;     // module 25, index 509
     public static final int MODEL_CONSOLE_KEYS     = 2500511;     // module 25, index 511
     public static final int MODEL_TOUCHPAD_MODE    = 2500512;     // module 25, index 512
+    public static final int MODEL_WIFI_INTERNET    = 2500513;     // module 25, index 513
 
     private static final int INDEX_SPATIAL          = MODEL_SPATIAL % 100000;
     private static final int INDEX_UPMIX            = MODEL_UPMIX % 100000;
@@ -149,6 +152,7 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_USB_CARPLAY      = MODEL_USB_CARPLAY % 100000;
     private static final int INDEX_CONSOLE_KEYS     = MODEL_CONSOLE_KEYS % 100000;
     private static final int INDEX_TOUCHPAD_MODE    = MODEL_TOUCHPAD_MODE % 100000;
+    private static final int INDEX_WIFI_INTERNET    = MODEL_WIFI_INTERNET % 100000;
 
     private static final int DRAWER_CM_OPT        = 2500001;
     private static final int SCREEN_ABOUT_CARPLAY = 2500140;
@@ -167,6 +171,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_USB_CARPLAY      = 2509919;
     private static final int INTERNAL_ID_CONSOLE_KEYS     = 2509921;
     private static final int INTERNAL_ID_TOUCHPAD_MODE    = 2509922;
+    private static final int INTERNAL_ID_WIFI_INTERNET    = 2509923;
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
@@ -212,7 +217,9 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_SECTION_AUDIO          = 2501536;
     public static final int TEXT_SECTION_CLUSTER        = 2501537;
     public static final int TEXT_SECTION_CONTROLS       = 2501538;
-    private static final int TEXT_LAST                  = TEXT_SECTION_CONTROLS;
+    public static final int TEXT_WIFI_INTERNET          = 2501539;
+    public static final int TEXT_WIFI_INTERNET_HINT     = 2501540;
+    private static final int TEXT_LAST                  = TEXT_WIFI_INTERNET_HINT;
 
     private static final String[] FALLBACK_TEXTS = new String[]{
         "CarPlay settings",
@@ -253,7 +260,9 @@ public final class CarPlaySettingsUi {
         "Connection",
         "Audio",
         "Cluster & Navigation",
-        "Controls"
+        "Controls",
+        "Car Wi-Fi Internet",
+        "Advertise car SIM internet over CarPlay Wi-Fi (off = use iPhone cellular)"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -272,12 +281,14 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel usbCarPlayModel;
     private static volatile ChoiceModel consoleKeysModel;
     private static volatile ChoiceModel touchpadModeModel;
+    private static volatile ChoiceModel wifiInternetModel;
 
     private static volatile MenuItemController spatialMenuItem;
     private static volatile MenuItemController upmixMenuItem;
     private static volatile MenuItemController altLayoutMenuItem;
     private static volatile MenuItemController altUrlMenuItem;
     private static volatile MenuItemController rgiFarMenuItem;
+    private static volatile MenuItemController wifiInternetMenuItem;
 
     private static volatile int pendingSpatial         = SPATIAL_DEFAULT;
     private static volatile int pendingUpmixChoice     = CHOICE_NORMAL;
@@ -290,6 +301,7 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingUsbCarPlay      = USB_CARPLAY_DEFAULT;
     private static volatile int pendingConsoleKeys     = CONSOLE_KEYS_DEFAULT;
     private static volatile int pendingTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
+    private static volatile int pendingWifiInternet    = WIFI_INTERNET_DEFAULT;
 
     private static volatile int currentSpatial         = SPATIAL_DEFAULT;
     private static volatile int currentLevel           = LEVEL_NORMAL;
@@ -302,6 +314,7 @@ public final class CarPlaySettingsUi {
     private static volatile int currentUsbCarPlay      = USB_CARPLAY_DEFAULT;
     private static volatile int currentConsoleKeys     = CONSOLE_KEYS_DEFAULT;
     private static volatile int currentTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
+    private static volatile int currentWifiInternet    = WIFI_INTERNET_DEFAULT;
 
     private CarPlaySettingsUi() {}
 
@@ -400,6 +413,10 @@ public final class CarPlaySettingsUi {
         return currentUsbCarPlay != 0;
     }
 
+    public static boolean isWifiInternetEnabled() {
+        return currentWifiInternet != 0;
+    }
+
     public static boolean isConsoleKeysEnabled() {
         return currentConsoleKeys == CONSOLE_KEYS_ON;
     }
@@ -436,6 +453,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_USB_CARPLAY);
                 FlushValuesDict.register(NAMESPACE, KEY_CONSOLE_KEYS);
                 FlushValuesDict.register(NAMESPACE, KEY_TOUCHPAD_MODE);
+                FlushValuesDict.register(NAMESPACE, KEY_WIFI_INTERNET);
             } catch (Throwable t) {
                 Log.w(TAG, "flush key not registered: " + t);
             }
@@ -462,6 +480,7 @@ public final class CarPlaySettingsUi {
             currentUsbCarPlay = readBounded(KEY_USB_CARPLAY, USB_CARPLAY_DEFAULT, 0, 1);
             currentConsoleKeys = readBounded(KEY_CONSOLE_KEYS, CONSOLE_KEYS_DEFAULT, 0, 1);
             currentTouchpadMode = readBounded(KEY_TOUCHPAD_MODE, TOUCHPAD_MODE_DEFAULT, 0, 1);
+            currentWifiInternet = readBounded(KEY_WIFI_INTERNET, WIFI_INTERNET_DEFAULT, 0, 1);
             writeSettingsFile();
             show(currentSpatial, levelToChoice(currentLevel));
             showAltScreen(currentAltScreen);
@@ -473,6 +492,7 @@ public final class CarPlaySettingsUi {
             showUsbCarPlay(currentUsbCarPlay);
             showConsoleKeys(currentConsoleKeys);
             showTouchpadMode(currentTouchpadMode);
+            showWifiInternet(currentWifiInternet);
             try {
                 if (currentConsoleKeys == CONSOLE_KEYS_ON && CarPlayApp.isActive()) ConsoleKeyCarPlay.install(fw);
                 else ConsoleKeyCarPlay.uninstall(fw);
@@ -577,6 +597,7 @@ public final class CarPlaySettingsUi {
         currentWirelessCarPlay = v;
         storeKey(KEY_WIRELESS_CARPLAY, v);
         writeSettingsFile();
+        syncMenuEnabledStates();
         try { CarPlayBtProfileGuard.onSettingsChanged(); } catch (Throwable t) { /* ignore */ }
         Log.i(TAG, "selected wireless_carplay " + v);
     }
@@ -587,6 +608,14 @@ public final class CarPlaySettingsUi {
         storeKey(KEY_USB_CARPLAY, v);
         writeSettingsFile();
         Log.i(TAG, "selected usb_carplay " + v);
+    }
+
+    public static void selectWifiInternet(int enable) {
+        int v = enable != 0 ? 1 : 0;
+        currentWifiInternet = v;
+        storeKey(KEY_WIFI_INTERNET, v);
+        writeSettingsFile();
+        Log.i(TAG, "selected wifi_internet " + v);
     }
 
     /** The user picked the Touchpad Mode (0=Cursor, 1=D-pad).  Applies to the running session. */
@@ -614,8 +643,11 @@ public final class CarPlaySettingsUi {
 
     static void syncMenuEnabledStates() {
         try {
+            boolean wirelessOn = (currentWirelessCarPlay != 0);
             boolean clusterOn = (currentAltScreen == ALTSCREEN_ON);
             boolean rgiOn = (currentRgiEnabled == RGI_ENABLED_ON);
+            MenuItemController wifiInetItem = wifiInternetMenuItem;
+            if (wifiInetItem != null) wifiInetItem.setEnabled(wirelessOn);
             MenuItemController layoutItem = altLayoutMenuItem;
             if (layoutItem != null) layoutItem.setEnabled(clusterOn);
             MenuItemController urlItem = altUrlMenuItem;
@@ -718,6 +750,7 @@ public final class CarPlaySettingsUi {
             currentAltUrl, currentAltLayout, currentRgiEnabled, currentRgiFar)
             + "wireless_carplay=" + currentWirelessCarPlay + "\n"
             + "usb_carplay=" + currentUsbCarPlay + "\n"
+            + "wifi_internet=" + currentWifiInternet + "\n"
             + "auto_connect=1\n";
         byte[] bytes;
         try {
@@ -871,16 +904,25 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
+    public static void showWifiInternet(int enable) {
+        try {
+            int v = enable != 0 ? 1 : 0;
+            pendingWifiInternet = v;
+            ChoiceModel m = wifiInternetModel;
+            if (m != null) m.setValue(v);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
     static final class Bank extends ConnectivityModelBank {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
             MODEL_ALT_LAYOUT, MODEL_RGI_ENABLED, MODEL_RGI_FAR,
             MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY, MODEL_CONSOLE_KEYS,
-            MODEL_TOUCHPAD_MODE
+            MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET
         };
 
         Bank() {
-            int need = INDEX_TOUCHPAD_MODE + 1;
+            int need = INDEX_WIFI_INTERNET + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1082,6 +1124,23 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingTouchpadMode);
                 this.models[i] = m;
                 touchpadModeModel = m;
+                return;
+            }
+            if (i == INDEX_WIFI_INTERNET) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_WIFI_INTERNET);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = value != 0 ? 1 : 0;
+                            m.setValue(v);
+                            selectWifiInternet(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(pendingWifiInternet);
+                this.models[i] = m;
+                wifiInternetModel = m;
                 return;
             }
             super.createModel(i);
@@ -1326,6 +1385,12 @@ public final class CarPlaySettingsUi {
                 TEXT_USB_CARPLAY, TEXT_USB_CARPLAY_HINT, INTERNAL_ID_USB_CARPLAY);
             registerScreenView(screen, MODEL_USB_CARPLAY, usbItem);
             menu.addWithPosition(usbItem, pos++);
+
+            MenuItemController wifiInternetItem = createCheckboxItem(terminal, MODEL_WIFI_INTERNET,
+                TEXT_WIFI_INTERNET, TEXT_WIFI_INTERNET_HINT, INTERNAL_ID_WIFI_INTERNET);
+            registerScreenView(screen, MODEL_WIFI_INTERNET, wifiInternetItem);
+            menu.addWithPosition(wifiInternetItem, pos++);
+            wifiInternetMenuItem = wifiInternetItem;
 
             // --- Section 2: Audio ---
             // Always retain the audio rows and their persisted values. Availability

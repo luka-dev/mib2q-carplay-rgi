@@ -37,13 +37,13 @@ assert ru[897:1000] == [""] * 103 and ru[:897] == strings(z, "resources/HMIToneE
 xx = strings(z, "resources/HMIToneEvoHigh/strings_xx_XX.data")[0]
 assert xx[1000:1009] == ["CarPlay UpMix", "Off"] + upmix_lang.LEVELS["en"] + upmix_lang.SURROUND_EXTRAS["en"] + ["CarPlay settings"]
 cm_ru = strings(z, "resources/HMIConnectivityEvoHigh/strings_ru_RU.data")[0]
-assert cm_ru[1500:1539] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1539]
-assert len(cm_ru) == 1539
-assert len(upmix_lang.cm_texts("en_US")) == 39
+assert cm_ru[1500:1541] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1541]
+assert len(cm_ru) == 1541
+assert len(upmix_lang.cm_texts("en_US")) == 41
 for loc, vals in upmix_lang.CM_TEXTS.items():
     assert len(vals) == 25, (loc, len(vals))
 for loc, vals in upmix_lang.CM_TEXTS_EXTRA.items():
-    assert len(vals) == 14, (loc, len(vals))
+    assert len(vals) == 16, (loc, len(vals))
 # Verify English texts match CarPlaySettingsUi.FALLBACK_TEXTS slot-for-slot (no menu label drift)
 import re
 ui_src = open(os.path.join(here, "..", "java_patch", "com", "luka", "carplay", "connectivity", "CarPlaySettingsUi.java"), "r", encoding="utf-8").read()

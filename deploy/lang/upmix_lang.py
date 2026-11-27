@@ -475,6 +475,8 @@ CM_TEXTS = {
 # 36: TEXT_SECTION_AUDIO         (2501536)
 # 37: TEXT_SECTION_CLUSTER       (2501537)
 # 38: TEXT_SECTION_CONTROLS      (2501538)
+# 39: TEXT_WIFI_INTERNET         (2501539)
+# 40: TEXT_WIFI_INTERNET_HINT    (2501540)
 CM_TEXTS_EXTRA = {
     "en": [
         "Wireless CarPlay",
@@ -491,6 +493,8 @@ CM_TEXTS_EXTRA = {
         "Audio",
         "Cluster & Navigation",
         "Controls",
+        "Car Wi-Fi Internet",
+        "Advertise car SIM internet over CarPlay Wi-Fi (off = use iPhone cellular)",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -507,6 +511,8 @@ CM_TEXTS_EXTRA = {
         "Audio",
         "Kombiinstrument & Navigation",
         "Bedienung",
+        "Fahrzeug-WLAN-Internet",
+        "Internet der Fahrzeug-SIM \u00fcber CarPlay-WLAN nutzen (Aus = Mobilfunk des iPhone)",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -523,6 +529,8 @@ CM_TEXTS_EXTRA = {
         "\u0410\u0443\u0434\u0438\u043e",
         "\u041f\u0440\u0438\u0431\u043e\u0440\u043d\u0430\u044f \u043f\u0430\u043d\u0435\u043b\u044c \u0438 \u043d\u0430\u0432\u0438\u0433\u0430\u0446\u0438\u044f",
         "\u0423\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435",
+        "\u0418\u043d\u0442\u0435\u0440\u043d\u0435\u0442 \u0447\u0435\u0440\u0435\u0437 Wi-Fi \u0430\u0432\u0442\u043e",
+        "\u0418\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u044c \u0438\u043d\u0442\u0435\u0440\u043d\u0435\u0442 SIM-\u043a\u0430\u0440\u0442\u044b \u0430\u0432\u0442\u043e \u0447\u0435\u0440\u0435\u0437 Wi-Fi CarPlay (\u0432\u044b\u043a\u043b = \u0441\u043e\u0442\u043e\u0432\u0430\u044f iPhone)",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -539,6 +547,8 @@ CM_TEXTS_EXTRA = {
         "\u0410\u0443\u0434\u0456\u043e",
         "\u041f\u0430\u043d\u0435\u043b\u044c \u043f\u0440\u0438\u043b\u0430\u0434\u0456\u0432 \u0456 \u043d\u0430\u0432\u0456\u0433\u0430\u0446\u0456\u044f",
         "\u041a\u0435\u0440\u0443\u0432\u0430\u043d\u043d\u044f",
+        "\u0406\u043d\u0442\u0435\u0440\u043d\u0435\u0442 \u0447\u0435\u0440\u0435\u0437 Wi-Fi \u0430\u0432\u0442\u043e",
+        "\u0412\u0438\u043a\u043e\u0440\u0438\u0441\u0442\u043e\u0432\u0443\u0432\u0430\u0442\u0438 \u0456\u043d\u0442\u0435\u0440\u043d\u0435\u0442 SIM-\u043a\u0430\u0440\u0442\u0438 \u0430\u0432\u0442\u043e \u0447\u0435\u0440\u0435\u0437 Wi-Fi CarPlay (\u0432\u0438\u043c\u043a = \u043c\u043e\u0431\u0456\u043b\u044c\u043d\u0438\u0439 iPhone)",
     ],
 }
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())

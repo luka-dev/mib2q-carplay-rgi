@@ -180,13 +180,28 @@ fn parse_custom_ie_slot(output: &str, index: u8) -> Result<CustomIeSlot, String>
 
 #[cfg(any(test, target_os = "nto"))]
 fn needs_install(slot: &CustomIeSlot, expected: &[u8]) -> Result<bool, String> {
+    needs_install_owned(slot, expected, &[expected])
+}
+
+/// Returns `Ok(true)` if the slot is empty, carries another one of our own IE
+/// variants (e.g. `InternetAccess` toggled), or has the wrong frame mask;
+/// returns `Err` if a foreign IE occupies the configured slot.
+#[cfg(any(test, target_os = "nto"))]
+fn needs_install_owned(
+    slot: &CustomIeSlot,
+    expected: &[u8],
+    owned_variants: &[&[u8]],
+) -> Result<bool, String> {
     if slot.bytes.is_empty() {
         return Ok(true);
     }
-    if slot.bytes != expected {
-        return Err("configured custom IE slot contains another entry".into());
+    if slot.bytes == expected {
+        return Ok(slot.mask != IE_MASK_REQUIRED_FRAMES);
     }
-    Ok(slot.mask != IE_MASK_REQUIRED_FRAMES)
+    if owned_variants.iter().any(|v| slot.bytes.as_slice() == *v) {
+        return Ok(true);
+    }
+    Err("configured custom IE slot contains another entry".into())
 }
 
 pub fn parse_mac(value: &str) -> Result<[u8; 6], String> {
@@ -201,13 +216,46 @@ pub fn parse_mac(value: &str) -> Result<[u8; 6], String> {
     Ok(address)
 }
 
-/// Flags: AirPlay bit 0, Wireless CarPlay bit 10, 2.4 GHz bit 14.
-/// The internet and 5 GHz bits stay clear because this AP has neither.
-pub fn device_ie(bt_mac: [u8; 6], device_id: [u8; 6]) -> Vec<u8> {
+/// `kAppleDeviceIEFlagBit_InternetAccess` (bit 11 = `0x0010` in the 2-byte Flags sub-IE).
+pub const FLAG_INTERNET_ACCESS: u8 = 0x10;
+pub const SETTINGS_PATH: &str = "/tmp/carplay_settings";
+
+/// Parse `wifi_internet=0|1` from `/tmp/carplay_settings`. Fail-closed (`false`)
+/// if absent or unreadable so iOS uses cellular unless the user opts in.
+pub fn parse_wifi_internet_setting(text: &str) -> Option<bool> {
+    for line in text.lines() {
+        if let Some(rest) = line.trim().strip_prefix("wifi_internet=") {
+            return match rest.trim() {
+                "1" | "true" | "on" => Some(true),
+                "0" | "false" | "off" => Some(false),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+pub fn read_wifi_internet_setting(path: &std::path::Path) -> bool {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        if let Some(v) = parse_wifi_internet_setting(&text) {
+            return v;
+        }
+    }
+    matches!(
+        std::env::var("MHI2Q_CP_WIFI_INTERNET").ok().as_deref(),
+        Some("1" | "true" | "on")
+    )
+}
+
+/// Flags: AirPlay bit 0 (`0x8000`), Wireless CarPlay bit 10 (`0x0020`),
+/// 2.4 GHz bit 14 (`0x0002`), and optional `InternetAccess` bit 11 (`0x0010`).
+/// The 5 GHz bit stays clear because this AP is 2.4 GHz only.
+pub fn device_ie_with_internet(bt_mac: [u8; 6], device_id: [u8; 6], internet: bool) -> Vec<u8> {
+    let flags_lo: u8 = 0x22 | if internet { FLAG_INTERNET_ACCESS } else { 0 };
     let mut bytes = vec![
         0xdd, 0, // vendor-specific IE + payload length
         0x00, 0xa0, 0x40, 0x00, // Apple OUI + Device IE subtype
-        0x00, 0x02, 0x80, 0x22, // Flags sub-IE
+        0x00, 0x02, 0x80, flags_lo, // Flags sub-IE
         0x06, 0x06, // Bluetooth MAC sub-IE
     ];
     bytes.extend_from_slice(&bt_mac);
@@ -215,6 +263,11 @@ pub fn device_ie(bt_mac: [u8; 6], device_id: [u8; 6]) -> Vec<u8> {
     bytes.extend_from_slice(&device_id);
     bytes[1] = (bytes.len() - 2) as u8;
     bytes
+}
+
+/// Default Apple Device IE (`InternetAccess` clear so iOS keeps internet on cellular).
+pub fn device_ie(bt_mac: [u8; 6], device_id: [u8; 6]) -> Vec<u8> {
+    device_ie_with_internet(bt_mac, device_id, false)
 }
 
 pub fn uaputl_args(index: u8, ie: &[u8]) -> Result<Vec<String>, String> {
@@ -333,12 +386,19 @@ fn tune_tx_power_on_qnx(binary: &str) -> Result<(), String> {
 #[cfg(target_os = "nto")]
 pub fn install_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String> {
     let cfg = WifiIeConfig::from_env()?;
-    let ie = device_ie(bt_mac, device_id);
-    let args = uaputl_args(cfg.index, &ie)?;
+    let internet = read_wifi_internet_setting(std::path::Path::new(SETTINGS_PATH));
+    let ie_off = device_ie_with_internet(bt_mac, device_id, false);
+    let ie_on = device_ie_with_internet(bt_mac, device_id, true);
+    let owned: [&[u8]; 2] = [&ie_off, &ie_on];
+    let ie = if internet { &ie_on } else { &ie_off };
+    let args = uaputl_args(cfg.index, ie)?;
     let mut last_error = String::new();
     for _ in 0..20 {
-        match ensure_on_qnx(&cfg.binary, cfg.index, &ie, &args) {
+        match ensure_on_qnx(&cfg.binary, cfg.index, ie, &owned, &args) {
             Ok(()) => {
+                if internet {
+                    eprintln!("[wifi-ie] InternetAccess flag enabled (Car Wi-Fi Internet=On)");
+                }
                 tune_wmm_on_qnx(&cfg.binary)?;
                 tune_tx_power_on_qnx(&cfg.binary)?;
                 return Ok(());
@@ -353,18 +413,19 @@ pub fn install_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String>
     ))
 }
 
-/// Clear only the exact Device IE this mod installed. A different IE at the
-/// configured index belongs to someone else and must never be overwritten.
+/// Clear only the exact Device IE this mod installed (either InternetAccess variant).
+/// A different IE at the configured index belongs to someone else and is never overwritten.
 #[cfg(target_os = "nto")]
 pub fn remove_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String> {
     let cfg = WifiIeConfig::from_env()?;
-    let expected = device_ie(bt_mac, device_id);
+    let expected_off = device_ie_with_internet(bt_mac, device_id, false);
+    let expected_on = device_ie_with_internet(bt_mac, device_id, true);
     let query = run_uaputl_command(&cfg.binary, &["-i", "uap0", "sys_cfg_custom_ie"])?;
     let slot = parse_custom_ie_slot(&query, cfg.index)?;
     if slot.bytes.is_empty() {
         return Ok(());
     }
-    if slot.bytes != expected {
+    if slot.bytes != expected_off && slot.bytes != expected_on {
         return Err("configured custom IE slot contains another entry".into());
     }
     let slot_arg = cfg.index.to_string();
@@ -452,10 +513,16 @@ pub fn run_uaputl_command(binary: &str, args: &[&str]) -> Result<String, String>
 }
 
 #[cfg(target_os = "nto")]
-fn ensure_on_qnx(binary: &str, index: u8, ie: &[u8], args: &[String]) -> Result<(), String> {
+fn ensure_on_qnx(
+    binary: &str,
+    index: u8,
+    ie: &[u8],
+    owned_variants: &[&[u8]],
+    args: &[String],
+) -> Result<(), String> {
     let query = run_uaputl_command(binary, &["-i", "uap0", "sys_cfg_custom_ie"])?;
     let slot = parse_custom_ie_slot(&query, index)?;
-    if !needs_install(&slot, ie)? {
+    if !needs_install_owned(&slot, ie, owned_variants)? {
         return Ok(());
     }
     let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
@@ -479,25 +546,48 @@ pub fn monitor_on_qnx(
 ) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     let interval = monitor_seconds_from_env()?;
-    if interval == 0 {
-        return Ok(());
-    }
     let cfg = WifiIeConfig::from_env()?;
-    let ie = device_ie(bt_mac, device_id);
-    let args = uaputl_args(cfg.index, &ie)?;
+    let settings_path = std::path::Path::new(SETTINGS_PATH);
+    let ie_off = device_ie_with_internet(bt_mac, device_id, false);
+    let ie_on = device_ie_with_internet(bt_mac, device_id, true);
+    let owned: [&[u8]; 2] = [&ie_off, &ie_on];
+    let args_off = uaputl_args(cfg.index, &ie_off)?;
+    let args_on = uaputl_args(cfg.index, &ie_on)?;
+    let mut applied_internet = read_wifi_internet_setting(settings_path);
     let mut last_error = String::new();
+    let mut ticks: u64 = 0;
     while active.load(Ordering::Acquire) {
-        for _ in 0..(interval * 2) {
-            if !active.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(500));
-        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
         if !active.load(Ordering::Acquire) {
             break;
         }
-        match ensure_on_qnx(&cfg.binary, cfg.index, &ie, &args) {
-            Ok(()) => last_error.clear(),
+        ticks = ticks.wrapping_add(1);
+        let wanted_internet = if ticks % 2 == 0 {
+            read_wifi_internet_setting(settings_path)
+        } else {
+            applied_internet
+        };
+        let setting_changed = wanted_internet != applied_internet;
+        let periodic_due = interval > 0 && ticks % (interval * 2) == 0;
+        if !setting_changed && !periodic_due {
+            continue;
+        }
+        let (ie, args) = if wanted_internet {
+            (&ie_on, &args_on)
+        } else {
+            (&ie_off, &args_off)
+        };
+        match ensure_on_qnx(&cfg.binary, cfg.index, ie, &owned, args) {
+            Ok(()) => {
+                if setting_changed {
+                    eprintln!(
+                        "[wifi-ie] InternetAccess flag updated -> {}",
+                        if wanted_internet { "ON (0x8032)" } else { "OFF (0x8022)" }
+                    );
+                    applied_internet = wanted_internet;
+                }
+                last_error.clear();
+            }
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
             Err(error) if error != last_error => {
                 eprintln!("[wifi-ie] {error}");
@@ -616,6 +706,22 @@ mod tests {
             2 | 8 | 32 | 256
         );
         assert_eq!(IE_MASK_REQUIRED_FRAMES & 1, 0);
+
+        // Optional InternetAccess bit (bit 11 = 0x0010 -> 0x8032).
+        let ie_inet = device_ie_with_internet(bt, id, true);
+        assert_eq!(ie_inet[8], 0x80);
+        assert_eq!(ie_inet[9], 0x32);
+        assert_eq!(&ie_inet[10..], &ie[10..]);
+        let slot_off = CustomIeSlot { mask: IE_MASK_REQUIRED_FRAMES, bytes: ie.clone() };
+        let owned: [&[u8]; 2] = [&ie, &ie_inet];
+        assert!(needs_install_owned(&slot_off, &ie_inet, &owned).unwrap());
+        assert!(!needs_install_owned(&slot_off, &ie, &owned).unwrap());
+        let foreign = CustomIeSlot { mask: IE_MASK_REQUIRED_FRAMES, bytes: vec![0xdd, 2, 1, 2] };
+        assert!(needs_install_owned(&foreign, &ie_inet, &owned).is_err());
+
+        assert_eq!(parse_wifi_internet_setting("wireless_carplay=1\nwifi_internet=0\n"), Some(false));
+        assert_eq!(parse_wifi_internet_setting("wireless_carplay=1\nwifi_internet=1\n"), Some(true));
+        assert_eq!(parse_wifi_internet_setting("wireless_carplay=1\n"), None);
     }
 
     #[test]
