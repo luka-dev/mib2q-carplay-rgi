@@ -30,40 +30,43 @@ public final class PadGestures {
     }
 
     /* Audi B9 45 mm circular pad calibration (1024 u = 45 mm = 22.76 u/mm).
-     * Constant linear gain 0.50 -> 11.38 px/mm (10 mm = 114 px, 28 mm stroke = 319 px).
+     * Constant linear gain 0.72 -> 16.38 px/mm (10 mm = 164 px, 35 mm stroke = 573 px).
      * Zero speed curve, zero coasting, zero rubber-band lag. */
     private static final double DEADZONE_PAD = 10.0;           /* ~0.44 mm wake-tap guard */
-    private static final double CONST_GAIN = 0.50;             /* 11.38 px/mm constant 1:1 */
+    private static final double CONST_GAIN = 0.72;             /* 16.38 px/mm constant 1:1 */
     private static final double MICRO_JITTER_PAD = 2.5;        /* light tremor filter only on <=2.5 u */
     private static final double MICRO_JITTER_ALPHA = 0.72;
 
-    /* Capture magnetism tuning (non-sticky 1.0x motion, tight +8 px hysteresis, bounded wide escape). */
-    private static final int MAGNET_HYST_PX = 8;
+    /* Capture magnetism tuning (non-sticky 1.0x motion, tight +6 px hysteresis, bounded wide escape). */
+    private static final int MAGNET_HYST_PX = 6;
     private static final double MAGNET_MAX_ESCAPE_PAD = 180.0; /* ~7.9 mm max travel to exit wide pill */
 
     /* Anti-squish knob click-lock, unbounded-age pre-push rewind & post-click un-squish. */
     private static final int HIST_SIZE = 16;                   /* covers >150 ms even at 100 Hz */
     private static final long REWIND_MIN_MS = 65L;
-    private static final double REWIND_MAX_TRAVEL_PX = 45.0;   /* don't yank fast move-then-press */
+    private static final double REWIND_MAX_TRAVEL_PX = 65.0;   /* ~4 mm pad squish at 0.72 gain */
     private static final double KNOB_DRAG_UNLOCK_PAD = 45.0;   /* ~2.0 mm intentional drag */
     private static final long KNOB_DRAG_HOLD_MS = 180L;
     private static final double KNOB_DRAG_HOLD_PAD = 16.0;
     private static final long POST_KNOB_LOCK_MS = 110L;        /* absorb button-up finger rebound */
     private static final double POST_KNOB_UNLOCK_PAD = 20.0;
 
-    /* 2-finger gesture disambiguation (dual adult fingers ~28 mm -> ~15 mm stroke). */
+    /* 2-finger gesture disambiguation (45 mm B9 pad: ~20 mm X / ~35 mm Y usable travel). */
     private static final int P2_UNDECIDED = 0;
     private static final int P2_SWIPE = 1;
     private static final int P2_PINCH = 2;
-    private static final long P2_SETTLE_MS = 32L;              /* unconditional 2-frame settle */
+    private static final long P2_SETTLE_MS = 32L;              /* direct 2-finger landing settle */
+    private static final long P2_STAGGER_SETTLE_MS = 16L;      /* shorter settle after 1F->2F stagger */
+    private static final long P2_STAGGER_REWIND_MS = 220L;     /* rewind cursor if 2nd finger lands <=220ms */
     private static final double SWIPE_ENGAGE_PAD = 18.0;       /* ~0.8 mm move commits swipe */
-    private static final double SWIPE_GAIN_X = 2.2;            /* 15 mm -> ~750 px Home page flip */
-    private static final double SWIPE_GAIN_Y = 1.1;            /* 15 mm -> ~375 px smooth list scroll */
+    private static final double SWIPE_GAIN_X = 1.65;           /* 450 u -> 742 px clean Home page flip */
+    private static final double SWIPE_GAIN_Y = 0.52;           /* 700 u -> 364 px smooth scroll, no edge slam */
     private static final double PAN_GAIN = 1.35;
     private static final double BASE_PINCH_RADIUS = 80.0;      /* 160 px virtual span */
     private static final double MIN_PINCH_RADIUS = 22.0;
     private static final double MAX_PINCH_RADIUS = 215.0;
     private static final double PINCH_HYSTERESIS = 28.0;       /* ~1.2 mm spread commits pinch */
+    private static final double PINCH_DOMINANCE_RATIO = 0.65;  /* live pinches 0.97..2.26 vs swipes <=0.24 */
     private static final double PINCH_EXP = 1.35;
 
     /* Dynamic CV targets (Tier 2): packed [cx, cy, halfW, halfH] per target. */
@@ -82,12 +85,15 @@ public final class PadGestures {
     private double fx, fy;
     private int x, y;
 
-    /* 1-finger tracking state (zero-lag linear). */
+    /* 1-finger tracking state (zero-lag linear) + staggered 1F->2F rewind anchor. */
     private int downPadX, downPadY, prevPadX, prevPadY;
     private long prevTime, lastMoveTime;
     private boolean movedPastDeadzone;
     private double microRemX, microRemY;
     private boolean cvMagnetEnabled = true;
+    private double strokeDownFx, strokeDownFy;
+    private long strokeDownTime;
+    private boolean strokeDownValid;
 
     /* Ring buffer for pre-knob-push rewind (anti-squish). */
     private final long[] histT = new long[HIST_SIZE];
@@ -102,12 +108,14 @@ public final class PadGestures {
     private long postKnobLockUntil;
     private int postKnobLockPadX, postKnobLockPadY;
 
-    /* 2-finger tracking state. */
+    /* 2-finger tracking state (with incremental wall-safe swipe tracking). */
     private int originX, originY, swipeOriginX, swipeOriginY, startPadX, startPadY;
+    private double swipeCurFx, swipeCurFy;
+    private int swipePrevPadX, swipePrevPadY;
     private boolean pairInput;
     private int halfX, halfY;
     private int p2BaseDist, p2RefDist, p2Mode;
-    private long p2StartTime;
+    private long p2StartTime, p2SettleMs;
     private boolean p2Zooming;
 
     /* Contact state. */
@@ -387,6 +395,7 @@ public final class PadGestures {
         knobHeld = false;
         knobDragUnlocked = false;
         postKnobLockUntil = 0L;
+        strokeDownValid = false;
         if (fingers != 0) blocked = true;
         microRemX = 0.0; microRemY = 0.0;
         histCount = 0;
@@ -404,6 +413,7 @@ public final class PadGestures {
         if (!knobHeld) release();
         fingers = 0;
         movedPastDeadzone = false;
+        strokeDownValid = false;
         microRemX = 0.0; microRemY = 0.0;
         histCount = 0;
         escapeSuppress = false;
@@ -533,9 +543,19 @@ public final class PadGestures {
 
     public void sample(int count, int px, int py, int distance, int angle, boolean palm, long now) {
         if (count == 0) {
-            if (!knobHeld) release();
+            if (!knobHeld) {
+                release();
+                /* Re-center raw cursor inside captured magnet target on lift so the next
+                 * stroke escapes immediately instead of dragging hidden rawX across Dock. */
+                if (capActive) {
+                    fx = capCx; fy = capCy;
+                    x = capCx; y = capCy;
+                    capPadDx = 0.0; capPadDy = 0.0;
+                }
+            }
             fingers = 0; blocked = false;
             movedPastDeadzone = false;
+            strokeDownValid = false;
             postKnobLockUntil = 0L;
             microRemX = 0.0; microRemY = 0.0;
             histCount = 0;
@@ -561,6 +581,19 @@ public final class PadGestures {
             }
             if (count == 2) {
                 if (knobHeld) knobUp(now);
+                /* Staggered 2-finger landing (74% of live 2F strokes start as 1F for 1..180ms):
+                 * rewind any accidental 1F cursor drift back to stroke start! */
+                boolean staggered = (fingers == 1 && strokeDownValid
+                    && now >= strokeDownTime && (now - strokeDownTime) <= P2_STAGGER_REWIND_MS);
+                if (staggered) {
+                    fx = strokeDownFx; fy = strokeDownFy;
+                    x = clip((int)Math.round(fx), width - 1);
+                    y = clip((int)Math.round(fy), height - 1);
+                    updateMagnet();
+                }
+                p2SettleMs = (staggered && (now - strokeDownTime) >= 30L)
+                    ? P2_STAGGER_SETTLE_MS : P2_SETTLE_MS;
+                strokeDownValid = false;
                 int snappedX = x();
                 int snappedY = y();
                 fx = snappedX; fy = snappedY; x = snappedX; y = snappedY;
@@ -568,6 +601,7 @@ public final class PadGestures {
                 swipeOriginX = originX;
                 swipeOriginY = originY;
                 startPadX = px; startPadY = py;
+                swipePrevPadX = px; swipePrevPadY = py;
                 pairInput = output.hasPairInput();
                 halfX = halfY = 0;
                 p2Zooming = false;
@@ -586,6 +620,14 @@ public final class PadGestures {
                 movedPastDeadzone = false;
                 microRemX = 0.0; microRemY = 0.0;
                 histCount = 0;
+                if (!knobHeld) {
+                    strokeDownFx = fx;
+                    strokeDownFy = fy;
+                    strokeDownTime = now;
+                    strokeDownValid = true;
+                } else {
+                    strokeDownValid = false;
+                }
                 /* Always re-anchor click-lock on a fresh touch-down while knob is held. */
                 if (knobHeld && !knobDragUnlocked) {
                     knobLockPadX = px;
@@ -693,12 +735,14 @@ public final class PadGestures {
             return;
         }
 
-        /* 2-finger gesture disambiguation: Swipe/Scroll (1-contact) vs Pinch-to-Zoom (2-contact). */
-        /* Unconditional 32 ms landing settle window: re-anchor BOTH centroid and span baseline
-         * while the 2nd adult finger flattens so landing shift never falsely locks swipe/pinch! */
-        if (p2Mode == P2_UNDECIDED && now >= p2StartTime && (now - p2StartTime) < P2_SETTLE_MS) {
+        /* 2-finger gesture disambiguation: Swipe/Scroll/Pan (1-contact) vs Pinch-to-Zoom (2-contact). */
+        /* Landing settle window: re-anchor BOTH centroid and span baseline while fingers flatten
+         * (32 ms on direct 2F landing, 16 ms when staggered from 1F->2F). */
+        if (p2Mode == P2_UNDECIDED && now >= p2StartTime && (now - p2StartTime) < p2SettleMs) {
             startPadX = px;
             startPadY = py;
+            swipePrevPadX = px;
+            swipePrevPadY = py;
             if (distance > 0) {
                 p2BaseDist = distance;
                 p2RefDist = distance;
@@ -717,21 +761,33 @@ public final class PadGestures {
         int deltaDist = (distance > 0 && p2BaseDist > 0) ? Math.abs(distance - p2BaseDist) : 0;
 
         if (p2Mode == P2_UNDECIDED) {
-            if (pairInput && deltaDist >= PINCH_HYSTERESIS && (double)deltaDist > 1.25 * centerMove) {
+            if (pairInput && deltaDist >= PINCH_HYSTERESIS
+                && (double)deltaDist > PINCH_DOMINANCE_RATIO * centerMove) {
                 p2Mode = P2_PINCH;
                 p2Zooming = true;
                 p2RefDist = distance;
             } else if (centerMove >= SWIPE_ENGAGE_PAD) {
                 p2Mode = P2_SWIPE;
-                /* Direction-aware swipe origin for maximum runway across CarPlay viewport
-                 * (top >= 110 px to stay below app navigation bars!). */
-                if (Math.abs(rawDx) >= Math.abs(rawDy)) {
-                    swipeOriginX = (rawDx < 0) ? (width - 140) : 140;
-                    swipeOriginY = clipRange(originY, 110, height - 100);
+                /* 3-way smart origin for 45 mm pad:
+                 *  - Clear horizontal flick -> side runway for Home page flip
+                 *  - Clear vertical scroll  -> top/bottom runway (top >= 115 below nav bar)
+                 *  - Diagonal / map pan     -> safe center for 4-way panning without wall-pin! */
+                int adx = Math.abs(rawDx);
+                int ady = Math.abs(rawDy);
+                if (adx * 10 >= ady * 16) {
+                    swipeOriginX = (rawDx < 0) ? (width - 150) : 150;
+                    swipeOriginY = clipRange(originY, 120, height - 100);
+                } else if (ady * 10 >= adx * 16) {
+                    swipeOriginX = clipRange(originX, 200, width - 160);
+                    swipeOriginY = (rawDy < 0) ? (height - 75) : 115;
                 } else {
-                    swipeOriginX = clipRange(originX, 180, width - 180);
-                    swipeOriginY = (rawDy < 0) ? (height - 70) : 110;
+                    swipeOriginX = clipRange(width / 2 + 40, 200, width - 200);
+                    swipeOriginY = clipRange(height / 2 + 10, 120, height - 120);
                 }
+                swipeCurFx = swipeOriginX;
+                swipeCurFy = swipeOriginY;
+                swipePrevPadX = startPadX;
+                swipePrevPadY = startPadY;
                 contact(1, swipeOriginX, swipeOriginY, 0, 0);
             } else {
                 return;
@@ -739,10 +795,17 @@ public final class PadGestures {
         }
 
         if (p2Mode == P2_SWIPE) {
-            int swipeDx = (int)Math.round((double)rawDx * ((double)width / (double)pad) * SWIPE_GAIN_X);
-            int swipeDy = (int)Math.round((double)rawDy * ((double)width / (double)pad) * SWIPE_GAIN_Y);
-            int sx = clip(swipeOriginX + swipeDx, width - 1);
-            int sy = clip(swipeOriginY + swipeDy, height - 1);
+            /* Incremental wall-safe swipe/pan: clamping per-step ensures reversing direction
+             * off a screen edge moves immediately with zero dead-air lag. */
+            int stepDx = px - swipePrevPadX;
+            int stepDy = py - swipePrevPadY;
+            swipePrevPadX = px;
+            swipePrevPadY = py;
+            double scale = (double)width / (double)pad;
+            swipeCurFx = clipD(swipeCurFx + (double)stepDx * scale * SWIPE_GAIN_X, (double)(width - 1));
+            swipeCurFy = clipD(swipeCurFy + (double)stepDy * scale * SWIPE_GAIN_Y, (double)(height - 1));
+            int sx = (int)Math.round(swipeCurFx);
+            int sy = (int)Math.round(swipeCurFy);
             if (sx != firstX || sy != firstY) contact(1, sx, sy, 0, 0);
             return;
         }

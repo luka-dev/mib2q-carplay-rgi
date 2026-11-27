@@ -135,6 +135,12 @@ fn main() -> std::io::Result<()> {
             eprintln!("[bridge] stream timeout setup failed: {error}");
             continue;
         }
+        #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+        if !(config.ip_address == "127.0.0.1"
+            && std::env::var("MHI2Q_PHONE_QEMU_FACTORY_FIXTURE").as_deref() == Ok("1"))
+        {
+            mhi2q_wireless_daemon::verify_wireless_ap(&config)?;
+        }
         #[cfg(target_os = "nto")]
         let (ie_active, ie_monitor) = {
             let bt_mac = config.bt_mac;

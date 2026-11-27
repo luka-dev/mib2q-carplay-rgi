@@ -479,13 +479,14 @@ static int alt_cluster_max_fps(void)
     if (cp_dio_owner_is_wireless()) {
         const char *v = getenv("ALTSCREEN_WIRELESS_MAX_FPS");
         if (v && *v) {
-            long n = strtol(v, NULL, 10);
-            if (n >= 5 && n <= 60) return (int)n;
+            char *end = NULL;
+            long n = strtol(v, &end, 10);
+            if (end && *end == '\0' && n >= 5 && n <= 60) return (int)n;
         }
-        /* Wireless 2.4 GHz HT20 (~12.4 Mbps usable) shares airtime between main 110
-         * (1024x480@30) and cluster 111 (1440x542). Capping cluster maps to 15 FPS
-         * frees ~4 Mbps of encoder headroom for main 110 during fast motion. */
-        return 15;
+        /* Post-Wave-1 wireless 2.4 GHz uap0 (WMM VI A-MPDU + BA 32/32, non-RED PF)
+         * measures 20-32 Mbps usable capacity: 24 FPS keeps cluster maps smooth
+         * while leaving headroom for main 110@30 (override via ALTSCREEN_WIRELESS_MAX_FPS). */
+        return 24;
     }
     return 30;
 }

@@ -89,7 +89,7 @@ DEFINE_LOG_MODULE(CURSOR_OVL);
 #define CURSOR_ADOPT_POLL_MS      100
 #define CURSOR_ADOPT_FAST_PROBES  30   /* ~3 s of fast polling, then the 1 Hz tick */
 #define CURSOR_WATCHDOG_MS    4000u
-#define CURSOR_ANIM_DT_MS     33u    /* ~30 Hz animation tick (matches Display 4 hardware vsync, prevents present pile-up) */
+#define CURSOR_ANIM_DT_MS     16u    /* 60 Hz glide & bloom tick (matches measured 16.7 ms Display 4 vsync) */
 
 /* ============================================================
  * Fast math helpers (zero atan2f/sinf/cosf/expf/division per pixel!)
@@ -1053,7 +1053,8 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
                         cursor_anim_t *anim, float *vel_x, float *vel_y,
                         float *wake_t, uint64_t *last_anim_ms,
                         uint64_t *last_pos_ms, uint64_t *last_turn_ms,
-                        int *prev_x, int *prev_y) {
+                        int *prev_x, int *prev_y,
+                        float *disp_x, float *disp_y) {
     bool want_vis = (st->flags & CURSOR_FLAG_VISIBLE) != 0 && st->alpha > 0;
 #ifndef CURSOR_OVERLAY_TESTING
     if (want_vis != *last_visible) cursor_magnet_set_active(want_vis);
@@ -1086,6 +1087,8 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
     if (!*last_visible) {
         *prev_x = (int)st->x;
         *prev_y = (int)st->y;
+        *disp_x = (float)st->x;
+        *disp_y = (float)st->y;
         *last_pos_ms = now;
         *vel_x = 0.0f; *vel_y = 0.0f;
         anim->bloom = 0.0f;
@@ -1203,7 +1206,44 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
         *have_last = true;
     }
 
-    int pos[2] = { (int)st->x, (int)st->y };
+    /* Smooth 60 Hz visual glide between 25-33 Hz touchpad samples and magnet snaps
+     * (purely visual — presses snap immediately so clicks never lag). */
+    bool gliding = false;
+    float tgt_x = (float)st->x;
+    float tgt_y = (float)st->y;
+    if (!*last_visible || (st->flags & CURSOR_FLAG_PRESSED) != 0) {
+        *disp_x = tgt_x;
+        *disp_y = tgt_y;
+    } else {
+        float ex = tgt_x - *disp_x;
+        float ey = tgt_y - *disp_y;
+        float e2 = ex * ex + ey * ey;
+        if (e2 <= 0.64f) {
+            *disp_x = tgt_x;
+            *disp_y = tgt_y;
+        } else {
+            /* 30/s follow for crisp pointer tracking, 20/s for iPadOS-like magnet flight. */
+            float k = ((st->flags & CURSOR_FLAG_MORPHED) != 0) ? 20.0f : 30.0f;
+            float kd = k * dt;
+            float s = clampf(1.0f - 1.0f / (1.0f + kd + 0.5f * kd * kd), 0.18f, 1.0f);
+            *disp_x += ex * s;
+            *disp_y += ey * s;
+            float rx = tgt_x - *disp_x;
+            float ry = tgt_y - *disp_y;
+            if (rx * rx + ry * ry <= 0.64f) {
+                *disp_x = tgt_x;
+                *disp_y = tgt_y;
+            } else {
+                gliding = true;
+            }
+        }
+    }
+
+    int px_i = (int)(*disp_x + 0.5f);
+    int py_i = (int)(*disp_y + 0.5f);
+    if (px_i < 0) px_i = 0; else if (px_i >= CURSOR_SCREEN_W) px_i = CURSOR_SCREEN_W - 1;
+    if (py_i < 0) py_i = 0; else if (py_i >= CURSOR_SCREEN_H) py_i = CURSOR_SCREEN_H - 1;
+    int pos[2] = { px_i, py_i };
     int alpha = (int)st->alpha;
     if (redraw || !*last_visible || pos[0] != last_pos[0] || pos[1] != last_pos[1]
             || alpha != *last_alpha) {
@@ -1231,7 +1271,7 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
             }
         }
     }
-    return (anim->bloom > 0.012f) || (anim->turn_bloom > 0.012f) || (*wake_t > 0.0f);
+    return gliding || (anim->bloom > 0.012f) || (anim->turn_bloom > 0.012f) || (*wake_t > 0.0f);
 }
 
 /* Adoption / disown probe (overlay thread).  Returns the new adopted state.
@@ -1284,6 +1324,7 @@ static void *overlay_thread(void *arg) {
     float wake_t = 0.0f;
     uint64_t last_anim_ms = 0, last_pos_ms = 0, last_turn_ms = 0;
     int prev_x = 512, prev_y = 240;
+    float disp_x = 512.0f, disp_y = 240.0f;
     bool keep_animating = false;
     bool adopted = false;
     int  fast_probes = CURSOR_ADOPT_FAST_PROBES;
@@ -1373,7 +1414,7 @@ static void *overlay_thread(void *arg) {
                                      &last_visible, last_pos, &last_alpha,
                                      &anim, &vel_x, &vel_y, &wake_t,
                                      &last_anim_ms, &last_pos_ms, &last_turn_ms,
-                                     &prev_x, &prev_y);
+                                     &prev_x, &prev_y, &disp_x, &disp_y);
     }
 
     if (g_win && g_ctx) {

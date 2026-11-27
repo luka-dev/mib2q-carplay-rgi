@@ -2,9 +2,8 @@
  *
  * Reads live AP settings from /mnt/persist/var/fw/persistence.sqlite (read-only)
  * and /tmp/uaputl.cfg, verifies PBKDF2-HMAC-SHA1(passphrase, SSID) == PSK,
- * discovers Device ID via the same getifaddrs() walk as stock libairplay.so
- * (GetPrimaryMACAddress), reads Bluetooth MAC from persistence partition
- * 0x01B800E1, selects a free custom-IE slot via uaputl (respecting the
+ * derives Device ID from uap0, reads the controller BD_ADDR exported by btstack,
+ * and selects a free custom-IE slot via uaputl (respecting the
  * fail-closed /tmp/mhi2q_wifi_control.pending marker), preserves explicit
  * user pins in any existing wireless_carplay.env, and writes mode-0600 output
  * atomically with single-quote shell escaping. Never logs credentials.
@@ -43,8 +42,6 @@
 
 #define AP_PARTITION 0x01B800E1LL
 #define KEY_PASSPHRASE 39
-#define KEY_WLAN_INFO  40
-#define KEY_BT_INFO    60
 #define KEY_IP_ADDRESS 62
 
 /* ---- Minimal self-contained SHA-1 + HMAC-SHA1 + PBKDF2-HMAC-SHA1 ---------- */
@@ -226,8 +223,6 @@ static int consttime_eq(const uint8_t *a, const uint8_t *b, size_t n)
 
 typedef struct {
     int manual;
-    char bt_mac[18];
-    char device_id[18];
     char ie_index[8];
     char model[64];
     char serial[64];
@@ -303,10 +298,6 @@ static void read_existing_env(const char *path, existing_pins *pins)
             continue;
         if (klen == 15 && memcmp(p, "MHI2Q_CP_MANUAL", 15) == 0 && strcmp(val, "1") == 0)
             pins->manual = 1;
-        else if (klen == 15 && memcmp(p, "MHI2Q_CP_BT_MAC", 15) == 0)
-            (void)parse_and_format_mac(val, pins->bt_mac);
-        else if (klen == 18 && memcmp(p, "MHI2Q_CP_DEVICE_ID", 18) == 0)
-            (void)parse_and_format_mac(val, pins->device_id);
         else if (klen == 17 && memcmp(p, "MHI2Q_CP_IE_INDEX", 17) == 0 &&
                  strlen(val) == 1 && val[0] >= '0' && val[0] <= '3')
             copy_bounded(pins->ie_index, sizeof(pins->ie_index), val);
@@ -359,54 +350,6 @@ static int read_type2_string(sqlite3 *db, int key, char *out, size_t cap)
     return ok;
 }
 
-static uint32_t read_be32(const uint8_t *p)
-{
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-           ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
-}
-
-/* Scan a type-5 tagged persistence record (be32 tag, be32 len, bytes[len])
- * for the first valid XX:XX:XX:XX:XX:XX MAC string (tag == 8, len == 17). */
-static int read_type5_first_mac(sqlite3 *db, int key, char out[18])
-{
-    static const char *sql =
-        "SELECT d.type, d.value FROM \"persistence-data\" d "
-        "JOIN \"persistence-partitions\" p ON p.id = d.partition "
-        "WHERE p.name = ? AND d.key = ?";
-    sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) return -1;
-    sqlite3_bind_int64(st, 1, AP_PARTITION);
-    sqlite3_bind_int(st, 2, key);
-    int ok = -1;
-    if (sqlite3_step(st) == SQLITE_ROW) {
-        int typ = sqlite3_column_int(st, 0);
-        const uint8_t *b = (const uint8_t *)sqlite3_column_blob(st, 1);
-        size_t n = (size_t)sqlite3_column_bytes(st, 1);
-        if (typ == 5 && b && n >= 8) {
-            size_t off = 0;
-            while (off + 8 <= n) {
-                uint32_t tag = read_be32(b + off);
-                if (tag == 0) break;
-                uint32_t len = read_be32(b + off + 4);
-                off += 8;
-                if (len > n - off) break;
-                if (tag == 8 && len == 17) {
-                    char tmp[18];
-                    memcpy(tmp, b + off, 17);
-                    tmp[17] = '\0';
-                    if (parse_and_format_mac(tmp, out) == 0) {
-                        ok = 0;
-                        break;
-                    }
-                }
-                off += len;
-            }
-        }
-    }
-    sqlite3_finalize(st);
-    return ok;
-}
-
 /* ---- /tmp/uaputl.cfg parser ----------------------------------------------- */
 
 static int parse_uaputl_cfg(const char *path,
@@ -449,18 +392,37 @@ static int parse_uaputl_cfg(const char *path,
     return (got_ssid == 1 && got_psk == 1 && got_ch == 1) ? 0 : -1;
 }
 
-/* ---- Primary MAC (matches stock libairplay.so GetPrimaryMACAddress) ------- */
-
-static int discover_primary_mac(char out[18])
+/* The graft writes exactly one display-order address, including a newline.
+ * A missing/partial export is normal while the Bluetooth controller boots. */
+static int read_bt_address(const char *path, char out[18])
 {
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    char text[19];
+    size_t n = fread(text, 1, sizeof(text), f);
+    int error = ferror(f);
+    fclose(f);
+    if (error || n != 18 || text[17] != '\n') return -1;
+    text[17] = '\0';
+    if (parse_and_format_mac(text, out) != 0 ||
+        strcmp(out, "00:00:00:00:00:00") == 0 ||
+        strcmp(out, "FF:FF:FF:FF:FF:FF") == 0) return -1;
+    return 0;
+}
+
+static int discover_ap_mac(char out[18])
+{
+#ifndef __QNXNTO__
     const char *override = getenv("MHI2Q_AUTOCONF_DEVICE_ID");
     if (override && *override) return parse_and_format_mac(override, out);
+#endif
 
     struct ifaddrs *list = NULL;
     if (getifaddrs(&list) != 0 || !list) return -1;
     int found = -1;
     for (struct ifaddrs *ia = list; ia; ia = ia->ifa_next) {
-        if (!(ia->ifa_flags & IFF_UP) || !ia->ifa_addr) continue;
+        if (strcmp(ia->ifa_name, "uap0") != 0 ||
+            !(ia->ifa_flags & IFF_UP) || !ia->ifa_addr) continue;
 #ifdef __QNXNTO__
         if (ia->ifa_addr->sa_family != AF_LINK) continue;
         const struct sockaddr_dl *sdl = (const struct sockaddr_dl *)ia->ifa_addr;
@@ -776,6 +738,7 @@ int main(int argc, char **argv)
     const char *cfg_path     = "/tmp/uaputl.cfg";
     const char *uaputl_path  = "/mnt/app/armle/sbin/uaputl";
     const char *pending_path = "/tmp/mhi2q_wifi_control.pending";
+    const char *bt_path      = "/tmp/mhi2q_carplay_bdaddr";
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--output") == 0 && i + 1 < argc)          out_path = argv[++i];
@@ -783,9 +746,10 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--uaputl-cfg") == 0 && i + 1 < argc) cfg_path = argv[++i];
         else if (strcmp(argv[i], "--uaputl") == 0 && i + 1 < argc)     uaputl_path = argv[++i];
         else if (strcmp(argv[i], "--pending") == 0 && i + 1 < argc)    pending_path = argv[++i];
+        else if (strcmp(argv[i], "--bt-address") == 0 && i + 1 < argc) bt_path = argv[++i];
         else {
             fprintf(stderr, "usage: wireless_autoconf [--output PATH] [--db PATH] "
-                            "[--uaputl-cfg PATH] [--uaputl PATH] [--pending PATH]\n");
+                            "[--uaputl-cfg PATH] [--uaputl PATH] [--pending PATH] [--bt-address PATH]\n");
             return 2;
         }
     }
@@ -811,11 +775,8 @@ int main(int argc, char **argv)
     }
 
     char passphrase[64] = {0}, ip_addr[32] = {0};
-    char db_bt_mac[18] = {0}, db_wlan_mac[18] = {0};
     int have_pass = (read_type2_string(db, KEY_PASSPHRASE, passphrase, sizeof(passphrase)) == 0);
     int have_ip   = (read_type2_string(db, KEY_IP_ADDRESS, ip_addr, sizeof(ip_addr)) == 0);
-    int have_bt   = (read_type5_first_mac(db, KEY_BT_INFO, db_bt_mac) == 0);
-    int have_wlan = (read_type5_first_mac(db, KEY_WLAN_INFO, db_wlan_mac) == 0);
     sqlite3_close(db);
 
     size_t plen = strlen(passphrase);
@@ -838,20 +799,22 @@ int main(int argc, char **argv)
         return 78;
     }
 
-    char device_id[18] = {0};
-    if (pins.device_id[0]) {
-        memcpy(device_id, pins.device_id, sizeof(device_id));
-    } else if (discover_primary_mac(device_id) != 0) {
+    char device_id[18];
+    if (discover_ap_mac(device_id) != 0 ||
+        strcmp(device_id, "00:00:00:00:00:00") == 0 ||
+        strcmp(device_id, "FF:FF:FF:FF:FF:FF") == 0 ||
+        strcmp(device_id, "00:05:04:03:02:01") == 0) {
         memset(passphrase, 0, sizeof(passphrase));
-        fprintf(stderr, "wireless_autoconf: no active primary MAC for deviceID\n");
+        fprintf(stderr, "wireless_autoconf: waiting for a valid uap0 Device ID\n");
         return 75;
     }
 
-    char bt_mac[18] = {0};
-    if (pins.bt_mac[0])       memcpy(bt_mac, pins.bt_mac, sizeof(bt_mac));
-    else if (have_bt)         memcpy(bt_mac, db_bt_mac, sizeof(bt_mac));
-    else if (have_wlan)       memcpy(bt_mac, db_wlan_mac, sizeof(bt_mac));
-    else                      memcpy(bt_mac, device_id, sizeof(bt_mac));
+    char bt_mac[18];
+    if (read_bt_address(bt_path, bt_mac) != 0 || strcmp(bt_mac, device_id) == 0) {
+        memset(passphrase, 0, sizeof(passphrase));
+        fprintf(stderr, "wireless_autoconf: waiting for the controller Bluetooth address\n");
+        return 75;
+    }
 
     int ie_index = -1;
     if (pins.ie_index[0]) {

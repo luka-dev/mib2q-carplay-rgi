@@ -54,6 +54,44 @@ pub const WMM_AGGRPRIOTBL_ARGS: &[&str] = &[
 ];
 pub const WMM_ADDBAPARA_ARGS: &[&str] = &["-i", "uap0", "addbapara", "65535", "32", "32"];
 
+/// MU1316 uaputl `sys_cfg_tx_power [dBm]` (is_input_valid at 0x1118ac accepts
+/// atoi 0..30; the firmware then clamps to the board calibration and the
+/// regulatory domain). The stock AP runs at 9 dBm. 2.4 GHz EIRP is limited to
+/// 20 dBm (ETSI), so with unknown antenna gain the tune is capped at 18 dBm.
+/// Off by default: live RSSI is -33..-42 dBm and HU TX power only affects the
+/// HU->phone direction (Block Ack/TCP ACK), not the phone->HU video airtime.
+pub const TX_POWER_MIN_DBM: u8 = 1;
+pub const TX_POWER_MAX_DBM: u8 = 18;
+
+/// `MHI2Q_CP_WIFI_TX_POWER`: unset, empty, `0` or `off` keep the stock power.
+pub fn parse_tx_power(value: Option<&str>) -> Result<Option<u8>, String> {
+    let value = match value.map(str::trim) {
+        None | Some("") | Some("0") | Some("off") => return Ok(None),
+        Some(value) => value,
+    };
+    let dbm = value
+        .parse::<u8>()
+        .map_err(|_| "invalid MHI2Q_CP_WIFI_TX_POWER")?;
+    if !(TX_POWER_MIN_DBM..=TX_POWER_MAX_DBM).contains(&dbm) {
+        return Err(format!(
+            "MHI2Q_CP_WIFI_TX_POWER must be off or {TX_POWER_MIN_DBM}..{TX_POWER_MAX_DBM} dBm"
+        ));
+    }
+    Ok(Some(dbm))
+}
+
+/// uaputl prints `Tx power = %d dBm` for a query.
+pub fn parse_tx_power_readback(output: &str) -> Option<i32> {
+    output.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("Tx power = ")?
+            .strip_suffix(" dBm")?
+            .trim()
+            .parse()
+            .ok()
+    })
+}
+
 pub fn parse_monitor_seconds(value: &str) -> Result<u64, String> {
     let seconds = value
         .parse::<u64>()
@@ -240,6 +278,55 @@ fn tune_wmm_on_qnx(binary: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Opt-in TX power step. Any query/set/readback failure is logged and skipped;
+/// only a stopped control lease propagates.
+#[cfg(target_os = "nto")]
+fn tune_tx_power_on_qnx(binary: &str) -> Result<(), String> {
+    let wanted = match parse_tx_power(std::env::var("MHI2Q_CP_WIFI_TX_POWER").ok().as_deref()) {
+        Ok(Some(dbm)) => dbm,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            eprintln!("[wifi-ie] TX power skipped: {error}");
+            return Ok(());
+        }
+    };
+    let query = |label: &str| match run_uaputl_command(binary, &["-i", "uap0", "sys_cfg_tx_power"]) {
+        Ok(out) => Ok(parse_tx_power_readback(&out)),
+        Err(error) if error.starts_with(CONTROL_STOPPED) => Err(error),
+        Err(error) => {
+            eprintln!("[wifi-ie] TX power {label} query failed: {error}");
+            Ok(None)
+        }
+    };
+    let Some(before) = query("current")? else {
+        eprintln!("[wifi-ie] TX power skipped: current value unreadable");
+        return Ok(());
+    };
+    if before == i32::from(wanted) {
+        eprintln!("[wifi-ie] TX power already {wanted} dBm");
+        return Ok(());
+    }
+    let arg = wanted.to_string();
+    match run_uaputl_command(binary, &["-i", "uap0", "sys_cfg_tx_power", &arg]) {
+        Ok(out) if out.contains("Tx power setting successful") => {}
+        Ok(out) => {
+            eprintln!("[wifi-ie] TX power {wanted} dBm rejected: {}", out.trim());
+            return Ok(());
+        }
+        Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
+        Err(error) => {
+            eprintln!("[wifi-ie] TX power skipped: {error}");
+            return Ok(());
+        }
+    }
+    // Firmware may clamp to its calibrated range; report what it actually runs.
+    match query("readback")? {
+        Some(after) => eprintln!("[wifi-ie] TX power {before} -> {after} dBm (requested {wanted})"),
+        None => eprintln!("[wifi-ie] TX power set to {wanted} dBm, readback unavailable"),
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "nto")]
 pub fn install_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String> {
     let cfg = WifiIeConfig::from_env()?;
@@ -250,6 +337,7 @@ pub fn install_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String>
         match ensure_on_qnx(&cfg.binary, cfg.index, &ie, &args) {
             Ok(()) => {
                 tune_wmm_on_qnx(&cfg.binary)?;
+                tune_tx_power_on_qnx(&cfg.binary)?;
                 return Ok(());
             }
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
@@ -439,6 +527,23 @@ mod tests {
         assert_eq!(WMM_AGGRPRIOTBL_ARGS[11], "4");
         assert_eq!(WMM_AGGRPRIOTBL_ARGS[13], "5");
         assert_eq!(WMM_ADDBAPARA_ARGS, &["-i", "uap0", "addbapara", "65535", "32", "32"]);
+    }
+
+    #[test]
+    fn tx_power_is_opt_in_bounded_and_read_back() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some(" 0 ")] {
+            assert_eq!(parse_tx_power(off).unwrap(), None);
+        }
+        assert_eq!(parse_tx_power(Some("1")).unwrap(), Some(1));
+        assert_eq!(parse_tx_power(Some("15")).unwrap(), Some(15));
+        assert_eq!(parse_tx_power(Some("18")).unwrap(), Some(18));
+        for invalid in ["19", "30", "-1", "15dBm", "1.5", "high", "256"] {
+            assert!(parse_tx_power(Some(invalid)).is_err(), "{invalid}");
+        }
+        assert_eq!(parse_tx_power_readback("Tx power = 9 dBm\n"), Some(9));
+        assert_eq!(parse_tx_power_readback("noise\n  Tx power = 15 dBm  \n"), Some(15));
+        assert_eq!(parse_tx_power_readback("ERR:Could not get tx power!\n"), None);
+        assert_eq!(parse_tx_power_readback("Tx power setting successful\n"), None);
     }
 
     #[test]

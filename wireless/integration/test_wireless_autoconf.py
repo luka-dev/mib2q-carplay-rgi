@@ -76,7 +76,9 @@ def main() -> None:
         uaputl = tmp / "fake_uaputl"
         pending = tmp / "pending"
         out_env = tmp / "wireless_carplay.env"
-        env = dict(os.environ, MHI2Q_AUTOCONF_DEVICE_ID="aa:bb:cc:dd:ee:ff")
+        bt_path = tmp / "bt_addr"
+        bt_path.write_text("D8:54:3A:01:02:03\n")
+        env = dict(os.environ, MHI2Q_AUTOCONF_DEVICE_ID="2c:dc:ad:56:64:3e")
 
         # 1. Fresh generation with shell metacharacters in SSID and passphrase
         secret = "P@ss'w$rd \"1;2`3`"
@@ -92,7 +94,7 @@ def main() -> None:
         )
         res = subprocess.run(
             [str(binary), "--output", str(out_env), "--db", str(db),
-             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending)],
+             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending), "--bt-address", str(bt_path)],
             env=env, capture_output=True, text=True, check=True,
         )
         assert secret not in res.stdout and secret not in res.stderr, "passphrase leaked to logs!"
@@ -107,10 +109,10 @@ def main() -> None:
         assert got["MHI2Q_CP_PASSPHRASE"] == secret, got
         assert got["MHI2Q_CP_CHANNEL"] == "11"
         assert got["MHI2Q_CP_IP_ADDRESS"] == "10.173.189.1"
-        assert got["MHI2Q_CP_BT_MAC"] == "2C:DC:AD:56:64:3E"
-        assert got["MHI2Q_CP_DEVICE_ID"] == "AA:BB:CC:DD:EE:FF"
+        assert got["MHI2Q_CP_BT_MAC"] == "D8:54:3A:01:02:03"
+        assert got["MHI2Q_CP_DEVICE_ID"] == "2C:DC:AD:56:64:3E"
         assert got["MHI2Q_CP_IE_INDEX"] == "2"
-        assert got["MHI2Q_CP_SERIAL"] == "MHI2Q-2CDCAD56643E"
+        assert got["MHI2Q_CP_SERIAL"] == "MHI2Q-D8543A010203"
         assert got["MHI2Q_CP_AIRPLAY_PORT"] == "5000"
 
         # 2. Existing Apple Device IE slot reuse (slot 1 has dd 18 00 a0 40 00)
@@ -124,10 +126,32 @@ def main() -> None:
         )
         subprocess.run(
             [str(binary), "--output", str(out_env), "--db", str(db),
-             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending)],
+             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending), "--bt-address", str(bt_path)],
             env=env, capture_output=True, text=True, check=True,
         )
         assert read_sh_vars(out_env, ["MHI2Q_CP_IE_INDEX"])["MHI2Q_CP_IE_INDEX"] == "1"
+
+        # Old generated identity fields must be replaced by live identities.
+        out_env.write_text(
+            "export MHI2Q_CP_BT_MAC='2C:DC:AD:56:64:3E'\n"
+            "export MHI2Q_CP_DEVICE_ID='00:05:04:03:02:01'\n"
+        )
+        cmd = [str(binary), "--output", str(out_env), "--db", str(db),
+               "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl),
+               "--pending", str(pending), "--bt-address", str(bt_path)]
+        original = out_env.read_bytes()
+        bt_path.unlink()
+        assert subprocess.run(cmd, env=env, capture_output=True).returncode == 75
+        for bad_address in ("D8:54:3A", "2C:DC:AD:56:64:3E\n", "00:00:00:00:00:00\n"):
+            bt_path.write_text(bad_address)
+            assert subprocess.run(cmd, env=env, capture_output=True).returncode == 75
+            assert out_env.read_bytes() == original
+        bt_path.write_text("D8:54:3A:01:02:03\n")
+        subprocess.run(cmd, env=env, capture_output=True, check=True)
+        assert read_sh_vars(out_env, ["MHI2Q_CP_BT_MAC", "MHI2Q_CP_DEVICE_ID"]) == {
+            "MHI2Q_CP_BT_MAC": "D8:54:3A:01:02:03",
+            "MHI2Q_CP_DEVICE_ID": "2C:DC:AD:56:64:3E",
+        }
 
         # 3. Refresh AP password while preserving user-pinned PAIR/MODEL/MONITOR
         out_env.write_text(
@@ -141,7 +165,7 @@ def main() -> None:
         make_uaputl_cfg(cfg, "Audi_MMI_NEW", new_secret, 6)
         subprocess.run(
             [str(binary), "--output", str(out_env), "--db", str(db),
-             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending)],
+             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending), "--bt-address", str(bt_path)],
             env=env, capture_output=True, text=True, check=True,
         )
         got = read_sh_vars(out_env, [
@@ -160,7 +184,7 @@ def main() -> None:
         make_uaputl_cfg(cfg, "Audi_MMI_NEW", new_secret, 6, bad_psk=True)
         bad = subprocess.run(
             [str(binary), "--output", str(out_env), "--db", str(db),
-             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending)],
+             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending), "--bt-address", str(bt_path)],
             env=env, capture_output=True, text=True,
         )
         assert bad.returncode == 78
@@ -171,7 +195,7 @@ def main() -> None:
         pending.write_text("pending\n")
         pend = subprocess.run(
             [str(binary), "--output", str(out_env), "--db", str(db),
-             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending)],
+             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending), "--bt-address", str(bt_path)],
             env=env, capture_output=True, text=True,
         )
         assert pend.returncode == 75
@@ -182,7 +206,7 @@ def main() -> None:
         make_uaputl_cfg(cfg, "Audi_MMI_NEW", new_secret, 6, bad_psk=True)
         subprocess.run(
             [str(binary), "--output", str(out_env), "--db", str(db),
-             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending)],
+             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending), "--bt-address", str(bt_path)],
             env=env, capture_output=True, text=True, check=True,
         )
         assert "ManualOnly" in out_env.read_text()

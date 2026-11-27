@@ -88,7 +88,7 @@ public final class PadGesturesTest implements PadGestures.Output {
         rwT.sample(1, 502, 448, 0, 630); /* ~14 u rebound within 110 ms */
         check(rwT.pad.rawX() == preUpX, "post-knobUp un-squish guard drifted cursor");
 
-        /* 3. Constant linear 1:1 pointer (0.50 gain -> ~11.4 px/mm):
+        /* 3. Constant linear 1:1 pointer (0.72 gain -> ~16.4 px/mm):
          *    Slow and fast strokes of identical pad length MUST produce IDENTICAL
          *    screen displacement (zero acceleration curve, zero coasting drift on lift)! */
         PadGesturesTest slowT = new PadGesturesTest();
@@ -101,7 +101,7 @@ public final class PadGesturesTest implements PadGestures.Output {
             slowT.sample(1, px, 200, 0, ts);
         }
         int slowTravel = slowT.pad.rawX() - 512;
-        check(slowTravel >= 98 && slowTravel <= 102, "slow linear gain out of range: " + slowTravel);
+        check(slowTravel >= 142 && slowTravel <= 146, "slow linear gain out of range: " + slowTravel);
 
         PadGesturesTest fastT = new PadGesturesTest();
         fastT.sample(1, 200, 200, 0, 0);
@@ -137,27 +137,50 @@ public final class PadGesturesTest implements PadGestures.Output {
         /* Finger #2 landing settle wobble within 32 ms stays undecided */
         sample(2, 306, 300, 105, 716);
         check(events.isEmpty(), "2-finger 32ms settle wobble committed pinch prematurely");
-        /* Fingers move left together (horizontal swipe) -> starts near right (width-140=884)! */
+        /* Fingers move left together (horizontal swipe) -> starts near right (width-150=874)! */
         sample(2, 270, 300, 105, 748);
         sample(2, 180, 300, 104, 764);
         check(events.size() >= 2 && events.get(0)[0] == 1 && events.get(events.size() - 1)[0] == 1,
             "2-finger swipe must emit single-contact drag");
         check(events.get(0)[1] >= 860, "left swipe should start near right edge for max runway: " + events.get(0)[1]);
         int swipeDist = events.get(0)[1] - events.get(events.size() - 1)[1];
-        check(swipeDist >= 240, "2-finger horizontal swipe gain too weak: " + swipeDist);
+        check(swipeDist >= 180, "2-finger horizontal swipe gain too weak: " + swipeDist);
         sample(0, 180, 300, 0, 780);
         check(previous == 0, "2-finger swipe did not lift cleanly");
         events.clear();
 
-        /* 4b. Vertical 2-finger swipe uses SWIPE_GAIN_Y=1.1 and starts near bottom/top (never saturates in 2mm!). */
+        /* 4b. Vertical 2-finger swipe uses SWIPE_GAIN_Y=0.52 (full 700u pad fits inside viewport without edge slam!). */
         sample(2, 500, 500, 70, 800);
-        sample(2, 500, 470, 70, 840); /* up swipe: starts at height-70 = 410 */
-        sample(2, 500, 380, 70, 860); /* dy = -120 -> -132 px (not saturated at 0!) */
-        check(events.size() >= 2 && events.get(0)[2] == 410, "up swipe origin wrong: " + events.get(0)[2]);
+        sample(2, 500, 470, 70, 840); /* up swipe: starts at height-75 = 405 */
+        sample(2, 500, 300, 70, 860); /* dy = -200 -> -104 px -> y=301 (not saturated!) */
+        check(events.size() >= 2 && events.get(0)[2] == 405, "up swipe origin wrong: " + events.get(0)[2]);
         int endY = events.get(events.size() - 1)[2];
-        check(endY > 250 && endY < 320, "vertical swipe gain saturated or too weak: endY=" + endY);
-        sample(0, 500, 380, 0, 880);
+        check(endY > 280 && endY < 320, "vertical swipe gain saturated or too weak: endY=" + endY);
+        /* Incremental wall-safe reversal: push past top edge, then reverse down -> moves IMMEDIATELY! */
+        sample(2, 500, 0, 70, 870);
+        sample(2, 500, 40, 70, 880);
+        check(events.get(events.size() - 1)[2] > events.get(events.size() - 2)[2],
+            "wall reversal lagged after hitting top edge");
+        sample(0, 500, 40, 0, 890);
         events.clear();
+
+        /* 4c. Staggered 1F->2F landing within 220 ms MUST rewind accidental 1F cursor drift! */
+        PadGesturesTest stagT = new PadGesturesTest();
+        int sx0 = stagT.pad.x(), sy0 = stagT.pad.y();
+        stagT.sample(1, 500, 500, 0, 1000);
+        stagT.sample(1, 520, 500, 0, 1040); /* exit deadzone */
+        stagT.sample(1, 620, 560, 0, 1100); /* 100 ms later: cursor drifted +72,+43 px! */
+        check(stagT.pad.x() > sx0 + 40, "setup 1F drift failed");
+        stagT.sample(2, 620, 560, 170, 1140); /* 2nd finger lands at dt=140ms <= 220ms -> REWIND! */
+        check(stagT.pad.x() == sx0 && stagT.pad.y() == sy0,
+            "staggered 1F->2F did not rewind cursor: got (" + stagT.pad.x() + "," + stagT.pad.y() + ") vs (" + sx0 + "," + sy0 + ")");
+
+        /* 4d. Asymmetric human thumb+index pinch (span_delta/center_move ~ 0.95) commits P2_PINCH! */
+        PadGesturesTest asymP = new PadGesturesTest();
+        asymP.sample(2, 400, 400, 110, 2000);
+        asymP.sample(2, 460, 400, 170, 2040); /* centerMove=60, deltaDist=60 -> ratio=1.0 > 0.65 -> PINCH! */
+        check(!asymP.events.isEmpty() && asymP.events.get(0)[0] == 2,
+            "asymmetric human pinch wrongly became swipe");
 
         /* 5. 2-finger Pinch engages 2-contact PinchTransport ONLY after 32 ms settle
          *    when spread exceeds hysteresis (28) AND dominates center movement (> 1.25x). */

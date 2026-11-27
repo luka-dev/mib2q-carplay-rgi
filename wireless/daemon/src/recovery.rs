@@ -645,7 +645,7 @@ fn resolve_peer_name(
 }
 
 fn eligible(policy: &Policy, key: &str) -> bool {
-    if !policy.wireless || !policy.auto_connect || policy.denied.iter().any(|d| d == key) {
+    if !policy.wireless || !policy.auto_connect || policy.denied.iter().any(|d| d.eq_ignore_ascii_case(key)) {
         return false;
     }
     valid_bt_peer_key(key)

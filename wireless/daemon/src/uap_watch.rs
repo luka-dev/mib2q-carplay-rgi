@@ -33,7 +33,7 @@ struct FileStamp {
     mtime_nanos: u32,
 }
 
-fn read_stamp(path: &PathBuf) -> FileStamp {
+fn read_stamp(path: &std::path::Path) -> FileStamp {
     let Ok(meta) = std::fs::metadata(path) else {
         return FileStamp::default();
     };
@@ -50,20 +50,122 @@ fn read_stamp(path: &PathBuf) -> FileStamp {
     }
 }
 
+pub(crate) struct BtWakeWatcher {
+    path: PathBuf,
+    stamp: FileStamp,
+    next_poll_ms: u64,
+}
+
+impl BtWakeWatcher {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            stamp: read_stamp(&path),
+            path,
+            next_poll_ms: 0,
+        }
+    }
+
+    pub fn poll(&mut self, now_ms: u64) -> Option<BtWake> {
+        if now_ms < self.next_poll_ms {
+            return None;
+        }
+        self.next_poll_ms = now_ms.saturating_add(POLL_INTERVAL_MS);
+        let stamp = read_stamp(&self.path);
+        let wake = stamp.present && self.stamp != stamp;
+        self.stamp = stamp;
+        if !wake {
+            return None;
+        }
+
+        // Java writes the conventional DSIBluetooth address followed by time.
+        let peer = std::fs::read_to_string(&self.path).ok().and_then(|text| {
+            let mut address = crate::wifi_ie::parse_mac(text.split_whitespace().next()?).ok()?;
+            address.reverse();
+            Some(address)
+        });
+        Some(BtWake { peer })
+    }
+}
+
+pub(crate) struct BtWake {
+    pub peer: Option<[u8; 6]>,
+}
+
+#[cfg(target_os = "nto")]
+#[repr(C)]
+struct IfAddrs {
+    ifa_next: *mut IfAddrs,
+    ifa_name: *mut std::ffi::c_char,
+    ifa_flags: u32,
+    ifa_addr: *mut std::ffi::c_void,
+    ifa_netmask: *mut std::ffi::c_void,
+    ifa_dstaddr: *mut std::ffi::c_void,
+    ifa_data: *mut std::ffi::c_void,
+}
+
+#[cfg(target_os = "nto")]
+unsafe extern "C" {
+    fn getifaddrs(ifap: *mut *mut IfAddrs) -> i32;
+    fn freeifaddrs(ifa: *mut IfAddrs);
+}
+
+// Verify that the advertised identity belongs to the configured, running AP.
+#[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+pub fn verify_wireless_ap(config: &crate::control::Config) -> std::io::Result<()> {
+    use std::ffi::CStr;
+    use std::io::{Error, ErrorKind};
+
+    let bt = std::fs::read_to_string("/tmp/mhi2q_carplay_bdaddr")?;
+    let bt = crate::wifi_ie::parse_mac(bt.trim_end()).map_err(Error::other)?;
+    let device_id = crate::wifi_ie::parse_mac(&config.device_id).map_err(Error::other)?;
+    if bt != config.bt_mac || bt == device_id || bt == [0; 6] || bt == [0xff; 6] {
+        return Err(Error::new(ErrorKind::InvalidData, "Bluetooth identity differs from the controller; waiting for autoconf refresh"));
+    }
+    let expected_ip = config.ip_address.parse::<std::net::Ipv4Addr>().map_err(Error::other)?.octets();
+    let mut head = std::ptr::null_mut();
+    if unsafe { getifaddrs(&mut head) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    let mut mac_matches = false;
+    let mut ip_matches = false;
+    let mut cur = head;
+    while !cur.is_null() {
+        let entry = unsafe { &*cur };
+        if entry.ifa_flags & 0x41 == 0x41 && !entry.ifa_name.is_null() &&
+            !entry.ifa_addr.is_null() &&
+            unsafe { CStr::from_ptr(entry.ifa_name) }.to_bytes() == b"uap0"
+        {
+            // QNX sockaddr begins with sa_len and sa_family. AF_INET stores
+            // the network-order address at +4. AF_LINK uses sockaddr_dl.
+            let sa = entry.ifa_addr.cast::<u8>();
+            let len = usize::from(unsafe { *sa });
+            if len >= 8 {
+                let bytes = unsafe { std::slice::from_raw_parts(sa, len) };
+                match bytes[1] {
+                    2 => ip_matches |= bytes[4..8] == expected_ip,
+                    18 if bytes[6] == 6 => {
+                        let mac = 8 + usize::from(bytes[5]);
+                        mac_matches |= bytes.get(mac..mac + 6) == Some(device_id.as_slice());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        cur = entry.ifa_next;
+    }
+    if !head.is_null() {
+        unsafe { freeifaddrs(head) };
+    }
+    if mac_matches && ip_matches {
+        Ok(())
+    } else {
+        Err(Error::new(ErrorKind::AddrNotAvailable, "uap0 address or Device ID differs from the wireless configuration"))
+    }
+}
+
 #[cfg(target_os = "nto")]
 fn read_interface_rx_packets(iface_name: &str) -> Option<u64> {
-    use std::ffi::{CStr, c_char, c_void};
-
-    #[repr(C)]
-    struct IfAddrs {
-        ifa_next: *mut IfAddrs,
-        ifa_name: *mut c_char,
-        ifa_flags: u32,
-        ifa_addr: *mut c_void,
-        ifa_netmask: *mut c_void,
-        ifa_dstaddr: *mut c_void,
-        ifa_data: *mut c_void,
-    }
+    use std::ffi::CStr;
 
     // QNX 6.5 <net/if.h> `struct if_data` (verified against QNX 6.5 sysroot).
     #[repr(C)]
@@ -79,11 +181,6 @@ fn read_interface_rx_packets(iface_name: &str) -> Option<u64> {
     }
 
     const AF_LINK: u8 = 18;
-    unsafe extern "C" {
-        fn getifaddrs(ifap: *mut *mut IfAddrs) -> i32;
-        fn freeifaddrs(ifa: *mut IfAddrs);
-    }
-
     let mut head: *mut IfAddrs = std::ptr::null_mut();
     if unsafe { getifaddrs(&mut head) } != 0 || head.is_null() {
         return None;
@@ -203,6 +300,23 @@ impl UapWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bt_wake_ignores_stale_file_and_reverses_live_dsi_address_once() {
+        let path = std::env::temp_dir().join(format!("mhi2q-bt-wake-{}", std::process::id()));
+        std::fs::write(&path, "00:01:02:03:04:05 1\n").unwrap();
+        let mut watcher = BtWakeWatcher::new(path.clone());
+        assert!(watcher.poll(0).is_none());
+
+        std::fs::write(&path, "F8:E2:52:A9:D4:54 1234\n").unwrap();
+        assert!(watcher.poll(1).is_none());
+        assert_eq!(watcher.poll(POLL_INTERVAL_MS).unwrap().peer,
+                   Some([0x54, 0xd4, 0xa9, 0x52, 0xe2, 0xf8]));
+        assert!(watcher.poll(2 * POLL_INTERVAL_MS).is_none());
+
+        std::fs::remove_file(path).unwrap();
+        assert!(watcher.poll(3 * POLL_INTERVAL_MS).is_none());
+    }
 
     #[test]
     fn watcher_records_baseline_then_detects_lease_update() {

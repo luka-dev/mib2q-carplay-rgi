@@ -1,6 +1,7 @@
 //! Byte transport between the btstack graft's local socket and an iAP2 link.
 //! This crate is an offline prototype; authentication and CarPlay control follow.
 
+mod bt_reconnect;
 pub mod carplay_control;
 pub mod control;
 mod device_name;
@@ -19,6 +20,8 @@ pub mod si_control;
 #[cfg(all(feature = "software-mfi-test", unix, not(target_os = "nto")))]
 pub mod software_mfi_test;
 mod uap_watch;
+#[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+pub use uap_watch::verify_wireless_ap;
 pub mod wifi_ie;
 
 use iap2_link::{CONTROL_SESSION_ID, Event, LinkConfig, LinkEngine, LinkState};
@@ -30,6 +33,9 @@ pub const HEADER_LEN: usize = 8;
 pub const TYPE_CONNECTED: u8 = 1;
 pub const TYPE_DATA: u8 = 2;
 pub const TYPE_DISCONNECTED: u8 = 3;
+const TYPE_CONNECT_REQUEST: u8 = 4;
+const TYPE_CONNECT_CANCEL: u8 = 5;
+const TYPE_CONNECT_READY: u8 = 6;
 
 // The graft splits each bridge frame at the connected peer's RFCOMM payload
 // limit and waits for SDK transmit completion between pieces.
@@ -44,11 +50,7 @@ pub struct BridgeFrame {
 
 impl BridgeFrame {
     pub fn encode(&self) -> io::Result<Vec<u8>> {
-        if self.data.len() > MAX_DATA
-            || (self.kind == TYPE_CONNECTED && !matches!(self.data.len(), 0 | 6))
-            || (self.kind == TYPE_DISCONNECTED && !self.data.is_empty())
-            || !matches!(self.kind, TYPE_CONNECTED | TYPE_DATA | TYPE_DISCONNECTED)
-        {
+        if !valid_bridge_frame(self.kind, self.data.len(), self.generation) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid bridge frame",
@@ -61,6 +63,17 @@ impl BridgeFrame {
         out.extend_from_slice(&self.generation.to_le_bytes());
         out.extend_from_slice(&self.data);
         Ok(out)
+    }
+}
+
+fn valid_bridge_frame(kind: u8, length: usize, generation: u32) -> bool {
+    match kind {
+        TYPE_CONNECTED => matches!(length, 0 | 6),
+        TYPE_DATA => (1..=MAX_DATA).contains(&length),
+        TYPE_DISCONNECTED => length == 0,
+        TYPE_CONNECT_REQUEST => generation == 0 && length == 6,
+        TYPE_CONNECT_CANCEL | TYPE_CONNECT_READY => generation == 0 && length == 0,
+        _ => false,
     }
 }
 
@@ -87,13 +100,8 @@ impl FrameDecoder {
             let kind = head[0];
             let reserved = head[1];
             let length = u16::from_le_bytes([head[2], head[3]]) as usize;
-            if reserved != 0
-                || length > MAX_DATA
-                || !matches!(kind, TYPE_CONNECTED | TYPE_DATA | TYPE_DISCONNECTED)
-                || (kind == TYPE_CONNECTED && !matches!(length, 0 | 6))
-                || (kind == TYPE_DISCONNECTED && length != 0)
-                || (kind == TYPE_DATA && length == 0)
-            {
+            let generation = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+            if reserved != 0 || !valid_bridge_frame(kind, length, generation) {
                 self.buffered.clear();
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -103,7 +111,6 @@ impl FrameDecoder {
             if head.len() < HEADER_LEN + length {
                 break;
             }
-            let generation = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
             frames.push(BridgeFrame {
                 kind,
                 generation,
@@ -843,6 +850,8 @@ fn serve_stream_inner<
     let mut lost_link = recovery::LostLinkRecovery::default();
     let mut bt_runtime = recovery::BtRuntimeState::from_env();
     let mut uap_watcher = uap_watch::UapWatcher::from_env();
+    let mut bt_wake = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_wake".into());
+    let mut bt_reconnect = bt_reconnect::BtReconnect::default();
     let policy_path = std::path::PathBuf::from(
         std::env::var("MHI2Q_SI_POLICY_PATH")
             .unwrap_or_else(|_| "/mnt/persist/mhi2q-carplay/wireless_policy.conf".into()),
@@ -864,6 +873,19 @@ fn serve_stream_inner<
             }
             Ok(n) => {
                 for frame in decoder.feed(&buf[..n])? {
+                    match frame.kind {
+                        TYPE_CONNECT_READY => {
+                            bt_reconnect.ready(time_ms());
+                            continue;
+                        }
+                        TYPE_CONNECT_REQUEST | TYPE_CONNECT_CANCEL => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "wrong bridge frame direction",
+                            ));
+                        }
+                        _ => {}
+                    }
                     let old_generation = link.generation();
                     let peer = if frame.kind == TYPE_CONNECTED && frame.data.len() == 6 {
                         let mut p = receiver_control::PeerIdentity::from_sdk_address(
@@ -897,6 +919,13 @@ fn serve_stream_inner<
                         recovery.reset(link.generation());
                         if link.generation().is_some() {
                             lost_link.cancel_probe();
+                            bt_reconnect.connected();
+                        } else {
+                            let lost_peer = current_peer.as_ref()
+                                .and_then(|p: &receiver_control::PeerIdentity| bt_reconnect::sdk_address(&p.key));
+                            if let Some(cancel) = bt_reconnect.trigger(time_ms(), lost_peer, &policy_path) {
+                                stream.write_all(&cancel.encode()?)?;
+                            }
                         }
                         receiver.reset()?;
                         current_peer = peer;
@@ -993,6 +1022,7 @@ fn serve_stream_inner<
             } else if link.generation().is_none()
                 && handle_phase_without_rfcomm(phase, wired_active, &mut lost_link, now_ms)
             {
+                bt_reconnect.arm(now_ms);
                 #[cfg(any(test, target_os = "nto"))]
                 connector.reset();
             }
@@ -1093,6 +1123,9 @@ fn serve_stream_inner<
                 );
                 continue;
             }
+            if link.generation().is_none() {
+                bt_reconnect.arm(now_ms);
+            }
             let action = apply_wired_release(
                 release,
                 link.generation(),
@@ -1170,6 +1203,24 @@ fn serve_stream_inner<
                     connector.probe_any(config.clone(), keys, generation);
                 }
             }
+        }
+        let wake = bt_wake.poll(now_ms);
+        let occupied = link.generation().is_some()
+            || receiver.is_wired_active()
+            || receiver.is_media_active();
+        if let Some(wake) = wake.filter(|_| !occupied)
+            && let Some(cancel) = bt_reconnect.trigger(now_ms, wake.peer, &policy_path)
+        {
+            stream.write_all(&cancel.encode()?)?;
+        }
+        if let Some(frame) = bt_reconnect.tick(now_ms, occupied, &policy_path) {
+            if frame.kind == TYPE_CONNECT_REQUEST {
+                let peer = receiver_control::PeerIdentity::from_sdk_address(
+                    frame.data.as_slice().try_into().unwrap(),
+                );
+                eprintln!("[wireless-bt] requesting outbound iAP2 for {}", peer.key);
+            }
+            stream.write_all(&frame.encode()?)?;
         }
         while let Some(frame) = link.next_outbound() {
             stream.write_all(&frame.encode()?)?;
@@ -1273,6 +1324,26 @@ mod tests {
             }]
         );
         assert!(decoder.feed(&[2, 1, 0, 0, 0, 0, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn connect_control_frames_require_generation_zero_and_exact_lengths() {
+        let mut decoder = FrameDecoder::default();
+        for (kind, data) in [
+            (TYPE_CONNECT_READY, vec![]),
+            (TYPE_CONNECT_REQUEST, vec![1, 2, 3, 4, 5, 6]),
+            (TYPE_CONNECT_CANCEL, vec![]),
+        ] {
+            let frame = BridgeFrame { kind, generation: 0, data };
+            let mut wire = frame.encode().unwrap();
+            assert!(decoder.feed(&wire[..4]).unwrap().is_empty());
+            assert_eq!(decoder.feed(&wire[4..]).unwrap(), [frame]);
+            wire[4] = 1;
+            assert_eq!(decoder.feed(&wire).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            wire[4] = 0;
+            wire[2] ^= 1;
+            assert_eq!(decoder.feed(&wire).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]
