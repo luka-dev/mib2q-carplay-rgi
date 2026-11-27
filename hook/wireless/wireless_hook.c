@@ -6,7 +6,9 @@
 #include "advertisement.h"
 #include "peer_health.h"
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 DEFINE_LOG_MODULE(WIRELESS);
 #define CONNECTIONS 8
@@ -43,9 +45,21 @@ static void wireless_init(void)
     if (!cp_wireless_feature_enabled("MHI2Q_CP_WIRELESS_PAIRING")) return;
     if (!directory) directory = "/mnt/persist/mhi2q-carplay/pairing";
     if (!strcmp(directory, "/mnt/persist/mhi2q-carplay/pairing")) {
+        struct stat st;
         if (mkdir("/mnt/persist/mhi2q-carplay", 0700) != 0 && errno != EEXIST) {
             LOG_ERROR(LOG_MODULE, "pairing parent unavailable errno=%d", errno);
             return;
+        }
+        if (lstat("/mnt/persist/mhi2q-carplay", &st) == 0 &&
+            S_ISDIR(st.st_mode) && st.st_uid == geteuid() && (st.st_mode & 077)) {
+            (void)chmod("/mnt/persist/mhi2q-carplay", 0700);
+        }
+        if (lstat(directory, &st) == 0 &&
+            S_ISDIR(st.st_mode) && st.st_uid == geteuid() && (st.st_mode & 077)) {
+            if (chmod(directory, 0700) == 0) {
+                LOG_WARN(LOG_MODULE, "tightened loose pairing dir mode %04o -> 0700",
+                         (unsigned)(st.st_mode & 0777));
+            }
         }
     }
     pthread_mutex_lock(&lock);

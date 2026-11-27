@@ -751,7 +751,8 @@ patch_wireless() {
                 wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
         install_one "$WDIR/hooks/$name" "/mnt/app/root/hooks/$name" 755 || return 1
     done
-    mkdir -p "$WIRELESS_PAIRING_DIR" || { echo "FAILED mkdir $WIRELESS_PAIRING_DIR"; return 1; }
+    mkdir -p "$WIRELESS_PAIRING_DIR" && chmod 700 "${WIRELESS_PAIRING_DIR%/*}" "$WIRELESS_PAIRING_DIR" ||
+        { echo "FAILED prepare $WIRELESS_PAIRING_DIR"; return 1; }
     # Upgrade from an older kit: the receiver bridge now lives in libcarplay_hook.so, the daemon
     # is hooks/wireless-daemon, and settings exist only under /mnt/persist/mhi2q-carplay/.
     # A hand-made hooks/wireless_carplay.env moves there once (its pins are kept by

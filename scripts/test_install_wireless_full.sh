@@ -148,9 +148,12 @@ make_unit() {
 }
 
 run_install() {
-    CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP E2P_READ="$1" \
-        E2P_AMP_READ="${2:-echo 0x000000fc 02}" \
-        "$SH" "$T/mod/custom.sh" install > "$T/log" 2>&1
+    (
+        umask 000
+        CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP E2P_READ="$1" \
+            E2P_AMP_READ="${2:-echo 0x000000fc 02}" \
+            "$SH" "$T/mod/custom.sh" install
+    ) > "$T/log" 2>&1
 }
 
 run_uninstall() {
@@ -188,6 +191,8 @@ grep -q 'wireless-daemon' "$U/mnt/app/root/hooks/wireless_si_runtime.sh" &&
 grep -qx 'export AUDIO_EXTERNAL_AMP=1' "$U/mnt/app/root/hooks/carplay_startup.sh" || fail fresh "gate_audio did not run on wireless carplay_startup.sh"
 grep -q 'MHI2Q_DIO_OWNER_CLAIMED' "$U/mnt/app/root/hooks/carplay_startup.sh" || fail fresh "carplay_startup.sh is not wireless-capable"
 [ -d "$U/mnt/persist/mhi2q-carplay/pairing" ] || fail fresh "pairing dir missing"
+[ "$(stat -c '%a' "$U/mnt/persist/mhi2q-carplay")" = "700" ] || fail fresh "persist dir mode != 700"
+[ "$(stat -c '%a' "$U/mnt/persist/mhi2q-carplay/pairing")" = "700" ] || fail fresh "pairing dir mode != 700 (pairing_sdk rejects group/other bits)"
 [ -x "$U/mnt/app/root/rc.local" ] || fail fresh "rc.local not created"
 [ -f "$U/mnt/app/root/rc.local.carplay-created" ] || fail fresh "rc.local.carplay-created marker missing"
 grep -q 'wireless_si_runtime.sh' "$U/mnt/app/root/rc.local" || fail fresh "rc.local missing wireless block"
@@ -214,7 +219,11 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
         "$U/mnt/system/etc/$profile" > "$U/mnt/system/etc/$profile.old"
     mv -f "$U/mnt/system/etc/$profile.old" "$U/mnt/system/etc/$profile"
 done
+# Simulate loose 0777 dirs from an older M.I.B. umask=000 install
+chmod 777 "$U/mnt/persist/mhi2q-carplay" "$U/mnt/persist/mhi2q-carplay/pairing"
 run_install "cat $T/us" || fail upgrade "re-run install failed"
+[ "$(stat -c '%a' "$U/mnt/persist/mhi2q-carplay")" = "700" ] || fail upgrade "persist dir mode not tightened to 700"
+[ "$(stat -c '%a' "$U/mnt/persist/mhi2q-carplay/pairing")" = "700" ] || fail upgrade "pairing dir mode not tightened to 700"
 grep -a -q 'BTGX' "$U/mnt/app/eso/bin/apps/btstack" || fail upgrade "older btstack graft not upgraded"
 for h in libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.conf wireless_carplay.env; do
     [ ! -e "$U/mnt/app/root/hooks/$h" ] || fail upgrade "stale $h not removed"

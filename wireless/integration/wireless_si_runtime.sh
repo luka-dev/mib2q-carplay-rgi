@@ -23,6 +23,7 @@ export IPL_CONFIG_DIR IPL_CONFIG_DIR_DIO_MANAGER LD_LIBRARY_PATH
 CP_ENV=${MHI2Q_CP_ENV_FILE:-${MHI2Q_CP_CONFIG:-/mnt/persist/mhi2q-carplay/wireless_carplay.env}}
 if [ -x "$H/wireless_autoconf" ]; then
     mkdir -p /mnt/persist/mhi2q-carplay 2>/dev/null || true
+    chmod 700 /mnt/persist/mhi2q-carplay 2>/dev/null || true
     if [ -r "$CP_ENV" ]; then
         # Start daemon immediately at cold boot from cached wireless_carplay.env
         # so btstack graft accepts early RFCOMM instead of stalling 12+ s for /tmp/uaputl.cfg;

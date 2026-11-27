@@ -223,7 +223,9 @@ check_untouched
 replaced check_original
 owned check_owned
 prepare_writable
-mkdir -p "$(dest /mnt/persist/mhi2q-carplay/pairing)"
+mkdir -p "$(dest /mnt/persist/mhi2q-carplay/pairing)" &&
+    chmod 700 "$(dest /mnt/persist/mhi2q-carplay)" "$(dest /mnt/persist/mhi2q-carplay/pairing)" ||
+    { fail 'cannot prepare pairing directory'; exit 1; }
 if ! replaced backup_one; then
     replaced drop_backup
     fail 'backup failed; no payload applied'; exit 1

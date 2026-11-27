@@ -187,6 +187,8 @@ def main() -> None:
         assert (root / 'mnt/app/root/rc.local.carplay-stock').read_bytes() == rc_orig
         subprocess.run(['sh', '-n', str(rc_target)], check=True)
         assert (root / 'mnt/app/root/hooks/wireless_carplay.env').stat().st_mode & 0o777 == 0o600
+        assert (root / 'mnt/persist/mhi2q-carplay').stat().st_mode & 0o777 == 0o700
+        assert (root / 'mnt/persist/mhi2q-carplay/pairing').stat().st_mode & 0o777 == 0o700
         assert (root / 'mnt/app/root/si-wireless-stage2/libsi_adapter.so').read_bytes() == b'SI-ADAPTER-SO'
         assert (root / 'mnt/app/eso/bin/apps/smartphone_integrator').read_bytes() == b'SI-STARTUP-EXEC'
 
