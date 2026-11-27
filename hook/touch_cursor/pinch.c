@@ -146,7 +146,14 @@ static void command(uint16_t type,uint8_t flags,const uint8_t *p,uint32_t len,vo
             last_report[0] = last_report[5] = 1;
             memcpy(last_report+1,p+5,4); memcpy(last_report+6,p+9,4);
             held = true;
-            if (api.post(device,last_report,sizeof(last_report)) != 0) lift();
+            int rc = api.post(device,last_report,sizeof(last_report));
+            if (p[4] == 1)
+                LOG_INFO(LOG_MODULE, "pinch press (%u,%u)-(%u,%u) rc=%d",
+                         le16(p+5), le16(p+7), le16(p+9), le16(p+11), rc);
+            if (rc != 0) {
+                LOG_WARN(LOG_MODULE, "pinch HIDDevicePostReport failed rc=%d op=%u", rc, p[4]);
+                lift();
+            }
             last_sample = now_ms();
         }
     }

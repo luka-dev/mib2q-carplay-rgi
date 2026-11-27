@@ -9,6 +9,8 @@
 #include "../audio/buffered_wireless.h"
 #include <strings.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <time.h>
 #include <unistd.h>
 #include <limits.h>
@@ -519,6 +521,8 @@ HOOK_EXPORT int HTTPClientCreateWithSocket(void **out,int fd)
     err=i==SESSIONS?kNoResourcesErr:cp_pair_transport_create(fd,r,w,&events[i].transport);
     erase(r,32);erase(w,32);
     if(!err){
+        int nodelay=1;
+        (void)setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&nodelay,sizeof(nodelay));
         events[i].used=1;events[i].fd=fd;
         event_fds[i]=fd;__sync_synchronize();++event_active_count;
     }

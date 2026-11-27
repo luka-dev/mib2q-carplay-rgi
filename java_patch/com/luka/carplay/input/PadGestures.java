@@ -61,13 +61,14 @@ public final class PadGestures {
     private static final double SWIPE_ENGAGE_PAD = 18.0;       /* ~0.8 mm move commits swipe */
     private static final double SWIPE_GAIN_X = 1.65;           /* 450 u -> 742 px clean Home page flip */
     private static final double SWIPE_GAIN_Y = 0.52;           /* 700 u -> 364 px smooth scroll, no edge slam */
-    private static final double PAN_GAIN = 1.35;
+    private static final double PAN_GAIN = 0.15;               /* keep pinch center anchored (no vertical tilt drift) */
     private static final double BASE_PINCH_RADIUS = 80.0;      /* 160 px virtual span */
-    private static final double MIN_PINCH_RADIUS = 22.0;
-    private static final double MAX_PINCH_RADIUS = 215.0;
-    private static final double PINCH_HYSTERESIS = 28.0;       /* ~1.2 mm spread commits pinch */
-    private static final double PINCH_DOMINANCE_RATIO = 0.65;  /* live pinches 0.97..2.26 vs swipes <=0.24 */
-    private static final double PINCH_EXP = 1.35;
+    private static final double MIN_PINCH_RADIUS = 18.0;
+    private static final double MAX_PINCH_RADIUS = 220.0;
+    private static final double PINCH_HYSTERESIS = 20.0;       /* ~0.86 mm spread commits pinch */
+    private static final double PINCH_DOMINANCE_RATIO = 0.60;  /* live pinches 0.97..2.26 vs swipes <=0.24 */
+    private static final double PINCH_HOLD_DELTA = 12.0;       /* don't steal a developing pinch into swipe */
+    private static final double PINCH_EXP = 1.65;
 
     /* Dynamic CV targets (Tier 2): packed [cx, cy, halfW, halfH] per target. */
     private static final int MAX_DYNAMIC_TARGETS = 24;
@@ -766,7 +767,12 @@ public final class PadGestures {
                 p2Mode = P2_PINCH;
                 p2Zooming = true;
                 p2RefDist = distance;
-            } else if (centerMove >= SWIPE_ENGAGE_PAD) {
+                /* Anchor pinch inside open map canvas (never over dock or right-edge map buttons). */
+                originX = clipRange(originX, 240, width - 240);
+                originY = clipRange(originY, 130, height - 110);
+            } else if (centerMove >= SWIPE_ENGAGE_PAD
+                && !(pairInput && deltaDist >= PINCH_HOLD_DELTA
+                    && (double)deltaDist > 0.55 * centerMove)) {
                 p2Mode = P2_SWIPE;
                 /* 3-way smart origin for 45 mm pad:
                  *  - Clear horizontal flick -> side runway for Home page flip

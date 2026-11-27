@@ -42,11 +42,11 @@ case "$MHI2Q_CP_SI_CONTROL" in /*) ;; *) exit 78 ;; esac
 "$H/wireless-daemon" --check-config || exit 78
 # Low-latency QNX TCP stack tuning for Wireless CarPlay video streams (110/111):
 # stock delack_ticks=23 (~193 ms at hz=119) + ack_on_push=0 stalls iOS AirPlay
-# sender pacing; immediate ACK on PSH + 1-tick delack drops RTT 24-102 -> 3-4 ms.
-for _sysctl in /sbin/sysctl /mnt/app/armle/sbin/sysctl; do
+# sender pacing; immediate ACK on PSH + 1-tick delack drops RTT 24-102 -> 3-5 ms.
+for _sysctl in /bin/sysctl /sbin/sysctl /mnt/app/armle/sbin/sysctl; do
     if [ -x "$_sysctl" ]; then
         "$_sysctl" -w net.inet.tcp.ack_on_push=1 net.inet.tcp.delack_ticks=1 \
-            net.inet.tcp.recvspace=262144 net.inet.tcp.mss_ifmtu=1 >/dev/null 2>&1 || true
+            net.inet.tcp.recvspace=262144 net.inet.tcp.mss_ifmtu=1 2>&1 || true
         break
     fi
 done

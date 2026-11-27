@@ -178,9 +178,26 @@ public final class PadGesturesTest implements PadGestures.Output {
         /* 4d. Asymmetric human thumb+index pinch (span_delta/center_move ~ 0.95) commits P2_PINCH! */
         PadGesturesTest asymP = new PadGesturesTest();
         asymP.sample(2, 400, 400, 110, 2000);
-        asymP.sample(2, 460, 400, 170, 2040); /* centerMove=60, deltaDist=60 -> ratio=1.0 > 0.65 -> PINCH! */
+        asymP.sample(2, 460, 400, 170, 2040); /* centerMove=60, deltaDist=60 -> ratio=1.0 > 0.60 -> PINCH! */
         check(!asymP.events.isEmpty() && asymP.events.get(0)[0] == 2,
             "asymmetric human pinch wrongly became swipe");
+
+        /* 4e. Pinch started while cursor sits on right-edge toolbar clamps inside map canvas
+         *     and keeps vertical drift bounded so Maps sees zoom rather than 2-finger tilt. */
+        PadGesturesTest edgeP = new PadGesturesTest();
+        edgeP.sample(1, 100, 100, 0, 100);
+        edgeP.sample(1, 900, 100, 0, 200);
+        edgeP.sample(0, 900, 100, 0, 240); /* cursor parked near right edge */
+        edgeP.sample(2, 520, 500, 260, 1000);
+        edgeP.sample(2, 525, 520, 240, 1035); /* deltaDist=20, centerMove=20.6 -> commits PINCH! */
+        edgeP.sample(2, 525, 640, 110, 1100); /* big thumb-anchored Y drift while pinching in */
+        check(edgeP.events.size() >= 2 && edgeP.events.get(0)[0] == 2,
+            "edge pinch failed to commit P2_PINCH");
+        int[] ep0 = edgeP.events.get(0), ep1 = edgeP.events.get(edgeP.events.size() - 1);
+        int epCx0 = (ep0[1] + ep0[3]) / 2, epCy0 = (ep0[2] + ep0[4]) / 2;
+        int epCy1 = (ep1[2] + ep1[4]) / 2;
+        check(epCx0 >= 240 && epCx0 <= 1024 - 240, "pinch landed on right-edge buttons: cx=" + epCx0);
+        check(Math.abs(epCy1 - epCy0) <= 30, "pinch drifted vertically into tilt: dy=" + (epCy1 - epCy0));
 
         /* 5. 2-finger Pinch engages 2-contact PinchTransport ONLY after 32 ms settle
          *    when spread exceeds hysteresis (28) AND dominates center movement (> 1.25x). */
