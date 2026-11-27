@@ -23,7 +23,7 @@ static int remove_phone(void *v,uint32_t id) { assert(id>=100); ++((struct mock 
 static int start(void *v,uint32_t id,uint32_t app) {
     struct mock *m=v;
     if (id<100 && m->fail_next_wired_start) { m->fail_next_wired_start=0; return SI_UNAVAILABLE; }
-    if (id>=100) assert(si_control_prepare(id));
+    if (id>=100) { assert(si_control_prepare(id)); assert(si_control_connect_wireless(v,id)==1); }
     m->s.app=(int32_t)app; m->s.state=16; m->s.device=id; ++m->starts; return SI_OK;
 }
 static int stop(void *v,uint32_t id) {
@@ -252,10 +252,35 @@ static void manual_connect_wakeup(void) {
     assert(snapshot(&m).manual_connect==1);
     puts("SI manual connect wakeup: word60 bits 2..7, refusal clear, 30s manual window, wireless=0 gate PASS");
 }
+static void unsolicited_connect_blocked_after_disconnect(void) {
+    struct mock m; init(&m);
+    struct si_request add=request(SI_UPSERT_PHONE), act=request(SI_ACTIVATE);
+    assert(execute(&m,&add).result==SI_OK);
+    struct si_reply r=execute(&m,&act);
+    assert(r.result==SI_OK && r.device_id==100 && m.starts==1);
+    si_control_child_started(r.session_generation,1234); m.child_alive=1;
+    si_control_tick(&m);
+    /* Phone drops Wi-Fi: dio_manager exits cleanly (DISCONNECTED) and native SI
+     * immediately calls connectDevice(100) 39 ms later before the 1 s tick! */
+    m.s.app=-1; m.s.state=0; m.s.device=0; m.child_alive=0;
+    assert(si_control_connect_wireless(&m,100)==0);
+    assert(!si_control_prepare(100)); /* active cleared immediately */
+    assert(snapshot(&m).manual_connect==0); /* auto-reconnect is NOT a manual tap */
+    /* Still within 2 s cooldown: suppressed without manual_connect. */
+    g_fake_ms += 500;
+    assert(si_control_connect_wireless(&m,100)==0);
+    assert(snapshot(&m).manual_connect==0);
+    /* After >2 s idle: genuine user tap in HMI triggers manual_connect wakeup! */
+    g_fake_ms += 2500;
+    assert(si_control_connect_wireless(&m,100)==0);
+    assert(snapshot(&m).manual_connect==1);
+    puts("SI unsolicited connect guard: blocks post-DISCONNECTED auto-respawn, preserves idle manual tap PASS");
+}
 int main(void) {
     child_state_lifetime();
     wired_release();
     manual_connect_wakeup();
+    unsolicited_connect_blocked_after_disconnect();
     parser(); struct mock m; init(&m);
     struct si_request add=request(SI_UPSERT_PHONE); struct si_reply result; unsigned slot;
     assert(si_control_submit(&add,&slot,&result)==1);

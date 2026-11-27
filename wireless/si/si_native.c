@@ -189,9 +189,7 @@ int32_t si_native_connect(void *controller, uint32_t device, uint32_t app) {
      * wakeup so wireless-daemon immediately probes and admits it. */
     if (r && get(r,28)==2) {
         if (app!=0) return 1;
-        if (si_control_prepare(device)) return 0;
-        si_control_manual_connect(device);
-        return 1;
+        return si_control_connect_wireless(&ctx, device) ? 0 : 1;
     }
     if (!r || get(r,28)!=1 || app>3 ||
         !((int (*)(void *,uint32_t,uint32_t))(uintptr_t)0x16925c)(dp,app,device) ||

@@ -28,6 +28,7 @@ int si_control_media_target(struct si_media_target *);
 void si_control_media_ended(const struct si_media_target *);
 int si_control_wireless(uint32_t device);
 int si_control_prepare(uint32_t device);
+int si_control_connect_wireless(void *native_context, uint32_t device);
 void si_control_manual_connect(uint32_t device);
 int si_control_before_connect(void *native_context, uint32_t device, uint32_t app);
 int si_control_child(uint32_t *session, uint32_t *link);

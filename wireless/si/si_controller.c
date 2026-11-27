@@ -20,11 +20,12 @@ struct transaction {
 };
 static struct {
     uint64_t epoch, serial, first_seen_ms;
-    uint32_t generation, active, wired_pending, wired_app, handover_pending, daemon_epoch;
+    uint32_t generation, active, activating_device, wired_pending, wired_app, handover_pending, daemon_epoch;
     /* Wired CarPlay ownership as observed on the controller thread. */
     uint32_t wired_device, wired_child, wired_release;
     uint32_t manual_connect;
     uint64_t manual_connect_until_ms;
+    uint64_t last_wireless_end_ms;
     int wired_draining;
     uint64_t wired_drain_since_ms;
     int had_session;
@@ -240,6 +241,7 @@ void si_control_tick(void *ctx) {
     pthread_mutex_lock(&lock);
     if (active && state.app==-1 && !alive) {
         active->child=0; control.active=0;
+        control.last_wireless_end_ms=t_now;
     }
     /* Bound a hung wired DIO child so it cannot permanently block wireless admission. */
     int wired_drain_timed_out = wired_draining && control.wired_draining && state.app==-1
@@ -307,7 +309,10 @@ void si_control_tick(void *ctx) {
             pthread_mutex_unlock(&lock);
         }
     } else if (handover) {
-        if (control.ops.activate(ctx,handover,0)!=SI_OK) {
+        pthread_mutex_lock(&lock); control.activating_device=handover; pthread_mutex_unlock(&lock);
+        int hrc = control.ops.activate(ctx,handover,0);
+        pthread_mutex_lock(&lock); control.activating_device=0; pthread_mutex_unlock(&lock);
+        if (hrc!=SI_OK) {
             pthread_mutex_lock(&lock);
             if (control.active==handover) control.active=0;
             pthread_mutex_unlock(&lock);
@@ -427,7 +432,11 @@ void si_control_execute(unsigned slot, void *ctx) {
                 /* Serial handover: stop old wireless phone; tick() launches new phone once old exits. */
                 (void)control.ops.cancel(ctx, handover_cancel);
             } else {
-                if (!already) result=control.ops.activate(ctx,id,0);
+                if (!already) {
+                    pthread_mutex_lock(&lock); control.activating_device=id; pthread_mutex_unlock(&lock);
+                    result=control.ops.activate(ctx,id,0);
+                    pthread_mutex_lock(&lock); control.activating_device=0; pthread_mutex_unlock(&lock);
+                }
                 if (result==SI_OK) {
                     pthread_mutex_lock(&lock);
                     control.had_session=1;
@@ -473,6 +482,26 @@ int si_control_prepare(uint32_t id) {
     int yes=p && p->present && !p->removing && !control.wired_pending &&
         now_ms()-p->seen_ms<30000 && control.active==id && p->session;
     pthread_mutex_unlock(&lock); return yes;
+}
+int si_control_connect_wireless(void *ctx, uint32_t id) {
+    pthread_mutex_lock(&lock);
+    int allowed = (control.activating_device == id) && phone_by_id(id) != NULL;
+    int was_active = (control.active != 0);
+    pthread_mutex_unlock(&lock);
+    if (allowed) return 1;
+    /* Unsolicited connectDevice from native SI / HMI (for example, auto-reconnect
+     * milliseconds after DISCONNECTED): never spawn an empty dio_manager outside
+     * an explicit SI_ACTIVATE, which starts HMI's 10 s timeout while offline. */
+    si_control_tick(ctx);
+    uint64_t t = now_ms();
+    pthread_mutex_lock(&lock);
+    int recent_end = control.last_wireless_end_ms && t >= control.last_wireless_end_ms &&
+        (t - control.last_wireless_end_ms) < 2000ULL;
+    int idle = !was_active && !recent_end && !control.active &&
+        !control.wired_pending && !control.wired_draining && control.native.app == -1;
+    pthread_mutex_unlock(&lock);
+    if (idle) si_control_manual_connect(id);
+    return 0;
 }
 void si_control_manual_connect(uint32_t id) {
     pthread_mutex_lock(&lock);
