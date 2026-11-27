@@ -2,13 +2,13 @@
 # Offline candidate for the existing rc.local respawn() entry.
 H=${H:-/mnt/app/root/hooks}
 export H
-CONFIG=${MHI2Q_CP_CONFIG:-$H/wireless_carplay.env}
+CONFIG=${CP_CONFIG:-$H/wireless_carplay.env}
 [ -r "$CONFIG" ] || {
     echo "[wireless-dio] missing configuration: $CONFIG" >&2
     exit 78
 }
 . "$CONFIG" || exit 78
-if [ "${MHI2Q_CP_RECEIVER:-}" = stock210 ]; then
+if [ "${CP_RECEIVER:-}" = stock210 ]; then
     # SI normally inherits these from armle/scripts/env.sh and carplay_child.json.
     # A manual SSH launch has neither; the framework otherwise reads ./config.
     IPL_CONFIG_DIR=${IPL_CONFIG_DIR:-/etc/eso/production}

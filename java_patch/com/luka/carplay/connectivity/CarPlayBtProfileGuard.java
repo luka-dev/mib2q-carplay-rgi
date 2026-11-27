@@ -5,7 +5,7 @@
  * ServiceTracker (zero stock Bluetooth class shadowing).
  *
  * For phones previously authorized for Wireless CarPlay (last_used= / known=
- * in /mnt/persist/mhi2q-carplay/wireless_policy.conf):
+ * in /mnt/persist/carplay/wireless_policy.conf):
  *   - While CarPlay is NOT active (CarPlayApp.isActive() == false): NEVER
  *     reject or disconnect Bluetooth profiles (A2DP/AVRCP, HFP, PBAP, MAP,
  *     SIMAP, HEADSET). Keeping BT profiles intact preserves the Blue SDK ACL
@@ -59,7 +59,7 @@ import org.osgi.util.tracker.ServiceTrackerCustomizer;
 public final class CarPlayBtProfileGuard {
     private static final String TAG = "CarPlayBtGuard";
 
-    public static final String DEFAULT_POLICY_PATH = "/mnt/persist/mhi2q-carplay/wireless_policy.conf";
+    public static final String DEFAULT_POLICY_PATH = "/mnt/persist/carplay/wireless_policy.conf";
     public static final String DEFAULT_SETTINGS_PATH = "/tmp/carplay_settings";
     public static final String DEFAULT_FALLBACK_PATH = "/tmp/carplay_bt_fallback";
     public static final String DEFAULT_RFCOMM_PATH = "/tmp/carplay_rfcomm_active";

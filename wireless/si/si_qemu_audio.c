@@ -19,7 +19,7 @@ static pthread_mutex_t device_lock=PTHREAD_MUTEX_INITIALIZER;
 struct snd_pcm {int sockets[2],capture;snd_pcm_channel_params_t params;size_t samples,nonzero,bad;};
 static void audio_checkpoint(struct snd_pcm *p) {
     char path[100],pending[108];
-    const char *session=getenv("MHI2Q_CP_SI_SESSION");if(!session)abort();
+    const char *session=getenv("CP_SI_SESSION");if(!session)abort();
     snprintf(path,sizeof(path),"/mnt/persist/integrated-audio-%s",session);
     snprintf(pending,sizeof(pending),"%s.tmp",path);
     FILE *f=fopen(pending,"w");if(!f)abort();

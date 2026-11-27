@@ -16,7 +16,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
-#ifdef MHI2Q_SI_QEMU_INTEGRATED
+#ifdef CARPLAY_SI_QEMU_INTEGRATED
 /* The physical HMI calls the public DSI entrypoints from its own event
  * thread.  This disposable peer does the same only after native Screen is
  * READY and the independent phone has accepted the encrypted Events socket.
@@ -24,7 +24,7 @@
 static void *si_qemu_hid_events(void *opaque) {
     uint32_t *manager=opaque;
     char ready[128];
-    const char *session=getenv("MHI2Q_CP_SI_SESSION");
+    const char *session=getenv("CP_SI_SESSION");
     int i;
     if(!session || snprintf(ready,sizeof(ready),
                             "/dev/shmem/integrated-events-ready-%s",session)
@@ -57,7 +57,7 @@ static void *si_qemu_vehicle_gps(void *unused) {
     (void)unused;FILE *mode=fopen("/proc/boot/integrated-fault","r");char profile[32]={0};
     if(!mode)return NULL;
     int read=fscanf(mode,"%31s",profile);fclose(mode);if(read!=1||strcmp(profile,"features"))return NULL;
-    char request[100];snprintf(request,sizeof(request),"/dev/shmem/integrated-gps-%s",getenv("MHI2Q_CP_SI_SESSION"));
+    char request[100];snprintf(request,sizeof(request),"/dev/shmem/integrated-gps-%s",getenv("CP_SI_SESSION"));
     for(unsigned i=0;i<900&&access(request,F_OK);++i)usleep(50000);
     if(access(request,F_OK))return NULL;
     static uint32_t strings[2][10],items[2][3],vector[3];
@@ -130,7 +130,7 @@ void mhi2q_si_qemu_hmi_start(void *manager) {
     int length=snprintf(line,sizeof(line),"SI-HMI-QEMU: native startService configured %ux%u hid=%u touch=%u/%u\n",
                         m[548/4],m[552/4],*((unsigned char *)manager+372),m[364/4],m[368/4]);
     if(length>0 && length<(int)sizeof(line)) (void)write(2,line,(size_t)length);
-#ifdef MHI2Q_SI_QEMU_INTEGRATED
+#ifdef CARPLAY_SI_QEMU_INTEGRATED
     extern void si_qemu_audio_install(void *);
     /* Observe the real DSI sink after the native queue/manager dispatch;
      * forward every call unchanged. Only the absent HMI is modeled. */
@@ -142,8 +142,8 @@ void mhi2q_si_qemu_hmi_start(void *manager) {
     /* Observation only: phone does not HELLO or mutate SI's daemon epoch. */
     FILE *context=fopen("/dev/shmem/integrated-context","w");
     if(!context)abort();
-    fprintf(context,"%s %s %s %ld %ld\n",getenv("MHI2Q_CP_SI_EPOCH"),
-            getenv("MHI2Q_CP_SI_SESSION"),getenv("MHI2Q_CP_SI_LINK"),(long)getpid(),(long)getppid());
+    fprintf(context,"%s %s %s %ld %ld\n",getenv("CP_SI_EPOCH"),
+            getenv("CP_SI_SESSION"),getenv("CP_SI_LINK"),(long)getpid(),(long)getppid());
     fclose(context);
     pthread_t hid_thread;
     if(pthread_create(&hid_thread,NULL,si_qemu_hid_events,manager)) abort();

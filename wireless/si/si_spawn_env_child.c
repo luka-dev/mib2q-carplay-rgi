@@ -10,8 +10,8 @@ static void show(const char *name) {
 }
 
 int main(void) {
-    show("MHI2Q_DIO_OWNER_MODE");
-    show("MHI2Q_SI_HOOK");
+    show("CARPLAY_DIO_OWNER_MODE");
+    show("CARPLAY_SI_HOOK");
     show("FROM_PARENT");
     fflush(stdout);
     return 0;

@@ -224,22 +224,22 @@ def manifest(work: Path, btstack: Path, storage: str, probe_launcher: bool,
                 "\n    PATH=/proc/boot:/dev/shmem"
                 "\n    LD_LIBRARY_PATH=/proc/boot"
                 "\n    LD_PRELOAD="
-                "\n    MHI2Q_CP_IE_INDEX=2"
-                "\n    MHI2Q_CP_UAPUTL=/dev/shmem/fake_uaputl"
-                "\n    MHI2Q_CP_BT_MAC=00:01:02:03:04:05"
+                "\n    CP_IE_INDEX=2"
+                "\n    CP_UAPUTL=/dev/shmem/fake_uaputl"
+                "\n    CP_BT_MAC=00:01:02:03:04:05"
                 "\n    IPL_CONFIG_DIR_DIO_MANAGER=/config"
-                "\n    MHI2Q_CP_MODEL=MHI2Q"
-                "\n    MHI2Q_CP_SERIAL=QEMU"
-                "\n    MHI2Q_CP_HARDWARE=MHI2Q"
-                "\n    MHI2Q_CP_SSID=QemuCarPlay"
-                "\n    MHI2Q_CP_PASSPHRASE=testpassword"
-                "\n    MHI2Q_CP_CHANNEL=11"
-                "\n    MHI2Q_CP_IP_ADDRESS=127.0.0.1"
-                "\n    MHI2Q_CP_RECEIVER=experimental280"
-                "\n    MHI2Q_CP_AIRPLAY_PORT=7000"
-                "\n    MHI2Q_CP_DEVICE_ID=02:00:00:00:00:01"
-                "\n    MHI2Q_CP_SOURCE_VERSION=280.33.8"
-                "\n    /proc/boot/mhi2q-wireless-daemon &"
+                "\n    CP_MODEL=MHI2Q"
+                "\n    CP_SERIAL=QEMU"
+                "\n    CP_HARDWARE=MHI2Q"
+                "\n    CP_SSID=QemuCarPlay"
+                "\n    CP_PASSPHRASE=testpassword"
+                "\n    CP_CHANNEL=11"
+                "\n    CP_IP_ADDRESS=127.0.0.1"
+                "\n    CP_RECEIVER=experimental280"
+                "\n    CP_AIRPLAY_PORT=7000"
+                "\n    CP_DEVICE_ID=02:00:00:00:00:01"
+                "\n    CP_SOURCE_VERSION=280.33.8"
+                "\n    /proc/boot/wireless-daemon &"
                 "\n    LD_PRELOAD=/proc/boot/mesh_probe.so"
                 if probe_daemon_bridge else ""
             )
@@ -352,7 +352,7 @@ def manifest(work: Path, btstack: Path, storage: str, probe_launcher: bool,
         if probe_graft_socket:
             additions.append("/proc/boot/graft_socket_probe=/work/graft_socket_probe")
         if probe_daemon_bridge:
-            for name in ("pipe", "random", "cp", "fake_uaputl", "mhi2q-wireless-daemon"):
+            for name in ("pipe", "random", "cp", "fake_uaputl", "wireless-daemon"):
                 additions.append(f"/proc/boot/{name}=/work/{name}")
         if probe_factory_persistence:
             additions.append("/bin/apps/persistenceTNG_mibhigh=/work/persistence_copy")
@@ -549,13 +549,13 @@ def main() -> None:
                 "-v", f"{AUDI}:/src", "-w", "/src/Patches/mhi2-carplay", IMAGE,
                 "/opt/rust/qnx-cargo", "build", "-q", "--manifest-path",
                 f"/src/{(daemon / 'Cargo.toml').relative_to(AUDI)}", "--bin",
-                "mhi2q-wireless-daemon", capture_output=True)
+                "wireless-daemon", capture_output=True)
             sdk_sys = SDP / "sdp/target/qnx6/armle-v7"
             for name, source in {
                 "pipe": sdk_sys / "sbin/pipe",
                 "random": sdk_sys / "usr/sbin/random",
                 "cp": TOOLS / "bsp-qemu-arm/extract/cp",
-                "mhi2q-wireless-daemon": daemon / "target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon",
+                "wireless-daemon": daemon / "target/armv7-unknown-nto-qnx650/release/wireless-daemon",
             }.items():
                 shutil.copy2(source, work / name)
             docker(work, "arm-unknown-nto-qnx6.5.0eabi-gcc", "-O2", "-Wall",

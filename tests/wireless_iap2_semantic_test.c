@@ -34,9 +34,9 @@ int main(void) {
     uint8_t begin[]={0x40,0x40,0,16,0x1d,1,0,10,0,30,0,6,0,0,0,16};
     uint8_t location[]={0x40,0x40,0,10,0xff,0xfa,0,4,0,1};
     uint8_t stop[]={0x40,0x40,0,6,0xff,0xfc},out[512];
-    setenv("MHI2Q_CP_SI_EPOCH","1",1);setenv("MHI2Q_DIO_OWNER_MODE","wired",1);
+    setenv("CP_SI_EPOCH","1",1);setenv("CARPLAY_DIO_OWNER_MODE","wired",1);
     assert(mhi2q_wireless_iap2_receive(0,begin,sizeof(begin))<0);
-    setenv("MHI2Q_DIO_OWNER_MODE","wireless",1);
+    setenv("CARPLAY_DIO_OWNER_MODE","wireless",1);
     assert(mhi2q_wireless_iap2_receive(1,location,sizeof(location))<0);
     assert(mhi2q_wireless_iap2_receive(0,begin,sizeof(begin))==1&&hook_is_ready());
     assert(mhi2q_wireless_iap2_receive(1,location,sizeof(location))==1&&messages==1);

@@ -77,7 +77,7 @@ int main(int argc, char **argv)
     const char *stop_w = "/tmp/mhi2q_owner_qemu_wireless_stop";
     const char *start_d = "/tmp/mhi2q_owner_qemu_wired_start";
     if (argc == 3 && strcmp(argv[1], "child") == 0) {
-        const char *mode = getenv("MHI2Q_DIO_OWNER_MODE");
+        const char *mode = getenv("CARPLAY_DIO_OWNER_MODE");
         if (!mode || strcmp(mode, argv[2]) != 0)
             return 15;
         signal(SIGTERM, on_term);

@@ -339,7 +339,7 @@ impl SiReceiverControl {
             binding: None,
             feature_link: None,
             next_si_link: 0,
-            startup_wait: startup_wait(std::env::var("MHI2Q_CP_SI_STARTUP_WAIT_MS").ok().as_deref())?,
+            startup_wait: startup_wait(std::env::var("CP_SI_STARTUP_WAIT_MS").ok().as_deref())?,
             restart_idle_wait: RESTART_IDLE_WAIT,
             watch_epoch: None,
             watch_failed: false,
@@ -908,15 +908,15 @@ pub enum ConfiguredReceiverControl {
 }
 impl ConfiguredReceiverControl {
     pub fn from_env(airplay_port: u32) -> io::Result<Self> {
-        match std::env::var("MHI2Q_CP_SI_CONTROL") {
+        match std::env::var("CP_SI_CONTROL") {
             Ok(path) if !path.is_empty() => {
                 Ok(Self::Si(SiReceiverControl::new(path, airplay_port)?))
             }
-            Ok(_) => Err(invalid("empty MHI2Q_CP_SI_CONTROL")),
+            Ok(_) => Err(invalid("empty CP_SI_CONTROL")),
             Err(std::env::VarError::NotPresent) => Ok(Self::Standalone(
                 LoopbackReceiverControl::new(airplay_port)?,
             )),
-            Err(_) => Err(invalid("invalid MHI2Q_CP_SI_CONTROL")),
+            Err(_) => Err(invalid("invalid CP_SI_CONTROL")),
         }
     }
 }

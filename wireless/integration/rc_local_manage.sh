@@ -15,8 +15,10 @@ BACKUP="${RC_PATH}.carplay-stock"
 CREATED_MARK="${RC_PATH}.carplay-created"
 LEGACY_BACKUP="${RC_PATH}.si-wireless-prev"
 LEGACY_CREATED_MARK="${RC_PATH}.si-wireless-created"
-BEGIN_MARK="# >>> mhi2q-wireless-carplay-autostart >>>"
-END_MARK="# <<< mhi2q-wireless-carplay-autostart <<<"
+BEGIN_MARK="# >>> wireless-carplay-autostart >>>"
+END_MARK="# <<< wireless-carplay-autostart <<<"
+LEGACY_BEGIN_MARK="# >>> mhi2q-wireless-carplay-autostart >>>"
+LEGACY_END_MARK="# <<< mhi2q-wireless-carplay-autostart <<<"
 BOOT_HOOK='[ -x /mnt/app/root/rc.local ] && on -p 10 /mnt/app/root/rc.local &'
 
 case "$ACTION" in
@@ -41,7 +43,7 @@ fi
 
 emit_block() {
     cat <<'BLOCK'
-# >>> mhi2q-wireless-carplay-autostart >>>
+# >>> wireless-carplay-autostart >>>
 # Wireless CarPlay SI-owned bootstrap + mDNS + PF reload (single-instance via wireless_runtime)
 if [ -x /mnt/app/root/hooks/wireless_si_runtime.sh ]; then
     _CP_LOG=${LOG:-/tmp/rc.local.log}
@@ -54,7 +56,7 @@ if [ -x /mnt/app/root/hooks/wireless_si_runtime.sh ]; then
         ( trap 'exit 0' 1 2 15; while true; do /bin/sh /mnt/app/root/hooks/wireless_si_runtime.sh >>"$_CP_LOG" 2>&1; sleep 3; done ) &
     fi
 fi
-# <<< mhi2q-wireless-carplay-autostart <<<
+# <<< wireless-carplay-autostart <<<
 BLOCK
 }
 
@@ -74,13 +76,20 @@ SCAFFOLD
 }
 
 strip_block() {
-    awk -v b="$BEGIN_MARK" -v e="$END_MARK" '
-        $0 == b { skip = 1; just_ended = 0; next }
-        $0 == e { skip = 0; just_ended = 1; next }
+    awk -v b="$BEGIN_MARK" -v e="$END_MARK" -v lb="$LEGACY_BEGIN_MARK" -v le="$LEGACY_END_MARK" '
+        $0 == b || $0 == lb { skip = 1; just_ended = 0; next }
+        $0 == e || $0 == le { skip = 0; just_ended = 1; next }
         skip { next }
         just_ended && $0 == "" { just_ended = 0; next }
         { just_ended = 0; print }
     ' "$1"
+}
+
+has_block() {
+    [ -f "$1" ] && {
+        ( grep -Fq "$BEGIN_MARK" "$1" && grep -Fq "$END_MARK" "$1" ) ||
+        ( grep -Fq "$LEGACY_BEGIN_MARK" "$1" && grep -Fq "$LEGACY_END_MARK" "$1" )
+    }
 }
 
 boot_has_rc_local() {
@@ -113,10 +122,10 @@ fi
 
 PARENT=$(dirname "$RC_PATH")
 [ -d "$PARENT" ] || mkdir -p "$PARENT"
-TMP="${RC_PATH}.mhi2q-tmp.$$"
+TMP="${RC_PATH}.carplay-tmp.$$"
 BOOT_TMP=""
-[ -z "$BOOT_PATH" ] || BOOT_TMP="${BOOT_PATH}.mhi2q-tmp.$$"
-SCAFFOLD_TMP="${RC_PATH}.mhi2q-scaf.$$"
+[ -z "$BOOT_PATH" ] || BOOT_TMP="${BOOT_PATH}.carplay-tmp.$$"
+SCAFFOLD_TMP="${RC_PATH}.carplay-scaf.$$"
 trap 'rm -f "$TMP" "$SCAFFOLD_TMP" ${BOOT_TMP:+"$BOOT_TMP"}' 0 1 2 15
 
 migrate_legacy_state() {
@@ -173,10 +182,10 @@ rollback_boot_hook() {
 if [ "$ACTION" = install ]; then
     migrate_legacy_state
     if [ -f "$RC_PATH" ]; then
-        if [ ! -e "$BACKUP" ] && [ ! -e "$CREATED_MARK" ] && ! grep -Fq "$BEGIN_MARK" "$RC_PATH"; then
+        if [ ! -e "$BACKUP" ] && [ ! -e "$CREATED_MARK" ] && ! has_block "$RC_PATH"; then
             cp -p "$RC_PATH" "$BACKUP"
         fi
-        CLEAN="${RC_PATH}.mhi2q-clean.$$"
+        CLEAN="${RC_PATH}.carplay-clean.$$"
         strip_block "$RC_PATH" > "$CLEAN"
         if grep -Fq 'echo "rc.local: done"' "$CLEAN"; then
             awk -v block="$(emit_block)" '
@@ -234,7 +243,7 @@ if [ ! -f "$RC_PATH" ]; then
 fi
 
 KEEP_BOOT_HOOK=0
-if grep -Fq "$BEGIN_MARK" "$RC_PATH"; then
+if has_block "$RC_PATH"; then
     strip_block "$RC_PATH" > "$TMP"
     sh -n "$TMP"
     if [ -f "$CREATED_MARK" ]; then

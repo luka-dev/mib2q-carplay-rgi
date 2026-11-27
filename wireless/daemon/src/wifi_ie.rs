@@ -64,7 +64,7 @@ pub const TX_POWER_MIN_DBM: u8 = 1;
 pub const TX_POWER_MAX_DBM: u8 = 18;
 pub const DEFAULT_TX_POWER_DBM: u8 = 18;
 
-/// `MHI2Q_CP_WIFI_TX_POWER`: unset or empty defaults to `DEFAULT_TX_POWER_DBM`
+/// `CP_WIFI_TX_POWER`: unset or empty defaults to `DEFAULT_TX_POWER_DBM`
 /// (firmware clamps to board calibration); `0` or `off` keep the stock power.
 pub fn parse_tx_power(value: Option<&str>) -> Result<Option<u8>, String> {
     let value = match value.map(str::trim) {
@@ -74,10 +74,10 @@ pub fn parse_tx_power(value: Option<&str>) -> Result<Option<u8>, String> {
     };
     let dbm = value
         .parse::<u8>()
-        .map_err(|_| "invalid MHI2Q_CP_WIFI_TX_POWER")?;
+        .map_err(|_| "invalid CP_WIFI_TX_POWER")?;
     if !(TX_POWER_MIN_DBM..=TX_POWER_MAX_DBM).contains(&dbm) {
         return Err(format!(
-            "MHI2Q_CP_WIFI_TX_POWER must be off or {TX_POWER_MIN_DBM}..{TX_POWER_MAX_DBM} dBm"
+            "CP_WIFI_TX_POWER must be off or {TX_POWER_MIN_DBM}..{TX_POWER_MAX_DBM} dBm"
         ));
     }
     Ok(Some(dbm))
@@ -115,7 +115,7 @@ pub fn wmm_tune_enabled(value: Option<&str>) -> bool {
 
 #[cfg(target_os = "nto")]
 pub fn monitor_seconds_from_env() -> Result<u64, String> {
-    let value = std::env::var("MHI2Q_CP_IE_MONITOR_SECONDS").ok();
+    let value = std::env::var("CP_IE_MONITOR_SECONDS").ok();
     parse_monitor_seconds_or_default(value.as_deref())
 }
 
@@ -242,7 +242,7 @@ pub fn read_wifi_internet_setting(path: &std::path::Path) -> bool {
         }
     }
     matches!(
-        std::env::var("MHI2Q_CP_WIFI_INTERNET").ok().as_deref(),
+        std::env::var("CP_WIFI_INTERNET").ok().as_deref(),
         Some("1" | "true" | "on")
     )
 }
@@ -302,14 +302,14 @@ pub struct WifiIeConfig {
 #[cfg(target_os = "nto")]
 impl WifiIeConfig {
     pub fn from_env() -> Result<Self, String> {
-        let index = std::env::var("MHI2Q_CP_IE_INDEX")
-            .map_err(|_| "missing MHI2Q_CP_IE_INDEX (must name a verified free slot)")?
+        let index = std::env::var("CP_IE_INDEX")
+            .map_err(|_| "missing CP_IE_INDEX (must name a verified free slot)")?
             .parse::<u8>()
-            .map_err(|_| "invalid MHI2Q_CP_IE_INDEX")?;
+            .map_err(|_| "invalid CP_IE_INDEX")?;
         if index > 3 {
             return Err("uaputl index must be 0..3".into());
         }
-        let binary = std::env::var("MHI2Q_CP_UAPUTL")
+        let binary = std::env::var("CP_UAPUTL")
             .unwrap_or_else(|_| "/mnt/app/armle/sbin/uaputl".into());
         Ok(Self { index, binary })
     }
@@ -317,7 +317,7 @@ impl WifiIeConfig {
 
 #[cfg(target_os = "nto")]
 fn tune_wmm_on_qnx(binary: &str) -> Result<(), String> {
-    let toggle = std::env::var("MHI2Q_CP_WIFI_WMM_TUNE").ok();
+    let toggle = std::env::var("CP_WIFI_WMM_TUNE").ok();
     if !wmm_tune_enabled(toggle.as_deref()) {
         return Ok(());
     }
@@ -338,7 +338,7 @@ fn tune_wmm_on_qnx(binary: &str) -> Result<(), String> {
 /// only a stopped control lease propagates.
 #[cfg(target_os = "nto")]
 fn tune_tx_power_on_qnx(binary: &str) -> Result<(), String> {
-    let wanted = match parse_tx_power(std::env::var("MHI2Q_CP_WIFI_TX_POWER").ok().as_deref()) {
+    let wanted = match parse_tx_power(std::env::var("CP_WIFI_TX_POWER").ok().as_deref()) {
         Ok(Some(dbm)) => dbm,
         Ok(None) => return Ok(()),
         Err(error) => {
@@ -486,7 +486,7 @@ pub fn run_uaputl_command(binary: &str, args: &[&str]) -> Result<String, String>
         .collect::<Vec<_>>();
     argv.push(std::ptr::null_mut());
     let mut output = vec![0u8; 16 * 1024];
-    let lease = ControlLease::begin(std::path::Path::new("/tmp/mhi2q_wifi_control.pending"))?;
+    let lease = ControlLease::begin(std::path::Path::new("/tmp/carplay_wifi_control.pending"))?;
     let mut incomplete = 0;
     // SAFETY: all C strings and argv pointers live through this synchronous
     // call; output is writable for its full reported capacity.

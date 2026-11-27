@@ -62,9 +62,9 @@ class Machine:
                             symbol = symbols.get_symbol(relocation['r_info_sym'])
                             if relocation['r_info_type'] == 21 and symbol['st_value']:
                                 self.put(relocation['r_offset'], symbol['st_value'])
-        self.env = {'MHI2Q_CP_SI_EPOCH': '1234', 'MHI2Q_CP_SI_SESSION': '7',
-                    'MHI2Q_CP_SI_LINK': '8', 'MHI2Q_CP_SI_PARENT_PID': '200',
-                    'MHI2Q_DIO_OWNER_MODE': 'wireless'}
+        self.env = {'CP_SI_EPOCH': '1234', 'CP_SI_SESSION': '7',
+                    'CP_SI_LINK': '8', 'CP_SI_PARENT_PID': '200',
+                    'CARPLAY_DIO_OWNER_MODE': 'wireless'}
         self.parent = 200
         self.states, self.starts, self.calls = [], [], []
         self.manager, self.service, self.dsi, self.device, self.config = [HEAP + n for n in (0, 0x1000, 0x2000, 0x3000, 0x4000)]

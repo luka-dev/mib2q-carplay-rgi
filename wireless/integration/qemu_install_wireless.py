@@ -26,20 +26,20 @@ FW = AUDI / ("Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/"
 QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
 OUT = HERE / "out/qemu_install_wireless.log"
 IMAGE = "qnx65-armv7-toolchain:latest"
-CONFIG = """export MHI2Q_CP_IE_INDEX=2
+CONFIG = """export CP_IE_INDEX=2
 export IPL_CONFIG_DIR_DIO_MANAGER=/proc/boot
-export MHI2Q_CP_BT_MAC=00:01:02:03:04:05
-export MHI2Q_CP_DEVICE_ID=02:00:00:00:00:01
-export MHI2Q_CP_MODEL=MHI2Q
-export MHI2Q_CP_SERIAL=QEMU
-export MHI2Q_CP_HARDWARE=MHI2Q
-export MHI2Q_CP_SSID=QemuCarPlay
-export MHI2Q_CP_PASSPHRASE=testpassword
-export MHI2Q_CP_CHANNEL=11
-export MHI2Q_CP_IP_ADDRESS=127.0.0.1
-export MHI2Q_CP_RECEIVER=experimental280
-export MHI2Q_CP_AIRPLAY_PORT=7000
-export MHI2Q_CP_SOURCE_VERSION=280.33.8
+export CP_BT_MAC=00:01:02:03:04:05
+export CP_DEVICE_ID=02:00:00:00:00:01
+export CP_MODEL=MHI2Q
+export CP_SERIAL=QEMU
+export CP_HARDWARE=MHI2Q
+export CP_SSID=QemuCarPlay
+export CP_PASSPHRASE=testpassword
+export CP_CHANNEL=11
+export CP_IP_ADDRESS=127.0.0.1
+export CP_RECEIVER=experimental280
+export CP_AIRPLAY_PORT=7000
+export CP_SOURCE_VERSION=280.33.8
 """
 
 
@@ -85,7 +85,7 @@ def main() -> None:
                 payloads[member.name] = (contents, member.mode)
         if options.stock210:
             values = dict(line.removeprefix('export ').split('=', 1) for line in CONFIG.splitlines())
-            values.update(MHI2Q_CP_RECEIVER='stock210', MHI2Q_CP_SOURCE_VERSION='210.81', MHI2Q_CP_AIRPLAY_PORT='5000')
+            values.update(CP_RECEIVER='stock210', CP_SOURCE_VERSION='210.81', CP_AIRPLAY_PORT='5000')
             config = payloads['integration/wireless_carplay.env'][0].decode()
             for key, value in values.items():
                 pattern = r'^export '+key+r'=.*$'

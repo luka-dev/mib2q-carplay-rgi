@@ -26,9 +26,9 @@ def extend(buildfile: str, work: Path, fw: Path, repo: Path, payloads: dict,
     command = (f'{gcc} -std=c11 -fPIC -shared -Os -Wall -Wextra -Werror '
                '-DMHI2Q_CAPTURE_BRIDGE -DMHI2Q_BRIDGE_PRESTART '
                '-DMHI2Q_BRIDGE_DISPLAY_MODE=0 -DMHI2Q_BRIDGE_STOCK210 '
-               '-DMHI2Q_BRIDGE_PROPERTY_HANDOFF -DMHI2Q_BRIDGE_SI_TRANSPORT -DMHI2Q_SI_QEMU_HMI '
+               '-DMHI2Q_BRIDGE_PROPERTY_HANDOFF -DMHI2Q_BRIDGE_SI_TRANSPORT -DCARPLAY_SI_QEMU_HMI '
                + ('-DMHI2Q_CAPTURE_VIDEO_QEMU -DMHI2Q_CAPTURE_INPUT_ONLY_OMX_QEMU ' if peer_health or integrated else '')
-               + ('-DMHI2Q_SI_QEMU_INTEGRATED ' if integrated else '')
+               + ('-DCARPLAY_SI_QEMU_INTEGRATED ' if integrated else '')
                + shlex.quote('-DMHI2Q_CAPTURE_INTERFACE_NAME="lo0"') + ' '
                + shlex.quote('-DMHI2Q_BRIDGE_INTERFACE_NAME="lo0"') + ' '
                f'-o {guest}/libdio_receiver_bridge.so '
@@ -151,9 +151,9 @@ def extend(buildfile: str, work: Path, fw: Path, repo: Path, payloads: dict,
             '    /proc/boot/mkdir -p /mnt/persist/pairing /ramdisk/var/app/icab/tmp/37\n')
     # Pairing, media and AltScreen are ON by default in wireless mode.
     # This minimal QEMU IFS omits Cinemo AAC plugins and tests the PCM-only audio oracle.
-    env = ('export MHI2Q_CP_WIRELESS_AUDIO=0\n'
-           'export MHI2Q_CP_PAIRING_DIR=/mnt/persist/pairing\n'
-           'export MHI2Q_CP_MDNS_BINARY=/proc/boot/mdnsd\n')
+    env = ('export CP_WIRELESS_AUDIO=0\n'
+           'export CP_PAIRING_DIR=/mnt/persist/pairing\n'
+           'export CP_MDNS_BINARY=/proc/boot/mdnsd\n')
     (work / 'wireless_carplay.env').write_text(env)
     buildfile += f'/proc/boot/wireless_carplay.env={guest}/wireless_carplay.env\n'
     # ProcessTNG passes this explicit envv. Parent environment is not inherited.
@@ -165,8 +165,8 @@ def extend(buildfile: str, work: Path, fw: Path, repo: Path, payloads: dict,
     envs = ['LD_LIBRARY_PATH=/ramdisk:/eso/lib:/proc/boot',
             'IPL_CONFIG_DIR_DIO_MANAGER=/etc/eso/production', 'IPL_CONFIG_DIR=/config',
             'H=/proc/boot', 'DIODIR=/ramdisk', 'PATH=/proc/boot:/bin',
-            'OWNER_FILE=/mnt/persist/.mhi2q_dio_generation',
-            'MHI2Q_CP_ENV_FILE=/proc/boot/wireless_carplay.env']
+            'OWNER_FILE=/mnt/persist/.carplay_dio_generation',
+            'CP_ENV_FILE=/proc/boot/wireless_carplay.env']
     if integrated:
         envs += ['AUDIO_SPATIAL=0', 'AUDIO_SPATIAL_ATMOS=0',
                  'AUDIO_SAD_CHANNELS=0', 'AUDIO_SAD_BITS=0']

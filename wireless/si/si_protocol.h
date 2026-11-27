@@ -1,5 +1,5 @@
-#ifndef MHI2Q_SI_HOOK_PROTOCOL_H
-#define MHI2Q_SI_HOOK_PROTOCOL_H
+#ifndef CARPLAY_SI_HOOK_PROTOCOL_H
+#define CARPLAY_SI_HOOK_PROTOCOL_H
 
 #include <stdint.h>
 
@@ -70,4 +70,4 @@ struct si_cave_header {
 #define SI_HOOK_DEFAULT_ROOT_VA 0x01C5E00u
 #endif
 
-#endif /* MHI2Q_SI_HOOK_PROTOCOL_H */
+#endif /* CARPLAY_SI_HOOK_PROTOCOL_H */

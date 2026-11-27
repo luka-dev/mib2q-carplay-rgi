@@ -17,7 +17,7 @@
 
 DEFINE_LOG_MODULE(WMEDIA);
 #define SESSIONS 8
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
 #define STREAMS 4
 #else
 #define STREAMS 3
@@ -140,16 +140,16 @@ static void set_number(void *dict,const char *name,int64_t n)
 static void *stream_array(void *dict)
 { void *a=get(dict,"streams"); return a && cf.type(a)==cf.array_type()?a:NULL; }
 int cp_media_enabled(void)
-{ return cp_wireless_feature_enabled("MHI2Q_CP_WIRELESS_MEDIA"); }
+{ return cp_wireless_feature_enabled("CP_WIRELESS_MEDIA"); }
 int cp_media_available(void)
 { pthread_once(&cf_once,resolve_cf); return cp_media_enabled() && cf.ready; }
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
 int cp_media_alt_available(void)
 {
     if (!cp_media_available()) return 0;
-    if (!cp_wireless_feature_enabled("MHI2Q_CP_WIRELESS_ALT")) return 0;
-#ifdef MHI2Q_WIRELESS_ALT_QEMU
-    if (!cp_wireless_feature_enabled("MHI2Q_CP_WIRELESS_ALT_QEMU")) return 0;
+    if (!cp_wireless_feature_enabled("CP_WIRELESS_ALT")) return 0;
+#ifdef CARPLAY_WIRELESS_ALT_QEMU
+    if (!cp_wireless_feature_enabled("CP_WIRELESS_ALT_QEMU")) return 0;
 #endif
     return 1;
 }
@@ -247,12 +247,12 @@ int cp_media_audio_is_alt(void *jitter)
     return alt;
 }
 static int slot_for(int type) {
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
     if(type==111 && cp_media_alt_available())return 3;
 #endif
     return type==100 || (type==102 && cp_wireless_audio_enabled())?0:type==101?1:type==110?2:-1;
 }
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
 int cp_media_alt_claim(void *session, uint64_t connection_id, uint8_t key[32])
 {
     int err=kStateErr;

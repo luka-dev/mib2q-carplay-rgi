@@ -25,7 +25,7 @@ REPLACED = {
     "/mnt/app/root/rc.local": "reference/rc.local.before.sh",
 }
 OWNED = (
-    "/mnt/app/root/hooks/mhi2q-wireless-daemon",
+    "/mnt/app/root/hooks/wireless-daemon",
     "/mnt/app/root/hooks/dio_owner_exec",
     "/mnt/app/root/hooks/wireless_dio_supervisor_bin",
     "/mnt/app/root/hooks/libdio_receiver_bridge.so",
@@ -64,8 +64,8 @@ with tempfile.TemporaryDirectory(prefix="mhi2q-install-") as temp:
         destination.write_bytes((stage / reference).read_bytes())
     # The QNX daemon cannot run on the host; substitute only in this throwaway
     # stage and update its checksum so the same shell verification still runs.
-    fake = stage / "bin/mhi2q-wireless-daemon"
-    fake.write_text("#!/bin/sh\n[ \"$1\" = --check-config ] && [ \"$MHI2Q_CP_NAME\" = Test ]\n")
+    fake = stage / "bin/wireless-daemon"
+    fake.write_text("#!/bin/sh\n[ \"$1\" = --check-config ] && [ \"$CP_NAME\" = Test ]\n")
     fake.chmod(0o755)
     owner = stage / "bin/dio_owner_exec"
     subprocess.run(["cc", "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror",
@@ -73,14 +73,14 @@ with tempfile.TemporaryDirectory(prefix="mhi2q-install-") as temp:
                     str(REPO / "wireless/integration/dio_owner_exec.c")], check=True)
     sums = stage / "checksums.txt"
     lines = sums.read_text().splitlines()
-    for local, name in ((fake, "bin/mhi2q-wireless-daemon"),
+    for local, name in ((fake, "bin/wireless-daemon"),
                         (owner, "bin/dio_owner_exec")):
         lines = [f"{hashlib.sha256(local.read_bytes()).hexdigest()} {name}"
                  if line.endswith(f" {name}") else line for line in lines]
     sums.write_text("\n".join(lines) + "\n")
     config = stage / "integration/wireless_carplay.env"
     assert "missing" in run(script, "preflight", stage, target, False)
-    config.write_text("export MHI2Q_CP_NAME=Test\n")
+    config.write_text("export CP_NAME=Test\n")
     run(script, "preflight", stage, target, True)
     assert "persistent filesystem" in run(script, "install", stage, target, False)
     (target / "mnt/persist").mkdir(parents=True)
@@ -103,13 +103,13 @@ with tempfile.TemporaryDirectory(prefix="mhi2q-install-") as temp:
     assert "changed since installation" in run(script, "rollback", stage, target, False)
     rc.write_bytes((stage / "integration/rc.local.wireless.candidate.sh").read_bytes())
     unit_config = target / "mnt/app/root/hooks/wireless_carplay.env"
-    unit_config.write_text("export MHI2Q_CP_NAME=ChangedAfterInstall\n")
+    unit_config.write_text("export CP_NAME=ChangedAfterInstall\n")
     run(script, "rollback", stage, target, True)
     assert all((target / path.lstrip("/")).read_bytes() == (stage / ref).read_bytes()
                for path, ref in REPLACED.items())
     assert all(not (target / path.lstrip("/")).exists() for path in OWNED
                if not path.endswith("wireless_carplay.env"))
-    assert unit_config.read_text() == "export MHI2Q_CP_NAME=ChangedAfterInstall\n"
+    assert unit_config.read_text() == "export CP_NAME=ChangedAfterInstall\n"
     assert all(not (target / (path.lstrip("/") + ".wireless-prev")).exists()
                for path in REPLACED)
     payload = stage / "pf/pf.conf"

@@ -22,10 +22,10 @@ LAUNCH = (
     "respawn /bin/sh /mnt/app/root/hooks/wireless_dio_supervisor.sh\n\n"
 )
 REQUIRED = (
-    "MHI2Q_CP_IE_INDEX", "MHI2Q_CP_BT_MAC", "MHI2Q_CP_DEVICE_ID",
-    "MHI2Q_CP_MODEL", "MHI2Q_CP_SERIAL", "MHI2Q_CP_HARDWARE",
-    "MHI2Q_CP_SSID", "MHI2Q_CP_PASSPHRASE", "MHI2Q_CP_CHANNEL",
-    "MHI2Q_CP_IP_ADDRESS", "MHI2Q_CP_AIRPLAY_PORT",
+    "CP_IE_INDEX", "CP_BT_MAC", "CP_DEVICE_ID",
+    "CP_MODEL", "CP_SERIAL", "CP_HARDWARE",
+    "CP_SSID", "CP_PASSPHRASE", "CP_CHANNEL",
+    "CP_IP_ADDRESS", "CP_AIRPLAY_PORT",
 )
 
 
@@ -69,28 +69,28 @@ def main() -> None:
         "# Name, manufacturer and firmware come from iap2.accessoryIdentification\n"
         "# in $IPL_CONFIG_DIR_DIO_MANAGER/dio_manager.json (IPL_CONFIG_DIR fallback,\n"
         "# default /etc/eso/production). This must be the active stock DIO config.\n"
-        "# MHI2Q_CP_NAME/MANUFACTURER/FIRMWARE are obsolete and ignored.\n"
+        "# CP_NAME/MANUFACTURER/FIRMWARE are obsolete and ignored.\n"
         + "".join(f"export {name}=''\n" for name in REQUIRED)
-        + ("export MHI2Q_REQUIRE_BRIDGE_QUIESCE=1\n" if args.property_handoff else "")
+        + ("export CARPLAY_REQUIRE_BRIDGE_QUIESCE=1\n" if args.property_handoff else "")
         + "# The bundled AirPlay receiver reports sourceVersion 280.33.8.\n"
-        + "# Optional MHI2Q_CP_PAIRING_ID pins the receiver pi (not its Ed25519 pk).\n"
+        + "# Optional CP_PAIRING_ID pins the receiver pi (not its Ed25519 pk).\n"
     )
     if args.stock210:
         text=example.read_text().replace("# The bundled AirPlay 280 receiver uses port 7000.",
             "# Original AirPlay 210.81 + hook; port 5000. No libairplay replacement.")
-        text=text.replace("export MHI2Q_CP_AIRPLAY_PORT=''", "export MHI2Q_CP_AIRPLAY_PORT=5000")
+        text=text.replace("export CP_AIRPLAY_PORT=''", "export CP_AIRPLAY_PORT=5000")
         text=text.replace("# The bundled AirPlay receiver reports sourceVersion 280.33.8.",
             "# Pairing, video/media, audio (AAC/Opus/MainHigh-102) and AltScreen are ON by default in wireless mode.\n"
-            "export MHI2Q_CP_RECEIVER=stock210\nexport MHI2Q_CP_SOURCE_VERSION=210.81\n"
-            "export MHI2Q_CP_PAIRING_DIR=/mnt/persist/mhi2q-carplay/pairing\n"
-            "export OWNER_FILE=/mnt/persist/.mhi2q_dio_generation")
+            "export CP_RECEIVER=stock210\nexport CP_SOURCE_VERSION=210.81\n"
+            "export CP_PAIRING_DIR=/mnt/persist/carplay/pairing\n"
+            "export OWNER_FILE=/mnt/persist/.carplay_dio_generation")
         example.write_text(text)
     else:
         with example.open("a") as stream:
-            stream.write("export MHI2Q_CP_RECEIVER=experimental280\n")
+            stream.write("export CP_RECEIVER=experimental280\n")
     if args.si_owned:
         with example.open("a") as stream:
-            stream.write("export MHI2Q_CP_SI_CONTROL=/tmp/mhi2q_si_control.sock\n")
+            stream.write("export CP_SI_CONTROL=/tmp/carplay_si_control.sock\n")
             stream.write("export IAP2_VEHICLE_STATUS=1\nexport IAP2_VEHICLE_SPEED=1\n")
     subprocess.run(["sh", "-n", str(example)], check=True)
     print("review-only rc.local and per-unit environment candidates generated")

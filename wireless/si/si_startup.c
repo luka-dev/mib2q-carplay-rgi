@@ -26,7 +26,7 @@
 extern char **environ;
 
 static int hook_variable(const char *entry) {
-    const char *name = "MHI2Q_SI_HOOK";
+    const char *name = "CARPLAY_SI_HOOK";
     size_t size = strlen(name);
     return strncmp(entry, name, size) == 0 &&
            (entry[size] == '=' || entry[size] == '_');
@@ -49,10 +49,10 @@ static int configure(void) {
         if (result) return -1;
     }
     return setenv("LD_PRELOAD", SI_STARTUP_DIR "/libsi_adapter.so", 1) ||
-           setenv("MHI2Q_SI_HOOK", "1", 1) ||
-           setenv("MHI2Q_SI_HOOK_VERBOSE", "1", 1) ||
-           setenv("MHI2Q_SI_HOOK_TRACK_JOBS", "1", 1) ||
-           setenv("MHI2Q_SI_HOOK_WIRELESS", SI_STARTUP_STAGE2 ? "1" : "0", 1);
+           setenv("CARPLAY_SI_HOOK", "1", 1) ||
+           setenv("CARPLAY_SI_HOOK_VERBOSE", "1", 1) ||
+           setenv("CARPLAY_SI_HOOK_TRACK_JOBS", "1", 1) ||
+           setenv("CARPLAY_SI_HOOK_WIRELESS", SI_STARTUP_STAGE2 ? "1" : "0", 1);
 }
 
 int main(int argc, char **argv) {

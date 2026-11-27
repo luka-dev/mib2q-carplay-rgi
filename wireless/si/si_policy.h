@@ -1,5 +1,5 @@
-#ifndef MHI2Q_SI_POLICY_H
-#define MHI2Q_SI_POLICY_H
+#ifndef CARPLAY_SI_POLICY_H
+#define CARPLAY_SI_POLICY_H
 #include "si_wire.h"
 #include <stdint.h>
 
@@ -7,8 +7,8 @@
 #define SI_LAST_USED_GRACE_MS   6000u
 
 /* Authoritative native SI connection policy & per-phone refusal/priority ledger.
- * Persisted atomically on /mnt/persist/mhi2q-carplay/wireless_policy.conf
- * (or MHI2Q_SI_POLICY_PATH in host/QEMU tests). */
+ * Persisted atomically on /mnt/persist/carplay/wireless_policy.conf
+ * (or CARPLAY_SI_POLICY_PATH in host/QEMU tests). */
 struct si_policy_phone {
     char key[SI_PHONE_KEY_SIZE];
     int known;            /* Persisted phone previously authorized for Wireless CarPlay */

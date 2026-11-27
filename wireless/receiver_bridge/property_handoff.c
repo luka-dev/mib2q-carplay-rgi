@@ -119,7 +119,7 @@ static int delegate_copy_matches(set_delegate_fn set_delegate)
     if (memcmp((const uint8_t *)(uintptr_t)set_delegate + copy_offset,
                copy_bytes, sizeof(copy_bytes)) == 0)
         return 1;
-#if defined(MHI2Q_PROPERTY_HANDOFF_ALLOW_DIOPROBE_QEMU) || defined(MHI2Q_SI_QEMU_HMI)
+#if defined(MHI2Q_PROPERTY_HANDOFF_ALLOW_DIOPROBE_QEMU) || defined(CARPLAY_SI_QEMU_HMI)
     /* The QEMU IFS places libdioprobe or the unified libcarplay_hook between
      * this lab preload and libairplay. It forwards SetDelegate to the receiver.
      * This exception is never built into the on-unit candidate. */

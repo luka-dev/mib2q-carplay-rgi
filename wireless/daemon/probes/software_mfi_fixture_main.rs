@@ -1,7 +1,7 @@
 //! Host-only fixture preparation using the existing software MFi provider.
 mod software_mfi_fixture;
-use mhi2q_wireless_daemon::control::AuthProvider;
-use mhi2q_wireless_daemon::software_mfi_test::{TestProfile, TestSoftwareMfi};
+use wireless_daemon::control::AuthProvider;
+use wireless_daemon::software_mfi_test::{TestProfile, TestSoftwareMfi};
 use software_mfi_fixture::{Case, Fixture};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;

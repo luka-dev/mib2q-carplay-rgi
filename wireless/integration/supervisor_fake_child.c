@@ -40,7 +40,7 @@ int main(int argc, char **argv)
     int bridge_busy_sent = 0;
     const char *name = strrchr(argv[0], '/');
     name = name ? name + 1 : argv[0];
-    if (strstr(name, "mhi2q-wireless-daemon")) {
+    if (strstr(name, "wireless-daemon")) {
         if (argc == 2 && !strcmp(argv[1], "--clear-ie")) {
             mark("clear");
             return 0;
@@ -49,7 +49,7 @@ int main(int argc, char **argv)
     } else if (strstr(name, "carplay_monitor")) {
         mark("monitor start");
     } else {
-        const char *mode = getenv("MHI2Q_DIO_OWNER_MODE");
+        const char *mode = getenv("CARPLAY_DIO_OWNER_MODE");
         if (!mode)
             return 31;
         if (!strcmp(mode, "wireless")) {
@@ -59,7 +59,7 @@ int main(int argc, char **argv)
             struct sockaddr_in address = {0};
             address.sin_family = AF_INET;
             inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
-            address.sin_port = htons((unsigned short)atoi(getenv("MHI2Q_OWNER_BRIDGE_PORT")));
+            address.sin_port = htons((unsigned short)atoi(getenv("CARPLAY_OWNER_BRIDGE_PORT")));
             if (bind(fd, (struct sockaddr *)&address, sizeof(address)) || listen(fd, 8))
                 return 32;
             bridge_fd = fd;
@@ -71,7 +71,7 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_term);
     while (!stopping) {
         if (bridge_fd >= 0 &&
-            (getenv("MHI2Q_REQUIRE_BRIDGE_QUIESCE") ||
+            (getenv("CARPLAY_REQUIRE_BRIDGE_QUIESCE") ||
              getenv("MHI2Q_FAKE_BRIDGE_QUIESCE"))) {
             fd_set readable;
             struct timeval timeout = {0, 100000};
@@ -113,9 +113,9 @@ int main(int argc, char **argv)
             nanosleep(&delay, 0);
         }
     }
-    mark(strstr(name, "mhi2q-wireless-daemon") ? "daemon stop" :
+    mark(strstr(name, "wireless-daemon") ? "daemon stop" :
          strstr(name, "carplay_monitor") ? "monitor stop" :
-         !strcmp(getenv("MHI2Q_DIO_OWNER_MODE"), "wireless") ?
+         !strcmp(getenv("CARPLAY_DIO_OWNER_MODE"), "wireless") ?
          "wireless stop" : "wired stop");
     return 0;
 }

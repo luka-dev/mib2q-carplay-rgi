@@ -253,7 +253,7 @@ static int listen_loopback(uint16_t port)
 
 int main(void)
 {
-    assert(setenv("MHI2Q_DIO_OWNER_MODE", "wireless", 1) == 0);
+    assert(setenv("CARPLAY_DIO_OWNER_MODE", "wireless", 1) == 0);
     int daemon_lfd = listen_loopback((uint16_t)CP_IAP_DAEMON_PORT);
     struct cf_obj *session = cf_alloc(CF_T_SESS);
 

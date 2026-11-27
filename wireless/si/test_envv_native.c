@@ -8,7 +8,7 @@
 
 static char *env_a = "LD_LIBRARY_PATH=/eso/lib";
 static char *env_b = "IPL_CONFIG_DIR_DIO_MANAGER=/etc/eso/production";
-static char *env_c = "MHI2Q_SI_HOOK=1";
+static char *env_c = "CARPLAY_SI_HOOK=1";
 static char *env_d = "PATH=/bin";
 
 int main(void) {
@@ -18,26 +18,26 @@ int main(void) {
     char arena[512];
 
     /* 1. inject only */
-    const char *inj1[] = {"MHI2Q_DIO_OWNER_MODE=wireless"};
+    const char *inj1[] = {"CARPLAY_DIO_OWNER_MODE=wireless"};
     assert(si_envv_apply(envp, NULL, 1, inj1, 1, arena, sizeof(arena),
                          out, &count, &dropped, &appended) == 0);
     assert(count == 5 && dropped == 0 && appended == 1);
-    assert(strcmp(out[4], "MHI2Q_DIO_OWNER_MODE=wireless") == 0);
+    assert(strcmp(out[4], "CARPLAY_DIO_OWNER_MODE=wireless") == 0);
     assert(out[5] == NULL);
 
     /* 2. drop + inject */
-    assert(si_envv_apply(envp, "MHI2Q_SI_HOOK", 1, inj1, 1, arena, sizeof(arena),
+    assert(si_envv_apply(envp, "CARPLAY_SI_HOOK", 1, inj1, 1, arena, sizeof(arena),
                          out, &count, &dropped, &appended) == 0);
     assert(count == 4 && dropped == 1 && appended == 1);
-    assert(strcmp(out[3], "MHI2Q_DIO_OWNER_MODE=wireless") == 0);
+    assert(strcmp(out[3], "CARPLAY_DIO_OWNER_MODE=wireless") == 0);
     assert(out[4] == NULL);
 
     /* 3. drop without inject: injected value must NOT survive from arena reuse */
-    assert(si_envv_apply(envp, "MHI2Q_SI_HOOK", 0, NULL, 0, arena, sizeof(arena),
+    assert(si_envv_apply(envp, "CARPLAY_SI_HOOK", 0, NULL, 0, arena, sizeof(arena),
                          out, &count, &dropped, &appended) == 0);
     assert(count == 3 && dropped == 1 && appended == 0);
     for (int i = 0; i < count; ++i)
-        assert(strstr(out[i], "MHI2Q_SI_HOOK") == NULL);
+        assert(strstr(out[i], "CARPLAY_SI_HOOK") == NULL);
 
     /* 4. overflow is an error, never truncation */
     char tiny[8];
@@ -62,30 +62,32 @@ int main(void) {
 
     /* Strip the whole namespace, preserve similarly spelled unrelated keys,
      * replace all duplicates of the injected NAME, including an empty value. */
-    char *const dirty[] = {"MHI2Q_SI_HOOK=1", "MHI2Q_SI_HOOK_ROOT=0xbad",
-        "MHI2Q_SI_HOOK_CHILD=x", "MHI2Q_SI_HOOKISH=keep",
-        "MHI2Q_DIO_OWNER_MODE=wired", "MHI2Q_DIO_OWNER_MODE=", "PATH=/bin", NULL};
-    assert(!si_envv_apply(dirty, "MHI2Q_SI_HOOK", 1, inj1, 1, arena, sizeof(arena),
+    char *const dirty[] = {"CARPLAY_SI_HOOK=1", "CARPLAY_SI_HOOK_ROOT=0xbad",
+        "CARPLAY_SI_HOOK_CHILD=x", "CARPLAY_SI_HOOKISH=keep",
+        "CARPLAY_DIO_OWNER_MODE=wired", "CARPLAY_DIO_OWNER_MODE=", "PATH=/bin", NULL};
+    assert(!si_envv_apply(dirty, "CARPLAY_SI_HOOK", 1, inj1, 1, arena, sizeof(arena),
                          out, &count, &dropped, &appended));
     assert(count == 3 && dropped == 5 && appended == 1);
-    assert(!strcmp(out[0], "MHI2Q_SI_HOOKISH=keep"));
-    assert(!strcmp(out[2], "MHI2Q_DIO_OWNER_MODE=wireless"));
-    assert(!si_envv_apply(dirty, "MHI2Q_SI_HOOK", 0, NULL, 0, arena, sizeof(arena),
+    assert(!strcmp(out[0], "CARPLAY_SI_HOOKISH=keep"));
+    assert(!strcmp(out[2], "CARPLAY_DIO_OWNER_MODE=wireless"));
+    assert(!si_envv_apply(dirty, "CARPLAY_SI_HOOK", 0, NULL, 0, arena, sizeof(arena),
                          out, &count, &dropped, &appended));
     assert(count == 4 && dropped == 3 && appended == 0);
     const char *bad1[] = {"NO_EQUALS"}, *bad2[] = {"=empty"};
-    const char *bad3[] = {"MODE=1", "MODE=2"}, *bad4[] = {"MHI2Q_SI_HOOK_ROOT=bad"};
+    const char *bad3[] = {"MODE=1", "MODE=2"}, *bad4[] = {"CARPLAY_SI_HOOK_ROOT=bad"};
     assert(si_envv_apply(dirty, NULL, 1, bad1, 1, arena, sizeof(arena), out, &count, &dropped, &appended) == -1);
     assert(si_envv_apply(dirty, NULL, 1, bad2, 1, arena, sizeof(arena), out, &count, &dropped, &appended) == -1);
     assert(si_envv_apply(dirty, NULL, 1, bad3, 2, arena, sizeof(arena), out, &count, &dropped, &appended) == -1);
-    assert(si_envv_apply(dirty, "MHI2Q_SI_HOOK", 1, bad4, 1, arena, sizeof(arena), out, &count, &dropped, &appended) == -1);
+    assert(si_envv_apply(dirty, "CARPLAY_SI_HOOK", 1, bad4, 1, arena, sizeof(arena), out, &count, &dropped, &appended) == -1);
 
     /* Deterministic input mutation: repeated keys, empty values, namespace
      * neighbours and alternating injected/unmatched children reuse arenas. */
     unsigned seed = 47426351u;
-    char *pool[] = {"MHI2Q_SI_HOOK=1", "MHI2Q_SI_HOOK_ROOT=123",
-        "MHI2Q_SI_HOOK_CHILD=x", "MHI2Q_SI_HOOKISH=keep",
-        "MHI2Q_DIO_OWNER_MODE=wired", "MHI2Q_DIO_OWNER_MODE=", "PATH=/bin"};
+    const size_t mode_len = strlen("CARPLAY_DIO_OWNER_MODE=");
+    const size_t hook_len = strlen("CARPLAY_SI_HOOK=");
+    char *pool[] = {"CARPLAY_SI_HOOK=1", "CARPLAY_SI_HOOK_ROOT=123",
+        "CARPLAY_SI_HOOK_CHILD=x", "CARPLAY_SI_HOOKISH=keep",
+        "CARPLAY_DIO_OWNER_MODE=wired", "CARPLAY_DIO_OWNER_MODE=", "PATH=/bin"};
     for (int turn = 0; turn < 10000; ++turn) {
         char *mutated[13];
         for (int i = 0; i < 12; ++i) {
@@ -95,13 +97,13 @@ int main(void) {
         mutated[12] = NULL;
         int inject = turn & 1, before_modes = 0, after_modes = 0;
         for (int i = 0; i < 12; ++i)
-            if (!strncmp(mutated[i], "MHI2Q_DIO_OWNER_MODE=", 21)) ++before_modes;
-        assert(!si_envv_apply(mutated, "MHI2Q_SI_HOOK", inject, inj1, 1,
+            if (!strncmp(mutated[i], "CARPLAY_DIO_OWNER_MODE=", mode_len)) ++before_modes;
+        assert(!si_envv_apply(mutated, "CARPLAY_SI_HOOK", inject, inj1, 1,
                              arena, sizeof(arena), out, &count, &dropped, &appended));
         for (int i = 0; i < count; ++i) {
-            assert(strncmp(out[i], "MHI2Q_SI_HOOK=", 14));
-            assert(strncmp(out[i], "MHI2Q_SI_HOOK_", 14));
-            if (!strncmp(out[i], "MHI2Q_DIO_OWNER_MODE=", 21)) {
+            assert(strncmp(out[i], "CARPLAY_SI_HOOK=", hook_len));
+            assert(strncmp(out[i], "CARPLAY_SI_HOOK_", hook_len));
+            if (!strncmp(out[i], "CARPLAY_DIO_OWNER_MODE=", mode_len)) {
                 ++after_modes;
                 if (inject) assert(!strcmp(out[i], inj1[0]));
             }

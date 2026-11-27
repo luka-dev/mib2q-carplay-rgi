@@ -19,10 +19,10 @@ static inline uint64_t mhi2q_si_number(const char *s,int base,uint64_t max) {
 }
 static inline struct mhi2q_si_binding mhi2q_si_environment(void) {
     struct mhi2q_si_binding b; memset(&b,0,sizeof(b));
-    const char *epoch=getenv("MHI2Q_CP_SI_EPOCH");
-    const char *session=getenv("MHI2Q_CP_SI_SESSION");
-    const char *link=getenv("MHI2Q_CP_SI_LINK");
-    const char *parent=getenv("MHI2Q_CP_SI_PARENT_PID");
+    const char *epoch=getenv("CP_SI_EPOCH");
+    const char *session=getenv("CP_SI_SESSION");
+    const char *link=getenv("CP_SI_LINK");
+    const char *parent=getenv("CP_SI_PARENT_PID");
     b.enabled=epoch || session || link || parent;
     b.epoch=mhi2q_si_number(epoch,16,UINT64_MAX);
     b.session=(uint32_t)mhi2q_si_number(session,10,UINT32_MAX);

@@ -73,7 +73,7 @@ export IPL_CONFIG_DIR_SMARTPHONE_INTEGRATOR=/config
 export USB_HOST_LIB_PATH=/proc/boot/libusbdi.so.2
 export USB_DEVICE_LIB_PATH=/mnt/app/armle/lib/libusbdci.so
 export LD_PRELOAD=/mnt/persist/libsi_adapter.so
-export MHI2Q_SI_HOOK=1 MHI2Q_SI_HOOK_VERBOSE=1 MHI2Q_SI_HOOK_TRACK_JOBS=1 MHI2Q_SI_HOOK_WIRELESS=1
+export CARPLAY_SI_HOOK=1 CARPLAY_SI_HOOK_VERBOSE=1 CARPLAY_SI_HOOK_TRACK_JOBS=1 CARPLAY_SI_HOOK_WIRELESS=1
 echo $$ > /mnt/persist/var/run/smartphone_integrator.pid
 exec /mnt/persist/smartphone_integrator "$@"
 ''')

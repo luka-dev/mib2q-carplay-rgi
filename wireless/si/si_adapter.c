@@ -4,7 +4,7 @@
  * section "Гибридная схема"):
  *   - no constructor; the worker starts from a service lifecycle interposer;
  *   - spawn() interposer: per-child envv injection for the CarPlay wrapper
- *     and defensive stripping of MHI2Q_SI_HOOK* from every other child's
+ *     and defensive stripping of CARPLAY_SI_HOOK* from every other child's
  *     envv (QNX spawn takes an explicit envv, so nothing else leaks);
  *   - system()/open()/open64() interposers: USB-operation counters for the
  *     fixture (stopncm / media-con-ctrl / stack scripts must stay at zero
@@ -98,7 +98,7 @@ static int32_t cb_cleanup(int slot_id);
 static int32_t cb_job(const void *job);
 
 static struct {
-    int env_on;             /* MHI2Q_SI_HOOK=1 */
+    int env_on;             /* CARPLAY_SI_HOOK=1 */
     unsigned long root_va;  /* cave root word VA */
     char child_path[128];   /* exact path or basename */
     char inject_str[512];   /* "K=V,K=V" for the matched child */
@@ -151,7 +151,7 @@ static void *dlsym_next(const char *name) {
 }
 
 static void cfg_load(void) {
-    const char *v = getenv("MHI2Q_SI_HOOK");
+    const char *v = getenv("CARPLAY_SI_HOOK");
     g_cfg.env_on = (v != NULL && strcmp(v, "1") == 0);
     if (!g_cfg.env_on) return;
     /* Being loaded into a non-SI process with these variables set is a
@@ -162,7 +162,7 @@ static void cfg_load(void) {
         g_cfg.env_on = 0;
         return;
     }
-    v = getenv("MHI2Q_SI_HOOK_ROOT");
+    v = getenv("CARPLAY_SI_HOOK_ROOT");
     g_cfg.root_va = 0; /* discovered dynamically from 'SIHX' cave header */
     if (v && *v) {
         char *end;
@@ -173,29 +173,29 @@ static void cfg_load(void) {
             return;
         }
     }
-    v = getenv("MHI2Q_SI_HOOK_CHILD");
+    v = getenv("CARPLAY_SI_HOOK_CHILD");
     if (v && (!*v || strlen(v) >= sizeof(g_cfg.child_path))) { g_cfg.env_on = 0; return; }
     snprintf(g_cfg.child_path, sizeof(g_cfg.child_path), "%s",
              v ? v : "carplay_startup.sh");
-    v = getenv("MHI2Q_SI_HOOK_CHILD_ENVS");
+    v = getenv("CARPLAY_SI_HOOK_CHILD_ENVS");
     if (v && strlen(v) >= sizeof(g_cfg.inject_str)) { g_cfg.env_on = 0; return; }
     snprintf(g_cfg.inject_str, sizeof(g_cfg.inject_str), "%s",
              v ? v : "");
-    v = getenv("MHI2Q_SI_HOOK_STATUS");
+    v = getenv("CARPLAY_SI_HOOK_STATUS");
     if (v && strlen(v) + 12 >= sizeof(g_cfg.sock_path)) { g_cfg.env_on = 0; return; }
     if (v && *v)
         snprintf(g_cfg.sock_path, sizeof(g_cfg.sock_path), "%s.%d", v, (int)getpid());
     else
 #ifdef SI_STAGE2
-        snprintf(g_cfg.sock_path, sizeof(g_cfg.sock_path), "/tmp/mhi2q_si_control.sock");
+        snprintf(g_cfg.sock_path, sizeof(g_cfg.sock_path), "/tmp/carplay_si_control.sock");
 #else
         snprintf(g_cfg.sock_path, sizeof(g_cfg.sock_path), "/tmp/mhi2q_si_adapter.%d.sock", (int)getpid());
 #endif
-    v = getenv("MHI2Q_SI_HOOK_VERBOSE");
+    v = getenv("CARPLAY_SI_HOOK_VERBOSE");
     g_cfg.verbose = (v != NULL && strcmp(v, "1") == 0);
-    v = getenv("MHI2Q_SI_HOOK_TRACK_JOBS");
+    v = getenv("CARPLAY_SI_HOOK_TRACK_JOBS");
     g_cfg.track_jobs = (v != NULL && strcmp(v, "1") == 0);
-    v = getenv("MHI2Q_SI_HOOK_WIRELESS");
+    v = getenv("CARPLAY_SI_HOOK_WIRELESS");
     g_cfg.wireless = (v != NULL && strcmp(v, "1") == 0);
 }
 
@@ -225,7 +225,7 @@ SI_EXPORT int spawn(const char *path, int fd_count, const int *fd_map,
 #ifdef SI_STAGE2
         static const char *clean_entries[SI_ENVV_MAX_ENTRIES+1];
         int clean_count=0, clean_dropped=0, clean_added=0;
-        if (si_envv_apply(envp,"MHI2Q_CP_SI",0,NULL,0,arena,sizeof(arena),
+        if (si_envv_apply(envp,"CP_SI",0,NULL,0,arena,sizeof(arena),
                           clean_entries,&clean_count,&clean_dropped,&clean_added)) {
             pthread_mutex_unlock(&g_spawn_lock); errno=E2BIG; return -1;
         }
@@ -242,16 +242,16 @@ SI_EXPORT int spawn(const char *path, int fd_count, const int *fd_map,
         }
         char child_mode[64], child_epoch[64], child_session[64], child_link[64], child_parent[64], child_socket[160];
         if (match) {
-            snprintf(child_mode,sizeof(child_mode),"MHI2Q_DIO_OWNER_MODE=%s",wireless_child?"wireless":"wired");
+            snprintf(child_mode,sizeof(child_mode),"CARPLAY_DIO_OWNER_MODE=%s",wireless_child?"wireless":"wired");
             inject[inject_count++]=child_mode;
             if (wireless_child) {
-                snprintf(child_epoch,sizeof(child_epoch),"MHI2Q_CP_SI_EPOCH=%llx",(unsigned long long)si_control_epoch());
-                snprintf(child_session,sizeof(child_session),"MHI2Q_CP_SI_SESSION=%u",session);
-                snprintf(child_link,sizeof(child_link),"MHI2Q_CP_SI_LINK=%u",link);
-                snprintf(child_parent,sizeof(child_parent),"MHI2Q_CP_SI_PARENT_PID=%ld",(long)getpid());
+                snprintf(child_epoch,sizeof(child_epoch),"CP_SI_EPOCH=%llx",(unsigned long long)si_control_epoch());
+                snprintf(child_session,sizeof(child_session),"CP_SI_SESSION=%u",session);
+                snprintf(child_link,sizeof(child_link),"CP_SI_LINK=%u",link);
+                snprintf(child_parent,sizeof(child_parent),"CP_SI_PARENT_PID=%ld",(long)getpid());
                 inject[inject_count++]=child_epoch; inject[inject_count++]=child_session; inject[inject_count++]=child_link;
                 inject[inject_count++]=child_parent;
-                snprintf(child_socket,sizeof(child_socket),"MHI2Q_CP_SI_STATE_SOCKET=%s",g_cfg.sock_path);
+                snprintf(child_socket,sizeof(child_socket),"CP_SI_STATE_SOCKET=%s",g_cfg.sock_path);
                 inject[inject_count++]=child_socket;
             }
         }
@@ -274,7 +274,7 @@ SI_EXPORT int spawn(const char *path, int fd_count, const int *fd_map,
         }
 #endif
         int count = 0, dropped = 0, appended = 0;
-        if (si_envv_apply(envp, "MHI2Q_SI_HOOK", match, inject, match ? inject_count : 0,
+        if (si_envv_apply(envp, "CARPLAY_SI_HOOK", match, inject, match ? inject_count : 0,
                           arena, sizeof(arena), entries, &count, &dropped, &appended) != 0) {
             pthread_mutex_unlock(&g_spawn_lock);
             errno = E2BIG;
@@ -542,8 +542,8 @@ static void *worker_main(void *arg) {
     disabled_stage="control endpoint lock";
     const char *endpoint_lock_path =
         (access("/ramdisk/var/run", W_OK) == 0)
-            ? "/ramdisk/var/run/.mhi2q_si_adapter.lock"
-            : "/mnt/persist/.mhi2q_si_adapter.lock";
+            ? "/ramdisk/var/run/.carplay_si_adapter.lock"
+            : "/mnt/persist/.carplay_si_adapter.lock";
     g_endpoint_lock=real_open(endpoint_lock_path,O_RDWR|O_CREAT,0600);
     struct stat lock_stat; struct flock endpoint;
     memset(&endpoint,0,sizeof(endpoint)); endpoint.l_type=F_WRLCK; endpoint.l_whence=SEEK_SET;

@@ -3,7 +3,7 @@
 
 The receiver bridge is compiled into libcarplay_hook.so (HOOK_WIRELESS=1), so
 wired and wireless dio_manager preload exactly one library. The wrapper only
-selects the transport: the owner helper exports MHI2Q_DIO_OWNER_MODE, and the
+selects the transport: the owner helper exports CARPLAY_DIO_OWNER_MODE, and the
 hook keeps every wireless part inert unless that mode is "wireless".
 """
 
@@ -38,41 +38,41 @@ CHECK = '''[ -r "$H/libcarplay_hook.so" ] || {
 }
 '''
 OLD_PRELOAD = 'export LD_PRELOAD="$H/libcarplay_hook.so"'
-NEW_PRELOAD = '''if [ "${MHI2Q_DIO_OWNER_MODE:-}" = wireless ]; then
-    CP_ENV=${MHI2Q_CP_ENV_FILE:-${MHI2Q_CP_CONFIG:-/mnt/persist/mhi2q-carplay/wireless_carplay.env}}
+NEW_PRELOAD = '''if [ "${CARPLAY_DIO_OWNER_MODE:-}" = wireless ]; then
+    CP_ENV=${CP_ENV_FILE:-${CP_CONFIG:-/mnt/persist/carplay/wireless_carplay.env}}
     [ -r "$CP_ENV" ] || CP_ENV=$H/wireless_carplay.env
     [ -r "$CP_ENV" ] || startup_fail
     . "$CP_ENV" || startup_fail
-    export MHI2Q_DIO_OWNER_MODE=wireless
-    if [ -n "${MHI2Q_CP_SI_EPOCH:-}" ]; then
-        export MHI2Q_CP_MDNS_MANAGED=1
-        export MHI2Q_CP_MDNS_BINARY=${MHI2Q_CP_MDNS_BINARY:-/mnt/app/armle/usr/sbin/mdnsd}
+    export CARPLAY_DIO_OWNER_MODE=wireless
+    if [ -n "${CP_SI_EPOCH:-}" ]; then
+        export CP_MDNS_MANAGED=1
+        export CP_MDNS_BINARY=${CP_MDNS_BINARY:-/mnt/app/armle/usr/sbin/mdnsd}
     fi
-    WIRELESS_HOOK=${MHI2Q_CP_WIRELESS_HOOK:-$H/libcarplay_hook.so}
+    WIRELESS_HOOK=${CP_WIRELESS_HOOK:-$H/libcarplay_hook.so}
     [ -r "$WIRELESS_HOOK" ] || startup_fail
     export LD_PRELOAD="$WIRELESS_HOOK"
 else
     export LD_PRELOAD="$H/libcarplay_hook.so"
 fi'''
 OWNER_ANCHOR = 'WLOG=${WLOG:-/tmp/carplay_wrapper.log}\n'
-QUIESCE_EXPORT = 'export MHI2Q_REQUIRE_BRIDGE_QUIESCE=1\n'
+QUIESCE_EXPORT = 'export CARPLAY_REQUIRE_BRIDGE_QUIESCE=1\n'
 STOCK210_EXPORT = '''# Native owner publication needs filesystem rename (qnx4 /ramdisk/var/run; QNX /tmp lacks it).
 if [ -d /ramdisk/var/run ] && [ -w /ramdisk/var/run ]; then
-    export OWNER_FILE=${OWNER_FILE:-/ramdisk/var/run/.mhi2q_dio_generation}
+    export OWNER_FILE=${OWNER_FILE:-/ramdisk/var/run/.carplay_dio_generation}
 else
-    export OWNER_FILE=${OWNER_FILE:-/mnt/persist/.mhi2q_dio_generation}
+    export OWNER_FILE=${OWNER_FILE:-/mnt/persist/.carplay_dio_generation}
 fi
-export MHI2Q_CP_AIRPLAY_PORT=5000
+export CP_AIRPLAY_PORT=5000
 '''
 OWNER_TRAMPOLINE = '''# Claim dio ownership before publishing the generation or forking its monitor.
 # The helper keeps both lock descriptors across this script and exec dio_manager.
-if [ "${MHI2Q_DIO_OWNER_CLAIMED:-0}" != 1 ]; then
+if [ "${CARPLAY_DIO_OWNER_CLAIMED:-0}" != 1 ]; then
     [ -x "$H/dio_owner_exec" ] || {
         echo "[startup] missing $H/dio_owner_exec" >> "$WLOG"
         exit 127
     }
-    export MHI2Q_DIO_PUBLISH_OWNER=1
-    OWNER_MODE=${MHI2Q_DIO_OWNER_MODE:-wired}
+    export CARPLAY_DIO_PUBLISH_OWNER=1
+    OWNER_MODE=${CARPLAY_DIO_OWNER_MODE:-wired}
     case "$OWNER_MODE" in wired|wireless) ;; *) exit 78 ;; esac
     exec "$H/dio_owner_exec" "$OWNER_MODE" "$H/carplay_startup.sh" "$@"
 fi
@@ -81,7 +81,7 @@ OWNER_SOURCE = '''OWNER_STAGE=${OWNER_FILE}.${DIO_PID}
 echo "$DIO_PID" > "$OWNER_STAGE" || startup_fail
 mv "$OWNER_STAGE" "$OWNER_FILE" || startup_fail
 '''
-OWNER_PUBLISHED = '''if [ "${MHI2Q_DIO_GENERATION_PUBLISHED:-0}" != 1 ]; then
+OWNER_PUBLISHED = '''if [ "${CARPLAY_DIO_GENERATION_PUBLISHED:-0}" != 1 ]; then
     OWNER_STAGE=${OWNER_FILE}.${DIO_PID}
     echo "$DIO_PID" > "$OWNER_STAGE" || startup_fail
     mv "$OWNER_STAGE" "$OWNER_FILE" || startup_fail
@@ -96,7 +96,7 @@ else
 fi
 '''
 NCM_WIRELESS_GUARD = '''NCM_GEN=
-if [ "${MHI2Q_DIO_OWNER_MODE:-}" != wireless ]; then
+if [ "${CARPLAY_DIO_OWNER_MODE:-}" != wireless ]; then
     [ -r /tmp/ncm_generation_carplay0 ] && read NCM_GEN < /tmp/ncm_generation_carplay0
     if [ -n "$NCM_GEN" ]; then
         echo "$NCM_GEN" > /tmp/ncm_session_generation.$DIO_PID && mv -f /tmp/ncm_session_generation.$DIO_PID /tmp/ncm_session_generation
@@ -108,15 +108,15 @@ fi
 MONITOR_SOURCE = '''LD_PRELOAD= "$H/carplay_monitor.sh" "$DIO_PID" </dev/null >>"$WLOG" 2>&1 &
 MONITOR_PID=$!
 '''
-MONITOR_WIRELESS_GUARD = '''if [ "${MHI2Q_DIO_OWNER_MODE:-}" != wireless ] || [ -n "${MHI2Q_CP_SI_EPOCH:-}" ]; then
+MONITOR_WIRELESS_GUARD = '''if [ "${CARPLAY_DIO_OWNER_MODE:-}" != wireless ] || [ -n "${CP_SI_EPOCH:-}" ]; then
     LD_PRELOAD= "$H/carplay_monitor.sh" "$DIO_PID" </dev/null >>"$WLOG" 2>&1 &
     MONITOR_PID=$!
 fi
 '''
 EXEC_DIO = 'exec "$DIODIR/dio_manager" "$@"'
 EXEC_DIO_WITH_AIRPLAY = '''# Resolve dio_manager's libairplay.so from the installed MU1316 app image.
-if [ "${MHI2Q_DIO_OWNER_MODE:-}" = wireless ] && [ -n "${MHI2Q_CP_WIRELESS_APAC:-}" ]; then
-    export AUDIO_SPATIAL_CODEC_LIB="$MHI2Q_CP_WIRELESS_APAC"
+if [ "${CARPLAY_DIO_OWNER_MODE:-}" = wireless ] && [ -n "${CP_WIRELESS_APAC:-}" ]; then
+    export AUDIO_SPATIAL_CODEC_LIB="$CP_WIRELESS_APAC"
 fi
 export LD_LIBRARY_PATH=/mnt/app/eso/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 exec "$DIODIR/dio_manager" "$@"'''

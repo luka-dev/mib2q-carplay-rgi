@@ -9,11 +9,11 @@
  * mismatch.
  *
  * Zero ELF constructors (.init_array remains compiler-only); resolved lazily
- * once via pthread_once. Define MHI2Q_DIO_SYMBOLS_IMPL in exactly one
+ * once via pthread_once. Define CARPLAY_DIO_SYMBOLS_IMPL in exactly one
  * translation unit (capture_probe.c, or standalone unit test).
  */
-#ifndef MHI2Q_DIO_SYMBOLS_H
-#define MHI2Q_DIO_SYMBOLS_H
+#ifndef CARPLAY_DIO_SYMBOLS_H
+#define CARPLAY_DIO_SYMBOLS_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -88,7 +88,7 @@ int mhi2q_dio_symbols_resolve_from(const uint8_t *rx_mem, uint32_t rx_va, uint32
                                    mhi2q_dio_sym_lookup_fn lookup, void *lookup_ctx,
                                    struct mhi2q_dio_symbols *out);
 
-#ifdef MHI2Q_DIO_SYMBOLS_IMPL
+#ifdef CARPLAY_DIO_SYMBOLS_IMPL
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -550,5 +550,5 @@ const struct mhi2q_dio_symbols *mhi2q_dio_symbols(void)
     return g_dio_symbols.valid ? &g_dio_symbols : NULL;
 }
 
-#endif /* MHI2Q_DIO_SYMBOLS_IMPL */
-#endif /* MHI2Q_DIO_SYMBOLS_H */
+#endif /* CARPLAY_DIO_SYMBOLS_IMPL */
+#endif /* CARPLAY_DIO_SYMBOLS_H */

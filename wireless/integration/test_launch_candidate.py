@@ -20,7 +20,7 @@ assert candidate.count(ANCHOR) == 1
 example = (OUT / "wireless_carplay.env.example").read_text()
 assert all(example.count(f"export {name}=''") == 1 for name in REQUIRED)
 assert 'dio_manager.json' in example
-assert all(f'export MHI2Q_CP_{field}=' not in example
+assert all(f'export CP_{field}=' not in example
            for field in ('NAME', 'MANUFACTURER', 'FIRMWARE'))
 
 with tempfile.TemporaryDirectory(prefix="mhi2q-launch-") as temp:
@@ -30,9 +30,9 @@ with tempfile.TemporaryDirectory(prefix="mhi2q-launch-") as temp:
     missing = subprocess.run(["sh", str(wrapper)], env=env, capture_output=True, text=True)
     assert missing.returncode == 78
     assert "missing configuration" in missing.stderr
-    (home / "wireless_carplay.env").write_text("export MHI2Q_CP_NAME='Unit Test'\n")
+    (home / "wireless_carplay.env").write_text("export CP_NAME='Unit Test'\n")
     supervisor = home / "wireless_dio_supervisor_bin"
-    supervisor.write_text("#!/bin/sh\nprintf '%s\\n' \"$MHI2Q_CP_NAME\"\n")
+    supervisor.write_text("#!/bin/sh\nprintf '%s\\n' \"$CP_NAME\"\n")
     supervisor.chmod(0o755)
     launched = subprocess.run(["sh", str(wrapper)], env=env, capture_output=True, text=True)
     assert launched.returncode == 0, launched.stderr

@@ -90,7 +90,7 @@ if [ "$MODE" = qemu ]; then
         set -- "$@" -DMHI2Q_QEMU_NTCP_TRACE
     fi
 else
-    set -- "$@" '-DKEYCHAINS_PATH="/mnt/persist/mhi2q-carplay/keychains"'
+    set -- "$@" '-DKEYCHAINS_PATH="/mnt/persist/carplay/keychains"'
 fi
 
 : > "$OUTPUT/compile.log"

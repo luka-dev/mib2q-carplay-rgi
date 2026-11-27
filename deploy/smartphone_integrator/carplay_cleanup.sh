@@ -26,7 +26,7 @@ exec </dev/null
 ( : >&2 ) 2>/dev/null || exec 2>/dev/null
 
 WLOG=${WLOG:-/tmp/carplay_wrapper.log}
-MDNS_MARKER=${MHI2Q_CP_MDNS_MARKER:-/tmp/mhi2q_mdns_managed}
+MDNS_MARKER=${CP_MDNS_MARKER:-/tmp/carplay_mdns_managed}
 
 MDNS_OWNER=
 [ -r "$MDNS_MARKER" ] && read MDNS_OWNER < "$MDNS_MARKER"

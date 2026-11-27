@@ -32,12 +32,12 @@ def main() -> None:
         script = stage / 'integration/install_stock210_test.sh'
         (stage / 'baseline-status.txt').write_text('pending\n')
         config = stage / 'integration/wireless_carplay.env'
-        config.write_text(re.sub(r'^export MHI2Q_CP_MODEL=.*$', "export MHI2Q_CP_MODEL=''",
+        config.write_text(re.sub(r'^export CP_MODEL=.*$', "export CP_MODEL=''",
                                  config.read_text(), flags=re.MULTILINE))
         # Never execute QNX binaries on the host. The exact installer still
         # verifies all bytes after these substitutions in this throwaway stage.
-        daemon = stage / 'bin/mhi2q-wireless-daemon'
-        daemon.write_text('#!/bin/sh\n[ "$1" = --check-config ] && [ -n "$MHI2Q_CP_MODEL" ]\n')
+        daemon = stage / 'bin/wireless-daemon'
+        daemon.write_text('#!/bin/sh\n[ "$1" = --check-config ] && [ -n "$CP_MODEL" ]\n')
         daemon.chmod(0o755)
         subprocess.run(['cc', '-std=c11', '-Os', '-Wall', '-Wextra', '-Werror',
                         str(REPO / 'wireless/integration/dio_owner_exec.c'),
@@ -87,10 +87,10 @@ def main() -> None:
         assert 'baseline not captured' in run('preflight', False)
         (stage / 'baseline-status.txt').write_text('verified\n'); checksum(stage)
         assert 'incomplete' in run('preflight', False)
-        config.write_text(config.read_text().replace("export MHI2Q_CP_MODEL=''", 'export MHI2Q_CP_MODEL=HostTest'))
+        config.write_text(config.read_text().replace("export CP_MODEL=''", 'export CP_MODEL=HostTest'))
         checksum(stage)
         run('preflight', True); unchanged()
-        pending = root / 'tmp/mhi2q_wifi_control.pending'
+        pending = root / 'tmp/carplay_wifi_control.pending'
         pending.touch()
         assert 'radio control pending' in run('install', False)
         pending.unlink(); unchanged()
@@ -110,12 +110,12 @@ def main() -> None:
         occupied.symlink_to(root / 'missing')
         assert 'owned path exists' in run('install', False)
         occupied.unlink()
-        for failure in ('/mnt/app/root/hooks/mhi2q_mdns_probe', '/mnt/app/root/hooks/libcarplay_wireless_apac.so', '/mnt/system/etc/pf.ecm0.conf'):
+        for failure in ('/mnt/app/root/hooks/mdns_probe', '/mnt/app/root/hooks/libcarplay_wireless_apac.so', '/mnt/system/etc/pf.ecm0.conf'):
             assert 'automatic rollback' in run('install', False, failure)
             unchanged()
             assert not occupied.exists()
         run('install', True)
-        for name in ('wireless_runtime', 'mhi2q_mdns_probe'):
+        for name in ('wireless_runtime', 'mdns_probe'):
             assert (root / 'mnt/app/root/hooks' / name).read_bytes() == (stage / 'bin' / name).read_bytes()
         for path, data in protected.items():
             assert (root / path.lstrip('/')).read_bytes() == data

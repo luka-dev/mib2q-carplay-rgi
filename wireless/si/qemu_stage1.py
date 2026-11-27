@@ -189,8 +189,8 @@ def build_guest_and_ifs(candidate_override: str | None = None,
             '#!/proc/boot/sh\n'
             'export LD_LIBRARY_PATH=/eso/lib:/proc/boot\n'
             f'export LD_PRELOAD={"" if no_adapter else "/ramdisk/libsi_adapter.so"}\n'
-            'export MHI2Q_SI_HOOK=1 MHI2Q_SI_HOOK_VERBOSE=1 MHI2Q_SI_HOOK_TRACK_JOBS=1\n'
-            f'export MHI2Q_SI_HOOK_WIRELESS={1 if stage2 else 0}\n'
+            'export CARPLAY_SI_HOOK=1 CARPLAY_SI_HOOK_VERBOSE=1 CARPLAY_SI_HOOK_TRACK_JOBS=1\n'
+            f'export CARPLAY_SI_HOOK_WIRELESS={1 if stage2 else 0}\n'
             'exec /ramdisk/smartphone_integrator "$@"\n')
         (WORK / "si_wrapper.sh").chmod(0o755)
 
@@ -221,16 +221,16 @@ def build_guest_and_ifs(candidate_override: str | None = None,
     /proc/boot/si_mprotect_probe
 
     display_msg "--- spawn-injection contour ---"
-    MHI2Q_SI_HOOK=1
-    MHI2Q_SI_HOOK_VERBOSE=1
-    MHI2Q_SI_HOOK_CHILD=carplay_startup.sh_probe
-    MHI2Q_SI_HOOK_CHILD_ENVS=MHI2Q_DIO_OWNER_MODE=wireless
+    CARPLAY_SI_HOOK=1
+    CARPLAY_SI_HOOK_VERBOSE=1
+    CARPLAY_SI_HOOK_CHILD=carplay_startup.sh_probe
+    CARPLAY_SI_HOOK_CHILD_ENVS=CARPLAY_DIO_OWNER_MODE=wireless
     IPL_CONFIG_DIR_SMARTPHONE_INTEGRATOR=/etc/eso/production
     LD_PRELOAD=/ramdisk/libsi_adapter.so
     /proc/boot/si_spawn_env_test
     LD_PRELOAD=
-    MHI2Q_SI_HOOK_CHILD=carplay_startup.sh
-    MHI2Q_SI_HOOK_CHILD_ENVS=
+    CARPLAY_SI_HOOK_CHILD=carplay_startup.sh
+    CARPLAY_SI_HOOK_CHILD_ENVS=
 
     display_msg "--- service env: io-pkt, pps, comm broker ---"
     CACHE_NOP=1 /proc/boot/io-pkt-v4-hc
@@ -252,10 +252,10 @@ def build_guest_and_ifs(candidate_override: str | None = None,
     CU_SMARTPHONE_AVAILABLE=/var/customerUpdateSmartphoneAvailable
     USB_HOST_LIB_PATH=/lib/libusbdi.so
     USB_DEVICE_LIB_PATH=/mnt/app/armle/lib/libusbdci.so
-    MHI2Q_SI_HOOK=1
-    MHI2Q_SI_HOOK_VERBOSE=1
-    MHI2Q_SI_HOOK_TRACK_JOBS=1
-    MHI2Q_SI_HOOK_ROOT=0x1C5E00
+    CARPLAY_SI_HOOK=1
+    CARPLAY_SI_HOOK_VERBOSE=1
+    CARPLAY_SI_HOOK_TRACK_JOBS=1
+    CARPLAY_SI_HOOK_ROOT=0x1C5E00
     LD_LIBRARY_PATH=/eso/lib:/proc/boot
     LD_PRELOAD=@@ADAPTER_LINE@@
     /ramdisk/smartphone_integrator {SI_ARGS} &
@@ -476,8 +476,8 @@ KNOWN_EXPECTED = {
     "mprotect_fail_expected": "MPROT:FAIL rw mprotect errno=13",
 }
 MARKERS = {
-    "spawn_contour_ok": "CHILDENV:MHI2Q_DIO_OWNER_MODE=wireless",
-    "spawn_negative_ok": "CHILDENV:MHI2Q_DIO_OWNER_MODE=(null)",
+    "spawn_contour_ok": "CHILDENV:CARPLAY_DIO_OWNER_MODE=wireless",
+    "spawn_negative_ok": "CHILDENV:CARPLAY_DIO_OWNER_MODE=(null)",
     "payload_verified": "SI-PAYLOAD: verified",
     "spawntest_done": "=== SPAWNTEST DONE ===",
     "client_status": "CLIENT: STATUS published=1",
@@ -542,7 +542,7 @@ def acceptance_markers(stage2: bool, no_adapter: bool,
     if stage2:
         # Before publication no native WLAN context exists: ABI 2 must select
         # wired for the matched fixture child. It cannot blindly inject WLAN.
-        markers["spawn_contour_ok"] = "CHILDENV:MHI2Q_DIO_OWNER_MODE=wired"
+        markers["spawn_contour_ok"] = "CHILDENV:CARPLAY_DIO_OWNER_MODE=wired"
         markers["native_discovery"] = "SI-NATIVE: discovery/replay/rename/remove/reconnect/stale PASS"
         markers["native_admission_refusal"] = "SI-NATIVE: native admission refusal and idle cancel PASS"
     markers["live_image"] = "LIVE: immutable_candidate=1"

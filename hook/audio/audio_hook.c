@@ -1505,7 +1505,7 @@ static void spa_env_scene_lookahead(struct spa_stereo_upmix_config *upmix)
 
 static int spa103_is_wireless_owner(void)
 {
-    const char *mode = getenv("MHI2Q_DIO_OWNER_MODE");
+    const char *mode = getenv("CARPLAY_DIO_OWNER_MODE");
     return mode && strcmp(mode, "wireless") == 0;
 }
 

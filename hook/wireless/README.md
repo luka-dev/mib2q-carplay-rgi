@@ -17,10 +17,10 @@ Implemented here:
 
 Events, media (screen 110, AltScreen 111), compressed audio (MainHigh-102 AAC-LC
 and Opus voice 100/101), and 16-bit PCM fallback are all enabled by default in
-wireless owner mode (`MHI2Q_DIO_OWNER_MODE=wireless`). Individual subsystems can
-be disabled with `=0` (`MHI2Q_CP_WIRELESS_PAIRING=0`, `MHI2Q_CP_WIRELESS_MEDIA=0`,
-`MHI2Q_CP_WIRELESS_AUDIO=0`, `MHI2Q_CP_WIRELESS_ALT=0`) for isolated tests or
-diagnostics. Wired mode (`MHI2Q_DIO_OWNER_MODE=wired` or unset) never enables
+wireless owner mode (`CARPLAY_DIO_OWNER_MODE=wireless`). Individual subsystems can
+be disabled with `=0` (`CP_WIRELESS_PAIRING=0`, `CP_WIRELESS_MEDIA=0`,
+`CP_WIRELESS_AUDIO=0`, `CP_WIRELESS_ALT=0`) for isolated tests or
+diagnostics. Wired mode (`CARPLAY_DIO_OWNER_MODE=wired` or unset) never enables
 any wireless hook feature.
 Bonjour and `/info` now publish the persisted `pi` and supported capabilities.
 The stock210 bridge acknowledges readiness only after the hook, advertisement
@@ -49,7 +49,7 @@ production receiver bridge (`wireless/receiver_bridge`, formerly the separate
 (`kill`, `bind`, `CFObjectSetPropertyCString`, `_ZnwjRKSt9nothrow_t`, `_ZdlPv`,
 `AirPlayReceiverServerCreate`, `AirPlayReceiverServerSetDelegate`,
 `DNSServiceRegister`) and serves CPRX on `127.0.0.1:57343`. All of them pass
-straight through to the stock symbol unless `MHI2Q_DIO_OWNER_MODE=wireless`,
+straight through to the stock symbol unless `CARPLAY_DIO_OWNER_MODE=wireless`,
 so the same library is the only DIO preload for wired and wireless. `HOOK_AUDIO=0` can isolate control testing.
 The SDK builder reads `Refferences/Carplay` in place, records source hashes,
 and renames SDK globals `cp280_*`. All those symbols remain hidden.
@@ -58,8 +58,8 @@ The build requires the local `qnx65-armv7-toolchain:latest` Docker image.
 Runtime configuration for the offline candidate:
 
 ```text
-MHI2Q_DIO_OWNER_MODE=wireless
-MHI2Q_CP_PAIRING_DIR=/mnt/persist/mhi2q-carplay/pairing
+CARPLAY_DIO_OWNER_MODE=wireless
+CP_PAIRING_DIR=/mnt/persist/carplay/pairing
 ```
 
 Default pairing parent is created with mode 0700. A configured directory must

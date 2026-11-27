@@ -48,7 +48,7 @@ def main() -> None:
         "wireless/integration/dio_owner_exec.c", "-lsocket",
     ]
     if args.property_handoff:
-        owner_command.insert(-2, "-DMHI2Q_REQUIRE_QUIESCE_ALWAYS")
+        owner_command.insert(-2, "-DCARPLAY_REQUIRE_QUIESCE_ALWAYS")
     subprocess.run(owner_command, check=True)
     data = artifact.read_bytes()
     if data[:6] != b"\x7fELF\x01\x01" or struct.unpack_from("<H", data, 18)[0] != 40:
@@ -65,13 +65,13 @@ def main() -> None:
         "wireless/integration/wireless_dio_supervisor.c", "-lsocket",
     ]
     if args.property_handoff:
-        supervisor_command.insert(-2, "-DMHI2Q_REQUIRE_QUIESCE_ALWAYS")
+        supervisor_command.insert(-2, "-DCARPLAY_REQUIRE_QUIESCE_ALWAYS")
     subprocess.run(supervisor_command, check=True)
     data = supervisor_bin.read_bytes()
     if data[:6] != b"\x7fELF\x01\x01" or struct.unpack_from("<H", data, 18)[0] != 40:
         raise RuntimeError("wireless supervisor is not ARM little-endian ELF32")
     for source, name in (("wireless_runtime.c", "wireless_runtime"),
-                         ("mdns_probe.c", "mhi2q_mdns_probe")):
+                         ("mdns_probe.c", "mdns_probe")):
         subprocess.run([
             'docker', 'run', '--rm', '--platform=linux/amd64',
             '-v', f'{AUDI}:/src:ro', '-v', f'{OUT}:/out',

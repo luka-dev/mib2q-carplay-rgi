@@ -42,6 +42,7 @@ OWNED="/mnt/app/root/hooks/libcarplay_hook.so
 /mnt/app/root/hooks/mhi2q-wireless-daemon.conf
 /mnt/app/root/hooks/dio_owner_exec
 /mnt/app/root/hooks/wireless_runtime
+/mnt/app/root/hooks/mdns_probe
 /mnt/app/root/hooks/mhi2q_mdns_probe
 /mnt/app/root/hooks/wireless_autoconf
 /mnt/app/root/hooks/libdio_receiver_bridge.so
@@ -112,11 +113,24 @@ for f in $OWNED; do
 done
 # wireless Stage 2 directory, pairing store, kernel lock/generation markers, and
 # renderers' GL program-binary cache (common/gl_program_cache.h)
-rm -rf /mnt/app/root/si-wireless-stage2 /mnt/persist/mhi2q-carplay \
+rm -rf /mnt/app/root/si-wireless-stage2 /mnt/persist/carplay /mnt/persist/mhi2q-carplay \
        /mnt/persist/var/app/luka_carplay_altscreen /mnt/persist/var/app/luka_carplay_maneuver
-rm -f /mnt/persist/.mhi2q_dio_generation /mnt/persist/.mhi2q_dio_owner.lock \
+rm -f /mnt/persist/.carplay_dio_generation /mnt/persist/.carplay_dio_owner.lock \
+      /mnt/persist/.carplay_dio_wired_priority.lock /mnt/persist/.carplay_mdns_runtime.lock \
+      /mnt/persist/.carplay_si_adapter.lock \
+      /ramdisk/var/run/.carplay_dio_generation /ramdisk/var/run/.carplay_dio_owner.lock \
+      /ramdisk/var/run/.carplay_dio_wired_priority.lock /ramdisk/var/run/.carplay_mdns_runtime.lock \
+      /ramdisk/var/run/.carplay_si_adapter.lock \
+      /tmp/carplay_wifi_control.pending /tmp/carplay_si_control.sock \
+      /tmp/carplay_bdaddr /tmp/carplay_mdns_managed \
+      /mnt/persist/.mhi2q_dio_generation /mnt/persist/.mhi2q_dio_owner.lock \
       /mnt/persist/.mhi2q_dio_wired_priority.lock /mnt/persist/.mhi2q_mdns_runtime.lock \
-      /tmp/mhi2q_wifi_control.pending /tmp/mhi2q_si_control.sock
+      /mnt/persist/.mhi2q_si_adapter.lock \
+      /ramdisk/var/run/.mhi2q_dio_generation /ramdisk/var/run/.mhi2q_dio_owner.lock \
+      /ramdisk/var/run/.mhi2q_dio_wired_priority.lock /ramdisk/var/run/.mhi2q_mdns_runtime.lock \
+      /ramdisk/var/run/.mhi2q_si_adapter.lock \
+      /tmp/mhi2q_wifi_control.pending /tmp/mhi2q_si_control.sock \
+      /tmp/mhi2q_carplay_bdaddr /tmp/mhi2q_mdns_managed
 
 sync
 echo "Making sure it is saved (20 s)..."

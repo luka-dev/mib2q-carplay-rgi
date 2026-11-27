@@ -69,9 +69,9 @@ def prepare(work, media=False, lifecycle=False, active_stop=False):
                  '    waitfor /dev/hd0t77 8\n'
                  '    /proc/boot/mount -t qnx4 /dev/hd0t77 /mnt/pairing\n')
     replace_once('    LD_PRELOAD=/proc/boot/libdio_capture_probe.so:/proc/boot/libdioprobe.so\n',
-                 '    MHI2Q_DIO_OWNER_MODE=wireless\n'
-                 '    MHI2Q_CP_WIRELESS_PAIRING=1\n'
-                 '    MHI2Q_CP_PAIRING_DIR=/mnt/pairing/store\n'
+                 '    CARPLAY_DIO_OWNER_MODE=wireless\n'
+                 '    CP_WIRELESS_PAIRING=1\n'
+                 '    CP_PAIRING_DIR=/mnt/pairing/store\n'
                  '    LD_PRELOAD=/proc/boot/libcarplay_hook.so:/proc/boot/libdio_capture_probe.so:/proc/boot/libdioprobe.so\n')
     replace_once('    /proc/boot/ifconfig lo0 alias 10.0.0.16\n',
                  '    /proc/boot/ifconfig lo0 alias 10.0.0.16\n'
@@ -101,8 +101,8 @@ def prepare(work, media=False, lifecycle=False, active_stop=False):
     lines.insert(insertion, assets)
     source = '\n'.join(lines) + '\n'
     if media:
-        source = source.replace('    MHI2Q_CP_WIRELESS_PAIRING=1\n',
-                                '    MHI2Q_CP_WIRELESS_PAIRING=1\n    MHI2Q_CP_WIRELESS_MEDIA=1\n'
+        source = source.replace('    CP_WIRELESS_PAIRING=1\n',
+                                '    CP_WIRELESS_PAIRING=1\n    CP_WIRELESS_MEDIA=1\n'
                                 '    ALTSCREEN_HANDLE_ALT=1\n    ALTSCREEN_ADVERT_DISPLAYS=1\n')
     manifest.write_text(source)
     if lifecycle:

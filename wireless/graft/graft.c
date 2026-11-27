@@ -192,7 +192,7 @@ const volatile struct GraftTable graft_table = {
 #define OPEN64 ((int (*)(const char *,int,...))(u32)(GT->fn_open64))
 #define WRITE ((int (*)(int,const void *,unsigned))(u32)(GT->fn_write))
 #define UNLINK ((int (*)(const char *))(u32)(GT->fn_unlink))
-#define LOCAL_ADDRESS_FILE "/tmp/mhi2q_carplay_bdaddr"
+#define LOCAL_ADDRESS_FILE "/tmp/carplay_bdaddr"
 #define CLOSE ((int (*)(int))(u32)(GT->fn_close))
 #define USLEEP ((int (*)(unsigned))(u32)(GT->fn_usleep))
 #define SLOGF ((int (*)(int,int,const char *,...))(u32)(GT->fn_slogf))
@@ -238,7 +238,7 @@ const volatile struct GraftTable graft_table = {
 #define OPEN64 ((int (*)(const char *,int,...))0x1179B4u)
 #define WRITE ((int (*)(int,const void *,unsigned))0x117408u)
 #define UNLINK ((int (*)(const char *))0x1176A8u)
-#define LOCAL_ADDRESS_FILE "/tmp/mhi2q_carplay_bdaddr"
+#define LOCAL_ADDRESS_FILE "/tmp/carplay_bdaddr"
 #define CLOSE ((int (*)(int))0x1174B0u)
 #define USLEEP ((int (*)(unsigned))0x116E74u)
 /* btstack's own PLT stubs for libc slogf/clock_gettime (.rel.plt of the

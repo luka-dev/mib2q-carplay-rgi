@@ -25,16 +25,16 @@ print(json.dumps({'pid':os.getpid(), 'argv':sys.argv[1:],
  'factory':os.getenv('IPL_CONFIG_DIR_SMARTPHONE_INTEGRATOR'),
  'library':os.getenv('LD_LIBRARY_PATH'),
  'preload':os.getenv('LD_PRELOAD'),
- 'hook':{k:v for k,v in os.environ.items() if k=='MHI2Q_SI_HOOK' or k.startswith('MHI2Q_SI_HOOK_')},
- 'nearby':os.getenv('MHI2Q_SI_HOOKED')}))
+ 'hook':{k:v for k,v in os.environ.items() if k=='CARPLAY_SI_HOOK' or k.startswith('CARPLAY_SI_HOOK_')},
+ 'nearby':os.getenv('CARPLAY_SI_HOOKED')}))
 """)
             child.chmod(0o755)
             args = ["-sm-name", "smartphone_integrator", "-sm-id", "353",
                     "-sm-time", "123", "-sm-restart", "0", "space in one arg"]
             env = {**os.environ, "IPL_CONFIG_DIR_SMARTPHONE_INTEGRATOR": "/factory/config",
-                   "LD_LIBRARY_PATH": "/factory/lib", "MHI2Q_SI_HOOK_CHILD_ENVS": "BAD=wireless",
-                   "MHI2Q_SI_HOOK_ROOT": "0", "MHI2Q_SI_HOOK_FUTURE": "stale",
-                   "MHI2Q_SI_HOOKED": "retain"}
+                   "LD_LIBRARY_PATH": "/factory/lib", "CARPLAY_SI_HOOK_CHILD_ENVS": "BAD=wireless",
+                   "CARPLAY_SI_HOOK_ROOT": "0", "CARPLAY_SI_HOOK_FUTURE": "stale",
+                   "CARPLAY_SI_HOOKED": "retain"}
             # macOS SIP strips LD_* when launching its protected interpreters;
             # use an ordinary compiled child for an exact execve env check.
             source = root / "record.c"
@@ -71,8 +71,8 @@ int main(void) {
                         self.assertEqual(state["factory"], "/factory/config")
                         self.assertEqual(state["nearby"], "retain")
                         self.assertEqual(state["hook"], {
-                            "MHI2Q_SI_HOOK": "1", "MHI2Q_SI_HOOK_VERBOSE": "1",
-                            "MHI2Q_SI_HOOK_TRACK_JOBS": "1", "MHI2Q_SI_HOOK_WIRELESS": str(stage2)})
+                            "CARPLAY_SI_HOOK": "1", "CARPLAY_SI_HOOK_VERBOSE": "1",
+                            "CARPLAY_SI_HOOK_TRACK_JOBS": "1", "CARPLAY_SI_HOOK_WIRELESS": str(stage2)})
                         if available: self.assertEqual(int(pid.read_text()), process.pid)
                         else: self.assertIn("optional log unavailable", stderr)
                         # Execute a native child to verify loader variables even on macOS.

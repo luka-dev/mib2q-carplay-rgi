@@ -15,8 +15,8 @@ use iap2_csm::messages::wifi::{
     AccessoryWiFiConfigurationInformation, RequestAccessoryWiFiConfigurationInformation,
 };
 use iap2_link::{CONTROL_SESSION_ID, Event, LinkConfig, LinkEngine, LinkState};
-use mhi2q_wireless_daemon::control::{CsmReader, message_id};
-use mhi2q_wireless_daemon::{
+use wireless_daemon::control::{CsmReader, message_id};
+use wireless_daemon::{
     BridgeFrame, FrameDecoder, TYPE_CONNECTED, TYPE_DATA, TYPE_DISCONNECTED,
 };
 mod integrated_fixture;
@@ -443,7 +443,7 @@ fn handle_csm(
                 || start.wireless_attributes.and_then(|attrs| attrs.channel) != Some(11)
                 || start.device_identifier.as_deref() != Some("02:00:00:00:00:01")
                 || start.public_key.as_ref().is_none_or(|id| {
-                    mhi2q_wireless_daemon::control::validate_pairing_id(id).is_err()
+                    wireless_daemon::control::validate_pairing_id(id).is_err()
                 })
                 || start.source_version.as_deref() != Some(airplay_source_version().as_str())
             {
@@ -735,7 +735,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stop.recv_timeout(Duration::from_secs(8))?;
     }
     println!("[phone-qemu] full daemon path=1");
-    if std::env::var_os("MHI2Q_OWNER_SUPERVISOR_QEMU").is_some() {
+    if std::env::var_os("CARPLAY_OWNER_SUPERVISOR_QEMU").is_some() {
         std::fs::write("/dev/shmem/phone_done", b"1")?;
     }
     Ok(())

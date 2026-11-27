@@ -46,18 +46,18 @@ def main() -> None:
         ):
             subprocess.run(["cc", "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror",
                             "-o", str(hooks / target), str(HERE / source), *extra], check=True)
-        shutil.copy2(hooks / "carplay_startup.sh", hooks / "mhi2q-wireless-daemon")
+        shutil.copy2(hooks / "carplay_startup.sh", hooks / "wireless-daemon")
         shutil.copy2(hooks / "carplay_startup.sh", hooks / "carplay_monitor.sh")
         with socket.socket() as reserve:
             reserve.bind(("127.0.0.1", 0))
             port = reserve.getsockname()[1]
         events = root / "events"
         env = dict(os.environ, H=str(hooks), EVENTS=str(events),
-                   MHI2Q_DIO_OWNER_LOCK=str(root / "owner.lock"),
-                   MHI2Q_DIO_WIRED_PRIORITY_LOCK=str(root / "priority.lock"),
-                   MHI2Q_REQUIRE_BRIDGE_QUIESCE="1",
-                   MHI2Q_OWNER_BRIDGE_PORT=str(port), MHI2Q_OWNER_READY_MS="3000",
-                   MHI2Q_OWNER_RETRY_MS="200")
+                   CARPLAY_DIO_OWNER_LOCK=str(root / "owner.lock"),
+                   CARPLAY_DIO_WIRED_PRIORITY_LOCK=str(root / "priority.lock"),
+                   CARPLAY_REQUIRE_BRIDGE_QUIESCE="1",
+                   CARPLAY_OWNER_BRIDGE_PORT=str(port), CARPLAY_OWNER_READY_MS="3000",
+                   CARPLAY_OWNER_RETRY_MS="200")
 
         def lines() -> list[str]:
             return events.read_text().splitlines() if events.exists() else []

@@ -6,7 +6,7 @@
 
 int main(void)
 {
-    const char *preload = getenv("MHI2Q_OWNER_DIO_PRELOAD");
+    const char *preload = getenv("CARPLAY_OWNER_DIO_PRELOAD");
     if (!preload || setenv("LD_PRELOAD", preload, 1) != 0)
         return 1;
 #ifdef MHI2Q_STOCK210_LIFECYCLE_QEMU

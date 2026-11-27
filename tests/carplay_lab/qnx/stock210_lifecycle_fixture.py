@@ -21,15 +21,15 @@ def prepare_lifecycle(work, active_stop=False):
         '-v',f'{AUDI}:/src','-w','/src/Patches/mhi2-carplay',RUST_IMAGE,
         '/opt/rust/qnx-cargo','build','-q','--manifest-path',
         '/src/Patches/mhi2-carplay/wireless/daemon/Cargo.toml',
-        '--bin','mhi2q-wireless-daemon'],check=True)
+        '--bin','wireless-daemon'],check=True)
     cc='arm-unknown-nto-qnx6.5.0eabi-gcc'
     root='/src/Patches/mhi2-carplay/wireless/'
     assets=[]
     for source,name,flags in [
-        ('integration/dio_owner_exec.c','dio_owner_exec',['-DMHI2Q_REQUIRE_QUIESCE_ALWAYS']),
-        ('integration/wireless_dio_supervisor.c','wireless_dio_supervisor_bin',['-DMHI2Q_REQUIRE_QUIESCE_ALWAYS']),
+        ('integration/dio_owner_exec.c','dio_owner_exec',['-DCARPLAY_REQUIRE_QUIESCE_ALWAYS']),
+        ('integration/wireless_dio_supervisor.c','wireless_dio_supervisor_bin',['-DCARPLAY_REQUIRE_QUIESCE_ALWAYS']),
         ('integration/wireless_runtime.c','wireless_runtime',[]),
-        ('integration/mdns_probe.c','mhi2q_mdns_probe',[]),
+        ('integration/mdns_probe.c','mdns_probe',[]),
         ('daemon/probes/mock_mfi_qemu.c','libmock_mfi_qemu.so',['-shared','-fPIC']),
         ('daemon/probes/mock_dns_sd_qemu.c','libqemu_dns_sd.so',['-shared','-fPIC']),
         ('daemon/probes/fake_uaputl.c','fake_uaputl',[]),
@@ -49,7 +49,7 @@ def prepare_lifecycle(work, active_stop=False):
     if (work/'wired-carplay-hook.so').read_bytes()[:256] == (work/'libcarplay_hook.so').read_bytes()[:256]:
         raise RuntimeError('wired/wireless ELF headers must differ for mapped-image assertion')
     assets.append('wired-carplay-hook.so')
-    for name in ('mhi2q-wireless-daemon','phone-qemu-probe'):
+    for name in ('wireless-daemon','phone-qemu-probe'):
         shutil.copyfile(REPO/'wireless/daemon/target/armv7-unknown-nto-qnx650/release'/name,work/name)
         assets.append(name)
     # Execute the exact generated wrapper and production supervisor shell.
@@ -72,15 +72,15 @@ def prepare_lifecycle(work, active_stop=False):
     # its ELF dependencies retain the mesh without changing the shell wrapper.
     shutil.copyfile(work/'libdio_capture_probe.so', work/'libdio_receiver_bridge.so')
     assets.append('libdio_receiver_bridge.so')
-    (work/'wireless_carplay.env').write_text("""export MHI2Q_CP_RECEIVER=stock210
-export MHI2Q_CP_WIRELESS_PAIRING=1
-export MHI2Q_CP_WIRELESS_MEDIA=1
-export MHI2Q_CP_PAIRING_DIR=/mnt/pairing/store
-export MHI2Q_CP_MDNS_BINARY=/mnt/pairing/bin/mdnsd
-export MHI2Q_CP_MDNS_LOCK=/mnt/pairing/mdns.lock
-export MHI2Q_CP_MDNS_PRELOAD=/mnt/pairing/bin/libdio_capture_probe.so
+    (work/'wireless_carplay.env').write_text("""export CP_RECEIVER=stock210
+export CP_WIRELESS_PAIRING=1
+export CP_WIRELESS_MEDIA=1
+export CP_PAIRING_DIR=/mnt/pairing/store
+export CP_MDNS_BINARY=/mnt/pairing/bin/mdnsd
+export CP_MDNS_LOCK=/mnt/pairing/mdns.lock
+export CP_MDNS_PRELOAD=/mnt/pairing/bin/libdio_capture_probe.so
 # TCG crypto can starve lower-priority IPC clients; fault cases use 500 ms.
-export MHI2Q_CP_MDNS_PROBE_MS=3000
+export CP_MDNS_PROBE_MS=3000
 """)
     assets.append('wireless_carplay.env')
     (work/'supervisor_start.c').write_text(r'''#include <stdio.h>
@@ -149,27 +149,27 @@ puts("[stock210-lifecycle] repeated-exec files staged on QNX4");return 0;}
     OWNER_FILE=/mnt/pairing/supervisor.owner
     DIODIR=/mnt/pairing/bin
     PATH=/mnt/pairing/bin:/proc/boot
-    MHI2Q_CP_DAEMON_PRELOAD=/mnt/pairing/bin/libmock_mfi_qemu.so
-    MHI2Q_DIO_OWNER_LOCK=/mnt/pairing/owner.lock
-    MHI2Q_DIO_WIRED_PRIORITY_LOCK=/mnt/pairing/wired.lock
-    MHI2Q_REQUIRE_BRIDGE_QUIESCE=1
-    MHI2Q_OWNER_READY_MS=30000
-    MHI2Q_OWNER_RETRY_MS=1000
-    MHI2Q_CP_IE_INDEX=2
-    MHI2Q_CP_UAPUTL=/mnt/pairing/bin/fake_uaputl
-    MHI2Q_CP_MFI_PATH=/dev/shmem/qemu_mfi
-    MHI2Q_CP_BT_MAC=00:01:02:03:04:05
-    MHI2Q_CP_MODEL=MHI2Q
-    MHI2Q_CP_SERIAL=QEMU
-    MHI2Q_CP_HARDWARE=MHI2Q
-    MHI2Q_CP_SSID=QemuCarPlay
-    MHI2Q_CP_PASSPHRASE=testpassword
-    MHI2Q_CP_CHANNEL=11
-    MHI2Q_CP_IP_ADDRESS=127.0.0.1
-    MHI2Q_CP_AIRPLAY_PORT=5000
-    MHI2Q_CP_DEVICE_ID=02:00:00:00:00:01
-    MHI2Q_CP_RECEIVER=stock210
-    MHI2Q_CP_SOURCE_VERSION=210.81
+    CP_DAEMON_PRELOAD=/mnt/pairing/bin/libmock_mfi_qemu.so
+    CARPLAY_DIO_OWNER_LOCK=/mnt/pairing/owner.lock
+    CARPLAY_DIO_WIRED_PRIORITY_LOCK=/mnt/pairing/wired.lock
+    CARPLAY_REQUIRE_BRIDGE_QUIESCE=1
+    CARPLAY_OWNER_READY_MS=30000
+    CARPLAY_OWNER_RETRY_MS=1000
+    CP_IE_INDEX=2
+    CP_UAPUTL=/mnt/pairing/bin/fake_uaputl
+    CP_MFI_PATH=/dev/shmem/qemu_mfi
+    CP_BT_MAC=00:01:02:03:04:05
+    CP_MODEL=MHI2Q
+    CP_SERIAL=QEMU
+    CP_HARDWARE=MHI2Q
+    CP_SSID=QemuCarPlay
+    CP_PASSPHRASE=testpassword
+    CP_CHANNEL=11
+    CP_IP_ADDRESS=127.0.0.1
+    CP_AIRPLAY_PORT=5000
+    CP_DEVICE_ID=02:00:00:00:00:01
+    CP_RECEIVER=stock210
+    CP_SOURCE_VERSION=210.81
     MHI2Q_PHONE_QEMU_CONTROL=1
     LD_PRELOAD=
     /proc/boot/stock210-supervisor-start &

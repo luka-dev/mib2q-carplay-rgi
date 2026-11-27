@@ -98,7 +98,7 @@ static void ask(unsigned op, uint32_t request, uint64_t epoch, const char *name,
             !setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout)),"socket deadline");
     struct sockaddr_un address;
     memset(&address,0,sizeof(address)); address.sun_family=AF_UNIX;
-    strcpy(address.sun_path,"/tmp/mhi2q_si_control.sock");
+    strcpy(address.sun_path,"/tmp/carplay_si_control.sock");
     require(!connect(fd,(struct sockaddr *)&address,sizeof(address)),"connect SI endpoint");
     transfer(fd,frame,sizeof(frame),1); transfer(fd,reply,SI_WIRE_SIZE,0); close(fd);
     require(!memcmp(reply,"SIR2",4) && reply[4]==2 && reply[5]==op &&

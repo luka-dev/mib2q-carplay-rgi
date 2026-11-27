@@ -16,7 +16,7 @@ static int find_socket(char *out, size_t out_size) {
     struct dirent *e;
     int found = -1;
     while ((e = readdir(dir)) != NULL) {
-        if (strcmp(e->d_name, "mhi2q_si_control.sock") == 0 ||
+        if (strcmp(e->d_name, "carplay_si_control.sock") == 0 ||
             (strncmp(e->d_name, "mhi2q_si_adapter.", 17) == 0 &&
              strstr(e->d_name, ".sock"))) {
             snprintf(out, out_size, "/tmp/%s", e->d_name);

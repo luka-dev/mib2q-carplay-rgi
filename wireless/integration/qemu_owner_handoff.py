@@ -61,8 +61,8 @@ def main() -> None:
     CACHE_NOP=1 /proc/boot/devb-ram ram capacity=8192 blk cache=256k
     waitfor /dev/hd0t77 8
     /proc/boot/mount -t qnx4 /dev/hd0t77 /mnt/owner
-    MHI2Q_DIO_OWNER_LOCK=/mnt/owner/owner.lock
-    MHI2Q_DIO_WIRED_PRIORITY_LOCK=/mnt/owner/priority.lock
+    CARPLAY_DIO_OWNER_LOCK=/mnt/owner/owner.lock
+    CARPLAY_DIO_WIRED_PRIORITY_LOCK=/mnt/owner/priority.lock
     display_msg "=== owner QEMU test start ==="
     /proc/boot/owner_qemu_probe
     display_msg "=== owner QEMU test returned ==="

@@ -4,8 +4,8 @@ use iap2_csm::messages::authentication::*;
 use iap2_csm::messages::car_play::*;
 use iap2_csm::messages::identification::*;
 use iap2_csm::messages::wifi::*;
-use mhi2q_wireless_daemon::control::{AuthProvider, Config, ControlMachine, Phase};
-use mhi2q_wireless_daemon::software_mfi_test::{TestProfile, TestSoftwareMfi};
+use wireless_daemon::control::{AuthProvider, Config, ControlMachine, Phase};
+use wireless_daemon::software_mfi_test::{TestProfile, TestSoftwareMfi};
 use std::cell::RefCell;
 use std::rc::Rc;
 

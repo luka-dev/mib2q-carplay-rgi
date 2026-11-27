@@ -1,5 +1,5 @@
-#ifndef MHI2Q_SI_WIRE_H
-#define MHI2Q_SI_WIRE_H
+#ifndef CARPLAY_SI_WIRE_H
+#define CARPLAY_SI_WIRE_H
 #include <stddef.h>
 #include <stdint.h>
 

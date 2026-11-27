@@ -1,5 +1,5 @@
-#ifndef MHI2Q_SI_NATIVE_H
-#define MHI2Q_SI_NATIVE_H
+#ifndef CARPLAY_SI_NATIVE_H
+#define CARPLAY_SI_NATIVE_H
 #include "si_controller.h"
 struct si_native_context { uint32_t controller, impl; };
 extern const struct si_native_ops si_native_operations;

@@ -69,9 +69,9 @@ carplay_build_hook() {
   CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_WIRELESS=$HOOK_WIRELESS -DHOOK_TOUCH_CURSOR=1 -I/src/toolchain/qnx65-abi/include"
   local CURSOR_SRC="touch_cursor/pinch.c touch_cursor/cursor_overlay.c"
   [ "$HTTP210_LAB" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_HTTP210_LAB=1"
-  [ "$WIRELESS_ALT_QEMU" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_WIRELESS_ALT_QEMU=1"
+  [ "$WIRELESS_ALT_QEMU" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DCARPLAY_WIRELESS_ALT_QEMU=1"
   if [ "$HOOK_WIRELESS" = "1" ]; then
-      CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_WIRELESS_ALT=1"
+      CFLAGS_EXTRA="$CFLAGS_EXTRA -DCARPLAY_WIRELESS_ALT=1"
       QNX_TOOLCHAIN_VARIANT="$QNX_TOOLCHAIN_VARIANT" python3 "$PROJECT_DIR/hook/wireless/build_pairing.py" || return 1
       QNX_TOOLCHAIN_VARIANT="$QNX_TOOLCHAIN_VARIANT" python3 "$PROJECT_DIR/hook/wireless/build_opus.py" || return 1
       cp "$PROJECT_DIR/build/wireless-codecs/opus-1.5.2/COPYING" "$PROJECT_DIR/$OUTDIR_REL/opus-LICENSE.txt" || return 1

@@ -48,7 +48,7 @@ static const struct replacement replacements[] = {
 #endif
 };
 static const char *const owned[] = {
-    "/mnt/app/root/hooks/mhi2q-wireless-daemon",
+    "/mnt/app/root/hooks/wireless-daemon",
     "/mnt/app/root/hooks/dio_owner_exec",
     "/mnt/app/root/hooks/wireless_dio_supervisor_bin",
     "/mnt/app/root/hooks/libdio_receiver_bridge.so",
@@ -56,7 +56,7 @@ static const char *const owned[] = {
     "/mnt/app/root/hooks/wireless_carplay.env",
 #ifdef MHI2Q_STOCK210_TEST_INSTALL
     "/mnt/app/root/hooks/wireless_runtime",
-    "/mnt/app/root/hooks/mhi2q_mdns_probe",
+    "/mnt/app/root/hooks/mdns_probe",
     "/mnt/app/root/hooks/libcarplay_wireless_stock210.so",
     "/mnt/app/root/hooks/libcarplay_wireless_apac.so",
 #endif

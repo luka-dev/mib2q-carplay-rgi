@@ -46,7 +46,7 @@ def build_mock_stage(stage: Path) -> tuple[dict[str, bytes], dict[str, bytes]]:
         'si/libsi_adapter.so': b'SI-ADAPTER-SO',
         'bin/dio_owner_exec': b'DIO-OWNER-EXEC',
         'bin/wireless_runtime': b'WIRELESS-RUNTIME',
-        'bin/mhi2q_mdns_probe': b'MDNS-PROBE',
+        'bin/mdns_probe': b'MDNS-PROBE',
         'lib/libdio_receiver_bridge.so': b'BRIDGE-SO',
         'lib/libcarplay_wireless_stock210.so': b'WIRELESS-HOOK-SO',
         'lib/libcarplay_wireless_apac.so': b'WIRELESS-APAC-SO',
@@ -55,8 +55,8 @@ def build_mock_stage(stage: Path) -> tuple[dict[str, bytes], dict[str, bytes]]:
         (stage / rel).parent.mkdir(parents=True, exist_ok=True)
         (stage / rel).write_bytes(data)
 
-    daemon = stage / 'bin/mhi2q-wireless-daemon'
-    daemon.write_text('#!/bin/sh\n[ "$1" = --check-config ] && [ -n "${MHI2Q_CP_MODEL:-}" ]\n')
+    daemon = stage / 'bin/wireless-daemon'
+    daemon.write_text('#!/bin/sh\n[ "$1" = --check-config ] && [ -n "${CP_MODEL:-}" ]\n')
     daemon.chmod(0o755)
 
     for script_name in ('wireless_si_runtime.sh', 'pf_reload_wireless.sh', 'rc_local_manage.sh', 'install_si_wireless.sh'):
@@ -66,14 +66,14 @@ def build_mock_stage(stage: Path) -> tuple[dict[str, bytes], dict[str, bytes]]:
         dst.chmod(0o755)
 
     (stage / 'integration/wireless_carplay.env').write_text(
-        "export MHI2Q_CP_RECEIVER=stock210\n"
-        "export MHI2Q_CP_SOURCE_VERSION=210.81\n"
-        "export MHI2Q_CP_AIRPLAY_PORT=5000\n"
-        "export MHI2Q_CP_SI_CONTROL=/tmp/mhi2q_si_control.sock\n"
-        "export MHI2Q_CP_WIRELESS_HOOK=/mnt/app/root/hooks/libcarplay_wireless_stock210.so\n"
-        "export MHI2Q_CP_WIRELESS_APAC=/mnt/app/root/hooks/libcarplay_wireless_apac.so\n"
-        "export MHI2Q_CP_PAIRING_DIR=/mnt/persist/mhi2q-carplay/pairing\n"
-        "export MHI2Q_CP_MODEL=''\n"
+        "export CP_RECEIVER=stock210\n"
+        "export CP_SOURCE_VERSION=210.81\n"
+        "export CP_AIRPLAY_PORT=5000\n"
+        "export CP_SI_CONTROL=/tmp/carplay_si_control.sock\n"
+        "export CP_WIRELESS_HOOK=/mnt/app/root/hooks/libcarplay_wireless_stock210.so\n"
+        "export CP_WIRELESS_APAC=/mnt/app/root/hooks/libcarplay_wireless_apac.so\n"
+        "export CP_PAIRING_DIR=/mnt/persist/carplay/pairing\n"
+        "export CP_MODEL=''\n"
     )
     (stage / 'baseline-status.txt').write_text('pending\n')
 
@@ -158,7 +158,7 @@ def main() -> None:
         write_checksums(stage)
         assert 'incomplete' in run('preflight', False)
         env_file = stage / 'integration/wireless_carplay.env'
-        env_file.write_text(env_file.read_text().replace("MHI2Q_CP_MODEL=''", "MHI2Q_CP_MODEL=MHI2Q"))
+        env_file.write_text(env_file.read_text().replace("CP_MODEL=''", "CP_MODEL=MHI2Q"))
         write_checksums(stage)
         run('preflight', True)
         assert_clean()
@@ -187,15 +187,15 @@ def main() -> None:
         assert (root / 'mnt/app/root/rc.local.carplay-stock').read_bytes() == rc_orig
         subprocess.run(['sh', '-n', str(rc_target)], check=True)
         assert (root / 'mnt/app/root/hooks/wireless_carplay.env').stat().st_mode & 0o777 == 0o600
-        assert (root / 'mnt/persist/mhi2q-carplay').stat().st_mode & 0o777 == 0o700
-        assert (root / 'mnt/persist/mhi2q-carplay/pairing').stat().st_mode & 0o777 == 0o700
+        assert (root / 'mnt/persist/carplay').stat().st_mode & 0o777 == 0o700
+        assert (root / 'mnt/persist/carplay/pairing').stat().st_mode & 0o777 == 0o700
         assert (root / 'mnt/app/root/si-wireless-stage2/libsi_adapter.so').read_bytes() == b'SI-ADAPTER-SO'
         assert (root / 'mnt/app/eso/bin/apps/smartphone_integrator').read_bytes() == b'SI-STARTUP-EXEC'
 
         # Re-running rc_local_manage.sh install must be 100% idempotent
         subprocess.run(['sh', str(rc_mgr), 'install', str(rc_target), str(boot_target)], check=True)
         assert rc_target.read_text() == rc_after, 'rc_local_manage install not idempotent'
-        assert rc_target.read_text().count('# >>> mhi2q-wireless-carplay-autostart >>>') == 1
+        assert rc_target.read_text().count('# >>> wireless-carplay-autostart >>>') == 1
         assert boot_target.read_bytes() == boot_with_hook
 
         # 4. Rollback restores everything cleanly (and double rollback is idempotent)
@@ -210,7 +210,7 @@ def main() -> None:
         rc_target.write_text(rc_target.read_text() + custom_line)
         run('rollback', True)
         rc_post = rc_target.read_text()
-        assert '# >>> mhi2q-wireless-carplay-autostart >>>' not in rc_post
+        assert '# >>> wireless-carplay-autostart >>>' not in rc_post
         assert 'wireless_si_runtime.sh' not in rc_post
         assert 'my_tool.sh' in rc_post and 'wlan_watchdog.sh' in rc_post
         assert boot_target.read_bytes() == boot_with_hook

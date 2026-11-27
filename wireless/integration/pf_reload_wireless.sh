@@ -4,7 +4,7 @@
 PATH=/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin:/mnt/app/armle/sbin:/mnt/app/armle/usr/sbin:${PATH:-}
 export PATH
 
-PF_CONF=${MHI2Q_PF_CONF:-/mnt/system/etc/pf.conf}
+PF_CONF=${CARPLAY_PF_CONF:-/mnt/system/etc/pf.conf}
 [ -r "$PF_CONF" ] || exit 0
 command -v pfctl >/dev/null 2>&1 || exit 0
 

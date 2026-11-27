@@ -37,9 +37,9 @@ int main(int argc,char **argv) {
     const char *modes[]={NULL,"wired","wireless"};
     for(unsigned mode=0;mode<3;++mode)for(int media=0;media<2;++media)
     for(int initialized=0;initialized<2;++initialized)for(int verified=0;verified<2;++verified) {
-        if(modes[mode])setenv("MHI2Q_DIO_OWNER_MODE",modes[mode],1);
-        else unsetenv("MHI2Q_DIO_OWNER_MODE");
-        setenv("MHI2Q_CP_WIRELESS_MEDIA",media?"1":"0",1);
+        if(modes[mode])setenv("CARPLAY_DIO_OWNER_MODE",modes[mode],1);
+        else unsetenv("CARPLAY_DIO_OWNER_MODE");
+        setenv("CP_WIRELESS_MEDIA",media?"1":"0",1);
         test_media_reset();test_media_encrypted(verified);
         memset(connections,0,sizeof(connections));enabled=initialized;
         if(initialized){connections[0].http=&http_object;connections[0].pair=(void *)3;}
@@ -50,26 +50,26 @@ int main(int argc,char **argv) {
         setup.result=-123;wireless_setup(&setup);assert(setup.result==-123);
     }
     // Initializing wired/unclaimed owners never opens a wireless pairing store.
-    setenv("MHI2Q_CP_WIRELESS_PAIRING","1",1);
+    setenv("CP_WIRELESS_PAIRING","1",1);
     for(int wired=0;wired<2;++wired) {
-        if(wired)setenv("MHI2Q_DIO_OWNER_MODE","wired",1);
-        else unsetenv("MHI2Q_DIO_OWNER_MODE");
+        if(wired)setenv("CARPLAY_DIO_OWNER_MODE","wired",1);
+        else unsetenv("CARPLAY_DIO_OWNER_MODE");
         enabled=0;wireless_init();assert(!enabled && !store_calls);
     }
-    // Wireless initialization works by default without MHI2Q_CP_WIRELESS_PAIRING=1
+    // Wireless initialization works by default without CP_WIRELESS_PAIRING=1
     // and still rejects a SETUP when pairing store open fails.
-    unsetenv("MHI2Q_CP_WIRELESS_PAIRING");
-    unsetenv("MHI2Q_CP_WIRELESS_MEDIA");
-    setenv("MHI2Q_DIO_OWNER_MODE","wireless",1);
-    setenv("MHI2Q_CP_PAIRING_DIR","/unused-test-store",1);
+    unsetenv("CP_WIRELESS_PAIRING");
+    unsetenv("CP_WIRELESS_MEDIA");
+    setenv("CARPLAY_DIO_OWNER_MODE","wireless",1);
+    setenv("CP_PAIRING_DIR","/unused-test-store",1);
     memset(connections,0,sizeof(connections));wireless_init();
     assert(!enabled && store_calls==1);
     hook_setup_ctx_t failed={0};failed.session=&session_object;
     wireless_setup(&failed);assert(failed.result==-6709);
     // Explicit "=0" opts out of wireless pairing init.
-    setenv("MHI2Q_CP_WIRELESS_PAIRING","0",1);
+    setenv("CP_WIRELESS_PAIRING","0",1);
     wireless_init();assert(!enabled && store_calls==1);
-    unsetenv("MHI2Q_CP_WIRELESS_PAIRING");
+    unsetenv("CP_WIRELESS_PAIRING");
 
     // Encrypted RECORD response completion must trigger cp_iap_channel_on_record from wireless_write:
     // 1) Non-200 response cancels pending RECORD; 2) EWOULDBLOCK holds until final 0 completion;

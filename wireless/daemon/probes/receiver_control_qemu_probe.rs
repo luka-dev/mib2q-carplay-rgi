@@ -1,5 +1,5 @@
 //! QEMU-only QNX client for the real stock dio_manager receiver bridge.
-use mhi2q_wireless_daemon::receiver_control::{LoopbackReceiverControl, ReceiverControl};
+use wireless_daemon::receiver_control::{LoopbackReceiverControl, ReceiverControl};
 use std::thread;
 use std::time::{Duration, Instant};
 

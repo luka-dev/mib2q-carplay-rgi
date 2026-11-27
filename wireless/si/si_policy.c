@@ -65,13 +65,13 @@ void si_policy_init(struct si_policy *p) {
     p->usb_enabled = 1;
     p->auto_connect = 1;
     p->bt_guard = 1;
-    const char *env_store = getenv("MHI2Q_SI_POLICY_PATH");
+    const char *env_store = getenv("CARPLAY_SI_POLICY_PATH");
     snprintf(p->store_path, sizeof(p->store_path), "%s",
-             (env_store && env_store[0]) ? env_store : "/mnt/persist/mhi2q-carplay/wireless_policy.conf");
-    const char *env_settings = getenv("MHI2Q_SI_SETTINGS_PATH");
+             (env_store && env_store[0]) ? env_store : "/mnt/persist/carplay/wireless_policy.conf");
+    const char *env_settings = getenv("CARPLAY_SI_SETTINGS_PATH");
     snprintf(p->settings_path, sizeof(p->settings_path), "%s",
              (env_settings && env_settings[0]) ? env_settings : "/tmp/carplay_settings");
-    const char *env_hfp = getenv("MHI2Q_SI_HFP_PATH");
+    const char *env_hfp = getenv("CARPLAY_SI_HFP_PATH");
     snprintf(p->hfp_path, sizeof(p->hfp_path), "%s",
              (env_hfp && env_hfp[0]) ? env_hfp : "/tmp/carplay_hfp_active");
 }

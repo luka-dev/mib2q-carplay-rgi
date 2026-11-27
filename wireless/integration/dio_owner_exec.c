@@ -19,10 +19,10 @@
 /* /tmp is /dev/shmem and returns ENOSYS for F_SETLK. Prefer QNX4 in-RAM
  * /ramdisk/var/run (supports F_SETLK without holding open O_RDWR descriptors
  * on flash /mnt/persist during shutdown), falling back to /mnt/persist. */
-#define RAMDISK_OWNER_LOCK "/ramdisk/var/run/.mhi2q_dio_owner.lock"
-#define RAMDISK_PRIORITY_LOCK "/ramdisk/var/run/.mhi2q_dio_wired_priority.lock"
-#define DEFAULT_OWNER_LOCK "/mnt/persist/.mhi2q_dio_owner.lock"
-#define DEFAULT_PRIORITY_LOCK "/mnt/persist/.mhi2q_dio_wired_priority.lock"
+#define RAMDISK_OWNER_LOCK "/ramdisk/var/run/.carplay_dio_owner.lock"
+#define RAMDISK_PRIORITY_LOCK "/ramdisk/var/run/.carplay_dio_wired_priority.lock"
+#define DEFAULT_OWNER_LOCK "/mnt/persist/.carplay_dio_owner.lock"
+#define DEFAULT_PRIORITY_LOCK "/mnt/persist/.carplay_dio_wired_priority.lock"
 
 static const char *resolve_lock_path(const char *env_key, const char *ramdisk_path, const char *persist_path)
 {
@@ -242,14 +242,14 @@ static int publish_generation(void)
         unlink(staged);
         return -1;
     }
-    return setenv("MHI2Q_DIO_GENERATION_PUBLISHED", "1", 1);
+    return setenv("CARPLAY_DIO_GENERATION_PUBLISHED", "1", 1);
 }
 
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--check-locks") == 0) {
-        const char *owner = resolve_lock_path("MHI2Q_DIO_OWNER_LOCK", RAMDISK_OWNER_LOCK, DEFAULT_OWNER_LOCK);
-        const char *priority = resolve_lock_path("MHI2Q_DIO_WIRED_PRIORITY_LOCK", RAMDISK_PRIORITY_LOCK, DEFAULT_PRIORITY_LOCK);
+        const char *owner = resolve_lock_path("CARPLAY_DIO_OWNER_LOCK", RAMDISK_OWNER_LOCK, DEFAULT_OWNER_LOCK);
+        const char *priority = resolve_lock_path("CARPLAY_DIO_WIRED_PRIORITY_LOCK", RAMDISK_PRIORITY_LOCK, DEFAULT_PRIORITY_LOCK);
         if (probe_lock_path(owner) != 0 || probe_lock_path(priority) != 0) {
             fprintf(stderr, "dio_owner_exec: lock filesystem check failed\n");
             return EXIT_OWNER_FAILURE;
@@ -260,8 +260,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: dio_owner_exec wired|wireless startup_script [args...]\n");
         return EXIT_OWNER_FAILURE;
     }
-    const char *priority_name = resolve_lock_path("MHI2Q_DIO_WIRED_PRIORITY_LOCK", RAMDISK_PRIORITY_LOCK, DEFAULT_PRIORITY_LOCK);
-    const char *owner_name = resolve_lock_path("MHI2Q_DIO_OWNER_LOCK", RAMDISK_OWNER_LOCK, DEFAULT_OWNER_LOCK);
+    const char *priority_name = resolve_lock_path("CARPLAY_DIO_WIRED_PRIORITY_LOCK", RAMDISK_PRIORITY_LOCK, DEFAULT_PRIORITY_LOCK);
+    const char *owner_name = resolve_lock_path("CARPLAY_DIO_OWNER_LOCK", RAMDISK_OWNER_LOCK, DEFAULT_OWNER_LOCK);
 
     int priority_fd = open_lock(priority_name);
     int owner_fd = open_lock(owner_name);
@@ -297,12 +297,12 @@ int main(int argc, char **argv)
         }
         return status == EXIT_DEFERRED ? EXIT_DEFERRED : EXIT_OWNER_FAILURE;
     }
-    if (setenv("MHI2Q_DIO_OWNER_CLAIMED", "1", 1) != 0 ||
-        setenv("MHI2Q_DIO_OWNER_MODE", argv[1], 1) != 0) {
+    if (setenv("CARPLAY_DIO_OWNER_CLAIMED", "1", 1) != 0 ||
+        setenv("CARPLAY_DIO_OWNER_MODE", argv[1], 1) != 0) {
         perror("dio_owner_exec setenv");
         return EXIT_OWNER_FAILURE;
     }
-    const char *publish = getenv("MHI2Q_DIO_PUBLISH_OWNER");
+    const char *publish = getenv("CARPLAY_DIO_PUBLISH_OWNER");
     if (publish && strcmp(publish, "1") == 0 && publish_generation() != 0) {
         perror("dio_owner_exec publish generation");
         return EXIT_OWNER_FAILURE;

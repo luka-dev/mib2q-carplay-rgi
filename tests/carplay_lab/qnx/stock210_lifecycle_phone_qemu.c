@@ -71,10 +71,10 @@ static int lifecycle_wired(void)
     printf("[stock210-lifecycle] active QUIESCE=%d unowned DRAIN=%d\n",busy,unowned);fflush(stdout);
     if(busy!=3 || unowned!=1)return -1;
     setenv("LD_PRELOAD","",1);
-    setenv("MHI2Q_CP_AIRPLAY_PORT","5000",1);
-    setenv("MHI2Q_DIO_OWNER_LOCK","/mnt/pairing/owner.lock",1);
-    setenv("MHI2Q_DIO_WIRED_PRIORITY_LOCK","/mnt/pairing/wired.lock",1);
-    setenv("MHI2Q_REQUIRE_BRIDGE_QUIESCE","1",1);
+    setenv("CP_AIRPLAY_PORT","5000",1);
+    setenv("CARPLAY_DIO_OWNER_LOCK","/mnt/pairing/owner.lock",1);
+    setenv("CARPLAY_DIO_WIRED_PRIORITY_LOCK","/mnt/pairing/wired.lock",1);
+    setenv("CARPLAY_REQUIRE_BRIDGE_QUIESCE","1",1);
     pid_t child=spawnl(P_NOWAIT,"/mnt/pairing/bin/stock210-wired-owner-qemu","stock210-wired-owner-qemu",(char *)NULL);
     if(child<0 || lifecycle_wait(child))return -1;
     puts("[stock210-lifecycle] wired takeover and release verified");fflush(stdout);return 0;

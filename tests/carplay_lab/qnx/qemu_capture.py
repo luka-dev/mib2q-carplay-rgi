@@ -135,9 +135,9 @@ def make_manifest(work: Path, base_build: Path, start_experiment: bool,
         if not match or len(launch.findall(source)) != 1:
             raise RuntimeError("cannot locate unique stock dio preload and launch")
         source = launch.sub(
-            "    MHI2Q_DIO_OWNER_LOCK=/mnt/owner/owner.lock\n"
-            "    MHI2Q_DIO_WIRED_PRIORITY_LOCK=/mnt/owner/priority.lock\n"
-            f"    MHI2Q_OWNER_DIO_PRELOAD={match.group(1)}\n"
+            "    CARPLAY_DIO_OWNER_LOCK=/mnt/owner/owner.lock\n"
+            "    CARPLAY_DIO_WIRED_PRIORITY_LOCK=/mnt/owner/priority.lock\n"
+            f"    CARPLAY_OWNER_DIO_PRELOAD={match.group(1)}\n"
             "    LD_PRELOAD=\n"
             "    /proc/boot/dio_owner_exec wireless /proc/boot/owner_stock_dio_child &\n",
             source)
@@ -207,22 +207,22 @@ def make_manifest(work: Path, base_build: Path, start_experiment: bool,
             raise RuntimeError("cannot locate QEMU script's network startup")
         daemon_start = """    /proc/boot/pipe &
     /proc/boot/cp -p /proc/boot/fake_uaputl /dev/shmem/fake_uaputl
-    MHI2Q_CP_IE_INDEX=2
-    MHI2Q_CP_UAPUTL=/dev/shmem/fake_uaputl
-    MHI2Q_CP_MFI_PATH=/dev/shmem/qemu_mfi
-    MHI2Q_CP_BT_MAC=00:01:02:03:04:05
-    MHI2Q_CP_MODEL=MHI2Q
-    MHI2Q_CP_SERIAL=QEMU
-    MHI2Q_CP_HARDWARE=MHI2Q
-    MHI2Q_CP_SSID=QemuCarPlay
-    MHI2Q_CP_PASSPHRASE=testpassword
-    MHI2Q_CP_CHANNEL=11
-    MHI2Q_CP_IP_ADDRESS=127.0.0.1
-    MHI2Q_CP_AIRPLAY_PORT=5000
-    MHI2Q_CP_DEVICE_ID=02:00:00:00:00:01
-    MHI2Q_CP_SOURCE_VERSION=210.81
+    CP_IE_INDEX=2
+    CP_UAPUTL=/dev/shmem/fake_uaputl
+    CP_MFI_PATH=/dev/shmem/qemu_mfi
+    CP_BT_MAC=00:01:02:03:04:05
+    CP_MODEL=MHI2Q
+    CP_SERIAL=QEMU
+    CP_HARDWARE=MHI2Q
+    CP_SSID=QemuCarPlay
+    CP_PASSPHRASE=testpassword
+    CP_CHANNEL=11
+    CP_IP_ADDRESS=127.0.0.1
+    CP_AIRPLAY_PORT=5000
+    CP_DEVICE_ID=02:00:00:00:00:01
+    CP_SOURCE_VERSION=210.81
     LD_PRELOAD=/proc/boot/libmock_mfi_qemu.so
-    /proc/boot/mhi2q-wireless-daemon &
+    /proc/boot/wireless-daemon &
     LD_PRELOAD=
     MHI2Q_PHONE_QEMU_REAL_RECEIVER=1
     /proc/boot/phone-qemu-probe &
@@ -235,27 +235,27 @@ def make_manifest(work: Path, base_build: Path, start_experiment: bool,
             )
         if airplay280_qemu:
             daemon_start = daemon_start.replace(
-                "    MHI2Q_CP_AIRPLAY_PORT=5000\n",
-                "    MHI2Q_CP_AIRPLAY_PORT=7000\n"
+                "    CP_AIRPLAY_PORT=5000\n",
+                "    CP_AIRPLAY_PORT=7000\n"
                 "    MHI2Q_PHONE_QEMU_AIRPLAY_PORT=7000\n"
                 "    MHI2Q_PHONE_QEMU_SOURCE_VERSION=280.33.8\n",
             ).replace(
-                "    MHI2Q_CP_SOURCE_VERSION=210.81\n",
-                "    MHI2Q_CP_SOURCE_VERSION=280.33.8\n    MHI2Q_CP_RECEIVER=experimental280\n",
+                "    CP_SOURCE_VERSION=210.81\n",
+                "    CP_SOURCE_VERSION=280.33.8\n    CP_RECEIVER=experimental280\n",
             )
         if owner_supervisor_qemu:
             daemon_start = daemon_start.replace(
-                "    MHI2Q_CP_IE_INDEX=2\n",
+                "    CP_IE_INDEX=2\n",
                 "    MHI2Q_QEMU_NO_AP_RESET=1\n"
-                "    MHI2Q_CP_IE_INDEX=2\n",
+                "    CP_IE_INDEX=2\n",
                 1,
             )
             daemon_start = daemon_start.replace(
                 "    LD_PRELOAD=/proc/boot/libmock_mfi_qemu.so\n"
-                "    /proc/boot/mhi2q-wireless-daemon &\n"
+                "    /proc/boot/wireless-daemon &\n"
                 "    LD_PRELOAD=\n",
-                "    MHI2Q_CP_DAEMON_PRELOAD=/proc/boot/libmock_mfi_qemu.so\n"
-                "    MHI2Q_OWNER_SUPERVISOR_QEMU=1\n",
+                "    CP_DAEMON_PRELOAD=/proc/boot/libmock_mfi_qemu.so\n"
+                "    CARPLAY_OWNER_SUPERVISOR_QEMU=1\n",
             )
         source = source.replace(old, old + daemon_start, 1)
     result = []
@@ -335,7 +335,7 @@ def make_manifest(work: Path, base_build: Path, start_experiment: bool,
             if owner_supervisor_qemu or active_owner_supervisor_qemu:
                 result.append("/proc/boot/wireless_dio_supervisor=/work/wireless_dio_supervisor")
             if active_owner_supervisor_qemu:
-                result.append("/proc/boot/mhi2q-wireless-daemon=/work/mhi2q-wireless-daemon")
+                result.append("/proc/boot/wireless-daemon=/work/wireless-daemon")
         if receiver_control_probe and line.startswith("/proc/boot/ifconfig="):
             result.extend((
                 "[perms=+r,+x]",
@@ -350,7 +350,7 @@ def make_manifest(work: Path, base_build: Path, start_experiment: bool,
                 "/proc/boot/cp=/work/cp",
                 "/proc/boot/fake_uaputl=/work/fake_uaputl",
                 "/proc/boot/libmock_mfi_qemu.so=/work/libmock_mfi_qemu.so",
-                "/proc/boot/mhi2q-wireless-daemon=/work/mhi2q-wireless-daemon",
+                "/proc/boot/wireless-daemon=/work/wireless-daemon",
                 "/proc/boot/phone-qemu-probe=/work/phone-qemu-probe",
             ]
             if daemon_control_qemu:
@@ -711,7 +711,7 @@ def main() -> None:
              RUST_IMAGE, "/opt/rust/qnx-cargo", "build", "-q",
              "--manifest-path",
              "/src/Patches/mhi2-carplay/wireless/daemon/Cargo.toml",
-             "--bin", "mhi2q-wireless-daemon", "--bin", "phone-qemu-probe",
+             "--bin", "wireless-daemon", "--bin", "phone-qemu-probe",
              "--features", "qemu-probe"],
             check=True, capture_output=True, text=True,
         )
@@ -750,7 +750,7 @@ def main() -> None:
         if options.daemon_phone_qemu:
             daemon = REPO / "wireless/daemon"
             release = daemon / "target/armv7-unknown-nto-qnx650/release"
-            for name in ("mhi2q-wireless-daemon", "phone-qemu-probe"):
+            for name in ("wireless-daemon", "phone-qemu-probe"):
                 shutil.copyfile(release / name, work / name)
             shutil.copyfile(TOOLS / "bsp-qemu-arm/extract/cp", work / "cp")
             sources = [("fake_uaputl.c", "fake_uaputl"),
@@ -840,7 +840,7 @@ def main() -> None:
             if options.owner_supervisor_qemu or options.active_owner_supervisor_qemu:
                 docker(work, "arm-unknown-nto-qnx6.5.0eabi-gcc", "-std=c11", "-Os",
                        "-Wall", "-Wextra", "-Werror",
-                       *(["-DMHI2Q_REQUIRE_QUIESCE_ALWAYS"]
+                       *(["-DCARPLAY_REQUIRE_QUIESCE_ALWAYS"]
                          if options.active_owner_supervisor_qemu else []),
                        *(["-DMHI2Q_QEMU_SUPERVISOR_TRACE"]
                          if options.active_owner_supervisor_qemu else []),
@@ -849,17 +849,17 @@ def main() -> None:
                        "-lsocket")
             if options.active_owner_supervisor_qemu:
                 docker(work, "arm-unknown-nto-qnx6.5.0eabi-gcc", "-std=c11", "-Os",
-                       "-Wall", "-Wextra", "-Werror", "-o", "/work/mhi2q-wireless-daemon",
+                       "-Wall", "-Wextra", "-Werror", "-o", "/work/wireless-daemon",
                        "/src/Patches/mhi2-carplay/wireless/integration/supervisor_idle_daemon_qemu.c")
             for name in ("owner_wrapper_qemu_probe", "owner_wrapper_monitor_stub"):
                 command = ["arm-unknown-nto-qnx6.5.0eabi-gcc", "-std=c11", "-Os",
                            "-Wall", "-Wextra", "-Werror"]
                 if options.owner_supervisor_qemu and name == "owner_wrapper_qemu_probe":
-                    command.append("-DMHI2Q_OWNER_SUPERVISOR_QEMU")
+                    command.append("-DCARPLAY_OWNER_SUPERVISOR_QEMU")
                 if options.active_owner_wired_qemu and name == "owner_wrapper_qemu_probe":
-                    command.append("-DMHI2Q_OWNER_ACTIVE_WIRED_QEMU")
+                    command.append("-DCARPLAY_OWNER_ACTIVE_WIRED_QEMU")
                 if options.active_owner_supervisor_qemu and name == "owner_wrapper_qemu_probe":
-                    command.append("-DMHI2Q_OWNER_ACTIVE_SUPERVISOR_QEMU")
+                    command.append("-DCARPLAY_OWNER_ACTIVE_SUPERVISOR_QEMU")
                 docker(work, *command, "-o", f"/work/{name}",
                        f"/src/Patches/mhi2-carplay/wireless/integration/{name}.c",
                        "-lsocket")

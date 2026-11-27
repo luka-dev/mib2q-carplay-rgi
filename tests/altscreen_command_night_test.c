@@ -117,7 +117,7 @@ int main(void)
 {
     void *s = (void *)0x100;
     setenv("ALTSCREEN_HANDLE_ALT", "1", 1);
-    unsetenv("MHI2Q_DIO_OWNER_MODE");
+    unsetenv("CARPLAY_DIO_OWNER_MODE");
     cf_ok = alt_syms_ok = 1;
     cf_str = t_str; cf_rel = t_rel; cf_dictset = t_set;
     cf_dictseti = (cf_dictseti_t)t_seti; cf_geti64 = (fn_cfdict_geti64_t)t_geti;

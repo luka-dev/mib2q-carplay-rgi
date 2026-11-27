@@ -41,7 +41,7 @@ int main(int argc,char **argv) {
     strcpy((char *)f+32,argv[7]);strcpy((char *)f+64,argv[8]);
     struct si_request checked;if(!si_wire_decode(f,&checked)) return 2;
     struct sockaddr_un addr;memset(&addr,0,sizeof(addr));addr.sun_family=AF_UNIX;
-    const char *path=argc==10?argv[9]:"/tmp/mhi2q_si_control.sock";
+    const char *path=argc==10?argv[9]:"/tmp/carplay_si_control.sock";
     if(strlen(path)>=sizeof(addr.sun_path))return 2;
     strcpy(addr.sun_path,path);int fd=socket(AF_UNIX,SOCK_STREAM,0);
     struct timeval timeout={3,0};

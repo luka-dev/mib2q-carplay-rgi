@@ -10,7 +10,7 @@
  *   - only the interposers carry default visibility (the hook is built with
  *     -fvisibility=hidden and an exact export allowlist);
  *   - no ELF constructor is emitted (the hook's .init_array is compiler-only);
- *   - the bridge is active solely for MHI2Q_DIO_OWNER_MODE=wireless, the same
+ *   - the bridge is active solely for CARPLAY_DIO_OWNER_MODE=wireless, the same
  *     rule as cp_dio_owner_is_wireless() in hook/framework/common.h. In any
  *     other mode every interposer is a plain pass-through to the stock symbol;
  *   - it yields to a standalone bridge or capture probe preloaded beside the
@@ -35,7 +35,7 @@
 
 static inline int mhi2q_bridge_owner_active(void)
 {
-    const char *mode = getenv("MHI2Q_DIO_OWNER_MODE");
+    const char *mode = getenv("CARPLAY_DIO_OWNER_MODE");
 #ifdef MHI2Q_BRIDGE_UNIFIED_HOOK
     return mode && strcmp(mode, "wireless") == 0 &&
         !dlsym(RTLD_DEFAULT, "mhi2q_probe_manager");

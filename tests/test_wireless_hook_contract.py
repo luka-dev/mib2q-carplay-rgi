@@ -65,8 +65,8 @@ class WirelessHookContract(unittest.TestCase):
                        "hook/wireless/mainhigh_control.c", "hook/wireless/iap_channel.c",
                        *flags, "-o", str(binary)]
             if paired_alt:
-                command.insert(1,"-DMHI2Q_WIRELESS_ALT=1")
-                if capture: command.insert(1,"-DMHI2Q_WIRELESS_ALT_QEMU=1")
+                command.insert(1,"-DCARPLAY_WIRELESS_ALT=1")
+                if capture: command.insert(1,"-DCARPLAY_WIRELESS_ALT_QEMU=1")
             subprocess.run(command, cwd=ROOT, check=True)
             for suite in ("media", "altscreen", "owner"):
                 with self.subTest(suite=suite):

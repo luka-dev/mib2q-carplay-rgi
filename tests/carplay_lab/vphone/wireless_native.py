@@ -43,8 +43,8 @@ def build(*, paired_altscreen: bool = False, hook_file: Path | None = None,
     subprocess.run(["docker", "run", "--rm", "--platform=linux/amd64", "-v", f"{capture.AUDI}:/src",
         "-w", "/src/Patches/mhi2-carplay", "-e", f"CARGO_TARGET_DIR={container_out}/rust-target",
         RUST_IMAGE, "/opt/rust/qnx-cargo", "build", "-q", "--manifest-path",
-        "wireless/daemon/Cargo.toml", "--features", "native-api-lab", "--bin", "mhi2q-wireless-daemon"], check=True)
-    shutil.copy2(OUT / "rust-target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon", OUT / "mhi2q-wireless-daemon")
+        "wireless/daemon/Cargo.toml", "--features", "native-api-lab", "--bin", "wireless-daemon"], check=True)
+    shutil.copy2(OUT / "rust-target/armv7-unknown-nto-qnx650/release/wireless-daemon", OUT / "wireless-daemon")
     if spatial:
         # Hook-owned cold buffered QSA calls resolve RTLD_NEXT. Keep the
         # hardware model after the hook, not inside the outer capture DSO.
@@ -77,39 +77,39 @@ def build(*, paired_altscreen: bool = False, hook_file: Path | None = None,
             raise ValueError("expected one stock DIO launch")
         text = text.replace(anchor, "    LD_PRELOAD=\n    /proc/boot/native-dio-owner &\n" + """    LD_PRELOAD=
     /proc/boot/cp -p /proc/boot/fake_uaputl /dev/shmem/fake_uaputl
-    MHI2Q_CP_IE_INDEX=2
-    MHI2Q_CP_IE_MONITOR_SECONDS=0
-    MHI2Q_CP_UAPUTL=/dev/shmem/fake_uaputl
-    MHI2Q_CP_BT_MAC=02:00:00:00:00:01
-    MHI2Q_CP_MODEL=MHI2Q
-    MHI2Q_CP_SERIAL=NATIVE-API-QEMU
-    MHI2Q_CP_HARDWARE=QEMU
-    MHI2Q_CP_SSID=MHI2-Native-Lab
-    MHI2Q_CP_PASSPHRASE=testpassword
-    MHI2Q_CP_CHANNEL=11
-    MHI2Q_CP_IP_ADDRESS=192.168.64.200
-    MHI2Q_CP_DEVICE_ID=02:00:00:00:00:01
-    MHI2Q_CP_AIRPLAY_PORT=5000
-    MHI2Q_CP_RECEIVER=stock210
-    /proc/boot/mhi2q-wireless-daemon &
+    CP_IE_INDEX=2
+    CP_IE_MONITOR_SECONDS=0
+    CP_UAPUTL=/dev/shmem/fake_uaputl
+    CP_BT_MAC=02:00:00:00:00:01
+    CP_MODEL=MHI2Q
+    CP_SERIAL=NATIVE-API-QEMU
+    CP_HARDWARE=QEMU
+    CP_SSID=MHI2-Native-Lab
+    CP_PASSPHRASE=testpassword
+    CP_CHANNEL=11
+    CP_IP_ADDRESS=192.168.64.200
+    CP_DEVICE_ID=02:00:00:00:00:01
+    CP_AIRPLAY_PORT=5000
+    CP_RECEIVER=stock210
+    /proc/boot/wireless-daemon &
     /proc/boot/native-api-relay &
 """)
         if spatial:text=text.replace('    /proc/boot/native-dio-owner &\n','    /proc/boot/audio-peripheral-test\n    /proc/boot/native-dio-owner &\n')
         text=text.replace("ifconfig ecm0 10.0.2.15 netmask", "ifconfig ecm0 192.168.64.200 netmask")
         text=text.replace('192.168.64.200',ip_address)
         if audio:
-            text=text.replace('    MHI2Q_CP_WIRELESS_MEDIA=1\n',
-                '    MHI2Q_CP_WIRELESS_MEDIA=1\n    MHI2Q_CP_WIRELESS_AUDIO=1\n')
+            text=text.replace('    CP_WIRELESS_MEDIA=1\n',
+                '    CP_WIRELESS_MEDIA=1\n    CP_WIRELESS_AUDIO=1\n')
             plugins=capture.AUDI/'Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/advanced/MU1316-appimg/armle/usr/lib/cinemo'
             for name in ('cinemo_classes.xml','libNmeAudioAAC.so','libNmeEncoder.so'):
                 audio_assets+=f'[type=file perms=0755 data=copy] /mnt/app/armle/usr/lib/cinemo/{name}=/src/{(plugins/name).relative_to(capture.AUDI)}\n'
         else:
             # Non-audio lab IFS omits Cinemo AAC plugins; opt out of compressed wireless audio.
-            text=text.replace('    MHI2Q_CP_WIRELESS_MEDIA=1\n',
-                '    MHI2Q_CP_WIRELESS_MEDIA=1\n    MHI2Q_CP_WIRELESS_AUDIO=0\n')
+            text=text.replace('    CP_WIRELESS_MEDIA=1\n',
+                '    CP_WIRELESS_MEDIA=1\n    CP_WIRELESS_AUDIO=0\n')
         if spatial:
-            text=text.replace('    MHI2Q_CP_WIRELESS_AUDIO=1\n',
-                '    MHI2Q_CP_WIRELESS_AUDIO=1\n    AUDIO_SPATIAL=1\n    AUDIO_SPATIAL_ATMOS=0\n'
+            text=text.replace('    CP_WIRELESS_AUDIO=1\n',
+                '    CP_WIRELESS_AUDIO=1\n    AUDIO_SPATIAL=1\n    AUDIO_SPATIAL_ATMOS=0\n'
                 '    SPATIAL_103_EXTRA_INDEX=23\n    AUDIO_STEREO_UPMIX=off\n'
                 '    AUDIO_SPATIAL_CODEC_LIB=/proc/boot/libcarplay_apac.so\n')
             text=text.replace('    AUDIO_SPATIAL=1\n','    AUDIO_SPATIAL=1\n    MHI2Q_HTTP210_LAB=1\n')
@@ -117,7 +117,7 @@ def build(*, paired_altscreen: bool = False, hook_file: Path | None = None,
             audio_assets+=f'[type=file perms=0755 data=copy] /proc/boot/libcarplay_apac.so=/src/{apac.relative_to(capture.AUDI)}\n'
         text=text.replace("/proc/boot/dio_manager=/work/", "[type=file perms=0755 data=copy] /proc/boot/dio_manager=/work/")
         assets = ""
-        for name in ("mhi2q-wireless-daemon", "native-api-relay", "native-dio-owner", "fake_uaputl"):
+        for name in ("wireless-daemon", "native-api-relay", "native-dio-owner", "fake_uaputl"):
             assets += f"[type=file perms=0755 data=copy] /proc/boot/{name}={container_out}/{name}\n"
         assets += "[type=file perms=0755 data=copy] /proc/boot/cp=/opt/qnx650/target/qnx6/armle-v7/bin/cp\n"
         # Keep runtime inputs before the very large unused factory archive.
@@ -168,7 +168,7 @@ def build(*, paired_altscreen: bool = False, hook_file: Path | None = None,
     record["fake_decoder_output"] = "disabled; genuine AVC input independently decoded on host"
     record["native_dio_owner"] = "up to four normal exits; never restart a crashed child"
     record["native_dio_owner_sha256"] = hashlib.sha256((OUT/"native-dio-owner").read_bytes()).hexdigest()
-    record["native_api_daemon_sha256"] = hashlib.sha256((OUT/"mhi2q-wireless-daemon").read_bytes()).hexdigest()
+    record["native_api_daemon_sha256"] = hashlib.sha256((OUT/"wireless-daemon").read_bytes()).hexdigest()
     path.write_text(json.dumps(record, indent=2) + "\n")
 
 

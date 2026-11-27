@@ -58,7 +58,7 @@ for_owned() {
         [ -n "$payload" ] || continue
         "$callback" "$payload" "$path" "$mode" || return 1
     done <<'MAP'
-bin/mhi2q-wireless-daemon /mnt/app/root/hooks/mhi2q-wireless-daemon 755
+bin/wireless-daemon /mnt/app/root/hooks/wireless-daemon 755
 bin/dio_owner_exec /mnt/app/root/hooks/dio_owner_exec 755
 bin/wireless_dio_supervisor_bin /mnt/app/root/hooks/wireless_dio_supervisor_bin 755
 lib/libdio_receiver_bridge.so /mnt/app/root/hooks/libdio_receiver_bridge.so 755
@@ -145,7 +145,7 @@ check_config() {
     (
         set -a
         . "$config"
-        "$STAGE/bin/mhi2q-wireless-daemon" --check-config
+        "$STAGE/bin/wireless-daemon" --check-config
     ) || { fail "daemon rejected per-unit configuration"; return 1; }
 }
 prepare_writable() {
@@ -154,9 +154,9 @@ prepare_writable() {
 }
 check_lock_filesystem() {
     if [ -n "$TARGET_ROOT" ]; then
-        MHI2Q_DIO_OWNER_LOCK=$(destination /mnt/persist/.mhi2q_dio_owner.lock)
-        MHI2Q_DIO_WIRED_PRIORITY_LOCK=$(destination /mnt/persist/.mhi2q_dio_wired_priority.lock)
-        export MHI2Q_DIO_OWNER_LOCK MHI2Q_DIO_WIRED_PRIORITY_LOCK
+        CARPLAY_DIO_OWNER_LOCK=$(destination /mnt/persist/.carplay_dio_owner.lock)
+        CARPLAY_DIO_WIRED_PRIORITY_LOCK=$(destination /mnt/persist/.carplay_dio_wired_priority.lock)
+        export CARPLAY_DIO_OWNER_LOCK CARPLAY_DIO_WIRED_PRIORITY_LOCK
     fi
     "$STAGE/bin/dio_owner_exec" --check-locks ||
         { fail "persistent filesystem does not support owner locks"; return 1; }

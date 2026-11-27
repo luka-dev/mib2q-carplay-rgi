@@ -1297,7 +1297,7 @@ HOOK_EXPORT int _ZN12NmeTransport4RecvER8NmeArrayIhE(void* self, void* out_array
  * work starts on the first real iAP2 call. */
 #if HOOK_WIRELESS
 HOOK_EXPORT int mhi2q_wireless_iap2_receive(unsigned kind,const uint8_t *data,size_t size) {
-    if(!cp_dio_owner_is_wireless()||!getenv("MHI2Q_CP_SI_EPOCH")||!data||!size||size>8191||
+    if(!cp_dio_owner_is_wireless()||!getenv("CP_SI_EPOCH")||!data||!size||size>8191||
        (kind==CP_IAP2_BEGIN&&size>4096)||kind>CP_IAP2_FILE)return -1;
     if(hook_framework_init()!=HOOK_OK||g_fw.shutting_down)return 0;
     pthread_mutex_lock(&semantic_rx);

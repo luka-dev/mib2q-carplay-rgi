@@ -15,15 +15,15 @@ void *mhi2q_probe_manager(void) { return NULL; }
 
 int main(void)
 {
-    unsetenv("MHI2Q_DIO_OWNER_MODE");
+    unsetenv("CARPLAY_DIO_OWNER_MODE");
 #ifdef MHI2Q_BRIDGE_UNIFIED_HOOK
     assert(!mhi2q_bridge_owner_active());
 #else
     assert(mhi2q_bridge_owner_active());
 #endif
-    setenv("MHI2Q_DIO_OWNER_MODE", "wired", 1);
+    setenv("CARPLAY_DIO_OWNER_MODE", "wired", 1);
     assert(!mhi2q_bridge_owner_active());
-    setenv("MHI2Q_DIO_OWNER_MODE", "wireless", 1);
+    setenv("CARPLAY_DIO_OWNER_MODE", "wireless", 1);
 #if defined(MHI2Q_BRIDGE_UNIFIED_HOOK) && defined(TEST_STANDALONE_BRIDGE_LOADED)
     assert(!mhi2q_bridge_owner_active());
     puts("unified hook bridge gate: yields to a standalone bridge");
@@ -31,10 +31,10 @@ int main(void)
 #else
     assert(mhi2q_bridge_owner_active());
 #endif
-    setenv("MHI2Q_DIO_OWNER_MODE", "", 1);
+    setenv("CARPLAY_DIO_OWNER_MODE", "", 1);
 #ifdef MHI2Q_BRIDGE_UNIFIED_HOOK
     assert(!mhi2q_bridge_owner_active());
-    setenv("MHI2Q_DIO_OWNER_MODE", "wireless ", 1);
+    setenv("CARPLAY_DIO_OWNER_MODE", "wireless ", 1);
     assert(!mhi2q_bridge_owner_active());
     puts("unified hook bridge gate: wireless only");
 #else

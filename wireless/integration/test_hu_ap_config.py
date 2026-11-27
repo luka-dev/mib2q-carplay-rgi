@@ -24,7 +24,7 @@ def main():
         config = root / 'tmp/uaputl.cfg'
         valid = f'SSID="{ssid}"\nPSK={psk}\nChannel=11\n'
         config.write_text(valid)
-        assert read_ap(root)['MHI2Q_CP_PASSPHRASE'] == password
+        assert read_ap(root)['CP_PASSPHRASE'] == password
         for invalid in (valid.replace(psk, '0' * 64), valid.replace(ssid, 'Other AP'),
                         valid + 'Channel=6\n', valid.replace('Channel=11', 'Channel=165')):
             config.write_text(invalid)

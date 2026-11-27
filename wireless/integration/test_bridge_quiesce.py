@@ -31,7 +31,7 @@ def main() -> None:
         subprocess.run(["cc", "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror",
                         "-o", str(helper), str(SOURCE)], check=True)
         script = root / "owner.sh"
-        script.write_text("#!/bin/sh\necho \"start $MHI2Q_DIO_OWNER_MODE\" >> \"$EVENTS\"\n"
+        script.write_text("#!/bin/sh\necho \"start $CARPLAY_DIO_OWNER_MODE\" >> \"$EVENTS\"\n"
                           "trap 'echo stop >> \"$EVENTS\"; exit 0' TERM\n"
                           "while :; do sleep 1; done\n")
         script.chmod(0o755)
@@ -42,10 +42,10 @@ def main() -> None:
             listener.listen(2)
             listener.settimeout(5)
             env = dict(os.environ, EVENTS=str(events),
-                       MHI2Q_DIO_OWNER_LOCK=str(root / "owner.lock"),
-                       MHI2Q_DIO_WIRED_PRIORITY_LOCK=str(root / "priority.lock"),
-                       MHI2Q_REQUIRE_BRIDGE_QUIESCE="1",
-                       MHI2Q_OWNER_BRIDGE_PORT=str(port), MHI2Q_CP_AIRPLAY_PORT="5000")
+                       CARPLAY_DIO_OWNER_LOCK=str(root / "owner.lock"),
+                       CARPLAY_DIO_WIRED_PRIORITY_LOCK=str(root / "priority.lock"),
+                       CARPLAY_REQUIRE_BRIDGE_QUIESCE="1",
+                       CARPLAY_OWNER_BRIDGE_PORT=str(port), CP_AIRPLAY_PORT="5000")
             owner = subprocess.Popen([str(helper), "wireless", str(script)], env=env,
                                      stderr=subprocess.DEVNULL)
             wired = None

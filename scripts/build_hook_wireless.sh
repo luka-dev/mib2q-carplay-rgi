@@ -3,7 +3,7 @@
 # the stock-210 pairing/control/media module and the production receiver bridge
 # (wireless/receiver_bridge, formerly libdio_receiver_bridge.so) in a single
 # build/wireless/libcarplay_hook.so. Every wireless part is inert unless the
-# owner helper exported MHI2Q_DIO_OWNER_MODE=wireless. No install or HU access.
+# owner helper exported CARPLAY_DIO_OWNER_MODE=wireless. No install or HU access.
 set -e
 [ "$#" -eq 0 ] || { echo "usage: ./scripts/build_hook_wireless.sh"; exit 2; }
 . "$(cd "$(dirname "$0")" && pwd)/build_hook_common.sh"

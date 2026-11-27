@@ -60,8 +60,8 @@ def read_ap(baseline: Path) -> dict[str, str]:
     channel = field('Channel')
     if channel not in ('1', '6', '11'):
         raise ValueError('first test requires a reviewed 2.4 GHz channel')
-    return {'MHI2Q_CP_SSID': ssid, 'MHI2Q_CP_PASSPHRASE': password,
-            'MHI2Q_CP_CHANNEL': channel, 'MHI2Q_CP_IP_ADDRESS': str(ip)}
+    return {'CP_SSID': ssid, 'CP_PASSPHRASE': password,
+            'CP_CHANNEL': channel, 'CP_IP_ADDRESS': str(ip)}
 
 
 def main() -> None:

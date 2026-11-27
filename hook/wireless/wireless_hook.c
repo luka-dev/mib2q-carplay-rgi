@@ -40,19 +40,19 @@ static struct connection *find_connection(void *http, int fd)
 
 static void wireless_init(void)
 {
-    const char *directory = getenv("MHI2Q_CP_PAIRING_DIR");
+    const char *directory = getenv("CP_PAIRING_DIR");
     int err;
-    if (!cp_wireless_feature_enabled("MHI2Q_CP_WIRELESS_PAIRING")) return;
-    if (!directory) directory = "/mnt/persist/mhi2q-carplay/pairing";
-    if (!strcmp(directory, "/mnt/persist/mhi2q-carplay/pairing")) {
+    if (!cp_wireless_feature_enabled("CP_WIRELESS_PAIRING")) return;
+    if (!directory) directory = "/mnt/persist/carplay/pairing";
+    if (!strcmp(directory, "/mnt/persist/carplay/pairing")) {
         struct stat st;
-        if (mkdir("/mnt/persist/mhi2q-carplay", 0700) != 0 && errno != EEXIST) {
+        if (mkdir("/mnt/persist/carplay", 0700) != 0 && errno != EEXIST) {
             LOG_ERROR(LOG_MODULE, "pairing parent unavailable errno=%d", errno);
             return;
         }
-        if (lstat("/mnt/persist/mhi2q-carplay", &st) == 0 &&
+        if (lstat("/mnt/persist/carplay", &st) == 0 &&
             S_ISDIR(st.st_mode) && st.st_uid == geteuid() && (st.st_mode & 077)) {
-            (void)chmod("/mnt/persist/mhi2q-carplay", 0700);
+            (void)chmod("/mnt/persist/carplay", 0700);
         }
         if (lstat(directory, &st) == 0 &&
             S_ISDIR(st.st_mode) && st.st_uid == geteuid() && (st.st_mode & 077)) {

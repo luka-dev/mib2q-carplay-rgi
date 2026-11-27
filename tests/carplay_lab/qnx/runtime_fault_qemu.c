@@ -60,7 +60,7 @@ static int wait_status(pid_t p,int ms)
 }
 static int probe(void)
 {
-    pid_t p=fork();if(!p){unsetenv("LD_PRELOAD");execl(ROOT"mhi2q_mdns_probe","mhi2q_mdns_probe",(char*)NULL);_exit(127);}
+    pid_t p=fork();if(!p){unsetenv("LD_PRELOAD");execl(ROOT"mdns_probe","mdns_probe",(char*)NULL);_exit(127);}
     if(p<0)return -1;
     int s=wait_status(p,700);if(s==-1){kill(p,SIGKILL);(void)wait_status(p,700);}return s;
 }
@@ -116,14 +116,14 @@ int main(void)
     if(getenv("MHI2Q_FAULT_ROLE"))return inner();
     signal(SIGCHLD,SIG_DFL);unsetenv("LD_PRELOAD");
     setenv("LD_LIBRARY_PATH","/mnt/pairing/bin:/proc/boot:/eso/lib",1);
-    setenv("MHI2Q_CP_MDNS_LOCK","/mnt/pairing/fault-runtime.lock",1);
-    setenv("MHI2Q_DIO_OWNER_LOCK","/mnt/pairing/fault-owner.lock",1);
-    setenv("MHI2Q_CP_MDNS_BINARY",ROOT"mdnsd",1);
-    setenv("MHI2Q_CP_MDNS_PROBE",ROOT"mhi2q_mdns_probe",1);
-    setenv("MHI2Q_CP_MDNS_PRELOAD",ROOT"libdio_capture_probe.so",1);
-    setenv("MHI2Q_CP_MDNS_PROBE_MS","500",1);
-    setenv("MHI2Q_CP_MDNS_HEALTH_MS","200",1);
-    setenv("MHI2Q_CP_RUNTIME_STOP_MS","1000",1);
+    setenv("CP_MDNS_LOCK","/mnt/pairing/fault-runtime.lock",1);
+    setenv("CARPLAY_DIO_OWNER_LOCK","/mnt/pairing/fault-owner.lock",1);
+    setenv("CP_MDNS_BINARY",ROOT"mdnsd",1);
+    setenv("CP_MDNS_PROBE",ROOT"mdns_probe",1);
+    setenv("CP_MDNS_PRELOAD",ROOT"libdio_capture_probe.so",1);
+    setenv("CP_MDNS_PROBE_MS","500",1);
+    setenv("CP_MDNS_HEALTH_MS","200",1);
+    setenv("CP_RUNTIME_STOP_MS","1000",1);
     puts("[runtime-fault-qemu] begin");fflush(stdout);
 
     clean_case("exclusive runtime and ordered stop");

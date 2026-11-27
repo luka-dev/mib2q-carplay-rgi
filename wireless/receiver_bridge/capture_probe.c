@@ -31,7 +31,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "bridge_build.h"
-#define MHI2Q_DIO_SYMBOLS_IMPL
+#define CARPLAY_DIO_SYMBOLS_IMPL
 #include "dio_symbols.h"
 #ifdef MHI2Q_BRIDGE_STOCK210
 #include <stdlib.h>
@@ -1920,14 +1920,14 @@ static int managed_mdns_target(pid_t pid, int signo, uintptr_t caller,
     syms = mhi2q_dio_symbols();
     if (!syms || caller != (uintptr_t)syms->kill_caller) return 0;
 
-    const char *mode = getenv("MHI2Q_DIO_OWNER_MODE");
-    const char *managed = getenv("MHI2Q_CP_MDNS_MANAGED");
-    const char *binary = getenv("MHI2Q_CP_MDNS_BINARY");
+    const char *mode = getenv("CARPLAY_DIO_OWNER_MODE");
+    const char *managed = getenv("CP_MDNS_MANAGED");
+    const char *binary = getenv("CP_MDNS_BINARY");
     int active_managed = CAPTURE_ENABLED() && mode && !strcmp(mode, "wireless") &&
                          managed && !strcmp(managed, "1") && binary && binary[0] == '/';
     if (!active_managed) {
-        const char *marker = getenv("MHI2Q_CP_MDNS_MARKER");
-        if (!marker || !marker[0]) marker = "/tmp/mhi2q_mdns_managed";
+        const char *marker = getenv("CP_MDNS_MARKER");
+        if (!marker || !marker[0]) marker = "/tmp/carplay_mdns_managed";
         int mfd = open(marker, O_RDONLY);
         if (mfd >= 0) {
             char mbuf[32];

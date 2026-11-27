@@ -705,7 +705,7 @@ static int integrated_source_negative_controls(void) {
         si_child_state_encode(&old,frame);
         int fd=socket(AF_UNIX,SOCK_STREAM,0);if(fd<0)return -3;
         struct sockaddr_un address;memset(&address,0,sizeof(address));address.sun_family=AF_UNIX;
-        strcpy(address.sun_path,"/tmp/mhi2q_si_control.sock");
+        strcpy(address.sun_path,"/tmp/carplay_si_control.sock");
         struct timeval timeout={2,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
         int failed=connect(fd,(struct sockaddr *)&address,sizeof(address))||
             write_all(fd,frame,sizeof(frame))||read_all(fd,frame,sizeof(frame))||
@@ -1141,8 +1141,8 @@ static int probe_wired_owner_takeover(void)
         "dio_owner_exec", "wired", "/proc/boot/wired-confirm-qemu", NULL
     };
     int spawn_error;
-    setenv("MHI2Q_DIO_OWNER_LOCK", "/mnt/owner/owner.lock", 1);
-    setenv("MHI2Q_DIO_WIRED_PRIORITY_LOCK", "/mnt/owner/priority.lock", 1);
+    setenv("CARPLAY_DIO_OWNER_LOCK", "/mnt/owner/owner.lock", 1);
+    setenv("CARPLAY_DIO_WIRED_PRIORITY_LOCK", "/mnt/owner/priority.lock", 1);
     unsetenv("LD_PRELOAD");
     spawn_error = posix_spawn(&child, "/mnt/owner/dio_owner_exec", NULL,
                               NULL, args, environ);

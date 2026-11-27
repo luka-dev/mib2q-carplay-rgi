@@ -94,7 +94,7 @@ def script_checks(root):
     (root / 'tmp/carlife_active').unlink(); generation.unlink()
 
     cleanup = sandbox_script('carplay_cleanup.sh', root)
-    marker = root / 'tmp/mhi2q_mdns_managed'
+    marker = root / 'tmp/carplay_mdns_managed'
     pps = root / 'ramdisk/pps/iap2/routeguidance'
     stub('carplay_cleanup.sh')
     owner = subprocess.Popen(['sleep', '30'])
@@ -151,8 +151,8 @@ if mode=='probe':
  if os.environ.get('BAD_PROBE'): sys.exit(1)
  sys.exit(0 if (root/'ready').exists() else 2)
 if mode=='supervisor':
- assert os.environ.get('MHI2Q_CP_MDNS_MANAGED')=='1'
- assert os.environ.get('MHI2Q_CP_MDNS_BINARY')==str(root/'mdns')
+ assert os.environ.get('CP_MDNS_MANAGED')=='1'
+ assert os.environ.get('CP_MDNS_BINARY')==str(root/'mdns')
 def done(n,f):
  log(mode+' stop')
  if mode=='mdns' and (root/'ready').exists(): (root/'ready').unlink()
@@ -166,13 +166,13 @@ while True: time.sleep(.1)
         fake.chmod(0o755)
         for name in ('probe', 'mdns', 'supervisor', 'daemon'):
             (root / name).symlink_to(fake)
-        base = dict(os.environ, FAKE_ROOT=str(root), MHI2Q_CP_MDNS_PROBE=str(root / 'probe'),
-                    MHI2Q_CP_MDNS_BINARY=str(root / 'mdns'), MHI2Q_CP_MDNS_LOCK=str(root / 'lock'),
-                    MHI2Q_CP_MDNS_RUN_DIR=str(root / 'run'), MHI2Q_CP_MDNS_PROBE_MS='500',
-                    MHI2Q_CP_MDNS_MARKER=str(root / 'managed'),
-                    MHI2Q_CP_MDNS_READY_MS='600', MHI2Q_CP_MDNS_HEALTH_MS='200',
-                    MHI2Q_CP_RUNTIME_STOP_MS='1000', MHI2Q_DIO_OWNER_LOCK=str(root / 'owner'),
-                    MHI2Q_DIO_WIRED_PRIORITY_LOCK=str(root / 'priority'))
+        base = dict(os.environ, FAKE_ROOT=str(root), CP_MDNS_PROBE=str(root / 'probe'),
+                    CP_MDNS_BINARY=str(root / 'mdns'), CP_MDNS_LOCK=str(root / 'lock'),
+                    CP_MDNS_RUN_DIR=str(root / 'run'), CP_MDNS_PROBE_MS='500',
+                    CP_MDNS_MARKER=str(root / 'managed'),
+                    CP_MDNS_READY_MS='600', CP_MDNS_HEALTH_MS='200',
+                    CP_RUNTIME_STOP_MS='1000', CARPLAY_DIO_OWNER_LOCK=str(root / 'owner'),
+                    CARPLAY_DIO_WIRED_PRIORITY_LOCK=str(root / 'priority'))
         def events(): return (root / 'events').read_text().splitlines() if (root / 'events').exists() else []
         def reset():
             for name in ('events', 'ready', 'mdns.pid', 'supervisor.pid'):
@@ -280,7 +280,7 @@ while True: time.sleep(.1)
             fcntl.lockf(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
             fcntl.lockf(priority,fcntl.LOCK_EX|fcntl.LOCK_NB)
             p = subprocess.Popen([str(binary),str(root/'daemon')],
-                env=base|{'MHI2Q_CP_SI_CONTROL':str(root/'si.sock')})
+                env=base|{'CP_SI_CONTROL':str(root/'si.sock')})
             try:
                 wait_for(lambda: 'daemon start' in events())
                 old = int((root/'mdns.pid').read_text())

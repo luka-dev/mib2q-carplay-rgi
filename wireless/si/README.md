@@ -59,16 +59,16 @@ Root должен быть свободен. До публикации треб�
 
 | Настройка | Default |
 |---|---|
-| `MHI2Q_SI_HOOK` | Выключено; включение только точным `1` |
+| `CARPLAY_SI_HOOK` | Выключено; включение только точным `1` |
 | `IPL_CONFIG_DIR_SMARTPHONE_INTEGRATOR` | Обязательный SI-gate |
-| `MHI2Q_SI_HOOK_ROOT` | `0x1C5E00`; другое значение запрещает публикацию |
-| `MHI2Q_SI_HOOK_CHILD` | Точный basename `carplay_startup.sh` либо полный путь |
-| `MHI2Q_SI_HOOK_CHILD_ENVS` | Пусто; stage 1 не назначает wireless всем wired-child |
-| `MHI2Q_SI_HOOK_STATUS` | `/tmp/mhi2q_si_adapter` с PID-суффиксом |
-| `MHI2Q_SI_HOOK_VERBOSE` | Выключено; `1` включает счётчики/диагностику |
-| `MHI2Q_SI_HOOK_TRACK_JOBS` | Выключено; `1` наблюдает native deleting destructor только наших NOOP-объектов |
+| `CARPLAY_SI_HOOK_ROOT` | `0x1C5E00`; другое значение запрещает публикацию |
+| `CARPLAY_SI_HOOK_CHILD` | Точный basename `carplay_startup.sh` либо полный путь |
+| `CARPLAY_SI_HOOK_CHILD_ENVS` | Пусто; stage 1 не назначает wireless всем wired-child |
+| `CARPLAY_SI_HOOK_STATUS` | `/tmp/mhi2q_si_adapter` с PID-суффиксом |
+| `CARPLAY_SI_HOOK_VERBOSE` | Выключено; `1` включает счётчики/диагностику |
+| `CARPLAY_SI_HOOK_TRACK_JOBS` | Выключено; `1` наблюдает native deleting destructor только наших NOOP-объектов |
 
-Для контролируемого spawn-теста явно задать `MHI2Q_SI_HOOK_CHILD_ENVS=MHI2Q_DIO_OWNER_MODE=wireless`. Это fixture, не готовый selector транспорта для production. Гал/mirrorlink/carlife не получают инъекцию по совпадению части имени. Все `MHI2Q_SI_HOOK` и `MHI2Q_SI_HOOK_*` удаляются у детей; существующие дубли инъецируемого ключа заменяются одним значением. Ошибка преобразования запрещает spawn вместо передачи исходного непроверенного envv. Содержимое envv в лог не выводится.
+Для контролируемого spawn-теста явно задать `CARPLAY_SI_HOOK_CHILD_ENVS=CARPLAY_DIO_OWNER_MODE=wireless`. Это fixture, не готовый selector транспорта для production. Гал/mirrorlink/carlife не получают инъекцию по совпадению части имени. Все `CARPLAY_SI_HOOK` и `CARPLAY_SI_HOOK_*` удаляются у детей; существующие дубли инъецируемого ключа заменяются одним значением. Ошибка преобразования запрещает spawn вместо передачи исходного непроверенного envv. Содержимое envv в лог не выводится.
 
 `STATUS` возвращает счётчики, `ENQ <deviceID hex> 1000` допускает только NOOP после публикации и проверки готовности. У принятых сокетов установлены receive/send timeouts. Native очередь и удаление наших NOOP проверены на HU. Native enqueue возвращает boolean (1=accepted), который адаптер переводит в свой 0=success. Наблюдатель удаления временно заменяет deleting-destructor slot только приватной vtable наших NOOP, восстанавливает native vptr и зовёт original `0x129050`; `job_deleted` увеличивается после возврата. Shutdown races и полноценный wireless IPC ещё требуют отдельной проверки. Счётчики открытия USB/PPS — диагностика, а не доказательство отсутствия всех USB-команд.
 

@@ -11,7 +11,7 @@ int run_altscreen_owner_tests(void) {
     setenv("ALTSCREEN_HANDLE_ALT","1",1);setenv("ALTSCREEN_ADVERT_DISPLAYS","1",1);
     cf_ok=disp_ok=alt_syms_ok=1;fn_copydisp=no_display;
     cf_str=test_string;cf_rel=test_release;cf_getval=test_get;cf_dictset=test_set;
-    setenv("MHI2Q_DIO_OWNER_MODE","wireless",1);
+    setenv("CARPLAY_DIO_OWNER_MODE","wireless",1);
     hook_setup_ctx_t setup={0};setup.session=(void *)1;setup.request=(void *)2;
     setup.response=(void *)3;setup.sequence=1;
     alt_on_setup_response(&setup);
@@ -24,8 +24,8 @@ int run_altscreen_owner_tests(void) {
     // Wired and ordinary builds still enter stock display preflight with the
     // same wrapper flags. Missing graphics is the fixture's only rejection.
     for(int wired=0;wired<2;++wired) {
-        if(wired)setenv("MHI2Q_DIO_OWNER_MODE","wired",1);
-        else unsetenv("MHI2Q_DIO_OWNER_MODE");
+        if(wired)setenv("CARPLAY_DIO_OWNER_MODE","wired",1);
+        else unsetenv("CARPLAY_DIO_OWNER_MODE");
         setup.sequence++;alt_on_setup_response(&setup);
         assert(stock_display_calls==wired+1 && setup.result==0);
     }

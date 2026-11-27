@@ -52,15 +52,15 @@ pub struct BtRuntimeState {
 impl BtRuntimeState {
     pub fn from_env() -> Self {
         let fallback_path = PathBuf::from(
-            std::env::var("MHI2Q_CP_BT_FALLBACK_PATH")
+            std::env::var("CP_BT_FALLBACK_PATH")
                 .unwrap_or_else(|_| "/tmp/carplay_bt_fallback".into()),
         );
         let rfcomm_path = PathBuf::from(
-            std::env::var("MHI2Q_CP_RFCOMM_ACTIVE_PATH")
+            std::env::var("CP_RFCOMM_ACTIVE_PATH")
                 .unwrap_or_else(|_| "/tmp/carplay_rfcomm_active".into()),
         );
         let ready_path = PathBuf::from(
-            std::env::var("MHI2Q_CP_WIRELESS_READY_PATH")
+            std::env::var("CP_WIRELESS_READY_PATH")
                 .unwrap_or_else(|_| "/tmp/carplay_wireless_ready".into()),
         );
         Self::new_with_ready(fallback_path, rfcomm_path, ready_path)

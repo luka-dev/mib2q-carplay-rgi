@@ -18,8 +18,8 @@ OUT=ROOT/'build/si-wireless-stage2'
 def run(*argv):subprocess.run(list(map(str,argv)),cwd=ROOT,check=True)
 def digest(b):return hashlib.sha256(b).hexdigest()
 def delivery_mode(name):
-    executables={'hooks/mhi2q-wireless-daemon','hooks/dio_owner_exec',
-                 'hooks/wireless_runtime','hooks/mhi2q_mdns_probe'}
+    executables={'hooks/wireless-daemon','hooks/dio_owner_exec',
+                 'hooks/wireless_runtime','hooks/mdns_probe'}
     return 0o755 if name in executables or name.endswith('.sh') or (
         name.startswith(('bin/','si/')) and not name.endswith('.so')) else 0o644
 def code_sources():
@@ -58,7 +58,7 @@ def main():
     run('docker','run','--rm','--platform=linux/amd64','-v',f'{ROOT.parents[1]}:/src',
         '-w','/src/Patches/mhi2-carplay',os.environ.get('QNX_RUST_IMAGE','qnx65-armv7-toolchain:8.5-rust'),
         '/opt/rust/qnx-cargo','build','--manifest-path','/src/Patches/mhi2-carplay/wireless/daemon/Cargo.toml',
-        '--bin','mhi2q-wireless-daemon')
+        '--bin','wireless-daemon')
     run('python3','wireless/si/test_qemu_vehicle_providers.py')
     run('python3','wireless/si/qemu_stage1.py','--stage2','--vehicle-providers',
         '--carplay-coded','--rcc-fec-fixture','--timeout','210',
@@ -81,7 +81,7 @@ def main():
                 ('si',OUT/'smartphone_integrator.si_wireless_stage1'),
                 ('adapter',OUT/'libsi_adapter.so'),
                 ('dio_libcarplay_hook.so',ROOT/'build/wireless/libcarplay_hook.so'),
-                ('integrated_mhi2q-wireless-daemon',ROOT/'wireless/daemon/target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon'),
+                ('integrated_wireless-daemon',ROOT/'wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon'),
             ):
                 assert record['build']['payloads'][key]['sha256']==digest(path.read_bytes()), f'integrated payload differs: {key}'
             integrated.append((fault,work))
@@ -95,13 +95,13 @@ def main():
         'si/si_control_client':OUT/'si_control_client',
         'reference/smartphone_integrator.rearm':ROOT/'deploy/smartphone_integrator/smartphone_integrator',
         'bin/btstack':ROOT/'wireless/graft/out/btstack.graft.offline',
-        'hooks/mhi2q-wireless-daemon':ROOT/'wireless/daemon/target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon',
+        'hooks/wireless-daemon':ROOT/'wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon',
         'hooks/libcarplay_wireless_stock210.so':ROOT/'build/wireless/libcarplay_hook.so',
         'hooks/libcarplay_wireless_apac.so':ROOT/'build/wireless/libcarplay_apac.so',
         'hooks/libdio_receiver_bridge.so':ROOT/'wireless/receiver_bridge/out/libdio_receiver_bridge.stock210.offline.so',
         'hooks/dio_owner_exec':ROOT/'wireless/integration/out/dio_owner_exec.handoff.offline',
         'hooks/wireless_runtime':ROOT/'wireless/integration/out/wireless_runtime',
-        'hooks/mhi2q_mdns_probe':ROOT/'wireless/integration/out/mhi2q_mdns_probe',
+        'hooks/mdns_probe':ROOT/'wireless/integration/out/mdns_probe',
         'hooks/carplay_startup.sh':ROOT/'wireless/integration/out/carplay_startup.stock210.offline.sh',
         'hooks/wireless_si_runtime.sh':ROOT/'wireless/integration/wireless_si_runtime.sh',
         'java/carplay_hook.jar':ROOT/'build/carplay_hook.jar',
@@ -152,15 +152,15 @@ def main():
     payload['config/si_startup.review.sh']=b'''#!/bin/sh
 # Review layout: /mnt/app/root/si-wireless-stage2/{smartphone_integrator,libsi_adapter.so}
 D=/mnt/app/root/si-wireless-stage2
-export MHI2Q_SI_HOOK=1 MHI2Q_SI_HOOK_WIRELESS=1
+export CARPLAY_SI_HOOK=1 CARPLAY_SI_HOOK_WIRELESS=1
 export LD_PRELOAD=$D/libsi_adapter.so
 exec "$D/smartphone_integrator" "$@"
 '''
     payload['config/wireless_carplay.env.example']+=b'''
 # Preserve the existing wired hook/APAC. Wireless uses its own freshly built pair.
-export MHI2Q_CP_WIRELESS_HOOK=/mnt/app/root/hooks/libcarplay_wireless_stock210.so
-export MHI2Q_CP_WIRELESS_APAC=/mnt/app/root/hooks/libcarplay_wireless_apac.so
-export MHI2Q_CP_IE_MONITOR_SECONDS=0
+export CP_WIRELESS_HOOK=/mnt/app/root/hooks/libcarplay_wireless_stock210.so
+export CP_WIRELESS_APAC=/mnt/app/root/hooks/libcarplay_wireless_apac.so
+export CP_IE_MONITOR_SECONDS=0
 '''
     manifest={'profile':'si-owned-stock210-review','hu_deployed':False,'installable_without_live_review':False,
               'integrated_faults':[fault for fault,_ in integrated],

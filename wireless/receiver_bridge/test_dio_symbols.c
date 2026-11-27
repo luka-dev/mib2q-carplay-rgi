@@ -6,7 +6,7 @@
  * corrupted signatures, missing .dynsym entries, or truncated segments.
  */
 #define _POSIX_C_SOURCE 200809L
-#define MHI2Q_DIO_SYMBOLS_IMPL
+#define CARPLAY_DIO_SYMBOLS_IMPL
 #include "dio_symbols.h"
 
 #include <assert.h>

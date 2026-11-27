@@ -1,5 +1,5 @@
-#ifndef MHI2Q_SI_CONTROLLER_H
-#define MHI2Q_SI_CONTROLLER_H
+#ifndef CARPLAY_SI_CONTROLLER_H
+#define CARPLAY_SI_CONTROLLER_H
 #include "si_wire.h"
 #include "si_media_watch.h"
 #include "si_child_state.h"

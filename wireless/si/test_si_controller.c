@@ -51,8 +51,8 @@ static struct si_reply execute(struct mock *m,struct si_request *r) {
 static void init(struct mock *m) {
     memset(m,0,sizeof(*m)); m->s.app=-1; serial=0; g_fake_ms=10000;
     si_control_set_clock_for_test(fake_clock);
-    setenv("MHI2Q_SI_POLICY_PATH", "/tmp/test_si_policy_none.conf", 1);
-    setenv("MHI2Q_SI_SETTINGS_PATH", "/tmp/test_si_settings_none", 1);
+    setenv("CARPLAY_SI_POLICY_PATH", "/tmp/test_si_policy_none.conf", 1);
+    setenv("CARPLAY_SI_SETTINGS_PATH", "/tmp/test_si_settings_none", 1);
     unlink("/tmp/test_si_policy_none.conf");
     unlink("/tmp/test_si_settings_none");
     si_control_init(0x1122334455667788ULL,&ops);
@@ -383,8 +383,8 @@ int main(void) {
         const char *pol_path = "/tmp/test_si_policy_stage1.conf";
         const char *set_path = "/tmp/test_si_settings_stage1";
         unlink(pol_path); unlink(set_path);
-        setenv("MHI2Q_SI_POLICY_PATH", pol_path, 1);
-        setenv("MHI2Q_SI_SETTINGS_PATH", set_path, 1);
+        setenv("CARPLAY_SI_POLICY_PATH", pol_path, 1);
+        setenv("CARPLAY_SI_SETTINGS_PATH", set_path, 1);
         memset(&pm, 0, sizeof(pm)); pm.s.app = -1; serial = 0; g_fake_ms = 20000;
         si_control_init(0x1122334455667788ULL, &ops);
         struct si_request h = request(SI_HELLO); h.si_epoch = 0;
@@ -486,7 +486,7 @@ int main(void) {
         char hfp_path[96];
         snprintf(hfp_path, sizeof(hfp_path), "/tmp/test_si_hfp_%d", (int)getpid());
         unlink(hfp_path);
-        setenv("MHI2Q_SI_HFP_PATH", hfp_path, 1);
+        setenv("CARPLAY_SI_HFP_PATH", hfp_path, 1);
         memset(&pm, 0, sizeof(pm)); pm.s.app = -1; serial = 0; g_fake_ms = 80000;
         si_control_init(0x33445566778899AAULL, &ops);
         h = request(SI_HELLO); h.si_epoch = 0; h.daemon_epoch = 9;

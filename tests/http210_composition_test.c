@@ -61,11 +61,11 @@ static void *test_lookup(void *scope,const char *name) {
 int main(void) {
     uintptr_t slots[11]={0};void *out=NULL;
     slots[9]=(uintptr_t)native_request;
-    setenv("MHI2Q_DIO_OWNER_MODE","wired",1);
-    setenv("MHI2Q_CP_WIRELESS_PAIRING","1",1);
+    setenv("CARPLAY_DIO_OWNER_MODE","wired",1);
+    setenv("CP_WIRELESS_PAIRING","1",1);
     assert(!HTTPServerCreate(&out,slots) && captured[9]==slots[9]);
     assert(!hook_http210_set_request_fallback((void *)captured[9],(void *)native_request,buffered_request));
-    setenv("MHI2Q_DIO_OWNER_MODE","wireless",1);
+    setenv("CARPLAY_DIO_OWNER_MODE","wireless",1);
     fingerprint=0;
     assert(!HTTPServerCreate(&out,slots) && captured[9]==slots[9]);
     fingerprint=1;

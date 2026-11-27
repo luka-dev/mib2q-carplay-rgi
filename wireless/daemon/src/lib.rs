@@ -859,8 +859,8 @@ fn serve_stream_inner<
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     let mut logged_hmi_wait = false;
     let policy_path = std::path::PathBuf::from(
-        std::env::var("MHI2Q_SI_POLICY_PATH")
-            .unwrap_or_else(|_| "/mnt/persist/mhi2q-carplay/wireless_policy.conf".into()),
+        std::env::var("CARPLAY_SI_POLICY_PATH")
+            .unwrap_or_else(|_| "/mnt/persist/carplay/wireless_policy.conf".into()),
     );
     let cold_peers = recovery::read_eligible_peers(&policy_path);
     if !cold_peers.is_empty() {
@@ -2035,11 +2035,11 @@ mod tests {
         std::fs::write(&lease_path, "lease1\n").unwrap();
         // SAFETY: isolated test env vars for unique temp paths.
         unsafe {
-            std::env::set_var("MHI2Q_SI_POLICY_PATH", &policy_path);
-            std::env::set_var("MHI2Q_CP_DHCP_LEASES", &lease_path);
-            std::env::set_var("MHI2Q_CP_BT_FALLBACK_PATH", &fb_path);
-            std::env::set_var("MHI2Q_CP_RFCOMM_ACTIVE_PATH", &rf_path);
-            std::env::set_var("MHI2Q_CP_WIRELESS_READY_PATH", &ready_path);
+            std::env::set_var("CARPLAY_SI_POLICY_PATH", &policy_path);
+            std::env::set_var("CP_DHCP_LEASES", &lease_path);
+            std::env::set_var("CP_BT_FALLBACK_PATH", &fb_path);
+            std::env::set_var("CP_RFCOMM_ACTIVE_PATH", &rf_path);
+            std::env::set_var("CP_WIRELESS_READY_PATH", &ready_path);
         }
 
         let phase = Arc::new(AtomicU8::new(0));

@@ -13,7 +13,7 @@ def extend(build, work, repo, payloads):
         subprocess.run(['docker','run','--rm','--platform=linux/amd64','-v',f'{repo}:/src',
                         '-w','/src',rust_image if rust else c_image,
                         'bash','-c',command],check=True)
-    for extra in ['--features qemu-probe --bin phone-qemu-probe','--bin mhi2q-wireless-daemon']:
+    for extra in ['--features qemu-probe --bin phone-qemu-probe','--bin wireless-daemon']:
         docker('/opt/rust/qnx-cargo build -q --manifest-path /src/wireless/daemon/Cargo.toml '+extra,True)
     cc='arm-unknown-nto-qnx6.5.0eabi-gcc'
     assets=[]
@@ -38,7 +38,7 @@ def extend(build, work, repo, payloads):
                '/proc/boot/dio_manager.json=/src/wireless/daemon/probes/dio_manager.fixture.json']
     # Match production compressed delivery: mkifs cannot rewrite Rust ELFs.
     unpack=[]
-    for name in ['mhi2q-wireless-daemon','phone-qemu-probe']:
+    for name in ['wireless-daemon','phone-qemu-probe']:
         raw=(repo/'wireless/daemon/target/armv7-unknown-nto-qnx650/release'/name).read_bytes()
         packed=zlib.compress(raw,9);key='integrated_'+name
         (work/(key+'.zlib')).write_bytes(packed)

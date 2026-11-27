@@ -61,7 +61,7 @@ static pid_t spawn_daemon(const char *path, char *const args[])
 {
     pid_t child = fork();
     if (child == 0) {
-        const char *preload = getenv("MHI2Q_CP_DAEMON_PRELOAD");
+        const char *preload = getenv("CP_DAEMON_PRELOAD");
         if (preload && *preload && setenv("LD_PRELOAD", preload, 1) != 0)
             _exit(127);
         execv(path, args);
@@ -156,14 +156,14 @@ static int bridge_ready(int port)
  * generation. Require the new helper's inherited owner lock as well. */
 static int owner_lock_held_by(pid_t owner)
 {
-    const char *path = getenv("MHI2Q_DIO_OWNER_LOCK");
+    const char *path = getenv("CARPLAY_DIO_OWNER_LOCK");
     struct flock lock;
     int fd;
     int held;
     if (!path || !*path)
         path = (access("/ramdisk/var/run", W_OK) == 0)
-            ? "/ramdisk/var/run/.mhi2q_dio_owner.lock"
-            : "/mnt/persist/.mhi2q_dio_owner.lock";
+            ? "/ramdisk/var/run/.carplay_dio_owner.lock"
+            : "/mnt/persist/.carplay_dio_owner.lock";
     fd = open(path, O_RDWR);
     if (fd < 0)
         return 0;
@@ -206,14 +206,14 @@ int main(void)
     char helper[512], wrapper[512], daemon[512], monitor_path[512];
     if (snprintf(helper, sizeof(helper), "%s/dio_owner_exec", home) >= (int)sizeof(helper) ||
         snprintf(wrapper, sizeof(wrapper), "%s/carplay_startup.sh", home) >= (int)sizeof(wrapper) ||
-        snprintf(daemon, sizeof(daemon), "%s/mhi2q-wireless-daemon", home) >= (int)sizeof(daemon) ||
+        snprintf(daemon, sizeof(daemon), "%s/wireless-daemon", home) >= (int)sizeof(daemon) ||
         snprintf(monitor_path, sizeof(monitor_path), "%s/carplay_monitor.sh", home) >= (int)sizeof(monitor_path)) {
         fprintf(stderr, "[wireless-dio] hook path too long\n");
         return 127;
     }
-    int port = setting("MHI2Q_OWNER_BRIDGE_PORT", 57343, 1, 65535);
-    int ready_ms = setting("MHI2Q_OWNER_READY_MS", 15000, 100, 120000);
-    int retry_ms = setting("MHI2Q_OWNER_RETRY_MS", 3000, 100, 60000);
+    int port = setting("CARPLAY_OWNER_BRIDGE_PORT", 57343, 1, 65535);
+    int ready_ms = setting("CARPLAY_OWNER_READY_MS", 15000, 100, 120000);
+    int retry_ms = setting("CARPLAY_OWNER_RETRY_MS", 3000, 100, 60000);
 #ifdef MHI2Q_QEMU_SUPERVISOR_TRACE
     fprintf(stderr, "[wireless-dio-qemu] ready_ms=%d retry_ms=%d\n", ready_ms, retry_ms);
 #endif
@@ -221,7 +221,7 @@ int main(void)
         fprintf(stderr, "[wireless-dio] helper, wrapper, or daemon unavailable\n");
         return 127;
     }
-    if (setenv("MHI2Q_DIO_PUBLISH_OWNER", "1", 1) != 0)
+    if (setenv("CARPLAY_DIO_PUBLISH_OWNER", "1", 1) != 0)
         return 127;
 
     while (!stopping) {

@@ -80,7 +80,7 @@ static pid_t launch(const char *path, int responder)
         sigaction(SIGTERM, &action, NULL); sigaction(SIGINT, &action, NULL);
         sigaction(SIGHUP, &action, NULL);
         if (responder) {
-            const char *preload = getenv("MHI2Q_CP_MDNS_PRELOAD");
+            const char *preload = getenv("CP_MDNS_PRELOAD");
             if (preload && *preload) setenv("LD_PRELOAD", preload, 1);
             else unsetenv("LD_PRELOAD");
             execl(path, path, "-f", (char *)NULL);
@@ -126,10 +126,10 @@ static pid_t lock_owner(const char *path)
 }
 static pid_t wired_owner(void)
 {
-    pid_t owner = lock_owner(default_lock_path("MHI2Q_DIO_OWNER_LOCK",
-        "/ramdisk/var/run/.mhi2q_dio_owner.lock", "/mnt/persist/.mhi2q_dio_owner.lock"));
-    pid_t priority = lock_owner(default_lock_path("MHI2Q_DIO_WIRED_PRIORITY_LOCK",
-        "/ramdisk/var/run/.mhi2q_dio_wired_priority.lock", "/mnt/persist/.mhi2q_dio_wired_priority.lock"));
+    pid_t owner = lock_owner(default_lock_path("CARPLAY_DIO_OWNER_LOCK",
+        "/ramdisk/var/run/.carplay_dio_owner.lock", "/mnt/persist/.carplay_dio_owner.lock"));
+    pid_t priority = lock_owner(default_lock_path("CARPLAY_DIO_WIRED_PRIORITY_LOCK",
+        "/ramdisk/var/run/.carplay_dio_wired_priority.lock", "/mnt/persist/.carplay_dio_wired_priority.lock"));
     return owner > 1 && owner == priority ? owner : 0;
 }
 
@@ -139,7 +139,7 @@ static pid_t wired_owner(void)
  * an authority for this process: a stale one names a dead pid and is ignored. */
 static const char *marker_path(void)
 {
-    return value("MHI2Q_CP_MDNS_MARKER", "/tmp/mhi2q_mdns_managed");
+    return value("CP_MDNS_MARKER", "/tmp/carplay_mdns_managed");
 }
 static void marker_clear(void) { (void)unlink(marker_path()); }
 static void marker_publish(void)
@@ -161,7 +161,7 @@ int main(int argc, char **argv)
     char default_program[512];
     if (snprintf(default_program, sizeof(default_program), "%s/wireless-daemon", home) >= (int)sizeof(default_program)) return 78;
     const char *program = argc == 2 ? argv[1] : default_program;
-    const char *si_endpoint = getenv("MHI2Q_CP_SI_CONTROL");
+    const char *si_endpoint = getenv("CP_SI_CONTROL");
     int si_mode = si_endpoint != NULL;
     if (si_mode && (si_endpoint[0] != '/' || strlen(si_endpoint)>100 ||
                     strstr(program, "wireless_dio_supervisor"))) return 78;
@@ -171,15 +171,15 @@ int main(int argc, char **argv)
     sigaction(SIGTERM, &action, NULL); sigaction(SIGINT, &action, NULL);
     sigaction(SIGHUP, &action, NULL);
     char default_probe[512];
-    if (snprintf(default_probe, sizeof(default_probe), "%s/mhi2q_mdns_probe", home) >= (int)sizeof(default_probe)) return 78;
-    const char *check = value("MHI2Q_CP_MDNS_PROBE", default_probe);
-    const char *binary = value("MHI2Q_CP_MDNS_BINARY", "/mnt/app/armle/usr/sbin/mdnsd");
-    int deadline = number("MHI2Q_CP_MDNS_READY_MS", 8000, 500, 30000);
-    int probe_ms = number("MHI2Q_CP_MDNS_PROBE_MS", 1000, 100, 3000);
-    int health_ms = number("MHI2Q_CP_MDNS_HEALTH_MS", 5000, 200, 30000);
-    int stop_ms = number("MHI2Q_CP_RUNTIME_STOP_MS", 25000, 1000, 60000);
-    int lock = runtime_lock(default_lock_path("MHI2Q_CP_MDNS_LOCK",
-        "/ramdisk/var/run/.mhi2q_mdns_runtime.lock", "/mnt/persist/.mhi2q_mdns_runtime.lock"));
+    if (snprintf(default_probe, sizeof(default_probe), "%s/mdns_probe", home) >= (int)sizeof(default_probe)) return 78;
+    const char *check = value("CP_MDNS_PROBE", default_probe);
+    const char *binary = value("CP_MDNS_BINARY", "/mnt/app/armle/usr/sbin/mdnsd");
+    int deadline = number("CP_MDNS_READY_MS", 8000, 500, 30000);
+    int probe_ms = number("CP_MDNS_PROBE_MS", 1000, 100, 3000);
+    int health_ms = number("CP_MDNS_HEALTH_MS", 5000, 200, 30000);
+    int stop_ms = number("CP_RUNTIME_STOP_MS", 25000, 1000, 60000);
+    int lock = runtime_lock(default_lock_path("CP_MDNS_LOCK",
+        "/ramdisk/var/run/.carplay_mdns_runtime.lock", "/mnt/persist/.carplay_mdns_runtime.lock"));
     if (lock < 0) { fprintf(stderr, "[wireless-runtime] runtime already owned or lock unavailable\n"); return 75; }
     pid_t mdns = -1, child = -1;
     int result = 1, status = 0;
@@ -195,7 +195,7 @@ restart:
                        "[wireless-runtime] mDNS adopted; external responder preserved\n");
     else if (ready == 2) {
         if (mdns > 0 && !reaped(&mdns, &status)) goto done;
-        const char *dir = value("MHI2Q_CP_MDNS_RUN_DIR", "/var/run/mdnsd");
+        const char *dir = value("CP_MDNS_RUN_DIR", "/var/run/mdnsd");
         struct stat st;
         if (stat(dir, &st) && (errno != ENOENT || mkdir(dir, 0755) || stat(dir, &st))) {
             fprintf(stderr, "[wireless-runtime] mDNS run directory unavailable\n"); goto done;
@@ -220,8 +220,8 @@ restart:
         fprintf(stderr, "[wireless-runtime] mDNS IPC unknown/unresponsive status=%d; no responder started\n", ready);
         goto done;
     }
-    if (setenv("MHI2Q_CP_MDNS_MANAGED", "1", 1) ||
-        setenv("MHI2Q_CP_MDNS_BINARY", binary, 1)) goto done;
+    if (setenv("CP_MDNS_MANAGED", "1", 1) ||
+        setenv("CP_MDNS_BINARY", binary, 1)) goto done;
     marker_publish();
     if (child <= 0) {
         child = launch(program, 0);
@@ -274,22 +274,22 @@ done:
             pid_t priority;
             do {
                 if (mdns > 0) (void)reaped(&mdns, &status);
-                priority = lock_owner(default_lock_path("MHI2Q_DIO_WIRED_PRIORITY_LOCK",
-                    "/ramdisk/var/run/.mhi2q_dio_wired_priority.lock", "/mnt/persist/.mhi2q_dio_wired_priority.lock"));
+                priority = lock_owner(default_lock_path("CARPLAY_DIO_WIRED_PRIORITY_LOCK",
+                    "/ramdisk/var/run/.carplay_dio_wired_priority.lock", "/mnt/persist/.carplay_dio_wired_priority.lock"));
                 if (!stopping && priority > 0) (void)poll(NULL, 0, 100);
             } while (!stopping && priority > 0);
             if (mdns > 0) (void)reaped(&mdns, &status);
             if (stopping) { result = mdns > 0 ? 1 : 0; goto finish; }
-            if (priority < 0 || lock_owner(default_lock_path("MHI2Q_DIO_OWNER_LOCK",
-                    "/ramdisk/var/run/.mhi2q_dio_owner.lock", "/mnt/persist/.mhi2q_dio_owner.lock")) != 0)
+            if (priority < 0 || lock_owner(default_lock_path("CARPLAY_DIO_OWNER_LOCK",
+                    "/ramdisk/var/run/.carplay_dio_owner.lock", "/mnt/persist/.carplay_dio_owner.lock")) != 0)
                 goto finish;
             fprintf(stderr, "[wireless-runtime] wired release; restoring mDNS and supervisor\n");
             goto restart;
         }
         /* A supervisor can leave an owner after refusing QUIESCE.
          * Preserve discovery if an owner lock is still held. */
-        const char *owner_path = default_lock_path("MHI2Q_DIO_OWNER_LOCK",
-            "/ramdisk/var/run/.mhi2q_dio_owner.lock", "/mnt/persist/.mhi2q_dio_owner.lock");
+        const char *owner_path = default_lock_path("CARPLAY_DIO_OWNER_LOCK",
+            "/ramdisk/var/run/.carplay_dio_owner.lock", "/mnt/persist/.carplay_dio_owner.lock");
         int fd = open(owner_path, O_RDWR); struct flock held;
         memset(&held, 0, sizeof(held)); held.l_type = F_WRLCK; held.l_whence = SEEK_SET;
         int busy = fd < 0 ? errno != ENOENT :

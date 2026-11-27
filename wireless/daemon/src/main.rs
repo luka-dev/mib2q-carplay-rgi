@@ -1,14 +1,14 @@
 #[cfg(not(target_os = "nto"))]
-use mhi2q_wireless_daemon::control::UnavailableAuth;
+use wireless_daemon::control::UnavailableAuth;
 #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-use mhi2q_wireless_daemon::mfi::{MfiChip, SharedCertCache, qnx::QnxBus};
+use wireless_daemon::mfi::{MfiChip, SharedCertCache, qnx::QnxBus};
 #[cfg(not(unix))]
-use mhi2q_wireless_daemon::receiver_control::LoopbackReceiverControl;
+use wireless_daemon::receiver_control::LoopbackReceiverControl;
 #[cfg(unix)]
-use mhi2q_wireless_daemon::si_control::ConfiguredReceiverControl;
+use wireless_daemon::si_control::ConfiguredReceiverControl;
 #[cfg(target_os = "nto")]
-use mhi2q_wireless_daemon::wifi_ie;
-use mhi2q_wireless_daemon::{
+use wireless_daemon::wifi_ie;
+use wireless_daemon::{
     control::Config, iap_tunnel::TUNNEL_ADDR, receiver_control::ReceiverWorker,
     serve_stream_with_tunnel_server,
 };
@@ -24,8 +24,8 @@ fn main() -> std::io::Result<()> {
     let argument = std::env::args().nth(1);
     #[cfg(target_os = "nto")]
     if argument.as_deref() == Some("--clear-ie") {
-        let bt = std::env::var("MHI2Q_CP_BT_MAC").map_err(std::io::Error::other)?;
-        let device_id = std::env::var("MHI2Q_CP_DEVICE_ID").map_err(std::io::Error::other)?;
+        let bt = std::env::var("CP_BT_MAC").map_err(std::io::Error::other)?;
+        let device_id = std::env::var("CP_DEVICE_ID").map_err(std::io::Error::other)?;
         return wifi_ie::remove_on_qnx(
             wifi_ie::parse_mac(&bt).map_err(std::io::Error::other)?,
             wifi_ie::parse_mac(&device_id).map_err(std::io::Error::other)?,
@@ -85,15 +85,15 @@ fn main() -> std::io::Result<()> {
     };
     let daemon_start = Instant::now();
     let policy_path = std::path::PathBuf::from(
-        std::env::var("MHI2Q_SI_POLICY_PATH")
-            .unwrap_or_else(|_| "/mnt/persist/mhi2q-carplay/wireless_policy.conf".into()),
+        std::env::var("CARPLAY_SI_POLICY_PATH")
+            .unwrap_or_else(|_| "/mnt/persist/carplay/wireless_policy.conf".into()),
     );
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-    let mut tunnel = mhi2q_wireless_daemon::iap_tunnel::TunnelServer::<MfiChip<QnxBus>>::default();
+    let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<MfiChip<QnxBus>>::default();
     #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
-    let mut tunnel = mhi2q_wireless_daemon::iap_tunnel::TunnelServer::<mhi2q_wireless_daemon::native_api_mfi::NativeApiMfi>::default();
+    let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<wireless_daemon::native_api_mfi::NativeApiMfi>::default();
     #[cfg(not(target_os = "nto"))]
-    let mut tunnel = mhi2q_wireless_daemon::iap_tunnel::TunnelServer::<UnavailableAuth>::default();
+    let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<UnavailableAuth>::default();
     loop {
         let mut stream = match listener.accept() {
             Ok((stream, _)) => {
@@ -106,12 +106,12 @@ fn main() -> std::io::Result<()> {
                 #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
                 let mut auth_factory = || MfiChip::with_shared_cache(mfi_bus.clone(), mfi_cert_cache.clone());
                 #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
-                let mut auth_factory = || mhi2q_wireless_daemon::native_api_mfi::NativeApiMfi;
+                let mut auth_factory = || wireless_daemon::native_api_mfi::NativeApiMfi;
                 #[cfg(not(target_os = "nto"))]
                 let mut auth_factory = || UnavailableAuth;
                 tunnel.poll(tunnel_listener.as_ref(), now_ms, &config, &mut auth_factory, &receiver);
                 while let Some((key, name)) = receiver.try_renamed_peer() {
-                    mhi2q_wireless_daemon::save_peer_name(&policy_path, &key, &name);
+                    wireless_daemon::save_peer_name(&policy_path, &key, &name);
                 }
                 while let Some((gen_id, frame)) = receiver.try_outgoing() {
                     let _ = tunnel.send_control(gen_id, frame, now_ms);
@@ -139,7 +139,7 @@ fn main() -> std::io::Result<()> {
         if !(config.ip_address == "127.0.0.1"
             && std::env::var("MHI2Q_PHONE_QEMU_FACTORY_FIXTURE").as_deref() == Ok("1"))
         {
-            mhi2q_wireless_daemon::verify_wireless_ap(&config)?;
+            wireless_daemon::verify_wireless_ap(&config)?;
         }
         #[cfg(target_os = "nto")]
         let (ie_active, ie_monitor) = {
@@ -170,7 +170,7 @@ fn main() -> std::io::Result<()> {
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
         let auth_factory = || MfiChip::with_shared_cache(mfi_bus.clone(), mfi_cert_cache.clone());
         #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
-        let auth_factory = || mhi2q_wireless_daemon::native_api_mfi::NativeApiMfi;
+        let auth_factory = || wireless_daemon::native_api_mfi::NativeApiMfi;
         #[cfg(target_os = "nto")]
         let result = serve_stream_with_tunnel_server(
             &mut stream,

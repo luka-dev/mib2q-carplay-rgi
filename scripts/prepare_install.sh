@@ -125,10 +125,10 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
       "$PROJECT_DIR/wireless/graft/out/btstack_graft.json" \
       "$SI_STARTUP_BIN" \
       "$SI_S2/libsi_adapter.so" \
-      "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon" \
+      "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon" \
       "$PROJECT_DIR/wireless/integration/out/dio_owner_exec.handoff.offline" \
       "$PROJECT_DIR/wireless/integration/out/wireless_runtime" \
-      "$PROJECT_DIR/wireless/integration/out/mhi2q_mdns_probe" \
+      "$PROJECT_DIR/wireless/integration/out/mdns_probe" \
       "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" \
       "$PROJECT_DIR/wireless/integration/out/carplay_startup.stock210.offline.sh" \
       "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" \
@@ -140,10 +140,10 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
   cp "$PROJECT_DIR/wireless/graft/out/btstack_graft.json" "$WSTAGE/btstack_graft.json"
   cp "$SI_STARTUP_BIN" "$WSTAGE/si_startup"
   cp "$SI_S2/libsi_adapter.so" "$WSTAGE/si_stage2/libsi_adapter.so"
-  cp "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon" "$WSTAGE/hooks/wireless-daemon"
+  cp "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon" "$WSTAGE/hooks/wireless-daemon"
   cp "$PROJECT_DIR/wireless/integration/out/dio_owner_exec.handoff.offline" "$WSTAGE/hooks/dio_owner_exec"
   cp "$PROJECT_DIR/wireless/integration/out/wireless_runtime" "$WSTAGE/hooks/wireless_runtime"
-  cp "$PROJECT_DIR/wireless/integration/out/mhi2q_mdns_probe" "$WSTAGE/hooks/mhi2q_mdns_probe"
+  cp "$PROJECT_DIR/wireless/integration/out/mdns_probe" "$WSTAGE/hooks/mdns_probe"
   cp "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" "$WSTAGE/hooks/wireless_autoconf"
   cp "$PROJECT_DIR/wireless/integration/out/carplay_startup.stock210.offline.sh" "$WSTAGE/hooks/carplay_startup.sh"
   cp "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" "$WSTAGE/hooks/wireless_si_runtime.sh"
@@ -160,7 +160,7 @@ for p in sorted(wdir.rglob('*')):
     if p.is_file() and p.name != 'manifest.json':
         files[str(p.relative_to(wdir))] = hashlib.sha256(p.read_bytes()).hexdigest()
 manifest = {
-    'profile': 'mhi2q-si-stage2-wireless-universal',
+    'profile': 'si-stage2-wireless-universal',
     'si_abi_version': 3,
     'btstack_graft_abi': 2,
     'files': files,

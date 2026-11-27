@@ -28,11 +28,11 @@ impl Clone for QnxBus {
 
 impl QnxBus {
     pub fn from_env() -> Result<Self, String> {
-        let path = std::env::var("MHI2Q_CP_MFI_PATH").unwrap_or_else(|_| "/dev/i2c8".into());
-        let address = std::env::var("MHI2Q_CP_MFI_ADDR")
+        let path = std::env::var("CP_MFI_PATH").unwrap_or_else(|_| "/dev/i2c8".into());
+        let address = std::env::var("CP_MFI_ADDR")
             .unwrap_or_else(|_| "17".into())
             .parse::<u32>()
-            .map_err(|_| "invalid MHI2Q_CP_MFI_ADDR")?;
+            .map_err(|_| "invalid CP_MFI_ADDR")?;
         if address > 0x7f {
             return Err("MFI I2C address must be 7-bit".into());
         }

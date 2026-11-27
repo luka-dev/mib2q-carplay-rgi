@@ -2,7 +2,7 @@
  * process by the IFS script; this parent calls the QNX-native spawn() twice
  * (a direct PLT call, so the interposer sees it):
  *   1) path contains "carplay_startup.sh" -> adapter must inject
- *      MHI2Q_DIO_OWNER_MODE=wireless into the child's envv;
+ *      CARPLAY_DIO_OWNER_MODE=wireless into the child's envv;
  *   2) path without the marker -> no injection (negative control).
  * The child prints CHILDENV: lines; the host runner asserts them. */
 #include <stdio.h>
@@ -31,8 +31,8 @@ static int run_child(const char *path) {
 }
 
 int main(void) {
-    printf("=== SPAWNTEST BEGIN (MHI2Q_SI_HOOK=%s) ===\n",
-           getenv("MHI2Q_SI_HOOK") ? getenv("MHI2Q_SI_HOOK") : "unset");
+    printf("=== SPAWNTEST BEGIN (CARPLAY_SI_HOOK=%s) ===\n",
+           getenv("CARPLAY_SI_HOOK") ? getenv("CARPLAY_SI_HOOK") : "unset");
     (void)run_child("/proc/boot/carplay_startup.sh_probe"); /* matched */
     (void)run_child("/proc/boot/si_spawn_env_child");        /* negative control */
     printf("=== SPAWNTEST DONE ===\n");

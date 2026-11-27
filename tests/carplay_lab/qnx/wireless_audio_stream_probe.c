@@ -114,8 +114,8 @@ int main(void)
     assert(get_free);
     uint32_t jitter[512]={0},wired[512]={0},asbd[9],bits=0;
     owned=jitter;format=UINT64_C(1)<<30;
-    setenv("MHI2Q_DIO_OWNER_MODE","wireless",1);
-    setenv("MHI2Q_CP_WIRELESS_AUDIO","1",1);
+    setenv("CARPLAY_DIO_OWNER_MODE","wireless",1);
+    setenv("CP_WIRELESS_AUDIO","1",1);
     assert(cp_advertisement_available());
     /* Construct /info using the target CFLite, including real retain/release
      * callbacks. Validate the new capability type102 before booting iOS. */
@@ -215,7 +215,7 @@ int main(void)
     assert(!RTPJitterBufferInit(jitter,48000,2,0));
     assert(!RTPJitterBufferReset(jitter));
     RTPJitterBufferFree(jitter);
-    setenv("MHI2Q_DIO_OWNER_MODE","wired",1);
+    setenv("CARPLAY_DIO_OWNER_MODE","wired",1);
     assert(!cp_wireless_audio_asbd(format,asbd,&bits));
     assert(!RTPJitterBufferInit(wired,48000,4,50));
     assert(!RTPJitterBufferRead(wired,out,sizeof(out)));

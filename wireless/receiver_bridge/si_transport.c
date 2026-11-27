@@ -48,7 +48,7 @@ static int setup_complete(void *self) {
         (void)mhi2q_now_playing_capture(manager);
 #endif
         fputs("[dio-si] external transport setup complete; awaiting native HMI configuration\n",stderr);
-#ifdef MHI2Q_SI_QEMU_HMI
+#ifdef CARPLAY_SI_QEMU_HMI
         /* Explicit HMI test peer, linked only into the disposable QNX
          * fixture. Production waits for the actual Java/DSI configuration. */
         extern void mhi2q_si_qemu_hmi_start(void *);
@@ -103,7 +103,7 @@ int mhi2q_si_transport_initialized(void *native_manager) {
 }
 int mhi2q_si_transport_install(void *native_manager) {
     struct mhi2q_si_binding b=mhi2q_si_environment();
-    const char *mode=getenv("MHI2Q_DIO_OWNER_MODE");
+    const char *mode=getenv("CARPLAY_DIO_OWNER_MODE");
     if(!b.enabled) return 0;
     if(!bound() || !mode || strcmp(mode,"wireless") || !native_manager) return -1;
 #ifdef MHI2Q_BRIDGE_SI_TRANSPORT

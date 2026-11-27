@@ -1,7 +1,7 @@
 //! Disposable QEMU probe for the QNX custom-IE install and restore path.
 #[cfg(target_os = "nto")]
 fn main() {
-    use mhi2q_wireless_daemon::wifi_ie;
+    use wireless_daemon::wifi_ie;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -11,7 +11,7 @@ fn main() {
     let bt_mac = [0, 1, 2, 3, 4, 5];
     let ap_mac = [6, 7, 8, 9, 10, 11];
     if std::env::var_os("MHI2Q_QEMU_UAPUTL_HANG").is_some() {
-        let marker = std::path::Path::new("/tmp/mhi2q_wifi_control.pending");
+        let marker = std::path::Path::new("/tmp/carplay_wifi_control.pending");
         let pending = marker.exists();
         let start = std::time::Instant::now();
         let error = wifi_ie::install_on_qnx(bt_mac, ap_mac).unwrap_err();
@@ -41,7 +41,7 @@ fn main() {
         wifi_ie::monitor_on_qnx(bt_mac, ap_mac, &monitor_active).expect("custom IE monitor");
     });
     std::thread::sleep(Duration::from_secs(12));
-    let binary = std::env::var("MHI2Q_CP_UAPUTL").expect("fake uaputl path");
+    let binary = std::env::var("CP_UAPUTL").expect("fake uaputl path");
     let text = wifi_ie::run_uaputl_command(&binary, &["--stats"]).expect("fake uaputl stats");
     eprintln!("[wifi-ie-qemu] {}", text.trim());
     assert!(text.contains("sets=2 clears=0 queries="));

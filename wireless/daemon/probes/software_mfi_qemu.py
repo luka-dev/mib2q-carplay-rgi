@@ -31,7 +31,7 @@ def prepare(work: Path, manifest: Path) -> dict:
               "libcrypto.so.2": FW_APP / "usr/lib/libcrypto.so.2"}
     source = manifest.read_text()
     # Lifecycle supervisor passes the preload only to its ordinary daemon.
-    preloads = re.findall(r"^    (?:LD_PRELOAD|MHI2Q_CP_DAEMON_PRELOAD)=\S*/libmock_mfi_qemu\.so\n",
+    preloads = re.findall(r"^    (?:LD_PRELOAD|CP_DAEMON_PRELOAD)=\S*/libmock_mfi_qemu\.so\n",
                           source, re.MULTILINE)
     if len(preloads) != 1:
         raise RuntimeError("software MFi requires a unique QEMU daemon preload")

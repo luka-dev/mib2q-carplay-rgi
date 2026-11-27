@@ -109,7 +109,7 @@ static void *volume_name(void *self,void *info){(void)self;(void)info;return NUL
 int mhi2q_si_state_install(void *client) {
     struct mhi2q_si_binding b=mhi2q_si_environment();
     if(!b.valid||!b.enabled||(uint32_t)getppid()!=b.parent||!client)return 0;
-    const char *socket_path=getenv("MHI2Q_CP_SI_STATE_SOCKET");
+    const char *socket_path=getenv("CP_SI_STATE_SOCKET");
     if(!socket_path||!*socket_path||strlen(socket_path)>=sizeof(endpoint))return 0;
     uint32_t *registration=(uint32_t *)(uintptr_t)((uint32_t *)client)[1];
     if(!registration||registration[1]>4096){fputs("[dio-si] invalid ASI registration\n",stderr);return 0;}

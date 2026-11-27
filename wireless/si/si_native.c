@@ -47,11 +47,11 @@ static void string_set(void *s, const char *v) {
     ((void (*)(void *,const char *,int,unsigned,int))(uintptr_t)h->string_set_plt)(s,v,3,0,0);
 }
 static int receiver_available(void) {
-    const char *path=getenv("MHI2Q_DIO_OWNER_LOCK");
+    const char *path=getenv("CARPLAY_DIO_OWNER_LOCK");
     if (!path || !*path)
         path=(access("/ramdisk/var/run", W_OK)==0)
-            ? "/ramdisk/var/run/.mhi2q_dio_owner.lock"
-            : "/mnt/persist/.mhi2q_dio_owner.lock";
+            ? "/ramdisk/var/run/.carplay_dio_owner.lock"
+            : "/mnt/persist/.carplay_dio_owner.lock";
     int fd=open(path,O_RDWR);
     if (fd<0) return errno==ENOENT;
     struct flock held; memset(&held,0,sizeof(held));

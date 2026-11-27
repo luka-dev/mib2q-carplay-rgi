@@ -80,7 +80,7 @@ run pf_rules.txt pfctl -sr
 run sloginfo_mmx.txt sloginfo
 run sloginfo_rcc.txt on -f rcc sloginfo
 run hooks_ls.txt ls -la /mnt/app/root/hooks /mnt/app/eso/hmi/lsd/jars /mnt/app/eso/bin/apps/smartphone_integrator /mnt/app/armle/lib/dll/deva-ctrl-qc.so
-run wireless_ls.txt ls -la /mnt/app/root/si-wireless-stage2 /mnt/app/eso/bin/apps/btstack /mnt/app/eso/bin/apps/btstack.carplay-stock /mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock /mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so /mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock /sbin/io-pkt-v6-hc /mnt/app/eso/lib/libairplay.so /mnt/app/root/rc.local /mnt/app/root/rc.local.carplay-stock /mnt/app/root/rc.local.carplay-created /mnt/system/etc/boot/boot.sh /mnt/system/etc/boot/boot.sh.carplay-stock /mnt/persist/mhi2q-carplay /mnt/persist/mhi2q-carplay/pairing
+run wireless_ls.txt ls -la /mnt/app/root/si-wireless-stage2 /mnt/app/eso/bin/apps/btstack /mnt/app/eso/bin/apps/btstack.carplay-stock /mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock /mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so /mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock /sbin/io-pkt-v6-hc /mnt/app/eso/lib/libairplay.so /mnt/app/root/rc.local /mnt/app/root/rc.local.carplay-stock /mnt/app/root/rc.local.carplay-created /mnt/system/etc/boot/boot.sh /mnt/system/etc/boot/boot.sh.carplay-stock /mnt/persist/carplay /mnt/persist/carplay/pairing /ramdisk/var/run
 run carplay_stock_ls.txt find /mnt/app /mnt/system -name '*.carplay-stock' -o -name '*.carplay-created' -o -name '*.si-wireless-*'
 run tmp_ls.txt ls -la "$SRC/"     # /tmp is a symlink to /dev/shmem: list what it points at
 run cores_ls.txt ls -la /mnt/ota/system/core
@@ -103,13 +103,21 @@ run wireless_daemon.txt pidin -p wireless-daemon arguments
     uaputl -i uap0 sys_config 2>&1 | sed -e 's/\([Pp]ass[^=]*=\).*/\1<redacted>/' -e 's/\(PSK[^=]*=\).*/\1<redacted>/' || true
 } > "$OUT/uap0_state.txt" 2>&1
 # Sanitized wireless_carplay.env (keep topology/MAC/IP/model, redact Wi-Fi passphrase)
-if [ -f /mnt/persist/mhi2q-carplay/wireless_carplay.env ]; then
-    sed -e 's/\(PASS[^=]*=\).*/\1<redacted>/' -e 's/\(PSK[^=]*=\).*/\1<redacted>/' -e 's/\(KEY[^=]*=\).*/\1<redacted>/' /mnt/persist/mhi2q-carplay/wireless_carplay.env > "$OUT/wireless_env_redacted.txt" 2>&1
-fi
+for _wdir in /mnt/persist/carplay /mnt/persist/mhi2q-carplay; do
+    if [ -f "$_wdir/wireless_carplay.env" ]; then
+        sed -e 's/\(PASS[^=]*=\).*/\1<redacted>/' -e 's/\(PSK[^=]*=\).*/\1<redacted>/' -e 's/\(KEY[^=]*=\).*/\1<redacted>/' "$_wdir/wireless_carplay.env" > "$OUT/wireless_env_redacted.txt" 2>&1
+        break
+    fi
+done
 if [ -f /tmp/uaputl.cfg ]; then
     sed -e 's/\([Pp]ass[^=]*=\).*/\1<redacted>/' -e 's/\(PSK[^=]*=\).*/\1<redacted>/' /tmp/uaputl.cfg > "$OUT/uaputl_cfg_redacted.txt" 2>&1
 fi
-[ -f /mnt/persist/mhi2q-carplay/wireless_policy.conf ] && cp /mnt/persist/mhi2q-carplay/wireless_policy.conf "$OUT/wireless_policy.conf" 2>/dev/null || true
+for _wdir in /mnt/persist/carplay /mnt/persist/mhi2q-carplay; do
+    if [ -f "$_wdir/wireless_policy.conf" ]; then
+        cp "$_wdir/wireless_policy.conf" "$OUT/wireless_policy.conf" 2>/dev/null || true
+        break
+    fi
+done
 # Binary fingerprints so we can reproduce exact firmware binaries offline
 {
     for b in /mnt/app/eso/bin/apps/btstack \

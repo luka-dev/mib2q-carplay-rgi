@@ -15,7 +15,7 @@ name = "json"
 version = "0.12.4"
 
 [[package]]
-name = "mhi2q-wireless-daemon"
+name = "wireless-daemon"
 version = "0.1.0"
 dependencies = [
  "iap2-csm",

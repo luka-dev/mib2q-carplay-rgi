@@ -3,8 +3,8 @@
  * wireless/si/test_si_stage1.py). Boundaries are hard: the output array and
  * strings live in caller-provided arenas, and overflow is an error, never a
  * truncation. */
-#ifndef MHI2Q_SI_ENVV_H
-#define MHI2Q_SI_ENVV_H
+#ifndef CARPLAY_SI_ENVV_H
+#define CARPLAY_SI_ENVV_H
 
 #include <stddef.h>
 

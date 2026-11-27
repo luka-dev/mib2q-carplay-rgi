@@ -1,5 +1,5 @@
 [package]
-name = "mhi2q-wireless-daemon"
+name = "wireless-daemon"
 version = "0.1.0"
 edition = "2024"
 

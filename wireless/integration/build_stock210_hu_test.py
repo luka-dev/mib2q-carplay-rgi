@@ -63,11 +63,11 @@ def assemble(baseline: Path | None, config: Path | None, output: Path = OUT) -> 
             untouched['/mnt/app/root/hooks/libcarplay_apac.so'] = apac
     files = {
         'bin/btstack': REPO / 'wireless/graft/out/btstack.graft.offline',
-        'bin/mhi2q-wireless-daemon': REPO / 'wireless/daemon/target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon',
+        'bin/wireless-daemon': REPO / 'wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon',
         'bin/dio_owner_exec': REPO / 'wireless/integration/out/dio_owner_exec.handoff.offline',
         'bin/wireless_dio_supervisor_bin': REPO / 'wireless/integration/out/wireless_dio_supervisor_bin.handoff.offline',
         'bin/wireless_runtime': REPO / 'wireless/integration/out/wireless_runtime',
-        'bin/mhi2q_mdns_probe': REPO / 'wireless/integration/out/mhi2q_mdns_probe',
+        'bin/mdns_probe': REPO / 'wireless/integration/out/mdns_probe',
         'lib/libcarplay_wireless_stock210.so': REPO / 'build/wireless/libcarplay_hook.so',
         'lib/libcarplay_wireless_apac.so': REPO / 'build/wireless/libcarplay_apac.so',
         'lib/libdio_receiver_bridge.so': REPO / 'wireless/receiver_bridge/out/libdio_receiver_bridge.stock210.offline.so',
@@ -82,9 +82,9 @@ def assemble(baseline: Path | None, config: Path | None, output: Path = OUT) -> 
     template = (REPO / 'wireless/integration/out/wireless_carplay.stock210.env.example').read_text()
     first_session = '''
 # First physical session: no periodic radio queries; separate wireless libraries.
-export MHI2Q_CP_IE_MONITOR_SECONDS=0
-export MHI2Q_CP_WIRELESS_HOOK=/mnt/app/root/hooks/libcarplay_wireless_stock210.so
-export MHI2Q_CP_WIRELESS_APAC=/mnt/app/root/hooks/libcarplay_wireless_apac.so
+export CP_IE_MONITOR_SECONDS=0
+export CP_WIRELESS_HOOK=/mnt/app/root/hooks/libcarplay_wireless_stock210.so
+export CP_WIRELESS_APAC=/mnt/app/root/hooks/libcarplay_wireless_apac.so
 '''
     payload['integration/wireless_carplay.env'] = (config.read_text() if config else template).encode() + first_session.encode()
     payload['baseline-status.txt'] = b'verified\n' if baseline else b'pending\n'

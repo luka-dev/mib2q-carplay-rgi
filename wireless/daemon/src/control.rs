@@ -16,7 +16,7 @@ fn receiver_profile(name: &str) -> Result<(&'static str, u32), String> {
     match name {
         "stock210" => Ok((AIRPLAY_SOURCE_VERSION, 5000)),
         "experimental280" => Ok(("280.33.8", 7000)),
-        _ => Err("MHI2Q_CP_RECEIVER must be stock210 or experimental280".into()),
+        _ => Err("CP_RECEIVER must be stock210 or experimental280".into()),
     }
 }
 
@@ -39,7 +39,7 @@ pub fn bind_receiver_identity(reply: &[u8], id: &str) -> Result<Vec<u8>, String>
     if let Some(expected) = &start.public_key
         && expected != id
     {
-        return Err("receiver pairing identifier differs from MHI2Q_CP_PAIRING_ID".into());
+        return Err("receiver pairing identifier differs from CP_PAIRING_ID".into());
     }
     start.public_key = Some(id.to_owned());
     Ok(start.encode())
@@ -81,37 +81,37 @@ impl Config {
             }
             Ok(value)
         };
-        let mac = read("MHI2Q_CP_BT_MAC")?;
+        let mac = read("CP_BT_MAC")?;
         let bt_mac = crate::wifi_ie::parse_mac(&mac)
-            .map_err(|_| "invalid MHI2Q_CP_BT_MAC".to_string())?;
-        let receiver = get("MHI2Q_CP_RECEIVER").unwrap_or_else(|| "stock210".into());
+            .map_err(|_| "invalid CP_BT_MAC".to_string())?;
+        let receiver = get("CP_RECEIVER").unwrap_or_else(|| "stock210".into());
         let (expected_version, expected_port) = receiver_profile(&receiver)?;
         let source_version =
-            get("MHI2Q_CP_SOURCE_VERSION").unwrap_or_else(|| expected_version.into());
+            get("CP_SOURCE_VERSION").unwrap_or_else(|| expected_version.into());
         if source_version != expected_version {
             return Err(format!(
-                "MHI2Q_CP_SOURCE_VERSION must match {receiver}: {expected_version}"
+                "CP_SOURCE_VERSION must match {receiver}: {expected_version}"
             ));
         }
         let config = Self {
             name: identity.name,
             manufacturer: identity.manufacturer,
-            model: read("MHI2Q_CP_MODEL")?,
-            serial: read("MHI2Q_CP_SERIAL")?,
+            model: read("CP_MODEL")?,
+            serial: read("CP_SERIAL")?,
             firmware: identity.firmware,
-            hardware: read("MHI2Q_CP_HARDWARE")?,
+            hardware: read("CP_HARDWARE")?,
             bt_mac,
-            ssid: read("MHI2Q_CP_SSID")?,
-            passphrase: read("MHI2Q_CP_PASSPHRASE")?,
-            channel: read("MHI2Q_CP_CHANNEL")?
+            ssid: read("CP_SSID")?,
+            passphrase: read("CP_PASSPHRASE")?,
+            channel: read("CP_CHANNEL")?
                 .parse()
-                .map_err(|_| "invalid MHI2Q_CP_CHANNEL".to_string())?,
-            ip_address: read("MHI2Q_CP_IP_ADDRESS")?,
-            airplay_port: read("MHI2Q_CP_AIRPLAY_PORT")?
+                .map_err(|_| "invalid CP_CHANNEL".to_string())?,
+            ip_address: read("CP_IP_ADDRESS")?,
+            airplay_port: read("CP_AIRPLAY_PORT")?
                 .parse()
-                .map_err(|_| "invalid MHI2Q_CP_AIRPLAY_PORT".to_string())?,
-            device_id: read("MHI2Q_CP_DEVICE_ID")?,
-            pairing_id: get("MHI2Q_CP_PAIRING_ID").filter(|value| !value.is_empty()),
+                .map_err(|_| "invalid CP_AIRPLAY_PORT".to_string())?,
+            device_id: read("CP_DEVICE_ID")?,
+            pairing_id: get("CP_PAIRING_ID").filter(|value| !value.is_empty()),
             source_version,
             vehicle_engine: match get("IAP2_VEHICLE_ENGINE").as_deref().unwrap_or("0") {
                 "0"|"gasoline"=>EngineType::Gas,"1"|"diesel"=>EngineType::Diesel,
@@ -121,30 +121,30 @@ impl Config {
         };
         if config.airplay_port != expected_port {
             return Err(format!(
-                "MHI2Q_CP_AIRPLAY_PORT must match {receiver}: {expected_port}"
+                "CP_AIRPLAY_PORT must match {receiver}: {expected_port}"
             ));
         }
-        if get("MHI2Q_CP_PUBLIC_KEY").is_some_and(|value| !value.is_empty()) {
-            return Err("MHI2Q_CP_PUBLIC_KEY is obsolete: use MHI2Q_CP_PAIRING_ID to pin pi, not an Ed25519 pk".into());
+        if get("CP_PUBLIC_KEY").is_some_and(|value| !value.is_empty()) {
+            return Err("CP_PUBLIC_KEY is obsolete: use CP_PAIRING_ID to pin pi, not an Ed25519 pk".into());
         }
         if let Some(id) = &config.pairing_id {
             validate_pairing_id(id)?;
         }
         if !(1..=11).contains(&config.channel) {
-            return Err("MHI2Q_CP_CHANNEL must be 1..11 for this US unit".into());
+            return Err("CP_CHANNEL must be 1..11 for this US unit".into());
         }
         if config.ssid.len() > 32 || !(8..=63).contains(&config.passphrase.len()) {
             return Err("invalid AP SSID or WPA2 passphrase length".into());
         }
         if config.airplay_port == 0 || config.airplay_port > u16::MAX as u32 {
-            return Err("invalid MHI2Q_CP_AIRPLAY_PORT".into());
+            return Err("invalid CP_AIRPLAY_PORT".into());
         }
         config
             .ip_address
             .parse::<std::net::Ipv4Addr>()
-            .map_err(|_| "invalid MHI2Q_CP_IP_ADDRESS".to_string())?;
+            .map_err(|_| "invalid CP_IP_ADDRESS".to_string())?;
         crate::wifi_ie::parse_mac(&config.device_id)
-            .map_err(|_| "invalid MHI2Q_CP_DEVICE_ID".to_string())?;
+            .map_err(|_| "invalid CP_DEVICE_ID".to_string())?;
         Ok(config)
     }
 }
@@ -636,18 +636,18 @@ mod tests {
     fn factory_identity_and_wireless_semantic_capabilities_are_used_on_wire() {
         let get = |key: &str| -> Option<String> {
             Some(match key {
-                "MHI2Q_CP_NAME" | "MHI2Q_CP_MANUFACTURER" | "MHI2Q_CP_FIRMWARE" => {
+                "CP_NAME" | "CP_MANUFACTURER" | "CP_FIRMWARE" => {
                     "obsolete override".into()
                 }
-                "MHI2Q_CP_MODEL" | "MHI2Q_CP_SERIAL" | "MHI2Q_CP_HARDWARE" => {
+                "CP_MODEL" | "CP_SERIAL" | "CP_HARDWARE" => {
                     "explicit unit value".into()
                 }
-                "MHI2Q_CP_BT_MAC" | "MHI2Q_CP_DEVICE_ID" => "02:00:00:00:00:01".into(),
-                "MHI2Q_CP_SSID" => "Wireless Test".into(),
-                "MHI2Q_CP_PASSPHRASE" => "testpassword".into(),
-                "MHI2Q_CP_CHANNEL" => "11".into(),
-                "MHI2Q_CP_IP_ADDRESS" => "127.0.0.1".into(),
-                "MHI2Q_CP_AIRPLAY_PORT" => "5000".into(),
+                "CP_BT_MAC" | "CP_DEVICE_ID" => "02:00:00:00:00:01".into(),
+                "CP_SSID" => "Wireless Test".into(),
+                "CP_PASSPHRASE" => "testpassword".into(),
+                "CP_CHANNEL" => "11".into(),
+                "CP_IP_ADDRESS" => "127.0.0.1".into(),
+                "CP_AIRPLAY_PORT" => "5000".into(),
                 _ => return None,
             })
         };

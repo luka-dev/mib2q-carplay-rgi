@@ -31,11 +31,11 @@ owned() {
     while read -r payload path mode; do
         "$1" "$payload" "$path" "$mode" || return 1
     done <<'MAP'
-bin/mhi2q-wireless-daemon /mnt/app/root/hooks/mhi2q-wireless-daemon 755
+bin/wireless-daemon /mnt/app/root/hooks/wireless-daemon 755
 bin/dio_owner_exec /mnt/app/root/hooks/dio_owner_exec 755
 bin/wireless_dio_supervisor_bin /mnt/app/root/hooks/wireless_dio_supervisor_bin 755
 bin/wireless_runtime /mnt/app/root/hooks/wireless_runtime 755
-bin/mhi2q_mdns_probe /mnt/app/root/hooks/mhi2q_mdns_probe 755
+bin/mdns_probe /mnt/app/root/hooks/mdns_probe 755
 lib/libdio_receiver_bridge.so /mnt/app/root/hooks/libdio_receiver_bridge.so 755
 lib/libcarplay_wireless_stock210.so /mnt/app/root/hooks/libcarplay_wireless_stock210.so 755
 lib/libcarplay_wireless_apac.so /mnt/app/root/hooks/libcarplay_wireless_apac.so 755
@@ -76,20 +76,20 @@ check_config() {
     (
         set -a
         . "$STAGE/integration/wireless_carplay.env"
-        [ "${MHI2Q_CP_RECEIVER:-}" = stock210 ] &&
-        [ "${MHI2Q_CP_SOURCE_VERSION:-}" = 210.81 ] &&
-        [ "${MHI2Q_CP_AIRPLAY_PORT:-}" = 5000 ] &&
-        [ "${MHI2Q_CP_IE_MONITOR_SECONDS:-}" = 0 ] &&
-        [ "${MHI2Q_REQUIRE_BRIDGE_QUIESCE:-}" = 1 ] &&
-        [ "${MHI2Q_CP_WIRELESS_HOOK:-}" = /mnt/app/root/hooks/libcarplay_wireless_stock210.so ] &&
-        [ "${MHI2Q_CP_WIRELESS_APAC:-}" = /mnt/app/root/hooks/libcarplay_wireless_apac.so ] &&
-        [ "${MHI2Q_CP_PAIRING_DIR:-}" = /mnt/persist/mhi2q-carplay/pairing ] &&
-        [ "${OWNER_FILE:-}" = /mnt/persist/.mhi2q_dio_generation ] || exit 1
-        "$STAGE/bin/mhi2q-wireless-daemon" --check-config
+        [ "${CP_RECEIVER:-}" = stock210 ] &&
+        [ "${CP_SOURCE_VERSION:-}" = 210.81 ] &&
+        [ "${CP_AIRPLAY_PORT:-}" = 5000 ] &&
+        [ "${CP_IE_MONITOR_SECONDS:-}" = 0 ] &&
+        [ "${CARPLAY_REQUIRE_BRIDGE_QUIESCE:-}" = 1 ] &&
+        [ "${CP_WIRELESS_HOOK:-}" = /mnt/app/root/hooks/libcarplay_wireless_stock210.so ] &&
+        [ "${CP_WIRELESS_APAC:-}" = /mnt/app/root/hooks/libcarplay_wireless_apac.so ] &&
+        [ "${CP_PAIRING_DIR:-}" = /mnt/persist/carplay/pairing ] &&
+        [ "${OWNER_FILE:-}" = /mnt/persist/.carplay_dio_generation ] || exit 1
+        "$STAGE/bin/wireless-daemon" --check-config
     ) || { fail 'invalid or incomplete first-session configuration'; return 1; }
 }
 check_pending() {
-    [ ! -e "$(dest /tmp/mhi2q_wifi_control.pending)" ] || { fail 'radio control pending; verify HU recovery'; return 1; }
+    [ ! -e "$(dest /tmp/carplay_wifi_control.pending)" ] || { fail 'radio control pending; verify HU recovery'; return 1; }
 }
 backup_one() {
     path=$(dest "$2")
@@ -181,9 +181,9 @@ check_pending
 check_untouched
 replaced check_original
 owned check_owned
-MHI2Q_DIO_OWNER_LOCK=$(dest /mnt/persist/.mhi2q_dio_owner.lock)
-MHI2Q_DIO_WIRED_PRIORITY_LOCK=$(dest /mnt/persist/.mhi2q_dio_wired_priority.lock)
-export MHI2Q_DIO_OWNER_LOCK MHI2Q_DIO_WIRED_PRIORITY_LOCK
+CARPLAY_DIO_OWNER_LOCK=$(dest /mnt/persist/.carplay_dio_owner.lock)
+CARPLAY_DIO_WIRED_PRIORITY_LOCK=$(dest /mnt/persist/.carplay_dio_wired_priority.lock)
+export CARPLAY_DIO_OWNER_LOCK CARPLAY_DIO_WIRED_PRIORITY_LOCK
 "$STAGE/bin/dio_owner_exec" --check-locks
 prepare_writable
 if ! replaced backup_one; then

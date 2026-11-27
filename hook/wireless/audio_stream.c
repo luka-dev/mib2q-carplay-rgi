@@ -59,7 +59,7 @@ static uint64_t now_ns(void)
 { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000000000u+t.tv_nsec; }
 int cp_wireless_audio_enabled(void)
 {
-    return cp_media_enabled() && cp_wireless_feature_enabled("MHI2Q_CP_WIRELESS_AUDIO");
+    return cp_media_enabled() && cp_wireless_feature_enabled("CP_WIRELESS_AUDIO");
 }
 int cp_wireless_audio_asbd(uint64_t format,uint32_t *asbd,uint32_t *bits)
 {

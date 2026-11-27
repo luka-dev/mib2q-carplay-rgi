@@ -49,19 +49,19 @@ def main():
                         "-o", str(binary), str(SOURCE)], check=True)
         script = root / "fake_dio.sh"
         script.write_text("""#!/bin/sh
-echo "$MHI2Q_DIO_OWNER_MODE start $$" >> "$EVENTS"
-echo "$MHI2Q_DIO_OWNER_MODE preload $LD_PRELOAD apac ${AUDIO_SPATIAL_CODEC_LIB:-}" >> "$EVENTS"
+echo "$CARPLAY_DIO_OWNER_MODE start $$" >> "$EVENTS"
+echo "$CARPLAY_DIO_OWNER_MODE preload $LD_PRELOAD apac ${AUDIO_SPATIAL_CODEC_LIB:-}" >> "$EVENTS"
 if [ "${IGNORE_TERM:-0}" = 1 ]; then
     trap '' TERM
 else
-    trap 'echo "$MHI2Q_DIO_OWNER_MODE stop $$" >> "$EVENTS"; exit 0' TERM
+    trap 'echo "$CARPLAY_DIO_OWNER_MODE stop $$" >> "$EVENTS"; exit 0' TERM
 fi
 while :; do sleep 1; done
 """)
         script.chmod(0o755)
         events = root / "events"
-        env = dict(os.environ, MHI2Q_DIO_OWNER_LOCK=str(root / "owner.lock"),
-                   MHI2Q_DIO_WIRED_PRIORITY_LOCK=str(root / "priority.lock"),
+        env = dict(os.environ, CARPLAY_DIO_OWNER_LOCK=str(root / "owner.lock"),
+                   CARPLAY_DIO_WIRED_PRIORITY_LOCK=str(root / "priority.lock"),
                    EVENTS=str(events))
 
         def lines():
@@ -115,20 +115,20 @@ while :; do sleep 1; done
                          "libcarplay_wireless_apac.so"):
             (hooks / filename).touch()
         monitor = hooks / "carplay_monitor.sh"
-        monitor.write_text("#!/bin/sh\necho \"monitor $MHI2Q_DIO_OWNER_MODE $$\" >> \"$EVENTS\"\n")
+        monitor.write_text("#!/bin/sh\necho \"monitor $CARPLAY_DIO_OWNER_MODE $$\" >> \"$EVENTS\"\n")
         monitor.chmod(0o755)
         (hooks / "wireless_carplay.env").write_text("# explicit fixture configuration\n")
         integration_env = env | {"H": str(hooks), "DIODIR": str(apps),
                                  "WLOG": str(root / "wrapper.log"),
                                  "OWNER_FILE": str(root / "generation"),
-                                 "MHI2Q_CP_WIRELESS_HOOK": str(hooks / 'libcarplay_wireless_stock210.so'),
-                                 "MHI2Q_CP_WIRELESS_APAC": str(hooks / 'libcarplay_wireless_apac.so')}
+                                 "CP_WIRELESS_HOOK": str(hooks / 'libcarplay_wireless_stock210.so'),
+                                 "CP_WIRELESS_APAC": str(hooks / 'libcarplay_wireless_apac.so')}
         listener = socket.socket()
         cleanup.callback(listener.close)
         listener.bind(('127.0.0.1', 0))
         listener.listen(1)
         listener.settimeout(8)
-        integration_env['MHI2Q_OWNER_BRIDGE_PORT'] = str(listener.getsockname()[1])
+        integration_env['CARPLAY_OWNER_BRIDGE_PORT'] = str(listener.getsockname()[1])
         requests = []
 
         def quiesce():
@@ -154,7 +154,7 @@ while :; do sleep 1; done
         wireless = subprocess.Popen([str(hooks / "dio_owner_exec"), "wireless",
                                      str(hooks / "carplay_startup.sh")],
                                     env=integration_env | {
-                                        "MHI2Q_DIO_PUBLISH_OWNER": "1",
+                                        "CARPLAY_DIO_PUBLISH_OWNER": "1",
                                         "PATH": str(path_tools),
                                     }, stderr=subprocess.PIPE)
         cleanup.callback(stop, wireless)
@@ -181,8 +181,8 @@ while :; do sleep 1; done
         assert wireless.wait(timeout=3) == 0
         stop(wired)
         si_wireless=subprocess.Popen([str(hooks / "carplay_startup.sh")],
-            env=integration_env|{"MHI2Q_DIO_OWNER_MODE":"wireless","MHI2Q_CP_SI_EPOCH":"1234",
-                                 "MHI2Q_CP_SI_SESSION":"7","MHI2Q_CP_SI_LINK":"3"},
+            env=integration_env|{"CARPLAY_DIO_OWNER_MODE":"wireless","CP_SI_EPOCH":"1234",
+                                 "CP_SI_SESSION":"7","CP_SI_LINK":"3"},
             stderr=subprocess.PIPE)
         cleanup.callback(stop,si_wireless)
         wait_for(lambda: f"wireless start {si_wireless.pid}" in lines())

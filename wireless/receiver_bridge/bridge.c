@@ -617,14 +617,14 @@ static uint8_t bridge_wired_drain(void)
 {
 #ifdef MHI2Q_BRIDGE_PROPERTY_HANDOFF
 #ifndef MHI2Q_BRIDGE_QEMU_UNGUARDED_DRAIN
-    const char *lock_path = getenv("MHI2Q_DIO_WIRED_PRIORITY_LOCK");
+    const char *lock_path = getenv("CARPLAY_DIO_WIRED_PRIORITY_LOCK");
     struct flock lock;
     int lock_fd;
     int held;
     if (!lock_path || !*lock_path)
         lock_path = (access("/ramdisk/var/run", W_OK) == 0)
-            ? "/ramdisk/var/run/.mhi2q_dio_wired_priority.lock"
-            : "/mnt/persist/.mhi2q_dio_wired_priority.lock";
+            ? "/ramdisk/var/run/.carplay_dio_wired_priority.lock"
+            : "/mnt/persist/.carplay_dio_wired_priority.lock";
     lock_fd = open(lock_path, O_RDWR);
     if (lock_fd < 0)
         return MHI2Q_RBR_NOT_READY;

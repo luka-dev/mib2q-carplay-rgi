@@ -16,7 +16,7 @@ import time
 from qemu_wifi_ie import AUDI, DAEMON, IMAGE, OUT, QEMU, SDP, SYS, TOOLS, docker
 
 
-DAEMON_BIN = DAEMON / "target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon"
+DAEMON_BIN = DAEMON / "target/armv7-unknown-nto-qnx650/release/wireless-daemon"
 FW_APP = AUDI / ("Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/"
                  "advanced/MU1316-appimg/armle")
 
@@ -73,7 +73,7 @@ def main() -> None:
          "-v", f"{AUDI}:/src", "-w", "/src/Patches/mhi2-carplay", IMAGE,
          "/opt/rust/qnx-cargo", "build", "-q", "--manifest-path",
          f"/src/{DAEMON.relative_to(AUDI)}/Cargo.toml",
-         "--bin", "mhi2q-wireless-daemon"],
+         "--bin", "wireless-daemon"],
         check=True, capture_output=True, text=True)
     if options.phone_probe:
         subprocess.run(
@@ -102,7 +102,7 @@ def main() -> None:
             "libm.so.2": SYS / "lib/libm.so.2",
             "libsocket.so.3": SYS / "lib/libsocket.so.3",
             "libz.so.2": SYS / "usr/lib/libz.so.2",
-            "mhi2q-wireless-daemon": DAEMON_BIN,
+            "wireless-daemon": DAEMON_BIN,
             "dio_manager.json": DAEMON / "probes/dio_manager.fixture.json",
         }
         if options.phone_probe:
@@ -147,29 +147,29 @@ def main() -> None:
     procmgr_symlink /dev/random /dev/urandom
     CACHE_NOP=1 /proc/boot/io-pkt-v4-hc
     /proc/boot/ifconfig lo0 alias 127.0.0.1
-    /proc/boot/cp -p /proc/boot/fake_uaputl /proc/boot/mhi2q-wireless-daemon /dev/shmem
+    /proc/boot/cp -p /proc/boot/fake_uaputl /proc/boot/wireless-daemon /dev/shmem
     PATH=/proc/boot:/dev/shmem
     LD_LIBRARY_PATH=/proc/boot
-    MHI2Q_CP_IE_INDEX=2
-    MHI2Q_CP_UAPUTL=/dev/shmem/fake_uaputl
-    MHI2Q_CP_BT_MAC=00:01:02:03:04:05
+    CP_IE_INDEX=2
+    CP_UAPUTL=/dev/shmem/fake_uaputl
+    CP_BT_MAC=00:01:02:03:04:05
     IPL_CONFIG_DIR_DIO_MANAGER=/proc/boot
     MHI2Q_PHONE_QEMU_FACTORY_FIXTURE=1
-    MHI2Q_CP_MODEL=MHI2Q
-    MHI2Q_CP_SERIAL=QEMU
-    MHI2Q_CP_HARDWARE=MHI2Q
-    MHI2Q_CP_SSID=QemuCarPlay
-    MHI2Q_CP_PASSPHRASE=testpassword
-    MHI2Q_CP_CHANNEL=11
-    MHI2Q_CP_IP_ADDRESS=127.0.0.1
-    MHI2Q_CP_AIRPLAY_PORT=5000
-    MHI2Q_CP_DEVICE_ID=02:00:00:00:00:01
-    MHI2Q_CP_RECEIVER=stock210
-    MHI2Q_CP_SOURCE_VERSION=210.81
+    CP_MODEL=MHI2Q
+    CP_SERIAL=QEMU
+    CP_HARDWARE=MHI2Q
+    CP_SSID=QemuCarPlay
+    CP_PASSPHRASE=testpassword
+    CP_CHANNEL=11
+    CP_IP_ADDRESS=127.0.0.1
+    CP_AIRPLAY_PORT=5000
+    CP_DEVICE_ID=02:00:00:00:00:01
+    CP_RECEIVER=stock210
+    CP_SOURCE_VERSION=210.81
     MHI2Q_PHONE_QEMU_SOURCE_VERSION=210.81
-    /dev/shmem/mhi2q-wireless-daemon --check-config
+    /dev/shmem/wireless-daemon --check-config
     display_msg "=== daemon config check returned ==="
-    /proc/boot/mhi2q-wireless-daemon &
+    /proc/boot/wireless-daemon &
     /proc/boot/bridge_client
     display_msg "=== daemon bridge probe returned ==="
 }
@@ -192,7 +192,7 @@ def main() -> None:
 /proc/boot/ifconfig=/work/ifconfig
 /proc/boot/fake_uaputl=/work/fake_uaputl
 /proc/boot/bridge_client=/work/bridge_client
-/proc/boot/mhi2q-wireless-daemon=/work/mhi2q-wireless-daemon
+/proc/boot/wireless-daemon=/work/wireless-daemon
 /proc/boot/dio_manager.json=/work/dio_manager.json
 """
         if options.phone_probe:
@@ -205,15 +205,15 @@ def main() -> None:
             mfi_fail_first = ("    MHI2Q_MFI_QEMU_FAIL_FIRST=1\n"
                               if options.mfi_timeout_recovery_qemu else "")
             manifest = manifest.replace(
-                "    /proc/boot/mhi2q-wireless-daemon &\n"
+                "    /proc/boot/wireless-daemon &\n"
                 "    /proc/boot/bridge_client\n",
-                "    MHI2Q_CP_MFI_PATH=/dev/shmem/qemu_mfi\n"
+                "    CP_MFI_PATH=/dev/shmem/qemu_mfi\n"
                 f"{control_probe}"
                 f"{mfi_retry}"
                 f"{mfi_fail_first}"
                 + ("    MHI2Q_MFI_QEMU_TAMPER=1\n" if options.software_mfi_tamper_qemu else "") +
                 "    LD_PRELOAD=/proc/boot/libmock_mfi_qemu.so\n"
-                "    /proc/boot/mhi2q-wireless-daemon &\n"
+                "    /proc/boot/wireless-daemon &\n"
                 "    LD_PRELOAD=\n"
                 f"{reject_once}"
                 "    /proc/boot/phone-qemu-probe\n",
@@ -231,7 +231,7 @@ def main() -> None:
                 (work / "recovery-entropy").write_bytes(os.urandom(32))
                 manifest=manifest.replace("    MHI2Q_PHONE_QEMU_CONTROL=1\n",
                     "    MHI2Q_PHONE_QEMU_CONTROL=1\n    MHI2Q_PHONE_QEMU_RECOVERY=1\n"
-                    "    MHI2Q_CP_SI_CONTROL=/dev/shmem/recovery-si.sock\n"
+                    "    CP_SI_CONTROL=/dev/shmem/recovery-si.sock\n"
                     "    /proc/boot/sleep 2\n")
                 manifest=manifest.replace("/proc/boot/random -t\n","/proc/boot/random -t -p\n")
                 manifest=manifest.replace("procmgr_symlink /dev/random /dev/urandom",
@@ -272,9 +272,9 @@ def main() -> None:
                 1,
             )
             manifest = manifest.replace(
-                "    MHI2Q_CP_IE_INDEX=2\n",
+                "    CP_IE_INDEX=2\n",
                 "    MHI2Q_QEMU_NO_AP_RESET=1\n"
-                "    MHI2Q_CP_IE_INDEX=2\n",
+                "    CP_IE_INDEX=2\n",
                 1,
             )
         (work / "daemon_bridge.build").write_text(manifest)
@@ -323,7 +323,7 @@ def main() -> None:
         markers = ["=== daemon config check returned ===",
                    "[bridge] listening on 127.0.0.1:57342",
                    "=== daemon bridge probe returned ==="]
-        if not re.search(r"Process \d+ \(mhi2q-wireless-daemon\) exited status=0\.", output):
+        if not re.search(r"Process \d+ \(wireless-daemon\) exited status=0\.", output):
             markers.append("QNX daemon --check-config exited status=0")
         if options.openssl_check:
             expected = sha256((work / "sha_probe.txt").read_bytes()).hexdigest()

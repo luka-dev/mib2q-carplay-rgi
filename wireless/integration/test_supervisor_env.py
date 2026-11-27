@@ -10,7 +10,7 @@ def main():
     script = Path(__file__).with_name('wireless_dio_supervisor.sh')
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
-        (home / 'wireless_carplay.env').write_text('export MHI2Q_CP_RECEIVER=stock210\n')
+        (home / 'wireless_carplay.env').write_text('export CP_RECEIVER=stock210\n')
         native = home / 'wireless_dio_supervisor_bin'
         native.write_text('#!/bin/sh\nprintf "%s\\n" "$IPL_CONFIG_DIR" "$IPL_CONFIG_DIR_DIO_MANAGER" "$LD_LIBRARY_PATH"\n')
         native.chmod(0o755)
@@ -18,7 +18,7 @@ def main():
         runtime.write_text('#!/bin/sh\nexec "$1"\n')
         runtime.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if k not in
-               ('IPL_CONFIG_DIR', 'IPL_CONFIG_DIR_DIO_MANAGER', 'LD_LIBRARY_PATH', 'MHI2Q_CP_CONFIG')}
+               ('IPL_CONFIG_DIR', 'IPL_CONFIG_DIR_DIO_MANAGER', 'LD_LIBRARY_PATH', 'CP_CONFIG')}
         env.update(H=str(home), IPL_CONFIG_DIR=str(home))
         failed = subprocess.run(['sh', str(script)], env=env, text=True, capture_output=True)
         assert failed.returncode == 78 and 'configuration unavailable' in failed.stderr

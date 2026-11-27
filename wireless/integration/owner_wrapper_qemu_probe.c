@@ -100,7 +100,7 @@ static void pause_short(void)
     nanosleep(&delay, 0);
 }
 
-#ifdef MHI2Q_OWNER_ACTIVE_SUPERVISOR_QEMU
+#ifdef CARPLAY_OWNER_ACTIVE_SUPERVISOR_QEMU
 static void log_retry_paths(const char *stage)
 {
     const char *paths[] = {
@@ -139,7 +139,7 @@ static int bridge_ready(void)
     return ready;
 }
 
-#ifdef MHI2Q_OWNER_ACTIVE_SUPERVISOR_QEMU
+#ifdef CARPLAY_OWNER_ACTIVE_SUPERVISOR_QEMU
 static int bridge_start_new_generation(void)
 {
     unsigned char request[16] = {
@@ -213,16 +213,16 @@ int main(void)
         pause_short();
     if (copy_file("/proc/boot/dio_owner_exec", "dio_owner_exec", 0755) ||
         copy_file("/proc/boot/carplay_startup_source", "carplay_startup.sh", 0755) ||
-#ifdef MHI2Q_OWNER_ACTIVE_SUPERVISOR_QEMU
+#ifdef CARPLAY_OWNER_ACTIVE_SUPERVISOR_QEMU
         copy_file("/proc/boot/sh", "sh", 0755) ||
         copy_file("/proc/boot/dio_manager", "dio_manager", 0755) ||
 #endif
         copy_file("/proc/boot/monitor_stub", "carplay_monitor.sh", 0755) ||
         copy_file("/proc/boot/libcarplay_hook.so", "libcarplay_hook.so", 0644) ||
         copy_file("/proc/boot/libdio_receiver_bridge.so", "libdio_receiver_bridge.so", 0644)
-#if defined(MHI2Q_OWNER_SUPERVISOR_QEMU) || defined(MHI2Q_OWNER_ACTIVE_SUPERVISOR_QEMU)
+#if defined(CARPLAY_OWNER_SUPERVISOR_QEMU) || defined(CARPLAY_OWNER_ACTIVE_SUPERVISOR_QEMU)
         || copy_file("/proc/boot/wireless_dio_supervisor", "wireless_dio_supervisor", 0755)
-        || copy_file("/proc/boot/mhi2q-wireless-daemon", "mhi2q-wireless-daemon", 0755)
+        || copy_file("/proc/boot/wireless-daemon", "wireless-daemon", 0755)
 #endif
         ) {
         printf("[owner-wrapper-qemu] staging failed errno=%d\n", errno);
@@ -235,27 +235,27 @@ int main(void)
     }
     close(dependency);
     setenv("H", "/mnt/owner", 1);
-#ifdef MHI2Q_OWNER_ACTIVE_SUPERVISOR_QEMU
+#ifdef CARPLAY_OWNER_ACTIVE_SUPERVISOR_QEMU
     setenv("DIODIR", "/mnt/owner", 1);
 #else
     setenv("DIODIR", "/proc/boot", 1);
 #endif
     setenv("WLOG", "/mnt/owner/wrapper.log", 1);
     setenv("OWNER_FILE", "/mnt/owner/generation", 1);
-    setenv("MHI2Q_DIO_OWNER_LOCK", "/mnt/owner/owner.lock", 1);
-    setenv("MHI2Q_DIO_WIRED_PRIORITY_LOCK", "/mnt/owner/priority.lock", 1);
-    setenv("MHI2Q_DIO_PUBLISH_OWNER", "1", 1);
-#ifdef MHI2Q_OWNER_ACTIVE_WIRED_QEMU
+    setenv("CARPLAY_DIO_OWNER_LOCK", "/mnt/owner/owner.lock", 1);
+    setenv("CARPLAY_DIO_WIRED_PRIORITY_LOCK", "/mnt/owner/priority.lock", 1);
+    setenv("CARPLAY_DIO_PUBLISH_OWNER", "1", 1);
+#ifdef CARPLAY_OWNER_ACTIVE_WIRED_QEMU
     setenv("FAKEOMX_ASYNC_FILL", "1", 1);
 #endif
-#ifdef MHI2Q_OWNER_ACTIVE_SUPERVISOR_QEMU
-    setenv("MHI2Q_OWNER_RETRY_MS", "300", 1);
-    setenv("MHI2Q_OWNER_READY_MS", "8000", 1);
+#ifdef CARPLAY_OWNER_ACTIVE_SUPERVISOR_QEMU
+    setenv("CARPLAY_OWNER_RETRY_MS", "300", 1);
+    setenv("CARPLAY_OWNER_READY_MS", "8000", 1);
     log_retry_paths("initial");
 #endif
     pid_t child = fork();
     if (child == 0) {
-#if defined(MHI2Q_OWNER_SUPERVISOR_QEMU) || defined(MHI2Q_OWNER_ACTIVE_SUPERVISOR_QEMU)
+#if defined(CARPLAY_OWNER_SUPERVISOR_QEMU) || defined(CARPLAY_OWNER_ACTIVE_SUPERVISOR_QEMU)
         char *const args[] = { "/mnt/owner/wireless_dio_supervisor", 0 };
 #else
         char *const args[] = { "/mnt/owner/dio_owner_exec", "wireless",
@@ -274,7 +274,7 @@ int main(void)
             return 4;
         }
         if (access("/dev/eso/dio_manager", F_OK) == 0 && bridge_ready() &&
-#if defined(MHI2Q_OWNER_SUPERVISOR_QEMU) || defined(MHI2Q_OWNER_ACTIVE_SUPERVISOR_QEMU)
+#if defined(CARPLAY_OWNER_SUPERVISOR_QEMU) || defined(CARPLAY_OWNER_ACTIVE_SUPERVISOR_QEMU)
             owner_pid() > 0 && generation_pid() == owner_pid()) {
 #else
             owner_pid() == child && generation_pid() == child) {
@@ -311,7 +311,7 @@ int main(void)
     printf("[owner-wrapper-qemu] exact wrapper stock dio pid=%ld lock=1 bridge=1\n",
            (long)owner_pid());
     fflush(stdout);
-#ifdef MHI2Q_OWNER_ACTIVE_SUPERVISOR_QEMU
+#ifdef CARPLAY_OWNER_ACTIVE_SUPERVISOR_QEMU
     pid_t first_owner = owner_pid();
     int release_seen = 0;
     for (int tick = 0; tick < 500; ++tick) {
@@ -361,7 +361,7 @@ int main(void)
     kill(child, SIGTERM);
     waitpid(child, 0, 0);
     return 9;
-#elif defined(MHI2Q_OWNER_SUPERVISOR_QEMU)
+#elif defined(CARPLAY_OWNER_SUPERVISOR_QEMU)
     int phone_done = 0;
     for (int tick = 0; tick < 1100; ++tick) {
         if (access("/dev/shmem/phone_done", F_OK) == 0) {
@@ -373,7 +373,7 @@ int main(void)
     printf("[owner-supervisor-qemu] phone done=%d\n", phone_done);
     fflush(stdout);
 #endif
-#ifdef MHI2Q_OWNER_ACTIVE_WIRED_QEMU
+#ifdef CARPLAY_OWNER_ACTIVE_WIRED_QEMU
     for (int tick = 0; tick < 300; ++tick) {
         int status = 0;
         if (waitpid(child, &status, WNOHANG) == child) {
@@ -392,7 +392,7 @@ int main(void)
 #else
     kill(child, SIGTERM);
     waitpid(child, 0, 0);
-#ifdef MHI2Q_OWNER_SUPERVISOR_QEMU
+#ifdef CARPLAY_OWNER_SUPERVISOR_QEMU
     struct { unsigned queries, sets, clears, present; char hex[514]; } ie = {0};
     int state = open("/dev/shmem/wifi_ie_probe_state", O_RDONLY);
     if (state >= 0) {

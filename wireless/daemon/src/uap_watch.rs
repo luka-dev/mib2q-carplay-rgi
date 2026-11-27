@@ -115,7 +115,7 @@ pub fn verify_wireless_ap(config: &crate::control::Config) -> std::io::Result<()
     use std::ffi::CStr;
     use std::io::{Error, ErrorKind};
 
-    let bt = std::fs::read_to_string("/tmp/mhi2q_carplay_bdaddr")?;
+    let bt = std::fs::read_to_string("/tmp/carplay_bdaddr")?;
     let bt = crate::wifi_ie::parse_mac(bt.trim_end()).map_err(Error::other)?;
     let device_id = crate::wifi_ie::parse_mac(&config.device_id).map_err(Error::other)?;
     // Marvell SD8787 combo Wi-Fi/BT shares the same MAC for uap0 and HCI Read_BD_ADDR
@@ -224,7 +224,7 @@ pub struct UapWatcher {
 
 impl UapWatcher {
     pub fn from_env() -> Self {
-        let lease_paths = match std::env::var("MHI2Q_CP_DHCP_LEASES") {
+        let lease_paths = match std::env::var("CP_DHCP_LEASES") {
             Ok(p) if !p.is_empty() => vec![PathBuf::from(p)],
             _ => DEFAULT_LEASE_PATHS.iter().map(PathBuf::from).collect(),
         };

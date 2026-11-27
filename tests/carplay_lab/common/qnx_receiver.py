@@ -78,21 +78,21 @@ def network_manifest(source: str, pairing: bool = False, media: bool = False, so
         if source.count(preload) != 1:
             raise ValueError("expected one stock receiver preload")
         source = source.replace(preload,
-            "    MHI2Q_DIO_OWNER_MODE=wireless\n"
-            "    MHI2Q_CP_WIRELESS_PAIRING=1\n"
-            + ("    MHI2Q_CP_WIRELESS_MEDIA=1\n" if media else "    MHI2Q_CP_WIRELESS_MEDIA=0\n") +
-            "    MHI2Q_CP_PAIRING_DIR=/mnt/pairing/store\n"
+            "    CARPLAY_DIO_OWNER_MODE=wireless\n"
+            "    CP_WIRELESS_PAIRING=1\n"
+            + ("    CP_WIRELESS_MEDIA=1\n" if media else "    CP_WIRELESS_MEDIA=0\n") +
+            "    CP_PAIRING_DIR=/mnt/pairing/store\n"
             "    LD_PRELOAD=/proc/boot/libcarplay_hook.so:/proc/boot/libdio_capture_probe.so:/proc/boot/libdioprobe.so\n")
         if legacy_altscreen:
             # This is a separate legacy MFi-SAP session. Never enable the AES
             # stream-111 receiver on paired ChaCha media or remove its guard.
-            source = source.replace("    MHI2Q_DIO_OWNER_MODE=wireless\n", "    MHI2Q_DIO_OWNER_MODE=wired\n")
-            source = source.replace("    MHI2Q_CP_WIRELESS_PAIRING=1\n", "    MHI2Q_CP_WIRELESS_PAIRING=0\n")
-            source = source.replace("    MHI2Q_CP_WIRELESS_MEDIA=1\n", "    MHI2Q_CP_WIRELESS_MEDIA=0\n"
+            source = source.replace("    CARPLAY_DIO_OWNER_MODE=wireless\n", "    CARPLAY_DIO_OWNER_MODE=wired\n")
+            source = source.replace("    CP_WIRELESS_PAIRING=1\n", "    CP_WIRELESS_PAIRING=0\n")
+            source = source.replace("    CP_WIRELESS_MEDIA=1\n", "    CP_WIRELESS_MEDIA=0\n"
                 "    ALTSCREEN_HANDLE_ALT=1\n    ALTSCREEN_ADVERT_DISPLAYS=1\n")
         if paired_altscreen:
-            source = source.replace("    MHI2Q_CP_WIRELESS_MEDIA=1\n", "    MHI2Q_CP_WIRELESS_MEDIA=1\n"
-                "    MHI2Q_CP_WIRELESS_ALT_QEMU=1\n    ALTSCREEN_HANDLE_ALT=1\n    ALTSCREEN_ADVERT_DISPLAYS=1\n")
+            source = source.replace("    CP_WIRELESS_MEDIA=1\n", "    CP_WIRELESS_MEDIA=1\n"
+                "    CP_WIRELESS_ALT_QEMU=1\n    ALTSCREEN_HANDLE_ALT=1\n    ALTSCREEN_ADVERT_DISPLAYS=1\n")
         source = source.replace("    reopen /dev/ser1\n", "    reopen /dev/ser1\n"
             "    CACHE_NOP=1 /proc/boot/devb-ram ram capacity=8192 blk cache=256k\n"
             "    waitfor /dev/hd0t77 8\n"
@@ -110,9 +110,9 @@ def network_manifest(source: str, pairing: bool = False, media: bool = False, so
         source = source.replace("LD_PRELOAD=/proc/boot/libcarplay_hook.so:/proc/boot/libdio_capture_probe.so:",
             "LD_PRELOAD=/proc/boot/libdio_capture_probe.so:/proc/boot/libcarplay_hook.so:")
     if capture_only_altscreen:
-        source = source.replace("    MHI2Q_CP_WIRELESS_ALT_QEMU=1\n", "    MHI2Q_CP_WIRELESS_ALT_QEMU=1\n    MHI2Q_CP_QEMU_CAPTURE_ONLY=1\n")
+        source = source.replace("    CP_WIRELESS_ALT_QEMU=1\n", "    CP_WIRELESS_ALT_QEMU=1\n    CP_QEMU_CAPTURE_ONLY=1\n")
     if pacing_only:
-        source = source.replace("    MHI2Q_DIO_OWNER_MODE=", "    PROBE_LOG=/dev/null\n    PROBE_IO_CAP=1\n    MHI2Q_DIO_OWNER_MODE=", 1)
+        source = source.replace("    CARPLAY_DIO_OWNER_MODE=", "    PROBE_LOG=/dev/null\n    PROBE_IO_CAP=1\n    CARPLAY_DIO_OWNER_MODE=", 1)
     if legacy_altscreen or paired_altscreen:
         source = source.replace("    reopen /dev/ser1\n", "    reopen /dev/ser1\n"
             "    procmgr_symlink /dev/ser1 /dev/shmem/carplay_hook.log\n"

@@ -10,7 +10,7 @@
 uint32_t si_fixture_vtable[27];
 int mhi2q_si_transport_install(void *);
 int main(void) {
-    const char *keys[]={"MHI2Q_CP_SI_EPOCH","MHI2Q_CP_SI_SESSION","MHI2Q_CP_SI_LINK","MHI2Q_CP_SI_PARENT_PID","MHI2Q_DIO_OWNER_MODE"};
+    const char *keys[]={"CP_SI_EPOCH","CP_SI_SESSION","CP_SI_LINK","CP_SI_PARENT_PID","CARPLAY_DIO_OWNER_MODE"};
     for(unsigned i=0;i<5;++i)unsetenv(keys[i]);
     assert(mhi2q_si_transport_install((void *)0x300000)==0);
     setenv(keys[0],"1",1);

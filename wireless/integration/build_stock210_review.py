@@ -29,7 +29,7 @@ def main():
     run('docker','run','--rm','--platform=linux/amd64','-v',f'{AUDI}:/src',
         '-w','/src/Patches/mhi2-carplay',os.environ.get('QNX_RUST_IMAGE','qnx65-armv7-toolchain:8.5-rust'),
         '/opt/rust/qnx-cargo','build','-q','--manifest-path','wireless/daemon/Cargo.toml',
-        '--bin','mhi2q-wireless-daemon')
+        '--bin','wireless-daemon')
     files={
         'hooks/libcarplay_hook.so':'build/wireless/libcarplay_hook.so',
         'hooks/libcarplay_apac.so':'build/wireless/libcarplay_apac.so',
@@ -37,10 +37,10 @@ def main():
         'hooks/dio_owner_exec':'wireless/integration/out/dio_owner_exec.handoff.offline',
         'hooks/wireless_dio_supervisor_bin':'wireless/integration/out/wireless_dio_supervisor_bin.handoff.offline',
         'hooks/wireless_runtime':'wireless/integration/out/wireless_runtime',
-        'hooks/mhi2q_mdns_probe':'wireless/integration/out/mhi2q_mdns_probe',
+        'hooks/mdns_probe':'wireless/integration/out/mdns_probe',
         'hooks/wireless_dio_supervisor.sh':'wireless/integration/wireless_dio_supervisor.sh',
         'hooks/carplay_startup.sh':'wireless/integration/out/carplay_startup.stock210.offline.sh',
-        'hooks/mhi2q-wireless-daemon':'wireless/daemon/target/armv7-unknown-nto-qnx650/release/mhi2q-wireless-daemon',
+        'hooks/wireless-daemon':'wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon',
         'config/wireless_carplay.env.example':'wireless/integration/out/wireless_carplay.stock210.env.example',
         'config/rc.local.review.sh':'wireless/integration/out/rc.local.stock210.offline.sh',
         'wireless/receiver_bridge/out/qemu_stock210_lifecycle.log':'wireless/receiver_bridge/out/qemu_stock210_lifecycle.log',

@@ -109,18 +109,18 @@ int main(void)
         copy_program("/proc/boot/wireless_dio_supervisor_bin", "wireless_dio_supervisor_bin") ||
         copy_program("/proc/boot/supervisor_fake_child", "carplay_startup.sh") ||
         copy_program("/proc/boot/supervisor_fake_child", "carplay_monitor.sh") ||
-        copy_program("/proc/boot/supervisor_fake_child", "mhi2q-wireless-daemon")) {
+        copy_program("/proc/boot/supervisor_fake_child", "wireless-daemon")) {
         printf("[supervisor-qemu] staging failed errno=%d\n", errno);
         return 1;
     }
     setenv("H", "/mnt/owner", 1);
     setenv("EVENTS", "/mnt/owner/events", 1);
-    setenv("MHI2Q_DIO_OWNER_LOCK", "/mnt/owner/owner.lock", 1);
-    setenv("MHI2Q_DIO_WIRED_PRIORITY_LOCK", "/mnt/owner/priority.lock", 1);
+    setenv("CARPLAY_DIO_OWNER_LOCK", "/mnt/owner/owner.lock", 1);
+    setenv("CARPLAY_DIO_WIRED_PRIORITY_LOCK", "/mnt/owner/priority.lock", 1);
     setenv("OWNER_FILE", "/mnt/owner/generation", 1);
-    setenv("MHI2Q_OWNER_BRIDGE_PORT", "57343", 1);
-    setenv("MHI2Q_OWNER_READY_MS", "5000", 1);
-    setenv("MHI2Q_OWNER_RETRY_MS", "200", 1);
+    setenv("CARPLAY_OWNER_BRIDGE_PORT", "57343", 1);
+    setenv("CARPLAY_OWNER_READY_MS", "5000", 1);
+    setenv("CARPLAY_OWNER_RETRY_MS", "200", 1);
 #ifdef MHI2Q_QEMU_REQUIRE_QUIESCE
     /* The fake peer must serve requests, but the owner/supervisor binaries
      * must require QUIESCE even without the runtime configuration variable. */

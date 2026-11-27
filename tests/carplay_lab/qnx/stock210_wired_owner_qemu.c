@@ -63,7 +63,7 @@ done:close(fd);return found;
 }
 static int probe(void)
 {
-    pid_t p=fork();if(!p){execl("/mnt/pairing/bin/mhi2q_mdns_probe","mhi2q_mdns_probe",(char*)NULL);_exit(127);}
+    pid_t p=fork();if(!p){execl("/mnt/pairing/bin/mdns_probe","mdns_probe",(char*)NULL);_exit(127);}
     if(p<0)return -1;
     for(int i=0;i<30;++i){int s=0;pid_t r=waitpid(p,&s,WNOHANG);
         if(r==p)return WIFEXITED(s)&&WEXITSTATUS(s)==0?0:-1;
@@ -72,8 +72,8 @@ static int probe(void)
 }
 int main(void)
 {
-    unsetenv("LD_PRELOAD");unsetenv("MHI2Q_DIO_OWNER_CLAIMED");
-    unsetenv("MHI2Q_DIO_GENERATION_PUBLISHED");unsetenv("MHI2Q_CP_MDNS_MANAGED");
+    unsetenv("LD_PRELOAD");unsetenv("CARPLAY_DIO_OWNER_CLAIMED");
+    unsetenv("CARPLAY_DIO_GENERATION_PUBLISHED");unsetenv("CP_MDNS_MANAGED");
     setenv("H","/mnt/pairing/wired-hooks",1);
     setenv("DIODIR","/mnt/pairing/bin",1);
     setenv("WLOG","/mnt/pairing/wired-wrapper.log",1);

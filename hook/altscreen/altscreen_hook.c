@@ -43,7 +43,7 @@
 #ifdef __QNX__
 #include "receiver_runtime.h"
 #endif
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
 #include "../wireless/media.h"
 #include "../wireless/paired_screen_crypto.h"
 #endif
@@ -872,8 +872,8 @@ static int env_on(const char *name)
  * that the absent hardware renderer presented it. Production has no such mode. */
 static int alt_qemu_capture_only(void)
 {
-#ifdef MHI2Q_WIRELESS_ALT_QEMU
-    const char *value = getenv("MHI2Q_CP_QEMU_CAPTURE_ONLY");
+#ifdef CARPLAY_WIRELESS_ALT_QEMU
+    const char *value = getenv("CP_QEMU_CAPTURE_ONLY");
     return value && !strcmp(value,"1");
 #else
     return 0;
@@ -884,13 +884,13 @@ static int g_forward_available = 1; /* module init clears this on worker failure
 static int alt_wireless_blocked(void)
 {
     if (!cp_dio_owner_is_wireless()) return 0;
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
     return !cp_media_alt_available();
 #else
     return 1;
 #endif
 }
-#ifdef MHI2Q_WIRELESS_ALT_QEMU
+#ifdef CARPLAY_WIRELESS_ALT_QEMU
 static pthread_once_t cluster_capture_once = PTHREAD_ONCE_INIT;
 static void (*cluster_capture)(const void *, uint32_t);
 static void cluster_capture_resolve(void)
@@ -1311,7 +1311,7 @@ typedef struct {
     int         inUse;
     uint8_t     key[16];     /* self-contained receiver: AES-CTR key ...  */
     uint8_t     iv[16];      /* ... + iv (derived in alt_setup)           */
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
     int paired;
     uint8_t paired_key[32];
 #endif
@@ -1548,7 +1548,7 @@ static void alt_recv_loop(altslot_t *slot, int fd, uint32_t av_gen)
 #endif
 
     int use_aes = 1;
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
     cp_screen_crypto paired_crypto = {0,0};
     use_aes = !slot->paired;
 #endif
@@ -1631,7 +1631,7 @@ static void alt_recv_loop(altslot_t *slot, int fd, uint32_t av_gen)
                 break;
             }
             ls = (uint8_t)config_ls;
-#ifdef MHI2Q_WIRELESS_ALT_QEMU
+#ifdef CARPLAY_WIRELESS_ALT_QEMU
             if (slot->paired) cluster_capture_native(cfg,clen);
 #endif
             if (altav_enqueue_config(av_gen, cfg, clen) != 0) break;
@@ -1658,7 +1658,7 @@ static void alt_recv_loop(altslot_t *slot, int fd, uint32_t av_gen)
                 sender_pts |= (uint64_t)hdr[8 + pace_i] << (8 * pace_i);
 #endif
             int crypto_error;
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
             if (slot->paired)
                 crypto_error=cp_screen_open(&paired_crypto,slot->paired_key,hdr,body,&bodySize,cp_pair_open);
             else
@@ -1693,7 +1693,7 @@ static void alt_recv_loop(altslot_t *slot, int fd, uint32_t av_gen)
              * data in 60 ms ticks, during which a reconnect may supersede us. The control
              * commands below target g_alt_session and must never run for a stale stream. */
             if (!altav_is_owner(av_gen)) break;
-#ifdef MHI2Q_WIRELESS_ALT_QEMU
+#ifdef CARPLAY_WIRELESS_ALT_QEMU
             if (slot->paired && frame_valid && prepared.annexb)
                 cluster_capture_native(body,prepared.annexb_len);
 #endif
@@ -1885,7 +1885,7 @@ static void *alt_thread_main(void *arg)
     if (ls >= 0) close(ls);
 
     LOG_INFO(LOG_MODULE, "alt-screen receiver started (self-contained)");
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
     /* The instrument scene may be empty until selected. Wait for the actual
      * stream socket, after committed SETUP, before selecting that native UI. */
     if (slot->paired) alt_show_ui_for_mode(av_gen,alt_zone_mode_get(),"paired-stream-connected");
@@ -1898,7 +1898,7 @@ done:
      * exit must not tear down the new owner's connection (that caused black 111 on
      * fast reconnect). */
     altav_shutdown_if_owner(av_gen);
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
     /* No reaper may reuse this slot until threadExited is published below. */
     {
         volatile uint8_t *key_bytes = slot->paired_key;
@@ -1994,7 +1994,7 @@ static int alt_setup(void *session, void *streamDesc, void *responseParams)
     LOG_INFO(LOG_MODULE, "alt_setup: connID=%llu", (unsigned long long)connID);
 
     int use_legacy = 1;
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
     if (cp_dio_owner_is_wireless()) {
         err=cp_media_alt_claim(session,(uint64_t)connID,slot->paired_key);
         if(err)goto fail;
@@ -2044,7 +2044,7 @@ static int alt_setup(void *session, void *streamDesc, void *responseParams)
     if (!rdesc) { err = kNoMemoryErr; goto fail; }
     set_i64(rdesc, "type", ALT_STREAM_TYPE);
     set_i64(rdesc, "dataPort", port);
-#ifdef MHI2Q_WIRELESS_ALT
+#ifdef CARPLAY_WIRELESS_ALT
     if (slot->paired) set_i64(rdesc,"streamConnectionID",connID);
 #endif
     /* Start the acceptor before publishing its descriptor into the response.

@@ -91,8 +91,8 @@ def main() -> None:
     /proc/boot/cp -p /proc/boot/fake_uaputl /dev/shmem/fake_uaputl
     PATH=/proc/boot:/dev/shmem
     LD_LIBRARY_PATH=/proc/boot
-    MHI2Q_CP_IE_INDEX=2
-    MHI2Q_CP_UAPUTL=/dev/shmem/fake_uaputl
+    CP_IE_INDEX=2
+    CP_UAPUTL=/dev/shmem/fake_uaputl
     /proc/boot/wifi-ie-qemu-probe
     display_msg "=== wifi IE probe returned ==="
 }
@@ -113,8 +113,8 @@ def main() -> None:
 """
         if options.delayed_ap_qemu:
             manifest = manifest.replace(
-                "    MHI2Q_CP_UAPUTL=/dev/shmem/fake_uaputl\n",
-                "    MHI2Q_CP_UAPUTL=/dev/shmem/fake_uaputl\n"
+                "    CP_UAPUTL=/dev/shmem/fake_uaputl\n",
+                "    CP_UAPUTL=/dev/shmem/fake_uaputl\n"
                 "    MHI2Q_QEMU_AP_DELAY_QUERIES=3\n",
             )
         if options.timeout_qemu:

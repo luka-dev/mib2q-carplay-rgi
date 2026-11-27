@@ -45,10 +45,10 @@ owned() {
     done <<'MAP'
 si/smartphone_integrator /mnt/app/root/si-wireless-stage2/smartphone_integrator 755
 si/libsi_adapter.so /mnt/app/root/si-wireless-stage2/libsi_adapter.so 755
-bin/mhi2q-wireless-daemon /mnt/app/root/hooks/mhi2q-wireless-daemon 755
+bin/wireless-daemon /mnt/app/root/hooks/wireless-daemon 755
 bin/dio_owner_exec /mnt/app/root/hooks/dio_owner_exec 755
 bin/wireless_runtime /mnt/app/root/hooks/wireless_runtime 755
-bin/mhi2q_mdns_probe /mnt/app/root/hooks/mhi2q_mdns_probe 755
+bin/mdns_probe /mnt/app/root/hooks/mdns_probe 755
 lib/libdio_receiver_bridge.so /mnt/app/root/hooks/libdio_receiver_bridge.so 755
 lib/libcarplay_wireless_stock210.so /mnt/app/root/hooks/libcarplay_wireless_stock210.so 755
 lib/libcarplay_wireless_apac.so /mnt/app/root/hooks/libcarplay_wireless_apac.so 755
@@ -97,19 +97,19 @@ check_config() {
     (
         set -a
         . "$STAGE/integration/wireless_carplay.env"
-        [ "${MHI2Q_CP_RECEIVER:-}" = stock210 ] &&
-        [ "${MHI2Q_CP_SOURCE_VERSION:-}" = 210.81 ] &&
-        [ "${MHI2Q_CP_AIRPLAY_PORT:-}" = 5000 ] &&
-        [ "${MHI2Q_CP_SI_CONTROL:-}" = /tmp/mhi2q_si_control.sock ] &&
-        [ "${MHI2Q_CP_WIRELESS_HOOK:-}" = /mnt/app/root/hooks/libcarplay_wireless_stock210.so ] &&
-        [ "${MHI2Q_CP_WIRELESS_APAC:-}" = /mnt/app/root/hooks/libcarplay_wireless_apac.so ] &&
-        [ "${MHI2Q_CP_PAIRING_DIR:-}" = /mnt/persist/mhi2q-carplay/pairing ] || exit 1
-        "$STAGE/bin/mhi2q-wireless-daemon" --check-config
+        [ "${CP_RECEIVER:-}" = stock210 ] &&
+        [ "${CP_SOURCE_VERSION:-}" = 210.81 ] &&
+        [ "${CP_AIRPLAY_PORT:-}" = 5000 ] &&
+        [ "${CP_SI_CONTROL:-}" = /tmp/carplay_si_control.sock ] &&
+        [ "${CP_WIRELESS_HOOK:-}" = /mnt/app/root/hooks/libcarplay_wireless_stock210.so ] &&
+        [ "${CP_WIRELESS_APAC:-}" = /mnt/app/root/hooks/libcarplay_wireless_apac.so ] &&
+        [ "${CP_PAIRING_DIR:-}" = /mnt/persist/carplay/pairing ] || exit 1
+        "$STAGE/bin/wireless-daemon" --check-config
     ) || { fail 'invalid or incomplete SI wireless configuration'; return 1; }
 }
 
 check_pending() {
-    [ ! -e "$(dest /tmp/mhi2q_wifi_control.pending)" ] || { fail 'radio control pending; verify HU recovery'; return 1; }
+    [ ! -e "$(dest /tmp/carplay_wifi_control.pending)" ] || { fail 'radio control pending; verify HU recovery'; return 1; }
 }
 
 backup_one() {
@@ -223,8 +223,8 @@ check_untouched
 replaced check_original
 owned check_owned
 prepare_writable
-mkdir -p "$(dest /mnt/persist/mhi2q-carplay/pairing)" &&
-    chmod 700 "$(dest /mnt/persist/mhi2q-carplay)" "$(dest /mnt/persist/mhi2q-carplay/pairing)" ||
+mkdir -p "$(dest /mnt/persist/carplay/pairing)" &&
+    chmod 700 "$(dest /mnt/persist/carplay)" "$(dest /mnt/persist/carplay/pairing)" ||
     { fail 'cannot prepare pairing directory'; exit 1; }
 if ! replaced backup_one; then
     replaced drop_backup
