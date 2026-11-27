@@ -75,22 +75,71 @@ run mount.txt mount
 run df.txt df -k
 run ifconfig.txt ifconfig -a
 run netstat_rn.txt netstat -rn
+run netstat_an.txt netstat -an
 run pf_rules.txt pfctl -sr
 run sloginfo_mmx.txt sloginfo
 run sloginfo_rcc.txt on -f rcc sloginfo
 run hooks_ls.txt ls -la /mnt/app/root/hooks /mnt/app/eso/hmi/lsd/jars /mnt/app/eso/bin/apps/smartphone_integrator /mnt/app/armle/lib/dll/deva-ctrl-qc.so
-run carplay_stock_ls.txt find /mnt/app /mnt/system -name '*.carplay-stock'
+run wireless_ls.txt ls -la /mnt/app/root/si-wireless-stage2 /mnt/app/eso/bin/apps/btstack /mnt/app/eso/bin/apps/btstack.carplay-stock /mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock /mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so /mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock /sbin/io-pkt-v6-hc /mnt/app/eso/lib/libairplay.so /mnt/app/root/rc.local /mnt/app/root/rc.local.carplay-stock /mnt/app/root/rc.local.carplay-created /mnt/system/etc/boot/boot.sh /mnt/system/etc/boot/boot.sh.carplay-stock /mnt/persist/mhi2q-carplay /mnt/persist/mhi2q-carplay/pairing
+run carplay_stock_ls.txt find /mnt/app /mnt/system -name '*.carplay-stock' -o -name '*.carplay-created' -o -name '*.si-wireless-*'
 run tmp_ls.txt ls -la "$SRC/"     # /tmp is a symlink to /dev/shmem: list what it points at
 run cores_ls.txt ls -la /mnt/ota/system/core
 run e2p_train.txt on -f rcc /usr/apps/modifyE2P r 3A0 19     # firmware train, ASCII bytes
+run e2p_amp.txt on -f rcc /usr/apps/modifyE2P r FC 1         # amplifier coding
 run dio_env.txt pidin -p dio_manager env                       # the LD_PRELOAD dio really runs with
+run si_env.txt pidin -p smartphone_integrator env
+run si_mem.txt pidin -p smartphone_integrator mem
+run btstack_mem.txt pidin -p btstack mem
+run wireless_daemon.txt pidin -p wireless-daemon arguments
+# Wireless AP state (read-only queries only; never scan channels; redact PSK)
+{
+    echo "=== bss_status ==="
+    uaputl -i uap0 bss_status 2>&1 || true
+    echo "=== sta_list ==="
+    uaputl -i uap0 sta_list 2>&1 || true
+    echo "=== sys_cfg_custom_ie ==="
+    uaputl -i uap0 sys_cfg_custom_ie 2>&1 || true
+    echo "=== sys_config (PSK redacted) ==="
+    uaputl -i uap0 sys_config 2>&1 | sed -e 's/\([Pp]ass[^=]*=\).*/\1<redacted>/' -e 's/\(PSK[^=]*=\).*/\1<redacted>/' || true
+} > "$OUT/uap0_state.txt" 2>&1
+# Sanitized wireless_carplay.env (keep topology/MAC/IP/model, redact Wi-Fi passphrase)
+if [ -f /mnt/persist/mhi2q-carplay/wireless_carplay.env ]; then
+    sed -e 's/\(PASS[^=]*=\).*/\1<redacted>/' -e 's/\(PSK[^=]*=\).*/\1<redacted>/' -e 's/\(KEY[^=]*=\).*/\1<redacted>/' /mnt/persist/mhi2q-carplay/wireless_carplay.env > "$OUT/wireless_env_redacted.txt" 2>&1
+fi
+if [ -f /tmp/uaputl.cfg ]; then
+    sed -e 's/\([Pp]ass[^=]*=\).*/\1<redacted>/' -e 's/\(PSK[^=]*=\).*/\1<redacted>/' /tmp/uaputl.cfg > "$OUT/uaputl_cfg_redacted.txt" 2>&1
+fi
+[ -f /mnt/persist/mhi2q-carplay/wireless_policy.conf ] && cp /mnt/persist/mhi2q-carplay/wireless_policy.conf "$OUT/wireless_policy.conf" 2>/dev/null || true
+# Binary fingerprints so we can reproduce exact firmware binaries offline
+{
+    for b in /mnt/app/eso/bin/apps/btstack \
+             /mnt/app/eso/bin/apps/btstack.carplay-stock \
+             /mnt/app/eso/bin/apps/smartphone_integrator \
+             /mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock \
+             /mnt/app/root/si-wireless-stage2/smartphone_integrator \
+             /mnt/app/root/si-wireless-stage2/libsi_adapter.so \
+             /mnt/app/eso/lib/libairplay.so \
+             /mnt/app/eso/lib/libairplay.so.carplay-stock \
+             /mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so \
+             /mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock \
+             /sbin/io-pkt-v6-hc \
+             /mnt/app/armle/lib/dll/deva-ctrl-qc.so \
+             /mnt/app/armle/usr/sbin/mcd; do
+        [ -f "$b" ] || continue
+        if command -v openssl >/dev/null 2>&1; then
+            openssl dgst -sha256 "$b" 2>&1
+        else
+            cksum "$b" 2>&1
+        fi
+    done
+} > "$OUT/binary_hashes.txt" 2>&1
 # leftovers of other CarPlay mods: they preload their own libraries into dio
 run foreign_ls.txt ls -la /mnt/app /mnt/app/root
 run foreign_find.txt find /mnt/app /mnt/system -name 'mibr-*' -o -name '*altscreen*' -o -name '*carplaycluster*'
 
 # ---- logs and captures from /tmp (never the shared-memory objects also living there) ----
 mkdir "$OUT/tmp"
-for f in "$SRC"/*.log "$SRC"/*.log.* "$SRC"/carplay_* "$SRC"/spatial_* "$SRC"/*.pid; do
+for f in "$SRC"/*.log "$SRC"/*.log.* "$SRC"/carplay_* "$SRC"/spatial_* "$SRC"/*.pid "$SRC"/mhi2q_*; do
     [ -f "$f" ] || continue
     cp "$f" "$OUT/tmp/" 2>/dev/null || echo "copy failed: $f" >> "$OUT/info.txt"
 done
@@ -100,8 +149,11 @@ mkdir "$OUT/config"
 for f in /mnt/system/etc/eso/production/dio_manager.json \
          /mnt/system/etc/eso/production/smartphone_integrator.json \
          /mnt/system/etc/pf.conf /mnt/system/etc/pf.ecm0.conf \
+         /mnt/system/etc/pf.mlan0.conf /mnt/system/etc/pf.ppp0.conf \
          /mnt/system/etc/usblauncher_otg.lua* \
-         /mnt/system/etc/scripts/startncm.sh* /mnt/system/etc/scripts/stopncm.sh*; do
+         /mnt/system/etc/scripts/startncm.sh* /mnt/system/etc/scripts/stopncm.sh* \
+         /mnt/app/root/rc.local /mnt/system/etc/boot/boot.sh \
+         /mnt/app/root/hooks/carplay_startup.sh; do
     [ -f "$f" ] && cp "$f" "$OUT/config/" 2>/dev/null
 done
 
