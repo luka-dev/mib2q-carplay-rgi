@@ -300,8 +300,12 @@ struct Binding {
     device: u32,
     child: u32,
     draining: bool,
+    /// True after SI watchdog/auto-reconnect replaced `child` with a fresh
+    /// unstarted `dio_manager` that has not yet received `OP_START`.
+    awaiting_restart_start: bool,
     ready_at: Instant,
 }
+const RESTART_IDLE_WAIT: Duration = Duration::from_secs(12);
 fn startup_wait(value:Option<&str>)->io::Result<Duration> {
     let milliseconds=match value {
         None=>12_000,
@@ -321,6 +325,7 @@ pub struct SiReceiverControl {
     feature_link: Option<u32>,
     next_si_link: u32,
     startup_wait: Duration,
+    restart_idle_wait: Duration,
     /// SI epoch the unbound wired-release watch last greeted.
     watch_epoch: Option<u64>,
     watch_failed: bool,
@@ -335,6 +340,7 @@ impl SiReceiverControl {
             feature_link: None,
             next_si_link: 0,
             startup_wait: startup_wait(std::env::var("MHI2Q_CP_SI_STARTUP_WAIT_MS").ok().as_deref())?,
+            restart_idle_wait: RESTART_IDLE_WAIT,
             watch_epoch: None,
             watch_failed: false,
         })
@@ -387,14 +393,46 @@ impl SiReceiverControl {
         Ok(state)
     }
     fn begin(&mut self, generation: u32, peer: PeerIdentity) -> io::Result<()> {
-        // Reuse the active SI link when re-admitting the SAME caller generation
-        // (e.g. after SI watchdog `Restarted`) so SI UPSERT re-attaches in-place
-        // instead of rejecting with SI_BUSY. Allocate a strictly monotonic new
-        // SI link for every distinct caller generation so high synthetic IDs
-        // never poison subsequent low RFCOMM IDs.
-        let si_link = if let Some(b) = self.binding.as_ref().filter(|b| {
-            b.caller_link == generation && b.peer.key == peer.key && !b.draining
-        }) {
+        // If SI respawned an unstarted child for a DIFFERENT peer, immediately
+        // cancel+remove that stale binding so the new peer can be admitted on
+        // the next retry instead of hitting SI_BUSY indefinitely.
+        if let Some(stale) = self
+            .binding
+            .as_ref()
+            .filter(|b| b.awaiting_restart_start && !b.draining && b.peer.key != peer.key)
+            .cloned()
+        {
+            let _ = self.client.call(
+                CANCEL,
+                stale.epoch,
+                stale.link,
+                stale.session,
+                &stale.peer,
+            );
+            let _ = self.client.call(
+                REMOVE,
+                stale.epoch,
+                stale.link,
+                stale.session,
+                &stale.peer,
+            );
+            if let Some(current) = self.binding.as_mut() {
+                current.awaiting_restart_start = false;
+                current.draining = true;
+            }
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "SI busy"));
+        }
+        // Reuse the active SI link whenever re-admitting the SAME peer on a
+        // non-draining binding (e.g. after SI watchdog `Restarted` when RFCOMM
+        // reconnects with a new generation, or synthetic DNS-SD recovery) so
+        // SI UPSERT re-attaches in-place instead of rejecting with SI_BUSY.
+        // Allocate a strictly monotonic new SI link for every fresh admission
+        // so high synthetic IDs never poison subsequent low RFCOMM IDs.
+        let si_link = if let Some(b) = self
+            .binding
+            .as_ref()
+            .filter(|b| b.peer.key == peer.key && !b.draining)
+        {
             b.link
         } else {
             let next = self
@@ -428,6 +466,7 @@ impl SiReceiverControl {
             device: started.device,
             child: 0,
             draining: false,
+            awaiting_restart_start: true,
             ready_at: Instant::now(),
         };
         self.binding = Some(binding.clone());
@@ -453,7 +492,9 @@ impl SiReceiverControl {
                     Ok(()) => {
                         // The phone's pre-media grace starts at receiver
                         // READY, not at SI admission before native startup.
-                        self.binding.as_mut().unwrap().ready_at=Instant::now();
+                        let current = self.binding.as_mut().unwrap();
+                        current.awaiting_restart_start = false;
+                        current.ready_at = Instant::now();
                         return Ok(());
                     },
                     Err(error)
@@ -485,7 +526,7 @@ impl ReceiverControl for SiReceiverControl {
         let b=self.binding.as_ref().ok_or_else(||invalid("semantic input without admission"))?;
         let tunnel = crate::receiver_control::is_tunnel_generation(generation);
         if generation==0||(kind!=0&&self.feature_link.unwrap_or(b.caller_link)!=generation)||
-           b.draining||(!tunnel && self.peer.as_ref().is_none_or(|p|p.key!=b.peer.key)){return Err(invalid("stale semantic peer/link"));}
+           b.draining||b.awaiting_restart_start||(!tunnel && self.peer.as_ref().is_none_or(|p|p.key!=b.peer.key)){return Err(invalid("stale semantic peer/link"));}
         let s=self.snapshot(b)?;
         if s.app!=0||s.active_device!=b.device||s.child!=b.child{return Err(invalid("semantic child changed"));}
         // A fresh authenticated Identify (or Wi-Fi iAPChannel tunnel after
@@ -498,7 +539,7 @@ impl ReceiverControl for SiReceiverControl {
     fn semantic_outgoing(&mut self,generation:u32)->io::Result<Option<Vec<u8>>> {
         let b=self.binding.as_ref().ok_or_else(||invalid("semantic output without admission"))?;
         let tunnel = crate::receiver_control::is_tunnel_generation(generation);
-        if self.feature_link.unwrap_or(b.caller_link)!=generation||b.draining||
+        if self.feature_link.unwrap_or(b.caller_link)!=generation||b.draining||b.awaiting_restart_start||
            (!tunnel && self.peer.as_ref().is_none_or(|p|p.key!=b.peer.key)){return Err(invalid("stale semantic output"));}
         let s=self.snapshot(b)?;
         if s.app!=0||s.active_device!=b.device||s.child!=b.child{return Err(invalid("semantic output child changed"));}
@@ -512,6 +553,7 @@ impl ReceiverControl for SiReceiverControl {
         let tunnel = crate::receiver_control::is_tunnel_generation(generation);
         if self.feature_link.unwrap_or(binding.caller_link) != generation
             || binding.draining
+            || binding.awaiting_restart_start
             || (!tunnel && self.peer.as_ref().is_none_or(|p| p.key != binding.peer.key))
         {
             return Err(invalid("metadata from stale peer/generation"));
@@ -640,7 +682,8 @@ impl ReceiverControl for SiReceiverControl {
         // A lost bootstrap link does not terminate established native IP media.
         // SI/DIO retain ownership; 3 is SERVICE_STARTED, 5 is INITIALIZED
         // while its native media notification may still be queued.
-        if matches!(state.state, 3 | 5) {
+        // An unstarted watchdog replacement child has no live media to preserve.
+        if !binding.awaiting_restart_start && matches!(state.state, 3 | 5) {
             match self.receiver.stop(binding.link) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     // The receiver, rather than SI INITIALIZED alone, confirms
@@ -672,7 +715,9 @@ impl ReceiverControl for SiReceiverControl {
             binding.session,
             &binding.peer,
         )?;
-        self.binding.as_mut().unwrap().draining = true;
+        let current = self.binding.as_mut().unwrap();
+        current.awaiting_restart_start = false;
+        current.draining = true;
         Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             "SI native cleanup pending",
@@ -786,8 +831,39 @@ impl ReceiverControl for SiReceiverControl {
             // endpoint before the phone receives another 4301.
             let current = self.binding.as_mut().unwrap();
             current.child = state.child;
-            current.ready_at = Instant::now();
+            if !current.awaiting_restart_start {
+                current.awaiting_restart_start = true;
+                current.ready_at = Instant::now();
+            }
             return Ok(ReceiverPhase::Restarted);
+        }
+        if binding.awaiting_restart_start {
+            // The replacement DIO has not received OP_START yet, so OP_HEALTH
+            // would reject with status 2 (NotStarted) and wedge poll() forever.
+            // Give the same peer a brief window to re-admit in place; otherwise
+            // CANCEL + REMOVE so SI stops respawning and frees the slot for
+            // wired USB or another peer.
+            if binding.ready_at.elapsed() >= self.restart_idle_wait {
+                self.client.call(
+                    CANCEL,
+                    binding.epoch,
+                    binding.link,
+                    binding.session,
+                    &binding.peer,
+                )?;
+                self.client.call(
+                    REMOVE,
+                    binding.epoch,
+                    binding.link,
+                    binding.session,
+                    &binding.peer,
+                )?;
+                let current = self.binding.as_mut().unwrap();
+                current.awaiting_restart_start = false;
+                current.draining = true;
+                return Ok(ReceiverPhase::Draining);
+            }
+            return Ok(ReceiverPhase::Unknown);
         }
         self.receiver.check_health(binding.link)?;
         let phase = self.receiver.observe(binding.link)?;
@@ -977,7 +1053,7 @@ mod tests {
         });
         let peer=PeerIdentity::from_sdk_address([6,5,4,3,2,1]);let mut c=SiReceiverControl::new(&path,5000).unwrap();
         c.receiver.test_endpoint(address);c.receiver.bind_si(42,19);c.peer=Some(peer.clone());
-        c.binding=Some(Binding{peer,epoch:42,link:8,caller_link:8,session:19,device:101,child:200,draining:false,ready_at:Instant::now()});
+        c.binding=Some(Binding{peer,epoch:42,link:8,caller_link:8,session:19,device:101,child:200,draining:false,awaiting_restart_start:false,ready_at:Instant::now()});
         assert!(c.semantic(9,1,b"@@\0\x06\x52\x01").is_err());
         c.semantic(9,0,b"@@\0\x06\x1d\x01").unwrap();
         c.semantic(9,1,b"@@\0\x06\x52\x01").unwrap();
@@ -1062,6 +1138,7 @@ mod tests {
             device: 101,
             child: 200,
             draining: false,
+            awaiting_restart_start: false,
             ready_at: Instant::now(),
         });
         assert_eq!(c.poll().unwrap(), ReceiverPhase::Streaming);
@@ -1117,6 +1194,7 @@ mod tests {
             device: 101,
             child: 200,
             draining: false,
+            awaiting_restart_start: false,
             ready_at: Instant::now(),
         });
         assert_eq!(c.poll().unwrap(), ReceiverPhase::Blocked);
@@ -1194,6 +1272,7 @@ mod tests {
             device: 101,
             child: 200,
             draining: false,
+            awaiting_restart_start: false,
             ready_at: Instant::now(),
         });
         c.stop(8).unwrap();
@@ -1223,6 +1302,7 @@ mod tests {
             device: 101,
             child: 200,
             draining: false,
+            awaiting_restart_start: false,
             ready_at: Instant::now(),
         });
         let server = std::thread::spawn(move || {
@@ -1475,6 +1555,7 @@ mod tests {
             device: 101,
             child: 200,
             draining: false,
+            awaiting_restart_start: false,
             ready_at: Instant::now(),
         });
         assert_eq!(c.stop(8).unwrap_err().kind(), io::ErrorKind::WouldBlock);
@@ -1531,6 +1612,7 @@ mod tests {
             device: 101,
             child: 200,
             draining: true,
+            awaiting_restart_start: false,
             ready_at: Instant::now(),
         });
         assert_eq!(c.stop(8).unwrap_err().kind(), io::ErrorKind::WouldBlock);
@@ -1676,6 +1758,7 @@ mod tests {
             device: 101,
             child: 200,
             draining: false,
+            awaiting_restart_start: false,
             ready_at: Instant::now(),
         });
         c.start(5).unwrap();
@@ -1706,6 +1789,7 @@ mod tests {
             device: 101,
             child: 200,
             draining: false,
+            awaiting_restart_start: false,
             ready_at: Instant::now(),
         });
         let server = std::thread::spawn(move || {
@@ -1735,6 +1819,223 @@ mod tests {
         assert_eq!(key.as_deref(), Some("bt:01:02:03:04:05:06"));
         assert_eq!(control.binding.as_ref().unwrap().peer.name, "Luka iPhone");
         server.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn restarted_same_peer_new_rfcomm_generation_reuses_si_link_and_starts() {
+        use std::net::{SocketAddr, TcpListener};
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!(
+            "si-restarted-new-gen-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let unix = UnixListener::bind(&path).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let SocketAddr::V4(address) = tcp.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let si = std::thread::spawn(move || {
+            // 1) poll() sees watchdog child 201 != 200 -> Restarted
+            // 2) start(3) sends HELLO, UPSERT, ACTIVATE, SNAPSHOT all reusing si_link=8
+            for op in [SNAPSHOT, HELLO, UPSERT, ACTIVATE, SNAPSHOT] {
+                let (mut stream, _) = unix.accept().unwrap();
+                let mut req = [0; SIZE];
+                stream.read_exact(&mut req).unwrap();
+                assert_eq!(req[5], op);
+                if matches!(op, UPSERT | ACTIVATE | SNAPSHOT) {
+                    assert_eq!(
+                        word(&req, 28),
+                        8,
+                        "must reuse active si_link=8 instead of hitting SI_BUSY"
+                    );
+                }
+                let mut rep = [0; SIZE];
+                rep[..4].copy_from_slice(b"SIR2");
+                rep[4] = 2;
+                rep[5] = op;
+                put(&mut rep, 8, SIZE as u32);
+                put(&mut rep, 12, word(&req, 12));
+                rep[16..24].copy_from_slice(&42u64.to_le_bytes());
+                for (o, v) in [(36, 101), (40, 19), (44, 0), (48, 5), (52, 101), (56, 201)] {
+                    put(&mut rep, o, v);
+                }
+                stream.write_all(&rep).unwrap();
+            }
+        });
+        let media = std::thread::spawn(move || {
+            // Semantic before start(3) must NOT reach bridge; only OP_START(link=8) arrives.
+            let (mut stream, _) = tcp.accept().unwrap();
+            let mut req = [0; 32];
+            stream.read_exact(&mut req).unwrap();
+            assert_eq!(req[5], 1);
+            assert_eq!(word(&req, 8), 8);
+            stream.write_all(b"CPRA\x02\0\0\0").unwrap();
+        });
+        let peer = PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]);
+        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
+        c.receiver.test_endpoint(address);
+        c.peer = Some(peer.clone());
+        c.next_si_link = 8;
+        c.binding = Some(Binding {
+            peer,
+            epoch: 42,
+            link: 8,
+            caller_link: 1,
+            session: 19,
+            device: 101,
+            child: 200,
+            draining: false,
+            awaiting_restart_start: false,
+            ready_at: Instant::now(),
+        });
+        assert_eq!(c.poll().unwrap(), ReceiverPhase::Restarted);
+        assert!(c.binding.as_ref().unwrap().awaiting_restart_start);
+        assert_eq!(
+            c.semantic(3, 0, b"@@\0\x06\x1d\x01").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        // Phone reconnects on brand new RFCOMM generation 3 (caller_link 1 -> 3).
+        c.start(3).unwrap();
+        let b = c.binding.as_ref().unwrap();
+        assert_eq!(b.link, 8);
+        assert_eq!(b.caller_link, 3);
+        assert_eq!(b.child, 201);
+        assert!(!b.awaiting_restart_start);
+        si.join().unwrap();
+        media.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn restarted_unstarted_child_skips_health_and_cancels_after_grace() {
+        use std::net::{SocketAddr, TcpListener};
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!(
+            "si-restarted-idle-cancel-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let unix = UnixListener::bind(&path).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        tcp.set_nonblocking(true).unwrap();
+        let SocketAddr::V4(address) = tcp.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let si = std::thread::spawn(move || {
+            for (op, app, child) in [
+                (SNAPSHOT, 0i32, 201u32), // Restarted (200 -> 201)
+                (SNAPSHOT, 0, 201),       // Inside grace -> Unknown (no OP_HEALTH!)
+                (SNAPSHOT, 0, 201),       // After grace -> CANCEL + REMOVE -> Draining
+                (CANCEL, 0, 201),
+                (REMOVE, 0, 201),
+                (SNAPSHOT, -1, 0),        // Cleanly drained -> Ended, binding cleared
+            ] {
+                let (mut stream, _) = unix.accept().unwrap();
+                let mut req = [0; SIZE];
+                stream.read_exact(&mut req).unwrap();
+                assert_eq!(req[5], op);
+                let mut rep = [0; SIZE];
+                rep[..4].copy_from_slice(b"SIR2");
+                rep[4] = 2;
+                rep[5] = op;
+                put(&mut rep, 8, SIZE as u32);
+                put(&mut rep, 12, word(&req, 12));
+                rep[16..24].copy_from_slice(&42u64.to_le_bytes());
+                for (o, v) in [
+                    (36, 101),
+                    (40, 19),
+                    (44, app as u32),
+                    (48, 5),
+                    (52, if app == 0 { 101 } else { 0 }),
+                    (56, child),
+                ] {
+                    put(&mut rep, o, v);
+                }
+                stream.write_all(&rep).unwrap();
+            }
+        });
+        let peer = PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]);
+        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
+        c.receiver.test_endpoint(address);
+        c.restart_idle_wait = Duration::from_millis(60);
+        c.binding = Some(Binding {
+            peer,
+            epoch: 42,
+            link: 8,
+            caller_link: 1,
+            session: 19,
+            device: 101,
+            child: 200,
+            draining: false,
+            awaiting_restart_start: false,
+            ready_at: Instant::now(),
+        });
+        assert_eq!(c.poll().unwrap(), ReceiverPhase::Restarted);
+        assert_eq!(c.poll().unwrap(), ReceiverPhase::Unknown);
+        // Must NEVER hit the unstarted TCP bridge with OP_HEALTH!
+        assert_eq!(tcp.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        std::thread::sleep(Duration::from_millis(75));
+        assert_eq!(c.poll().unwrap(), ReceiverPhase::Draining);
+        assert!(c.binding.as_ref().unwrap().draining);
+        assert!(!c.binding.as_ref().unwrap().awaiting_restart_start);
+        assert_eq!(c.poll().unwrap(), ReceiverPhase::Ended);
+        assert!(c.binding.is_none());
+        si.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn different_peer_start_cancels_unstarted_restarted_binding() {
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!(
+            "si-restarted-other-peer-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let unix = UnixListener::bind(&path).unwrap();
+        let si = std::thread::spawn(move || {
+            for op in [CANCEL, REMOVE] {
+                let (mut stream, _) = unix.accept().unwrap();
+                let mut req = [0; SIZE];
+                stream.read_exact(&mut req).unwrap();
+                assert_eq!(req[5], op);
+                assert_eq!(&req[32..53], b"bt:06:05:04:03:02:01\0");
+                let mut rep = [0; SIZE];
+                rep[..4].copy_from_slice(b"SIR2");
+                rep[4] = 2;
+                rep[5] = op;
+                put(&mut rep, 8, SIZE as u32);
+                put(&mut rep, 12, word(&req, 12));
+                rep[16..24].copy_from_slice(&42u64.to_le_bytes());
+                for (o, v) in [(36, 101), (40, 19), (44, 0), (48, 5), (52, 101), (56, 201)] {
+                    put(&mut rep, o, v);
+                }
+                stream.write_all(&rep).unwrap();
+            }
+        });
+        let peer_a = PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]);
+        let peer_b = PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
+        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
+        c.binding = Some(Binding {
+            peer: peer_a,
+            epoch: 42,
+            link: 8,
+            caller_link: 1,
+            session: 19,
+            device: 101,
+            child: 201,
+            draining: false,
+            awaiting_restart_start: true,
+            ready_at: Instant::now(),
+        });
+        c.peer = Some(peer_b);
+        let err = c.start(2).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert!(c.binding.as_ref().unwrap().draining);
+        assert!(!c.binding.as_ref().unwrap().awaiting_restart_start);
+        si.join().unwrap();
         std::fs::remove_file(path).unwrap();
     }
 }
