@@ -3,8 +3,8 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 . "$root/scripts/java_env.sh"
-bash "$root/scripts/build_java.sh" --touch-cursor
-jar="$root/build/touch-cursor/carplay_hook.jar"
+bash "$root/scripts/build_java.sh"
+jar="$root/build/carplay_hook.jar"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 "$JAVA8_HOME/bin/javac" -extdirs "" -cp "$jar" -d "$tmp" "$root/tests/PadGesturesTest.java" "$root/tests/TouchpadControllerTest.java"

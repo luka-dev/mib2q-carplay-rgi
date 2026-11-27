@@ -12,8 +12,8 @@ import java.util.List;
  * Offline replay & diff harness for /tmp/carplay_pad_trace.csv captures.
  *
  * Usage:
- *   java -cp <classes>:build/touch-cursor/carplay_hook.jar PadTraceReplay <trace.csv> [--out-csv replay.csv]
- *   java -cp <classes>:build/touch-cursor/carplay_hook.jar PadTraceReplay --self-test
+ *   java -cp <classes>:build/carplay_hook.jar PadTraceReplay <trace.csv> [--out-csv replay.csv]
+ *   java -cp <classes>:build/carplay_hook.jar PadTraceReplay --self-test
  */
 public final class PadTraceReplay {
     static final class EmittedEvent {

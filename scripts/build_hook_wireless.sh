@@ -7,7 +7,7 @@
 set -e
 [ "$#" -eq 0 ] || { echo "usage: ./scripts/build_hook_wireless.sh"; exit 2; }
 . "$(cd "$(dirname "$0")" && pwd)/build_hook_common.sh"
-TOUCH_CURSOR_BUILD=${TOUCH_CURSOR_BUILD:-1} HOOK_WIRELESS=1 OUTDIR_REL=build/wireless carplay_build_hook
+HOOK_WIRELESS=1 OUTDIR_REL=build/wireless carplay_build_hook
 
 # carplay_build_hook already proved the exact export allowlist, emutls=0 and a
 # compiler-only .init_array. The checks below are specific to the merged

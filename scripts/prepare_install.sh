@@ -37,7 +37,6 @@ INCLUDE_WIRELESS=${INCLUDE_WIRELESS:-1}
 if [ "$(basename "$IN")" = unprotected ] && [ "${INCLUDE_WIRELESS_FORCE:-0}" != 1 ]; then
   INCLUDE_WIRELESS=0
 fi
-INCLUDE_TOUCH_CURSOR=${INCLUDE_TOUCH_CURSOR:-$INCLUDE_WIRELESS}
 
 if [ "$INCLUDE_WIRELESS" = 1 ]; then
   # The receiver bridge ships inside libcarplay_hook.so (no libdio_receiver_bridge.so). A wired-only
@@ -59,9 +58,6 @@ fi
 
 if [ -z "${SKIP_BUILD:-}" ]; then
   "$SCRIPT_DIR/build_java.sh"
-  if [ "$INCLUDE_TOUCH_CURSOR" = 1 ]; then
-    "$SCRIPT_DIR/build_java.sh" --touch-cursor
-  fi
   "$SCRIPT_DIR/build_renderers.sh"
   if [ "$INCLUDE_WIRELESS" = 1 ]; then
     python3 "$PROJECT_DIR/wireless/integration/build_autoconf.py"
@@ -198,11 +194,7 @@ for f in startncm.sh stopncm.sh usblauncher_otg.lua; do
   cp "$NCM/payload/$f" "$MOD/carplay/ncm/payload/"
 done
 # Both Java variants ship; custom.sh keeps the one for the E2P region and removes the other.
-if [ "$INCLUDE_TOUCH_CURSOR" = 1 ] && [ -f "$PROJECT_DIR/build/touch-cursor/carplay_hook.jar" ]; then
-  cp "$PROJECT_DIR/build/touch-cursor/carplay_hook.jar" "$ROOT/mnt/app/eso/hmi/lsd/jars/carplay_hook.jar"
-else
-  cp "$PROJECT_DIR/build/carplay_hook.jar" "$ROOT/mnt/app/eso/hmi/lsd/jars/carplay_hook.jar"
-fi
+cp "$PROJECT_DIR/build/carplay_hook.jar" "$ROOT/mnt/app/eso/hmi/lsd/jars/carplay_hook.jar"
 cp "$PROJECT_DIR/build/carplay_hook_cn.jar" "$ROOT/mnt/app/eso/hmi/lsd/jars/"
 cp "$PROJECT_DIR/deploy/hmi/HMIEarlyAppsEvoHigh/2199999.png" "$ROOT/mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh/"
 

@@ -12,8 +12,12 @@ public final class TouchpadWidgetPatch {
     public static void main(String[] args) throws Exception {
         byte[] input;
         try (JarFile jar = new JarFile(args[0])) { input = TransportDevicePatch.read(jar, WIDGET); }
-        TransportDevicePatch.require(TransportDevicePatch.sha(input).equals(
-            "0886ac7a2c708e96f983f4ec673c11a2f9dc47bd441cbaf16d218157b46e1f3d"), "Expected MU1316 VirtualButton");
+        String hash = TransportDevicePatch.sha(input);
+        TransportDevicePatch.require(
+            hash.equals("0886ac7a2c708e96f983f4ec673c11a2f9dc47bd441cbaf16d218157b46e1f3d") // US MU1316 / EU MU1329
+            || hash.equals("5fb5df2c0d3685911059e471db5c6fb7f703154a51add3ee5943dfbbcfefd28a") // CN MU1003
+            || hash.equals("78e35f0f2eeacc19c4505ddbc6fed484f225d0284a4706e8d9addf293dbe40b9"), // CN MU1404
+            "Unrecognized VirtualButton sha256=" + hash);
         ClassNode c = new ClassNode();
         new ClassReader(input).accept(c, 0);
         c.version = Opcodes.V1_4;

@@ -33,8 +33,8 @@ public final class CarPlayApp {
     private static final String TAG = "App";
     public static final String BUILD_ID = "@BUILD_ID@";
 
-    // build_java.sh enables this only for the MU1316 cursor variant.
-    public static final boolean TOUCH_CURSOR_ENABLED = false;
+    // Touchpad cursor + pinch support is always enabled in all builds.
+    public static final boolean TOUCH_CURSOR_ENABLED = true;
 
     private static final VehicleDataModule vehicleData = new VehicleDataModule();
     /* Modules, in start order. */

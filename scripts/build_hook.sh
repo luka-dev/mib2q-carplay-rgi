@@ -11,16 +11,8 @@
 #   LOG_RGD_PACKET_RAW=1 ./scripts/build_hook.sh   # raw RGD logging
 #   HOOK_AUDIO=0 ./scripts/build_hook.sh           # no type-103 audio module
 set -e
-
-TOUCH_CURSOR_BUILD=0
-hook_output=build/unprotected
-if [ "$#" -eq 1 ] && [ "$1" = --touch-cursor ]; then
-    TOUCH_CURSOR_BUILD=1
-    hook_output=build/touch-cursor
-elif [ "$#" -ne 0 ]; then
-    echo "usage: ./scripts/build_hook.sh [--touch-cursor]"; exit 2
-fi
+[ "$#" -eq 0 ] || { echo "usage: ./scripts/build_hook.sh"; exit 2; }
 
 . "$(cd "$(dirname "$0")" && pwd)/build_hook_common.sh"
 
-OUTDIR_REL="$hook_output" carplay_build_hook
+OUTDIR_REL=build/unprotected carplay_build_hook

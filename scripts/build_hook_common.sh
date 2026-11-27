@@ -66,12 +66,8 @@ carplay_build_hook() {
   [[ "$LOG_RGD_PACKET_RAW" == "1" && "$TRACE_ONLY" == "1" ]] && { echo "LOG_RGD_PACKET_RAW=1 needs the normal log, not a trace build"; return 1; }
 
   local CFLAGS_EXTRA="-D__QNX__ -mfpu=neon -mfloat-abi=softfp"
-  CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_WIRELESS=$HOOK_WIRELESS"
-  local CURSOR_SRC=""
-  if [ "${TOUCH_CURSOR_BUILD:-0}" = 1 ]; then
-      CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_TOUCH_CURSOR=1 -I/src/toolchain/qnx65-abi/include"
-      CURSOR_SRC="touch_cursor/pinch.c touch_cursor/cursor_overlay.c"
-  fi
+  CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_WIRELESS=$HOOK_WIRELESS -DMHI2Q_TOUCH_CURSOR=1 -I/src/toolchain/qnx65-abi/include"
+  local CURSOR_SRC="touch_cursor/pinch.c touch_cursor/cursor_overlay.c"
   [ "$HTTP210_LAB" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_HTTP210_LAB=1"
   [ "$WIRELESS_ALT_QEMU" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_WIRELESS_ALT_QEMU=1"
   if [ "$HOOK_WIRELESS" = "1" ]; then
@@ -125,7 +121,6 @@ carplay_build_hook() {
 
     HOOK_AUDIO='"$HOOK_AUDIO"'
     HOOK_WIRELESS='"$HOOK_WIRELESS"'
-    TOUCH_CURSOR_BUILD='"${TOUCH_CURSOR_BUILD:-0}"'
     EXTRA_OBJS=""; EXTRA_CC=""
 
     if [ "$HOOK_AUDIO" = "1" ]; then
@@ -214,16 +209,14 @@ carplay_build_hook() {
     n=$($NM -D $SO | grep -cE " T HID(RemotePlaybackFillReport|DevicePostReport)$" || true)
     if [ "$TRACE_ENABLED" = "1" ]; then
         [ "$n" = "2" ] || fail "state-trace HID seam exports=$n (expected 2)"
-    elif [ "$TOUCH_CURSOR_BUILD" = "1" ]; then
-        [ "$n" = "1" ] || fail "touch-cursor HIDDevicePostReport export=$n (expected 1)"
     else
-        [ "$n" = "0" ] || fail "quiet build unexpectedly exports $n state-trace HID seams"
+        [ "$n" = "1" ] || fail "HIDDevicePostReport export=$n (expected 1)"
     fi
 
     # The LD_PRELOAD ABI is an exact allowlist.  Hidden-by-default compilation
     # prevents accidental compiler exports; the version script prevents a missed
     # annotation from widening it again.  Quiet builds omit the trace-only HID
-    # seams (touch-cursor keeps HIDDevicePostReport for 5->10 byte multitouch promotion).
+    # seam while keeping HIDDevicePostReport for 5->10 byte multitouch promotion.
     awk "
         /global:/ { in_global=1; next }
         /local:/  { in_global=0 }
@@ -234,11 +227,8 @@ carplay_build_hook() {
     " /src/hook/carplay_hook.exports.map | sort > /tmp/hook_exports_expected_all
     if [ "$TRACE_ENABLED" = "1" ]; then
         cp /tmp/hook_exports_expected_all /tmp/hook_exports_expected
-    elif [ "$TOUCH_CURSOR_BUILD" = "1" ]; then
-        grep -v "^HIDRemotePlaybackFillReport$" \
-            /tmp/hook_exports_expected_all > /tmp/hook_exports_expected
     else
-        grep -vE "^HID(DevicePostReport|RemotePlaybackFillReport)$" \
+        grep -v "^HIDRemotePlaybackFillReport$" \
             /tmp/hook_exports_expected_all > /tmp/hook_exports_expected
     fi
     if [ "$HOOK_AUDIO" = "0" ]; then
