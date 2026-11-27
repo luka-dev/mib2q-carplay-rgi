@@ -13,12 +13,12 @@
 #   From PC (SSH to HU, pulls results & runs tools/analyze_net_profile.py):
 #     ./scripts/net_profile_hu.sh [duration_sec=25] [hu_host=root@100.127.17.86]
 #   Directly on the HU:
-#     sh /tmp/net_profile_hu.sh --local [duration_sec=25] [outdir=/tmp/net_profile]
+#     sh /fs/tmpfs/net_profile_hu.sh --local [duration_sec=25] [outdir=/fs/tmpfs/net_profile]
 set -eu
 
 if [ "${1:-}" = "--local" ]; then
     DUR=${2:-25}
-    OUT=${3:-/tmp/net_profile}
+    OUT=${3:-/fs/tmpfs/net_profile}
     PATH=/proc/boot:/bin:/sbin:/usr/bin:/usr/sbin:/mnt/app/armle/sbin:/mnt/app/armle/bin:/mnt/app/armle/usr/sbin:/mnt/app/armle/usr/bin:$PATH
     export PATH
     rm -rf "$OUT"
@@ -63,8 +63,10 @@ if [ "${1:-}" = "--local" ]; then
 
     HOOK_LOG=/tmp/carplay_hook.log
     W_LOG=/tmp/carplay_wireless.log
-    HOOK_LINE0=$(wc -l < "$HOOK_LOG" 2>/dev/null || echo 0)
-    W_LINE0=$(wc -l < "$W_LOG" 2>/dev/null || echo 0)
+    HOOK_LINE0=0
+    [ -f "$HOOK_LOG" ] && HOOK_LINE0=$(wc -l < "$HOOK_LOG" 2>/dev/null || echo 0)
+    W_LINE0=0
+    [ -f "$W_LOG" ] && W_LINE0=$(wc -l < "$W_LOG" 2>/dev/null || echo 0)
 
     PING_PID=""
     if [ -n "${IPHONE_IP:-}" ]; then
@@ -120,19 +122,30 @@ LOCAL_OUT="$ROOT/build/net_profiles/net_profile_$TS"
 mkdir -p "$LOCAL_OUT"
 
 SSH_OPTS="-o ConnectTimeout=8 -o StrictHostKeyChecking=no"
-if [ -n "${HU_PASS:-}" ] && command -v sshpass >/dev/null 2>&1; then
-    SSH="sshpass -p $HU_PASS ssh $SSH_OPTS"
-    SCP="sshpass -p $HU_PASS scp $SSH_OPTS"
+ASKPASS_TMP=""
+cleanup_askpass() { [ -n "$ASKPASS_TMP" ] && rm -f "$ASKPASS_TMP"; }
+trap cleanup_askpass EXIT
+if [ -n "${HU_PASS:-}" ]; then
+    if command -v sshpass >/dev/null 2>&1; then
+        SSH="sshpass -p $HU_PASS ssh $SSH_OPTS"
+    else
+        ASKPASS_TMP=$(mktemp)
+        printf '#!/bin/sh\nprintf "%%s\\n" "$HU_PASS"\n' > "$ASKPASS_TMP"
+        chmod 700 "$ASKPASS_TMP"
+        export DISPLAY=none
+        export SSH_ASKPASS="$ASKPASS_TMP"
+        export SSH_ASKPASS_REQUIRE=force
+        SSH="ssh $SSH_OPTS"
+    fi
 else
     SSH="ssh $SSH_OPTS"
-    SCP="scp $SSH_OPTS"
 fi
 
 echo "=== Pushing profiler to $HOST (${DUR}s window) ==="
-$SCP "$0" "$HOST:/tmp/net_profile_hu.sh"
-$SSH "$HOST" "sh /tmp/net_profile_hu.sh --local $DUR /tmp/net_profile_out"
+$SSH "$HOST" 'cat > /fs/tmpfs/net_profile_hu.sh && chmod 755 /fs/tmpfs/net_profile_hu.sh' < "$0"
+$SSH "$HOST" "sh /fs/tmpfs/net_profile_hu.sh --local $DUR /fs/tmpfs/net_profile_out"
 echo "=== Pulling profile to $LOCAL_OUT ==="
-$SCP -r "$HOST:/tmp/net_profile_out/." "$LOCAL_OUT/"
+$SSH "$HOST" 'PATH=/mnt/app/armle/usr/bin:/usr/bin:/bin tar -C /fs/tmpfs/net_profile_out -cf - .' | tar -C "$LOCAL_OUT" -xf -
 echo "=== Analyzing $LOCAL_OUT ==="
 python3 "$ROOT/tools/analyze_net_profile.py" "$LOCAL_OUT"
 if [ -f "$LOCAL_OUT/carplay_pad_trace.csv" ]; then

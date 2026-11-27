@@ -20,7 +20,7 @@ def parse_pf_queues(text: str) -> dict[str, tuple[int, int, int, int]]:
     out: dict[str, tuple[int, int, int, int]] = {}
     cur: str | None = None
     for line in text.splitlines():
-        m = re.match(r"queue\s+(\S+)\s+on\s+", line.strip())
+        m = re.match(r"queue\s+(\S+)\b", line.strip())
         if m:
             cur = m.group(1)
             continue
@@ -67,6 +67,19 @@ def parse_uap0_samples(text: str) -> list[dict[str, int]]:
                     "opkts": int(parts[7]),
                     "oerrs": int(parts[8]),
                     "obytes": int(parts[9]),
+                })
+            except ValueError:
+                pass
+        elif len(parts) == 6 and parts[0].startswith("uap0") and parts[2].startswith("<Link"):
+            # QNX netstat -I uap0 -b: Name Mtu Network Address Ibytes Obytes
+            try:
+                rows.append({
+                    "ipkts": 0,
+                    "ierrs": 0,
+                    "ibytes": int(parts[4]),
+                    "opkts": 0,
+                    "oerrs": 0,
+                    "obytes": int(parts[5]),
                 })
             except ValueError:
                 pass
@@ -137,10 +150,18 @@ def parse_wifi_info(text: str) -> dict[str, str]:
     m = re.search(r"SNR\s*[:=]\s*(-?\d+)", text, re.IGNORECASE)
     if m:
         info["snr"] = m.group(1)
-    # Check TID 4 / TID 5 AMPDU status in aggrpriotbl output
+    # Check TID 4 / TID 5 AMPDU status in aggrpriotbl output:
+    # QNX uaputl prints: "AMPDU/AMSDU priority table: a0 m0 a1 m1 a2 m2 a3 m3 a4 m4 a5 m5 a6 m6 a7 m7"
+    tbl_m = re.search(r"AMPDU/AMSDU priority table:\s*([0-9\s]+)", text, re.IGNORECASE)
     tid4 = re.search(r"TID\s*4[^0-9\n]*(?:0xff|255)", text, re.IGNORECASE)
     tid5 = re.search(r"TID\s*5[^0-9\n]*(?:0xff|255)", text, re.IGNORECASE)
-    if tid4 or tid5:
+    if tbl_m:
+        nums = [int(x) for x in tbl_m.group(1).split()]
+        if len(nums) >= 12 and (nums[8] == 255 or nums[10] == 255):
+            info["wmm_vi_ampdu"] = f"DISABLED (TID4={nums[8]}, TID5={nums[10]})"
+        elif len(nums) >= 12:
+            info["wmm_vi_ampdu"] = f"enabled (TID4={nums[8]}, TID5={nums[10]})"
+    elif tid4 or tid5:
         info["wmm_vi_ampdu"] = "DISABLED (255)"
     elif "aggrpriotbl" in text:
         info["wmm_vi_ampdu"] = "enabled"
