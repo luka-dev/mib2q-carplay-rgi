@@ -139,9 +139,13 @@ void cp_advertisement_info(void *session,void *info)
         void *media=cf.create(NULL,0,cf.keys,cf.values);
         if(!media)goto failed;
         /* Wireless realtime media is wire102/MainHigh, aliased to native100.
-         * Buffered103 and telephony keep their own independent contracts. */
+         * Prefer 48 kHz AAC-LC only when supported so mpl5_dio_ent opens at
+         * native 48 kHz (avoiding QSA 44.1->48 resampling and allowing 6ch
+         * widening + realtime 5.1 SCENE upmix). Buffered103 and telephony keep
+         * their own independent contracts. */
+        uint64_t aac_out=(codecs&CP_AUDIO_AAC_48K)?CP_AUDIO_AAC_48K:(codecs&CP_AUDIO_AAC);
         cf.set_integer(media,cf.type_key,102);
-        cf.set_integer(media,cf.output,(int64_t)(codecs&CP_AUDIO_AAC));
+        cf.set_integer(media,cf.output,(int64_t)aac_out);
         cf.remove(media,cf.input);
         cf.append(audio,media);cf.release(media);
     }

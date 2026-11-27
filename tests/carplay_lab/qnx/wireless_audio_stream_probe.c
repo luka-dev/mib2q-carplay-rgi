@@ -144,7 +144,7 @@ int main(void)
     for(unsigned i=0;i<3;++i) {
         void *entry=at(formats,i);int64_t type=getnum(entry,typekey,0);
         assert(type==(int64_t)(100+i));
-        assert((uint64_t)getnum(entry,outkey,0)==(i==2?CP_AUDIO_AAC:CP_AUDIO_OPUS));
+        assert((uint64_t)getnum(entry,outkey,0)==(i==2?CP_AUDIO_AAC_48K:CP_AUDIO_OPUS));
     }
     void *(*num)(int64_t)=dlsym(library,"CFNumberCreateInt64");assert(num);
     void *extendedkey=str(0,"audioOutputFormatsExtended",134217984);

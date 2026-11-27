@@ -56,17 +56,20 @@ pub const WMM_ADDBAPARA_ARGS: &[&str] = &["-i", "uap0", "addbapara", "65535", "3
 
 /// MU1316 uaputl `sys_cfg_tx_power [dBm]` (is_input_valid at 0x1118ac accepts
 /// atoi 0..30; the firmware then clamps to the board calibration and the
-/// regulatory domain). The stock AP runs at 9 dBm. 2.4 GHz EIRP is limited to
-/// 20 dBm (ETSI), so with unknown antenna gain the tune is capped at 18 dBm.
-/// Off by default: live RSSI is -33..-42 dBm and HU TX power only affects the
-/// HU->phone direction (Block Ack/TCP ACK), not the phone->HU video airtime.
+/// regulatory domain — 15 dBm on MU1316). The stock AP runs at 9 dBm, which
+/// produced heavy HU->phone Block/TCP ACK failures (+330 ACK failures / 8 s);
+/// raising to calibrated 15 dBm (requesting 18 dBm) drops ACK failures to 0.
+/// 2.4 GHz EIRP is limited to 20 dBm (ETSI), so the tune is capped at 18 dBm.
 pub const TX_POWER_MIN_DBM: u8 = 1;
 pub const TX_POWER_MAX_DBM: u8 = 18;
+pub const DEFAULT_TX_POWER_DBM: u8 = 18;
 
-/// `MHI2Q_CP_WIFI_TX_POWER`: unset, empty, `0` or `off` keep the stock power.
+/// `MHI2Q_CP_WIFI_TX_POWER`: unset or empty defaults to `DEFAULT_TX_POWER_DBM`
+/// (firmware clamps to board calibration); `0` or `off` keep the stock power.
 pub fn parse_tx_power(value: Option<&str>) -> Result<Option<u8>, String> {
     let value = match value.map(str::trim) {
-        None | Some("") | Some("0") | Some("off") => return Ok(None),
+        None | Some("") => return Ok(Some(DEFAULT_TX_POWER_DBM)),
+        Some("0") | Some("off") => return Ok(None),
         Some(value) => value,
     };
     let dbm = value
@@ -530,8 +533,11 @@ mod tests {
     }
 
     #[test]
-    fn tx_power_is_opt_in_bounded_and_read_back() {
-        for off in [None, Some(""), Some("0"), Some("off"), Some(" 0 ")] {
+    fn tx_power_defaults_bounded_and_read_back() {
+        for dflt in [None, Some(""), Some("   ")] {
+            assert_eq!(parse_tx_power(dflt).unwrap(), Some(DEFAULT_TX_POWER_DBM));
+        }
+        for off in [Some("0"), Some("off"), Some(" 0 ")] {
             assert_eq!(parse_tx_power(off).unwrap(), None);
         }
         assert_eq!(parse_tx_power(Some("1")).unwrap(), Some(1));

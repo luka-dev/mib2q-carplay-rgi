@@ -3,7 +3,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CP_AUDIO_AAC ((UINT64_C(1)<<22) | (UINT64_C(1)<<23))
+#define CP_AUDIO_AAC_44K (UINT64_C(1)<<22)
+#define CP_AUDIO_AAC_48K (UINT64_C(1)<<23)
+#define CP_AUDIO_AAC (CP_AUDIO_AAC_44K | CP_AUDIO_AAC_48K)
 #define CP_AUDIO_OPUS ((UINT64_C(1)<<28) | (UINT64_C(1)<<29) | (UINT64_C(1)<<30))
 #define CP_AUDIO_AU_MAX 1416u
 #define CP_AUDIO_SAMPLES_MAX 2048u
