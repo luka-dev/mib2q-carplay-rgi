@@ -28,6 +28,7 @@
 #include <unistd.h>
 #include "listener_policy.h"
 #include "bridge_build.h"
+#include "dio_symbols.h"
 
 #define BRIDGE_PORT 57343
 #if defined(MHI2Q_BRIDGE_STOCK_QEMU) || defined(MHI2Q_BRIDGE_STOCK210)
@@ -434,16 +435,17 @@ static int stop_server_if_idle(void)
 static int post_first_start(void *manager)
 {
     uintptr_t address = (uintptr_t)manager;
+    const struct mhi2q_dio_symbols *syms = mhi2q_dio_symbols();
     uint32_t dimensions[2] = { 0, 0 };
     int result=-1;
     pthread_mutex_lock(&start_lock);
-    if (!manager || mhi2q_probe_manager()!=manager || MHI2Q_BRIDGE_DISPLAY_MODE > 2 ||
+    if (!syms || !manager || mhi2q_probe_manager()!=manager || MHI2Q_BRIDGE_DISPLAY_MODE > 2 ||
         if_nametoindex(MHI2Q_BRIDGE_INTERFACE_NAME) == 0) goto done;
     if(event_is_posted()) { result=0; goto done; }
     if(*(uintptr_t *)(address + 0x168u) != 0) goto done;
     if (*(uint32_t *)(address + 0x224u) == 0 ||
         *(uint32_t *)(address + 0x228u) == 0) {
-        ((void (*)(uint32_t *, unsigned int))0x001675a4u)(
+        ((void (*)(uint32_t *, unsigned int))(uintptr_t)syms->display_dims_fn)(
             dimensions, MHI2Q_BRIDGE_DISPLAY_MODE);
         if (dimensions[0] == 0 || dimensions[1] == 0) goto done;
         *(uint32_t *)(address + 0x224u) = dimensions[0];
@@ -455,7 +457,7 @@ static int post_first_start(void *manager)
     }
     if (__sync_bool_compare_and_swap(&event_posted, 0, 1)) {
         bridge_log("posting first StartAirPlay", 1);
-        ((void (*)(void *, int))0x00157460u)(manager, 0);
+        ((void (*)(void *, int))(uintptr_t)syms->start_airplay_fn)(manager, 0);
     }
     result=0;
 done:

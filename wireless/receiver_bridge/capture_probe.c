@@ -31,6 +31,8 @@
 #include <string.h>
 #include <unistd.h>
 #include "bridge_build.h"
+#define MHI2Q_DIO_SYMBOLS_IMPL
+#include "dio_symbols.h"
 #ifdef MHI2Q_BRIDGE_STOCK210
 #include <stdlib.h>
 #include <fcntl.h>
@@ -42,10 +44,6 @@
 #include <sys/wait.h>
 #endif
 
-#define MANAGER_NEW_RETURN ((uintptr_t)0x00171c48u)
-#define NEXT_NEW_RETURN    ((uintptr_t)0x00171c6cu)
-#define DIO_MANAGER_VPTR   ((uintptr_t)0x001a4848u)
-#define DIO_MANAGER_DTOR   ((uintptr_t)0x0015b314u)
 #define PENDING_SLOTS      8
 
 static volatile unsigned int capture_enabled;
@@ -1916,14 +1914,11 @@ static void *post_start_event(void *arg)
 static int managed_mdns_target(pid_t pid, int signo, uintptr_t caller,
                                int (*real_kill)(pid_t, int))
 {
-    static const uint8_t stop_call[] = {
-        0x00,0x00,0x58,0xe3, 0x05,0x00,0xa0,0xe1,
-        0x0f,0x10,0xa0,0x13, 0x09,0x10,0xa0,0x03,
-        0xfc,0x2e,0xff,0xeb
-    };
-    if (caller != 0x001472fcu || pid <= 1 ||
-        (signo != SIGTERM && signo != SIGKILL) ||
-        memcmp((const void *)0x001472e8u, stop_call, sizeof(stop_call))) return 0;
+    const struct mhi2q_dio_symbols *syms;
+    if (pid <= 1 || (signo != SIGTERM && signo != SIGKILL) ||
+        !__progname || strcmp(__progname, "dio_manager") != 0) return 0;
+    syms = mhi2q_dio_symbols();
+    if (!syms || caller != (uintptr_t)syms->kill_caller) return 0;
 
     const char *mode = getenv("MHI2Q_DIO_OWNER_MODE");
     const char *managed = getenv("MHI2Q_CP_MDNS_MANAGED");
@@ -1988,10 +1983,11 @@ MHI2Q_BRIDGE_EXPORT int CFObjectSetPropertyCString(void *object, void *queue, vo
                              void *, const void *, size_t);
     static setter_fn real;
     uintptr_t caller = (uintptr_t)__builtin_return_address(0);
-    int substitute = CAPTURE_ENABLED() && __progname &&
+    const struct mhi2q_dio_symbols *syms = CAPTURE_ENABLED() ? mhi2q_dio_symbols() : NULL;
+    int substitute = syms && __progname &&
                      strcmp(__progname, "dio_manager") == 0 &&
-                     caller == 0x0015c580u &&
-                     property == (void *)0x00195ef8u &&
+                     caller == (uintptr_t)syms->iface_caller &&
+                     property == (void *)(uintptr_t)syms->iface_prop &&
                      value && (!strcmp((const char *)value, "carplay0") ||
                                !strcmp((const char *)value, "uap0"));
     if (!real)
@@ -2014,34 +2010,11 @@ __attribute__((constructor))
 #endif
 static void enable_capture(void)
 {
-    static const uint8_t init_prefix[8] = {
-        0xf0, 0x45, 0x2d, 0xe9, 0x00, 0x40, 0xa0, 0xe1
-    };
-    static const uint8_t manager_call[12] = {
-        0x03, 0xa1, 0xff, 0xeb, 0x00, 0x00, 0x56, 0xe3,
-        0x38, 0x60, 0x84, 0xe5
-    };
-    static const uint8_t manager_new[20] = {
-        0x2f, 0x0e, 0xa0, 0xe3, 0x03, 0x70, 0x95, 0xe7,
-        0x07, 0x10, 0xa0, 0xe1, 0x5f, 0x83, 0xfe, 0xeb,
-        0x40, 0x10, 0x84, 0xe2
-    };
-    static const uint8_t next_new[20] = {
-        0x70, 0x00, 0xa0, 0xe3, 0x07, 0x10, 0xa0, 0xe1,
-        0x56, 0x83, 0xfe, 0xeb, 0x00, 0x60, 0xa0, 0xe1,
-        0x75, 0xc8, 0xff, 0xeb
-    };
+    const struct mhi2q_dio_symbols *syms;
     if (!__progname || strcmp(__progname, "dio_manager") != 0)
         return;
-    if (memcmp((const void *)0x00171c10u, init_prefix,
-               sizeof(init_prefix)) != 0 ||
-        memcmp((const void *)0x00171c38u, manager_new,
-               sizeof(manager_new)) != 0 ||
-        memcmp((const void *)0x00171c50u, manager_call,
-               sizeof(manager_call)) != 0 ||
-        memcmp((const void *)0x00171c60u, next_new,
-               sizeof(next_new)) != 0 ||
-        *(const uintptr_t *)DIO_MANAGER_VPTR != DIO_MANAGER_DTOR) {
+    syms = mhi2q_dio_symbols();
+    if (!syms || *(const uintptr_t *)(uintptr_t)syms->dio_manager_vptr != (uintptr_t)syms->dio_manager_dtor) {
         capture_error = 1;
         return;
     }
@@ -2100,6 +2073,7 @@ MHI2Q_BRIDGE_EXPORT void *_ZnwjRKSt9nothrow_t(unsigned int size, const void *not
     pthread_t self;
     unsigned int i;
 
+    const struct mhi2q_dio_symbols *syms;
     if (!real_new)
         real_new = (nothrow_new_fn)dlsym(RTLD_NEXT, "_ZnwjRKSt9nothrow_t");
     if (!real_new)
@@ -2107,13 +2081,16 @@ MHI2Q_BRIDGE_EXPORT void *_ZnwjRKSt9nothrow_t(unsigned int size, const void *not
     result = real_new(size, nothrow_tag);
     if (!CAPTURE_ENABLED() || !result)
         return result;
-    if ((size != 0x2f0u || caller != MANAGER_NEW_RETURN) &&
-        (size != 0x70u || caller != NEXT_NEW_RETURN))
+    syms = mhi2q_dio_symbols();
+    if (!syms)
+        return result;
+    if ((size != 0x2f0u || caller != (uintptr_t)syms->manager_new_return) &&
+        (size != 0x70u || caller != (uintptr_t)syms->next_new_return))
         return result;
 
     self = pthread_self();
     pthread_mutex_lock(&pending_lock);
-    if (caller == MANAGER_NEW_RETURN) {
+    if (caller == (uintptr_t)syms->manager_new_return) {
         for (i = 0; i < PENDING_SLOTS; ++i) {
             if (!pending[i].occupied || pthread_equal(pending[i].thread, self)) {
                 pending[i].thread = self;
@@ -2136,7 +2113,7 @@ MHI2Q_BRIDGE_EXPORT void *_ZnwjRKSt9nothrow_t(unsigned int size, const void *not
             }
         }
         pthread_mutex_unlock(&pending_lock);
-        if (manager && *(const uintptr_t *)manager == DIO_MANAGER_VPTR) {
+        if (manager && *(const uintptr_t *)manager == (uintptr_t)syms->dio_manager_vptr) {
             __sync_lock_test_and_set(&captured_manager, manager);
             __sync_add_and_fetch(&capture_count, 1);
             CAPTURE_TRACE("[dio-capture] manager captured\n");

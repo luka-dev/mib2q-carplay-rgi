@@ -18,8 +18,7 @@ extern uint32_t si_fixture_vtable[27];
 #define SERVICE_TABLE (si_fixture_vtable)
 #define NOTIFY_SLOT (&si_fixture_vtable[26])
 #else
-#define SERVICE_TABLE ((volatile uint32_t *)(uintptr_t)0x1a4e18)
-#define NOTIFY_SLOT ((volatile uint32_t *)(uintptr_t)0x1a4e80)
+#include "dio_symbols.h"
 #endif
 static void *manager;
 static void *service;
@@ -31,7 +30,12 @@ static int bound(void) {
     return b.enabled && b.valid && b.parent==(uint32_t)getppid();
 }
 static void state(void *self,unsigned value) {
+#ifdef SI_TRANSPORT_GUARD_TEST
     ((void (*)(void *,unsigned))(uintptr_t)0x164934)(self,value);
+#else
+    const struct mhi2q_dio_symbols *syms=mhi2q_dio_symbols();
+    if(syms) ((void (*)(void *,unsigned))(uintptr_t)syms->si_svc_state_fn)(self,value);
+#endif
 }
 static int setup_complete(void *self) {
     /* Bootstrap already owns a ready mDNS responder. Report transport setup,
@@ -58,7 +62,13 @@ static int init(void *self,void *device,void *client) {
        (service && service!=self) || get(self,112)!=(uint32_t)(uintptr_t)manager) return 0;
     /* Native SharedPtr assignment retains SDeviceInfo; original destructor
      * releases it. The existing ASI client owns the reply registration. */
+#ifdef SI_TRANSPORT_GUARD_TEST
     ((void (*)(void *,void *))(uintptr_t)0x113178)((char *)self+584,device);
+#else
+    const struct mhi2q_dio_symbols *syms=mhi2q_dio_symbols();
+    if(!syms) return 0;
+    ((void (*)(void *,void *))(uintptr_t)syms->sharedptr_assign)((char *)self+584,device);
+#endif
     if(!get(self,536)) set(self,536,(uint32_t)(uintptr_t)client);
 #ifdef MHI2Q_BRIDGE_SI_TRANSPORT
     extern int mhi2q_si_state_install(void *);
@@ -76,7 +86,12 @@ static void notify(void *self,unsigned event) {
 #ifdef MHI2Q_BRIDGE_SI_TRANSPORT
     if(bound())(void)mhi2q_now_playing_capture(manager);
 #endif
+#ifdef SI_TRANSPORT_GUARD_TEST
     ((void (*)(void *,unsigned))(uintptr_t)0x1650dc)(self,event);
+#else
+    const struct mhi2q_dio_symbols *syms=mhi2q_dio_symbols();
+    if(syms) ((void (*)(void *,unsigned))(uintptr_t)syms->si_svc_notify_fn)(self,event);
+#endif
 }
 static void notify_base44(void *base,unsigned event) {
     notify((char *)base-44,event);
@@ -95,6 +110,7 @@ int mhi2q_si_transport_install(void *native_manager) {
     extern int mhi2q_si_location_install(void);
     if(!mhi2q_si_location_install())return -1;
 #endif
+#ifdef SI_TRANSPORT_GUARD_TEST
     volatile uint32_t *table=SERVICE_TABLE;
     if(installed) return manager==native_manager &&
         table[0]==(uint32_t)(uintptr_t)init && table[1]==(uint32_t)(uintptr_t)setup &&
@@ -107,6 +123,18 @@ int mhi2q_si_transport_install(void *native_manager) {
         if(table[i]!=expected[i]) return -1;
     volatile uint32_t *notify_slot=NOTIFY_SLOT;
     if(*notify_slot!=0x1650d4) return -1;
+#else
+    const struct mhi2q_dio_symbols *syms=mhi2q_dio_symbols();
+    if(!syms) return -1;
+    volatile uint32_t *table=(volatile uint32_t *)(uintptr_t)syms->si_svc_vtable;
+    volatile uint32_t *notify_slot=(volatile uint32_t *)(uintptr_t)syms->si_svc_notify_slot;
+    if(installed) return manager==native_manager &&
+        table[0]==(uint32_t)(uintptr_t)init && table[1]==(uint32_t)(uintptr_t)setup &&
+        table[14]==(uint32_t)(uintptr_t)notify &&
+        *notify_slot==(uint32_t)(uintptr_t)notify_base44 ? 1:-1;
+    if(table[0]!=syms->si_svc_init_fn || table[1]!=syms->si_svc_setup_fn ||
+       table[14]!=syms->si_svc_notify_fn || *notify_slot!=syms->si_svc_notify_thunk) return -1;
+#endif
     manager=native_manager;
     table[0]=(uint32_t)(uintptr_t)init;
     table[1]=(uint32_t)(uintptr_t)setup;
