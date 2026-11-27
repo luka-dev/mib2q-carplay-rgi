@@ -597,12 +597,17 @@ def patch_table(n, loc, slot, want, our_labels, meta, raw, added_from=None, adde
     for k in range(len(want)):
         strs[slot + k] = want[k]; flags[slot + k] = 8
     if trim:
-        del strs[end:]; del flags[end:]
+        strs = strs[:end]
+        flags = flags[:end]
     d = ldzip.d_pack(strs, flags)
     raw[n] = d; meta[n] = (0, ldzip.crc32(d), len(d))
     return (1, 0, 0)
 
 def patch(zp):
+    try:
+        import gc
+    except ImportError:
+        gc = None
     names, meta, raw = ldzip.zip_read(open(zp, "rb").read())
     pre_tone = "resources/%s/strings_" % SCREEN
     pre_cm   = "resources/%s/strings_" % CM_SCREEN
@@ -612,10 +617,12 @@ def patch(zp):
             loc = n[len(pre_tone):-len(".data")]
             a, p, t = patch_table(n, loc, SLOT, texts, OUR_LABELS, meta, raw, 8, CM_OUR_LABELS)
             added += a; present += p; taken += t
+            if gc: gc.collect()
         elif n.startswith(pre_cm) and n.endswith(".data"):
             loc = n[len(pre_cm):-len(".data")]
             a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw, trim_max=1545)
             added += a; present += p; taken += t
+            if gc: gc.collect()
     if added + present + taken == 0:
         print("UpMix texts: no %s tables in %s" % (SCREEN, zp)); return 1
     if added:

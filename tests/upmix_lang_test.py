@@ -61,6 +61,14 @@ cs, cfl = ldzip.d_unpack(raw[ck]); body = ldzip.d_pack(cs[:1525], cfl[:1525])
 raw[ck] = body; meta[ck] = (0, ldzip.crc32(body), len(body))
 open(z, "wb").write(ldzip.zip_write(names, meta, raw))
 assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once
+# MicroPython compatibility guard: bytearray does not support item/slice deletion (del x[...])
+import ast
+for _script in ("upmix_lang.py", "ldzip.py"):
+    _tree = ast.parse(open(os.path.join(here, "..", "deploy", "lang", _script), "r", encoding="utf-8").read())
+    for _node in ast.walk(_tree):
+        if isinstance(_node, ast.Delete):
+            for _tgt in _node.targets:
+                assert not isinstance(_tgt, ast.Subscript), f"MicroPython forbids del subscript in {_script}:{_node.lineno}"
 # upgrade from older 45-slot Connectivity install (with stale Cursor Snapping / Auto-Connect / BT Guard) trims cleanly to 39 slots
 names, meta, raw = ldzip.zip_read(once)
 cs, cfl = ldzip.d_unpack(raw[ck])
