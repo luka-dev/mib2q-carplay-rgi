@@ -56,7 +56,10 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         nativeCursor.setRightHandDrive(rhd);
         gestures = new PadGestures(c.getWindowResolutionX(), c.getWindowResolutionY(),
             c.getTouchPadResolutionX(), rhd, this);
-        gestures.setCvMagnetEnabled(CarPlaySettingsUi.isCursorMagnetEnabled());
+        boolean cvMag = CarPlaySettingsUi.isCursorMagnetEnabled();
+        gestures.setCvMagnetEnabled(cvMag);
+        PadTrace.init(f.getMonotonicTime(), c.getWindowResolutionX(), c.getWindowResolutionY(),
+            c.getTouchPadResolutionX(), rhd, cvMag, pinch.available());
     }
 
     /**
@@ -135,6 +138,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             old.visible = false;
             try { old.hideVisual(); }
             catch (RuntimeException ignored) { } catch (LinkageError ignored) { }
+            PadTrace.close();
             current = null;
             old.captured = false;
         }
@@ -151,7 +155,9 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             boolean wasActive = pad.visible || pad.captured || pad.gestures.touching() || pad.gestures.knobHeld();
             pad.visible = false;
             try {
-                pad.popupCooldownUntil = pad.fw.getMonotonicTime() + POPUP_FADE_COOLDOWN_MS;
+                long now = pad.fw.getMonotonicTime();
+                pad.popupCooldownUntil = now + POPUP_FADE_COOLDOWN_MS;
+                PadTrace.popup(now, "hide");
                 pad.setCursorLayer(false);
                 if (wasActive) {
                     pad.finishClick();
@@ -169,7 +175,9 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         CursorPad pad = current;
         if (pad != null) {
             try {
-                pad.popupCooldownUntil = pad.fw.getMonotonicTime() + POPUP_FADE_COOLDOWN_MS;
+                long now = pad.fw.getMonotonicTime();
+                pad.popupCooldownUntil = now + POPUP_FADE_COOLDOWN_MS;
+                PadTrace.popup(now, "hiding");
             } catch (RuntimeException ignored) {
             }
         }
@@ -184,6 +192,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             boolean wasVisible = current.visible;
             current.visible = false;
             try {
+                PadTrace.stockInput(current.fw.getMonotonicTime());
                 current.finishClick();
                 current.gestures.cancel();
                 if (wasVisible) current.hideVisual();
@@ -219,12 +228,18 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 }
                 if (!pad.visible) return false;
                 /* Synchronize latest CV targets BEFORE selecting click coordinates (no stale click). */
-                pad.targetsSeq = pad.nativeCursor.syncTargets(pad.gestures, pad.targetsSeq);
                 long now = pad.fw.getMonotonicTime();
-                if (!pad.gestures.knobDown(now)) return false;
+                pad.targetsSeq = pad.nativeCursor.syncTargets(pad.gestures, pad.targetsSeq, now);
+                if (!pad.gestures.knobDown(now)) {
+                    PadTrace.knob(now, true, false, pad.gestures.x(), pad.gestures.y(),
+                        pad.gestures.magnetWidth(), pad.gestures.magnetHeight());
+                    return false;
+                }
                 pad.knobPressConsumed = true;
                 pad.lastInput = now;
                 pad.visible = pad.draw(1.0F);
+                PadTrace.knob(now, true, true, pad.gestures.x(), pad.gestures.y(),
+                    pad.gestures.magnetWidth(), pad.gestures.magnetHeight());
                 pad.schedule();
                 return true;
             } else {
@@ -236,6 +251,8 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     Screen screen = pad.foreground();
                     if (screen != null && pad.visible) pad.visible = pad.draw(1.0F);
                     else { pad.visible = false; pad.hideVisual(); }
+                    PadTrace.knob(now, false, true, pad.gestures.x(), pad.gestures.y(),
+                        pad.gestures.magnetWidth(), pad.gestures.magnetHeight());
                     pad.schedule();
                     return true;
                 }
@@ -289,6 +306,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     }
 
     public void click(int x, int y) {
+        PadTrace.click(fw.getMonotonicTime(), x, y);
         finishClick();
         clickX = x; clickY = y;
         pendingClickUp = new Runnable() {
@@ -313,6 +331,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     public boolean hasPairInput() { return pinch.available(); }
 
     public void touch(int count, int x, int y, int bx, int by, boolean pair) {
+        PadTrace.touch(fw.getMonotonicTime(), count, x, y, bx, by, pair);
         finishClick();
         if (pair) {
             pinch.touch(count, x, y, bx, by);
@@ -349,7 +368,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private boolean draw(float opacity) {
         if (!cursorUsable()) return false;
         moving = CarPlayApp.cursorVehicleMoving();
-        targetsSeq = nativeCursor.syncTargets(gestures, targetsSeq);
+        targetsSeq = nativeCursor.syncTargets(gestures, targetsSeq, fw.getMonotonicTime());
         boolean shown = nativeCursor.show(ox + gestures.x(), oy + gestures.y(), moving, gestures.knobHeld(),
             opacity, gestures.magnetWidth(), gestures.magnetHeight());
         if (shown) setCursorLayer(true);
@@ -371,7 +390,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     gestures.softTimeout();
                 boolean moved = gestures.tick(now);
                 if (visible) {
-                    int nextSeq = nativeCursor.syncTargets(gestures, targetsSeq);
+                    int nextSeq = nativeCursor.syncTargets(gestures, targetsSeq, now);
                     if (nextSeq != targetsSeq) {
                         targetsSeq = nextSeq;
                         moved = true;
@@ -429,21 +448,35 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             }
             Screen screen = pad.foreground();
             if (screen == null || event.isConsumed()) {
+                PadTrace.pad(pad.fw.getMonotonicTime(), phase, id, event.getFingerCount(),
+                    event.getX(), event.getY(), event.getDistance(), event.getAngle(),
+                    event.isPalm(), event.isConsumed(), screen != null,
+                    pad.gestures.x(), pad.gestures.y(),
+                    pad.gestures.magnetWidth(), pad.gestures.magnetHeight(), false);
                 pad.gestures.cancel(); pad.finishClick(); pad.visible = false; pad.hideVisual();
                 return owned;
             }
             if (hardwareTap) {
                 /* Capacitive tap only wakes/shows cursor at current position; never clicks or moves. */
                 long now = pad.fw.getMonotonicTime();
-                if (!event.isPalm() && pad.gestures.hardwareTap(now)) {
+                boolean woke = !event.isPalm() && pad.gestures.hardwareTap(now);
+                if (woke) {
                     pad.lastInput = now;
                     pad.visible = pad.draw(1.0F);
                     pad.schedule();
                 }
+                PadTrace.hardwareTap(now, id, event.getX(), event.getY(), event.isPalm(), woke,
+                    pad.gestures.x(), pad.gestures.y());
                 return true;
             }
             if (phase == 0) {
-                if (event.isPalm()) { pad.gestures.cancel(); return owned; }
+                if (event.isPalm()) {
+                    PadTrace.pad(pad.fw.getMonotonicTime(), phase, id, event.getFingerCount(),
+                        event.getX(), event.getY(), event.getDistance(), event.getAngle(),
+                        true, false, true, pad.gestures.x(), pad.gestures.y(),
+                        pad.gestures.magnetWidth(), pad.gestures.magnetHeight(), pad.visible);
+                    pad.gestures.cancel(); return owned;
+                }
                 if (!owned && event.getFingerCount() == 1 && !pad.draw(1.0F)) return false;
                 pad.captured = true;
             } else if (!pad.captured) return false;
@@ -464,6 +497,10 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     pad.release();
                 }
             }
+            PadTrace.pad(pad.lastInput, phase, id, event.getFingerCount(),
+                event.getX(), event.getY(), event.getDistance(), event.getAngle(),
+                event.isPalm(), false, true, pad.gestures.x(), pad.gestures.y(),
+                pad.gestures.magnetWidth(), pad.gestures.magnetHeight(), pad.visible);
             pad.schedule();
             return true;
         } catch (RuntimeException e) {

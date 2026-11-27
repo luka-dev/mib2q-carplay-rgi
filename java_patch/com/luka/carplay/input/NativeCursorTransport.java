@@ -83,6 +83,10 @@ final class NativeCursorTransport implements CarplayBus.Listener {
 
     /** Copies latest CV targets into PadGestures if the sequence changed (zero allocation). */
     int syncTargets(PadGestures gestures, int lastSeq) {
+        return syncTargets(gestures, lastSeq, -1L);
+    }
+
+    int syncTargets(PadGestures gestures, int lastSeq, long nowMs) {
         int curSeq;
         int count;
         synchronized (targetsLock) {
@@ -92,6 +96,7 @@ final class NativeCursorTransport implements CarplayBus.Listener {
             if (count > 0) System.arraycopy(latestTargets, 0, syncScratch, 0, count * 4);
         }
         gestures.setDynamicTargets(syncScratch, count);
+        if (nowMs >= 0L) PadTrace.targets(nowMs, syncScratch, count);
         return curSeq;
     }
 

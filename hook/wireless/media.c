@@ -586,7 +586,16 @@ struct screen_reader {
     void *net;net_read_fn real;
     uint8_t key[32],aad[128];uint64_t nonce;
     size_t body;int encrypted;
+    uint64_t win_start_ns, last_frame_ns;
+    uint64_t read_ns_sum, read_ns_max, aead_ns_sum, aead_ns_max, win_bytes;
+    uint32_t win_frames, gap_ms_max;
 };
+static uint64_t screen_now_ns(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
 static struct screen_reader *readers[SESSIONS];
 /* The native ProcessFrames invocation owns each stack reader and calls its
  * NetSocket reader synchronously until it returns. This mutex only protects
@@ -621,17 +630,54 @@ static int screen_read(void *net,size_t min,size_t max,void *buffer,size_t *leng
         return 0;
     }
     if(max!=r->body)return kStateErr;
+    uint64_t t0=screen_now_ns();
     err=r->real(net,min,max,buffer,&got,flags,timeout);if(err)return err;
     if(got!=max)return kStateErr;
+    uint64_t t_aead0=0, t_aead1=0;
     if(r->encrypted){
         uint8_t tag[16],nonce[8];
         if(r->nonce==UINT64_MAX)return kStateErr;
         err=r->real(net,16,16,tag,&got,flags,timeout);if(err)return err;
         if(got!=16)return kStateErr;
+        t_aead0=screen_now_ns();
         nonce_bytes(r->nonce,nonce);
         err=cp_pair_open(r->key,nonce,r->aad,128,buffer,max,tag,buffer);
+        t_aead1=screen_now_ns();
         if(err){LOG_WARN(LOG_MODULE,"screen authentication rejected");return kAuthenticationErr;}
         ++r->nonce;
+    }
+    uint64_t t1=t_aead1?t_aead1:screen_now_ns();
+    uint64_t read_ns=(t_aead0 && t_aead0>=t0)?(t_aead0-t0):(t1>=t0?(t1-t0):0);
+    uint64_t aead_ns=(t_aead1>=t_aead0)?(t_aead1-t_aead0):0;
+    if(!r->win_start_ns)r->win_start_ns=t1;
+    if(r->last_frame_ns && t1>r->last_frame_ns){
+        uint32_t gap_ms=(uint32_t)((t1-r->last_frame_ns)/UINT64_C(1000000));
+        if(gap_ms>r->gap_ms_max)r->gap_ms_max=gap_ms;
+    }
+    r->last_frame_ns=t1;
+    r->win_frames++;
+    r->win_bytes+=(uint64_t)max+(r->encrypted?144u:128u);
+    r->read_ns_sum+=read_ns;
+    if(read_ns>r->read_ns_max)r->read_ns_max=read_ns;
+    r->aead_ns_sum+=aead_ns;
+    if(aead_ns>r->aead_ns_max)r->aead_ns_max=aead_ns;
+    uint64_t win_ns=t1>=r->win_start_ns?(t1-r->win_start_ns):0;
+    if(win_ns>=UINT64_C(2000000000) && r->win_frames){
+        uint64_t win_ms=win_ns/UINT64_C(1000000);
+        unsigned fps_x10=(unsigned)((uint64_t)r->win_frames*10000u/win_ms);
+        unsigned long long kbps=(unsigned long long)(r->win_bytes*8u/win_ms);
+        unsigned long long r_avg=(unsigned long long)(r->read_ns_sum/r->win_frames/1000u);
+        unsigned long long r_max=(unsigned long long)(r->read_ns_max/1000u);
+        unsigned long long a_avg=(unsigned long long)(r->aead_ns_sum/r->win_frames/1000u);
+        unsigned long long a_max=(unsigned long long)(r->aead_ns_max/1000u);
+        LOG_INFO(LOG_MODULE,"110 stats: fps=%u.%u kbps=%llu frames=%u bytes=%llu read_avg_us=%llu read_max_us=%llu aead_avg_us=%llu aead_max_us=%llu gap_max_ms=%u",
+                 fps_x10/10u,fps_x10%10u,kbps,r->win_frames,(unsigned long long)r->win_bytes,
+                 r_avg,r_max,a_avg,a_max,r->gap_ms_max);
+        r->win_start_ns=t1;
+        r->win_frames=0;r->win_bytes=0;
+        r->read_ns_sum=0;r->read_ns_max=0;
+        r->aead_ns_sum=0;r->aead_ns_max=0;
+        r->gap_ms_max=0;
     }
     r->body=0;
     if(length)*length=max;
