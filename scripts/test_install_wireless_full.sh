@@ -165,9 +165,11 @@ grep -qx 'export AUDIO_EXTERNAL_AMP=1' "$U/mnt/app/root/hooks/carplay_startup.sh
 grep -q 'MHI2Q_DIO_OWNER_CLAIMED' "$U/mnt/app/root/hooks/carplay_startup.sh" || fail fresh "carplay_startup.sh is not wireless-capable"
 [ -d "$U/mnt/persist/mhi2q-carplay/pairing" ] || fail fresh "pairing dir missing"
 [ -x "$U/mnt/app/root/rc.local" ] || fail fresh "rc.local not created"
+[ -f "$U/mnt/app/root/rc.local.carplay-created" ] || fail fresh "rc.local.carplay-created marker missing"
 grep -q 'wireless_si_runtime.sh' "$U/mnt/app/root/rc.local" || fail fresh "rc.local missing wireless block"
 grep -q 'pf_reload_wireless.sh' "$U/mnt/app/root/rc.local" || fail fresh "rc.local missing pf reload"
 grep -q 'rc.local' "$U/mnt/system/etc/boot/boot.sh" || fail fresh "boot.sh not hooked"
+cmp -s "$U/mnt/system/etc/boot/boot.sh.carplay-stock" "$STOCK_BOOT" || fail fresh "boot.sh.carplay-stock backup wrong"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" ||
         fail fresh "pf $profile does not match reviewed wireless/firewall/out/$profile"
@@ -224,7 +226,11 @@ cmp -s "$U/mnt/app/eso/lib/libairplay.so" "$US_APP/eso/lib/libairplay.so" || fai
 cmp -s "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so" "$US_APP/armle/lib/dll/deva-ctrl-qc.so" || fail uninstall "deva not restored"
 cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$MOD/carplay/wifi/runtime/stock.so" || fail uninstall "wifi driver not restored"
 cmp -s "$U/mnt/system/etc/boot/boot.sh" "$STOCK_BOOT" || fail uninstall "boot.sh not restored"
+[ ! -e "$U/mnt/system/etc/boot/boot.sh.carplay-stock" ] || fail uninstall "boot.sh.carplay-stock left behind"
 [ ! -e "$U/mnt/app/root/rc.local" ] || fail uninstall "created rc.local not removed"
+[ ! -e "$U/mnt/app/root/rc.local.carplay-created" ] || fail uninstall "rc.local.carplay-created left behind"
+[ -z "$(find "$U/mnt" \( -name '*.carplay-stock' ! -name 'devnp-mrvl_wlan-sdiorm.so.carplay-stock' -o -name '*.carplay-created' -o -name '*.si-wireless-*' \) 2>/dev/null)" ] ||
+    fail uninstall "leftover backup/marker files after uninstall"
 [ ! -e "$U/mnt/app/root/si-wireless-stage2" ] || fail uninstall "si-wireless-stage2 not removed"
 [ ! -e "$U/mnt/persist/mhi2q-carplay" ] || fail uninstall "pairing dir not removed"
 [ ! -e "$U/mnt/app/root/hooks/libcarplay_hook.so" ] || fail uninstall "hook not removed"
@@ -247,10 +253,21 @@ chmod 755 "$U/mnt/app/root/rc.local"
 cp "$U/mnt/app/root/rc.local" "$T/orig_rc.local"
 printf '[ -x /mnt/app/root/rc.local ] && on -p 10 /mnt/app/root/rc.local &\n' >> "$U/mnt/system/etc/boot/boot.sh"
 run_install "cat $T/us" || fail custom-rc "install failed"
+cmp -s "$U/mnt/app/root/rc.local.carplay-stock" "$T/orig_rc.local" || fail custom-rc "rc.local.carplay-stock backup wrong"
 grep -q 'my_custom_daemon' "$U/mnt/app/root/rc.local" && grep -q 'wireless_si_runtime.sh' "$U/mnt/app/root/rc.local" ||
     fail custom-rc "custom rc.local not merged"
 run_uninstall || fail custom-rc "uninstall failed"
 cmp -s "$U/mnt/app/root/rc.local" "$T/orig_rc.local" || fail custom-rc "custom rc.local not restored cleanly"
+[ ! -e "$U/mnt/app/root/rc.local.carplay-stock" ] || fail custom-rc "rc.local.carplay-stock left behind"
+
+# ---- 4b. User edits rc.local AFTER install -> uninstall preserves user edits (Step 1 must not clobber) ----
+run_install "cat $T/us" || fail custom-rc-edit "install failed"
+printf '/mnt/app/root/added_after_install &\n' >> "$U/mnt/app/root/rc.local"
+run_uninstall || fail custom-rc-edit "uninstall failed"
+grep -q 'added_after_install' "$U/mnt/app/root/rc.local" && grep -q 'my_custom_daemon' "$U/mnt/app/root/rc.local" ||
+    fail custom-rc-edit "post-install user edit in rc.local lost on uninstall"
+! grep -q 'wireless_si_runtime.sh' "$U/mnt/app/root/rc.local" || fail custom-rc-edit "wireless block left in rc.local"
+[ ! -e "$U/mnt/app/root/rc.local.carplay-stock" ] || fail custom-rc-edit "rc.local.carplay-stock left behind"
 
 # ---- 5. Upgrade from legacy wired-only install ----
 make_unit us

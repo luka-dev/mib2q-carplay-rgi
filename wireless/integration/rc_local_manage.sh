@@ -11,8 +11,10 @@ export PATH
 ACTION=${1:-}
 RC_PATH=${2:-/mnt/app/root/rc.local}
 BOOT_PATH=${3:-}
-BACKUP="${RC_PATH}.si-wireless-prev"
-CREATED_MARK="${RC_PATH}.si-wireless-created"
+BACKUP="${RC_PATH}.carplay-stock"
+CREATED_MARK="${RC_PATH}.carplay-created"
+LEGACY_BACKUP="${RC_PATH}.si-wireless-prev"
+LEGACY_CREATED_MARK="${RC_PATH}.si-wireless-created"
 BEGIN_MARK="# >>> mhi2q-wireless-carplay-autostart >>>"
 END_MARK="# <<< mhi2q-wireless-carplay-autostart <<<"
 BOOT_HOOK='[ -x /mnt/app/root/rc.local ] && on -p 10 /mnt/app/root/rc.local &'
@@ -31,7 +33,11 @@ if [ -z "$BOOT_PATH" ] && [ "$RC_PATH" = "/mnt/app/root/rc.local" ]; then
     fi
 fi
 BOOT_BACKUP=""
-[ -z "$BOOT_PATH" ] || BOOT_BACKUP="${BOOT_PATH}.si-wireless-prev"
+LEGACY_BOOT_BACKUP=""
+if [ -n "$BOOT_PATH" ]; then
+    BOOT_BACKUP="${BOOT_PATH}.carplay-stock"
+    LEGACY_BOOT_BACKUP="${BOOT_PATH}.si-wireless-prev"
+fi
 
 emit_block() {
     cat <<'BLOCK'
@@ -113,6 +119,30 @@ BOOT_TMP=""
 SCAFFOLD_TMP="${RC_PATH}.mhi2q-scaf.$$"
 trap 'rm -f "$TMP" "$SCAFFOLD_TMP" ${BOOT_TMP:+"$BOOT_TMP"}' 0 1 2 15
 
+migrate_legacy_state() {
+    if [ -f "$LEGACY_BACKUP" ]; then
+        if [ ! -e "$BACKUP" ]; then
+            mv -f "$LEGACY_BACKUP" "$BACKUP"
+        else
+            rm -f "$LEGACY_BACKUP"
+        fi
+    fi
+    if [ -f "$LEGACY_CREATED_MARK" ]; then
+        if [ ! -e "$CREATED_MARK" ]; then
+            mv -f "$LEGACY_CREATED_MARK" "$CREATED_MARK"
+        else
+            rm -f "$LEGACY_CREATED_MARK"
+        fi
+    fi
+    if [ -n "$LEGACY_BOOT_BACKUP" ] && [ -f "$LEGACY_BOOT_BACKUP" ]; then
+        if [ ! -e "$BOOT_BACKUP" ]; then
+            mv -f "$LEGACY_BOOT_BACKUP" "$BOOT_BACKUP"
+        else
+            rm -f "$LEGACY_BOOT_BACKUP"
+        fi
+    fi
+}
+
 install_boot_hook() {
     [ -n "$BOOT_PATH" ] || return 0
     [ -f "$BOOT_PATH" ] && [ ! -L "$BOOT_PATH" ] || {
@@ -141,6 +171,7 @@ rollback_boot_hook() {
 }
 
 if [ "$ACTION" = install ]; then
+    migrate_legacy_state
     if [ -f "$RC_PATH" ]; then
         if [ ! -e "$BACKUP" ] && [ ! -e "$CREATED_MARK" ] && ! grep -Fq "$BEGIN_MARK" "$RC_PATH"; then
             cp -p "$RC_PATH" "$BACKUP"
@@ -176,6 +207,7 @@ respawn() { ( while true; do "$@" >>"$LOG" 2>&1; echo "rc.local: $1 exited, rest
 SCAFFOLD
         emit_block >> "$TMP"
         printf '\necho "rc.local: done" >> "$LOG"\n' >> "$TMP"
+        rm -f "$BACKUP"
         : > "$CREATED_MARK"
     fi
     sh -n "$TMP"
@@ -194,6 +226,7 @@ SCAFFOLD
 fi
 
 # rollback
+migrate_legacy_state
 if [ ! -f "$RC_PATH" ]; then
     rm -f "$BACKUP" "$CREATED_MARK"
     rollback_boot_hook

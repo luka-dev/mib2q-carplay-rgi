@@ -146,6 +146,8 @@ def main() -> None:
             assert boot_target.read_bytes() == expected_boot, 'boot.sh not restored byte-identically'
             assert not list(root.rglob('*.si-wireless-prev'))
             assert not list(root.rglob('*.si-wireless-created'))
+            assert not list(root.rglob('*.carplay-stock'))
+            assert not list(root.rglob('*.carplay-created'))
             assert not list(root.rglob('.mhi2q-si-new.*'))
             assert not (root / 'mnt/persist/.mhi2q_si_wireless_install.lock').exists()
             assert not (root / 'mnt/app/root/si-wireless-stage2/libsi_adapter.so').exists()
@@ -180,7 +182,9 @@ def main() -> None:
         assert 'pf_reload_wireless.sh' in rc_after
         assert rc_after.index('wireless_si_runtime.sh') < rc_after.index('echo "rc.local: done"')
         assert boot_target.read_bytes() == boot_with_hook
+        assert not (root / 'mnt/system/etc/boot/boot.sh.carplay-stock').exists()
         assert not (root / 'mnt/system/etc/boot/boot.sh.si-wireless-prev').exists()
+        assert (root / 'mnt/app/root/rc.local.carplay-stock').read_bytes() == rc_orig
         subprocess.run(['sh', '-n', str(rc_target)], check=True)
         assert (root / 'mnt/app/root/hooks/wireless_carplay.env').stat().st_mode & 0o777 == 0o600
         assert (root / 'mnt/app/root/si-wireless-stage2/libsi_adapter.so').read_bytes() == b'SI-ADAPTER-SO'
@@ -222,6 +226,8 @@ def main() -> None:
         assert 'respawn()' in rc_fresh and 'wireless_si_runtime.sh' in rc_fresh
         assert '[ -x /mnt/app/root/rc.local ] && on -p 10 /mnt/app/root/rc.local &' in boot_fresh
         assert boot_fresh.index('sh /etc/boot/startup.sh &') < boot_fresh.index('/mnt/app/root/rc.local')
+        assert (root / 'mnt/system/etc/boot/boot.sh.carplay-stock').read_bytes() == boot_stock
+        assert (root / 'mnt/app/root/rc.local.carplay-created').exists()
         subprocess.run(['sh', '-n', str(rc_target)], check=True)
         subprocess.run(['sh', '-n', str(boot_target)], check=True)
         subprocess.run(['sh', str(rc_mgr), 'check', str(rc_target), str(boot_target)], check=True)
@@ -241,8 +247,23 @@ def main() -> None:
         assert 'wireless_si_runtime.sh' not in rc_target.read_text()
         assert 'my_tool.sh' in rc_target.read_text()
         assert '/mnt/app/root/rc.local' in boot_target.read_text()
+        assert not (root / 'mnt/system/etc/boot/boot.sh.carplay-stock').exists()
+        assert not (root / 'mnt/app/root/rc.local.carplay-created').exists()
         assert not (root / 'mnt/system/etc/boot/boot.sh.si-wireless-prev').exists()
         assert not (root / 'mnt/app/root/rc.local.si-wireless-created').exists()
+
+        # 6c. Legacy .si-wireless-prev / .si-wireless-created markers migrate cleanly on rollback
+        rc_target.unlink()
+        boot_target.write_bytes(boot_stock)
+        run('install', True)
+        (root / 'mnt/system/etc/boot/boot.sh.carplay-stock').rename(
+            root / 'mnt/system/etc/boot/boot.sh.si-wireless-prev'
+        )
+        (root / 'mnt/app/root/rc.local.carplay-created').rename(
+            root / 'mnt/app/root/rc.local.si-wireless-created'
+        )
+        run('rollback', True)
+        assert_clean(expected_rc=None, expected_boot=boot_stock)
 
         # 7. Corrupted bundle rejected before mutation
         (stage / 'pf/pf.conf').write_bytes(b'corrupted')
