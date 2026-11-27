@@ -230,7 +230,7 @@ int main(void) {
     assert_premul(img);
 
     /* 2. Wake-up Variant 2 glowing plasma strands around ring. */
-    cursor_anim_t wake_anim = { 0.0f, 1.0f, 0.0f, 1.4f, 0.95f, 0.0f, -1.0f, 0.0f, 0, 1 };
+    cursor_anim_t wake_anim = { 0.0f, 1.0f, 0.0f, 1.4f, 0.95f, 0.0f, -1.0f, 0.0f, 0, 1, 0.0f, 0.0f };
     cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st, &wake_anim);
     assert_premul(img);
     int wake_px = 0;
@@ -246,7 +246,7 @@ int main(void) {
     assert(wake_px > 250);
 
     /* 3. Steady glide right: 1 luminous outward peak on (+X) arc, calm neutral inner glass, calm (-X) arc! */
-    cursor_anim_t glide_anim = { 0.95f, 1.0f, 0.0f, 1.2f, 0.0f, 0.0f, -1.0f, 0.0f, 0, 1 };
+    cursor_anim_t glide_anim = { 0.95f, 1.0f, 0.0f, 1.2f, 0.0f, 0.0f, -1.0f, 0.0f, 0, 1, 1.0f, 0.0f };
     cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st, &glide_anim);
     assert_premul(img);
     /* Inner aperture keeps calm neutral translucent fill (zero colored Siri spill inside at r = 12!) */
@@ -277,6 +277,17 @@ int main(void) {
     uint32_t hold_c = px_at(img, CURSOR_CANVAS_W / 2, CURSOR_CANVAS_H / 2);
     assert((hold_c >> 24) > 55u && (hold_c >> 24) < 105u && (hold_c >> 24) > (c_px >> 24) + 20u);
     assert(abs((int)(hold_c & 0xFFu) - (int)((hold_c >> 8) & 0xFFu)) <= 2); /* neutral white */
+
+    /* 4b. Animated scale (wake pop-in 0.77x, overshoot 1.04x) & smooth mid-press (press_t=0.5). */
+    cursor_anim_t pop_anim = { 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0, 1, 0.77f, 0.0f };
+    cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &st, &pop_anim);
+    assert((px_at(img, CURSOR_CANVAS_W / 2 + 18, CURSOR_CANVAS_H / 2) >> 24) > 200u);
+    assert((px_at(img, CURSOR_CANVAS_W / 2 + 24, CURSOR_CANVAS_H / 2) >> 24) == 0u);
+    cursor_anim_t mid_press = { 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0, 1, 1.0f, 0.5f };
+    cursor_overlay_render_rgba_anim(img, CURSOR_CANVAS_W * 4, CURSOR_CANVAS_W, CURSOR_CANVAS_H, &press_st, &mid_press);
+    uint32_t mid_c = px_at(img, CURSOR_CANVAS_W / 2, CURSOR_CANVAS_H / 2);
+    assert((mid_c >> 24) > (c_px >> 24) + 10u && (mid_c >> 24) < (hold_c >> 24) - 10u);
+    assert((px_at(img, CURSOR_CANVAS_W / 2 + 23, CURSOR_CANVAS_H / 2) >> 24) > 220u);
     free(img);
 
     /* 4. Full threaded lifecycle against the DisplayManager managed-window contract. */
@@ -364,7 +375,7 @@ int main(void) {
     wait_idle();
     assert(front_stray(1023 - CURSOR_CANVAS_W / 2, 479 - CURSOR_CANVAS_H / 2, 1024, 480) == 0);
 
-    /* 4f. Idle fade: half alpha scales the premultiplied sprite. */
+    /* 4f. Idle fade: half alpha scales the sprite and gently shrinks R (24 -> ~22.6 px). */
     p0 = mock.post_count;
     send_cmd(CURSOR_FLAG_VISIBLE, 500, 240, 255, 0, 0);
     wait_posts(p0 + 1);
@@ -374,13 +385,20 @@ int main(void) {
     send_cmd(CURSOR_FLAG_VISIBLE, 500, 240, 128, 0, 0);
     wait_posts(p0 + 1);
     wait_idle();
-    uint32_t half = front_px(500 + 24, 240) >> 24;
-    assert(full > 220u && half > full / 2u - 6u && half < full / 2u + 6u);
+    uint32_t half = front_px(500 + 23, 240) >> 24;
+    assert(full > 220u && half > full / 2u - 12u && half < full / 2u + 12u);
 
-    /* 4g. Shape change (pressed) posts immediately. */
+    /* 4g. Shape change (pressed -> released) animates squish & rebound then sleeps at 0% CPU. */
     p0 = mock.post_count;
     send_cmd(CURSOR_FLAG_VISIBLE | CURSOR_FLAG_PRESSED, 500, 240, 255, 0, 0);
-    wait_posts(p0 + 1);
+    wait_posts(p0 + 2);
+    wait_idle();
+    assert((front_px(500 + 22, 240) >> 24) > 220u);
+    p0 = mock.post_count;
+    send_cmd(CURSOR_FLAG_VISIBLE, 500, 240, 255, 0, 0);
+    wait_posts(p0 + 2);
+    wait_idle();
+    assert((front_px(500 + 24, 240) >> 24) > 220u);
 
     /* 4h. Hide = one transparent frame + VISIBLE=0 (restores stock popup blending). */
     p0 = mock.post_count;

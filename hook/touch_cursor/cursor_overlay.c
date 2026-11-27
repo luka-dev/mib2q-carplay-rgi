@@ -559,12 +559,16 @@ void cursor_overlay_render_rgba_anim(uint8_t *buf, int stride_bytes,
     const bool  has_w2     = (turn_bloom > 0.015f);
     const bool  has_wake   = (wake_env > 0.015f);
 
+    const bool  have_scale = (anim && anim->scale > 0.01f);
+    const float scale      = have_scale ? clampf(anim->scale, 0.50f, 1.25f) : 1.0f;
+    const float press_t    = have_scale ? clampf(anim->press_t, 0.0f, 1.0f) : (pressed ? 1.0f : 0.0f);
+
     ring_params_t rp;
     memset(&rp, 0, sizeof(rp));
-    /* Keep ring radius rock-steady during glide (R=24 px); crisp ~8% tactile compression when pressed! */
-    rp.R           = pressed ? 22.0f : 24.0f;
-    rp.ring_half_w = pressed ? 1.85f : 1.55f;
-    rp.press_fill  = pressed ? 0.30f : 0.14f;
+    /* Keep ring radius rock-steady during glide (R=24 px); animate wake pop-in, press squish & fade shrink. */
+    rp.R           = (24.0f - 2.0f * press_t) * scale;
+    rp.ring_half_w = 1.55f + 0.30f * press_t;
+    rp.press_fill  = 0.14f + 0.16f * press_t;
     const bool has_fill = (rp.press_fill > 0.001f);
     rp.bloom       = bloom;
     rp.turn_bloom  = turn_bloom;
@@ -978,7 +982,7 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
                         cursor_state_t *last, bool *have_last,
                         bool *last_visible, int *last_pos, int *last_alpha,
                         cursor_anim_t *anim, float *vel_x, float *vel_y,
-                        float *wake_t, uint64_t *last_anim_ms,
+                        float *wake_t, float *release_t, uint64_t *last_anim_ms,
                         uint64_t *last_pos_ms, uint64_t *last_turn_ms,
                         int *prev_x, int *prev_y,
                         float *disp_x, float *disp_y) {
@@ -995,18 +999,25 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
         anim->bloom = 0.0f;
         anim->turn_bloom = 0.0f;
         anim->wake_env = 0.0f;
+        anim->scale = 1.0f;
+        anim->press_t = 0.0f;
         *wake_t = 0.0f;
+        *release_t = 0.0f;
         return false;
     }
 
-    float dt = (*last_anim_ms == 0u || now <= *last_anim_ms)
+    float dt = (*last_anim_ms == 0u || now <= *last_anim_ms || (now - *last_anim_ms) > 100u)
         ? 0.016f
         : clampf((float)(now - *last_anim_ms) * 0.001f, 0.004f, 0.080f);
     *last_anim_ms = now;
 
+    const bool pressed      = (st->flags & CURSOR_FLAG_PRESSED) != 0;
+    const bool prev_pressed = *have_last && ((last->flags & CURSOR_FLAG_PRESSED) != 0);
     float prev_bloom = anim->bloom;
     float prev_turn  = anim->turn_bloom;
     float prev_wake  = anim->wake_env;
+    float prev_scale = anim->scale;
+    float prev_press = anim->press_t;
 
     if (!*last_visible) {
         *prev_x = (int)st->x;
@@ -1017,7 +1028,9 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
         *vel_x = 0.0f; *vel_y = 0.0f;
         anim->bloom = 0.0f;
         anim->turn_bloom = 0.0f;
-        /* Crisp ~260 ms Variant 2 glowing strands wake resolving into white ring! */
+        anim->press_t = pressed ? 1.0f : 0.0f;
+        *release_t = 0.0f;
+        /* Crisp ~260 ms Variant 2 glowing strands + spring pop-in resolving into white ring! */
         *wake_t = 0.01f;
     } else if (new_cmd && ((int)st->x != *prev_x || (int)st->y != *prev_y)) {
         /* Measure velocity over TRUE position-report interval (fixes jitter from 16ms anim ticks). */
@@ -1039,7 +1052,8 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
         *vel_y *= decay;
     }
 
-    /* Advance ~260 ms Variant 2 wake strands converging cleanly into white ring. */
+    /* Advance ~260 ms Variant 2 wake strands + ~185 ms spring pop-in (0.76 -> 1.04 -> 1.00). */
+    float wake_scale = 1.0f;
     if (*wake_t > 0.0f) {
         *wake_t += dt * 3.85f;
         if (*wake_t >= 1.0f) {
@@ -1049,10 +1063,43 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
             float rise = smoothstepf(0.0f, 0.18f, *wake_t);
             float fall = 1.0f - smoothstepf(0.28f, 1.0f, *wake_t);
             anim->wake_env = rise * fall;
+            if (*wake_t < 0.72f) {
+                float u = clampf(*wake_t * (1.0f / 0.72f), 0.0f, 1.0f);
+                float inv = 1.0f - u;
+                float s = 1.0f - inv * inv * inv;
+                float ov = 0.085f * sinf(u * 3.1415926f) * u;
+                wake_scale = 0.76f + 0.24f * s + ov;
+            }
         }
     } else {
         anim->wake_env = 0.0f;
     }
+
+    /* Smooth ~70 ms press squish (24 -> 22 px) + ~120 ms gentle release rebound (1.03x -> 1.00). */
+    if (*last_visible) {
+        if (prev_pressed && !pressed) {
+            *release_t = 0.01f;
+        } else if (pressed) {
+            *release_t = 0.0f;
+        }
+    }
+    float target_press = pressed ? 1.0f : 0.0f;
+    anim->press_t += (target_press - anim->press_t) * clampf(dt * 26.0f, 0.0f, 1.0f);
+    if (fabsf(target_press - anim->press_t) < 0.008f) anim->press_t = target_press;
+
+    float release_scale = 1.0f;
+    if (*release_t > 0.0f) {
+        *release_t += dt * 8.0f;
+        if (*release_t >= 1.0f) {
+            *release_t = 0.0f;
+        } else {
+            release_scale = 1.0f + 0.035f * sinf((*release_t) * 3.1415926f) * (1.0f - 0.4f * (*release_t));
+        }
+    }
+
+    /* Gentle shrink during idle fade-out (1.00 -> 0.88 as alpha fades 255 -> 0). */
+    float fade_scale = 0.88f + 0.12f * ((float)st->alpha * (1.0f / 255.0f));
+    anim->scale = wake_scale * release_scale * fade_scale;
 
     float speed = sqrtf((*vel_x) * (*vel_x) + (*vel_y) * (*vel_y));
     float target_bloom = ((st->flags & CURSOR_FLAG_PRESSED) != 0)
@@ -1101,7 +1148,9 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
 
     bool animating = (anim->bloom > 0.012f) || (prev_bloom > 0.012f)
                   || (anim->turn_bloom > 0.012f) || (prev_turn > 0.012f)
-                  || (anim->wake_env > 0.012f) || (prev_wake > 0.012f);
+                  || (anim->wake_env > 0.012f) || (prev_wake > 0.012f)
+                  || (fabsf(anim->scale - prev_scale) > 0.002f)
+                  || (fabsf(anim->press_t - prev_press) > 0.004f);
     bool redraw = shape_differs(st, last, *have_last) || animating;
     uint64_t t_r0 = 0, t_r1 = 0, t_p0 = 0, t_p1 = 0;
     if (redraw) {
@@ -1182,7 +1231,8 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
             }
         }
     }
-    return gliding || (anim->bloom > 0.012f) || (anim->turn_bloom > 0.012f) || (*wake_t > 0.0f);
+    return gliding || (anim->bloom > 0.012f) || (anim->turn_bloom > 0.012f) || (*wake_t > 0.0f)
+        || (fabsf(target_press - anim->press_t) > 0.004f) || (*release_t > 0.0f);
 }
 
 /* Adoption / disown probe (overlay thread).  Returns the new adopted state.
@@ -1228,8 +1278,9 @@ static void *overlay_thread(void *arg) {
     memset(&anim, 0, sizeof(anim));
     anim.dir_x = 1.0f;
     anim.dir2_x = -1.0f;
+    anim.scale = 1.0f;
     float vel_x = 0.0f, vel_y = 0.0f;
-    float wake_t = 0.0f;
+    float wake_t = 0.0f, release_t = 0.0f;
     uint64_t last_anim_ms = 0, last_pos_ms = 0, last_turn_ms = 0;
     int prev_x = 512, prev_y = 240;
     float disp_x = 512.0f, disp_y = 240.0f;
@@ -1317,7 +1368,7 @@ static void *overlay_thread(void *arg) {
 
         keep_animating = apply_state(&st, new_cmd, now_ms(), &last, &have_last,
                                      &last_visible, last_pos, &last_alpha,
-                                     &anim, &vel_x, &vel_y, &wake_t,
+                                     &anim, &vel_x, &vel_y, &wake_t, &release_t,
                                      &last_anim_ms, &last_pos_ms, &last_turn_ms,
                                      &prev_x, &prev_y, &disp_x, &disp_y);
     }

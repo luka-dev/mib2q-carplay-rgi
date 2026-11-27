@@ -44,6 +44,8 @@ typedef struct {
     float   dir2_y;      /* unit vector Y of previous direction during turn */
     uint8_t color_idx;   /* active Siri palette index (0..3) */
     uint8_t color2_idx;  /* previous Siri palette index during turn (0..3) */
+    float   scale;       /* 0.0 (default -> 1.0) or animated radius multiplier (wake/release/fade) */
+    float   press_t;     /* 0.0 (unpressed) .. 1.0 (pressed) smooth tactile transition */
 } cursor_anim_t;
 
 extern const hook_module_def_t cursor_overlay_module;
