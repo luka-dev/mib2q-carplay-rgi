@@ -356,7 +356,8 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private boolean draw(float opacity) {
         if (!cursorUsable()) return false;
         moving = CarPlayApp.cursorVehicleMoving();
-        boolean shown = nativeCursor.show(ox + gestures.x(), oy + gestures.y(), moving, gestures.knobHeld(),
+        boolean pressed = gestures.knobHeld() || gestures.isTwoFingers();
+        boolean shown = nativeCursor.show(ox + gestures.x(), oy + gestures.y(), moving, pressed,
             opacity);
         if (shown) setCursorLayer(true);
         return shown;
@@ -468,17 +469,17 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             pad.gestures.sample(phase == 2 ? 0 : event.getFingerCount(), event.getX(), event.getY(),
                 event.getDistance(), event.getAngle(), event.isPalm(), pad.lastInput);
             if (phase == 2) released = true;
-            if (event.getFingerCount() == 2 && phase != 2) {
-                if (pad.visible) pad.hideVisual();
-                pad.visible = false;
-            } else if (phase == 2) {
+            if (phase == 2) {
                 if (pad.visible) pad.visible = pad.draw(1.0F);
             } else if (pad.gestures.touching()) {
                 pad.visible = true;
-                if (phase == 1 && event.getFingerCount() == 1 && !pad.draw(1.0F)) {
+                if (!pad.draw(1.0F)) {
                     /* The overlay went away mid-gesture: never steer an invisible cursor. */
                     pad.release();
                 }
+            } else if (pad.visible) {
+                /* e.g. trailing finger after 2F cancel: release pressed visual immediately. */
+                pad.visible = pad.draw(1.0F);
             }
             PadTrace.pad(pad.lastInput, phase, id, event.getFingerCount(),
                 event.getX(), event.getY(), event.getDistance(), event.getAngle(),

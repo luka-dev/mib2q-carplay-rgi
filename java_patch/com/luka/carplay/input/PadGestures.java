@@ -13,8 +13,8 @@ package com.luka.carplay.input;
  *    ~65+ ms pre-push rewind (works after resting finger too!), anti-squish
  *    click-lock (~2 mm threshold), and post-release 110 ms un-squish guard.
  *  - 2-finger gestures use an unconditional 32 ms landing settle window,
- *    direction-aware swipe origin (top >= 115 px to avoid nav bar), separate
- *    X/Y swipe gains (1.65 / 0.52), and nonlinear Pinch-to-Zoom.
+ *    anchor swipe/pan/pinch directly at the fixed cursor position (x, y),
+ *    separate X/Y swipe gains (1.65 / 0.52), and nonlinear Pinch-to-Zoom.
  */
 public final class PadGestures {
     public interface Output {
@@ -110,7 +110,6 @@ public final class PadGestures {
     }
 
     private static int clip(int v, int max) { return Math.max(0, Math.min(max, v)); }
-    private static int clipRange(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
     private static double clipD(double v, double max) { return v < 0.0 ? 0.0 : (v > max ? max : v); }
 
     public int x() { return x; }
@@ -466,29 +465,13 @@ public final class PadGestures {
                 p2Mode = P2_PINCH;
                 p2Zooming = true;
                 p2RefDist = distance;
-                /* Anchor pinch inside open map canvas (never over dock or right-edge map buttons). */
-                originX = clipRange(originX, 240, width - 240);
-                originY = clipRange(originY, 130, height - 110);
             } else if (centerMove >= SWIPE_ENGAGE_PAD
                 && !(pairInput && deltaDist >= PINCH_HOLD_DELTA
                     && (double)deltaDist > 0.55 * centerMove)) {
                 p2Mode = P2_SWIPE;
-                /* 3-way smart origin for 45 mm pad:
-                 *  - Clear horizontal flick -> side runway for Home page flip
-                 *  - Clear vertical scroll  -> top/bottom runway (top >= 115 below nav bar)
-                 *  - Diagonal / map pan     -> safe center for 4-way panning without wall-pin! */
-                int adx = Math.abs(rawDx);
-                int ady = Math.abs(rawDy);
-                if (adx * 10 >= ady * 16) {
-                    swipeOriginX = (rawDx < 0) ? (width - 150) : 150;
-                    swipeOriginY = clipRange(originY, 120, height - 100);
-                } else if (ady * 10 >= adx * 16) {
-                    swipeOriginX = clipRange(originX, 200, width - 160);
-                    swipeOriginY = (rawDy < 0) ? (height - 75) : 115;
-                } else {
-                    swipeOriginX = clipRange(width / 2 + 40, 200, width - 200);
-                    swipeOriginY = clipRange(height / 2 + 10, 120, height - 120);
-                }
+                /* Anchor 2-finger swipe/scroll/pan directly at the fixed cursor position. */
+                swipeOriginX = originX;
+                swipeOriginY = originY;
                 swipeCurFx = swipeOriginX;
                 swipeCurFy = swipeOriginY;
                 swipePrevPadX = startPadX;

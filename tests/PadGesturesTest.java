@@ -131,31 +131,40 @@ public final class PadGesturesTest implements PadGestures.Output {
         rimT.sample(1, 600, 512, 0, 4000); /* moving parked finger immediately re-wakes! */
         check(rimT.pad.touching(), "softTimeout must not leave pad blocked");
 
-        /* 4. 2-finger Swipe/Scroll: 32 ms settle, direction-aware origin, separate X/Y gains! */
+        /* 4. 2-finger Swipe/Scroll: 32 ms settle, anchored directly at fixed cursor (x, y), separate X/Y gains! */
+        int curX4 = pad.x(), curY4 = pad.y();
         sample(2, 300, 300, 70, 700);
         check(events.isEmpty(), "2-finger touch-down must wait for swipe vs pinch intent");
         /* Finger #2 landing settle wobble within 32 ms stays undecided */
         sample(2, 306, 300, 105, 716);
         check(events.isEmpty(), "2-finger 32ms settle wobble committed pinch prematurely");
-        /* Fingers move left together (horizontal swipe) -> starts near right (width-150=874)! */
+        /* Fingers move left together (horizontal swipe) -> starts at exact fixed cursor (curX4, curY4)! */
         sample(2, 270, 300, 105, 748);
         sample(2, 180, 300, 104, 764);
         check(events.size() >= 2 && events.get(0)[0] == 1 && events.get(events.size() - 1)[0] == 1,
             "2-finger swipe must emit single-contact drag");
-        check(events.get(0)[1] >= 860, "left swipe should start near right edge for max runway: " + events.get(0)[1]);
+        check(events.get(0)[1] == curX4 && events.get(0)[2] == curY4,
+            "2-finger swipe must anchor at cursor (" + curX4 + "," + curY4 + "), got ("
+            + events.get(0)[1] + "," + events.get(0)[2] + ")");
+        check(pad.x() == curX4 && pad.y() == curY4, "cursor moved during 2-finger swipe");
         int swipeDist = events.get(0)[1] - events.get(events.size() - 1)[1];
         check(swipeDist >= 180, "2-finger horizontal swipe gain too weak: " + swipeDist);
         sample(0, 180, 300, 0, 780);
         check(previous == 0, "2-finger swipe did not lift cleanly");
         events.clear();
 
-        /* 4b. Vertical 2-finger swipe uses SWIPE_GAIN_Y=0.52 (full 700u pad fits inside viewport without edge slam!). */
+        /* 4b. Vertical 2-finger swipe anchors at cursor (x, y) and uses SWIPE_GAIN_Y=0.52. */
+        int curX4b = pad.x(), curY4b = pad.y();
         sample(2, 500, 500, 70, 800);
-        sample(2, 500, 470, 70, 840); /* up swipe: starts at height-75 = 405 */
-        sample(2, 500, 300, 70, 860); /* dy = -200 -> -104 px -> y=301 (not saturated!) */
-        check(events.size() >= 2 && events.get(0)[2] == 405, "up swipe origin wrong: " + events.get(0)[2]);
+        sample(2, 500, 470, 70, 840); /* up swipe: starts at cursor (curX4b, curY4b) */
+        sample(2, 500, 300, 70, 860); /* dy = -200 -> -104 px */
+        check(events.size() >= 2 && events.get(0)[1] == curX4b && events.get(0)[2] == curY4b,
+            "up swipe origin wrong: (" + events.get(0)[1] + "," + events.get(0)[2]
+            + ") vs cursor (" + curX4b + "," + curY4b + ")");
         int endY = events.get(events.size() - 1)[2];
-        check(endY > 280 && endY < 320, "vertical swipe gain saturated or too weak: endY=" + endY);
+        int expectedEndY = curY4b - 104;
+        check(Math.abs(endY - expectedEndY) <= 5,
+            "vertical swipe gain wrong: endY=" + endY + " expected~" + expectedEndY);
         /* Incremental wall-safe reversal: push past top edge, then reverse down -> moves IMMEDIATELY! */
         sample(2, 500, 0, 70, 870);
         sample(2, 500, 40, 70, 880);
@@ -182,12 +191,14 @@ public final class PadGesturesTest implements PadGestures.Output {
         check(!asymP.events.isEmpty() && asymP.events.get(0)[0] == 2,
             "asymmetric human pinch wrongly became swipe");
 
-        /* 4e. Pinch started while cursor sits on right-edge toolbar clamps inside map canvas
+        /* 4e. Pinch anchors directly at cursor position (with edge-safe pair clamping only)
          *     and keeps vertical drift bounded so Maps sees zoom rather than 2-finger tilt. */
         PadGesturesTest edgeP = new PadGesturesTest();
         edgeP.sample(1, 100, 100, 0, 100);
-        edgeP.sample(1, 900, 100, 0, 200);
-        edgeP.sample(0, 900, 100, 0, 240); /* cursor parked near right edge */
+        edgeP.sample(1, 120, 100, 0, 120); /* exit deadzone */
+        edgeP.sample(1, 620, 100, 0, 200); /* move cursor right to ~872 */
+        edgeP.sample(0, 620, 100, 0, 240);
+        int epCursorX = edgeP.pad.x();
         edgeP.sample(2, 520, 500, 260, 1000);
         edgeP.sample(2, 525, 520, 240, 1035); /* deltaDist=20, centerMove=20.6 -> commits PINCH! */
         edgeP.sample(2, 525, 640, 110, 1100); /* big thumb-anchored Y drift while pinching in */
@@ -196,7 +207,8 @@ public final class PadGesturesTest implements PadGestures.Output {
         int[] ep0 = edgeP.events.get(0), ep1 = edgeP.events.get(edgeP.events.size() - 1);
         int epCx0 = (ep0[1] + ep0[3]) / 2, epCy0 = (ep0[2] + ep0[4]) / 2;
         int epCy1 = (ep1[2] + ep1[4]) / 2;
-        check(epCx0 >= 240 && epCx0 <= 1024 - 240, "pinch landed on right-edge buttons: cx=" + epCx0);
+        check(Math.abs(epCx0 - epCursorX) <= 8,
+            "pinch did not anchor at cursor X: cx=" + epCx0 + " cursorX=" + epCursorX);
         check(Math.abs(epCy1 - epCy0) <= 30, "pinch drifted vertically into tilt: dy=" + (epCy1 - epCy0));
 
         /* 5. 2-finger Pinch engages 2-contact PinchTransport ONLY after 32 ms settle
@@ -322,6 +334,6 @@ public final class PadGesturesTest implements PadGestures.Output {
         new PadGesturesTest().test();
         testNoSnapping(false);
         testNoSnapping(true);
-        System.out.println("PadGesturesTest PASS (wake-only tap, click-lock+65ms rewind, constant linear 1:1, zero snapping, zero coasting, rim clamp, softTimeout, dir-aware 2f swipe+settle, 30000 fuzz)");
+        System.out.println("PadGesturesTest PASS (wake-only tap, click-lock+65ms rewind, constant linear 1:1, zero snapping, zero coasting, rim clamp, softTimeout, cursor-anchored 2f swipe+pinch, 30000 fuzz)");
     }
 }
