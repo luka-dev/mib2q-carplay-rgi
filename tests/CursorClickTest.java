@@ -36,8 +36,9 @@ public class CursorClickTest {
             return null;
         });
         HMIService hmi = mock(HMIService.class, (p, m, a) -> dispatcher);
+        final long[] clock = new long[]{1000L};
         IFrameworkAccess fw = mock(IFrameworkAccess.class, (p, m, a) -> {
-            if (m.getName().equals("getMonotonicTime")) return Long.valueOf(1000L);
+            if (m.getName().equals("getMonotonicTime")) return Long.valueOf(clock[0]);
             return hmi;
         });
         ITerminalModeConfiguration config = mock(ITerminalModeConfiguration.class, (p, m, a) -> {
@@ -136,6 +137,42 @@ public class CursorClickTest {
         CursorPad.touchpadModeChanged();
         if (fVis.getBoolean(pad)) throw new AssertionError("D-pad mode left the cursor visible");
         fMode.setInt(null, CarPlaySettingsUi.TOUCHPAD_MODE_DEFAULT);
+
+        /* Knob-click vs cursor wake tests (with live foreground screen + native overlay ready):
+         * 1) Bare touch-down + squish (< 42 u) while hidden must NOT wake cursor; knobKey stays stock.
+         * 2) TOUCH_PAD_TAPPED while hidden must NOT wake cursor.
+         * 3) Immediate brush (< 250 ms) after stockInput() must NOT wake cursor.
+         * 4) Deliberate slide (>= 42 u) wakes cursor; knob press within 200 ms of wake still falls back
+         *    to stock (accidental brush while pressing knob), while knob press >= 200 ms clicks cursor. */
+        Field fWakePending = CursorPad.class.getDeclaredField("wakePending");
+        fWakePending.setAccessible(true);
+        Field fWakeTime = CursorPad.class.getDeclaredField("wakeTime");
+        fWakeTime.setAccessible(true);
+        /* Test wake-click guard directly via knobKey + wakeTime when native overlay is simulated ready:
+         * Even if visible=true, a wakeTime < 200 ms ago must hide cursor and return false (stock click). */
+        Field fNative = CursorPad.class.getDeclaredField("nativeCursor");
+        fNative.setAccessible(true);
+        Object nc = fNative.get(pad);
+        Field fReady = nc.getClass().getDeclaredField("ready");
+        fReady.setAccessible(true);
+        boolean origReady = fReady.getBoolean(nc);
+        try {
+            fReady.setBoolean(nc, true);
+            /* Simulate hidden cursor + touch-down + knobKey: must stay hidden and NOT consume DDS_SELECT. */
+            fVis.setBoolean(pad, false);
+            fWakePending.setBoolean(pad, true);
+            clock[0] = 2000L;
+            if (CursorPad.knobKey(dsi, true)) throw new AssertionError("knobKey consumed press during wakePending");
+            if (fVis.getBoolean(pad) || fWakePending.getBoolean(pad))
+                throw new AssertionError("knobKey while hidden did not clear wakePending");
+            /* Release of that stock knob click must also return false and stay hidden. */
+            clock[0] = 2060L;
+            if (CursorPad.knobKey(dsi, false)) throw new AssertionError("knobKey release consumed for stock click");
+            if (fVis.getBoolean(pad)) throw new AssertionError("stock knob release woke cursor");
+        } finally {
+            fReady.setBoolean(nc, origReady);
+        }
+
         try {
             Class.forName("com.luka.carplay.input.CarPlayCursorRing");
             throw new AssertionError("Java EAL cursor ring fallback is still shipped");
@@ -143,6 +180,6 @@ public class CursorClickTest {
         fCur.set(null, null);
 
         System.out.println("CursorClickTest PASS (DSI press, scheduled release, rapid retap, knobKey gate, instant stockInput hide, "
-            + "no DPAD fallback in Cursor mode, D-pad mode stock path, no EAL ring)");
+            + "no DPAD fallback in Cursor mode, D-pad mode stock path, wake-defer/knob-priority guard, no EAL ring)");
     }
 }

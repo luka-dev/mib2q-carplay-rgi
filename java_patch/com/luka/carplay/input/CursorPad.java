@@ -16,9 +16,12 @@ import de.audi.atip.hmi.view.Screen;
 import de.audi.atip.model.ICoreTerminalModeModelBank;
 
 /**
- * Optional MU1316 touch-cursor controller.
- *  - Capacitive tap/touch-down wakes the cursor without moving or clicking.
- *  - Physical knob press (DDS_SELECT) clicks / click-and-drags while visible.
+ * MU1316/MHI2Q touch-cursor controller.
+ *  - Deliberate 1-finger slide (>= ~1.85 mm) or 2-finger gesture wakes the hidden cursor;
+ *    bare touch-down / knob-click finger squish / capacitive tap while hidden never pop up
+ *    the cursor, so pressing the physical knob always lands on the stock CarPlay focus.
+ *  - Physical knob press (DDS_SELECT) clicks / click-and-drags while visible (after a brief
+ *    post-wake brush guard).
  *  - Physical knob turn (updateRotary) or other hard keys hide cursor immediately.
  *
  * The cursor has exactly one visual: the native QNX Screen overlay (displayable 97 in
@@ -32,6 +35,12 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private static final long IDLE_FADE_START_MS = 3800L;
     private static final long IDLE_HIDE_MS = 4500L;
     private static final long POPUP_FADE_COOLDOWN_MS = 350L;
+    /** Minimum 1-finger slide (pad units, ~1.85 mm on 45 mm B9 pad) required to wake a hidden cursor. */
+    private static final double WAKE_MOVE_PAD = 42.0;
+    /** Ignore rim-to-top brush right after rotating/clicking the physical knob. */
+    private static final long STOCK_INPUT_WAKE_GUARD_MS = 250L;
+    /** A knob press arriving immediately after cursor wake was an accidental brush during knob click. */
+    private static final long WAKE_CLICK_GUARD_MS = 200L;
 
     private static CursorPad current;
     private final IFrameworkAccess fw;
@@ -41,8 +50,9 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private final PinchTransport pinch = PinchTransport.get();
     private final NativeCursorTransport nativeCursor = NativeCursorTransport.get();
     private final int ox, oy;
-    private boolean captured, visible, scheduled, failed, moving, knobPressConsumed;
-    private long lastInput;
+    private boolean captured, visible, wakePending, scheduled, failed, moving, knobPressConsumed;
+    private int wakeDownX, wakeDownY;
+    private long lastInput, wakeTime, stockInputGuardUntil;
     private long popupCooldownUntil;
     private Runnable pendingClickUp;
     private int clickX, clickY;
@@ -79,6 +89,8 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     /** Drop the cursor and any touch it holds. */
     private void release() {
         visible = false;
+        wakePending = false;
+        wakeTime = 0L;
         finishClick();
         gestures.cancel();
         hideVisual();
@@ -131,6 +143,8 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             catch (RuntimeException e) { Log.w("CursorPad", "Tap release during teardown: " + e); }
             old.pinch.release();
             old.visible = false;
+            old.wakePending = false;
+            old.wakeTime = 0L;
             try { old.hideVisual(); }
             catch (RuntimeException ignored) { } catch (LinkageError ignored) { }
             PadTrace.close();
@@ -147,8 +161,10 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     public static synchronized void hideForPopup() {
         CursorPad pad = current;
         if (pad != null) {
-            boolean wasActive = pad.visible || pad.captured || pad.gestures.touching() || pad.gestures.knobHeld();
+            boolean wasActive = pad.visible || pad.captured || pad.wakePending || pad.gestures.touching() || pad.gestures.knobHeld();
             pad.visible = false;
+            pad.wakePending = false;
+            pad.wakeTime = 0L;
             try {
                 long now = pad.fw.getMonotonicTime();
                 pad.popupCooldownUntil = now + POPUP_FADE_COOLDOWN_MS;
@@ -186,8 +202,13 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         if (current != null && current.destination == d) {
             boolean wasVisible = current.visible;
             current.visible = false;
+            current.wakePending = false;
+            current.wakeTime = 0L;
+            current.captured = false;
             try {
-                PadTrace.stockInput(current.fw.getMonotonicTime());
+                long now = current.fw.getMonotonicTime();
+                current.stockInputGuardUntil = now + STOCK_INPUT_WAKE_GUARD_MS;
+                PadTrace.stockInput(now);
                 current.finishClick();
                 current.gestures.cancel();
                 if (wasVisible) current.hideVisual();
@@ -213,7 +234,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 if (!pad.cursorUsable()) { pad.release(); return false; }
                 Screen screen = pad.foreground();
                 if (screen == null) {
-                    pad.gestures.cancel(); pad.finishClick(); pad.visible = false; pad.hideVisual();
+                    pad.gestures.cancel(); pad.finishClick(); pad.visible = false; pad.wakePending = false; pad.wakeTime = 0L; pad.hideVisual();
                     return false;
                 }
                 /* Swallow accidental knob push during 2-finger swipe/pinch (and its matching release). */
@@ -221,8 +242,30 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     pad.knobPressConsumed = true;
                     return true;
                 }
-                if (!pad.visible) return false;
                 long now = pad.fw.getMonotonicTime();
+                if (!pad.visible) {
+                    /* Pressing the knob while cursor is hidden must stay on stock focus and
+                     * cancel any pre-wake touch so finger squish/lift cannot pop up the cursor. */
+                    pad.wakePending = false;
+                    pad.captured = false;
+                    pad.stockInputGuardUntil = now + STOCK_INPUT_WAKE_GUARD_MS;
+                    pad.gestures.cancel();
+                    return false;
+                }
+                if (pad.wakeTime > 0L && now >= pad.wakeTime && (now - pad.wakeTime) < WAKE_CLICK_GUARD_MS) {
+                    /* Cursor only just woke from a finger brush while reaching to press the knob:
+                     * drop the accidental wake and let stock CarPlay focus handle the click. */
+                    pad.visible = false;
+                    pad.wakePending = false;
+                    pad.wakeTime = 0L;
+                    pad.captured = false;
+                    pad.stockInputGuardUntil = now + STOCK_INPUT_WAKE_GUARD_MS;
+                    pad.finishClick();
+                    pad.gestures.cancel();
+                    pad.hideVisual();
+                    PadTrace.knob(now, true, false, pad.gestures.x(), pad.gestures.y(), 0, 0);
+                    return false;
+                }
                 if (!pad.gestures.knobDown(now)) {
                     PadTrace.knob(now, true, false, pad.gestures.x(), pad.gestures.y(), 0, 0);
                     return false;
@@ -241,7 +284,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     pad.lastInput = now;
                     Screen screen = pad.foreground();
                     if (screen != null && pad.visible) pad.visible = pad.draw(1.0F);
-                    else { pad.visible = false; pad.hideVisual(); }
+                    else { pad.visible = false; pad.wakeTime = 0L; pad.hideVisual(); }
                     PadTrace.knob(now, false, true, pad.gestures.x(), pad.gestures.y(), 0, 0);
                     pad.schedule();
                     return true;
@@ -249,6 +292,12 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 if (pad.knobPressConsumed) {
                     pad.knobPressConsumed = false;
                     return true;
+                }
+                /* Stock knob click released: keep a brief guard against finger-lift rebound waking cursor. */
+                if (!pad.visible) {
+                    pad.wakePending = false;
+                    pad.captured = false;
+                    pad.stockInputGuardUntil = pad.fw.getMonotonicTime() + STOCK_INPUT_WAKE_GUARD_MS;
                 }
                 return false;
             }
@@ -380,7 +429,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 long idle = (gestures.touching() || gestures.knobHeld() || gestures.isCoasting()) ? 0L : elapsed;
                 if (screen == null || idle >= IDLE_HIDE_MS || !cursorUsable()) {
                     finishClick(); gestures.cancel();
-                    visible = false; hideVisual();
+                    visible = false; wakePending = false; wakeTime = 0L; hideVisual();
                 } else {
                     pinch.renew();
                     if (visible && (moved || idle > IDLE_FADE_START_MS || moving != CarPlayApp.cursorVehicleMoving())) {
@@ -397,7 +446,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     }
 
     private void fail(Throwable e) {
-        failed = true; visible = false;
+        failed = true; visible = false; wakePending = false; wakeTime = 0L;
         try { finishClick(); } catch (RuntimeException ignored) { }
         try { gestures.cancel(); } catch (RuntimeException ignored) { }
         try { hideVisual(); } catch (RuntimeException ignored) { } catch (LinkageError ignored) { }
@@ -443,9 +492,11 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 return owned;
             }
             if (hardwareTap) {
-                /* Capacitive tap only wakes/shows cursor at current position; never clicks or moves. */
+                /* Capacitive tap never clicks or moves, and does NOT wake a hidden cursor
+                 * (physical knob clicks emit TOUCH_PAD_TAPPED on release, which would otherwise
+                 * pop up a ghost cursor and hijack the next knob click). */
                 long now = pad.fw.getMonotonicTime();
-                boolean woke = !event.isPalm() && pad.gestures.hardwareTap(now);
+                boolean woke = pad.visible && !event.isPalm() && pad.gestures.hardwareTap(now);
                 if (woke) {
                     pad.lastInput = now;
                     pad.visible = pad.draw(1.0F);
@@ -460,12 +511,60 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     PadTrace.pad(pad.fw.getMonotonicTime(), phase, id, event.getFingerCount(),
                         event.getX(), event.getY(), event.getDistance(), event.getAngle(),
                         true, false, true, pad.gestures.x(), pad.gestures.y(), 0, 0, pad.visible);
+                    pad.wakePending = false;
                     pad.gestures.cancel(); return true;
                 }
+                if (!pad.visible && event.getFingerCount() == 1) {
+                    /* Defer waking the hidden cursor until deliberate finger travel (>= WAKE_MOVE_PAD),
+                     * so touching the top of the knob to press DDS_SELECT never hijacks the knob click. */
+                    pad.captured = true;
+                    pad.wakePending = true;
+                    pad.wakeDownX = event.getX();
+                    pad.wakeDownY = event.getY();
+                    PadTrace.pad(pad.fw.getMonotonicTime(), phase, id, event.getFingerCount(),
+                        event.getX(), event.getY(), event.getDistance(), event.getAngle(),
+                        false, false, true, pad.gestures.x(), pad.gestures.y(), 0, 0, false);
+                    return true;
+                }
                 if (!owned && event.getFingerCount() == 1 && !pad.draw(1.0F)) return true;
+                pad.wakePending = false;
                 pad.captured = true;
             } else if (!pad.captured) return true;
-            pad.lastInput = pad.fw.getMonotonicTime();
+            long now = pad.fw.getMonotonicTime();
+            if (pad.wakePending) {
+                if (phase == 2) {
+                    pad.wakePending = false;
+                    released = true;
+                    PadTrace.pad(now, phase, id, event.getFingerCount(),
+                        event.getX(), event.getY(), event.getDistance(), event.getAngle(),
+                        event.isPalm(), false, true, pad.gestures.x(), pad.gestures.y(), 0, 0, false);
+                    return true;
+                }
+                if (event.isPalm()) {
+                    pad.wakePending = false;
+                    pad.gestures.cancel();
+                    return true;
+                }
+                if (event.getFingerCount() == 1) {
+                    if (now < pad.stockInputGuardUntil) {
+                        /* Re-anchor while the post-knob-turn/click guard is active so brushing
+                         * from the knurled rim onto the knob top cannot accumulate wake travel. */
+                        pad.wakeDownX = event.getX();
+                        pad.wakeDownY = event.getY();
+                        return true;
+                    }
+                    double wdx = (double)(event.getX() - pad.wakeDownX);
+                    double wdy = (double)(event.getY() - pad.wakeDownY);
+                    if (wdx * wdx + wdy * wdy < WAKE_MOVE_PAD * WAKE_MOVE_PAD) {
+                        return true;
+                    }
+                }
+                /* Deliberate 1-finger slide (>= WAKE_MOVE_PAD) or 2-finger gesture: wake cursor now. */
+                pad.wakePending = false;
+                pad.wakeTime = now;
+            }
+            boolean wasVisible = pad.visible;
+            pad.lastInput = now;
             pad.gestures.sample(phase == 2 ? 0 : event.getFingerCount(), event.getX(), event.getY(),
                 event.getDistance(), event.getAngle(), event.isPalm(), pad.lastInput);
             if (phase == 2) released = true;
@@ -473,6 +572,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 if (pad.visible) pad.visible = pad.draw(1.0F);
             } else if (pad.gestures.touching()) {
                 pad.visible = true;
+                if (!wasVisible && pad.wakeTime == 0L) pad.wakeTime = now;
                 if (!pad.draw(1.0F)) {
                     /* The overlay went away mid-gesture: never steer an invisible cursor. */
                     pad.release();
@@ -495,6 +595,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         } finally {
             if (phase == 2) {
                 pad.captured = false;
+                pad.wakePending = false;
                 /* Also clear a suppressed contact whose release arrived under a popup
                  * (without wiping flick coasting started by a normal release above). */
                 if (!released) pad.gestures.sample(0,0,0,0,0,true,0);
