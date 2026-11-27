@@ -85,7 +85,7 @@ mkdir -p "$TEST_DIR/nav-init"
     -d "$TEST_DIR/nav-init" \
     "$PROJECT_DIR/tests/AltScreenStartupTest.java" \
     "$PROJECT_DIR/tests/AltScreenContextRaceTest.java"
-for scenario in cold warm stop bounce-loss; do
+for scenario in cold warm stop bounce-loss fpk-no-rate; do
     "$TEST_JDK/bin/java" \
         -cp "$TEST_DIR/nav-init:$PROJECT_DIR/build/carplay_hook.jar:$STOCK_JAR" \
         com.luka.carplay.core.AltScreenStartupTest "$scenario"

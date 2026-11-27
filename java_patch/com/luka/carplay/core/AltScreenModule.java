@@ -46,8 +46,10 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
     private static final int CTX_BOUNCE       = 72;   /* kombi map — never ours; forces a real ctx change */
     private static final int BOUNCE_SLEEP_MS  = 180;  /* preContextSwitchHook settle (proven driver) */
     private static final long CONTEXT_RECONCILE_MS = 250L;
-    private static final int CLUSTER_FPS      = 30;   /* cluster encoder rate; MOST/encoder may cap below this */
+    private static final int CLUSTER_FPS      = 30;   /* MOST cluster encoder rate (unused on direct-LVDS FPK) */
     private static final int KOMBI_TYPE_G24   = 4;
+    private static final int SYSCONST_KOMBI_VARIANT = 541;
+    private static final int KOMBI_KDK_VIA_DISPLAYABLES = 2; /* A5/B9 FPK: direct LVDS2, stock never calls setUpdateRate */
     public static final int VIEWAREA_FULLSCREEN = 0;
     public static final int VIEWAREA_SMALLSCREEN = 1;
     private static final int VIEWAREA_SPORTSCREEN = 1;
@@ -72,6 +74,12 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
     /* true while the cluster is on OUR context (set AFTER the physical switch completes). */
     private static volatile boolean clusterActive = false;
     private static volatile boolean platformSupported = true;
+    /* Stock CombiMapController only calls DisplayManager.setUpdateRate() on non-FPK (MOST)
+     * clusters (sysConst(541) != 2). On FPK/LVDS2 (displaymanager.json: Display 4 -> LVDS2),
+     * DisplayManager.setUpdateRate() blindly wakes unused videoencoderservice (CASIMostEncoder),
+     * which loops isoTX2/Venc1 open/close ~20x/s and triggers Qualcomm videoCore VCD_HWTimeoutHandler
+     * deadlock when altscreen_render opens Vdec2. Default true preserves MOST + unit tests. */
+    private static volatile boolean useMostEncoderRate = true;
     private boolean enabled;
 
     /**
@@ -131,6 +139,12 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         try { return fw != null && fw.framework() != null
             && fw.framework().getKombiType() != KOMBI_TYPE_G24; }
         catch (Throwable t) { return true; }  /* only an explicit G24 value disables the feature */
+    }
+
+    static boolean isFpkDirectLvds(FrameworkRef fw) {
+        try { return fw != null && fw.framework() != null
+            && fw.framework().getSysConst(SYSCONST_KOMBI_VARIANT) == KOMBI_KDK_VIA_DISPLAYABLES; }
+        catch (Throwable t) { return false; }
     }
 
     /* desiredCtx = target published by start()/stop(); currentCtx = what the worker last applied.
@@ -419,6 +433,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
             return true;
         }
         platformSupported = true;
+        useMostEncoderRate = !isFpkDirectLvds(fw);
         enabled = true;
 
         IDisplayManager d = null;
@@ -471,7 +486,8 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
             }
             LOCK.notifyAll();
         }
-        Log.i(TAG, "ready (DisplayManager acquired, ctx 81 pending renderer frame)");
+        Log.i(TAG, "ready (DisplayManager acquired, ctx 81 pending renderer frame, mostRate="
+            + useMostEncoderRate + ")");
         return true;
     }
 
@@ -627,22 +643,25 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
                         Log.i(TAG, "switch(" + ctx + ") superseded at write → " + desiredCtx);
                 }
                 if (stillValid) {
-                    d.setUpdateRate(TERMINAL_CLUSTER, CLUSTER_FPS);
+                    if (useMostEncoderRate) {
+                        d.setUpdateRate(TERMINAL_CLUSTER, CLUSTER_FPS);
+                    }
                     com.luka.carplay.cluster.ClusterLayerController.reapply();
                 }
             } else {
-                /* Preserve the stop-before-switch ordering, but never leave terminal 1
-                 * parked at 0 FPS. On this A5/MHI2Q the stock
-                 * KOMBI_KDK_VIA_DISPLAYABLES branch bypasses CombiMapController's
-                 * optional 10/1/0 updateFrameRate() path, so 10 is not an authoritative
-                 * restore value here. Return the terminal to the same full 30 Hz rate
-                 * used by the live cluster encoder; stock may change it later if it has
-                 * an applicable producer. */
-                d.setUpdateRate(TERMINAL_CLUSTER, 0);
-                try {
+                /* Only non-FPK (MOST) clusters drive videoencoderservice via setUpdateRate().
+                 * On direct-LVDS FPK (sysConst(541) == 2), DisplayManager.switchContext alone
+                 * switches the hardware planes and setUpdateRate() must stay untouched so the
+                 * unused MOST encoder never wakes and storms videoCore/isoTX2. */
+                if (useMostEncoderRate) {
+                    d.setUpdateRate(TERMINAL_CLUSTER, 0);
+                    try {
+                        d.switchContext(CTX_STOCK_CLUSTER, TERMINAL_CLUSTER, null);
+                    } finally {
+                        d.setUpdateRate(TERMINAL_CLUSTER, CLUSTER_FPS);
+                    }
+                } else {
                     d.switchContext(CTX_STOCK_CLUSTER, TERMINAL_CLUSTER, null);
-                } finally {
-                    d.setUpdateRate(TERMINAL_CLUSTER, CLUSTER_FPS);
                 }
                 synchronized (LOCK) {
                     if (dm == d) currentCtx = (desiredCtx == ctx) ? ctx : -1;
