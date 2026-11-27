@@ -169,7 +169,51 @@ public class CursorClickTest {
             clock[0] = 2060L;
             if (CursorPad.knobKey(dsi, false)) throw new AssertionError("knobKey release consumed for stock click");
             if (fVis.getBoolean(pad)) throw new AssertionError("stock knob release woke cursor");
+
+            /* Live Cursor Speed setting propagates to active PadGestures instance. */
+            Field fGest = CursorPad.class.getDeclaredField("gestures");
+            fGest.setAccessible(true);
+            com.luka.carplay.input.PadGestures gestures = (com.luka.carplay.input.PadGestures) fGest.get(pad);
+            CarPlaySettingsUi.selectCursorSpeed(CarPlaySettingsUi.CURSOR_SPEED_VERY_SLOW);
+            if (Math.abs(gestures.gain() - 0.36) > 1e-6)
+                throw new AssertionError("cursorSpeedChanged did not apply Very Slow gain: " + gestures.gain());
+            CarPlaySettingsUi.selectCursorSpeed(CarPlaySettingsUi.CURSOR_SPEED_FAST);
+            if (Math.abs(gestures.gain() - 0.96) > 1e-6)
+                throw new AssertionError("cursorSpeedChanged did not apply Fast gain: " + gestures.gain());
+            CarPlaySettingsUi.selectCursorSpeed(CarPlaySettingsUi.CURSOR_SPEED_NORMAL);
+            if (Math.abs(gestures.gain() - 0.72) > 1e-6)
+                throw new AssertionError("cursorSpeedChanged did not restore Normal gain: " + gestures.gain());
+
+            /* 10-second idle auto-recenter check via real CursorPad.maybeRecenterOnWake():
+             * - < 10 s idle preserves last position
+             * - visible cursor never recenters
+             * - >= 10 s idle while hidden resets cursor back to (512, 240) */
+            gestures.sample(1, 200, 200, 0, 0, false, 3000L);
+            gestures.sample(1, 220, 200, 0, 0, false, 3020L);
+            gestures.sample(1, 420, 320, 0, 0, false, 3060L);
+            gestures.sample(0, 420, 320, 0, 0, false, 3080L);
+            int offX = gestures.x(), offY = gestures.y();
+            if (offX == 512 && offY == 240) throw new AssertionError("setup failed to move cursor off-center");
+            Field fLastInput = CursorPad.class.getDeclaredField("lastInput");
+            fLastInput.setAccessible(true);
+            fLastInput.setLong(pad, 3080L);
+            java.lang.reflect.Method mRecenter = CursorPad.class.getDeclaredMethod("maybeRecenterOnWake", long.class);
+            mRecenter.setAccessible(true);
+            fVis.setBoolean(pad, false);
+            if (((Boolean) mRecenter.invoke(pad, Long.valueOf(3080L + 9999L))).booleanValue())
+                throw new AssertionError("recentered before 10 s idle");
+            if (gestures.x() != offX || gestures.y() != offY)
+                throw new AssertionError("cursor moved before 10 s idle");
+            fVis.setBoolean(pad, true);
+            if (((Boolean) mRecenter.invoke(pad, Long.valueOf(3080L + 15000L))).booleanValue())
+                throw new AssertionError("recentered while cursor already visible");
+            fVis.setBoolean(pad, false);
+            if (!((Boolean) mRecenter.invoke(pad, Long.valueOf(3080L + 10000L))).booleanValue())
+                throw new AssertionError("did not recenter at 10 s idle");
+            if (gestures.x() != 512 || gestures.y() != 240)
+                throw new AssertionError("recenter did not reset cursor to (512,240): " + gestures.x() + "," + gestures.y());
         } finally {
+            CarPlaySettingsUi.selectCursorSpeed(CarPlaySettingsUi.CURSOR_SPEED_DEFAULT);
             fReady.setBoolean(nc, origReady);
         }
 

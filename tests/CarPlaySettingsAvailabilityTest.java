@@ -95,7 +95,7 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(factory,"buildCarPlaySettingsScreen",new Class[]{Screen.class,int.class},screen,0);
             audio=(MenuItemController)screen.findViews(2500500)[0];
             mix=(MenuItemController)screen.findViews(2500501)[0];
-            final int expectedRows=16;
+            final int expectedRows=17;
             check(menu.getChildrenSize()==expectedRows,"all settings + 4 section headers must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
             // Verify all 4 non-focusable section headers (Connection, Audio, Cluster & Navigation, Controls)
             int[] headerIndices=new int[]{0,4,7,13};
@@ -119,22 +119,34 @@ public final class CarPlaySettingsAvailabilityTest {
             check(!CarPlaySettingsUi.isWifiInternetEnabled(),"wifi_internet must default off");
             check(screen.findViews(CarPlaySettingsUi.MODEL_CONSOLE_KEYS).length==1,"missing console_keys row");
             check(menu.getChild(5)==audio && menu.getChild(6)==mix,"audio rows must live under Audio section");
-            /* Touchpad Mode (Cursor | D-pad) is grouped with Console Keys under Controls. */
+            /* Touchpad Mode (Cursor | D-pad) + Cursor Speed (4 presets) + Console Keys under Controls. */
             HMIView[] padMode=screen.findViews(CarPlaySettingsUi.MODEL_TOUCHPAD_MODE);
             check(padMode!=null && padMode.length==1,"missing touchpad mode row");
             MenuItemController mode=(MenuItemController)padMode[0];
             check(mode.getType()==MenuItemController.TYPE_COMBO_BOX,"touchpad mode must be a two-choice combo");
+            HMIView[] speedViews=screen.findViews(CarPlaySettingsUi.MODEL_CURSOR_SPEED);
+            check(speedViews!=null && speedViews.length==1,"missing cursor speed row");
+            MenuItemController speed=(MenuItemController)speedViews[0];
+            check(speed.getType()==MenuItemController.TYPE_COMBO_BOX,"cursor speed must be a four-choice combo");
             check(menu.getChild(14)==mode,"touchpad mode must sit directly under Controls");
-            check(menu.getChild(15)==screen.findViews(CarPlaySettingsUi.MODEL_CONSOLE_KEYS)[0],"console keys must sit under Controls");
+            check(menu.getChild(15)==speed,"cursor speed must sit right after touchpad mode");
+            check(menu.getChild(16)==screen.findViews(CarPlaySettingsUi.MODEL_CONSOLE_KEYS)[0],"console keys must sit under Controls");
             check(CarPlaySettingsUi.isTouchpadCursorMode(),"cursor is the default touchpad mode");
+            check(CarPlaySettingsUi.getCursorSpeed()==CarPlaySettingsUi.CURSOR_SPEED_NORMAL,"cursor speed must default to Normal");
+            check(Math.abs(CarPlaySettingsUi.cursorGain()-0.72)<1e-6,"Normal cursor gain mismatch");
+            check(speed.isEnabled(),"cursor speed must be enabled in Cursor mode");
             put(UI,null,"currentTouchpadMode",Integer.valueOf(CarPlaySettingsUi.TOUCHPAD_MODE_DPAD));
+            invoke(null,"syncMenuEnabledStates",new Class[0]);
             check(!CarPlaySettingsUi.isTouchpadCursorMode(),"D-pad mode getter mismatch");
+            check(!speed.isEnabled(),"cursor speed must disable in D-pad mode");
             put(UI,null,"currentTouchpadMode",Integer.valueOf(CarPlaySettingsUi.TOUCHPAD_MODE_CURSOR));
+            invoke(null,"syncMenuEnabledStates",new Class[0]);
             check(CarPlaySettingsUi.isTouchpadCursorMode(),"cursor mode getter mismatch");
+            check(speed.isEnabled(),"cursor speed must re-enable in Cursor mode");
             put(MenuController.class,menu,"focusedIndex",new MenuItemIndex(1,0));
         }
         void verify(boolean enabled) throws Exception {
-            final int expectedRows=16;
+            final int expectedRows=17;
             check(audio.isEnabled()==enabled && mix.isEnabled()==enabled,"wrong native enabled state");
             check(menu.getChildrenSize()==expectedRows && menu.getChild(5)==audio && menu.getChild(6)==mix,"rows removed/reordered");
             check(audio.getParent()==menu && mix.getParent()==menu,"row detached");

@@ -62,6 +62,7 @@ public final class PadGestures {
 
     private final int width, height, pad;
     private final Output output;
+    private double gain = CONST_GAIN;
 
     /* Sub-pixel raw cursor state. */
     private double fx, fy;
@@ -116,6 +117,23 @@ public final class PadGestures {
     public int y() { return y; }
     public int rawX() { return x; }
     public int rawY() { return y; }
+    public double gain() { return gain; }
+    public void setGain(double g) {
+        if (g < 0.20) g = 0.20;
+        else if (g > 1.50) g = 1.50;
+        gain = g;
+    }
+    /** Reset cursor back to viewport center (e.g. after extended idle). */
+    public void recenter() {
+        fx = width / 2.0;
+        fy = height / 2.0;
+        x = width / 2;
+        y = height / 2;
+        microRemX = 0.0;
+        microRemY = 0.0;
+        histCount = 0;
+        strokeDownValid = false;
+    }
     public boolean touching() { return fingers > 0 && !blocked; }
     public boolean isTwoFingers() { return fingers == 2 && !blocked; }
     public boolean isCoasting() { return false; }
@@ -214,7 +232,8 @@ public final class PadGestures {
             if (found) {
                 double dxR = fx - rFx;
                 double dyR = fy - rFy;
-                if (Math.sqrt(dxR * dxR + dyR * dyR) <= REWIND_MAX_TRAVEL_PX) {
+                double maxTravel = Math.max(35.0, REWIND_MAX_TRAVEL_PX * (gain / CONST_GAIN));
+                if (Math.sqrt(dxR * dxR + dyR * dyR) <= maxTravel) {
                     tx = clip((int)Math.round(rFx), width - 1);
                     ty = clip((int)Math.round(rFy), height - 1);
                 }
@@ -418,7 +437,7 @@ public final class PadGestures {
                 microRemY = 0.0;
             }
 
-            double scale = ((double)width / (double)pad) * CONST_GAIN;
+            double scale = ((double)width / (double)pad) * gain;
             fx = clipD(fx + stepDx * scale, (double)(width - 1));
             fy = clipD(fy + stepDy * scale, (double)(height - 1));
             x = (int)Math.round(fx);

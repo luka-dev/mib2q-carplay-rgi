@@ -233,7 +233,7 @@ static inline void neon_add_luminous_peak(float32x4_t c1, float32x4_t s1, float3
 /* 4-pixel-wide ARMv7 NEON Apple Liquid Glass / Siri Ring Shader (ALL modes vectorized!). */
 static inline void render_ring_span_neon(uint32_t *row, int x_start, int x_end,
                                          float dy, float cx, const ring_params_t *rp,
-                                         bool has_w1, bool has_w2, bool has_wake, bool has_press) {
+                                         bool has_w1, bool has_w2, bool has_wake, bool has_fill) {
     const float32x4_t vzero  = vdupq_n_f32(0.0f);
     const float32x4_t vone   = vdupq_n_f32(1.0f);
     const float32x4_t vtwo   = vdupq_n_f32(2.0f);
@@ -358,9 +358,9 @@ static inline void render_ring_span_neon(uint32_t *row, int x_start, int x_end,
         float32x4_t ring_a = vmulq_f32(vsubq_f32(vone, neon_smoothstep_inv(vdupq_n_f32(-0.75f), v_iaa, ring_d, vzero, vone, vthree)),
                                        vdupq_n_f32(0.98f));
 
-        /* Subtle frosted Liquid Glass hold fill when physical knob is pressed */
+        /* Translucent frosted Liquid Glass center (subtle when idle/gliding, firmer on knob press) */
         float32x4_t fill_a = vzero;
-        if (has_press) {
+        if (has_fill) {
             float32x4_t inside_ring = vsubq_f32(vone, neon_smoothstep_inv(vdupq_n_f32(-0.5f), v_iaa, dv, vzero, vone, vthree));
             fill_a = vmulq_f32(inside_ring, vdupq_n_f32(rp->press_fill));
         }
@@ -449,7 +449,7 @@ static inline void scalar_add_luminous_peak(float c1, float s1, float dv,
 static inline uint32_t render_ring_pixel_scalar(float dx, float dy, float dy2,
                                                 const ring_params_t *rp,
                                                 bool has_w1, bool has_w2,
-                                                bool has_wake, bool has_press) {
+                                                bool has_wake, bool has_fill) {
     float r2 = dx * dx + dy2;
     if (r2 < rp->inner_r2 || r2 > rp->outer_r2) return 0u;
     float dist = sqrtf(r2);
@@ -520,10 +520,10 @@ static inline uint32_t render_ring_pixel_scalar(float dx, float dy, float dy2,
     float sg = minf(1.0f, eg + hot) * wa;
     float sb = minf(1.0f, eb + hot) * wa;
 
-    /* Dual-tone Apple ring: crisp white rim + tight charcoal keyline outside */
+    /* Dual-tone Apple ring: crisp white rim + translucent frosted center + tight charcoal keyline outside */
     float ring_d = av - rp->ring_half_w;
     float ring_a = (1.0f - smoothstep_inv(-0.75f, INV_AA_EDGE, ring_d)) * 0.98f;
-    float fill_a = has_press ? ((1.0f - smoothstep_inv(-0.5f, INV_AA_EDGE, dv)) * rp->press_fill) : 0.0f;
+    float fill_a = has_fill ? ((1.0f - smoothstep_inv(-0.5f, INV_AA_EDGE, dv)) * rp->press_fill) : 0.0f;
     float head_a = maxf(ring_a, fill_a);
 
     float ko = smoothstep_inv(rp->ring_half_w - 0.3f, INV_KEY_EDGE, dv)
@@ -561,10 +561,11 @@ void cursor_overlay_render_rgba_anim(uint8_t *buf, int stride_bytes,
 
     ring_params_t rp;
     memset(&rp, 0, sizeof(rp));
-    /* Keep ring radius rock-steady during glide; crisp 8% tactile compression when pressed! */
-    rp.R           = pressed ? 18.4f : 20.0f;
-    rp.ring_half_w = pressed ? 1.65f : 1.35f;
-    rp.press_fill  = pressed ? 0.22f : 0.0f;
+    /* Keep ring radius rock-steady during glide (R=24 px); crisp ~8% tactile compression when pressed! */
+    rp.R           = pressed ? 22.0f : 24.0f;
+    rp.ring_half_w = pressed ? 1.85f : 1.55f;
+    rp.press_fill  = pressed ? 0.30f : 0.14f;
+    const bool has_fill = (rp.press_fill > 0.001f);
     rp.bloom       = bloom;
     rp.turn_bloom  = turn_bloom;
     rp.wake_env    = wake_env;
@@ -595,7 +596,7 @@ void cursor_overlay_render_rgba_anim(uint8_t *buf, int stride_bytes,
 
     float max_out = maxf(maxf(rp.amp1, rp.amp2) + 8.5f, has_wake ? (7.0f * wake_env + 12.0f) : 4.5f);
     float outer_r = rp.R + max_out;
-    float inner_r = pressed ? 0.0f : maxf(0.0f, rp.R - (has_wake ? (7.0f * wake_env + 10.0f) : 4.5f));
+    float inner_r = has_fill ? 0.0f : maxf(0.0f, rp.R - (has_wake ? (7.0f * wake_env + 10.0f) : 4.5f));
     rp.outer_r2 = outer_r * outer_r;
     rp.inner_r2 = inner_r * inner_r;
 
@@ -629,13 +630,13 @@ void cursor_overlay_render_rgba_anim(uint8_t *buf, int stride_bytes,
 #if CURSOR_HAVE_NEON
         int neon_end = px + ((rx1 - px + 1) & ~3) - 1;
         if (neon_end >= px) {
-            render_ring_span_neon(row, px, neon_end, dy, cx, &rp, has_w1, has_w2, has_wake, pressed);
+            render_ring_span_neon(row, px, neon_end, dy, cx, &rp, has_w1, has_w2, has_wake, has_fill);
             px = neon_end + 1;
         }
 #endif
         for (; px <= rx1; px++) {
             float dx = ((float)px + 0.5f) - cx;
-            row[px] = render_ring_pixel_scalar(dx, dy, dy2, &rp, has_w1, has_w2, has_wake, pressed);
+            row[px] = render_ring_pixel_scalar(dx, dy, dy2, &rp, has_w1, has_w2, has_wake, has_fill);
         }
     }
 }
@@ -1108,7 +1109,7 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
         cursor_overlay_render_rgba_anim(g_sprite, CURSOR_CANVAS_W * 4,
                                         CURSOR_CANVAS_W, CURSOR_CANVAS_H, st, anim);
         /* Compute tight sprite box to minimize uncached Screen framebuffer blits. */
-        int rad = (anim->bloom > 0.015f || anim->turn_bloom > 0.015f || anim->wake_env > 0.015f) ? 48 : 28;
+        int rad = (anim->bloom > 0.015f || anim->turn_bloom > 0.015f || anim->wake_env > 0.015f) ? 54 : 32;
         g_sprite_box.x = CURSOR_CANVAS_W / 2 - rad;
         g_sprite_box.y = CURSOR_CANVAS_H / 2 - rad;
         g_sprite_box.w = rad * 2;

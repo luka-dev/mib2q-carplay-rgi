@@ -459,24 +459,30 @@ CM_TEXTS = {
         "\u63d0\u524d\u986f\u793a\u4e0b\u4e00\u8f49\u5411\uff0c\u6216\u5728\u63a5\u8fd1\u8def\u53e3\u524d\u986f\u793a\u76f4\u884c\u7bad\u982d",
     ],
 }
-# Slots 1525..1538 in HMIConnectivityEvoHigh (text ids 2501525..2501538),
+# Slots 1525..1546 in HMIConnectivityEvoHigh (text ids 2501525..2501546),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
-# 25: TEXT_WIRELESS_CARPLAY      (2501525)
-# 26: TEXT_WIRELESS_CARPLAY_HINT (2501526)
-# 27: TEXT_USB_CARPLAY           (2501527)
-# 28: TEXT_USB_CARPLAY_HINT      (2501528)
-# 29: TEXT_CONSOLE_KEYS          (2501529)
-# 30: TEXT_CONSOLE_KEYS_HINT     (2501530)
-# 31: TEXT_TOUCHPAD_MODE         (2501531)
-# 32: TEXT_TOUCHPAD_MODE_CURSOR  (2501532)
-# 33: TEXT_TOUCHPAD_MODE_DPAD    (2501533)
-# 34: TEXT_TOUCHPAD_MODE_HINT    (2501534)
-# 35: TEXT_SECTION_CONNECTION    (2501535)
-# 36: TEXT_SECTION_AUDIO         (2501536)
-# 37: TEXT_SECTION_CLUSTER       (2501537)
-# 38: TEXT_SECTION_CONTROLS      (2501538)
-# 39: TEXT_WIFI_INTERNET         (2501539)
-# 40: TEXT_WIFI_INTERNET_HINT    (2501540)
+# 25: TEXT_WIRELESS_CARPLAY       (2501525)
+# 26: TEXT_WIRELESS_CARPLAY_HINT  (2501526)
+# 27: TEXT_USB_CARPLAY            (2501527)
+# 28: TEXT_USB_CARPLAY_HINT       (2501528)
+# 29: TEXT_CONSOLE_KEYS           (2501529)
+# 30: TEXT_CONSOLE_KEYS_HINT      (2501530)
+# 31: TEXT_TOUCHPAD_MODE          (2501531)
+# 32: TEXT_TOUCHPAD_MODE_CURSOR   (2501532)
+# 33: TEXT_TOUCHPAD_MODE_DPAD     (2501533)
+# 34: TEXT_TOUCHPAD_MODE_HINT     (2501534)
+# 35: TEXT_SECTION_CONNECTION     (2501535)
+# 36: TEXT_SECTION_AUDIO          (2501536)
+# 37: TEXT_SECTION_CLUSTER        (2501537)
+# 38: TEXT_SECTION_CONTROLS       (2501538)
+# 39: TEXT_WIFI_INTERNET          (2501539)
+# 40: TEXT_WIFI_INTERNET_HINT     (2501540)
+# 41: TEXT_CURSOR_SPEED           (2501541)
+# 42: TEXT_CURSOR_SPEED_VERY_SLOW (2501542)
+# 43: TEXT_CURSOR_SPEED_SLOW      (2501543)
+# 44: TEXT_CURSOR_SPEED_NORMAL    (2501544)
+# 45: TEXT_CURSOR_SPEED_FAST      (2501545)
+# 46: TEXT_CURSOR_SPEED_HINT      (2501546)
 CM_TEXTS_EXTRA = {
     "en": [
         "Wireless CarPlay",
@@ -495,6 +501,12 @@ CM_TEXTS_EXTRA = {
         "Controls",
         "Car Wi-Fi Internet",
         "Advertise car SIM internet over CarPlay Wi-Fi (off = use iPhone cellular)",
+        "Cursor Speed",
+        "Very Slow",
+        "Slow",
+        "Normal",
+        "Fast",
+        "Adjust how fast the touchpad cursor moves across the screen",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -513,6 +525,12 @@ CM_TEXTS_EXTRA = {
         "Bedienung",
         "Fahrzeug-WLAN-Internet",
         "Internet der Fahrzeug-SIM \u00fcber CarPlay-WLAN nutzen (Aus = Mobilfunk des iPhone)",
+        "Cursorgeschwindigkeit",
+        "Sehr langsam",
+        "Langsam",
+        "Normal",
+        "Schnell",
+        "Bewegungsgeschwindigkeit des Touchpad-Cursors anpassen",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -531,6 +549,12 @@ CM_TEXTS_EXTRA = {
         "\u0423\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435",
         "\u0418\u043d\u0442\u0435\u0440\u043d\u0435\u0442 \u0447\u0435\u0440\u0435\u0437 Wi-Fi \u0430\u0432\u0442\u043e",
         "\u0418\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u044c \u0438\u043d\u0442\u0435\u0440\u043d\u0435\u0442 SIM-\u043a\u0430\u0440\u0442\u044b \u0430\u0432\u0442\u043e \u0447\u0435\u0440\u0435\u0437 Wi-Fi CarPlay (\u0432\u044b\u043a\u043b = \u0441\u043e\u0442\u043e\u0432\u0430\u044f iPhone)",
+        "\u0421\u043a\u043e\u0440\u043e\u0441\u0442\u044c \u043a\u0443\u0440\u0441\u043e\u0440\u0430",
+        "\u041e\u0447\u0435\u043d\u044c \u043c\u0435\u0434\u043b\u0435\u043d\u043d\u043e",
+        "\u041c\u0435\u0434\u043b\u0435\u043d\u043d\u043e",
+        "\u041e\u0431\u044b\u0447\u043d\u043e",
+        "\u0411\u044b\u0441\u0442\u0440\u043e",
+        "\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430 \u0441\u043a\u043e\u0440\u043e\u0441\u0442\u0438 \u043f\u0435\u0440\u0435\u043c\u0435\u0449\u0435\u043d\u0438\u044f \u043a\u0443\u0440\u0441\u043e\u0440\u0430 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u043f\u043e \u044d\u043a\u0440\u0430\u043d\u0443",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -549,6 +573,12 @@ CM_TEXTS_EXTRA = {
         "\u041a\u0435\u0440\u0443\u0432\u0430\u043d\u043d\u044f",
         "\u0406\u043d\u0442\u0435\u0440\u043d\u0435\u0442 \u0447\u0435\u0440\u0435\u0437 Wi-Fi \u0430\u0432\u0442\u043e",
         "\u0412\u0438\u043a\u043e\u0440\u0438\u0441\u0442\u043e\u0432\u0443\u0432\u0430\u0442\u0438 \u0456\u043d\u0442\u0435\u0440\u043d\u0435\u0442 SIM-\u043a\u0430\u0440\u0442\u0438 \u0430\u0432\u0442\u043e \u0447\u0435\u0440\u0435\u0437 Wi-Fi CarPlay (\u0432\u0438\u043c\u043a = \u043c\u043e\u0431\u0456\u043b\u044c\u043d\u0438\u0439 iPhone)",
+        "\u0428\u0432\u0438\u0434\u043a\u0456\u0441\u0442\u044c \u043a\u0443\u0440\u0441\u043e\u0440\u0430",
+        "\u0414\u0443\u0436\u0435 \u043f\u043e\u0432\u0456\u043b\u044c\u043d\u043e",
+        "\u041f\u043e\u0432\u0456\u043b\u044c\u043d\u043e",
+        "\u0417\u0432\u0438\u0447\u0430\u0439\u043d\u043e",
+        "\u0428\u0432\u0438\u0434\u043a\u043e",
+        "\u041d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u043d\u044f \u0448\u0432\u0438\u0434\u043a\u043e\u0441\u0442\u0456 \u0440\u0443\u0445\u0443 \u043a\u0443\u0440\u0441\u043e\u0440\u0430 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u043f\u043e \u0435\u043a\u0440\u0430\u043d\u0443",
     ],
 }
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())
@@ -630,7 +660,7 @@ def patch(zp):
             if gc: gc.collect()
         elif n.startswith(pre_cm) and n.endswith(".data"):
             loc = n[len(pre_cm):-len(".data")]
-            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw, trim_max=1545)
+            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw, trim_max=1555)
             added += a; present += p; taken += t
             if gc: gc.collect()
     if added + present + taken == 0:

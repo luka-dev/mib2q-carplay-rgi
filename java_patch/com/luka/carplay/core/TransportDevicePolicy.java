@@ -2,6 +2,10 @@ package com.luka.carplay.core;
 
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.framework.Log;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
 import java.util.Hashtable;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.device.TMDevice;
@@ -20,9 +24,60 @@ public final class TransportDevicePolicy {
     private static final int WLAN = 2;
     private static final int REMEMBER_CHOICE = 3200034;
     private static final String WIRELESS_ADDR_PREFIX = "bt:";
+    private static final String POLICY_PATH = "/mnt/persist/carplay/wireless_policy.conf";
+    private static final String LEGACY_POLICY_PATH = "/mnt/persist/mhi2q-carplay/wireless_policy.conf";
     private static final Hashtable transports = new Hashtable();
+    private static volatile String policyPathOverride;
 
     private TransportDevicePolicy() { }
+
+    /** Test hook: redirect wireless_policy.conf lookup (null restores default persist path). */
+    public static void setPolicyPathForTest(String path) {
+        policyPathOverride = path;
+    }
+
+    /** True if {@code address} is recorded in wireless_policy.conf as known= or last_used=
+     * and NOT listed in denied=.  Case-insensitive exact match on key (e.g. bt:EF:BC:CD:4C:0F:84). */
+    public static boolean isKnownWirelessAddress(String address) {
+        if (address == null) return false;
+        String target = address.trim();
+        if (target.length() == 0) return false;
+        String override = policyPathOverride;
+        File file = null;
+        if (override != null) {
+            file = new File(override);
+        } else {
+            File primary = new File(POLICY_PATH);
+            if (primary.isFile()) {
+                file = primary;
+            } else {
+                File legacy = new File(LEGACY_POLICY_PATH);
+                if (legacy.isFile()) file = legacy;
+            }
+        }
+        if (file == null || !file.isFile()) return false;
+        BufferedReader reader = null;
+        boolean known = false;
+        try {
+            reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), "ISO-8859-1"));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                line = line.trim();
+                if (line.startsWith("denied=")) {
+                    if (target.equalsIgnoreCase(line.substring(7).trim())) return false;
+                } else if (line.startsWith("known=")) {
+                    if (target.equalsIgnoreCase(line.substring(6).trim())) known = true;
+                } else if (line.startsWith("last_used=")) {
+                    if (target.equalsIgnoreCase(line.substring(10).trim())) known = true;
+                }
+            }
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            try { if (reader != null) reader.close(); } catch (Throwable ignored) { }
+        }
+        return known;
+    }
 
     /** Never mutate the DSI object shared with other native/HMI listeners.
      * Tracks USB vs WLAN transport per deviceAddress while preserving clean device names
@@ -78,9 +133,26 @@ public final class TransportDevicePolicy {
     }
 
     /** True when USB CarPlay is disabled (charge-only mode) and this is a wired USB CarPlay iPhone:
-     * ignore auto-activation and new-device popups without calling SI.disconnectDevice (no iPod). */
+     * ignore auto-activation without calling SI.disconnectDevice (no iPod). */
     public static boolean shouldIgnoreAutoActivation(TMDevice device) {
         return isWiredCarPlayDevice(device) && !CarPlaySettingsUi.isUsbCarPlayEnabled();
+    }
+
+    /** True when NewDeviceHMIHandler must NOT flash the "Do you want to activate CarPlay? Yes/No"
+     * popup:
+     * - Wired USB CarPlay while USB CarPlay is disabled (charge-only mode).
+     * - Already-known Wireless CarPlay phone (in wireless_policy.conf known=/last_used= and not
+     *   denied=) while Wireless CarPlay is enabled: wireless-daemon activates it directly via
+     *   SI_ACTIVATE_PHONE, so HMI's INITIAL-state popup would otherwise flash briefly on reboot. */
+    public static boolean shouldIgnoreNewDevicePopup(TMDevice device) {
+        if (shouldIgnoreAutoActivation(device)) return true;
+        if (wireless(device) && CarPlaySettingsUi.isWirelessCarPlayEnabled()
+                && isKnownWirelessAddress(device.getUniqueID().address)) {
+            Log.i(TAG, "Suppressing repeat CarPlay activation popup for known wireless device "
+                + device.getUniqueID().address);
+            return true;
+        }
+        return false;
     }
 
     /** Called from AutomaticDeviceActivator$EventListener.readyForActivation when another

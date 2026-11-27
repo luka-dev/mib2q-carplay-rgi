@@ -49,11 +49,11 @@ public final class TransportDevicePatch {
                                    "(" + CONTEXT + arg + ")V", false));
         return code;
     }
-    static InsnList guardIgnoreAutoActivation() {
+    static InsnList guardIgnorePolicy(String method) {
         InsnList code = new InsnList();
         LabelNode cont = new LabelNode();
         code.add(new VarInsnNode(Opcodes.ALOAD, 1));
-        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, "shouldIgnoreAutoActivation",
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, method,
                                    "(" + DEVICE + ")Z", false));
         code.add(new JumpInsnNode(Opcodes.IFEQ, cont));
         code.add(new InsnNode(Opcodes.RETURN));
@@ -108,7 +108,8 @@ public final class TransportDevicePatch {
                     removeBackward(m.instructions, n, 1);
                 } else if (call.name.equals("prepareDisclaimer") || call.name.equals("preparePopup")) {
                     removeBackward(m.instructions, n, 4);
-                } else if (call.name.equals("shouldIgnoreAutoActivation")) {
+                } else if (call.name.equals("shouldIgnoreAutoActivation")
+                        || call.name.equals("shouldIgnoreNewDevicePopup")) {
                     AbstractInsnNode after = n.getNext();
                     removeBackward(m.instructions, n, 2); // ALOAD 1 + INVOKESTATIC
                     removeForward(m.instructions, after, 3); // IFEQ + RETURN + LabelNode
@@ -189,7 +190,7 @@ public final class TransportDevicePatch {
                     m.instructions.insert(prepare(name, "prepareDisclaimer", DEVICE));
                     edits++;
                 } else if (m.name.equals("readyForActivation") && m.desc.equals("(" + DEVICE + ")V")) {
-                    m.instructions.insert(guardIgnoreAutoActivation());
+                    m.instructions.insert(guardIgnorePolicy("shouldIgnoreNewDevicePopup"));
                     edits++;
                 } else if (m.name.equals("showScreen") && m.desc.equals("(" + LIST + "Ljava/lang/String;)V")) {
                     for (AbstractInsnNode n : m.instructions.toArray()) {
@@ -208,7 +209,7 @@ public final class TransportDevicePatch {
             expectedEdits = 2;
             for (MethodNode m : c.methods) {
                 if (m.name.equals("readyForActivation") && m.desc.equals("(" + DEVICE + ")V")) {
-                    m.instructions.insert(guardIgnoreAutoActivation());
+                    m.instructions.insert(guardIgnorePolicy("shouldIgnoreAutoActivation"));
                     edits++;
                     for (AbstractInsnNode n : m.instructions.toArray()) {
                         if (!(n instanceof MethodInsnNode)) continue;

@@ -275,6 +275,56 @@ public final class TransportDevicePolicyTest {
             CarPlaySettingsUi.selectUsbCarPlay(1);
             nh.readyForActivation(usbPhone);
             check(popupAccepts[0] == 2, "USB CarPlay=ON suppressed wired NewDeviceHMIHandler popup");
+
+            // 7) Known Wireless CarPlay phone in wireless_policy.conf suppresses the brief reboot
+            //    "Do you want to activate CarPlay? Yes/No" popup, while unknown/denied phones still prompt
+            //    and AutomaticDeviceActivator First-Connected-Wins stays intact!
+            File policyFile = File.createTempFile("wireless_policy", ".conf");
+            policyFile.deleteOnExit();
+            FileOutputStream pf = new FileOutputStream(policyFile);
+            try {
+                pf.write(("version=1\nwireless=1\nusb=1\nauto=1\n"
+                    + "last_used=bt:EF:BC:CD:4C:0F:84\n"
+                    + "known=bt:EF:BC:CD:4C:0F:84\n"
+                    + "known=bt:11:22:33:44:55:66\n"
+                    + "known=bt:DE:AD:BE:EF:00:01\n"
+                    + "denied=bt:DE:AD:BE:EF:00:01\n").getBytes("ISO-8859-1"));
+            } finally {
+                pf.close();
+            }
+            TransportDevicePolicy.setPolicyPathForTest(policyFile.getPath());
+            try {
+                CarPlaySettingsUi.selectWirelessCarPlay(1);
+                TMDevice knownPhone = phone("bt:EF:BC:CD:4C:0F:84");
+                TMDevice knownLower = phone("bt:ef:bc:cd:4c:0f:84");
+                TMDevice unknownPhone = phone("bt:99:88:77:66:55:44");
+                TMDevice deniedPhone = phone("bt:DE:AD:BE:EF:00:01");
+
+                nh.readyForActivation(knownPhone);
+                nh.readyForActivation(knownLower);
+                check(popupAccepts[0] == 2, "known wireless phone still flashed NewDeviceHMIHandler popup");
+
+                nh.readyForActivation(unknownPhone);
+                check(popupAccepts[0] == 3, "unknown wireless phone wrongly suppressed NewDeviceHMIHandler popup");
+
+                nh.readyForActivation(deniedPhone);
+                check(popupAccepts[0] == 4, "denied wireless phone wrongly suppressed NewDeviceHMIHandler popup");
+
+                // Wireless CarPlay = OFF does not suppress via known wireless list
+                CarPlaySettingsUi.selectWirelessCarPlay(0);
+                nh.readyForActivation(knownPhone);
+                check(popupAccepts[0] == 5, "wireless=0 wrongly suppressed popup via known list");
+                CarPlaySettingsUi.selectWirelessCarPlay(1);
+
+                // AutomaticDeviceActivator First-Connected-Wins is unaffected by known= roster!
+                put(activator, "activeDevice", knownPhone);
+                ready.invoke(listener, wirelessPhone2);
+                check(wl2Act[0] == 0 && wl2Deact[0] == 2,
+                      "known wireless phone broke First-Connected-Wins in AutomaticDeviceActivator");
+            } finally {
+                TransportDevicePolicy.setPolicyPathForTest(null);
+                CarPlaySettingsUi.selectWirelessCarPlay(1);
+            }
         } finally {
             CarPlaySettingsUi.selectUsbCarPlay(1);
         }

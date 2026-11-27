@@ -34,6 +34,8 @@ import de.audi.atip.model.ICoreTerminalModeModelBank;
 public final class CursorPad implements PadGestures.Output, Runnable {
     private static final long IDLE_FADE_START_MS = 3800L;
     private static final long IDLE_HIDE_MS = 4500L;
+    /** After 10 s of inactivity, next wake starts cleanly from the screen center. */
+    private static final long RECENTER_IDLE_MS = 10000L;
     private static final long POPUP_FADE_COOLDOWN_MS = 350L;
     /** Minimum 1-finger slide (pad units, ~1.85 mm on 45 mm B9 pad) required to wake a hidden cursor. */
     private static final double WAKE_MOVE_PAD = 42.0;
@@ -65,6 +67,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         boolean rhd = c.isRightHandDrive();
         gestures = new PadGestures(c.getWindowResolutionX(), c.getWindowResolutionY(),
             c.getTouchPadResolutionX(), rhd, this);
+        gestures.setGain(CarPlaySettingsUi.cursorGain());
         PadTrace.init(f.getMonotonicTime(), c.getWindowResolutionX(), c.getWindowResolutionY(),
             c.getTouchPadResolutionX(), rhd, false, pinch.available());
     }
@@ -94,6 +97,22 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         finishClick();
         gestures.cancel();
         hideVisual();
+    }
+
+    /** Live update from MMI CarPlay Settings ("Cursor Speed"). */
+    public static synchronized void cursorSpeedChanged() {
+        CursorPad pad = current;
+        if (pad == null || pad.failed) return;
+        pad.gestures.setGain(CarPlaySettingsUi.cursorGain());
+    }
+
+    /** Reset cursor back to center when waking after >= 10 s of inactivity. */
+    private boolean maybeRecenterOnWake(long now) {
+        if (!visible && lastInput > 0L && now >= lastInput && (now - lastInput) >= RECENTER_IDLE_MS) {
+            gestures.recenter();
+            return true;
+        }
+        return false;
     }
 
     /** Live toggle from MMI CarPlay Settings ("Touchpad Mode": Cursor / D-pad). */
@@ -564,6 +583,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 pad.wakeTime = now;
             }
             boolean wasVisible = pad.visible;
+            if (phase != 2) pad.maybeRecenterOnWake(now);
             pad.lastInput = now;
             pad.gestures.sample(phase == 2 ? 0 : event.getFingerCount(), event.getX(), event.getY(),
                 event.getDistance(), event.getAngle(), event.isPalm(), pad.lastInput);

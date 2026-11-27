@@ -79,6 +79,7 @@ public final class CarPlaySettingsUi {
     private static final int KEY_CONSOLE_KEYS     = 1013;
     private static final int KEY_TOUCHPAD_MODE    = 1014;
     private static final int KEY_WIFI_INTERNET    = 1015;
+    private static final int KEY_CURSOR_SPEED     = 1016;
 
     public static final int LEVEL_OFF = 0;
     public static final int LEVEL_NORMAL = 1;
@@ -125,6 +126,14 @@ public final class CarPlaySettingsUi {
     public static final int TOUCHPAD_MODE_DPAD = 1;     // swipe = focus movement (TouchpadController)
     public static final int TOUCHPAD_MODE_DEFAULT = TOUCHPAD_MODE_CURSOR;
 
+    /* Cursor pointer speed presets (linear 1:1 gain on 45 mm / 1024 u B9 pad). */
+    public static final int CURSOR_SPEED_VERY_SLOW = 0;  // 0.36 (~8.2 px/mm)
+    public static final int CURSOR_SPEED_SLOW      = 1;  // 0.54 (~12.3 px/mm)
+    public static final int CURSOR_SPEED_NORMAL    = 2;  // 0.72 (~16.4 px/mm)
+    public static final int CURSOR_SPEED_FAST      = 3;  // 0.96 (~21.9 px/mm)
+    public static final int CURSOR_SPEED_DEFAULT   = CURSOR_SPEED_NORMAL;
+    private static final double[] CURSOR_SPEED_GAINS = new double[]{0.36, 0.54, 0.72, 0.96};
+
     public static final String SETTINGS_FILE = "/tmp/carplay_settings"; // hook/audio/audio_hook.h (SPA_SETTINGS_FILE)
 
     public static final int MODEL_SPATIAL          = 2500500;     // module 25, index 500
@@ -140,6 +149,7 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_CONSOLE_KEYS     = 2500511;     // module 25, index 511
     public static final int MODEL_TOUCHPAD_MODE    = 2500512;     // module 25, index 512
     public static final int MODEL_WIFI_INTERNET    = 2500513;     // module 25, index 513
+    public static final int MODEL_CURSOR_SPEED     = 2500514;     // module 25, index 514
 
     private static final int INDEX_SPATIAL          = MODEL_SPATIAL % 100000;
     private static final int INDEX_UPMIX            = MODEL_UPMIX % 100000;
@@ -153,6 +163,7 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_CONSOLE_KEYS     = MODEL_CONSOLE_KEYS % 100000;
     private static final int INDEX_TOUCHPAD_MODE    = MODEL_TOUCHPAD_MODE % 100000;
     private static final int INDEX_WIFI_INTERNET    = MODEL_WIFI_INTERNET % 100000;
+    private static final int INDEX_CURSOR_SPEED     = MODEL_CURSOR_SPEED % 100000;
 
     private static final int DRAWER_CM_OPT        = 2500001;
     private static final int SCREEN_ABOUT_CARPLAY = 2500140;
@@ -172,12 +183,13 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_CONSOLE_KEYS     = 2509921;
     private static final int INTERNAL_ID_TOUCHPAD_MODE    = 2509922;
     private static final int INTERNAL_ID_WIFI_INTERNET    = 2509923;
+    private static final int INTERNAL_ID_CURSOR_SPEED     = 2509924;
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
     private static final int INTERNAL_ID_SEC_CONTROLS     = 2509933;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1540 (text ids 2501500..2501540)
+    // HMIConnectivityEvoHigh string table slots 1500..1546 (text ids 2501500..2501546)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -219,7 +231,13 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_SECTION_CONTROLS       = 2501538;
     public static final int TEXT_WIFI_INTERNET          = 2501539;
     public static final int TEXT_WIFI_INTERNET_HINT     = 2501540;
-    private static final int TEXT_LAST                  = TEXT_WIFI_INTERNET_HINT;
+    public static final int TEXT_CURSOR_SPEED           = 2501541;
+    public static final int TEXT_CURSOR_SPEED_VERY_SLOW = 2501542;
+    public static final int TEXT_CURSOR_SPEED_SLOW      = 2501543;
+    public static final int TEXT_CURSOR_SPEED_NORMAL    = 2501544;
+    public static final int TEXT_CURSOR_SPEED_FAST      = 2501545;
+    public static final int TEXT_CURSOR_SPEED_HINT      = 2501546;
+    private static final int TEXT_LAST                  = TEXT_CURSOR_SPEED_HINT;
 
     private static final String[] FALLBACK_TEXTS = new String[]{
         "CarPlay settings",
@@ -262,7 +280,13 @@ public final class CarPlaySettingsUi {
         "Cluster & Navigation",
         "Controls",
         "Car Wi-Fi Internet",
-        "Advertise car SIM internet over CarPlay Wi-Fi (off = use iPhone cellular)"
+        "Advertise car SIM internet over CarPlay Wi-Fi (off = use iPhone cellular)",
+        "Cursor Speed",
+        "Very Slow",
+        "Slow",
+        "Normal",
+        "Fast",
+        "Adjust how fast the touchpad cursor moves across the screen"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -282,6 +306,7 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel consoleKeysModel;
     private static volatile ChoiceModel touchpadModeModel;
     private static volatile ChoiceModel wifiInternetModel;
+    private static volatile ChoiceModel cursorSpeedModel;
 
     private static volatile MenuItemController spatialMenuItem;
     private static volatile MenuItemController upmixMenuItem;
@@ -289,6 +314,7 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController altUrlMenuItem;
     private static volatile MenuItemController rgiFarMenuItem;
     private static volatile MenuItemController wifiInternetMenuItem;
+    private static volatile MenuItemController cursorSpeedMenuItem;
 
     private static volatile int pendingSpatial         = SPATIAL_DEFAULT;
     private static volatile int pendingUpmixChoice     = CHOICE_NORMAL;
@@ -302,6 +328,7 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingConsoleKeys     = CONSOLE_KEYS_DEFAULT;
     private static volatile int pendingTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
     private static volatile int pendingWifiInternet    = WIFI_INTERNET_DEFAULT;
+    private static volatile int pendingCursorSpeed     = CURSOR_SPEED_DEFAULT;
 
     private static volatile int currentSpatial         = SPATIAL_DEFAULT;
     private static volatile int currentLevel           = LEVEL_NORMAL;
@@ -315,6 +342,7 @@ public final class CarPlaySettingsUi {
     private static volatile int currentConsoleKeys     = CONSOLE_KEYS_DEFAULT;
     private static volatile int currentTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
     private static volatile int currentWifiInternet    = WIFI_INTERNET_DEFAULT;
+    private static volatile int currentCursorSpeed     = CURSOR_SPEED_DEFAULT;
 
     private CarPlaySettingsUi() {}
 
@@ -426,6 +454,18 @@ public final class CarPlaySettingsUi {
         return currentTouchpadMode == TOUCHPAD_MODE_CURSOR;
     }
 
+    /** Selected cursor speed index (0=Very Slow, 1=Slow, 2=Normal, 3=Fast). */
+    public static int getCursorSpeed() {
+        return currentCursorSpeed;
+    }
+
+    /** Linear 1:1 cursor gain for the active Cursor Speed preset. */
+    public static double cursorGain() {
+        int idx = currentCursorSpeed;
+        if (idx < 0 || idx >= CURSOR_SPEED_GAINS.length) idx = CURSOR_SPEED_DEFAULT;
+        return CURSOR_SPEED_GAINS[idx];
+    }
+
     /** Send active AltScreen enable, URL policy, and card placement to the C hook. */
     public static boolean sendAltConfigToHook() {
         byte[] payload = new byte[]{
@@ -454,6 +494,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_CONSOLE_KEYS);
                 FlushValuesDict.register(NAMESPACE, KEY_TOUCHPAD_MODE);
                 FlushValuesDict.register(NAMESPACE, KEY_WIFI_INTERNET);
+                FlushValuesDict.register(NAMESPACE, KEY_CURSOR_SPEED);
             } catch (Throwable t) {
                 Log.w(TAG, "flush key not registered: " + t);
             }
@@ -481,6 +522,8 @@ public final class CarPlaySettingsUi {
             currentConsoleKeys = readBounded(KEY_CONSOLE_KEYS, CONSOLE_KEYS_DEFAULT, 0, 1);
             currentTouchpadMode = readBounded(KEY_TOUCHPAD_MODE, TOUCHPAD_MODE_DEFAULT, 0, 1);
             currentWifiInternet = readBounded(KEY_WIFI_INTERNET, WIFI_INTERNET_DEFAULT, 0, 1);
+            currentCursorSpeed = readBounded(KEY_CURSOR_SPEED, CURSOR_SPEED_DEFAULT,
+                CURSOR_SPEED_VERY_SLOW, CURSOR_SPEED_FAST);
             writeSettingsFile();
             show(currentSpatial, levelToChoice(currentLevel));
             showAltScreen(currentAltScreen);
@@ -493,11 +536,13 @@ public final class CarPlaySettingsUi {
             showConsoleKeys(currentConsoleKeys);
             showTouchpadMode(currentTouchpadMode);
             showWifiInternet(currentWifiInternet);
+            showCursorSpeed(currentCursorSpeed);
             try {
                 if (currentConsoleKeys == CONSOLE_KEYS_ON && CarPlayApp.isActive()) ConsoleKeyCarPlay.install(fw);
                 else ConsoleKeyCarPlay.uninstall(fw);
             } catch (Throwable t) { Log.w(TAG, "console keys boot sync: " + t); }
             CursorPad.touchpadModeChanged();
+            CursorPad.cursorSpeedChanged();
             syncMenuEnabledStates();
             sendAltConfigToHook();
             Log.i(TAG, "boot level=" + currentLevel + " (choice=" + levelToChoice(currentLevel)
@@ -505,7 +550,8 @@ public final class CarPlaySettingsUi {
                 + ", alt_url=" + currentAltUrl + ", alt_layout=" + currentAltLayout
                 + ", rgi=" + currentRgiEnabled + ", rgi_far=" + currentRgiFar
                 + ", console_keys=" + currentConsoleKeys
-                + ", touchpad_mode=" + (currentTouchpadMode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad"));
+                + ", touchpad_mode=" + (currentTouchpadMode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad")
+                + ", cursor_speed=" + currentCursorSpeed);
         } catch (Throwable t) {
             Log.w(TAG, "boot failed: " + t);
         }
@@ -627,6 +673,16 @@ public final class CarPlaySettingsUi {
         Log.i(TAG, "selected touchpad_mode " + (mode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad"));
     }
 
+    /** The user picked Cursor Speed (0=Very Slow, 1=Slow, 2=Normal, 3=Fast). Applies live. */
+    public static void selectCursorSpeed(int speed) {
+        if (speed < CURSOR_SPEED_VERY_SLOW || speed > CURSOR_SPEED_FAST) return;
+        currentCursorSpeed = speed;
+        storeKey(KEY_CURSOR_SPEED, speed);
+        try { CursorPad.cursorSpeedChanged(); }
+        catch (Throwable t) { Log.w(TAG, "cursor speed sync: " + t); }
+        Log.i(TAG, "selected cursor_speed " + speed + " (gain=" + cursorGain() + ")");
+    }
+
     /** The user toggled the console hard-key -> CarPlay mapping (0=Off, 1=On). */
     public static void selectConsoleKeys(int enable) {
         if (enable != CONSOLE_KEYS_OFF && enable != CONSOLE_KEYS_ON) return;
@@ -652,6 +708,8 @@ public final class CarPlaySettingsUi {
             if (urlItem != null) urlItem.setEnabled(clusterOn && rgiOn);
             MenuItemController farItem = rgiFarMenuItem;
             if (farItem != null) farItem.setEnabled(rgiOn);
+            MenuItemController speedItem = cursorSpeedMenuItem;
+            if (speedItem != null) speedItem.setEnabled(currentTouchpadMode == TOUCHPAD_MODE_CURSOR);
         } catch (Throwable t) { /* ignore */ }
     }
 
@@ -911,16 +969,25 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
+    public static void showCursorSpeed(int speed) {
+        try {
+            int v = (speed >= CURSOR_SPEED_VERY_SLOW && speed <= CURSOR_SPEED_FAST) ? speed : CURSOR_SPEED_DEFAULT;
+            pendingCursorSpeed = v;
+            ChoiceModel m = cursorSpeedModel;
+            if (m != null) m.setValue(v);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
     static final class Bank extends ConnectivityModelBank {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
             MODEL_ALT_LAYOUT, MODEL_RGI_ENABLED, MODEL_RGI_FAR,
             MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY, MODEL_CONSOLE_KEYS,
-            MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET
+            MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET, MODEL_CURSOR_SPEED
         };
 
         Bank() {
-            int need = INDEX_WIFI_INTERNET + 1;
+            int need = INDEX_CURSOR_SPEED + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1139,6 +1206,24 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingWifiInternet);
                 this.models[i] = m;
                 wifiInternetModel = m;
+                return;
+            }
+            if (i == INDEX_CURSOR_SPEED) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_CURSOR_SPEED);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = (value >= CURSOR_SPEED_VERY_SLOW && value <= CURSOR_SPEED_FAST)
+                                ? value : CURSOR_SPEED_DEFAULT;
+                            m.setValue(v);
+                            selectCursorSpeed(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(pendingCursorSpeed);
+                this.models[i] = m;
+                cursorSpeedModel = m;
                 return;
             }
             super.createModel(i);
@@ -1455,6 +1540,15 @@ public final class CarPlaySettingsUi {
                 TEXT_TOUCHPAD_MODE_HINT, INTERNAL_ID_TOUCHPAD_MODE);
             registerScreenView(screen, MODEL_TOUCHPAD_MODE, touchpadModeItem);
             menu.addWithPosition(touchpadModeItem, pos++);
+
+            MenuItemController cursorSpeedItem = createComboItem(terminal, MODEL_CURSOR_SPEED,
+                TEXT_CURSOR_SPEED, new int[]{
+                    TEXT_CURSOR_SPEED_VERY_SLOW, TEXT_CURSOR_SPEED_SLOW,
+                    TEXT_CURSOR_SPEED_NORMAL, TEXT_CURSOR_SPEED_FAST
+                }, TEXT_CURSOR_SPEED_HINT, INTERNAL_ID_CURSOR_SPEED);
+            registerScreenView(screen, MODEL_CURSOR_SPEED, cursorSpeedItem);
+            menu.addWithPosition(cursorSpeedItem, pos++);
+            cursorSpeedMenuItem = cursorSpeedItem;
 
             MenuItemController consoleKeysItem = createCheckboxItem(terminal, MODEL_CONSOLE_KEYS,
                 TEXT_CONSOLE_KEYS, TEXT_CONSOLE_KEYS_HINT, INTERNAL_ID_CONSOLE_KEYS);

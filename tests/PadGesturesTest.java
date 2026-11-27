@@ -131,6 +131,26 @@ public final class PadGesturesTest implements PadGestures.Output {
         rimT.sample(1, 600, 512, 0, 4000); /* moving parked finger immediately re-wakes! */
         check(rimT.pad.touching(), "softTimeout must not leave pad blocked");
 
+        /* 3c. Selectable linear gain (Very Slow 0.36 vs Normal 0.72 vs Fast 0.96) + recenter(). */
+        PadGesturesTest gainT = new PadGesturesTest();
+        gainT.pad.setGain(0.36);
+        check(Math.abs(gainT.pad.gain() - 0.36) < 1e-6, "setGain(0.36) mismatch");
+        gainT.sample(1, 200, 200, 0, 0);
+        gainT.sample(1, 215, 200, 0, 20); /* exit deadzone */
+        gainT.sample(1, 415, 200, 0, 120); /* +200 u * 0.36 = +72 px */
+        int vsTravel = gainT.pad.rawX() - 512;
+        check(vsTravel >= 70 && vsTravel <= 74, "Very Slow gain travel out of range: " + vsTravel);
+        gainT.sample(0, 415, 200, 0, 140);
+        gainT.pad.recenter();
+        check(gainT.pad.x() == 512 && gainT.pad.y() == 240,
+            "recenter did not reset to (512,240): " + gainT.pad.x() + "," + gainT.pad.y());
+        gainT.pad.setGain(0.96);
+        gainT.sample(1, 200, 200, 0, 200);
+        gainT.sample(1, 215, 200, 0, 220); /* exit deadzone */
+        gainT.sample(1, 415, 200, 0, 320); /* +200 u * 0.96 = +192 px */
+        int fastGainTravel = gainT.pad.rawX() - 512;
+        check(fastGainTravel >= 190 && fastGainTravel <= 194, "Fast gain travel out of range: " + fastGainTravel);
+
         /* 4. 2-finger Swipe/Scroll: 32 ms settle, anchored directly at fixed cursor (x, y), separate X/Y gains! */
         int curX4 = pad.x(), curY4 = pad.y();
         sample(2, 300, 300, 70, 700);
