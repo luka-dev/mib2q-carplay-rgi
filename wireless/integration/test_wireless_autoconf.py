@@ -142,10 +142,17 @@ def main() -> None:
         original = out_env.read_bytes()
         bt_path.unlink()
         assert subprocess.run(cmd, env=env, capture_output=True).returncode == 75
-        for bad_address in ("D8:54:3A", "2C:DC:AD:56:64:3E\n", "00:00:00:00:00:00\n"):
+        for bad_address in ("D8:54:3A", "00:00:00:00:00:00\n", "FF:FF:FF:FF:FF:FF\n"):
             bt_path.write_text(bad_address)
             assert subprocess.run(cmd, env=env, capture_output=True).returncode == 75
             assert out_env.read_bytes() == original
+        # Combo Wi-Fi/BT chips (Marvell SD8787) legitimately share the uap0 MAC as BD_ADDR.
+        bt_path.write_text("2C:DC:AD:56:64:3E\n")
+        subprocess.run(cmd, env=env, capture_output=True, check=True)
+        assert read_sh_vars(out_env, ["MHI2Q_CP_BT_MAC", "MHI2Q_CP_DEVICE_ID"]) == {
+            "MHI2Q_CP_BT_MAC": "2C:DC:AD:56:64:3E",
+            "MHI2Q_CP_DEVICE_ID": "2C:DC:AD:56:64:3E",
+        }
         bt_path.write_text("D8:54:3A:01:02:03\n")
         subprocess.run(cmd, env=env, capture_output=True, check=True)
         assert read_sh_vars(out_env, ["MHI2Q_CP_BT_MAC", "MHI2Q_CP_DEVICE_ID"]) == {

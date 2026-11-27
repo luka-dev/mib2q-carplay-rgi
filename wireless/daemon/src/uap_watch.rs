@@ -118,7 +118,9 @@ pub fn verify_wireless_ap(config: &crate::control::Config) -> std::io::Result<()
     let bt = std::fs::read_to_string("/tmp/mhi2q_carplay_bdaddr")?;
     let bt = crate::wifi_ie::parse_mac(bt.trim_end()).map_err(Error::other)?;
     let device_id = crate::wifi_ie::parse_mac(&config.device_id).map_err(Error::other)?;
-    if bt != config.bt_mac || bt == device_id || bt == [0; 6] || bt == [0xff; 6] {
+    // Marvell SD8787 combo Wi-Fi/BT shares the same MAC for uap0 and HCI Read_BD_ADDR
+    // (verified live on MU1316: 2C:DC:AD:56:64:3E), so bt == device_id is valid.
+    if bt != config.bt_mac || bt == [0; 6] || bt == [0xff; 6] {
         return Err(Error::new(ErrorKind::InvalidData, "Bluetooth identity differs from the controller; waiting for autoconf refresh"));
     }
     let expected_ip = config.ip_address.parse::<std::net::Ipv4Addr>().map_err(Error::other)?.octets();

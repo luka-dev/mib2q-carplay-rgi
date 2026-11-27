@@ -810,7 +810,10 @@ int main(int argc, char **argv)
     }
 
     char bt_mac[18];
-    if (read_bt_address(bt_path, bt_mac) != 0 || strcmp(bt_mac, device_id) == 0) {
+    /* Marvell SD8787 combo Wi-Fi/BT legitimately assigns the same MAC to uap0
+     * and the Bluetooth controller (observed live on MU1316: 2C:DC:AD:56:64:3E),
+     * so bt_mac == device_id is valid as long as it comes from btstack's export. */
+    if (read_bt_address(bt_path, bt_mac) != 0) {
         memset(passphrase, 0, sizeof(passphrase));
         fprintf(stderr, "wireless_autoconf: waiting for the controller Bluetooth address\n");
         return 75;
