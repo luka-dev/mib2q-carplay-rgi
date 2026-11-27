@@ -622,7 +622,9 @@ static uint8_t bridge_wired_drain(void)
     int lock_fd;
     int held;
     if (!lock_path || !*lock_path)
-        lock_path = "/mnt/persist/.mhi2q_dio_wired_priority.lock";
+        lock_path = (access("/ramdisk/var/run", W_OK) == 0)
+            ? "/ramdisk/var/run/.mhi2q_dio_wired_priority.lock"
+            : "/mnt/persist/.mhi2q_dio_wired_priority.lock";
     lock_fd = open(lock_path, O_RDWR);
     if (lock_fd < 0)
         return MHI2Q_RBR_NOT_READY;

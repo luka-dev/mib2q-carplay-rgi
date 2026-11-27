@@ -66,7 +66,7 @@ carplay_build_hook() {
   [[ "$LOG_RGD_PACKET_RAW" == "1" && "$TRACE_ONLY" == "1" ]] && { echo "LOG_RGD_PACKET_RAW=1 needs the normal log, not a trace build"; return 1; }
 
   local CFLAGS_EXTRA="-D__QNX__ -mfpu=neon -mfloat-abi=softfp"
-  CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_WIRELESS=$HOOK_WIRELESS -DMHI2Q_TOUCH_CURSOR=1 -I/src/toolchain/qnx65-abi/include"
+  CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_WIRELESS=$HOOK_WIRELESS -DHOOK_TOUCH_CURSOR=1 -I/src/toolchain/qnx65-abi/include"
   local CURSOR_SRC="touch_cursor/pinch.c touch_cursor/cursor_overlay.c"
   [ "$HTTP210_LAB" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_HTTP210_LAB=1"
   [ "$WIRELESS_ALT_QEMU" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_WIRELESS_ALT_QEMU=1"

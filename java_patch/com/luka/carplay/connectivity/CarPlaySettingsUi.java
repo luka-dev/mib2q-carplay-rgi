@@ -497,9 +497,7 @@ public final class CarPlaySettingsUi {
                 if (currentConsoleKeys == CONSOLE_KEYS_ON && CarPlayApp.isActive()) ConsoleKeyCarPlay.install(fw);
                 else ConsoleKeyCarPlay.uninstall(fw);
             } catch (Throwable t) { Log.w(TAG, "console keys boot sync: " + t); }
-            if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
-                CursorPad.touchpadModeChanged();
-            }
+            CursorPad.touchpadModeChanged();
             syncMenuEnabledStates();
             sendAltConfigToHook();
             Log.i(TAG, "boot level=" + currentLevel + " (choice=" + levelToChoice(currentLevel)
@@ -1452,13 +1450,11 @@ public final class CarPlaySettingsUi {
             menu.addWithPosition(createSectionHeaderItem(terminal, TEXT_SECTION_CONTROLS,
                 INTERNAL_ID_SEC_CONTROLS, true), pos++);
 
-            if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
-                MenuItemController touchpadModeItem = createComboItem(terminal, MODEL_TOUCHPAD_MODE,
-                    TEXT_TOUCHPAD_MODE, new int[]{TEXT_TOUCHPAD_MODE_CURSOR, TEXT_TOUCHPAD_MODE_DPAD},
-                    TEXT_TOUCHPAD_MODE_HINT, INTERNAL_ID_TOUCHPAD_MODE);
-                registerScreenView(screen, MODEL_TOUCHPAD_MODE, touchpadModeItem);
-                menu.addWithPosition(touchpadModeItem, pos++);
-            }
+            MenuItemController touchpadModeItem = createComboItem(terminal, MODEL_TOUCHPAD_MODE,
+                TEXT_TOUCHPAD_MODE, new int[]{TEXT_TOUCHPAD_MODE_CURSOR, TEXT_TOUCHPAD_MODE_DPAD},
+                TEXT_TOUCHPAD_MODE_HINT, INTERNAL_ID_TOUCHPAD_MODE);
+            registerScreenView(screen, MODEL_TOUCHPAD_MODE, touchpadModeItem);
+            menu.addWithPosition(touchpadModeItem, pos++);
 
             MenuItemController consoleKeysItem = createCheckboxItem(terminal, MODEL_CONSOLE_KEYS,
                 TEXT_CONSOLE_KEYS, TEXT_CONSOLE_KEYS_HINT, INTERNAL_ID_CONSOLE_KEYS);

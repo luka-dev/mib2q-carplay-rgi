@@ -14,7 +14,7 @@
  */
 
 #include "hook_framework.h"
-#ifdef MHI2Q_TOUCH_CURSOR
+#ifdef HOOK_TOUCH_CURSOR
 #include "../touch_cursor/pinch.h"
 #endif
 #include "state_trace.h"
@@ -108,7 +108,7 @@ HOOK_EXPORT void *AirPlayCopyServerInfo(void *session, void *qualifier, void *ma
     if (!real) real = (fn_copyinfo_t)dlsym(RTLD_NEXT, "AirPlayCopyServerInfo");
     if (!real) { LOG_ERROR(LOG_MODULE, "AirPlayCopyServerInfo real==NULL"); return 0; }
 
-#ifdef MHI2Q_TOUCH_CURSOR
+#ifdef HOOK_TOUCH_CURSOR
     cursor_pinch_prepare(session);
 #endif
     info = real(session, qualifier, macAddr, outErr);

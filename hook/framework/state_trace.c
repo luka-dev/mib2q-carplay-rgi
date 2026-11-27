@@ -5,7 +5,7 @@
 
 #include "iap2_protocol.h"
 #include "logging.h"
-#ifdef MHI2Q_TOUCH_CURSOR
+#ifdef HOOK_TOUCH_CURSOR
 #include "../touch_cursor/pinch.h"
 #endif
 
@@ -413,7 +413,7 @@ HOOK_EXPORT int HIDDevicePostReport(void *hid_device, const void *report, size_t
         return -1;
     }
 
-#ifdef MHI2Q_TOUCH_CURSOR
+#ifdef HOOK_TOUCH_CURSOR
     result = cursor_pinch_intercept_post(hid_device, report, report_len, real);
 #else
     result = real(hid_device, report, report_len);

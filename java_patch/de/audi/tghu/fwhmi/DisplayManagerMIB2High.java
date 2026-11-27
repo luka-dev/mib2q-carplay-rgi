@@ -175,8 +175,7 @@ public class DisplayManagerMIB2High extends DisplayManager implements IDisplayLi
          * (volume, climate, OPS, UserHint). The touch-cursor build adds a separate context
          * dc[83] = {16, 97, 59} switched in ONLY while the cursor is actively visible. */
         this.dc[CTX_MAIN_CARPLAY] = new DisplayContext(CTX_MAIN_CARPLAY, new int[]{16, 59});
-        if (com.luka.carplay.core.CarPlayApp.TOUCH_CURSOR_ENABLED
-                && this.framework.getKombiType() != KOMBI_TYPE_G24) {
+        if (this.framework.getKombiType() != KOMBI_TYPE_G24) {
             this.dc[CTX_MAIN_CARPLAY_CURSOR] = new DisplayContext(CTX_MAIN_CARPLAY_CURSOR,
                 new int[]{16, DISPLAYABLE_CARPLAY_CURSOR, 59});
         }

@@ -10,7 +10,7 @@
  * code that implements it. */
 
 #include "framework/hook_framework.h"
-#ifdef MHI2Q_TOUCH_CURSOR
+#ifdef HOOK_TOUCH_CURSOR
 #include "touch_cursor/pinch.h"
 #include "touch_cursor/cursor_overlay.h"
 #endif
@@ -43,7 +43,7 @@ const hook_module_def_t* const hook_module_table[] = {
     &altscreen_module_def,
     &tel_module_def,
     &vehicle_module_def,
-#ifdef MHI2Q_TOUCH_CURSOR
+#ifdef HOOK_TOUCH_CURSOR
     &cursor_pinch_module,
     &cursor_overlay_module,
 #endif

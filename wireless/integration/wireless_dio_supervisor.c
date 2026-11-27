@@ -161,7 +161,9 @@ static int owner_lock_held_by(pid_t owner)
     int fd;
     int held;
     if (!path || !*path)
-        path = "/mnt/persist/.mhi2q_dio_owner.lock";
+        path = (access("/ramdisk/var/run", W_OK) == 0)
+            ? "/ramdisk/var/run/.mhi2q_dio_owner.lock"
+            : "/mnt/persist/.mhi2q_dio_owner.lock";
     fd = open(path, O_RDWR);
     if (fd < 0)
         return 0;

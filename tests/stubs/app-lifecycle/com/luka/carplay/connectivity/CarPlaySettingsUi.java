@@ -6,4 +6,5 @@ import de.audi.atip.base.IFrameworkAccess;
 public final class CarPlaySettingsUi {
     private CarPlaySettingsUi() {}
     public static void boot(IFrameworkAccess framework) {}
+    public static boolean isConsoleKeysEnabled() { return false; }
 }

@@ -87,7 +87,7 @@ def main():
     paths = []
     for item in args.paths or ['README.md', 'docs']:
         p = ROOT / item
-        paths.extend(sorted(p.rglob('*.md')) if p.is_dir() else [p])
+        paths.extend(sorted(f for f in p.rglob('*.md') if not f.name.startswith('._')) if p.is_dir() else [p])
     errors = check(paths)
     for error in errors: print(error, file=sys.stderr)
     print(f'Checked {len(paths)} Markdown files; {len(errors)} broken local links/anchors.')

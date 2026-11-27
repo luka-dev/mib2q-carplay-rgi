@@ -33,9 +33,6 @@ public final class CarPlayApp {
     private static final String TAG = "App";
     public static final String BUILD_ID = "@BUILD_ID@";
 
-    // Touchpad cursor + pinch support is always enabled in all builds.
-    public static final boolean TOUCH_CURSOR_ENABLED = true;
-
     private static final VehicleDataModule vehicleData = new VehicleDataModule();
     /* Modules, in start order. */
     private static final Module[] MODULES = new Module[] {
@@ -129,7 +126,7 @@ public final class CarPlayApp {
         synchronized (lock) {
             ensureLifecycleWorkerLocked();
             if (!active && desiredContext == null) return lifecycleGeneration;
-            if (TOUCH_CURSOR_ENABLED) CursorPad.disconnect();
+            CursorPad.disconnect();
             active = false;                          /* release stock HMI immediately */
             desiredContext = null;
             serviceChangeGeneration++;

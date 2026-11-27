@@ -48,7 +48,10 @@ static void string_set(void *s, const char *v) {
 }
 static int receiver_available(void) {
     const char *path=getenv("MHI2Q_DIO_OWNER_LOCK");
-    if (!path || !*path) path="/mnt/persist/.mhi2q_dio_owner.lock";
+    if (!path || !*path)
+        path=(access("/ramdisk/var/run", W_OK)==0)
+            ? "/ramdisk/var/run/.mhi2q_dio_owner.lock"
+            : "/mnt/persist/.mhi2q_dio_owner.lock";
     int fd=open(path,O_RDWR);
     if (fd<0) return errno==ENOENT;
     struct flock held; memset(&held,0,sizeof(held));

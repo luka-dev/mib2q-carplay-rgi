@@ -182,7 +182,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
          * long-lived singleton, so leaving it set would let post-session touchpad gestures
          * inject into the torn-down DSI proxy (stale-DSI injection) and accumulate across
          * connect cycles. */
-        if (CarPlayApp.TOUCH_CURSOR_ENABLED) CursorPad.ending(this.dsiCarplaySafe);
+        CursorPad.ending(this.dsiCarplaySafe);
         TouchpadController.getInstance().setTouchSink(null);
         try { ConsoleKeyCarPlay.uninstall(this.fw); } catch (Throwable t) { }
         ConsoleKeyCarPlay.setUiRequester(null);
@@ -218,7 +218,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
     }
 
     protected void removeDSIService() {
-        if (CarPlayApp.TOUCH_CURSOR_ENABLED) CursorPad.stop(this.dsiCarplaySafe);
+        CursorPad.stop(this.dsiCarplaySafe);
         this.dsiCarplayProxy.removeDSIService();
     }
 
@@ -304,7 +304,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 .getRequestedNightMode();
             serviceconfiguration.physicalDisplayHeight = this.this$0.configuration.getCarPlayPhysicalDisplayHeight();
             serviceconfiguration.physicalDisplayWidth = this.this$0.configuration.getCarPlayPhysicalDisplayWidth();
-            if (CarPlayApp.TOUCH_CURSOR_ENABLED && CursorPad.start(this.this$0.fw, this.this$0.configuration,
+            if (CursorPad.start(this.this$0.fw, this.this$0.configuration,
                     this.this$0.dsiCarplaySafe)) b0 |= 4;
             try {
                 if (CarPlaySettingsUi.isConsoleKeysEnabled()) ConsoleKeyCarPlay.install(this.this$0.fw);
@@ -332,7 +332,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         public void stopService() {
-            if (CarPlayApp.TOUCH_CURSOR_ENABLED) CursorPad.ending(this.this$0.dsiCarplaySafe);
+            CursorPad.ending(this.this$0.dsiCarplaySafe);
             this.this$0.logger.log(1000000, "[%1.stopService]", LOGCLASS);
             this.this$0.dsiCarPlayListener.resetPlaybackState();
         }
@@ -1193,17 +1193,15 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
              * at the cursor position instead of firing stock knob focus-select.
              * When cursor is hidden, DDS_SELECT falls through to stock CarPlay select.
              * Any other hard key immediately hides the cursor. */
-            if (CarPlayApp.TOUCH_CURSOR_ENABLED) {
-                if (Key.DDS_SELECT.is(key)) {
-                    boolean pressed = keystate.is(KeyState.PRESSED);
-                    boolean released = keystate.is(KeyState.RELEASED);
-                    if ((pressed || released)
-                            && CursorPad.knobKey(this.this$0.dsiCarplaySafe, pressed)) {
-                        return;
-                    }
-                } else {
-                    CursorPad.stockInput(this.this$0.dsiCarplaySafe);
+            if (Key.DDS_SELECT.is(key)) {
+                boolean pressed = keystate.is(KeyState.PRESSED);
+                boolean released = keystate.is(KeyState.RELEASED);
+                if ((pressed || released)
+                        && CursorPad.knobKey(this.this$0.dsiCarplaySafe, pressed)) {
+                    return;
                 }
+            } else {
+                CursorPad.stockInput(this.this$0.dsiCarplaySafe);
             }
             if (TerminalModeUtils.isJoystickMiddleposition(key)) {
                 if (null != this.this$0.lastJoystickkey) {
@@ -1336,7 +1334,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     1, screenActive, (TouchEvent[])screen.toArray(new TouchEvent[screen.size()]));
             }
             if (padCount > 0 && padActive == 1) {
-                if (CarPlayApp.TOUCH_CURSOR_ENABLED && CarPlaySettingsUi.isTouchpadCursorMode()) {
+                if (CarPlaySettingsUi.isTouchpadCursorMode()) {
                     c.onTouchEnd();
                 } else {
                     c.onOneFinger(atouchevent[padFirstActive].getCurrentX(),
@@ -1359,7 +1357,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             /* updateRotary = the CENTRAL console MMI knob → must drive the CarPlay Main UI
              * (next/prev). Cluster altScreen zoom comes from the steering-wheel MapScale BAP
              * callback and is sent as changeMapZoomLevel; it must never use this seam. */
-            if (CarPlayApp.TOUCH_CURSOR_ENABLED && i != 0) CursorPad.stockInput(this.this$0.dsiCarplaySafe);
+            if (i != 0) CursorPad.stockInput(this.this$0.dsiCarplaySafe);
             this.this$0.dsiCarplaySafe.postRotaryEvent(i);
         }
 
