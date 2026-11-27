@@ -11,18 +11,22 @@ import org.dsi.ifc.smartphoneintegration.Device;
 /** Presentation and initial checkbox defaults only. SI owns identities,
  * availability, connection methods and every connect/disconnect operation. */
 public final class TransportDevicePolicy {
-    private static final int CARPLAY = 2;
+    /** Matches stock DeviceManager.getSmartphoneTypes: CARPLAY (2) | CARPLAYVERIFIED (4). */
+    private static final int CARPLAY_MASK = 6;
     private static final int USB = 1;
     private static final int WLAN = 2;
     private static final int REMEMBER_CHOICE = 3200034;
+    private static final String WIRELESS_ADDR_PREFIX = "bt:";
     private static final Hashtable transports = new Hashtable();
 
     private TransportDevicePolicy() { }
 
-    /** Never mutate the DSI object shared with other native/HMI listeners. */
+    /** Never mutate the DSI object shared with other native/HMI listeners.
+     * Tracks USB vs WLAN transport per deviceAddress while preserving clean device names
+     * (Connection Manager renders native Wi-Fi / USB icons via SmartphoneTransportIcons). */
     public static synchronized Device presentation(Device source) {
         if (source == null) return null;
-        boolean carplay = (source.connectionMethod & CARPLAY) != 0;
+        boolean carplay = (source.connectionMethod & CARPLAY_MASK) != 0;
         if (source.deviceAddress != null && source.deviceAddress.length() > 0) {
             if (carplay && (source.connectionType == USB || source.connectionType == WLAN)) {
                 if (transports.size() < 100 || transports.containsKey(source.deviceAddress)) {
@@ -32,22 +36,36 @@ public final class TransportDevicePolicy {
                 transports.remove(source.deviceAddress);
             }
         }
-        String name = source.deviceName;
-        // Stock TMDeviceControl recognizes this exact USB enumeration placeholder
-        // and keeps the previously learned real name. Preserve that comparison.
-        if (carplay && name != null && name.length() > 0 && !"Apple Inc.-iPhone".equals(name)) {
-            String prefix = source.connectionType == USB ? "Wired - "
-                : source.connectionType == WLAN ? "Wireless - " : null;
-            if (prefix != null && !name.startsWith(prefix)) name = prefix + name;
-        }
-        return new Device(source.deviceID, name, source.connectionType,
+        return new Device(source.deviceID, source.deviceName, source.connectionType,
                           source.deviceAddress, source.connectionMethod);
+    }
+
+    /** True if the device address belongs to Wireless CarPlay (recorded WLAN or bt: prefix). */
+    public static synchronized boolean isWirelessAddress(String address) {
+        if (address == null || address.length() == 0) return false;
+        Integer transport = (Integer) transports.get(address);
+        if (transport != null) return transport.intValue() == WLAN;
+        return address.startsWith(WIRELESS_ADDR_PREFIX);
+    }
+
+    /** Parse a CoMaRow COLUMN_KEY ("TMDeviceID [address=..., smartphoneType=...]") or raw address. */
+    public static boolean isWirelessDeviceKey(String key) {
+        if (key == null || key.length() == 0) return false;
+        String marker = "address=";
+        int start = key.indexOf(marker);
+        if (start >= 0) {
+            start += marker.length();
+            int end = key.indexOf(',', start);
+            if (end < 0) end = key.indexOf(']', start);
+            String addr = end > start ? key.substring(start, end) : key.substring(start);
+            return isWirelessAddress(addr);
+        }
+        return isWirelessAddress(key);
     }
 
     private static synchronized boolean wireless(TMDevice device) {
         if (device == null || !device.isCarplayDevice()) return false;
-        Integer transport = (Integer)transports.get(device.getUniqueID().address);
-        return transport != null && transport.intValue() == WLAN;
+        return isWirelessAddress(device.getUniqueID().address);
     }
 
     /** Called before the initial popup becomes visible, never on Yes/No.

@@ -1288,6 +1288,9 @@ public final class CarPlaySettingsUi {
             if (id == SCREEN_ABOUT_CARPLAY) {
                 try { buildCarPlaySettingsScreen(s, terminal); }
                 catch (Throwable t) { Log.w(TAG, "settings screen construction failed: " + t); }
+            } else if (id == SmartphoneTransportIcons.SCREEN_CM_MAIN) {
+                try { SmartphoneTransportIcons.install(s); }
+                catch (Throwable t) { Log.w(TAG, "cMMAIN transport icons failed: " + t); }
             }
             return s;
         }

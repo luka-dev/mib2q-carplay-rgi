@@ -1,10 +1,19 @@
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
+import com.luka.carplay.connectivity.SmartphoneTransportIcons;
 import com.luka.carplay.core.TransportDevicePolicy;
 import de.audi.app.terminalmode.*;
 import de.audi.app.terminalmode.device.*;
 import de.audi.app.terminalmode.dsi.smartphoneintegration.ISmartphoneIntegrationDSIController;
 import de.audi.app.terminalmode.hmi.NewDeviceHMIHandler;
+import de.audi.atip.hmi.model.*;
 import de.audi.atip.hmi.modelaccess.*;
+import de.esolutions.hmi.widgets.audi.base.AbstractScreenWidget;
+import de.esolutions.hmi.widgets.audi.base.AbstractWidget;
+import de.esolutions.hmi.widgets.audi.base.widgets.AbstractWidgetController;
+import de.esolutions.hmi.widgets.audi.evo.widgets.IconController;
+import de.esolutions.hmi.widgets.audi.evo.widgets.menu.list.IListWidgetDataAccess;
+import de.esolutions.hmi.widgets.audi.evo.widgets.menu.list.ListController;
+import de.esolutions.hmi.widgets.audi.evo.widgets.menu.list.ListItemFactory;
 import de.audi.atip.log.LogChannel;
 import de.audi.atip.utils.dispatching.IDispatcher;
 import de.audi.atip.utils.generics.*;
@@ -130,14 +139,26 @@ public final class TransportDevicePolicyTest {
         PhysicalDevice physical=new PhysicalDevice(raw,dsi);
         check(raw.deviceName.equals("iPhone Луки"),"mutated shared DSI object");
         Device display=physical.getDevice();
-        check(display.deviceName.equals("Wireless - iPhone Луки"),"missing wireless label");
+        check(display.deviceName.equals("iPhone Луки"),"unexpected name prefix");
         check(display.deviceID==101 && display.deviceAddress.equals("wireless-hash") && display.connectionType==2,"changed identity/transport");
-        Device wired=new PhysicalDevice(new Device(42,"iPhone Луки",1,"usb-hash",2),null).getDevice();
-        check(wired.deviceName.equals("Wired - iPhone Луки"),"missing wired label");
+        check(TransportDevicePolicy.isWirelessAddress("wireless-hash"),"missed WLAN tracking for CARPLAY");
+        Device verified=new PhysicalDevice(new Device(102,"LuKa's iPhone",2,"verified-wlan",4),null).getDevice();
+        check(verified.deviceName.equals("LuKa's iPhone"),"unexpected name mutation for CARPLAYVERIFIED");
+        check(TransportDevicePolicy.isWirelessAddress("verified-wlan"),"missed WLAN tracking for CARPLAYVERIFIED (method=4)");
+        Device wired=new PhysicalDevice(new Device(42,"iPhone Луки",1,"usb-hash",4),null).getDevice();
+        check(wired.deviceName.equals("iPhone Луки"),"unexpected wired name mutation");
+        check(!TransportDevicePolicy.isWirelessAddress("usb-hash"),"misclassified USB device as wireless");
         check(!phone(wired.deviceAddress).getUniqueID().equals(phone(display.deviceAddress).getUniqueID()),"transports merged");
-        check(TransportDevicePolicy.presentation(display).deviceName.equals(display.deviceName),"duplicated prefix");
         check(TransportDevicePolicy.presentation(new Device(42,"Apple Inc.-iPhone",1,"usb-hash",2)).deviceName.equals("Apple Inc.-iPhone"),"broke native placeholder retention");
         check(TransportDevicePolicy.presentation(new Device(1,"Other",1,"other",1)).deviceName.equals("Other"),"renamed non-CarPlay device");
+
+        // Native Connection Manager icon resolution (including offline persisted bt: keys)
+        check(SmartphoneTransportIcons.BITMAP_WIFI == 312 && SmartphoneTransportIcons.BITMAP_USB == 936, "wrong OEM icon bitmap IDs");
+        check(SmartphoneTransportIcons.resolveIconIndex("TMDeviceID [address=bt:54:D4:A9:52:E2:F8, smartphoneType=CARPLAY]") == SmartphoneTransportIcons.ICON_WIFI, "missed persisted bt: wireless icon");
+        check(SmartphoneTransportIcons.resolveIconIndex("TMDeviceID [address=verified-wlan, smartphoneType=CARPLAY]") == SmartphoneTransportIcons.ICON_WIFI, "missed recorded WLAN icon");
+        check(SmartphoneTransportIcons.resolveIconIndex("TMDeviceID [address=usb-hash, smartphoneType=CARPLAY]") == SmartphoneTransportIcons.ICON_USB, "missed USB icon");
+        check(SmartphoneTransportIcons.resolveIconIndex("TMDeviceID [address=00008130-00112233, smartphoneType=CARPLAY]") == SmartphoneTransportIcons.ICON_USB, "missed persisted USB icon");
+        check(SmartphoneTransportIcons.resolveIconIndex("") == -1 && SmartphoneTransportIcons.resolveIconIndex(null) == -1, "empty key should not map to icon");
         TMDeviceControl first=(TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
         TMDeviceControl second=(TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
         physical.addTMDeviceControl(first); physical.addTMDeviceControl(second);
@@ -184,8 +205,81 @@ public final class TransportDevicePolicyTest {
             CarPlaySettingsUi.selectAutoConnect(1);
         }
     }
+    static IconController findIconCol5(AbstractWidget w) {
+        if (w instanceof IconController && ((IconController)w).getModelColumn()==5) return (IconController)w;
+        if (!(w instanceof AbstractWidgetController)) return null;
+        AbstractWidgetController c=(AbstractWidgetController)w;
+        for (int i=0;i<c.getChildrenSize();i++) { IconController f=findIconCol5(c.getChild(i)); if (f!=null) return f; }
+        return null;
+    }
+    static void cMMainIconWidgetWiring() throws Exception {
+        de.audi.atip.base.IFrameworkAccess fw = proxy(de.audi.atip.base.IFrameworkAccess.class, (n, a) -> {
+            if (n.equals("getLogChannel")) return LOG;
+            return null;
+        });
+        AbstractWidget.setFrameworkAccess(fw);
+
+        Class bag1ItemFactory = Class.forName("de.audi.tghu.connectivity.hmi.evohigh.ConnectivityScreenBag1$1");
+        Constructor ctor = bag1ItemFactory.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        ListItemFactory stockFactory = (ListItemFactory)ctor.newInstance();
+
+        // Build a minimal screen containing a ListController (model 2500435) using stock ConnectivityScreenBag1$1
+        AbstractScreenWidget screen = (AbstractScreenWidget)U.allocateInstance(AbstractScreenWidget.class);
+        put(AbstractWidgetController.class, screen, "children", new ArrayList());
+        ListController listCtrl = (ListController)U.allocateInstance(ListController.class);
+        put(AbstractWidgetController.class, listCtrl, "children", new ArrayList());
+        listCtrl.setModelID(2500435);
+        listCtrl.setItemFactory(stockFactory);
+
+        final Object wirelessRow = new Object(), wiredRow = new Object(), btRow = new Object();
+        IListWidgetDataAccess stockAccess = proxy(IListWidgetDataAccess.class, (n, a) -> {
+            if (!n.equals("getCell")) return null;
+            Object row = a[0]; int col = (Integer)a[1];
+            if (row == wirelessRow) {
+                if (col == 0) return IntegerListCell.create(4);
+                if (col == 5) return IntegerListCell.create(7);
+                if (col == 6) return TextListCell.create("TMDeviceID [address=bt:54:D4:A9:52:E2:F8, smartphoneType=CARPLAY]");
+            } else if (row == wiredRow) {
+                if (col == 0) return IntegerListCell.create(4);
+                if (col == 5) return IntegerListCell.create(7);
+                if (col == 6) return TextListCell.create("TMDeviceID [address=00008130-00112233, smartphoneType=CARPLAY]");
+            } else if (row == btRow) {
+                if (col == 0) return IntegerListCell.create(2);
+                if (col == 5) return IntegerListCell.create(1);
+                if (col == 6) return TextListCell.create("54:D4:A9:52:E2:F8");
+            }
+            return null;
+        });
+        put(ListController.class, listCtrl, "dataAccess", stockAccess);
+        screen.add(listCtrl);
+
+        SmartphoneTransportIcons.install(screen);
+
+        // Verify recordSet 4 (smartphone) leading icon has bitmaps [312 (Wi-Fi), 936 (USB)]
+        AbstractWidgetController spItem = listCtrl.getItemFactory().createListItem(4, null);
+        IconController spIcon = findIconCol5(spItem);
+        check(spIcon != null, "stock recordSet 4 missing col 5 IconController");
+        check(spIcon.getBitmap(0) == 312, "recordSet 4 index 0 not Wi-Fi (312)");
+        check(spIcon.getBitmap(1) == 936, "recordSet 4 index 1 not USB (936)");
+
+        // Verify recordSet 2 (BT/WLAN) leading icon retains stock bitmaps untouched
+        AbstractWidgetController btItem = listCtrl.getItemFactory().createListItem(2, null);
+        IconController btIcon = findIconCol5(btItem);
+        check(btIcon != null && btIcon.getBitmap(1) == 2500001 && btIcon.getBitmap(2) == 2500002,
+              "mutated non-smartphone recordSet 2 icon bitmaps");
+
+        // Verify data access maps col 5 -> 0 (Wi-Fi) / 1 (USB) for recordSet 4 only
+        IListWidgetDataAccess wrapped = listCtrl.getDataAccess();
+        check(((IntegerListCell)wrapped.getCell(wirelessRow, 5)).getValue() == 0, "wireless row not mapped to Wi-Fi index 0");
+        check(((IntegerListCell)wrapped.getCell(wiredRow, 5)).getValue() == 1, "wired row not mapped to USB index 1");
+        check(((IntegerListCell)wrapped.getCell(btRow, 5)).getValue() == 1, "BT row col 5 altered");
+    }
+    static void put(Class cls, Object obj, String name, Object value) throws Exception {
+        Field field=cls.getDeclaredField(name); field.setAccessible(true); field.set(obj,value);
+    }
     public static void main(String[] args) throws Exception {
-        presentationAndStockOwnership(); consentAndPersistence();
-        System.out.println("TransportDevicePolicyTest: labels, separate IDs, stock ownership, explicit Yes/No, persistence, rediscovery and opt-out PASS");
+        presentationAndStockOwnership(); consentAndPersistence(); cMMainIconWidgetWiring();
+        System.out.println("TransportDevicePolicyTest: icons, separate IDs, stock ownership, explicit Yes/No, persistence, rediscovery and opt-out PASS");
     }
 }
