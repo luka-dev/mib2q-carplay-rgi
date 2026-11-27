@@ -23,8 +23,13 @@ final class PinchTransport implements CarplayBus.Listener {
     }
 
     public void onFrame(int type, int flags, byte[] p, int len) {
-        if (len == 4 && p != null && (flags & CarplayBus.FLAG_BINARY) != 0)
-            token = (p[0] & 255) << 24 | (p[1] & 255) << 16 | (p[2] & 255) << 8 | p[3] & 255;
+        if (len == 4 && p != null && (flags & CarplayBus.FLAG_BINARY) != 0) {
+            int next = (p[0] & 255) << 24 | (p[1] & 255) << 16 | (p[2] & 255) << 8 | p[3] & 255;
+            if (next != token) {
+                token = next;
+                Log.i("CursorPad", "Pinch HID ready token=0x" + Integer.toHexString(next));
+            }
+        }
     }
 
     boolean available() { return token != 0; }

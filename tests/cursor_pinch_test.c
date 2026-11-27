@@ -5,8 +5,9 @@
 #include <string.h>
 #include "../hook/touch_cursor/pinch.c"
 
-/* Exercise in-place Eso_TouchScreen upgrade, 5->10 byte single-touch promotion,
- * pass-through for non-touchscreen HIDs, and 2-contact pinch lifecycle. */
+/* Exercise in-place Eso_TouchScreen transducer-indexed 129-byte upgrade,
+ * 5->10 byte single-touch promotion, pass-through for non-touchscreen HIDs,
+ * and 2-contact pinch lifecycle (slot 0 = index 0, slot 1 = index 1). */
 static int posts, retained, released, desc_sets, ready_publishes;
 static uint32_t last_ready_token;
 static uint8_t observed[16];
@@ -27,11 +28,13 @@ static ref mock_string(ref alloc, const char *s, uint32_t enc) {
     return (ref)s;
 }
 static ref mock_data(ref alloc, const uint8_t *b, long len) {
-    (void)alloc; (void)b;
-    assert(len == 117);
+    (void)alloc;
+    assert(len == 129);
+    assert(b[0] == 0x05 && b[1] == 0x0d && b[2] == 0x09 && b[3] == 0x04);
+    assert(b[12] == 0x09 && b[13] == 0x38); /* Transducer Index */
     return &fake_new_desc;
 }
-static long mock_data_len(ref d) { return d == &fake_old_desc ? 61 : 117; }
+static long mock_data_len(ref d) { return d == &fake_old_desc ? 61 : 129; }
 static ref mock_copy(ref d, ref k, ref q, int *err) {
     (void)q; if (err) *err = 0;
     const char *ks = (const char *)k;
@@ -47,12 +50,6 @@ static int mock_set(ref d, ref k, ref q, ref v) {
     (void)q;
     assert(d == &fake_touch_dev && strcmp((const char *)k, "hidDescriptor") == 0 && v == &fake_new_desc);
     desc_sets++;
-    return 0;
-}
-static int mock_descriptor(uint8_t **out, size_t *len, const geometry_t *g) {
-    assert(g->max_x == 1023 && g->max_y == 479 && g->slots == 2);
-    *out = (uint8_t *)calloc(117, 1);
-    *len = 117;
     return 0;
 }
 static unsigned char mock_equal(ref a, ref b) {
@@ -89,7 +86,6 @@ int main(void) {
     api.data_len   = mock_data_len;
     api.copy       = mock_copy;
     api.set        = mock_set;
-    api.descriptor = mock_descriptor;
     api.post       = post;
     api.equal      = mock_equal;
     api.retain     = mock_retain;
@@ -97,7 +93,7 @@ int main(void) {
     token = 0x01020303;
     ready = true;
 
-    /* 1. Pre-SETUP /info #1 (session == NULL!) upgrades Eso_TouchScreen in-place! */
+    /* 1. Pre-SETUP /info #1 (session == NULL!) upgrades Eso_TouchScreen in-place to 129 B! */
     cursor_pinch_prepare(NULL);
     assert(device == &fake_touch_dev && g_upgraded_dev == &fake_touch_dev);
     assert(desc_sets == 1 && retained == 1 && released == 0);
@@ -108,26 +104,25 @@ int main(void) {
     cursor_pinch_prepare(&fake_session);
     assert(desc_sets == 1 && owner == &fake_session && retained == 2 && released == 1);
 
-    /* 2. Stock 5-byte single-touch report on Eso_TouchScreen is promoted to 10 bytes (slot 1 lifted). */
-    uint8_t single5[] = { 1, 100, 0, 17, 0 };
-    uint8_t expect10[] = { 1, 100, 0, 17, 0, 0, 0, 0, 0, 0 };
-    assert(cursor_pinch_intercept_post(&fake_touch_dev, single5, 5, post) == 0);
-    assert(posts == 1 && observed_dev == &fake_touch_dev && observed_len == 10 && memcmp(observed, expect10, 10) == 0);
+    /* 2. Stock 5-byte single-touch report on Eso_TouchScreen is promoted to 10-byte transducer-indexed report. */
+    uint8_t single_down[] = { 1, 100, 0, 17, 0 };
+    uint8_t expect_down[] = { 0xC0, 100, 0, 17, 0, 0x01, 0, 0, 0, 0 };
+    assert(cursor_pinch_intercept_post(&fake_touch_dev, single_down, 5, post) == 0);
+    assert(posts == 1 && observed_dev == &fake_touch_dev && observed_len == 10 && memcmp(observed, expect_down, 10) == 0);
 
-    /* Active single-touch at (0,0) clamps to (1,1) to satisfy descriptor LogicalMin=1. */
-    uint8_t zero5[] = { 1, 0, 0, 0, 0 };
-    uint8_t expect_min[] = { 1, 1, 0, 1, 0, 0, 0, 0, 0, 0 };
-    assert(cursor_pinch_intercept_post(&fake_touch_dev, zero5, 5, post) == 0);
-    assert(posts == 2 && observed_len == 10 && memcmp(observed, expect_min, 10) == 0);
+    uint8_t single_up[] = { 0, 100, 0, 17, 0 };
+    uint8_t expect_up[] = { 0x00, 100, 0, 17, 0, 0x01, 0, 0, 0, 0 };
+    assert(cursor_pinch_intercept_post(&fake_touch_dev, single_up, 5, post) == 0);
+    assert(posts == 2 && observed_len == 10 && memcmp(observed, expect_up, 10) == 0);
 
     /* Non-touchscreen HID (Eso_Knob) passes straight through untouched. */
     uint8_t knob3[] = { 0x01, 0x00, 0xff };
     assert(cursor_pinch_intercept_post(&fake_knob_dev, knob3, 3, post) == 0);
     assert(posts == 3 && observed_dev == &fake_knob_dev && observed_len == 3 && memcmp(observed, knob3, 3) == 0);
 
-    /* 3. Two-contact pinch press/move/heartbeat/watchdog/lift directly on Eso_TouchScreen. */
+    /* 3. Two-contact pinch press/move/heartbeat/watchdog/lift with distinct Transducer Indices (0 and 1). */
     uint8_t p[] = { 1,2,3,4,1, 100,0,17,0, 0xab,3,0x37,1 };
-    uint8_t expected_pinch[] = { 1,100,0,17,0, 1,0xab,3,0x37,1 };
+    uint8_t expected_pinch[] = { 0xC0,100,0,17,0, 0xC1,0xab,3,0x37,1 };
     command(0, 0, p, sizeof(p), NULL);
     command(0, BUS_FLAG_BINARY, p, sizeof(p) - 1, NULL);
     p[3] = 0; command(0, BUS_FLAG_BINARY, p, sizeof(p), NULL); p[3] = 4;
@@ -138,20 +133,20 @@ int main(void) {
            && memcmp(observed, expected_pinch, 10) == 0);
 
     /* While 2-contact pinch is held, stray 5-byte single-touch report is suppressed. */
-    assert(cursor_pinch_intercept_post(&fake_touch_dev, single5, 5, post) == 0);
+    assert(cursor_pinch_intercept_post(&fake_touch_dev, single_down, 5, post) == 0);
     assert(posts == 4);
 
     p[4] = 3; command(0, BUS_FLAG_BINARY, p, sizeof(p), NULL);
     assert(held && posts == 4);
     p[4] = 2; p[5] = 110; command(0, BUS_FLAG_BINARY, p, sizeof(p), NULL);
-    assert(held && posts == 5 && observed[1] == 110);
+    assert(held && posts == 5 && observed[0] == 0xC0 && observed[1] == 110 && observed[5] == 0xC1);
 
-    /* Watchdog timeout lifts pinch cleanly and re-enables 5->10 single-touch promotion. */
+    /* Watchdog timeout lifts pinch cleanly (index 0=0x00, index 1=0x01) and re-enables 5->10 promotion. */
     last_sample = now_ms() - 501;
     cursor_pinch_tick();
-    assert(!held && posts == 6 && !observed[0] && !observed[5]);
-    assert(cursor_pinch_intercept_post(&fake_touch_dev, single5, 5, post) == 0);
-    assert(posts == 7 && observed_len == 10);
+    assert(!held && posts == 6 && observed[0] == 0x00 && observed[5] == 0x01);
+    assert(cursor_pinch_intercept_post(&fake_touch_dev, single_down, 5, post) == 0);
+    assert(posts == 7 && observed_len == 10 && observed[0] == 0xC0 && observed[5] == 0x01);
 
     /* 4. Session teardown lifts active pinch but keeps Eso_TouchScreen 5->10 promotion active! */
     p[4] = 1; command(0, BUS_FLAG_BINARY, p, sizeof(p), NULL);
@@ -160,14 +155,14 @@ int main(void) {
     teardown(&fake_session, &p, 0);
     assert(held);
     teardown(&fake_session, NULL, 0);
-    assert(!held && posts == 9 && !observed[0] && !observed[5]);
+    assert(!held && posts == 9 && observed[0] == 0x00 && observed[5] == 0x01);
     assert(device == &fake_touch_dev && g_upgraded_dev == &fake_touch_dev && owner == NULL);
-    assert(cursor_pinch_intercept_post(&fake_touch_dev, single5, 5, post) == 0);
+    assert(cursor_pinch_intercept_post(&fake_touch_dev, single_down, 5, post) == 0);
     assert(posts == 10 && observed_len == 10);
 
     /* 5. Module shutdown clears upgraded hook and releases retained ref. */
     shutdown_module();
     assert(!device && !g_upgraded_dev && retained == released && released == 2 && last_ready_token == 0);
-    puts("Pinch HID PASS (in-place Eso_TouchScreen upgrade on /info #1, 5->10 single-touch promotion, pinch press/move/watchdog/teardown)");
+    puts("Pinch HID PASS (129B transducer-indexed Eso_TouchScreen upgrade on /info #1, 5->10 promotion, 2-contact pinch)");
     return 0;
 }

@@ -1,16 +1,24 @@
-/* Upgrade MU1316's stock single-contact Eso_TouchScreen HID in-place to
- * libairplay's native 2-contact multitouch descriptor (117 bytes, 10-byte
- * reports — matching factory Audi MHI3 single-TouchScreen architecture).
+/* Upgrade MU1316's stock single-contact Eso_TouchScreen HID in-place to a
+ * 2-contact transducer-indexed multitouch descriptor (129 bytes, 10-byte
+ * reports — Apple Virtualization.framework / iOS IOHIDDigitizer layout).
  *
- * Why in-place upgrade instead of a second virtual TouchScreen HID:
- *  - Stock dio_manager already registers Eso_TouchScreen with native uuid,
- *    displayUUID, countryCode, productID, vendorID, and HIDBrowser wiring.
- *  - Upgrading its hidDescriptor on the very first /info (even when session
- *    is NULL) guarantees iOS sees ONE 2-contact TouchScreen from /info #1.
+ * Why transducer-indexed (Usage 0x38 + In Range 0x32 + Touch 0x33) instead of
+ * stock libairplay's HIDMultiTouchScreenCreateDescriptor (117 bytes):
+ *  - Verified live against iOS 26.6.2 backboardd: stock 117-byte descriptor
+ *    omits Transducer Index (0x38), so iOS maps BOTH finger slots to
+ *    pathIndex=0 ("range-in for pathIndex with existing contact -- using
+ *    existing: pathIndex: 0") and never recognizes a 2-finger pinch.
+ *  - Adding 6-bit Transducer Index (0x38) + 1-bit In Range (0x32) + 1-bit
+ *    Touch (0x33) keeps each finger slot at 5 bytes (10 bytes total for 2
+ *    contacts):
+ *      slot 0: byte 0 = 0xC0 (index=0, inRange=1, touch=1) or 0x00 (lifted)
+ *      slot 1: byte 5 = 0xC1 (index=1, inRange=1, touch=1) or 0x01 (lifted)
+ *  - Upgrading Eso_TouchScreen's hidDescriptor in-place on the very first
+ *    /info (even when session is NULL) keeps native uuid, displayUUID,
+ *    countryCode, productID, vendorID, and HIDBrowser wiring intact.
  *  - Stock 5-byte single-contact reports from dio_manager are transparently
- *    promoted to 10-byte reports (slot 0 = single touch, slot 1 = lifted)
- *    in HIDDevicePostReport; 2-contact pinch reports post directly to the
- *    same Eso_TouchScreen handle. */
+ *    promoted to 10-byte transducer-indexed reports in HIDDevicePostReport;
+ *    2-contact pinch reports post directly to the same Eso_TouchScreen handle. */
 #include "pinch.h"
 #include "../framework/bus.h"
 #include "../framework/logging.h"
@@ -19,8 +27,51 @@ DEFINE_LOG_MODULE(PAD);
 
 #define PINCH_READY 0x0042
 #define PINCH_INPUT 0x011c
+
+#define FINGER_FLAG_ACTIVE 0xC0u /* bit 6 = In Range (0x32), bit 7 = Touch (0x33) */
+
+#define TOUCH_FINGER_DESC \
+    0x05, 0x0d,             /*   Usage Page (Digitizer) */ \
+    0x09, 0x22,             /*   Usage (Finger) */ \
+    0xa1, 0x02,             /*   Collection (Logical) */ \
+    0x09, 0x38,             /*     Usage (Transducer Index) */ \
+    0x15, 0x00,             /*     Logical Minimum (0) */ \
+    0x25, 0x3f,             /*     Logical Maximum (63) */ \
+    0x75, 0x06,             /*     Report Size (6) */ \
+    0x95, 0x01,             /*     Report Count (1) */ \
+    0x81, 0x02,             /*     Input (Data, Var, Abs) */ \
+    0x09, 0x32,             /*     Usage (In Range) */ \
+    0x09, 0x33,             /*     Usage (Touch) */ \
+    0x15, 0x00,             /*     Logical Minimum (0) */ \
+    0x25, 0x01,             /*     Logical Maximum (1) */ \
+    0x75, 0x01,             /*     Report Size (1) */ \
+    0x95, 0x02,             /*     Report Count (2) */ \
+    0x81, 0x02,             /*     Input (Data, Var, Abs) */ \
+    0x05, 0x01,             /*     Usage Page (Generic Desktop) */ \
+    0x09, 0x30,             /*     Usage (X) */ \
+    0x15, 0x00,             /*     Logical Minimum (0) */ \
+    0x26, 0xff, 0x03,       /*     Logical Maximum (1023) */ \
+    0x75, 0x10,             /*     Report Size (16) */ \
+    0x95, 0x01,             /*     Report Count (1) */ \
+    0x81, 0x02,             /*     Input (Data, Var, Abs) */ \
+    0x09, 0x31,             /*     Usage (Y) */ \
+    0x15, 0x00,             /*     Logical Minimum (0) */ \
+    0x26, 0xdf, 0x01,       /*     Logical Maximum (479) */ \
+    0x75, 0x10,             /*     Report Size (16) */ \
+    0x95, 0x01,             /*     Report Count (1) */ \
+    0x81, 0x02,             /*     Input (Data, Var, Abs) */ \
+    0xc0                    /*   End Collection */
+
+static const uint8_t k_multitouch_descriptor[129] = {
+    0x05, 0x0d,             /* Usage Page (Digitizer) */
+    0x09, 0x04,             /* Usage (Touch Screen) */
+    0xa1, 0x01,             /* Collection (Application) */
+    TOUCH_FINGER_DESC,
+    TOUCH_FINGER_DESC,
+    0xc0                    /* End Collection */
+};
+
 typedef void *ref;
-typedef struct { uint16_t max_x, max_y; uint32_t slots; } geometry_t;
 static struct {
     ref (*devices)(int *);
     long (*count)(ref);
@@ -30,7 +81,6 @@ static struct {
     long (*data_len)(ref);
     ref (*copy)(ref,ref,ref,int *);
     int (*set)(ref,ref,ref,ref);
-    int (*descriptor)(uint8_t **,size_t *,const geometry_t *);
     int (*post)(ref,const void *,size_t);
     unsigned char (*equal)(ref,ref);
     ref (*retain)(ref);
@@ -61,7 +111,8 @@ static void publish(void) {
 
 static void lift(void) {
     if (held && device) {
-        last_report[0] = last_report[5] = 0;
+        last_report[0] = 0x00u; /* index 0, out-of-range, lifted */
+        last_report[5] = 0x01u; /* index 1, out-of-range, lifted */
         api.post(device,last_report,sizeof(last_report));
         LOG_INFO(LOG_MODULE, "pinch lift frames=%u", (unsigned)pinch_frames);
     }
@@ -108,9 +159,6 @@ static ref find_touchscreen(void) {
 }
 
 static bool upgrade_touchscreen_descriptor(ref d, long *old_len_out, size_t *new_len_out) {
-    const geometry_t geometry = {1023,479,2};
-    uint8_t *bytes = NULL;
-    size_t size = 0;
     long old_len = -1;
     ref old_desc = property(d, "hidDescriptor");
     if (old_desc) {
@@ -118,16 +166,11 @@ static bool upgrade_touchscreen_descriptor(ref d, long *old_len_out, size_t *new
         api.release(old_desc);
     }
     if (old_len_out) *old_len_out = old_len;
-    if (api.descriptor(&bytes,&size,&geometry) != 0 || size != 117) {
-        free(bytes);
-        return false;
-    }
-    ref data = api.data(NULL,bytes,(long)size);
-    free(bytes);
+    ref data = api.data(NULL, k_multitouch_descriptor, (long)sizeof(k_multitouch_descriptor));
     if (!data) return false;
     bool ok = set_property(d,"hidDescriptor",data);
     api.release(data);
-    if (ok && new_len_out) *new_len_out = size;
+    if (ok && new_len_out) *new_len_out = sizeof(k_multitouch_descriptor);
     return ok;
 }
 
@@ -178,14 +221,14 @@ int cursor_pinch_intercept_post(void *hid_device, const void *report, size_t rep
         bool active_pinch = held;
         pthread_mutex_unlock(&mutex);
         if (active_pinch) return 0;
+        const uint8_t *in = (const uint8_t *)report;
         uint8_t buf[10];
-        memcpy(buf, report, 5u);
-        memset(buf + 5u, 0, 5u);
-        /* HIDMultiTouchScreenCreateDescriptor declares LogicalMin=1 for X/Y on active tips. */
-        if (buf[0]) {
-            if (buf[1] == 0 && buf[2] == 0) buf[1] = 1;
-            if (buf[3] == 0 && buf[4] == 0) buf[3] = 1;
-        }
+        /* Slot 0 = transducer index 0 (InRange|Touch when stock tip bit is set).
+         * Slot 1 = transducer index 1 (out-of-range, lifted). */
+        buf[0] = (in[0] & 1u) ? (uint8_t)(FINGER_FLAG_ACTIVE | 0u) : 0x00u;
+        memcpy(buf + 1u, in + 1u, 4u);
+        buf[5] = 0x01u;
+        memset(buf + 6u, 0, 4u);
         return real_post(hid_device, buf, sizeof(buf));
     }
     return real_post(hid_device, report, report_len);
@@ -217,12 +260,10 @@ static void command(uint16_t type,uint8_t flags,const uint8_t *p,uint32_t len,vo
         else if (p[4] == 1 || held) {
             if (p[4] == 1) lift();
             unsigned x1 = le16(p+5), y1 = le16(p+7), x2 = le16(p+9), y2 = le16(p+11);
-            if (x1 < 1u) x1 = 1u;
-            if (y1 < 1u) y1 = 1u;
-            if (x2 < 1u) x2 = 1u;
-            if (y2 < 1u) y2 = 1u;
-            last_report[0] = 1; put_le16(last_report+1, x1); put_le16(last_report+3, y1);
-            last_report[5] = 1; put_le16(last_report+6, x2); put_le16(last_report+8, y2);
+            last_report[0] = (uint8_t)(FINGER_FLAG_ACTIVE | 0u);
+            put_le16(last_report+1, x1); put_le16(last_report+3, y1);
+            last_report[5] = (uint8_t)(FINGER_FLAG_ACTIVE | 1u);
+            put_le16(last_report+6, x2); put_le16(last_report+8, y2);
             held = true;
             pinch_frames++;
             int rc = api.post(device,last_report,sizeof(last_report));
@@ -255,7 +296,7 @@ static void teardown(void *session,void *request,int reason) {
     pthread_mutex_lock(&mutex);
     if (session == owner) {
         /* Release any in-flight 2-contact pinch, but keep device + g_upgraded_dev intact:
-         * Eso_TouchScreen belongs to dio_manager and keeps its 117-byte multitouch
+         * Eso_TouchScreen belongs to dio_manager and keeps its 129-byte multitouch
          * descriptor across sessions, so 5->10 byte promotion must stay active. */
         lift();
         owner = NULL;
@@ -272,7 +313,6 @@ static void init(void) {
     RESOLVE(string,"CFStringCreateWithCString"); RESOLVE(data,"CFDataCreate"); RESOLVE(equal,"CFEqual");
     RESOLVE(retain,"CFRetain"); RESOLVE(release,"CFRelease");
     RESOLVE(copy,"HIDDeviceCopyProperty"); RESOLVE(set,"HIDDeviceSetProperty");
-    RESOLVE(descriptor,"HIDMultiTouchScreenCreateDescriptor");
     api.post = dlsym(RTLD_NEXT, "HIDDevicePostReport");
     if (!api.post) api.post = dlsym(library, "HIDDevicePostReport");
     if (!api.post) goto done;

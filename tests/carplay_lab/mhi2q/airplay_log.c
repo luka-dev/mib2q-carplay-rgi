@@ -532,7 +532,7 @@ int _ScreenSetProperty(void *screen, uint32_t flags, void *property, void *quali
                     int64_t feat = 0;
                     /* kCFNumberSInt64Type = 4 */
                     if (cf_num_get(value, 4, &feat)) {
-                        int64_t next = feat | 0x04LL; /* HighFidelityTouch alongside Knob */
+                        int64_t next = feat | 0x08LL; /* HighFidelityTouch (bit 3) alongside Knob (bit 1) */
                         ref nv = cf_num_create(NULL, 4, &next);
                         if (nv) {
                             int rc = real_set(screen, flags, property, qualifier, nv);
