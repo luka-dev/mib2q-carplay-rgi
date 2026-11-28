@@ -686,10 +686,10 @@ impl ReceiverWorker {
                             }
                             let is_active =
                                 result.is_ok() || lease.active.is_some() || prev_media_active;
+                            if result.is_err() && !prev_media_active {
+                                suppress_failed_start_end = true;
+                            }
                             if !is_active {
-                                if result.is_err() {
-                                    suppress_failed_start_end = true;
-                                }
                                 *worker_active_media_peer
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner()) = None;

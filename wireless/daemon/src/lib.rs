@@ -1838,12 +1838,9 @@ fn serve_stream_inner<
             connector.reset();
         } else if media_active {
             /* Receiver is Waiting, Connecting, Streaming, or Draining: suppress
-             * uap0/DNS-SD discovery probes so we never spam multicast or
-             * self-cannibalize, but NEVER reset `connector` here! While Waiting,
-             * `connector` runs TaskMode::Connect (`GET /ctrl-int/1/connect`) to
-             * initiate AirPlay; synthetic phase handling resets it once
-             * Connecting or Streaming begins. */
-            lost_link.cancel_probe();
+             * uap0 polling (`!media_active` below already gates DNS-SD probes)
+             * without wiping `lost_link.armed` during failed-Start draining and
+             * without resetting an active TaskMode::Connect. */
             uap_watcher.refresh_baseline(now_ms);
         } else if !waiting_for_bss && uap_watcher.poll(now_ms) {
             let peers = recovery::wired_release_peers(&policy_path, lost_link.peer());
@@ -2020,8 +2017,8 @@ fn serve_stream_inner<
                         && !lost_link.is_busy()
                         && !lost_link.owns_receiver()
                         && !connector.is_active()
-                        && let (Some(generation), Some(peer)) =
-                            (recovery.probe_due(now_ms, available), &current_peer)
+                        && let Some(peer) = current_peer.as_ref()
+                        && let Some(generation) = recovery.probe_due(now_ms, available)
                     {
                         connector.probe(config.clone(), peer.key.clone(), generation);
                         rfcomm_probed = true;
