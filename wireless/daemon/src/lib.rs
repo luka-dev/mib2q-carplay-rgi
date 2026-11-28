@@ -875,20 +875,21 @@ fn apply_wired_release(
     now_ms: u64,
 ) -> RecoveryAction {
     if let Some(generation) = rfcomm {
-        return match recovery.wired_released(generation, available) {
-            Some(reply) => {
-                eprintln!(
-                    "[wireless-recovery] wired release #{release}: re-admitting RFCOMM generation {generation}"
-                );
-                RecoveryAction::RfcommStart(generation, reply)
-            }
-            None => {
-                eprintln!(
-                    "[wireless-recovery] wired release #{release}: RFCOMM generation {generation} has no pending start"
-                );
-                RecoveryAction::Nothing
-            }
-        };
+        if let Some(reply) = recovery.wired_released(generation, available) {
+            eprintln!(
+                "[wireless-recovery] wired release #{release}: re-admitting RFCOMM generation {generation}"
+            );
+            return RecoveryAction::RfcommStart(generation, reply);
+        }
+        if recovery.is_session_active() || recovery.is_denied() {
+            eprintln!(
+                "[wireless-recovery] wired release #{release}: RFCOMM generation {generation} active or denied; ignoring"
+            );
+            return RecoveryAction::Nothing;
+        }
+        eprintln!(
+            "[wireless-recovery] wired release #{release}: RFCOMM generation {generation} has no pending start; falling back to DNS-SD recovery"
+        );
     }
     let peers = recovery::wired_release_peers(policy_path, lost_link.peer());
     if !peers.is_empty() {
@@ -1606,20 +1607,31 @@ fn serve_stream_inner<
                 }
                 #[cfg(any(test, target_os = "nto"))]
                 connector.reset_if_generation(generation);
-            } else if link.generation().is_none()
+            } else if ((link.generation().is_none()
                 && (generation == 0
                     || matches!(
                         phase,
                         receiver_control::ReceiverPhase::Ended
                             | receiver_control::ReceiverPhase::Restarted
-                    ))
+                    )))
+                || (generation == 0
+                    && !recovery.is_session_active()
+                    && matches!(
+                        phase,
+                        receiver_control::ReceiverPhase::Ended
+                            | receiver_control::ReceiverPhase::Restarted
+                    )))
                 && !lost_link.is_busy()
                 && !lost_link.owns_receiver()
             {
                 if handle_phase_without_rfcomm(phase, wired_active, &mut lost_link, now_ms) {
-                    bt_reconnect.arm(now_ms);
+                    if link.generation().is_none() {
+                        bt_reconnect.arm(now_ms);
+                    }
                     #[cfg(any(test, target_os = "nto"))]
-                    connector.reset();
+                    if !recovery.is_probing() {
+                        connector.reset();
+                    }
                 }
             }
         }
@@ -1817,8 +1829,11 @@ fn serve_stream_inner<
                         eprintln!(
                             "[wireless-recovery] wired release #{release}: uap0 BSS stopped; deferring RFCOMM generation {gen_id}"
                         );
+                        continue;
                     }
-                    continue;
+                    if recovery.is_session_active() || recovery.is_denied() {
+                        continue;
+                    }
                 }
                 let _ = apply_wired_release(
                     release,

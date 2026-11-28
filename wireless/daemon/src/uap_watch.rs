@@ -220,6 +220,7 @@ pub struct UapWatcher {
     rx_cooldown_until: u64,
     next_poll_ms: u64,
     initialized: bool,
+    needs_rebaseline: bool,
 }
 
 impl UapWatcher {
@@ -248,20 +249,35 @@ impl UapWatcher {
             rx_cooldown_until: 0,
             next_poll_ms: 0,
             initialized: false,
+            needs_rebaseline: false,
         }
     }
 
-    /// Silently advance baseline while wireless CarPlay is actively streaming
-    /// so its own Wi-Fi packets never trigger DNS-SD multicast probes during
-    /// playback or immediately after session teardown.
-    pub fn refresh_baseline(&mut self, now_ms: u64) {
-        let _ = self.poll(now_ms);
+    /// Mark the baseline stale while RFCOMM/wired/wireless CarPlay is active so
+    /// the next idle `poll()` captures a fresh post-session snapshot without
+    /// arming an RX cooldown or firing on the ended session's own packets.
+    pub fn refresh_baseline(&mut self, _now_ms: u64) {
+        self.needs_rebaseline = true;
     }
 
     /// Poll at most once every `POLL_INTERVAL_MS`. Returns `true` when new
     /// client activity is observed on the local AP since the previous baseline.
-    /// The first call only records a baseline and never fires spuriously.
+    /// The first call (or first call after `refresh_baseline()`) only records a
+    /// baseline and never fires spuriously.
     pub fn poll(&mut self, now_ms: u64) -> bool {
+        if self.needs_rebaseline {
+            self.needs_rebaseline = false;
+            self.next_poll_ms = now_ms.saturating_add(POLL_INTERVAL_MS);
+            for (idx, path) in self.lease_paths.iter().enumerate() {
+                self.stamps[idx] = read_stamp(path);
+            }
+            #[cfg(target_os = "nto")]
+            {
+                self.last_rx_packets = read_interface_rx_packets(&self.iface_name);
+            }
+            self.initialized = true;
+            return false;
+        }
         if self.initialized && now_ms < self.next_poll_ms {
             return false;
         }
@@ -344,6 +360,22 @@ mod tests {
         )
         .unwrap();
         assert!(w.poll(12_000));
+        // Activity during an active session (refresh_baseline) must be absorbed
+        // silently on the first post-session poll without triggering or suppressing
+        // a genuine subsequent arrival.
+        w.refresh_baseline(13_000);
+        std::fs::write(
+            &path,
+            "lease 172.16.222.10 { hardware ethernet aa:bb:cc:dd:ee:ff; }\nlease 172.16.222.11 { hardware ethernet 11:22:33:44:55:66; }\nlease 172.16.222.12 { hardware ethernet 22:33:44:55:66:77; }\n",
+        )
+        .unwrap();
+        assert!(!w.poll(13_100));
+        std::fs::write(
+            &path,
+            "lease 172.16.222.10 { hardware ethernet aa:bb:cc:dd:ee:ff; }\nlease 172.16.222.11 { hardware ethernet 11:22:33:44:55:66; }\nlease 172.16.222.12 { hardware ethernet 22:33:44:55:66:77; }\nlease 172.16.222.13 { hardware ethernet 33:44:55:66:77:88; }\n",
+        )
+        .unwrap();
+        assert!(w.poll(16_100));
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -922,6 +922,10 @@ impl Recovery {
     pub fn is_starting(&self, generation: u32) -> bool {
         self.generation == Some(generation) && self.stage == Stage::Starting
     }
+    /// True while the current RFCOMM generation is explicitly policy-denied.
+    pub fn is_denied(&self) -> bool {
+        self.stage == Stage::Denied
+    }
     /// True while the current RFCOMM generation is in `Stage::AwaitingMedia`.
     pub fn is_awaiting_media(&self, generation: u32) -> bool {
         self.generation == Some(generation) && self.stage == Stage::AwaitingMedia

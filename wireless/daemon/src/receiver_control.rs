@@ -539,6 +539,8 @@ enum Command {
 enum ReceiverEvent {
     StartResult(u32, io::Result<String>),
     Phase(u32, ReceiverPhase),
+    WiredRelease(u32),
+    ManualConnect(u32),
 }
 
 /// Keeps a slow QNX receiver START/STOP out of the iAP2 link timer loop.
@@ -557,8 +559,6 @@ pub struct ReceiverWorker {
     events: Receiver<(u32, ReceiverEvent)>,
     peeked: std::sync::Mutex<Option<ReceiverEvent>>,
     thread: Option<JoinHandle<()>>,
-    wired_releases: Receiver<u32>,
-    manual_connects: Receiver<u32>,
     renamed_peers: Receiver<(String, String)>,
 }
 
@@ -581,8 +581,6 @@ impl ReceiverWorker {
             Arc::new(std::sync::Mutex::new(None));
         let worker_active_media_peer = active_media_peer.clone();
         let (events_tx, events) = mpsc::channel();
-        let (wired_tx, wired_releases) = mpsc::channel();
-        let (manual_tx, manual_connects) = mpsc::channel();
         let (renamed_tx, renamed_peers) = mpsc::channel();
         let thread = thread::spawn(move || {
             const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
@@ -590,6 +588,7 @@ impl ReceiverWorker {
             let mut lease = ReceiverLease::new(control);
             let mut current: Option<(u32, u32)> = None;
             let mut previous = None;
+            let mut suppress_failed_start_end = false;
             let mut last_peer_key: Option<String> = None;
             let mut polled = std::time::Instant::now();
             let mut identification:Option<(u32,Vec<u8>)>=None;
@@ -680,6 +679,7 @@ impl ReceiverWorker {
                             if result.is_ok() {
                                 current = Some((generation, epoch));
                                 previous = None;
+                                suppress_failed_start_end = false;
                                 *worker_active_media_peer
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner()) = last_peer_key.clone();
@@ -687,6 +687,9 @@ impl ReceiverWorker {
                             let is_active =
                                 result.is_ok() || lease.active.is_some() || prev_media_active;
                             if !is_active {
+                                if result.is_err() {
+                                    suppress_failed_start_end = true;
+                                }
                                 *worker_active_media_peer
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner()) = None;
@@ -694,13 +697,16 @@ impl ReceiverWorker {
                             worker_media_active.store(is_active, Ordering::Release);
                             worker_wired_active
                                 .store(lease.control.wired_active(), Ordering::Release);
-                            if let Some(release) = lease.control.take_wired_release() {
-                                let _ = wired_tx.send(release);
-                            }
                             let _ = events_tx.send((
                                 epoch,
                                 ReceiverEvent::StartResult(generation, result),
                             ));
+                            if let Some(release) = lease.control.take_wired_release() {
+                                let _ = events_tx.send((
+                                    worker_session_epoch.load(Ordering::Acquire),
+                                    ReceiverEvent::WiredRelease(release),
+                                ));
+                            }
                         }
                         Command::Reset => {
                             /* BT RFCOMM loss after disableBluetooth must NOT tear down a live
@@ -746,6 +752,14 @@ impl ReceiverWorker {
                                 worker_media_active.store(is_active, Ordering::Release);
                                 if matches!(
                                     effective_phase,
+                                    ReceiverPhase::Waiting
+                                        | ReceiverPhase::Connecting
+                                        | ReceiverPhase::Streaming
+                                ) {
+                                    suppress_failed_start_end = false;
+                                }
+                                if matches!(
+                                    effective_phase,
                                     ReceiverPhase::Ended | ReceiverPhase::Restarted
                                 ) {
                                     lease.active = None;
@@ -754,17 +768,25 @@ impl ReceiverWorker {
                                     if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
                                         break 'worker;
                                     }
-                                    let _ = events_tx.send((
-                                        worker_session_epoch.load(Ordering::Acquire),
-                                        ReceiverEvent::Phase(0, effective_phase),
-                                    ));
-                                    previous = Some(effective_phase);
+                                    if !suppress_failed_start_end {
+                                        let _ = events_tx.send((
+                                            worker_session_epoch.load(Ordering::Acquire),
+                                            ReceiverEvent::Phase(0, effective_phase),
+                                        ));
+                                        previous = Some(effective_phase);
+                                    }
+                                    if effective_phase == ReceiverPhase::Ended {
+                                        suppress_failed_start_end = false;
+                                    }
                                 }
                             }
                             worker_wired_active
                                 .store(lease.control.wired_active(), Ordering::Release);
                             if let Some(release) = lease.control.take_wired_release() {
-                                let _ = wired_tx.send(release);
+                                let _ = events_tx.send((
+                                    worker_session_epoch.load(Ordering::Acquire),
+                                    ReceiverEvent::WiredRelease(release),
+                                ));
                             }
                         }
                         Command::ClearRfcommIdentification => {
@@ -862,6 +884,14 @@ impl ReceiverWorker {
                             worker_media_active.store(is_active, Ordering::Release);
                             if matches!(
                                 phase,
+                                ReceiverPhase::Waiting
+                                    | ReceiverPhase::Connecting
+                                    | ReceiverPhase::Streaming
+                            ) {
+                                suppress_failed_start_end = false;
+                            }
+                            if matches!(
+                                phase,
                                 ReceiverPhase::Ended
                                     | ReceiverPhase::Restarted
                                     | ReceiverPhase::Blocked
@@ -873,9 +903,13 @@ impl ReceiverWorker {
                                     break 'worker;
                                 }
                             }
-                            if current.is_some()
-                                || matches!(phase, ReceiverPhase::Ended | ReceiverPhase::Restarted)
-                            {
+                            let emit_phase = current.is_some()
+                                || (!suppress_failed_start_end
+                                    && matches!(
+                                        phase,
+                                        ReceiverPhase::Ended | ReceiverPhase::Restarted
+                                    ));
+                            if emit_phase {
                                 let (generation, epoch) = current.unwrap_or((
                                     0,
                                     worker_session_epoch.load(Ordering::Acquire),
@@ -888,17 +922,22 @@ impl ReceiverWorker {
                                     previous = Some(phase);
                                 }
                             }
+                            if phase == ReceiverPhase::Ended {
+                                current = None;
+                                suppress_failed_start_end = false;
+                            }
                         }
                         Err(error) => eprintln!("[receiver-control] heartbeat: {error}"),
                     }
                     /* Publish updated wired_active BEFORE enqueuing wired_release so the link
                      * loop never observes the release paired with a stale wired_active=true! */
                     worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
+                    let cur_epoch = worker_session_epoch.load(Ordering::Acquire);
                     if let Some(release) = lease.control.take_wired_release() {
-                        let _ = wired_tx.send(release);
+                        let _ = events_tx.send((cur_epoch, ReceiverEvent::WiredRelease(release)));
                     }
                     if let Some(seq) = lease.control.take_manual_connect() {
-                        let _ = manual_tx.send(seq);
+                        let _ = events_tx.send((cur_epoch, ReceiverEvent::ManualConnect(seq)));
                     }
                     polled = std::time::Instant::now();
                 }
@@ -927,8 +966,6 @@ impl ReceiverWorker {
             events,
             peeked: std::sync::Mutex::new(None),
             thread: Some(thread),
-            wired_releases,
-            manual_connects,
             renamed_peers,
         }
     }
@@ -1027,27 +1064,32 @@ impl ReceiverWorker {
         self.renamed_peers.try_recv().ok()
     }
 
-    pub fn try_result(&self) -> io::Result<Option<(u32, io::Result<String>)>> {
+    fn fill_peeked(&self, slot: &mut Option<ReceiverEvent>) -> io::Result<()> {
+        if slot.is_some() {
+            return Ok(());
+        }
         let expected = self.session_epoch.load(Ordering::Acquire);
-        let mut slot = self.peeked.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.is_none() {
-            loop {
-                match self.events.try_recv() {
-                    Ok((epoch, event)) if epoch == expected => {
-                        *slot = Some(event);
-                        break;
-                    }
-                    Ok(_) => continue,
-                    Err(TryRecvError::Empty) => return Ok(None),
-                    Err(TryRecvError::Disconnected) => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::BrokenPipe,
-                            "receiver worker stopped",
-                        ));
-                    }
+        loop {
+            match self.events.try_recv() {
+                Ok((epoch, event)) if epoch == expected => {
+                    *slot = Some(event);
+                    return Ok(());
+                }
+                Ok(_) => continue,
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "receiver worker stopped",
+                    ));
                 }
             }
         }
+    }
+
+    pub fn try_result(&self) -> io::Result<Option<(u32, io::Result<String>)>> {
+        let mut slot = self.peeked.lock().unwrap_or_else(|e| e.into_inner());
+        self.fill_peeked(&mut slot)?;
         if matches!(slot.as_ref(), Some(ReceiverEvent::StartResult(..))) {
             if let Some(ReceiverEvent::StartResult(generation, result)) = slot.take() {
                 return Ok(Some((generation, result)));
@@ -1056,20 +1098,8 @@ impl ReceiverWorker {
         Ok(None)
     }
     pub fn try_phase(&self) -> Option<(u32, ReceiverPhase)> {
-        let expected = self.session_epoch.load(Ordering::Acquire);
         let mut slot = self.peeked.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.is_none() {
-            loop {
-                match self.events.try_recv() {
-                    Ok((epoch, event)) if epoch == expected => {
-                        *slot = Some(event);
-                        break;
-                    }
-                    Ok(_) => continue,
-                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => return None,
-                }
-            }
-        }
+        let _ = self.fill_peeked(&mut slot);
         if matches!(slot.as_ref(), Some(ReceiverEvent::Phase(..))) {
             if let Some(ReceiverEvent::Phase(generation, phase)) = slot.take() {
                 return Some((generation, phase));
@@ -1078,10 +1108,24 @@ impl ReceiverWorker {
         None
     }
     pub fn try_wired_release(&self) -> Option<u32> {
-        self.wired_releases.try_recv().ok()
+        let mut slot = self.peeked.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.fill_peeked(&mut slot);
+        if matches!(slot.as_ref(), Some(ReceiverEvent::WiredRelease(..))) {
+            if let Some(ReceiverEvent::WiredRelease(release)) = slot.take() {
+                return Some(release);
+            }
+        }
+        None
     }
     pub fn try_manual_connect(&self) -> Option<u32> {
-        self.manual_connects.try_recv().ok()
+        let mut slot = self.peeked.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.fill_peeked(&mut slot);
+        if matches!(slot.as_ref(), Some(ReceiverEvent::ManualConnect(..))) {
+            if let Some(ReceiverEvent::ManualConnect(seq)) = slot.take() {
+                return Some(seq);
+            }
+        }
+        None
     }
     pub fn is_wired_active(&self) -> bool {
         self.wired_active.load(Ordering::Acquire)
@@ -1165,13 +1209,13 @@ mod tests {
     fn semantic_outgoing_discards_old_child_even_on_same_link_generation() {
         let (commands,_)=mpsc::channel();let (metadata,_)=mpsc::sync_channel(1);
         let (semantic,_)=mpsc::sync_channel(1);let (tx,outgoing)=mpsc::sync_channel(4);
-        let (ev_tx,events)=mpsc::channel();let (_,wired_releases)=mpsc::channel();let (_,manual_connects)=mpsc::channel();let (_,renamed_peers)=mpsc::channel();
+        let (ev_tx,events)=mpsc::channel();let (_,renamed_peers)=mpsc::channel();
         let worker=ReceiverWorker{commands,metadata,semantic,outgoing,
             delivery_epoch:Arc::new(AtomicU32::new(3)),session_epoch:Arc::new(AtomicU32::new(1)),
             wired_active:Arc::new(AtomicBool::new(false)),
             media_active:Arc::new(AtomicBool::new(false)),
             active_media_peer:Arc::new(std::sync::Mutex::new(None)),
-            events,peeked:std::sync::Mutex::new(None),wired_releases,manual_connects,renamed_peers,thread:None};
+            events,peeked:std::sync::Mutex::new(None),renamed_peers,thread:None};
         tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
         assert_eq!(worker.try_outgoing(),Some((7,vec![2])));
         tx.send((7,3,vec![3])).unwrap();worker.delivery_epoch.store(4,Ordering::Release);
@@ -1194,6 +1238,16 @@ mod tests {
         assert!(worker.try_result().unwrap().is_none());
         assert_eq!(worker.try_phase(), Some((1, ReceiverPhase::Ended)));
         assert_eq!(worker.try_result().unwrap().unwrap().1.unwrap(), "bounced-pi");
+        /* Strict FIFO ordering: WiredRelease & ManualConnect must NOT overtake Phase(Ended)! */
+        ev_tx.send((2,ReceiverEvent::Phase(1,ReceiverPhase::Ended))).unwrap();
+        ev_tx.send((2,ReceiverEvent::WiredRelease(9))).unwrap();
+        ev_tx.send((2,ReceiverEvent::ManualConnect(10))).unwrap();
+        assert_eq!(worker.try_wired_release(), None);
+        assert_eq!(worker.try_manual_connect(), None);
+        assert_eq!(worker.try_phase(), Some((1, ReceiverPhase::Ended)));
+        assert_eq!(worker.try_manual_connect(), None);
+        assert_eq!(worker.try_wired_release(), Some(9));
+        assert_eq!(worker.try_manual_connect(), Some(10));
     }
     #[test]
     fn semantic_tcp_retry_reuses_sequence_and_new_child_resets_it() {
