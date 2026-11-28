@@ -468,6 +468,8 @@ impl SiReceiverControl {
             if b.peer.key == peer.key
                 && !b.draining
                 && !b.awaiting_restart_start
+                && b.epoch == hello.epoch
+                && b.device == started.device
                 && b.session == started.session
                 && b.child != 0
             {
@@ -605,8 +607,12 @@ impl ReceiverControl for SiReceiverControl {
         self.receiver.now_playing(binding.link, frame)
     }
     fn set_peer(&mut self, peer: Option<PeerIdentity>) -> io::Result<()> {
+        self.peer = peer.clone();
         if let (Some(identity), Some(binding)) = (&peer, &self.binding) {
-            if identity.key == binding.peer.key && identity.name != binding.peer.name {
+            if !binding.draining
+                && identity.key == binding.peer.key
+                && identity.name != binding.peer.name
+            {
                 let reply = self.client.call(
                     UPSERT,
                     binding.epoch,
@@ -620,7 +626,6 @@ impl ReceiverControl for SiReceiverControl {
                 self.binding.as_mut().unwrap().peer = identity.clone();
             }
         }
-        self.peer = peer;
         Ok(())
     }
     fn update_peer_name(&mut self, name: &str) -> io::Result<Option<String>> {

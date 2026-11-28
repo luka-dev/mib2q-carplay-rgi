@@ -402,6 +402,7 @@ struct StartAction {
     synthetic_connect: Option<(u32, String)>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn complete_receiver_starts<A: control::AuthProvider>(
     link: &mut BridgeLink,
     tunnel: &mut iap_tunnel::TunnelServer<A>,
@@ -411,6 +412,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
     now_ms: u64,
     recovery: &mut recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
+    cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
 ) -> io::Result<StartAction> {
     while let Some((generation,frame))=receiver.try_outgoing() {
         if tunnel.send_control(generation, frame.clone(), now_ms) {
@@ -495,6 +497,10 @@ fn complete_receiver_starts<A: control::AuthProvider>(
             }
         };
         if !recovery.is_starting(generation) {
+            receiver.reset()?;
+            if let Some((_, _, installed)) = cached_rfcomm_id.as_mut() {
+                *installed = false;
+            }
             continue;
         }
         let reply = match control::bind_receiver_identity(&reply, &id) {
@@ -503,6 +509,9 @@ fn complete_receiver_starts<A: control::AuthProvider>(
                 recovery.started(generation, false, now_ms);
                 eprintln!("[receiver-control] identity generation {generation}: {error}");
                 receiver.reset()?;
+                if let Some((_, _, installed)) = cached_rfcomm_id.as_mut() {
+                    *installed = false;
+                }
                 continue;
             }
         };
@@ -666,6 +675,7 @@ fn step_control<
         now_ms,
         recovery,
         lost_link,
+        cached_rfcomm_id,
     )?;
     if action.rfcomm_started {
         if let Some(peer) = current_peer.as_ref() {
@@ -1557,6 +1567,9 @@ fn serve_stream_inner<
                 lost_link.clear_active();
                 pending_synthetic_connect = None;
                 receiver.reset()?;
+                if let Some((_, _, installed)) = cached_rfcomm_id.as_mut() {
+                    *installed = false;
+                }
                 #[cfg(any(test, target_os = "nto"))]
                 connector.reset_if_generation(stale_gen);
             }
@@ -1955,8 +1968,19 @@ mod tests {
         let mut recovery = recovery::Recovery::default();
         let mut lost_link = recovery::LostLinkRecovery::default();
         let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
+        let mut cached_rfcomm_id = None;
         loop {
-            match complete_receiver_starts(&mut link, &mut tunnel, None, &receiver, &mut pending, 0, &mut recovery, &mut lost_link) {
+            match complete_receiver_starts(
+                &mut link,
+                &mut tunnel,
+                None,
+                &receiver,
+                &mut pending,
+                0,
+                &mut recovery,
+                &mut lost_link,
+                &mut cached_rfcomm_id,
+            ) {
                 Ok(action) if !action.rfcomm_started && action.synthetic_connect.is_none() && pending.is_empty() => break,
                 Ok(action) if !action.rfcomm_started && action.synthetic_connect.is_none() && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(1))

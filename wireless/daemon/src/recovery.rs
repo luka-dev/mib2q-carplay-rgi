@@ -1056,7 +1056,7 @@ impl Recovery {
         ConnectRetryAction::Exhausted
     }
     pub fn observe(&mut self, generation: u32, phase: ReceiverPhase, now: u64) -> bool {
-        if self.generation != Some(generation) {
+        if self.generation != Some(generation) || self.stage == Stage::Starting {
             return false;
         }
         let next = match phase {
@@ -1506,5 +1506,27 @@ mod tests {
         assert_eq!(mc[0].name, "Лука iPhone 16");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn observe_ignores_pre_start_phases_while_starting() {
+        let mut r = Recovery::default();
+        r.reset(Some(1));
+        assert!(r.offer(1, vec![0x43, 0x01]));
+        r.started(1, true, 1_000);
+        assert!(r.observe(1, ReceiverPhase::Blocked, 2_000));
+        // USB unplugs -> wired_released moves Blocked -> Starting.
+        assert_eq!(r.wired_released(1, true), Some(vec![0x43, 0x01]));
+        assert!(r.is_starting(1));
+        // Stale pre-start Ended/Draining/Blocked queued ahead of StartResult in the
+        // worker FIFO MUST NOT clobber Stage::Starting!
+        assert!(!r.observe(1, ReceiverPhase::Ended, 2_010));
+        assert!(!r.observe(1, ReceiverPhase::Draining, 2_020));
+        assert!(!r.observe(1, ReceiverPhase::Blocked, 2_030));
+        assert!(r.is_starting(1));
+        // StartResult arrives cleanly and transitions Starting -> AwaitingMedia.
+        r.started(1, true, 2_050);
+        assert!(r.is_awaiting_media(1));
+        assert!(r.observe(1, ReceiverPhase::Streaming, 2_500));
     }
 }
