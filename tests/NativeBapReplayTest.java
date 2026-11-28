@@ -44,7 +44,7 @@ public final class NativeBapReplayTest {
     }
     static void splitOwnership() {
         Sink s = new Sink(); GatedCombiService g = new GatedCombiService(s.endpoint()); seed(g);
-        s.calls.clear(); g.setRouteGuidanceBlocked(true); g.setCurrentPositionInfoBlocked(true);
+        s.calls.clear(); g.setRouteGuidanceBlocked(true); g.setCurrentPositionInfoBlocked(true); g.setMapOverlayBlocked(true);
         check(s.calls.isEmpty(),"acquisition did endpoint I/O");
         g.replayPending(); check(s.calls.equals(Arrays.asList("updateMapScale","updateAltitude")),"hide policy");
         s.calls.clear(); seed(g); // MapScale must ACK each SetGet even while gated.
@@ -57,19 +57,26 @@ public final class NativeBapReplayTest {
         check("latest".equals(s.values.get("updateCurrentPositionInfo")[0]),"latest street missing");
         check("".equals(s.values.get("updateTurnToInfo")[0]),"native clear lost");
         check(!g.hasPendingReplay(),"blocked route data kept recovery spinning");
-        s.calls.clear(); g.setRouteGuidanceBlocked(false); g.replayPending();
+        s.calls.clear(); g.setRouteGuidanceBlocked(false); g.setMapOverlayBlocked(false); g.replayPending();
         check(s.calls.subList(0,5).equals(Arrays.asList(SYNC)),"sync ordering");
         check(s.calls.size()==9,"disconnect restored wrong group");
         check(((Integer)s.values.get("updateMapScale")[2])==250,"scale not restored");
         check(((Integer)s.values.get("updateAltitude")[0])==120,"altitude not restored");
         s.calls.clear(); g.replayPending(); check(s.calls.isEmpty(),"successful replay duplicated");
         g.requestReplay(false); g.replayPending(); check(s.calls.size()==5,"repeated cleanup not repaired");
+        // Verify independent MapOverlay vs RouteGuidance gating (Maps on Cluster = OFF with RGI = ON)
+        s.calls.clear(); g.setRouteGuidanceBlocked(true); g.replayPending();
+        check(s.calls.isEmpty(),"RG-only block must not hide stock MapScale/Altitude");
+        g.updateMapScale(1,false,500,0,false);
+        check(s.calls.equals(Arrays.asList("updateMapScale")) && ((Integer)s.values.get("updateMapScale")[2])==500,
+              "stock MapScale suppressed when MapOverlay is not blocked");
+        g.setRouteGuidanceBlocked(false); g.replayPending();
     }
     static void failureAndSupersession() {
         for (String name : OWNED) {
             Sink s = new Sink(); GatedCombiService g = new GatedCombiService(s.endpoint()); seed(g);
-            g.setRouteGuidanceBlocked(true); g.setCurrentPositionInfoBlocked(true); g.replayPending();
-            g.setRouteGuidanceBlocked(false); g.setCurrentPositionInfoBlocked(false);
+            g.setRouteGuidanceBlocked(true); g.setCurrentPositionInfoBlocked(true); g.setMapOverlayBlocked(true); g.replayPending();
+            g.setRouteGuidanceBlocked(false); g.setCurrentPositionInfoBlocked(false); g.setMapOverlayBlocked(false);
             s.failing=name; s.failures=1; s.calls.clear(); g.replayPending();
             check(g.hasPendingReplay(),"failed restore forgotten: "+name);
             s.calls.clear(); g.replayPending(); check(!g.hasPendingReplay(),"retry did not converge: "+name);

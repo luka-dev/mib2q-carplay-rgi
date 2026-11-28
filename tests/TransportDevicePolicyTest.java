@@ -294,30 +294,69 @@ public final class TransportDevicePolicyTest {
             }
             TransportDevicePolicy.setPolicyPathForTest(policyFile.getPath());
             try {
+                // Verify exact stock SI DataProxy::addUniqueID (0x16EEF4) MD5 formula against
+                // observed QEMU SI output: bt:06:05:04:03:02:01 -> a5a4358ba6a43cf5bc7716509402f262
+                check("a5a4358ba6a43cf5bc7716509402f262".equals(
+                          TransportDevicePolicy.siWirelessUniqueId("bt:06:05:04:03:02:01")),
+                      "SI uniqueID MD5 formula mismatch against live SI output");
+                String knownHash = TransportDevicePolicy.siWirelessUniqueId("bt:EF:BC:CD:4C:0F:84");
+                String known2Hash = TransportDevicePolicy.siWirelessUniqueId("bt:11:22:33:44:55:66");
+                String deniedHash = TransportDevicePolicy.siWirelessUniqueId("bt:DE:AD:BE:EF:00:01");
+                String unknownHash = TransportDevicePolicy.siWirelessUniqueId("bt:99:88:77:66:55:44");
+                check("db1d51dec0a611ff9893bf8c7fc7bfdd".equals(knownHash), "knownHash mismatch");
+                check("7c94203e35f2a5000e1cdfb30b3f5d74".equals(known2Hash), "known2Hash mismatch");
+                check("c4ff84664a9aa5fc5c1226b5dcf24adf".equals(deniedHash), "deniedHash mismatch");
+                check("aa0cd065d1c64470b42b778c617f8703".equals(unknownHash), "unknownHash mismatch");
+
+                // Persisted offline wireless phones loaded before UPSERT must still resolve as wireless
+                // (so Connection Manager shows the Wi-Fi icon instead of falling back to USB).
+                check(TransportDevicePolicy.isWirelessAddress(knownHash),
+                      "persisted known wireless MD5 hash not recognized as wireless before UPSERT");
+                check(TransportDevicePolicy.isWirelessAddress(deniedHash),
+                      "persisted denied wireless MD5 hash not recognized as wireless before UPSERT");
+                check(SmartphoneTransportIcons.resolveIconIndex(
+                          "TMDeviceID [address=" + knownHash + ", smartphoneType=CARPLAY]")
+                      == SmartphoneTransportIcons.ICON_WIFI,
+                      "offline persisted wireless phone showed USB icon instead of Wi-Fi");
+
                 CarPlaySettingsUi.selectWirelessCarPlay(1);
                 TMDevice knownPhone = phone("bt:EF:BC:CD:4C:0F:84");
                 TMDevice knownLower = phone("bt:ef:bc:cd:4c:0f:84");
+                TMDevice knownHashedPhone = phone(knownHash);
+                TMDevice known2HashedPhone = phone(known2Hash);
                 TMDevice unknownPhone = phone("bt:99:88:77:66:55:44");
+                TMDevice unknownHashedPhone = phone(unknownHash);
                 TMDevice deniedPhone = phone("bt:DE:AD:BE:EF:00:01");
+                TMDevice deniedHashedPhone = phone(deniedHash);
+                // Register unknownHashedPhone as WLAN via DSI presentation (as real SI does)
+                TransportDevicePolicy.presentation(new Device(91, "Guest iPhone", 2, unknownHash, 4));
 
                 nh.readyForActivation(knownPhone);
                 nh.readyForActivation(knownLower);
-                check(popupAccepts[0] == 2, "known wireless phone still flashed NewDeviceHMIHandler popup");
+                nh.readyForActivation(knownHashedPhone);
+                nh.readyForActivation(known2HashedPhone);
+                check(popupAccepts[0] == 2, "known wireless phone (raw or SI MD5 hash) still flashed NewDeviceHMIHandler popup");
 
                 nh.readyForActivation(unknownPhone);
                 check(popupAccepts[0] == 3, "unknown wireless phone wrongly suppressed NewDeviceHMIHandler popup");
 
+                nh.readyForActivation(unknownHashedPhone);
+                check(popupAccepts[0] == 4, "unknown hashed wireless phone wrongly suppressed NewDeviceHMIHandler popup");
+
                 nh.readyForActivation(deniedPhone);
-                check(popupAccepts[0] == 4, "denied wireless phone wrongly suppressed NewDeviceHMIHandler popup");
+                check(popupAccepts[0] == 5, "denied wireless phone wrongly suppressed NewDeviceHMIHandler popup");
+
+                nh.readyForActivation(deniedHashedPhone);
+                check(popupAccepts[0] == 6, "denied hashed wireless phone wrongly suppressed NewDeviceHMIHandler popup");
 
                 // Wireless CarPlay = OFF does not suppress via known wireless list
                 CarPlaySettingsUi.selectWirelessCarPlay(0);
-                nh.readyForActivation(knownPhone);
-                check(popupAccepts[0] == 5, "wireless=0 wrongly suppressed popup via known list");
+                nh.readyForActivation(knownHashedPhone);
+                check(popupAccepts[0] == 7, "wireless=0 wrongly suppressed popup via known list");
                 CarPlaySettingsUi.selectWirelessCarPlay(1);
 
                 // AutomaticDeviceActivator First-Connected-Wins is unaffected by known= roster!
-                put(activator, "activeDevice", knownPhone);
+                put(activator, "activeDevice", knownHashedPhone);
                 ready.invoke(listener, wirelessPhone2);
                 check(wl2Act[0] == 0 && wl2Deact[0] == 2,
                       "known wireless phone broke First-Connected-Wins in AutomaticDeviceActivator");

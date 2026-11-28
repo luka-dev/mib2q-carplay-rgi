@@ -21,13 +21,15 @@ public class GatedCombiService implements CombiBAPServiceNavi {
     final CombiBAPServiceNavi real;
     volatile boolean blockRouteGuidance;
     volatile boolean blockCurrentPositionInfo;
+    volatile boolean blockMapOverlay;
     private boolean retired;
 
     /* Index by BAP function ID. Typed closures retain one value per function,
      * never a history of maneuvers. SYNC is the stock RGStatus sync(0) group. */
     private static final long SYNC = bit(17) | bit(39) | bit(23) | bit(18) | bit(49);
     private static final long POSITION = bit(19) | bit(20) | bit(21) | bit(22) | bit(46);
-    private static final long ROUTE = SYNC | bit(24) | bit(55) | bit(45) | bit(47);
+    private static final long ROUTE = SYNC | bit(24) | bit(55);
+    private static final long MAP_OVERLAY = bit(45) | bit(47);
     private static final int[] ORDER = {17, 39, 23, 18, 49, 24, 55, 19, 20, 21, 22, 46, 45, 47};
     private interface Value { void send(CombiBAPServiceNavi to); }
     private final Value[] latest = new Value[56];
@@ -38,7 +40,9 @@ public class GatedCombiService implements CombiBAPServiceNavi {
     public GatedCombiService(CombiBAPServiceNavi r) { this.real = r; }
     private static long bit(int id) { return 1L << id; }
     private long allowed() {
-        return (blockRouteGuidance ? 0L : ROUTE) | (blockCurrentPositionInfo ? 0L : POSITION);
+        return (blockRouteGuidance ? 0L : ROUTE)
+            | (blockCurrentPositionInfo ? 0L : POSITION)
+            | (blockMapOverlay ? 0L : MAP_OVERLAY);
     }
 
     /** Acquiring ownership is synchronous with stock writes, but does no I/O.
@@ -47,6 +51,15 @@ public class GatedCombiService implements CombiBAPServiceNavi {
         if (retired || blockRouteGuidance == active) return;
         blockRouteGuidance = active;
         pending |= known & ROUTE;
+    }
+
+    /** Gate stock MapScale (FctID 45) and Altitude (FctID 47) independently of RG:
+     * hide only when CarPlay Maps owns the cluster (Maps on Cluster = ON), so stock Audi
+     * map keeps its scale bar and elevation whenever Maps on Cluster = OFF. */
+    public synchronized void setMapOverlayBlocked(boolean active) {
+        if (retired || blockMapOverlay == active) return;
+        blockMapOverlay = active;
+        pending |= known & MAP_OVERLAY;
         hideScalePending = hideAltitudePending = active;
     }
 
@@ -204,7 +217,7 @@ public class GatedCombiService implements CombiBAPServiceNavi {
         publish(45, new Value() { public void send(CombiBAPServiceNavi to) {
             to.updateMapScale(autoZoom, active, scale, unit, intersection);
         } });
-        if (!retired && blockRouteGuidance) {
+        if (!retired && blockMapOverlay) {
             // Every MapScale SetGet needs a Status ACK, even if hidden value is unchanged.
             hideScalePending = true;
             sendHiddenMapScale();

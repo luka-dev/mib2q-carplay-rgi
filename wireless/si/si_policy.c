@@ -154,24 +154,23 @@ void si_policy_sync_settings_file(struct si_policy *p) {
             p->hfp_call_active = 0;
             p->hfp_loaded = 0;
         } else {
-            uint64_t hm = (uint64_t)st.st_mtime;
-            if (!p->hfp_loaded || hm != p->hfp_mtime) {
-                FILE *hf = fopen(p->hfp_path, "r");
-                if (hf) {
-                    char hb[16] = {0};
-                    if (fgets(hb, sizeof(hb), hf)) p->hfp_call_active = (hb[0] == '1');
-                    else p->hfp_call_active = 0;
-                    fclose(hf);
-                    p->hfp_mtime = hm;
-                    p->hfp_loaded = 1;
-                }
+            /* Always re-read this 2-byte /tmp RAMFS flag: integer-second st_mtime
+             * misses same-second 1->0 HFP transitions (leaving wireless blocked). */
+            FILE *hf = fopen(p->hfp_path, "r");
+            if (hf) {
+                char hb[16] = {0};
+                if (fgets(hb, sizeof(hb), hf)) p->hfp_call_active = (hb[0] == '1');
+                else p->hfp_call_active = 0;
+                fclose(hf);
+                p->hfp_mtime = (uint64_t)st.st_mtime;
+                p->hfp_loaded = 1;
             }
         }
     }
     if (!p->settings_path[0]) return;
     if (stat(p->settings_path, &st) != 0) return;
-    uint64_t mtime = (uint64_t)st.st_mtime;
-    if (p->settings_loaded && mtime == p->settings_mtime) return;
+    /* Always re-read this <200-byte /tmp RAMFS settings file so same-second UI toggles
+     * (constant length 0<->1) are never missed by 1-second st_mtime granularity. */
     FILE *f = fopen(p->settings_path, "r");
     if (!f) return;
     int changed = 0;
@@ -193,7 +192,7 @@ void si_policy_sync_settings_file(struct si_policy *p) {
         }
     }
     fclose(f);
-    p->settings_mtime = mtime;
+    p->settings_mtime = (uint64_t)st.st_mtime;
     p->settings_loaded = 1;
     if (changed) (void)si_policy_save(p);
 }

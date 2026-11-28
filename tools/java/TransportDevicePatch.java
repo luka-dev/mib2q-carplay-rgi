@@ -23,6 +23,10 @@ public final class TransportDevicePatch {
     static final String CONN_STATE = "L" + PHYSICAL + "$ConnectState;";
     static final String NEW_DEVICE = ROOT + "hmi/NewDeviceHMIHandler";
     static final String AUTO_ACTIVATOR = ROOT + "AutomaticDeviceActivator$EventListener";
+    static final String LAST_MODE_TRACKER = ROOT + "AutomaticDeviceActivator$LastModeTracker";
+    static final String LAST_MODE_PREDICATE = ROOT + "AutomaticDeviceActivator$LastModeTracker$1$1";
+    static final String INTER_APP = ROOT + "TMInterAppHandler";
+    static final String TM_DEVICE_DTO = "Lde/audi/atip/interapp/terminalmode/TerminalModeDevice;";
 
     static byte[] read(JarFile jar, String name) throws IOException {
         try (InputStream in = jar.getInputStream(jar.getJarEntry(name + ".class"));
@@ -55,6 +59,29 @@ public final class TransportDevicePatch {
         code.add(new VarInsnNode(Opcodes.ALOAD, 1));
         code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, method,
                                    "(" + DEVICE + ")Z", false));
+        code.add(new JumpInsnNode(Opcodes.IFEQ, cont));
+        code.add(new InsnNode(Opcodes.RETURN));
+        code.add(cont);
+        return code;
+    }
+    static InsnList guardIgnorePolicyBool(String method) {
+        InsnList code = new InsnList();
+        LabelNode cont = new LabelNode();
+        code.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, method,
+                                   "(" + DEVICE + ")Z", false));
+        code.add(new JumpInsnNode(Opcodes.IFEQ, cont));
+        code.add(new InsnNode(Opcodes.ICONST_0));
+        code.add(new InsnNode(Opcodes.IRETURN));
+        code.add(cont);
+        return code;
+    }
+    static InsnList guardManualActivation() {
+        InsnList code = new InsnList();
+        LabelNode cont = new LabelNode();
+        code.add(new VarInsnNode(Opcodes.ALOAD, 2));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, "interceptManualActivation",
+                                   "(" + CONTROL + ")Z", false));
         code.add(new JumpInsnNode(Opcodes.IFEQ, cont));
         code.add(new InsnNode(Opcodes.RETURN));
         code.add(cont);
@@ -112,12 +139,21 @@ public final class TransportDevicePatch {
                         || call.name.equals("shouldIgnoreNewDevicePopup")) {
                     AbstractInsnNode after = n.getNext();
                     removeBackward(m.instructions, n, 2); // ALOAD 1 + INVOKESTATIC
+                    if (m.desc.endsWith(")Z")) {
+                        removeForward(m.instructions, after, 4); // IFEQ + ICONST_0 + IRETURN + LabelNode
+                    } else {
+                        removeForward(m.instructions, after, 3); // IFEQ + RETURN + LabelNode
+                    }
+                } else if (call.name.equals("interceptManualActivation")) {
+                    AbstractInsnNode after = n.getNext();
+                    removeBackward(m.instructions, n, 2); // ALOAD 2 + INVOKESTATIC
                     removeForward(m.instructions, after, 3); // IFEQ + RETURN + LabelNode
                 } else if (call.name.equals("allowDisconnectDevice")) {
                     AbstractInsnNode after = n.getNext();
                     removeBackward(m.instructions, n, 8); // 7 args + INVOKESTATIC
                     removeForward(m.instructions, after, 4); // IFNE + ICONST_0 + IRETURN + LabelNode
-                } else if (call.name.equals("handleAlreadyActive")) {
+                } else if (call.name.equals("handleAlreadyActive")
+                        || call.name.equals("handleLastModeSkipped")) {
                     // Restore exact original invokevirtual TMDeviceControl.deactivateDevice()V
                     m.instructions.insertBefore(n.getPrevious(), new MethodInsnNode(
                         Opcodes.INVOKEVIRTUAL, ROOT + "device/TMDeviceControl", "deactivateDevice", "()V", false));
@@ -149,6 +185,19 @@ public final class TransportDevicePatch {
             return hash.equals("81a269193eb3ecdffee37a0884615cde196bde865b48db7b68f6694d8c13d6c6") // US/EU
                 || hash.equals("4ad16d0b0a67303f05b8dcd982536a2df7a72d6c7b1c1b52e7981991175715d0") // CN MU1003
                 || hash.equals("46f567096e8219cd173e9c42f3530ec449c8843cf1b22dffdf157c36e290e2a7"); // CN MU1404
+        }
+        if (name.equals(LAST_MODE_TRACKER)) {
+            return hash.equals("272287d1f5297ad3af94d161c64cc7f99945a1ddd700dfd0a50e419039dfa884") // US/EU
+                || hash.equals("fff7610882894c092db110c281ab601e46997b108506565bd4da7d86196ec410") // CN MU1003
+                || hash.equals("be55222ccbea6380b556f9a0adde86bec9f40339ea6b4501c56387e64101d44e"); // CN MU1404
+        }
+        if (name.equals(LAST_MODE_PREDICATE)) {
+            return hash.equals("700dadb7aea999cc7fd48d79a0c3eeed7a8fec29d6be831a9aa7165da70c68ac") // US/EU/CN MU1003
+                || hash.equals("e3e6123e0d557d46cdb7f273755958b372d644b7520375cd92312025d52e9912"); // CN MU1404
+        }
+        if (name.equals(INTER_APP)) {
+            return hash.equals("6204e01727f32e3851e629f4a5780bdd55fabcf59613e936983ca9aa9bc62d4d") // US/EU/CN MU1003
+                || hash.equals("399517c36637480c1088928a34c6bfab7311c2ad601c6952ec0052d31001607c"); // CN MU1404
         }
         return false;
     }
@@ -184,12 +233,15 @@ public final class TransportDevicePatch {
                 }
             }
         } else if (name.equals(NEW_DEVICE)) {
-            expectedEdits = 3;
+            expectedEdits = 4;
             for (MethodNode m : c.methods) {
                 if (m.name.equals("setDisclaimerDevice") && m.desc.equals("(" + DEVICE + ")V")) {
                     m.instructions.insert(prepare(name, "prepareDisclaimer", DEVICE));
                     edits++;
                 } else if (m.name.equals("readyForActivation") && m.desc.equals("(" + DEVICE + ")V")) {
+                    m.instructions.insert(guardIgnorePolicy("shouldIgnoreNewDevicePopup"));
+                    edits++;
+                } else if (m.name.equals("requestUserDecision") && m.desc.equals("(" + DEVICE + ")V")) {
                     m.instructions.insert(guardIgnorePolicy("shouldIgnoreNewDevicePopup"));
                     edits++;
                 } else if (m.name.equals("showScreen") && m.desc.equals("(" + LIST + "Ljava/lang/String;)V")) {
@@ -205,8 +257,10 @@ public final class TransportDevicePatch {
                     }
                 }
             }
-        } else if (name.equals(AUTO_ACTIVATOR)) {
+        } else if (name.equals(AUTO_ACTIVATOR) || name.equals(LAST_MODE_TRACKER)) {
             expectedEdits = 2;
+            String deactivateHelper = name.equals(LAST_MODE_TRACKER)
+                ? "handleLastModeSkipped" : "handleAlreadyActive";
             for (MethodNode m : c.methods) {
                 if (m.name.equals("readyForActivation") && m.desc.equals("(" + DEVICE + ")V")) {
                     m.instructions.insert(guardIgnorePolicy("shouldIgnoreAutoActivation"));
@@ -219,11 +273,33 @@ public final class TransportDevicePatch {
                             && call.name.equals("deactivateDevice") && call.desc.equals("()V")) {
                             InsnList repl = new InsnList();
                             repl.add(new VarInsnNode(Opcodes.ALOAD, 1));
-                            repl.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, "handleAlreadyActive",
+                            repl.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, deactivateHelper,
                                                        "(" + CONTROL + DEVICE + ")V", false));
                             m.instructions.insertBefore(n, repl);
                             m.instructions.remove(n);
                             edits++;
+                        }
+                    }
+                }
+            }
+        } else if (name.equals(LAST_MODE_PREDICATE)) {
+            expectedEdits = 1;
+            for (MethodNode m : c.methods) {
+                if (m.name.equals("apply") && m.desc.equals("(" + DEVICE + ")Z")) {
+                    m.instructions.insert(guardIgnorePolicyBool("shouldIgnoreAutoActivation"));
+                    edits++;
+                }
+            }
+        } else if (name.equals(INTER_APP)) {
+            expectedEdits = 1;
+            for (MethodNode m : c.methods) {
+                if (m.name.equals("tryToActivateDevice") && m.desc.equals("(" + TM_DEVICE_DTO + ")V")) {
+                    for (AbstractInsnNode n : m.instructions.toArray()) {
+                        if (n instanceof VarInsnNode && n.getOpcode() == Opcodes.ASTORE
+                                && ((VarInsnNode)n).var == 2) {
+                            m.instructions.insert(n, guardManualActivation());
+                            edits++;
+                            break;
                         }
                     }
                 }
@@ -241,7 +317,8 @@ public final class TransportDevicePatch {
     public static void main(String[] args) throws Exception {
         require(args.length == 2, "usage: TransportDevicePatch stock.jar output-classes");
         try (JarFile jar = new JarFile(args[0])) {
-            for (String name : new String[] {PHYSICAL, NEW_DEVICE, AUTO_ACTIVATOR}) {
+            for (String name : new String[] {PHYSICAL, NEW_DEVICE, AUTO_ACTIVATOR,
+                                             LAST_MODE_TRACKER, LAST_MODE_PREDICATE, INTER_APP}) {
                 Path output = Paths.get(args[1], name + ".class");
                 byte[] bytes = patch(name, read(jar, name));
                 Files.createDirectories(output.getParent());

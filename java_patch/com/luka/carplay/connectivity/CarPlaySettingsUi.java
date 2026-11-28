@@ -480,6 +480,7 @@ public final class CarPlaySettingsUi {
     public static void boot(IFrameworkAccess framework) {
         try {
             fw = framework;
+            try { com.luka.carplay.tone.SoundControlUi.setFramework(framework); } catch (Throwable ignored) { }
             try {
                 FlushValuesDict.register(NAMESPACE, KEY_UPMIX);
                 FlushValuesDict.register(NAMESPACE, KEY_SPATIAL);

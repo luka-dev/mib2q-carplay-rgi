@@ -137,6 +137,11 @@ public class BAPBridge {
     /* REPLACE: true from CarPlay connect (engageTakeover) to disconnect (disengageTakeover);
      * keeps onShutdown from reopening the RG gate when CarPlay nav merely ends mid-session. */
     private volatile boolean takeoverEngaged = false;
+    private volatile boolean takeoverComplete = false;
+    private boolean takeoverLogged = false;
+    private boolean bapGuidanceOwned = false;
+    private boolean clusterRouteInfoForced = false;
+    private boolean gfxAvailableForced = false;
     private boolean nativeStopAttempted = false;
     /* Our rgActive forge is an overlay on shared HMI state, not our own flag: the whole
      * navigation app reads DSIResponseContainer.isRgActive() (StartRouteGuidanceSequences,
@@ -607,6 +612,7 @@ public class BAPBridge {
      */
     private void forceClusterRouteInfoState(boolean active) {
         if (csRef == null) return;
+        if (!active && !clusterRouteInfoForced) return;
 
         try {
             csRef.setCarPlayRgiActive(active);
@@ -620,6 +626,7 @@ public class BAPBridge {
             try { csRef.updateRGIString(null); }
             catch (Exception e) { Log.w(TAG, "force rgiValid=false failed: " + e.getMessage()); }
         }
+        clusterRouteInfoForced = active;
 
         try { csRef.triggerRefreshRGIValid(); }
         catch (Exception e) { Log.w(TAG, "refreshRGIValid failed: " + e.getMessage()); }
@@ -640,6 +647,10 @@ public class BAPBridge {
     /** @return true once the native RG gate is actually installed+shut; false if ClusterService
      *  isn't up yet so the caller (RgdModule) keeps retrying — otherwise a connected session with
      *  no CarPlay navigation would run with stock RG never blocked. */
+    public boolean isTakeoverEngaged() { return takeoverEngaged; }
+    public boolean isTakeoverComplete() { return takeoverComplete; }
+    public boolean isBapGuidanceOwned() { return bapGuidanceOwned; }
+
     public boolean engageTakeover() {
         if (!initialized) return false;
         try {
@@ -650,7 +661,11 @@ public class BAPBridge {
             }
             if (!nativeStopAttempted) return false;
             if (com.luka.carplay.core.AltScreenNavStatusGate.setRouteGuidanceBlocked(true)) {
-                Log.i(TAG, "REPLACE: takeover engaged (stock nav cancelled, RG gate shut)");
+                takeoverComplete = true;
+                if (!takeoverLogged) {
+                    takeoverLogged = true;
+                    Log.i(TAG, "REPLACE: takeover engaged (stock nav cancelled, RG gate shut)");
+                }
                 return true;
             }
             return false;
@@ -664,6 +679,9 @@ public class BAPBridge {
     public void disengageTakeover() {
         try {
             takeoverEngaged = false;
+            takeoverComplete = false;
+            takeoverLogged = false;
+            bapGuidanceOwned = false;
             /* Last chance to hand the container back its DSI value: onShutdown may never have
              * run (CarPlay yanked without a route ever starting), and a leaked forge outlives
              * the phone -- native route guidance then aborts until the head unit reboots. */
@@ -757,6 +775,7 @@ public class BAPBridge {
              * 1. RGStatus(1) - FctID 17 -> triggers startSync(0) for {17,39,23,18,49}
              * 2. Complete sync(0) window: rgType(39), descriptor(23), distance(18), exitView(49)
              */
+            bapGuidanceOwned = true;
             appConnectorNavi.updateRGStatus(1);                                      /* FctID 17 -> sync(0) */
             appConnectorNavi.updateActiveRGType(ACTIVE_RGTYPE);                      /* FctID 39 */
 
@@ -807,11 +826,19 @@ public class BAPBridge {
         forceClusterRouteInfoState(false);
         forceGfxAvailable(false);
         bapSessionStarted = false;
+        bapGuidanceOwned = false;
         rendererPrimed = false;
         crConsecutiveSendFailures = 0;
         /* Release FctIDs 19/20 only after our cleanup transaction has completed,
          * so stock cannot overwrite route text in the middle of rollback. */
         com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
+        if (!takeoverEngaged) {
+            nativeStopAttempted = false;
+            nativeStopWasRouteAbsent = false;
+            nativeAbortIssued = false;
+            nativeStopLogState = -1;
+            com.luka.carplay.core.AltScreenNavStatusGate.setRouteGuidanceBlocked(false);
+        }
         Log.w(TAG, "onStart rollback complete");
     }
 
@@ -853,6 +880,8 @@ public class BAPBridge {
 
         try {
             rendererPrewarming = false;
+            boolean hadBap = bapSessionStarted || bapGuidanceOwned || takeoverEngaged;
+            if (bapSessionStarted) bapGuidanceOwned = true;
             bapSessionStarted = false;
             clearPositionScroll();
             /* Defensive: stop action blink (it's also stopped on approach
@@ -868,37 +897,37 @@ public class BAPBridge {
             lastDistanceToDestinationM = -1;
 
             /*
-             * Guidance stop — full BAP teardown:
-             * 1. RGStatus(0) - triggers sync(0) for {17,39,23,18,49}
-             * 2. Complete sync(0) window: descriptor(23), distance(18), exitView(49)
-             * 3. Non-sync FctIDs last
-             * Each write is best-effort independently: a failed endpoint must not suppress
-             * the remaining symbol/text/lane withdrawals or renderer/gate/context cleanup. */
-            try { appConnectorNavi.updateRGStatus(0); }
-            catch (Throwable t) { Log.w(TAG, "onShutdown: RGStatus clear failed: " + t); }
-            try { appConnectorNavi.updateActiveRGType(0); }
-            catch (Throwable t) { Log.w(TAG, "onShutdown: ActiveRGType clear failed: " + t); }
-            try { sendNoSymbol(); }
-            catch (Throwable t) { Log.w(TAG, "onShutdown: descriptor clear failed: " + t); }
-            try { sendDistanceToManeuverRaw(0, false, 0); }
-            catch (Throwable t) { Log.w(TAG, "onShutdown: maneuver distance clear failed: " + t); }
-            try { sendExitView(); }
-            catch (Throwable t) { Log.w(TAG, "onShutdown: ExitView clear failed: " + t); }
-            try { appConnectorNavi.updateManeuverState(0); }
-            catch (Throwable t) { Log.w(TAG, "onShutdown: maneuver state clear failed: " + t); }
-            try { appConnectorNavi.updateTurnToInfo("", ""); }
-            catch (Throwable t) { Log.w(TAG, "onShutdown: TurnToInfo clear failed: " + t); }
-            try { appConnectorNavi.updateCurrentPositionInfo(""); }
-            catch (Throwable t) { Log.w(TAG, "onShutdown: CurrentPositionInfo clear failed: " + t); }
-            try { sendDistanceToDestinationRaw(0, false); }
-            catch (Throwable t) { Log.w(TAG, "onShutdown: destination distance clear failed: " + t); }
-            try { appConnectorNavi.updateTimeToDestination(0, 0, -1); }
-            catch (Throwable t) { Log.w(TAG, "onShutdown: destination time clear failed: " + t); }
-            try { appConnectorNavi.updateLaneGuidance(false, new CombiBAPNaviLaneGuidanceData[0]); }
-            catch (Throwable t) { Log.w(TAG, "onShutdown: lane guidance clear failed: " + t); }
-            /* CarPlay RGI no longer owns FctIDs 19/20. Keep the rest of native RG
-             * gated until phone disconnect, but let stock update route text. */
-            com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
+             * Guidance stop — full BAP teardown ONLY when CarPlay owned BAP guidance or
+             * session takeover. When Route Guidance = OFF (never started, takeover disengaged),
+             * leave raw appConnectorNavi untouched so active stock Audi Navigation is never wiped.
+             */
+            if (hadBap) {
+                try { appConnectorNavi.updateRGStatus(0); }
+                catch (Throwable t) { Log.w(TAG, "onShutdown: RGStatus clear failed: " + t); }
+                try { appConnectorNavi.updateActiveRGType(0); }
+                catch (Throwable t) { Log.w(TAG, "onShutdown: ActiveRGType clear failed: " + t); }
+                try { sendNoSymbol(); }
+                catch (Throwable t) { Log.w(TAG, "onShutdown: descriptor clear failed: " + t); }
+                try { sendDistanceToManeuverRaw(0, false, 0); }
+                catch (Throwable t) { Log.w(TAG, "onShutdown: maneuver distance clear failed: " + t); }
+                try { sendExitView(); }
+                catch (Throwable t) { Log.w(TAG, "onShutdown: ExitView clear failed: " + t); }
+                try { appConnectorNavi.updateManeuverState(0); }
+                catch (Throwable t) { Log.w(TAG, "onShutdown: maneuver state clear failed: " + t); }
+                try { appConnectorNavi.updateTurnToInfo("", ""); }
+                catch (Throwable t) { Log.w(TAG, "onShutdown: TurnToInfo clear failed: " + t); }
+                try { appConnectorNavi.updateCurrentPositionInfo(""); }
+                catch (Throwable t) { Log.w(TAG, "onShutdown: CurrentPositionInfo clear failed: " + t); }
+                try { sendDistanceToDestinationRaw(0, false); }
+                catch (Throwable t) { Log.w(TAG, "onShutdown: destination distance clear failed: " + t); }
+                try { appConnectorNavi.updateTimeToDestination(0, 0, -1); }
+                catch (Throwable t) { Log.w(TAG, "onShutdown: destination time clear failed: " + t); }
+                try { appConnectorNavi.updateLaneGuidance(false, new CombiBAPNaviLaneGuidanceData[0]); }
+                catch (Throwable t) { Log.w(TAG, "onShutdown: lane guidance clear failed: " + t); }
+                /* CarPlay RGI no longer owns FctIDs 19/20. Keep the rest of native RG
+                 * gated until phone disconnect, but let stock update route text. */
+                com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
+            }
 
             stopCustomRenderer(preserveSurface);
             forceClusterRouteInfoState(false);
@@ -2151,6 +2180,7 @@ public class BAPBridge {
      * must precede updateGfxState, which replays the cached rate when enabled.
      */
     private void forceGfxAvailable(boolean available) {
+        if (!available && !gfxAvailableForced) return;
         /* KOMO gfxAvailable/dataRate gate the stock view modes only on a MOST cluster map
          * (Util.isClusterMapMOST).  On this FPK cluster (sysConst 541 == 2) the whole chain is a
          * no-op EXCEPT one side effect: ClusterViewMode.setDataRate -> refreshMapVisibility ->
@@ -2175,6 +2205,7 @@ public class BAPBridge {
             } else {
                 return;
             }
+            gfxAvailableForced = available;
             Log.i(TAG, "KOMO: gfxAvailable=" + available + " dataRate=" + desiredRate);
         } catch (Throwable t) {
             Log.w(TAG, "KOMO: graphics state update failed: " + t.getMessage());

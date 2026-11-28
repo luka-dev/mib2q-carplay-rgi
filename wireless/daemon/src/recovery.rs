@@ -170,6 +170,7 @@ pub struct LostLinkRecovery {
     peers: Vec<PeerIdentity>,
     armed: bool,
     cold_start: bool,
+    manual_priority: bool,
     probing: bool,
     starting: bool,
     active_gen: Option<u32>,
@@ -193,6 +194,7 @@ impl Default for LostLinkRecovery {
             peers: Vec::new(),
             armed: false,
             cold_start: false,
+            manual_priority: false,
             probing: false,
             starting: false,
             active_gen: None,
@@ -214,6 +216,7 @@ impl LostLinkRecovery {
         self.peers.insert(0, peer);
         self.armed = false;
         self.cold_start = false;
+        self.manual_priority = false;
         self.probing = false;
         self.starting = false;
         self.active_gen = None;
@@ -240,6 +243,7 @@ impl LostLinkRecovery {
         self.peers.clear();
         self.armed = false;
         self.cold_start = false;
+        self.manual_priority = false;
         self.probing = false;
         self.starting = false;
         self.active_gen = None;
@@ -251,6 +255,7 @@ impl LostLinkRecovery {
 
     pub fn cancel_probe(&mut self) {
         self.armed = false;
+        self.manual_priority = false;
         self.probing = false;
     }
 
@@ -265,6 +270,7 @@ impl LostLinkRecovery {
         self.peers = peers;
         self.armed = true;
         self.cold_start = true;
+        self.manual_priority = false;
         self.probing = false;
         self.starting = false;
         self.session_streamed = false;
@@ -299,6 +305,7 @@ impl LostLinkRecovery {
         self.peers = peers;
         self.armed = true;
         self.cold_start = true;
+        self.manual_priority = true;
         self.probing = false;
         self.starting = false;
         self.session_streamed = false;
@@ -306,6 +313,23 @@ impl LostLinkRecovery {
         self.attempts = 0;
         self.due = now;
         true
+    }
+
+    /// True while an explicit HMI manual-tap probe sequence is armed or active so
+    /// idle RFCOMM recovery for a different peer cannot starve the tapped phone.
+    pub fn has_manual_priority(&self) -> bool {
+        self.manual_priority && (self.armed || self.probing || self.starting)
+    }
+
+    /// True when an armed/active manual-tap probe targets a *different* peer than
+    /// the given RFCOMM peer, so another phone's RFCOMM cannot steal the switch
+    /// while the tapped phone's OWN RFCOMM `0x4300` is still admitted immediately.
+    pub fn blocks_rfcomm_peer(&self, rfcomm_peer_key: Option<&str>) -> bool {
+        self.has_manual_priority()
+            && !matches!(
+                (rfcomm_peer_key, self.peers.first()),
+                (Some(rfcomm_key), Some(target)) if rfcomm_key == target.key
+            )
     }
 
     pub fn mark_streaming(&mut self, generation: u32) {
@@ -320,6 +344,7 @@ impl LostLinkRecovery {
         }
         self.armed = true;
         self.cold_start = false;
+        self.manual_priority = false;
         self.probing = false;
         self.starting = false;
         self.session_streamed = false;
@@ -338,6 +363,7 @@ impl LostLinkRecovery {
         if self.session_streamed {
             return self.arm_after_media_end(now);
         }
+        self.manual_priority = false;
         self.probing = false;
         self.starting = false;
         self.watching = !self.peers.is_empty();
@@ -374,6 +400,7 @@ impl LostLinkRecovery {
         self.peers = peers;
         self.armed = true;
         self.cold_start = true;
+        self.manual_priority = false;
         self.probing = false;
         self.starting = false;
         self.session_streamed = false;
@@ -526,6 +553,8 @@ impl LostLinkRecovery {
         self.active_peer = None;
         if !self.peers.is_empty() && self.attempts < LOST_LINK_MAX_ATTEMPTS {
             self.armed = true;
+        } else {
+            self.manual_priority = false;
         }
         Some(gen_id)
     }
@@ -536,6 +565,7 @@ impl LostLinkRecovery {
         }
         self.starting = false;
         self.armed = false;
+        self.manual_priority = false;
         self.session_streamed = false;
         self.active_gen = Some(generation);
         if self.active_peer.is_none() {
@@ -575,6 +605,8 @@ impl LostLinkRecovery {
                 }
             }
             self.armed = true;
+        } else {
+            self.manual_priority = false;
         }
     }
 
@@ -819,12 +851,38 @@ pub fn wired_release_peer(path: &Path, remembered: Option<&PeerIdentity>) -> Opt
     wired_release_peers(path, remembered).into_iter().next()
 }
 
+/// Path where SI writes the exact tapped wireless peer key (`bt:XX:...`) on manual tap.
+pub fn manual_peer_path() -> PathBuf {
+    std::env::var_os("CARPLAY_SI_MANUAL_PEER_PATH")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/carplay_manual_peer"))
+}
+
+/// Read the tapped wireless peer key written by `si_control_manual_connect()`,
+/// matching the exact `manual_connect` sequence number (`<seq> <key>`) so a
+/// stale file from an earlier tap can never misdirect a later manual connect.
+pub fn read_manual_connect_peer(path: &Path, expected_seq: u32) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.lines().next()?.trim();
+    let mut parts = line.split_whitespace();
+    let seq_str = parts.next()?;
+    let key = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let file_seq: u32 = seq_str.parse().ok()?;
+    (file_seq == expected_seq && valid_bt_peer_key(key)).then(|| key.to_string())
+}
+
 /// Peers eligible for an explicit manual HMI connect tap. Respects global
-/// `wireless=0` disable, but allows connecting even when `auto=0` or a
+/// `wireless=0` disable, prioritizes `preferred_key` (the exact tapped peer)
+/// before `last_used`/`known`, and allows connecting even when `auto=0` or a
 /// prior refusal was just cleared by the manual tap.
 pub fn manual_connect_peers(
     path: &Path,
     remembered: Option<&PeerIdentity>,
+    preferred_key: Option<&str>,
 ) -> Vec<PeerIdentity> {
     let policy = read_policy(path).unwrap_or_default();
     if !policy.wireless {
@@ -841,6 +899,9 @@ pub fn manual_connect_peers(
             name: resolve_peer_name(key, remembered, &names),
         });
     };
+    if let Some(pref) = preferred_key {
+        push_key(pref);
+    }
     if let Some(lu) = &policy.last_used {
         push_key(lu);
     }
@@ -1557,7 +1618,9 @@ mod tests {
         let default_rem = PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
         let wr = wired_release_peers(&policy, Some(&default_rem));
         assert_eq!(wr[0].name, "Лука iPhone 16");
-        let mc = manual_connect_peers(&policy, Some(&default_rem));
+        let mc = manual_connect_peers(&policy, Some(&default_rem), None);
+        let mc_pref = manual_connect_peers(&policy, Some(&default_rem), Some("bt:AA:BB:CC:DD:EE:FF"));
+        assert_eq!(mc_pref[0].key, "bt:AA:BB:CC:DD:EE:FF");
         assert_eq!(mc[0].name, "Лука iPhone 16");
 
         let _ = std::fs::remove_dir_all(&dir);

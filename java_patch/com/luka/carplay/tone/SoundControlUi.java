@@ -100,8 +100,16 @@ public final class SoundControlUi {
     private static volatile boolean surroundRestoreStarted;
     private static volatile boolean surroundSelecting;
     private static volatile int surroundResendsLeft;
+    private static volatile int threeDResendsLeft;
 
     private SoundControlUi() {}
+
+    public static void setFramework(IFrameworkAccess fw) {
+        if (fw != null) {
+            framework = fw;
+            restoreSurround();
+        }
+    }
 
     public static ToneModelBank newBank() { return new Bank(); }
 
@@ -234,18 +242,25 @@ public final class SoundControlUi {
         restoreSurround();
     }
 
-    /** Put a stored "Sound processing off" back, once, when both the model and the amplifier are known. */
+    /** Put a stored "Sound processing off" back, once, when both the model(s), dispatcher,
+     *  and amplifier are ready.  Always posts asynchronously via EventDispatcher so stock
+     *  SurroundRange/ThreeDMode constructors finish attaching their ChoiceListener first. */
     static void restoreSurround() {
         try {
             if (surroundRestoreStarted || surroundModel == null || !surroundSupported()) return;
+            if (separateThreeDGatingAmp() && threeDModel == null) return;
+            IFrameworkAccess fw = framework;
+            EventDispatcher dispatcher = fw != null && fw.getHMIService() != null ? fw.getHMIService().getEventDispatcher() : null;
+            if (dispatcher == null) return;
             surroundRestoreStarted = true;
             if (com.luka.carplay.connectivity.CarPlaySettingsUi.storedSoundProcessing() != 0) return;
             surroundResendsLeft = SURROUND_RESENDS;
+            threeDResendsLeft = separateThreeDGatingAmp() ? SURROUND_RESENDS : 0;
             postSurroundOff();
         } catch (Throwable t) { /* the amplifier stays on: the stock state */ }
     }
 
-    /** The same path as the owner's click (the stock listener sends the command), on the HMI thread. */
+    /** The same path as the owner's click (the stock listener sends the command), queued on the HMI thread. */
     private static void postSurroundOff() {
         Runnable off = new Runnable() {
             public void run() {
@@ -257,8 +272,7 @@ public final class SoundControlUi {
         };
         IFrameworkAccess fw = framework;
         EventDispatcher dispatcher = fw != null && fw.getHMIService() != null ? fw.getHMIService().getEventDispatcher() : null;
-        if (dispatcher == null || dispatcher.isDispatchThread()) off.run();
-        else dispatcher.postEvent(new RunnableEvent(off));
+        if (dispatcher != null) dispatcher.postEvent(new RunnableEvent(off));
     }
 
     /** Re-read the latest amplifier on the HMI thread, including after queued callbacks. */
@@ -330,7 +344,10 @@ public final class SoundControlUi {
                         surroundSelecting = true;
                         try { this.setValue(value); } finally { surroundSelecting = false; }
                         com.luka.carplay.connectivity.CarPlaySettingsUi.storeSoundProcessing(value);
-                        if (value != 0) surroundResendsLeft = 0;      /* the owner wants it on: nothing to put back */
+                        if (value != 0) {
+                            surroundResendsLeft = 0;      /* the owner wants it on: nothing to put back */
+                            threeDResendsLeft = 0;
+                        }
                         if (!boseAudioPilotAmp()) {
                             super.itemSelected(value, terminal);
                         }
@@ -339,7 +356,7 @@ public final class SoundControlUi {
                             if (td != null) {
                                 if (value == 0) {
                                     int cur = td.getValue();
-                                    if (savedThreeDMode < 0 && cur >= 0) savedThreeDMode = cur;
+                                    if (savedThreeDMode <= 0 && cur > 0) savedThreeDMode = cur;
                                     td.itemSelected(0, terminal);
                                 } else {
                                     int restore = boseAudioPilotAmp()
@@ -367,12 +384,22 @@ public final class SoundControlUi {
                         if (surroundSupported() && sm != null && sm.getValue() == 0 && value == 0 && savedThreeDMode > 0) {
                             return;
                         }
-                        savedThreeDMode = value;
+                        if (value > 0 || sm == null || sm.getValue() != 0) savedThreeDMode = value;
+                        else if (savedThreeDMode < 0) savedThreeDMode = 0;
                         super.setValue(value);
+                        /* Bounded boot-restore resend for Bose (17/18/19) and B&O Adv / Burmester (21/22/23)
+                         * where THREE_D_MODE_CHOICE (PosX=4) is the hardware gate. */
+                        if (!surroundSelecting && value > 0 && separateThreeDGatingAmp()
+                                && surroundRestoreStarted && threeDResendsLeft > 0
+                                && com.luka.carplay.connectivity.CarPlaySettingsUi.storedSoundProcessing() == 0) {
+                            threeDResendsLeft--;
+                            postSurroundOff();
+                        }
                     }
                 };
                 this.models[i] = m;
                 threeDModel = m;
+                restoreSurround();
                 return;
             }
             if (i == INDEX_SUBWOOFER) {
@@ -471,7 +498,7 @@ public final class SoundControlUi {
     static final class Factory extends ToneScreenFactory {
         Factory(IFrameworkAccess fw) {
             super(fw);
-            framework = fw;
+            setFramework(fw);
         }
 
         static boolean isSurroundLevelDisabledByStock(int terminal) {

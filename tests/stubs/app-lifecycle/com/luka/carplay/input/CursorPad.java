@@ -4,4 +4,5 @@ package com.luka.carplay.input;
 public final class CursorPad {
     private CursorPad() {}
     public static void disconnect() {}
+    public static void hideOnDeactivate() {}
 }

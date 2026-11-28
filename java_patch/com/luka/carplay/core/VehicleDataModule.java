@@ -85,6 +85,7 @@ public final class VehicleDataModule implements Module {
      * runtime) took the whole TerminalMode and Navi bundles down.  Here it only disables this
      * module. */
     private Binding kombi, general, dynamic;
+    private FrameworkRef activeFw;
     private boolean linkFailureLogged;
     private volatile boolean tempLogged;
 
@@ -118,6 +119,7 @@ public final class VehicleDataModule implements Module {
         if (general.bind(fw)) bound++;
         if (dynamic.bind(fw)) bound++;
         if (bound == 0) return false;                       /* retried by CarPlayApp */
+        activeFw = fw;
         running = true;
         sender = new Thread(new Runnable() {
             public void run() { sendLoop(); }
@@ -129,8 +131,28 @@ public final class VehicleDataModule implements Module {
         return true;
     }
 
+    private synchronized void retryUnboundBindings() {
+        if (!running || activeFw == null || !activeFw.isReady()) return;
+        boolean newlyBound = false;
+        if (kombi != null && !kombi.isBound() && kombi.bind(activeFw)) newlyBound = true;
+        if (general != null && !general.isBound() && general.bind(activeFw)) newlyBound = true;
+        if (dynamic != null && !dynamic.isBound() && dynamic.bind(activeFw)) newlyBound = true;
+        if (newlyBound) {
+            Log.i(TAG, "vehicle data late bind: kombi=" + (kombi != null && kombi.isBound())
+                + " general=" + (general != null && general.isBound())
+                + " dynamic=" + (dynamic != null && dynamic.isBound()));
+        }
+    }
+
+    private synchronized boolean allBound() {
+        return kombi != null && kombi.isBound()
+            && general != null && general.isBound()
+            && dynamic != null && dynamic.isBound();
+    }
+
     public synchronized void stop() {
         running = false;
+        activeFw = null;
         Thread t = sender;
         sender = null;
         if (t != null) t.interrupt();
@@ -153,10 +175,17 @@ public final class VehicleDataModule implements Module {
     private void sendLoop() {
         int loggedValid = -1;
         long nextLog = 0;
+        int ticks = 0;
         while (running) {
             try { Thread.sleep(PERIOD_MS); }
             catch (InterruptedException e) { return; }
             if (!running) return;
+            ticks++;
+            /* Retry unbound Car DSI services every 2 s for up to 60 s (PERIOD_MS = 200 ms),
+             * using a monotonic tick counter immune to cold-boot HU RTC/GPS wall-clock jumps. */
+            if (ticks <= 300 && (ticks % 10) == 0 && !allBound()) {
+                try { retryUnboundBindings(); } catch (Throwable ignored) { }
+            }
             long now = System.currentTimeMillis();
             byte[] p = snapshot(now);
             /* Log what is valid when that changes, else once a minute (speed cm/s, range km, 0.1 C). */

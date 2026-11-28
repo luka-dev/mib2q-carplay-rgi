@@ -610,6 +610,8 @@ public class RouteGuidance implements CarplayBus.Listener {
     public static void onRgiSettingsChanged() {
         RouteGuidance rg = activeInstance;
         if (rg != null) {
+            /* Always hand off takeover/teardown to the serialized presentation worker
+             * (never mutate BAPBridge or run RouteManager on the HMI thread). */
             rg.requestPresentationCheck("rgi-settings-change");
         }
     }
@@ -802,7 +804,8 @@ public class RouteGuidance implements CarplayBus.Listener {
     /** Serialized with onFrame/stop so cached State and BAP are never mutated concurrently. */
     private synchronized boolean driveCachedPresentation() {
         if (!running || bap == null) return false;
-        if (!routeWantsActive || !com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled()) {
+        boolean rgiEnabled = com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled();
+        if (!rgiEnabled) {
             if (rgActive) {
                 bap.onStop();
                 bap.onRouteEnd();
@@ -810,7 +813,31 @@ public class RouteGuidance implements CarplayBus.Listener {
                 presentationConfirmed = false;
                 com.luka.carplay.core.AltScreenModule.setNavActive(false);
             }
-            if (com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled()) bap.continueRendererPrewarm();
+            /* Reopen native RG gate strictly AFTER CarPlay BAP teardown (onRouteEnd)
+             * so stock native BAP replay is never clobbered by a late RGStatus(0). */
+            if (bap.isTakeoverEngaged() || bap.isBapGuidanceOwned()) {
+                bap.disengageTakeover();
+            }
+            return false;
+        }
+
+        /* When RGI is enabled (including live OFF -> ON toggle mid-session), ensure the
+         * native RG gate is shut and retry on the 500ms worker cadence if Navigation
+         * wasn't ready yet, even before a CarPlay route starts.  Skip once takeoverComplete
+         * so a concurrent POSITION/MAP_OVERLAY installScheduled never stalls presentation. */
+        if (!bap.isTakeoverComplete() && !bap.engageTakeover()) {
+            return true;
+        }
+
+        if (!routeWantsActive) {
+            if (rgActive) {
+                bap.onStop();
+                bap.onRouteEnd();
+                rgActive = false;
+                presentationConfirmed = false;
+                com.luka.carplay.core.AltScreenModule.setNavActive(false);
+            }
+            bap.continueRendererPrewarm();
             return false;
         }
 

@@ -14,27 +14,33 @@ final class PinchTransport implements CarplayBus.Listener {
     private byte[] heartbeat;
     private boolean missingReadyLogged, sentSinceTick;
 
-    static PinchTransport get() {
+    static synchronized PinchTransport get() {
         if (!installed) {
+            /* Do NOT register on EVT_HELLO: CarplayBus has a single listener slot per frame type,
+             * and AltScreenModule owns EVT_HELLO. pinch.c publishes sticky PINCH_READY=0 on every
+             * fresh hook init, so onFrame(READY) always sees token changes on hook restart. */
             CarplayBus.getInstance().on(READY, INSTANCE);
             installed = true;
         }
         return INSTANCE;
     }
 
-    public void onFrame(int type, int flags, byte[] p, int len) {
+    public synchronized void onFrame(int type, int flags, byte[] p, int len) {
         if (len == 4 && p != null && (flags & CarplayBus.FLAG_BINARY) != 0) {
             int next = (p[0] & 255) << 24 | (p[1] & 255) << 16 | (p[2] & 255) << 8 | p[3] & 255;
             if (next != token) {
                 token = next;
+                gestureToken = 0;
+                heartbeat = null;
+                sentSinceTick = false;
                 Log.i("CursorPad", "Pinch HID ready token=0x" + Integer.toHexString(next));
             }
         }
     }
 
-    boolean available() { return token != 0; }
+    boolean available() { return token != 0 && CarplayBus.getInstance().isConnected(); }
 
-    void touch(int count, int x, int y, int bx, int by) {
+    synchronized void touch(int count, int x, int y, int bx, int by) {
         if (count == 0) { release(); return; }
         boolean begin = heartbeat == null;
         if (begin) gestureToken = token;
@@ -59,12 +65,12 @@ final class PinchTransport implements CarplayBus.Listener {
     private static void put16(byte[] p,int i,int n) {
         p[i] = (byte)n; p[i+1] = (byte)(n >>> 8);
     }
-    void renew() {
+    synchronized void renew() {
         if (!sentSinceTick && heartbeat != null && gestureToken == token)
             CarplayBus.getInstance().sendBinary(INPUT,heartbeat);
         sentSinceTick = false;
     }
-    void release() {
+    synchronized void release() {
         if (heartbeat != null) {
             heartbeat[4] = 0;
             CarplayBus.getInstance().sendBinary(INPUT,heartbeat);

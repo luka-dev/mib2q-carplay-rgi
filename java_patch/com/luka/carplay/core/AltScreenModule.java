@@ -321,11 +321,14 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         }
     }
 
+    private static int mapOverlaySeq;
+
     /** Recompute desiredCtx from connected/navActive and wake the worker. Caller must NOT hold LOCK. */
     private static void republish() {
         boolean ownClusterMap;
         boolean rgi;
         boolean rgiQueued;
+        int overlaySeq;
         synchronized (LOCK) {
             boolean sessionActive = connected || videoAvailable;
             ownClusterMap = com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled()
@@ -339,8 +342,10 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
             }
             rgi = ownClusterMap && navActive;
             rgiQueued = sendRgiStateLocked();
+            overlaySeq = ++mapOverlaySeq;
             LOCK.notifyAll();
         }
+        AltScreenNavStatusGate.setMapOverlayBlocked(ownClusterMap, overlaySeq);
         Log.i(TAG, "rgi send active=" + rgi + " reason=republish queued=" + rgiQueued);
     }
 
@@ -390,14 +395,44 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         republish();
     }
 
+    private static int navHideGeneration;
+    private static final long NAV_HIDE_TIMEOUT_MS = 1500L;
+
     /** Navigation owns the context; VC alone controls KDK opacity. On route end,
-     * retain the composition until VC withdraws visibility, without a guessed timer. */
+     * retain the composition until VC withdraws visibility, with a bounded fallback
+     * so a missing FctID 44 callback never wedges ctx 80/82 or CMD_ALT_RGI=1. */
     public static void setNavActive(boolean active) {
+        final int hideGen;
+        boolean scheduleFallback = false;
         synchronized (LOCK) {
             navHidePending = !active && navActive && ClusterLayerController.isKdkVisible();
             navActive = active || navHidePending;
+            hideGen = ++navHideGeneration;
+            scheduleFallback = navHidePending;
         }
         republish();
+        if (scheduleFallback) {
+            Thread fallback = new Thread(new Runnable() {
+                public void run() {
+                    try { Thread.sleep(NAV_HIDE_TIMEOUT_MS); }
+                    catch (InterruptedException e) { return; }
+                    boolean release = false;
+                    synchronized (LOCK) {
+                        if (navHidePending && navHideGeneration == hideGen) {
+                            navHidePending = false;
+                            navActive = false;
+                            release = true;
+                        }
+                    }
+                    if (release) {
+                        Log.w(TAG, "navHidePending timed out (" + NAV_HIDE_TIMEOUT_MS + "ms) -> releasing nav context");
+                        republish();
+                    }
+                }
+            }, "carplay-nav-hide-fallback");
+            fallback.setDaemon(true);
+            try { fallback.start(); } catch (Throwable ignored) { }
+        }
     }
 
     /** Called after the layer controller has applied the received Fct44 visibility.
@@ -459,6 +494,8 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         bus.on(CarplayBus.CMD_ALT_ZONE_ACK, this);
         sendViewAreaMode("module-start");
 
+        boolean startOwnClusterMap;
+        int startOverlaySeq;
         /* Publish the new session target before a new worker can observe currentCtx=-1. */
         synchronized (LOCK) {
             /* A replaced DisplayManager invalidates the cached currentCtx — reset so the worker
@@ -471,9 +508,10 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
             clusterActive = false;
             acceptVideoFallback = true;
             lifecycleGeneration++;
-            desiredCtx = com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled()
-                ? CTX_CLUSTER_MAP : CTX_STOCK_CLUSTER;
+            startOwnClusterMap = com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled();
+            desiredCtx = startOwnClusterMap ? CTX_CLUSTER_MAP : CTX_STOCK_CLUSTER;
             sendRgiStateLocked();   /* navActive is false here: reset the hook's URL state */
+            startOverlaySeq = ++mapOverlaySeq;
         }
         synchronized (LOCK) {
             /* Create the single persistent worker once; recreate only if it never started or died.
@@ -486,6 +524,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
             }
             LOCK.notifyAll();
         }
+        AltScreenNavStatusGate.setMapOverlayBlocked(startOwnClusterMap, startOverlaySeq);
         Log.i(TAG, "ready (DisplayManager acquired, ctx 81 pending renderer frame, mostRate="
             + useMostEncoderRate + ")");
         return true;

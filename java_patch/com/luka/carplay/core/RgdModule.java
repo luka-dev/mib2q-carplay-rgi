@@ -46,13 +46,17 @@ final class RgdModule implements Module {
             }
             rg = r;
         }
-        /* REPLACE: don't report started until the RG gate is actually shut.  engageTakeover
-         * returns false while ClusterService isn't up yet → CarPlayApp keeps retrying, so a
-         * connected session with no CarPlay navigation still gets stock RG blocked. */
-        if (!rg.engageTakeover()) {
-            return false;
+        /* REPLACE: when Route Guidance is enabled, don't report started until the RG gate
+         * is actually shut.  When Route Guidance = OFF, keep stock Audi RG unblocked so native
+         * navigation on VC/HUD keeps working normally while CarPlay handles media/calls. */
+        if (com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled()) {
+            if (!rg.engageTakeover()) {
+                return false;
+            }
+        } else {
+            rg.disengageTakeover();
         }
-        if (!rg.isRunning()) rg.start();                           /* subscribe only after gate is shut */
+        if (!rg.isRunning()) rg.start();                           /* subscribe only after gate state is settled */
         return true;
     }
 

@@ -37,7 +37,8 @@ public final class SmartphoneTransportIcons {
     private static final String TAG = "CarPlaySettings";
 
     public static final int SCREEN_CM_MAIN = 2500005;
-    private static final int MODEL_COMA_LIST = 2500435;
+    private static final int MODEL_COMA_LIST_US_EU = 2500435;
+    private static final int MODEL_COMA_LIST_CN    = 2500193;
 
     static final int RS_SMARTPHONE_INTEGRATION_DEVICE = 4;
     static final int COL_RECORDSET = 0;
@@ -69,13 +70,13 @@ public final class SmartphoneTransportIcons {
         ListController listCtrl = null;
         Object mainArea = sw.getMainArea();
         if (mainArea instanceof AbstractWidget) {
-            listCtrl = findListController((AbstractWidget) mainArea, MODEL_COMA_LIST);
+            listCtrl = findListController((AbstractWidget) mainArea);
         }
         if (listCtrl == null) {
-            listCtrl = findListController(sw, MODEL_COMA_LIST);
+            listCtrl = findListController(sw);
         }
         if (listCtrl == null) {
-            Log.w(TAG, "cMMAIN ListController (model " + MODEL_COMA_LIST + ") not found");
+            Log.w(TAG, "cMMAIN ListController (model " + MODEL_COMA_LIST_US_EU + "/" + MODEL_COMA_LIST_CN + ") not found");
             return;
         }
 
@@ -94,17 +95,18 @@ public final class SmartphoneTransportIcons {
         Log.i(TAG, "cMMAIN smartphone transport icons installed (wifi=" + BITMAP_WIFI + ", usb=" + BITMAP_USB + ")");
     }
 
-    private static ListController findListController(AbstractWidget root, int modelId) {
+    private static ListController findListController(AbstractWidget root) {
         if (root == null) return null;
         if (root instanceof ListController) {
             ListController lc = (ListController) root;
-            if (lc.getModelID() == modelId) return lc;
+            int id = lc.getModelID();
+            if (id == MODEL_COMA_LIST_US_EU || id == MODEL_COMA_LIST_CN) return lc;
         }
         if (!(root instanceof AbstractWidgetController)) return null;
         AbstractWidgetController ctrl = (AbstractWidgetController) root;
         int count = ctrl.getChildrenSize();
         for (int i = 0; i < count; i++) {
-            ListController found = findListController(ctrl.getChild(i), modelId);
+            ListController found = findListController(ctrl.getChild(i));
             if (found != null) return found;
         }
         return null;

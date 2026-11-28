@@ -302,10 +302,50 @@ bool tel_parse_call_state_update(const uint8_t* payload, size_t len, tel_call_t*
     return true;
 }
 
+static bool tel_was_recently_removed(const tel_calls_t* calls, const char* id, const char* num) {
+    size_t i;
+    for (i = 0; i < TEL_RECENT_REMOVED_MAX; i++) {
+        if (id[0] && calls->removed[i].id[0] && strcmp(calls->removed[i].id, id) == 0) return true;
+        if ((!id[0] || !calls->removed[i].id[0]) && num[0] && calls->removed[i].num[0] &&
+            strcmp(calls->removed[i].num, num) == 0) return true;
+    }
+    return false;
+}
+
+static void tel_record_removed(tel_calls_t* calls, const char* id, const char* num) {
+    size_t slot;
+    if (!id[0] && !num[0]) return;
+    slot = calls->removed_head % TEL_RECENT_REMOVED_MAX;
+    calls->removed_head = (slot + 1) % TEL_RECENT_REMOVED_MAX;
+    memset(&calls->removed[slot], 0, sizeof(calls->removed[slot]));
+    if (id[0]) {
+        strncpy(calls->removed[slot].id, id, sizeof(calls->removed[slot].id) - 1);
+    }
+    if (num[0]) {
+        strncpy(calls->removed[slot].num, num, sizeof(calls->removed[slot].num) - 1);
+    }
+}
+
+static void tel_clear_removed(tel_calls_t* calls, const char* id, const char* num) {
+    size_t i;
+    for (i = 0; i < TEL_RECENT_REMOVED_MAX; i++) {
+        if ((id[0] && calls->removed[i].id[0] && strcmp(calls->removed[i].id, id) == 0) ||
+            ((!id[0] || !calls->removed[i].id[0]) && num[0] && calls->removed[i].num[0] &&
+             strcmp(calls->removed[i].num, num) == 0)) {
+            memset(&calls->removed[i], 0, sizeof(calls->removed[i]));
+        }
+    }
+}
+
 void tel_merge_call_state(tel_calls_t* calls, const tel_call_t* upd) {
     size_t i;
     int idx = -1;
+    bool is_disc;
     if (!calls || !upd) return;
+    is_disc = upd->has_status && upd->status == 0;
+    if (upd->has_status && upd->status != 0 && (upd->id[0] || upd->num[0])) {
+        tel_clear_removed(calls, upd->id, upd->num);
+    }
     if (upd->id[0]) {
         for (i = 0; i < calls->n; i++) {
             if (calls->e[i].id[0] && strcmp(calls->e[i].id, upd->id) == 0) { idx = (int)i; break; }
@@ -320,8 +360,46 @@ void tel_merge_call_state(tel_calls_t* calls, const tel_call_t* upd) {
             }
         }
     }
-    if (upd->has_status && upd->status == 0) {
+    /* Match an earlier keyless+numberless VoIP/private call:
+     * - When upd carries id/num: only adopt a connecting setup placeholder (status==3) or sole
+     *   remaining call on disconnect (skipping duplicate Disconnecting->Disconnected frames for
+     *   an already-removed call), never hijacking an already ACTIVE/HELD second call.
+     * - When upd itself has neither id nor num: match an existing keyless+numberless slot with
+     *   compatible direction (and matching name if both non-empty) so Ringing -> Active ->
+     *   Disconnected updates in-place instead of duplicating slots. */
+    if (idx < 0) {
+        if (upd->id[0] || upd->num[0]) {
+            if (!is_disc || !tel_was_recently_removed(calls, upd->id, upd->num)) {
+                for (i = 0; i < calls->n; i++) {
+                    if (!calls->e[i].id[0] && !calls->e[i].num[0] &&
+                        (calls->e[i].status == 3 || (is_disc && calls->n == 1)) &&
+                        (!upd->has_direction || !calls->e[i].has_direction ||
+                         calls->e[i].direction == upd->direction)) {
+                        idx = (int)i;
+                        break;
+                    }
+                }
+            }
+        } else {
+            for (i = 0; i < calls->n; i++) {
+                if (!calls->e[i].id[0] && !calls->e[i].num[0] &&
+                    (!upd->has_direction || !calls->e[i].has_direction ||
+                     calls->e[i].direction == upd->direction) &&
+                    (!upd->name[0] || !calls->e[i].name[0] ||
+                     strcmp(calls->e[i].name, upd->name) == 0)) {
+                    idx = (int)i;
+                    break;
+                }
+            }
+        }
+    }
+    if (is_disc) {
+        bool matched_known = idx >= 0;
+        char removed_id[TEL_TEXT_MAX] = {0};
+        char removed_num[TEL_TEXT_MAX] = {0};
         if (idx >= 0) {
+            if (calls->e[idx].id[0]) memcpy(removed_id, calls->e[idx].id, sizeof(removed_id));
+            if (calls->e[idx].num[0]) memcpy(removed_num, calls->e[idx].num, sizeof(removed_num));
             for (i = (size_t)idx; i + 1 < calls->n; i++) calls->e[i] = calls->e[i + 1];
             calls->n--;
         }
@@ -331,8 +409,29 @@ void tel_merge_call_state(tel_calls_t* calls, const tel_call_t* upd) {
                     size_t j;
                     for (j = i; j + 1 < calls->n; j++) calls->e[j] = calls->e[j + 1];
                     calls->n--;
+                    matched_known = true;
                 } else {
                     i++;
+                }
+            }
+        }
+        if (matched_known) {
+            const char* rec_id = upd->id[0] ? upd->id : removed_id;
+            const char* rec_num = upd->num[0] ? upd->num : removed_num;
+            tel_record_removed(calls, rec_id, rec_num);
+        }
+        /* Only fall back to pruning a keyless+numberless slot when the disconnect itself
+         * carried neither id nor num (so keyed/numbered disconnects never bypass the
+         * status==3 / n==1 guard above or delete an unrelated live keyless call). */
+        if (!matched_known && !upd->id[0] && !upd->num[0]) {
+            for (i = 0; i < calls->n; i++) {
+                if (!calls->e[i].id[0] && !calls->e[i].num[0] &&
+                    (!upd->has_direction || !calls->e[i].has_direction ||
+                     calls->e[i].direction == upd->direction)) {
+                    size_t j;
+                    for (j = i; j + 1 < calls->n; j++) calls->e[j] = calls->e[j + 1];
+                    calls->n--;
+                    break;
                 }
             }
         }

@@ -187,6 +187,43 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         return g != null && g.hasLiveCallsSync();
     }
 
+    /** Reset all per-phone CarPlay telephony state on a direct CarPlay-to-CarPlay handover
+     *  (Phone A -> Phone B or Wired <-> Wireless) where FsgSetup may never drop out of
+     *  MCT_APPLE_LINK (or bounces faster than GATE_CLEAR_DEBOUNCE_MS). */
+    public static void resetSession() {
+        GatedPhoneService g;
+        synchronized (GatedPhoneService.class) { g = instance; }
+        if (g != null) g.resetSessionSync();
+    }
+
+    private synchronized void resetSessionSync() {
+        clearSessionStateLocked();
+        if (gated) publishCarPlay();
+    }
+
+    private void clearSessionStateLocked() {
+        ignoredCallKeys.clear();
+        calls = new CallState[0];
+        dsiLiveCalls = false;
+        busCallsOwned = false;
+        muted = false;
+        recents = new CombiBAPCallStackEntry[0];
+        favorites = new CombiBAPFavoriteNumberEntry[0];
+        missedCalls = 0;
+        missedNumbers = 0;
+        missedResetTs = 0L;
+        newestRecentTs = 0L;
+        signalPct = 0;
+        regState = 0;
+        carrier = "";
+        batteryPct = -1;
+        loggedBatteryPct = -2;
+        for (int i = 0; i < SLOTS; i++) {
+            activeIds[i] = null;
+            activeSince[i] = 0L;
+        }
+    }
+
     private synchronized boolean hasLiveCallsSync() {
         return gated && liveCalls() > 0;
     }
@@ -502,10 +539,7 @@ public class GatedPhoneService implements CombiBAPServicePhone {
                         catch (InterruptedException e) { return; }
                         synchronized (GatedPhoneService.this) {
                             if (!gated && gateSeq == seq) {
-                                ignoredCallKeys.clear();
-                                calls = new CallState[0];
-                                dsiLiveCalls = false;
-                                busCallsOwned = false;
+                                clearSessionStateLocked();
                             }
                         }
                     }
@@ -790,6 +824,7 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         support[MOBILE_SERVICE_SUPPORT_ACCEPT_CALL] = true;
         support[MOBILE_SERVICE_SUPPORT_CALL_HOLD] = true;
         support[MOBILE_SERVICE_SUPPORT_RESUME_CALL] = true;
+        support[MOBILE_SERVICE_SUPPORT_MP_SWAP] = true;
         support[MOBILE_SERVICE_SUPPORT_MICRO_MUTE_ON_OFF] = true;
         support[MOBILE_SERVICE_SUPPORT_COMBINED_NUMBERS] = true;
         support[MOBILE_SERVICE_SUPPORT_FAVORITE_LIST] = true;
@@ -833,11 +868,15 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         CombiBAPCallInfo[] infos = new CombiBAPCallInfo[SLOTS];
         CallStartTime[] durations = noDurations();
         long now = System.currentTimeMillis();
+        boolean hasActive = false, hasHeld = false, hasPending = false;
         int n = 0;
         for (int i = 0; i < calls.length && n < SLOTS; i++) {
             CallState c = calls[i];
             int st = c != null ? bapState(c) : 0;
             if (st == 0) continue;
+            if (st == BAP_ACTIVE) hasActive = true;
+            else if (st == BAP_HELD) hasHeld = true;
+            else hasPending = true;
             states[n] = new CombiBAPCallState(st, BAP_CALL_TYPE_VOICE, 0);
             states[n].setCallOptionAcceptCallEnabled(st == BAP_RINGING);
             states[n].setCallOptionCallHoldEnabled(st == BAP_ACTIVE);
@@ -851,6 +890,14 @@ public class GatedPhoneService implements CombiBAPServicePhone {
                 activeIds[n] = null;
             }
             n++;
+        }
+        if (hasActive && hasHeld && !hasPending) {
+            for (int k = 0; k < n; k++) {
+                int st = states[k].getCallState();
+                if (st == BAP_ACTIVE || st == BAP_HELD) {
+                    states[k].setCallOptionMPSwapEnabled(true);
+                }
+            }
         }
         for (int i = n; i < SLOTS; i++) activeIds[i] = null;
         real.updateCallStates(states, false);

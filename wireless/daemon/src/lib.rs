@@ -664,6 +664,7 @@ fn step_control<
         policy_path,
     )?;
     let defer_rfcomm = lost_link.owns_receiver()
+        || lost_link.blocks_rfcomm_peer(current_peer.as_ref().map(|p| p.key.as_str()))
         || tunnel_active
         || receiver.is_media_active()
         || waiting_for_bss
@@ -944,16 +945,30 @@ fn apply_manual_connect(
     policy_path: &std::path::Path,
     now_ms: u64,
 ) -> RecoveryAction {
-    apply_manual_connect_detail(seq, rfcomm, available, recovery, lost_link, policy_path, now_ms).0
+    apply_manual_connect_detail(
+        seq,
+        rfcomm,
+        None,
+        available,
+        recovery,
+        lost_link,
+        policy_path,
+        None,
+        now_ms,
+    )
+    .0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_manual_connect_detail(
     seq: u32,
     rfcomm: Option<u32>,
+    rfcomm_peer_key: Option<&str>,
     available: bool,
     recovery: &mut recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
     policy_path: &std::path::Path,
+    preferred_key: Option<&str>,
     now_ms: u64,
 ) -> (RecoveryAction, bool) {
     if lost_link.owns_receiver() {
@@ -962,24 +977,32 @@ fn apply_manual_connect_detail(
         );
         return (RecoveryAction::Nothing, false);
     }
+    let rfcomm_matches_target = preferred_key.is_none_or(|target| rfcomm_peer_key == Some(target));
     if let Some(generation) = rfcomm {
-        if let Some(reply) = recovery.manual_connect(generation, available) {
+        if rfcomm_matches_target {
+            if let Some(reply) = recovery.manual_connect(generation, available) {
+                eprintln!(
+                    "[wireless-recovery] manual connect #{seq}: re-admitting RFCOMM generation {generation}"
+                );
+                return (RecoveryAction::RfcommStart(generation, reply), false);
+            }
+            if recovery.is_session_active() {
+                eprintln!(
+                    "[wireless-recovery] manual connect #{seq}: RFCOMM generation {generation} already active"
+                );
+                return (RecoveryAction::Nothing, false);
+            }
             eprintln!(
-                "[wireless-recovery] manual connect #{seq}: re-admitting RFCOMM generation {generation}"
+                "[wireless-recovery] manual connect #{seq}: RFCOMM generation {generation} has no CarPlay session; falling back to DNS-SD probe"
             );
-            return (RecoveryAction::RfcommStart(generation, reply), false);
-        }
-        if recovery.is_session_active() {
+        } else {
             eprintln!(
-                "[wireless-recovery] manual connect #{seq}: RFCOMM generation {generation} already active"
+                "[wireless-recovery] manual connect #{seq}: tapped peer {:?} differs from RFCOMM peer {:?}; probing tapped peer via DNS-SD",
+                preferred_key, rfcomm_peer_key
             );
-            return (RecoveryAction::Nothing, false);
         }
-        eprintln!(
-            "[wireless-recovery] manual connect #{seq}: RFCOMM generation {generation} has no CarPlay session; falling back to DNS-SD probe"
-        );
     }
-    let peers = recovery::manual_connect_peers(policy_path, lost_link.peer());
+    let peers = recovery::manual_connect_peers(policy_path, lost_link.peer(), preferred_key);
     if !peers.is_empty() {
         let primary = peers[0].key.clone();
         let count = peers.len();
@@ -1247,7 +1270,8 @@ fn serve_stream_inner<
                         let preserve_synthetic_receiver =
                             lost_link.owns_receiver() && !old_rfcomm_owned;
                         let preserve_synthetic_probe =
-                            lost_link.is_busy() && !old_rfcomm_owned;
+                            (lost_link.is_busy() || lost_link.has_manual_priority())
+                                && !old_rfcomm_owned;
                         cached_rfcomm_id = None;
                         pending_rfcomm_connect = None;
                         recovery.reset(link.generation());
@@ -1424,13 +1448,18 @@ fn serve_stream_inner<
                                 "[wireless-recovery] deferred manual connect #{pending_seq}: superseded by active session; ignoring"
                             );
                         } else {
+                            let manual_peer_file = recovery::manual_peer_path();
+                            let preferred_key =
+                                recovery::read_manual_connect_peer(&manual_peer_file, pending_seq);
                             let (action, armed_probe) = apply_manual_connect_detail(
                                 pending_seq,
                                 link.generation(),
+                                current_peer.as_ref().map(|p| p.key.as_str()),
                                 available,
                                 &mut recovery,
                                 &mut lost_link,
                                 &policy_path,
+                                preferred_key.as_deref(),
                                 now_ms,
                             );
                             if action != RecoveryAction::Nothing {
@@ -1558,6 +1587,7 @@ fn serve_stream_inner<
                             | receiver_control::ReceiverPhase::Restarted
                     ) && link.generation().is_none()
                         && !lost_link.is_busy()
+                        && !lost_link.has_manual_priority()
                         && !lost_link.owns_receiver()
                     {
                         let (reset_conn, arm_bt) = handle_phase_without_rfcomm_detail(
@@ -1661,6 +1691,7 @@ fn serve_stream_inner<
                             | receiver_control::ReceiverPhase::Restarted
                     )))
                 && !lost_link.is_busy()
+                && !lost_link.has_manual_priority()
                 && !lost_link.owns_receiver()
             {
                 let (reset_conn, arm_bt) = handle_phase_without_rfcomm_detail(
@@ -1716,6 +1747,7 @@ fn serve_stream_inner<
                 && tunnel.generation().is_none()
                 && !lost_link.owns_receiver()
                 && !lost_link.is_busy()
+                && !lost_link.blocks_rfcomm_peer(current_peer.as_ref().map(|p| p.key.as_str()))
                 && pending_starts.is_empty()
             {
                 if let Some(reply) = recovery.resume_deferred(gen_id, available) {
@@ -1747,6 +1779,7 @@ fn serve_stream_inner<
                     && !media_active
                     && tunnel.generation().is_none()
                     && !lost_link.is_busy()
+                    && !lost_link.blocks_rfcomm_peer(current_peer.as_ref().map(|p| p.key.as_str()))
                     && pending_starts.is_empty()
                     && let Some(reply) = recovery.busy_retry_due(gen_id, now_ms, available)
                 {
@@ -1941,13 +1974,17 @@ fn serve_stream_inner<
                 );
                 continue;
             }
+            let manual_peer_file = recovery::manual_peer_path();
+            let preferred_key = recovery::read_manual_connect_peer(&manual_peer_file, seq);
             let (action, armed_probe) = apply_manual_connect_detail(
                 seq,
                 link.generation(),
+                current_peer.as_ref().map(|p| p.key.as_str()),
                 available,
                 &mut recovery,
                 &mut lost_link,
                 &policy_path,
+                preferred_key.as_deref(),
                 now_ms,
             );
             if action != RecoveryAction::Nothing {
@@ -2015,6 +2052,7 @@ fn serve_stream_inner<
                         && !media_active
                         && tunnel.generation().is_none()
                         && !lost_link.is_busy()
+                        && !lost_link.blocks_rfcomm_peer(current_peer.as_ref().map(|p| p.key.as_str()))
                         && !lost_link.owns_receiver()
                         && !connector.is_active()
                         && let Some(peer) = current_peer.as_ref()

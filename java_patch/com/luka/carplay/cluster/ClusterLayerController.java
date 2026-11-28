@@ -240,6 +240,7 @@ public final class ClusterLayerController {
     public static void apply(IDisplayManagerKombiControl dm, int terminal, Layout layout,
                              boolean stockVisible, int stockOpacity, boolean inTube) {
         updateLayout(dm, terminal, layout);
+        boolean notifyHidden;
         synchronized (LOCK) {
             lastDm = dm;
             lastTerminal = terminal;
@@ -247,8 +248,12 @@ public final class ClusterLayerController {
             lastStockVisible = stockVisible;
             lastStockOpacity = stockOpacity;
             haveLayout = true;
+            notifyHidden = !haveVcVisibility && (!stockVisible || stockOpacity <= 0);
         }
         reapply();
+        if (notifyHidden) {
+            com.luka.carplay.core.AltScreenModule.onVcKdkVisibility(false);
+        }
     }
 
     /** Re-apply the last stock KDK geometry after AltScreenModule changes ctx 80/81. */

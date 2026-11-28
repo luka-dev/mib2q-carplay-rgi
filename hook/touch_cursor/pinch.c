@@ -324,6 +324,7 @@ done:
     if (!ready) LOG_WARN(LOG_MODULE, "MU1316 multitouch HID API unavailable");
     pthread_mutex_unlock(&mutex);
     bus_set_sticky(PINCH_READY,true);
+    publish();
     bus_on(PINCH_INPUT,command,NULL);
 }
 

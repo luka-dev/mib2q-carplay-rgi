@@ -103,9 +103,18 @@ typedef struct {
     uint8_t direction;          /* 0 incoming, 1 outgoing */
 } tel_call_t;
 
+#define TEL_RECENT_REMOVED_MAX 4
+
+typedef struct {
+    char id[TEL_TEXT_MAX];
+    char num[TEL_TEXT_MAX];
+} tel_removed_key_t;
+
 typedef struct {
     size_t n;
     tel_call_t e[TEL_CALLS_MAX];
+    size_t removed_head;
+    tel_removed_key_t removed[TEL_RECENT_REMOVED_MAX];
 } tel_calls_t;
 
 bool tel_parse_call_state_update(const uint8_t* payload, size_t len, tel_call_t* out);

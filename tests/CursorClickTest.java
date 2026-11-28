@@ -1,15 +1,22 @@
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
+import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.input.CursorPad;
 import de.audi.app.terminalmode.ITerminalModeConfiguration;
 import de.audi.app.terminalmode.dsi.carplay.DSICarplaySafe;
 import de.audi.atip.base.IFrameworkAccess;
 import de.audi.atip.hmi.HMIService;
+import de.audi.atip.hmi.HMITerminal;
+import de.audi.atip.hmi.IRootWindow;
 import de.audi.atip.hmi.event.EventDispatcher;
 import de.audi.atip.hmi.event.RunnableEvent;
 import de.audi.atip.hmi.modelaccess.VirtualButtonModelGUI;
+import de.audi.atip.hmi.view.IDisplayManager;
 import de.audi.atip.hmi.view.IPartialPopupController;
 import de.audi.atip.hmi.view.IPartialPopupManager;
+import de.audi.atip.hmi.view.IPopupManager;
+import de.audi.atip.hmi.view.IScreenManager;
+import de.audi.atip.hmi.view.Screen;
 import de.audi.atip.model.ICoreTerminalModeModelBank;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -39,7 +46,42 @@ public class CursorClickTest {
             timers.add((RunnableEvent)a[0]);
             return null;
         });
-        HMIService hmi = mock(HMIService.class, (p, m, a) -> dispatcher);
+        Screen carPlayScreen = mock(Screen.class, (p, m, a) -> {
+            if (m.getName().equals("getID")) return Integer.valueOf(3200000);
+            if (m.getReturnType() == boolean.class) return Boolean.FALSE;
+            if (m.getReturnType() == int.class) return Integer.valueOf(0);
+            return null;
+        });
+        IRootWindow rootWindow = mock(IRootWindow.class, (p, m, a) ->
+            m.getName().equals("getCurrentScreen") ? carPlayScreen : null);
+        IDisplayManager displayManager = mock(IDisplayManager.class, (p, m, a) ->
+            m.getName().equals("getCurrentContextID") ? Integer.valueOf(78) : Integer.valueOf(0));
+        IScreenManager screenManager = mock(IScreenManager.class, (p, m, a) -> {
+            if (m.getName().equals("getCurrentConnectedScreen")) return carPlayScreen;
+            if (m.getName().equals("isScreenChangePending")) return Boolean.FALSE;
+            if (m.getReturnType() == boolean.class) return Boolean.FALSE;
+            return null;
+        });
+        IPopupManager popupManager = mock(IPopupManager.class, (p, m, a) -> Boolean.FALSE);
+        IPartialPopupManager emptyPartials = mock(IPartialPopupManager.class, (p, m, a) -> {
+            if (m.getReturnType() == boolean.class) return Boolean.FALSE;
+            return null;
+        });
+        HMITerminal terminal = mock(HMITerminal.class, (p, m, a) ->
+            m.getName().equals("getPartialPopupManager") ? emptyPartials : null);
+        HMIService hmi = mock(HMIService.class, (p, m, a) -> {
+            String name = m.getName();
+            if (name.equals("getEventDispatcher")) return dispatcher;
+            if (name.equals("getRootWindow")) return rootWindow;
+            if (name.equals("getDisplayManager")) return displayManager;
+            if (name.equals("getScreenManager")) return screenManager;
+            if (name.equals("getPopupManager")) return popupManager;
+            if (name.equals("getHMITerminal")) return terminal;
+            return dispatcher;
+        });
+        Field fAppActive = CarPlayApp.class.getDeclaredField("active");
+        fAppActive.setAccessible(true);
+        fAppActive.setBoolean(null, true);
         final long[] clock = new long[]{1000L};
         IFrameworkAccess fw = mock(IFrameworkAccess.class, (p, m, a) -> {
             if (m.getName().equals("getMonotonicTime")) return Long.valueOf(clock[0]);
@@ -134,6 +176,24 @@ public class CursorClickTest {
             if (fVis.getBoolean(pad)) throw new AssertionError("knob press left an invisible cursor active");
             if (contacts.size() != before) throw new AssertionError("knob posted a touch without a cursor");
         }
+        /* When CarPlay is NOT active (e.g. Android Auto / MirrorLink / post-disconnect),
+         * Cursor mode must NOT swallow touchpad events before checking foreground(). */
+        fMode.setInt(null, CarPlaySettingsUi.TOUCHPAD_MODE_CURSOR);
+        fAppActive.setBoolean(null, false);
+        stock[0] = stock[1] = stock[2] = 0;
+        CursorPad.touchPadPressed(model, 500, 500, 0, padEvent(
+            de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED));
+        CursorPad.touchPadPositionMoved(model, 500, 500, 520, 510, 0, padEvent(
+            de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS));
+        CursorPad.touchPadPositionMoved(model, 500, 500, 525, 512, 0, padEvent(
+            de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_REL));
+        CursorPad.touchPadReleased(model, 520, 510, 0, padEvent(
+            de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED));
+        if (stock[0] != 1 || stock[1] != 2 || stock[2] != 1)
+            throw new AssertionError("Inactive CarPlay swallowed non-CarPlay touchpad events: "
+                + Arrays.toString(stock));
+        fAppActive.setBoolean(null, true);
+
         /* Switching to D-pad in the settings drops a shown cursor at once. */
         fMode.setInt(null, CarPlaySettingsUi.TOUCHPAD_MODE_CURSOR);
         fVis.setBoolean(pad, true);

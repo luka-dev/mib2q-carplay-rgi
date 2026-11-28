@@ -30,14 +30,17 @@
 package com.luka.carplay.connectivity;
 
 import com.luka.carplay.core.CarPlayApp;
+import com.luka.carplay.core.TransportDevicePolicy;
 import com.luka.carplay.framework.Log;
 import de.audi.atip.base.IFrameworkAccess;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Timer;
@@ -133,8 +136,22 @@ public final class CarPlayBtProfileGuard {
     private static final Set knownMacs = new HashSet();
     private static final Set deniedMacs = new HashSet();
     private static final Set fallbackMacs = new HashSet();
+    private static final Map addressToMac = new HashMap();
     private static String lastUsedMac = null;
     private static volatile String rfcommActiveMac = null;
+
+    private static final class PendingServiceOp {
+        final String rawAddr;
+        final String norm;
+        final int bit;
+        final int role;
+        PendingServiceOp(String rawAddr, String norm, int bit, int role) {
+            this.rawAddr = rawAddr;
+            this.norm = norm;
+            this.bit = bit;
+            this.role = role;
+        }
+    }
 
     private static final Map lastDisconnectMs = new HashMap();
     private static final Map hfpFirstSeenMs = new HashMap();
@@ -158,7 +175,7 @@ public final class CarPlayBtProfileGuard {
     private static boolean isCarPlaySessionActive() {
         int ov = carPlayActiveOverride;
         if (ov >= 0) return ov != 0;
-        return CarPlayApp.isActive();
+        return CarPlayApp.isWirelessEstablished();
     }
 
     /** Package/test seam to point state files at temporary paths and reset caches. */
@@ -196,6 +213,7 @@ public final class CarPlayBtProfileGuard {
             knownMacs.clear();
             deniedMacs.clear();
             fallbackMacs.clear();
+            addressToMac.clear();
             lastUsedMac = null;
             rfcommActiveMac = null;
             lastDisconnectMs.clear();
@@ -272,6 +290,7 @@ public final class CarPlayBtProfileGuard {
     public static void onCarPlayActivated() {
         DSIBluetooth dsi;
         TrustedDevice[] devices;
+        List restoreOps = null;
         synchronized (LOCK) {
             if (pendingRestoreTask != null) {
                 try { pendingRestoreTask.cancel(); } catch (Throwable t) { /* ignore */ }
@@ -282,7 +301,12 @@ public final class CarPlayBtProfileGuard {
             lastDisconnectMs.clear();
             dsi = activeDsi;
             devices = cachedDevices;
+            if (dsi != null && !disconnectedProfiles.isEmpty()) {
+                restoreOps = new ArrayList();
+                collectRestoreOpsLocked(false, restoreOps);
+            }
         }
+        executeRestoreOps(dsi, restoreOps);
         if (dsi != null && devices != null) {
             handleTrustedDevices(dsi, devices, 1, System.currentTimeMillis());
         }
@@ -292,42 +316,51 @@ public final class CarPlayBtProfileGuard {
      *  the CarPlay session are restored cleanly after a short debounce. */
     public static void onCarPlayDeactivated() {
         synchronized (LOCK) {
-            if (disconnectedProfiles.isEmpty() || activeDsi == null) return;
-            final DSIBluetooth dsi = activeDsi;
-            if (pendingRestoreTask != null) {
-                try { pendingRestoreTask.cancel(); } catch (Throwable t) { /* ignore */ }
-                pendingRestoreTask = null;
-            }
-            try {
-                if (graceTimer == null) graceTimer = new Timer(true);
-                final TimerTask task = new TimerTask() {
-                    public void run() {
-                        synchronized (LOCK) {
-                            if (pendingRestoreTask == this) pendingRestoreTask = null;
-                            if (activeDsi != dsi || isCarPlaySessionActive()) return;
-                            restoreDisconnectedProfilesLocked(dsi);
+            scheduleRestoreLocked();
+        }
+    }
+
+    private static void scheduleRestoreLocked() {
+        if (disconnectedProfiles.isEmpty() || activeDsi == null) return;
+        final DSIBluetooth dsi = activeDsi;
+        if (pendingRestoreTask != null) {
+            try { pendingRestoreTask.cancel(); } catch (Throwable t) { /* ignore */ }
+            pendingRestoreTask = null;
+        }
+        try {
+            if (graceTimer == null) graceTimer = new Timer(true);
+            final TimerTask task = new TimerTask() {
+                public void run() {
+                    List restoreOps = null;
+                    synchronized (LOCK) {
+                        if (pendingRestoreTask == this) pendingRestoreTask = null;
+                        if (activeDsi != dsi) return;
+                        if (!disconnectedProfiles.isEmpty()) {
+                            restoreOps = new ArrayList();
+                            collectRestoreOpsLocked(!isCarPlaySessionActive(), restoreOps);
                         }
                     }
-                };
-                pendingRestoreTask = task;
-                graceTimer.schedule(task, RESTORE_DEBOUNCE_MS);
-            } catch (Throwable t) {
-                pendingRestoreTask = null;
-            }
+                    executeRestoreOps(dsi, restoreOps);
+                }
+            };
+            pendingRestoreTask = task;
+            graceTimer.schedule(task, RESTORE_DEBOUNCE_MS);
+        } catch (Throwable t) {
+            pendingRestoreTask = null;
         }
     }
 
     /** Test seam for synchronous profile restoration check. */
     public static void restoreDisconnectedProfilesForTest(DSIBluetooth dsi) {
         if (dsi == null) return;
+        List restoreOps = new ArrayList();
         synchronized (LOCK) {
-            if (!isCarPlaySessionActive()) {
-                restoreDisconnectedProfilesLocked(dsi);
-            }
+            collectRestoreOpsLocked(!isCarPlaySessionActive(), restoreOps);
         }
+        executeRestoreOps(dsi, restoreOps);
     }
 
-    private static void restoreDisconnectedProfilesLocked(DSIBluetooth dsi) {
+    private static void collectRestoreOpsLocked(boolean restoreAll, List out) {
         if (disconnectedProfiles.isEmpty()) return;
         refreshLocked();
         Iterator it = disconnectedProfiles.entrySet().iterator();
@@ -335,26 +368,39 @@ public final class CarPlayBtProfileGuard {
             Map.Entry e = (Map.Entry) it.next();
             String norm = (String) e.getKey();
             Integer maskObj = (Integer) e.getValue();
+            if (!restoreAll && norm != null && isActiveCarPlayPeerLocked(norm)) {
+                continue;
+            }
             String rawAddr = (String) disconnectedRawAddr.get(norm);
             Integer roleObj = (Integer) disconnectedRole.get(norm);
+            it.remove();
+            if (norm != null) {
+                disconnectedRawAddr.remove(norm);
+                disconnectedRole.remove(norm);
+            }
             if (norm == null || maskObj == null || rawAddr == null || deniedMacs.contains(norm)) continue;
             int mask = maskObj.intValue();
             int role = roleObj != null ? roleObj.intValue() : DSIBluetooth.DEVICEROLE_PRIO;
             for (int b = 0; b < ALL_BLOCKED_BITS.length; b++) {
                 int bit = ALL_BLOCKED_BITS[b];
                 if ((mask & bit) != 0) {
-                    try {
-                        dsi.requestConnectService(rawAddr, bit, role);
-                        Log.i(TAG, "restored BT service type=" + bit + " for former CarPlay peer " + norm);
-                    } catch (Throwable t) {
-                        Log.w(TAG, "requestConnectService failed: " + t);
-                    }
+                    out.add(new PendingServiceOp(rawAddr, norm, bit, role));
                 }
             }
         }
-        disconnectedProfiles.clear();
-        disconnectedRawAddr.clear();
-        disconnectedRole.clear();
+    }
+
+    private static void executeRestoreOps(DSIBluetooth dsi, List ops) {
+        if (dsi == null || ops == null || ops.isEmpty()) return;
+        for (int i = 0; i < ops.size(); i++) {
+            PendingServiceOp op = (PendingServiceOp) ops.get(i);
+            try {
+                dsi.requestConnectService(op.rawAddr, op.bit, op.role);
+                Log.i(TAG, "restored BT service type=" + op.bit + " for former CarPlay peer " + op.norm);
+            } catch (Throwable t) {
+                Log.w(TAG, "requestConnectService failed: " + t);
+            }
+        }
     }
 
     private static void attachDsi(final DSIBluetooth dsi) {
@@ -549,7 +595,17 @@ public final class CarPlayBtProfileGuard {
         return line.trim();
     }
 
+    private static void registerAddressMappingLocked(String sdkKey, String mac) {
+        if (sdkKey == null || mac == null) return;
+        String trimmed = sdkKey.trim();
+        if (trimmed.length() == 0) return;
+        addressToMac.put(trimmed.toLowerCase(), mac);
+        String md5 = TransportDevicePolicy.siWirelessUniqueId(trimmed);
+        if (md5 != null) addressToMac.put(md5, mac);
+    }
+
     private static void parsePolicyLocked(String text) {
+        addressToMac.clear();
         int start = 0;
         int len = text.length();
         while (start < len) {
@@ -560,14 +616,20 @@ public final class CarPlayBtProfileGuard {
             if (line.startsWith("wireless=")) {
                 policyWirelessEnabled = !"0".equals(line.substring(9).trim());
             } else if (line.startsWith("last_used=")) {
-                String mac = normalizeSdkPeerKey(line.substring(10));
+                String rawKey = line.substring(10);
+                String mac = normalizeSdkPeerKey(rawKey);
                 if (mac != null) {
                     lastUsedMac = mac;
                     knownMacs.add(mac);
+                    registerAddressMappingLocked(rawKey, mac);
                 }
             } else if (line.startsWith("known=")) {
-                String mac = normalizeSdkPeerKey(line.substring(6));
-                if (mac != null) knownMacs.add(mac);
+                String rawKey = line.substring(6);
+                String mac = normalizeSdkPeerKey(rawKey);
+                if (mac != null) {
+                    knownMacs.add(mac);
+                    registerAddressMappingLocked(rawKey, mac);
+                }
             } else if (line.startsWith("denied=")) {
                 String mac = normalizeSdkPeerKey(line.substring(7));
                 if (mac != null) deniedMacs.add(mac);
@@ -717,9 +779,15 @@ public final class CarPlayBtProfileGuard {
                                             int validFlag, long nowMs) {
         if (dsi == null || devices == null || validFlag != 1) return;
         boolean cpActive = isCarPlaySessionActive();
+        List restoreOps = null;
+        List disconnectOps = null;
         synchronized (LOCK) {
             cachedDevices = devices;
             refreshLocked();
+            if (cpActive && !disconnectedProfiles.isEmpty()) {
+                restoreOps = new ArrayList();
+                collectRestoreOpsLocked(false, restoreOps);
+            }
             for (int i = 0; i < devices.length; i++) {
                 TrustedDevice d = devices[i];
                 if (d == null) continue;
@@ -751,19 +819,39 @@ public final class CarPlayBtProfileGuard {
                     for (int b = 0; b < ALL_BLOCKED_BITS.length; b++) {
                         int bit = ALL_BLOCKED_BITS[b];
                         if ((toDrop & bit) != 0 && shouldSendDisconnectLocked(norm, bit, nowMs)) {
-                            disconnectQuietly(dsi, rawAddr, norm, bit, role);
+                            if (disconnectOps == null) disconnectOps = new ArrayList();
+                            disconnectOps.add(new PendingServiceOp(rawAddr, norm, bit, role));
                         }
                     }
                 }
             }
             pruneStaleEntriesLocked(nowMs);
         }
+        executeRestoreOps(dsi, restoreOps);
+        executeDisconnectOps(dsi, disconnectOps);
+    }
+
+    private static String resolveActiveSessionMacLocked() {
+        if (carPlayActiveOverride >= 0) return null;
+        String addr = CarPlayApp.activeWirelessDeviceAddress();
+        if (addr == null) return null;
+        String trimmed = addr.trim();
+        if (trimmed.length() == 0) return null;
+        String mapped = (String) addressToMac.get(trimmed.toLowerCase());
+        if (mapped != null) return mapped;
+        String fromSdk = normalizeSdkPeerKey(trimmed);
+        if (fromSdk != null) return fromSdk;
+        return normalizeCanonicalMac(trimmed);
     }
 
     private static boolean isActiveCarPlayPeerLocked(String norm) {
         if (!isBlockedDeviceLocked(norm)) return false;
+        /* Prefer the actual established wireless CarPlay session peer over rfcommActiveMac,
+         * because Phone A can keep BT RFCOMM open while Phone B runs synthetic Wi-Fi CarPlay. */
+        String sessionMac = resolveActiveSessionMacLocked();
+        if (sessionMac != null) return sessionMac.equals(norm);
         String active = rfcommActiveMac != null ? rfcommActiveMac : lastUsedMac;
-        return active == null || active.equals(norm);
+        return active != null && active.equals(norm);
     }
 
     private static boolean isBlockedDeviceLocked(String norm) {
@@ -817,17 +905,40 @@ public final class CarPlayBtProfileGuard {
         }
     }
 
-    private static void disconnectQuietly(DSIBluetooth dsi, String rawAddr, String norm, int bit, int role) {
-        try {
-            dsi.requestDisconnectService(rawAddr, bit);
-            Integer prev = (Integer) disconnectedProfiles.get(norm);
-            int nextMask = (prev != null ? prev.intValue() : 0) | bit;
-            disconnectedProfiles.put(norm, new Integer(nextMask));
-            disconnectedRawAddr.put(norm, rawAddr);
-            disconnectedRole.put(norm, new Integer(role));
-            Log.i(TAG, "disconnected BT service type=" + bit + " for CarPlay peer " + norm);
-        } catch (Throwable t) {
-            Log.w(TAG, "requestDisconnectService failed: " + t);
+    private static void executeDisconnectOps(DSIBluetooth dsi, List ops) {
+        if (dsi == null || ops == null || ops.isEmpty()) return;
+        for (int i = 0; i < ops.size(); i++) {
+            PendingServiceOp op = (PendingServiceOp) ops.get(i);
+            synchronized (LOCK) {
+                if (activeDsi != null && activeDsi != dsi) return;
+                if (!isCarPlaySessionActive() || !isActiveCarPlayPeerLocked(op.norm)) continue;
+            }
+            try {
+                dsi.requestDisconnectService(op.rawAddr, op.bit);
+            } catch (Throwable t) {
+                Log.w(TAG, "requestDisconnectService failed: " + t);
+                continue;
+            }
+            List lateRestoreOps = null;
+            synchronized (LOCK) {
+                if (activeDsi != null && activeDsi != dsi) return;
+                Integer prev = (Integer) disconnectedProfiles.get(op.norm);
+                int nextMask = (prev != null ? prev.intValue() : 0) | op.bit;
+                disconnectedProfiles.put(op.norm, new Integer(nextMask));
+                disconnectedRawAddr.put(op.norm, op.rawAddr);
+                disconnectedRole.put(op.norm, new Integer(op.role));
+                if (!isCarPlaySessionActive()) {
+                    /* Heal race where onCarPlayDeactivated() returned early while
+                     * disconnectedProfiles was still empty before this disconnect completed. */
+                    if (activeDsi == dsi) scheduleRestoreLocked();
+                } else if (!isActiveCarPlayPeerLocked(op.norm)) {
+                    /* Peer switched mid-disconnect: immediately restore the former peer. */
+                    lateRestoreOps = new ArrayList();
+                    collectRestoreOpsLocked(false, lateRestoreOps);
+                }
+            }
+            Log.i(TAG, "disconnected BT service type=" + op.bit + " for CarPlay peer " + op.norm);
+            executeRestoreOps(dsi, lateRestoreOps);
         }
     }
 

@@ -43,6 +43,9 @@ public final class CarPlayApp {
     private static final Object lifecycleLock = new Object();
     private static final boolean[] started = new boolean[MODULES.length];
     private static volatile boolean active = false;
+    private static volatile boolean activeWireless = false;
+    private static volatile boolean activeEstablished = false;
+    private static volatile String activeWirelessAddress = null;
     private static volatile FrameworkRef fwRef;
     private static Thread retryThread;
     private static int retryGeneration;
@@ -51,6 +54,7 @@ public final class CarPlayApp {
     private static int lifecycleGeneration;
     private static int lifecycleAppliedGeneration;
     private static IContext desiredContext;
+    private static Object desiredDeviceId;
     private static final int RGD_MODULE_INDEX = 1;
     /* Stock AbstractTerminalModeConfiguration: sysConst(464) == 1 means RHD. */
     private static final int SYSCONST_RIGHT_HAND_DRIVE = 464;
@@ -82,6 +86,19 @@ public final class CarPlayApp {
      *  not on cluster-tab focus. */
     public static boolean isActive() { return active; }
 
+    /** True only when a Wireless CarPlay session has actually reached ConnectionState.ACTIVE.
+     *  Used by CarPlayBtProfileGuard so wired USB CarPlay never tears down another phone's BT
+     *  profiles and wireless ACTIVATING never drops the Blue SDK ACL anchor prematurely. */
+    public static boolean isWirelessEstablished() {
+        return active && activeWireless && activeEstablished;
+    }
+
+    /** Device address (raw bt: or SI MD5 uniqueId) of the currently established wireless CarPlay
+     *  session, or null when inactive / wired / still ACTIVATING. */
+    public static String activeWirelessDeviceAddress() {
+        return isWirelessEstablished() ? activeWirelessAddress : null;
+    }
+
     /** Bring the transport up ALWAYS-ON, independent of any CarPlay session.
      *  Called from the patched TerminalModeBapCombi.init() (component start / boot),
      *  so the C hook can connect once and stay connected — onActivate/onDeactivate
@@ -103,37 +120,97 @@ public final class CarPlayApp {
     }
 
     public static void onActivate(Object context) {
+        onActivate(context, null, null, false, true);
+    }
+
+    /** Activate or update a CarPlay session with device identity and transport state.
+     *  A different deviceId (Phone A -> Phone B or Wireless <-> Wired handover, where stock
+     *  DeviceManager skips TMDevice.INVALID) forces a full lifecycle restart so modules,
+     *  BT guard, and telephony state reset cleanly. */
+    public static void onActivate(Object context, Object deviceId, String deviceAddress,
+                                  boolean wireless, boolean established) {
         if (!(context instanceof IContext)) {
             Log.e(TAG, "context is not IContext: " + context);
             return;
         }
         Log.refreshLevel();
+        boolean triggerBtGuardActivate = false;
+        boolean triggerBtGuardDeactivate = false;
         synchronized (lock) {
             ensureLifecycleWorkerLocked();
-            /* ACTIVATING may be repeated for the same TMDevice.  Publishing the
-             * same desired edge twice must not restart modules that are already
-             * converging on the worker/retry path. */
-            if (active && desiredContext == context) return;
-            active = true;                           /* visible to stock HMI immediately */
-            desiredContext = (IContext) context;
-            serviceChangeGeneration++;
-            lifecycleGeneration++;
-            lock.notifyAll();
+            boolean deviceSwitched = active && deviceId != null && desiredDeviceId != null
+                && !deviceId.equals(desiredDeviceId);
+            if (active && desiredContext == context && !deviceSwitched) {
+                boolean wasWirelessEst = activeWireless && activeEstablished;
+                activeWireless = wireless;
+                activeWirelessAddress = wireless ? deviceAddress : null;
+                if (established) activeEstablished = true;
+                boolean nowWirelessEst = activeWireless && activeEstablished;
+                if (!wasWirelessEst && nowWirelessEst) triggerBtGuardActivate = true;
+                else if (wasWirelessEst && !nowWirelessEst) triggerBtGuardDeactivate = true;
+            } else {
+                boolean wasWirelessEst = active && activeWireless && activeEstablished;
+                active = true;                           /* visible to stock HMI immediately */
+                desiredContext = (IContext) context;
+                desiredDeviceId = deviceId;
+                activeWireless = wireless;
+                activeWirelessAddress = wireless ? deviceAddress : null;
+                activeEstablished = established;
+                serviceChangeGeneration++;
+                lifecycleGeneration++;
+                lock.notifyAll();
+                if (wasWirelessEst && !(wireless && established)) {
+                    triggerBtGuardDeactivate = true;
+                }
+            }
+        }
+        if (triggerBtGuardActivate) {
+            notifyBtGuardAsync(true);
+        } else if (triggerBtGuardDeactivate) {
+            notifyBtGuardAsync(false);
         }
     }
 
+    private static void notifyBtGuardAsync(final boolean activated) {
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    if (activated) CarPlayBtProfileGuard.onCarPlayActivated();
+                    else CarPlayBtProfileGuard.onCarPlayDeactivated();
+                } catch (Throwable x) {
+                    Log.w(TAG, "bt profile guard notify: " + x);
+                }
+            }
+        }, "carplay-bt-guard");
+        t.setDaemon(true);
+        try { t.start(); } catch (Throwable ignored) { }
+    }
+
     private static int publishDeactivate() {
+        int gen;
+        boolean wasActive;
         synchronized (lock) {
             ensureLifecycleWorkerLocked();
             if (!active && desiredContext == null) return lifecycleGeneration;
-            CursorPad.disconnect();
+            wasActive = active;
             active = false;                          /* release stock HMI immediately */
             desiredContext = null;
+            desiredDeviceId = null;
+            activeWireless = false;
+            activeWirelessAddress = null;
+            activeEstablished = false;
             serviceChangeGeneration++;
             lifecycleGeneration++;
+            gen = lifecycleGeneration;
             lock.notifyAll();
-            return lifecycleGeneration;
         }
+        /* Hide/release cursor visual outside lock without destroying CursorPad.current,
+         * so a transient TMDevice INVALID -> ACTIVE bounce does not kill touchpad input. */
+        if (wasActive) {
+            try { CursorPad.hideOnDeactivate(); }
+            catch (Throwable t) { Log.w(TAG, "cursor hide on deactivate: " + t); }
+        }
+        return gen;
     }
 
     public static void onDeactivate() { publishDeactivate(); }
@@ -212,6 +289,8 @@ public final class CarPlayApp {
 
                 if (!wantActive) {
                     Log.i(TAG, "onDeactivate async apply generation=" + generation);
+                    try { CursorPad.disconnect(); }
+                    catch (Throwable t) { Log.w(TAG, "cursor disconnect: " + t); }
                     try { ConsoleKeyCarPlay.uninstall(framework()); }
                     catch (Throwable t) { Log.w(TAG, "console keys uninstall: " + t); }
                     // Disconnect need not produce another HMI/parking callback.
@@ -233,8 +312,13 @@ public final class CarPlayApp {
 
                 Log.i(TAG, "onActivate async apply generation=" + generation
                     + " build=" + BUILD_ID);
-                try { CarPlayBtProfileGuard.onCarPlayActivated(); }
-                catch (Throwable t) { Log.w(TAG, "bt profile guard activate: " + t); }
+                if (isWirelessEstablished()) {
+                    try { CarPlayBtProfileGuard.onCarPlayActivated(); }
+                    catch (Throwable t) { Log.w(TAG, "bt profile guard activate: " + t); }
+                } else {
+                    try { CarPlayBtProfileGuard.onCarPlayDeactivated(); }
+                    catch (Throwable t) { Log.w(TAG, "bt profile guard deactivate: " + t); }
+                }
                 try {
                     if (CarPlaySettingsUi.isConsoleKeysEnabled()) {
                         ConsoleKeyCarPlay.install(next.framework());

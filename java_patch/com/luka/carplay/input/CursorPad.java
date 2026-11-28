@@ -142,6 +142,22 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         return false;
     }
 
+    /** True while CursorPad has an active, non-failed instance on supported hardware. */
+    public static synchronized boolean isActive() {
+        return current != null && !current.failed;
+    }
+
+    /** Hide cursor visual and release any held touch without destroying the active instance
+     *  (safe across transient TMDevice INVALID -> ACTIVE bounces). */
+    public static synchronized void hideOnDeactivate() {
+        CursorPad pad = current;
+        if (pad == null || pad.failed) return;
+        pad.captured = false;
+        try { pad.release(); }
+        catch (RuntimeException e) { pad.fail(e); }
+        catch (LinkageError e) { pad.fail(e); }
+    }
+
     public static synchronized void disconnect() {
         if (current != null) stop(current.destination);
     }
@@ -163,6 +179,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             old.visible = false;
             old.wakePending = false;
             old.wakeTime = 0L;
+            old.captured = false;
             old.knobPressConsumed = false;
             try { old.hideVisual(); }
             catch (RuntimeException ignored) { } catch (LinkageError ignored) { }
@@ -473,8 +490,13 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         boolean hardwareTap = phase == 0 &&
             (id == TouchEvent.TOUCH_PAD_TAPPED || id == TouchEvent.TOUCH_PAD_DOUBLETAPPED);
         boolean owned = pad.captured;
-        if (phase == 1 && (id == TouchEvent.TOUCH_PAD_MOVED_REL || id == TouchEvent.TOUCH_PAD_SCROLL))
-            return cursorMode || owned; /* swallow companion events in Cursor mode or captured gesture */
+        if (phase == 1 && (id == TouchEvent.TOUCH_PAD_MOVED_REL || id == TouchEvent.TOUCH_PAD_SCROLL)) {
+            if (owned) return true;
+            if (!cursorMode || !CarPlayApp.isActive()) return false;
+            try { return pad.foreground() != null; }
+            catch (RuntimeException e) { pad.fail(e); return false; }
+            catch (LinkageError e) { pad.fail(e); return false; }
+        }
         if (!hardwareTap && id != (phase == 0 ? TouchEvent.TOUCH_PAD_PRESSED
                 : phase == 2 ? TouchEvent.TOUCH_PAD_RELEASED : TouchEvent.TOUCH_PAD_MOVED_ABS)) return false;
         boolean released = false;
@@ -486,11 +508,8 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 if (owned || pad.visible) pad.release();
                 return owned;
             }
-            /* Cursor mode selected: DPAD is strictly OFF (never fall back to stock DPAD). */
-            if (pad.failed || !pad.cursorUsable()) {
-                if (owned || pad.visible) pad.release();
-                return true;
-            }
+            /* Check foreground CarPlay screen + popup state BEFORE swallowing for failed/unready
+             * cursor, so Android Auto / MirrorLink / blocking popups always receive touchpad input. */
             Screen screen = pad.foreground();
             if (screen == null || event.isConsumed()) {
                 PadTrace.pad(pad.fw.getMonotonicTime(), phase, id, event.getFingerCount(),
@@ -499,6 +518,11 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     pad.gestures.x(), pad.gestures.y(), 0, 0, false);
                 pad.release();
                 return owned;
+            }
+            /* Cursor mode selected on foreground CarPlay screen: DPAD is strictly OFF. */
+            if (pad.failed || !pad.cursorUsable()) {
+                if (owned || pad.visible) pad.release();
+                return true;
             }
             if (hardwareTap) {
                 /* Capacitive tap never clicks or moves, and does NOT wake a hidden cursor

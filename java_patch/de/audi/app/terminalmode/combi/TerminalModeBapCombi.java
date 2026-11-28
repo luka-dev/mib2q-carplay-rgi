@@ -82,6 +82,8 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
 
     private final class ActiveDeviceStateListener implements IActiveDeviceStateListener {
         private final TerminalModeBapCombi this$0;
+        private Object activeCarPlayDeviceId;
+        private Object lastCarPlayDeviceId;
 
         private ActiveDeviceStateListener(TerminalModeBapCombi terminalmodebapcombi) {
             this.this$0 = terminalmodebapcombi;
@@ -106,25 +108,57 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
                 /* ===== CarPlay hook: device activating ===== */
                 if (tmdevice.isCarplayDevice()) {
                     try {
-                        com.luka.carplay.coverart.CoverArt.getInstance().resetSession();
-                        this.this$0.cachingEventListener.clearCachedEvents();
-                        this.this$0.eventListener.resetCoverMerge();
-                        com.luka.carplay.core.CarPlayApp.onActivate(this.this$0.context);
+                        Object devId = tmdevice.getUniqueID();
+                        boolean sameActive = com.luka.carplay.core.CarPlayApp.isActive()
+                            && this.activeCarPlayDeviceId != null
+                            && this.activeCarPlayDeviceId.equals(devId);
+                        boolean phoneChanged = this.lastCarPlayDeviceId != null
+                            && !this.lastCarPlayDeviceId.equals(devId);
+                        String devAddr = tmdevice.getUniqueID().address;
+                        boolean wireless = com.luka.carplay.core.TransportDevicePolicy
+                            .isWirelessAddress(devAddr);
+                        if (!sameActive) {
+                            com.luka.carplay.coverart.CoverArt.getInstance().resetSession();
+                            this.this$0.cachingEventListener.clearCachedEvents();
+                            this.this$0.eventListener.resetCoverMerge();
+                        }
+                        if (phoneChanged) {
+                            com.luka.carplay.telephony.GatedPhoneService.resetSession();
+                        }
+                        this.activeCarPlayDeviceId = devId;
+                        this.lastCarPlayDeviceId = devId;
+                        com.luka.carplay.core.CarPlayApp.onActivate(
+                            this.this$0.context, devId, devAddr, wireless, false);
                     } catch (Throwable t) { /* never crash the stock flow */ }
                 }
             }
 
-            /* dio can bounce through INVALID and then return directly as ACTIVE,
-             * without a second ACTIVATING callback.  INVALID stops the modules;
-             * re-arm them from ACTIVE when CarPlay is again authoritative. */
+            /* ACTIVE arrives both after ACTIVATING (marking the session established for
+             * CarPlayBtProfileGuard) and directly after a transient INVALID bounce or
+             * CarPlay-to-CarPlay handover. */
             if (tmdevice.connectionState().is(TMDevice.ConnectionState.ACTIVE)
-                    && tmdevice.isCarplayDevice()
-                    && !com.luka.carplay.core.CarPlayApp.isActive()) {
+                    && tmdevice.isCarplayDevice()) {
                 try {
-                    com.luka.carplay.coverart.CoverArt.getInstance().resetSession();
-                    this.this$0.cachingEventListener.clearCachedEvents();
-                    this.this$0.eventListener.resetCoverMerge();
-                    com.luka.carplay.core.CarPlayApp.onActivate(this.this$0.context);
+                    Object devId = tmdevice.getUniqueID();
+                    boolean switched = this.activeCarPlayDeviceId != null
+                        && !this.activeCarPlayDeviceId.equals(devId);
+                    boolean phoneChanged = this.lastCarPlayDeviceId != null
+                        && !this.lastCarPlayDeviceId.equals(devId);
+                    String devAddr = tmdevice.getUniqueID().address;
+                    boolean wireless = com.luka.carplay.core.TransportDevicePolicy
+                        .isWirelessAddress(devAddr);
+                    if (!com.luka.carplay.core.CarPlayApp.isActive() || switched) {
+                        com.luka.carplay.coverart.CoverArt.getInstance().resetSession();
+                        this.this$0.cachingEventListener.clearCachedEvents();
+                        this.this$0.eventListener.resetCoverMerge();
+                    }
+                    if (phoneChanged) {
+                        com.luka.carplay.telephony.GatedPhoneService.resetSession();
+                    }
+                    this.activeCarPlayDeviceId = devId;
+                    this.lastCarPlayDeviceId = devId;
+                    com.luka.carplay.core.CarPlayApp.onActivate(
+                        this.this$0.context, devId, devAddr, wireless, true);
                 } catch (Throwable t) { /* never crash the stock flow */ }
             }
 
@@ -138,6 +172,7 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
              * (AltScreenModule.isConnected()), so the stock map and the View button work again. */
             if (!tmdevice.isCarplayDevice() && com.luka.carplay.core.CarPlayApp.isActive()) {
                 try {
+                    this.activeCarPlayDeviceId = null;
                     com.luka.carplay.core.CarPlayApp.onDeactivate();
                     com.luka.carplay.coverart.CoverArt.getInstance().resetSession();
                     this.this$0.cachingEventListener.clearCachedEvents();

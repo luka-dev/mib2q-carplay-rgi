@@ -27,44 +27,219 @@ public final class TransportDevicePolicy {
     private static final String POLICY_PATH = "/mnt/persist/carplay/wireless_policy.conf";
     private static final Hashtable transports = new Hashtable();
     private static volatile String policyPathOverride;
+    private static String cachedPolicyPath;
+    private static long cachedPolicyMtime = -1L;
+    private static long cachedPolicyLen = -1L;
+    private static Hashtable cachedKnown = new Hashtable();
+    private static Hashtable cachedDenied = new Hashtable();
+    private static Hashtable cachedAllWireless = new Hashtable();
+
+    // RFC 1321 MD5 constants for matching stock SI DataProxy::addUniqueID (0x16EEF4):
+    // MD5(uint16_le(vid=0x05ac) || uint16_le(pid=0x0000) || ascii_key).
+    // Self-contained Java 1.4 implementation avoids JCA provider assumptions on J9 Foundation 1.1.
+    private static final int[] MD5_SHIFT = {
+        7, 12, 17, 22,  7, 12, 17, 22,  7, 12, 17, 22,  7, 12, 17, 22,
+        5,  9, 14, 20,  5,  9, 14, 20,  5,  9, 14, 20,  5,  9, 14, 20,
+        4, 11, 16, 23,  4, 11, 16, 23,  4, 11, 16, 23,  4, 11, 16, 23,
+        6, 10, 15, 21,  6, 10, 15, 21,  6, 10, 15, 21,  6, 10, 15, 21
+    };
+    private static final int[] MD5_K = {
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
+        0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
+        0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
+        0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+        0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
+        0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05,
+        0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039,
+        0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
+        0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
+    };
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     private TransportDevicePolicy() { }
 
     /** Test hook: redirect wireless_policy.conf lookup (null restores default persist path). */
-    public static void setPolicyPathForTest(String path) {
+    public static synchronized void setPolicyPathForTest(String path) {
         policyPathOverride = path;
+        cachedPolicyPath = null;
+        cachedPolicyMtime = -1L;
+        cachedPolicyLen = -1L;
+        cachedKnown = new Hashtable();
+        cachedDenied = new Hashtable();
+        cachedAllWireless = new Hashtable();
     }
 
-    /** True if {@code address} is recorded in wireless_policy.conf as known= or last_used=
-     * and NOT listed in denied=.  Case-insensitive exact match on key (e.g. bt:EF:BC:CD:4C:0F:84). */
-    public static boolean isKnownWirelessAddress(String address) {
-        if (address == null) return false;
-        String target = address.trim();
-        if (target.length() == 0) return false;
+    /** Compute the 32-char lowercase hex MD5 that stock MHI2Q smartphone_integrator
+     * DataProxy::addUniqueID (0x16EEF4) publishes as Device.deviceAddress for a WLAN phone:
+     * MD5(0xAC, 0x05, 0x00, 0x00 || ISO-8859-1 bytes of key). */
+    public static String siWirelessUniqueId(String key) {
+        if (key == null || key.length() == 0) return null;
+        byte[] keyBytes;
+        try {
+            keyBytes = key.getBytes("ISO-8859-1");
+        } catch (Throwable t) {
+            return null;
+        }
+        int msgLen = 4 + keyBytes.length;
+        int numBlocks = ((msgLen + 8) >>> 6) + 1;
+        byte[] buf = new byte[numBlocks << 6];
+        buf[0] = (byte) 0xac;
+        buf[1] = (byte) 0x05;
+        buf[2] = 0;
+        buf[3] = 0;
+        System.arraycopy(keyBytes, 0, buf, 4, keyBytes.length);
+        buf[msgLen] = (byte) 0x80;
+        long bitLen = ((long) msgLen) << 3;
+        int lenOff = buf.length - 8;
+        for (int i = 0; i < 8; i++) {
+            buf[lenOff + i] = (byte) ((bitLen >>> (i << 3)) & 0xffL);
+        }
+        int a0 = 0x67452301;
+        int b0 = 0xefcdab89;
+        int c0 = 0x98badcfe;
+        int d0 = 0x10325476;
+        int[] m = new int[16];
+        for (int blk = 0; blk < buf.length; blk += 64) {
+            for (int j = 0; j < 16; j++) {
+                int o = blk + (j << 2);
+                m[j] = (buf[o] & 0xff)
+                     | ((buf[o + 1] & 0xff) << 8)
+                     | ((buf[o + 2] & 0xff) << 16)
+                     | ((buf[o + 3] & 0xff) << 24);
+            }
+            int a = a0, b = b0, c = c0, d = d0;
+            for (int i = 0; i < 64; i++) {
+                int f, g;
+                if (i < 16) {
+                    f = (b & c) | ((~b) & d);
+                    g = i;
+                } else if (i < 32) {
+                    f = (d & b) | ((~d) & c);
+                    g = (5 * i + 1) & 15;
+                } else if (i < 48) {
+                    f = b ^ c ^ d;
+                    g = (3 * i + 5) & 15;
+                } else {
+                    f = c ^ (b | (~d));
+                    g = (7 * i) & 15;
+                }
+                int tmp = a + f + MD5_K[i] + m[g];
+                int s = MD5_SHIFT[i];
+                int rot = (tmp << s) | (tmp >>> (32 - s));
+                a = d;
+                d = c;
+                c = b;
+                b = b + rot;
+            }
+            a0 += a;
+            b0 += b;
+            c0 += c;
+            d0 += d;
+        }
+        char[] out = new char[32];
+        int[] words = { a0, b0, c0, d0 };
+        int pos = 0;
+        for (int w = 0; w < 4; w++) {
+            int v = words[w];
+            for (int b = 0; b < 4; b++) {
+                int bv = (v >>> (b << 3)) & 0xff;
+                out[pos++] = HEX[bv >>> 4];
+                out[pos++] = HEX[bv & 0x0f];
+            }
+        }
+        return new String(out);
+    }
+
+    private static void recordPolicyKey(Hashtable set, String key) {
+        if (key == null) return;
+        String trimmed = key.trim();
+        if (trimmed.length() == 0) return;
+        set.put(trimmed.toLowerCase(), Boolean.TRUE);
+        String digest = siWirelessUniqueId(trimmed);
+        if (digest != null) set.put(digest, Boolean.TRUE);
+        if (trimmed.length() > 3 && trimmed.substring(0, 3).equalsIgnoreCase(WIRELESS_ADDR_PREFIX)) {
+            String canonical = WIRELESS_ADDR_PREFIX + trimmed.substring(3).toUpperCase();
+            if (!canonical.equals(trimmed)) {
+                String canonicalDigest = siWirelessUniqueId(canonical);
+                if (canonicalDigest != null) set.put(canonicalDigest, Boolean.TRUE);
+            }
+        }
+    }
+
+    private static void loadPolicyLocked(boolean force) {
         String override = policyPathOverride;
-        File file = new File(override != null ? override : POLICY_PATH);
-        if (!file.isFile()) return false;
+        String path = override != null ? override : POLICY_PATH;
+        File file = new File(path);
+        if (!file.isFile()) {
+            cachedPolicyPath = path;
+            cachedPolicyMtime = -1L;
+            cachedPolicyLen = -1L;
+            cachedKnown = new Hashtable();
+            cachedDenied = new Hashtable();
+            cachedAllWireless = new Hashtable();
+            return;
+        }
+        long mtime = file.lastModified();
+        long len = file.length();
+        if (!force && path.equals(cachedPolicyPath)
+                && mtime == cachedPolicyMtime && len == cachedPolicyLen) {
+            return;
+        }
+        Hashtable known = new Hashtable();
+        Hashtable denied = new Hashtable();
+        Hashtable all = new Hashtable();
         BufferedReader reader = null;
-        boolean known = false;
         try {
             reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), "ISO-8859-1"));
             String line;
             while ((line = reader.readLine()) != null) {
                 line = line.trim();
                 if (line.startsWith("denied=")) {
-                    if (target.equalsIgnoreCase(line.substring(7).trim())) return false;
+                    String k = line.substring(7).trim();
+                    recordPolicyKey(denied, k);
+                    recordPolicyKey(all, k);
                 } else if (line.startsWith("known=")) {
-                    if (target.equalsIgnoreCase(line.substring(6).trim())) known = true;
+                    String k = line.substring(6).trim();
+                    recordPolicyKey(known, k);
+                    recordPolicyKey(all, k);
                 } else if (line.startsWith("last_used=")) {
-                    if (target.equalsIgnoreCase(line.substring(10).trim())) known = true;
+                    String k = line.substring(10).trim();
+                    recordPolicyKey(known, k);
+                    recordPolicyKey(all, k);
                 }
             }
         } catch (Throwable t) {
-            return false;
+            known = new Hashtable();
+            denied = new Hashtable();
+            all = new Hashtable();
         } finally {
             try { if (reader != null) reader.close(); } catch (Throwable ignored) { }
         }
-        return known;
+        cachedPolicyPath = path;
+        cachedPolicyMtime = mtime;
+        cachedPolicyLen = len;
+        cachedKnown = known;
+        cachedDenied = denied;
+        cachedAllWireless = all;
+    }
+
+    /** True if {@code address} is recorded in wireless_policy.conf as known= or last_used=
+     * and NOT listed in denied=.  Matches both raw bt: keys and the 32-char MD5 uniqueID
+     * published by stock SI DataProxy::addUniqueID (0x16EEF4). */
+    public static synchronized boolean isKnownWirelessAddress(String address) {
+        if (address == null) return false;
+        String target = address.trim().toLowerCase();
+        if (target.length() == 0) return false;
+        loadPolicyLocked(true);
+        if (cachedDenied.containsKey(target)) return false;
+        return cachedKnown.containsKey(target);
     }
 
     /** Never mutate the DSI object shared with other native/HMI listeners.
@@ -86,12 +261,20 @@ public final class TransportDevicePolicy {
                           source.deviceAddress, source.connectionMethod);
     }
 
-    /** True if the device address belongs to Wireless CarPlay (recorded WLAN or bt: prefix). */
+    /** True if the device address belongs to Wireless CarPlay (recorded WLAN, bt: prefix,
+     * or SI addUniqueID MD5 hash matching a persisted wireless_policy.conf entry). */
     public static synchronized boolean isWirelessAddress(String address) {
         if (address == null || address.length() == 0) return false;
         Integer transport = (Integer) transports.get(address);
         if (transport != null) return transport.intValue() == WLAN;
-        return address.startsWith(WIRELESS_ADDR_PREFIX);
+        if (address.length() >= 3 && address.substring(0, 3).equalsIgnoreCase(WIRELESS_ADDR_PREFIX)) {
+            return true;
+        }
+        if (address.length() == 32) {
+            loadPolicyLocked(false);
+            return cachedAllWireless.containsKey(address.toLowerCase());
+        }
+        return false;
     }
 
     /** Parse a CoMaRow COLUMN_KEY ("TMDeviceID [address=..., smartphoneType=...]") or raw address. */
@@ -126,6 +309,31 @@ public final class TransportDevicePolicy {
         return isWiredCarPlayDevice(device) && !CarPlaySettingsUi.isUsbCarPlayEnabled();
     }
 
+    /** Intercepts manual Connection Manager tap in TMInterAppHandler.tryToActivateDevice:
+     *  - Wired USB CarPlay while USB CarPlay = Off: ignore so tapping a charging iPhone
+     *    never kills an active Wireless CarPlay session or hangs HMI for 30 s.
+     *  - Already-known Wireless CarPlay phone: mark DISCLAIMER_ACCEPTED + stored and
+     *    activate directly without re-showing the first-time disclaimer dialog. */
+    public static boolean interceptManualActivation(TMDeviceControl control) {
+        if (control == null) return false;
+        TMDevice device = control.getTmDevice();
+        if (device == null) return false;
+        if (shouldIgnoreAutoActivation(device)) {
+            Log.i(TAG, "Ignoring manual USB CarPlay tap while USB CarPlay is disabled (charge-only)");
+            return true;
+        }
+        if (wireless(device) && CarPlaySettingsUi.isWirelessCarPlayEnabled()
+                && isKnownWirelessAddress(device.getUniqueID().address)) {
+            Log.i(TAG, "Direct manual activation for known wireless device "
+                + device.getUniqueID().address);
+            control.setUserAcceptState(TMDevice.UserAcceptState.DISCLAIMER_ACCEPTED)
+                .setStoreUserAcceptState(true)
+                .activateDevice();
+            return true;
+        }
+        return false;
+    }
+
     /** True when NewDeviceHMIHandler must NOT flash the "Do you want to activate CarPlay? Yes/No"
      * popup:
      * - Wired USB CarPlay while USB CarPlay is disabled (charge-only mode).
@@ -158,6 +366,22 @@ public final class TransportDevicePolicy {
             } else {
                 Log.i(TAG, "USB CarPlay disabled: keeping USB iPhone charge-only (no iPod)");
             }
+            return;
+        }
+        control.deactivateDevice();
+    }
+
+    /** Called from AutomaticDeviceActivator$LastModeTracker.readyForActivation when a non-lastmode
+     * device arrives during the 20 s boot lastmode window (no device is active yet).
+     * Never call deactivateDevice() on a wired CarPlay iPhone (that triggers SI -> iPod takeover),
+     * and never prematurely activateDevice() here because LastModeTracker only transitions to
+     * startNormalOperation() on ConnectionState.ACTIVE and would stay registered & race with the
+     * real lastmode device during ACTIVATING. Stock LastModeTracker's timer activates the skipped
+     * USB device cleanly (with startNormalOperation()) if lastmode does not arrive. */
+    public static void handleLastModeSkipped(TMDeviceControl control, TMDevice device) {
+        if (control == null) return;
+        if (isWiredCarPlayDevice(device)) {
+            Log.i(TAG, "LastModeTracker: deferring wired USB iPhone without iPod deactivateDevice");
             return;
         }
         control.deactivateDevice();

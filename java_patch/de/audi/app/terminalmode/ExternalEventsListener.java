@@ -252,6 +252,7 @@ public class ExternalEventsListener
         }
         this.lastActionProxyCall.accept(null);
         this.logger.log(1000000, "[%1.deinit]", LOGCLASS);
+        this.publishHfpCallActive(false);
         PdcSmallStageGuard.reset();
         this.context.removeActionProxyListener(this);
         this.eventBus.unregisterListener(this);

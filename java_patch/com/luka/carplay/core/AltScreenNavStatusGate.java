@@ -17,6 +17,7 @@ public final class AltScreenNavStatusGate {
     private static boolean desiredRouteBlocked;
     private static boolean appliedRouteBlocked;
     private static boolean desiredCurrentPositionBlocked;
+    private static boolean desiredMapOverlayBlocked;
     private static boolean installScheduled;
     private static boolean seedPending;
     private static int policyRevision, appliedRevision, installTicket, queuedWaits;
@@ -44,7 +45,7 @@ public final class AltScreenNavStatusGate {
     private AltScreenNavStatusGate() { }
 
     private static boolean needsWork() {
-        if (gate == null) return desiredRouteBlocked || desiredCurrentPositionBlocked;
+        if (gate == null) return desiredRouteBlocked || desiredCurrentPositionBlocked || desiredMapOverlayBlocked;
         return seedPending || appliedRevision != policyRevision || gate.hasPendingReplay();
     }
 
@@ -140,6 +141,7 @@ public final class AltScreenNavStatusGate {
     private static void applyPolicy() {
         gate.setRouteGuidanceBlocked(desiredRouteBlocked);
         gate.setCurrentPositionInfoBlocked(desiredCurrentPositionBlocked);
+        gate.setMapOverlayBlocked(desiredMapOverlayBlocked);
     }
 
     /** NavigationJobs, before the stock setter's updateAll. A replaced service
@@ -193,6 +195,28 @@ public final class AltScreenNavStatusGate {
         if (gate != null) {
             if (blocked) gate.setCurrentPositionInfoBlocked(true);
             else gate.requestReplay(false);
+        }
+        scheduleInstallLocked();
+    }
+
+    private static boolean hasMapOverlaySeq;
+    private static int lastMapOverlaySeq;
+
+    /** Sequenced variant for AltScreenModule so concurrent republish()/stop() calls
+     *  cannot publish an older map-overlay decision out of order after LOCK release. */
+    public static synchronized void setMapOverlayBlocked(boolean blocked, int seq) {
+        if (hasMapOverlaySeq && (seq - lastMapOverlaySeq) <= 0) return;
+        hasMapOverlaySeq = true;
+        lastMapOverlaySeq = seq;
+        setMapOverlayBlocked(blocked);
+    }
+
+    /** Gate stock MapScale (FctID 45) & Altitude (FctID 47) only while CarPlay Maps owns the cluster. */
+    public static synchronized void setMapOverlayBlocked(boolean blocked) {
+        if (desiredMapOverlayBlocked != blocked) ++policyRevision;
+        desiredMapOverlayBlocked = blocked;
+        if (gate != null) {
+            gate.setMapOverlayBlocked(blocked);
         }
         scheduleInstallLocked();
     }
