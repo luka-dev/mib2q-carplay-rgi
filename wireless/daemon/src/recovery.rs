@@ -1058,16 +1058,19 @@ impl Recovery {
         let next = match phase {
             ReceiverPhase::Connecting => {
                 self.deferred = false;
+                self.last_start_failed = false;
                 Stage::Connecting
             }
             ReceiverPhase::Streaming => {
                 self.connect_attempts = 0;
                 self.deferred = false;
+                self.last_start_failed = false;
                 Stage::Streaming
             }
             ReceiverPhase::Draining => Stage::Draining,
             ReceiverPhase::Blocked => {
                 self.bound_reply = None;
+                self.last_start_failed = false;
                 Stage::Blocked
             }
             ReceiverPhase::Ended | ReceiverPhase::Restarted => {
@@ -1078,8 +1081,7 @@ impl Recovery {
         };
         self.stage = next;
         self.probing = false;
-        self.last_start_failed = false;
-        self.due = now.saturating_add(1000);
+        self.due = now.saturating_add(if self.last_start_failed { 2000 } else { 1000 });
         true // Cancel any old discovery/connect task on this native transition.
     }
     /// True after an Ended/Restarted transition when MAX_CONNECT_ATTEMPTS
@@ -1440,6 +1442,27 @@ mod tests {
         r.started(4, true, 1_000);
         r.observe(4, ReceiverPhase::Ended, 2_000);
         assert_eq!(r.busy_retry_due(4, 10_000, true), None);
+    }
+
+    #[test]
+    fn failed_start_followed_by_draining_and_ended_still_retries_si_start() {
+        let mut r = Recovery::default();
+        r.reset(Some(1));
+        assert!(r.offer(1, vec![0x43, 0x01]));
+        // Cold-boot START fails (bridge rejected 1:1); SiReceiverControl::start()
+        // calls stop(), which emits Draining then Ended before the 2s retry timer.
+        r.started(1, false, 29_000);
+        assert!(r.observe(1, ReceiverPhase::Draining, 29_050));
+        assert_eq!(r.busy_retry_due(1, 35_000, true), None); // Never retry while Draining.
+        assert!(r.observe(1, ReceiverPhase::Ended, 29_500));
+        assert_eq!(r.busy_retry_due(1, 31_499, true), None);
+        assert_eq!(r.busy_retry_due(1, 31_500, true), Some(vec![0x43, 0x01]));
+        // Once retry succeeds and session connects, later Ended must NOT trigger busy_retry_due.
+        r.set_bound_reply(1, vec![0x43, 0x01, 0xBB]);
+        r.started(1, true, 32_000);
+        assert!(r.observe(1, ReceiverPhase::Connecting, 32_500));
+        assert!(r.observe(1, ReceiverPhase::Ended, 35_000));
+        assert_eq!(r.busy_retry_due(1, 40_000, true), None);
     }
 
     #[test]

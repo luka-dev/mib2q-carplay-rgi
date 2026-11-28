@@ -513,6 +513,62 @@ fn complete_receiver_starts<A: control::AuthProvider>(
     Ok(action)
 }
 
+#[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
+const HMI_WAIT_FALLBACK_MS: u64 = 35_000;
+
+/// Cold-boot gate for QNX HMI readiness. Wait for `/tmp/startupFinishedFlag`
+/// (not `/tmp/carplay_settings`, which is written at t~11s whenever LastMode is
+/// TerminalMode, ~26s before HMI finishes booting and DSICarplay::startService
+/// is ready). Fails open after 35s from stream start (~t=46s) or immediately on
+/// an explicit manual HMI tap.
+#[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
+struct HmiStartupGate {
+    flag_path: std::path::PathBuf,
+    started_ms: u64,
+    ready: bool,
+    logged_wait: bool,
+}
+
+#[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
+impl HmiStartupGate {
+    fn new(flag_path: std::path::PathBuf, started_ms: u64) -> Self {
+        Self {
+            flag_path,
+            started_ms,
+            ready: false,
+            logged_wait: false,
+        }
+    }
+
+    fn mark_ready(&mut self, reason: &str) {
+        if !self.ready {
+            self.ready = true;
+            eprintln!("[wireless-bt] HMI ready ({reason}); cold-boot connect enabled");
+        }
+    }
+
+    fn is_waiting(&mut self, now_ms: u64) -> bool {
+        if self.ready {
+            return false;
+        }
+        if self.flag_path.exists() {
+            self.ready = true;
+            eprintln!("[wireless-bt] HMI startupFinishedFlag seen; cold-boot connect enabled");
+            return false;
+        }
+        if now_ms >= self.started_ms.saturating_add(HMI_WAIT_FALLBACK_MS) {
+            self.ready = true;
+            eprintln!("[wireless-bt] HMI wait fallback elapsed (35s); proceeding with reconnect");
+            return false;
+        }
+        if !self.logged_wait {
+            self.logged_wait = true;
+            eprintln!("[wireless-bt] deferring cold-boot connect until HMI startupFinishedFlag");
+        }
+        true
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn step_control<
     A: control::AuthProvider,
@@ -533,6 +589,7 @@ fn step_control<
     pending_synthetic_connect: &mut Option<(u32, String, bool)>,
     pending_rfcomm_connect: &mut Option<(u32, String, bool)>,
     waiting_for_bss: bool,
+    waiting_for_hmi: bool,
     policy_path: &std::path::Path,
     #[cfg(any(test, target_os = "nto"))] config: &control::Config,
     #[cfg(any(test, target_os = "nto"))] connector: &mut carplay_control::ConnectorSlot<O>,
@@ -557,7 +614,7 @@ fn step_control<
         cached_rfcomm_id,
         policy_path,
     )?;
-    let defer_rfcomm = lost_link.owns_receiver() || waiting_for_bss;
+    let defer_rfcomm = lost_link.owns_receiver() || waiting_for_bss || waiting_for_hmi;
     let mut accepted_replies = Vec::new();
     for reply in replies {
         if let Some(g) = link.generation() {
@@ -1031,11 +1088,10 @@ fn serve_stream_inner<
     let mut bt_wake = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_wake".into());
     let mut bt_reconnect = bt_reconnect::BtReconnect::default();
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-    let boot_started_ms = time_ms();
-    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-    let mut hmi_ready_at: Option<u64> = None;
-    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-    let mut logged_hmi_wait = false;
+    let mut hmi_gate = HmiStartupGate::new(
+        std::path::PathBuf::from("/tmp/startupFinishedFlag"),
+        time_ms(),
+    );
     let mut logged_bss_wait = false;
     let mut was_bss_ready =
         bss_ready.is_none_or(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
@@ -1151,6 +1207,10 @@ fn serve_stream_inner<
                     }
                     let waiting_for_bss_now = bss_ready
                         .is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire));
+                    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+                    let waiting_for_hmi_now = hmi_gate.is_waiting(time_ms());
+                    #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
+                    let waiting_for_hmi_now = false;
                     step_control(
                         &mut link,
                         tunnel,
@@ -1167,6 +1227,7 @@ fn serve_stream_inner<
                         &mut pending_synthetic_connect,
                         &mut pending_rfcomm_connect,
                         waiting_for_bss_now,
+                        waiting_for_hmi_now,
                         &policy_path,
                         #[cfg(any(test, target_os = "nto"))]
                         config,
@@ -1197,6 +1258,10 @@ fn serve_stream_inner<
         link.advance(now_ms);
         let waiting_for_bss_now =
             bss_ready.is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire));
+        #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+        let waiting_for_hmi = hmi_gate.is_waiting(now_ms);
+        #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
+        let waiting_for_hmi = false;
         step_control(
             &mut link,
             tunnel,
@@ -1213,6 +1278,7 @@ fn serve_stream_inner<
             &mut pending_synthetic_connect,
             &mut pending_rfcomm_connect,
             waiting_for_bss_now,
+            waiting_for_hmi,
             &policy_path,
             #[cfg(any(test, target_os = "nto"))]
             config,
@@ -1222,28 +1288,6 @@ fn serve_stream_inner<
         let wired_active = receiver.is_wired_active();
         let media_active = receiver.is_media_active();
         let available = machine.as_ref().is_some_and(|m| m.wireless_available());
-        #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-        let waiting_for_hmi = {
-            if hmi_ready_at.is_none() {
-                if std::path::Path::new("/tmp/carplay_settings").exists()
-                    || std::path::Path::new("/tmp/startupFinishedFlag").exists()
-                {
-                    // /tmp/carplay_settings is written by Java TerminalModeBapCombi init (~28s);
-                    // add a 2s grace so StartupManager#startFull() and SI finish before first ACTIVATE.
-                    hmi_ready_at = Some(now_ms.saturating_add(2_000));
-                    eprintln!("[wireless-bt] HMI ready marker seen; arming cold-boot reconnect in 2s");
-                } else if now_ms >= boot_started_ms.saturating_add(30_000) {
-                    hmi_ready_at = Some(now_ms);
-                    eprintln!("[wireless-bt] HMI wait fallback elapsed (30s); proceeding with reconnect");
-                } else if !logged_hmi_wait {
-                    logged_hmi_wait = true;
-                    eprintln!("[wireless-bt] deferring cold-boot outbound iAP2 until HMI is ready");
-                }
-            }
-            hmi_ready_at.is_none_or(|ready_ms| now_ms < ready_ms)
-        };
-        #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
-        let waiting_for_hmi = false;
         let waiting_for_bss = match bss_ready {
             Some(flag) => {
                 let ready = flag.load(std::sync::atomic::Ordering::Acquire);
@@ -1500,6 +1544,7 @@ fn serve_stream_inner<
             uap_watcher.refresh_baseline(now_ms);
             if !wired_active
                 && !waiting_for_bss
+                && !waiting_for_hmi
                 && !media_active
                 && !lost_link.owns_receiver()
                 && !lost_link.is_busy()
@@ -1530,7 +1575,9 @@ fn serve_stream_inner<
                 }
             }
             if !wired_active && !waiting_for_bss && !lost_link.owns_receiver() {
-                if let Some(reply) = recovery.busy_retry_due(gen_id, now_ms, available) {
+                if !waiting_for_hmi
+                    && let Some(reply) = recovery.busy_retry_due(gen_id, now_ms, available)
+                {
                     eprintln!(
                         "[wireless-recovery] generation {gen_id}: retrying SI START after transient busy"
                     );
@@ -1692,6 +1739,8 @@ fn serve_stream_inner<
             )?;
         }
         while let Some(seq) = receiver.try_manual_connect() {
+            #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+            hmi_gate.mark_ready("manual HMI tap");
             if receiver.is_wired_active() {
                 eprintln!(
                     "[wireless-recovery] manual connect #{seq}: superseded by active wired session; ignoring"
@@ -1776,6 +1825,7 @@ fn serve_stream_inner<
             } else if !waiting_for_bss {
                 let mut rfcomm_probed = false;
                 if rfcomm_present
+                    && !waiting_for_hmi
                     && !lost_link.is_busy()
                     && !lost_link.owns_receiver()
                     && !connector.is_active()
@@ -3650,5 +3700,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cached_id.as_ref().map(|(_, _, installed)| *installed), Some(false));
+    }
+
+    #[test]
+    fn hmi_startup_gate_waits_for_startup_finished_flag_and_fails_open() {
+        let dir = std::env::temp_dir().join(format!("mhi2q-hmi-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let flag = dir.join("startupFinishedFlag");
+
+        // Waiting while flag is absent (even if carplay_settings exists elsewhere).
+        let mut gate = HmiStartupGate::new(flag.clone(), 5_000);
+        assert!(gate.is_waiting(5_000));
+        assert!(gate.is_waiting(39_999));
+
+        // Creating the flag immediately opens the gate without waiting for fallback.
+        std::fs::write(&flag, b"").unwrap();
+        assert!(!gate.is_waiting(20_000));
+        // Once open, stays open even if flag is later removed.
+        let _ = std::fs::remove_file(&flag);
+        assert!(!gate.is_waiting(21_000));
+
+        // Fallback opens at started_ms + 35_000 ms if flag never appears.
+        let mut fallback_gate = HmiStartupGate::new(flag.clone(), 10_000);
+        assert!(fallback_gate.is_waiting(44_999));
+        assert!(!fallback_gate.is_waiting(45_000));
+
+        // Explicit manual HMI tap opens the gate immediately.
+        let mut manual_gate = HmiStartupGate::new(flag, 10_000);
+        assert!(manual_gate.is_waiting(12_000));
+        manual_gate.mark_ready("manual HMI tap");
+        assert!(!manual_gate.is_waiting(12_001));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
