@@ -296,14 +296,14 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         if (screens.getCurrentConnectedScreen() != screen || screens.isScreenChangePending()
                 || hmi.getPopupManager(0).isPopupVisible()) return null;
         IPartialPopupManager popups = hmi.getHMITerminal(0).getPartialPopupManager();
+        /* Non-interactive OSD/toast slots (SLOT_OSD: volume/climate, SLOT_USER_HINTS) do not
+         * take focus in stock MMI and composite cleanly above displayable 97 with SRC_OVER. */
         if (popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_DEFAULT_POPUPS)
                 || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_POPINS_LEFT)
                 || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_POPINS_RIGHT)
                 || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS)
                 || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS_2)
-                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS_3)
-                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_USER_HINTS)
-                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_OSD)) return null;
+                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS_3)) return null;
         return screen;
     }
 
