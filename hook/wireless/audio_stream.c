@@ -114,6 +114,13 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
      * drop AUs, without adding 80 ms latency to bidirectional telephony (100). */
     if(eff_latency>0u && eff_latency<160u && cp_media_audio_is_alt(jitter))eff_latency=160u;
     cp_audio_geometry geometry;
+    int is_compressed=cp_audio_geometry_for(format,&geometry)==0;
+    /* Create codec/queue outside tx_lock/rx_lock so starting AltAudio (101)
+     * never stalls an active MainHigh (102) real-time QSA read or UDP RX. */
+    cp_audio_queue *new_q=NULL;
+    if(is_compressed && rate==(int)geometry.rate && bpf==(int)(geometry.channels*2)) {
+        new_q=cp_audio_queue_create(format,eff_latency);
+    }
     struct stream *s=NULL;
     unsigned i;
     int err;
@@ -121,22 +128,31 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     pthread_mutex_lock(&lock);
     int duplicate=find(jitter)!=NULL;
     pthread_mutex_unlock(&lock);
-    if(duplicate){stream_mutation_unlock();return kStateErr;}
+    if(duplicate){
+        stream_mutation_unlock();
+        if(new_q)cp_audio_queue_destroy(new_q);
+        return kStateErr;
+    }
     err=real_jb.init?real_jb.init(jitter,rate,bpf,latency):kUnsupportedErr;
-    if(err || cp_audio_geometry_for(format,&geometry)) {stream_mutation_unlock();return err;}
+    if(err || !is_compressed) {
+        stream_mutation_unlock();
+        if(new_q)cp_audio_queue_destroy(new_q);
+        return err;
+    }
     pthread_mutex_lock(&lock);
     for(i=0;i<AUDIO_STREAMS;++i) if(!streams[i].jitter) { s=&streams[i]; break; }
     if(!s || stream_generation==UINT64_MAX || rate!=(int)geometry.rate || bpf!=(int)(geometry.channels*2)) err=kStateErr;
+    else if(!new_q) err=kUnsupportedErr;
     else {
-        s->queue=cp_audio_queue_create(format,eff_latency);
-        if(!s->queue) err=kUnsupportedErr;
-        else { s->format=format; s->geometry=geometry;s->generation=++stream_generation;s->jitter=jitter; }
+        s->queue=new_q; new_q=NULL;
+        s->format=format; s->geometry=geometry; s->generation=++stream_generation; s->jitter=jitter;
     }
     pthread_mutex_unlock(&lock);
     if(err) {
         if(real_jb.free) real_jb.free(jitter);
     }
     stream_mutation_unlock();
+    if(new_q)cp_audio_queue_destroy(new_q);
     LOG_INFO(LOG_MODULE,"compressed stream format=%#llx rate=%d bpf=%d latency=%d eff=%u status=%d",
              (unsigned long long)format,rate,bpf,latency,eff_latency,err);
     return err;
@@ -171,27 +187,40 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
 {
     pthread_once(&jb_once,resolve_jb);
     struct stream_ticket ticket=stream_capture(jitter);
+    cp_audio_queue *old_queue=NULL;
+    cp_audio_codec *old_encoder=NULL;
+    uint64_t old_format=0;
+    unsigned old_rate=0;
+    int had_stream=0;
     stream_mutation_lock();
     pthread_mutex_lock(&lock);
     if(!stream_mutation_matches(jitter,ticket)) {
         pthread_mutex_unlock(&lock);stream_mutation_unlock();return;
     }
     struct stream *s=find(jitter);
-    pthread_mutex_unlock(&lock);
     if(s) {
-        struct cp_audio_queue_stats st;
-        cp_audio_queue_get_stats(s->queue, &st);
-        unsigned gap_ms = s->geometry.rate ? (unsigned)(((uint64_t)st.gap_frames * 1000u) / s->geometry.rate) : 0u;
-        LOG_INFO(LOG_MODULE,"stream stats format=%#llx resets=%u late_drops=%u reanchors=%u gaps=%u gap_ms=%u empty=%u max_lead_ms=%u",
-                 (unsigned long long)s->format,st.resets,st.late_drops,st.reanchors,
-                 st.gap_events,gap_ms,st.empty_events,st.max_lead_ms);
-        cp_audio_queue_destroy(s->queue); cp_audio_codec_destroy(s->encoder);
+        had_stream=1;
+        old_queue=s->queue;
+        old_encoder=s->encoder;
+        old_format=s->format;
+        old_rate=s->geometry.rate;
+        memset(s,0,sizeof(*s));
     }
-    if(real_jb.free) real_jb.free(jitter);
-    pthread_mutex_lock(&lock);
-    if(s)memset(s,0,sizeof(*s));
     pthread_mutex_unlock(&lock);
+    if(real_jb.free) real_jb.free(jitter);
     stream_mutation_unlock();
+    /* Destroy codec/queue and log stats outside tx_lock/rx_lock so tearing down
+     * AltAudio (101) never stalls an active MainHigh (102) QSA read or UDP RX. */
+    if(had_stream) {
+        struct cp_audio_queue_stats st;
+        cp_audio_queue_get_stats(old_queue, &st);
+        unsigned gap_ms = old_rate ? (unsigned)(((uint64_t)st.gap_frames * 1000u) / old_rate) : 0u;
+        LOG_INFO(LOG_MODULE,"stream stats format=%#llx resets=%u late_drops=%u reanchors=%u gaps=%u gap_ms=%u empty=%u max_lead_ms=%u",
+                 (unsigned long long)old_format,st.resets,st.late_drops,st.reanchors,
+                 st.gap_events,gap_ms,st.empty_events,st.max_lead_ms);
+        cp_audio_queue_destroy(old_queue);
+        cp_audio_codec_destroy(old_encoder);
+    }
 }
 HOOK_EXPORT int RTPJitterBufferReset(void *jitter)
 {
