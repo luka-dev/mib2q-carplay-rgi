@@ -402,23 +402,31 @@ impl SiReceiverControl {
             .filter(|b| b.awaiting_restart_start && !b.draining && b.peer.key != peer.key)
             .cloned()
         {
-            let _ = self.client.call(
-                CANCEL,
-                stale.epoch,
-                stale.link,
-                stale.session,
-                &stale.peer,
-            );
-            let _ = self.client.call(
-                REMOVE,
-                stale.epoch,
-                stale.link,
-                stale.session,
-                &stale.peer,
-            );
-            if let Some(current) = self.binding.as_mut() {
-                current.awaiting_restart_start = false;
-                current.draining = true;
+            let cancelled = self
+                .client
+                .call(
+                    CANCEL,
+                    stale.epoch,
+                    stale.link,
+                    stale.session,
+                    &stale.peer,
+                )
+                .is_ok();
+            let removed = self
+                .client
+                .call(
+                    REMOVE,
+                    stale.epoch,
+                    stale.link,
+                    stale.session,
+                    &stale.peer,
+                )
+                .is_ok();
+            if cancelled || removed {
+                if let Some(current) = self.binding.as_mut() {
+                    current.awaiting_restart_start = false;
+                    current.draining = true;
+                }
             }
             return Err((io::Error::new(io::ErrorKind::WouldBlock, "SI busy"), false));
         }
@@ -703,21 +711,29 @@ impl ReceiverControl for SiReceiverControl {
             {
                 // SI watchdog respawned a child after an earlier CANCEL without
                 // REMOVE; escalate to CANCEL + REMOVE so SI stops respawning.
-                let _ = self.client.call(
-                    CANCEL,
-                    binding.epoch,
-                    binding.link,
-                    binding.session,
-                    &binding.peer,
-                );
-                let _ = self.client.call(
-                    REMOVE,
-                    binding.epoch,
-                    binding.link,
-                    binding.session,
-                    &binding.peer,
-                );
-                self.binding.as_mut().unwrap().child = state.child;
+                let cancelled = self
+                    .client
+                    .call(
+                        CANCEL,
+                        binding.epoch,
+                        binding.link,
+                        binding.session,
+                        &binding.peer,
+                    )
+                    .is_ok();
+                let removed = self
+                    .client
+                    .call(
+                        REMOVE,
+                        binding.epoch,
+                        binding.link,
+                        binding.session,
+                        &binding.peer,
+                    )
+                    .is_ok();
+                if cancelled || removed {
+                    self.binding.as_mut().unwrap().child = state.child;
+                }
             }
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -848,21 +864,29 @@ impl ReceiverControl for SiReceiverControl {
                 && state.child != 0
                 && state.child != binding.child
             {
-                let _ = self.client.call(
-                    CANCEL,
-                    binding.epoch,
-                    binding.link,
-                    binding.session,
-                    &binding.peer,
-                );
-                let _ = self.client.call(
-                    REMOVE,
-                    binding.epoch,
-                    binding.link,
-                    binding.session,
-                    &binding.peer,
-                );
-                self.binding.as_mut().unwrap().child = state.child;
+                let cancelled = self
+                    .client
+                    .call(
+                        CANCEL,
+                        binding.epoch,
+                        binding.link,
+                        binding.session,
+                        &binding.peer,
+                    )
+                    .is_ok();
+                let removed = self
+                    .client
+                    .call(
+                        REMOVE,
+                        binding.epoch,
+                        binding.link,
+                        binding.session,
+                        &binding.peer,
+                    )
+                    .is_ok();
+                if cancelled || removed {
+                    self.binding.as_mut().unwrap().child = state.child;
+                }
             }
             return Ok(ReceiverPhase::Draining);
         }

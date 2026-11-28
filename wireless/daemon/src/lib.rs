@@ -354,17 +354,17 @@ fn publish_peer_name<A: control::AuthProvider>(
     recovery: &recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
     tunnel_active: bool,
-    active_media_peer: Option<&str>,
     cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
     policy_path: &std::path::Path,
 ) -> io::Result<()> {
+    let active_media_peer = receiver.active_media_peer();
     let semantic_allowed = rfcomm_owns_semantic(
         peer.as_ref(),
         lost_link,
         recovery,
         tunnel_active,
         receiver.is_media_active(),
-        active_media_peer,
+        active_media_peer.as_deref(),
     );
     if semantic_allowed {
         if let Some(gen_id) = generation {
@@ -431,7 +431,6 @@ fn complete_receiver_starts<A: control::AuthProvider>(
     now_ms: u64,
     recovery: &mut recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
-    active_media_peer: Option<&str>,
     cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
 ) -> io::Result<StartAction> {
     while let Some((generation,frame))=receiver.try_outgoing() {
@@ -440,13 +439,14 @@ fn complete_receiver_starts<A: control::AuthProvider>(
         }
         if link.generation()==Some(generation) && link.is_normal() { link.send_control(frame,now_ms)?; }
     }
+    let active_media_peer = receiver.active_media_peer();
     let semantic_allowed = rfcomm_owns_semantic(
         current_peer,
         lost_link,
         recovery,
         tunnel.generation().is_some(),
         receiver.is_media_active(),
-        active_media_peer,
+        active_media_peer.as_deref(),
     );
     while let Some(frame)=link.next_file() {
         /* Only authenticated control can start a receiver. Worker also checks
@@ -631,7 +631,6 @@ fn step_control<
     recovery: &mut recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
     bt_runtime: &mut recovery::BtRuntimeState,
-    active_media_peer: &mut Option<String>,
     cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
     pending_synthetic_connect: &mut Option<(u32, String, bool)>,
     pending_rfcomm_connect: &mut Option<(u32, String, bool)>,
@@ -661,7 +660,6 @@ fn step_control<
         recovery,
         lost_link,
         tunnel_active,
-        active_media_peer.as_deref(),
         cached_rfcomm_id,
         policy_path,
     )?;
@@ -705,12 +703,10 @@ fn step_control<
         now_ms,
         recovery,
         lost_link,
-        active_media_peer.as_deref(),
         cached_rfcomm_id,
     )?;
     if action.rfcomm_started {
         if let Some(peer) = current_peer.as_ref() {
-            *active_media_peer = Some(peer.key.clone());
             lost_link.remember(peer.clone());
             *pending_synthetic_connect = None;
             if let Some(generation) = link.generation() {
@@ -731,7 +727,6 @@ fn step_control<
         }
     }
     if let Some((generation, peer_key)) = action.synthetic_connect {
-        *active_media_peer = Some(peer_key.clone());
         let mut dispatched = false;
         #[cfg(any(test, target_os = "nto"))]
         if !waiting_for_bss {
@@ -1162,7 +1157,6 @@ fn serve_stream_inner<
         bss_ready.is_none_or(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
     let mut pending_manual_after_bss: Option<u32> = None;
     let mut bss_rearms: u8 = 0;
-    let mut active_media_peer: Option<String> = None;
     let mut cached_rfcomm_id: Option<(u32, Vec<u8>, bool)> = None;
     let mut pending_synthetic_connect: Option<(u32, String, bool)> = None;
     let mut pending_rfcomm_connect: Option<(u32, String, bool)> = None;
@@ -1262,10 +1256,13 @@ fn serve_stream_inner<
                             lost_link.cancel_probe();
                             #[cfg(any(test, target_os = "nto"))]
                             connector.reset();
-                        } else if !preserve_synthetic_receiver {
-                            #[cfg(any(test, target_os = "nto"))]
-                            if let Some(old_gen) = old_generation {
-                                connector.reset_if_generation(old_gen);
+                        } else {
+                            receiver.clear_rfcomm_identification()?;
+                            if !preserve_synthetic_receiver {
+                                #[cfg(any(test, target_os = "nto"))]
+                                if let Some(old_gen) = old_generation {
+                                    connector.reset_if_generation(old_gen);
+                                }
                             }
                         }
                         machine = link
@@ -1291,7 +1288,6 @@ fn serve_stream_inner<
                         &mut recovery,
                         &mut lost_link,
                         &mut bt_runtime,
-                        &mut active_media_peer,
                         &mut cached_rfcomm_id,
                         &mut pending_synthetic_connect,
                         &mut pending_rfcomm_connect,
@@ -1353,7 +1349,6 @@ fn serve_stream_inner<
             &mut recovery,
             &mut lost_link,
             &mut bt_runtime,
-            &mut active_media_peer,
             &mut cached_rfcomm_id,
             &mut pending_synthetic_connect,
             &mut pending_rfcomm_connect,
@@ -1367,9 +1362,6 @@ fn serve_stream_inner<
         )?;
         let wired_active = receiver.is_wired_active();
         let media_active = receiver.is_media_active();
-        if !media_active && !lost_link.owns_receiver() && !recovery.is_session_active() {
-            active_media_peer = None;
-        }
         let available = machine.as_ref().is_some_and(|m| m.wireless_available());
         let waiting_for_bss = match bss_ready {
             Some(flag) => {
@@ -1801,11 +1793,16 @@ fn serve_stream_inner<
             }
         }
         while let Some(release) = receiver.try_wired_release() {
-            /* Re-read live wired_active (published before wired_tx.send in ReceiverWorker)
-             * so a normal unplug release is never discarded against an older loop snapshot. */
-            if receiver.is_wired_active() {
+            /* Re-read live wired/media/tunnel state (published before wired_tx.send in
+             * ReceiverWorker) so a normal unplug release is never discarded against an
+             * older loop snapshot, and a delayed release never preempts an active session. */
+            if receiver.is_wired_active()
+                || receiver.is_media_active()
+                || lost_link.owns_receiver()
+                || tunnel.generation().is_some()
+            {
                 eprintln!(
-                    "[wireless-recovery] wired release #{release}: superseded by active wired session; ignoring"
+                    "[wireless-recovery] wired release #{release}: superseded by active session; ignoring"
                 );
                 continue;
             }
@@ -1914,7 +1911,7 @@ fn serve_stream_inner<
         #[cfg(any(test, target_os = "nto"))]
         {
             let rfcomm_present = link.generation().is_some();
-            if wired_active {
+            if receiver.is_wired_active() {
                 connector.reset();
                 recovery.probe_cancelled();
                 lost_link.cancel_probe();
@@ -2059,7 +2056,6 @@ mod tests {
                 0,
                 &mut recovery,
                 &mut lost_link,
-                None,
                 &mut cached_rfcomm_id,
             ) {
                 Ok(action) if !action.rfcomm_started && action.synthetic_connect.is_none() && pending.is_empty() => break,

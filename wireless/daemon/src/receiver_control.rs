@@ -553,6 +553,7 @@ pub struct ReceiverWorker {
     session_epoch: Arc<AtomicU32>,
     wired_active: Arc<AtomicBool>,
     media_active: Arc<AtomicBool>,
+    active_media_peer: Arc<std::sync::Mutex<Option<String>>>,
     events: Receiver<(u32, ReceiverEvent)>,
     peeked: std::sync::Mutex<Option<ReceiverEvent>>,
     thread: Option<JoinHandle<()>>,
@@ -576,6 +577,9 @@ impl ReceiverWorker {
         let worker_wired_active = wired_active.clone();
         let media_active = Arc::new(AtomicBool::new(false));
         let worker_media_active = media_active.clone();
+        let active_media_peer: Arc<std::sync::Mutex<Option<String>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let worker_active_media_peer = active_media_peer.clone();
         let (events_tx, events) = mpsc::channel();
         let (wired_tx, wired_releases) = mpsc::channel();
         let (manual_tx, manual_connects) = mpsc::channel();
@@ -586,6 +590,7 @@ impl ReceiverWorker {
             let mut lease = ReceiverLease::new(control);
             let mut current: Option<(u32, u32)> = None;
             let mut previous = None;
+            let mut last_peer_key: Option<String> = None;
             let mut polled = std::time::Instant::now();
             let mut identification:Option<(u32,Vec<u8>)>=None;
             let mut semantic_ready=false;
@@ -621,8 +626,6 @@ impl ReceiverWorker {
                                     if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
                                         break 'worker;
                                     }
-                                    while semantic_rx.try_recv().is_ok() {}
-                                    while metadata_rx.try_recv().is_ok() {}
                                 }
                                 identification = Some((generation, frame));
                                 semantic_ready = false;
@@ -630,7 +633,11 @@ impl ReceiverWorker {
                             }
                         }
                         Command::Peer(peer) => {
-                            if peer.is_none() {
+                            last_peer_key = peer.as_ref().map(|p| p.key.clone());
+                            let keep_tunnel = identification
+                                .as_ref()
+                                .is_some_and(|(g, _)| is_tunnel_generation(*g));
+                            if peer.is_none() && !keep_tunnel {
                                 while metadata_rx.try_recv().is_ok() {}
                             }
                             if let Err(error) = lease.control.set_peer(peer) {
@@ -673,12 +680,23 @@ impl ReceiverWorker {
                             if result.is_ok() {
                                 current = Some((generation, epoch));
                                 previous = None;
+                                *worker_active_media_peer
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner()) = last_peer_key.clone();
                             }
                             let is_active =
                                 result.is_ok() || lease.active.is_some() || prev_media_active;
+                            if !is_active {
+                                *worker_active_media_peer
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner()) = None;
+                            }
                             worker_media_active.store(is_active, Ordering::Release);
                             worker_wired_active
                                 .store(lease.control.wired_active(), Ordering::Release);
+                            if let Some(release) = lease.control.take_wired_release() {
+                                let _ = wired_tx.send(release);
+                            }
                             let _ = events_tx.send((
                                 epoch,
                                 ReceiverEvent::StartResult(generation, result),
@@ -720,6 +738,11 @@ impl ReceiverWorker {
                                         | ReceiverPhase::Streaming
                                         | ReceiverPhase::Draining
                                 );
+                                if !is_active {
+                                    *worker_active_media_peer
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner()) = None;
+                                }
                                 worker_media_active.store(is_active, Ordering::Release);
                                 if matches!(
                                     effective_phase,
@@ -740,6 +763,9 @@ impl ReceiverWorker {
                             }
                             worker_wired_active
                                 .store(lease.control.wired_active(), Ordering::Release);
+                            if let Some(release) = lease.control.take_wired_release() {
+                                let _ = wired_tx.send(release);
+                            }
                         }
                         Command::ClearRfcommIdentification => {
                             let keep_tunnel = identification
@@ -828,6 +854,11 @@ impl ReceiverWorker {
                                     | ReceiverPhase::Streaming
                                     | ReceiverPhase::Draining
                             );
+                            if !is_active {
+                                *worker_active_media_peer
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner()) = None;
+                            }
                             worker_media_active.store(is_active, Ordering::Release);
                             if matches!(
                                 phase,
@@ -892,6 +923,7 @@ impl ReceiverWorker {
             session_epoch,
             wired_active,
             media_active,
+            active_media_peer,
             events,
             peeked: std::sync::Mutex::new(None),
             thread: Some(thread),
@@ -970,6 +1002,13 @@ impl ReceiverWorker {
 
     pub fn is_media_active(&self) -> bool {
         self.media_active.load(Ordering::Acquire)
+    }
+
+    pub fn active_media_peer(&self) -> Option<String> {
+        self.active_media_peer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn set_peer(&self, peer: Option<PeerIdentity>) -> io::Result<()> {
@@ -1131,6 +1170,7 @@ mod tests {
             delivery_epoch:Arc::new(AtomicU32::new(3)),session_epoch:Arc::new(AtomicU32::new(1)),
             wired_active:Arc::new(AtomicBool::new(false)),
             media_active:Arc::new(AtomicBool::new(false)),
+            active_media_peer:Arc::new(std::sync::Mutex::new(None)),
             events,peeked:std::sync::Mutex::new(None),wired_releases,manual_connects,renamed_peers,thread:None};
         tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
         assert_eq!(worker.try_outgoing(),Some((7,vec![2])));

@@ -224,8 +224,7 @@ unsafe extern "C" fn browse_callback(
         return;
     };
     result.error = error;
-    if error != 0 || flags & 2 == 0 || name.is_null() || service_type.is_null() || domain.is_null()
-    {
+    if error != 0 || name.is_null() || service_type.is_null() || domain.is_null() {
         return;
     }
     let fields = unsafe {
@@ -236,10 +235,14 @@ unsafe extern "C" fn browse_callback(
         )
     };
     if let (Ok(name), Ok(service_type), Ok(domain)) = fields {
+        let item = (name.into(), service_type.into(), domain.into(), interface);
+        if flags & 2 == 0 {
+            result.seen.remove(&item);
+            return;
+        }
         eprintln!(
             "[carplay-control] browse hit name={name} type={service_type} domain={domain} if={interface}"
         );
-        let item = (name.into(), service_type.into(), domain.into(), interface);
         if result.seen.insert(item.clone()) {
             result.hits.push_back(item);
         }
@@ -409,15 +412,50 @@ pub fn discover_for_any(
         value: reference,
         dns,
     };
+    let mut deferred: VecDeque<(String, String, String, u32)> = VecDeque::new();
     loop {
-        dns.wait_until(browse.value, deadline, permission, || {
-            let r = browse_result.borrow();
-            !r.hits.is_empty() || r.error != 0
-        })?;
-        if browse_result.borrow().error != 0 {
-            return Err("DNS-SD browse error".into());
+        if !permission.load(Ordering::Acquire) {
+            return Err("CarPlay discovery cancelled".into());
         }
-        let (service, kind, domain, index) = browse_result.borrow_mut().hits.pop_front().unwrap();
+        if Instant::now() >= deadline {
+            return Err("CarPlay DNS-SD discovery timed out".into());
+        }
+        let next_item = if let Some(hit) = browse_result.borrow_mut().hits.pop_front() {
+            Some(hit)
+        } else if !deferred.is_empty() {
+            let wait_dl = deadline.min(Instant::now() + Duration::from_secs(1));
+            match dns.wait_until(browse.value, wait_dl, permission, || {
+                let r = browse_result.borrow();
+                !r.hits.is_empty() || r.error != 0
+            }) {
+                Ok(()) => {}
+                Err(error) => {
+                    if !permission.load(Ordering::Acquire) || Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                }
+            }
+            if browse_result.borrow().error != 0 {
+                return Err("DNS-SD browse error".into());
+            }
+            browse_result
+                .borrow_mut()
+                .hits
+                .pop_front()
+                .or_else(|| deferred.pop_front())
+        } else {
+            dns.wait_until(browse.value, deadline, permission, || {
+                let r = browse_result.borrow();
+                !r.hits.is_empty() || r.error != 0
+            })?;
+            if browse_result.borrow().error != 0 {
+                return Err("DNS-SD browse error".into());
+            }
+            browse_result.borrow_mut().hits.pop_front()
+        };
+        let Some((service, kind, domain, index)) = next_item else {
+            continue;
+        };
         if index != interface {
             continue;
         }
@@ -438,7 +476,11 @@ pub fn discover_for_any(
                 if !permission.load(Ordering::Acquire) || Instant::now() >= deadline {
                     return Err(error);
                 }
-                eprintln!("[carplay-control] skipping DNS-SD service '{service}': {error}");
+                eprintln!("[carplay-control] deferring DNS-SD service '{service}': {error}");
+                let item = (service, kind, domain, index);
+                if !deferred.contains(&item) {
+                    deferred.push_back(item);
+                }
             }
         }
     }
