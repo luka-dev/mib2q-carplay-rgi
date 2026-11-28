@@ -65,6 +65,7 @@ run() {   # run <file> <command...>: best effort, output and errors into <file>
     echo "save        $NN"
     echo "date        $(date 2>&1)"
     echo "verbose     $( [ -e /mnt/app/carplay_verbose ] || [ -e "$SRC/carplay_verbose" ] && echo on || echo off) (before this run)"
+    echo "startupFlag $( [ -e "$SRC/startupFinishedFlag" ] && echo present || echo absent)"
     echo "card        $CARD"
     echo "script      $D/custom.sh"
 } > "$OUT/info.txt"
@@ -118,7 +119,10 @@ for _wdir in /mnt/persist/carplay /mnt/persist/mhi2q-carplay; do
         break
     fi
 done
-# Binary fingerprints so we can reproduce exact firmware binaries offline
+if [ -f /mnt/persist/carplay/wifi_internet ]; then
+    cp /mnt/persist/carplay/wifi_internet "$OUT/wifi_internet.txt" 2>/dev/null || true
+fi
+# Binary fingerprints so we can reproduce exact firmware and mod binaries offline
 {
     for b in /mnt/app/eso/bin/apps/btstack \
              /mnt/app/eso/bin/apps/btstack.carplay-stock \
@@ -126,6 +130,18 @@ done
              /mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock \
              /mnt/app/root/si-wireless/smartphone_integrator \
              /mnt/app/root/si-wireless/libsi_adapter.so \
+             /mnt/app/root/si-wireless/si_startup \
+             /mnt/app/root/hooks/libcarplay_hook.so \
+             /mnt/app/root/hooks/libcarplay_apac.so \
+             /mnt/app/root/hooks/wireless-daemon \
+             /mnt/app/root/hooks/wireless_runtime \
+             /mnt/app/root/hooks/dio_owner_exec \
+             /mnt/app/root/hooks/mdns_probe \
+             /mnt/app/root/hooks/wireless_autoconf \
+             /mnt/app/root/hooks/maneuver_render \
+             /mnt/app/root/hooks/altscreen_render \
+             /mnt/app/eso/hmi/lsd/jars/carplay_hook.jar \
+             /mnt/app/eso/hmi/lsd/jars/carplay_hook_cn.jar \
              /mnt/app/eso/lib/libairplay.so \
              /mnt/app/eso/lib/libairplay.so.carplay-stock \
              /mnt/app/eso/lib/libdm_modMain.so \
@@ -149,7 +165,7 @@ run foreign_find.txt find /mnt/app /mnt/system -name 'mibr-*' -o -name '*altscre
 
 # ---- logs and captures from /tmp (never the shared-memory objects also living there) ----
 mkdir "$OUT/tmp"
-for f in "$SRC"/*.log "$SRC"/*.log.* "$SRC"/carplay_* "$SRC"/spatial_* "$SRC"/*.pid "$SRC"/mhi2q_*; do
+for f in "$SRC"/*.log "$SRC"/*.log.* "$SRC"/carplay_* "$SRC"/spatial_* "$SRC"/*.pid "$SRC"/mhi2q_* "$SRC"/dhcpd.leases; do
     [ -f "$f" ] || continue
     cp "$f" "$OUT/tmp/" 2>/dev/null || echo "copy failed: $f" >> "$OUT/info.txt"
 done
@@ -163,7 +179,9 @@ for f in /mnt/system/etc/eso/production/dio_manager.json \
          /mnt/system/etc/usblauncher_otg.lua* \
          /mnt/system/etc/scripts/startncm.sh* /mnt/system/etc/scripts/stopncm.sh* \
          /mnt/app/root/rc.local /mnt/system/etc/boot/boot.sh \
-         /mnt/app/root/hooks/carplay_startup.sh; do
+         /mnt/app/root/hooks/carplay_startup.sh \
+         /mnt/app/root/hooks/wireless_si_runtime.sh \
+         /mnt/app/root/hooks/pf_reload_wireless.sh; do
     [ -f "$f" ] && cp "$f" "$OUT/config/" 2>/dev/null
 done
 
