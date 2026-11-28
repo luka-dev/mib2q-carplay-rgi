@@ -47,6 +47,7 @@ public final class PadGestures {
     private static final int P2_PINCH = 2;
     private static final long P2_SETTLE_MS = 32L;              /* direct 2-finger landing settle */
     private static final long P2_STAGGER_SETTLE_MS = 16L;      /* shorter settle after 1F->2F stagger */
+    private static final int P2_SETTLE_MAX_SAMPLES = 1;        /* cap settle at 1 follow-up sample so HMI dispatch bursts never eat a real pinch */
     private static final long P2_STAGGER_REWIND_MS = 220L;     /* rewind cursor if 2nd finger lands <=220ms */
     private static final double SWIPE_ENGAGE_PAD = 24.0;       /* ~1.05 mm move commits swipe (ignores 2F landing creep) */
     private static final double SWIPE_GAIN_X = 1.65;           /* 450 u -> 742 px clean Home page flip */
@@ -100,7 +101,7 @@ public final class PadGestures {
     private int swipePrevPadX, swipePrevPadY;
     private boolean pairInput;
     private int halfX, halfY;
-    private int p2BaseDist, p2RefDist, p2Mode;
+    private int p2BaseDist, p2RefDist, p2Mode, p2SettleSamples;
     private long p2StartTime, p2SettleMs;
     private boolean p2Zooming;
 
@@ -359,6 +360,7 @@ public final class PadGestures {
                 halfX = halfY = 0;
                 p2Zooming = false;
                 p2Mode = P2_UNDECIDED;
+                p2SettleSamples = 0;
                 p2StartTime = now;
                 p2BaseDist = distance > 0 ? distance : 0;
                 p2RefDist = p2BaseDist;
@@ -487,8 +489,11 @@ public final class PadGestures {
 
         /* 2-finger gesture disambiguation: Swipe/Scroll/Pan (1-contact) vs Pinch-to-Zoom (2-contact). */
         /* Landing settle window: re-anchor BOTH centroid and span baseline while fingers flatten
-         * (32 ms on direct 2F landing, 16 ms when staggered from 1F->2F). */
-        if (p2Mode == P2_UNDECIDED && now >= p2StartTime && (now - p2StartTime) < p2SettleMs) {
+         * (32 ms on direct 2F landing, 16 ms when staggered from 1F->2F), capped at 1 follow-up
+         * sample so a burst of queued TouchEvents after a brief HMI stall cannot swallow a pinch. */
+        if (p2Mode == P2_UNDECIDED && p2SettleSamples < P2_SETTLE_MAX_SAMPLES
+                && now >= p2StartTime && (now - p2StartTime) < p2SettleMs) {
+            p2SettleSamples++;
             startPadX = px;
             startPadY = py;
             swipePrevPadX = px;

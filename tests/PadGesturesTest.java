@@ -298,6 +298,23 @@ public final class PadGesturesTest implements PadGestures.Output {
         check(staticP.previous == 0 && staticP.pad.x() == spX && staticP.pad.y() == spY,
             "repeated static pinch left contact stuck or drifted cursor");
 
+        /* 4g. Queued HMI burst pinch (live MU1316 trace EP#11 / 2F#1: 9 frames flushed in 24ms < 32ms):
+         *     settle window must cap at 1 follow-up sample so the burst still commits P2_PINCH! */
+        PadGesturesTest burstP = new PadGesturesTest();
+        burstP.sample(1, 640, 171, 0, 5000);
+        burstP.sample(2, 440, 519, 274, 5004);
+        burstP.sample(2, 454, 526, 256, 5008); /* settle sample #1 */
+        burstP.sample(2, 458, 536, 243, 5010);
+        burstP.sample(2, 466, 550, 226, 5013); /* commits PINCH */
+        burstP.sample(2, 480, 573, 195, 5016);
+        burstP.sample(2, 504, 583, 156, 5023);
+        burstP.sample(2, 516, 594, 133, 5025);
+        burstP.sample(2, 511, 606, 123, 5027);
+        burstP.sample(2, 506, 604, 107, 5028);
+        burstP.sample(0, 498, 604, 0, 5038);
+        check(burstP.events.size() >= 6 && burstP.events.get(0)[0] == 2 && burstP.previous == 0,
+            "HMI burst pinch (EP#11) was swallowed by settle window: events=" + burstP.events.size());
+
         /* 5. 2-finger Pinch engages 2-contact PinchTransport ONLY after 32 ms settle
          *    when spread exceeds hysteresis (28) AND dominates center movement (> 1.25x). */
         sample(2, 300, 300, 70, 900);
