@@ -524,6 +524,7 @@ impl<R: ReceiverControl> Drop for ReceiverLease<R> {
 enum Command {
     Start(u32),
     Reset,
+    ClearRfcommIdentification,
     TunnelClosed(u32),
     Peer(Option<PeerIdentity>),
     PeerName(String),
@@ -781,6 +782,20 @@ impl ReceiverWorker {
                         }
                         worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
                     }
+                    Command::ClearRfcommIdentification => {
+                        let keep_tunnel = identification
+                            .as_ref()
+                            .is_some_and(|(g, _)| is_tunnel_generation(*g));
+                        if !keep_tunnel {
+                            if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
+                                break;
+                            }
+                            while semantic_rx.try_recv().is_ok() {}
+                            semantic_ready = false;
+                            identification = None;
+                            while metadata_rx.try_recv().is_ok() {}
+                        }
+                    }
                     Command::TunnelClosed(gen_id) => {
                         if identification.as_ref().is_some_and(|(g, _)| *g == gen_id) {
                             if worker_epoch.fetch_add(1,Ordering::AcqRel)==u32::MAX {break;}
@@ -823,6 +838,11 @@ impl ReceiverWorker {
     pub fn identification(&self,generation:u32,frame:Vec<u8>)->io::Result<()> {
         if generation==0||frame.len()>4096{return Err(io::Error::other("invalid identification"));}
         self.commands.send(Command::Identification(generation,frame)).map_err(|_|io::Error::other("receiver worker stopped"))
+    }
+    pub fn clear_rfcomm_identification(&self) -> io::Result<()> {
+        self.commands
+            .send(Command::ClearRfcommIdentification)
+            .map_err(|_| io::Error::other("receiver worker stopped"))
     }
     pub fn semantic(&self,generation:u32,kind:u8,data:Vec<u8>)->io::Result<()> {
         if data.len()>8187||kind<1||kind>2{return Err(io::Error::other("invalid semantic input"));}

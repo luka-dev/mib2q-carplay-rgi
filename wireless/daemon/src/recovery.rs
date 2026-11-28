@@ -172,6 +172,8 @@ pub struct LostLinkRecovery {
     cold_start: bool,
     probing: bool,
     starting: bool,
+    active_gen: Option<u32>,
+    active_peer: Option<PeerIdentity>,
     watching: bool,
     attempts: u8,
     due: u64,
@@ -192,6 +194,8 @@ impl Default for LostLinkRecovery {
             cold_start: false,
             probing: false,
             starting: false,
+            active_gen: None,
+            active_peer: None,
             watching: false,
             attempts: 0,
             due: 0,
@@ -210,6 +214,8 @@ impl LostLinkRecovery {
         self.cold_start = false;
         self.probing = false;
         self.starting = false;
+        self.active_gen = None;
+        self.active_peer = None;
         self.watching = true;
         self.attempts = 0;
     }
@@ -220,6 +226,11 @@ impl LostLinkRecovery {
                 peer.name = name.to_string();
             }
         }
+        if let Some(active) = self.active_peer.as_mut() {
+            if active.key == key {
+                active.name = name.to_string();
+            }
+        }
     }
 
     pub fn clear(&mut self) {
@@ -228,6 +239,8 @@ impl LostLinkRecovery {
         self.cold_start = false;
         self.probing = false;
         self.starting = false;
+        self.active_gen = None;
+        self.active_peer = None;
         self.watching = false;
         self.attempts = 0;
     }
@@ -264,7 +277,7 @@ impl LostLinkRecovery {
     }
 
     pub fn arm_wired_release_peers(&mut self, peers: Vec<PeerIdentity>, now: u64) -> bool {
-        if self.starting || peers.is_empty() {
+        if self.owns_receiver() || peers.is_empty() {
             return false;
         }
         self.arm_cold_start_peers(peers, now);
@@ -273,9 +286,9 @@ impl LostLinkRecovery {
 
     /// Explicit HMI tap in Audi Smartphone Interface: immediately arm a fresh
     /// bounded discovery (0 ms delay, bypassing `uap0` cooldown and `watching`
-    /// exhaustion) unless an SI admission is already in flight.
+    /// exhaustion) unless a synthetic SI admission is already starting or active.
     pub fn arm_manual_connect_peers(&mut self, peers: Vec<PeerIdentity>, now: u64) -> bool {
-        if self.starting || peers.is_empty() {
+        if self.owns_receiver() || peers.is_empty() {
             return false;
         }
         self.peers = peers;
@@ -329,6 +342,35 @@ impl LostLinkRecovery {
 
     pub fn is_watching(&self) -> bool {
         self.watching
+    }
+
+    /// True when a synthetic DNS-SD probe or SI START is currently in flight.
+    pub fn is_busy(&self) -> bool {
+        self.probing || self.starting
+    }
+
+    /// True while a synthetic admission is starting or owns the active receiver session.
+    pub fn owns_receiver(&self) -> bool {
+        self.starting || self.active_gen.is_some()
+    }
+
+    /// True only for the exact synthetic generation currently starting or owning the receiver.
+    pub fn owns_generation(&self, generation: u32) -> bool {
+        (self.starting && generation == self.synthetic_generation)
+            || self.active_gen == Some(generation)
+    }
+
+    pub fn active_generation(&self) -> Option<u32> {
+        self.active_gen
+    }
+
+    pub fn active_peer(&self) -> Option<&PeerIdentity> {
+        self.active_peer.as_ref()
+    }
+
+    pub fn clear_active(&mut self) {
+        self.active_gen = None;
+        self.active_peer = None;
     }
 
     pub fn peer(&self) -> Option<&PeerIdentity> {
@@ -417,6 +459,7 @@ impl LostLinkRecovery {
         };
         self.probing = false;
         self.starting = true;
+        self.active_peer = Some(chosen.clone());
         self.starting_since = now;
         self.armed = false;
         Some(chosen)
@@ -435,6 +478,8 @@ impl LostLinkRecovery {
         }
         let gen_id = self.synthetic_generation;
         self.starting = false;
+        self.active_gen = None;
+        self.active_peer = None;
         if !self.peers.is_empty() && self.attempts < LOST_LINK_MAX_ATTEMPTS {
             self.armed = true;
         }
@@ -447,7 +492,11 @@ impl LostLinkRecovery {
         }
         self.starting = false;
         self.armed = false;
-        self.peers.first().cloned()
+        self.active_gen = Some(generation);
+        if self.active_peer.is_none() {
+            self.active_peer = self.peers.first().cloned();
+        }
+        self.active_peer.clone()
     }
 
     pub fn probe_failed(&mut self, generation: u32, denied: bool) {
@@ -455,11 +504,16 @@ impl LostLinkRecovery {
     }
 
     pub fn probe_failed_at(&mut self, generation: u32, denied: bool, now: u64) {
-        if generation != self.synthetic_generation {
+        if (!self.probing && !self.starting) || generation != self.synthetic_generation {
             return;
         }
+        let was_starting = self.starting;
         self.probing = false;
         self.starting = false;
+        if was_starting && (self.active_gen.is_none() || self.active_gen == Some(generation)) {
+            self.active_gen = None;
+            self.active_peer = None;
+        }
         if denied {
             self.clear();
         } else if !self.peers.is_empty() && self.attempts < LOST_LINK_MAX_ATTEMPTS {
@@ -787,6 +841,7 @@ pub struct Recovery {
     stage: Stage,
     due: u64,
     probing: bool,
+    deferred: bool,
     connect_attempts: u8,
     busy_retries: u8,
     last_start_failed: bool,
@@ -801,6 +856,7 @@ impl Default for Recovery {
             stage: Stage::Dormant,
             due: 0,
             probing: false,
+            deferred: false,
             connect_attempts: 0,
             busy_retries: 0,
             last_start_failed: false,
@@ -815,6 +871,18 @@ impl Recovery {
             ..Self::default()
         };
     }
+    /// True while the current RFCOMM generation owns or is starting a CarPlay
+    /// session (must not be preempted by a fallback synthetic DNS-SD probe).
+    pub fn is_session_active(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Starting
+                | Stage::AwaitingMedia
+                | Stage::Connecting
+                | Stage::Streaming
+                | Stage::Draining
+        )
+    }
     pub fn offer(&mut self, generation: u32, reply: Vec<u8>) -> bool {
         if self.generation != Some(generation) {
             return false;
@@ -825,10 +893,74 @@ impl Recovery {
         }
         self.stage = Stage::Starting;
         self.probing = false;
+        self.deferred = false;
         self.connect_attempts = 0;
         self.busy_retries = 0;
         self.last_start_failed = false;
         true
+    }
+    /// Record an RFCOMM CarPlay StartSession template without preempting an
+    /// already-active synthetic session (First-Connected-Wins) or starting
+    /// while the AP BSS is stopped. Moves Dormant to Blocked and marks the
+    /// offer deferred so it resumes automatically once the blocker clears (or
+    /// immediately on a manual tap).
+    pub fn defer_offer(&mut self, generation: u32, reply: Vec<u8>) {
+        if self.generation != Some(generation) {
+            return;
+        }
+        self.template = Some(reply);
+        if self.stage == Stage::Dormant {
+            self.stage = Stage::Blocked;
+            self.probing = false;
+            self.deferred = true;
+        } else if matches!(self.stage, Stage::Blocked | Stage::AwaitPeer) {
+            self.probing = false;
+            self.deferred = true;
+        }
+    }
+    /// True while the current RFCOMM generation is in `Stage::AwaitingMedia`.
+    pub fn is_awaiting_media(&self, generation: u32) -> bool {
+        self.generation == Some(generation) && self.stage == Stage::AwaitingMedia
+    }
+    /// Mark an eligible RFCOMM offer as deferred (e.g. when a wired release
+    /// occurs while uap0 BSS is stopped) without mutating `stage` to `Starting`.
+    /// Also accepts `Streaming`/`Draining` in case a wired release is dequeued
+    /// before the matching `Ended`/`Blocked` phase on the next loop iteration.
+    pub fn mark_deferred(&mut self, generation: u32, available: bool) -> bool {
+        if self.generation != Some(generation)
+            || !matches!(
+                self.stage,
+                Stage::Blocked | Stage::AwaitPeer | Stage::Streaming | Stage::Draining
+            )
+            || !available
+            || self.template.is_none()
+        {
+            return false;
+        }
+        self.probing = false;
+        self.deferred = true;
+        true
+    }
+    /// Auto-resume an RFCOMM offer that was deferred while a synthetic session
+    /// owned the receiver or uap0 BSS was stopped. Never bypasses an explicit
+    /// policy denial or wired-active block.
+    pub fn resume_deferred(&mut self, generation: u32, available: bool) -> Option<Vec<u8>> {
+        if self.generation != Some(generation)
+            || !self.deferred
+            || !matches!(self.stage, Stage::Blocked | Stage::AwaitPeer)
+            || !available
+        {
+            return None;
+        }
+        let reply = self.template.clone()?;
+        self.stage = Stage::Starting;
+        self.deferred = false;
+        self.probing = false;
+        self.connect_attempts = 0;
+        self.busy_retries = 0;
+        self.last_start_failed = false;
+        self.bound_reply = None;
+        Some(reply)
     }
     pub fn set_bound_reply(&mut self, generation: u32, reply: Vec<u8>) {
         if self.generation == Some(generation) {
@@ -924,9 +1056,13 @@ impl Recovery {
             return false;
         }
         let next = match phase {
-            ReceiverPhase::Connecting => Stage::Connecting,
+            ReceiverPhase::Connecting => {
+                self.deferred = false;
+                Stage::Connecting
+            }
             ReceiverPhase::Streaming => {
                 self.connect_attempts = 0;
+                self.deferred = false;
                 Stage::Streaming
             }
             ReceiverPhase::Draining => Stage::Draining,
@@ -950,6 +1086,9 @@ impl Recovery {
     /// failed before ever reaching Streaming on the current RFCOMM link.
     pub fn connect_attempts_exhausted(&self) -> bool {
         self.stage == Stage::AwaitPeer && self.connect_attempts >= MAX_CONNECT_ATTEMPTS
+    }
+    pub fn is_probing(&self) -> bool {
+        self.probing
     }
     #[cfg(any(test, target_os = "nto"))]
     pub fn probe_due(&mut self, now: u64, available: bool) -> Option<u32> {
@@ -1001,6 +1140,7 @@ impl Recovery {
         }
         let reply = self.template.clone()?;
         self.stage = Stage::Starting;
+        self.deferred = false;
         self.probing = false;
         self.connect_attempts = 0;
         self.busy_retries = 0;
@@ -1018,6 +1158,7 @@ impl Recovery {
         }
         let reply = self.template.clone()?;
         self.stage = Stage::Starting;
+        self.deferred = false;
         self.probing = false;
         self.connect_attempts = 0;
         self.busy_retries = 0;
@@ -1029,9 +1170,9 @@ impl Recovery {
             return;
         }
         self.stage = Stage::Denied;
+        self.deferred = false;
         self.probing = false;
     }
-    #[cfg(any(test, target_os = "nto"))]
     pub fn probe_cancelled(&mut self) {
         if self.stage == Stage::AwaitPeer {
             self.probing = false;

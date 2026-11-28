@@ -8,9 +8,10 @@ use wireless_daemon::receiver_control::LoopbackReceiverControl;
 use wireless_daemon::si_control::ConfiguredReceiverControl;
 #[cfg(target_os = "nto")]
 use wireless_daemon::wifi_ie;
+#[cfg(not(target_os = "nto"))]
+use wireless_daemon::serve_stream_with_tunnel_server;
 use wireless_daemon::{
     control::Config, iap_tunnel::TUNNEL_ADDR, receiver_control::ReceiverWorker,
-    serve_stream_with_tunnel_server,
 };
 use std::net::TcpListener;
 #[cfg(target_os = "nto")]
@@ -142,21 +143,46 @@ fn main() -> std::io::Result<()> {
             wireless_daemon::verify_wireless_ap(&config)?;
         }
         #[cfg(target_os = "nto")]
-        let (ie_active, ie_monitor) = {
+        let (ie_active, bss_ready, ie_monitor) = {
             let bt_mac = config.bt_mac;
             let device_id = wifi_ie::parse_mac(&config.device_id).map_err(std::io::Error::other)?;
-            if let Err(error) = wifi_ie::install_on_qnx(bt_mac, device_id) {
-                let _ = wifi_ie::remove_on_qnx(bt_mac, device_id);
-                return Err(std::io::Error::other(error));
-            }
+            let started = match wifi_ie::install_on_qnx_with_bss(bt_mac, device_id) {
+                Ok(started) => started,
+                Err(error) => {
+                    let _ = wifi_ie::remove_on_qnx(bt_mac, device_id);
+                    return Err(std::io::Error::other(error));
+                }
+            };
             let active = Arc::new(AtomicBool::new(true));
+            let bss_ready = Arc::new(AtomicBool::new(started));
             let monitor_active = Arc::clone(&active);
+            let monitor_bss = Arc::clone(&bss_ready);
             let monitor = match std::thread::Builder::new()
                 .name("mhi2q-wifi-ie".into())
                 .spawn(move || {
-                    if let Err(error) = wifi_ie::monitor_on_qnx(bt_mac, device_id, &monitor_active)
-                    {
-                        eprintln!("[wifi-ie] monitor stopped: {error}");
+                    struct FailOpenOnExit<'a>(&'a AtomicBool, bool);
+                    impl Drop for FailOpenOnExit<'_> {
+                        fn drop(&mut self) {
+                            if self.1 {
+                                self.0.store(true, Ordering::Release);
+                            }
+                        }
+                    }
+                    let mut guard = FailOpenOnExit(&monitor_bss, true);
+                    match wifi_ie::monitor_on_qnx_with_bss(
+                        bt_mac,
+                        device_id,
+                        &monitor_active,
+                        Some(&monitor_bss),
+                    ) {
+                        Ok(()) => {
+                            // Clean shutdown requested via monitor_active=false.
+                            guard.1 = false;
+                        }
+                        Err(error) => {
+                            eprintln!("[wifi-ie] monitor stopped: {error}");
+                            // Guard fails monitor_bss open on error or panic so reconnect never freezes.
+                        }
                     }
                 }) {
                 Ok(monitor) => monitor,
@@ -165,14 +191,14 @@ fn main() -> std::io::Result<()> {
                     return Err(error);
                 }
             };
-            (active, monitor)
+            (active, bss_ready, monitor)
         };
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
         let auth_factory = || MfiChip::with_shared_cache(mfi_bus.clone(), mfi_cert_cache.clone());
         #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
         let auth_factory = || wireless_daemon::native_api_mfi::NativeApiMfi;
         #[cfg(target_os = "nto")]
-        let result = serve_stream_with_tunnel_server(
+        let result = wireless_daemon::serve_stream_with_tunnel_and_bss(
             &mut stream,
             || daemon_start.elapsed().as_millis() as u64,
             &config,
@@ -180,6 +206,7 @@ fn main() -> std::io::Result<()> {
             &receiver,
             tunnel_listener.as_ref(),
             &mut tunnel,
+            Some(&bss_ready),
         );
         #[cfg(not(target_os = "nto"))]
         let result = serve_stream_with_tunnel_server(

@@ -3,7 +3,6 @@
 
 pub const IE_MASK_REQUIRED_FRAMES: u16 = 0x12a;
 
-#[cfg(any(test, target_os = "nto"))]
 const CONTROL_STOPPED: &str = "wifi control stopped:";
 
 // A marker is acquired before spawning, and removed only after the child
@@ -92,6 +91,16 @@ pub fn parse_tx_power_readback(output: &str) -> Option<i32> {
             .trim()
             .parse()
             .ok()
+    })
+}
+
+/// `uaputl -i uap0 sys_cfg_bss_status` prints `BSS status = started` or `stopped`.
+/// Returns `None` when the output does not carry a BSS status line (e.g. QEMU
+/// fake stubs), letting callers fail-open instead of stalling.
+pub fn parse_bss_started(output: &str) -> Option<bool> {
+    output.lines().find_map(|line| {
+        let status = line.trim().strip_prefix("BSS status = ")?.trim();
+        Some(status.eq_ignore_ascii_case("started"))
     })
 }
 
@@ -383,8 +392,49 @@ fn tune_tx_power_on_qnx(binary: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BssStatus {
+    Started,
+    Stopped,
+    /// Utility succeeded but did not emit a `BSS status = ...` line (e.g. QEMU stub).
+    Unsupported,
+    /// Non-fatal command error (transient driver/EIO): preserve last known state and retry.
+    TransientError(String),
+}
+
+pub(crate) fn classify_bss_query(result: Result<String, String>) -> Result<BssStatus, String> {
+    match result {
+        Ok(out) => Ok(match parse_bss_started(&out) {
+            Some(true) => BssStatus::Started,
+            Some(false) => BssStatus::Stopped,
+            None => BssStatus::Unsupported,
+        }),
+        Err(error) if error.starts_with(CONTROL_STOPPED) => Err(error),
+        Err(error) => Ok(BssStatus::TransientError(error)),
+    }
+}
+
+pub(crate) fn bss_stop_monitor_enabled(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0"))
+}
+
+#[cfg(target_os = "nto")]
+fn query_bss_started_on_qnx(binary: &str) -> Result<BssStatus, String> {
+    classify_bss_query(run_uaputl_command(binary, &["-i", "uap0", "sys_cfg_bss_status"]))
+}
+
 #[cfg(target_os = "nto")]
 pub fn install_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String> {
+    install_on_qnx_with_bss(bt_mac, device_id).map(|_| ())
+}
+
+/// Install Apple Device IE and, if the uap0 BSS is already started, apply WMM
+/// and TX power tuning immediately. Returns `Ok(true)` when uap0 BSS is ready
+/// (or status is unsupported, e.g. QEMU stubs), `Ok(false)` when stock ConMan
+/// has not started the AP BSS yet (or status query errored transiently) so the
+/// monitor defers tuning and cold-boot reconnect until `BSS status = started`.
+#[cfg(target_os = "nto")]
+pub fn install_on_qnx_with_bss(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<bool, String> {
     let cfg = WifiIeConfig::from_env()?;
     let internet = read_wifi_internet_setting(std::path::Path::new(SETTINGS_PATH));
     let ie_off = device_ie_with_internet(bt_mac, device_id, false);
@@ -399,9 +449,25 @@ pub fn install_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String>
                 if internet {
                     eprintln!("[wifi-ie] InternetAccess flag enabled (Car Wi-Fi Internet=On)");
                 }
-                tune_wmm_on_qnx(&cfg.binary)?;
-                tune_tx_power_on_qnx(&cfg.binary)?;
-                return Ok(());
+                match query_bss_started_on_qnx(&cfg.binary)? {
+                    BssStatus::Stopped => {
+                        eprintln!(
+                            "[wifi-ie] uap0 BSS not started yet; deferring WMM/TX power and cold-boot connect until BSS starts"
+                        );
+                        return Ok(false);
+                    }
+                    BssStatus::TransientError(error) => {
+                        eprintln!(
+                            "[wifi-ie] uap0 BSS status transient error ({error}); deferring WMM/TX power until monitor confirms BSS started"
+                        );
+                        return Ok(false);
+                    }
+                    BssStatus::Started | BssStatus::Unsupported => {
+                        tune_wmm_on_qnx(&cfg.binary)?;
+                        tune_tx_power_on_qnx(&cfg.binary)?;
+                        return Ok(true);
+                    }
+                }
             }
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
             Err(error) => last_error = error,
@@ -544,6 +610,16 @@ pub fn monitor_on_qnx(
     device_id: [u8; 6],
     active: &std::sync::atomic::AtomicBool,
 ) -> Result<(), String> {
+    monitor_on_qnx_with_bss(bt_mac, device_id, active, None)
+}
+
+#[cfg(target_os = "nto")]
+pub fn monitor_on_qnx_with_bss(
+    bt_mac: [u8; 6],
+    device_id: [u8; 6],
+    active: &std::sync::atomic::AtomicBool,
+    bss_ready: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     let interval = monitor_seconds_from_env()?;
     let cfg = WifiIeConfig::from_env()?;
@@ -555,6 +631,8 @@ pub fn monitor_on_qnx(
     let args_on = uaputl_args(cfg.index, &ie_on)?;
     let mut applied_internet = read_wifi_internet_setting(settings_path);
     let mut last_error = String::new();
+    let mut transient_bss_errors: u8 = 0;
+    let poll_bss_stop = bss_stop_monitor_enabled(std::env::var("CP_BSS_MONITOR").ok().as_deref());
     let mut ticks: u64 = 0;
     while active.load(Ordering::Acquire) {
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -562,6 +640,135 @@ pub fn monitor_on_qnx(
             break;
         }
         ticks = ticks.wrapping_add(1);
+        if let Some(ready_flag) = bss_ready
+            && !ready_flag.load(Ordering::Acquire)
+        {
+            if ticks % 2 == 0 {
+                match query_bss_started_on_qnx(&cfg.binary) {
+                    Ok(BssStatus::Stopped) => {
+                        transient_bss_errors = 0;
+                    }
+                    Ok(BssStatus::TransientError(error)) => {
+                        transient_bss_errors = transient_bss_errors.saturating_add(1);
+                        if error != last_error {
+                            eprintln!("[wifi-ie] BSS status transient error: {error}");
+                            last_error = error;
+                        }
+                        if transient_bss_errors >= 15 {
+                            eprintln!(
+                                "[wifi-ie] uap0 BSS status failed 15x; failing open so wireless is not blocked"
+                            );
+                            tune_wmm_on_qnx(&cfg.binary)?;
+                            tune_tx_power_on_qnx(&cfg.binary)?;
+                            ready_flag.store(true, Ordering::Release);
+                            transient_bss_errors = 0;
+                        }
+                    }
+                    Ok(BssStatus::Started | BssStatus::Unsupported) => {
+                        // Let stock ConMan finish post-start-ap.sh setup before
+                        // applying WMM TID 4/5 aggregation and TX power tuning.
+                        for _ in 0..2 {
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                            if !active.load(Ordering::Acquire) {
+                                return Ok(());
+                            }
+                        }
+                        // Re-check that the BSS did not stop or transiently error during the 1s settle.
+                        match query_bss_started_on_qnx(&cfg.binary)? {
+                            BssStatus::Started | BssStatus::Unsupported => {
+                                transient_bss_errors = 0;
+                            }
+                            BssStatus::Stopped => {
+                                transient_bss_errors = 0;
+                                continue;
+                            }
+                            BssStatus::TransientError(error) => {
+                                transient_bss_errors = transient_bss_errors.saturating_add(1);
+                                if error != last_error {
+                                    eprintln!("[wifi-ie] BSS settle recheck transient error: {error}");
+                                    last_error = error;
+                                }
+                                if transient_bss_errors >= 15 {
+                                    eprintln!(
+                                        "[wifi-ie] uap0 BSS status failed 15x; failing open so wireless is not blocked"
+                                    );
+                                    tune_wmm_on_qnx(&cfg.binary)?;
+                                    tune_tx_power_on_qnx(&cfg.binary)?;
+                                    ready_flag.store(true, Ordering::Release);
+                                    transient_bss_errors = 0;
+                                }
+                                continue;
+                            }
+                        }
+                        let wanted_internet = read_wifi_internet_setting(settings_path);
+                        let (ie, args) = if wanted_internet {
+                            (&ie_on, &args_on)
+                        } else {
+                            (&ie_off, &args_off)
+                        };
+                        match ensure_on_qnx(&cfg.binary, cfg.index, ie, &owned, args) {
+                            Ok(()) => {
+                                if wanted_internet != applied_internet {
+                                    eprintln!(
+                                        "[wifi-ie] InternetAccess flag updated -> {}",
+                                        if wanted_internet { "ON (0x8032)" } else { "OFF (0x8022)" }
+                                    );
+                                    applied_internet = wanted_internet;
+                                }
+                                last_error.clear();
+                            }
+                            Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
+                            Err(error) => {
+                                if error != last_error {
+                                    eprintln!("[wifi-ie] {error}");
+                                    last_error = error;
+                                }
+                            }
+                        }
+                        tune_wmm_on_qnx(&cfg.binary)?;
+                        tune_tx_power_on_qnx(&cfg.binary)?;
+                        ready_flag.store(true, Ordering::Release);
+                        eprintln!(
+                            "[wifi-ie] uap0 BSS started; WMM/TX power attempted and wireless ready"
+                        );
+                    }
+                    Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
+                    Err(error) if error != last_error => {
+                        eprintln!("[wifi-ie] {error}");
+                        last_error = error;
+                    }
+                    Err(_) => {}
+                }
+            }
+            continue;
+        }
+        if let Some(ready_flag) = bss_ready
+            && poll_bss_stop
+            && ticks % 10 == 0
+        {
+            match query_bss_started_on_qnx(&cfg.binary) {
+                Ok(BssStatus::Stopped) => {
+                    ready_flag.store(false, Ordering::Release);
+                    transient_bss_errors = 0;
+                    eprintln!("[wifi-ie] uap0 BSS stopped; pausing wireless reconnect until restart");
+                    last_error.clear();
+                    continue;
+                }
+                Ok(BssStatus::Started | BssStatus::Unsupported) => {}
+                Ok(BssStatus::TransientError(error)) => {
+                    if error != last_error {
+                        eprintln!("[wifi-ie] BSS stop poll transient error (keeping ready): {error}");
+                        last_error = error;
+                    }
+                }
+                Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
+                Err(error) if error != last_error => {
+                    eprintln!("[wifi-ie] {error}");
+                    last_error = error;
+                }
+                Err(_) => {}
+            }
+        }
         let wanted_internet = if ticks % 2 == 0 {
             read_wifi_internet_setting(settings_path)
         } else {
@@ -658,6 +865,32 @@ mod tests {
         assert_eq!(parse_tx_power_readback("noise\n  Tx power = 15 dBm  \n"), Some(15));
         assert_eq!(parse_tx_power_readback("ERR:Could not get tx power!\n"), None);
         assert_eq!(parse_tx_power_readback("Tx power setting successful\n"), None);
+        assert_eq!(parse_bss_started("dev_name:uap0\nBSS status = started\n"), Some(true));
+        assert_eq!(parse_bss_started("dev_name:uap0\nBSS status = stopped\n"), Some(false));
+        assert_eq!(parse_bss_started("  BSS status = STARTED  \n"), Some(true));
+        assert_eq!(parse_bss_started("ERR: unsupported command\n"), None);
+        assert_eq!(parse_bss_started(""), None);
+        assert_eq!(
+            classify_bss_query(Ok("dev_name:uap0\nBSS status = started\n".into())),
+            Ok(BssStatus::Started)
+        );
+        assert_eq!(
+            classify_bss_query(Ok("dev_name:uap0\nBSS status = stopped\n".into())),
+            Ok(BssStatus::Stopped)
+        );
+        assert_eq!(
+            classify_bss_query(Ok("stub ok\n".into())),
+            Ok(BssStatus::Unsupported)
+        );
+        assert!(matches!(
+            classify_bss_query(Err("uaputl command failed (capture errno 5)".into())),
+            Ok(BssStatus::TransientError(_))
+        ));
+        assert!(classify_bss_query(Err(format!("{CONTROL_STOPPED} hung"))).is_err());
+        assert!(bss_stop_monitor_enabled(None));
+        assert!(bss_stop_monitor_enabled(Some("1")));
+        assert!(!bss_stop_monitor_enabled(Some("0")));
+        assert!(!bss_stop_monitor_enabled(Some(" 0 ")));
     }
 
     #[test]

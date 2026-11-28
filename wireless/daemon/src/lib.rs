@@ -286,6 +286,7 @@ fn drain_control<A: control::AuthProvider>(
 
 fn schedule_receiver_starts(
     link: &BridgeLink,
+    current_peer: Option<&receiver_control::PeerIdentity>,
     receiver: &receiver_control::ReceiverWorker,
     pending: &mut VecDeque<(u32, Vec<u8>)>,
     replies: Vec<Vec<u8>>,
@@ -294,8 +295,38 @@ fn schedule_receiver_starts(
         let generation = link
             .generation()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no RFCOMM generation"))?;
+        receiver.set_peer(current_peer.cloned())?;
         receiver.start(generation)?;
         pending.push_back((generation, reply));
+    }
+    Ok(())
+}
+
+fn rfcomm_owns_semantic(
+    current_peer: Option<&receiver_control::PeerIdentity>,
+    lost_link: &recovery::LostLinkRecovery,
+) -> bool {
+    if !lost_link.owns_receiver() {
+        return true;
+    }
+    matches!(
+        (current_peer, lost_link.active_peer()),
+        (Some(rfcomm), Some(active)) if rfcomm.key == active.key
+    )
+}
+
+fn flush_cached_identification(
+    generation: u32,
+    current_peer: Option<&receiver_control::PeerIdentity>,
+    cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
+    receiver: &receiver_control::ReceiverWorker,
+) -> io::Result<()> {
+    if let Some((gen_id, identify, installed)) = cached_rfcomm_id.as_mut() {
+        if *gen_id == generation && !*installed {
+            receiver.set_peer(current_peer.cloned())?;
+            receiver.identification(*gen_id, identify.clone())?;
+            *installed = true;
+        }
     }
     Ok(())
 }
@@ -306,24 +337,41 @@ fn publish_peer_name<A: control::AuthProvider>(
     receiver: &receiver_control::ReceiverWorker,
     generation: Option<u32>,
     lost_link: &mut recovery::LostLinkRecovery,
+    cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
     policy_path: &std::path::Path,
 ) -> io::Result<()> {
-    if let Some(control) = machine.as_mut() {
-        if let (Some(generation),Some(identify))=(generation,control.take_identification()) {
-            receiver.identification(generation,identify)?;
+    let semantic_allowed = rfcomm_owns_semantic(peer.as_ref(), lost_link);
+    if semantic_allowed {
+        if let Some(gen_id) = generation {
+            flush_cached_identification(gen_id, peer.as_ref(), cached_rfcomm_id, receiver)?;
         }
-        while let Some(frame)=control.take_semantic() {
-            if let Some(generation)=generation {
-                if let Err(error) = receiver.semantic(generation, 1, frame) {
-                    eprintln!("[bridge] semantic drop gen={generation}: {error}");
+    }
+    if let Some(control) = machine.as_mut() {
+        if let (Some(generation), Some(identify)) = (generation, control.take_identification()) {
+            if semantic_allowed {
+                receiver.set_peer(peer.clone())?;
+                receiver.identification(generation, identify.clone())?;
+                *cached_rfcomm_id = Some((generation, identify, true));
+            } else {
+                *cached_rfcomm_id = Some((generation, identify, false));
+            }
+        }
+        while let Some(frame) = control.take_semantic() {
+            if semantic_allowed {
+                if let Some(generation) = generation {
+                    if let Err(error) = receiver.semantic(generation, 1, frame) {
+                        eprintln!("[bridge] semantic drop gen={generation}: {error}");
+                    }
                 }
             }
         }
         // Metadata stays off the link timer thread. The receiver worker
         // rechecks native SI identity before forwarding the raw CSM frame.
         while let Some(frame) = control.take_metadata() {
-            if let Some(generation) = generation {
-                let _ = receiver.now_playing(generation, frame);
+            if semantic_allowed {
+                if let Some(generation) = generation {
+                    let _ = receiver.now_playing(generation, frame);
+                }
             }
         }
     }
@@ -333,7 +381,9 @@ fn publish_peer_name<A: control::AuthProvider>(
             lost_link.update_peer_name(&identity.key, &name);
             if identity.name != name {
                 identity.name = name;
-                receiver.set_peer(Some(identity.clone()))?;
+                if !lost_link.owns_receiver() {
+                    receiver.set_peer(Some(identity.clone()))?;
+                }
             }
         }
     }
@@ -349,6 +399,7 @@ struct StartAction {
 fn complete_receiver_starts<A: control::AuthProvider>(
     link: &mut BridgeLink,
     tunnel: &mut iap_tunnel::TunnelServer<A>,
+    current_peer: Option<&receiver_control::PeerIdentity>,
     receiver: &receiver_control::ReceiverWorker,
     pending: &mut VecDeque<(u32, Vec<u8>)>,
     now_ms: u64,
@@ -361,12 +412,24 @@ fn complete_receiver_starts<A: control::AuthProvider>(
         }
         if link.generation()==Some(generation) && link.is_normal() { link.send_control(frame,now_ms)?; }
     }
+    let semantic_allowed = rfcomm_owns_semantic(current_peer, lost_link);
     while let Some(frame)=link.next_file() {
         /* Only authenticated control can start a receiver. Worker also checks
          * the native SI admission before accepting any transfer payload. */
         if let Some(generation)=link.generation() {
             let file_id = frame.first().copied().unwrap_or(0);
             let file_len = frame.len();
+            if !semantic_allowed {
+                // Only reject new FileTransfer Setup frames (opcode 4); silently
+                // drop malformed, data, or terminal frames without mutating transfers.
+                if frame.len() >= 2 && (frame[1] & 0x0f) == 4 {
+                    if let Some(engine) = &mut link.engine {
+                        engine.send(iap2_link::FILE_TRANSFER_SESSION_ID, vec![file_id, 2], now_ms);
+                    }
+                    link.drain_engine();
+                }
+                continue;
+            }
             let (forward, mut replies)=link.transfers.accept(&frame);
             if forward {
                 if let Err(err) = receiver.semantic(generation, 2, frame) {
@@ -386,9 +449,12 @@ fn complete_receiver_starts<A: control::AuthProvider>(
         if lost_link.is_synthetic(generation) {
             match result {
                 Ok(_) => {
-                    // Never launch synthetic /ctrl-int/1/connect after real RFCOMM arrived.
-                    if link.generation().is_some() {
+                    // Only suppress synthetic /ctrl-int/1/connect when RFCOMM owns or
+                    // is starting a CarPlay session; an idle/unpaired RFCOMM peer must
+                    // not block an explicit manual wireless connect to another phone.
+                    if recovery.is_session_active() || !pending.is_empty() {
                         let _ = lost_link.start_succeeded(generation);
+                        lost_link.clear_active();
                     } else if let Some(peer) = lost_link.start_succeeded(generation) {
                         action.synthetic_connect = Some((generation, peer.key));
                     }
@@ -463,6 +529,10 @@ fn step_control<
     recovery: &mut recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
     bt_runtime: &mut recovery::BtRuntimeState,
+    cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
+    pending_synthetic_connect: &mut Option<(u32, String, bool)>,
+    pending_rfcomm_connect: &mut Option<(u32, String, bool)>,
+    waiting_for_bss: bool,
     policy_path: &std::path::Path,
     #[cfg(any(test, target_os = "nto"))] config: &control::Config,
     #[cfg(any(test, target_os = "nto"))] connector: &mut carplay_control::ConnectorSlot<O>,
@@ -484,19 +554,40 @@ fn step_control<
         receiver,
         link.generation(),
         lost_link,
+        cached_rfcomm_id,
         policy_path,
     )?;
-    let replies = replies
-        .into_iter()
-        .filter(|reply| {
-            link.generation()
-                .is_some_and(|g| recovery.offer(g, reply.clone()))
-        })
-        .collect();
-    schedule_receiver_starts(link, receiver, pending_starts, replies)?;
+    let defer_rfcomm = lost_link.owns_receiver() || waiting_for_bss;
+    let mut accepted_replies = Vec::new();
+    for reply in replies {
+        if let Some(g) = link.generation() {
+            if defer_rfcomm {
+                recovery.defer_offer(g, reply);
+            } else if recovery.offer(g, reply.clone()) {
+                accepted_replies.push(reply);
+            }
+        }
+    }
+    if !accepted_replies.is_empty() {
+        // Accepted RFCOMM offer supersedes any in-flight synthetic DNS-SD probe.
+        recovery.probe_cancelled();
+        lost_link.cancel_probe();
+        lost_link.clear_active();
+        *pending_synthetic_connect = None;
+        #[cfg(any(test, target_os = "nto"))]
+        connector.reset();
+        // Set peer BEFORE installing cached RFCOMM identification so the worker
+        // never retries B's identification against an outgoing peer binding.
+        receiver.set_peer(current_peer.clone())?;
+        if let Some(gen_id) = link.generation() {
+            flush_cached_identification(gen_id, current_peer.as_ref(), cached_rfcomm_id, receiver)?;
+        }
+    }
+    schedule_receiver_starts(link, current_peer.as_ref(), receiver, pending_starts, accepted_replies)?;
     let action = complete_receiver_starts(
         link,
         tunnel,
+        current_peer.as_ref(),
         receiver,
         pending_starts,
         now_ms,
@@ -506,15 +597,37 @@ fn step_control<
     if action.rfcomm_started {
         if let Some(peer) = current_peer.as_ref() {
             lost_link.remember(peer.clone());
-            #[cfg(any(test, target_os = "nto"))]
+            *pending_synthetic_connect = None;
             if let Some(generation) = link.generation() {
-                connector.start(config.clone(), peer.key.clone(), generation);
+                let mut dispatched = false;
+                #[cfg(any(test, target_os = "nto"))]
+                if !waiting_for_bss {
+                    recovery.probe_cancelled();
+                    lost_link.cancel_probe();
+                    connector.start(config.clone(), peer.key.clone(), generation);
+                    dispatched = true;
+                }
+                #[cfg(not(any(test, target_os = "nto")))]
+                if !waiting_for_bss {
+                    dispatched = true;
+                }
+                *pending_rfcomm_connect = Some((generation, peer.key.clone(), dispatched));
             }
         }
     }
-    #[cfg(any(test, target_os = "nto"))]
     if let Some((generation, peer_key)) = action.synthetic_connect {
-        connector.start(config.clone(), peer_key, generation);
+        let mut dispatched = false;
+        #[cfg(any(test, target_os = "nto"))]
+        if !waiting_for_bss {
+            recovery.probe_cancelled();
+            connector.start(config.clone(), peer_key.clone(), generation);
+            dispatched = true;
+        }
+        #[cfg(not(any(test, target_os = "nto")))]
+        if !waiting_for_bss {
+            dispatched = true;
+        }
+        *pending_synthetic_connect = Some((generation, peer_key, dispatched));
     }
     Ok(())
 }
@@ -544,7 +657,11 @@ fn apply_probe_outcome_with_peer(
     now_ms: u64,
 ) -> RecoveryAction {
     use carplay_control::ProbeOutcome;
-    match (outcome, rfcomm_present) {
+    let generation = match outcome {
+        ProbeOutcome::Reachable(generation) | ProbeOutcome::Failed(generation) => generation,
+    };
+    let use_rfcomm = rfcomm_present && !(lost_link.is_synthetic(generation) && lost_link.is_busy());
+    match (outcome, use_rfcomm) {
         (ProbeOutcome::Reachable(generation), true) => recovery
             .reachable(generation, available)
             .map_or(RecoveryAction::Nothing, |reply| {
@@ -686,6 +803,7 @@ fn apply_wired_release(
 /// User explicitly tapped a wireless phone in Audi Smartphone Interface while
 /// idle. Re-admit a live RFCOMM link immediately, or arm an immediate 0 ms
 /// DNS-SD probe for all known wireless peers (even if `auto=0` or `watching`).
+#[cfg_attr(not(test), allow(dead_code))]
 fn apply_manual_connect(
     seq: u32,
     rfcomm: Option<u32>,
@@ -695,21 +813,34 @@ fn apply_manual_connect(
     policy_path: &std::path::Path,
     now_ms: u64,
 ) -> RecoveryAction {
+    apply_manual_connect_detail(seq, rfcomm, available, recovery, lost_link, policy_path, now_ms).0
+}
+
+fn apply_manual_connect_detail(
+    seq: u32,
+    rfcomm: Option<u32>,
+    available: bool,
+    recovery: &mut recovery::Recovery,
+    lost_link: &mut recovery::LostLinkRecovery,
+    policy_path: &std::path::Path,
+    now_ms: u64,
+) -> (RecoveryAction, bool) {
     if let Some(generation) = rfcomm {
-        return match recovery.manual_connect(generation, available) {
-            Some(reply) => {
-                eprintln!(
-                    "[wireless-recovery] manual connect #{seq}: re-admitting RFCOMM generation {generation}"
-                );
-                RecoveryAction::RfcommStart(generation, reply)
-            }
-            None => {
-                eprintln!(
-                    "[wireless-recovery] manual connect #{seq}: RFCOMM generation {generation} already active or unavailable"
-                );
-                RecoveryAction::Nothing
-            }
-        };
+        if let Some(reply) = recovery.manual_connect(generation, available) {
+            eprintln!(
+                "[wireless-recovery] manual connect #{seq}: re-admitting RFCOMM generation {generation}"
+            );
+            return (RecoveryAction::RfcommStart(generation, reply), false);
+        }
+        if recovery.is_session_active() {
+            eprintln!(
+                "[wireless-recovery] manual connect #{seq}: RFCOMM generation {generation} already active"
+            );
+            return (RecoveryAction::Nothing, false);
+        }
+        eprintln!(
+            "[wireless-recovery] manual connect #{seq}: RFCOMM generation {generation} has no CarPlay session; falling back to DNS-SD probe"
+        );
     }
     let peers = recovery::manual_connect_peers(policy_path, lost_link.peer());
     if !peers.is_empty() {
@@ -719,6 +850,7 @@ fn apply_manual_connect(
             eprintln!(
                 "[wireless-recovery] manual connect #{seq}: armed immediate DNS-SD probe ({count} peer(s), primary {primary})"
             );
+            return (RecoveryAction::Nothing, true);
         } else {
             eprintln!(
                 "[wireless-recovery] manual connect #{seq}: SI admission already in flight"
@@ -729,21 +861,36 @@ fn apply_manual_connect(
             "[wireless-recovery] manual connect #{seq}: no eligible peer (wireless disabled or no known phone)"
         );
     }
-    RecoveryAction::Nothing
+    (RecoveryAction::Nothing, false)
 }
 
 fn run_recovery_action(
     action: RecoveryAction,
+    current_peer: Option<&receiver_control::PeerIdentity>,
     receiver: &receiver_control::ReceiverWorker,
     pending_starts: &mut VecDeque<(u32, Vec<u8>)>,
+    lost_link: &mut recovery::LostLinkRecovery,
+    cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
+    pending_synthetic_connect: &mut Option<(u32, String, bool)>,
 ) -> io::Result<()> {
     match action {
         RecoveryAction::Nothing => {}
         RecoveryAction::RfcommStart(generation, reply) => {
+            lost_link.clear_active();
+            lost_link.cancel_probe();
+            *pending_synthetic_connect = None;
+            receiver.set_peer(current_peer.cloned())?;
+            flush_cached_identification(generation, current_peer, cached_rfcomm_id, receiver)?;
             receiver.start(generation)?;
             pending_starts.push_back((generation, reply));
         }
         RecoveryAction::SyntheticStart(generation, key, name) => {
+            if current_peer.is_none_or(|p| p.key != key) {
+                receiver.clear_rfcomm_identification()?;
+                if let Some((_, _, installed)) = cached_rfcomm_id.as_mut() {
+                    *installed = false;
+                }
+            }
             receiver.set_peer(Some(receiver_control::PeerIdentity { key, name }))?;
             receiver.start(generation)?;
         }
@@ -808,10 +955,36 @@ pub fn serve_stream_with_tunnel_server<S: Read + Write, A: control::AuthProvider
     tunnel_listener: Option<&std::net::TcpListener>,
     tunnel: &mut iap_tunnel::TunnelServer<A>,
 ) -> io::Result<()> {
+    serve_stream_with_tunnel_and_bss(
+        stream,
+        time_ms,
+        config,
+        auth_factory,
+        receiver,
+        tunnel_listener,
+        tunnel,
+        None,
+    )
+}
+
+pub fn serve_stream_with_tunnel_and_bss<S: Read + Write, A: control::AuthProvider>(
+    stream: &mut S,
+    time_ms: impl Fn() -> u64,
+    config: &control::Config,
+    auth_factory: impl FnMut() -> A,
+    receiver: &receiver_control::ReceiverWorker,
+    tunnel_listener: Option<&std::net::TcpListener>,
+    tunnel: &mut iap_tunnel::TunnelServer<A>,
+    bss_ready: Option<&std::sync::atomic::AtomicBool>,
+) -> io::Result<()> {
     #[cfg(target_os = "nto")]
     let connector = carplay_control::ConnectorSlot::default();
     #[cfg(all(test, not(target_os = "nto")))]
     let connector = carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default());
+    let policy_path = std::path::PathBuf::from(
+        std::env::var("CARPLAY_SI_POLICY_PATH")
+            .unwrap_or_else(|_| "/mnt/persist/carplay/wireless_policy.conf".into()),
+    );
     serve_stream_inner(
         stream,
         time_ms,
@@ -820,11 +993,14 @@ pub fn serve_stream_with_tunnel_server<S: Read + Write, A: control::AuthProvider
         receiver,
         tunnel_listener,
         tunnel,
+        bss_ready,
+        policy_path,
         #[cfg(any(test, target_os = "nto"))]
         connector,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve_stream_inner<
     S: Read + Write,
     A: control::AuthProvider,
@@ -837,6 +1013,8 @@ fn serve_stream_inner<
     receiver: &receiver_control::ReceiverWorker,
     tunnel_listener: Option<&std::net::TcpListener>,
     tunnel: &mut iap_tunnel::TunnelServer<A>,
+    bss_ready: Option<&std::sync::atomic::AtomicBool>,
+    policy_path: std::path::PathBuf,
     #[cfg(any(test, target_os = "nto"))] mut connector: carplay_control::ConnectorSlot<O>,
 ) -> io::Result<()> {
     let mut decoder = FrameDecoder::default();
@@ -858,10 +1036,14 @@ fn serve_stream_inner<
     let mut hmi_ready_at: Option<u64> = None;
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     let mut logged_hmi_wait = false;
-    let policy_path = std::path::PathBuf::from(
-        std::env::var("CARPLAY_SI_POLICY_PATH")
-            .unwrap_or_else(|_| "/mnt/persist/carplay/wireless_policy.conf".into()),
-    );
+    let mut logged_bss_wait = false;
+    let mut was_bss_ready =
+        bss_ready.is_none_or(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
+    let mut pending_manual_after_bss: Option<u32> = None;
+    let mut bss_rearms: u8 = 0;
+    let mut cached_rfcomm_id: Option<(u32, Vec<u8>, bool)> = None;
+    let mut pending_synthetic_connect: Option<(u32, String, bool)> = None;
+    let mut pending_rfcomm_connect: Option<(u32, String, bool)> = None;
     let cold_peers = recovery::read_eligible_peers(&policy_path);
     if !cold_peers.is_empty() {
         lost_link.arm_cold_start_peers(cold_peers, time_ms());
@@ -922,29 +1104,53 @@ fn serve_stream_inner<
                     }
                     link.handle(frame, time_ms());
                     if link.generation() != old_generation {
+                        let old_rfcomm_owned = old_generation.is_some()
+                            && (recovery.is_session_active() || !pending_starts.is_empty());
+                        let preserve_synthetic_receiver =
+                            lost_link.owns_receiver() && !old_rfcomm_owned;
+                        let preserve_synthetic_probe =
+                            lost_link.is_busy() && !old_rfcomm_owned;
+                        cached_rfcomm_id = None;
+                        pending_rfcomm_connect = None;
                         recovery.reset(link.generation());
                         if link.generation().is_some() {
-                            lost_link.cancel_probe();
+                            if !preserve_synthetic_receiver && !preserve_synthetic_probe {
+                                lost_link.cancel_probe();
+                            }
                             bt_reconnect.connected();
                         } else {
-                            let lost_peer = current_peer.as_ref()
-                                .and_then(|p: &receiver_control::PeerIdentity| bt_reconnect::sdk_address(&p.key));
-                            if let Some(cancel) = bt_reconnect.trigger(time_ms(), lost_peer, &policy_path) {
+                            let lost_peer = current_peer.as_ref().and_then(
+                                |p: &receiver_control::PeerIdentity| bt_reconnect::sdk_address(&p.key),
+                            );
+                            if !preserve_synthetic_receiver
+                                && let Some(cancel) =
+                                    bt_reconnect.trigger(time_ms(), lost_peer, &policy_path)
+                            {
                                 stream.write_all(&cancel.encode()?)?;
                             }
                         }
-                        receiver.reset()?;
                         current_peer = peer;
                         bt_runtime.set_rfcomm_active(current_peer.as_ref().map(|p| p.key.as_str()));
-                        receiver.set_peer(current_peer.clone())?;
                         pending_starts.clear();
-                        #[cfg(any(test, target_os = "nto"))]
-                        connector.reset();
+                        if !preserve_synthetic_receiver && !preserve_synthetic_probe {
+                            receiver.reset()?;
+                            receiver.set_peer(current_peer.clone())?;
+                            lost_link.cancel_probe();
+                            #[cfg(any(test, target_os = "nto"))]
+                            connector.reset();
+                        } else if !preserve_synthetic_receiver {
+                            #[cfg(any(test, target_os = "nto"))]
+                            if let Some(old_gen) = old_generation {
+                                connector.reset_if_generation(old_gen);
+                            }
+                        }
                         machine = link
                             .generation()
                             .map(|_| control::ControlMachine::new(config.clone(), auth_factory()));
                         csm_reader = control::CsmReader::default();
                     }
+                    let waiting_for_bss_now = bss_ready
+                        .is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire));
                     step_control(
                         &mut link,
                         tunnel,
@@ -957,6 +1163,10 @@ fn serve_stream_inner<
                         &mut recovery,
                         &mut lost_link,
                         &mut bt_runtime,
+                        &mut cached_rfcomm_id,
+                        &mut pending_synthetic_connect,
+                        &mut pending_rfcomm_connect,
+                        waiting_for_bss_now,
                         &policy_path,
                         #[cfg(any(test, target_os = "nto"))]
                         config,
@@ -985,6 +1195,8 @@ fn serve_stream_inner<
             }
         }
         link.advance(now_ms);
+        let waiting_for_bss_now =
+            bss_ready.is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire));
         step_control(
             &mut link,
             tunnel,
@@ -997,6 +1209,10 @@ fn serve_stream_inner<
             &mut recovery,
             &mut lost_link,
             &mut bt_runtime,
+            &mut cached_rfcomm_id,
+            &mut pending_synthetic_connect,
+            &mut pending_rfcomm_connect,
+            waiting_for_bss_now,
             &policy_path,
             #[cfg(any(test, target_os = "nto"))]
             config,
@@ -1005,214 +1221,7 @@ fn serve_stream_inner<
         )?;
         let wired_active = receiver.is_wired_active();
         let media_active = receiver.is_media_active();
-        while let Some((generation, phase)) = receiver.try_phase() {
-            if phase == receiver_control::ReceiverPhase::Streaming {
-                if let Some(peer) = current_peer.as_ref().or_else(|| lost_link.peer()) {
-                    bt_runtime.clear_fallback(&peer.key);
-                }
-            }
-            if recovery.observe(generation, phase, now_ms) {
-                eprintln!("[wireless-recovery] generation {generation}: {phase:?}");
-                if recovery.connect_attempts_exhausted() {
-                    if let Some(peer) = current_peer.as_ref() {
-                        if bt_runtime.add_fallback(&peer.key) {
-                            eprintln!(
-                                "[wireless-bt] connect attempts exhausted after {phase:?} while RFCOMM alive; unblocked BT fallback for {}",
-                                peer.key
-                            );
-                        }
-                    }
-                }
-                #[cfg(any(test, target_os = "nto"))]
-                connector.reset();
-            } else if link.generation().is_none()
-                && handle_phase_without_rfcomm(phase, wired_active, &mut lost_link, now_ms)
-            {
-                bt_reconnect.arm(now_ms);
-                #[cfg(any(test, target_os = "nto"))]
-                connector.reset();
-            }
-        }
         let available = machine.as_ref().is_some_and(|m| m.wireless_available());
-        // 3x25s Stage::AwaitingMedia connect retry watchdog on live RFCOMM
-        // (suppressed while wired USB CarPlay owns SI).
-        if let Some(gen_id) = link.generation() {
-            /* Continuously advance uap0 baseline while RFCOMM is open so accumulated
-             * CarPlay Wi-Fi packets never trigger a false uap0 probe on BT drop. */
-            uap_watcher.refresh_baseline(now_ms);
-            if !wired_active {
-                if let Some(reply) = recovery.busy_retry_due(gen_id, now_ms, available) {
-                    eprintln!(
-                        "[wireless-recovery] generation {gen_id}: retrying SI START after transient busy"
-                    );
-                    receiver.start(gen_id)?;
-                    pending_starts.push_back((gen_id, reply));
-                }
-            match recovery.awaiting_media_tick(gen_id, now_ms, available) {
-                recovery::ConnectRetryAction::None => {}
-                recovery::ConnectRetryAction::RetryConnect(bound_reply) => {
-                    eprintln!(
-                        "[wireless-recovery] generation {gen_id} AwaitingMedia timeout; retrying 0x4301 + connect"
-                    );
-                    if link.is_normal() {
-                        link.send_control(bound_reply, now_ms)?;
-                    }
-                    #[cfg(any(test, target_os = "nto"))]
-                    if let Some(peer) = current_peer.as_ref() {
-                        connector.reset();
-                        connector.start(config.clone(), peer.key.clone(), gen_id);
-                    }
-                }
-                recovery::ConnectRetryAction::BounceReceiver(template) => {
-                    eprintln!(
-                        "[wireless-recovery] generation {gen_id} AwaitingMedia timeout #2; bouncing idle receiver for final attempt"
-                    );
-                    receiver.reset()?;
-                    pending_starts.clear();
-                    #[cfg(any(test, target_os = "nto"))]
-                    connector.reset();
-                    receiver.start(gen_id)?;
-                    pending_starts.push_back((gen_id, template));
-                }
-                recovery::ConnectRetryAction::Exhausted => {
-                    #[cfg(any(test, target_os = "nto"))]
-                    connector.reset();
-                    if let Some(peer) = current_peer.as_ref() {
-                        if bt_runtime.add_fallback(&peer.key) {
-                            eprintln!(
-                                "[wireless-bt] connect retries exhausted while RFCOMM alive; unblocked BT fallback for {}",
-                                peer.key
-                            );
-                        }
-                    }
-                }
-            }
-            }
-        } else {
-            if !media_active {
-                if let Some(stale_gen) = lost_link.starting_timed_out(now_ms) {
-                    eprintln!(
-                        "[wireless-recovery] synthetic START generation {stale_gen:#x} timed out; resetting idle receiver"
-                    );
-                    receiver.reset()?;
-                    #[cfg(any(test, target_os = "nto"))]
-                    connector.reset();
-                }
-            }
-            if wired_active {
-                lost_link.cancel_probe();
-                uap_watcher.refresh_baseline(now_ms);
-                #[cfg(any(test, target_os = "nto"))]
-                connector.reset();
-            } else if media_active {
-                /* Receiver is Waiting, Connecting, Streaming, or Draining: suppress
-                 * uap0/DNS-SD discovery probes so we never spam multicast or
-                 * self-cannibalize, but NEVER reset `connector` here! While Waiting,
-                 * `connector` runs TaskMode::Connect (`GET /ctrl-int/1/connect`) to
-                 * initiate AirPlay; `handle_phase_without_rfcomm` resets it once
-                 * Connecting or Streaming begins. */
-                lost_link.cancel_probe();
-                uap_watcher.refresh_baseline(now_ms);
-            } else if uap_watcher.poll(now_ms) {
-                let peers = recovery::wired_release_peers(&policy_path, lost_link.peer());
-                if !peers.is_empty() {
-                    bt_reconnect.arm(now_ms);
-                }
-                if lost_link.on_uap_activity(peers, now_ms) {
-                    eprintln!("[wireless-recovery] uap0 client activity detected; re-armed multi-peer DNS-SD + BT reconnect");
-                }
-            }
-        }
-        while let Some(release) = receiver.try_wired_release() {
-            /* Re-read live wired_active (published before wired_tx.send in ReceiverWorker)
-             * so a normal unplug release is never discarded against an older loop snapshot. */
-            if receiver.is_wired_active() {
-                eprintln!(
-                    "[wireless-recovery] wired release #{release}: superseded by active wired session; ignoring"
-                );
-                continue;
-            }
-            if link.generation().is_none() {
-                bt_reconnect.arm(now_ms);
-            }
-            let action = apply_wired_release(
-                release,
-                link.generation(),
-                available,
-                &mut recovery,
-                &mut lost_link,
-                &policy_path,
-                now_ms,
-            );
-            if action != RecoveryAction::Nothing {
-                // The re-admission supersedes any same-peer probe in flight.
-                #[cfg(any(test, target_os = "nto"))]
-                connector.reset();
-            }
-            run_recovery_action(action, receiver, &mut pending_starts)?;
-        }
-        while let Some(seq) = receiver.try_manual_connect() {
-            if receiver.is_wired_active() {
-                eprintln!(
-                    "[wireless-recovery] manual connect #{seq}: superseded by active wired session; ignoring"
-                );
-                continue;
-            }
-            let action = apply_manual_connect(
-                seq,
-                link.generation(),
-                available,
-                &mut recovery,
-                &mut lost_link,
-                &policy_path,
-                now_ms,
-            );
-            #[cfg(any(test, target_os = "nto"))]
-            if action != RecoveryAction::Nothing || link.generation().is_none() {
-                connector.reset();
-            }
-            run_recovery_action(action, receiver, &mut pending_starts)?;
-        }
-        #[cfg(any(test, target_os = "nto"))]
-        {
-            let rfcomm_present = link.generation().is_some();
-            if rfcomm_present && !available {
-                connector.reset();
-                recovery.probe_cancelled();
-            }
-            if let Some(outcome) = connector.tick(now_ms) {
-                let matched = connector.take_matched_peer();
-                let action = apply_probe_outcome_with_peer(
-                    outcome,
-                    matched.as_deref(),
-                    rfcomm_present,
-                    available,
-                    &mut recovery,
-                    &mut lost_link,
-                    now_ms,
-                );
-                run_recovery_action(action, receiver, &mut pending_starts)?;
-            }
-            if rfcomm_present {
-                if wired_active {
-                    connector.reset();
-                    recovery.probe_cancelled();
-                } else if let (Some(generation), Some(peer)) =
-                    (recovery.probe_due(now_ms, available), &current_peer)
-                {
-                    connector.probe(config.clone(), peer.key.clone(), generation);
-                }
-            } else if !wired_active && !media_active {
-                if let Some((generation, peers)) = lost_link.probe_due_peers(now_ms) {
-                    let keys: Vec<String> = peers.into_iter().map(|p| p.key).collect();
-                    eprintln!(
-                        "[wireless-recovery] probing {:?} (generation {generation:#x})",
-                        keys
-                    );
-                    connector.probe_any(config.clone(), keys, generation);
-                }
-            }
-        }
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
         let waiting_for_hmi = {
             if hmi_ready_at.is_none() {
@@ -1235,6 +1244,565 @@ fn serve_stream_inner<
         };
         #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
         let waiting_for_hmi = false;
+        let waiting_for_bss = match bss_ready {
+            Some(flag) => {
+                let ready = flag.load(std::sync::atomic::Ordering::Acquire);
+                if !ready {
+                    if was_bss_ready {
+                        was_bss_ready = false;
+                        logged_bss_wait = true;
+                        eprintln!("[wireless-bt] uap0 BSS stopped; pausing wireless reconnect");
+                        lost_link.cancel_probe();
+                        recovery.probe_cancelled();
+                        if let Some((_, _, dispatched)) = pending_synthetic_connect.as_mut() {
+                            *dispatched = false;
+                        }
+                        if let Some((_, _, dispatched)) = pending_rfcomm_connect.as_mut() {
+                            *dispatched = false;
+                        }
+                        #[cfg(any(test, target_os = "nto"))]
+                        connector.reset();
+                        if let Some(cancel) = bt_reconnect.tick(now_ms, true, &policy_path) {
+                            stream.write_all(&cancel.encode()?)?;
+                        }
+                    } else if !logged_bss_wait {
+                        logged_bss_wait = true;
+                        eprintln!("[wireless-bt] deferring cold-boot reconnect until uap0 BSS is started");
+                    }
+                } else if !was_bss_ready {
+                    was_bss_ready = true;
+                    logged_bss_wait = false;
+                    eprintln!("[wireless-bt] uap0 BSS ready; proceeding with wireless reconnect");
+                    bt_reconnect.arm(now_ms);
+                    let mut handled_bss_edge = false;
+                    if let Some(pending_seq) = pending_manual_after_bss.take() {
+                        if wired_active {
+                            eprintln!(
+                                "[wireless-recovery] deferred manual connect #{pending_seq}: superseded by active wired session; ignoring"
+                            );
+                        } else {
+                            let (action, armed_probe) = apply_manual_connect_detail(
+                                pending_seq,
+                                link.generation(),
+                                available,
+                                &mut recovery,
+                                &mut lost_link,
+                                &policy_path,
+                                now_ms,
+                            );
+                            if action != RecoveryAction::Nothing {
+                                handled_bss_edge = true;
+                                recovery.probe_cancelled();
+                                lost_link.cancel_probe();
+                                #[cfg(any(test, target_os = "nto"))]
+                                connector.reset();
+                            } else if armed_probe {
+                                handled_bss_edge = true;
+                                recovery.probe_cancelled();
+                                #[cfg(any(test, target_os = "nto"))]
+                                connector.reset();
+                            }
+                            run_recovery_action(
+                                action,
+                                current_peer.as_ref(),
+                                receiver,
+                                &mut pending_starts,
+                                &mut lost_link,
+                                &mut cached_rfcomm_id,
+                                &mut pending_synthetic_connect,
+                            )?;
+                        }
+                    }
+                    if pending_synthetic_connect.is_some() || pending_rfcomm_connect.is_some() {
+                        handled_bss_edge = true;
+                    }
+                    if !handled_bss_edge
+                        && bss_rearms < 4
+                        && link.generation().is_none()
+                        && !wired_active
+                        && !media_active
+                        && !lost_link.owns_receiver()
+                        && !lost_link.is_busy()
+                    {
+                        let peers = recovery::read_eligible_peers(&policy_path);
+                        if !peers.is_empty() {
+                            bss_rearms = bss_rearms.saturating_add(1);
+                            lost_link.arm_cold_start_peers(peers, now_ms);
+                        }
+                    }
+                }
+                !ready
+            }
+            None => false,
+        };
+        // Dispatch any suspended or deferred Connect whenever BSS is ready (not
+        // solely on a one-shot rising edge) so a transient BSS flap cannot strand it.
+        if !waiting_for_bss && !wired_active {
+            if let Some((syn_gen, peer_key, dispatched)) = pending_synthetic_connect.clone() {
+                if lost_link.active_generation() != Some(syn_gen) {
+                    pending_synthetic_connect = None;
+                } else if !dispatched {
+                    #[cfg(any(test, target_os = "nto"))]
+                    if !connector.is_active() {
+                        recovery.probe_cancelled();
+                        connector.start(config.clone(), peer_key, syn_gen);
+                        if let Some((_, _, d)) = pending_synthetic_connect.as_mut() {
+                            *d = true;
+                        }
+                    }
+                    #[cfg(not(any(test, target_os = "nto")))]
+                    {
+                        let _ = peer_key;
+                        if let Some((_, _, d)) = pending_synthetic_connect.as_mut() {
+                            *d = true;
+                        }
+                    }
+                }
+            }
+            if let Some((rgen, peer_key, dispatched)) = pending_rfcomm_connect.clone() {
+                if link.generation() != Some(rgen)
+                    || !available
+                    || !recovery.is_awaiting_media(rgen)
+                {
+                    pending_rfcomm_connect = None;
+                } else if !dispatched && pending_starts.is_empty() && !lost_link.owns_receiver() {
+                    #[cfg(any(test, target_os = "nto"))]
+                    if !connector.is_active() {
+                        recovery.probe_cancelled();
+                        lost_link.cancel_probe();
+                        connector.start(config.clone(), peer_key, rgen);
+                        if let Some((_, _, d)) = pending_rfcomm_connect.as_mut() {
+                            *d = true;
+                        }
+                    }
+                    #[cfg(not(any(test, target_os = "nto")))]
+                    {
+                        let _ = peer_key;
+                        if let Some((_, _, d)) = pending_rfcomm_connect.as_mut() {
+                            *d = true;
+                        }
+                    }
+                }
+            }
+        }
+        while let Some((generation, phase)) = receiver.try_phase() {
+            let synthetic = lost_link.is_synthetic(generation);
+            let valid_synthetic = synthetic && lost_link.owns_generation(generation);
+            let valid_rfcomm =
+                !synthetic && generation != 0 && link.generation() == Some(generation);
+            if phase == receiver_control::ReceiverPhase::Streaming
+                && (valid_synthetic || valid_rfcomm)
+            {
+                bss_rearms = 0;
+                let owner_peer = if valid_synthetic {
+                    lost_link.active_peer()
+                } else {
+                    current_peer.as_ref()
+                };
+                if let Some(peer) = owner_peer {
+                    bt_runtime.clear_fallback(&peer.key);
+                }
+            }
+            if synthetic {
+                if !valid_synthetic {
+                    continue;
+                }
+                if matches!(
+                    phase,
+                    receiver_control::ReceiverPhase::Connecting
+                        | receiver_control::ReceiverPhase::Streaming
+                        | receiver_control::ReceiverPhase::Draining
+                        | receiver_control::ReceiverPhase::Ended
+                        | receiver_control::ReceiverPhase::Restarted
+                        | receiver_control::ReceiverPhase::Blocked
+                ) && pending_synthetic_connect
+                    .as_ref()
+                    .is_some_and(|(g, _, _)| *g == generation)
+                {
+                    pending_synthetic_connect = None;
+                }
+                if matches!(
+                    phase,
+                    receiver_control::ReceiverPhase::Ended
+                        | receiver_control::ReceiverPhase::Restarted
+                        | receiver_control::ReceiverPhase::Blocked
+                ) && lost_link.active_generation() == Some(generation)
+                {
+                    lost_link.clear_active();
+                }
+                if handle_phase_without_rfcomm(phase, wired_active, &mut lost_link, now_ms) {
+                    if link.generation().is_none() {
+                        bt_reconnect.arm(now_ms);
+                    }
+                    #[cfg(any(test, target_os = "nto"))]
+                    connector.reset_if_generation(generation);
+                }
+            } else if recovery.observe(generation, phase, now_ms) {
+                eprintln!("[wireless-recovery] generation {generation}: {phase:?}");
+                if matches!(
+                    phase,
+                    receiver_control::ReceiverPhase::Connecting
+                        | receiver_control::ReceiverPhase::Streaming
+                        | receiver_control::ReceiverPhase::Draining
+                        | receiver_control::ReceiverPhase::Ended
+                        | receiver_control::ReceiverPhase::Restarted
+                        | receiver_control::ReceiverPhase::Blocked
+                ) && pending_rfcomm_connect
+                    .as_ref()
+                    .is_some_and(|(g, _, _)| *g == generation)
+                {
+                    pending_rfcomm_connect = None;
+                }
+                if recovery.connect_attempts_exhausted() {
+                    if let Some(peer) = current_peer.as_ref() {
+                        if bt_runtime.add_fallback(&peer.key) {
+                            eprintln!(
+                                "[wireless-bt] connect attempts exhausted after {phase:?} while RFCOMM alive; unblocked BT fallback for {}",
+                                peer.key
+                            );
+                        }
+                    }
+                }
+                #[cfg(any(test, target_os = "nto"))]
+                connector.reset_if_generation(generation);
+            } else if link.generation().is_none()
+                && generation == 0
+                && !lost_link.is_busy()
+                && !lost_link.owns_receiver()
+            {
+                if handle_phase_without_rfcomm(phase, wired_active, &mut lost_link, now_ms) {
+                    bt_reconnect.arm(now_ms);
+                    #[cfg(any(test, target_os = "nto"))]
+                    connector.reset();
+                }
+            }
+        }
+        // Always guard hung synthetic SI START regardless of whether an idle
+        // RFCOMM peer is connected.
+        if !media_active {
+            if let Some(stale_gen) = lost_link.starting_timed_out(now_ms) {
+                eprintln!(
+                    "[wireless-recovery] synthetic START generation {stale_gen:#x} timed out; resetting idle receiver"
+                );
+                lost_link.clear_active();
+                pending_synthetic_connect = None;
+                receiver.reset()?;
+                #[cfg(any(test, target_os = "nto"))]
+                connector.reset_if_generation(stale_gen);
+            }
+        }
+        // 3x25s Stage::AwaitingMedia connect retry watchdog on live RFCOMM
+        // (suppressed while wired USB CarPlay, stopped uap0 BSS, or synthetic
+        // session owns SI).
+        if let Some(gen_id) = link.generation() {
+            /* Continuously advance uap0 baseline while RFCOMM is open so accumulated
+             * CarPlay Wi-Fi packets never trigger a false uap0 probe on BT drop. */
+            uap_watcher.refresh_baseline(now_ms);
+            if !wired_active
+                && !waiting_for_bss
+                && !media_active
+                && !lost_link.owns_receiver()
+                && !lost_link.is_busy()
+                && pending_starts.is_empty()
+            {
+                if let Some(reply) = recovery.resume_deferred(gen_id, available) {
+                    eprintln!(
+                        "[wireless-recovery] generation {gen_id}: resuming deferred RFCOMM offer"
+                    );
+                    recovery.probe_cancelled();
+                    lost_link.cancel_probe();
+                    #[cfg(any(test, target_os = "nto"))]
+                    connector.reset();
+                    receiver.set_peer(current_peer.clone())?;
+                    flush_cached_identification(
+                        gen_id,
+                        current_peer.as_ref(),
+                        &mut cached_rfcomm_id,
+                        receiver,
+                    )?;
+                    schedule_receiver_starts(
+                        &link,
+                        current_peer.as_ref(),
+                        receiver,
+                        &mut pending_starts,
+                        vec![reply],
+                    )?;
+                }
+            }
+            if !wired_active && !waiting_for_bss && !lost_link.owns_receiver() {
+                if let Some(reply) = recovery.busy_retry_due(gen_id, now_ms, available) {
+                    eprintln!(
+                        "[wireless-recovery] generation {gen_id}: retrying SI START after transient busy"
+                    );
+                    receiver.set_peer(current_peer.clone())?;
+                    flush_cached_identification(
+                        gen_id,
+                        current_peer.as_ref(),
+                        &mut cached_rfcomm_id,
+                        receiver,
+                    )?;
+                    receiver.start(gen_id)?;
+                    pending_starts.push_back((gen_id, reply));
+                }
+                match recovery.awaiting_media_tick(gen_id, now_ms, available) {
+                    recovery::ConnectRetryAction::None => {}
+                    recovery::ConnectRetryAction::RetryConnect(bound_reply) => {
+                        eprintln!(
+                            "[wireless-recovery] generation {gen_id} AwaitingMedia timeout; retrying 0x4301 + connect"
+                        );
+                        if link.is_normal() {
+                            link.send_control(bound_reply, now_ms)?;
+                        }
+                        #[cfg(any(test, target_os = "nto"))]
+                        if let Some(peer) = current_peer.as_ref() {
+                            recovery.probe_cancelled();
+                            lost_link.cancel_probe();
+                            connector.reset();
+                            connector.start(config.clone(), peer.key.clone(), gen_id);
+                        }
+                    }
+                    recovery::ConnectRetryAction::BounceReceiver(template) => {
+                        eprintln!(
+                            "[wireless-recovery] generation {gen_id} AwaitingMedia timeout #2; bouncing idle receiver for final attempt"
+                        );
+                        receiver.reset()?;
+                        if let Some((_, _, installed)) = cached_rfcomm_id.as_mut() {
+                            *installed = false;
+                        }
+                        pending_rfcomm_connect = None;
+                        pending_starts.clear();
+                        #[cfg(any(test, target_os = "nto"))]
+                        {
+                            recovery.probe_cancelled();
+                            lost_link.cancel_probe();
+                            connector.reset();
+                        }
+                        receiver.set_peer(current_peer.clone())?;
+                        flush_cached_identification(
+                            gen_id,
+                            current_peer.as_ref(),
+                            &mut cached_rfcomm_id,
+                            receiver,
+                        )?;
+                        receiver.start(gen_id)?;
+                        pending_starts.push_back((gen_id, template));
+                    }
+                    recovery::ConnectRetryAction::Exhausted => {
+                        pending_rfcomm_connect = None;
+                        #[cfg(any(test, target_os = "nto"))]
+                        {
+                            recovery.probe_cancelled();
+                            connector.reset_if_generation(gen_id);
+                        }
+                        if let Some(peer) = current_peer.as_ref() {
+                            if bt_runtime.add_fallback(&peer.key) {
+                                eprintln!(
+                                    "[wireless-bt] connect retries exhausted while RFCOMM alive; unblocked BT fallback for {}",
+                                    peer.key
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        } else if wired_active {
+            lost_link.cancel_probe();
+            lost_link.clear_active();
+            pending_synthetic_connect = None;
+            pending_rfcomm_connect = None;
+            uap_watcher.refresh_baseline(now_ms);
+            #[cfg(any(test, target_os = "nto"))]
+            connector.reset();
+        } else if media_active {
+            /* Receiver is Waiting, Connecting, Streaming, or Draining: suppress
+             * uap0/DNS-SD discovery probes so we never spam multicast or
+             * self-cannibalize, but NEVER reset `connector` here! While Waiting,
+             * `connector` runs TaskMode::Connect (`GET /ctrl-int/1/connect`) to
+             * initiate AirPlay; synthetic phase handling resets it once
+             * Connecting or Streaming begins. */
+            lost_link.cancel_probe();
+            uap_watcher.refresh_baseline(now_ms);
+        } else if !waiting_for_bss && uap_watcher.poll(now_ms) {
+            let peers = recovery::wired_release_peers(&policy_path, lost_link.peer());
+            if !peers.is_empty() {
+                bt_reconnect.arm(now_ms);
+            }
+            if lost_link.on_uap_activity(peers, now_ms) {
+                eprintln!("[wireless-recovery] uap0 client activity detected; re-armed multi-peer DNS-SD + BT reconnect");
+            }
+        }
+        while let Some(release) = receiver.try_wired_release() {
+            /* Re-read live wired_active (published before wired_tx.send in ReceiverWorker)
+             * so a normal unplug release is never discarded against an older loop snapshot. */
+            if receiver.is_wired_active() {
+                eprintln!(
+                    "[wireless-recovery] wired release #{release}: superseded by active wired session; ignoring"
+                );
+                continue;
+            }
+            if link.generation().is_none() {
+                bt_reconnect.arm(now_ms);
+            }
+            let bss_down =
+                bss_ready.is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire));
+            if bss_down {
+                if let Some(gen_id) = link.generation() {
+                    if recovery.mark_deferred(gen_id, available) {
+                        eprintln!(
+                            "[wireless-recovery] wired release #{release}: uap0 BSS stopped; deferring RFCOMM generation {gen_id}"
+                        );
+                    }
+                    continue;
+                }
+                let _ = apply_wired_release(
+                    release,
+                    None,
+                    available,
+                    &mut recovery,
+                    &mut lost_link,
+                    &policy_path,
+                    now_ms,
+                );
+                continue;
+            }
+            let action = apply_wired_release(
+                release,
+                link.generation(),
+                available,
+                &mut recovery,
+                &mut lost_link,
+                &policy_path,
+                now_ms,
+            );
+            if action != RecoveryAction::Nothing {
+                // The re-admission supersedes any same-peer probe in flight.
+                recovery.probe_cancelled();
+                lost_link.cancel_probe();
+                #[cfg(any(test, target_os = "nto"))]
+                connector.reset();
+            }
+            run_recovery_action(
+                action,
+                current_peer.as_ref(),
+                receiver,
+                &mut pending_starts,
+                &mut lost_link,
+                &mut cached_rfcomm_id,
+                &mut pending_synthetic_connect,
+            )?;
+        }
+        while let Some(seq) = receiver.try_manual_connect() {
+            if receiver.is_wired_active() {
+                eprintln!(
+                    "[wireless-recovery] manual connect #{seq}: superseded by active wired session; ignoring"
+                );
+                continue;
+            }
+            let bss_down =
+                bss_ready.is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire));
+            if bss_down {
+                pending_manual_after_bss = Some(seq);
+                eprintln!(
+                    "[wireless-recovery] manual connect #{seq}: uap0 BSS stopped; deferring until BSS restarts"
+                );
+                continue;
+            }
+            let (action, armed_probe) = apply_manual_connect_detail(
+                seq,
+                link.generation(),
+                available,
+                &mut recovery,
+                &mut lost_link,
+                &policy_path,
+                now_ms,
+            );
+            if action != RecoveryAction::Nothing {
+                recovery.probe_cancelled();
+                lost_link.cancel_probe();
+                #[cfg(any(test, target_os = "nto"))]
+                connector.reset();
+            } else if armed_probe {
+                recovery.probe_cancelled();
+                #[cfg(any(test, target_os = "nto"))]
+                connector.reset();
+            }
+            run_recovery_action(
+                action,
+                current_peer.as_ref(),
+                receiver,
+                &mut pending_starts,
+                &mut lost_link,
+                &mut cached_rfcomm_id,
+                &mut pending_synthetic_connect,
+            )?;
+        }
+        #[cfg(any(test, target_os = "nto"))]
+        {
+            let rfcomm_present = link.generation().is_some();
+            if let Some(rfcomm_gen) = link.generation() {
+                if !available {
+                    connector.reset_if_generation(rfcomm_gen);
+                    recovery.probe_cancelled();
+                }
+            }
+            if let Some(outcome) = connector.tick(now_ms) {
+                let matched = connector.take_matched_peer();
+                let action = apply_probe_outcome_with_peer(
+                    outcome,
+                    matched.as_deref(),
+                    rfcomm_present,
+                    available,
+                    &mut recovery,
+                    &mut lost_link,
+                    now_ms,
+                );
+                run_recovery_action(
+                    action,
+                    current_peer.as_ref(),
+                    receiver,
+                    &mut pending_starts,
+                    &mut lost_link,
+                    &mut cached_rfcomm_id,
+                    &mut pending_synthetic_connect,
+                )?;
+            }
+            if wired_active {
+                connector.reset();
+                recovery.probe_cancelled();
+                lost_link.cancel_probe();
+                lost_link.clear_active();
+                pending_synthetic_connect = None;
+                pending_rfcomm_connect = None;
+            } else if !waiting_for_bss {
+                let mut rfcomm_probed = false;
+                if rfcomm_present
+                    && !lost_link.is_busy()
+                    && !lost_link.owns_receiver()
+                    && !connector.is_active()
+                    && let (Some(generation), Some(peer)) =
+                        (recovery.probe_due(now_ms, available), &current_peer)
+                {
+                    connector.probe(config.clone(), peer.key.clone(), generation);
+                    rfcomm_probed = true;
+                }
+                if !rfcomm_probed
+                    && !connector.is_active()
+                    && !recovery.is_probing()
+                    && !recovery.is_session_active()
+                    && !media_active
+                    && !waiting_for_hmi
+                {
+                    if let Some((generation, peers)) = lost_link.probe_due_peers(now_ms) {
+                        let keys: Vec<String> = peers.into_iter().map(|p| p.key).collect();
+                        eprintln!(
+                            "[wireless-recovery] probing {:?} (generation {generation:#x})",
+                            keys
+                        );
+                        connector.probe_any(config.clone(), keys, generation);
+                    }
+                }
+            }
+        }
         let wake = bt_wake.poll(now_ms);
         let occupied = link.generation().is_some()
             || receiver.is_wired_active()
@@ -1245,6 +1813,7 @@ fn serve_stream_inner<
             stream.write_all(&cancel.encode()?)?;
         }
         if !waiting_for_hmi
+            && !waiting_for_bss
             && let Some(frame) = bt_reconnect.tick(now_ms, occupied, &policy_path)
         {
             if frame.kind == TYPE_CONNECT_REQUEST {
@@ -1294,13 +1863,13 @@ mod tests {
         };
         let receiver = receiver_control::ReceiverWorker::new(RejectReceiver);
         let mut pending = VecDeque::new();
-        schedule_receiver_starts(&link, &receiver, &mut pending, vec![vec![1]]).unwrap();
+        schedule_receiver_starts(&link, None, &receiver, &mut pending, vec![vec![1]]).unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
         let mut recovery = recovery::Recovery::default();
         let mut lost_link = recovery::LostLinkRecovery::default();
         let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
         loop {
-            match complete_receiver_starts(&mut link, &mut tunnel, &receiver, &mut pending, 0, &mut recovery, &mut lost_link) {
+            match complete_receiver_starts(&mut link, &mut tunnel, None, &receiver, &mut pending, 0, &mut recovery, &mut lost_link) {
                 Ok(action) if !action.rfcomm_started && action.synthetic_connect.is_none() && pending.is_empty() => break,
                 Ok(action) if !action.rfcomm_started && action.synthetic_connect.is_none() && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(1))
@@ -2088,6 +2657,8 @@ mod tests {
             &receiver,
             None,
             &mut tunnel,
+            None,
+            policy_path.clone(),
             carplay_control::ConnectorSlot::new(ops.clone()),
         )
         .unwrap();
@@ -2177,5 +2748,907 @@ mod tests {
             Some(peer.key),
             "cancel_probe() must not drop an in-flight synthetic START result"
         );
+    }
+
+    #[test]
+    fn bss_not_ready_defers_cold_boot_bt_reconnect_and_probes_until_started() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct GatedBridge {
+            inbound: VecDeque<u8>,
+            sent_connects: Arc<AtomicUsize>,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for GatedBridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.inbound.is_empty() {
+                    let n = buf.len().min(self.inbound.len());
+                    for slot in &mut buf[..n] {
+                        *slot = self.inbound.pop_front().unwrap();
+                    }
+                    return Ok(n);
+                }
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                Err(io::Error::new(io::ErrorKind::WouldBlock, "wait"))
+            }
+        }
+        impl Write for GatedBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if buf.first() == Some(&TYPE_CONNECT_REQUEST) {
+                    self.sent_connects.fetch_add(1, Ordering::AcqRel);
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let policy_path = std::env::temp_dir().join(format!("cp_bss_gate_policy_{}.conf", std::process::id()));
+        std::fs::write(&policy_path, "wireless=1\nauto=1\nlast_used=bt:54:D4:A9:52:E2:F8\n").unwrap();
+
+        let ready_frame = BridgeFrame { kind: TYPE_CONNECT_READY, generation: 0, data: vec![] }.encode().unwrap();
+        let sent_connects = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let bss_ready = Arc::new(AtomicBool::new(false));
+        let clock_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let ops = carplay_control::testing::ScriptedOps::default();
+        let ops_state = Arc::clone(&ops.0);
+        let receiver = receiver_control::ReceiverWorker::new(receiver_control::LoopbackReceiverControl::new(5000).unwrap());
+
+        let sent_bg = Arc::clone(&sent_connects);
+        let bss_bg = Arc::clone(&bss_ready);
+        let stop_bg = Arc::clone(&stop);
+        let clock_bg = Arc::clone(&clock_ms);
+        let ops_bg = Arc::clone(&ops_state);
+        let driver = std::thread::spawn(move || {
+            // Advance virtual clock well past cold-start DNS-SD due time (1500 ms) while BSS is down.
+            clock_bg.store(5_000, Ordering::Release);
+            std::thread::sleep(Duration::from_millis(80));
+            assert_eq!(sent_bg.load(Ordering::Acquire), 0, "must not send outbound BT connect before uap0 BSS starts");
+            assert_eq!(ops_bg.discoveries.load(Ordering::Acquire), 0, "must not run DNS-SD probe before uap0 BSS starts");
+            bss_bg.store(true, Ordering::Release);
+            // Advance virtual clock past post-BSS-ready cold-start DNS-SD backoff (1500 ms).
+            std::thread::sleep(Duration::from_millis(30));
+            clock_bg.store(10_000, Ordering::Release);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while (sent_bg.load(Ordering::Acquire) == 0 || ops_bg.discoveries.load(Ordering::Acquire) == 0)
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            stop_bg.store(true, Ordering::Release);
+        });
+
+        let mut bridge = GatedBridge {
+            inbound: ready_frame.into(),
+            sent_connects: Arc::clone(&sent_connects),
+            stop: Arc::clone(&stop),
+        };
+        let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
+        let clock_read = Arc::clone(&clock_ms);
+        serve_stream_inner(
+            &mut bridge,
+            || clock_read.load(Ordering::Acquire),
+            &carplay_control::testing::config(),
+            || control::UnavailableAuth,
+            &receiver,
+            None,
+            &mut tunnel,
+            Some(&bss_ready),
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(ops),
+        )
+        .unwrap();
+        driver.join().unwrap();
+
+        let _ = std::fs::remove_file(&policy_path);
+        assert!(sent_connects.load(Ordering::Acquire) >= 1, "must send outbound BT connect once uap0 BSS starts");
+        assert!(ops_state.discoveries.load(Ordering::Acquire) >= 1, "must run DNS-SD probe once uap0 BSS starts");
+    }
+
+    #[test]
+    fn manual_connect_falls_back_to_dnssd_probe_when_idle_rfcomm_peer_has_no_carplay() {
+        let path = std::env::temp_dir().join(format!(
+            "mhi2q-manual-idle-rfcomm-{}.conf",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "wireless=1\nauto=1\nlast_used=bt:54:D4:A9:52:E2:F8\n",
+        )
+        .unwrap();
+
+        let mut recovery = recovery::Recovery::default();
+        let mut lost_link = recovery::LostLinkRecovery::default();
+        // Second phone holds RFCOMM generation 3 with 0x4E0D Available, but never sent 0x4300.
+        recovery.reset(Some(3));
+        assert!(!recovery.is_session_active());
+        assert_eq!(
+            apply_manual_connect(1, Some(3), true, &mut recovery, &mut lost_link, &path, 10_000),
+            RecoveryAction::Nothing
+        );
+        // Must have fallen back to arming an immediate synthetic DNS-SD probe for last_used!
+        let (mg, peers) = lost_link.probe_due_peers(10_000).unwrap();
+        assert!(lost_link.is_synthetic(mg));
+        assert_eq!(peers[0].key, "bt:54:D4:A9:52:E2:F8");
+        // Synthetic probe Reachable must still yield SyntheticStart even while RFCOMM gen 3 is open.
+        assert_eq!(
+            apply_probe_outcome_with_peer(
+                carplay_control::ProbeOutcome::Reachable(mg),
+                Some("bt:54:D4:A9:52:E2:F8"),
+                true,
+                true,
+                &mut recovery,
+                &mut lost_link,
+                10_100,
+            ),
+            RecoveryAction::SyntheticStart(
+                mg,
+                "bt:54:D4:A9:52:E2:F8".into(),
+                "iPhone".into(),
+            )
+        );
+        let _ = lost_link.start_succeeded(mg);
+
+        // Contrast: when RFCOMM generation 3 actually owns an active CarPlay session,
+        // manual connect must NOT arm a fallback DNS-SD probe.
+        assert!(recovery.offer(3, vec![0x43, 0x01]));
+        assert!(recovery.is_session_active());
+        assert_eq!(
+            apply_manual_connect(2, Some(3), true, &mut recovery, &mut lost_link, &path, 20_000),
+            RecoveryAction::Nothing
+        );
+        assert!(lost_link.probe_due_peers(20_000).is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn bss_stop_cancels_and_restart_rearms_bt_reconnect() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct CycleBridge {
+            inbound: VecDeque<u8>,
+            sent_connects: Arc<AtomicUsize>,
+            sent_cancels: Arc<AtomicUsize>,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for CycleBridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.inbound.is_empty() {
+                    let n = buf.len().min(self.inbound.len());
+                    for slot in &mut buf[..n] {
+                        *slot = self.inbound.pop_front().unwrap();
+                    }
+                    return Ok(n);
+                }
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                Err(io::Error::from(io::ErrorKind::WouldBlock))
+            }
+        }
+        impl Write for CycleBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if let Some(&kind) = buf.first() {
+                    if kind == TYPE_CONNECT_REQUEST {
+                        self.sent_connects.fetch_add(1, Ordering::AcqRel);
+                    } else if kind == TYPE_CONNECT_CANCEL {
+                        self.sent_cancels.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+
+        let policy_path = std::env::temp_dir().join(format!(
+            "mhi2q-bss-cycle-{}.conf",
+            std::process::id()
+        ));
+        std::fs::write(&policy_path, "wireless=1\nauto=1\nlast_used=bt:54:D4:A9:52:E2:F8\n").unwrap();
+
+        let ready_frame = BridgeFrame { kind: TYPE_CONNECT_READY, generation: 0, data: vec![] }.encode().unwrap();
+        let sent_connects = Arc::new(AtomicUsize::new(0));
+        let sent_cancels = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let bss_ready = Arc::new(AtomicBool::new(true));
+        let receiver = receiver_control::ReceiverWorker::new(receiver_control::LoopbackReceiverControl::new(5000).unwrap());
+
+        let connects_bg = Arc::clone(&sent_connects);
+        let cancels_bg = Arc::clone(&sent_cancels);
+        let bss_bg = Arc::clone(&bss_ready);
+        let stop_bg = Arc::clone(&stop);
+        let driver = std::thread::spawn(move || {
+            let wait_for = |counter: &AtomicUsize, target: usize| {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while counter.load(Ordering::Acquire) < target && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+            // 1. Initial connect fires while uap0 BSS is up.
+            wait_for(&connects_bg, 1);
+            // 2. ClampS Off stops uap0 -> must emit TYPE_CONNECT_CANCEL.
+            bss_bg.store(false, Ordering::Release);
+            wait_for(&cancels_bg, 1);
+            let count_while_stopped = connects_bg.load(Ordering::Acquire);
+            std::thread::sleep(Duration::from_millis(60));
+            assert_eq!(connects_bg.load(Ordering::Acquire), count_while_stopped);
+            // 3. Warm wake-up restarts uap0 -> must re-arm and send a fresh connect request.
+            bss_bg.store(true, Ordering::Release);
+            wait_for(&connects_bg, count_while_stopped + 1);
+            stop_bg.store(true, Ordering::Release);
+        });
+
+        let mut bridge = CycleBridge {
+            inbound: ready_frame.into(),
+            sent_connects: Arc::clone(&sent_connects),
+            sent_cancels: Arc::clone(&sent_cancels),
+            stop: Arc::clone(&stop),
+        };
+        let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
+        let t0 = Instant::now();
+        serve_stream_inner(
+            &mut bridge,
+            || t0.elapsed().as_millis() as u64,
+            &carplay_control::testing::config(),
+            || control::UnavailableAuth,
+            &receiver,
+            None,
+            &mut tunnel,
+            Some(&bss_ready),
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default()),
+        )
+        .unwrap();
+        driver.join().unwrap();
+
+        let _ = std::fs::remove_file(&policy_path);
+        assert!(sent_cancels.load(Ordering::Acquire) >= 1, "must cancel in-flight BT connect when uap0 BSS stops");
+        assert!(sent_connects.load(Ordering::Acquire) >= 2, "must re-arm BT connect when uap0 BSS restarts");
+    }
+
+    #[test]
+    fn idle_rfcomm_unavailable_and_disconnect_preserve_manual_synthetic_session() {
+        use std::sync::{Arc, Mutex};
+        use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+
+        #[derive(Clone, Default)]
+        struct ManualOps {
+            connects: Arc<AtomicUsize>,
+            phase: Arc<AtomicU8>,
+        }
+        impl carplay_control::ConnectorOps for ManualOps {
+            fn discover(
+                &self,
+                _: &str,
+                _: Duration,
+                _: &AtomicBool,
+            ) -> Result<carplay_control::Controller, String> {
+                Ok(carplay_control::Controller {
+                    address: "127.0.0.1:7001".parse().unwrap(),
+                    host_name: "luka-iphone.local.".into(),
+                })
+            }
+            fn reach(&self, _: &carplay_control::Controller) -> io::Result<()> {
+                Ok(())
+            }
+            fn connect(
+                &self,
+                _: &carplay_control::Controller,
+                _: u64,
+                _: &str,
+                permission: &AtomicBool,
+            ) -> io::Result<u16> {
+                assert!(
+                    permission.load(Ordering::Acquire),
+                    "idle RFCOMM !available must NEVER cancel synthetic /ctrl-int/1/connect"
+                );
+                self.connects.fetch_add(1, Ordering::AcqRel);
+                self.phase.store(2, Ordering::Release); // Streaming
+                Ok(200)
+            }
+            fn pause(&self, _: &AtomicBool) -> bool {
+                false
+            }
+        }
+
+        struct ManualReceiver {
+            starts: Arc<AtomicUsize>,
+            stops: Arc<AtomicUsize>,
+            phase: Arc<AtomicU8>,
+            manual_pending: Arc<AtomicBool>,
+        }
+        impl receiver_control::ReceiverControl for ManualReceiver {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                self.starts.fetch_add(1, Ordering::AcqRel);
+                self.phase.store(1, Ordering::Release); // Waiting
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                self.stops.fetch_add(1, Ordering::AcqRel);
+                self.phase.store(0, Ordering::Release);
+                Ok(())
+            }
+            fn pairing_identity(&mut self, _: u32) -> io::Result<String> {
+                Ok("id-manual".into())
+            }
+            fn poll(&mut self) -> io::Result<receiver_control::ReceiverPhase> {
+                Ok(match self.phase.load(Ordering::Acquire) {
+                    1 => receiver_control::ReceiverPhase::Waiting,
+                    2 => receiver_control::ReceiverPhase::Streaming,
+                    _ => receiver_control::ReceiverPhase::Ended,
+                })
+            }
+            fn take_manual_connect(&mut self) -> Option<u32> {
+                self.manual_pending.swap(false, Ordering::AcqRel).then_some(1)
+            }
+        }
+
+        struct ScriptedBridge {
+            inbound: Arc<Mutex<VecDeque<u8>>>,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for ScriptedBridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let mut q = self.inbound.lock().unwrap();
+                if !q.is_empty() {
+                    let n = buf.len().min(q.len());
+                    for slot in &mut buf[..n] {
+                        *slot = q.pop_front().unwrap();
+                    }
+                    return Ok(n);
+                }
+                drop(q);
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                Err(io::Error::from(io::ErrorKind::WouldBlock))
+            }
+        }
+        impl Write for ScriptedBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> { Ok(buf.len()) }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+
+        let policy_path = std::env::temp_dir().join(format!(
+            "mhi2q-idle-rfcomm-drop-{}.conf",
+            std::process::id()
+        ));
+        std::fs::write(&policy_path, "wireless=1\nauto=0\nlast_used=bt:54:D4:A9:52:E2:F8\n").unwrap();
+
+        let phase = Arc::new(AtomicU8::new(0));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let stops = Arc::new(AtomicUsize::new(0));
+        let manual_pending = Arc::new(AtomicBool::new(false));
+        let ops = ManualOps {
+            connects: Arc::new(AtomicUsize::new(0)),
+            phase: phase.clone(),
+        };
+        let receiver = receiver_control::ReceiverWorker::new(ManualReceiver {
+            starts: starts.clone(),
+            stops: stops.clone(),
+            phase: phase.clone(),
+            manual_pending: manual_pending.clone(),
+        });
+
+        let inbound = Arc::new(Mutex::new(VecDeque::new()));
+        // Phone B connects on RFCOMM gen=3 (never sends 0x4E0D or 0x4300 -> available == false!).
+        let conn_b = BridgeFrame {
+            kind: TYPE_CONNECTED,
+            generation: 3,
+            data: vec![0xa7, 0x79, 0xbd, 0x35, 0x92, 0x00],
+        }
+        .encode()
+        .unwrap();
+        inbound.lock().unwrap().extend(conn_b);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let inbound_bg = inbound.clone();
+        let manual_bg = manual_pending.clone();
+        let connects_bg = ops.connects.clone();
+        let stop_bg = stop.clone();
+        let driver = std::thread::spawn(move || {
+            // Let Phone B attach on RFCOMM (available=false).
+            std::thread::sleep(Duration::from_millis(40));
+            // User taps Phone A in MMI -> manual connect falls back to DNS-SD probe + synthetic START + /ctrl-int/1/connect!
+            manual_bg.store(true, Ordering::Release);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while connects_bg.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(connects_bg.load(Ordering::Acquire), 1, "synthetic connect must succeed despite idle RFCOMM !available");
+            // Now Phone B disconnects RFCOMM -> MUST NOT stop Phone A's live synthetic session!
+            let disc_b = BridgeFrame {
+                kind: TYPE_DISCONNECTED,
+                generation: 3,
+                data: vec![],
+            }
+            .encode()
+            .unwrap();
+            inbound_bg.lock().unwrap().extend(disc_b);
+            std::thread::sleep(Duration::from_millis(80));
+            stop_bg.store(true, Ordering::Release);
+        });
+
+        let mut bridge = ScriptedBridge {
+            inbound,
+            stop,
+        };
+        let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
+        let t0 = Instant::now();
+        serve_stream_inner(
+            &mut bridge,
+            || t0.elapsed().as_millis() as u64,
+            &carplay_control::testing::config(),
+            || control::UnavailableAuth,
+            &receiver,
+            None,
+            &mut tunnel,
+            None,
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(ops.clone()),
+        )
+        .unwrap();
+        driver.join().unwrap();
+
+        let _ = std::fs::remove_file(&policy_path);
+        assert_eq!(starts.load(Ordering::Acquire), 1, "synthetic START should fire once");
+        assert_eq!(ops.connects.load(Ordering::Acquire), 1, "synthetic connect must run once");
+        assert_eq!(
+            stops.load(Ordering::Acquire),
+            0,
+            "idle RFCOMM disconnect must NOT reset/stop Phone A's live synthetic session"
+        );
+    }
+
+    #[test]
+    fn synthetic_ownership_defers_competing_rfcomm_offer_and_isolates_connector_resets() {
+        let mut recovery = recovery::Recovery::default();
+        let mut lost_link = recovery::LostLinkRecovery::default();
+        let peer_a = receiver_control::PeerIdentity::from_sdk_address([0x54, 0xd4, 0xa9, 0x52, 0xe2, 0xf8]);
+        lost_link.arm_manual_connect_peers(vec![peer_a.clone()], 0);
+        let (syn_gen, _) = lost_link.probe_due_peers(0).unwrap();
+        let _ = lost_link.probe_reachable_peer(syn_gen, Some(&peer_a.key), 100).unwrap();
+        assert!(lost_link.owns_receiver());
+        let _ = lost_link.start_succeeded(syn_gen).unwrap();
+        assert!(lost_link.owns_receiver());
+        assert_eq!(lost_link.active_generation(), Some(syn_gen));
+
+        // Competing RFCOMM phone B sends 0x4300 while A owns receiver -> deferred (Blocked), not Starting.
+        recovery.reset(Some(3));
+        recovery.defer_offer(3, vec![0x43, 0x01]);
+        assert!(!recovery.is_session_active());
+        // Once synthetic ownership clears, deferred offer can auto-resume.
+        lost_link.clear_active();
+        assert!(!lost_link.owns_receiver());
+        assert_eq!(recovery.resume_deferred(3, true), Some(vec![0x43, 0x01]));
+        assert!(recovery.is_session_active());
+
+        // Re-arm synthetic ownership and verify RFCOMM remember() clears active_gen + active_peer.
+        lost_link.arm_manual_connect_peers(vec![peer_a.clone()], 1000);
+        let (syn_gen2, _) = lost_link.probe_due_peers(1000).unwrap();
+        let _ = lost_link.probe_reachable_peer(syn_gen2, Some(&peer_a.key), 1100).unwrap();
+        let _ = lost_link.start_succeeded(syn_gen2).unwrap();
+        assert!(lost_link.owns_receiver());
+        let peer_b = receiver_control::PeerIdentity::from_sdk_address([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+        assert!(!rfcomm_owns_semantic(Some(&peer_b), &lost_link));
+        assert!(rfcomm_owns_semantic(Some(&peer_a), &lost_link));
+        lost_link.remember(peer_b.clone());
+        assert!(!lost_link.owns_receiver());
+        assert_eq!(lost_link.active_generation(), None);
+        assert!(rfcomm_owns_semantic(Some(&peer_b), &lost_link));
+
+        // ConnectorSlot::reset_if_generation never cancels another generation's task.
+        let mut slot = carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default());
+        slot.start(carplay_control::testing::config(), peer_a.key, syn_gen);
+        assert_eq!(slot.active_generation(), Some(syn_gen));
+        assert!(!slot.reset_if_generation(3));
+        assert_eq!(slot.active_generation(), Some(syn_gen));
+        assert!(slot.reset_if_generation(syn_gen));
+        assert_eq!(slot.active_generation(), None);
+    }
+
+    #[test]
+    fn rfcomm_drop_during_inflight_synthetic_probe_preserves_probe_without_wedging() {
+        use std::sync::{Arc, Mutex};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct SlowProbeOps {
+            release_probe: Arc<AtomicBool>,
+            probe_started: Arc<AtomicBool>,
+            connects: Arc<AtomicUsize>,
+        }
+        impl Clone for SlowProbeOps {
+            fn clone(&self) -> Self {
+                Self {
+                    release_probe: Arc::clone(&self.release_probe),
+                    probe_started: Arc::clone(&self.probe_started),
+                    connects: Arc::clone(&self.connects),
+                }
+            }
+        }
+        impl carplay_control::ConnectorOps for SlowProbeOps {
+            fn discover(
+                &self,
+                _peer: &str,
+                _timeout: Duration,
+                permission: &AtomicBool,
+            ) -> Result<carplay_control::Controller, String> {
+                self.probe_started.store(true, Ordering::Release);
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !self.release_probe.load(Ordering::Acquire) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(
+                    permission.load(Ordering::Acquire),
+                    "mid-probe idle RFCOMM drop must NOT cancel in-flight synthetic probe"
+                );
+                Ok(carplay_control::Controller {
+                    address: "127.0.0.1:7001".parse().unwrap(),
+                    host_name: "luka-iphone.local.".into(),
+                })
+            }
+            fn reach(&self, _: &carplay_control::Controller) -> io::Result<()> {
+                Ok(())
+            }
+            fn connect(
+                &self,
+                _: &carplay_control::Controller,
+                _: u64,
+                _: &str,
+                permission: &AtomicBool,
+            ) -> io::Result<u16> {
+                assert!(permission.load(Ordering::Acquire));
+                self.connects.fetch_add(1, Ordering::AcqRel);
+                Ok(200)
+            }
+            fn pause(&self, _: &AtomicBool) -> bool {
+                false
+            }
+        }
+
+        struct ManualControl {
+            manual_trigger: Arc<AtomicBool>,
+            starts: Arc<AtomicUsize>,
+        }
+        impl receiver_control::ReceiverControl for ManualControl {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                self.starts.fetch_add(1, Ordering::AcqRel);
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn pairing_identity(&mut self, _: u32) -> io::Result<String> {
+                Ok("id-mid-probe".into())
+            }
+            fn poll(&mut self) -> io::Result<receiver_control::ReceiverPhase> {
+                if self.starts.load(Ordering::Acquire) > 0 {
+                    Ok(receiver_control::ReceiverPhase::Waiting)
+                } else {
+                    Ok(receiver_control::ReceiverPhase::Ended)
+                }
+            }
+            fn take_manual_connect(&mut self) -> Option<u32> {
+                if self.manual_trigger.swap(false, Ordering::AcqRel) {
+                    Some(1)
+                } else {
+                    None
+                }
+            }
+        }
+
+        struct ScriptedBridge {
+            inbound: Arc<Mutex<VecDeque<u8>>>,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for ScriptedBridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let mut q = self.inbound.lock().unwrap();
+                if !q.is_empty() {
+                    let n = buf.len().min(q.len());
+                    for slot in &mut buf[..n] {
+                        *slot = q.pop_front().unwrap();
+                    }
+                    return Ok(n);
+                }
+                drop(q);
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                Err(io::Error::new(io::ErrorKind::WouldBlock, "wait"))
+            }
+        }
+        impl Write for ScriptedBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let policy_path = std::env::temp_dir().join(format!(
+            "cp_rfcomm_drop_mid_probe_{}.conf",
+            std::process::id()
+        ));
+        std::fs::write(&policy_path, "wireless=1\nauto=0\nlast_used=bt:54:D4:A9:52:E2:F8\n").unwrap();
+
+        let manual_trigger = Arc::new(AtomicBool::new(false));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let receiver = receiver_control::ReceiverWorker::new(ManualControl {
+            manual_trigger: Arc::clone(&manual_trigger),
+            starts: Arc::clone(&starts),
+        });
+
+        let release_probe = Arc::new(AtomicBool::new(false));
+        let probe_started = Arc::new(AtomicBool::new(false));
+        let connects = Arc::new(AtomicUsize::new(0));
+        let ops = SlowProbeOps {
+            release_probe: Arc::clone(&release_probe),
+            probe_started: Arc::clone(&probe_started),
+            connects: Arc::clone(&connects),
+        };
+
+        let conn_b = BridgeFrame {
+            kind: TYPE_CONNECTED,
+            generation: 5,
+            data: vec![0x66, 0x55, 0x44, 0x33, 0x22, 0x11],
+        }
+        .encode()
+        .unwrap();
+        let inbound = Arc::new(Mutex::new(VecDeque::from(conn_b)));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let inbound_bg = Arc::clone(&inbound);
+        let manual_bg = Arc::clone(&manual_trigger);
+        let started_bg = Arc::clone(&probe_started);
+        let release_bg = Arc::clone(&release_probe);
+        let connects_bg = Arc::clone(&connects);
+        let stop_bg = Arc::clone(&stop);
+        let driver = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            // User taps Phone A while idle RFCOMM B is connected -> launches synthetic probe.
+            manual_bg.store(true, Ordering::Release);
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while !started_bg.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if !started_bg.load(Ordering::Acquire) {
+                stop_bg.store(true, Ordering::Release);
+                panic!("synthetic probe must start");
+            }
+            // Idle RFCOMM B disconnects MID-PROBE (before probe finishes, owns_receiver==false).
+            let disc_b = BridgeFrame {
+                kind: TYPE_DISCONNECTED,
+                generation: 5,
+                data: vec![],
+            }
+            .encode()
+            .unwrap();
+            inbound_bg.lock().unwrap().extend(disc_b);
+            std::thread::sleep(Duration::from_millis(50));
+            // Now let the synthetic probe complete -> must STILL reach START + /ctrl-int/1/connect!
+            release_bg.store(true, Ordering::Release);
+            let deadline2 = Instant::now() + Duration::from_secs(3);
+            while connects_bg.load(Ordering::Acquire) == 0 && Instant::now() < deadline2 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            stop_bg.store(true, Ordering::Release);
+        });
+
+        let mut bridge = ScriptedBridge { inbound, stop };
+        let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
+        let t0 = Instant::now();
+        serve_stream_inner(
+            &mut bridge,
+            || t0.elapsed().as_millis() as u64,
+            &carplay_control::testing::config(),
+            || control::UnavailableAuth,
+            &receiver,
+            None,
+            &mut tunnel,
+            None,
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(ops),
+        )
+        .unwrap();
+        driver.join().unwrap();
+
+        let _ = std::fs::remove_file(&policy_path);
+        assert_eq!(starts.load(Ordering::Acquire), 1, "synthetic START must succeed after mid-probe RFCOMM drop");
+        assert_eq!(connects.load(Ordering::Acquire), 1, "synthetic connect must fire without probing wedge");
+    }
+
+    #[test]
+    fn detached_gen0_ended_rearms_bt_reconnect_and_lost_link() {
+        use std::sync::{Arc, Mutex};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct DetachedPhaseControl {
+            phase: Arc<Mutex<receiver_control::ReceiverPhase>>,
+        }
+        impl receiver_control::ReceiverControl for DetachedPhaseControl {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> io::Result<receiver_control::ReceiverPhase> {
+                Ok(*self.phase.lock().unwrap())
+            }
+        }
+
+        struct RecBridge {
+            inbound: Arc<Mutex<VecDeque<u8>>>,
+            sent_connects: Arc<AtomicUsize>,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for RecBridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let mut q = self.inbound.lock().unwrap();
+                if !q.is_empty() {
+                    let n = buf.len().min(q.len());
+                    for slot in &mut buf[..n] {
+                        *slot = q.pop_front().unwrap();
+                    }
+                    return Ok(n);
+                }
+                drop(q);
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                Err(io::Error::new(io::ErrorKind::WouldBlock, "wait"))
+            }
+        }
+        impl Write for RecBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if buf.first() == Some(&TYPE_CONNECT_REQUEST) {
+                    self.sent_connects.fetch_add(1, Ordering::AcqRel);
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let policy_path = std::env::temp_dir().join(format!(
+            "cp_gen0_ended_rearm_{}.conf",
+            std::process::id()
+        ));
+        std::fs::write(&policy_path, "wireless=1\nauto=1\nlast_used=bt:54:D4:A9:52:E2:F8\n").unwrap();
+
+        let phase = Arc::new(Mutex::new(receiver_control::ReceiverPhase::Streaming));
+        let receiver = receiver_control::ReceiverWorker::new(DetachedPhaseControl {
+            phase: Arc::clone(&phase),
+        });
+        let inbound = Arc::new(Mutex::new(VecDeque::new()));
+        let sent_connects = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let phase_bg = Arc::clone(&phase);
+        let inbound_bg = Arc::clone(&inbound);
+        let sent_bg = Arc::clone(&sent_connects);
+        let stop_bg = Arc::clone(&stop);
+        let driver = std::thread::spawn(move || {
+            // Let the first 2s heartbeat publish Streaming -> media_active=true.
+            std::thread::sleep(Duration::from_millis(2150));
+            // Deliver TYPE_CONNECT_READY while retained media is Streaming: occupied=true cancels/suppresses BT connect.
+            let ready = BridgeFrame { kind: TYPE_CONNECT_READY, generation: 0, data: vec![] }
+                .encode()
+                .unwrap();
+            inbound_bg.lock().unwrap().extend(ready);
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(sent_bg.load(Ordering::Acquire), 0, "no BT connect while retained media is Streaming");
+            // Retained media ends with generation=0 (detached after RFCOMM reset) -> must re-arm bt_reconnect!
+            *phase_bg.lock().unwrap() = receiver_control::ReceiverPhase::Ended;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while sent_bg.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            stop_bg.store(true, Ordering::Release);
+        });
+
+        let mut bridge = RecBridge {
+            inbound,
+            sent_connects: Arc::clone(&sent_connects),
+            stop: Arc::clone(&stop),
+        };
+        let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
+        let t0 = Instant::now();
+        serve_stream_inner(
+            &mut bridge,
+            || t0.elapsed().as_millis() as u64,
+            &carplay_control::testing::config(),
+            || control::UnavailableAuth,
+            &receiver,
+            None,
+            &mut tunnel,
+            None,
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default()),
+        )
+        .unwrap();
+        driver.join().unwrap();
+
+        let _ = std::fs::remove_file(&policy_path);
+        assert!(
+            sent_connects.load(Ordering::Acquire) >= 1,
+            "detached gen=0 Ended must re-arm bt_reconnect and send outbound connect"
+        );
+    }
+
+    #[test]
+    fn wired_release_during_bss_stop_marks_deferred_without_stranding_starting() {
+        let mut recovery = recovery::Recovery::default();
+        recovery.reset(Some(9));
+        // RFCOMM offer starts, then USB CarPlay preempts it -> Stage::Blocked.
+        assert!(recovery.offer(9, vec![0x43, 0x01]));
+        recovery.started(9, true, 100);
+        assert!(recovery.observe(9, receiver_control::ReceiverPhase::Blocked, 200));
+        assert!(!recovery.is_session_active());
+
+        // Wired release occurs while uap0 BSS is stopped: mark_deferred keeps stage
+        // in Blocked (never Starting) and marks deferred=true so BSS restart resumes it.
+        assert!(recovery.mark_deferred(9, true));
+        assert!(!recovery.is_session_active());
+        // Manual tap would still work too, and auto-resume returns the saved reply exactly once.
+        assert_eq!(recovery.resume_deferred(9, true), Some(vec![0x43, 0x01]));
+        assert!(recovery.is_session_active());
+        assert_eq!(recovery.resume_deferred(9, true), None);
+    }
+
+    #[test]
+    fn synthetic_start_clears_cross_peer_cached_id_and_rejects_stale_synthetic_phases() {
+        let mut lost_link = recovery::LostLinkRecovery::default();
+        let peer_a = receiver_control::PeerIdentity::from_sdk_address([0x54, 0xd4, 0xa9, 0x52, 0xe2, 0xf8]);
+        let peer_b = receiver_control::PeerIdentity::from_sdk_address([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+
+        lost_link.arm_manual_connect_peers(vec![peer_a.clone()], 0);
+        let (gen1, _) = lost_link.probe_due_peers(0).unwrap();
+        let _ = lost_link.probe_reachable_peer(gen1, Some(&peer_a.key), 100).unwrap();
+        assert!(lost_link.owns_generation(gen1));
+        assert!(!lost_link.owns_generation(gen1.wrapping_add(1)));
+        let _ = lost_link.start_succeeded(gen1).unwrap();
+        assert!(lost_link.owns_generation(gen1));
+        // While active synthetic session owns SI, manual tap must not re-arm a duplicate probe.
+        assert!(!lost_link.arm_manual_connect_peers(vec![peer_a.clone()], 200));
+        // Stale synthetic generation is rejected by owns_generation.
+        let stale_gen = gen1.wrapping_sub(1).max(0x8000_0001);
+        if stale_gen != gen1 {
+            assert!(!lost_link.owns_generation(stale_gen));
+        }
+
+        // Cross-peer SyntheticStart clears installed RFCOMM identification while retaining
+        // the cached bytes so a subsequent RfcommStart for peer B can reinstall them.
+        let receiver = receiver_control::ReceiverWorker::new(
+            receiver_control::LoopbackReceiverControl::new(5000).unwrap(),
+        );
+        let mut pending_starts = VecDeque::new();
+        let mut cached_id = Some((7u32, vec![0x40, 0x00, 0x00, 0x04], true));
+        let mut pending_syn = None;
+        run_recovery_action(
+            RecoveryAction::SyntheticStart(gen1, peer_a.key.clone(), peer_a.name.clone()),
+            Some(&peer_b),
+            &receiver,
+            &mut pending_starts,
+            &mut lost_link,
+            &mut cached_id,
+            &mut pending_syn,
+        )
+        .unwrap();
+        assert_eq!(cached_id.as_ref().map(|(_, _, installed)| *installed), Some(false));
     }
 }

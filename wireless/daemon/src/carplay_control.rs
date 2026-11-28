@@ -333,6 +333,30 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
     pub fn take_matched_peer(&mut self) -> Option<String> {
         self.last_matched_peer.take()
     }
+    /// Generation currently owned by this connector (pending or live task).
+    pub fn active_generation(&self) -> Option<u32> {
+        if let Some((spec, _)) = &self.pending {
+            return Some(spec.generation);
+        }
+        self.task.as_ref().and_then(|t| {
+            t.active
+                .load(std::sync::atomic::Ordering::Acquire)
+                .then_some(t.spec.generation)
+        })
+    }
+    /// True while any pending or live task (Probe or Connect) is active.
+    pub fn is_active(&self) -> bool {
+        self.active_generation().is_some()
+    }
+    /// Cancel only if the current active/pending task belongs to `generation`.
+    pub fn reset_if_generation(&mut self, generation: u32) -> bool {
+        if self.active_generation() == Some(generation) {
+            self.reset();
+            true
+        } else {
+            false
+        }
+    }
     pub fn reset(&mut self) {
         self.pending = None;
         self.last_matched_peer = None;
