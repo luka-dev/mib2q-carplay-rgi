@@ -882,6 +882,8 @@ impl ReceiverWorker {
                                     .unwrap_or_else(|e| e.into_inner()) = None;
                             }
                             worker_media_active.store(is_active, Ordering::Release);
+                            worker_wired_active
+                                .store(lease.control.wired_active(), Ordering::Release);
                             if matches!(
                                 phase,
                                 ReceiverPhase::Waiting

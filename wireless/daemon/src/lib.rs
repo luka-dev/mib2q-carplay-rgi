@@ -827,22 +827,33 @@ fn apply_probe_outcome(
 /// Handle receiver phase transitions when no RFCOMM link is open.
 /// Suppresses wireless DNS-SD probing while wired USB CarPlay owns SI
 /// (Workstream A), deferring recovery until SI reports wired release.
+#[cfg_attr(not(test), allow(dead_code))]
 fn handle_phase_without_rfcomm(
     phase: receiver_control::ReceiverPhase,
     wired_active: bool,
     lost_link: &mut recovery::LostLinkRecovery,
     now_ms: u64,
 ) -> bool {
+    handle_phase_without_rfcomm_detail(phase, wired_active, lost_link, now_ms, false).0
+}
+
+fn handle_phase_without_rfcomm_detail(
+    phase: receiver_control::ReceiverPhase,
+    wired_active: bool,
+    lost_link: &mut recovery::LostLinkRecovery,
+    now_ms: u64,
+    synthetic: bool,
+) -> (bool, bool) {
     match phase {
         receiver_control::ReceiverPhase::Connecting
         | receiver_control::ReceiverPhase::Streaming => {
             lost_link.cancel_probe();
-            true
+            (true, false)
         }
         receiver_control::ReceiverPhase::Waiting => {
             /* Keep both an in-flight synthetic START (lost_link.starting) and an in-flight
              * /ctrl-int/1/connect alive while the receiver is Waiting for AirPlay media! */
-            false
+            (false, false)
         }
         receiver_control::ReceiverPhase::Ended
         | receiver_control::ReceiverPhase::Restarted => {
@@ -851,14 +862,22 @@ fn handle_phase_without_rfcomm(
                 eprintln!(
                     "[wireless-recovery] wired CarPlay active after {phase:?}; deferring wireless recovery until wired release"
                 );
-            } else if lost_link.arm_after_media_end(now_ms) {
-                eprintln!(
-                    "[wireless-recovery] RFCOMM absent after {phase:?}; armed bounded DNS-SD recovery"
-                );
+                (true, false)
+            } else {
+                let armed = if synthetic {
+                    lost_link.arm_after_synthetic_end(now_ms)
+                } else {
+                    lost_link.arm_after_media_end(now_ms)
+                };
+                if armed {
+                    eprintln!(
+                        "[wireless-recovery] RFCOMM absent after {phase:?}; armed bounded DNS-SD recovery"
+                    );
+                }
+                (true, armed)
             }
-            true
         }
-        _ => false,
+        _ => (false, false),
     }
 }
 
@@ -1510,6 +1529,7 @@ fn serve_stream_inner<
             }
         }
         while let Some((generation, phase)) = receiver.try_phase() {
+            let wired_now = receiver.is_wired_active();
             let synthetic = lost_link.is_synthetic(generation);
             let valid_synthetic = synthetic && lost_link.owns_generation(generation);
             let valid_rfcomm =
@@ -1518,6 +1538,9 @@ fn serve_stream_inner<
                 && (valid_synthetic || valid_rfcomm)
             {
                 bss_rearms = 0;
+                if valid_synthetic {
+                    lost_link.mark_streaming(generation);
+                }
                 let owner_peer = if valid_synthetic {
                     lost_link.active_peer()
                 } else {
@@ -1537,8 +1560,17 @@ fn serve_stream_inner<
                         && !lost_link.is_busy()
                         && !lost_link.owns_receiver()
                     {
-                        if handle_phase_without_rfcomm(phase, wired_active, &mut lost_link, now_ms) {
+                        let (reset_conn, arm_bt) = handle_phase_without_rfcomm_detail(
+                            phase,
+                            wired_now,
+                            &mut lost_link,
+                            now_ms,
+                            true,
+                        );
+                        if arm_bt {
                             bt_reconnect.arm(now_ms);
+                        }
+                        if reset_conn {
                             #[cfg(any(test, target_os = "nto"))]
                             connector.reset();
                         }
@@ -1572,10 +1604,17 @@ fn serve_stream_inner<
                         connector.reset_if_generation(generation);
                     }
                 }
-                if handle_phase_without_rfcomm(phase, wired_active, &mut lost_link, now_ms) {
-                    if link.generation().is_none() {
-                        bt_reconnect.arm(now_ms);
-                    }
+                let (reset_conn, arm_bt) = handle_phase_without_rfcomm_detail(
+                    phase,
+                    wired_now,
+                    &mut lost_link,
+                    now_ms,
+                    true,
+                );
+                if arm_bt && link.generation().is_none() {
+                    bt_reconnect.arm(now_ms);
+                }
+                if reset_conn {
                     #[cfg(any(test, target_os = "nto"))]
                     connector.reset_if_generation(generation);
                 }
@@ -1624,10 +1663,17 @@ fn serve_stream_inner<
                 && !lost_link.is_busy()
                 && !lost_link.owns_receiver()
             {
-                if handle_phase_without_rfcomm(phase, wired_active, &mut lost_link, now_ms) {
-                    if link.generation().is_none() {
-                        bt_reconnect.arm(now_ms);
-                    }
+                let (reset_conn, arm_bt) = handle_phase_without_rfcomm_detail(
+                    phase,
+                    wired_now,
+                    &mut lost_link,
+                    now_ms,
+                    false,
+                );
+                if arm_bt && link.generation().is_none() {
+                    bt_reconnect.arm(now_ms);
+                }
+                if reset_conn {
                     #[cfg(any(test, target_os = "nto"))]
                     if !recovery.is_probing() {
                         connector.reset();
@@ -1635,6 +1681,10 @@ fn serve_stream_inner<
                 }
             }
         }
+        // Refresh wired/media snapshots after draining try_phase() so an Ended/Restarted
+        // transition published on the worker never gets cancelled by a pre-phase snapshot.
+        let wired_active = receiver.is_wired_active();
+        let media_active = receiver.is_media_active();
         // Always guard hung synthetic SI START regardless of whether an idle
         // RFCOMM peer is connected.
         if !media_active {

@@ -174,6 +174,7 @@ pub struct LostLinkRecovery {
     starting: bool,
     active_gen: Option<u32>,
     active_peer: Option<PeerIdentity>,
+    session_streamed: bool,
     watching: bool,
     attempts: u8,
     due: u64,
@@ -196,6 +197,7 @@ impl Default for LostLinkRecovery {
             starting: false,
             active_gen: None,
             active_peer: None,
+            session_streamed: false,
             watching: false,
             attempts: 0,
             due: 0,
@@ -216,6 +218,7 @@ impl LostLinkRecovery {
         self.starting = false;
         self.active_gen = None;
         self.active_peer = None;
+        self.session_streamed = false;
         self.watching = true;
         self.attempts = 0;
     }
@@ -241,6 +244,7 @@ impl LostLinkRecovery {
         self.starting = false;
         self.active_gen = None;
         self.active_peer = None;
+        self.session_streamed = false;
         self.watching = false;
         self.attempts = 0;
     }
@@ -263,6 +267,7 @@ impl LostLinkRecovery {
         self.cold_start = true;
         self.probing = false;
         self.starting = false;
+        self.session_streamed = false;
         self.watching = true;
         self.attempts = 0;
         self.due = now.saturating_add(COLD_START_BACKOFF_MS[0]);
@@ -296,10 +301,17 @@ impl LostLinkRecovery {
         self.cold_start = true;
         self.probing = false;
         self.starting = false;
+        self.session_streamed = false;
         self.watching = true;
         self.attempts = 0;
         self.due = now;
         true
+    }
+
+    pub fn mark_streaming(&mut self, generation: u32) {
+        if self.active_gen == Some(generation) {
+            self.session_streamed = true;
+        }
     }
 
     pub fn arm_after_media_end(&mut self, now: u64) -> bool {
@@ -310,9 +322,40 @@ impl LostLinkRecovery {
         self.cold_start = false;
         self.probing = false;
         self.starting = false;
+        self.session_streamed = false;
         self.watching = true;
         self.attempts = 0;
         self.due = now.saturating_add(LOST_LINK_BACKOFF_MS[0]);
+        true
+    }
+
+    /// Re-arm bounded discovery when a synthetic CarPlay session ends. If the
+    /// session actually reached `Streaming`, reset the attempt budget for fresh
+    /// recovery; if it timed out in `Waiting` without ever streaming (e.g. phone
+    /// locked / CarPlay disabled), preserve `attempts` so we stop after 3 tries
+    /// instead of hijacking the MMI screen every 60s forever.
+    pub fn arm_after_synthetic_end(&mut self, now: u64) -> bool {
+        if self.session_streamed {
+            return self.arm_after_media_end(now);
+        }
+        self.probing = false;
+        self.starting = false;
+        self.watching = !self.peers.is_empty();
+        if self.peers.is_empty() || self.attempts >= LOST_LINK_MAX_ATTEMPTS {
+            self.armed = false;
+            return false;
+        }
+        let schedule = if self.cold_start {
+            &COLD_START_BACKOFF_MS
+        } else {
+            &LOST_LINK_BACKOFF_MS
+        };
+        let delay = schedule
+            .get(self.attempts as usize)
+            .copied()
+            .unwrap_or(*schedule.last().unwrap());
+        self.armed = true;
+        self.due = now.saturating_add(delay);
         true
     }
 
@@ -333,6 +376,7 @@ impl LostLinkRecovery {
         self.cold_start = true;
         self.probing = false;
         self.starting = false;
+        self.session_streamed = false;
         self.watching = true;
         self.attempts = 0;
         self.due = now;
@@ -492,6 +536,7 @@ impl LostLinkRecovery {
         }
         self.starting = false;
         self.armed = false;
+        self.session_streamed = false;
         self.active_gen = Some(generation);
         if self.active_peer.is_none() {
             self.active_peer = self.peers.first().cloned();
@@ -1126,6 +1171,10 @@ impl Recovery {
         }
         self.stage = Stage::Starting;
         self.probing = false;
+        self.connect_attempts = 0;
+        self.busy_retries = 0;
+        self.last_start_failed = false;
+        self.bound_reply = None;
         self.template.clone()
     }
     /// The same-peer probe for a live RFCOMM link ended without reaching the
@@ -1540,5 +1589,56 @@ mod tests {
         assert!(!r.observe(1, ReceiverPhase::Restarted, 3_010));
         assert!(!r.observe(1, ReceiverPhase::Blocked, 3_020));
         assert_eq!(r.probe_due(100_000, true), None);
+    }
+
+    #[test]
+    fn synthetic_waiting_timeout_exhausts_after_three_attempts_without_streaming() {
+        let peer = PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
+        let mut ll = LostLinkRecovery::default();
+        ll.arm_cold_start(peer, 0);
+        let mut now = 2_000u64;
+        for attempt in 0..3 {
+            let (gen_id, _) = ll.probe_due_peers(now).unwrap();
+            let _ = ll.probe_reachable_peer(gen_id, None, now).unwrap();
+            let _ = ll.start_succeeded(gen_id).unwrap();
+            // Receiver never reached Streaming (55s Waiting -> Ended).
+            ll.clear_active();
+            now += 60_000;
+            let rearmed = ll.arm_after_synthetic_end(now);
+            assert_eq!(rearmed, attempt < 2, "attempt {attempt} rearm mismatch");
+            now += 60_000;
+        }
+        assert!(ll.probe_due_peers(u64::MAX).is_none());
+        assert!(ll.is_watching());
+
+        // If a synthetic session DOES reach Streaming, ending resets the 3-attempt budget.
+        ll.arm_manual_connect_peers(vec![PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6])], now);
+        let (gen_id, _) = ll.probe_due_peers(now).unwrap();
+        let _ = ll.probe_reachable_peer(gen_id, None, now).unwrap();
+        let _ = ll.start_succeeded(gen_id).unwrap();
+        ll.mark_streaming(gen_id);
+        ll.clear_active();
+        assert!(ll.arm_after_synthetic_end(now + 10_000));
+        assert!(ll.probe_due_peers(now + 15_000).is_some());
+    }
+
+    #[test]
+    fn reachable_resets_connect_attempts_and_busy_retries() {
+        let mut r = Recovery::default();
+        r.reset(Some(5));
+        assert!(r.offer(5, vec![0x43, 0x01]));
+        r.started(5, true, 0);
+        assert!(matches!(r.awaiting_media_tick(5, 25_000, true), ConnectRetryAction::RetryConnect(_)));
+        assert!(matches!(r.awaiting_media_tick(5, 50_000, true), ConnectRetryAction::BounceReceiver(_)));
+        r.started(5, true, 51_000);
+        assert!(matches!(r.awaiting_media_tick(5, 76_000, true), ConnectRetryAction::Exhausted));
+        // Phone comes back on uap0 -> probe -> reachable -> fresh 3-attempt budget!
+        assert_eq!(r.probe_due(82_000, true), Some(5));
+        assert_eq!(r.reachable(5, true), Some(vec![0x43, 0x01]));
+        r.started(5, true, 83_000);
+        assert!(matches!(
+            r.awaiting_media_tick(5, 108_000, true),
+            ConnectRetryAction::RetryConnect(_)
+        ));
     }
 }
