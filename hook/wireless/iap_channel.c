@@ -135,10 +135,12 @@ int cp_iap_parser_feed(struct cp_iap_parser *p, const uint8_t *data, size_t len,
             return -1;
 
         uint8_t nonce[8];
+        uint8_t dummy_plain = 0;
+        uint8_t *plain_dst = plen ? (p->plain_buf + p->plain_len) : &dummy_plain;
         write_le64(nonce, p->read_ctr);
         int err = p->open_fn(p->key, nonce, hdr, 2u,
                              hdr + 2u, (size_t)plen, hdr + 2u + (size_t)plen,
-                             p->plain_buf + p->plain_len);
+                             plain_dst);
         if (err != 0) return -1;
         p->read_ctr++;
         p->plain_len += (size_t)plen;

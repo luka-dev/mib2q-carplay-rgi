@@ -918,6 +918,10 @@ impl Recovery {
             self.deferred = true;
         }
     }
+    /// True while the current RFCOMM generation is in `Stage::Starting`.
+    pub fn is_starting(&self, generation: u32) -> bool {
+        self.generation == Some(generation) && self.stage == Stage::Starting
+    }
     /// True while the current RFCOMM generation is in `Stage::AwaitingMedia`.
     pub fn is_awaiting_media(&self, generation: u32) -> bool {
         self.generation == Some(generation) && self.stage == Stage::AwaitingMedia

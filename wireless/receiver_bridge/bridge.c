@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <net/if.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -668,9 +669,14 @@ static int read_full(int fd, uint8_t *bytes, size_t length)
 
 static int write_full(int fd, const uint8_t *bytes, size_t length)
 {
+#ifdef __QNX__
+    const int send_flags = 0; /* QNX 6.5 io-pkt may return ENOSYS for MSG_NOSIGNAL; SIGPIPE is blocked in serve_loop */
+#else
+    const int send_flags = MSG_NOSIGNAL;
+#endif
     size_t used = 0;
     while (used < length) {
-        ssize_t n = send(fd, bytes + used, length - used, MSG_NOSIGNAL);
+        ssize_t n = send(fd, bytes + used, length - used, send_flags);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return -1;
         used += (size_t)n;
@@ -851,7 +857,11 @@ static void *serve_loop(void *ignored)
     int listener;
     int one = 1;
     int flags;
+    sigset_t pipe_set;
     (void)ignored;
+    sigemptyset(&pipe_set);
+    sigaddset(&pipe_set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_set, NULL);
     listener = socket(AF_INET, SOCK_STREAM, 0);
     if (listener < 0)
         return NULL;

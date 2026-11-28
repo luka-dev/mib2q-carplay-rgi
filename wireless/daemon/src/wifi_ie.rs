@@ -747,6 +747,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
     let mut applied_internet = initial_applied_internet;
     let mut last_error = String::new();
     let mut transient_bss_errors: u8 = 0;
+    let mut post_bss_ie_errors: u8 = 0;
     let mut internet_retry_failures: u8 = 0;
     let mut internet_next_retry_tick: u64 = 0;
     let poll_bss_stop = bss_stop_monitor_enabled(std::env::var("CP_BSS_MONITOR").ok().as_deref());
@@ -764,6 +765,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                 match query_bss_started_on_qnx(&cfg.binary) {
                     Ok(BssStatus::Stopped) => {
                         transient_bss_errors = 0;
+                        post_bss_ie_errors = 0;
                     }
                     Ok(BssStatus::TransientError(error)) => {
                         transient_bss_errors = transient_bss_errors.saturating_add(1);
@@ -779,6 +781,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                             tune_tx_power_on_qnx(&cfg.binary)?;
                             ready_flag.store(true, Ordering::Release);
                             transient_bss_errors = 0;
+                            post_bss_ie_errors = 0;
                         }
                     }
                     Ok(BssStatus::Started | BssStatus::Unsupported) => {
@@ -797,6 +800,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                             }
                             BssStatus::Stopped => {
                                 transient_bss_errors = 0;
+                                post_bss_ie_errors = 0;
                                 continue;
                             }
                             BssStatus::TransientError(error) => {
@@ -813,6 +817,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                                     tune_tx_power_on_qnx(&cfg.binary)?;
                                     ready_flag.store(true, Ordering::Release);
                                     transient_bss_errors = 0;
+                                    post_bss_ie_errors = 0;
                                 }
                                 continue;
                             }
@@ -834,15 +839,16 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                                 }
                                 last_error.clear();
                                 transient_bss_errors = 0;
+                                post_bss_ie_errors = 0;
                             }
                             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
                             Err(error) => {
-                                transient_bss_errors = transient_bss_errors.saturating_add(1);
+                                post_bss_ie_errors = post_bss_ie_errors.saturating_add(1);
                                 if error != last_error {
                                     eprintln!("[wifi-ie] {error}");
                                     last_error = error;
                                 }
-                                if transient_bss_errors < 15 {
+                                if post_bss_ie_errors < 15 {
                                     continue;
                                 }
                                 eprintln!(
@@ -850,6 +856,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                                 );
                                 applied_internet = wanted_internet;
                                 transient_bss_errors = 0;
+                                post_bss_ie_errors = 0;
                             }
                         }
                         tune_wmm_on_qnx(&cfg.binary)?;
@@ -877,6 +884,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                 Ok(BssStatus::Stopped) => {
                     ready_flag.store(false, Ordering::Release);
                     transient_bss_errors = 0;
+                    post_bss_ie_errors = 0;
                     eprintln!("[wifi-ie] uap0 BSS stopped; pausing wireless reconnect until restart");
                     last_error.clear();
                     continue;

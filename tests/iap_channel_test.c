@@ -138,6 +138,16 @@ int main(void)
 
     cp_iap_parser_free(&p);
 
+    /* Initial 0-length encrypted frame when plain_buf is still NULL must not UB. */
+    cp_iap_parser_init(&p, key, test_open);
+    memset(&s, 0, sizeof(s));
+    uint8_t zero_wire[32];
+    uint8_t empty_plain[1] = { 0 };
+    size_t zw = wrap_frame(zero_wire, key, 0, empty_plain, 0);
+    assert(cp_iap_parser_feed(&p, zero_wire, zw, deliver_cb, &s) == 0);
+    assert(s.calls == 0);
+    cp_iap_parser_free(&p);
+
     /* Implausible APTransportPackage size (<32) must fail cleanly. */
     cp_iap_parser_init(&p, key, test_open);
     uint8_t tiny_pkg[32];

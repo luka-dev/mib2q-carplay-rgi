@@ -494,6 +494,9 @@ fn complete_receiver_starts<A: control::AuthProvider>(
                 continue;
             }
         };
+        if !recovery.is_starting(generation) {
+            continue;
+        }
         let reply = match control::bind_receiver_identity(&reply, &id) {
             Ok(reply) => reply,
             Err(error) => {
@@ -623,7 +626,11 @@ fn step_control<
         cached_rfcomm_id,
         policy_path,
     )?;
-    let defer_rfcomm = lost_link.owns_receiver() || tunnel_active || waiting_for_bss || waiting_for_hmi;
+    let defer_rfcomm = lost_link.owns_receiver()
+        || tunnel_active
+        || receiver.is_media_active()
+        || waiting_for_bss
+        || waiting_for_hmi;
     let mut accepted_replies = Vec::new();
     for reply in replies {
         if let Some(g) = link.generation() {
@@ -1598,11 +1605,17 @@ fn serve_stream_inner<
                 if !waiting_for_hmi
                     && !media_active
                     && tunnel.generation().is_none()
+                    && !lost_link.is_busy()
+                    && pending_starts.is_empty()
                     && let Some(reply) = recovery.busy_retry_due(gen_id, now_ms, available)
                 {
                     eprintln!(
                         "[wireless-recovery] generation {gen_id}: retrying SI START after transient busy"
                     );
+                    recovery.probe_cancelled();
+                    lost_link.cancel_probe();
+                    #[cfg(any(test, target_os = "nto"))]
+                    connector.reset();
                     receiver.set_peer(current_peer.clone())?;
                     flush_cached_identification(
                         gen_id,

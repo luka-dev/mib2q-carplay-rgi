@@ -392,7 +392,7 @@ impl SiReceiverControl {
         }
         Ok(state)
     }
-    fn begin(&mut self, generation: u32, peer: PeerIdentity) -> io::Result<()> {
+    fn begin(&mut self, generation: u32, peer: PeerIdentity) -> Result<(), (io::Error, bool)> {
         // If SI respawned an unstarted child for a DIFFERENT peer, immediately
         // cancel+remove that stale binding so the new peer can be admitted on
         // the next retry instead of hitting SI_BUSY indefinitely.
@@ -420,7 +420,7 @@ impl SiReceiverControl {
                 current.awaiting_restart_start = false;
                 current.draining = true;
             }
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "SI busy"));
+            return Err((io::Error::new(io::ErrorKind::WouldBlock, "SI busy"), false));
         }
         // Reuse the active SI link whenever re-admitting the SAME peer on a
         // non-draining binding (e.g. after SI watchdog `Restarted` when RFCOMM
@@ -438,14 +438,18 @@ impl SiReceiverControl {
             let next = self
                 .next_si_link
                 .checked_add(1)
-                .ok_or_else(|| invalid("SI link sequence exhausted"))?;
+                .ok_or_else(|| (invalid("SI link sequence exhausted"), false))?;
             self.next_si_link = next;
             next
         };
-        let hello = self.client.call(HELLO, 0, si_link, 0, &peer)?;
+        let hello = self
+            .client
+            .call(HELLO, 0, si_link, 0, &peer)
+            .map_err(|e| (e, false))?;
         let present = self
             .client
-            .call(UPSERT, hello.epoch, si_link, hello.session, &peer)?;
+            .call(UPSERT, hello.epoch, si_link, hello.session, &peer)
+            .map_err(|e| (e, false))?;
         let existing = if present.app == 0 && present.active_device == present.device {
             present.session
         } else {
@@ -453,11 +457,14 @@ impl SiReceiverControl {
         };
         let started = self
             .client
-            .call(ACTIVATE, hello.epoch, si_link, existing, &peer)?;
+            .call(ACTIVATE, hello.epoch, si_link, existing, &peer)
+            .map_err(|e| (e, false))?;
         if started.device == 0 || started.session == 0 {
-            return Err(invalid("SI returned an empty admission"));
+            return Err((invalid("SI returned an empty admission"), false));
         }
-        let prev_live_child = self.binding.as_ref().and_then(|b| {
+        let prev_binding = self.binding.clone();
+        let prev_feature_link = self.feature_link;
+        let prev_live_child = prev_binding.as_ref().and_then(|b| {
             if b.peer.key == peer.key
                 && !b.draining
                 && !b.awaiting_restart_start
@@ -489,13 +496,26 @@ impl SiReceiverControl {
         let deadline = Instant::now() + self.startup_wait;
         let mut last = None;
         while Instant::now() < deadline {
-            let state = self.snapshot(&binding)?;
+            let state = match self.snapshot(&binding) {
+                Ok(state) => state,
+                Err(error) => {
+                    if binding.child == 0 && prev_live_child.is_some() {
+                        // Transient snapshot error before observing the already-live child:
+                        // restore the previous live binding so stop() does not see
+                        // awaiting_restart_start=true and kill an active streaming session.
+                        self.binding = prev_binding;
+                        self.feature_link = prev_feature_link;
+                        return Err((error, false));
+                    }
+                    return Err((error, true));
+                }
+            };
             if state.active_device != binding.device || state.app != 0 {
-                return Err(io::Error::other("SI stopped/preempted wireless activation"));
+                return Err((io::Error::other("SI stopped/preempted wireless activation"), true));
             }
             if state.child != 0 {
                 if binding.child != 0 && binding.child != state.child {
-                    return Err(invalid("SI changed receiver child during admission"));
+                    return Err((invalid("SI changed receiver child during admission"), true));
                 }
                 binding.child = state.child;
                 if prev_live_child == Some(state.child) {
@@ -528,14 +548,17 @@ impl SiReceiverControl {
                     {
                         last = Some(error);
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err((error, true)),
                 }
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        Err(last.unwrap_or_else(|| {
-            io::Error::new(io::ErrorKind::TimedOut, "SI receiver startup timed out")
-        }))
+        Err((
+            last.unwrap_or_else(|| {
+                io::Error::new(io::ErrorKind::TimedOut, "SI receiver startup timed out")
+            }),
+            true,
+        ))
     }
 }
 impl ReceiverControl for SiReceiverControl {
@@ -643,11 +666,15 @@ impl ReceiverControl for SiReceiverControl {
         if peer.key == "bt:00:00:00:00:00:00" || peer.key == "bt:FF:FF:FF:FF:FF:FF" {
             return Err(invalid("invalid RFCOMM peer identity"));
         }
-        let result = self.begin(generation, peer);
-        if result.is_err() {
-            let _ = self.stop(generation);
+        match self.begin(generation, peer) {
+            Ok(()) => Ok(()),
+            Err((error, should_stop)) => {
+                if should_stop {
+                    let _ = self.stop(generation);
+                }
+                Err(error)
+            }
         }
-        result
     }
     fn stop(&mut self, generation: u32) -> io::Result<()> {
         let Some(binding) = self.binding.clone() else {
@@ -745,8 +772,8 @@ impl ReceiverControl for SiReceiverControl {
             .binding
             .as_ref()
             .ok_or_else(|| invalid("SI receiver is not admitted"))?;
-        if binding.caller_link != generation {
-            return Err(invalid("wrong receiver generation"));
+        if binding.caller_link != generation || binding.draining || binding.awaiting_restart_start {
+            return Err(invalid("wrong or unready receiver generation"));
         }
         let identity = self.receiver.pairing_identity(binding.link)?;
         let state = self.snapshot(binding)?;
