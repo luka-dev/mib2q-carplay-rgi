@@ -171,9 +171,9 @@ grep -a -q 'BTGX' "$U/mnt/app/eso/bin/apps/btstack" || fail fresh "btstack missi
 cmp -s "$U/mnt/app/eso/bin/apps/btstack.carplay-stock" "$US_APP/eso/bin/apps/btstack" || fail fresh "btstack stock backup wrong"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$MOD/carplay/wireless/si_startup" || fail fresh "si_startup not installed"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail fresh "SI stock backup wrong"
-[ -x "$U/mnt/app/root/si-wireless-stage2/smartphone_integrator" ] || fail fresh "stage2 SI missing"
-grep -a -q 'SIHX' "$U/mnt/app/root/si-wireless-stage2/smartphone_integrator" || fail fresh "stage2 SI missing SIHX cave"
-cmp -s "$U/mnt/app/root/si-wireless-stage2/libsi_adapter.so" "$MOD/carplay/wireless/si_stage2/libsi_adapter.so" || fail fresh "stage2 adapter missing"
+[ -x "$U/mnt/app/root/si-wireless/smartphone_integrator" ] || fail fresh "wireless SI missing"
+grep -a -q 'SIHX' "$U/mnt/app/root/si-wireless/smartphone_integrator" || fail fresh "wireless SI missing SIHX cave"
+cmp -s "$U/mnt/app/root/si-wireless/libsi_adapter.so" "$MOD/carplay/wireless/si_stage2/libsi_adapter.so" || fail fresh "wireless SI adapter missing"
 grep -a -q 'MWLX' "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail fresh "Wi-Fi driver missing MWLX payload"
 cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" "$US_APP/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail fresh "Wi-Fi stock backup wrong"
 [ "$(cmp -l "$U/mnt/app/eso/lib/libdm_modMain.so" "$US_APP/eso/lib/libdm_modMain.so" | wc -l | tr -d ' ')" = 4 ] ||
@@ -216,6 +216,9 @@ for h in libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.c
     printf 'legacy\n' > "$U/mnt/app/root/hooks/$h"
 done
 printf "export CP_IE_INDEX='2'\n" > "$U/mnt/app/root/hooks/wireless_carplay.env"
+# Simulate legacy /mnt/app/root/si-wireless-stage2 directory from older kit
+mkdir -p "$U/mnt/app/root/si-wireless-stage2"
+printf 'legacy\n' > "$U/mnt/app/root/si-wireless-stage2/libsi_adapter.so"
 # Simulate legacy /mnt/persist/mhi2q-carplay pairing + policy + loose 0777 mode
 rm -rf "$U/mnt/persist/carplay"
 mkdir -p "$U/mnt/persist/mhi2q-carplay/pairing"
@@ -233,6 +236,7 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     mv -f "$U/mnt/system/etc/$profile.old" "$U/mnt/system/etc/$profile"
 done
 run_install "cat $T/us" || fail upgrade "re-run install failed"
+[ ! -e "$U/mnt/app/root/si-wireless-stage2" ] || fail upgrade "legacy /mnt/app/root/si-wireless-stage2 not removed"
 [ ! -e "$U/mnt/persist/mhi2q-carplay" ] || fail upgrade "legacy /mnt/persist/mhi2q-carplay not migrated away"
 [ "$(cat "$U/mnt/persist/carplay/pairing/key1")" = "paired-phone" ] || fail upgrade "pairing key lost during migration"
 [ "$(cat "$U/mnt/persist/carplay/wireless_policy.conf")" = "wireless=1" ] || fail upgrade "policy lost during migration"
@@ -284,7 +288,7 @@ cmp -s "$U/mnt/system/etc/boot/boot.sh" "$STOCK_BOOT" || fail uninstall "boot.sh
 [ ! -e "$U/mnt/app/root/rc.local.carplay-created" ] || fail uninstall "rc.local.carplay-created left behind"
 [ -z "$(find "$U/mnt" \( -name '*.carplay-stock' -o -name '*.carplay-created' -o -name '*.si-wireless-*' \) 2>/dev/null)" ] ||
     fail uninstall "leftover backup/marker files after uninstall"
-[ ! -e "$U/mnt/app/root/si-wireless-stage2" ] || fail uninstall "si-wireless-stage2 not removed"
+[ ! -e "$U/mnt/app/root/si-wireless" ] && [ ! -e "$U/mnt/app/root/si-wireless-stage2" ] || fail uninstall "si-wireless dir not removed"
 [ ! -e "$U/mnt/persist/carplay" ] && [ ! -e "$U/mnt/persist/mhi2q-carplay" ] || fail uninstall "pairing dir not removed"
 [ ! -e "$U/mnt/app/root/hooks/libcarplay_hook.so" ] || fail uninstall "hook not removed"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
@@ -343,7 +347,7 @@ make_unit er
 run_install "cat $T/er" || fail er-p5092 "ER P5092 install failed"
 grep -q "Wireless CarPlay installed" "$T/log" || fail er-p5092 "wireless did not activate on ER P5092"
 grep -a -q 'BTGX' "$U/mnt/app/eso/bin/apps/btstack" || fail er-p5092 "ER btstack not grafted"
-grep -a -q 'SIHX' "$U/mnt/app/root/si-wireless-stage2/smartphone_integrator" || fail er-p5092 "ER SI stage2 not patched"
+grep -a -q 'SIHX' "$U/mnt/app/root/si-wireless/smartphone_integrator" || fail er-p5092 "ER wireless SI not patched"
 grep -a -q 'MWLX' "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail er-p5092 "ER Wi-Fi driver not patched"
 [ -x "$U/mnt/app/root/rc.local" ] && grep -q 'rc.local' "$U/mnt/system/etc/boot/boot.sh" || fail er-p5092 "ER autostart missing"
 # Idempotent re-run on ER P5092

@@ -97,7 +97,10 @@ def is_si_launcher(wdir, si_path):
     if st[6] < 131072:
         with open(si_path, 'rb') as fp:
             data = fp.read()
-        if b'si-startup:' in data and b'/si-wireless-stage2/smartphone_integrator' in data:
+        if b'si-startup:' in data and (
+            b'/si-wireless/smartphone_integrator' in data
+            or b'/si-wireless-stage2/smartphone_integrator' in data
+        ):
             return 0, {'launcher': True, 'legacy': True}
     return 3, {'launcher': False}
 

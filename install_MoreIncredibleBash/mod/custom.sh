@@ -711,7 +711,8 @@ restore_wifi() { wifi_runtime_action restore || echo "  WARN Wi-Fi preserved; co
 # symbol/signature patchers (works on US, ER, JP, and any compatible MHI2Q train).
 # Foreign/unsupported binaries skip wireless cleanly (rc=4) and keep full wired CarPlay.
 BT_BIN=/mnt/app/eso/bin/apps/btstack
-SI_STAGE2_DIR=/mnt/app/root/si-wireless-stage2
+SI_WIRELESS_DIR=/mnt/app/root/si-wireless
+LEGACY_SI_STAGE2_DIR=/mnt/app/root/si-wireless-stage2
 RC_LOCAL=/mnt/app/root/rc.local
 BOOT_SH=/mnt/system/etc/boot/boot.sh
 WIRELESS_DIR=/mnt/persist/carplay
@@ -758,19 +759,20 @@ patch_wireless() {
     esac
     backup_once "$BT_BIN" "$BT_BIN.carplay-stock" || return 1
     backup_once "$SI_BIN" "$SI_BIN.carplay-stock" || return 1
-    mkdir -p "$SI_STAGE2_DIR" || { echo "FAILED mkdir $SI_STAGE2_DIR"; return 1; }
-    rm -f "$BT_BIN.carplay-new" "$SI_STAGE2_DIR/smartphone_integrator.carplay-new"
+    mkdir -p "$SI_WIRELESS_DIR" || { echo "FAILED mkdir $SI_WIRELESS_DIR"; return 1; }
+    rm -f "$BT_BIN.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"
     "$mp" -X heapsize=32M "$RES/btstack_patcher.py" patch "$WDIR" "$BT_BIN.carplay-stock" "$BT_BIN.carplay-new" ||
         { rm -f "$BT_BIN.carplay-new"; echo "FAILED on-device btstack graft"; return 1; }
     chmod 755 "$BT_BIN.carplay-new" && mv -f "$BT_BIN.carplay-new" "$BT_BIN" ||
         { rm -f "$BT_BIN.carplay-new"; echo "FAILED activate $BT_BIN"; return 1; }
-    "$mp" -X heapsize=32M "$RES/si_stage2_patcher.py" patch "$SI_BIN.carplay-stock" "$SI_STAGE2_DIR/smartphone_integrator.carplay-new" ||
-        { rm -f "$SI_STAGE2_DIR/smartphone_integrator.carplay-new"; echo "FAILED on-device SI stage2 patch"; return 1; }
-    chmod 755 "$SI_STAGE2_DIR/smartphone_integrator.carplay-new" &&
-        mv -f "$SI_STAGE2_DIR/smartphone_integrator.carplay-new" "$SI_STAGE2_DIR/smartphone_integrator" ||
-        { rm -f "$SI_STAGE2_DIR/smartphone_integrator.carplay-new"; echo "FAILED activate stage2 SI"; return 1; }
-    install_one "$WDIR/si_stage2/libsi_adapter.so" "$SI_STAGE2_DIR/libsi_adapter.so" 755 || return 1
+    "$mp" -X heapsize=32M "$RES/si_stage2_patcher.py" patch "$SI_BIN.carplay-stock" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" ||
+        { rm -f "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"; echo "FAILED on-device wireless SI patch"; return 1; }
+    chmod 755 "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" &&
+        mv -f "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator" ||
+        { rm -f "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"; echo "FAILED activate wireless SI"; return 1; }
+    install_one "$WDIR/si_stage2/libsi_adapter.so" "$SI_WIRELESS_DIR/libsi_adapter.so" 755 || return 1
     install_one "$WDIR/si_startup" "$SI_BIN" 755 || return 1
+    rm -rf "$LEGACY_SI_STAGE2_DIR"
     for name in wireless-daemon dio_owner_exec wireless_runtime mdns_probe \
                 wireless_autoconf carplay_startup.sh \
                 wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
@@ -867,7 +869,7 @@ uninstall_wireless() {
              /mnt/app/root/hooks/wireless_carplay.env; do
         [ -e "$f" ] && rm -f "$f"
     done
-    rm -rf "$SI_STAGE2_DIR" "$WIRELESS_DIR" "$LEGACY_WIRELESS_DIR"
+    rm -rf "$SI_WIRELESS_DIR" "$LEGACY_SI_STAGE2_DIR" "$WIRELESS_DIR" "$LEGACY_WIRELESS_DIR"
     rm -f /mnt/persist/.carplay_dio_generation /mnt/persist/.carplay_dio_owner.lock \
           /mnt/persist/.carplay_dio_wired_priority.lock /mnt/persist/.carplay_mdns_runtime.lock \
           /mnt/persist/.carplay_si_adapter.lock \

@@ -113,7 +113,7 @@ for f in $OWNED; do
 done
 # wireless Stage 2 directory, pairing store, kernel lock/generation markers, and
 # renderers' GL program-binary cache (common/gl_program_cache.h)
-rm -rf /mnt/app/root/si-wireless-stage2 /mnt/persist/carplay /mnt/persist/mhi2q-carplay \
+rm -rf /mnt/app/root/si-wireless /mnt/app/root/si-wireless-stage2 /mnt/persist/carplay /mnt/persist/mhi2q-carplay \
        /mnt/persist/var/app/luka_carplay_altscreen /mnt/persist/var/app/luka_carplay_maneuver
 rm -f /mnt/persist/.carplay_dio_generation /mnt/persist/.carplay_dio_owner.lock \
       /mnt/persist/.carplay_dio_wired_priority.lock /mnt/persist/.carplay_mdns_runtime.lock \
