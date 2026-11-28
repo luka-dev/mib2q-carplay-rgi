@@ -654,10 +654,6 @@ impl ReceiverControl for SiReceiverControl {
                 return Ok(Some(updated.key));
             }
         }
-        if let Some(peer) = self.peer.as_mut() {
-            peer.name = name.to_string();
-            return Ok(Some(peer.key.clone()));
-        }
         Ok(None)
     }
     fn start(&mut self, generation: u32) -> io::Result<()> {

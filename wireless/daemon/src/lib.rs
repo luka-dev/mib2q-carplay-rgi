@@ -908,6 +908,12 @@ fn apply_manual_connect_detail(
     policy_path: &std::path::Path,
     now_ms: u64,
 ) -> (RecoveryAction, bool) {
+    if lost_link.owns_receiver() {
+        eprintln!(
+            "[wireless-recovery] manual connect #{seq}: synthetic receiver already owns session; ignoring"
+        );
+        return (RecoveryAction::Nothing, false);
+    }
     if let Some(generation) = rfcomm {
         if let Some(reply) = recovery.manual_connect(generation, available) {
             eprintln!(
@@ -1277,7 +1283,13 @@ fn serve_stream_inner<
             }
         }
         let now_ms = time_ms();
+        let prev_tunnel_gen = tunnel.generation();
         tunnel.poll(tunnel_listener, now_ms, config, &mut auth_factory, receiver);
+        if tunnel.generation().is_some() || tunnel.generation() != prev_tunnel_gen {
+            if let Some((_, _, installed)) = cached_rfcomm_id.as_mut() {
+                *installed = false;
+            }
+        }
         while let Some((key, name)) = receiver.try_renamed_peer() {
             recovery::save_peer_name(&policy_path, &key, &name);
             lost_link.update_peer_name(&key, &name);
@@ -1352,9 +1364,13 @@ fn serve_stream_inner<
                     bt_reconnect.arm(now_ms);
                     let mut handled_bss_edge = false;
                     if let Some(pending_seq) = pending_manual_after_bss.take() {
-                        if wired_active {
+                        if wired_active
+                            || lost_link.owns_receiver()
+                            || media_active
+                            || tunnel.generation().is_some()
+                        {
                             eprintln!(
-                                "[wireless-recovery] deferred manual connect #{pending_seq}: superseded by active wired session; ignoring"
+                                "[wireless-recovery] deferred manual connect #{pending_seq}: superseded by active session; ignoring"
                             );
                         } else {
                             let (action, armed_probe) = apply_manual_connect_detail(
@@ -1481,6 +1497,20 @@ fn serve_stream_inner<
             }
             if synthetic {
                 if !valid_synthetic {
+                    if matches!(
+                        phase,
+                        receiver_control::ReceiverPhase::Ended
+                            | receiver_control::ReceiverPhase::Restarted
+                    ) && link.generation().is_none()
+                        && !lost_link.is_busy()
+                        && !lost_link.owns_receiver()
+                    {
+                        if handle_phase_without_rfcomm(phase, wired_active, &mut lost_link, now_ms) {
+                            bt_reconnect.arm(now_ms);
+                            #[cfg(any(test, target_os = "nto"))]
+                            connector.reset();
+                        }
+                    }
                     continue;
                 }
                 if matches!(
@@ -1789,9 +1819,13 @@ fn serve_stream_inner<
         while let Some(seq) = receiver.try_manual_connect() {
             #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
             hmi_gate.mark_ready("manual HMI tap");
-            if receiver.is_wired_active() {
+            if receiver.is_wired_active()
+                || lost_link.owns_receiver()
+                || media_active
+                || tunnel.generation().is_some()
+            {
                 eprintln!(
-                    "[wireless-recovery] manual connect #{seq}: superseded by active wired session; ignoring"
+                    "[wireless-recovery] manual connect #{seq}: superseded by active session; ignoring"
                 );
                 continue;
             }
