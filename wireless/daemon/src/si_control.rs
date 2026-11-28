@@ -890,6 +890,32 @@ impl ReceiverControl for SiReceiverControl {
             }
             return Ok(ReceiverPhase::Draining);
         }
+        if binding.awaiting_restart_start && binding.ready_at.elapsed() >= self.restart_idle_wait {
+            // Check expiry BEFORE `state.child != binding.child` so a child
+            // crash-looping faster than the 2s heartbeat (or transiently at
+            // child == 0 mid-respawn) cannot shadow the 12s CANCEL+REMOVE failsafe.
+            self.client.call(
+                CANCEL,
+                binding.epoch,
+                binding.link,
+                binding.session,
+                &binding.peer,
+            )?;
+            self.client.call(
+                REMOVE,
+                binding.epoch,
+                binding.link,
+                binding.session,
+                &binding.peer,
+            )?;
+            let current = self.binding.as_mut().unwrap();
+            if state.child != 0 {
+                current.child = state.child;
+            }
+            current.awaiting_restart_start = false;
+            current.draining = true;
+            return Ok(ReceiverPhase::Draining);
+        }
         if state.child != binding.child {
             if state.child == 0 {
                 return Ok(ReceiverPhase::Draining);
@@ -909,29 +935,6 @@ impl ReceiverControl for SiReceiverControl {
         if binding.awaiting_restart_start {
             // The replacement DIO has not received OP_START yet, so OP_HEALTH
             // would reject with status 2 (NotStarted) and wedge poll() forever.
-            // Give the same peer a brief window to re-admit in place; otherwise
-            // CANCEL + REMOVE so SI stops respawning and frees the slot for
-            // wired USB or another peer.
-            if binding.ready_at.elapsed() >= self.restart_idle_wait {
-                self.client.call(
-                    CANCEL,
-                    binding.epoch,
-                    binding.link,
-                    binding.session,
-                    &binding.peer,
-                )?;
-                self.client.call(
-                    REMOVE,
-                    binding.epoch,
-                    binding.link,
-                    binding.session,
-                    &binding.peer,
-                )?;
-                let current = self.binding.as_mut().unwrap();
-                current.awaiting_restart_start = false;
-                current.draining = true;
-                return Ok(ReceiverPhase::Draining);
-            }
             return Ok(ReceiverPhase::Unknown);
         }
         let is_bad_request = |error: &io::Error| {
