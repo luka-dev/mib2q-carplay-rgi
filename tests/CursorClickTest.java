@@ -1,3 +1,4 @@
+import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.input.CursorPad;
 import de.audi.app.terminalmode.ITerminalModeConfiguration;
@@ -7,10 +8,13 @@ import de.audi.atip.hmi.HMIService;
 import de.audi.atip.hmi.event.EventDispatcher;
 import de.audi.atip.hmi.event.RunnableEvent;
 import de.audi.atip.hmi.modelaccess.VirtualButtonModelGUI;
+import de.audi.atip.hmi.view.IPartialPopupController;
+import de.audi.atip.hmi.view.IPartialPopupManager;
 import de.audi.atip.model.ICoreTerminalModeModelBank;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -221,9 +225,133 @@ public class CursorClickTest {
             Class.forName("com.luka.carplay.input.CarPlayCursorRing");
             throw new AssertionError("Java EAL cursor ring fallback is still shipped");
         } catch (ClassNotFoundException expected) { }
+
+        /* Partial-popup classification (regression tests for VolumePopup=52 in SLOT_DEFAULT_POPUPS,
+         * interactive UserHints 96/97/103/105/400118 in SLOT_USER_HINTS, and slots 12/13):
+         * Also verify getCurrentVisiblePopup is NEVER called for slots where hasVisiblePopupInSlot is false! */
+        Method mHasBlocking = CursorPad.class.getDeclaredMethod("hasBlockingPartialPopup", IPartialPopupManager.class);
+        mHasBlocking.setAccessible(true);
+        final int[] activeSlot = new int[]{-1};
+        final int[] activePopupId = new int[]{-1};
+        final boolean[] returnNullPopup = new boolean[]{false};
+        IPartialPopupManager popups = mock(IPartialPopupManager.class, (p, m, a) -> {
+            if (m.getName().equals("hasVisiblePopupInSlot")) {
+                int s = ((Integer) a[0]).intValue();
+                return Boolean.valueOf(s == activeSlot[0]);
+            }
+            if (m.getName().equals("getCurrentVisiblePopup")) {
+                int s = ((Integer) a[0]).intValue();
+                if (s != activeSlot[0]) {
+                    throw new AssertionError("getCurrentVisiblePopup called without hasVisiblePopupInSlot guard on slot " + s);
+                }
+                if (returnNullPopup[0]) return null;
+                final int id = activePopupId[0];
+                return mock(IPartialPopupController.class, (pp, pm, pa) ->
+                    pm.getName().equals("getID") ? Integer.valueOf(id) : Integer.valueOf(0));
+            }
+            return null;
+        });
+        /* Empty -> not blocked */
+        if (((Boolean) mHasBlocking.invoke(null, popups)).booleanValue())
+            throw new AssertionError("empty popup manager blocked cursor");
+        /* SLOT_DEFAULT_POPUPS (0): 52 (VolumePopup), 61 (TrafficAnnouncement), 64 (Diagnosis) allowed */
+        activeSlot[0] = IPartialPopupManager.SLOT_DEFAULT_POPUPS;
+        int[] allowedDefault = { 52, 61, 64 };
+        for (int i = 0; i < allowedDefault.length; i++) {
+            activePopupId[0] = allowedDefault[i];
+            if (((Boolean) mHasBlocking.invoke(null, popups)).booleanValue())
+                throw new AssertionError("non-interactive default popup " + allowedDefault[i] + " blocked cursor");
+        }
+        /* SLOT_DEFAULT_POPUPS (0): interactive/modal popups or null controller MUST block */
+        int[] blockedDefault = { 67, 184, 600298, 3200007 };
+        for (int i = 0; i < blockedDefault.length; i++) {
+            activePopupId[0] = blockedDefault[i];
+            if (!((Boolean) mHasBlocking.invoke(null, popups)).booleanValue())
+                throw new AssertionError("interactive default popup " + blockedDefault[i] + " failed to block cursor");
+        }
+        returnNullPopup[0] = true;
+        if (!((Boolean) mHasBlocking.invoke(null, popups)).booleanValue())
+            throw new AssertionError("null default popup controller failed to block cursor");
+        returnNullPopup[0] = false;
+        /* SLOT_USER_HINTS (10): 75/76/78/80/81/98 allowed; 96/97/103/105/400118/null MUST block */
+        activeSlot[0] = IPartialPopupManager.SLOT_USER_HINTS;
+        int[] allowedHints = { 75, 76, 78, 80, 81, 98 };
+        for (int i = 0; i < allowedHints.length; i++) {
+            activePopupId[0] = allowedHints[i];
+            if (((Boolean) mHasBlocking.invoke(null, popups)).booleanValue())
+                throw new AssertionError("non-interactive UserHint " + allowedHints[i] + " blocked cursor");
+        }
+        int[] blockedHints = { 96, 97, 103, 105, 400118 };
+        for (int i = 0; i < blockedHints.length; i++) {
+            activePopupId[0] = blockedHints[i];
+            if (!((Boolean) mHasBlocking.invoke(null, popups)).booleanValue())
+                throw new AssertionError("interactive UserHint " + blockedHints[i] + " failed to block cursor");
+        }
+        returnNullPopup[0] = true;
+        if (!((Boolean) mHasBlocking.invoke(null, popups)).booleanValue())
+            throw new AssertionError("null UserHint controller failed to block cursor");
+        returnNullPopup[0] = false;
+        /* Modal slots: POPINS, PARKING, GREY_OUT_DUMMY_SLOT_G24, CONVERSION_MATRIX MUST block; OSD allowed */
+        int[] blockedSlots = {
+            IPartialPopupManager.SLOT_POPINS_LEFT,
+            IPartialPopupManager.SLOT_POPINS_RIGHT,
+            IPartialPopupManager.SLOT_PARKING_POPUPS,
+            IPartialPopupManager.SLOT_PARKING_POPUPS_2,
+            IPartialPopupManager.SLOT_PARKING_POPUPS_3,
+            IPartialPopupManager.SLOT_GREY_OUT_DUMMY_SLOT_G24,
+            IPartialPopupManager.SLOT_CONVERSION_MATRIX
+        };
+        for (int i = 0; i < blockedSlots.length; i++) {
+            activeSlot[0] = blockedSlots[i];
+            if (!((Boolean) mHasBlocking.invoke(null, popups)).booleanValue())
+                throw new AssertionError("modal slot " + blockedSlots[i] + " failed to block cursor");
+        }
+        activeSlot[0] = IPartialPopupManager.SLOT_OSD;
+        if (((Boolean) mHasBlocking.invoke(null, popups)).booleanValue())
+            throw new AssertionError("SLOT_OSD unexpectedly blocked cursor");
+
+        /* Stale knobPressConsumed (e.g. lost release across focus change) must NOT eat the
+         * release of a subsequent stock knob press while the cursor is hidden. */
+        Field fKnobConsumed = CursorPad.class.getDeclaredField("knobPressConsumed");
+        fKnobConsumed.setAccessible(true);
+        fVis.setBoolean(pad, false);
+        fKnobConsumed.setBoolean(pad, true);
+        if (CursorPad.knobKey(dsi, true))
+            throw new AssertionError("stock knob press consumed when cursor hidden");
+        if (fKnobConsumed.getBoolean(pad))
+            throw new AssertionError("stale knobPressConsumed was not cleared on new press");
+        if (CursorPad.knobKey(dsi, false))
+            throw new AssertionError("stale knobPressConsumed ate stock knob release");
+
+        /* NativeCursorTransport: EVT_CURSOR_READY (0 or 1) resets lastSentVisible so a
+         * DisplayManager rebuild or bus reconnect never skips the next show(); renew()
+         * returns false and clears lastSentVisible when transport drops. */
+        Field fLastSent = nc.getClass().getDeclaredField("lastSentVisible");
+        fLastSent.setAccessible(true);
+        Method mOnFrame = nc.getClass().getDeclaredMethod("onFrame", int.class, int.class, byte[].class, int.class);
+        mOnFrame.setAccessible(true);
+        Method mRenew = nc.getClass().getDeclaredMethod("renew", long.class);
+        mRenew.setAccessible(true);
+        fLastSent.setBoolean(nc, true);
+        mOnFrame.invoke(nc, Integer.valueOf(CarplayBus.EVT_CURSOR_READY),
+            Integer.valueOf(CarplayBus.FLAG_BINARY), new byte[]{1}, Integer.valueOf(1));
+        if (fLastSent.getBoolean(nc))
+            throw new AssertionError("EVT_CURSOR_READY=1 did not reset lastSentVisible");
+        fLastSent.setBoolean(nc, true);
+        mOnFrame.invoke(nc, Integer.valueOf(CarplayBus.EVT_CURSOR_READY),
+            Integer.valueOf(CarplayBus.FLAG_BINARY), new byte[]{0}, Integer.valueOf(1));
+        if (fLastSent.getBoolean(nc))
+            throw new AssertionError("EVT_CURSOR_READY=0 did not reset lastSentVisible");
+        fLastSent.setBoolean(nc, true);
+        if (((Boolean) mRenew.invoke(nc, Long.valueOf(5000L))).booleanValue())
+            throw new AssertionError("renew succeeded while transport unavailable");
+        if (fLastSent.getBoolean(nc))
+            throw new AssertionError("failed renew did not clear lastSentVisible");
+
         fCur.set(null, null);
 
         System.out.println("CursorClickTest PASS (DSI press, scheduled release, rapid retap, knobKey gate, instant stockInput hide, "
-            + "no DPAD fallback in Cursor mode, D-pad mode stock path, wake-defer/knob-priority guard, no EAL ring)");
+            + "no DPAD fallback in Cursor mode, D-pad mode stock path, wake-defer/knob-priority guard, "
+            + "popup allow/block matrix, stale knobPressConsumed clear, NativeCursorTransport ready/renew, no EAL ring)");
     }
 }

@@ -10,6 +10,7 @@ import de.audi.atip.hmi.HMIService;
 import de.audi.atip.hmi.event.RunnableEvent;
 import de.audi.atip.hmi.event.TouchEvent;
 import de.audi.atip.hmi.modelaccess.VirtualButtonModelGUI;
+import de.audi.atip.hmi.view.IPartialPopupController;
 import de.audi.atip.hmi.view.IPartialPopupManager;
 import de.audi.atip.hmi.view.IScreenManager;
 import de.audi.atip.hmi.view.Screen;
@@ -162,6 +163,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             old.visible = false;
             old.wakePending = false;
             old.wakeTime = 0L;
+            old.knobPressConsumed = false;
             try { old.hideVisual(); }
             catch (RuntimeException ignored) { } catch (LinkageError ignored) { }
             PadTrace.close();
@@ -207,10 +209,13 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         if (pad == null || pad.destination != d || pad.failed) return false;
         try {
             if (pressed) {
+                /* A fresh physical press invalidates any stale consumed-press flag left behind
+                 * if a prior release was lost across a focus/screen transition. */
+                pad.knobPressConsumed = false;
                 if (!pad.cursorUsable()) { pad.release(); return false; }
                 Screen screen = pad.foreground();
                 if (screen == null) {
-                    pad.gestures.cancel(); pad.finishClick(); pad.visible = false; pad.wakePending = false; pad.wakeTime = 0L; pad.hideVisual();
+                    pad.release();
                     return false;
                 }
                 /* Swallow accidental knob push during 2-finger swipe/pinch (and its matching release). */
@@ -231,14 +236,9 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 if (pad.wakeTime > 0L && now >= pad.wakeTime && (now - pad.wakeTime) < WAKE_CLICK_GUARD_MS) {
                     /* Cursor only just woke from a finger brush while reaching to press the knob:
                      * drop the accidental wake and let stock CarPlay focus handle the click. */
-                    pad.visible = false;
-                    pad.wakePending = false;
-                    pad.wakeTime = 0L;
                     pad.captured = false;
                     pad.stockInputGuardUntil = now + STOCK_INPUT_WAKE_GUARD_MS;
-                    pad.finishClick();
-                    pad.gestures.cancel();
-                    pad.hideVisual();
+                    pad.release();
                     PadTrace.knob(now, true, false, pad.gestures.x(), pad.gestures.y(), 0, 0);
                     return false;
                 }
@@ -248,9 +248,16 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 }
                 pad.knobPressConsumed = true;
                 pad.lastInput = now;
-                pad.visible = pad.draw(1.0F);
-                PadTrace.knob(now, true, true, pad.gestures.x(), pad.gestures.y(), 0, 0);
-                pad.schedule();
+                if (pad.draw(1.0F, now)) {
+                    pad.visible = true;
+                    PadTrace.knob(now, true, true, pad.gestures.x(), pad.gestures.y(), 0, 0);
+                    pad.schedule();
+                } else {
+                    /* Overlay vanished right as knob was pressed: release the touch just sent
+                     * while keeping knobPressConsumed=true so the matching release stays swallowed. */
+                    pad.release();
+                    PadTrace.knob(now, true, true, pad.gestures.x(), pad.gestures.y(), 0, 0);
+                }
                 return true;
             } else {
                 if (pad.gestures.knobHeld()) {
@@ -259,10 +266,13 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     pad.gestures.knobUp(now);
                     pad.lastInput = now;
                     Screen screen = pad.foreground();
-                    if (screen != null && pad.visible) pad.visible = pad.draw(1.0F);
-                    else { pad.visible = false; pad.wakeTime = 0L; pad.hideVisual(); }
+                    if (screen != null && pad.visible) {
+                        if (!pad.draw(1.0F, now)) pad.release();
+                    } else {
+                        pad.release();
+                    }
                     PadTrace.knob(now, false, true, pad.gestures.x(), pad.gestures.y(), 0, 0);
-                    pad.schedule();
+                    if (pad.visible || pad.gestures.touching() || pad.gestures.knobHeld()) pad.schedule();
                     return true;
                 }
                 if (pad.knobPressConsumed) {
@@ -286,6 +296,43 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         }
     }
 
+    /**
+     * Non-interactive partial popups verified across US MU1316 / EU MU1329 / CN MU1003:
+     *  - SLOT_DEFAULT_POPUPS (0): 52 (VolumePopup), 61 (TrafficAnnouncement), 64 (Diagnosis)
+     *    have greyOutBackground=false and never consume touchpad or DDS_SELECT.
+     *  - SLOT_USER_HINTS (10): 75/76/78/80/81/98 (HINT_IA_* toasts) propagate input,
+     *    whereas 96/97/103/105/400118 consume DDS_SELECT and TouchPad so they must block.
+     * Always guard getCurrentVisiblePopup(slot) with hasVisiblePopupInSlot(slot) because stock
+     * AbstractPartialPopupManager.getCurrentVisiblePopup does not null-check its slot array.
+     * Fail-closed: any unknown or null popup controller blocks the cursor.
+     */
+    private static boolean isNonInteractiveDefaultPopup(int id) {
+        return id == 52 || id == 61 || id == 64;
+    }
+
+    private static boolean isNonInteractiveUserHint(int id) {
+        return id == 75 || id == 76 || id == 78 || id == 80 || id == 81 || id == 98;
+    }
+
+    static boolean hasBlockingPartialPopup(IPartialPopupManager popups) {
+        if (popups == null) return false;
+        if (popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_DEFAULT_POPUPS)) {
+            IPartialPopupController p = popups.getCurrentVisiblePopup(IPartialPopupManager.SLOT_DEFAULT_POPUPS);
+            if (p == null || !isNonInteractiveDefaultPopup(p.getID())) return true;
+        }
+        if (popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_USER_HINTS)) {
+            IPartialPopupController p = popups.getCurrentVisiblePopup(IPartialPopupManager.SLOT_USER_HINTS);
+            if (p == null || !isNonInteractiveUserHint(p.getID())) return true;
+        }
+        return popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_POPINS_LEFT)
+            || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_POPINS_RIGHT)
+            || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS)
+            || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS_2)
+            || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS_3)
+            || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_GREY_OUT_DUMMY_SLOT_G24)
+            || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_CONVERSION_MATRIX);
+    }
+
     private Screen foreground() {
         if (!CarPlayApp.isActive()) return null;
         Screen screen = hmi.getRootWindow(0).getCurrentScreen();
@@ -296,14 +343,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         if (screens.getCurrentConnectedScreen() != screen || screens.isScreenChangePending()
                 || hmi.getPopupManager(0).isPopupVisible()) return null;
         IPartialPopupManager popups = hmi.getHMITerminal(0).getPartialPopupManager();
-        /* Non-interactive OSD/toast slots (SLOT_OSD: volume/climate, SLOT_USER_HINTS) do not
-         * take focus in stock MMI and composite cleanly above displayable 97 with SRC_OVER. */
-        if (popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_DEFAULT_POPUPS)
-                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_POPINS_LEFT)
-                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_POPINS_RIGHT)
-                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS)
-                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS_2)
-                || popups.hasVisiblePopupInSlot(IPartialPopupManager.SLOT_PARKING_POPUPS_3)) return null;
+        if (hasBlockingPartialPopup(popups)) return null;
         return screen;
     }
 
@@ -365,12 +405,12 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     }
 
     /** Shows the native cursor.  False = it is not on screen, so the caller must not steer it. */
-    private boolean draw(float opacity) {
+    private boolean draw(float opacity, long now) {
         if (!cursorUsable()) return false;
         moving = CarPlayApp.cursorVehicleMoving();
         boolean pressed = gestures.knobHeld() || gestures.isTwoFingers();
         return nativeCursor.show(ox + gestures.x(), oy + gestures.y(), moving, pressed,
-            opacity);
+            opacity, now);
     }
 
     public void run() {
@@ -389,17 +429,25 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 boolean moved = gestures.tick(now);
                 long idle = (gestures.touching() || gestures.knobHeld() || gestures.isCoasting()) ? 0L : elapsed;
                 if (screen == null || idle >= IDLE_HIDE_MS || !cursorUsable()) {
-                    finishClick(); gestures.cancel();
-                    visible = false; wakePending = false; wakeTime = 0L; hideVisual();
+                    release();
                 } else {
                     pinch.renew();
-                    if (visible && (moved || idle > IDLE_FADE_START_MS || moving != CarPlayApp.cursorVehicleMoving())) {
-                        float alpha = idle > IDLE_FADE_START_MS
-                            ? Math.min(1.0F, (IDLE_HIDE_MS - idle) / (float)(IDLE_HIDE_MS - IDLE_FADE_START_MS))
-                            : 1.0F;
-                        draw(alpha);
+                    boolean ok = true;
+                    if (visible) {
+                        if (moved || idle > IDLE_FADE_START_MS || moving != CarPlayApp.cursorVehicleMoving()) {
+                            float alpha = idle > IDLE_FADE_START_MS
+                                ? Math.min(1.0F, (IDLE_HIDE_MS - idle) / (float)(IDLE_HIDE_MS - IDLE_FADE_START_MS))
+                                : 1.0F;
+                            ok = draw(alpha, now);
+                        } else {
+                            ok = nativeCursor.renew(now);
+                        }
                     }
-                    schedule();
+                    if (!ok) {
+                        release();
+                    } else if (visible || gestures.touching() || gestures.knobHeld() || gestures.isCoasting()) {
+                        schedule();
+                    }
                 }
             } catch (RuntimeException e) { fail(e); }
             catch (LinkageError e) { fail(e); }
@@ -449,7 +497,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     event.getX(), event.getY(), event.getDistance(), event.getAngle(),
                     event.isPalm(), event.isConsumed(), screen != null,
                     pad.gestures.x(), pad.gestures.y(), 0, 0, false);
-                pad.gestures.cancel(); pad.finishClick(); pad.visible = false; pad.hideVisual();
+                pad.release();
                 return owned;
             }
             if (hardwareTap) {
@@ -460,8 +508,12 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 boolean woke = pad.visible && !event.isPalm() && pad.gestures.hardwareTap(now);
                 if (woke) {
                     pad.lastInput = now;
-                    pad.visible = pad.draw(1.0F);
-                    pad.schedule();
+                    if (pad.draw(1.0F, now)) {
+                        pad.visible = true;
+                        pad.schedule();
+                    } else {
+                        pad.release();
+                    }
                 }
                 PadTrace.hardwareTap(now, id, event.getX(), event.getY(), event.isPalm(), woke,
                     pad.gestures.x(), pad.gestures.y());
@@ -487,7 +539,10 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                         false, false, true, pad.gestures.x(), pad.gestures.y(), 0, 0, false);
                     return true;
                 }
-                if (!owned && event.getFingerCount() == 1 && !pad.draw(1.0F)) return true;
+                if (!owned && event.getFingerCount() == 1 && !pad.draw(1.0F, pad.fw.getMonotonicTime())) {
+                    pad.release();
+                    return true;
+                }
                 pad.wakePending = false;
                 pad.captured = true;
             } else if (!pad.captured) return true;
@@ -531,22 +586,22 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 event.getDistance(), event.getAngle(), event.isPalm(), pad.lastInput);
             if (phase == 2) released = true;
             if (phase == 2) {
-                if (pad.visible) pad.visible = pad.draw(1.0F);
+                if (pad.visible && !pad.draw(1.0F, now)) pad.release();
             } else if (pad.gestures.touching()) {
                 pad.visible = true;
                 if (!wasVisible && pad.wakeTime == 0L) pad.wakeTime = now;
-                if (!pad.draw(1.0F)) {
+                if (!pad.draw(1.0F, now)) {
                     /* The overlay went away mid-gesture: never steer an invisible cursor. */
                     pad.release();
                 }
             } else if (pad.visible) {
                 /* e.g. trailing finger after 2F cancel: release pressed visual immediately. */
-                pad.visible = pad.draw(1.0F);
+                if (!pad.draw(1.0F, now)) pad.release();
             }
             PadTrace.pad(pad.lastInput, phase, id, event.getFingerCount(),
                 event.getX(), event.getY(), event.getDistance(), event.getAngle(),
                 event.isPalm(), false, true, pad.gestures.x(), pad.gestures.y(), 0, 0, pad.visible);
-            pad.schedule();
+            if (pad.visible || pad.gestures.touching() || pad.gestures.knobHeld()) pad.schedule();
             return true;
         } catch (RuntimeException e) {
             pad.fail(e);

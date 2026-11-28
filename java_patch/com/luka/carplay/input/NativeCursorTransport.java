@@ -10,6 +10,8 @@ final class NativeCursorTransport implements CarplayBus.Listener {
     static final int FLAG_VISIBLE = 0x01;
     static final int FLAG_PRESSED = 0x02;
     static final int FLAG_MOVING  = 0x04;
+    /** Keepalive period while visible (must stay well under CURSOR_WATCHDOG_MS = 4000 ms). */
+    private static final long KEEPALIVE_MS = 2000L;
 
     private static final NativeCursorTransport INSTANCE = new NativeCursorTransport();
     private static boolean installed;
@@ -20,6 +22,7 @@ final class NativeCursorTransport implements CarplayBus.Listener {
 
     private boolean lastSentVisible;
     private int lastFlags, lastX, lastY, lastAlpha;
+    private long lastSendMs;
 
     static synchronized NativeCursorTransport get() {
         if (!installed) {
@@ -33,7 +36,13 @@ final class NativeCursorTransport implements CarplayBus.Listener {
     public void onFrame(int type, int flags, byte[] p, int len) {
         if (p == null || (flags & CarplayBus.FLAG_BINARY) == 0) return;
         if (type == CarplayBus.EVT_CURSOR_READY && len >= 1) {
-            ready = (p[0] != 0);
+            synchronized (this) {
+                ready = (p[0] != 0);
+                /* Any ready transition (disown, rebuild, or sticky replay after bus
+                 * reconnect) leaves the native window hidden; never dedup the next show(). */
+                lastSentVisible = false;
+                lastSendMs = 0L;
+            }
         }
     }
 
@@ -41,8 +50,11 @@ final class NativeCursorTransport implements CarplayBus.Listener {
         return ready && CarplayBus.getInstance().isConnected();
     }
 
-    boolean show(int x, int y, boolean moving, boolean pressed, float opacity) {
-        if (!available()) return false;
+    synchronized boolean show(int x, int y, boolean moving, boolean pressed, float opacity, long now) {
+        if (!available()) {
+            lastSentVisible = false;
+            return false;
+        }
         int flags = FLAG_VISIBLE;
         if (pressed) flags |= FLAG_PRESSED;
         if (moving)  flags |= FLAG_MOVING;
@@ -66,12 +78,30 @@ final class NativeCursorTransport implements CarplayBus.Listener {
         }
         lastSentVisible = true;
         lastFlags = flags; lastX = x; lastY = y; lastAlpha = alpha;
+        lastSendMs = now;
         return true;
     }
 
-    void hide() {
+    /** Refreshes the native 4 s watchdog while cursor stays stationary (e.g. long knob hold). */
+    synchronized boolean renew(long now) {
+        if (!lastSentVisible) return true;
+        if (!available()) {
+            lastSentVisible = false;
+            return false;
+        }
+        if (now >= lastSendMs && (now - lastSendMs) < KEEPALIVE_MS) return true;
+        if (!CarplayBus.getInstance().sendBinary(CarplayBus.CMD_CURSOR_STATE, stateBuf)) {
+            lastSentVisible = false;
+            return false;
+        }
+        lastSendMs = now;
+        return true;
+    }
+
+    synchronized void hide() {
         if (!lastSentVisible) return;
         lastSentVisible = false;
+        lastSendMs = 0L;
         if (CarplayBus.getInstance().isConnected()) {
             CarplayBus.getInstance().sendBinary(CarplayBus.CMD_CURSOR_STATE, HIDE_BUF);
         }
