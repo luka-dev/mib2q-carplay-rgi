@@ -579,11 +579,169 @@ impl ReceiverWorker {
             let mut semantic_ready=false;
             let mut semantic_polled=std::time::Instant::now();
             let mut semantic_retry=std::time::Instant::now();
-            loop {
+            let mut next_command: Option<Command> = None;
+            'worker: loop {
+                /* Drain queued commands BEFORE semantic_rx/metadata_rx so a
+                 * freshly queued Command::Peer + Command::Identification is
+                 * installed before its paired semantic/metadata frames are read. */
+                let mut did_work = false;
+                loop {
+                    let command = if let Some(cmd) = next_command.take() {
+                        cmd
+                    } else {
+                        match requests.try_recv() {
+                            Ok(cmd) => cmd,
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Disconnected) => break 'worker,
+                        }
+                    };
+                    did_work = true;
+                    match command {
+                        Command::Identification(generation, frame) => {
+                            /* Never let a passenger BT RFCOMM Identification clobber a
+                             * live Wi-Fi iAPChannel tunnel's semantic session. */
+                            let keep_tunnel = !is_tunnel_generation(generation)
+                                && identification
+                                    .as_ref()
+                                    .is_some_and(|(g, _)| is_tunnel_generation(*g));
+                            if !keep_tunnel {
+                                identification = Some((generation, frame));
+                                semantic_ready = false;
+                                semantic_retry = std::time::Instant::now();
+                            }
+                        }
+                        Command::Peer(peer) => {
+                            if peer.is_none() {
+                                while metadata_rx.try_recv().is_ok() {}
+                            }
+                            if let Err(error) = lease.control.set_peer(peer) {
+                                eprintln!("[receiver-control] peer identity rejected: {error}");
+                            }
+                        }
+                        Command::PeerName(name) => match lease.control.update_peer_name(&name) {
+                            Ok(Some(key)) => {
+                                let _ = renamed_tx.send((key, name));
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                eprintln!("[receiver-control] peer rename rejected: {error}");
+                            }
+                        },
+                        Command::Start(generation) => {
+                            let prev_media_active = worker_media_active.load(Ordering::Acquire);
+                            let keep_tunnel = identification
+                                .as_ref()
+                                .is_some_and(|(g, _)| is_tunnel_generation(*g));
+                            let result = lease.start(generation).and_then(|()| {
+                                let identity = lease.control.pairing_identity(generation);
+                                if identity.is_err() {
+                                    lease.reset();
+                                }
+                                identity
+                            });
+                            if result.is_ok() || !keep_tunnel {
+                                if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
+                                    break 'worker;
+                                }
+                                while semantic_rx.try_recv().is_ok() {}
+                                semantic_ready = false;
+                                semantic_retry = std::time::Instant::now();
+                                while metadata_rx.try_recv().is_ok() {}
+                            }
+                            if result.is_ok() {
+                                current = Some(generation);
+                                previous = None;
+                            }
+                            let is_active =
+                                result.is_ok() || lease.active.is_some() || prev_media_active;
+                            worker_media_active.store(is_active, Ordering::Release);
+                            worker_wired_active
+                                .store(lease.control.wired_active(), Ordering::Release);
+                            let _ = results.send((generation, result));
+                        }
+                        Command::Reset => {
+                            /* BT RFCOMM loss after disableBluetooth must NOT tear down a live
+                             * Wi-Fi iAPChannel semantic session on TUNNEL_GEN_BASE. */
+                            let keep_tunnel = identification
+                                .as_ref()
+                                .is_some_and(|(g, _)| is_tunnel_generation(*g));
+                            if !keep_tunnel {
+                                if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
+                                    break 'worker;
+                                }
+                                while semantic_rx.try_recv().is_ok() {}
+                                semantic_ready = false;
+                                identification = None;
+                                while metadata_rx.try_recv().is_ok() {}
+                            }
+                            let had_active = lease.active.is_some()
+                                || worker_media_active.load(Ordering::Acquire);
+                            current = None;
+                            previous = None;
+                            lease.reset();
+                            if lease.active.is_some() {
+                                worker_media_active.store(true, Ordering::Release);
+                            } else if let Ok(phase) = lease.control.poll() {
+                                let effective_phase =
+                                    if phase == ReceiverPhase::Unknown && had_active {
+                                        ReceiverPhase::Ended
+                                    } else {
+                                        phase
+                                    };
+                                let is_active = matches!(
+                                    effective_phase,
+                                    ReceiverPhase::Waiting
+                                        | ReceiverPhase::Connecting
+                                        | ReceiverPhase::Streaming
+                                        | ReceiverPhase::Draining
+                                );
+                                worker_media_active.store(is_active, Ordering::Release);
+                                if matches!(
+                                    effective_phase,
+                                    ReceiverPhase::Ended | ReceiverPhase::Restarted
+                                ) {
+                                    lease.active = None;
+                                    semantic_ready = false;
+                                    if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
+                                        break 'worker;
+                                    }
+                                    let _ = phase_tx.send((0, effective_phase));
+                                    previous = Some(effective_phase);
+                                }
+                            }
+                            worker_wired_active
+                                .store(lease.control.wired_active(), Ordering::Release);
+                        }
+                        Command::ClearRfcommIdentification => {
+                            let keep_tunnel = identification
+                                .as_ref()
+                                .is_some_and(|(g, _)| is_tunnel_generation(*g));
+                            if !keep_tunnel {
+                                if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
+                                    break 'worker;
+                                }
+                                while semantic_rx.try_recv().is_ok() {}
+                                semantic_ready = false;
+                                identification = None;
+                                while metadata_rx.try_recv().is_ok() {}
+                            }
+                        }
+                        Command::TunnelClosed(gen_id) => {
+                            if identification.as_ref().is_some_and(|(g, _)| *g == gen_id) {
+                                if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
+                                    break 'worker;
+                                }
+                                while semantic_rx.try_recv().is_ok() {}
+                                semantic_ready = false;
+                                identification = None;
+                                while metadata_rx.try_recv().is_ok() {}
+                            }
+                        }
+                    }
+                }
                 /* Authenticated bootstrap and native media have independent
                  * lifetimes. SI can retain IP media across an RFCOMM reset;
                  * the control implementation revalidates that admission. */
-                let mut did_work = false;
                 if let Some((generation,frame))=&identification {
                     let generation=*generation;
                     if !semantic_ready && std::time::Instant::now()>=semantic_retry {
@@ -642,10 +800,17 @@ impl ReceiverWorker {
                                     | ReceiverPhase::Draining
                             );
                             worker_media_active.store(is_active, Ordering::Release);
-                            if matches!(phase, ReceiverPhase::Ended | ReceiverPhase::Restarted) {
+                            if matches!(
+                                phase,
+                                ReceiverPhase::Ended
+                                    | ReceiverPhase::Restarted
+                                    | ReceiverPhase::Blocked
+                            ) {
                                 lease.active = None;
-                                semantic_ready=false;
-                                if worker_epoch.fetch_add(1,Ordering::AcqRel)==u32::MAX {break;}
+                                semantic_ready = false;
+                                if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
+                                    break 'worker;
+                                }
                             }
                             if current.is_some()
                                 || matches!(phase, ReceiverPhase::Ended | ReceiverPhase::Restarted)
@@ -670,140 +835,14 @@ impl ReceiverWorker {
                     }
                     polled = std::time::Instant::now();
                 }
-                let command = if did_work {
-                    match requests.try_recv() {
-                        Ok(command) => command,
-                        Err(TryRecvError::Disconnected) => break,
-                        Err(TryRecvError::Empty) => continue,
-                    }
-                } else {
+                if !did_work {
                     match requests.recv_timeout(
                         Duration::from_millis(10)
                             .min(HEARTBEAT_INTERVAL.saturating_sub(polled.elapsed())),
                     ) {
-                        Ok(command) => command,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    }
-                };
-                match command {
-                    Command::Identification(generation,frame)=> {
-                        identification=Some((generation,frame));semantic_ready=false;
-                        semantic_retry=std::time::Instant::now();
-                    }
-                    Command::Peer(peer) => {
-                        if peer.is_none() {
-                            while metadata_rx.try_recv().is_ok() {}
-                        }
-                        if let Err(error) = lease.control.set_peer(peer) {
-                            eprintln!("[receiver-control] peer identity rejected: {error}");
-                        }
-                    }
-                    Command::PeerName(name) => match lease.control.update_peer_name(&name) {
-                        Ok(Some(key)) => {
-                            let _ = renamed_tx.send((key, name));
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            eprintln!("[receiver-control] peer rename rejected: {error}");
-                        }
-                    },
-                    Command::Start(generation) => {
-                        if worker_epoch.fetch_add(1,Ordering::AcqRel)==u32::MAX {break;}
-                        while semantic_rx.try_recv().is_ok(){}semantic_ready=false;
-                        semantic_retry=std::time::Instant::now();
-                        while metadata_rx.try_recv().is_ok() {}
-                        current = Some(generation);
-                        previous = None;
-                        let result = lease.start(generation).and_then(|()| {
-                            let identity = lease.control.pairing_identity(generation);
-                            if identity.is_err() {
-                                lease.reset();
-                            }
-                            identity
-                        });
-                        let is_active = result.is_ok() || lease.active.is_some();
-                        let _ = results.send((generation, result));
-                        worker_media_active.store(is_active, Ordering::Release);
-                        worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
-                    }
-                    Command::Reset => {
-                        /* BT RFCOMM loss after disableBluetooth must NOT tear down a live
-                         * Wi-Fi iAPChannel semantic session on TUNNEL_GEN_BASE. */
-                        let keep_tunnel = identification
-                            .as_ref()
-                            .is_some_and(|(g, _)| is_tunnel_generation(*g));
-                        if !keep_tunnel {
-                            if worker_epoch.fetch_add(1,Ordering::AcqRel)==u32::MAX {break;}
-                            while semantic_rx.try_recv().is_ok(){}semantic_ready=false;identification=None;
-                            while metadata_rx.try_recv().is_ok() {}
-                        }
-                        let had_active = lease.active.is_some()
-                            || worker_media_active.load(Ordering::Acquire);
-                        current = None;
-                        previous = None;
-                        lease.reset();
-                        /* Synchronously query SI/receiver phase after reset: when SI retains
-                         * live Wi-Fi media across a BT RFCOMM drop (disableBluetooth),
-                         * lease.active becomes None while media is still Streaming! Route
-                         * any one-shot Ended/Restarted edge through the same publication
-                         * and epoch-invalidation path as heartbeat so no edge is swallowed.
-                         * If stop() already observed SI idle (app=-1, child=0) and cleared
-                         * its binding so poll() returns Unknown, synthesize Ended so the
-                         * daemon rearms BT reconnect and lost-link recovery immediately. */
-                        if lease.active.is_some() {
-                            worker_media_active.store(true, Ordering::Release);
-                        } else if let Ok(phase) = lease.control.poll() {
-                            let effective_phase = if phase == ReceiverPhase::Unknown && had_active {
-                                ReceiverPhase::Ended
-                            } else {
-                                phase
-                            };
-                            let is_active = matches!(
-                                effective_phase,
-                                ReceiverPhase::Waiting
-                                    | ReceiverPhase::Connecting
-                                    | ReceiverPhase::Streaming
-                                    | ReceiverPhase::Draining
-                            );
-                            worker_media_active.store(is_active, Ordering::Release);
-                            if matches!(
-                                effective_phase,
-                                ReceiverPhase::Ended | ReceiverPhase::Restarted
-                            ) {
-                                lease.active = None;
-                                semantic_ready = false;
-                                if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
-                                    break;
-                                }
-                                let _ = phase_tx.send((0, effective_phase));
-                                previous = Some(effective_phase);
-                            }
-                        }
-                        worker_wired_active.store(lease.control.wired_active(), Ordering::Release);
-                    }
-                    Command::ClearRfcommIdentification => {
-                        let keep_tunnel = identification
-                            .as_ref()
-                            .is_some_and(|(g, _)| is_tunnel_generation(*g));
-                        if !keep_tunnel {
-                            if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
-                                break;
-                            }
-                            while semantic_rx.try_recv().is_ok() {}
-                            semantic_ready = false;
-                            identification = None;
-                            while metadata_rx.try_recv().is_ok() {}
-                        }
-                    }
-                    Command::TunnelClosed(gen_id) => {
-                        if identification.as_ref().is_some_and(|(g, _)| *g == gen_id) {
-                            if worker_epoch.fetch_add(1,Ordering::AcqRel)==u32::MAX {break;}
-                            while semantic_rx.try_recv().is_ok(){}
-                            semantic_ready = false;
-                            identification = None;
-                            while metadata_rx.try_recv().is_ok() {}
-                        }
+                        Ok(command) => next_command = Some(command),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break 'worker,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
                 }
             }

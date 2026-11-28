@@ -188,6 +188,7 @@ impl<A: AuthProvider> ActiveTunnel<A> {
                         "[iap-tunnel] semantic file drop gen={:#x} id={file_id} len={file_len}: {err}",
                         self.generation
                     );
+                    self.transfers.cancel(file_id);
                     replies.retain(|r| r[0] != file_id);
                     replies.push([file_id, 2]);
                 }

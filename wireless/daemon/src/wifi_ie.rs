@@ -527,6 +527,17 @@ pub fn install_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String>
 /// monitor defers tuning and cold-boot reconnect until `BSS status = started`.
 #[cfg(target_os = "nto")]
 pub fn install_on_qnx_with_bss(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<bool, String> {
+    install_on_qnx_with_bss_and_internet(bt_mac, device_id).map(|(started, _)| started)
+}
+
+/// Same as `install_on_qnx_with_bss`, also returning the exact `InternetAccess`
+/// flag that was installed so the monitor starts with the same applied state
+/// without a TOCTOU gap if `/tmp/carplay_settings` changes mid-install.
+#[cfg(target_os = "nto")]
+pub fn install_on_qnx_with_bss_and_internet(
+    bt_mac: [u8; 6],
+    device_id: [u8; 6],
+) -> Result<(bool, bool), String> {
     let cfg = WifiIeConfig::from_env()?;
     let internet = read_wifi_internet_setting(std::path::Path::new(SETTINGS_PATH));
     let ie_off = device_ie_with_internet(bt_mac, device_id, false);
@@ -546,18 +557,18 @@ pub fn install_on_qnx_with_bss(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<bo
                         eprintln!(
                             "[wifi-ie] uap0 BSS not started yet; deferring WMM/TX power and cold-boot connect until BSS starts"
                         );
-                        return Ok(false);
+                        return Ok((false, internet));
                     }
                     BssStatus::TransientError(error) => {
                         eprintln!(
                             "[wifi-ie] uap0 BSS status transient error ({error}); deferring WMM/TX power until monitor confirms BSS started"
                         );
-                        return Ok(false);
+                        return Ok((false, internet));
                     }
                     BssStatus::Started | BssStatus::Unsupported => {
                         tune_wmm_on_qnx(&cfg.binary)?;
                         tune_tx_power_on_qnx(&cfg.binary)?;
-                        return Ok(true);
+                        return Ok((true, internet));
                     }
                 }
             }
@@ -712,6 +723,18 @@ pub fn monitor_on_qnx_with_bss(
     active: &std::sync::atomic::AtomicBool,
     bss_ready: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(), String> {
+    let applied = read_wifi_internet_setting(std::path::Path::new(SETTINGS_PATH));
+    monitor_on_qnx_with_bss_and_internet(bt_mac, device_id, active, bss_ready, applied)
+}
+
+#[cfg(target_os = "nto")]
+pub fn monitor_on_qnx_with_bss_and_internet(
+    bt_mac: [u8; 6],
+    device_id: [u8; 6],
+    active: &std::sync::atomic::AtomicBool,
+    bss_ready: Option<&std::sync::atomic::AtomicBool>,
+    initial_applied_internet: bool,
+) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     let interval = monitor_seconds_from_env()?;
     let cfg = WifiIeConfig::from_env()?;
@@ -721,7 +744,7 @@ pub fn monitor_on_qnx_with_bss(
     let owned: [&[u8]; 2] = [&ie_off, &ie_on];
     let args_off = uaputl_args(cfg.index, &ie_off)?;
     let args_on = uaputl_args(cfg.index, &ie_on)?;
-    let mut applied_internet = read_wifi_internet_setting(settings_path);
+    let mut applied_internet = initial_applied_internet;
     let mut last_error = String::new();
     let mut transient_bss_errors: u8 = 0;
     let poll_bss_stop = bss_stop_monitor_enabled(std::env::var("CP_BSS_MONITOR").ok().as_deref());
@@ -808,13 +831,22 @@ pub fn monitor_on_qnx_with_bss(
                                     applied_internet = wanted_internet;
                                 }
                                 last_error.clear();
+                                transient_bss_errors = 0;
                             }
                             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
                             Err(error) => {
+                                transient_bss_errors = transient_bss_errors.saturating_add(1);
                                 if error != last_error {
                                     eprintln!("[wifi-ie] {error}");
                                     last_error = error;
                                 }
+                                if transient_bss_errors < 15 {
+                                    continue;
+                                }
+                                eprintln!(
+                                    "[wifi-ie] post-BSS IE reinstall failed 15x; failing open so wireless is not blocked"
+                                );
+                                transient_bss_errors = 0;
                             }
                         }
                         tune_wmm_on_qnx(&cfg.binary)?;

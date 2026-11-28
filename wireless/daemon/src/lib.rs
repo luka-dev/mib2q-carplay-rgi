@@ -191,6 +191,7 @@ impl BridgeLink {
             TYPE_DISCONNECTED if self.generation == Some(frame.generation) => {
                 self.engine = None;
                 self.generation = None;
+                self.dead = false;
                 self.outbound.clear();
                 self.control.clear();
                 self.files.clear();
@@ -305,7 +306,11 @@ fn schedule_receiver_starts(
 fn rfcomm_owns_semantic(
     current_peer: Option<&receiver_control::PeerIdentity>,
     lost_link: &recovery::LostLinkRecovery,
+    tunnel_active: bool,
 ) -> bool {
+    if tunnel_active {
+        return false;
+    }
     if !lost_link.owns_receiver() {
         return true;
     }
@@ -337,10 +342,11 @@ fn publish_peer_name<A: control::AuthProvider>(
     receiver: &receiver_control::ReceiverWorker,
     generation: Option<u32>,
     lost_link: &mut recovery::LostLinkRecovery,
+    tunnel_active: bool,
     cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
     policy_path: &std::path::Path,
 ) -> io::Result<()> {
-    let semantic_allowed = rfcomm_owns_semantic(peer.as_ref(), lost_link);
+    let semantic_allowed = rfcomm_owns_semantic(peer.as_ref(), lost_link, tunnel_active);
     if semantic_allowed {
         if let Some(gen_id) = generation {
             flush_cached_identification(gen_id, peer.as_ref(), cached_rfcomm_id, receiver)?;
@@ -412,7 +418,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
         }
         if link.generation()==Some(generation) && link.is_normal() { link.send_control(frame,now_ms)?; }
     }
-    let semantic_allowed = rfcomm_owns_semantic(current_peer, lost_link);
+    let semantic_allowed = rfcomm_owns_semantic(current_peer, lost_link, tunnel.generation().is_some());
     while let Some(frame)=link.next_file() {
         /* Only authenticated control can start a receiver. Worker also checks
          * the native SI admission before accepting any transfer payload. */
@@ -434,6 +440,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
             if forward {
                 if let Err(err) = receiver.semantic(generation, 2, frame) {
                     eprintln!("[bridge] semantic file drop gen={generation} id={file_id} len={file_len}: {err}");
+                    link.transfers.cancel(file_id);
                     replies.retain(|r| r[0] != file_id);
                     replies.push([file_id, 2]);
                 }
@@ -605,16 +612,18 @@ fn step_control<
             }
         }
     }
+    let tunnel_active = tunnel.generation().is_some();
     publish_peer_name(
         machine,
         current_peer,
         receiver,
         link.generation(),
         lost_link,
+        tunnel_active,
         cached_rfcomm_id,
         policy_path,
     )?;
-    let defer_rfcomm = lost_link.owns_receiver() || waiting_for_bss || waiting_for_hmi;
+    let defer_rfcomm = lost_link.owns_receiver() || tunnel_active || waiting_for_bss || waiting_for_hmi;
     let mut accepted_replies = Vec::new();
     for reply in replies {
         if let Some(g) = link.generation() {
@@ -1104,10 +1113,12 @@ fn serve_stream_inner<
     if !cold_peers.is_empty() {
         lost_link.arm_cold_start_peers(cold_peers, time_ms());
     }
-    // A release or manual tap that happened while no graft socket was served is
-    // history; the cold-start arm above already covers this stream.
+    // A release, manual tap, or in-flight START result/phase from a prior graft
+    // socket is history; drain so a reset RFCOMM generation 1 never collides.
     while receiver.try_wired_release().is_some() {}
     while receiver.try_manual_connect().is_some() {}
+    while receiver.try_result()?.is_some() {}
+    while receiver.try_phase().is_some() {}
     let mut buf = [0u8; 4096];
     loop {
         match stream.read(&mut buf) {
@@ -1237,8 +1248,12 @@ fn serve_stream_inner<
                 }
             }
             Err(e)
-                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
-            }
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
             Err(e) => {
                 bt_runtime.set_rfcomm_active(None);
                 return Err(e);
@@ -1473,6 +1488,10 @@ fn serve_stream_inner<
                 ) && lost_link.active_generation() == Some(generation)
                 {
                     lost_link.clear_active();
+                    #[cfg(any(test, target_os = "nto"))]
+                    if phase == receiver_control::ReceiverPhase::Blocked {
+                        connector.reset_if_generation(generation);
+                    }
                 }
                 if handle_phase_without_rfcomm(phase, wired_active, &mut lost_link, now_ms) {
                     if link.generation().is_none() {
@@ -3289,12 +3308,14 @@ mod tests {
         let _ = lost_link.start_succeeded(syn_gen2).unwrap();
         assert!(lost_link.owns_receiver());
         let peer_b = receiver_control::PeerIdentity::from_sdk_address([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
-        assert!(!rfcomm_owns_semantic(Some(&peer_b), &lost_link));
-        assert!(rfcomm_owns_semantic(Some(&peer_a), &lost_link));
+        assert!(!rfcomm_owns_semantic(Some(&peer_b), &lost_link, false));
+        assert!(rfcomm_owns_semantic(Some(&peer_a), &lost_link, false));
+        assert!(!rfcomm_owns_semantic(Some(&peer_a), &lost_link, true));
         lost_link.remember(peer_b.clone());
         assert!(!lost_link.owns_receiver());
         assert_eq!(lost_link.active_generation(), None);
-        assert!(rfcomm_owns_semantic(Some(&peer_b), &lost_link));
+        assert!(rfcomm_owns_semantic(Some(&peer_b), &lost_link, false));
+        assert!(!rfcomm_owns_semantic(Some(&peer_b), &lost_link, true));
 
         // ConnectorSlot::reset_if_generation never cancels another generation's task.
         let mut slot = carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default());

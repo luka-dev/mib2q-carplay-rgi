@@ -403,19 +403,20 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
         pending.used_next=(pending.used_next+1u)%HISTORY;
         if(pending.used_count<HISTORY)++pending.used_count;
     }
-    *m=pending;
-    if(m->streams[0].active && m->streams[0].wire_type==102 && !m->streams[0].mh_ctrl) {
+    /* Create MainHigh RTCP control engine BEFORE committing *m = pending so a
+     * resource failure never leaves partial session or stream slots committed. */
+    if(pending.streams[0].active && pending.streams[0].wire_type==102 && !pending.streams[0].mh_ctrl) {
         void *jitter=(uint8_t *)session+S_MAIN+32;
-        m->streams[0].mh_ctrl=cp_mainhigh_control_create(
-            m->streams[0].generation, m->streams[0].read_key, jitter,
+        pending.streams[0].mh_ctrl=cp_mainhigh_control_create(
+            pending.streams[0].generation, pending.streams[0].read_key, jitter,
             cp_pair_open, cp_wireless_audio_receive);
-        if(!m->streams[0].mh_ctrl) {
-            erase(&m->streams[0],sizeof(m->streams[0]));
+        if(!pending.streams[0].mh_ctrl) {
             err=kNoResourcesErr;
             goto exit;
         }
-        cp_mainhigh_control_set_remote_port(m->streams[0].mh_ctrl, m->streams[0].remote_control_port);
+        cp_mainhigh_control_set_remote_port(pending.streams[0].mh_ctrl, pending.streams[0].remote_control_port);
     }
+    *m=pending;
     /* Publish only after validating the entire request and deriving all
      * keys. Native platform callbacks must see main100 as well. The response
      * restores the phone's 102; connection IDs and keys are unchanged. */
@@ -755,6 +756,7 @@ HOOK_EXPORT int AirPlayReceiverSessionScreen_ProcessFrames(void *screen,void *ne
 static struct media_stream *audio_stream(int fd,void **context)
 {
     unsigned i,j;
+    if(fd<=2)return NULL;
     for(i=0;i<SESSIONS;++i)if(sessions[i].owner)for(j=0;j<2;++j){
         void *ctx=(uint8_t *)sessions[i].session+(j?S_ALT:S_MAIN);
         if(sessions[i].streams[j].active && (int)cp210_get(ctx,16)==fd){

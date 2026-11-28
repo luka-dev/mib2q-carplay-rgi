@@ -33,13 +33,14 @@ struct WifiIeGuard {
 #[cfg(target_os = "nto")]
 impl WifiIeGuard {
     fn start(bt_mac: [u8; 6], device_id: [u8; 6]) -> std::io::Result<Self> {
-        let started = match wifi_ie::install_on_qnx_with_bss(bt_mac, device_id) {
-            Ok(started) => started,
-            Err(error) => {
-                let _ = wifi_ie::remove_on_qnx(bt_mac, device_id);
-                return Err(std::io::Error::other(error));
-            }
-        };
+        let (started, applied_internet) =
+            match wifi_ie::install_on_qnx_with_bss_and_internet(bt_mac, device_id) {
+                Ok(state) => state,
+                Err(error) => {
+                    let _ = wifi_ie::remove_on_qnx(bt_mac, device_id);
+                    return Err(std::io::Error::other(error));
+                }
+            };
         let active = Arc::new(AtomicBool::new(true));
         let bss_ready = Arc::new(AtomicBool::new(started));
         let monitor_active = Arc::clone(&active);
@@ -56,11 +57,12 @@ impl WifiIeGuard {
                     }
                 }
                 let mut guard = FailOpenOnExit(&monitor_bss, true);
-                match wifi_ie::monitor_on_qnx_with_bss(
+                match wifi_ie::monitor_on_qnx_with_bss_and_internet(
                     bt_mac,
                     device_id,
                     &monitor_active,
                     Some(&monitor_bss),
+                    applied_internet,
                 ) {
                     Ok(()) => {
                         // Clean shutdown requested via monitor_active=false.

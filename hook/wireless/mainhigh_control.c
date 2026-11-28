@@ -136,6 +136,36 @@ static int track_retx_seq_locked(struct cp_mainhigh_control *c, uint16_t seq,
     return 1;
 }
 
+static int extract_ipv4(const void *addr, size_t addr_len, struct in_addr *out)
+{
+    if (!addr || addr_len < sizeof(struct sockaddr)) return 0;
+    const struct sockaddr *sa = (const struct sockaddr *)addr;
+    if (sa->sa_family == AF_INET && addr_len >= sizeof(struct sockaddr_in)) {
+        const struct sockaddr_in *in4 = (const struct sockaddr_in *)addr;
+        if (in4->sin_addr.s_addr == 0) return 0;
+        *out = in4->sin_addr;
+        return 1;
+    }
+    if (sa->sa_family == AF_INET6 && addr_len >= sizeof(struct sockaddr_in6)) {
+        const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)addr;
+        static const uint8_t v4mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+        if (memcmp(in6->sin6_addr.s6_addr, v4mapped, sizeof(v4mapped)) != 0) return 0;
+        memcpy(out, in6->sin6_addr.s6_addr + 12, 4);
+        return out->s_addr != 0;
+    }
+    return 0;
+}
+
+static int peer_matches_locked(const struct cp_mainhigh_control *c,
+                               const void *peer_addr, size_t peer_len)
+{
+    if (!c->peer_valid || !peer_addr || peer_len == 0) return 1;
+    struct in_addr known, incoming;
+    if (!extract_ipv4(&c->peer_addr, (size_t)c->peer_len, &known)) return 1;
+    if (!extract_ipv4(peer_addr, peer_len, &incoming)) return 0;
+    return known.s_addr == incoming.s_addr;
+}
+
 int cp_mainhigh_control_handle_packet(cp_mainhigh_control *c,
                                       const uint8_t *packet, size_t length,
                                       const void *peer_addr, size_t peer_len,
@@ -170,6 +200,11 @@ int cp_mainhigh_control_handle_packet(cp_mainhigh_control *c,
         uint32_t rtp_at_ntp = be32(packet + 16);
 
         pthread_mutex_lock(&c->lock);
+        if (!peer_matches_locked(c, peer_addr, peer_len)) {
+            c->stats.malformed_rx++;
+            pthread_mutex_unlock(&c->lock);
+            return -1;
+        }
         c->clock_sync.rtp_minus_latency = rtp_minus_lat;
         c->clock_sync.ntp_timestamp = ntp;
         c->clock_sync.rtp_at_ntp = rtp_at_ntp;
@@ -193,6 +228,11 @@ int cp_mainhigh_control_handle_packet(cp_mainhigh_control *c,
         if (length == 8u) {
             uint16_t fail_seq = be16(packet + 4);
             pthread_mutex_lock(&c->lock);
+            if (!peer_matches_locked(c, peer_addr, peer_len)) {
+                c->stats.malformed_rx++;
+                pthread_mutex_unlock(&c->lock);
+                return -1;
+            }
             clear_retx_seq_locked(c, fail_seq);
             c->stats.retx_futile_rx++;
             pthread_mutex_unlock(&c->lock);

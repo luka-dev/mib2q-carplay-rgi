@@ -115,6 +115,7 @@ int cp_iap_parser_feed(struct cp_iap_parser *p, const uint8_t *data, size_t len,
 {
     if (!p || !p->open_fn || (!data && len)) return -1;
     if (len > 0) {
+        if (len > IAP_MAX_CIPHER_BUF - p->cipher_len) return -1;
         if (ensure_cap(&p->cipher_buf, &p->cipher_cap, p->cipher_len + len, IAP_MAX_CIPHER_BUF) != 0)
             return -1;
         memcpy(p->cipher_buf + p->cipher_len, data, len);
@@ -393,8 +394,13 @@ static int write_all_fd(int fd, const uint8_t *buf, size_t len)
 {
     size_t off = 0;
     uint64_t deadline = iap_monotonic_ms() + 250u;
+#ifdef __QNX__
+    const int send_flags = 0; /* QNX 6.5 io-pkt rejects MSG_NOSIGNAL with ENOSYS; SIGPIPE is SIG_IGN */
+#else
+    const int send_flags = MSG_NOSIGNAL;
+#endif
     while (off < len) {
-        ssize_t n = send(fd, buf + off, len - off, MSG_NOSIGNAL);
+        ssize_t n = send(fd, buf + off, len - off, send_flags);
         if (n > 0) {
             off += (size_t)n;
             continue;
@@ -790,6 +796,7 @@ static void *iap_channel_worker(void *arg)
             if (cfd >= 0) {
                 int one = 1;
                 (void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+                (void)fcntl(cfd, F_SETFL, O_NONBLOCK);
                 client_fd = cfd;
                 if (have_parser) {
                     cp_iap_parser_free(&parser);
@@ -803,22 +810,26 @@ static void *iap_channel_worker(void *arg)
         if (idx_client >= 0 && (pfds[idx_client].revents & (POLLIN | POLLHUP | POLLERR))) {
             ssize_t n = recv(client_fd, buf, sizeof(buf), 0);
             if (n <= 0) {
-                if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+                if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
                 LOG_INFO(LOG_MODULE, "iAPChannel DataStream 130 closed gen=%u n=%zd (keeping iAPSendMessage relay alive)",
                          gen, n);
+                /* One-shot per SETUP seed: never reuse ds_key from nonce 0 after close. */
                 close_fd(&client_fd);
-                if (have_parser) {
-                    cp_iap_parser_free(&parser);
-                    cp_iap_parser_init(&parser, ds_key, cp_pair_open);
-                }
+                close_fd(&listen_fd4);
+                close_fd(&listen_fd6);
+                if (have_parser) { cp_iap_parser_free(&parser); have_parser = 0; }
+                erase_mem(ds_key, sizeof(ds_key));
                 /* Do NOT break: keep worker + daemon_fd + iAPSendMessage relay alive! */
             } else if (have_parser) {
                 struct worker_deliver_ctx dctx = { &daemon_fd, gen };
                 if (cp_iap_parser_feed(&parser, buf, (size_t)n, worker_deliver_to_daemon, &dctx) != 0) {
                     LOG_WARN(LOG_MODULE, "iAPChannel DataStream 130 decrypt/parse failed gen=%u (closing stream only)", gen);
                     close_fd(&client_fd);
+                    close_fd(&listen_fd4);
+                    close_fd(&listen_fd6);
                     cp_iap_parser_free(&parser);
-                    cp_iap_parser_init(&parser, ds_key, cp_pair_open);
+                    have_parser = 0;
+                    erase_mem(ds_key, sizeof(ds_key));
                 }
             }
         }

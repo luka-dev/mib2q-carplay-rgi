@@ -97,8 +97,29 @@ int cp_audio_queue_put(cp_audio_queue *q,uint32_t timestamp,const void *au,
         }
     }
     if (q->have_input && distance(timestamp+q->geometry.frames,q->input_end)<=0) {
-        q->stats.late_drops++;
-        return 0;
+        if (!q->started && !q->count && q->pcm_offset>=q->pcm_frames) {
+            /* Zero-latency stream after underrun (started==0, have_input==1):
+             * allow the same advancing-late escape hatch so a timestamp reset
+             * never blackholes audio indefinitely while duplicates stay dropped. */
+            if (!q->have_last_late || distance(timestamp, q->last_late_ts) > 0) {
+                q->have_last_late = 1;
+                q->last_late_ts = timestamp;
+                if (++q->consec_late_drops >= CONSEC_LATE_RESET_LIMIT) {
+                    q->stats.resets++;
+                    cp_audio_queue_reset(q);
+                    /* Fall through to accept this advancing AU as fresh anchor. */
+                } else {
+                    q->stats.late_drops++;
+                    return 0;
+                }
+            } else {
+                q->stats.late_drops++;
+                return 0;
+            }
+        } else {
+            q->stats.late_drops++;
+            return 0;
+        }
     }
     q->consec_late_drops=0;
     q->have_last_late=0;

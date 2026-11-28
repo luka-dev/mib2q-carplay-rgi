@@ -343,7 +343,12 @@ impl<A: AuthProvider> ControlMachine<A> {
                 | 0x4171 | 0xae01,
             ) => {
                 if frame.len() > 8187 || self.semantic.len() == 128 {
-                    return Err("semantic iAP2 backlog exceeded".into());
+                    eprintln!(
+                        "[iap2] dropping semantic 0x{id:04X} (len={} queued={})",
+                        frame.len(),
+                        self.semantic.len()
+                    );
+                    return Ok(None);
                 }
                 self.semantic.push_back(frame.to_vec());
                 Ok(None)
@@ -361,8 +366,10 @@ impl<A: AuthProvider> ControlMachine<A> {
                 Ok(None)
             }
             (_, 0x4E09) => {
-                if let Some(name) = crate::device_name::decode(frame)? {
-                    self.pending_peer_name = Some(name);
+                match crate::device_name::decode(frame) {
+                    Ok(Some(name)) => self.pending_peer_name = Some(name),
+                    Ok(None) => {}
+                    Err(err) => eprintln!("[iap2] ignoring malformed 0x4E09 device name: {err}"),
                 }
                 Ok(None)
             }

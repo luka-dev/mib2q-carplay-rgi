@@ -6,6 +6,7 @@ struct Transfer { id:u8, expected:Option<usize>, received:usize, started:bool }
 pub(crate) struct Transfers { pending:Vec<Transfer> }
 impl Transfers {
     pub fn clear(&mut self) { self.pending.clear(); }
+    pub fn cancel(&mut self, id: u8) { self.pending.retain(|t| t.id != id); }
     pub fn accept(&mut self,data:&[u8])->(bool,Vec<[u8;2]>) {
         if data.len()<2 {return (false,vec![]);}
         let id=data[0];let flags=data[1];let op=flags&15;

@@ -17,6 +17,7 @@ struct stream {
     cp_audio_queue *queue;
     cp_audio_codec *encoder;
     uint64_t format;
+    uint64_t instance_id;
     uint64_t generation;
     cp_audio_geometry geometry;
     unsigned input_frames;
@@ -74,13 +75,13 @@ int cp_wireless_audio_asbd(uint64_t format,uint32_t *asbd,uint32_t *bits)
 }
 static struct stream *find(void *jitter)
 { unsigned i; if(!jitter)return NULL;for(i=0;i<AUDIO_STREAMS;++i) if(streams[i].jitter==jitter) return &streams[i]; return NULL; }
-struct stream_ticket { struct stream *stream; uint64_t generation; };
+struct stream_ticket { struct stream *stream; uint64_t instance_id, generation; };
 static struct stream_ticket stream_capture(void *jitter)
 {
     struct stream_ticket t={0};
     pthread_mutex_lock(&lock);
     t.stream=find(jitter);
-    if(t.stream)t.generation=t.stream->generation;
+    if(t.stream){t.instance_id=t.stream->instance_id;t.generation=t.stream->generation;}
     pthread_mutex_unlock(&lock);
     return t;
 }
@@ -96,11 +97,13 @@ static struct stream *stream_begin(struct stream_ticket t,pthread_mutex_t *direc
     return t.stream;
 }
 /* Caller holds both direction gates and the registry lock. A delayed native
- * free/reset must not operate on a replacement at the same jitter address. */
+ * free/reset must not operate on a replacement at the same jitter address, but
+ * an in-place RTPJitterBufferReset on the same instance must never cause a
+ * concurrent RTPJitterBufferFree to skip teardown and wedge the slot. */
 static int stream_mutation_matches(void *jitter,struct stream_ticket t)
 {
     struct stream *current=find(jitter);
-    return t.stream ? current==t.stream && current->generation==t.generation : !current;
+    return t.stream ? current==t.stream && current->instance_id==t.instance_id : !current;
 }
 HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
 {
@@ -145,7 +148,8 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     else if(!new_q) err=kUnsupportedErr;
     else {
         s->queue=new_q; new_q=NULL;
-        s->format=format; s->geometry=geometry; s->generation=++stream_generation; s->jitter=jitter;
+        s->format=format; s->geometry=geometry; s->instance_id=++stream_generation;
+        s->generation=s->instance_id; s->jitter=jitter;
     }
     pthread_mutex_unlock(&lock);
     if(err) {

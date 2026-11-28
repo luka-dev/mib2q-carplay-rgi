@@ -457,6 +457,18 @@ impl SiReceiverControl {
         if started.device == 0 || started.session == 0 {
             return Err(invalid("SI returned an empty admission"));
         }
+        let prev_live_child = self.binding.as_ref().and_then(|b| {
+            if b.peer.key == peer.key
+                && !b.draining
+                && !b.awaiting_restart_start
+                && b.session == started.session
+                && b.child != 0
+            {
+                Some(b.child)
+            } else {
+                None
+            }
+        });
         let mut binding = Binding {
             peer,
             epoch: hello.epoch,
@@ -486,6 +498,11 @@ impl SiReceiverControl {
                     return Err(invalid("SI changed receiver child during admission"));
                 }
                 binding.child = state.child;
+                if prev_live_child == Some(state.child) {
+                    // Same already-started child survived RFCOMM drop; keep live-media
+                    // stop() guard intact if receiver.start() transiently errors.
+                    binding.awaiting_restart_start = false;
+                }
                 self.receiver.bind_child(state.child);
                 self.binding = Some(binding.clone());
                 match self.receiver.start(si_link) {
