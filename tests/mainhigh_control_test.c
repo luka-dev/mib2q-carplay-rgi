@@ -223,6 +223,14 @@ static void test_carplay_peer_learning_retries_and_futile(void)
     uint16_t peer_port = 0;
     int peer_fd = make_peer_udp(&peer_port);
 
+    /* Invalid / zero peer addresses must return 0 (rejected) so callers fall back
+     * to getpeername instead of latching peer_learned=1 on an unusable address. */
+    struct sockaddr_in bad_src;
+    memset(&bad_src, 0, sizeof(bad_src));
+    bad_src.sin_family = AF_INET;
+    bad_src.sin_addr.s_addr = 0;
+    assert(cp_mainhigh_control_set_peer_addr(ctrl, &bad_src, sizeof(bad_src)) == 0);
+
     /* Simulate CarPlay MainHigh: NO PT 212 Sync ever arrives. Instead, SETUP
      * supplies controlPort and first RTP data packet supplies peer IP. */
     cp_mainhigh_control_set_remote_port(ctrl, peer_port);
@@ -231,7 +239,7 @@ static void test_carplay_peer_learning_retries_and_futile(void)
     rtp_src.sin_family = AF_INET;
     rtp_src.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     rtp_src.sin_port = htons(55555); /* RTP data port != controlPort */
-    cp_mainhigh_control_set_peer_addr(ctrl, &rtp_src, sizeof(rtp_src));
+    assert(cp_mainhigh_control_set_peer_addr(ctrl, &rtp_src, sizeof(rtp_src)) == 1);
 
     struct cp_mh_stats stats;
     cp_mainhigh_control_snapshot(ctrl, NULL, &stats);
@@ -279,6 +287,34 @@ static void test_carplay_peer_learning_retries_and_futile(void)
 
     cp_mainhigh_control_snapshot(ctrl, NULL, &stats);
     assert(stats.retx_retry_tx >= 1u);
+
+    /* Burst loss > CP_MH_RETX_MAX_COUNT (delta = 20: seq 204 -> 225, missing 205..224):
+     * immediately requests first 16 [205..220], stages tail [221..224] with retries==0,
+     * and emits [221..224] on next in-order packet WITHOUT inflating retx_retry_tx. */
+    uint32_t retries_before = stats.retx_retry_tx;
+    uint64_t t_burst = test_now_ns();
+    cp_mainhigh_control_on_rtp_seq(ctrl, 225, t_burst);
+    rn = recv(peer_fd, req, sizeof(req), 0);
+    assert(rn == 8 && req[0] == 0x80 && req[1] == 213);
+    assert(((uint16_t)req[4] << 8 | req[5]) == 205u);
+    assert(((uint16_t)req[6] << 8 | req[7]) == 16u);
+    /* Clear earlier seq 202 so only staged tail [221..224] is immediately due. */
+    uint8_t futile202[8] = { 0x80, 214, 0x00, 0x01, 0x00, 202, 0x00, 0x00 };
+    assert(sendto(peer_fd, futile202, sizeof(futile202), 0, (struct sockaddr *)&dst, sizeof(dst)) == 8);
+    for (int i = 0; i < 50; ++i) {
+        cp_mainhigh_control_snapshot(ctrl, NULL, &stats);
+        if (stats.retx_futile_rx == 2u) break;
+        sleep_ms(2);
+    }
+    assert(stats.retx_futile_rx == 2u);
+    /* Next in-order packet 1ms later (< 40ms retry gap) sends staged tail [221..224]. */
+    cp_mainhigh_control_on_rtp_seq(ctrl, 226, t_burst + UINT64_C(1000000));
+    rn = recv(peer_fd, req, sizeof(req), 0);
+    assert(rn == 8 && req[0] == 0x80 && req[1] == 213);
+    assert(((uint16_t)req[4] << 8 | req[5]) == 221u);
+    assert(((uint16_t)req[6] << 8 | req[7]) == 4u);
+    cp_mainhigh_control_snapshot(ctrl, NULL, &stats);
+    assert(stats.retx_retry_tx == retries_before);
 
     close(peer_fd);
     cp_mainhigh_control_destroy(ctrl);

@@ -263,28 +263,38 @@ pub fn wifi_internet_cache_path() -> std::path::PathBuf {
 
 /// Mirror the authoritative `wifi_internet` setting from `settings_path` into
 /// `cache_path` only when the value actually changed (zero flash wear on steady
-/// boots). Best-effort: ignores I/O failures if the persistent directory does
-/// not exist yet.
-pub fn sync_wifi_internet_cache(
+/// boots). Returns `Some((value, persisted))` when `settings_path` contained a
+/// valid `wifi_internet` entry; `persisted` is `true` iff `cache_path` now holds
+/// that value so callers only latch their in-memory sync cache on success.
+pub fn sync_wifi_internet_cache_status(
     settings_path: &std::path::Path,
     cache_path: &std::path::Path,
-) -> Option<bool> {
+) -> Option<(bool, bool)> {
     let text = std::fs::read_to_string(settings_path).ok()?;
     let value = parse_wifi_internet_setting(&text)?;
     let cached = std::fs::read_to_string(cache_path)
         .ok()
         .and_then(|s| parse_wifi_internet_setting(&s));
-    if cached != Some(value) {
-        if let Some(parent) = cache_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let tmp = cache_path.with_extension("tmp");
-        let payload = if value { "1\n" } else { "0\n" };
-        if std::fs::write(&tmp, payload).is_ok() {
-            let _ = std::fs::rename(&tmp, cache_path);
-        }
+    if cached == Some(value) {
+        return Some((value, true));
     }
-    Some(value)
+    if let Some(parent) = cache_path.parent()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return Some((value, false));
+    }
+    let tmp = cache_path.with_extension("tmp");
+    let payload = if value { "1\n" } else { "0\n" };
+    let persisted = std::fs::write(&tmp, payload).is_ok()
+        && std::fs::rename(&tmp, cache_path).is_ok();
+    Some((value, persisted))
+}
+
+pub fn sync_wifi_internet_cache(
+    settings_path: &std::path::Path,
+    cache_path: &std::path::Path,
+) -> Option<bool> {
+    sync_wifi_internet_cache_status(settings_path, cache_path).map(|(v, _)| v)
 }
 
 pub fn read_wifi_internet_setting_with_cache(
@@ -313,8 +323,12 @@ pub fn read_wifi_internet_setting(path: &std::path::Path) -> bool {
         if let Some(v) = parse_wifi_internet_setting(&text) {
             let tag = if v { 2 } else { 1 };
             if LAST_SYNCED.load(Ordering::Relaxed) != tag {
-                let _ = sync_wifi_internet_cache(path, &wifi_internet_cache_path());
-                LAST_SYNCED.store(tag, Ordering::Relaxed);
+                if let Some((synced_val, true)) =
+                    sync_wifi_internet_cache_status(path, &wifi_internet_cache_path())
+                {
+                    let synced_tag = if synced_val { 2 } else { 1 };
+                    LAST_SYNCED.store(synced_tag, Ordering::Relaxed);
+                }
             }
             return v;
         }
@@ -1070,6 +1084,20 @@ mod tests {
         std::fs::write(&settings, "wireless_carplay=1\nwifi_internet=0\n").unwrap();
         assert!(!read_wifi_internet_setting_with_cache(&settings, &cache));
         assert_eq!(std::fs::read_to_string(&cache).unwrap().trim(), "0");
+
+        // Unwritable cache path (parent is a regular file) must report persisted=false
+        // so read_wifi_internet_setting does not latch LAST_SYNCED prematurely.
+        let blocking_file = root.join("not-a-dir");
+        std::fs::write(&blocking_file, "x").unwrap();
+        let bad_cache = blocking_file.join("wifi_internet");
+        assert_eq!(
+            sync_wifi_internet_cache_status(&settings, &bad_cache),
+            Some((false, false))
+        );
+        assert_eq!(
+            sync_wifi_internet_cache_status(&settings, &cache),
+            Some((false, true))
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

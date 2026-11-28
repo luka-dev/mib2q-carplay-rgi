@@ -37,7 +37,7 @@ struct cp_mainhigh_control {
     pthread_t thread;
     int thread_started;
     pthread_mutex_t lock;
-    volatile int stop_flag;
+    int stop_flag;
 
     struct sockaddr_storage peer_addr;
     socklen_t peer_len;
@@ -102,24 +102,37 @@ static void prune_old_retx_locked(struct cp_mainhigh_control *c, uint16_t head)
     }
 }
 
-static int track_retx_seq_locked(struct cp_mainhigh_control *c, uint16_t seq, uint64_t now_ns)
+static int track_retx_seq_locked(struct cp_mainhigh_control *c, uint16_t seq,
+                                 uint64_t now_ns, int sent_now)
 {
     int free_idx = -1;
+    unsigned oldest_idx = 0;
+    uint16_t oldest_age = 0;
     for (unsigned i = 0; i < CP_MH_RETX_SLOTS; ++i) {
         if (c->retx[i].used && c->retx[i].seq == seq) {
+            if (!sent_now) return 0;
             if (c->retx[i].retries >= CP_MH_RETX_MAX_RETRIES) return 0;
-            if (now_ns < c->retx[i].last_sent_ns + CP_MH_RETX_MIN_GAP_NS) return 0;
+            if (c->retx[i].retries > 0 &&
+                now_ns < c->retx[i].last_sent_ns + CP_MH_RETX_MIN_GAP_NS) return 0;
             c->retx[i].retries++;
             c->retx[i].last_sent_ns = now_ns;
             return 1;
         }
-        if (!c->retx[i].used && free_idx < 0) free_idx = (int)i;
+        if (!c->retx[i].used && free_idx < 0) {
+            free_idx = (int)i;
+        } else if (c->retx[i].used) {
+            uint16_t age = (uint16_t)(c->expected_seq - c->retx[i].seq);
+            if (age >= oldest_age) {
+                oldest_age = age;
+                oldest_idx = i;
+            }
+        }
     }
-    if (free_idx < 0) free_idx = 0; /* bounded overwrite of oldest slot */
-    c->retx[free_idx].used = 1;
-    c->retx[free_idx].seq = seq;
-    c->retx[free_idx].retries = 1;
-    c->retx[free_idx].last_sent_ns = now_ns;
+    unsigned idx = free_idx >= 0 ? (unsigned)free_idx : oldest_idx;
+    c->retx[idx].used = 1;
+    c->retx[idx].seq = seq;
+    c->retx[idx].retries = sent_now ? 1u : 0u;
+    c->retx[idx].last_sent_ns = sent_now ? now_ns : 0u;
     return 1;
 }
 
@@ -268,6 +281,11 @@ static void send_retx_req_pkt(int fd, const struct sockaddr_storage *peer,
                  (const struct sockaddr *)peer, peer_len);
 }
 
+static int mh_is_stopped(const struct cp_mainhigh_control *c)
+{
+    return __atomic_load_n(&c->stop_flag, __ATOMIC_ACQUIRE) != 0;
+}
+
 static void *control_worker(void *arg)
 {
     struct cp_mainhigh_control *c = (struct cp_mainhigh_control *)arg;
@@ -280,7 +298,7 @@ static void *control_worker(void *arg)
         (void)pthread_setschedparam(pthread_self(), SCHED_RR, &sp);
     }
 #endif
-    while (!c->stop_flag) {
+    while (!mh_is_stopped(c)) {
         struct sockaddr_storage from;
         socklen_t from_len = sizeof(from);
         ssize_t n = recvfrom(c->fd, buf, sizeof(buf), 0,
@@ -293,7 +311,7 @@ static void *control_worker(void *arg)
             if (errno == EINTR) continue;
             break;
         }
-        if (c->stop_flag) break;
+        if (mh_is_stopped(c)) break;
         (void)cp_mainhigh_control_handle_packet(c, buf, (size_t)n,
                                                 &from, (size_t)from_len,
                                                 mh_now_ns());
@@ -392,7 +410,7 @@ void cp_mainhigh_control_destroy(cp_mainhigh_control *c)
 {
     if (!c) return;
     pthread_mutex_lock(&c->lock);
-    c->stop_flag = 1;
+    __atomic_store_n(&c->stop_flag, 1, __ATOMIC_RELEASE);
     int fd = c->fd;
     pthread_mutex_unlock(&c->lock);
 
@@ -430,27 +448,27 @@ void cp_mainhigh_control_set_remote_port(cp_mainhigh_control *c, uint16_t port)
     pthread_mutex_unlock(&c->lock);
 }
 
-void cp_mainhigh_control_set_peer_addr(cp_mainhigh_control *c,
-                                       const void *addr, size_t addr_len)
+int cp_mainhigh_control_set_peer_addr(cp_mainhigh_control *c,
+                                      const void *addr, size_t addr_len)
 {
-    if (!c || !addr || addr_len < sizeof(struct sockaddr)) return;
+    if (!c || !addr || addr_len < sizeof(struct sockaddr)) return 0;
     const struct sockaddr *sa = (const struct sockaddr *)addr;
     struct sockaddr_in sin;
     memset(&sin, 0, sizeof(sin));
     if (sa->sa_family == AF_INET && addr_len >= sizeof(struct sockaddr_in)) {
         const struct sockaddr_in *in4 = (const struct sockaddr_in *)addr;
-        if (in4->sin_addr.s_addr == 0) return;
+        if (in4->sin_addr.s_addr == 0) return 0;
         sin.sin_family = AF_INET;
         sin.sin_addr = in4->sin_addr;
     } else if (sa->sa_family == AF_INET6 && addr_len >= sizeof(struct sockaddr_in6)) {
         const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)addr;
         static const uint8_t v4mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
-        if (memcmp(in6->sin6_addr.s6_addr, v4mapped, sizeof(v4mapped)) != 0) return;
+        if (memcmp(in6->sin6_addr.s6_addr, v4mapped, sizeof(v4mapped)) != 0) return 0;
         sin.sin_family = AF_INET;
         memcpy(&sin.sin_addr, in6->sin6_addr.s6_addr + 12, 4);
-        if (sin.sin_addr.s_addr == 0) return;
+        if (sin.sin_addr.s_addr == 0) return 0;
     } else {
-        return;
+        return 0;
     }
 
     pthread_mutex_lock(&c->lock);
@@ -460,7 +478,9 @@ void cp_mainhigh_control_set_peer_addr(cp_mainhigh_control *c,
         c->peer_len = (socklen_t)sizeof(sin);
         c->peer_valid = 1;
     }
+    int ok = c->peer_valid;
     pthread_mutex_unlock(&c->lock);
+    return ok;
 }
 
 void cp_mainhigh_control_poll_retries(cp_mainhigh_control *c, uint64_t now_ns)
@@ -481,13 +501,15 @@ void cp_mainhigh_control_poll_retries(cp_mainhigh_control *c, uint64_t now_ns)
     if (c->seq_initialized) {
         prune_old_retx_locked(c, c->expected_seq);
     }
-    /* Collect slots whose retry spacing elapsed, ordered oldest-first by seq. */
+    /* Collect slots whose retry spacing elapsed (or staged tail slots with retries==0),
+     * ordered oldest-first by seq. */
     unsigned due_idx[CP_MH_RETX_SLOTS];
     unsigned due_n = 0;
     for (unsigned i = 0; i < CP_MH_RETX_SLOTS; ++i) {
         if (!c->retx[i].used) continue;
         if (c->retx[i].retries >= CP_MH_RETX_MAX_RETRIES) continue;
-        if (now_ns < c->retx[i].last_sent_ns + CP_MH_RETX_MIN_GAP_NS) continue;
+        if (c->retx[i].retries > 0 &&
+            now_ns < c->retx[i].last_sent_ns + CP_MH_RETX_MIN_GAP_NS) continue;
         due_idx[due_n++] = i;
     }
     /* Insertion sort due indices by modular distance behind expected_seq (oldest first). */
@@ -507,11 +529,13 @@ void cp_mainhigh_control_poll_retries(cp_mainhigh_control *c, uint64_t now_ns)
     while (pos < due_n && req_n < 3u) {
         uint16_t first = c->retx[due_idx[pos]].seq;
         uint16_t count = 1;
+        int is_retry = c->retx[due_idx[pos]].retries > 0;
         c->retx[due_idx[pos]].retries++;
         c->retx[due_idx[pos]].last_sent_ns = now_ns;
         pos++;
         while (pos < due_n && count < CP_MH_RETX_MAX_COUNT &&
                c->retx[due_idx[pos]].seq == (uint16_t)(first + count)) {
+            if (c->retx[due_idx[pos]].retries > 0) is_retry = 1;
             c->retx[due_idx[pos]].retries++;
             c->retx[due_idx[pos]].last_sent_ns = now_ns;
             count++;
@@ -521,7 +545,7 @@ void cp_mainhigh_control_poll_retries(cp_mainhigh_control *c, uint64_t now_ns)
         req_count[req_n] = count;
         req_n++;
         c->stats.retx_req_tx++;
-        c->stats.retx_retry_tx++;
+        if (is_retry) c->stats.retx_retry_tx++;
     }
     if (req_n > 0) {
         peer = c->peer_addr;
@@ -565,7 +589,8 @@ void cp_mainhigh_control_on_rtp_seq(cp_mainhigh_control *c, uint16_t seq, uint64
         if (c->peer_valid && c->fd >= 0) {
             for (unsigned i = 0; i < CP_MH_RETX_SLOTS; ++i) {
                 if (c->retx[i].used && c->retx[i].retries < CP_MH_RETX_MAX_RETRIES &&
-                    now_ns >= c->retx[i].last_sent_ns + CP_MH_RETX_MIN_GAP_NS) {
+                    (c->retx[i].retries == 0 ||
+                     now_ns >= c->retx[i].last_sent_ns + CP_MH_RETX_MIN_GAP_NS)) {
                     check_retries = 1;
                     break;
                 }
@@ -589,23 +614,30 @@ void cp_mainhigh_control_on_rtp_seq(cp_mainhigh_control *c, uint16_t seq, uint64
         return;
     }
 
-    /* Small forward gap: request bounded contiguous range [first, first+count). */
-    uint16_t missing = (uint16_t)delta;
-    if (missing > CP_MH_RETX_MAX_COUNT) missing = (uint16_t)CP_MH_RETX_MAX_COUNT;
+    /* Small forward gap: send the first bounded chunk [first, first+count) now
+     * and stage any remaining tail (up to CP_MH_RETX_SLOTS) for poll_retries. */
+    uint16_t total_missing = (uint16_t)delta;
+    if (total_missing > CP_MH_RETX_SLOTS) total_missing = (uint16_t)CP_MH_RETX_SLOTS;
+    uint16_t immediate = total_missing;
+    if (immediate > CP_MH_RETX_MAX_COUNT) immediate = (uint16_t)CP_MH_RETX_MAX_COUNT;
     uint16_t start_seq = c->expected_seq;
     c->expected_seq = (uint16_t)(seq + 1u);
     prune_old_retx_locked(c, c->expected_seq);
 
     if (c->peer_valid && c->fd >= 0) {
         uint16_t actual_count = 0;
-        for (uint16_t i = 0; i < missing; ++i) {
+        for (uint16_t i = 0; i < immediate; ++i) {
             uint16_t s = (uint16_t)(start_seq + i);
-            if (track_retx_seq_locked(c, s, now_ns)) {
+            if (track_retx_seq_locked(c, s, now_ns, 1)) {
                 if (actual_count == 0) req_first = s;
                 actual_count++;
             } else if (actual_count > 0) {
                 break;
             }
+        }
+        for (uint16_t i = immediate; i < total_missing; ++i) {
+            uint16_t s = (uint16_t)(start_seq + i);
+            (void)track_retx_seq_locked(c, s, now_ns, 0);
         }
         if (actual_count > 0) {
             req_count = actual_count;

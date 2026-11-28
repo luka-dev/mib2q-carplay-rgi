@@ -8,7 +8,7 @@
  * - PT 212 (0xD4): AirPlay Audio Sync -> validates & records NTP/RTP clock anchor
  *                  and learns peer RTCP address.
  * - PT 213 (0xD5): Bounded Retransmit Request emitted on small RTP sequence gaps
- *                  (1..8 packets, <=2 retries per seq, >=15ms spacing, zero DoS).
+ *                  (1..16 packets/req, <=4 retries per seq, >=40ms spacing, zero DoS).
  * - PT 214 (0xD6): Retransmit Response -> authenticates encapsulated RTP packet
  *                  with stream read_key (ChaCha20-Poly1305) and delivers AU to
  *                  audio_queue via the registered receive callback.
@@ -66,10 +66,12 @@ uint16_t cp_mainhigh_control_port(const cp_mainhigh_control *ctrl);
 
 /* Configure the sender's RTCP controlPort from SETUP (fallback 6001 if 0) and
  * learn the sender's IP address from incoming RTP data packets (since CarPlay
- * wireless MainHigh uses NTP/PTP timingPort instead of legacy PT 212 Sync). */
+ * wireless MainHigh uses NTP/PTP timingPort instead of legacy PT 212 Sync).
+ * set_peer_addr returns 1 if a valid IPv4/v4-mapped IPv6 address was accepted
+ * (or peer was already learned from RTCP), 0 if rejected so callers can retry. */
 void cp_mainhigh_control_set_remote_port(cp_mainhigh_control *ctrl, uint16_t port);
-void cp_mainhigh_control_set_peer_addr(cp_mainhigh_control *ctrl,
-                                       const void *addr, size_t addr_len);
+int cp_mainhigh_control_set_peer_addr(cp_mainhigh_control *ctrl,
+                                      const void *addr, size_t addr_len);
 
 /* Notify the engine of an authenticated MainHigh RTP data packet sequence number.
  * Detects small sequence gaps and sends bounded PT 213 retransmit requests. */

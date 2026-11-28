@@ -317,6 +317,26 @@ int main(void)
         assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
         cp_audio_queue_get_stats(gq, &st);
         assert(st.late_drops == 0 && st.gap_events == 1 && st.gap_frames == mg.frames);
+        /* Partial-period empty transition (remaining < RAMP_FRAMES): read 940
+         * frames of packet 4, then read 960 frames crossing into empty with
+         * remaining = 20 < 64 -> must still fade out and arm fade_in cleanly. */
+        cp_audio_queue_reset(gq);
+        assert(!cp_audio_queue_put(gq, 9000u, pkts[0], lens[0], now));
+        assert(!cp_audio_queue_put(gq, 9000u + mg.frames, pkts[1], lens[1], now));
+        now += 100000000ULL;
+        assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
+        assert(!cp_audio_queue_read(gq, buf, mg.frames - 20u, now));
+        int16_t tail_buf[64];
+        memset(tail_buf, 0x55, sizeof(tail_buf));
+        /* Consumes final 20 frames of packet 1 + 20 empty frames (remaining=20 < 64). */
+        assert(!cp_audio_queue_read(gq, tail_buf, 40u, now));
+        assert(abs(tail_buf[19]) > 500);
+        assert(abs(tail_buf[20]) > 0 && abs(tail_buf[20]) < abs(tail_buf[19]));
+        assert(tail_buf[39] == 0);
+        /* Next packet arriving after empty must fade in from near zero. */
+        assert(!cp_audio_queue_put(gq, 9000u + 2u * mg.frames + 20u, pkts[2], lens[2], now));
+        assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
+        assert(abs(buf[0]) < 1500);
         cp_audio_queue_destroy(gq);
         cp_audio_codec_destroy(enc);
     }

@@ -207,20 +207,19 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
              * frames (~1.3 ms) to avoid clicks; drop back to rebuffer only after
              * 200ms of sustained emptiness. */
             if (!q->empty_frames) q->stats.empty_events++;
-            if (remaining >= RAMP_FRAMES) {
-                if (!q->empty_frames && (q->last_sample[0] || q->last_sample[1])) {
-                    for (unsigned f = 0; f < RAMP_FRAMES; ++f) {
-                        int32_t scale = (int32_t)(RAMP_FRAMES - 1u - f);
-                        for (unsigned c = 0; c < channels; ++c) {
-                            int32_t v = q->last_sample[c < 2u ? c : 0u];
-                            out[f * channels + c] = (int16_t)((v * scale) / (int32_t)RAMP_FRAMES);
-                        }
+            if (remaining && (q->last_sample[0] || q->last_sample[1])) {
+                unsigned ramp = remaining < RAMP_FRAMES ? (unsigned)remaining : RAMP_FRAMES;
+                for (unsigned f = 0; f < ramp; ++f) {
+                    int32_t scale = (int32_t)(ramp - 1u - f);
+                    for (unsigned c = 0; c < channels; ++c) {
+                        int32_t v = q->last_sample[c < 2u ? c : 0u];
+                        out[f * channels + c] = (int16_t)((v * scale) / (int32_t)ramp);
                     }
-                    q->last_sample[0] = 0;
-                    q->last_sample[1] = 0;
                 }
-                q->fade_in = RAMP_FRAMES;
+                q->last_sample[0] = 0;
+                q->last_sample[1] = 0;
             }
+            q->fade_in = RAMP_FRAMES;
             q->cursor+=(uint32_t)remaining;
             q->empty_frames+=(unsigned)remaining;
             /* Short-latency streams re-anchor after 200 ms; buffered MainHigh

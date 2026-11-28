@@ -855,18 +855,19 @@ HOOK_EXPORT int SocketRecvFrom(int fd,void *buffer,size_t capacity,size_t *lengt
                     }
                     if(!s->peer_learned) {
                         size_t addr_len=use_from_len?*use_from_len:0;
+                        int ok=0;
                         if(use_from && addr_len>=sizeof(struct sockaddr)) {
-                            cp_mainhigh_control_set_peer_addr(s->mh_ctrl,use_from,addr_len);
-                            s->peer_learned=1;
-                        } else if(fd>2) {
+                            ok=cp_mainhigh_control_set_peer_addr(s->mh_ctrl,use_from,addr_len);
+                        }
+                        if(!ok && fd>2) {
                             struct sockaddr_storage peer_sa;
                             socklen_t peer_sl=sizeof(peer_sa);
                             if(getpeername(fd,(struct sockaddr *)&peer_sa,&peer_sl)==0 &&
                                peer_sl>=sizeof(struct sockaddr)) {
-                                cp_mainhigh_control_set_peer_addr(s->mh_ctrl,&peer_sa,(size_t)peer_sl);
-                                s->peer_learned=1;
+                                ok=cp_mainhigh_control_set_peer_addr(s->mh_ctrl,&peer_sa,(size_t)peer_sl);
                             }
                         }
+                        if(ok)s->peer_learned=1;
                     }
                     struct timespec ts;
                     uint64_t now_ns=clock_gettime(CLOCK_MONOTONIC,&ts)==0
