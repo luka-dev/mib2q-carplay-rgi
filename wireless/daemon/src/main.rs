@@ -21,6 +21,89 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "nto")]
+struct WifiIeGuard {
+    bt_mac: [u8; 6],
+    device_id: [u8; 6],
+    active: Arc<AtomicBool>,
+    bss_ready: Arc<AtomicBool>,
+    monitor: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "nto")]
+impl WifiIeGuard {
+    fn start(bt_mac: [u8; 6], device_id: [u8; 6]) -> std::io::Result<Self> {
+        let started = match wifi_ie::install_on_qnx_with_bss(bt_mac, device_id) {
+            Ok(started) => started,
+            Err(error) => {
+                let _ = wifi_ie::remove_on_qnx(bt_mac, device_id);
+                return Err(std::io::Error::other(error));
+            }
+        };
+        let active = Arc::new(AtomicBool::new(true));
+        let bss_ready = Arc::new(AtomicBool::new(started));
+        let monitor_active = Arc::clone(&active);
+        let monitor_bss = Arc::clone(&bss_ready);
+        let monitor = match std::thread::Builder::new()
+            .name("mhi2q-wifi-ie".into())
+            .spawn(move || {
+                struct FailOpenOnExit<'a>(&'a AtomicBool, bool);
+                impl Drop for FailOpenOnExit<'_> {
+                    fn drop(&mut self) {
+                        if self.1 {
+                            self.0.store(true, Ordering::Release);
+                        }
+                    }
+                }
+                let mut guard = FailOpenOnExit(&monitor_bss, true);
+                match wifi_ie::monitor_on_qnx_with_bss(
+                    bt_mac,
+                    device_id,
+                    &monitor_active,
+                    Some(&monitor_bss),
+                ) {
+                    Ok(()) => {
+                        // Clean shutdown requested via monitor_active=false.
+                        guard.1 = false;
+                    }
+                    Err(error) => {
+                        eprintln!("[wifi-ie] monitor stopped: {error}");
+                        // Guard fails monitor_bss open on error or panic so reconnect never freezes.
+                    }
+                }
+            }) {
+            Ok(monitor) => monitor,
+            Err(error) => {
+                let _ = wifi_ie::remove_on_qnx(bt_mac, device_id);
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            bt_mac,
+            device_id,
+            active,
+            bss_ready,
+            monitor: Some(monitor),
+        })
+    }
+}
+
+#[cfg(target_os = "nto")]
+impl Drop for WifiIeGuard {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Release);
+        if let Some(monitor) = self.monitor.take() {
+            if monitor.join().is_err() {
+                eprintln!("[wifi-ie] monitor panicked");
+            }
+        }
+        match wifi_ie::remove_on_qnx(self.bt_mac, self.device_id) {
+            Ok(()) => {}
+            Err(error) => eprintln!("[wifi-ie] cleanup error: {error}"),
+        }
+    }
+}
+
 fn main() -> std::io::Result<()> {
     let argument = std::env::args().nth(1);
     #[cfg(target_os = "nto")]
@@ -95,6 +178,10 @@ fn main() -> std::io::Result<()> {
     let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<wireless_daemon::native_api_mfi::NativeApiMfi>::default();
     #[cfg(not(target_os = "nto"))]
     let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<UnavailableAuth>::default();
+    // Keep Wi-Fi IE + WMM/TX power tuning daemon-lifetime (once per process, never
+    // torn down and re-applied mid-stream when btstack reconnects after iAP2 link dead).
+    #[cfg(target_os = "nto")]
+    let mut wifi_ie_guard: Option<WifiIeGuard> = None;
     loop {
         let mut stream = match listener.accept() {
             Ok((stream, _)) => {
@@ -136,63 +223,18 @@ fn main() -> std::io::Result<()> {
             eprintln!("[bridge] stream timeout setup failed: {error}");
             continue;
         }
-        #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-        if !(config.ip_address == "127.0.0.1"
-            && std::env::var("MHI2Q_PHONE_QEMU_FACTORY_FIXTURE").as_deref() == Ok("1"))
-        {
-            wireless_daemon::verify_wireless_ap(&config)?;
-        }
         #[cfg(target_os = "nto")]
-        let (ie_active, bss_ready, ie_monitor) = {
-            let bt_mac = config.bt_mac;
-            let device_id = wifi_ie::parse_mac(&config.device_id).map_err(std::io::Error::other)?;
-            let started = match wifi_ie::install_on_qnx_with_bss(bt_mac, device_id) {
-                Ok(started) => started,
-                Err(error) => {
-                    let _ = wifi_ie::remove_on_qnx(bt_mac, device_id);
-                    return Err(std::io::Error::other(error));
-                }
-            };
-            let active = Arc::new(AtomicBool::new(true));
-            let bss_ready = Arc::new(AtomicBool::new(started));
-            let monitor_active = Arc::clone(&active);
-            let monitor_bss = Arc::clone(&bss_ready);
-            let monitor = match std::thread::Builder::new()
-                .name("mhi2q-wifi-ie".into())
-                .spawn(move || {
-                    struct FailOpenOnExit<'a>(&'a AtomicBool, bool);
-                    impl Drop for FailOpenOnExit<'_> {
-                        fn drop(&mut self) {
-                            if self.1 {
-                                self.0.store(true, Ordering::Release);
-                            }
-                        }
-                    }
-                    let mut guard = FailOpenOnExit(&monitor_bss, true);
-                    match wifi_ie::monitor_on_qnx_with_bss(
-                        bt_mac,
-                        device_id,
-                        &monitor_active,
-                        Some(&monitor_bss),
-                    ) {
-                        Ok(()) => {
-                            // Clean shutdown requested via monitor_active=false.
-                            guard.1 = false;
-                        }
-                        Err(error) => {
-                            eprintln!("[wifi-ie] monitor stopped: {error}");
-                            // Guard fails monitor_bss open on error or panic so reconnect never freezes.
-                        }
-                    }
-                }) {
-                Ok(monitor) => monitor,
-                Err(error) => {
-                    let _ = wifi_ie::remove_on_qnx(bt_mac, device_id);
-                    return Err(error);
-                }
-            };
-            (active, bss_ready, monitor)
-        };
+        if wifi_ie_guard.is_none() {
+            #[cfg(not(feature = "native-api-lab"))]
+            if !(config.ip_address == "127.0.0.1"
+                && std::env::var("MHI2Q_PHONE_QEMU_FACTORY_FIXTURE").as_deref() == Ok("1"))
+            {
+                wireless_daemon::verify_wireless_ap(&config)?;
+            }
+            let device_id =
+                wifi_ie::parse_mac(&config.device_id).map_err(std::io::Error::other)?;
+            wifi_ie_guard = Some(WifiIeGuard::start(config.bt_mac, device_id)?);
+        }
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
         let auth_factory = || MfiChip::with_shared_cache(mfi_bus.clone(), mfi_cert_cache.clone());
         #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
@@ -206,7 +248,7 @@ fn main() -> std::io::Result<()> {
             &receiver,
             tunnel_listener.as_ref(),
             &mut tunnel,
-            Some(&bss_ready),
+            wifi_ie_guard.as_ref().map(|guard| guard.bss_ready.as_ref()),
         );
         #[cfg(not(target_os = "nto"))]
         let result = serve_stream_with_tunnel_server(
@@ -220,19 +262,6 @@ fn main() -> std::io::Result<()> {
         );
         let reset_err = receiver.reset().err();
         let peer_err = receiver.set_peer(None).err();
-        #[cfg(target_os = "nto")]
-        {
-            ie_active.store(false, Ordering::Release);
-            if ie_monitor.join().is_err() {
-                eprintln!("[wifi-ie] monitor panicked");
-            }
-            match wifi_ie::parse_mac(&config.device_id)
-                .and_then(|id| wifi_ie::remove_on_qnx(config.bt_mac, id))
-            {
-                Ok(()) => {}
-                Err(error) => eprintln!("[wifi-ie] cleanup error: {error}"),
-            }
-        }
         if let Some(error) = reset_err {
             return Err(error);
         }

@@ -414,8 +414,11 @@ pub(crate) fn classify_bss_query(result: Result<String, String>) -> Result<BssSt
     }
 }
 
+/// Periodic post-start `sys_cfg_bss_status` polling is strictly opt-in (`CP_BSS_MONITOR=1`):
+/// Marvell SD8787 (`devnp-mrvl_wlan`) wedges `HostCmd 0x00b0` (`ETIMEDOUT` -> `io-pkt` deadlock)
+/// when management ioctls are issued repeatedly during active AirPlay streaming.
 pub(crate) fn bss_stop_monitor_enabled(value: Option<&str>) -> bool {
-    !matches!(value.map(str::trim), Some("0"))
+    matches!(value.map(str::trim), Some("1" | "true" | "on"))
 }
 
 #[cfg(target_os = "nto")]
@@ -887,8 +890,10 @@ mod tests {
             Ok(BssStatus::TransientError(_))
         ));
         assert!(classify_bss_query(Err(format!("{CONTROL_STOPPED} hung"))).is_err());
-        assert!(bss_stop_monitor_enabled(None));
+        assert!(!bss_stop_monitor_enabled(None));
         assert!(bss_stop_monitor_enabled(Some("1")));
+        assert!(bss_stop_monitor_enabled(Some("true")));
+        assert!(bss_stop_monitor_enabled(Some("on")));
         assert!(!bss_stop_monitor_enabled(Some("0")));
         assert!(!bss_stop_monitor_enabled(Some(" 0 ")));
     }
