@@ -48,7 +48,7 @@ public final class PadGestures {
     private static final long P2_SETTLE_MS = 32L;              /* direct 2-finger landing settle */
     private static final long P2_STAGGER_SETTLE_MS = 16L;      /* shorter settle after 1F->2F stagger */
     private static final long P2_STAGGER_REWIND_MS = 220L;     /* rewind cursor if 2nd finger lands <=220ms */
-    private static final double SWIPE_ENGAGE_PAD = 18.0;       /* ~0.8 mm move commits swipe */
+    private static final double SWIPE_ENGAGE_PAD = 24.0;       /* ~1.05 mm move commits swipe (ignores 2F landing creep) */
     private static final double SWIPE_GAIN_X = 1.65;           /* 450 u -> 742 px clean Home page flip */
     private static final double SWIPE_GAIN_Y = 0.52;           /* 700 u -> 364 px smooth scroll, no edge slam */
     private static final double PAN_GAIN = 0.15;               /* keep pinch center anchored (no vertical tilt drift) */
@@ -56,8 +56,12 @@ public final class PadGestures {
     private static final double MIN_PINCH_RADIUS = 18.0;
     private static final double MAX_PINCH_RADIUS = 220.0;
     private static final double PINCH_HYSTERESIS = 20.0;       /* ~0.86 mm spread commits pinch */
-    private static final double PINCH_DOMINANCE_RATIO = 0.60;  /* live pinches 0.97..2.26 vs swipes <=0.24 */
-    private static final double PINCH_HOLD_DELTA = 12.0;       /* don't steal a developing pinch into swipe */
+    /* Audi B9 TouchEvent.getDistance() is 1/2.863 of 1024-unit pad coords, so a 1-finger-static
+     * pinch has raw deltaDist/centerMove = 2/2.863 = 0.70 on-axis and ~0.49 at 45 deg off-axis,
+     * whereas 2-finger swipes stay <= 0.24. 0.40 raw = 1.15x true span/centroid ratio. */
+    private static final double PINCH_DOMINANCE_RATIO = 0.40;
+    private static final double PINCH_HOLD_DELTA = 10.0;       /* don't steal a developing pinch into swipe */
+    private static final double PINCH_HOLD_RATIO = 0.35;       /* 1.00x true span/centroid hold threshold */
     private static final double PINCH_EXP = 1.65;
 
     private final int width, height, pad;
@@ -103,6 +107,9 @@ public final class PadGestures {
     /* Contact state. */
     private int fingers, sent, firstX, firstY, secondX, secondY;
     private boolean blocked;
+    /* True while one anchor finger remains down after lifting the second finger of a 2F gesture:
+     * suppresses 1F cursor jump/click, while still allowing repeated 1F->2F pinches without lifting both. */
+    private boolean p2TrailingOne;
 
     public PadGestures(int w, int h, int resolution, boolean rhd, Output out) {
         width = w; height = h; pad = resolution; output = out;
@@ -153,6 +160,7 @@ public final class PadGestures {
         knobDragUnlocked = false;
         postKnobLockUntil = 0L;
         strokeDownValid = false;
+        p2TrailingOne = false;
         if (fingers != 0) blocked = true;
         microRemX = 0.0; microRemY = 0.0;
         histCount = 0;
@@ -167,6 +175,7 @@ public final class PadGestures {
     public void softTimeout() {
         if (!knobHeld) release();
         fingers = 0;
+        p2TrailingOne = false;
         movedPastDeadzone = false;
         strokeDownValid = false;
         microRemX = 0.0; microRemY = 0.0;
@@ -203,6 +212,7 @@ public final class PadGestures {
 
     public boolean knobDown(long now) {
         if (fingers == 2 || knobHeld) return false;
+        p2TrailingOne = false;
         postKnobLockUntil = 0L;
 
         int tx = x;
@@ -277,7 +287,7 @@ public final class PadGestures {
      * Never clicks and never moves the cursor.
      */
     public boolean hardwareTap(long now) {
-        if (blocked || fingers > 1) return false;
+        if (blocked || fingers > 1 || p2TrailingOne) return false;
         microRemX = 0.0; microRemY = 0.0;
         return true;
     }
@@ -285,7 +295,7 @@ public final class PadGestures {
     public void sample(int count, int px, int py, int distance, int angle, boolean palm, long now) {
         if (count == 0) {
             if (!knobHeld) release();
-            fingers = 0; blocked = false;
+            fingers = 0; blocked = false; p2TrailingOne = false;
             movedPastDeadzone = false;
             strokeDownValid = false;
             postKnobLockUntil = 0L;
@@ -306,22 +316,38 @@ public final class PadGestures {
         if (count != fingers) {
             postKnobLockUntil = 0L;
             if (fingers == 2) {
-                /* Lifting one finger of a 2-finger gesture must never jump or click. */
+                /* Lifting one finger of a 2-finger gesture must never jump or click,
+                 * but keeping one anchor finger static on the pad must allow placing the
+                 * second finger back down for consecutive pinches (2 -> 1 -> 2). */
+                if (count == 1) {
+                    release();
+                    p2Zooming = false; p2BaseDist = 0; p2RefDist = 0; p2Mode = P2_UNDECIDED;
+                    strokeDownValid = false;
+                    movedPastDeadzone = false;
+                    microRemX = 0.0; microRemY = 0.0;
+                    histCount = 0;
+                    prevPadX = px; prevPadY = py; prevTime = now;
+                    fingers = 1;
+                    p2TrailingOne = true;
+                    return;
+                }
                 cancel();
                 return;
             }
             if (count == 2) {
                 if (knobHeld) knobUp(now);
+                boolean wasTrailingOne = p2TrailingOne;
+                p2TrailingOne = false;
                 /* Staggered 2-finger landing (74% of live 2F strokes start as 1F for 1..180ms):
                  * rewind any accidental 1F cursor drift back to stroke start! */
-                boolean staggered = (fingers == 1 && strokeDownValid
+                boolean staggered = !wasTrailingOne && (fingers == 1 && strokeDownValid
                     && now >= strokeDownTime && (now - strokeDownTime) <= P2_STAGGER_REWIND_MS);
                 if (staggered) {
                     fx = strokeDownFx; fy = strokeDownFy;
                     x = clip((int)Math.round(fx), width - 1);
                     y = clip((int)Math.round(fy), height - 1);
                 }
-                p2SettleMs = (staggered && (now - strokeDownTime) >= 30L)
+                p2SettleMs = (wasTrailingOne || (staggered && (now - strokeDownTime) >= 30L))
                     ? P2_STAGGER_SETTLE_MS : P2_SETTLE_MS;
                 strokeDownValid = false;
                 originX = x; originY = y;
@@ -340,6 +366,7 @@ public final class PadGestures {
                 return;
             } else {
                 /* 1-finger touch-down: wake cursor at current position with zero movement. */
+                p2TrailingOne = false;
                 downPadX = px; downPadY = py;
                 prevPadX = px; prevPadY = py;
                 prevTime = now;
@@ -365,6 +392,11 @@ public final class PadGestures {
         }
 
         if (count == 1) {
+            if (p2TrailingOne) {
+                /* Ignore single anchor finger remaining after 2F lift until lift or next 2F pinch. */
+                prevPadX = px; prevPadY = py; prevTime = now;
+                return;
+            }
             /* Brief post-knob-release un-squish guard: ignore small rebound for 110 ms. */
             if (!knobHeld && postKnobLockUntil > 0L) {
                 double pdx = (double)(px - postKnobLockPadX);
@@ -486,7 +518,7 @@ public final class PadGestures {
                 p2RefDist = distance;
             } else if (centerMove >= SWIPE_ENGAGE_PAD
                 && !(pairInput && deltaDist >= PINCH_HOLD_DELTA
-                    && (double)deltaDist > 0.55 * centerMove)) {
+                    && (double)deltaDist > PINCH_HOLD_RATIO * centerMove)) {
                 p2Mode = P2_SWIPE;
                 /* Anchor 2-finger swipe/scroll/pan directly at the fixed cursor position. */
                 swipeOriginX = originX;

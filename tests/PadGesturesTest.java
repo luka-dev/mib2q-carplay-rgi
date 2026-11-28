@@ -231,6 +231,73 @@ public final class PadGesturesTest implements PadGestures.Output {
             "pinch did not anchor at cursor X: cx=" + epCx0 + " cursorX=" + epCursorX);
         check(Math.abs(epCy1 - epCy0) <= 30, "pinch drifted vertically into tilt: dy=" + (epCy1 - epCy0));
 
+        /* 4f. One-finger-static pinches (live MU1316 traces 2F#14, 2F#16, 2F#20):
+         *     - Slow 19u resting drift before spreading must NOT lock into P2_SWIPE (2F#16).
+         *     - Diagonal 1-finger-static spread (ratio ~0.534) must hold and commit P2_PINCH (2F#20).
+         *     - Lifting only the moving finger (2 -> 1) while keeping anchor finger static must
+         *       not move/click cursor AND must allow repeated pinches (2 -> 1 -> 2 -> 1 -> 2 -> 0, 2F#14). */
+        PadGesturesTest staticP = new PadGesturesTest();
+        int spX = staticP.pad.x(), spY = staticP.pad.y();
+        /* Trace 2F#16: 245ms rest with 19u drift, then pinch spread 103 -> 241. */
+        staticP.sample(1, 571, 308, 0, 1000);
+        staticP.sample(2, 586, 465, 103, 1026);
+        staticP.sample(2, 587, 476, 105, 1076);
+        staticP.sample(2, 587, 481, 107, 1172);
+        staticP.sample(2, 587, 484, 110, 1271); /* cm=19 < 24 -> still undecided */
+        staticP.sample(2, 577, 493, 119, 1535); /* cm=29.4, dd=16, ratio=0.544 > 0.35 -> held for pinch */
+        staticP.sample(2, 577, 500, 135, 1592); /* dd=32 >= 20, ratio=0.886 -> PINCH! */
+        staticP.sample(2, 578, 470, 241, 1820);
+        check(staticP.events.size() >= 2 && staticP.events.get(0)[0] == 2,
+            "1-finger-static slow-start pinch (2F#16) wrongly became swipe");
+        staticP.sample(0, 423, 954, 0, 1900);
+        staticP.events.clear();
+
+        /* Trace 2F#20: diagonal 1-finger-static spread (cm=26.2, dd=14 -> ratio=0.534) then 156..314. */
+        staticP.sample(1, 526, 296, 0, 2000);
+        staticP.sample(2, 568, 461, 110, 2020);
+        staticP.sample(2, 568, 474, 116, 2065);
+        staticP.sample(2, 565, 487, 124, 2091); /* ratio=0.534 > 0.35 -> held for pinch */
+        staticP.sample(2, 563, 475, 156, 2121); /* dd=46 -> PINCH! */
+        staticP.sample(2, 518, 458, 266, 2213);
+        check(staticP.events.size() >= 2 && staticP.events.get(0)[0] == 2,
+            "diagonal 1-finger-static pinch (2F#20) wrongly became swipe");
+        staticP.sample(0, 415, 952, 0, 2260);
+        staticP.events.clear();
+
+        /* Trace 2F#14: repeated 1-finger-static pinches without lifting the anchor finger (2->1->2->1->2->0). */
+        staticP.sample(1, 917, 318, 0, 3000);
+        staticP.sample(2, 542, 582, 302, 3043);
+        staticP.sample(2, 504, 595, 274, 3044);
+        staticP.sample(2, 475, 610, 249, 3077); /* Pinch #1 */
+        staticP.sample(2, 455, 630, 215, 3128);
+        int pinch1Count = staticP.events.size();
+        check(pinch1Count >= 2 && staticP.events.get(0)[0] == 2, "repeated static pinch #1 failed");
+        /* Lift moving finger only -> contact lifts, anchor finger motion ignored (no cursor drift/click). */
+        staticP.sample(1, 217, 825, 0, 3178);
+        staticP.sample(1, 185, 828, 0, 3380);
+        check(staticP.previous == 0 && staticP.pad.x() == spX && staticP.pad.y() == spY,
+            "trailing anchor finger moved cursor or left contact down");
+        /* Place 2nd finger down again -> Pinch #2 MUST work without lifting anchor finger! */
+        staticP.sample(2, 545, 567, 311, 3524);
+        staticP.sample(2, 506, 587, 279, 3550); /* Pinch #2 */
+        staticP.sample(2, 439, 628, 215, 3662);
+        int pinch2Count = staticP.events.size();
+        check(pinch2Count >= pinch1Count + 3 && staticP.events.get(pinch2Count - 1)[0] == 2,
+            "repeated static pinch #2 was dropped after 2->1->2");
+        /* Lift moving finger again, then Pinch #3! */
+        staticP.sample(1, 201, 825, 0, 3769);
+        check(staticP.previous == 0, "pinch #2 did not lift on 2->1");
+        staticP.sample(2, 555, 561, 309, 4050);
+        staticP.sample(2, 506, 577, 275, 4081); /* Pinch #3 */
+        staticP.sample(2, 394, 638, 186, 4234);
+        int pinch3Count = staticP.events.size();
+        check(pinch3Count >= pinch2Count + 3 && staticP.events.get(pinch3Count - 1)[0] == 2,
+            "repeated static pinch #3 was dropped after 2->1->2");
+        staticP.sample(1, 200, 823, 0, 4262);
+        staticP.sample(0, 199, 827, 0, 4453);
+        check(staticP.previous == 0 && staticP.pad.x() == spX && staticP.pad.y() == spY,
+            "repeated static pinch left contact stuck or drifted cursor");
+
         /* 5. 2-finger Pinch engages 2-contact PinchTransport ONLY after 32 ms settle
          *    when spread exceeds hysteresis (28) AND dominates center movement (> 1.25x). */
         sample(2, 300, 300, 70, 900);
