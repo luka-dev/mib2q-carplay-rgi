@@ -349,4 +349,29 @@ done
 run_uninstall || fail cn-uninstall "CN uninstall failed"
 cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$CN_DIR/devnp-mrvl_wlan-sdiorm.so" || fail cn-uninstall "CN Wi-Fi not restored"
 
+# ---- 8. rc_local_manage.sh boot.sh anchor + comment-only rc.local guard ----
+BAD_BOOT="$T/bad_boot.sh"
+printf '#!/bin/sh\n# rc.local is intentionally disabled\necho boot\n' > "$BAD_BOOT"
+cp "$BAD_BOOT" "$BAD_BOOT.orig"
+if "$SH" "$ROOT/wireless/integration/rc_local_manage.sh" preflight "$T/rc_bad" "$BAD_BOOT" 2>/dev/null; then
+    fail rc-preflight "commented rc.local fooled preflight"
+fi
+if "$SH" "$ROOT/wireless/integration/rc_local_manage.sh" install "$T/rc_bad" "$BAD_BOOT" 2>/dev/null; then
+    fail rc-install "install succeeded without startup.sh anchor"
+fi
+cmp -s "$BAD_BOOT" "$BAD_BOOT.orig" || fail rc-install "failed install modified boot.sh"
+[ ! -e "$T/rc_bad" ] || fail rc-install "failed install left rc.local behind"
+
+# ---- 9. Standalone uninstall survives unreadable dir (non-zero find) without losing SI ----
+make_unit us
+run_install "cat $T/us" || fail find-err "install failed"
+mkdir -p "$U/mnt/app/unreadable_dir"
+chmod 000 "$U/mnt/app/unreadable_dir"
+run_uninstall || { chmod 755 "$U/mnt/app/unreadable_dir"; fail find-err "uninstall failed with unreadable dir"; }
+chmod 755 "$U/mnt/app/unreadable_dir"
+cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$US_APP/eso/bin/apps/smartphone_integrator" ||
+    fail find-err "stock SI not restored when find exited non-zero"
+cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$US_APP/eso/bin/apps/btstack" ||
+    fail find-err "stock btstack not restored when find exited non-zero"
+
 echo "Unified full M.I.B. wireless+wired installer/uninstaller E2E ($SH): PASS"

@@ -613,9 +613,11 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             if (phase == 2) {
                 pad.captured = false;
                 pad.wakePending = false;
-                /* Also clear a suppressed contact whose release arrived under a popup
-                 * (without wiping flick coasting started by a normal release above). */
-                if (!released) pad.gestures.sample(0,0,0,0,0,true,0);
+                /* Also clear a suppressed contact whose release arrived under a popup. */
+                if (!released) {
+                    try { pad.gestures.sample(0,0,0,0,0,true,0); }
+                    catch (RuntimeException ignored) { }
+                }
             }
         }
     }

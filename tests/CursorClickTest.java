@@ -323,30 +323,40 @@ public class CursorClickTest {
         if (CursorPad.knobKey(dsi, false))
             throw new AssertionError("stale knobPressConsumed ate stock knob release");
 
-        /* NativeCursorTransport: EVT_CURSOR_READY (0 or 1) resets lastSentVisible so a
-         * DisplayManager rebuild or bus reconnect never skips the next show(); renew()
-         * returns false and clears lastSentVisible when transport drops. */
+        /* NativeCursorTransport: EVT_CURSOR_READY (0 or 1) resets lastSentVisible while
+         * preserving desiredVisible so renew() resyncs (or returns false when unavailable). */
+        Field fDesired = nc.getClass().getDeclaredField("desiredVisible");
+        fDesired.setAccessible(true);
         Field fLastSent = nc.getClass().getDeclaredField("lastSentVisible");
         fLastSent.setAccessible(true);
         Method mOnFrame = nc.getClass().getDeclaredMethod("onFrame", int.class, int.class, byte[].class, int.class);
         mOnFrame.setAccessible(true);
         Method mRenew = nc.getClass().getDeclaredMethod("renew", long.class);
         mRenew.setAccessible(true);
+        fDesired.setBoolean(nc, true);
         fLastSent.setBoolean(nc, true);
         mOnFrame.invoke(nc, Integer.valueOf(CarplayBus.EVT_CURSOR_READY),
             Integer.valueOf(CarplayBus.FLAG_BINARY), new byte[]{1}, Integer.valueOf(1));
         if (fLastSent.getBoolean(nc))
             throw new AssertionError("EVT_CURSOR_READY=1 did not reset lastSentVisible");
+        if (!fDesired.getBoolean(nc))
+            throw new AssertionError("EVT_CURSOR_READY=1 unexpectedly cleared desiredVisible");
+        /* Even right after a sticky READY=1 replay, renew() must attempt resync (and fail
+         * cleanly here since CarplayBus is disconnected, clearing desiredVisible). */
+        if (((Boolean) mRenew.invoke(nc, Long.valueOf(100L))).booleanValue())
+            throw new AssertionError("renew skipped resync after sticky READY=1 replay");
+        if (fDesired.getBoolean(nc) || fLastSent.getBoolean(nc))
+            throw new AssertionError("failed renew did not clear desiredVisible/lastSentVisible");
+        fDesired.setBoolean(nc, true);
         fLastSent.setBoolean(nc, true);
         mOnFrame.invoke(nc, Integer.valueOf(CarplayBus.EVT_CURSOR_READY),
             Integer.valueOf(CarplayBus.FLAG_BINARY), new byte[]{0}, Integer.valueOf(1));
         if (fLastSent.getBoolean(nc))
             throw new AssertionError("EVT_CURSOR_READY=0 did not reset lastSentVisible");
-        fLastSent.setBoolean(nc, true);
         if (((Boolean) mRenew.invoke(nc, Long.valueOf(5000L))).booleanValue())
             throw new AssertionError("renew succeeded while transport unavailable");
-        if (fLastSent.getBoolean(nc))
-            throw new AssertionError("failed renew did not clear lastSentVisible");
+        if (fDesired.getBoolean(nc) || fLastSent.getBoolean(nc))
+            throw new AssertionError("failed renew did not clear visibility flags");
 
         fCur.set(null, null);
 

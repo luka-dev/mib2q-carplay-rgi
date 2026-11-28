@@ -147,7 +147,11 @@ foreign_mods() {   # names of the other CarPlay mods found on the unit, space-se
 }
 FOREIGN_MARK=/tmp/carplay_foreign_mod_ok
 
-backup_once() { [ -e "$2" ] || cp -p "$1" "$2" || { echo "FAILED backup $2"; return 1; }; }
+backup_once() {
+    [ -e "$2" ] && return 0
+    _btmp=$2.tmp.$$
+    cp -p "$1" "$_btmp" && mv -f "$_btmp" "$2" || { rm -f "$_btmp"; echo "FAILED backup $2"; return 1; }
+}
 
 # List every payload file into $2.  Normally from manifest.txt (written by
 # prepare_install.sh), checking each file on its own: no walk of the card at all, and a
@@ -539,8 +543,13 @@ patch_lang() {
     rm -f "$LANG_ZIP.carplay-new"
     # the zip is read whole (US 0.5 MB, EU 4.2 MB, 16 MB heap measured); default micropython
     # heaps are smaller.  A build without -X support gets one plain try.
-    "$mp" -X heapsize=32M "$RES/carplay_lang.py" "$LANG_ZIP" || "$mp" "$RES/carplay_lang.py" "$LANG_ZIP" ||
-        { rm -f "$LANG_ZIP.carplay-new"; echo "  WARN CarPlay texts not added - the settings rows will have NO labels"; }
+    if "$mp" -X heapsize=32M "$RES/carplay_lang.py" "$LANG_ZIP" || "$mp" "$RES/carplay_lang.py" "$LANG_ZIP"; then
+        chmod 644 "$LANG_ZIP" 2>/dev/null || true
+    else
+        rm -f "$LANG_ZIP.carplay-new"
+        chmod 644 "$LANG_ZIP" 2>/dev/null || true
+        echo "  WARN CarPlay texts not added - the settings rows will have NO labels"
+    fi
 }
 
 # ---- smartphone_integrator: SI error re-arm, patched into THIS unit's own binary --------
@@ -755,35 +764,59 @@ patch_wireless() {
         4) echo "  WARN wireless CarPlay skipped (smartphone_integrator layout unsupported) - wired CarPlay active"; return 0 ;;
         *) echo "FAILED wireless SI compatibility check"; return 1 ;;
     esac
+    if [ -f "$BOOT_SH" ]; then
+        /bin/sh "$WDIR/hooks/rc_local_manage.sh" preflight "$RC_LOCAL" "$BOOT_SH" ||
+            { echo "  WARN wireless CarPlay skipped ($BOOT_SH lacks startup.sh anchor) - wired CarPlay active"; return 0; }
+    fi
     backup_once "$BT_BIN" "$BT_BIN.carplay-stock" || return 1
     backup_once "$SI_BIN" "$SI_BIN.carplay-stock" || return 1
     mkdir -p "$SI_WIRELESS_DIR" || { echo "FAILED mkdir $SI_WIRELESS_DIR"; return 1; }
     rm -f "$BT_BIN.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"
+    # Stage ALL wireless binaries, helpers, pairing dir, and autostart BEFORE replacing live
+    # btstack or SI_BIN so a mid-step failure can never expose a launcher with missing targets.
     "$mp" -X heapsize=32M "$RES/btstack_patcher.py" patch "$WDIR" "$BT_BIN.carplay-stock" "$BT_BIN.carplay-new" ||
         { rm -f "$BT_BIN.carplay-new"; echo "FAILED on-device btstack graft"; return 1; }
-    chmod 755 "$BT_BIN.carplay-new" && mv -f "$BT_BIN.carplay-new" "$BT_BIN" ||
-        { rm -f "$BT_BIN.carplay-new"; echo "FAILED activate $BT_BIN"; return 1; }
+    chmod 755 "$BT_BIN.carplay-new" ||
+        { rm -f "$BT_BIN.carplay-new"; echo "FAILED chmod $BT_BIN.carplay-new"; return 1; }
     "$mp" -X heapsize=32M "$RES/si_wireless_patcher.py" patch "$SI_BIN.carplay-stock" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" ||
-        { rm -f "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"; echo "FAILED on-device wireless SI patch"; return 1; }
+        { rm -f "$BT_BIN.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"; echo "FAILED on-device wireless SI patch"; return 1; }
     chmod 755 "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" &&
         mv -f "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator" ||
-        { rm -f "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"; echo "FAILED activate wireless SI"; return 1; }
-    install_one "$WDIR/si/libsi_adapter.so" "$SI_WIRELESS_DIR/libsi_adapter.so" 755 || return 1
-    install_one "$WDIR/si_startup" "$SI_BIN" 755 || return 1
+        { rm -f "$BT_BIN.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"; echo "FAILED stage wireless SI"; return 1; }
+    install_one "$WDIR/si/libsi_adapter.so" "$SI_WIRELESS_DIR/libsi_adapter.so" 755 ||
+        { rm -f "$BT_BIN.carplay-new"; return 1; }
     for name in wireless-daemon dio_owner_exec wireless_runtime mdns_probe \
                 wireless_autoconf carplay_startup.sh \
                 wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
-        install_one "$WDIR/hooks/$name" "/mnt/app/root/hooks/$name" 755 || return 1
+        install_one "$WDIR/hooks/$name" "/mnt/app/root/hooks/$name" 755 ||
+            { rm -f "$BT_BIN.carplay-new"; return 1; }
     done
     mkdir -p "$WIRELESS_PAIRING_DIR" && chmod 700 "$WIRELESS_DIR" "$WIRELESS_PAIRING_DIR" ||
-        { echo "FAILED prepare $WIRELESS_PAIRING_DIR"; return 1; }
+        { rm -f "$BT_BIN.carplay-new"; echo "FAILED prepare $WIRELESS_PAIRING_DIR"; return 1; }
     if [ -f "$BOOT_SH" ]; then
         /bin/sh "$WDIR/hooks/rc_local_manage.sh" install "$RC_LOCAL" "$BOOT_SH" ||
-            { echo "FAILED wireless autostart install ($RC_LOCAL / $BOOT_SH)"; return 1; }
+            { rm -f "$BT_BIN.carplay-new"; echo "FAILED wireless autostart install ($RC_LOCAL / $BOOT_SH)"; return 1; }
     else
         /bin/sh "$WDIR/hooks/rc_local_manage.sh" install "$RC_LOCAL" ||
-            { echo "FAILED wireless autostart install ($RC_LOCAL)"; return 1; }
+            { rm -f "$BT_BIN.carplay-new"; echo "FAILED wireless autostart install ($RC_LOCAL)"; return 1; }
     fi
+    # Final activation: live btstack + SI launcher only once every staged dependency is in place.
+    mv -f "$BT_BIN.carplay-new" "$BT_BIN" || {
+        rm -f "$BT_BIN.carplay-new"
+        echo "FAILED activate $BT_BIN"
+        return 1
+    }
+    install_one "$WDIR/si_startup" "$SI_BIN" 755 || {
+        [ -e "$BT_BIN.carplay-stock" ] && cp -p "$BT_BIN.carplay-stock" "$BT_BIN" 2>/dev/null || true
+        if [ -f "$BOOT_SH" ]; then
+            /bin/sh "$WDIR/hooks/rc_local_manage.sh" rollback "$RC_LOCAL" "$BOOT_SH" 2>/dev/null || true
+        else
+            /bin/sh "$WDIR/hooks/rc_local_manage.sh" rollback "$RC_LOCAL" 2>/dev/null || true
+        fi
+        echo "FAILED activate wireless SI launcher (rolled back btstack/autostart)"
+        return 1
+    }
+    rm -rf /mnt/app/root/si-wireless-stage2
     if [ "$(uname -s 2>/dev/null)" = QNX ] && [ -x /mnt/app/root/hooks/wireless_autoconf ] &&
        [ -r /tmp/uaputl.cfg ] && [ -r /mnt/persist/var/fw/persistence.sqlite ]; then
         LD_LIBRARY_PATH=/mnt/app/armle/usr/lib:/mnt/app/eso/lib \
@@ -819,7 +852,7 @@ uninstall_wireless() {
              /mnt/app/root/hooks/rc_local_manage.sh; do
         [ -e "$f" ] && rm -f "$f"
     done
-    rm -rf "$SI_WIRELESS_DIR" "$WIRELESS_DIR"
+    rm -rf "$SI_WIRELESS_DIR" /mnt/app/root/si-wireless-stage2 "$WIRELESS_DIR"
     rm -f /mnt/persist/.carplay_dio_generation /mnt/persist/.carplay_dio_owner.lock \
           /mnt/persist/.carplay_dio_wired_priority.lock /mnt/persist/.carplay_mdns_runtime.lock \
           /mnt/persist/.carplay_si_adapter.lock \
@@ -975,15 +1008,15 @@ EOF
         if rm -f "$j"; then echo "  removed $j (M.I.B. NavActiveIgnore conflicts with CarPlay app state)"
         else echo "  WARN could not remove $j"; fi
     done
-    patch_si || exit 1
-    patch_airplay_decoder || exit 1
-    patch_deva || exit 1
-    patch_displaymanager || exit 1
-    patch_wifi || exit 1
-    patch_mcd || exit 1
-    patch_mcd_conf || exit 1
-    patch_wireless || exit 1
-    gate_audio || exit 1
+    patch_si || { sync; exit 1; }
+    patch_airplay_decoder || { sync; exit 1; }
+    patch_deva || { sync; exit 1; }
+    patch_displaymanager || { sync; exit 1; }
+    patch_wifi || { sync; exit 1; }
+    patch_mcd || { sync; exit 1; }
+    patch_mcd_conf || { sync; exit 1; }
+    patch_wireless || { sync; exit 1; }
+    gate_audio || { sync; exit 1; }
     patch_json
     patch_ncm
     patch_pf
@@ -996,14 +1029,26 @@ EOF
     echo "DONE (install). Reboot the HU to load."
     ;;
 uninstall)
-    uninstall_wireless
+    # Restore stock SI before uninstall_wireless deletes $SI_WIRELESS_DIR (the launcher's target).
+    [ -e "$SI_BIN.carplay-stock" ] && mv -f "$SI_BIN.carplay-stock" "$SI_BIN" && echo "  restored $SI_BIN"
+    if [ ! -e "$SI_BIN.carplay-stock" ]; then
+        uninstall_wireless
+    else
+        echo "  ERROR could not restore $SI_BIN; keeping $SI_WIRELESS_DIR intact"
+    fi
     rm -f /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch
     cd "$ROOT" || { rm -f "$LIST"; exit 1; }
     while IFS= read -r f; do
-        case $f in *.DS_Store) continue ;; esac
+        case $f in *.DS_Store|*/._*) continue ;; esac
         dest=/${f#./}
-        if is_replaced "$dest" && [ -e "$dest.carplay-stock" ]; then
-            mv -f "$dest.carplay-stock" "$dest" || echo "WARN restore $dest"
+        # Mirror the install exclusions so repeat uninstall with an old manifest never deletes
+        # live stock firmware binaries or network profiles.
+        case $dest in
+            */armle/sbin/io-sdiorm-mib2-qc|*/proc/boot/io-sdiorm-mib2-qc|*/etc/pf.conf|*/etc/pf.ecm0.conf|*/etc/pf.mlan0.conf|*/etc/pf.ppp0.conf|*/armle/lib/dll/deva-ctrl-qc.so|*/eso/bin/apps/smartphone_integrator)
+                continue ;;
+        esac
+        if is_replaced "$dest"; then
+            [ -e "$dest.carplay-stock" ] && { mv -f "$dest.carplay-stock" "$dest" || echo "WARN restore $dest"; }
         else
             rm -f "$dest" "$dest.carplay-stock"
         fi
@@ -1027,12 +1072,19 @@ uninstall)
         s=/mnt/system/etc/$profile
         [ -e "$s.carplay-stock" ] && mv -f "$s.carplay-stock" "$s"
     done
+    rm -f "$SI_BIN.carplay-new" "$BT_BIN.carplay-new" "$AIRPLAY_LIB.carplay-new" \
+          "$DEVA_LIB.carplay-new" "$DM_LIB.carplay-new" "$MCD_BIN.carplay-new" \
+          "$LANG_ZIP.carplay-new"
     # renderers' GL program-binary cache (common/gl_program_cache.h)
     rm -rf /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
     sync
     echo "Making sure it is saved (20 s)..."
     sleep "${CARPLAY_SAVE_WAIT:-20}"   # host tests set 0
     sync
+    if [ -e "$SI_BIN.carplay-stock" ]; then
+        echo "FAILED (uninstall): stock $SI_BIN could not be restored"
+        exit 1
+    fi
     echo "DONE (uninstall). Reboot the HU."
     ;;
 *)

@@ -731,13 +731,16 @@ static uint64_t now_us(void) {
     return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
 }
 
-static void set_window_visible(bool vis) {
-    if (!g_win || !g_ctx || g_win_visible == vis) return;
+static bool set_window_visible(bool vis) {
+    if (!g_win || !g_ctx) return false;
+    if (g_win_visible == vis) return true;
     int v = vis ? 1 : 0;
-    if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_VISIBLE, &v) == 0) {
-        g_win_visible = vis;
-        (void)g_scr.flush_context(g_ctx, 0);
+    if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_VISIBLE, &v) != 0) {
+        return false;
     }
+    g_win_visible = vis;
+    (void)g_scr.flush_context(g_ctx, 0);
+    return true;
 }
 
 static uint64_t now_ms(void) {
@@ -976,11 +979,11 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
     bool want_vis = (st->flags & CURSOR_FLAG_VISIBLE) != 0 && st->alpha > 0;
     if (!want_vis) {
         if (*last_visible) {
-            (void)present_frame(false, 0, 0, 0);
-            set_window_visible(false);
-            *last_visible = false;
+            bool cleared = present_frame(false, 0, 0, 0);
+            bool hidden = set_window_visible(false);
+            if (cleared || hidden) *last_visible = false;
         } else if (g_win_visible) {
-            set_window_visible(false);
+            (void)set_window_visible(false);
         }
         *vel_x = 0.0f; *vel_y = 0.0f;
         anim->bloom = 0.0f;
@@ -1192,11 +1195,10 @@ static bool apply_state(const cursor_state_t *st, bool new_cmd, uint64_t now,
     if (py_i < 0) py_i = 0; else if (py_i >= CURSOR_SCREEN_H) py_i = CURSOR_SCREEN_H - 1;
     int pos[2] = { px_i, py_i };
     int alpha = (int)st->alpha;
-    if (redraw || !*last_visible || pos[0] != last_pos[0] || pos[1] != last_pos[1]
+    if (redraw || !*last_visible || !g_win_visible || pos[0] != last_pos[0] || pos[1] != last_pos[1]
             || alpha != *last_alpha) {
         if (log_verbose()) t_p0 = now_us();
-        if (present_frame(true, pos[0], pos[1], alpha)) {
-            set_window_visible(true);
+        if (present_frame(true, pos[0], pos[1], alpha) && set_window_visible(true)) {
             last_pos[0] = pos[0];
             last_pos[1] = pos[1];
             *last_alpha = alpha;
@@ -1430,6 +1432,10 @@ static void overlay_init(void) {
     memset(&g_pending, 0, sizeof(g_pending));
     g_ready = false;
 
+    /* Publish initial READY=0 BEFORE spawning overlay_thread so a fast adoption in the
+     * worker thread can never be overwritten by a delayed READY=0 from overlay_init. */
+    publish_ready(false);
+
     bool created = false;
     if (resolve_screen_api() && open_screen_context()) {
         if (open_managed_window() && pthread_create(&g_tid, NULL, overlay_thread, NULL) == 0) {
@@ -1450,8 +1456,6 @@ static void overlay_init(void) {
     } else {
         LOG_WARN(LOG_MODULE, "native QNX Screen cursor unavailable");
     }
-    /* Not ready until the DisplayManager adopts the window (overlay thread). */
-    publish_ready(false);
 }
 
 static void overlay_shutdown(void) {

@@ -84,7 +84,18 @@ has_block() {
 }
 
 boot_has_rc_local() {
-    [ -n "$BOOT_PATH" ] && [ -f "$BOOT_PATH" ] && grep -Fq 'rc.local' "$BOOT_PATH"
+    [ -n "$BOOT_PATH" ] && [ -f "$BOOT_PATH" ] &&
+        awk '!/^[[:space:]]*#/ && index($0, "rc.local") > 0 { found = 1; exit } END { exit(found ? 0 : 1) }' "$BOOT_PATH"
+}
+
+same_text() {
+    [ -f "$1" ] && [ -f "$2" ] && [ "$(cat "$1")" = "$(cat "$2")" ]
+}
+
+atomic_backup() {
+    [ -e "$2" ] && return 0
+    _btmp="${2}.carplay-tmp.$$"
+    cp -p "$1" "$_btmp" && mv -f "$_btmp" "$2" || { rm -f "$_btmp"; return 1; }
 }
 
 if [ "$ACTION" = preflight ]; then
@@ -128,28 +139,57 @@ install_boot_hook() {
     if boot_has_rc_local; then
         return 0
     fi
-    [ -e "$BOOT_BACKUP" ] || cp -p "$BOOT_PATH" "$BOOT_BACKUP"
+    # Explicit || return 1 on every step: POSIX suppresses set -e when called inside `if !`.
+    atomic_backup "$BOOT_PATH" "$BOOT_BACKUP" || {
+        echo "rc_local_manage: failed to back up $BOOT_PATH" >&2
+        return 1
+    }
     awk -v hook="$BOOT_HOOK" '
         { print }
         !inserted && /startup\.sh &/ { print hook; inserted = 1 }
         END { if (!inserted) exit 42 }
-    ' "$BOOT_PATH" > "$BOOT_TMP"
-    sh -n "$BOOT_TMP"
-    chmod 755 "$BOOT_TMP"
-    mv -f "$BOOT_TMP" "$BOOT_PATH"
+    ' "$BOOT_PATH" > "$BOOT_TMP" || {
+        echo "rc_local_manage: cannot insert boot hook into $BOOT_PATH (missing startup.sh & anchor or write error)" >&2
+        rm -f "$BOOT_TMP"
+        return 1
+    }
+    [ -s "$BOOT_TMP" ] &&
+        awk '!/^[[:space:]]*#/ && index($0, "rc.local") > 0 { found = 1; exit } END { exit(found ? 0 : 1) }' "$BOOT_TMP" || {
+        echo "rc_local_manage: staged $BOOT_TMP missing rc.local hook" >&2
+        rm -f "$BOOT_TMP"
+        return 1
+    }
+    sh -n "$BOOT_TMP" || {
+        echo "rc_local_manage: staged $BOOT_TMP failed syntax check" >&2
+        rm -f "$BOOT_TMP"
+        return 1
+    }
+    chmod 755 "$BOOT_TMP" && mv -f "$BOOT_TMP" "$BOOT_PATH" || {
+        echo "rc_local_manage: failed to activate $BOOT_PATH" >&2
+        rm -f "$BOOT_TMP"
+        return 1
+    }
 }
 
 rollback_boot_hook() {
     [ -n "$BOOT_PATH" ] || return 0
     if [ -f "$BOOT_BACKUP" ]; then
-        mv -f "$BOOT_BACKUP" "$BOOT_PATH"
+        if [ -f "$BOOT_PATH" ] && grep -Fq "$BOOT_HOOK" "$BOOT_PATH"; then
+            # Strip only our exact managed hook line so unrelated post-install boot.sh edits survive.
+            awk -v hook="$BOOT_HOOK" '$0 != hook { print }' "$BOOT_PATH" > "$BOOT_TMP" &&
+                [ -s "$BOOT_TMP" ] && sh -n "$BOOT_TMP" &&
+                chmod 755 "$BOOT_TMP" && mv -f "$BOOT_TMP" "$BOOT_PATH" &&
+                rm -f "$BOOT_BACKUP" && return 0
+            rm -f "$BOOT_TMP"
+        fi
+        mv -f "$BOOT_BACKUP" "$BOOT_PATH" || return 1
     fi
 }
 
 if [ "$ACTION" = install ]; then
     if [ -f "$RC_PATH" ]; then
         if [ ! -e "$BACKUP" ] && [ ! -e "$CREATED_MARK" ] && ! has_block "$RC_PATH"; then
-            cp -p "$RC_PATH" "$BACKUP"
+            atomic_backup "$RC_PATH" "$BACKUP"
         fi
         CLEAN="${RC_PATH}.carplay-clean.$$"
         strip_block "$RC_PATH" > "$CLEAN"
@@ -213,7 +253,7 @@ if has_block "$RC_PATH"; then
     sh -n "$TMP"
     if [ -f "$CREATED_MARK" ]; then
         emit_empty_scaffold > "$SCAFFOLD_TMP"
-        if cmp -s "$TMP" "$SCAFFOLD_TMP"; then
+        if same_text "$TMP" "$SCAFFOLD_TMP"; then
             # rc.local was created solely by us and user made no custom edits: remove cleanly
             rm -f "$RC_PATH" "$TMP" "$CREATED_MARK" "$BACKUP"
         else
@@ -223,7 +263,7 @@ if has_block "$RC_PATH"; then
             rm -f "$CREATED_MARK" "$BACKUP"
             KEEP_BOOT_HOOK=1
         fi
-    elif [ -f "$BACKUP" ] && cmp -s "$TMP" "$BACKUP"; then
+    elif [ -f "$BACKUP" ] && same_text "$TMP" "$BACKUP"; then
         mv -f "$BACKUP" "$RC_PATH"
         rm -f "$TMP"
     else

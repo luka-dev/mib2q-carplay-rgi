@@ -122,7 +122,6 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
      "$MOD/carplay/"
   SI_S2="$PROJECT_DIR/build/si-wireless-stage2"
   SI_STARTUP_BIN="$SI_S2/si_startup"
-  [ -f "$SI_STARTUP_BIN" ] || SI_STARTUP_BIN="$PROJECT_DIR/build/si-wireless-stage2-kit/si_startup"
   for req in \
       "$PROJECT_DIR/wireless/graft/out/btstack_graft.bin" \
       "$PROJECT_DIR/wireless/graft/out/btstack_graft.json" \
@@ -139,6 +138,10 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
       "$PROJECT_DIR/wireless/integration/rc_local_manage.sh"; do
     [ -f "$req" ] || { echo "error: missing wireless build artifact: $req" >&2; exit 1; }
   done
+  grep -a -q '/mnt/app/root/si-wireless/smartphone_integrator' "$SI_STARTUP_BIN" || {
+    echo "error: $SI_STARTUP_BIN does not target /mnt/app/root/si-wireless/smartphone_integrator" >&2
+    exit 1
+  }
   cp "$PROJECT_DIR/wireless/graft/out/btstack_graft.bin" "$WSTAGE/btstack_graft.bin"
   cp "$PROJECT_DIR/wireless/graft/out/btstack_graft.json" "$WSTAGE/btstack_graft.json"
   cp "$SI_STARTUP_BIN" "$WSTAGE/si_startup"

@@ -20,6 +20,7 @@ final class NativeCursorTransport implements CarplayBus.Listener {
     private final byte[] stateBuf = new byte[10];
     private static final byte[] HIDE_BUF = new byte[10];
 
+    private boolean desiredVisible;
     private boolean lastSentVisible;
     private int lastFlags, lastX, lastY, lastAlpha;
     private long lastSendMs;
@@ -38,8 +39,8 @@ final class NativeCursorTransport implements CarplayBus.Listener {
         if (type == CarplayBus.EVT_CURSOR_READY && len >= 1) {
             synchronized (this) {
                 ready = (p[0] != 0);
-                /* Any ready transition (disown, rebuild, or sticky replay after bus
-                 * reconnect) leaves the native window hidden; never dedup the next show(). */
+                /* Any ready transition or sticky replay invalidates native-side cached visibility
+                 * without dropping desiredVisible, so the next show()/renew() resyncs cleanly. */
                 lastSentVisible = false;
                 lastSendMs = 0L;
             }
@@ -52,6 +53,7 @@ final class NativeCursorTransport implements CarplayBus.Listener {
 
     synchronized boolean show(int x, int y, boolean moving, boolean pressed, float opacity, long now) {
         if (!available()) {
+            desiredVisible = false;
             lastSentVisible = false;
             return false;
         }
@@ -62,7 +64,7 @@ final class NativeCursorTransport implements CarplayBus.Listener {
         if (alpha < 0) alpha = 0;
         else if (alpha > 255) alpha = 255;
 
-        if (lastSentVisible && flags == lastFlags && x == lastX && y == lastY
+        if (desiredVisible && lastSentVisible && flags == lastFlags && x == lastX && y == lastY
                 && alpha == lastAlpha) {
             return true;
         }
@@ -76,30 +78,34 @@ final class NativeCursorTransport implements CarplayBus.Listener {
             lastSentVisible = false;
             return false;
         }
+        desiredVisible = true;
         lastSentVisible = true;
         lastFlags = flags; lastX = x; lastY = y; lastAlpha = alpha;
         lastSendMs = now;
         return true;
     }
 
-    /** Refreshes the native 4 s watchdog while cursor stays stationary (e.g. long knob hold). */
+    /** Refreshes the native 4 s watchdog (or resyncs after a sticky READY replay) while visible. */
     synchronized boolean renew(long now) {
-        if (!lastSentVisible) return true;
+        if (!desiredVisible) return true;
         if (!available()) {
+            desiredVisible = false;
             lastSentVisible = false;
             return false;
         }
-        if (now >= lastSendMs && (now - lastSendMs) < KEEPALIVE_MS) return true;
+        if (lastSentVisible && now >= lastSendMs && (now - lastSendMs) < KEEPALIVE_MS) return true;
         if (!CarplayBus.getInstance().sendBinary(CarplayBus.CMD_CURSOR_STATE, stateBuf)) {
             lastSentVisible = false;
             return false;
         }
+        lastSentVisible = true;
         lastSendMs = now;
         return true;
     }
 
     synchronized void hide() {
-        if (!lastSentVisible) return;
+        if (!desiredVisible && !lastSentVisible) return;
+        desiredVisible = false;
         lastSentVisible = false;
         lastSendMs = 0L;
         if (CarplayBus.getInstance().isConnected()) {
