@@ -1056,7 +1056,9 @@ impl Recovery {
         ConnectRetryAction::Exhausted
     }
     pub fn observe(&mut self, generation: u32, phase: ReceiverPhase, now: u64) -> bool {
-        if self.generation != Some(generation) || self.stage == Stage::Starting {
+        if self.generation != Some(generation)
+            || matches!(self.stage, Stage::Starting | Stage::Denied)
+        {
             return false;
         }
         let next = match phase {
@@ -1528,5 +1530,11 @@ mod tests {
         r.started(1, true, 2_050);
         assert!(r.is_awaiting_media(1));
         assert!(r.observe(1, ReceiverPhase::Streaming, 2_500));
+        // Policy denial (Stage::Denied) MUST NOT be clobbered by late Ended/Restarted/Blocked.
+        r.denied(1);
+        assert!(!r.observe(1, ReceiverPhase::Ended, 3_000));
+        assert!(!r.observe(1, ReceiverPhase::Restarted, 3_010));
+        assert!(!r.observe(1, ReceiverPhase::Blocked, 3_020));
+        assert_eq!(r.probe_due(100_000, true), None);
     }
 }

@@ -910,8 +910,23 @@ impl ReceiverControl for SiReceiverControl {
             }
             return Ok(ReceiverPhase::Unknown);
         }
-        self.receiver.check_health(binding.link)?;
-        let phase = self.receiver.observe(binding.link)?;
+        let is_bad_request = |error: &io::Error| {
+            error.kind() == io::ErrorKind::Other && error.to_string().ends_with(": 2")
+        };
+        let already_stopped = match self.receiver.check_health(binding.link) {
+            Ok(()) => false,
+            Err(error) if is_bad_request(&error) => true,
+            Err(error) => return Err(error),
+        };
+        let phase = if already_stopped {
+            ReceiverPhase::Ended
+        } else {
+            match self.receiver.observe(binding.link) {
+                Ok(phase) => phase,
+                Err(error) if is_bad_request(&error) => ReceiverPhase::Ended,
+                Err(error) => return Err(error),
+            }
+        };
         /* Must exceed the daemon's 2x25s AwaitingMedia retry + bounce schedule (50s) so
          * Retry #2 gets its full 25s window and Attempt #3 can cleanly bounce the receiver.
          * Only triggers on truly idle Waiting (0), never during active AirPlay SETUP (5). */
@@ -920,7 +935,7 @@ impl ReceiverControl for SiReceiverControl {
         if phase == ReceiverPhase::Ended || startup_idle {
             // Serialized idle-stop checks the context again; a newly arriving
             // media SETUP wins over the startup timeout, never forcibly drains.
-            {
+            if !already_stopped {
                 match self.receiver.stop(binding.link) {
                     Ok(()) => (),
                     // SETUP won the idle-stop race. The hook's authenticated
@@ -929,6 +944,7 @@ impl ReceiverControl for SiReceiverControl {
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         return Ok(ReceiverPhase::Waiting);
                     }
+                    Err(error) if is_bad_request(&error) => (),
                     Err(error) => return Err(error),
                 }
             }

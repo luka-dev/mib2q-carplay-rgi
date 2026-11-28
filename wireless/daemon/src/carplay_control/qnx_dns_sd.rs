@@ -421,10 +421,25 @@ pub fn discover_for_any(
         if index != interface {
             continue;
         }
-        if let Some(found) = resolve_peer(
-            dns, &service, &kind, &domain, index, peers, deadline, permission,
-        )? {
-            return Ok(found);
+        let per_peer_deadline = deadline.min(Instant::now() + Duration::from_secs(3));
+        match resolve_peer(
+            dns,
+            &service,
+            &kind,
+            &domain,
+            index,
+            peers,
+            per_peer_deadline,
+            permission,
+        ) {
+            Ok(Some(found)) => return Ok(found),
+            Ok(None) => {}
+            Err(error) => {
+                if !permission.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    return Err(error);
+                }
+                eprintln!("[carplay-control] skipping DNS-SD service '{service}': {error}");
+            }
         }
     }
 }

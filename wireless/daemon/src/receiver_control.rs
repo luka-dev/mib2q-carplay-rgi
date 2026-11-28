@@ -617,6 +617,13 @@ impl ReceiverWorker {
                                     .as_ref()
                                     .is_some_and(|(g, _)| is_tunnel_generation(*g));
                             if !keep_tunnel {
+                                if identification.as_ref().is_some_and(|(g, _)| *g != generation) {
+                                    if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
+                                        break 'worker;
+                                    }
+                                    while semantic_rx.try_recv().is_ok() {}
+                                    while metadata_rx.try_recv().is_ok() {}
+                                }
                                 identification = Some((generation, frame));
                                 semantic_ready = false;
                                 semantic_retry = std::time::Instant::now();
