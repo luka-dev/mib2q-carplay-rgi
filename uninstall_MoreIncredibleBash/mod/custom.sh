@@ -22,12 +22,7 @@ fi
 
 # Files we OWN (added at install; no stock backup exists for these).
 OWNED="/mnt/app/root/hooks/libcarplay_hook.so
-/mnt/app/root/hooks/carplay_pf_dynamic.enabled
-/mnt/app/root/hooks/carplay_pf_watch
 /mnt/app/root/hooks/libcarplay_apac.so
-/mnt/app/root/hooks/hssr_model.bin
-/mnt/app/root/hooks/hssr_guard.bin
-/mnt/app/root/hooks/hssr_mask.bin
 /mnt/app/root/hooks/scene_masknet_c.bin
 /mnt/app/root/hooks/maneuver_render
 /mnt/app/root/hooks/altscreen_render
@@ -38,21 +33,13 @@ OWNED="/mnt/app/root/hooks/libcarplay_hook.so
 /mnt/app/root/hooks/carplay_cleanup.sh
 /mnt/app/root/hooks/carplay_ncm_cleanup.sh
 /mnt/app/root/hooks/wireless-daemon
-/mnt/app/root/hooks/mhi2q-wireless-daemon
-/mnt/app/root/hooks/mhi2q-wireless-daemon.conf
 /mnt/app/root/hooks/dio_owner_exec
 /mnt/app/root/hooks/wireless_runtime
 /mnt/app/root/hooks/mdns_probe
-/mnt/app/root/hooks/mhi2q_mdns_probe
 /mnt/app/root/hooks/wireless_autoconf
-/mnt/app/root/hooks/libdio_receiver_bridge.so
-/mnt/app/root/hooks/libcarplay_wireless_stock210.so
-/mnt/app/root/hooks/libcarplay_wireless_apac.so
 /mnt/app/root/hooks/wireless_si_runtime.sh
-/mnt/app/root/hooks/wireless_dio_supervisor.sh
 /mnt/app/root/hooks/pf_reload_wireless.sh
 /mnt/app/root/hooks/rc_local_manage.sh
-/mnt/app/root/hooks/wireless_carplay.env
 /mnt/app/eso/hmi/lsd/jars/carplay_hook.jar
 /mnt/app/eso/hmi/lsd/jars/carplay_hook_cn.jar
 /mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh/2199999.png
@@ -111,10 +98,10 @@ rm -f "$LIST"
 for f in $OWNED; do
     [ -e "$f" ] && rm -f "$f" && echo "  removed $f"
 done
-# wireless Stage 2 directory, pairing store, kernel lock/generation markers, and
+# wireless SI directory, pairing store, kernel lock/generation markers, and
 # renderers' GL program-binary cache (common/gl_program_cache.h)
-rm -rf /mnt/app/root/si-wireless /mnt/app/root/si-wireless-stage2 /mnt/persist/carplay /mnt/persist/mhi2q-carplay \
-       /mnt/persist/var/app/luka_carplay_altscreen /mnt/persist/var/app/luka_carplay_maneuver
+rm -rf /mnt/app/root/si-wireless /mnt/persist/carplay \
+       /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
 rm -f /mnt/persist/.carplay_dio_generation /mnt/persist/.carplay_dio_owner.lock \
       /mnt/persist/.carplay_dio_wired_priority.lock /mnt/persist/.carplay_mdns_runtime.lock \
       /mnt/persist/.carplay_si_adapter.lock \
@@ -123,14 +110,7 @@ rm -f /mnt/persist/.carplay_dio_generation /mnt/persist/.carplay_dio_owner.lock 
       /ramdisk/var/run/.carplay_si_adapter.lock \
       /tmp/carplay_wifi_control.pending /tmp/carplay_si_control.sock \
       /tmp/carplay_bdaddr /tmp/carplay_mdns_managed \
-      /mnt/persist/.mhi2q_dio_generation /mnt/persist/.mhi2q_dio_owner.lock \
-      /mnt/persist/.mhi2q_dio_wired_priority.lock /mnt/persist/.mhi2q_mdns_runtime.lock \
-      /mnt/persist/.mhi2q_si_adapter.lock \
-      /ramdisk/var/run/.mhi2q_dio_generation /ramdisk/var/run/.mhi2q_dio_owner.lock \
-      /ramdisk/var/run/.mhi2q_dio_wired_priority.lock /ramdisk/var/run/.mhi2q_mdns_runtime.lock \
-      /ramdisk/var/run/.mhi2q_si_adapter.lock \
-      /tmp/mhi2q_wifi_control.pending /tmp/mhi2q_si_control.sock \
-      /tmp/mhi2q_carplay_bdaddr /tmp/mhi2q_mdns_managed
+      /tmp/carplay_si.pid /tmp/carplay_si_startup.log
 
 sync
 echo "Making sure it is saved (20 s)..."

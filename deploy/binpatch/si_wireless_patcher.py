@@ -624,12 +624,12 @@ def main(argv):
         elif len(argv) == 4 and argv[1] == 'patch':
             rc, res = apply_si_stage2(argv[2], argv[3])
         else:
-            print('usage: si_stage2_patcher.py check SI_BIN | patch STOCK_SI OUT_SI')
+            print('usage: si_wireless_patcher.py check SI_BIN | patch STOCK_SI OUT_SI')
             return 1
         print(json.dumps(res))
         return rc
     except Exception as err:
-        print('si_stage2_patcher error: ' + str(err))
+        print('si_wireless_patcher error: ' + str(err))
         return 1
 
 

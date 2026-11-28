@@ -83,7 +83,8 @@ mkdir -p "$HOOKS" "$ROOT/mnt/app/eso/hmi/lsd/jars" "$ROOT/mnt/app/eso/hmi/lsd/im
 
 cp "$PROJECT_DIR/install_MoreIncredibleBash/mod/custom.sh" "$PROJECT_DIR/install_MoreIncredibleBash/mod/command.sh" "$MOD/"
 cp "$SI/carplay_child.json" "$MOD/carplay/"
-cp "$PROJECT_DIR/deploy/lang/ldzip.py" "$PROJECT_DIR/deploy/lang/upmix_lang.py" "$MOD/carplay/"   # UpMix row texts (patch_lang)
+cp "$PROJECT_DIR/deploy/lang/ldzip.py" "$MOD/carplay/ldzip.py"
+cp "$PROJECT_DIR/deploy/lang/upmix_lang.py" "$MOD/carplay/carplay_lang.py"   # CarPlay MMI texts (patch_lang)
 cp "$PROJECT_DIR/deploy/binpatch/binpatch.py" "$MOD/carplay/"   # the unit's own SI re-arm (patch_si)
 
 # Executable Wi-Fi runtime stays OUTSIDE root/manifest: universal PIC blobs patched on-device.
@@ -114,10 +115,10 @@ cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$UMOD/carplay/"
 WIRELESS_STAGED=no
 if [ "$INCLUDE_WIRELESS" = 1 ]; then
   WSTAGE="$MOD/carplay/wireless"
-  mkdir -p "$WSTAGE/si_stage2" "$WSTAGE/hooks"
+  mkdir -p "$WSTAGE/si" "$WSTAGE/hooks"
   cp "$PROJECT_DIR/deploy/binpatch/wireless_install.py" \
      "$PROJECT_DIR/deploy/binpatch/btstack_patcher.py" \
-     "$PROJECT_DIR/deploy/binpatch/si_stage2_patcher.py" \
+     "$PROJECT_DIR/deploy/binpatch/si_wireless_patcher.py" \
      "$MOD/carplay/"
   SI_S2="$PROJECT_DIR/build/si-wireless-stage2"
   SI_STARTUP_BIN="$SI_S2/si_startup"
@@ -141,7 +142,7 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
   cp "$PROJECT_DIR/wireless/graft/out/btstack_graft.bin" "$WSTAGE/btstack_graft.bin"
   cp "$PROJECT_DIR/wireless/graft/out/btstack_graft.json" "$WSTAGE/btstack_graft.json"
   cp "$SI_STARTUP_BIN" "$WSTAGE/si_startup"
-  cp "$SI_S2/libsi_adapter.so" "$WSTAGE/si_stage2/libsi_adapter.so"
+  cp "$SI_S2/libsi_adapter.so" "$WSTAGE/si/libsi_adapter.so"
   cp "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon" "$WSTAGE/hooks/wireless-daemon"
   cp "$PROJECT_DIR/wireless/integration/out/dio_owner_exec.handoff.offline" "$WSTAGE/hooks/dio_owner_exec"
   cp "$PROJECT_DIR/wireless/integration/out/wireless_runtime" "$WSTAGE/hooks/wireless_runtime"
@@ -151,7 +152,7 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
   cp "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" "$WSTAGE/hooks/wireless_si_runtime.sh"
   cp "$PROJECT_DIR/wireless/integration/pf_reload_wireless.sh" "$WSTAGE/hooks/pf_reload_wireless.sh"
   cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$WSTAGE/hooks/rc_local_manage.sh"
-  chmod 755 "$WSTAGE/si_startup" "$WSTAGE/si_stage2"/* "$WSTAGE/hooks"/*
+  chmod 755 "$WSTAGE/si_startup" "$WSTAGE/si"/* "$WSTAGE/hooks"/*
   chmod 644 "$WSTAGE/btstack_graft.bin" "$WSTAGE/btstack_graft.json"
   python3 - "$WSTAGE" <<'PYWMAN'
 import hashlib, json, sys

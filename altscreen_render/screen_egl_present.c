@@ -35,7 +35,7 @@
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
-#define GLPC_DIR "/mnt/persist/var/app/luka_carplay_altscreen"
+#define GLPC_DIR "/mnt/persist/var/app/carplay_altscreen"
 #include "gl_program_cache.h"
 
 #include <errno.h>

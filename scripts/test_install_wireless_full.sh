@@ -173,7 +173,7 @@ cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$MOD/carplay/wireless/si
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail fresh "SI stock backup wrong"
 [ -x "$U/mnt/app/root/si-wireless/smartphone_integrator" ] || fail fresh "wireless SI missing"
 grep -a -q 'SIHX' "$U/mnt/app/root/si-wireless/smartphone_integrator" || fail fresh "wireless SI missing SIHX cave"
-cmp -s "$U/mnt/app/root/si-wireless/libsi_adapter.so" "$MOD/carplay/wireless/si_stage2/libsi_adapter.so" || fail fresh "wireless SI adapter missing"
+cmp -s "$U/mnt/app/root/si-wireless/libsi_adapter.so" "$MOD/carplay/wireless/si/libsi_adapter.so" || fail fresh "wireless SI adapter missing"
 grep -a -q 'MWLX' "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail fresh "Wi-Fi driver missing MWLX payload"
 cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" "$US_APP/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail fresh "Wi-Fi stock backup wrong"
 [ "$(cmp -l "$U/mnt/app/eso/lib/libdm_modMain.so" "$US_APP/eso/lib/libdm_modMain.so" | wc -l | tr -d ' ')" = 4 ] ||
@@ -211,23 +211,12 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
         fail fresh "pf $profile stock backup wrong"
 done
 
-# ---- 2. Idempotent upgrade re-run (over the leftovers of an older kit) ----
-for h in libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.conf mhi2q_mdns_probe; do
-    printf 'legacy\n' > "$U/mnt/app/root/hooks/$h"
-done
-printf "export CP_IE_INDEX='2'\n" > "$U/mnt/app/root/hooks/wireless_carplay.env"
-# Simulate legacy /mnt/app/root/si-wireless-stage2 directory from older kit
-mkdir -p "$U/mnt/app/root/si-wireless-stage2"
-printf 'legacy\n' > "$U/mnt/app/root/si-wireless-stage2/libsi_adapter.so"
-# Simulate legacy /mnt/persist/mhi2q-carplay pairing + policy + loose 0777 mode
-rm -rf "$U/mnt/persist/carplay"
-mkdir -p "$U/mnt/persist/mhi2q-carplay/pairing"
-printf 'paired-phone\n' > "$U/mnt/persist/mhi2q-carplay/pairing/key1"
-printf 'wireless=1\n' > "$U/mnt/persist/mhi2q-carplay/wireless_policy.conf"
-chmod 777 "$U/mnt/persist/mhi2q-carplay" "$U/mnt/persist/mhi2q-carplay/pairing"
-# Simulate legacy mhi2q-wireless-carplay-autostart markers in rc.local
-sed -i 's/wireless-carplay-autostart/mhi2q-wireless-carplay-autostart/g' "$U/mnt/app/root/rc.local"
-# Simulate an older grafted btstack + older med_out wireless pf.conf (exact live-HU upgrade shape)
+# ---- 2. Idempotent upgrade re-run ----
+# Simulate existing pairing + policy + loose 0777 mode + older grafted btstack + older pf.conf
+mkdir -p "$U/mnt/persist/carplay/pairing"
+printf 'paired-phone\n' > "$U/mnt/persist/carplay/pairing/key1"
+printf 'wireless=1\n' > "$U/mnt/persist/carplay/wireless_policy.conf"
+chmod 777 "$U/mnt/persist/carplay" "$U/mnt/persist/carplay/pairing"
 printf 'older-pre-diag-btstack-graft\n' > "$U/mnt/app/eso/bin/apps/btstack"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     sed -e 's#port { 6030:6031, 6100, 7000:7001, 7100 } keep state allow-opts queue(video_out, video_ack)#port { 6030:6031, 6100, 6200, 7000:7001, 7100 } keep state allow-opts queue(med_out, med_ack)#' \
@@ -236,44 +225,27 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     mv -f "$U/mnt/system/etc/$profile.old" "$U/mnt/system/etc/$profile"
 done
 run_install "cat $T/us" || fail upgrade "re-run install failed"
-[ ! -e "$U/mnt/app/root/si-wireless-stage2" ] || fail upgrade "legacy /mnt/app/root/si-wireless-stage2 not removed"
-[ ! -e "$U/mnt/persist/mhi2q-carplay" ] || fail upgrade "legacy /mnt/persist/mhi2q-carplay not migrated away"
-[ "$(cat "$U/mnt/persist/carplay/pairing/key1")" = "paired-phone" ] || fail upgrade "pairing key lost during migration"
-[ "$(cat "$U/mnt/persist/carplay/wireless_policy.conf")" = "wireless=1" ] || fail upgrade "policy lost during migration"
+[ "$(cat "$U/mnt/persist/carplay/pairing/key1")" = "paired-phone" ] || fail upgrade "pairing key lost on re-run"
+[ "$(cat "$U/mnt/persist/carplay/wireless_policy.conf")" = "wireless=1" ] || fail upgrade "policy lost on re-run"
 [ "$(stat -c '%a' "$U/mnt/persist/carplay")" = "700" ] || fail upgrade "persist dir mode not tightened to 700"
 [ "$(stat -c '%a' "$U/mnt/persist/carplay/pairing")" = "700" ] || fail upgrade "pairing dir mode not tightened to 700"
 grep -a -q 'BTGX' "$U/mnt/app/eso/bin/apps/btstack" || fail upgrade "older btstack graft not upgraded"
-for h in libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.conf mhi2q_mdns_probe wireless_carplay.env; do
-    [ ! -e "$U/mnt/app/root/hooks/$h" ] || fail upgrade "stale $h not removed"
-done
 [ -x "$U/mnt/app/root/hooks/wireless-daemon" ] || fail upgrade "wireless-daemon missing after upgrade"
 [ -x "$U/mnt/app/root/hooks/mdns_probe" ] || fail upgrade "mdns_probe missing after upgrade"
-grep -qx "export CP_IE_INDEX='2'" "$U/mnt/persist/carplay/wireless_carplay.env" ||
-    fail upgrade "legacy hooks env not migrated to persist"
-# a later upgrade must never overwrite the persisted settings with a stray hooks copy
-printf "export CP_IE_INDEX='3'\n" > "$U/mnt/app/root/hooks/wireless_carplay.env"
-run_install "cat $T/us" || fail upgrade "third install failed"
-grep -qx "export CP_IE_INDEX='2'" "$U/mnt/persist/carplay/wireless_carplay.env" &&
-    [ ! -e "$U/mnt/app/root/hooks/wireless_carplay.env" ] || fail upgrade "persisted settings overwritten by hooks copy"
 grep -q "already has the wireless SI launcher" "$T/log" || fail upgrade "patch_si did not recognize si_startup"
 grep -q "already has GLES2 SRC_OVER alpha blend" "$T/log" || fail upgrade "patch_displaymanager not idempotent"
 cmp -s "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock" "$US_APP/eso/lib/libdm_modMain.so" || fail upgrade "libdm_modMain.so backup clobbered"
 cmp -s "$U/mnt/app/eso/bin/apps/btstack.carplay-stock" "$US_APP/eso/bin/apps/btstack" || fail upgrade "btstack backup clobbered"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail upgrade "SI backup clobbered"
-! grep -q 'mhi2q-wireless-carplay-autostart' "$U/mnt/app/root/rc.local" || fail upgrade "legacy rc.local markers left behind"
 [ "$(grep -c 'wireless-carplay-autostart' "$U/mnt/app/root/rc.local")" = 2 ] || fail upgrade "duplicate rc.local markers"
 [ "$(grep -c 'rc.local' "$U/mnt/system/etc/boot/boot.sh")" = 1 ] || fail upgrade "duplicate boot.sh hook"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" || fail upgrade "pf $profile changed on re-run"
 done
 
-# ---- 3. Standalone uninstall back to byte-exact stock (also clears older kits' names) ----
-for h in libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.conf mhi2q_mdns_probe wireless_carplay.env; do
-    printf 'legacy\n' > "$U/mnt/app/root/hooks/$h"
-done
-mkdir -p "$U/mnt/persist/mhi2q-carplay"
+# ---- 3. Standalone uninstall back to byte-exact stock ----
 run_uninstall || fail uninstall "uninstall failed"
-for h in wireless-daemon mdns_probe libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.conf mhi2q_mdns_probe wireless_carplay.env; do
+for h in wireless-daemon mdns_probe dio_owner_exec wireless_runtime wireless_autoconf wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
     [ ! -e "$U/mnt/app/root/hooks/$h" ] || fail uninstall "$h not removed"
 done
 cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$US_APP/eso/bin/apps/btstack" || fail uninstall "btstack not restored"

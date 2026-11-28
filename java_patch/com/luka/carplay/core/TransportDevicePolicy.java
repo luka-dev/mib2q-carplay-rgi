@@ -25,7 +25,6 @@ public final class TransportDevicePolicy {
     private static final int REMEMBER_CHOICE = 3200034;
     private static final String WIRELESS_ADDR_PREFIX = "bt:";
     private static final String POLICY_PATH = "/mnt/persist/carplay/wireless_policy.conf";
-    private static final String LEGACY_POLICY_PATH = "/mnt/persist/mhi2q-carplay/wireless_policy.conf";
     private static final Hashtable transports = new Hashtable();
     private static volatile String policyPathOverride;
 
@@ -43,19 +42,8 @@ public final class TransportDevicePolicy {
         String target = address.trim();
         if (target.length() == 0) return false;
         String override = policyPathOverride;
-        File file = null;
-        if (override != null) {
-            file = new File(override);
-        } else {
-            File primary = new File(POLICY_PATH);
-            if (primary.isFile()) {
-                file = primary;
-            } else {
-                File legacy = new File(LEGACY_POLICY_PATH);
-                if (legacy.isFile()) file = legacy;
-            }
-        }
-        if (file == null || !file.isFile()) return false;
+        File file = new File(override != null ? override : POLICY_PATH);
+        if (!file.isFile()) return false;
         BufferedReader reader = null;
         boolean known = false;
         try {

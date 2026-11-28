@@ -13,12 +13,8 @@ RC_PATH=${2:-/mnt/app/root/rc.local}
 BOOT_PATH=${3:-}
 BACKUP="${RC_PATH}.carplay-stock"
 CREATED_MARK="${RC_PATH}.carplay-created"
-LEGACY_BACKUP="${RC_PATH}.si-wireless-prev"
-LEGACY_CREATED_MARK="${RC_PATH}.si-wireless-created"
 BEGIN_MARK="# >>> wireless-carplay-autostart >>>"
 END_MARK="# <<< wireless-carplay-autostart <<<"
-LEGACY_BEGIN_MARK="# >>> mhi2q-wireless-carplay-autostart >>>"
-LEGACY_END_MARK="# <<< mhi2q-wireless-carplay-autostart <<<"
 BOOT_HOOK='[ -x /mnt/app/root/rc.local ] && on -p 10 /mnt/app/root/rc.local &'
 
 case "$ACTION" in
@@ -35,10 +31,8 @@ if [ -z "$BOOT_PATH" ] && [ "$RC_PATH" = "/mnt/app/root/rc.local" ]; then
     fi
 fi
 BOOT_BACKUP=""
-LEGACY_BOOT_BACKUP=""
 if [ -n "$BOOT_PATH" ]; then
     BOOT_BACKUP="${BOOT_PATH}.carplay-stock"
-    LEGACY_BOOT_BACKUP="${BOOT_PATH}.si-wireless-prev"
 fi
 
 emit_block() {
@@ -76,9 +70,9 @@ SCAFFOLD
 }
 
 strip_block() {
-    awk -v b="$BEGIN_MARK" -v e="$END_MARK" -v lb="$LEGACY_BEGIN_MARK" -v le="$LEGACY_END_MARK" '
-        $0 == b || $0 == lb { skip = 1; just_ended = 0; next }
-        $0 == e || $0 == le { skip = 0; just_ended = 1; next }
+    awk -v b="$BEGIN_MARK" -v e="$END_MARK" '
+        $0 == b { skip = 1; just_ended = 0; next }
+        $0 == e { skip = 0; just_ended = 1; next }
         skip { next }
         just_ended && $0 == "" { just_ended = 0; next }
         { just_ended = 0; print }
@@ -86,10 +80,7 @@ strip_block() {
 }
 
 has_block() {
-    [ -f "$1" ] && {
-        ( grep -Fq "$BEGIN_MARK" "$1" && grep -Fq "$END_MARK" "$1" ) ||
-        ( grep -Fq "$LEGACY_BEGIN_MARK" "$1" && grep -Fq "$LEGACY_END_MARK" "$1" )
-    }
+    [ -f "$1" ] && grep -Fq "$BEGIN_MARK" "$1" && grep -Fq "$END_MARK" "$1"
 }
 
 boot_has_rc_local() {
@@ -128,30 +119,6 @@ BOOT_TMP=""
 SCAFFOLD_TMP="${RC_PATH}.carplay-scaf.$$"
 trap 'rm -f "$TMP" "$SCAFFOLD_TMP" ${BOOT_TMP:+"$BOOT_TMP"}' 0 1 2 15
 
-migrate_legacy_state() {
-    if [ -f "$LEGACY_BACKUP" ]; then
-        if [ ! -e "$BACKUP" ]; then
-            mv -f "$LEGACY_BACKUP" "$BACKUP"
-        else
-            rm -f "$LEGACY_BACKUP"
-        fi
-    fi
-    if [ -f "$LEGACY_CREATED_MARK" ]; then
-        if [ ! -e "$CREATED_MARK" ]; then
-            mv -f "$LEGACY_CREATED_MARK" "$CREATED_MARK"
-        else
-            rm -f "$LEGACY_CREATED_MARK"
-        fi
-    fi
-    if [ -n "$LEGACY_BOOT_BACKUP" ] && [ -f "$LEGACY_BOOT_BACKUP" ]; then
-        if [ ! -e "$BOOT_BACKUP" ]; then
-            mv -f "$LEGACY_BOOT_BACKUP" "$BOOT_BACKUP"
-        else
-            rm -f "$LEGACY_BOOT_BACKUP"
-        fi
-    fi
-}
-
 install_boot_hook() {
     [ -n "$BOOT_PATH" ] || return 0
     [ -f "$BOOT_PATH" ] && [ ! -L "$BOOT_PATH" ] || {
@@ -180,7 +147,6 @@ rollback_boot_hook() {
 }
 
 if [ "$ACTION" = install ]; then
-    migrate_legacy_state
     if [ -f "$RC_PATH" ]; then
         if [ ! -e "$BACKUP" ] && [ ! -e "$CREATED_MARK" ] && ! has_block "$RC_PATH"; then
             cp -p "$RC_PATH" "$BACKUP"
@@ -235,7 +201,6 @@ SCAFFOLD
 fi
 
 # rollback
-migrate_legacy_state
 if [ ! -f "$RC_PATH" ]; then
     rm -f "$BACKUP" "$CREATED_MARK"
     rollback_boot_hook

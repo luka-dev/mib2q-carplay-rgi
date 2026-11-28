@@ -516,7 +516,7 @@ patch_dio() {
 }
 
 # ---- lang_data.zip: the Sound effects "CarPlay UpMix" row texts --------------------------
-# carplay/upmix_lang.py (with our ldzip.py) puts the label and the five levels into slots 1000..1005 of
+# carplay/carplay_lang.py (with our ldzip.py) puts the CarPlay settings texts into
 # every HMIToneEvoHigh locale; idempotent, atomic.  It needs M.I.B.'s micropython
 # (apps/sbin/beta on the SD, or one installed by M.I.B. tools).  The jar has no copy of
 # the texts: without this step the row has empty labels, so a failure is loud.  The first
@@ -539,8 +539,8 @@ patch_lang() {
     rm -f "$LANG_ZIP.carplay-new"
     # the zip is read whole (US 0.5 MB, EU 4.2 MB, 16 MB heap measured); default micropython
     # heaps are smaller.  A build without -X support gets one plain try.
-    "$mp" -X heapsize=32M "$RES/upmix_lang.py" "$LANG_ZIP" || "$mp" "$RES/upmix_lang.py" "$LANG_ZIP" ||
-        { rm -f "$LANG_ZIP.carplay-new"; echo "  WARN CarPlay UpMix texts not added - the row will have NO labels"; }
+    "$mp" -X heapsize=32M "$RES/carplay_lang.py" "$LANG_ZIP" || "$mp" "$RES/carplay_lang.py" "$LANG_ZIP" ||
+        { rm -f "$LANG_ZIP.carplay-new"; echo "  WARN CarPlay texts not added - the settings rows will have NO labels"; }
 }
 
 # ---- smartphone_integrator: SI error re-arm, patched into THIS unit's own binary --------
@@ -706,17 +706,15 @@ wifi_runtime_action() {
 patch_wifi() { wifi_runtime_action install; }
 restore_wifi() { wifi_runtime_action restore || echo "  WARN Wi-Fi preserved; continuing other uninstall restores"; }
 
-# ---- Wireless CarPlay stack (firmware-agnostic btstack + SI stage 2 + daemon + autostart) ----
+# ---- Wireless CarPlay stack (firmware-agnostic btstack + SI + daemon + autostart) ----
 # Patches THIS unit's own btstack and smartphone_integrator on-device using verified
 # symbol/signature patchers (works on US, ER, JP, and any compatible MHI2Q train).
 # Foreign/unsupported binaries skip wireless cleanly (rc=4) and keep full wired CarPlay.
 BT_BIN=/mnt/app/eso/bin/apps/btstack
 SI_WIRELESS_DIR=/mnt/app/root/si-wireless
-LEGACY_SI_STAGE2_DIR=/mnt/app/root/si-wireless-stage2
 RC_LOCAL=/mnt/app/root/rc.local
 BOOT_SH=/mnt/system/etc/boot/boot.sh
 WIRELESS_DIR=/mnt/persist/carplay
-LEGACY_WIRELESS_DIR=/mnt/persist/mhi2q-carplay
 WIRELESS_PAIRING_DIR=$WIRELESS_DIR/pairing
 WIRELESS_ENV=$WIRELESS_DIR/wireless_carplay.env
 WIRELESS_ACTIVE=0
@@ -734,7 +732,7 @@ patch_wireless() {
     WDIR=$RES/wireless
     [ -d "$WDIR" ] && [ -f "$WDIR/manifest.json" ] || return 0
     find_mp || { echo "  WARN no M.I.B. micropython - wireless CarPlay skipped (wired stays active)"; return 0; }
-    for helper in wireless_install.py btstack_patcher.py si_stage2_patcher.py; do
+    for helper in wireless_install.py btstack_patcher.py si_wireless_patcher.py; do
         [ -f "$RES/$helper" ] || { echo "FAILED missing $helper"; return 1; }
     done
     "$mp" -X heapsize=16M "$RES/wireless_install.py" verify-stage "$WDIR" ||
@@ -751,7 +749,7 @@ patch_wireless() {
         4) echo "  WARN wireless CarPlay skipped (btstack layout unsupported) - wired CarPlay active"; return 0 ;;
         *) echo "FAILED wireless btstack compatibility check"; return 1 ;;
     esac
-    "$mp" -X heapsize=32M "$RES/si_stage2_patcher.py" check "$SI_BIN"; rc=$?
+    "$mp" -X heapsize=32M "$RES/si_wireless_patcher.py" check "$SI_BIN"; rc=$?
     case $rc in
         0|3) ;;
         4) echo "  WARN wireless CarPlay skipped (smartphone_integrator layout unsupported) - wired CarPlay active"; return 0 ;;
@@ -765,58 +763,20 @@ patch_wireless() {
         { rm -f "$BT_BIN.carplay-new"; echo "FAILED on-device btstack graft"; return 1; }
     chmod 755 "$BT_BIN.carplay-new" && mv -f "$BT_BIN.carplay-new" "$BT_BIN" ||
         { rm -f "$BT_BIN.carplay-new"; echo "FAILED activate $BT_BIN"; return 1; }
-    "$mp" -X heapsize=32M "$RES/si_stage2_patcher.py" patch "$SI_BIN.carplay-stock" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" ||
+    "$mp" -X heapsize=32M "$RES/si_wireless_patcher.py" patch "$SI_BIN.carplay-stock" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" ||
         { rm -f "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"; echo "FAILED on-device wireless SI patch"; return 1; }
     chmod 755 "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" &&
         mv -f "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator" ||
         { rm -f "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"; echo "FAILED activate wireless SI"; return 1; }
-    install_one "$WDIR/si_stage2/libsi_adapter.so" "$SI_WIRELESS_DIR/libsi_adapter.so" 755 || return 1
+    install_one "$WDIR/si/libsi_adapter.so" "$SI_WIRELESS_DIR/libsi_adapter.so" 755 || return 1
     install_one "$WDIR/si_startup" "$SI_BIN" 755 || return 1
-    rm -rf "$LEGACY_SI_STAGE2_DIR"
     for name in wireless-daemon dio_owner_exec wireless_runtime mdns_probe \
                 wireless_autoconf carplay_startup.sh \
                 wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
         install_one "$WDIR/hooks/$name" "/mnt/app/root/hooks/$name" 755 || return 1
     done
-    # Upgrade from older kits that stored state under /mnt/persist/mhi2q-carplay/
-    if [ -d "$LEGACY_WIRELESS_DIR" ]; then
-        if [ ! -d "$WIRELESS_DIR" ]; then
-            mv -f "$LEGACY_WIRELESS_DIR" "$WIRELESS_DIR" ||
-                { echo "FAILED migrate $LEGACY_WIRELESS_DIR to $WIRELESS_DIR"; return 1; }
-            echo "  migrated $LEGACY_WIRELESS_DIR to $WIRELESS_DIR"
-        else
-            for f in wireless_carplay.env wireless_policy.conf; do
-                if [ -f "$LEGACY_WIRELESS_DIR/$f" ] && [ ! -e "$WIRELESS_DIR/$f" ]; then
-                    mv -f "$LEGACY_WIRELESS_DIR/$f" "$WIRELESS_DIR/$f" || return 1
-                fi
-            done
-            if [ -d "$LEGACY_WIRELESS_DIR/pairing" ] && [ ! -d "$WIRELESS_PAIRING_DIR" ]; then
-                mv -f "$LEGACY_WIRELESS_DIR/pairing" "$WIRELESS_PAIRING_DIR" || return 1
-            fi
-            rm -rf "$LEGACY_WIRELESS_DIR"
-        fi
-    fi
     mkdir -p "$WIRELESS_PAIRING_DIR" && chmod 700 "$WIRELESS_DIR" "$WIRELESS_PAIRING_DIR" ||
         { echo "FAILED prepare $WIRELESS_PAIRING_DIR"; return 1; }
-    # Upgrade from an older kit: the receiver bridge now lives in libcarplay_hook.so, the daemon
-    # is hooks/wireless-daemon, and settings exist only under /mnt/persist/carplay/.
-    # A hand-made hooks/wireless_carplay.env moves there once (its pins are kept by
-    # wireless_autoconf) unless the unit already has a generated one.
-    if [ -f /mnt/app/root/hooks/wireless_carplay.env ]; then
-        if [ ! -e "$WIRELESS_ENV" ]; then
-            install_one /mnt/app/root/hooks/wireless_carplay.env "$WIRELESS_ENV" 600 ||
-                { echo "FAILED migrate wireless_carplay.env to $WIRELESS_ENV"; return 1; }
-            echo "  migrated wireless_carplay.env to $WIRELESS_ENV"
-        fi
-        rm -f /mnt/app/root/hooks/wireless_carplay.env
-    fi
-    rm -f /mnt/app/root/hooks/libdio_receiver_bridge.so \
-          /mnt/app/root/hooks/mhi2q-wireless-daemon \
-          /mnt/app/root/hooks/mhi2q-wireless-daemon.conf \
-          /mnt/app/root/hooks/mhi2q_mdns_probe \
-          /mnt/persist/.mhi2q_dio_generation /mnt/persist/.mhi2q_dio_owner.lock \
-          /mnt/persist/.mhi2q_dio_wired_priority.lock /mnt/persist/.mhi2q_mdns_runtime.lock \
-          /mnt/persist/.mhi2q_si_adapter.lock
     if [ -f "$BOOT_SH" ]; then
         /bin/sh "$WDIR/hooks/rc_local_manage.sh" install "$RC_LOCAL" "$BOOT_SH" ||
             { echo "FAILED wireless autostart install ($RC_LOCAL / $BOOT_SH)"; return 1; }
@@ -833,7 +793,7 @@ patch_wireless() {
         echo "  wireless_carplay.env will be auto-generated on boot by wireless_si_runtime.sh"
     fi
     WIRELESS_ACTIVE=1
-    echo "  Wireless CarPlay installed (btstack + SI stage2 + daemon + rc.local autostart)"
+    echo "  Wireless CarPlay installed (btstack + SI + daemon + rc.local autostart)"
 }
 
 uninstall_wireless() {
@@ -849,27 +809,17 @@ uninstall_wireless() {
         fi
     fi
     [ -e "$BT_BIN.carplay-stock" ] && mv -f "$BT_BIN.carplay-stock" "$BT_BIN" && echo "  restored $BT_BIN"
-    # includes the names older kits installed (mhi2q-wireless-daemon, the separate bridge,
-    # settings under hooks) so any kit version uninstalls cleanly
     for f in /mnt/app/root/hooks/wireless-daemon \
-             /mnt/app/root/hooks/mhi2q-wireless-daemon \
-             /mnt/app/root/hooks/mhi2q-wireless-daemon.conf \
              /mnt/app/root/hooks/dio_owner_exec \
              /mnt/app/root/hooks/wireless_runtime \
              /mnt/app/root/hooks/mdns_probe \
-             /mnt/app/root/hooks/mhi2q_mdns_probe \
              /mnt/app/root/hooks/wireless_autoconf \
-             /mnt/app/root/hooks/libdio_receiver_bridge.so \
-             /mnt/app/root/hooks/libcarplay_wireless_stock210.so \
-             /mnt/app/root/hooks/libcarplay_wireless_apac.so \
              /mnt/app/root/hooks/wireless_si_runtime.sh \
-             /mnt/app/root/hooks/wireless_dio_supervisor.sh \
              /mnt/app/root/hooks/pf_reload_wireless.sh \
-             /mnt/app/root/hooks/rc_local_manage.sh \
-             /mnt/app/root/hooks/wireless_carplay.env; do
+             /mnt/app/root/hooks/rc_local_manage.sh; do
         [ -e "$f" ] && rm -f "$f"
     done
-    rm -rf "$SI_WIRELESS_DIR" "$LEGACY_SI_STAGE2_DIR" "$WIRELESS_DIR" "$LEGACY_WIRELESS_DIR"
+    rm -rf "$SI_WIRELESS_DIR" "$WIRELESS_DIR"
     rm -f /mnt/persist/.carplay_dio_generation /mnt/persist/.carplay_dio_owner.lock \
           /mnt/persist/.carplay_dio_wired_priority.lock /mnt/persist/.carplay_mdns_runtime.lock \
           /mnt/persist/.carplay_si_adapter.lock \
@@ -878,14 +828,7 @@ uninstall_wireless() {
           /ramdisk/var/run/.carplay_si_adapter.lock \
           /tmp/carplay_wifi_control.pending /tmp/carplay_si_control.sock \
           /tmp/carplay_bdaddr /tmp/carplay_mdns_managed \
-          /mnt/persist/.mhi2q_dio_generation /mnt/persist/.mhi2q_dio_owner.lock \
-          /mnt/persist/.mhi2q_dio_wired_priority.lock /mnt/persist/.mhi2q_mdns_runtime.lock \
-          /mnt/persist/.mhi2q_si_adapter.lock \
-          /ramdisk/var/run/.mhi2q_dio_generation /ramdisk/var/run/.mhi2q_dio_owner.lock \
-          /ramdisk/var/run/.mhi2q_dio_wired_priority.lock /ramdisk/var/run/.mhi2q_mdns_runtime.lock \
-          /ramdisk/var/run/.mhi2q_si_adapter.lock \
-          /tmp/mhi2q_wifi_control.pending /tmp/mhi2q_si_control.sock \
-          /tmp/mhi2q_carplay_bdaddr /tmp/mhi2q_mdns_managed
+          /tmp/carplay_si.pid /tmp/carplay_si_startup.log
 }
 
 echo "custom.sh: CarPlay $ACTION"
@@ -1085,7 +1028,7 @@ uninstall)
         [ -e "$s.carplay-stock" ] && mv -f "$s.carplay-stock" "$s"
     done
     # renderers' GL program-binary cache (common/gl_program_cache.h)
-    rm -rf /mnt/persist/var/app/luka_carplay_altscreen /mnt/persist/var/app/luka_carplay_maneuver
+    rm -rf /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
     sync
     echo "Making sure it is saved (20 s)..."
     sleep "${CARPLAY_SAVE_WAIT:-20}"   # host tests set 0

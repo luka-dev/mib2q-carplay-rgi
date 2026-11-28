@@ -28,7 +28,7 @@
 #include <time.h>
 
 #include "gl_compat.h"
-#define GLPC_DIR "/mnt/persist/var/app/luka_carplay_maneuver"
+#define GLPC_DIR "/mnt/persist/var/app/carplay_maneuver"
 #include "gl_program_cache.h"
 #include "render.h"
 #include "protocol.h"
