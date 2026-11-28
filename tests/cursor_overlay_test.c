@@ -201,10 +201,11 @@ static uint32_t px_at(const uint8_t *buf, int x, int y) {
 }
 
 static void assert_premul(const uint8_t *img) {
-    /* Straight-alpha contract: transparent pixels must carry zero RGB. */
+    /* Premultiplied-alpha contract: R,G,B <= A on every pixel (prevents additive white blowout on MDP4). */
     for (int i = 0; i < CURSOR_CANVAS_W * CURSOR_CANVAS_H; i++) {
         uint32_t v = ((const uint32_t *)img)[i];
-        if ((v >> 24) == 0u) assert(v == 0u);
+        uint32_t r = v & 0xFFu, g = (v >> 8) & 0xFFu, b = (v >> 16) & 0xFFu, a = v >> 24;
+        assert(r <= a && g <= a && b <= a);
     }
 }
 
