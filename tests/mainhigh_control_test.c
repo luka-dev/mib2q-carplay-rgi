@@ -231,8 +231,19 @@ static void test_carplay_peer_learning_retries_and_futile(void)
     bad_src.sin_addr.s_addr = 0;
     assert(cp_mainhigh_control_set_peer_addr(ctrl, &bad_src, sizeof(bad_src)) == 0);
 
-    /* Simulate CarPlay MainHigh: NO PT 212 Sync ever arrives. Instead, SETUP
-     * supplies controlPort and first RTP data packet supplies peer IP. */
+    /* Unauthenticated pre-RTP PT 212 from a spoofed IP must be overwritten once
+     * the authenticated RTP peer IP arrives via cp_mainhigh_control_set_peer_addr. */
+    struct sockaddr_in spoof_src;
+    memset(&spoof_src, 0, sizeof(spoof_src));
+    spoof_src.sin_family = AF_INET;
+    spoof_src.sin_addr.s_addr = htonl(0x0A010203u); /* 10.1.2.3 */
+    spoof_src.sin_port = htons(44444);
+    uint8_t spoof_sync[20] = { 0x80, 212, 0x00, 0x04 };
+    assert(cp_mainhigh_control_handle_packet(ctrl, spoof_sync, sizeof(spoof_sync),
+                                             &spoof_src, sizeof(spoof_src), 1000u) == 0);
+
+    /* Simulate CarPlay MainHigh: SETUP supplies controlPort and first
+     * authenticated RTP packet supplies peer IP (overriding spoofed pre-RTP PT 212). */
     cp_mainhigh_control_set_remote_port(ctrl, peer_port);
     struct sockaddr_in rtp_src;
     memset(&rtp_src, 0, sizeof(rtp_src));
@@ -241,11 +252,20 @@ static void test_carplay_peer_learning_retries_and_futile(void)
     rtp_src.sin_port = htons(55555); /* RTP data port != controlPort */
     assert(cp_mainhigh_control_set_peer_addr(ctrl, &rtp_src, sizeof(rtp_src)) == 1);
 
+    /* Post-auth spoofed PT 212 and 8-byte PT 214 FUTILE from 10.1.2.3 must be rejected. */
+    assert(cp_mainhigh_control_handle_packet(ctrl, spoof_sync, sizeof(spoof_sync),
+                                             &spoof_src, sizeof(spoof_src), 2000u) == -1);
+    uint8_t spoof_futile[8] = { 0x80, 214, 0x00, 0x01, 0x00, 201, 0x00, 0x00 };
+    assert(cp_mainhigh_control_handle_packet(ctrl, spoof_futile, sizeof(spoof_futile),
+                                             &spoof_src, sizeof(spoof_src), 3000u) == -1);
+
+    struct cp_mh_clock_sync sync_st;
     struct cp_mh_stats stats;
-    cp_mainhigh_control_snapshot(ctrl, NULL, &stats);
+    cp_mainhigh_control_snapshot(ctrl, &sync_st, &stats);
+    assert(sync_st.valid == 0);
     assert(stats.peer_valid == 1);
     assert(stats.remote_port == peer_port);
-    assert(stats.sync_rx == 0);
+    assert(stats.malformed_rx == 2u);
 
     /* Gap 200 -> 203 (missing 201, 202) triggers initial PT 213 to peer_port! */
     uint64_t t0 = test_now_ns();
@@ -274,7 +294,7 @@ static void test_carplay_peer_learning_retries_and_futile(void)
         sleep_ms(2);
     }
     assert(stats.retx_futile_rx == 1u);
-    assert(stats.malformed_rx == 0u);
+    assert(stats.malformed_rx == 2u);
 
     /* Advance beyond CP_MH_RETX_MIN_GAP_NS on an in-order RTP packet (delta == 0):
      * must automatically retry ONLY still-missing seq 202 (NOT futile 201)! */

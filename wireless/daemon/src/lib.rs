@@ -1114,11 +1114,11 @@ fn serve_stream_inner<
         lost_link.arm_cold_start_peers(cold_peers, time_ms());
     }
     // A release, manual tap, or in-flight START result/phase from a prior graft
-    // socket is history; drain so a reset RFCOMM generation 1 never collides.
+    // socket is history; advance the session epoch so even a slow in-flight
+    // Start(1) from the prior graft socket can never collide with a fresh gen 1.
     while receiver.try_wired_release().is_some() {}
     while receiver.try_manual_connect().is_some() {}
-    while receiver.try_result()?.is_some() {}
-    while receiver.try_phase().is_some() {}
+    receiver.begin_stream_session()?;
     let mut buf = [0u8; 4096];
     loop {
         match stream.read(&mut buf) {
@@ -1565,6 +1565,7 @@ fn serve_stream_inner<
                 && !waiting_for_bss
                 && !waiting_for_hmi
                 && !media_active
+                && tunnel.generation().is_none()
                 && !lost_link.owns_receiver()
                 && !lost_link.is_busy()
                 && pending_starts.is_empty()
@@ -1595,6 +1596,8 @@ fn serve_stream_inner<
             }
             if !wired_active && !waiting_for_bss && !lost_link.owns_receiver() {
                 if !waiting_for_hmi
+                    && !media_active
+                    && tunnel.generation().is_none()
                     && let Some(reply) = recovery.busy_retry_due(gen_id, now_ms, available)
                 {
                     eprintln!(
@@ -1845,6 +1848,8 @@ fn serve_stream_inner<
                 let mut rfcomm_probed = false;
                 if rfcomm_present
                     && !waiting_for_hmi
+                    && !media_active
+                    && tunnel.generation().is_none()
                     && !lost_link.is_busy()
                     && !lost_link.owns_receiver()
                     && !connector.is_active()

@@ -522,7 +522,7 @@ impl<R: ReceiverControl> Drop for ReceiverLease<R> {
 }
 
 enum Command {
-    Start(u32),
+    Start(u32, u32),
     Reset,
     ClearRfcommIdentification,
     TunnelClosed(u32),
@@ -540,11 +540,12 @@ pub struct ReceiverWorker {
     semantic: SyncSender<(u32,u8,Vec<u8>)>,
     outgoing: Receiver<(u32,u32,Vec<u8>)>,
     delivery_epoch: Arc<AtomicU32>,
+    session_epoch: Arc<AtomicU32>,
     wired_active: Arc<AtomicBool>,
     media_active: Arc<AtomicBool>,
-    results: Receiver<(u32, io::Result<String>)>,
+    results: Receiver<(u32, u32, io::Result<String>)>,
     thread: Option<JoinHandle<()>>,
-    phases: Receiver<(u32, ReceiverPhase)>,
+    phases: Receiver<(u32, u32, ReceiverPhase)>,
     wired_releases: Receiver<u32>,
     manual_connects: Receiver<u32>,
     renamed_peers: Receiver<(String, String)>,
@@ -559,6 +560,8 @@ impl ReceiverWorker {
         let (semantic, semantic_rx) = mpsc::sync_channel::<(u32, u8, Vec<u8>)>(1024);
         let (outgoing_tx, outgoing) = mpsc::sync_channel::<(u32, u32, Vec<u8>)>(32);
         let delivery_epoch=Arc::new(AtomicU32::new(1));let worker_epoch=delivery_epoch.clone();
+        let session_epoch = Arc::new(AtomicU32::new(1));
+        let worker_session_epoch = session_epoch.clone();
         let wired_active = Arc::new(AtomicBool::new(false));
         let worker_wired_active = wired_active.clone();
         let media_active = Arc::new(AtomicBool::new(false));
@@ -572,7 +575,7 @@ impl ReceiverWorker {
             const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
             let mut lease = ReceiverLease::new(control);
-            let mut current = None;
+            let mut current: Option<(u32, u32)> = None;
             let mut previous = None;
             let mut polled = std::time::Instant::now();
             let mut identification:Option<(u32,Vec<u8>)>=None;
@@ -627,7 +630,10 @@ impl ReceiverWorker {
                                 eprintln!("[receiver-control] peer rename rejected: {error}");
                             }
                         },
-                        Command::Start(generation) => {
+                        Command::Start(generation, epoch) => {
+                            if epoch != worker_session_epoch.load(Ordering::Acquire) {
+                                continue;
+                            }
                             let prev_media_active = worker_media_active.load(Ordering::Acquire);
                             let keep_tunnel = identification
                                 .as_ref()
@@ -649,7 +655,7 @@ impl ReceiverWorker {
                                 while metadata_rx.try_recv().is_ok() {}
                             }
                             if result.is_ok() {
-                                current = Some(generation);
+                                current = Some((generation, epoch));
                                 previous = None;
                             }
                             let is_active =
@@ -657,7 +663,7 @@ impl ReceiverWorker {
                             worker_media_active.store(is_active, Ordering::Release);
                             worker_wired_active
                                 .store(lease.control.wired_active(), Ordering::Release);
-                            let _ = results.send((generation, result));
+                            let _ = results.send((epoch, generation, result));
                         }
                         Command::Reset => {
                             /* BT RFCOMM loss after disableBluetooth must NOT tear down a live
@@ -705,7 +711,11 @@ impl ReceiverWorker {
                                     if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
                                         break 'worker;
                                     }
-                                    let _ = phase_tx.send((0, effective_phase));
+                                    let _ = phase_tx.send((
+                                        worker_session_epoch.load(Ordering::Acquire),
+                                        0,
+                                        effective_phase,
+                                    ));
                                     previous = Some(effective_phase);
                                 }
                             }
@@ -815,9 +825,12 @@ impl ReceiverWorker {
                             if current.is_some()
                                 || matches!(phase, ReceiverPhase::Ended | ReceiverPhase::Restarted)
                             {
-                                let generation = current.unwrap_or(0);
+                                let (generation, epoch) = current.unwrap_or((
+                                    0,
+                                    worker_session_epoch.load(Ordering::Acquire),
+                                ));
                                 if previous != Some(phase) {
-                                    let _ = phase_tx.send((generation, phase));
+                                    let _ = phase_tx.send((epoch, generation, phase));
                                     previous = Some(phase);
                                 }
                             }
@@ -853,6 +866,7 @@ impl ReceiverWorker {
             semantic,
             outgoing,
             delivery_epoch,
+            session_epoch,
             wired_active,
             media_active,
             results: replies,
@@ -864,9 +878,22 @@ impl ReceiverWorker {
         }
     }
 
+    /// Fence all in-flight and queued `Start` results/phases from a prior graft
+    /// socket so a restarted btstack RFCOMM generation `1` can never collide.
+    pub fn begin_stream_session(&self) -> io::Result<()> {
+        let prev = self.session_epoch.fetch_add(1, Ordering::AcqRel);
+        if prev.wrapping_add(1) == 0 {
+            self.session_epoch.store(1, Ordering::Release);
+        }
+        while self.try_result()?.is_some() {}
+        while self.try_phase().is_some() {}
+        Ok(())
+    }
+
     pub fn start(&self, generation: u32) -> io::Result<()> {
+        let epoch = self.session_epoch.load(Ordering::Acquire);
         self.commands
-            .send(Command::Start(generation))
+            .send(Command::Start(generation, epoch))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "receiver worker stopped"))
     }
     pub fn now_playing(&self, generation: u32, frame: Vec<u8>) -> io::Result<()> {
@@ -927,17 +954,31 @@ impl ReceiverWorker {
     }
 
     pub fn try_result(&self) -> io::Result<Option<(u32, io::Result<String>)>> {
-        match self.results.try_recv() {
-            Ok(result) => Ok(Some(result)),
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "receiver worker stopped",
-            )),
+        let expected = self.session_epoch.load(Ordering::Acquire);
+        loop {
+            match self.results.try_recv() {
+                Ok((epoch, generation, result)) if epoch == expected => {
+                    return Ok(Some((generation, result)));
+                }
+                Ok(_) => continue,
+                Err(TryRecvError::Empty) => return Ok(None),
+                Err(TryRecvError::Disconnected) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "receiver worker stopped",
+                    ));
+                }
+            }
         }
     }
     pub fn try_phase(&self) -> Option<(u32, ReceiverPhase)> {
-        self.phases.try_recv().ok()
+        let expected = self.session_epoch.load(Ordering::Acquire);
+        while let Ok((epoch, generation, phase)) = self.phases.try_recv() {
+            if epoch == expected {
+                return Some((generation, phase));
+            }
+        }
+        None
     }
     pub fn try_wired_release(&self) -> Option<u32> {
         self.wired_releases.try_recv().ok()
@@ -1027,15 +1068,26 @@ mod tests {
     fn semantic_outgoing_discards_old_child_even_on_same_link_generation() {
         let (commands,_)=mpsc::channel();let (metadata,_)=mpsc::sync_channel(1);
         let (semantic,_)=mpsc::sync_channel(1);let (tx,outgoing)=mpsc::sync_channel(4);
-        let (_,results)=mpsc::channel();let (_,phases)=mpsc::channel();let (_,wired_releases)=mpsc::channel();let (_,manual_connects)=mpsc::channel();let (_,renamed_peers)=mpsc::channel();
+        let (res_tx,results)=mpsc::channel();let (ph_tx,phases)=mpsc::channel();let (_,wired_releases)=mpsc::channel();let (_,manual_connects)=mpsc::channel();let (_,renamed_peers)=mpsc::channel();
         let worker=ReceiverWorker{commands,metadata,semantic,outgoing,
-            delivery_epoch:Arc::new(AtomicU32::new(3)),wired_active:Arc::new(AtomicBool::new(false)),
+            delivery_epoch:Arc::new(AtomicU32::new(3)),session_epoch:Arc::new(AtomicU32::new(1)),
+            wired_active:Arc::new(AtomicBool::new(false)),
             media_active:Arc::new(AtomicBool::new(false)),
             results,phases,wired_releases,manual_connects,renamed_peers,thread:None};
         tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
         assert_eq!(worker.try_outgoing(),Some((7,vec![2])));
         tx.send((7,3,vec![3])).unwrap();worker.delivery_epoch.store(4,Ordering::Release);
         assert!(worker.try_outgoing().is_none());
+        /* Session epoch fencing drops in-flight Start(1) results/phases from prior graft sockets. */
+        res_tx.send((1,1,Ok("old-pi".into()))).unwrap();
+        ph_tx.send((1,1,ReceiverPhase::Ended)).unwrap();
+        worker.begin_stream_session().unwrap();
+        res_tx.send((1,1,Ok("late-old-pi".into()))).unwrap();
+        res_tx.send((2,1,Ok("fresh-pi".into()))).unwrap();
+        assert_eq!(worker.try_result().unwrap().unwrap().1.unwrap(), "fresh-pi");
+        ph_tx.send((1,1,ReceiverPhase::Blocked)).unwrap();
+        ph_tx.send((2,1,ReceiverPhase::Streaming)).unwrap();
+        assert_eq!(worker.try_phase(), Some((1, ReceiverPhase::Streaming)));
     }
     #[test]
     fn semantic_tcp_retry_reuses_sequence_and_new_child_resets_it() {

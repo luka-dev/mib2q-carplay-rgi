@@ -747,6 +747,8 @@ pub fn monitor_on_qnx_with_bss_and_internet(
     let mut applied_internet = initial_applied_internet;
     let mut last_error = String::new();
     let mut transient_bss_errors: u8 = 0;
+    let mut internet_retry_failures: u8 = 0;
+    let mut internet_next_retry_tick: u64 = 0;
     let poll_bss_stop = bss_stop_monitor_enabled(std::env::var("CP_BSS_MONITOR").ok().as_deref());
     let mut ticks: u64 = 0;
     while active.load(Ordering::Acquire) {
@@ -846,6 +848,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                                 eprintln!(
                                     "[wifi-ie] post-BSS IE reinstall failed 15x; failing open so wireless is not blocked"
                                 );
+                                applied_internet = wanted_internet;
                                 transient_bss_errors = 0;
                             }
                         }
@@ -903,6 +906,9 @@ pub fn monitor_on_qnx_with_bss_and_internet(
         if !setting_changed && !periodic_due {
             continue;
         }
+        if setting_changed && !periodic_due && ticks < internet_next_retry_tick {
+            continue;
+        }
         let (ie, args) = if wanted_internet {
             (&ie_on, &args_on)
         } else {
@@ -916,15 +922,30 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                         if wanted_internet { "ON (0x8032)" } else { "OFF (0x8022)" }
                     );
                     applied_internet = wanted_internet;
+                    internet_retry_failures = 0;
+                    internet_next_retry_tick = 0;
                 }
                 last_error.clear();
             }
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
-            Err(error) if error != last_error => {
-                eprintln!("[wifi-ie] {error}");
-                last_error = error;
+            Err(error) => {
+                if error != last_error {
+                    eprintln!("[wifi-ie] {error}");
+                    last_error = error;
+                }
+                if setting_changed {
+                    internet_retry_failures = internet_retry_failures.saturating_add(1);
+                    internet_next_retry_tick = ticks.wrapping_add(10); /* >=5s spacing */
+                    if internet_retry_failures >= 3 {
+                        eprintln!(
+                            "[wifi-ie] InternetAccess update failed 3x; stopping retries to protect SD8787 radio"
+                        );
+                        applied_internet = wanted_internet;
+                        internet_retry_failures = 0;
+                        internet_next_retry_tick = 0;
+                    }
+                }
             }
-            Err(_) => {}
         }
     }
     Ok(())

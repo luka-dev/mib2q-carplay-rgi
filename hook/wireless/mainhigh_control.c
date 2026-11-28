@@ -512,7 +512,18 @@ int cp_mainhigh_control_set_peer_addr(cp_mainhigh_control *c,
     }
 
     pthread_mutex_lock(&c->lock);
-    if (!c->peer_from_rtcp) {
+    /* Only preserve an RTCP-learned port if it came from the SAME IPv4 as this
+     * AEAD-authenticated RTP peer. Otherwise overwrite any pre-RTP spoofed PT 212
+     * peer address and clear its unauthenticated clock_sync state. */
+    struct in_addr known;
+    int keep_rtcp_port = c->peer_from_rtcp &&
+                         extract_ipv4(&c->peer_addr, (size_t)c->peer_len, &known) &&
+                         known.s_addr == sin.sin_addr.s_addr;
+    if (!keep_rtcp_port) {
+        if (c->peer_from_rtcp) {
+            c->peer_from_rtcp = 0;
+            memset(&c->clock_sync, 0, sizeof(c->clock_sync));
+        }
         sin.sin_port = htons(c->remote_port ? c->remote_port : CP_MH_DEFAULT_REMOTE_PORT);
         memcpy(&c->peer_addr, &sin, sizeof(sin));
         c->peer_len = (socklen_t)sizeof(sin);
