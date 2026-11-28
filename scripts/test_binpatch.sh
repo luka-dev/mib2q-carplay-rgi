@@ -10,6 +10,7 @@ SI=qnx6/MMX2QC/app/10/default/app/eso/bin/apps/smartphone_integrator
 AIRPLAY=qnx6/MMX2QC/app/10/default/app/eso/lib/libairplay.so
 MCD=qnx6/MMX2QC/app/10/default/app/armle/usr/sbin/mcd
 DEVA=qnx6/MMX2QC/app/10/default/app/armle/lib/dll/deva-ctrl-qc.so
+DM=qnx6/MMX2QC/app/10/default/app/eso/lib/libdm_modMain.so
 P=$ROOT/deploy/binpatch/binpatch.py
 
 # mcd.conf priority lever (mcd/README.md): shipped custom == stock with active Priority
@@ -33,6 +34,12 @@ for py in $pys; do
         [ "$(cmp -l "$U/$fw/$MCD" "$T/mout" | wc -l | tr -d ' ')" = 5 ] || { echo "FAIL ($py $fw): mcd not exactly 5 bytes"; exit 1; }
         "$py" "$P" deva "$U/$fw/$DEVA" "$T/dout" > /dev/null
         [ "$(cmp -l "$U/$fw/$DEVA" "$T/dout" | wc -l | tr -d ' ')" = 140 ] || { echo "FAIL ($py $fw): deva not 140 differing bytes"; exit 1; }
+        if [ -f "$U/$fw/$DM" ]; then
+            "$py" "$P" displaymanager "$U/$fw/$DM" "$T/dmout" > /dev/null
+            [ "$(cmp -l "$U/$fw/$DM" "$T/dmout" | wc -l | tr -d ' ')" = 4 ] || { echo "FAIL ($py $fw): displaymanager not 4 differing bytes"; exit 1; }
+            rc=0; "$py" "$P" displaymanager "$T/dmout" "$T/dmagain" > /dev/null || rc=$?
+            [ "$rc" = 3 ] && [ ! -e "$T/dmagain" ] || { echo "FAIL ($py $fw): patched displaymanager not reported as already patched"; exit 1; }
+        fi
     done
     for fw in MHI2Q_US_AUG22_P5087_MU1316 MHI2Q_ER_AUG22_P5092_MU1329; do
         rm -f "$T/decoder" "$T/decoder-again" "$T/decoder-refused"

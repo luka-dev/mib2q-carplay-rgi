@@ -83,6 +83,19 @@ PATCHES = {
          h('00100000c05d0000c05d000001000000010000000003000000030000001e'),
          h('00000a00000010000000b30200000400000008000000803e0000')),
     ],
+    # libdm_modMain.so (CGLRenderer::drawDisplayable, BlendMode==1): stock calls
+    # glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_DST_ALPHA),
+    # which computes outA = dstA^2 and zeroes HMI alpha over a transparent cursor
+    # layer (displayable 97 in dc[78] = {16, 97, 59}), breaking dark translucent
+    # HMI popups over hardware video 59.  Patch alpha factors to (GL_ONE,
+    # GL_ONE_MINUS_SRC_ALPHA) so outA = srcA + dstA * (1 - srcA) (exact SRC_OVER).
+    # MOV R2, #0 ; MOV R3, #772  ->  MOV R2, #1 ; MOVW R3, #771
+    'displaymanager': [
+        (h('b4 30 9d e5 01 00 53 e3 a3 ff ff 1a 03 00 a0 e1 03 13 00 e3'),
+         h('00 20 a0 e3 c1 3f a0 e3'),
+         h('01 20 a0 e3 03 33 00 e3'),
+         h('')),
+    ],
 
 }
 

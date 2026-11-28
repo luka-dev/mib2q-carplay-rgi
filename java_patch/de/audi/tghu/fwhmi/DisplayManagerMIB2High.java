@@ -36,14 +36,12 @@ public class DisplayManagerMIB2High extends DisplayManager implements IDisplayLi
     private static final int FIRST_CARPLAY_CONTEXT = 80;   // every stock context id is < this
 
     /* ---- main display: CarPlay screen ---- */
-    private static final int CTX_MAIN_CARPLAY = 78;            // stock: HMI 16 over CarPlay video 59
-    /** Main CarPlay + native cursor overlay (only active while cursor is visible so popups keep stock 2-layer blending). */
-    public static final int CTX_MAIN_CARPLAY_CURSOR = 83;
+    private static final int CTX_MAIN_CARPLAY = 78;            // HMI 16, cursor overlay 97 (non-G24), CarPlay video 59
     /** Native touch-cursor overlay; must match CURSOR_DISPLAYABLE_ID in hook/touch_cursor/cursor_overlay.h. */
     public static final int DISPLAYABLE_CARPLAY_CURSOR = 97;
 
     /* ---- context-table sizing / G24 KDK variants ---- */
-    private static final int DC_SIZE_A5  = 84;    // stock 0..78 + CarPlay 80/81/82 + cursor 83
+    private static final int DC_SIZE_A5  = 83;    // stock 0..78 + CarPlay 80/81/82
     private static final int DC_SIZE_G24 = 158;   // stock + the +79 KDK-hoisted variants
     private static final int G24_KDK_CTX_OFFSET = 79;
     private int lastBlockedCarPlayContext = -1;
@@ -170,14 +168,14 @@ public class DisplayManagerMIB2High extends DisplayManager implements IDisplayLi
             }
         );
         this.dc[75] = new DisplayContext(75, new int[0]);
-        /* Main CarPlay screen stays stock 2-layer {16 HMI, 59 CarPlay video} in dc[78] so
-         * DisplayManager's LVDS1 GLES2 compositor preserves stock dark translucent HMI popups
-         * (volume, climate, OPS, UserHint). The touch-cursor build adds a separate context
-         * dc[83] = {16, 97, 59} switched in ONLY while the cursor is actively visible. */
-        this.dc[CTX_MAIN_CARPLAY] = new DisplayContext(CTX_MAIN_CARPLAY, new int[]{16, 59});
+        /* Main CarPlay screen: HMI 16 over native touch-cursor overlay 97 (non-G24) over
+         * CarPlay hardware video 59.  The installer's libdm_modMain.so SRC_OVER alpha fix
+         * keeps 3-layer compositing bit-identical to stock {16, 59} for all HMI popups. */
         if (this.framework.getKombiType() != KOMBI_TYPE_G24) {
-            this.dc[CTX_MAIN_CARPLAY_CURSOR] = new DisplayContext(CTX_MAIN_CARPLAY_CURSOR,
+            this.dc[CTX_MAIN_CARPLAY] = new DisplayContext(CTX_MAIN_CARPLAY,
                 new int[]{16, DISPLAYABLE_CARPLAY_CURSOR, 59});
+        } else {
+            this.dc[CTX_MAIN_CARPLAY] = new DisplayContext(CTX_MAIN_CARPLAY, new int[]{16, 59});
         }
 
         /* --- CarPlay cluster: three custom contexts, A5-class only (not G24) ---
@@ -408,20 +406,6 @@ public class DisplayManagerMIB2High extends DisplayManager implements IDisplayLi
     public void setKDKOpacity(int terminal, int opacity) {
         if (this.visibleKDKs[terminal] != DISPLAYABLE_NONE) {
             super.setOpacity(this.visibleKDKs[terminal], terminal, opacity);
-        }
-    }
-
-    /** Switch main terminal between stock CarPlay ctx 78 ({16,59}) and cursor ctx 83 ({16,97,59}). */
-    public synchronized void setCarPlayCursorVisible(boolean visible) {
-        if (this.dc == null || CTX_MAIN_CARPLAY_CURSOR >= this.dc.length
-                || this.dc[CTX_MAIN_CARPLAY_CURSOR] == null) {
-            return;
-        }
-        int cur = this.getCurrentContextID(MAIN_TERMINAL);
-        if (visible && cur == CTX_MAIN_CARPLAY) {
-            this.switchContext(CTX_MAIN_CARPLAY_CURSOR, MAIN_TERMINAL, null);
-        } else if (!visible && cur == CTX_MAIN_CARPLAY_CURSOR) {
-            this.switchContext(CTX_MAIN_CARPLAY, MAIN_TERMINAL, null);
         }
     }
 

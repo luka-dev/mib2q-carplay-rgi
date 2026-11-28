@@ -665,6 +665,29 @@ patch_deva() {
     return 0
 }
 
+# ---- libdm_modMain.so: fix GLES2 SRC_OVER alpha blend for multi-layer main contexts ----
+# Stock CGLRenderer::drawDisplayable (BlendMode==1) uses glBlendFuncSeparate alpha factors
+# (GL_ZERO, GL_DST_ALPHA), which zeroes HMI alpha over a transparent cursor layer (97) and
+# corrupts dark translucent popups over video 59.  Patching to (GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
+# restores standard Porter-Duff SRC_OVER alpha without touching opaque contexts (1.0 -> 1.0).
+DM_LIB=/mnt/app/eso/lib/libdm_modMain.so
+patch_displaymanager() {
+    find_mp || { echo "  WARN no M.I.B. micropython - $DM_LIB stays stock"; return 0; }
+    [ -f "$DM_LIB" ] || { echo "  WARN no $DM_LIB"; return 0; }
+    src=$DM_LIB
+    rm -f "$DM_LIB.carplay-new"
+    "$mp" -X heapsize=8M "$RES/binpatch.py" displaymanager "$src" "$DM_LIB.carplay-new"; rc=$?
+    case $rc in
+        0) backup_once "$DM_LIB" "$DM_LIB.carplay-stock" || { rm -f "$DM_LIB.carplay-new"; return 1; }
+           chmod 755 "$DM_LIB.carplay-new" && mv -f "$DM_LIB.carplay-new" "$DM_LIB" ||
+               { rm -f "$DM_LIB.carplay-new"; echo "FAILED activate $DM_LIB"; return 1; }
+           echo "  $DM_LIB (GLES2 SRC_OVER alpha blend patched in)" ;;
+        3) echo "  $DM_LIB already has GLES2 SRC_OVER alpha blend" ;;
+        *) rm -f "$DM_LIB.carplay-new"; echo "  WARN $DM_LIB stays stock (unsupported library)" ;;
+    esac
+    return 0
+}
+
 
 # Firmware-agnostic Wi-Fi latency patcher (resolves io-pkt + driver symbols on-device).
 WIFI_SO=/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so
@@ -1010,6 +1033,7 @@ EOF
     patch_si || exit 1
     patch_airplay_decoder || exit 1
     patch_deva || exit 1
+    patch_displaymanager || exit 1
     patch_wifi || exit 1
     patch_mcd || exit 1
     patch_mcd_conf || exit 1
@@ -1047,6 +1071,7 @@ uninstall)
     restore_wifi || exit 1
     [ -e "$AIRPLAY_LIB.carplay-stock" ] && mv -f "$AIRPLAY_LIB.carplay-stock" "$AIRPLAY_LIB"
     [ -e "$DEVA_LIB.carplay-stock" ] && mv -f "$DEVA_LIB.carplay-stock" "$DEVA_LIB"
+    [ -e "$DM_LIB.carplay-stock" ] && mv -f "$DM_LIB.carplay-stock" "$DM_LIB"
     [ -e "$MCD_BIN.carplay-stock" ] && mv -f "$MCD_BIN.carplay-stock" "$MCD_BIN"
     [ -e "$MCD_CONF.carplay-stock" ] && mv -f "$MCD_CONF.carplay-stock" "$MCD_CONF"
     [ -e "$LANG_ZIP.carplay-stock" ] && mv -f "$LANG_ZIP.carplay-stock" "$LANG_ZIP" && echo "  restored $LANG_ZIP"

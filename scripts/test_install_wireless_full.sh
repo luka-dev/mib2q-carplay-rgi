@@ -101,6 +101,7 @@ make_unit() {
         cp "$US_APP/eso/bin/apps/btstack" "$U/mnt/app/eso/bin/apps/btstack"
         cp "$US_APP/eso/bin/apps/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
         cp "$US_APP/eso/lib/libairplay.so" "$U/mnt/app/eso/lib/libairplay.so"
+        cp "$US_APP/eso/lib/libdm_modMain.so" "$U/mnt/app/eso/lib/libdm_modMain.so"
         cp "$US_APP/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
         cp "$US_APP/armle/sbin/io-pkt-v6-hc" "$U/sbin/io-pkt-v6-hc"
         cp "$US_APP/armle/usr/sbin/mcd" "$U/mnt/app/armle/usr/sbin/mcd"
@@ -175,6 +176,10 @@ grep -a -q 'SIHX' "$U/mnt/app/root/si-wireless-stage2/smartphone_integrator" || 
 cmp -s "$U/mnt/app/root/si-wireless-stage2/libsi_adapter.so" "$MOD/carplay/wireless/si_stage2/libsi_adapter.so" || fail fresh "stage2 adapter missing"
 grep -a -q 'MWLX' "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail fresh "Wi-Fi driver missing MWLX payload"
 cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" "$US_APP/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail fresh "Wi-Fi stock backup wrong"
+[ "$(cmp -l "$U/mnt/app/eso/lib/libdm_modMain.so" "$US_APP/eso/lib/libdm_modMain.so" | wc -l | tr -d ' ')" = 4 ] ||
+    fail fresh "libdm_modMain.so did not get the 4 differing bytes of the GLES2 SRC_OVER patch"
+cmp -s "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock" "$US_APP/eso/lib/libdm_modMain.so" ||
+    fail fresh "libdm_modMain.so stock backup wrong"
 for h in libcarplay_hook.so libcarplay_apac.so wireless-daemon dio_owner_exec wireless_runtime \
          mdns_probe wireless_autoconf carplay_startup.sh \
          wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
@@ -247,6 +252,8 @@ run_install "cat $T/us" || fail upgrade "third install failed"
 grep -qx "export CP_IE_INDEX='2'" "$U/mnt/persist/carplay/wireless_carplay.env" &&
     [ ! -e "$U/mnt/app/root/hooks/wireless_carplay.env" ] || fail upgrade "persisted settings overwritten by hooks copy"
 grep -q "already has the wireless SI launcher" "$T/log" || fail upgrade "patch_si did not recognize si_startup"
+grep -q "already has GLES2 SRC_OVER alpha blend" "$T/log" || fail upgrade "patch_displaymanager not idempotent"
+cmp -s "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock" "$US_APP/eso/lib/libdm_modMain.so" || fail upgrade "libdm_modMain.so backup clobbered"
 cmp -s "$U/mnt/app/eso/bin/apps/btstack.carplay-stock" "$US_APP/eso/bin/apps/btstack" || fail upgrade "btstack backup clobbered"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail upgrade "SI backup clobbered"
 ! grep -q 'mhi2q-wireless-carplay-autostart' "$U/mnt/app/root/rc.local" || fail upgrade "legacy rc.local markers left behind"
@@ -268,6 +275,7 @@ done
 cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$US_APP/eso/bin/apps/btstack" || fail uninstall "btstack not restored"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$US_APP/eso/bin/apps/smartphone_integrator" || fail uninstall "SI not restored"
 cmp -s "$U/mnt/app/eso/lib/libairplay.so" "$US_APP/eso/lib/libairplay.so" || fail uninstall "libairplay not restored"
+cmp -s "$U/mnt/app/eso/lib/libdm_modMain.so" "$US_APP/eso/lib/libdm_modMain.so" || fail uninstall "libdm_modMain.so not restored"
 cmp -s "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so" "$US_APP/armle/lib/dll/deva-ctrl-qc.so" || fail uninstall "deva not restored"
 cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$US_APP/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail uninstall "wifi driver not restored"
 cmp -s "$U/mnt/system/etc/boot/boot.sh" "$STOCK_BOOT" || fail uninstall "boot.sh not restored"

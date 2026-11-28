@@ -36,7 +36,6 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private static final long IDLE_HIDE_MS = 4500L;
     /** After 10 s of inactivity, next wake starts cleanly from the screen center. */
     private static final long RECENTER_IDLE_MS = 10000L;
-    private static final long POPUP_FADE_COOLDOWN_MS = 350L;
     /** Minimum 1-finger slide (pad units, ~1.85 mm on 45 mm B9 pad) required to wake a hidden cursor. */
     private static final double WAKE_MOVE_PAD = 42.0;
     /** Ignore rim-to-top brush right after rotating/clicking the physical knob. */
@@ -55,7 +54,6 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private boolean captured, visible, wakePending, scheduled, failed, moving, knobPressConsumed;
     private int wakeDownX, wakeDownY;
     private long lastInput, wakeTime, stockInputGuardUntil;
-    private long popupCooldownUntil;
     private Runnable pendingClickUp;
     private int clickX, clickY;
     /** Last logged input owner: 0 = not logged yet, 1 = cursor, 2 = cursor unavailable (DPAD off), 3 = DPAD. */
@@ -169,47 +167,6 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             PadTrace.close();
             current = null;
             old.captured = false;
-        }
-    }
-
-    /**
-     * Immediately hide the cursor overlay whenever a native HMI popup (volume,
-     * climate, OPS, user hint) opens over CarPlay so Display 4 returns to stock
-     * 2-layer hardware blending ({16, 59}) before the popup composites.
-     */
-    public static synchronized void hideForPopup() {
-        CursorPad pad = current;
-        if (pad != null) {
-            boolean wasActive = pad.visible || pad.captured || pad.wakePending || pad.gestures.touching() || pad.gestures.knobHeld();
-            pad.visible = false;
-            pad.wakePending = false;
-            pad.wakeTime = 0L;
-            try {
-                long now = pad.fw.getMonotonicTime();
-                pad.popupCooldownUntil = now + POPUP_FADE_COOLDOWN_MS;
-                PadTrace.popup(now, "hide");
-                pad.setCursorLayer(false);
-                if (wasActive) {
-                    pad.finishClick();
-                    pad.gestures.cancel();
-                    pad.hideVisual();
-                }
-            } catch (RuntimeException ignored) {
-            } catch (LinkageError ignored) {
-            }
-        }
-    }
-
-    /** Keep cursor suppressed through a partial popup's fade-out animation. */
-    public static synchronized void notePopupHiding() {
-        CursorPad pad = current;
-        if (pad != null) {
-            try {
-                long now = pad.fw.getMonotonicTime();
-                pad.popupCooldownUntil = now + POPUP_FADE_COOLDOWN_MS;
-                PadTrace.popup(now, "hiding");
-            } catch (RuntimeException ignored) {
-            }
         }
     }
 
@@ -331,11 +288,9 @@ public final class CursorPad implements PadGestures.Output, Runnable {
 
     private Screen foreground() {
         if (!CarPlayApp.isActive()) return null;
-        if (popupCooldownUntil > 0L && fw.getMonotonicTime() < popupCooldownUntil) return null;
         Screen screen = hmi.getRootWindow(0).getCurrentScreen();
-        int ctx = hmi.getDisplayManager().getCurrentContextID(0);
         if (screen == null || screen.getID() != 3200000
-                || (ctx != 78 && ctx != de.audi.tghu.fwhmi.DisplayManagerMIB2High.CTX_MAIN_CARPLAY_CURSOR))
+                || hmi.getDisplayManager().getCurrentContextID(0) != 78)
             return null;
         IScreenManager screens = hmi.getScreenManager(0);
         if (screens.getCurrentConnectedScreen() != screen || screens.isScreenChangePending()
@@ -405,18 +360,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         scheduled = true;
     }
 
-    private void setCursorLayer(boolean on) {
-        try {
-            Object dm = hmi != null ? hmi.getDisplayManager() : null;
-            if (dm instanceof de.audi.tghu.fwhmi.DisplayManagerMIB2High) {
-                ((de.audi.tghu.fwhmi.DisplayManagerMIB2High) dm).setCarPlayCursorVisible(on);
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
     private void hideVisual() {
-        setCursorLayer(false);
         nativeCursor.hide();
     }
 
@@ -425,10 +369,8 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         if (!cursorUsable()) return false;
         moving = CarPlayApp.cursorVehicleMoving();
         boolean pressed = gestures.knobHeld() || gestures.isTwoFingers();
-        boolean shown = nativeCursor.show(ox + gestures.x(), oy + gestures.y(), moving, pressed,
+        return nativeCursor.show(ox + gestures.x(), oy + gestures.y(), moving, pressed,
             opacity);
-        if (shown) setCursorLayer(true);
-        return shown;
     }
 
     public void run() {
