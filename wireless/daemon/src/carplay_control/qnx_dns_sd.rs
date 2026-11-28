@@ -138,13 +138,15 @@ impl DnsSd {
         loaded
     }
 
+    /// Wait until `ready()` returns true (`Ok(true)`) or `deadline` expires (`Ok(false)`).
+    /// Returns `Err(...)` only on cancellation or fatal socket/IPC errors.
     fn wait_until(
         &self,
         reference: Ref,
         deadline: Instant,
         permission: &AtomicBool,
         ready: impl Fn() -> bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let fd = unsafe { (self.sock_fd)(reference) };
         if fd < 0 {
             return Err("DNS-SD returned no socket".into());
@@ -155,7 +157,7 @@ impl DnsSd {
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err("CarPlay DNS-SD discovery timed out".into());
+                return Ok(false);
             }
             let mut pfd = PollFd {
                 fd,
@@ -182,7 +184,7 @@ impl DnsSd {
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -415,39 +417,38 @@ pub fn discover_for_any(
     let mut deferred: VecDeque<(String, String, String, u32)> = VecDeque::new();
     loop {
         if !permission.load(Ordering::Acquire) {
-            return Err("CarPlay discovery cancelled".into());
+            return Err("cancelled CarPlay discovery".into());
         }
         if Instant::now() >= deadline {
             return Err("CarPlay DNS-SD discovery timed out".into());
         }
+        deferred.retain(|it| browse_result.borrow().seen.contains(it));
         let next_item = if let Some(hit) = browse_result.borrow_mut().hits.pop_front() {
+            deferred.retain(|it| it != &hit);
             Some(hit)
         } else if !deferred.is_empty() {
             let wait_dl = deadline.min(Instant::now() + Duration::from_secs(1));
-            match dns.wait_until(browse.value, wait_dl, permission, || {
-                let r = browse_result.borrow();
-                !r.hits.is_empty() || r.error != 0
-            }) {
-                Ok(()) => {}
-                Err(error) => {
-                    if !permission.load(Ordering::Acquire) || Instant::now() >= deadline {
-                        return Err(error);
-                    }
-                }
-            }
-            if browse_result.borrow().error != 0 {
-                return Err("DNS-SD browse error".into());
-            }
-            browse_result
-                .borrow_mut()
-                .hits
-                .pop_front()
-                .or_else(|| deferred.pop_front())
-        } else {
-            dns.wait_until(browse.value, deadline, permission, || {
+            let _ = dns.wait_until(browse.value, wait_dl, permission, || {
                 let r = browse_result.borrow();
                 !r.hits.is_empty() || r.error != 0
             })?;
+            if browse_result.borrow().error != 0 {
+                return Err("DNS-SD browse error".into());
+            }
+            deferred.retain(|it| browse_result.borrow().seen.contains(it));
+            if let Some(hit) = browse_result.borrow_mut().hits.pop_front() {
+                deferred.retain(|it| it != &hit);
+                Some(hit)
+            } else {
+                deferred.pop_front()
+            }
+        } else {
+            if !dns.wait_until(browse.value, deadline, permission, || {
+                let r = browse_result.borrow();
+                !r.hits.is_empty() || r.error != 0
+            })? {
+                return Err("CarPlay DNS-SD discovery timed out".into());
+            }
             if browse_result.borrow().error != 0 {
                 return Err("DNS-SD browse error".into());
             }
@@ -478,7 +479,7 @@ pub fn discover_for_any(
                 }
                 eprintln!("[carplay-control] deferring DNS-SD service '{service}': {error}");
                 let item = (service, kind, domain, index);
-                if !deferred.contains(&item) {
+                if browse_result.borrow().seen.contains(&item) && !deferred.contains(&item) {
                     deferred.push_back(item);
                 }
             }
@@ -523,9 +524,11 @@ fn resolve_peer(
         value: reference,
         dns,
     };
-    dns.wait_until(resolved.value, deadline, permission, || {
+    if !dns.wait_until(resolved.value, deadline, permission, || {
         result.borrow().done
-    })?;
+    })? {
+        return Err("CarPlay DNS-SD resolve timed out".into());
+    }
     let result = result.into_inner();
     if result.error != 0 {
         return Err(format!("DNS-SD resolve error: {}", result.error));
@@ -573,10 +576,12 @@ fn resolve_peer(
         value: reference,
         dns,
     };
-    dns.wait_until(addressed.value, deadline, permission, || {
+    if !dns.wait_until(addressed.value, deadline, permission, || {
         let r = result.borrow();
         r.hit.is_some() || r.error != 0
-    })?;
+    })? {
+        return Err("CarPlay DNS-SD address timed out".into());
+    }
     let result = result.into_inner();
     if result.error != 0 {
         return Err(format!("DNS-SD address error: {}", result.error));
