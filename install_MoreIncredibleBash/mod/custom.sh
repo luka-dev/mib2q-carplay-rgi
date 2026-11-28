@@ -864,6 +864,32 @@ uninstall_wireless() {
           /tmp/carplay_si.pid /tmp/carplay_si_startup.log
 }
 
+wipe_wireless_pairings() {
+    rm -f "$WIRELESS_DIR/wireless_policy.conf" "$WIRELESS_DIR/wireless_policy.conf.tmp" \
+          "$WIRELESS_DIR/wireless_peer_names.conf" "$WIRELESS_DIR/wireless_peer_names.tmp" \
+          "$WIRELESS_DIR/peer_names" "$WIRELESS_DIR/peer_names.tmp" \
+          "$WIRELESS_DIR/last_connected"
+    # Wipe pairing keys and AirPlay keychains while preserving wireless_carplay.env / wifi_internet.
+    rm -rf "$WIRELESS_DIR/pairing" "$WIRELESS_DIR/keychains"
+    mkdir -p "$WIRELESS_DIR/pairing" && chmod 700 "$WIRELESS_DIR/pairing" || { echo "  ERROR recreate pairing dir"; return 1; }
+    rm -f /tmp/carplay_manual_peer /tmp/carplay_bt_fallback /tmp/carplay_rfcomm_active \
+          /tmp/carplay_bt_wake /tmp/carplay_bt_probe
+}
+
+reset_pairings() {
+    echo "  resetting paired Bluetooth and CarPlay phones..."
+    mount -uw /mnt/persist 2>/dev/null || true
+    mkdir -p "$WIRELESS_DIR/pairing" || { echo "  ERROR cannot create $WIRELESS_DIR/pairing"; return 1; }
+    chmod 700 "$WIRELESS_DIR" "$WIRELESS_DIR/pairing" || { echo "  ERROR chmod $WIRELESS_DIR"; return 1; }
+    wipe_wireless_pairings || return 1
+    # Plant one-shot boot markers so Java HMI removes every stock Bluetooth trusted device
+    # (via DSIBluetooth.requestRemoveAuthentication) and every stock CarPlay/TerminalMode
+    # persisted phone (via IDeviceManager + IStreamableStorageContainer + DSISmartphoneIntegration).
+    : > "$WIRELESS_DIR/reset_bt_once" && chmod 600 "$WIRELESS_DIR/reset_bt_once" || { echo "  ERROR write reset_bt_once"; return 1; }
+    : > "$WIRELESS_DIR/reset_tm_once" && chmod 600 "$WIRELESS_DIR/reset_tm_once" || { echo "  ERROR write reset_tm_once"; return 1; }
+    echo "  pairings cleared (wireless keys wiped; BT + CarPlay HMI reset armed for next boot)"
+}
+
 echo "custom.sh: CarPlay $ACTION"
 echo "Remounting app and system read-write..."
 mount -uw /mnt/app    2>/dev/null || true
@@ -1022,11 +1048,33 @@ EOF
     patch_pf
     patch_dio
     patch_lang
+    WANT_RESET_PAIRINGS=0
+    case "${CARPLAY_RESET_PAIRINGS:-0}" in 1|yes|true|YES|TRUE) WANT_RESET_PAIRINGS=1 ;; esac
+    case "${2:-}" in --reset-pairings) WANT_RESET_PAIRINGS=1 ;; esac
+    if [ -e "$D/reset_pairings" ] || [ -e "$D/reset_pairings.txt" ]; then
+        WANT_RESET_PAIRINGS=1
+    fi
+    if [ "$WANT_RESET_PAIRINGS" = 1 ]; then
+        reset_pairings || { sync; exit 1; }
+    fi
     sync
     echo "Making sure it is saved (20 s)..."
     sleep "${CARPLAY_SAVE_WAIT:-20}"   # host tests set 0
+    if [ "$WANT_RESET_PAIRINGS" = 1 ]; then
+        wipe_wireless_pairings || true
+    fi
     sync
     echo "DONE (install). Reboot the HU to load."
+    ;;
+reset-pairings)
+    rm -f "$LIST"
+    reset_pairings || { sync; exit 1; }
+    sync
+    echo "Making sure it is saved (5 s)..."
+    sleep "${CARPLAY_SAVE_WAIT:-5}"   # host tests set 0
+    wipe_wireless_pairings || true
+    sync
+    echo "DONE (reset-pairings). Reboot the HU to forget all BT and CarPlay phones."
     ;;
 uninstall)
     # Restore stock SI before uninstall_wireless deletes $SI_WIRELESS_DIR (the launcher's target).
@@ -1089,6 +1137,6 @@ uninstall)
     ;;
 *)
     rm -f "$LIST"
-    echo "usage: custom.sh [install|uninstall]"; exit 2
+    echo "usage: custom.sh [install [--reset-pairings]|uninstall|reset-pairings]"; exit 2
     ;;
 esac

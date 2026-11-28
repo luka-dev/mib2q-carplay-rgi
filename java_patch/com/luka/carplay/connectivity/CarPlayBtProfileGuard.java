@@ -68,13 +68,19 @@ public final class CarPlayBtProfileGuard {
     public static final String DEFAULT_RFCOMM_PATH = "/tmp/carplay_rfcomm_active";
     public static final String DEFAULT_READY_PATH = "/tmp/carplay_wireless_ready";
     public static final String DEFAULT_BT_WAKE_PATH = "/tmp/carplay_bt_wake";
+    public static final String DEFAULT_BT_PROBE_PATH = "/tmp/carplay_bt_probe";
+    public static final String DEFAULT_BT_RESET_MARKER = "/mnt/persist/carplay/reset_bt_once";
 
     public static final long HFP_BOOTSTRAP_GRACE_MS = 2500L;
     public static final long HFP_GRACE_REARM_MS = 30000L;
     public static final long DISCONNECT_THROTTLE_MS = 3000L;
     public static final long BT_WAKE_THROTTLE_MS = 15000L;
+    public static final long NEW_PROBE_COOLDOWN_MS = 60000L;
+    public static final long BEACON_CMD_THROTTLE_MS = 10000L;
 
     private static final int[] WATCHED_ATTRS = new int[]{
+        DSIBluetooth.ATTR_ACCESSIBLEMODE,
+        DSIBluetooth.ATTR_BTSTATE,
         DSIBluetooth.ATTR_TRUSTEDDEVICES,
         DSIBluetooth.ATTR_INCOMINGSERVICEREQUEST
     };
@@ -119,7 +125,19 @@ public final class CarPlayBtProfileGuard {
     private static String rfcommPath = DEFAULT_RFCOMM_PATH;
     private static String readyPath = DEFAULT_READY_PATH;
     private static String btWakePath = DEFAULT_BT_WAKE_PATH;
+    private static String btProbePath = DEFAULT_BT_PROBE_PATH;
+    private static String btResetMarkerPath = DEFAULT_BT_RESET_MARKER;
     private static long lastBtWakeMs = 0L;
+    private static int btState = -1;
+    private static int accessibleMode = -1;
+    private static boolean btDiscoverable = false;
+    private static boolean beaconActive = false;
+    private static int lastBeaconTarget = -1;
+    private static long lastBeaconCmdMs = 0L;
+    private static int beaconReadyWaitRetries = 0;
+    private static final int MAX_BEACON_READY_RETRIES = 20;
+    private static boolean btResetInProgress = false;
+    private static boolean btResetAttempted = false;
 
     private static long policyMtime = Long.MIN_VALUE;
     private static long settingsMtime = Long.MIN_VALUE;
@@ -155,6 +173,8 @@ public final class CarPlayBtProfileGuard {
 
     private static final Map lastDisconnectMs = new HashMap();
     private static final Map hfpFirstSeenMs = new HashMap();
+    private static final Set activeUnknownBtMacs = new HashSet();
+    private static final Map lastNewProbeMs = new HashMap();
     private static final Map disconnectedProfiles = new HashMap();
     private static final Map disconnectedRawAddr = new HashMap();
     private static final Map disconnectedRole = new HashMap();
@@ -178,6 +198,12 @@ public final class CarPlayBtProfileGuard {
         return CarPlayApp.isWirelessEstablished();
     }
 
+    private static boolean isAnyCarPlayActive() {
+        int ov = carPlayActiveOverride;
+        if (ov >= 0) return ov != 0;
+        return CarPlayApp.isActive();
+    }
+
     /** Package/test seam to point state files at temporary paths and reset caches. */
     public static void configurePathsForTest(String policy, String settings, String fallback, String rfcomm) {
         configurePathsForTest(policy, settings, fallback, rfcomm, null);
@@ -193,7 +219,18 @@ public final class CarPlayBtProfileGuard {
             rfcommPath = rfcomm != null ? rfcomm : DEFAULT_RFCOMM_PATH;
             readyPath = ready != null ? ready : DEFAULT_READY_PATH;
             btWakePath = (rfcomm != null) ? (rfcomm + ".wake") : DEFAULT_BT_WAKE_PATH;
+            btProbePath = (rfcomm != null) ? (rfcomm + ".probe") : DEFAULT_BT_PROBE_PATH;
+            btResetMarkerPath = (rfcomm != null) ? (rfcomm + ".reset_bt") : DEFAULT_BT_RESET_MARKER;
             lastBtWakeMs = 0L;
+            btState = -1;
+            accessibleMode = -1;
+            btDiscoverable = false;
+            beaconActive = false;
+            lastBeaconTarget = -1;
+            lastBeaconCmdMs = 0L;
+            beaconReadyWaitRetries = 0;
+            btResetInProgress = false;
+            btResetAttempted = false;
             policyMtime = Long.MIN_VALUE;
             settingsMtime = Long.MIN_VALUE;
             fallbackMtime = Long.MIN_VALUE;
@@ -218,6 +255,8 @@ public final class CarPlayBtProfileGuard {
             rfcommActiveMac = null;
             lastDisconnectMs.clear();
             hfpFirstSeenMs.clear();
+            activeUnknownBtMacs.clear();
+            lastNewProbeMs.clear();
             disconnectedProfiles.clear();
             disconnectedRawAddr.clear();
             disconnectedRole.clear();
@@ -232,9 +271,10 @@ public final class CarPlayBtProfileGuard {
         try {
             final BundleContext bc = fw.getBundleCxt();
             if (bc == null) return;
+            final ServiceTracker newTracker;
             synchronized (LOCK) {
                 if (tracker != null) return;
-                tracker = new ServiceTracker(bc, DSIBluetooth.class.getName(), new ServiceTrackerCustomizer() {
+                newTracker = new ServiceTracker(bc, DSIBluetooth.class.getName(), new ServiceTrackerCustomizer() {
                     public Object addingService(ServiceReference ref) {
                         Object svc = bc.getService(ref);
                         if (svc instanceof DSIBluetooth) {
@@ -250,7 +290,17 @@ public final class CarPlayBtProfileGuard {
                         try { bc.ungetService(ref); } catch (Throwable t) { /* ignore */ }
                     }
                 });
-                tracker.open();
+                tracker = newTracker;
+            }
+            /* Open ServiceTracker strictly outside LOCK to avoid ABBA inversion with OSGi locks. */
+            newTracker.open();
+            boolean stoppedConcurrently;
+            synchronized (LOCK) {
+                stoppedConcurrently = (tracker != newTracker);
+            }
+            if (stoppedConcurrently) {
+                try { newTracker.close(); } catch (Throwable x) { /* ignore */ }
+                return;
             }
             Log.i(TAG, "DSIBluetooth profile guard tracker started");
         } catch (Throwable t) {
@@ -260,11 +310,16 @@ public final class CarPlayBtProfileGuard {
 
     public static void stop() {
         ServiceTracker t;
+        DSIBluetooth oldDsi;
+        DSIBluetoothListener oldListener;
         synchronized (LOCK) {
             t = tracker;
             tracker = null;
-            detachDsiLocked(activeDsi);
+            oldDsi = activeDsi;
+            oldListener = activeListener;
+            resetDsiStateLocked();
         }
+        clearDsiNotification(oldDsi, oldListener);
         if (t != null) {
             try { t.close(); } catch (Throwable x) { /* ignore */ }
         }
@@ -280,8 +335,11 @@ public final class CarPlayBtProfileGuard {
             dsi = activeDsi;
             devices = cachedDevices;
         }
+        long now = System.currentTimeMillis();
         if (dsi != null && devices != null) {
-            handleTrustedDevices(dsi, devices, 1, System.currentTimeMillis());
+            handleTrustedDevices(dsi, devices, 1, now);
+        } else if (dsi != null) {
+            syncBeaconMode(dsi, now);
         }
     }
 
@@ -307,16 +365,24 @@ public final class CarPlayBtProfileGuard {
             }
         }
         executeRestoreOps(dsi, restoreOps);
+        long now = System.currentTimeMillis();
         if (dsi != null && devices != null) {
-            handleTrustedDevices(dsi, devices, 1, System.currentTimeMillis());
+            handleTrustedDevices(dsi, devices, 1, now);
+        } else if (dsi != null) {
+            syncBeaconMode(dsi, now);
         }
     }
 
     /** Called by CarPlayApp after CarPlay deactivates so profiles we disconnected for
      *  the CarPlay session are restored cleanly after a short debounce. */
     public static void onCarPlayDeactivated() {
+        DSIBluetooth dsi;
         synchronized (LOCK) {
+            dsi = activeDsi;
             scheduleRestoreLocked();
+        }
+        if (dsi != null) {
+            syncBeaconMode(dsi, System.currentTimeMillis());
         }
     }
 
@@ -403,37 +469,61 @@ public final class CarPlayBtProfileGuard {
         }
     }
 
+    private static void clearDsiNotification(DSIBluetooth dsi, DSIBluetoothListener listener) {
+        if (dsi != null && listener != null) {
+            try { dsi.clearNotification(WATCHED_ATTRS, listener); } catch (Throwable t) { /* ignore */ }
+        }
+    }
+
     private static void attachDsi(final DSIBluetooth dsi) {
+        DSIBluetooth oldDsi;
+        DSIBluetoothListener oldListener;
+        DSIBluetoothListener newListener = new GuardListener(dsi);
         synchronized (LOCK) {
             if (activeDsi == dsi) return;
-            detachDsiLocked(activeDsi);
-            DSIBluetoothListener listener = new GuardListener(dsi);
+            oldDsi = activeDsi;
+            oldListener = activeListener;
+            resetDsiStateLocked();
             activeDsi = dsi;
-            activeListener = listener;
-            try {
-                dsi.setNotification(WATCHED_ATTRS, listener);
-                Log.i(TAG, "attached to DSIBluetooth");
-            } catch (Throwable t) {
-                Log.w(TAG, "DSIBluetooth setNotification failed: " + t);
-            }
+            activeListener = newListener;
+        }
+        clearDsiNotification(oldDsi, oldListener);
+        try {
+            dsi.setNotification(WATCHED_ATTRS, newListener);
+            Log.i(TAG, "attached to DSIBluetooth");
+        } catch (Throwable t) {
+            Log.w(TAG, "DSIBluetooth setNotification failed: " + t);
         }
     }
 
     private static void detachDsi(DSIBluetooth dsi) {
+        DSIBluetooth oldDsi = null;
+        DSIBluetoothListener oldListener = null;
         synchronized (LOCK) {
             if (activeDsi == dsi) {
-                detachDsiLocked(dsi);
+                oldDsi = activeDsi;
+                oldListener = activeListener;
+                resetDsiStateLocked();
             }
         }
+        clearDsiNotification(oldDsi, oldListener);
     }
 
-    private static void detachDsiLocked(DSIBluetooth dsi) {
-        if (dsi != null && activeListener != null) {
-            try { dsi.clearNotification(WATCHED_ATTRS, activeListener); } catch (Throwable t) { /* ignore */ }
-        }
+    private static void resetDsiStateLocked() {
         activeDsi = null;
         activeListener = null;
         cachedDevices = null;
+        btState = -1;
+        accessibleMode = -1;
+        btDiscoverable = false;
+        beaconActive = false;
+        lastBeaconTarget = -1;
+        lastBeaconCmdMs = 0L;
+        beaconReadyWaitRetries = 0;
+        btResetInProgress = false;
+        btResetAttempted = false;
+        activeUnknownBtMacs.clear();
+        lastNewProbeMs.clear();
         nextRecheckAtMs = 0L;
         if (pendingRecheckTask != null) {
             try { pendingRecheckTask.cancel(); } catch (Throwable t) { /* ignore */ }
@@ -582,6 +672,9 @@ public final class CarPlayBtProfileGuard {
                 wirelessDaemonReady = (dm != -1L);
                 /* Reset per-MAC HFP grace timestamps on daemon ready edge so a quick
                  * daemon restart never expires against a pre-restart timestamp. */
+                if (wasReady != wirelessDaemonReady) {
+                    beaconReadyWaitRetries = 0;
+                }
                 if (!wasReady && wirelessDaemonReady) {
                     hfpFirstSeenMs.clear();
                 }
@@ -691,12 +784,12 @@ public final class CarPlayBtProfileGuard {
         return (nowMs - first.longValue()) >= HFP_BOOTSTRAP_GRACE_MS;
     }
 
-    private static void scheduleRecheckLocked(final DSIBluetooth dsi, long delayMs) {
-        if (dsi == null || dsi != activeDsi) return;
+    private static boolean scheduleRecheckLocked(final DSIBluetooth dsi, long delayMs) {
+        if (dsi == null || dsi != activeDsi) return false;
         long now = System.currentTimeMillis();
         long target = now + delayMs;
         /* Deduplicate pending timer callbacks so timers never multiply recursively. */
-        if (pendingRecheckTask != null && nextRecheckAtMs > now && nextRecheckAtMs <= target) return;
+        if (pendingRecheckTask != null && nextRecheckAtMs > now && nextRecheckAtMs <= target) return false;
         if (pendingRecheckTask != null) {
             try { pendingRecheckTask.cancel(); } catch (Throwable t) { /* ignore */ }
             pendingRecheckTask = null;
@@ -720,16 +813,23 @@ public final class CarPlayBtProfileGuard {
                         rfcommMtime = Long.MIN_VALUE;
                         readyMtime = Long.MIN_VALUE;
                     }
-                    if (cur == dsi && devs != null) {
-                        handleTrustedDevices(cur, devs, 1, System.currentTimeMillis());
+                    if (cur == dsi) {
+                        long now2 = System.currentTimeMillis();
+                        if (devs != null) {
+                            handleTrustedDevices(cur, devs, 1, now2);
+                        } else {
+                            syncBeaconMode(cur, now2);
+                        }
                     }
                 }
             };
             pendingRecheckTask = task;
             graceTimer.schedule(task, delayMs);
+            return true;
         } catch (Throwable t) {
             nextRecheckAtMs = 0L;
             pendingRecheckTask = null;
+            return false;
         }
     }
 
@@ -774,31 +874,233 @@ public final class CarPlayBtProfileGuard {
         }
     }
 
+    /** Public/testable handler for ATTR_ACCESSIBLEMODE. */
+    public static void handleAccessibleMode(DSIBluetooth dsi, int mode, boolean discoverable,
+                                            int validFlag, long nowMs) {
+        if (dsi == null || validFlag != 1) return;
+        synchronized (LOCK) {
+            accessibleMode = mode;
+            btDiscoverable = discoverable;
+        }
+        syncBeaconMode(dsi, nowMs);
+    }
+
+    /** Public/testable handler for ATTR_BTSTATE. */
+    public static void handleBtState(DSIBluetooth dsi, int state, int validFlag, long nowMs) {
+        if (dsi == null || validFlag != 1) return;
+        TrustedDevice[] devs = null;
+        synchronized (LOCK) {
+            btState = state;
+            if (state != DSIBluetooth.BTSTATE_ON) {
+                beaconActive = false;
+                lastBeaconTarget = -1;
+            } else {
+                devs = cachedDevices;
+            }
+        }
+        if (state == DSIBluetooth.BTSTATE_ON && devs != null && maybeExecuteBtReset(dsi, devs, nowMs)) {
+            return;
+        }
+        syncBeaconMode(dsi, nowMs);
+    }
+
+    /** Keep Classic BT Discoverable (AM_GENERAL_ACCESSIBLE) active while Wireless CarPlay is
+     *  enabled, wireless-daemon is ready, BT is ON, and no CarPlay session is active, so our
+     *  EIR CarPlay UUID (ec884348-cd41-40a2-9727-575d50bf1fd3) stays visible in iOS Settings ->
+     *  CarPlay -> Available Cars. Restore AM_CONNECTABLE_ONLY when CarPlay activates or wireless
+     *  is turned OFF (only if we enabled discoverable ourselves). */
+    public static void syncBeaconMode(DSIBluetooth dsi, long nowMs) {
+        if (dsi == null) return;
+        boolean anyCpActive = isAnyCarPlayActive();
+        int targetMode = -1;
+        synchronized (LOCK) {
+            refreshLocked();
+            if (btState != DSIBluetooth.BTSTATE_ON || btResetInProgress) {
+                beaconActive = false;
+                return;
+            }
+            boolean wirelessOn = settingsHasWireless ? settingsWirelessEnabled : policyWirelessEnabled;
+            boolean wantBeacon = wirelessOn && wirelessDaemonReady && !anyCpActive;
+            if (wirelessOn && !anyCpActive && !wirelessDaemonReady
+                    && beaconReadyWaitRetries < MAX_BEACON_READY_RETRIES) {
+                if (scheduleRecheckLocked(dsi, 3000L)) {
+                    beaconReadyWaitRetries++;
+                }
+            }
+            if (wantBeacon) {
+                /* Only transition from AM_CONNECTABLE_ONLY (3) with discoverable=false; never
+                 * override AM_NOT_ACCESSIBLE (1) / AM_UNSPECIFIED (0) or existing user visibility. */
+                if (accessibleMode == DSIBluetooth.AM_CONNECTABLE_ONLY && !btDiscoverable) {
+                    boolean throttled = (lastBeaconTarget == DSIBluetooth.AM_GENERAL_ACCESSIBLE)
+                        && lastBeaconCmdMs != 0L && nowMs >= lastBeaconCmdMs
+                        && (nowMs - lastBeaconCmdMs) < BEACON_CMD_THROTTLE_MS;
+                    if (!throttled) {
+                        targetMode = DSIBluetooth.AM_GENERAL_ACCESSIBLE;
+                        beaconActive = true;
+                        lastBeaconTarget = targetMode;
+                        lastBeaconCmdMs = nowMs;
+                    }
+                }
+            } else if (beaconActive) {
+                boolean currentlyDiscoverable =
+                    accessibleMode == DSIBluetooth.AM_GENERAL_ACCESSIBLE || btDiscoverable;
+                boolean enableInFlight = (lastBeaconTarget == DSIBluetooth.AM_GENERAL_ACCESSIBLE);
+                if (!currentlyDiscoverable && !enableInFlight) {
+                    /* Confirmed back to connectable-only with no enable command in flight. */
+                    beaconActive = false;
+                } else {
+                    boolean throttled = (lastBeaconTarget == DSIBluetooth.AM_CONNECTABLE_ONLY)
+                        && lastBeaconCmdMs != 0L && nowMs >= lastBeaconCmdMs
+                        && (nowMs - lastBeaconCmdMs) < BEACON_CMD_THROTTLE_MS;
+                    if (!throttled) {
+                        targetMode = DSIBluetooth.AM_CONNECTABLE_ONLY;
+                        lastBeaconTarget = targetMode;
+                        lastBeaconCmdMs = nowMs;
+                        /* Keep beaconActive true until btstack confirms non-discoverable if we
+                         * were racing an in-flight enable; otherwise clear once confirmed. */
+                        if (!enableInFlight && !currentlyDiscoverable) {
+                            beaconActive = false;
+                        }
+                    }
+                }
+            }
+        }
+        if (targetMode >= 0) {
+            try {
+                dsi.setAccessibleMode(targetMode);
+                Log.i(TAG, "CarPlay BT beacon setAccessibleMode(" + targetMode + ")");
+            } catch (Throwable t) {
+                synchronized (LOCK) {
+                    if (targetMode == DSIBluetooth.AM_GENERAL_ACCESSIBLE) {
+                        beaconActive = false;
+                    }
+                    lastBeaconTarget = -1;
+                }
+                Log.w(TAG, "setAccessibleMode(" + targetMode + ") failed: " + t);
+            }
+        }
+    }
+
+    /** One-shot installer-triggered Bluetooth pairing reset: removes every trusted BT device
+     *  via official DSIBluetooth.requestRemoveAuthentication without resetting BT name/power.
+     *  Waits for BTSTATE_ON so early-boot empty snapshots never consume the marker prematurely.
+     *  Returns true if a reset pass ran on this call. */
+    private static boolean maybeExecuteBtReset(DSIBluetooth dsi, TrustedDevice[] devices, long nowMs) {
+        String markerPath;
+        List removeAddrs = null;
+        synchronized (LOCK) {
+            markerPath = btResetMarkerPath;
+            if (btResetAttempted || markerPath == null || btState != DSIBluetooth.BTSTATE_ON) {
+                return false;
+            }
+            File marker = new File(markerPath);
+            if (!marker.exists()) return false;
+            btResetAttempted = true;
+            btResetInProgress = true;
+            removeAddrs = new ArrayList();
+            for (int i = 0; i < devices.length; i++) {
+                TrustedDevice d = devices[i];
+                if (d == null) continue;
+                String rawAddr = d.getDeviceAddress();
+                if (rawAddr != null && rawAddr.trim().length() > 0) {
+                    removeAddrs.add(rawAddr);
+                }
+            }
+        }
+        int removed = 0;
+        for (int i = 0; i < removeAddrs.size(); i++) {
+            String rawAddr = (String) removeAddrs.get(i);
+            try {
+                dsi.requestRemoveAuthentication(rawAddr);
+                removed++;
+                Log.i(TAG, "removed trusted BT device (pairing reset): " + rawAddr);
+            } catch (Throwable t) {
+                Log.w(TAG, "requestRemoveAuthentication failed for " + rawAddr + ": " + t);
+            }
+        }
+        try {
+            File marker = new File(markerPath);
+            if (marker.exists() && !marker.delete()) {
+                Log.w(TAG, "could not delete BT reset marker " + markerPath);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "failed deleting BT reset marker: " + t);
+        }
+        synchronized (LOCK) {
+            btResetInProgress = false;
+            activeUnknownBtMacs.clear();
+            lastNewProbeMs.clear();
+            hfpFirstSeenMs.clear();
+        }
+        Log.i(TAG, "BT pairing reset complete (removed=" + removed + ")");
+        syncBeaconMode(dsi, nowMs);
+        return true;
+    }
+
     /** Public/testable handler for ATTR_TRUSTEDDEVICES. */
     public static void handleTrustedDevices(DSIBluetooth dsi, TrustedDevice[] devices,
                                             int validFlag, long nowMs) {
         if (dsi == null || devices == null || validFlag != 1) return;
-        boolean cpActive = isCarPlaySessionActive();
-        List restoreOps = null;
-        List disconnectOps = null;
         synchronized (LOCK) {
             cachedDevices = devices;
+        }
+        if (maybeExecuteBtReset(dsi, devices, nowMs)) {
+            return;
+        }
+        boolean cpActive = isCarPlaySessionActive();
+        boolean anyCpActive = isAnyCarPlayActive();
+        List restoreOps = null;
+        List disconnectOps = null;
+        String probePathSnapshot = null;
+        String probeMac = null;
+        synchronized (LOCK) {
             refreshLocked();
+            boolean wirelessOn = settingsHasWireless ? settingsWirelessEnabled : policyWirelessEnabled;
             if (cpActive && !disconnectedProfiles.isEmpty()) {
                 restoreOps = new ArrayList();
                 collectRestoreOpsLocked(false, restoreOps);
             }
+            Set seenActiveUnknown = new HashSet();
+            boolean hasDeferredUnknown = false;
             for (int i = 0; i < devices.length; i++) {
                 TrustedDevice d = devices[i];
                 if (d == null) continue;
                 String rawAddr = d.getDeviceAddress();
                 String norm = normalizeCanonicalMac(rawAddr);
                 if (norm == null) continue;
+                int active = d.getActiveServiceTypes();
                 if (!isBlockedDeviceLocked(norm)) {
                     hfpFirstSeenMs.remove(norm);
+                    /* MMI-initiated brand-new BT phone probe: when a phone not yet in known=/denied=
+                     * connects via stock Bluetooth, trigger one bounded CarPlay SDP+RFCOMM probe so
+                     * iPhones prompt "Use CarPlay?" immediately without waiting for iOS to initiate. */
+                    if (wirelessOn && !knownMacs.contains(norm) && !deniedMacs.contains(norm)
+                            && !fallbackMacs.contains(norm)) {
+                        if (active != 0) {
+                            seenActiveUnknown.add(norm);
+                            if (wirelessDaemonReady && !activeUnknownBtMacs.contains(norm)
+                                    && !anyCpActive && !isRfcommActiveLocked(norm)) {
+                                if (probeMac == null) {
+                                    Long prevProbe = (Long) lastNewProbeMs.get(norm);
+                                    boolean inCooldown = prevProbe != null
+                                        && nowMs >= prevProbe.longValue()
+                                        && (nowMs - prevProbe.longValue()) < NEW_PROBE_COOLDOWN_MS;
+                                    activeUnknownBtMacs.add(norm);
+                                    if (!inCooldown) {
+                                        lastNewProbeMs.put(norm, new Long(nowMs));
+                                        probePathSnapshot = btProbePath;
+                                        probeMac = norm;
+                                    }
+                                } else {
+                                    /* Second unknown phone in same snapshot: defer until first probe finishes. */
+                                    hasDeferredUnknown = true;
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
-                int active = d.getActiveServiceTypes();
+                activeUnknownBtMacs.remove(norm);
                 /* Signal wireless-daemon whenever a known CarPlay phone appears on BT
                  * without an active CarPlay/RFCOMM session (e.g. cold boot where iPhone
                  * reconnected before HMI started and daemon's initial probes slept). */
@@ -825,10 +1127,27 @@ public final class CarPlayBtProfileGuard {
                     }
                 }
             }
+            if (hasDeferredUnknown) {
+                scheduleRecheckLocked(dsi, 14000L);
+            }
+            /* Drop disconnected unknown phones from activeUnknownBtMacs so a later reconnect
+             * (after NEW_PROBE_COOLDOWN_MS) can probe again if needed. */
+            if (!activeUnknownBtMacs.isEmpty()) {
+                Iterator uit = activeUnknownBtMacs.iterator();
+                while (uit.hasNext()) {
+                    if (!seenActiveUnknown.contains(uit.next())) {
+                        uit.remove();
+                    }
+                }
+            }
             pruneStaleEntriesLocked(nowMs);
+        }
+        if (probeMac != null && probePathSnapshot != null) {
+            writeBtProbeFile(probePathSnapshot, probeMac, nowMs);
         }
         executeRestoreOps(dsi, restoreOps);
         executeDisconnectOps(dsi, disconnectOps);
+        syncBeaconMode(dsi, nowMs);
     }
 
     private static String resolveActiveSessionMacLocked() {
@@ -874,14 +1193,40 @@ public final class CarPlayBtProfileGuard {
     }
 
     private static void pruneStaleEntriesLocked(long nowMs) {
-        if (lastDisconnectMs.size() <= 32) return;
-        Iterator it = lastDisconnectMs.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry e = (Map.Entry) it.next();
-            Long ts = (Long) e.getValue();
-            if (ts == null || (nowMs - ts.longValue()) > 60000L) {
-                it.remove();
+        if (lastDisconnectMs.size() > 32) {
+            Iterator it = lastDisconnectMs.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry e = (Map.Entry) it.next();
+                Long ts = (Long) e.getValue();
+                if (ts == null || (nowMs - ts.longValue()) > 60000L) {
+                    it.remove();
+                }
             }
+        }
+        if (lastNewProbeMs.size() > 32) {
+            Iterator it = lastNewProbeMs.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry e = (Map.Entry) it.next();
+                Long ts = (Long) e.getValue();
+                if (ts == null || (nowMs - ts.longValue()) > NEW_PROBE_COOLDOWN_MS) {
+                    it.remove();
+                }
+            }
+        }
+    }
+
+    private static void writeBtProbeFile(String path, String norm, long nowMs) {
+        FileOutputStream out = null;
+        try {
+            out = new FileOutputStream(path);
+            String payload = norm + " " + nowMs + "\n";
+            out.write(payload.getBytes("ISO-8859-1"));
+            out.flush();
+            Log.i(TAG, "signaled wireless-daemon one-shot BT probe for new peer " + norm);
+        } catch (Throwable t) {
+            /* best-effort */
+        } finally {
+            try { if (out != null) out.close(); } catch (Throwable t) { /* ignore */ }
         }
     }
 
@@ -968,8 +1313,12 @@ public final class CarPlayBtProfileGuard {
         public void responseSetAccessibleMode(int result) {}
         public void responseSwitchBTState(int result) {}
         public void removeAuthenticationNoSupport(String addr, String name) {}
-        public void updateAccessibleMode(int mode, boolean discoverable, int validFlag) {}
-        public void updateBTState(int state, int validFlag) {}
+        public void updateAccessibleMode(int mode, boolean discoverable, int validFlag) {
+            handleAccessibleMode(this.dsi, mode, discoverable, validFlag, System.currentTimeMillis());
+        }
+        public void updateBTState(int state, int validFlag) {
+            handleBtState(this.dsi, state, validFlag, System.currentTimeMillis());
+        }
         public void updateDiscoveredDevices(DiscoveredDevice dev, int validFlag) {}
         public void updateHUCandBTHSState(int state, int validFlag) {}
         public void updateMasterRoleRequestError(MasterRoleRequestStruct s, int validFlag) {}

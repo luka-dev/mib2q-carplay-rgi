@@ -63,6 +63,9 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         try {
             com.luka.carplay.core.CarPlayApp.startTransport(this.context);
         } catch (Throwable t) { /* never crash the stock component init */ }
+        try {
+            com.luka.carplay.connectivity.CarPlayPairingReset.runTerminalModeResetIfRequested(this.context);
+        } catch (Throwable t) { /* optional one-shot pairing reset */ }
         try { com.luka.carplay.coverart.CoverArt.getInstance().start(this.eventListener); }
         catch (Throwable t) { /* optional */ }
     }

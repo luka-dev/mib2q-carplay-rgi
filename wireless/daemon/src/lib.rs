@@ -1189,6 +1189,7 @@ fn serve_stream_inner<
     let mut bt_runtime = recovery::BtRuntimeState::from_env();
     let mut uap_watcher = uap_watch::UapWatcher::from_env();
     let mut bt_wake = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_wake".into());
+    let mut bt_probe = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_probe".into());
     let mut bt_reconnect = bt_reconnect::BtReconnect::default();
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     let mut hmi_gate = HmiStartupGate::new(
@@ -2081,11 +2082,17 @@ fn serve_stream_inner<
             }
         }
         let wake = bt_wake.poll(now_ms);
+        let new_probe = bt_probe.poll(now_ms);
         let occupied = link.generation().is_some()
             || receiver.is_wired_active()
             || receiver.is_media_active();
         if let Some(wake) = wake.filter(|_| !occupied)
             && let Some(cancel) = bt_reconnect.trigger(now_ms, wake.peer, &policy_path)
+        {
+            stream.write_all(&cancel.encode()?)?;
+        }
+        if let Some(peer) = new_probe.filter(|_| !occupied).and_then(|w| w.peer)
+            && let Some(cancel) = bt_reconnect.trigger_new_peer_probe(now_ms, peer, &policy_path)
         {
             stream.write_all(&cancel.encode()?)?;
         }

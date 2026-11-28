@@ -782,6 +782,29 @@ fn eligible(policy: &Policy, key: &str) -> bool {
     valid_bt_peer_key(key)
 }
 
+/// True iff Wireless CarPlay is enabled in `wireless_policy.conf` (default: enabled
+/// when the file does not exist yet on a fresh unit) and `sdk_addr` is a valid non-denied
+/// peer key. Used by `BtReconnect::trigger_new_peer_probe` so a brand-new phone paired
+/// from MMI can receive a single bounded outbound CarPlay SDP/RFCOMM probe before it
+/// appears in `known=`.
+pub fn is_wireless_enabled_and_not_denied(path: &Path, sdk_addr: [u8; 6]) -> bool {
+    let key = format!(
+        "bt:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+        sdk_addr[0], sdk_addr[1], sdk_addr[2], sdk_addr[3], sdk_addr[4], sdk_addr[5]
+    );
+    if !valid_bt_peer_key(&key) {
+        return false;
+    }
+    let policy = read_policy(path).unwrap_or_default();
+    if !policy.wireless {
+        return false;
+    }
+    !policy
+        .denied
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(&key))
+}
+
 /// Read all eligible persisted peers (`last_used` first, followed by other
 /// `known=` peers, excluding `denied=`) for multi-phone cold-start and `uap0`
 /// presence discovery.

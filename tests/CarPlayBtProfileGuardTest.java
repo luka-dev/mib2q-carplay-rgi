@@ -37,6 +37,10 @@ public final class CarPlayBtProfileGuardTest {
                         calls.add("accept:" + args[0] + ":" + args[1] + ":" + args[2]);
                     } else if ("requestConnectService".equals(name)) {
                         calls.add("connect:" + args[0] + ":" + args[1]);
+                    } else if ("setAccessibleMode".equals(name)) {
+                        calls.add("accessible:" + args[0]);
+                    } else if ("requestRemoveAuthentication".equals(name)) {
+                        calls.add("removeAuth:" + args[0]);
                     }
                     return null;
                 }
@@ -187,7 +191,150 @@ public final class CarPlayBtProfileGuardTest {
         writeFile(settings, "wireless_carplay=0\n");
         check(!CarPlayBtProfileGuard.isBlockedDevice("11:12:13:14:15:16"), "wireless_carplay=0 must unblock all");
 
+        // 7. Brand-new unknown BT phone paired/connected from MMI -> one-shot .probe file written once
+        writeFile(settings, "wireless_carplay=1\n");
+        CarPlayBtProfileGuard.configurePathsForTest(
+            policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath());
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+        File probe = new File(rfcomm.getPath() + ".probe");
+        File wake = new File(rfcomm.getPath() + ".wake");
+        File resetBt = new File(rfcomm.getPath() + ".reset_bt");
+        probe.delete(); wake.delete(); resetBt.delete();
+
+        TrustedDevice newPhone = device("DE:AD:BE:EF:00:01", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ newPhone }, 1, 100000L);
+        check(probe.exists(), "unknown BT phone connecting must write one-shot probe file");
+        String probeText = new String(java.nio.file.Files.readAllBytes(probe.toPath()), "UTF-8");
+        check(probeText.startsWith("DE:AD:BE:EF:00:01 "), "probe file must contain new phone MAC, got: " + probeText);
+
+        // Repeat ATTR_TRUSTEDDEVICES while still connected must NOT re-write probe file
+        probe.delete();
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ newPhone }, 1, 101000L);
+        check(!probe.exists(), "already-active unknown phone must not spam probe file");
+
+        // Disconnect + immediate reconnect inside 60s cooldown must NOT re-probe
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ device("DE:AD:BE:EF:00:01", 0) }, 1, 102000L);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ newPhone }, 1, 120000L);
+        check(!probe.exists(), "unknown phone reconnecting within cooldown must not re-probe");
+
+        // Disconnect + reconnect AFTER 60s cooldown CAN probe again
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ device("DE:AD:BE:EF:00:01", 0) }, 1, 165000L);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ newPhone }, 1, 170000L);
+        check(probe.exists(), "unknown phone reconnecting after cooldown should probe once");
+        probe.delete();
+
+        // Denied phone must NEVER trigger new-peer probe
+        TrustedDevice deniedPhone = device("21:22:23:24:25:26", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ deniedPhone }, 1, 200000L);
+        check(!probe.exists(), "denied phone must never trigger new-peer probe");
+
+        // Two unknown phones in the same snapshot: first probes immediately, second is NOT lost
+        probe.delete();
+        TrustedDevice u1 = device("DE:AD:BE:EF:01:01", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
+        TrustedDevice u2 = device("DE:AD:BE:EF:02:02", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ u1, u2 }, 1, 210000L);
+        check(probe.exists(), "first unknown phone in pair must probe");
+        probeText = new String(java.nio.file.Files.readAllBytes(probe.toPath()), "UTF-8");
+        check(probeText.startsWith("DE:AD:BE:EF:01:01 "), "expected first unknown phone, got: " + probeText);
+        probe.delete();
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ u1, u2 }, 1, 224000L);
+        check(probe.exists(), "second unknown phone from same snapshot must probe on next tick");
+        probeText = new String(java.nio.file.Files.readAllBytes(probe.toPath()), "UTF-8");
+        check(probeText.startsWith("DE:AD:BE:EF:02:02 "), "expected second unknown phone, got: " + probeText);
+        probe.delete();
+
+        // 8. CarPlay Bluetooth Discovery Beaconing (AM_GENERAL_ACCESSIBLE=4 while idle, AM_CONNECTABLE_ONLY=3 on CarPlay active)
+        CarPlayBtProfileGuard.configurePathsForTest(
+            policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath());
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+        calls.clear();
+        // BT OFF -> never calls setAccessibleMode
+        CarPlayBtProfileGuard.handleBtState(dsi, DSIBluetooth.BTSTATE_OFF, 1, 300000L);
+        CarPlayBtProfileGuard.handleAccessibleMode(dsi, DSIBluetooth.AM_CONNECTABLE_ONLY, false, 1, 300000L);
+        check(calls.isEmpty(), "BT OFF must never call setAccessibleMode, got " + calls);
+
+        // BT ON + AM_NOT_ACCESSIBLE -> must NOT override AM_NOT_ACCESSIBLE
+        CarPlayBtProfileGuard.handleAccessibleMode(dsi, DSIBluetooth.AM_NOT_ACCESSIBLE, false, 1, 300500L);
+        CarPlayBtProfileGuard.handleBtState(dsi, DSIBluetooth.BTSTATE_ON, 1, 300600L);
+        check(calls.isEmpty(), "AM_NOT_ACCESSIBLE must not be overridden, got " + calls);
+
+        // BT ON + AM_CONNECTABLE_ONLY + wireless ON + idle -> enables AM_GENERAL_ACCESSIBLE (4)
+        CarPlayBtProfileGuard.handleAccessibleMode(dsi, DSIBluetooth.AM_CONNECTABLE_ONLY, false, 1, 301000L);
+        check(calls.size() == 1 && calls.contains("accessible:" + DSIBluetooth.AM_GENERAL_ACCESSIBLE),
+            "BT ON + idle + wireless ON must enable AM_GENERAL_ACCESSIBLE(4), got " + calls);
+
+        // Immediate revert back to AM_CONNECTABLE_ONLY inside throttle window must NOT storm setAccessibleMode(4)
+        calls.clear();
+        CarPlayBtProfileGuard.handleAccessibleMode(dsi, DSIBluetooth.AM_CONNECTABLE_ONLY, false, 1, 302000L);
+        check(calls.isEmpty(), "revert inside throttle window must not storm setAccessibleMode(4), got " + calls);
+
+        // CarPlay activates WHILE setAccessibleMode(4) was in-flight (accessibleMode still 3) -> sends setAccessibleMode(3)!
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(1);
+        CarPlayBtProfileGuard.syncBeaconMode(dsi, 303000L);
+        check(calls.size() == 1 && calls.contains("accessible:" + DSIBluetooth.AM_CONNECTABLE_ONLY),
+            "CarPlay active while enable in-flight must send AM_CONNECTABLE_ONLY(3), got " + calls);
+
+        // Stock BT confirms AM_CONNECTABLE_ONLY -> CarPlay disconnects -> re-enables AM_GENERAL_ACCESSIBLE (4)
+        calls.clear();
+        CarPlayBtProfileGuard.handleAccessibleMode(dsi, DSIBluetooth.AM_CONNECTABLE_ONLY, false, 1, 304000L);
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+        CarPlayBtProfileGuard.syncBeaconMode(dsi, 305000L);
+        check(calls.size() == 1 && calls.contains("accessible:" + DSIBluetooth.AM_GENERAL_ACCESSIBLE),
+            "CarPlay disconnect must re-enable AM_GENERAL_ACCESSIBLE(4), got " + calls);
+
+        // Stock BT 3-minute visibility timeout drops back to AM_CONNECTABLE_ONLY -> re-beacons automatically
+        calls.clear();
+        CarPlayBtProfileGuard.handleAccessibleMode(dsi, DSIBluetooth.AM_GENERAL_ACCESSIBLE, true, 1, 306000L);
+        CarPlayBtProfileGuard.handleAccessibleMode(dsi, DSIBluetooth.AM_CONNECTABLE_ONLY, false, 1, 490000L);
+        check(calls.size() == 1 && calls.contains("accessible:" + DSIBluetooth.AM_GENERAL_ACCESSIBLE),
+            "stock visibility timeout must re-enable AM_GENERAL_ACCESSIBLE(4), got " + calls);
+
+        // User-initiated visibility (already discoverable before us) is NOT turned off when CarPlay activates
+        CarPlayBtProfileGuard.configurePathsForTest(
+            policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath());
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+        calls.clear();
+        CarPlayBtProfileGuard.handleBtState(dsi, DSIBluetooth.BTSTATE_ON, 1, 500000L);
+        CarPlayBtProfileGuard.handleAccessibleMode(dsi, DSIBluetooth.AM_GENERAL_ACCESSIBLE, true, 1, 500000L);
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(1);
+        CarPlayBtProfileGuard.syncBeaconMode(dsi, 501000L);
+        check(calls.isEmpty(), "must not disable user-enabled BT discoverability, got " + calls);
+
+        // 9. One-shot installer BT pairing reset via .reset_bt marker (waits for BTSTATE_ON!)
+        CarPlayBtProfileGuard.configurePathsForTest(
+            policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath());
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+        writeFile(resetBt, "");
+        probe.delete(); wake.delete();
+        calls.clear();
+        // Early-boot empty snapshot before BTSTATE_ON must NOT consume the reset marker
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[0], 1, 599000L);
+        check(resetBt.exists() && calls.isEmpty(), "must not consume BT reset marker before BTSTATE_ON");
+
+        // Now BTSTATE_ON arrives with real trusted devices -> removes all and deletes marker
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{
+            device("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP),
+            device("AA:BB:CC:DD:EE:FF", 0)
+        }, 1, 599500L);
+        check(resetBt.exists() && calls.isEmpty(), "still must wait for BTSTATE_ON");
+        CarPlayBtProfileGuard.handleBtState(dsi, DSIBluetooth.BTSTATE_ON, 1, 600000L);
+        check(calls.size() == 2
+                && calls.contains("removeAuth:01:02:03:04:05:06")
+                && calls.contains("removeAuth:AA:BB:CC:DD:EE:FF"),
+            "BT reset marker must remove authentication for all trusted devices once BTSTATE_ON, got " + calls);
+        check(!resetBt.exists(), "BT reset marker must be deleted after one-shot reset");
+        check(!probe.exists() && !wake.exists(), "BT reset pass must not trigger wake or probe");
+
+        // Pairing a brand-new phone right after reset must NOT delete it
+        calls.clear();
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{
+            device("FE:ED:FA:CE:00:01", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP)
+        }, 1, 605000L);
+        check(!calls.contains("removeAuth:FE:ED:FA:CE:00:01"), "post-reset new phone must not be deleted");
+        check(probe.exists(), "post-reset new phone should get one-shot CarPlay probe");
+
+        probe.delete(); wake.delete(); resetBt.delete();
         policy.delete(); settings.delete(); fallback.delete(); rfcomm.delete(); dir.delete();
-        System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, idle BT ACL preserved, CarPlay-active A2DP/PBAP/HFP block, bt_fallback, passenger exemption, MMI toggles)");
+        System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, idle BT ACL preserved, CarPlay-active A2DP/PBAP/HFP block, bt_fallback, passenger exemption, MMI toggles, new-phone probe, BT beacon, one-shot BT reset)");
     }
 }

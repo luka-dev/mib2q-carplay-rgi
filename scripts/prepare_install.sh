@@ -109,6 +109,8 @@ for wf in wifi_code.bin wifi_state.bin payload_manifest.json; do
   cp "$PROJECT_DIR/deploy/wifi/runtime/$wf" "$UMOD/carplay/wifi/runtime/$wf"
 done
 cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$UMOD/carplay/"
+cp -R "$PROJECT_DIR/reset_pairings_MoreIncredibleBash" "$OUT/"
+chmod 755 "$OUT/reset_pairings_MoreIncredibleBash/mod/custom.sh" "$OUT/reset_pairings_MoreIncredibleBash/mod/command.sh"
 
 # Wireless CarPlay stack stays OUTSIDE root/manifest and patches THIS unit's own btstack + SI
 # dynamically on-device (firmware-agnostic across US/ER/JP/etc.; unsupported trains stay wired).
@@ -212,7 +214,7 @@ chmod 755 "$MOD/custom.sh" "$MOD/command.sh" "$HOOKS"/*.so "$HOOKS"/*_render "$H
 # fails to walk some FAT cards, and a partly copied card is caught by name).
 ( cd "$ROOT" && find . -type f | sort ) > "$MOD/carplay/manifest.txt"
 
-( cd "$OUT" && set -- install_MoreIncredibleBash uninstall_MoreIncredibleBash
+( cd "$OUT" && set -- install_MoreIncredibleBash uninstall_MoreIncredibleBash reset_pairings_MoreIncredibleBash
   COPYFILE_DISABLE=1 zip -qrX "$OUT.zip" "$@" )
 
 echo "Built from $(git -C "$PROJECT_DIR" rev-parse --short HEAD)$(git -C "$PROJECT_DIR" diff --quiet HEAD || echo ' (dirty)'), audio: $AUDIO, wireless: $WIRELESS_STAGED"
