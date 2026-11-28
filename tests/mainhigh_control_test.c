@@ -202,6 +202,88 @@ static void test_sync_retx_and_aead_loopback(void)
     cp_mainhigh_control_destroy(ctrl);
 }
 
+static uint64_t test_now_ns(void)
+{
+    struct timespec ts;
+    assert(clock_gettime(CLOCK_MONOTONIC, &ts) == 0);
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+static void test_carplay_peer_learning_retries_and_futile(void)
+{
+    uint8_t key[32];
+    for (unsigned i = 0; i < 32; ++i) key[i] = (uint8_t)(0x70u + i);
+    struct delivered_au deliv = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+    cp_mainhigh_control *ctrl = cp_mainhigh_control_create(3, key, &deliv, fixture_open, on_deliver);
+    assert(ctrl != NULL);
+    uint16_t ctrl_port = cp_mainhigh_control_port(ctrl);
+    assert(ctrl_port > 0);
+
+    uint16_t peer_port = 0;
+    int peer_fd = make_peer_udp(&peer_port);
+
+    /* Simulate CarPlay MainHigh: NO PT 212 Sync ever arrives. Instead, SETUP
+     * supplies controlPort and first RTP data packet supplies peer IP. */
+    cp_mainhigh_control_set_remote_port(ctrl, peer_port);
+    struct sockaddr_in rtp_src;
+    memset(&rtp_src, 0, sizeof(rtp_src));
+    rtp_src.sin_family = AF_INET;
+    rtp_src.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    rtp_src.sin_port = htons(55555); /* RTP data port != controlPort */
+    cp_mainhigh_control_set_peer_addr(ctrl, &rtp_src, sizeof(rtp_src));
+
+    struct cp_mh_stats stats;
+    cp_mainhigh_control_snapshot(ctrl, NULL, &stats);
+    assert(stats.peer_valid == 1);
+    assert(stats.remote_port == peer_port);
+    assert(stats.sync_rx == 0);
+
+    /* Gap 200 -> 203 (missing 201, 202) triggers initial PT 213 to peer_port! */
+    uint64_t t0 = test_now_ns();
+    cp_mainhigh_control_on_rtp_seq(ctrl, 200, t0);
+    cp_mainhigh_control_on_rtp_seq(ctrl, 203, t0 + UINT64_C(1000000));
+
+    uint8_t req[64];
+    ssize_t rn = recv(peer_fd, req, sizeof(req), 0);
+    assert(rn == 8);
+    assert(req[0] == 0x80 && req[1] == 213);
+    assert(((uint16_t)req[4] << 8 | req[5]) == 201u);
+    assert(((uint16_t)req[6] << 8 | req[7]) == 2u);
+
+    /* Apple RTCPRetransmitResponseFail (8-byte PT 214) for seq 201 clears 201
+     * without counting malformed_rx. */
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(ctrl_port);
+    uint8_t futile[8] = { 0x80, 214, 0x00, 0x01, 0x00, 201, 0x00, 0x00 };
+    assert(sendto(peer_fd, futile, sizeof(futile), 0, (struct sockaddr *)&dst, sizeof(dst)) == 8);
+    for (int i = 0; i < 50; ++i) {
+        cp_mainhigh_control_snapshot(ctrl, NULL, &stats);
+        if (stats.retx_futile_rx == 1u) break;
+        sleep_ms(2);
+    }
+    assert(stats.retx_futile_rx == 1u);
+    assert(stats.malformed_rx == 0u);
+
+    /* Advance beyond CP_MH_RETX_MIN_GAP_NS on an in-order RTP packet (delta == 0):
+     * must automatically retry ONLY still-missing seq 202 (NOT futile 201)! */
+    cp_mainhigh_control_on_rtp_seq(ctrl, 204, t0 + UINT64_C(1000000) + CP_MH_RETX_MIN_GAP_NS + 1u);
+    rn = recv(peer_fd, req, sizeof(req), 0);
+    assert(rn == 8);
+    assert(req[0] == 0x80 && req[1] == 213);
+    assert(((uint16_t)req[4] << 8 | req[5]) == 202u);
+    assert(((uint16_t)req[6] << 8 | req[7]) == 1u);
+
+    cp_mainhigh_control_snapshot(ctrl, NULL, &stats);
+    assert(stats.retx_retry_tx >= 1u);
+
+    close(peer_fd);
+    cp_mainhigh_control_destroy(ctrl);
+}
+
 static void test_fuzz_10000_mutations(void)
 {
     uint8_t key[32] = {0};
@@ -232,7 +314,8 @@ static void test_fuzz_10000_mutations(void)
 int main(void)
 {
     test_sync_retx_and_aead_loopback();
+    test_carplay_peer_learning_retries_and_futile();
     test_fuzz_10000_mutations();
-    puts("MainHigh 102 control engine: PT 212 sync, PT 213 bounded retx, PT 214 AEAD + 10000 fuzz PASS");
+    puts("MainHigh 102 control engine: PT 212 sync, CarPlay RTP peer+retries+futile, PT 213/214 AEAD + 10000 fuzz PASS");
     return 0;
 }

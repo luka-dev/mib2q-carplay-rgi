@@ -259,6 +259,67 @@ int main(void)
         cp_audio_codec_destroy(refdec);
         cp_audio_codec_destroy(enc);
     }
-    puts("wireless audio: real Opus encode/decode, reorder, duplicate, wrap, split reads, reset, micro-ramp, MainHigh bursts, bounds PASS");
+    /* Missing-packet gap tests:
+     * 1. Multi-packet gap (packets 1 and 2 missing, packet 3 already queued):
+     *    reading through packet 1's silence MUST NOT prematurely pop packet 3
+     *    and advance input_end, so a late RTCP retransmission of packet 2
+     *    arriving before packet 2's playout time is accepted (late_drops == 0)
+     *    and played cleanly!
+     * 2. Unrecovered gap emits smooth micro-ramp fade-out/fade-in and increments
+     *    gap_events / gap_frames stats. */
+    {
+        uint64_t fmt = UINT64_C(1) << 30; /* 48 kHz mono Opus, 960 frames */
+        cp_audio_geometry mg;
+        assert(!cp_audio_geometry_for(fmt, &mg));
+        cp_audio_codec *enc = cp_audio_codec_create(fmt, 1);
+        cp_audio_queue *gq = cp_audio_queue_create(fmt, 60);
+        assert(enc && gq);
+        int16_t tone[960], buf[960];
+        uint8_t pkts[5][CP_AUDIO_AU_MAX];
+        unsigned lens[5];
+        for (unsigned k = 0; k < 5; ++k) {
+            for (unsigned j = 0; j < mg.frames; ++j)
+                tone[j] = (int16_t)(16000 * cos(2 * 3.141592653589793 * 200.0 * (k * mg.frames + j) / mg.rate));
+            int n = cp_audio_codec_encode(enc, tone, mg.frames, pkts[k], CP_AUDIO_AU_MAX);
+            assert(n > 0);
+            lens[k] = (unsigned)n;
+        }
+        /* Queue packets 0, 1, and 4 (packets 2 and 3 initially missing). */
+        uint64_t now = 1000000000ULL;
+        assert(!cp_audio_queue_put(gq, 2000u + 0u * mg.frames, pkts[0], lens[0], now));
+        assert(!cp_audio_queue_put(gq, 2000u + 1u * mg.frames, pkts[1], lens[1], now));
+        assert(!cp_audio_queue_put(gq, 2000u + 4u * mg.frames, pkts[4], lens[4], now));
+        now += 100000000ULL;
+        /* Play packets 0 and 1 so last_sample is hot. */
+        assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
+        assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
+        int16_t pre_gap_sample = buf[mg.frames - 1];
+        assert(abs(pre_gap_sample) > 1000);
+        /* Read across missing packet 2: must micro-ramp out from pre_gap_sample
+         * and MUST NOT pop packet 4 yet! */
+        assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
+        assert(abs(buf[0]) > 0 && abs(buf[0]) < abs(pre_gap_sample));
+        assert(buf[63] == 0 && buf[mg.frames - 1] == 0);
+        /* Retransmitted packet 3 arrives right before packet 3's playout! */
+        assert(!cp_audio_queue_put(gq, 2000u + 3u * mg.frames, pkts[3], lens[3], now));
+        struct cp_audio_queue_stats st;
+        cp_audio_queue_get_stats(gq, &st);
+        assert(st.late_drops == 0);
+        assert(st.gap_events == 1);
+        assert(st.gap_frames == mg.frames);
+        /* Reading packet 3 plays real audio with smooth 64-frame fade-in! */
+        assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
+        int32_t peak_after_ramp = 0;
+        for (unsigned j = 64; j < mg.frames; ++j)
+            if (abs(buf[j]) > peak_after_ramp) peak_after_ramp = abs(buf[j]);
+        assert(abs(buf[0]) < 1500 && peak_after_ramp > 4000);
+        /* Packet 4 still plays cleanly right after packet 3. */
+        assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
+        cp_audio_queue_get_stats(gq, &st);
+        assert(st.late_drops == 0 && st.gap_events == 1 && st.gap_frames == mg.frames);
+        cp_audio_queue_destroy(gq);
+        cp_audio_codec_destroy(enc);
+    }
+    puts("wireless audio: real Opus encode/decode, reorder, duplicate, wrap, split reads, reset, micro-ramp, MainHigh bursts, gap retx, bounds PASS");
     return 0;
 }

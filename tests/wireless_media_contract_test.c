@@ -108,6 +108,7 @@ static int64_t integer(void *d,const void *k,int *e) {
     if(!strcmp(k,"type"))return o->type;
     if(!strcmp(k,"streamConnectionID"))return o->id;
     if(!strcmp(k,"audioFormat"))return o->format;
+    if(!strcmp(k,"controlPort") && o->control_port>0)return o->control_port;
     if(e)*e=-6705;
     return 0;
 }
@@ -195,10 +196,16 @@ int run_media_contract_tests(void) {
     reset();descriptions[0]=(struct object){1,102,77,UINT64_C(1)<<22};derive_fail_call=3;
     assert(cp_media_prepare((void *)1,main_session,&request,(void *)3)==kAuthenticationErr);
     assert(descriptions[0].type==102 && !sessions[0].owner);
-    reset();descriptions[0]=(struct object){1,102,77,UINT64_C(1)<<22};
+    reset();descriptions[0]=(struct object){1,102,77,UINT64_C(1)<<22,6010};
     assert(!cp_media_prepare((void *)1,main_session,&request,(void *)3));
     assert(descriptions[0].type==100 && sessions[0].streams[0].type==100);
     assert(sessions[0].streams[0].wire_type==102 && sessions[0].streams[0].id==77);
+    assert(sessions[0].streams[0].remote_control_port==6010);
+    {
+        struct cp_mh_stats mh_st;
+        cp_mainhigh_control_snapshot(sessions[0].streams[0].mh_ctrl,NULL,&mh_st);
+        assert(mh_st.remote_port==6010);
+    }
     hook_setup_ctx_t setup={0};setup.session=main_session;setup.response=&request;
     cp_media_setup_response(&setup);
     assert(descriptions[0].type==102 && descriptions[0].id==77 && descriptions[0].control_port>0 && descriptions[0].control_port<=65535);

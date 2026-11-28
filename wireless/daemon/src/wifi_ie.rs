@@ -228,10 +228,20 @@ pub fn parse_mac(value: &str) -> Result<[u8; 6], String> {
 /// `kAppleDeviceIEFlagBit_InternetAccess` (bit 11 = `0x0010` in the 2-byte Flags sub-IE).
 pub const FLAG_INTERNET_ACCESS: u8 = 0x10;
 pub const SETTINGS_PATH: &str = "/tmp/carplay_settings";
+/// Persistent mirror of `wifi_internet` on `/mnt/persist/carplay` so cold-boot
+/// `uap0` IE installation advertises `0x8032` BEFORE the iPhone associates at
+/// `t~12s` (Java HMI only writes `/tmp/carplay_settings` around `t~28s`).
+pub const WIFI_INTERNET_CACHE_PATH: &str = "/mnt/persist/carplay/wifi_internet";
 
-/// Parse `wifi_internet=0|1` from `/tmp/carplay_settings`. Fail-closed (`false`)
-/// if absent or unreadable so iOS uses cellular unless the user opts in.
+/// Parse `wifi_internet=0|1` from `/tmp/carplay_settings` (or bare `0|1` from the
+/// persistent cache file).
 pub fn parse_wifi_internet_setting(text: &str) -> Option<bool> {
+    let trimmed = text.trim();
+    match trimmed {
+        "1" | "true" | "on" => return Some(true),
+        "0" | "false" | "off" => return Some(false),
+        _ => {}
+    }
     for line in text.lines() {
         if let Some(rest) = line.trim().strip_prefix("wifi_internet=") {
             return match rest.trim() {
@@ -244,8 +254,73 @@ pub fn parse_wifi_internet_setting(text: &str) -> Option<bool> {
     None
 }
 
+pub fn wifi_internet_cache_path() -> std::path::PathBuf {
+    std::env::var_os("CP_WIFI_INTERNET_CACHE")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(WIFI_INTERNET_CACHE_PATH))
+}
+
+/// Mirror the authoritative `wifi_internet` setting from `settings_path` into
+/// `cache_path` only when the value actually changed (zero flash wear on steady
+/// boots). Best-effort: ignores I/O failures if the persistent directory does
+/// not exist yet.
+pub fn sync_wifi_internet_cache(
+    settings_path: &std::path::Path,
+    cache_path: &std::path::Path,
+) -> Option<bool> {
+    let text = std::fs::read_to_string(settings_path).ok()?;
+    let value = parse_wifi_internet_setting(&text)?;
+    let cached = std::fs::read_to_string(cache_path)
+        .ok()
+        .and_then(|s| parse_wifi_internet_setting(&s));
+    if cached != Some(value) {
+        if let Some(parent) = cache_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = cache_path.with_extension("tmp");
+        let payload = if value { "1\n" } else { "0\n" };
+        if std::fs::write(&tmp, payload).is_ok() {
+            let _ = std::fs::rename(&tmp, cache_path);
+        }
+    }
+    Some(value)
+}
+
+pub fn read_wifi_internet_setting_with_cache(
+    settings_path: &std::path::Path,
+    cache_path: &std::path::Path,
+) -> bool {
+    if let Some(v) = sync_wifi_internet_cache(settings_path, cache_path) {
+        return v;
+    }
+    if let Ok(text) = std::fs::read_to_string(cache_path) {
+        if let Some(v) = parse_wifi_internet_setting(&text) {
+            return v;
+        }
+    }
+    matches!(
+        std::env::var("CP_WIFI_INTERNET").ok().as_deref(),
+        Some("1" | "true" | "on")
+    )
+}
+
 pub fn read_wifi_internet_setting(path: &std::path::Path) -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    // 0 = not yet synced to persistent cache, 1 = synced false, 2 = synced true.
+    static LAST_SYNCED: AtomicU8 = AtomicU8::new(0);
     if let Ok(text) = std::fs::read_to_string(path) {
+        if let Some(v) = parse_wifi_internet_setting(&text) {
+            let tag = if v { 2 } else { 1 };
+            if LAST_SYNCED.load(Ordering::Relaxed) != tag {
+                let _ = sync_wifi_internet_cache(path, &wifi_internet_cache_path());
+                LAST_SYNCED.store(tag, Ordering::Relaxed);
+            }
+            return v;
+        }
+    }
+    let cache = wifi_internet_cache_path();
+    if let Ok(text) = std::fs::read_to_string(&cache) {
         if let Some(v) = parse_wifi_internet_setting(&text) {
             return v;
         }
@@ -960,6 +1035,43 @@ mod tests {
         assert_eq!(parse_wifi_internet_setting("wireless_carplay=1\nwifi_internet=0\n"), Some(false));
         assert_eq!(parse_wifi_internet_setting("wireless_carplay=1\nwifi_internet=1\n"), Some(true));
         assert_eq!(parse_wifi_internet_setting("wireless_carplay=1\n"), None);
+        assert_eq!(parse_wifi_internet_setting("1\n"), Some(true));
+        assert_eq!(parse_wifi_internet_setting("0\n"), Some(false));
+    }
+
+    #[test]
+    fn persistent_wifi_internet_cache_eliminates_cold_boot_race() {
+        let root = std::env::temp_dir().join(format!(
+            "mhi2q-wifi-inet-cache-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let settings = root.join("carplay_settings");
+        let cache = root.join("persist/wifi_internet");
+
+        // Neither file exists -> fail-closed false.
+        assert!(!read_wifi_internet_setting_with_cache(&settings, &cache));
+
+        // Java writes /tmp/carplay_settings with wifi_internet=1 -> returns true
+        // and mirrors to persistent cache.
+        std::fs::write(&settings, "wireless_carplay=1\nwifi_internet=1\n").unwrap();
+        assert!(read_wifi_internet_setting_with_cache(&settings, &cache));
+        assert_eq!(std::fs::read_to_string(&cache).unwrap().trim(), "1");
+
+        // Simulate cold boot: /tmp/carplay_settings is gone, persistent cache survives.
+        std::fs::remove_file(&settings).unwrap();
+        assert!(
+            read_wifi_internet_setting_with_cache(&settings, &cache),
+            "cold boot must read cached wifi_internet=1 before HMI writes /tmp/carplay_settings"
+        );
+
+        // User toggles back to 0 in HMI -> overrides cache and updates persistent file.
+        std::fs::write(&settings, "wireless_carplay=1\nwifi_internet=0\n").unwrap();
+        assert!(!read_wifi_internet_setting_with_cache(&settings, &cache));
+        assert_eq!(std::fs::read_to_string(&cache).unwrap().trim(), "0");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

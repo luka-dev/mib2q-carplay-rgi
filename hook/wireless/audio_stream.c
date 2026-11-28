@@ -181,8 +181,10 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
     if(s) {
         struct cp_audio_queue_stats st;
         cp_audio_queue_get_stats(s->queue, &st);
-        LOG_INFO(LOG_MODULE,"stream stats format=%#llx resets=%u late_drops=%u reanchors=%u max_lead_ms=%u",
-                 (unsigned long long)s->format,st.resets,st.late_drops,st.reanchors,st.max_lead_ms);
+        unsigned gap_ms = s->geometry.rate ? (unsigned)(((uint64_t)st.gap_frames * 1000u) / s->geometry.rate) : 0u;
+        LOG_INFO(LOG_MODULE,"stream stats format=%#llx resets=%u late_drops=%u reanchors=%u gaps=%u gap_ms=%u empty=%u max_lead_ms=%u",
+                 (unsigned long long)s->format,st.resets,st.late_drops,st.reanchors,
+                 st.gap_events,gap_ms,st.empty_events,st.max_lead_ms);
         cp_audio_queue_destroy(s->queue); cp_audio_codec_destroy(s->encoder);
     }
     if(real_jb.free) real_jb.free(jitter);

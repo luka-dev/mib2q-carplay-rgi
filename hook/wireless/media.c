@@ -31,10 +31,11 @@ struct media_stream {
     int active, type, wire_type;
     uint64_t id, generation, send_nonce, receive_nonce, audio_format;
     unsigned audio_latency_ms;
+    uint16_t remote_control_port;
     int failed;
     uint8_t read_key[32], write_key[32];
     uint16_t send_sequence;
-    int sequence_set, rcvbuf_tuned;
+    int sequence_set, rcvbuf_tuned, peer_learned;
     cp_mainhigh_control *mh_ctrl;
 };
 struct media_session {
@@ -354,6 +355,7 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
         uint64_t id=(uint64_t)number(desc,"streamConnectionID",&err);
         uint64_t format=0;
         unsigned audio_latency=0;
+        uint16_t remote_cport=0;
         if(err || !id){err=kParamErr;goto exit;}
         for(j=0;j<pending.used_count;++j)if(pending.used[j]==id){err=kStateErr;goto exit;}
         if(type!=110 && type!=111){
@@ -372,8 +374,9 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
                 /* Wireless MainHigh AAC-LC is burst-delivered (LIVI cpStack.ts:
                  * audioLatencyMs=1000). Honour phone's audioLatencyMs [250..1000]
                  * instead of stock libairplay's 50ms wired floor. */
-                int lat_err=0;
+                int lat_err=0, cp_err=0;
                 int64_t req_lat=number(desc,"audioLatencyMs",&lat_err);
+                int64_t req_cp=number(desc,"controlPort",&cp_err);
                 if(!lat_err && req_lat>0) {
                     if(req_lat<250) req_lat=250;
                     if(req_lat>1000) req_lat=1000;
@@ -381,12 +384,18 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
                 } else {
                     audio_latency=600u;
                 }
-                LOG_INFO(LOG_MODULE,"SETUP wireless audio stream type=102 (MainHigh AAC) fmt=%#llx latency=%ums",
-                         (unsigned long long)format,audio_latency);
+                if(!cp_err && req_cp>0 && req_cp<=65535) {
+                    remote_cport=(uint16_t)req_cp;
+                } else {
+                    remote_cport=CP_MH_DEFAULT_REMOTE_PORT;
+                }
+                LOG_INFO(LOG_MODULE,"SETUP wireless audio stream type=102 (MainHigh AAC) fmt=%#llx latency=%ums remoteControlPort=%u",
+                         (unsigned long long)format,audio_latency,(unsigned)remote_cport);
             }
         }
         memset(s,0,sizeof(*s));s->wire_type=type;s->type=type==102?100:type;
         s->id=id;s->active=1;s->audio_format=format;s->audio_latency_ms=audio_latency;
+        s->remote_control_port=remote_cport;
         err=derive_stream(pair,s);if(err)goto exit;
         if(media_generation==UINT64_MAX){err=kStateErr;goto exit;}
         s->generation=++media_generation;
@@ -405,6 +414,7 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
             err=kNoResourcesErr;
             goto exit;
         }
+        cp_mainhigh_control_set_remote_port(m->streams[0].mh_ctrl, m->streams[0].remote_control_port);
     }
     /* Publish only after validating the entire request and deriving all
      * keys. Native platform callbacks must see main100 as well. The response
@@ -458,6 +468,20 @@ void cp_media_teardown_request(void *session,void *request,int reason)
     }
     pthread_mutex_unlock(&media_lock);
 }
+static void destroy_mh_controls(cp_mainhigh_control **list, unsigned count)
+{
+    for(unsigned i=0;i<count;++i) {
+        struct cp_mh_stats st;
+        memset(&st, 0, sizeof(st));
+        cp_mainhigh_control_snapshot(list[i], NULL, &st);
+        LOG_INFO(LOG_MODULE,
+                 "MainHigh control stats remote_port=%u peer=%d sync=%u req=%u retry=%u resp=%u futile=%u auth_fail=%u malformed=%u",
+                 (unsigned)st.remote_port, st.peer_valid, st.sync_rx,
+                 st.retx_req_tx, st.retx_retry_tx, st.retx_resp_rx,
+                 st.retx_futile_rx, st.retx_auth_fail, st.malformed_rx);
+        cp_mainhigh_control_destroy(list[i]);
+    }
+}
 void cp_media_teardown(void *session,void *request,int reason)
 {
     unsigned i;
@@ -481,7 +505,7 @@ void cp_media_teardown(void *session,void *request,int reason)
         if(!request){m->retired=1;erase(m->event_read,32);erase(m->event_write,32);}
     }
     media_mutation_unlock();
-    for(i=0;i<destroy_count;++i)cp_mainhigh_control_destroy(to_destroy[i]);
+    destroy_mh_controls(to_destroy, destroy_count);
 }
 void cp_media_forget(void *owner)
 {
@@ -498,7 +522,7 @@ void cp_media_forget(void *owner)
         erase(ticket.session,sizeof(*ticket.session));
     }
     media_mutation_unlock();
-    for(i=0;i<destroy_count;++i)cp_mainhigh_control_destroy(to_destroy[i]);
+    destroy_mh_controls(to_destroy, destroy_count);
 }
 
 /* Events share stock HTTP message machinery but have their own transport. */
@@ -744,6 +768,7 @@ struct audio_ticket {
     struct media_stream *stream;
     void *context;
     uint64_t generation;
+    int need_peer;
 };
 /* Snapshot BEFORE a blocking receive or waiting for a direction gate. Never
  * attribute a delayed old packet/caller to a replacement using the same fd. */
@@ -752,7 +777,10 @@ static struct audio_ticket audio_capture(int fd)
     struct audio_ticket t={0};
     pthread_mutex_lock(&media_lock);
     t.stream=audio_stream(fd,&t.context);
-    if(t.stream)t.generation=t.stream->generation;
+    if(t.stream){
+        t.generation=t.stream->generation;
+        t.need_peer=(t.stream->wire_type==102 && t.stream->mh_ctrl && !t.stream->peer_learned);
+    }
     pthread_mutex_unlock(&media_lock);
     return t;
 }
@@ -770,10 +798,21 @@ HOOK_EXPORT int SocketRecvFrom(int fd,void *buffer,size_t capacity,size_t *lengt
                                size_t from_max,size_t *from_len,uint64_t *ticks,uint32_t *ifindex,char *ifname)
 {
     int err;uint8_t *packet=buffer;
+    struct sockaddr_storage local_from;
+    size_t local_from_len=0;
+    void *use_from=from;
+    size_t use_from_max=from_max;
+    size_t *use_from_len=from_len;
     pthread_once(&libc_once,resolve_libc);
     if(!libc.socket_recv_from)return kUnsupportedErr;
     struct audio_ticket ticket=audio_capture(fd);
-    err=libc.socket_recv_from(fd,buffer,capacity,length,from,from_max,from_len,ticks,ifindex,ifname);
+    if(ticket.need_peer && !use_from) {
+        memset(&local_from,0,sizeof(local_from));
+        use_from=&local_from;
+        use_from_max=sizeof(local_from);
+        use_from_len=&local_from_len;
+    }
+    err=libc.socket_recv_from(fd,buffer,capacity,length,use_from,use_from_max,use_from_len,ticks,ifindex,ifname);
     if(err){
         /* Stock TimingThread ignores hard recv errors (e.g. ICMP ECONNREFUSED)
          * and spins at priority19. Never stall normal non-blocking EAGAIN/EWOULDBLOCK
@@ -813,6 +852,21 @@ HOOK_EXPORT int SocketRecvFrom(int fd,void *buffer,size_t capacity,size_t *lengt
                         int rcvbuf=262144;
                         (void)setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&rcvbuf,sizeof(rcvbuf));
                         s->rcvbuf_tuned=1;
+                    }
+                    if(!s->peer_learned) {
+                        size_t addr_len=use_from_len?*use_from_len:0;
+                        if(use_from && addr_len>=sizeof(struct sockaddr)) {
+                            cp_mainhigh_control_set_peer_addr(s->mh_ctrl,use_from,addr_len);
+                            s->peer_learned=1;
+                        } else if(fd>2) {
+                            struct sockaddr_storage peer_sa;
+                            socklen_t peer_sl=sizeof(peer_sa);
+                            if(getpeername(fd,(struct sockaddr *)&peer_sa,&peer_sl)==0 &&
+                               peer_sl>=sizeof(struct sockaddr)) {
+                                cp_mainhigh_control_set_peer_addr(s->mh_ctrl,&peer_sa,(size_t)peer_sl);
+                                s->peer_learned=1;
+                            }
+                        }
                     }
                     struct timespec ts;
                     uint64_t now_ns=clock_gettime(CLOCK_MONOTONIC,&ts)==0

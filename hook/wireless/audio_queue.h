@@ -7,6 +7,9 @@ struct cp_audio_queue_stats {
     uint32_t late_drops;
     uint32_t reanchors;
     uint32_t max_lead_ms;
+    uint32_t gap_events;
+    uint32_t gap_frames;
+    uint32_t empty_events;
 };
 cp_audio_queue *cp_audio_queue_create(uint64_t format, unsigned latency_ms);
 void cp_audio_queue_destroy(cp_audio_queue *queue);

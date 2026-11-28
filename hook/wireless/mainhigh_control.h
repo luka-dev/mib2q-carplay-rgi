@@ -16,11 +16,12 @@
  * Concurrency: owns its own UDP socket and joinable control worker thread; never
  * takes media_rx_lock or media_tx_lock. Destroy joins thread and erases keys. */
 
-#define CP_MH_RETX_MAX_COUNT    8u
-#define CP_MH_RETX_MAX_RETRIES  2u
-#define CP_MH_RETX_MIN_GAP_NS   UINT64_C(15000000)
-#define CP_MH_RETX_SLOTS        16u
+#define CP_MH_RETX_MAX_COUNT    16u
+#define CP_MH_RETX_MAX_RETRIES  4u
+#define CP_MH_RETX_MIN_GAP_NS   UINT64_C(40000000)
+#define CP_MH_RETX_SLOTS        32u
 #define CP_MH_MAX_JUMP          64u
+#define CP_MH_DEFAULT_REMOTE_PORT 6001u
 
 typedef struct cp_mainhigh_control cp_mainhigh_control;
 
@@ -44,9 +45,13 @@ struct cp_mh_clock_sync {
 struct cp_mh_stats {
     uint32_t sync_rx;
     uint32_t retx_req_tx;
+    uint32_t retx_retry_tx;
     uint32_t retx_resp_rx;
+    uint32_t retx_futile_rx;
     uint32_t retx_auth_fail;
     uint32_t malformed_rx;
+    uint16_t remote_port;
+    int peer_valid;
 };
 
 cp_mainhigh_control *cp_mainhigh_control_create(
@@ -59,9 +64,19 @@ cp_mainhigh_control *cp_mainhigh_control_create(
 void cp_mainhigh_control_destroy(cp_mainhigh_control *ctrl);
 uint16_t cp_mainhigh_control_port(const cp_mainhigh_control *ctrl);
 
+/* Configure the sender's RTCP controlPort from SETUP (fallback 6001 if 0) and
+ * learn the sender's IP address from incoming RTP data packets (since CarPlay
+ * wireless MainHigh uses NTP/PTP timingPort instead of legacy PT 212 Sync). */
+void cp_mainhigh_control_set_remote_port(cp_mainhigh_control *ctrl, uint16_t port);
+void cp_mainhigh_control_set_peer_addr(cp_mainhigh_control *ctrl,
+                                       const void *addr, size_t addr_len);
+
 /* Notify the engine of an authenticated MainHigh RTP data packet sequence number.
  * Detects small sequence gaps and sends bounded PT 213 retransmit requests. */
 void cp_mainhigh_control_on_rtp_seq(cp_mainhigh_control *ctrl, uint16_t seq, uint64_t now_ns);
+
+/* Re-send bounded PT 213 retries for still-missing packets past CP_MH_RETX_MIN_GAP_NS. */
+void cp_mainhigh_control_poll_retries(cp_mainhigh_control *ctrl, uint64_t now_ns);
 
 /* Optional: inspect clock sync state & counters (thread-safe snapshot). */
 void cp_mainhigh_control_snapshot(cp_mainhigh_control *ctrl,

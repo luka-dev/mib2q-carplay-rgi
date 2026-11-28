@@ -13,7 +13,7 @@ struct au { uint32_t timestamp; unsigned length; uint8_t data[CP_AUDIO_AU_MAX]; 
 struct cp_audio_queue {
     cp_audio_codec *codec;
     cp_audio_geometry geometry;
-    unsigned count, latency_ms, started, have_input, empty_frames;
+    unsigned count, latency_ms, started, have_input, empty_frames, in_gap;
     unsigned fade_in, consec_late_drops, have_last_late;
     uint32_t last_late_ts;
     struct cp_audio_queue_stats stats;
@@ -48,7 +48,7 @@ void cp_audio_queue_destroy(cp_audio_queue *q)
 void cp_audio_queue_reset(cp_audio_queue *q)
 {
     if (!q) return;
-    q->count=q->started=q->have_input=q->empty_frames=q->pcm_frames=q->pcm_offset=0;
+    q->count=q->started=q->have_input=q->empty_frames=q->in_gap=q->pcm_frames=q->pcm_offset=0;
     q->fade_in=0; q->consec_late_drops=0; q->have_last_late=0; q->last_late_ts=0;
     q->last_sample[0]=0; q->last_sample[1]=0;
     q->deadline=0;
@@ -124,6 +124,28 @@ int cp_audio_queue_put(cp_audio_queue *q,uint32_t timestamp,const void *au,
     if (!q->deadline) q->deadline=now+(uint64_t)q->latency_ms*1000000u+1;
     return 0;
 }
+static void emit_gap_silence(struct cp_audio_queue *q, int16_t *out,
+                             unsigned n, unsigned channels)
+{
+    if (!q->in_gap) {
+        q->in_gap = 1;
+        q->stats.gap_events++;
+    }
+    q->stats.gap_frames += n;
+    if (n && (q->last_sample[0] || q->last_sample[1])) {
+        unsigned ramp = n < RAMP_FRAMES ? n : RAMP_FRAMES;
+        for (unsigned f = 0; f < ramp; ++f) {
+            int32_t scale = (int32_t)(ramp - 1u - f);
+            for (unsigned c = 0; c < channels; ++c) {
+                int32_t v = q->last_sample[c < 2u ? c : 0u];
+                out[f * channels + c] = (int16_t)((v * scale) / (int32_t)ramp);
+            }
+        }
+        q->last_sample[0] = 0;
+        q->last_sample[1] = 0;
+    }
+    q->fade_in = RAMP_FRAMES;
+}
 int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t now)
 {
     size_t remaining;
@@ -136,6 +158,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
         q->cursor=q->au[q->order[0]].timestamp;
         q->started=1;
         q->empty_frames=0;
+        q->in_gap=0;
     }
     while (remaining) {
         unsigned n;
@@ -148,8 +171,10 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             }
             if(gap>0) {
                 n=(uint32_t)gap;if(n>remaining)n=(unsigned)remaining;
+                emit_gap_silence(q,out,n,channels);
                 q->cursor+=n;out+=n*channels;remaining-=n;continue;
             }
+            q->in_gap=0;
             if (n>remaining) n=(unsigned)remaining;
             memcpy(out,q->pcm+q->pcm_offset*channels,n*channels*sizeof(*out));
             if (q->fade_in) {
@@ -172,7 +197,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             /* A zero-latency queue has no jitter ride-out window; drop straight
              * back to rebuffer so the next AU re-locks cleanly. */
             if (!q->latency_ms) {
-                q->started=0; q->deadline=0; q->empty_frames=0;
+                q->started=0; q->deadline=0; q->empty_frames=0; q->in_gap=0;
                 q->fade_in=0; q->last_sample[0]=0; q->last_sample[1]=0;
                 return 0;
             }
@@ -181,6 +206,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
              * On full audio periods (>= RAMP_FRAMES), micro-ramp out/in over 64
              * frames (~1.3 ms) to avoid clicks; drop back to rebuffer only after
              * 200ms of sustained emptiness. */
+            if (!q->empty_frames) q->stats.empty_events++;
             if (remaining >= RAMP_FRAMES) {
                 if (!q->empty_frames && (q->last_sample[0] || q->last_sample[1])) {
                     for (unsigned f = 0; f < RAMP_FRAMES; ++f) {
@@ -203,15 +229,24 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             unsigned empty_limit = q->latency_ms < 250u ? (q->geometry.rate / 5u) : (2u * q->geometry.rate);
             if (q->empty_frames >= empty_limit) {
                 q->stats.reanchors++;
-                q->started=0; q->have_input=0; q->deadline=0; q->empty_frames=0;
+                q->started=0; q->have_input=0; q->deadline=0; q->empty_frames=0; q->in_gap=0;
                 q->consec_late_drops=0; q->have_last_late=0;
                 cp_audio_codec_reset(q->codec);
             }
             return 0;
         } else {
             struct au *a=&q->au[q->order[0]];
+            int32_t ahead=distance(a->timestamp,q->cursor);
             unsigned frames=0;
             q->empty_frames=0;
+            /* Never pop/decode a future AU while missing packets precede it:
+             * advancing input_end early would reject RTCP retransmissions for
+             * the remaining gap slots that still have time before playout. */
+            if (ahead>0) {
+                n=(uint32_t)ahead;if(n>remaining)n=(unsigned)remaining;
+                emit_gap_silence(q,out,n,channels);
+                q->cursor+=n;out+=n*channels;remaining-=n;continue;
+            }
             /* Never feed a retransmitted/overlapping AU to a predictive
              * decoder after a later source timestamp. */
             if(q->have_input && distance(a->timestamp,q->input_end)<0) { pop(q);continue; }
