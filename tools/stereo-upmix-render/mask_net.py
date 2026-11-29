@@ -1142,16 +1142,29 @@ def loss_teacher_elig(torch, logits, irm, w, roles, bce_w=0.2):
     return ((h + bce_w * b) * valid).sum() / (valid.sum() + 1.0)
 
 
+def score_auc(torch, positive, negative, with_ties=False):
+    """Exact ROC AUC: P(pos>neg)+0.5 P(tie), without sampling or RNG changes."""
+    if not len(positive) or not len(negative):
+        return (float("nan"), float("nan")) if with_ties else float("nan")
+    scores = torch.cat([positive, negative])
+    if not bool(torch.isfinite(scores).all()):
+        return (float("nan"), float("nan")) if with_ties else float("nan")
+    values, inverse = torch.unique(scores, sorted=True, return_inverse=True)
+    p = torch.bincount(inverse[:len(positive)], minlength=len(values)).to(torch.float64)
+    n = torch.bincount(inverse[len(positive):], minlength=len(values)).to(torch.float64)
+    denom = float(len(positive)) * float(len(negative))
+    tied = (p * n).sum()
+    auc = float((p * (torch.cumsum(n, 0) - n)).sum() / denom + 0.5 * tied / denom)
+    return (auc, float(tied / denom)) if with_ties else auc
+
+
 def dev_auc_vo(torch, score, irm, w, roles):
     """The probe's AUC: vocal-owned vs other-owned cells on the eligibility score."""
     valid = w > 0.15
     io = roles.names.index("other")
     pos = score[(irm[..., io] > 0.6) & valid]
     neg = score[(irm[..., roles.vocals] > 0.6) & valid]
-    if len(pos) == 0 or len(neg) == 0:
-        return float("nan")
-    pos = pos[torch.randperm(len(pos), device=pos.device)[:4000]]; neg = neg[torch.randperm(len(neg), device=neg.device)[:4000]]
-    return float((pos[:, None] > neg[None, :]).float().mean())
+    return score_auc(torch, pos, neg)
 
 
 def dev_auc(torch, logits, irm, w, roles):
@@ -1160,10 +1173,7 @@ def dev_auc(torch, logits, irm, w, roles):
     sc = logits[..., 0] if logits.shape[-1] == 1 else rear_eligibility(torch.softmax(logits, -1), roles)
     pos = sc[(irm[..., roles.eligible].sum(-1) > 0.6) & valid]
     neg = sc[(irm[..., roles.protect].sum(-1) > 0.6) & valid]
-    if len(pos) == 0 or len(neg) == 0:
-        return float("nan")
-    pos = pos[torch.randperm(len(pos), device=pos.device)[:4000]]; neg = neg[torch.randperm(len(neg), device=neg.device)[:4000]]
-    return float((pos[:, None] > neg[None, :]).float().mean())
+    return score_auc(torch, pos, neg)
 
 
 def loss_balanced(torch, logits, irm, w, P, roles, ramp):
