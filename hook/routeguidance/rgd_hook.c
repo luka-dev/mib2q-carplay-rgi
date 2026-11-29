@@ -653,17 +653,18 @@ static void write_lane_data_keys(bus_text_builder_t* b, unsigned idx, const rgd_
 
     {
         char buf[600];
+        buf[0] = '\0';
         int boff = 0;
         for (int j = 0; j < lane->lane_count && j < MAX_LANE_GUIDANCE; j++)
             boff += snprintf(buf + boff, sizeof(buf) - (size_t)boff, "%s%s",
                              j > 0 ? "|" : "", lane->lanes[j].description);
-        if (lane->lane_count == 0) buf[0] = '\0';
         snprintf(key, sizeof(key), "lg%u_lane_desc", idx);
         bus_text_str(b, key, buf);
     }
 
     {
         char buf[1200];
+        buf[0] = '\0';
         int boff = 0;
         for (int j = 0; j < lane->lane_count && j < MAX_LANE_GUIDANCE; j++) {
             if (j > 0)
@@ -673,7 +674,6 @@ static void write_lane_data_keys(bus_text_builder_t* b, unsigned idx, const rgd_
                                  k > 0 ? "," : "", (int)lane->lanes[j].angles[k]);
             }
         }
-        if (lane->lane_count == 0) buf[0] = '\0';
         snprintf(key, sizeof(key), "lg%u_lane_angles", idx);
         bus_text_str(b, key, buf);
     }

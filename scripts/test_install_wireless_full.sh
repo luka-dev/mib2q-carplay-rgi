@@ -418,6 +418,8 @@ DPW_LOG="$DPW_LOG" CARPLAY_PERSIST_WRITER="$DPW_STUB" CARPLAY_SAVE_WAIT=0 "$SH" 
     fail reset-standalone "unexpected Java runtime reset markers left behind"
 grep -qx -- '--flush -t blob 1008 1 000000005842f6d90000000100000000' "$DPW_LOG" ||
     fail reset-standalone "dumb_persistence_writer not invoked with exact empty 1008:1 blob"
+grep -qx -- '--version-tag smartphone_integration_v0.1 --flush -t blob 1303 10 00' "$DPW_LOG" ||
+    fail reset-standalone "dumb_persistence_writer not invoked for SI 1303:10 uniqueIDs"
 [ "$(stat -c '%a' "$U/mnt/persist/carplay")" = "700" ] && [ "$(stat -c '%a' "$U/mnt/persist/carplay/pairing")" = "700" ] ||
     fail reset-standalone "persist/pairing dir modes != 700"
 
@@ -428,6 +430,8 @@ DPW_LOG="$DPW_LOG" CARPLAY_PERSIST_WRITER="$DPW_STUB" CARPLAY_SAVE_WAIT=0 "$SH" 
 [ ! -e "$U/mnt/persist/carplay/pairing/key2" ] || fail reset-action "pairing key2 not wiped"
 grep -qx -- '--flush -t blob 1008 1 000000005842f6d90000000100000000' "$DPW_LOG" ||
     fail reset-action "dumb_persistence_writer not invoked on reset-pairings action"
+grep -qx -- '--version-tag smartphone_integration_v0.1 --flush -t blob 1303 10 00' "$DPW_LOG" ||
+    fail reset-action "dumb_persistence_writer not invoked for SI 1303:10 on reset-pairings action"
 
 # 10c. Drop-in mod/reset_pairings flag file triggers reset during install
 rm -f "$DPW_LOG"
@@ -439,5 +443,7 @@ DPW_LOG="$DPW_LOG" CARPLAY_PERSIST_WRITER="$DPW_STUB" run_install "cat $T/us" ||
 [ ! -e "$U/mnt/persist/carplay/wireless_policy.conf" ] || fail reset-dropin "policy not wiped by drop-in flag"
 grep -qx -- '--flush -t blob 1008 1 000000005842f6d90000000100000000' "$DPW_LOG" ||
     fail reset-dropin "dumb_persistence_writer not invoked on drop-in install reset"
+grep -qx -- '--version-tag smartphone_integration_v0.1 --flush -t blob 1303 10 00' "$DPW_LOG" ||
+    fail reset-dropin "dumb_persistence_writer not invoked for SI 1303:10 on drop-in install reset"
 
 echo "Unified full M.I.B. wireless+wired installer/uninstaller E2E ($SH): PASS"

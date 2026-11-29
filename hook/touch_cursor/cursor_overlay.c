@@ -1325,14 +1325,20 @@ static void *overlay_thread(void *arg) {
                 fast_probes = CURSOR_ADOPT_FAST_PROBES;
             }
             if (now_adopted != adopted) {
-                adopted = now_adopted;
                 pthread_mutex_lock(&g_lock);
-                g_ready = adopted;
-                if (!adopted) {
-                    memset(&g_pending, 0, sizeof(g_pending));
-                    g_pending_gen++;
+                bool stopping = g_stop;
+                if (!stopping) {
+                    adopted = now_adopted;
+                    g_ready = adopted;
+                    if (!adopted) {
+                        memset(&g_pending, 0, sizeof(g_pending));
+                        g_pending_gen++;
+                    }
                 }
                 pthread_mutex_unlock(&g_lock);
+                if (stopping) {
+                    break;
+                }
                 if (adopted) {
                     /* Give the DisplayManager one transparent buffer, then immediately hide
                      * the window (VISIBLE=0) so Display 4 returns to stock 2-layer hardware
@@ -1471,6 +1477,10 @@ static void overlay_shutdown(void) {
     if (join) {
         pthread_join(g_tid, NULL);
     }
+
+    /* Clear bus sticky EVT_CURSOR_READY after overlay_thread has exited (while the bus
+     * is still live) so no concurrent adoption transition can overwrite READY=0 with READY=1. */
+    publish_ready(false);
 
     pthread_mutex_lock(&g_lock);
     g_thread_created = false;

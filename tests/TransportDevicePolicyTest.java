@@ -183,10 +183,53 @@ public final class TransportDevicePolicyTest {
         check(wiredPhysical.disconnectDevice(wiredCtrl) && usbDisconnects[0]==1,
               "active wired USB CarPlay disconnectDevice was blocked!");
 
+        // Stale PhysicalDevice.CONNECTED left after failed Connecting or CleaningUpAndDisconnecting:
+        // once TMDevice returned to ATTACHED, idle disconnectDevice MUST still be blocked (no iPod),
+        // whereas ConnectionState.ACTIVE continues to pass through.
+        TMDevice staleTm = phone("usb-hash-stale");
+        put(staleTm, "connectionState", TMDevice.ConnectionState.ATTACHED);
+        TMDeviceControl staleCtrl = (TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
+        put(staleCtrl, "tmDevice", staleTm);
+        PhysicalDevice stalePhysical = new PhysicalDevice(new Device(44,"iPhone Stale",1,"usb-hash-stale",4), usbDsi);
+        stalePhysical.addTMDeviceControl(staleCtrl);
+        stalePhysical.connectDevice(staleCtrl);
+        check(!stalePhysical.disconnectDevice(staleCtrl) && usbDisconnects[0]==1,
+              "stale CONNECTED USB CarPlay in ATTACHED state leaked to SI (would mount iPod!)");
+        put(staleTm, "connectionState", TMDevice.ConnectionState.ACTIVE);
+        check(stalePhysical.disconnectDevice(staleCtrl) && usbDisconnects[0]==2,
+              "ACTIVE USB CarPlay disconnectDevice was blocked!");
+
+        // Patched CarPlayDSIManager$2.execute returns immediately without touching CommandList
+        // when CarPlay call/speech audio focus hold is active.
+        Class pauseActionCls = Class.forName("de.audi.app.terminalmode.smartphone.carplay.CarPlayDSIManager$2");
+        Object pauseAction = U.allocateInstance(pauseActionCls);
+        Method pauseExec = pauseActionCls.getMethod("execute",
+            de.audi.tghu.command.CommandList.class,
+            de.audi.app.terminalmode.statemachine.TMState.class,
+            de.audi.app.terminalmode.statemachine.IRequestor.class,
+            long.class);
+        pauseExec.setAccessible(true);
+        Field holdField = de.audi.app.terminalmode.dsi.carplay.CarplayDSILifecycleController.class
+            .getDeclaredField("lastPhoneOrSpeechAudioMs");
+        holdField.setAccessible(true);
+        Field activeField = com.luka.carplay.core.CarPlayApp.class.getDeclaredField("active");
+        activeField.setAccessible(true);
+        long prevHold = holdField.getLong(null);
+        boolean prevActive = activeField.getBoolean(null);
+        try {
+            activeField.setBoolean(null, true);
+            holdField.setLong(null, System.currentTimeMillis());
+            // Passing null CommandList/this$0 proves execute() returned before logging or enqueuing!
+            pauseExec.invoke(pauseAction, new Object[]{null, null, null, new Long(0L)});
+        } finally {
+            holdField.setLong(null, prevHold);
+            activeField.setBoolean(null, prevActive);
+        }
+
         PhysicalDevice aaPhysical=new PhysicalDevice(new Device(43,"Pixel",1,"aa-hash",1),usbDsi);
         TMDeviceControl aaCtrl=(TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
         aaPhysical.addTMDeviceControl(aaCtrl);
-        check(aaPhysical.disconnectDevice(aaCtrl) && usbDisconnects[0]==2,
+        check(aaPhysical.disconnectDevice(aaCtrl) && usbDisconnects[0]==3,
               "non-CarPlay Android Auto disconnectDevice was altered");
     }
     static final class SpyControl extends TMDeviceControl {

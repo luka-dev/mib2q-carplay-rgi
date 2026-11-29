@@ -38,7 +38,7 @@ final class NativeCursorTransport implements CarplayBus.Listener {
     public void onFrame(int type, int flags, byte[] p, int len) {
         if (p == null || (flags & CarplayBus.FLAG_BINARY) == 0) return;
         if (type == CarplayBus.EVT_CURSOR_READY && len >= 1) {
-            int gen = CarplayBus.getInstance().getConnectionGeneration();
+            int gen = CarplayBus.getInstance().getDispatchGeneration();
             synchronized (this) {
                 ready = (p[0] != 0);
                 readyGeneration = gen;

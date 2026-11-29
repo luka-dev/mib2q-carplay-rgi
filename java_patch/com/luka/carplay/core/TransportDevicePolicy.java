@@ -10,6 +10,7 @@ import java.util.Hashtable;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.device.TMDevice;
 import de.audi.app.terminalmode.device.TMDeviceControl;
+import de.audi.app.terminalmode.dsi.carplay.CarplayDSILifecycleController;
 import de.audi.atip.utils.generics.GIterator;
 import de.audi.atip.utils.generics.GList;
 import org.dsi.ifc.smartphoneintegration.Device;
@@ -387,19 +388,40 @@ public final class TransportDevicePolicy {
         control.deactivateDevice();
     }
 
+    /** Called at the top of stock CarPlayDSIManager$2.execute (Audio_Media: Normal -> Paused).
+     *  Skips enqueuing AbstractRequestModeChangeAudio during an active/recent CarPlay call or
+     *  Siri session so the CommandList never stalls 200 ms waiting for a suppressed "audio paused"
+     *  response or rolls back TMState on timeout. */
+    public static boolean shouldSuppressAudioPaused() {
+        return CarplayDSILifecycleController.shouldKeepAudioFocusOnRelease();
+    }
+
     /** Guard PhysicalDevice.disconnectDevice before calling SI.disconnectDevice(id).
-     * For a wired USB CarPlay iPhone that was NEVER connected (previousState != connectedSentinel),
-     * SI.disconnectDevice(id) tells smartphone_integrator to hand the iPhone over to media (iPod)
-     * via ISmartphoneMedia. Block that iPod fallback so USB stays either full CarPlay or charge-only.
-     * Active Wired CarPlay sessions (previousState == connectedSentinel), Wireless CarPlay, and
+     * For a wired USB CarPlay iPhone that is idle (never connected, OR returned to
+     * ATTACHED/NOT_ATTACHED after a failed Connecting or CleaningUpAndDisconnecting left a
+     * stale PhysicalDevice.CONNECTED entry), SI.disconnectDevice(id) hands the iPhone over
+     * to media (iPod) via ISmartphoneMedia. Block that iPod fallback so USB stays either
+     * full CarPlay or charge-only. Active Wired CarPlay sessions, Wireless CarPlay, and
      * non-CarPlay devices (Android Auto, MirrorLink, CarLife) pass through untouched. */
-    public static boolean allowDisconnectDevice(Device device, Object previousState, Object connectedSentinel) {
+    public static boolean allowDisconnectDevice(Device device, TMDeviceControl control,
+                                                Object previousState, Object connectedSentinel) {
         if (device != null && device.connectionType == USB
                 && (device.connectionMethod & CARPLAY_MASK) != 0) {
             boolean wasConnected = (previousState != null && previousState == connectedSentinel);
             if (!wasConnected) {
                 Log.i(TAG, "Blocked idle USB disconnectDevice(id=" + device.deviceID
                     + ") to prevent iPod takeover");
+                return false;
+            }
+            TMDevice tm = control != null ? control.getTmDevice() : null;
+            TMDevice.ConnectionState cs = tm != null ? tm.connectionState() : null;
+            if (cs != null
+                    && !cs.is(TMDevice.ConnectionState.ACTIVE)
+                    && !cs.is(TMDevice.ConnectionState.ACTIVATING)
+                    && !cs.is(TMDevice.ConnectionState.CONNECTED)
+                    && !cs.is(TMDevice.ConnectionState.CONNECTING)) {
+                Log.i(TAG, "Blocked stale-CONNECTED USB disconnectDevice(id=" + device.deviceID
+                    + ", state=" + cs + ") to prevent iPod takeover");
                 return false;
             }
         }

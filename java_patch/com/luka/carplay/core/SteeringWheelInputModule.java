@@ -191,9 +191,9 @@ public final class SteeringWheelInputModule implements Module {
             if (rawState == KST_PRESSED) {
                 pendingPressUntil = until;
             } else if (rawState == KST_RELEASED) {
-                /* Drop any unconsumed press marker from a raced press so it cannot
-                 * swallow a subsequent centre-console DDS press within the window. */
-                pendingPressUntil = 0L;
+                /* Do NOT clear pendingPressUntil here: on a fast MFW OK tap, DSI can deliver
+                 * both PRESSED and RELEASED before the HMI thread dequeues DDS_SELECT(PRESSED).
+                 * Real centre-console DDS presses (key 16) clear pendingPressUntil explicitly. */
                 pendingReleaseUntil = until;
             }
         }

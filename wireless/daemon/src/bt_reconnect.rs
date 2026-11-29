@@ -7,43 +7,150 @@ const BACKOFF_MS: [u64; 6] = [0, 2_000, 4_000, 8_000, 15_000, 30_000];
 const POLICY_INTERVAL_MS: u64 = 1_000;
 const REQUEST_LIFETIME_MS: u64 = 13_000;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DeferredKnown {
+    preferred: Option<[u8; 6]>,
+}
+
+#[derive(Debug, Default)]
+enum Phase {
+    #[default]
+    Idle,
+    /// Waiting to dispatch a known-peer attempt at `due` (no dial active in graft.c).
+    QueuedKnown {
+        due: u64,
+        attempt: usize,
+        preferred: Option<[u8; 6]>,
+    },
+    /// Known-peer dial active in graft.c, with optional next retry at `next_due`.
+    ActiveKnown {
+        peer: [u8; 6],
+        attempt: usize,
+        request_until: u64,
+        policy_due: u64,
+        next_due: Option<u64>,
+    },
+    /// One-shot new-peer probe queued to dispatch on the next eligible tick.
+    QueuedProbe {
+        address: [u8; 6],
+        due: u64,
+        deferred_known: Option<DeferredKnown>,
+    },
+    /// One-shot new-peer probe active in graft.c until `request_until`.
+    ActiveProbe {
+        address: [u8; 6],
+        request_until: u64,
+        policy_due: u64,
+        deferred_known: Option<DeferredKnown>,
+    },
+}
+
 #[derive(Default)]
 pub(crate) struct BtReconnect {
     supported: bool,
-    attempt: usize,
-    due: Option<u64>,
-    peer: Option<[u8; 6]>,
-    policy_due: u64,
-    request_until: u64,
-    preferred: Option<[u8; 6]>,
-    one_shot_probe: Option<[u8; 6]>,
-    one_shot_active: bool,
-    arm_deferred: bool,
+    phase: Phase,
+}
+
+fn cancel_frame() -> BridgeFrame {
+    BridgeFrame {
+        kind: TYPE_CONNECT_CANCEL,
+        generation: 0,
+        data: Vec::new(),
+    }
+}
+
+fn request_frame(peer: [u8; 6]) -> BridgeFrame {
+    BridgeFrame {
+        kind: TYPE_CONNECT_REQUEST,
+        generation: 0,
+        data: peer.to_vec(),
+    }
 }
 
 impl BtReconnect {
+    pub fn is_supported(&self) -> bool {
+        self.supported
+    }
+
     pub fn ready(&mut self, now: u64) {
         self.supported = true;
         self.arm(now);
+    }
+
+    fn expire_if_finished(&mut self, now: u64) {
+        match self.phase {
+            Phase::ActiveKnown {
+                peer,
+                attempt,
+                request_until,
+                next_due,
+                ..
+            } if now >= request_until => {
+                self.phase = match next_due {
+                    Some(due) => Phase::QueuedKnown {
+                        due,
+                        attempt,
+                        preferred: Some(peer),
+                    },
+                    None => Phase::Idle,
+                };
+            }
+            Phase::ActiveProbe {
+                request_until,
+                deferred_known,
+                ..
+            } if now >= request_until => {
+                self.phase = match deferred_known {
+                    Some(def) => Phase::QueuedKnown {
+                        due: now,
+                        attempt: 0,
+                        preferred: def.preferred,
+                    },
+                    None => Phase::Idle,
+                };
+            }
+            _ => {}
+        }
     }
 
     pub fn arm(&mut self, now: u64) {
         if !self.supported {
             return;
         }
-        if self.one_shot_active && self.due.is_none() && now >= self.request_until {
-            self.peer = None;
-            self.one_shot_active = false;
-        }
-        if self.one_shot_active {
-            self.arm_deferred = true;
-            return;
-        }
-        if self.due.is_none() {
-            self.attempt = 0;
-            self.due = Some(now);
-            self.preferred = None;
-            self.arm_deferred = false;
+        self.expire_if_finished(now);
+        match &mut self.phase {
+            Phase::Idle => {
+                self.phase = Phase::QueuedKnown {
+                    due: now,
+                    attempt: 0,
+                    preferred: None,
+                };
+            }
+            Phase::QueuedKnown {
+                due,
+                attempt,
+                preferred,
+            } => {
+                if *attempt > 0 {
+                    *due = now;
+                    *attempt = 0;
+                    *preferred = None;
+                }
+            }
+            Phase::ActiveKnown {
+                attempt, next_due, ..
+            } => {
+                if next_due.is_none() {
+                    *attempt = 0;
+                    *next_due = Some(now);
+                }
+            }
+            Phase::QueuedProbe { deferred_known, .. }
+            | Phase::ActiveProbe { deferred_known, .. } => {
+                if deferred_known.is_none() {
+                    *deferred_known = Some(DeferredKnown { preferred: None });
+                }
+            }
         }
     }
 
@@ -56,28 +163,89 @@ impl BtReconnect {
         if !self.supported {
             return None;
         }
+        self.expire_if_finished(now);
         let preferred = preferred.filter(|address| {
             crate::recovery::read_eligible_peers(policy)
                 .iter()
                 .filter_map(|p| sdk_address(&p.key))
                 .any(|eligible| &eligible == address)
         });
-        let cancel = if preferred.is_some() && self.peer.is_some() && self.peer != preferred {
-            self.stop()
-        } else {
-            None
-        };
-        if self.one_shot_probe.take().is_some() {
-            // A queued one-shot probe sets `due = Some(...)` without resetting `attempt`;
-            // clear `due` so `arm(now)` resets `attempt = 0` for the known-peer wake.
-            self.due = None;
+        match &mut self.phase {
+            Phase::Idle => {
+                self.phase = Phase::QueuedKnown {
+                    due: now,
+                    attempt: 0,
+                    preferred,
+                };
+                None
+            }
+            Phase::QueuedKnown {
+                due,
+                attempt,
+                preferred: cur_pref,
+            } => {
+                *due = (*due).min(now);
+                *attempt = 0;
+                if preferred.is_some() {
+                    *cur_pref = preferred;
+                }
+                None
+            }
+            Phase::ActiveKnown {
+                peer,
+                attempt,
+                next_due,
+                ..
+            } => {
+                if preferred.is_some() && Some(*peer) != preferred {
+                    self.phase = Phase::QueuedKnown {
+                        due: now,
+                        attempt: 0,
+                        preferred,
+                    };
+                    Some(cancel_frame())
+                } else {
+                    if preferred.is_some() || next_due.is_none() {
+                        *attempt = 0;
+                        *next_due = Some(now);
+                    }
+                    None
+                }
+            }
+            Phase::QueuedProbe { deferred_known, .. } => {
+                if preferred.is_some() {
+                    self.phase = Phase::QueuedKnown {
+                        due: now,
+                        attempt: 0,
+                        preferred,
+                    };
+                } else if deferred_known.is_none() {
+                    *deferred_known = Some(DeferredKnown { preferred: None });
+                }
+                None
+            }
+            Phase::ActiveProbe {
+                address,
+                deferred_known,
+                ..
+            } => {
+                if preferred.is_some() && Some(*address) != preferred {
+                    self.phase = Phase::QueuedKnown {
+                        due: now,
+                        attempt: 0,
+                        preferred,
+                    };
+                    Some(cancel_frame())
+                } else {
+                    if preferred.is_some() {
+                        *deferred_known = Some(DeferredKnown { preferred });
+                    } else if deferred_known.is_none() {
+                        *deferred_known = Some(DeferredKnown { preferred: None });
+                    }
+                    None
+                }
+            }
         }
-        self.arm_deferred = false;
-        self.arm(now);
-        if preferred.is_some() {
-            self.preferred = preferred;
-        }
-        cancel
     }
 
     /// Trigger a single bounded outbound SDP+RFCOMM probe for a brand-new BT phone
@@ -92,121 +260,183 @@ impl BtReconnect {
         if !self.supported || !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
             return None;
         }
-        if self.peer == Some(address) && self.one_shot_active && now < self.request_until {
-            return None;
-        }
-        let cancel = if self.peer.is_some() {
-            self.stop()
-        } else {
-            None
+        self.expire_if_finished(now);
+        let (cancel, deferred_known) = match self.phase {
+            Phase::ActiveProbe { address: cur, .. } if cur == address => return None,
+            Phase::Idle => (None, None),
+            Phase::QueuedKnown { preferred, .. } => (None, Some(DeferredKnown { preferred })),
+            Phase::ActiveKnown { peer, .. } => (
+                Some(cancel_frame()),
+                Some(DeferredKnown {
+                    preferred: Some(peer),
+                }),
+            ),
+            Phase::QueuedProbe { deferred_known, .. } => (None, deferred_known),
+            Phase::ActiveProbe { deferred_known, .. } => (Some(cancel_frame()), deferred_known),
         };
-        self.one_shot_probe = Some(address);
-        self.due = Some(now);
+        self.phase = Phase::QueuedProbe {
+            address,
+            due: now,
+            deferred_known,
+        };
         cancel
     }
 
     pub fn connected(&mut self) {
-        self.due = None;
-        self.peer = None;
-        self.one_shot_probe = None;
-        self.one_shot_active = false;
-        self.arm_deferred = false;
+        self.phase = Phase::Idle;
+    }
+
+    fn dispatch_known(
+        &mut self,
+        now: u64,
+        attempt: usize,
+        preferred: Option<[u8; 6]>,
+        policy: &Path,
+    ) -> Option<BridgeFrame> {
+        let peers = crate::recovery::read_eligible_peers(policy);
+        let addresses = peers.iter().filter_map(|peer| sdk_address(&peer.key));
+        let chosen = preferred
+            .filter(|addr| addresses.clone().any(|peer| &peer == addr))
+            .or_else(|| addresses.into_iter().next());
+        let Some(peer) = chosen else {
+            self.phase = Phase::Idle;
+            return None;
+        };
+        let next_attempt = attempt + 1;
+        self.phase = Phase::ActiveKnown {
+            peer,
+            attempt: next_attempt,
+            request_until: now.saturating_add(REQUEST_LIFETIME_MS),
+            policy_due: now.saturating_add(POLICY_INTERVAL_MS),
+            next_due: BACKOFF_MS
+                .get(next_attempt)
+                .map(|delay| now.saturating_add(*delay)),
+        };
+        Some(request_frame(peer))
     }
 
     pub fn tick(&mut self, now: u64, suppressed: bool, policy: &Path) -> Option<BridgeFrame> {
+        self.expire_if_finished(now);
         if suppressed {
             return self.stop();
         }
-        if self.due.is_none() && now >= self.request_until {
-            self.peer = None;
-            let was_one_shot = self.one_shot_active;
-            self.one_shot_active = false;
-            if was_one_shot && self.arm_deferred {
-                self.arm_deferred = false;
-                self.attempt = 0;
-                self.due = Some(now);
-                self.preferred = None;
-            }
-        }
-        let due = self.due.is_some_and(|due| now >= due);
-        if !due && (self.peer.is_none() || now < self.policy_due) {
-            return None;
-        }
-        self.policy_due = now.saturating_add(POLICY_INTERVAL_MS);
-        if self.one_shot_active {
-            if let Some(peer) = self.peer {
-                if !crate::recovery::is_wireless_enabled_and_not_denied(policy, peer) {
-                    return self.stop();
-                }
-            }
-            if !due {
-                return None;
-            }
-        }
-        if due {
-            if let Some(probe_addr) = self.one_shot_probe.take() {
-                if !crate::recovery::is_wireless_enabled_and_not_denied(policy, probe_addr) {
-                    self.due = None;
+        match self.phase {
+            Phase::Idle => None,
+            Phase::QueuedProbe {
+                address,
+                due,
+                deferred_known,
+            } => {
+                if now < due {
                     return None;
                 }
-                self.peer = Some(probe_addr);
-                self.one_shot_active = true;
-                self.request_until = now.saturating_add(REQUEST_LIFETIME_MS);
-                self.due = None;
-                return Some(BridgeFrame {
-                    kind: TYPE_CONNECT_REQUEST,
-                    generation: 0,
-                    data: probe_addr.to_vec(),
-                });
+                if !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
+                    return match deferred_known {
+                        Some(def) => self.dispatch_known(now, 0, def.preferred, policy),
+                        None => {
+                            self.phase = Phase::Idle;
+                            None
+                        }
+                    };
+                }
+                self.phase = Phase::ActiveProbe {
+                    address,
+                    request_until: now.saturating_add(REQUEST_LIFETIME_MS),
+                    policy_due: now.saturating_add(POLICY_INTERVAL_MS),
+                    deferred_known,
+                };
+                Some(request_frame(address))
+            }
+            Phase::ActiveProbe {
+                address,
+                request_until,
+                policy_due,
+                deferred_known,
+            } => {
+                if now < policy_due {
+                    return None;
+                }
+                if !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
+                    self.phase = match deferred_known {
+                        Some(def) => Phase::QueuedKnown {
+                            due: now,
+                            attempt: 0,
+                            preferred: def.preferred,
+                        },
+                        None => Phase::Idle,
+                    };
+                    return Some(cancel_frame());
+                }
+                self.phase = Phase::ActiveProbe {
+                    address,
+                    request_until,
+                    policy_due: now.saturating_add(POLICY_INTERVAL_MS),
+                    deferred_known,
+                };
+                None
+            }
+            Phase::QueuedKnown {
+                due,
+                attempt,
+                preferred,
+            } => {
+                if now < due {
+                    return None;
+                }
+                self.dispatch_known(now, attempt, preferred, policy)
+            }
+            Phase::ActiveKnown {
+                peer,
+                attempt,
+                request_until,
+                policy_due,
+                next_due,
+            } => {
+                let due = next_due.is_some_and(|d| now >= d);
+                if !due && now < policy_due {
+                    return None;
+                }
+                let peers = crate::recovery::read_eligible_peers(policy);
+                let still_eligible = peers
+                    .iter()
+                    .filter_map(|p| sdk_address(&p.key))
+                    .any(|addr| addr == peer);
+                if !still_eligible {
+                    self.phase = Phase::Idle;
+                    return Some(cancel_frame());
+                }
+                let next_policy_due = now.saturating_add(POLICY_INTERVAL_MS);
+                if !due {
+                    self.phase = Phase::ActiveKnown {
+                        peer,
+                        attempt,
+                        request_until,
+                        policy_due: next_policy_due,
+                        next_due,
+                    };
+                    return None;
+                }
+                let next_attempt = attempt + 1;
+                self.phase = Phase::ActiveKnown {
+                    peer,
+                    attempt: next_attempt,
+                    request_until: now.saturating_add(REQUEST_LIFETIME_MS),
+                    policy_due: next_policy_due,
+                    next_due: BACKOFF_MS
+                        .get(next_attempt)
+                        .map(|delay| now.saturating_add(*delay)),
+                };
+                Some(request_frame(peer))
             }
         }
-        let peers = crate::recovery::read_eligible_peers(policy);
-        let addresses = peers.iter().filter_map(|peer| sdk_address(&peer.key));
-        // Retain the selected peer while this cycle owns a possible graft
-        // attempt. Recheck eligibility even after the retry budget expires.
-        if self
-            .peer
-            .is_some_and(|peer| !addresses.clone().any(|addr| addr == peer))
-        {
-            return self.stop();
-        }
-        if !due {
-            return None;
-        }
-        let preferred = self
-            .preferred
-            .filter(|addr| addresses.clone().any(|peer| &peer == addr));
-        let Some(peer) = self
-            .peer
-            .or(preferred)
-            .or_else(|| addresses.into_iter().next())
-        else {
-            return self.stop();
-        };
-        self.peer = Some(peer);
-        self.one_shot_active = false;
-        self.request_until = now.saturating_add(REQUEST_LIFETIME_MS);
-        self.attempt += 1;
-        self.due = BACKOFF_MS
-            .get(self.attempt)
-            .map(|delay| now.saturating_add(*delay));
-        Some(BridgeFrame {
-            kind: TYPE_CONNECT_REQUEST,
-            generation: 0,
-            data: peer.to_vec(),
-        })
     }
 
     fn stop(&mut self) -> Option<BridgeFrame> {
-        self.due = None;
-        self.one_shot_probe = None;
-        self.one_shot_active = false;
-        self.arm_deferred = false;
-        self.peer.take().map(|_| BridgeFrame {
-            kind: TYPE_CONNECT_CANCEL,
-            generation: 0,
-            data: Vec::new(),
-        })
+        let prev = std::mem::replace(&mut self.phase, Phase::Idle);
+        match prev {
+            Phase::ActiveKnown { .. } | Phase::ActiveProbe { .. } => Some(cancel_frame()),
+            Phase::Idle | Phase::QueuedKnown { .. } | Phase::QueuedProbe { .. } => None,
+        }
     }
 }
 
@@ -388,8 +618,7 @@ mod tests {
             known
         );
 
-        // Scenario B: queued one-shot probe replaced by trigger() gets full retry budget (attempt reset to 0)
-        // First exhaust again
+        // Scenario B: queued one-shot probe replaced by eligible trigger() gets full retry budget
         let mut t = now + REQUEST_LIFETIME_MS;
         for delay in &BACKOFF_MS[1..] {
             t += *delay;
@@ -398,13 +627,269 @@ mod tests {
         t += REQUEST_LIFETIME_MS + 1;
         assert_eq!(retry.tick(t, false, &p), None);
 
-        // Queue one-shot without ticking, then known-peer trigger arrives
         assert_eq!(retry.trigger_new_peer_probe(t, unknown, &p), None);
         assert_eq!(retry.trigger(t + 1, Some(known), &p), None);
         let mut t2 = t + 1;
         for delay in BACKOFF_MS {
             t2 += delay;
             assert_eq!(retry.tick(t2, false, &p).unwrap().data, known);
+        }
+
+        // Scenario C: arm() while one-shot probe is queued (before tick dispatches it)
+        // must defer known-peer reconnect until after the one-shot probe expires.
+        let mut t3 = t2 + REQUEST_LIFETIME_MS + 1;
+        assert_eq!(retry.tick(t3, false, &p), None);
+        assert_eq!(retry.trigger_new_peer_probe(t3, unknown, &p), None);
+        retry.arm(t3 + 10);
+        assert_eq!(retry.tick(t3 + 10, false, &p).unwrap().data, unknown);
+        assert_eq!(retry.tick(t3 + 10 + 1_000, false, &p), None);
+        assert_eq!(
+            retry.tick(t3 + 10 + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
+            known
+        );
+
+        // Scenario D: trigger_new_peer_probe after an already-exhausted known cycle's
+        // request_until must NOT emit a spurious cancel or revive the exhausted cycle.
+        t3 = t3 + 10 + REQUEST_LIFETIME_MS;
+        for delay in &BACKOFF_MS[1..] {
+            t3 += *delay;
+            assert_eq!(retry.tick(t3, false, &p).unwrap().data, known);
+        }
+        let at_expiry = t3 + REQUEST_LIFETIME_MS;
+        assert_eq!(retry.trigger_new_peer_probe(at_expiry, unknown, &p), None);
+        assert_eq!(retry.tick(at_expiry, false, &p).unwrap().data, unknown);
+        assert_eq!(
+            retry.tick(at_expiry + REQUEST_LIFETIME_MS, false, &p),
+            None
+        );
+
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn new_peer_probe_interrupting_known_cycle_resumes_known_after_expiry() {
+        let p = std::env::temp_dir().join(format!(
+            "mhi2q-bt-reconnect-resume-known-{}",
+            std::process::id()
+        ));
+        let known = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
+        let unknown = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x03];
+        std::fs::write(&p, "wireless=1\nknown=bt:01:02:03:04:05:06\n").unwrap();
+
+        let mut retry = BtReconnect::default();
+        assert!(!retry.is_supported());
+        retry.ready(0);
+        assert!(retry.is_supported());
+
+        // Start known-peer reconnect cycle
+        assert_eq!(retry.tick(0, false, &p).unwrap().data, known);
+
+        // Passenger's unknown phone connects -> cancels active known request, runs one-shot probe
+        // (graft.c's dial_pending slot queues the replacement request across async teardown)
+        let cancel = retry.trigger_new_peer_probe(500, unknown, &p).unwrap();
+        assert_eq!(cancel.kind, TYPE_CONNECT_CANCEL);
+        let probe = retry.tick(500, false, &p).unwrap();
+        assert_eq!(probe.kind, TYPE_CONNECT_REQUEST);
+        assert_eq!(probe.data, unknown);
+
+        // While one-shot probe is active, known peer waits
+        assert_eq!(retry.tick(500 + 2_000, false, &p), None);
+
+        // Once one-shot probe expires without connecting, known-peer cycle resumes automatically
+        let resumed = retry.tick(500 + REQUEST_LIFETIME_MS, false, &p).unwrap();
+        assert_eq!(resumed.kind, TYPE_CONNECT_REQUEST);
+        assert_eq!(resumed.data, known);
+
+        // Mid-probe policy denial cancels unknown peer AND resumes known cycle
+        let cancel2 = retry.trigger_new_peer_probe(20_000, unknown, &p).unwrap();
+        assert_eq!(cancel2.kind, TYPE_CONNECT_CANCEL);
+        assert_eq!(retry.tick(20_000, false, &p).unwrap().data, unknown);
+        std::fs::write(
+            &p,
+            "wireless=1\nknown=bt:01:02:03:04:05:06\ndenied=bt:AA:BB:CC:DD:EE:03\n",
+        )
+        .unwrap();
+        let cancel3 = retry.tick(21_000, false, &p).unwrap();
+        assert_eq!(cancel3.kind, TYPE_CONNECT_CANCEL);
+        let resumed2 = retry.tick(21_000, false, &p).unwrap();
+        assert_eq!(resumed2.kind, TYPE_CONNECT_REQUEST);
+        assert_eq!(resumed2.data, known);
+
+        // Non-last_used preferred peer (K2) preserved across a new-peer probe when last_used (K1) is absent
+        let k1 = [0x01, 0x01, 0x01, 0x01, 0x01, 0x01];
+        let k2 = [0x02, 0x02, 0x02, 0x02, 0x02, 0x02];
+        let u2 = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x04];
+        let u3 = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x05];
+        std::fs::write(
+            &p,
+            "wireless=1\nlast_used=bt:01:01:01:01:01:01\nknown=bt:02:02:02:02:02:02\n",
+        )
+        .unwrap();
+        let mut r2 = BtReconnect::default();
+        r2.ready(0);
+        assert_eq!(r2.trigger(100, Some(k2), &p), None);
+        assert_eq!(r2.trigger_new_peer_probe(100, u2, &p), None);
+        assert_eq!(r2.tick(100, false, &p).unwrap().data, u2);
+        let resumed_k2 = r2.tick(100 + REQUEST_LIFETIME_MS, false, &p).unwrap();
+        assert_eq!(resumed_k2.kind, TYPE_CONNECT_REQUEST);
+        assert_eq!(resumed_k2.data, k2);
+        assert_ne!(resumed_k2.data, k1);
+
+        // Case 1: arm() right at one-shot expiry before tick() preserves deferred_preferred (K2)
+        let mut r3 = BtReconnect::default();
+        r3.ready(0);
+        assert_eq!(r3.trigger(100, Some(k2), &p), None);
+        assert_eq!(r3.trigger_new_peer_probe(100, u2, &p), None);
+        assert_eq!(r3.tick(100, false, &p).unwrap().data, u2);
+        r3.arm(100 + REQUEST_LIFETIME_MS);
+        assert_eq!(
+            r3.tick(100 + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
+            k2
+        );
+
+        // Case 2a: unaddressed/ineligible trigger during active one-shot preserves deferred_preferred (K2)
+        let mut r4 = BtReconnect::default();
+        r4.ready(0);
+        assert_eq!(r4.trigger(100, Some(k2), &p), None);
+        assert_eq!(r4.trigger_new_peer_probe(100, u2, &p), None);
+        assert_eq!(r4.tick(100, false, &p).unwrap().data, u2);
+        assert_eq!(r4.trigger(500, None, &p), None);
+        assert_eq!(
+            r4.tick(100 + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
+            k2
+        );
+
+        // Case 2b: known trigger matching currently-probed one-shot peer (K2) stores deferred_preferred (K2)
+        let mut r5 = BtReconnect::default();
+        r5.ready(0);
+        assert_eq!(r5.trigger_new_peer_probe(100, k2, &p), None);
+        assert_eq!(r5.tick(100, false, &p).unwrap().data, k2);
+        assert_eq!(r5.trigger(500, Some(k2), &p), None);
+        assert_eq!(
+            r5.tick(100 + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
+            k2
+        );
+
+        // Case 3: arm(), trigger(), and suppressed tick after request_until emit NO spurious cancel
+        let mut r6 = BtReconnect::default();
+        r6.ready(0);
+        assert_eq!(r6.trigger(0, Some(k2), &p), None);
+        let mut t6 = 0;
+        for delay in BACKOFF_MS {
+            t6 += delay;
+            assert_eq!(r6.tick(t6, false, &p).unwrap().data, k2);
+        }
+        let exp6 = t6 + REQUEST_LIFETIME_MS;
+        r6.arm(exp6);
+        assert_eq!(r6.tick(exp6, false, &p).unwrap().data, k1);
+        for delay in &BACKOFF_MS[1..] {
+            t6 += *delay;
+            assert_eq!(r6.tick(exp6 + t6, false, &p).unwrap().data, k1);
+        }
+        let exp7 = exp6 + t6 + REQUEST_LIFETIME_MS;
+        assert_eq!(r6.trigger(exp7, Some(k2), &p), None);
+        assert_eq!(r6.tick(exp7, false, &p).unwrap().data, k2);
+
+        // Suppressed tick at/after one-shot expiry emits NO spurious cancel
+        let mut r7 = BtReconnect::default();
+        r7.ready(0);
+        assert_eq!(r7.trigger_new_peer_probe(100, u2, &p), None);
+        assert_eq!(r7.tick(100, false, &p).unwrap().data, u2);
+        assert_eq!(r7.tick(100 + REQUEST_LIFETIME_MS, true, &p), None);
+
+        // Case 4: unaddressed or ineligible trigger during queued one-shot probe
+        // preserves the queued probe and deferred_preferred (K2)
+        let mut r8 = BtReconnect::default();
+        r8.ready(0);
+        assert_eq!(r8.trigger(100, Some(k2), &p), None);
+        assert_eq!(r8.trigger_new_peer_probe(100, u2, &p), None);
+        assert_eq!(r8.trigger(110, None, &p), None);
+        assert_eq!(r8.trigger(120, Some(u3), &p), None);
+        assert_eq!(r8.tick(120, false, &p).unwrap().data, u2);
+        assert_eq!(
+            r8.tick(120 + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
+            k2
+        );
+
+        // Case 5: pre-dispatch policy denial of queued probe immediately falls back to deferred K2
+        let mut r9 = BtReconnect::default();
+        r9.ready(0);
+        assert_eq!(r9.trigger(100, Some(k2), &p), None);
+        assert_eq!(r9.trigger_new_peer_probe(100, u2, &p), None);
+        std::fs::write(
+            &p,
+            "wireless=1\nlast_used=bt:01:01:01:01:01:01\nknown=bt:02:02:02:02:02:02\ndenied=bt:AA:BB:CC:DD:EE:04\n",
+        )
+        .unwrap();
+        assert_eq!(r9.tick(100, false, &p).unwrap().data, k2);
+
+        // Case 6: during the idle backoff gap after attempt #5 (now >= request_until,
+        // next_due = +30s), graft.c is idle so:
+        // - same-peer wake wakes immediately with a fresh 6-attempt budget (no 17s wait),
+        // - suppressed tick and new-peer probe emit NO spurious cancel.
+        std::fs::write(
+            &p,
+            "wireless=1\nlast_used=bt:01:01:01:01:01:01\nknown=bt:02:02:02:02:02:02\n",
+        )
+        .unwrap();
+        let mut r10 = BtReconnect::default();
+        r10.ready(0);
+        let mut t10 = 0;
+        for delay in &BACKOFF_MS[..5] {
+            t10 += *delay;
+            assert_eq!(r10.tick(t10, false, &p).unwrap().data, k1);
+        }
+        // t10 == 29_000, request_until == 42_000, next_due == 59_000
+        let gap_t = t10 + REQUEST_LIFETIME_MS + 1_000;
+        assert_eq!(r10.trigger(gap_t, Some(k1), &p), None);
+        let mut wake_t = gap_t;
+        for delay in BACKOFF_MS {
+            wake_t += delay;
+            assert_eq!(r10.tick(wake_t, false, &p).unwrap().data, k1);
+        }
+
+        // Same gap: suppressed tick emits NO spurious cancel; probe emits NO cancel and resumes k1
+        let mut r11 = BtReconnect::default();
+        r11.ready(0);
+        let mut t11 = 0;
+        for delay in &BACKOFF_MS[..5] {
+            t11 += *delay;
+            assert_eq!(r11.tick(t11, false, &p).unwrap().data, k1);
+        }
+        assert_eq!(r11.tick(t11 + REQUEST_LIFETIME_MS + 1_000, true, &p), None);
+
+        let mut r12 = BtReconnect::default();
+        r12.ready(0);
+        let mut t12 = 0;
+        for delay in &BACKOFF_MS[..5] {
+            t12 += *delay;
+            assert_eq!(r12.tick(t12, false, &p).unwrap().data, k1);
+        }
+        let p_t = t12 + REQUEST_LIFETIME_MS + 1_000;
+        assert_eq!(r12.trigger_new_peer_probe(p_t, u2, &p), None);
+        assert_eq!(r12.tick(p_t, false, &p).unwrap().data, u2);
+        assert_eq!(
+            r12.tick(p_t + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
+            k1
+        );
+
+        // Case 7: addressed same-peer wake during ActiveKnown (now < request_until,
+        // next_due = Some(59_000), e.g. after 5.12s HCI page timeout) wakes immediately
+        // with NO cancel and a fresh 6-attempt budget (no 24s stall).
+        let mut r13 = BtReconnect::default();
+        r13.ready(0);
+        let mut t13 = 0;
+        for delay in &BACKOFF_MS[..5] {
+            t13 += *delay;
+            assert_eq!(r13.tick(t13, false, &p).unwrap().data, k1);
+        }
+        // t13 == 29_000, request_until == 42_000, next_due == 59_000
+        let active_wake_t = t13 + 6_000; // 35_000 < 42_000
+        assert_eq!(r13.trigger(active_wake_t, Some(k1), &p), None);
+        let mut wake2_t = active_wake_t;
+        for delay in BACKOFF_MS {
+            wake2_t += delay;
+            assert_eq!(r13.tick(wake2_t, false, &p).unwrap().data, k1);
         }
 
         let _ = std::fs::remove_file(&p);

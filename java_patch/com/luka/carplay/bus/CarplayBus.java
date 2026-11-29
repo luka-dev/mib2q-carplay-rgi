@@ -164,6 +164,15 @@ public final class CarplayBus {
         synchronized (lock) { return connectionGeneration; }
     }
 
+    /** Generation of the connection whose frame is currently being dispatched on
+     *  the listener callback (or current connectionGeneration outside dispatch). */
+    public int getDispatchGeneration() {
+        int g = dispatchGeneration;
+        return g > 0 ? g : getConnectionGeneration();
+    }
+
+    private volatile int dispatchGeneration;
+
     /* ---- listeners ---- */
     public void on(final int type, final Listener l) {
         if (type < 0 || type >= MAX_TYPES) return;
@@ -177,13 +186,17 @@ public final class CarplayBus {
         Thread t = new Thread(new Runnable() {
             public void run() {
                 synchronized (dispatchLock) {
+                    int heldGen;
                     synchronized (lock) {
                         if (unheard[type] != held || listeners[type] != l) return;
                         unheard[type] = null;
+                        heldGen = ((Integer) held[2]).intValue();
                     }
                     byte[] payload = (byte[]) held[1];
+                    dispatchGeneration = heldGen;
                     try { l.onFrame(type, ((Integer) held[0]).intValue(), payload, payload.length); }
                     catch (Throwable e) { Log.w(TAG, "listener 0x" + Integer.toHexString(type) + " threw: " + e); }
+                    finally { dispatchGeneration = 0; }
                 }
             }
         }, "carplay-bus-late-" + Integer.toHexString(type));
@@ -520,17 +533,21 @@ public final class CarplayBus {
     private boolean dispatch(int lifecycle, Socket owned, int type, int flags, byte[] payload, int len) {
         synchronized (dispatchLock) {
             Listener l;
+            int gen;
             synchronized (lock) {
                 if (!isCurrentRun(lifecycle) || sock != owned) return false;
                 if (type < 0 || type >= MAX_TYPES) return true;
+                gen = connectionGeneration;
                 l = listeners[type];
                 if (l != null) unheard[type] = null;                   /* newer than a held one */
                 else if ((flags & FLAG_STICKY) != 0)
-                    unheard[type] = new Object[] { new Integer(flags), payload };
+                    unheard[type] = new Object[] { new Integer(flags), payload, new Integer(gen) };
             }
             if (l != null) {
+                dispatchGeneration = gen;
                 try { l.onFrame(type, flags, payload, len); }
                 catch (Throwable t) { Log.w(TAG, "listener 0x" + Integer.toHexString(type) + " threw: " + t); }
+                finally { dispatchGeneration = 0; }
             }
             return true;
         }

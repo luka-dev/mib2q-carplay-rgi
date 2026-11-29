@@ -329,20 +329,208 @@ fn rfcomm_owns_semantic(
     true
 }
 
-fn flush_cached_identification(
+struct CachedRfcommIdEntry {
     generation: u32,
-    current_peer: Option<&receiver_control::PeerIdentity>,
-    cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
-    receiver: &receiver_control::ReceiverWorker,
-) -> io::Result<()> {
-    if let Some((gen_id, identify, installed)) = cached_rfcomm_id.as_mut() {
-        if *gen_id == generation && !*installed {
-            receiver.set_peer(current_peer.cloned())?;
-            receiver.identification(*gen_id, identify.clone())?;
-            *installed = true;
+    payload: Vec<u8>,
+    installed: bool,
+}
+
+#[derive(Default)]
+struct CachedRfcommId {
+    entry: Option<CachedRfcommIdEntry>,
+}
+
+impl CachedRfcommId {
+    fn set(&mut self, generation: u32, payload: Vec<u8>, installed: bool) {
+        self.entry = Some(CachedRfcommIdEntry {
+            generation,
+            payload,
+            installed,
+        });
+    }
+
+    fn clear(&mut self) {
+        self.entry = None;
+    }
+
+    fn mark_uninstalled(&mut self) {
+        if let Some(entry) = self.entry.as_mut() {
+            entry.installed = false;
         }
     }
-    Ok(())
+
+    fn flush(
+        &mut self,
+        generation: u32,
+        current_peer: Option<&receiver_control::PeerIdentity>,
+        receiver: &receiver_control::ReceiverWorker,
+    ) -> io::Result<()> {
+        if let Some(entry) = self.entry.as_mut() {
+            if entry.generation == generation && !entry.installed {
+                receiver.set_peer(current_peer.cloned())?;
+                receiver.identification(entry.generation, entry.payload.clone())?;
+                entry.installed = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct PendingConnect {
+    generation: u32,
+    #[cfg_attr(not(any(test, target_os = "nto")), allow(dead_code))]
+    peer_key: String,
+    dispatched: bool,
+}
+
+#[derive(Default)]
+struct PendingConnectSlots {
+    synthetic: Option<PendingConnect>,
+    rfcomm: Option<PendingConnect>,
+}
+
+impl PendingConnectSlots {
+    fn set_synthetic(&mut self, generation: u32, peer_key: String, dispatched: bool) {
+        self.synthetic = Some(PendingConnect {
+            generation,
+            peer_key,
+            dispatched,
+        });
+    }
+
+    fn set_rfcomm(&mut self, generation: u32, peer_key: String, dispatched: bool) {
+        self.rfcomm = Some(PendingConnect {
+            generation,
+            peer_key,
+            dispatched,
+        });
+    }
+
+    fn clear_synthetic(&mut self) {
+        self.synthetic = None;
+    }
+
+    fn clear_synthetic_if(&mut self, generation: u32) {
+        if self
+            .synthetic
+            .as_ref()
+            .is_some_and(|p| p.generation == generation)
+        {
+            self.synthetic = None;
+        }
+    }
+
+    fn clear_rfcomm(&mut self) {
+        self.rfcomm = None;
+    }
+
+    fn clear_rfcomm_if(&mut self, generation: u32) {
+        if self
+            .rfcomm
+            .as_ref()
+            .is_some_and(|p| p.generation == generation)
+        {
+            self.rfcomm = None;
+        }
+    }
+
+    fn clear_all(&mut self) {
+        self.synthetic = None;
+        self.rfcomm = None;
+    }
+
+    fn pause_dispatched(&mut self) {
+        if let Some(p) = self.synthetic.as_mut() {
+            p.dispatched = false;
+        }
+        if let Some(p) = self.rfcomm.as_mut() {
+            p.dispatched = false;
+        }
+    }
+
+    fn any_pending(&self) -> bool {
+        self.synthetic.is_some() || self.rfcomm.is_some()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BssEdge {
+    Ready,
+    StillWaiting,
+    Stopped,
+    BecameReady,
+}
+
+struct BssGate {
+    was_ready: bool,
+    logged_wait: bool,
+    pending_manual_seq: Option<u32>,
+    rearms: u8,
+}
+
+impl BssGate {
+    const MAX_REARMS: u8 = 4;
+
+    fn new(bss_ready: Option<&std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            was_ready: !Self::is_waiting(bss_ready),
+            logged_wait: false,
+            pending_manual_seq: None,
+            rearms: 0,
+        }
+    }
+
+    fn is_waiting(bss_ready: Option<&std::sync::atomic::AtomicBool>) -> bool {
+        bss_ready.is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    fn poll(&mut self, bss_ready: Option<&std::sync::atomic::AtomicBool>) -> BssEdge {
+        let Some(flag) = bss_ready else {
+            return BssEdge::Ready;
+        };
+        let ready = flag.load(std::sync::atomic::Ordering::Acquire);
+        if !ready {
+            if self.was_ready {
+                self.was_ready = false;
+                self.logged_wait = true;
+                BssEdge::Stopped
+            } else {
+                if !self.logged_wait {
+                    self.logged_wait = true;
+                    eprintln!(
+                        "[wireless-bt] deferring cold-boot reconnect until uap0 BSS is started"
+                    );
+                }
+                BssEdge::StillWaiting
+            }
+        } else if !self.was_ready {
+            self.was_ready = true;
+            self.logged_wait = false;
+            BssEdge::BecameReady
+        } else {
+            BssEdge::Ready
+        }
+    }
+
+    fn defer_manual(&mut self, seq: u32) {
+        self.pending_manual_seq = Some(seq);
+    }
+
+    fn take_deferred_manual(&mut self) -> Option<u32> {
+        self.pending_manual_seq.take()
+    }
+
+    fn can_rearm(&self) -> bool {
+        self.rearms < Self::MAX_REARMS
+    }
+
+    fn note_rearm(&mut self) {
+        self.rearms = self.rearms.saturating_add(1);
+    }
+
+    fn reset_rearms(&mut self) {
+        self.rearms = 0;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -354,7 +542,7 @@ fn publish_peer_name<A: control::AuthProvider>(
     recovery: &recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
     tunnel_active: bool,
-    cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
+    cached_rfcomm_id: &mut CachedRfcommId,
     policy_path: &std::path::Path,
 ) -> io::Result<()> {
     let active_media_peer = receiver.active_media_peer();
@@ -368,7 +556,7 @@ fn publish_peer_name<A: control::AuthProvider>(
     );
     if semantic_allowed {
         if let Some(gen_id) = generation {
-            flush_cached_identification(gen_id, peer.as_ref(), cached_rfcomm_id, receiver)?;
+            cached_rfcomm_id.flush(gen_id, peer.as_ref(), receiver)?;
         }
     }
     if let Some(control) = machine.as_mut() {
@@ -376,9 +564,9 @@ fn publish_peer_name<A: control::AuthProvider>(
             if semantic_allowed {
                 receiver.set_peer(peer.clone())?;
                 receiver.identification(generation, identify.clone())?;
-                *cached_rfcomm_id = Some((generation, identify, true));
+                cached_rfcomm_id.set(generation, identify, true);
             } else {
-                *cached_rfcomm_id = Some((generation, identify, false));
+                cached_rfcomm_id.set(generation, identify, false);
             }
         }
         while let Some(frame) = control.take_semantic() {
@@ -431,7 +619,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
     now_ms: u64,
     recovery: &mut recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
-    cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
+    cached_rfcomm_id: &mut CachedRfcommId,
 ) -> io::Result<StartAction> {
     while let Some((generation,frame))=receiver.try_outgoing() {
         if tunnel.send_control(generation, frame.clone(), now_ms) {
@@ -525,9 +713,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
         };
         if !recovery.is_starting(generation) {
             receiver.reset()?;
-            if let Some((_, _, installed)) = cached_rfcomm_id.as_mut() {
-                *installed = false;
-            }
+            cached_rfcomm_id.mark_uninstalled();
             continue;
         }
         let reply = match control::bind_receiver_identity(&reply, &id) {
@@ -536,9 +722,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
                 recovery.started(generation, false, now_ms);
                 eprintln!("[receiver-control] identity generation {generation}: {error}");
                 receiver.reset()?;
-                if let Some((_, _, installed)) = cached_rfcomm_id.as_mut() {
-                    *installed = false;
-                }
+                cached_rfcomm_id.mark_uninstalled();
                 continue;
             }
         };
@@ -631,9 +815,8 @@ fn step_control<
     recovery: &mut recovery::Recovery,
     lost_link: &mut recovery::LostLinkRecovery,
     bt_runtime: &mut recovery::BtRuntimeState,
-    cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
-    pending_synthetic_connect: &mut Option<(u32, String, bool)>,
-    pending_rfcomm_connect: &mut Option<(u32, String, bool)>,
+    cached_rfcomm_id: &mut CachedRfcommId,
+    pending_connects: &mut PendingConnectSlots,
     waiting_for_bss: bool,
     waiting_for_hmi: bool,
     policy_path: &std::path::Path,
@@ -684,14 +867,14 @@ fn step_control<
         recovery.probe_cancelled();
         lost_link.cancel_probe();
         lost_link.clear_active();
-        *pending_synthetic_connect = None;
+        pending_connects.clear_synthetic();
         #[cfg(any(test, target_os = "nto"))]
         connector.reset();
         // Set peer BEFORE installing cached RFCOMM identification so the worker
         // never retries B's identification against an outgoing peer binding.
         receiver.set_peer(current_peer.clone())?;
         if let Some(gen_id) = link.generation() {
-            flush_cached_identification(gen_id, current_peer.as_ref(), cached_rfcomm_id, receiver)?;
+            cached_rfcomm_id.flush(gen_id, current_peer.as_ref(), receiver)?;
         }
     }
     schedule_receiver_starts(link, current_peer.as_ref(), receiver, pending_starts, accepted_replies)?;
@@ -709,7 +892,7 @@ fn step_control<
     if action.rfcomm_started {
         if let Some(peer) = current_peer.as_ref() {
             lost_link.remember(peer.clone());
-            *pending_synthetic_connect = None;
+            pending_connects.clear_synthetic();
             if let Some(generation) = link.generation() {
                 let mut dispatched = false;
                 #[cfg(any(test, target_os = "nto"))]
@@ -723,7 +906,7 @@ fn step_control<
                 if !waiting_for_bss {
                     dispatched = true;
                 }
-                *pending_rfcomm_connect = Some((generation, peer.key.clone(), dispatched));
+                pending_connects.set_rfcomm(generation, peer.key.clone(), dispatched);
             }
         }
     }
@@ -739,7 +922,7 @@ fn step_control<
         if !waiting_for_bss {
             dispatched = true;
         }
-        *pending_synthetic_connect = Some((generation, peer_key, dispatched));
+        pending_connects.set_synthetic(generation, peer_key, dispatched);
     }
     Ok(())
 }
@@ -1030,26 +1213,24 @@ fn run_recovery_action(
     receiver: &receiver_control::ReceiverWorker,
     pending_starts: &mut VecDeque<(u32, Vec<u8>)>,
     lost_link: &mut recovery::LostLinkRecovery,
-    cached_rfcomm_id: &mut Option<(u32, Vec<u8>, bool)>,
-    pending_synthetic_connect: &mut Option<(u32, String, bool)>,
+    cached_rfcomm_id: &mut CachedRfcommId,
+    pending_connects: &mut PendingConnectSlots,
 ) -> io::Result<()> {
     match action {
         RecoveryAction::Nothing => {}
         RecoveryAction::RfcommStart(generation, reply) => {
             lost_link.clear_active();
             lost_link.cancel_probe();
-            *pending_synthetic_connect = None;
+            pending_connects.clear_synthetic();
             receiver.set_peer(current_peer.cloned())?;
-            flush_cached_identification(generation, current_peer, cached_rfcomm_id, receiver)?;
+            cached_rfcomm_id.flush(generation, current_peer, receiver)?;
             receiver.start(generation)?;
             pending_starts.push_back((generation, reply));
         }
         RecoveryAction::SyntheticStart(generation, key, name) => {
             if current_peer.is_none_or(|p| p.key != key) {
                 receiver.clear_rfcomm_identification()?;
-                if let Some((_, _, installed)) = cached_rfcomm_id.as_mut() {
-                    *installed = false;
-                }
+                cached_rfcomm_id.mark_uninstalled();
             }
             receiver.set_peer(Some(receiver_control::PeerIdentity { key, name }))?;
             receiver.start(generation)?;
@@ -1196,14 +1377,9 @@ fn serve_stream_inner<
         std::path::PathBuf::from("/tmp/startupFinishedFlag"),
         time_ms(),
     );
-    let mut logged_bss_wait = false;
-    let mut was_bss_ready =
-        bss_ready.is_none_or(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
-    let mut pending_manual_after_bss: Option<u32> = None;
-    let mut bss_rearms: u8 = 0;
-    let mut cached_rfcomm_id: Option<(u32, Vec<u8>, bool)> = None;
-    let mut pending_synthetic_connect: Option<(u32, String, bool)> = None;
-    let mut pending_rfcomm_connect: Option<(u32, String, bool)> = None;
+    let mut bss_gate = BssGate::new(bss_ready);
+    let mut cached_rfcomm_id = CachedRfcommId::default();
+    let mut pending_connects = PendingConnectSlots::default();
     let cold_peers = recovery::read_eligible_peers(&policy_path);
     if !cold_peers.is_empty() {
         lost_link.arm_cold_start_peers(cold_peers, time_ms());
@@ -1273,8 +1449,8 @@ fn serve_stream_inner<
                         let preserve_synthetic_probe =
                             (lost_link.is_busy() || lost_link.has_manual_priority())
                                 && !old_rfcomm_owned;
-                        cached_rfcomm_id = None;
-                        pending_rfcomm_connect = None;
+                        cached_rfcomm_id.clear();
+                        pending_connects.clear_rfcomm();
                         recovery.reset(link.generation());
                         if link.generation().is_some() {
                             if !preserve_synthetic_receiver && !preserve_synthetic_probe {
@@ -1315,8 +1491,7 @@ fn serve_stream_inner<
                             .map(|_| control::ControlMachine::new(config.clone(), auth_factory()));
                         csm_reader = control::CsmReader::default();
                     }
-                    let waiting_for_bss_now = bss_ready
-                        .is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire));
+                    let waiting_for_bss_now = BssGate::is_waiting(bss_ready);
                     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
                     let waiting_for_hmi_now = hmi_gate.is_waiting(time_ms());
                     #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
@@ -1334,8 +1509,7 @@ fn serve_stream_inner<
                         &mut lost_link,
                         &mut bt_runtime,
                         &mut cached_rfcomm_id,
-                        &mut pending_synthetic_connect,
-                        &mut pending_rfcomm_connect,
+                        &mut pending_connects,
                         waiting_for_bss_now,
                         waiting_for_hmi_now,
                         &policy_path,
@@ -1362,9 +1536,7 @@ fn serve_stream_inner<
         let prev_tunnel_gen = tunnel.generation();
         tunnel.poll(tunnel_listener, now_ms, config, &mut auth_factory, receiver);
         if tunnel.generation().is_some() || tunnel.generation() != prev_tunnel_gen {
-            if let Some((_, _, installed)) = cached_rfcomm_id.as_mut() {
-                *installed = false;
-            }
+            cached_rfcomm_id.mark_uninstalled();
         }
         while let Some((key, name)) = receiver.try_renamed_peer() {
             recovery::save_peer_name(&policy_path, &key, &name);
@@ -1376,8 +1548,7 @@ fn serve_stream_inner<
             }
         }
         link.advance(now_ms);
-        let waiting_for_bss_now =
-            bss_ready.is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire));
+        let waiting_for_bss_now = BssGate::is_waiting(bss_ready);
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
         let waiting_for_hmi = hmi_gate.is_waiting(now_ms);
         #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
@@ -1395,8 +1566,7 @@ fn serve_stream_inner<
             &mut lost_link,
             &mut bt_runtime,
             &mut cached_rfcomm_id,
-            &mut pending_synthetic_connect,
-            &mut pending_rfcomm_connect,
+            &mut pending_connects,
             waiting_for_bss_now,
             waiting_for_hmi,
             &policy_path,
@@ -1408,152 +1578,129 @@ fn serve_stream_inner<
         let wired_active = receiver.is_wired_active();
         let media_active = receiver.is_media_active();
         let available = machine.as_ref().is_some_and(|m| m.wireless_available());
-        let waiting_for_bss = match bss_ready {
-            Some(flag) => {
-                let ready = flag.load(std::sync::atomic::Ordering::Acquire);
-                if !ready {
-                    if was_bss_ready {
-                        was_bss_ready = false;
-                        logged_bss_wait = true;
-                        eprintln!("[wireless-bt] uap0 BSS stopped; pausing wireless reconnect");
-                        lost_link.cancel_probe();
-                        recovery.probe_cancelled();
-                        if let Some((_, _, dispatched)) = pending_synthetic_connect.as_mut() {
-                            *dispatched = false;
-                        }
-                        if let Some((_, _, dispatched)) = pending_rfcomm_connect.as_mut() {
-                            *dispatched = false;
-                        }
-                        #[cfg(any(test, target_os = "nto"))]
-                        connector.reset();
-                        if let Some(cancel) = bt_reconnect.tick(now_ms, true, &policy_path) {
-                            stream.write_all(&cancel.encode()?)?;
-                        }
-                    } else if !logged_bss_wait {
-                        logged_bss_wait = true;
-                        eprintln!("[wireless-bt] deferring cold-boot reconnect until uap0 BSS is started");
-                    }
-                } else if !was_bss_ready {
-                    was_bss_ready = true;
-                    logged_bss_wait = false;
-                    eprintln!("[wireless-bt] uap0 BSS ready; proceeding with wireless reconnect");
-                    bt_reconnect.arm(now_ms);
-                    let mut handled_bss_edge = false;
-                    if let Some(pending_seq) = pending_manual_after_bss.take() {
-                        if receiver.is_wired_active()
-                            || lost_link.owns_receiver()
-                            || receiver.is_media_active()
-                            || tunnel.generation().is_some()
-                        {
-                            eprintln!(
-                                "[wireless-recovery] deferred manual connect #{pending_seq}: superseded by active session; ignoring"
-                            );
-                        } else {
-                            let manual_peer_file = recovery::manual_peer_path();
-                            let preferred_key =
-                                recovery::read_manual_connect_peer(&manual_peer_file, pending_seq);
-                            let (action, armed_probe) = apply_manual_connect_detail(
-                                pending_seq,
-                                link.generation(),
-                                current_peer.as_ref().map(|p| p.key.as_str()),
-                                available,
-                                &mut recovery,
-                                &mut lost_link,
-                                &policy_path,
-                                preferred_key.as_deref(),
-                                now_ms,
-                            );
-                            if action != RecoveryAction::Nothing {
-                                handled_bss_edge = true;
-                                recovery.probe_cancelled();
-                                lost_link.cancel_probe();
-                                #[cfg(any(test, target_os = "nto"))]
-                                connector.reset();
-                            } else if armed_probe {
-                                handled_bss_edge = true;
-                                recovery.probe_cancelled();
-                                #[cfg(any(test, target_os = "nto"))]
-                                connector.reset();
-                            }
-                            run_recovery_action(
-                                action,
-                                current_peer.as_ref(),
-                                receiver,
-                                &mut pending_starts,
-                                &mut lost_link,
-                                &mut cached_rfcomm_id,
-                                &mut pending_synthetic_connect,
-                            )?;
-                        }
-                    }
-                    if pending_synthetic_connect.is_some() || pending_rfcomm_connect.is_some() {
-                        handled_bss_edge = true;
-                    }
-                    if !handled_bss_edge
-                        && bss_rearms < 4
-                        && link.generation().is_none()
-                        && !wired_active
-                        && !media_active
-                        && !lost_link.owns_receiver()
-                        && !lost_link.is_busy()
+        let waiting_for_bss = match bss_gate.poll(bss_ready) {
+            BssEdge::Ready => false,
+            BssEdge::StillWaiting => true,
+            BssEdge::Stopped => {
+                eprintln!("[wireless-bt] uap0 BSS stopped; pausing wireless reconnect");
+                lost_link.cancel_probe();
+                recovery.probe_cancelled();
+                pending_connects.pause_dispatched();
+                #[cfg(any(test, target_os = "nto"))]
+                connector.reset();
+                if let Some(cancel) = bt_reconnect.tick(now_ms, true, &policy_path) {
+                    stream.write_all(&cancel.encode()?)?;
+                }
+                true
+            }
+            BssEdge::BecameReady => {
+                eprintln!("[wireless-bt] uap0 BSS ready; proceeding with wireless reconnect");
+                bt_reconnect.arm(now_ms);
+                let mut handled_bss_edge = false;
+                if let Some(pending_seq) = bss_gate.take_deferred_manual() {
+                    if receiver.is_wired_active()
+                        || lost_link.owns_receiver()
+                        || receiver.is_media_active()
+                        || tunnel.generation().is_some()
                     {
-                        let peers = recovery::read_eligible_peers(&policy_path);
-                        if !peers.is_empty() {
-                            bss_rearms = bss_rearms.saturating_add(1);
-                            lost_link.arm_cold_start_peers(peers, now_ms);
+                        eprintln!(
+                            "[wireless-recovery] deferred manual connect #{pending_seq}: superseded by active session; ignoring"
+                        );
+                    } else {
+                        let manual_peer_file = recovery::manual_peer_path();
+                        let preferred_key =
+                            recovery::read_manual_connect_peer(&manual_peer_file, pending_seq);
+                        let (action, armed_probe) = apply_manual_connect_detail(
+                            pending_seq,
+                            link.generation(),
+                            current_peer.as_ref().map(|p| p.key.as_str()),
+                            available,
+                            &mut recovery,
+                            &mut lost_link,
+                            &policy_path,
+                            preferred_key.as_deref(),
+                            now_ms,
+                        );
+                        if action != RecoveryAction::Nothing {
+                            handled_bss_edge = true;
+                            recovery.probe_cancelled();
+                            lost_link.cancel_probe();
+                            #[cfg(any(test, target_os = "nto"))]
+                            connector.reset();
+                        } else if armed_probe {
+                            handled_bss_edge = true;
+                            recovery.probe_cancelled();
+                            #[cfg(any(test, target_os = "nto"))]
+                            connector.reset();
                         }
+                        run_recovery_action(
+                            action,
+                            current_peer.as_ref(),
+                            receiver,
+                            &mut pending_starts,
+                            &mut lost_link,
+                            &mut cached_rfcomm_id,
+                            &mut pending_connects,
+                        )?;
                     }
                 }
-                !ready
+                if pending_connects.any_pending() {
+                    handled_bss_edge = true;
+                }
+                if !handled_bss_edge
+                    && bss_gate.can_rearm()
+                    && link.generation().is_none()
+                    && !wired_active
+                    && !media_active
+                    && !lost_link.owns_receiver()
+                    && !lost_link.is_busy()
+                {
+                    let peers = recovery::read_eligible_peers(&policy_path);
+                    if !peers.is_empty() {
+                        bss_gate.note_rearm();
+                        lost_link.arm_cold_start_peers(peers, now_ms);
+                    }
+                }
+                false
             }
-            None => false,
         };
         // Dispatch any suspended or deferred Connect whenever BSS is ready (not
         // solely on a one-shot rising edge) so a transient BSS flap cannot strand it.
         if !waiting_for_bss && !wired_active {
-            if let Some((syn_gen, peer_key, dispatched)) = pending_synthetic_connect.clone() {
-                if lost_link.active_generation() != Some(syn_gen) {
-                    pending_synthetic_connect = None;
-                } else if !dispatched {
+            if let Some(syn) = pending_connects.synthetic.as_mut() {
+                if lost_link.active_generation() != Some(syn.generation) {
+                    pending_connects.clear_synthetic();
+                } else if !syn.dispatched {
                     #[cfg(any(test, target_os = "nto"))]
                     if !connector.is_active() {
                         recovery.probe_cancelled();
-                        connector.start(config.clone(), peer_key, syn_gen);
-                        if let Some((_, _, d)) = pending_synthetic_connect.as_mut() {
-                            *d = true;
-                        }
+                        connector.start(config.clone(), syn.peer_key.clone(), syn.generation);
+                        syn.dispatched = true;
                     }
                     #[cfg(not(any(test, target_os = "nto")))]
                     {
-                        let _ = peer_key;
-                        if let Some((_, _, d)) = pending_synthetic_connect.as_mut() {
-                            *d = true;
-                        }
+                        syn.dispatched = true;
                     }
                 }
             }
-            if let Some((rgen, peer_key, dispatched)) = pending_rfcomm_connect.clone() {
-                if link.generation() != Some(rgen)
+            if let Some(rfc) = pending_connects.rfcomm.as_mut() {
+                if link.generation() != Some(rfc.generation)
                     || !available
-                    || !recovery.is_awaiting_media(rgen)
+                    || !recovery.is_awaiting_media(rfc.generation)
                 {
-                    pending_rfcomm_connect = None;
-                } else if !dispatched && pending_starts.is_empty() && !lost_link.owns_receiver() {
+                    pending_connects.clear_rfcomm();
+                } else if !rfc.dispatched && pending_starts.is_empty() && !lost_link.owns_receiver()
+                {
                     #[cfg(any(test, target_os = "nto"))]
                     if !connector.is_active() {
                         recovery.probe_cancelled();
                         lost_link.cancel_probe();
-                        connector.start(config.clone(), peer_key, rgen);
-                        if let Some((_, _, d)) = pending_rfcomm_connect.as_mut() {
-                            *d = true;
-                        }
+                        connector.start(config.clone(), rfc.peer_key.clone(), rfc.generation);
+                        rfc.dispatched = true;
                     }
                     #[cfg(not(any(test, target_os = "nto")))]
                     {
-                        let _ = peer_key;
-                        if let Some((_, _, d)) = pending_rfcomm_connect.as_mut() {
-                            *d = true;
-                        }
+                        rfc.dispatched = true;
                     }
                 }
             }
@@ -1567,7 +1714,7 @@ fn serve_stream_inner<
             if phase == receiver_control::ReceiverPhase::Streaming
                 && (valid_synthetic || valid_rfcomm)
             {
-                bss_rearms = 0;
+                bss_gate.reset_rearms();
                 if valid_synthetic {
                     lost_link.mark_streaming(generation);
                 }
@@ -1616,11 +1763,8 @@ fn serve_stream_inner<
                         | receiver_control::ReceiverPhase::Ended
                         | receiver_control::ReceiverPhase::Restarted
                         | receiver_control::ReceiverPhase::Blocked
-                ) && pending_synthetic_connect
-                    .as_ref()
-                    .is_some_and(|(g, _, _)| *g == generation)
-                {
-                    pending_synthetic_connect = None;
+                ) {
+                    pending_connects.clear_synthetic_if(generation);
                 }
                 if matches!(
                     phase,
@@ -1659,11 +1803,8 @@ fn serve_stream_inner<
                         | receiver_control::ReceiverPhase::Ended
                         | receiver_control::ReceiverPhase::Restarted
                         | receiver_control::ReceiverPhase::Blocked
-                ) && pending_rfcomm_connect
-                    .as_ref()
-                    .is_some_and(|(g, _, _)| *g == generation)
-                {
-                    pending_rfcomm_connect = None;
+                ) {
+                    pending_connects.clear_rfcomm_if(generation);
                 }
                 if recovery.connect_attempts_exhausted() {
                     if let Some(peer) = current_peer.as_ref() {
@@ -1725,11 +1866,9 @@ fn serve_stream_inner<
                     "[wireless-recovery] synthetic START generation {stale_gen:#x} timed out; resetting idle receiver"
                 );
                 lost_link.clear_active();
-                pending_synthetic_connect = None;
+                pending_connects.clear_synthetic();
                 receiver.reset()?;
-                if let Some((_, _, installed)) = cached_rfcomm_id.as_mut() {
-                    *installed = false;
-                }
+                cached_rfcomm_id.mark_uninstalled();
                 #[cfg(any(test, target_os = "nto"))]
                 connector.reset_if_generation(stale_gen);
             }
@@ -1760,12 +1899,7 @@ fn serve_stream_inner<
                     #[cfg(any(test, target_os = "nto"))]
                     connector.reset();
                     receiver.set_peer(current_peer.clone())?;
-                    flush_cached_identification(
-                        gen_id,
-                        current_peer.as_ref(),
-                        &mut cached_rfcomm_id,
-                        receiver,
-                    )?;
+                    cached_rfcomm_id.flush(gen_id, current_peer.as_ref(), receiver)?;
                     schedule_receiver_starts(
                         &link,
                         current_peer.as_ref(),
@@ -1792,12 +1926,7 @@ fn serve_stream_inner<
                     #[cfg(any(test, target_os = "nto"))]
                     connector.reset();
                     receiver.set_peer(current_peer.clone())?;
-                    flush_cached_identification(
-                        gen_id,
-                        current_peer.as_ref(),
-                        &mut cached_rfcomm_id,
-                        receiver,
-                    )?;
+                    cached_rfcomm_id.flush(gen_id, current_peer.as_ref(), receiver)?;
                     receiver.start(gen_id)?;
                     pending_starts.push_back((gen_id, reply));
                 }
@@ -1823,10 +1952,8 @@ fn serve_stream_inner<
                             "[wireless-recovery] generation {gen_id} AwaitingMedia timeout #2; bouncing idle receiver for final attempt"
                         );
                         receiver.reset()?;
-                        if let Some((_, _, installed)) = cached_rfcomm_id.as_mut() {
-                            *installed = false;
-                        }
-                        pending_rfcomm_connect = None;
+                        cached_rfcomm_id.mark_uninstalled();
+                        pending_connects.clear_rfcomm();
                         pending_starts.clear();
                         #[cfg(any(test, target_os = "nto"))]
                         {
@@ -1835,17 +1962,12 @@ fn serve_stream_inner<
                             connector.reset();
                         }
                         receiver.set_peer(current_peer.clone())?;
-                        flush_cached_identification(
-                            gen_id,
-                            current_peer.as_ref(),
-                            &mut cached_rfcomm_id,
-                            receiver,
-                        )?;
+                        cached_rfcomm_id.flush(gen_id, current_peer.as_ref(), receiver)?;
                         receiver.start(gen_id)?;
                         pending_starts.push_back((gen_id, template));
                     }
                     recovery::ConnectRetryAction::Exhausted => {
-                        pending_rfcomm_connect = None;
+                        pending_connects.clear_rfcomm();
                         #[cfg(any(test, target_os = "nto"))]
                         {
                             recovery.probe_cancelled();
@@ -1865,8 +1987,7 @@ fn serve_stream_inner<
         } else if wired_active {
             lost_link.cancel_probe();
             lost_link.clear_active();
-            pending_synthetic_connect = None;
-            pending_rfcomm_connect = None;
+            pending_connects.clear_all();
             uap_watcher.refresh_baseline(now_ms);
             #[cfg(any(test, target_os = "nto"))]
             connector.reset();
@@ -1902,9 +2023,7 @@ fn serve_stream_inner<
             if link.generation().is_none() {
                 bt_reconnect.arm(now_ms);
             }
-            let bss_down =
-                bss_ready.is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire));
-            if bss_down {
+            if BssGate::is_waiting(bss_ready) {
                 if let Some(gen_id) = link.generation() {
                     if recovery.mark_deferred(gen_id, available) {
                         eprintln!(
@@ -1950,7 +2069,7 @@ fn serve_stream_inner<
                 &mut pending_starts,
                 &mut lost_link,
                 &mut cached_rfcomm_id,
-                &mut pending_synthetic_connect,
+                &mut pending_connects,
             )?;
         }
         while let Some(seq) = receiver.try_manual_connect() {
@@ -1966,10 +2085,8 @@ fn serve_stream_inner<
                 );
                 continue;
             }
-            let bss_down =
-                bss_ready.is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire));
-            if bss_down {
-                pending_manual_after_bss = Some(seq);
+            if BssGate::is_waiting(bss_ready) {
+                bss_gate.defer_manual(seq);
                 eprintln!(
                     "[wireless-recovery] manual connect #{seq}: uap0 BSS stopped; deferring until BSS restarts"
                 );
@@ -2005,7 +2122,7 @@ fn serve_stream_inner<
                 &mut pending_starts,
                 &mut lost_link,
                 &mut cached_rfcomm_id,
-                &mut pending_synthetic_connect,
+                &mut pending_connects,
             )?;
         }
         #[cfg(any(test, target_os = "nto"))]
@@ -2016,8 +2133,7 @@ fn serve_stream_inner<
                 recovery.probe_cancelled();
                 lost_link.cancel_probe();
                 lost_link.clear_active();
-                pending_synthetic_connect = None;
-                pending_rfcomm_connect = None;
+                pending_connects.clear_all();
             } else {
                 if let Some(rfcomm_gen) = link.generation() {
                     if !available {
@@ -2043,7 +2159,7 @@ fn serve_stream_inner<
                         &mut pending_starts,
                         &mut lost_link,
                         &mut cached_rfcomm_id,
-                        &mut pending_synthetic_connect,
+                        &mut pending_connects,
                     )?;
                 }
                 if !waiting_for_bss {
@@ -2081,20 +2197,22 @@ fn serve_stream_inner<
                 }
             }
         }
-        let wake = bt_wake.poll(now_ms);
-        let new_probe = bt_probe.poll(now_ms);
         let occupied = link.generation().is_some()
             || receiver.is_wired_active()
             || receiver.is_media_active();
-        if let Some(wake) = wake.filter(|_| !occupied)
-            && let Some(cancel) = bt_reconnect.trigger(now_ms, wake.peer, &policy_path)
-        {
-            stream.write_all(&cancel.encode()?)?;
-        }
-        if let Some(peer) = new_probe.filter(|_| !occupied).and_then(|w| w.peer)
-            && let Some(cancel) = bt_reconnect.trigger_new_peer_probe(now_ms, peer, &policy_path)
-        {
-            stream.write_all(&cancel.encode()?)?;
+        if bt_reconnect.is_supported() {
+            let wake = bt_wake.poll(now_ms);
+            let new_probe = bt_probe.poll(now_ms);
+            if let Some(wake) = wake.filter(|_| !occupied)
+                && let Some(cancel) = bt_reconnect.trigger(now_ms, wake.peer, &policy_path)
+            {
+                stream.write_all(&cancel.encode()?)?;
+            }
+            if let Some(peer) = new_probe.filter(|_| !occupied).and_then(|w| w.peer)
+                && let Some(cancel) = bt_reconnect.trigger_new_peer_probe(now_ms, peer, &policy_path)
+            {
+                stream.write_all(&cancel.encode()?)?;
+            }
         }
         if !waiting_for_hmi
             && !waiting_for_bss
@@ -2152,7 +2270,7 @@ mod tests {
         let mut recovery = recovery::Recovery::default();
         let mut lost_link = recovery::LostLinkRecovery::default();
         let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
-        let mut cached_rfcomm_id = None;
+        let mut cached_rfcomm_id = CachedRfcommId::default();
         loop {
             match complete_receiver_starts(
                 &mut link,
@@ -3940,8 +4058,9 @@ mod tests {
             receiver_control::LoopbackReceiverControl::new(5000).unwrap(),
         );
         let mut pending_starts = VecDeque::new();
-        let mut cached_id = Some((7u32, vec![0x40, 0x00, 0x00, 0x04], true));
-        let mut pending_syn = None;
+        let mut cached_id = CachedRfcommId::default();
+        cached_id.set(7u32, vec![0x40, 0x00, 0x00, 0x04], true);
+        let mut pending_connects = PendingConnectSlots::default();
         run_recovery_action(
             RecoveryAction::SyntheticStart(gen1, peer_a.key.clone(), peer_a.name.clone()),
             Some(&peer_b),
@@ -3949,10 +4068,10 @@ mod tests {
             &mut pending_starts,
             &mut lost_link,
             &mut cached_id,
-            &mut pending_syn,
+            &mut pending_connects,
         )
         .unwrap();
-        assert_eq!(cached_id.as_ref().map(|(_, _, installed)| *installed), Some(false));
+        assert_eq!(cached_id.entry.as_ref().map(|e| e.installed), Some(false));
     }
 
     #[test]

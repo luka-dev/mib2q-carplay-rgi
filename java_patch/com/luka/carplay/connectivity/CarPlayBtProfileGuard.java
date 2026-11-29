@@ -70,8 +70,6 @@ public final class CarPlayBtProfileGuard {
     public static final String DEFAULT_BT_WAKE_PATH = "/tmp/carplay_bt_wake";
     public static final String DEFAULT_BT_PROBE_PATH = "/tmp/carplay_bt_probe";
 
-    public static final long HFP_BOOTSTRAP_GRACE_MS = 2500L;
-    public static final long HFP_GRACE_REARM_MS = 30000L;
     public static final long DISCONNECT_THROTTLE_MS = 3000L;
     public static final long BT_WAKE_THROTTLE_MS = 15000L;
     public static final long NEW_PROBE_COOLDOWN_MS = 60000L;
@@ -84,35 +82,91 @@ public final class CarPlayBtProfileGuard {
         DSIBluetooth.ATTR_INCOMINGSERVICEREQUEST
     };
 
-    private static final int[] IMMEDIATE_BITS = new int[]{
+    private static final int[] ALL_BLOCKED_BITS = new int[]{
         DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK,
         DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE,
         DSIBluetooth.SERVICETYPE_ADRDL,
         DSIBluetooth.SERVICETYPE_MAP,
         DSIBluetooth.SERVICETYPE_MAP2,
         DSIBluetooth.SERVICETYPE_TELEPHONY_SIMAP,
-        DSIBluetooth.SERVICETYPE_TELEPHONY_HEADSET
+        DSIBluetooth.SERVICETYPE_TELEPHONY_HEADSET,
+        DSIBluetooth.SERVICETYPE_TELEPHONY_HFP,
+        DSIBluetooth.SERVICETYPE_TELEPHONY_HFP_HF
     };
 
-    private static final int IMMEDIATE_BLOCK_MASK =
+    private static final int ALL_BLOCKED_MASK =
         DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK
         | DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE
         | DSIBluetooth.SERVICETYPE_ADRDL
         | DSIBluetooth.SERVICETYPE_MAP
         | DSIBluetooth.SERVICETYPE_MAP2
         | DSIBluetooth.SERVICETYPE_TELEPHONY_SIMAP
-        | DSIBluetooth.SERVICETYPE_TELEPHONY_HEADSET;
-
-    private static final int[] HFP_BITS = new int[]{
-        DSIBluetooth.SERVICETYPE_TELEPHONY_HFP,
-        DSIBluetooth.SERVICETYPE_TELEPHONY_HFP_HF
-    };
-
-    private static final int HFP_MASK =
-        DSIBluetooth.SERVICETYPE_TELEPHONY_HFP
+        | DSIBluetooth.SERVICETYPE_TELEPHONY_HEADSET
+        | DSIBluetooth.SERVICETYPE_TELEPHONY_HFP
         | DSIBluetooth.SERVICETYPE_TELEPHONY_HFP_HF;
 
+    private static final int MAX_BEACON_READY_RETRIES = 20;
+
+    private static final class BeaconState {
+        int btState = -1;
+        int accessibleMode = -1;
+        boolean discoverable = false;
+        boolean active = false;
+        int lastTarget = -1;
+        long lastCmdMs = 0L;
+        int readyWaitRetries = 0;
+
+        void reset() {
+            btState = -1;
+            accessibleMode = -1;
+            discoverable = false;
+            active = false;
+            lastTarget = -1;
+            lastCmdMs = 0L;
+            readyWaitRetries = 0;
+        }
+
+        void onBtOff() {
+            active = false;
+            lastTarget = -1;
+        }
+
+        boolean isThrottled(int target, long nowMs) {
+            return lastTarget == target
+                && lastCmdMs != 0L
+                && nowMs >= lastCmdMs
+                && (nowMs - lastCmdMs) < BEACON_CMD_THROTTLE_MS;
+        }
+
+        long remainingThrottleMs(long nowMs) {
+            long rem = BEACON_CMD_THROTTLE_MS - (nowMs - lastCmdMs);
+            return rem > 0L ? rem : 0L;
+        }
+
+        void recordCommand(int target, long nowMs) {
+            if (target == DSIBluetooth.AM_GENERAL_ACCESSIBLE) {
+                active = true;
+            }
+            lastTarget = target;
+            lastCmdMs = nowMs;
+        }
+    }
+
+    private static final class DisconnectedDeviceState {
+        String rawAddr;
+        int role;
+        int profileMask;
+
+        DisconnectedDeviceState(String rawAddr, int role, int profileMask) {
+            this.rawAddr = rawAddr;
+            this.role = role;
+            this.profileMask = profileMask;
+        }
+    }
+
     private static final Object LOCK = new Object();
+    private static final Object PROBE_IO_LOCK = new Object();
+    private static long btSignalSeq = 0L;
     private static ServiceTracker tracker;
     private static DSIBluetooth activeDsi;
     private static DSIBluetoothListener activeListener;
@@ -126,14 +180,7 @@ public final class CarPlayBtProfileGuard {
     private static String btWakePath = DEFAULT_BT_WAKE_PATH;
     private static String btProbePath = DEFAULT_BT_PROBE_PATH;
     private static long lastBtWakeMs = 0L;
-    private static int btState = -1;
-    private static int accessibleMode = -1;
-    private static boolean btDiscoverable = false;
-    private static boolean beaconActive = false;
-    private static int lastBeaconTarget = -1;
-    private static long lastBeaconCmdMs = 0L;
-    private static int beaconReadyWaitRetries = 0;
-    private static final int MAX_BEACON_READY_RETRIES = 20;
+    private static final BeaconState beacon = new BeaconState();
 
     private static long policyMtime = Long.MIN_VALUE;
     private static long settingsMtime = Long.MIN_VALUE;
@@ -168,12 +215,9 @@ public final class CarPlayBtProfileGuard {
     }
 
     private static final Map lastDisconnectMs = new HashMap();
-    private static final Map hfpFirstSeenMs = new HashMap();
     private static final Set activeUnknownBtMacs = new HashSet();
     private static final Map lastNewProbeMs = new HashMap();
-    private static final Map disconnectedProfiles = new HashMap();
-    private static final Map disconnectedRawAddr = new HashMap();
-    private static final Map disconnectedRole = new HashMap();
+    private static final Map disconnectedDevices = new HashMap();
     private static Timer graceTimer;
     private static TimerTask pendingRecheckTask;
     private static TimerTask pendingRestoreTask;
@@ -217,13 +261,7 @@ public final class CarPlayBtProfileGuard {
             btWakePath = (rfcomm != null) ? (rfcomm + ".wake") : DEFAULT_BT_WAKE_PATH;
             btProbePath = (rfcomm != null) ? (rfcomm + ".probe") : DEFAULT_BT_PROBE_PATH;
             lastBtWakeMs = 0L;
-            btState = -1;
-            accessibleMode = -1;
-            btDiscoverable = false;
-            beaconActive = false;
-            lastBeaconTarget = -1;
-            lastBeaconCmdMs = 0L;
-            beaconReadyWaitRetries = 0;
+            beacon.reset();
             policyMtime = Long.MIN_VALUE;
             settingsMtime = Long.MIN_VALUE;
             fallbackMtime = Long.MIN_VALUE;
@@ -232,7 +270,10 @@ public final class CarPlayBtProfileGuard {
             requireReadyFile = (ready != null);
             wirelessDaemonReady = !requireReadyFile;
             nextRecheckAtMs = 0L;
-            pendingRecheckTask = null;
+            if (pendingRecheckTask != null) {
+                try { pendingRecheckTask.cancel(); } catch (Throwable t) { /* ignore */ }
+                pendingRecheckTask = null;
+            }
             if (pendingRestoreTask != null) {
                 try { pendingRestoreTask.cancel(); } catch (Throwable t) { /* ignore */ }
                 pendingRestoreTask = null;
@@ -247,12 +288,9 @@ public final class CarPlayBtProfileGuard {
             lastUsedMac = null;
             rfcommActiveMac = null;
             lastDisconnectMs.clear();
-            hfpFirstSeenMs.clear();
             activeUnknownBtMacs.clear();
             lastNewProbeMs.clear();
-            disconnectedProfiles.clear();
-            disconnectedRawAddr.clear();
-            disconnectedRole.clear();
+            disconnectedDevices.clear();
             cachedDevices = null;
             carPlayActiveOverride = -1;
         }
@@ -321,18 +359,13 @@ public final class CarPlayBtProfileGuard {
     /** Called by CarPlaySettingsUi whenever Wireless CarPlay or BT Guard toggles change. */
     public static void onSettingsChanged() {
         DSIBluetooth dsi;
-        TrustedDevice[] devices;
         synchronized (LOCK) {
             settingsMtime = Long.MIN_VALUE;
             policyMtime = Long.MIN_VALUE;
             dsi = activeDsi;
-            devices = cachedDevices;
         }
-        long now = System.currentTimeMillis();
-        if (dsi != null && devices != null) {
-            handleTrustedDevices(dsi, devices, 1, now);
-        } else if (dsi != null) {
-            syncBeaconMode(dsi, now);
+        if (dsi != null) {
+            evaluateTrustedDevices(dsi, null, System.currentTimeMillis());
         }
     }
 
@@ -340,27 +373,31 @@ public final class CarPlayBtProfileGuard {
      *  the Blue SDK BT ACL anchor during RFCOMM bootstrap) is disconnected immediately. */
     public static void onCarPlayActivated() {
         DSIBluetooth dsi;
-        TrustedDevice[] devices;
         List restoreOps = null;
+        boolean stillActive;
         synchronized (LOCK) {
-            if (pendingRestoreTask != null) {
-                try { pendingRestoreTask.cancel(); } catch (Throwable t) { /* ignore */ }
-                pendingRestoreTask = null;
-            }
-            policyMtime = Long.MIN_VALUE;
-            rfcommMtime = Long.MIN_VALUE;
-            lastDisconnectMs.clear();
+            stillActive = isCarPlaySessionActive();
             dsi = activeDsi;
-            devices = cachedDevices;
-            if (dsi != null && !disconnectedProfiles.isEmpty()) {
-                restoreOps = new ArrayList();
-                collectRestoreOpsLocked(false, restoreOps);
+            if (stillActive) {
+                if (pendingRestoreTask != null) {
+                    try { pendingRestoreTask.cancel(); } catch (Throwable t) { /* ignore */ }
+                    pendingRestoreTask = null;
+                }
+                policyMtime = Long.MIN_VALUE;
+                rfcommMtime = Long.MIN_VALUE;
+                lastDisconnectMs.clear();
+                if (dsi != null && !disconnectedDevices.isEmpty()) {
+                    restoreOps = new ArrayList();
+                    collectRestoreOpsLocked(false, restoreOps);
+                }
+            } else if (!disconnectedDevices.isEmpty() && pendingRestoreTask == null) {
+                scheduleRestoreLocked();
             }
         }
         executeRestoreOps(dsi, restoreOps);
         long now = System.currentTimeMillis();
-        if (dsi != null && devices != null) {
-            handleTrustedDevices(dsi, devices, 1, now);
+        if (stillActive && dsi != null) {
+            evaluateTrustedDevices(dsi, null, now);
         } else if (dsi != null) {
             syncBeaconMode(dsi, now);
         }
@@ -380,7 +417,7 @@ public final class CarPlayBtProfileGuard {
     }
 
     private static void scheduleRestoreLocked() {
-        if (disconnectedProfiles.isEmpty() || activeDsi == null) return;
+        if (disconnectedDevices.isEmpty() || activeDsi == null) return;
         final DSIBluetooth dsi = activeDsi;
         if (pendingRestoreTask != null) {
             try { pendingRestoreTask.cancel(); } catch (Throwable t) { /* ignore */ }
@@ -394,7 +431,7 @@ public final class CarPlayBtProfileGuard {
                     synchronized (LOCK) {
                         if (pendingRestoreTask == this) pendingRestoreTask = null;
                         if (activeDsi != dsi) return;
-                        if (!disconnectedProfiles.isEmpty()) {
+                        if (!disconnectedDevices.isEmpty()) {
                             restoreOps = new ArrayList();
                             collectRestoreOpsLocked(!isCarPlaySessionActive(), restoreOps);
                         }
@@ -419,31 +456,45 @@ public final class CarPlayBtProfileGuard {
         executeRestoreOps(dsi, restoreOps);
     }
 
+    private static boolean isTrustedDevicePresentLocked(String norm) {
+        if (cachedDevices == null) return true;
+        for (int i = 0; i < cachedDevices.length; i++) {
+            TrustedDevice d = cachedDevices[i];
+            if (d == null) continue;
+            if (norm.equals(normalizeCanonicalMac(d.getDeviceAddress()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void collectRestoreOpsLocked(boolean restoreAll, List out) {
-        if (disconnectedProfiles.isEmpty()) return;
+        if (disconnectedDevices.isEmpty()) return;
         refreshLocked();
-        Iterator it = disconnectedProfiles.entrySet().iterator();
+        Iterator it = disconnectedDevices.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry e = (Map.Entry) it.next();
             String norm = (String) e.getKey();
-            Integer maskObj = (Integer) e.getValue();
+            DisconnectedDeviceState saved = (DisconnectedDeviceState) e.getValue();
             if (!restoreAll && norm != null && isActiveCarPlayPeerLocked(norm)) {
                 continue;
             }
-            String rawAddr = (String) disconnectedRawAddr.get(norm);
-            Integer roleObj = (Integer) disconnectedRole.get(norm);
             it.remove();
-            if (norm != null) {
-                disconnectedRawAddr.remove(norm);
-                disconnectedRole.remove(norm);
-            }
-            if (norm == null || maskObj == null || rawAddr == null || deniedMacs.contains(norm)) continue;
-            int mask = maskObj.intValue();
-            int role = roleObj != null ? roleObj.intValue() : DSIBluetooth.DEVICEROLE_PRIO;
+            if (norm == null || saved == null || saved.rawAddr == null || deniedMacs.contains(norm)) continue;
+            if (!isTrustedDevicePresentLocked(norm)) continue;
+            int mask = saved.profileMask;
+            int savedRole = saved.role;
             for (int b = 0; b < ALL_BLOCKED_BITS.length; b++) {
                 int bit = ALL_BLOCKED_BITS[b];
                 if ((mask & bit) != 0) {
-                    out.add(new PendingServiceOp(rawAddr, norm, bit, role));
+                    /* Match stock BaseBluetoothConnection.getDeviceRoleForService:
+                     * A2DP (SERVICETYPE_A2DP_AVRCP_SOURCE=65536, and SINK=32768) connects with
+                     * DEVICEROLE_NONE (0); other services use their device role (default PRIO). */
+                    int svcRole = (bit == DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE
+                                   || bit == DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK)
+                        ? DSIBluetooth.DEVICEROLE_NONE
+                        : (savedRole != DSIBluetooth.DEVICEROLE_NONE ? savedRole : DSIBluetooth.DEVICEROLE_PRIO);
+                    out.add(new PendingServiceOp(saved.rawAddr, norm, bit, svcRole));
                 }
             }
         }
@@ -506,13 +557,7 @@ public final class CarPlayBtProfileGuard {
         activeDsi = null;
         activeListener = null;
         cachedDevices = null;
-        btState = -1;
-        accessibleMode = -1;
-        btDiscoverable = false;
-        beaconActive = false;
-        lastBeaconTarget = -1;
-        lastBeaconCmdMs = 0L;
-        beaconReadyWaitRetries = 0;
+        beacon.reset();
         activeUnknownBtMacs.clear();
         lastNewProbeMs.clear();
         nextRecheckAtMs = 0L;
@@ -524,9 +569,7 @@ public final class CarPlayBtProfileGuard {
             try { pendingRestoreTask.cancel(); } catch (Throwable t) { /* ignore */ }
             pendingRestoreTask = null;
         }
-        disconnectedProfiles.clear();
-        disconnectedRawAddr.clear();
-        disconnectedRole.clear();
+        disconnectedDevices.clear();
         if (graceTimer != null) {
             try { graceTimer.cancel(); } catch (Throwable t) { /* ignore */ }
             graceTimer = null;
@@ -661,13 +704,8 @@ public final class CarPlayBtProfileGuard {
                 readyMtime = dm;
                 boolean wasReady = wirelessDaemonReady;
                 wirelessDaemonReady = (dm != -1L);
-                /* Reset per-MAC HFP grace timestamps on daemon ready edge so a quick
-                 * daemon restart never expires against a pre-restart timestamp. */
                 if (wasReady != wirelessDaemonReady) {
-                    beaconReadyWaitRetries = 0;
-                }
-                if (!wasReady && wirelessDaemonReady) {
-                    hfpFirstSeenMs.clear();
+                    beacon.readyWaitRetries = 0;
                 }
             }
         }
@@ -761,20 +799,6 @@ public final class CarPlayBtProfileGuard {
         return normMac != null && normMac.equals(rfcommActiveMac);
     }
 
-    private static boolean hfpGraceElapsedLocked(String normMac, long nowMs) {
-        /* Never start or burn the 2.5 s HFP bootstrap grace window before wireless-daemon
-         * and uap0 are ready at early ignition boot (prevents losing the morning BT wake). */
-        if (!wirelessDaemonReady) {
-            return false;
-        }
-        Long first = (Long) hfpFirstSeenMs.get(normMac);
-        if (first == null || nowMs < first.longValue() || (nowMs - first.longValue()) > HFP_GRACE_REARM_MS) {
-            hfpFirstSeenMs.put(normMac, new Long(nowMs));
-            return false;
-        }
-        return (nowMs - first.longValue()) >= HFP_BOOTSTRAP_GRACE_MS;
-    }
-
     private static boolean scheduleRecheckLocked(final DSIBluetooth dsi, long delayMs) {
         if (dsi == null || dsi != activeDsi) return false;
         long now = System.currentTimeMillis();
@@ -792,7 +816,6 @@ public final class CarPlayBtProfileGuard {
             }
             final TimerTask task = new TimerTask() {
                 public void run() {
-                    TrustedDevice[] devs;
                     DSIBluetooth cur;
                     synchronized (LOCK) {
                         if (pendingRecheckTask == this) {
@@ -800,17 +823,11 @@ public final class CarPlayBtProfileGuard {
                             pendingRecheckTask = null;
                         }
                         cur = activeDsi;
-                        devs = cachedDevices;
                         rfcommMtime = Long.MIN_VALUE;
                         readyMtime = Long.MIN_VALUE;
                     }
                     if (cur == dsi) {
-                        long now2 = System.currentTimeMillis();
-                        if (devs != null) {
-                            handleTrustedDevices(cur, devs, 1, now2);
-                        } else {
-                            syncBeaconMode(cur, now2);
-                        }
+                        evaluateTrustedDevices(cur, null, System.currentTimeMillis());
                     }
                 }
             };
@@ -824,20 +841,6 @@ public final class CarPlayBtProfileGuard {
         }
     }
 
-    private static final int[] ALL_BLOCKED_BITS = new int[]{
-        DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SINK,
-        DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE,
-        DSIBluetooth.SERVICETYPE_ADRDL,
-        DSIBluetooth.SERVICETYPE_MAP,
-        DSIBluetooth.SERVICETYPE_MAP2,
-        DSIBluetooth.SERVICETYPE_TELEPHONY_SIMAP,
-        DSIBluetooth.SERVICETYPE_TELEPHONY_HEADSET,
-        DSIBluetooth.SERVICETYPE_TELEPHONY_HFP,
-        DSIBluetooth.SERVICETYPE_TELEPHONY_HFP_HF
-    };
-
-    private static final int ALL_BLOCKED_MASK = IMMEDIATE_BLOCK_MASK | HFP_MASK;
-
     /** Public/testable handler for ATTR_INCOMINGSERVICEREQUEST. */
     public static void handleIncomingServiceRequest(DSIBluetooth dsi, RequestIncomingService req,
                                                     int validFlag, long nowMs) {
@@ -846,9 +849,9 @@ public final class CarPlayBtProfileGuard {
         String norm = normalizeCanonicalMac(rawAddr);
         if (norm == null) return;
         int svc = req.getBtServiceType();
-        if (!isCarPlaySessionActive()) return;
         boolean blockNow = false;
         synchronized (LOCK) {
+            if (!isCarPlaySessionActive()) return;
             refreshLocked();
             if (!isActiveCarPlayPeerLocked(norm)) return;
             if ((svc & ALL_BLOCKED_MASK) != 0) {
@@ -870,8 +873,8 @@ public final class CarPlayBtProfileGuard {
                                             int validFlag, long nowMs) {
         if (dsi == null || validFlag != 1) return;
         synchronized (LOCK) {
-            accessibleMode = mode;
-            btDiscoverable = discoverable;
+            beacon.accessibleMode = mode;
+            beacon.discoverable = discoverable;
         }
         syncBeaconMode(dsi, nowMs);
     }
@@ -880,10 +883,9 @@ public final class CarPlayBtProfileGuard {
     public static void handleBtState(DSIBluetooth dsi, int state, int validFlag, long nowMs) {
         if (dsi == null || validFlag != 1) return;
         synchronized (LOCK) {
-            btState = state;
+            beacon.btState = state;
             if (state != DSIBluetooth.BTSTATE_ON) {
-                beaconActive = false;
-                lastBeaconTarget = -1;
+                beacon.onBtOff();
             }
         }
         syncBeaconMode(dsi, nowMs);
@@ -896,56 +898,46 @@ public final class CarPlayBtProfileGuard {
      *  is turned OFF (only if we enabled discoverable ourselves). */
     public static void syncBeaconMode(DSIBluetooth dsi, long nowMs) {
         if (dsi == null) return;
-        boolean anyCpActive = isAnyCarPlayActive();
         int targetMode = -1;
         synchronized (LOCK) {
+            boolean anyCpActive = isAnyCarPlayActive();
             refreshLocked();
-            if (btState != DSIBluetooth.BTSTATE_ON) {
-                beaconActive = false;
+            if (beacon.btState != DSIBluetooth.BTSTATE_ON) {
+                beacon.active = false;
                 return;
             }
             boolean wirelessOn = settingsHasWireless ? settingsWirelessEnabled : policyWirelessEnabled;
             boolean wantBeacon = wirelessOn && wirelessDaemonReady && !anyCpActive;
             if (wirelessOn && !anyCpActive && !wirelessDaemonReady
-                    && beaconReadyWaitRetries < MAX_BEACON_READY_RETRIES) {
+                    && beacon.readyWaitRetries < MAX_BEACON_READY_RETRIES) {
                 if (scheduleRecheckLocked(dsi, 3000L)) {
-                    beaconReadyWaitRetries++;
+                    beacon.readyWaitRetries++;
                 }
             }
             if (wantBeacon) {
                 /* Only transition from AM_CONNECTABLE_ONLY (3) with discoverable=false; never
                  * override AM_NOT_ACCESSIBLE (1) / AM_UNSPECIFIED (0) or existing user visibility. */
-                if (accessibleMode == DSIBluetooth.AM_CONNECTABLE_ONLY && !btDiscoverable) {
-                    boolean throttled = (lastBeaconTarget == DSIBluetooth.AM_GENERAL_ACCESSIBLE)
-                        && lastBeaconCmdMs != 0L && nowMs >= lastBeaconCmdMs
-                        && (nowMs - lastBeaconCmdMs) < BEACON_CMD_THROTTLE_MS;
-                    if (!throttled) {
+                if (beacon.accessibleMode == DSIBluetooth.AM_CONNECTABLE_ONLY && !beacon.discoverable) {
+                    if (!beacon.isThrottled(DSIBluetooth.AM_GENERAL_ACCESSIBLE, nowMs)) {
                         targetMode = DSIBluetooth.AM_GENERAL_ACCESSIBLE;
-                        beaconActive = true;
-                        lastBeaconTarget = targetMode;
-                        lastBeaconCmdMs = nowMs;
+                        beacon.recordCommand(targetMode, nowMs);
+                    } else {
+                        scheduleRecheckLocked(dsi, beacon.remainingThrottleMs(nowMs) + 250L);
                     }
                 }
-            } else if (beaconActive) {
+            } else if (beacon.active) {
                 boolean currentlyDiscoverable =
-                    accessibleMode == DSIBluetooth.AM_GENERAL_ACCESSIBLE || btDiscoverable;
-                boolean enableInFlight = (lastBeaconTarget == DSIBluetooth.AM_GENERAL_ACCESSIBLE);
+                    beacon.accessibleMode == DSIBluetooth.AM_GENERAL_ACCESSIBLE || beacon.discoverable;
+                boolean enableInFlight = (beacon.lastTarget == DSIBluetooth.AM_GENERAL_ACCESSIBLE);
                 if (!currentlyDiscoverable && !enableInFlight) {
                     /* Confirmed back to connectable-only with no enable command in flight. */
-                    beaconActive = false;
+                    beacon.active = false;
                 } else {
-                    boolean throttled = (lastBeaconTarget == DSIBluetooth.AM_CONNECTABLE_ONLY)
-                        && lastBeaconCmdMs != 0L && nowMs >= lastBeaconCmdMs
-                        && (nowMs - lastBeaconCmdMs) < BEACON_CMD_THROTTLE_MS;
-                    if (!throttled) {
+                    if (!beacon.isThrottled(DSIBluetooth.AM_CONNECTABLE_ONLY, nowMs)) {
                         targetMode = DSIBluetooth.AM_CONNECTABLE_ONLY;
-                        lastBeaconTarget = targetMode;
-                        lastBeaconCmdMs = nowMs;
-                        /* Keep beaconActive true until btstack confirms non-discoverable if we
-                         * were racing an in-flight enable; otherwise clear once confirmed. */
-                        if (!enableInFlight && !currentlyDiscoverable) {
-                            beaconActive = false;
-                        }
+                        beacon.recordCommand(targetMode, nowMs);
+                    } else {
+                        scheduleRecheckLocked(dsi, beacon.remainingThrottleMs(nowMs) + 250L);
                     }
                 }
             }
@@ -957,9 +949,9 @@ public final class CarPlayBtProfileGuard {
             } catch (Throwable t) {
                 synchronized (LOCK) {
                     if (targetMode == DSIBluetooth.AM_GENERAL_ACCESSIBLE) {
-                        beaconActive = false;
+                        beacon.active = false;
                     }
-                    lastBeaconTarget = -1;
+                    beacon.lastTarget = -1;
                 }
                 Log.w(TAG, "setAccessibleMode(" + targetMode + ") failed: " + t);
             }
@@ -970,107 +962,137 @@ public final class CarPlayBtProfileGuard {
     public static void handleTrustedDevices(DSIBluetooth dsi, TrustedDevice[] devices,
                                             int validFlag, long nowMs) {
         if (dsi == null || devices == null || validFlag != 1) return;
-        boolean cpActive = isCarPlaySessionActive();
-        boolean anyCpActive = isAnyCarPlayActive();
+        evaluateTrustedDevices(dsi, devices, nowMs);
+    }
+
+    /** Evaluate BT guard/wake/probe state. When {@code dsiDevices} is non-null (a live
+     *  ATTR_TRUSTEDDEVICES update from DSI), {@code cachedDevices} is updated atomically;
+     *  internal re-evaluations pass {@code null} to read the freshest {@code cachedDevices}
+     *  under LOCK without risking clobbering a newer DSI snapshot. */
+    private static void evaluateTrustedDevices(DSIBluetooth dsi, TrustedDevice[] dsiDevices, long nowMs) {
+        if (dsi == null) return;
         List restoreOps = null;
         List disconnectOps = null;
         String probePathSnapshot = null;
         String probeMac = null;
+        String wakePathSnapshot = null;
+        String wakeMac = null;
+        boolean hasDevices = false;
         synchronized (LOCK) {
-            cachedDevices = devices;
-            refreshLocked();
-            boolean wirelessOn = settingsHasWireless ? settingsWirelessEnabled : policyWirelessEnabled;
-            if (cpActive && !disconnectedProfiles.isEmpty()) {
-                restoreOps = new ArrayList();
-                collectRestoreOpsLocked(false, restoreOps);
+            if (activeDsi != null && activeDsi != dsi) return;
+            boolean cpActive = isCarPlaySessionActive();
+            boolean anyCpActive = isAnyCarPlayActive();
+            TrustedDevice[] devices;
+            if (dsiDevices != null) {
+                cachedDevices = dsiDevices;
+                devices = dsiDevices;
+            } else {
+                if (activeDsi != dsi) return;
+                devices = cachedDevices;
             }
-            Set seenActiveUnknown = new HashSet();
-            boolean hasDeferredUnknown = false;
-            for (int i = 0; i < devices.length; i++) {
-                TrustedDevice d = devices[i];
-                if (d == null) continue;
-                String rawAddr = d.getDeviceAddress();
-                String norm = normalizeCanonicalMac(rawAddr);
-                if (norm == null) continue;
-                int active = d.getActiveServiceTypes();
-                if (!isBlockedDeviceLocked(norm)) {
-                    hfpFirstSeenMs.remove(norm);
-                    /* MMI-initiated brand-new BT phone probe: when a phone not yet in known=/denied=
-                     * connects via stock Bluetooth, trigger one bounded CarPlay SDP+RFCOMM probe so
-                     * iPhones prompt "Use CarPlay?" immediately without waiting for iOS to initiate. */
-                    if (wirelessOn && !knownMacs.contains(norm) && !deniedMacs.contains(norm)
-                            && !fallbackMacs.contains(norm)) {
-                        if (active != 0) {
-                            seenActiveUnknown.add(norm);
-                            if (wirelessDaemonReady && !activeUnknownBtMacs.contains(norm)
-                                    && !anyCpActive && !isRfcommActiveLocked(norm)) {
-                                if (probeMac == null) {
-                                    Long prevProbe = (Long) lastNewProbeMs.get(norm);
-                                    boolean inCooldown = prevProbe != null
-                                        && nowMs >= prevProbe.longValue()
-                                        && (nowMs - prevProbe.longValue()) < NEW_PROBE_COOLDOWN_MS;
-                                    activeUnknownBtMacs.add(norm);
-                                    if (!inCooldown) {
-                                        lastNewProbeMs.put(norm, new Long(nowMs));
-                                        probePathSnapshot = btProbePath;
-                                        probeMac = norm;
+            if (devices != null) {
+                hasDevices = true;
+                refreshLocked();
+                boolean wirelessOn = settingsHasWireless ? settingsWirelessEnabled : policyWirelessEnabled;
+                if (cpActive && !disconnectedDevices.isEmpty()) {
+                    restoreOps = new ArrayList();
+                    collectRestoreOpsLocked(false, restoreOps);
+                }
+                Set seenActiveUnknown = new HashSet();
+                boolean hasDeferredUnknown = false;
+                for (int i = 0; i < devices.length; i++) {
+                    TrustedDevice d = devices[i];
+                    if (d == null) continue;
+                    String rawAddr = d.getDeviceAddress();
+                    String norm = normalizeCanonicalMac(rawAddr);
+                    if (norm == null) continue;
+                    int active = d.getActiveServiceTypes();
+                    if (!isBlockedDeviceLocked(norm)) {
+                        /* MMI-initiated brand-new BT phone probe: when a phone not yet in known=/denied=
+                         * connects via stock Bluetooth, trigger one bounded CarPlay SDP+RFCOMM probe so
+                         * iPhones prompt "Use CarPlay?" immediately without waiting for iOS to initiate. */
+                        if (wirelessOn && !knownMacs.contains(norm) && !deniedMacs.contains(norm)
+                                && !fallbackMacs.contains(norm)) {
+                            if (active != 0) {
+                                seenActiveUnknown.add(norm);
+                                if (wirelessDaemonReady && !activeUnknownBtMacs.contains(norm)
+                                        && !anyCpActive && !isRfcommActiveLocked(norm)) {
+                                    if (probeMac == null) {
+                                        Long prevProbe = (Long) lastNewProbeMs.get(norm);
+                                        boolean inCooldown = prevProbe != null
+                                            && nowMs >= prevProbe.longValue()
+                                            && (nowMs - prevProbe.longValue()) < NEW_PROBE_COOLDOWN_MS;
+                                        activeUnknownBtMacs.add(norm);
+                                        if (!inCooldown) {
+                                            lastNewProbeMs.put(norm, new Long(nowMs));
+                                            probePathSnapshot = btProbePath;
+                                            probeMac = norm;
+                                        }
+                                    } else {
+                                        /* Second unknown phone in same snapshot: defer until first probe finishes. */
+                                        hasDeferredUnknown = true;
                                     }
-                                } else {
-                                    /* Second unknown phone in same snapshot: defer until first probe finishes. */
-                                    hasDeferredUnknown = true;
                                 }
                             }
                         }
+                        continue;
                     }
-                    continue;
-                }
-                activeUnknownBtMacs.remove(norm);
-                /* Signal wireless-daemon whenever a known CarPlay phone appears on BT
-                 * without an active CarPlay/RFCOMM session (e.g. cold boot where iPhone
-                 * reconnected before HMI started and daemon's initial probes slept). */
-                if (active != 0 && !cpActive && !isRfcommActiveLocked(norm) && wirelessDaemonReady) {
-                    signalBtWakeLocked(norm, nowMs);
-                }
-                /* Never disconnect A2DP/HFP/PBAP before CarPlay is actually active:
-                 * cutting the last BT profile drops the Blue SDK ACL before iOS can
-                 * open RFCOMM ch 4 (and breaks BT audio if CarPlay isn't running).
-                 * While active, only disconnect the active CarPlay peer (not a
-                 * passenger's previously paired phone in known=). */
-                if (!cpActive || !isActiveCarPlayPeerLocked(norm)) {
-                    continue;
-                }
-                int toDrop = active & ALL_BLOCKED_MASK;
-                if (toDrop != 0) {
-                    int role = d.getDeviceRole();
-                    for (int b = 0; b < ALL_BLOCKED_BITS.length; b++) {
-                        int bit = ALL_BLOCKED_BITS[b];
-                        if ((toDrop & bit) != 0 && shouldSendDisconnectLocked(norm, bit, nowMs)) {
-                            if (disconnectOps == null) disconnectOps = new ArrayList();
-                            disconnectOps.add(new PendingServiceOp(rawAddr, norm, bit, role));
+                    activeUnknownBtMacs.remove(norm);
+                    /* Signal wireless-daemon whenever a known CarPlay phone appears on BT
+                     * without an active CarPlay/RFCOMM session (e.g. cold boot where iPhone
+                     * reconnected before HMI started and daemon's initial probes slept). */
+                    if (active != 0 && !cpActive && !isRfcommActiveLocked(norm) && wirelessDaemonReady) {
+                        if (wakeMac == null && shouldSignalBtWakeLocked(nowMs)) {
+                            wakePathSnapshot = btWakePath;
+                            wakeMac = norm;
+                        }
+                    }
+                    /* Never disconnect A2DP/HFP/PBAP before CarPlay is actually active:
+                     * cutting the last BT profile drops the Blue SDK ACL before iOS can
+                     * open RFCOMM ch 4 (and breaks BT audio if CarPlay isn't running).
+                     * While active, only disconnect the active CarPlay peer (not a
+                     * passenger's previously paired phone in known=). */
+                    if (!cpActive || !isActiveCarPlayPeerLocked(norm)) {
+                        continue;
+                    }
+                    int toDrop = active & ALL_BLOCKED_MASK;
+                    if (toDrop != 0) {
+                        int role = d.getDeviceRole();
+                        for (int b = 0; b < ALL_BLOCKED_BITS.length; b++) {
+                            int bit = ALL_BLOCKED_BITS[b];
+                            if ((toDrop & bit) != 0 && shouldSendDisconnectLocked(norm, bit, nowMs)) {
+                                if (disconnectOps == null) disconnectOps = new ArrayList();
+                                disconnectOps.add(new PendingServiceOp(rawAddr, norm, bit, role));
+                            }
                         }
                     }
                 }
-            }
-            if (hasDeferredUnknown) {
-                scheduleRecheckLocked(dsi, 14000L);
-            }
-            /* Drop disconnected unknown phones from activeUnknownBtMacs so a later reconnect
-             * (after NEW_PROBE_COOLDOWN_MS) can probe again if needed. */
-            if (!activeUnknownBtMacs.isEmpty()) {
-                Iterator uit = activeUnknownBtMacs.iterator();
-                while (uit.hasNext()) {
-                    if (!seenActiveUnknown.contains(uit.next())) {
-                        uit.remove();
+                if (hasDeferredUnknown) {
+                    scheduleRecheckLocked(dsi, 14000L);
+                }
+                /* Drop disconnected unknown phones from activeUnknownBtMacs so a later reconnect
+                 * (after NEW_PROBE_COOLDOWN_MS) can probe again if needed. */
+                if (!activeUnknownBtMacs.isEmpty()) {
+                    Iterator uit = activeUnknownBtMacs.iterator();
+                    while (uit.hasNext()) {
+                        if (!seenActiveUnknown.contains(uit.next())) {
+                            uit.remove();
+                        }
                     }
                 }
+                pruneStaleEntriesLocked(nowMs);
             }
-            pruneStaleEntriesLocked(nowMs);
         }
-        if (probeMac != null && probePathSnapshot != null) {
-            writeBtProbeFile(probePathSnapshot, probeMac, nowMs);
+        if (hasDevices) {
+            if (probeMac != null && probePathSnapshot != null) {
+                writeSignalFile(probePathSnapshot, probeMac, nowMs, "one-shot BT probe for new peer ");
+            }
+            if (wakeMac != null && wakePathSnapshot != null) {
+                writeSignalFile(wakePathSnapshot, wakeMac, nowMs, "BT wake for CarPlay peer ");
+            }
+            executeRestoreOps(dsi, restoreOps);
+            executeDisconnectOps(dsi, disconnectOps);
         }
-        executeRestoreOps(dsi, restoreOps);
-        executeDisconnectOps(dsi, disconnectOps);
         syncBeaconMode(dsi, nowMs);
     }
 
@@ -1139,38 +1161,47 @@ public final class CarPlayBtProfileGuard {
         }
     }
 
-    private static void writeBtProbeFile(String path, String norm, long nowMs) {
-        FileOutputStream out = null;
-        try {
-            out = new FileOutputStream(path);
-            String payload = norm + " " + nowMs + "\n";
-            out.write(payload.getBytes("ISO-8859-1"));
-            out.flush();
-            Log.i(TAG, "signaled wireless-daemon one-shot BT probe for new peer " + norm);
-        } catch (Throwable t) {
-            /* best-effort */
-        } finally {
-            try { if (out != null) out.close(); } catch (Throwable t) { /* ignore */ }
-        }
-    }
-
-    private static void signalBtWakeLocked(String norm, long nowMs) {
-        if (btWakePath == null) return;
+    private static boolean shouldSignalBtWakeLocked(long nowMs) {
+        if (btWakePath == null) return false;
         if (lastBtWakeMs != 0L && nowMs >= lastBtWakeMs && (nowMs - lastBtWakeMs) < BT_WAKE_THROTTLE_MS) {
-            return;
+            return false;
         }
         lastBtWakeMs = nowMs;
-        FileOutputStream out = null;
-        try {
-            out = new FileOutputStream(btWakePath);
-            String payload = norm + " " + nowMs + "\n";
-            out.write(payload.getBytes("ISO-8859-1"));
-            out.flush();
-            Log.i(TAG, "signaled wireless-daemon BT wake for CarPlay peer " + norm);
-        } catch (Throwable t) {
-            /* best-effort */
-        } finally {
-            try { if (out != null) out.close(); } catch (Throwable t) { /* ignore */ }
+        return true;
+    }
+
+    private static void writeSignalFile(String path, String norm, long nowMs, String logPrefix) {
+        synchronized (PROBE_IO_LOCK) {
+            long seq = ++btSignalSeq;
+            byte[] bytes;
+            try {
+                bytes = (norm + " " + nowMs + " " + seq + "\n").getBytes("ISO-8859-1");
+            } catch (Throwable t) {
+                return;
+            }
+            File dst = new File(path);
+            File tmp = new File(path + ".tmp");
+            FileOutputStream out = null;
+            boolean renamed = false;
+            try {
+                out = new FileOutputStream(tmp);
+                out.write(bytes);
+                out.flush();
+                out.close();
+                out = null;
+                renamed = tmp.renameTo(dst);
+                if (!renamed) {
+                    try { tmp.delete(); } catch (Throwable ig) { /* ignore */ }
+                    out = new FileOutputStream(dst);
+                    out.write(bytes);
+                    out.flush();
+                }
+                Log.i(TAG, "signaled wireless-daemon " + logPrefix + norm);
+            } catch (Throwable t) {
+                try { tmp.delete(); } catch (Throwable ig) { /* ignore */ }
+            } finally {
+                try { if (out != null) out.close(); } catch (Throwable t) { /* ignore */ }
+            }
         }
     }
 
@@ -1191,14 +1222,17 @@ public final class CarPlayBtProfileGuard {
             List lateRestoreOps = null;
             synchronized (LOCK) {
                 if (activeDsi != null && activeDsi != dsi) return;
-                Integer prev = (Integer) disconnectedProfiles.get(op.norm);
-                int nextMask = (prev != null ? prev.intValue() : 0) | op.bit;
-                disconnectedProfiles.put(op.norm, new Integer(nextMask));
-                disconnectedRawAddr.put(op.norm, op.rawAddr);
-                disconnectedRole.put(op.norm, new Integer(op.role));
+                DisconnectedDeviceState saved = (DisconnectedDeviceState) disconnectedDevices.get(op.norm);
+                if (saved == null) {
+                    disconnectedDevices.put(op.norm, new DisconnectedDeviceState(op.rawAddr, op.role, op.bit));
+                } else {
+                    saved.rawAddr = op.rawAddr;
+                    saved.role = op.role;
+                    saved.profileMask |= op.bit;
+                }
                 if (!isCarPlaySessionActive()) {
                     /* Heal race where onCarPlayDeactivated() returned early while
-                     * disconnectedProfiles was still empty before this disconnect completed. */
+                     * disconnectedDevices was still empty before this disconnect completed. */
                     if (activeDsi == dsi) scheduleRestoreLocked();
                 } else if (!isActiveCarPlayPeerLocked(op.norm)) {
                     /* Peer switched mid-disconnect: immediately restore the former peer. */

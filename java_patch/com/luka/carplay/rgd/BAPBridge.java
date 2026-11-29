@@ -623,8 +623,12 @@ public class BAPBridge {
             try { csRef.updateRGIString(new short[]{1}); }
             catch (Exception e) { Log.w(TAG, "force rgiValid=true failed: " + e.getMessage()); }
         } else {
-            try { csRef.updateRGIString(null); }
-            catch (Exception e) { Log.w(TAG, "force rgiValid=false failed: " + e.getMessage()); }
+            boolean nativeActive = false;
+            try { nativeActive = csRef.isNativeRgActive(); } catch (Throwable ignored) { }
+            if (!nativeActive) {
+                try { csRef.updateRGIString(null); }
+                catch (Exception e) { Log.w(TAG, "force rgiValid=false failed: " + e.getMessage()); }
+            }
         }
         clusterRouteInfoForced = active;
 

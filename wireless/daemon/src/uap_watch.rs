@@ -53,13 +53,21 @@ fn read_stamp(path: &std::path::Path) -> FileStamp {
 pub(crate) struct BtWakeWatcher {
     path: PathBuf,
     stamp: FileStamp,
+    last_content: Option<String>,
     next_poll_ms: u64,
 }
 
 impl BtWakeWatcher {
     pub fn new(path: PathBuf) -> Self {
+        let stamp = read_stamp(&path);
+        let last_content = if stamp.present {
+            std::fs::read_to_string(&path).ok()
+        } else {
+            None
+        };
         Self {
-            stamp: read_stamp(&path),
+            stamp,
+            last_content,
             path,
             next_poll_ms: 0,
         }
@@ -71,14 +79,21 @@ impl BtWakeWatcher {
         }
         self.next_poll_ms = now_ms.saturating_add(POLL_INTERVAL_MS);
         let stamp = read_stamp(&self.path);
-        let wake = stamp.present && self.stamp != stamp;
+        let content = if stamp.present {
+            std::fs::read_to_string(&self.path).ok()
+        } else {
+            None
+        };
+        let wake = stamp.present
+            && (self.stamp != stamp || content.as_deref() != self.last_content.as_deref());
         self.stamp = stamp;
+        self.last_content = content;
         if !wake {
             return None;
         }
 
-        // Java writes the conventional DSIBluetooth address followed by time.
-        let peer = std::fs::read_to_string(&self.path).ok().and_then(|text| {
+        // Java writes the conventional DSIBluetooth address followed by time and seq.
+        let peer = self.last_content.as_deref().and_then(|text| {
             let mut address = crate::wifi_ie::parse_mac(text.split_whitespace().next()?).ok()?;
             address.reverse();
             Some(address)
@@ -332,8 +347,18 @@ mod tests {
                    Some([0x54, 0xd4, 0xa9, 0x52, 0xe2, 0xf8]));
         assert!(watcher.poll(2 * POLL_INTERVAL_MS).is_none());
 
+        // Same-length rewrite with unchanged stamp (simulates QNX 1s RAMFS mtime granularity)
+        let saved_stamp = watcher.stamp.clone();
+        std::fs::write(&path, "11:22:33:44:55:66 1235\n").unwrap();
+        watcher.stamp = read_stamp(&path);
+        assert_eq!(watcher.stamp.len, saved_stamp.len);
+        assert_eq!(
+            watcher.poll(3 * POLL_INTERVAL_MS).unwrap().peer,
+            Some([0x66, 0x55, 0x44, 0x33, 0x22, 0x11])
+        );
+
         std::fs::remove_file(path).unwrap();
-        assert!(watcher.poll(3 * POLL_INTERVAL_MS).is_none());
+        assert!(watcher.poll(4 * POLL_INTERVAL_MS).is_none());
     }
 
     #[test]

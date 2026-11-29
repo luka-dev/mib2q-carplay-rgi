@@ -564,7 +564,19 @@ public class ClusterService implements NaviMoKoKDKConstants, PowerEventListener 
 
     public void updateRgActive(boolean flag) {
         this.logChannel.log(100000000, "ClusterService#updateRgActive( %1 )", flag);
-        if (!flag && this.carplayRgiActive) {
+        boolean deferStop;
+        synchronized (this.rgiStateLock) {
+            if (!flag && this.carplayRgiActive) {
+                this.deferredNativeRgStop = true;
+                deferStop = true;
+            } else {
+                if (flag) {
+                    this.deferredNativeRgStop = false;
+                }
+                deferStop = false;
+            }
+        }
+        if (deferStop) {
             this.refreshRGIValid();
             /* Keep the GatedCombiService restoration snapshot current if native
              * guidance stops during CarPlay RGI, without disturbing live cluster
@@ -1116,10 +1128,33 @@ public class ClusterService implements NaviMoKoKDKConstants, PowerEventListener 
         this.refreshRGIValid();
     }
 
+    private final Object rgiStateLock = new Object();
     private volatile boolean carplayRgiActive = false;
+    private boolean deferredNativeRgStop = false;
+
+    public boolean isNativeRgActive() {
+        return this.env != null && this.env.getContainer() != null && this.env.getContainer().isRgActive();
+    }
 
     public void setCarPlayRgiActive(boolean flag) {
-        this.carplayRgiActive = flag;
+        boolean flushStop;
+        synchronized (this.rgiStateLock) {
+            this.carplayRgiActive = flag;
+            flushStop = (!flag && this.deferredNativeRgStop);
+            if (flushStop) {
+                this.deferredNativeRgStop = false;
+            }
+        }
+        if (flushStop && !this.isNativeRgActive()) {
+            try {
+                this.clusterViewMode.refreshRGState();
+                this.initializeModels();
+                this.updateTurnToStreet("", false);
+                this.clearRouteInfoElement(this.followInfoRIE);
+                this.clearRouteInfoElement(this.nextManeuverElement);
+                this.clusterKDKHandler.updateRgActive(false);
+            } catch (Throwable ignored) { }
+        }
     }
 
     public CombiBAPServiceNavi getCombiBAPListenerCombiService() {

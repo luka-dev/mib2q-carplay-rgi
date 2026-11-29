@@ -592,8 +592,9 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         private volatile TrackPlayPositionEvent notifiedPlayPosition;
         private volatile PlaybackInfoChangedEvent.PlaybackState notifiedPlaybackState;
         private volatile boolean screenOwnedByDevice;
-        private volatile int lastForwardedAudioType;
-        private volatile int mainAudioZeroGeneration;
+        private final Object mainAudioLock = new Object();
+        private int lastForwardedAudioType;
+        private int mainAudioZeroGeneration;
         private volatile String pendingTelUrl;
         private volatile long pendingTelUrlMs;
         private DSICarplaySafe dsiCarplaySafe;
@@ -636,8 +637,12 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     this.screenOwnedByDevice = (r.getOwner() != 1);
                 } else if (r != null && r.getDSIResourceId() == 1 && r.getOwner() == 1) {
                     /* MMI explicitly taking/borrowing RESOURCE_MAIN_AUDIO (e.g. mute or source
-                     * switch): allow the subsequent updateMainAudioType(0) to pass immediately. */
-                    this.lastForwardedAudioType = 0;
+                     * switch): allow the subsequent updateMainAudioType(0) to pass immediately
+                     * and cancel any older deferred-zero timer. */
+                    synchronized (this.mainAudioLock) {
+                        ++this.mainAudioZeroGeneration;
+                        this.lastForwardedAudioType = 0;
+                    }
                 }
             }
         }
@@ -656,8 +661,10 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                         }
                     }
                 } else if (r != null && r.getResourceID() == 1 && r.getOwner() != 2) {
-                    ++this.mainAudioZeroGeneration;
-                    this.lastForwardedAudioType = 0;
+                    synchronized (this.mainAudioLock) {
+                        ++this.mainAudioZeroGeneration;
+                        this.lastForwardedAudioType = 0;
+                    }
                 }
             }
         }
@@ -743,8 +750,10 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         void resetPlaybackState() {
             this.notifiedPlaybackState = null;
             this.screenOwnedByDevice = false;
-            ++this.mainAudioZeroGeneration;
-            this.lastForwardedAudioType = 0;
+            synchronized (this.mainAudioLock) {
+                ++this.mainAudioZeroGeneration;
+                this.lastForwardedAudioType = 0;
+            }
             this.pendingTelUrl = null;
             this.pendingTelUrlMs = 0L;
             appStatePhoneOrSpeech = false;
@@ -1030,8 +1039,16 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 this.logger.log(10000000, "<- [%1.updateMainAudioType] Invalid.", LOGCLASS);
             } else {
                 noteMainAudioPhoneOrSpeech(i == 1 || i == 3 || i == 4);
-                final int gen = ++this.mainAudioZeroGeneration;
-                if (i == 0 && this.lastForwardedAudioType == 2) {
+                final int gen;
+                boolean deferZero;
+                synchronized (this.mainAudioLock) {
+                    gen = ++this.mainAudioZeroGeneration;
+                    deferZero = (i == 0 && this.lastForwardedAudioType == 2);
+                    if (!deferZero) {
+                        this.lastForwardedAudioType = i;
+                    }
+                }
+                if (deferZero) {
                     /* Workaround for YouTube Music: unlike Apple Music/Spotify (which keep a
                      * single continuous AirPlay audio stream across track transitions), YouTube
                      * Music tears down its realtime AirPlay audio stream on every track skip
@@ -1055,10 +1072,12 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     this.dispatcher.execute(
                         new AbstractDispatcherRunnable("digitalIpodOutListener.updateMainAudioType.deferredZero") {
                             public void run() {
-                                if (gen != DSICarplayListenerImpl.this.mainAudioZeroGeneration) {
-                                    return;
+                                synchronized (DSICarplayListenerImpl.this.mainAudioLock) {
+                                    if (gen != DSICarplayListenerImpl.this.mainAudioZeroGeneration) {
+                                        return;
+                                    }
+                                    DSICarplayListenerImpl.this.lastForwardedAudioType = 0;
                                 }
-                                DSICarplayListenerImpl.this.lastForwardedAudioType = 0;
                                 DSICarplayListenerImpl.this
                                     .logger
                                     .log(
@@ -1074,7 +1093,6 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     );
                     return;
                 }
-                this.lastForwardedAudioType = i;
                 this.dispatcher
                     .execute(
                         new AbstractDispatcherRunnable("digitalIpodOutListener.updateMainAudioType") {

@@ -26,7 +26,10 @@ public final class TransportDevicePatch {
     static final String LAST_MODE_TRACKER = ROOT + "AutomaticDeviceActivator$LastModeTracker";
     static final String LAST_MODE_PREDICATE = ROOT + "AutomaticDeviceActivator$LastModeTracker$1$1";
     static final String INTER_APP = ROOT + "TMInterAppHandler";
+    static final String CARPLAY_PAUSE_ACTION = ROOT + "smartphone/carplay/CarPlayDSIManager$2";
     static final String TM_DEVICE_DTO = "Lde/audi/atip/interapp/terminalmode/TerminalModeDevice;";
+    static final String PAUSE_EXECUTE_DESC = "(Lde/audi/tghu/command/CommandList;L" + ROOT
+        + "statemachine/TMState;L" + ROOT + "statemachine/IRequestor;J)V";
 
     static byte[] read(JarFile jar, String name) throws IOException {
         try (InputStream in = jar.getInputStream(jar.getJarEntry(name + ".class"));
@@ -92,6 +95,7 @@ public final class TransportDevicePatch {
         LabelNode cont = new LabelNode();
         code.add(new VarInsnNode(Opcodes.ALOAD, 0));
         code.add(new FieldInsnNode(Opcodes.GETFIELD, PHYSICAL, "device", DSI));
+        code.add(new VarInsnNode(Opcodes.ALOAD, 1));
         code.add(new VarInsnNode(Opcodes.ALOAD, 0));
         code.add(new FieldInsnNode(Opcodes.GETFIELD, PHYSICAL, "deviceControlMap", MAP));
         code.add(new VarInsnNode(Opcodes.ALOAD, 1));
@@ -99,10 +103,19 @@ public final class TransportDevicePatch {
                                    "get", "(Ljava/lang/Object;)Ljava/lang/Object;", true));
         code.add(new FieldInsnNode(Opcodes.GETSTATIC, PHYSICAL, "CONNECTED", CONN_STATE));
         code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, "allowDisconnectDevice",
-                                   "(" + DSI + "Ljava/lang/Object;Ljava/lang/Object;)Z", false));
+                                   "(" + DSI + CONTROL + "Ljava/lang/Object;Ljava/lang/Object;)Z", false));
         code.add(new JumpInsnNode(Opcodes.IFNE, cont));
         code.add(new InsnNode(Opcodes.ICONST_0));
         code.add(new InsnNode(Opcodes.IRETURN));
+        code.add(cont);
+        return code;
+    }
+    static InsnList guardSuppressAudioPaused() {
+        InsnList code = new InsnList();
+        LabelNode cont = new LabelNode();
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, "shouldSuppressAudioPaused", "()Z", false));
+        code.add(new JumpInsnNode(Opcodes.IFEQ, cont));
+        code.add(new InsnNode(Opcodes.RETURN));
         code.add(cont);
         return code;
     }
@@ -150,8 +163,12 @@ public final class TransportDevicePatch {
                     removeForward(m.instructions, after, 3); // IFEQ + RETURN + LabelNode
                 } else if (call.name.equals("allowDisconnectDevice")) {
                     AbstractInsnNode after = n.getNext();
-                    removeBackward(m.instructions, n, 8); // 7 args + INVOKESTATIC
+                    removeBackward(m.instructions, n, 9); // 8 args + INVOKESTATIC
                     removeForward(m.instructions, after, 4); // IFNE + ICONST_0 + IRETURN + LabelNode
+                } else if (call.name.equals("shouldSuppressAudioPaused")) {
+                    AbstractInsnNode after = n.getNext();
+                    removeBackward(m.instructions, n, 1); // INVOKESTATIC
+                    removeForward(m.instructions, after, 3); // IFEQ + RETURN + LabelNode
                 } else if (call.name.equals("handleAlreadyActive")
                         || call.name.equals("handleLastModeSkipped")) {
                     // Restore exact original invokevirtual TMDeviceControl.deactivateDevice()V
@@ -198,6 +215,11 @@ public final class TransportDevicePatch {
         if (name.equals(INTER_APP)) {
             return hash.equals("6204e01727f32e3851e629f4a5780bdd55fabcf59613e936983ca9aa9bc62d4d") // US/EU/CN MU1003
                 || hash.equals("399517c36637480c1088928a34c6bfab7311c2ad601c6952ec0052d31001607c"); // CN MU1404
+        }
+        if (name.equals(CARPLAY_PAUSE_ACTION)) {
+            return hash.equals("81b0db857f5e372033669df864d0336cb305343b90d0481edbfc89ae467fd19a") // US/EU
+                || hash.equals("511190c082112719785a2f1587d535dfeafcb784f6eb00364f4f437cbf33e7c4") // CN MU1003
+                || hash.equals("f146cbdce9921973e108d67547c6d5a84fb4ac5f87129d8523f89c85c2d0efac"); // CN MU1404
         }
         return false;
     }
@@ -304,6 +326,14 @@ public final class TransportDevicePatch {
                     }
                 }
             }
+        } else if (name.equals(CARPLAY_PAUSE_ACTION)) {
+            expectedEdits = 1;
+            for (MethodNode m : c.methods) {
+                if (m.name.equals("execute") && m.desc.equals(PAUSE_EXECUTE_DESC)) {
+                    m.instructions.insert(guardSuppressAudioPaused());
+                    edits++;
+                }
+            }
         } else {
             throw new IllegalArgumentException("Unexpected class: " + name);
         }
@@ -318,7 +348,8 @@ public final class TransportDevicePatch {
         require(args.length == 2, "usage: TransportDevicePatch stock.jar output-classes");
         try (JarFile jar = new JarFile(args[0])) {
             for (String name : new String[] {PHYSICAL, NEW_DEVICE, AUTO_ACTIVATOR,
-                                             LAST_MODE_TRACKER, LAST_MODE_PREDICATE, INTER_APP}) {
+                                             LAST_MODE_TRACKER, LAST_MODE_PREDICATE, INTER_APP,
+                                             CARPLAY_PAUSE_ACTION}) {
                 Path output = Paths.get(args[1], name + ".class");
                 byte[] bytes = patch(name, read(jar, name));
                 Files.createDirectories(output.getParent());

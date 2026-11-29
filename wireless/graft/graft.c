@@ -92,6 +92,12 @@ struct GraftState {
     u8 dial_peer[6];
     u8 local_address[6];
     u32 local_published;
+    /* One-slot pending outbound dial queued while an async DIAL_SDP/DIAL_OPEN
+     * teardown unwinds, so a replacement request right behind FRAME_CONNECT_CANCEL
+     * is never silently dropped. Appended-only for QEMU state probe compatibility. */
+    u32 dial_pending;
+    u8 dial_pending_peer[6];
+    u32 dial_pending_deadline;
 };
 
 typedef char check_event_size[(sizeof(struct RfEvent) == 16) ? 1 : -1];
@@ -493,24 +499,63 @@ static void dial_cmgr_callback(void *handler, u8 event, int status) {
 }
 
 /* SDK lock held by the caller. Juxtaposed requests from a retry burst must
- * never reuse a CM handler, query or DLC still owned by the stack. */
-static void dial_begin(struct GraftState *s, const u8 *address) {
+ * never reuse a CM handler, query or DLC still owned by the stack. If a prior
+ * dial is still unwinding (or targets a different peer), queue one replacement
+ * peer with its arrival-anchored deadline so total queued+active lifetime never
+ * exceeds the daemon's REQUEST_LIFETIME_MS contract. */
+static void dial_start_with_deadline(struct GraftState *s, const u8 *address, u32 deadline) {
     if (!s->dial_registered || !s->bridge_ready || s->active ||
-        s->dial_held || s->dial_phase != DIAL_IDLE || !valid_address(address) ||
-        same_address(address, s->local_address)) return;
+        !valid_address(address) ||
+        same_address(address, s->local_address) ||
+        monotonic_seconds() >= deadline) return;
+    if (s->dial_held && s->dial_phase == DIAL_IDLE) {
+        /* Prior attempt already terminated (e.g. dial_sdp_callback / RFCOMM event 4)
+         * and was only awaiting dial_tick cleanup; release it before starting anew. */
+        s->dial_held = 0;
+        (void)CMGR_REMOVE_LINK(&s->dial_cmgr);
+    }
+    if (s->dial_held || s->dial_phase != DIAL_IDLE) {
+        if (s->dial_cancelled || !same_address(address, s->dial_peer)) {
+            bytes_copy(s->dial_pending_peer, address, 6);
+            s->dial_pending_deadline = deadline;
+            s->dial_pending = 1;
+        } else {
+            s->dial_pending = 0;
+        }
+        return;
+    }
+    s->dial_pending = 0;
     bytes_copy(s->dial_peer, address, 6);
     s->dial_cancelled = 0;
-    s->dial_deadline = monotonic_seconds() + 12u;
+    s->dial_deadline = deadline;
     s->dial_phase = DIAL_ACL;
     int rc = CMGR_CREATE_LINK(&s->dial_cmgr, address);
     s->dial_held = rc == 0 || rc == 2;
     if (!s->dial_held) s->dial_phase = DIAL_IDLE;
 }
 
+static void dial_begin(struct GraftState *s, const u8 *address) {
+    dial_start_with_deadline(s, address, monotonic_seconds() + 12u);
+}
+
 static void dial_tick(struct GraftState *s) {
-    if (!s->dial_held) return;
+    u32 now = monotonic_seconds();
+    if (s->dial_pending &&
+        (!s->bridge_ready || s->active || now >= s->dial_pending_deadline))
+        s->dial_pending = 0;
+
+    if (!s->dial_held) {
+        if (s->dial_pending && s->dial_phase == DIAL_IDLE) {
+            u8 next[6];
+            u32 next_deadline = s->dial_pending_deadline;
+            bytes_copy(next, s->dial_pending_peer, 6);
+            s->dial_pending = 0;
+            dial_start_with_deadline(s, next, next_deadline);
+        }
+        return;
+    }
     if (s->active != &s->client &&
-        (!s->bridge_ready || s->active || monotonic_seconds() >= s->dial_deadline))
+        (!s->bridge_ready || s->active || now >= s->dial_deadline))
         s->dial_cancelled = 1;
 
     if (s->dial_phase == DIAL_ACL) {
@@ -543,6 +588,13 @@ static void dial_tick(struct GraftState *s) {
     if (s->dial_phase == DIAL_IDLE && s->active != &s->client) {
         s->dial_held = 0;
         (void)CMGR_REMOVE_LINK(&s->dial_cmgr);
+        if (s->dial_pending && s->bridge_ready && !s->active) {
+            u8 next[6];
+            u32 next_deadline = s->dial_pending_deadline;
+            bytes_copy(next, s->dial_pending_peer, 6);
+            s->dial_pending = 0;
+            dial_start_with_deadline(s, next, next_deadline);
+        }
     }
 }
 
@@ -575,6 +627,7 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
             if (s->active != channel) (void)RF_DISCONNECT(channel);
             return;
         }
+        s->dial_pending = 0;
         if (outbound) {
             s->dial_phase = DIAL_IDLE;
         } else if (s->dial_held) {
@@ -725,7 +778,7 @@ static void *graft_worker(void *ignored) {
     for (;;) {
         diag_flush(s, &budget);
 #ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
-        if (s->dial_held) {
+        if (s->dial_held || s->dial_pending) {
             SDK_LOCK();
             dial_tick(s);
             SDK_UNLOCK();
@@ -976,6 +1029,7 @@ static void *graft_worker(void *ignored) {
                     if (kind == FRAME_CONNECT_CANCEL) {
                         if (s->dial_registered) {
                             SDK_LOCK();
+                            s->dial_pending = 0;
                             if (s->active != &s->client) s->dial_cancelled = 1;
                             dial_tick(s);
                             SDK_UNLOCK();
@@ -1008,6 +1062,15 @@ static void *graft_worker(void *ignored) {
 
 bridge_broken:
         __atomic_store_n(&s->bridge_ready, 0u, __ATOMIC_RELEASE);
+#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
+        if (s->dial_registered) {
+            SDK_LOCK();
+            s->dial_pending = 0;
+            if (s->active != &s->client) s->dial_cancelled = 1;
+            dial_tick(s);
+            SDK_UNLOCK();
+        }
+#endif
         if (fd >= 0) (void)CLOSE(fd);
         fd = -1;
         out_offset = out_length = in_used = 0;

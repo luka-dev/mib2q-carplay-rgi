@@ -6,5 +6,8 @@
 # The M.I.B. launcher also sources /mod/command.sh while installing M.I.B.
 # itself; $0 is then the launcher, and this file does nothing.
 case ${0##*/} in
-    command.sh) exec /bin/sh "${0%/*}/custom.sh" "$@" ;;
+    command.sh)
+        case $0 in */*) D=${0%/*} ;; *) D=. ;; esac
+        exec /bin/sh "$D/custom.sh" ${1+"$@"}
+        ;;
 esac

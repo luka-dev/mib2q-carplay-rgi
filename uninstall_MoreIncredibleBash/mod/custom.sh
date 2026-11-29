@@ -17,7 +17,7 @@ D=$(cd "$D" && pwd) || exit 1
 
 # GEM runs on MMX. Forward a manual RCC launch (false once on MMX -> no loop).
 if [ ! -d /mnt/app/eso/hmi/lsd ] && [ -d /net/mmx/mnt/app/eso/hmi/lsd ]; then
-    exec on -f mmx /bin/sh "$D/custom.sh" "$@"
+    exec on -f mmx /bin/sh "$D/custom.sh" ${1+"$@"}
 fi
 
 # Files we OWN (added at install; no stock backup exists for these).
@@ -94,9 +94,9 @@ for orig in \
     /mnt/app/eso/lib/libdm_modMain.so \
     /mnt/app/armle/lib/dll/deva-ctrl-qc.so \
     /mnt/app/armle/usr/sbin/mcd \
-    /mnt/app/etc/mcd.conf \
-    /mnt/app/eso/bin/apps/dio/smartphone_integrator.json \
-    /mnt/app/eso/bin/apps/dio/dio_manager.json \
+    /mnt/system/etc/mcd.conf \
+    /mnt/system/etc/eso/production/smartphone_integrator.json \
+    /mnt/system/etc/eso/production/dio_manager.json \
     /mnt/app/eso/hmi/lsd/jars/lang_data.zip \
     /mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so \
     /mnt/system/etc/pf.conf \
