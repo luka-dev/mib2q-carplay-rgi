@@ -28,7 +28,7 @@ final class LaneGuidanceSnapshot {
             out.status[i]=s>=0 && s<=255 ? s : 255;
             int[] raw=angles!=null && i<angles.length ? angles[i] : null;
             int m=raw==null ? 0 : Math.min(raw.length,16);
-            if (p<0 || s<0 || raw==null || raw.length>16 || a<-32768 || a>32767) out.complete=false;
+            if (p<0 || p>65535 || s<0 || s>255 || raw==null || raw.length>16 || a<-32768 || a>32767) out.complete=false;
             out.angles[i]=new int[m];
             for (int j=0;j<m;++j) {
                 int v=raw[j];

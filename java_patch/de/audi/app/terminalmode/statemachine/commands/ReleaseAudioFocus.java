@@ -11,6 +11,7 @@ import de.audi.atip.log.LogChannel;
 
 public class ReleaseAudioFocus extends AbstractCommand {
     private static final String LOGCLASS = "ReleaseAudioFocus";
+    private static final long MAX_DEFER_DELAY_MS = 3100L;
     private static volatile int deferredReleaseGeneration;
     private final IContext context;
     private final IAudioManager audioManager;
@@ -50,6 +51,9 @@ public class ReleaseAudioFocus extends AbstractCommand {
         final int gen,
         long delayMs
     ) {
+        if (delayMs > MAX_DEFER_DELAY_MS) {
+            delayMs = MAX_DEFER_DELAY_MS;
+        }
         ctx.getDispatcher().execute(
             new AbstractDispatcherRunnable("ReleaseAudioFocus.deferred") {
                 public void run() {
@@ -57,15 +61,14 @@ public class ReleaseAudioFocus extends AbstractCommand {
                         return;
                     }
                     IStateHandler stateHandler = (IStateHandler)ctx.get(IStateHandler.class);
+                    if (stateHandler != null
+                            && stateHandler.getCurrentState().isResourceOwnerDevice(Resource.AUDIO_MEDIA)) {
+                        return;
+                    }
                     TMDevice activeDevice = ctx.getDeviceManager().getActiveDevice();
                     boolean carplayActive = activeDevice != null
                         && activeDevice.isCarplayDevice()
                         && activeDevice.isActive();
-                    if (carplayActive
-                            && stateHandler != null
-                            && stateHandler.getCurrentState().isResourceOwnerDevice(Resource.AUDIO_MEDIA)) {
-                        return;
-                    }
                     long remainingMs = carplayActive
                         ? CarplayDSILifecycleController.getAudioFocusReleaseDelayMs()
                         : 0L;

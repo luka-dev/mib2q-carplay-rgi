@@ -203,7 +203,7 @@ public class DisplayManagerMIB2High extends DisplayManager implements IDisplayLi
         com.luka.carplay.framework.Log.w("DisplayManager",
             "cluster platform: kombiType=" + this.framework.getKombiType()
             + " sysConst(541)=" + this.framework.getSysConst(SYSCONST_KOMBI_VARIANT)
-            + " carplayCtx=" + (this.dc[CTX_CARPLAY_NAV] != null));
+            + " carplayCtx=" + (this.framework.getKombiType() != KOMBI_TYPE_G24 && this.dc[CTX_CARPLAY_NAV] != null));
     }
 
     /** G24 has no separate KDK layer, so every stock context gets a "+79" twin with the KDK
@@ -328,7 +328,9 @@ public class DisplayManagerMIB2High extends DisplayManager implements IDisplayLi
             }
             return;
         }
-        lastBlockedCarPlayContext = -1;
+        if (terminal == CLUSTER_TERMINAL) {
+            lastBlockedCarPlayContext = -1;
+        }
         /* Stock KDK-20 remap: while a KDK maneuver is visible, a switch to a stock map context is
          * redirected to its KDK-carrying twin (addKDKToContext).  Our CarPlay contexts (>= 80) are
          * self-composed — they already carry planes 98/99/101/102 — and MUST skip the remap, else

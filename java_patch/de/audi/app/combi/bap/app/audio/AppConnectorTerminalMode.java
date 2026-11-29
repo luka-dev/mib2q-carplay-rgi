@@ -68,7 +68,7 @@ public class AppConnectorTerminalMode extends AbstractAppConnectorAudio implemen
 
     private void pushCoverArt(CombiBAPCurrentStationInfo stationInfo) {
         try {
-            if (!com.luka.carplay.core.CarPlayApp.isActive()) {
+            if (!com.luka.carplay.core.CarPlayApp.isActive() || stationInfo == null) {
                 this.pictureProvider.reset();
                 return;
             }

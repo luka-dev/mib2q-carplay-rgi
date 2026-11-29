@@ -17,6 +17,7 @@ final class NativeCursorTransport implements CarplayBus.Listener {
     private static boolean installed;
 
     private volatile boolean ready;
+    private int readyGeneration;
     private final byte[] stateBuf = new byte[10];
     private static final byte[] HIDE_BUF = new byte[10];
 
@@ -37,8 +38,10 @@ final class NativeCursorTransport implements CarplayBus.Listener {
     public void onFrame(int type, int flags, byte[] p, int len) {
         if (p == null || (flags & CarplayBus.FLAG_BINARY) == 0) return;
         if (type == CarplayBus.EVT_CURSOR_READY && len >= 1) {
+            int gen = CarplayBus.getInstance().getConnectionGeneration();
             synchronized (this) {
                 ready = (p[0] != 0);
+                readyGeneration = gen;
                 /* Any ready transition or sticky replay invalidates native-side cached visibility
                  * without dropping desiredVisible, so the next show()/renew() resyncs cleanly. */
                 lastSentVisible = false;
@@ -47,8 +50,9 @@ final class NativeCursorTransport implements CarplayBus.Listener {
         }
     }
 
-    boolean available() {
-        return ready && CarplayBus.getInstance().isConnected();
+    synchronized boolean available() {
+        CarplayBus bus = CarplayBus.getInstance();
+        return ready && bus.isConnected() && readyGeneration == bus.getConnectionGeneration();
     }
 
     synchronized boolean show(int x, int y, boolean moving, boolean pressed, float opacity, long now) {

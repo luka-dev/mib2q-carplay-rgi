@@ -566,6 +566,13 @@ public class ClusterService implements NaviMoKoKDKConstants, PowerEventListener 
         this.logChannel.log(100000000, "ClusterService#updateRgActive( %1 )", flag);
         if (!flag && this.carplayRgiActive) {
             this.refreshRGIValid();
+            /* Keep the GatedCombiService restoration snapshot current if native
+             * guidance stops during CarPlay RGI, without disturbing live cluster
+             * view mode, HMI models, or KDK state. */
+            if (this.combiBAPListener.combiservice instanceof com.luka.carplay.rgd.GatedCombiService) {
+                this.updateDestinationInfo(null, 0, 0);
+                this.combiBAPListener.setRgActive(false);
+            }
             return;
         }
         this.refreshRGIValid();

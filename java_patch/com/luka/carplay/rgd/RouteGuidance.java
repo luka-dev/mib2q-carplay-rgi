@@ -824,10 +824,9 @@ public class RouteGuidance implements CarplayBus.Listener {
         /* When RGI is enabled (including live OFF -> ON toggle mid-session), ensure the
          * native RG gate is shut and retry on the 500ms worker cadence if Navigation
          * wasn't ready yet, even before a CarPlay route starts.  Skip once takeoverComplete
-         * so a concurrent POSITION/MAP_OVERLAY installScheduled never stalls presentation. */
-        if (!bap.isTakeoverComplete() && !bap.engageTakeover()) {
-            return true;
-        }
+         * so a concurrent POSITION/MAP_OVERLAY installScheduled never stalls presentation.
+         * Never block renderer prewarm while waiting for Navigation takeover. */
+        boolean takeoverPending = !rgActive && !bap.isTakeoverComplete() && !bap.engageTakeover();
 
         if (!routeWantsActive) {
             if (rgActive) {
@@ -838,7 +837,10 @@ public class RouteGuidance implements CarplayBus.Listener {
                 com.luka.carplay.core.AltScreenModule.setNavActive(false);
             }
             bap.continueRendererPrewarm();
-            return false;
+            return takeoverPending;
+        }
+        if (takeoverPending) {
+            return true;
         }
 
         if (!rgActive) {

@@ -170,7 +170,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         long last = lastPhoneOrSpeechAudioMs;
         if (last == 0L) return 0L;
         long elapsed = System.currentTimeMillis() - last;
-        return elapsed < 3000L ? (3000L - elapsed + 50L) : 0L;
+        if (elapsed < 0L || elapsed >= 3000L) return 0L;
+        return 3000L - elapsed + 50L;
     }
 
     public static boolean shouldKeepAudioFocusOnRelease() {
@@ -1337,6 +1338,10 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 if (CarPlaySettingsUi.isTouchpadCursorMode() && CursorPad.isActive()) {
                     c.onTouchEnd();
                 } else {
+                    if (atouchevent[padFirstActive].getTouchState()
+                            == de.audi.app.terminalmode.keyevents.TouchEvent.TOUCH_STATE_PRESSED) {
+                        c.onTouchEnd();
+                    }
                     c.onOneFinger(atouchevent[padFirstActive].getCurrentX(),
                         atouchevent[padFirstActive].getCurrentY());
                 }

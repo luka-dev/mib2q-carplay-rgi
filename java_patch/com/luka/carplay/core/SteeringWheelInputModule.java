@@ -20,6 +20,7 @@ package com.luka.carplay.core;
 import com.luka.carplay.framework.Log;
 
 import de.audi.app.terminalmode.keyevents.KeyState;
+import de.audi.atip.base.IFrameworkAccess;
 import de.audi.atip.mmicombi.IMMICombiScreenChangeManager;
 import de.audi.atip.mmicombi.exchange.MMICombiDisplayStatus;
 
@@ -41,8 +42,10 @@ public final class SteeringWheelInputModule implements Module {
     private static final long COLLAPSED_SELECT_WINDOW_MS = 600L;
 
     private static final Object SELECT_LOCK = new Object();
+    private static volatile IFrameworkAccess clockFramework;
     private static long pendingPressUntil;
     private static long pendingReleaseUntil;
+    private static boolean suppressedPressActive;
 
     private final RawKeyListener listener = new RawKeyListener();
     private FrameworkRef.ServiceHandle keyPanelHandle;
@@ -52,6 +55,7 @@ public final class SteeringWheelInputModule implements Module {
     private volatile IMMICombiScreenChangeManager combiManager;
     private ServiceRegistration listenerRegistration;
     private volatile boolean running;
+    private volatile boolean awaitingInitialSnapshot;
 
     public String name() { return "mfw-input"; }
 
@@ -91,6 +95,9 @@ public final class SteeringWheelInputModule implements Module {
             ? null : (IMMICombiScreenChangeManager)combiHandle.service();
         ServiceRegistration registration = null;
         try {
+            clockFramework = fw.framework();
+            clearPendingSelects();
+            awaitingInitialSnapshot = true;
             registration = fw.serviceManager().registerDSIListener(
                 DSI_INSTANCE, DSIKeyPanelListener.class.getName(), listener);
             panel.setNotification(DSIKeyPanel.ATTR_KEY2, listener);
@@ -101,11 +108,14 @@ public final class SteeringWheelInputModule implements Module {
             combiManager = manager;
             listenerRegistration = registration;
             running = true;
-            clearPendingSelects();
             Log.i(TAG, "raw MFW OK listener ready (key=40 mapContext="
                 + (manager == null ? "unavailable, using CarPlay RGI state" : "20") + ")");
             return true;
         } catch (Throwable t) {
+            running = false;
+            awaitingInitialSnapshot = false;
+            clockFramework = null;
+            clearPendingSelects();
             try { panel.clearNotification(DSIKeyPanel.ATTR_KEY2, listener); }
             catch (Throwable ignored) { }
             if (registration != null) {
@@ -125,6 +135,8 @@ public final class SteeringWheelInputModule implements Module {
         FrameworkRef.ServiceHandle handle = keyPanelHandle;
         FrameworkRef.ServiceHandle combiHandle = combiManagerHandle;
         running = false;
+        awaitingInitialSnapshot = false;
+        clockFramework = null;
         keyPanel = null;
         combiManager = null;
         listenerRegistration = null;
@@ -144,19 +156,28 @@ public final class SteeringWheelInputModule implements Module {
         if (combiHandle != null) combiHandle.release();
     }
 
+    private static long nowMs() {
+        IFrameworkAccess fw = clockFramework;
+        return fw != null ? fw.getMonotonicTime() : System.currentTimeMillis();
+    }
+
     /** Consume only the TerminalMode DDS_SELECT that originated as raw MFW key 40.
      *  The stock keyboard stack posts the collapsed HMI event asynchronously, so
-     *  the short-lived marker is armed in the raw DSI callback first. */
+     *  the short-lived marker is armed in the raw DSI callback first.  A RELEASED
+     *  event is only swallowed when its paired PRESSED was actually suppressed,
+     *  preventing a race from leaving Select/knobHeld stuck pressed. */
     public static boolean consumeCollapsedSelect(KeyState state) {
-        long now = System.currentTimeMillis();
+        long now = nowMs();
         synchronized (SELECT_LOCK) {
             if (state != null && state.is(KeyState.PRESSED)) {
                 boolean consume = pendingPressUntil >= now;
                 pendingPressUntil = 0L;
+                suppressedPressActive = consume;
                 return consume;
             }
             if (state != null && state.is(KeyState.RELEASED)) {
-                boolean consume = pendingReleaseUntil >= now;
+                boolean consume = suppressedPressActive && pendingReleaseUntil >= now;
+                suppressedPressActive = false;
                 pendingReleaseUntil = 0L;
                 return consume;
             }
@@ -165,18 +186,28 @@ public final class SteeringWheelInputModule implements Module {
     }
 
     private static void armCollapsedSelect(int rawState) {
-        long until = System.currentTimeMillis() + COLLAPSED_SELECT_WINDOW_MS;
+        long until = nowMs() + COLLAPSED_SELECT_WINDOW_MS;
         synchronized (SELECT_LOCK) {
-            if (rawState == KST_PRESSED) pendingPressUntil = until;
-            else if (rawState == KST_RELEASED) pendingReleaseUntil = until;
+            if (rawState == KST_PRESSED) {
+                pendingPressUntil = until;
+            } else if (rawState == KST_RELEASED) {
+                /* Drop any unconsumed press marker from a raced press so it cannot
+                 * swallow a subsequent centre-console DDS press within the window. */
+                pendingPressUntil = 0L;
+                pendingReleaseUntil = until;
+            }
         }
     }
 
     /** A real centre-console DDS event must never consume a stale wheel marker. */
     private static void clearCollapsedSelect(int rawState) {
         synchronized (SELECT_LOCK) {
-            if (rawState == KST_PRESSED) pendingPressUntil = 0L;
-            else if (rawState == KST_RELEASED) pendingReleaseUntil = 0L;
+            if (rawState == KST_PRESSED) {
+                pendingPressUntil = 0L;
+                suppressedPressActive = false;
+            } else if (rawState == KST_RELEASED) {
+                pendingReleaseUntil = 0L;
+            }
         }
     }
 
@@ -184,6 +215,7 @@ public final class SteeringWheelInputModule implements Module {
         synchronized (SELECT_LOCK) {
             pendingPressUntil = 0L;
             pendingReleaseUntil = 0L;
+            suppressedPressActive = false;
         }
     }
 
@@ -206,6 +238,13 @@ public final class SteeringWheelInputModule implements Module {
     private final class RawKeyListener implements DSIKeyPanelListener {
         public void updateKey2(int keyboardId, int keyCode, int keyState,
                                int timeStamp, int validFlag) {
+            /* DSIKeyPanelDispatcher always delivers one initial cached ATTR_KEY2
+             * snapshot to confirm setNotification(); ignore it so a stale cached
+             * key 40 press never fires a phantom MFW OK action on start. */
+            if (awaitingInitialSnapshot) {
+                awaitingInitialSnapshot = false;
+                return;
+            }
             if (!running || validFlag != ATTR_VALID) return;
 
             if (keyCode == KEY_DDS) {

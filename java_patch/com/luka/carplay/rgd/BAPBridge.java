@@ -703,6 +703,7 @@ public class BAPBridge {
         if (!initialized) return false;
 
         try {
+            if (bapSessionStarted) bapGuidanceOwned = true;
             bapSessionStarted = false;
             clearPositionScroll();
             inApproachZone = false;
@@ -846,6 +847,7 @@ public class BAPBridge {
         if (!initialized) return;
 
         try {
+            if (bapSessionStarted) bapGuidanceOwned = true;
             bapSessionStarted = false;
             clearPositionScroll();
             /* Lightweight stop — reset internal state only.

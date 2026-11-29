@@ -76,6 +76,13 @@ final class SideStreets {
             return new int[]{SIDE_FIXED_ZERO};
         }
 
+        /* Match ManeuverMapper's absent-metadata normalization (commit 8bc44f0a):
+         * apps may omit optional JunctionType on ordinary turns while still
+         * supplying road angles. Explicit unknown junction values remain rejected. */
+        if (junctionType == ManeuverMapper.JUNCTION_NOT_SET) {
+            junctionType = ManeuverMapper.JUNCTION_SINGLE_INTERSECTION;
+        }
+
         /*
          * MHI3 only computes dynamic sidestreets for specific maneuver types.
          * All other types get empty sidestreets (e.g. ON_RAMP=9, UTurn=4/18/26,
@@ -104,7 +111,7 @@ final class SideStreets {
         /* Unknown junction types: native treats as "no info" and does not compute side streets. */
         if (junctionType != 0 && junctionType != 1) return new int[0];
 
-        if (junctionType == 1) {
+        if (junctionType == 1 || maneuverType == ManeuverMapper.MT_U_TURN_AT_ROUNDABOUT) {
             return occupiedSidestreetsRoundabout(drivingSide, junctionAngles, exitAngle);
         }
         return occupiedSidestreetsIntersection(junctionAngles, exitAngle);

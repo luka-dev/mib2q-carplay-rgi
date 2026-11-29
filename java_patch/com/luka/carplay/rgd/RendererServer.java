@@ -237,11 +237,13 @@ public class RendererServer {
                     try { s.close(); } catch (Exception e2) {}
                 }
             } catch (IOException e) {
-                if (running) {
-                }
                 /* If the listen socket was closed (dispose()), exit. */
                 synchronized (lock) {
                     if (server == null || server.isClosed()) break;
+                }
+                if (running) {
+                    Log.w(TAG, "accept error: " + e.getMessage());
+                    try { Thread.sleep(100L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
                 }
             }
         }

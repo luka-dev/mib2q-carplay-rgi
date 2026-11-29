@@ -17,7 +17,9 @@ final class AmapRoundaboutCompensation implements ManeuverCompensation {
         }
         if (value.junctionType != ManeuverMapper.JUNCTION_ROUNDABOUT) return;
         if (value.type == ManeuverMapper.MT_ROUNDABOUT_EXIT_2) {
-            value.roundaboutDeparture = true;
+            if (!value.hasAngle()) {
+                value.roundaboutDeparture = true;
+            }
         } else if (!value.hasAngle()) {
             value.angle = value.type == ManeuverMapper.MT_ROUNDABOUT_EXIT_1 ? -90 : 90;
             value.anglePresent = true;

@@ -168,6 +168,21 @@ public final class PadGestures {
         p2Zooming = false; p2BaseDist = 0; p2RefDist = 0; p2Mode = P2_UNDECIDED;
     }
 
+    /** Clear a stale blocked latch from an earlier cancel() whose lift was lost
+     *  under a popup or focus switch, only when a brand-new hardware touch-down begins. */
+    public void clearStaleBlock() {
+        if (blocked) {
+            blocked = false;
+            fingers = 0;
+            p2TrailingOne = false;
+            movedPastDeadzone = false;
+            strokeDownValid = false;
+            microRemX = 0.0; microRemY = 0.0;
+            histCount = 0;
+            p2Zooming = false; p2BaseDist = 0; p2RefDist = 0; p2Mode = P2_UNDECIDED;
+        }
+    }
+
     /**
      * Soft resting-finger timeout (replaces hard cancel on 3 s idle):
      * releases non-knob contacts and clears motion state WITHOUT setting blocked=true,

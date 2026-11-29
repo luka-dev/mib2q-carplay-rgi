@@ -551,6 +551,9 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     pad.wakePending = false;
                     pad.gestures.cancel(); return true;
                 }
+                if (!owned) {
+                    pad.gestures.clearStaleBlock();
+                }
                 if (!pad.visible && event.getFingerCount() == 1) {
                     /* Defer waking the hidden cursor until deliberate finger travel (>= WAKE_MOVE_PAD),
                      * so touching the top of the knob to press DDS_SELECT never hijacks the knob click. */

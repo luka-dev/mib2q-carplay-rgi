@@ -209,6 +209,8 @@ public final class CarPlayApp {
         if (wasActive) {
             try { CursorPad.hideOnDeactivate(); }
             catch (Throwable t) { Log.w(TAG, "cursor hide on deactivate: " + t); }
+            try { com.luka.carplay.input.TouchpadController.getInstance().onTouchEnd(); }
+            catch (Throwable t) { Log.w(TAG, "touchpad reset on deactivate: " + t); }
         }
         return gen;
     }

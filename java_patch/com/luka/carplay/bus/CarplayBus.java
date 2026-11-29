@@ -160,6 +160,10 @@ public final class CarplayBus {
         synchronized (lock) { return sock != null; }
     }
 
+    public int getConnectionGeneration() {
+        synchronized (lock) { return connectionGeneration; }
+    }
+
     /* ---- listeners ---- */
     public void on(final int type, final Listener l) {
         if (type < 0 || type >= MAX_TYPES) return;

@@ -22,7 +22,7 @@ public final class Log {
      * connect without a reboot.  /tmp is cleared by a reboot; /mnt/app survives it. */
     private static final String VERBOSE_MARKERS =
         "/mnt/app/carplay_verbose:/tmp/carplay_verbose";
-    private static int level = resolveLevel();
+    private static volatile int level = resolveLevel();
 
     /** Re-read the markers; called at each CarPlay session start. */
     public static void refreshLevel() { level = resolveLevel(); }
@@ -158,7 +158,11 @@ public final class Log {
             }
             if (f != null) {
                 f.println(line);                        /* /tmp/carplay_java.log (autoflush) */
-                fileBytes += bytes;
+                if (f.checkError()) {
+                    resetFileAfterFailure();
+                } else {
+                    fileBytes += bytes;
+                }
             }
         }
     }

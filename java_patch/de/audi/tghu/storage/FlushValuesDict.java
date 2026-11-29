@@ -20,7 +20,7 @@
 package de.audi.tghu.storage;
 
 public final class FlushValuesDict {
-    public static int[][] values = new int[][]{
+    public static volatile int[][] values = new int[][]{
         {1101, 10, 0},
         {1002, 200, 0},
         {1002, 19, 0},
@@ -57,7 +57,7 @@ public final class FlushValuesDict {
         {1011, 7, 0},
         {1011, 8, 0}
     };
-    public static int[][] valuesSetup = new int[][]{
+    public static volatile int[][] valuesSetup = new int[][]{
         {1002, 110, 0},
         {1002, 120, 0},
         {1002, 220, 0},
