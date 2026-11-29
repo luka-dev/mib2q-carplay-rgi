@@ -1,12 +1,10 @@
 #!/bin/sh
 # M.I.B. -> Advanced Settings -> Run Custom Script.  QNX 6.5 /bin/sh is ksh.
-# Standalone Bluetooth + CarPlay pairing reset:
+# Standalone install-time CarPlay pairing reset (zero Java runtime hooks):
 #   - wipes persisted Wireless CarPlay keys, policy, peer names, and runtime markers
-#     (preserving AP config wireless_carplay.env and wifi_internet);
-#   - plants one-shot boot markers (/mnt/persist/carplay/reset_bt_once and
-#     /mnt/persist/carplay/reset_tm_once) so the HMI cleanly forgets all stock
-#     Bluetooth trusted devices (DSIBluetooth.requestRemoveAuthentication) and all
-#     persisted CarPlay/TerminalMode phones on next boot without resetting BT name/power.
+#     (preserving AP config wireless_carplay.env, wifi_internet, and Bluetooth pairings);
+#   - clears stock TerminalMode / CarPlay persisted device list (namespace 1008, key 1)
+#     directly through stock /mnt/app/eso/bin/dumb_persistence_writer.
 # Safe and idempotent.
 # Copyright (c) 2026 LuKa (@LuKa_dev)
 set -u
@@ -28,33 +26,44 @@ wipe_wireless_pairings() {
     rm -f "$WIRELESS_DIR/wireless_policy.conf" "$WIRELESS_DIR/wireless_policy.conf.tmp" \
           "$WIRELESS_DIR/wireless_peer_names.conf" "$WIRELESS_DIR/wireless_peer_names.tmp" \
           "$WIRELESS_DIR/peer_names" "$WIRELESS_DIR/peer_names.tmp" \
-          "$WIRELESS_DIR/last_connected"
+          "$WIRELESS_DIR/last_connected" \
+          "$WIRELESS_DIR/reset_bt_once" "$WIRELESS_DIR/reset_tm_once"
     rm -rf "$WIRELESS_DIR/pairing" "$WIRELESS_DIR/keychains"
     mkdir -p "$WIRELESS_DIR/pairing" && chmod 700 "$WIRELESS_DIR/pairing" || return 1
     rm -f /tmp/carplay_manual_peer /tmp/carplay_bt_fallback /tmp/carplay_rfcomm_active \
           /tmp/carplay_bt_wake /tmp/carplay_bt_probe
 }
 
-echo "custom.sh: CarPlay + Bluetooth pairing reset"
-mount -uw /mnt/persist 2>/dev/null || true
+clear_stock_carplay_persistence() {
+    # Empty stock TerminalMode StreamableStorageContainer (namespace=1008, key=1):
+    # 8-byte CRC32(00000001 00000000) = 0x5842f6d9 + version=1 + count=0 (verified against stock JAR).
+    dpw=${CARPLAY_PERSIST_WRITER:-/mnt/app/eso/bin/dumb_persistence_writer}
+    [ -x "$dpw" ] || dpw=/eso/bin/dumb_persistence_writer
+    if [ -x "$dpw" ]; then
+        if LD_LIBRARY_PATH=/mnt/app/eso/lib:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/usr/lib \
+           IPL_CONFIG_DIR=/mnt/system/etc/eso/production \
+           "$dpw" --flush -t blob 1008 1 000000005842f6d90000000100000000; then
+            echo "  cleared stock CarPlay/TerminalMode device list (persistence 1008:1)"
+        else
+            echo "  WARN could not clear stock CarPlay/TerminalMode list via $dpw"
+        fi
+    else
+        echo "  WARN dumb_persistence_writer not found; skipped stock 1008:1 clear"
+    fi
+}
 
-if [ ! -f /mnt/app/eso/hmi/lsd/jars/carplay_hook.jar ] &&
-   [ ! -f /mnt/app/eso/hmi/lsd/jars/carplay_hook_cn.jar ]; then
-    echo "  WARN carplay_hook*.jar is not installed; wireless keys will be wiped and"
-    echo "       reset markers armed, but stock BT/CarPlay HMI reset needs the CarPlay patch."
-fi
+echo "custom.sh: CarPlay pairing reset (install-time)"
+mount -uw /mnt/persist 2>/dev/null || true
 
 mkdir -p "$WIRELESS_DIR/pairing" || { echo "FAILED: cannot create $WIRELESS_DIR/pairing"; exit 1; }
 chmod 700 "$WIRELESS_DIR" "$WIRELESS_DIR/pairing" || { echo "FAILED: chmod $WIRELESS_DIR"; exit 1; }
 
 wipe_wireless_pairings || { echo "FAILED: wipe wireless pairings"; exit 1; }
-
-: > "$WIRELESS_DIR/reset_bt_once" && chmod 600 "$WIRELESS_DIR/reset_bt_once" || { echo "FAILED: write reset_bt_once"; exit 1; }
-: > "$WIRELESS_DIR/reset_tm_once" && chmod 600 "$WIRELESS_DIR/reset_tm_once" || { echo "FAILED: write reset_tm_once"; exit 1; }
+clear_stock_carplay_persistence
 
 sync
 echo "Making sure it is saved (5 s)..."
 sleep "${CARPLAY_SAVE_WAIT:-5}"   # host tests set 0
 wipe_wireless_pairings || true
 sync
-echo "DONE (reset-pairings). Reboot the HU to forget all BT and CarPlay phones."
+echo "DONE (reset-pairings). Reboot the HU."

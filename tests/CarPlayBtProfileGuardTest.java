@@ -39,8 +39,6 @@ public final class CarPlayBtProfileGuardTest {
                         calls.add("connect:" + args[0] + ":" + args[1]);
                     } else if ("setAccessibleMode".equals(name)) {
                         calls.add("accessible:" + args[0]);
-                    } else if ("requestRemoveAuthentication".equals(name)) {
-                        calls.add("removeAuth:" + args[0]);
                     }
                     return null;
                 }
@@ -198,8 +196,7 @@ public final class CarPlayBtProfileGuardTest {
         CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
         File probe = new File(rfcomm.getPath() + ".probe");
         File wake = new File(rfcomm.getPath() + ".wake");
-        File resetBt = new File(rfcomm.getPath() + ".reset_bt");
-        probe.delete(); wake.delete(); resetBt.delete();
+        probe.delete(); wake.delete();
 
         TrustedDevice newPhone = device("DE:AD:BE:EF:00:01", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
         CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ newPhone }, 1, 100000L);
@@ -300,41 +297,8 @@ public final class CarPlayBtProfileGuardTest {
         CarPlayBtProfileGuard.syncBeaconMode(dsi, 501000L);
         check(calls.isEmpty(), "must not disable user-enabled BT discoverability, got " + calls);
 
-        // 9. One-shot installer BT pairing reset via .reset_bt marker (waits for BTSTATE_ON!)
-        CarPlayBtProfileGuard.configurePathsForTest(
-            policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath());
-        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
-        writeFile(resetBt, "");
         probe.delete(); wake.delete();
-        calls.clear();
-        // Early-boot empty snapshot before BTSTATE_ON must NOT consume the reset marker
-        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[0], 1, 599000L);
-        check(resetBt.exists() && calls.isEmpty(), "must not consume BT reset marker before BTSTATE_ON");
-
-        // Now BTSTATE_ON arrives with real trusted devices -> removes all and deletes marker
-        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{
-            device("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP),
-            device("AA:BB:CC:DD:EE:FF", 0)
-        }, 1, 599500L);
-        check(resetBt.exists() && calls.isEmpty(), "still must wait for BTSTATE_ON");
-        CarPlayBtProfileGuard.handleBtState(dsi, DSIBluetooth.BTSTATE_ON, 1, 600000L);
-        check(calls.size() == 2
-                && calls.contains("removeAuth:01:02:03:04:05:06")
-                && calls.contains("removeAuth:AA:BB:CC:DD:EE:FF"),
-            "BT reset marker must remove authentication for all trusted devices once BTSTATE_ON, got " + calls);
-        check(!resetBt.exists(), "BT reset marker must be deleted after one-shot reset");
-        check(!probe.exists() && !wake.exists(), "BT reset pass must not trigger wake or probe");
-
-        // Pairing a brand-new phone right after reset must NOT delete it
-        calls.clear();
-        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{
-            device("FE:ED:FA:CE:00:01", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP)
-        }, 1, 605000L);
-        check(!calls.contains("removeAuth:FE:ED:FA:CE:00:01"), "post-reset new phone must not be deleted");
-        check(probe.exists(), "post-reset new phone should get one-shot CarPlay probe");
-
-        probe.delete(); wake.delete(); resetBt.delete();
         policy.delete(); settings.delete(); fallback.delete(); rfcomm.delete(); dir.delete();
-        System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, idle BT ACL preserved, CarPlay-active A2DP/PBAP/HFP block, bt_fallback, passenger exemption, MMI toggles, new-phone probe, BT beacon, one-shot BT reset)");
+        System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, idle BT ACL preserved, CarPlay-active A2DP/PBAP/HFP block, bt_fallback, passenger exemption, MMI toggles, new-phone probe, BT beacon)");
     }
 }

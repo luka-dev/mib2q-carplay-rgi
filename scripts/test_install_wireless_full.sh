@@ -379,10 +379,17 @@ cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$US_APP/eso/bin/apps/sma
 cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$US_APP/eso/bin/apps/btstack" ||
     fail find-err "stock btstack not restored when find exited non-zero"
 
-# ---- 10. Pairing reset (standalone package, custom.sh action, and install drop-in flag) ----
+# ---- 10. Pairing reset (pure install-time: standalone, custom.sh action, and install drop-in flag) ----
 make_unit us
 run_install "cat $T/us" || fail reset-setup "install failed"
 mkdir -p "$U/mnt/persist/carplay/pairing" "$U/mnt/persist/carplay/keychains"
+DPW_STUB="$T/stub_dpw.sh"
+DPW_LOG="$T/dpw.log"
+cat > "$DPW_STUB" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$DPW_LOG"
+STUB
+chmod 755 "$DPW_STUB"
 printf 'wireless=1\nknown=bt:01:02:03:04:05:06\n' > "$U/mnt/persist/carplay/wireless_policy.conf"
 printf 'bt:01:02:03:04:05:06=Artem iPhone\n' > "$U/mnt/persist/carplay/wireless_peer_names.conf"
 printf 'bt:01:02:03:04:05:06=legacy\n' > "$U/mnt/persist/carplay/peer_names"
@@ -395,7 +402,8 @@ printf 'AA:BB:CC:DD:EE:FF 1\n' > "$U/tmp/carplay_bt_wake"
 printf 'AA:BB:CC:DD:EE:FF\n' > "$U/tmp/carplay_rfcomm_active"
 
 # 10a. Standalone reset_pairings_MoreIncredibleBash
-CARPLAY_SAVE_WAIT=0 "$SH" "$T/rmod/custom.sh" > "$T/log" 2>&1 || fail reset-standalone "standalone reset failed"
+rm -f "$DPW_LOG"
+DPW_LOG="$DPW_LOG" CARPLAY_PERSIST_WRITER="$DPW_STUB" CARPLAY_SAVE_WAIT=0 "$SH" "$T/rmod/custom.sh" > "$T/log" 2>&1 || fail reset-standalone "standalone reset failed"
 [ ! -e "$U/mnt/persist/carplay/wireless_policy.conf" ] || fail reset-standalone "policy not wiped"
 [ ! -e "$U/mnt/persist/carplay/wireless_peer_names.conf" ] || fail reset-standalone "wireless_peer_names.conf not wiped"
 [ ! -e "$U/mnt/persist/carplay/peer_names" ] || fail reset-standalone "peer_names not wiped"
@@ -406,28 +414,30 @@ CARPLAY_SAVE_WAIT=0 "$SH" "$T/rmod/custom.sh" > "$T/log" 2>&1 || fail reset-stan
 [ "$(cat "$U/mnt/persist/carplay/wireless_carplay.env")" = "AP_SSID=Audi_CarPlay" ] ||
     fail reset-standalone "wireless_carplay.env clobbered"
 [ "$(cat "$U/mnt/persist/carplay/wifi_internet")" = "1" ] || fail reset-standalone "wifi_internet clobbered"
-[ -f "$U/mnt/persist/carplay/reset_bt_once" ] && [ -f "$U/mnt/persist/carplay/reset_tm_once" ] ||
-    fail reset-standalone "one-shot HMI reset markers missing"
+[ ! -e "$U/mnt/persist/carplay/reset_bt_once" ] && [ ! -e "$U/mnt/persist/carplay/reset_tm_once" ] ||
+    fail reset-standalone "unexpected Java runtime reset markers left behind"
+grep -qx -- '--flush -t blob 1008 1 000000005842f6d90000000100000000' "$DPW_LOG" ||
+    fail reset-standalone "dumb_persistence_writer not invoked with exact empty 1008:1 blob"
 [ "$(stat -c '%a' "$U/mnt/persist/carplay")" = "700" ] && [ "$(stat -c '%a' "$U/mnt/persist/carplay/pairing")" = "700" ] ||
     fail reset-standalone "persist/pairing dir modes != 700"
 
 # 10b. install_MoreIncredibleBash/mod/custom.sh reset-pairings
-rm -f "$U/mnt/persist/carplay/reset_bt_once" "$U/mnt/persist/carplay/reset_tm_once"
+rm -f "$DPW_LOG"
 printf 'key2\n' > "$U/mnt/persist/carplay/pairing/key2"
-CARPLAY_SAVE_WAIT=0 "$SH" "$T/mod/custom.sh" reset-pairings > "$T/log" 2>&1 || fail reset-action "custom.sh reset-pairings failed"
+DPW_LOG="$DPW_LOG" CARPLAY_PERSIST_WRITER="$DPW_STUB" CARPLAY_SAVE_WAIT=0 "$SH" "$T/mod/custom.sh" reset-pairings > "$T/log" 2>&1 || fail reset-action "custom.sh reset-pairings failed"
 [ ! -e "$U/mnt/persist/carplay/pairing/key2" ] || fail reset-action "pairing key2 not wiped"
-[ -f "$U/mnt/persist/carplay/reset_bt_once" ] && [ -f "$U/mnt/persist/carplay/reset_tm_once" ] ||
-    fail reset-action "one-shot markers missing after reset-pairings action"
+grep -qx -- '--flush -t blob 1008 1 000000005842f6d90000000100000000' "$DPW_LOG" ||
+    fail reset-action "dumb_persistence_writer not invoked on reset-pairings action"
 
 # 10c. Drop-in mod/reset_pairings flag file triggers reset during install
-rm -f "$U/mnt/persist/carplay/reset_bt_once" "$U/mnt/persist/carplay/reset_tm_once"
+rm -f "$DPW_LOG"
 printf 'key3\n' > "$U/mnt/persist/carplay/pairing/key3"
 printf 'wireless=1\nknown=bt:01:02:03:04:05:06\n' > "$U/mnt/persist/carplay/wireless_policy.conf"
 : > "$T/mod/reset_pairings"
-run_install "cat $T/us" || fail reset-dropin "install with reset_pairings flag failed"
+DPW_LOG="$DPW_LOG" CARPLAY_PERSIST_WRITER="$DPW_STUB" run_install "cat $T/us" || fail reset-dropin "install with reset_pairings flag failed"
 [ ! -e "$U/mnt/persist/carplay/pairing/key3" ] || fail reset-dropin "pairing key3 not wiped by drop-in flag"
 [ ! -e "$U/mnt/persist/carplay/wireless_policy.conf" ] || fail reset-dropin "policy not wiped by drop-in flag"
-[ -f "$U/mnt/persist/carplay/reset_bt_once" ] && [ -f "$U/mnt/persist/carplay/reset_tm_once" ] ||
-    fail reset-dropin "one-shot markers missing after drop-in install reset"
+grep -qx -- '--flush -t blob 1008 1 000000005842f6d90000000100000000' "$DPW_LOG" ||
+    fail reset-dropin "dumb_persistence_writer not invoked on drop-in install reset"
 
 echo "Unified full M.I.B. wireless+wired installer/uninstaller E2E ($SH): PASS"

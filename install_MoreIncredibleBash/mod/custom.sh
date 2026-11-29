@@ -868,7 +868,8 @@ wipe_wireless_pairings() {
     rm -f "$WIRELESS_DIR/wireless_policy.conf" "$WIRELESS_DIR/wireless_policy.conf.tmp" \
           "$WIRELESS_DIR/wireless_peer_names.conf" "$WIRELESS_DIR/wireless_peer_names.tmp" \
           "$WIRELESS_DIR/peer_names" "$WIRELESS_DIR/peer_names.tmp" \
-          "$WIRELESS_DIR/last_connected"
+          "$WIRELESS_DIR/last_connected" \
+          "$WIRELESS_DIR/reset_bt_once" "$WIRELESS_DIR/reset_tm_once"
     # Wipe pairing keys and AirPlay keychains while preserving wireless_carplay.env / wifi_internet.
     rm -rf "$WIRELESS_DIR/pairing" "$WIRELESS_DIR/keychains"
     mkdir -p "$WIRELESS_DIR/pairing" && chmod 700 "$WIRELESS_DIR/pairing" || { echo "  ERROR recreate pairing dir"; return 1; }
@@ -876,18 +877,32 @@ wipe_wireless_pairings() {
           /tmp/carplay_bt_wake /tmp/carplay_bt_probe
 }
 
+clear_stock_carplay_persistence() {
+    # Empty stock TerminalMode StreamableStorageContainer (namespace=1008, key=1):
+    # 8-byte CRC32(00000001 00000000) = 0x5842f6d9 + version=1 + count=0 (verified against stock JAR).
+    dpw=${CARPLAY_PERSIST_WRITER:-/mnt/app/eso/bin/dumb_persistence_writer}
+    [ -x "$dpw" ] || dpw=/eso/bin/dumb_persistence_writer
+    if [ -x "$dpw" ]; then
+        if LD_LIBRARY_PATH=/mnt/app/eso/lib:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/usr/lib \
+           IPL_CONFIG_DIR=/mnt/system/etc/eso/production \
+           "$dpw" --flush -t blob 1008 1 000000005842f6d90000000100000000; then
+            echo "  cleared stock CarPlay/TerminalMode device list (persistence 1008:1)"
+        else
+            echo "  WARN could not clear stock CarPlay/TerminalMode list via $dpw"
+        fi
+    else
+        echo "  WARN dumb_persistence_writer not found; skipped stock 1008:1 clear"
+    fi
+}
+
 reset_pairings() {
-    echo "  resetting paired Bluetooth and CarPlay phones..."
+    echo "  resetting paired CarPlay phones (install-time, no BT wipe)..."
     mount -uw /mnt/persist 2>/dev/null || true
     mkdir -p "$WIRELESS_DIR/pairing" || { echo "  ERROR cannot create $WIRELESS_DIR/pairing"; return 1; }
     chmod 700 "$WIRELESS_DIR" "$WIRELESS_DIR/pairing" || { echo "  ERROR chmod $WIRELESS_DIR"; return 1; }
     wipe_wireless_pairings || return 1
-    # Plant one-shot boot markers so Java HMI removes every stock Bluetooth trusted device
-    # (via DSIBluetooth.requestRemoveAuthentication) and every stock CarPlay/TerminalMode
-    # persisted phone (via IDeviceManager + IStreamableStorageContainer + DSISmartphoneIntegration).
-    : > "$WIRELESS_DIR/reset_bt_once" && chmod 600 "$WIRELESS_DIR/reset_bt_once" || { echo "  ERROR write reset_bt_once"; return 1; }
-    : > "$WIRELESS_DIR/reset_tm_once" && chmod 600 "$WIRELESS_DIR/reset_tm_once" || { echo "  ERROR write reset_tm_once"; return 1; }
-    echo "  pairings cleared (wireless keys wiped; BT + CarPlay HMI reset armed for next boot)"
+    clear_stock_carplay_persistence
+    echo "  CarPlay pairings cleared (wireless keys + stock 1008:1 wiped; Bluetooth kept intact)"
 }
 
 echo "custom.sh: CarPlay $ACTION"
@@ -1074,7 +1089,7 @@ reset-pairings)
     sleep "${CARPLAY_SAVE_WAIT:-5}"   # host tests set 0
     wipe_wireless_pairings || true
     sync
-    echo "DONE (reset-pairings). Reboot the HU to forget all BT and CarPlay phones."
+    echo "DONE (reset-pairings). Reboot the HU."
     ;;
 uninstall)
     # Restore stock SI before uninstall_wireless deletes $SI_WIRELESS_DIR (the launcher's target).
