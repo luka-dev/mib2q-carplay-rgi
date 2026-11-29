@@ -48,6 +48,6 @@ flowchart LR
 
 ## 🧪 Development references
 
-The [scene algorithm](UPMIX_SCENE_ALGORITHM_2026-10-08.md) retains the mathematical derivation and implementation experiments. [Compute budget](UPMIX_COMPUTE_BUDGET.md), [datasets and teachers](UPMIX_DATASETS_AND_TEACHERS.md), and [literature](UPMIX_LITERATURE.md) provide research context. Use the runtime guide above for current parameters.
+The [scene algorithm](UPMIX_SCENE_ALGORITHM_2026-10-08.md) retains the mathematical derivation and implementation experiments. [Vocal experiment](UPMIX_VOCAL_EXPERIMENT.md), [front height reconstruction](FRONT_HEIGHT_RECONSTRUCTION.md), [height lab comparison](HEIGHT_LAB_COMPARISON.md), [compute budget](UPMIX_COMPUTE_BUDGET.md), [datasets and teachers](UPMIX_DATASETS_AND_TEACHERS.md), and [literature](UPMIX_LITERATURE.md) provide research context. Use the runtime guide above for current parameters.
 
 [Audio history](archive/README.md) contains retired models, old tuning and listening journals. [Documentation home](../README.md).
