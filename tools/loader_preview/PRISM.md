@@ -2,6 +2,15 @@
 
 The glass Apple and animated spectral reflections are the production waiting
 screen. The SOFT signature is `@LuKa_dev`, SF Rounded Medium, 122×18 panel pixels.
+The loader opens 1.05 seconds into the shader timeline with a visible outline and
+early color. The glass reaches full color 0.80 seconds later. The logo is about
+22% larger in each dimension than the previous version.
+
+On the HU the signature is shown by default. Launch `altscreen_render` with
+`DISABLE_SIGNATURE=1` in its environment to hide it and center the Apple.
+Only the exact value `1` disables the signature. The stock launch scripts
+leave this variable unset. A change takes effect on the next renderer launch.
+
 Glyphs and material are embedded; the HU performs no font or image-file lookup.
 
 At disconnect the persistent surface freezes until Java restores the stock map.
@@ -34,8 +43,8 @@ cannot evict it. Normal video has no added animation timer.
 - `prism_preview.c`: macOS preview; optional guide outlines are desktop-only geometry.
 
 Each frame clears the window to opaque black and draws both artwork rectangles
-in one batch at native resolution. The shader covers 2.40% of the 1440×542 panel
-in full view, or 1.67% in compact view. These are pixel-area figures, not measured
+in one batch at native resolution. The shader covers 3.42% of the 1440×542 panel
+in full view, or 2.34% in compact view with the signature enabled. These are pixel-area figures, not measured
 GPU speedups. Moving/changing layout leaves no previous artwork behind.
 
 The panel is 292×110 mm; the signature is 24.74×3.65 mm at native resolution.
@@ -60,7 +69,7 @@ The preview links GLFW statically and uses macOS system frameworks. The generate
 Controls: **R** replay, **V** full/compact, **S** Sport/Classic, **G** guides,
 **Enter** fly into the demo video, **Space** pause, **Esc** close.
 For a still/capture, use `--time <ms>`, `--capture <file.rgba>`, `--frames <count>`,
-`--view full|compact`, and `--style sport|classic`. Use `--transition-at <ms>`
+`--view full|compact`, and `--style sport|classic`. Pass `--no-signature` for the centered Apple. Use `--transition-at <ms>`
 to capture the flight and `--video <image.png>` for a chosen sample picture.
 
 ## Authoring and verification
@@ -79,7 +88,7 @@ python3 tools/loader_preview/capture_loader.py
 ```
 
 The real-GL test compares bounded geometry with a full-panel reference draw over
-four layouts × six phases, checks seven artwork uniforms, opaque output and black
+both signature modes across four layouts and six phases, checks eight artwork uniforms, opaque output and black
 safe-area margins. Captures additionally verify startup, moving light, signature
 visibility and identical full layouts. Reports live in
 `output/loader-preview/prism-final-loader/`.

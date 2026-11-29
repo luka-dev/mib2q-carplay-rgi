@@ -9,13 +9,10 @@
 /* Only the Apple and signature, at one cache texel per panel pixel. Integer
  * origin preserves sample centres at takeover. All four layouts fit 256². */
 static inline void prism_cache_rect(const prism_layout_t *l,float rect[4]) {
-    float unit=fminf(l->content[2]*0.78f,(l->content[3]-30.0f)*1.02f);
-    float cx=l->content[0]+l->content[2]*0.5f;
-    float cy=l->content[1]+l->content[3]*0.45f;
-    float left=fminf(cx-unit*0.23f,l->signature[0]);
-    float right=fmaxf(cx+unit*0.23f,l->signature[0]+l->signature[2]);
-    float top=fminf(cy-unit*0.23f,l->signature[1]);
-    float bottom=fmaxf(cy+unit*0.23f,l->signature[1]+l->signature[3]);
+    float left=fminf(l->logo[0],l->signature[0]);
+    float right=fmaxf(l->logo[0]+l->logo[2],l->signature[0]+l->signature[2]);
+    float top=fminf(l->logo[1],l->signature[1]);
+    float bottom=fmaxf(l->logo[1]+l->logo[3],l->signature[1]+l->signature[3]);
     rect[0]=floorf((left+right-PRISM_CACHE_WIDTH)*0.5f);
     rect[1]=floorf((top+bottom-PRISM_CACHE_HEIGHT)*0.5f);
     rect[2]=PRISM_CACHE_WIDTH;rect[3]=PRISM_CACHE_HEIGHT;
@@ -27,9 +24,9 @@ static inline void prism_transition_uniforms(const prism_layout_t *l, float prog
                                              float camera[4], float mix[4]) {
     float t=fmaxf(0.0f,fminf(1.0f,progress));
     float e=t*t*t*(t*(t*6.0f-15.0f)+10.0f);
-    float unit=fminf(l->content[2]*0.78f,(l->content[3]-30.0f)*1.02f);
-    float cx=l->content[0]+l->content[2]*0.5f;
-    float cy=l->content[1]+l->content[3]*0.45f;
+    float unit=l->logo[2]/0.46f; /* material UV spans 0.46 lighting units */
+    float cx=l->logo[0]+l->logo[2]*0.5f;
+    float cy=l->logo[1]+l->logo[3]*0.5f;
     float reach=fmaxf(fmaxf(cx,PRISM_WIDTH-cx)/(unit*0.08f),
                      fmaxf(cy,PRISM_HEIGHT-cy)/(unit*0.075f));
     float zoom=powf(fmaxf(1.0f,reach*1.1f),e);

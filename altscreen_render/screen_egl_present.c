@@ -113,7 +113,8 @@ struct screen_egl_present {
     GLuint loader_program;
     GLint loader_attr_pos;
     GLint loader_u_ires, loader_u_itime;
-    GLint loader_u_content, loader_u_sigrect, loader_u_raster;
+    int loader_show_signature;
+    GLint loader_u_content, loader_u_logorect, loader_u_sigrect, loader_u_raster;
     GLint loader_u_logo, loader_u_sig;
     GLuint logo_texture, sig_texture;
     pthread_t loader_thread;
@@ -307,6 +308,7 @@ static int ep_make_loader_program(screen_egl_present_t *p) {
     p->loader_u_ires   = glGetUniformLocation(p->loader_program, "iRes");
     p->loader_u_itime  = glGetUniformLocation(p->loader_program, "iTime");
     p->loader_u_content = glGetUniformLocation(p->loader_program, "uContent");
+    p->loader_u_logorect = glGetUniformLocation(p->loader_program, "uLogoRect");
     p->loader_u_sigrect = glGetUniformLocation(p->loader_program, "uSigRect");
     p->loader_u_logo = glGetUniformLocation(p->loader_program, "uMaterial");
     p->loader_u_sig = glGetUniformLocation(p->loader_program, "uSig");
@@ -314,7 +316,7 @@ static int ep_make_loader_program(screen_egl_present_t *p) {
     if (fs) glDeleteShader(fs);
     return (p->loader_attr_pos >= 0 && p->loader_u_ires >= 0 &&
             p->loader_u_itime >= 0 && p->loader_u_raster >= 0 && p->loader_u_content >= 0 &&
-            p->loader_u_sigrect >= 0 && p->loader_u_logo >= 0 &&
+            p->loader_u_logorect >= 0 && p->loader_u_sigrect >= 0 && p->loader_u_logo >= 0 &&
             p->loader_u_sig >= 0) ? 0 : -1;
 
 fail:
@@ -853,6 +855,7 @@ static void ep_draw_waiting(screen_egl_present_t *p, const prism_layout_t *layou
     glUniform4fv(p->loader_u_raster,1,raster);
     glUniform1f(p->loader_u_itime, (float)elapsed_ms / 1000.0f);
     glUniform4fv(p->loader_u_content, 1, layout->content);
+    glUniform4fv(p->loader_u_logorect, 1, layout->logo);
     glUniform4fv(p->loader_u_sigrect, 1, layout->signature);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, p->logo_texture);
@@ -877,7 +880,8 @@ static int ep_loader_frame(screen_egl_present_t *p, uint64_t elapsed_ms) {
     layoutStyle = (p->loader_layout_style &&
                    *p->loader_layout_style == LOADER_STYLE_CLASSIC)
         ? LOADER_STYLE_CLASSIC : LOADER_STYLE_SPORT;
-    layout = prism_layout(viewMode, layoutStyle, PRISM_SIGNATURE_W, PRISM_SIGNATURE_H);
+    layout = prism_layout(viewMode, layoutStyle, PRISM_SIGNATURE_W, PRISM_SIGNATURE_H,
+                          p->loader_show_signature);
 
     pthread_mutex_lock(&p->gl_lock);
     if (p->loader_stop) {
@@ -921,11 +925,6 @@ out:
     return ok;
 }
 
-/* Start on the completed glass silhouette. A cold/reconnect context may show
- * plane 99 immediately; beginning with the old 0.0s black/outline frames let
- * a decoded picture appear before the PRISM artwork became visible. The light
- * within the glass continues moving from this timestamp. */
-#define EP_PRISM_VISIBLE_MS 2700ULL
 #define EP_LOADER_DEFAULT_MIN_MS 1000ULL
 
 static uint64_t ep_loader_min_hold_ns(void) {
@@ -950,7 +949,7 @@ static void ep_arm_loader_hold(screen_egl_present_t *p) {
 static void *ep_loader_thread_main(void *context) {
     screen_egl_present_t *p = (screen_egl_present_t *)context;
     uint64_t now = ep_monotonic_ns();
-    uint64_t offset = EP_PRISM_VISIBLE_MS * 1000000ULL;
+    uint64_t offset = PRISM_START_MS * 1000000ULL;
     uint64_t started = now > offset ? now - offset : 0;
 
     while (!ep_loader_should_stop(p)) {
@@ -989,6 +988,8 @@ int screen_egl_present_start_loader(screen_egl_present_t *p) {
         pthread_mutex_unlock(&p->gl_lock);
         return 0;
     }
+    const char *disable_signature = getenv("DISABLE_SIGNATURE");
+    p->loader_show_signature = !disable_signature || strcmp(disable_signature, "1") != 0;
     p->transition_pending=1;
     p->transition_active=0;
     p->transition_started_ns=0;
@@ -1004,7 +1005,7 @@ int screen_egl_present_start_loader(screen_egl_present_t *p) {
     /* Post one fully visible waiting frame synchronously. The next phone IDR
      * can now take over at any time without beating an unstarted loader thread
      * or exposing an old video buffer from the previous session. */
-    if (ep_loader_frame(p, EP_PRISM_VISIBLE_MS) != 0) return -1;
+    if (ep_loader_frame(p, PRISM_START_MS) != 0) return -1;
     pthread_mutex_lock(&p->gl_lock);
     result = pthread_create(&p->loader_thread, NULL, ep_loader_thread_main, p);
     if (result == 0) p->loader_thread_started = 1;

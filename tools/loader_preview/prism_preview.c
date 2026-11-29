@@ -24,7 +24,7 @@ static GLuint shader(GLenum type,const char *src) {
 }
 typedef struct {
     GLuint id;
-    GLint res,time,content,sig_rect,raster;
+    GLint res,time,content,logo_rect,sig_rect,raster;
 } scene_t;
 static int load_scene(scene_t *scene) {
     GLuint vs=shader(GL_VERTEX_SHADER,"void main(){gl_Position=gl_Vertex;}");
@@ -42,6 +42,7 @@ static int load_scene(scene_t *scene) {
     scene->res=glGetUniformLocation(prog,"iRes");
     scene->time=glGetUniformLocation(prog,"iTime");
     scene->content=glGetUniformLocation(prog,"uContent");
+    scene->logo_rect=glGetUniformLocation(prog,"uLogoRect");
     scene->sig_rect=glGetUniformLocation(prog,"uSigRect");
     glUseProgram(prog);
     glUniform1i(glGetUniformLocation(prog,"uSig"),1);
@@ -129,15 +130,17 @@ static void draw_guide(const float *rect,float r,float g,float b) {
 static int usage(const char *name) {
     fprintf(stderr,"Usage: %s [--capture file.rgba --frames N] [--time ms] "
         "[--view full|compact] [--style sport|classic] "
-        "[--guides] [--transition-at ms] [--video image.png]\n",name);
+        "[--no-signature] [--guides] [--transition-at ms] [--video image.png]\n",name);
     return 2;
 }
 int main(int argc,char **argv) {
     const char *capture=NULL,*video_path=NULL; double transition_at=-1; int frames=180,view=0,style=0,guides=0;
+    int show_signature=1;
     double frozen=-1;
     for(int i=1;i<argc;i++) {
         if(!strcmp(argv[i],"--transition-at") && i+1<argc) transition_at=atof(argv[++i])/1000.0;
         else if(!strcmp(argv[i],"--video") && i+1<argc) video_path=argv[++i];
+        else if(!strcmp(argv[i],"--no-signature")) show_signature=0;
         else if(!strcmp(argv[i],"--guides")) guides=1;
         else if(!strcmp(argv[i],"--capture") && i+1<argc) capture=argv[++i];
         else if(!strcmp(argv[i],"--frames") && i+1<argc) frames=atoi(argv[++i]);
@@ -213,7 +216,7 @@ int main(int argc,char **argv) {
                      (paused || frozen>=0)?" [PAUSED]":"");
             glfwSetWindowTitle(win,title); shown=state;
         }
-        prism_layout_t layout=prism_layout(view,style,(float)sw,(float)sh);
+        prism_layout_t layout=prism_layout(view,style,(float)sw,(float)sh,show_signature);
         float *c=layout.content,*sigRect=layout.signature;
         if(capture && frame==0) fprintf(stderr,"Content: %.0f %.0f %.0f %.0f\n",c[0],c[1],c[2],c[3]);
         int fw,fh;glfwGetFramebufferSize(win,&fw,&fh);
@@ -227,8 +230,9 @@ int main(int argc,char **argv) {
         glUseProgram(scene->id);
         glViewport(0,0,draw_w,draw_h);
         glUniform4fv(scene->raster,1,raster);
-        glUniform2f(scene->res,(float)draw_w,(float)draw_h); glUniform1f(scene->time,(float)(t+2.7));
+        glUniform2f(scene->res,(float)draw_w,(float)draw_h); glUniform1f(scene->time,(float)(t+PRISM_START_MS/1000.0));
         glUniform4f(scene->content,c[0],c[1],c[2],c[3]);
+        glUniform4fv(scene->logo_rect,1,layout.logo);
         glUniform4f(scene->sig_rect,sigRect[0],sigRect[1],sigRect[2],sigRect[3]);
         if(capture && frame==0) fprintf(stderr,"Signature: %.3f %.3f %.3f %.3f\n",sigRect[0],sigRect[1],sigRect[2],sigRect[3]);
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D,sig);

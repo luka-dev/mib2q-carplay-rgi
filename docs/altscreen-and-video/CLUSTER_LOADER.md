@@ -15,7 +15,8 @@ It replaced the earlier Apple-boot loader (white logo, 12-segment HIG spinner, S
 - An opaque black window. Only two rectangles are drawn: the logo and the signature. No shader runs over the rest of the panel (`altscreen_render/loader/prism_waiting.h:5-7`).
 - A glass Apple silhouette of constant size. Only its glass and lighting develop over time (`prism.frag:54`).
 - Curved light volumes and soft internal caustics, with no external streak, orb or separate spinner (`prism.frag:1-2`, `:24-37`).
-- The `@LuKa_dev` signature in SF Rounded Medium, 122×18 panel pixels (`altscreen_render/loader/prism_baked.h:9104-9105`, `PRISM.md:4-5`).
+- Launching `altscreen_render` with `DISABLE_SIGNATURE=1` hides the signature and centers the Apple. The launcher leaves the variable unset by default.
+- The default `@LuKa_dev` signature in SF Rounded Medium, 122×18 panel pixels (`altscreen_render/loader/prism_baked.h:9104-9105`, `PRISM.md:4-5`).
 
 The artwork stays inside the selected VC safe area. The geometry comes from `altscreen_render/loader/loader_layout.h:30-42`: **[code]**
 
@@ -57,7 +58,7 @@ flowchart TB
 | Shader | `PRISM_WAITING_GLES` in the generated `altscreen_render/loader/prism_baked.h:9339`. Its source is `altscreen_render/loader/prism.frag`. It is compiled as `loader_program` (`screen_egl_present.c:247-288`). |
 | Uniforms | `iRes`, `iTime`, `uContent`, `uSigRect`, `uMaterial`, `uSig`, set each frame in `ep_loader_frame` (`screen_egl_present.c:738-784`). |
 | Art | Two PNGs embedded in `prism_baked.h`: a 512×512 material and the signature. They are decoded from memory by a PNG-only `stb_image` (`STBI_NO_THREAD_LOCALS`, `altscreen_render/loader/prism.c:1-18`). There is no file IO at boot. |
-| Timing | The loader starts on the completed silhouette at `t = 2.7 s` (`EP_PRISM_VISIBLE_MS`, `screen_egl_present.c:808-812`). It runs at a 33.3 ms period, and at 66.7 ms while a stream is pending decode (`altscreen_render/pipeline_timing.h:6-9`, `screen_egl_present.c:830-832`). |
+| Timing | The loader starts with a visible contour and partial fill at `t = 1.05 s` (`PRISM_START_MS`). It runs at a 33.3 ms period, and at 66.7 ms while a stream is pending decode (`altscreen_render/pipeline_timing.h:6-9`, `screen_egl_present.c:830-832`). |
 | Stop | The stop request does not take `gl_lock`. If the join times out in an EGL/Adreno wedge, the renderer exits safely instead of freeing live images (`screen_egl_present.c:878-914`, `ALT_LOADER_STOP_WAIT_MS = 750`). |
 | Build | `altscreen_render/Makefile` builds `loader/prism.c` into the QNX sink and depends on the four loader headers. |
 
@@ -71,7 +72,7 @@ The waiting shader and short flight shader have separate lifetimes. Current beha
 
 - One existing managed RGBA plane 99 at 1440×542; no new plane, process, Java context or shell monitor.
 - A 30 Hz thread draws PRISM only while waiting. The shader has no video sampler, no zoom and no refraction of video.
-- Each waiting frame clears to opaque black and draws the logo and signature rectangles in one batch. Shader coverage is **2.40 %** of the panel in the full layout and **1.67 %** in compact; these are areas, not a measured GPU speed-up.
+- Each waiting frame clears to opaque black and draws the logo and signature rectangles in one batch. Shader coverage is **3.42 %** of the panel in the full layout and **2.34 %** in compact with the signature enabled; these are areas, not a measured GPU speed-up.
 - The first decoded picture joins the waiting thread and caches only the Apple and signature once in a 256×256 crop at native pixel density. A 700 ms single-pass shader combines this cache, the logo mask and the current native video image. Then subsequent video uses the original direct draw, with no extra pass or video copy. A held, client-owned OMX picture lets a static map complete the animation; newer pictures can replace it.
 - Decoder teardown joins the video presenter and stops the loader without another draw. The last RGBA swap remains until Java restores the stock map, so disconnect cannot flash PRISM. The next decoder start synchronously posts a fresh PRISM frame. A caught-up or temporarily quiet stream does **not** restart the loader.
 - `LOADER_READY` (0x83) confirms a freshly posted waiting frame for the current decode generation; `VIDEO_ON` confirms video. `VIDEO_OFF` invalidates readiness and never starts PRISM. Java gates plane 99 takeover on these explicit readiness events, and clears readiness on lifecycle stop. Native renderer and Java must be updated together. ([Cluster Contexts](../cluster-and-rgi/CLUSTER_CONTEXTS.md)).
@@ -125,7 +126,7 @@ Sources: `CARPLAY_STARTUP_LOADER_PLAN`
 
 Offline checks: `make -C tools/loader_preview check check-bake` and `make -C altscreen_render hostcheck` (syntax-only against stub headers, `altscreen_render/Makefile:60-67`). The Docker ARM build via `scripts/build_renderers.sh` asserts `emutls = 0` (`scripts/build_renderers.sh:95-100`). **[code]**
 
-Before the old shader was deleted, the production waiting artwork matched the original PRISM at stream-mix zero within **1/255 per channel** across four VC layouts and six phases. `test_prism_waiting.c` compares full-panel and bounded draws, the six artwork uniforms, black safe-area margins and opaque output. `altscreen_present_test.c` runs the real presenter against GL/Screen stubs: loader stop/join before video, no waiting redraw after the first frame, one draw per picture, external-image refresh, GPU completion before post, swap-failure reporting and reconnect, under ASan/UBSan. The ARM build is only a link/ABI check; Adreno 320 timing needs the car.
+Before the old shader was deleted, the production waiting artwork matched the original PRISM at stream-mix zero within **1/255 per channel** across four VC layouts and six phases. `test_prism_waiting.c` compares full-panel and bounded draws, the eight artwork uniforms, black safe-area margins and opaque output. `altscreen_present_test.c` runs the real presenter against GL/Screen stubs: loader stop/join before video, no waiting redraw after the first frame, one draw per picture, external-image refresh, GPU completion before post, swap-failure reporting and reconnect, under ASan/UBSan. The ARM build is only a link/ABI check; Adreno 320 timing needs the car.
 
 `PRISM.md` itself says that Adreno performance, Screen pacing and reconnect behaviour still need HU testing (`tools/loader_preview/PRISM.md:69`). The on-unit look and pacing of PRISM are therefore **[open]**. See `memory/graphics_root_egl_trap.md`, `memory/qnx_tls_emutls_trap.md`, and [Video Pipeline](VIDEO_PIPELINE.md) for the delivery path the loader hands over to.
 

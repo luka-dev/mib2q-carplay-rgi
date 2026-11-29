@@ -12,6 +12,7 @@ static void draw_art(scene_t *scene, const prism_layout_t *layout, GLuint materi
     glUniform4fv(scene->raster,1,raster);
     glUniform2f(scene->res,(float)width,(float)height);glUniform1f(scene->time,3.7f);
     glUniform4fv(scene->content,1,layout->content);
+    glUniform4fv(scene->logo_rect,1,layout->logo);
     glUniform4fv(scene->sig_rect,1,layout->signature);
     glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,material);
     glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,signature);
@@ -51,8 +52,9 @@ int main(void) {
     glEnable(GL_TEXTURE_2D);glColor4f(1,1,1,1);video_quad();glDisable(GL_TEXTURE_2D);
     glReadPixels(0,0,W,H,GL_RGBA,GL_UNSIGNED_BYTE,reference);
     double total=0,maximum=0,first_draw=0,warm_maximum=0;
-    for(int view=0;view<2;view++)for(int style=0;style<2;style++) {
-        prism_layout_t layout=prism_layout(view,style,PRISM_SIGNATURE_W,PRISM_SIGNATURE_H);
+    for(int view=0;view<2;view++)for(int style=0;style<2;style++)
+    for(int show_signature=0;show_signature<=1;show_signature++) {
+        prism_layout_t layout=prism_layout(view,style,PRISM_SIGNATURE_W,PRISM_SIGNATURE_H,show_signature);
         draw_art(&scene,&layout,material,signature,W,H);
         glReadPixels(0,0,W,H,GL_RGBA,GL_UNSIGNED_BYTE,waiting);
         glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,fbo);
@@ -76,7 +78,7 @@ int main(void) {
             glUniform1i(glGetUniformLocation(flight,"uMaterial"),2);
             double begin=glfwGetTime();video_quad();glFinish();
             double elapsed=glfwGetTime()-begin;total+=elapsed;if(elapsed>maximum)maximum=elapsed;
-            if(view==0 && style==0 && frame==0)first_draw=elapsed;
+            if(view==0 && style==0 && show_signature==0 && frame==0)first_draw=elapsed;
             else if(elapsed>warm_maximum)warm_maximum=elapsed;
             glReadPixels(0,0,W,H,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
             assert(glGetError()==GL_NO_ERROR);
@@ -94,7 +96,7 @@ int main(void) {
             }
         }
     }
-    printf("PRISM flight: four layouts, 88 opaque GPU frames, exact video endpoints PASS; desktop draw+finish mean %.3f ms max %.3f ms; first %.3f ms, subsequent mean %.3f ms max %.3f ms (not HU timing)\n",total*1000/88,maximum*1000,first_draw*1000,(total-first_draw)*1000/87,warm_maximum*1000);
+    printf("PRISM flight: four layouts, 176 opaque GPU frames, exact video endpoints PASS; desktop draw+finish mean %.3f ms max %.3f ms; first %.3f ms, subsequent mean %.3f ms max %.3f ms (not HU timing)\n",total*1000/176,maximum*1000,first_draw*1000,(total-first_draw)*1000/175,warm_maximum*1000);
     free(reference);free(pixels);free(waiting);glDeleteProgram(flight);glDeleteProgram(scene.id);
     glDeleteFramebuffersEXT(1,&fbo);glDeleteTextures(1,&signature);
     glDeleteTextures(1,&video);glDeleteTextures(1,&material);glDeleteTextures(1,&art);

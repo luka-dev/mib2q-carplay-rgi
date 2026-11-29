@@ -58,7 +58,7 @@ def main():
                 raise RuntimeError("Incomplete raw capture")
             data = np.memmap(raw, dtype=np.uint8, mode="r",
                              shape=(FRAMES, HEIGHT, WIDTH, 4))
-            first_black = not data[0, :, :, :3].any()
+            first_visible = np.count_nonzero(data[0, :, :, :3] > 8) > 100
             outside = max(int(data[:, :y, :, :3].max(initial=0)),
                           int(data[:, y+height:, :, :3].max(initial=0)),
                           int(data[:, y:y+height, :x, :3].max(initial=0)),
@@ -72,7 +72,7 @@ def main():
             sx, sy, sw, sh = map(float, sig_match.groups())
             signature_visible = bool(data[135, math.floor(sy):math.ceil(sy+sh),
                                            math.floor(sx):math.ceil(sx+sw), :3].max() > 40)
-            if not (first_black and outside == 0 and opaque and intro_moves
+            if not (first_visible and outside == 0 and opaque and intro_moves
                     and wait_moves and signature_visible):
                 raise RuntimeError(f"Visual invariant failed in {key}")
             digest = hashlib.sha256(data).hexdigest()
@@ -81,7 +81,7 @@ def main():
                     raise RuntimeError("Fullscreen differs between Sport and Classic")
                 full_hash = digest
             report["cases"].append(dict(view=view, style=style,
-                content=[x, y, width, height], first_frame_black=first_black,
+                content=[x, y, width, height], first_frame_visible=bool(first_visible),
                 outside_content_max=outside, opaque=opaque,
                 intro_animates=intro_moves, waiting_animates=wait_moves,
                 signature_visible=signature_visible, signature=[sx, sy, sw, sh], rgba_sha256=digest))

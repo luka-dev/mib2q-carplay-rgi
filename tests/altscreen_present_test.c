@@ -110,8 +110,10 @@ int main(void) {
     presenter.source_count=1; presenter.textures=&texture; presenter.images=&image;
     presenter.image_target_texture=refresh;
     pthread_mutex_init(&presenter.gl_lock,NULL); presenter.gl_lock_initialized=1;
+    assert(unsetenv("DISABLE_SIGNATURE")==0);
     assert(screen_egl_present_start_loader(&presenter)==0);
-    assert(loader_posts>=1 && first_loader_time>=2.6f);
+    assert(presenter.loader_show_signature);
+    assert(loader_posts>=1 && fabsf(first_loader_time-PRISM_START_MS/1000.0f)<0.001f);
     assert(screen_egl_present_start_loader(&presenter)==0); /* idempotent */
     wait_for_loader(2);
     assert(screen_egl_present_frame(&presenter,0,1024)==0);
@@ -123,7 +125,9 @@ int main(void) {
     assert(screen_egl_present_frame(&presenter,0,1024)<0);
     assert(loader_posts==stopped_posts && video_posts==11);
     fail_post=0;
+    assert(setenv("DISABLE_SIGNATURE","0",1)==0);
     assert(screen_egl_present_start_loader(&presenter)==0);
+    assert(presenter.loader_show_signature);
     wait_for_loader(stopped_posts+1);
     assert(screen_egl_present_frame(&presenter,0,1024)==0);
     assert(!presenter.loader_thread_started && presenter.loader_exited);
@@ -132,7 +136,9 @@ int main(void) {
      * Real time controls completion: it does not need another phone frame. */
     presenter.transition_program=33;
     presenter.transition_fbo=44;
+    assert(setenv("DISABLE_SIGNATURE","1",1)==0);
     assert(screen_egl_present_start_loader(&presenter)==0);
+    assert(!presenter.loader_show_signature);
     screen_egl_present_stop_loader(&presenter);
     fake_now_ns=1000000000ULL;
     unsigned cache_before=cache_draws, video_before=video_posts;
@@ -147,7 +153,9 @@ int main(void) {
     for(int i=0;i<10;i++) assert(screen_egl_present_frame(&presenter,0,1024)==0);
     assert(cache_draws==cache_before+1 && active_program==22);
     fake_now_ns=0;
+    assert(setenv("DISABLE_SIGNATURE","",1)==0);
     assert(screen_egl_present_start_loader(&presenter)==0);
+    assert(presenter.loader_show_signature);
     assert(!presenter.transition_active && presenter.transition_pending);
     screen_egl_present_stop_loader(&presenter);
     presenter.transition_program=0;

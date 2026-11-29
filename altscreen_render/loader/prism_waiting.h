@@ -7,15 +7,7 @@
  * runs over the rest of the panel; no intermediate image or video texture. */
 static inline void prism_waiting_vertices_in_rect(const prism_layout_t *layout,
                                                    const float raster[4], float vertices[24]) {
-    float unit=fminf(layout->content[2]*0.78f,
-                     (layout->content[3]-30.0f)*1.02f);
-    float center_x=layout->content[0]+layout->content[2]*0.5f;
-    float center_y=layout->content[1]+layout->content[3]*0.45f;
-    const float rects[2][4]={
-        {center_x-unit*0.23f,center_y-unit*0.23f,unit*0.46f,unit*0.46f},
-        {layout->signature[0],layout->signature[1],
-         layout->signature[2],layout->signature[3]}
-    };
+    const float *rects[2]={layout->logo,layout->signature};
     int i;
     for(i=0;i<2;i++) {
         float l=(rects[i][0]-raster[0])*2.0f/raster[2]-1.0f;

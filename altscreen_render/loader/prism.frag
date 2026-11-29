@@ -4,6 +4,7 @@ uniform vec2 iRes;
 uniform vec4 uRaster; // panel-space rectangle rendered by this viewport
 uniform float iTime;
 uniform vec4 uContent;
+uniform vec4 uLogoRect;
 uniform vec4 uSigRect;
 uniform sampler2D uSig;
 uniform sampler2D uMaterial;
@@ -45,14 +46,12 @@ void main() {
     float edge=min(min(local.x,local.y),min(size.x-local.x,size.y-local.y));
     // Waiting artwork stays within the selected VC safe area.
     if(edge>=0.0) {
-        float unit=min(size.x*0.78,(size.y-30.0)*1.02);
-        vec2 center=uContent.xy+vec2(size.x*0.5,size.y*0.45);
-        vec2 q=(px-center)/unit;
+        vec2 uv=(px-uLogoRect.xy)/uLogoRect.zw;
+        vec2 q=(uv-0.5)*0.46;
         float awaken=ramp(0.18,0.58,t);
-        float fill=ramp(1.0,2.6,t);
+        float fill=ramp(0.70,1.85,t);
         float traceProgress=ramp(0.18,1.75,t);
         // Constant silhouette size: only the glass and its lighting develop.
-        vec2 uv=q/0.46+0.5;
         if(min(uv.x,uv.y)>=0.0 && max(uv.x,uv.y)<=1.0) {
             vec4 material=texture2D(uMaterial,uv);
             float mask=material.a;
@@ -104,9 +103,9 @@ void main() {
         }
 
         // Typography has its own metrics; all pixels remain in the shared view.
-        vec2 suv=(px-uSigRect.xy)/uSigRect.zw;
-        if(min(suv.x,suv.y)>=0.0 && max(suv.x,suv.y)<=1.0) {
-            float signature=texture2D(uSig,suv).a*ramp(1.65,2.6,t)*0.48;
+        vec2 sp=px-uSigRect.xy;
+        if(all(greaterThanEqual(sp,vec2(0.0))) && all(lessThan(sp,uSigRect.zw))) {
+            float signature=texture2D(uSig,sp/uSigRect.zw).a*ramp(1.48,2.02,t)*0.48;
             col=mix(col,vec3(0.78,0.82,0.90),signature);
         }
         col*=awaken;
