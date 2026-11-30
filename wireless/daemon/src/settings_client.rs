@@ -1,0 +1,202 @@
+//! TCP settings push client (`127.0.0.1:19811`, Java `CarPlaySettingsServer`).
+//!
+//! Replaces `/tmp/carplay_settings` and `/tmp/carplay_hfp_active` polling:
+//! Java pushes a newline-delimited key=value snapshot terminated by `"---"`
+//! immediately on connect and on every MMI settings or HFP call change.
+//! Each snapshot updates:
+//!   1. `wifi_ie::set_wifi_internet_setting(...)` (in-memory + persistent cache)
+//!   2. `SI_SET_POLICY` flags via `PolicySender` -> `ReceiverWorker` -> `libsi_adapter.so`
+//!      (which updates `/mnt/persist/carplay/wireless_policy.conf` only on change
+//!      and keeps `hfp_call_active` volatile in RAM).
+
+use crate::receiver_control::PolicySender;
+use crate::wifi_ie;
+use std::io::{BufRead, BufReader};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
+
+pub const DEFAULT_ADDR: &str = "127.0.0.1:19811";
+
+pub const SI_POL_WIRELESS: u8 = 0x01;
+pub const SI_POL_USB: u8 = 0x02;
+pub const SI_POL_AUTO: u8 = 0x04;
+pub const SI_POL_HFP_ACTIVE: u8 = 0x08;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsSnapshot {
+    pub wireless_carplay: bool,
+    pub usb_carplay: bool,
+    pub wifi_internet: bool,
+    pub auto_connect: bool,
+    pub hfp_active: bool,
+}
+
+impl Default for SettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            wireless_carplay: true,
+            usb_carplay: true,
+            wifi_internet: false,
+            auto_connect: true,
+            hfp_active: false,
+        }
+    }
+}
+
+impl SettingsSnapshot {
+    pub fn parse(text: &str) -> Self {
+        let mut s = Self::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(v) = line.strip_prefix("wireless_carplay=") {
+                s.wireless_carplay = v.trim() != "0";
+            } else if let Some(v) = line.strip_prefix("usb_carplay=") {
+                s.usb_carplay = v.trim() != "0";
+            } else if let Some(v) = line.strip_prefix("wifi_internet=") {
+                s.wifi_internet = matches!(v.trim(), "1" | "true" | "on");
+            } else if let Some(v) = line.strip_prefix("auto_connect=") {
+                s.auto_connect = v.trim() != "0";
+            } else if let Some(v) = line.strip_prefix("hfp_active=") {
+                s.hfp_active = matches!(v.trim(), "1" | "true" | "on");
+            }
+        }
+        s
+    }
+
+    pub fn policy_flags(self) -> u8 {
+        let mut flags = 0u8;
+        if self.wireless_carplay {
+            flags |= SI_POL_WIRELESS;
+        }
+        if self.usb_carplay {
+            flags |= SI_POL_USB;
+        }
+        if self.auto_connect {
+            flags |= SI_POL_AUTO;
+        }
+        if self.hfp_active {
+            flags |= SI_POL_HFP_ACTIVE;
+        }
+        flags
+    }
+}
+
+fn read_snapshots<R: BufRead>(reader: &mut R, mut on_snapshot: impl FnMut(SettingsSnapshot)) {
+    let mut block = String::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                if line.trim() == "---" {
+                    if !block.is_empty() {
+                        on_snapshot(SettingsSnapshot::parse(&block));
+                        block.clear();
+                    }
+                } else if block.len() + line.len() <= 2048 {
+                    block.push_str(&line);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+pub fn start(policy: PolicySender) {
+    let addr = std::env::var("CP_SETTINGS_ADDR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_ADDR.to_string());
+    let _ = std::thread::Builder::new()
+        .name("settings-client".into())
+        .spawn(move || {
+            let mut logged_wait = false;
+            loop {
+                let connected = addr
+                    .parse::<SocketAddr>()
+                    .ok()
+                    .and_then(|sa| TcpStream::connect_timeout(&sa, Duration::from_secs(2)).ok());
+                let Some(stream) = connected else {
+                    if !logged_wait {
+                        eprintln!("[settings-client] waiting for Java settings server on {addr}");
+                        logged_wait = true;
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
+                };
+                let _ = stream.set_nodelay(true);
+                let mut reader = BufReader::new(stream);
+                let mut got_snapshot = false;
+                read_snapshots(&mut reader, |snap| {
+                    if !got_snapshot {
+                        got_snapshot = true;
+                        logged_wait = false;
+                        eprintln!("[settings-client] connected to {addr}");
+                    }
+                    wifi_ie::set_wifi_internet_setting(snap.wifi_internet);
+                    policy.set_policy(snap.policy_flags());
+                });
+                if got_snapshot {
+                    eprintln!("[settings-client] disconnected from {addr}; reconnecting");
+                } else if !logged_wait {
+                    eprintln!("[settings-client] waiting for Java settings server on {addr}");
+                    logged_wait = true;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    #[test]
+    fn parses_snapshot_and_maps_policy_bits() {
+        let snap = SettingsSnapshot::parse(
+            "wireless_carplay=1\nusb_carplay=0\nwifi_internet=1\nauto_connect=1\nhfp_active=1\n",
+        );
+        assert!(snap.wireless_carplay);
+        assert!(!snap.usb_carplay);
+        assert!(snap.wifi_internet);
+        assert!(snap.auto_connect);
+        assert!(snap.hfp_active);
+        assert_eq!(
+            snap.policy_flags(),
+            SI_POL_WIRELESS | SI_POL_AUTO | SI_POL_HFP_ACTIVE
+        );
+    }
+
+    #[test]
+    fn streams_multiple_snapshots_over_tcp() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.write_all(
+                b"wireless_carplay=1\nusb_carplay=1\nwifi_internet=0\nauto_connect=1\nhfp_active=0\n---\n\
+                  wireless_carplay=0\nusb_carplay=1\nwifi_internet=1\nauto_connect=1\nhfp_active=1\n---\n",
+            )
+            .unwrap();
+        });
+        let client = TcpStream::connect(addr).unwrap();
+        let mut reader = BufReader::new(client);
+        let mut seen = Vec::new();
+        read_snapshots(&mut reader, |snap| seen.push(snap));
+        server.join().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            seen[0].policy_flags(),
+            SI_POL_WIRELESS | SI_POL_USB | SI_POL_AUTO
+        );
+        assert!(!seen[0].wifi_internet);
+        assert_eq!(
+            seen[1].policy_flags(),
+            SI_POL_USB | SI_POL_AUTO | SI_POL_HFP_ACTIVE
+        );
+        assert!(seen[1].wifi_internet);
+    }
+}

@@ -768,9 +768,17 @@ hook_result_t hook_framework_init(void) {
     /* One production-visible breadcrumb.  Absence means no interposed Cinemo
      * boundary was ever reached; presence proves ldqnx completed the preload
      * and the hook entered only after normal dio runtime began. */
+#ifdef CARPLAY_BUILD_STAMP
+#define CP_BUILD_STR_1(x) #x
+#define CP_BUILD_STR(x)   CP_BUILD_STR_1(x)
+#define CP_BUILD_TAG      CP_BUILD_STR(CARPLAY_BUILD_STAMP)
+#else
+#define CP_BUILD_TAG      __DATE__ " " __TIME__
+#endif
     if (!already_initialized)
         LOG_WARN(LOG_MODULE,
-                 "lazy runtime init complete (constructor-free; first Cinemo boundary)");
+                 "lazy runtime init complete (constructor-free; first Cinemo boundary; build=%s)",
+                 CP_BUILD_TAG);
     if (!already_initialized)
         STATE_TRACE("HOOK_RUNTIME_INIT", "pid=%d", (int)getpid());
 

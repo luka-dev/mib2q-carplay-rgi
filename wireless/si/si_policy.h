@@ -23,20 +23,13 @@ struct si_policy {
     int bt_guard;         /* Default 1: suppress non-CarPlay BT profiles for known CarPlay phones */
     char last_used_key[SI_PHONE_KEY_SIZE];
     struct si_policy_phone phones[SI_POLICY_MAX_PHONES];
-    uint64_t settings_mtime;
-    int settings_loaded;
-    int hfp_call_active;  /* 1 while native HU Bluetooth HFP call is active (defer auto wireless) */
-    uint64_t hfp_mtime;
-    int hfp_loaded;
+    int hfp_call_active;  /* 1 while native HU Bluetooth HFP call is active (volatile, via SI_SET_POLICY) */
     char store_path[160];
-    char settings_path[160];
-    char hfp_path[160];
 };
 
 void si_policy_init(struct si_policy *p);
 void si_policy_load(struct si_policy *p);
 int  si_policy_save(const struct si_policy *p);
-void si_policy_sync_settings_file(struct si_policy *p);
 
 void si_policy_set_flags(struct si_policy *p, uint8_t pol_flags);
 void si_policy_set_last_used(struct si_policy *p, const char *key);

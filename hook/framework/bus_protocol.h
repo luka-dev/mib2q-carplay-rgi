@@ -130,10 +130,10 @@
                                         /* VehicleStatusUpdate (0xA101).       */
 #define CMD_UPMIX               0x0119  /* binary [u8 level 0 off 1 normal     */
                                         /* 2 intense], the MMI "UpMix" row     */
-                                        /* (boot value via /tmp/carplay_settings) */
+                                        /* (replayed on CarplayBus connect)    */
 #define CMD_SPATIAL             0x011A  /* binary [u8 enable 0=off 1=on], the  */
-                                        /* MMI "Spatial Audio" checkbox (boot  */
-                                        /* value via /tmp/carplay_settings)    */
+                                        /* MMI "Spatial Audio" checkbox        */
+                                        /* (replayed on CarplayBus connect)    */
 #define CMD_ALT_CFG             0x011B  /* binary [u8 altscreen 0/1][u8 url_mode 0/1] */
                                         /* [u8 layout 0=left 1=center 2=right] */
 #define CMD_PINCH_INPUT         0x011C  /* binary [u32 BE tok][u8 op][4*u16 LE] */

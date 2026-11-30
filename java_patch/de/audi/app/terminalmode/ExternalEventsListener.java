@@ -50,7 +50,7 @@ public class ExternalEventsListener
 
     public static final int ACTION_PROXY_DEBOUNCE_TIME = 70;
     private static final String LOGCLASS = "ExternalEventsListener";
-    public static final String HFP_ACTIVE_FILE = "/tmp/carplay_hfp_active";
+    /* HFP active call state is pushed to wireless-daemon/SI via CarPlaySettingsServer (:19811). */
     private static volatile boolean hfpCallActive;
 
     public static boolean isHfpCallActive() {
@@ -59,16 +59,16 @@ public class ExternalEventsListener
 
     private static void publishHfpCallActive(boolean active) {
         hfpCallActive = active;
-        java.io.FileOutputStream out = null;
         try {
-            out = new java.io.FileOutputStream(HFP_ACTIVE_FILE);
-            out.write((active ? "1\n" : "0\n").getBytes("ISO-8859-1"));
+            com.luka.carplay.connectivity.CarPlaySettingsUi.setHfpCallActive(active);
         } catch (Throwable t) {
             /* best-effort mirror for native SI active-call protection */
-        } finally {
-            try { if (out != null) out.close(); } catch (Throwable t) { /* ignore */ }
         }
     }
+    /* keep line alignment intact for java_patch_cn/ExternalEventsListener.patch */
+    /* */
+    /* */
+    /* */
     private final LogChannel logger;
     private final IContext context;
     private volatile ServiceRegistration phoneServiceRegistration;

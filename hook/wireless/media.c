@@ -25,8 +25,10 @@ DEFINE_LOG_MODULE(WMEDIA);
 #define HISTORY 1024
 #define FRAME_LIMIT (16u * 1024u * 1024u)
 
-enum { S_EVENT_CLIENT=704, S_MAIN=720, S_ALT=2896, S_SCREEN=5140,
-       SCREEN_HEADER=72, SCREEN_AES_VALID=484, NET_READ=20 };
+enum { S_EVENT_CLIENT=704, S_MAIN=720, S_ALT=2896, S_SCREEN=5140, S_SCREEN_LISTEN=5144,
+       SCREEN_HEADER=72, SCREEN_AES_VALID=484,
+       NET_MAGIC=0, NET_FD=4, NET_READ=20, NET_MAGIC_VALUE=0x6e736f63u,
+       SCREEN_RCVBUF_BYTES=262144 };
 struct media_stream {
     int active, type, wire_type;
     uint64_t id, generation, send_nonce, receive_nonce, audio_format;
@@ -434,7 +436,23 @@ void cp_media_setup_response(hook_setup_ctx_t *setup)
     struct media_session *m;
     pthread_mutex_lock(&media_lock);
     m=find_session(setup->session);
-    if(m && !setup->result)m->timing_fd=(int)cp210_get(setup->session,5076);
+    if(m && !setup->result) {
+        m->timing_fd=(int)cp210_get(setup->session,5076);
+        if(m->streams[2].active) {
+            /* Raise TCP SO_RCVBUF on the screen listen fd BEFORE sending
+             * SETUP dataPort to iOS so SYN-ACK advertises wscale=3 and
+             * accepted stream-110 sockets inherit 256 KB regardless of sysctl. */
+            int listen_fd=(int)cp210_get(setup->session,S_SCREEN_LISTEN);
+            if(listen_fd>2) {
+                int rcvbuf=SCREEN_RCVBUF_BYTES;
+                int actual=0;
+                socklen_t len=sizeof(actual);
+                (void)setsockopt(listen_fd,SOL_SOCKET,SO_RCVBUF,&rcvbuf,sizeof(rcvbuf));
+                (void)getsockopt(listen_fd,SOL_SOCKET,SO_RCVBUF,&actual,&len);
+                LOG_INFO(LOG_MODULE,"110 listen socket fd=%d rcvbuf=%d",listen_fd,actual);
+            }
+        }
+    }
     if(m && !setup->result && setup->response){
         void *a=stream_array(setup->response);
         long i,n=a?cf.count(a):0;
@@ -742,6 +760,21 @@ HOOK_EXPORT int AirPlayReceiverSessionScreen_ProcessFrames(void *screen,void *ne
     readers[i]=&r;cp210_set(net,NET_READ,(uint32_t)(uintptr_t)screen_read);
     pthread_mutex_unlock(&screen_readers_lock);
     pthread_mutex_unlock(&media_lock);
+    if(net && cp210_get(net,NET_MAGIC)==NET_MAGIC_VALUE) {
+        int sock_fd=(int)cp210_get(net,NET_FD);
+        if(sock_fd>2) {
+            int cur_rcvbuf=0;
+            socklen_t len=sizeof(cur_rcvbuf);
+            if(getsockopt(sock_fd,SOL_SOCKET,SO_RCVBUF,&cur_rcvbuf,&len)==0 &&
+               cur_rcvbuf<SCREEN_RCVBUF_BYTES) {
+                int want_rcvbuf=SCREEN_RCVBUF_BYTES;
+                (void)setsockopt(sock_fd,SOL_SOCKET,SO_RCVBUF,&want_rcvbuf,sizeof(want_rcvbuf));
+                len=sizeof(cur_rcvbuf);
+                (void)getsockopt(sock_fd,SOL_SOCKET,SO_RCVBUF,&cur_rcvbuf,&len);
+            }
+            LOG_INFO(LOG_MODULE,"110 screen socket fd=%d rcvbuf=%d",sock_fd,cur_rcvbuf);
+        }
+    }
     result=libc.screen_process(screen,net,timeout);
     pthread_mutex_lock(&media_lock);
     pthread_mutex_lock(&screen_readers_lock);

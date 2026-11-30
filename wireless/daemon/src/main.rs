@@ -153,6 +153,7 @@ fn main() -> std::io::Result<()> {
         SharedCertCache::default(),
     );
     let receiver = ReceiverWorker::new(receiver_control);
+    wireless_daemon::settings_client::start(receiver.policy_sender());
     // Reserve the transport before advertising wireless CarPlay. If another
     // daemon owns the port, startup fails without leaving a fresh Wi-Fi IE.
     let listener = TcpListener::bind("127.0.0.1:57342")?;

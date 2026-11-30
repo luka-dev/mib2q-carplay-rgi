@@ -729,6 +729,46 @@ static void disconnect_active(struct GraftState *s) {
 #endif
 }
 
+static void disconnect_generation(struct GraftState *s, u32 generation,
+                                  struct DiagBudget *budget) {
+    int rf_rc = -1;
+    int cmgr_rc = -1;
+    int outbound = 0;
+#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
+    SDK_LOCK();
+#endif
+    if (s->active && s->connected && s->generation == generation) {
+        outbound = s->active == &s->client;
+        if (s->active->bytes[0x5c] != 4) {
+            rf_rc = RF_DISCONNECT(s->active);
+        }
+#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
+        /* Release our CMGR ACL refcount right away too: after iOS receives
+         * AirPlay disableBluetooth, RFCOMM DISC alone can stall waiting for a
+         * UA reply while dial_cmgr/cmgr holds remDev->linkHandlers open.
+         * Dropping the last CMGR handler triggers Blue SDK's normal ACL
+         * teardown (0x13), which closes L2CAP/RFCOMM and fires event 4. */
+        if (outbound) {
+            if (s->dial_held) {
+                s->dial_held = 0;
+                cmgr_rc = CMGR_REMOVE_LINK(&s->dial_cmgr);
+            }
+        } else if (__atomic_load_n(&s->cmgr_registered, __ATOMIC_ACQUIRE) &&
+                   __atomic_exchange_n(&s->cmgr_held, 0u, __ATOMIC_ACQ_REL)) {
+            cmgr_rc = CMGR_REMOVE_LINK(&s->cmgr);
+        }
+#endif
+    }
+#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
+    SDK_UNLOCK();
+#endif
+    if ((rf_rc != -1 || cmgr_rc != -1) && diag_allow(budget)) {
+        (void)SLOGF(SLOG_CODE, SLOG_INFO,
+                    "[cp-graft] disconnect gen=%u outbound=%d rf_rc=%d cmgr_rc=%d",
+                    generation, outbound, rf_rc, cmgr_rc);
+    }
+}
+
 static void replenish_credit(struct GraftState *s, u8 kind, u32 generation) {
 #ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
     SDK_LOCK();
@@ -810,7 +850,8 @@ static void *graft_worker(void *ignored) {
                     SDK_LOCK();
 #endif
                     guard_lock(s);
-                    if (s->active == &s->client)
+                    int was_outbound = s->active == &s->client;
+                    if (was_outbound)
                         s->dial_phase = DIAL_OPEN; /* Keep SDK-owned storage reserved. */
                     s->active = 0;
                     s->connected = 0;
@@ -818,6 +859,12 @@ static void *graft_worker(void *ignored) {
                     ++s->generation;
                     __atomic_store_n(&s->tx_busy, 0u, __ATOMIC_RELEASE);
                     guard_unlock(s);
+#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
+                    if (was_outbound && s->dial_held) {
+                        s->dial_held = 0;
+                        (void)CMGR_REMOVE_LINK(&s->dial_cmgr);
+                    }
+#endif
                     graft_release_acl(s);
 #ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
                     SDK_UNLOCK();
@@ -882,7 +929,8 @@ static void *graft_worker(void *ignored) {
                 int limit = 3;
 #else
                 SDK_LOCK();
-                if (!s->active || s->generation != tx_generation) {
+                if (!s->active || s->generation != tx_generation ||
+                    s->active->bytes[0x5c] == 4) {
                     SDK_UNLOCK();
                     tx_length = tx_offset = 0;
                     in_used = 0; in_need = 8;
@@ -1021,10 +1069,16 @@ static void *graft_worker(void *ignored) {
                     u32 generation = header_generation(s->from_daemon);
                     if (s->from_daemon[1] != 0 ||
                         !((kind == FRAME_DATA && length && length <= MAX_DATA) ||
+                          (kind == FRAME_DISCONNECTED && !length && generation) ||
                           (kind == FRAME_CONNECT_REQUEST && length == 6 && !generation) ||
                           (kind == FRAME_CONNECT_CANCEL && !length && !generation))) {
                         cause = 5;
                         goto bridge_broken;
+                    }
+                    if (kind == FRAME_DISCONNECTED) {
+                        disconnect_generation(s, generation, &budget);
+                        in_used = 0;
+                        continue;
                     }
                     if (kind == FRAME_CONNECT_CANCEL) {
                         if (s->dial_registered) {

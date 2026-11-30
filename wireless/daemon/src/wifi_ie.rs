@@ -227,14 +227,16 @@ pub fn parse_mac(value: &str) -> Result<[u8; 6], String> {
 
 /// `kAppleDeviceIEFlagBit_InternetAccess` (bit 11 = `0x0010` in the 2-byte Flags sub-IE).
 pub const FLAG_INTERNET_ACCESS: u8 = 0x10;
-pub const SETTINGS_PATH: &str = "/tmp/carplay_settings";
 /// Persistent mirror of `wifi_internet` on `/mnt/persist/carplay` so cold-boot
 /// `uap0` IE installation advertises `0x8032` BEFORE the iPhone associates at
-/// `t~12s` (Java HMI only writes `/tmp/carplay_settings` around `t~28s`).
+/// `t~12s` (Java HMI connects to push live settings over TCP :19811 around `t~28s`).
 pub const WIFI_INTERNET_CACHE_PATH: &str = "/mnt/persist/carplay/wifi_internet";
 
-/// Parse `wifi_internet=0|1` from `/tmp/carplay_settings` (or bare `0|1` from the
-/// persistent cache file).
+/// In-memory live value pushed by `settings_client` over TCP :19811:
+/// 0 = not yet received from Java (fall back to persistent cache), 1 = false, 2 = true.
+static LIVE_WIFI_INTERNET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Parse bare `0|1` (or `wifi_internet=0|1`) from the persistent cache file.
 pub fn parse_wifi_internet_setting(text: &str) -> Option<bool> {
     let trimmed = text.trim();
     match trimmed {
@@ -261,48 +263,47 @@ pub fn wifi_internet_cache_path() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from(WIFI_INTERNET_CACHE_PATH))
 }
 
-/// Mirror the authoritative `wifi_internet` setting from `settings_path` into
-/// `cache_path` only when the value actually changed (zero flash wear on steady
-/// boots). Returns `Some((value, persisted))` when `settings_path` contained a
-/// valid `wifi_internet` entry; `persisted` is `true` iff `cache_path` now holds
-/// that value so callers only latch their in-memory sync cache on success.
-pub fn sync_wifi_internet_cache_status(
-    settings_path: &std::path::Path,
-    cache_path: &std::path::Path,
-) -> Option<(bool, bool)> {
-    let text = std::fs::read_to_string(settings_path).ok()?;
-    let value = parse_wifi_internet_setting(&text)?;
+/// Persist `value` into `cache_path` only when the on-disk value differs
+/// (zero flash wear on steady boots). Returns `true` iff `cache_path` now holds `value`.
+pub fn persist_wifi_internet_cache(value: bool, cache_path: &std::path::Path) -> bool {
     let cached = std::fs::read_to_string(cache_path)
         .ok()
         .and_then(|s| parse_wifi_internet_setting(&s));
     if cached == Some(value) {
-        return Some((value, true));
+        return true;
     }
     if let Some(parent) = cache_path.parent()
         && std::fs::create_dir_all(parent).is_err()
     {
-        return Some((value, false));
+        return false;
     }
     let tmp = cache_path.with_extension("tmp");
     let payload = if value { "1\n" } else { "0\n" };
-    let persisted = std::fs::write(&tmp, payload).is_ok()
-        && std::fs::rename(&tmp, cache_path).is_ok();
-    Some((value, persisted))
+    std::fs::write(&tmp, payload).is_ok() && std::fs::rename(&tmp, cache_path).is_ok()
 }
 
-pub fn sync_wifi_internet_cache(
-    settings_path: &std::path::Path,
-    cache_path: &std::path::Path,
-) -> Option<bool> {
-    sync_wifi_internet_cache_status(settings_path, cache_path).map(|(v, _)| v)
+/// Update the live `wifi_internet` setting received from Java over TCP :19811
+/// and mirror it to the persistent cache when changed.
+pub fn set_wifi_internet_setting(value: bool) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static LAST_SYNCED: AtomicU8 = AtomicU8::new(0);
+    let tag = if value { 2 } else { 1 };
+    LIVE_WIFI_INTERNET.store(tag, Ordering::Release);
+    if LAST_SYNCED.load(Ordering::Relaxed) != tag
+        && persist_wifi_internet_cache(value, &wifi_internet_cache_path())
+    {
+        LAST_SYNCED.store(tag, Ordering::Relaxed);
+    }
 }
 
-pub fn read_wifi_internet_setting_with_cache(
-    settings_path: &std::path::Path,
+pub fn current_wifi_internet_setting_with_cache(
+    live_tag: u8,
     cache_path: &std::path::Path,
 ) -> bool {
-    if let Some(v) = sync_wifi_internet_cache(settings_path, cache_path) {
-        return v;
+    match live_tag {
+        2 => return true,
+        1 => return false,
+        _ => {}
     }
     if let Ok(text) = std::fs::read_to_string(cache_path) {
         if let Some(v) = parse_wifi_internet_setting(&text) {
@@ -315,33 +316,11 @@ pub fn read_wifi_internet_setting_with_cache(
     )
 }
 
-pub fn read_wifi_internet_setting(path: &std::path::Path) -> bool {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    // 0 = not yet synced to persistent cache, 1 = synced false, 2 = synced true.
-    static LAST_SYNCED: AtomicU8 = AtomicU8::new(0);
-    if let Ok(text) = std::fs::read_to_string(path) {
-        if let Some(v) = parse_wifi_internet_setting(&text) {
-            let tag = if v { 2 } else { 1 };
-            if LAST_SYNCED.load(Ordering::Relaxed) != tag {
-                if let Some((synced_val, true)) =
-                    sync_wifi_internet_cache_status(path, &wifi_internet_cache_path())
-                {
-                    let synced_tag = if synced_val { 2 } else { 1 };
-                    LAST_SYNCED.store(synced_tag, Ordering::Relaxed);
-                }
-            }
-            return v;
-        }
-    }
-    let cache = wifi_internet_cache_path();
-    if let Ok(text) = std::fs::read_to_string(&cache) {
-        if let Some(v) = parse_wifi_internet_setting(&text) {
-            return v;
-        }
-    }
-    matches!(
-        std::env::var("CP_WIFI_INTERNET").ok().as_deref(),
-        Some("1" | "true" | "on")
+pub fn current_wifi_internet_setting() -> bool {
+    use std::sync::atomic::Ordering;
+    current_wifi_internet_setting_with_cache(
+        LIVE_WIFI_INTERNET.load(Ordering::Acquire),
+        &wifi_internet_cache_path(),
     )
 }
 
@@ -539,7 +518,7 @@ pub fn install_on_qnx_with_bss_and_internet(
     device_id: [u8; 6],
 ) -> Result<(bool, bool), String> {
     let cfg = WifiIeConfig::from_env()?;
-    let internet = read_wifi_internet_setting(std::path::Path::new(SETTINGS_PATH));
+    let internet = current_wifi_internet_setting();
     let ie_off = device_ie_with_internet(bt_mac, device_id, false);
     let ie_on = device_ie_with_internet(bt_mac, device_id, true);
     let owned: [&[u8]; 2] = [&ie_off, &ie_on];
@@ -723,7 +702,7 @@ pub fn monitor_on_qnx_with_bss(
     active: &std::sync::atomic::AtomicBool,
     bss_ready: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(), String> {
-    let applied = read_wifi_internet_setting(std::path::Path::new(SETTINGS_PATH));
+    let applied = current_wifi_internet_setting();
     monitor_on_qnx_with_bss_and_internet(bt_mac, device_id, active, bss_ready, applied)
 }
 
@@ -738,7 +717,6 @@ pub fn monitor_on_qnx_with_bss_and_internet(
     use std::sync::atomic::Ordering;
     let interval = monitor_seconds_from_env()?;
     let cfg = WifiIeConfig::from_env()?;
-    let settings_path = std::path::Path::new(SETTINGS_PATH);
     let ie_off = device_ie_with_internet(bt_mac, device_id, false);
     let ie_on = device_ie_with_internet(bt_mac, device_id, true);
     let owned: [&[u8]; 2] = [&ie_off, &ie_on];
@@ -822,7 +800,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                                 continue;
                             }
                         }
-                        let wanted_internet = read_wifi_internet_setting(settings_path);
+                        let wanted_internet = current_wifi_internet_setting();
                         let (ie, args) = if wanted_internet {
                             (&ie_on, &args_on)
                         } else {
@@ -905,7 +883,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
             }
         }
         let wanted_internet = if ticks % 2 == 0 {
-            read_wifi_internet_setting(settings_path)
+            current_wifi_internet_setting()
         } else {
             applied_internet
         };
@@ -1122,43 +1100,33 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let settings = root.join("carplay_settings");
         let cache = root.join("persist/wifi_internet");
 
-        // Neither file exists -> fail-closed false.
-        assert!(!read_wifi_internet_setting_with_cache(&settings, &cache));
+        // Neither live socket value nor cache exists -> fail-closed false.
+        assert!(!current_wifi_internet_setting_with_cache(0, &cache));
 
-        // Java writes /tmp/carplay_settings with wifi_internet=1 -> returns true
-        // and mirrors to persistent cache.
-        std::fs::write(&settings, "wireless_carplay=1\nwifi_internet=1\n").unwrap();
-        assert!(read_wifi_internet_setting_with_cache(&settings, &cache));
+        // Socket push sets wifi_internet=1 -> persists to cache.
+        assert!(persist_wifi_internet_cache(true, &cache));
         assert_eq!(std::fs::read_to_string(&cache).unwrap().trim(), "1");
+        assert!(current_wifi_internet_setting_with_cache(2, &cache));
 
-        // Simulate cold boot: /tmp/carplay_settings is gone, persistent cache survives.
-        std::fs::remove_file(&settings).unwrap();
+        // Simulate cold boot: live_tag=0 before HMI connects, persistent cache survives.
         assert!(
-            read_wifi_internet_setting_with_cache(&settings, &cache),
-            "cold boot must read cached wifi_internet=1 before HMI writes /tmp/carplay_settings"
+            current_wifi_internet_setting_with_cache(0, &cache),
+            "cold boot must read cached wifi_internet=1 before HMI pushes live settings"
         );
 
-        // User toggles back to 0 in HMI -> overrides cache and updates persistent file.
-        std::fs::write(&settings, "wireless_carplay=1\nwifi_internet=0\n").unwrap();
-        assert!(!read_wifi_internet_setting_with_cache(&settings, &cache));
+        // User toggles back to 0 in HMI -> live value overrides cache and updates persistent file.
+        assert!(!current_wifi_internet_setting_with_cache(1, &cache));
+        assert!(persist_wifi_internet_cache(false, &cache));
         assert_eq!(std::fs::read_to_string(&cache).unwrap().trim(), "0");
 
-        // Unwritable cache path (parent is a regular file) must report persisted=false
-        // so read_wifi_internet_setting does not latch LAST_SYNCED prematurely.
+        // Unwritable cache path (parent is a regular file) must report false.
         let blocking_file = root.join("not-a-dir");
         std::fs::write(&blocking_file, "x").unwrap();
         let bad_cache = blocking_file.join("wifi_internet");
-        assert_eq!(
-            sync_wifi_internet_cache_status(&settings, &bad_cache),
-            Some((false, false))
-        );
-        assert_eq!(
-            sync_wifi_internet_cache_status(&settings, &cache),
-            Some((false, true))
-        );
+        assert!(!persist_wifi_internet_cache(false, &bad_cache));
+        assert!(persist_wifi_internet_cache(false, &cache));
 
         let _ = std::fs::remove_dir_all(&root);
     }

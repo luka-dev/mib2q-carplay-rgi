@@ -902,8 +902,6 @@ static void cluster_capture_native(const void *data, uint32_t length)
 }
 #endif
 
-#define ALT_SETTINGS_FILE "/tmp/carplay_settings"
-
 enum {
     ALT_URL_MODE_MAP_WHEN_RGI = 0,
     ALT_URL_MODE_CARDS_ALWAYS = 1
@@ -919,6 +917,11 @@ static volatile int g_alt_user_enable = 1;
 static volatile int g_alt_url_mode = ALT_URL_MODE_MAP_WHEN_RGI;
 static volatile int g_alt_layout = ALT_LAYOUT_RIGHT;
 
+static pthread_mutex_t g_alt_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_alt_cfg_cond = PTHREAD_COND_INITIALIZER;
+static int g_alt_cfg_received = 0;
+static int g_alt_cfg_timed_out = 0;
+
 static int alt_user_enable_get(void) { return __atomic_load_n(&g_alt_user_enable, __ATOMIC_ACQUIRE); }
 static void alt_user_enable_set(int v) { __atomic_store_n(&g_alt_user_enable, v ? 1 : 0, __ATOMIC_RELEASE); }
 static int alt_url_mode_get(void) { return __atomic_load_n(&g_alt_url_mode, __ATOMIC_ACQUIRE); }
@@ -930,28 +933,37 @@ static void alt_layout_set(int v)
     __atomic_store_n(&g_alt_layout, v, __ATOMIC_RELEASE);
 }
 
-static void alt_settings_reload(void)
+/* Wait briefly (<=300 ms, at most once per process) for Java's connect-time
+ * sticky CMD_ALT_CFG replay over CarplayBus before /info or SETUP response. */
+static void alt_settings_wait(void)
 {
-    FILE *f = fopen(ALT_SETTINGS_FILE, "r");
-    char line[64];
-    int val;
-    if (!f) return;
-    while (fgets(line, sizeof(line), f)) {
-        if (sscanf(line, "altscreen=%d", &val) == 1 && (val == 0 || val == 1)) {
-            alt_user_enable_set(val);
-        } else if (sscanf(line, "alt_url=%d", &val) == 1 && (val == 0 || val == 1)) {
-            alt_url_mode_set(val);
-        } else if (sscanf(line, "alt_layout=%d", &val) == 1 && val >= 0 && val <= 2) {
-            alt_layout_set(val);
+    if (__atomic_load_n(&g_alt_cfg_received, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&g_alt_cfg_lock);
+    if (!g_alt_cfg_received && !g_alt_cfg_timed_out) {
+        struct timespec ts;
+        if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+            ts.tv_nsec += 300000000L;
+            if (ts.tv_nsec >= 1000000000L) {
+                ts.tv_sec += 1;
+                ts.tv_nsec -= 1000000000L;
+            }
+            while (!g_alt_cfg_received) {
+                int rc = pthread_cond_timedwait(&g_alt_cfg_cond, &g_alt_cfg_lock, &ts);
+                if (rc == ETIMEDOUT) {
+                    g_alt_cfg_timed_out = 1;
+                    break;
+                }
+                if (rc != 0 && rc != EINTR) break;
+            }
         }
     }
-    fclose(f);
+    pthread_mutex_unlock(&g_alt_cfg_lock);
 }
 
 static int advert_preflight(void *session, uint32_t sequence)
 {
     if (!g_forward_available) return 0;
-    alt_settings_reload();
+    alt_settings_wait();
     if (!alt_user_enable_get()) return 0;
     void *displays = NULL;
     void *features = NULL;
@@ -2229,7 +2241,7 @@ static void alt_on_setup_response(hook_setup_ctx_t *setup)
     int setupHas111 = 0;
 
     if (alt_enabled < 0) alt_enabled = env_on("ALTSCREEN_HANDLE_ALT") ? 1 : 0;
-    alt_settings_reload();
+    alt_settings_wait();
 
     if (alt_enabled && alt_user_enable_get() && ret == 0 && respOut && session && request && alt_resolve() == 1) {
         /* NEGOTIATION — the REAL altScreen gate (VERIFIED against iOS 26.6 AirPlaySender/CarKit disasm):
@@ -2976,7 +2988,7 @@ static void rgi_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
 static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
     int en, url_mode, layout;
-    int url_changed;
+    int url_changed, was_received;
     (void)type; (void)flags; (void)ctx;
     if (!payload || len < 3) return;
     en = payload[0] ? 1 : 0;
@@ -2986,13 +2998,19 @@ static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     alt_user_enable_set(en);
     alt_url_mode_set(url_mode);
     alt_layout_set(layout);
-    if (url_changed && en) {
+    pthread_mutex_lock(&g_alt_cfg_lock);
+    was_received = g_alt_cfg_received;
+    g_alt_cfg_received = 1;
+    pthread_cond_broadcast(&g_alt_cfg_cond);
+    pthread_mutex_unlock(&g_alt_cfg_lock);
+    if (was_received && url_changed && en) {
         int rc = alt_show_ui_for_mode(0, alt_zone_mode_get(), "cfg-change");
         (void)rc;
         LOG_WARN(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d -> cluster url %s rc=%d%s",
                  en, url_mode, layout, alt_cluster_url(), rc, ap_status(rc));
     } else {
-        LOG_INFO(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d", en, url_mode, layout);
+        LOG_INFO(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d%s",
+                 en, url_mode, layout, was_received ? "" : " (initial bus sync)");
     }
 }
 
@@ -3078,7 +3096,6 @@ static void altscreen_init(void)
     g_forward_available = altav_async_start(alt_forward_failed, NULL) == 0;
     if (!g_forward_available)
         LOG_ERROR(LOG_MODULE, "AltScreen forwarding worker create failed; advert suppressed");
-    alt_settings_reload();
     bus_on(CMD_ALT_ZOOM, zoom_on_cmd, NULL);
     bus_on(CMD_ALT_ZONE, zone_on_cmd, NULL);
     bus_on(CMD_ALT_RGI, rgi_on_cmd, NULL);

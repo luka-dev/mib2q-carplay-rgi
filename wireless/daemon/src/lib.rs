@@ -15,6 +15,7 @@ pub mod native_api_mfi;
 pub mod receiver_control;
 mod recovery;
 pub use recovery::save_peer_name;
+pub mod settings_client;
 #[cfg(unix)]
 pub mod si_control;
 #[cfg(all(feature = "software-mfi-test", unix, not(target_os = "nto")))]
@@ -1341,6 +1342,17 @@ pub fn serve_stream_with_tunnel_and_bss<S: Read + Write, A: control::AuthProvide
     )
 }
 
+const RFCOMM_DISCONNECT_RETRY_MS: u64 = 5_000;
+
+fn rfcomm_disconnect_due(sent: Option<(u32, u64)>, generation: u32, now_ms: u64) -> bool {
+    match sent {
+        None => true,
+        Some((sent_gen, sent_at)) => {
+            sent_gen != generation || now_ms.saturating_sub(sent_at) >= RFCOMM_DISCONNECT_RETRY_MS
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn serve_stream_inner<
     S: Read + Write,
@@ -1380,6 +1392,7 @@ fn serve_stream_inner<
     let mut bss_gate = BssGate::new(bss_ready);
     let mut cached_rfcomm_id = CachedRfcommId::default();
     let mut pending_connects = PendingConnectSlots::default();
+    let mut rfcomm_disconnect_sent: Option<(u32, u64)> = None;
     let cold_peers = recovery::read_eligible_peers(&policy_path);
     if !cold_peers.is_empty() {
         lost_link.arm_cold_start_peers(cold_peers, time_ms());
@@ -1451,6 +1464,7 @@ fn serve_stream_inner<
                                 && !old_rfcomm_owned;
                         cached_rfcomm_id.clear();
                         pending_connects.clear_rfcomm();
+                        rfcomm_disconnect_sent = None;
                         recovery.reset(link.generation());
                         if link.generation().is_some() {
                             if !preserve_synthetic_receiver && !preserve_synthetic_probe {
@@ -1462,6 +1476,8 @@ fn serve_stream_inner<
                                 |p: &receiver_control::PeerIdentity| bt_reconnect::sdk_address(&p.key),
                             );
                             if !preserve_synthetic_receiver
+                                && !tunnel.is_authenticated()
+                                && !receiver.is_media_active()
                                 && let Some(cancel) =
                                     bt_reconnect.trigger(time_ms(), lost_peer, &policy_path)
                             {
@@ -2198,6 +2214,7 @@ fn serve_stream_inner<
             }
         }
         let occupied = link.generation().is_some()
+            || tunnel.generation().is_some()
             || receiver.is_wired_active()
             || receiver.is_media_active();
         if bt_reconnect.is_supported() {
@@ -2226,8 +2243,46 @@ fn serve_stream_inner<
             }
             stream.write_all(&frame.encode()?)?;
         }
+        /* Once Wi-Fi iAPChannel is authenticated AND AirPlay is Streaming, tear down
+         * the active CarPlay peer's BT RFCOMM + CMGR ACL hold so the shared 2.4 GHz
+         * SD8787 radio (and iPhone 2.4 GHz radio) leave BT-coex mode. Never drop a
+         * different passenger phone's BT RFCOMM link. Check this before flushing
+         * link.next_outbound() so we never write FRAME_DATA into a closing RFCOMM
+         * channel (which would hit RF_MAX_PAYLOAD <= 0 in btstack graft). */
+        if let Some(rfcomm_gen) = link.generation() {
+            let active_media_peer = receiver.active_media_peer();
+            let rfcomm_matches_media = matches!(
+                (current_peer.as_ref(), active_media_peer.as_deref()),
+                (Some(rfcomm), Some(owner)) if rfcomm.key == owner
+            );
+            if tunnel.is_authenticated()
+                && receiver.is_streaming()
+                && rfcomm_matches_media
+                && rfcomm_disconnect_due(rfcomm_disconnect_sent, rfcomm_gen, now_ms)
+            {
+                eprintln!(
+                    "[bridge] disconnecting BT RFCOMM gen={rfcomm_gen} peer={} (Wi-Fi iAPChannel authenticated + Streaming)",
+                    current_peer
+                        .as_ref()
+                        .map(|p| p.key.as_str())
+                        .unwrap_or("unknown")
+                );
+                let frame = BridgeFrame {
+                    kind: TYPE_DISCONNECTED,
+                    generation: rfcomm_gen,
+                    data: Vec::new(),
+                };
+                stream.write_all(&frame.encode()?)?;
+                rfcomm_disconnect_sent = Some((rfcomm_gen, now_ms));
+            }
+        }
+        let rfcomm_disconnecting = link.generation().is_some_and(|rfcomm_gen| {
+            matches!(rfcomm_disconnect_sent, Some((sent_gen, _)) if sent_gen == rfcomm_gen)
+        });
         while let Some(frame) = link.next_outbound() {
-            stream.write_all(&frame.encode()?)?;
+            if !rfcomm_disconnecting {
+                stream.write_all(&frame.encode()?)?;
+            }
         }
         if link.dead() {
             bt_runtime.set_rfcomm_active(None);
@@ -4105,5 +4160,286 @@ mod tests {
         assert!(!manual_gate.is_waiting(12_001));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn authenticated_wifi_tunnel_disconnects_same_peer_rfcomm_without_retriggering_bt() {
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{Arc, Mutex};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        #[derive(Clone, Default)]
+        struct TestAuth;
+        impl control::AuthProvider for TestAuth {
+            fn certificate(&mut self) -> Result<Vec<u8>, String> {
+                Ok(vec![0x30, 0x82, 0x01, 0x00])
+            }
+            fn sign(&mut self, challenge: &[u8]) -> Result<Vec<u8>, String> {
+                Ok(challenge.to_vec())
+            }
+        }
+
+        struct StreamingReceiverControl;
+        impl receiver_control::ReceiverControl for StreamingReceiverControl {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn pairing_identity(&mut self, _: u32) -> io::Result<String> {
+                Ok("id-123".into())
+            }
+            fn poll(&mut self) -> io::Result<receiver_control::ReceiverPhase> {
+                Ok(receiver_control::ReceiverPhase::Streaming)
+            }
+        }
+
+        struct InspectBridge {
+            inbound: Arc<Mutex<VecDeque<u8>>>,
+            outbound: Arc<Mutex<Vec<BridgeFrame>>>,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for InspectBridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let mut q = self.inbound.lock().unwrap();
+                if !q.is_empty() {
+                    let n = buf.len().min(q.len());
+                    for slot in &mut buf[..n] {
+                        *slot = q.pop_front().unwrap();
+                    }
+                    return Ok(n);
+                }
+                drop(q);
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                Err(io::Error::new(io::ErrorKind::WouldBlock, "wait"))
+            }
+        }
+        impl Write for InspectBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let mut dec = FrameDecoder::default();
+                if let Ok(frames) = dec.feed(buf) {
+                    self.outbound.lock().unwrap().extend(frames);
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        fn csm(id: u16, body: &[u8]) -> Vec<u8> {
+            let len = (6 + body.len()) as u16;
+            let mut out = vec![0x40, 0x40];
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(body);
+            out
+        }
+
+        // First verify helper throttling semantics directly.
+        assert!(rfcomm_disconnect_due(None, 3, 100));
+        assert!(!rfcomm_disconnect_due(Some((3, 100)), 3, 4_999));
+        assert!(rfcomm_disconnect_due(Some((3, 100)), 3, 5_100));
+        assert!(rfcomm_disconnect_due(Some((3, 100)), 5, 101));
+
+        let policy_path = std::env::temp_dir().join(format!(
+            "cp_wifi_disconnect_rfcomm_{}.conf",
+            std::process::id()
+        ));
+        std::fs::write(
+            &policy_path,
+            "wireless=1\nauto=1\nlast_used=bt:54:D4:A9:52:E2:F8\n",
+        )
+        .unwrap();
+
+        let peer_a_sdk = [0x54, 0xd4, 0xa9, 0x52, 0xe2, 0xf8];
+        let peer_b_sdk = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        let peer_a = receiver_control::PeerIdentity::from_sdk_address(peer_a_sdk);
+
+        let receiver = receiver_control::ReceiverWorker::new(StreamingReceiverControl);
+        // Simulate active streaming session owned by peer A.
+        receiver.set_peer(Some(peer_a)).unwrap();
+        receiver.start(3).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !receiver.is_streaming() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(receiver.is_streaming());
+
+        let tunnel_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tunnel_addr = tunnel_listener.local_addr().unwrap();
+        tunnel_listener.set_nonblocking(true).unwrap();
+
+        let inbound = Arc::new(Mutex::new(VecDeque::new()));
+        let outbound = Arc::new(Mutex::new(Vec::<BridgeFrame>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        // 1. Connect graft ready + peer A on RFCOMM gen=3.
+        {
+            let mut q = inbound.lock().unwrap();
+            q.extend(
+                BridgeFrame {
+                    kind: TYPE_CONNECT_READY,
+                    generation: 0,
+                    data: vec![],
+                }
+                .encode()
+                .unwrap(),
+            );
+            q.extend(
+                BridgeFrame {
+                    kind: TYPE_CONNECTED,
+                    generation: 3,
+                    data: peer_a_sdk.to_vec(),
+                }
+                .encode()
+                .unwrap(),
+            );
+        }
+
+        let inbound_bg = Arc::clone(&inbound);
+        let outbound_bg = Arc::clone(&outbound);
+        let stop_bg = Arc::clone(&stop);
+        let driver = std::thread::spawn(move || {
+            // 2. Open Wi-Fi iAPChannel tunnel and complete 0x1D02 + 0xAA05 auth.
+            let mut sock = TcpStream::connect(tunnel_addr).unwrap();
+            sock.set_nonblocking(true).unwrap();
+            let mut phone_link = LinkEngine::new(LinkConfig {
+                max_outgoing: 4,
+                control_version: 2,
+                zero_ack: true,
+                ..LinkConfig::default()
+            });
+            phone_link.start(false, 0);
+            let mut phone_csm = control::CsmReader::default();
+            let mut sent_req_ident = false;
+            let mut sent_auth_req = false;
+            let mut sent_auth_ok = false;
+            let mut saw_disconnect_gen3 = false;
+            let mut sent_passenger_b = false;
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(4) {
+                let now = start.elapsed().as_millis() as u64;
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = sock.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    phone_link.feed(&buf[..n], now);
+                }
+                phone_link.advance_time(now);
+                while let Some(ev) = phone_link.poll_event() {
+                    if let Event::Control(bytes) = ev {
+                        for f in phone_csm.push(&bytes).unwrap() {
+                            match control::message_id(&f).unwrap() {
+                                0x1D01 => {
+                                    phone_link.send(CONTROL_SESSION_ID, csm(0x1D02, &[]), now);
+                                    if !sent_auth_req {
+                                        sent_auth_req = true;
+                                        phone_link.send(CONTROL_SESSION_ID, csm(0xAA00, &[]), now);
+                                    }
+                                }
+                                0xAA01 if !sent_auth_ok => {
+                                    sent_auth_ok = true;
+                                    phone_link.send(CONTROL_SESSION_ID, csm(0xAA05, &[]), now);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                if phone_link.state() == LinkState::Normal && !sent_req_ident {
+                    sent_req_ident = true;
+                    phone_link.send(CONTROL_SESSION_ID, csm(0x1D00, &[]), now);
+                }
+                let out = phone_link.take_output();
+                if !out.is_empty() {
+                    let _ = sock.write_all(&out);
+                }
+
+                if !saw_disconnect_gen3 {
+                    let got = outbound_bg
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|f| f.kind == TYPE_DISCONNECTED && f.generation == 3);
+                    if got {
+                        saw_disconnect_gen3 = true;
+                        // Simulate graft acknowledging RFCOMM gen=3 closed.
+                        inbound_bg.lock().unwrap().extend(
+                            BridgeFrame {
+                                kind: TYPE_DISCONNECTED,
+                                generation: 3,
+                                data: vec![],
+                            }
+                            .encode()
+                            .unwrap(),
+                        );
+                    }
+                } else if !sent_passenger_b {
+                    std::thread::sleep(Duration::from_millis(80));
+                    sent_passenger_b = true;
+                    // Passenger phone B connects over RFCOMM gen=5: must NOT be disconnected!
+                    inbound_bg.lock().unwrap().extend(
+                        BridgeFrame {
+                            kind: TYPE_CONNECTED,
+                            generation: 5,
+                            data: peer_b_sdk.to_vec(),
+                        }
+                        .encode()
+                        .unwrap(),
+                    );
+                    std::thread::sleep(Duration::from_millis(120));
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            stop_bg.store(true, Ordering::Release);
+        });
+
+        let mut bridge = InspectBridge {
+            inbound,
+            outbound: Arc::clone(&outbound),
+            stop,
+        };
+        let mut tunnel = iap_tunnel::TunnelServer::<TestAuth>::default();
+        let t0 = Instant::now();
+        serve_stream_inner(
+            &mut bridge,
+            || t0.elapsed().as_millis() as u64,
+            &carplay_control::testing::config(),
+            || TestAuth,
+            &receiver,
+            Some(&tunnel_listener),
+            &mut tunnel,
+            None,
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default()),
+        )
+        .unwrap();
+        driver.join().unwrap();
+
+        let _ = std::fs::remove_file(&policy_path);
+        let frames = outbound.lock().unwrap();
+        assert!(
+            frames
+                .iter()
+                .any(|f| f.kind == TYPE_DISCONNECTED && f.generation == 3),
+            "daemon must disconnect active CarPlay peer RFCOMM gen=3 once Wi-Fi iAPChannel authenticates; got {frames:?}"
+        );
+        assert!(
+            !frames
+                .iter()
+                .any(|f| f.kind == TYPE_DISCONNECTED && f.generation == 5),
+            "daemon must NEVER disconnect passenger phone B RFCOMM gen=5; got {frames:?}"
+        );
+        assert!(
+            !frames.iter().any(|f| f.kind == TYPE_CONNECT_REQUEST),
+            "daemon must NOT trigger bt_reconnect after intentional RFCOMM disconnect during streaming; got {frames:?}"
+        );
     }
 }

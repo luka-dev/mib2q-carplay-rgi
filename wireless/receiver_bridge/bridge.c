@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
+#include <netinet/tcp.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -654,6 +655,22 @@ static uint8_t bridge_wired_drain(void)
 #endif
 }
 
+/* Returns 1 when all `length` bytes are read, 0 on clean EOF before byte 0, or -1 on error/partial EOF. */
+static int read_request_start(int fd, uint8_t *bytes, size_t length)
+{
+    size_t used = 0;
+    while (used < length) {
+        ssize_t step = read(fd, bytes + used, length - used);
+        if (step < 0 && errno == EINTR) continue;
+        if (step == 0 && used == 0)
+            return 0;
+        if (step <= 0)
+            return -1;
+        used += (size_t)step;
+    }
+    return 1;
+}
+
 static int read_full(int fd, uint8_t *bytes, size_t length)
 {
     size_t used = 0;
@@ -712,7 +729,8 @@ static uint8_t bridge_identity(uint32_t generation, char id[MHI2Q_RBR_ID_MAX + 1
     return MHI2Q_RBR_OK;
 }
 
-static void serve_client(int fd)
+/* Returns 1 if the socket stays synchronized for persistent reuse, 0 on clean EOF, -1 to close. */
+static int serve_client(int fd)
 {
     uint8_t request[MHI2Q_RBR_REQUEST_SIZE];
     uint8_t response[MHI2Q_RBR_RESPONSE_SIZE];
@@ -726,16 +744,13 @@ static void serve_client(int fd)
     uint8_t metadata[8192];size_t metadata_length=0;
     int iap2_length=0;uint32_t iap2_ack=0;
 #endif
-    struct timeval timeout = { 7, 0 };
-    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-    int envelope = read_full(fd, request, sizeof(request));
-    if (!envelope) {
-        version=request[4];
-        if (version==3) {
-            envelope=read_full(fd,context,sizeof(context));
-            request[4]=MHI2Q_RBR_VERSION;
-        }
+    int start_state = read_request_start(fd, request, sizeof(request));
+    if (start_state <= 0) return start_state;
+    int envelope = 0;
+    version=request[4];
+    if (version==3) {
+        envelope=read_full(fd,context,sizeof(context));
+        request[4]=MHI2Q_RBR_VERSION;
     }
     if (!envelope && mhi2q_rbr_decode_request(request, &decoded) == 0 &&
         mhi2q_si_authorize(mhi2q_si_environment(),(uint32_t)getppid(),version,
@@ -829,36 +844,42 @@ static void serve_client(int fd)
     }
 respond:
     mhi2q_rbr_encode_response(response, status);
-    if(write_full(fd,response,sizeof(response))!=0)return;
+    if(write_full(fd,response,sizeof(response))!=0)return -1;
 #ifdef MHI2Q_BRIDGE_SI_TRANSPORT
     if(status==MHI2Q_RBR_OK&&decoded.operation==MHI2Q_RBR_IAP2_POLL) {
         uint8_t header[6];
         for(unsigned i=0;i<4;++i)header[i]=(uint8_t)(semantic_delivery.output_sequence>>(8*i));
         header[4]=(uint8_t)iap2_length;header[5]=(uint8_t)(iap2_length>>8);
-        if(write_full(fd,header,sizeof(header)))return;
-        if(iap2_length>0)(void)write_full(fd,semantic_delivery.output,(size_t)iap2_length);
+        if(write_full(fd,header,sizeof(header))!=0)return -1;
+        if(iap2_length>0 && write_full(fd,semantic_delivery.output,(size_t)iap2_length)!=0)return -1;
     }
 #endif
     if(status==MHI2Q_RBR_OK && observation>=0) {
         uint8_t state[4]={(uint8_t)observation,0,0,0};
-        (void)write_full(fd,state,sizeof(state));
+        if(write_full(fd,state,sizeof(state))!=0)return -1;
     }
     if (status == MHI2Q_RBR_OK && identity[0]) {
         size_t n = strlen(identity);
         uint8_t size[2] = {(uint8_t)n, (uint8_t)(n >> 8)};
-        if (write_full(fd, size, sizeof(size)) == 0)
-            (void)write_full(fd, (const uint8_t *)identity, n);
+        if (write_full(fd, size, sizeof(size)) != 0 ||
+            write_full(fd, (const uint8_t *)identity, n) != 0)
+            return -1;
     }
+    return status == MHI2Q_RBR_OK ? 1 : -1;
 }
 
 static void *serve_loop(void *ignored)
 {
+    enum { MAX_BRIDGE_CLIENTS = 8 };
     struct sockaddr_in address;
     int listener;
     int one = 1;
     int flags;
+    int clients[MAX_BRIDGE_CLIENTS];
     sigset_t pipe_set;
     (void)ignored;
+    for (int i = 0; i < MAX_BRIDGE_CLIENTS; ++i)
+        clients[i] = -1;
     sigemptyset(&pipe_set);
     sigaddset(&pipe_set, SIGPIPE);
     pthread_sigmask(SIG_BLOCK, &pipe_set, NULL);
@@ -877,7 +898,7 @@ static void *serve_loop(void *ignored)
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons(BRIDGE_PORT);
     if (bind(listener, (struct sockaddr *)&address, sizeof(address)) != 0 ||
-        listen(listener, 2) != 0) {
+        listen(listener, 8) != 0) {
         bridge_log("listen errno", errno);
         close(listener);
         return NULL;
@@ -891,20 +912,64 @@ static void *serve_loop(void *ignored)
             bridge_log("SI parent ended; exiting own orphan receiver",70);
             _exit(70);
         }
-        fd_set reads;FD_ZERO(&reads);FD_SET(listener,&reads);struct timeval tick={1,0};
-        int ready=select(listener+1,&reads,NULL,NULL,&tick);
+        if (listener >= FD_SETSIZE)
+            break;
+        fd_set reads;FD_ZERO(&reads);FD_SET(listener,&reads);
+        int max_fd = listener;
+        for (int i = 0; i < MAX_BRIDGE_CLIENTS; ++i) {
+            if (clients[i] >= 0 && clients[i] < FD_SETSIZE) {
+                FD_SET(clients[i], &reads);
+                if (clients[i] > max_fd) max_fd = clients[i];
+            }
+        }
+        struct timeval tick={1,0};
+        int ready=select(max_fd+1,&reads,NULL,NULL,&tick);
         if(!ready || (ready<0 && errno==EINTR))continue;
         if(ready<0)break;
-        int client = accept(listener, NULL, NULL);
-        if (client >= 0) {
-            int client_flags = fcntl(client, F_GETFD);
-            if (client_flags >= 0 &&
-                fcntl(client, F_SETFD, client_flags | FD_CLOEXEC) == 0)
-                serve_client(client);
-            close(client);
-        } else if (errno != EINTR) {
-            break;
+        for (int i = 0; i < MAX_BRIDGE_CLIENTS; ++i) {
+            if (clients[i] >= 0 && FD_ISSET(clients[i], &reads)) {
+                if (serve_client(clients[i]) <= 0) {
+                    close(clients[i]);
+                    clients[i] = -1;
+                }
+            }
         }
+        if (FD_ISSET(listener, &reads)) {
+            int client = accept(listener, NULL, NULL);
+            if (client >= 0) {
+                int client_flags = fcntl(client, F_GETFD);
+                if (client_flags < 0 ||
+                    fcntl(client, F_SETFD, client_flags | FD_CLOEXEC) != 0) {
+                    close(client);
+                    continue;
+                }
+                struct timeval timeout = { 7, 0 };
+                int nodelay = 1;
+                (void)setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+                (void)setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+                (void)setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+                if (client >= FD_SETSIZE) {
+                    (void)serve_client(client);
+                    close(client);
+                    continue;
+                }
+                int slot = -1;
+                for (int i = 0; i < MAX_BRIDGE_CLIENTS; ++i) {
+                    if (clients[i] < 0) { slot = i; break; }
+                }
+                if (slot < 0) {
+                    close(clients[0]);
+                    memmove(&clients[0], &clients[1], sizeof(int) * (MAX_BRIDGE_CLIENTS - 1));
+                    slot = MAX_BRIDGE_CLIENTS - 1;
+                }
+                clients[slot] = client;
+            } else if (errno != EINTR) {
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < MAX_BRIDGE_CLIENTS; ++i) {
+        if (clients[i] >= 0) close(clients[i]);
     }
     close(listener);
     return NULL;

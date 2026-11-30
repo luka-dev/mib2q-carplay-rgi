@@ -16,6 +16,7 @@ const UPSERT: u8 = 3;
 const ACTIVATE: u8 = 4;
 const CANCEL: u8 = 5;
 const REMOVE: u8 = 6;
+const SET_POLICY: u8 = 9;
 
 #[derive(Debug, Clone, Copy)]
 struct Reply {
@@ -55,6 +56,7 @@ fn field(out: &mut [u8], value: &str) -> io::Result<()> {
 }
 fn encode(
     operation: u8,
+    flags: u8,
     request: u32,
     epoch: u64,
     daemon: u32,
@@ -66,6 +68,7 @@ fn encode(
     bytes[..4].copy_from_slice(b"SIW2");
     bytes[4] = 2;
     bytes[5] = operation;
+    bytes[6] = flags;
     put(&mut bytes, 8, SIZE as u32);
     put(&mut bytes, 12, request);
     bytes[16..24].copy_from_slice(&epoch.to_le_bytes());
@@ -202,6 +205,18 @@ impl Client {
         peer: &PeerIdentity,
         budget: Duration,
     ) -> io::Result<Reply> {
+        self.call_within_flags(operation, 0, epoch, link, session, peer, budget)
+    }
+    fn call_within_flags(
+        &self,
+        operation: u8,
+        flags: u8,
+        epoch: u64,
+        link: u32,
+        session: u32,
+        peer: &PeerIdentity,
+        budget: Duration,
+    ) -> io::Result<Reply> {
         let request = {
             let mut counter = self
                 .serial
@@ -212,7 +227,16 @@ impl Client {
                 .ok_or_else(|| invalid("SI request sequence exhausted"))?;
             *counter
         };
-        let bytes = encode(operation, request, epoch, self.daemon, link, session, peer)?;
+        let bytes = encode(
+            operation,
+            flags,
+            request,
+            epoch,
+            self.daemon,
+            link,
+            session,
+            peer,
+        )?;
         let deadline = Instant::now() + budget;
         loop {
             let exchange = (|| -> io::Result<[u8; SIZE]> {
@@ -329,6 +353,8 @@ pub struct SiReceiverControl {
     /// SI epoch the unbound wired-release watch last greeted.
     watch_epoch: Option<u64>,
     watch_failed: bool,
+    /// Last policy flags pushed from Java (:19811); re-sent automatically after SI restart.
+    last_policy: Option<u8>,
 }
 impl SiReceiverControl {
     pub fn new(path: impl AsRef<Path>, airplay_port: u32) -> io::Result<Self> {
@@ -343,6 +369,7 @@ impl SiReceiverControl {
             restart_idle_wait: RESTART_IDLE_WAIT,
             watch_epoch: None,
             watch_failed: false,
+            last_policy: None,
         })
     }
     /// With no wireless admission nothing else talks to SI, so a wired-only
@@ -359,6 +386,17 @@ impl SiReceiverControl {
                         .client
                         .call_within(HELLO, 0, 1, 0, &peer, WATCH_DEADLINE)?;
                     self.watch_epoch = Some(hello.epoch);
+                    if let Some(flags) = self.last_policy {
+                        let _ = self.client.call_within_flags(
+                            SET_POLICY,
+                            flags,
+                            hello.epoch,
+                            0,
+                            0,
+                            &peer,
+                            WATCH_DEADLINE,
+                        );
+                    }
                     hello.epoch
                 }
             };
@@ -613,6 +651,34 @@ impl ReceiverControl for SiReceiverControl {
             return Err(invalid("metadata native receiver changed"));
         }
         self.receiver.now_playing(binding.link, frame)
+    }
+    fn set_policy(&mut self, flags: u8) -> io::Result<()> {
+        self.last_policy = Some(flags);
+        let peer = watch_identity();
+        let epoch = if let Some(binding) = &self.binding {
+            binding.epoch
+        } else if let Some(epoch) = self.watch_epoch {
+            epoch
+        } else {
+            let hello = self
+                .client
+                .call_within(HELLO, 0, 1, 0, &peer, WATCH_DEADLINE)?;
+            self.watch_epoch = Some(hello.epoch);
+            hello.epoch
+        };
+        let res = self.client.call_within_flags(
+            SET_POLICY,
+            flags,
+            epoch,
+            0,
+            0,
+            &peer,
+            WATCH_DEADLINE,
+        );
+        if res.is_err() {
+            self.watch_epoch = None;
+        }
+        res.map(|_| ())
     }
     fn set_peer(&mut self, peer: Option<PeerIdentity>) -> io::Result<()> {
         self.peer = peer.clone();
@@ -1019,6 +1085,12 @@ impl ReceiverControl for ConfiguredReceiverControl {
         match self {
             Self::Si(control) => control.now_playing(generation, frame),
             Self::Standalone(control) => control.now_playing(generation, frame),
+        }
+    }
+    fn set_policy(&mut self, flags: u8) -> io::Result<()> {
+        match self {
+            Self::Standalone(c) => c.set_policy(flags),
+            Self::Si(c) => c.set_policy(flags),
         }
     }
     fn set_peer(&mut self, p: Option<PeerIdentity>) -> io::Result<()> {
@@ -1437,7 +1509,7 @@ mod tests {
     #[test]
     fn wire_matches_c_layout_and_rejects_wrong_envelopes() {
         let p = PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
-        let f = encode(UPSERT, 9, 0x1122334455667788, 7, 3, 0, &p).unwrap();
+        let f = encode(UPSERT, 0, 9, 0x1122334455667788, 7, 3, 0, &p).unwrap();
         assert_eq!(&f[16..24], &0x1122334455667788u64.to_le_bytes());
         assert_eq!(&f[32..53], b"bt:01:02:03:04:05:06\0");
         let mut r = [0; SIZE];

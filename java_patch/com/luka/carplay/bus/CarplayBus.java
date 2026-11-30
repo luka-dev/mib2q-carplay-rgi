@@ -92,6 +92,10 @@ public final class CarplayBus {
      * service long after the bus is up), so on() hands it over.  [flags, payload].
      * Valid only for the connection it came on (a new hook = a new session). */
     private final Object[][] unheard = new Object[MAX_TYPES][];
+    /* Latest payload for server-to-hook sticky commands (CMD_UPMIX, CMD_SPATIAL,
+     * CMD_ALT_CFG): replayed automatically to every new hook connection in acceptOne
+     * so libcarplay_hook.so never reads /tmp/carplay_settings. */
+    private final byte[][] stickyOutbound = new byte[MAX_TYPES][];
     private static final int WRITE_QUEUE_CAPACITY = 32;
 
     private volatile boolean running = false;
@@ -208,21 +212,8 @@ public final class CarplayBus {
         synchronized (lock) { listeners[type] = null; }
     }
 
-    /* ---- writer (Java -> hook) ---- */
-    public boolean send(int type, int flags, byte[] payload, int len) {
-        if (type < 0 || type >= MAX_TYPES || flags < 0 || flags > 255) return false;
-        if (len < 0 || len > MAX_PAYLOAD) return false;
-        if (len > 0 && (payload == null || len > payload.length)) return false;
-
-        int generation;
-        synchronized (lock) {
-            if (!running || out == null) {
-                Log.w(TAG, "send dropped (no connection) type=0x" + Integer.toHexString(type));
-                return false;
-            }
-            generation = connectionGeneration;
-        }
-
+    /* caller holds lock (and verified running && out != null) */
+    private boolean enqueueLocked(int type, int flags, byte[] payload, int len, int generation) {
         byte[] packet = new byte[HEADER_SIZE + len];
         putBE32(packet, 0, MAGIC);
         putBE16(packet, 8, type);
@@ -231,47 +222,73 @@ public final class CarplayBus {
         putBE32(packet, 12, len);
         if (len > 0) System.arraycopy(payload, 0, packet, HEADER_SIZE, len);
 
+        synchronized (writeLock) {
+            /* Coalesce queued visible CMD_CURSOR_STATE frames (latest-wins): never let
+             * stale cursor positions pile up behind socket I/O and add pointer lag!
+             * Never overwrite a HIDE frame (flags == 0) or non-cursor commands. */
+            if (type == CMD_CURSOR_STATE && len >= 1 && (payload[0] & 0x01) != 0 && writeCount > 0) {
+                int lastIdx = (writeTail - 1 + WRITE_QUEUE_CAPACITY) % WRITE_QUEUE_CAPACITY;
+                PendingWrite prev = writeQueue[lastIdx];
+                if (prev != null && prev.type == CMD_CURSOR_STATE
+                        && prev.generation == generation
+                        && prev.packet.length > HEADER_SIZE
+                        && (prev.packet[HEADER_SIZE] & 0x01) != 0) {
+                    putBE32(packet, 4, txSeq++);
+                    prev.packet = packet;
+                    writeLock.notifyAll();
+                    return true;
+                }
+            }
+            PendingWrite pending = new PendingWrite();
+            putBE32(packet, 4, txSeq++);
+            if (writeCount == WRITE_QUEUE_CAPACITY) {
+                PendingWrite dropped = writeQueue[writeHead];
+                writeQueue[writeHead] = null;
+                writeHead = (writeHead + 1) % WRITE_QUEUE_CAPACITY;
+                writeCount--;
+                Log.w(TAG, "writer queue full; dropped oldest type=0x"
+                    + Integer.toHexString(dropped == null ? -1 : dropped.type));
+            }
+            pending.packet = packet;
+            pending.generation = generation;
+            pending.type = type;
+            writeQueue[writeTail] = pending;
+            writeTail = (writeTail + 1) % WRITE_QUEUE_CAPACITY;
+            writeCount++;
+            writeLock.notifyAll();
+            return true;
+        }
+    }
+
+    /* ---- writer (Java -> hook) ---- */
+    public boolean send(int type, int flags, byte[] payload, int len) {
+        if (type < 0 || type >= MAX_TYPES || flags < 0 || flags > 255) return false;
+        if (len < 0 || len > MAX_PAYLOAD) return false;
+        if (len > 0 && (payload == null || len > payload.length)) return false;
+
         /* Never perform a socket write on a stock HMI/BAP callback.  The sole
          * writer owns blocking I/O; connection generations discard commands
          * queued for a preempted hook instance. */
         synchronized (lock) {
-            if (!running || out == null || generation != connectionGeneration) return false;
-            synchronized (writeLock) {
-                /* Coalesce queued visible CMD_CURSOR_STATE frames (latest-wins): never let
-                 * stale cursor positions pile up behind socket I/O and add pointer lag!
-                 * Never overwrite a HIDE frame (flags == 0) or non-cursor commands. */
-                if (type == CMD_CURSOR_STATE && len >= 1 && (payload[0] & 0x01) != 0 && writeCount > 0) {
-                    int lastIdx = (writeTail - 1 + WRITE_QUEUE_CAPACITY) % WRITE_QUEUE_CAPACITY;
-                    PendingWrite prev = writeQueue[lastIdx];
-                    if (prev != null && prev.type == CMD_CURSOR_STATE
-                            && prev.generation == generation
-                            && prev.packet.length > HEADER_SIZE
-                            && (prev.packet[HEADER_SIZE] & 0x01) != 0) {
-                        putBE32(packet, 4, txSeq++);
-                        prev.packet = packet;
-                        writeLock.notifyAll();
-                        return true;
-                    }
-                }
-                PendingWrite pending = new PendingWrite();
-                putBE32(packet, 4, txSeq++);
-                if (writeCount == WRITE_QUEUE_CAPACITY) {
-                    PendingWrite dropped = writeQueue[writeHead];
-                    writeQueue[writeHead] = null;
-                    writeHead = (writeHead + 1) % WRITE_QUEUE_CAPACITY;
-                    writeCount--;
-                    Log.w(TAG, "writer queue full; dropped oldest type=0x"
-                        + Integer.toHexString(dropped == null ? -1 : dropped.type));
-                }
-                pending.packet = packet;
-                pending.generation = generation;
-                pending.type = type;
-                writeQueue[writeTail] = pending;
-                writeTail = (writeTail + 1) % WRITE_QUEUE_CAPACITY;
-                writeCount++;
-                writeLock.notifyAll();
-                return true;
+            if (!running || out == null) {
+                Log.w(TAG, "send dropped (no connection) type=0x" + Integer.toHexString(type));
+                return false;
             }
+            return enqueueLocked(type, flags, payload, len, connectionGeneration);
+        }
+    }
+
+    /** Record the latest binary command payload for replay on every hook connect,
+     *  and send it immediately when a hook is already connected. */
+    public boolean sendStickyBinary(int type, byte[] payload) {
+        int len = payload == null ? 0 : payload.length;
+        if (type < 0 || type >= MAX_TYPES || len < 0 || len > MAX_PAYLOAD) return false;
+        byte[] copy = new byte[len];
+        if (len > 0) System.arraycopy(payload, 0, copy, 0, len);
+        synchronized (lock) {
+            stickyOutbound[type] = copy;
+            if (!running || out == null) return false;
+            return enqueueLocked(type, FLAG_BINARY | FLAG_STICKY, copy, len, connectionGeneration);
         }
     }
 
@@ -480,6 +497,13 @@ public final class CarplayBus {
                 sock = s; in = iin; out = oout;
                 connectionGeneration++;
                 clearWriteQueue();
+                for (int t = 0; t < MAX_TYPES; t++) {
+                    byte[] sticky = stickyOutbound[t];
+                    if (sticky != null) {
+                        enqueueLocked(t, FLAG_BINARY | FLAG_STICKY | FLAG_REPLAY,
+                            sticky, sticky.length, connectionGeneration);
+                    }
+                }
                 lock.notifyAll();               /* wake the reader onto the new socket */
             }
             Log.i(TAG, "hook connected");

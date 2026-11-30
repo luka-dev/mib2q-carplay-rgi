@@ -33,6 +33,10 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
     private volatile CombiBAPServiceTerminalMode bapService;
     private TerminalModeBapCombi.ActiveDeviceStateListener activeDeviceListener;
     private final IAudioStateListener audioStateListener;
+    private volatile int activeBapSourceType;
+    private CombiBAPServiceTerminalMode activeSourceSentService;
+    private int activeSourceSentType;
+    private volatile boolean audioFocusActive;
 
     public TerminalModeBapCombi(IContext icontext) {
         this.context = icontext;
@@ -78,6 +82,40 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         this.context.getEventBus().unregisterListener(this.cachingEventListener);
         this.context.getDeviceManager().removeActiveDeviceListener(this.activeDeviceListener);
         this.context.getAudioManager().removeAudioContextListener(this.audioStateListener);
+        this.clearActiveSourceTracking();
+    }
+
+    private synchronized boolean ensureActiveSourceSent(int sourceType, boolean force, String reason) {
+        if (sourceType <= 0) return false;
+        this.activeBapSourceType = sourceType;
+        CombiBAPServiceTerminalMode svc = this.bapService;
+        if (svc == null) return false;
+        boolean realService = !(svc instanceof NullCombiBAPService);
+        if (!force && realService
+                && this.activeSourceSentService == svc
+                && this.activeSourceSentType == sourceType) {
+            return false;
+        }
+        svc.updateActiveSource(sourceType, 0, 0, false, false, 0);
+        if (realService) {
+            this.activeSourceSentService = svc;
+            this.activeSourceSentType = sourceType;
+            com.luka.carplay.framework.Log.i("CoverArt",
+                "BAP ensureActiveSource: type=" + sourceType + " reason=" + reason);
+            return true;
+        }
+        return false;
+    }
+
+    private synchronized void clearActiveSourceSentOnly() {
+        this.activeSourceSentService = null;
+        this.activeSourceSentType = 0;
+    }
+
+    private synchronized void clearActiveSourceTracking() {
+        this.activeBapSourceType = 0;
+        this.activeSourceSentService = null;
+        this.activeSourceSentType = 0;
     }
 
     private final class ActiveDeviceStateListener implements IActiveDeviceStateListener {
@@ -93,7 +131,7 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
             if (tmdevice.connectionState().is(TMDevice.ConnectionState.ACTIVATING)) {
                 this.this$0.bapService.updateActiveInfoState(9);
                 int i = this.getBapSourceType(tmdevice);
-                this.this$0.bapService.updateActiveSource(i, 0, 0, false, false, 0);
+                this.this$0.ensureActiveSourceSent(i, true, "ACTIVATING");
                 this.this$0.bapService.updateCurrentStation(new CombiBAPCurrentStationInfo());
                 this.this$0
                     .bapService
@@ -134,32 +172,41 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
             }
 
             /* ACTIVE arrives both after ACTIVATING (marking the session established for
-             * CarPlayBtProfileGuard) and directly after a transient INVALID bounce or
-             * CarPlay-to-CarPlay handover. */
-            if (tmdevice.connectionState().is(TMDevice.ConnectionState.ACTIVE)
-                    && tmdevice.isCarplayDevice()) {
-                try {
-                    Object devId = tmdevice.getUniqueID();
-                    boolean switched = this.activeCarPlayDeviceId != null
-                        && !this.activeCarPlayDeviceId.equals(devId);
-                    boolean phoneChanged = this.lastCarPlayDeviceId != null
-                        && !this.lastCarPlayDeviceId.equals(devId);
-                    String devAddr = tmdevice.getUniqueID().address;
-                    boolean wireless = com.luka.carplay.core.TransportDevicePolicy
-                        .isWirelessAddress(devAddr);
-                    if (!com.luka.carplay.core.CarPlayApp.isActive() || switched) {
-                        com.luka.carplay.coverart.CoverArt.getInstance().resetSession();
-                        this.this$0.cachingEventListener.clearCachedEvents();
-                        this.this$0.eventListener.resetCoverMerge();
-                    }
-                    if (phoneChanged) {
-                        com.luka.carplay.telephony.GatedPhoneService.resetSession();
-                    }
-                    this.activeCarPlayDeviceId = devId;
-                    this.lastCarPlayDeviceId = devId;
-                    com.luka.carplay.core.CarPlayApp.onActivate(
-                        this.this$0.context, devId, devAddr, wireless, true);
-                } catch (Throwable t) { /* never crash the stock flow */ }
+             * CarPlayBtProfileGuard) and directly when wireless CarPlay activates via SI,
+             * after a transient INVALID bounce, or on CarPlay-to-CarPlay handover.
+             * When ACTIVATING was skipped, stock never called updateActiveSource(37, ...),
+             * leaving BAP ActiveSource at NO_SOURCE (0 / Disc) so VC shows the wrong layout,
+             * no progress bar, and rejects CarPlay cover art. Ensure ActiveSource is set now. */
+            if (tmdevice.connectionState().is(TMDevice.ConnectionState.ACTIVE)) {
+                int sourceType = this.getBapSourceType(tmdevice);
+                if (tmdevice.isCarplayDevice()) {
+                    try {
+                        Object devId = tmdevice.getUniqueID();
+                        boolean switched = this.activeCarPlayDeviceId != null
+                            && !this.activeCarPlayDeviceId.equals(devId);
+                        boolean phoneChanged = this.lastCarPlayDeviceId != null
+                            && !this.lastCarPlayDeviceId.equals(devId);
+                        String devAddr = tmdevice.getUniqueID().address;
+                        boolean wireless = com.luka.carplay.core.TransportDevicePolicy
+                            .isWirelessAddress(devAddr);
+                        if (!com.luka.carplay.core.CarPlayApp.isActive() || switched) {
+                            com.luka.carplay.coverart.CoverArt.getInstance().resetSession();
+                            this.this$0.cachingEventListener.clearCachedEvents();
+                            this.this$0.eventListener.resetCoverMerge();
+                        }
+                        if (phoneChanged) {
+                            com.luka.carplay.telephony.GatedPhoneService.resetSession();
+                        }
+                        this.activeCarPlayDeviceId = devId;
+                        this.lastCarPlayDeviceId = devId;
+                        com.luka.carplay.core.CarPlayApp.onActivate(
+                            this.this$0.context, devId, devAddr, wireless, true);
+                    } catch (Throwable t) { /* never crash the stock flow */ }
+                }
+                if (this.this$0.ensureActiveSourceSent(sourceType, false, "ACTIVE")
+                        && this.this$0.audioFocusActive) {
+                    this.this$0.cachingEventListener.sendCachedEvents();
+                }
             }
 
             /* ===== CarPlay hook: device disconnected =====
@@ -173,11 +220,15 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
             if (!tmdevice.isCarplayDevice() && com.luka.carplay.core.CarPlayApp.isActive()) {
                 try {
                     this.activeCarPlayDeviceId = null;
+                    this.this$0.clearActiveSourceTracking();
                     com.luka.carplay.core.CarPlayApp.onDeactivate();
                     com.luka.carplay.coverart.CoverArt.getInstance().resetSession();
                     this.this$0.cachingEventListener.clearCachedEvents();
                     this.this$0.eventListener.resetCoverMerge();
                 } catch (Throwable t) { /* never crash the stock flow */ }
+            } else if (tmdevice.connectionState().is(TMDevice.ConnectionState.INVALID)
+                    || tmdevice.connectionState().is(TMDevice.ConnectionState.NOT_ATTACHED)) {
+                this.this$0.clearActiveSourceTracking();
             }
         }
 
@@ -202,9 +253,15 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
 
         public void audioFocusChanged(boolean flag) {
             this.this$0.lc.log(10000000, "[%1.audioFocusChanged] %2", "TerminalModeBapCombi", new Boolean(flag));
+            this.this$0.audioFocusActive = flag;
+            com.luka.carplay.framework.Log.i("CoverArt", "TerminalMode audioFocusChanged=" + flag);
             if (flag) {
                 this.this$0.eventListener.resumePresentation();
                 this.this$0.context.getEventBus().registerListener(this.this$0.eventListener);
+                int activeType = this.this$0.activeBapSourceType;
+                if (activeType > 0) {
+                    this.this$0.ensureActiveSourceSent(activeType, false, "audioFocus");
+                }
                 this.this$0.cachingEventListener.sendCachedEvents();
             } else {
                 this.this$0.eventListener.suspendPresentation();
@@ -267,6 +324,13 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
             if (combibapserviceterminalmode != null) {
                 this.this$0.lc.log(1000000, "[TerminalModeCombi.addingService] %1", combibapserviceterminalmode);
                 this.this$0.bapService = combibapserviceterminalmode;
+                int activeType = this.this$0.activeBapSourceType;
+                if (activeType > 0) {
+                    this.this$0.ensureActiveSourceSent(activeType, false, "addingService");
+                    if (this.this$0.audioFocusActive) {
+                        this.this$0.cachingEventListener.sendCachedEvents();
+                    }
+                }
             }
 
             return combibapserviceterminalmode;
@@ -274,6 +338,7 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
 
         public void removedService(ServiceReference servicereference, Object object) {
             this.this$0.lc.log(1000000, "[TerminalModeCombi.removedService] %1", object);
+            this.this$0.clearActiveSourceSentOnly();
             this.this$0.bapService = new NullCombiBAPService(this.this$0.lc);
             this.this$0.bundleContext.ungetService(servicereference);
         }
@@ -295,6 +360,10 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         private boolean holding;
         private int holdSequence;
         private boolean metadataFromCarPlay = false;
+        private int lastLoggedTotalTime = -1;
+        private boolean loggedPositivePlayPos = false;
+        private int lastLoggedCoverId = 0;
+        private boolean lastLoggedMismatch = false;
 
         private EventListener(TerminalModeBapCombi terminalmodebapcombi) {
             this.this$0 = terminalmodebapcombi;
@@ -338,6 +407,13 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
                     path = art.getPath();
                     coverId = art.getArtId();
                     provisional = art.isProvisional();
+                    lastLoggedMismatch = false;
+                } else if (metadataFromCarPlay && art.hasCoverArt() && !lastLoggedMismatch) {
+                    lastLoggedMismatch = true;
+                    com.luka.carplay.framework.Log.i("CoverArt",
+                        "BAP cover mismatch: titleLen=" + currentTitle.length()
+                        + " artistLen=" + currentArtist.length()
+                        + " artId=" + art.getArtId());
                 }
             }
             boolean differs = path == null ? shownPath != null
@@ -424,6 +500,10 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
             currentAlbum = "";
             sentWithoutCover = false;
             metadataFromCarPlay = false;
+            lastLoggedTotalTime = -1;
+            loggedPositivePlayPos = false;
+            lastLoggedCoverId = 0;
+            lastLoggedMismatch = false;
         }
 
         /* Stock now-playing send + optional CarPlay cover-art picture. */
@@ -437,8 +517,16 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
             combibapcurrentstationinfo.setTertiaryInformation(album, k);
             combibapcurrentstationinfo.setListRef(0);                 /* VC rejects non-zero listRef */
             combibapcurrentstationinfo.setListAbsolutePosition(0);
+            int sentCoverId = 0;
             if (coverPath != null && coverPath.length() > 0 && coverId != 0) {
                 combibapcurrentstationinfo.setPicture(coverId, coverPath);
+                sentCoverId = coverId;
+            }
+            if (sentCoverId != lastLoggedCoverId) {
+                lastLoggedCoverId = sentCoverId;
+                com.luka.carplay.framework.Log.i("CoverArt",
+                    "BAP sendNowPlaying: coverId=" + sentCoverId
+                    + " titleLen=" + title.length() + " artistLen=" + artist.length());
             }
             this.this$0.lc.log(1000000, "[TerminalModeCombi.updateNowPlayingData] STATES_NO_ERROR!");
             this.this$0.bapService.updateCurrentStation(combibapcurrentstationinfo);
@@ -446,7 +534,18 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         }
 
         public void updatePlayPosition(TrackPlayPositionEvent trackplaypositionevent) {
-            if (trackplaypositionevent.getTotalTimeOfTrack() == 0) {
+            int total = trackplaypositionevent.getTotalTimeOfTrack();
+            int pos = trackplaypositionevent.getPlayTime();
+            if (total != lastLoggedTotalTime || (pos > 0 && !loggedPositivePlayPos)) {
+                if (total != lastLoggedTotalTime) {
+                    lastLoggedTotalTime = total;
+                    loggedPositivePlayPos = false;
+                }
+                if (pos > 0) loggedPositivePlayPos = true;
+                com.luka.carplay.framework.Log.i("CoverArt",
+                    "BAP playPosition total=" + total + "s pos=" + pos + "s");
+            }
+            if (total == 0) {
                 this.this$0
                     .bapService
                     .updatePlayPosition(
@@ -460,9 +559,9 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
                     .bapService
                     .updatePlayPosition(
                         PlayPosition.builder()
-                            .setTimePosition(TimeStamp.getInstanceFromSeconds(trackplaypositionevent.getPlayTime()))
+                            .setTimePosition(TimeStamp.getInstanceFromSeconds(pos))
                             .setTotalPlayTime(
-                                TimeStamp.getInstanceFromSeconds(trackplaypositionevent.getTotalTimeOfTrack())
+                                TimeStamp.getInstanceFromSeconds(total)
                             )
                             .build()
                     );

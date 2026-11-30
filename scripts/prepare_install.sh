@@ -38,6 +38,11 @@ if [ "$(basename "$IN")" = unprotected ] && [ "${INCLUDE_WIRELESS_FORCE:-0}" != 
   INCLUDE_WIRELESS=0
 fi
 
+export CARPLAY_BUILD_DATE="${CARPLAY_BUILD_DATE:-$(date +%Y-%m-%d)}"
+export CARPLAY_BUILD_STAMP="${CARPLAY_BUILD_STAMP:-$(date +%Y-%m-%d_%H%M)}"
+export CARPLAY_BUILD_ISO="${CARPLAY_BUILD_ISO:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+BUILD_HUMAN="$(date '+%Y-%m-%d %H:%M')"
+
 if [ -z "${SKIP_BUILD:-}" ]; then
   "$SCRIPT_DIR/build_java.sh"
   "$SCRIPT_DIR/build_renderers.sh"
@@ -70,6 +75,7 @@ fi
 
 NAME="install_$(basename "$IN")"
 OUT="$PROJECT_DIR/build/$NAME"
+ZIP_OUT="$PROJECT_DIR/build/${NAME}_${CARPLAY_BUILD_STAMP}.zip"
 PKG="$OUT/install_MoreIncredibleBash"
 MOD="$PKG/mod"
 ROOT="$MOD/carplay/root"
@@ -78,7 +84,7 @@ SI="$PROJECT_DIR/deploy/smartphone_integrator"
 
 # Fail before replacing an existing output if any reviewed network resource changed.
 python3 "$PROJECT_DIR/scripts/network_patcher.py" status > /dev/null
-rm -rf "$OUT" "$OUT.zip"
+rm -rf "$OUT" "$ZIP_OUT"
 mkdir -p "$HOOKS" "$ROOT/mnt/app/eso/hmi/lsd/jars" "$ROOT/mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh" "$ROOT/mnt/app/eso/bin/apps" "$ROOT/mnt/app/armle/lib/dll"
 
 cp "$PROJECT_DIR/install_MoreIncredibleBash/mod/custom.sh" "$PROJECT_DIR/install_MoreIncredibleBash/mod/command.sh" "$MOD/"
@@ -214,10 +220,21 @@ chmod 755 "$MOD/custom.sh" "$MOD/command.sh" "$HOOKS"/*.so "$HOOKS"/*_render "$H
 # fails to walk some FAT cards, and a partly copied card is caught by name).
 ( cd "$ROOT" && find . -type f | sort ) > "$MOD/carplay/manifest.txt"
 
-( cd "$OUT" && set -- install_MoreIncredibleBash uninstall_MoreIncredibleBash reset_pairings_MoreIncredibleBash
-  COPYFILE_DISABLE=1 zip -qrX "$OUT.zip" "$@" )
+GIT_REV="$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+GIT_DIRTY=""
+git -C "$PROJECT_DIR" diff --quiet HEAD 2>/dev/null || GIT_DIRTY=" (dirty)"
+cat > "$MOD/carplay/build_info.txt" <<EOF
+built_at=$BUILD_HUMAN ($CARPLAY_BUILD_ISO)
+stamp=$CARPLAY_BUILD_STAMP
+commit=$GIT_REV$GIT_DIRTY
+audio=$AUDIO
+wireless=$WIRELESS_STAGED
+EOF
 
-echo "Built from $(git -C "$PROJECT_DIR" rev-parse --short HEAD)$(git -C "$PROJECT_DIR" diff --quiet HEAD || echo ' (dirty)'), audio: $AUDIO, wireless: $WIRELESS_STAGED"
+( cd "$OUT" && set -- install_MoreIncredibleBash uninstall_MoreIncredibleBash reset_pairings_MoreIncredibleBash
+  COPYFILE_DISABLE=1 zip -qrX "$ZIP_OUT" "$@" )
+
+echo "Built $BUILD_HUMAN from $GIT_REV$GIT_DIRTY, audio: $AUDIO, wireless: $WIRELESS_STAGED"
 ( cd "$PKG" && find . -type f | sort )
 echo "Folder: build/$NAME/install_MoreIncredibleBash"
-echo "Zip:    build/$NAME.zip  (copy mod/ onto the M.I.B. SD card)"
+echo "Zip:    build/$(basename "$ZIP_OUT")  (copy mod/ onto the M.I.B. SD card)"

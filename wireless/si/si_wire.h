@@ -12,13 +12,14 @@
 enum si_operation { SI_HELLO=1, SI_SNAPSHOT, SI_UPSERT_PHONE, SI_ACTIVATE,
                     SI_CANCEL, SI_REMOVE_PHONE, SI_DETACH_PEER,
                     SI_SET_POLICY=9, SI_RECORD_REFUSAL=10, SI_CLEAR_REFUSAL=11 };
-/* Request flags byte (frame[6], bits 0..2; upper bits must stay 0). */
+/* Request flags byte (frame[6], bits 0..3; upper bits must stay 0). */
 #define SI_FLAG_MANUAL    0x01u  /* SI_ACTIVATE: explicit manual connect / handover */
 #define SI_FLAG_PERM      0x02u  /* SI_RECORD_REFUSAL: persist across reboots */
 #define SI_POL_WIRELESS   0x01u  /* SI_SET_POLICY: allow Wireless CarPlay */
 #define SI_POL_USB        0x02u  /* SI_SET_POLICY: allow USB CarPlay & preemption */
 #define SI_POL_AUTO       0x04u  /* SI_SET_POLICY: allow automatic CarPlay activation */
-#define SI_FLAGS_MASK     0x07u
+#define SI_POL_HFP_ACTIVE 0x08u  /* SI_SET_POLICY: native HU HFP call active (volatile) */
+#define SI_FLAGS_MASK     0x0Fu
 
 enum si_result { SI_OK=0, SI_BAD_REQUEST=1, SI_STALE=2, SI_BUSY=3,
                  SI_NOT_FOUND=4, SI_UNAVAILABLE=5, SI_PENDING=6, SI_DENIED=7 };

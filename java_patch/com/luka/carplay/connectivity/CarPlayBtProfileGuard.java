@@ -63,7 +63,9 @@ public final class CarPlayBtProfileGuard {
     private static final String TAG = "CarPlayBtGuard";
 
     public static final String DEFAULT_POLICY_PATH = "/mnt/persist/carplay/wireless_policy.conf";
-    public static final String DEFAULT_SETTINGS_PATH = "/tmp/carplay_settings";
+    /* Production reads wireless_carplay directly from CarPlaySettingsUi in-process;
+     * settingsPath stays null unless a host unit test injects a fixture path. */
+    public static final String DEFAULT_SETTINGS_PATH = null;
     public static final String DEFAULT_FALLBACK_PATH = "/tmp/carplay_bt_fallback";
     public static final String DEFAULT_RFCOMM_PATH = "/tmp/carplay_rfcomm_active";
     public static final String DEFAULT_READY_PATH = "/tmp/carplay_wireless_ready";
@@ -664,14 +666,19 @@ public final class CarPlayBtProfileGuard {
             }
         }
 
-        long sm = fileStamp(settingsPath);
-        if (sm != settingsMtime) {
-            settingsMtime = sm;
-            settingsHasWireless = false;
-            settingsWirelessEnabled = true;
-            if (sm != -1L) {
-                String text = readSmallFile(settingsPath);
-                if (text != null) parseSettingsLocked(text);
+        if (settingsPath == null) {
+            settingsHasWireless = true;
+            settingsWirelessEnabled = CarPlaySettingsUi.isWirelessCarPlayEnabled();
+        } else {
+            long sm = fileStamp(settingsPath);
+            if (sm != settingsMtime) {
+                settingsMtime = sm;
+                settingsHasWireless = false;
+                settingsWirelessEnabled = true;
+                if (sm != -1L) {
+                    String text = readSmallFile(settingsPath);
+                    if (text != null) parseSettingsLocked(text);
+                }
             }
         }
 

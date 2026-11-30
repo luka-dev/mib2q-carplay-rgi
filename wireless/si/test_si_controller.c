@@ -494,22 +494,25 @@ int main(void) {
         addA = request(SI_UPSERT_PHONE); addA.si_epoch = 0x33445566778899AAULL; addA.daemon_epoch = 9;
         strcpy(addA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(addA.name, "PhoneA");
         assert(execute(&pm, &addA).result == SI_OK);
-        FILE *hf = fopen(hfp_path, "w"); assert(hf); fputs("1\n", hf); fclose(hf);
+        /* HFP active call guard via SI_SET_POLICY (SI_POL_HFP_ACTIVE) */
+        struct si_request hfp_on = request(SI_SET_POLICY);
+        hfp_on.si_epoch = 0x33445566778899AAULL; hfp_on.daemon_epoch = 9;
+        hfp_on.flags = SI_POL_WIRELESS | SI_POL_USB | SI_POL_AUTO | SI_POL_HFP_ACTIVE;
+        assert(execute(&pm, &hfp_on).result == SI_OK);
         actA = request(SI_ACTIVATE); actA.si_epoch = 0x33445566778899AAULL; actA.daemon_epoch = 9;
         strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
         assert(execute(&pm, &actA).result == SI_BUSY); /* Deferred while HFP call active! */
-        unlink(hfp_path); /* Call ended -> auto-activate succeeds */
+        struct si_request hfp_off = request(SI_SET_POLICY);
+        hfp_off.si_epoch = 0x33445566778899AAULL; hfp_off.daemon_epoch = 9;
+        hfp_off.flags = SI_POL_WIRELESS | SI_POL_USB | SI_POL_AUTO;
+        assert(execute(&pm, &hfp_off).result == SI_OK); /* Call ended -> auto-activate succeeds */
         g_fake_ms += SI_LAST_USED_GRACE_MS + 1000;
         actA = request(SI_ACTIVATE); actA.si_epoch = 0x33445566778899AAULL; actA.daemon_epoch = 9;
         strcpy(actA.phone_key, "bt:aa:aa:aa:aa:aa:01"); strcpy(actA.name, "PhoneA");
         assert(execute(&pm, &actA).result == SI_OK);
 
-        /* Verify Phase 3 known= roster & bt_carplay_guard -> bt_guard persistence */
+        /* Verify Phase 3 known= roster & persistent policy flags survive SI reload */
         {
-            FILE *sf = fopen(set_path, "w");
-            assert(sf);
-            fputs("wireless_carplay=1\nusb_carplay=1\nauto_connect=1\nbt_carplay_guard=0\n", sf);
-            fclose(sf);
             struct si_policy pol;
             si_policy_init(&pol);
             si_policy_load(&pol);
@@ -520,20 +523,22 @@ int main(void) {
                 if (strcmp(pol.phones[i].key, "bt:bb:bb:bb:bb:bb:02") == 0 && pol.phones[i].known) foundB = 1;
             }
             assert(foundA && foundB);
-            assert(pol.bt_guard == 1);
-            si_policy_sync_settings_file(&pol);
-            assert(pol.bt_guard == 0);
-            /* Reload from persisted policy file and confirm bt_guard=0 and known= survived */
+            assert(pol.hfp_call_active == 0);
+            /* Policy flags persist via SI_SET_POLICY while volatile HFP does not */
+            si_policy_set_flags(&pol, SI_POL_WIRELESS | SI_POL_AUTO | SI_POL_HFP_ACTIVE);
+            assert(pol.usb_enabled == 0 && pol.hfp_call_active == 1);
             struct si_policy pol2;
             si_policy_init(&pol2);
             si_policy_load(&pol2);
-            assert(pol2.bt_guard == 0);
+            assert(pol2.wireless_enabled == 1 && pol2.usb_enabled == 0 && pol2.auto_connect == 1);
+            assert(pol2.hfp_call_active == 0);
             foundA = foundB = 0;
             for (unsigned i = 0; i < SI_POLICY_MAX_PHONES; ++i) {
                 if (strcmp(pol2.phones[i].key, "bt:aa:aa:aa:aa:aa:01") == 0 && pol2.phones[i].known) foundA = 1;
                 if (strcmp(pol2.phones[i].key, "bt:bb:bb:bb:bb:bb:02") == 0 && pol2.phones[i].known) foundB = 1;
             }
             assert(foundA && foundB);
+            si_policy_set_flags(&pol2, SI_POL_WIRELESS | SI_POL_USB | SI_POL_AUTO);
         }
 
         /* Verify wired_active is true immediately during wired_pending handover

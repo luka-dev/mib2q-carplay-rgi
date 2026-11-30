@@ -1,5 +1,6 @@
 /* Actual media admission/teardown code; CF and key derivation are fixtures.
  * Host libc exports are renamed. ARM32 pointer ABI/crypto remain QEMU checks. */
+#include <unistd.h>
 #define ENABLE_LOGGING 0
 #define close test_media_close
 #define sendto test_media_sendto
@@ -314,6 +315,24 @@ int run_media_contract_tests(void) {
     unsetenv("CP_WIRELESS_MEDIA");
     puts("paired111: authenticated admission, one key claim, rollback and nonce reuse rejection PASS");
 #endif
+    {
+        int sock_fd=socket(AF_INET,SOCK_STREAM,0);
+        assert(sock_fd>2);
+        int small=16384;
+        (void)setsockopt(sock_fd,SOL_SOCKET,SO_RCVBUF,&small,sizeof(small));
+        memset(native_session,0,sizeof(native_session));
+        cp210_set(native_session,S_SCREEN_LISTEN,(uint32_t)sock_fd);
+        reset();
+        descriptions[0]=(struct object){1,110,10,0,0};
+        assert(cp_media_prepare((void *)1,main_session,&request,(void *)3)==0);
+        hook_setup_ctx_t setup110={0};setup110.session=main_session;setup110.response=&request;
+        cp_media_setup_response(&setup110);
+        int rcvbuf=0;socklen_t rcvlen=sizeof(rcvbuf);
+        assert(getsockopt(sock_fd,SOL_SOCKET,SO_RCVBUF,&rcvbuf,&rcvlen)==0 && rcvbuf>=SCREEN_RCVBUF_BYTES);
+        close(sock_fd);
+        cp_media_teardown(main_session,NULL,0);
+        cp_media_forget((void *)1);
+    }
     puts("wireless media contract: types, authentication, formats, rollback, nonce reuse and teardown PASS");
     return 0;
 }

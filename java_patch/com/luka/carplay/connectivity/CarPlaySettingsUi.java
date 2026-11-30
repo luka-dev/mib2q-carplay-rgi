@@ -134,7 +134,9 @@ public final class CarPlaySettingsUi {
     public static final int CURSOR_SPEED_DEFAULT   = CURSOR_SPEED_NORMAL;
     private static final double[] CURSOR_SPEED_GAINS = new double[]{0.36, 0.54, 0.72, 0.96};
 
-    public static final String SETTINGS_FILE = "/tmp/carplay_settings"; // hook/audio/audio_hook.h (SPA_SETTINGS_FILE)
+    /** Settings snapshot push server port (CarPlaySettingsServer, 127.0.0.1:19811). */
+    public static final int SETTINGS_PORT = CarPlaySettingsServer.PORT;
+    private static volatile int currentHfpActive = 0;
 
     public static final int MODEL_SPATIAL          = 2500500;     // module 25, index 500
     public static final int MODEL_UPMIX            = 2500501;     // module 25, index 501
@@ -473,10 +475,25 @@ public final class CarPlaySettingsUi {
             (byte) currentAltUrl,
             (byte) currentAltLayout
         };
-        return CarplayBus.getInstance().sendBinary(CarplayBus.CMD_ALT_CFG, payload);
+        return CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_ALT_CFG, payload);
     }
 
-    /** HMI boot (CarPlayApp.startTransport): stored settings -> /tmp files and UI models. Never throws. */
+    /** Push current wireless/SI settings + HFP state to wireless-daemon over TCP :19811. */
+    public static void publishDaemonSettings() {
+        String snapshot = formatDaemonSettings(
+            currentWirelessCarPlay, currentUsbCarPlay, currentWifiInternet, 1, currentHfpActive);
+        CarPlaySettingsServer.getInstance().publish(snapshot);
+    }
+
+    /** Called by ExternalEventsListener on native HU HFP call start/end. */
+    public static void setHfpCallActive(boolean active) {
+        int v = active ? 1 : 0;
+        if (currentHfpActive == v) return;
+        currentHfpActive = v;
+        publishDaemonSettings();
+    }
+
+    /** HMI boot (CarPlayApp.startTransport): stored settings -> sockets and UI models. Never throws. */
     public static void boot(IFrameworkAccess framework) {
         try {
             fw = framework;
@@ -525,7 +542,10 @@ public final class CarPlaySettingsUi {
             currentWifiInternet = readBounded(KEY_WIFI_INTERNET, WIFI_INTERNET_DEFAULT, 0, 1);
             currentCursorSpeed = readBounded(KEY_CURSOR_SPEED, CURSOR_SPEED_DEFAULT,
                 CURSOR_SPEED_VERY_SLOW, CURSOR_SPEED_FAST);
-            writeSettingsFile();
+            CarPlaySettingsServer.getInstance().start();
+            publishDaemonSettings();
+            CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_UPMIX, new byte[]{(byte) currentLevel});
+            CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_SPATIAL, new byte[]{(byte) currentSpatial});
             show(currentSpatial, levelToChoice(currentLevel));
             showAltScreen(currentAltScreen);
             showAltUrl(currentAltUrl);
@@ -568,9 +588,8 @@ public final class CarPlaySettingsUi {
         if (level < 0 || level >= COUNT) return;
         currentLevel = level;
         storeKey(KEY_UPMIX, level);
-        writeSettingsFile();
-        boolean sent = CarplayBus.getInstance().sendBinary(CarplayBus.CMD_UPMIX, new byte[]{(byte) level});
-        Log.i(TAG, "selected upmix " + level + (sent ? "" : " (bus down: the hook takes it from the file at its next start)"));
+        boolean sent = CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_UPMIX, new byte[]{(byte) level});
+        Log.i(TAG, "selected upmix " + level + (sent ? "" : " (queued for next hook connect)"));
     }
 
     /** The user toggled Spatial Audio (0=Off, 1=On) in the CarPlay settings checkbox (HMI thread). */
@@ -578,9 +597,8 @@ public final class CarPlaySettingsUi {
         if (enable != SPATIAL_OFF && enable != SPATIAL_ON) return;
         currentSpatial = enable;
         storeKey(KEY_SPATIAL, enable);
-        writeSettingsFile();
-        boolean sent = CarplayBus.getInstance().sendBinary(CarplayBus.CMD_SPATIAL, new byte[]{(byte) enable});
-        Log.i(TAG, "selected spatial " + enable + (sent ? "" : " (bus down: the hook takes it from the file at its next start)"));
+        boolean sent = CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_SPATIAL, new byte[]{(byte) enable});
+        Log.i(TAG, "selected spatial " + enable + (sent ? "" : " (queued for next hook connect)"));
     }
 
     /** The user toggled CarPlay on Cluster (0=Off, 1=On). */
@@ -588,11 +606,10 @@ public final class CarPlaySettingsUi {
         if (enable != ALTSCREEN_OFF && enable != ALTSCREEN_ON) return;
         currentAltScreen = enable;
         storeKey(KEY_ALTSCREEN, enable);
-        writeSettingsFile();
         syncMenuEnabledStates();
         boolean sent = sendAltConfigToHook();
         AltScreenModule.onSettingsChanged();
-        Log.i(TAG, "selected altscreen " + enable + (sent ? "" : " (bus down)"));
+        Log.i(TAG, "selected altscreen " + enable + (sent ? "" : " (queued for next hook connect)"));
     }
 
     /** The user picked CarPlay Map Cards policy (0=Hide when guiding, 1=Always show). */
@@ -600,9 +617,8 @@ public final class CarPlaySettingsUi {
         if (mode != ALT_URL_MAP_WHEN_RGI && mode != ALT_URL_CARDS_ALWAYS) return;
         currentAltUrl = mode;
         storeKey(KEY_ALT_URL, mode);
-        writeSettingsFile();
         boolean sent = sendAltConfigToHook();
-        Log.i(TAG, "selected alt_url " + mode + (sent ? "" : " (bus down)"));
+        Log.i(TAG, "selected alt_url " + mode + (sent ? "" : " (queued for next hook connect)"));
     }
 
     /** The user picked Position (0=Left, 1=Center, 2=Right). */
@@ -610,9 +626,8 @@ public final class CarPlaySettingsUi {
         if (layout < ALT_LAYOUT_LEFT || layout > ALT_LAYOUT_RIGHT) return;
         currentAltLayout = layout;
         storeKey(KEY_ALT_LAYOUT, layout);
-        writeSettingsFile();
         boolean sent = sendAltConfigToHook();
-        Log.i(TAG, "selected alt_layout " + layout + (sent ? "" : " (bus down)"));
+        Log.i(TAG, "selected alt_layout " + layout + (sent ? "" : " (queued for next hook connect)"));
     }
 
     /** The user toggled Route Guidance (0=Off, 1=On), unlocking/locking the RGI sub-settings. */
@@ -620,7 +635,6 @@ public final class CarPlaySettingsUi {
         if (enable != RGI_ENABLED_OFF && enable != RGI_ENABLED_ON) return;
         currentRgiEnabled = enable;
         storeKey(KEY_RGI_ENABLED, enable);
-        writeSettingsFile();
         syncMenuEnabledStates();
         RouteGuidance.onRgiSettingsChanged();
         AltScreenModule.onSettingsChanged();
@@ -632,7 +646,6 @@ public final class CarPlaySettingsUi {
         if (mode != RGI_FAR_NEXT && mode != RGI_FAR_STRAIGHT) return;
         currentRgiFar = mode;
         storeKey(KEY_RGI_FAR, mode);
-        writeSettingsFile();
         RouteGuidance.onRgiSettingsChanged();
         Log.i(TAG, "selected rgi_far " + mode);
     }
@@ -641,7 +654,7 @@ public final class CarPlaySettingsUi {
         int v = enable != 0 ? 1 : 0;
         currentWirelessCarPlay = v;
         storeKey(KEY_WIRELESS_CARPLAY, v);
-        writeSettingsFile();
+        publishDaemonSettings();
         syncMenuEnabledStates();
         try { CarPlayBtProfileGuard.onSettingsChanged(); } catch (Throwable t) { /* ignore */ }
         Log.i(TAG, "selected wireless_carplay " + v);
@@ -651,7 +664,7 @@ public final class CarPlaySettingsUi {
         int v = enable != 0 ? 1 : 0;
         currentUsbCarPlay = v;
         storeKey(KEY_USB_CARPLAY, v);
-        writeSettingsFile();
+        publishDaemonSettings();
         Log.i(TAG, "selected usb_carplay " + v);
     }
 
@@ -659,7 +672,7 @@ public final class CarPlaySettingsUi {
         int v = enable != 0 ? 1 : 0;
         currentWifiInternet = v;
         storeKey(KEY_WIFI_INTERNET, v);
-        writeSettingsFile();
+        publishDaemonSettings();
         Log.i(TAG, "selected wifi_internet " + v);
     }
 
@@ -786,7 +799,18 @@ public final class CarPlaySettingsUi {
         }
     }
 
-    /** Format /tmp/carplay_settings as PPS-style key=value lines. */
+    /** Format daemon settings snapshot pushed over CarPlaySettingsServer (:19811). */
+    public static String formatDaemonSettings(int wireless, int usb, int wifiInternet,
+                                              int autoConnect, int hfpActive) {
+        return "wireless_carplay=" + (wireless != 0 ? 1 : 0)
+             + "\nusb_carplay=" + (usb != 0 ? 1 : 0)
+             + "\nwifi_internet=" + (wifiInternet != 0 ? 1 : 0)
+             + "\nauto_connect=" + (autoConnect != 0 ? 1 : 0)
+             + "\nhfp_active=" + (hfpActive != 0 ? 1 : 0)
+             + "\n---\n";
+    }
+
+    /** Format hook/cluster settings lines (pure helper kept for diagnostics/tests). */
     public static String formatSettings(int spatial, int upmix, int altscreen, int altUrl,
                                         int altLayout, int rgiEnabled, int rgiFar) {
         return "spatial=" + spatial
@@ -800,48 +824,6 @@ public final class CarPlaySettingsUi {
 
     public static String formatSettings(int spatial, int upmix) {
         return "spatial=" + spatial + "\nupmix=" + upmix + "\n";
-    }
-
-    private static void writeSettingsFile() {
-        String content = formatSettings(currentSpatial, currentLevel, currentAltScreen,
-            currentAltUrl, currentAltLayout, currentRgiEnabled, currentRgiFar)
-            + "wireless_carplay=" + currentWirelessCarPlay + "\n"
-            + "usb_carplay=" + currentUsbCarPlay + "\n"
-            + "wifi_internet=" + currentWifiInternet + "\n"
-            + "auto_connect=1\n";
-        byte[] bytes;
-        try {
-            bytes = content.getBytes("UTF-8");
-        } catch (Throwable t) {
-            Log.w(TAG, "cannot encode " + SETTINGS_FILE + ": " + t);
-            return;
-        }
-        java.io.File tmp = new java.io.File(SETTINGS_FILE + ".tmp");
-        java.io.File dst = new java.io.File(SETTINGS_FILE);
-        FileOutputStream out = null;
-        try {
-            out = new FileOutputStream(tmp);
-            out.write(bytes);
-            out.flush();
-            out.close();
-            out = null;
-            if (tmp.renameTo(dst)) {
-                return;
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "atomic write " + tmp + " failed: " + t);
-        } finally {
-            try { if (out != null) out.close(); } catch (Throwable t) { /* ignore */ }
-        }
-        try {
-            out = new FileOutputStream(dst);
-            out.write(bytes);
-            out.flush();
-        } catch (Throwable t) {
-            Log.w(TAG, "cannot write " + SETTINGS_FILE + ": " + t);
-        } finally {
-            try { if (out != null) out.close(); } catch (Throwable t) { /* nothing to do */ }
-        }
     }
 
     private static int[] createComboBitmaps() {

@@ -1,20 +1,23 @@
 /*
  * ConsoleKeyCarPlay - a tap on a console hard key jumps to CarPlay while it is connected.
  *
- * NAV/MAP (button model 116) opens the navigation app, MEDIA (114) and RADIO (119) the app
- * that is playing audio, TEL (118) the phone, through a DSICarplay requestUI URL and the stock
- * SWITCH_TO_TERMINAL_MODE flip that CarPlayDisclaimerSkip already uses for the TEL key.  The
- * phone picks the app (iOS DashBoard -[DBDashboard _handleSessionURL:]):
+ * NAV/MAP (button model 116) opens navigation, MEDIA (114) opens the active audio player's
+ * app window (library/tabs), RADIO (119) opens CarPlay Now Playing, and TEL (118) opens the
+ * phone, through a DSICarplay requestUI2 URL and the stock SWITCH_TO_TERMINAL_MODE flip that
+ * CarPlayDisclaimerSkip already uses for the TEL key.  The phone handles the URL (iOS
+ * DashBoard -[DBDashboard _handleSessionURL:]):
  *   maps:         the app that is navigating, else the default navigation app
- *   nowplaying:   the Now Playing app (Spotify, Podcasts, Music...), else the last audio app
+ *   media:        rewritten by libcarplay_hook.so (media_nav_hook) from the active iAP2 0x5001
+ *                 PlaybackAppBundleID to that player's URL scheme / Universal Link, falling
+ *                 back to nowplaying: when unknown or idle
+ *   nowplaying:   the Now Playing screen of the active audio player
  *   mobilephone:  the in-call screen during a call, else Phone
- *   music:        always Apple Music, whatever is playing; no key uses it.
+ *   music:        always Apple Music, whatever is playing; no key sends it directly.
  * Stock dio_manager turns requestUI(2..5) into mobilephone: / maps: / music: / nowplaying:.
- * The
- * HMI fires keyTyped on press (and never keyLongTyped for these keys), so the tap is diverted
- * there; keyPressed / keyReleased still reach stock.  The stock listener is wrapped on CarPlay
- * connect and restored on disconnect, so with CarPlay off the keys behave as standard.  The
- * feature is gated by the "Console Keys Open CarPlay" setting (default on).
+ * The HMI fires keyTyped on press (and never keyLongTyped for these keys), so the tap is
+ * diverted there; keyPressed / keyReleased still reach stock.  The stock listener is wrapped
+ * on CarPlay connect and restored on disconnect, so with CarPlay off the keys behave as
+ * standard.  The feature is gated by the "Console Keys Open CarPlay" setting (default on).
  * Java 1.4 / Foundation 1.1.
  */
 package com.luka.carplay.input;
@@ -35,11 +38,11 @@ public final class ConsoleKeyCarPlay {
     // DSICarplay UI ids: PHONE 2, NAVIGATION 3, MEDIA_NOWPLAYING 5.  MEDIA 4 is music:, unused.
     private static final int UI_PHONE = 2, UI_NAVIGATION = 3, UI_MEDIA_NOWPLAYING = 5;
     private static final String URL_PHONE = "mobilephone:", URL_NAVIGATION = "maps:",
-                                URL_NOWPLAYING = "nowplaying:";
+                                URL_MEDIA = "media:", URL_NOWPLAYING = "nowplaying:";
 
     private static final int[]    MODEL  = { 116, 114, 118, 119 };              // NAV, MEDIA, TEL, RADIO
     private static final int[]    SCREEN = { UI_NAVIGATION, UI_MEDIA_NOWPLAYING, UI_PHONE, UI_MEDIA_NOWPLAYING };
-    private static final String[] URL    = { URL_NAVIGATION, URL_NOWPLAYING, URL_PHONE, URL_NOWPLAYING };
+    private static final String[] URL    = { URL_NAVIGATION, URL_MEDIA, URL_PHONE, URL_NOWPLAYING };
 
     /** Supplied by CarplayDSILifecycleController; forwards to DSICarplay.requestUI. */
     public interface UiRequester { void open(int ui); }

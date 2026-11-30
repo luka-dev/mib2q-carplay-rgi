@@ -60,6 +60,9 @@ pub trait ReceiverControl {
             "native metadata unavailable",
         ))
     }
+    fn set_policy(&mut self, _flags: u8) -> io::Result<()> {
+        Ok(())
+    }
     fn set_peer(&mut self, _peer: Option<PeerIdentity>) -> io::Result<()> {
         Ok(())
     }
@@ -115,7 +118,6 @@ impl PeerIdentity {
     }
 }
 
-#[derive(Clone, Copy)]
 pub struct LoopbackReceiverControl {
     airplay_port: u16,
     si: Option<(u64, u32)>,
@@ -124,6 +126,24 @@ pub struct LoopbackReceiverControl {
     semantic_output: u32,
     semantic_child: u32,
     active_generation: Option<u32>,
+    stream: Option<TcpStream>,
+    stream_long_timeout: bool,
+}
+
+impl Clone for LoopbackReceiverControl {
+    fn clone(&self) -> Self {
+        Self {
+            airplay_port: self.airplay_port,
+            si: self.si,
+            address: self.address,
+            semantic_input: self.semantic_input,
+            semantic_output: self.semantic_output,
+            semantic_child: self.semantic_child,
+            active_generation: self.active_generation,
+            stream: None,
+            stream_long_timeout: false,
+        }
+    }
 }
 
 impl LoopbackReceiverControl {
@@ -138,26 +158,28 @@ impl LoopbackReceiverControl {
             address: ADDRESS,
             semantic_input:0,semantic_output:0,semantic_child:0,
             active_generation: None,
+            stream: None,
+            stream_long_timeout: false,
         })
     }
 
     pub fn bind_si(&mut self, epoch: u64, session: u32) {
-        if self.si!=Some((epoch,session)){self.semantic_input=0;self.semantic_output=0;self.semantic_child=0;}
+        if self.si!=Some((epoch,session)){
+            self.semantic_input=0;self.semantic_output=0;self.semantic_child=0;
+            self.stream=None;
+        }
         self.si = Some((epoch, session));
     }
     pub fn bind_child(&mut self,child:u32) {
-        if self.semantic_child!=child {self.semantic_input=0;self.semantic_output=0;self.semantic_child=child;}
+        if self.semantic_child!=child {
+            self.semantic_input=0;self.semantic_output=0;self.semantic_child=child;
+            self.stream=None;
+        }
     }
 
-    fn request(&self, operation: u8, generation: u32) -> io::Result<()> {
-        Self::exchange_bound(
-            self.address,
-            operation,
-            generation,
-            self.airplay_port,
-            self.si,
-        )
-        .map(|_| ())
+    fn request(&mut self, operation: u8, generation: u32) -> io::Result<()> {
+        self.exchange_persistent(operation, generation, None)
+            .map(|_| ())
     }
 
     #[cfg(test)]
@@ -189,14 +211,11 @@ impl LoopbackReceiverControl {
     ) -> io::Result<BridgeReply> {
         Self::exchange_payload(address, operation, generation, airplay_port, si, None)
     }
-    fn exchange_payload(
-        address: SocketAddrV4,
+    fn validate_payload(
         operation: u8,
-        generation: u32,
-        airplay_port: u16,
         si: Option<(u64, u32)>,
         payload: Option<&[u8]>,
-    ) -> io::Result<BridgeReply> {
+    ) -> io::Result<()> {
         if let Some(frame) = payload {
             if si.is_none() || !matches!(operation,OP_NOW_PLAYING|OP_IAP2|OP_IAP2_POLL) ||
                 (operation==OP_NOW_PLAYING && (frame.len()<6 || frame.len()>4096)) ||
@@ -209,6 +228,18 @@ impl LoopbackReceiverControl {
                 ));
             }
         }
+        Ok(())
+    }
+
+    fn exchange_payload(
+        address: SocketAddrV4,
+        operation: u8,
+        generation: u32,
+        airplay_port: u16,
+        si: Option<(u64, u32)>,
+        payload: Option<&[u8]>,
+    ) -> io::Result<BridgeReply> {
+        Self::validate_payload(operation, si, payload)?;
         let timeout = if operation == OP_START {
             Duration::from_secs(12)
         } else {
@@ -218,29 +249,132 @@ impl LoopbackReceiverControl {
         let _ = stream.set_nodelay(true);
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
+        Self::exchange_on_stream(&mut stream, operation, generation, airplay_port, si, payload)
+            .map_err(|(err, _)| err)
+    }
+
+    /// Reuse a persistent loopback TCP connection across calls (especially 20 Hz OP_IAP2_POLL
+    /// and FileTransfer bursts) so io-pkt does not cycle ~20 TIME_WAIT sockets per second.
+    fn exchange_persistent(
+        &mut self,
+        operation: u8,
+        generation: u32,
+        payload: Option<&[u8]>,
+    ) -> io::Result<BridgeReply> {
+        Self::validate_payload(operation, self.si, payload)?;
+        let long_timeout = operation == OP_START;
+        let timeout = if long_timeout {
+            Duration::from_secs(12)
+        } else {
+            Duration::from_secs(2)
+        };
+        for _ in 0..2 {
+            let (mut stream, was_cached) = match self.stream.take() {
+                Some(s) => {
+                    if self.stream_long_timeout != long_timeout {
+                        if s.set_read_timeout(Some(timeout)).is_err()
+                            || s.set_write_timeout(Some(timeout)).is_err()
+                        {
+                            continue;
+                        }
+                        self.stream_long_timeout = long_timeout;
+                    }
+                    (s, true)
+                }
+                None => {
+                    let s = TcpStream::connect_timeout(&self.address.into(), timeout)?;
+                    let _ = s.set_nodelay(true);
+                    s.set_read_timeout(Some(timeout))?;
+                    s.set_write_timeout(Some(timeout))?;
+                    self.stream_long_timeout = long_timeout;
+                    (s, false)
+                }
+            };
+            match Self::exchange_on_stream(
+                &mut stream,
+                operation,
+                generation,
+                self.airplay_port,
+                self.si,
+                payload,
+            ) {
+                Ok(reply) => {
+                    self.stream = Some(stream);
+                    return Ok(reply);
+                }
+                Err((error, retryable_stale))
+                    if was_cached
+                        && retryable_stale
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::BrokenPipe
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::ConnectionAborted
+                                | io::ErrorKind::UnexpectedEof
+                        ) =>
+                {
+                    continue;
+                }
+                Err((error, _)) => return Err(error),
+            }
+        }
+        unreachable!()
+    }
+
+    /// Returns `(error, stale_before_reply)`: `stale_before_reply == true` only when the error
+    /// occurred writing the request or reading byte 0 of `CPRA` on an idle/reused socket.
+    fn exchange_on_stream(
+        stream: &mut TcpStream,
+        operation: u8,
+        generation: u32,
+        airplay_port: u16,
+        si: Option<(u64, u32)>,
+        payload: Option<&[u8]>,
+    ) -> Result<BridgeReply, (io::Error, bool)> {
         let mut request = [0u8; 16];
         request[..4].copy_from_slice(b"CPRX");
         request[4] = if si.is_some() { 3 } else { VERSION };
         request[5] = operation;
         request[8..12].copy_from_slice(&generation.to_le_bytes());
         request[12..14].copy_from_slice(&airplay_port.to_le_bytes());
-        stream.write_all(&request)?;
+        stream.write_all(&request).map_err(|e| (e, true))?;
         if let Some((epoch, session)) = si {
             let mut context = [0; 16];
             context[..8].copy_from_slice(&epoch.to_le_bytes());
             context[8..12].copy_from_slice(&session.to_le_bytes());
-            stream.write_all(&context)?;
+            stream.write_all(&context).map_err(|e| (e, true))?;
         }
         if let Some(frame) = payload {
-            if operation!=OP_IAP2_POLL {stream.write_all(&(frame.len() as u16).to_le_bytes())?;}
-            stream.write_all(frame)?;
+            if operation!=OP_IAP2_POLL {
+                stream.write_all(&(frame.len() as u16).to_le_bytes()).map_err(|e| (e, true))?;
+            }
+            stream.write_all(frame).map_err(|e| (e, true))?;
         }
         let mut response = [0u8; 8];
-        stream.read_exact(&mut response)?;
+        let mut resp_read = 0usize;
+        while resp_read < response.len() {
+            match stream.read(&mut response[resp_read..]) {
+                Ok(0) => {
+                    return Err((
+                        io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "failed to fill whole buffer",
+                        ),
+                        resp_read == 0,
+                    ));
+                }
+                Ok(n) => resp_read += n,
+                Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err((e, resp_read == 0)),
+            }
+        }
         if response[..4] != *b"CPRA" || response[4] != VERSION || response[6..8] != [0, 0] {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid receiver bridge response",
+            return Err((
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid receiver bridge response",
+                ),
+                false,
             ));
         }
         if response[5] != 0 {
@@ -249,30 +383,36 @@ impl LoopbackReceiverControl {
             } else {
                 io::ErrorKind::Other
             };
-            return Err(io::Error::new(
-                kind,
-                format!(
-                    "receiver bridge rejected operation {operation}: {}",
-                    response[5]
+            return Err((
+                io::Error::new(
+                    kind,
+                    format!(
+                        "receiver bridge rejected operation {operation}: {}",
+                        response[5]
+                    ),
                 ),
+                false,
             ));
         }
         if operation == OP_IDENTITY {
             let mut size = [0u8; 2];
-            stream.read_exact(&mut size)?;
+            stream.read_exact(&mut size).map_err(|e| (e, false))?;
             let size = u16::from_le_bytes(size) as usize;
             if size == 0 || size > 252 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "invalid receiver pairing ID length",
+                return Err((
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid receiver pairing ID length",
+                    ),
+                    false,
                 ));
             }
             let mut bytes = vec![0; size];
-            stream.read_exact(&mut bytes)?;
+            stream.read_exact(&mut bytes).map_err(|e| (e, false))?;
             let id = String::from_utf8(bytes)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                .map_err(|e| (io::Error::new(io::ErrorKind::InvalidData, e), false))?;
             crate::control::validate_pairing_id(&id)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                .map_err(|e| (io::Error::new(io::ErrorKind::InvalidData, e), false))?;
             return Ok(BridgeReply {
                 identity: Some(id),
                 observation: None,
@@ -282,14 +422,14 @@ impl LoopbackReceiverControl {
         }
         let mut semantic_sequence=0;
         let semantic=if operation==OP_IAP2_POLL {
-            if si.is_none() { return Err(io::Error::other("semantic poll requires SI binding")); }
-            let mut header=[0;6];stream.read_exact(&mut header)?;
+            if si.is_none() { return Err((io::Error::other("semantic poll requires SI binding"), false)); }
+            let mut header=[0;6];stream.read_exact(&mut header).map_err(|e| (e, false))?;
             semantic_sequence=u32::from_le_bytes(header[..4].try_into().unwrap());
             let size=u16::from_le_bytes(header[4..6].try_into().unwrap()) as usize;
-            if size>512 { return Err(io::Error::other("oversized semantic output")); }
+            if size>512 { return Err((io::Error::other("oversized semantic output"), false)); }
             if size==0 { None } else {
-                let mut frame=vec![0;size];stream.read_exact(&mut frame)?;
-                let id=crate::control::message_id(&frame).map_err(io::Error::other)?;
+                let mut frame=vec![0;size];stream.read_exact(&mut frame).map_err(|e| (e, false))?;
+                let id=crate::control::message_id(&frame).map_err(|e| (io::Error::other(e), false))?;
                 if !matches!(
                     id,
                     0x5000
@@ -307,18 +447,21 @@ impl LoopbackReceiverControl {
                         | 0x4170
                         | 0xae00
                 ) {
-                    return Err(io::Error::other("forbidden semantic output"));
+                    return Err((io::Error::other("forbidden semantic output"), false));
                 }
                 Some(frame)
             }
         } else {None};
         let observation = if operation == OP_STATUS || operation == OP_HEALTH {
             let mut state = [0; 4];
-            stream.read_exact(&mut state)?;
+            stream.read_exact(&mut state).map_err(|e| (e, false))?;
             if state[1..] != [0, 0, 0] {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "invalid receiver observation",
+                return Err((
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid receiver observation",
+                    ),
+                    false,
                 ));
             }
             Some(match state[0] {
@@ -327,9 +470,12 @@ impl LoopbackReceiverControl {
                 7 => ReceiverPhase::Streaming,
                 4 => ReceiverPhase::Ended,
                 _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "invalid receiver media flags",
+                    return Err((
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "invalid receiver media flags",
+                        ),
+                        false,
                     ));
                 }
             })
@@ -344,30 +490,19 @@ impl LoopbackReceiverControl {
         })
     }
 
-    pub fn observe(&self, generation: u32) -> io::Result<ReceiverPhase> {
-        Self::exchange_bound(
-            self.address,
-            OP_STATUS,
-            generation,
-            self.airplay_port,
-            self.si,
-        )?
-        .observation
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing media status"))
+    pub fn observe(&mut self, generation: u32) -> io::Result<ReceiverPhase> {
+        self.exchange_persistent(OP_STATUS, generation, None)?
+            .observation
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing media status"))
     }
-    pub fn check_health(&self, generation: u32) -> io::Result<()> {
-        Self::exchange_bound(
-            self.address,
-            OP_HEALTH,
-            generation,
-            self.airplay_port,
-            self.si,
-        )
-        .map(|_| ())
+    pub fn check_health(&mut self, generation: u32) -> io::Result<()> {
+        self.exchange_persistent(OP_HEALTH, generation, None)
+            .map(|_| ())
     }
     #[cfg(test)]
     pub(crate) fn test_endpoint(&mut self, address: SocketAddrV4) {
         self.address = address;
+        self.stream = None;
     }
 }
 
@@ -377,7 +512,7 @@ impl ReceiverControl for LoopbackReceiverControl {
         self.semantic_input=self.semantic_input.checked_add(1).ok_or_else(||io::Error::other("semantic sequence exhausted"))?;
         let mut frame=Vec::with_capacity(data.len()+5);frame.push(kind);frame.extend(self.semantic_input.to_le_bytes());frame.extend_from_slice(data);
         for attempt in 0..3 {
-            match Self::exchange_payload(self.address,OP_IAP2,generation,self.airplay_port,self.si,Some(&frame)) {
+            match self.exchange_persistent(OP_IAP2,generation,Some(&frame)) {
                 Ok(_)=>return Ok(()),
                 Err(error) if attempt<2&&matches!(error.kind(),io::ErrorKind::TimedOut|io::ErrorKind::WouldBlock|
                     io::ErrorKind::BrokenPipe|io::ErrorKind::ConnectionReset|io::ErrorKind::ConnectionAborted|
@@ -389,7 +524,8 @@ impl ReceiverControl for LoopbackReceiverControl {
     }
     fn semantic_outgoing(&mut self,generation:u32)->io::Result<Option<Vec<u8>>> {
         if self.si.is_none(){return Ok(None);}
-        let reply=Self::exchange_payload(self.address,OP_IAP2_POLL,generation,self.airplay_port,self.si,Some(&self.semantic_output.to_le_bytes()))?;
+        let ack=self.semantic_output.to_le_bytes();
+        let reply=self.exchange_persistent(OP_IAP2_POLL,generation,Some(&ack))?;
         if reply.semantic.is_some() {
             if reply.semantic_sequence<=self.semantic_output{return Err(io::Error::other("stale semantic output sequence"));}
             self.semantic_output=reply.semantic_sequence;
@@ -407,7 +543,7 @@ impl ReceiverControl for LoopbackReceiverControl {
         // frame after a lost acknowledgement is idempotent. Keep partial
         // updates ordered and bound to the same native admission.
         for attempt in 0..3 {
-            match Self::exchange_payload(self.address,OP_NOW_PLAYING,generation,self.airplay_port,self.si,Some(frame)) {
+            match self.exchange_persistent(OP_NOW_PLAYING,generation,Some(frame)) {
                 Ok(_)=>return Ok(()),
                 Err(error) if attempt<2&&matches!(error.kind(),io::ErrorKind::TimedOut|io::ErrorKind::WouldBlock|
                     io::ErrorKind::BrokenPipe|io::ErrorKind::ConnectionReset|io::ErrorKind::ConnectionAborted|
@@ -452,15 +588,9 @@ impl ReceiverControl for LoopbackReceiverControl {
         }
     }
     fn pairing_identity(&mut self, generation: u32) -> io::Result<String> {
-        Self::exchange_bound(
-            self.address,
-            OP_IDENTITY,
-            generation,
-            self.airplay_port,
-            self.si,
-        )?
-        .identity
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing receiver pairing ID"))
+        self.exchange_persistent(OP_IDENTITY, generation, None)?
+            .identity
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing receiver pairing ID"))
     }
 }
 
@@ -534,6 +664,18 @@ enum Command {
     Peer(Option<PeerIdentity>),
     PeerName(String),
     Identification(u32,Vec<u8>),
+    SetPolicy(u8),
+}
+
+#[derive(Clone)]
+pub struct PolicySender {
+    commands: Sender<Command>,
+}
+
+impl PolicySender {
+    pub fn set_policy(&self, flags: u8) {
+        let _ = self.commands.send(Command::SetPolicy(flags));
+    }
 }
 
 enum ReceiverEvent {
@@ -555,6 +697,7 @@ pub struct ReceiverWorker {
     session_epoch: Arc<AtomicU32>,
     wired_active: Arc<AtomicBool>,
     media_active: Arc<AtomicBool>,
+    streaming: Arc<AtomicBool>,
     active_media_peer: Arc<std::sync::Mutex<Option<String>>>,
     events: Receiver<(u32, ReceiverEvent)>,
     peeked: std::sync::Mutex<Option<ReceiverEvent>>,
@@ -577,6 +720,8 @@ impl ReceiverWorker {
         let worker_wired_active = wired_active.clone();
         let media_active = Arc::new(AtomicBool::new(false));
         let worker_media_active = media_active.clone();
+        let streaming = Arc::new(AtomicBool::new(false));
+        let worker_streaming = streaming.clone();
         let active_media_peer: Arc<std::sync::Mutex<Option<String>>> =
             Arc::new(std::sync::Mutex::new(None));
         let worker_active_media_peer = active_media_peer.clone();
@@ -595,6 +740,9 @@ impl ReceiverWorker {
             let mut semantic_ready=false;
             let mut semantic_polled=std::time::Instant::now();
             let mut semantic_retry=std::time::Instant::now();
+            let mut desired_policy: Option<u8> = None;
+            let mut applied_policy: Option<u8> = None;
+            let mut policy_retry = std::time::Instant::now();
             let mut next_command: Option<Command> = None;
             'worker: loop {
                 /* Drain queued commands BEFORE semantic_rx/metadata_rx so a
@@ -680,6 +828,7 @@ impl ReceiverWorker {
                                 current = Some((generation, epoch));
                                 previous = None;
                                 suppress_failed_start_end = false;
+                                worker_streaming.store(false, Ordering::Release);
                                 *worker_active_media_peer
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner()) = last_peer_key.clone();
@@ -690,6 +839,7 @@ impl ReceiverWorker {
                                 suppress_failed_start_end = true;
                             }
                             if !is_active {
+                                worker_streaming.store(false, Ordering::Release);
                                 *worker_active_media_peer
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner()) = None;
@@ -750,6 +900,10 @@ impl ReceiverWorker {
                                         .unwrap_or_else(|e| e.into_inner()) = None;
                                 }
                                 worker_media_active.store(is_active, Ordering::Release);
+                                worker_streaming.store(
+                                    effective_phase == ReceiverPhase::Streaming,
+                                    Ordering::Release,
+                                );
                                 worker_wired_active
                                     .store(lease.control.wired_active(), Ordering::Release);
                                 if matches!(
@@ -815,6 +969,35 @@ impl ReceiverWorker {
                                 identification = None;
                                 while metadata_rx.try_recv().is_ok() {}
                             }
+                        }
+                        Command::SetPolicy(flags) => {
+                            desired_policy = Some(flags);
+                            if applied_policy != Some(flags) {
+                                match lease.control.set_policy(flags) {
+                                    Ok(()) => applied_policy = Some(flags),
+                                    Err(error) => {
+                                        applied_policy = None;
+                                        policy_retry =
+                                            std::time::Instant::now() + Duration::from_millis(500);
+                                        eprintln!("[receiver-control] policy push deferred: {error}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(flags) = desired_policy
+                    && applied_policy != Some(flags)
+                    && std::time::Instant::now() >= policy_retry
+                {
+                    match lease.control.set_policy(flags) {
+                        Ok(()) => {
+                            applied_policy = Some(flags);
+                            did_work = true;
+                        }
+                        Err(_) => {
+                            policy_retry =
+                                std::time::Instant::now() + Duration::from_millis(500);
                         }
                     }
                 }
@@ -884,6 +1067,10 @@ impl ReceiverWorker {
                                     .unwrap_or_else(|e| e.into_inner()) = None;
                             }
                             worker_media_active.store(is_active, Ordering::Release);
+                            worker_streaming.store(
+                                phase == ReceiverPhase::Streaming,
+                                Ordering::Release,
+                            );
                             worker_wired_active
                                 .store(lease.control.wired_active(), Ordering::Release);
                             if matches!(
@@ -966,11 +1153,18 @@ impl ReceiverWorker {
             session_epoch,
             wired_active,
             media_active,
+            streaming,
             active_media_peer,
             events,
             peeked: std::sync::Mutex::new(None),
             thread: Some(thread),
             renamed_peers,
+        }
+    }
+
+    pub fn policy_sender(&self) -> PolicySender {
+        PolicySender {
+            commands: self.commands.clone(),
         }
     }
 
@@ -1043,6 +1237,10 @@ impl ReceiverWorker {
 
     pub fn is_media_active(&self) -> bool {
         self.media_active.load(Ordering::Acquire)
+    }
+
+    pub fn is_streaming(&self) -> bool {
+        self.streaming.load(Ordering::Acquire)
     }
 
     pub fn active_media_peer(&self) -> Option<String> {
@@ -1218,6 +1416,7 @@ mod tests {
             delivery_epoch:Arc::new(AtomicU32::new(3)),session_epoch:Arc::new(AtomicU32::new(1)),
             wired_active:Arc::new(AtomicBool::new(false)),
             media_active:Arc::new(AtomicBool::new(false)),
+            streaming:Arc::new(AtomicBool::new(false)),
             active_media_peer:Arc::new(std::sync::Mutex::new(None)),
             events,peeked:std::sync::Mutex::new(None),renamed_peers,thread:None};
         tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
@@ -1296,6 +1495,56 @@ mod tests {
         assert_eq!(client.semantic_outgoing(3).unwrap_err().kind(),io::ErrorKind::UnexpectedEof);
         assert_eq!(client.semantic_outgoing(3).unwrap(),Some(b"@@\0\x06\x52\0".to_vec()));
         assert!(client.semantic_outgoing(3).unwrap().is_none());server.join().unwrap();
+    }
+    #[test]
+    fn persistent_connection_reuses_single_tcp_stream_and_recovers_on_server_close() {
+        use super::*;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut poll_req = [0u8; 36];
+            stream.read_exact(&mut poll_req).unwrap();
+            assert_eq!(&poll_req[..6], b"CPRX\x03\x0a");
+            stream.write_all(b"CPRA\x02\0\0\0").unwrap();
+            stream.write_all(&0u32.to_le_bytes()).unwrap();
+            stream.write_all(&0u16.to_le_bytes()).unwrap();
+
+            stream.read_exact(&mut poll_req).unwrap();
+            assert_eq!(&poll_req[..6], b"CPRX\x03\x0a");
+            assert_eq!(u32::from_le_bytes(poll_req[32..36].try_into().unwrap()), 0);
+            stream.write_all(b"CPRA\x02\0\0\0").unwrap();
+            stream.write_all(&1u32.to_le_bytes()).unwrap();
+            stream.write_all(&6u16.to_le_bytes()).unwrap();
+            stream.write_all(b"@@\0\x06\x52\0").unwrap();
+
+            let mut status_req = [0u8; 32];
+            stream.read_exact(&mut status_req).unwrap();
+            assert_eq!(&status_req[..6], b"CPRX\x03\x06");
+            stream.write_all(&[b'C', b'P', b'R', b'A', 2, 0, 0, 0, 7, 0, 0, 0]).unwrap();
+            drop(stream);
+
+            let (mut stream2, _) = listener.accept().unwrap();
+            stream2.read_exact(&mut poll_req).unwrap();
+            assert_eq!(u32::from_le_bytes(poll_req[32..36].try_into().unwrap()), 1);
+            stream2.write_all(b"CPRA\x02\0\0\0").unwrap();
+            stream2.write_all(&1u32.to_le_bytes()).unwrap();
+            stream2.write_all(&0u16.to_le_bytes()).unwrap();
+        });
+        let mut client = LoopbackReceiverControl::new(5000).unwrap();
+        client.test_endpoint(address);
+        client.bind_si(42, 7);
+        client.bind_child(1234);
+        assert!(client.semantic_outgoing(3).unwrap().is_none());
+        assert_eq!(
+            client.semantic_outgoing(3).unwrap(),
+            Some(b"@@\0\x06\x52\0".to_vec())
+        );
+        assert_eq!(client.observe(3).unwrap(), ReceiverPhase::Streaming);
+        assert!(client.semantic_outgoing(3).unwrap().is_none());
+        server.join().unwrap();
     }
     use super::*;
     use std::cell::RefCell;

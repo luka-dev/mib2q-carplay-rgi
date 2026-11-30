@@ -1,6 +1,7 @@
 import com.luka.carplay.input.ConsoleKeyCarPlay;
 
-/* Console keys ask the phone for the app in use, never for Apple Music ("music:" / UI_MEDIA 4). */
+/* Console keys: MEDIA sends "media:" (rewritten by media_nav_hook to active player URL),
+ * RADIO sends "nowplaying:", NAV sends "maps:", TEL sends "mobilephone:" — never "music:" / UI_MEDIA 4. */
 public final class ConsoleKeyCarPlayTest {
     private static final int NAV = 116, MEDIA = 114, TEL = 118, RADIO = 119;
     private static String lastUrl;
@@ -12,7 +13,7 @@ public final class ConsoleKeyCarPlayTest {
 
     public static void main(String[] args) {
         check("maps:".equals(ConsoleKeyCarPlay.urlFor(NAV)), "NAV url");
-        check("nowplaying:".equals(ConsoleKeyCarPlay.urlFor(MEDIA)), "MEDIA url");
+        check("media:".equals(ConsoleKeyCarPlay.urlFor(MEDIA)), "MEDIA url");
         check("mobilephone:".equals(ConsoleKeyCarPlay.urlFor(TEL)), "TEL url");
         check("nowplaying:".equals(ConsoleKeyCarPlay.urlFor(RADIO)), "RADIO url");
         check(ConsoleKeyCarPlay.uiFor(NAV) == 3 && ConsoleKeyCarPlay.uiFor(MEDIA) == 5
@@ -38,8 +39,10 @@ public final class ConsoleKeyCarPlayTest {
             public void open(String url) { lastUrl = url; }
         });
         lastUi = 0;
+        check(ConsoleKeyCarPlay.requestScreen(MEDIA) && "media:".equals(lastUrl) && lastUi == 0,
+                "MEDIA sends media: sentinel");
         check(ConsoleKeyCarPlay.requestScreen(RADIO) && "nowplaying:".equals(lastUrl) && lastUi == 0,
-                "URL requester preferred");
+                "RADIO sends nowplaying:");
 
         ConsoleKeyCarPlay.setUrlRequester(null);
         ConsoleKeyCarPlay.setUiRequester(null);

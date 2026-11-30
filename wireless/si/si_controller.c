@@ -92,7 +92,6 @@ void si_control_init(uint64_t epoch, const struct si_native_ops *ops) {
     control.ops=*ops; control.native.app=-1;
     si_policy_init(&control.policy);
     si_policy_load(&control.policy);
-    si_policy_sync_settings_file(&control.policy);
     pthread_mutex_unlock(&lock);
 }
 void si_control_policy_snapshot(int *wireless, int *usb, int *auto_conn, char *last_used, size_t last_cap) {
@@ -229,7 +228,6 @@ void si_control_tick(void *ctx) {
     struct si_native_status state;
     if (!control.ops.snapshot(ctx,&state)) return;
     pthread_mutex_lock(&lock);
-    si_policy_sync_settings_file(&control.policy);
     control.native=state;
     struct phone *active=phone_by_id(control.active);
     uint32_t pid=active?active->child:0;

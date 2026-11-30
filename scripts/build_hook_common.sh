@@ -67,8 +67,15 @@ carplay_build_hook() {
   [[ "$AUDIO_STATE_TRACE" == "1" || "$ALTSCREEN_PACE_TRACE" == "1" ]] && TRACE_ONLY=1
   [[ "$LOG_RGD_PACKET_RAW" == "1" && "$TRACE_ONLY" == "1" ]] && { echo "LOG_RGD_PACKET_RAW=1 needs the normal log, not a trace build"; return 1; }
 
+  local BUILD_STAMP GIT_REV GIT_DIRTY HOOK_BUILD_ID
+  BUILD_STAMP="${CARPLAY_BUILD_STAMP:-$(date +%Y-%m-%d_%H%M)}"
+  GIT_REV="$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  GIT_DIRTY=""
+  git -C "$PROJECT_DIR" diff --quiet HEAD 2>/dev/null || GIT_DIRTY="-dirty"
+  HOOK_BUILD_ID="$(printf '%s-%s%s' "$BUILD_STAMP" "$GIT_REV" "$GIT_DIRTY" | tr -cd 'A-Za-z0-9._-')"
+
   local CFLAGS_EXTRA="-D__QNX__ -mfpu=neon -mfloat-abi=softfp"
-  CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_WIRELESS=$HOOK_WIRELESS -DHOOK_TOUCH_CURSOR=1 -I/src/toolchain/qnx65-abi/include"
+  CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_WIRELESS=$HOOK_WIRELESS -DHOOK_TOUCH_CURSOR=1 -DCARPLAY_BUILD_STAMP=$HOOK_BUILD_ID -I/src/toolchain/qnx65-abi/include"
   local CURSOR_SRC="touch_cursor/pinch.c touch_cursor/cursor_overlay.c"
   [ "$HTTP210_LAB" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_HTTP210_LAB=1"
   [ "$WIRELESS_ALT_QEMU" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DCARPLAY_WIRELESS_ALT_QEMU=1"
@@ -149,7 +156,7 @@ carplay_build_hook() {
           routeguidance/rgd_tlv.c routeguidance/rgd_hook.c \
           coverart/jpeg_safety.c coverart/coverart_stream.c coverart/coverart_hook.c \
           altscreen/altscreen_av.c altscreen/altscreen_hook.c telephony/tel_hook.c vehicle/vehicle_hook.c \
-          decoder_optimize/decoder_optimize_hook.c main.c"
+          media/media_nav_hook.c decoder_optimize/decoder_optimize_hook.c main.c"
     AUDIO_SRCS="audio/spatial_downmix.c audio/apap_crypto.c audio/apap_lifecycle.c \
           audio/apac_codec_loader.c audio/aac_bridge.c audio/audio_hook.c audio/upmix_level.c"
     HOOK_CFLAGS="-fPIC -O2 -std=gnu99 -fvisibility=hidden -fdata-sections -ffunction-sections '"$CFLAGS_EXTRA"' $EXTRA_CC -I. -I/src/apac_decoder/include"

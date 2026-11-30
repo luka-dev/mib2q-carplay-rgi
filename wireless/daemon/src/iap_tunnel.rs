@@ -228,6 +228,10 @@ impl<A: AuthProvider> TunnelServer<A> {
         self.active.as_ref().map(|t| t.generation)
     }
 
+    pub fn is_authenticated(&self) -> bool {
+        self.active.as_ref().is_some_and(|t| t.authenticated)
+    }
+
     pub fn send_control(&mut self, generation: u32, frame: Vec<u8>, now_ms: u64) -> bool {
         if let Some(t) = self.active.as_mut() {
             if t.generation == generation && t.engine.state() == LinkState::Normal {

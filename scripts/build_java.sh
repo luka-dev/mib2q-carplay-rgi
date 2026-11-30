@@ -28,7 +28,12 @@ echo "=== CarPlay Java Patch Build ==="
 [ -x "$JAVAC" ] || { echo "ERROR: javac not found at $JAVAC"; exit 1; }
 [ -d "$PROJECT_DIR/java_patch" ] || { echo "ERROR: java_patch not found"; exit 1; }
 mkdir -p "$BUILD_DIR"
-BUILD_ID_RAW=${CARPLAY_BUILD_ID:-$(git -C "$PROJECT_DIR" describe --always --dirty 2>/dev/null || echo unknown)}
+BUILD_DATE=${CARPLAY_BUILD_DATE:-$(date +%Y-%m-%d)}
+BUILD_ISO=${CARPLAY_BUILD_ISO:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+GIT_REV=$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)
+GIT_DIRTY=""
+git -C "$PROJECT_DIR" diff --quiet HEAD 2>/dev/null || GIT_DIRTY="-dirty"
+BUILD_ID_RAW=${CARPLAY_BUILD_ID:-MHI2Q-${BUILD_DATE}-${GIT_REV}${GIT_DIRTY}}
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
@@ -94,11 +99,11 @@ write_receipt
 }
 
 write_receipt() {
-python3 - "$OUTPUT_JAR" "$BUILD_ID" "$PROJECT_DIR" "$STOCK_JAR" <<'PY'
+python3 - "$OUTPUT_JAR" "$BUILD_ID" "$BUILD_ISO" "$PROJECT_DIR" "$STOCK_JAR" <<'PY'
 import hashlib, json, pathlib, subprocess, sys
 from zipfile import ZipFile
-jar, build_id, root = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-stock = pathlib.Path(sys.argv[4])
+jar, build_id, built_at, root = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+stock = pathlib.Path(sys.argv[5])
 digest = lambda b: hashlib.sha256(b).hexdigest()
 with ZipFile(stock) as original, ZipFile(jar) as patch:
     transport_classes = {
@@ -111,6 +116,7 @@ with ZipFile(stock) as original, ZipFile(jar) as patch:
 receipt = {
     "jar": str(jar), "bytes": jar.stat().st_size,
     "sha256": hashlib.sha256(jar.read_bytes()).hexdigest(), "build_id": build_id,
+    "built_at": built_at,
     "commit": subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip(),
     "source_dirty": bool(subprocess.check_output([
         "git", "-C", root, "status", "--porcelain", "--", "java_patch", "java_patch_cn", "java_resources",

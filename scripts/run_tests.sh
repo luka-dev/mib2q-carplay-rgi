@@ -252,6 +252,12 @@ cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
     hook/framework/iap2_protocol.c -o "$OUT/vehicle_hook"
 "$OUT/vehicle_hook"
 
+printf '%-32s ' media_nav_hook_test
+cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
+    -DENABLE_LOGGING=0 -DMEDIA_NAV_HOOK_TESTING -Ihook tests/media_nav_hook_test.c hook/media/media_nav_hook.c \
+    hook/framework/iap2_protocol.c -lpthread -o "$OUT/media_nav_hook"
+"$OUT/media_nav_hook"
+
 printf '%-32s ' decoder_optimize_hook_test
 cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
     -DENABLE_LOGGING=0 -DDECODER_OPTIMIZE_HOOK_TESTING -Ihook tests/decoder_optimize_hook_test.c hook/decoder_optimize/decoder_optimize_hook.c \

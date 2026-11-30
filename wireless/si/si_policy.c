@@ -68,12 +68,6 @@ void si_policy_init(struct si_policy *p) {
     const char *env_store = getenv("CARPLAY_SI_POLICY_PATH");
     snprintf(p->store_path, sizeof(p->store_path), "%s",
              (env_store && env_store[0]) ? env_store : "/mnt/persist/carplay/wireless_policy.conf");
-    const char *env_settings = getenv("CARPLAY_SI_SETTINGS_PATH");
-    snprintf(p->settings_path, sizeof(p->settings_path), "%s",
-             (env_settings && env_settings[0]) ? env_settings : "/tmp/carplay_settings");
-    const char *env_hfp = getenv("CARPLAY_SI_HFP_PATH");
-    snprintf(p->hfp_path, sizeof(p->hfp_path), "%s",
-             (env_hfp && env_hfp[0]) ? env_hfp : "/tmp/carplay_hfp_active");
 }
 
 static void trim_eol(char *s) {
@@ -147,60 +141,11 @@ int si_policy_save(const struct si_policy *p) {
     return 1;
 }
 
-void si_policy_sync_settings_file(struct si_policy *p) {
-    struct stat st;
-    if (p->hfp_path[0]) {
-        if (stat(p->hfp_path, &st) != 0) {
-            p->hfp_call_active = 0;
-            p->hfp_loaded = 0;
-        } else {
-            /* Always re-read this 2-byte /tmp RAMFS flag: integer-second st_mtime
-             * misses same-second 1->0 HFP transitions (leaving wireless blocked). */
-            FILE *hf = fopen(p->hfp_path, "r");
-            if (hf) {
-                char hb[16] = {0};
-                if (fgets(hb, sizeof(hb), hf)) p->hfp_call_active = (hb[0] == '1');
-                else p->hfp_call_active = 0;
-                fclose(hf);
-                p->hfp_mtime = (uint64_t)st.st_mtime;
-                p->hfp_loaded = 1;
-            }
-        }
-    }
-    if (!p->settings_path[0]) return;
-    if (stat(p->settings_path, &st) != 0) return;
-    /* Always re-read this <200-byte /tmp RAMFS settings file so same-second UI toggles
-     * (constant length 0<->1) are never missed by 1-second st_mtime granularity. */
-    FILE *f = fopen(p->settings_path, "r");
-    if (!f) return;
-    int changed = 0;
-    char line[160];
-    while (fgets(line, sizeof(line), f)) {
-        trim_eol(line);
-        if (strncmp(line, "wireless_carplay=", 17) == 0) {
-            int v = (line[17] != '0');
-            if (p->wireless_enabled != v) { p->wireless_enabled = v; changed = 1; }
-        } else if (strncmp(line, "usb_carplay=", 12) == 0) {
-            int v = (line[12] != '0');
-            if (p->usb_enabled != v) { p->usb_enabled = v; changed = 1; }
-        } else if (strncmp(line, "auto_connect=", 13) == 0) {
-            int v = (line[13] != '0');
-            if (p->auto_connect != v) { p->auto_connect = v; changed = 1; }
-        } else if (strncmp(line, "bt_carplay_guard=", 17) == 0) {
-            int v = (line[17] != '0');
-            if (p->bt_guard != v) { p->bt_guard = v; changed = 1; }
-        }
-    }
-    fclose(f);
-    p->settings_mtime = (uint64_t)st.st_mtime;
-    p->settings_loaded = 1;
-    if (changed) (void)si_policy_save(p);
-}
-
 void si_policy_set_flags(struct si_policy *p, uint8_t pol_flags) {
     int w = (pol_flags & SI_POL_WIRELESS) != 0;
     int u = (pol_flags & SI_POL_USB) != 0;
     int a = (pol_flags & SI_POL_AUTO) != 0;
+    p->hfp_call_active = (pol_flags & SI_POL_HFP_ACTIVE) != 0;
     if (p->wireless_enabled != w || p->usb_enabled != u || p->auto_connect != a) {
         p->wireless_enabled = w;
         p->usb_enabled = u;

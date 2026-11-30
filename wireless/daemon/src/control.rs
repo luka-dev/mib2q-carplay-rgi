@@ -223,11 +223,12 @@ impl<A: AuthProvider> ControlMachine<A> {
     }
     pub fn metadata_subscription() -> Vec<u8> {
         // Stock requests these groups as empty attribute TLVs. Include persistent_id
-        // (attr 0) so coverart_hook tracks item boundaries identically to wired CarPlay.
+        // (attr 0) for coverart_hook and app_bundle_id (attr 16) for media_nav_hook so
+        // wireless tracks items and active audio apps identically to wired CarPlay.
         let mut frame = vec![0x40, 0x40, 0, 0, 0x50, 0];
         for (group, attributes) in [
             (0u16, &[0u16, 1, 4, 6, 12, 16, 18, 26][..]),
-            (1, &[0u16, 1, 2, 3, 7][..]),
+            (1, &[0u16, 1, 2, 3, 7, 16][..]),
         ] {
             frame.extend_from_slice(&((4 + attributes.len() * 4) as u16).to_be_bytes());
             frame.extend_from_slice(&group.to_be_bytes());
@@ -1123,7 +1124,9 @@ mod tests {
             ))
             .unwrap();
         assert!(subscription.media_item_attributes.unwrap().title);
-        assert!(subscription.playback_attributes.unwrap().elapsed_ms);
+        let playback = subscription.playback_attributes.unwrap();
+        assert!(playback.elapsed_ms);
+        assert!(playback.app_bundle_id);
     }
 
     #[test]

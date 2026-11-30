@@ -72,9 +72,12 @@ public final class UpmixSettingTest {
         if (SoundControlUi.soundSystemChoice(-1, 6) != 6 || SoundControlUi.soundSystemChoice(-1, 7) != 6 || SoundControlUi.soundSystemChoice(-1, 10) != 6)
             throw new AssertionError("B&O Adv / Burmester / Bentley Adv -> 6");
 
-        // Unified /tmp/carplay_settings key=value format
-        if (!"/tmp/carplay_settings".equals(CarPlaySettingsUi.SETTINGS_FILE))
-            throw new AssertionError("settings file path: " + CarPlaySettingsUi.SETTINGS_FILE);
+        // Socket-based settings snapshot format (:19811) and pure key=value formatters
+        if (CarPlaySettingsUi.SETTINGS_PORT != 19811)
+            throw new AssertionError("settings port: " + CarPlaySettingsUi.SETTINGS_PORT);
+        String daemon = CarPlaySettingsUi.formatDaemonSettings(1, 0, 1, 1, 1);
+        if (!"wireless_carplay=1\nusb_carplay=0\nwifi_internet=1\nauto_connect=1\nhfp_active=1\n---\n".equals(daemon))
+            throw new AssertionError("formatDaemonSettings: " + daemon);
         if (!"spatial=1\nupmix=2\n".equals(CarPlaySettingsUi.formatSettings(1, 2)))
             throw new AssertionError("formatSettings(1, 2): " + CarPlaySettingsUi.formatSettings(1, 2));
         String full = CarPlaySettingsUi.formatSettings(1, 2, 1, 0, 2, 1, 0);

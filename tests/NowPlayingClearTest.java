@@ -132,7 +132,19 @@ public final class NowPlayingClearTest {
         check(replies.size() == 6 && replies.get(5)[2] != null, "matching artwork after clear unavailable");
         connector.focused = false;
         mux.requestPicture(0);
+        /* Artwork pushed while TerminalMode lacks audio focus is cached, then pushed
+         * immediately when TerminalMode gains BAP audio focus. */
+        int beforeUnfocused = replies.size();
+        push.invoke(connector, stations.get(5));
+        check(replies.size() == beforeUnfocused, "unfocused push must defer responseCoverArt");
         connector.focused = true;
+        Method repush = providerField.getType().getDeclaredMethod("repushOnFocusGain", int.class);
+        repush.setAccessible(true);
+        check(Boolean.TRUE.equals(repush.invoke(provider, Integer.valueOf(21))),
+            "focus gain must repush cached cover art");
+        check(replies.size() == beforeUnfocused + 1 && replies.get(beforeUnfocused)[2] != null
+                && Boolean.TRUE.equals(replies.get(beforeUnfocused)[3]),
+            "focus gain must push cached cover art with push=true");
         mux.requestPicture(42, 21);
         check(forwarded.size() == 2 && forwarded.get(0) == 0 && forwarded.get(1) == 42,
             "non-CarPlay requests must use the stock provider");
@@ -466,6 +478,37 @@ public final class NowPlayingClearTest {
         check(forwardedAudioTypes.size() == 5 && forwardedAudioTypes.get(4).intValue() == 0 && delayedTasks.isEmpty(),
             "updateMainAudioType(0) after explicit MMI audio borrow must be forwarded immediately");
 
-        System.out.println("NowPlayingClearTest: metadata/artwork clears, cache replay, artwork hold across track changes, and mainAudioType skip guard PASS");
+        /* 4. Wireless CarPlay direct ACTIVE (skipping ACTIVATING) must still send
+         *    updateActiveSource(37, ...), deduplicate repeat ACTIVE, replay on late
+         *    bapService bind, and re-send after disconnect. */
+        final List<Integer> activeSources = new ArrayList<Integer>();
+        TerminalModeBapCombi srcCombi = (TerminalModeBapCombi)U.allocateInstance(TerminalModeBapCombi.class);
+        CombiBAPServiceTerminalMode bapSrcProxy = (CombiBAPServiceTerminalMode)Proxy.newProxyInstance(
+            CombiBAPServiceTerminalMode.class.getClassLoader(),
+            new Class[]{CombiBAPServiceTerminalMode.class},
+            (p, m, a) -> {
+                if ("updateActiveSource".equals(m.getName())) activeSources.add((Integer)a[0]);
+                return null;
+            });
+        bapField.set(srcCombi, bapSrcProxy);
+        Method ensureSrc = TerminalModeBapCombi.class.getDeclaredMethod(
+            "ensureActiveSourceSent", new Class[]{int.class, boolean.class, String.class});
+        ensureSrc.setAccessible(true);
+        Method clearSrc = TerminalModeBapCombi.class.getDeclaredMethod("clearActiveSourceTracking", new Class[0]);
+        clearSrc.setAccessible(true);
+        check(Boolean.TRUE.equals(ensureSrc.invoke(srcCombi, new Object[]{Integer.valueOf(37), Boolean.FALSE, "ACTIVE"})),
+            "direct ACTIVE without ACTIVATING must send ActiveSource 37");
+        check(activeSources.size() == 1 && activeSources.get(0).intValue() == 37,
+            "ActiveSource 37 not delivered");
+        check(Boolean.FALSE.equals(ensureSrc.invoke(srcCombi, new Object[]{Integer.valueOf(37), Boolean.FALSE, "ACTIVE"})),
+            "repeat ACTIVE for same service/source must deduplicate");
+        check(activeSources.size() == 1, "duplicate ActiveSource sent");
+        clearSrc.invoke(srcCombi, new Object[0]);
+        check(Boolean.TRUE.equals(ensureSrc.invoke(srcCombi, new Object[]{Integer.valueOf(37), Boolean.FALSE, "ACTIVE"})),
+            "reconnect after disconnect must re-send ActiveSource 37");
+        check(activeSources.size() == 2 && activeSources.get(1).intValue() == 37,
+            "ActiveSource 37 not re-sent after disconnect");
+
+        System.out.println("NowPlayingClearTest: metadata/artwork clears, cache replay, artwork hold across track changes, active source sync, and mainAudioType skip guard PASS");
     }
 }

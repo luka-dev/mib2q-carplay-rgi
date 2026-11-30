@@ -58,45 +58,71 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 
-/* MMI "CarPlay settings" controls (SPA_SETTINGS_FILE "/tmp/carplay_settings"):
- *   - upmix=<0..2> (enum spa_upmix_level), updated live by CMD_UPMIX
- *   - spatial=<0|1> (1 = allow discrete 5.1 APAC/PCM, 0 = force 2.0 stereo), updated live by CMD_SPATIAL
- * Reloaded at hook init, /info, and every stream start so a hook that came up
- * before Java wrote the file still catches up. */
+/* MMI "CarPlay settings" controls delivered over CarplayBus (127.0.0.1:19810):
+ *   - upmix=<0..2> (enum spa_upmix_level), CMD_UPMIX (replayed on connect + live)
+ *   - spatial=<0|1> (1 = allow discrete 5.1 APAC/PCM, 0 = force 2.0 stereo), CMD_SPATIAL
+ * On cold start before the first AirPlay /info or stream, wait briefly (<=300 ms,
+ * at most once) for Java's connect-time replay so /info never races the bus. */
 volatile int spa_upmix_level = SPA_UPMIX_LEVEL_NORMAL;
 volatile int spa_spatial_enable = 1;
 
-/* Bitmask of loaded keys: bit 0 = upmix, bit 1 = spatial (0 = missing/invalid). */
-int spa_settings_reload(void)
-{
-    FILE *f = fopen(SPA_SETTINGS_FILE, "r");
-    char line[64];
-    int mask = 0, val;
+static pthread_mutex_t g_spa_settings_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_spa_settings_cond = PTHREAD_COND_INITIALIZER;
+static int g_spa_settings_mask = 0;      /* bit 0 = upmix, bit 1 = spatial */
+static int g_spa_settings_timed_out = 0;
 
-    if (!f) return 0;
-    while (fgets(line, sizeof(line), f)) {
-        if (sscanf(line, "upmix=%d", &val) == 1 &&
-            val >= 0 && val < SPA_UPMIX_LEVEL_COUNT) {
-            spa_upmix_level = val;
-            mask |= 1;
-        } else if (sscanf(line, "spatial=%d", &val) == 1 &&
-                   (val == 0 || val == 1)) {
-            spa_spatial_enable = val;
-            mask |= 2;
+void spa_settings_mark_received(int bit)
+{
+    pthread_mutex_lock(&g_spa_settings_lock);
+    g_spa_settings_mask |= bit;
+    pthread_cond_broadcast(&g_spa_settings_cond);
+    pthread_mutex_unlock(&g_spa_settings_lock);
+}
+
+static int spa_settings_wait(int need_mask, unsigned timeout_ms)
+{
+    int cur = __atomic_load_n(&g_spa_settings_mask, __ATOMIC_ACQUIRE);
+    if ((cur & need_mask) == need_mask) return cur;
+
+    pthread_mutex_lock(&g_spa_settings_lock);
+    if ((g_spa_settings_mask & need_mask) != need_mask && !g_spa_settings_timed_out) {
+        struct timespec ts;
+        if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+            ts.tv_sec  += (time_t)(timeout_ms / 1000u);
+            ts.tv_nsec += (long)((timeout_ms % 1000u) * 1000000u);
+            if (ts.tv_nsec >= 1000000000L) {
+                ts.tv_sec += 1;
+                ts.tv_nsec -= 1000000000L;
+            }
+            while ((g_spa_settings_mask & need_mask) != need_mask) {
+                int rc = pthread_cond_timedwait(&g_spa_settings_cond, &g_spa_settings_lock, &ts);
+                if (rc == ETIMEDOUT) {
+                    g_spa_settings_timed_out = 1;
+                    break;
+                }
+                if (rc != 0 && rc != EINTR) break;
+            }
         }
     }
-    fclose(f);
-    return mask;
+    cur = g_spa_settings_mask;
+    pthread_mutex_unlock(&g_spa_settings_lock);
+    return cur;
+}
+
+/* Bitmask of loaded keys: bit 0 = upmix, bit 1 = spatial. */
+int spa_settings_reload(void)
+{
+    return spa_settings_wait(3, 300u);
 }
 
 int spa_upmix_level_reload(void)
 {
-    return (spa_settings_reload() & 1) != 0;
+    return (spa_settings_wait(1, 300u) & 1) != 0;
 }
 
 int spa_spatial_reload(void)
 {
-    return (spa_settings_reload() & 2) != 0;
+    return (spa_settings_wait(2, 300u) & 2) != 0;
 }
 
 DEFINE_LOG_MODULE(audio);

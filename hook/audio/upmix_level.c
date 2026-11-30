@@ -2,12 +2,10 @@
  * upmix_level.c — the MMI "CarPlay settings" audio controls, hook side.
  *
  * Java owns the settings (stock HMI persistence, java_patch com/luka/carplay/
- * connectivity/CarPlaySettingsUi.java).  It starts before dio_manager and writes
- * key=value lines into SPA_SETTINGS_FILE ("/tmp/carplay_settings"), read at init
- * and at every session/stream start (spa_settings_reload, audio_hook.c); live
- * changes arrive as CMD_UPMIX [u8 level] and CMD_SPATIAL [u8 enable].  The scene
- * instances pick spa_upmix_level up on their own thread (audio_hook.c); this file
- * never touches audio state.
+ * connectivity/CarPlaySettingsUi.java) and replays sticky CMD_UPMIX [u8 level]
+ * and CMD_SPATIAL [u8 enable] over CarplayBus on every hook connect and on live
+ * UI changes.  The scene instances pick spa_upmix_level up on their own thread
+ * (audio_hook.c); this file never touches audio state.
  *
  * Copyright (c) 2026 LuKa (@LuKa_dev)
  */
@@ -30,7 +28,8 @@ static void upmix_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, u
         return;
     }
     spa_upmix_level = payload[0];
-    LOG_WARN(LOG_MODULE, "upmix level %s (from the MMI)", kLevelNames[payload[0]]);
+    spa_settings_mark_received(1);
+    LOG_WARN(LOG_MODULE, "upmix level %s (from CarplayBus)", kLevelNames[payload[0]]);
 }
 
 static void spatial_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
@@ -41,22 +40,17 @@ static void spatial_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload,
         return;
     }
     spa_spatial_enable = payload[0];
-    LOG_WARN(LOG_MODULE, "spatial audio %s (from the MMI)", payload[0] ? "on" : "off");
+    spa_settings_mark_received(2);
+    LOG_WARN(LOG_MODULE, "spatial audio %s (from CarplayBus)", payload[0] ? "on" : "off");
 }
 
 static void upmix_init(void)
 {
-    const int mask = spa_settings_reload();
-    const int ok_upmix = (mask & 1) != 0;
-    const int ok_spatial = (mask & 2) != 0;
-
     bus_on(CMD_UPMIX, upmix_on_cmd, NULL);
     bus_on(CMD_SPATIAL, spatial_on_cmd, NULL);
-    LOG_WARN(LOG_MODULE, "upmix level %s (%s), spatial audio %s (%s)%s",
+    LOG_WARN(LOG_MODULE, "upmix/spatial listeners registered (defaults: upmix=%s spatial=%s)%s",
              kLevelNames[spa_upmix_level],
-             ok_upmix ? "from Java" : "default; re-read at every stream start",
              spa_spatial_enable ? "on" : "off",
-             ok_spatial ? "from Java" : "default; re-read at session/stream start",
              spa_audio_external_amp() ? "" : " -- both inactive: no external amplifier");
 }
 

@@ -926,6 +926,14 @@ reset_pairings() {
 }
 
 echo "custom.sh: CarPlay $ACTION"
+if [ -f "$RES/build_info.txt" ]; then
+    while IFS='=' read -r _k _v; do
+        case $_k in
+            built_at) echo "  Build date: $_v" ;;
+            commit)   echo "  Commit:     $_v" ;;
+        esac
+    done < "$RES/build_info.txt"
+fi
 echo "Remounting app and system read-write..."
 mount -uw /mnt/app    2>/dev/null || true
 mount -uw /mnt/system 2>/dev/null || true
