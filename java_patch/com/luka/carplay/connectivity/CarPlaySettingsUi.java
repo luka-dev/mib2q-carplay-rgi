@@ -282,7 +282,7 @@ public final class CarPlaySettingsUi {
         "Cluster & Navigation",
         "Controls",
         "Car Wi-Fi Internet",
-        "Advertise car SIM internet over CarPlay Wi-Fi (off = use iPhone cellular)",
+        "Use car SIM internet over CarPlay Wi-Fi; waits for SIM on cold boot (off = iPhone cellular)",
         "Cursor Speed",
         "Very Slow",
         "Slow",

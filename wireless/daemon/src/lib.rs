@@ -746,6 +746,8 @@ fn complete_receiver_starts<A: control::AuthProvider>(
 
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 const HMI_WAIT_FALLBACK_MS: u64 = 35_000;
+#[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
+const UPLINK_WAIT_FALLBACK_MS: u64 = 45_000;
 
 /// Cold-boot gate for QNX HMI readiness. Wait for `/tmp/startupFinishedFlag`
 /// (not `/tmp/carplay_settings`, which is written at t~11s whenever LastMode is
@@ -795,6 +797,96 @@ impl HmiStartupGate {
         if !self.logged_wait {
             self.logged_wait = true;
             eprintln!("[wireless-bt] deferring cold-boot connect until HMI startupFinishedFlag");
+        }
+        true
+    }
+}
+
+/// Optional cold-boot gate when "Car Wi-Fi Internet" (`wifi_internet=1`) is enabled.
+/// Defers automatic CarPlay connect until eSIM/WAN brings up DHCP Option 3
+/// (`!/tmp/dhcp.opts` + `ppp*_connected`/`uselocalnet`) AND `wifi_ie` applies `0x8032`,
+/// or fails open after `fallback_ms` on `0x8022` (e.g. car without SIM/LTE).
+#[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
+struct UplinkStartupGate {
+    dhcp_opts_path: std::path::PathBuf,
+    ppp1_path: std::path::PathBuf,
+    ppp2_path: std::path::PathBuf,
+    uselocalnet_path: std::path::PathBuf,
+    started_ms: u64,
+    fallback_ms: u64,
+    ready: bool,
+    logged_wait: bool,
+}
+
+#[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
+impl UplinkStartupGate {
+    fn new(
+        dhcp_opts_path: std::path::PathBuf,
+        ppp1_path: std::path::PathBuf,
+        ppp2_path: std::path::PathBuf,
+        uselocalnet_path: std::path::PathBuf,
+        started_ms: u64,
+        fallback_ms: u64,
+    ) -> Self {
+        Self {
+            dhcp_opts_path,
+            ppp1_path,
+            ppp2_path,
+            uselocalnet_path,
+            started_ms,
+            fallback_ms,
+            ready: false,
+            logged_wait: false,
+        }
+    }
+
+    fn mark_ready(&mut self, reason: &str) {
+        if !self.ready {
+            self.ready = true;
+            eprintln!("[wireless-bt] car uplink wait bypassed ({reason})");
+        }
+    }
+
+    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+    fn is_waiting(&mut self, now_ms: u64) -> bool {
+        self.is_waiting_with(
+            now_ms,
+            wifi_ie::current_wifi_internet_setting(),
+            wifi_ie::is_internet_ie_applied(),
+        )
+    }
+
+    fn is_waiting_with(&mut self, now_ms: u64, want_internet: bool, ie_applied: bool) -> bool {
+        if self.ready {
+            return false;
+        }
+        if !want_internet {
+            if now_ms >= self.started_ms.saturating_add(self.fallback_ms) {
+                self.ready = true;
+            }
+            return false;
+        }
+        let uplink_ready = wifi_ie::is_uplink_ready_with_paths(
+            &self.dhcp_opts_path,
+            &self.ppp1_path,
+            &self.ppp2_path,
+            &self.uselocalnet_path,
+        );
+        if uplink_ready && ie_applied {
+            self.ready = true;
+            eprintln!("[wireless-bt] car uplink + 0x8032 ready; cold-boot connect enabled");
+            return false;
+        }
+        if now_ms >= self.started_ms.saturating_add(self.fallback_ms) {
+            self.ready = true;
+            eprintln!("[wireless-bt] car uplink wait timed out (45s); proceeding on 0x8022");
+            return false;
+        }
+        if !self.logged_wait {
+            self.logged_wait = true;
+            eprintln!(
+                "[wireless-bt] deferring cold-boot connect until car uplink (eSIM/DHCP router) is ready"
+            );
         }
         true
     }
@@ -1389,6 +1481,15 @@ fn serve_stream_inner<
         std::path::PathBuf::from("/tmp/startupFinishedFlag"),
         time_ms(),
     );
+    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+    let mut uplink_gate = UplinkStartupGate::new(
+        std::path::PathBuf::from(wifi_ie::CAR_DHCP_OPTS_PATH),
+        std::path::PathBuf::from(wifi_ie::CAR_PPP_CONNECTED_PATH),
+        std::path::PathBuf::from(wifi_ie::CAR_PPP2_CONNECTED_PATH),
+        std::path::PathBuf::from(wifi_ie::CAR_USELOCALNET_PATH),
+        0,
+        UPLINK_WAIT_FALLBACK_MS,
+    );
     let mut bss_gate = BssGate::new(bss_ready);
     let mut cached_rfcomm_id = CachedRfcommId::default();
     let mut pending_connects = PendingConnectSlots::default();
@@ -1509,7 +1610,10 @@ fn serve_stream_inner<
                     }
                     let waiting_for_bss_now = BssGate::is_waiting(bss_ready);
                     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-                    let waiting_for_hmi_now = hmi_gate.is_waiting(time_ms());
+                    let waiting_for_hmi_now = {
+                        let gate_now = time_ms();
+                        hmi_gate.is_waiting(gate_now) || uplink_gate.is_waiting(gate_now)
+                    };
                     #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
                     let waiting_for_hmi_now = false;
                     step_control(
@@ -1566,7 +1670,7 @@ fn serve_stream_inner<
         link.advance(now_ms);
         let waiting_for_bss_now = BssGate::is_waiting(bss_ready);
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-        let waiting_for_hmi = hmi_gate.is_waiting(now_ms);
+        let waiting_for_hmi = hmi_gate.is_waiting(now_ms) || uplink_gate.is_waiting(now_ms);
         #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
         let waiting_for_hmi = false;
         step_control(
@@ -2090,7 +2194,10 @@ fn serve_stream_inner<
         }
         while let Some(seq) = receiver.try_manual_connect() {
             #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-            hmi_gate.mark_ready("manual HMI tap");
+            {
+                hmi_gate.mark_ready("manual HMI tap");
+                uplink_gate.mark_ready("manual HMI tap");
+            }
             if receiver.is_wired_active()
                 || lost_link.owns_receiver()
                 || receiver.is_media_active()
@@ -4158,6 +4265,65 @@ mod tests {
         assert!(manual_gate.is_waiting(12_000));
         manual_gate.mark_ready("manual HMI tap");
         assert!(!manual_gate.is_waiting(12_001));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uplink_startup_gate_waits_only_when_wifi_internet_enabled_or_times_out() {
+        let dir = std::env::temp_dir().join(format!("mhi2q-uplink-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dhcp_opts = dir.join("dhcp.opts");
+        let ppp1 = dir.join("ppp_connected");
+        let ppp2 = dir.join("ppp2_connected");
+        let uselocalnet = dir.join("uselocalnet");
+        std::fs::write(&dhcp_opts, "3\n").unwrap();
+
+        // wifi_internet=0 never waits even if eSIM is still down.
+        let mut gate = UplinkStartupGate::new(
+            dhcp_opts.clone(),
+            ppp1.clone(),
+            ppp2.clone(),
+            uselocalnet.clone(),
+            0,
+            UPLINK_WAIT_FALLBACK_MS,
+        );
+        assert!(!gate.is_waiting_with(1_000, false, false));
+
+        // wifi_internet=1 waits until both uplink is up AND 0x8032 IE is applied.
+        assert!(gate.is_waiting_with(1_000, true, false));
+        std::fs::remove_file(&dhcp_opts).unwrap();
+        std::fs::write(&ppp1, "").unwrap();
+        assert!(gate.is_waiting_with(2_000, true, false));
+        assert!(!gate.is_waiting_with(2_500, true, true));
+
+        // No eSIM at all (car without SIM) fails open after UPLINK_WAIT_FALLBACK_MS.
+        std::fs::write(&dhcp_opts, "3\n").unwrap();
+        let mut no_sim_gate = UplinkStartupGate::new(
+            dhcp_opts.clone(),
+            dir.join("missing_ppp1"),
+            dir.join("missing_ppp2"),
+            dir.join("missing_localnet"),
+            0,
+            UPLINK_WAIT_FALLBACK_MS,
+        );
+        assert!(no_sim_gate.is_waiting_with(UPLINK_WAIT_FALLBACK_MS - 1, true, false));
+        assert!(!no_sim_gate.is_waiting_with(UPLINK_WAIT_FALLBACK_MS, true, false));
+        assert!(!no_sim_gate.is_waiting_with(UPLINK_WAIT_FALLBACK_MS + 10_000, true, false));
+
+        // Manual HMI tap opens the uplink gate immediately.
+        let mut manual_gate = UplinkStartupGate::new(
+            dhcp_opts,
+            ppp1,
+            ppp2,
+            uselocalnet,
+            0,
+            UPLINK_WAIT_FALLBACK_MS,
+        );
+        assert!(manual_gate.is_waiting_with(5_000, true, false));
+        manual_gate.mark_ready("manual HMI tap");
+        assert!(!manual_gate.is_waiting_with(5_001, true, false));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

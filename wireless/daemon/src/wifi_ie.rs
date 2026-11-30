@@ -231,10 +231,22 @@ pub const FLAG_INTERNET_ACCESS: u8 = 0x10;
 /// `uap0` IE installation advertises `0x8032` BEFORE the iPhone associates at
 /// `t~12s` (Java HMI connects to push live settings over TCP :19811 around `t~28s`).
 pub const WIFI_INTERNET_CACHE_PATH: &str = "/mnt/persist/carplay/wifi_internet";
+/// Stock MU1316 `startup.sh` writes `3\n` to `/tmp/dhcp.opts` to strip DHCP
+/// Option 3 (Router) until `connectionmanager` runs `modWLANserver.sh 1`.
+pub const CAR_DHCP_OPTS_PATH: &str = "/tmp/dhcp.opts";
+/// Created by `/etc/ppp/ip-up` and `/etc/dhcp/dhcp-up` (`ecm0` / `ppp0` / `mlan0`).
+pub const CAR_PPP_CONNECTED_PATH: &str = "/tmp/ppp_connected";
+/// Created by `/etc/dhcp/dhcp-up` for APN2 (`ecm1` WLAN data bearer).
+pub const CAR_PPP2_CONNECTED_PATH: &str = "/tmp/ppp2_connected";
+/// Present on bench/D-Link builds that route external internet via `en0`.
+pub const CAR_USELOCALNET_PATH: &str = "/eso/hmi/uselocalnet";
 
 /// In-memory live value pushed by `settings_client` over TCP :19811:
 /// 0 = not yet received from Java (fall back to persistent cache), 1 = false, 2 = true.
 static LIVE_WIFI_INTERNET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Tracks whether the active `uap0` Device IE currently advertises `0x8032`.
+static APPLIED_INTERNET_IE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Parse bare `0|1` (or `wifi_internet=0|1`) from the persistent cache file.
 pub fn parse_wifi_internet_setting(text: &str) -> Option<bool> {
@@ -322,6 +334,77 @@ pub fn current_wifi_internet_setting() -> bool {
         LIVE_WIFI_INTERNET.load(Ordering::Acquire),
         &wifi_internet_cache_path(),
     )
+}
+
+/// True when the car has both cleared the DHCP Option 3 suppression file
+/// (`/tmp/dhcp.opts` removed by `modWLANserver.sh 1`) and brought up a WAN
+/// bearer (`/tmp/ppp_connected`, `/tmp/ppp2_connected`, or `/eso/hmi/uselocalnet`).
+pub fn is_uplink_ready_with_paths(
+    dhcp_opts: &std::path::Path,
+    ppp1: &std::path::Path,
+    ppp2: &std::path::Path,
+    uselocalnet: &std::path::Path,
+) -> bool {
+    !dhcp_opts.exists() && (ppp1.exists() || ppp2.exists() || uselocalnet.exists())
+}
+
+pub fn is_uplink_ready() -> bool {
+    is_uplink_ready_with_paths(
+        std::path::Path::new(CAR_DHCP_OPTS_PATH),
+        std::path::Path::new(CAR_PPP_CONNECTED_PATH),
+        std::path::Path::new(CAR_PPP2_CONNECTED_PATH),
+        std::path::Path::new(CAR_USELOCALNET_PATH),
+    )
+}
+
+pub fn effective_wifi_internet_with_uplink(want_internet: bool, uplink_ready: bool) -> bool {
+    want_internet && uplink_ready
+}
+
+/// Effective `InternetAccess` IE bit: requires both user setting `wifi_internet=1`
+/// and an active car WAN uplink + DHCP router (`is_uplink_ready()`).
+pub fn effective_wifi_internet_setting() -> bool {
+    effective_wifi_internet_with_uplink(current_wifi_internet_setting(), is_uplink_ready())
+}
+
+pub fn is_internet_ie_applied() -> bool {
+    APPLIED_INTERNET_IE.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Parse `MAC Address: xx:xx:xx:xx:xx:xx` lines from `uaputl -i uap0 sta_list`.
+pub fn parse_sta_macs(sta_list_output: &str) -> Vec<String> {
+    let mut macs = Vec::new();
+    for line in sta_list_output.lines() {
+        if let Some((_, raw)) = line.split_once("MAC Address:") {
+            let trimmed = raw.trim();
+            if parse_mac(trimmed).is_ok() {
+                macs.push(trimmed.to_string());
+            }
+        }
+    }
+    macs
+}
+
+#[cfg(target_os = "nto")]
+fn deauth_connected_clients_on_qnx(binary: &str) -> Result<(), String> {
+    let output = match run_uaputl_command(binary, &["-i", "uap0", "sta_list"]) {
+        Ok(out) => out,
+        Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
+        Err(error) => {
+            eprintln!("[wifi-ie] sta_list query skipped: {error}");
+            return Ok(());
+        }
+    };
+    for mac in parse_sta_macs(&output) {
+        match run_uaputl_command(binary, &["-i", "uap0", "sta_deauth", &mac]) {
+            Ok(_) => eprintln!(
+                "[wifi-ie] deauth {mac} after InternetAccess became active so iPhone refreshes DHCP Option 3"
+            ),
+            Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
+            Err(error) => eprintln!("[wifi-ie] sta_deauth {mac} skipped: {error}"),
+        }
+    }
+    Ok(())
 }
 
 /// Flags: AirPlay bit 0 (`0x8000`), Wireless CarPlay bit 10 (`0x0020`),
@@ -518,7 +601,7 @@ pub fn install_on_qnx_with_bss_and_internet(
     device_id: [u8; 6],
 ) -> Result<(bool, bool), String> {
     let cfg = WifiIeConfig::from_env()?;
-    let internet = current_wifi_internet_setting();
+    let internet = effective_wifi_internet_setting();
     let ie_off = device_ie_with_internet(bt_mac, device_id, false);
     let ie_on = device_ie_with_internet(bt_mac, device_id, true);
     let owned: [&[u8]; 2] = [&ie_off, &ie_on];
@@ -528,8 +611,13 @@ pub fn install_on_qnx_with_bss_and_internet(
     for _ in 0..20 {
         match ensure_on_qnx(&cfg.binary, cfg.index, ie, &owned, &args) {
             Ok(()) => {
+                APPLIED_INTERNET_IE.store(internet, std::sync::atomic::Ordering::Release);
                 if internet {
-                    eprintln!("[wifi-ie] InternetAccess flag enabled (Car Wi-Fi Internet=On)");
+                    eprintln!("[wifi-ie] InternetAccess flag enabled (0x8032, uplink active)");
+                } else if current_wifi_internet_setting() {
+                    eprintln!(
+                        "[wifi-ie] Car Wi-Fi Internet=On, waiting for car uplink before advertising 0x8032 (currently 0x8022)"
+                    );
                 }
                 match query_bss_started_on_qnx(&cfg.binary)? {
                     BssStatus::Stopped => {
@@ -588,6 +676,7 @@ pub fn remove_on_qnx(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<(), String> 
     if !parse_custom_ie_slot(&verify, cfg.index)?.bytes.is_empty() {
         return Err("custom IE remains after removal".into());
     }
+    APPLIED_INTERNET_IE.store(false, std::sync::atomic::Ordering::Release);
     Ok(())
 }
 
@@ -702,8 +791,29 @@ pub fn monitor_on_qnx_with_bss(
     active: &std::sync::atomic::AtomicBool,
     bss_ready: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(), String> {
-    let applied = current_wifi_internet_setting();
+    let applied = effective_wifi_internet_setting();
     monitor_on_qnx_with_bss_and_internet(bt_mac, device_id, active, bss_ready, applied)
+}
+
+#[cfg(target_os = "nto")]
+fn record_applied_internet_flag(
+    binary: &str,
+    applied_internet: &mut bool,
+    wanted_internet: bool,
+) -> Result<(), String> {
+    APPLIED_INTERNET_IE.store(wanted_internet, std::sync::atomic::Ordering::Release);
+    if wanted_internet != *applied_internet {
+        eprintln!(
+            "[wifi-ie] InternetAccess flag updated -> {}",
+            if wanted_internet { "ON (0x8032)" } else { "OFF (0x8022)" }
+        );
+        let became_enabled = wanted_internet && !*applied_internet;
+        *applied_internet = wanted_internet;
+        if became_enabled {
+            deauth_connected_clients_on_qnx(binary)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "nto")]
@@ -800,7 +910,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                                 continue;
                             }
                         }
-                        let wanted_internet = current_wifi_internet_setting();
+                        let wanted_internet = effective_wifi_internet_setting();
                         let (ie, args) = if wanted_internet {
                             (&ie_on, &args_on)
                         } else {
@@ -808,13 +918,11 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                         };
                         match ensure_on_qnx(&cfg.binary, cfg.index, ie, &owned, args) {
                             Ok(()) => {
-                                if wanted_internet != applied_internet {
-                                    eprintln!(
-                                        "[wifi-ie] InternetAccess flag updated -> {}",
-                                        if wanted_internet { "ON (0x8032)" } else { "OFF (0x8022)" }
-                                    );
-                                    applied_internet = wanted_internet;
-                                }
+                                record_applied_internet_flag(
+                                    &cfg.binary,
+                                    &mut applied_internet,
+                                    wanted_internet,
+                                )?;
                                 last_error.clear();
                                 transient_bss_errors = 0;
                                 post_bss_ie_errors = 0;
@@ -882,11 +990,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                 Err(_) => {}
             }
         }
-        let wanted_internet = if ticks % 2 == 0 {
-            current_wifi_internet_setting()
-        } else {
-            applied_internet
-        };
+        let wanted_internet = effective_wifi_internet_setting();
         let setting_changed = wanted_internet != applied_internet;
         let periodic_due = interval > 0 && ticks % (interval * 2) == 0;
         if !setting_changed && !periodic_due {
@@ -903,13 +1007,15 @@ pub fn monitor_on_qnx_with_bss_and_internet(
         match ensure_on_qnx(&cfg.binary, cfg.index, ie, &owned, args) {
             Ok(()) => {
                 if setting_changed {
-                    eprintln!(
-                        "[wifi-ie] InternetAccess flag updated -> {}",
-                        if wanted_internet { "ON (0x8032)" } else { "OFF (0x8022)" }
-                    );
-                    applied_internet = wanted_internet;
+                    record_applied_internet_flag(
+                        &cfg.binary,
+                        &mut applied_internet,
+                        wanted_internet,
+                    )?;
                     internet_retry_failures = 0;
                     internet_next_retry_tick = 0;
+                } else {
+                    APPLIED_INTERNET_IE.store(wanted_internet, Ordering::Release);
                 }
                 last_error.clear();
             }
@@ -1190,5 +1296,63 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn uplink_gate_suppresses_0x8032_until_dhcp_router_and_wan_are_ready() {
+        let root = std::env::temp_dir().join(format!("mhi2q-uplink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dhcp_opts = root.join("dhcp.opts");
+        let ppp1 = root.join("ppp_connected");
+        let ppp2 = root.join("ppp2_connected");
+        let uselocalnet = root.join("uselocalnet");
+
+        // Cold boot: /tmp/dhcp.opts ("3\n") present and no ppp_connected -> not ready.
+        std::fs::write(&dhcp_opts, "3\n").unwrap();
+        assert!(!is_uplink_ready_with_paths(&dhcp_opts, &ppp1, &ppp2, &uselocalnet));
+        assert!(!effective_wifi_internet_with_uplink(true, false));
+
+        // ppp2_connected appears while /tmp/dhcp.opts still suppresses Option 3 -> still not ready.
+        std::fs::write(&ppp2, "").unwrap();
+        assert!(!is_uplink_ready_with_paths(&dhcp_opts, &ppp1, &ppp2, &uselocalnet));
+
+        // modWLANserver.sh 1 deletes /tmp/dhcp.opts -> uplink ready.
+        std::fs::remove_file(&dhcp_opts).unwrap();
+        assert!(is_uplink_ready_with_paths(&dhcp_opts, &ppp1, &ppp2, &uselocalnet));
+        assert!(effective_wifi_internet_with_uplink(true, true));
+        assert!(!effective_wifi_internet_with_uplink(false, true));
+
+        // Bench/en0 mode (/eso/hmi/uselocalnet without ppp*) is also supported once dhcp.opts is gone.
+        std::fs::remove_file(&ppp2).unwrap();
+        assert!(!is_uplink_ready_with_paths(&dhcp_opts, &ppp1, &ppp2, &uselocalnet));
+        std::fs::write(&uselocalnet, "").unwrap();
+        assert!(is_uplink_ready_with_paths(&dhcp_opts, &ppp1, &ppp2, &uselocalnet));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_uaputl_sta_list_mac_addresses() {
+        let sample = "\
+=== uaputl sta_list ===\n\
+dev_name:uap0\n\
+Number of STA = 2\n\n\
+STA 1 information:\n\
+=====================\n\
+MAC Address: 52:2a:1e:c3:68:25\n\
+Power mfg status: active\n\
+Rssi : -44 dBm\n\
+STA 2 information:\n\
+MAC Address: AA:BB:CC:DD:EE:FF\n\
+MAC Address: invalid\n";
+        assert_eq!(
+            parse_sta_macs(sample),
+            vec![
+                "52:2a:1e:c3:68:25".to_string(),
+                "AA:BB:CC:DD:EE:FF".to_string()
+            ]
+        );
+        assert!(parse_sta_macs("Number of STA = 0\n").is_empty());
     }
 }
