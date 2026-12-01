@@ -218,6 +218,7 @@ public final class CarPlayBtProfileGuard {
 
     private static final Map lastDisconnectMs = new HashMap();
     private static final Set activeUnknownBtMacs = new HashSet();
+    private static final Set forgottenBtMacs = new HashSet();
     private static final Map lastNewProbeMs = new HashMap();
     private static final Map disconnectedDevices = new HashMap();
     private static Timer graceTimer;
@@ -291,6 +292,7 @@ public final class CarPlayBtProfileGuard {
             rfcommActiveMac = null;
             lastDisconnectMs.clear();
             activeUnknownBtMacs.clear();
+            forgottenBtMacs.clear();
             lastNewProbeMs.clear();
             disconnectedDevices.clear();
             cachedDevices = null;
@@ -561,6 +563,7 @@ public final class CarPlayBtProfileGuard {
         cachedDevices = null;
         beacon.reset();
         activeUnknownBtMacs.clear();
+        forgottenBtMacs.clear();
         lastNewProbeMs.clear();
         nextRecheckAtMs = 0L;
         if (pendingRecheckTask != null) {
@@ -606,6 +609,57 @@ public final class CarPlayBtProfileGuard {
         String out = s.toUpperCase();
         if ("00:00:00:00:00:00".equals(out) || "FF:FF:FF:FF:FF:FF".equals(out)) return null;
         return out;
+    }
+
+    /** Suppress one-shot new-peer BT probing while a phone deleted in MMI stays connected over BT. */
+    public static void suppressNewProbeForMac(String btKeyOrMac) {
+        String norm = normalizeSdkPeerKey(btKeyOrMac);
+        if (norm == null) norm = normalizeCanonicalMac(btKeyOrMac);
+        if (norm == null) return;
+        synchronized (LOCK) {
+            forgottenBtMacs.add(norm);
+            knownMacs.remove(norm);
+            activeUnknownBtMacs.remove(norm);
+            lastNewProbeMs.remove(norm);
+            if (norm.equals(lastUsedMac)) {
+                lastUsedMac = null;
+            }
+            if (norm.equals(rfcommActiveMac)) {
+                rfcommActiveMac = null;
+            }
+        }
+    }
+
+    /** Resolve a 32-char SI uniqueID digest (or bt: key) to canonical SI SDK key via cached BT devices. */
+    public static String findSdkKeyForAddress(String addrOrDigest) {
+        if (addrOrDigest == null) return null;
+        String trimmed = addrOrDigest.trim();
+        if (trimmed.length() == 20 && trimmed.substring(0, 3).equalsIgnoreCase("bt:")) {
+            return "bt:" + trimmed.substring(3).toUpperCase();
+        }
+        String lower = trimmed.toLowerCase();
+        synchronized (LOCK) {
+            if (cachedDevices != null) {
+                for (int i = 0; i < cachedDevices.length; i++) {
+                    TrustedDevice d = cachedDevices[i];
+                    if (d == null) continue;
+                    String norm = normalizeCanonicalMac(d.getDeviceAddress());
+                    if (norm == null) continue;
+                    String reversed = normalizeSdkPeerKey("bt:" + norm);
+                    if (reversed != null) {
+                        String sdkKey = "bt:" + reversed;
+                        if (lower.equals(TransportDevicePolicy.siWirelessUniqueId(sdkKey))) {
+                            return sdkKey;
+                        }
+                    }
+                    String fwdKey = "bt:" + norm;
+                    if (lower.equals(TransportDevicePolicy.siWirelessUniqueId(fwdKey))) {
+                        return fwdKey;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private static boolean isValidMacSyntax(String s) {
@@ -1006,6 +1060,7 @@ public final class CarPlayBtProfileGuard {
                     collectRestoreOpsLocked(false, restoreOps);
                 }
                 Set seenActiveUnknown = new HashSet();
+                Set seenForgotten = new HashSet();
                 boolean hasDeferredUnknown = false;
                 for (int i = 0; i < devices.length; i++) {
                     TrustedDevice d = devices[i];
@@ -1015,11 +1070,16 @@ public final class CarPlayBtProfileGuard {
                     if (norm == null) continue;
                     int active = d.getActiveServiceTypes();
                     if (!isBlockedDeviceLocked(norm)) {
+                        if (knownMacs.contains(norm)) {
+                            forgottenBtMacs.remove(norm);
+                        } else if (active != 0 && forgottenBtMacs.contains(norm)) {
+                            seenForgotten.add(norm);
+                        }
                         /* MMI-initiated brand-new BT phone probe: when a phone not yet in known=/denied=
                          * connects via stock Bluetooth, trigger one bounded CarPlay SDP+RFCOMM probe so
                          * iPhones prompt "Use CarPlay?" immediately without waiting for iOS to initiate. */
                         if (wirelessOn && !knownMacs.contains(norm) && !deniedMacs.contains(norm)
-                                && !fallbackMacs.contains(norm)) {
+                                && !fallbackMacs.contains(norm) && !forgottenBtMacs.contains(norm)) {
                             if (active != 0) {
                                 seenActiveUnknown.add(norm);
                                 if (wirelessDaemonReady && !activeUnknownBtMacs.contains(norm)
@@ -1045,6 +1105,7 @@ public final class CarPlayBtProfileGuard {
                         continue;
                     }
                     activeUnknownBtMacs.remove(norm);
+                    forgottenBtMacs.remove(norm);
                     /* Signal wireless-daemon whenever a known CarPlay phone appears on BT
                      * without an active CarPlay/RFCOMM session (e.g. cold boot where iPhone
                      * reconnected before HMI started and daemon's initial probes slept). */
@@ -1084,6 +1145,14 @@ public final class CarPlayBtProfileGuard {
                     while (uit.hasNext()) {
                         if (!seenActiveUnknown.contains(uit.next())) {
                             uit.remove();
+                        }
+                    }
+                }
+                if (!forgottenBtMacs.isEmpty()) {
+                    Iterator fit = forgottenBtMacs.iterator();
+                    while (fit.hasNext()) {
+                        if (!seenForgotten.contains(fit.next())) {
+                            fit.remove();
                         }
                     }
                 }

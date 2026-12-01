@@ -111,7 +111,9 @@ with ZipFile(stock) as original, ZipFile(jar) as patch:
                "patch_sha256": digest(patch.read(name))}
         for name in ("de/audi/app/terminalmode/device/PhysicalDevice.class",
                      "de/audi/app/terminalmode/hmi/NewDeviceHMIHandler.class",
-                     "de/audi/app/terminalmode/AutomaticDeviceActivator$EventListener.class")
+                     "de/audi/app/terminalmode/AutomaticDeviceActivator$EventListener.class",
+                     "de/audi/app/connectivity/manager/contents/CoMaDeviceSmartphone.class",
+                     "de/audi/app/terminalmode/device/TMDeviceControl$SM$BaseState$DiscoveredState$ReadyForConnect.class")
     }
 receipt = {
     "jar": str(jar), "bytes": jar.stat().st_size,

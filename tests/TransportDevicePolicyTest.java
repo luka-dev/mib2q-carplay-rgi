@@ -522,8 +522,112 @@ public final class TransportDevicePolicyTest {
     static void put(Class cls, Object obj, String name, Object value) throws Exception {
         Field field=cls.getDeclaredField(name); field.setAccessible(true); field.set(obj,value);
     }
+    static boolean hasProperty(int[] props, int target) {
+        if (props == null) return false;
+        for (int i = 0; i < props.length; i++) if (props[i] == target) return true;
+        return false;
+    }
+    static void attachedWirelessDelete() throws Exception {
+        final int FOCUS_CONNECTED = -1364244452;
+        Class comaCls = Class.forName("de.audi.app.connectivity.manager.contents.CoMaDeviceSmartphone");
+        Class tmDevDtoCls = Class.forName("de.audi.atip.interapp.terminalmode.TerminalModeDevice");
+        Constructor tmDtoCtor = tmDevDtoCls.getConstructor(
+            new Class[]{ Object.class, String.class, int.class, boolean.class, boolean.class, boolean.class });
+        Constructor comaCtor = comaCls.getConstructor(new Class[]{ tmDevDtoCls, String.class });
+        Method getProps = comaCls.getDeclaredMethod("getProperties", new Class[0]);
+        getProps.setAccessible(true);
+
+        // Prepare temp wireless_policy.conf so 32-char MD5 resolves to bt: key
+        File policyFile = File.createTempFile("tdp_delete", ".conf");
+        policyFile.deleteOnExit();
+        String btKey = "bt:54:D4:A9:52:E2:F8";
+        try (FileOutputStream fos = new FileOutputStream(policyFile)) {
+            fos.write(("version=1\nwireless=1\nusb=1\nauto=1\nknown=" + btKey + "\nlast_used=" + btKey + "\n").getBytes("ISO-8859-1"));
+        }
+        TransportDevicePolicy.setPolicyPathForTest(policyFile.getPath());
+        String md5 = TransportDevicePolicy.siWirelessUniqueId(btKey);
+        check(btKey.equals(TransportDevicePolicy.resolveWirelessBtKey(md5)),
+              "resolveWirelessBtKey must map SI MD5 back to exact bt: key");
+
+        // 1. CoMaDeviceSmartphone.getProperties(): attached+inactive wired stays CONNECTED (no Delete),
+        //    attached+inactive wireless drops CONNECTED (shows Delete), attached+active wireless keeps CONNECTED
+        Object wiredDto = tmDtoCtor.newInstance(new Object[]{ new Object(), "USB iPhone", new Integer(1), Boolean.FALSE, Boolean.TRUE, Boolean.TRUE });
+        Object wiredCoMa = comaCtor.newInstance(new Object[]{ wiredDto, "TMDeviceID [address=00008130-00112233, smartphoneType=CARPLAY]" });
+        Object wiredCell = getProps.invoke(wiredCoMa, new Object[0]);
+        int[] wiredProps = (int[])wiredCell.getClass().getMethod("getProperties", new Class[0]).invoke(wiredCell, new Object[0]);
+        check(hasProperty(wiredProps, FOCUS_CONNECTED), "inactive attached wired USB must keep FOCUS_CONNECTIVITY_IS_CONNECTED");
+
+        Object wifiIdleDto = tmDtoCtor.newInstance(new Object[]{ new Object(), "WiFi iPhone", new Integer(1), Boolean.FALSE, Boolean.TRUE, Boolean.TRUE });
+        Object wifiIdleCoMa = comaCtor.newInstance(new Object[]{ wifiIdleDto, "TMDeviceID [address=" + md5 + ", smartphoneType=CARPLAY]" });
+        Object wifiIdleCell = getProps.invoke(wifiIdleCoMa, new Object[0]);
+        int[] wifiIdleProps = (int[])wifiIdleCell.getClass().getMethod("getProperties", new Class[0]).invoke(wifiIdleCell, new Object[0]);
+        check(!hasProperty(wifiIdleProps, FOCUS_CONNECTED), "inactive attached wireless CarPlay must omit FOCUS_CONNECTIVITY_IS_CONNECTED so MMI allows Delete");
+
+        Object wifiActDto = tmDtoCtor.newInstance(new Object[]{ new Object(), "WiFi iPhone", new Integer(1), Boolean.TRUE, Boolean.TRUE, Boolean.TRUE });
+        Object wifiActCoMa = comaCtor.newInstance(new Object[]{ wifiActDto, "TMDeviceID [address=" + md5 + ", smartphoneType=CARPLAY]" });
+        Object wifiActCell = getProps.invoke(wifiActCoMa, new Object[0]);
+        int[] wifiActProps = (int[])wifiActCell.getClass().getMethod("getProperties", new Class[0]).invoke(wifiActCell, new Object[0]);
+        check(hasProperty(wifiActProps, FOCUS_CONNECTED), "active attached wireless CarPlay must keep FOCUS_CONNECTIVITY_IS_CONNECTED");
+
+        // 2. ReadyForConnect#handleDelete(): wired & active wireless run stock path (no deleteMe);
+        //    attached inactive wireless calls IDeviceControlToDeviceManager.deleteMe(control) & suppresses immediate re-popup
+        String base = "de.audi.app.terminalmode.device.TMDeviceControl$SM";
+        int[] deletes = { 0 };
+        int[] notifies = { 0 };
+        int[] readyEvents = { 0 };
+        TMDeviceControl.IDeviceControlToDeviceManager devMgr = proxy(TMDeviceControl.IDeviceControlToDeviceManager.class, (n, a) -> {
+            if (n.equals("deleteMe")) deletes[0]++;
+            else if (n.equals("notifyAboutChange")) notifies[0]++;
+            return null;
+        });
+        Object eventBus = proxy(Class.forName("de.audi.app.terminalmode.events.IEventBus"), (n, a) -> {
+            if (n.equals("readyForActivation")) readyEvents[0]++;
+            return null;
+        });
+
+        // Helper closure-less setup using loop over 3 test cases
+        TMDevice wiredDev = phone("00008130-00112233");
+        put(wiredDev, "connectionState", TMDevice.ConnectionState.ATTACHED);
+        TMDevice wifiActiveDev = phone(md5);
+        put(wifiActiveDev, "connectionState", TMDevice.ConnectionState.ACTIVE);
+        TMDevice wifiIdleDev = phone(md5);
+        put(wifiIdleDev, "connectionState", TMDevice.ConnectionState.ATTACHED);
+
+        TMDevice[] devs = { wiredDev, wifiActiveDev, wifiIdleDev };
+        int[] expectDeletes = { 0, 0, 1 };
+        int[] expectNotifies = { 1, 2, 2 };
+        for (int i = 0; i < devs.length; i++) {
+            TMDeviceControl ctrl = (TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
+            put(ctrl, "tmDevice", devs[i]);
+            put(ctrl, "deviceControlToDeviceManager", devMgr);
+            put(ctrl, "eventBus", eventBus);
+            Object sm = U.allocateInstance(Class.forName(base)); put(sm, "this$0", ctrl);
+            Object bs = U.allocateInstance(Class.forName(base + "$BaseState")); put(bs, "this$1", sm);
+            Object ds = U.allocateInstance(Class.forName(base + "$BaseState$DiscoveredState")); put(ds, "this$2", bs);
+            Object rfc = U.allocateInstance(Class.forName(base + "$BaseState$DiscoveredState$ReadyForConnect"));
+            put(rfc, "this$3", ds);
+            Method hd = rfc.getClass().getDeclaredMethod("handleDelete", new Class[0]);
+            hd.setAccessible(true);
+            hd.invoke(rfc, new Object[0]);
+            check(deletes[0] == expectDeletes[i], "unexpected deleteMe count at case " + i + ": " + deletes[0]);
+            check(notifies[0] == expectNotifies[i], "unexpected notifyAboutChange count at case " + i + ": " + notifies[0]);
+        }
+        // Wait: isKnownWirelessAddress(md5) reloads policy file if force=true; write updated policy file
+        // OR verify shouldIgnoreAutoActivation directly AND check tombstone/cache eviction before reload
+        check(TransportDevicePolicy.shouldIgnoreNewDevicePopup(wifiIdleDev),
+              "forgotten device should stay suppressed from immediate popup replay");
+        check(TransportDevicePolicy.shouldIgnoreAutoActivation(wifiIdleDev),
+              "forgotten device should stay suppressed from immediate auto-activation");
+        try (FileOutputStream fos = new FileOutputStream(policyFile)) {
+            fos.write("version=1\nwireless=1\nusb=1\nauto=1\n".getBytes("ISO-8859-1"));
+        }
+        check(!TransportDevicePolicy.isKnownWirelessAddress(md5),
+              "forgotten device should not remain known once wireless_policy.conf drops it");
+        TransportDevicePolicy.setPolicyPathForTest(null);
+        policyFile.delete();
+    }
     public static void main(String[] args) throws Exception {
-        presentationAndStockOwnership(); usbHandoverAndChargeOnly(); consentAndPersistence(); cMMainIconWidgetWiring();
-        System.out.println("TransportDevicePolicyTest: icons, USB handover/charge-only, zero-iPod guard, separate IDs, explicit Yes/No, persistence, rediscovery PASS");
+        presentationAndStockOwnership(); usbHandoverAndChargeOnly(); consentAndPersistence(); cMMainIconWidgetWiring(); attachedWirelessDelete();
+        System.out.println("TransportDevicePolicyTest: icons, USB handover/charge-only, zero-iPod guard, separate IDs, explicit Yes/No, persistence, rediscovery, inactive WiFi delete PASS");
     }
 }

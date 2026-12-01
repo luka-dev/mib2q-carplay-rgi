@@ -1,5 +1,7 @@
 package com.luka.carplay.core;
 
+import com.luka.carplay.connectivity.CarPlayBtProfileGuard;
+import com.luka.carplay.connectivity.CarPlaySettingsServer;
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.framework.Log;
 import java.io.BufferedReader;
@@ -34,6 +36,9 @@ public final class TransportDevicePolicy {
     private static Hashtable cachedKnown = new Hashtable();
     private static Hashtable cachedDenied = new Hashtable();
     private static Hashtable cachedAllWireless = new Hashtable();
+    private static Hashtable cachedDigestToBtKey = new Hashtable();
+    private static final Hashtable forgottenTombstones = new Hashtable();
+    private static final long FORGOTTEN_TOMBSTONE_MS = 15000L;
 
     // RFC 1321 MD5 constants for matching stock SI DataProxy::addUniqueID (0x16EEF4):
     // MD5(uint16_le(vid=0x05ac) || uint16_le(pid=0x0000) || ascii_key).
@@ -75,6 +80,8 @@ public final class TransportDevicePolicy {
         cachedKnown = new Hashtable();
         cachedDenied = new Hashtable();
         cachedAllWireless = new Hashtable();
+        cachedDigestToBtKey = new Hashtable();
+        forgottenTombstones.clear();
     }
 
     /** Compute the 32-char lowercase hex MD5 that stock MHI2Q smartphone_integrator
@@ -158,18 +165,26 @@ public final class TransportDevicePolicy {
         return new String(out);
     }
 
-    private static void recordPolicyKey(Hashtable set, String key) {
+    private static void recordPolicyKey(Hashtable set, Hashtable digestMap, String key) {
         if (key == null) return;
         String trimmed = key.trim();
         if (trimmed.length() == 0) return;
-        set.put(trimmed.toLowerCase(), Boolean.TRUE);
+        String lower = trimmed.toLowerCase();
+        set.put(lower, Boolean.TRUE);
+        if (digestMap != null) digestMap.put(lower, trimmed);
         String digest = siWirelessUniqueId(trimmed);
-        if (digest != null) set.put(digest, Boolean.TRUE);
+        if (digest != null) {
+            set.put(digest, Boolean.TRUE);
+            if (digestMap != null) digestMap.put(digest, trimmed);
+        }
         if (trimmed.length() > 3 && trimmed.substring(0, 3).equalsIgnoreCase(WIRELESS_ADDR_PREFIX)) {
             String canonical = WIRELESS_ADDR_PREFIX + trimmed.substring(3).toUpperCase();
             if (!canonical.equals(trimmed)) {
                 String canonicalDigest = siWirelessUniqueId(canonical);
-                if (canonicalDigest != null) set.put(canonicalDigest, Boolean.TRUE);
+                if (canonicalDigest != null) {
+                    set.put(canonicalDigest, Boolean.TRUE);
+                    if (digestMap != null) digestMap.put(canonicalDigest, trimmed);
+                }
             }
         }
     }
@@ -185,6 +200,7 @@ public final class TransportDevicePolicy {
             cachedKnown = new Hashtable();
             cachedDenied = new Hashtable();
             cachedAllWireless = new Hashtable();
+            cachedDigestToBtKey = new Hashtable();
             return;
         }
         long mtime = file.lastModified();
@@ -196,6 +212,7 @@ public final class TransportDevicePolicy {
         Hashtable known = new Hashtable();
         Hashtable denied = new Hashtable();
         Hashtable all = new Hashtable();
+        Hashtable digestMap = new Hashtable();
         BufferedReader reader = null;
         try {
             reader = new BufferedReader(new InputStreamReader(new FileInputStream(file), "ISO-8859-1"));
@@ -204,22 +221,23 @@ public final class TransportDevicePolicy {
                 line = line.trim();
                 if (line.startsWith("denied=")) {
                     String k = line.substring(7).trim();
-                    recordPolicyKey(denied, k);
-                    recordPolicyKey(all, k);
+                    recordPolicyKey(denied, null, k);
+                    recordPolicyKey(all, digestMap, k);
                 } else if (line.startsWith("known=")) {
                     String k = line.substring(6).trim();
-                    recordPolicyKey(known, k);
-                    recordPolicyKey(all, k);
+                    recordPolicyKey(known, null, k);
+                    recordPolicyKey(all, digestMap, k);
                 } else if (line.startsWith("last_used=")) {
                     String k = line.substring(10).trim();
-                    recordPolicyKey(known, k);
-                    recordPolicyKey(all, k);
+                    recordPolicyKey(known, null, k);
+                    recordPolicyKey(all, digestMap, k);
                 }
             }
         } catch (Throwable t) {
             known = new Hashtable();
             denied = new Hashtable();
             all = new Hashtable();
+            digestMap = new Hashtable();
         } finally {
             try { if (reader != null) reader.close(); } catch (Throwable ignored) { }
         }
@@ -229,6 +247,7 @@ public final class TransportDevicePolicy {
         cachedKnown = known;
         cachedDenied = denied;
         cachedAllWireless = all;
+        cachedDigestToBtKey = digestMap;
     }
 
     /** True if {@code address} is recorded in wireless_policy.conf as known= or last_used=
@@ -238,6 +257,7 @@ public final class TransportDevicePolicy {
         if (address == null) return false;
         String target = address.trim().toLowerCase();
         if (target.length() == 0) return false;
+        if (isForgottenAddress(target)) return false;
         loadPolicyLocked(true);
         if (cachedDenied.containsKey(target)) return false;
         return cachedKnown.containsKey(target);
@@ -278,19 +298,136 @@ public final class TransportDevicePolicy {
         return false;
     }
 
-    /** Parse a CoMaRow COLUMN_KEY ("TMDeviceID [address=..., smartphoneType=...]") or raw address. */
-    public static boolean isWirelessDeviceKey(String key) {
-        if (key == null || key.length() == 0) return false;
+    private static String extractAddress(String key) {
+        if (key == null || key.length() == 0) return null;
         String marker = "address=";
         int start = key.indexOf(marker);
         if (start >= 0) {
             start += marker.length();
             int end = key.indexOf(',', start);
             if (end < 0) end = key.indexOf(']', start);
-            String addr = end > start ? key.substring(start, end) : key.substring(start);
-            return isWirelessAddress(addr);
+            return end > start ? key.substring(start, end) : key.substring(start);
         }
-        return isWirelessAddress(key);
+        return key;
+    }
+
+    /** Parse a CoMaRow COLUMN_KEY ("TMDeviceID [address=..., smartphoneType=...]") or raw address. */
+    public static boolean isWirelessDeviceKey(String key) {
+        String addr = extractAddress(key);
+        return addr != null && isWirelessAddress(addr);
+    }
+
+    /** Used by CoMaDeviceSmartphone.getProperties():
+     *  - Wired USB / AA / CarLife: preserve stock attached semantics.
+     *  - Wireless CarPlay: treat an attached-but-idle peer as disconnected so MMI Connection
+     *    Manager exposes Delete (2500340), while hiding Delete once a session is active. */
+    public static boolean isSmartphonePropertyConnected(boolean isAttached, String addressOrKey,
+                                                        boolean isActive) {
+        if (isWirelessDeviceKey(addressOrKey)) {
+            return isAttached && isActive;
+        }
+        return isAttached;
+    }
+
+    /** Resolve an SI uniqueID MD5 digest, COLUMN_KEY, or bt: key back to its canonical bt: SDK key. */
+    public static synchronized String resolveWirelessBtKey(String addressOrKey) {
+        String addr = extractAddress(addressOrKey);
+        if (addr == null) return null;
+        String trimmed = addr.trim();
+        if (trimmed.length() == 0) return null;
+        String lower = trimmed.toLowerCase();
+        loadPolicyLocked(false);
+        String resolved = (String) cachedDigestToBtKey.get(lower);
+        if (resolved == null) {
+            loadPolicyLocked(true);
+            resolved = (String) cachedDigestToBtKey.get(lower);
+        }
+        if (resolved != null) return resolved;
+        resolved = CarPlayBtProfileGuard.findSdkKeyForAddress(trimmed);
+        if (resolved != null) return resolved;
+        if (trimmed.length() == 20 && trimmed.substring(0, 3).equalsIgnoreCase(WIRELESS_ADDR_PREFIX)) {
+            return WIRELESS_ADDR_PREFIX + trimmed.substring(3).toUpperCase();
+        }
+        return null;
+    }
+
+    private static synchronized void markForgotten(String addr, String btKey) {
+        Long until = new Long(System.currentTimeMillis() + FORGOTTEN_TOMBSTONE_MS);
+        if (addr != null && addr.length() > 0) {
+            String lower = addr.trim().toLowerCase();
+            forgottenTombstones.put(lower, until);
+            cachedKnown.remove(lower);
+        }
+        if (btKey != null && btKey.length() > 0) {
+            String lowerBt = btKey.trim().toLowerCase();
+            forgottenTombstones.put(lowerBt, until);
+            cachedKnown.remove(lowerBt);
+            String md5 = siWirelessUniqueId(btKey);
+            if (md5 != null) {
+                forgottenTombstones.put(md5, until);
+                cachedKnown.remove(md5);
+            }
+        }
+    }
+
+    private static synchronized void clearForgotten(String addr) {
+        if (addr == null || addr.length() == 0) return;
+        String lower = addr.trim().toLowerCase();
+        forgottenTombstones.remove(lower);
+        String btKey = resolveWirelessBtKey(addr);
+        if (btKey != null) {
+            forgottenTombstones.remove(btKey.trim().toLowerCase());
+            String md5 = siWirelessUniqueId(btKey);
+            if (md5 != null) forgottenTombstones.remove(md5);
+        }
+    }
+
+    private static synchronized boolean isForgottenAddress(String addr) {
+        if (addr == null || addr.length() == 0) return false;
+        String lower = addr.trim().toLowerCase();
+        Long until = (Long) forgottenTombstones.get(lower);
+        if (until == null) return false;
+        if (System.currentTimeMillis() >= until.longValue()) {
+            forgottenTombstones.remove(lower);
+            return false;
+        }
+        return true;
+    }
+
+    private static synchronized boolean isForgottenDevice(TMDevice device) {
+        if (device == null || !device.isCarplayDevice()) return false;
+        return isForgottenAddress(device.getUniqueID().address);
+    }
+
+    /** Intercept Delete on an attached-but-inactive Wireless CarPlay phone in MMI Connection Manager:
+     *  deletes the Java TMDeviceControl entry, suppresses immediate BT re-probe, and notifies
+     *  wireless-daemon + libsi_adapter.so (SI_FORGET_PEER) to drop it cleanly. */
+    public static boolean interceptAttachedDelete(
+            TMDeviceControl.IDeviceControlToDeviceManager deviceManager,
+            TMDeviceControl control) {
+        if (control == null) return false;
+        TMDevice device = control.getTmDevice();
+        if (device == null || !wireless(device)) return false;
+        TMDevice.ConnectionState cs = device.connectionState();
+        if (cs != null
+                && (cs.is(TMDevice.ConnectionState.ACTIVE)
+                    || cs.is(TMDevice.ConnectionState.ACTIVATING)
+                    || cs.is(TMDevice.ConnectionState.CONNECTED)
+                    || cs.is(TMDevice.ConnectionState.CONNECTING))) {
+            return false;
+        }
+        String addr = device.getUniqueID().address;
+        String btKey = resolveWirelessBtKey(addr);
+        markForgotten(addr, btKey);
+        CarPlayBtProfileGuard.suppressNewProbeForMac(btKey != null ? btKey : addr);
+        if (btKey != null) {
+            CarPlaySettingsServer.getInstance().sendEvent("forget_peer=" + btKey + "\n---\n");
+        }
+        Log.i(TAG, "Forgetting inactive wireless CarPlay device addr=" + addr + " btKey=" + btKey);
+        if (deviceManager != null) {
+            deviceManager.deleteMe(control);
+        }
+        return true;
     }
 
     private static synchronized boolean wireless(TMDevice device) {
@@ -307,6 +444,7 @@ public final class TransportDevicePolicy {
     /** True when USB CarPlay is disabled (charge-only mode) and this is a wired USB CarPlay iPhone:
      * ignore auto-activation without calling SI.disconnectDevice (no iPod). */
     public static boolean shouldIgnoreAutoActivation(TMDevice device) {
+        if (isForgottenDevice(device)) return true;
         return isWiredCarPlayDevice(device) && !CarPlaySettingsUi.isUsbCarPlayEnabled();
     }
 
@@ -320,8 +458,13 @@ public final class TransportDevicePolicy {
         TMDevice device = control.getTmDevice();
         if (device == null) return false;
         if (shouldIgnoreAutoActivation(device)) {
-            Log.i(TAG, "Ignoring manual USB CarPlay tap while USB CarPlay is disabled (charge-only)");
+            if (isWiredCarPlayDevice(device)) {
+                Log.i(TAG, "Ignoring manual USB CarPlay tap while USB CarPlay is disabled (charge-only)");
+            }
             return true;
+        }
+        if (wireless(device)) {
+            clearForgotten(device.getUniqueID().address);
         }
         if (wireless(device) && CarPlaySettingsUi.isWirelessCarPlayEnabled()
                 && isKnownWirelessAddress(device.getUniqueID().address)) {
@@ -432,8 +575,11 @@ public final class TransportDevicePolicy {
      * Stock handlers still read the checkbox and persist the user's choice.
      * Pre-check "Remember" for wireless CarPlay devices when Wireless CarPlay is enabled. */
     public static void prepareDisclaimer(IContext context, TMDevice device) {
-        if (wireless(device) && CarPlaySettingsUi.isWirelessCarPlayEnabled()) {
-            context.getChoiceModel(REMEMBER_CHOICE).setValue(1);
+        if (wireless(device)) {
+            clearForgotten(device.getUniqueID().address);
+            if (CarPlaySettingsUi.isWirelessCarPlayEnabled()) {
+                context.getChoiceModel(REMEMBER_CHOICE).setValue(1);
+            }
         }
     }
 

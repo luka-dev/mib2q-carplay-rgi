@@ -14,7 +14,7 @@ pub mod mfi;
 pub mod native_api_mfi;
 pub mod receiver_control;
 mod recovery;
-pub use recovery::save_peer_name;
+pub use recovery::{remove_peer_name, save_peer_name};
 pub mod settings_client;
 #[cfg(unix)]
 pub mod si_control;
@@ -1665,6 +1665,14 @@ fn serve_stream_inner<
                 if peer.key == key {
                     peer.name = name;
                 }
+            }
+        }
+        while let Some(key) = receiver.try_forgotten_peer() {
+            eprintln!("[wireless] forgetting peer deleted from MMI: {key}");
+            recovery::remove_peer_name(&policy_path, &key);
+            lost_link.forget_peer(&key);
+            if let Some(cancel) = bt_reconnect.forget_peer(&key, now_ms) {
+                stream.write_all(&cancel.encode()?)?;
             }
         }
         link.advance(now_ms);

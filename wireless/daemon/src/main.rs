@@ -204,6 +204,10 @@ fn main() -> std::io::Result<()> {
                 while let Some((key, name)) = receiver.try_renamed_peer() {
                     wireless_daemon::save_peer_name(&policy_path, &key, &name);
                 }
+                while let Some(key) = receiver.try_forgotten_peer() {
+                    eprintln!("[wireless] forgetting peer while idle: {key}");
+                    wireless_daemon::remove_peer_name(&policy_path, &key);
+                }
                 while let Some((gen_id, frame)) = receiver.try_outgoing() {
                     let _ = tunnel.send_control(gen_id, frame, now_ms);
                 }

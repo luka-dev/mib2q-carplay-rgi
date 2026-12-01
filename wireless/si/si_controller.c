@@ -84,6 +84,9 @@ static void fill(struct si_reply *r, struct phone *p) {
     if (p) {
         r->device_id=p->id; r->session_generation=p->session;
         r->child_pid=p->child; r->present=(uint32_t)p->present;
+    } else {
+        r->device_id=0; r->session_generation=0;
+        r->child_pid=0; r->present=0;
     }
 }
 void si_control_init(uint64_t epoch, const struct si_native_ops *ops) {
@@ -107,7 +110,7 @@ int si_control_submit(const struct si_request *r, unsigned *slot, struct si_repl
     pthread_mutex_lock(&lock);
     memset(reply,0,sizeof(*reply)); reply->operation=r->operation; reply->request_id=r->request_id;
     fill(reply,phone_by_key(r->phone_key));
-    if (r->operation<SI_HELLO || r->operation>SI_CLEAR_REFUSAL) {
+    if (r->operation<SI_HELLO || r->operation>SI_FORGET_PEER) {
         reply->result=SI_BAD_REQUEST; pthread_mutex_unlock(&lock); return 0;
     }
     if (r->operation!=SI_HELLO && (r->si_epoch!=control.epoch || r->daemon_epoch!=control.daemon_epoch)) {
@@ -383,6 +386,8 @@ void si_control_execute(unsigned slot, void *ctx) {
         si_policy_record_refusal(&control.policy, r.phone_key, (r.flags & SI_FLAG_PERM) != 0);
     } else if (r.operation==SI_CLEAR_REFUSAL) {
         si_policy_clear_refusal(&control.policy, r.phone_key);
+    } else if (r.operation==SI_FORGET_PEER) {
+        si_policy_forget_peer(&control.policy, r.phone_key);
     } else if (r.operation==SI_UPSERT_PHONE) {
         if (!p) for (unsigned i=0;i<SI_CONTROL_PHONES;++i) {
             if (!control.phones[i].key[0]) { p=&control.phones[i]; break; }
@@ -494,6 +499,25 @@ void si_control_execute(unsigned slot, void *ctx) {
             } else if (r.operation!=SI_CANCEL) {
                 result=control.ops.remove(ctx,id);
                 if (result==SI_OK) { pthread_mutex_lock(&lock); p->present=0; pthread_mutex_unlock(&lock); }
+            }
+            break;
+        case SI_FORGET_PEER:
+            if (!p) break;
+            if (already) {
+                pthread_mutex_lock(&lock); p->removing=1; pthread_mutex_unlock(&lock);
+                result=control.ops.cancel(ctx,id);
+            } else {
+                if (p->present) result=control.ops.remove(ctx,id);
+                if (result==SI_OK) {
+                    pthread_mutex_lock(&lock);
+                    if (control.handover_pending==id) control.handover_pending=0;
+                    if (control.manual_switch_pending==id) {
+                        control.manual_switch_pending=0;
+                        control.manual_switch_deadline_ms=0;
+                    }
+                    memset(p,0,sizeof(*p)); p=NULL;
+                    pthread_mutex_unlock(&lock);
+                }
             }
             break;
         default: break;

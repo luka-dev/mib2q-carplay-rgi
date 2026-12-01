@@ -4,6 +4,7 @@
 //! the same port sent in CarPlayStartSession. The bridge checks that port and
 //! fails closed when the receiver or its QNX lifecycle is not ready.
 
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
@@ -61,6 +62,9 @@ pub trait ReceiverControl {
         ))
     }
     fn set_policy(&mut self, _flags: u8) -> io::Result<()> {
+        Ok(())
+    }
+    fn forget_peer(&mut self, _key: &str) -> io::Result<()> {
         Ok(())
     }
     fn set_peer(&mut self, _peer: Option<PeerIdentity>) -> io::Result<()> {
@@ -665,6 +669,7 @@ enum Command {
     PeerName(String),
     Identification(u32,Vec<u8>),
     SetPolicy(u8),
+    ForgetPeer(String),
 }
 
 #[derive(Clone)]
@@ -675,6 +680,10 @@ pub struct PolicySender {
 impl PolicySender {
     pub fn set_policy(&self, flags: u8) {
         let _ = self.commands.send(Command::SetPolicy(flags));
+    }
+
+    pub fn forget_peer(&self, key: String) {
+        let _ = self.commands.send(Command::ForgetPeer(key));
     }
 }
 
@@ -703,6 +712,7 @@ pub struct ReceiverWorker {
     peeked: std::sync::Mutex<Option<ReceiverEvent>>,
     thread: Option<JoinHandle<()>>,
     renamed_peers: Receiver<(String, String)>,
+    forgotten_peers: Receiver<String>,
 }
 
 impl ReceiverWorker {
@@ -727,6 +737,7 @@ impl ReceiverWorker {
         let worker_active_media_peer = active_media_peer.clone();
         let (events_tx, events) = mpsc::channel();
         let (renamed_tx, renamed_peers) = mpsc::channel();
+        let (forgotten_tx, forgotten_peers) = mpsc::channel();
         let thread = thread::spawn(move || {
             const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -743,6 +754,8 @@ impl ReceiverWorker {
             let mut desired_policy: Option<u8> = None;
             let mut applied_policy: Option<u8> = None;
             let mut policy_retry = std::time::Instant::now();
+            let mut pending_forgets: VecDeque<String> = VecDeque::new();
+            let mut forget_retry = std::time::Instant::now();
             let mut next_command: Option<Command> = None;
             'worker: loop {
                 /* Drain queued commands BEFORE semantic_rx/metadata_rx so a
@@ -984,6 +997,18 @@ impl ReceiverWorker {
                                 }
                             }
                         }
+                        Command::ForgetPeer(key) => {
+                            let _ = forgotten_tx.send(key.clone());
+                            pending_forgets.retain(|k| !k.eq_ignore_ascii_case(&key));
+                            if let Err(error) = lease.control.forget_peer(&key) {
+                                forget_retry =
+                                    std::time::Instant::now() + Duration::from_millis(500);
+                                eprintln!(
+                                    "[receiver-control] forget peer deferred for {key}: {error}"
+                                );
+                                pending_forgets.push_back(key);
+                            }
+                        }
                     }
                 }
                 if let Some(flags) = desired_policy
@@ -998,6 +1023,20 @@ impl ReceiverWorker {
                         Err(_) => {
                             policy_retry =
                                 std::time::Instant::now() + Duration::from_millis(500);
+                        }
+                    }
+                }
+                if !pending_forgets.is_empty() && std::time::Instant::now() >= forget_retry {
+                    if let Some(key) = pending_forgets.front().cloned() {
+                        match lease.control.forget_peer(&key) {
+                            Ok(()) => {
+                                pending_forgets.pop_front();
+                                did_work = true;
+                            }
+                            Err(_) => {
+                                forget_retry =
+                                    std::time::Instant::now() + Duration::from_millis(500);
+                            }
                         }
                     }
                 }
@@ -1159,6 +1198,7 @@ impl ReceiverWorker {
             peeked: std::sync::Mutex::new(None),
             thread: Some(thread),
             renamed_peers,
+            forgotten_peers,
         }
     }
 
@@ -1264,6 +1304,10 @@ impl ReceiverWorker {
 
     pub fn try_renamed_peer(&self) -> Option<(String, String)> {
         self.renamed_peers.try_recv().ok()
+    }
+
+    pub fn try_forgotten_peer(&self) -> Option<String> {
+        self.forgotten_peers.try_recv().ok()
     }
 
     fn fill_peeked(&self, slot: &mut Option<ReceiverEvent>) -> io::Result<()> {
@@ -1411,14 +1455,14 @@ mod tests {
     fn semantic_outgoing_discards_old_child_even_on_same_link_generation() {
         let (commands,_)=mpsc::channel();let (metadata,_)=mpsc::sync_channel(1);
         let (semantic,_)=mpsc::sync_channel(1);let (tx,outgoing)=mpsc::sync_channel(4);
-        let (ev_tx,events)=mpsc::channel();let (_,renamed_peers)=mpsc::channel();
+        let (ev_tx,events)=mpsc::channel();let (_,renamed_peers)=mpsc::channel();let (_,forgotten_peers)=mpsc::channel();
         let worker=ReceiverWorker{commands,metadata,semantic,outgoing,
             delivery_epoch:Arc::new(AtomicU32::new(3)),session_epoch:Arc::new(AtomicU32::new(1)),
             wired_active:Arc::new(AtomicBool::new(false)),
             media_active:Arc::new(AtomicBool::new(false)),
             streaming:Arc::new(AtomicBool::new(false)),
             active_media_peer:Arc::new(std::sync::Mutex::new(None)),
-            events,peeked:std::sync::Mutex::new(None),renamed_peers,thread:None};
+            events,peeked:std::sync::Mutex::new(None),renamed_peers,forgotten_peers,thread:None};
         tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
         assert_eq!(worker.try_outgoing(),Some((7,vec![2])));
         tx.send((7,3,vec![3])).unwrap();worker.delivery_epoch.store(4,Ordering::Release);

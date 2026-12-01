@@ -35,6 +35,7 @@ void si_policy_set_flags(struct si_policy *p, uint8_t pol_flags);
 void si_policy_set_last_used(struct si_policy *p, const char *key);
 void si_policy_record_refusal(struct si_policy *p, const char *key, int permanent);
 void si_policy_clear_refusal(struct si_policy *p, const char *key);
+void si_policy_forget_peer(struct si_policy *p, const char *key);
 int  si_policy_is_refused(const struct si_policy *p, const char *key);
 int  si_policy_should_defer_for_last_used(const struct si_policy *p, const char *key,
                                           uint64_t first_seen_ms, uint64_t now_ms,

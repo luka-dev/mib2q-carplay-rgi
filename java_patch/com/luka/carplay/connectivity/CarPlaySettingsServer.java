@@ -32,6 +32,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.LinkedList;
 
 public final class CarPlaySettingsServer {
 
@@ -60,6 +61,7 @@ public final class CarPlaySettingsServer {
     private byte[] latestPayload;
     private int snapshotSeq = 0;
     private int sentSeq = 0;
+    private final LinkedList pendingEvents = new LinkedList();
 
     public int getBoundPort() {
         synchronized (lock) {
@@ -111,6 +113,25 @@ public final class CarPlaySettingsServer {
         synchronized (lock) {
             latestPayload = bytes;
             snapshotSeq++;
+            lock.notifyAll();
+        }
+    }
+
+    /** Enqueue a one-shot UTF-8 control event (e.g. forget_peer=...) in FIFO order. */
+    public void sendEvent(String eventPayload) {
+        if (eventPayload == null || eventPayload.length() == 0) return;
+        byte[] bytes;
+        try {
+            bytes = eventPayload.getBytes("UTF-8");
+        } catch (Throwable t) {
+            Log.w(TAG, "encode event failed: " + t);
+            return;
+        }
+        synchronized (lock) {
+            if (pendingEvents.size() >= 64) {
+                pendingEvents.removeFirst();
+            }
+            pendingEvents.addLast(bytes);
             lock.notifyAll();
         }
     }
@@ -182,25 +203,37 @@ public final class CarPlaySettingsServer {
             int seq;
             synchronized (lock) {
                 while (isCurrentRun(lifecycle)
-                        && (clientOut == null || latestPayload == null || sentSeq == snapshotSeq)) {
+                        && (clientOut == null
+                            || (pendingEvents.isEmpty()
+                                && (latestPayload == null || sentSeq == snapshotSeq)))) {
                     try { lock.wait(); } catch (InterruptedException ignored) { }
                 }
                 if (!isCurrentRun(lifecycle)) return;
                 out = clientOut;
-                payload = latestPayload;
-                seq = snapshotSeq;
+                if (!pendingEvents.isEmpty()) {
+                    payload = (byte[]) pendingEvents.removeFirst();
+                    seq = -1;
+                } else {
+                    payload = latestPayload;
+                    seq = snapshotSeq;
+                }
             }
             try {
                 out.write(payload);
                 out.flush();
-                synchronized (lock) {
-                    if (clientOut == out && snapshotSeq == seq) {
-                        sentSeq = seq;
+                if (seq >= 0) {
+                    synchronized (lock) {
+                        if (clientOut == out && snapshotSeq == seq) {
+                            sentSeq = seq;
+                        }
                     }
                 }
             } catch (IOException e) {
                 Log.w(TAG, "write failed: " + e.getMessage());
                 synchronized (lock) {
+                    if (seq < 0 && pendingEvents.size() < 64) {
+                        pendingEvents.addFirst(payload);
+                    }
                     if (clientOut == out) closeClientLocked();
                 }
             }

@@ -27,6 +27,9 @@ public final class TransportDevicePatch {
     static final String LAST_MODE_PREDICATE = ROOT + "AutomaticDeviceActivator$LastModeTracker$1$1";
     static final String INTER_APP = ROOT + "TMInterAppHandler";
     static final String CARPLAY_PAUSE_ACTION = ROOT + "smartphone/carplay/CarPlayDSIManager$2";
+    static final String CO_MA_SMARTPHONE = "de/audi/app/connectivity/manager/contents/CoMaDeviceSmartphone";
+    static final String READY_FOR_CONNECT = ROOT + "device/TMDeviceControl$SM$BaseState$DiscoveredState$ReadyForConnect";
+    static final String DEVICE_MANAGER_IFACE = "L" + ROOT + "device/TMDeviceControl$IDeviceControlToDeviceManager;";
     static final String TM_DEVICE_DTO = "Lde/audi/atip/interapp/terminalmode/TerminalModeDevice;";
     static final String PAUSE_EXECUTE_DESC = "(Lde/audi/tghu/command/CommandList;L" + ROOT
         + "statemachine/TMState;L" + ROOT + "statemachine/IRequestor;J)V";
@@ -119,6 +122,45 @@ public final class TransportDevicePatch {
         code.add(cont);
         return code;
     }
+    static InsnList guardSmartphonePropertyConnected() {
+        InsnList code = new InsnList();
+        code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        code.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, CO_MA_SMARTPHONE,
+                                   "getAddress", "()Ljava/lang/String;", false));
+        code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        code.add(new IntInsnNode(Opcodes.BIPUSH, 64));
+        code.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, CO_MA_SMARTPHONE,
+                                   "isConnected", "(I)Z", false));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, "isSmartphonePropertyConnected",
+                                   "(ZLjava/lang/String;Z)Z", false));
+        return code;
+    }
+    static InsnList guardAttachedDelete() {
+        InsnList code = new InsnList();
+        LabelNode cont = new LabelNode();
+        String disc = ROOT + "device/TMDeviceControl$SM$BaseState$DiscoveredState";
+        String base = ROOT + "device/TMDeviceControl$SM$BaseState";
+        String sm = ROOT + "device/TMDeviceControl$SM";
+        String ctrl = ROOT + "device/TMDeviceControl";
+        code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        code.add(new FieldInsnNode(Opcodes.GETFIELD, READY_FOR_CONNECT, "this$3", "L" + disc + ";"));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, disc, "access$2200",
+                                   "(L" + disc + ";)L" + base + ";", false));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, base, "access$400",
+                                   "(L" + base + ";)L" + sm + ";", false));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, sm, "access$500",
+                                   "(L" + sm + ";)" + CONTROL, false));
+        code.add(new InsnNode(Opcodes.DUP));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, ctrl, "access$700",
+                                   "(" + CONTROL + ")" + DEVICE_MANAGER_IFACE, false));
+        code.add(new InsnNode(Opcodes.SWAP));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, "interceptAttachedDelete",
+                                   "(" + DEVICE_MANAGER_IFACE + CONTROL + ")Z", false));
+        code.add(new JumpInsnNode(Opcodes.IFEQ, cont));
+        code.add(new InsnNode(Opcodes.RETURN));
+        code.add(cont);
+        return code;
+    }
     static byte[] canonical(ClassNode c) {
         ClassWriter writer = new ClassWriter(0); c.accept(writer); return writer.toByteArray();
     }
@@ -168,6 +210,12 @@ public final class TransportDevicePatch {
                 } else if (call.name.equals("shouldSuppressAudioPaused")) {
                     AbstractInsnNode after = n.getNext();
                     removeBackward(m.instructions, n, 1); // INVOKESTATIC
+                    removeForward(m.instructions, after, 3); // IFEQ + RETURN + LabelNode
+                } else if (call.name.equals("isSmartphonePropertyConnected")) {
+                    removeBackward(m.instructions, n, 6); // 5 stack insns + INVOKESTATIC
+                } else if (call.name.equals("interceptAttachedDelete")) {
+                    AbstractInsnNode after = n.getNext();
+                    removeBackward(m.instructions, n, 9); // 8 stack insns + INVOKESTATIC
                     removeForward(m.instructions, after, 3); // IFEQ + RETURN + LabelNode
                 } else if (call.name.equals("handleAlreadyActive")
                         || call.name.equals("handleLastModeSkipped")) {
@@ -220,6 +268,15 @@ public final class TransportDevicePatch {
             return hash.equals("81b0db857f5e372033669df864d0336cb305343b90d0481edbfc89ae467fd19a") // US/EU
                 || hash.equals("511190c082112719785a2f1587d535dfeafcb784f6eb00364f4f437cbf33e7c4") // CN MU1003
                 || hash.equals("f146cbdce9921973e108d67547c6d5a84fb4ac5f87129d8523f89c85c2d0efac"); // CN MU1404
+        }
+        if (name.equals(CO_MA_SMARTPHONE)) {
+            return hash.equals("2929970ccd486e6a5123a2f0e17d92db49234bdd1693c3cc6e30aa1abbfc9836") // US/EU/CN MU1003
+                || hash.equals("f6bf5e14ce61b11ceb99d3e7582eae814566c0fb469abca7220fc5cbfedb2ef3"); // CN MU1404
+        }
+        if (name.equals(READY_FOR_CONNECT)) {
+            return hash.equals("c0163d81c7c8ec42c21e5f00c799995aa26b2e609b4992476ed44a22462730ab") // US/EU
+                || hash.equals("8dc0348c79100435967cee48823bc35ad71f40695073da7a79ead2e697fc2862") // CN MU1003
+                || hash.equals("3db568353839e5d2993a14cecbaa400bc13cda79d7a6af00843c61148af86cb1"); // CN MU1404
         }
         return false;
     }
@@ -334,6 +391,34 @@ public final class TransportDevicePatch {
                     edits++;
                 }
             }
+        } else if (name.equals(CO_MA_SMARTPHONE)) {
+            expectedEdits = 1;
+            for (MethodNode m : c.methods) {
+                if (m.name.equals("getProperties") && m.desc.equals("()Lde/audi/atip/hmi/model/PropertyListCell;")) {
+                    for (AbstractInsnNode n : m.instructions.toArray()) {
+                        if (!(n instanceof FieldInsnNode)) continue;
+                        FieldInsnNode f = (FieldInsnNode)n;
+                        if (f.getOpcode() != Opcodes.GETFIELD || !f.owner.equals(CO_MA_SMARTPHONE)
+                            || !f.name.equals("isAttached") || !f.desc.equals("Z")) continue;
+                        AbstractInsnNode next = n.getNext();
+                        AbstractInsnNode target = next != null ? next.getNext() : null;
+                        if (next instanceof JumpInsnNode && next.getOpcode() == Opcodes.IFEQ
+                            && target instanceof FieldInsnNode
+                            && ((FieldInsnNode)target).name.equals("APPLE_CONNECTED")) {
+                            m.instructions.insert(n, guardSmartphonePropertyConnected());
+                            edits++;
+                        }
+                    }
+                }
+            }
+        } else if (name.equals(READY_FOR_CONNECT)) {
+            expectedEdits = 1;
+            for (MethodNode m : c.methods) {
+                if (m.name.equals("handleDelete") && m.desc.equals("()V")) {
+                    m.instructions.insert(guardAttachedDelete());
+                    edits++;
+                }
+            }
         } else {
             throw new IllegalArgumentException("Unexpected class: " + name);
         }
@@ -349,7 +434,8 @@ public final class TransportDevicePatch {
         try (JarFile jar = new JarFile(args[0])) {
             for (String name : new String[] {PHYSICAL, NEW_DEVICE, AUTO_ACTIVATOR,
                                              LAST_MODE_TRACKER, LAST_MODE_PREDICATE, INTER_APP,
-                                             CARPLAY_PAUSE_ACTION}) {
+                                             CARPLAY_PAUSE_ACTION, CO_MA_SMARTPHONE,
+                                             READY_FOR_CONNECT}) {
                 Path output = Paths.get(args[1], name + ".class");
                 byte[] bytes = patch(name, read(jar, name));
                 Files.createDirectories(output.getParent());

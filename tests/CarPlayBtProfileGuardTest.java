@@ -310,6 +310,24 @@ public final class CarPlayBtProfileGuardTest {
         CarPlayBtProfileGuard.syncBeaconMode(dsi, 501000L);
         check(calls.isEmpty(), "must not disable user-enabled BT discoverability, got " + calls);
 
+        // 9. Deleting an inactive Wi-Fi peer suppresses immediate new-peer BT probing until BT disconnects
+        CarPlayBtProfileGuard.configurePathsForTest(
+            policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath());
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+        probe.delete();
+        writeFile(policy, "version=1\nwireless=1\nauto=1\n");
+        TrustedDevice deletedPhone = device("AA:BB:CC:DD:EE:FF", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
+        CarPlayBtProfileGuard.suppressNewProbeForMac("bt:FF:EE:DD:CC:BB:AA");
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ deletedPhone }, 1, 600000L);
+        check(!probe.exists(), "suppressed deleted phone must not immediately trigger new-peer BT probe");
+        String expectedMd5 = com.luka.carplay.core.TransportDevicePolicy.siWirelessUniqueId("bt:FF:EE:DD:CC:BB:AA");
+        check("bt:FF:EE:DD:CC:BB:AA".equals(CarPlayBtProfileGuard.findSdkKeyForAddress(expectedMd5)),
+            "findSdkKeyForAddress must resolve MD5 digest from live cachedDevices");
+        // BT disconnects -> suppression clears -> later BT reconnect triggers fresh one-shot probe
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[0], 1, 601000L);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ deletedPhone }, 1, 670000L);
+        check(probe.exists(), "after BT disconnect/reconnect, one-shot probe must work again");
+
         probe.delete(); wake.delete();
         policy.delete(); settings.delete(); fallback.delete(); rfcomm.delete(); dir.delete();
         System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, idle BT ACL preserved, CarPlay-active A2DP/PBAP/HFP block, bt_fallback, passenger exemption, MMI toggles, new-phone probe, BT beacon)");

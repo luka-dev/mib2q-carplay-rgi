@@ -444,6 +444,25 @@ impl LostLinkRecovery {
         self.active_peer = None;
     }
 
+    /// Forget a peer deleted from MMI Connection Manager: purge it from
+    /// active/cold-start recovery state and clear probing if no other peers remain.
+    pub fn forget_peer(&mut self, key: &str) {
+        if !valid_bt_peer_key(key) {
+            return;
+        }
+        self.peers.retain(|p| !p.key.eq_ignore_ascii_case(key));
+        if self
+            .active_peer
+            .as_ref()
+            .is_some_and(|p| p.key.eq_ignore_ascii_case(key))
+        {
+            self.active_peer = None;
+        }
+        if self.peers.is_empty() {
+            self.clear();
+        }
+    }
+
     pub fn peer(&self) -> Option<&PeerIdentity> {
         self.peers.first()
     }
@@ -718,6 +737,30 @@ pub fn lookup_peer_name(policy_path: &Path, key: &str) -> Option<String> {
         .map(|(_, name)| name)
 }
 
+fn write_peer_names(policy_path: &Path, entries: &[(String, String)]) {
+    let path = peer_names_path(policy_path);
+    if entries.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    let mut body = String::new();
+    for (k, v) in entries {
+        body.push_str(k);
+        body.push('\t');
+        body.push_str(v);
+        body.push('\n');
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        return;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::write(&path, &body);
+}
+
 /// Persist a verified phone display name alongside `wireless_policy.conf`.
 /// Skips flash writes when the stored name is already identical.
 pub fn save_peer_name(policy_path: &Path, key: &str, name: &str) {
@@ -734,23 +777,20 @@ pub fn save_peer_name(policy_path: &Path, key: &str, name: &str) {
     entries.retain(|(k, _)| k != key);
     entries.insert(0, (key.to_string(), clean));
     entries.truncate(16);
-    let mut body = String::new();
-    for (k, v) in &entries {
-        body.push_str(k);
-        body.push('\t');
-        body.push_str(v);
-        body.push('\n');
-    }
-    let path = peer_names_path(policy_path);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+    write_peer_names(policy_path, &entries);
+}
+
+/// Remove a forgotten peer's custom display name from `wireless_peer_names.conf`.
+pub fn remove_peer_name(policy_path: &Path, key: &str) {
+    if !valid_bt_peer_key(key) {
         return;
     }
-    let _ = std::fs::remove_file(&tmp);
-    let _ = std::fs::write(&path, &body);
+    let mut entries = load_peer_names(policy_path);
+    let before = entries.len();
+    entries.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+    if entries.len() != before {
+        write_peer_names(policy_path, &entries);
+    }
 }
 
 fn cached_name(names: &[(String, String)], key: &str) -> Option<String> {

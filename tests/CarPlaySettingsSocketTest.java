@@ -119,8 +119,23 @@ public final class CarPlaySettingsSocketTest {
             check(snap3.indexOf("wireless_carplay=0") >= 0
                     && snap3.indexOf("wifi_internet=1") >= 0
                     && snap3.indexOf("hfp_active=1") >= 0, "reconnect snap: " + snap3);
+
+            // One-shot FIFO event is delivered live without overwriting latest snapshot
+            srv.sendEvent("forget_peer=bt:11:22:33:44:55:66\n---\n");
+            String ev = readSnapshot(r2);
+            check(ev.trim().equals("forget_peer=bt:11:22:33:44:55:66"), "expected forget_peer event, got: " + ev);
+
+            // Third client reconnecting does not receive replayed one-shot event, only snapshot
+            Socket s3 = new Socket("127.0.0.1", port);
+            s3.setSoTimeout(3000);
+            BufferedReader r3 = new BufferedReader(new InputStreamReader(s3.getInputStream(), "UTF-8"));
+            String snap4 = readSnapshot(r3);
+            check(snap4.indexOf("forget_peer=") < 0
+                    && snap4.indexOf("wireless_carplay=0") >= 0
+                    && snap4.indexOf("wifi_internet=1") >= 0, "reconnect after event snap: " + snap4);
             s1.close();
             s2.close();
+            s3.close();
         } finally {
             srv.stop();
         }

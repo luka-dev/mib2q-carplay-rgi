@@ -614,6 +614,47 @@ int main(void) {
             assert(r6.result == SI_OK && r6.wired_active == 0 && r6.wired_release == rel_before + 3);
         }
 
+        /* SI_FORGET_PEER removes attached phone from DataProxy, clears known/last_used/denied
+         * from policy file, and sets volatile trip suppression (auto-connect denied until reboot). */
+        {
+            struct si_request upF = request(SI_UPSERT_PHONE);
+            upF.si_epoch = 0x33445566778899AAULL; upF.daemon_epoch = 9;
+            strcpy(upF.phone_key, "bt:ff:ee:dd:cc:bb:09"); strcpy(upF.name, "ForgetPhone");
+            struct si_reply urep = execute(&pm, &upF);
+            assert(urep.result == SI_OK && urep.device_id != 0);
+            struct si_request actF = request(SI_ACTIVATE);
+            actF.si_epoch = 0x33445566778899AAULL; actF.daemon_epoch = 9; actF.flags = SI_FLAG_MANUAL;
+            strcpy(actF.phone_key, "bt:ff:ee:dd:cc:bb:09"); strcpy(actF.name, "ForgetPhone");
+            assert(execute(&pm, &actF).result == SI_OK);
+            /* Make phone idle/inactive (still attached in DataProxy) */
+            pm.s.app = -1; pm.s.device = 0; pm.child_alive = 0; si_control_tick(&pm);
+            unsigned removes_before = pm.removes;
+            struct si_request fgt = request(SI_FORGET_PEER);
+            fgt.si_epoch = 0x33445566778899AAULL; fgt.daemon_epoch = 9; fgt.link_generation = 0;
+            strcpy(fgt.phone_key, "bt:ff:ee:dd:cc:bb:09");
+            struct si_reply frep = execute(&pm, &fgt);
+            assert(frep.result == SI_OK && frep.device_id == 0);
+            assert(pm.removes == removes_before + 1);
+            /* Auto-activate is trip-suppressed immediately after forget */
+            struct si_request upF2 = request(SI_UPSERT_PHONE);
+            upF2.si_epoch = 0x33445566778899AAULL; upF2.daemon_epoch = 9; upF2.link_generation = 2;
+            strcpy(upF2.phone_key, "bt:ff:ee:dd:cc:bb:09"); strcpy(upF2.name, "ForgetPhone");
+            assert(execute(&pm, &upF2).result == SI_OK);
+            actF = request(SI_ACTIVATE);
+            actF.si_epoch = 0x33445566778899AAULL; actF.daemon_epoch = 9; actF.link_generation = 2;
+            strcpy(actF.phone_key, "bt:ff:ee:dd:cc:bb:09"); strcpy(actF.name, "ForgetPhone");
+            assert(execute(&pm, &actF).result == SI_DENIED);
+            /* Persisted policy has neither known=, last_used=, nor denied= for ForgetPhone */
+            struct si_policy polF;
+            si_policy_init(&polF);
+            si_policy_load(&polF);
+            assert(strcmp(polF.last_used_key, "bt:ff:ee:dd:cc:bb:09") != 0);
+            assert(!si_policy_is_refused(&polF, "bt:ff:ee:dd:cc:bb:09"));
+            for (unsigned i = 0; i < SI_POLICY_MAX_PHONES; ++i) {
+                assert(strcmp(polF.phones[i].key, "bt:ff:ee:dd:cc:bb:09") != 0);
+            }
+        }
+
         unlink(pol_path); unlink(set_path); unlink(hfp_path);
         puts("SI Stage 1 Policy: PASS (first-connected-wins, manual handover, last_used grace, USB priority, refusals, HFP call guard, known= roster, bt_guard)");
     }

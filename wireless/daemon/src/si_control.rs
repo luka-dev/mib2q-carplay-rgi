@@ -17,6 +17,7 @@ const ACTIVATE: u8 = 4;
 const CANCEL: u8 = 5;
 const REMOVE: u8 = 6;
 const SET_POLICY: u8 = 9;
+const FORGET_PEER: u8 = 12;
 
 #[derive(Debug, Clone, Copy)]
 struct Reply {
@@ -608,6 +609,20 @@ impl SiReceiverControl {
             true,
         ))
     }
+
+    fn control_epoch(&mut self, peer: &PeerIdentity) -> io::Result<u64> {
+        if let Some(binding) = &self.binding {
+            return Ok(binding.epoch);
+        }
+        if let Some(epoch) = self.watch_epoch {
+            return Ok(epoch);
+        }
+        let hello = self
+            .client
+            .call_within(HELLO, 0, 1, 0, peer, WATCH_DEADLINE)?;
+        self.watch_epoch = Some(hello.epoch);
+        Ok(hello.epoch)
+    }
 }
 impl ReceiverControl for SiReceiverControl {
     fn semantic(&mut self,generation:u32,kind:u8,data:&[u8])->io::Result<()> {
@@ -655,17 +670,7 @@ impl ReceiverControl for SiReceiverControl {
     fn set_policy(&mut self, flags: u8) -> io::Result<()> {
         self.last_policy = Some(flags);
         let peer = watch_identity();
-        let epoch = if let Some(binding) = &self.binding {
-            binding.epoch
-        } else if let Some(epoch) = self.watch_epoch {
-            epoch
-        } else {
-            let hello = self
-                .client
-                .call_within(HELLO, 0, 1, 0, &peer, WATCH_DEADLINE)?;
-            self.watch_epoch = Some(hello.epoch);
-            hello.epoch
-        };
+        let epoch = self.control_epoch(&peer)?;
         let res = self.client.call_within_flags(
             SET_POLICY,
             flags,
@@ -679,6 +684,34 @@ impl ReceiverControl for SiReceiverControl {
             self.watch_epoch = None;
         }
         res.map(|_| ())
+    }
+
+    fn forget_peer(&mut self, key: &str) -> io::Result<()> {
+        let peer = PeerIdentity {
+            key: key.to_string(),
+            name: "iPhone".into(),
+        };
+        let epoch = self.control_epoch(&watch_identity())?;
+        let res = self
+            .client
+            .call_within(FORGET_PEER, epoch, 0, 0, &peer, WATCH_DEADLINE);
+        match res {
+            Ok(reply) => {
+                if reply.device == 0
+                    && self
+                        .binding
+                        .as_ref()
+                        .is_some_and(|b| b.peer.key.eq_ignore_ascii_case(key))
+                {
+                    self.binding = None;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.watch_epoch = None;
+                Err(error)
+            }
+        }
     }
     fn set_peer(&mut self, peer: Option<PeerIdentity>) -> io::Result<()> {
         self.peer = peer.clone();
@@ -1091,6 +1124,12 @@ impl ReceiverControl for ConfiguredReceiverControl {
         match self {
             Self::Standalone(c) => c.set_policy(flags),
             Self::Si(c) => c.set_policy(flags),
+        }
+    }
+    fn forget_peer(&mut self, key: &str) -> io::Result<()> {
+        match self {
+            Self::Standalone(_) => Ok(()),
+            Self::Si(c) => c.forget_peer(key),
         }
     }
     fn set_peer(&mut self, p: Option<PeerIdentity>) -> io::Result<()> {
@@ -2195,6 +2234,54 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
         assert!(c.binding.as_ref().unwrap().draining);
         assert!(!c.binding.as_ref().unwrap().awaiting_restart_start);
+        si.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn forget_peer_sends_op12_and_clears_matching_binding() {
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!(
+            "si-forget-peer-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let unix = UnixListener::bind(&path).unwrap();
+        let si = std::thread::spawn(move || {
+            let (mut stream, _) = unix.accept().unwrap();
+            let mut req = [0; SIZE];
+            stream.read_exact(&mut req).unwrap();
+            assert_eq!(req[5], FORGET_PEER);
+            assert_eq!(&req[32..53], b"bt:06:05:04:03:02:01\0");
+            let mut rep = [0; SIZE];
+            rep[..4].copy_from_slice(b"SIR2");
+            rep[4] = 2;
+            rep[5] = FORGET_PEER;
+            put(&mut rep, 8, SIZE as u32);
+            put(&mut rep, 12, word(&req, 12));
+            rep[16..24].copy_from_slice(&42u64.to_le_bytes());
+            for (o, v) in [(36, 0), (40, 0), (44, 0), (48, 0), (52, 0), (56, 0)] {
+                put(&mut rep, o, v);
+            }
+            rep[44..48].copy_from_slice(&(-1i32).to_le_bytes());
+            stream.write_all(&rep).unwrap();
+        });
+        let peer_a = PeerIdentity::from_sdk_address([6, 5, 4, 3, 2, 1]);
+        let mut c = SiReceiverControl::new(&path, 5000).unwrap();
+        c.binding = Some(Binding {
+            peer: peer_a,
+            epoch: 42,
+            link: 8,
+            caller_link: 1,
+            session: 19,
+            device: 101,
+            child: 0,
+            draining: false,
+            awaiting_restart_start: false,
+            ready_at: Instant::now(),
+        });
+        c.forget_peer("bt:06:05:04:03:02:01").unwrap();
+        assert!(c.binding.is_none());
         si.join().unwrap();
         std::fs::remove_file(path).unwrap();
     }

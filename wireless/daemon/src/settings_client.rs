@@ -81,7 +81,13 @@ impl SettingsSnapshot {
     }
 }
 
-fn read_snapshots<R: BufRead>(reader: &mut R, mut on_snapshot: impl FnMut(SettingsSnapshot)) {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SettingsEvent {
+    Snapshot(SettingsSnapshot),
+    ForgetPeer(String),
+}
+
+fn read_snapshots<R: BufRead>(reader: &mut R, mut on_event: impl FnMut(SettingsEvent)) {
     let mut block = String::new();
     let mut line = String::new();
     loop {
@@ -91,7 +97,25 @@ fn read_snapshots<R: BufRead>(reader: &mut R, mut on_snapshot: impl FnMut(Settin
             Ok(_) => {
                 if line.trim() == "---" {
                     if !block.is_empty() {
-                        on_snapshot(SettingsSnapshot::parse(&block));
+                        let mut settings_lines = String::new();
+                        for raw in block.lines() {
+                            let trimmed = raw.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            if let Some(key) = trimmed.strip_prefix("forget_peer=") {
+                                let key = key.trim();
+                                if !key.is_empty() {
+                                    on_event(SettingsEvent::ForgetPeer(key.to_string()));
+                                }
+                            } else {
+                                settings_lines.push_str(trimmed);
+                                settings_lines.push('\n');
+                            }
+                        }
+                        if !settings_lines.is_empty() {
+                            on_event(SettingsEvent::Snapshot(SettingsSnapshot::parse(&settings_lines)));
+                        }
                         block.clear();
                     }
                 } else if block.len() + line.len() <= 2048 {
@@ -128,14 +152,21 @@ pub fn start(policy: PolicySender) {
                 let _ = stream.set_nodelay(true);
                 let mut reader = BufReader::new(stream);
                 let mut got_snapshot = false;
-                read_snapshots(&mut reader, |snap| {
+                read_snapshots(&mut reader, |event| {
                     if !got_snapshot {
                         got_snapshot = true;
                         logged_wait = false;
                         eprintln!("[settings-client] connected to {addr}");
                     }
-                    wifi_ie::set_wifi_internet_setting(snap.wifi_internet);
-                    policy.set_policy(snap.policy_flags());
+                    match event {
+                        SettingsEvent::Snapshot(snap) => {
+                            wifi_ie::set_wifi_internet_setting(snap.wifi_internet);
+                            policy.set_policy(snap.policy_flags());
+                        }
+                        SettingsEvent::ForgetPeer(key) => {
+                            policy.forget_peer(key);
+                        }
+                    }
                 });
                 if got_snapshot {
                     eprintln!("[settings-client] disconnected from {addr}; reconnecting");
@@ -185,9 +216,14 @@ mod tests {
         let client = TcpStream::connect(addr).unwrap();
         let mut reader = BufReader::new(client);
         let mut seen = Vec::new();
-        read_snapshots(&mut reader, |snap| seen.push(snap));
+        let mut forgotten = Vec::new();
+        read_snapshots(&mut reader, |event| match event {
+            SettingsEvent::Snapshot(snap) => seen.push(snap),
+            SettingsEvent::ForgetPeer(key) => forgotten.push(key),
+        });
         server.join().unwrap();
         assert_eq!(seen.len(), 2);
+        assert!(forgotten.is_empty());
         assert_eq!(
             seen[0].policy_flags(),
             SI_POL_WIRELESS | SI_POL_USB | SI_POL_AUTO
@@ -198,5 +234,29 @@ mod tests {
             SI_POL_USB | SI_POL_AUTO | SI_POL_HFP_ACTIVE
         );
         assert!(seen[1].wifi_internet);
+    }
+
+    #[test]
+    fn forget_peer_event_does_not_emit_default_settings_snapshot() {
+        let payload = b"wireless_carplay=1\nwifi_internet=1\n---\n\
+                        forget_peer=bt:aa:bb:cc:dd:ee:01\n---\n\
+                        forget_peer=bt:aa:bb:cc:dd:ee:02\nwireless_carplay=0\n---\n";
+        let mut reader = BufReader::new(&payload[..]);
+        let mut seen = Vec::new();
+        let mut forgotten = Vec::new();
+        read_snapshots(&mut reader, |event| match event {
+            SettingsEvent::Snapshot(snap) => seen.push(snap),
+            SettingsEvent::ForgetPeer(key) => forgotten.push(key),
+        });
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].wifi_internet);
+        assert!(!seen[1].wireless_carplay);
+        assert_eq!(
+            forgotten,
+            vec![
+                "bt:aa:bb:cc:dd:ee:01".to_string(),
+                "bt:aa:bb:cc:dd:ee:02".to_string()
+            ]
+        );
     }
 }

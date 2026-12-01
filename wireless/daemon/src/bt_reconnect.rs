@@ -286,6 +286,77 @@ impl BtReconnect {
         self.phase = Phase::Idle;
     }
 
+    /// Purge a forgotten peer from active/queued BT reconnect probes and
+    /// return a cancel frame if btstack is currently probing or reconnecting that peer.
+    pub fn forget_peer(&mut self, key: &str, now: u64) -> Option<BridgeFrame> {
+        let addr = sdk_address(key)?;
+        match self.phase {
+            Phase::QueuedProbe {
+                address,
+                deferred_known,
+                ..
+            } if address == addr => {
+                self.phase = match deferred_known {
+                    Some(def) => Phase::QueuedKnown {
+                        due: now,
+                        attempt: 0,
+                        preferred: def.preferred.filter(|&p| p != addr),
+                    },
+                    None => Phase::Idle,
+                };
+                None
+            }
+            Phase::ActiveProbe {
+                address,
+                deferred_known,
+                ..
+            } if address == addr => {
+                self.phase = match deferred_known {
+                    Some(def) => Phase::QueuedKnown {
+                        due: now,
+                        attempt: 0,
+                        preferred: def.preferred.filter(|&p| p != addr),
+                    },
+                    None => Phase::Idle,
+                };
+                Some(cancel_frame())
+            }
+            Phase::QueuedProbe {
+                ref mut deferred_known,
+                ..
+            }
+            | Phase::ActiveProbe {
+                ref mut deferred_known,
+                ..
+            } => {
+                if let Some(def) = deferred_known.as_mut() {
+                    if def.preferred == Some(addr) {
+                        def.preferred = None;
+                    }
+                }
+                None
+            }
+            Phase::QueuedKnown {
+                ref mut preferred,
+                ..
+            } => {
+                if *preferred == Some(addr) {
+                    *preferred = None;
+                }
+                None
+            }
+            Phase::ActiveKnown { peer, .. } if peer == addr => {
+                self.phase = Phase::QueuedKnown {
+                    due: now,
+                    attempt: 0,
+                    preferred: None,
+                };
+                Some(cancel_frame())
+            }
+            Phase::Idle | Phase::ActiveKnown { .. } => None,
+        }
+    }
+
     fn dispatch_known(
         &mut self,
         now: u64,

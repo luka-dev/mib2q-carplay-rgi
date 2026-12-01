@@ -188,6 +188,23 @@ void si_policy_clear_refusal(struct si_policy *p, const char *key) {
     if (was_denied) (void)si_policy_save(p);
 }
 
+void si_policy_forget_peer(struct si_policy *p, const char *key) {
+    if (!p || !valid_key_str(key)) return;
+    int changed = 0;
+    if (strcmp(p->last_used_key, key) == 0) {
+        p->last_used_key[0] = '\0';
+        changed = 1;
+    }
+    struct si_policy_phone *ph = find_or_alloc_phone(p, key, 1);
+    if (ph) {
+        if (ph->known || ph->denied) changed = 1;
+        ph->known = 0;
+        ph->denied = 0;
+        ph->trip_suppressed = 1;
+    }
+    if (changed) (void)si_policy_save(p);
+}
+
 int si_policy_is_refused(const struct si_policy *p, const char *key) {
     if (!valid_key_str(key)) return 0;
     for (unsigned i = 0; i < SI_POLICY_MAX_PHONES; ++i) {
