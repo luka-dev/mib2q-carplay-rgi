@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import sqlite3
 import stat
 import subprocess
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "wireless/integration/wireless_autoconf.c"
 PARTITION = 0x01B800E1
+CONMAN_PARTITION = 0x3F57B91D
 
 
 def pack_type2(text: str) -> bytes:
@@ -29,17 +32,29 @@ def pack_type5(strings: list[str]) -> bytes:
     return bytes(out)
 
 
-def make_db(path: Path, password: str, ip: str, bt_mac: str) -> None:
+def make_db(
+    path: Path,
+    password: str | None,
+    ip: str | None,
+    bt_mac: str,
+    conman_json: dict | None = None,
+) -> None:
     if path.exists():
         path.unlink()
     with sqlite3.connect(path) as db:
         db.execute('CREATE TABLE "persistence-partitions" (id INTEGER PRIMARY KEY, name INTEGER)')
         db.execute('CREATE TABLE "persistence-data" (partition INTEGER, key INTEGER, type INTEGER, value BLOB)')
         db.execute('INSERT INTO "persistence-partitions" VALUES (44, ?)', (PARTITION,))
-        db.execute('INSERT INTO "persistence-data" VALUES (44, 39, 2, ?)', (pack_type2(password),))
-        db.execute('INSERT INTO "persistence-data" VALUES (44, 62, 2, ?)', (pack_type2(ip),))
+        if password is not None:
+            db.execute('INSERT INTO "persistence-data" VALUES (44, 39, 2, ?)', (pack_type2(password),))
+        if ip is not None:
+            db.execute('INSERT INTO "persistence-data" VALUES (44, 62, 2, ?)', (pack_type2(ip),))
         db.execute('INSERT INTO "persistence-data" VALUES (44, 60, 5, ?)',
                    (pack_type5(["Audi MMI 9137", bt_mac]),))
+        if conman_json is not None:
+            db.execute('INSERT INTO "persistence-partitions" VALUES (59, ?)', (CONMAN_PARTITION,))
+            text = json.dumps(conman_json, indent=2)
+            db.execute('INSERT INTO "persistence-data" VALUES (59, 2, 2, ?)', (pack_type2(text),))
 
 
 def make_uaputl_cfg(path: Path, ssid: str, password: str, channel: int, bad_psk: bool = False) -> None:
@@ -217,6 +232,155 @@ def main() -> None:
             env=env, capture_output=True, text=True, check=True,
         )
         assert "ManualOnly" in out_env.read_text()
+
+        # 7. Stale 0x01B800E1 key=39 vs authoritative 0x3F57B91D key=2 JSON (with JSON escapes + newlines)
+        out_env.unlink()
+        conman_secret = 'RealConMan"Pass\\1'
+        make_db(
+            db,
+            "OldStaleKey39Pass",
+            "10.173.189.1",
+            "2c:dc:ad:56:64:3e",
+            conman_json={
+                "Role": 1,
+                "WLANAP": {
+                    "Active": True,
+                    "Channel": 11,
+                    "CryptoModel": 7,
+                    "Identifier": 1,
+                    "Key0": conman_secret,
+                    "KeyNumber": 0,
+                    "SSID": "Audi_MMI_Q7",
+                },
+                "WLANActive": True,
+                "WLANClient": [],
+            },
+        )
+        make_uaputl_cfg(cfg, "Audi_MMI_Q7", conman_secret, 11)
+        res7 = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+        assert conman_secret not in res7.stdout and conman_secret not in res7.stderr
+        assert read_sh_vars(out_env, ["CP_PASSPHRASE", "CP_SSID"]) == {
+            "CP_PASSPHRASE": conman_secret,
+            "CP_SSID": "Audi_MMI_Q7",
+        }
+
+        # 8. Missing 0x01B800E1 key=39 completely; 0x3F57B91D key=2 alone succeeds
+        out_env.unlink()
+        make_db(
+            db,
+            None,
+            "10.173.189.1",
+            "2c:dc:ad:56:64:3e",
+            conman_json={
+                "Role": 1,
+                "WLANActive": True,
+                "WLANAP": {"Active": True, "Key0": conman_secret},
+            },
+        )
+        subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+        assert read_sh_vars(out_env, ["CP_PASSPHRASE"])["CP_PASSPHRASE"] == conman_secret
+
+        # 9. Wi-Fi / AP disabled in ConMan JSON returns 76 (with or without uaputl.cfg)
+        for wlan_active, ap_active in ((False, True), (True, False)):
+            make_db(
+                db,
+                "OldStaleKey39Pass",
+                "10.173.189.1",
+                "2c:dc:ad:56:64:3e",
+                conman_json={
+                    "Role": 1,
+                    "WLANActive": wlan_active,
+                    "WLANAP": {"Active": ap_active, "Key0": conman_secret},
+                },
+            )
+            assert subprocess.run(cmd, env=env, capture_output=True).returncode == 76
+            cfg.unlink(missing_ok=True)
+            assert subprocess.run(cmd, env=env, capture_output=True).returncode == 76
+            make_uaputl_cfg(cfg, "Audi_MMI_Q7", conman_secret, 11)
+
+        # 10. Missing uaputl.cfg while Wi-Fi is ON returns 75
+        make_db(
+            db,
+            None,
+            "10.173.189.1",
+            "2c:dc:ad:56:64:3e",
+            conman_json={
+                "Role": 1,
+                "WLANActive": True,
+                "WLANAP": {"Active": True, "Key0": conman_secret},
+            },
+        )
+        cfg.unlink()
+        assert subprocess.run(cmd, env=env, capture_output=True).returncode == 75
+
+        # 11. wireless_si_runtime.sh respects Wi-Fi OFF (76) even with cached .env,
+        # and retries background autoconf until uaputl.cfg appears when rc == 75.
+        rt_dir = tmp / "rt"
+        hooks = rt_dir / "hooks"
+        cfg_dir = rt_dir / "etc"
+        hooks.mkdir(parents=True)
+        cfg_dir.mkdir(parents=True)
+        (cfg_dir / "framework.json").write_text("{}\n")
+        (cfg_dir / "dio_manager.json").write_text("{}\n")
+        (hooks / "wireless-daemon").write_text("#!/bin/sh\nexit 0\n")
+        (hooks / "wireless-daemon").chmod(0o755)
+        rt_flag = rt_dir / "runtime_ran"
+        (hooks / "wireless_runtime").write_text(f"#!/bin/sh\n: > \"{rt_flag}\"\nexit 0\n")
+        (hooks / "wireless_runtime").chmod(0o755)
+        wrapper = hooks / "wireless_autoconf"
+        wrapper.write_text(
+            f"#!/bin/sh\nexec \"{binary}\" --db \"{db}\" --uaputl-cfg \"{cfg}\" "
+            f"--uaputl \"{uaputl}\" --pending \"{pending}\" --bt-address \"{bt_path}\" \"$@\"\n"
+        )
+        wrapper.chmod(0o755)
+        si_rt = hooks / "wireless_si_runtime.sh"
+        si_rt.write_text((ROOT / "wireless/integration/wireless_si_runtime.sh").read_text())
+        si_rt.chmod(0o755)
+
+        cached_env = rt_dir / "wireless_carplay.env"
+        cached_env.write_text("export CP_PASSPHRASE='CachedOldPassword'\n")
+        cached_env.chmod(0o600)
+        make_db(
+            db,
+            None,
+            "10.173.189.1",
+            "2c:dc:ad:56:64:3e",
+            conman_json={"Role": 1, "WLANActive": False, "WLANAP": {"Active": False, "Key0": conman_secret}},
+        )
+        rt_env = dict(
+            env,
+            H=str(hooks),
+            TMPDIR=str(rt_dir),
+            CP_ENV_FILE=str(cached_env),
+            CP_WIRELESS_LOG="-",
+            IPL_CONFIG_DIR=str(cfg_dir),
+            CP_WIFI_IDLE_SECONDS="0",
+            CP_WIFI_WAIT_SECONDS="0",
+            CP_AUTOCONF_RETRY_SECONDS="1",
+        )
+        r_off = subprocess.run(["/bin/sh", str(si_rt)], env=rt_env, capture_output=True, text=True)
+        assert r_off.returncode == 76, r_off
+        assert not rt_flag.exists(), "wireless_runtime must not start when Wi-Fi is disabled"
+
+        # Now Wi-Fi is ON, uaputl.cfg not created yet, cached env exists -> runtime starts and
+        # background autoconf refreshes cached_env once uaputl.cfg appears.
+        make_db(
+            db,
+            None,
+            "10.173.189.1",
+            "2c:dc:ad:56:64:3e",
+            conman_json={"Role": 1, "WLANActive": True, "WLANAP": {"Active": True, "Key0": conman_secret}},
+        )
+        cfg.unlink(missing_ok=True)
+        r_wait = subprocess.run(["/bin/sh", str(si_rt)], env=rt_env, capture_output=True, text=True)
+        assert r_wait.returncode == 0, r_wait
+        assert rt_flag.exists(), "wireless_runtime should start from cached env while uaputl.cfg is pending"
+        make_uaputl_cfg(cfg, "Audi_MMI_Q7", conman_secret, 11)
+        for _ in range(30):
+            if conman_secret in cached_env.read_text():
+                break
+            time.sleep(0.2)
+        assert read_sh_vars(cached_env, ["CP_PASSPHRASE"])["CP_PASSPHRASE"] == conman_secret
 
     print("wireless_autoconf host tests: PASS")
 

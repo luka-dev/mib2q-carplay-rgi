@@ -43,6 +43,8 @@
 #define AP_PARTITION 0x01B800E1LL
 #define KEY_PASSPHRASE 39
 #define KEY_IP_ADDRESS 62
+#define CONMAN_PARTITION 0x3F57B91DLL
+#define CONMAN_KEY_WLAN 2
 
 /* ---- Minimal self-contained SHA-1 + HMAC-SHA1 + PBKDF2-HMAC-SHA1 ---------- */
 
@@ -192,13 +194,19 @@ static int valid_ipv4(const char *s)
     return 1;
 }
 
-static int has_control_chars(const char *s, size_t n)
+static int has_disallowed_ctl(const char *s, size_t n, int allow_ws)
 {
     for (size_t i = 0; i < n; ++i) {
         unsigned char c = (unsigned char)s[i];
+        if (allow_ws && (c == '\t' || c == '\n' || c == '\r')) continue;
         if (c < 0x20 || c == 0x7f) return 1;
     }
     return 0;
+}
+
+static int has_control_chars(const char *s, size_t n)
+{
+    return has_disallowed_ctl(s, n, 0);
 }
 
 static int decode_hex_bytes(const char *hex, uint8_t *out, size_t nbytes)
@@ -326,7 +334,8 @@ static void read_existing_env(const char *path, existing_pins *pins)
 
 /* ---- SQLite persistence reader -------------------------------------------- */
 
-static int read_type2_string(sqlite3 *db, int key, char *out, size_t cap)
+static int read_type2_blob(sqlite3 *db, int64_t partition, int key,
+                           char *out, size_t cap, int allow_ws_ctl)
 {
     static const char *sql =
         "SELECT d.type, d.value FROM \"persistence-data\" d "
@@ -335,7 +344,7 @@ static int read_type2_string(sqlite3 *db, int key, char *out, size_t cap)
     sqlite3_stmt *st = NULL;
     int rc = sqlite3_prepare_v2(db, sql, -1, &st, NULL);
     if (rc != SQLITE_OK) return -1;
-    sqlite3_bind_int64(st, 1, AP_PARTITION);
+    sqlite3_bind_int64(st, 1, partition);
     sqlite3_bind_int(st, 2, key);
     int ok = -1;
     if (sqlite3_step(st) == SQLITE_ROW) {
@@ -346,7 +355,7 @@ static int read_type2_string(sqlite3 *db, int key, char *out, size_t cap)
             size_t slen = ((size_t)blob[1] << 8) | (size_t)blob[2];
             if (slen == (size_t)blen - 3 && slen < cap &&
                 !memchr(blob + 3, '\0', slen) &&
-                !has_control_chars((const char *)(blob + 3), slen)) {
+                !has_disallowed_ctl((const char *)(blob + 3), slen, allow_ws_ctl)) {
                 memcpy(out, blob + 3, slen);
                 out[slen] = '\0';
                 ok = 0;
@@ -355,6 +364,236 @@ static int read_type2_string(sqlite3 *db, int key, char *out, size_t cap)
     }
     sqlite3_finalize(st);
     return ok;
+}
+
+static int read_type2_string(sqlite3 *db, int64_t partition, int key, char *out, size_t cap)
+{
+    return read_type2_blob(db, partition, key, out, cap, 0);
+}
+
+/* ---- Minimal ConMan JSON parser (0x3F57B91D key=2) ------------------------ */
+
+typedef struct {
+    int has_record;
+    int has_wlan_active;
+    int wlan_active;
+    int has_ap_active;
+    int ap_active;
+    int has_key0;
+    char key0[128];
+} conman_wlan_state;
+
+static void skip_json_ws(const char **p)
+{
+    while (**p == ' ' || **p == '\t' || **p == '\n' || **p == '\r') ++(*p);
+}
+
+static int parse_hex4(const char *p, unsigned *out)
+{
+    unsigned v = 0;
+    for (int i = 0; i < 4; ++i) {
+        int d = hex_val(p[i]);
+        if (d < 0) return -1;
+        v = (v << 4) | (unsigned)d;
+    }
+    *out = v;
+    return 0;
+}
+
+/* Parse a JSON string starting at *p ('"'). If out is NULL, validates and skips. */
+static int parse_json_string(const char **p, char *out, size_t cap)
+{
+    const char *s = *p;
+    if (*s != '"') return -1;
+    ++s;
+    size_t o = 0;
+    while (*s && *s != '"') {
+        unsigned char c = (unsigned char)*s++;
+        if (c < 0x20) return -1;
+        if (c == '\\') {
+            char esc = *s++;
+            if (!esc) return -1;
+            if (esc == 'u') {
+                unsigned cp = 0;
+                if (parse_hex4(s, &cp) != 0 || cp == 0) return -1;
+                s += 4;
+                if (cp < 0x80) {
+                    if (out) { if (o + 1 >= cap) return -1; out[o++] = (char)cp; }
+                } else if (cp < 0x800) {
+                    if (out) {
+                        if (o + 2 >= cap) return -1;
+                        out[o++] = (char)(0xC0 | (cp >> 6));
+                        out[o++] = (char)(0x80 | (cp & 0x3F));
+                    }
+                } else {
+                    if (out) {
+                        if (o + 3 >= cap) return -1;
+                        out[o++] = (char)(0xE0 | (cp >> 12));
+                        out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                        out[o++] = (char)(0x80 | (cp & 0x3F));
+                    }
+                }
+                continue;
+            }
+            char mapped;
+            switch (esc) {
+            case '"':  mapped = '"'; break;
+            case '\\': mapped = '\\'; break;
+            case '/':  mapped = '/'; break;
+            case 'b':  mapped = '\b'; break;
+            case 'f':  mapped = '\f'; break;
+            case 'n':  mapped = '\n'; break;
+            case 'r':  mapped = '\r'; break;
+            case 't':  mapped = '\t'; break;
+            default:   return -1;
+            }
+            if (out) { if (o + 1 >= cap) return -1; out[o++] = mapped; }
+        } else if (out) {
+            if (o + 1 >= cap) return -1;
+            out[o++] = (char)c;
+        }
+    }
+    if (*s != '"') return -1;
+    if (out) out[o] = '\0';
+    *p = s + 1;
+    return 0;
+}
+
+static int parse_json_bool(const char **p, int *val)
+{
+    if (strncmp(*p, "true", 4) == 0 && !isalnum((unsigned char)(*p)[4]) && (*p)[4] != '_') {
+        *val = 1; *p += 4; return 0;
+    }
+    if (strncmp(*p, "false", 5) == 0 && !isalnum((unsigned char)(*p)[5]) && (*p)[5] != '_') {
+        *val = 0; *p += 5; return 0;
+    }
+    return -1;
+}
+
+static int skip_json_value(const char **p)
+{
+    skip_json_ws(p);
+    char c = **p;
+    if (c == '"') return parse_json_string(p, NULL, 0);
+    if (c == '{' || c == '[') {
+        char close_ch = (c == '{') ? '}' : ']';
+        ++(*p);
+        skip_json_ws(p);
+        if (**p == close_ch) { ++(*p); return 0; }
+        while (**p) {
+            if (c == '{') {
+                skip_json_ws(p);
+                if (parse_json_string(p, NULL, 0) != 0) return -1;
+                skip_json_ws(p);
+                if (**p != ':') return -1;
+                ++(*p);
+            }
+            if (skip_json_value(p) != 0) return -1;
+            skip_json_ws(p);
+            if (**p == ',') { ++(*p); continue; }
+            if (**p == close_ch) { ++(*p); return 0; }
+            return -1;
+        }
+        return -1;
+    }
+    if (strncmp(*p, "true", 4) == 0)  { *p += 4; return 0; }
+    if (strncmp(*p, "false", 5) == 0) { *p += 5; return 0; }
+    if (strncmp(*p, "null", 4) == 0)  { *p += 4; return 0; }
+    if (c == '-' || (c >= '0' && c <= '9')) {
+        if (**p == '-') ++(*p);
+        if (!isdigit((unsigned char)**p)) return -1;
+        while (isdigit((unsigned char)**p)) ++(*p);
+        if (**p == '.') {
+            ++(*p);
+            if (!isdigit((unsigned char)**p)) return -1;
+            while (isdigit((unsigned char)**p)) ++(*p);
+        }
+        if (**p == 'e' || **p == 'E') {
+            ++(*p);
+            if (**p == '+' || **p == '-') ++(*p);
+            if (!isdigit((unsigned char)**p)) return -1;
+            while (isdigit((unsigned char)**p)) ++(*p);
+        }
+        return 0;
+    }
+    return -1;
+}
+
+static int parse_wlanap_object(const char **p, conman_wlan_state *st)
+{
+    skip_json_ws(p);
+    if (**p != '{') return -1;
+    ++(*p);
+    skip_json_ws(p);
+    if (**p == '}') { ++(*p); return 0; }
+    while (**p) {
+        char k[64];
+        skip_json_ws(p);
+        if (parse_json_string(p, k, sizeof(k)) != 0) return -1;
+        skip_json_ws(p);
+        if (**p != ':') return -1;
+        ++(*p);
+        skip_json_ws(p);
+        if (strcmp(k, "Active") == 0) {
+            int b = 0;
+            if (parse_json_bool(p, &b) != 0) return -1;
+            st->has_ap_active = 1;
+            st->ap_active = b;
+        } else if (strcmp(k, "Key0") == 0) {
+            if (parse_json_string(p, st->key0, sizeof(st->key0)) == 0)
+                st->has_key0 = 1;
+            else if (skip_json_value(p) != 0)
+                return -1;
+        } else if (skip_json_value(p) != 0) {
+            return -1;
+        }
+        skip_json_ws(p);
+        if (**p == ',') { ++(*p); continue; }
+        if (**p == '}') { ++(*p); return 0; }
+        return -1;
+    }
+    return -1;
+}
+
+static void parse_conman_wlan_json(sqlite3 *db, conman_wlan_state *st)
+{
+    memset(st, 0, sizeof(*st));
+    char json[4096];
+    if (read_type2_blob(db, CONMAN_PARTITION, CONMAN_KEY_WLAN,
+                        json, sizeof(json), 1) != 0) {
+        return;
+    }
+    const char *p = json;
+    skip_json_ws(&p);
+    if (*p != '{') { memset(json, 0, sizeof(json)); return; }
+    ++p;
+    skip_json_ws(&p);
+    if (*p == '}') { st->has_record = 1; memset(json, 0, sizeof(json)); return; }
+    while (*p) {
+        char k[64];
+        skip_json_ws(&p);
+        if (parse_json_string(&p, k, sizeof(k)) != 0) break;
+        skip_json_ws(&p);
+        if (*p != ':') break;
+        ++p;
+        skip_json_ws(&p);
+        if (strcmp(k, "WLANActive") == 0) {
+            int b = 0;
+            if (parse_json_bool(&p, &b) != 0) break;
+            st->has_wlan_active = 1;
+            st->wlan_active = b;
+        } else if (strcmp(k, "WLANAP") == 0) {
+            if (parse_wlanap_object(&p, st) != 0) break;
+        } else if (skip_json_value(&p) != 0) {
+            break;
+        }
+        skip_json_ws(&p);
+        if (*p == ',') { ++p; continue; }
+        if (*p == '}') { st->has_record = 1; break; }
+        break;
+    }
+    memset(json, 0, sizeof(json));
+    if (!st->has_record) memset(st, 0, sizeof(*st));
 }
 
 /* ---- /tmp/uaputl.cfg parser ----------------------------------------------- */
@@ -448,6 +687,28 @@ static int discover_ap_mac(char out[18])
                  m[0], m[1], m[2], m[3], m[4], m[5]);
         found = 0;
         break;
+    }
+    freeifaddrs(list);
+    return found;
+}
+
+static int discover_ap_ipv4(char *out, size_t cap)
+{
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0 || !list) return -1;
+    int found = -1;
+    for (struct ifaddrs *ia = list; ia; ia = ia->ifa_next) {
+        if (strcmp(ia->ifa_name, "uap0") != 0 ||
+            !(ia->ifa_flags & IFF_UP) || !ia->ifa_addr ||
+            ia->ifa_addr->sa_family != AF_INET) continue;
+        const struct sockaddr_in *sin = (const struct sockaddr_in *)ia->ifa_addr;
+        char buf[INET_ADDRSTRLEN];
+        if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) &&
+            valid_ipv4(buf) && strlen(buf) < cap) {
+            copy_bounded(out, cap, buf);
+            found = 0;
+            break;
+        }
     }
     freeifaddrs(list);
     return found;
@@ -769,13 +1030,6 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    char ssid[33] = {0}, psk_hex[65] = {0};
-    int channel = 0;
-    if (parse_uaputl_cfg(cfg_path, ssid, psk_hex, &channel) != 0) {
-        fprintf(stderr, "wireless_autoconf: waiting for valid %s\n", cfg_path);
-        return 75;
-    }
-
     sqlite3 *db = NULL;
     if (sqlite3_open_v2(db_path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
         if (db) sqlite3_close(db);
@@ -783,26 +1037,82 @@ int main(int argc, char **argv)
         return 75;
     }
 
-    char passphrase[64] = {0}, ip_addr[32] = {0};
-    int have_pass = (read_type2_string(db, KEY_PASSPHRASE, passphrase, sizeof(passphrase)) == 0);
-    int have_ip   = (read_type2_string(db, KEY_IP_ADDRESS, ip_addr, sizeof(ip_addr)) == 0);
-    sqlite3_close(db);
+    conman_wlan_state cm;
+    parse_conman_wlan_json(db, &cm);
+    if (cm.has_record &&
+        ((cm.has_wlan_active && !cm.wlan_active) ||
+         (cm.has_ap_active && !cm.ap_active))) {
+        sqlite3_close(db);
+        memset(&cm, 0, sizeof(cm));
+        fprintf(stderr, "wireless_autoconf: Wi-Fi AP disabled in persistence\n");
+        return 76;
+    }
 
-    size_t plen = strlen(passphrase);
-    if (!have_pass || plen < 8 || plen > 63 || !have_ip || !valid_ipv4(ip_addr)) {
-        memset(passphrase, 0, sizeof(passphrase));
-        fprintf(stderr, "wireless_autoconf: incomplete or invalid AP persistence records\n");
-        return 78;
+    char ssid[33] = {0}, psk_hex[65] = {0};
+    int channel = 0;
+    if (parse_uaputl_cfg(cfg_path, ssid, psk_hex, &channel) != 0) {
+        sqlite3_close(db);
+        memset(&cm, 0, sizeof(cm));
+        fprintf(stderr, "wireless_autoconf: waiting for valid %s\n", cfg_path);
+        return 75;
     }
 
     uint8_t expected_psk[32], derived_psk[32];
     if (decode_hex_bytes(psk_hex, expected_psk, 32) != 0) {
-        memset(passphrase, 0, sizeof(passphrase));
+        sqlite3_close(db);
+        memset(&cm, 0, sizeof(cm));
         fprintf(stderr, "wireless_autoconf: malformed PSK in %s\n", cfg_path);
         return 78;
     }
-    pbkdf2_hmac_sha1_32(passphrase, ssid, derived_psk);
-    if (!consttime_eq(derived_psk, expected_psk, 32)) {
+
+    char passphrase[64] = {0}, ip_addr[32] = {0};
+    int have_pass = 0, psk_matched = 0;
+
+    /* ConMan's primary AP passphrase lives in flushed 0x3F57B91D key=2 JSON ("WLANAP"."Key0");
+     * 0x01B800E1 key=39 is write-only with flush=0 and can be stale or missing on disk. */
+    if (cm.has_key0) {
+        size_t clen = strlen(cm.key0);
+        if (clen >= 8 && clen <= 63 && !has_control_chars(cm.key0, clen)) {
+            have_pass = 1;
+            pbkdf2_hmac_sha1_32(cm.key0, ssid, derived_psk);
+            if (consttime_eq(derived_psk, expected_psk, 32)) {
+                memcpy(passphrase, cm.key0, clen + 1);
+                psk_matched = 1;
+            }
+        }
+    }
+    memset(&cm, 0, sizeof(cm));
+
+    if (!psk_matched) {
+        char legacy_pass[64] = {0};
+        if (read_type2_string(db, AP_PARTITION, KEY_PASSPHRASE,
+                              legacy_pass, sizeof(legacy_pass)) == 0) {
+            size_t llen = strlen(legacy_pass);
+            if (llen >= 8 && llen <= 63) {
+                have_pass = 1;
+                pbkdf2_hmac_sha1_32(legacy_pass, ssid, derived_psk);
+                if (consttime_eq(derived_psk, expected_psk, 32)) {
+                    memcpy(passphrase, legacy_pass, llen + 1);
+                    psk_matched = 1;
+                }
+            }
+        }
+        memset(legacy_pass, 0, sizeof(legacy_pass));
+    }
+
+    int have_ip = (read_type2_string(db, AP_PARTITION, KEY_IP_ADDRESS,
+                                     ip_addr, sizeof(ip_addr)) == 0 && valid_ipv4(ip_addr));
+    sqlite3_close(db);
+    if (!have_ip) {
+        have_ip = (discover_ap_ipv4(ip_addr, sizeof(ip_addr)) == 0);
+    }
+
+    if (!have_pass || !have_ip) {
+        memset(passphrase, 0, sizeof(passphrase));
+        fprintf(stderr, "wireless_autoconf: incomplete or invalid AP persistence records\n");
+        return 78;
+    }
+    if (!psk_matched) {
         memset(passphrase, 0, sizeof(passphrase));
         fprintf(stderr, "wireless_autoconf: persistence passphrase does not match uaputl PSK\n");
         return 78;

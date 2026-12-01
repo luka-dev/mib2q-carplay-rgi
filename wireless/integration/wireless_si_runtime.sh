@@ -24,13 +24,43 @@ CP_ENV=${CP_ENV_FILE:-${CP_CONFIG:-/mnt/persist/carplay/wireless_carplay.env}}
 if [ -x "$H/wireless_autoconf" ]; then
     mkdir -p /mnt/persist/carplay 2>/dev/null || true
     chmod 700 /mnt/persist/carplay 2>/dev/null || true
-    if [ -r "$CP_ENV" ] && ! grep -q 'MHI2Q_CP_' "$CP_ENV" 2>/dev/null; then
-        # Start daemon immediately at cold boot from cached wireless_carplay.env
-        # so btstack graft accepts early RFCOMM instead of stalling 12+ s for /tmp/uaputl.cfg;
-        # refresh the persisted env asynchronously once the AP finishes starting.
-        ( "$H/wireless_autoconf" --output "$CP_ENV" >/dev/null 2>&1 || true ) &
+    _WTMP=${TMPDIR:-/tmp}
+    _AC_RC=0
+    "$H/wireless_autoconf" --output "$CP_ENV" || _AC_RC=$?
+    if [ "$_AC_RC" -eq 0 ]; then
+        rm -f "$_WTMP/.carplay_wifi_disabled_logged" "$_WTMP/.carplay_wifi_wait_logged" 2>/dev/null || true
+    elif [ "$_AC_RC" -eq 76 ]; then
+        # Wi-Fi / Hotspot AP is disabled in persistence; stay idle without launching daemons
+        # (even if a cached wireless_carplay.env exists from an earlier boot) and avoid log spam.
+        if [ ! -f "$_WTMP/.carplay_wifi_disabled_logged" ]; then
+            echo "[wireless-si-runtime] Wi-Fi AP disabled; staying idle"
+            : > "$_WTMP/.carplay_wifi_disabled_logged" 2>/dev/null || true
+        fi
+        sleep "${CP_WIFI_IDLE_SECONDS:-15}"
+        exit 76
+    elif [ "$_AC_RC" -eq 75 ]; then
+        if [ -r "$CP_ENV" ] && ! grep -q 'MHI2Q_CP_' "$CP_ENV" 2>/dev/null; then
+            # Start daemon immediately at cold boot from cached wireless_carplay.env
+            # so btstack graft accepts early RFCOMM while /tmp/uaputl.cfg is still pending;
+            # keep retrying in background until AP finishes starting or reports disabled.
+            (
+                _i=0
+                while [ "$_i" -lt 30 ]; do
+                    sleep "${CP_AUTOCONF_RETRY_SECONDS:-3}"
+                    _bg_rc=0
+                    "$H/wireless_autoconf" --output "$CP_ENV" || _bg_rc=$?
+                    case "$_bg_rc" in
+                        0|76|78) break ;;
+                    esac
+                    _i=$((_i + 1))
+                done
+            ) >/dev/null 2>&1 &
+        else
+            sleep "${CP_WIFI_WAIT_SECONDS:-3}"
+            exit 75
+        fi
     else
-        "$H/wireless_autoconf" --output "$CP_ENV" || exit 75
+        exit "$_AC_RC"
     fi
 fi
 [ -r "$CP_ENV" ] || exit 78
