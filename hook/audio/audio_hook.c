@@ -1499,6 +1499,17 @@ static int64_t spa103_media_time_to_rtp(int64_t mediaValue, int64_t mediaScale);
 #define SPA_103_RING_HIGH_FRAMES  (spa103_ring_frames() / 2u)
 #define SPA_PCM_SINK_PERIOD_MS 16u
 #define SPA_PCM_SINK_PERIOD_FRAMES ((SPA_SR * SPA_PCM_SINK_PERIOD_MS) / 1000u)
+#define SPA_PCM_SINK_MIN_FRAGS 8
+#define SPA_103_QSA_HARDWARE_LATENCY_MS \
+    (((unsigned)SPA_PCM_SINK_MIN_FRAGS * SPA_PCM_SINK_PERIOD_FRAMES * 1000u) / SPA_SR)
+#define SPA_103_CSD_DSP_LATENCY_MS 52u
+#define SPA_103_OUTPUT_LATENCY_US \
+    ((int64_t)(SPA_103_QSA_HARDWARE_LATENCY_MS + SPA_103_CSD_DSP_LATENCY_MS) * 1000)
+#define SPA_STOCK_INPUT_LATENCY_US  INT64_C(95000)
+#define SPA_STOCK_OUTPUT_LATENCY_US INT64_C(80000)
+
+static uint64_t spa_monotonic_ns(void);
+static int spa103_report_real_latency_enabled(void);
 /* Serving the sink from an almost-empty ring is what the car heard.  The stock
  * type-100 write cadence, not the phone's buffered delivery, decides when a
  * fragment must be handed over; starting at fill=0 meant the first second of
@@ -1718,6 +1729,12 @@ typedef struct {
     uint32_t outputChannels;
     uint32_t channelLayoutTag;
     int packetFormatAPAP;          /* 1 = APAP, 0 = RTPBuffered 'bufa' */
+    uint32_t currentPacketRTP;     /* RTP timestamp of packet currently draining from head */
+    uint32_t inPacketOffset;       /* sample index committed within currentPacketRTP */
+    uint32_t lastCommittedRTP;     /* next unplayed RTP sample after last QSA commit */
+    int haveCommittedRTP;
+    uint64_t lastCommitNs;         /* monotonic timestamp of last QSA period commit */
+    int qsaDrained;                /* 1 right after QSA timeline/pause drain */
     int64_t formatIndex;           /* active TLV-2 / SETUP index, corrected by cookie/PCM geometry */
     enum spa_decoded_pcm_kind decodedPcmKind;
     int64_t ignoredFormatIndex;    /* last announcement we had no decoder for, to log it once */
@@ -2038,6 +2055,12 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     spa103_render.outputChannels = outputChannels;
     spa103_render.channelLayoutTag = 0;
     spa103_render.packetFormatAPAP = packetFormatAPAP ? 1 : 0;
+    spa103_render.currentPacketRTP = 0;
+    spa103_render.inPacketOffset = 0;
+    spa103_render.lastCommittedRTP = 0;
+    spa103_render.haveCommittedRTP = 0;
+    spa103_render.lastCommitNs = 0;
+    spa103_render.qsaDrained = 1;
     spa103_render.formatIndex = formatIndex;
     spa103_render.decodedPcmKind = SPA_DECODED_PCM_OTHER;
     spa103_render.ignoredFormatIndex = -1;
@@ -2617,9 +2640,13 @@ static int spa103_open_packet(const uint8_t *key, const uint8_t *packet, size_t 
     return 1;
 }
 
+static int spa_pcm_sink_drain_buffered_qsa(uint32_t generation, int skipIfNonMedia);
+static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation);
+static int spa_pcm_sink_pause_drain(uint32_t generation);
+
 static int spa103_render_set_rate(uint32_t generation, int64_t rate)
 {
-    int previous;
+    int previous, shouldPauseDrain;
     size_t packets, bytes;
 
     pthread_mutex_lock(&spa103_render.lock);
@@ -2628,6 +2655,7 @@ static int spa103_render_set_rate(uint32_t generation, int64_t rate)
         return 0;
     }
     previous = spa_apap_lifecycle_playing(&spa103_render.lifecycle);
+    shouldPauseDrain = previous && rate == 0;
     /* A pause is not a discontinuity in the decoded stream: the phone resumes
      * from the anchor it stopped at, so the renderer stays warm and the frames
      * it still holds (the SCENE FIFO's last 1024 = 21 ms before the pause
@@ -2637,11 +2665,28 @@ static int spa103_render_set_rate(uint32_t generation, int64_t rate)
      * resumed audio.  A real break (prefix FLUSH, cookie change, a sequence
      * gap = seek or loss) still resets: spa103_render_flush(),
      * spa103_render_decode_locked(), spa103_note_authenticated_sequence(). */
-    (void)previous;
     spa_apap_lifecycle_set_rate(&spa103_render.lifecycle, rate);
+    if (rate == 1) spa103_render.qsaDrained = 0;
     packets = spa103_render.lifecycle.queued_packets;
     bytes = spa103_render.lifecycle.queued_bytes;
     pthread_mutex_unlock(&spa103_render.lock);
+
+    /* Stop any queued DMA audio immediately when pausing instead of letting up to
+     * ~128 ms of pre-pause music play out to underrun, while keeping ring and
+     * SCENE FIFO continuity intact for resume. */
+    if (shouldPauseDrain && spa_pcm_sink_pause_drain(generation)) {
+        pthread_mutex_lock(&spa103_render.lock);
+        if (spa103_render.generation == generation &&
+            !spa_apap_lifecycle_playing(&spa103_render.lifecycle)) {
+            spa103_render.qsaDrained = 1;
+            if (spa103_render.fill < spa103_reprime_frames()) {
+                spa103_render.primed = 0;
+                spa103_render.primeTargetFrames = spa103_reprime_frames();
+            }
+        }
+        pthread_mutex_unlock(&spa103_render.lock);
+    }
+
     (void)packets;
     (void)bytes;
     STATE_TRACE("BUFFERED_RATE_GATE",
@@ -2728,6 +2773,12 @@ static int spa103_render_flush(uint32_t generation, const spa_apap_flush_range_t
         spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
         spa103_render.foldReduction = spa103_render.railReduction = 0.0f;
         spa103_render.haveLastSequence = 0;
+        spa103_render.currentPacketRTP = 0;
+        spa103_render.inPacketOffset = 0;
+        spa103_render.lastCommittedRTP = 0;
+        spa103_render.haveCommittedRTP = 0;
+        spa103_render.lastCommitNs = 0;
+        spa103_render.qsaDrained = 1;
     }
     spa103_render.primed = 0;
     spa103_render.primeTargetFrames = spa103_reprime_frames();
@@ -4096,10 +4147,30 @@ size_t spa_buffered_pcm_commit(size_t accepted_frames, unsigned channels)
     pthread_mutex_lock(&spa103_render.lock);
     if (spa103_render.reservedReadFrames) {
         if (spa103_render.ring && channels == spa103_render.outputChannels) {
+            size_t oldHead = spa103_render.head;
+            size_t cap = spa103_ring_frames();
             committed = spa_pcm_ring_commit(
-                spa103_ring_frames(), &spa103_render.head,
+                cap, &spa103_render.head,
                 &spa103_render.fill, &spa103_render.reservedReadFrames,
                 accepted_frames);
+            if (committed > 0 && spa103_render.ringRTP && cap > 0) {
+                size_t j;
+                for (j = 0; j < committed; j++) {
+                    uint32_t rtp = spa103_render.ringRTP[(oldHead + j) % cap];
+                    if (!spa103_render.haveCommittedRTP ||
+                        rtp != spa103_render.currentPacketRTP) {
+                        spa103_render.currentPacketRTP = rtp;
+                        spa103_render.inPacketOffset = 0;
+                        spa103_render.haveCommittedRTP = 1;
+                    } else {
+                        spa103_render.inPacketOffset++;
+                    }
+                }
+                spa103_render.lastCommittedRTP =
+                    spa103_render.currentPacketRTP + spa103_render.inPacketOffset + 1u;
+                spa103_render.lastCommitNs = spa_monotonic_ns();
+                spa103_render.qsaDrained = 0;
+            }
             spa103_render.framesOut += committed;
         } else {
             (void)spa_pcm_ring_commit(
@@ -4141,9 +4212,7 @@ size_t spa_buffered_pcm6_read(int32_t *out, size_t frames)
  */
 #define SPA_PCM_SINK_NAME "mpl5_dio_ent"
 #define SPA_PCM_SINK_MAX_WRITE (1024u * 1024u)
-/* Eight fragments is the floor the RetroArch QNX QSA driver established on this
- * head unit; below it the CSD session cycles instead of absorbing jitter. */
-#define SPA_PCM_SINK_MIN_FRAGS     8
+/* SPA_PCM_SINK_MIN_FRAGS is defined above alongside SPA_PCM_SINK_PERIOD_FRAMES. */
 
 /* The stock consumer cannot take a negative result.  CQNXSoundIF::write
  * (libairplay 210.81 0x471bc/0x484c8) returns our value unchanged and
@@ -4293,7 +4362,6 @@ static spa_pcm_sink_t spa_pcm_sink = {
 };
 
 static int spa_sink_device_supports_voices(snd_pcm_t *handle, unsigned voices);
-static uint64_t spa_monotonic_ns(void);
 
 /* ---- realtime (type-100) media upmix ----------------------------------------
  * Stock's own stereo PCM, expanded 2 -> 6 by this file, used to get zero rears
@@ -5179,7 +5247,7 @@ static void spa_pcm_sink_reset_detached_clock_locked(void)
  * A bounded from..until FLUSH deliberately does not use this operation: QSA
  * periods do not retain APAP sequence/RTP tags, so they cannot be pruned
  * selectively without also discarding valid samples outside the interval. */
-static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation)
+static int spa_pcm_sink_drain_buffered_qsa(uint32_t generation, int skipIfNonMedia)
 {
     static spa_snd_flush_t realFlush;
     static spa_snd_prepare_t realPrepare;
@@ -5203,7 +5271,8 @@ static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation)
     }
     pthread_mutex_unlock(&spa103_render.lock);
     pthread_mutex_lock(&spa_pcm_sink.lock);
-    if (spa_pcm_sink.handle && spa_pcm_sink.expandedParams &&
+    if ((!skipIfNonMedia || !spa_media_route_nonmedia(&spa_pcm_sink.route)) &&
+        spa_pcm_sink.handle && spa_pcm_sink.expandedParams &&
         spa_pcm_sink.paramsState == SPA_PCM_PARAMS_READY) {
         handle = spa_pcm_sink.handle;
         detached = spa_pcm_sink.detached;
@@ -5287,6 +5356,16 @@ static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation)
                     prepareResult, (unsigned long long)failures);
     }
     return 1;
+}
+
+static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation)
+{
+    return spa_pcm_sink_drain_buffered_qsa(generation, 0);
+}
+
+static int spa_pcm_sink_pause_drain(uint32_t generation)
+{
+    return spa_pcm_sink_drain_buffered_qsa(generation, 1);
 }
 
 /* During the first ~20 seconds the nominal 48-kHz contract is a much safer
@@ -7909,15 +7988,18 @@ static int spa103_set_network_time(void *dict, const char *prefix,
            spa103_response_set_i64(dict, flagsKey, value->flags) ? -1 : 0;
 }
 
-static void spa103_make_fallback_network_time(spa103_network_time_t *value)
+static void spa103_make_fallback_network_time_at(spa103_network_time_t *value,
+                                                 uint32_t leadMs)
 {
     struct timespec now;
-    uint64_t fraction;
+    uint64_t totalNs, fraction;
     uint32_t ntpSeconds;
 
     clock_gettime(CLOCK_REALTIME, &now);
-    ntpSeconds = (uint32_t)((uint64_t)now.tv_sec + UINT64_C(2208988800));
-    fraction = ((uint64_t)(uint32_t)now.tv_nsec << 32) / UINT64_C(1000000000);
+    totalNs = (uint64_t)now.tv_nsec + (uint64_t)leadMs * UINT64_C(1000000);
+    ntpSeconds = (uint32_t)((uint64_t)now.tv_sec + UINT64_C(2208988800) +
+                            totalNs / UINT64_C(1000000000));
+    fraction = ((totalNs % UINT64_C(1000000000)) << 32) / UINT64_C(1000000000);
     memset(value, 0, sizeof(*value));
     value->valid = 1;
     /* Apple's receiver transports the NTP seconds field as a signed 32-bit integer in the plist. */
@@ -7931,7 +8013,9 @@ static void spa103_make_fallback_network_time(spa103_network_time_t *value)
  * placeholder. AirTunesClock_Create receives session+0x13d0 as an output slot and stock callers
  * load the resulting clock pointer from that slot. The private session offset is protected by the
  * same exact-image fingerprint as the buffered HTTP dispatcher. */
-static int spa103_get_session_network_time(void *session, spa103_network_time_t *value)
+static int spa103_get_session_network_time_at(void *session,
+                                              spa103_network_time_t *value,
+                                              uint32_t leadMs)
 {
     const spa103_private_profile_t *profile = spa103_private_profile();
     spa103_air_tunes_time_t synchronized;
@@ -7946,7 +8030,7 @@ static int spa103_get_session_network_time(void *session, spa103_network_time_t 
 
     memset(&synchronized, 0, sizeof(synchronized));
     anchorTicks = spa103_up_ticks() +
-                  spa103_milliseconds_to_up_ticks((uint64_t)SPA_103_ANCHOR_LEAD_MS);
+                  (leadMs ? spa103_milliseconds_to_up_ticks((uint64_t)leadMs) : 0u);
     spa103_clock_get_near_ticks(clock, &synchronized, anchorTicks);
 
     memset(value, 0, sizeof(*value));
@@ -7955,6 +8039,111 @@ static int spa103_get_session_network_time(void *session, spa103_network_time_t 
     value->frac = (int64_t)synchronized.frac;
     value->timelineID = 0;
     value->flags = 0;
+    return 1;
+}
+
+static uint32_t spa103_set_rate_anchor_lead_ms(uint32_t generation)
+{
+    uint32_t hwMs = (uint32_t)(SPA_103_QSA_HARDWARE_LATENCY_MS + SPA_103_CSD_DSP_LATENCY_MS);
+    size_t fill = 0, target = 0, need = 0;
+    int primed = 0;
+
+    if (!spa103_report_real_latency_enabled()) return SPA_103_ANCHOR_LEAD_MS;
+    pthread_mutex_lock(&spa103_render.lock);
+    if (generation && spa103_render.generation == generation) {
+        primed = spa103_render.primed;
+        if (!primed) {
+            fill = spa103_render.fill;
+            target = spa103_render.primeTargetFrames ? spa103_render.primeTargetFrames
+                                                     : spa103_prime_frames();
+        }
+    }
+    pthread_mutex_unlock(&spa103_render.lock);
+    if (!primed && target > fill) need = target - fill;
+    return (uint32_t)(((uint64_t)need * UINT64_C(1000) + SPA_SR / 2u) / SPA_SR) + hwMs;
+}
+
+/* Compute either the currently sounding speaker timeline position (futureFirstAvailable == 0)
+ * or the next unplayed sample boundary for pause/resume (futureFirstAvailable != 0) from live
+ * QSA commits and hardware queue depth. Caller must NOT hold spa103_lock or spa103_render.lock. */
+static int spa103_live_anchor_snapshot(uint32_t generation,
+                                       const spa103_transport_time_t *baseAnchor,
+                                       int futureFirstAvailable,
+                                       spa103_transport_time_t *out,
+                                       int *isLiveOut)
+{
+    int haveCommitted = 0, qsaDrained = 1, playing = 0;
+    uint32_t lastCommitted = 0, ringHeadRTP = 0;
+    uint64_t lastCommitNs = 0, framesOut = 0;
+    size_t fill = 0;
+    int haveRingRTP = 0, haveLive = 0;
+    uint32_t liveRTP = 0;
+
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (isLiveOut) *isLiveOut = 0;
+
+    pthread_mutex_lock(&spa103_render.lock);
+    if (!generation || spa103_render.generation != generation) {
+        pthread_mutex_unlock(&spa103_render.lock);
+        return 0;
+    }
+    haveCommitted = spa103_render.haveCommittedRTP;
+    lastCommitted = spa103_render.lastCommittedRTP;
+    lastCommitNs = spa103_render.lastCommitNs;
+    qsaDrained = spa103_render.qsaDrained;
+    framesOut = spa103_render.framesOut;
+    fill = spa103_render.fill;
+    playing = spa_apap_lifecycle_playing(&spa103_render.lifecycle);
+    if (fill > 0 && spa103_render.ringRTP) {
+        ringHeadRTP = spa103_render.ringRTP[spa103_render.head];
+        haveRingRTP = 1;
+    }
+    pthread_mutex_unlock(&spa103_render.lock);
+
+    if (haveCommitted && framesOut > 0) {
+        if (futureFirstAvailable) {
+            liveRTP = lastCommitted;
+        } else {
+            uint64_t qsaMax = (uint64_t)SPA_PCM_SINK_MIN_FRAGS * SPA_PCM_SINK_PERIOD_FRAMES;
+            uint64_t qsaFrames = qsaDrained ? 0u : (framesOut < qsaMax ? framesOut : qsaMax);
+            if (playing && qsaFrames > 0 && lastCommitNs > 0) {
+                uint64_t nowNs = spa_monotonic_ns();
+                uint64_t dtNs = nowNs > lastCommitNs ? (nowNs - lastCommitNs) : 0u;
+                uint64_t elapsedFrames = (dtNs * SPA_SR) / UINT64_C(1000000000);
+                qsaFrames = qsaFrames > elapsedFrames ? (qsaFrames - elapsedFrames) : 0u;
+            }
+            liveRTP = lastCommitted - (uint32_t)qsaFrames;
+        }
+        haveLive = 1;
+    } else if (haveRingRTP) {
+        liveRTP = ringHeadRTP;
+        haveLive = 1;
+    }
+
+    if (!haveLive) {
+        if (baseAnchor && baseAnchor->valid) {
+            *out = *baseAnchor;
+            return 1;
+        }
+        return 0;
+    }
+
+    out->valid = 1;
+    out->rtpTime = (int64_t)(uint32_t)liveRTP;
+    if (baseAnchor && baseAnchor->valid && baseAnchor->mediaTimeScale > 0) {
+        int64_t delta = (int64_t)(int32_t)(liveRTP - (uint32_t)baseAnchor->rtpTime);
+        int64_t sec = delta / (int64_t)SPA_SR;
+        int64_t rem = delta % (int64_t)SPA_SR;
+        out->mediaTimeValue = baseAnchor->mediaTimeValue +
+                              sec * baseAnchor->mediaTimeScale +
+                              (rem * baseAnchor->mediaTimeScale) / (int64_t)SPA_SR;
+        out->mediaTimeScale = baseAnchor->mediaTimeScale;
+    } else {
+        out->mediaTimeValue = (int64_t)(uint32_t)liveRTP;
+        out->mediaTimeScale = SPA_SR;
+    }
+    if (isLiveOut) *isLiveOut = 1;
     return 1;
 }
 
@@ -8074,6 +8263,29 @@ static int spa103_process_buffered_control(void *connection, void *request,
                 stale = 1;
                 goto done;
             }
+            if (rate == 0) {
+                spa103_transport_time_t firstAvail;
+                spa103_transport_time_t baseCopy = { 0 };
+                int liveOk = 0;
+
+                pthread_mutex_lock(&spa103_lock);
+                baseCopy = spa103_receiver.anchor;
+                pthread_mutex_unlock(&spa103_lock);
+                if (spa103_live_anchor_snapshot(generation, &baseCopy, 1,
+                                                &firstAvail, &liveOk) &&
+                    firstAvail.valid) {
+                    response = cfa_dictm(0, 0, cfa_dk_cb, cfa_dv_cb);
+                    if (response &&
+                        spa103_set_transport_time(response, "rtpTime",
+                                                  "mediaTimeValue",
+                                                  "mediaTimeScale",
+                                                  &firstAvail) != 0) {
+                        cfa_rel(response);
+                        response = 0;
+                    }
+                    if (response) anchor = firstAvail;
+                }
+            }
             LOG_WARN(LOG_MODULE,
                      "buffer103: %s[%u] ACK rate=%lld rtp=%lld media=%lld/%lld "
                      "firstAudible=%lld timeline=%lld",
@@ -8081,106 +8293,149 @@ static int spa103_process_buffered_control(void *connection, void *request,
                      (long long)anchor.rtpTime, (long long)anchor.mediaTimeValue,
                      (long long)anchor.mediaTimeScale, (long long)firstAudible.rtpTime,
                      (long long)networkTime.timelineID);
-            /* Apple's own receiver sends an empty 200 response on the success path. */
+            /* Apple's receiver sends an empty 200 on rate=1 and firstAvailable on rate=0. */
             break;
 
         case SPA103_CONTROL_SET_RATE:
-            if (rate == 1) {
-                /* The live iOS 27 hose emitted only mediaTimeValue/mediaTimeScale here. Apple's
-                 * CFDictionaryGetAudioTransportTime accepts that valid media-time form with an
-                 * absent RTP component; its sender-side serializer omits invalid rtpTime.
-                 * As above: an unparseable anchor is not a reason to refuse to play. */
-                if (spa_cf_get_i64(params, "mediaTimeValue", &anchor.mediaTimeValue) &&
-                    spa_cf_get_i64(params, "mediaTimeScale", &anchor.mediaTimeScale) &&
-                    anchor.mediaTimeScale != 0) {
-                    if (!spa_cf_get_i64(params, "rtpTime", &anchor.rtpTime))
-                        anchor.rtpTime = spa103_media_time_to_rtp(anchor.mediaTimeValue,
-                                                                   anchor.mediaTimeScale);
-                    anchor.valid = 1;
-                } else {
-                    LOG_WARN(LOG_MODULE,
-                             "buffer103: %s[%u] rate=1 without a usable media time; "
-                             "resuming anyway", methodName, (unsigned)requestNumber);
+            {
+                int haveInputAnchor = 0, isLive = 0;
+                uint32_t leadMs = 0;
+                spa103_transport_time_t baseAnchor = { 0 };
+                void *sessionPtr = 0;
+
+                if (rate == 1) {
+                    /* The live iOS 27 hose emitted only mediaTimeValue/mediaTimeScale here. Apple's
+                     * CFDictionaryGetAudioTransportTime accepts that valid media-time form with an
+                     * absent RTP component; its sender-side serializer omits invalid rtpTime.
+                     * As above: an unparseable anchor is not a reason to refuse to play. */
+                    if (spa_cf_get_i64(params, "mediaTimeValue", &anchor.mediaTimeValue) &&
+                        spa_cf_get_i64(params, "mediaTimeScale", &anchor.mediaTimeScale) &&
+                        anchor.mediaTimeScale != 0) {
+                        if (!spa_cf_get_i64(params, "rtpTime", &anchor.rtpTime))
+                            anchor.rtpTime = spa103_media_time_to_rtp(anchor.mediaTimeValue,
+                                                                       anchor.mediaTimeScale);
+                        anchor.valid = 1;
+                        haveInputAnchor = 1;
+                    } else {
+                        LOG_WARN(LOG_MODULE,
+                                 "buffer103: %s[%u] rate=1 without a usable media time; "
+                                 "resuming anyway", methodName, (unsigned)requestNumber);
+                    }
                 }
-            }
-            pthread_mutex_lock(&spa103_lock);
-            if (spa103_receiver.session && !spa103_receiver.stop &&
-                spa103_receiver.sequence == sequence &&
-                spa103_receiver.generation == generation) {
-                current = 1;
-                spa103_receiver.rate = rate;
-                if (rate == 1) spa103_receiver.anchor = anchor;
-                if (!anchor.valid) anchor = spa103_receiver.anchor;
-                if (!spa103_get_session_network_time(spa103_receiver.session, &networkTime))
+                pthread_mutex_lock(&spa103_lock);
+                if (spa103_receiver.session && !spa103_receiver.stop &&
+                    spa103_receiver.sequence == sequence &&
+                    spa103_receiver.generation == generation) {
+                    current = 1;
+                    sessionPtr = spa103_receiver.session;
+                    spa103_receiver.rate = rate;
+                    if (rate == 1 && haveInputAnchor) spa103_receiver.anchor = anchor;
+                    baseAnchor = spa103_receiver.anchor;
+                }
+                pthread_mutex_unlock(&spa103_lock);
+                if (!current || !spa103_render_set_rate(generation, rate)) {
+                    stale = 1;
+                    goto done;
+                }
+                if (haveInputAnchor) {
+                    leadMs = spa103_set_rate_anchor_lead_ms(generation);
+                } else {
+                    (void)spa103_live_anchor_snapshot(generation, &baseAnchor, 0,
+                                                      &anchor, &isLive);
+                    leadMs = isLive ? 0u : SPA_103_ANCHOR_LEAD_MS;
+                }
+                if (!anchor.valid) {
+                    anchor.valid = 1;
+                    anchor.mediaTimeScale = SPA_SR;
+                }
+                if (!spa103_get_session_network_time_at(sessionPtr, &networkTime, leadMs)) {
+                    pthread_mutex_lock(&spa103_lock);
                     networkTime = spa103_receiver.networkTime;
-                else
-                    spa103_receiver.networkTime = networkTime;
+                    pthread_mutex_unlock(&spa103_lock);
+                    if (!networkTime.valid)
+                        spa103_make_fallback_network_time_at(&networkTime, leadMs);
+                } else {
+                    pthread_mutex_lock(&spa103_lock);
+                    if (spa103_receiver.generation == generation)
+                        spa103_receiver.networkTime = networkTime;
+                    pthread_mutex_unlock(&spa103_lock);
+                }
+                response = cfa_dictm(0, 0, cfa_dk_cb, cfa_dv_cb);
+                if (!response ||
+                    spa103_set_transport_time(response, "rtpTime", "mediaTimeValue",
+                                              "mediaTimeScale", &anchor) != 0 ||
+                    spa103_set_network_time(response, "networkTime", &networkTime) != 0 ||
+                    spa103_response_set_i64(response, "status", 0) != 0) {
+                    status = 500;
+                    goto done;
+                }
+                LOG_WARN(LOG_MODULE,
+                         "buffer103: %s[%u] ACK rate=%lld rtp=%lld anchor=%lld/%lld "
+                         "network=%lld/%lld timeline=%lld flags=%lld",
+                         methodName, (unsigned)requestNumber, (long long)rate,
+                         (long long)anchor.rtpTime,
+                         (long long)anchor.mediaTimeValue, (long long)anchor.mediaTimeScale,
+                         (long long)networkTime.secs, (long long)networkTime.frac,
+                         (long long)networkTime.timelineID, (long long)networkTime.flags);
             }
-            pthread_mutex_unlock(&spa103_lock);
-            if (!current || !spa103_render_set_rate(generation, rate)) {
-                stale = 1;
-                goto done;
-            }
-            if (!anchor.valid) {
-                anchor.valid = 1;
-                anchor.mediaTimeScale = SPA_SR;
-            }
-            if (!networkTime.valid) spa103_make_fallback_network_time(&networkTime);
-            response = cfa_dictm(0, 0, cfa_dk_cb, cfa_dv_cb);
-            if (!response ||
-                spa103_set_transport_time(response, "rtpTime", "mediaTimeValue",
-                                          "mediaTimeScale", &anchor) != 0 ||
-                spa103_set_network_time(response, "networkTime", &networkTime) != 0 ||
-                spa103_response_set_i64(response, "status", 0) != 0) {
-                status = 500;
-                goto done;
-            }
-            LOG_WARN(LOG_MODULE,
-                     "buffer103: %s[%u] ACK rate=%lld rtp=%lld anchor=%lld/%lld "
-                     "network=%lld/%lld timeline=%lld flags=%lld",
-                     methodName, (unsigned)requestNumber, (long long)rate,
-                     (long long)anchor.rtpTime,
-                     (long long)anchor.mediaTimeValue, (long long)anchor.mediaTimeScale,
-                     (long long)networkTime.secs, (long long)networkTime.frac,
-                     (long long)networkTime.timelineID, (long long)networkTime.flags);
             break;
 
         case SPA103_CONTROL_GET_ANCHOR:
-            pthread_mutex_lock(&spa103_lock);
-            if (spa103_receiver.session && !spa103_receiver.stop &&
-                spa103_receiver.sequence == sequence &&
-                spa103_receiver.generation == generation) {
-                current = 1;
-                anchor = spa103_receiver.anchor;
-                if (!spa103_get_session_network_time(spa103_receiver.session, &networkTime))
+            {
+                spa103_transport_time_t baseAnchor = { 0 };
+                void *sessionPtr = 0;
+                int isLive = 0;
+
+                pthread_mutex_lock(&spa103_lock);
+                if (spa103_receiver.session && !spa103_receiver.stop &&
+                    spa103_receiver.sequence == sequence &&
+                    spa103_receiver.generation == generation) {
+                    current = 1;
+                    sessionPtr = spa103_receiver.session;
+                    baseAnchor = spa103_receiver.anchor;
+                }
+                pthread_mutex_unlock(&spa103_lock);
+                if (!current) { stale = 1; goto done; }
+
+                (void)spa103_live_anchor_snapshot(generation, &baseAnchor, 0,
+                                                  &anchor, &isLive);
+                if (!anchor.valid) {
+                    anchor.valid = 1;
+                    anchor.mediaTimeScale = SPA_SR;
+                }
+                if (!spa103_get_session_network_time_at(
+                        sessionPtr, &networkTime,
+                        isLive ? 0u : SPA_103_ANCHOR_LEAD_MS)) {
+                    pthread_mutex_lock(&spa103_lock);
                     networkTime = spa103_receiver.networkTime;
-                else
-                    spa103_receiver.networkTime = networkTime;
+                    pthread_mutex_unlock(&spa103_lock);
+                    if (!networkTime.valid)
+                        spa103_make_fallback_network_time_at(
+                            &networkTime, isLive ? 0u : SPA_103_ANCHOR_LEAD_MS);
+                } else {
+                    pthread_mutex_lock(&spa103_lock);
+                    if (spa103_receiver.generation == generation)
+                        spa103_receiver.networkTime = networkTime;
+                    pthread_mutex_unlock(&spa103_lock);
+                }
+                response = cfa_dictm(0, 0, cfa_dk_cb, cfa_dv_cb);
+                if (!response ||
+                    spa103_set_transport_time(response, "rtpTime", "mediaTimeValue",
+                                              "mediaTimeScale", &anchor) != 0 ||
+                    spa103_set_network_time(response, "networkTime", &networkTime) != 0 ||
+                    spa103_response_set_i64(response, "status", 0) != 0) {
+                    status = 500;
+                    goto done;
+                }
+                LOG_WARN(LOG_MODULE,
+                         "buffer103: %s[%u] ACK live=%d rate=%lld rtp=%lld anchor=%lld/%lld "
+                         "network=%lld/%lld timeline=%lld flags=%lld",
+                         methodName, (unsigned)requestNumber, isLive, (long long)rate,
+                         (long long)anchor.rtpTime,
+                         (long long)anchor.mediaTimeValue, (long long)anchor.mediaTimeScale,
+                         (long long)networkTime.secs, (long long)networkTime.frac,
+                         (long long)networkTime.timelineID, (long long)networkTime.flags);
             }
-            pthread_mutex_unlock(&spa103_lock);
-            if (!current) { stale = 1; goto done; }
-            if (!anchor.valid) {
-                anchor.valid = 1;
-                anchor.mediaTimeScale = SPA_SR;
-            }
-            if (!networkTime.valid) spa103_make_fallback_network_time(&networkTime);
-            response = cfa_dictm(0, 0, cfa_dk_cb, cfa_dv_cb);
-            if (!response ||
-                spa103_set_transport_time(response, "rtpTime", "mediaTimeValue",
-                                          "mediaTimeScale", &anchor) != 0 ||
-                spa103_set_network_time(response, "networkTime", &networkTime) != 0 ||
-                spa103_response_set_i64(response, "status", 0) != 0) {
-                status = 500;
-                goto done;
-            }
-            LOG_WARN(LOG_MODULE,
-                     "buffer103: %s[%u] ACK rate=%lld rtp=%lld anchor=%lld/%lld "
-                     "network=%lld/%lld timeline=%lld flags=%lld",
-                     methodName, (unsigned)requestNumber, (long long)rate,
-                     (long long)anchor.rtpTime,
-                     (long long)anchor.mediaTimeValue, (long long)anchor.mediaTimeScale,
-                     (long long)networkTime.secs, (long long)networkTime.frac,
-                     (long long)networkTime.timelineID, (long long)networkTime.flags);
             break;
 
         case SPA103_CONTROL_FLUSH:
@@ -9294,6 +9549,20 @@ static int spa103_stop_receiver(void *session, int anySession, uint32_t expected
  * already chosen the backend when the SETUP response is built. */
 #define SPA_UPMIX_REPORTED_LATENCY_BASE_FRAMES 512
 
+static int spa103_report_real_latency_enabled(void)
+{
+    const char *v = getenv("AUDIO_REPORT_EXTRA_LATENCY_ONLY");
+    return !(v && atoi(v) != 0);
+}
+
+int64_t spa_audio_reported_output_latency_us(void)
+{
+    if (!spa103_report_real_latency_enabled()) return 0;
+    return spa_audio_requested_output_channels() != 0
+        ? SPA_103_OUTPUT_LATENCY_US
+        : SPA_STOCK_OUTPUT_LATENCY_US;
+}
+
 static int64_t spa103_upmix_extra_latency_ms(const char **backendName)
 {
     enum spa_stereo_upmix_backend backend;
@@ -9306,6 +9575,19 @@ static int64_t spa103_upmix_extra_latency_ms(const char **backendName)
     *backendName = spa_stereo_upmix_backend_name(backend);
     if (backend != SPA_STEREO_UPMIX_SCENE) return 0;
     return ((int64_t)(frames - SPA_UPMIX_REPORTED_LATENCY_BASE_FRAMES) * 1000 + SCENE_SR / 2) / SCENE_SR;
+}
+
+/* Full arrival-to-speaker pipeline latency so iOS shifts buffered delivery ahead of networkTime. */
+static int64_t spa103_total_arrival_to_render_latency_ms(const char **backendName)
+{
+    int64_t extraMs = spa103_upmix_extra_latency_ms(backendName);
+    int64_t ringMs;
+    int64_t hwMs;
+
+    if (!spa103_report_real_latency_enabled()) return extraMs;
+    ringMs = (int64_t)(((uint64_t)spa103_high_frames() * UINT64_C(1000) + SPA_SR / 2u) / SPA_SR);
+    hwMs = (int64_t)(SPA_103_QSA_HARDWARE_LATENCY_MS + SPA_103_CSD_DSP_LATENCY_MS);
+    return extraMs + ringMs + hwMs;
 }
 
 int spa_buffered_wireless_offer(void *session)
@@ -9433,7 +9715,7 @@ static int spa_setup_buffered_receiver(void *session, void *request, void *respo
                         (size_t)audioBufferSize,
                         haveSoundCheckTarget, soundCheckMediaKind,
                         soundCheckTargetDb);
-    latencyMs = spa103_upmix_extra_latency_ms(&upmixName);
+    latencyMs = spa103_total_arrival_to_render_latency_ms(&upmixName);
 
     pthread_mutex_lock(&spa103_lock);
     started = spa103_setup_current_locked(session, sequence) &&
@@ -9595,6 +9877,60 @@ static void spa_teardown_buffered_receiver(void *session, void *request)
     }
 }
 
+/* Append one entry to /info audioLatencies (last matching entry wins on iOS sender). */
+static void spa_append_audio_latency(void *arr, int64_t streamType, const char *audioType,
+                                     int64_t inUs, int64_t outUs)
+{
+    void *dict = cfa_dictm(0, 0, cfa_dk_cb, cfa_dv_cb);
+    void *kType = streamType >= 0 ? cfa_str(0, "type", SPA_CFENC_UTF8) : 0;
+    void *kAudioType = audioType ? cfa_str(0, "audioType", SPA_CFENC_UTF8) : 0;
+    void *kInLat = cfa_str(0, "inputLatencyMicros", SPA_CFENC_UTF8);
+    void *kOutLat = cfa_str(0, "outputLatencyMicros", SPA_CFENC_UTF8);
+
+    if (dict && (streamType < 0 || kType) &&
+        (!audioType || kAudioType) && kInLat && kOutLat) {
+        if (kType) cfa_dictseti(dict, kType, streamType);
+        if (kAudioType) cfa_dictsetc(dict, kAudioType, audioType, -1);
+        cfa_dictseti(dict, kInLat, inUs);
+        cfa_dictseti(dict, kOutLat, outUs);
+        cfa_arrapp(arr, dict);
+    }
+    if (kOutLat) cfa_rel(kOutLat);
+    if (kInLat) cfa_rel(kInLat);
+    if (kAudioType) cfa_rel(kAudioType);
+    if (kType) cfa_rel(kType);
+    if (dict) cfa_rel(dict);
+}
+
+static void spa_augment_audio_latencies(void *result)
+{
+    int64_t outUs;
+    int widened, offer103;
+
+    if (!spa103_report_real_latency_enabled()) return;
+    widened = spa_audio_requested_output_channels() != 0;
+    offer103 = (spa_probe103_mode() & SPA_103_MODE_INFO) != 0;
+    outUs = spa_audio_reported_output_latency_us();
+    /* Leave stock ALL/TEL/SPEECH entries at 95/80 ms for non-widened paths,
+     * telephony, speechRecognition, and AltAudio (ann3_dio_ann). Append overrides
+     * only for mpl5_dio_ent streams that expand to 8 QSA periods (128+52=180 ms). */
+    if (widened && outUs > SPA_STOCK_OUTPUT_LATENCY_US) {
+        spa_append_audio_latency(result, 100, "media", SPA_STOCK_INPUT_LATENCY_US, outUs);
+        spa_append_audio_latency(result, 100, "default", SPA_STOCK_INPUT_LATENCY_US, outUs);
+    }
+    if (offer103) {
+        spa_append_audio_latency(result, SPA_103_STREAM_TYPE, "media",
+                                 SPA_STOCK_INPUT_LATENCY_US, SPA_103_OUTPUT_LATENCY_US);
+    }
+    if (widened || offer103) {
+        LOG_INFO(LOG_MODULE,
+                 "/info audioLatencies: media100=%lldus type103=%lldus (now %ld entries)",
+                 (long long)(widened ? outUs : SPA_STOCK_OUTPUT_LATENCY_US),
+                 (long long)(offer103 ? SPA_103_OUTPUT_LATENCY_US : 0),
+                 cfa_arrcount(result));
+    }
+}
+
 /* ---- /info: append the type-103 buffered-media entry ---------------------------------------
  * Stock AirPlayReceiverServerPlatformCopyProperty @0x1fe08 builds `audioFormats` as a MUTABLE array
  * of two mutable dicts ('d'=100 main, 'e'=101 alt), each {type, audioInputFormats?, audioOutputFormats}.
@@ -9607,20 +9943,33 @@ HOOK_EXPORT void *AirPlayReceiverServerPlatformCopyProperty(void *server, int se
 {
     static fn_copyprop_t real;
     void *result;
-    void *kAudioFormats, *dict, *ext, *kType, *kAudioType, *kOut, *kExt;
+    void *kAudioFormats, *kAudioLatencies, *dict, *ext, *kType, *kAudioType, *kOut, *kExt;
     uint32_t legacyMask;
+    int isFormats = 0, isLatencies = 0;
 
     if (!real) real = (fn_copyprop_t)dlsym(RTLD_NEXT, "AirPlayReceiverServerPlatformCopyProperty");
     if (!real) { LOG_ERROR(LOG_MODULE, "CopyProperty real==NULL"); if (outErr) *outErr = kNotHandledErr; return 0; }
 
     result = real(server, sessionID, property, qualifier, outErr);
-    if (!result || !property || !(spa_probe103_mode() & SPA_103_MODE_INFO) ||
-        !spa_cf_resolve()) return result;
+    if (!result || !property || !spa_cf_resolve()) return result;
+
+    kAudioLatencies = cfa_str(0, "audioLatencies", SPA_CFENC_UTF8);
+    if (kAudioLatencies) {
+        isLatencies = cfa_equal(property, kAudioLatencies);
+        cfa_rel(kAudioLatencies);
+    }
+    if (isLatencies) {
+        spa_augment_audio_latencies(result);
+        return result;
+    }
 
     kAudioFormats = cfa_str(0, "audioFormats", SPA_CFENC_UTF8);
     if (!kAudioFormats) return result;
-    if (!cfa_equal(property, kAudioFormats)) { cfa_rel(kAudioFormats); return result; }
+    isFormats = cfa_equal(property, kAudioFormats);
     cfa_rel(kAudioFormats);
+    if (!isFormats) return result;
+
+    if (!(spa_probe103_mode() & SPA_103_MODE_INFO)) return result;
 
     dict = cfa_dictm(0, 0, cfa_dk_cb, cfa_dv_cb);
     ext  = cfa_arrm(0, 2, cfa_arr_cb);

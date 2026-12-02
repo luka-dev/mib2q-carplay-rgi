@@ -840,10 +840,17 @@ hook_result_t hook_inject_message(uint16_t id, const uint8_t *p, size_t n)
 { (void)id; (void)p; (void)n; return HOOK_ERR_NOT_FOUND; }
 void hook_note_ncm_carrier(const char *stage) { (void)stage; }
 
+static void *sync_native_copy_property(void *server, int sessionID,
+                                       const void *property,
+                                       const void *qualifier, int32_t *outErr);
+static void *sync_cf_num_i64(int64_t val);
+
 static void *test_dlsym(void *scope, const char *name)
 {
     (void)scope;
 #define SYMBOL(n, f) if (!strcmp(name, n)) return (void *)(uintptr_t)(f)
+    SYMBOL("AirPlayReceiverServerPlatformCopyProperty", sync_native_copy_property);
+    SYMBOL("CFNumberCreateInt64", sync_cf_num_i64);
     SYMBOL("snd_pcm_open_name", native_open_name);
     SYMBOL("snd_pcm_close", native_close);
     SYMBOL("snd_pcm_plugin_params", native_params);
@@ -1348,6 +1355,397 @@ static void speech_capture_latency_tests(void)
     puts("audio_interposer_test: non-ent fast drain and mic2_dio capture lifecycle PASS");
 }
 
+struct sync_fmt_dict {
+    int magic;
+    int has_type;
+    int64_t type;
+    int has_in_lat;
+    int64_t in_lat;
+    int has_out_lat;
+    int64_t out_lat;
+    char audio_type[32];
+    int64_t out_formats;
+    void *ext;
+};
+
+struct sync_fmt_array {
+    int magic;
+    void *items[8];
+    long count;
+};
+
+static struct sync_fmt_dict sync_entry_100, sync_entry_101,
+    sync_lat_wild, sync_lat_tel, sync_lat_speech, sync_extra_dicts[8];
+static struct sync_fmt_array sync_root_arr, sync_lat_arr, sync_extra_arrs[2];
+static int sync_next_dict, sync_next_arr;
+static int64_t sync_cf_num_vals[8];
+static int sync_cf_num_idx;
+
+static void *sync_native_copy_property(void *server, int sessionID,
+                                       const void *property,
+                                       const void *qualifier, int32_t *outErr)
+{
+    (void)server;
+    (void)sessionID;
+    (void)qualifier;
+    if (outErr) *outErr = 0;
+    if (property && !strcmp((const char *)property, "audioFormats"))
+        return &sync_root_arr;
+    if (property && !strcmp((const char *)property, "audioLatencies"))
+        return &sync_lat_arr;
+    return NULL;
+}
+
+static void *sync_cf_num_i64(int64_t val)
+{
+    int idx = sync_cf_num_idx++ % 8;
+    sync_cf_num_vals[idx] = val;
+    return &sync_cf_num_vals[idx];
+}
+
+static void *sync_dict_m(void *alloc, long cap, const void *kcb, const void *vcb)
+{
+    (void)alloc;
+    (void)cap;
+    (void)kcb;
+    (void)vcb;
+    struct sync_fmt_dict *d = &sync_extra_dicts[sync_next_dict++ % 8];
+    memset(d, 0, sizeof(*d));
+    d->magic = 0x5159D1C7;
+    return d;
+}
+
+static void *sync_arr_m(void *alloc, long cap, const void *cb)
+{
+    (void)alloc;
+    (void)cap;
+    (void)cb;
+    struct sync_fmt_array *a = &sync_extra_arrs[sync_next_arr++ % 2];
+    memset(a, 0, sizeof(*a));
+    a->magic = 0x5159A88A;
+    return a;
+}
+
+static void sync_arr_app(void *arr, const void *val)
+{
+    struct sync_fmt_array *a = (struct sync_fmt_array *)arr;
+    assert(a && a->magic == 0x5159A88A && a->count < 8);
+    a->items[a->count++] = (void *)val;
+}
+
+static long sync_arr_count(const void *arr)
+{
+    const struct sync_fmt_array *a = (const struct sync_fmt_array *)arr;
+    return (a && a->magic == 0x5159A88A) ? a->count : 0;
+}
+
+static void *sync_arr_idx(const void *arr, long idx)
+{
+    const struct sync_fmt_array *a = (const struct sync_fmt_array *)arr;
+    return (a && a->magic == 0x5159A88A && idx >= 0 && idx < a->count)
+        ? a->items[idx]
+        : NULL;
+}
+
+static void *sync_dict_get(const void *dict, const void *key)
+{
+    const struct sync_fmt_dict *d = (const struct sync_fmt_dict *)dict;
+    const char *k = (const char *)key;
+    if (!d || d->magic != 0x5159D1C7 || !k) return NULL;
+    if (!strcmp(k, "type") && d->has_type) return (void *)&d->type;
+    if (!strcmp(k, "inputLatencyMicros") && d->has_in_lat) return (void *)&d->in_lat;
+    if (!strcmp(k, "outputLatencyMicros") && d->has_out_lat) return (void *)&d->out_lat;
+    if (!strcmp(k, "audioOutputFormatsExtended")) return d->ext;
+    return NULL;
+}
+
+static int64_t sync_dict_geti(const void *dict, const void *key, int32_t *outErr)
+{
+    const struct sync_fmt_dict *d = (const struct sync_fmt_dict *)dict;
+    const char *k = (const char *)key;
+    if (outErr) *outErr = 0;
+    if (!d || d->magic != 0x5159D1C7 || !k) {
+        if (outErr) *outErr = kParamErr;
+        return 0;
+    }
+    if (!strcmp(k, "type") && d->has_type) return d->type;
+    if (!strcmp(k, "inputLatencyMicros") && d->has_in_lat) return d->in_lat;
+    if (!strcmp(k, "outputLatencyMicros") && d->has_out_lat) return d->out_lat;
+    if (outErr) *outErr = kNotFoundErr;
+    return 0;
+}
+
+static void sync_dict_set(void *dict, const void *key, const void *val)
+{
+    struct sync_fmt_dict *d = (struct sync_fmt_dict *)dict;
+    const char *k = (const char *)key;
+    assert(d && d->magic == 0x5159D1C7 && k);
+    if (!strcmp(k, "audioOutputFormatsExtended")) d->ext = (void *)val;
+}
+
+static void sync_dict_seti(void *dict, const void *key, int64_t val)
+{
+    struct sync_fmt_dict *d = (struct sync_fmt_dict *)dict;
+    const char *k = (const char *)key;
+    assert(d && d->magic == 0x5159D1C7 && k);
+    if (!strcmp(k, "type")) { d->has_type = 1; d->type = val; }
+    else if (!strcmp(k, "inputLatencyMicros")) { d->has_in_lat = 1; d->in_lat = val; }
+    else if (!strcmp(k, "outputLatencyMicros")) { d->has_out_lat = 1; d->out_lat = val; }
+    else if (!strcmp(k, "audioOutputFormats")) { d->out_formats = val; }
+}
+
+static int sync_dict_setc(void *dict, const void *key, const char *str, int len)
+{
+    struct sync_fmt_dict *d = (struct sync_fmt_dict *)dict;
+    const char *k = (const char *)key;
+    (void)len;
+    if (!d || d->magic != 0x5159D1C7 || !k || !str) return kParamErr;
+    if (!strcmp(k, "audioType")) snprintf(d->audio_type, sizeof(d->audio_type), "%s", str);
+    return 0;
+}
+
+static void real_sync_and_latency_tests(void)
+{
+    const char *name = NULL;
+    int64_t extraMs, ringMs, totalMs;
+    static int32_t pcmOut[7680 * 6];
+    uint32_t cap = spa103_ring_frames();
+    uint32_t rtp0 = 0xFFFFFF00u;
+    spa103_transport_time_t baseAnchor = {0}, snap = {0};
+    int isLive = 0;
+    int drainsBefore, preparesBefore;
+    size_t i;
+
+    cf_dictm_t prev_dictm = cfa_dictm;
+    cf_arrm_t prev_arrm = cfa_arrm;
+    cf_arrapp_t prev_arrapp = cfa_arrapp;
+    cf_arrcount_t prev_arrcount = cfa_arrcount;
+    cf_arridx_t prev_arridx = cfa_arridx;
+    cf_dictget_t prev_dictget = cfa_dictget;
+    cf_dictgeti_t prev_dictgeti = cfa_dictgeti;
+    cf_dictset_t prev_dictset = cfa_dictset;
+    cf_dictseti_t prev_dictseti = cfa_dictseti;
+    cf_dictsetc_t prev_dictsetc = cfa_dictsetc;
+
+    /* 1. Honest wired SETUP arrivalToRenderLatencyMs + fallback env switch. */
+    assert(!unsetenv("AUDIO_REPORT_EXTRA_LATENCY_ONLY"));
+    spa103_render.stereoUpmix.config.backend = SPA_STEREO_UPMIX_SCENE;
+    spa103_render.stereoUpmix.config.scene_lookahead = 0;
+    extraMs = spa103_upmix_extra_latency_ms(&name);
+    ringMs = (int64_t)(((uint64_t)spa103_high_frames() * UINT64_C(1000) + SPA_SR / 2u) / SPA_SR);
+    assert(ringMs == 250);
+    totalMs = spa103_total_arrival_to_render_latency_ms(&name);
+    assert(totalMs == extraMs + ringMs + 180);
+
+    spa103_render.stereoUpmix.config.backend = SPA_STEREO_UPMIX_OFF;
+    assert(spa103_upmix_extra_latency_ms(&name) == 0);
+    assert(spa103_total_arrival_to_render_latency_ms(&name) == ringMs + 180);
+
+    assert(!setenv("AUDIO_REPORT_EXTRA_LATENCY_ONLY", "1", 1));
+    assert(spa103_total_arrival_to_render_latency_ms(&name) == 0);
+    spa103_render.stereoUpmix.config.backend = SPA_STEREO_UPMIX_SCENE;
+    assert(spa103_total_arrival_to_render_latency_ms(&name) == extraMs);
+    assert(!unsetenv("AUDIO_REPORT_EXTRA_LATENCY_ONLY"));
+
+    /* 2. Live QSA commit -> live GETANCHOR / futureFirstAvailable (32-bit RTP wrap + 44.1k scale). */
+    spa103_render.ring = calloc(cap * 6u, sizeof(int32_t));
+    spa103_render.ringSequence = calloc(cap, sizeof(uint32_t));
+    spa103_render.ringRTP = calloc(cap, sizeof(uint32_t));
+    assert(spa103_render.ring && spa103_render.ringSequence && spa103_render.ringRTP);
+    spa103_render.generation = 7u;
+    spa103_render.state = SPA_103_RENDER_RUNNING;
+    spa103_render.outputChannels = 6u;
+    spa103_render.head = 0;
+    spa103_render.reservedReadFrames = 0;
+    spa103_render.fill = 8680u;
+    spa103_render.framesIn = 8680u;
+    spa103_render.framesOut = 0;
+    spa103_render.haveCommittedRTP = 0;
+    spa103_render.currentPacketRTP = 0;
+    spa103_render.inPacketOffset = 0;
+    spa103_render.lastCommittedRTP = 0;
+    spa103_render.lastCommitNs = 0;
+    spa103_render.qsaDrained = 1;
+    spa103_render.primed = 1;
+    spa103_render.primeTargetFrames = 0;
+    spa_apap_lifecycle_init(&spa103_render.lifecycle, 256u * 1024u);
+    spa_apap_lifecycle_set_rate(&spa103_render.lifecycle, 1);
+
+    for (i = 0; i < 8680u; i++) {
+        spa103_render.ringRTP[i] = (uint32_t)(rtp0 + (uint32_t)i);
+        spa103_render.ringSequence[i] = 100u;
+    }
+    assert(spa_buffered_pcm_peek(pcmOut, 7680u, 6u) == 7680u);
+    assert(spa_buffered_pcm_commit(7680u, 6u) == 7680u);
+    assert(spa103_render.haveCommittedRTP == 1);
+    assert(spa103_render.lastCommittedRTP == (uint32_t)(rtp0 + 7680u));
+    assert(spa103_render.qsaDrained == 0);
+    assert(spa103_render.framesOut == 7680u);
+    assert(spa103_render.fill == 1000u);
+    assert(spa103_render.ringRTP[spa103_render.head] == (uint32_t)(rtp0 + 7680u));
+
+    /* Pin lastCommitNs in the future so dtNs == 0 (deterministic QSA queue = 6144 frames). */
+    spa103_render.lastCommitNs = UINT64_MAX;
+    baseAnchor.valid = 1;
+    baseAnchor.rtpTime = (int64_t)(uint32_t)rtp0;
+    baseAnchor.mediaTimeValue = 1000;
+    baseAnchor.mediaTimeScale = 44100;
+
+    assert(spa103_live_anchor_snapshot(7u, &baseAnchor, 0, &snap, &isLive) == 1);
+    assert(isLive == 1 && snap.valid == 1);
+    assert(snap.rtpTime == (int64_t)(uint32_t)(rtp0 + 1536u));
+    assert(snap.mediaTimeValue == 2411 && snap.mediaTimeScale == 44100);
+
+    assert(spa103_live_anchor_snapshot(7u, &baseAnchor, 1, &snap, &isLive) == 1);
+    assert(isLive == 1 && snap.valid == 1);
+    assert(snap.rtpTime == (int64_t)(uint32_t)(rtp0 + 7680u));
+    assert(snap.mediaTimeValue == 8056 && snap.mediaTimeScale == 44100);
+
+    /* 3. Instant Pause: drains QSA, keeps ring intact, re-arms reprime, skips drain on nonmedia. */
+    spa_pcm_sink.handle = &media_device;
+    spa_pcm_sink.paramsState = SPA_PCM_PARAMS_READY;
+    spa_pcm_sink.expandedParams = 1;
+    spa_pcm_sink.detached = 0;
+    assert(spa_media_route_stock_begin_type(&spa_pcm_sink.route, &request_object,
+                                            SPA_DIO_AUDIO_TYPE_MEDIA) == 1);
+    assert(spa103_set_rate_anchor_lead_ms(7u) == 180u); /* already primed */
+    drainsBefore = native_drains;
+    preparesBefore = native_prepares;
+    assert(spa103_render_set_rate(7u, 0) == 1);
+    assert(native_drains == drainsBefore + 1);
+    assert(native_prepares == preparesBefore + 1);
+    assert(spa103_render.qsaDrained == 1);
+    assert(spa103_render.fill == 1000u);
+    assert(spa103_render.primed == 0);
+    assert(spa103_render.primeTargetFrames == spa103_reprime_frames());
+    assert(spa103_set_rate_anchor_lead_ms(7u) == 319u); /* reprime need + QSA/CSD */
+    spa103_render.fill = 0;
+    spa103_render.primeTargetFrames = 0;
+    assert(spa103_set_rate_anchor_lead_ms(7u) == 580u); /* cold prime + QSA/CSD */
+    spa103_render.fill = 1000u;
+    assert(!setenv("AUDIO_REPORT_EXTRA_LATENCY_ONLY", "1", 1));
+    assert(spa103_set_rate_anchor_lead_ms(7u) == SPA_103_ANCHOR_LEAD_MS);
+    assert(spa_audio_reported_output_latency_us() == 0);
+    assert(!unsetenv("AUDIO_REPORT_EXTRA_LATENCY_ONLY"));
+    assert(spa_audio_reported_output_latency_us() == 180000);
+
+    /* After QSA drain, live GETANCHOR reports exact drained stop point (lastCommitted). */
+    assert(spa103_live_anchor_snapshot(7u, &baseAnchor, 0, &snap, &isLive) == 1);
+    assert(snap.rtpTime == (int64_t)(uint32_t)(rtp0 + 7680u));
+    assert(snap.mediaTimeValue == 8056);
+
+    assert(spa103_render_set_rate(7u, 1) == 1);
+    assert(spa103_render.qsaDrained == 0);
+    assert(spa_media_route_stock_end(&spa_pcm_sink.route, &request_object, 0));
+    spa_pcm_sink.route.reacquire_after_ns = 0;
+    assert(spa_media_route_stock_begin_type(&spa_pcm_sink.route, &request_object,
+                                            SPA_DIO_AUDIO_TYPE_SPEECH) == 1);
+    drainsBefore = native_drains;
+    preparesBefore = native_prepares;
+    assert(spa103_render_set_rate(7u, 0) == 1);
+    assert(native_drains == drainsBefore);
+    assert(native_prepares == preparesBefore);
+    assert(spa103_render.qsaDrained == 1);
+    assert(spa_media_route_stock_end(&spa_pcm_sink.route, &request_object, 0));
+    spa_pcm_sink.route.reacquire_after_ns = 0;
+    spa_pcm_sink.handle = NULL;
+    spa_pcm_sink.expandedParams = 0;
+    spa_pcm_sink.paramsState = SPA_PCM_PARAMS_UNKNOWN;
+
+    spa_apap_lifecycle_dispose(&spa103_render.lifecycle);
+    free(spa103_render.ring); spa103_render.ring = NULL;
+    free(spa103_render.ringSequence); spa103_render.ringSequence = NULL;
+    free(spa103_render.ringRTP); spa103_render.ringRTP = NULL;
+    spa103_render.generation = 0;
+    spa103_render.state = 0;
+
+    /* 4. /info audioFormats stays clean; /info audioLatencies aligns media100/default/103. */
+    spa_audio_config_value.realtimePCM = 0;
+    assert(spa_audio_reported_output_latency_us() == 80000);
+    spa_audio_config_value.realtimePCM = 1;
+    assert(spa_audio_reported_output_latency_us() == 180000);
+
+    cfa_ready = 1;
+    cfa_dictm = sync_dict_m; cfa_arrm = sync_arr_m; cfa_arrapp = sync_arr_app;
+    cfa_arrcount = sync_arr_count; cfa_arridx = sync_arr_idx;
+    cfa_dictget = sync_dict_get; cfa_dictgeti = sync_dict_geti;
+    cfa_dictset = sync_dict_set; cfa_dictseti = sync_dict_seti; cfa_dictsetc = sync_dict_setc;
+
+    memset(&sync_entry_100, 0, sizeof(sync_entry_100));
+    sync_entry_100.magic = 0x5159D1C7; sync_entry_100.has_type = 1; sync_entry_100.type = 100;
+    memset(&sync_entry_101, 0, sizeof(sync_entry_101));
+    sync_entry_101.magic = 0x5159D1C7; sync_entry_101.has_type = 1; sync_entry_101.type = 101;
+    memset(&sync_root_arr, 0, sizeof(sync_root_arr));
+    sync_root_arr.magic = 0x5159A88A;
+    sync_root_arr.items[0] = &sync_entry_100;
+    sync_root_arr.items[1] = &sync_entry_101;
+    sync_root_arr.count = 2;
+
+    memset(&sync_lat_wild, 0, sizeof(sync_lat_wild));
+    sync_lat_wild.magic = 0x5159D1C7; sync_lat_wild.has_in_lat = 1; sync_lat_wild.in_lat = 95000;
+    sync_lat_wild.has_out_lat = 1; sync_lat_wild.out_lat = 80000;
+    memset(&sync_lat_tel, 0, sizeof(sync_lat_tel));
+    sync_lat_tel.magic = 0x5159D1C7; sync_lat_tel.has_type = 1; sync_lat_tel.type = 100;
+    snprintf(sync_lat_tel.audio_type, sizeof(sync_lat_tel.audio_type), "telephony");
+    sync_lat_tel.has_in_lat = 1; sync_lat_tel.in_lat = 85000;
+    sync_lat_tel.has_out_lat = 1; sync_lat_tel.out_lat = 80000;
+    memset(&sync_lat_speech, 0, sizeof(sync_lat_speech));
+    sync_lat_speech.magic = 0x5159D1C7; sync_lat_speech.has_type = 1; sync_lat_speech.type = 100;
+    snprintf(sync_lat_speech.audio_type, sizeof(sync_lat_speech.audio_type), "speechRecognition");
+    sync_lat_speech.has_in_lat = 1; sync_lat_speech.in_lat = 85000;
+    sync_lat_speech.has_out_lat = 1; sync_lat_speech.out_lat = 80000;
+    memset(&sync_lat_arr, 0, sizeof(sync_lat_arr));
+    sync_lat_arr.magic = 0x5159A88A;
+    sync_lat_arr.items[0] = &sync_lat_wild;
+    sync_lat_arr.items[1] = &sync_lat_tel;
+    sync_lat_arr.items[2] = &sync_lat_speech;
+    sync_lat_arr.count = 3;
+    sync_next_dict = sync_next_arr = 0;
+
+    assert(AirPlayReceiverServerPlatformCopyProperty(NULL, 0, "audioFormats", NULL, NULL) == &sync_root_arr);
+    assert(sync_entry_100.has_out_lat == 0);
+    assert(sync_entry_101.has_out_lat == 0);
+    assert(sync_root_arr.count == 3);
+    {
+        struct sync_fmt_dict *entry103 = (struct sync_fmt_dict *)sync_root_arr.items[2];
+        assert(entry103 && entry103->has_type && entry103->type == 103);
+        assert(!strcmp(entry103->audio_type, "media"));
+        assert(entry103->has_in_lat == 0 && entry103->has_out_lat == 0);
+    }
+
+    assert(AirPlayReceiverServerPlatformCopyProperty(NULL, 0, "audioLatencies", NULL, NULL) == &sync_lat_arr);
+    assert(sync_lat_arr.count == 6);
+    assert(sync_lat_wild.out_lat == 80000 && sync_lat_tel.out_lat == 80000 && sync_lat_speech.out_lat == 80000);
+    {
+        struct sync_fmt_dict *m100 = (struct sync_fmt_dict *)sync_lat_arr.items[3];
+        struct sync_fmt_dict *d100 = (struct sync_fmt_dict *)sync_lat_arr.items[4];
+        struct sync_fmt_dict *m103 = (struct sync_fmt_dict *)sync_lat_arr.items[5];
+        assert(m100 && m100->type == 100 && !strcmp(m100->audio_type, "media") &&
+               m100->in_lat == 95000 && m100->out_lat == 180000);
+        assert(d100 && d100->type == 100 && !strcmp(d100->audio_type, "default") &&
+               d100->in_lat == 95000 && d100->out_lat == 180000);
+        assert(m103 && m103->type == 103 && !strcmp(m103->audio_type, "media") &&
+               m103->in_lat == 95000 && m103->out_lat == 180000);
+    }
+
+    assert(!setenv("AUDIO_REPORT_EXTRA_LATENCY_ONLY", "1", 1));
+    sync_root_arr.count = 2;
+    sync_lat_arr.count = 3;
+    sync_next_dict = sync_next_arr = 0;
+    assert(AirPlayReceiverServerPlatformCopyProperty(NULL, 0, "audioFormats", NULL, NULL) == &sync_root_arr);
+    assert(sync_entry_100.has_out_lat == 0);
+    assert(sync_root_arr.count == 3);
+    assert(AirPlayReceiverServerPlatformCopyProperty(NULL, 0, "audioLatencies", NULL, NULL) == &sync_lat_arr);
+    assert(sync_lat_arr.count == 3);
+    assert(!unsetenv("AUDIO_REPORT_EXTRA_LATENCY_ONLY"));
+
+    cfa_dictm = prev_dictm; cfa_arrm = prev_arrm; cfa_arrapp = prev_arrapp;
+    cfa_arrcount = prev_arrcount; cfa_arridx = prev_arridx;
+    cfa_dictget = prev_dictget; cfa_dictgeti = prev_dictgeti;
+    cfa_dictset = prev_dictset; cfa_dictseti = prev_dictseti; cfa_dictsetc = prev_dictsetc;
+    puts("audio_interposer_test: live QSA anchor, instant pause, type 100/103 latencies PASS");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "scene-lookahead")) {
@@ -1383,6 +1781,7 @@ int main(int argc, char **argv)
     teardown_scope_tests();
     buffered_contract_tests();
     speech_capture_latency_tests();
+    real_sync_and_latency_tests();
     free(spa_pcm_sink.scratch);
     spa_pcm_sink.scratch = NULL; spa_pcm_sink.scratchBytes = 0;
     free(image_base);
