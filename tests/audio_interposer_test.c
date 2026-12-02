@@ -25,10 +25,12 @@ static int test_cond_wait(pthread_cond_t *, pthread_mutex_t *);
 
 static int allocation_fail, params_failures, readback_bad, nonblock_fail;
 static int native_writes, params_calls, cancelled_write, short_error, probe_during_params;
-static snd_pcm_t media_device = { 1 }, phone_device = { 2 };
+static snd_pcm_t media_device = { 1 }, phone_device = { 2 }, mic_device = { 3 };
 static const void *last_write_buffer;
 static size_t last_write_bytes;
 static int16_t captured_voice[2048];
+static int16_t mic_next_sample;
+static int native_opens, native_closes, native_reads;
 static snd_pcm_channel_setup_t device_setup;
 static int16_t source_pcm[1536];
 static int poll_pipe[2];
@@ -86,9 +88,9 @@ static void *test_realloc(void *p, size_t n)
 }
 static int native_params(snd_pcm_t *handle, snd_pcm_channel_params_t *params)
 {
-    assert(handle == &media_device);
+    assert(handle == &media_device || handle == &mic_device);
     ++params_calls;
-    if (probe_during_params) {
+    if (probe_during_params && handle == &media_device) {
         int writes = native_writes;
         assert(snd_pcm_plugin_write(handle, source_pcm, sizeof(source_pcm)) == 0); /* EBUSY as stock short write */
         assert(native_writes == writes);
@@ -136,6 +138,41 @@ static int native_drain(snd_pcm_t *h)
 { assert(h == &media_device); ++native_drains; return 0; }
 static int native_prepare(snd_pcm_t *h, int channel)
 { assert(h == &media_device && channel == SND_PCM_CHANNEL_PLAYBACK); ++native_prepares; return 0; }
+static int native_open_name(snd_pcm_t **handle, char *name, int mode)
+{
+    ++native_opens;
+    if (!handle || !name) return -EINVAL;
+    if (!strcmp(name, "mic2_dio") && (mode & SND_PCM_OPEN_CAPTURE)) {
+        *handle = &mic_device;
+        return 0;
+    }
+    if (!strcmp(name, SPA_PCM_SINK_NAME) && (mode & SND_PCM_OPEN_PLAYBACK)) {
+        *handle = &media_device;
+        return 0;
+    }
+    *handle = &phone_device;
+    return 0;
+}
+static int native_close(snd_pcm_t *h)
+{
+    (void)h;
+    ++native_closes;
+    return 0;
+}
+static ssize_t native_read(snd_pcm_t *h, void *data, size_t bytes)
+{
+    size_t i, samples;
+    int16_t *pcm = (int16_t *)data;
+    ++native_reads;
+    if (h == &mic_device && pcm && bytes >= sizeof(int16_t)) {
+        samples = bytes / sizeof(int16_t);
+        for (i = 0; i < samples; ++i) pcm[i] = mic_next_sample;
+        errno = ENOENT; /* verify caller errno/read return preservation */
+        return (ssize_t)bytes;
+    }
+    (void)h;
+    return (ssize_t)bytes;
+}
 static ssize_t native_write(snd_pcm_t *h, const void *data, size_t bytes)
 {
     snd_pcm_channel_setup_t actual;
@@ -776,9 +813,12 @@ static void *test_dlsym(void *scope, const char *name)
 {
     (void)scope;
 #define SYMBOL(n, f) if (!strcmp(name, n)) return (void *)(uintptr_t)(f)
+    SYMBOL("snd_pcm_open_name", native_open_name);
+    SYMBOL("snd_pcm_close", native_close);
     SYMBOL("snd_pcm_plugin_params", native_params);
     SYMBOL("snd_pcm_plugin_setup", native_setup);
     SYMBOL("snd_pcm_plugin_write", native_write);
+    SYMBOL("snd_pcm_plugin_read", native_read);
     SYMBOL("snd_pcm_plugin_status", native_status);
     SYMBOL("snd_pcm_plugin_flush", native_flush);
     SYMBOL("snd_pcm_plugin_playback_drain", native_drain);
@@ -1183,6 +1223,100 @@ static void scene_lookahead_fixture(void)
     puts("audio buffered scene look-ahead: samples, full tail and reported latency PASS");
 }
 
+static void speech_capture_latency_tests(void)
+{
+    snd_pcm_t *opened = NULL;
+    snd_pcm_channel_params_t capParams;
+    int16_t micBuf[384];
+    int flushesBefore, drainsBefore, closesBefore;
+
+    probe_during_params = 0;
+    /* 1. Playback flush during non-ent (speech audio_type=4) fast-discards via
+     * snd_pcm_plugin_playback_drain instead of blocking in snd_pcm_plugin_flush. */
+    spa_pcm_sink.handle = &media_device;
+    spa_pcm_sink.paramsState = SPA_PCM_PARAMS_READY;
+    spa_pcm_sink.expandedParams = 1;
+    spa_pcm_sink.detached = 0;
+    spa_pcm_sink.closeFlushSuppressed = 0;
+    assert(spa_media_route_stock_begin_type(&spa_pcm_sink.route, &request_object,
+                                            SPA_DIO_AUDIO_TYPE_SPEECH) == 1);
+    flushesBefore = native_flushes;
+    drainsBefore = native_drains;
+    assert(snd_pcm_plugin_flush(&media_device, SND_PCM_CHANNEL_PLAYBACK) == 0);
+    assert(native_drains == drainsBefore + 1);
+    assert(native_flushes == flushesBefore);
+    assert(!spa_pcm_sink.closeFlushSuppressed);
+
+    /* Detached sink queued media also fast-discards before AudioStreamPrepare / close. */
+    spa_pcm_sink.detached = 1;
+    spa_pcm_sink.detachedNeedsPrepare = 0;
+    drainsBefore = native_drains;
+    spa_pcm_sink_discard_detached_on_non_ent(SPA_DIO_AUDIO_TYPE_SPEECH);
+    assert(native_drains == drainsBefore + 1);
+    assert(spa_pcm_sink.detachedNeedsPrepare == 1);
+
+    drainsBefore = native_drains;
+    closesBefore = native_closes;
+    spa_pcm_sink_close_detached("speech preempt");
+    assert(native_drains == drainsBefore + 1);
+    assert(native_closes == closesBefore + 1);
+    assert(spa_pcm_sink.handle == NULL);
+
+    /* Normal media stream (!non_ent, !buffered) retains blocking flush semantics. */
+    assert(spa_media_route_stock_end(&spa_pcm_sink.route, &request_object, 0));
+    spa_pcm_sink.route.reacquire_after_ns = 0;
+    assert(spa_media_route_stock_begin_type(&spa_pcm_sink.route, &request_object,
+                                            SPA_DIO_AUDIO_TYPE_MEDIA) == 1);
+    spa_pcm_sink.handle = &media_device;
+    spa_pcm_sink.paramsState = SPA_PCM_PARAMS_READY;
+    spa_pcm_sink.expandedParams = 1;
+    spa_pcm_sink.detached = 0;
+    flushesBefore = native_flushes;
+    drainsBefore = native_drains;
+    assert(snd_pcm_plugin_flush(&media_device, SND_PCM_CHANNEL_PLAYBACK) == 0);
+    assert(native_flushes == flushesBefore + 1);
+    assert(native_drains == drainsBefore);
+    assert(spa_media_route_stock_end(&spa_pcm_sink.route, &request_object, 0));
+    spa_pcm_sink.route.reacquire_after_ns = 0;
+    spa_pcm_sink.handle = NULL;
+    spa_pcm_sink.expandedParams = 0;
+    spa_pcm_sink.paramsState = SPA_PCM_PARAMS_UNKNOWN;
+
+    /* 2. mic2_dio capture lifecycle: open -> params -> zero/non-zero read -> close. */
+    assert(snd_pcm_open_name(&opened, "mic2_dio", SND_PCM_OPEN_CAPTURE) == 0);
+    assert(opened == &mic_device && spa_pcm_sink.mic2Handle == &mic_device);
+    memset(&capParams, 0, sizeof(capParams));
+    capParams.channel = SND_PCM_CHANNEL_CAPTURE;
+    capParams.mode = SND_PCM_MODE_BLOCK;
+    capParams.format.format = SND_PCM_SFMT_S16_LE;
+    capParams.format.rate = 24000;
+    capParams.format.voices = 1;
+    capParams.buf.block.frags_min = 1;
+    capParams.buf.block.frags_max = 4;
+    assert(snd_pcm_plugin_params(&mic_device, &capParams) == 0);
+    assert(spa_pcm_sink.mic2Handle == &mic_device);
+
+    mic_next_sample = 0;
+    errno = 0;
+    assert(snd_pcm_plugin_read(&mic_device, micBuf, sizeof(micBuf)) == (ssize_t)sizeof(micBuf));
+    assert(errno == ENOENT);
+    assert(spa_pcm_sink.mic2Reads == 1 && spa_pcm_sink.mic2ZeroReads == 1);
+    assert(spa_pcm_sink.mic2FirstReadLogged == 1 && spa_pcm_sink.mic2FirstNonZeroLogged == 0);
+
+    mic_next_sample = 420;
+    assert(snd_pcm_plugin_read(&mic_device, micBuf, sizeof(micBuf)) == (ssize_t)sizeof(micBuf));
+    assert(spa_pcm_sink.mic2Reads == 2 && spa_pcm_sink.mic2ZeroReads == 1);
+    assert(spa_pcm_sink.mic2FirstNonZeroLogged == 1);
+
+    /* Untracked capture handle passes straight through without affecting mic2 stats. */
+    assert(snd_pcm_plugin_read(&phone_device, micBuf, sizeof(micBuf)) == (ssize_t)sizeof(micBuf));
+    assert(spa_pcm_sink.mic2Reads == 2);
+
+    assert(snd_pcm_close(&mic_device) == 0);
+    assert(spa_pcm_sink.mic2Handle == NULL);
+    puts("audio_interposer_test: non-ent fast drain and mic2_dio capture lifecycle PASS");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "scene-lookahead")) {
@@ -1217,6 +1351,7 @@ int main(int argc, char **argv)
     control_generation_tests();
     teardown_scope_tests();
     buffered_contract_tests();
+    speech_capture_latency_tests();
     free(spa_pcm_sink.scratch);
     spa_pcm_sink.scratch = NULL; spa_pcm_sink.scratchBytes = 0;
     free(image_base);

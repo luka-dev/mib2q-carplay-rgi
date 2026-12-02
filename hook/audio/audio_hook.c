@@ -4101,8 +4101,10 @@ typedef int (*spa_snd_open_name_t)(snd_pcm_t **, char *, int);
 typedef int (*spa_snd_params_t)(snd_pcm_t *, snd_pcm_channel_params_t *);
 typedef int (*spa_snd_setup_t)(snd_pcm_t *, snd_pcm_channel_setup_t *);
 typedef ssize_t (*spa_snd_write_t)(snd_pcm_t *, const void *, size_t);
+typedef ssize_t (*spa_snd_read_t)(snd_pcm_t *, void *, size_t);
 typedef int (*spa_snd_prepare_t)(snd_pcm_t *, int);
 typedef int (*spa_snd_flush_t)(snd_pcm_t *, int);
+typedef int (*spa_snd_playback_drain_t)(snd_pcm_t *);
 typedef int (*spa_snd_close_t)(snd_pcm_t *);
 typedef unsigned int (*spa_snd_disable_t)(snd_pcm_t *, unsigned int);
 typedef void (*spa_dio_audio_type_callback_t)(int, void *);
@@ -4121,6 +4123,8 @@ typedef void (*spa_dio_audio_torn_down_callback_t)(void *);
     "_ZN3dio11CDIOManager23s_audioTornDownCallbackEPv"
 #define SPA_DIO_AUDIO_TYPE_MEDIA 1
 #define SPA_DIO_AUDIO_TYPE_ALERT 2
+#define SPA_DIO_AUDIO_TYPE_TELEPHONY 3
+#define SPA_DIO_AUDIO_TYPE_SPEECH 4
 
 enum {
     SPA_PCM_RECLAIM_NONE = 0,
@@ -4137,6 +4141,7 @@ typedef struct {
     snd_pcm_t *handle;
     snd_pcm_t *ann3Handle;          /* ann3_dio_ann (48 kHz mono nav prompts) */
     snd_pcm_t *ann4Handle;          /* ann4_dio_voice (24 kHz mono Siri/spokenAudio) */
+    snd_pcm_t *mic2Handle;          /* mic2_dio capture (speech/telephony) */
     int writeFd;
     enum { SPA_PCM_PARAMS_UNKNOWN, SPA_PCM_PARAMS_CONFIGURING,
            SPA_PCM_PARAMS_READY, SPA_PCM_PARAMS_FAILED } paramsState;
@@ -4198,6 +4203,13 @@ typedef struct {
     uint64_t coldMediaRouteRequests;
     uint64_t coldMediaRouteFailures;
     uint64_t voiceLastWriteNs;      /* last ann3/ann4 write: was a prompt playing at a dropout? */
+    uint64_t nonMediaPrepareStartNs;/* non-ent (telephony/speech) AudioStreamPrepare start */
+    int32_t  nonMediaPrepareType;
+    uint64_t mic2OpenNs;
+    uint64_t mic2Reads;
+    uint64_t mic2ZeroReads;
+    int      mic2FirstReadLogged;
+    int      mic2FirstNonZeroLogged;
 } spa_pcm_sink_t;
 
 static spa_pcm_sink_t spa_pcm_sink = {
@@ -4555,16 +4567,102 @@ static void spa_stock_main_audio_end(const void *stream, const char *phase)
     (void)phase;
 }
 
+static void spa_pcm_io_lock(void);
+static void spa_pcm_io_unlock(void);
+
+static int spa_pcm_playback_drain_native(snd_pcm_t *handle)
+{
+    static spa_snd_playback_drain_t realDrain;
+    static int drainLooked;
+
+    if (!handle) return -1;
+    if (!realDrain && !drainLooked) {
+        realDrain = (spa_snd_playback_drain_t)dlsym(
+            RTLD_NEXT, "snd_pcm_plugin_playback_drain");
+        drainLooked = 1;
+    }
+    return realDrain ? realDrain(handle) : -1;
+}
+
+static int spa_pcm_capture_handle(snd_pcm_t *handle)
+{
+    int tracked;
+
+    if (!handle) return 0;
+    pthread_mutex_lock(&spa_pcm_sink.lock);
+    tracked = (handle == spa_pcm_sink.mic2Handle);
+    pthread_mutex_unlock(&spa_pcm_sink.lock);
+    return tracked;
+}
+
+/* Discard queued detached 103 media immediately when stock prepares telephony/speech,
+ * preventing up to ~160 ms of stale music bleeding into QSA flush/close. */
+static void spa_pcm_sink_discard_detached_on_non_ent(int32_t audioType)
+{
+    snd_pcm_t *handle = 0;
+    uint64_t startNs, tookMs = 0;
+    int drained = -1;
+
+    spa_pcm_io_lock();
+    pthread_mutex_lock(&spa_pcm_sink.lock);
+    if (spa_pcm_sink.detached && spa_pcm_sink.handle &&
+        spa_pcm_sink.paramsState == SPA_PCM_PARAMS_READY) {
+        handle = spa_pcm_sink.handle;
+    }
+    pthread_mutex_unlock(&spa_pcm_sink.lock);
+    if (handle) {
+        startNs = spa_monotonic_ns();
+        drained = spa_pcm_playback_drain_native(handle);
+        tookMs = (spa_monotonic_ns() - startNs) / UINT64_C(1000000);
+        if (drained == 0) {
+            pthread_mutex_lock(&spa_pcm_sink.lock);
+            if (spa_pcm_sink.handle == handle && spa_pcm_sink.detached) {
+                spa_pcm_sink.detachedNeedsPrepare = 1;
+                spa_pcm_sink.detachedClockDiscontinuities++;
+            }
+            pthread_mutex_unlock(&spa_pcm_sink.lock);
+        }
+    }
+    spa_pcm_io_unlock();
+    if (drained == 0) {
+        LOG_WARN(LOG_MODULE,
+                 "audio sink: fast-discarded detached %s queue handle=%p "
+                 "before audio_type=%d took_ms=%llu",
+                 SPA_PCM_SINK_NAME, handle, (int)audioType,
+                 (unsigned long long)tookMs);
+    }
+    (void)audioType;
+    (void)tookMs;
+}
+
 HOOK_EXPORT int AudioStreamPrepare(void *stream)
 {
     static int (*real)(void *);
     int32_t audioType = 0;
-    int mainAudio, added = 0, result;
+    int mainAudio, added = 0, isNonEnt = 0, result;
+    uint64_t prepStartNs = 0, prepMs = 0;
     if (!real) real = (int (*)(void *))dlsym(RTLD_NEXT, "AudioStreamPrepare");
     if (!real) return kBadReferenceErr;
     mainAudio = spa_stock_main_audio_type(stream, &audioType);
     if (mainAudio) added = spa_stock_main_audio_begin(stream, audioType, "prepare");
+    isNonEnt = mainAudio && audioType != SPA_DIO_AUDIO_TYPE_MEDIA &&
+               audioType != SPA_DIO_AUDIO_TYPE_ALERT;
+    if (isNonEnt) {
+        prepStartNs = spa_monotonic_ns();
+        pthread_mutex_lock(&spa_pcm_sink.lock);
+        spa_pcm_sink.nonMediaPrepareStartNs = prepStartNs;
+        spa_pcm_sink.nonMediaPrepareType = audioType;
+        pthread_mutex_unlock(&spa_pcm_sink.lock);
+        spa_pcm_sink_discard_detached_on_non_ent(audioType);
+    }
     result = real(stream); /* never hold ioLock through HMI ACK / QSA re-entry */
+    if (isNonEnt) {
+        prepMs = (spa_monotonic_ns() - prepStartNs) / UINT64_C(1000000);
+        LOG_WARN(LOG_MODULE,
+                 "audio prepare: main audio_type=%d real_ms=%llu result=%d",
+                 (int)audioType, (unsigned long long)prepMs, result);
+        (void)prepMs;
+    }
     if (mainAudio && added == 1 && result != 0)
         spa_stock_main_audio_end(stream, "prepare_failed");
     return result;
@@ -5010,10 +5108,7 @@ static void spa_pcm_sink_reset_detached_clock_locked(void)
  * selectively without also discarding valid samples outside the interval. */
 static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation)
 {
-    typedef int (*spa_snd_playback_drain_t)(snd_pcm_t *);
     static spa_snd_flush_t realFlush;
-    static spa_snd_playback_drain_t realDrain;
-    static int drainLooked;
     static spa_snd_prepare_t realPrepare;
     snd_pcm_t *handle = 0;
     int detached = 0;
@@ -5064,15 +5159,8 @@ static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation)
      * flush() stays as the fallback when the drain is absent or refuses.
      * flush_took_ms in the log is the check: a discard returns in ~0 ms. */
     flushStartNs = spa_monotonic_ns();
-    if (!realDrain && !drainLooked) {
-        realDrain = (spa_snd_playback_drain_t)dlsym(RTLD_NEXT,
-                                                    "snd_pcm_plugin_playback_drain");
-        drainLooked = 1;
-    }
-    if (realDrain) {
-        flushResult = realDrain(handle);
-        discarded = flushResult == 0;
-    }
+    flushResult = spa_pcm_playback_drain_native(handle);
+    discarded = (flushResult == 0);
     if (flushResult != 0 && realFlush)
         flushResult = realFlush(handle, SND_PCM_CHANNEL_PLAYBACK);
     flushNs = spa_monotonic_ns() - flushStartNs;
@@ -5157,7 +5245,7 @@ static void spa_pcm_sink_close_detached(const char *reason)
     static spa_snd_close_t realClose;
     snd_pcm_t *handle = 0;
     uint64_t writes = 0, zeroWrites = 0;
-    int result = 0;
+    int nonEnt = 0, result = 0;
 
     spa_pcm_io_lock();
     pthread_mutex_lock(&spa_pcm_sink.lock);
@@ -5165,6 +5253,7 @@ static void spa_pcm_sink_close_detached(const char *reason)
         handle = spa_pcm_sink.handle;
         writes = spa_pcm_sink.detachedWrites;
         zeroWrites = spa_pcm_sink.detachedZeroWrites;
+        nonEnt = spa_media_route_non_ent(&spa_pcm_sink.route);
         spa_pcm_sink.handle = 0;
         spa_pcm_sink.paramsState = SPA_PCM_PARAMS_UNKNOWN;
         spa_pcm_sink.detached = 0;
@@ -5189,6 +5278,7 @@ static void spa_pcm_sink_close_detached(const char *reason)
         return;
     }
 
+    if (nonEnt) (void)spa_pcm_playback_drain_native(handle);
     if (!realClose) realClose = (spa_snd_close_t)dlsym(RTLD_NEXT, "snd_pcm_close");
     result = realClose ? realClose(handle) : -1;
     spa_rt_upmix_stop();
@@ -6033,6 +6123,32 @@ HOOK_EXPORT int snd_pcm_open_name(snd_pcm_t **handle, char *name, int mode)
                      "audio sink: captured ann4_dio_voice playback handle=%p (voiceGainQ13=%u)",
                      *handle, (unsigned)spa_audio_config()->voiceGainQ13);
         }
+    } else if (result == 0 && handle && *handle && name &&
+               (mode & SND_PCM_OPEN_CAPTURE) && !strcmp(name, "mic2_dio")) {
+        uint64_t now = spa_monotonic_ns();
+        uint64_t sincePrepareMs = 0;
+        int32_t prepType = 0;
+        pthread_mutex_lock(&spa_pcm_sink.lock);
+        spa_pcm_sink.mic2Handle = *handle;
+        spa_pcm_sink.mic2OpenNs = now;
+        spa_pcm_sink.mic2Reads = 0;
+        spa_pcm_sink.mic2ZeroReads = 0;
+        spa_pcm_sink.mic2FirstReadLogged = 0;
+        spa_pcm_sink.mic2FirstNonZeroLogged = 0;
+        if (spa_pcm_sink.nonMediaPrepareStartNs &&
+            now >= spa_pcm_sink.nonMediaPrepareStartNs) {
+            sincePrepareMs =
+                (now - spa_pcm_sink.nonMediaPrepareStartNs) / UINT64_C(1000000);
+            prepType = spa_pcm_sink.nonMediaPrepareType;
+        }
+        pthread_mutex_unlock(&spa_pcm_sink.lock);
+        LOG_WARN(LOG_MODULE,
+                 "audio capture: opened mic2_dio handle=%p mode=0x%x "
+                 "audio_type=%d since_prepare_ms=%llu",
+                 *handle, (unsigned)mode, (int)prepType,
+                 (unsigned long long)sincePrepareMs);
+        (void)sincePrepareMs;
+        (void)prepType;
     }
     if (sinkPlayback)
         STATE_TRACE("QSA_OPEN",
@@ -6338,7 +6454,33 @@ HOOK_EXPORT int snd_pcm_plugin_params(snd_pcm_t *handle, snd_pcm_channel_params_
     unsigned channels;
     if (!real) real = (spa_snd_params_t)dlsym(RTLD_NEXT, "snd_pcm_plugin_params");
     if (!real) return -EIO;
-    if (!spa_pcm_tracked_handle(handle)) return real(handle, params);
+    if (!spa_pcm_tracked_handle(handle)) {
+        if (spa_pcm_capture_handle(handle)) {
+            snd_pcm_channel_params_t req;
+            snd_pcm_channel_setup_t capSetup;
+            int capResult, setupOk = 0;
+            memset(&req, 0, sizeof(req));
+            if (params) req = *params;
+            capResult = real(handle, params);
+            if (capResult == 0) {
+                if (!readback)
+                    readback = (spa_snd_setup_t)dlsym(RTLD_NEXT, "snd_pcm_plugin_setup");
+                memset(&capSetup, 0, sizeof(capSetup));
+                capSetup.channel = req.channel;
+                if (readback && readback(handle, &capSetup) == 0) setupOk = 1;
+            }
+            LOG_WARN(LOG_MODULE,
+                     "audio capture: mic2_dio params handle=%p rate=%d ch=%d fmt=%d "
+                     "req_frag=%d frags=%d..%d actual_frag=%d result=%d",
+                     handle, (int)req.format.rate, (int)req.format.voices,
+                     (int)req.format.format, (int)req.buf.block.frag_size,
+                     (int)req.buf.block.frags_min, (int)req.buf.block.frags_max,
+                     setupOk ? (int)capSetup.buf.block.frag_size : -1, capResult);
+            (void)setupOk;
+            return capResult;
+        }
+        return real(handle, params);
+    }
 
     spa_pcm_io_lock();
     pthread_mutex_lock(&spa_pcm_sink.lock);
@@ -7074,10 +7216,82 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
     return (ssize_t)(((size_t)written / outputFrameBytes) * sourceFrameBytes);
 }
 
+HOOK_EXPORT ssize_t snd_pcm_plugin_read(snd_pcm_t *handle, void *buffer, size_t size)
+{
+    static spa_snd_read_t real;
+    ssize_t got;
+    int savedErrno;
+    unsigned peak = 0;
+    int logFirstRead = 0, logFirstNonZero = 0;
+    uint64_t openMs = 0, prepMs = 0, reads = 0, zeroReads = 0;
+
+    if (!real) real = (spa_snd_read_t)dlsym(RTLD_NEXT, "snd_pcm_plugin_read");
+    if (!real) { errno = EIO; return -1; }
+    if (!spa_pcm_capture_handle(handle)) return real(handle, buffer, size);
+
+    got = real(handle, buffer, size);
+    savedErrno = errno;
+
+    if (got >= (ssize_t)sizeof(int16_t) && buffer) {
+        const int16_t *pcm = (const int16_t *)buffer;
+        size_t samples = (size_t)got / sizeof(int16_t);
+        size_t i;
+        for (i = 0; i < samples; i++) {
+            int32_t v = pcm[i];
+            unsigned av = (unsigned)(v < 0 ? -v : v);
+            if (av > peak) peak = av;
+        }
+    }
+
+    pthread_mutex_lock(&spa_pcm_sink.lock);
+    if (handle == spa_pcm_sink.mic2Handle) {
+        uint64_t now = spa_monotonic_ns();
+        reads = ++spa_pcm_sink.mic2Reads;
+        if (got <= 0 || peak == 0) zeroReads = ++spa_pcm_sink.mic2ZeroReads;
+        else zeroReads = spa_pcm_sink.mic2ZeroReads;
+        if (!spa_pcm_sink.mic2FirstReadLogged) {
+            spa_pcm_sink.mic2FirstReadLogged = 1;
+            logFirstRead = 1;
+        }
+        if (!spa_pcm_sink.mic2FirstNonZeroLogged && peak > 0) {
+            spa_pcm_sink.mic2FirstNonZeroLogged = 1;
+            logFirstNonZero = 1;
+        }
+        if (spa_pcm_sink.mic2OpenNs && now >= spa_pcm_sink.mic2OpenNs)
+            openMs = (now - spa_pcm_sink.mic2OpenNs) / UINT64_C(1000000);
+        if (spa_pcm_sink.nonMediaPrepareStartNs &&
+            now >= spa_pcm_sink.nonMediaPrepareStartNs)
+            prepMs = (now - spa_pcm_sink.nonMediaPrepareStartNs) / UINT64_C(1000000);
+    }
+    pthread_mutex_unlock(&spa_pcm_sink.lock);
+
+    if (logFirstRead) {
+        LOG_WARN(LOG_MODULE,
+                 "audio capture: mic2_dio first_read handle=%p req=%u got=%zd "
+                 "errno=%d since_open_ms=%llu since_prepare_ms=%llu",
+                 handle, (unsigned)size, got, got < 0 ? savedErrno : 0,
+                 (unsigned long long)openMs, (unsigned long long)prepMs);
+    }
+    if (logFirstNonZero) {
+        LOG_WARN(LOG_MODULE,
+                 "audio capture: mic2_dio first_nonzero handle=%p peak=%u "
+                 "reads=%llu zero_reads=%llu since_open_ms=%llu since_prepare_ms=%llu",
+                 handle, peak, (unsigned long long)reads,
+                 (unsigned long long)zeroReads,
+                 (unsigned long long)openMs, (unsigned long long)prepMs);
+    }
+    (void)openMs;
+    (void)prepMs;
+    (void)reads;
+    (void)zeroReads;
+    errno = savedErrno;
+    return got;
+}
+
 HOOK_EXPORT int snd_pcm_plugin_flush(snd_pcm_t *handle, int channel)
 {
     static spa_snd_flush_t real;
-    int candidate, suppress = 0;
+    int candidate, nonEnt = 0, suppress = 0;
 #if ENABLE_STATE_TRACE
     int isTracked;
 #endif
@@ -7100,8 +7314,11 @@ HOOK_EXPORT int snd_pcm_plugin_flush(snd_pcm_t *handle, int channel)
                 channel == SND_PCM_CHANNEL_PLAYBACK &&
                 spa_pcm_sink.expandedParams && !spa_pcm_sink.detached &&
                 spa_pcm_sink.paramsState == SPA_PCM_PARAMS_READY;
+    nonEnt = handle && handle == spa_pcm_sink.handle &&
+             channel == SND_PCM_CHANNEL_PLAYBACK &&
+             spa_media_route_non_ent(&spa_pcm_sink.route);
     pthread_mutex_unlock(&spa_pcm_sink.lock);
-    if (candidate && spa_buffered_pcm_active()) {
+    if (candidate && !nonEnt && spa_buffered_pcm_active()) {
         pthread_mutex_lock(&spa_pcm_sink.lock);
         if (handle == spa_pcm_sink.handle && spa_pcm_sink.expandedParams &&
             !spa_pcm_sink.detached) {
@@ -7113,12 +7330,28 @@ HOOK_EXPORT int snd_pcm_plugin_flush(snd_pcm_t *handle, int channel)
         pthread_mutex_unlock(&spa_pcm_sink.lock);
     }
     if (!suppress) {
-        int result = real(handle, channel);
+        int discarded = 0;
+        int result = -1;
+        uint64_t flushStartNs = spa_monotonic_ns();
+        if (nonEnt && spa_pcm_playback_drain_native(handle) == 0) {
+            result = 0;
+            discarded = 1;
+        } else {
+            result = real(handle, channel);
+        }
         spa_pcm_io_unlock();
+        if (discarded) {
+            uint64_t tookMs = (spa_monotonic_ns() - flushStartNs) / UINT64_C(1000000);
+            LOG_WARN(LOG_MODULE,
+                     "audio sink: fast-discarded %s flush handle=%p before non-ent "
+                     "stream took_ms=%llu",
+                     SPA_PCM_SINK_NAME, handle, (unsigned long long)tookMs);
+            (void)tookMs;
+        }
 #if ENABLE_STATE_TRACE
         if (isTracked)
-            STATE_TRACE("QSA_FLUSH", "action=real channel=%d result=%d",
-                        channel, result);
+            STATE_TRACE("QSA_FLUSH", "action=%s channel=%d result=%d",
+                        discarded ? "fast_discard" : "real", channel, result);
 #endif
         return result;
     }
@@ -7141,10 +7374,34 @@ HOOK_EXPORT int snd_pcm_close(snd_pcm_t *handle)
     if (!real) real = (spa_snd_close_t)dlsym(RTLD_NEXT, "snd_pcm_close");
     if (!real) return -1;
     if (handle) {
+        int wasMic2 = 0, mic2NonZero = 0;
+        uint64_t mic2Reads = 0, mic2ZeroReads = 0;
         pthread_mutex_lock(&spa_pcm_sink.lock);
         if (handle == spa_pcm_sink.ann3Handle) spa_pcm_sink.ann3Handle = 0;
         if (handle == spa_pcm_sink.ann4Handle) spa_pcm_sink.ann4Handle = 0;
+        if (handle == spa_pcm_sink.mic2Handle) {
+            wasMic2 = 1;
+            mic2Reads = spa_pcm_sink.mic2Reads;
+            mic2ZeroReads = spa_pcm_sink.mic2ZeroReads;
+            mic2NonZero = spa_pcm_sink.mic2FirstNonZeroLogged;
+            spa_pcm_sink.mic2Handle = 0;
+            spa_pcm_sink.mic2OpenNs = 0;
+            spa_pcm_sink.mic2Reads = 0;
+            spa_pcm_sink.mic2ZeroReads = 0;
+            spa_pcm_sink.mic2FirstReadLogged = 0;
+            spa_pcm_sink.mic2FirstNonZeroLogged = 0;
+        }
         pthread_mutex_unlock(&spa_pcm_sink.lock);
+        if (wasMic2) {
+            LOG_WARN(LOG_MODULE,
+                     "audio capture: closed mic2_dio handle=%p reads=%llu "
+                     "zero_reads=%llu had_nonzero=%d",
+                     handle, (unsigned long long)mic2Reads,
+                     (unsigned long long)mic2ZeroReads, mic2NonZero);
+            (void)mic2Reads;
+            (void)mic2ZeroReads;
+            (void)mic2NonZero;
+        }
     }
     if (!spa_pcm_tracked_handle(handle)) return real(handle);
     spa_pcm_io_lock();

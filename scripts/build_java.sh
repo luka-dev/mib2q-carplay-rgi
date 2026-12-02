@@ -42,7 +42,8 @@ trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 mkdir -p "$WORK/transport-tools"
 "$JAVAC" -extdirs "" -cp "$ASM_CP" -d "$WORK/transport-tools" \
     "$PROJECT_DIR/tools/java/TransportDevicePatch.java" \
-    "$PROJECT_DIR/tools/java/TouchpadWidgetPatch.java"
+    "$PROJECT_DIR/tools/java/TouchpadWidgetPatch.java" \
+    "$PROJECT_DIR/tools/java/AudioLatencyPatch.java"
 
 # build_variant <name> <stock jar> <output jar> [patch dir]
 build_variant() {
@@ -89,6 +90,7 @@ printf '%s\n' "$GEN_APP" >> "$SOURCES_LIST"
     @"$SOURCES_LIST"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" TransportDevicePatch "$STOCK_JAR" "$OUTPUT_DIR"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" TouchpadWidgetPatch "$STOCK_JAR" "$OUTPUT_DIR"
+"$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" AudioLatencyPatch "$STOCK_JAR" "$OUTPUT_DIR"
 # Compact generated metrics/Unicode tables live inside the hook JAR. Ordinary
 # builds never read firmware fonts or invoke the offline generator.
 cp -R "$PROJECT_DIR/java_resources/." "$OUTPUT_DIR/"
@@ -122,7 +124,8 @@ receipt = {
     "commit": subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip(),
     "source_dirty": bool(subprocess.check_output([
         "git", "-C", root, "status", "--porcelain", "--", "java_patch", "java_patch_cn", "java_resources",
-        "scripts/build_java.sh", "tools/java/TransportDevicePatch.java", "tools/java/TouchpadWidgetPatch.java"])),
+        "scripts/build_java.sh", "tools/java/TransportDevicePatch.java",
+        "tools/java/TouchpadWidgetPatch.java", "tools/java/AudioLatencyPatch.java"])),
     "transport_ui": {
         "stock_jar_sha256": digest(stock.read_bytes()), "classes": transport_classes,
         "sources": {name: digest((pathlib.Path(root) / name).read_bytes()) for name in (
