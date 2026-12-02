@@ -747,7 +747,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 const HMI_WAIT_FALLBACK_MS: u64 = 35_000;
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
-const UPLINK_WAIT_FALLBACK_MS: u64 = 45_000;
+const UPLINK_WAIT_FALLBACK_MS: u64 = 75_000;
 
 /// Cold-boot gate for QNX HMI readiness. Wait for `/tmp/startupFinishedFlag`
 /// (not `/tmp/carplay_settings`, which is written at t~11s whenever LastMode is
@@ -879,7 +879,10 @@ impl UplinkStartupGate {
         }
         if now_ms >= self.started_ms.saturating_add(self.fallback_ms) {
             self.ready = true;
-            eprintln!("[wireless-bt] car uplink wait timed out (45s); proceeding on 0x8022");
+            eprintln!(
+                "[wireless-bt] car uplink wait timed out ({}s); proceeding on 0x8022",
+                self.fallback_ms / 1000
+            );
             return false;
         }
         if !self.logged_wait {

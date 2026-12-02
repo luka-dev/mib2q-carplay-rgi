@@ -336,16 +336,48 @@ pub fn current_wifi_internet_setting() -> bool {
     )
 }
 
-/// True when the car has both cleared the DHCP Option 3 suppression file
-/// (`/tmp/dhcp.opts` removed by `modWLANserver.sh 1`) and brought up a WAN
-/// bearer (`/tmp/ppp_connected`, `/tmp/ppp2_connected`, or `/eso/hmi/uselocalnet`).
+#[cfg(target_os = "nto")]
+fn has_ecm1_uplink() -> bool {
+    unsafe extern "C" {
+        fn if_nametoindex(ifname: *const std::ffi::c_char) -> u32;
+    }
+    unsafe { if_nametoindex(c"ecm1".as_ptr()) != 0 }
+}
+
+#[cfg(not(target_os = "nto"))]
+fn has_ecm1_uplink() -> bool {
+    false
+}
+
+/// True when the car has cleared the DHCP Option 3 suppression file
+/// (`/tmp/dhcp.opts` removed by `modWLANserver.sh 1`) and brought up the WLAN
+/// NAT uplink. On dual-ECM cars (`ecm1` present, e.g. US MU1316), `/tmp/ppp_connected`
+/// belongs to `ecm0` (no WLAN NAT/DHCP router); only `/tmp/ppp2_connected` (`ecm1`)
+/// or `/eso/hmi/uselocalnet` enables car Wi-Fi Internet.
+pub fn is_uplink_ready_for_dual_ecm(
+    dhcp_opts: &std::path::Path,
+    ppp1: &std::path::Path,
+    ppp2: &std::path::Path,
+    uselocalnet: &std::path::Path,
+    dual_ecm: bool,
+) -> bool {
+    if dhcp_opts.exists() {
+        return false;
+    }
+    if dual_ecm {
+        ppp2.exists() || uselocalnet.exists()
+    } else {
+        ppp1.exists() || ppp2.exists() || uselocalnet.exists()
+    }
+}
+
 pub fn is_uplink_ready_with_paths(
     dhcp_opts: &std::path::Path,
     ppp1: &std::path::Path,
     ppp2: &std::path::Path,
     uselocalnet: &std::path::Path,
 ) -> bool {
-    !dhcp_opts.exists() && (ppp1.exists() || ppp2.exists() || uselocalnet.exists())
+    is_uplink_ready_for_dual_ecm(dhcp_opts, ppp1, ppp2, uselocalnet, has_ecm1_uplink())
 }
 
 pub fn is_uplink_ready() -> bool {
@@ -395,13 +427,33 @@ fn deauth_connected_clients_on_qnx(binary: &str) -> Result<(), String> {
             return Ok(());
         }
     };
-    for mac in parse_sta_macs(&output) {
-        match run_uaputl_command(binary, &["-i", "uap0", "sta_deauth", &mac]) {
+    let macs = parse_sta_macs(&output);
+    if macs.is_empty() {
+        return Ok(());
+    }
+    for mac in &macs {
+        match run_uaputl_command(binary, &["-i", "uap0", "sta_deauth", mac]) {
             Ok(_) => eprintln!(
                 "[wifi-ie] deauth {mac} after InternetAccess became active so iPhone refreshes DHCP Option 3"
             ),
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
             Err(error) => eprintln!("[wifi-ie] sta_deauth {mac} skipped: {error}"),
+        }
+    }
+    // Wait long enough to break iOS's fast-reassoc / cached-lease shortcut, then
+    // follow up once if any pre-uplink station re-joined without dropping DHCP.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    if let Ok(recheck) = run_uaputl_command(binary, &["-i", "uap0", "sta_list"]) {
+        for mac in parse_sta_macs(&recheck) {
+            if macs.iter().any(|orig| orig.eq_ignore_ascii_case(&mac)) {
+                match run_uaputl_command(binary, &["-i", "uap0", "sta_deauth", &mac]) {
+                    Ok(_) => eprintln!(
+                        "[wifi-ie] follow-up deauth {mac} after fast-reassoc to force fresh DHCP lease"
+                    ),
+                    Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
+                    Err(error) => eprintln!("[wifi-ie] follow-up sta_deauth {mac} skipped: {error}"),
+                }
+            }
         }
     }
     Ok(())
@@ -1328,6 +1380,14 @@ mod tests {
         assert!(!is_uplink_ready_with_paths(&dhcp_opts, &ppp1, &ppp2, &uselocalnet));
         std::fs::write(&uselocalnet, "").unwrap();
         assert!(is_uplink_ready_with_paths(&dhcp_opts, &ppp1, &ppp2, &uselocalnet));
+
+        // Dual-ECM (ecm1 present): /tmp/ppp_connected (ecm0) alone is NOT ready; requires ppp2 or uselocalnet.
+        std::fs::remove_file(&uselocalnet).unwrap();
+        std::fs::write(&ppp1, "").unwrap();
+        assert!(is_uplink_ready_for_dual_ecm(&dhcp_opts, &ppp1, &ppp2, &uselocalnet, false));
+        assert!(!is_uplink_ready_for_dual_ecm(&dhcp_opts, &ppp1, &ppp2, &uselocalnet, true));
+        std::fs::write(&ppp2, "").unwrap();
+        assert!(is_uplink_ready_for_dual_ecm(&dhcp_opts, &ppp1, &ppp2, &uselocalnet, true));
 
         let _ = std::fs::remove_dir_all(&root);
     }
