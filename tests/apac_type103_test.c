@@ -877,6 +877,119 @@ int main(int argc, char **argv)
     test_extension_metadata();
     test_rejections(g_stream + 4, firstFrameLength);
 
+    {
+        static const unsigned char kBufaPlain[] = {
+            0x21, 0x10, 0x05, 0x20, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x77
+        };
+        unsigned char bufaFrame[256];
+        unsigned char packet[SPA_BUFA_HEADER_SIZE + sizeof(kBufaPlain) + SPA_APAP_OVERHEAD];
+        unsigned char nonce[SPA_APAP_NONCE_SIZE];
+        unsigned char polyKey[64];
+        unsigned char zeros[64];
+        unsigned char mac[256];
+        unsigned char plainOut[64];
+        unsigned char frameBuf[MAX_FRAME];
+        size_t macAt = 0, pad, plainOutLen = 0, frameLen = 3u + sizeof(packet);
+        uint32_t seq = 0x123456u, rtp = 0x9abcdef0u;
+        spa_apap_framer_t framer;
+        const size_t bufaSplits[] = { 1, 2, 3, 7, 19, 64 };
+        size_t sIdx;
+
+        /* 11-byte header: seq24 || rtp32 || formatIndex || flags || pad[2] */
+        packet[0] = (unsigned char)(seq >> 16);
+        packet[1] = (unsigned char)(seq >> 8);
+        packet[2] = (unsigned char)seq;
+        put_be32(packet + 3, rtp);
+        packet[7] = 23;
+        packet[8] = 0;
+        packet[9] = 0;
+        packet[10] = 0;
+
+        for (sIdx = 0; sIdx < sizeof(nonce); sIdx++)
+            nonce[sIdx] = (unsigned char)(0x30u + sIdx);
+
+        memset(zeros, 0, sizeof(zeros));
+        spa_chacha20_xor(kTestKey, nonce, 0, zeros, sizeof(zeros), polyKey);
+        spa_chacha20_xor(kTestKey, nonce, 1, kBufaPlain, sizeof(kBufaPlain),
+                         packet + SPA_BUFA_HEADER_SIZE);
+
+        /* 8-byte AAD = packet[3..10] (timestamp + format/flags/pad). */
+        memcpy(mac + macAt, packet + 3, 8u); macAt += 8u;
+        pad = 8u & 15u;
+        if (pad) { memset(mac + macAt, 0, 16u - pad); macAt += 16u - pad; }
+        memcpy(mac + macAt, packet + SPA_BUFA_HEADER_SIZE, sizeof(kBufaPlain));
+        macAt += sizeof(kBufaPlain);
+        pad = sizeof(kBufaPlain) & 15u;
+        if (pad) { memset(mac + macAt, 0, 16u - pad); macAt += 16u - pad; }
+        poly1305_lengths(mac + macAt, 8u, sizeof(kBufaPlain)); macAt += 16u;
+        spa_poly1305_mac(polyKey, mac, macAt,
+                         packet + SPA_BUFA_HEADER_SIZE + sizeof(kBufaPlain));
+        memcpy(packet + SPA_BUFA_HEADER_SIZE + sizeof(kBufaPlain) + SPA_APAP_TAG_SIZE,
+               nonce, sizeof(nonce));
+
+        bufaFrame[0] = (unsigned char)(frameLen >> 8);
+        bufaFrame[1] = (unsigned char)frameLen;
+        bufaFrame[2] = SPA_BUFA_FRAME_MARKER;
+        memcpy(bufaFrame + SPA_BUFA_FRAME_PREFIX, packet, sizeof(packet));
+
+        for (sIdx = 0; sIdx < sizeof(bufaSplits) / sizeof(bufaSplits[0]); sIdx++) {
+            const uint8_t *gotFrame = 0;
+            size_t gotLen = 0, at = 0, want = bufaSplits[sIdx];
+            int rc = 0;
+
+            spa_apap_framer_init_mode(&framer, frameBuf, sizeof(frameBuf), 1);
+            while (at < frameLen) {
+                size_t step = frameLen - at;
+                size_t consumed = 0;
+                if (step > want) step = want;
+                rc = spa_apap_framer_push(&framer, bufaFrame + at, step,
+                                          &consumed, &gotFrame, &gotLen);
+                at += consumed;
+                assert(rc >= 0);
+                if (rc == 1) break;
+            }
+            assert(rc == 1 && at == frameLen && gotLen == sizeof(packet));
+            assert(memcmp(gotFrame, packet, sizeof(packet)) == 0);
+            assert(spa_bufa_open(kTestKey, gotFrame, gotLen,
+                                 plainOut, sizeof(plainOut), &plainOutLen));
+            assert(plainOutLen == sizeof(kBufaPlain));
+            assert(memcmp(plainOut, kBufaPlain, sizeof(kBufaPlain)) == 0);
+        }
+
+        /* Wrong marker (0x81) or truncated length (< 3) must reject framing. */
+        {
+            unsigned char bad[8];
+            const uint8_t *f = 0;
+            size_t fl = 0, c = 0;
+            memcpy(bad, bufaFrame, sizeof(bad));
+            bad[2] = 0x81u;
+            spa_apap_framer_init_mode(&framer, frameBuf, sizeof(frameBuf), 1);
+            assert(spa_apap_framer_push(&framer, bad, 4, &c, &f, &fl) < 0);
+            bad[0] = 0; bad[1] = 2; bad[2] = SPA_BUFA_FRAME_MARKER;
+            spa_apap_framer_init_mode(&framer, frameBuf, sizeof(frameBuf), 1);
+            assert(spa_apap_framer_push(&framer, bad, 4, &c, &f, &fl) < 0);
+        }
+
+        /* Tamper in AAD (packet[7]) or ciphertext or wrong key must fail auth. */
+        {
+            unsigned char badPkt[sizeof(packet)];
+            unsigned char badKey[SPA_APAP_KEY_SIZE];
+            memcpy(badPkt, packet, sizeof(packet));
+            badPkt[7] ^= 1u;
+            assert(!spa_bufa_open(kTestKey, badPkt, sizeof(badPkt),
+                                  plainOut, sizeof(plainOut), &plainOutLen));
+            memcpy(badPkt, packet, sizeof(packet));
+            badPkt[0] ^= 1u; /* extSeq is outside bufa AAD; tamper ciphertext too */
+            badPkt[SPA_BUFA_HEADER_SIZE] ^= 1u;
+            assert(!spa_bufa_open(kTestKey, badPkt, sizeof(badPkt),
+                                  plainOut, sizeof(plainOut), &plainOutLen));
+            memcpy(badKey, kTestKey, sizeof(badKey));
+            badKey[0] ^= 0xffu;
+            assert(!spa_bufa_open(badKey, packet, sizeof(packet),
+                                  plainOut, sizeof(plainOut), &plainOutLen));
+        }
+    }
+
     spa_apac_destroy(decoder);
     printf("OK  %u packets sealed and reopened at %zu split sizes, %ld samples within one LSB "
            "of the library (worst %.3f LSB, %.1f%% exact), both AAD variants, "

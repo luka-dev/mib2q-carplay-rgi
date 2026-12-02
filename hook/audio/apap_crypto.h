@@ -36,6 +36,9 @@
 
 #define SPA_APAP_KEY_SIZE      32u
 #define SPA_APAP_HEADER_SIZE   15u
+#define SPA_BUFA_HEADER_SIZE   11u
+#define SPA_BUFA_FRAME_PREFIX  3u
+#define SPA_BUFA_FRAME_MARKER  0x80u
 #define SPA_APAP_TAG_SIZE      16u
 #define SPA_APAP_NONCE_SIZE    8u
 #define SPA_APAP_OVERHEAD      (SPA_APAP_TAG_SIZE + SPA_APAP_NONCE_SIZE)
@@ -133,7 +136,16 @@ int spa_apap_open(const uint8_t key[SPA_APAP_KEY_SIZE],
                   uint8_t *out, size_t outCapacity,
                   size_t *plaintextLength, int *aadVariant);
 
-/* ---- BE32-inclusive frame assembly ----------------------------------------------------------
+/* Authenticate and decrypt one RTPBuffered ('bufa', packetFormatAPAP=false) packet:
+ *   packet = BE24 extSeq[3] || BE32 timestamp[4] || formatIndex[1] || flags[1] || pad[2]
+ *            || ciphertext || poly1305 tag[16] || nonce[8]
+ * AAD is header[3..10] (8 bytes). Plaintext is the raw audio access unit (no TLVs). */
+int spa_bufa_open(const uint8_t key[SPA_APAP_KEY_SIZE],
+                  const uint8_t *packet, size_t packetLength,
+                  uint8_t *out, size_t outCapacity,
+                  size_t *plaintextLength);
+
+/* ---- BE32-inclusive (APAP) / BE16+0x80 (RTPBuffered 'bufa') frame assembly -----------------
  *
  * The buffered stream is a byte stream: one read can carry part of a length prefix, or part of a
  * body, and a frame can span any number of reads.  This is the assembly, separated from the
@@ -156,9 +168,12 @@ typedef struct {
     size_t fill;
     size_t payload;      /* declared body length of the frame in progress */
     size_t remaining;
+    int isBufa;          /* 0 = BE32 APAP, 1 = BE16 + 0x80 RTPBuffered ('bufa') */
 } spa_apap_framer_t;
 
 void spa_apap_framer_init(spa_apap_framer_t *framer, uint8_t *frame, size_t frameCapacity);
+void spa_apap_framer_init_mode(spa_apap_framer_t *framer, uint8_t *frame, size_t frameCapacity,
+                               int isBufa);
 
 /* Bytes the caller should read next, capped at `max`.  Never zero. */
 size_t spa_apap_framer_want(const spa_apap_framer_t *framer, size_t max);

@@ -365,6 +365,8 @@ static void fake_release(const void *p)
     if (p == &response_object) --response_refs;
 }
 static int fake_media_flag=1,fake_media_type=1;
+static int fake_packet_format_apap = 1;
+static int64_t fake_format_index = 65;
 static const char *fake_audio_mode;
 static void *fake_dict_get(const void *dict, const void *key)
 {
@@ -375,9 +377,11 @@ static void *fake_dict_get(const void *dict, const void *key)
         if (!strcmp(name, "audioType")) return fake_media_type?"media":"telephony";
         if (!strcmp(name, "isMedia") && !fake_media_flag)return NULL;
         if (!strcmp(name, "shk")) return &key_object;
+        if (!strcmp(name, "packetFormatAPAP"))
+            return fake_packet_format_apap < 0 ? NULL : &desc_object;
         if (!strcmp(name, "type") || !strcmp(name, "audioFormatIndex") ||
             !strcmp(name, "spf") || !strcmp(name, "isMedia") ||
-            !strcmp(name, "packetFormatAPAP") || !strcmp(name, "audioFormat"))
+            !strcmp(name, "audioFormat"))
             return &desc_object; /* presence check; numeric value comes from GetInt64 */
     }
     return NULL;
@@ -388,14 +392,21 @@ static int64_t fake_dict_int(const void *dict, const void *key, int32_t *error)
     *error = 0;
     if (dict == &desc_object) {
         if (!strcmp(name, "type")) return teardown_stream_type;
-        if (!strcmp(name, "audioFormatIndex")) return 65;
+        if (!strcmp(name, "audioFormatIndex")) return fake_format_index;
         if (!strcmp(name, "spf")) return 1024;
         if (!strcmp(name, "isMedia")) {
             if(fake_media_flag==3)*error=-1;
             return fake_media_flag==1?1:0;
         }
-        if (!strcmp(name, "packetFormatAPAP")) return 1;
-        if (!strcmp(name, "audioFormat")) return 0;
+        if (!strcmp(name, "packetFormatAPAP")) {
+            if (fake_packet_format_apap < 0) {
+                *error = -1;
+                return 0;
+            }
+            return fake_packet_format_apap;
+        }
+        if (!strcmp(name, "audioFormat"))
+            return fake_format_index == SPA_AAC_LC_48K_STEREO ? INT64_C(0x800000) : 0;
     }
     *error = -1;
     return 0;
@@ -421,7 +432,27 @@ static void buffered_audio_mode_tests(void)
         assert(spa103_validate_setup_stream(&desc_object, 65, 1));
     }
     fake_audio_mode = NULL;
-    puts("audio_interposer_test: buffered spokenAudio/moviePlayback/unknown/fallback modes PASS");
+
+    /* RTPBuffered ('bufa', packetFormatAPAP=0) is accepted only for AAC-LC 48k/2 (23). */
+    fake_packet_format_apap = 0;
+    fake_format_index = SPA_AAC_LC_48K_STEREO;
+    assert(spa103_validate_setup_stream(&desc_object, SPA_AAC_LC_48K_STEREO, 1));
+    assert(!spa103_validate_setup_stream(&desc_object, SPA_APAC_48K_5_1, 1));
+    fake_packet_format_apap = -1;
+    assert(!spa103_validate_setup_stream(&desc_object, SPA_AAC_LC_48K_STEREO, 1));
+    fake_packet_format_apap = 1;
+    fake_format_index = 65;
+
+    /* MMI Spatial Audio toggle gates type-103 availability without disabling dispatcher. */
+    spa_settings_mark_received(2);
+    spa_spatial_enable = 1;
+    assert(spa_probe103() == 1 && spa_probe103_mode() == SPA_103_MODE_BOTH);
+    spa_spatial_enable = 0;
+    assert(spa_probe103_can_install_dispatcher() == 1);
+    assert(spa_probe103() == 0 && spa_probe103_mode() == 0);
+    spa_spatial_enable = 1;
+
+    puts("audio_interposer_test: buffered spokenAudio/moviePlayback/bufa/spatial-gate modes PASS");
 }
 static void *fake_typed_get(const void *dict, const void *key, uint32_t type, int32_t *error)
 { (void)type; if (error) *error = 0; return fake_dict_get(dict, key); }

@@ -349,6 +349,38 @@ int spa_apap_open(const uint8_t key[SPA_APAP_KEY_SIZE],
     return 0;
 }
 
+int spa_bufa_open(const uint8_t key[SPA_APAP_KEY_SIZE],
+                  const uint8_t *packet, size_t packetLength,
+                  uint8_t *out, size_t outCapacity,
+                  size_t *plaintextLength)
+{
+    const uint8_t *body;
+    const uint8_t *ciphertext;
+    const uint8_t *tag;
+    const uint8_t *nonce;
+    size_t bodyLength, ciphertextLength;
+
+    if (!key || !packet || !out || !plaintextLength) return 0;
+    if (packetLength < SPA_BUFA_HEADER_SIZE + SPA_APAP_OVERHEAD) return 0;
+
+    body = packet + SPA_BUFA_HEADER_SIZE;
+    bodyLength = packetLength - SPA_BUFA_HEADER_SIZE;
+    ciphertextLength = bodyLength - SPA_APAP_OVERHEAD;
+    if (ciphertextLength > outCapacity) return 0;
+    ciphertext = body;
+    tag = body + ciphertextLength;
+    nonce = tag + SPA_APAP_TAG_SIZE;
+
+    /* iOS APSTransportMessageGetBufferedAudioAADPointer: 8 bytes starting at +3. */
+    if (!spa_aead_verify(key, nonce, packet + 3, 8u,
+                         ciphertext, ciphertextLength, tag))
+        return 0;
+
+    spa_chacha20_xor(key, nonce, 1, ciphertext, ciphertextLength, out);
+    *plaintextLength = ciphertextLength;
+    return 1;
+}
+
 /* ---- the TLV prefix ------------------------------------------------------------------------ */
 
 static int spa_read_uleb128(const uint8_t *data, size_t length, size_t *at, uint64_t *value)
@@ -545,23 +577,36 @@ int spa_apap_parse_extension(const uint8_t *plaintext, size_t length,
     return 0;
 }
 
-/* ---- BE32-inclusive frame assembly ---------------------------------------------------------- */
+/* ---- BE32-inclusive (APAP) / BE16+0x80 (RTPBuffered 'bufa') frame assembly ----------------- */
 
-void spa_apap_framer_init(spa_apap_framer_t *framer, uint8_t *frame, size_t frameCapacity)
+static size_t spa_apap_framer_prefix_size(const spa_apap_framer_t *framer)
+{
+    return framer->isBufa ? SPA_BUFA_FRAME_PREFIX : 4u;
+}
+
+void spa_apap_framer_init_mode(spa_apap_framer_t *framer, uint8_t *frame, size_t frameCapacity,
+                               int isBufa)
 {
     if (!framer) return;
     memset(framer, 0, sizeof(*framer));
     framer->frame = frame;
     framer->frameCapacity = frame ? frameCapacity : 0;
+    framer->isBufa = isBufa ? 1 : 0;
+}
+
+void spa_apap_framer_init(spa_apap_framer_t *framer, uint8_t *frame, size_t frameCapacity)
+{
+    spa_apap_framer_init_mode(framer, frame, frameCapacity, 0);
 }
 
 size_t spa_apap_framer_want(const spa_apap_framer_t *framer, size_t max)
 {
-    size_t want;
+    size_t want, prefixSize;
 
     if (!framer || !max) return max;
-    if (framer->remaining == 0 && framer->headerFill < sizeof(framer->header))
-        want = sizeof(framer->header) - framer->headerFill;
+    prefixSize = spa_apap_framer_prefix_size(framer);
+    if (framer->remaining == 0 && framer->headerFill < prefixSize)
+        want = prefixSize - framer->headerFill;
     else
         want = framer->remaining;
     if (!want || want > max) want = max;
@@ -572,29 +617,41 @@ int spa_apap_framer_push(spa_apap_framer_t *framer, const uint8_t *data, size_t 
                          size_t *consumed, const uint8_t **frame, size_t *frameLength)
 {
     size_t at = 0;
+    size_t prefixSize;
 
     if (consumed) *consumed = 0;
     if (!framer || (!data && length)) return -1;
+    prefixSize = spa_apap_framer_prefix_size(framer);
 
     while (at < length) {
-        if (framer->remaining == 0 && framer->headerFill < sizeof(framer->header)) {
-            size_t want = sizeof(framer->header) - framer->headerFill;
+        if (framer->remaining == 0 && framer->headerFill < prefixSize) {
+            size_t want = prefixSize - framer->headerFill;
             if (want > length - at) want = length - at;
             memcpy(framer->header + framer->headerFill, data + at, want);
             framer->headerFill += want;
             at += want;
-            if (framer->headerFill < sizeof(framer->header)) continue;
+            if (framer->headerFill < prefixSize) continue;
 
             {
-                const uint32_t declared = ((uint32_t)framer->header[0] << 24) |
-                                          ((uint32_t)framer->header[1] << 16) |
-                                          ((uint32_t)framer->header[2] << 8) |
-                                          (uint32_t)framer->header[3];
-                if (declared < sizeof(framer->header)) {
+                uint32_t declared;
+                if (framer->isBufa) {
+                    if (framer->header[2] != SPA_BUFA_FRAME_MARKER) {
+                        if (consumed) *consumed = at;
+                        return -1;
+                    }
+                    declared = ((uint32_t)framer->header[0] << 8) |
+                               (uint32_t)framer->header[1];
+                } else {
+                    declared = ((uint32_t)framer->header[0] << 24) |
+                               ((uint32_t)framer->header[1] << 16) |
+                               ((uint32_t)framer->header[2] << 8) |
+                               (uint32_t)framer->header[3];
+                }
+                if (declared < prefixSize) {
                     if (consumed) *consumed = at;
                     return -1;
                 }
-                framer->payload = (size_t)declared - sizeof(framer->header);
+                framer->payload = (size_t)declared - prefixSize;
                 /* An oversized frame is not a truncation to recover from: the two sides would be
                  * out of step for the rest of the stream. */
                 if (framer->payload > framer->frameCapacity) {

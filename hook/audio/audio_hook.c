@@ -682,10 +682,19 @@ static void spa_feedback_forget(void *session, int anySession)
     if (old) cfa_rel(old);
 }
 
-/* Type-103 is armed only by the startup environment, before AirTunesServer_EnsureCreated. */
-static int spa_probe103(void)
+/* Installed once at server creation whenever buffered support is configured. */
+static int spa_probe103_can_install_dispatcher(void)
 {
     return spa_audio_config()->buffered && spa103_private_image_compatible();
+}
+
+/* Type-103 is offered in /info and negotiated in SETUP when buffered mode is
+ * armed and the MMI "Spatial Audio" setting is ON. When OFF, media falls back
+ * to realtime type-100/102 where UpMix still runs independently. */
+static int spa_probe103(void)
+{
+    (void)spa_spatial_reload();
+    return spa_probe103_can_install_dispatcher() && spa_spatial_enable;
 }
 
 /* Both halves of the buffered-audio contract (the /info descriptor and the
@@ -800,10 +809,21 @@ static int spa103_index_supported_on_fixed_48k(int64_t index)
            index == SPA_APAC_48K_5_1_2;
 }
 
+static int spa103_read_packet_format_apap(const void *streamDesc, int *isApap)
+{
+    int64_t value = 0;
+
+    if (!streamDesc || !spa_cf_get_i64(streamDesc, "packetFormatAPAP", &value))
+        return 0;
+    if (isApap) *isApap = value ? 1 : 0;
+    return 1;
+}
+
 static int spa103_validate_setup_stream(const void *streamDesc,
                                         int64_t formatIndex, int haveKey)
 {
     int64_t value = -1;
+    int packetFormatAPAP = 1;
     char text[32] = { 0 };
 
     if (!spa103_index_supported_on_fixed_48k(formatIndex)) {
@@ -816,9 +836,15 @@ static int spa103_validate_setup_stream(const void *streamDesc,
         LOG_ERROR(LOG_MODULE, "buffer103: rejecting SETUP without a 32-byte shk");
         return 0;
     }
-    if (!spa_cf_get_i64(streamDesc, "packetFormatAPAP", &value) || !value) {
+    if (!spa103_read_packet_format_apap(streamDesc, &packetFormatAPAP)) {
         LOG_ERROR(LOG_MODULE,
-                  "buffer103: rejecting SETUP without packetFormatAPAP=true");
+                  "buffer103: rejecting SETUP without packetFormatAPAP");
+        return 0;
+    }
+    if (!packetFormatAPAP && formatIndex != SPA_AAC_LC_48K_STEREO) {
+        LOG_ERROR(LOG_MODULE,
+                  "buffer103: rejecting SETUP packetFormatAPAP=false with non-AAC index=%lld",
+                  (long long)formatIndex);
         return 0;
     }
     value = -1;
@@ -1374,6 +1400,8 @@ typedef struct {
     uint32_t sequence;
     spa103_magic_cookie_t magicCookies[SPA_103_MAX_MAGIC_COOKIES];
     size_t magicCookieCount;
+    int64_t latestCookieId;
+    int haveLatestCookieId;
     /* Bumped whenever a stored cookie's CONTENT changes.  The id stays the same across a track
      * change, so it cannot be what tells the decoder to reconfigure. */
     uint32_t cookieGeneration;
@@ -1389,6 +1417,7 @@ typedef struct {
      * with no HKDF anywhere on this path.  Cleared on every teardown. */
     uint8_t shk[SPA_APAP_KEY_SIZE];
     int haveKey;
+    int packetFormatAPAP;            /* 1 = APAP (BE32+TLVs), 0 = RTPBuffered 'bufa' (BE16+0x80) */
     int64_t formatIndex;
     int haveSoundCheckTarget;
     uint8_t soundCheckMediaKind;
@@ -1400,6 +1429,7 @@ typedef struct {
     uint32_t sequence;
     int listenSock;
     int isControl;
+    int packetFormatAPAP;
 } spa103_thread_arg_t;
 
 static pthread_mutex_t spa103_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1687,7 +1717,8 @@ typedef struct {
     uint32_t sourceChannels;
     uint32_t outputChannels;
     uint32_t channelLayoutTag;
-    int64_t formatIndex;           /* active TLV-2 index, corrected by cookie/PCM geometry */
+    int packetFormatAPAP;          /* 1 = APAP, 0 = RTPBuffered 'bufa' */
+    int64_t formatIndex;           /* active TLV-2 / SETUP index, corrected by cookie/PCM geometry */
     enum spa_decoded_pcm_kind decodedPcmKind;
     int64_t ignoredFormatIndex;    /* last announcement we had no decoder for, to log it once */
     uint64_t lastTransitionId;
@@ -1910,6 +1941,7 @@ static const spa_apac_codec_api_t *spa103_codec_for_index(int64_t index);
 
 /* Called with the receiver lock NOT held. */
 static void spa103_render_start(uint32_t generation, int64_t formatIndex, int haveKey,
+                                int packetFormatAPAP,
                                 size_t compressedBufferBytes,
                                 int haveSoundCheckTarget,
                                 uint8_t soundCheckMediaKind,
@@ -2005,6 +2037,7 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     spa103_render.sourceChannels = 0;
     spa103_render.outputChannels = outputChannels;
     spa103_render.channelLayoutTag = 0;
+    spa103_render.packetFormatAPAP = packetFormatAPAP ? 1 : 0;
     spa103_render.formatIndex = formatIndex;
     spa103_render.decodedPcmKind = SPA_DECODED_PCM_OTHER;
     spa103_render.ignoredFormatIndex = -1;
@@ -2243,7 +2276,7 @@ static void spa103_render_stop(void)
                 (unsigned long long)queueAllocationFailures);
 }
 
-static uint32_t spa103_apap_sequence(const uint8_t *packet);
+static uint32_t spa103_packet_sequence(const uint8_t *packet, int isApap);
 
 /* Keep anomaly traffic bounded even if a damaged stream fails continuously:
  * the first occurrence and powers of two preserve onset and growth without
@@ -2264,14 +2297,15 @@ static void spa103_trace_packet_anomaly(const char *stage, uint64_t count,
                 stage, (unsigned long long)count, status);
 }
 
-/* Sequence is in the authenticated APAP header.  TCP cannot legitimately lose
- * one complete record, so a discontinuity names a framing/sender boundary,
- * not a QSA problem.  FLUSHBUFFERED clears the baseline below because it may
+/* Sequence is in the authenticated APAP or RTPBuffered ('bufa') header.  TCP cannot
+ * legitimately lose one complete record, so a discontinuity names a framing/sender
+ * boundary, not a QSA problem.  FLUSHBUFFERED clears the baseline below because it may
  * intentionally move to a later inclusive boundary. */
 /* flushEpoch: the epoch the caller judged this packet against. */
-static void spa103_note_authenticated_sequence(const uint8_t *packet, uint32_t flushEpoch)
+static void spa103_note_authenticated_sequence(const uint8_t *packet, int isApap,
+                                               uint32_t flushEpoch)
 {
-    uint32_t sequence = spa103_apap_sequence(packet);
+    uint32_t sequence = spa103_packet_sequence(packet, isApap);
     uint32_t expected = 0;
     uint64_t gaps = 0;
 
@@ -2521,10 +2555,66 @@ static int32_t spa103_apap_media_scale(const uint8_t *packet)
     return (int32_t)value;
 }
 
-static uint32_t spa103_apap_sequence(const uint8_t *packet)
+static uint32_t spa103_packet_sequence(const uint8_t *packet, int isApap)
 {
-    return ((uint32_t)packet[12] << 16) | ((uint32_t)packet[13] << 8) |
-           (uint32_t)packet[14];
+    if (isApap)
+        return ((uint32_t)packet[12] << 16) | ((uint32_t)packet[13] << 8) |
+               (uint32_t)packet[14];
+    return ((uint32_t)packet[0] << 16) | ((uint32_t)packet[1] << 8) |
+           (uint32_t)packet[2];
+}
+
+static uint32_t spa103_packet_rtp(const uint8_t *packet, int isApap)
+{
+    if (isApap)
+        return (uint32_t)spa103_media_time_to_rtp(
+            spa103_apap_media_value(packet), spa103_apap_media_scale(packet));
+    return ((uint32_t)packet[3] << 24) | ((uint32_t)packet[4] << 16) |
+           ((uint32_t)packet[5] << 8) | (uint32_t)packet[6];
+}
+
+/* Decrypt and parse either APAP (packetFormatAPAP=1) or RTPBuffered 'bufa'
+ * (packetFormatAPAP=0).  *stageOut is 0 on auth/decrypt failure and 1 on TLV
+ * parse failure. */
+static int spa103_open_packet(const uint8_t *key, const uint8_t *packet, size_t length,
+                              int isApap, uint8_t *plaintext, size_t plaintextCapacity,
+                              spa_apap_extension_t *ext, const uint8_t **audioOut,
+                              size_t *audioLenOut, int *stageOut)
+{
+    size_t plainLength = 0;
+    int variant = 0;
+
+    memset(ext, 0, sizeof(*ext));
+    *audioOut = 0;
+    *audioLenOut = 0;
+    *stageOut = 0;
+
+    if (isApap) {
+        if (!spa_apap_open(key, packet, length, plaintext, plaintextCapacity,
+                           &plainLength, &variant))
+            return 0;
+        if (variant == SPA_APAP_AAD_EXTENSION) {
+            if (!spa_apap_parse_extension(plaintext, plainLength, ext,
+                                          audioOut, audioLenOut)) {
+                *stageOut = 1;
+                return 0;
+            }
+        } else {
+            *audioOut = plaintext;
+            *audioLenOut = plainLength;
+        }
+        return 1;
+    }
+
+    if (!spa_bufa_open(key, packet, length, plaintext, plaintextCapacity, &plainLength))
+        return 0;
+    *audioOut = plaintext;
+    *audioLenOut = plainLength;
+    if (packet[7] != 0) {
+        ext->hasFormatIndex = 1;
+        ext->formatIndex = packet[7];
+    }
+    return 1;
 }
 
 static int spa103_render_set_rate(uint32_t generation, int64_t rate)
@@ -2669,11 +2759,10 @@ static int spa103_render_flush(uint32_t generation, const spa_apap_flush_range_t
 
 /* Called only after the packet authenticated, so an unauthenticated header cannot move the flush
  * window. Returns 1 while the packet is inside the inclusive FLUSH range. */
-static int spa103_render_drop_for_flush(const uint8_t *packet)
+static int spa103_render_drop_for_flush(const uint8_t *packet, int isApap)
 {
-    uint32_t sequence = spa103_apap_sequence(packet);
-    uint32_t rtp = (uint32_t)spa103_media_time_to_rtp(
-        spa103_apap_media_value(packet), spa103_apap_media_scale(packet));
+    uint32_t sequence = spa103_packet_sequence(packet, isApap);
+    uint32_t rtp = spa103_packet_rtp(packet, isApap);
     uint64_t discarded = 0;
     int drop, crossed = 0;
 
@@ -2716,7 +2805,14 @@ static uint8_t *spa103_copy_cookie(int haveId, int64_t id, size_t *sizeOut)
     for (i = 0; i < spa103_receiver.magicCookieCount; i++) {
         const spa103_magic_cookie_t *slot = &spa103_receiver.magicCookies[i];
         if (haveId && slot->id != id) continue;
-        if (!haveId && spa103_receiver.magicCookieCount != 1) break;
+        if (!haveId && spa103_receiver.magicCookieCount != 1) {
+            if (!spa103_receiver.packetFormatAPAP &&
+                spa103_receiver.haveLatestCookieId) {
+                if (slot->id != spa103_receiver.latestCookieId) continue;
+            } else {
+                break;
+            }
+        }
         if (!slot->bytes || !slot->size) break;
         copy = (uint8_t *)malloc(slot->size);
         if (copy) {
@@ -3107,16 +3203,17 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
     uint8_t key[SPA_APAP_KEY_SIZE];
     spa_apap_extension_t ext;
     const uint8_t *audio = 0;
-    size_t audioLength = 0, plainLength = 0;
+    size_t audioLength = 0;
     uint32_t frames = 0;
     uint32_t packetSequence = 0, packetRTP = 0;
     uint32_t cookieGeneration;
     uint32_t flushEpoch;
     uint64_t anomalyCount = 0;
-    int variant = 0, rc, state;
+    int openStage = 0, isApap = 1, rc, state;
 
     pthread_mutex_lock(&spa103_render.lock);
     state = spa103_render.state;
+    isApap = spa103_render.packetFormatAPAP;
     pthread_mutex_unlock(&spa103_render.lock);
     if (state != SPA_103_RENDER_WAITING && state != SPA_103_RENDER_RUNNING &&
         state != SPA_103_RENDER_COOKIE_FAILED && state != SPA_103_RENDER_UNSUPPORTED_LAYOUT)
@@ -3126,40 +3223,27 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
     memcpy(key, spa103_receiver.shk, sizeof(key));
     pthread_mutex_unlock(&spa103_lock);
 
-    if (!spa_apap_open(key, packet, length, plaintext, sizeof(plaintext),
-                       &plainLength, &variant)) {
-        pthread_mutex_lock(&spa103_render.lock);
-        anomalyCount = ++spa103_render.authFailed;
-        pthread_mutex_unlock(&spa103_render.lock);
-        spa103_trace_packet_anomaly("auth", anomalyCount, SPA_APAC_ERR_DECODE);
+    if (!spa103_open_packet(key, packet, length, isApap, plaintext,
+                            sizeof(plaintext), &ext, &audio, &audioLength,
+                            &openStage)) {
         memset(key, 0, sizeof(key));
+        pthread_mutex_lock(&spa103_render.lock);
+        anomalyCount = openStage == 0 ? ++spa103_render.authFailed
+                                      : ++spa103_render.tlvFailed;
+        pthread_mutex_unlock(&spa103_render.lock);
+        spa103_trace_packet_anomaly(openStage == 0 ? "auth" : "extension",
+                                    anomalyCount, SPA_APAC_ERR_DECODE);
         return SPA103_RENDER_FRAME_CONSUMED;
     }
     memset(key, 0, sizeof(key));
 
-    packetSequence = spa103_apap_sequence(packet);
-    packetRTP = (uint32_t)spa103_media_time_to_rtp(
-        spa103_apap_media_value(packet), spa103_apap_media_scale(packet));
+    packetSequence = spa103_packet_sequence(packet, isApap);
+    packetRTP = spa103_packet_rtp(packet, isApap);
     pthread_mutex_lock(&spa103_render.lock);
     flushEpoch = spa103_render.flushEpoch;
     pthread_mutex_unlock(&spa103_render.lock);
-    if (spa103_render_drop_for_flush(packet))
+    if (spa103_render_drop_for_flush(packet, isApap))
         return SPA103_RENDER_FRAME_CONSUMED;
-
-    memset(&ext, 0, sizeof(ext));
-    if (variant == SPA_APAP_AAD_EXTENSION) {
-        if (!spa_apap_parse_extension(plaintext, plainLength, &ext, &audio, &audioLength)) {
-            pthread_mutex_lock(&spa103_render.lock);
-            anomalyCount = ++spa103_render.tlvFailed;
-            pthread_mutex_unlock(&spa103_render.lock);
-            spa103_trace_packet_anomaly("extension", anomalyCount,
-                                        SPA_APAC_ERR_DECODE);
-            return SPA103_RENDER_FRAME_CONSUMED;
-        }
-    } else {
-        audio = plaintext;
-        audioLength = plainLength;
-    }
 
     /* A refused cookie used to end the session's audio: the state stuck and
      * every later packet was swallowed here, so one transient decoder failure
@@ -3190,7 +3274,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
         return SPA103_RENDER_FRAME_RETRY; /* authenticated AU remains receiver-owned */
 
     if (!audioLength) {
-        spa103_note_authenticated_sequence(packet, flushEpoch);
+        spa103_note_authenticated_sequence(packet, isApap, flushEpoch);
         pthread_mutex_lock(&spa103_render.lock);
         spa103_observe_extension_locked(&ext);
         spa103_render.stateOnlyPackets++;
@@ -3199,7 +3283,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
     }
 
     if (spa103_render.probeFraming) {
-        spa103_note_authenticated_sequence(packet, flushEpoch);
+        spa103_note_authenticated_sequence(packet, isApap, flushEpoch);
 #if ENABLE_AUDIO_DIAGNOSTICS
         static int reported;
         /* Elementary-stream dump for offline decoder work: 4-byte little-endian length, then
@@ -3294,7 +3378,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
             return SPA103_RENDER_FRAME_RETRY;
         }
         pthread_mutex_unlock(&spa103_render.lock);
-        spa103_note_authenticated_sequence(packet, flushEpoch);
+        spa103_note_authenticated_sequence(packet, isApap, flushEpoch);
         pthread_mutex_lock(&spa103_render.lock);
         spa_soundcheck_discontinuity(&spa103_render.soundCheck);
         spa103_render.haveExtensionMediaKind = 0;
@@ -3476,7 +3560,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                     (unsigned)spa103_render.outputChannels);
     } else {
         pthread_mutex_unlock(&spa103_render.lock);
-        spa103_note_authenticated_sequence(packet, flushEpoch);
+        spa103_note_authenticated_sequence(packet, isApap, flushEpoch);
         pthread_mutex_lock(&spa103_render.lock);
         spa103_observe_extension_locked(&ext);
         if (ext.hasFormatIndex &&
@@ -3734,47 +3818,36 @@ static int spa103_queue_frame(const uint8_t *packet, size_t length,
     uint8_t key[SPA_APAP_KEY_SIZE];
     spa_apap_extension_t ext;
     const uint8_t *audio = 0;
-    size_t audioLength = 0, plainLength = 0;
+    size_t audioLength = 0;
     uint32_t sequence, rtp;
     uint64_t anomalyCount = 0, discarded = 0;
-    int variant = 0, result, crossed = 0;
+    int openStage = 0, isApap = 1, result, crossed = 0;
 
     if (!packet || !length || !plaintext) return 0;
+    pthread_mutex_lock(&spa103_render.lock);
+    isApap = spa103_render.packetFormatAPAP;
+    pthread_mutex_unlock(&spa103_render.lock);
     pthread_mutex_lock(&spa103_lock);
     memcpy(key, spa103_receiver.shk, sizeof(key));
     pthread_mutex_unlock(&spa103_lock);
-    if (!spa_apap_open(key, packet, length, plaintext, plaintextCapacity,
-                       &plainLength, &variant)) {
+    if (!spa103_open_packet(key, packet, length, isApap, plaintext,
+                            plaintextCapacity, &ext, &audio, &audioLength,
+                            &openStage)) {
         memset(key, 0, sizeof(key));
         pthread_mutex_lock(&spa103_render.lock);
-        anomalyCount = ++spa103_render.authFailed;
+        anomalyCount = openStage == 0 ? ++spa103_render.authFailed
+                                      : ++spa103_render.tlvFailed;
         pthread_mutex_unlock(&spa103_render.lock);
-        spa103_trace_packet_anomaly("auth-queue", anomalyCount,
-                                    SPA_APAC_ERR_DECODE);
+        spa103_trace_packet_anomaly(openStage == 0 ? "auth-queue" : "extension-queue",
+                                    anomalyCount, SPA_APAC_ERR_DECODE);
         return 0;
     }
     memset(key, 0, sizeof(key));
-    memset(&ext, 0, sizeof(ext));
-    if (variant == SPA_APAP_AAD_EXTENSION) {
-        if (!spa_apap_parse_extension(plaintext, plainLength, &ext,
-                                      &audio, &audioLength)) {
-            pthread_mutex_lock(&spa103_render.lock);
-            anomalyCount = ++spa103_render.tlvFailed;
-            pthread_mutex_unlock(&spa103_render.lock);
-            spa103_trace_packet_anomaly("extension-queue", anomalyCount,
-                                        SPA_APAC_ERR_DECODE);
-            return 0;
-        }
-    } else {
-        audio = plaintext;
-        audioLength = plainLength;
-    }
     (void)audio;
     (void)audioLength;
 
-    sequence = spa103_apap_sequence(packet);
-    rtp = (uint32_t)spa103_media_time_to_rtp(
-        spa103_apap_media_value(packet), spa103_apap_media_scale(packet));
+    sequence = spa103_packet_sequence(packet, isApap);
+    rtp = spa103_packet_rtp(packet, isApap);
     pthread_mutex_lock(&spa103_render.lock);
     result = spa_apap_lifecycle_enqueue(&spa103_render.lifecycle,
                                         packet, length, sequence, rtp,
@@ -7516,6 +7589,8 @@ static void spa103_clear_magic_cookies_locked(void)
         spa103_receiver.magicCookies[i].id = 0;
     }
     spa103_receiver.magicCookieCount = 0;
+    spa103_receiver.latestCookieId = 0;
+    spa103_receiver.haveLatestCookieId = 0;
 }
 
 /* Takes ownership of bytes. Pioneer keeps the first value for an ID and ignores duplicates; match
@@ -7555,8 +7630,20 @@ static int spa103_store_magic_cookie(int64_t id, uint8_t *bytes, size_t size)
          * but whatever played first. */
         if (slot->size == size && bytes && slot->bytes &&
             memcmp(slot->bytes, bytes, size) == 0) {
+            int switchedLatest = !spa103_receiver.packetFormatAPAP &&
+                (!spa103_receiver.haveLatestCookieId ||
+                 spa103_receiver.latestCookieId != id);
+            spa103_receiver.latestCookieId = id;
+            spa103_receiver.haveLatestCookieId = 1;
+            if (switchedLatest) spa103_receiver.cookieGeneration++;
             pthread_mutex_unlock(&spa103_lock);
             free(bytes);
+            if (switchedLatest) {
+                LOG_INFO(LOG_MODULE,
+                         "buffer103: SETMAGICCOOKIE selected stored id=%lld for bufa sequence=%u",
+                         (long long)id, (unsigned)sequence);
+                return 1;
+            }
             LOG_INFO(LOG_MODULE,
                      "buffer103: duplicate SETMAGICCOOKIE id=%lld ignored sequence=%u",
                      (long long)id, (unsigned)sequence);
@@ -7568,6 +7655,8 @@ static int spa103_store_magic_cookie(int64_t id, uint8_t *bytes, size_t size)
         free(slot->bytes);
         slot->bytes = bytes;
         slot->size = size;
+        spa103_receiver.latestCookieId = id;
+        spa103_receiver.haveLatestCookieId = 1;
         spa103_receiver.cookieGeneration++;
         sequence = spa103_receiver.sequence;
         pthread_mutex_unlock(&spa103_lock);
@@ -7597,6 +7686,10 @@ static int spa103_store_magic_cookie(int64_t id, uint8_t *bytes, size_t size)
         slot->id = id;
         slot->bytes = bytes;
         slot->size = size;
+        spa103_receiver.latestCookieId = id;
+        spa103_receiver.haveLatestCookieId = 1;
+        if (!spa103_receiver.packetFormatAPAP && spa103_receiver.magicCookieCount > 1)
+            spa103_receiver.cookieGeneration++;
         stored = 1;
 #if ENABLE_AUDIO_DIAGNOSTICS
         if (log_verbose()) {
@@ -8436,7 +8529,8 @@ HOOK_EXPORT int AirTunesServer_EnsureCreated(void)
     }
 
     err = real_ensure_created();
-    if (!err && spa_probe103_mode() && !spa103_install_buffered_dispatcher())
+    if (!err && spa_probe103_can_install_dispatcher() &&
+        !spa103_install_buffered_dispatcher())
         LOG_ERROR(LOG_MODULE,
                   "buffer103: early RTSP dispatcher install failed; buffered audio unavailable");
     return err;
@@ -8605,7 +8699,8 @@ static void *spa103_thread_main(void *opaque)
     const uint32_t sequence = arg->sequence;
     const int listenSock = arg->listenSock;
     const int isControl = arg->isControl;
-    const char *transport = isControl ? "RTCP" : "APAP";
+    const int isBufa = !isControl && !arg->packetFormatAPAP;
+    const char *transport = isControl ? "RTCP" : (isBufa ? "BUFA" : "APAP");
     const int diagnostics = ENABLE_AUDIO_DIAGNOSTICS && log_verbose();
     const int dumpBinary = diagnostics && getenv("AUDIO_DUMP_APAP") != NULL;
     const size_t captureLimit = dumpBinary ?
@@ -8699,8 +8794,10 @@ static void *spa103_thread_main(void *opaque)
         }
     }
     if (dumpBinary) {
-        snprintf(path, sizeof(path), isControl ? "/tmp/spatial_rtcp_%u.bin"
-                                               : "/tmp/spatial_apap_%u.bin",
+        snprintf(path, sizeof(path),
+                 isControl ? "/tmp/spatial_rtcp_%u.bin"
+                           : (isBufa ? "/tmp/spatial_bufa_%u.bin"
+                                     : "/tmp/spatial_apap_%u.bin"),
                  (unsigned)sequence);
         captureFd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (captureFd < 0)
@@ -8716,7 +8813,7 @@ static void *spa103_thread_main(void *opaque)
                       "buffer103: cannot allocate APAP framing/lifecycle scratch (%u bytes each)",
                       (unsigned)SPA_103_APAP_MAX_FRAME);
         if (!frameBuf || !queuePlaintext) goto done;
-        spa_apap_framer_init(&framer, frameBuf, SPA_103_APAP_MAX_FRAME);
+        spa_apap_framer_init_mode(&framer, frameBuf, SPA_103_APAP_MAX_FRAME, isBufa);
     }
     LOG_INFO(LOG_MODULE,
              "buffer103: iPhone connected; draining %s generation=%u capture=%s limit=%u",
@@ -9244,6 +9341,7 @@ static int spa_setup_buffered_receiver(void *session, void *request, void *respo
     void *streamDesc = 0, *responseDesc = 0;
     uint8_t shk[SPA_APAP_KEY_SIZE] = { 0 };
     int64_t formatIndex = 0;
+    int packetFormatAPAP = 1;
     int haveKey = 0;
     uint64_t streamID = 0;
     int64_t supportsDynamicStreamID = 0;
@@ -9264,6 +9362,7 @@ static int spa_setup_buffered_receiver(void *session, void *request, void *respo
     audioBufferSize = spa103_audio_buffer_size(streamDesc);
     haveKey = spa103_read_shk(streamDesc, shk);
     if (!spa_cf_get_i64(streamDesc, "audioFormatIndex", &formatIndex)) formatIndex = 0;
+    (void)spa103_read_packet_format_apap(streamDesc, &packetFormatAPAP);
     haveSoundCheckTarget = spa103_read_soundcheck_target(
         streamDesc, &soundCheckMediaKind, &soundCheckTargetDb);
     if (!spa103_validate_setup_stream(streamDesc, formatIndex, haveKey)) {
@@ -9320,6 +9419,7 @@ static int spa_setup_buffered_receiver(void *session, void *request, void *respo
     spa103_receiver.nowPlayingRetryQueued = 0;
     memcpy(spa103_receiver.shk, shk, sizeof(spa103_receiver.shk));
     spa103_receiver.haveKey = haveKey;
+    spa103_receiver.packetFormatAPAP = packetFormatAPAP ? 1 : 0;
     spa103_receiver.formatIndex = formatIndex;
     spa103_receiver.haveSoundCheckTarget = haveSoundCheckTarget;
     spa103_receiver.soundCheckMediaKind = soundCheckMediaKind;
@@ -9329,7 +9429,8 @@ static int spa_setup_buffered_receiver(void *session, void *request, void *respo
     pthread_mutex_lock(&spa_pcm_sink.lock);
     spa_media_transport_setup(&spa_pcm_sink.transport);
     pthread_mutex_unlock(&spa_pcm_sink.lock);
-    spa103_render_start(generation, formatIndex, haveKey, (size_t)audioBufferSize,
+    spa103_render_start(generation, formatIndex, haveKey, packetFormatAPAP,
+                        (size_t)audioBufferSize,
                         haveSoundCheckTarget, soundCheckMediaKind,
                         soundCheckTargetDb);
     latencyMs = spa103_upmix_extra_latency_ms(&upmixName);
@@ -9381,6 +9482,7 @@ static int spa_setup_buffered_receiver(void *session, void *request, void *respo
     threadArg->sequence = sequence;
     threadArg->listenSock = sock;
     threadArg->isControl = 0;
+    threadArg->packetFormatAPAP = packetFormatAPAP ? 1 : 0;
 
     pthread_mutex_lock(&spa103_lock);
     if (!spa103_setup_current_locked(session, sequence) ||
@@ -9422,9 +9524,10 @@ static int spa_setup_buffered_receiver(void *session, void *request, void *respo
     spa_write_setup103_plist(response, "hook_response", sequence);
     LOG_WARN(LOG_MODULE,
              "buffer103: response committed {type:103,dataPort:%d,audioBufferSize:%d,"
-             "arrivalToRenderLatencyMs:%lld,streamID:%llu}; APAP receiver/render rail live "
+             "arrivalToRenderLatencyMs:%lld,streamID:%llu}; %s receiver/render rail live "
              "(upmix=%s: extra latency includes configured look-ahead over the 512 frames the car is tuned to)",
              port, audioBufferSize, (long long)latencyMs, (unsigned long long)streamID,
+             packetFormatAPAP ? "APAP" : "RTPBuffered/bufa",
              upmixName);
     return 0;
 
