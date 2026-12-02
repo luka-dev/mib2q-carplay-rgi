@@ -382,6 +382,26 @@ def main() -> None:
             time.sleep(0.2)
         assert read_sh_vars(cached_env, ["CP_PASSPHRASE"])["CP_PASSPHRASE"] == conman_secret
 
+        # 12. Cached CP_PASSPHRASE in existing .env matches live uaputl PSK when persistence.sqlite
+        # has stale/unflushed or missing passphrases; stale cached CP_PASSPHRASE still fails closed (78).
+        out_env.write_text(f"export CP_PASSPHRASE='{conman_secret}'\nexport CP_MODEL='MHI2Q'\n")
+        out_env.chmod(0o600)
+        make_db(db, "UnflushedOldKey39", "10.173.189.1", "2c:dc:ad:56:64:3e",
+                conman_json={"Role": 1, "WLANActive": True, "WLANAP": {"Active": True, "Key0": "UnflushedConMan"}})
+        make_uaputl_cfg(cfg, "Audi_MMI_Q7", conman_secret, 11)
+        subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+        assert read_sh_vars(out_env, ["CP_PASSPHRASE"])["CP_PASSPHRASE"] == conman_secret
+
+        out_env.write_text(f"export CP_PASSPHRASE='{conman_secret}'\n")
+        # DB missing passphrase completely (e.g. concurrent persistence busy/incomplete); cache matches PSK -> succeeds.
+        make_db(db, None, "10.173.189.1", "2c:dc:ad:56:64:3e")
+        subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+        assert read_sh_vars(out_env, ["CP_PASSPHRASE"])["CP_PASSPHRASE"] == conman_secret
+
+        out_env.write_text("export CP_PASSPHRASE='WrongCachedPassword'\n")
+        mismatch = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        assert mismatch.returncode == 78
+
     print("wireless_autoconf host tests: PASS")
 
 

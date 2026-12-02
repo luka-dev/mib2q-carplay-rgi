@@ -1101,13 +1101,29 @@ EOF
         reset_pairings || { sync; exit 1; }
     fi
     sync
-    echo "Making sure it is saved (20 s)..."
+    echo "========================================"
+    echo "CarPlay installation SUCCESSFUL!"
+    echo "Waiting ${CARPLAY_SAVE_WAIT:-20}s to commit filesystem and persistence..."
+    echo "========================================"
     sleep "${CARPLAY_SAVE_WAIT:-20}"   # host tests set 0
     if [ "$WANT_RESET_PAIRINGS" = 1 ]; then
         wipe_wireless_pairings || true
     fi
-    sync
-    echo "DONE (install). Reboot the HU to load."
+    sync; sync
+    if [ "$(uname -s 2>/dev/null)" = QNX ] && [ "${CARPLAY_AUTO_REBOOT:-1}" = 1 ]; then
+        if [ -x /net/rcc/usr/apps/mib2_ioc_flash ] && command -v on >/dev/null 2>&1; then
+            echo "Flushing persistence and triggering clean soft reboot via IOC..."
+            if on -f rcc /usr/apps/mib2_ioc_flash reboot; then
+                echo "Soft reboot initiated (all settings saved cleanly). Wait ~60s for HU restart."
+            else
+                echo "WARN: clean IOC reboot command failed; please reboot the HU cleanly."
+            fi
+        else
+            echo "DONE (install). /net/rcc/usr/apps/mib2_ioc_flash unavailable; reboot the HU cleanly."
+        fi
+    else
+        echo "DONE (install). Reboot the HU to load."
+    fi
     ;;
 reset-pairings)
     rm -f "$LIST"

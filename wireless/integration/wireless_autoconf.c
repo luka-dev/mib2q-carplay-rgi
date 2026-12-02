@@ -220,11 +220,39 @@ static int decode_hex_bytes(const char *hex, uint8_t *out, size_t nbytes)
     return 0;
 }
 
+static void erase_buf(void *p, size_t n)
+{
+    volatile uint8_t *vp = (volatile uint8_t *)p;
+    while (n--) *vp++ = 0;
+}
+
 static int consttime_eq(const uint8_t *a, const uint8_t *b, size_t n)
 {
     uint8_t diff = 0;
     for (size_t i = 0; i < n; ++i) diff |= (uint8_t)(a[i] ^ b[i]);
     return diff == 0;
+}
+
+/* Verify candidate WPA2 passphrase against expected PBKDF2-HMAC-SHA1 PSK.
+ * Returns 1 on match (sets *have_pass = 1, copies into out_pass),
+ * 0 if syntactically valid (sets *have_pass = 1) but mismatched, or -1 if invalid. */
+static int try_passphrase_candidate(const char *candidate, const char *ssid,
+                                    const uint8_t expected_psk[32],
+                                    char out_pass[64], int *have_pass)
+{
+    if (!candidate || !candidate[0]) return -1;
+    size_t len = strlen(candidate);
+    if (len < 8 || len > 63 || has_control_chars(candidate, len)) return -1;
+    *have_pass = 1;
+    uint8_t derived_psk[32];
+    pbkdf2_hmac_sha1_32(candidate, ssid, derived_psk);
+    int matched = consttime_eq(derived_psk, expected_psk, 32);
+    erase_buf(derived_psk, sizeof(derived_psk));
+    if (matched) {
+        memcpy(out_pass, candidate, len + 1);
+        return 1;
+    }
+    return 0;
 }
 
 /* ---- Existing env reader -------------------------------------------------- */
@@ -238,6 +266,7 @@ typedef struct {
     char pairing_id[256];
     char ie_monitor[16];
     char vehicle_engine[32];
+    char passphrase[64];
 } existing_pins;
 
 static int unquote_shell_value(const char *src, char *dst, size_t cap)
@@ -328,7 +357,14 @@ static void read_existing_env(const char *path, existing_pins *pins)
             copy_bounded(pins->ie_monitor, sizeof(pins->ie_monitor), val);
         else if (key_eq(p, klen, "IAP2_VEHICLE_ENGINE"))
             copy_bounded(pins->vehicle_engine, sizeof(pins->vehicle_engine), val);
+        else if (key_eq(p, klen, "CP_PASSPHRASE")) {
+            size_t plen = strlen(val);
+            if (plen >= 8 && plen <= 63 && !has_control_chars(val, plen))
+                copy_bounded(pins->passphrase, sizeof(pins->passphrase), val);
+        }
+        erase_buf(val, sizeof(val));
     }
+    erase_buf(line, sizeof(line));
     fclose(f);
 }
 
@@ -1027,15 +1063,18 @@ int main(int argc, char **argv)
     existing_pins pins;
     read_existing_env(out_path, &pins);
     if (pins.manual) {
+        erase_buf(&pins, sizeof(pins));
         return 0;
     }
 
     sqlite3 *db = NULL;
     if (sqlite3_open_v2(db_path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
         if (db) sqlite3_close(db);
+        erase_buf(&pins, sizeof(pins));
         fprintf(stderr, "wireless_autoconf: cannot open %s\n", db_path);
         return 75;
     }
+    sqlite3_busy_timeout(db, 1000);
 
     conman_wlan_state cm;
     parse_conman_wlan_json(db, &cm);
@@ -1043,7 +1082,8 @@ int main(int argc, char **argv)
         ((cm.has_wlan_active && !cm.wlan_active) ||
          (cm.has_ap_active && !cm.ap_active))) {
         sqlite3_close(db);
-        memset(&cm, 0, sizeof(cm));
+        erase_buf(&cm, sizeof(cm));
+        erase_buf(&pins, sizeof(pins));
         fprintf(stderr, "wireless_autoconf: Wi-Fi AP disabled in persistence\n");
         return 76;
     }
@@ -1052,15 +1092,17 @@ int main(int argc, char **argv)
     int channel = 0;
     if (parse_uaputl_cfg(cfg_path, ssid, psk_hex, &channel) != 0) {
         sqlite3_close(db);
-        memset(&cm, 0, sizeof(cm));
+        erase_buf(&cm, sizeof(cm));
+        erase_buf(&pins, sizeof(pins));
         fprintf(stderr, "wireless_autoconf: waiting for valid %s\n", cfg_path);
         return 75;
     }
 
-    uint8_t expected_psk[32], derived_psk[32];
+    uint8_t expected_psk[32];
     if (decode_hex_bytes(psk_hex, expected_psk, 32) != 0) {
         sqlite3_close(db);
-        memset(&cm, 0, sizeof(cm));
+        erase_buf(&cm, sizeof(cm));
+        erase_buf(&pins, sizeof(pins));
         fprintf(stderr, "wireless_autoconf: malformed PSK in %s\n", cfg_path);
         return 78;
     }
@@ -1070,34 +1112,20 @@ int main(int argc, char **argv)
 
     /* ConMan's primary AP passphrase lives in flushed 0x3F57B91D key=2 JSON ("WLANAP"."Key0");
      * 0x01B800E1 key=39 is write-only with flush=0 and can be stale or missing on disk. */
-    if (cm.has_key0) {
-        size_t clen = strlen(cm.key0);
-        if (clen >= 8 && clen <= 63 && !has_control_chars(cm.key0, clen)) {
-            have_pass = 1;
-            pbkdf2_hmac_sha1_32(cm.key0, ssid, derived_psk);
-            if (consttime_eq(derived_psk, expected_psk, 32)) {
-                memcpy(passphrase, cm.key0, clen + 1);
-                psk_matched = 1;
-            }
-        }
+    if (cm.has_key0 &&
+        try_passphrase_candidate(cm.key0, ssid, expected_psk, passphrase, &have_pass) == 1) {
+        psk_matched = 1;
     }
-    memset(&cm, 0, sizeof(cm));
+    erase_buf(&cm, sizeof(cm));
 
     if (!psk_matched) {
         char legacy_pass[64] = {0};
         if (read_type2_string(db, AP_PARTITION, KEY_PASSPHRASE,
-                              legacy_pass, sizeof(legacy_pass)) == 0) {
-            size_t llen = strlen(legacy_pass);
-            if (llen >= 8 && llen <= 63) {
-                have_pass = 1;
-                pbkdf2_hmac_sha1_32(legacy_pass, ssid, derived_psk);
-                if (consttime_eq(derived_psk, expected_psk, 32)) {
-                    memcpy(passphrase, legacy_pass, llen + 1);
-                    psk_matched = 1;
-                }
-            }
+                              legacy_pass, sizeof(legacy_pass)) == 0 &&
+            try_passphrase_candidate(legacy_pass, ssid, expected_psk, passphrase, &have_pass) == 1) {
+            psk_matched = 1;
         }
-        memset(legacy_pass, 0, sizeof(legacy_pass));
+        erase_buf(legacy_pass, sizeof(legacy_pass));
     }
 
     int have_ip = (read_type2_string(db, AP_PARTITION, KEY_IP_ADDRESS,
@@ -1107,13 +1135,23 @@ int main(int argc, char **argv)
         have_ip = (discover_ap_ipv4(ip_addr, sizeof(ip_addr)) == 0);
     }
 
+    /* Fall back to cached CP_PASSPHRASE in wireless_carplay.env when DB records are
+     * unflushed or transiently busy, provided PBKDF2 matches the live uaputl PSK. */
+    if (!psk_matched &&
+        try_passphrase_candidate(pins.passphrase, ssid, expected_psk, passphrase, &have_pass) == 1) {
+        psk_matched = 1;
+    }
+    erase_buf(pins.passphrase, sizeof(pins.passphrase));
+
     if (!have_pass || !have_ip) {
-        memset(passphrase, 0, sizeof(passphrase));
+        erase_buf(passphrase, sizeof(passphrase));
+        erase_buf(&pins, sizeof(pins));
         fprintf(stderr, "wireless_autoconf: incomplete or invalid AP persistence records\n");
         return 78;
     }
     if (!psk_matched) {
-        memset(passphrase, 0, sizeof(passphrase));
+        erase_buf(passphrase, sizeof(passphrase));
+        erase_buf(&pins, sizeof(pins));
         fprintf(stderr, "wireless_autoconf: persistence passphrase does not match uaputl PSK\n");
         return 78;
     }
