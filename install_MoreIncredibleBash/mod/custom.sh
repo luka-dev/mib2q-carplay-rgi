@@ -138,7 +138,11 @@ OLD_FW_MARK=/tmp/carplay_unverified_fw_ok
 # unverified train; a second run in the same power cycle installs anyway.
 foreign_mods() {   # names of the other CarPlay mods found on the unit, space-separated
     m=
-    { [ -e /mnt/app/root/mibsi ] || [ -e /mnt/app/eso/lib/libmhi2qcarplaycluster.so ]; } && m="$m MIBSI"
+    # The MIBSI uninstaller can leave the directory behind after removing its files.
+    for f in /mnt/app/eso/lib/libmhi2qcarplaycluster.so /mnt/app/root/mibsi/* \
+             /mnt/app/root/mibsi/.[!.]* /mnt/app/root/mibsi/..?*; do
+        [ -e "$f" ] && { m="$m MIBSI"; break; }
+    done
     [ -e /mnt/app/root/carplay-altscreen ] && m="$m CarPlay-AltScreen"
     for f in /mnt/app/root/hooks/libaltscreen111_mhi2q.so /mnt/app/mibr-* /mnt/app/root/hooks/mibr-*; do
         [ -e "$f" ] && { m="$m mibr"; break; }

@@ -157,12 +157,17 @@ has carplay_hook_cn.jar && [ ! -e "$U/$JARS/carplay_hook.jar" ] || fail cn "want
 unit; run "cat $T/jp" || fail jp "install failed"
 has carplay_hook.jar && [ ! -e "$U/$JARS/carplay_hook_cn.jar" ] || fail jp "JP: want carplay_hook.jar"
 
+unit; mkdir "$U/mnt/app/root/mibsi"
+run "cat $T/us" || fail mibsi-empty "an empty MIBSI directory blocked installation"
+grep -q 'DONE' "$T/log" && [ ! -e "$U/tmp/carplay_foreign_mod_ok" ] ||
+    fail mibsi-empty "unexpected foreign-mod warning"
+
 # another CarPlay mod on the unit (MIBSI, the yuedizhibo AltScreen, mibr): the first run only
 # warns and changes nothing, the second installs
-for mod in mnt/app/root/mibsi mnt/app/eso/lib/libmhi2qcarplaycluster.so mnt/app/root/carplay-altscreen \
+for mod in mnt/app/root/mibsi/version mnt/app/eso/lib/libmhi2qcarplaycluster.so mnt/app/root/carplay-altscreen \
            mnt/app/root/hooks/libaltscreen111_mhi2q.so mnt/app/mibr-carplay111.noadvertise; do
     unit; mkdir -p "$U/${mod%/*}"
-    case $mod in */mibsi|*/carplay-altscreen) mkdir "$U/$mod" ;; *) : > "$U/$mod" ;; esac
+    case $mod in */carplay-altscreen) mkdir "$U/$mod" ;; *) : > "$U/$mod" ;; esac
     cp -R "$U" "$T/before"
     run "cat $T/us" && fail "$mod" "installer did not stop on another CarPlay mod"
     grep -q 'ANOTHER CARPLAY MOD IS INSTALLED' "$T/log" && grep -q 'RUN THE INSTALL AGAIN' "$T/log" || fail "$mod" "no warning"
