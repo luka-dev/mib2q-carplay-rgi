@@ -5,6 +5,7 @@
 #include "audio_queue.h"
 #include "media.h"
 #include "stock210_abi.h"
+#include <stdlib.h>
 #include <time.h>
 #ifndef HOOK_AUDIO
 #define HOOK_AUDIO 1
@@ -17,6 +18,7 @@ struct stream {
     cp_audio_queue *queue;
     cp_audio_codec *encoder;
     uint64_t format;
+    unsigned eff_latency;
     uint64_t instance_id;
     uint64_t generation;
     cp_audio_geometry geometry;
@@ -105,17 +107,43 @@ static int stream_mutation_matches(void *jitter,struct stream_ticket t)
     struct stream *current=find(jitter);
     return t.stream ? current==t.stream && current->instance_id==t.instance_id : !current;
 }
+/* Keep stock/negotiated wireless main-audio jitter buffer (1000 ms from
+ * audioLatencyMs) by default: a 320 ms cap starved 2.4 GHz burst/Spotify
+ * streams into zero-cushion stuttering. AUDIO_RT_BUFFER_MS=160..1200 can still
+ * clamp it explicitly for tuning; 0 or unset leaves it uncapped, while
+ * speech/telephony (80 ms) stays untouched. */
+static unsigned wireless_rt_buffer_cap_ms(void)
+{
+    const char *v=getenv("AUDIO_RT_BUFFER_MS");
+    char *end=NULL;
+    unsigned long n;
+    if(!v || !*v)return 0u;
+    n=strtoul(v,&end,0);
+    if(end==v || *end)return 0u;
+    if(n==0u)return 0u;
+    if(n<160u)return 160u;
+    if(n>1200u)return 1200u;
+    return (unsigned)n;
+}
 HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
 {
     pthread_once(&jb_once,resolve_jb);
     uint64_t format=cp_media_audio_format(jitter);
     unsigned media_latency=cp_media_audio_latency(jitter);
     unsigned eff_latency=latency<0?0:(unsigned)latency;
+    int is_alt=cp_media_audio_is_alt(jitter);
+    unsigned rt_cap=wireless_rt_buffer_cap_ms();
+    int native_latency=latency;
     if(media_latency>eff_latency)eff_latency=media_latency;
     /* 2.4 GHz Wi-Fi RTT jitter can reach 80-120 ms; raise non-zero wireless
      * AltAudio (slot 101, e.g. 80 ms) floor to 160 ms so brief spikes never
      * drop AUs, without adding 80 ms latency to bidirectional telephony (100). */
-    if(eff_latency>0u && eff_latency<160u && cp_media_audio_is_alt(jitter))eff_latency=160u;
+    if(eff_latency>0u && eff_latency<160u && is_alt)eff_latency=160u;
+    if(rt_cap>0u && !is_alt && cp_media_enabled() &&
+       (format || media_latency || latency>=500)) {
+        if(eff_latency>rt_cap)eff_latency=rt_cap;
+        if(native_latency>(int)rt_cap)native_latency=(int)rt_cap;
+    }
     cp_audio_geometry geometry;
     int is_compressed=cp_audio_geometry_for(format,&geometry)==0;
     /* Create codec/queue outside tx_lock/rx_lock so starting AltAudio (101)
@@ -136,10 +164,14 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
         if(new_q)cp_audio_queue_destroy(new_q);
         return kStateErr;
     }
-    err=real_jb.init?real_jb.init(jitter,rate,bpf,latency):kUnsupportedErr;
+    err=real_jb.init?real_jb.init(jitter,rate,bpf,native_latency):kUnsupportedErr;
     if(err || !is_compressed) {
         stream_mutation_unlock();
         if(new_q)cp_audio_queue_destroy(new_q);
+        if(!err && native_latency!=latency) {
+            LOG_INFO(LOG_MODULE,"pcm stream rate=%d bpf=%d latency=%d eff=%d status=%d",
+                     rate,bpf,latency,native_latency,err);
+        }
         return err;
     }
     pthread_mutex_lock(&lock);
@@ -148,7 +180,7 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     else if(!new_q) err=kUnsupportedErr;
     else {
         s->queue=new_q; new_q=NULL;
-        s->format=format; s->geometry=geometry; s->instance_id=++stream_generation;
+        s->format=format; s->eff_latency=eff_latency; s->geometry=geometry; s->instance_id=++stream_generation;
         s->generation=s->instance_id; s->jitter=jitter;
     }
     pthread_mutex_unlock(&lock);

@@ -91,7 +91,9 @@ size_t tel_build_power_union(const uint8_t* stock, size_t stock_len, uint8_t* ou
  * EVT_TEL_CALLS so wireless CarPlay (where stock DSICarplay.updateCallState is not
  * populated over Wi-Fi) shows incoming/active/held calls on the cluster.
  * Status is mapped to stock DSICarplay CallState values: 0 disconnected, 1 active,
- * 2 holding, 3 connecting (sending/ringing/connecting); direction: 0 incoming, 1 outgoing. */
+ * 2 holding, 3 connecting (sending/ringing/connecting).  Direction TLV 3 uses
+ * iAP2 R29 Table 97-48 (0 unknown, 1 incoming, 2 outgoing) and is mapped to
+ * DSICarplay CallDirection (0 incoming, 1 outgoing). */
 #define TEL_CALLS_MAX     7
 
 typedef struct {

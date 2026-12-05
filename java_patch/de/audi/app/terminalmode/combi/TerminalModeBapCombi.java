@@ -356,9 +356,15 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         private int lastCoverId, lastPictureId;
         /* Observed live: real artwork follows the iOS placeholder after 0.5 to 0.7 s. */
         private static final long COVER_HOLD_MS = 1500L;
+        /* YouTube Music / iOS 27 emits transient empty TrackData during track skips while
+         * buffering the next stream.  Hold previous VC track text + artwork for 2.5 s so
+         * the cluster never flashes "Unknown", while still clearing on genuine stops. */
+        private static final long EMPTY_TRACK_CLEAR_DELAY_MS = 2500L;
         private String shownPath;       /* picture last sent to the VC, null for none */
         private boolean holding;
         private int holdSequence;
+        private boolean emptyClearHolding;
+        private int emptyClearSequence;
         private boolean metadataFromCarPlay = false;
         private int lastLoggedTotalTime = -1;
         private boolean loggedPositivePlayPos = false;
@@ -386,6 +392,18 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
                     + suspended + " metaCP=" + metadataFromCarPlay
                     + " active=" + com.luka.carplay.core.CarPlayApp.isActive());
                 return;
+            }
+            if (emptyClearHolding) {
+                /* Wait for either the next track or the empty-track debounce timeout so
+                 * artwork is not dropped earlier than the held track metadata. */
+                CoverArt art = CoverArt.getInstance();
+                boolean hasArt;
+                synchronized (art) {
+                    hasArt = art.matches(currentTitle, currentArtist) && art.getPath() != null;
+                }
+                if (!hasArt) {
+                    return;
+                }
             }
             if (currentTitle.length() + currentArtist.length() + currentAlbum.length() > 0)
                 publish(true);
@@ -467,17 +485,75 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         private synchronized void holdExpired(int sequence) {
             if (!holding || sequence != holdSequence) return;
             holding = false;
-            if (suspended || !metadataFromCarPlay ||
+            if (suspended || emptyClearHolding || !metadataFromCarPlay ||
                     !com.luka.carplay.core.CarPlayApp.isActive()) return;
             publish(true, false);
         }
 
+        private boolean isEmptyTrack(String title, String artist, String album) {
+            return title.length() == 0 && artist.length() == 0 && album.length() == 0;
+        }
+
+        private boolean startEmptyClear() {
+            if (emptyClearHolding) return true;
+            if (this.this$0.context == null || this.this$0.context.getDispatcher() == null) {
+                return false;
+            }
+            final int sequence = ++emptyClearSequence;
+            try {
+                this.this$0.context.getDispatcher().execute(new Runnable() {
+                    public void run() { emptyClearExpired(sequence); }
+                }, EMPTY_TRACK_CLEAR_DELAY_MS);
+                emptyClearHolding = true;
+                return true;
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        private void cancelEmptyClear() {
+            emptyClearHolding = false;
+            ++emptyClearSequence;
+        }
+
+        private synchronized void emptyClearExpired(int sequence) {
+            if (!emptyClearHolding || sequence != emptyClearSequence) return;
+            emptyClearHolding = false;
+            if (suspended) return;
+            cancelHold();
+            currentTitle = "";
+            currentArtist = "";
+            currentAlbum = "";
+            metadataFromCarPlay = com.luka.carplay.core.CarPlayApp.isActive();
+            publish(false, false);
+        }
+
         public synchronized void updateNowPlayingData(TrackDataChangedEvent event) {
             if (suspended) return;
-            currentTitle = event.getTitle() == null ? "" : event.getTitle();
-            currentArtist = event.getArtist() == null ? "" : event.getArtist();
-            currentAlbum = event.getAlbum() == null ? "" : event.getAlbum();
-            metadataFromCarPlay = com.luka.carplay.core.CarPlayApp.isActive();
+            String title = event.getTitle() == null ? "" : event.getTitle();
+            String artist = event.getArtist() == null ? "" : event.getArtist();
+            String album = event.getAlbum() == null ? "" : event.getAlbum();
+            boolean carplayActive = com.luka.carplay.core.CarPlayApp.isActive();
+            if (isEmptyTrack(title, artist, album)) {
+                if (metadataFromCarPlay && carplayActive
+                        && !isEmptyTrack(currentTitle, currentArtist, currentAlbum)
+                        && startEmptyClear()) {
+                    return;
+                }
+                cancelEmptyClear();
+                cancelHold();
+                currentTitle = "";
+                currentArtist = "";
+                currentAlbum = "";
+                metadataFromCarPlay = carplayActive;
+                publish(false, false);
+                return;
+            }
+            cancelEmptyClear();
+            currentTitle = title;
+            currentArtist = artist;
+            currentAlbum = album;
+            metadataFromCarPlay = carplayActive;
             publish(false);
         }
 
@@ -494,6 +570,7 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         private synchronized void resetCoverMerge() {
             lastCoverId = lastPictureId = 0;
             shownPath = null;
+            cancelEmptyClear();
             cancelHold();
             currentTitle = "";
             currentArtist = "";

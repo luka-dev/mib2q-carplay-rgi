@@ -136,6 +136,12 @@ static int native_flush(snd_pcm_t *h, int channel)
 { assert(h == &media_device && channel == SND_PCM_CHANNEL_PLAYBACK); ++native_flushes; return 0; }
 static int native_drain(snd_pcm_t *h)
 { assert(h == &media_device); ++native_drains; return 0; }
+static void native_audio_stream_stop(void *stream, unsigned char drain)
+{
+    (void)stream;
+    (void)drain;
+    (void)snd_pcm_plugin_flush(&media_device, SND_PCM_CHANNEL_PLAYBACK);
+}
 static int native_prepare(snd_pcm_t *h, int channel)
 { assert(h == &media_device && channel == SND_PCM_CHANNEL_PLAYBACK); ++native_prepares; return 0; }
 static int native_open_name(snd_pcm_t **handle, char *name, int mode)
@@ -860,6 +866,7 @@ static void *test_dlsym(void *scope, const char *name)
     SYMBOL("snd_pcm_plugin_status", native_status);
     SYMBOL("snd_pcm_plugin_flush", native_flush);
     SYMBOL("snd_pcm_plugin_playback_drain", native_drain);
+    SYMBOL("AudioStreamStop", native_audio_stream_stop);
     SYMBOL("snd_pcm_plugin_prepare", native_prepare);
     SYMBOL("snd_pcm_channel_info", native_info);
     SYMBOL("snd_pcm_nonblock_mode", native_nonblock);
@@ -1314,6 +1321,31 @@ static void speech_capture_latency_tests(void)
     assert(snd_pcm_plugin_flush(&media_device, SND_PCM_CHANNEL_PLAYBACK) == 0);
     assert(native_flushes == flushesBefore + 1);
     assert(native_drains == drainsBefore);
+
+    /* AudioStreamStop(media, drain=0) fast-discards QSA when 103 is not taking over;
+     * explicit drain=1 retains blocking flush semantics. */
+    {
+        uint8_t mockMediaStream[128];
+        int32_t sType = 100, aType = SPA_DIO_AUDIO_TYPE_MEDIA;
+        memset(mockMediaStream, 0, sizeof(mockMediaStream));
+        memcpy(mockMediaStream + 0x6c, &sType, sizeof(sType));
+        memcpy(mockMediaStream + 0x70, &aType, sizeof(aType));
+
+        flushesBefore = native_flushes;
+        drainsBefore = native_drains;
+        AudioStreamStop(mockMediaStream, 0);
+        assert(native_drains == drainsBefore + 1);
+        assert(native_flushes == flushesBefore);
+        assert(spa_pcm_sink.stockMediaStopDiscardDepth == 0);
+
+        flushesBefore = native_flushes;
+        drainsBefore = native_drains;
+        AudioStreamStop(mockMediaStream, 1);
+        assert(native_flushes == flushesBefore + 1);
+        assert(native_drains == drainsBefore);
+        assert(spa_pcm_sink.stockMediaStopDiscardDepth == 0);
+    }
+
     assert(spa_media_route_stock_end(&spa_pcm_sink.route, &request_object, 0));
     spa_pcm_sink.route.reacquire_after_ns = 0;
     spa_pcm_sink.handle = NULL;
@@ -1746,6 +1778,92 @@ static void real_sync_and_latency_tests(void)
     puts("audio_interposer_test: live QSA anchor, instant pause, type 100/103 latencies PASS");
 }
 
+static void buffered_ramp_and_speech_recovery_tests(void)
+{
+    static int32_t period[SPA_PCM_SINK_PERIOD_FRAMES * 6u];
+    const int32_t fullSample = 100000000;
+    uint32_t cap = spa103_ring_frames();
+    int speechStream = 0;
+    size_t p, i;
+    int32_t prevLast = 0;
+    uint64_t t = UINT64_C(50000000000);
+
+    spa103_render.ring = calloc(cap * 6u, sizeof(int32_t));
+    spa103_render.ringSequence = calloc(cap, sizeof(uint32_t));
+    spa103_render.ringRTP = calloc(cap, sizeof(uint32_t));
+    assert(spa103_render.ring && spa103_render.ringSequence && spa103_render.ringRTP);
+    for (i = 0; i < cap * 6u; i++)
+        spa103_render.ring[i] = fullSample;
+    spa103_render.generation = 11u;
+    spa103_render.state = SPA_103_RENDER_RUNNING;
+    spa103_render.outputChannels = 6u;
+    spa103_render.head = 0;
+    spa103_render.fill = 12u * SPA_PCM_SINK_PERIOD_FRAMES;
+    spa103_render.reservedReadFrames = 0;
+    spa103_render.primed = 1;
+    spa103_render.primeTargetFrames = 0;
+    spa103_render.rampFrames = 0;
+    spa103_render.rampPos = 0;
+    spa_apap_lifecycle_init(&spa103_render.lifecycle, 256u * 1024u);
+    spa_apap_lifecycle_set_rate(&spa103_render.lifecycle, 0);
+
+    /* Pausing->playing re-arms synchronized 160 ms fade-in without dropping PCM. */
+    assert(spa103_render_set_rate(11u, 1) == 1);
+    assert(spa103_render.rampFrames == SPA_103_RESUME_RAMP_FRAMES);
+    assert(spa103_render.rampPos == 0);
+    assert(spa103_render.fill == 12u * SPA_PCM_SINK_PERIOD_FRAMES);
+
+    /* Uncommitted retry (accepted=0) does not advance rampPos. */
+    assert(spa_buffered_pcm_peek(period, SPA_PCM_SINK_PERIOD_FRAMES, 6u) ==
+           SPA_PCM_SINK_PERIOD_FRAMES);
+    assert(period[0] >= 0 && period[0] < 100);
+    assert(spa_buffered_pcm_commit(0u, 6u) == 0u);
+    assert(spa103_render.rampPos == 0u);
+
+    /* Full 10-period swell ramps monotonically, then period 11 passes bit-exact. */
+    for (p = 0; p < 10u; p++) {
+        int32_t first, last;
+        assert(spa_buffered_pcm_peek(period, SPA_PCM_SINK_PERIOD_FRAMES, 6u) ==
+               SPA_PCM_SINK_PERIOD_FRAMES);
+        first = period[0];
+        last = period[(SPA_PCM_SINK_PERIOD_FRAMES - 1u) * 6u];
+        assert(first >= prevLast && last > first);
+        prevLast = last;
+        assert(spa_buffered_pcm_commit(SPA_PCM_SINK_PERIOD_FRAMES, 6u) ==
+               SPA_PCM_SINK_PERIOD_FRAMES);
+    }
+    assert(prevLast == fullSample);
+    assert(spa103_render.rampFrames == 0u && spa103_render.rampPos == 0u);
+
+    assert(spa_buffered_pcm_peek(period, SPA_PCM_SINK_PERIOD_FRAMES, 6u) ==
+           SPA_PCM_SINK_PERIOD_FRAMES);
+    for (i = 0; i < SPA_PCM_SINK_PERIOD_FRAMES * 6u; i++)
+        assert(period[i] == fullSample);
+    assert(spa_buffered_pcm_commit(SPA_PCM_SINK_PERIOD_FRAMES, 6u) ==
+           SPA_PCM_SINK_PERIOD_FRAMES);
+
+    /* Stuck stock speech stream (type=4) preempted cleanly past grace and re-arms ramp. */
+    memset(&spa_pcm_sink.route, 0, sizeof(spa_pcm_sink.route));
+    assert(spa_media_route_stock_begin_type(&spa_pcm_sink.route, &speechStream, 4) == 1);
+    spa_pcm_sink_check_speech_preempt(SPA_PCM_SINK_PERIOD_FRAMES, t);
+    assert(spa_media_route_blocked(&spa_pcm_sink.route));
+    spa_pcm_sink_check_speech_preempt(SPA_PCM_SINK_PERIOD_FRAMES,
+                                      t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS);
+    assert(!spa_media_route_blocked(&spa_pcm_sink.route));
+    assert(spa103_render.rampFrames == SPA_103_RESUME_RAMP_FRAMES);
+    assert(spa_media_route_stock_end(&spa_pcm_sink.route, &speechStream, t));
+
+    spa_apap_lifecycle_dispose(&spa103_render.lifecycle);
+    free(spa103_render.ring); spa103_render.ring = NULL;
+    free(spa103_render.ringSequence); spa103_render.ringSequence = NULL;
+    free(spa103_render.ringRTP); spa103_render.ringRTP = NULL;
+    spa103_render.generation = 0;
+    spa103_render.state = 0;
+    spa103_render.rampFrames = 0;
+    spa103_render.rampPos = 0;
+    puts("audio_interposer_test: buffered resume ramp-in and speech recovery PASS");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "scene-lookahead")) {
@@ -1782,6 +1900,7 @@ int main(int argc, char **argv)
     buffered_contract_tests();
     speech_capture_latency_tests();
     real_sync_and_latency_tests();
+    buffered_ramp_and_speech_recovery_tests();
     free(spa_pcm_sink.scratch);
     spa_pcm_sink.scratch = NULL; spa_pcm_sink.scratchBytes = 0;
     free(image_base);

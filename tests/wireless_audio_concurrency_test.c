@@ -28,6 +28,7 @@ static struct {
     pthread_mutex_t *pause_gate;
     pthread_t pause_thread;
     int armed,paused,resume;
+    int custom_init,last_native_latency;
     uint8_t incoming[1452],write_key[32];size_t incoming_len;
 } test={.lock=PTHREAD_MUTEX_INITIALIZER,.changed=PTHREAD_COND_INITIALIZER};
 static uint8_t native_session[6000],native_pcm[960*2];
@@ -67,9 +68,18 @@ int cp_pair_open(const uint8_t *key,const uint8_t *nonce,const void *aad,size_t 
 }
 #endif
 static int native_init(void *j,int rate,int bpf,int latency)
-{ assert(j==jitter() && rate==48000 && bpf==2 && !latency);++test.native_inits;return 0; }
+{
+    test.last_native_latency=latency;
+    if(!test.custom_init) {
+        assert(j==jitter() && rate==48000 && bpf==2 && !latency);
+    }
+    ++test.native_inits;return 0;
+}
 static void native_free(void *j)
-{ assert(j==jitter());pthread_mutex_lock(&test.lock);++test.native_frees;pthread_mutex_unlock(&test.lock); }
+{
+    assert(j==jitter() || (test.custom_init && j==native_session+S_ALT+32));
+    pthread_mutex_lock(&test.lock);++test.native_frees;pthread_mutex_unlock(&test.lock);
+}
 static int native_reset(void *j)
 { assert(j==jitter());++test.native_resets;return 0; }
 static int native_read(void *j,void *out,size_t n)
@@ -290,6 +300,98 @@ int main(void)
     test.fail_send=0;send_mic(12345+960);assert(sessions[0].streams[0].send_nonce==2);
     RTPJitterBufferFree(jitter());cp_media_forget((void *)1);
     for(unsigned i=0;i<AUDIO_STREAMS;++i)assert(!streams[i].jitter);
+    /* Verify wireless MainAudio RT buffer cap (320 ms default, env override, telephony/alt isolation). */
+    {
+        const char *saved_owner = getenv("CARPLAY_DIO_OWNER_MODE");
+        const char *saved_media = getenv("CP_WIRELESS_MEDIA");
+        const char *saved_cap = getenv("AUDIO_RT_BUFFER_MS");
+        char *owner_copy = saved_owner ? strdup(saved_owner) : NULL;
+        char *media_copy = saved_media ? strdup(saved_media) : NULL;
+        char *cap_copy = saved_cap ? strdup(saved_cap) : NULL;
+        void *alt_jitter = native_session + S_ALT + 32;
+        struct media_stream *ms = &sessions[0].streams[0];
+        struct media_stream *alt_ms = &sessions[0].streams[1];
+        struct stream *st;
+
+        assert(!setenv("CARPLAY_DIO_OWNER_MODE", "wireless", 1));
+        assert(!setenv("CP_WIRELESS_MEDIA", "1", 1));
+        assert(!unsetenv("AUDIO_RT_BUFFER_MS"));
+        test.custom_init = 1;
+
+        memset(native_session, 0, sizeof(native_session));
+        media_mutation_lock();
+        sessions[0].owner = (void *)1; sessions[0].session = native_session;
+        sessions[0].generation = ++media_generation;
+
+        /* 1) MainAudio compressed with stock 1000 ms latency stays 1000 ms by default. */
+        memset(ms, 0, sizeof(*ms));
+        ms->active = 1; ms->type = 100; ms->wire_type = 100;
+        ms->audio_format = UINT64_C(1) << 30; ms->audio_latency_ms = 1000;
+        ms->generation = ++media_generation;
+        media_mutation_unlock();
+        assert(!RTPJitterBufferInit(jitter(), 48000, 2, 1000));
+        assert(test.last_native_latency == 1000);
+        st = find(jitter());
+        assert(st && st->queue && st->eff_latency == 1000u);
+        RTPJitterBufferFree(jitter());
+
+        /* 2) Speech/telephony 80 ms on MainAudio stays untouched at 80 ms. */
+        media_mutation_lock();
+        ms->audio_format = UINT64_C(1) << 29; ms->audio_latency_ms = 80;
+        ms->generation = ++media_generation;
+        media_mutation_unlock();
+        assert(!RTPJitterBufferInit(jitter(), 24000, 2, 80));
+        assert(test.last_native_latency == 80);
+        st = find(jitter());
+        assert(st && st->queue && st->eff_latency == 80u);
+        RTPJitterBufferFree(jitter());
+
+        /* 3) AltAudio 80 ms raises floor to 160 ms and ignores non-alt cap. */
+        media_mutation_lock();
+        memset(alt_ms, 0, sizeof(*alt_ms));
+        alt_ms->active = 1; alt_ms->type = 101; alt_ms->wire_type = 101;
+        alt_ms->audio_format = UINT64_C(1) << 30; alt_ms->audio_latency_ms = 80;
+        alt_ms->generation = ++media_generation;
+        media_mutation_unlock();
+        assert(!RTPJitterBufferInit(alt_jitter, 48000, 2, 80));
+        assert(test.last_native_latency == 80);
+        st = find(alt_jitter);
+        assert(st && st->queue && st->eff_latency == 160u);
+        RTPJitterBufferFree(alt_jitter);
+
+        /* 4) AUDIO_RT_BUFFER_MS override, clamping [160..1200], and 0=disabled. */
+        assert(!setenv("AUDIO_RT_BUFFER_MS", "280", 1));
+        media_mutation_lock();
+        ms->audio_format = 0; ms->audio_latency_ms = 1000;
+        ms->generation = ++media_generation;
+        media_mutation_unlock();
+        assert(!RTPJitterBufferInit(jitter(), 48000, 4, 1000));
+        assert(test.last_native_latency == 280);
+        RTPJitterBufferFree(jitter());
+
+        assert(!setenv("AUDIO_RT_BUFFER_MS", "50", 1));
+        assert(!RTPJitterBufferInit(jitter(), 48000, 4, 1000));
+        assert(test.last_native_latency == 160);
+        RTPJitterBufferFree(jitter());
+
+        assert(!setenv("AUDIO_RT_BUFFER_MS", "0", 1));
+        assert(!RTPJitterBufferInit(jitter(), 48000, 4, 1000));
+        assert(test.last_native_latency == 1000);
+        RTPJitterBufferFree(jitter());
+
+        /* 5) Wired mode leaves 1000 ms untouched even without AUDIO_RT_BUFFER_MS=0. */
+        assert(!unsetenv("AUDIO_RT_BUFFER_MS"));
+        assert(!setenv("CARPLAY_DIO_OWNER_MODE", "wired", 1));
+        assert(!RTPJitterBufferInit(jitter(), 48000, 4, 1000));
+        assert(test.last_native_latency == 1000);
+        RTPJitterBufferFree(jitter());
+
+        cp_media_forget((void *)1);
+        test.custom_init = 0;
+        if (owner_copy) { setenv("CARPLAY_DIO_OWNER_MODE", owner_copy, 1); free(owner_copy); } else unsetenv("CARPLAY_DIO_OWNER_MODE");
+        if (media_copy) { setenv("CP_WIRELESS_MEDIA", media_copy, 1); free(media_copy); } else unsetenv("CP_WIRELESS_MEDIA");
+        if (cap_copy) { setenv("AUDIO_RT_BUFFER_MS", cap_copy, 1); free(cap_copy); } else unsetenv("AUDIO_RT_BUFFER_MS");
+    }
     cp_audio_codec_destroy(encoder);cp_audio_codec_destroy(decoder);
     alarm(0);
     puts("WIRELESS_AUDIO_CONCURRENCY_PASS RX during blocked mic TX/free/reset/forget; stale fd/slot/jitter rejected; nonce never reused after send failure");

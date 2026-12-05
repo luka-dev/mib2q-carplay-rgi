@@ -1,28 +1,48 @@
+import com.luka.carplay.core.CarPlayAudioFocusPolicy;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.ITerminalLogger;
 import de.audi.app.terminalmode.SmartphoneManager;
+import de.audi.app.terminalmode.actionproxy.IActionProxyListener;
 import de.audi.app.terminalmode.audio.AudioManager;
 import de.audi.app.terminalmode.audio.IAudioManager;
 import de.audi.app.terminalmode.audio.TMAudioConnection;
+import de.audi.app.terminalmode.device.IDeviceManager;
 import de.audi.app.terminalmode.device.TMDevice;
 import de.audi.app.terminalmode.device.TMDeviceID;
+import de.audi.app.terminalmode.diagnosis.IDiagnosisManager;
+import de.audi.app.terminalmode.osgi.IServiceManager;
+import de.audi.app.terminalmode.osgi.IServiceTracker;
 import de.audi.app.terminalmode.statemachine.IRequestor;
 import de.audi.app.terminalmode.statemachine.StateHandlerImpl;
 import de.audi.app.terminalmode.statemachine.TMState;
 import de.audi.app.terminalmode.statemachine.commands.RequestAudioConnection;
 import de.audi.app.terminalmode.statemachine.commands.RequestAudioConnectionWithoutSync;
+import de.audi.atip.audio.IAudioFocusManager;
+import de.audi.atip.base.IFrameworkAccess;
+import de.audi.atip.hmi.modelaccess.ChoiceModelApp;
 import de.audi.atip.log.LogChannel;
+import de.audi.atip.start.ILastmodeHandler;
+import de.audi.atip.storage.IStorageAccess;
+import de.audi.atip.utils.dispatching.IDispatcher;
 import de.audi.atip.utils.reactive.properties.Property;
+import de.esolutions.fw.util.commons.job.DispatcherBase;
+import de.esolutions.fw.util.commons.job.Job;
 import de.audi.tghu.command.Command;
 import de.audi.tghu.command.CommandList;
 import de.audi.tghu.command.CommandListManager;
+import de.audi.tghu.storage.FlushValuesDict;
+import org.osgi.framework.ServiceReference;
+import org.osgi.framework.ServiceRegistration;
+import org.osgi.util.tracker.ServiceTrackerCustomizer;
 import sun.misc.Unsafe;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Exercises the patched stock AudioManager.createAudioConnectionRequest
  * across US/EU/CN stock JARs. */
@@ -197,6 +217,184 @@ public final class AudioLatencyPatchTest {
             && ((RequestAudioConnection)aaPhoneIn).getTimeout() == RequestAudioConnection.ANDROID_AUTO_TIMEOUT,
             "Unexpected AA PHONE_INPUT command/timeout");
 
+        /* Exercise ASM-patched AudioManager.init/deinit, AudioManager$3.addingService, and
+         * AudioManager$AudioFocusClient$1.run with CarPlayAudioFocusPolicy. */
+        testColdBootAndFocusPersistence();
+
         System.out.println("AudioLatencyPatchTest: PASS");
+    }
+
+    private static void testColdBootAndFocusPersistence() throws Exception {
+        CarPlayAudioFocusPolicy.resetForTest();
+        final Map<String, Integer> storageMap = new HashMap<>();
+        final int[] lastmodeAudio = new int[]{1};
+        final int[] triggeredFirst = new int[]{0};
+        final List<Integer> focusApps = new ArrayList<>();
+        final List<Runnable> delayedTasks = new ArrayList<>();
+        final List<Long> delayedMs = new ArrayList<>();
+
+        final IStorageAccess storage = proxy(IStorageAccess.class, (n, a) -> {
+            String key = a[0] + ":" + a[1];
+            if ("getInt".equals(n)) {
+                Integer v = storageMap.get(key);
+                return v != null ? v : (Integer)a[2];
+            }
+            if ("setInt".equals(n)) {
+                storageMap.put(key, (Integer)a[2]);
+            }
+            return null;
+        });
+        final ILastmodeHandler lastmode = proxy(ILastmodeHandler.class, (n, a) -> {
+            if ("getLastmodeAudio".equals(n)) return Integer.valueOf(lastmodeAudio[0]);
+            if ("triggerFirstAudio".equals(n)) { triggeredFirst[0]++; return null; }
+            if ("setActiveAudioApp".equals(n)) { focusApps.add((Integer)a[1]); return null; }
+            return null;
+        });
+        final IFrameworkAccess framework = proxy(IFrameworkAccess.class, (n, a) -> {
+            if ("getStorageMgr".equals(n)) return storage;
+            if ("getLastmodeHandler".equals(n)) return lastmode;
+            return null;
+        });
+        final ITerminalLogger termLogger = proxy(ITerminalLogger.class, (n, a) -> LOG);
+        final ChoiceModelApp choice = proxy(ChoiceModelApp.class, (n, a) -> Integer.valueOf(0));
+        final IDeviceManager devMgr = proxy(IDeviceManager.class, (n, a) -> null);
+        final IDiagnosisManager diagMgr = proxy(IDiagnosisManager.class, (n, a) -> null);
+        final IDispatcher dispatcher = proxy(IDispatcher.class, (n, a) -> {
+            if ("execute".equals(n) && a != null) {
+                if (a.length == 1) {
+                    ((Runnable)a[0]).run();
+                } else if (a.length == 2) {
+                    delayedTasks.add((Runnable)a[0]);
+                    delayedMs.add((Long)a[1]);
+                }
+            }
+            return null;
+        });
+        final DispatcherBase ctxDispatcher = new DispatcherBase(null, null, null, null) {
+            public Job execute(Object job) {
+                ((Runnable)job).run();
+                return null;
+            }
+            public Job execute(Object job, long delay) {
+                delayedTasks.add((Runnable)job);
+                delayedMs.add(Long.valueOf(delay));
+                return null;
+            }
+        };
+        final IContext fullCtx = proxy(IContext.class, (n, a) -> {
+            if ("getLogger".equals(n)) return termLogger;
+            if ("getFramework".equals(n)) return framework;
+            if ("getChoiceModel".equals(n)) return choice;
+            if ("getDeviceManager".equals(n)) return devMgr;
+            if ("getDiagnosisManager".equals(n)) return diagMgr;
+            if ("getTerminalId".equals(n)) return Integer.valueOf(0);
+            if ("getDispatcher".equals(n)) return ctxDispatcher;
+            return null;
+        });
+
+        final ServiceReference dummyRef = proxy(ServiceReference.class, (n, a) -> null);
+        final ServiceTrackerCustomizer[] focusCustomizer = new ServiceTrackerCustomizer[1];
+        final ServiceRegistration dummyReg = proxy(ServiceRegistration.class, (n, a) -> null);
+        final IServiceManager svcMgr = proxy(IServiceManager.class, (n, a) -> {
+            if ("createServiceTracker".equals(n)) {
+                final Class<?> cls = (Class<?>)a[0];
+                final ServiceTrackerCustomizer cust = (ServiceTrackerCustomizer)a[1];
+                if (cls == IAudioFocusManager.class) focusCustomizer[0] = cust;
+                return proxy(IServiceTracker.class, (tn, ta) -> {
+                    if ("open".equals(tn) && cls == IAudioFocusManager.class) {
+                        cust.addingService(dummyRef);
+                    }
+                    return null;
+                });
+            }
+            if ("getService".equals(n)) return lastmode;
+            if ("registerService".equals(n)) return dummyReg;
+            return null;
+        });
+
+        /* Fresh boot without prior CarPlay audio: no boot focus claim, no triggerFirstAudio. */
+        AudioManager bootMgr = new AudioManager(fullCtx, dispatcher, svcMgr);
+        bootMgr.init();
+        check(focusApps.isEmpty(), "fresh boot must not hijack Tuner audio focus");
+        check(triggeredFirst[0] == 0, "fresh boot with LastmodeAudio=1 must not trigger CarPlay first audio");
+        boolean flushRegistered = false;
+        for (int[] pair : FlushValuesDict.values) {
+            if (pair[0] == CarPlayAudioFocusPolicy.STORAGE_NAMESPACE
+                    && pair[1] == CarPlayAudioFocusPolicy.KEY_LAST_AUDIO_CARPLAY) {
+                flushRegistered = true;
+            }
+        }
+        check(flushRegistered, "KEY_LAST_AUDIO_CARPLAY must be registered in FlushValuesDict");
+
+        /* Build AudioFocusClient$1 runner via AudioManager's registered AudioFocusClient. */
+        Field afcField = AudioManager.class.getDeclaredField("audioFocusModel");
+        Class<?> afcClass = Class.forName("de.audi.app.terminalmode.audio.AudioManager$AudioFocusClient");
+        Constructor<?> afcCtor = afcClass.getDeclaredConstructor(AudioManager.class);
+        afcCtor.setAccessible(true);
+        Object afc = afcCtor.newInstance(bootMgr);
+        Method updateFocus = afcClass.getMethod("updateAudioFocus", int.class, int.class);
+        updateFocus.setAccessible(true);
+
+        /* Focus 48 activates -> persists 1009/1017 = 1. */
+        updateFocus.invoke(afc, Integer.valueOf(0), Integer.valueOf(48));
+        String storeKey = CarPlayAudioFocusPolicy.STORAGE_NAMESPACE + ":" + CarPlayAudioFocusPolicy.KEY_LAST_AUDIO_CARPLAY;
+        check(Integer.valueOf(1).equals(storageMap.get(storeKey)),
+            "focus 48 must persist lastAudioCarPlay=1");
+        bootMgr.deinit();
+
+        /* Cold boot when persistent flag == 1 (even if LastmodeAudio restored 1): must claim 48! */
+        AudioManager carplayBootMgr = new AudioManager(fullCtx, dispatcher, svcMgr);
+        carplayBootMgr.init();
+        check(focusApps.size() == 1 && focusApps.get(0).intValue() == 48,
+            "cold boot with lastAudioCarPlay=1 must immediately claim focus 48");
+        /* Stale LastmodeHandler$2 callback appId=1 while 48 ack is in-flight must NOT wipe flag. */
+        Object afc2 = afcCtor.newInstance(carplayBootMgr);
+        updateFocus.invoke(afc2, Integer.valueOf(0), Integer.valueOf(1));
+        check(Integer.valueOf(1).equals(storageMap.get(storeKey)),
+            "stale initial Tuner callback before 48 ack cleared persisted CarPlay flag");
+        /* Settlement with 48, followed later by explicit Radio press (appId=1), clears flag to 0. */
+        updateFocus.invoke(afc2, Integer.valueOf(0), Integer.valueOf(48));
+        updateFocus.invoke(afc2, Integer.valueOf(0), Integer.valueOf(1));
+        check(Integer.valueOf(0).equals(storageMap.get(storeKey)),
+            "explicit manual switch to Radio must clear lastAudioCarPlay=0");
+        carplayBootMgr.deinit();
+
+        /* Cold boot when LastmodeHandler.getLastmodeAudio(0) == 48: must call triggerFirstAudio(0). */
+        focusApps.clear();
+        triggeredFirst[0] = 0;
+        lastmodeAudio[0] = 48;
+        AudioManager lm48Mgr = new AudioManager(fullCtx, dispatcher, svcMgr);
+        lm48Mgr.init();
+        check(triggeredFirst[0] == 1 && focusApps.size() == 1 && focusApps.get(0).intValue() == 48,
+            "LastmodeAudio=48 cold boot must call triggerFirstAudio and claim 48");
+        lm48Mgr.deinit();
+        lastmodeAudio[0] = 1;
+
+        /* Disconnect release vs ignition-off: schedules 5000ms clear instead of synchronous wipe. */
+        AudioManager discMgr = new AudioManager(fullCtx, dispatcher, svcMgr);
+        discMgr.init();
+        Object afc3 = afcCtor.newInstance(discMgr);
+        updateFocus.invoke(afc3, Integer.valueOf(0), Integer.valueOf(48));
+        check(Integer.valueOf(1).equals(storageMap.get(storeKey)), "expected flag 1 before disconnect test");
+        delayedTasks.clear();
+        delayedMs.clear();
+        CarPlayAudioFocusPolicy.onDisconnectRelease(fullCtx);
+        updateFocus.invoke(afc3, Integer.valueOf(0), Integer.valueOf(1));
+        check(Integer.valueOf(1).equals(storageMap.get(storeKey)),
+            "disconnect release must not synchronously clear persisted flag before 5s check");
+        check(delayedTasks.size() == 1 && delayedMs.get(0).longValue() == 5000L,
+            "disconnect release must schedule 5000ms delayed clear");
+        /* Sustained drive -> 5s timer clears persisted flag to 0. */
+        delayedTasks.remove(0).run();
+        check(Integer.valueOf(0).equals(storageMap.get(storeKey)),
+            "5s disconnect timer must clear persisted flag when car stayed awake");
+        /* If deinit (shutdown) ran before 5s timer fires, flag remains 1. */
+        updateFocus.invoke(afc3, Integer.valueOf(0), Integer.valueOf(48));
+        CarPlayAudioFocusPolicy.onDisconnectRelease(fullCtx);
+        discMgr.deinit();
+        delayedTasks.remove(0).run();
+        check(Integer.valueOf(1).equals(storageMap.get(storeKey)),
+            "deinit/shutdown must cancel pending disconnect clear so next boot stays silent");
+        CarPlayAudioFocusPolicy.resetForTest();
     }
 }

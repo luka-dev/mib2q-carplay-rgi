@@ -15,6 +15,7 @@ struct cp_audio_queue {
     cp_audio_geometry geometry;
     unsigned count, latency_ms, started, have_input, empty_frames, in_gap;
     unsigned fade_in, consec_late_drops, have_last_late;
+    unsigned stutter_events, played_since_empty;
     uint32_t last_late_ts;
     struct cp_audio_queue_stats stats;
     int16_t last_sample[2];
@@ -50,6 +51,7 @@ void cp_audio_queue_reset(cp_audio_queue *q)
     if (!q) return;
     q->count=q->started=q->have_input=q->empty_frames=q->in_gap=q->pcm_frames=q->pcm_offset=0;
     q->fade_in=0; q->consec_late_drops=0; q->have_last_late=0; q->last_late_ts=0;
+    q->stutter_events=0; q->played_since_empty=0;
     q->last_sample[0]=0; q->last_sample[1]=0;
     q->deadline=0;
     cp_audio_codec_reset(q->codec);
@@ -214,20 +216,36 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
                 q->last_sample[1] = channels > 1u ? out[(n - 1u) * channels + 1u] : out[(n - 1u) * channels];
             }
             q->pcm_offset+=n; q->cursor+=n;
+            if (n) {
+                q->played_since_empty += n;
+                if (q->played_since_empty >= 4u * q->geometry.rate)
+                    q->stutter_events = 0;
+            }
         } else if (!q->count) {
             /* A zero-latency queue has no jitter ride-out window; drop straight
              * back to rebuffer so the next AU re-locks cleanly. */
             if (!q->latency_ms) {
                 q->started=0; q->deadline=0; q->empty_frames=0; q->in_gap=0;
                 q->fade_in=0; q->last_sample[0]=0; q->last_sample[1]=0;
+                q->stutter_events=0; q->played_since_empty=0;
                 return 0;
             }
             /* Ride out transient Wi-Fi jitter with silence for this read rather
              * than stalling a full latency_ms rebuffer on a single late packet.
              * On full audio periods (>= RAMP_FRAMES), micro-ramp out/in over 64
-             * frames (~1.3 ms) to avoid clicks; drop back to rebuffer only after
-             * 200ms of sustained emptiness. */
-            if (!q->empty_frames) q->stats.empty_events++;
+             * frames (~1.3 ms) to avoid clicks; drop back to rebuffer after 2.0 s
+             * of continuous emptiness OR if 3 separate underrun episodes occur
+             * without 4 s of clean playback (escapes zero-cushion stutter loops). */
+            if (!q->empty_frames) {
+                q->stats.empty_events++;
+                if (q->latency_ms >= 250u) {
+                    if (q->played_since_empty >= 4u * q->geometry.rate)
+                        q->stutter_events = 1;
+                    else
+                        q->stutter_events++;
+                    q->played_since_empty = 0;
+                }
+            }
             if (remaining && (q->last_sample[0] || q->last_sample[1])) {
                 unsigned ramp = remaining < RAMP_FRAMES ? (unsigned)remaining : RAMP_FRAMES;
                 for (unsigned f = 0; f < ramp; ++f) {
@@ -244,14 +262,13 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             q->cursor+=(uint32_t)remaining;
             q->empty_frames+=(unsigned)remaining;
             /* Short-latency streams re-anchor after 200 ms; buffered MainHigh
-             * (>= 250 ms) holds timeline up to 2.0 s so a brief Wi-Fi stall
-             * does not trigger a full 1000 ms rebuffer silence. */
+             * (>= 250 ms) holds timeline up to 2.0 s across a single stall,
+             * or re-anchors earlier once repeated underruns show 0 ms cushion. */
             unsigned empty_limit = q->latency_ms < 250u ? (q->geometry.rate / 5u) : (2u * q->geometry.rate);
-            if (q->empty_frames >= empty_limit) {
+            if (q->empty_frames >= empty_limit ||
+                (q->latency_ms >= 250u && q->stutter_events >= 3u)) {
                 q->stats.reanchors++;
-                q->started=0; q->have_input=0; q->deadline=0; q->empty_frames=0; q->in_gap=0;
-                q->consec_late_drops=0; q->have_last_late=0;
-                cp_audio_codec_reset(q->codec);
+                cp_audio_queue_reset(q);
             }
             return 0;
         } else {

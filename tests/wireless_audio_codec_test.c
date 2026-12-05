@@ -259,6 +259,62 @@ int main(void)
         cp_audio_codec_destroy(refdec);
         cp_audio_codec_destroy(enc);
     }
+    /* Repeated micro-underruns stuck at ~0 ms cushion (e.g. bursts smaller than
+     * the 2.0 s total-silence threshold) must re-anchor on the 3rd episode to
+     * rebuild latency_ms headroom rather than stuttering indefinitely. */
+    {
+        uint64_t fmt = UINT64_C(1) << 30;
+        cp_audio_geometry mg;
+        assert(!cp_audio_geometry_for(fmt, &mg));
+        cp_audio_codec *enc = cp_audio_codec_create(fmt, 1);
+        cp_audio_queue *sq = cp_audio_queue_create(fmt, 600);
+        assert(enc && sq);
+        int16_t src[960], out[960];
+        uint8_t pkt[CP_AUDIO_AU_MAX];
+        for (unsigned j = 0; j < mg.frames; ++j)
+            src[j] = (int16_t)(9000 * sin(2 * 3.141592653589793 * 440.0 * j / mg.rate));
+        int plen = cp_audio_codec_encode(enc, src, mg.frames, pkt, sizeof(pkt));
+        assert(plen > 0);
+        uint64_t now = 1000000000ULL;
+        uint32_t ts = 50000u;
+        assert(!cp_audio_queue_put(sq, ts, pkt, (unsigned)plen, now));
+        ts += mg.frames;
+        now += 601000000ULL;
+        assert(!cp_audio_queue_read(sq, out, mg.frames, now)); /* play 1 AU */
+        now += 20000000ULL;
+        /* Episode 1: brief empty hole -> no reanchor yet */
+        assert(!cp_audio_queue_read(sq, out, mg.frames, now));
+        ts += mg.frames;
+        now += 20000000ULL;
+        struct cp_audio_queue_stats st;
+        cp_audio_queue_get_stats(sq, &st);
+        assert(st.empty_events == 1 && st.reanchors == 0);
+        /* Arrive 1 AU, play it (< 4 s healthy), then Episode 2 -> still no reanchor */
+        assert(!cp_audio_queue_put(sq, ts, pkt, (unsigned)plen, now));
+        assert(!cp_audio_queue_read(sq, out, mg.frames, now));
+        ts += mg.frames;
+        now += 20000000ULL;
+        assert(!cp_audio_queue_read(sq, out, mg.frames, now));
+        ts += mg.frames;
+        now += 20000000ULL;
+        cp_audio_queue_get_stats(sq, &st);
+        assert(st.empty_events == 2 && st.reanchors == 0);
+        /* Episode 3 triggers clean re-anchor so new burst rebuilds full cushion. */
+        assert(!cp_audio_queue_put(sq, ts, pkt, (unsigned)plen, now));
+        assert(!cp_audio_queue_read(sq, out, mg.frames, now));
+        ts += mg.frames;
+        now += 20000000ULL;
+        assert(!cp_audio_queue_read(sq, out, mg.frames, now));
+        cp_audio_queue_get_stats(sq, &st);
+        assert(st.empty_events == 3 && st.reanchors == 1);
+        /* Next incoming burst holds deadline for 600 ms before playing cleanly. */
+        assert(!cp_audio_queue_put(sq, ts + mg.frames, pkt, (unsigned)plen, now));
+        assert(!cp_audio_queue_read(sq, out, mg.frames, now + 100000000ULL));
+        assert(out[0] == 0);
+        assert(!cp_audio_queue_read(sq, out, mg.frames, now + 601000000ULL));
+        cp_audio_queue_destroy(sq);
+        cp_audio_codec_destroy(enc);
+    }
     /* Missing-packet gap tests:
      * 1. Multi-packet gap (packets 1 and 2 missing, packet 3 already queued):
      *    reading through packet 1's silence MUST NOT prematurely pop packet 3

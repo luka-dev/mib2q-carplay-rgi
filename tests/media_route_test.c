@@ -220,6 +220,70 @@ static void realtime_upmix_policy(void)
     assert(!spa_media_route_realtime_upmix_allowed(&route, 1, 2, 6, 1));
 }
 
+static void speech_preemption_and_protections(void)
+{
+    spa_media_route_t route = { 0 };
+    int alert = 0;
+    uint64_t t = now;
+
+    /* Alerts (2), calls (3), media (1), and unknown (0) are never preempted. */
+    assert(spa_media_route_stock_begin_type(&route, &alert, 2) == 1);
+    assert(!spa_media_route_update_media_demand(&route, 1, t));
+    assert(!spa_media_route_update_media_demand(&route, 1, t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS * 4u));
+    assert(spa_media_route_blocked(&route));
+    assert(spa_media_route_stock_end(&route, &alert, t));
+
+    assert(spa_media_route_stock_begin_type(&route, &phone, 3) == 1);
+    assert(!spa_media_route_update_media_demand(&route, 1, t));
+    assert(!spa_media_route_update_media_demand(&route, 1, t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS * 4u));
+    assert(spa_media_route_blocked(&route));
+    assert(spa_media_route_stock_end(&route, &phone, t));
+
+    /* Active speech recognition protects speech (4) from preemption. */
+    assert(spa_media_route_stock_begin_type(&route, &siri, 4) == 1);
+    assert(!spa_media_route_set_speech_recognizing(&route, 1));
+    assert(!spa_media_route_update_media_demand(&route, 1, t));
+    assert(!spa_media_route_update_media_demand(&route, 1, t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS * 2u));
+    assert(spa_media_route_blocked(&route));
+
+    /* Idle/paused media (0 frames) resets the demand timer. */
+    t += SPA_MEDIA_ROUTE_SPEECH_GRACE_NS * 2u;
+    assert(!spa_media_route_set_speech_recognizing(&route, 0));
+    assert(!spa_media_route_update_media_demand(&route, 1, t));
+    assert(route.media_demand_since_ns == t);
+    assert(!spa_media_route_update_media_demand(&route, 0, t + 1000u));
+    assert(route.media_demand_since_ns == 0);
+
+    /* Unclosed speech (4) with continuous playing buffered media past grace yields. */
+    assert(!spa_media_route_update_media_demand(&route, 1, t));
+    assert(!spa_media_route_update_media_demand(&route, 1, t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS - 1u));
+    assert(spa_media_route_blocked(&route));
+    assert(spa_media_route_update_media_demand(&route, 1, t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS) == 1);
+    assert(!spa_media_route_blocked(&route));
+    assert(!spa_media_route_nonmedia(&route));
+    assert(!spa_media_route_non_ent(&route));
+    assert(claim(&route, 768, t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS));
+
+    /* Later modesChanged speechMode=2 (recognizing) restores speech route. */
+    assert(spa_media_route_set_speech_recognizing(&route, 1) == 1);
+    assert(!route.hook_owned);
+    assert(spa_media_route_blocked(&route));
+    assert(spa_media_route_nonmedia(&route));
+    assert(!claim(&route, 768, t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS + 1u));
+
+    /* Re-preempt after speech ends recognition, then late stock_end clears hook_owned. */
+    t += SPA_MEDIA_ROUTE_SPEECH_GRACE_NS * 2u;
+    assert(!spa_media_route_set_speech_recognizing(&route, 0));
+    assert(!spa_media_route_update_media_demand(&route, 1, t));
+    assert(spa_media_route_update_media_demand(&route, 1, t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS) == 1);
+    assert(claim(&route, 768, t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS));
+    assert(route.hook_owned == 1);
+    assert(spa_media_route_stock_end(&route, &siri, t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS + 10u));
+    assert(!route.hook_owned);
+    assert(!claim(&route, 768, t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS + 10u));
+    assert(claim(&route, 768, t + SPA_MEDIA_ROUTE_SPEECH_GRACE_NS + 10u + SPA_MEDIA_ROUTE_REACQUIRE_DELAY_NS));
+}
+
 int main(void)
 {
     pthread_t stock, buffered;
@@ -228,6 +292,7 @@ int main(void)
     capacity_fails_closed();
     feedback_ownership();
     realtime_upmix_policy();
+    speech_preemption_and_protections();
     /* A stalled media writer cannot delay stock priority publication. */
     assert(!pthread_mutex_lock(&pcm_io_lock));
     assert(!pthread_create(&stock, NULL, stock_thread, NULL));

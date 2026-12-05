@@ -63,6 +63,7 @@ public class GatedPhoneService implements CombiBAPServicePhone {
      * posts them.  We send none of them: on the car they reached the phone neither
      * from the cluster nor from the wheel (2026-09-24), so every call action is iAP2. */
     private static final int BUTTON_ACCEPT_CALL = 13, BUTTON_END_CALL = 14, BUTTON_FLASH_CALL = 20;
+    private static final int BUTTONSTATE_PRESSED = 0, BUTTONSTATE_RELEASED = 1;
     private static final int RESULT_OK = 0, RESULT_FAILED = 1;
 
     /** CarPlay-side commands, installed by CarplayDSILifecycleController while DSI is up. */
@@ -87,7 +88,27 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         return g != null && g.gatedWithCall();
     }
 
+    public static boolean dropStockPhoneKey(int id, int state) {
+        if (id != BUTTON_ACCEPT_CALL && id != BUTTON_END_CALL && id != BUTTON_FLASH_CALL) return false;
+        GatedPhoneService g;
+        synchronized (GatedPhoneService.class) { g = instance; }
+        return g != null && g.shouldDropStockPhoneKey(state);
+    }
+
     private synchronized boolean gatedWithCall() { return gated && liveCalls() > 0; }
+
+    private synchronized boolean shouldDropStockPhoneKey(int state) {
+        if (state == BUTTONSTATE_PRESSED) {
+            boolean drop = gated && liveCalls() > 0;
+            droppedStockPhonePress = drop;
+            return drop;
+        }
+        if (state == BUTTONSTATE_RELEASED && droppedStockPhonePress) {
+            droppedStockPhonePress = false;
+            return true;
+        }
+        return gated && liveCalls() > 0;
+    }
 
     public static void setCommands(Commands c) { commands = c; }
 
@@ -142,6 +163,8 @@ public class GatedPhoneService implements CombiBAPServicePhone {
     private static final long GATE_CLEAR_DEBOUNCE_MS = 3000L;
     private boolean dsiLiveCalls;
     private boolean busCallsOwned;
+    private boolean droppedStockPhonePress;
+    private String lastLoggedCalls = "";
     private int gateSeq;
     private int hangupSeq;
     private final String[] activeIds = new String[SLOTS];
@@ -206,6 +229,8 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         calls = new CallState[0];
         dsiLiveCalls = false;
         busCallsOwned = false;
+        droppedStockPhonePress = false;
+        lastLoggedCalls = "";
         muted = false;
         recents = new CombiBAPCallStackEntry[0];
         favorites = new CombiBAPFavoriteNumberEntry[0];
@@ -900,6 +925,13 @@ public class GatedPhoneService implements CombiBAPServicePhone {
             }
         }
         for (int i = n; i < SLOTS; i++) activeIds[i] = null;
+        String summary = n + ":" + (n > 0 ? states[0].getCallState() + ":" + states[0].isCallOptionAcceptCallEnabled() : "0");
+        if (!summary.equals(lastLoggedCalls)) {
+            lastLoggedCalls = summary;
+            Log.i(TAG, "cluster calls: n=" + n
+                + (n > 0 ? " bapState0=" + states[0].getCallState()
+                + " accept=" + states[0].isCallOptionAcceptCallEnabled() : ""));
+        }
         real.updateCallStates(states, false);
         real.updateCallInfo(infos);
         real.updateCallDurations(durations);

@@ -347,7 +347,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             /* Stock MFL phone keys (CarPlayDSIManager hook/hangup/flash).  While the
              * cluster tab shows CarPlay calls the VC may deliver the same Tel press
              * over BAP; keep only the first of the two. */
-            if (GatedPhoneService.dropStockPhoneKey(i)) return;
+            if (GatedPhoneService.dropStockPhoneKey(i, j)) return;
             this.this$0.dsiCarplaySafe.postButtonEvent(i, j);
         }
 
@@ -583,7 +583,6 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
 
     public static class DSICarplayListenerImpl implements DSICarplayListener {
         private static final String LOGCLASS = "DSICarplayListenerImpl";
-        private static final long MAIN_AUDIO_MEDIA_RELEASE_DELAY_MS = 1500L;
         private final LogChannel logger;
         private final DispatcherBase dispatcher;
         private final IEventBus eventBus;
@@ -594,7 +593,6 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         private volatile boolean screenOwnedByDevice;
         private final Object mainAudioLock = new Object();
         private int lastForwardedAudioType;
-        private int mainAudioZeroGeneration;
         private volatile String pendingTelUrl;
         private volatile long pendingTelUrlMs;
         private DSICarplaySafe dsiCarplaySafe;
@@ -637,10 +635,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     this.screenOwnedByDevice = (r.getOwner() != 1);
                 } else if (r != null && r.getDSIResourceId() == 1 && r.getOwner() == 1) {
                     /* MMI explicitly taking/borrowing RESOURCE_MAIN_AUDIO (e.g. mute or source
-                     * switch): allow the subsequent updateMainAudioType(0) to pass immediately
-                     * and cancel any older deferred-zero timer. */
+                     * switch): allow the subsequent updateMainAudioType(0) to pass immediately. */
                     synchronized (this.mainAudioLock) {
-                        ++this.mainAudioZeroGeneration;
                         this.lastForwardedAudioType = 0;
                     }
                 }
@@ -662,7 +658,6 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     }
                 } else if (r != null && r.getResourceID() == 1 && r.getOwner() != 2) {
                     synchronized (this.mainAudioLock) {
-                        ++this.mainAudioZeroGeneration;
                         this.lastForwardedAudioType = 0;
                     }
                 }
@@ -751,7 +746,6 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             this.notifiedPlaybackState = null;
             this.screenOwnedByDevice = false;
             synchronized (this.mainAudioLock) {
-                ++this.mainAudioZeroGeneration;
                 this.lastForwardedAudioType = 0;
             }
             this.pendingTelUrl = null;
@@ -1039,57 +1033,26 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 this.logger.log(10000000, "<- [%1.updateMainAudioType] Invalid.", LOGCLASS);
             } else {
                 noteMainAudioPhoneOrSpeech(i == 1 || i == 3 || i == 4);
-                final int gen;
-                boolean deferZero;
+                boolean holdMediaRoute;
                 synchronized (this.mainAudioLock) {
-                    gen = ++this.mainAudioZeroGeneration;
-                    deferZero = (i == 0 && this.lastForwardedAudioType == 2);
-                    if (!deferZero) {
+                    holdMediaRoute = (i == 0 && this.lastForwardedAudioType == 2);
+                    if (!holdMediaRoute) {
                         this.lastForwardedAudioType = i;
                     }
                 }
-                if (deferZero) {
-                    /* Workaround for YouTube Music: unlike Apple Music/Spotify (which keep a
-                     * single continuous AirPlay audio stream across track transitions), YouTube
-                     * Music tears down its realtime AirPlay audio stream on every track skip
-                     * (AudioStreamStop -> s_audioTornDownCallback -> updateMainAudioType(0)) while
-                     * buffering the next video, and opens a new stream 250-710ms later
-                     * (AudioStreamPrepare -> s_audioTypeCallback(1) -> updateMainAudioType(2)).
-                     * Forwarding updateMainAudioType(0) immediately causes CarPlayDSIManager to
-                     * synthesize AUDIO_MEDIA -> MAINUNIT, which releases AudioFocus and entertainment
-                     * connection 162, switching the Virtual Cockpit's active audio application away
-                     * from TerminalMode and making the cluster NowPlaying screen blink/re-sync on
-                     * every skip. dio_manager's responseUpdateMainAudioType(0) is a no-op
-                     * (cmp r1, #0; beq return), so deferring 0 by 1500ms while media is active
-                     * suppresses the transient teardown across track skips while still releasing
-                     * audio after 1.5s on a genuine stop. */
+                if (holdMediaRoute) {
+                    /* Hold CarPlay's media audio route across track skips and pauses:
+                     * iOS keeps mainAudio controller even when tearing down type=103
+                     * between tracks or pausing, so forwarding updateMainAudioType(0)
+                     * to CarPlayDSIManager would release entertainment connection 162
+                     * and fall back to FM Tuner (plus reset BAP active presentation).
+                     * Only explicit MMI borrow/take (trackRequestedScreenOwner id=1,
+                     * owner=1), Phone/Siri/Ringtone (1/3/4), or session reset clears
+                     * lastForwardedAudioType. */
                     this.logger.log(
                         1000000,
-                        "<- [%1.updateMainAudioType] 0 (deferring %2ms while media active)",
-                        LOGCLASS,
-                        String.valueOf(MAIN_AUDIO_MEDIA_RELEASE_DELAY_MS)
-                    );
-                    this.dispatcher.execute(
-                        new AbstractDispatcherRunnable("digitalIpodOutListener.updateMainAudioType.deferredZero") {
-                            public void run() {
-                                synchronized (DSICarplayListenerImpl.this.mainAudioLock) {
-                                    if (gen != DSICarplayListenerImpl.this.mainAudioZeroGeneration) {
-                                        return;
-                                    }
-                                    DSICarplayListenerImpl.this.lastForwardedAudioType = 0;
-                                }
-                                DSICarplayListenerImpl.this
-                                    .logger
-                                    .log(
-                                        1000000,
-                                        "<- [%1.updateMainAudioType] %2 (deferred)",
-                                        "DSICarplayListenerImpl",
-                                        0
-                                    );
-                                DSICarplayListenerImpl.this.dioDSIControllerListener.updateMainAudioType(0);
-                            }
-                        },
-                        MAIN_AUDIO_MEDIA_RELEASE_DELAY_MS
+                        "<- [%1.updateMainAudioType] 0 (held while CarPlay media active)",
+                        LOGCLASS
                     );
                     return;
                 }

@@ -13,13 +13,25 @@ import de.audi.atip.interapp.combi.bap.audio.data.CombiBAPCurrentStationInfo;
 import de.audi.atip.log.LogChannel;
 import de.esolutions.fw.util.commons.job.DispatcherBase;
 import de.esolutions.fw.util.commons.job.Job;
+import de.audi.app.terminalmode.IContext;
+import de.audi.app.terminalmode.ITerminalLogger;
+import de.audi.app.terminalmode.SmartphoneManager;
+import de.audi.app.terminalmode.audio.IAudioManager;
 import de.audi.app.terminalmode.combi.TerminalModeBapCombi;
+import de.audi.app.terminalmode.device.IDeviceManager;
+import de.audi.app.terminalmode.device.TMDevice;
+import de.audi.app.terminalmode.device.TMDeviceID;
 import de.audi.app.terminalmode.dsi.IDSIResource;
 import de.audi.app.terminalmode.dsi.carplay.CarplayDSILifecycleController.DSICarplayListenerImpl;
 import de.audi.app.terminalmode.dsi.carplay.ICarplayDSIControllerListener;
 import de.audi.app.terminalmode.events.IEventBus;
 import de.audi.app.terminalmode.events.TrackDataChangedEvent;
 import de.audi.app.terminalmode.events.TrackPlayPositionEvent;
+import de.audi.app.terminalmode.statemachine.IStateHandler;
+import de.audi.app.terminalmode.statemachine.commands.ReleaseAudioFocus;
+import de.audi.atip.utils.reactive.properties.ReadOnlyProperty;
+import de.audi.tghu.command.CommandList;
+import de.audi.tghu.command.CommandListManager;
 import org.dsi.ifc.carplay.TrackData;
 import de.audi.app.combi.bap.AbstractCombiConnector;
 import de.audi.app.combi.bap.app.audio.AppConnectorTerminalMode;
@@ -376,15 +388,38 @@ public final class NowPlayingClearTest {
             check(stations.size() == h+7 && "/tmp/coverart_60.png".equals(stations.get(h+6).getPictureURL()),
                 "placeholder without successor never shown");
 
-            /* Stopped playback clears the text at once; the picture follows after the hold. */
+            /* Transient empty TrackData during a track skip holds metadata + artwork
+             * for 2500 ms so VC does not flash "Unknown"; arriving track cancels it, and
+             * a genuine stop without replacement clears both after 2500 ms. */
             updateTrack.invoke(evListener, new TrackDataChangedEvent("", 0, "", "", "", ""));
-            check(stations.size() == h+8 && "".equals(stations.get(h+7).getPrimaryInformation())
-                    && holds.size() == 1, "empty metadata did not reach BAP during a hold");
-            holds.remove(0).run();
-            check(stations.size() == h+9 && stations.get(h+8).getPictureURL() == null,
-                "stale picture survived cleared metadata");
+            check(stations.size() == h+7 && holds.size() == 1
+                    && holdMs.get(holdMs.size() - 1).longValue() == 2500L,
+                "empty metadata must schedule a 2500 ms debounce instead of flashing VC immediately");
+            artwork("Hold C", 0);
+            applyCoverArt.invoke(evListener);
+            check(stations.size() == h+7, "empty-track artwork clear flushed early during 2500 ms hold");
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("Hold C2", 0, "", "Artist B", "", ""));
+            check(stations.size() == h+8 && "Hold C2".equals(stations.get(h+7).getPrimaryInformation()),
+                "next track after transient skip must update VC immediately");
+            /* Previous track had coverart_60.png so Hold C2 started a 1500 ms cover hold too. */
+            holds.remove(0).run(); /* expired/cancelled 2500 ms empty-track debounce */
+            check(stations.size() == h+8, "cancelled 2500 ms empty-track debounce still cleared VC");
+            artworkAt("Hold C2", 65, false);
+            applyCoverArt.invoke(evListener);
+            holds.remove(0).run(); /* cancelled 1500 ms cover hold */
+            check(holds.isEmpty(), "expected empty holds before genuine stop");
 
-            /* A session boundary cancels a pending hold. */
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("", 0, "", "", "", ""));
+            check(stations.size() == h+9 && holds.size() == 1
+                    && holdMs.get(holdMs.size() - 1).longValue() == 2500L,
+                "genuine stop must schedule 2500 ms empty-track debounce");
+            holds.remove(0).run();
+            check(stations.size() == h+10 && "".equals(stations.get(h+9).getPrimaryInformation())
+                    && stations.get(h+9).getPrimaryInformationType() == 0
+                    && stations.get(h+9).getPictureURL() == null,
+                "expired 2500 ms empty-track debounce must clear metadata and picture");
+
+            /* A session boundary cancels a pending hold and empty-track debounce. */
             updateTrack.invoke(evListener, new TrackDataChangedEvent("Hold D", 0, "", "Artist B", "", ""));
             artworkAt("Hold D", 70, false);
             applyCoverArt.invoke(evListener);
@@ -399,11 +434,10 @@ public final class NowPlayingClearTest {
             setCarPlayActive(false);
         }
 
-        /* 3. YouTube Music tears down its realtime AirPlay stream (updateMainAudioType(0))
-         *    on every track skip and opens a new stream (updateMainAudioType(2)) 250-710ms
-         *    later. Verify that transient updateMainAudioType(0) is deferred and cancelled
-         *    when updateMainAudioType(2) arrives within 1500ms, whereas a genuine stop
-         *    forwards 0 after the timer expires. */
+        /* 3. YouTube Music & pause audio hold: CarPlay keeps mainAudio controller across
+         *    type=103 teardowns and pauses, so transient updateMainAudioType(0) from media (2)
+         *    is held instead of falling back to FM Radio.  After Phone/Siri (1/3/4) or
+         *    explicit MMI borrow (id=1, owner=1), 0 is forwarded immediately. */
         final List<Runnable> delayedTasks = new ArrayList<Runnable>();
         final List<Long> delayedMs = new ArrayList<Long>();
         DispatcherBase testDispatcher = new DispatcherBase(null, null, null, null) {
@@ -437,30 +471,25 @@ public final class NowPlayingClearTest {
         check(forwardedAudioTypes.size() == 1 && forwardedAudioTypes.get(0).intValue() == 2,
             "initial updateMainAudioType(2) must be forwarded immediately");
 
-        /* User skips to Track B in YouTube Music: stream torn down (0), then reopened (2) 300ms later */
+        /* Track skip or pause sends 0 while media is held: must neither forward nor start a release timer */
         audioListener.updateMainAudioType(0, 1);
-        check(forwardedAudioTypes.size() == 1,
-            "transient updateMainAudioType(0) on track skip must not be forwarded immediately");
-        check(delayedTasks.size() == 1 && delayedMs.get(0).longValue() == 1500L,
-            "updateMainAudioType(0) must schedule 1500ms deferred task");
+        check(forwardedAudioTypes.size() == 1 && delayedTasks.isEmpty(),
+            "updateMainAudioType(0) while CarPlay media active must stay held without FM fallback");
 
+        /* Track B reopens media stream (2) */
         audioListener.updateMainAudioType(2, 1);
         check(forwardedAudioTypes.size() == 2 && forwardedAudioTypes.get(1).intValue() == 2,
             "reopened stream updateMainAudioType(2) must be forwarded immediately for ACK");
 
-        /* When the 1500ms timer later fires, the deferred 0 must be cancelled */
-        delayedTasks.remove(0).run();
-        check(forwardedAudioTypes.size() == 2,
-            "cancelled deferred updateMainAudioType(0) must not fire after stream reopened");
-
-        /* Genuine playback stop: updateMainAudioType(0) with no new stream forwards after 1500ms */
+        /* Siri / Phone (4) followed by 0 must forward 0 immediately so speech/phone connections release */
+        audioListener.updateMainAudioType(4, 1);
         audioListener.updateMainAudioType(0, 1);
-        check(delayedTasks.size() == 1, "second stop must schedule deferred task");
-        delayedTasks.remove(0).run();
-        check(forwardedAudioTypes.size() == 3 && forwardedAudioTypes.get(2).intValue() == 0,
-            "genuine stop must forward updateMainAudioType(0) after 1500ms");
+        check(forwardedAudioTypes.size() == 4
+                && forwardedAudioTypes.get(2).intValue() == 4
+                && forwardedAudioTypes.get(3).intValue() == 0,
+            "updateMainAudioType(0) after speech/phone must forward immediately");
 
-        /* Explicit MMI borrow/take of RESOURCE_MAIN_AUDIO (id=1, owner=1) forwards 0 immediately */
+        /* Explicit MMI borrow/take of RESOURCE_MAIN_AUDIO (id=1, owner=1) allows 0 immediately */
         audioListener.updateMainAudioType(2, 1);
         Method trackReq = DSICarplayListenerImpl.class.getDeclaredMethod(
             "trackRequestedScreenOwner", new Class[]{IDSIResource[].class});
@@ -475,8 +504,85 @@ public final class NowPlayingClearTest {
             });
         trackReq.invoke(audioListener, new Object[]{new IDSIResource[]{mmiAudioTake}});
         audioListener.updateMainAudioType(0, 1);
-        check(forwardedAudioTypes.size() == 5 && forwardedAudioTypes.get(4).intValue() == 0 && delayedTasks.isEmpty(),
+        check(forwardedAudioTypes.size() == 6 && forwardedAudioTypes.get(5).intValue() == 0 && delayedTasks.isEmpty(),
             "updateMainAudioType(0) after explicit MMI audio borrow must be forwarded immediately");
+
+        /* 4. ReleaseAudioFocus holds entertainment focus during an active CarPlay session
+         *    (e.g. pause after Siri/call) and releases to lastAudioContext only on genuine
+         *    disconnect or non-CarPlay (Android Auto) devices. */
+        final int[] releasedCount = new int[]{0};
+        final TMDevice[] focusDev = new TMDevice[]{
+            new TMDevice(new TMDeviceID("cp-rel", SmartphoneManager.SmartphoneType.CARPLAY))
+        };
+        Field connStateField = TMDevice.class.getDeclaredField("connectionState");
+        connStateField.setAccessible(true);
+        connStateField.set(focusDev[0], TMDevice.ConnectionState.ACTIVE);
+        final Boolean[] serviceStarted = new Boolean[]{Boolean.TRUE};
+        final ReadOnlyProperty svcStartedProp = (ReadOnlyProperty)Proxy.newProxyInstance(
+            ReadOnlyProperty.class.getClassLoader(),
+            new Class[]{ReadOnlyProperty.class},
+            (p, m, a) -> "get".equals(m.getName()) ? serviceStarted[0] : null);
+        final IStateHandler mockStateHandler = (IStateHandler)Proxy.newProxyInstance(
+            IStateHandler.class.getClassLoader(),
+            new Class[]{IStateHandler.class},
+            (p, m, a) -> "getServiceStartedProperty".equals(m.getName()) ? svcStartedProp : null);
+        final IAudioManager mockFocusAudioMgr = (IAudioManager)Proxy.newProxyInstance(
+            IAudioManager.class.getClassLoader(),
+            new Class[]{IAudioManager.class},
+            (p, m, a) -> {
+                if ("hasAudioFocus".equals(m.getName())) return Boolean.TRUE;
+                if ("releaseAudioFocus".equals(m.getName())) { releasedCount[0]++; return null; }
+                return null;
+            });
+        final IDeviceManager mockDevMgr = (IDeviceManager)Proxy.newProxyInstance(
+            IDeviceManager.class.getClassLoader(),
+            new Class[]{IDeviceManager.class},
+            (p, m, a) -> "getActiveDevice".equals(m.getName()) ? focusDev[0] : null);
+        final ITerminalLogger mockLogger = (ITerminalLogger)Proxy.newProxyInstance(
+            ITerminalLogger.class.getClassLoader(),
+            new Class[]{ITerminalLogger.class},
+            (p, m, a) -> LOG);
+        final IContext focusCtx = (IContext)Proxy.newProxyInstance(
+            IContext.class.getClassLoader(),
+            new Class[]{IContext.class},
+            (p, m, a) -> {
+                if ("getLogger".equals(m.getName())) return mockLogger;
+                if ("getAudioManager".equals(m.getName())) return mockFocusAudioMgr;
+                if ("getDeviceManager".equals(m.getName())) return mockDevMgr;
+                if ("get".equals(m.getName()) && a != null && a[0] == IStateHandler.class) return mockStateHandler;
+                if ("getDispatcher".equals(m.getName())) return testDispatcher;
+                return null;
+            });
+        CommandListManager clm = (CommandListManager)U.allocateInstance(CommandListManager.class);
+        CommandList focusCmdList = new CommandList(clm) { public void commandFinished() { } };
+        ReleaseAudioFocus raf = new ReleaseAudioFocus(focusCtx);
+        raf.setCommandList(focusCmdList);
+        raf.execute();
+        check(releasedCount[0] == 0, "active CarPlay session must hold audio focus instead of falling back to FM");
+
+        /* Service stopped (CleaningUp -> StopService): real disconnect must release focus */
+        serviceStarted[0] = Boolean.FALSE;
+        raf = new ReleaseAudioFocus(focusCtx);
+        raf.setCommandList(focusCmdList);
+        raf.execute();
+        check(releasedCount[0] == 1, "stopped CarPlay service disconnect must release audio focus");
+
+        /* Inactive CarPlay device (CleaningUpAndDetaching -> NOT_ATTACHED): must release focus */
+        serviceStarted[0] = Boolean.TRUE;
+        connStateField.set(focusDev[0], TMDevice.ConnectionState.NOT_ATTACHED);
+        raf = new ReleaseAudioFocus(focusCtx);
+        raf.setCommandList(focusCmdList);
+        raf.execute();
+        check(releasedCount[0] == 2, "detached CarPlay disconnect must release audio focus to last known");
+
+        /* Active Android Auto device keeps stock release behavior */
+        focusDev[0] = new TMDevice(new TMDeviceID("aa-rel", SmartphoneManager.SmartphoneType.ANDROIDAUTO2));
+        connStateField.set(focusDev[0], TMDevice.ConnectionState.ACTIVE);
+        raf = new ReleaseAudioFocus(focusCtx);
+        raf.setCommandList(focusCmdList);
+        raf.execute();
+        check(releasedCount[0] == 3, "Android Auto must keep stock releaseAudioFocus behavior");
+        delayedTasks.clear();
 
         /* 4. Wireless CarPlay direct ACTIVE (skipping ACTIVATING) must still send
          *    updateActiveSource(37, ...), deduplicate repeat ACTIVE, replay on late

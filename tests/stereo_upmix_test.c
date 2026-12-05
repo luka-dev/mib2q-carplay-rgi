@@ -1255,8 +1255,10 @@ static double rear_trim_case(int shift, float *trim, float *held_rear)
     spa_stereo_upmix_config_set_vehicle_scene(&config);
     config.level = SPA_UPMIX_LEVEL_INTENSE;
     assert(spa_stereo_upmix_init(&state, &config) == SPA_STEREO_UPMIX_OK);
-    for (f = 0; f < N; f += BLOCK)
-        assert(spa_stereo_upmix_process_s16(&state, in + f * 2, BLOCK, out + f * TEST_CHANNELS, BLOCK) == SPA_STEREO_UPMIX_OK);
+    for (f = 0; f < N; f += BLOCK) {
+        size_t chunk = (N - f < BLOCK) ? (N - f) : BLOCK;
+        assert(spa_stereo_upmix_process_s16(&state, in + f * 2, chunk, out + f * TEST_CHANNELS, chunk) == SPA_STEREO_UPMIX_OK);
+    }
     assert_cabin_buses_bounded(out, N);
     for (i = N * 2 / 3; i < N; ++i) {
         front += (double)out[i * TEST_CHANNELS] * out[i * TEST_CHANNELS] +
@@ -1670,9 +1672,11 @@ static void test_intense_keeps_front_width_and_leaves_normal_exact(void)
             spa_stereo_upmix_config_set_scene_front_side_keep(&cfg, pass ? 0.5f : 0.0f);
             cfg.level = SPA_UPMIX_LEVEL_INTENSE;
             assert(spa_stereo_upmix_init(&st, &cfg) == SPA_STEREO_UPMIX_OK);
-            for (f = 0; f < N2; f += BLOCK2)
-                assert(spa_stereo_upmix_process_s16(&st, in2 + f * 2, BLOCK2,
-                                                    out2 + f * TEST_CHANNELS, BLOCK2) == SPA_STEREO_UPMIX_OK);
+            for (f = 0; f < N2; f += BLOCK2) {
+                size_t chunk = (N2 - f < BLOCK2) ? (N2 - f) : BLOCK2;
+                assert(spa_stereo_upmix_process_s16(&st, in2 + f * 2, chunk,
+                                                    out2 + f * TEST_CHANNELS, chunk) == SPA_STEREO_UPMIX_OK);
+            }
             for (i = N2 * 3u / 4u; i < N2; ++i) {
                 const double d = 0.5 * ((double)out2[i * TEST_CHANNELS] - (double)out2[i * TEST_CHANNELS + 1]);
                 e_side[pass] += d * d;
@@ -1712,9 +1716,11 @@ static void test_rear_preecho_bounded_before_hit(void)
             in[2 * (hit + i)] = in[2 * (hit + i) + 1] = s;
         }
         assert(spa_stereo_upmix_init(&state, &cfg) == SPA_STEREO_UPMIX_OK);
-        for (f = 0; f < N; f += BLOCK)
-            assert(spa_stereo_upmix_process_s16(&state, in + f * 2, BLOCK,
-                                                out + f * TEST_CHANNELS, BLOCK) == SPA_STEREO_UPMIX_OK);
+        for (f = 0; f < N; f += BLOCK) {
+            size_t chunk = (N - f < BLOCK) ? (N - f) : BLOCK;
+            assert(spa_stereo_upmix_process_s16(&state, in + f * 2, chunk,
+                                                out + f * TEST_CHANNELS, chunk) == SPA_STEREO_UPMIX_OK);
+        }
         /* 2..5 ms before the hit (96..240 samples ahead of out_hit) vs steady burst front */
         for (i = out_hit - 240u; i < out_hit - 96u; ++i) {
             const int16_t *o = out + i * TEST_CHANNELS;
@@ -2026,9 +2032,11 @@ static void test_centre_spill_triggers_on_bus2(void)
         spa_stereo_upmix_config_set_scene_centre(&cfg, 0.50f);
         assert(spa_stereo_upmix_init(&st, &cfg) == SPA_STEREO_UPMIX_OK);
 
-        for (f = 0; f < N; f += BLOCK)
-            assert(spa_stereo_upmix_process_s16(&st, in + f * 2, BLOCK,
-                                                out + f * TEST_CHANNELS, BLOCK) == SPA_STEREO_UPMIX_OK);
+        for (f = 0; f < N; f += BLOCK) {
+            size_t chunk = (N - f < BLOCK) ? (N - f) : BLOCK;
+            assert(spa_stereo_upmix_process_s16(&st, in + f * 2, chunk,
+                                                out + f * TEST_CHANNELS, chunk) == SPA_STEREO_UPMIX_OK);
+        }
         assert_cabin_buses_bounded(out, N);
         assert(st._runtime._guard_reduction[2] == 0.0f);   /* cap prevents this partial-move overload */
         assert(st._runtime._guard_reduction[0] == 0.0f);   /* zero linked mix ducking */

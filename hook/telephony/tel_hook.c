@@ -285,8 +285,17 @@ bool tel_parse_call_state_update(const uint8_t* payload, size_t len, tel_call_t*
                 break;
             case 3:
                 if (t.value_len == 1) {
-                    out->has_direction = true;
-                    out->direction = t.value[0] == 0 ? 0 : 1;
+                    /* iAP2 R29 Table 97-48 CallStateUpdateDirection:
+                     * 0 = Unknown, 1 = Incoming, 2 = Outgoing.
+                     * Map to DSICarplay CALLDIRECTION_*: 0 = Incoming, 1 = Outgoing;
+                     * leave Unknown (0) unset so Status fallback or prior state applies. */
+                    if (t.value[0] == 1) {
+                        out->has_direction = true;
+                        out->direction = 0;
+                    } else if (t.value[0] == 2) {
+                        out->has_direction = true;
+                        out->direction = 1;
+                    }
                 }
                 break;
             case 4: out->has_id = true; copy_str(out->id, &t); break;
@@ -548,7 +557,10 @@ static void publish_calls(const tel_call_t* upd) {
         }
         bus_send_text(EVT_TEL_CALLS, BUS_FLAG_STICKY, &b);
     }
-    LOG_INFO(LOG_MODULE, "calls: active=%u", (unsigned)tel_calls.n);
+    LOG_INFO(LOG_MODULE, "calls: active=%u st=%u dir=%u",
+             (unsigned)tel_calls.n,
+             tel_calls.n ? (unsigned)tel_calls.e[0].status : 0u,
+             tel_calls.n ? (unsigned)tel_calls.e[0].direction : 0u);
     pthread_mutex_unlock(&tel_lock);
 }
 

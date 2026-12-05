@@ -257,15 +257,26 @@ int main(void) {
 
     /* CallStateUpdate 0x4155: wireless live calls lifecycle (ringing -> active -> held -> disconnected). */
     {
-        /* Ringing incoming call without UUID first, then active with UUID (upgrades orphan), then disconnected. */
+        /* Ringing incoming call without UUID first (R29 Direction=1 Incoming), then active with UUID (upgrades orphan), then disconnected. */
         static const uint8_t ring[] =
             "\x00\x0b\x00\x00" "+15551\0"
             "\x00\x0a\x00\x01" "Alice\0"
             "\x00\x05\x00\x02\x02"
+            "\x00\x05\x00\x03\x01";
+        static const uint8_t outgoing[] =
+            "\x00\x0b\x00\x00" "+15552\0"
+            "\x00\x05\x00\x02\x01"
+            "\x00\x05\x00\x03\x02";
+        static const uint8_t ring_unk_dir[] =
+            "\x00\x05\x00\x02\x02"
+            "\x00\x05\x00\x03\x00";
+        static const uint8_t send_unk_dir[] =
+            "\x00\x05\x00\x02\x01"
             "\x00\x05\x00\x03\x00";
         static const uint8_t active[] =
             "\x00\x0b\x00\x00" "+15551\0"
             "\x00\x05\x00\x02\x04"
+            "\x00\x05\x00\x03\x00"
             "\x00\x0b\x00\x04" "uuid-1\0";
         static const uint8_t held[] =
             "\x00\x05\x00\x02\x05"
@@ -277,14 +288,23 @@ int main(void) {
         tel_call_t u;
         memset(&cs, 0, sizeof(cs));
         assert(tel_parse_call_state_update(ring, sizeof(ring) - 1, &u));
-        assert(u.status == 3 && u.direction == 0 && strcmp(u.num, "+15551") == 0 && strcmp(u.name, "Alice") == 0);
+        assert(u.status == 3 && u.has_direction && u.direction == 0 && strcmp(u.num, "+15551") == 0 && strcmp(u.name, "Alice") == 0);
         tel_merge_call_state(&cs, &u);
         assert(cs.n == 1 && cs.e[0].status == 3 && cs.e[0].direction == 0);
 
+        assert(tel_parse_call_state_update(outgoing, sizeof(outgoing) - 1, &u));
+        assert(u.status == 3 && u.has_direction && u.direction == 1 && strcmp(u.num, "+15552") == 0);
+
+        assert(tel_parse_call_state_update(ring_unk_dir, sizeof(ring_unk_dir) - 1, &u));
+        assert(u.status == 3 && u.has_direction && u.direction == 0);
+
+        assert(tel_parse_call_state_update(send_unk_dir, sizeof(send_unk_dir) - 1, &u));
+        assert(u.status == 3 && u.has_direction && u.direction == 1);
+
         assert(tel_parse_call_state_update(active, sizeof(active) - 1, &u));
-        assert(u.status == 1 && strcmp(u.id, "uuid-1") == 0);
+        assert(u.status == 1 && !u.has_direction && strcmp(u.id, "uuid-1") == 0);
         tel_merge_call_state(&cs, &u);
-        assert(cs.n == 1 && cs.e[0].status == 1 && strcmp(cs.e[0].id, "uuid-1") == 0 && strcmp(cs.e[0].name, "Alice") == 0);
+        assert(cs.n == 1 && cs.e[0].status == 1 && cs.e[0].direction == 0 && strcmp(cs.e[0].id, "uuid-1") == 0 && strcmp(cs.e[0].name, "Alice") == 0);
 
         assert(tel_parse_call_state_update(held, sizeof(held) - 1, &u));
         tel_merge_call_state(&cs, &u);

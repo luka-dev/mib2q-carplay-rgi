@@ -21,7 +21,8 @@ JAVAC -encoding UTF-8 \
     "$PROJECT_DIR/tests/SoundControlAvailabilityTest.java" \
     "$PROJECT_DIR/tests/SoundProcessingPersistTest.java" \
     "$PROJECT_DIR/tests/CarPlaySettingsJumpTest.java" \
-    "$PROJECT_DIR/tests/HuTimePresentationTest.java"
+    "$PROJECT_DIR/tests/HuTimePresentationTest.java" \
+    "$PROJECT_DIR/tests/GatedPhoneCallTest.java"
 for variant in us eu cn cn1404; do
     case "$variant" in
         us) patch=carplay_hook.jar; stock=US_MU1316_lsd.jar ;;
@@ -55,6 +56,9 @@ for variant in us eu cn cn1404; do
     JAVA \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         HuTimePresentationTest
+    JAVA -Xverify:none \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        GatedPhoneCallTest
 done
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar" -d "$TEST_DIR" \
     "$PROJECT_DIR/tests/CarplayBusTransportTest.java" \
