@@ -91,6 +91,8 @@
 /* 0x0044 reserved (formerly EVT_CURSOR_TARGETS).                              */
 #define EVT_TEL_CALLS           0x0045  /* sticky text: c.n / c.<i>.id|num|    */
                                         /* name|st|dir (iAP2 0x4155 calls)     */
+#define EVT_VEHICLE_STATUS_SUB  0x0046  /* sticky binary [u8 want_mask]        */
+                                        /* (VEH_WANT_* bits from Start/Stop)   */
 
 /* ============================================================
  * Command types (Java -> Hook)
@@ -135,7 +137,8 @@
                                         /* MMI "Spatial Audio" checkbox        */
                                         /* (replayed on CarplayBus connect)    */
 #define CMD_ALT_CFG             0x011B  /* binary [u8 altscreen 0/1][u8 url_mode 0/1] */
-                                        /* [u8 layout 0=left 1=center 2=right] */
+                                        /* [u8 layout 0=left 1=center 2=right]       */
+                                        /* [optional u8 rhd 0/1]                     */
 #define CMD_PINCH_INPUT         0x011C  /* binary [u32 BE tok][u8 op][4*u16 LE] */
 #define CMD_CURSOR_STATE        0x011D  /* binary [u8 flags][u16 LE x][u16 LE y] */
                                         /* [u8 alpha][4B rsvd=0] = 10 B          */

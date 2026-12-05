@@ -13,8 +13,23 @@ void veh_test_set_config(bool status_on, bool speed_on, uint8_t engine);
 
 /* ---- framework stubs ---- */
 static bus_handler_t cmd_handler;
+static bool status_sub_sticky;
+static uint8_t status_sub_last = 0xFF;
+static int status_sub_events;
 hook_result_t bus_on(uint16_t t, bus_handler_t h, void* c) { (void)c; if (t == CMD_VEHICLE) cmd_handler = h; return HOOK_OK; }
 void bus_off(uint16_t t) { (void)t; }
+void bus_set_sticky(uint16_t type, bool sticky) {
+    if (type == EVT_VEHICLE_STATUS_SUB) status_sub_sticky = sticky;
+}
+hook_result_t bus_send(uint16_t type, uint8_t flags, const uint8_t* payload, uint32_t len) {
+    if (type == EVT_VEHICLE_STATUS_SUB) {
+        assert((flags & (BUS_FLAG_BINARY | BUS_FLAG_STICKY)) == (BUS_FLAG_BINARY | BUS_FLAG_STICKY));
+        assert(payload && len == 1);
+        status_sub_last = *(const uint8_t*)payload;
+        status_sub_events++;
+    }
+    return HOOK_OK;
+}
 static uint16_t sent_msg[16];
 static uint8_t sent_payload[16][256];
 static size_t sent_len[16];
@@ -111,6 +126,7 @@ int main(void) {
     /* ---- module flow ---- */
     veh_test_set_clock(clock_stub);
     vehicle_module_def.on_init();
+    assert(status_sub_sticky && status_sub_events == 1 && status_sub_last == 0);
     veh_test_set_config(true, true, VEH_ENGINE_GASOLINE);
     assert(cmd_handler);
 
@@ -140,6 +156,7 @@ int main(void) {
         deliver(&ctx, MSG_DIR_INCOMING, 0xA100, start, sizeof(start));
     }
     assert(sent_count == 1 && sent_msg[0] == 0xA101 && sent_len[0] == 12);
+    assert(status_sub_last == (VEH_WANT_RANGE | VEH_WANT_TEMP));
     now_ms += 200; cmd(1000, VEH_GEAR_DRIVE, 400, 203, false, 0x1F);   /* same rounded degrees */
     assert(sent_count == 1);
     now_ms += 200; cmd(1000, VEH_GEAR_DRIVE, 399, 203, false, 0x1F);   /* changed, < 1 s */
@@ -152,8 +169,16 @@ int main(void) {
     now_ms += 1100; cmd(1000, VEH_GEAR_DRIVE, 399, -6, false, 0x1F);
     assert(sent_count == 4 && sent_payload[3][10] == 0xFF && sent_payload[3][11] == 0xFF);
     deliver(&ctx, MSG_DIR_INCOMING, 0xA102, NULL, 0);
+    assert(status_sub_last == 0);
     now_ms += 2000; cmd(1000, VEH_GEAR_DRIVE, 300, 203, false, 0x1F);
     assert(sent_count == 4);
+    {
+        static const uint8_t warn_only[] = { 0x00, 0x04, 0x00, 0x06 };
+        deliver(&ctx, MSG_DIR_INCOMING, 0xA100, warn_only, sizeof(warn_only));
+        assert(status_sub_last == VEH_WANT_WARNING);
+        vehicle_module_def.on_state(&ctx, HOOK_EVENT_DISCONNECT, NULL);
+        assert(status_sub_last == 0);
+    }
 
     /* PASCD: only after the phone asks for VehicleSpeedData; 5 Hz in, one sentence per 0.8 s span. */
     {

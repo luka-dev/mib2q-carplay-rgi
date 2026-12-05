@@ -162,6 +162,18 @@ The hidden URL deliberately specifies `topAligned`, not `no` or an omitted layou
 
 The runtime switch is `CMD_ALT_RGI 0x0116`, sent from `AltScreenModule.republish()` (`AltScreenModule.java:299-330`, `bus_protocol.h:115`). The hook re-sends `showUI` when the 111 stream first becomes decodable and on every RGI edge. After a successful view-area response for the current session and requested zone, it updates an already selected URL if the new zone requires a different one. Hidden mode keeps the same explicit top layout across all zones. There is no env override; Luka rejected one. `[code]`
 
+When the new zone keeps the URL, the same response starts a position settle instead (`alt_settle_start` / `alt_settle_worker_main`): after waiting at least 450 ms (or `dur + 200 ms` if the `updateViewArea` animation duration exceeds 250 ms) the hook sends `showUI` with the same scene and another position matched to the vehicle steering side when possible (Left on LHD / Right on RHD via `CMD_ALT_CFG` byte 3, or Center when Left on LHD / Right on RHD is wanted), and 200 ms later `showUI` with the wanted position. A newer zone change, AltScreen disable, config/RGI URL change or session teardown cancels it; if a fast second zone switch interrupts the 200 ms gap while the temporary hop is active, the wanted position waits for the new transition to finish instead of racing `0 ms`, and an error ACK restores the wanted URL cleanly. `[code]`
+
+Why, from a 2019 A4 B9 (MU1316 P5087, LHD) with Google Maps during guidance, on the MHI2Q-2026-11-04 release plus this change, 2026-11-29 to 2026-12-01, corroborated by iOS 27.2 (`24C5058a__iPhone18,1`) binary inspection: `[car]` / `[decompile]`
+
+- `DashBoard` drops any `showUI` whose URL matches the previous stored URL before updating `FBScene` settings, and `CarPlayUIServices` (`CRSUIInstrumentClusterSettingsDiffInspector`) notifies apps only on actual `layoutJustification` changes.
+- After a View press back to Fullscreen (`safeArea.width >= ~498 px`), `CarPlaySupport` (`CPSInstrumentClusterCardViewController` `viewDidLayoutSubviews` -> `_evaluateLayout`) resets the card layout to the steering-side column (left on LHD, right on RHD) ignoring `_layoutOverride`, and compact zones `< ~498 px` snap to centre (`rightAligned` survived the round trip because Sport and Classic use `topAligned`).
+- Classic usually came back centred, but not always: 1 switch in 6 on video kept the left-column offset until the next View press.
+- `maneuverLayout=no` sent just before `updateViewArea`, with the position sent on its response, centred the map only some of the time. Commands inside one round trip race async scene geometry/animation updates (`~250 ms`). `AirPlaySender` (`updateViewArea`) only swaps `kFigEndpointStreamProperty_ViewArea` and emits no video/control packet back to the HU when `visibleFrame` stays `1440x542`, so a post-ack timer is the only synchronization trigger available.
+- Changing the position in the settings menu, one position to another with the phone idle, moved the map every time. The settle imitates that. With it, Fullscreen and Classic came back centred on every View press tried.
+
+The second `showUI` lands about as the cluster's own blur clears, so the map can be seen sliding the last part of the way. Stepping through Left on LHD (or Right on RHD) matches where the app already sits after the switch, avoiding intermediate flicker; on-car testing covered LHD + Google Maps on iOS 27.2.1 (RHD byte wiring added from iOS 27.2 static analysis, pending RHD car verification). `[open]`
+
 ## 🔗 Related
 
 - [RGI and BAP Bridge](RGI_AND_BAP_BRIDGE.md): `source_supports_rg == 0` (as in the analysed Waze builds) clears RGI cleanly.

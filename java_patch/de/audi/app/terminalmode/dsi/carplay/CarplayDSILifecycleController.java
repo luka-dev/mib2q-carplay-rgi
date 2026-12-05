@@ -756,6 +756,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         public void updateMode(Resource[] aresource, AppState[] aappstate, int i) {
+            com.luka.carplay.core.CarPlayFuelSearch.updateMode(aappstate, i);
             if (!this.isValid(i)) {
                 this.logger.log(10000000, "<- [%1.updateMode] Invalid.", LOGCLASS);
             } else {

@@ -107,6 +107,7 @@ public final class CarPlayApp {
     public static void startTransport(Object context) {
         CarplayBus.getInstance().start();            /* idempotent */
         AltscreenControlServer.start();              /* always-on :19832 — altscreen_render reports video on/off */
+        try { CarPlayFuelSearch.ensureStarted(); } catch (Throwable t) { Log.w(TAG, "carplay fuel search: " + t); }
         if (context instanceof IContext) {
             synchronized (lock) {
                 if (fwRef == null) fwRef = new FrameworkRef((IContext) context);
@@ -136,6 +137,7 @@ public final class CarPlayApp {
         Log.refreshLevel();
         boolean triggerBtGuardActivate = false;
         boolean triggerBtGuardDeactivate = false;
+        boolean triggerFuelSession = false;
         synchronized (lock) {
             ensureLifecycleWorkerLocked();
             boolean deviceSwitched = active && deviceId != null && desiredDeviceId != null
@@ -150,6 +152,7 @@ public final class CarPlayApp {
                 else if (wasWirelessEst && !nowWirelessEst) triggerBtGuardDeactivate = true;
             } else {
                 boolean wasWirelessEst = active && activeWireless && activeEstablished;
+                if (!active || deviceSwitched) triggerFuelSession = true;
                 active = true;                           /* visible to stock HMI immediately */
                 desiredContext = (IContext) context;
                 desiredDeviceId = deviceId;
@@ -163,6 +166,10 @@ public final class CarPlayApp {
                     triggerBtGuardDeactivate = true;
                 }
             }
+        }
+        if (triggerFuelSession) {
+            try { CarPlayFuelSearch.session(true); }
+            catch (Throwable t) { Log.w(TAG, "fuel search session: " + t); }
         }
         if (triggerBtGuardActivate) {
             notifyBtGuardAsync(true);
@@ -207,6 +214,8 @@ public final class CarPlayApp {
         /* Hide/release cursor visual outside lock without destroying CursorPad.current,
          * so a transient TMDevice INVALID -> ACTIVE bounce does not kill touchpad input. */
         if (wasActive) {
+            try { CarPlayFuelSearch.session(false); }
+            catch (Throwable t) { Log.w(TAG, "fuel search session clear: " + t); }
             try { CursorPad.hideOnDeactivate(); }
             catch (Throwable t) { Log.w(TAG, "cursor hide on deactivate: " + t); }
             try { com.luka.carplay.input.TouchpadController.getInstance().onTouchEnd(); }

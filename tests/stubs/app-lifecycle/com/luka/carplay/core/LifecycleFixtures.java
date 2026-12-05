@@ -56,6 +56,10 @@ final class VehicleDataModule extends LifecycleTestModule {
     boolean moving() { return false; }
 }
 final class AltscreenControlServer { static void start() { } }
+final class CarPlayFuelSearch {
+    static void ensureStarted() { }
+    static void session(boolean active) { }
+}
 final class FrameworkRef {
     static volatile boolean failNext;
     FrameworkRef(IContext context) {

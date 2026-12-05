@@ -188,6 +188,10 @@ static veh_cmd_t veh_now_state, veh_sent_state;
 static bool veh_have_state, veh_sent_any;
 static uint64_t veh_status_last_ms;
 static bool veh_pascd_active, veh_stock_pascd;
+
+static void publish_status_sub(uint8_t want) {
+    bus_send(EVT_VEHICLE_STATUS_SUB, BUS_FLAG_BINARY | BUS_FLAG_STICKY, &want, sizeof(want));
+}
 static veh_sample_t veh_buf[VEH_PASCD_MAX_SAMPLES];
 static size_t veh_buf_n;
 /* Our last sentences: Cinemo's encoder may hand our own extra 0xFFFB back to on_message,
@@ -340,19 +344,27 @@ static bool payload_has_foreign_pascd(const uint8_t* payload, size_t len) {
 static bool veh_on_message(hook_context_t* ctx, const iap2_frame_t* f) {
     uint8_t status[32];
     size_t sn = 0;
+    uint8_t sub_now = 0;
+    bool sub_changed = false;
     if (ctx->direction == MSG_DIR_INCOMING) {
         pthread_mutex_lock(&veh_lock);
         switch (f->msgid) {
-            case MSG_START_VEHICLE_STATUS:
+            case MSG_START_VEHICLE_STATUS: {
+                uint8_t prev = veh_want;
                 veh_want = veh_status_on ? veh_parse_start_status(f->payload, f->payload_len) : 0;
                 veh_sent_any = false;
+                sub_now = veh_want;
+                sub_changed = (sub_now != prev);
                 LOG_WARN(LOG_MODULE, "phone started VehicleStatus updates: range=%d temp=%d warning=%d",
                          !!(veh_want & VEH_WANT_RANGE), !!(veh_want & VEH_WANT_TEMP),
                          !!(veh_want & VEH_WANT_WARNING));
                 sn = status_due_locked(veh_now_ms(), status, sizeof(status));
                 break;
+            }
             case MSG_STOP_VEHICLE_STATUS:
+                sub_changed = (veh_want != 0);
                 veh_want = 0;
+                sub_now = 0;
                 LOG_INFO(LOG_MODULE, "phone stopped VehicleStatus updates");
                 break;
             case IAP2_MSG_START_LOCATION:
@@ -370,6 +382,7 @@ static bool veh_on_message(hook_context_t* ctx, const iap2_frame_t* f) {
                 break;
         }
         pthread_mutex_unlock(&veh_lock);
+        if (sub_changed) publish_status_sub(sub_now);
         send_status(status, sn);
     } else if (f->msgid == IAP2_MSG_LOCATION_INFO) {
         pthread_mutex_lock(&veh_lock);
@@ -444,6 +457,7 @@ static size_t veh_on_identify(hook_context_t* ctx, uint8_t* buf, size_t len, siz
 }
 
 static void veh_on_state(hook_context_t* ctx, int event, void* data) {
+    bool sub_changed = false;
     (void)ctx; (void)data;
     if(event==HOOK_EVENT_RESYNC) {
         uint8_t status[32];size_t size;
@@ -453,6 +467,7 @@ static void veh_on_state(hook_context_t* ctx, int event, void* data) {
     }
     if (event != HOOK_EVENT_IDENTIFY_START && event != HOOK_EVENT_DISCONNECT) return;
     pthread_mutex_lock(&veh_lock);
+    sub_changed = (veh_want != 0);
     veh_want = 0;
     veh_sent_any = false;
     veh_pascd_active = false;
@@ -460,12 +475,15 @@ static void veh_on_state(hook_context_t* ctx, int event, void* data) {
     veh_buf_n = 0;
     memset(veh_sent_ring, 0, sizeof(veh_sent_ring));
     pthread_mutex_unlock(&veh_lock);
+    if (sub_changed) publish_status_sub(0);
 }
 
 static void veh_init(void) {
     veh_status_on = veh_env_on("IAP2_VEHICLE_STATUS", false);
     veh_speed_on = veh_env_on("IAP2_VEHICLE_SPEED", false);
     veh_engine = veh_env_engine();
+    bus_set_sticky(EVT_VEHICLE_STATUS_SUB, true);
+    publish_status_sub(0);
     bus_on(CMD_VEHICLE, veh_on_cmd, NULL);
     LOG_WARN(LOG_MODULE, "vehicle data: status=%d engine=%u speed=%d",
              veh_status_on, (unsigned)veh_engine, veh_speed_on);

@@ -22,6 +22,7 @@ JAVAC -encoding UTF-8 \
     "$PROJECT_DIR/tests/SoundProcessingPersistTest.java" \
     "$PROJECT_DIR/tests/CarPlaySettingsJumpTest.java" \
     "$PROJECT_DIR/tests/HuTimePresentationTest.java" \
+    "$PROJECT_DIR/tests/VehicleFuelSearchTest.java" \
     "$PROJECT_DIR/tests/GatedPhoneCallTest.java"
 for variant in us eu cn cn1404; do
     case "$variant" in
@@ -56,6 +57,9 @@ for variant in us eu cn cn1404; do
     JAVA \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         HuTimePresentationTest
+    JAVA -Xverify:none \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        com.luka.carplay.core.VehicleFuelSearchTest
     JAVA -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         GatedPhoneCallTest

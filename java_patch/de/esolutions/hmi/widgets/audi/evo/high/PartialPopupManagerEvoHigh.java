@@ -210,6 +210,11 @@ public class PartialPopupManagerEvoHigh extends AbstractPartialPopupManager impl
     }
 
     protected int doShowPopup(IPartialPopupControllerEvo popup, int style) {
+        if (popup != null
+            && popup.getID() == com.luka.carplay.core.CarPlayFuelSearch.FUEL_WARNING_POPUP_ID
+            && com.luka.carplay.core.CarPlayFuelSearch.suppressNativeOffer()) {
+            return 2;
+        }
         // Also cover stock queue replay after a fullscreen popup, which bypasses
         // public showPopup() and ParkingPartialPopupHandler.showPopup(). Never
         // suppress another popup or the right OPS.
@@ -236,6 +241,10 @@ public class PartialPopupManagerEvoHigh extends AbstractPartialPopupManager impl
     }
 
     public int showPopup(int i) {
+        if (i == com.luka.carplay.core.CarPlayFuelSearch.FUEL_WARNING_POPUP_ID
+            && com.luka.carplay.core.CarPlayFuelSearch.suppressNativeOffer()) {
+            return 2;
+        }
         if ((i == 62 || i == PdcSmallStageGuard.PURE_OPS_POPUP_ID)
             && this.keepCarPlayStatusLineHidden()) {
             this.hideFooter();
