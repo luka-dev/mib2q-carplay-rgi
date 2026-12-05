@@ -7,7 +7,7 @@ use wireless_daemon::receiver_control::LoopbackReceiverControl;
 #[cfg(unix)]
 use wireless_daemon::si_control::ConfiguredReceiverControl;
 #[cfg(target_os = "nto")]
-use wireless_daemon::wifi_ie;
+use wireless_daemon::{net_diag, wifi_ie};
 #[cfg(not(target_os = "nto"))]
 use wireless_daemon::serve_stream_with_tunnel_server;
 use wireless_daemon::{
@@ -80,6 +80,15 @@ impl WifiIeGuard {
                 return Err(error);
             }
         };
+        if net_diag::diag_enabled(std::env::var("CP_NET_DIAG").ok().as_deref()) {
+            let diag_active = Arc::clone(&active);
+            if let Err(error) = std::thread::Builder::new()
+                .name("mhi2q-net-diag".into())
+                .spawn(move || net_diag::monitor_on_qnx(&diag_active))
+            {
+                eprintln!("[wifi-net] net_diag thread skipped: {error}");
+            }
+        }
         Ok(Self {
             bt_mac,
             device_id,
@@ -208,6 +217,7 @@ fn main() -> std::io::Result<()> {
                     eprintln!("[wireless] forgetting peer while idle: {key}");
                     wireless_daemon::remove_peer_name(&policy_path, &key);
                 }
+                while receiver.try_wake() {}
                 while let Some((gen_id, frame)) = receiver.try_outgoing() {
                     let _ = tunnel.send_control(gen_id, frame, now_ms);
                 }

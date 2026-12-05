@@ -54,6 +54,9 @@ import org.dsi.ifc.bluetooth.ReconnectInfo;
 import org.dsi.ifc.bluetooth.RequestIncomingService;
 import org.dsi.ifc.bluetooth.ServiceRequestStateStruct;
 import org.dsi.ifc.bluetooth.TrustedDevice;
+import org.dsi.ifc.powermanagement.ClampSignal;
+import org.dsi.ifc.powermanagement.DSIPowerManagement;
+import org.dsi.ifc.powermanagement.DSIPowerManagementListener;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.ServiceReference;
 import org.osgi.util.tracker.ServiceTracker;
@@ -168,11 +171,24 @@ public final class CarPlayBtProfileGuard {
 
     private static final Object LOCK = new Object();
     private static final Object PROBE_IO_LOCK = new Object();
+    private static final int[] POWER_WATCHED_ATTRS = new int[]{
+        DSIPowerManagement.ATTR_POWERMANAGEMENTSTATE,
+        DSIPowerManagement.ATTR_CLAMPSIGNAL
+    };
+    private static final long POWER_WAKE_THROTTLE_MS = 2000L;
+
+    public interface WakeEventSink {
+        void onWakeEvent(String payload);
+    }
+
     private static long btSignalSeq = 0L;
     private static ServiceTracker tracker;
     private static DSIBluetooth activeDsi;
     private static DSIBluetoothListener activeListener;
     private static TrustedDevice[] cachedDevices;
+    private static ServiceTracker powerTracker;
+    private static DSIPowerManagement activePowerDsi;
+    private static DSIPowerManagementListener activePowerListener;
 
     private static String policyPath = DEFAULT_POLICY_PATH;
     private static String settingsPath = DEFAULT_SETTINGS_PATH;
@@ -217,6 +233,7 @@ public final class CarPlayBtProfileGuard {
     }
 
     private static final Map lastDisconnectMs = new HashMap();
+    private static final Set activeKnownBtMacs = new HashSet();
     private static final Set activeUnknownBtMacs = new HashSet();
     private static final Set forgottenBtMacs = new HashSet();
     private static final Map lastNewProbeMs = new HashMap();
@@ -226,9 +243,22 @@ public final class CarPlayBtProfileGuard {
     private static TimerTask pendingRestoreTask;
     private static long nextRecheckAtMs = 0L;
     private static final long RESTORE_DEBOUNCE_MS = 2000L;
+    private static int lastPowerState = -1;
+    private static boolean powerStandby = false;
+    private static int lastClampSState = -1;
+    private static int lastBtWakeState = -1;
+    private static long lastPowerWakeMs = 0L;
+    private static WakeEventSink wakeEventSink = null;
     private static volatile int carPlayActiveOverride = -1; /* -1 = use CarPlayApp.isActive(), 0/1 = test */
 
     private CarPlayBtProfileGuard() {}
+
+    /** Package/test seam to observe wake events without a bound TCP client. */
+    public static void setWakeEventSinkForTest(WakeEventSink sink) {
+        synchronized (LOCK) {
+            wakeEventSink = sink;
+        }
+    }
 
     /** Package/test seam to override CarPlay active state in host unit tests. */
     public static void setCarPlayActiveForTest(int state) {
@@ -291,24 +321,31 @@ public final class CarPlayBtProfileGuard {
             lastUsedMac = null;
             rfcommActiveMac = null;
             lastDisconnectMs.clear();
+            activeKnownBtMacs.clear();
             activeUnknownBtMacs.clear();
             forgottenBtMacs.clear();
             lastNewProbeMs.clear();
             disconnectedDevices.clear();
             cachedDevices = null;
+            lastPowerState = -1;
+            lastClampSState = -1;
+            lastBtWakeState = -1;
+            lastPowerWakeMs = 0L;
+            wakeEventSink = null;
             carPlayActiveOverride = -1;
         }
     }
 
-    /** Start tracking org.dsi.ifc.bluetooth.DSIBluetooth from HMI boot. Idempotent. */
+    /** Start tracking org.dsi.ifc.bluetooth.DSIBluetooth and DSIPowerManagement from HMI boot. Idempotent. */
     public static void start(IFrameworkAccess fw) {
         if (fw == null) return;
         try {
             final BundleContext bc = fw.getBundleCxt();
             if (bc == null) return;
             final ServiceTracker newTracker;
+            final ServiceTracker newPowerTracker;
             synchronized (LOCK) {
-                if (tracker != null) return;
+                if (tracker != null || powerTracker != null) return;
                 newTracker = new ServiceTracker(bc, DSIBluetooth.class.getName(), new ServiceTrackerCustomizer() {
                     public Object addingService(ServiceReference ref) {
                         Object svc = bc.getService(ref);
@@ -325,19 +362,48 @@ public final class CarPlayBtProfileGuard {
                         try { bc.ungetService(ref); } catch (Throwable t) { /* ignore */ }
                     }
                 });
+                newPowerTracker = new ServiceTracker(bc, DSIPowerManagement.class.getName(), new ServiceTrackerCustomizer() {
+                    public Object addingService(ServiceReference ref) {
+                        Object svc = bc.getService(ref);
+                        if (svc instanceof DSIPowerManagement) {
+                            attachPowerDsi((DSIPowerManagement) svc);
+                        }
+                        return svc;
+                    }
+                    public void modifiedService(ServiceReference ref, Object svc) {}
+                    public void removedService(ServiceReference ref, Object svc) {
+                        if (svc instanceof DSIPowerManagement) {
+                            detachPowerDsi((DSIPowerManagement) svc);
+                        }
+                        try { bc.ungetService(ref); } catch (Throwable t) { /* ignore */ }
+                    }
+                });
                 tracker = newTracker;
+                powerTracker = newPowerTracker;
             }
-            /* Open ServiceTracker strictly outside LOCK to avoid ABBA inversion with OSGi locks. */
+            /* Open ServiceTrackers strictly outside LOCK to avoid ABBA inversion with OSGi locks. */
             newTracker.open();
+            try {
+                newPowerTracker.open();
+            } catch (Throwable pt) {
+                Log.w(TAG, "DSIPowerManagement tracker open failed: " + pt);
+            }
             boolean stoppedConcurrently;
+            boolean powerStoppedConcurrently;
             synchronized (LOCK) {
                 stoppedConcurrently = (tracker != newTracker);
+                powerStoppedConcurrently = (powerTracker != newPowerTracker);
             }
             if (stoppedConcurrently) {
                 try { newTracker.close(); } catch (Throwable x) { /* ignore */ }
+            }
+            if (powerStoppedConcurrently) {
+                try { newPowerTracker.close(); } catch (Throwable x) { /* ignore */ }
+            }
+            if (stoppedConcurrently && powerStoppedConcurrently) {
                 return;
             }
-            Log.i(TAG, "DSIBluetooth profile guard tracker started");
+            Log.i(TAG, "DSIBluetooth + DSIPowerManagement profile guard trackers started");
         } catch (Throwable t) {
             Log.w(TAG, "start failed: " + t);
         }
@@ -345,18 +411,30 @@ public final class CarPlayBtProfileGuard {
 
     public static void stop() {
         ServiceTracker t;
+        ServiceTracker pt;
         DSIBluetooth oldDsi;
         DSIBluetoothListener oldListener;
+        DSIPowerManagement oldPowerDsi;
+        DSIPowerManagementListener oldPowerListener;
         synchronized (LOCK) {
             t = tracker;
             tracker = null;
+            pt = powerTracker;
+            powerTracker = null;
             oldDsi = activeDsi;
             oldListener = activeListener;
+            oldPowerDsi = activePowerDsi;
+            oldPowerListener = activePowerListener;
             resetDsiStateLocked();
+            resetPowerDsiStateLocked();
         }
         clearDsiNotification(oldDsi, oldListener);
+        clearPowerDsiNotification(oldPowerDsi, oldPowerListener);
         if (t != null) {
             try { t.close(); } catch (Throwable x) { /* ignore */ }
+        }
+        if (pt != null) {
+            try { pt.close(); } catch (Throwable x) { /* ignore */ }
         }
     }
 
@@ -517,6 +595,53 @@ public final class CarPlayBtProfileGuard {
         }
     }
 
+    private static void clearPowerDsiNotification(DSIPowerManagement dsi, DSIPowerManagementListener listener) {
+        if (dsi != null && listener != null) {
+            try { dsi.clearNotification(POWER_WATCHED_ATTRS, listener); } catch (Throwable t) { /* ignore */ }
+        }
+    }
+
+    private static void attachPowerDsi(DSIPowerManagement dsi) {
+        DSIPowerManagement oldDsi;
+        DSIPowerManagementListener oldListener;
+        DSIPowerManagementListener newListener = new PowerListener();
+        synchronized (LOCK) {
+            if (activePowerDsi == dsi) return;
+            oldDsi = activePowerDsi;
+            oldListener = activePowerListener;
+            resetPowerDsiStateLocked();
+            activePowerDsi = dsi;
+            activePowerListener = newListener;
+        }
+        clearPowerDsiNotification(oldDsi, oldListener);
+        try {
+            dsi.setNotification(POWER_WATCHED_ATTRS, newListener);
+            Log.i(TAG, "attached to DSIPowerManagement");
+        } catch (Throwable t) {
+            Log.w(TAG, "DSIPowerManagement setNotification failed: " + t);
+        }
+    }
+
+    private static void detachPowerDsi(DSIPowerManagement dsi) {
+        DSIPowerManagement oldDsi = null;
+        DSIPowerManagementListener oldListener = null;
+        synchronized (LOCK) {
+            if (activePowerDsi == dsi) {
+                oldDsi = activePowerDsi;
+                oldListener = activePowerListener;
+                resetPowerDsiStateLocked();
+            }
+        }
+        clearPowerDsiNotification(oldDsi, oldListener);
+    }
+
+    private static void resetPowerDsiStateLocked() {
+        activePowerDsi = null;
+        activePowerListener = null;
+        lastPowerState = -1;
+        lastClampSState = -1;
+    }
+
     private static void clearDsiNotification(DSIBluetooth dsi, DSIBluetoothListener listener) {
         if (dsi != null && listener != null) {
             try { dsi.clearNotification(WATCHED_ATTRS, listener); } catch (Throwable t) { /* ignore */ }
@@ -562,6 +687,8 @@ public final class CarPlayBtProfileGuard {
         activeListener = null;
         cachedDevices = null;
         beacon.reset();
+        lastBtWakeState = -1;
+        activeKnownBtMacs.clear();
         activeUnknownBtMacs.clear();
         forgottenBtMacs.clear();
         lastNewProbeMs.clear();
@@ -619,6 +746,7 @@ public final class CarPlayBtProfileGuard {
         synchronized (LOCK) {
             forgottenBtMacs.add(norm);
             knownMacs.remove(norm);
+            activeKnownBtMacs.remove(norm);
             activeUnknownBtMacs.remove(norm);
             lastNewProbeMs.remove(norm);
             if (norm.equals(lastUsedMac)) {
@@ -940,14 +1068,134 @@ public final class CarPlayBtProfileGuard {
         syncBeaconMode(dsi, nowMs);
     }
 
+    private static boolean isPowerOnState(int state) {
+        return state == DSIPowerManagement.POWERSTATE_ON
+            || state == DSIPowerManagement.POWERSTATE_ON_TEL;
+    }
+
+    private static boolean shouldSignalPowerWakeLocked(long nowMs) {
+        refreshLocked();
+        if (!policyWirelessEnabled || (settingsHasWireless && !settingsWirelessEnabled)) {
+            return false;
+        }
+        if (lastPowerWakeMs != 0L && nowMs >= lastPowerWakeMs
+                && (nowMs - lastPowerWakeMs) < POWER_WAKE_THROTTLE_MS) {
+            return false;
+        }
+        lastPowerWakeMs = nowMs;
+        lastBtWakeMs = 0L;
+        return true;
+    }
+
+    private static void emitWakeEvent(String reason, long nowMs) {
+        String payload = "wake=" + reason + "\n---\n";
+        WakeEventSink sink;
+        synchronized (LOCK) {
+            sink = wakeEventSink;
+        }
+        try {
+            CarPlaySettingsServer.getInstance().sendEvent(payload);
+        } catch (Throwable t) {
+            Log.w(TAG, "sendEvent wake failed: " + t);
+        }
+        if (sink != null) {
+            try {
+                sink.onWakeEvent(payload);
+            } catch (Throwable t) {
+                Log.w(TAG, "wake sink failed: " + t);
+            }
+        }
+        Log.i(TAG, "sent wireless wake event (" + reason + ") at " + nowMs);
+    }
+
+    /** Public/testable handler for DSIPowerManagement ATTR_POWERMANAGEMENTSTATE. */
+    public static void handlePowerManagementState(int state, int validFlag, long nowMs) {
+        if (validFlag != 1) return;
+        boolean fireWake = false;
+        int standbyChange = -1;
+        synchronized (LOCK) {
+            int prev = lastPowerState;
+            lastPowerState = state;
+            if (prev != -1 && !isPowerOnState(prev) && isPowerOnState(state)) {
+                fireWake = shouldSignalPowerWakeLocked(nowMs);
+            }
+            /* Only the power state enters standby: ClampS off alone is not standby (the
+             * volume knob wakes the MMI to POWERSTATE_ON with ignition off). */
+            boolean standby = !isPowerOnState(state);
+            if (standby != powerStandby) {
+                powerStandby = standby;
+                standbyChange = standby ? 1 : 0;
+            }
+        }
+        /* Publish standby=0 before the wake event so the daemon is unblocked first. */
+        if (standbyChange != -1) {
+            publishStandby(standbyChange == 1, state, nowMs);
+        }
+        if (fireWake) {
+            emitWakeEvent("power", nowMs);
+        }
+    }
+
+    /** Public/testable handler for DSIPowerManagement ATTR_CLAMPSIGNAL. */
+    public static void handleClampSignal(ClampSignal clampSignal, int validFlag, long nowMs) {
+        if (validFlag != 1 || clampSignal == null) return;
+        int next = clampSignal.isClampS() ? 1 : 0;
+        boolean fireWake = false;
+        boolean leftStandby = false;
+        synchronized (LOCK) {
+            int prev = lastClampSState;
+            lastClampSState = next;
+            if (prev == 0 && next == 1) {
+                fireWake = shouldSignalPowerWakeLocked(nowMs);
+                /* Ignition wake can precede the POWERSTATE_ON callback: unblock early. */
+                if (powerStandby) {
+                    powerStandby = false;
+                    leftStandby = true;
+                }
+            }
+        }
+        if (leftStandby) {
+            publishStandby(false, -1, nowMs);
+        }
+        if (fireWake) {
+            emitWakeEvent("power", nowMs);
+        }
+    }
+
+    /** True while DSIPowerManagement reports a non-ON state (MMI standby / off). */
+    public static boolean isPowerStandby() {
+        synchronized (LOCK) {
+            return powerStandby;
+        }
+    }
+
+    private static void publishStandby(boolean standby, int state, long nowMs) {
+        Log.i(TAG, "MMI power standby=" + (standby ? 1 : 0) + " (powerState=" + state + ") at " + nowMs);
+        try {
+            CarPlaySettingsUi.setPowerStandby(standby);
+        } catch (Throwable t) {
+            Log.w(TAG, "standby publish failed: " + t);
+        }
+    }
+
     /** Public/testable handler for ATTR_BTSTATE. */
     public static void handleBtState(DSIBluetooth dsi, int state, int validFlag, long nowMs) {
         if (dsi == null || validFlag != 1) return;
+        boolean fireWake = false;
         synchronized (LOCK) {
             beacon.btState = state;
             if (state != DSIBluetooth.BTSTATE_ON) {
                 beacon.onBtOff();
+                activeKnownBtMacs.clear();
             }
+            int prevBt = lastBtWakeState;
+            lastBtWakeState = state;
+            if (prevBt != -1 && prevBt != DSIBluetooth.BTSTATE_ON && state == DSIBluetooth.BTSTATE_ON) {
+                fireWake = shouldSignalPowerWakeLocked(nowMs);
+            }
+        }
+        if (fireWake) {
+            emitWakeEvent("bt", nowMs);
         }
         syncBeaconMode(dsi, nowMs);
     }
@@ -1059,9 +1307,11 @@ public final class CarPlayBtProfileGuard {
                     restoreOps = new ArrayList();
                     collectRestoreOpsLocked(false, restoreOps);
                 }
+                Set seenActiveKnown = new HashSet();
                 Set seenActiveUnknown = new HashSet();
                 Set seenForgotten = new HashSet();
                 boolean hasDeferredUnknown = false;
+                long deferredWakeDelayMs = 0L;
                 for (int i = 0; i < devices.length; i++) {
                     TrustedDevice d = devices[i];
                     if (d == null) continue;
@@ -1082,7 +1332,7 @@ public final class CarPlayBtProfileGuard {
                                 && !fallbackMacs.contains(norm) && !forgottenBtMacs.contains(norm)) {
                             if (active != 0) {
                                 seenActiveUnknown.add(norm);
-                                if (wirelessDaemonReady && !activeUnknownBtMacs.contains(norm)
+                                if (wirelessDaemonReady && !powerStandby && !activeUnknownBtMacs.contains(norm)
                                         && !anyCpActive && !isRfcommActiveLocked(norm)) {
                                     if (probeMac == null) {
                                         Long prevProbe = (Long) lastNewProbeMs.get(norm);
@@ -1102,14 +1352,40 @@ public final class CarPlayBtProfileGuard {
                                 }
                             }
                         }
+                        /* A known CarPlay peer in BT fallback stays unblocked for BT audio,
+                         * yet must still signal bt_wake on a fresh BT reconnect (0 -> active)
+                         * without repeating every 15s while continuously idle on BT. */
+                        if (fallbackMacs.contains(norm) && wirelessOn && knownMacs.contains(norm)
+                                && !deniedMacs.contains(norm) && active != 0) {
+                            if (activeKnownBtMacs.contains(norm) || cpActive || isRfcommActiveLocked(norm)) {
+                                seenActiveKnown.add(norm);
+                            } else if (wirelessDaemonReady && !powerStandby) {
+                                if (wakeMac == null && shouldSignalBtWakeLocked(nowMs)) {
+                                    wakePathSnapshot = btWakePath;
+                                    wakeMac = norm;
+                                    seenActiveKnown.add(norm);
+                                } else {
+                                    long waitMs = wakeMac == null
+                                        ? remainingBtWakeThrottleMsLocked(nowMs)
+                                        : BT_WAKE_THROTTLE_MS;
+                                    if (waitMs > 0L && (deferredWakeDelayMs == 0L || waitMs < deferredWakeDelayMs)) {
+                                        deferredWakeDelayMs = waitMs;
+                                    }
+                                }
+                            }
+                        }
                         continue;
                     }
                     activeUnknownBtMacs.remove(norm);
                     forgottenBtMacs.remove(norm);
+                    if (active != 0) {
+                        seenActiveKnown.add(norm);
+                    }
                     /* Signal wireless-daemon whenever a known CarPlay phone appears on BT
                      * without an active CarPlay/RFCOMM session (e.g. cold boot where iPhone
                      * reconnected before HMI started and daemon's initial probes slept). */
-                    if (active != 0 && !cpActive && !isRfcommActiveLocked(norm) && wirelessDaemonReady) {
+                    if (active != 0 && !cpActive && !isRfcommActiveLocked(norm) && wirelessDaemonReady
+                            && !powerStandby) {
                         if (wakeMac == null && shouldSignalBtWakeLocked(nowMs)) {
                             wakePathSnapshot = btWakePath;
                             wakeMac = norm;
@@ -1135,8 +1411,24 @@ public final class CarPlayBtProfileGuard {
                         }
                     }
                 }
-                if (hasDeferredUnknown) {
-                    scheduleRecheckLocked(dsi, 14000L);
+                long recheckDelayMs = hasDeferredUnknown ? 14000L : 0L;
+                if (deferredWakeDelayMs > 0L
+                        && (recheckDelayMs == 0L || deferredWakeDelayMs < recheckDelayMs)) {
+                    recheckDelayMs = deferredWakeDelayMs;
+                }
+                if (recheckDelayMs > 0L) {
+                    scheduleRecheckLocked(dsi, recheckDelayMs);
+                }
+                if (!activeKnownBtMacs.isEmpty()) {
+                    Iterator kit = activeKnownBtMacs.iterator();
+                    while (kit.hasNext()) {
+                        if (!seenActiveKnown.contains(kit.next())) {
+                            kit.remove();
+                        }
+                    }
+                }
+                if (!seenActiveKnown.isEmpty()) {
+                    activeKnownBtMacs.addAll(seenActiveKnown);
                 }
                 /* Drop disconnected unknown phones from activeUnknownBtMacs so a later reconnect
                  * (after NEW_PROBE_COOLDOWN_MS) can probe again if needed. */
@@ -1244,6 +1536,12 @@ public final class CarPlayBtProfileGuard {
         }
         lastBtWakeMs = nowMs;
         return true;
+    }
+
+    private static long remainingBtWakeThrottleMsLocked(long nowMs) {
+        if (lastBtWakeMs == 0L || nowMs < lastBtWakeMs) return 0L;
+        long rem = BT_WAKE_THROTTLE_MS - (nowMs - lastBtWakeMs);
+        return rem > 0L ? (rem + 250L) : 0L;
     }
 
     private static void writeSignalFile(String path, String norm, long nowMs, String logPrefix) {
@@ -1367,5 +1665,23 @@ public final class CarPlayBtProfileGuard {
         public void serviceRejectNoSupport(String addr, String name) {}
         public void responseReconnectSuspend(int result) {}
         public void responseSetPriorizedDeviceReconnect(int result) {}
+    }
+
+    private static final class PowerListener implements DSIPowerManagementListener {
+        public void updatePowerManagementState(int state, int stateInfo, int validFlag) {
+            handlePowerManagementState(state, validFlag, System.currentTimeMillis());
+        }
+        public void updatePowerManagementStateRight(int state, int stateInfo, int validFlag) {}
+        public void updateBEMState(int state, int validFlag) {}
+        public void updateTelMaxPopup(boolean show, int validFlag) {}
+        public void updateTStandbyPopup(boolean show, int validFlag) {}
+        public void updateClampSignal(ClampSignal clampSignal, int validFlag) {
+            handleClampSignal(clampSignal, validFlag, System.currentTimeMillis());
+        }
+        public void updateRVCActive(boolean active, int validFlag) {}
+        public void updateChildLockState(int state, int validFlag) {}
+        public void updateLastOn(int time, int validFlag) {}
+        public void updateSplashScreenAnimation(int anim, int validFlag) {}
+        public void asyncException(int errorCode, String errorMsg, int requestType) {}
     }
 }

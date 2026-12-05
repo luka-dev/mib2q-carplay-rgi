@@ -10,6 +10,7 @@ const REQUEST_LIFETIME_MS: u64 = 13_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeferredKnown {
     preferred: Option<[u8; 6]>,
+    manual: bool,
 }
 
 #[derive(Debug, Default)]
@@ -21,6 +22,7 @@ enum Phase {
         due: u64,
         attempt: usize,
         preferred: Option<[u8; 6]>,
+        manual: bool,
     },
     /// Known-peer dial active in graft.c, with optional next retry at `next_due`.
     ActiveKnown {
@@ -29,6 +31,7 @@ enum Phase {
         request_until: u64,
         policy_due: u64,
         next_due: Option<u64>,
+        manual: bool,
     },
     /// One-shot new-peer probe queued to dispatch on the next eligible tick.
     QueuedProbe {
@@ -84,6 +87,7 @@ impl BtReconnect {
                 attempt,
                 request_until,
                 next_due,
+                manual,
                 ..
             } if now >= request_until => {
                 self.phase = match next_due {
@@ -91,6 +95,7 @@ impl BtReconnect {
                         due,
                         attempt,
                         preferred: Some(peer),
+                        manual,
                     },
                     None => Phase::Idle,
                 };
@@ -105,6 +110,7 @@ impl BtReconnect {
                         due: now,
                         attempt: 0,
                         preferred: def.preferred,
+                        manual: def.manual,
                     },
                     None => Phase::Idle,
                 };
@@ -124,31 +130,143 @@ impl BtReconnect {
                     due: now,
                     attempt: 0,
                     preferred: None,
+                    manual: false,
                 };
             }
             Phase::QueuedKnown {
                 due,
                 attempt,
                 preferred,
+                manual,
             } => {
                 if *attempt > 0 {
                     *due = now;
                     *attempt = 0;
                     *preferred = None;
+                    *manual = false;
                 }
             }
             Phase::ActiveKnown {
-                attempt, next_due, ..
+                attempt,
+                next_due,
+                manual,
+                ..
             } => {
                 if next_due.is_none() {
                     *attempt = 0;
                     *next_due = Some(now);
+                    *manual = false;
                 }
             }
             Phase::QueuedProbe { deferred_known, .. }
             | Phase::ActiveProbe { deferred_known, .. } => {
                 if deferred_known.is_none() {
-                    *deferred_known = Some(DeferredKnown { preferred: None });
+                    *deferred_known = Some(DeferredKnown {
+                        preferred: None,
+                        manual: false,
+                    });
+                }
+            }
+        }
+    }
+
+    fn trigger_internal(
+        &mut self,
+        now: u64,
+        preferred: Option<[u8; 6]>,
+        manual: bool,
+    ) -> Option<BridgeFrame> {
+        match &mut self.phase {
+            Phase::Idle => {
+                self.phase = Phase::QueuedKnown {
+                    due: now,
+                    attempt: 0,
+                    preferred,
+                    manual,
+                };
+                None
+            }
+            Phase::QueuedKnown {
+                due,
+                attempt,
+                preferred: cur_pref,
+                manual: cur_manual,
+            } => {
+                *due = (*due).min(now);
+                *attempt = 0;
+                *cur_manual |= manual;
+                if preferred.is_some() {
+                    *cur_pref = preferred;
+                }
+                None
+            }
+            Phase::ActiveKnown {
+                peer,
+                attempt,
+                next_due,
+                manual: cur_manual,
+                ..
+            } => {
+                if preferred.is_some() && Some(*peer) != preferred {
+                    self.phase = Phase::QueuedKnown {
+                        due: now,
+                        attempt: 0,
+                        preferred,
+                        manual,
+                    };
+                    Some(cancel_frame())
+                } else {
+                    *cur_manual |= manual;
+                    if preferred.is_some() || next_due.is_none() {
+                        *attempt = 0;
+                        *next_due = Some(now);
+                    }
+                    None
+                }
+            }
+            Phase::QueuedProbe { deferred_known, .. } => {
+                if preferred.is_some() {
+                    self.phase = Phase::QueuedKnown {
+                        due: now,
+                        attempt: 0,
+                        preferred,
+                        manual,
+                    };
+                } else if deferred_known.is_none() {
+                    *deferred_known = Some(DeferredKnown {
+                        preferred: None,
+                        manual,
+                    });
+                } else if manual && let Some(def) = deferred_known.as_mut() {
+                    def.manual = true;
+                }
+                None
+            }
+            Phase::ActiveProbe {
+                address,
+                deferred_known,
+                ..
+            } => {
+                if preferred.is_some() && Some(*address) != preferred {
+                    self.phase = Phase::QueuedKnown {
+                        due: now,
+                        attempt: 0,
+                        preferred,
+                        manual,
+                    };
+                    Some(cancel_frame())
+                } else {
+                    if preferred.is_some() {
+                        *deferred_known = Some(DeferredKnown { preferred, manual });
+                    } else if deferred_known.is_none() {
+                        *deferred_known = Some(DeferredKnown {
+                            preferred: None,
+                            manual,
+                        });
+                    } else if manual && let Some(def) = deferred_known.as_mut() {
+                        def.manual = true;
+                    }
+                    None
                 }
             }
         }
@@ -170,82 +288,34 @@ impl BtReconnect {
                 .filter_map(|p| sdk_address(&p.key))
                 .any(|eligible| &eligible == address)
         });
-        match &mut self.phase {
-            Phase::Idle => {
-                self.phase = Phase::QueuedKnown {
-                    due: now,
-                    attempt: 0,
-                    preferred,
-                };
-                None
-            }
-            Phase::QueuedKnown {
-                due,
-                attempt,
-                preferred: cur_pref,
-            } => {
-                *due = (*due).min(now);
-                *attempt = 0;
-                if preferred.is_some() {
-                    *cur_pref = preferred;
-                }
-                None
-            }
-            Phase::ActiveKnown {
-                peer,
-                attempt,
-                next_due,
-                ..
-            } => {
-                if preferred.is_some() && Some(*peer) != preferred {
-                    self.phase = Phase::QueuedKnown {
-                        due: now,
-                        attempt: 0,
-                        preferred,
-                    };
-                    Some(cancel_frame())
-                } else {
-                    if preferred.is_some() || next_due.is_none() {
-                        *attempt = 0;
-                        *next_due = Some(now);
-                    }
-                    None
-                }
-            }
-            Phase::QueuedProbe { deferred_known, .. } => {
-                if preferred.is_some() {
-                    self.phase = Phase::QueuedKnown {
-                        due: now,
-                        attempt: 0,
-                        preferred,
-                    };
-                } else if deferred_known.is_none() {
-                    *deferred_known = Some(DeferredKnown { preferred: None });
-                }
-                None
-            }
-            Phase::ActiveProbe {
-                address,
-                deferred_known,
-                ..
-            } => {
-                if preferred.is_some() && Some(*address) != preferred {
-                    self.phase = Phase::QueuedKnown {
-                        due: now,
-                        attempt: 0,
-                        preferred,
-                    };
-                    Some(cancel_frame())
-                } else {
-                    if preferred.is_some() {
-                        *deferred_known = Some(DeferredKnown { preferred });
-                    } else if deferred_known.is_none() {
-                        *deferred_known = Some(DeferredKnown { preferred: None });
-                    }
-                    None
-                }
-            }
+        self.trigger_internal(now, preferred, false)
+    }
+
+    /// Immediate outbound iAP2 RFCOMM reconnect requested by a manual HMI tap in
+    /// Audi Smartphone Interface. Honors global `wireless=0`, yet dials the
+    /// tapped/known peer even when `auto=0` or a prior fallback was just cleared.
+    pub fn trigger_manual(
+        &mut self,
+        now: u64,
+        preferred: Option<[u8; 6]>,
+        policy: &Path,
+    ) -> Option<BridgeFrame> {
+        if !self.supported || !crate::recovery::is_wireless_enabled(policy) {
+            return None;
         }
+        self.expire_if_finished(now);
+        let preferred = preferred
+            .filter(|addr| *addr != [0; 6] && *addr != [0xFF; 6])
+            .or_else(|| {
+                crate::recovery::manual_connect_peers(policy, None, None)
+                    .into_iter()
+                    .filter_map(|p| sdk_address(&p.key))
+                    .next()
+            });
+        if preferred.is_none() {
+            return None;
+        }
+        self.trigger_internal(now, preferred, true)
     }
 
     /// Trigger a single bounded outbound SDP+RFCOMM probe for a brand-new BT phone
@@ -264,11 +334,14 @@ impl BtReconnect {
         let (cancel, deferred_known) = match self.phase {
             Phase::ActiveProbe { address: cur, .. } if cur == address => return None,
             Phase::Idle => (None, None),
-            Phase::QueuedKnown { preferred, .. } => (None, Some(DeferredKnown { preferred })),
-            Phase::ActiveKnown { peer, .. } => (
+            Phase::QueuedKnown {
+                preferred, manual, ..
+            } => (None, Some(DeferredKnown { preferred, manual })),
+            Phase::ActiveKnown { peer, manual, .. } => (
                 Some(cancel_frame()),
                 Some(DeferredKnown {
                     preferred: Some(peer),
+                    manual,
                 }),
             ),
             Phase::QueuedProbe { deferred_known, .. } => (None, deferred_known),
@@ -301,6 +374,7 @@ impl BtReconnect {
                         due: now,
                         attempt: 0,
                         preferred: def.preferred.filter(|&p| p != addr),
+                        manual: def.manual,
                     },
                     None => Phase::Idle,
                 };
@@ -316,6 +390,7 @@ impl BtReconnect {
                         due: now,
                         attempt: 0,
                         preferred: def.preferred.filter(|&p| p != addr),
+                        manual: def.manual,
                     },
                     None => Phase::Idle,
                 };
@@ -345,11 +420,12 @@ impl BtReconnect {
                 }
                 None
             }
-            Phase::ActiveKnown { peer, .. } if peer == addr => {
+            Phase::ActiveKnown { peer, manual, .. } if peer == addr => {
                 self.phase = Phase::QueuedKnown {
                     due: now,
                     attempt: 0,
                     preferred: None,
+                    manual,
                 };
                 Some(cancel_frame())
             }
@@ -362,13 +438,27 @@ impl BtReconnect {
         now: u64,
         attempt: usize,
         preferred: Option<[u8; 6]>,
+        manual: bool,
         policy: &Path,
     ) -> Option<BridgeFrame> {
-        let peers = crate::recovery::read_eligible_peers(policy);
-        let addresses = peers.iter().filter_map(|peer| sdk_address(&peer.key));
-        let chosen = preferred
-            .filter(|addr| addresses.clone().any(|peer| &peer == addr))
-            .or_else(|| addresses.into_iter().next());
+        let chosen = if manual {
+            if !crate::recovery::is_wireless_enabled(policy) {
+                None
+            } else {
+                preferred.or_else(|| {
+                    crate::recovery::manual_connect_peers(policy, None, None)
+                        .into_iter()
+                        .filter_map(|peer| sdk_address(&peer.key))
+                        .next()
+                })
+            }
+        } else {
+            let peers = crate::recovery::read_eligible_peers(policy);
+            let addresses = peers.iter().filter_map(|peer| sdk_address(&peer.key));
+            preferred
+                .filter(|addr| addresses.clone().any(|peer| &peer == addr))
+                .or_else(|| addresses.into_iter().next())
+        };
         let Some(peer) = chosen else {
             self.phase = Phase::Idle;
             return None;
@@ -382,6 +472,7 @@ impl BtReconnect {
             next_due: BACKOFF_MS
                 .get(next_attempt)
                 .map(|delay| now.saturating_add(*delay)),
+            manual,
         };
         Some(request_frame(peer))
     }
@@ -403,7 +494,7 @@ impl BtReconnect {
                 }
                 if !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
                     return match deferred_known {
-                        Some(def) => self.dispatch_known(now, 0, def.preferred, policy),
+                        Some(def) => self.dispatch_known(now, 0, def.preferred, def.manual, policy),
                         None => {
                             self.phase = Phase::Idle;
                             None
@@ -433,6 +524,7 @@ impl BtReconnect {
                             due: now,
                             attempt: 0,
                             preferred: def.preferred,
+                            manual: def.manual,
                         },
                         None => Phase::Idle,
                     };
@@ -450,11 +542,12 @@ impl BtReconnect {
                 due,
                 attempt,
                 preferred,
+                manual,
             } => {
                 if now < due {
                     return None;
                 }
-                self.dispatch_known(now, attempt, preferred, policy)
+                self.dispatch_known(now, attempt, preferred, manual, policy)
             }
             Phase::ActiveKnown {
                 peer,
@@ -462,16 +555,20 @@ impl BtReconnect {
                 request_until,
                 policy_due,
                 next_due,
+                manual,
             } => {
                 let due = next_due.is_some_and(|d| now >= d);
                 if !due && now < policy_due {
                     return None;
                 }
-                let peers = crate::recovery::read_eligible_peers(policy);
-                let still_eligible = peers
-                    .iter()
-                    .filter_map(|p| sdk_address(&p.key))
-                    .any(|addr| addr == peer);
+                let still_eligible = if manual {
+                    crate::recovery::is_wireless_enabled(policy)
+                } else {
+                    crate::recovery::read_eligible_peers(policy)
+                        .iter()
+                        .filter_map(|p| sdk_address(&p.key))
+                        .any(|addr| addr == peer)
+                };
                 if !still_eligible {
                     self.phase = Phase::Idle;
                     return Some(cancel_frame());
@@ -484,6 +581,7 @@ impl BtReconnect {
                         request_until,
                         policy_due: next_policy_due,
                         next_due,
+                        manual,
                     };
                     return None;
                 }
@@ -496,6 +594,7 @@ impl BtReconnect {
                     next_due: BACKOFF_MS
                         .get(next_attempt)
                         .map(|delay| now.saturating_add(*delay)),
+                    manual,
                 };
                 Some(request_frame(peer))
             }
@@ -962,6 +1061,63 @@ mod tests {
             wake2_t += delay;
             assert_eq!(r13.tick(wake2_t, false, &p).unwrap().data, k1);
         }
+
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn manual_trigger_dials_when_auto_zero_and_honors_wireless_zero() {
+        let p = std::env::temp_dir().join(format!(
+            "mhi2q-bt-reconnect-manual-{}",
+            std::process::id()
+        ));
+        let k1 = [1, 2, 3, 4, 5, 6];
+        let k2 = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
+        std::fs::write(
+            &p,
+            "wireless=1\nauto=0\nlast_used=bt:01:02:03:04:05:06\nknown=bt:11:12:13:14:15:16\n",
+        )
+        .unwrap();
+
+        let mut retry = BtReconnect::default();
+        retry.ready(0);
+        // With auto=0, automatic arm/trigger/tick does not dial.
+        assert_eq!(retry.tick(0, false, &p), None);
+        assert_eq!(retry.trigger(10, Some(k1), &p), None);
+        assert_eq!(retry.tick(10, false, &p), None);
+
+        // Explicit manual HMI tap dials the tapped peer immediately despite auto=0.
+        assert_eq!(retry.trigger_manual(100, Some(k2), &p), None);
+        let frame = retry.tick(100, false, &p).unwrap();
+        assert_eq!(frame.kind, TYPE_CONNECT_REQUEST);
+        assert_eq!(frame.data, k2);
+
+        // Disabling wireless globally cancels manual dial at the next policy interval.
+        std::fs::write(
+            &p,
+            "wireless=0\nauto=0\nlast_used=bt:01:02:03:04:05:06\nknown=bt:11:12:13:14:15:16\n",
+        )
+        .unwrap();
+        let cancel = retry.tick(100 + POLICY_INTERVAL_MS, false, &p).unwrap();
+        assert_eq!(cancel.kind, TYPE_CONNECT_CANCEL);
+        assert_eq!(retry.trigger_manual(2_000, Some(k1), &p), None);
+
+        // Exhausting a manual dial with next_due == None then calling arm() clears manual=true so auto=0 stays respected
+        std::fs::write(
+            &p,
+            "wireless=1\nauto=0\nlast_used=bt:01:02:03:04:05:06\nknown=bt:11:12:13:14:15:16\n",
+        )
+        .unwrap();
+        assert_eq!(retry.trigger_manual(3_000, Some(k2), &p), None);
+        let mut tm = 3_000;
+        for delay in BACKOFF_MS {
+            tm += delay;
+            assert_eq!(retry.tick(tm, false, &p).unwrap().data, k2);
+        }
+        // Now on attempt 6 (next_due == None, request_until == tm + REQUEST_LIFETIME_MS).
+        retry.arm(tm + 1_000);
+        let cancel_auto0 = retry.tick(tm + 1_000, false, &p).unwrap();
+        assert_eq!(cancel_auto0.kind, TYPE_CONNECT_CANCEL);
 
         let _ = std::fs::remove_file(&p);
     }

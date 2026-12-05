@@ -1,4 +1,5 @@
 import com.luka.carplay.connectivity.CarPlayBtProfileGuard;
+import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.InvocationHandler;
@@ -9,6 +10,8 @@ import java.util.List;
 import org.dsi.ifc.bluetooth.DSIBluetooth;
 import org.dsi.ifc.bluetooth.RequestIncomingService;
 import org.dsi.ifc.bluetooth.TrustedDevice;
+import org.dsi.ifc.powermanagement.ClampSignal;
+import org.dsi.ifc.powermanagement.DSIPowerManagement;
 
 /** Host verification of Per-MAC CarPlay-Only Bluetooth Profile Guard against
  *  the real stock org.dsi.ifc.bluetooth interfaces. */
@@ -328,8 +331,111 @@ public final class CarPlayBtProfileGuardTest {
         CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ deletedPhone }, 1, 670000L);
         check(probe.exists(), "after BT disconnect/reconnect, one-shot probe must work again");
 
+        // 7. Known fallback peer must wake wireless-daemon on BT reconnect (0 -> active)
+        //    without spamming every 15s while staying continuously connected on BT audio.
+        writeFile(policy, "wireless=1\nlast_used=bt:06:05:04:03:02:01\nknown=bt:06:05:04:03:02:01\n");
+        writeFile(settings, "wireless_carplay=1\n");
+        fallback.delete();
+        rfcomm.delete();
+        probe.delete();
+        wake.delete();
+        CarPlayBtProfileGuard.configurePathsForTest(
+            policy.getAbsolutePath(), settings.getAbsolutePath(),
+            fallback.getAbsolutePath(), rfcomm.getAbsolutePath(), null);
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+        TrustedDevice primaryPhone = device("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ primaryPhone }, 1, 700000L);
+        check(wake.exists(), "known peer must wake on initial BT connection");
+        // Phone falls back to BT while staying connected on BT: must NOT immediately re-wake or spam.
+        writeFile(fallback, "01:02:03:04:05:06\n");
+        wake.delete();
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ primaryPhone }, 1, 705000L);
+        check(!wake.exists(), "entering bt_fallback while staying connected must not immediately re-wake");
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ primaryPhone }, 1, 730000L);
+        check(!wake.exists(), "staying continuously in bt_fallback must not spam bt_wake");
+        // Phone leaves car (BT disconnects) then returns to car (BT reconnects): must wake once!
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[0], 1, 735000L);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ primaryPhone }, 1, 760000L);
+        check(wake.exists(), "fallback peer reconnecting on BT must write bt_wake");
+        wake.delete();
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ primaryPhone }, 1, 780000L);
+        check(!wake.exists(), "fallback peer must not re-wake every 15s while staying connected");
+
+        // Standby/BT OFF clears activeKnownBtMacs even without an intermediate empty TrustedDevice[] list
+        CarPlayBtProfileGuard.handleBtState(dsi, DSIBluetooth.BTSTATE_OFF, 1, 785000L);
+        CarPlayBtProfileGuard.handleBtState(dsi, DSIBluetooth.BTSTATE_ON, 1, 786000L);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ primaryPhone }, 1, 790000L);
+        check(wake.exists(), "fallback peer must wake after BTSTATE_OFF -> BTSTATE_ON even without empty TrustedDevice snapshot");
+
+        // MMI standby: no BT wake while asleep (uap0 is down); POWERSTATE_ON leaves standby.
+        wake.delete();
+        CarPlayBtProfileGuard.handlePowerManagementState(DSIPowerManagement.POWERSTATE_STANDBY, 1, 791000L);
+        check(CarPlayBtProfileGuard.isPowerStandby(), "POWERSTATE_STANDBY must enter MMI standby");
+        check(CarPlaySettingsUi.isPowerStandby(), "standby must be published in the :19811 daemon snapshot");
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[0], 1, 792000L);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ primaryPhone }, 1, 793000L);
+        check(!wake.exists(), "BT reconnect during MMI standby must not write bt_wake");
+        CarPlayBtProfileGuard.handlePowerManagementState(DSIPowerManagement.POWERSTATE_ON, 1, 794000L);
+        check(!CarPlayBtProfileGuard.isPowerStandby() && !CarPlaySettingsUi.isPowerStandby(),
+            "POWERSTATE_ON must leave MMI standby");
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ primaryPhone }, 1, 795000L);
+        check(wake.exists(), "first BT snapshot after wake must signal the phone suppressed during standby");
+        wake.delete();
+
+        // 8. Standby/OFF -> ON and ClampS false -> true and BTSTATE_OFF -> ON send debounced wake events.
+        final List<String> wakeEvents = new ArrayList<String>();
+        CarPlayBtProfileGuard.setWakeEventSinkForTest(new CarPlayBtProfileGuard.WakeEventSink() {
+            public void onWakeEvent(String payload) {
+                wakeEvents.add(payload);
+            }
+        });
+        // Initial baseline callbacks must NOT spuriously emit wake.
+        CarPlayBtProfileGuard.handlePowerManagementState(DSIPowerManagement.POWERSTATE_ON, 1, 800000L);
+        CarPlayBtProfileGuard.handleClampSignal(new ClampSignal(true, true, false, false), 1, 800000L);
+        CarPlayBtProfileGuard.handleBtState(dsi, DSIBluetooth.BTSTATE_ON, 1, 800000L);
+        check(wakeEvents.isEmpty(), "initial cold-boot baseline states must not emit wake");
+
+        // Drop to standby + clampS off
+        CarPlayBtProfileGuard.handlePowerManagementState(DSIPowerManagement.POWERSTATE_STANDBY, 1, 810000L);
+        CarPlayBtProfileGuard.handleClampSignal(new ClampSignal(false, false, false, false), 1, 810000L);
+        CarPlayBtProfileGuard.handleBtState(dsi, DSIBluetooth.BTSTATE_OFF, 1, 810000L);
+        check(wakeEvents.isEmpty(), "entering standby/off must not emit wake");
+        check(CarPlayBtProfileGuard.isPowerStandby(), "standby must be tracked");
+
+        // Ignition / door wake: ClampS 0->1 + POWERSTATE_STANDBY->ON + BTSTATE_OFF->ON within 2s debounce = 1 wake
+        CarPlayBtProfileGuard.handleClampSignal(new ClampSignal(true, false, false, false), 1, 820000L);
+        check(!CarPlayBtProfileGuard.isPowerStandby() && !CarPlaySettingsUi.isPowerStandby(),
+            "ClampS 0->1 must leave standby before POWERSTATE_ON arrives");
+        CarPlayBtProfileGuard.handlePowerManagementState(DSIPowerManagement.POWERSTATE_ON, 1, 820200L);
+        CarPlayBtProfileGuard.handleBtState(dsi, DSIBluetooth.BTSTATE_ON, 1, 820400L);
+        check(wakeEvents.size() == 1 && "wake=power\n---\n".equals(wakeEvents.get(0)),
+            "clustered wake transitions must emit exactly one wake=power event, got " + wakeEvents);
+
+        // Later Standby -> ON alone after throttle window emits wake=power
+        wakeEvents.clear();
+        CarPlayBtProfileGuard.handlePowerManagementState(DSIPowerManagement.POWERSTATE_STANDBY_RESTRICTED, 1, 830000L);
+        CarPlayBtProfileGuard.handlePowerManagementState(DSIPowerManagement.POWERSTATE_ON, 1, 835000L);
+        check(wakeEvents.size() == 1 && "wake=power\n---\n".equals(wakeEvents.get(0)),
+            "standby_restricted -> ON must emit wake=power, got " + wakeEvents);
+
+        // Later BT OFF -> ON alone emits wake=bt
+        wakeEvents.clear();
+        CarPlayBtProfileGuard.handleBtState(dsi, DSIBluetooth.BTSTATE_OFF, 1, 840000L);
+        CarPlayBtProfileGuard.handleBtState(dsi, DSIBluetooth.BTSTATE_ON, 1, 845000L);
+        check(wakeEvents.size() == 1 && "wake=bt\n---\n".equals(wakeEvents.get(0)),
+            "BT OFF -> ON must emit wake=bt, got " + wakeEvents);
+
+        // Wireless disabled: wake transitions are suppressed
+        wakeEvents.clear();
+        writeFile(settings, "wireless_carplay=0\n");
+        CarPlayBtProfileGuard.onSettingsChanged();
+        CarPlayBtProfileGuard.handlePowerManagementState(DSIPowerManagement.POWERSTATE_STANDBY, 1, 850000L);
+        CarPlayBtProfileGuard.handlePowerManagementState(DSIPowerManagement.POWERSTATE_ON, 1, 855000L);
+        check(wakeEvents.isEmpty(), "wireless_carplay=0 must suppress wake events, got " + wakeEvents);
+        CarPlayBtProfileGuard.setWakeEventSinkForTest(null);
+
         probe.delete(); wake.delete();
         policy.delete(); settings.delete(); fallback.delete(); rfcomm.delete(); dir.delete();
-        System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, idle BT ACL preserved, CarPlay-active A2DP/PBAP/HFP block, bt_fallback, passenger exemption, MMI toggles, new-phone probe, BT beacon)");
+        System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, idle BT ACL preserved, CarPlay-active A2DP/PBAP/HFP block, bt_fallback wake/non-spam, passenger exemption, MMI toggles, new-phone probe, BT beacon, power/BT wake)");
     }
 }

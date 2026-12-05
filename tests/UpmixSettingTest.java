@@ -78,6 +78,9 @@ public final class UpmixSettingTest {
         String daemon = CarPlaySettingsUi.formatDaemonSettings(1, 0, 1, 1, 1);
         if (!"wireless_carplay=1\nusb_carplay=0\nwifi_internet=1\nauto_connect=1\nhfp_active=1\n---\n".equals(daemon))
             throw new AssertionError("formatDaemonSettings: " + daemon);
+        String asleep = CarPlaySettingsUi.formatDaemonSettings(1, 0, 1, 1, 0, 1);
+        if (!"wireless_carplay=1\nusb_carplay=0\nwifi_internet=1\nauto_connect=1\nhfp_active=0\nstandby=1\n---\n".equals(asleep))
+            throw new AssertionError("formatDaemonSettings standby: " + asleep);
         if (!"spatial=1\nupmix=2\n".equals(CarPlaySettingsUi.formatSettings(1, 2)))
             throw new AssertionError("formatSettings(1, 2): " + CarPlaySettingsUi.formatSettings(1, 2));
         String full = CarPlaySettingsUi.formatSettings(1, 2, 1, 0, 2, 1, 0);

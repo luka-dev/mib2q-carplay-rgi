@@ -117,6 +117,15 @@ impl BtRuntimeState {
         true
     }
 
+    pub fn clear_all_fallback(&mut self) -> bool {
+        if self.fallback_macs.is_empty() {
+            return false;
+        }
+        self.fallback_macs.clear();
+        self.write_fallback();
+        true
+    }
+
     fn write_atomic(path: &Path, content: &str) {
         if content.is_empty() {
             let _ = std::fs::remove_file(path);
@@ -820,6 +829,12 @@ fn eligible(policy: &Policy, key: &str) -> bool {
         return false;
     }
     valid_bt_peer_key(key)
+}
+
+/// True iff Wireless CarPlay is enabled in `wireless_policy.conf` (default: enabled
+/// when the file does not exist yet on a fresh unit).
+pub fn is_wireless_enabled(path: &Path) -> bool {
+    read_policy(path).is_none_or(|policy| policy.wireless)
 }
 
 /// True iff Wireless CarPlay is enabled in `wireless_policy.conf` (default: enabled

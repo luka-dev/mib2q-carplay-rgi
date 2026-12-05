@@ -9,6 +9,7 @@ mod factory_identity;
 mod file_transfer;
 pub mod iap_tunnel;
 pub mod mfi;
+pub mod net_diag;
 #[cfg(feature = "native-api-lab")]
 #[path = "../probes/native_api_mfi.rs"]
 pub mod native_api_mfi;
@@ -467,30 +468,34 @@ struct BssGate {
     logged_wait: bool,
     pending_manual_seq: Option<u32>,
     rearms: u8,
+    /// The most recent wait was caused by MMI power standby (not a uap0 BSS stop).
+    standby_wait: bool,
 }
 
 impl BssGate {
     const MAX_REARMS: u8 = 4;
 
-    fn new(bss_ready: Option<&std::sync::atomic::AtomicBool>) -> Self {
+    fn new(bss_ready: Option<&std::sync::atomic::AtomicBool>, standby: bool) -> Self {
         Self {
-            was_ready: !Self::is_waiting(bss_ready),
+            was_ready: !Self::is_waiting(bss_ready, standby),
             logged_wait: false,
             pending_manual_seq: None,
             rearms: 0,
+            standby_wait: standby,
         }
     }
 
-    fn is_waiting(bss_ready: Option<&std::sync::atomic::AtomicBool>) -> bool {
-        bss_ready.is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire))
+    /// Idle wireless recovery must wait while uap0 BSS is stopped OR the MMI is in
+    /// power standby (uap0 AP is torn down; an SI_ACTIVATE would only time out HMI's
+    /// 10 s ActivatingSubsystem and leave an orphaned dio_manager on wake).
+    fn is_waiting(bss_ready: Option<&std::sync::atomic::AtomicBool>, standby: bool) -> bool {
+        standby || bss_ready.is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire))
     }
 
-    fn poll(&mut self, bss_ready: Option<&std::sync::atomic::AtomicBool>) -> BssEdge {
-        let Some(flag) = bss_ready else {
-            return BssEdge::Ready;
-        };
-        let ready = flag.load(std::sync::atomic::Ordering::Acquire);
+    fn poll(&mut self, bss_ready: Option<&std::sync::atomic::AtomicBool>, standby: bool) -> BssEdge {
+        let ready = !Self::is_waiting(bss_ready, standby);
         if !ready {
+            self.standby_wait = standby;
             if self.was_ready {
                 self.was_ready = false;
                 self.logged_wait = true;
@@ -499,7 +504,8 @@ impl BssGate {
                 if !self.logged_wait {
                     self.logged_wait = true;
                     eprintln!(
-                        "[wireless-bt] deferring cold-boot reconnect until uap0 BSS is started"
+                        "[wireless-bt] deferring cold-boot reconnect until {}",
+                        if standby { "MMI leaves power standby" } else { "uap0 BSS is started" }
                     );
                 }
                 BssEdge::StillWaiting
@@ -511,6 +517,10 @@ impl BssGate {
         } else {
             BssEdge::Ready
         }
+    }
+
+    fn woke_from_standby(&self) -> bool {
+        self.standby_wait
     }
 
     fn defer_manual(&mut self, seq: u32) {
@@ -1239,6 +1249,72 @@ fn apply_manual_connect(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn prepare_manual_connect_bt(
+    seq: u32,
+    rfcomm_generation: Option<u32>,
+    preferred_key: Option<&str>,
+    lost_link: &recovery::LostLinkRecovery,
+    bt_runtime: &mut recovery::BtRuntimeState,
+    bt_reconnect: &mut bt_reconnect::BtReconnect,
+    policy_path: &std::path::Path,
+    now_ms: u64,
+) -> Option<BridgeFrame> {
+    if let Some(key) = preferred_key {
+        if bt_runtime.clear_fallback(key) {
+            eprintln!(
+                "[wireless-bt] manual connect #{seq}: cleared bt_fallback for tapped peer {key}"
+            );
+        }
+    } else if bt_runtime.clear_all_fallback() {
+        eprintln!("[wireless-bt] manual connect #{seq}: cleared bt_fallback for manual tap");
+    }
+    if rfcomm_generation.is_some() {
+        return None;
+    }
+    let preferred_sdk = preferred_key
+        .and_then(bt_reconnect::sdk_address)
+        .or_else(|| {
+            recovery::manual_connect_peers(policy_path, lost_link.peer(), None)
+                .into_iter()
+                .filter_map(|p| bt_reconnect::sdk_address(&p.key))
+                .next()
+        });
+    bt_reconnect.trigger_manual(now_ms, preferred_sdk, policy_path)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_wake_signal(
+    rfcomm_generation: Option<u32>,
+    tunnel_active: bool,
+    wired_active: bool,
+    media_active: bool,
+    waiting_for_bss: bool,
+    lost_link: &mut recovery::LostLinkRecovery,
+    bt_runtime: &mut recovery::BtRuntimeState,
+    bt_reconnect: &mut bt_reconnect::BtReconnect,
+    policy_path: &std::path::Path,
+    now_ms: u64,
+) {
+    if wired_active || media_active || lost_link.owns_receiver() || tunnel_active {
+        return;
+    }
+    if bt_runtime.clear_all_fallback() {
+        eprintln!("[wireless-bt] wake signal: cleared bt_fallback");
+    }
+    bt_reconnect.arm(now_ms);
+    if rfcomm_generation.is_none()
+        && !waiting_for_bss
+        && !lost_link.is_busy()
+        && !lost_link.has_manual_priority()
+    {
+        let peers = recovery::read_eligible_peers(policy_path);
+        if !peers.is_empty() {
+            lost_link.arm_cold_start_peers(peers, now_ms);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn apply_manual_connect_detail(
     seq: u32,
     rfcomm: Option<u32>,
@@ -1493,7 +1569,7 @@ fn serve_stream_inner<
         0,
         UPLINK_WAIT_FALLBACK_MS,
     );
-    let mut bss_gate = BssGate::new(bss_ready);
+    let mut bss_gate = BssGate::new(bss_ready, receiver.is_standby());
     let mut cached_rfcomm_id = CachedRfcommId::default();
     let mut pending_connects = PendingConnectSlots::default();
     let mut rfcomm_disconnect_sent: Option<(u32, u64)> = None;
@@ -1506,6 +1582,7 @@ fn serve_stream_inner<
     // Start(1) from the prior graft socket can never collide with a fresh gen 1.
     while receiver.try_wired_release().is_some() {}
     while receiver.try_manual_connect().is_some() {}
+    while receiver.try_wake() {}
     receiver.begin_stream_session()?;
     let mut buf = [0u8; 4096];
     loop {
@@ -1611,7 +1688,7 @@ fn serve_stream_inner<
                             .map(|_| control::ControlMachine::new(config.clone(), auth_factory()));
                         csm_reader = control::CsmReader::default();
                     }
-                    let waiting_for_bss_now = BssGate::is_waiting(bss_ready);
+                    let waiting_for_bss_now = BssGate::is_waiting(bss_ready, receiver.is_standby());
                     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
                     let waiting_for_hmi_now = {
                         let gate_now = time_ms();
@@ -1679,7 +1756,25 @@ fn serve_stream_inner<
             }
         }
         link.advance(now_ms);
-        let waiting_for_bss_now = BssGate::is_waiting(bss_ready);
+        let waiting_for_bss_now = BssGate::is_waiting(bss_ready, receiver.is_standby());
+        let mut got_wake = false;
+        while receiver.try_wake() {
+            got_wake = true;
+        }
+        if got_wake {
+            apply_wake_signal(
+                link.generation(),
+                tunnel.generation().is_some(),
+                receiver.is_wired_active(),
+                receiver.is_media_active(),
+                waiting_for_bss_now,
+                &mut lost_link,
+                &mut bt_runtime,
+                &mut bt_reconnect,
+                &policy_path,
+                now_ms,
+            );
+        }
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
         let waiting_for_hmi = hmi_gate.is_waiting(now_ms) || uplink_gate.is_waiting(now_ms);
         #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
@@ -1709,11 +1804,15 @@ fn serve_stream_inner<
         let wired_active = receiver.is_wired_active();
         let media_active = receiver.is_media_active();
         let available = machine.as_ref().is_some_and(|m| m.wireless_available());
-        let waiting_for_bss = match bss_gate.poll(bss_ready) {
+        let standby_now = receiver.is_standby();
+        let waiting_for_bss = match bss_gate.poll(bss_ready, standby_now) {
             BssEdge::Ready => false,
             BssEdge::StillWaiting => true,
             BssEdge::Stopped => {
-                eprintln!("[wireless-bt] uap0 BSS stopped; pausing wireless reconnect");
+                eprintln!(
+                    "[wireless-bt] {}; pausing wireless reconnect",
+                    if standby_now { "MMI power standby" } else { "uap0 BSS stopped" }
+                );
                 lost_link.cancel_probe();
                 recovery.probe_cancelled();
                 pending_connects.pause_dispatched();
@@ -1725,7 +1824,10 @@ fn serve_stream_inner<
                 true
             }
             BssEdge::BecameReady => {
-                eprintln!("[wireless-bt] uap0 BSS ready; proceeding with wireless reconnect");
+                eprintln!(
+                    "[wireless-bt] {}; proceeding with wireless reconnect",
+                    if bss_gate.woke_from_standby() { "MMI left power standby" } else { "uap0 BSS ready" }
+                );
                 bt_reconnect.arm(now_ms);
                 let mut handled_bss_edge = false;
                 if let Some(pending_seq) = bss_gate.take_deferred_manual() {
@@ -1741,6 +1843,18 @@ fn serve_stream_inner<
                         let manual_peer_file = recovery::manual_peer_path();
                         let preferred_key =
                             recovery::read_manual_connect_peer(&manual_peer_file, pending_seq);
+                        if let Some(cancel) = prepare_manual_connect_bt(
+                            pending_seq,
+                            link.generation(),
+                            preferred_key.as_deref(),
+                            &lost_link,
+                            &mut bt_runtime,
+                            &mut bt_reconnect,
+                            &policy_path,
+                            now_ms,
+                        ) {
+                            stream.write_all(&cancel.encode()?)?;
+                        }
                         let (action, armed_probe) = apply_manual_connect_detail(
                             pending_seq,
                             link.generation(),
@@ -1778,8 +1892,11 @@ fn serve_stream_inner<
                 if pending_connects.any_pending() {
                     handled_bss_edge = true;
                 }
+                /* A wake from MMI standby is a deliberate power edge, not a uap0 BSS flap:
+                 * always re-arm cold-start probes, without spending the flap budget. */
+                let from_standby = bss_gate.woke_from_standby();
                 if !handled_bss_edge
-                    && bss_gate.can_rearm()
+                    && (from_standby || bss_gate.can_rearm())
                     && link.generation().is_none()
                     && !wired_active
                     && !media_active
@@ -1788,7 +1905,9 @@ fn serve_stream_inner<
                 {
                     let peers = recovery::read_eligible_peers(&policy_path);
                     if !peers.is_empty() {
-                        bss_gate.note_rearm();
+                        if !from_standby {
+                            bss_gate.note_rearm();
+                        }
                         lost_link.arm_cold_start_peers(peers, now_ms);
                     }
                 }
@@ -2154,7 +2273,7 @@ fn serve_stream_inner<
             if link.generation().is_none() {
                 bt_reconnect.arm(now_ms);
             }
-            if BssGate::is_waiting(bss_ready) {
+            if BssGate::is_waiting(bss_ready, receiver.is_standby()) {
                 if let Some(gen_id) = link.generation() {
                     if recovery.mark_deferred(gen_id, available) {
                         eprintln!(
@@ -2219,7 +2338,7 @@ fn serve_stream_inner<
                 );
                 continue;
             }
-            if BssGate::is_waiting(bss_ready) {
+            if BssGate::is_waiting(bss_ready, receiver.is_standby()) {
                 bss_gate.defer_manual(seq);
                 eprintln!(
                     "[wireless-recovery] manual connect #{seq}: uap0 BSS stopped; deferring until BSS restarts"
@@ -2228,6 +2347,18 @@ fn serve_stream_inner<
             }
             let manual_peer_file = recovery::manual_peer_path();
             let preferred_key = recovery::read_manual_connect_peer(&manual_peer_file, seq);
+            if let Some(cancel) = prepare_manual_connect_bt(
+                seq,
+                link.generation(),
+                preferred_key.as_deref(),
+                &lost_link,
+                &mut bt_runtime,
+                &mut bt_reconnect,
+                &policy_path,
+                now_ms,
+            ) {
+                stream.write_all(&cancel.encode()?)?;
+            }
             let (action, armed_probe) = apply_manual_connect_detail(
                 seq,
                 link.generation(),
@@ -3601,6 +3732,139 @@ mod tests {
     }
 
     #[test]
+    fn bss_gate_standby_pauses_without_bss_monitor_and_wake_is_flagged() {
+        use std::sync::atomic::AtomicBool;
+        // Default field config: CP_BSS_MONITOR off => no bss_ready flag at all.
+        let mut gate = BssGate::new(None, false);
+        assert!(gate.poll(None, false) == BssEdge::Ready);
+        assert!(gate.poll(None, true) == BssEdge::Stopped, "MMI standby must pause idle recovery");
+        assert!(BssGate::is_waiting(None, true));
+        assert!(gate.poll(None, true) == BssEdge::StillWaiting);
+        assert!(gate.poll(None, false) == BssEdge::BecameReady);
+        assert!(gate.woke_from_standby());
+        assert!(gate.poll(None, false) == BssEdge::Ready);
+        // A real uap0 BSS stop is still reported as non-standby.
+        let flag = AtomicBool::new(false);
+        assert!(gate.poll(Some(&flag), false) == BssEdge::Stopped);
+        flag.store(true, std::sync::atomic::Ordering::Release);
+        assert!(gate.poll(Some(&flag), false) == BssEdge::BecameReady);
+        assert!(!gate.woke_from_standby());
+        // Daemon (re)started while the MMI already sleeps.
+        let mut cold = BssGate::new(None, true);
+        assert!(cold.poll(None, true) == BssEdge::StillWaiting);
+        assert!(cold.poll(None, false) == BssEdge::BecameReady);
+    }
+
+    #[test]
+    fn mmi_standby_cancels_and_wake_rearms_bt_reconnect_without_bss_monitor() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct CycleBridge {
+            inbound: VecDeque<u8>,
+            sent_connects: Arc<AtomicUsize>,
+            sent_cancels: Arc<AtomicUsize>,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for CycleBridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.inbound.is_empty() {
+                    let n = buf.len().min(self.inbound.len());
+                    for slot in &mut buf[..n] {
+                        *slot = self.inbound.pop_front().unwrap();
+                    }
+                    return Ok(n);
+                }
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                Err(io::Error::from(io::ErrorKind::WouldBlock))
+            }
+        }
+        impl Write for CycleBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if let Some(&kind) = buf.first() {
+                    if kind == TYPE_CONNECT_REQUEST {
+                        self.sent_connects.fetch_add(1, Ordering::AcqRel);
+                    } else if kind == TYPE_CONNECT_CANCEL {
+                        self.sent_cancels.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+
+        let policy_path = std::env::temp_dir().join(format!(
+            "mhi2q-standby-cycle-{}.conf",
+            std::process::id()
+        ));
+        std::fs::write(&policy_path, "wireless=1\nauto=1\nlast_used=bt:54:D4:A9:52:E2:F8\n").unwrap();
+
+        let ready_frame = BridgeFrame { kind: TYPE_CONNECT_READY, generation: 0, data: vec![] }.encode().unwrap();
+        let sent_connects = Arc::new(AtomicUsize::new(0));
+        let sent_cancels = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let receiver = receiver_control::ReceiverWorker::new(receiver_control::LoopbackReceiverControl::new(5000).unwrap());
+        let policy = receiver.policy_sender();
+
+        let connects_bg = Arc::clone(&sent_connects);
+        let cancels_bg = Arc::clone(&sent_cancels);
+        let stop_bg = Arc::clone(&stop);
+        let driver = std::thread::spawn(move || {
+            let wait_for = |counter: &AtomicUsize, target: usize| {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while counter.load(Ordering::Acquire) < target && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+            wait_for(&connects_bg, 1);
+            // MMI_STATE_STANDBY published by Java (standby=1): cancel and stay quiet.
+            assert!(policy.set_standby(true));
+            wait_for(&cancels_bg, 1);
+            let count_while_asleep = connects_bg.load(Ordering::Acquire);
+            std::thread::sleep(Duration::from_millis(120));
+            assert_eq!(
+                connects_bg.load(Ordering::Acquire),
+                count_while_asleep,
+                "no outbound iAP2 / SI_ACTIVATE while the MMI sleeps"
+            );
+            // Wake (standby=0): re-arm and dial again.
+            assert!(policy.set_standby(false));
+            wait_for(&connects_bg, count_while_asleep + 1);
+            stop_bg.store(true, Ordering::Release);
+        });
+
+        let mut bridge = CycleBridge {
+            inbound: ready_frame.into(),
+            sent_connects: Arc::clone(&sent_connects),
+            sent_cancels: Arc::clone(&sent_cancels),
+            stop: Arc::clone(&stop),
+        };
+        let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
+        let t0 = Instant::now();
+        serve_stream_inner(
+            &mut bridge,
+            || t0.elapsed().as_millis() as u64,
+            &carplay_control::testing::config(),
+            || control::UnavailableAuth,
+            &receiver,
+            None,
+            &mut tunnel,
+            None,
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default()),
+        )
+        .unwrap();
+        driver.join().unwrap();
+
+        let _ = std::fs::remove_file(&policy_path);
+        assert!(sent_cancels.load(Ordering::Acquire) >= 1, "must cancel in-flight BT connect on MMI standby");
+        assert!(sent_connects.load(Ordering::Acquire) >= 2, "must re-arm BT connect on MMI wake");
+    }
+
+    #[test]
     fn idle_rfcomm_unavailable_and_disconnect_preserve_manual_synthetic_session() {
         use std::sync::{Arc, Mutex};
         use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -4618,5 +4882,117 @@ mod tests {
             !frames.iter().any(|f| f.kind == TYPE_CONNECT_REQUEST),
             "daemon must NOT trigger bt_reconnect after intentional RFCOMM disconnect during streaming; got {frames:?}"
         );
+    }
+
+    #[test]
+    fn manual_connect_clears_fallback_and_arms_bt_reconnect_with_auto_zero() {
+        let base = std::env::temp_dir().join(format!("mhi2q-manual-bt-{}", std::process::id()));
+        let policy_path = base.with_extension("policy");
+        let fallback_path = base.with_extension("fallback");
+        let rfcomm_path = base.with_extension("rfcomm");
+        std::fs::write(
+            &policy_path,
+            "wireless=1\nauto=0\nlast_used=bt:01:02:03:04:05:06\nknown=bt:11:12:13:14:15:16\n",
+        )
+        .unwrap();
+
+        let mut bt_runtime = recovery::BtRuntimeState::new(fallback_path.clone(), rfcomm_path);
+        assert!(bt_runtime.add_fallback("bt:01:02:03:04:05:06"));
+        assert!(bt_runtime.add_fallback("bt:11:12:13:14:15:16"));
+        let mut bt_reconnect = bt_reconnect::BtReconnect::default();
+        bt_reconnect.ready(0);
+        assert_eq!(bt_reconnect.tick(0, false, &policy_path), None);
+        let lost_link = recovery::LostLinkRecovery::default();
+
+        assert!(prepare_manual_connect_bt(
+            1,
+            None,
+            Some("bt:01:02:03:04:05:06"),
+            &lost_link,
+            &mut bt_runtime,
+            &mut bt_reconnect,
+            &policy_path,
+            100,
+        )
+        .is_none());
+        let fb_after = std::fs::read_to_string(&fallback_path).unwrap();
+        assert!(!fb_after.contains("06:05:04:03:02:01"));
+        assert!(fb_after.contains("16:15:14:13:12:11"));
+        let dial = bt_reconnect.tick(100, false, &policy_path).unwrap();
+        assert_eq!(dial.kind, TYPE_CONNECT_REQUEST);
+        assert_eq!(dial.data, [1, 2, 3, 4, 5, 6]);
+
+        // Unspecified peer tap clears all remaining fallback entries.
+        assert!(prepare_manual_connect_bt(
+            2,
+            None,
+            None,
+            &lost_link,
+            &mut bt_runtime,
+            &mut bt_reconnect,
+            &policy_path,
+            200,
+        )
+        .is_none());
+        assert!(!fallback_path.exists());
+
+        let _ = std::fs::remove_file(&policy_path);
+        let _ = std::fs::remove_file(&fallback_path);
+    }
+
+    #[test]
+    fn wake_signal_clears_fallback_and_rearms_idle_bt_and_lost_link() {
+        let base = std::env::temp_dir().join(format!("mhi2q-wake-signal-{}", std::process::id()));
+        let policy_path = base.with_extension("policy");
+        let fallback_path = base.with_extension("fallback");
+        let rfcomm_path = base.with_extension("rfcomm");
+        std::fs::write(&policy_path, "wireless=1\nlast_used=bt:01:02:03:04:05:06\n").unwrap();
+
+        let mut bt_runtime = recovery::BtRuntimeState::new(fallback_path.clone(), rfcomm_path);
+        assert!(bt_runtime.add_fallback("bt:01:02:03:04:05:06"));
+        let mut bt_reconnect = bt_reconnect::BtReconnect::default();
+        bt_reconnect.ready(0);
+        // Stop/clear bt_reconnect as if suppressed before idle.
+        assert_eq!(bt_reconnect.tick(0, true, &policy_path), None);
+        let mut lost_link = recovery::LostLinkRecovery::default();
+
+        // While wired CarPlay is active, wake must not clear fallback or disturb sessions.
+        apply_wake_signal(
+            None,
+            false,
+            true,
+            false,
+            false,
+            &mut lost_link,
+            &mut bt_runtime,
+            &mut bt_reconnect,
+            &policy_path,
+            500,
+        );
+        assert!(fallback_path.exists());
+        assert_eq!(bt_reconnect.tick(500, false, &policy_path), None);
+        assert!(lost_link.probe_due_peers(10_000).is_none());
+
+        // When idle (standby -> ignition ON), wake clears fallback and re-arms both BT & mDNS probes.
+        apply_wake_signal(
+            None,
+            false,
+            false,
+            false,
+            false,
+            &mut lost_link,
+            &mut bt_runtime,
+            &mut bt_reconnect,
+            &policy_path,
+            1_000,
+        );
+        assert!(!fallback_path.exists());
+        let dial = bt_reconnect.tick(1_000, false, &policy_path).unwrap();
+        assert_eq!(dial.kind, TYPE_CONNECT_REQUEST);
+        assert_eq!(dial.data, [1, 2, 3, 4, 5, 6]);
+        assert!(lost_link.probe_due_peers(5_000).is_some());
+
+        let _ = std::fs::remove_file(&policy_path);
+        let _ = std::fs::remove_file(&fallback_path);
     }
 }

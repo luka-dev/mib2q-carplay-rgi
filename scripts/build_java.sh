@@ -115,7 +115,8 @@ with ZipFile(stock) as original, ZipFile(jar) as patch:
                      "de/audi/app/terminalmode/hmi/NewDeviceHMIHandler.class",
                      "de/audi/app/terminalmode/AutomaticDeviceActivator$EventListener.class",
                      "de/audi/app/connectivity/manager/contents/CoMaDeviceSmartphone.class",
-                     "de/audi/app/terminalmode/device/TMDeviceControl$SM$BaseState$DiscoveredState$ReadyForConnect.class")
+                     "de/audi/app/terminalmode/device/TMDeviceControl$SM$BaseState$DiscoveredState$ReadyForConnect.class",
+                     "de/audi/app/terminalmode/device/TMDeviceControl.class")
     }
 receipt = {
     "jar": str(jar), "bytes": jar.stat().st_size,

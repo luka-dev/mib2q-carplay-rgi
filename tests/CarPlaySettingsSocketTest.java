@@ -133,9 +133,21 @@ public final class CarPlaySettingsSocketTest {
             check(snap4.indexOf("forget_peer=") < 0
                     && snap4.indexOf("wireless_carplay=0") >= 0
                     && snap4.indexOf("wifi_internet=1") >= 0, "reconnect after event snap: " + snap4);
+
+            // One-shot wake event is delivered live without replaying to future reconnects
+            srv.sendEvent("wake=power\n---\n");
+            String wakeEv = readSnapshot(r3);
+            check(wakeEv.trim().equals("wake=power"), "expected wake=power event, got: " + wakeEv);
+            Socket s4 = new Socket("127.0.0.1", port);
+            s4.setSoTimeout(3000);
+            BufferedReader r4 = new BufferedReader(new InputStreamReader(s4.getInputStream(), "UTF-8"));
+            String snap5 = readSnapshot(r4);
+            check(snap5.indexOf("wake=") < 0
+                    && snap5.indexOf("wireless_carplay=0") >= 0, "reconnect after wake event snap: " + snap5);
             s1.close();
             s2.close();
             s3.close();
+            s4.close();
         } finally {
             srv.stop();
         }

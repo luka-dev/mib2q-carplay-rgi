@@ -137,6 +137,7 @@ public final class CarPlaySettingsUi {
     /** Settings snapshot push server port (CarPlaySettingsServer, 127.0.0.1:19811). */
     public static final int SETTINGS_PORT = CarPlaySettingsServer.PORT;
     private static volatile int currentHfpActive = 0;
+    private static volatile int currentStandby = 0;
 
     public static final int MODEL_SPATIAL          = 2500500;     // module 25, index 500
     public static final int MODEL_UPMIX            = 2500501;     // module 25, index 501
@@ -479,10 +480,11 @@ public final class CarPlaySettingsUi {
         return CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_ALT_CFG, payload);
     }
 
-    /** Push current wireless/SI settings + HFP state to wireless-daemon over TCP :19811. */
+    /** Push current wireless/SI settings + HFP + MMI standby state to wireless-daemon over TCP :19811. */
     public static void publishDaemonSettings() {
         String snapshot = formatDaemonSettings(
-            currentWirelessCarPlay, currentUsbCarPlay, currentWifiInternet, 1, currentHfpActive);
+            currentWirelessCarPlay, currentUsbCarPlay, currentWifiInternet, 1, currentHfpActive,
+            currentStandby);
         CarPlaySettingsServer.getInstance().publish(snapshot);
     }
 
@@ -492,6 +494,20 @@ public final class CarPlaySettingsUi {
         if (currentHfpActive == v) return;
         currentHfpActive = v;
         publishDaemonSettings();
+    }
+
+    /** Called by CarPlayBtProfileGuard on DSIPowerManagement standby enter/leave. While set,
+     *  wireless-daemon keeps idle recovery (BT reconnect, DNS-SD, RFCOMM SI admission) paused
+     *  so no dio_manager is spawned with uap0 down. Re-sent on every :19811 reconnect. */
+    public static void setPowerStandby(boolean standby) {
+        int v = standby ? 1 : 0;
+        if (currentStandby == v) return;
+        currentStandby = v;
+        publishDaemonSettings();
+    }
+
+    public static boolean isPowerStandby() {
+        return currentStandby != 0;
     }
 
     /** HMI boot (CarPlayApp.startTransport): stored settings -> sockets and UI models. Never throws. */
@@ -808,6 +824,18 @@ public final class CarPlaySettingsUi {
              + "\nwifi_internet=" + (wifiInternet != 0 ? 1 : 0)
              + "\nauto_connect=" + (autoConnect != 0 ? 1 : 0)
              + "\nhfp_active=" + (hfpActive != 0 ? 1 : 0)
+             + "\n---\n";
+    }
+
+    /** Same snapshot plus the MMI power standby flag (older daemons ignore unknown keys). */
+    public static String formatDaemonSettings(int wireless, int usb, int wifiInternet,
+                                              int autoConnect, int hfpActive, int standby) {
+        return "wireless_carplay=" + (wireless != 0 ? 1 : 0)
+             + "\nusb_carplay=" + (usb != 0 ? 1 : 0)
+             + "\nwifi_internet=" + (wifiInternet != 0 ? 1 : 0)
+             + "\nauto_connect=" + (autoConnect != 0 ? 1 : 0)
+             + "\nhfp_active=" + (hfpActive != 0 ? 1 : 0)
+             + "\nstandby=" + (standby != 0 ? 1 : 0)
              + "\n---\n";
     }
 

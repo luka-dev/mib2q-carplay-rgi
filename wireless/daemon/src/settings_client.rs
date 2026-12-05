@@ -29,6 +29,8 @@ pub struct SettingsSnapshot {
     pub wifi_internet: bool,
     pub auto_connect: bool,
     pub hfp_active: bool,
+    /// MMI power standby (absent in older Java snapshots => awake).
+    pub standby: bool,
 }
 
 impl Default for SettingsSnapshot {
@@ -39,6 +41,7 @@ impl Default for SettingsSnapshot {
             wifi_internet: false,
             auto_connect: true,
             hfp_active: false,
+            standby: false,
         }
     }
 }
@@ -58,6 +61,8 @@ impl SettingsSnapshot {
                 s.auto_connect = v.trim() != "0";
             } else if let Some(v) = line.strip_prefix("hfp_active=") {
                 s.hfp_active = matches!(v.trim(), "1" | "true" | "on");
+            } else if let Some(v) = line.strip_prefix("standby=") {
+                s.standby = matches!(v.trim(), "1" | "true" | "on");
             }
         }
         s
@@ -85,6 +90,7 @@ impl SettingsSnapshot {
 enum SettingsEvent {
     Snapshot(SettingsSnapshot),
     ForgetPeer(String),
+    Wake,
 }
 
 fn read_snapshots<R: BufRead>(reader: &mut R, mut on_event: impl FnMut(SettingsEvent)) {
@@ -107,6 +113,10 @@ fn read_snapshots<R: BufRead>(reader: &mut R, mut on_event: impl FnMut(SettingsE
                                 let key = key.trim();
                                 if !key.is_empty() {
                                     on_event(SettingsEvent::ForgetPeer(key.to_string()));
+                                }
+                            } else if let Some(reason) = trimmed.strip_prefix("wake=") {
+                                if !reason.trim().is_empty() {
+                                    on_event(SettingsEvent::Wake);
                                 }
                             } else {
                                 settings_lines.push_str(trimmed);
@@ -161,10 +171,20 @@ pub fn start(policy: PolicySender) {
                     match event {
                         SettingsEvent::Snapshot(snap) => {
                             wifi_ie::set_wifi_internet_setting(snap.wifi_internet);
+                            if policy.set_standby(snap.standby) {
+                                eprintln!(
+                                    "[settings-client] MMI power standby={}",
+                                    u8::from(snap.standby)
+                                );
+                            }
                             policy.set_policy(snap.policy_flags());
                         }
                         SettingsEvent::ForgetPeer(key) => {
                             policy.forget_peer(key);
+                        }
+                        SettingsEvent::Wake => {
+                            eprintln!("[settings-client] received wireless wake signal");
+                            policy.wake();
                         }
                     }
                 });
@@ -184,6 +204,16 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
+
+    #[test]
+    fn parses_standby_flag_defaulting_to_awake() {
+        assert!(!SettingsSnapshot::parse("wireless_carplay=1\nhfp_active=0\n").standby);
+        let asleep = SettingsSnapshot::parse("wireless_carplay=1\nstandby=1\n");
+        assert!(asleep.standby);
+        // standby never leaks into SI policy bits.
+        assert_eq!(asleep.policy_flags(), SettingsSnapshot::parse("wireless_carplay=1\n").policy_flags());
+        assert!(!SettingsSnapshot::parse("standby=0\n").standby);
+    }
 
     #[test]
     fn parses_snapshot_and_maps_policy_bits() {
@@ -217,13 +247,16 @@ mod tests {
         let mut reader = BufReader::new(client);
         let mut seen = Vec::new();
         let mut forgotten = Vec::new();
+        let mut wakes = 0usize;
         read_snapshots(&mut reader, |event| match event {
             SettingsEvent::Snapshot(snap) => seen.push(snap),
             SettingsEvent::ForgetPeer(key) => forgotten.push(key),
+            SettingsEvent::Wake => wakes += 1,
         });
         server.join().unwrap();
         assert_eq!(seen.len(), 2);
         assert!(forgotten.is_empty());
+        assert_eq!(wakes, 0);
         assert_eq!(
             seen[0].policy_flags(),
             SI_POL_WIRELESS | SI_POL_USB | SI_POL_AUTO
@@ -244,10 +277,13 @@ mod tests {
         let mut reader = BufReader::new(&payload[..]);
         let mut seen = Vec::new();
         let mut forgotten = Vec::new();
+        let mut wakes = 0usize;
         read_snapshots(&mut reader, |event| match event {
             SettingsEvent::Snapshot(snap) => seen.push(snap),
             SettingsEvent::ForgetPeer(key) => forgotten.push(key),
+            SettingsEvent::Wake => wakes += 1,
         });
+        assert_eq!(wakes, 0);
         assert_eq!(seen.len(), 2);
         assert!(seen[0].wifi_internet);
         assert!(!seen[1].wireless_carplay);
@@ -258,5 +294,24 @@ mod tests {
                 "bt:aa:bb:cc:dd:ee:02".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn wake_event_does_not_emit_default_settings_snapshot() {
+        let payload = b"wireless_carplay=1\nwifi_internet=1\n---\n\
+                        wake=power\n---\n\
+                        wake=bt\nwireless_carplay=0\n---\n";
+        let mut reader = BufReader::new(&payload[..]);
+        let mut seen = Vec::new();
+        let mut wakes = 0usize;
+        read_snapshots(&mut reader, |event| match event {
+            SettingsEvent::Snapshot(snap) => seen.push(snap),
+            SettingsEvent::ForgetPeer(_) => panic!("unexpected forget"),
+            SettingsEvent::Wake => wakes += 1,
+        });
+        assert_eq!(wakes, 2);
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].wireless_carplay);
+        assert!(!seen[1].wireless_carplay);
     }
 }

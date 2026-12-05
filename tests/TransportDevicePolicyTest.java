@@ -626,8 +626,86 @@ public final class TransportDevicePolicyTest {
         TransportDevicePolicy.setPolicyPathForTest(null);
         policyFile.delete();
     }
+    /** Records message codes; never transitions, so the machine stays in its initial state. */
+    static class RecordingState extends de.audi.atip.utils.statemachine.State {
+        final List<Integer> codes;
+        RecordingState(List<Integer> codes) { this.codes = codes; }
+        public boolean processMessage(de.audi.atip.utils.statemachine.Message m) {
+            codes.add(m.getCode()); return true;
+        }
+    }
+    static final class ReadyForConnect extends RecordingState { ReadyForConnect(List<Integer> c) { super(c); } }
+    static final class Active extends RecordingState { Active(List<Integer> c) { super(c); } }
+    /** Real stock StateMachine/SmImpl/Handler on a synchronous dispatcher. */
+    static final class RecordingSm extends de.audi.atip.utils.statemachine.StateMachine {
+        RecordingSm(de.audi.atip.utils.statemachine.State initial) {
+            super("transport-test", LOG, proxy(IDispatcher.class, (n, a) -> {
+                if (n.equals("execute") && a.length == 1) { ((Runnable)a[0]).run(); return null; }
+                if (n.equals("isDispatchThread")) return true;
+                throw new AssertionError("dispatcher " + n);
+            }), code -> "msg" + code);
+            addState(initial); setInitialState(initial); start();
+        }
+    }
+    /** carplay_logs-3: SI STARTED after HMI's 10 s ActivatingSubsystem timeout was dropped by stock
+     *  ReadyForConnect, and a later tap hung 30 s in Connecting (SI ignores connectDevice for its
+     *  active device). Drives the patched TMDeviceControl / ReadyForConnect bytecode. */
+    static void dsiDesyncRecovery() throws Exception {
+        List<Integer> codes = new ArrayList<>();
+        RecordingSm sm = new RecordingSm(new ReadyForConnect(codes));
+        check(TransportDevicePolicy.isReadyForConnectState(sm.getCurrentState()), "fixture not in ReadyForConnect");
+        codes.clear();
+        TMDeviceControl ctrl = (TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
+        put(ctrl, "tmDevice", phone("bt:54:D4:A9:52:E2:F8"));
+        put(ctrl, "lc", LOG); put(ctrl, "logTag", "desync-test"); put(ctrl, "sm", sm);
+        Method set = TMDeviceControl.class.getDeclaredMethod("setConnectionStateByDSIState", int.class);
+        set.setAccessible(true);
+        String base = "de.audi.app.terminalmode.device.TMDeviceControl$SM";
+        Object outer = U.allocateInstance(Class.forName(base)); put(outer, "this$0", ctrl);
+        Object bs = U.allocateInstance(Class.forName(base + "$BaseState")); put(bs, "this$1", outer);
+        Object ds = U.allocateInstance(Class.forName(base + "$BaseState$DiscoveredState")); put(ds, "this$2", bs);
+        Object rfc = U.allocateInstance(Class.forName(base + "$BaseState$DiscoveredState$ReadyForConnect"));
+        put(rfc, "this$3", ds);
+        Method activate = rfc.getClass().getDeclaredMethod("activate", new Class[0]);
+        activate.setAccessible(true);
+
+        set.invoke(ctrl, 2);
+        check(codes.equals(Arrays.asList(5, 6)), "STARTED in ReadyForConnect must queue CONNECTED(5) before STARTED(6): " + codes);
+        codes.clear();
+        activate.invoke(rfc, new Object[0]);
+        check(codes.equals(Arrays.asList(5, 6)), "activation over a live STARTED session must resume without Connecting: " + codes);
+        codes.clear();
+        set.invoke(ctrl, 1);
+        check(codes.equals(Arrays.asList(5)), "CONNECTED stays stock: " + codes);
+        codes.clear();
+        activate.invoke(rfc, new Object[0]);
+        check(codes.equals(Arrays.asList(5)), "activation over a live CONNECTED session must replay CONNECTED only: " + codes);
+        codes.clear();
+        set.invoke(ctrl, 0);
+        check(codes.equals(Arrays.asList(8)), "DISCONNECTED stays stock: " + codes);
+        check(!TransportDevicePolicy.interceptReadyActivate(ctrl), "no live SI session -> stock Connecting");
+        set.invoke(ctrl, 2); codes.clear(); set.invoke(ctrl, 3);
+        check(codes.equals(Arrays.asList(9)) && !TransportDevicePolicy.interceptReadyActivate(ctrl),
+              "STOPPED must clear the live session: " + codes);
+
+        List<Integer> activeCodes = new ArrayList<>();
+        put(ctrl, "sm", new RecordingSm(new Active(activeCodes)));
+        activeCodes.clear();
+        set.invoke(ctrl, 2);
+        check(activeCodes.equals(Arrays.asList(6)), "STARTED outside ReadyForConnect must stay stock: " + activeCodes);
+
+        List<Integer> wiredCodes = new ArrayList<>();
+        RecordingSm wiredSm = new RecordingSm(new ReadyForConnect(wiredCodes));
+        wiredCodes.clear();
+        TMDeviceControl wired = (TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
+        put(wired, "tmDevice", phone("00008130-00112233")); put(wired, "sm", wiredSm);
+        set.invoke(wired, 2);
+        check(wiredCodes.equals(Arrays.asList(6)) && !TransportDevicePolicy.interceptReadyActivate(wired),
+              "wired USB CarPlay must keep stock DSI handling: " + wiredCodes);
+    }
     public static void main(String[] args) throws Exception {
         presentationAndStockOwnership(); usbHandoverAndChargeOnly(); consentAndPersistence(); cMMainIconWidgetWiring(); attachedWirelessDelete();
-        System.out.println("TransportDevicePolicyTest: icons, USB handover/charge-only, zero-iPod guard, separate IDs, explicit Yes/No, persistence, rediscovery, inactive WiFi delete PASS");
+        dsiDesyncRecovery();
+        System.out.println("TransportDevicePolicyTest: icons, USB handover/charge-only, zero-iPod guard, separate IDs, explicit Yes/No, persistence, rediscovery, inactive WiFi delete, DSI STARTED/activation desync recovery PASS");
     }
 }

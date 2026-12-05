@@ -670,20 +670,32 @@ enum Command {
     Identification(u32,Vec<u8>),
     SetPolicy(u8),
     ForgetPeer(String),
+    Wake,
 }
 
 #[derive(Clone)]
 pub struct PolicySender {
     commands: Sender<Command>,
+    standby: Arc<AtomicBool>,
 }
 
 impl PolicySender {
+    /// MMI power standby (DSIPowerManagement not ON/ON_TEL) as published by Java.
+    /// Returns true when the value changed.
+    pub fn set_standby(&self, standby: bool) -> bool {
+        self.standby.swap(standby, Ordering::AcqRel) != standby
+    }
+
     pub fn set_policy(&self, flags: u8) {
         let _ = self.commands.send(Command::SetPolicy(flags));
     }
 
     pub fn forget_peer(&self, key: String) {
         let _ = self.commands.send(Command::ForgetPeer(key));
+    }
+
+    pub fn wake(&self) {
+        let _ = self.commands.send(Command::Wake);
     }
 }
 
@@ -713,6 +725,8 @@ pub struct ReceiverWorker {
     thread: Option<JoinHandle<()>>,
     renamed_peers: Receiver<(String, String)>,
     forgotten_peers: Receiver<String>,
+    wakes: Receiver<()>,
+    standby: Arc<AtomicBool>,
 }
 
 impl ReceiverWorker {
@@ -738,6 +752,7 @@ impl ReceiverWorker {
         let (events_tx, events) = mpsc::channel();
         let (renamed_tx, renamed_peers) = mpsc::channel();
         let (forgotten_tx, forgotten_peers) = mpsc::channel();
+        let (wake_tx, wakes) = mpsc::sync_channel::<()>(4);
         let thread = thread::spawn(move || {
             const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -1009,6 +1024,9 @@ impl ReceiverWorker {
                                 pending_forgets.push_back(key);
                             }
                         }
+                        Command::Wake => {
+                            let _ = wake_tx.try_send(());
+                        }
                     }
                 }
                 if let Some(flags) = desired_policy
@@ -1199,13 +1217,22 @@ impl ReceiverWorker {
             thread: Some(thread),
             renamed_peers,
             forgotten_peers,
+            wakes,
+            standby: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn policy_sender(&self) -> PolicySender {
         PolicySender {
             commands: self.commands.clone(),
+            standby: self.standby.clone(),
         }
+    }
+
+    /// True while the MMI is in power standby: idle wireless recovery (BT reconnect,
+    /// DNS-SD probes, RFCOMM admission) must not spawn dio_manager with uap0 down.
+    pub fn is_standby(&self) -> bool {
+        self.standby.load(Ordering::Acquire)
     }
 
     /// Fence all in-flight and queued `Start` results/phases from a prior graft
@@ -1308,6 +1335,10 @@ impl ReceiverWorker {
 
     pub fn try_forgotten_peer(&self) -> Option<String> {
         self.forgotten_peers.try_recv().ok()
+    }
+
+    pub fn try_wake(&self) -> bool {
+        self.wakes.try_recv().is_ok()
     }
 
     fn fill_peeked(&self, slot: &mut Option<ReceiverEvent>) -> io::Result<()> {
@@ -1455,14 +1486,15 @@ mod tests {
     fn semantic_outgoing_discards_old_child_even_on_same_link_generation() {
         let (commands,_)=mpsc::channel();let (metadata,_)=mpsc::sync_channel(1);
         let (semantic,_)=mpsc::sync_channel(1);let (tx,outgoing)=mpsc::sync_channel(4);
-        let (ev_tx,events)=mpsc::channel();let (_,renamed_peers)=mpsc::channel();let (_,forgotten_peers)=mpsc::channel();
+        let (ev_tx,events)=mpsc::channel();let (_,renamed_peers)=mpsc::channel();let (_,forgotten_peers)=mpsc::channel();let (_,wakes)=mpsc::sync_channel(1);
         let worker=ReceiverWorker{commands,metadata,semantic,outgoing,
             delivery_epoch:Arc::new(AtomicU32::new(3)),session_epoch:Arc::new(AtomicU32::new(1)),
             wired_active:Arc::new(AtomicBool::new(false)),
             media_active:Arc::new(AtomicBool::new(false)),
             streaming:Arc::new(AtomicBool::new(false)),
             active_media_peer:Arc::new(std::sync::Mutex::new(None)),
-            events,peeked:std::sync::Mutex::new(None),renamed_peers,forgotten_peers,thread:None};
+            events,peeked:std::sync::Mutex::new(None),renamed_peers,forgotten_peers,wakes,
+            standby:Arc::new(AtomicBool::new(false)),thread:None};
         tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
         assert_eq!(worker.try_outgoing(),Some((7,vec![2])));
         tx.send((7,3,vec![3])).unwrap();worker.delivery_epoch.store(4,Ordering::Release);

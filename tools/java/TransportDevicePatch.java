@@ -29,6 +29,8 @@ public final class TransportDevicePatch {
     static final String CARPLAY_PAUSE_ACTION = ROOT + "smartphone/carplay/CarPlayDSIManager$2";
     static final String CO_MA_SMARTPHONE = "de/audi/app/connectivity/manager/contents/CoMaDeviceSmartphone";
     static final String READY_FOR_CONNECT = ROOT + "device/TMDeviceControl$SM$BaseState$DiscoveredState$ReadyForConnect";
+    static final String TM_CONTROL = ROOT + "device/TMDeviceControl";
+    static final String STATE_MACHINE = "Lde/audi/atip/utils/statemachine/StateMachine;";
     static final String DEVICE_MANAGER_IFACE = "L" + ROOT + "device/TMDeviceControl$IDeviceControlToDeviceManager;";
     static final String TM_DEVICE_DTO = "Lde/audi/atip/interapp/terminalmode/TerminalModeDevice;";
     static final String PAUSE_EXECUTE_DESC = "(Lde/audi/tghu/command/CommandList;L" + ROOT
@@ -161,6 +163,39 @@ public final class TransportDevicePatch {
         code.add(cont);
         return code;
     }
+    /** TMDeviceControl.setConnectionStateByDSIState(int): observe(this, this.sm, state). */
+    static InsnList observeDsiState() {
+        InsnList code = new InsnList();
+        code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        code.add(new FieldInsnNode(Opcodes.GETFIELD, TM_CONTROL, "sm", STATE_MACHINE));
+        code.add(new VarInsnNode(Opcodes.ILOAD, 1));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, "observeDsiConnectionState",
+                                   "(" + CONTROL + STATE_MACHINE + "I)V", false));
+        return code;
+    }
+    /** ReadyForConnect.activate(): resume a live SI session instead of entering Connecting. */
+    static InsnList guardReadyActivate() {
+        InsnList code = new InsnList();
+        LabelNode cont = new LabelNode();
+        String disc = ROOT + "device/TMDeviceControl$SM$BaseState$DiscoveredState";
+        String base = ROOT + "device/TMDeviceControl$SM$BaseState";
+        String sm = ROOT + "device/TMDeviceControl$SM";
+        code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        code.add(new FieldInsnNode(Opcodes.GETFIELD, READY_FOR_CONNECT, "this$3", "L" + disc + ";"));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, disc, "access$2200",
+                                   "(L" + disc + ";)L" + base + ";", false));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, base, "access$400",
+                                   "(L" + base + ";)L" + sm + ";", false));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, sm, "access$500",
+                                   "(L" + sm + ";)" + CONTROL, false));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, "interceptReadyActivate",
+                                   "(" + CONTROL + ")Z", false));
+        code.add(new JumpInsnNode(Opcodes.IFEQ, cont));
+        code.add(new InsnNode(Opcodes.RETURN));
+        code.add(cont);
+        return code;
+    }
     static byte[] canonical(ClassNode c) {
         ClassWriter writer = new ClassWriter(0); c.accept(writer); return writer.toByteArray();
     }
@@ -217,6 +252,12 @@ public final class TransportDevicePatch {
                     AbstractInsnNode after = n.getNext();
                     removeBackward(m.instructions, n, 9); // 8 stack insns + INVOKESTATIC
                     removeForward(m.instructions, after, 3); // IFEQ + RETURN + LabelNode
+                } else if (call.name.equals("observeDsiConnectionState")) {
+                    removeBackward(m.instructions, n, 5); // ALOAD 0 + ALOAD 0 + GETFIELD sm + ILOAD 1 + INVOKESTATIC
+                } else if (call.name.equals("interceptReadyActivate")) {
+                    AbstractInsnNode after = n.getNext();
+                    removeBackward(m.instructions, n, 6); // 5 stack insns + INVOKESTATIC
+                    removeForward(m.instructions, after, 3); // IFEQ + RETURN + LabelNode
                 } else if (call.name.equals("handleAlreadyActive")
                         || call.name.equals("handleLastModeSkipped")) {
                     // Restore exact original invokevirtual TMDeviceControl.deactivateDevice()V
@@ -272,6 +313,11 @@ public final class TransportDevicePatch {
         if (name.equals(CO_MA_SMARTPHONE)) {
             return hash.equals("2929970ccd486e6a5123a2f0e17d92db49234bdd1693c3cc6e30aa1abbfc9836") // US/EU/CN MU1003
                 || hash.equals("f6bf5e14ce61b11ceb99d3e7582eae814566c0fb469abca7220fc5cbfedb2ef3"); // CN MU1404
+        }
+        if (name.equals(TM_CONTROL)) {
+            return hash.equals("2eebf6ce070c45484aaed6f315f2ef3d721e9c5f472ee2af938665818015ed4d") // US/EU
+                || hash.equals("fcdd072406ca30424574b7b44f423a80935b2fcbe23cc54a181ebc6adea3b9b2") // CN MU1003
+                || hash.equals("7855d794818c87e4cdaee65da0d0369ec30444d0049c4c8709d9f9948c11c46d"); // CN MU1404
         }
         if (name.equals(READY_FOR_CONNECT)) {
             return hash.equals("c0163d81c7c8ec42c21e5f00c799995aa26b2e609b4992476ed44a22462730ab") // US/EU
@@ -412,10 +458,21 @@ public final class TransportDevicePatch {
                 }
             }
         } else if (name.equals(READY_FOR_CONNECT)) {
-            expectedEdits = 1;
+            expectedEdits = 2;
             for (MethodNode m : c.methods) {
                 if (m.name.equals("handleDelete") && m.desc.equals("()V")) {
                     m.instructions.insert(guardAttachedDelete());
+                    edits++;
+                } else if (m.name.equals("activate") && m.desc.equals("()V")) {
+                    m.instructions.insert(guardReadyActivate());
+                    edits++;
+                }
+            }
+        } else if (name.equals(TM_CONTROL)) {
+            expectedEdits = 1;
+            for (MethodNode m : c.methods) {
+                if (m.name.equals("setConnectionStateByDSIState") && m.desc.equals("(I)V")) {
+                    m.instructions.insert(observeDsiState());
                     edits++;
                 }
             }
@@ -435,7 +492,7 @@ public final class TransportDevicePatch {
             for (String name : new String[] {PHYSICAL, NEW_DEVICE, AUTO_ACTIVATOR,
                                              LAST_MODE_TRACKER, LAST_MODE_PREDICATE, INTER_APP,
                                              CARPLAY_PAUSE_ACTION, CO_MA_SMARTPHONE,
-                                             READY_FOR_CONNECT}) {
+                                             READY_FOR_CONNECT, TM_CONTROL}) {
                 Path output = Paths.get(args[1], name + ".class");
                 byte[] bytes = patch(name, read(jar, name));
                 Files.createDirectories(output.getParent());

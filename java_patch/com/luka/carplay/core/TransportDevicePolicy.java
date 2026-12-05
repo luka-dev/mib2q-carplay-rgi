@@ -15,6 +15,7 @@ import de.audi.app.terminalmode.device.TMDeviceControl;
 import de.audi.app.terminalmode.dsi.carplay.CarplayDSILifecycleController;
 import de.audi.atip.utils.generics.GIterator;
 import de.audi.atip.utils.generics.GList;
+import de.audi.atip.utils.statemachine.StateMachine;
 import org.dsi.ifc.smartphoneintegration.Device;
 
 /** Presentation, initial checkbox defaults, and USB CarPlay handover / charge-only policy.
@@ -433,6 +434,91 @@ public final class TransportDevicePolicy {
     private static synchronized boolean wireless(TMDevice device) {
         if (device == null || !device.isCarplayDevice()) return false;
         return isWirelessAddress(device.getUniqueID().address);
+    }
+
+    /* SI -> HMI DSI connection states (TMDeviceControl.setConnectionStateByDSIState). */
+    public static final int DSI_STATE_DISCONNECTED = 0;
+    public static final int DSI_STATE_CONNECTED = 1;
+    public static final int DSI_STATE_STARTED = 2;
+    public static final int DSI_STATE_STOPPED = 3;
+    /* Stock TMDeviceControl$SM message codes sent for DSI CONNECTED (1) and STARTED (2). */
+    private static final int SM_MSG_CONNECTED = 5;
+    private static final int SM_MSG_STARTED = 6;
+    /** Wireless TMDeviceControl -> Integer last SI DSI state while SI reports a live session. */
+    private static final Hashtable liveDsiStates = new Hashtable();
+    /** Wireless TMDeviceControl -> its stock StateMachine (captured inside TMDeviceControl). */
+    private static final Hashtable controlMachines = new Hashtable();
+
+    public static boolean isReadyForConnectState(Object state) {
+        return state != null && state.getClass().getName().endsWith("$ReadyForConnect");
+    }
+
+    /** SI reported STARTED while HMI already fell back to ReadyForConnect (stock ActivatingSubsystem
+     *  10 s timeout, e.g. dio_manager admitted before uap0 was up). Stock ReadyForConnect has no
+     *  connectionStateStarted(), so STARTED is dropped and CarPlay streams with no HMI screen. */
+    public static boolean shouldReplayConnectedBeforeStarted(int dsiState, boolean readyForConnect,
+                                                             boolean wirelessCarPlay) {
+        return wirelessCarPlay && readyForConnect && dsiState == DSI_STATE_STARTED;
+    }
+
+    /** Manual/auto activation in ReadyForConnect while SI already owns a live session for this
+     *  phone: stock Connecting would call DSI.connectDevice, which SI ignores for its active
+     *  device, and then expire CONNECTING_TIMEOUT (30 s) and drop CarPlay. */
+    public static boolean shouldResumeLiveSession(int lastDsiState, boolean readyForConnect,
+                                                  boolean wirelessCarPlay) {
+        return wirelessCarPlay && readyForConnect
+            && (lastDsiState == DSI_STATE_CONNECTED || lastDsiState == DSI_STATE_STARTED);
+    }
+
+    private static boolean inReadyForConnect(StateMachine sm) {
+        try {
+            return sm != null && isReadyForConnectState(sm.getCurrentState());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Inserted at the top of stock TMDeviceControl.setConnectionStateByDSIState(int). The stock
+     *  switch still runs afterwards, so a replayed CONNECTED is queued before its STARTED. */
+    public static void observeDsiConnectionState(TMDeviceControl control, StateMachine sm, int state) {
+        if (control == null || sm == null) return;
+        TMDevice device = control.getTmDevice();
+        if (!wireless(device)) {
+            liveDsiStates.remove(control);
+            controlMachines.remove(control);
+            return;
+        }
+        if (state == DSI_STATE_CONNECTED || state == DSI_STATE_STARTED) {
+            liveDsiStates.put(control, new Integer(state));
+            controlMachines.put(control, sm);
+        } else {
+            liveDsiStates.remove(control);
+            controlMachines.remove(control);
+        }
+        if (shouldReplayConnectedBeforeStarted(state, inReadyForConnect(sm), true)) {
+            Log.i(TAG, "SI STARTED while HMI is in ReadyForConnect for "
+                + device.getUniqueID().address + "; replaying CONNECTED -> ActivatingSubsystem");
+            sm.sendMessage(SM_MSG_CONNECTED);
+        }
+    }
+
+    /** Inserted at the top of stock ReadyForConnect.activate(). True = handled (skip Connecting). */
+    public static boolean interceptReadyActivate(TMDeviceControl control) {
+        if (control == null) return false;
+        TMDevice device = control.getTmDevice();
+        if (!wireless(device)) return false;
+        Integer last = (Integer) liveDsiStates.get(control);
+        StateMachine sm = (StateMachine) controlMachines.get(control);
+        if (last == null || sm == null) return false;
+        int lastState = last.intValue();
+        if (!shouldResumeLiveSession(lastState, inReadyForConnect(sm), true)) return false;
+        Log.i(TAG, "Activation while SI session is live (DSI state " + lastState + ") for "
+            + device.getUniqueID().address + "; resuming without DSI.connectDevice");
+        sm.sendMessage(SM_MSG_CONNECTED);
+        if (lastState == DSI_STATE_STARTED) {
+            sm.sendMessage(SM_MSG_STARTED);
+        }
+        return true;
     }
 
     /** True for a wired USB CarPlay iPhone (never WLAN / bt:, never Android Auto / MirrorLink). */
