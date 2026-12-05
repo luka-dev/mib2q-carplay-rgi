@@ -786,7 +786,7 @@ patch_wireless() {
     install_one "$WDIR/si/libsi_adapter.so" "$SI_WIRELESS_DIR/libsi_adapter.so" 755 ||
         { rm -f "$BT_BIN.carplay-new"; return 1; }
     for name in wireless-daemon dio_owner_exec wireless_runtime mdns_probe \
-                wireless_autoconf carplay_startup.sh \
+                wireless_autoconf carplay_install_prep carplay_startup.sh \
                 wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
         install_one "$WDIR/hooks/$name" "/mnt/app/root/hooks/$name" 755 ||
             { rm -f "$BT_BIN.carplay-new"; return 1; }
@@ -817,14 +817,6 @@ patch_wireless() {
         return 1
     }
     rm -rf /mnt/app/root/si-wireless-stage2
-    if [ "$(uname -s 2>/dev/null)" = QNX ] && [ -x /mnt/app/root/hooks/wireless_autoconf ] &&
-       [ -r /tmp/uaputl.cfg ] && [ -r /mnt/persist/var/fw/persistence.sqlite ]; then
-        LD_LIBRARY_PATH=/mnt/app/armle/usr/lib:/mnt/app/eso/lib \
-            /mnt/app/root/hooks/wireless_autoconf --output "$WIRELESS_ENV" ||
-            echo "  wireless_carplay.env will be auto-generated on boot by wireless_si_runtime.sh"
-    else
-        echo "  wireless_carplay.env will be auto-generated on boot by wireless_si_runtime.sh"
-    fi
     WIRELESS_ACTIVE=1
     echo "  Wireless CarPlay installed (btstack + SI + daemon + rc.local autostart)"
 }
@@ -847,6 +839,7 @@ uninstall_wireless() {
              /mnt/app/root/hooks/wireless_runtime \
              /mnt/app/root/hooks/mdns_probe \
              /mnt/app/root/hooks/wireless_autoconf \
+             /mnt/app/root/hooks/carplay_install_prep \
              /mnt/app/root/hooks/wireless_si_runtime.sh \
              /mnt/app/root/hooks/pf_reload_wireless.sh \
              /mnt/app/root/hooks/rc_local_manage.sh; do
@@ -923,6 +916,95 @@ reset_pairings() {
     else
         echo "  CarPlay wireless pairings cleared (WARN: stock persistence NOT fully wiped; Bluetooth kept intact)"
     fi
+}
+
+resolve_install_prep() {
+    PREP_BIN=
+    if [ -n "${CARPLAY_PREP_BIN:-}" ]; then
+        [ -x "$CARPLAY_PREP_BIN" ] && PREP_BIN=$CARPLAY_PREP_BIN
+        return 0
+    fi
+    [ "$(uname -s 2>/dev/null)" = QNX ] || return 0
+    for c in /mnt/app/root/hooks/carplay_install_prep "$RES/wireless/hooks/carplay_install_prep"; do
+        [ -x "$c" ] && { PREP_BIN=$c; break; }
+    done
+}
+
+run_install_prep() {
+    resolve_install_prep
+    [ -n "$PREP_BIN" ] || return 1
+    LD_LIBRARY_PATH=/mnt/app/eso/lib:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/usr/lib \
+        IPL_CONFIG_DIR=/mnt/system/etc/eso/production \
+        "$PREP_BIN" "$@"
+}
+
+prepopulate_wireless_env() {
+    ac_bin=${CARPLAY_AUTOCONF_BIN:-}
+    if [ -z "$ac_bin" ] && [ "$(uname -s 2>/dev/null)" = QNX ] && [ -x /mnt/app/root/hooks/wireless_autoconf ]; then
+        ac_bin=/mnt/app/root/hooks/wireless_autoconf
+    fi
+    if [ -z "$ac_bin" ] || [ ! -x "$ac_bin" ]; then
+        echo "  wireless_carplay.env will be auto-generated on boot by wireless_si_runtime.sh"
+        return 0
+    fi
+    db_file=${CARPLAY_PERSIST_DB:-/mnt/persist/var/fw/persistence.sqlite}
+    cfg_file=${CARPLAY_UAPUTL_CFG:-/tmp/uaputl.cfg}
+    if [ -r "$cfg_file" ] && [ -r "$db_file" ]; then
+        if LD_LIBRARY_PATH=/mnt/app/armle/usr/lib:/mnt/app/eso/lib \
+               "$ac_bin" --db "$db_file" --uaputl-cfg "$cfg_file" \
+               --install-cache --output "$WIRELESS_ENV"; then
+            echo "  cached Wi-Fi AP passphrase in $WIRELESS_ENV"
+        else
+            echo "  wireless_carplay.env will be auto-generated on boot by wireless_si_runtime.sh"
+        fi
+    else
+        echo "  wireless_carplay.env deferred until AP config is ready ($cfg_file)"
+    fi
+}
+
+prepare_wireless_and_flush() {
+    want_reset=$1
+    if [ "$want_reset" = 1 ]; then
+        reset_pairings || return 1
+        if run_install_prep --timeout 5000 --reset-bt 1; then
+            echo "  cleared Bluetooth paired device list via DSIBluetooth"
+        else
+            resolve_install_prep
+            [ -n "$PREP_BIN" ] && echo "  WARN could not clear Bluetooth devices automatically (non-fatal)"
+        fi
+    fi
+
+    if [ "$WIRELESS_ACTIVE" = 1 ]; then
+        if run_install_prep --timeout 5000 --enable-wifi 1; then
+            echo "  enabled Wi-Fi AP hotspot via DSIWLAN (role=AP, RF=on)"
+            # Give ConnectionManager a moment to apply AP config and flush ConMan JSON to persistence.
+            cfg_wait=${CARPLAY_WIFI_WAIT:-8}
+            cfg_file=${CARPLAY_UAPUTL_CFG:-/tmp/uaputl.cfg}
+            w_i=0
+            while [ ! -r "$cfg_file" ] && [ "$w_i" -lt "$cfg_wait" ]; do
+                sleep 1
+                w_i=$((w_i + 1))
+            done
+            if [ "$cfg_wait" -gt 0 ] && [ -r "$cfg_file" ]; then
+                sleep 1
+            fi
+        else
+            resolve_install_prep
+            [ -n "$PREP_BIN" ] && echo "  WARN could not enable Wi-Fi AP via DSIWLAN (check MMI Wi-Fi hotspot setting)"
+        fi
+    fi
+
+    if run_install_prep --timeout 8000 --flush-db 1; then
+        echo "  flushed Persistence database via DSIPersistence.flushSQLDatabase()"
+    else
+        resolve_install_prep
+        [ -n "$PREP_BIN" ] && echo "  WARN DSIPersistence.flushSQLDatabase() did not complete (relying on save wait + sync)"
+    fi
+
+    if [ "$WIRELESS_ACTIVE" = 1 ]; then
+        prepopulate_wireless_env
+    fi
+    return 0
 }
 
 echo "custom.sh: CarPlay $ACTION"
@@ -1084,6 +1166,8 @@ EOF
     patch_wifi || { sync; exit 1; }
     patch_mcd || { sync; exit 1; }
     patch_mcd_conf || { sync; exit 1; }
+    FRESH_WIRELESS=0
+    [ ! -e "$BT_BIN.carplay-stock" ] && FRESH_WIRELESS=1
     patch_wireless || { sync; exit 1; }
     gate_audio || { sync; exit 1; }
     patch_json
@@ -1091,15 +1175,22 @@ EOF
     patch_pf
     patch_dio
     patch_lang
-    WANT_RESET_PAIRINGS=0
-    case "${CARPLAY_RESET_PAIRINGS:-0}" in 1|yes|true|YES|TRUE) WANT_RESET_PAIRINGS=1 ;; esac
+    case "${CARPLAY_RESET_PAIRINGS:-auto}" in
+        1|yes|true|YES|TRUE) WANT_RESET_PAIRINGS=1 ;;
+        0|no|false|NO|FALSE) WANT_RESET_PAIRINGS=0 ;;
+        *)
+            if [ "$FRESH_WIRELESS" = 1 ] && [ "$WIRELESS_ACTIVE" = 1 ]; then
+                WANT_RESET_PAIRINGS=1
+            else
+                WANT_RESET_PAIRINGS=0
+            fi
+            ;;
+    esac
     case "${2:-}" in --reset-pairings) WANT_RESET_PAIRINGS=1 ;; esac
     if [ -e "$D/reset_pairings" ] || [ -e "$D/reset_pairings.txt" ]; then
         WANT_RESET_PAIRINGS=1
     fi
-    if [ "$WANT_RESET_PAIRINGS" = 1 ]; then
-        reset_pairings || { sync; exit 1; }
-    fi
+    prepare_wireless_and_flush "$WANT_RESET_PAIRINGS" || { sync; exit 1; }
     sync
     echo "========================================"
     echo "CarPlay installation SUCCESSFUL!"

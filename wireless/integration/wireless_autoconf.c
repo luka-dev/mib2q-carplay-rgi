@@ -379,11 +379,14 @@ static int read_type2_blob(sqlite3 *db, int64_t partition, int key,
         "WHERE p.name = ? AND d.key = ?";
     sqlite3_stmt *st = NULL;
     int rc = sqlite3_prepare_v2(db, sql, -1, &st, NULL);
-    if (rc != SQLITE_OK) return -1;
+    if (rc != SQLITE_OK) {
+        return (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) ? -2 : -1;
+    }
     sqlite3_bind_int64(st, 1, partition);
     sqlite3_bind_int(st, 2, key);
     int ok = -1;
-    if (sqlite3_step(st) == SQLITE_ROW) {
+    int step_rc = sqlite3_step(st);
+    if (step_rc == SQLITE_ROW) {
         int typ = sqlite3_column_int(st, 0);
         const uint8_t *blob = (const uint8_t *)sqlite3_column_blob(st, 1);
         int blen = sqlite3_column_bytes(st, 1);
@@ -397,6 +400,8 @@ static int read_type2_blob(sqlite3 *db, int64_t partition, int key,
                 ok = 0;
             }
         }
+    } else if (step_rc == SQLITE_BUSY || step_rc == SQLITE_LOCKED) {
+        ok = -2;
     }
     sqlite3_finalize(st);
     return ok;
@@ -416,6 +421,7 @@ typedef struct {
     int has_ap_active;
     int ap_active;
     int has_key0;
+    int busy;
     char key0[128];
 } conman_wlan_state;
 
@@ -595,16 +601,18 @@ static void parse_conman_wlan_json(sqlite3 *db, conman_wlan_state *st)
 {
     memset(st, 0, sizeof(*st));
     char json[4096];
-    if (read_type2_blob(db, CONMAN_PARTITION, CONMAN_KEY_WLAN,
-                        json, sizeof(json), 1) != 0) {
+    int brc = read_type2_blob(db, CONMAN_PARTITION, CONMAN_KEY_WLAN,
+                              json, sizeof(json), 1);
+    if (brc != 0) {
+        if (brc == -2) st->busy = 1;
         return;
     }
     const char *p = json;
     skip_json_ws(&p);
-    if (*p != '{') { memset(json, 0, sizeof(json)); return; }
+    if (*p != '{') { erase_buf(json, sizeof(json)); return; }
     ++p;
     skip_json_ws(&p);
-    if (*p == '}') { st->has_record = 1; memset(json, 0, sizeof(json)); return; }
+    if (*p == '}') { st->has_record = 1; erase_buf(json, sizeof(json)); return; }
     while (*p) {
         char k[64];
         skip_json_ws(&p);
@@ -628,8 +636,8 @@ static void parse_conman_wlan_json(sqlite3 *db, conman_wlan_state *st)
         if (*p == '}') { st->has_record = 1; break; }
         break;
     }
-    memset(json, 0, sizeof(json));
-    if (!st->has_record) memset(st, 0, sizeof(*st));
+    erase_buf(json, sizeof(json));
+    if (!st->has_record) erase_buf(st, sizeof(*st));
 }
 
 /* ---- /tmp/uaputl.cfg parser ----------------------------------------------- */
@@ -988,7 +996,7 @@ static int file_matches_content(const char *path, const char *expected, size_t l
     }
     close(fd);
     int eq = consttime_eq((const uint8_t *)cur, (const uint8_t *)expected, len);
-    memset(cur, 0, sizeof(cur));
+    erase_buf(cur, sizeof(cur));
     return eq;
 }
 
@@ -1004,21 +1012,21 @@ static int write_env_atomic(const char *path,
     int tlen = format_env_text(text, sizeof(text), bt_mac, device_id, ie_index,
                                model, serial, hardware, ssid, passphrase,
                                channel, ip_addr, pins);
-    if (tlen < 0) { memset(text, 0, sizeof(text)); return -1; }
+    if (tlen < 0) { erase_buf(text, sizeof(text)); return -1; }
     /* Skip rewriting unchanged config: avoids eMMC wear and works on RO mounts. */
     if (file_matches_content(path, text, (size_t)tlen)) {
-        memset(text, 0, sizeof(text));
+        erase_buf(text, sizeof(text));
         return 0;
     }
 
     char tmp[512];
     if (snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid()) >= (int)sizeof(tmp)) {
-        memset(text, 0, sizeof(text));
+        erase_buf(text, sizeof(text));
         return -1;
     }
     (void)unlink(tmp);
     int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
-    if (fd < 0) { memset(text, 0, sizeof(text)); return -1; }
+    if (fd < 0) { erase_buf(text, sizeof(text)); return -1; }
     (void)fchmod(fd, 0600);
     size_t written = 0;
     int err = 0;
@@ -1027,7 +1035,7 @@ static int write_env_atomic(const char *path,
         if (w <= 0) { err = 1; break; }
         written += (size_t)w;
     }
-    memset(text, 0, sizeof(text));
+    erase_buf(text, sizeof(text));
     if (!err && fsync(fd) != 0) err = 1;
     if (close(fd) != 0) err = 1;
     if (err || rename(tmp, path) != 0) {
@@ -1045,6 +1053,7 @@ int main(int argc, char **argv)
     const char *uaputl_path  = "/mnt/app/armle/sbin/uaputl";
     const char *pending_path = "/tmp/carplay_wifi_control.pending";
     const char *bt_path      = "/tmp/carplay_bdaddr";
+    int install_cache        = 0;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--output") == 0 && i + 1 < argc)          out_path = argv[++i];
@@ -1053,9 +1062,11 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--uaputl") == 0 && i + 1 < argc)     uaputl_path = argv[++i];
         else if (strcmp(argv[i], "--pending") == 0 && i + 1 < argc)    pending_path = argv[++i];
         else if (strcmp(argv[i], "--bt-address") == 0 && i + 1 < argc) bt_path = argv[++i];
+        else if (strcmp(argv[i], "--install-cache") == 0)              install_cache = 1;
         else {
             fprintf(stderr, "usage: wireless_autoconf [--output PATH] [--db PATH] "
-                            "[--uaputl-cfg PATH] [--uaputl PATH] [--pending PATH] [--bt-address PATH]\n");
+                            "[--uaputl-cfg PATH] [--uaputl PATH] [--pending PATH] "
+                            "[--bt-address PATH] [--install-cache]\n");
             return 2;
         }
     }
@@ -1112,6 +1123,7 @@ int main(int argc, char **argv)
 
     /* ConMan's primary AP passphrase lives in flushed 0x3F57B91D key=2 JSON ("WLANAP"."Key0");
      * 0x01B800E1 key=39 is write-only with flush=0 and can be stale or missing on disk. */
+    int db_busy = cm.busy;
     if (cm.has_key0 &&
         try_passphrase_candidate(cm.key0, ssid, expected_psk, passphrase, &have_pass) == 1) {
         psk_matched = 1;
@@ -1120,16 +1132,20 @@ int main(int argc, char **argv)
 
     if (!psk_matched) {
         char legacy_pass[64] = {0};
-        if (read_type2_string(db, AP_PARTITION, KEY_PASSPHRASE,
-                              legacy_pass, sizeof(legacy_pass)) == 0 &&
+        int lrc = read_type2_string(db, AP_PARTITION, KEY_PASSPHRASE,
+                                    legacy_pass, sizeof(legacy_pass));
+        if (lrc == -2) db_busy = 1;
+        if (lrc == 0 &&
             try_passphrase_candidate(legacy_pass, ssid, expected_psk, passphrase, &have_pass) == 1) {
             psk_matched = 1;
         }
         erase_buf(legacy_pass, sizeof(legacy_pass));
     }
 
-    int have_ip = (read_type2_string(db, AP_PARTITION, KEY_IP_ADDRESS,
-                                     ip_addr, sizeof(ip_addr)) == 0 && valid_ipv4(ip_addr));
+    int ip_rc = read_type2_string(db, AP_PARTITION, KEY_IP_ADDRESS,
+                                  ip_addr, sizeof(ip_addr));
+    if (ip_rc == -2) db_busy = 1;
+    int have_ip = (ip_rc == 0 && valid_ipv4(ip_addr));
     sqlite3_close(db);
     if (!have_ip) {
         have_ip = (discover_ap_ipv4(ip_addr, sizeof(ip_addr)) == 0);
@@ -1146,6 +1162,10 @@ int main(int argc, char **argv)
     if (!have_pass || !have_ip) {
         erase_buf(passphrase, sizeof(passphrase));
         erase_buf(&pins, sizeof(pins));
+        if (db_busy) {
+            fprintf(stderr, "wireless_autoconf: %s temporarily busy\n", db_path);
+            return 75;
+        }
         fprintf(stderr, "wireless_autoconf: incomplete or invalid AP persistence records\n");
         return 78;
     }
@@ -1161,7 +1181,8 @@ int main(int argc, char **argv)
         strcmp(device_id, "00:00:00:00:00:00") == 0 ||
         strcmp(device_id, "FF:FF:FF:FF:FF:FF") == 0 ||
         strcmp(device_id, "00:05:04:03:02:01") == 0) {
-        memset(passphrase, 0, sizeof(passphrase));
+        erase_buf(passphrase, sizeof(passphrase));
+        erase_buf(&pins, sizeof(pins));
         fprintf(stderr, "wireless_autoconf: waiting for a valid uap0 Device ID\n");
         return 75;
     }
@@ -1169,18 +1190,25 @@ int main(int argc, char **argv)
     char bt_mac[18];
     /* Marvell SD8787 combo Wi-Fi/BT legitimately assigns the same MAC to uap0
      * and the Bluetooth controller (observed live on MU1316: 2C:DC:AD:56:64:3E),
-     * so bt_mac == device_id is valid as long as it comes from btstack's export. */
+     * so bt_mac == device_id is valid.  During pre-reboot installation on stock
+     * btstack (--install-cache), /tmp/carplay_bdaddr does not exist yet; allow
+     * provisional uap0 MAC so CP_PASSPHRASE is cached before first CarPlay boot. */
     if (read_bt_address(bt_path, bt_mac) != 0) {
-        memset(passphrase, 0, sizeof(passphrase));
-        fprintf(stderr, "wireless_autoconf: waiting for the controller Bluetooth address\n");
-        return 75;
+        if (!install_cache) {
+            erase_buf(passphrase, sizeof(passphrase));
+            erase_buf(&pins, sizeof(pins));
+            fprintf(stderr, "wireless_autoconf: waiting for the controller Bluetooth address\n");
+            return 75;
+        }
+        memcpy(bt_mac, device_id, sizeof(bt_mac));
     }
 
     int ie_index = -1;
     if (pins.ie_index[0]) {
         ie_index = pins.ie_index[0] - '0';
     } else if (select_ie_slot(uaputl_path, pending_path, &ie_index) != 0) {
-        memset(passphrase, 0, sizeof(passphrase));
+        erase_buf(passphrase, sizeof(passphrase));
+        erase_buf(&pins, sizeof(pins));
         fprintf(stderr, "wireless_autoconf: cannot determine free custom IE slot via %s\n",
                 uaputl_path);
         return 75;
@@ -1203,7 +1231,8 @@ int main(int argc, char **argv)
     int rc = write_env_atomic(out_path, bt_mac, device_id, ie_index,
                               model, serial_buf, hardware,
                               ssid, passphrase, channel, ip_addr, &pins);
-    memset(passphrase, 0, sizeof(passphrase));
+    erase_buf(passphrase, sizeof(passphrase));
+    erase_buf(&pins, sizeof(pins));
     if (rc != 0) {
         fprintf(stderr, "wireless_autoconf: failed to write %s\n", out_path);
         return 1;

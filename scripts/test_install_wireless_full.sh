@@ -25,8 +25,8 @@ SH=$(command -v mksh || command -v ksh || command -v bash)
     echo "FAIL: missing staged wireless package at $PKG_OUT (run prepare_install.sh build/wireless)"
     exit 1
 }
-[ -f "$US_APP/eso/bin/apps/btstack" ] && [ -f "$US_APP/eso/bin/apps/smartphone_integrator" ] && [ -d "$CN_DIR" ] || {
-    echo "SKIP (missing stock MU1316-appimg or CN_K1004 fixtures)"
+[ -f "$US_APP/eso/bin/apps/btstack" ] && [ -f "$US_APP/eso/bin/apps/smartphone_integrator" ] || {
+    echo "SKIP (missing stock MU1316-appimg fixtures)"
     exit 0
 }
 
@@ -186,7 +186,7 @@ cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" "$US_A
 cmp -s "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock" "$US_APP/eso/lib/libdm_modMain.so" ||
     fail fresh "libdm_modMain.so stock backup wrong"
 for h in libcarplay_hook.so libcarplay_apac.so wireless-daemon dio_owner_exec wireless_runtime \
-         mdns_probe wireless_autoconf carplay_startup.sh \
+         mdns_probe wireless_autoconf carplay_install_prep carplay_startup.sh \
          wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
     [ -x "$U/mnt/app/root/hooks/$h" ] || fail fresh "missing executable hook $h"
 done
@@ -250,7 +250,7 @@ done
 
 # ---- 3. Standalone uninstall back to byte-exact stock ----
 run_uninstall || fail uninstall "uninstall failed"
-for h in wireless-daemon mdns_probe dio_owner_exec wireless_runtime wireless_autoconf wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
+for h in wireless-daemon mdns_probe dio_owner_exec wireless_runtime wireless_autoconf carplay_install_prep wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
     [ ! -e "$U/mnt/app/root/hooks/$h" ] || fail uninstall "$h not removed"
 done
 cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$US_APP/eso/bin/apps/btstack" || fail uninstall "btstack not restored"
@@ -320,6 +320,8 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
 done
 
 # ---- 6. ER P5092 (MU1329) full wireless + Wi-Fi + wired install & uninstall ----
+ER_DIR="$ROOT/build/profile-audit/ER_P5092"
+if [ -d "$ER_DIR" ]; then
 make_unit er
 run_install "cat $T/er" || fail er-p5092 "ER P5092 install failed"
 grep -q "Wireless CarPlay installed" "$T/log" || fail er-p5092 "wireless did not activate on ER P5092"
@@ -332,12 +334,16 @@ run_install "cat $T/er" || fail er-p5092-rerun "ER P5092 re-run install failed"
 grep -q "Wireless CarPlay installed" "$T/log" || fail er-p5092-rerun "ER P5092 re-run wireless failed"
 # Full uninstall on ER P5092 back to byte-exact stock
 run_uninstall || fail er-p5092-uninstall "ER P5092 uninstall failed"
-cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$ROOT/build/profile-audit/ER_P5092/smartphone_integrator" || fail er-p5092-uninstall "ER SI not restored"
-cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$ROOT/build/profile-audit/ER_P5092/devnp-mrvl_wlan-sdiorm.so" || fail er-p5092-uninstall "ER Wi-Fi not restored"
+cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$ER_DIR/smartphone_integrator" || fail er-p5092-uninstall "ER SI not restored"
+cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$ER_DIR/devnp-mrvl_wlan-sdiorm.so" || fail er-p5092-uninstall "ER Wi-Fi not restored"
 cmp -s "$U/mnt/system/etc/boot/boot.sh" "$STOCK_BOOT" || fail er-p5092-uninstall "ER boot.sh not restored"
 [ ! -e "$U/mnt/app/root/rc.local" ] || fail er-p5092-uninstall "ER rc.local not removed"
+else
+    echo "SKIP #6 ER_P5092 (missing $ER_DIR)"
+fi
 
 # ---- 7. CN K1004 (MU1003): Wi-Fi patches dynamically; wireless skips cleanly (libairplay != 210.81) ----
+if [ -d "$CN_DIR" ]; then
 make_unit cn
 run_install "cat $T/cn" || fail cn-fallback "CN install failed"
 grep -q 'wireless CarPlay skipped' "$T/log" || fail cn-fallback "no wireless skip warning"
@@ -353,6 +359,9 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
 done
 run_uninstall || fail cn-uninstall "CN uninstall failed"
 cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$CN_DIR/devnp-mrvl_wlan-sdiorm.so" || fail cn-uninstall "CN Wi-Fi not restored"
+else
+    echo "SKIP #7 CN_K1004 (missing $CN_DIR)"
+fi
 
 # ---- 8. rc_local_manage.sh boot.sh anchor + comment-only rc.local guard ----
 BAD_BOOT="$T/bad_boot.sh"
@@ -445,5 +454,65 @@ grep -qx -- '--flush -t blob 1008 1 000000005842f6d90000000100000000' "$DPW_LOG"
     fail reset-dropin "dumb_persistence_writer not invoked on drop-in install reset"
 grep -qx -- '--version-tag smartphone_integration_v0.1 --flush -t blob 1303 10 00' "$DPW_LOG" ||
     fail reset-dropin "dumb_persistence_writer not invoked for SI 1303:10 on drop-in install reset"
+
+# ---- 11. Automatic fresh-install clear + BT reset + Wi-Fi AP + DB flush + install-cache ----
+make_unit us
+mkdir -p "$U/mnt/persist/carplay/pairing" "$U/mnt/persist/var/fw"
+printf 'stale-key\n' > "$U/mnt/persist/carplay/pairing/key4"
+: > "$U/mnt/persist/var/fw/persistence.sqlite"
+printf 'ap_config={\n}\n' > "$U/tmp/uaputl.cfg"
+PREP_STUB="$T/stub_prep.sh"
+PREP_LOG="$T/prep.log"
+cat > "$PREP_STUB" <<'PSTUB'
+#!/bin/sh
+printf 'prep:%s\n' "$*" >> "$PREP_LOG"
+PSTUB
+AC_STUB="$T/stub_ac.sh"
+cat > "$AC_STUB" <<'ASTUB'
+#!/bin/sh
+printf 'ac:%s\n' "$*" >> "$PREP_LOG"
+case " $* " in *" --install-cache "*)
+    out=""
+    prev=""
+    for a in "$@"; do
+        [ "$prev" = "--output" ] && out=$a
+        prev=$a
+    done
+    [ -n "$out" ] && printf 'CP_PASSPHRASE=TestCache\n' > "$out"
+;; esac
+ASTUB
+chmod 755 "$PREP_STUB" "$AC_STUB"
+rm -f "$DPW_LOG" "$PREP_LOG"
+DPW_LOG="$DPW_LOG" PREP_LOG="$PREP_LOG" CARPLAY_WIFI_WAIT=0 \
+    CARPLAY_PERSIST_WRITER="$DPW_STUB" CARPLAY_PREP_BIN="$PREP_STUB" CARPLAY_AUTOCONF_BIN="$AC_STUB" \
+    run_install "cat $T/us" || fail auto-prep "fresh auto prep install failed"
+[ ! -e "$U/mnt/persist/carplay/pairing/key4" ] || fail auto-prep "fresh install did not auto-wipe pairing"
+grep -qx -- '--flush -t blob 1008 1 000000005842f6d90000000100000000' "$DPW_LOG" ||
+    fail auto-prep "fresh install did not auto-wipe 1008:1"
+grep -qx -- 'prep:--timeout 5000 --reset-bt 1' "$PREP_LOG" || fail auto-prep "missing --reset-bt 1"
+grep -qx -- 'prep:--timeout 5000 --enable-wifi 1' "$PREP_LOG" || fail auto-prep "missing --enable-wifi 1"
+grep -qx -- 'prep:--timeout 8000 --flush-db 1' "$PREP_LOG" || fail auto-prep "missing --flush-db 1"
+grep -q -- '--install-cache' "$PREP_LOG" || fail auto-prep "missing --install-cache"
+[ "$(cat "$U/mnt/persist/carplay/wireless_carplay.env")" = "CP_PASSPHRASE=TestCache" ] ||
+    fail auto-prep "wireless_carplay.env not pre-populated during install"
+# Ensure flush runs AFTER enable-wifi and autoconf runs AFTER flush
+line_wifi=$(grep -n -- '--enable-wifi 1' "$PREP_LOG" | cut -d: -f1)
+line_flush=$(grep -n -- '--flush-db 1' "$PREP_LOG" | cut -d: -f1)
+line_ac=$(grep -n -- '--install-cache' "$PREP_LOG" | cut -d: -f1)
+[ "$line_wifi" -lt "$line_flush" ] && [ "$line_flush" -lt "$line_ac" ] ||
+    fail auto-prep "wrong step ordering (wifi=$line_wifi flush=$line_flush ac=$line_ac)"
+
+# Upgrade re-run: preserves pairings & skips BT reset, still enables Wi-Fi + flushes DB + refreshes cache
+printf 'keep-key\n' > "$U/mnt/persist/carplay/pairing/key4"
+rm -f "$DPW_LOG" "$PREP_LOG"
+DPW_LOG="$DPW_LOG" PREP_LOG="$PREP_LOG" CARPLAY_WIFI_WAIT=0 \
+    CARPLAY_PERSIST_WRITER="$DPW_STUB" CARPLAY_PREP_BIN="$PREP_STUB" CARPLAY_AUTOCONF_BIN="$AC_STUB" \
+    run_install "cat $T/us" || fail auto-upgrade "upgrade install failed"
+[ "$(cat "$U/mnt/persist/carplay/pairing/key4")" = "keep-key" ] || fail auto-upgrade "upgrade wiped existing pairing"
+[ ! -e "$DPW_LOG" ] || fail auto-upgrade "upgrade should not wipe stock persistence"
+! grep -q -- '--reset-bt 1' "$PREP_LOG" || fail auto-upgrade "upgrade should not reset Bluetooth"
+grep -qx -- 'prep:--timeout 5000 --enable-wifi 1' "$PREP_LOG" || fail auto-upgrade "upgrade missing --enable-wifi 1"
+grep -qx -- 'prep:--timeout 8000 --flush-db 1' "$PREP_LOG" || fail auto-upgrade "upgrade missing --flush-db 1"
+grep -q -- '--install-cache' "$PREP_LOG" || fail auto-upgrade "upgrade missing --install-cache"
 
 echo "Unified full M.I.B. wireless+wired installer/uninstaller E2E ($SH): PASS"

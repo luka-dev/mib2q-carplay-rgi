@@ -402,6 +402,42 @@ def main() -> None:
         mismatch = subprocess.run(cmd, env=env, capture_output=True, text=True)
         assert mismatch.returncode == 78
 
+        # 13. --install-cache pre-populates wireless_carplay.env without /tmp/carplay_bdaddr
+        # (pre-reboot stock btstack); without --install-cache missing bt_address still returns 75.
+        out_env.unlink(missing_ok=True)
+        missing_bt = tmp / "no_such_bdaddr"
+        cmd_no_bt = [cmd[0], "--output", str(out_env), "--db", str(db),
+                     "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl),
+                     "--pending", str(pending), "--bt-address", str(missing_bt)]
+        make_db(db, conman_secret, "10.173.189.1", "2c:dc:ad:56:64:3e",
+                conman_json={"Role": 1, "WLANActive": True, "WLANAP": {"Active": True, "Key0": conman_secret}})
+        r_nobt = subprocess.run(cmd_no_bt, env=env, capture_output=True, text=True)
+        assert r_nobt.returncode == 75
+        subprocess.run([*cmd_no_bt, "--install-cache"], env=env, capture_output=True, text=True, check=True)
+        vars_ic = read_sh_vars(out_env, ["CP_PASSPHRASE", "CP_BT_MAC", "CP_DEVICE_ID"])
+        assert vars_ic["CP_PASSPHRASE"] == conman_secret
+        assert vars_ic["CP_BT_MAC"] == "2C:DC:AD:56:64:3E"
+
+        # 14. Transient SQLITE_BUSY: brief write lock (<400ms) recovers via busy_timeout;
+        # held lock (>1100ms) returns retryable 75 rather than failing closed with 78.
+        out_env.unlink(missing_ok=True)
+        import sqlite3
+        locker = sqlite3.connect(str(db), isolation_level=None)
+        locker.execute("BEGIN EXCLUSIVE")
+        p_busy = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        time.sleep(0.25)
+        locker.execute("ROLLBACK")
+        _, _ = p_busy.communicate(timeout=10)
+        assert p_busy.returncode == 0
+
+        out_env.unlink(missing_ok=True)
+        locker.execute("BEGIN EXCLUSIVE")
+        p_timeout = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        _, _ = p_timeout.communicate(timeout=10)
+        locker.execute("ROLLBACK")
+        locker.close()
+        assert p_timeout.returncode == 75
+
     print("wireless_autoconf host tests: PASS")
 
 
