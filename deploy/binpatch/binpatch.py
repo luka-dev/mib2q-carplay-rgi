@@ -11,6 +11,7 @@
 # nothing written.  1: a site did not match exactly once, or I/O failed; nothing written.
 # Copyright (c) 2026 LuKa (@LuKa_dev)
 import sys
+import struct
 try:
     import binascii
 except ImportError:
@@ -23,15 +24,6 @@ def h(s):
 
 # name -> [(context before, stock bytes, patched bytes, context after)]
 PATCHES = {
-    # Stock libairplay 210.81 (P5087/P5092): queue depths 4 -> 2, one imm8
-    # byte each. QNX denies runtime mprotect on the library's shared text.
-    # Both full contexts must match once; K1004's different library is refused.
-    'airplay_decoder': [
-        (h('03 30 84 e0 0c c0 84 e0 00 c0 8d e5 02 3c fe eb'), h('04'), h('02'),
-         h('00 a0 e3 3a 38 fe eb 00 00 50 e3 0c 00 85 e5 20 00 00 0a 07 10 a0 e1 4f 33 fe eb')),
-        (h('45 3b fe eb 00 20 a0 e1 c0 10 9f e5 07 00 a0 e1'), h('04'), h('02'),
-         h('30 a0 e3 01 10 84 e0 bc 36 fe eb 00 00 50 e3 00 50 a0 13 20 00 00 0a 05 00 a0 e1')),
-    ],
     # SI error re-arm (docs/connect-and-usb/USB_REPLUG_RECOVERY.md): the CarPlay device-error
     # path passes the real direction instead of 0, so a failed session re-arms on replug.
     # MOV R3, #0  ->  AND R3, R9, LR, LSR #6
@@ -99,6 +91,119 @@ PATCHES = {
 
 }
 
+# The two ARM call sites take the same arguments on all inspected libraries.
+# Locate them by the instructions after each call, then resolve the BL operands
+# through the library's own PLT. Linker displacements vary between CN builds.
+RENDER_TAIL = h('00 00 50 e3 0c 00 85 e5 20 00 00 0a 07 10 a0 e1')
+FEED_TAIL = h('00 00 50 e3 00 50 a0 13 20 00 00 0a 05 00 a0 e1')
+
+
+def decoder_calls_match(data, calls):
+    """Verify named callees in a QNX ARM ELF32 with the 12-byte ARM PLT."""
+    if len(data) < 52 or data[:6] != b'\x7fELF\x01\x01' or data[16:20] != h('03 00 28 00'):
+        return False
+    table = struct.unpack_from('<I', data, 32)[0]
+    size, count, strings_index = struct.unpack_from('<HHH', data, 46)
+    if size != 40 or strings_index >= count or table + size * count > len(data):
+        return False
+
+    def section(index):
+        return struct.unpack_from('<10I', data, table + size * index)
+
+    strings = section(strings_index)
+    if strings[4] + strings[5] > len(data):
+        return False
+    names = data[strings[4]:strings[4] + strings[5]]
+    sections = {}
+    for i in range(count):
+        sec = section(i)
+        end = names.find(b'\0', sec[0])
+        if end < 0:
+            return False
+        name = names[sec[0]:end]
+        if name in (b'.text', b'.plt', b'.rel.plt', b'.dynsym', b'.dynstr'):
+            if name in sections or sec[4] + sec[5] > len(data):
+                return False
+            sections[name] = sec
+    if len(sections) != 5:
+        return False
+    text, plt, rel, sym, strings = (sections[n] for n in
+                                    (b'.text', b'.plt', b'.rel.plt', b'.dynsym', b'.dynstr'))
+    if rel[9] != 8 or sym[9] != 16 or sym[5] % 16:
+        return False
+    if (rel[6] >= count or section(rel[6]) != sym or
+            sym[6] >= count or section(sym[6]) != strings):
+        return False
+
+    def symbol_named(symbol, name):
+        start = struct.unpack_from('<I', data, sym[4] + symbol)[0]
+        pos = strings[4] + start
+        return (start + len(name) + 1 <= strings[5] and
+                data[pos:pos + len(name) + 1] == name + b'\0')
+
+    # Both queue calls must belong to the exported video initializer, even
+    # when the linker moves it or the compiler changes the distance between them.
+    first_call = text[3] + calls[0][0] - text[4]
+    last_call = text[3] + calls[-1][0] - text[4]
+    for symbol in range(0, sym[5], 16):
+        addr, length, info = struct.unpack_from('<IIB', data, sym[4] + symbol + 4)
+        if ((info & 15) == 2 and addr <= first_call and last_call + 4 <= addr + length
+                and symbol_named(symbol, b'_ZN3dio12OmxVideoImpl10initializeERPFvvE')):
+            break
+    else:
+        return False
+    for offset, name in calls:
+        if offset < text[4] or offset + 4 > text[4] + text[5] or offset % 4:
+            return False
+        word = struct.unpack_from('<I', data, offset)[0]
+        if word >> 24 != 0xeb:  # unconditional ARM BL
+            return False
+        imm = word & 0xffffff
+        if imm & 0x800000:
+            imm -= 0x1000000
+        target = text[3] + offset - text[4] + 8 + 4 * imm
+        entry = target - plt[3] - 20  # skip the resolver stub
+        if entry < 0 or entry % 12 or target + 12 > plt[3] + plt[5]:
+            return False
+        reloc = entry // 12 * 8
+        if reloc + 8 > rel[5]:
+            return False
+        info = struct.unpack_from('<I', data, rel[4] + reloc + 4)[0]
+        symbol = (info >> 8) * 16
+        if info & 0xff != 22 or symbol + 16 > sym[5]:  # R_ARM_JUMP_SLOT
+            return False
+        if not symbol_named(symbol, name):
+            return False
+    return True
+
+
+def patch_decoder(data):
+    render_tail = find_once(data, RENDER_TAIL)
+    feed_tail = find_once(data, FEED_TAIL)
+    present, feed = render_tail - 8, feed_tail - 12
+    if present < 16 or feed <= present:
+        return None, 1
+    if (data[present - 16:present - 4] != h('03 30 84 e0 0c c0 84 e0 00 c0 8d e5') or
+            data[present + 1:present + 4] != h('00 a0 e3') or
+            data[feed - 8:feed] != h('c0 10 9f e5 07 00 a0 e1') or
+            data[feed + 1:feed + 8] != h('30 a0 e3 01 10 84 e0')):
+        return None, 1
+    calls = ((present - 4, b'LogPrintF'),
+             (present + 4, b'_ZN3dio13CScreenRender6createEj'),
+             (render_tail + len(RENDER_TAIL), b'_ZN3dio16COMXVideoDecoder6createERNS_13CScreenRenderERPFvvE'),
+             (feed - 16, b'atoi'),
+             (feed + 8, b'_ZN3dio16COMXVideoDecoder4initEPKcij'))
+    if not decoder_calls_match(data, calls):
+        return None, 1
+    if data[feed - 12:feed - 8] not in (h('01 20 80 e2'), h('00 20 a0 e1')):
+        return None, 1
+    depth = data[present]
+    if depth != data[feed] or depth not in (2, 4, 16):
+        return None, 1
+    if depth == 2:
+        return None, 3
+    return [(present, b'\x02'), (feed, b'\x02')], 0
+
 
 def find_once(data, needle):
     """Offset of the only occurrence of needle, or -1 for none or several."""
@@ -127,8 +232,8 @@ def patch(data, sites):
 
 
 def main(argv):
-    if len(argv) != 4 or argv[1] not in PATCHES:
-        print('usage: binpatch.py <%s> <stock file> <out file>' % '|'.join(PATCHES))
+    if len(argv) != 4 or (argv[1] != 'airplay_decoder' and argv[1] not in PATCHES):
+        print('usage: binpatch.py <airplay_decoder|%s> <stock file> <out file>' % '|'.join(PATCHES))
         return 1
     try:
         with open(argv[2], 'rb') as f:
@@ -136,7 +241,10 @@ def main(argv):
     except OSError as e:
         print('binpatch: cannot read %s: %s' % (argv[2], e))
         return 1
-    edits, rc = patch(data, PATCHES[argv[1]])
+    if argv[1] == 'airplay_decoder':
+        edits, rc = patch_decoder(data)
+    else:
+        edits, rc = patch(data, PATCHES[argv[1]])
     if rc == 3:
         print('binpatch: %s already patched' % argv[2])
     elif rc:
@@ -152,7 +260,7 @@ def main(argv):
         except OSError as e:
             print('binpatch: cannot write %s: %s' % (argv[3], e))
             return 1
-        print('binpatch: %s patched (%d site(s))' % (argv[1], len(PATCHES[argv[1]])))
+        print('binpatch: %s patched (%d site(s))' % (argv[1], len(edits)))
     return rc
 
 

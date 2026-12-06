@@ -23,10 +23,10 @@ US_DEVA=$UNPACKED/MHI2Q_US_AUG22_P5087_MU1316/$APP_DEVA
 CN_DEVA=$UNPACKED/MHI2Q_CN_AUG22_K1004_MU1003_4M0906961EG/$APP_DEVA
 CN_WIFI=$UNPACKED/MHI2Q_CN_AUG22_K1004_MU1003_4M0906961EG/qnx6/MMX2QC/app/10/default/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so
 CN_STACK=$UNPACKED/MHI2Q_CN_AUG22_K1004_MU1003_4M0906961EG/qnx6/MMX2QC/app/10/default/app/armle/sbin/io-pkt-v6-hc
-MP=$(command -v micropython || command -v python3)
-SH=$(command -v mksh || command -v ksh)
 [ -f "$MOD/custom.sh" ] && [ -d "$FW" ] && [ -f "$US_SI" ] && [ -f "$CN_SI" ] ||
     { echo "SKIP (no staged install tree or unpacked P5087/K1004)"; exit 0; }
+MP=$(command -v micropython || command -v python3)
+SH=$(command -v mksh || command -v ksh) || { echo "FAIL: installer test requires mksh or ksh" >&2; exit 1; }
 T=$(mktemp -d); trap '[ -n "${KEEP:-}" ] && echo "kept $T" || rm -rf "$T"' EXIT
 JARS=mnt/app/eso/hmi/lsd/jars
 fail() { echo "FAIL ($1): $2"; sed -n '1,60p' "$T/log"; exit 1; }
@@ -99,13 +99,18 @@ run "cat $T/us" || fail pf-static "static reinstall failed"
 # Decoder library install is byte-exact, keeps the original across reinstall,
 # and uninstall restores that original rather than deleting a firmware library.
 LIB=mnt/app/eso/lib/libairplay.so
-python3 - "$US_AIRPLAY" "$U/$LIB" <<'PY'
+check_decoder() {
+    python3 - "$1" "$U/$LIB" "$2" "$3" "$4" <<'PY'
 import sys
 from pathlib import Path
-stock, new = (Path(p).read_bytes() for p in sys.argv[1:])
-assert [i for i, (a,b) in enumerate(zip(stock,new)) if a != b] == [0x8c694, 0x8c6f4]
-assert len(stock) == len(new) and new[0x8c694] == new[0x8c6f4] == 2
+expected = bytearray(Path(sys.argv[1]).read_bytes())
+present, feed, depth = (int(s, 0) for s in sys.argv[3:])
+assert expected[present] == expected[feed] == depth
+expected[present] = expected[feed] = 2
+assert Path(sys.argv[2]).read_bytes() == expected
 PY
+}
+check_decoder "$US_AIRPLAY" 0x8c694 0x8c6f4 4 || fail decoder "wrong queue patch"
 cmp -s "$U/$LIB.carplay-stock" "$US_AIRPLAY" || fail decoder "original backup changed"
 cp "$U/$LIB" "$T/decoder-installed"
 CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP "$SH" "$T/mod/custom.sh" uninstall > "$T/log" 2>&1 || fail decoder "uninstall failed"
@@ -143,7 +148,8 @@ unit "$CN_SI" "$CN_DEVA" "$CN_AIRPLAY"
 cp "$CN_WIFI" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
 cp "$CN_STACK" "$U/sbin/io-pkt-v6-hc"
 run "cat $T/cn" || fail cn "install failed"
-cmp -s "$U/$LIB" "$CN_AIRPLAY" && [ ! -e "$U/$LIB.carplay-stock" ] || fail decoder-cn "unsupported library changed"
+check_decoder "$CN_AIRPLAY" 0x8c0ac 0x8c10c 16 || fail decoder-cn "wrong queue patch"
+cmp -s "$U/$LIB.carplay-stock" "$CN_AIRPLAY" || fail decoder-cn "original backup changed"
 cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$CN_WIFI" &&
     [ ! -e "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" ] || fail wifi-cn "foreign CN Wi-Fi driver changed"
 grep -q 'region CN, brand AU' "$T/log" || fail cn "train not read"
@@ -188,6 +194,7 @@ for f in old kr; do
     rm -rf "$T/before"; : > "$U/tmp/carplay_unverified_fw_ok"
     run "cat $T/$f" || fail $f "second run failed"
     grep -q 'not verified - installing anyway' "$T/log" && grep -q DONE "$T/log" || fail $f "second run did not install"
+    check_decoder "$US_AIRPLAY" 0x8c694 0x8c6f4 4 || fail "$f" "matching decoder skipped on an unverified train"
     case $f in
     old) has carplay_hook.jar && [ ! -e "$U/$JARS/carplay_hook_cn.jar" ] || fail old "US: want carplay_hook.jar" ;;
     kr)  [ ! -e "$U/$JARS/carplay_hook.jar" ] && [ ! -e "$U/$JARS/carplay_hook_cn.jar" ] || fail kr "a jar stayed on an unverified region"

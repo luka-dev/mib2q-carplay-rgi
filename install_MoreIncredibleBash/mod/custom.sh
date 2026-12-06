@@ -586,7 +586,7 @@ patch_si() {
     return 0
 }
 
-# ---- libairplay: both decoder command queues 4 -> 2 on the unit's own library --------
+# ---- libairplay: set both decoder command queues to 2 on the unit's own library -----
 # Shared text cannot be made writable on production QNX. Patch on disk instead;
 # existing mappings keep their old inode until the next CarPlay process starts.
 AIRPLAY_LIB=/mnt/app/eso/lib/libairplay.so
@@ -600,7 +600,7 @@ patch_airplay_decoder() {
         0) backup_once "$AIRPLAY_LIB" "$AIRPLAY_LIB.carplay-stock" || { rm -f "$AIRPLAY_LIB.carplay-new"; return 1; }
            chmod 755 "$AIRPLAY_LIB.carplay-new" && mv -f "$AIRPLAY_LIB.carplay-new" "$AIRPLAY_LIB" ||
                { rm -f "$AIRPLAY_LIB.carplay-new"; echo "FAILED activate $AIRPLAY_LIB"; return 1; }
-           echo "  $AIRPLAY_LIB (decoder queues 4 -> 2)" ;;
+           echo "  $AIRPLAY_LIB (both decoder queues set to 2)" ;;
         3) echo "  $AIRPLAY_LIB already has depth-2 decoder queues" ;;
         *) rm -f "$AIRPLAY_LIB.carplay-new"; echo "  WARN decoder queues unchanged (unsupported library)" ;;
     esac
@@ -753,7 +753,7 @@ patch_wireless() {
     "$mp" -X heapsize=8M "$RES/wireless_install.py" check-airplay "$AIRPLAY_LIB"; rc=$?
     case $rc in
         0) ;;
-        4) echo "  WARN wireless CarPlay skipped (libairplay differs from 210.81) - wired CarPlay active"; return 0 ;;
+        4) echo "  WARN wireless CarPlay skipped for ${TRAIN:-unknown train} (AirPlay receiver check, see result above) - wired CarPlay active"; return 0 ;;
         *) echo "FAILED wireless libairplay compatibility check"; return 1 ;;
     esac
     "$mp" -X heapsize=32M "$RES/btstack_patcher.py" check "$WDIR" "$BT_BIN"; rc=$?

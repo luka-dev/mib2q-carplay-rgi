@@ -81,8 +81,11 @@ def check_airplay(airplay_path):
         for off, expected in AIRPLAY_210_CHECKS:
             fp.seek(off)
             if fp.read(len(expected)) != expected:
-                return 4, {'status': 'skipped', 'reason': 'libairplay.so differs from stock 210.81'}
-    return 0, {'status': 'ready', 'airplay': '210.81'}
+                break
+        else:
+            return 0, {'status': 'ready', 'airplay': '210.81'}
+    return 4, {'status': 'skipped', 'reason': 'no matching wireless AirPlay receiver profile',
+               'sha256': sha256_file(airplay_path)}
 
 
 def is_si_launcher(wdir, si_path):

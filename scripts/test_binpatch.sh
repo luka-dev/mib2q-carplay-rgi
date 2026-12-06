@@ -26,6 +26,45 @@ echo "binpatch: mcd.conf priority lever == shipped, cd kept, idempotent PASS"
 [ -f "$U/MHI2Q_US_AUG22_P5087_MU1316/$SI" ] || { echo "SKIP (no unpacked firmware)"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pys=python3; command -v micropython >/dev/null && pys="micropython python3"
+check_decoder() {
+    local lib=$1 present=$2 feed=$3 depth=$4
+    rm -f "$T/decoder" "$T/decoder-again" "$T/decoder-refused"
+    "$py" "$P" airplay_decoder "$lib" "$T/decoder" > /dev/null
+    python3 - "$lib" "$T" "$present" "$feed" "$depth" <<'PY'
+import sys
+import struct
+from pathlib import Path
+stock = Path(sys.argv[1]).read_bytes()
+out = Path(sys.argv[2])
+present, feed, depth = (int(s, 0) for s in sys.argv[3:])
+expected = bytearray(stock)
+assert stock[present] == stock[feed] == depth
+expected[present] = expected[feed] = 2
+assert (out / 'decoder').read_bytes() == expected
+for name, offset in [('partial-present', present), ('partial-feed', feed)]:
+    partial = bytearray(stock)
+    partial[offset] = 2
+    (out / name).write_bytes(partial)
+corrupt = bytearray(expected)
+corrupt[feed + 1] ^= 1
+(out / 'corrupt').write_bytes(corrupt)
+for name, source in [('duplicate', stock), ('duplicate-patched', expected)]:
+    (out / name).write_bytes(stock + source[present - 16:present + 28])
+# Redirect the render BL to its preceding LogPrintF target. It remains a
+# well-formed BL into the PLT with an otherwise identical instruction window.
+wrong_call = bytearray(stock)
+log_call = struct.unpack_from('<I', stock, present - 4)[0]
+struct.pack_into('<I', wrong_call, present + 4, log_call - 2)
+(out / 'wrong-call').write_bytes(wrong_call)
+PY
+    rc=0; "$py" "$P" airplay_decoder "$T/decoder" "$T/decoder-again" > /dev/null || rc=$?
+    [ "$rc" = 3 ] && [ ! -e "$T/decoder-again" ] || { echo "FAIL ($py): decoder idempotence"; exit 1; }
+    for bad in "$T/partial-present" "$T/partial-feed" "$T/corrupt" "$T/duplicate" "$T/duplicate-patched" "$T/wrong-call"; do
+        rc=0; "$py" "$P" airplay_decoder "$bad" "$T/decoder-refused" > /dev/null || rc=$?
+        [ "$rc" = 1 ] && [ ! -e "$T/decoder-refused" ] || { echo "FAIL ($py): decoder unsafe input accepted: $bad"; exit 1; }
+    done
+}
+
 for py in $pys; do
     for fw in MHI2Q_US_AUG22_P5087_MU1316 MHI2Q_ER_AUG22_P5092_MU1329 MHI2Q_CN_AUG22_K1004_MU1003_4M0906961EG; do
         "$py" "$P" smartphone_integrator "$U/$fw/$SI" "$T/out" > /dev/null
@@ -42,29 +81,13 @@ for py in $pys; do
         fi
     done
     for fw in MHI2Q_US_AUG22_P5087_MU1316 MHI2Q_ER_AUG22_P5092_MU1329; do
-        rm -f "$T/decoder" "$T/decoder-again" "$T/decoder-refused"
-        "$py" "$P" airplay_decoder "$U/$fw/$AIRPLAY" "$T/decoder" > /dev/null
-        python3 - "$U/$fw/$AIRPLAY" "$T/decoder" "$T/partial" "$T/corrupt" "$T/duplicate" <<'PY'
-import sys
-from pathlib import Path
-stock, new = (Path(p).read_bytes() for p in sys.argv[1:3])
-assert len(new) == len(stock)
-assert [i for i, (a,b) in enumerate(zip(stock,new)) if a != b] == [0x8c694, 0x8c6f4]
-assert all(stock[i] == 4 and new[i] == 2 for i in (0x8c694, 0x8c6f4))
-partial = bytearray(stock); partial[0x8c694] = 2
-Path(sys.argv[3]).write_bytes(partial)
-corrupt = bytearray(new); corrupt[0x8c6f5] ^= 1
-Path(sys.argv[4]).write_bytes(corrupt)
-Path(sys.argv[5]).write_bytes(stock + stock[0x8c684:0x8c6b0])
-PY
-        rc=0; "$py" "$P" airplay_decoder "$T/decoder" "$T/decoder-again" > /dev/null || rc=$?
-        [ "$rc" = 3 ] && [ ! -e "$T/decoder-again" ] || { echo "FAIL ($py): decoder idempotence"; exit 1; }
-        for bad in "$T/partial" "$T/corrupt" "$T/duplicate" "$U/MHI2Q_CN_AUG22_K1004_MU1003_4M0906961EG/$AIRPLAY"; do
-            rc=0; "$py" "$P" airplay_decoder "$bad" "$T/decoder-refused" > /dev/null || rc=$?
-            [ "$rc" = 1 ] && [ ! -e "$T/decoder-refused" ] || { echo "FAIL ($py): decoder unsafe input accepted: $bad"; exit 1; }
-        done
+        check_decoder "$U/$fw/$AIRPLAY" 0x8c694 0x8c6f4 4
     done
-    echo "binpatch: decoder two bytes only US/EU; already patched, partial, corrupt, duplicate, CN refusal ($py) PASS"
+    check_decoder "$U/MHI2Q_CN_AUG22_K1004_MU1003_4M0906961EG/$AIRPLAY" 0x8c0ac 0x8c10c 16
+    if [ -n "${CARPLAY_CN_P1404_AIRPLAY:-}" ]; then
+        check_decoder "$CARPLAY_CN_P1404_AIRPLAY" 0x8c094 0x8c0f4 16
+    fi
+    echo "binpatch: decoder depth 2, idempotence, partial, corrupt and duplicate inputs ($py) PASS"
     "$py" "$P" smartphone_integrator "$U/MHI2Q_US_AUG22_P5087_MU1316/$SI" "$T/us" > /dev/null
     cmp -s "$T/us" "$ROOT/deploy/smartphone_integrator/smartphone_integrator" || { echo "FAIL ($py): P5087 differs from the shipped SI"; exit 1; }
     "$py" "$P" mcd "$U/MHI2Q_US_AUG22_P5087_MU1316/$MCD" "$T/mus" > /dev/null
