@@ -123,15 +123,24 @@ int glp_unit_uploaded(int unit){ if(unit<0||unit>=16) return 0; int t=g_unit_tex
  * math (L*Color + L) over-brightens it to white, so those stay plain passthrough. */
 int glp_unit_colorize(int unit){ if(!glp_unit_uploaded(unit)) return 0;
     int f=glp_unit_tex_fmt(unit); return (f==0x1907/*RGB*/ || f==0x1908/*RGBA*/); }
-/* expand guest L/LA/A rows (honoring guest unpack alignment) to tightly packed
- * RGBA: L->(L,L,L,255), LA->(L,L,L,A), A->(255,255,255,A). NULL src -> NULL
- * (allocate-only). caller frees. */
-static unsigned char *expand_rgba(GLenum fmt, int w, int h, const unsigned char *src, int align){
-    if(!src || w<=0 || h<=0) return 0;
-    int bpp = (fmt==GL_LUMINANCE_ALPHA)?2:1;
-    int srow = ((w*bpp + align-1)/align)*align;
-    unsigned char *out = (unsigned char*)malloc((size_t)w*h*4);
-    if(!out) return 0;
+/* PM4 uploads contain tightly packed texels. Passthrough uploads can include
+ * GLES unpack padding between rows (the last row need not have padding). */
+static unsigned char *expand_rgba(GLenum fmt, int w, int h, const unsigned char *src,
+                                  size_t src_len, unsigned align){
+    if (!src || w <= 0 || h <= 0 || (align != 1 && align != 2 && align != 4 && align != 8))
+        return NULL;
+    size_t bpp = fmt == GL_LUMINANCE_ALPHA ? 2u : 1u;
+    size_t row = (size_t)w * bpp;
+    if (row > src_len / (size_t)h || (size_t)w > SIZE_MAX / 4 / (size_t)h)
+        return NULL;
+    size_t srow = row;
+    if (src_len != row * (size_t)h) {
+        srow = (row + align - 1) & ~(size_t)(align - 1);
+        if (h > 1 && srow > (src_len - row) / (size_t)(h - 1))
+            return NULL;
+    }
+    unsigned char *out = malloc((size_t)w * h * 4);
+    if (!out) return NULL;
     for(int y=0;y<h;y++){
         const unsigned char *s = src + (size_t)y*srow;
         unsigned char *d = out + (size_t)y*w*4;
@@ -307,11 +316,13 @@ uint32_t glp_gl2_dispatch(const void *payload, uint32_t len,
         if(tid>=0&&tid<GLP_MAXTEX){ g_tex_fmt[tid]=(int)fmt; if(D) g_tex_uploaded[tid]=1; g_tex_w[tid]=(unsigned short)AI(3); g_tex_h[tid]=(unsigned short)AI(4); }
         static int c=0; if(c<20){c++; fprintf(stderr,"[texI] ifmt=0x%x %dx%d fmt=0x%x ty=0x%x data=%p%s\n",AI(2),AI(3),AI(4),AI(6),AI(7),D, is_lum_fmt(fmt)?" ->RGBA8":"");}
         if(is_lum_fmt(fmt) && AI(7)==0x1401 /*UBYTE*/){
-            unsigned char *rgba=expand_rgba(fmt,AI(3),AI(4),(const unsigned char*)D,g_unpack_align);
+            unsigned char *rgba=expand_rgba(fmt,AI(3),AI(4),(const unsigned char*)D,dl,g_unpack_align);
+            if (D && !rgba) return 0;
             glp_tex_dump(tid,AI(3),AI(4),rgba);
             const unsigned char *up=glp_tex_swap(rgba,AI(3),AI(4)); if(!up) up=rgba;   /* edit->preview */
-            glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+            glPixelStorei(GL_UNPACK_ALIGNMENT,1);
             glTexImage2D(AI(0), AI(1), GL_RGBA8, AI(3), AI(4), 0, 0x1908/*RGBA*/, 0x1401, up);
+            glPixelStorei(GL_UNPACK_ALIGNMENT,g_unpack_align);
             free(rgba);
         } else if(fmt==0x1908 && AI(7)==0x1401){    /* RGBA/UBYTE: dump + swappable */
             glp_tex_dump(tid,AI(3),AI(4),(const unsigned char*)D);
@@ -325,9 +336,11 @@ uint32_t glp_gl2_dispatch(const void *payload, uint32_t len,
         GLenum fmt=AI(6);
         static int c=0; if(c<10){c++; fprintf(stderr,"[texSub] %dx%d fmt=0x%x ty=0x%x data=%p%s\n",AI(4),AI(5),AI(6),AI(7),D, is_lum_fmt(fmt)?" ->RGBA8":"");}
         if(is_lum_fmt(fmt) && AI(7)==0x1401){
-            unsigned char *rgba=expand_rgba(fmt,AI(4),AI(5),(const unsigned char*)D,g_unpack_align);
-            glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+            unsigned char *rgba=expand_rgba(fmt,AI(4),AI(5),(const unsigned char*)D,dl,g_unpack_align);
+            if (!rgba) return 0;
+            glPixelStorei(GL_UNPACK_ALIGNMENT,1);
             glTexSubImage2D(AI(0), AI(1), AI(2), AI(3), AI(4), AI(5), 0x1908/*RGBA*/, 0x1401, rgba);
+            glPixelStorei(GL_UNPACK_ALIGNMENT,g_unpack_align);
             free(rgba);
         } else {
             glTexSubImage2D(AI(0), AI(1), AI(2), AI(3), AI(4), AI(5), AI(6), AI(7), D);
