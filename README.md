@@ -295,7 +295,7 @@ normally clears saved CarPlay pairings, so you may need to pair a familiar phone
 ### Uninstall
 
 1. Disconnect your iPhone.
-2. Open `uninstall_MoreIncredibleBash` from the installation archive. Copy its `mod` folder
+2. Download the separate `uninstall_*.zip` from the release and open `uninstall_MoreIncredibleBash`. Copy its `mod` folder
    to the top level of the M.I.B. SD card, replacing `custom.sh` and `command.sh`.
 3. Insert the card into **SD1** and run **m.i.b. → Advanced Settings → Run Custom Script**
    (or **Run individual script**) in the Green Engineering Menu.

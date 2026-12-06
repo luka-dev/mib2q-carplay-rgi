@@ -1,5 +1,5 @@
 #!/bin/bash
-# Assemble the unified full M.I.B. install + uninstall package (wired + wireless CarPlay).
+# Assemble the full M.I.B. install and uninstall packages (wired + wireless CarPlay).
 #
 #   ./scripts/prepare_install.sh                    # defaults to build/wireless (full package)
 #   ./scripts/prepare_install.sh build/wireless     # full wired + wireless package
@@ -7,8 +7,9 @@
 # Takes the hook and APAC audio library from the selected build directory,
 # rebuilds the jar, renderers and wireless stack from the current tree,
 # stages wireless under mod/carplay/wireless/ for the installer's compatibility checks, and
-# builds build/install_<name>/install_MoreIncredibleBash/, uninstall_MoreIncredibleBash/,
-# and build/install_<name>.zip.
+# builds build/install_<name>/install_MoreIncredibleBash/ and uninstall_MoreIncredibleBash/,
+# then packs them separately as build/install_<name>_<stamp>.zip and
+# build/uninstall_<name>_<stamp>.zip.
 set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -74,6 +75,7 @@ fi
 NAME="install_$(basename "$IN")"
 OUT="$PROJECT_DIR/build/$NAME"
 ZIP_OUT="$PROJECT_DIR/build/${NAME}_${CARPLAY_BUILD_STAMP}.zip"
+UNINSTALL_ZIP_OUT="$PROJECT_DIR/build/un${NAME}_${CARPLAY_BUILD_STAMP}.zip"
 PKG="$OUT/install_MoreIncredibleBash"
 MOD="$PKG/mod"
 ROOT="$MOD/carplay/root"
@@ -214,10 +216,13 @@ audio=yes
 wireless=yes
 EOF
 
-( cd "$OUT" && set -- install_MoreIncredibleBash uninstall_MoreIncredibleBash
-  COPYFILE_DISABLE=1 zip -qrX "$ZIP_OUT" "$@" )
+# One folder per archive: the install ZIP carries only the installer.
+rm -f "$ZIP_OUT" "$UNINSTALL_ZIP_OUT"
+( cd "$OUT" && COPYFILE_DISABLE=1 zip -qrX "$ZIP_OUT" install_MoreIncredibleBash
+  COPYFILE_DISABLE=1 zip -qrX "$UNINSTALL_ZIP_OUT" uninstall_MoreIncredibleBash )
 
 echo "Built $BUILD_HUMAN from $GIT_REV$GIT_DIRTY, audio: yes, wireless: yes"
 ( cd "$PKG" && find . -type f | sort )
 echo "Folder: build/$NAME/install_MoreIncredibleBash"
 echo "Zip:    build/$(basename "$ZIP_OUT")  (copy mod/ onto the M.I.B. SD card)"
+echo "Uninstall zip: build/$(basename "$UNINSTALL_ZIP_OUT")"
