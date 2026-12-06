@@ -291,19 +291,30 @@ int main(void)
     assert(rgb && width == 256 && height == 256);
     assert(abs((int)rgb[0] - 120) <= 3 && abs((int)rgb[1] - 70) <= 3 && abs((int)rgb[2] - 20) <= 3);
     stbi_image_free(rgb);
-    /* An early, complete picture must leave the current picture usable until
-     * a matching announcement. A reused ID and identical pixels are valid. */
+    /* Another transfer on the announced ID refreshes C without new metadata.
+     * Identical pixels reuse the existing image on disk. */
     uint64_t previous_transfer = track.transfer;
+    uint64_t previous_crc = notified_crc;
+    int held = notifications;
     send_image(128, 0xc0, jpeg, jpeg_len);
-    assert(early_data && track.claimed && track.transfer == previous_transfer && notifications == 1);
-    announce("D", NULL, 128);
+    wait_for_decode();
+    assert(!early_data && track.claimed && track.transfer != previous_transfer);
+    assert(notifications == held + 1 && notified_crc == previous_crc && g_coverart.images_found == 1);
+    assert(!strcmp(notified_title, "C") && !strcmp(notified_artist, "Singer"));
+
+    /* A file on a different ID can still arrive before its track metadata. */
+    previous_transfer = track.transfer;
+    held = notifications;
+    send_image(127, 0xc0, jpeg, jpeg_len);
+    assert(early_data && track.claimed && track.transfer == previous_transfer && notifications == held);
+    announce("D", NULL, 127);
     wait_for_artwork(1);
     assert(!strcmp(notified_title, "D") && !strcmp(notified_artist, "Singer"));
     assert(track.transfer != previous_transfer && g_coverart.images_found == 1);
     /* Live MU1316 regression: a new persistent ID or a re-announced artwork
      * file with unchanged track text must not blank the published cover. The
      * replacement swaps in when it has decoded. */
-    int held = notifications;
+    held = notifications;
     announce_item(41, NULL, NULL, -1);
     announce_item(42, NULL, NULL, 129);
     assert(track.claimed && notifications == held && notified_crc);
@@ -341,9 +352,8 @@ int main(void)
     wait_for_artwork(1);
     assert(!strcmp(notified_title, "Retry"));
 
-    /* Track change as sent by iOS: a single-channel placeholder first, then a
-     * second file for the same track with the real artwork. The placeholder is
-     * flagged, and announcing the real file does not blank it. */
+    /* Keep the placeholder through a file-ID change. The real picture can
+     * then replace it on the same ID without another metadata update. */
     announce("Gray", NULL, 60);
     assert(!track.claimed && !notified_crc);
     send_image(60, 0xc0, gray_jpeg, sizeof(gray_jpeg));
@@ -352,19 +362,32 @@ int main(void)
     assert(placeholder_crc && notified_provisional == 1 && !strcmp(notified_title, "Gray"));
     held = notifications;
     announce(NULL, NULL, 61);
-    assert(track.claimed && notifications == held);
+    assert(track.claimed && notifications == held && notified_crc == placeholder_crc);
+    send_image(61, 0xc0, gray_jpeg, sizeof(gray_jpeg));
+    wait_for_decode();
+    assert(track.claimed && notifications == held + 1 && notified_provisional);
+    assert(notified_crc == placeholder_crc);
+    held = notifications;
     send_image(61, 0xc0, jpeg, jpeg_len);
     wait_for_decode();
     assert(track.claimed && notifications == held + 1 && !notified_provisional);
     assert(notified_crc && notified_crc != placeholder_crc && !strcmp(notified_title, "Gray"));
+
+    /* A clear for an unrelated file leaves the published picture in place. */
+    int before_clear = notifications;
+    previous_crc = notified_crc;
+    uint8_t clear[12] = {9,4,0,0,0,0,0,0,0,0,0,2};
+    coverart_wireless_file(clear, sizeof(clear));
+    assert(track.claimed && notified_crc == previous_crc && notifications == before_clear);
+    assert(access(COVERART_FILE, F_OK) == 0);
 
     /* A completed candidate expires if its announcement misses a whole item. */
     send_image(99, 0xc0, jpeg, jpeg_len);
     announce("Another", NULL, 100);
     announce("Too late", NULL, 99);
     assert(!track.claimed && !track.transfer && !early_data);
-    int before_clear = notifications;
-    uint8_t clear[12] = {9,4,0,0,0,0,0,0,0,0,0,2};
+    before_clear = notifications;
+    clear[0] = 99;
     coverart_wireless_file(clear, sizeof(clear));
     wait_for_artwork(0);
     assert(notifications == before_clear + 1 && !early_data);

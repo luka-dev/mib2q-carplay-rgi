@@ -19,10 +19,12 @@ class NetworkPatcherTests(unittest.TestCase):
             self.assertEqual(set(patcher.regular_files(out)),
                              patcher.selected_files() | {'network-manifest.json'})
 
-    def test_changed_driver_rejected(self):
+    def test_changed_wifi_code_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / 'network'; patcher.stage(out)
-            (out / 'wifi/runtime/driver.so').write_bytes(b'changed')
+            code = out / 'wifi/runtime/wifi_code.bin'
+            self.assertTrue(code.is_file())
+            code.write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, 'files changed'):
                 patcher.verify_stage(out)
 

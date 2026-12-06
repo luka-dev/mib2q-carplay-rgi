@@ -229,7 +229,8 @@ int main(void) {
     clear_fatal_state();
     callback_thread = pthread_self();
     pthread_mutex_init(&g_ss.lock, NULL);
-    pthread_cond_init(&g_ss.cond, NULL);
+    _CondInit(&g_ss.cond);
+    _CondInit(&gpu_cond);
     component.EmptyThisBuffer = submit;
     g_ss.decoder = &component;
     g_ss.started = g_ss.running = 1;
@@ -336,6 +337,7 @@ int main(void) {
     assert(av_sink_frame(config, sizeof(config), 1000) < 0 && init_attempts == 3);
     assert(!g_ss.coreFatal);
     clear_fatal_state();
+    pthread_cond_destroy(&gpu_cond);
     pthread_cond_destroy(&g_ss.cond);
     pthread_mutex_destroy(&g_ss.lock);
     puts("altscreen_sink_test: config/IDR, rejection, cooldown, delayed EmptyDone, steady decoder latency, native OMX ABI, async ownership/stop/faults, core-fatal marker/backoff/degrade/one-shot-guard PASS");

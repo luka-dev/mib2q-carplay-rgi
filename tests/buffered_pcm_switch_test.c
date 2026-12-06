@@ -5,6 +5,7 @@
  * Copyright (c) 2026 LuKa (@LuKa_dev)
  */
 
+#define _POSIX_C_SOURCE 200809L
 #include "audio/audio_hook.h"
 #include "audio/spatial_downmix.h"
 #include "audio/pcm_period.h"

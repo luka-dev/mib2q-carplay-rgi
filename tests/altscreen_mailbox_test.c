@@ -152,7 +152,8 @@ int main(void) {
     alarm(15);
     callback_thread = pthread_self();
     pthread_mutex_init(&g_ss.lock, NULL);
-    pthread_cond_init(&g_ss.cond, NULL);
+    _CondInit(&g_ss.cond);
+    _CondInit(&gpu_cond);
     component.FillThisBuffer = recycle;
     g_ss.decoder = &component;
     burst(0, 0, 0);
@@ -206,6 +207,7 @@ int main(void) {
     waiting_error=0;
     assert(!_StartLoader(&g_ss) && av_sink_loader_ready());
     g_ss.present=NULL;
+    pthread_cond_destroy(&gpu_cond);
     pthread_cond_destroy(&g_ss.cond);
     pthread_mutex_destroy(&g_ss.lock);
     puts("altscreen_mailbox_test: FIFO fallback, newest picture, empty output, bounded synchronous "

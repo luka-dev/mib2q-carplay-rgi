@@ -574,11 +574,13 @@ int scene_mask_feed(struct scene_mask *m, const float *in512)
 
 void scene_mask_compute(struct scene_mask *m)
 {
+    /* Access the conv5 input arrays through const members for pre-C23 compilers. */
+    const struct scene_mask *inputs = m;
     smask_analysis(m);
     smask_features(m, m->feat);
     smask_conv1(m, m->h1);
-    smask_conv5(m->c2_wt, m->c2_b, m->h1, m->h2);
-    smask_conv5(m->c3_wt, m->c3_b, m->h2, m->h3);
+    smask_conv5(inputs->c2_wt, inputs->c2_b, inputs->h1, m->h2);
+    smask_conv5(inputs->c3_wt, inputs->c3_b, inputs->h2, m->h3);
     smask_gru(m);
     smask_head(m);
 }

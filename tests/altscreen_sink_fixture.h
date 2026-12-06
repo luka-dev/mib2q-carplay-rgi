@@ -14,7 +14,7 @@ static OMX_ERRORTYPE submit_error;
 static unsigned presents, recycled;
 static OMX_TICKS submitted_time;
 static pthread_mutex_t gpu_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t gpu_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t gpu_cond;
 static int gpu_block, gpu_entered, gpu_error, recycle_error;
 static unsigned slot_order[8], slot_order_n;
 static pthread_t callback_thread;

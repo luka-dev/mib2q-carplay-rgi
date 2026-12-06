@@ -10,7 +10,7 @@ SRC=$ROOT/install_MoreIncredibleBash/mod/custom.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 
 { echo 'set -u'
-  sed -n '/^backup_once()/p' "$SRC"
+  sed -n '/^backup_once()/,/^}/p' "$SRC"
   sed -n '/^DIO_SENT_IDS=/p;/^DIO_RECV_IDS=/p' "$SRC"
   sed -n '/^add_ids()/,/^}/p;/^del_ids()/,/^}/p;/^add_nmea_speed()/,/^}/p;/^patch_dio()/,/^}/p' "$SRC"
   echo 'DIO=$1; patch_dio'

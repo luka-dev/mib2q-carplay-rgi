@@ -125,7 +125,7 @@ cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     hook/framework/iap2_protocol.c -lpthread $SEM_STRIP -o "$OUT/wireless_semantic"
 "$OUT/wireless_semantic"
 printf '%-32s ' coverart_stream_test
-cc -std=c99 -O2 -Wall -Wextra -Werror -Ihook \
+cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror -Ihook \
     tests/coverart_stream_test.c hook/coverart/coverart_stream.c \
     hook/framework/iap2_protocol.c -o "$OUT/coverart_stream"
 "$OUT/coverart_stream"
@@ -241,13 +241,13 @@ cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-function 
 "$OUT/rgd_tlv"
 
 printf '%-32s ' tel_hook_test
-cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
+cc -std=c99 -D_POSIX_C_SOURCE=200809L -O1 -Wall -Wextra -Werror -Wno-unused-function \
     -DENABLE_LOGGING=0 -Ihook tests/tel_hook_test.c hook/telephony/tel_hook.c \
     hook/framework/iap2_protocol.c -o "$OUT/tel_hook"
 "$OUT/tel_hook"
 
 printf '%-32s ' vehicle_hook_test
-cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
+cc -std=c99 -D_POSIX_C_SOURCE=200809L -O1 -Wall -Wextra -Werror -Wno-unused-function \
     -DENABLE_LOGGING=0 -DVEHICLE_HOOK_TESTING -Ihook tests/vehicle_hook_test.c hook/vehicle/vehicle_hook.c \
     hook/framework/iap2_protocol.c -o "$OUT/vehicle_hook"
 "$OUT/vehicle_hook"
@@ -259,7 +259,7 @@ cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
 "$OUT/media_nav_hook"
 
 printf '%-32s ' decoder_optimize_hook_test
-cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
+cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
     -DENABLE_LOGGING=0 -DDECODER_OPTIMIZE_HOOK_TESTING -Ihook tests/decoder_optimize_hook_test.c hook/decoder_optimize/decoder_optimize_hook.c \
     -o "$OUT/decoder_optimize_hook"
 "$OUT/decoder_optimize_hook"
@@ -268,25 +268,25 @@ cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
 # branches' log arguments are evaluated for real here, so an unprobed
 # dereference in a log line cannot hide behind ENABLE_LOGGING=0.
 printf '%-32s ' decoder_optimize_hook_logging_test
-cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
+cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
     -DENABLE_LOGGING=1 -DDECODER_OPTIMIZE_HOOK_TESTING -Ihook tests/decoder_optimize_hook_test.c hook/decoder_optimize/decoder_optimize_hook.c \
     hook/framework/logging.c -lpthread -o "$OUT/decoder_optimize_hook_logging"
 "$OUT/decoder_optimize_hook_logging"
 
 printf '%-32s ' inject_generation_test
-cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
+cc -std=c99 -D_POSIX_C_SOURCE=200809L -O1 -Wall -Wextra -Werror -Wno-unused-function \
     -DENABLE_LOGGING=0 -Ihook -Ihook/framework tests/inject_generation_test.c -o "$OUT/inject_generation"
 "$OUT/inject_generation"
 
 printf '%-32s ' state_trace_test
-cc -std=c99 -O2 -Wall -Wextra -Werror -Ihook \
+cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror -Ihook \
     -DENABLE_LOGGING=0 -DENABLE_STATE_TRACE=1 \
     tests/state_trace_test.c hook/framework/state_trace.c \
     hook/framework/iap2_protocol.c -o "$OUT/state_trace"
 "$OUT/state_trace" && echo OK
 
 printf '%-32s ' signal_guard_test
-cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
+cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror -pedantic -Ihook \
     tests/signal_guard_test.c hook/framework/signal_guard.c \
     -o "$OUT/signal_guard"
 "$OUT/signal_guard"
@@ -299,14 +299,14 @@ cc -std=gnu99 -O2 -Wall -Wextra -Werror \
 "$OUT/bus_transport"
 
 printf '%-32s ' state_trace_logger_test
-cc -std=c99 -O2 -Wall -Wextra -Werror -Ihook \
+cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror -Ihook \
     -DENABLE_LOGGING=0 -DENABLE_STATE_TRACE=1 \
     tests/state_trace_logger_test.c hook/framework/logging.c \
     -lpthread -ldl -o "$OUT/state_trace_logger"
 "$OUT/state_trace_logger" && echo OK
 
 printf '%-32s ' alt_pace_logger_test
-cc -std=c99 -O2 -Wall -Wextra -Werror -Ihook \
+cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror -Ihook \
     -DENABLE_LOGGING=0 -DENABLE_ALTSCREEN_PACE_TRACE=1 \
     tests/state_trace_logger_test.c hook/framework/logging.c \
     -lpthread -ldl -o "$OUT/alt_pace_logger"

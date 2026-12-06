@@ -12,7 +12,7 @@ PROJECT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 JDK="$JAVA8_HOME"
 ASM="$ASM_CP"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-"$JDK/bin/javac" -cp "$ASM" -d "$T" "$PROJECT_DIR/tests/JavaStockLinkageAudit.java" \
+"$JDK/bin/javac" -extdirs "" -cp "$ASM" -d "$T" "$PROJECT_DIR/tests/JavaStockLinkageAudit.java" \
     "$PROJECT_DIR/tests/JavaStockCompatibilityAudit.java"
 audit() {   # audit <jar> <stock>
     "$JDK/bin/java" -Xmx2g -cp "$T:$ASM" JavaStockLinkageAudit "$PROJECT_DIR/build/$1" "$PROJECT_DIR/java_stock/$2" \
