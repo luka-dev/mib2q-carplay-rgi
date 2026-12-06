@@ -6,32 +6,40 @@
 - **Your route in the Virtual Cockpit.** Keep the CarPlay map and next turn behind the steering wheel while the centre screen shows your music. On cars with a head-up display, turn arrows and lane guidance also appear on the windshield.
 - **Surround sound through your Audi speakers.** Hear supported Apple Music Spatial Audio tracks in 5.1. For stereo tracks, UpMix keeps vocals up front and spreads ambience around the cabin. Both features use a compatible external amplifier, including B&O and Bose systems.
 
-**Choosing a download?** The `MHI2Q-2026-11-04` installation ZIP provides wired CarPlay.
-For wireless, choose a package whose release notes explicitly include Wireless CarPlay and
-check your MMI firmware. [Release packages](https://github.com/luka-dev/mib2q-carplay-rgi/releases) · [Wireless compatibility](docs/wireless-carplay/README.md#firmware-compatibility)
+<p align="center">
+  <img src="assets/gallery/vc_full_map.jpeg" alt="Google Maps fills the Audi Virtual Cockpit, with the next turn above the speedometer" width="840" />
+</p>
+
+One installer includes all features. Availability depends on your MMI firmware and equipment.
+[⬇️ **Download the latest release**](https://github.com/luka-dev/mib2q-carplay-rgi/releases/latest) · [Check compatibility](#requirements)
 
 <a id="contents"></a>
 
-[Wireless CarPlay](#wireless-carplay) · [Virtual Cockpit and HUD](#virtual-cockpit-and-hud) · [5.1 audio and UpMix](#audio-and-upmix) · [MMI touch cursor](#mmi-touch-cursor-on-the-carplay-screen)
+[Wireless CarPlay](#wireless-carplay) · [Virtual Cockpit and HUD](#virtual-cockpit-and-hud) · [5.1 audio and UpMix](#audio-and-upmix) · [MMI touchpad and console buttons](#mmi-touchpad-and-console-buttons)
 
 [Compatibility](#requirements) · [Install](#install-with-mib) · [CarPlay settings](#mmi-settings) · [Troubleshooting](#logging) · [Uninstall](#uninstall) · [Build and documentation](#build)
 
 <a id="gallery"></a>
 <a id="features"></a>
+<a id="carplay-on-the-factory-mmi"></a>
 
-## CarPlay on the factory MMI
+## 🚘 CarPlay on the factory MMI
 
-### Wireless CarPlay
+<a id="wireless-carplay"></a>
+
+### 📶 Wireless CarPlay
 
 Pair your iPhone over Bluetooth for the first connection. The MMI’s own Wi-Fi carries the
 CarPlay session, leaving the USB port free. You can choose the wired connection when you want it.
 
 <p align="center">
-  <img src="assets/gallery/wireless_carplay_connection_manager.jpeg" alt="MMI Connection manager showing the same iPhone twice, with the Wi-Fi row checked and the USB row unchecked" width="640" />
+  <img src="assets/gallery/mmi_carplay_settings/connection.png" alt="MMI CarPlay settings with Wireless CarPlay and USB CarPlay enabled and Car Wi-Fi Internet unchecked" width="48%" />
+  <img src="assets/gallery/mmi_carplay_settings/connection_manager.png" alt="MMI Connection manager showing the test iPhone with Wi-Fi checked and USB unchecked" width="48%" />
 </p>
 
-The Connection manager can list the same iPhone twice. Here the tick beside the Wi-Fi icon
-shows which connection is active. The USB row below it is available for manual selection.
+In **CarPlay settings → Connection**, you can enable wireless and USB independently.
+The **Connection manager** screenshot from the MHI2Q emulator shows a test iPhone under
+**Audi smartphone**. The tick marks Wi-Fi as active. Select the USB row to switch to the cable.
 [First-time connection](#connect-your-iphone) · [Wireless firmware compatibility](docs/wireless-carplay/README.md#firmware-compatibility)
 
 <a id="virtual-cockpit-and-hud"></a>
@@ -56,8 +64,9 @@ shows which connection is active. The USB row below it is available for manual s
 - **Album art.** The Virtual Cockpit media tab shows the cover of the music playing in CarPlay.
 
 <p align="center">
-  <img src="assets/gallery/hud_roundabout.jpeg" alt="Head-up display showing a roundabout exit" width="45%" />
-  <img src="assets/gallery/hud_lane_guidance.jpeg" alt="Head-up display showing a turn with lane guidance" width="45%" />
+  <img src="assets/gallery/vc_lane_guidance.jpeg" alt="Recommended lanes below the next turn on the instrument cluster" width="32%" />
+  <img src="assets/gallery/hud_roundabout.jpeg" alt="Head-up display showing a roundabout exit" width="31%" />
+  <img src="assets/gallery/hud_lane_guidance.jpeg" alt="Head-up display showing a turn with lane guidance" width="31%" />
 </p>
 
 Apple Maps and Google Maps supply directions that the car can draw on the cluster and HUD.
@@ -70,28 +79,20 @@ The cluster map requests up to **30 fps**. In a short wired session on a car, fr
 at the cluster renderer at **29.64 fps** on average. The rate depends on the phone, app and
 connection. [Wired measurements](docs/altscreen-and-video/WIRED_PERFORMANCE_2026-10-21.md)
 
-<details>
-<summary>Day, night and expanded map views</summary>
+#### Day and night map views
 
 <p align="center">
   <img src="assets/gallery/vc_day_nav.jpeg" alt="Daytime CarPlay navigation on the instrument cluster" width="46%" />
   <img src="assets/gallery/vc_night_nav.jpeg" alt="Night navigation on the instrument cluster" width="44%" />
 </p>
 
-<p align="center">
-  <img src="assets/gallery/vc_full_map.jpeg" alt="CarPlay map in the expanded cluster layout" width="52%" />
-  <img src="assets/gallery/vc_lane_guidance.jpeg" alt="Recommended lanes beside the cluster map" width="39%" />
-</p>
-
-</details>
-
 <a id="audio-and-upmix"></a>
 
 ### 🔊 5.1 surround sound and UpMix
 
 <p align="center">
-  <img src="assets/gallery/upmix_mmi_level.jpeg" alt="UpMix level selector on the MMI" width="43%" />
-  <img src="assets/gallery/spatial_audio_now_playing.jpeg" alt="Apple Music Now Playing during Spatial Audio playback" width="47%" />
+  <img src="assets/gallery/mmi_carplay_settings/audio.png" alt="MMI CarPlay audio settings showing the Spatial Audio checkbox and UpMix set to Normal" width="49%" />
+  <img src="assets/gallery/spatial_audio_now_playing.jpeg" alt="Apple Music Now Playing during Spatial Audio playback" width="45%" />
 </p>
 
 - **Spatial Audio.** Supported Apple Music Spatial Audio / Dolby Atmos tracks can play in
@@ -122,10 +123,6 @@ See [audio documentation](docs/audio/README.md) for the audio processing and
   hold, mute, call waiting and keypad dialling are also available. Caller photos are not available.
 - **Siri with a short press.** Press the steering-wheel voice button briefly to open Siri
   while CarPlay is connected. A long press still works.
-- **Console keys open CarPlay.** With **Console Keys Open CarPlay** enabled, a tap on NAV/MAP,
-  MEDIA, TEL or RADIO opens the map, media, phone or Now Playing screen respectively.
-  On systems using the older screen request, both MEDIA and RADIO open Now Playing.
-  This is on by default. Turn it off to restore standard key behaviour.
 - **Parking sensors beside CarPlay.** The parking sensor display can appear alongside CarPlay
   instead of covering the whole screen.
 - **Car information for the iPhone.** Sends wheel speed, remaining fuel range, outside temperature
@@ -136,8 +133,7 @@ See [audio documentation](docs/audio/README.md) for the audio processing and
   and display queues to two commands each. This limits how much work can build up during
   playback. [Verified decoder patches](docs/altscreen-and-video/DECODER_QUEUE_PATCH.md)
 
-<details>
-<summary>Parking sensors, album art and the cluster phone tab</summary>
+#### Parking sensors, album art and the cluster phone tab
 
 <p align="center">
   <img src="assets/gallery/pdc_over_carplay.jpeg" alt="Front parking sensor overlay beside CarPlay" width="45%" />
@@ -150,18 +146,21 @@ See [audio documentation](docs/audio/README.md) for the audio processing and
   <img src="assets/gallery/vc_phone_favorites.jpeg" alt="Phone favourites on the cluster" width="33%" />
 </p>
 
-</details>
+<a id="mmi-touch-cursor-on-the-carplay-screen"></a>
+<a id="mmi-touchpad-and-console-buttons"></a>
 
-### MMI touch cursor on the CarPlay screen
+### 👆 MMI touchpad and console buttons
 
-On compatible MMI touch controllers, the top of the rotary knob works as a trackpad for CarPlay.
-The reference setup is the Audi B9 circular controller with a 1024 × 480 centre display.
+Use the MMI touchpad to point at items on the CarPlay screen, or press a console
+button to jump straight to your map, audio or phone. The reference setup is the
+Audi B9 circular touch controller with a 1024 × 480 centre display.
 Slide one finger to point the ring at an app icon, a map control or a letter on the
 keyboard. Press the knob to click. The open centre of the ring keeps the target
 visible as you aim.
 
 <p align="center">
-  <a href="assets/gallery/mmi_touch_cursor_keyboard.mp4"><img src="assets/gallery/mmi_touch_cursor_keyboard.webp" alt="A white ring cursor moving between letters on the CarPlay keyboard" width="400" /></a>
+  <a href="assets/gallery/mmi_touch_cursor_keyboard.mp4"><img src="assets/gallery/mmi_touch_cursor_keyboard.webp" alt="A white ring cursor moving between letters on the CarPlay keyboard" width="35%" /></a>
+  <a href="assets/gallery/mmi_carplay_settings/controls.png"><img src="assets/gallery/mmi_carplay_settings/controls.png" alt="MMI Controls menu with Touchpad Mode set to Cursor, Cursor Speed set to Normal and Console Keys Open CarPlay enabled" width="61%" /></a>
 </p>
 
 To drag, place two fingers on the pad and slide them together. The drag starts at
@@ -169,8 +168,22 @@ the ring, so you can pan a map or scroll a list from the spot you point to.
 Pinch or spread two fingers to zoom in map apps that support it. Turn the knob
 to return to rotary navigation.
 
-In **CarPlay settings**, under **Controls**, you can adjust **Cursor Speed** or
-switch **Touchpad Mode** to **D-pad** for swipe navigation. [Hardware and gesture details](docs/reference/MMI_TOUCH_CURSOR.md)
+Open **CarPlay settings → Controls** to choose how the pad works. **Cursor** gives you
+the ring pointer. **D-pad** lets you swipe between items. In Cursor mode, choose
+**Very Slow**, **Slow**, **Normal** or **Fast** under **Cursor Speed**. Changes take
+effect immediately. [Hardware and gesture details](docs/reference/MMI_TOUCH_CURSOR.md)
+
+<a id="navmap-media-tel-and-radio"></a>
+
+**Console Keys Open CarPlay** is on by default. With your iPhone connected, tap
+one of the buttons below. Turn the setting off to use their usual Audi functions.
+
+| Console button | What opens in CarPlay |
+| --- | --- |
+| **NAV/MAP** | The app guiding your current route. With no route active, it opens your default navigation app. |
+| **MEDIA** | The current audio app, so you can browse its library. Opens **Now Playing** if the MMI uses the older CarPlay screen request or can’t identify a supported player. |
+| **TEL** | The **Phone** app, or the in-call screen if you’re already on a call. |
+| **RADIO** | **Now Playing**, with playback controls for the current track. |
 
 <a id="installation"></a>
 <a id="deployment"></a>
@@ -195,7 +208,7 @@ Then check the equipment for the features you want.
 
 | Feature | What your car needs |
 | --- | --- |
-| Wireless CarPlay | Factory wired CarPlay, a wireless-enabled package and compatible MMI software. [Checked firmware](docs/wireless-carplay/README.md#firmware-compatibility) |
+| Wireless CarPlay | Factory wired CarPlay and compatible MMI software. [Checked firmware](docs/wireless-carplay/README.md#firmware-compatibility) |
 | Cluster map and directions | A compatible Audi Virtual Cockpit. The G24 cluster lacks the layout used for the map. Windshield directions also require a head-up display. |
 | 5.1 music and stereo UpMix | A compatible external amplifier, including B&O or Bose. Cars with the MMI’s built-in amplifier play in stereo. |
 
@@ -221,7 +234,7 @@ Use an SD card with M.I.B. installed and access to the Green Engineering Menu. I
 setting up the card for the first time, follow the [M.I.B. setup instructions](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash).
 
 Download the prepared `install_*.zip` from **Assets** for your release. The separate
-**Source code** download is for development. [Release packages](https://github.com/luka-dev/mib2q-carplay-rgi/releases)
+**Source code** download is for development. [Download the latest release](https://github.com/luka-dev/mib2q-carplay-rgi/releases/latest)
 
 1. **Unzip the installation package on your computer.**
    Open the `install_MoreIncredibleBash` folder inside it.
@@ -235,8 +248,8 @@ Download the prepared `install_*.zip` from **Assets** for your release. The sepa
    ├── apps/                 <- already on the card
    ├── esd/                  <- already on the card
    └── mod/
-       ├── custom.sh
-       ├── command.sh
+       ├── custom.sh         <- copy from the ZIP, replacing any existing file
+       ├── command.sh        <- copy from the ZIP, replacing any existing file
        └── carplay/          <- copy this folder with all its contents
    ```
 
@@ -262,7 +275,7 @@ Download the prepared `install_*.zip` from **Assets** for your release. The sepa
 
 ### Connect your iPhone
 
-**Wireless.** Use a wireless-enabled build. Enable Bluetooth and Wi-Fi on the iPhone and Wi-Fi
+**Wireless.** Enable Bluetooth and Wi-Fi on the iPhone and Wi-Fi
 on the MMI. Pair over Bluetooth and accept the CarPlay prompt. A fresh wireless installation
 normally clears saved CarPlay pairings, so you may need to pair a familiar phone again.
 
@@ -332,7 +345,7 @@ Both settings require an external amplifier and active audio processing. [Sound 
 
 | Setting | What it does |
 | --- | --- |
-| **Console Keys Open CarPlay** — On / Off | Lets the NAV/MAP, MEDIA, TEL and RADIO buttons open CarPlay screens. |
+| **Console Keys Open CarPlay** — On / Off | Opens CarPlay navigation, media or phone screens with a console button. On by default. [Button assignments](#navmap-media-tel-and-radio) |
 | **Touchpad Mode** — Cursor / D-pad | Switches between pointing with the ring and directional swipes. |
 | **Cursor Speed** — Very Slow / Slow / Normal / Fast | Adjusts pointer travel in Cursor mode. |
 
@@ -344,17 +357,12 @@ Control changes apply immediately.
 
 | What you see | What to check |
 | --- | --- |
-| CarPlay works over USB, but the iPhone has no Wi-Fi row | Check that the package includes Wireless CarPlay and that your firmware passes the [wireless checks](docs/wireless-carplay/README.md#firmware-compatibility). Then check **CarPlay settings → Connection → Wireless CarPlay** and pair the phone. |
+| CarPlay works over USB, but the iPhone has no Wi-Fi row | Check that your firmware passes the [wireless checks](docs/wireless-carplay/README.md#firmware-compatibility). Then check **CarPlay settings → Connection → Wireless CarPlay** and pair the phone. |
 | The cluster map appears, but the car shows no turn arrows | Start a route in Apple Maps or Google Maps and enable **Route Guidance**. The map and the car's arrows depend on different information from the navigation app. [App support](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md) |
 | Spatial Audio and UpMix are greyed out | The built-in amplifier uses stereo. On a car with an external amplifier, check whether the installer recognised it and enabled audio processing. [Audio settings](#audio-and-upmix) |
 
-If a previously paired phone will no longer connect, the current package includes a
-`reset_pairings_MoreIncredibleBash` tool. It clears **all saved CarPlay phones and wireless
-CarPlay keys** and preserves normal Bluetooth pairings. Use its `mod` folder when you intend
-to pair the phones again. [Reset tool](reset_pairings_MoreIncredibleBash/mod/custom.sh)
-
-To collect diagnostic logs with M.I.B., use the logging ZIP from your release's assets or
-the repository's [logging folder](logging_MoreIncredibleBash).
+Every release includes a separate `logging_*.zip` in **Assets**. Download and extract
+that ZIP to collect diagnostic logs with M.I.B. [Latest release](https://github.com/luka-dev/mib2q-carplay-rgi/releases/latest)
 
 1. Copy the `mod` folder from `logging_MoreIncredibleBash` to the top level
    of your M.I.B. SD card, replacing the previous scripts.
