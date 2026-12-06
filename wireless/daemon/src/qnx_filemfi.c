@@ -15,6 +15,7 @@
  * digest, 64-byte raw r||s signature). Certificates may be DER X.509 or DER
  * PKCS#7 SignedData carrying the accessory certificate first.
  */
+#include "qnx_filemfi.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -27,9 +28,6 @@
 #include <openssl/objects.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
-
-#define MHI2Q_FILEMFI_RSA 1
-#define MHI2Q_FILEMFI_EC_P256 2
 
 #define MHI2Q_FILEMFI_MAX_KEY 2048
 #define MHI2Q_FILEMFI_MAX_CERT 1280

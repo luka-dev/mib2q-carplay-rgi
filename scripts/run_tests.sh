@@ -153,7 +153,7 @@ openssl pkey -in "$OUT/fm_rsa.pem" -outform DER -out "$OUT/fm_rsa_key.der" 2>/de
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
     -outform DER -out "$OUT/fm_ec2.der" 2>/dev/null
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
-    -fsanitize=address,undefined $OPENSSL_CPPFLAGS \
+    -fsanitize=address,undefined $OPENSSL_CPPFLAGS -Iwireless/daemon/src \
     tests/file_mfi_shim_test.c wireless/daemon/src/qnx_filemfi.c \
     $OPENSSL_LDFLAGS -lcrypto -lpthread -ldl -o "$OUT/file_mfi_shim"
 if [ -n "$OPENSSL_HINT" ]; then
@@ -166,6 +166,39 @@ fi
 "$OUT/file_mfi_shim" tests/carplay_lab/fixtures/diplay_mfi \
     "$OUT/fm_rsa_key.der" "$OUT/fm_rsa_cert.der" "$OUT/fm_ec2.der"
 unset MHI2Q_FILEMFI_LIBCRYPTO
+
+printf '%-32s ' file_mfi_hook_test
+cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations -fPIC \
+    $OPENSSL_CPPFLAGS -Iwireless/daemon/src \
+    -c hook/wireless/mfi_file.c -o "$OUT/mfi_file.o"
+for symbol in APSMFiPlatform_CreateSignature APSMFiPlatform_CopyCertificate \
+    SHA1_Init_compat SHA1_Update_compat SHA1_Final_compat; do
+    nm -g "$OUT/mfi_file.o" | grep -q "$symbol\$" || {
+        echo "missing hook interposer $symbol" >&2; exit 1; }
+done
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations -fPIC -shared \
+    $OPENSSL_CPPFLAGS tests/file_mfi_hook_stock.c \
+    $OPENSSL_LDFLAGS -lcrypto -o "$OUT/libstock_mfi.so"
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
+    -fsanitize=address,undefined $OPENSSL_CPPFLAGS -Iwireless/daemon/src \
+    tests/file_mfi_hook_test.c hook/wireless/mfi_file.c wireless/daemon/src/qnx_filemfi.c \
+    $OPENSSL_LDFLAGS -L"$OUT" -lstock_mfi -Wl,-rpath,"$OUT" -lcrypto -lpthread -ldl \
+    -o "$OUT/file_mfi_hook_test"
+if [ -n "$OPENSSL_HINT" ]; then
+    if [ -f "$OPENSSL_HINT/lib/libcrypto.dylib" ]; then
+        export MHI2Q_FILEMFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.dylib"
+    else
+        export MHI2Q_FILEMFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.so"
+    fi
+fi
+export MFI_FILE_STOCK_LIB="$OUT/libstock_mfi.so"
+env "CP_MFI_CERT_FILE=$PWD/tests/carplay_lab/fixtures/diplay_mfi/certificate.p7b" \
+    "CP_MFI_KEY_FILE=$PWD/tests/carplay_lab/fixtures/diplay_mfi/identity.pk8" \
+    "$OUT/file_mfi_hook_test" ec-active
+env "CP_MFI_CERT_FILE=$OUT/fm_rsa_cert.der" "CP_MFI_KEY_FILE=$OUT/fm_rsa_key.der" \
+    "$OUT/file_mfi_hook_test" rsa-active
+env -u CP_MFI_CERT_FILE -u CP_MFI_KEY_FILE "$OUT/file_mfi_hook_test" inactive
+unset MFI_FILE_STOCK_LIB MHI2Q_FILEMFI_LIBCRYPTO
 
 printf '%-32s ' coverart_stream_test
 cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror -Ihook \

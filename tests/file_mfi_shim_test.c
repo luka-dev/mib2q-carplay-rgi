@@ -18,14 +18,7 @@
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
 
-int mhi2q_filemfi_key_type(const uint8_t *key, unsigned key_len);
-int mhi2q_filemfi_match(const uint8_t *cert, unsigned cert_len,
-                        const uint8_t *key, unsigned key_len);
-int mhi2q_filemfi_sign_rsa(const uint8_t *key, unsigned key_len,
-                           const uint8_t digest[20], uint8_t sig[128],
-                           unsigned *sig_len);
-int mhi2q_filemfi_sign_ecdsa_raw(const uint8_t *key, unsigned key_len,
-                                 const uint8_t digest[32], uint8_t sig[64]);
+#include "qnx_filemfi.h"
 
 static uint32_t rng_state = 0x12345678u;
 
