@@ -131,6 +131,42 @@ cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 "$OUT/wireless_semantic"
 printf '%-32s ' si_guard_layout_test
 python3 wireless/si/test_si_guard_layout.py
+
+printf '%-32s ' file_mfi_shim_test
+OPENSSL_HINT="$(brew --prefix openssl 2>/dev/null || true)"
+if [ -n "$OPENSSL_HINT" ] && [ -d "$OPENSSL_HINT/include/openssl" ]; then
+    OPENSSL_CPPFLAGS="-I$OPENSSL_HINT/include"
+    OPENSSL_LDFLAGS="-L$OPENSSL_HINT/lib"
+elif [ -d /usr/include/openssl ]; then
+    OPENSSL_CPPFLAGS=""
+    OPENSSL_LDFLAGS=""
+else
+    echo "missing OpenSSL headers for file_mfi_shim_test" >&2
+    exit 1
+fi
+export OPENSSL_CONF=/dev/null
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 \
+    -out "$OUT/fm_rsa.pem" 2>/dev/null
+openssl req -new -x509 -key "$OUT/fm_rsa.pem" -subj "/CN=MHI2Q file MFi test" \
+    -days 1 -sha256 -outform DER -out "$OUT/fm_rsa_cert.der" 2>/dev/null
+openssl pkey -in "$OUT/fm_rsa.pem" -outform DER -out "$OUT/fm_rsa_key.der" 2>/dev/null
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+    -outform DER -out "$OUT/fm_ec2.der" 2>/dev/null
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
+    -fsanitize=address,undefined $OPENSSL_CPPFLAGS \
+    tests/file_mfi_shim_test.c wireless/daemon/src/qnx_filemfi.c \
+    $OPENSSL_LDFLAGS -lcrypto -lpthread -ldl -o "$OUT/file_mfi_shim"
+if [ -n "$OPENSSL_HINT" ]; then
+    if [ -f "$OPENSSL_HINT/lib/libcrypto.dylib" ]; then
+        export MHI2Q_FILEMFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.dylib"
+    else
+        export MHI2Q_FILEMFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.so"
+    fi
+fi
+"$OUT/file_mfi_shim" tests/carplay_lab/fixtures/diplay_mfi \
+    "$OUT/fm_rsa_key.der" "$OUT/fm_rsa_cert.der" "$OUT/fm_ec2.der"
+unset MHI2Q_FILEMFI_LIBCRYPTO
+
 printf '%-32s ' coverart_stream_test
 cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror -Ihook \
     tests/coverart_stream_test.c hook/coverart/coverart_stream.c \
