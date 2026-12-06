@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting and logs
+    url: https://github.com/luka-dev/mib2q-carplay-rgi#logging
+    about: Common problems and how to collect logs before you file a bug.
+  - name: Check compatibility
+    url: https://github.com/luka-dev/mib2q-carplay-rgi#requirements
+    about: Supported MMI firmware and the equipment each feature needs.
