@@ -102,9 +102,11 @@ Each assert is there because breaking it makes the `.so` crash or fail to load o
 | Marker strings | `AUDIO_STATE_TRACE=1` must contain `IAP_NOW_PLAYING_START`, and `ALTSCREEN_PACE_TRACE=1` must contain `111 pace gen=`. |
 
 <details>
-<summary>Build flags (all set as <code>env=value</code> before the command)</summary>
+<summary>Development hook build flags</summary>
 
 ---
+
+Direct hook builds accept the feature and trace flags below. The release packager always enables audio and wireless, uses normal logging and disables both traces, raw packet logging and laboratory modes.
 
 All of these are validated as `0`/`1` in `build_hook_common.sh:54-66`, except the toolchain variant.
 

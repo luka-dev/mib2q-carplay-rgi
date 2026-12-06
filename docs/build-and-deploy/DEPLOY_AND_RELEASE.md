@@ -2,7 +2,7 @@
 
 ## 📦 Build and package
 
-Run `scripts/prepare_install.sh` from the repository root to build the release ZIP with USB and Wireless CarPlay, cluster renderers, APAC audio, UpMix and MMI controls. The default hook directory is `build/wireless`. A custom hook directory must supply the same features. For a wired-only development package, set `INCLUDE_WIRELESS=0`. For a development build without APAC audio, set `HOOK_AUDIO=0`. The script prints the timestamped ZIP path. [Packaging script](../../scripts/prepare_install.sh)
+Run `scripts/prepare_install.sh` from the repository root to build the release ZIP with USB and Wireless CarPlay, cluster renderers, APAC audio, UpMix and MMI controls. The default hook directory is `build/wireless`. A custom hook directory must supply the same features. Each run rebuilds Java, both renderers and the wireless stack with audio and normal logging. The installer selects the supported features on the unit. The script prints the timestamped ZIP path. [Packaging script](../../scripts/prepare_install.sh)
 
 The ZIP contains two M.I.B. folders. Copy the contents of the folder for the operation you intend to run onto the card.
 
@@ -15,7 +15,7 @@ The ZIP contains two M.I.B. folders. Copy the contents of the folder for the ope
 
 | Card location under `mod/carplay/` | Contents and destination |
 | --- | --- |
-| `root/mnt/app/root/hooks/` | Hook, renderers, atlas and startup scripts. Audio builds also include the APAC library and SCENE model. |
+| `root/mnt/app/root/hooks/` | Hook, renderers, atlas, startup scripts, APAC library and SCENE model. |
 | `root/mnt/app/eso/hmi/lsd/jars/` | Regional Java archives. The installer selects the variant for the unit. |
 | `manifest.txt`, `build_info.txt` | Raw-copy file list and package identity, including commit, build date and audio/wireless selection. |
 | `binpatch.py` | Patches the unit’s own SI, AirPlay receiver, audio driver, display manager and MCD where the respective checks pass. |
