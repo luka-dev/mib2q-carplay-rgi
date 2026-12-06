@@ -1,28 +1,28 @@
-# VC 0379: извлечённые шрифты и символы SignPost / ETA
+# VC 0379 fonts and symbols for SignPost and ETA
 
-Проверено 2026-09-10. Источник: `Firmwares/VC/AU_C1_AU491_0379_1310_prod_8S0906961AL_A4-A5-Q5_2018/extracted/`.
-Исходная прошивка не изменялась. Сам аудит не менял Java/JAR/автомобиль; последующее внедрение выбранных пользователем символов описано ниже.
+Verified on 2026-09-10 using `Firmwares/VC/AU_C1_AU491_0379_1310_prod_8S0906961AL_A4-A5-Q5_2018/extracted/`.
+The audit was read-only and covered the original firmware. The Java changes described below came later and were built locally. The audit itself made no changes to the JAR or the vehicle.
 
-**Текущий выбор внедрён:** SignPost/Exit `‹…›`, время — U+25CC DOTTED CIRCLE `◌` вместо `ETA`: малая сцена `◌ 37 min`, большая `◌ HH:MM [AM/PM] | 37 min`. Это не combining U+20DD. `◌` есть в Arabic/JP/KR, отсутствует в пяти Audi-начертаниях; показ через fallback на VC ещё не проверен. Резерв UTF-8 для пары `‹›` — 6 байт из 96. Java 1.4 JAR собран; RouteInfoPresentationTest PASS (1363 проверки), RendererMapperDirectionTest PASS. Навигация закоммичена и отправлена в приватный репозиторий как `50d911a`; эти исследовательские материалы включены последующей полной синхронизацией по просьбе пользователя. Новый JAR в HU не выгружали.
+**Symbols selected and implemented.** SignPost/Exit uses `‹…›`. U+25CC DOTTED CIRCLE `◌` replaces the `ETA` label. The compact view shows `◌ 37 min`, and the large view shows `◌ HH:MM [AM/PM] | 37 min`. U+20DD is a different, combining character. The Arabic, Japanese and Korean fonts contain `◌`. The five Audi faces lack it, and VC fallback for this symbol had yet to be verified. The `‹›` pair reserves 6 of the 96 UTF-8 bytes. The Java 1.4 JAR built successfully. RouteInfoPresentationTest passed all 1363 checks and RendererMapperDirectionTest passed. The navigation changes were pushed to the private repository in `50d911a`. A later full sync included these research materials at the user’s request. The new JAR was not deployed to the HU during this work.
 
-## Что смотреть
+## Previews and catalogs
 
-- [Варианты SignPost и ETA, отрисованные настоящим шрифтом VC](previews/signpost-eta-options.png).
-- [Все специальные символы AudiTypeDisplayHigh-Normal: страница 1](previews/AudiTypeDisplayHigh-Normal-symbols-01.png), [страница 2](previews/AudiTypeDisplayHigh-Normal-symbols-02.png).
-- [Сам шрифт AudiTypeDisplayHigh-Normal.ttf](fonts/AudiTypeDisplayHigh-Normal.ttf).
-- [Полный список Unicode → glyph ID этого шрифта](catalogs/AudiTypeDisplayHigh-Normal.txt).
-- [Полный машинный каталог этого шрифта](catalogs/AudiTypeDisplayHigh-Normal.json): все cmap, имена и ID глифов без cmap, метаданные.
-- [Манифест](manifest.json): пути источников, SHA-256, смещения таблиц шрифтов и покрытие кандидатов.
-- `previews/`: 48 PNG; все закодированные символы пяти Audi-шрифтов, отдельно пунктуация / знаки / private-use.
-- `catalogs/`: полные TXT и JSON для всех девяти контурных шрифтов, включая языковые.
+- [SignPost and ETA options rendered with the VC font](previews/signpost-eta-options.png).
+- Special characters in AudiTypeDisplayHigh-Normal, [page 1](previews/AudiTypeDisplayHigh-Normal-symbols-01.png) and [page 2](previews/AudiTypeDisplayHigh-Normal-symbols-02.png).
+- [AudiTypeDisplayHigh-Normal.ttf](fonts/AudiTypeDisplayHigh-Normal.ttf).
+- [Full Unicode-to-glyph-ID listing for this font](catalogs/AudiTypeDisplayHigh-Normal.txt).
+- [Machine-readable font catalog](catalogs/AudiTypeDisplayHigh-Normal.json), including all cmap tables, the names and IDs of unmapped glyphs, and metadata.
+- [Manifest](manifest.json) with source paths, SHA-256 hashes, font table offsets and candidate symbol coverage.
+- `previews/` contains 48 PNGs covering all encoded characters in the five Audi fonts, with separate sheets for punctuation, symbols and private-use glyphs.
+- `catalogs/` contains complete TXT and JSON listings for all nine outline fonts, including the language-specific fonts. In the TXT listings, Cyrillic glyphs are written as Unicode escapes alongside their English Unicode names.
 
-PNG — образцы из извлечённых TTF через FreeType/Pillow, без системного font fallback для образцов. Это не скриншоты VC: реальная верстка, размер, hinting и выбранное начертание виджета могут отличаться.
+The samples were rendered from the extracted TTFs with FreeType and Pillow, with system font fallback disabled. The VC widget can use a different layout, size, hinting or face from the PNG previews.
 
-## Набор шрифтов
+## Font inventory
 
-Количество — записи лучшей Unicode cmap, а не количество различных видимых картинок.
+The Unicode column counts entries in the best Unicode cmap. Multiple entries can share a visible glyph.
 
-| Файл | Unicode | Private-use | Всего глифов |
+| File | Unicode | Private-use | Total glyphs |
 | --- | ---: | ---: | ---: |
 | AudiTypeDisplay-Normal.ttf | 674 | 16 | 691 |
 | AudiTypeDisplay-Bold.ttf | 674 | 16 | 691 |
@@ -34,93 +34,93 @@ PNG — образцы из извлечённых TTF через FreeType/Pillo
 | SourceHanSansKR-Regular.otf | 22888 | 0 | 24737 |
 | ZYHei_GB18030_c.ttf | 28522 | 25 | 34163 |
 
-Контурные шрифты, кроме `_08`, находятся в `stage2_fs/STAGE2.1/data/gtf/` или `stage2_fs/STAGE2.2/data/gtf/`; вариант `_08` — в `stage3_fs/data/gem/fonts/`. Точный источник каждого файла сохранён в манифесте.
+The outline fonts come from `stage2_fs/STAGE2.1/data/gtf/` or `stage2_fs/STAGE2.2/data/gtf/`, except for the `_08` variant in `stage3_fs/data/gem/fonts/`. The manifest records the exact source of each file.
 
-Также извлечён `arial.ftgz` и распакован в `fonts/arial.font` (165380 байт). Это отдельный bitmap-формат с заголовком `FONT`, не TTF/OTF; при углублённом поиске часов ниже декодированы его таблица из 557 кодов и изображение глифов. Идентичная gzip-копия есть в recovery и stage3.
+The audit also extracted `arial.ftgz` and unpacked it to `fonts/arial.font` (165380 bytes). This bitmap format has a `FONT` header. The clock investigation below decoded its 557-code table and glyph image. Recovery and stage3 contain identical gzip copies.
 
-## Подтверждённые кандидаты
+## Symbols covered by all five Audi fonts
 
-Пересечение пяти Audi-шрифтов — 668 Unicode-кодов. Следующие варианты имеют прямые cmap-записи во всех пяти, без зависимости от CJK fallback:
+The five Audi fonts share 668 Unicode code points. Each option below has a direct cmap entry in all five and can be displayed without CJK fallback.
 
-| Назначение | Вариант | Unicode | Замечание |
+| Use | Example | Unicode | Notes |
 | --- | --- | --- | --- |
-| Простое обрамление | `[Exit 12]` | U+005B / U+005D | ASCII, две скобки занимают 2 байта UTF-8 |
-| Компактное обрамление | `‹Exit 12›` | U+2039 / U+203A | Одинарные угловые кавычки; 6 байт на пару |
-| Более заметное обрамление | `«Exit 12»` | U+00AB / U+00BB | Двойные угловые кавычки; 4 байта на пару |
-| Другие скобки | `{Exit 12}` / `(Exit 12)` | ASCII | Прямое покрытие |
-| Разделитель | `◆` / `◊` | U+25C6 / U+25CA | Закрашенный ромб / незакрашенный lozenge |
-| Приблизительное время | `≈ 37 min` | U+2248 | Знак приблизительного равенства, **не часы** |
-| Прибытие + длительность | `≈ 22:42 \| 37 min` | U+2248 | Предложение для большой сцены, не реализовано |
-| Стрелки | `← ↑ → ↓ ↖ ↗ ↘ ↙` | U+2190–2193, U+2196–2199 | Есть в шрифтах; пользователь ранее просил убрать текстовую стрелку |
-| Прочие | `… • · ► ◀ ▯ ▪` | см. каталог | `►` U+25BA — не то же самое, что `▶` U+25B6 |
+| Simple brackets | `[Exit 12]` | U+005B / U+005D | The ASCII pair occupies 2 UTF-8 bytes |
+| Compact brackets | `‹Exit 12›` | U+2039 / U+203A | Single angle quotation marks, 6 bytes per pair |
+| More prominent brackets | `«Exit 12»` | U+00AB / U+00BB | Double angle quotation marks, 4 bytes per pair |
+| Other brackets | `{Exit 12}` / `(Exit 12)` | ASCII | Direct coverage |
+| Separator | `◆` / `◊` | U+25C6 / U+25CA | Filled diamond / outline lozenge |
+| Approximate time | `≈ 37 min` | U+2248 | Approximately equal sign |
+| Arrival time and duration | `≈ 22:42 \| 37 min` | U+2248 | Proposal for the large view; never implemented |
+| Arrows | `← ↑ → ↓ ↖ ↗ ↘ ↙` | U+2190–2193, U+2196–2199 | Present in the fonts. The user had requested removal of the text arrow. |
+| Other symbols | `… • · ► ◀ ▯ ▪` | See catalog | `►` is U+25BA. The similar `▶` is U+25B6. |
 
-Пользователь утвердил `‹…›` для SignPost/Exit и затем `◌` для времени; они внедрены локально (см. статус в начале). `◎` и `≈` — предыдущие варианты, не используются.
+The user selected `‹…›` for SignPost/Exit and later `◌` for time. Both were implemented locally as described above. Earlier candidates included `◎` and `≈`.
 
-В случае внедрения нужно резервировать **байты UTF-8** выбранного обрамления в лимите CurrentPositionInfo (сейчас 96 байт); нынешний резерв 2 байта подходит только для ASCII `[]`. Проверить усечение без разрыва кодовой точки и закрывающую скобку.
+CurrentPositionInfo has a 96-byte limit. Reserve the **UTF-8 byte length** of both brackets. The earlier 2-byte allowance fits ASCII `[]`; `‹›` requires 6 bytes. Check that truncation preserves complete code points and the closing bracket.
 
-## Чего не найдено / важные ловушки
+## Coverage limits and lookalikes
 
-- Во всех Unicode cmap девяти контурных шрифтов не найдено символов с Unicode-именами CLOCK, WATCH или HOURGLASS. В частности, отсутствуют U+231A `⌚`, U+231B `⌛`, U+23F0–23F3 `⏰⏱⏲⏳`; угловые сектора часов U+25F4–25F7 также отсутствуют. Это не исключает отдельные графические ресурсы часов в UI, но их нельзя считать доступными символами текстового поля.
-- `⟦ ⟧`, `⟨ ⟩`, `⌈ ⌉` не имеют прямого покрытия Audi. `【 】`, `「 」`, `『 』` встречаются в CJK-шрифтах, но их доступность в конкретном европейском навигационном виджете не подтверждена.
-- U+223C `∼` отсутствует в Audi; ASCII `~` и U+2248 `≈` — другие, доступные символы.
-- U+25C7 `◇` не следует путать с имеющимся U+25CA `◊`.
-- В Audi-шрифтах private-use U+F8FF с именем глифа `apple` **рисует четыре кольца Audi**, что проверено рендером. Системный шрифт macOS на том же коде может нарисовать логотип Apple. Ориентироваться на PNG, не на обычный текст чата.
-- U+E000–U+E003 обычных AudiTypeDisplay — специальные стрелки, не часы; в High-вариантах их нет. U+F000 в High — служебная метка, не часы. Остальные private-use включают альтернативные цифры и знак параграфа.
-- Наличие глифа, не привязанного к cmap, само по себе не даёт Unicode-символа для передачи через BAP. Их имена/ID также сохранены в JSON.
+- None of the Unicode cmaps in the nine outline fonts contains a character with CLOCK, WATCH or HOURGLASS in its Unicode name. Missing examples include U+231A `⌚`, U+231B `⌛`, U+23F0–23F3 `⏰⏱⏲⏳` and the clock quadrants U+25F4–25F7. The UI can provide clock artwork separately, but text fields require mapped characters.
+- The Audi fonts lack direct coverage for `⟦ ⟧`, `⟨ ⟩` and `⌈ ⌉`. The CJK fonts contain `【 】`, `「 」` and `『 』`. Their availability in the European navigation widget had yet to be confirmed.
+- The Audi fonts lack U+223C `∼`. They do contain ASCII `~` and U+2248 `≈`.
+- U+25CA `◊` is available. U+25C7 `◇` is a different character.
+- In the Audi fonts, private-use U+F8FF has the glyph name `apple` and **renders as the four Audi rings**. The macOS system font may render an Apple logo at that code point. Use the PNG preview to see the Audi glyph.
+- The standard AudiTypeDisplay faces use U+E000–U+E003 for special arrows. The High faces lack those arrows and use U+F000 as an internal marker. Other private-use glyphs include alternate digits and a paragraph sign. None of these represents a clock.
+- A glyph without a cmap entry supplies no Unicode character to send over BAP. The JSON catalogs also preserve the names and IDs of these glyphs.
 
-## Дополнение: варианты ближе к emoji
+## Emoji-like symbols
 
-[Лист пиктограмм настоящими шрифтами](previews/icon-candidates.png), [кодовые точки и glyph ID](icon-candidates.json). Отдельный диагностический генератор: `render_icon_candidates.py`.
+[Pictograms rendered with the extracted fonts](previews/icon-candidates.png) and [their code points and glyph IDs](icon-candidates.json). The standalone preview generator is `render_icon_candidates.py`.
 
-В обоих дополнительных `SourceHanSansJP-Regular.otf` / `SourceHanSansKR-Regular.otf` подтверждены монохромные пиктограммы:
+Both supplementary fonts, `SourceHanSansJP-Regular.otf` and `SourceHanSansKR-Regular.otf`, contain the following monochrome pictograms:
 
-- Оформление: `◉ ◎ ◈ ❖ ★ ☆`.
-- Погода: `☀ ☁ ☂ ☃`.
-- Телефон, указатели, музыка: `☎ ☏ ☜ ☞ ☝ ☟ ♪ ♫`.
-- Прочее: `♥ ♡ ♠ ♣ ✓ ⚠ ➡ ⊙ ⊕ ◐ ◑ ❶ ❷ ❸`.
+- Decorative symbols: `◉ ◎ ◈ ❖ ★ ☆`.
+- Weather: `☀ ☁ ☂ ☃`.
+- Telephone, pointers and music: `☎ ☏ ☜ ☞ ☝ ☟ ♪ ♫`.
+- Other: `♥ ♡ ♠ ♣ ✓ ⚠ ➡ ⊙ ⊕ ◐ ◑ ❶ ❷ ❸`.
 
-Все перечисленные здесь знаки отсутствуют в пяти основных Audi-начертаниях. Их наличие в дополнительных файлах **не гарантирует** работу в CurrentPositionInfo: нужен тест выбора/fallback шрифта на реальном VC. Из этой группы `★ ☆ ◎ ⊙ ⊕` также найдены в китайском ZYHei.
+The five primary Audi faces lack all of these characters. To establish whether CurrentPositionInfo can use the supplementary fonts, test font selection and fallback on a physical VC. The Chinese ZYHei font also contains `★ ☆ ◎ ⊙ ⊕`.
 
-Идеи для теста, не внедрены: `◈ Exit 12 ◈`, `❖ Exit 12 ❖`, `◉ 22:42`. Последний — графический маркер, не часы и не стандартное обозначение ETA. U+F8FF с кольцами Audi доступен непосредственно в Audi-шрифтах, но по смыслу не заменяет ETA.
+Proposed test strings included `◈ Exit 12 ◈`, `❖ Exit 12 ❖` and `◉ 22:42`. They were not implemented. The last symbol is a visual marker without a standard ETA meaning. The Audi fonts directly support the rings at U+F8FF, but that symbol does not convey arrival time.
 
-Прицельно проверены и **не найдены ни в одном из девяти контурных шрифтов**: `⚑ ⚐ ⚓ ⚙ ⚡ ✈ ✉ ✦ ✧ ✪ ❯ ❮ ⌖ ⌂ ☺ ☻ ➜ ➤ 🏁 📍 🎯 🚗`, а также часы из раздела выше. Цветные картинки из системного emoji-шрифта macOS не являются свидетельством покрытия VC.
+A targeted search found none of the following in any of the nine outline fonts: `⚑ ⚐ ⚓ ⚙ ⚡ ✈ ✉ ✦ ✧ ✪ ❯ ❮ ⌖ ⌂ ☺ ☻ ➜ ➤ 🏁 📍 🎯 🚗`. The clock symbols listed above were also absent. The macOS color emoji font can supply artwork when displaying these characters outside the VC.
 
-## Углублённый поиск часов
+## Search for a clock symbol
 
-Диагностический скрипт: `clock_followup.py`. Java/JAR/прошивка не изменены.
+The diagnostic script was `clock_followup.py`. This check left Java, the JAR and the firmware unchanged.
 
-1. Дополнительно просмотрены все private-use глифы арабского и китайского шрифтов: [Arabic](previews/LT_Univers440_88perc_Arabic-private-use.png), [ZYHei](previews/ZYHei_GB18030_c-private-use.png). В арабском есть специальные значки U+E200–E202 (не часы), далее цифры и диакритика; в китайском — пунктуация и письменные знаки. Часов на этих листах нет.
-2. Декодирован bitmap Arial: [каталог 557 кодов](catalogs/arial-bitmap.json), [полное изображение](previews/arial-bitmap-all.png). `GLYP` offset 0xC0, payload 1118 = 4 + 557*2; коды — отсортированные уникальные uint16 LE. `RWFM` offset 0x227A содержит размеры 9206×34; `RWD4` offset 0x22A6 содержит 156502 = 9206*34/2 байт, по два 4-битных пикселя в байте, старшая половина первой. Все шесть chunk-записей точно покрывают файл. SHA-256 распакованного файла: `8308e59073430a99899f5d14bb8028a31fc3fe4c14295b2112391501e7a62273`. Визуально просмотрен весь bitmap: в том числе его private-use область отображает пустые прямоугольники, не часы. Первые строки bitmap содержат служебные отметки; они сохранены, не приняты за часть рисунка глифа.
-3. В атласе интерфейса **найдены и извлечены настоящие изображения секундомеров**: [лист изображений](previews/clock-images.png), [источники/SHA/смещения/координаты](clock-images.json).
+1. All private-use glyphs in the Arabic and Chinese fonts were inspected. The Arabic sheet contains special symbols at U+E200–E202, followed by digits and diacritics. The Chinese sheet contains punctuation and written characters. Neither sheet contains a clock. [Arabic sheet](previews/LT_Univers440_88perc_Arabic-private-use.png) · [ZYHei sheet](previews/ZYHei_GB18030_c-private-use.png).
+2. The Arial bitmap was decoded. At offset 0xC0, `GLYP` has a payload of 1118 = 4 + 557*2 bytes. The codes are sorted, unique little-endian uint16 values. At offset 0x227A, `RWFM` gives dimensions of 9206×34. At offset 0x22A6, `RWD4` contains 156502 = 9206*34/2 bytes, with two 4-bit pixels per byte, high nibble first. The six chunk records cover the entire file. The unpacked SHA-256 is `8308e59073430a99899f5d14bb8028a31fc3fe4c14295b2112391501e7a62273`. A visual inspection of the entire bitmap found empty rectangles in the private-use region and no clock. The first rows contain internal markings, preserved separately from the glyph artwork in the analysis. [557-code catalog](catalogs/arial-bitmap.json) · [Full bitmap](previews/arial-bitmap-all.png).
+3. The UI atlas contains two stopwatch images. [Extracted images](previews/clock-images.png) · [Sources, SHA hashes, offsets and coordinates](clock-images.json).
 
-| Ресурс | Атлас / UID | Размер | Что действительно нарисовано |
+| Resource | Atlas / UID | Size | Artwork |
 | --- | --- | --- | --- |
-| `lap_timer/intervalWatch.png` | full LA / 221 | 32×34 | Секундомер с выделенным сектором |
-| `lap_timer/stopwatch.png` | full LA / 223 | 32×34 | Секундомер |
-| `telltale/clock_gps.png` | early LA / 8 | 19×19 | Спутниковая антенна, несмотря на слово clock |
-| `boardcomputer/clock_gps.png` | full LA / 483 | 21×19 | Спутниковая антенна |
+| `lap_timer/intervalWatch.png` | full LA / 221 | 32×34 | Stopwatch with a highlighted sector |
+| `lap_timer/stopwatch.png` | full LA / 223 | 32×34 | Stopwatch |
+| `telltale/clock_gps.png` | early LA / 8 | 19×19 | Satellite dish, despite the resource name |
+| `boardcomputer/clock_gps.png` | full LA / 483 | 21×19 | Satellite dish |
 
-Для двух исследованных `.atlas`: magic `TC\0`, count offset 43, `BIN\0` offset `47+count*8`. BIN имеет 32-байтный заголовок после magic; затем count записей `<I4f2H>` (UID, относительные ширина/высота, x/y, пиксельные ширина/высота). Проверены все 9/517 записей: размеры по UV совпадают с пиксельными. Затем идут LA-пиксели (2 байта на пиксель); последующий хвост формата для этой задачи не интерпретировался. Извлечённые четыре картинки просмотрены визуально, размеры и границы проверены. Это структурный разбор именно этих файлов, не универсальная спецификация всех версий атласов.
+In the two examined `.atlas` files, the magic is `TC\0`, the count is at offset 43, and `BIN\0` starts at `47+count*8`. After its magic, BIN has a 32-byte header followed by count records in `<I4f2H>` format (UID, relative width and height, x and y, pixel width and height). All 9 entries in one atlas and all 517 in the other were checked. UV-derived sizes matched the pixel dimensions. LA pixels follow, at 2 bytes per pixel. The trailing data was outside the scope of the analysis. All four images were inspected visually and their dimensions and boundaries checked. This layout describes the two examined files.
 
-**Вывод:** стандартного либо private-use текстового символа часов не найдено. Две иконки выше существуют как графические ресурсы, а не Unicode-глифы. Атласный UID 223 нельзя считать U+00DF или иным кодом для BAP. Связь этих картинок с текстовым кодом CurrentPositionInfo не установлена; текущая передача строки сама по себе не выбирает atlas sprite. Использование настоящей картинки потребовало бы отдельной работы с UI/ресурсами VC, не просто замены строки в нашем JAR.
+**Clock artwork and text.** The search found no standard or private-use clock character. The two stopwatch icons are graphical resources. Atlas UID 223 has no established mapping to U+00DF or any other BAP code point. Sending the current CurrentPositionInfo string does not select an atlas sprite. Using an actual stopwatch image would require changes to the VC UI or its resources.
 
-`◎` (U+25CE) — два концентрических круга / bullseye, не часы; имеет cmap-запись в JP/KR/ZYHei, но не в Audi. Это отклонённый в пользу `◌` кандидат. Обрамление `‹…›` имеет прямое покрытие всех Audi-начертаний; новый текст внедрён локально уже после исследования, физическая проверка ещё впереди.
+`◎` (U+25CE) depicts two concentric circles. JP, KR and ZYHei have cmap entries for it, while the Audi faces lack it. The user chose `◌` instead. All Audi faces directly support the `‹…›` brackets. The updated text was implemented locally after this investigation and still awaited physical verification at that point.
 
 ## Font lookup (.lur)
 
-Скопированы восемь Audi `.lur` в `lookup-resources/`, структура каждого проверена в [lookup-ranges.json](lookup-ranges.json):
+Eight Audi `.lur` files were copied to `lookup-resources/`. Their structures were checked in [lookup-ranges.json](lookup-ranges.json).
 
-- magic `lur\0`;
-- с offset 4: little-endian `uint16 version`, `uint32 font_slot_count`, `uint32 range_count`;
-- offset 14: записи по 6 байт, `uint16 first`, `uint16 last`, `uint16 font_slot`;
-- интервалы включительные, отсортированы, без пересечений; длина файла точно `14 + range_count * 6`, все slot ID в пределах объявленного числа.
+- The magic is `lur\0`.
+- Starting at offset 4 are little-endian `uint16 version`, `uint32 font_slot_count` and `uint32 range_count`.
+- Starting at offset 14, each 6-byte record contains `uint16 first`, `uint16 last` and `uint16 font_slot`.
+- Ranges are inclusive, sorted and non-overlapping. Each file is exactly `14 + range_count * 6` bytes long. All slot IDs fall within the declared slot count.
 
-Это структурная интерпретация. Точное соответствие числовых слотов конкретным файлам и выбранному UI-виджету здесь не доказано.
-Например, в `AudiTypeDisplayHigh_Normal_EU_Arabic.lur` кавычки и `≈` направлены в slot 0, а диапазон с U+23F1 — в slot 3. **Попадание в диапазон .lur не доказывает наличие глифа**: диапазоны шире реальных cmap. По одной .lur нельзя объявлять поддержку часов.
+This interpretation describes the file structure. Matching a numbered slot to a particular file or UI widget requires additional evidence.
+In `AudiTypeDisplayHigh_Normal_EU_Arabic.lur`, quotation marks and `≈` map to slot 0, and the range containing U+23F1 maps to slot 3. A `.lur` range can extend beyond actual cmap coverage, so the lookup table alone cannot establish clock support.
 
-## Воспроизводимость и проверка
+## Reproducing the audit
 
-Генератор: `tools/vc_font_audit.py`, зависимости fontTools и Pillow. Из корня репозитория:
+Run `tools/vc_font_audit.py` from the repository root with fontTools and Pillow installed:
 
 ```sh
 python3 tools/vc_font_audit.py \
@@ -128,8 +128,8 @@ python3 tools/vc_font_audit.py \
   output/r2/vc-fonts-0379-20260910 --refresh
 ```
 
-Бинарная проверка r2 подтверждает sfnt/TrueType. Для `AudiTypeDisplayHigh-Normal.ttf`: SHA-256 `dc859c10b86b8629fbc1d426ecd2b7cade58a11deb2e015d17a23df8ca518c19`, cmap offset 2456, length 4314. Все смещения остальных таблиц доступны в JSON.
+The r2 binary check confirmed sfnt/TrueType. For `AudiTypeDisplayHigh-Normal.ttf`, SHA-256 is `dc859c10b86b8629fbc1d426ecd2b7cade58a11deb2e015d17a23df8ca518c19`, cmap offset 2456, length 4314. The JSON catalog contains the other table offsets.
 
-Проверено совпадение SHA-256 десяти скопированных ресурсов с исходниками, чтение всех девяти контурных шрифтов, целостность 48 PNG и структура восьми .lur. Основной лист вариантов и private-use листы просмотрены визуально.
+SHA-256 hashes of the ten copied resources matched their sources. All nine outline fonts were readable, all 48 PNGs passed integrity checks, and all eight .lur files passed structural checks. The main options sheet and the private-use sheets were inspected visually.
 
-Остаётся проверка выбранных знаков на физическом VC через наш текстовый путь BAP. HU сейчас офлайн. Доступность тех же знаков в **HUD** этим исследованием не установлена: для HUD нужен отдельный шрифт/живой тест.
+At the time of the audit, the HU was offline and the selected symbols still needed testing on a physical VC through the BAP text path. HUD coverage requires a separate check of its font or a live HUD test.

@@ -1,4 +1,6 @@
-# Issue 24: RCC/MMX boot, reset supervision, and recovery entry points
+# CN MU1003 boot-loop investigation (issue 24)
+
+The installer fix selects the CN Java archive for CN firmware. On October 18 the original reporter confirmed that a bench firmware reflash restored their head unit. The September analysis below records the investigation before that outcome. [Installer fix](https://github.com/luka-dev/mib2q-carplay-rgi/commit/0f8f5d4e) · [Owner’s recovery report](https://github.com/luka-dev/mib2q-carplay-rgi/issues/24#issuecomment-6246431109)
 
 Analysis date: 2026-09-26. Constraint: affected CN MU1003 cannot enter RED or GEM.
 All proposed SD entry steps are automatic; shell commands below require an already
@@ -143,7 +145,7 @@ The old rescue reuses M.I.B.'s component `Launcher`, version 1, and destination
 `/HBpersistence/SWDL/Log/service/MIB`. Existing version state is a plausible
 selection problem, NOT a confirmed diagnosis from the affected HU.
 
-The proposed `rescue_Swdlautorun_v2` card with an independent component identity is **not present in this tree**. Its launcher and quarantine behavior must not be treated as an available, verified recovery path. The checked-in [M.I.B. rescue package](../../rescue_MoreIncredibleBash/README.md) is the older package described above; inspect its README and script for its actual JAR/Lua actions.
+The proposed `rescue_Swdlautorun_v2` card with an independent component identity is **not present in this tree**. Its launcher and quarantine behavior must not be treated as an available, verified recovery path. The checked-in [M.I.B. rescue package](../../../rescue_MoreIncredibleBash/README.md) is the older package described above; inspect its README and script for its actual JAR/Lua actions.
 
 Neither a proposed card nor the existing package can bypass `update.txt`, repair an inaccessible MMX filesystem, or run when SWDL itself is dead. This is not a guaranteed unbrick procedure.
 

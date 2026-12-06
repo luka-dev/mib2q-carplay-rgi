@@ -41,7 +41,7 @@ flowchart TB
   class monitor,man,alt neutral
 ```
 
-The four ports and their frame formats are in [Hook to Java Bus](HOOK_TO_JAVA_BUS.md). The normal package contains the hook `.so`, optional `libcarplay_apac.so` and scene blob, Java jars, two renderers, assets and installer patches. Audio-disabled, tracing and experimental wireless build paths also exist ([Build System](../build-and-deploy/BUILD_SYSTEM.md)).
+The four ports and their frame formats are in [Hook to Java Bus](HOOK_TO_JAVA_BUS.md). The normal package contains the hook `.so`, optional `libcarplay_apac.so` and scene blob, Java jars, two renderers, assets and installer patches. The packager defaults to the wireless hook. Wired, audio-disabled and tracing builds are also available ([Build System](../build-and-deploy/BUILD_SYSTEM.md)).
 
 Sources: `ARCHITECTURE`, `DEPLOYMENT`
 
@@ -191,11 +191,11 @@ Stock class replacements and new modules are compiled from [java_patch](../../ja
 
 ### MMI touchpad
 
-The main display uses knob focus mode. Java splits DSI touch batches per event: touchscreen events go to DSI input 1; a single active pad finger goes through `TouchpadController`, which emits speed-adaptive focus steps. Horizontal steps become rotary ticks (±1); vertical steps become DPAD press/release events 7/8. The input sink is installed during init and cleared during deinit. Rotary, knob press and softkeys retain stock routing.
+On supported touchpad hardware, **Touchpad Mode** selects the input path for the main CarPlay display. In **Cursor** mode, `CursorPad` handles one-finger pointing, knob clicks and two-finger drag and zoom gestures. Turning the knob restores rotary navigation. In **D-pad** mode, `TouchpadController` turns horizontal swipes into rotary ticks (±1) and vertical swipes into DPAD press/release events 7/8. Touchscreen events go to DSI input 1.
 
 The native trackpad-focus advertisement is disabled in the hook. Its historical iOS beta compatibility investigation is preserved in the [architecture snapshot](../archive/internal-reference-2026-10-29/reference/ARCHITECTURE.md); it is not an open defect in the selected Java input path. Sources: [TouchpadController](../../java_patch/com/luka/carplay/input/TouchpadController.java), [DSI lifecycle](../../java_patch/de/audi/app/terminalmode/dsi/carplay/CarplayDSILifecycleController.java).
 
-The optional MU1316 build enables the cursor and two-finger gestures with `--touch-cursor`. [MMI touch cursor](MMI_TOUCH_CURSOR.md)
+The standard Java and native builds include the touch cursor. [Hardware, controls and build instructions](MMI_TOUCH_CURSOR.md).
 
 ### Cluster composition
 

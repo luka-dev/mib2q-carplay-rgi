@@ -10,7 +10,9 @@ the native reconnect reversal, VectorKit rate scaling and the iOS 27 query path.
 
 ## 📋 Findings
 
-Sustained 30 fps remains unverified on the vehicle. In the saved October 15 HU
+On October 21 the physical HU received **29.64 compressed frames/s** at the wired AltScreen renderer during a short run. Sustained operation and the rate of unique frames presented on the cluster panel still need a longer vehicle measurement. [Physical HU measurement](WIRED_PERFORMANCE_2026-10-21.md)
+
+In the saved October 15 HU
 capture, the lower delivered cadence already appears before OMX. That alone
 does not identify its cause: slow HU reads can back-pressure iOS and cause
 sender-side drops. New analysis of the saved USB laboratory capture does

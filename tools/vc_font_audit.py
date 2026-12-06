@@ -29,6 +29,13 @@ def codepoint(cp, glyph, font):
                 glyph_id=font.getGlyphID(glyph) if font is not None else None)
 
 
+def text_catalog_row(entry):
+    char = entry['char']
+    sample = ascii(char) if 'CYRILLIC' in entry['name'] else repr(char)
+    return '\t'.join((entry['hex'], sample, entry['category'], entry['name'],
+                      entry['glyph_name'], f"gid={entry['glyph_id']}"))
+
+
 def sheet(font_path, entries, target, title, page=1):
     cols, rows, cell_w, cell_h = 12, max(1, math.ceil(len(entries) / 12)), 100, 112
     img = Image.new('RGB', (cols * cell_w + 40, rows * cell_h + 110), '#15191f')
@@ -153,8 +160,8 @@ def main():
                     cmap_tables=[{k:v for k,v in t.items() if k != 'mappings'} for t in tables])
         catalog = dict(font=info, unicode=entries, all_cmap_tables=tables, glyphs_without_cmap=unencoded)
         (catalog_dir / (p.stem + '.json')).write_text(json.dumps(catalog, indent=2, ensure_ascii=False), encoding='utf-8')
-        (catalog_dir / (p.stem + '.txt')).write_text('\n'.join(
-            f"{e['hex']}\t{e['char']!r}\t{e['category']}\t{e['name']}\t{e['glyph_name']}\tgid={e['glyph_id']}" for e in entries) + '\n', encoding='utf-8')
+        (catalog_dir / (p.stem + '.txt')).write_text(
+            '\n'.join(map(text_catalog_row, entries)) + '\n', encoding='utf-8')
         if p.name.startswith('Audi'):
             audi_cmaps.append({e['codepoint'] for e in entries})
             for i in range(0, len(entries), 96):

@@ -21,12 +21,17 @@ These are observations on this HU, not claims about every QNX mapping.
 `deploy/binpatch/binpatch.py airplay_decoder` finds both instructions by unique
 surrounding code and changes exactly two immediate bytes in the unit's own file:
 
-| Queue | Stock 210.81 offset | Before | After |
+| Factory library | Present queue (`MOV R0`) | Decode feed queue (`MOV R3`) | Depth of each queue |
 |---|---|---|---|
-| Present command queue | `0x8c694` | `MOV R0,#4` | `MOV R0,#2` |
-| Decode feed queue | `0x8c6f4` | `MOV R3,#4` | `MOV R3,#2` |
+| US P5087, ER P5092, JP P1017 | `0x8c694` | `0x8c6f4` | 4 → 2 |
+| CN K1004 | `0x8c0ac` | `0x8c10c` | 16 → 2 |
+| CN P1404 | `0x8c094` | `0x8c0f4` | 16 → 2 |
 
-P5087 US and P5092 EU match. K1004 CN has different code and is left unchanged.
+These file offsets identify the instructions in the inspected factory images.
+The installer searches the current library for a matching pair of signatures on every eligible train.
+One rule covers all rows. It checks that both sites belong to `dio::OmxVideoImpl::initialize`
+and resolves the ARM calls through the ELF procedure linkage table. This verifies the render
+and decoder callees even when the linker changes their relative displacements.
 Missing, ambiguous, corrupt or partly patched signatures produce no output.
 An entirely patched file returns the existing patcher's status 3.
 
@@ -36,11 +41,12 @@ file by rename. Uninstall restores that backup. Reinstall keeps the original
 backup. Existing processes retain their old mapping; a new CarPlay/DIO process
 must load the replacement library.
 
-The runtime module validates both complete depth-2 signatures and reports
+On the US/ER/JP layout the runtime module validates both complete depth-2 signatures and reports
 `queue depth 2 already installed` without attempting `mprotect`. Mixed depths
 or corrupt instructions are refused. Runtime patching remains a fallback for
 compatible mappings that permit writes; it is not the deployment mechanism
-on this physical HU.
+on this physical HU. CN receives the on-disk patch when the installer runs and uses
+the new depths the next time the library loads. The CN changes have been verified on factory files.
 
 ```mermaid
 flowchart LR

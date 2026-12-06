@@ -1,18 +1,43 @@
 # Wireless CarPlay on MHI2Q
 
-_Current SI-owned stock210 architecture, with dated vehicle and laboratory evidence. Documentation reconciled with the working tree on 2026-10-29._
+_Firmware compatibility, session ownership and test coverage for the wireless package._
 
 ---
 
 [Documentation home](../README.md) · [Connect and USB](../connect-and-usb/README.md) · [Source tree](../../wireless/)
 
+<p align="center">
+  <img src="../../assets/gallery/wireless_carplay_connection_manager.jpeg" alt="MMI Connection manager with wireless CarPlay selected for the iPhone" width="640" />
+</p>
+
+In **Settings → Connection manager → Audi smartphone**, the checked Wi-Fi row
+shows the selected wireless CarPlay connection. The USB row below it is the wired
+option for the same iPhone.
+
+## Firmware compatibility
+
+The wireless installer checks three components from the head unit's factory software.
+The table records the results of running those checks independently on stock files.
+
+| MHI2Q firmware | AirPlay receiver | Bluetooth stack | Smartphone Integrator | Installer outcome |
+| --- | --- | --- | --- | --- |
+| US P5087, ER P5092, JP P1017 | Pass | Pass | Pass | Proceeds with wireless installation |
+| CN K1004, CN P1404 | No matching profile | Pass | Pass | Skips the wireless component and keeps wired CarPlay available |
+| US P5145, ER P5152 | Unverified | Unverified | Unverified | Stock files needed for verification |
+
+All five inspected receivers contain the AirPlay version string `210.81`. The CN
+libraries have different binary layouts. The wireless integration depends on
+functions inside the receiver, so the installer checks the library itself.
+Its log includes the SHA-256 of an unmatched library to identify the exact build.
+[Installer check](../../deploy/binpatch/wireless_install.py) · [Runtime compatibility check](../../hook/wireless/stock210_abi.c).
+
 ## 📋 Current status
 
 The implementation keeps factory AirPlay **210.81** and makes the existing **SI the single CarPlay-child owner**. The Rust daemon handles iAP2/MFi/Wi-Fi bootstrap; the Bluetooth graft supplies RFCOMM, and the hook/receiver bridge provides pairing, media and semantic transport.
 
-The selected network configuration is the patched Wi-Fi driver `47a370bc` with stock SDIO and stock io-pkt. PF includes the required CarPlay port changes. Exact binaries and fingerprints are in the [stock patch catalog](../stock-patches/README.md).
+The installer patches the unit’s own Marvell Wi-Fi driver. SDIO and io-pkt retain their factory binaries. When wireless installation succeeds, the installer also configures the local access-point firewall. [Network patch catalog](../stock-patches/README.md)
 
-Main video, input and AltScreen have partial vehicle confirmation. Native lab profiles cover paired screens, AAC/APAC PCM, microphone transport, Now Playing, cleanup and reconnect behavior. **Full wireless acceptance is incomplete**: MainHigh control/RTCP, connection policy, native HMI audio focus and combined long-running vehicle sessions remain tracked in the [completion ledger](../carplay-lab/WIRELESS_COMPLETION_PLAN.md). The last recorded HU configuration is restored wired operation.
+The December 4 US P5087 vehicle capture records main-screen video frames, MainHigh AAC, a six-channel sink at 48 kHz and entertainment focus in the MMI. The photograph above shows the selected Wi-Fi connection. Physical call and microphone behavior, two-phone selection and USB takeover during wireless playback have separate acceptance checks. [Vehicle and laboratory results](../carplay-lab/WIRELESS_COMPLETION_PLAN.md#remaining-gates)
 
 Use [production channels](WIRELESS_PRODUCTION_CHANNELS.md) for the current feature path, [SI integration](SI_STAGE2_OFFLINE.md) for ownership/admission, and the [laboratory](../carplay-lab/README.md) for reproducible tests.
 
@@ -59,8 +84,8 @@ scoped to wireless owner mode. See [review corrections](../archive/internal-refe
 
 | Topic | Notes |
 |---|---|
-| Current code review | [iOS and stock210 findings, reproductions and fixes required](../carplay-lab/IOS210_CODE_REVIEW.md) |
-| First physical test | [Current test kit, baseline checks and rollback](STOCK210_HU_TEST.md) |
+| October code review | [iOS and stock210 findings, reproductions and follow-up](../carplay-lab/IOS210_CODE_REVIEW.md) |
+| First physical test | [October test kit, baseline checks and rollback](STOCK210_HU_TEST.md) |
 | SI stage-1 HU proof | [Native queue, deletion, USB regression and manual rollback](SI_STAGE1_HU_TEST.md) |
 | SI-owned wireless target | [MH2p-guided SI extension plan](SI_WIRELESS_EXTENSION_PLAN.md) · [Ownership decision](DIO_OWNERSHIP.md) |
 | Current receiver | [Architecture](STOCK210_ARCHITECTURE.md) · [Startup](RECEIVER_START.md) · [Bridge](RECEIVER_BRIDGE.md) · [Readiness and restart](STOCK210_RECEIVER_LIFECYCLE.md) |
@@ -105,7 +130,7 @@ The [media/HMI guide](../carplay-lab/WIRELESS_MEDIA_VALIDATION.md) documents cod
 
 Use the [wireless completion ledger](../carplay-lab/WIRELESS_COMPLETION_PLAN.md) as the current acceptance checklist.
 
-Implementation, model boundaries, dated receipts and the remaining MainHigh/control, policy, real-HMI and vehicle gates are maintained there. This overview and the runbooks link to that list rather than maintaining separate status tables.
+The ledger links the production control and connection-policy implementations to their tests. Its dated receipts identify which runs used a physical head unit, a native HMI or a peripheral model.
 
 Original offsets, byte layouts, hashes and negative results remain in the
 technical notes. [The migration map](history/MIGRATION.md) accounts for every document

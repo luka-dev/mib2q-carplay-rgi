@@ -1,67 +1,67 @@
-# Сравнительный RE Smartphone Integrator: MH2p → MHI2Q
+# Smartphone Integrator on MH2p and MHI2Q
 
-_Сравнительный RE 2026-10-18; дополнен физической проверкой stage 1 на HU 2026-10-20. Исторические RE-секции ниже описывают состояние на момент исследования; текущий протокол — [SI stage 1 HU test](SI_STAGE1_HU_TEST.md)._
+_October 18, 2026 firmware comparison, supplemented by the October 20 [stage-1 head-unit test](SI_STAGE1_HU_TEST.md). The proposed stages and open questions below refer to those builds. For the current implementation, see [SI integration](SI_STAGE2_OFFLINE.md)._
 
 ---
 
 [Wireless overview](README.md) · [SI wireless extension plan](SI_WIRELESS_EXTENSION_PLAN.md) · [Ownership decision](DIO_OWNERSHIP.md) · [SI stack and replug race](../connect-and-usb/SI_STACK_AND_REPLUG_RACE.md)
 
-## 🎯 Рекомендация: вариант A (расширить наш MHI2Q SI)
+## 🎯 Recommendation: Option A (Expand Our MHI2Q SI)
 
-**Перенести поведение донора в наш SI — не код донора, а его семантику.** Решение опирается на четыре факта, восстановленных до уровня декомпиляции:
+**Transfer the donor's behavior, not its code, but its semantics.** The solution is based on four facts recovered up to the decompilation level:
 
-1. **В стоковом MHI2Q SI уже есть почти весь словарь wireless-пути.** Enum `connectionType` с `2=WLAN` существует в двух строковых мапперах стокового бинарника (`0x173148`, `0x1805CC`, база `0x100000`); enum `AppState` `0x172D5C` содержит **0–20 включительно, идентично донору**, включая `17=PREPARED`, `19=CLEANUP_DONE`, `20=START_RETRY` — те самые состояния, через которые донор проводит wireless-подключение; DSI-payload `updateDiscoveredDevices` имеет поле `connectionType` и формируется функцией `0x183678`. В MHI2Q не хватает не типов, а **веток FSM**: prepare-WLAN-без-MediaConnector, вставки WLAN-записи в discovered-список и teardown-байпаса USB.
-2. **В доноре wireless — это тонкая ветка поверх той же архитектуры, а не отдельная подсистема.** Всё отличие wired/wireless — один предикат `sub_9CCA8` («connectionType == USB»), за которым стоят вызовы MediaConnector/OTG. Ветка `prepareWiFiDevice` (`0xBCFD4`) не трогает USB вовсе: ставит флаг, публикует `PREPARED(17)` и идёт в обычный `startActiveApp` → `CProcessHandling::launch` (ProcessTNG). Воспроизвести эту ветку в MHI2Q — задача guarded-грaft'а из 4–6 швов, а не портирование подсистемы.
-3. **Вариант B блокирован рантаймом, а не адаптерами.** Донор требует `libcpp-ne.so.5` (на MU1316 только `.so.4`; 19 C++-символов донора не покрываются ничем: `std::UUID`, `std::ErrorStorage/Output/GlobalErrorHandler`, `locale::_Init`…), собран как **PIE (ET_DYN, base 0)** при **нуле PIE-процессов среди 271 исполняемого файла устройства** (все ET_EXEC@0x100000), и имеет ~12 расхождений сигнатур (`std::string/vector` против `ipl::basic_string/vector`: `ProcessTNG::setExecutable`, `tracing::Channel`, `servmngt::startApp`, `dsi::ServiceProviderBase::isNotified`…). Сверх того донору нужны **отсутствующие на MHI2Q платформенные сервисы**: клиент ASI `asi.media.smartphonebluetooth` (поставщик `SBluetoothDevice` — на MH2p это процесс `bluetooth`), `CWiFiAPInfoProvider` (WLAN-сервис), и второй донорский бинарник `iap2connectionmanager` с тем же набором проблем рантайма. «SI + маленький адаптер» не получится: получится «два прошивочных компонента 6.6 + два новых ASI-сервиса + перебазирование ELF».
-4. **В MHI2Q уже есть канал в controller-queue**, эквивалентный DSI `connectDevice`: трейс-команда `si_connectDevice` (case 4 диспетчера `0x18D13C`, registered в ctor `0x18C6FC` через `tracing::client_helper`) кладёт `FakeConnectDevice`-job (`0x1286C8`) в ту же очередь. Для ACTIVATE поверх существующей записи его можно использовать без единого нового шва.
+1. **The stock MHI2Q SI already has almost the entire wireless path dictionary.** The `connectionType` enum with `2=WLAN` exists in two string mappers of the stock binary (`0x173148`, `0x1805CC`, base `0x100000`); the `AppState` enum `0x172D5C` contains **0-20 inclusive, identical to the donor**, including `17=PREPARED`, `19=CLEANUP_DONE`, `20=START_RETRY` — those exact states through which the donor conducts wireless connection; the DSI-payload `updateDiscoveredDevices` has a `connectionType` field and is formed by the function `0x183678`. In MHI2Q, the missing elements are not types, but **FSM branches**: prepare-WLAN without MediaConnector, inserting WLAN entries into the discovered list, and USB teardown bypass.
+2. **Wireless in the donor is a fine branch over the same architecture, not a separate subsystem.** The only difference between wired and wireless is the predicate `sub_9CCA8` (connectionType == USB), followed by MediaConnector/OTG calls. The `prepareWiFiDevice` branch (`0xBCFD4`) does not touch USB at all: it sets a flag, publishes `PREPARED(17)`, and goes to the usual `startActiveApp` → `CProcessHandling::launch` (ProcessTNG). Reproducing this branch in MHI2Q is a task for a guarded graft of 4-6 patches, not a subsystem porting.
+3. **Variant B is blocked by runtime, not adapters.** Donor requires `libcpp-ne.so.5` (only `.so.4` on MU1316; 19 C++ symbols from the donor are not covered: `std::UUID`, `std::ErrorStorage/Output/GlobalErrorHandler`, `locale::_Init`, etc.), compiled as **PIE (ET_DYN, base 0)** among **271 executable files with PIE processes** (all ET_EXEC@0x100000), and has ~12 signature mismatches (`std::string/vector` vs `ipl::basic_string/vector`: `ProcessTNG::setExecutable`, `tracing::Channel`, `servmngt::startApp`, `dsi::ServiceProviderBase::isNotified`, etc.). Additionally, the donor needs **platform services missing on MHI2Q**: ASI client `asi.media.smartphonebluetooth` (provider `SBluetoothDevice` — on MH2p this is the `bluetooth` process), `CWiFiAPInfoProvider` (WLAN service), and another donor binary `iap2connectionmanager` with the same runtime issues. "SI + small adapter" won't work: it results in "two firmware components 6.6 + two new ASI services + ELF rebasing".
+4. **In MHI2Q, there is already a channel in the controller-queue equivalent to DSI `connectDevice`:** the trace command `si_connectDevice` (case 4 dispatcher `0x18D13C`, registered in ctor `0x18C6FC` via `tracing::client_helper`) places a `FakeConnectDevice`-job (`0x1286C8`) in the same queue. For ACTIVATE, this can be used without a single new seam.
 
-Ограничение рекомендации: B остаётся **одноразовым QNX-экспериментом** только если stage A.2 покажет, что discovered-хранилище MHI2Q жёстче, чем ожидается (см. гипотезы). Проверка стоит немного (запуск донора в disposable QNX упадёт на загрузчике из-за `libcpp-ne.so.5` — уже это почти закрывает вопрос).
+Recommendation limitation: B remains **a one-time QNX experiment** only if stage A.2 shows that the discovered storage on MHI2Q is harder than expected (see hypotheses). The check is minor (running the donor in disposable QNX will fail on the loader due to `libcpp-ne.so.5` — this almost closes the question).
 
-### Какие факты ещё нужны (блокеры stage 1, не выбора A)
+### Open questions at the October 19 design review
 
-- точный адрес/механизм вставки записи в discovered-список MHI2Q (`CDSISmartphoneIntegrationImpl`, список `+440/+448`; IDB-дыра анализа `0x182F00–0x183100`, где живёт DSI `connectDevice 0x183020`);
-- точка spawn child'а в MHI2Q FSM (аналог донорского `startActiveApp`/`CProcessHandling::launch`) — кто вызывает ProcessTNG и где влепить per-child режим;
-- живая проверка, что Java/HMI MHI2Q отображает устройство с `connectionType=2` (тип в DSI есть, поведение UI не проверялось — статикой не доказуемо).
+- the exact address/mechanism for inserting the record into the discovered-list MHI2Q (`CDSISmartphoneIntegrationImpl`, list `+440/+448`; IDB-hole analysis `0x182F00–0x183100`, where DSI `connectDevice 0x183020` resides);
+- spawn point for child in MHI2Q FSM (analogous to donor's `startActiveApp`/`CProcessHandling::launch`), who calls ProcessTNG and where to implement per-child mode;
+- live check that Java/HMI MHI2Q displays the device with `connectionType=2` (the design review identified the DSI type, and the later [Connection manager photograph](README.md) shows the selected Wi-Fi entry).
 
 ---
 
-## 📏 Границы доказательств
+## 📏 Boundaries of Proof
 
-| Бинарник | Роль | SHA-256 | Проверка |
+| Binary | Role | SHA-256 | Check |
 |---|---|---|---|
-| `deploy/smartphone_integrator/smartphone_integrator` | наш SI (USB re-arm) | `606236a8…2af3` | совпал |
-| `deploy/experimental/usb_replug_recovery/bundle_mu1316_p5087/stock/…` | stock MHI2Q | `a25dc981…0d02` | совпал |
-| `Firmwares/HU/MH2p_US_LB636_P2712/…/apps/smartphone_integrator` | **основной донор** | `e7d9480f…cdc7` | совпал |
-| `Firmwares/HU/MH2p_US_AUG35_P2873/…` | cross-check | `1d3c35d1…56c72` | совпал |
-| `Firmwares/HU/MH2p_ER_PO416_P9830_EUROPE/…` | cross-check | `65fb1507…19f30b2` | совпал |
+| `deploy/smartphone_integrator/smartphone_integrator` | our SI (USB re-arm) | `606236a8…2af3` | matched |
+| `deploy/experimental/usb_replug_recovery/bundle_mu1316_p5087/stock/…` | stock MHI2Q | `a25dc981…0d02` | matched |
+| `Firmwares/HU/MH2p_US_LB636_P2712/…/apps/smartphone_integrator` | **primary donor** | `e7d9480f…cdc7` | matched |
+| `Firmwares/HU/MH2p_US_AUG35_P2873/…` | cross-check | `1d3c35d1…56c72` | matched |
+| `Firmwares/HU/MH2p_ER_PO416_P9830_EUROPE/…` | cross-check | `65fb1507…19f30b2` | matched |
 
-Re-arm подтверждён по смещению **file offset `0x7FDB4` / VA `0x17FDB4`** (`00 30 A0 E3` → `2E 33 09 E0`), согласуется с `patch_si_rearm.py`; прежний отчёт с `0x7FD34` — ошибка, здесь не воспроизводится.
+Re-arm confirmed by offset **file offset `0x7FDB4` / VA `0x17FDB4`** (`00 30 A0 E3` → `2E 33 09 E0`), matches `patch_si_rearm.py`; previous report at `0x7FD34` was an error, does not reproduce here.
 
-Адресация: **донор** — IDB `Firmwares/HU/MH2p_US_LB636_P2712/…/smartphone_integrator.i64`, Thumb/PIE, imagebase 0 (VA = адрес в IDB). **MHI2Q** — IDB `Firmwares/HU/MHI2Q_US_AUG22_P5087_MU1316/…/smartphone_integrator.i64`, ARM, base `0x100000` (VA в IDB включает базу). Уровни доказательности: **[код]** (декомпиляция/дизасм, проверено), **[исполнение]** (нужно живое наблюдение), **[гипотеза]** (вывод, требует проверки).
+Addressing: **donor** — IDB `Firmwares/HU/MH2p_US_LB636_P2712/…/smartphone_integrator.i64`, Thumb/PIE, imagebase 0 (VA = address in IDB). **MHI2Q** — IDB `Firmwares/HU/MHI2Q_US_AUG22_P5087_MU1316/…/smartphone_integrator.i64`, ARM, base `0x100000` (VA in IDB includes base). Levels of evidence: **[code]** (decompilation/disassembly, verified), **[execution]** (requires live observation), **[hypothesis]** (inference, requires verification).
 
-Изменённые IDA-базы (сохранены `idb_save`, только имена функций, байты не менялись): обе перечисленные выше `.i64`. Сырые артефакты: `build/si-mh2p-re-20261018/` — `donor_p2712_core_findings.md`, `donor_p2712_fsm.md`, `donor_p2712_teardown.md`, `mhi2q_extension_points.md`, `compat_verdict.md` + исходные rabin2-JSON из `build/si-integration-plan-20261018/`.
+Changed IDA databases (saved `idb_save`, only function names, bytes unchanged): both listed above `.i64`. Raw artifacts: `build/si-mh2p-re-20261018/` — `donor_p2712_core_findings.md`, `donor_p2712_fsm.md`, `donor_p2712_teardown.md`, `mhi2q_extension_points.md`, `compat_verdict.md` + original rabin2-JSON from `build/si-integration-plan-20261018/`.
 
-Особенность донора: PIE + `LDR/ADD PC`-геттеры имён событий — часть xref-сети (vtable-слоты) в IDB обнулена релокациями; там, где слот не читается, это помечено. Все ключевые утверждения ниже опираются на прямые декомпиляции функций, а не на строки.
+Donor feature: PIE + `LDR/ADD PC`-getters for event names — part of xref-network (vtable-slots) in IDB are zeroed by relocations; where the slot is not read, it is marked. All key claims below are based on direct decompilations of functions, not on strings.
 
 ---
 
-## 🏗 Архитектура донора MH2p (P2712)
+## 🏗 Donor MH2p (P2712) Architecture
 
-SI — набор ActiveObject'ов, сообщения маршрутизируются **строковыми именами** job/event через `CMediaActiveObjectMediator` (логи `enqueueJob/enqueueEvent broadcast`, `0xE2A60–0xE2F5C`) **[код]**. Родство с MHI2Q прямое: тот же медиатор, те же классы, тот же `AppState`-словарь.
+SI — a set of ActiveObject's, messages routed **by string names** of jobs/events through `CMediaActiveObjectMediator` (logs `enqueueJob/enqueueEvent broadcast`, `0xE2A60–0xE2F5C`) **[code]**. Direct lineage with MHI2Q: same mediator, same classes, same `AppState`-dictionary.
 
 ```mermaid
 flowchart TB
-  accTitle: Wireless CarPlay в доноре MH2p
-  accDescr: SI потребляет BT-события платформенного bluetooth-процесса через ASI, сам держит mDNS-браузер, запускает iAP2 отдельным child-процессом и различает USB/WLAN одним предикатом в FSM.
-  bt["Процесс bluetooth (платформа)\nобнаружение, RFCOMM, OOBT-pairing"]
-  srv["asi.media.smartphonebluetooth.ISmartPhoneBluetooth\nSI = СЕРВЕР (CSmartphoneBluetoothWrapper)"]
-  wlan["WLAN-сервис платформы\nCWiFiAPInfoProvider → onEvent_wifiChanged"]
-  dns["CDNSServiceDiscoveryService (внутри SI)\nDNSServiceBrowse/Resolve/GetAddrInfo"]
-  iap2["iap2connectionmanager\nOTДЕЛЬНЫЙ child SI"]
+  accTitle: Wireless CarPlay in donor MH2p
+  accDescr: SI consumes BT-events from the platform's Bluetooth process via ASI, maintains an mDNS browser, launches iAP2 in a separate child process, and distinguishes USB/WLAN with a single predicate in FSM.
+  bt["Bluetooth platform process\nDiscovery, RFCOMM, OOBT-pairing"]
+  srv["asi.media.smartphonebluetooth.ISmartPhoneBluetooth\nSI = SERVER (CSmartphoneBluetoothWrapper)"]
+  wlan["Platform WLAN service\nCWiFiAPInfoProvider → onEvent_wifiChanged"]
+  dns["CDNSServiceDiscoveryService (inside SI)\nDNSServiceBrowse/Resolve/GetAddrInfo"]
+  iap2["iap2connectionmanager\nSEPARATE child SI"]
   det["CDeviceDetection\nonEvent_bluetoothDeviceInserted/Removed"]
-  dp["CSmartphoneIntegratorDataProxy\nзаписи устройств, identity, wireless-флаг"]
+  dp["CSmartphoneIntegratorDataProxy\ndevice records, identity, wireless flag"]
   fsm["CSIStateRunning FSM\nonJob_connect / onEvent_appState"]
-  mc["MediaConnectorHandler / OTG\nТОЛЬКО connectionType==USB"]
+  mc["MediaConnectorHandler / OTG\nONLY if connectionType==USB"]
   spawn["startActiveApp → CProcessHandling::launch\n(ProcessTNG) → dio/child"]
   dsi["DSI smartphoneintegration\nupdateDiscoveredDevices / appState"]
   bt --> srv --> det --> dp --> fsm
@@ -69,32 +69,32 @@ flowchart TB
   dns --> det
   iap2 --> dp
   fsm -->|"USB"| mc
-  fsm -->|"WLAN: prepare без MediaConnector"| spawn
+  fsm -->|"WLAN: prepare without MediaConnector"| spawn
   mc --> spawn
   fsm --> dsi
 ```
 
-Ключевые точки **[код]** (декомпилировано в этой сессии):
+Key points **[code]** (decompiled in this session):
 
-| Тема | Функция (VA донора) | Что установлено |
+| Topic | Function (VA donor) | What is set |
 |---|---|---|
-| BT-insertion | `0xB0EC0` `CDeviceDetection::onEvent_bluetoothDeviceInserted` | Полный поток: поиск/создание записи, авто-enable wireless, ожидание `connectDevice()` |
-| BT-removal | `0xB07A0` `…onEvent_bluetoothDeviceRemoved` | Удаление presence только если нет активного SmartphoneApp |
-| wireless-обновление | `0x97D38` `DataProxy::iap2WirelessCarPlayUpdate` | Гейт 5GHz, BT-предусловие, состояние `+272` (1=disabled/2=enabled) |
-| 5GHz | `0x8DBBC` `Controller::onEvent_wifiChanged` | Конфиг-флаг 134 (`enable5GHzCountryAdaption`); при выключенном — "Ignored for Wireless CarPlay" |
-| дедуп identity | `0x97684` `DataProxy::mergeDevices` | Канонизация по unique-info, второй ID переносится |
-| FSM connect | `0xBEC4C` `StateRunning::onJob_connect` | Гейты: present → powerState → coding → FEC → method → type |
-| wireless prepare | `0xBCFD4` `prepareWiFiDevice` | Флаг 512, `PREPARED(17)`, без MediaConnector |
+| BT-insertion | `0xB0EC0` `CDeviceDetection::onEvent_bluetoothDeviceInserted` | Full flow: search/create record, auto-enable wireless, wait for `connectDevice()` |
+| BT-removal | `0xB07A0` `…onEvent_bluetoothDeviceRemoved` | Remove presence only if no active SmartphoneApp |
+| wireless-update | `0x97D38` `DataProxy::iap2WirelessCarPlayUpdate` | 5GHz gating, BT prerequisite, state `+272` (1=disabled/2=enabled) |
+| 5GHz | `0x8DBBC` `Controller::onEvent_wifiChanged` | Config flag 134 (`enable5GHzCountryAdaption`); ignored if off for Wireless CarPlay |
+| dedup identity | `0x97684` `DataProxy::mergeDevices` | Canonicalization by unique-info, second ID is transferred |
+| FSM connect | `0xBEC4C` `StateRunning::onJob_connect` | Gates: present → powerState → coding → FEC → method → type |
+| wireless prepare | `0xBCFD4` `prepareWiFiDevice` | Flag 512, `PREPARED(17)`, without MediaConnector |
 | spawn | `0xBC2E0` → `0xC2C94` | `startActiveApp` → `CProcessHandling::launch` (ProcessTNG) |
-| FSM appState | `0xBF828` `onEvent_appState` | 20 case; retry/timeout/cleanup-машина |
-| wifi-teardown | `0x8F288` `Controller::onJob_carPlayWifiDeviceDisconnected` | Диспетч в слот состояния `vtable+32` с force=1 |
-| публикация DSI | `0xBD690` `Controller::updateDiscoveredDevices` | Сборка списка `sub_9704C`, proxy `s_pInstance+3644` |
+| FSM appState | `0xBF828` `onEvent_appState` | 20 cases; retry/timeout/cleanup-machine |
+| wifi-teardown | `0x8F288` `Controller::onJob_carPlayWifiDeviceDisconnected` | Dispatch to state slot `vtable+32` with force=1 |
+| DSI publication | `0xBD690` `Controller::updateDiscoveredDevices` | Build list `sub_9704C`, proxy `s_pInstance+3644` |
 
-### Identity и регистрация (вопрос 1)
+### Identity and Registration (Question 1)
 
-**Структура `SBluetoothDevice`** (ASI-событие от платформенного BT) **[код]** (`0xB0EC0`):
+**Structure of `SBluetoothDevice`** (ASI event from platform BT) **[code]** (`0xB0EC0`):
 
-| Смещение | Поле |
+| Offset | Field |
 |---|---|
 | +144 (u64) | `macAddress` |
 | +152 | `friendlyName` (UnicodeString8) |
@@ -102,314 +102,314 @@ flowchart TB
 | +272 (enum) | `deviceType`: 0=UNKNOWN, 1=AVRCP, 2=IAP2 (`0x4A108`) |
 | +280 (u64) | `deviceFlags` |
 
-**Поток регистрации [код]**: `sub_9124C(proxy, btdev)` ищет существующий deviceID → если нет, `sub_99B08(proxy, kind=2, info)` аллоцирует новый → `sub_96E9C` (create) или `sub_94FA0` (update) present-записи → notify контроллера (`s_pInstance+3864`, `sub_AC590/AC93C`). Далее switch по состоянию записи (`sub_9CDCC`): случай «свежая» → состояние=1 и notify (`s_pInstance+4856`); случай «IAP2-сессия уже идёт» → *"Waiting for required IAP2 information"*; случай активной → *"Waiting for (dis)connectDevice() to decide whether the device shall be used for media playback or CarPlay"* — т.е. **wireless-устройство после insertion НЕ подключается само: оно ждёт DSI `connectDevice`** (от пользователя/HMI) либо авто-enable wireless.
+**Registration Stream [code]**: `sub_9124C(proxy, btdev)` searches for an existing deviceID → if not found, `sub_99B08(proxy, kind=2, info)` allocates a new one → `sub_96E9C` (create) or `sub_94FA0` (update) presents the record → notifies the controller (`s_pInstance+3864`, `sub_AC590/AC93C`). Then, it switches based on the record state (`sub_9CDCC`): "fresh" case → state=1 and notifies (`s_pInstance+4856`); "IAP2 session in progress" case → "Waiting for required IAP2 information"; "active" case → "Waiting for (dis)connectDevice() to decide whether the device shall be used for media playback or CarPlay" — i.e., **the wireless device does not connect automatically after insertion: it waits for DSI `connectDevice`** (from the user/HMI) or auto-enable wireless.
 
-**Стабильный ключ**: identity-тьюпл лога `0xED648` — `connectionType, macAddress, rfcommDeviceName, usbDeviceNumber, productID, vendorID, serialNumber`; `CSmartphoneAppWrapper` пишет `usbSerialNumber=%s, bluetoothMacAddress=%s` (`0xF14AC`) — **одна запись несёт оба транспорта**, а `mergeDevices` (`0x97684`) при повторном обнаружении находит запись с тем же unique-info и канонизирует ID (*"deviceID=%i is now known as deviceID=%i"*). Персистентность: `prepareUniqueIDsPersistentMap` (строка `0xEE874`, потребитель `0x96D00`).
+**Stable Key**: identity-tuple log `0xED648` — `connectionType, macAddress, rfcommDeviceName, usbDeviceNumber, productID, vendorID, serialNumber`; `CSmartphoneAppWrapper` writes `usbSerialNumber=%s, bluetoothMacAddress=%s` (`0xF14AC`) — **one record carries both transports**, and `mergeDevices` (`0x97684`) on re-detection finds a record with the same unique-info and canonicalizes the ID (*"deviceID=%i is now known as deviceID=%i"*). Persistence: `prepareUniqueIDsPersistentMap` (line `0xEE874`, consumer `0x96D00`).
 
-**Предикаты записи [код]**:
+**Record Predicates [code]**:
 
-| Функция | Условие | Смысл |
+| Function | Condition | Meaning |
 |---|---|---|
-| `sub_9D970` | `*(u16*)(rec+52)==0x05AC ‖ rec+168==2` | Apple-устройство (VID) или BT-тип |
-| `sub_9D9B0` | `(rec+408 & 2) && rec+168≠0` | есть BT-identity и capability-бит |
-| `sub_9DA90` | `9D970 && 9D9B0 && rec+272==2` | wireless CarPlay полностью разрешён |
-| `sub_9D0B0` | `sub_9CE94(rec,{2},{2})` | wireless-фича в состоянии enabled |
-| `sub_9F7CC` / `sub_9D010` | — | enable / disable wireless на записи |
+| `sub_9D970` | `*(u16*)(rec+52)==0x05AC ‖ rec+168==2` | Apple device (VID) or BT type |
+| `sub_9D9B0` | `(rec+408 & 2) && rec+168≠0` | BT identity and capability bit present |
+| `sub_9DA90` | `9D970 && 9D9B0 && rec+272==2` | full wireless CarPlay enabled |
+| `sub_9D0B0` | `sub_9CE94(rec,{2},{2})` | wireless feature in enabled state |
+| `sub_9F7CC` / `sub_9D010` | — | enable / disable wireless on record |
 
-**stored vs present**: два контейнера DataProxy — `present` `[104]/[105]` и второй список `[236]/[237]` (активные приложения); запись `{deviceID, …, info@+8}`; флаги-пропуски при merge — маска `0x10000` (`sub_90BA8`).
+**stored vs present**: two DataProxy containers — `present` `[104]/[105]` and the second list `[236]/[237]` (active applications); record `{deviceID, …, info@+8}`; merge skip flags — mask `0x10000` (`sub_90BA8`).
 
-**Связь с iAP2**: идентичность телефона входит через `iap2DeviceUUIDUpdate` (`0xDD010`) и битовую маску «required IAP2 information» (`sub_9CDD0` полученные vs `sub_9D8A4(rec+232)` требуемые); когда маска полная — *"Received all required IAP2 information for UUID=%s"* — только тогда mergeDevices запускается из `0x97D38`. **HU deviceID и phone identity не смешиваются**: deviceID — внутренний счётчик SI, UUID/мак — поля записи.
+**Connection with iAP2**: The phone identity enters through `iap2DeviceUUIDUpdate` (`0xDD010`) and a bit mask "required IAP2 information" (`sub_9CDD0` received vs `sub_9D8A4(rec+232)` required); only then does mergeDevices start from `0x97D38` when the mask is full — *"Received all required IAP2 information for UUID=%s"*. **HU deviceID and phone identity do not merge**: deviceID is an internal SI counter, while UUID/mac are fields in the record.
 
-### Момент запуска receiver и FSM (вопросы 2, 3)
+### Boot of receiver and FSM (questions 2, 3)
 
-**Кто запускает CarPlay-child [код]**: в доноре child (включая wireless) запускает **сам SI** — `startActiveApp` (`0xBC2E0`) → `CProcessHandling::launch` (`0xC2C94`: `ProcessTNG::setExecutable 0xC35A0`, `start 0xC3618`, pid → `s_sPidPath 0x10E580`). Никакой компонент снаружи DIO не запускает. `iap2connectionmanager` — такой же child SI (конфиг `CHILDREN_IAP2CONNECTIONMANAGER_*`).
+**Who starts CarPlay-child [code]**: in the donor, the child (including wireless) starts **the SI itself** — `startActiveApp` (`0xBC2E0`) → `CProcessHandling::launch` (`0xC2C94`: `ProcessTNG::setExecutable 0xC35A0`, `start 0xC3618`, pid → `s_sPidPath 0x10E580`). No component outside DIO starts it. `iap2connectionmanager` is also a child SI (config `CHILDREN_IAP2CONNECTIONMANAGER_*`).
 
-**Порядок wireless-connect [код]**:
+**Wireless connect order [code]**:
 
 ```mermaid
 sequenceDiagram
-    accTitle: Донор MH2p — wireless CarPlay connect
-    accDescr: BT-вставка создаёт запись, iAP2-информация и 5GHz-доступность разрешают wireless, DSI/user connect запускает WLAN-ветку без MediaConnector, spawn делает сам SI.
-    participant bt as bluetooth-платформа
+    accTitle: Donor MH2p — wireless CarPlay connect
+    accDescr: BT insertion creates a record, iAP2 information and 5GHz availability enable wireless, DSI/user connect starts the WLAN branch without MediaConnector, spawn does the SI itself.
+    participant bt as bluetooth-platform
     participant si as SI FSM
     participant ip as iPhone
     participant dio as CarPlay child
     bt->>si: SBluetoothDevice (BT-insertion, ASI)
-    si->>si: запись {mac, name, type=IAP2} — auto-enable wireless если Apple+BT+5GHz
-    ip->>si: iAP2 UUID/инфо (через iap2connectionmanager child)
-    si->>si: required-IAP2-info маска полная → mergeDevices
-    Note over si: DSI connectDevice(deviceID, method) — решение пользователя/HMI
-    si->>si: onJob_connect: coding/FEC/method-гейты
-    si->>si: sub_9CCA8=false (WLAN) → prepareWiFiDevice: флаг 512, PREPARED(17)
+    si->>si: record {mac, name, type=IAP2} — auto-enable wireless if Apple+BT+5GHz
+    ip->>si: iAP2 UUID/info (via iap2connectionmanager child)
+    si->>si: required-IAP2-info mask full → mergeDevices
+    Note over si: DSI connectDevice(deviceID, method) — user/HMI decision
+    si->>si: onJob_connect: coding/FEC/method-gates
+    si->>si: sub_9CCA8=false (WLAN) → prepareWiFiDevice: flag 512, PREPARED(17)
     si->>dio: startActiveApp → ProcessTNG launch
     si-->>si: child appState STARTING→STARTED→INITIALIZING→INITIALIZED
-    ip->>dio: mDNS-объявление телефона → SI-browse резолвит
-    dio-->>si: appState/медиа
-    si-->>bt: DSI connectionStateChanged наружу (к HMI)
+    ip->>dio: mDNS-announcement of the phone → SI-browse resolves
+    dio-->>si: appState/media
+    si-->>bt: DSI connectionStateChanged to the outside (to HMI)
 ```
 
-Холодное подключение **без заранее запущенного DIO работает** — DIO стартует SI'ем в момент `startActiveApp`; цикла «телефон ждёт receiver, SI ждёт телефон» в доноре нет, потому что mDNS-браузер receiver'а живёт **в самом SI** (`CDNSServiceDiscoveryService`, импорты `DNSServiceBrowse/Resolve/GetAddrInfo/ProcessResult`) и до запуска child'а оперирует списком `m_presentCarPlayDNSServices` **[код по импортам и статическим объектам `0x10E788`/`0x10E820`; живой порядок browse↔spawn — [гипотеза], уточняется stage 3]**.
+Cold connection **works without a pre-started DIO** — DIO starts the SI at `startActiveApp`; there is no cycle "phone waits for receiver, SI waits for phone" in the donor because the receiver's mDNS browser lives **within the SI itself** (`CDNSServiceDiscoveryService`, imports `DNSServiceBrowse/Resolve/GetAddrInfo/ProcessResult`) and operates on the list `m_presentCarPlayDNSServices` **[code imports and static objects `0x10E788`/`0x10E820`; live order of browse↔spawn — [hypothesis], confirmed in stage 3]**.
 
-**Wired-vs-wireless условие [код]**: `sub_9CCA8(ctx){ return *(int*)(ctx+8)==1; }` — `EConnectionType` (маппер `sub_9DEE8`): **0=UNKNOWN, 1=USB, 2=WLAN**. Вызовы MediaConnector-обработчиков (`0xB4554` Prepare, `0xB5238` Cleanup, restart-stack `sub_5CAEC`, USB-стек `sub_AFE10`, `SI_VerifyPortResetForAppState 0xBCEE8`) стоят **только** за этим предикатом в `0xBEEA/0xC0130/0xC0176/0xC04B6`.
+**Wired-vs-wireless condition [code]**: `sub_9CCA8(ctx){ return *(int*)(ctx+8)==1; }` — `EConnectionType` (mapper `sub_9DEE8`): **0=UNKNOWN, 1=USB, 2=WLAN**. Calls to MediaConnector handlers (`0xB4554` Prepare, `0xB5238` Cleanup, restart-stack `sub_5CAEC`, USB stack `sub_AFE10`, `SI_VerifyPortResetForAppState 0xBCEE8`) stand **only** after this predicate in `0xBEEA/0xC0130/0xC0176/0xC04B6`.
 
-### Ошибки и teardown (вопрос 4)
+### Errors and teardown (question 4)
 
-| Триггер | Донорское поведение | USB затрагивается? |
+| Trigger | Donor behavior | Does USB affect it? |
 |---|---|---|
-| Отказ до spawn (гейты `0xBEC4C`) | отказ в connect, retry-очереди `+1662..1667`, auth-chip очередь (`"Queuing connect request… Authentication chip in use"`) | нет |
-| Startup timeout | appState 14 → case 9 (`0xBF828`): WLAN → `cleanupWiFiDevice 0xBD1B0`; USB → `Cleanup+portReset` | WLAN: нет; USB: да |
-| ERROR_RUNTIME + retry | `prepareWiFiDevice`: если есть MAC (`запись+120`) → **IAP2-reset** ("wake up device from Low Power Mode", `sub_9CBE8`, `BLUETOOTH_IAP2RESETTIMEOUT`), иначе `START_RETRY(20)` | нет |
-| Исчерпание retries | `downTime`-очередь (`+1920`, restart-delay `s_pInstance+2432`) | WLAN: нет |
-| Wi-Fi loss | DNS-removal → `CControllerInternalJob_CarPlayWifiDeviceDisconnected` → `0x8F288` → слот состояния `vtable+32` с force=1 → teardown сессии | нет |
-| BT-обрыв при живой медиа | `0xB07A0`: если активный SmartphoneApp — **presence сохраняется** (*"Device not removed… active SmartphoneApp"*, `removedFlag`: 0=NONE/1=ACTIVE/2=IGNORE) | нет |
-| iAP2-ошибка/reject | `Iap2ConnectionError/IdentificationRejected` broadcast (`0x58C30`) + iAP2-reset по таймауту | нет |
+| Failure before spawn (gates `0xBEC4C`) | Failure in connect, retry-queue `+1662..1667`, auth-chip queue (`"Queuing connect request… Authentication chip in use"`) | No |
+| Startup timeout | AppState 14 → case 9 (`0xBF828`): WLAN → `cleanupWiFiDevice 0xBD1B0`; USB → `Cleanup+portReset` | WLAN: No; USB: Yes |
+| ERROR_RUNTIME + retry | `prepareWiFiDevice`: if there is MAC (`record+120`) → **IAP2-reset** ("wake up device from Low Power Mode", `sub_9CBE8`, `BLUETOOTH_IAP2RESETTIMEOUT`), otherwise `START_RETRY(20)` | none |
+| Exceeded retries | `downTime`-queue (`+1920`, restart-delay `s_pInstance+2432`) | WLAN: No |
+| Wi-Fi loss | DNS-removal → `CControllerInternalJob_CarPlayWifiDeviceDisconnected` → `0x8F288` → state slot `vtable+32` with force=1 → teardown session | No |
+| BT-disconnection while media active | `0xB07A0`: if active SmartphoneApp — **presence preserved** (*"Device not removed… active SmartphoneApp"*, `removedFlag`: 0=NONE/1=ACTIVE/2=IGNORE) | No |
+| iAP2-error/reject | `Iap2ConnectionError/IdentificationRejected` broadcast (`0x58C30`) + iAP2-reset by timeout | No |
 
-Ключевой принцип донора: **три независимых канала потери** (BT-bootstrap / Wi-Fi-DNS / iAP2-протокол) обрабатываются раздельно; USB-recovery ни в одном wireless-пути не вызывается **[код]**.
+Key donor principle: **three independent channels of loss** (BT-bootstrap / Wi-Fi-DNS / iAP2-protocol) are handled separately; USB-recovery is never called in any wireless path **[code]**.
 
-### 5 GHz (вопрос 8)
+### 5 GHz (question 8)
 
-Условие строки `"5GHz access point is not available…"` — `sub_97D38`: запрос enable (`a4=1`) при `DataProxy+1520 == 0` → отказ (`grant=0`). Флаг `+1520` ставит `onEvent_wifiChanged` (`0x8DBBC`), который **целиком выключен конфигом** `CHILDREN_CARPLAY_WIRELESS_ENABLE5GHZCOUNTRYADAPTION` (проверка `sub_63184(134)`; выключено → *"Ignored for Wireless CarPlay. 5GHz country adaption is disabled."*). Источник события — платформенный `CWiFiAPInfoProvider` (`WLANDeviceUpdated`, AP-структура `ssid/bssid/channel/crypto/password`, строка AP `"Audi_MMI_2121 5GHz"`). Есть debug-job `FakeWifi5GHzOnOff`.
+Condition for the string `"5GHz access point is not available…"` — `sub_97D38`: enable request (`a4=1`) when `DataProxy+1520 == 0` → failure (`grant=0`). Flag `+1520` sets `onEvent_wifiChanged` (`0x8DBBC`), which **is completely disabled by config** `CHILDREN_CARPLAY_WIRELESS_ENABLE5GHZCOUNTRYADAPTION` (check `sub_63184(134)`; disabled → *"Ignored for Wireless CarPlay. 5GHz country adaption is disabled."*). Event source is the platform `CWiFiAPInfoProvider` (`WLANDeviceUpdated`, AP structure `ssid/bssid/channel/crypto/password`, AP string `"Audi_MMI_2121 5GHz"`). There is a debug-job `FakeWifi5GHzOnOff`.
 
-Разбор по типам: это **платформенная политика MH2p** (доступность 5GHz-AP от WLAN-сервиса + страна-адаптация), а не требование протокола CarPlay: в доноре это admission-условие SI, а не iAP2/MFi-ограничение. Конфиг-выключаемо. Для нашего 2.4 GHz-теста: **адаптация SI не нужна, если гейт в порту не переносить** (флаг доступности константно true в нашем graft'е). Доказательства совместимости физического iPhone с 2.4 GHz-AP это не даёт — остаётся hardware-тест (vphone-протокол это уже показал, радио — нет).
+Type breakdown: this is **platform policy MH2p** (5GHz-AP availability from WLAN service + country adaptation), not a CarPlay protocol requirement: in the donor, this is an admission condition SI, not iAP2/MFi limitation. Configurable. For our 2.4 GHz test: **SI adaptation is not needed if the gate is not to be moved to a port** (availability flag is constantly true in our graft). Physical iPhone compatibility with 2.4 GHz-AP does not prove it — hardware testing (vphone protocol already showed this, radio did not).
 
 ---
 
-## 🔍 Целевой MHI2Q: что уже есть и чего нет (вопросы 1, 5, 10)
+## 🔍 Target MHI2Q: What Exists and What Does Not (Questions 1, 5, 10)
 
-| Механизм | MHI2Q сегодня | Донор | Доказательство |
+| Mechanism | MHI2Q today | Donor | Proof |
 |---|---|---|---|
-| connectionType enum {0,1=USB,2=WLAN} | **есть** (2 маппера) | идентично | MHI2Q `0x173148`, `0x1805CC`; донор `sub_9DEE8` |
-| connectionMethod-маска | **есть**: `0x01=MIRRORLINK, 0x02=CARPLAY, 0x04=GAL, 0x08=CARLIFE` (`0x180EDC`); DSI-маска→internal `0x170C68`: `1→2, 2→0, 4→0, 8→1, 32→3` | {CARPLAY=2, GAL=4, MIRRORLINK=1, CARLIFE=8, ALIBOX=0x20} | оба [код]; слоты GAL/CARLIFE в `0x170C68` — сверить живьём |
-| AppState enum 0–20 (PREPARED/START_RETRY…) | **есть, идентичен донору** | идентичен | MHI2Q `0x172D5C` — полный switch 0..20 |
-| Записи устройств | discovered-список в `CDSISmartphoneIntegrationImpl` (встроен в `CSIStateRunning+232`): count `+440`, массив `+448`; record: `+0` deviceID, `+16` u16 vendorID (гейт `0x16925C` case3 сравнивает **0x05AC**), `+28` connectionType, `+32` бит-маска методов (`0x168F8C`: internal 2→bit0, 0→bit1, 1→bit2, 3→bit3), `+44` deviceFlags (`0x168D4C` set / `0x168DFC` clear), `+200` state | та же модель | агентский RE, [код] |
-| Источник записей | **только QNX usbd**: `CUSBConnection::usbConnect 0x15EDCC` → колбэки `0x15D76C/0x15D758/0x15D780` → `sendEvent 0x15D660` → `CDeviceDetectionEvent_DeviceInserted/Removed/UpdateConnectionState` (vtables `0x1BEB10/0x1BEB30/0x1BEAF0`) | + BT + DNS источники | [код]; BT/DNS-версий строк и кода в MHI2Q **нет** |
-| DSI | `connectDevice(deviceID, method)` слот `0x1C15FC→0x183020`; `updateDiscoveredDevices 0x183678` (payload 0x24Б `{deviceID, deviceName, connectionType, deviceAddress, connectionMethod}`, фильтр state∈{0,2}, requestType 1/2) | идентичная схема (ems_table подтверждена) | [код] + ems_table.json |
-| ASI appState | SI — **клиент** `asi.media.smartphoneapp.ISmartPhoneApp` (proxy ctor `0x1679DC`, ikey `CD4FD849-…`, reply-reg `C2B7AEDC-…`); `OnEventAppState 0x186B00` (`+1240` appId, `+1244` oldState, `+1256` deviceID → гейт `0x168F28`, `+1260/1264` retries, `+1376` portReset, `+1378` teardownIndication, `+1380` restartMe) | та же цепочка DIO→ASI→SI | [код] |
-| Controller-queue канал | **есть**: `CTraceCallback` (ctor `0x18C6FC`, диспетчер `0x18D13C`): `si_connectDevice` case4 → enqueue `FakeConnectDevice 0x1286C8`; также `si_disconnectDevice`, `si_factorySettings`, `si_fakeSWDL*`, `si_flush`, `si_stopApplication` | аналог через mediator | [код]; канал требует существующей записи |
-| Wireless-подсистема | **отсутствует полностью**: 0 строк/импортов `dns_sd`, BT-сервисов, 5GHz; `WIRELESS*` строки — USB class-code enum, не CarPlay | полная | grep + импорты [код] |
-| USB re-arm | наш патч `0x17FDB4` (AND R3,R9,LR,LSR #6) — сохранить | донорский аналог не требуется | [код] |
+| connectionType enum {0,1=USB,2=WLAN} | **exists** (2 mappers) | identical | MHI2Q `0x173148`, `0x1805CC`; donor `sub_9DEE8` |
+| connectionMethod-mask | **exists**: `0x01=MIRRORLINK, 0x02=CARPLAY, 0x04=GAL, 0x08=CARLIFE` (`0x180EDC`); DSI-mask→internal `0x170C68`: `1→2, 2→0, 4→0, 8→1, 32→3` | {CARPLAY=2, GAL=4, MIRRORLINK=1, CARLIFE=8, ALIBOX=0x20} | both [code]; live check slots GAL/CARLIFE in `0x170C68` |
+| AppState enum 0–20 (PREPARED/START_RETRY…) | **exists, identical to donor** | identical | MHI2Q `0x172D5C` — full switch 0..20 |
+| Device records | discovered-list in `CDSISmartphoneIntegrationImpl` (embedded in `CSIStateRunning+232`): count `+440`, array `+448`; record: `+0` deviceID, `+16` u16 vendorID (gate `0x16925C` case3 compares **0x05AC**), `+28` connectionType, `+32` bit-mask methods (`0x168F8C`: internal 2→bit0, 0→bit1, 1→bit2, 3→bit3), `+44` deviceFlags (`0x168D4C` set / `0x168DFC` clear), `+200` state | same model | agent RE, [code] |
+| Source of records | **only QNX usbd**: `CUSBConnection::usbConnect 0x15EDCC` → callbacks `0x15D76C/0x15D758/0x15D780` → `sendEvent 0x15D660` → `CDeviceDetectionEvent_DeviceInserted/Removed/UpdateConnectionState` (vtables `0x1BEB10/0x1BEB30/0x1BEAF0`) | + BT + DNS sources | [code]; BT/DNS versions strings and code in MHI2Q **not present** |
+| DSI | `connectDevice(deviceID, method)`, slot `0x1C15FC→0x183020`. `updateDiscoveredDevices 0x183678` has a 0x24-byte payload `{deviceID, deviceName, connectionType, deviceAddress, connectionMethod}`, a state filter {0,2} and requestType 1/2. | Same schema, confirmed in ems_table | [code] and ems_table.json |
+| ASI appState | SI — **client** `asi.media.smartphoneapp.ISmartPhoneApp` (proxy ctor `0x1679DC`, ikey `CD4FD849-…`, reply-reg `C2B7AEDC-…`); `OnEventAppState 0x186B00` (`+1240` appId, `+1244` oldState, `+1256` deviceID → gate `0x168F28`, `+1260/1264` retries, `+1376` portReset, `+1378` teardownIndication, `+1380` restartMe) | same chain DIO→ASI→SI | [code] |
+| Controller-queue channel | **exists**: `CTraceCallback` (ctor `0x18C6FC`, dispatcher `0x18D13C`): `si_connectDevice` case4 → enqueue `FakeConnectDevice 0x1286C8`; also `si_disconnectDevice`, `si_factorySettings`, `si_fakeSWDL*`, `si_flush`, `si_stopApplication` | similar through mediator | [code]; channel requires existing record |
+| Wireless subsystem | **completely absent**: 0 lines/import `dns_sd`, BT-services, 5GHz; `WIRELESS*` line — USB class-code enum, not CarPlay | full | grep + imports [code] |
+| USB re-arm | our patch `0x17FDB4` (AND R3,R9,LR,LSR #6) — keep | donor equivalent not required | [code] |
 
-**Следствия для регистрации [вывод, код]**: чтобы «телефон появился в штатном списке SI», достаточно (а) вставить запись в discovered-список с `connectionType=2`, vendorID=0x05AC, нужной маской методов и валидным `state` (∉{0,2} для публикации), (б) дёрнуть `updateDiscoveredDevices 0x183678`. Оба действия не требуют новых объектов: список и функция существуют. Прямая запись в Java-модели 4239/4552 не нужна и не рассматривается.
+**Consequences for registration [output, code]**: to have "phone appear in stock SI list", insert a record in the discovered list with `connectionType=2`, vendorID=0x05AC, appropriate method mask, and valid `state` (∉{0,2} for publication), and trigger `updateDiscoveredDevices 0x183678`. Neither action requires new objects: the list and function already exist. Direct Java model 4239/4552 write is not needed and not considered.
 
-**appState-корреляция (вопрос 5)**: MHI2Q `0x186B00` связывает appState с устройством по `+1256 deviceID` и `+1240 appId`; sender/instance identity в payload отсутствует — план уже требует барьер/дренаж между поколениями child'ов; RE это подтверждает: запоздавшее событие старого DIO с тем же deviceID неотличимо без внешнего барьера. Что останавливает startup-таймер и что значит STARTED: в доноре HMI-отчёт задерживается до `INITIALIZED` (case 5, поле `+1928`, `HmiReportDelayExpired`); таймер arm'ится при spawn (точная функция не найдена ни в доноре, ни в MHI2Q — [гипотеза]: monitor-поток `CProcessHandling`; для порта важно, что бюджет `startupTimeout 10000` в `carplay_child.json` уже измерен нашими нагрузками).
+**appState-correlation (question 5)**: MHI2Q `0x186B00` correlates appState with the device via `+1256 deviceID` and `+1240 appId`; sender/instance identity in payload is absent — the plan already requires a barrier/drain between child generations; RE confirms this: a delayed event from an old DIO with the same deviceID is indistinguishable without an external barrier. What stops the startup timer and what does STARTED mean: in the donor HMI report, it is delayed until `INITIALIZED` (case 5, field `+1928`, `HmiReportDelayExpired`); the timer is armed upon spawn (exact function not found in donor or MHI2Q — [hypothesis]: monitor-thread `CProcessHandling`; for the port, it is important that the budget `startupTimeout 10000` in `carplay_child.json` is already measured by our loads).
 
 ---
 
-## 🗺 Таблица соответствий MH2p → MHI2Q (вопрос 12 сжата до переносимых сущностей)
+## 🗺 Table of correspondences MH2p → MHI2Q (question 12 compressed to portable entities)
 
-| Донор P2712 (VA) | Роль | MHI2Q-эквивалент | Способ адаптации (вариант A) |
+| Donor P2712 (VA) | Role | MHI2Q-equivalent | Adaptation method (variant A) |
 |---|---|---|---|
-| `SBluetoothDevice` ASI-событие (`0xB0EC0`) | источник identity | **нет** — Rust-демон | graft: `UPSERT_PHONE` → вставка записи в список `+440/+448` (поля `+0/+16=0x05AC/+28=2/+32/+44/+116/+36`), затем вызов `0x183678` |
-| `sub_9124C/99B08/96E9C/94FA0` | поиск/создание записи | accessor-семейство `0x168F28/0x168D4C/0x168DFC`; точная вставка не закреплена | stage 1: закрепить адрес вставки (кандидат кластер `0x16EEF4`); trampoline переиспользует accessor'ы |
-| `iap2WirelessCarPlayUpdate` (`0x97D38`), флаги `+272/+408/+1520` | wireless-состояние записи | нет | side-table рядом со записью (не менять layout) ИЛИ биты в `+44` deviceFlags (есть свободные константы DEVICE_FLAG_*) |
-| `mergeDevices` (`0x97684`) | дедуп двух транспортов | нет | graft: сопоставление по mac/serial при UPSERT (у нас identity authoritative из Rust — дедуп упрощается до «найти по ключу») |
-| `onJob_connect` гейты (`0xBEC4C`) + `sub_9CCA8` | разделение USB/WLAN | MHI2Q `0x188070` → `0x1800B0` всегда USB | **главный шов**: trampoline в ветке prepare: если record `+28==2` → wireless-prepare (флаг, `PREPARED(17)`) вместо `MediaConnectorHandler_prepare 0x1800B0` |
-| `prepareWiFiDevice` (`0xBCFD4`) / `cleanupWiFiDevice` (`0xBD1B0`) | WLAN prepare/teardown | нет | порт логики в graft-код (десятки строк, не подсистема) |
-| `startActiveApp`/`CProcessHandling::launch` (`0xBC2E0/0xC2C94`) | spawn child | есть (ProcessTNG в libosal; точка вызова не закреплена) | stage 1: найти точку spawn; per-child режим — параметр/окружение spawn-спецификации |
-| retry/timeout case 9 (`0xBF828`) | ошибки | `0x186B00` (та же структура, задокументирована в SI_STACK) | graft: для WLAN-записей route в soft-cleanup (не `SwitchPort/RestartDeviceStack/stopncm`) |
-| `onJob_carPlayWifiDeviceDisconnected` (`0x8F288`) | wifi-loss teardown | нет | graft: наш источник события (Rust/mDNS) → тот же слот состояния `vtable+32` (или напрямую cleanup-функцию) |
-| `CWiFiAPInfoProvider` + флаг 5GHz `+1520` | admission | нет | не переносить; константа available=true в graft |
-| `CDNSServiceDiscoveryService` (в SI) | mDNS-браузер телефона | **нет; mDNS сегодня в Rust/bridge** | НЕ переносить в SI (владение mDNS остаётся у Rust-инфраструктуры); SI не становится вторым браузером |
-| `iap2connectionmanager` (child) | iAP2-стек | **нет; iAP2 сегодня в Rust** | не переносить; донорский bootstrap отключается целиком (см. ниже) |
-| `CSmartphoneBluetoothWrapper` (сервер ASI BT) | приём BT-событий | нет | не переносить; события идут от Rust через наш контролируемый вход (trace-канал/локальный endpoint) |
-| DSI `connectDevice(method)` / `si_connectDevice` case4 | ACTIVATE | оба есть | использовать как есть: ACTIVATE = `FakeConnectDevice` enqueue (`0x1286C8`) или DSI |
-| DSI-payload appState/updateDiscoveredDevices | наружу к HMI | идентичен | ничего |
+| `SBluetoothDevice` ASI-event (`0xB0EC0`) | identity source | **none** — Rust daemon | graft: `UPSERT_PHONE` → insert record in list `+440/+448` (fields `+0/+16=0x05AC/+28=2/+32/+44/+116/+36`), then call `0x183678` |
+| `sub_9124C/99B08/96E9C/94FA0` | search/creation | accessor-family `0x168F28/0x168D4C/0x168DFC`; exact insertion not pinned | stage 1: pin insertion address (candidate cluster `0x16EEF4`); trampoline reuses accessors |
+| `iap2WirelessCarPlayUpdate` (`0x97D38`), flags `+272/+408/+1520` | wireless state record | none | side-table next to record (do not change layout) OR bits in `+44` deviceFlags (free constants DEVICE_FLAG_*) |
+| `mergeDevices` (`0x97684`) | deduplication of two transports | none | graft: match by mac/serial on UPSERT (we have authoritative identity from Rust — dedup simplifies to "find by key") |
+| `onJob_connect` gates (`0xBEC4C`) + `sub_9CCA8` | USB/WLAN Split | MHI2Q `0x188070` → `0x1800B0` always USB | **main show**: trampoline in the prepare branch: if record `+28==2` → wireless-prepare (flag, `PREPARED(17)`) instead of `MediaConnectorHandler_prepare 0x1800B0` |
+| `prepareWiFiDevice` (`0xBCFD4`) / `cleanupWiFiDevice` (`0xBD1B0`) | WLAN prepare/teardown | none | port logic in graft-code (dozens of lines, not a subsystem) |
+| `startActiveApp`/`CProcessHandling::launch` (`0xBC2E0/0xC2C94`) | spawn child | there is (ProcessTNG in libosal; call point not pinned) | stage 1: find spawn point; per-child mode — spawn specification parameter/environment |
+| retry/timeout case 9 (`0xBF828`) | errors | `0x186B00` (same structure, documented in SI_STACK) | for WLAN recordings, route in soft-cleanup (not `SwitchPort/RestartDeviceStack/stopncm`) |
+| `onJob_carPlayWifiDeviceDisconnected` (`0x8F288`) | wifi-loss teardown | none | graft: our event source (Rust/mDNS) → the same `vtable+32` state slot (or directly to the cleanup function) |
+| `CWiFiAPInfoProvider` + flag 5GHz `+1520` | admission | none | do not transfer; set constant available=true in graft |
+| `CDNSServiceDiscoveryService` (in SI) | mDNS Browser of the Phone | **No; mDNS today in Rust/bridge** | Do not transfer ownership of mDNS to SI (Rust-infrastructure retains ownership of mDNS); SI does not become a second browser |
+| `iap2connectionmanager` (child) | iAP2 stack | Implemented in Rust on MHI2Q | Leave the donor bootstrap disabled (see below). |
+| `CSmartphoneBluetoothWrapper` (ASI BT server) | reception of BT events | none | do not transfer; events flow from Rust through our controlled input (trace-channel/local endpoint) |
+| DSI `connectDevice(method)` / `si_connectDevice` case4 | ACTIVATE | Both are present. | use as is: ACTIVATE = `FakeConnectDevice` enqueue (`0x1286C8`) or DSI |
+| DSI appState/updateDiscoveredDevices payload | Output to the HMI | Identical | No adaptation required |
 
-**Границы владения bootstrap (вопрос 7)**: донорский iAP2/MFi/SDP целиком живёт в `iap2connectionmanager` + платформенном BT-процессе. В варианте A донорский bootstrap **не активируется вообще** — в MHI2Q нет ни кода, ни сервиса; Rust остаётся единственным владельцем RFCOMM/iAP2/MFi. Событийный минимум, который SI ждёт от «трансорта», в порту заменяется двумя нашими входами: UPSERT_PHONE (identity) и ACTIVATE (trace-case 4). Двойного владельца iAP2-транспорта не возникает **[код: в MHI2Q SI нет iAP2-стека вовсе]**.
+**Bootstrap Ownership Boundaries (Question 7)**: the donor iAP2/MFi/SDP bootstrap fully resides in `iap2connectionmanager` + the platform's BT process. In variant A, the donor bootstrap **is not activated at all** — there is no code or service in MHI2Q; Rust remains the sole owner of RFCOMM/iAP2/MFi. The minimal event set that SI expects from the "transport" is replaced in the port with two of our inputs: UPSERT_PHONE (identity) and ACTIVATE (trace-case 4). There is no dual ownership of the iAP2 transport **[code: SI has no iAP2 stack in MHI2Q]**.
 
 ---
 
-## 📊 Сводные enum и структуры (доказательства)
+## 📊 Summary enums and structures (proofs)
 
-### EAppState (идентичен в обоих; MHI2Q `0x172D5C`, донор `sub_9DC9C`) [код]
+### EAppState (identical in both; MHI2Q `0x172D5C`, donor `sub_9DC9C`) [code]
 
 `0 UNKNOWN, 1 STARTING, 2 STARTED, 3 SERVICE_STARTED, 4 INITIALIZING, 5 INITIALIZED, 6 DEINITIALIZING, 7 DEINITIALIZED, 8 STOPPING, 9 STOPPED, 10 SERVICE_STOPPED, 11 ERROR_SETUP, 12 ERROR_RUNTIME, 13 TIMEOUT_WATCHDOG, 14 TIMEOUT_STARTUP, 15 TIMEOUT_SHUTDOWN, 16 PREPARING, 17 PREPARED, 18 CLEANUP_RUNNING, 19 CLEANUP_DONE, 20 START_RETRY`
 
-### EConnectionType [код] (MHI2Q `0x173148`; донор `sub_9DEE8`)
+### EConnectionType [code] (MHI2Q `0x173148`; donor `sub_9DEE8`)
 
 `0=UNKNOWN, 1=USB, 2=WLAN`
 
-### EConnectionMethod-маска [код] (MHI2Q `0x180EDC`; донор `dword_EE93C`)
+### EConnectionMethod-mask [code] (MHI2Q `0x180EDC`; donor `dword_EE93C`)
 
-`0x01=MIRRORLINK, 0x02=CARPLAY, 0x04=GAL, 0x08=CARLIFE` (донор дополнительно `0x20=ALIBOX`). DSI `connectDevice(deviceID, method)` на MHI2Q ждёт эту маску; CarPlay = `0x02`.
+`0x01=MIRRORLINK, 0x02=CARPLAY, 0x04=GAL, 0x08=CARLIFE` (donor additionally `0x20=ALIBOX`). DSI `connectDevice(deviceID, method)` on MHI2Q waits for this mask; CarPlay = `0x02`.
 
-### Record MHI2Q discovered-списка [код]
+### Record MHI2Q discovered-list [code]
 
-`+0` deviceID · `+8/+12` ключ поиска · `+16` vendorID u16 · `+28` connectionType · `+32` маска поддерживаемых типов · `+36` deviceAddress · `+44` deviceFlags · `+116` deviceName · `+200` state. Контейнер: count `+440`, vector `+448` (fallback `+232/+240`). Flags-константы в symbols.json: `CARPLAY_VERIFIED 0x1B2F74`, `CARPLAY_TEMPORARY_BLOCKED 0x1B2724`, `IAP1_LAUNCHED 0x1B2F90`, `DEACTIVATED 0x1B2F60`.
+`+0` deviceID · `+8/+12` search key · `+16` vendorID u16 · `+28` connectionType · `+32` supported types mask · `+36` deviceAddress · `+44` deviceFlags · `+116` deviceName · `+200` state. Container: count `+440`, vector `+448` (fallback `+232/+240`). Flag constants in symbols.json: `CARPLAY_VERIFIED 0x1B2F74`, `CARPLAY_TEMPORARY_BLOCKED 0x1B2724`, `IAP1_LAUNCHED 0x1B2F90`, `DEACTIVATED 0x1B2F60`.
 
-### Запись донора (wireless-поля) [код]
+### Donor recording (wireless fields) [code]
 
-`+52` vendorID u16 · `+120` MAC (retry-путь) · `+162` vendorID (activeApp-контекст, `sub_9CD48`) · `+168` connectionType/identity · `+176` capability-биты (проверка `&4`) · `+232` required-IAP2-info маска · `+272` wireless state (1/2) · `+408` capability flags (bit1 = BT-identity).
+`+52` vendorID u16 · `+120` MAC (retry path) · `+162` vendorID (activeApp context, `sub_9CD48`) · `+168` connectionType/identity · `+176` capability bits (check `&4`) · `+232` required-IAP2-info mask · `+272` wireless state (1/2) · `+408` capability flags (bit1 = BT-identity).
 
 ---
 
-## ⚙️ Минимальные точки вмешательства (вопрос 10, вариант A)
+## ⚙️ Minimal intervention points (question 10, option A)
 
-Все швы — в **re-arm SI** (`606236a8…`), guarded-грaft по образцу существующей практики (4-байтовый re-arm + `LD_PRELOAD`-хуки). Ничего из этого не трогает wired-путь при выключенной фиче.
+All seams are in **re-arm SI** (`606236a8…`), guarded graft following existing practice (4-byte re-arm + `LD_PRELOAD` hooks). Nothing in this touches the wired path when the feature is disabled.
 
-| # | Шов | Механизм | Содержание |
+| # | Seam | Mechanism | Content |
 |---|---|---|---|
-| 1 | Вставка WLAN-записи | guarded call из адаптера после инициализации SI (не в loader-constructor) | создать record (reuse accessor'ов `0x168D4C/0x168DFC` + найденная в stage 1 вставка), поля из «Записи MHI2Q», `connectionType=2`; триггер `0x183678` |
-| 2 | ACTIVATE | **без шва**: trace-канал `si_connectDevice` (case 4, `0x18D358` → `0x1286C8`) или DSI `connectDevice` | подаётся из Rust через существующий механизм; требует существующей записи (шов 1) |
-| 3 | Wireless-prepare | trampoline **на входе `0x1800B0`** (все 3 места вызова накрываются одним слотом, см. Q4) | если record `+28==2`: флаг wireless, push `PREPARED(17)`-эквивалент, НЕ вызывать MediaConnector; иначе оригинал |
-| 4 | Spawn-режим | **интерпозер `spawn` (libc) в si_adapter.so** — без байтов SI: envv для path carplay_startup.sh (Q1) | per-child `MHI2Q_DIO_OWNER_MODE=wireless` в envv конкретного spawn'а; не трогать глобальное окружение SI |
-| 5 | Wireless-cleanup | trampoline **на входе `0x17FC48`** (12 мест вызова в 6 FSM-функциях накрываются одним слотом, см. Q4) | для WLAN-записей: минимальный cleanup (child stop/reap + освобождение записи) **без** `SwitchPort/RestartDeviceStack/stopncm/otg`; читается до сброса контекста; инварианты Q5 |
-| 6 | Wifi-loss вход | локальный endpoint адаптера → задание в controller-queue | потребитель = донорская семантика `0x8F288` (слот состояния с force=1); сокетный worker только ставит задания |
-| 7 | appState-барьер | вне SI (план stage 4) | дренаж очереди ASI между поколениями; RE подтвердил отсутствие sender-identity в payload |
+| 1 | Insert WLAN record | guarded call from adapter after SI initialization (not in loader-constructor) | create record (reuse accessors `0x168D4C/0x168DFC` + found in stage 1 insertion), fields from "MHI2Q record", `connectionType=2`; trigger `0x183678` |
+| 2 | ACTIVATE | **no seam**: trace channel `si_connectDevice` (case 4, `0x18D358` → `0x1286C8`) or DSI `connectDevice` | passed through existing mechanism; requires existing record (seam 1) |
+| 3 | Wireless prepare | trampoline **at `0x1800B0` entry** (all 3 call sites covered by one slot, see Q4) | if record `+28==2`: wireless flag, push `PREPARED(17)` equivalent, do not call MediaConnector; otherwise original |
+| 4 | Spawn mode | **interposer `spawn` (libc) in si_adapter.so** — no SI bytes: envv for path carplay_startup.sh (Q1) | per-child `MHI2Q_DIO_OWNER_MODE=wireless` in envv of specific spawn; do not touch global SI environment |
+| 5 | Wireless-cleanup | trampoline **at `0x17FC48`** (12 calls in 6 FSM functions covered by one slot, see Q4) | for WLAN recordings: minimal cleanup (child stop/reap + record release) **without** `SwitchPort/RestartDeviceStack/stopncm/otg`; reads until context reset; invariants Q5 |
+| 6 | Wifi-loss entry | local endpoint adapter → task in controller-queue | consumer = donor semantics `0x8F288` (state slot with force=1); socket worker only queues tasks |
+| 7 | appState barrier | outside SI (stage 4 plan) | drain ASI queue between generations; RE confirmed absence of sender-identity in payload |
 
-Против-паттерны (из плана и Landmines, подтверждены RE): не менять layout нативных объектов (side-table вместо полей), не инициализировать graft в `.init_array`, не звать FSM из сокетного потока (только queue), не трогать глобальное окружение SI, сохранять байты `0x7FDB4`.
+Anti-patterns (from plan and Landmines, confirmed by RE): do not change layout of native objects (side-table instead of fields), do not initialize graft in `.init_array`, do not call FSM from socket thread (only queue), do not touch SI global environment, preserve bytes `0x7FDB4`.
 
-Для варианта B минимальный набор был бы (для протокола, не для плана): предоставить `libcpp-ne.so.5` или статизировать 19 символов, перебазировать PIE→ET_EXEC, 6 сигнатурных шимов, 2 недостающих метода libcomm, 4 мелких символа, и написать **два новых ASI-сервиса** (BT-провайдер `SBluetoothDevice` и WLAN-info) + перенести `iap2connectionmanager`. Это и есть численное обоснование выбора A.
-
----
-
-## 🧪 План первых исполнимых проверок (disposable QNX, без HU)
-
-1. **Native discovery без USB** (stage 2 плана): candidate SI с швами 1–2; через локальный endpoint подать UPSERT → наблюдать в slog `updateDiscoveredDevices`-payload (строка `\n\tdeviceID=%i, deviceName=%s, connectionType=%s…` на `0x1B56D4`) с `connectionType=WLAN`; негатив: дубликат, rename, remove, state-фильтр.
-2. **SI-owned child**: швы 3–4; ACTIVATE по `si_connectDevice` → в логах FSM должен пойти путь prepare-без-MediaConnector и spawn wrapper'а с `MHI2Q_DIO_OWNER_MODE=wireless`; счётчики запрещённых операций (SwitchPort/`start_stack::`/`stopncm`) обязаны остаться нулями — fixture должна **фейлить** тест при их появлении (не «стаб-успех»).
-3. **Wireless timeout без USB recovery**: не отвечающий vphone → `TIMEOUT_STARTUP` → cleanup по шву 5; assert: `carplay0` не тронут, `usb_ctrl1` без `start_stack`-записей, retry уходит в downtime-очередь.
-4. **Reconnect**: повторный UPSERT+ACTIVATE того же ключа → тот же deviceID (дедуп), один новый child.
-5. **USB priority**: втыкание USB-записи (через fixture MediaConnector) при активной wireless-сессии → корректный teardown WLAN-ветки и обычный wired-путь; обратный возврат по политике.
-6. Только затем — Rust/vphone (донорский порядок «BT→identify→wifi→DNS→spawn→receiver→StartSession» переносится в асинхронный гейт демона, который уже ждёт receiver pi).
-
-Каждый шаг фиксирует: SHA кандидата, diff-манифест швов, slog-строки с адресами, счётчики запрещённых операций.
+For variant B, the minimal set would be (for the protocol, not the plan): provide `libcpp-ne.so.5` or staticize 19 symbols, relink PIE→ET_EXEC, 6 signature shims, 2 missing libcomm methods, 4 minor symbols, and write **two new ASI services** (BT provider `SBluetoothDevice` and WLAN-info) + move `iap2connectionmanager`. This is the numerical justification for choosing A.
 
 ---
 
-## ⚠️ Гипотезы, риски, неизвестные
+## 🧪 Plan for first disposable checks (disposable QNX, without HU)
 
-| # | Утверждение | Уровень | Как проверить |
+1. **Native discovery without USB** (stage 2 plan): candidate SI with slots 1–2; send UPSERT via local endpoint → observe in slog `updateDiscoveredDevices`-payload (string `\n\tdeviceID=%i, deviceName=%s, connectionType=%s…` at `0x1B56D4`) with `connectionType=WLAN`; negative: duplicate, rename, remove, state-filter.
+2. **SI-owned child**: slots 3–4; ACTIVATE via `si_connectDevice` → in FSM logs, path should be prepare-without-MediaConnector and spawn wrapper with `MHI2Q_DIO_OWNER_MODE=wireless`; counters for forbidden operations (SwitchPort/`start_stack::`/`stopncm`) must remain zero — fixture must **fail** the test if they appear (not "stable success").
+3. **Wireless timeout without USB recovery**: non-responding vphone → `TIMEOUT_STARTUP` → cleanup via slot 5; assert: `carplay0` unchanged, `usb_ctrl1` without `start_stack` records, retry goes to downtime queue.
+4. **Reconnect**: repeated UPSERT+ACTIVATE with the same key → same deviceID (dedup), one new child.
+5. **USB priority**: plugging in a USB recording (via fixture MediaConnector) during an active wireless session → proper teardown of the WLAN branch and a regular wired path; return to policy.
+6. Only then — Rust/vphone (the donor's order "BT→identify→wifi→DNS→spawn→receiver→StartSession" is transferred to an asynchronous gate daemon, which already waits for the receiver pi).
+
+Each step records: candidate SHA, diff manifest of patches, slog lines with addresses, counters of forbidden operations.
+
+---
+
+## ⚠️ Hypotheses, Risks, Unknowns
+
+| # | Assertion | Level | How to Verify |
 |---|---|---|---|
-| 1 | Java/HMI MHI2Q корректно отображает `connectionType=2` | гипотеза (тип есть в DSI/мапперах) | disposable QNX: fake DSI-клиент публикует WLAN-устройство → наблюдать j9/HMI-логи |
-| 2 | Точка вставки в discovered-список = кластер `0x16EEF4` | гипотеза (IDB-дыра `0x182F00–0x183100`) | доопределить функции в IDB; host-fixture на оригинальных инструкциях |
-| 3 | Слоты `0x170C68` для GAL(4)→0 и CARLIFE(8)→1 | сомнительно (CARPLAY 2→0 согласован) | живой прогон `si_connectDevice` с разными method |
-| 4 | Startup-таймер arm'ится в spawn-механизме | гипотеза | трассировка на disposable QNX по факту нахождения точки spawn |
-| 5 | Браузер донора стартует до spawn (иначе cold-start цикл) | гипотеза (порядок browse↔spawn) | stage 3 vphone: холодная попытка без предзапущенного DIO |
-| 6 | Физический iPhone согласен на 2.4 GHz AP | вне статики | hardware-тест (план stage 7); vphone-протокол уже пройден |
-| 7 | state-фильтр `∈{0,2}` не скроет нашу запись | код, но значения state при вставке подобрать | шаг 1 плана проверок |
-| 8 | Запоздалое appState старого DIO | известный риск плана | барьер stage 4; RE подтвердил отсутствие sender-identity |
-| 9 | PIE/libcpp-блокеры неустранимы «малой кровью» | код-факт | при желании — disposable QNX запуск донора (упадёт на загрузчике) |
-| 10 | CarPlay-медиа не требует SI-браузера (наш Rust-mDNS эквивалентен донорскому) | обосновано архитектурно | vphone stage 6 уже частично доказал независимость discovery |
+| 1 | Java/HMI MHI2Q correctly displays `connectionType=2` | hypothesis (type exists in DSI/mappers) | disposable QNX: fake DSI-client publishes WLAN device → observe j9/HMI logs |
+| 2 | Insertion point in discovered list = cluster `0x16EEF4` | hypothesis (IDB-hole `0x182F00–0x183100`) | define functions in IDB; host-fixture on original instructions |
+| 3 | Slots `0x170C68` for GAL(4)→0 and CARLIFE(8)→1 | questionable (CARPLAY 2→0 is agreed) | live run of `si_connectDevice` with different methods |
+| 4 | Startup timer arm'ed in spawn mechanism | hypothesis | tracing on disposable QNX upon finding the spawn point |
+| 5 | Browser donor starts before spawn (otherwise cold-start cycle) | hypothesis (order browse↔spawn) | stage 3 vphone: cold attempt without pre-launched DIO |
+| 6 | Physical iPhone agrees to 2.4 GHz AP | out of statics | hardware test (stage 7 plan); vphone protocol already passed |
+| 7 | State filter `∈{0,2}` will not hide our recording | code, but values of state to be chosen upon insertion | step 1 of the verification plan |
+| 8 | Late appState from old DIO | known risk of the plan | barrier stage 4; RE confirmed absence of sender-identity |
+| 9 | PIE/libcpp-blockers are not eliminable with "small blood" | code-fact | if desired — disposable QNX launch of the donor (will crash on the loader) |
+| 10 | CarPlay media does not require SI-browser (our Rust-mDNS equivalent to the donor's) | architecturally justified | vphone stage 6 already partially proved independence of discovery |
 
 ---
 
-## 🔌 Гибридная схема: открытые вопросы, закрытые проверкой (2026-10-19, дополнение)
+## 🔌 Hybrid Scheme: Open Questions, Closed by Verification (2026-10-19, addition)
 
-Гибрид «небольшое расширение SI + si_adapter.so с изменяемой логикой» принят как основной. Число трамплинов **не финализировано** — фиксируется после проверок ниже. Вопросы 1–4 и 7 закрыты статикой на уровне декомпиляции; 5–6 — контракты, обязательные для build_candidate.py.
+The hybrid "small SI expansion + si_adapter.so with changeable logic" is accepted as the main one. The number of trampolines **is not finalized** — it is fixed after the checks below. Questions 1–4 and 7 are closed by static analysis at the decompilation level; 5–6 are covered by build_candidate.py contracts.
 
-### Q1. Per-child окружение — закрыто [код]
+### Q1. Per-child environment — closed [code]
 
-`ProcessTNG::start` (libosal `0x5244C`) только блокирует, проверяет «нет живого child'а» и зовёт `startChild`. Вся механика — в **`ProcessTNG::startChild` (libosal `0x518A8`, файл `osal/qnx/ProcessTNG.cxx`)**:
+`ProcessTNG::start` (libosal `0x5244C`) only blocks, checks for "no live child", and calls `startChild`. The mechanics are in **`ProcessTNG::startChild` (libosal `0x518A8`, file `osal/qnx/ProcessTNG.cxx`)**:
 
-- `argv` строится из `this+24` (executable, ставится `setExecutable`) и вектора аргументов;
-- **`envv` строится из собственного вектора ProcessTNG** (`this+40` счётчик, `this+44` массив, шаг 24 байта, склейка `name=value` + `strdup`) — это те самые `envs` из `carplay_child.json`;
-- fd-мапа 0/1/2 (stdin/stdout/stderr, с `/dev/null`-подстановкой), `inheritance_t` с приоритетом и сигнальной маской;
-- финал: **`spawn(path, 3, fd_map, inherit, argv, envv)`** — QNX-native spawn, окружение — **явный аргумент**, `environ` родителя не используется, `putenv` к child'ам отношения не имеет.
+- `argv` is built from `this+24` (executable, set with `setExecutable`) and a vector of arguments;
+- **`envv` is built from the ProcessTNG's own vector** (`this+40` counter, `this+44` array, step 24 bytes, concatenation `name=value` + `strdup`) — these are the `envs` from `carplay_child.json`;
+- fd-map 0/1/2 (stdin/stdout/stderr, with `/dev/null` substitution), `inheritance_t` with priority and signal mask;
+- final: **`spawn(path, 3, fd_map, inherit, argv, envv)`** — QNX-native spawn, environment is **an explicit argument**, `environ` from the parent is not used, `putenv` does not affect child processes.
 
-Следствие: per-child инъекция — **интерпозер `spawn` из libc** (вызов libosal идёт через GOT libosal; preload биндится раньше; DT_SYMBOLIC не мешает — `spawn` в libosal не определён). Интерпозер видит весь кортеж `(path, fd_count, fd_map, inherit, argv, envv)`, для совпавшего path (carplay_startup.sh) добавляет/заменяет записи envv и зовёт реальный `spawn`. Ноль байт SI, ноль утечки окружения к gal/mirrorlink/carlife (каждому spawn'у — свой envv). `setExecutable`/`start` остаются наблюдательными интерпозерами (ключ и лог).
+Consequence: per-child injection — **interposer `spawn` from libc** (the call to libosal goes through the GOT in libosal; preload is bound earlier; DT_SYMBOLIC does not interfere — `spawn` in libosal is not defined). The interposer sees the entire tuple `(path, fd_count, fd_map, inherit, argv, envv)`, and for a matching path (carplay_startup.sh), it adds or replaces envv entries and calls the real `spawn`. No bytes SI, no environment leakage to gal/mirrorlink/carlife (each spawn gets its own envv). `setExecutable`/`start` remain passive interposers (key and log).
 
-### Q2. Точка старта адаптера — решена без нового шва [код]
+### Q2. Adapter start point — solved without a new seam [code]
 
-- Тред-старт: первый вызов любого интерпозера из lifecycle-whitelist — в SI это гарантированно вызываемые на старте `servmngt::Application::reportAppRunMode` (PLT `0x1151FC`, вызов `0x154BBC`), `reportSystemRunMode` (`0x1156A0`, вызов `0x154BF4`), `setWatchdogPeriod` (`0x1151CC`, вызов `0x154DA4`) — все из `CServiceManagementApp` (регион `0x154B60–0x154E00`, в IDB дыра анализа, код читается). Конструктор остаётся инертным (Landmine `.init_array`).
-- Готовность — не порядок инициализации, а **проверяемый предикат**: `Impl+144 == 2` (устанавливается `startClass 0x180944` при успешном «Startup triggered») **и** валидный инстанс контроллера. До выполнения предиката адаптер не публикует слоты и не принимает работу; смена run-mode повторяет lifecycle-вызовы — старт идемпотентен.
-- Поллинг ведёт единственный worker адаптера; он же владеет сокетом и очередью в SI.
+- Thread start: the first call to any interposer from the lifecycle-whitelist — in SI, this is guaranteed to be `servmngt::Application::reportAppRunMode` (PLT `0x1151FC`, call `0x154BBC`), `reportSystemRunMode` (`0x1156A0`, call `0x154BF4`), `setWatchdogPeriod` (`0x1151CC`, call `0x154DA4`) — all from `CServiceManagementApp` (region `0x154B60–0x154E00`, IDB analysis hole, code readable). The constructor remains inert (Landmine `.init_array`).
+- Readiness — not the order of initialization, but a **checked predicate**: `Impl+144 == 2` (set by `startClass 0x180944` upon successful "Startup triggered") **and** a valid controller instance. Until the predicate is satisfied, the adapter does not publish slots or accept work; changing run-mode repeats lifecycle-calls — start is idempotent.
+- The single worker of the adapter handles polling; it also owns the SI socket and queue.
 
-### Q3. Вход в очередь SI — механизм закреплён [код]
+### Q3. Entry into SI queue — mechanism secured [code]
 
-- Job: свежий heap-объект **0x28 байт**: `operator new(0x28)` + ctor `0x129394` (хелпер `0x1293D8`); поля `+0` vtable, `+8` AO-id цели, `+28` deviceID, `+32` method.
-- Enqueue: `Mediator_enqueueJob 0x13F4F4(job, oob)` — валидирует AO-id (1..5), лог `[CMediaActiveObjectMediator] enqueueJob`, передаёт в очередь `sub_13F22C`. Продюсер-обёртка `FakeConnect_enqueue 0x1286C8(listener, deviceID, &method)` (вызовы: trace case 4 `0x18D358`, teardown case 19 `0x1871D4`).
-- Диспетч: `Job_dispatch_toListener 0x128DBC` — резолвит listener по AO-id (`0x128978`) и зовёт **виртуальный слот listener'а `vtable+24(listener+4, job[7]=deviceID, job+32=&method)`** — поведение принадлежит listener'у контроллера, а не job'у.
-- Владение: job аллоцируется на каждый запрос и передаётся медиатору по указателю; удаление — на стороне SI (место удаления — в цикле dispatch AO; закрепить в этапе 1).
+- Job: a fresh heap object **0x28 bytes**: `operator new(0x28)` + ctor `0x129394` (helper `0x1293D8`); fields `+0` vtable, `+8` AO-id of the target, `+28` deviceID, `+32` method.
+- Enqueue: `Mediator_enqueueJob 0x13F4F4(job, oob)` — validates AO-id (1..5), logs `[CMediaActiveObjectMediator] enqueueJob`, and queues it to `sub_13F22C`. Producer wrapper `FakeConnect_enqueue 0x1286C8(listener, deviceID, &method)` (calls: trace case 4 `0x18D358`, teardown case 19 `0x1871D4`).
+- Dispatcher: `Job_dispatch_toListener 0x128DBC` resolves the listener by AO-id (`0x128978`) and calls the **virtual slot of the listener `vtable+24(listener+4, job[7]=deviceID, job+32=&method)`**. The behavior belongs to the listener of the controller, not the job.
+- Ownership: the job is allocated for each request and passed to the mediator via a pointer; deletion occurs on the SI side (deletion takes place in the dispatch AO cycle; pin this in stage 1).
 
-Контракт очереди адаптера: job'ы адаптера — **стандартный 40-байтный layout**, аллокация через хелпер SI; дискриминатор — зарезервированное значение `method` (опкод адаптера); **трамплин на диспетчере listener'а** (путь `0x1653C0`/`0x165390`) направляет опкод адаптера в обработчик адаптера, всё остальное — в оригинал. Так все мутации SI выполняются на треде контроллера, последовательно с `onJob_connect`/appState, а владение/удаление полностью SI-шные. Тест «безопасная передача задания» = прогон no-op job'а через этот контур до любых мутаций.
+Adapter queue contract: adapter jobs have a **standard 40-byte layout**, allocated via SI helper; discriminator is a reserved value `method` (adapter opcode); a **trampoline to the listener dispatcher** (path `0x1653C0`/`0x165390`) directs the adapter opcode to the adapter handler, while everything else goes to the original. This ensures all SI mutations are performed on the controller thread, sequentially with `onJob_connect`/appState, and are fully SI-owned. The "safe job transfer" test = runs a no-op job through this pipeline before any mutations.
 
-### Q4. Cleanup/prepare — перепись мест вызова [код]
+### Q4. Cleanup/Prepare — inventory/cleanup of [code] calls
 
-| Функция | Физические места вызова | Вывод |
+| Function | Physical call locations | Output |
 |---|---|---|
-| `MediaConnectorHandler_prepare 0x1800B0` | 3: `0x1877DC`, `0x187800` (оба в `0x186B00`), `0x18830C` (в `0x188070` onJob_connect) | патчить call-site'ы бессмысленно |
-| `MediaConnectorHandler_cleanup 0x17FC48` | **12 в 6 функциях**: `0x18641C`(×2), `0x186B00`(×3: `0x187430/0x187484/0x187554`), `0x187DD0`, `0x188BE4`(×2), `0x189888`(×2), `0x18A3F8`(×2) | только вход центральной функции |
+| `MediaConnectorHandler_prepare 0x1800B0` | 3: `0x1877DC`, `0x187800` (both in `0x186B00`), `0x18830C` (in `0x188070` onJob_connect) | patching call-sites is meaningless |
+| `MediaConnectorHandler_cleanup 0x17FC48` | **12 in 6 functions**: `0x18641C`(×2), `0x186B00`(×3: `0x187430/0x187484/0x187554`), `0x187DD0`, `0x188BE4`(×2), `0x189888`(×2), `0x18A3F8`(×2) | only input to central function |
 
-⇒ логический шов = **физический патч на входе** `0x1800B0` и `0x17FC48` (по одному слоту): покрывает timeout, retry, crash, watchdog, финальный cleanup и все состояния FSM одним местом каждое. Итоговое число трамплинов фиксирует этап 1 (ожидаемо ~4: prepare-вход, cleanup-вход, вставка записи, диспетчер-опкод; startup-шва нет — Q2).
+⇒ logical patch = **physical patch on input** `0x1800B0` and `0x17FC48` (one slot each): covers timeout, retry, crash, watchdog, final cleanup, and all FSM states in one place each. The final number of trampolines fixes stage 1 (expected ~4: prepare-entry, cleanup-entry, record insertion, dispatcher-opcode; no startup-patch in Q2).
 
-### Q5. Контракт отказа адаптера и нулевого слота
+### Q5. Adapter Failure Contract and Zero Slot
 
-- **Роутинг решает не адаптер, а трамплин**: он сам читает тип записи из нативного контекста (`connectionType`), известный до вызова слота. Для USB-записи слот может не вызываться вовсе (трамплин сразу в оригинал). Для wireless-записи **fall-through в оригинальный USB-путь запрещён конструкцией трамплина** независимо от ответа адаптера — адаптер выбирает только между вариантами wireless-обработки.
-- Ответ «слот == 0» (нет адаптера) безопасен только в стоковом мире: wireless-запись не может существовать без создавшего её адаптера, поэтому «нет адаптера» ⇒ нет wireless-сессий ⇒ нулевой слот эквивалентен стоку. Проверка инварианта — в fixture.
-- Живой адаптер, переставший отвечать: bounded-таймаут на ответ слота; по таймауту — «адаптер деградировал»: новые wireless-активации запрещаются (флаг адаптера + слот-заглушка), текущая сессия завершается **только** wireless-путём (шов cleanup), никогда не перенаправляется в USB. Счётчик деградаций — в статусе адаптера для Rust.
+- **Routing decides not by the adapter but by the trampoline**: it reads the type of the record from the native context (`connectionType`) known before the slot call. For USB recording, the slot may not be called at all (the trampoline goes directly to the original). For wireless recording, **fall-through to the original USB path is forbidden by the trampoline's construction** regardless of the adapter's response — the adapter only chooses between wireless processing options.
+- The response "slot == 0" (no adapter) is safe only in the stock world: wireless recording cannot exist without the adapter that created it, so "no adapter" implies no wireless session, and a zero slot is equivalent to stock. The invariant check is in the fixture.
+- A live adapter that stops responding: a bounded timeout on the slot response; on timeout, "adapter degraded": new wireless activations are prohibited (adapter flag + slot stub), the current session ends **only** via the wireless path (cleanup seam), never redirected to USB. The degradation counter is in the adapter status for Rust.
 
-### Q6. Версонируемый контракт слотов
+### Q6. Versioned Slot Contract
 
 ```c
-/* одна опубликованная таблица; трамплины знают только корневой адрес */
+/* one published table; trampolines know only the root address */
 struct si_adapter_table {
     uint32_t magic;        /* 'SIAx' */
-    uint32_t abi_version;  /* несовместимое изменение => SI не привязывается */
-    uint32_t table_size;   /* sizeof на момент сборки SI-патча */
-    /* слоты по индексам, известным трамплинам */
+    uint32_t abi_version;  /* incompatible change => SI is not linked */
+    uint32_t table_size;   /* sizeof at the SI-patch build time */
+    /* slots by indices known trampolines */
     int32_t  (*prepare)(void *app_ctx, int retry, int *verdict);
     int32_t  (*cleanup)(void *app_ctx, int error, int port_reset, int *verdict);
     int32_t  (*job_opcode)(uint32_t device_id, uint32_t opcode);
-    /* ... финальный набор фиксирует этап 1 ... */
+    /* ... the final set fixes the 1 stage ... */
 };
 ```
 
-- Публикация: адаптер готовит таблицу в своей памяти, затем **одна атомарная запись указателя** в зарезервированное слово SI (корневой слот) с memory barrier; трамплины читают корень на каждом вызове (кэшировать нельзя — не создаём устаревших указателей).
-- Выгрузки нет: обновлённый `.so` на диске применяется **при перезапуске SI**; работающий адаптер не выгружается, слоты на лету не перепривязываются.
-- Память под таблицу — адаптера; изменяемое слово — в SI (один указатель), его размещение покрыто ревизией байтов SI.
+- Publication: the adapter prepares a table in its memory, then **one atomic pointer write** to the reserved SI word (root slot) with a memory barrier; trampolines read the root on each call (caching is impossible — no stale pointers are created).
+- No unload: the updated `.so` on disk is applied **on SI restart**; the working adapter is not unloaded, and slots are not re-bound on the fly.
+- Memory for the table is allocated by the adapter; the mutable word is in SI (one pointer), its placement is covered by the SI byte revision.
 
-### Q7. DSI-наблюдение — где именно [код]
+### Q7. DSI Observation — Where the Code
 
-`updateDiscoveredDevices 0x183678` строит payload из записей и отправляет через `(*(sink_vtable + 24))(payload, requestType)` — виртуальный вызов объекта-sink'а SI; далее сериализация и IPC уходят в libcomm уже **сериализованными** байтами. Следствие: структурный payload на PLT-границе недоступен; перехват «готового payload» дал бы ещё один байтовый шов ради наблюдения — не делаем. Каналы наблюдения: (а) slog-строка `\n\tdeviceID=%i, deviceName=%s, connectionType=%s…` (`0x1B56D4`) — полный payload текстом; (б) собственные вставки адаптера (мы знаем, что внесли); (в) при необходимости — наблюдение на уровне comm позже. Для acceptance-теста достаточно (а).
+`updateDiscoveredDevices 0x183678` builds the payload from records and sends it through `(*(sink_vtable + 24))(payload, requestType)` — a virtual call to the SI object's sink; serialization and IPC proceed with the **already serialized** bytes. The result: the structural payload at the PLT boundary is not accessible; intercepting "ready payload" would add another byte seam for observation — we do not do this. Observation channels: (a) slog string `\n\tdeviceID=%i, deviceName=%s, connectionType=%s…` (`0x1B56D4`) — full payload as text; (b) adapter-specific inserts (we know what we added); (c) if needed, observation at the comm level later. For acceptance testing, (a) is sufficient.
 
 ---
 
-## 📍 Следующий implementation milestone (ревизия после гибридных проверок)
+## 📍 Next Implementation Milestone (revision after hybrid checks)
 
-**Этап 1 — доказать контур адаптера, без wireless-логики.** (1) si_adapter.so: инертный конструктор, старт worker'а с первого lifecycle-интерпозера, проверка предиката готовности (`Impl+144==2` + контроллер), публикация таблицы слотов, локальный endpoint; (2) интерпозер `spawn` с per-child envv-инъекцией для path carplay_startup.sh; (3) минимальный SI-патч слотов: диспетчер-опкод + входы `0x1800B0`/`0x17FC48` как pass-through, слот вставки записи — после доопределения IDB-дыры `0x182F00–0x183100`. Критерий выхода: в disposable QNX адаптер загружается и публикует таблицу; no-op job проходит `enqueue → dispatch → обработчик адаптера на треде контроллера → корректное удаление`; очередной wired-connect получает per-child переменную только у carplay-child (gal/mirrorlink — без изменений); байты `0x7FDB4` нетронуты; без адаптера поведение стоковое.
+**1 Step — prove the adapter loop without wireless logic.** (1) si_adapter.so: inert constructor, start worker from the first lifecycle interceptor, check the readiness predicate (`Impl+144==2` + controller), publish the slot table, local endpoint; (2) `spawn` lifecycle interceptor with per-child env injection for path carplay_startup.sh; (3) minimal SI-patch for slots: dispatcher opcode + inputs `0x1800B0`/`0x17FC48` as pass-through, slot for record insertion — after the IDB hole is defined `0x182F00–0x183100`. Exit criterion: the disposable QNX adapter loads and publishes the slot table; no-op job passes `enqueue → dispatch → adapter handler on the controller thread → correct deletion`; the next wired-connect receives a per-child variable only from the carplay-child (gal/mirrorlink — no changes); bytes `0x7FDB4` remain untouched; without the adapter, the factory behavior is maintained.
 
-**Этап 2 — native discovery и wireless prepare/cleanup.** Слот вставки WLAN-записи (reuse accessor'ов `0x168D4C/0x168DFC` + закреплённая вставка), вызов `0x183678`, wireless-ветки на входах prepare/cleanup с инвариантами Q5. Затем — порядок из раздела «План первых исполнимых проверок» выше.
+**Step 2 — Native discovery and wireless prepare/cleanup.** Insert slot for WLAN record (reuse accessors `0x168D4C/0x168DFC` + fixed insertion), call `0x183678`, wireless branches on prepare/cleanup inputs with Q5 invariants. Then, the order follows the plan from the "First Executable Checks" section above.
 
-### Статус Этапа 1 (2026-10-19): построен; host-тесты 31/31; QEMU-прогон выполнен
+### Step 1 Status (2026-10-19): built; 31/31 host tests; QEMU run completed
 
-Код в `wireless/si/` ([README](../../wireless/si/README.md)); артефакты — `build/si-wireless-stage1/` (`STAGE1_RESULTS.md`, манифест). Кандидат — **inplace-вариант** `bb07fcdf…`: phdr-таблица остаётся на месте (заменяется только запись 0 PT_QNX → хук-PT_LOAD R+X), кава RWX на `0x1C6000`, root-слово в хвосте страницы .bss `0x1C5E00` (mprotect не нужен).
+Code in `wireless/si/` ([README](../../wireless/si/README.md)); artifacts — `build/si-wireless-stage1/` (`STAGE1_RESULTS.md`, manifest). Candidate — **inplace variant** `bb07fcdf…`: phdr table remains in place (only entry 0 PT_QNX is replaced with a hook-PT_LOAD R+X), rwx on `0x1C6000`, root word at the end of the .bss section `0x1C5E00` (mprotect not needed).
 
-QEMU (disposable QNX 6.5, изолированный IFS): **загрузчик принимает кандидата** — SI доходит до init-abort, идентичного оригиналу в той же среде (abort экологический: нет сервисного окружения; A/B подтверждён). Работают: интерпозеры адаптера, fail-safe guard кавы, **per-child envv-инъекция end-to-end** (`MHI2Q_DIO_OWNER_MODE=wireless` доходит до child'а только на matched-пути), стриппинг `MHI2Q_SI_HOOK*` из envv детей.
+QEMU (disposable QNX 6.5, isolated IFS): **loader accepts the candidate** — SI reaches an init-abort identical to the original in the same environment (abort is ecological: no service environment; A/B confirmed). Working: adapter interposers, fail-safe guard cava, **end-to-end per-child envv injection** (`MHI2Q_DIO_OWNER_MODE=wireless` reaches the child only on matched path), stripping `MHI2Q_SI_HOOK*` from children's envv.
 
-Платформенные факты, закрытые прогоном: appended PT_LOAD → **ENOEXEC** при любом размещении/флагах; **mkifs нормализует e_phoff** (IFS-тест валидируется только через копию в /tmp); **mprotect-on-text = EACCES** (рантайм-патчинг .text невозможен — выбор статического inplace-графта); хвост страницы .bss доступен на запись.
+Platform facts, closed by the run: appended PT_LOAD → **ENOEXEC** with any placement/flags; **mkifs normalizes e_phoff** (IFS test validated only through a copy in /tmp); **mprotect-on-text = EACCES** (runtime patching of .text is impossible — static inplace graph required); .bss section tail is writable.
 
-Не выполнено в QEMU: SI publish + ENQ NOOP (SI абортится до инициализации AO-медиатора — нужна среда с сервисами: HU fixture или расширенная эмуляция). Это остаток Этапа 1.
+Not completed in QEMU: SI publish + ENQ NOOP (SI aborts before AO mediator initialization — requires a service environment: HU fixture or extended emulation). The October 20 vehicle run below supplied the missing queue evidence.
 
-- **Кандидат SI** `5a2bcb2a…` (811 008 байт) из re-arm-входа `606236a8…`: три ARM-трамплина (`0x1800B0`, `0x17FC48`, `0x128DBC` → кава) + RWX-страница `0x1C6000` (sig/ver/**root**@`0x1C6008`) + phdr-таблица 7×32 в конце файла. Контент не смещался: дифф = 36 байт хуков + `e_phoff`/`e_phnum`. Трамплины сверены capstone инструкция-в-инструкцию.
-- **si_adapter.so** `a6de3784…`: экспорты ровно `spawn/system/open/open64`, `.init_array`=4 (конструкторов нет — cfg через `pthread_once` из интерпозеров), emutls=0; `spawn`-интерпозер делает per-child envv-инъекцию только для `carplay_startup.sh` и защищающе снимает `MHI2Q_SI_HOOK*` у всех детей; worker публикует slot-таблицу в root после сигнатурной проверки; статус-сокет отдаёт счётчики и принимает `ENQ` (прогон job'а через SI-очередь: alloc `0x1293D8` → поля → enqueue `0x13F4F4`).
-- **Тесты** `test_si_stage1.py`: 31/31 PASS (сборка, self-verify, отказ неверного хэша, лимит диффа, дизасм-контракт трамплинов, ELF/cave-контракт, нативный envv-набор).
+- **Candidate SI** `5a2bcb2a…` (811 008 bytes) from re-arm input `606236a8…`: three ARM trampolines (`0x1800B0`, `0x17FC48`, `0x128DBC` → kava) + RWX page `0x1C6000` (sig/ver/**root**@`0x1C6008`) + 7×32 phdr table at the end of the file. Content did not shift: diff = 36 bytes of hooks + `e_phoff`/`e_phnum`. Trampolines verified instruction-by-instruction with capstone.
+- **si_adapter.so** `a6de3784…`: exports exactly `spawn/system/open/open64`, `.init_array`=4 (no constructors — cfg via `pthread_once` in interceptors), emutls=0; `spawn` interceptor does per-child envv injection only for `carplay_startup.sh` and defensively removes `MHI2Q_SI_HOOK*` from all children; worker publishes slot table in root after signature check; status socket returns counters and accepts `ENQ` (run job through SI queue: alloc `0x1293D8` → fields → enqueue `0x13F4F4`).
+- **Tests** `test_si_stage1.py`: 31/31 PASS (build, self-verify, reject invalid hash, limit diff, disassembly contract for trampolines, ELF/cave contract, native envv set).
 
-Открытое до закрытия Этапа 1 (один disposable-QNX прогон, не выполнен): живая загрузка кандидата ldqnx.2; `STATUS→published=1`; `ENQ NOOP` → обработчик адаптера на треде контроллера и корректное удаление джоба SI; подтверждение `controller_ao_id`; per-child переменная только у carplay-child; USB-счётчики на wired-базлайне.
+The October 19 fixture left the following checks for a system with native services: live loading of candidate ldqnx.2; `STATUS→published=1`; `ENQ NOOP` → adapter handler on controller thread and correct job SI deletion; confirmed `controller_ao_id`; per-child variable only for carplay-child; USB counters on wired baseline.
 
 
-## ✅ Физическая проверка этапа 1 (2026-10-20)
+## ✅ Physical check of Stage 1 (2026-10-20)
 
-[Протокол HU](SI_STAGE1_HU_TEST.md): исходный re-arm SHA совпал; кандидат запущен штатным servicemgr, адаптер опубликовал таблицу, native очередь обработала и удалила NOOP. Владелец подтвердил USB CarPlay, отключение и повторное подключение; SI сохранил PID. Это обновляет исторический статус предыдущих разделов. Wireless registration/prepare/cleanup пока отсутствуют.
+[HU Test Protocol](SI_STAGE1_HU_TEST.md): original re-arm SHA matched; candidate launched by servicemgr, adapter published table, native queue processed and deleted NOOP. Owner confirmed USB CarPlay, disconnect, and reconnect; SI retained PID. This updates the historical status of previous sections. Stage 1 covered wired operation. The subsequent [SI-owned wireless implementation](SI_STAGE2_OFFLINE.md) documents registration, admission and cleanup.
 
-## 🔧 Исправления после ревью этапа 1 (2026-10-19)
+## 🔧 Fixes after Stage 1 review (2026-10-19)
 
-Root `0x1C5E00` теперь явно включён в zero-filled BSS расширением RW `p_memsz` до `root+4`; доступность неописанного page tail больше не является основанием для записи. Исходные file-backed данные и адреса не сдвигаются.
+Root `0x1C5E00` now explicitly included in zero-filled BSS extension with RW `p_memsz` to `root+4`; undefined page tail accessibility is no longer a basis for writing. Original file-backed data and addresses are not shifted.
 
-Текущее состояние реализации уточняется [README исходников](../../wireless/si/README.md). Предыдущие QEMU-прогоны и хэши выше относятся к историческим сборкам; они не подтверждают исправленный кандидат. В этом цикле QEMU/vphone/HU не запускались и не изменялись.
+Current implementation status is detailed in the [source README](../../wireless/si/README.md). Previous QEMU runs and hashes above refer to historical builds; they do not confirm the fixed candidate. This cycle's QEMU/vphone/HU were not run or changed.
 
-| Ошибка | Исправление | Проверка |
+| Error | Fix | Verification |
 |---|---|---|
-| Consumed-job: PUSH 6 регистров, POP 5 | Полное восстановление набора, затем `r0=0` | ARM: SP/LR/регистры и native-пролог как oracle |
-| Root literal не приводил к чтению таблицы | Literal содержит VA root, отдельный LDR разыменовывает его | Фактический вызов каждого обработчика и проверка аргументов |
-| Нулевое writable-слово считалось подписью кандидата | Generated guard сверяет ELF/PHDR, re-arm, entries, critical native bytes, весь RX hook page | Тот же C guard с изменёнными байтами и отказами чтения |
-| Process-wide SIGSEGV/siglongjmp для probing | Безопасные `pread` через `/proc/<pid>/as`, без signal handlers | Ошибки чтения возвращают disabled |
-| Публикация до готовности SI | Controller singleton + DSI Impl startup state + зарегистрированный listener; повторная проверка перед publish/ENQ | Положительные/отрицательные C readiness snapshots |
-| Env namespace и дубли | Удаление `MHI2Q_SI_HOOK`/`MHI2Q_SI_HOOK_*`, замена всех дублей ключа, точный путь/basename | Native env-набор, 10000 мутаций, ASan/UBSan |
+| Consumed-job: PUSH 6 registers, POP 5 | Full register restoration, then `r0=0` | ARM: SP/LR/registers and native prolog as oracle |
+| Root literal does not involve reading the table | The literal contains VA root, with a separate LDR to dereference it | Each handler is actually called and its arguments are checked |
+| A zero writable-word was considered a candidate signature | The generated guard checks ELF/PHDR, re-arm, entries, critical native bytes, the entire RX hook page | The same C guard with modified bytes and read failures |
+| Process-wide SIGSEGV/siglongjmp for probing | Safe `pread` through `/proc/<pid>/as`, without signal handlers | Reading errors return disabled |
+| Publishing before SI readiness | Controller singleton + DSI Impl startup state + registered listener; re-check before publish/ENQ | Positive/negative C readiness snapshots |
+| Environment namespace and duplicates | Removal of `MHI2Q_SI_HOOK`/`MHI2Q_SI_HOOK_*`, replacing all key duplicates, exact path/basename | Native environment set, 10000 mutations, ASan/UBSan |
 
-Старт worker теперь реализован через три lifecycle PLT-интерпозера; generic open/spawn/getenv не создают потоки. Production и diagnostic .so разделены: только diagnostic содержит BSP `slogf` shim. Обе сборки требуют compiler-only `.init_array=4`, отсутствие emutls и точный набор экспортов. Env-инъекция по умолчанию пуста: назначать wireless всем CarPlay-child по одному имени нельзя; для stage-1 fixture значение задаётся явно.
+The worker start is now implemented through three lifecycle PLT-interceptors; generic open/spawn/getenv do not create threads. The production and diagnostic .so files are separated: only diagnostic contains the BSP `slogf` shim. Both builds require compiler-only `.init_array=4`, with no emutls and an exact set of exports. The default environment injection is empty: assigning wireless to all CarPlay-child instances by name is not allowed; for the stage-1 fixture, the value is explicitly set.
 
-Готовность: controller `s_pInstance` по VA `0x1C5928`, Impl pointer `controller+0xCC4` (store `0x16637C`), startup complete `Impl+0x90==0` (callback `0x180724`), job-listener registry `0x1C3C90[AO=1]`, listener thunk `0x1653C0`. Исправлено и подтверждено на HU 2026-10-20: ранее ошибочно использовались pending-state `2` и другая mediator-таблица `0x1C5118`. `addUniqueID` относится к stored identity; само наличие этого примитива не закрывает present/discovered-регистрацию.
+Readiness: controller `s_pInstance` at VA `0x1C5928`, Impl pointer `controller+0xCC4` (store `0x16637C`), startup complete `Impl+0x90==0` (callback `0x180724`), job-listener registry `0x1C3C90[AO=1]`, listener thunk `0x1653C0`. Fixed and confirmed on HU 2026-10-20: previously, pending state `2` and another mediator table `0x1C5118` were mistakenly used. `addUniqueID` refers to the stored identity; the mere presence of this primitive does not close present/discovered registration.
 
-Host-набор: **192 исполнения ARM**, **30 сценариев C guard**, native env-тесты с **10000 мутаций seed=47426351**. Новые guards проверяют только pinned runtime ranges, а полный SHA-256 кандидата/адаптера и исходников записывается в manifest/build receipts. Prepare/cleanup ABI stage 1 пока notify-only: wireless routing не реализован, потребуется отдельный контракт с native контекстом.
+Host set: **192 ARM executions**, **30 C guard scenarios**, native environment tests with **10000 mutations seed=47426351**. New guards check only pinned runtime ranges, and the full SHA-256 of the candidate/adapter and sources are recorded in the manifest/build receipts. Prepare/cleanup ABI stage 1 is notify-only: wireless routing is not implemented, requiring a separate contract with native context.
 
-Этап 1 остаётся незакрытым до actual SI publish → NOOP на native очереди → подтверждённое удаление job. Старый одинаковый ранний abort оригинала/кандидата не доказывает корректность неисполнявшихся швов. Причина последнего io-pkt crash не установлена; высокая host-нагрузка сама по себе не доказывает environmental flake.
+The October 19 review required actual SI publication, native NOOP dispatch and job deletion. The October 20 vehicle run recorded all three. The old identical early abort for original/candidate does not prove the correctness of unexecuted seams. The cause of the last io-pkt crash is not determined; high host load alone does not prove environmental flake.

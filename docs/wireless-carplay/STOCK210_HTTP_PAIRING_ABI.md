@@ -124,9 +124,6 @@ contains 23 prefixes after the media/readiness extensions.
 `cp210_matches` also checks ARM32 and the Create/request relative addresses.
 This is an ABI guard for the pinned image, not a whole-file integrity check.
 
-Pairing is enabled only in wireless owner mode with an explicit module flag.
-The first implementation covered Setup/Verify and encrypted control only.
-Current [media adapters](STOCK210_MEDIA_CRYPTO_ABI.md) also require
-`MHI2Q_CP_WIRELESS_MEDIA=1`; without that flag encrypted SETUP returns461.
+Pairing and [media](STOCK210_MEDIA_CRYPTO_ABI.md) are enabled by default for the admitted wireless child. The receiver reads `CARPLAY_DIO_OWNER_MODE` and the per-feature diagnostic overrides. [Feature selection](../../hook/framework/common.h)
 Feature bits37/38 and pi are now published only after the guarded
 [readiness contract](STOCK210_RECEIVER_LIFECYCLE.md) succeeds.

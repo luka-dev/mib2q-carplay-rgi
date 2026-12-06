@@ -3,7 +3,6 @@
 Update 2026-09-17: the owner confirmed that connect and reconnect are resolved
 on the current car. What follows preserves the historical status of the individual
 investigations and the A/B procedure from September 7; it is not the current list of blockers.
-Consolidated status: [TODO](../../TODO.md).
 
 Status as of 2026-09-07: both failure points are confirmed statically, but which of them
 triggered the specific dead session that was captured has not been proven live. Both

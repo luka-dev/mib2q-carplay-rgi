@@ -6,7 +6,7 @@
 
 ## 📋 The symptom and the three rails
 
-Reported early September 2026: right after connecting, Apple Music plays on the phone but the HU has no audio and no track metadata; HU Play/Next do not help; opening Apple Music on the phone heals it. In another failure the audible track advanced while the HU kept the previous track's title. That last observation proves audio and displayed Now Playing advance independently, so the audit followed three rails instead of one "playback" state machine. **[car]** The owner confirmed connection and audio/UI transitions closed on 2026-09-17 (`TODO.md:5-10`); the per-revision acceptance notes below are history.
+Reported early September 2026: right after connecting, Apple Music plays on the phone but the HU has no audio and no track metadata; HU Play/Next do not help; opening Apple Music on the phone heals it. In another failure the audible track advanced while the HU kept the previous track's title. That last observation proves audio and displayed Now Playing advance independently, so the audit followed three rails instead of one "playback" state machine. **[car]** The owner confirmed connection and audio/UI transitions closed on 2026-09-17 ([September vehicle report](https://github.com/luka-dev/mib2q-carplay-rgi/blob/5e9fbc49092b78e577d401ad456388c35ebd8196/TODO.md#L5-L10)); the per-revision acceptance notes below are history.
 
 | Rail | Head-unit entry | iOS owner | Observable result |
 |---|---|---|---|

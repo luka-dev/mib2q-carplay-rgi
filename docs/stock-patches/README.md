@@ -1,54 +1,47 @@
-# Финальный справочник патчей штатных компонентов
+# Stock component patches
 
-Состояние решения: 2026-10-24. Исследования ускорения штатного сетевого стека завершены. В установку входит полный Wi-Fi-драйвер `47a370bc`; SDIO и io-pkt остаются штатными. PF сохраняет только необходимые портовые изменения. Новые QoS, приоритет по IP телефона и SDIO-coalescing исключены.
+The installer modifies the firmware files already present on the head unit. The hashes below identify reference builds used for reproduction. Wireless CarPlay also checks the receiver, Bluetooth stack and SI independently. [Wireless compatibility](../wireless-carplay/README.md#firmware-compatibility)
 
-Это справочник выбранной конфигурации и воспроизводимых исходников. Он не означает, что все изменения текущей рабочей ветки уже выпущены или установлены на машине. Разработка wireless-протокола продолжается отдельно.
-
-## 📦 Состав
-
-| Компонент | Решение | Назначение и описание |
+| Component | Change | Reference |
 | --- | --- | --- |
-| `devnp-mrvl_wlan-sdiorm.so` | Полный патч `47a370bc` | [RX reorder, таймеры, TX-пробуждения](devnp-mrvl_wlan-sdiorm.so.md) |
-| `libairplay.so` | Две правки глубины очереди | [Декодер основного экрана и AltScreen](libairplay.so.md) |
-| `deva-ctrl-qc.so` | Полный патч `e2216037` | [Шестиканальная геометрия PCM, DMA и CSD](deva-ctrl-qc.so.md) |
-| `smartphone_integrator` | Исправление USB rearm | [Направление повторного взведения](smartphone_integrator.md) |
-| `mcd` и `mcd.conf` | Ограничение повторных сканирований | [Период ожидания и приоритет](mcd.md) |
-| `io-sdiorm-mib2-qc` | Сток `ec30174b` | [Роль SDIO и причины отказа от патча](REJECTED_CONCEPTS.md) |
-| `io-pkt-v6-hc` | Сток | [Границы сетевых изменений](REJECTED_CONCEPTS.md) |
-| PF | Только открытие портов | [Порты, установка и библиотеки проекта](CONFIGURATION_AND_HOOKS.md) |
-| `libcarplay_hook.so`, `libcarplay_apac.so` | Собственные библиотеки | [Runtime-функции проекта](CONFIGURATION_AND_HOOKS.md) |
+| Marvell Wi-Fi driver | RX reorder timers and TX wakeups | [Wi-Fi driver](devnp-mrvl_wlan-sdiorm.so.md) |
+| AirPlay receiver | Set both main-screen decoder queues to depth 2 | [Decoder queues](libairplay.so.md) |
+| Qualcomm audio driver | Six-channel media, 48 kHz navigation, 24 kHz voice and calls | [PCM, DMA and CSD](deva-ctrl-qc.so.md) |
+| Smartphone Integrator | Preserve direction on USB rearm | [USB rearm](smartphone_integrator.md) |
+| MCD | Limit directory rescans and lower scan priority | [Media scanning](mcd.md) |
+| Display manager | Correct alpha blending for the cursor and translucent overlays | [MMI touch cursor](../reference/MMI_TOUCH_CURSOR.md) |
+| SDIO and io-pkt | Use the stock transport and network stack | [Experiments and decisions](REJECTED_CONCEPTS.md) |
+| PF | Widen the wired CarPlay port range and configure the local AP for wireless builds | [Configuration and hook libraries](CONFIGURATION_AND_HOOKS.md) |
 
 ```mermaid
 flowchart TB
-    accTitle: Состав выбранной конфигурации CarPlay
-    accDescr: Установщик применяет финальные патчи и открывает порты. SDIO и сетевой стек остаются штатными, а библиотеки проекта добавляют функции CarPlay.
-    installer["Установщик"] --> stock_patches["Wi-Fi, AirPlay, deva, SI, MCD"]
-    installer --> required_ports["PF: 6030:6032"]
-    installer --> project_libraries["Hook и APAC"]
-    stock_patches --> stock_transport["Штатные SDIO и io-pkt"]
+    accTitle: CarPlay installation components
+    accDescr: The installer patches recognized stock components, updates firewall rules and adds the project libraries. The factory SDIO and io-pkt binaries remain in use.
+    installer["Installer"] --> patches["Wi-Fi, AirPlay, audio driver, display manager, SI and MCD"]
+    installer --> firewall["Wired and wireless firewall profiles"]
+    installer --> libraries["CarPlay hook and APAC decoder"]
+    patches --> network["Factory SDIO and io-pkt"]
 ```
 
-## 🧪 Подтверждённые результаты
+## Vehicle measurements
 
-[Измерения](PERFORMANCE.md) отделяют реальные тесты ГУ от моделей QEMU/Unicorn. Последняя выбранная конфигурация дала TCP Mac → ГУ **44,7–46,6 Мбит/с**, ГУ → Mac **34,9–35,6 Мбит/с**. В четырёх UDP-фазах на 30/45 Мбит/с потерь не было: **0 из 317879 пакетов**. PF QoS при этих тестах отсутствовал.
+With the reference Wi-Fi driver and stock SDIO, the October bench measured **44.7–46.6 Mbps from Mac to HU** and **34.9–35.6 Mbps from HU to Mac**. Four UDP phases at targets of 30 and 45 Mbps recorded zero losses in 317,879 packets. Both configurations in this comparison used the same Wi-Fi driver. CPU figures use one core as 100%. [Measurements and test conditions](PERFORMANCE.md)
 
-Это короткий тест одного стенда, а не гарантия любой радиосреды. Сравнение не доказывает отдельный прирост от Wi-Fi-патча относительно полностью штатного драйвера. CPU измеряется в процентах одного ядра: 100% = одно ядро, суммарно четыре ядра дают 400%.
+## 🔧 Sources and Reproduction
 
-## 🔧 Источники и воспроизведение
-
-| Задача | Источник |
+| Task | Source |
 | --- | --- |
-| Точные байты, SHA и смещения трёх небольших патчей и deva | [Каталог](evidence/binary-patches.json) |
-| Wi-Fi: полный перечень точек, сборка, SHA | [Build receipt](../../deploy/wifi/runtime/build-receipt.json) |
-| Wi-Fi: устанавливаемые файлы и допустимый io-pkt | [Manifest](../../deploy/wifi/runtime/manifest.json) |
+| Exact bytes, SHA, and offsets of three small patches and deva | [Catalog](evidence/binary-patches.json) |
+| Wi-Fi: full list of points, build, SHA | [Build receipt](../../deploy/wifi/runtime/build-receipt.json) |
+| Wi-Fi code and data used by the installer | [Payload manifest](../../deploy/wifi/runtime/payload_manifest.json) |
 | SI, AirPlay, MCD | [binpatch.py](../../deploy/binpatch/binpatch.py) |
-| Установка и отказ от старых SDIO/PF-пакетов | [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh) |
-| Проверка состава сетевого пакета | [network_patcher.py](../../scripts/network_patcher.py) |
+| Installation and handling of legacy SDIO/PF packages | [Installer](../../install_MoreIncredibleBash/mod/custom.sh) |
+| Historical network package verification | [Network patcher](../../scripts/network_patcher.py) |
 
-Каждый компонент ниже описывает механизм, границы поддержки и проверку. Сохранены исходники финального результата; старые реализации кандидатов удалены, их выводы сведены в [отклонённые концепции](REJECTED_CONCEPTS.md). Очистка не переписывает историю Git и не удаляет активные рабочие деревья.
+The [rejected experiments](REJECTED_CONCEPTS.md) document why the project retained stock SDIO and discarded the intermediate Wi-Fi revisions.
 
-## ✅ Проверка после консолидации
+## ✅ Post-Consolidation Verification
 
-[Историческая локальная проверка](evidence/cleanup-validation.json) (сохранённый отчёт относится к тогдашним артефактам, включая прежний deva `398e7213`, а не к текущему `e2216037`): точное воспроизведение Wi-Fi и deva, TX 28/28, RX 12/12, установщик Wi-Fi 49 случаев, network patcher 10 тестов. Проверены сигнатурные патчи CPython/MicroPython и ссылки новых документов; обе Mermaid-диаграммы успешно отрисованы. Новых измерений ГУ при этой уборке не выполнялось.
+[Historical local verification](evidence/cleanup-validation.json) (the saved report refers to the previous artifacts, including the old deva `398e7213`, not the current `e2216037`): exact reproduction of Wi-Fi and deva, TX 28/28, RX 12/12, Wi-Fi installer 49 cases, network patcher 10 tests. Signature patches for CPython/MicroPython and references to new documents were verified; both Mermaid diagrams were successfully rendered. No additional head unit measurements were performed during this cleanup.
 
-Проверка воспроизводимости deva 2026-10-29: `deploy/deva-ctrl-qc/build_final.py` применён к `deva-ctrl-qc.so.stock`; результат побайтово совпал с `deva-ctrl-qc.so.patched`, SHA-256 `e2216037dcecf00040e69aaf84d7c9e3e390ac583849ab7b62f308eed2432b99`. Это локальная проверка каталога патчей; новых испытаний на ГУ она не заменяет.
+On October 29, running `deploy/deva-ctrl-qc/build_final.py` on `deva-ctrl-qc.so.stock` reproduced the reference file byte for byte (SHA-256 `e2216037dcecf00040e69aaf84d7c9e3e390ac583849ab7b62f308eed2432b99`).

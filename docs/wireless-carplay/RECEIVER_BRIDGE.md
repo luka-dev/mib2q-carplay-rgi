@@ -108,7 +108,7 @@ mode 2 1024×480. The selected mode can be changed at compile time with
 The offline build waits for `uap0` to exist and prestarts the receiver after
 manager initialization, so a subsequent single phone availability request
 can succeed within the daemon's deadline. When the owner helper marks a
-process `MHI2Q_DIO_OWNER_MODE=wired`, the same preload chain bypasses its
+process `CARPLAY_DIO_OWNER_MODE=wired`, the same preload chain bypasses its
 wireless listener, prestart, and receiver retain; the SI-owned wired session
 keeps its stock USB/Cinemo lifecycle. The bridge also checks the
 interface before any first-start event triggered by a request; if the AP is

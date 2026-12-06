@@ -1,6 +1,8 @@
 # Audio
 
-CarPlay audio supports stereo playback, SCENE UpMix and discrete 5.1. All external amplifier families on supported MHI2Q systems use the six-channel path; **B&O and Bose are confirmed**. Internal amplifiers retain stock stereo through the installer gate. The gate is the `AUDIO_EXTERNAL_AMP` line of `carplay_startup.sh`: the installer writes `1` only for RCC E2P 0xFC = 02; with `0`, or without the line (a startup script deployed without the installer), the hook bypasses 5.1, UpMix, SoundCheck and the voice boost and says so in its log. The installer also writes `AUDIO_DEVA_PATCHED`: `0` when `deva-ctrl-qc.so` could not be patched, in which case the hook keeps the stock 16 kHz voice and navigation formats and the six-channel path stays off; the MMI rows for Spatial Audio and UpMix follow the same script line as the hook.
+CarPlay supports stereo, SCENE UpMix and discrete 5.1. The installer enables the six-channel path when RCC coding identifies an external amplifier and the audio driver has the required patch. B&O and Bose have vehicle confirmations. The Spatial Audio and UpMix rows use the same eligibility setting as the hook. Cars with an internal amplifier or an unpatched driver keep stock stereo. [Installer policy](../../install_MoreIncredibleBash/mod/custom.sh) · [Amplifier coverage](ODIS_AMP_MAPPING.md)
+
+CN K1004 and P1404 have buffered-audio profiles. Native Spatial playback on each firmware still needs an in-car confirmation with a discrete track. [CN profile history](../releases/RELEASE_MHI2Q-2026-11-11.md) · [Playback and amplifier compatibility](../../README.md#audio-and-upmix)
 
 ## 🔊 Processing
 

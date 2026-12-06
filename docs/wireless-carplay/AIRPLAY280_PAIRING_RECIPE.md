@@ -223,8 +223,8 @@ at `0x24F343A84`; its pairing-peer CU identifier getter is `0x25109C0F4`.
 **Integration defect corrected 2026-09-29:** the vendored codec still calls
 StartSession field 4 `public_key`, but [daemon/src/control.rs](../../wireless/daemon/src/control.rs)
 now binds it to the active receiver's pairing identifier over IPC operation 5.
-The obsolete `MHI2Q_CP_PUBLIC_KEY` setting is rejected; optional
-`MHI2Q_CP_PAIRING_ID` pins the expected identifier. The old requirement for
+The obsolete `CP_PUBLIC_KEY` setting is rejected; optional
+`CP_PAIRING_ID` pins the expected identifier. The old requirement for
 64 hexadecimal characters was incorrect. Any published `pk` remains a separate
 value. A 64-hex identifier is not inherently invalid if it really is the stored
 pairing identifier; hex length is not the validation contract.

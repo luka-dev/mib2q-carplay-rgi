@@ -41,11 +41,11 @@ Stock `start_network()` in `startup.sh` literally runs `/armle/sbin/pfctl -ef /e
 
 ## ✅ How the installer applies it
 
-**[code]** The only CarPlay change is the `carplay0` inbound TCP rule: stock `port { …, 6030, … }` becomes `6030:6032` — 6031 altScreen, 6032 buffered audio (`deploy/pf/README.md:3-4`).
+For wired CarPlay the installer widens the inbound TCP range on `carplay0` from `6030` to `6030:6032`. Ports 6031 and 6032 carry AltScreen and buffered audio. When the wireless stack is active, the installer also adds local AP discovery, control and media rules to matching profiles. [Installer](../../install_MoreIncredibleBash/mod/custom.sh) · [Wireless firewall](../wireless-carplay/FIREWALL.md)
 
 | Piece | Path | Role |
 |---|---|---|
-| Installer | `install_MoreIncredibleBash/mod/custom.sh:35,89-110` | `patch_pf()` edits all four live profiles in-shell (no `patch`/sed on the HU); idempotent (`:95` skips `6030:6032`), rewrites exactly one `pass in quick on carplay0 proto tcp … port {` rule, also normalising older `6030:6031`/`6030:6033` widenings (`:97-105`), backs up once as `<profile>.carplay-stock` (`:106`), atomic `mv`; uninstall restores the backups (`:152-156`) |
+| Installer | [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh) | `patch_pf` checks each profile, preserves its first stock backup and activates changes by rename. It also recognizes earlier wired port ranges. |
 | Stock profiles | `deploy/pf/stock/` | pristine originals; rule at `pf.ecm0.conf:220`, `pf.conf:206`, `pf.mlan0.conf:215`, `pf.ppp0.conf:210` |
 | Reference result | `deploy/pf/patched/` | A/B only — the installer does **not** copy these (`deploy/pf/README.md:9-12`) |
 | Recipe | `deploy/pf/patch_pf.sh` | regenerates `patched/` from `stock/` with the same transform, asserting one rule per profile (`patch_pf.sh:23-28`) |

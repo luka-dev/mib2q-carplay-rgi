@@ -1,47 +1,43 @@
-# Конфигурация и библиотеки проекта
+# Configuration and project libraries
 
-## 🔧 PF: обязательные порты
+## Firewall profiles
 
-Сохранено изменение разрешённого диапазона `6030` → `6030:6032`: `6031` нужен AltScreen, `6032` — буферному аудио. Это делает `patch_pf()` в [установщике](../../install_MoreIncredibleBash/mod/custom.sh). Четыре штатных профиля и портовые варианты находятся в [deploy/pf](../../deploy/pf/).
+`patch_pf` widens the wired inbound TCP range from `6030` to `6030:6032` for AltScreen and buffered audio. With wireless active, it also installs local access-point rules for discovery, control and media. The installer keeps stock SDIO and io-pkt. The October proposal to classify traffic by a fixed iPhone address was dropped. [Installer](../../install_MoreIncredibleBash/mod/custom.sh) · [PF profiles](../connect-and-usb/PF_FIREWALL.md)
 
-IP телефона не закрепляется. Экспериментальные HFSC/ALTQ, QoS-классы, ограничения второго клиента, watcher и публикация IP активной сессии отменены. Receiver-демону не требуется сообщать PF адрес для приоритета. Старое предложение сделать его источником такого IP относится к отклонённой концепции.
+## 🔧 Other changes to stock configuration
 
-Совместимость со старыми пакетами сохраняется: установщик игнорирует их SDIO/PF QoS payload и удаляет устаревшие watcher/flag. Эти защитные проверки и отрицательные тесты остаются в коде намеренно.
+These are functional installation and connection fixes; they are not additional Wi-Fi/SDIO performance patches.
 
-## 🔧 Другие изменения штатной конфигурации
-
-Это функциональные исправления установки и подключения; они не являются дополнительными Wi-Fi/SDIO performance-патчами.
-
-| Файл/область | Изменение | Источник и границы |
+| File/area | Change | Source and boundaries |
 | --- | --- | --- |
-| `smartphone_integrator.json`, child `carplay` | Запуск через `carplay_startup.sh`; остальные child сохраняются | `patch_json()`, [шаблон](../../deploy/smartphone_integrator/carplay_child.json) |
-| SI `usb.otgStackCleanupScript` | Generation-aware cleanup вместо безусловного teardown нового NCM | `patch_otg_cleanup()`, [разбор гонки](../connect-and-usb/USB_REPLUG_RECOVERY.md) |
-| `startncm.sh`, `stopncm.sh` | Передача поколения USB: поздний teardown старой сессии не уничтожает новый `carplay0` | `patch_ncm()`, только известный stock/собственные версии |
-| `usblauncher_otg.lua` | Две строки NCM start/stop, аргументы bus/dev/iface; учёт CarLife | `ncm_lua()`, уникальные ожидаемые строки, неизвестный layout оставляется |
-| `dio_manager.json` | Регистрация сообщений hook в правильных направлениях; NMEA mask `OR 0x08` для PASCD | `patch_dio()`, [DIO registration](../build-and-deploy/DEPLOY_AND_RELEASE.md) |
-| `lang_data.zip` | Тексты CarPlay UpMix в slots 1000..1005 локалей HMIToneEvoHigh | `patch_lang()`, [исходники](../../deploy/lang/) |
-| `mcd.conf` | Активный priority `11,10` → `11,3` | [Описание MCD](mcd.md) |
+| `smartphone_integrator.json`, child `carplay` | Launch via `carplay_startup.sh`; other children remain | `patch_json()`, [template](../../deploy/smartphone_integrator/carplay_child.json) |
+| SI `usb.otgStackCleanupScript` | Generation-aware cleanup instead of unconditional teardown of new NCM | `patch_otg_cleanup()`, [race condition analysis](../connect-and-usb/USB_REPLUG_RECOVERY.md) |
+| `startncm.sh`, `stopncm.sh` | USB generation transfer: late teardown of old session does not destroy new `carplay0` | `patch_ncm()`, only known stock/own versions |
+| `usblauncher_otg.lua` | Two lines for NCM start/stop, bus/dev/iface arguments; account for CarLife | `ncm_lua()`, unique expected lines, unknown layout left |
+| `dio_manager.json` | Register hook messages in the correct directions; NMEA mask `OR 0x08` for PASCD | `patch_dio()`, [DIO registration](../build-and-deploy/DEPLOY_AND_RELEASE.md) |
+| `lang_data.zip` | Localized sound and CarPlay connection settings in `HMIToneEvoHigh` and `HMIConnectivityEvoHigh` | [Language patcher](../../deploy/lang/upmix_lang.py) |
+| `mcd.conf` | Active priority `11,10` → `11,3` | [MCD description](mcd.md) |
 
-Реализация и проверки известного layout находятся в [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh). Штатные резервные копии используют `.carplay-stock`; при обновлении сохраняется первая копия. Восстановление целого `lang_data.zip` также отменит внесённые позднее чужие изменения этого ZIP.
+Implementation and checks for known layout are in [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh). Stock backups use `.carplay-stock`; the first copy is saved during updates. Restoring the entire `lang_data.zip` will also undo later foreign changes to this ZIP.
 
 ## 📦 libcarplay_hook.so
 
-Это собственный interposer проекта, а не изменённая копия stock `.so`. Он обеспечивает функции AltScreen/RGI, аудио, lifecycle и runtime decoder optimization. Полное описание функций живёт в соответствующих предметных документах, а не в истории Wi-Fi-кандидатов.
+The project hook adds AltScreen, route guidance, audio processing, session lifecycle handling and runtime decoder checks.
 
-| Функция | Документ/исходник |
+| Function | Document/Source |
 | --- | --- |
-| Maps 30 FPS | [Финальная политика](../altscreen-and-video/MAPS_30FPS_PROFILE.md), [maps_profile.h](../../hook/altscreen/maps_profile.h) |
+| Maps 30 FPS | [Final Policy](../altscreen-and-video/MAPS_30FPS_PROFILE.md), [maps_profile.h](../../hook/altscreen/maps_profile.h) |
 | Decoder runtime | [decoder_optimize_hook.c](../../hook/decoder_optimize/decoder_optimize_hook.c) |
-| Видео | [VIDEO_PIPELINE](../altscreen-and-video/VIDEO_PIPELINE.md) |
-| Буферное аудио | [BUFFERED_AUDIO_PATH](../audio/BUFFERED_AUDIO_PATH.md) |
-| Маршрутизация 5.1 | [DISCRETE_5_1_ROUTING](../audio/DISCRETE_5_1_ROUTING.md) |
+| Video | [VIDEO_PIPELINE](../altscreen-and-video/VIDEO_PIPELINE.md) |
+| Buffered Audio | [BUFFERED_AUDIO_PATH](../audio/BUFFERED_AUDIO_PATH.md) |
+| 5.1 Routing | [DISCRETE_5_1_ROUTING](../audio/DISCRETE_5_1_ROUTING.md) |
 
-Maps-политика всегда добавляет PPID `bf889dfdaea54096`, если исходный IdentificationInfo не содержит PPID. Профиль задаёт `mapsRefreshRate:30`; исходный PPID не перезаписывается. Это целевая частота sender policy, а не гарантия 30 показанных кадров при любой нагрузке. Переключателя environment нет.
+The Maps policy appends PPID `bf889dfdaea54096` to a valid IdentificationInfo message that lacks a top-level PPID when there is room to grow the message. Existing PPIDs take precedence. The profile requests a sender target of 30 FPS.
 
 ## 📦 libcarplay_apac.so
 
-Это собственная библиотека декодера APAC, связанная с hook. Она не является бинарным патчем штатного аудиодрайвера. Декодирование и downmix в 6 каналов описаны в [APAC_CODEC](../audio/APAC_CODEC.md); геометрия конечного QNX PCM/DMA/CSD задаётся [deva-патчем](deva-ctrl-qc.so.md).
+The project’s APAC decoder provides decoded audio to the hook. See [APAC decoding and six-channel downmix](../audio/APAC_CODEC.md) and [driver geometry](deva-ctrl-qc.so.md).
 
-## 🧪 Состав пакета
+## Package contents
 
-[scripts/network_patcher.py](../../scripts/network_patcher.py) принимает только Wi-Fi runtime schema 2 и проверяет точный набор файлов и SHA. [prepare_install.sh](../../scripts/prepare_install.sh) не добавляет SDIO/QoS stage. Проверки: `tests/test_network_patcher.py`, `scripts/test_install_network_policy.sh`, `scripts/test_install_e2e.sh`. Изменения активного wireless-протокола не становятся автоматически частью ранее собранного установочного ZIP.
+The [packager](../../scripts/prepare_install.sh) checks the Wi-Fi code and state hashes against `payload_manifest.json`. In the standard package it stages the Wi-Fi payload and wireless stack separately from the raw-copy manifest. The [deployment guide](../build-and-deploy/DEPLOY_AND_RELEASE.md) lists the card layout and build options.

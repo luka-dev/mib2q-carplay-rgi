@@ -9,7 +9,7 @@ flowchart LR
   accTitle: Discrete six-channel audio
   accDescr: The inline cookie selects APAC decode, the hook reorders six channels, and the patched deva geometry feeds CSD and the MOST external amplifier route.
   apac[APAC decode] --> reorder[Channel reorder]
-  reorder --> qsa[PCM6 / 48 kHz / S16]
+  reorder --> qsa[PCM6 / 48 kHz / S32_LE]
   qsa --> deva[deva DMA and CSD geometry]
   deva --> most[SAD and MOST]
   most --> amp[External amplifier]
@@ -18,13 +18,13 @@ flowchart LR
 | Boundary | Contract |
 | --- | --- |
 | Decoder → hook | APAC 5.1 decoder order `C L R Ls Rs LFE`; classify by decoded codec, channels, rate and layout |
-| Hook → QSA | Apple declared order `L R C LFE Ls Rs`, six S16 samples per frame |
+| Hook → QSA | Apple declared order `L R C LFE Ls Rs`, six interleaved S32_LE samples per frame |
 | QSA/deva | `mpl5_dio_ent`, fixed 48 kHz six-voice route |
 | CSD | Device 78; six-channel geometry selected at route attach |
 | SAD | `ASAD=0xfc` declares all six active channels |
 | RCC routing | Connection 162 selects the external multichannel route from amplifier coding |
 
-The QSA sample format and downstream transport slot width are separate layers. [QNX Audio Topology](QNX_AUDIO_TOPOLOGY.md) documents CSD/LPASS, DMA, SAD and MOST byte layouts.
+The buffered path processes samples in float32 and quantizes once at the S32 ring. The downstream MOST transport has its own slot width. [Audio hook](../../hook/audio/audio_hook.c) [QNX Audio Topology](QNX_AUDIO_TOPOLOGY.md) documents CSD/LPASS, DMA, SAD and MOST byte layouts.
 
 ## 🔧 Driver geometry
 
@@ -42,7 +42,7 @@ The standard type-103 offer is `[65,23]`: APAC 5.1 and AAC-LC stereo. A session 
 - APAC 5.1 with **Spatial Audio On** takes the discrete reorder path.
 - APAC 5.1 with **Spatial Audio Off** is folded to stereo, then follows the UpMix setting.
 
-The buffered session keeps one PCM6 / 48 kHz / S16 output rail. Codec changes do not require reconfiguring the amplifier. See [Buffered Audio Path](BUFFERED_AUDIO_PATH.md) for cookies and [Stereo to 5.1 Upmix](STEREO_TO_5_1_UPMIX.md) for live controls.
+The buffered session keeps one PCM6 / 48 kHz / S32_LE output rail. Codec changes do not require reconfiguring the amplifier. See [Buffered Audio Path](BUFFERED_AUDIO_PATH.md) for cookies and [Stereo to 5.1 Upmix](STEREO_TO_5_1_UPMIX.md) for live controls.
 
 ## 🔊 Amplifiers and layout limits
 

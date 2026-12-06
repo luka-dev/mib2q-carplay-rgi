@@ -118,10 +118,7 @@ Source reference: `Refferences/Carplay/Sources/AirPlayReceiverSession.c`, `_GetS
 
 ## 🔄 Lifetime and enablement
 
-`MHI2Q_DIO_OWNER_MODE=wireless`, `MHI2Q_CP_WIRELESS_PAIRING=1`, and
-`MHI2Q_CP_WIRELESS_MEDIA=1` are all required. Pair-Verify must have completed and its plaintext M4
-must have drained before a SETUP can reach this adapter. Without the media flag, encrypted SETUP
-still gets461. The later [readiness integration](STOCK210_RECEIVER_LIFECYCLE.md)
+The receiver requires `CARPLAY_DIO_OWNER_MODE=wireless`. Pairing and media are enabled by default in that mode. Setting `CP_WIRELESS_PAIRING=0` or `CP_WIRELESS_MEDIA=0` disables the corresponding feature. Pair-Verify and its plaintext M4 write must complete before media SETUP. The later [readiness integration](STOCK210_RECEIVER_LIFECYCLE.md)
 now publishes pi and supported features only when pairing, media and the
 stock HTTP adapter are ready.
 

@@ -11,11 +11,11 @@ Build and package the SCENE stereo renderer, its mask model and the shared CarPl
 Use the build commands in [Build System](BUILD_SYSTEM.md), then run:
 
 ```sh
-scripts/prepare_install.sh build/unprotected
+scripts/prepare_install.sh
 python3 scripts/check_model_settings.py deploy/smartphone_integrator/carplay_startup.sh models/scene-masknet-c/settings.json
 ```
 
-The staging script copies the hook, optional APAC codec and scene blob, both Java jars, both renderers, their assets, startup/monitor/cleanup scripts, the audio-driver payload and NCM components. The installer patches the unit's `smartphone_integrator` in place through `binpatch.py`. The exact package inventory comes from [prepare_install.sh](../../scripts/prepare_install.sh), and install gates come from [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh).
+The standard package includes the unified hook, APAC codec, SCENE model, both regional Java archives and both renderers. The staging script also copies the renderer assets, lifecycle scripts, audio-driver payload and NCM components. The installer patches the unit's `smartphone_integrator` in place through `binpatch.py`. The exact package inventory comes from [prepare_install.sh](../../scripts/prepare_install.sh), and install gates come from [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh).
 
 When the APAC codec is included, the scene blob is copied from `models/scene-masknet-c/scene_masknet_c.bin`. Its format is `SMSKNET1`, 32,544 bytes. The [manifest](../../models/scene-masknet-c/manifest.json) records model provenance. The startup settings check verifies the blob export against [settings.json](../../models/scene-masknet-c/settings.json); engine calibration is compiled into the hook.
 

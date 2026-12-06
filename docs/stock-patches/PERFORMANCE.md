@@ -1,35 +1,35 @@
-# Результаты измерений и границы выводов
+# Wi-Fi throughput and latency with stock and modified SDIO
 
-## 📶 Сравнение SDIO при одинаковом полном Wi-Fi
+## 📶 Head-unit comparison with the same Wi-Fi driver
 
-Последовательные тесты ГУ 2026-10-23: Wi-Fi `47a370bc`, канал 1, два прогона каждой фазы; экспериментального PF QoS нет. A — SDIO-патч, B — настоящий stock SDIO после перезагрузки. Полностью штатный Wi-Fi здесь не использовался.
+The October 23, 2026 test used Wi-Fi driver `47a370bc` on channel 1. Each phase ran twice without experimental PF QoS. Run A used the SDIO patch. Run B used stock SDIO after a reboot. Both used the same patched Wi-Fi driver.
 
-| Метрика | A: SDIO patched | B: SDIO stock, выбран |
+| Metric | A: SDIO patched | B: SDIO stock, selected |
 | --- | --- | --- |
-| TCP Mac → ГУ, Мбит/с | 27,1–31,1 | 44,7–46,6 |
-| TCP ГУ → Mac, Мбит/с | 23,4–26,0 | 34,9–35,6 |
-| UDP target 30, received Мбит/с | 28,9 / 29,3 | 29,5 / 29,4 |
-| UDP target 30, потери | 28 / 157376 | 0 / 159332 |
-| Ping p95 при UDP30, мс | 62,277 / 98,624 | 17,864 / 20,384 |
-| UDP target 45, received Мбит/с | 38,5 / 41,6 | 43,8 / 43,8 |
-| UDP target 45, потери | 81 / 145317 | 0 / 158547 |
-| Ping p95 при UDP45, мс | 137,748 / 185,383 | 37,156 / 32,128 |
-| Ping p95 idle, мс | 51,028 / 49,728 | 8,735 / 7,036 |
+| TCP Mac → Head unit, Mbps | 27.1–31.1 | 44.7–46.6 |
+| TCP Head unit → Mac, Mbps | 23.4–26.0 | 34.9–35.6 |
+| UDP target 30, received Mbps | 28.9 / 29.3 | 29.5 / 29.4 |
+| UDP target 30, losses | 28 / 157376 | 0 / 159332 |
+| Ping p95 with UDP30, ms | 62.277 / 98.624 | 17.864 / 20.384 |
+| UDP target 45, received Mbps | 38.5 / 41.6 | 43.8 / 43.8 |
+| UDP target 45, losses | 81 / 145317 | 0 / 158547 |
+| Ping p95 with UDP45, ms | 137.748 / 185.383 | 37.156 / 32.128 |
+| Ping p95 idle, ms | 51.028 / 49.728 | 8.735 / 7.036 |
 
-В A отправитель реально предлагал около 39,2/42,2 Мбит/с вместо 45 и получил 4049/1799 локальных ENOBUFS. В B реально предложено около 44,4 Мбит/с, ENOBUFS = 0. При B суммарно **0 потерь из 317879 UDP-пакетов**, но максимальный RTT одной UDP45-фазы достиг 130,874 мс: p95 не является максимумом.
+In A, the sender actually offered around 39.2/42.2 Mbps instead of 45 and received 4049/1799 local ENOBUFS. In B, the actual offer was around 44.4 Mbps, ENOBUFS = 0. In B, a total of **0 losses out of 317,879 UDP packets**, but the maximum RTT of one UDP45 phase reached 130.874 ms: p95 is not the maximum.
 
-PID SDIO и io-pkt в B оставались неизменными между фазами; BT был жив, AP активен, четыре PF-профиля не менялись. После теста временные receiver/listener были убраны. Эти проверки не заменяют долгий тест в движении с конкурирующими клиентами.
+The SDIO and io-pkt PID in B remained unchanged between phases; BT was active, AP was active, and four PF profiles did not change. After the test, temporary receivers/listeners were removed. These checks do not replace a long moving test with competing clients.
 
-## 🧪 Причинность и CPU
+## 🧪 Causality and CPU
 
-Перезагрузка, фон и радиосреда не были полностью уравнены; A2 не выполнялся по решению владельца. Поэтому корректный вывод — выбранная конфигурация показала лучший практический результат в этих прогонах, а не доказанная причинная прибавка от одного изменения. У SDIO-патча подавленных событий было 0; механизм его предполагаемой регрессии не установлен.
+Reboots, background, and radio environment were not fully equalized; A2 was not performed at the owner's request. Therefore, the correct conclusion is that the selected configuration showed the best practical result in these runs, not a proven causal improvement from one change. The SDIO-patch had 0 suppressed events; the mechanism of its alleged regression is not established.
 
-В B CPU SDIO при UDP45 был 32,8–34,4%, io-pkt 37,8–40,2%; idle примерно 1,2% и 3,0%. Это **проценты одного ядра**, четырёхъядерный суммарный предел 400%. CPU не оказался равномерно ниже A, поэтому заявлять общее снижение CPU нельзя.
+In B, the SDIO CPU during UDP45 was 32.8–34.4%, io-pkt 37.8–40.2%; idle was approximately 1.2% and 3.0%. These are **percentages of one core**, with a four-core sum limit of 400%. CPU was not uniformly lower than A, so a general CPU reduction cannot be claimed.
 
-Сохранённая ранее нагрузка CarPlay включала AltScreen с целевой частотой 30 FPS in motion, main screen in motion и 5.1 playback: DIO 39,4%, AltScreen 11,4%, Maneuver 8,5%, MCD 10,0%, видеокодировщик 13,7% в той же шкале одного ядра. Это исторический снимок из обсуждения; для него здесь нет сопоставимого stock-контроля или новых сырых измерений. Его нельзя использовать как доказательство процента ускорения от текущего пакета.
+The previously saved CarPlay load included AltScreen with a target frequency of 30 FPS in motion, main screen in motion, and 5.1 playback: DIO 39.4%, AltScreen 11.4%, Maneuver 8.5%, MCD 10.0%, and video encoder 13.7% on the same single-core scale. This is a historical snapshot from a discussion; it lacks a comparable stock control or new raw measurements. It cannot be used as evidence of the percentage acceleration from the current package.
 
-## 📚 Предыдущий пик и источники
+## 📚 Previous Peak and Sources
 
-На 2026-10-22 с stock SDIO и старым Wi-Fi `ff67efd8` получено TCP 45,7–46,1 Мбит/с и UDP 43,5–44,0 без потерь (0/250398). Этот драйвер позже отвергнут из-за ABBA-deadlock. Пик около 45 Мбит/с достижим и раньше; выбирать небезопасную старую сборку ради него нельзя.
+On 2026-10-22 with stock SDIO and old Wi-Fi `ff67efd8`, TCP achieved 45.7–46.1 Mbps and UDP 43.5–44.0 Mbps without losses (0/250398). This driver was later rejected due to ABBA-deadlock. A peak around 45 Mbps was achievable earlier; it is not worth using an unsafe old build just for it.
 
-[Сводка свидетельств](evidence/measurements.json) содержит исходные пути, SHA локальных отчётов и фактические значения. Полные локальные captures в игнорируемом `build/` не нужны для чтения этой таблицы; сводка хранится с документацией. Модели и QNX-пробы проверяют функциональную корректность, а не физическую максимальную скорость.
+[Summary of Evidence](evidence/measurements.json) contains source paths, SHA of local reports, and actual values. Full local captures in the ignored `build/` directory are not needed for reading this table; the summary is stored with the documentation. Models and QNX tests verify functional correctness, not physical maximum speed.

@@ -7,9 +7,7 @@ Build and test the source from the branch you intend to publish.
 ## One source tree
 
 The same checkout contains the native hook, Java patches, renderers, installer,
-documentation, wireless experiments and CarPlay lab. Their presence in Git does
-not enable them in a release. The wired hook is built explicitly with
-`HOOK_WIRELESS=0 HOOK_AUDIO=1`.
+documentation, wireless stack and CarPlay lab. The default release packages wired and wireless CarPlay with audio. Firmware checks on the unit determine which components can be installed. The wired-only development build uses `scripts/build_hook.sh`.
 
 Keep generated binaries and reports in ignored output directories. A directory
 under `build/` is not an alternative source branch. If an experiment produces
@@ -25,10 +23,7 @@ can already contain equivalent changes with different commit IDs.
 ## Build and verify
 
 Follow the [build system](BUILD_SYSTEM.md) and [release instructions](DEPLOY_AND_RELEASE.md).
-The wired verification includes the native hook, both renderers, regional Java
-variants, host tests and installer checks. Package those outputs from the same
-source tree. A passing host build does not establish physical-HU acceptance or
-production readiness of optional wireless code.
+Build the unified hook, wireless stack, renderers and regional Java variants from the same source tree. Record the installer checks for each firmware separately from observations on a physical unit. The [wireless validation ledger](../carplay-lab/WIRELESS_COMPLETION_PLAN.md) identifies the hardware, build and scope of each recorded run.
 
 Documentation links must work from a clean checkout. Describe ignored logs and
 reports as local generated artifacts rather than linking to them as repository

@@ -36,6 +36,7 @@ Earlier implementations, closed investigations and dated measurements. For the c
 
 ### build-and-deploy
 
+- [CN MU1003 boot-loop investigation and resolution](../build-and-deploy/archive/ISSUE24_RCC_MMX_RECOVERY.md)
 - [Production Audits](../build-and-deploy/archive/PRODUCTION_AUDITS.md)
 
 ### reference

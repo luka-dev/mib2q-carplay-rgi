@@ -1,24 +1,24 @@
-# MCD: ограничение повторных сканирований
+# MCD: limiting repeated media scans
 
-## 📦 Выбранный патч
+## 📦 Selected Patch
 
-Файл ГУ: `/mnt/app/armle/usr/sbin/mcd`. PATHSPACE-уведомления могли будить наблюдателей каталогов и приводить к повторным сканированиям всеми 13 детекторами. В соответствующем цикле ожидание через `sigwaitinfo` заменено на `delay(200)`: частота проверок каждого такого потока ограничивается примерно 5 Гц.
+File: `/mnt/app/armle/usr/sbin/mcd`. PATHSPACE-notifications could awaken directory watchers and lead to repeated scans by all 13 detectors. In the corresponding loop, `sigwaitinfo` waiting is replaced with `delay(200)`: the check frequency for each such thread is limited to approximately 5 Hz.
 
-| Параметр P5087/MU1316 | Значение |
+| Parameter P5087/MU1316 | Value |
 | --- | --- |
-| Изменяемый диапазон файла | `0x7730`, 12 байт инструкций, 5 отличающихся байтов |
-| Было | `860f8de20010a0e373ebffeb` |
-| Стало | `c800a0e30010a0e3f7ebffeb` |
-| Размер | 47039 байт |
+| Changeable file range | `0x7730`, 12 bytes of instructions, 5 differing bytes |
+| Was | `860f8de20010a0e373ebffeb` |
+| Became | `c800a0e30010a0e3f7ebffeb` |
+| Size | 47039 bytes |
 | SHA stock | `f11d13ffec1322aefcfb431966180cff46c314320eeef7ed12470bfc441dd593` |
 | SHA patched | `e18f3055f633c99b3f10022c1f0a9c61a9e597d8b9a95831e5578a2e5c5387ee` |
 
-## 🔧 Конфигурация и компромисс
+## 🔧 Configuration and Trade-off
 
-Для `/mnt/system/etc/mcd.conf` активное `Priority=11,10` меняется на `Priority=11,3`. Комментарии и список устройств, включая CD, сохраняются. Ограничение сканирования может добавить до одного интервала опроса плюс задержку планировщика к обнаружению изменения; это не строгая верхняя граница реакции всей системы.
+For `/mnt/system/etc/mcd.conf`, active `Priority=11,10` is changed to `Priority=11,3`. Comments and the list of devices, including CD, are preserved. The scan limit may add one polling interval plus scheduler delay to the detection of a change; this is not a strict upper bound on the system's reaction time.
 
-Режим `mcd` в [binpatch.py](../../deploy/binpatch/binpatch.py), функции `patch_mcd` и `patch_mcd_conf` в установщике сохраняют штатные копии. Известные MCD трёх проверенных firmware byte-identical; неизвестную сигнатуру нельзя патчить вслепую. После замены требуется новый запуск MCD.
+The `mcd` mode in [binpatch.py](../../deploy/binpatch/binpatch.py), functions `patch_mcd` and `patch_mcd_conf` in the installer, retain stock copies. Known MCD firmware signatures are byte-identical; unknown signatures cannot be patched blindly. After replacement, a new MCD launch is required.
 
-## 🧪 Проверка
+## 🧪 Testing
 
-`bash scripts/test_binpatch.sh` проверяет точные изменения бинарника и конфигурации. [mcd.custom](../../mcd/mcd.custom) соответствует патчу. Исторические CPU-значения зависят от нагрузки: этот документ не приписывает MCD фиксированное снижение CPU по сравнению с идентичным контрольным прогоном.
+`bash scripts/test_binpatch.sh` verifies the exact binary and configuration changes. [mcd.custom](../../mcd/mcd.custom) matches the patch. Historical CPU values depend on load: this document does not attribute MCD with fixed CPU reduction compared to an identical control run.

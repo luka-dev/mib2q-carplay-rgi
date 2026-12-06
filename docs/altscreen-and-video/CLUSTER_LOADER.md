@@ -6,9 +6,9 @@
 
 ## 🎯 What it is
 
-Before the first decoded video frame arrives, the cluster needs something on screen. The production loader is **PRISM**, a GLES2 fragment shader that draws a glass Apple silhouette whose light moves inside the material, plus the `@LuKa_dev` signature (`altscreen_render/loader/prism.frag:1-2`, `tools/loader_preview/PRISM.md:1-9`). The first decoded picture stops and joins the loader thread, then a 700 ms camera flight reveals live video through the Apple. Steady video returns to the original direct draw. The optimized flight and its tests are described in [PRISM](../../tools/loader_preview/PRISM.md). **[code]**
+Before the first decoded video frame arrives, the cluster needs something on screen. The production loader is **PRISM**, a GLES2 fragment shader that draws a glass Apple silhouette whose light moves inside the material, plus the `@LuKa_dev` signature (`altscreen_render/loader/prism.frag:1-2`, `tools/loader_preview/PRISM.md:1-9`). After the minimum waiting interval, the presenter stops and joins the loader thread and a 700 ms camera flight reveals live video through the Apple. Steady video returns to the original direct draw. The optimized flight and its tests are described in [PRISM](../../tools/loader_preview/PRISM.md). **[code]**
 
-It replaced the earlier Apple-boot loader (white logo, 12-segment HIG spinner, SF Pro signature, art baked into `common/loader_assets.h`). That shader loader was deployed and seen live at 30 fps with a clean `VIDEO_ON` takeover **[car]**. Its files no longer exist in the tree: there is no `common/loader_assets.h` and no `common/carplay_loader.*`. See `memory/loader_shader_altscreen_port.md` for the history.
+It replaced the earlier Apple-boot loader (white logo, 12-segment HIG spinner, SF Pro signature, art baked into `common/loader_assets.h`). That shader loader was deployed and seen live at 30 fps with a clean `VIDEO_ON` takeover **[car]**. Its files no longer exist in the tree: there is no `common/loader_assets.h` and no `common/carplay_loader.*`.
 
 ## 📚 The look
 
@@ -81,7 +81,7 @@ The waiting shader and short flight shader have separate lifetimes. Current beha
 
 The video path around it keeps per-picture external-image rebinding, `glFinish` before buffer recycling, the 750 ms stop watchdog, the 1000 ms input deadline (`ALT_INPUT_WAIT_MS`, `pipeline_timing.h:8`), receipt-time diagnostics and no output-age dropping ([AltScreen Frame Rate](ALTSCREEN_FRAME_RATE.md)).
 
-Cold boot on 2026-09-16 still showed about 1.5 s of black: `Screen/EGL open` took **1349 ms** and the first OMX start **755 ms**, and Java had selected ctx 81 before the renderer connected. The renderer-ready wait removes the empty-plane selection without adding a minimum loader duration; the visible duration after the next reboot is **[open]**. **[car]**
+Cold boot on 2026-09-16 still showed about 1.5 s of black: `Screen/EGL open` took **1349 ms** and the first OMX start **755 ms**, and Java had selected ctx 81 before the renderer connected. The readiness check prevents Java from selecting an empty plane. The current presenter also holds the waiting image for at least 1000 ms per incoming stream. The September capture predates that behavior. **[car]**
 
 Sources: `ALTSCREEN_PRISM_WAITING_2026_09_14`, `ALTSCREEN_VC_NAV_STATUSBAR`
 
@@ -118,7 +118,7 @@ Sources: `ALTSCREEN_LATENCY_AUDIT_2026_09_14`, `ALTSCREEN_PRISM_WAITING_2026_09_
 
 ## 🏠 No main-screen startup loader
 
-The HU cursor and main-screen startup overlay experiment was removed on 2026-09-14. Stock `libairplay.so` owns main stream 110 and displayable 59; HU context 78 is again `{16, 59}`; the hook does not interpose main-video config/render or publish an extra HU readiness protocol, and stock `TMDeviceControl` owns the Smartphone Integration identity and selected menu item. The MMI touchpad now drives CarPlay's native trackpad focus mode (the DPAD `TouchpadController` was removed on 2026-09-23; see [Architecture](../reference/ARCHITECTURE.md#mmi-touchpad)); touchscreen and console selection/rotation use stock DSI paths; there is no pointer plane, pointer transport or synthetic click. The supervisor starts only `maneuver_render` and `altscreen_render`; the card installer removes the old HU renderer executable on upgrade. That removal was verified locally, not on a physical HU at the time. **[code]**
+The September 2026 main-screen startup animation was removed. Stock CarPlay still presents the main video, and the supervisor starts the maneuver and AltScreen renderers. Today the native cursor overlay draws a ring above the central CarPlay screen. In Cursor mode one finger moves the ring, pressing the knob clicks, and touching and sliding two fingers drags. D-pad mode provides directional navigation. [MMI touch cursor](../reference/MMI_TOUCH_CURSOR.md)
 
 Sources: `CARPLAY_STARTUP_LOADER_PLAN`
 
@@ -128,7 +128,7 @@ Offline checks: `make -C tools/loader_preview check check-bake` and `make -C alt
 
 Before the old shader was deleted, the production waiting artwork matched the original PRISM at stream-mix zero within **1/255 per channel** across four VC layouts and six phases. `test_prism_waiting.c` compares full-panel and bounded draws, the eight artwork uniforms, black safe-area margins and opaque output. `altscreen_present_test.c` runs the real presenter against GL/Screen stubs: loader stop/join before video, no waiting redraw after the first frame, one draw per picture, external-image refresh, GPU completion before post, swap-failure reporting and reconnect, under ASan/UBSan. The ARM build is only a link/ABI check; Adreno 320 timing needs the car.
 
-`PRISM.md` itself says that Adreno performance, Screen pacing and reconnect behaviour still need HU testing (`tools/loader_preview/PRISM.md:69`). The on-unit look and pacing of PRISM are therefore **[open]**. See `memory/graphics_root_egl_trap.md`, `memory/qnx_tls_emutls_trap.md`, and [Video Pipeline](VIDEO_PIPELINE.md) for the delivery path the loader hands over to.
+The September cold-boot measurement above includes the first PRISM waiting frame on the vehicle. Host tests cover the newer transition into live video. Measuring its frame pacing on the Adreno 320 and checking it across a physical reconnect still require a vehicle run. [PRISM test scope](../../tools/loader_preview/PRISM.md) · [Video pipeline](VIDEO_PIPELINE.md)
 
 ---
 
@@ -144,4 +144,4 @@ Merged originals were removed from the tree after this note absorbed them; they 
 - `ALTSCREEN_LATENCY_AUDIT_2026_09_14` — the removed compositor, the 30 s black report, superseded candidates.
 - `CARPLAY_STARTUP_LOADER_PLAN` — removal of the HU main-screen overlay and cursor.
 - `ALTSCREEN_VC_NAV_STATUSBAR` — renderer-ready ordering and cold-boot timings.
-- `tools/loader_preview/PRISM.md`, `memory/loader_shader_altscreen_port.md`.
+- [PRISM waiting screen and transition](../../tools/loader_preview/PRISM.md).

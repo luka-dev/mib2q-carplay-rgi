@@ -82,10 +82,10 @@ mindmap
       Executables and configuration
         smartphone_integrator
         MCD
-        Конфигурация и библиотеки проекта
+        Configuration and project libraries
       Evidence and decisions
-        Результаты измерений и границы выводов
-        Отклонённые концепции и ошибки промежуточных версий
+        Measurement results and output boundaries
+        Rejected concepts and intermediate version errors
     Audio
       Upmix runtime
         Stereo to 5.1 Upmix
@@ -197,7 +197,7 @@ mindmap
         dio receiver bridge
         Smartphone Integrator ownership for wireless startup
         SI wireless extension plan
-        Сравнительный RE Smartphone Integrator
+        Comparative RE Smartphone Integrator
         SI stage 1
         SI-owned wireless
       Bluetooth graft
@@ -341,8 +341,8 @@ Every curated note as a link, grouped like the mindmap above.
 **🔧 Stock component patches** · [overview](../../stock-patches/README.md)
 
 - Libraries: [devnp-mrvl_wlan-sdiorm.so](../../stock-patches/devnp-mrvl_wlan-sdiorm.so.md) · [libairplay.so](../../stock-patches/libairplay.so.md) · [deva-ctrl-qc.so](../../stock-patches/deva-ctrl-qc.so.md)
-- Executables and configuration: [smartphone_integrator](../../stock-patches/smartphone_integrator.md) · [MCD](../../stock-patches/mcd.md) · [Конфигурация и библиотеки проекта](../../stock-patches/CONFIGURATION_AND_HOOKS.md)
-- Evidence and decisions: [Результаты измерений и границы выводов](../../stock-patches/PERFORMANCE.md) · [Отклонённые концепции и ошибки промежуточных версий](../../stock-patches/REJECTED_CONCEPTS.md)
+- Executables and configuration: [smartphone_integrator](../../stock-patches/smartphone_integrator.md) · [MCD](../../stock-patches/mcd.md) · [Configuration and project libraries](../../stock-patches/CONFIGURATION_AND_HOOKS.md)
+- Evidence and decisions: [Measurement results and output boundaries](../../stock-patches/PERFORMANCE.md) · [Rejected concepts and intermediate version errors](../../stock-patches/REJECTED_CONCEPTS.md)
 
 **🔊 Audio** · [overview](../../audio/README.md)
 
@@ -374,7 +374,7 @@ Every curated note as a link, grouped like the mindmap above.
 
 **📶 Wireless CarPlay** · [overview](../../wireless-carplay/README.md)
 
-- Receiver and ownership: [Wireless CarPlay with MU1316 stock AirPlay 210.81](../../wireless-carplay/STOCK210_ARCHITECTURE.md) · [Stock210 wireless readiness, restart and wired priority](../../wireless-carplay/STOCK210_RECEIVER_LIFECYCLE.md) · [Stock210 first physical wireless test](../../wireless-carplay/STOCK210_HU_TEST.md) · [Receiver startup gap for wireless CarPlay](../../wireless-carplay/RECEIVER_START.md) · [dio receiver bridge](../../wireless-carplay/RECEIVER_BRIDGE.md) · [Smartphone Integrator ownership for wireless startup](../../wireless-carplay/DIO_OWNERSHIP.md) · [SI wireless extension plan](../../wireless-carplay/SI_WIRELESS_EXTENSION_PLAN.md) · [Сравнительный RE Smartphone Integrator](../../wireless-carplay/SI_MH2P_COMPARATIVE_RE.md) · [SI stage 1](../../wireless-carplay/SI_STAGE1_HU_TEST.md) · [SI-owned wireless](../../wireless-carplay/SI_STAGE2_OFFLINE.md)
+- Receiver and ownership: [Wireless CarPlay with MU1316 stock AirPlay 210.81](../../wireless-carplay/STOCK210_ARCHITECTURE.md) · [Stock210 wireless readiness, restart and wired priority](../../wireless-carplay/STOCK210_RECEIVER_LIFECYCLE.md) · [Stock210 first physical wireless test](../../wireless-carplay/STOCK210_HU_TEST.md) · [Receiver startup gap for wireless CarPlay](../../wireless-carplay/RECEIVER_START.md) · [dio receiver bridge](../../wireless-carplay/RECEIVER_BRIDGE.md) · [Smartphone Integrator ownership for wireless startup](../../wireless-carplay/DIO_OWNERSHIP.md) · [SI wireless extension plan](../../wireless-carplay/SI_WIRELESS_EXTENSION_PLAN.md) · [Comparative RE Smartphone Integrator](../../wireless-carplay/SI_MH2P_COMPARATIVE_RE.md) · [SI stage 1](../../wireless-carplay/SI_STAGE1_HU_TEST.md) · [SI-owned wireless](../../wireless-carplay/SI_STAGE2_OFFLINE.md)
 - Bluetooth graft: [MHI2Q RFCOMM graft](../../wireless-carplay/BTSTACK_GRAFT.md) · [Offline insertion survey for the MHI2Q btstack](../../wireless-carplay/GRAFT_INSERTION_PLAN.md) · [MU1316 btstack launcher path](../../wireless-carplay/GRAFT_LAUNCHER_LIFECYCLE.md) · [RFCOMM server channel for iAP2](../../wireless-carplay/RFCOMM_CHANNEL_LAYOUT.md) · [RFCOMM connection, transmit, and credit ABI](../../wireless-carplay/RFCOMM_DUPLEX.md) · [CarPlay Bluetooth discovery](../../wireless-carplay/BLUETOOTH_DISCOVERY.md)
 - iAP2 and MFi bootstrap: [Offline iAP2 bridge daemon prototype](../../wireless-carplay/IAP2_DAEMON.md) · [Vendored iAP2 and JSON crates](../../wireless-carplay/IAP2_VENDOR_PROVENANCE.md) · [Software MFi for offline tests](../../wireless-carplay/TEST_SOFTWARE_MFI.md) · [P5092 bootstrap reference versus the MU1316/P5087 wireless mod](../../wireless-carplay/BOOTSTRAP_COMPARISON.md)
 - Pairing and media: [Stock 210.81 HTTP boundary for hook/wireless](../../wireless-carplay/STOCK210_HTTP_PAIRING_ABI.md) · [Stock 210.81 paired media adapters](../../wireless-carplay/STOCK210_MEDIA_CRYPTO_ABI.md) · [AirPlay 280.33.8 pairing](../../wireless-carplay/AIRPLAY280_PAIRING_RECIPE.md) · [Wireless AltScreen, iAP2 and ASI ownership](../../wireless-carplay/WIRELESS_PRODUCTION_CHANNELS.md)
@@ -389,7 +389,7 @@ Every curated note as a link, grouped like the mindmap above.
 **📦 Build and Deploy** · [overview](../../build-and-deploy/README.md)
 
 - Build and release: [Build System](../../build-and-deploy/BUILD_SYSTEM.md) · [Deploy and Release](../../build-and-deploy/DEPLOY_AND_RELEASE.md) · [Scene Backend Deploy](../../build-and-deploy/SCENE_BACKEND_DEPLOY.md)
-- Audits and recovery: [Production Audits](../../build-and-deploy/archive/PRODUCTION_AUDITS.md) · [Issue 24](../../build-and-deploy/ISSUE24_RCC_MMX_RECOVERY.md) · [RE Artifacts](../../build-and-deploy/RE_ARTIFACTS.md)
+- Audits and recovery: [Production Audits](../../build-and-deploy/archive/PRODUCTION_AUDITS.md) · [Issue 24](../../build-and-deploy/archive/ISSUE24_RCC_MMX_RECOVERY.md) · [RE Artifacts](../../build-and-deploy/RE_ARTIFACTS.md)
 
 **📚 Reference**
 

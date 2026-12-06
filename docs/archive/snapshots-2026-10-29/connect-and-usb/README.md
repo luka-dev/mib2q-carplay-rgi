@@ -60,7 +60,7 @@ Claims are tagged **[car]** confirmed on the unit, **[decompile]** from reverse 
 
 - The replug-wedge cause is **[car]**.
 - Code state **[code]**: the normal startup wrapper does not perform physical USB recovery. `custom.sh` patches SI in place, installs the fingerprint-gated NCM fence and repoints OTG cleanup; `scripts/prepare_install.sh` stages those components. Their directory name `experimental` is not their current release status.
-- The owner confirmed connection and reconnection stability as closed on 2026-09-17 (`TODO.md:5-10`) — an acceptance report, not a recorded A/B of each recovery component.
+- The owner confirmed connection and reconnection stability as closed on 2026-09-17 ([September vehicle report](https://github.com/luka-dev/mib2q-carplay-rgi/blob/5e9fbc49092b78e577d401ad456388c35ebd8196/TODO.md#L5-L10)) — an acceptance report, not a recorded A/B of each recovery component.
 - The IPv6 DAD cost is a strong **[open]** hypothesis, never measured HU-side.
 
 Provenance lives in `docs/sources/USB_REPLUG_RECOVERY_RUNBOOK.md`, `docs/connect-and-usb/USB_REPLUG_RECOVERY.md`, and `docs/connect-and-usb/USB_AND_NCM_CONNECT.md`.

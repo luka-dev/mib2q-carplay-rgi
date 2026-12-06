@@ -6,11 +6,7 @@
 
 ## External amplifier support
 
-**Current compatibility, 2026-10-29:** CarPlay 5.1 and UpMix support all external
-amplifier families used by the supported Audi MHI2Q systems. **B&O and Bose are
-confirmed.** The cross-amplifier firmware analysis below covers the MOST inputs,
-channel routing, DSP matrices and sound controls; older notes calling Bose
-"unaudited" are superseded.
+External B&O and Bose amplifiers accept six-channel CarPlay media. The installer enables 5.1 and UpMix when the amplifier coding is external and the audio driver has the patched PCM geometry.
 
 | Amplifier family | Device type | CarPlay audio path |
 | --- | --- | --- |
@@ -19,11 +15,7 @@ channel routing, DSP matrices and sound controls; older notes calling Bose
 | B&O Advanced | `0x181` | External MOST, six-channel media on sink `0x32`, BlockWidth 26 |
 | Internal TI C674x | `0x120`–`0x122` | Stock CarPlay stereo; the installer disables the six-channel path |
 
-Support for six-channel input does not mean the amplifiers use identical sound
-controls. In particular, Bose `setSurroundOnOff(false)` changes the Centerpoint
-level; it does not select the B&O linear bypass. Section 8 records the differences.
-An internal amplifier with six speaker outputs also does not imply a six-channel
-CarPlay input route; see [Internal Amp Path](INTERNAL_AMP_PATH.md).
+The Sound processing switch follows the amplifier. Alpine B&O uses the surround command to select its linear row. Bose and B&O Advanced require a separate 3D-mode command as well. Bose exposes AudioPilot as a checkbox. The other families use a level control with an amplifier-specific range. See section 8 for the amplifier evidence and [SoundControlUi.java](../../java_patch/com/luka/carplay/tone/SoundControlUi.java) for the MMI behavior. The [internal amplifier](INTERNAL_AMP_PATH.md) receives stereo CarPlay even on cars with multiple speaker outputs.
 
 Evidence: cross-amplifier firmware analysis in section 8; compatibility status
 confirmed by the project owner on 2026-10-29. The dated vehicle tests in other
@@ -296,21 +288,21 @@ The V850 implements the standard Audi MOST SWDL (`FBlock 0xC2`) state machine in
 
 ## 8. Cross-Amplifier Comparison (`0x120..0x122` Internal TI C674x, `0x140` Alpine B&O, `0x160/0x161` Bose, `0x181` B&O Advanced)
 
-Полный побайтовый и поадресный разбор прошивок всех семейств усилителей Audi MIB2 / MLB Evo:
+Full byte-by-byte and address-level analysis of all Audi MIB2 / MLB Evo amplifier firmware families:
 
-- **Internal TI C674x DSP в RCC (`0x120` Basic 2ch, `0x121` Basic Plus 4ch, `0x122` Standard 6ch / Audi Sound System)**:
-  - Образ DSP: `dsp_p5092.elf` (`AUDI_MIB_DSP.bin.bgz` @ NOR `0x3D00000`).
-  - Тракт RCC: `AudioProcess`, `dev-ioamp-router` и `MIB_AudioTable_AU_G22.xml.dec`.
+- **Internal TI C674x DSP in RCC (`0x120` Basic 2ch, `0x121` Basic Plus 4ch, `0x122` Standard 6ch / Audi Sound System)**:
+  - DSP Image: `dsp_p5092.elf` (`AUDI_MIB_DSP.bin.bgz` @ NOR `0x3D00000`).
+  - RCC path: `AudioProcess`, `dev-ioamp-router` and `MIB_AudioTable_AU_G22.xml.dec`.
 - **External Bose MOST150 (`0x160` Bose 3D `AU_PREM_2`, `0x161` Bose Standard `AU_STD_1`)**:
-  - Образы из `Bose6416A`: MCU **Atmel AVR32 (`AT32UC3`)** `BOSE_TRICORE_80000000.bin` (`0x80000000..0x80080000`, включая базу фильтров `FDB` @ `0x80078000`) + bit-reversed образ **SHARC DSP** `DSP_bitrev.ldr` (`PM 0x0008C000..0x00093CFE`, `DM 0x000B2000..0x000E7BAA`, граф из 52 узлов @ `DM[0x000C7AE0..0x000C7ECF]`).
-- **External B&O Advanced MOST150 (`0x181` `AU_ADV_1` 23ch ICEpower с выезжающими линзами)**:
-  - Образы из `AMP_BAO_P3`, распакованные из контейнеров `04.08` bitstream-LZSS: MCU **Freescale/NXP PowerPC Book-E VLE (`MPC56xx`)** `mpc56xx_vma_100000.bin` (`VMA 0x00140000..0x001F7040`, `.data`/`.rodata` копируется в SRAM `0x40000CF0`, `_SDA2_BASE_ r2 = 0x4002A7F0`, `_SDA_BASE_ r13 = 0x40028DD0`) + **SHARC DSP** `bao_sharc.ldr` (`VMA 0x00100000..0x00134AA0`) + акустический датасет 45 КБ `Block2_0c0000.bin` (`VMA 0x000C0000..0x000CB190`).
-- **Bentley Alpine (`0x141` `BY_PREM_1`, `0x151` `BY_STD_1`) и Bentley Naim/B&O (`0x182` `BY_ADV_1`, `0x183` `BY_ADV_2`)**:
-  - Описаны в `MIB_AudioTable_BY_G22.xml.dec`; `0x141`/`0x151` используют кодовую базу Alpine V850+SHARC (`AMP16x`), а `0x182`/`0x183` — расширенный протокол `CLD22` с 5-полосным `GraphEqualizer` (`0x0462`/`0x0463`) и 8 пресетами эквалайзера (`PRESETEQ = 255`).
+  - Images from `Bose6416A`: MCU **Atmel AVR32 (`AT32UC3`)** `BOSE_TRICORE_80000000.bin` (`0x80000000..0x80080000`, including filter base `FDB` @ `0x80078000`) + bit-reversed image **SHARC DSP** `DSP_bitrev.ldr` (`PM 0x0008C000..0x00093CFE`, `DM 0x000B2000..0x000E7BAA`, graph of 52 nodes @ `DM[0x000C7AE0..0x000C7ECF]`).
+- **External B&O Advanced MOST150 (`0x181` `AU_ADV_1` 23-channel ICEpower with retractable lenses)**:
+  - Images from `AMP_BAO_P3`, unpacked from `04.08` bitstream-LZSS containers: MCU **Freescale/NXP PowerPC Book-E VLE (`MPC56xx`)** `mpc56xx_vma_100000.bin` (`VMA 0x00140000..0x001F7040`, `.data`/`.rodata` copied to SRAM `0x40000CF0`, `_SDA2_BASE_ r2 = 0x4002A7F0`, `_SDA_BASE_ r13 = 0x40028DD0`) + **SHARC DSP** `bao_sharc.ldr` (`VMA 0x00100000..0x00134AA0`) + acoustic dataset 45 KB `Block2_0c0000.bin` (`VMA 0x000C0000..0x000CB190`).
+- **Bentley Alpine (`0x141` `BY_PREM_1`, `0x151` `BY_STD_1`) and Bentley Naim/B&O (`0x182` `BY_ADV_1`, `0x183` `BY_ADV_2`)**:
+  - Described in `MIB_AudioTable_BY_G22.xml.dec`; `0x141`/`0x151` use the Alpine V850+SHARC (`AMP16x`) codebase, while `0x182`/`0x183` employ the extended `CLD22` protocol with a 5-band `GraphEqualizer` (`0x0462`/`0x0463`) and 8 equalizer presets (`PRESETEQ = 255`).
 
 ---
 
-### 8.0 Предварительное уточнение по FktID MOST `FBlock 0x22` (`CLD22` в `AudioProcess` @ `0x00194AE4`)
+### 8.0 Preliminary Clarification on FktID MOST `FBlock 0x22` (`CLD22` in `AudioProcess` @ `0x00194AE4`)
 
 | Parameter | MOST `FktID` | `AudioProcess` Handler | Alpine B&O (`0x140`) | Bose (`0x160`/`0x161`) | B&O Advanced (`0x181`) | Internal DSP (`0x120..0x122`) |
 |---|---|---|---|---|---|---|
@@ -323,199 +315,199 @@ The V850 implements the standard Audi MOST SWDL (`FBlock 0xC2`) state machine in
 | **`PresetSettings`** | **`0x0D28`** | `0x00190220` | `0x000CA4B8` (`0x095B9C`) | `0x8005E08C` → `0x800557D8` | `0x0019A520` (`0x001C7580`) | `PresetPos` only (`0x220E`/`0x220C`); `0x2220` (`0x875D0040`) dead |
 | **`NoiseCompensation`** | **`0x0D29`** | `0x00190140` | `0x000CA96C` (`0x095BA4`) | `0x8005E0A4` → `0x800549F4` → **`0x8000BF4C`** (`0x046B`) | `0x0019AED0` (`0x001C7588`) | `0x2215` (`Amp_Gala_Set` @ `0x875D0680`) |
 
-По таблице диспетчеризации `CLD22` в `AudioProcess` (`0x00194AE4`) и таблицам `FBlock 0x22` всех трёх внешних усилителей (`8W0035465_0420_V850_full.bin` @ `0x095A24..0x095BAC`, Bose @ `0x8005DF44..0x8005E0B8`, B&O Adv @ `0x001C7440..0x001C7590`):
-- **`0x0121`** — это **DTCP SRM Key Management** (`0x000CF320` в Alpine, `0x8005DFBC` в Bose, `0x00194870` в B&O Adv).
-- **`InputGainOffset` (`-13..+13 dB`)** — это **`FktID 0x0450`** (`sub_18FA24` @ `0x0018FA24` в `AudioProcess`; `0x000C786C` в Alpine; `0x8005E00C` в Bose; `0x00197DD0` в B&O Adv).
-- **`MidRange` (`-9..+9`)** — это **`FktID 0x0D26`** (`sub_18FAC0` @ `0x0018FAC0` в `AudioProcess`; `0x000C8548` в Alpine; `0x8005E09C` и дубль `0x0465` @ `0x8005E01C` в Bose). А `0x0CFE` (`0x000C8362` в Alpine) — это read-only 7-байтный дескриптор возможностей (`0x096F84`).
-- **`PresetSettings` (`FktID 0x0D28`)**: в `AudioProcess` (`sub_190220` @ `0x00190220`) при одиночной отправке `PosX` имеет фиксированную раскладку:
+By the dispatch table `CLD22` in `AudioProcess` (`0x00194AE4`) and the `FBlock 0x22` tables of all three external amplifiers (`8W0035465_0420_V850_full.bin` @ `0x095A24..0x095BAC`, Bose @ `0x8005DF44..0x8005E0B8`, B&O Adv @ `0x001C7440..0x001C7590`):
+- **`0x0121`** — this is **DTCP SRM Key Management** (`0x000CF320` in Alpine, `0x8005DFBC` in Bose, `0x00194870` in B&O Adv).
+- **`InputGainOffset` (`-13..+13 dB`)** — this is **`FktID 0x0450`** (`sub_18FA24` @ `0x0018FA24` in `AudioProcess`; `0x000C786C` in Alpine; `0x8005E00C` in Bose; `0x00197DD0` in B&O Adv).
+- **`MidRange` (`-9..+9`)** — this is **`FktID 0x0D26`** (`sub_18FAC0` @ `0x0018FAC0` in `AudioProcess`; `0x000C8548` in Alpine; `0x8005E09C` and duplicate `0x0465` @ `0x8005E01C` in Bose). And **`0x0CFE`** (`0x000C8362` in Alpine) is a read-only 7-byte feature descriptor (`0x096F84`).
+- **`PresetSettings` (`FktID 0x0D28`)**: in `AudioProcess` (`sub_190220` @ `0x00190220`), when `PosX` is sent individually, it has a fixed layout:
   - `PosX = 0x01` → `PresetEQ`
   - `PosX = 0x02` → `PresetPos` (`SoundFocus`: `1=All, 2=Front, 3=Rear, 5=Movie`)
   - `PosX = 0x03` → `SurroundOnOff` (`0=Off, 1=On`)
-  - `PosX = 0x04` → `3DMode` (в Java `DSISound`: `1=Off, 2=Low, 3=Med, 4=High` → `AudioProcess` вычитает `1` и шлёт по MOST `0=Off, 1=Low, 2=Med, 3=High`)
+  - `PosX = 0x04` → `3DMode` (in Java `DSISound`: `1=Off, 2=Low, 3=Med, 4=High` → `AudioProcess` subtracts `1` and sends `0=Off, 1=Low, 2=Med, 3=High` via MOST)
   - `PosX = 0x05` → `SurroundLevel` (`-9..+9`)
   - `PosX = 0x06` → `SourceQuality`
 
 ---
 
-### 8.1 Вопрос 1: Поведение `DSISound.setSurroundOnOff(conn, term, false)` / MOST `FBlock 0x22` `FktID 0x0D28` (`PresetSettings`)
+### 8.1 Question 1: Behavior of `DSISound.setSurroundOnOff(conn, term, false)` / MOST `FBlock 0x22` `FktID 0x0D28` (`PresetSettings`)
 
-#### 1) Bose MOST150 (`0x160` Bose 3D `Var=2` и `0x161` Bose Standard `Var=0`)
-В `BOSE_TRICORE_80000000.bin` запись в `FktID 0x0D28` (`0x8005E08C`) вызывает `0x800557D8` → `0x80015110`, где вскрывается **критическое отличие Bose от Alpine**:
-- **Несовпадение `PosX` в таблице `0x80065FC0`**:
-  Функция `0x80015110` индексирует массив `0x80065FC0` (`[6, 5, 3, 7, 4, 8]`) по `PosX - 1`:
-  - `PosX = 0x01` → `id = 6` (`BAC[0x11] = "EHCMde"` / `PresetEQ`, `0..15`, валидатор `0x800153A4`)
-  - `PosX = 0x02` → `id = 5` (`BAC[0x12] = "SoundFocus"`, `1=Sym/All, 2=Front, 3=Rear`, валидатор `0x80015340`)
-  - **`PosX = 0x03` → `id = 3` (`BAC[0x0E] = "SurrVol"`, диапазон `-9..+9 dB`, валидатор `0x80015238`, запись в SHARC `0x800368A8`)!**
-  - **`PosX = 0x04` → `id = 7` (`3D / Surround Mode`, диапазон `0..1` для `0x160` `Var=2` и жёстко `0` для `0x161` `Var=0` в `0x80038E04`, валидатор `0x80015404`)!**
-  - `PosX = 0x05` → `id = 4` (неиспользуемый слот `0..15`, валидатор `0x800152E0`)
-  - `PosX = 0x06` → `id = 8` (`BAC[0x15] = "Surr Out"`, `0..3`, валидатор `0x80015460`)
-- **Что происходит при вызове `setSurroundOnOff(conn, term, false)` (`PosX = 0x03, val = 0`) на Bose**:
-  Поскольку на Bose `PosX = 0x03` привязан к `id = 3` (`SurrVol`), передача `0` воспринимается усилителем как **`SurrVol = 0 dB` (номинальный уровень Centerpoint, `10^(0/20) = 1.0f`)**, который через `0x800368A8` → SHARC `Entry[10] @ DM[0x000B2BE0]` (`0x0008CC24`) пишет `1.0f` в `DM[0x000B2ABF]`. То есть `setSurroundOnOff(false)` **НЕ выключает Surround на Bose**, а ставит уровень Centerpoint в `0 dB`! (А если послать `SurrVol = -9` через `PosX = 0x03, val = 0xF7`, то `DM[0x000B2ABF]` станет лишь `10^(-9/20) = 0.3548f`, а не `0.0f`).
-- **Как на самом деле выключается Bose Centerpoint / SurroundStage / 3D в чистый passthrough**:
-  В `0x80014EFC` (`0x80014F60..0x800150DC`) MCU вычисляет ключ акустического пресета `BAC[0x13] = "DSPMde"`:
+#### 1) Bose MOST150 (`0x160` Bose 3D `Var=2` and `0x161` Bose Standard `Var=0`)
+In `BOSE_TRICORE_80000000.bin`, the call to `FktID 0x0D28` (`0x8005E08C`) triggers `0x800557D8` → `0x80015110`, revealing a **critical difference between Bose and Alpine**:
+- **Mismatch in `PosX` in table `0x80065FC0`**:
+  The function `0x80015110` indexes the array `0x80065FC0` (`[6, 5, 3, 7, 4, 8]`) by `PosX - 1`:
+  - `PosX = 0x01` → `id = 6` (`BAC[0x11] = "EHCMde"` / `PresetEQ`, `0..15`, validator `0x800153A4`)
+  - `PosX = 0x02` → `id = 5` (`BAC[0x12] = "SoundFocus"`, `1=Sym/All, 2=Front, 3=Rear`, validator `0x80015340`)
+  - **`PosX = 0x03` → `id = 3` (`BAC[0x0E] = "SurrVol"`, range `-9..+9 dB`, validator `0x80015238`, write to SHARC `0x800368A8`)**!
+  - **`PosX = 0x04` → `id = 7` (`3D / Surround Mode`, range `0..1` for `0x160` `Var=2` and hard-coded `0` for `0x161` `Var=0` in `0x80038E04`, validator `0x80015404`)**!
+  - `PosX = 0x05` → `id = 4` (unused slot `0..15`, validator `0x800152E0`)
+  - `PosX = 0x06` → `id = 8` (`BAC[0x15] = "Surr Out"`, `0..3`, validator `0x80015460`)
+- **What happens when `setSurroundOnOff(conn, term, false)` (`PosX = 0x03, val = 0`) is called on Bose**:
+  Since on Bose `PosX = 0x03` is mapped to `id = 3` (`SurrVol`), sending `0` is interpreted by the amplifier as **`SurrVol = 0 dB` (nominal Centerpoint level, `10^(0/20) = 1.0f`)**, which through `0x800368A8` → SHARC `Entry[10] @ DM[0x000B2BE0]` (`0x0008CC24`) writes `1.0f` to `DM[0x000B2ABF]`. Thus, `setSurroundOnOff(false)` **DOES NOT turn off Surround on Bose**, but sets the Centerpoint level to `0 dB`! (And if `SurrVol = -9` is sent via `PosX = 0x03, val = 0xF7`, `DM[0x000B2ABF]` will become `10^(-9/20) = 0.3548f`, not `0.0f`).
+- **How Bose Centerpoint, SurroundStage, and 3D are actually turned off in clean passthrough:**
+  In `0x80014EFC` (`0x80014F60..0x800150DC`), the MCU calculates the acoustic preset key `BAC[0x13] = "DSPMde"`:
   $$r_8 = \text{base}(\text{SoundFocus}) + \text{Mode3D}$$
-  где `base(SoundFocus)` из таблицы `0x8006189C` равен `10` (`Focus=1 All`), `20` (`Focus=2 Front`) или `30` (`Focus=3 Rear`), а `Mode3D` (`PosX = 0x04`, `id = 7` @ `0x000018E6`) добавляет `0` или `1` (`0x80014F76`). Итоговые ключи `10, 11, 20, 21, 30, 31` (`0x0A, 0x0B, 0x14, 0x15, 0x1E, 0x1F`) ищутся в таблице `0x80078588` (`FDB[41]`) / EEPROM `0x8003`.
-  Сравнение fallback-пресетов `FDB[55]` (`flat_surround` @ `0x8007B142`, когда `PosX=4` равен `1`) и `FDB[57]` (`flat` @ `0x8007C53C`, когда `PosX=4` равен `0`) показывает, что из 52 записей SHARC DM **51 запись совпадает побайтово**, а меняется только **Запись 11 (`DM[0x000B90A4]`, 17 слов маршрутизации для `Node[17] @ 0x000C7BF9`, `proc = 0x00092652`)**:
-  - `PosX = 0x04, val = 1` (`flat_surround`): `[0, 1, 2, 5, 3, 4, 0, 1, 3, 4, 2, 5, 0, 0, 0, 0, 5]` — подаёт сгенерированные блоком **Bose Centerpoint (`Node[10..12] @ 0x000C7B87..0x000C7BA0`, `proc = 0x00090F9E`)** каналы Center (`2`), Sub (`5`) и Surround (`3, 4`) на выходные шины.
-  - `PosX = 0x04, val = 0` (`flat`): `[0, 1, 13, 13, 0, 1, 0, 1, 0, 1, 13, 13, 0, 0, 0, 0, 13]` — **переводит `Node[17]` в чистый L/R стерео passthrough (`0, 1`), а все слоты Center/Sub/3D глушит на нулевую шину `13` (`zero bus`)**! При этом канальные кроссоверы и войсинг динамиков (`Node[25..26] @ 0x000C7CAA`, `0x000E6BF2`) остаются активными.
-  - **Вывод для Bose (`0x160`/`0x161`)**: Для полного обхода Centerpoint/3D на Bose нужно вызывать **`DSISound.set3DMode(conn, term, 1)`** (что шлёт `PosX = 0x04, val = 0` → `flat`), а **не** `setSurroundOnOff(false)` (или вызывать оба, но на `0x160`/`0x161` не трогать `SurrVol`, если не нужно сбросить его в `0 dB`).
+  where `base(SoundFocus)` from the table `0x8006189C` equals `10` (`Focus=1 All`), `20` (`Focus=2 Front`), or `30` (`Focus=3 Rear`), and `Mode3D` (`PosX = 0x04`, `id = 7` @ `0x000018E6`) adds `0` or `1` (`0x80014F76`). The resulting keys `10, 11, 20, 21, 30, 31` (`0x0A, 0x0B, 0x14, 0x15, 0x1E, 0x1F`) are searched for in the table `0x80078588` (`FDB[41]`) / EEPROM `0x8003`.
+  The comparison of fallback presets `FDB[55]` (`flat_surround` @ `0x8007B142`, when `PosX=4` equals `1`) and `FDB[57]` (`flat` @ `0x8007C53C`, when `PosX=4` equals `0`) shows that out of 52 SHARC DM records, **51 match byte-by-byte**, while only **Record 11 (`DM[0x000B90A4]`, 17 words for `Node[17] @ 0x000C7BF9`, `proc = 0x00092652`)** changes:
+  - `PosX = 0x04, val = 1` (`flat_surround`): `[0, 1, 2, 5, 3, 4, 0, 1, 3, 4, 2, 5, 0, 0, 0, 0, 5]` — sends the generated channels **Bose Centerpoint (`Node[10..12] @ 0x000C7B87..0x000C7BA0`, `proc = 0x00090F9E`)** Center (`2`), Sub (`5`), and Surround (`3, 4`) to the output buses.
+  - `PosX = 0x04, val = 0` (`flat`): `[0, 1, 13, 13, 0, 1, 0, 1, 0, 1, 13, 13, 0, 0, 0, 0, 13]` — **converts `Node[17]` to clean L/R stereo passthrough (`0, 1`), and mutes all Center/Sub/3D channels to the zero bus `13` (`zero bus`)**! The channel crossovers and tweeter drivers (`Node[25..26] @ 0x000C7CAA`, `0x000E6BF2`) remain active.
+  - **For Bose (`0x160`/`0x161`)**: To fully disable Centerpoint/3D on Bose, you need to call **`DSISound.set3DMode(conn, term, 1)`** (which sends `PosX = 0x04, val = 0` → `flat`), **not** `setSurroundOnOff(false)` (or call both, but do not touch `SurrVol` on `0x160`/`0x161` if you do not need to reset it to `0 dB`).
 
 #### 2) B&O Advanced MOST150 (`0x181` `AU_ADV_1`, `AMP_BAO_P3`)
-В `mpc56xx_vma_100000.bin` обработчик `FB22_PresetSettings_S` (`0x0019A520`, запись в таблице `0x001C7580` → `0x001C73C0`) разделяет `SurroundOnOff` (`PosX = 0x03`) и `3DMode` (`PosX = 0x04`) на **два независимых каскада** в SHARC DSP (топология в `Block2_0c0000.bin` @ `0x000C630C`):
+In `mpc56xx_vma_100000.bin`, the handler `FB22_PresetSettings_S` (`0x0019A520`, table write from `0x001C7580` → `0x001C73C0`) splits `SurroundOnOff` (`PosX = 0x03`) and `3DMode` (`PosX = 0x04`) into **two independent cascades** in the SHARC DSP (topology in `Block2_0c0000.bin` @ `0x000C630C`):
 - **`PosX = 0x03` (`SurroundOnOff` @ `0x0019A7FC` → `0x00193A00` cmd `0x9805` → `DSPCL` `0x0015FD90` `'Surround on/off: %i'`)**:
-  - При `SurroundOnOff = 0` записывает `0.0f` (`0x001D72D0`) в `*(0x4002C410 + 0x1B4)`.
-  - При пересчёте гейнов в `0x00161F10` (`efsmul r9, r9, r8` на `0x00161F2A`) множитель `Surround_S_gain` (`0x4002BE38 + 0xB8`, отправляемый в SHARC через `0x0015E180` `'Surround S gain updated: %f'` в модуль **`mod[50]` `label = 0x0110` @ `0x000C6E18`**) становится равным **`0.0f`**.
-  - Это обнуляет разностный канал `0x87 -> 0x88` (`S = 0.5*L - 0.5*R`, сформированный в `mod[48]` @ `0x000C6DBC`) 2D-апмиксера Surround. **Но 3D-апмиксер Symphoria (`mod[63]`) при этом остаётся включённым!**
+  - When `SurroundOnOff = 0`, it writes `0.0f` (`0x001D72D0`) to `*(0x4002C410 + 0x1B4)`.
+  - In the recalculation of gains in `0x00161F10` (`efsmul r9, r9, r8` at `0x00161F2A`), the multiplier `Surround_S_gain` (`0x4002BE38 + 0xB8`, sent via `0x0015E180` `'Surround S gain updated: %f'` to module **`mod[50]` `label = 0x0110` @ `0x000C6E18`**) becomes equal to **`0.0f`**.
+  - This sets the difference channel `0x87 -> 0x88` (`S = 0.5*L - 0.5*R`, formed in `mod[48]` @ `0x000C6DBC`) to zero in the 2D surround mixer. **However, the 3D surround mixer Symphoria (`mod[63]`) remains active!**
 - **`PosX = 0x04` (`3DMode` @ `0x0019A820` → `0x00193A40` `tuldr_3Dintensity_cmd` + `0x00193AB0` cmd `0x9905` → `DSPCL` `0x0015FE50` `'3D Intensity %i'`)**:
-  - `tuldr_3Dintensity_cmd` (`0x00193A40`) переводит `3DMode` (`0=Off, 1=Low, 2=Med, 3=High`) в `Soundset = 1..4` и шлёт `TM_FID_USER_SOUNDSET` (`0x001A2D84`) в `TuningMgr` (`0x001A2BE0`), вызывая `SendVariationTuning` (`0x001A35F0`) для **Variation Subtag 2 (`0x000C8414`)**:
-    - При **`3DMode = 0` (`Off`, `Soundset = 1`, `Group 0 mask = 0x00000001` @ `0x000C841C`)**:
-      - В микшер **`mod[65]` (`label = 0x0FF3` @ `0x000C7180`)**, который смешивает 6 прямых шин `[0x96, 0xAC, 0xA8, 0xB0, 0xAA, 0xB2]` с 6 выходами **3D-апмиксера Symphoria (`mod[63]`, `type = 22` @ `0x000C70E0`, буферы `[0xB4..0xBE]`)**, загружаются веса `[1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]` — **все 6 каналов 3D-апмиксера глушатся в `0.0`**!
-      - В микшер **`mod[66]` (`0x000C71DC`)** загружается `[0.0, 1.0, 0.0, 1.0]` (отключая верхние 3D-шины `0xC0, 0xC2`), а фильтр `mod[74]` (`label = 0x0FF7`) дополнительно гасит `0xC0` на `-35.0 dB`.
-    - При **`3DMode = 1..3` (`Low/Med/High`, `Soundset = 2..4`, `Group 1 mask = 0xFFFFFFFE` @ `0x000C84F4`)**: `mod[65]` получает `[1.0, 1.0, ...]`, а `mod[66]` — `[1.0, 0.0, 1.0, 0.0]`, включая 3D-тракт.
-  - Одновременно в `DSPCL` `0x0015FE50` при `3DMode = 0` переключает `0x00160AA0` на 2D-таблицы окружения (`+0x0C24/+0x0C78/+0x0CCC`), а при `3DMode != 0` — на 3D-таблицы (`+0x0D20/+0x0D74/+0x0DC8`).
-  - При этом 12-секционные биквады акустического войсинга и кроссоверов динамиков (`mod[84..103]`, `type = 29` @ `0x000C770C..0x000C79B4`) на `0x181` **не отключаются никогда** (в отличие от `Row 0` на младшем Alpine `0x140`).
-- **Вывод для B&O Advanced (`0x181`)**: Чтобы полностью отключить и 3D Symphoria (`mod[63]/[65]/[66]`), и 2D Surround (`mod[50]`), на `0x181` необходимо отправить **оба** вызова: `DSISound.set3DMode(conn, term, 1)` (`PosX=4 -> 0`) **и** `DSISound.setSurroundOnOff(conn, term, false)` (`PosX=3 -> 0`).
+  - `tuldr_3Dintensity_cmd` (`0x00193A40`) converts `3DMode` (`0=Off, 1=Low, 2=Med, 3=High`) to `Soundset = 1..4` and sends `TM_FID_USER_SOUNDSET` (`0x001A2D84`) to `TuningMgr` (`0x001A2BE0`), calling `SendVariationTuning` (`0x001A35F0`) for **Variation Subtag 2 (`0x000C8414`)**:
+    -   - For **`3DMode = 0` (`Off`, `Soundset = 1`, `Group 0 mask = 0x00000001` @ `0x000C841C`)**:
+      -     - In the mixer **`mod[65]` (`label = 0x0FF3` @ `0x000C7180`)**, which mixes 6 direct buses `[0x96, 0xAC, 0xA8, 0xB0, 0xAA, 0xB2]` with 6 outputs from the 3D surround mixer Symphoria (`mod[63]`, `type = 22` @ `0x000C70E0`, buffers `[0xB4..0xBE]`), the weights `[1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]` are loaded — **all 6 channels of the 3D surround mixer are muted to `0.0`**!
+      -     - In the mixer **`mod[66]` (`0x000C71DC`)**, `[0.0, 1.0, 0.0, 1.0]` is loaded (turning off the upper 3D buses `0xC0, 0xC2`), and the filter `mod[74]` (`label = 0x0FF7`) additionally mutes `0xC0` by `-35.0 dB`.
+    -     - For **`3DMode = 1..3` (`Low/Med/High`, `Soundset = 2..4`, `Group 1 mask = 0xFFFFFFFE` @ `0x000C84F4`)**: `mod[65]` receives `[1.0, 1.0, ...]`, and `mod[66]` receives `[1.0, 0.0, 1.0, 0.0]`, including the 3D track.
+  -   - Simultaneously in `DSPCL` `0x0015FE50`, for `3DMode = 0` it switches `0x00160AA0` to 2D environment tables (`+0x0C24/+0x0C78/+0x0CCC`), and for `3DMode != 0` it switches to 3D tables (`+0x0D20/+0x0D74/+0x0DC8`).
+  -   - The 12-section acoustic equalizers and speaker crossover filters (`mod[84..103]`, `type = 29` @ `0x000C770C..0x000C79B4`) on `0x181` **are never disabled** (unlike `Row 0` on the lower Alpine `0x140`).
+- **Conclusion for B&O Advanced (`0x181`)**: To fully disable both 3D Symphoria (`mod[63]/[65]/[66]`) and 2D Surround (`mod[50]`), on `0x181` both calls must be sent: `DSISound.set3DMode(conn, term, 1)` (`PosX=4 -> 0`) **and** `DSISound.setSurroundOnOff(conn, term, false)` (`PosX=3 -> 0`).
 
 #### 3) Internal TI C674x DSP (`0x120 / 0x121 / 0x122`)
-На внутреннем DSP в `AudioProcess` и `dsp_p5092.elf` вызовы `setSurroundOnOff` и `set3DMode` **заблокированы сразу на 3 уровнях**:
-1. В `AudioProcess` (`sub_14D91C` @ `0x0014D91C`) при `area == 51` (Internal Amp) изменение `SurroundOn`, `SurroundLevel`, `Mode3D` или `SourceQuality` попадает в ветку `0x0014DD14`, которая логирует `" one of these SurroundOn SurroundLevel Mode3D SourceQuality changed"` и ставит `v46 = 0` (полный no-op). Только `PresetPos` (`SoundFocus`) вызывает `vtable[111]` (`sub_1A264C` @ `0x001A264C`), перезагружая пресеты `CAcousticEQData` (`0x220E`/`0x220C`) из датасета `0x001D00`.
-2. Обёртка `sub_19CC6C` (`0x0019CC6C`, `"Amp:IoAmp:SpHEARicol:set"`, команда `0x2220`) в `AudioProcess` **не имеет ни одного xref**.
-3. В самом C674x (`dsp_p5092.elf`) обработчик `Amp_Sphearicol_OnOff_Set` (`0x875D0040`, вызываемый из `dev-ioamp-router` `0x0010D7E4` по cmd `0x2220`) вызывает `Get_ASP_Chain_Position(a1, 21)` (`0x875E3FA0`), ища модуль `0x15` (`21 = SpHEARicol/Megicol`) в массиве `zone0_AspModuleChain` (`0x87612D88`, 17 элементов по 14 байт). В `zone0_AspModuleChain` модуля `21` **нет** (есть только `19, 10, 17, 15, 2, 16, 4, 5, 11, 22, 6, 1, 7, 13, 3, 20, 8`), а `CreateAudioZone0` (`0x87559780`) не инициализирует `*(a1 + 128)`, поэтому `Amp_Sphearicol_OnOff_Set` всегда возвращает код ошибки `8`.
+- Calls to `setSurroundOnOff` and `set3DMode` are **blocked immediately at 3 levels** on the internal DSP in `AudioProcess` and `dsp_p5092.elf`.
+1. In `AudioProcess` (`sub_14D91C` @ `0x0014D91C`), when `area == 51` (Internal Amp), changing `SurroundOn`, `SurroundLevel`, `Mode3D`, or `SourceQuality` branches to `0x0014DD14`, which logs `" one of these SurroundOn SurroundLevel Mode3D SourceQuality changed"` and sets `v46 = 0` (a no-op). Only `PresetPos` (`SoundFocus`) calls `vtable[111]` (`sub_1A264C` @ `0x001A264C`), reloading `CAcousticEQData` presets (`0x220E`/`0x220C`) from dataset `0x001D00`.
+2. The wrapper `sub_19CC6C` (`0x0019CC6C`, `"Amp:IoAmp:SpHEARicol:set"`, command `0x2220`) in `AudioProcess` **has no xrefs**.
+3. In the C674x (`dsp_p5092.elf`), the handler `Amp_Sphearicol_OnOff_Set` (`0x875D0040`, called from `dev-ioamp-router` `0x0010D7E4` by cmd `0x2220`) calls `Get_ASP_Chain_Position(a1, 21)` (`0x875E3FA0`), searching for module `0x15` (`21 = SpHEARicol/Megicol`) in the array `zone0_AspModuleChain` (`0x87612D88`, 17 elements of 14 bytes each). In `zone0_AspModuleChain`, module `21` **is not present** (only `19, 10, 17, 15, 2, 16, 4, 5, 11, 22, 6, 1, 7, 13, 3, 20, 8`), and `CreateAudioZone0` (`0x87559780`) does not initialize `*(a1 + 128)`, so `Amp_Sphearicol_OnOff_Set` always returns error code `8`.
 
 ---
 
-### 8.2 Вопрос 2: Сложение фаз `L + R + LFE` и кроссовер сабвуфера (проблема фазового вычитания на 40–60 Гц)
+### 8.2 Question 2: Phase Addition `L + R + LFE` and crossover subwoofer (phase cancellation issue on 40–60 Hz)
 
-**Главный вывод**: На **всех четырёх** архитектурах усилителей Audi MIB2 (`0x140` Alpine B&O, `0x160/0x161` Bose, `0x181` B&O Advanced и `0x122` Internal DSP) входная матрица складывает нефильтрованные `L + R` с дискретным каналом `LFE` **ДО** ФНЧ кроссовера сабвуфера! Поэтому синтез `LFE` на стороне MMX через ФНЧ LR4 60 Гц (дающий сдвиг фазы `-120°..-180°` в полосе `40..60 Гц`) гарантированно вызывает деструктивное вычитание фаз на **любом** усилителе MIB2.
+**Main Conclusion**: On all four architectures of Audi MIB2 amplifiers (`0x140` Alpine B&O, `0x160/0x161` Bose, `0x181` B&O Advanced, and `0x122` Internal DSP), the input matrix sums the unfiltered `L + R` signal with a discrete channel `LFE` **before** the low-pass crossover of the subwoofer! Therefore, synthesis `LFE` on the MMX side through the low-pass crossover LR4 60 Hz (which introduces phase shift `-120°..-180°` in the band `40..60 Hz`) guarantees destructive phase cancellation on any MIB2 amplifier.
 
 #### 1) Bose MOST150 (`0x160` / `0x161`)
-- **Принимаемые MOST Sink ID**:
-  - В `AudioProcess` (`sub_193A2C` @ `0x00193A2C`, `sub_193884` @ `0x00193884`) для `AU_PREM_2` (`0x160`) и `AU_STD_1` (`0x161`) используется стандартная таблица MOST-синков: **Sink `0x21` (BW `4`, Stereo PCM)** и **Sink `0x32` (BW `26`, 6ch Multichannel PCM)**.
-  - В прошивке Bose (`BOSE_TRICORE_80000000.bin`) дескриптор синков `0x8006684C` (обработчик `SinkInfo` `0x0111` @ `0x8001A1F4`) поддерживает **оба** мультиканальных синка с `BlockWidth = 26` (`0x1A`): и `SinkNr = 0x26`, и `SinkNr = 0x32` (приводя их к внутреннему индексу `3` в `0x8001AF8A`).
-- **Матрица `InputMixer` и порядок кроссоверов в SHARC DSP (`DSP_bitrev.ldr`)**:
-  1. При подключении 6ch потока AVR32 (`0x8004AF44`) выставляет `BAC[0x16] = "InputMixer"` в `6..9` (5.1) и шлёт SPI-команду `0x920D` (`0x0008D2B1`), которая копирует 11 float-коэффициентов из `DM[0x000B2B14 + InputMixer * 11]` в `DM[0x000B2AD5..0x000B2ADF]` для входного узла **`Node[1] @ DM[0x000C7AE9]` (`proc = 0x00092D84`)**.
-  2. В `0x00092D84` (`0x00092DBD..0x00092E05`) для 5.1-режима формируются басовые шины `out[4]` и `out[5]`:
+- **Accepted MOST Sink IDs**:
+  - In `AudioProcess` (`sub_193A2C` @ `0x00193A2C`, `sub_193884` @ `0x00193884`) for `AU_PREM_2` (`0x160`) and `AU_STD_1` (`0x161`), the standard MOST sink table is used: **Sink `0x21` (BW `4`, Stereo PCM)** and **Sink `0x32` (BW `26`, 6ch Multichannel PCM)**.
+  - In the Bose firmware (`BOSE_TRICORE_80000000.bin`), the sink descriptor `0x8006684C` (handler `SinkInfo` `0x0111` @ `0x8001A1F4`) supports **both** multi-channel sinks with `BlockWidth = 26` (`0x1A`): `SinkNr = 0x26` and `SinkNr = 0x32` (converting them to internal index `3` in `0x8001AF8A`).
+- **Input Matrix `InputMixer` and crossover order in SHARC DSP (`DSP_bitrev.ldr`)**:
+  1. When connecting a 6-channel AVR32 (`0x8004AF44`), it sets `BAC[0x16] = "InputMixer"` in `6..9` (5.1) and sends an SPI command `0x920D` (`0x0008D2B1`), which copies 11 float coefficients from `DM[0x000B2B14 + InputMixer * 11]` to `DM[0x000B2AD5..0x000B2ADF]` for the input node **`Node[1] @ DM[0x000C7AE9]` (`proc = 0x00092D84`)**.
+  2. In `0x00092D84` (`0x00092DBD..0x00092E05`), for the 5.1 mode, the base channels `out[4]` and `out[5]` are formed:
      $$\text{mono\_LR} = 0.5 \cdot (L \cdot g_L + R \cdot g_R)$$
-     и тут же складываются с `C * g_C` и `LFE * g_LFE`:
+     and immediately summed with `C * g_C` and `LFE * g_LFE`:
      $$\text{out}[4] = \text{mono\_LR} \cdot c_5 + C \cdot c_6 + \text{LFE} \cdot c_8, \quad \text{out}[5] = \text{mono\_LR} \cdot c_7 + C \cdot c_6 + \text{LFE} \cdot c_9$$
-  3. Далее после регулятора тембров (`Node[13..15]`) и маршрутизатора `Node[17]` (`0x00092652`) стоит узел сумматора сабвуфера **`Node[18] @ DM[0x000C7C01]` (`proc = 0x0009219F`)**, который повторно складывает `L + R + Sub` (`F8 = F2 + F12` на `0x000921B1..0x000921C8`).
-  4. И **только после этого** сигнал поступает в **кроссовер сабвуфера `Node[21] @ DM[0x000C7C39]` (`proc = 0x00091848`, 2 канала × 5 биквадов, буфер коэффициентов `DM[0x000E5BC8]`)** и **16-канальный кроссовер динамиков `Node[25..26] @ DM[0x000C7CAA..0x000C7CC3]` (`proc = 0x00091848`, 16 каналов × 7 биквадов, буфер `DM[0x000E6BF2]`)**.
-  - **Что подавать на `LFE` для Bose**: Если на `LFE` подать нефильтрованную моно-сумму `(L + R) * 0.5` с фазой **`0°`** (или `0.0`, полагаясь на внутренний сумматор `0.5*L + 0.5*R` в `0x00092D84`), сложение в `Node[1]` и `Node[18]` будет строго синфазным (`0° + 0°`), без малейшего провала на 40–60 Гц. А вот делить `L/R` и `LFE` комплементарным кроссовером (HPF на `L/R` + LPF на `LFE`) на стороне MMX **нельзя** ни в режиме `Surround On`, ни в `Surround Off`: в режиме `flat` (`PosX=4 -> 0`) `Node[17]` (`DM[0x000B90A4]`) глушит слот `Sub (5)` на нулевую шину `13`, и сабвуфер питается исключительно от суммы `L + R` в `Node[18]` (поэтому если срезать НЧ с `L/R` на MMX, при выключенном 3D/Surround бас пропадёт совсем!).
+  3. After the equalizer nodes (`Node[13..15]`) and the router `Node[17]` (`0x00092652`), there is a subwoofer summing node **`Node[18] @ DM[0x000C7C01]` (`proc = 0x0009219F`)**, which re-sums `L + R + Sub` (`F8 = F2 + F12` on `0x000921B1..0x000921C8`).
+  4. Only after this, the signal goes to the **subwoofer crossover `Node[21] @ DM[0x000C7C39]` (`proc = 0x00091848`, 2 channels × 5 biquads, coefficient buffer `DM[0x000E5BC8]`)** and the **16-channel speaker crossover `Node[25..26] @ DM[0x000C7CAA..0x000C7CC3]` (`proc = 0x00091848`, 16 channels × 7 biquads, buffer `DM[0x000E6BF2]`)**.
+  - **Bose LFE input.** With an unfiltered `(L + R) * 0.5` at `0°` on `LFE`, or `0.0` using the internal `0.5*L + 0.5*R` sum at `0x00092D84`, the model adds the signals in phase at `Node[1]` and `Node[18]` (`0° + 0°`) and retains the 40–60 Hz band. A complementary high-pass on `L/R` and low-pass on `LFE` at MMX would remove bass from the front pair. In `flat` mode (`PosX=4 -> 0`), `Node[17]` (`DM[0x000B90A4]`) sends `Sub (5)` to silent bus `13`. The subwoofer then depends entirely on `L + R` at `Node[18]`. Preserve that feed for both `Surround On` and `Surround Off`.
 
 #### 2) B&O Advanced MOST150 (`0x181` `AU_ADV_1`)
-- **Принимаемые MOST Sink ID**:
-  По таблице `ROM 0x001F6E68` (`RAM 0x40022C20`, читаемой в `SinkInfo_G` @ `0x001964B0` → `0x00193CE0` и `0x0019F530` с таблицей `ROM 0x001C8F50`), усилитель `0x181` принимает синки `0x22`, `0x23`, `0x24` (Stereo, `AudioProcess` подключает Entertainment Stereo на **`0x24`** согласно `sub_193A2C` для `amp == 18`) и **`0x32` (6ch Multichannel, BW `26`)**.
-- **Входная матрица и кроссоверы в SHARC DSP (`Block2_0c0000.bin`)**:
-  Входная матрица на B&O Advanced устроена **абсолютно аналогично** младшему Alpine B&O (`0x140`):
-  1. Сразу после приёмника MOST (`label = 0x0F00` @ `0x000C6934`) и входного гейна `igo` (`label = 0x0A05` @ `0x000C6B54`) стоит входная матрица **`mod[48]` (`type = 14` @ `0x000C6DBC`, параметры @ `0x000C07D4` и `Subtag 3` @ `0x000C85D4`)**, которая складывает **нефильтрованные** входы `L (0x5E)`, `R (0x5F)`, `C (0x62)` и `LFE (0x63)` в суммарную шину `0x86`:
+- **Accepted MOST Sink IDs**:
+  According to the table `ROM 0x001F6E68` (`RAM 0x40022C20`, read in `SinkInfo_G` @ `0x001964B0` → `0x00193CE0` and `0x0019F530` with the table `ROM 0x001C8F50`), the amplifier `0x181` accepts sinks `0x22`, `0x23`, `0x24` (Stereo, `AudioProcess` connects Entertainment Stereo to **`0x24`** according to `sub_193A2C` for `amp == 18`) and **`0x32` (6ch Multichannel, BW `26`)**.
+- **Input Matrix and Crossovers in SHARC DSP (`Block2_0c0000.bin`)**:
+  The input matrix on B&O Advanced is **absolutely identical** to the younger Alpine B&O (`0x140`):
+  1. Immediately after the MOST receiver (`label = 0x0F00` @ `0x000C6934`) and the input gain `igo` (`label = 0x0A05` @ `0x000C6B54`), there is an input matrix **`mod[48]` (`type = 14` @ `0x000C6DBC`, parameters @ `0x000C07D4` and `Subtag 3` @ `0x000C85D4`)**, which sums the **unfiltered** inputs `L (0x5E)`, `R (0x5F)`, `C (0x62)`, and `LFE (0x63)` into the bus `0x86`:
      $$\text{buf}_{0x86} = 0.5 \cdot L + 0.5 \cdot R + 0.7 \cdot C + 1.0 \cdot \text{LFE}$$
-     *(В режиме Focus `Movie`, `Subtag 3 Group 1` @ `0x000C860C`, вес `LFE` увеличивается до `1.6`; в режиме `Rear`, `Group 2` @ `0x000C86A4`, веса `C` и `LFE` обнуляются)*.
-  2. Далее матрица **`mod[53]` (`type = 14` @ `0x000C6EA8`, параметры @ `0x000C08C4`)** формирует шину сабвуфера **`0x94` (`SUB`)**:
+     *(In the Focus `Movie`, `Subtag 3 Group 1` @ `0x000C860C` mode, the weight of `LFE` increases to `1.6`; in the `Rear`, `Group 2` @ `0x000C86A4` mode, the weights of `C` and `LFE` are reset to zero)*.
+  2. Next, the matrix **`mod[53]` (`type = 14` @ `0x000C6EA8`, parameters @ `0x000C08C4`)** forms the subwoofer bus **`0x94` (`SUB`)**:
      $$\text{SUB}_{0x94} = 2.8184 \cdot \text{buf}_{0x86} + 0.5012 \cdot \text{LS}_{0x66} + 0.5012 \cdot \text{RS}_{0x67}$$
-  3. И **только в конце тракта** (`mod[99]` и `mod[102]` @ `0x000C792C..0x000C7994`) стоят комплементарные кроссоверы Linkwitz-Riley 4-го порядка (`type = 29`, 12 биквадов):
-     - **`mod[102]` (`SUB`, шина `0x94`)**: ФВЧ 4-го порядка (`2 × type=2`) @ **`20.0 Гц` (`Q = 0.707`)** + **ФНЧ 4-го порядка (`2 × type=1`) @ `75.0 Гц` (`Q = 0.707`)**.
-     - **`mod[99]` (`FLW / FRW`, дверные вуферы `0xCA, 0xCC`)**: **ФВЧ 4-го порядка (`2 × type=2`) @ `65.0 Гц` (`Q = 0.707`)** + ФНЧ 4-го порядка (`2 × type=1`) @ **`250.0 Гц` (`Q = 0.85`)**.
-  - Следовательно, на `0x181` подача сдвинутого по фазе `LFE` (после LR4 60 Гц на MMX) точно так же вызовет противофазу с `0.5*L + 0.5*R` в `mod[48]`.
+  3. Only at the end of the signal path (`mod[99]` and `mod[102]` @ `0x000C792C..0x000C7994`) are complementary Linkwitz-Riley 4th-order crossovers (`type = 29`, 12 biquads) placed:
+     - **`mod[102]` (subwoofer, bus `0x94`)** uses a fourth-order high-pass (`2 × type=2`) at `20.0 Hz` (`Q = 0.707`) and a fourth-order low-pass (`2 × type=1`) at `75.0 Hz` (`Q = 0.707`).
+     - **`mod[99]` (`FLW / FRW`, door woofers `0xCA, 0xCC`)** uses a fourth-order high-pass (`2 × type=2`) at `65.0 Hz` (`Q = 0.707`) and a fourth-order low-pass (`2 × type=1`) at `250.0 Hz` (`Q = 0.85`).
+  - Therefore, on `0x181`, the phase-shifted `LFE` signal (after LR4 60 Hz on MMX) will also cause a phase inversion in `0.5*L + 0.5*R` on `mod[48]`.
 
 #### 3) Internal TI C674x DSP (`0x122` `AU_6CH` Audi Sound System)
-В `dsp_p5092.elf` цепочка обработки Zone 0 задана таблицей `zone0_AspModuleChain` (`0x87612D88`, 17 записей):
-1. На позиции **Entry 8 (`0x87612E68`)** стоит основной матричный микшер **`hZone0_MainMix` (`0x87613164`, ASP Module ID `5`, 20 входов → 6 выходов `[FL, FR, RL, RR, Center, Sub]`)**, который инициализируется в **`SetupZone0Mixers` (`0x8755A050`)** из статических таблиц весов `0x876113E4` (13×6) и `0x87611BA8` (7×6):
-   - Для **Stereo (`0x46E`, Sink 0, входы `ch 0 = L`, `ch 1 = R`)**:
+In `dsp_p5092.elf`, the Zone 0 processing chain is defined by the table `zone0_AspModuleChain` (`0x87612D88`, 17 entries):
+1. At position **Entry 8 (`0x87612E68`)** is the main matrix mixer **`hZone0_MainMix` (`0x87613164`, ASP Module ID `5`, 20 inputs → 6 outputs `[FL, FR, RL, RR, Center, Sub]`)**, which is initialized in **`SetupZone0Mixers` (`0x8755A050`)** from static weight tables `0x876113E4` (13×6) and `0x87611BA8` (7×6):
+   - For **Stereo (`0x46E`, Sink 0, inputs `ch 0 = L`, `ch 1 = R`)**:
      - `Out 0 (FL) = 1.0 * L` (`0x7FFFFFFF`), `Out 1 (FR) = 1.0 * R`
      - `Out 2 (RL) = 1.0 * L`, `Out 3 (RR) = 1.0 * R`
      - **`Out 4 (Center) = 0.5 * L + 0.5 * R`** (`0x40000000` + `0x40000000`)
      - **`Out 5 (Sub) = 0.5 * L + 0.5 * R`** (`0x40000000` + `0x40000000`)
-   - Для **6ch Multichannel (`0x46F`, Sink 6, входы `ch 7..12 = L, R, C, LFE, SL, SR`)**:
-     Матрица `0x876113E4` (строки `7..12`) смешивает `L (ch 7)`, `R (ch 8)` и `LFE (ch 10)` в `Out 5 (Sub)` внутри `hZone0_MainMix` (Entry 8).
-2. А **ФНЧ сабвуфера и ФВЧ динамиков** находятся **ниже по течению** — на позиции **Entry 10 (`0x87612EA0`)** в модуле **`hZone0_AEQ` (`0x8761316C`, ASP Module ID `22`, Acoustic EQ, пул из 18 каналов до 7 биквадов на канал, загружаемый командами `0x220E`/`0x220C` `Amp_AcousticEQ_Set` @ `0x875AE380` из датасета `0x001D00`)**!
-3. **Критическое предупреждение по патчу `0x46E -> 0x46F` (6ch) на Internal DSP (`0x120..0x122`)**:
-   Пользовательский темброблок и тонкомпенсация **`hZone0_UEQ` (`0x87613154`, ASP Module ID `15`, Entry 4 @ `0x87612DF8`)** подключён **только к 2 каналам: `ch 0..1` (Sink 0 Stereo `0x46E`)**! Входы `ch 7..12` (Sink 6 Multichannel `0x46F`) входят в цепочку только на Entry 5 (`hZone0_Delay` @ `0x87612E14`) и **полностью обходят `hZone0_UEQ` (Bass / Mid / Treble / Loudness)**! Поэтому на внутренних усилителях (`0x120 / 0x121 / 0x122`) CarPlay Media **обязан оставаться на стерео-синке `0x46E` (Sink 0)**.
+   - For **6ch Multichannel (`0x46F`, Sink 6, inputs `ch 7..12 = L, R, C, LFE, SL, SR`)**:
+     The matrix `0x876113E4` (rows `7..12`) mixes `L (ch 7)`, `R (ch 8)`, and `LFE (ch 10)` into `Out 5 (Sub)` within `hZone0_MainMix` (Entry 8).
+2. The **subwoofer low-pass and speaker high-pass** are located **downstream** — at position **Entry 10 (`0x87612EA0`)** in the module **`hZone0_AEQ` (`0x8761316C`, ASP Module ID `22`, Acoustic EQ, pool of 18 channels with up to 7 biquads per channel, loaded by commands `0x220E`/`0x220C` `Amp_AcousticEQ_Set` @ `0x875AE380` from dataset `0x001D00`)**!
+3. **Critical warning for patch `0x46E -> 0x46F` (6ch) on Internal DSP (`0x120..0x122`)**:
+   The user equalizer and tone compensation `hZone0_UEQ` (`0x87613154`, ASP Module ID `15`, Entry 4 @ `0x87612DF8`) is connected **only to 2 channels: `ch 0..1` (Sink 0 Stereo `0x46E`)**! The inputs `ch 7..12` (Sink 6 Multichannel `0x46F`) are routed only to Entry 5 (`hZone0_Delay` @ `0x87612E14`) and **completely bypass `hZone0_UEQ` (Bass / Mid / Treble / Loudness)**! Therefore, CarPlay Media **must remain on the stereo sink `0x46E` (Sink 0)** on the internal amplifiers (`0x120 / 0x121 / 0x122`).
 
 ---
 
-### 8.3 Вопрос 3: Зависящая от громкости тонкомпенсация (Loudness) и `setInputGainOffset` (`FktID 0x0450`)
+### 8.3 Question 3: Loudness and `setInputGainOffset` (`FktID 0x0450`)
 
-Здесь поведение четырёх семейств усилителей делится ровно **2 на 2**:
+Input gain offset changes the loudness operating point on Alpine B&O and Bose. B&O Advanced and the internal DSP apply it separately.
 
-| Семейство усилителя | Как работает динамический Loudness / лимитер | Сдвигает ли `InputGainOffset` (`0x0450`) рабочую точку Loudness? |
+| Amplifier family | Dynamic loudness or limiter | Does `InputGainOffset` (`0x0450`) shift the loudness operating point? |
 |---|---|---|
-| **Alpine B&O (`0x140`)** | 27 банков 5-секционного EQ в блоке `C4AB7`, заваливающего мидбас на высокой громкости | **ДА**: `target = min(26, raw_vol - 100 + trim)` (`trim` из `0x0450`) |
-| **Bose (`0x160` / `0x161`)** | Динамический тонкомпенсатор `Node[8] @ 0x000C7B5B` (`proc = 0x000905A1`), управляемый детектором уровня `Node[9] @ 0x000C7B70` | **ДА**: `Vol` (`0x0400`) и `GainOff` (`0x0450`) имеют общий commit-хендлер `w6 = 4` (`0x0008CBD4`), вычисляющий `F15 = min(1.0f, G_GainOff * G_Vol)` |
-| **B&O Advanced (`0x181`)** | 5 кусочно-линейных кривых Loudness (`LoB, UpB, OvB, LoT, UpT`) + кривая `MaxGainAllowed` в `DSPCL` (`0x001608D0` и `0x00161AC0`) | **НЕТ**: `0x001608D0` индексирует кривые **только** по сырому `Ent_Vol` (`+0xCC`); `Ent_Gain_Offset` (`+0xD0`) уходит отдельно в SHARC `mod[39]` (`label = 0x0A05`) |
-| **Internal DSP (`0x120..0x122`)** | Модуль `hZone0_UEQ` (Entry 4 @ `0x87613154`), параметры Loudness из датасета `0x001F00` (`CLoudnessData`, cmd `0x2227`) | **НЕТ**: `Amp_Volume_Set` (`0x87590500`) передаёт в `UEQ->setLoudnessVolume` **только** `Mixer->getVolume`; `GainOffset` (`0x87576360`) применяется позже в `hZone0_MainMix` (Entry 8) |
+| **Alpine B&O (`0x140`)** | 27 banks of 5-section EQ in block `C4AB7`, clipping midbass at high volume | **YES**: `target = min(26, raw_vol - 100 + trim)` (`trim` from `0x0450`) |
+| **Bose (`0x160` / `0x161`)** | Dynamic tone compensation `Node[8] @ 0x000C7B5B` (`proc = 0x000905A1`), controlled by level detector `Node[9] @ 0x000C7B70` | **YES**: `Vol` (`0x0400`) and `GainOff` (`0x0450`) have a common commit handler `w6 = 4` (`0x0008CBD4`), calculating `F15 = min(1.0f, G_GainOff * G_Vol)` |
+| **B&O Advanced (`0x181`)** | 5 piecewise-linear Loudness curves (`LoB, UpB, OvB, LoT, UpT`) + `MaxGainAllowed` curve in `DSPCL` (`0x001608D0` and `0x00161AC0`) | **NO**: `0x001608D0` indexes the curves **only** by raw `Ent_Vol` (`+0xCC`); `Ent_Gain_Offset` (`+0xD0`) goes separately to SHARC `mod[39]` (`label = 0x0A05`) |
+| **Internal DSP (`0x120..0x122`)** | `hZone0_UEQ` module (Entry 4 @ `0x87613154`), Loudness parameters from dataset `0x001F00` (`CLoudnessData`, cmd `0x2227`) | **NO**: `Amp_Volume_Set` (`0x87590500`) passes only `Mixer->getVolume` to `UEQ->setLoudnessVolume`; `GainOffset` (`0x87576360`) is applied later in `hZone0_MainMix` (Entry 8) |
 
-#### Детали по каждому семейству:
+#### Details for each family:
 1. **Bose (`0x160` / `0x161`)**:
-   - В AVR32 `FktID 0x0450` (`0x8005E00C` → `0x80055E70` → `0x80036818`) принимает `-12..+12` (шаг `0.5 dB`, т.е. `-6..+6 dB`), сохраняет в `BAC[0x03] = "GainOff"` и шлёт в SHARC параметр `0x81` (`Entry[9] @ DM[0x000B2BD9]`), записывающий линейный множитель $G_{\text{GainOff}} = 10^{\text{dB}/20}$ в `DM[0x000B2AC3]`.
-   - Громкость `FktID 0x0400` (`Entry[1] @ DM[0x000B2BA1]`) пишет $G_{\text{Vol}}$ в `DM[0x000B2AC2]`.
-   - Оба параметра вызывают один и тот же SHARC commit-обработчик `w6 = 4` (`0x0008CBD4`), который на `0x0008CBE0..0x0008CBE7` перемножает их и жёстко ограничивает сверху единицей (`0 dBFS`):
+   - In AVR32 `FktID 0x0450` (`0x8005E00C` → `0x80055E70` → `0x80036818`), it receives `-12..+12` (in steps `0.5 dB`, i.e., `-6..+6 dB`), stores it in `BAC[0x03] = "GainOff"`, and sends the parameter `0x81` (`Entry[9] @ DM[0x000B2BD9]`) to the SHARC, which records the linear multiplier $G_{\text{GainOff}} = 10^{\text{dB}/20}$ in `DM[0x000B2AC3]`.
+   - The volume command `FktID 0x0400` (`Entry[1] @ DM[0x000B2BA1]`) writes $G_{\text{Vol}}$ to `DM[0x000B2AC2]`.
+   - Both parameters trigger the same SHARC commit handler `w6 = 4` (`0x0008CBD4`), which at `0x0008CBE0..0x0008CBE7` multiplies them and hard-clips the result to a maximum of one (`0 dBFS`):
      $$F_{15} = \min\left(1.0,\; G_{\text{GainOff}} \cdot G_{\text{Vol}}\right)$$
-     и записывает результат в `DM[0x000C7B36]` (`Node[6]`).
-   - Следующий за ним узел **`Node[9] @ DM[0x000C7B70]` (`proc = 0x00090944`)** читает состояние `Node[6]` (`0x000C7B44`) и управляет как **динамической тонкомпенсацией Bose (`Node[8] @ DM[0x000C7B5B]`, `proc = 0x000905A1`)**, так и **AudioPilot (`Node[47] @ DM[0x000C7E7A]`)**.
-   - Следовательно, на Bose `setInputGainOffset` **напрямую сдвигает рабочую точку динамического Loudness** (а при `G_Vol * G_GainOff > 1.0` упирается в потолок `1.0f`).
+     - and writes the result to `DM[0x000C7B36]` (`Node[6]`).
+   - The subsequent node **`Node[9] @ DM[0x000C7B70]` (`proc = 0x00090944`)** reads the state of `Node[6]` (`0x000C7B44`) and controls both **dynamic Bose tone compensation (`Node[8] @ DM[0x000C7B5B]`, `proc = 0x000905A1`)** and **AudioPilot (`Node[47] @ DM[0x000C7E7A]`)**.
+   - Therefore, on Bose, `setInputGainOffset` **directly shifts the working point of dynamic Loudness** (and hits the ceiling of `1.0f` when `G_Vol * G_GainOff > 1.0`).
 2. **B&O Advanced (`0x181`)**:
-   - В `DSPCL` функция `0x001608D0` (вызываемая из `0x00160DBC` при каждом изменении громкости) берёт **только сырой шаг громкости `Ent_Vol`** (`*(0x4002C128 + 0xCC)`) и интерполирует через `0x0015D020` кусочно-линейные таблицы из `Block2_0c0000.bin` (`Tag 0x0004` @ `0x000C55E4`):
+   - In the `DSPCL` function `0x001608D0` (called from `0x00160DBC` every time the volume changes), it takes **only the raw volume step `Ent_Vol`** (`*(0x4002C128 + 0xCC)`) and interpolates through piecewise linear tables from `0x0015D020` (`Block2_0c0000.bin` @ `Tag 0x0004` @ `0x000C55E4`):
      - `table_id = 0x0F` (`+0x540` `Ent_Vol_dB` @ `0x000C55E4`): `(0 → -140 dB), (20 → -95 dB), (115 → 0 dB)`
      - `table_id = 0x13` (`+0x5E8` `Loudness_LoB` @ `0x000C599C`): `(0 → 0 dB), (20 → +22 dB), (86 → 0 dB), (115 → 0 dB)`
-     - `table_id = 0x14` (`+0x63C` `Loudness_UpB` @ `0x000C597C`): `(0 → 0 dB), (96 → 0 dB), (115 → -3 dB)` — **выше громкости `96` режет верхний бас до `-3 dB`!**
-     - `table_id = 0x15` (`+0x690` `Loudness_LoT` @ `0x000C594C`): `(0 → 0 dB), (20 → +12 dB), (80 → 0 dB), (96 → 0 dB), (115 → -2 dB)` — **выше `96` режет на `-2 dB`!**
+     - `table_id = 0x14` (`+0x63C` `Loudness_UpB` @ `0x000C597C`): `(0 → 0 dB), (96 → 0 dB), (115 → -3 dB)` — **increased volume above `96` cuts the high bass down to `-3 dB`!**
+     - `table_id = 0x15` (`+0x690` `Loudness_LoT` @ `0x000C594C`): `(0 → 0 dB), (20 → +12 dB), (80 → 0 dB), (96 → 0 dB), (115 → -2 dB)` — **exceeds `96` and cuts off at `-2 dB`!**
      - `table_id = 0x39` (`+0x19EC` `Loudness_OvB` @ `0x000C59E4`): `(0 → 0 dB), (100 → -30 dB)`
-     - `table_id = 0x10` (`+0x594` `MaxGainAllowed` @ `0x000C5604`): `(0 → 33 dB), (30 → 37 dB), (44 → 42 dB), (59 → 52 dB), (90 → 80 dB), (115 → 101 dB)` — используется в `0x0016176E` / `0x00161AC0` (`Limited EQ gains`) для автоматического поджатия 6 полос эквалайзера (`LoB, UpB, OvB, OvT, LoT, UpT`) на высокой громкости.
-   - А `InputGainOffset` (`FktID 0x0450` @ `0x00197DD0` → `DSPCL` `0x0015F150` `'Ent Gain Offset In %i Src %u'`, хранится в `*(0x4002C128 + 0xD0)`) **не участвует ни в `0x001608D0`, ни в `MaxGainAllowed`**: он переводится в линейный гейн на `0x00161336..0x00161358` (`*(0x4002BE38 + 0xD4)`) и отправляется в SHARC отдельной командой `0x0015DF90` (`'Ent igo gain updated'`, модуль `mod[39]` `label = 0x0A05` @ `0x000C6B54`).
+     -     - `table_id = 0x10` (`+0x594` `MaxGainAllowed` @ `0x000C5604`): `(0 → 33 dB), (30 → 37 dB), (44 → 42 dB), (59 → 52 dB), (90 → 80 dB), (115 → 101 dB)` — used in `0x0016176E` / `0x00161AC0` (`Limited EQ gains`) for automatic compression of 6 equalizer bands (`LoB, UpB, OvB, OvT, LoT, UpT`) at high volume.
+   - And `InputGainOffset` (`FktID 0x0450` @ `0x00197DD0` → `DSPCL` `0x0015F150` `'Ent Gain Offset In %i Src %u'`, stored in `*(0x4002C128 + 0xD0)`) **does not participate in `0x001608D0` or `MaxGainAllowed`**: it is converted to a linear gain on `0x00161336..0x00161358` (`*(0x4002BE38 + 0xD4)`) and sent to SHARC as a separate command `0x0015DF90` (`'Ent igo gain updated'`, module `mod[39]` `label = 0x0A05` @ `0x000C6B54`).
 3. **Internal TI C674x DSP (`0x120 / 0x121 / 0x122`)**:
-   - В `dsp_p5092.elf` тонкомпенсация живёт внутри `hZone0_UEQ` (`0x87613154`, Entry 4).
-   - И `Amp_Loudness_Set` (`0x2214` @ `0x8758B3C0`), и `Amp_Volume_Set` (`0x2203` @ `0x87590500`) читают текущую громкость `v10 = Mixer->getVolume(hZone0_MainMix, 0)` и передают **только её** в `UEQ->setLoudnessVolume(hZone0_UEQ, v10)`.
-   - `InputGainOffset` (`0x2206` бит `0x80` в `Amp_AudioSettingsLong_Set` @ `0x87576360` или `0x2204` `Amp_InputGainOffset_Set` @ `0x875B2CC0`) вызывает `Mixer->setGainOffset(hZone0_MainMix, sink, gainOffset << 19)` в микшере `hZone0_MainMix` (Entry 8, стоящем **после** `hZone0_UEQ`) и **никак не влияет на кривую Loudness**.
+   - In `dsp_p5092.elf`, tone compensation lives inside `hZone0_UEQ` (`0x87613154`, Entry 4).
+   - Both `Amp_Loudness_Set` (`0x2214` @ `0x8758B3C0`) and `Amp_Volume_Set` (`0x2203` @ `0x87590500`) read the current volume `v10 = Mixer->getVolume(hZone0_MainMix, 0)` and pass **only it** to `UEQ->setLoudnessVolume(hZone0_UEQ, v10)`.
+   - `InputGainOffset` (`0x2206` bit `0x80` in `Amp_AudioSettingsLong_Set` @ `0x87576360` or `0x2204` `Amp_InputGainOffset_Set` @ `0x875B2CC0`) calls `Mixer->setGainOffset(hZone0_MainMix, sink, gainOffset << 19)` in the mixer `hZone0_MainMix` (Entry 8, **after** `hZone0_UEQ`) and **does not affect the Loudness curve**.
 
 ---
 
-### 8.4 Вопрос 4: Поддержка `MidRange` (`0x0D26` / `0x0465`) и 5/7-полосного `GraphEqualizer` (`0x0462` / `0x0463` / `0x0D27`)
+### 8.4 Question 4: Support for `MidRange` (`0x0D26` / `0x0465`) and 5/7-band `GraphEqualizer` (`0x0462` / `0x0463` / `0x0D27`)
 
 #### 1) Bose MOST150 (`0x160` / `0x161`)
-- **`MidRange` (`FktID 0x0D26` и `0x0465`) — ПОЛНОСТЬЮ РЕАЛИЗОВАН И РАБОТАЕТ В ЖИВОМ DSP!**
-  - В таблице `FBlock 0x22` (`BOSE_TRICORE_80000000.bin`) зарегистрированы **оба** FktID для средних частот:
-    - `FktID 0x0465` (`0x8005E01C`) → дескриптор `0x800625B0`
-    - `FktID 0x0D26` (`0x8005E09C`) → тот же дескриптор `0x800625B0` (`Set/SetGet = 0x80056358`, `Get = 0x800563B4`)!
-  - Обработчик `0x80056358` вызывает `0x80015BD4` (`0x80015BE6`: проверка диапазона `-9..+9` через `0x8005AFF4`), сохраняет значение в `BAC[0x10] = "Mid"` (`0x80062040`) и вызывает **`0x80036860` (`Set_Mid`)**.
-  - `0x80036860` отправляет в SHARC параметр **`0x86`** (`Entry[4] @ DM[0x000B2BB6]`, handler `w6 = 2` @ `0x0008CBA2`), который вычисляет коэффициенты биквада средних частот и записывает их в **`Node[15] @ DM[0x000C7BE3]` (`proc = 0x000909FC`, стоящий последовательно сразу за `Bass` `Node[13] @ 0x000C7BC7` и `Treble` `Node[14] @ 0x000C7BD5`)**!
-  - То есть на **Bose (`0x160` и `0x161`)** достаточно включить `<MID>` в `MIB_AudioTable_AU_G22.xml` (или вызывать `DSISound.setMidRange`), и в усилителе заработает настоящий аппаратный полосовой фильтр средних частот!
-- **`GraphEqualizerOnOff` (`0x0462`), `GraphEqualizer` (`0x0463`) и `EqualizerSetup` (`0x0D27`)**:
-  В таблице `FBlock 0x22` Bose (`0x8005DF44..0x8005E0B8`) этих трёх FktID **нет вообще** (усилитель вернёт MOST `Function Not Available`).
+- **`MidRange` (`FktID 0x0D26` and `0x0465`) — FULLY IMPLEMENTED AND WORKS IN LIVE DSP!**
+  - In the table `FBlock 0x22` (`BOSE_TRICORE_80000000.bin`), both FktID for midrange are **REGISTERED**:
+    - `FktID 0x0465` (`0x8005E01C`) → descriptor `0x800625B0`
+    - `FktID 0x0D26` (`0x8005E09C`) → the same descriptor `0x800625B0` (`Set/SetGet = 0x80056358`, `Get = 0x800563B4`)!
+  - Handler `0x80056358` calls `0x80015BD4` (`0x80015BE6`: range check `-9..+9` via `0x8005AFF4`), saves the value in `BAC[0x10] = "Mid"` (`0x80062040`), and calls **`0x80036860` (`Set_Mid`)**.
+  - `0x80036860` sends to SHARC parameter **`0x86`** (`Entry[4] @ DM[0x000B2BB6]`, handler `w6 = 2` @ `0x0008CBA2`), which calculates midrange band coefficients and writes them to **`Node[15] @ DM[0x000C7BE3]` (`proc = 0x000909FC`, sequentially following `Bass` `Node[13] @ 0x000C7BC7` and `Treble` `Node[14] @ 0x000C7BD5`)**!
+  - Thus, on **Bose (`0x160` and `0x161`)**, simply enabling `<MID>` in `MIB_AudioTable_AU_G22.xml` (or calling `DSISound.setMidRange`) will activate a real hardware midrange band filter in the amplifier!
+- **`GraphEqualizerOnOff` (`0x0462`), `GraphEqualizer` (`0x0463`), and `EqualizerSetup` (`0x0D27`)**:
+  - In the table `FBlock 0x22` Bose (`0x8005DF44..0x8005E0B8`), these three FktID **ARE NOT PRESENT AT ALL** (the amplifier will return MOST `Function Not Available`).
 
 #### 2) B&O Advanced MOST150 (`0x181`)
-- **`MidRange` (`0x0D26`) и `GraphEqualizer` (`0x0462` / `0x0463`) — ОТСУТСТВУЮТ В `FBlock 0x22`**:
-  - В мастер-таблице `FBlock 0x22` (`0x001C7440..0x001C7590`) и таблице нотификаций `FB22InitNtf` (`0x001E9B00..0x001E9BB8`) есть только `0x0202` (`Bass` @ `0x001977F0`), `0x0203` (`Treble` @ `0x001979F0`), `0x0402` (`Subwoofer` @ `0x00197BF0`) и read-only `0x0D27` (`FB22_GraphEqSetup_G` @ `0x0019A390`).
-  - Ни `0x0D26` (`MidRange`), ни `0x0462` (`GraphEqualizerOnOff`), ни `0x0463` (`GraphEqualizer`) в `FBlock 0x22` **не зарегистрированы** (в `0x001E9B00` их слоты забиты нулями `0x0000`).
-  - При этом внутри задачи `DSPCL` оставлены неиспользуемые обработчики `0x0015F9D0` (`'Ent Mid In %i, Src %u'`) и `0x0015FC00` (`'User EQ Ent set: Src %u, Band: %i, Value(dB): %i'`), но из `FBlock 0x22` к ним нет ни одного вызова (мёртвый код от общей платформы B&O/Bentley).
+- **`MidRange` (`0x0D26`) and `GraphEqualizer` (`0x0462` / `0x0463`) — ABSENT IN `FBlock 0x22`**:
+  - In the master table `FBlock 0x22` (`0x001C7440..0x001C7590`) and the notification table `FB22InitNtf` (`0x001E9B00..0x001E9BB8`), only `0x0202` (`Bass` @ `0x001977F0`), `0x0203` (`Treble` @ `0x001979F0`), `0x0402` (`Subwoofer` @ `0x00197BF0`), and read-only `0x0D27` (`FB22_GraphEqSetup_G` @ `0x0019A390`) are present.
+  - Neither `0x0D26` (`MidRange`), nor `0x0462` (`GraphEqualizerOnOff`), nor `0x0463` (`GraphEqualizer`) are **REGISTERED** in `FBlock 0x22` (their slots in `0x001E9B00` are filled with zeros `0x0000`).
+  - In the task `DSPCL`, unused handlers `0x0015F9D0` (`'Ent Mid In %i, Src %u'`) and `0x0015FC00` (`'User EQ Ent set: Src %u, Band: %i, Value(dB): %i'`) are retained, but there are no calls to them from `FBlock 0x22` (dead code from the common B&O/Bentley platform).
 
 #### 3) Internal TI C674x DSP (`0x120 / 0x121 / 0x122`)
-- **И `MidRange` (`<MID>`), и полный 5-полосный эквалайзер (`<BAS>, <EQ2>, <MID>, <EQ4>, <TRE>`) ПОЛНОСТЬЮ РЕАЛИЗОВАНЫ**:
-  1. В `AudioProcess` (`sub_14D91C` @ `0x0014DBE4..0x0014DC6C` → `sub_1A1660` @ `0x001A1660` → `dev-ioamp-router` `0x0010BD24`) команда `0x2206` (`Amp_AudioSettingsLong_Set`) передаёт все 5 полос (`bass, treble, mid, midLow, midHigh`) с битовой маской `0x01..0x10`.
-  2. В `dsp_p5092.elf` структура параметров `zone0_uEQParams` (`0x876012DC`) скомпилирована с **`numBands = 5`** (`offset +4 = 5`), а `Amp_AudioSettingsLong_Set` (`0x87576360`) вызывает `UEQ->setBandLevel(hZone0_UEQ, band_idx, val)`:
-     - бит `0x01` (`<BAS>`) → **Band 0**
-     - бит `0x02` (`<EQ2>` / `midLow`) → **Band 1**
-     - бит `0x04` (`<MID>` / `mid`) → **Band 2**
-     - бит `0x08` (`<EQ4>` / `midHigh`) → **Band 3**
-     - бит `0x10` (`<TRE>`) → **Band 4**
-  3. **Важный нюанс по датасету `0x001B00` (`CUserEQData`)**: Частоты, добротности `Q`, типы фильтров и шаг в дБ для всех 5 полос загружаются в C674x при старте из датасета `0x001B00` командами `0x2225` (`Amp_ToneCharacteristics_Set` @ `0x8759F520`) и `0x2226` (`Amp_ToneScaling_Set` @ `0x875BDF40`), формируемыми в `AudioProcess` функцией `sub_1A31EC` (`0x001A31EC`, цикл ровно на 5 полос). Если в заводском EEPROM датасета `0x001B00` для Audi (`0x120..0x122`, где с завода включены только `<BAS>` и `<TRE>`) в полосах `1..3` (`midLow, mid, midHigh`) прописан `filterType = 0` или `stepSize = 0`, то при включении `<MID>` / `<EQ2>` / `<EQ4>` в `MIB_AudioTable_AU_G22.xml` нужно также убедиться, что в `0x001B00` (или через команду `0x2225`/`0x2226`) для полос `1..3` заданы ненулевые `filterType = 2` (peaking biquad), `fc`, `Q` и `stepSize`.
+- **Both the `MidRange` (`<MID>`) and the full 5-band equalizer (`<BAS>, <EQ2>, <MID>, <EQ4>, <TRE>`) are FULLY IMPLEMENTED**:
+  1. In `AudioProcess` (`sub_14D91C` @ `0x0014DBE4..0x0014DC6C` → `sub_1A1660` @ `0x001A1660` → `dev-ioamp-router` `0x0010BD24`), the command `0x2206` (`Amp_AudioSettingsLong_Set`) passes all 5 bands (`bass, treble, mid, midLow, midHigh`) with a bit mask `0x01..0x10`.
+  2. In `dsp_p5092.elf`, the structure `zone0_uEQParams` (`0x876012DC`) is compiled with **`numBands = 5`** (`offset +4 = 5`), and `Amp_AudioSettingsLong_Set` (`0x87576360`) calls `UEQ->setBandLevel(hZone0_UEQ, band_idx, val)`:
+     - bit `0x01` (`<BAS>`) → **Band 0**
+     - bit `0x02` (`<EQ2>` / `midLow`) → **Band 1**
+     - bit `0x04` (`<MID>` / `mid`) → **Band 2**
+     - bit `0x08` (`<EQ4>` / `midHigh`) → **Band 3**
+     - bit `0x10` (`<TRE>`) → **Band 4**
+  3. **Important Note on Dataset `0x001B00` (`CUserEQData`)**: Frequencies, Q values `Q`, filter types, and dB step for all 5 bands are loaded into the C674x from the dataset `0x001B00` at startup using commands `0x2225` (`Amp_ToneCharacteristics_Set` @ `0x8759F520`) and `0x2226` (`Amp_ToneScaling_Set` @ `0x875BDF40`), which are generated by the `AudioProcess` function `sub_1A31EC` (`0x001A31EC`, with a cycle exactly for 5 bands). If in the factory EEPROM dataset `0x001B00` for Audi (`0x120..0x122`, where only `<BAS>` and `<TRE>` are enabled by default), the bands `1..3` (`midLow, mid, midHigh`) contain `filterType = 0` or `stepSize = 0`, then when enabling `<MID>` / `<EQ2>` / `<EQ4>` in `MIB_AudioTable_AU_G22.xml`, ensure that for the bands `1..3`, non-zero values are set for peaking biquads `filterType = 2` (`fc`, `Q`, and `stepSize`) via the `0x001B00` (or through the command `0x2225`/`0x2226`).
 
 ---
 
-### 8.5 Вопрос 5: GALA / VNC / AudioPilot (`DSISound.setNoiseCompensation`, `FktID 0x0D29`)
+### 8.5 Question 5: GALA / VNC / AudioPilot (`DSISound.setNoiseCompensation`, `FktID 0x0D29`)
 
-- **Как `AudioProcess` обрабатывает `setNoiseCompensation` и `requestSetAudiopilot`**:
-  В `AudioProcess` (`sub_14731C` @ `0x0014731C`) и `requestSetGalapilot` (`case 0x39`), и `requestSetAudiopilot` (`case 0x10`) идут в одну и ту же функцию `sub_14E2E0`, которая выставляет свойство `0x94` у `CLD22` (`0x00194AE4`) и вызывает `sub_190140` (`0x00190140`), отправляющую **`FktID 0x0D29` (`NoiseCompensationLevel`)** всем внешним MOST-усилителям (и команду **`0x2215` `Amp_Gala_Set` @ `0x875D0680`** внутреннему C674x DSP, где `0` выключает GALA).
-- **Что именно делает `FktID 0x0D29` внутри прошивки Bose (`0x160` и `0x161`)**:
-  В `BOSE_TRICORE_80000000.bin` в таблице `FBlock 0x22` есть и `0x046B` (`0x8005E024` → `0x80062628`), и `0x0D29` (`0x8005E0A4` → `0x80062640`).
-  Обработчик `Set/SetGet` для `0x0D29` по адресу **`0x800549F4`**:
+- **How `AudioProcess` handles `setNoiseCompensation` and `requestSetAudiopilot`**:
+  In `AudioProcess` (`sub_14731C` @ `0x0014731C`), `requestSetGalapilot` (`case 0x39`), and `requestSetAudiopilot` (`case 0x10`) all go to the same function `sub_14E2E0`, which sets property `0x94` for `CLD22` (`0x00194AE4`) and calls `sub_190140` (`0x00190140`), which sends **`FktID 0x0D29` (`NoiseCompensationLevel`)** to all external MOST amplifiers (and the command **`0x2215` `Amp_Gala_Set` @ `0x875D0680`** to the internal C674x DSP, where `0` disables GALA).
+- **What `FktID 0x0D29` does inside the Bose firmware (`0x160` and `0x161`)**:
+  In `BOSE_TRICORE_80000000.bin`, in the `FBlock 0x22` table, there are both `0x046B` (`0x8005E024` → `0x80062628`) and `0x0D29` (`0x8005E0A4` → `0x80062640`).
+  The `Set/SetGet` handler for `0x0D29` at address **`0x800549F4`**:
   ```text
-  0x800549f4: e0 68 8c e1   mov   r8, -29471       ; адрес варианта [0x00008CE1] (Var)
+  0x800549f4: e0 68 8c e1   mov   r8, -29471       ; address of the variant [0x00008CE1] (Var)
   0x800549f8: 11 19         ld.ub r9, r8[0x0]      ; r9 = Var (0 = 0x161 Bose Std, 2 = 0x160 Bose 3D, 3 = Audi6416A_SA)
   0x800549fa: 58 39         cp.w  r9, 3
-  0x800549fc: c0 60         breq  0x80054a08       ; только для Var == 3 идёт в 0x80015eb0 (GALA 0..7)
-  0x800549fe: 48 98         ld.w  r8, pc[0x24]     ; 0x8000BF4C (обработчик FktID 0x046B AudioPilot!)
-  0x80054a00: f0 08 00 00   mov   pc, r8           ; tail-call в 0x8000BF4C!
+  0x800549fc: c0 60         breq  0x80054a08       ; this is only for Var == 3, it goes to 0x80015eb0 (GALA 0..7)
+  0x800549fe: 48 98         ld.w  r8, pc[0x24]     ; 0x8000BF4C (AudioPilot function handler! FktID 0x046B)
+  0x80054a00: f0 08 00 00   mov   pc, r8           ; tail-call to 0x8000BF4C!
   ```
-  - На **всех усилителях Bose (`0x160` `Var=2` и `0x161` `Var=0`)** обработчик `FktID 0x0D29` (`0x800549F4`) напрямую делает tail-call в **`0x8000BF4C` (обработчик `0x046B` AudioPilot)**!
-  - `0x8000BF4C` проверяет булево значение `0..1` (`0x8005B05C`), сохраняет его в `BAC[0x00] = "VNC"` (`0x80061EC0`) и вызывает `0x80036D1C` (`Set_VNC`), который шлёт в SHARC `Entry[43] @ DM[0x000B2CC7]` (`w6 = 21` @ `0x0008CC2F`), записывая **`0`** в `DM[0x000B2AC8]`, `DM[0x000C7B9E]` и `DM[0x000C7E87]` (`Node[47] @ 0x000C7E7A`, блок AudioPilot).
-  - **Вывод**: Вызов **`DSISound.setNoiseCompensation(conn, term, 0)` (`FktID 0x0D29 = 0`) на 100% штатно и полностью выключает Bose AudioPilot** как на `0x160` (`AU_PREM_2`), так и на `0x161` (`AU_STD_1`), а также выключает VNC на B&O Advanced `0x181` (`0x0019AED0` → `0x0015FD00` `'VNC user amount In %u'`) и GALA на Internal DSP `0x120..0x122` (`0x875D0680`). *(Бонусная находка: в заводском `MIB_AudioTable_AU_G22.xml` для `0x161` `AU_STD_1` ошибочно прописан `NOISECOMPENSATIONLEVEL_ENT = 2` (шкала `0..24`) вместо `3` (On/Off `0..1`), из-за чего любое значение `> 1` отвергается валидатором Bose `0x8005B05C`, но `0` = OFF и `1` = ON проходят всегда).*
+  - On **all Bose amplifiers (`0x160` `Var=2` and `0x161` `Var=0`)**, the `FktID 0x0D29` (`0x800549F4`) handler does a tail-call to **`0x8000BF4C` (handler for `0x046B` AudioPilot)**!
+  - `0x8000BF4C` checks the boolean value `0..1` (`0x8005B05C`), saves it in `BAC[0x00] = "VNC"` (`0x80061EC0`), and calls `0x80036D1C` (`Set_VNC`), which sends to SHARC `Entry[43] @ DM[0x000B2CC7]` (`w6 = 21` @ `0x0008CC2F`), writing **`0`** to `DM[0x000B2AC8]`, `DM[0x000C7B9E]`, and `DM[0x000C7E87]` (`Node[47] @ 0x000C7E7A`, block AudioPilot).
+  - **Noise compensation off.** `DSISound.setNoiseCompensation(conn, term, 0)` sends `FktID 0x0D29 = 0`. The traced handlers disable AudioPilot on Bose `0x160` and `0x161`, VNC on B&O Advanced `0x181` (`0x0019AED0` → `0x0015FD00`), and GALA on the internal DSP (`0x120..0x122`, `0x875D0680`). The stock `MIB_AudioTable_AU_G22.xml` declares `NOISECOMPENSATIONLEVEL_ENT = 2` (range `0..24`) for Bose `AU_STD_1`. Its validator at `0x8005B05C` accepts only 0 and 1, corresponding to choice 3 (On/Off).

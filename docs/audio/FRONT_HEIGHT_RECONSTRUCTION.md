@@ -1,79 +1,79 @@
-# Как J525 формирует передний Height
+# How the J525 produces the front height channels
 
-_Восстановление прежнего разбора, 2026-10-31. J525 8W0035465, SW 0420, сохранённая калибровка B01. Статический анализ и математическая модель; состояние работающего усилителя не считано._
+_Reconstruction from firmware and calibration B01, October 31, 2026. The analysis used J525 8W0035465 software 0420 and a mathematical model. It did not include a live amplifier readout._
 
 ---
 
-Передние Height получают два обработанных сигнала первой B-библиотеки. Для режима библиотеки 5 подготовка имеет вид:
+Front Height receives two processed signals from the first B-library. For library mode 5, the preparation looks as follows:
 
 ```text
 Uleft  = S0 + 0.5011872053 × S2
 Uright = S1 + 0.5011872053 × S2
 ```
 
-Это подтверждённая формула по трём внутренним линиям. **S0/S1/S2 нельзя пока безусловно переименовать в L/R/C:** соответствие физических MOST-каналов входам графа не доказано. Если принять такое соответствие как гипотезу, получится «L + C при −6 dB» и «R + C при −6 dB» перед дальнейшей обработкой. Сигналы уже прошли общую входную обработку; это не прямое смешивание сырого PCM. Источники: [режимы и спектральные ветви B](SHARC_B_PROCESSORS.md), [входной граф и открытые вопросы](SHARC_DSP_BLOCKS.md).
+This is a confirmed formula for three internal lines. **S0/S1/S2 cannot be unambiguously renamed to L/R/C:** the physical correspondence of MOST channels to the graph inputs is not proven. If such a correspondence is assumed as a hypothesis, it would result in "L + C at -6 dB" and "R + C at -6 dB" for further processing. The signals have undergone general input processing; this is not direct raw PCM mixing. Sources: [B-library modes and spectral branches](SHARC_B_PROCESSORS.md), [input graph and open questions](SHARC_DSP_BLOCKS.md).
 
-## 🔗 Подтверждённая цепочка
+## 🔗 Confirmed Chain
 
 ```mermaid
 flowchart TB
-  accTitle: Формирование двух передних Height сигналов
-  accDescr: Три внутренние линии смешиваются в две, проходят основную спектральную ветвь и двухканальную обработку, затем направляются к четырём передним высотным динамикам. Пространственный разделитель находится в другой ветви.
-  input_lanes["После общей входной обработки: S0, S1, S2"]
+  accTitle: Formation of Two Front Height Signals
+  accDescr: Three internal lines are mixed into two, pass the main spectral branch and two-channel processing, then directed to four front height speakers. The spatial separator is in another branch.
+  input_lanes["After general input processing: S0, S1, S2"]
   prep_pair["Mode 5: S0 + g S2; S1 + g S2"]
-  fft_split["FFT 1024, шаг 512"]
-  main_branch["Main: transient mask выключена в B01"]
-  two_tail["Обратное преобразование, задержки, EQ, all-pass"]
-  finish_pair["Усиление, двухканальный и общий EQ"]
-  buses_pair["B6/B7 → шины 8/9 первого микшера"]
-  output_stage["Дальнейшая обработка и отдельные выходные фильтры"]
-  drivers["Слева R220 + R276; справа R221 + R277"]
-  post_branch["Post: пространственный разделитель → другие B-выходы"]
+  fft_split["FFT 1024, step 512"]
+  main_branch["Main: transient mask disabled in B01"]
+  two_tail["Inverse transform, delays, EQ, all-pass"]
+  finish_pair["Amplification, two-channel and overall EQ"]
+  buses_pair["B6/B7 → buses 8/9 of the first mixer"]
+  output_stage["Further processing and individual output filters"]
+  drivers["Left: R220 + R276; Right: R221 + R277"]
+  post_branch["Post: spatial separator → other B-outputs"]
   input_lanes --> prep_pair --> fft_split --> main_branch --> two_tail
   two_tail --> finish_pair --> buses_pair --> output_stage --> drivers
   fft_split --> post_branch
 ```
 
-Обёртка `C4AD9 / 124DF3` принимает graph `24,23,22` как S0/S1/S2. Таблица V850 `6EAA0` выбирает библиотечный mode 5 для матричных банков 5.1/7.1 и mode 2 для стерео. В mode 2 добавления S2 по приведённой формуле нет. Подготовка mode 5 находится в `1315D3..131629`, коэффициент — общий source word 43 (loader: 0.5, B01: 0.5011872053146362).
+Wrapper `C4AD9 / 124DF3` takes graph `24,23,22` as S0/S1/S2. Table V850 `6EAA0` selects library mode 5 for 5.1/7.1 matrix banks and mode 2 for stereo. In mode 2, there are no additions to S2 as per the formula. The preparation for mode 5 is in `1315D3..131629`, with the coefficient being the general source word 43 (loader: 0.5, B01: 0.5011872053146362).
 
-**Пространственный разделитель не является непосредственным генератором Height.** Выделение по когерентности, crossfeed и маски уровня находятся в ветви post, которая питает шестиканальный хвост. Height берёт main → двухканальный хвост `132F86`. В сохранённом B01 transient mask этой main-ветви выключена, поэтому исходные подготовленные спектры здесь проходят без этой маски. В loader маска включена: нельзя переносить вывод B01 на любую конфигурацию.
+**The spatial separator is not a direct generator of Height.** Coherence selection, crossfeed, and level masking are in the post branch, which feeds the six-channel tail. Height takes the main → two-channel tail `132F86`. In the saved B01, the transient mask for this main branch is disabled, so the prepared spectra here pass without this mask. In the loader, the mask is enabled: it is not possible to transfer the B01 output to any configuration.
 
-Двухканальный хвост: общая задержка → задержка каждой стороны → gain → каскад EQ → вложенный all-pass → одиночный all-pass → gain. Затем finish применяет inline gain, двухканальный EQ и общий восьмиканальный EQ/gain. All-pass изменяют фазу и временную структуру; это не просто две копии с одним фиксированным делаем. Две стороны в этом хвосте обрабатываются раздельно; общий S2 добавлен раньше.
+Two-channel tail: overall delay → delay of each side → gain → cascade EQ → nested all-pass → single all-pass → gain. Then finish applies inline gain, two-channel EQ, and overall eight-channel EQ/gain. All-pass filters change phase and temporal structure; this is not simply two copies with a fixed delay. The two sides in this tail are processed separately; a common S2 is added earlier.
 
-Источники реализации: [спектральная привязка](../../tools/soundamp-virtual-cabin/amp_b_spectral_binding.py), [привязка хвостов](../../tools/soundamp-virtual-cabin/amp_b_tail_binding.py), [двухканальный хвост](../../tools/soundamp-virtual-cabin/amp_b_decorrelator.py), [выходная обработка](../../tools/soundamp-virtual-cabin/amp_b_output.py).
+Implementation sources: [spectral binding](../../tools/soundamp-virtual-cabin/amp_b_spectral_binding.py), [tail binding](../../tools/soundamp-virtual-cabin/amp_b_tail_binding.py), [two-channel tail](../../tools/soundamp-virtual-cabin/amp_b_decorrelator.py), [output processing](../../tools/soundamp-virtual-cabin/amp_b_output.py).
 
-## 📍 Какие динамики получают результат
+## 📍 Which Speakers Receive the Result
 
-| Сторона | Ветвь B → шина | Динамик | Выход ODIS |
+| Side | Branch B → Bus | Speaker | ODIS Output |
 | --- | --- | --- | ---: |
-| Левая | B6 → 8 | R220, верхний ВЧ стойки A | 4 |
-| Левая | B6 → 8 | R276, СЧ сбоку торпедо | 5 |
-| Правая | B7 → 9 | R221, верхний ВЧ стойки A | 3 |
-| Правая | B7 → 9 | R277, СЧ сбоку торпедо | 6 |
+| Left | B6 → 8 | R220, upper A-pillar tweeter | 4 |
+| Left | B6 → 8 | R276, dashboard side midrange | 5 |
+| Right | B7 → 9 | R221, upper A-pillar tweeter | 3 |
+| Right | B7 → 9 | R277, dashboard side midrange | 6 |
 
-ODIS нумеруется с 1; B-линии и шины в таблице — с 0. Два динамика на стороне имеют общий источник, но разные выходные фильтры, усиления и задержки. Полный путь после первого микшера включает C4D17, селекторы, второй микшер и выходные ступени. Источник: [проводка и таблица выходов](J525_WIRING_AND_SPEAKERS.md).
+ODIS is numbered starting from 1; B-lines and buses in the table are numbered starting from 0. Two speakers on each side have a common source but different output filters, gains, and delays. The full path after the first mixer includes C4D17, selectors, second mixer, and output stages. Source: [wiring and speaker table](J525_WIRING_AND_SPEAKERS.md).
 
-## ⚙️ Что меняют Low, Medium и High
+## ⚙️ What Low, Medium, and High Change
 
-API19 использует координаты Off −100, Low −50, Medium 0, High 100. Помимо других параметров B, он меняет параметры двухканального хвоста. Примеры сохранённых калибровок из [разбора B](SHARC_B_PROCESSORS.md):
+API19 uses coordinates Off -100, Low -50, Medium 0, High 100. Besides other parameters B, it changes the parameters of the two-channel tail. Examples of saved calibrations from [B processors analysis](SHARC_B_PROCESSORS.md):
 
-| Настройка | Inline gain хвоста | Парная задержка, B01 bank 1 | Парная задержка, B01 bank 2 |
+| Setting | Inline gain tail | Paired delay, B01 bank 1 | Paired delay, B01 bank 2 |
 | --- | ---: | ---: | ---: |
-| Low | 1.3 | 162 отсчёта | 140 отсчётов |
-| Medium | 1.6 | 96 отсчётов | 96 отсчётов |
-| High | 1.8 | 19 отсчётов | 42 отсчёта |
+| Low | 1.3 | 162 samples | 140 samples |
+| Medium | 1.6 | 96 samples | 96 samples |
+| High | 1.8 | 19 samples | 42 samples |
 
-Это отдельные поля, не полный коэффициент усиления и не полное время пути. Банк B-калибровки отличается от банка входной матрицы. Значения зависят также от применённых контролов и порядка API16/API20. В строке первого микшера «3D Off» Height ослаблен приблизительно до −99 dB, а не строго обнулён; страница условно изображает его выключенным.
+These are separate fields, not a full gain and not a full path delay. The B-calibration bank differs from the input matrix bank. Values also depend on applied controls and the order of API16/API20. In the first mixer row, "3D Off" Height is attenuated to approximately -99 dB, not strictly zeroed; the page conditionally depicts it as off.
 
-## ⏱️ Что известно о задержке
+## ⏱️ What is Known About Delay
 
-При установившемся успешном режиме с вовремя завершёнными callback обёртка добавляет 1024 отсчёта, нейтральный FFT/OLA-путь — ещё 512. Вместе это **1536 отсчётов = 32 мс при 48 kHz**, до прочих задержек и фильтров. Это не измеренный полный приход звука к уху и не универсальная задержка любого состояния B. Переходы, поздние callback, входной путь, хвост, C4D17 и выходные ступени требуют отдельного учёта.
+With the established successful mode and completed callback wrappers, 1024 samples are added, and an additional 512 for the neutral FFT/OLA path. Together, this totals **1536 samples = 32 ms at 48 kHz**, before other delays and filters. This is not the measured sound arrival to the ear and is not a universal delay for any state B. Transitions, late callbacks, input path, tail, C4D17, and output stages require separate consideration.
 
-На странице режимов `UP / B` остаётся условным индикатором обработанного пути. Пояснение состава восстановлено, но DSP-обработка аудиосэмплов в браузер не перенесена. Анимация не подставляет 32 мс как полную задержку.
+On the `UP / B` modes page, the processed path remains as a conditional indicator. The explanation of the composition has been restored, but DSP audio sample processing has not been moved to the browser. The animation does not substitute 32 ms as the full delay.
 
-## 🔬 Повторная проверка
+## 🔬 Recheck
 
-2026-10-31 прошли 72 существующих теста: dispatch, spectral binding, tail binding, decorrelator, wrapper, pipeline, mode5 schedule. Проверки включают хеши исходного образа, декодирование вызывающих инструкций, параметры B01 и поведение импульсов. Они подтверждают реконструкцию кода, а не настройки конкретного работающего автомобиля.
+On 2026-10-31, 72 existing tests were passed: dispatch, spectral binding, tail binding, decorrelator, wrapper, pipeline, mode5 schedule. The tests include hashes of the original image, decoding of calling instructions, B01 parameters, and impulse behavior. They confirm the reconstruction of the code, not the settings of a specific working car.
 
 ```bash
 PYTHONPATH=tools:tools/soundamp-virtual-cabin \
@@ -83,4 +83,4 @@ PYTHONPATH=tools:tools/soundamp-virtual-cabin \
   test_amp_b_wrapper test_amp_b_pipeline test_amp_b_mode5_schedule
 ```
 
-Для совместимости со старыми путями тестов восстановлена локальная ссылка `output/r2/soundamp → ../../assets/soundamp`. Нерешённые вопросы: физическое соответствие MOST → graph inputs, фактические банк/контролы/состояние усилителя и полная задержка выбранного рабочего сценария.
+To maintain compatibility with old test paths, the local link `output/r2/soundamp → ../../assets/soundamp` has been restored. Outstanding issues include physical correspondence of MOST to graph inputs, actual amplifier bank/controls/status, and the full delay of the selected working scenario.

@@ -76,7 +76,7 @@ Sources: `IOS26_VS_IOS27_BONJOUR`
 
 And there is a layer confusion to keep straight: the advert is a CarPlay-session-layer thing, while `No Network Interface` (see [USB and NCM Connect](../USB_AND_NCM_CONNECT.md)) is USB-layer (`carplay0` destroyed by an SI stack restart, [SI Stack and Replug Race](../SI_STACK_AND_REPLUG_RACE.md)). So the failure the iOS gate produces could also be a timing race against the startup churn, not the advert itself.
 
-The owner reported connection and reconnection closed on the current car on 2026-09-17 (`TODO.md:5-10`). That report does not say which iOS version was tested, so it does not settle this gate. **[open]**
+The owner reported connection and reconnection closed on the current car on 2026-09-17 ([September vehicle report](https://github.com/luka-dev/mib2q-carplay-rgi/blob/5e9fbc49092b78e577d401ad456388c35ebd8196/TODO.md#L5-L10)). That report does not say which iOS version was tested, so it does not settle this gate. **[open]**
 
 ## 💡 The decisive test
 

@@ -1,4 +1,4 @@
-# Receiver startup gap for wireless CarPlay
+# Wireless receiver startup on MU1316
 
 _MHI2Q wireless CarPlay — technical reference, integrated 2026-09-29._
 
@@ -21,14 +21,12 @@ flowchart LR
     start["Queue StartAirPlay event"]
     receiver["Start original AirPlay210"]
     teardown["Full media teardown"]
-    restart["Supervisor replaces DIO"]
+    restart["SI starts the next DIO child"]
     capture --> display --> start --> receiver --> teardown --> restart
     restart --> capture
 ```
 
-Static/QEMU assessment, 2026-09-27. The current RFCOMM graft and Rust daemon
-can negotiate an iAP2 wireless control session, but they do not cause stock
-`dio_manager` to start its AirPlay receiver. The `libairplay` feature-bit patch
+In the September 27 QEMU fixture, the RFCOMM graft and Rust daemon negotiated an iAP2 wireless control session. The stock AirPlay receiver still needed a separate startup path. For subsequent SI integration and vehicle results, see the [wireless validation ledger](../carplay-lab/WIRELESS_COMPLETION_PLAN.md). The `libairplay` feature-bit patch
 only changes a value returned *after* a receiver exists. Merely opening TCP
 7000 through PF does not create the listener.
 

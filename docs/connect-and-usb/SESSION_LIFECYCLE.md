@@ -6,7 +6,7 @@
 
 ## 📋 Scope and status
 
-The August audit covered the production stack only: stock `dio_manager`, stock `libairplay.so` 210.81 with our hook, and the two external renderers. The from-source `libairplay-mhi2q` tree is not evidence here. Remediation landed in the worktree on 2026-08-12 and was verified off-unit (QNX builds, Java 1.4 build, `emutls=0`, shell syntax, `git diff --check`). The owner confirmed on 2026-09-17 that connection, reconnection and mode transitions are closed on the current car (`TODO.md:5-10`); the fault-replay recipes below are history, not release blockers.
+The August audit covered the production stack only: stock `dio_manager`, stock `libairplay.so` 210.81 with our hook, and the two external renderers. The from-source `libairplay-mhi2q` tree is not evidence here. Remediation landed in the worktree on 2026-08-12 and was verified off-unit (QNX builds, Java 1.4 build, `emutls=0`, shell syntax, `git diff --check`). The owner confirmed on 2026-09-17 that connection, reconnection and mode transitions are closed on the current car ([September vehicle report](https://github.com/luka-dev/mib2q-carplay-rgi/blob/5e9fbc49092b78e577d401ad456388c35ebd8196/TODO.md#L5-L10)); the fault-replay recipes below are history, not release blockers.
 
 The USB and SI side of a session (before any control SETUP) lives in [USB and NCM Connect](USB_AND_NCM_CONNECT.md) and [SI Stack and Replug Race](SI_STACK_AND_REPLUG_RACE.md). The Java side of activation lives in [Reconnect and Lifecycle](../altscreen-and-video/RECONNECT_AND_LIFECYCLE.md). Audio start-up on a cold connect lives in [Now Playing Cold Start](NOW_PLAYING_COLD_START.md).
 

@@ -395,7 +395,83 @@ guide. For package contents and manual installation over SSH, see
 ## 📚 Technical documentation
 
 The guides in [`docs/`](docs/README.md) cover implementation, reverse engineering, test results
-and development work. Use the [full topic index](docs/README.md#notes-by-topic) or start here:
+and development work. Browse the [topic index](docs/README.md#notes-by-topic) for individual guides.
+
+<!-- BEGIN generated:visual-map -->
+```mermaid
+---
+config:
+  theme: base
+  mindmap:
+    padding: 8
+    maxNodeWidth: 150
+  themeVariables:
+    git0: "#354961"
+    gitBranchLabel0: "#ffffff"
+    cScale0: "#354961"
+    cScaleLabel0: "#ffffff"
+    cScale1: "#396276"
+    cScaleLabel1: "#ffffff"
+    cScale2: "#306c63"
+    cScaleLabel2: "#ffffff"
+    cScale3: "#465c86"
+    cScaleLabel3: "#ffffff"
+    cScale4: "#4c5e8a"
+    cScaleLabel4: "#ffffff"
+    cScale5: "#316b78"
+    cScaleLabel5: "#ffffff"
+    cScale6: "#326e70"
+    cScaleLabel6: "#ffffff"
+    cScale7: "#46677c"
+    cScaleLabel7: "#ffffff"
+    cScale8: "#835d45"
+    cScaleLabel8: "#ffffff"
+    cScale9: "#635983"
+    cScaleLabel9: "#ffffff"
+    cScale10: "#745e43"
+    cScaleLabel10: "#ffffff"
+    cScale11: "#765771"
+    cScaleLabel11: "#ffffff"
+---
+mindmap
+  root((MHI2Q CarPlay))
+    Wireless CarPlay
+      Pairing
+      Wi-Fi audio
+    Audio
+      Spatial Audio
+      SCENE UpMix
+    Virtual Cockpit
+      HUD
+      Lane guidance
+    AltScreen
+      Cluster maps
+      Video pacing
+    USB
+      Wired sessions
+      Reconnect
+    MMI controls
+      Touch cursor
+      Console keys
+    Factory firmware
+      AirPlay
+      Audio driver
+    CarPlay lab
+      QNX emulator
+      Media tests
+    Build & install
+      M.I.B. package
+      Recovery
+    Releases
+      Release notes
+    Research
+      Virtual Cabin
+      Dolby Atmos
+    Source records
+      Vehicle logs
+      Audio captures
+```
+<!-- END generated:visual-map -->
 
 | Topic | Guide |
 | --- | --- |

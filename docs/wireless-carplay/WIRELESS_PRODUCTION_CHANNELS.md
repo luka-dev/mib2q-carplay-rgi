@@ -1,17 +1,14 @@
 # Wireless AltScreen, iAP2 and ASI ownership
 
-_2026-10-21 · MHI2Q MU1316/P5087 · physical screen/input acceptance; audio and automatic reconnect open._
+_2026-10-21 · MHI2Q MU1316/P5087 · screen and input test on the October kit._
 
 [Wireless overview](README.md) · [Native SI evidence](SI_STAGE2_OFFLINE.md) · [Receiver protocol](RECEIVER_BRIDGE.md)
 
-The [October 22 local media/HMI investigation](../carplay-lab/WIRELESS_MEDIA_VALIDATION.md)
-adds an opt-in compressed wireless audio path and confirms real SI/J9 startup
-and queue execution. vphone AAC reaches native PCM with an explicit test
-HMI/QSA/RTCP model; production RTCP, HMI audio focus and the owner's fast-zoom
-corruption remain unaccepted. The
-historical matched kit below does not cover these new sources.
+The October test below confirmed the main screen, cockpit display and input. A later US P5087 vehicle capture recorded wireless MainHigh AAC setup, a six-channel audio sink and native HMI entertainment focus. The host MainHigh control test covers clock sync and retransmissions. See the [implementation and validation ledger](../carplay-lab/WIRELESS_COMPLETION_PLAN.md) for evidence from each run.
 
-## 🚗 HU acceptance and return to wired operation
+<a id="-hu-acceptance-and-return-to-wired-operation"></a>
+
+## 🚗 October HU test and rollback
 
 The matched kit below was installed and read back on the physical HU. After the owner's restart, SI PID `1015898` passed the immutable image guard and a fresh native NOOP with deleting-destructor confirmation. All seven updated files matched their installation receipt. Bluetooth initially connected without an iAP2 channel; reconnecting Bluetooth reached MFi authentication but the iPhone rejected Identify with `4040000a1d0300040006` (parameter 6, outgoing capabilities).
 
@@ -72,7 +69,7 @@ flowchart LR
     features <--> java_bus[Java bus and native GPS queue]
 ```
 
-`HOOK_WIRELESS=1` builds `MHI2Q_WIRELESS_ALT=1`. Runtime enablement is `MHI2Q_CP_WIRELESS_ALT=1` on an admitted wireless child. The former `_ALT_QEMU` path remains only for capture-specific test instrumentation; it is not required for production forwarding.
+The wireless hook includes the `CARPLAY_WIRELESS_ALT` path. An admitted wireless child enables AltScreen by default. Set `CP_WIRELESS_ALT=0` to disable it for diagnostics. The former `_ALT_QEMU` path remains only for capture-specific test instrumentation; it is not required for production forwarding.
 
 Stream 111 uses its own connection ID, HKDF key and nonce state. A key claim is single-use, authentication failures do not fall back to another cipher, and nonce exhaustion fails closed. Existing receiver retirement and AltAV queue/recovery rules apply. The phone's frame cadence is preserved; this change does not synthesize or interpolate frames.
 

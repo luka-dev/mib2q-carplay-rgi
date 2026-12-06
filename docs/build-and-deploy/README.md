@@ -8,7 +8,7 @@ Start with the [repository workflow](REPOSITORY_WORKFLOW.md) for the canonical s
 
 ## 📋 What this section covers
 
-The build scripts do one job: compile source into loose binaries under `build/`. `scripts/prepare_install.sh <hook build dir>` then stages a release from three source folders — `build/` (compiled outputs), `models/` (the AI upmix model), and `deploy/` (scripts, patched firmware, PF profiles) — at its on-unit paths and zips it; older packaging and SSH-deploy scripts were deleted. That staged tree goes onto an M.I.B. SD card and is installed by `custom.sh`, or is pushed file by file over SSH by hand.
+Run `bash scripts/prepare_install.sh` from the repository root to build the standard M.I.B. package. It compiles the Java patches, renderers and wireless stack, then packages the unified hook, audio decoder, SCENE model and installation tools. The installer checks the firmware and amplifier on the head unit. [Package layout and installation](DEPLOY_AND_RELEASE.md)
 
 The separate [wireless stock210 review builder](../wireless-carplay/README.md#build-and-reproduce) assembles an offline review archive, not a shipping installer; its source remains under `wireless/`.
 
@@ -19,14 +19,14 @@ This page is the entry point for the domain. Start with [Build System](BUILD_SYS
 ```mermaid
 flowchart TB
   accTitle: Source through the toolchain to the head unit
-  accDescr: Source compiles in the Docker QNX toolchain into loose binaries in build, which prepare_install.sh assembles with models and deploy into mod/carplay/root on an M.I.B. card, and custom.sh installs it on the unit.
-  src["source: hook C, Java, renderers"]
-  docker["Docker qnx65-armv7-toolchain"]
-  build["build/ loose binaries only"]
+  accDescr: The build compiles native and Java components, assembles the M.I.B. card package and installs compatible components on the head unit.
+  src["hook, renderers, Rust daemon, Java patches"]
+  docker["QNX toolchain and Java compiler"]
+  build["Compiled artifacts"]
   models["models/ scene mask net c"]
   deploy["deploy/ scripts, firmware, PF"]
   assemble["prepare_install.sh release tree"]
-  card["SD mod/carplay/root tree"]
+  card["M.I.B. card package"]
   unit["custom.sh onto unit root"]
   src --> docker --> build
   build --> assemble
@@ -45,19 +45,15 @@ flowchart TB
 
 | Note | What it covers |
 |---|---|
-| [Build System](BUILD_SYSTEM.md) | The Docker `qnx65-armv7-toolchain` (`:latest` = GCC 8.5); `build_hook.sh` and the shared compile+verify core; the ABI-safety asserts (emutls, export allowlist, `.init_array`, no libstdc++, QSA/HID export counts); Java, renderers, host tests, and the single-source APAC flags. |
-| [Deploy and Release](DEPLOY_AND_RELEASE.md) | Builds emit binaries only; staging `build/` + `models/` + `deploy/` with `prepare_install.sh` into `mod/carplay/root/`; the source→on-unit map; M.I.B. SD install via `custom.sh` (firmware checks and component fingerprints); manual SSH push and its traps; never reboot the unit / jar deploy = full reboot. |
+| [Build System](BUILD_SYSTEM.md) | Toolchain selection, `build_hook.sh` and the shared compile+verify core; the ABI-safety asserts (emutls, export allowlist, `.init_array`, no libstdc++, QSA/HID export counts); Java, renderers, host tests, and the single-source APAC flags. |
+| [Deploy and Release](DEPLOY_AND_RELEASE.md) | Package contents, firmware and amplifier checks, M.I.B. installation, clean restart, rollback and log collection. |
 | [RE Artifacts](RE_ARTIFACTS.md) | Where the reverse-engineering assets now live: `assets/soundamp` (SHARC/amp RE) and `assets/vc-fonts` (VC font extraction) — what each is and its provenance. |
 | [Scene Backend Deploy](SCENE_BACKEND_DEPLOY.md) | Current SCENE packaging, fixed calibration versus live MMI controls, verification and rollback; dated October 9–10 hashes and measurements remain in the linked archive. |
 
 ## 💡 The one thing to remember
 
-Deploying files is fine; **restarting the unit is not** — the user is usually in the car, and a jar redeploy takes the whole system down for ~50 s. Copy, report what is staged, and stop. See [Deploy and Release](DEPLOY_AND_RELEASE.md) and [Landmines](../LANDMINES.md).
+For a supervised bench install, set `CARPLAY_AUTO_REBOOT=0` when the operator will choose the restart time. The normal M.I.B. installer requests a clean IOC reboot on success. A staged Java archive takes effect on the next JVM start. [Deploy and Release](DEPLOY_AND_RELEASE.md)
 
 Provenance lives in `docs/build-and-deploy/DEPLOY_AND_RELEASE.md`,  the `scripts/build_*.sh` set, and `install_MoreIncredibleBash/mod/custom.sh`.
-
-## 🛟 Recovery evidence
-
-[Issue 24: RCC/MMX recovery](ISSUE24_RCC_MMX_RECOVERY.md) records SWDL/autorun prerequisites, the checked-in rescue package and the limits of proposed recovery cards. It is not a guaranteed unbrick procedure.
 
 Earlier investigations and review records are in [the archive](../archive/README.md).

@@ -1,3 +1,3 @@
 # MCD
 
-Финальный патч и настройки: [канонический документ](../docs/stock-patches/mcd.md).
+The [MCD patch guide](../docs/stock-patches/mcd.md) describes the final patch and its settings.

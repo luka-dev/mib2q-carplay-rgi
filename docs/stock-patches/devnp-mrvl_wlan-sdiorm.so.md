@@ -1,48 +1,48 @@
-# devnp-mrvl_wlan-sdiorm.so: полный Wi-Fi-патч
+# devnp-mrvl_wlan-sdiorm.so: full Wi-Fi patch
 
-## 📦 Выбранный результат
+## 📦 Selected Result
 
-Файл ГУ: `/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so`. Выбран один полный бинарник, без цепочки накладываемых кандидатов. Штатный SDIO-сервис и io-pkt он не заменяет.
+The installer builds the patched `/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so` from the installed driver and matching io-pkt symbols. The table identifies the P5087 reference used in the October measurements.
 
-| Свойство | Значение |
+| Property | Value |
 | --- | --- |
-| Поддержка установщика | Проверенный `MHI2Q_US_AUG22_P5087` / MU1316 |
-| Stock | 418361 байт; `d7fbf49b297665cbb8c6ba71b41ac892ccd062e0dcbd8339f3286555db1f394a` |
-| Full | 484052 байта; `47a370bc30ca1b038fa5baee1c3eb6f3ef567788a70f57aed3957e98a35a1f05` |
-| Артефакты | [driver.so, stock.so, manifest и receipt](../../deploy/wifi/runtime/) |
+| Reference firmware | `MHI2Q_US_AUG22_P5087` / MU1316 |
+| Stock | 418361 bytes; `d7fbf49b297665cbb8c6ba71b41ac892ccd062e0dcbd8339f3286555db1f394a` |
+| Full | 484052 bytes; `47a370bc30ca1b038fa5baee1c3eb6f3ef567788a70f57aed3957e98a35a1f05` |
+| Artifacts | [driver.so, stock.so, manifest and receipt](../../deploy/wifi/runtime/) |
 
-## 🔧 Что изменено
+## 🔧 What Changed
 
-| Механизм | Назначение |
+| Mechanism | Purpose |
 | --- | --- |
-| RX expiry/window | Правильная арифметика 12-битных sequence numbers по модулю 4096 и границы reorder window |
-| RX timer hardening | Защита соответствующего пути таймера |
-| RX empty/lazy timers | Не будить таймер ради пустого окна; обслуживать накопленные кадры с учётом возраста |
-| RX age | Eligibility cap в 6 ticks при 119 Гц, около 50,4 мс; фактическое исполнение зависит от планировщика |
-| RX lifecycle | Состояния, поколения и cookies для create/delete/flush, ограниченные пулы и безопасный fallback |
-| TX early wake | Объединение запросов пробуждения вместо независимого callback на каждое завершение |
-| TX lock ordering | `pthread_mutex_trylock` в gate/request; занятый чужим потоком lock переводит в штатный путь |
-| TX exhaustion | При исчерпании ресурса отключение managed gate и возврат к штатному поведению |
-| Runtime lifetime | Привязка состояния к жизненному циклу, удержание модуля через `RTLD_NODELETE` |
+| RX expiry/window | Correct arithmetic for 12-bit sequence numbers modulo 4096 and reorder window boundaries |
+| RX timer hardening | Protection of the corresponding timer path |
+| RX empty/lazy timers | Do not wake the timer for empty windows; service accumulated frames considering age |
+| RX age | Eligibility cap of 6 ticks at 119 GHz, approximately 50.4 ms; actual execution depends on the scheduler |
+| RX lifecycle | States, generations, and cookies for create/delete/flush; limited pools and safe fallback |
+| TX early wake | Combine wake-up requests instead of independent callbacks for each completion |
+| TX lock ordering | `pthread_mutex_trylock` in gate/request; a locked by another thread lock switches to the stock path |
+| TX exhaustion | Disable managed gate and revert to stock behavior when resource exhaustion occurs |
+| Runtime lifetime | Binding state to the runtime lifecycle, retaining the module via `RTLD_NODELETE` |
 
-12 точек изменения: expiry `0x47368`, window `0x46d64`, harden `0x46ed8`, RX `0x473a8`, create `0x47d10`, delete `0x46e8c`, flush `0x472fc`, attach `0x15034`, detach `0x15a38`, RX tail `0x47748`, TX gate `0xf188`, TX request `0xf1a8`. Точные исходные/новые байты и описание ELF находятся в [receipt](../../deploy/wifi/runtime/build-receipt.json).
+12 points of change: expiry `0x47368`, window `0x46d64`, harden `0x46ed8`, RX `0x473a8`, create `0x47d10`, delete `0x46e8c`, flush `0x472fc`, attach `0x15034`, detach `0x15a38`, RX tail `0x47748`, TX gate `0xf188`, TX request `0xf1a8`. The exact original/new bytes and ELF descriptions are in [receipt](../../deploy/wifi/runtime/build-receipt.json).
 
-Payload добавляет исполняемый сегмент и отдельное состояние, сохраняя исходные LOAD, импорты и корректируя relocations. Отсутствие W+X и корректность ELF проверяются отдельно; успешная загрузка модели не доказывает производительность радио.
+Payload adds an executable segment and separate state, preserving the original LOAD, imports, and correcting relocations. W+X absence and ELF correctness are checked separately; successful model loading does not prove radio performance.
 
-## 🧪 Проверка и воспроизведение
+## 🧪 Testing and Reproduction
 
-Сборщик: [build_patched_so.py](../../wireless/driver_re/build_patched_so.py); payload и политики лежат рядом. Нужны ARM toolchain, Python-зависимости моделей и исходные штатные файлы, которые пользователь получает из своей firmware.
+Builder: [build_patched_so.py](../../wireless/driver_re/build_patched_so.py); payload and policies are adjacent. ARM toolchain, Python dependencies for models, and stock source files, which the user gets from their firmware, are required.
 
 ```sh
 python3 -m wireless.driver_re.build_patched_so STOCK_DRIVER.so /tmp/wifi-full.so   --io-pkt STOCK_ANALYSIS_IO_PKT --build-dir /tmp/wifi-full-build
 ```
 
-Аналитический `io-pkt` для сборки: `baf6e5df318ba3ea22cf669017b04185a4da8abb77adb4cd6e40629a8e80dae7`. На ГУ проверен также runtime `2f8b1ae6a80a0d0b925996c16288375c76628a470992ed350742dfc06adbf890`. Это разные допустимые роли файлов, а не патч io-pkt. Полученный SHA нужно сравнить с выбранным full; receipt из поставки фиксирует соответствующий результат.
+Analytical `io-pkt` for building: `baf6e5df318ba3ea22cf669017b04185a4da8abb77adb4cd6e40629a8e80dae7`. Runtime `2f8b1ae6a80a0d0b925996c16288375c76628a470992ed350742dfc06adbf890` was also tested on the head unit. These are different valid file roles, not a patched io-pkt. The obtained SHA should be compared with the selected full; the deployment receipt records the corresponding result.
 
-Сохранены native/Unicorn/QNX harness: `full_tx_runtime_probe.py`, `full_rx_runtime_probe.py`, `qnx_full_driver_loader.py` и тесты политик. Последние сохранённые функциональные результаты: TX 28 случаев, RX 12. Модели проверяют инструкции, lock/lifecycle и граничные случаи; физический SDIO, RF и end-to-end latency в них не моделируются. [Результаты на машине](PERFORMANCE.md) — отдельный уровень доказательства.
+Saved native/Unicorn/QNX harness: `full_tx_runtime_probe.py`, `full_rx_runtime_probe.py`, `qnx_full_driver_loader.py`, and policy tests. The latest functional results are: TX 28 cases, RX 12. Models test instructions, lock/lifecycle, and edge cases; physical SDIO, RF, and end-to-end latency are not modeled in them. [Vehicle measurements](PERFORMANCE.md) is an additional level of proof.
 
-## 📦 Установка и откат
+## 📦 Installation and Rollback
 
-[Wifi runtime helper](../../deploy/binpatch/wifi_runtime.py) проверяет train, полный SHA и совместимый io-pkt, сохраняет один `.carplay-stock`, заменяет файл через staging/rename и не перезапускает сеть. Неизвестный бинарник оставляет без изменения. Старый трёхфрагментный патч поверх full не применяется.
+The [Wi-Fi patcher](../../deploy/binpatch/wifi_runtime.py) checks the payload hashes, resolves symbols in the resident Wi-Fi driver and io-pkt, and verifies the instruction guards before staging the output. It keeps a verified stock backup and reads the replacement back before activation. A train name alone cannot establish compatibility.
 
-После нового запуска io-pkt/перезагрузки владельцем проверяется загруженный модуль, а не только SHA файла на диске. Откат — проверенный stock, затем новый запуск. Прежние full-кандидаты не являются вариантами отката: `ff67efd8` содержит ABBA-deadlock, остальные промежуточные варианты описаны в [истории концепций](REJECTED_CONCEPTS.md).
+After a new io-pkt/reboot by the owner, the loaded module is verified, not just the file SHA on disk. Rollback is to stock, then a new reboot. Previous full candidates are not rollback options: `ff67efd8` contains ABBA-deadlock, other intermediate versions are described in [concept history](REJECTED_CONCEPTS.md).

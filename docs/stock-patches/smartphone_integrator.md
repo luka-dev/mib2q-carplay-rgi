@@ -1,19 +1,19 @@
-# smartphone_integrator: исправление USB rearm
+# smartphone_integrator: correction of USB rearm
 
-## 📦 Выбранный патч
+## 📦 Selected Patch
 
-Файл ГУ: `/mnt/app/eso/bin/apps/smartphone_integrator`. В обработке ошибки устройства исправляется направление повторного взведения: `MOV R3,#0` заменяется на `AND R3,R9,LR,LSR#6`. Это сохраняет нужное направление вместо безусловного нуля.
+Head unit file: `/mnt/app/eso/bin/apps/smartphone_integrator`. The error handling is corrected by changing the direction of rearm: `MOV R3,#0` is replaced with `AND R3,R9,LR,LSR#6`. This preserves the correct direction instead of an unconditional zero.
 
-| P5087/MU1316 | Значение |
+| P5087/MU1316 | Value |
 | --- | --- |
-| Смещение файла | `0x7fdb4` |
-| Было → стало | `0030a0e3` → `2e3309e0` |
-| Размер | 802798 байт |
+| File offset | `0x7fdb4` |
+| Before → After | `0030a0e3` → `2e3309e0` |
+| Size | 802798 bytes |
 | SHA stock | `a25dc981e5591cb3c6b09f00fd95de23803dd3daa0f562e7e8d60b6d0e1b0d02` |
 | SHA patched | `606236a81c7c4dafda6fdd08fe6eb27c43252796784da25d9760a7d552ee2af3` |
 
-## 🔧 Воспроизведение и проверка
+## 🔧 Reproduction and Verification
 
-Режим `smartphone_integrator` в [binpatch.py](../../deploy/binpatch/binpatch.py) использует уникальную сигнатуру, а не фиксированный offset. Известные P5087, P5092 и K1004 проверяются тестом `bash scripts/test_binpatch.sh`. Установщик `patch_si` сохраняет штатный файл и атомарно заменяет результат; неизвестные файлы оставляет без изменения.
+The `smartphone_integrator` mode in [binpatch.py](../../deploy/binpatch/binpatch.py) uses a unique signature rather than a fixed offset. Known P5087, P5092, and K1004 are tested by the `bash scripts/test_binpatch.sh` script. The `patch_si` installer saves the stock file and atomically replaces the result; unknown files are left unchanged.
 
-Смещения и SHA относятся к P5087. Активные изменения SI для wireless-протокола описаны [отдельно](../wireless-carplay/SI_WIRELESS_EXTENSION_PLAN.md): они не входят в указанные четыре байта и не подтверждаются этим тестом. Применение дисковой замены требует перезапуска использующего бинарник процесса.
+Offsets and SHA relate to P5087. Active changes to SI for wireless protocols are described [separately](../wireless-carplay/SI_WIRELESS_EXTENSION_PLAN.md): they do not include the specified four bytes and are not confirmed by this test. The SI process loads the patched executable at its next start.

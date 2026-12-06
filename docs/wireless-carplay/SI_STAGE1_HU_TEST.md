@@ -1,63 +1,65 @@
-# SI stage 1: проверка на HU
+# SI stage 1 head-unit test
 
-_MHI2Q MU1316/P5087, 2026-10-20. Production adapter, native очередь SI и USB-регрессия на автомобиле._
+_MHI2Q MU1316/P5087, 2026-10-20. Production adapter, native SI and USB-regression on car._
 
 ---
 
-[Исходники](../../wireless/si/README.md) · [План расширения](SI_WIRELESS_EXTENSION_PLAN.md) · [Сравнительный RE](SI_MH2P_COMPARATIVE_RE.md)
+[Sources](../../wireless/si/README.md) · [Extension Plan](SI_WIRELESS_EXTENSION_PLAN.md) · [Comparative RE](SI_MH2P_COMPARATIVE_RE.md)
 
-Обновление 2026-10-21: новый native launcher установлен на HU и проверен после двух ручных перезапусков владельцем. SI/adapter guard, свежий NOOP/deletion и первое USB-подключение проходят. Повторное USB-подключение в этой сессии не прошло: `io-otg-cinemo` не дождался включения iAP-интерфейса, затем SI зарегистрировал `TIMEOUT_STARTUP` DIO. После второго перезапуска первое подключение снова работает. Это открытая reconnect-регрессия; откат SI не выполнялся. Подробности — в последнем разделе.
+Update 2026-10-21: a new native launcher was installed on the HU and tested after two manual reboots by the owner. SI/adapter guard, fresh NOOP/deletion, and first USB connection passed. The second USB connection in this session failed: `io-otg-cinemo` did not wait for the iAP interface to start, then SI registered `TIMEOUT_STARTUP` DIO. After the second reboot, the first connection worked again. That run ended with the reconnect failure unresolved and the test SI still installed. See the [USB reconnect guide](../connect-and-usb/USB_REPLUG_RECOVERY.md) for subsequent work. Details in the last section.
 
-## ✅ Подтверждённый результат
+## ✅ Confirmed Result
 
-Кандидат SI запущен штатным servicemgr. Адаптер прошёл runtime-guard, опубликовал таблицу и обработал NOOP через родную очередь. Владелец подтвердил обычный USB CarPlay, закрытие после отключения кабеля и повторное подключение. На протяжении этого цикла SI сохранил PID `15487021`.
+The candidate SI was launched by the default servicemgr. The adapter passed the runtime guard, published the table, and processed NOOP through the native queue. The owner confirmed regular USB CarPlay, cable disconnection, and reconnection. Throughout this cycle, SI maintained PID `15487021`.
 
-| Проверка | Наблюдение |
+| Check | Observation |
 |---|---|
-| Исходный SI | Копия с HU совпала с pinned re-arm SHA-256 |
-| Доставка | Кандидат, production `.so` и ручной rollback считаны обратно и сравнены побайтно |
-| Lifecycle binding | Worker стартовал из штатного service-management вызова |
-| Публикация | `slot table published`; `published=1` |
-| Native NOOP | `ENQOK`, `job_noop=5` к концу цикла |
-| Native удаление | `job_deleted=5`, возврат original deleting destructor |
-| USB-подключение | `prepare=1`, один DIO, `carplay0` UP; изображение подтверждено владельцем |
-| USB-отключение | `cleanup=1`, DIO завершился; CarPlay закрылся |
-| Повторный USB | `prepare=2`, новый единственный DIO; CarPlay снова работает |
-| Per-child режим | На wired стартах `injected=0` |
+| Original SI | Copy from HU matched pinned re-arm SHA-256 |
+| Delivery | Candidate, production `.so` and manual rollback were read back and compared byte-by-byte |
+| Lifecycle binding | Worker started from the default service-management call |
+| Publication | `slot table published`; `published=1` |
+| Native NOOP | `ENQOK`, `job_noop=5` at the end of the cycle |
+| Native deletion | `job_deleted=5`, returned original deleting destructor |
+| USB connection | `prepare=1`, one DIO, `carplay0` UP; confirmed by the owner |
+| USB disconnection | `cleanup=1`, DIO completed; CarPlay closed |
+| Repeated USB | `prepare=2`, new single DIO; CarPlay works again |
+| Per-child mode | On wired starts, `injected=0` |
 
-Финальный STATUS: `published=1 spawn=3 injected=0 usb_scripts=0 mediacon=1 pps_usb=3 job_noop=5 job_pass=0 prepare=2 cleanup=1 job_deleted=5`. Третий spawn относится к cleanup shell. Открытия media connector/PPS ожидаемы в штатном USB-пути; эти счётчики не означают полноту трассировки всех USB-операций.
+Final STATUS: `published=1 spawn=3 injected=0 usb_scripts=0 mediacon=1 pps_usb=3 job_noop=5 job_pass=0 prepare=2 cleanup=1 job_deleted=5`. The third spawn relates to the cleanup shell. Media connector/PPS openings are expected in the default USB path; these counters do not indicate full trace of all USB operations.
 
-## 🔎 Уточнение активации SI, 2026-10-21
+<a id="si-activation-audit"></a>
 
-Владелец сообщил, что в текущих условиях SI перезапускается только вместе с машиной. Это требует проверки на следующей HU-сессии: замена executable или `.so` на диске сама по себе не обновляет работающий процесс, а USB disconnect/reconnect проверяет поколения DIO при живом SI.
+## 🔎 Clarification of SI Activation, 2026-10-21
 
-Сохранённые свидетельства stage 1 позволяют установить, что тогда исполнялся кандидат:
+The owner reported that SI currently restarts only with the vehicle. This requires verification during the next HU session: simply replacing the executable or `.so` file on the disk does not update the running process; a USB disconnect/reconnect checks the generations of DIO while SI is alive.
 
-| Свидетельство | Что установлено |
+Saved stage 1 evidence allows determining that the candidate was running at that time:
+
+| Evidence | What is Established |
 |---|---|
-| `baseline.txt` | Исходный SI: PID `983129`, `-sm-restart 0` |
-| `activation-first.log` | Путь кандидата, PID `13656109`, `-sm-restart 1`, публикация таблицы адаптера |
-| `activation-observed.log` | Путь кандидата, PID `15487021`, `-sm-restart 2`, новый PID-сокет адаптера |
-| `final-live-state.log` | У PID `15487021` root ненулевой, `immutable_candidate=1` |
-| `native-delete-asserted.log` | Свежий ENQ увеличивает NOOP и deleting-destructor counters |
-| `wired-connected.log`, `wired-disconnected.log`, `wired-reconnected.log` | Тот же SI обслуживает USB-цикл; `prepare/cleanup` и NOOP/deletion counters меняются во время проверки |
+| `baseline.txt` | Original SI: PID `983129`, `-sm-restart 0` |
+| `activation-first.log` | Path to candidate, PID `13656109`, `-sm-restart 1`, adapter table publication |
+| `activation-observed.log` | Path to candidate, PID `15487021`, `-sm-restart 2`, new PID-socket adapter |
+| `final-live-state.log` | For PID `15487021`, root is non-zero, `immutable_candidate=1` |
+| `native-delete-asserted.log` | Fresh ENQ increases NOOP and deleting-destructor counters |
+| `wired-connected.log`, `wired-disconnected.log`, `wired-reconnected.log` | The same SI serves the USB cycle; `prepare/cleanup` and NOOP/deletion counters change during verification |
 
-`immutable_candidate=1` означает совпадение guard-диапазонов памяти с кандидатом, а не SHA-256 всего процесса. В совокупности с новым PID, путём executable и ответами работающего адаптера это подтверждает атрибуцию stage-1 USB-цикла. Логи не устанавливают универсальный способ горячего перезапуска и не доказывают активацию после cold boot. Более поздние сборки или правки файлов не наследуют эту проверку.
+`immutable_candidate=1` means a match of memory guard ranges with the candidate, not a SHA-256 of the entire process. Together with a new PID, the executable and the running adapter's responses confirm the attribution of the stage-1 USB cycle. The logs do not establish a universal hot restart method and do not prove activation after a cold boot. Later builds or file changes do not inherit this check.
 
-Для следующей установки фиксируем отдельно: SHA-256 файлов после доставки; затем после согласованного перезапуска HU — текущие PID/аргументы SI, guard его памяти, опубликованную таблицу и ответ адаптера из этого процесса. Только после свежего NOOP с ростом обоих счётчиков начинаем USB/wireless-проверки. Один новый PID без проверки кода также недостаточен. Возврат исходного файла при откате требует такой же проверки работающего SI после перезапуска.
+For the next installation, we will separately record: SHA-256 of files after delivery; then after agreed HU restart — current SI PID/arguments, memory guard, published table, and adapter response from this process. Only after a fresh NOOP with both counters increasing do we start USB/wireless checks. One new PID without code verification is insufficient. Rolling back to the original file requires the same check on the running SI after a restart.
 
-## 🔬 Что исправила живая проверка
+## 🔬 What Live Verification Fixed
 
-| Ошибка контракта | Исправление и доказательство |
+| Contract Error | Fix and Proof |
 |---|---|
-| Проверялась mediator registration array `0x1C5118` | Job lookup `0x128994` через GOT резолвит `CControllerInternalJobListener::s_listenerArray`, VA `0x1C3C90` |
-| Готовностью считался `Impl+0x90==2` | `2` означает startup pending; completion callback `0x180724` пишет `0`. На рабочем штатном SI и кандидате состояние `0` |
-| Native enqueue трактовался как 0=success | `0x13F2C8` задаёт accepted=1, `0x13F32C` возвращает boolean. Адаптер переводит его в свой 0=success |
-| Guard новых RW-данных вычислял file offset как VA−base | Fingerprint vtable берётся через соответствующий PT_LOAD: VA `0x1BF248` → file offset `0xBE248` |
+| Mediator registration array `0x1C5118` was verified | Job lookup `0x128994` through GOT resolves `CControllerInternalJobListener::s_listenerArray`, VA `0x1C3C90` |
+| Considered ready `Impl+0x90==2` | `2` means startup pending; completion callback `0x180724` writes `0`. Both the stock and candidate SI have state `0` |
+| Native enqueue was interpreted as 0=success | `0x13F2C8` sets accepted=1, `0x13F32C` returns boolean. The adapter translates it to its 0=success |
+| The new RW-data guard calculates the file offset as VA-base. | The fingerprint vtable is obtained through the corresponding PT_LOAD: VA `0x1BF248` → file offset `0xBE248` |
 
-На исходном SI controller=`0x281020`, Impl=`0x2839C0`, listener=`0x2810F8` (`controller+0xD8`), listener vtable=`0x1C1220`, dispatch=`0x1653C0`. До исправления guard давал `ready=0`; после исправления — `ready=1`. Candidate guard на исходном SI штатно отклоняет изменённые hook/PHDR-байты. Read-only helper не останавливает SI и не пишет его память.
+On the original SI, controller=`0x281020`, Impl=`0x2839C0`, listener=`0x2810F8` (`controller+0xD8`), listener vtable=`0x1C1220`, dispatch=`0x1653C0`. Before the fix, the guard gave `ready=0`; after the fix, it gave `ready=1`. The candidate guard on the original SI normally rejects modified hook/PHDR bytes. The read-only helper does not stop the SI or write its memory. |
 
-## 🔁 Проверенный путь NOOP
+## 🔁 Verified NOOP Path
 
 ```mermaid
 sequenceDiagram
@@ -80,55 +82,55 @@ sequenceDiagram
     adapter-->>client: job_noop and job_deleted advanced
 ```
 
-`MHI2Q_SI_HOOK_TRACK_JOBS=1` включает наблюдение только для NOOP, созданных адаптером. У каждого такого объекта временная private vtable с единственным заменённым deleting-destructor slot. Перед вызовом original `0x129050` native vptr восстанавливается; после возврата объект не читается. Обычные SI jobs не меняются. Это инструментированный native путь удаления, а не независимая трассировка немодифицированного объекта.
+`MHI2Q_SI_HOOK_TRACK_JOBS=1` enables observation only for NOOPs created by the adapter. Each such object has a temporary private vtable with a single replaced deleting-destructor slot. Before the original `0x129050` native vptr is restored, the object is not read. Regular SI jobs are not changed. This is an instrumented native path for deletion, not an independent trace of an unmodified object. |
 
-Клиент с явным PID-сокетом и `--require-delete` проверяет рост обоих счётчиков относительно исходного STATUS, с ограниченным ожиданием. Проверки выполнены до USB, во время сессии, после disconnect и после reconnect.
+The client with an explicit PID socket and `--require-delete` checks the growth of both counters relative to the original STATUS with limited waiting. The checks are performed before USB, during the session, after disconnect, and after reconnect. |
 
-## 📦 Установленные артефакты
+## 📦 Installed Artifacts
 
-| Артефакт | SHA-256 |
+| Artifact | SHA-256 |
 |---|---|
-| Исходный re-arm SI | `606236a81c7c4dafda6fdd08fe6eb27c43252796784da25d9760a7d552ee2af3` |
-| Кандидат SI | `94355c2573745d4ae699fde8e3fa34d9f7958a57e4464b9ea0837cf41a0801cc` |
+| Original re-arm SI | `606236a81c7c4dafda6fdd08fe6eb27c43252796784da25d9760a7d552ee2af3` |
+| Candidate SI | `94355c2573745d4ae699fde8e3fa34d9f7958a57e4464b9ea0837cf41a0801cc` |
 | Production adapter | `5a078582a686b28c6bfa3f1c084220fa1c70925be5ddbf8d2a4ed755e9558113` |
 
-В `/mnt/app/eso/bin/apps/smartphone_integrator` временно установлен wrapper, передающий исходные аргументы и унаследованное окружение кандидату в `/mnt/app/root/si-stage1-20261020/`. Там же находятся `.so`, исходный SI и `rollback.sh`. Child-env инъекция wireless выключена. Production `.so` не экспортирует BSP `slogf` shim и не устанавливает SIGSEGV handler.
+A wrapper is temporarily installed in `/mnt/app/eso/bin/apps/smartphone_integrator` that passes the original arguments and inherited environment to the candidate in `/mnt/app/root/si-stage1-20261020/`. There are also `.so` files, the original SI, and `rollback.sh` in the same directory. Wireless child-env injection is disabled. The production `.so` does not export the BSP `slogf` shim and does not set a SIGSEGV handler. |
 
-Ручной возврат исходного re-arm SI, если потребуется:
+Manual return to the original re-arm SI, if needed:
 
 ```sh
 sh /mnt/app/root/si-stage1-20261020/rollback.sh
 ```
 
-Скрипт восстанавливает исходный executable атомарным rename, возвращает `/mnt/app` в read-only и посылает SIGKILL только идентифицированному тестовому SI. Повторный запуск исходного SI через servicemgr был предположением: **скрипт в этой сессии не запускался**, сама процедура отката ещё не проверена исполнением. С учётом сообщения владельца нельзя рассчитывать на немедленный перезапуск; восстановление файла и запуск исходного кода проверяются раздельно, при необходимости после согласованного перезапуска HU. По указанию владельца никаких автоматических rollback-таймеров не установлено. Сборка оставлена на HU после успешного USB reconnect.
+The script restores the original executable atomically by renaming, returns `/mnt/app` to read-only, and sends SIGKILL only to the identified test SI. A repeat start of the original SI through servicemgr was a hypothesis: **the script in this session was not run**, and the rollback procedure has not been tested for execution. Given the owner's message, we cannot expect an immediate restart; file restoration and execution of the original code are checked separately, and a coordinated restart of the HU may be required. Per the owner's instruction, no automatic rollback timers are set. The build is left on the HU after a successful USB reconnect. |
 
-## 📋 Артефакты и границы проверки
+## 📋 Artifacts and Check Boundaries
 
-Локальная запись: `build/si-wireless-stage1/hu-20261020/`. Основные файлы: `live-original-ready-fixed.log`, `native-delete-asserted.log`, `wired-connected.log`, `wired-disconnected.log`, `wired-reconnected.log`, `host-tests.log`, `production-build.log`, `active-receipt.json`. Полные runtime environment snapshots и firmware-копии остаются в build, вне исходников.
+Local build: `build/si-wireless-stage1/hu-20261020/`. Main files: `live-original-ready-fixed.log`, `native-delete-asserted.log`, `wired-connected.log`, `wired-disconnected.log`, `wired-reconnected.log`, `host-tests.log`, `production-build.log`, `active-receipt.json`. Full runtime environment snapshots and firmware copies remain in the build directory, outside the source code.
 
-Host-набор прошёл, включая 192 исполнения ARM-трамплинов, 35 проверок того же C guard и 10000 детерминированных env-мутаций. Физический тест устанавливает работоспособность stage-1 контура и описанного USB-цикла. Он не проверяет cold boot, все варианты watchdog/error cleanup, звук/Siri/AltScreen по отдельности или SI-owned wireless.
+The host suite passed, including 192 ARM trampoline executions, 35 same-C guard checks, and 10000 deterministic env mutations. The physical test establishes the functionality of the stage-1 loop and the described USB cycle. It does not check cold boot, watchdog/error cleanup, audio/Siri/AltScreen individually, or SI-owned wireless.
 
-Обновление 2026-10-21: [native QEMU stage 2](SI_STAGE2_OFFLINE.md) проверяет startup, очередь/удаление, present/stored-регистрацию, native DSI-публикацию и отказ Coding; отдельный профиль с явно тестовыми RCC grants проверяет SI-owned DIO receiver lifecycle. Старый `libcomm.so+0x9DDC4` вызван отсутствием обязательных `-sm-*` аргументов в стенде; проверены штатные broker и Service Manager, ELF доставляется через проверяемые сжатые данные на QNX4. Stage 2 на HU не устанавливался. На машине сначала требуется устранить сообщённый post-boot отказ wired, затем проверять wireless media/HMI. Эксперименты mkifs не опровергают байт-точную SSH-доставку, подтверждённую физической проверкой выше.
+Update 2026-10-21: [native QEMU stage 2](SI_STAGE2_OFFLINE.md) checks startup, queue/deletion, present/stored registration, native DSI publication, and coding failure; a separate profile with explicitly tested RCC grants checks the SI-owned DIO receiver lifecycle. The old `libcomm.so+0x9DDC4` was called due to missing mandatory `-sm-*` arguments on the bench; the default broker and Service Manager were tested, with ELF delivered via compressed QNX4 data. Stage 2 was not installed on the HU. On the machine, the post-boot wired failure must be resolved first, then wireless media/HMI can be tested. Experiments with mkifs do not contradict byte-accurate SSH delivery, confirmed by the physical test above.
 
-## 🛠️ Исправление запуска и открытая post-boot регрессия
+## 🛠️ Launch Fix and Open Post-Boot Regression
 
-Во время HU-теста штатный executable был заменён shell-wrapper, который экспортировал `LD_PRELOAD` для production SI adapter и выполнял `exec` кандидата с исходными аргументами. Включены verbose/NOOP-deletion counters, wireless-инъекция выключена. После проверки wrapper остался установленным. Оставлять этот запуск без проверки следующей загрузки HU было недостаточно для подтверждения boot integration.
+During the HU-test, the factory executable was replaced with a shell-wrapper that exported `LD_PRELOAD` for the production SI adapter and executed `exec` candidate with original arguments. Verbose/NOOP-deletion counters were enabled, and wireless injection was disabled. After checking the wrapper, it remained installed. Leaving this launch unverified until the next HU load was insufficient to confirm boot integration.
 
-Точный сохранённый wrapper (`b927faf3…`), кандидат (`94355c25…`) и адаптер (`5a078582…`) проверены через native QNX Service Manager в отдельной VM. Нормальный старт, публикация, NOOP/deletion и runtime guard проходят. Поэтому отказ на машине пока нельзя приписать самому факту shell-запуска или загрузке этих ELF.
+The exact saved wrapper (`b927faf3…`), candidate (`94355c25…`), and adapter (`5a078582…`) were verified via native QNX Service Manager in a separate VM. Normal start, publication, NOOP/deletion, and runtime guard passed. Therefore, the machine failure cannot be attributed to the shell launch or loading of these ELF files.
 
-Найден отдельный воспроизводимый дефект wrapper: redirection `>> /tmp/si-stage1.log` выполняется до `exec`. Ошибка открытия лога не допускает запуск SI. В QNX отрицательный контроль заменяет только путь лога на отсутствующий `/missing/si-stage1.log`; Service Manager повторяет безуспешные старты. Это явная fault injection, **не наблюдение состояния `/tmp` на HU**.
+Found a reproducible defect in the wrapper: redirection `>> /tmp/si-stage1.log` is performed before `exec`. Error opening the log file prevents SI from starting. In QNX, negative control only replaces the log path with a missing one `/missing/si-stage1.log`; Service Manager repeats failed starts. This is a clear fault injection, **not observation of `/tmp` state on the HU**.
 
-[Новый exec-launcher](../../wireless/si/si_startup.c) открывает диагностические файлы как необязательные, очищает унаследованный `MHI2Q_SI_HOOK` namespace, сохраняет заводское окружение и аргументы, затем выполняет `execve` того же кандидата. PID сохраняется. Отката, ожиданий, перезапуска USB и запуска запасного SI нет. Образы SI и адаптера в stage-1 repair payload остаются прежними.
+The [new exec-launcher](../../wireless/si/si_startup.c) opens diagnostic files as optional, clears the inherited `MHI2Q_SI_HOOK` namespace, preserves the stock environment and arguments, then executes `execve` with the same candidate. The PID is saved. There is no rollback, retries, USB restarts, or fallback SI start. The SI and adapter images in stage-1 repair payload remain unchanged.
 
-| QNX-профиль | Результат и граница |
+| QNX-Profile | Result and Boundary |
 |---|---|
-| Сохранённый HU wrapper, обычная загрузка | Native stage-1 acceptance PASS; USB-оборудование не моделируется |
-| Сохранённый wrapper, путь лога недоступен | Ожидаемый отказ запуска SI воспроизведён |
-| Native launcher, обычная загрузка | Stage-1 startup/queue/deletion/runtime image PASS |
-| Native launcher, log/PID paths недоступны | Тот же SI загружается, native очередь/удаление и guard PASS; config fault injection помечена в receipt |
-| Native launcher, stage 2 | Native startup, NOOP/deletion, SIW2 discovery и отказ Coding PASS; это не физический wired-тест |
+|Stock HU wrapper, normal boot | Native stage-1 acceptance PASS; USB hardware not modeled |
+|Stock wrapper, log path unavailable | Expected SI start failure reproduced |
+|Native launcher, normal boot | Stage-1 startup/queue/deletion/runtime image PASS |
+|Native launcher, log/PID paths unavailable | Same SI loaded, native queue/deletion and guard PASS; config fault injection marked in receipt |
+|Native launcher, stage 2 | Native startup, NOOP/deletion, SIW2 discovery and Coding PASS; this is not a physical wired test |
 
-Сборка review payload без установки:
+Build review payload without installation:
 
 ```sh
 python3 wireless/si/build_si_startup.py \
@@ -141,28 +143,28 @@ python3 wireless/si/qemu_si_boot.py \
   --workdir build/si-boot-audit/native-unavailable --missing-diagnostics
 ```
 
-В `build/si-boot-fix/manifest.json` явно разделены launcher для штатного entry point и candidate executable в отдельном каталоге. Это review payload, установщика нет. Прогоны и receipts находятся в `build/si-boot-audit/`; исходные HU-логи не менялись. Старый stage-2 review archive не включает эту правку запуска.
+In `build/si-boot-fix/manifest.json`, the launcher for the stock entry point and candidate executable are explicitly separated into a separate directory. This is a review payload; there is no installer. Tests and receipts are in `build/si-boot-audit/`; original HU logs remain unchanged. The old stage-2 review archive does not include this launch fix.
 
-Следующий HU-шаг — снять post-boot состояние [read-only скриптом](../../wireless/si/si_hu_diagnose.sh): SI/DIO arguments и mappings, USB nodes, `carplay0`, wrapper/adapter logs и native slog. Затем исправлять подтверждённую причину при сохранённом кандидате и повторять cold-start wired connect/disconnect/reconnect. Исправление запуска локально проверено; **причина и устранение наблюдаемого отказа на машине пока не подтверждены**.
+The follow-up used a [read-only diagnostic script](../../wireless/si/si_hu_diagnose.sh) to collect post-boot state. The October 21 results below distinguish the verified launcher fix from the USB timeout observed on the second connection.
 
-## 🚗 Установка native launcher и повторный HU-тест
+## 🚗 Install native launcher and repeat HU test
 
-В сессии 2026-10-21 до изменений прочитаны обратно кандидат, production adapter, исходный re-arm SI и установленный wrapper. Их SHA-256 совпали с предыдущей физической проверкой. Уже после загрузки старый wrapper работал: SI PID `991320`, `-sm-restart 0`, adapter published; владелец подтвердил USB CarPlay. Следовательно, отказ открытия лога не был причиной этой конкретной загрузки.
+In the session of 2026-10-21 before the changes, the candidate, production adapter, stock re-arm SI, and installed wrapper were read back. Their SHA-256 hashes matched the previous physical check. After loading, the old wrapper worked: SI PID `991320`, `-sm-restart 0`, adapter published; the owner confirmed USB CarPlay. Therefore, the failure to open the log was not the cause of this specific load.
 
-На `/mnt/app/eso/bin/apps/smartphone_integrator` атомарно установлен native launcher, SHA-256 `e8eaac94495478d72d9238b20c63e93d6c940be0463e13e829a408bf7aca1df9`, 8712 байт. Установленный entry point считан обратно побайтно; `/mnt/app` возвращён в read-only. Кандидат `94355c25…` и adapter `5a078582…` не заменялись. Прежний wrapper сохранён в `/mnt/app/root/si-boot-fix-20261021/entry-before.sh`; там же установлен read-only диагностический скрипт. Автоматического отката, остановки SI/DIO или команды reboot агент не выполнял; оба перезапуска сделал владелец.
+The native launcher with SHA-256 `e8eaac94495478d72d9238b20c63e93d6c940be0463e13e829a408bf7aca1df9` and size 8712 bytes was atomically installed at `/mnt/app/eso/bin/apps/smartphone_integrator`. The installed entry point was read back byte-by-byte; `/mnt/app` was returned to read-only. The candidate `94355c25…` and adapter `5a078582…` were not replaced. The previous wrapper was saved in `/mnt/app/root/si-boot-fix-20261021/entry-before.sh`; a read-only diagnostic script was installed there as well. The agent did not perform an automatic rollback, stop SI/DIO, or reboot command; both restarts were done by the owner.
 
-| Этап | Проверенный результат |
+| Step | Verified Result |
 |---|---|
-| До перезапуска | SI `991320`, свежий NOOP/deletion, USB работает; новый entry point только на диске |
-| Первый ручной перезапуск | SI `979026`, `-sm-restart 0`, новая запись `si-startup: pid=979026 abi=1`, adapter published, memory guard и NOOP/deletion PASS |
-| Первое USB-подключение | DIO `4690054`, `carplay0` RUNNING, `prepare=1`, `injected=0`; владелец видит CarPlay |
-| Отключение | DIO завершился, `cleanup=1`, SI сохранил PID и обрабатывает NOOP/deletion |
-| Повторное подключение | Владелец видит AltScreen preloader; DIO `6881414` и retry `7925894` получают `TIMEOUT_STARTUP`; USB-цикл FAIL |
-| После ошибок | SI `979026` остаётся ready и совпадает с candidate guard; свежий NOOP/deletion PASS. Native app context после завершения: appId=-1, state=0, deviceId=0. При новой физической попытке владелец сообщает только зарядку |
-| Второй ручной перезапуск | SI `983131`, `-sm-restart 0`, новая запись launcher; guard и NOOP/deletion PASS. DIO `4399240`, первое USB-подключение и CarPlay подтверждены владельцем |
+| Before reboot | SI `991320`, fresh NOOP/deletion, USB works; new entry point only on disk |
+| First manual reboot | SI `979026`, `-sm-restart 0`, new entry `si-startup: pid=979026 abi=1`, adapter published, memory guard and NOOP/deletion PASS |
+| First USB connection | DIO `4690054`, `carplay0` RUNNING, `prepare=1`, `injected=0`; owner sees CarPlay |
+| Disconnection | DIO terminated, `cleanup=1`, SI retains PID and handles NOOP/deletion |
+| Second connection | Owner sees AltScreen preloader; DIO `6881414` and retry `7925894` receive `TIMEOUT_STARTUP`; USB cycle FAIL |
+| After errors | SI `979026` remains ready and matches the candidate guard; fresh NOOP/deletion PASS. Native app context after termination: appId=-1, state=0, deviceId=0. On a new physical attempt, the owner reports only charging |
+| Second manual reboot | SI `983131`, `-sm-restart 0`, new launcher entry; guard and NOOP/deletion PASS. DIO `4399240`, first USB connection and CarPlay confirmed by the owner |
 
-Перед неудачным стартом DIO первый зарегистрированный отказ — `io-otg-cinemo ERROR: The interface was not enabled in time` через 8 секунд ожидания. Успешный старт после второго reboot содержит `AttachToPipes succeeded` и `g_otg.hostConfigured = true`. В штатных аварийных архивах reason — `TIMEOUT_STARTUP`. Наличие `.core` в этих архивах само по себе не доказывает независимый SIGSEGV: main/controller threads в snapshot находятся в ожидании, `why=0`, `what=0`. Непосредственная причина отсутствия USB interface-enable event ещё не установлена. Найденный дефект обязательного log redirection устранён, но он не объясняет этот reconnect.
+Before an unsuccessful start, the first registered failure of DIO is `io-otg-cinemo ERROR: The interface was not enabled in time` after 8 seconds of waiting. A successful start after the second reboot contains `AttachToPipes succeeded` and `g_otg.hostConfigured = true`. In the stock crash archives, the reason is `TIMEOUT_STARTUP`. The presence of `.core` files alone does not prove an independent SIGSEGV: the main/controller threads in the snapshot are in wait state, `why=0`, `what=0`. The immediate cause of the absence of the USB interface-enable event has not yet been determined. The found defect of mandatory log redirection has been fixed, but it does not explain this reconnect.
 
-Сохранены точные HU DIO (`e9862680…`), hook (`1d1fb166…`) и архивы `smartphone_integrator_error_546/547.tar.gz` с core/PPS/pidin/slog. Локальная директория: `build/si-boot-fix/hu-20261021/`; основные записи — `deploy-receipt.json`, `live-after-reboot.log`, `wired-after-reboot.log`, `live-wired-disconnected.log`, `reconnect-failure.log`, `crash-inputs.json`, `second-reboot.log`, `second-boot-wired-success.log`, `live-second-boot-connected.log`. Полные дампы с идентификаторами телефона/машины остаются вне исходников.
+Exact HU DIO (`e9862680…`), hook (`1d1fb166…`), and archives `smartphone_integrator_error_546/547.tar.gz` with core/PPS/pidin/slog are saved. The local directory is `build/si-boot-fix/hu-20261021/`; main records are `deploy-receipt.json`, `live-after-reboot.log`, `wired-after-reboot.log`, `live-wired-disconnected.log`, `reconnect-failure.log`, `crash-inputs.json`, `second-reboot.log`, `second-boot-wired-success.log`, `live-second-boot-connected.log`. Full dumps with phone/machine identifiers remain outside the sources.
 
-Физически подтверждён запуск нового entry point после ручного HU reboot и первое подключение; **полный USB reconnect acceptance не пройден**. Полное отключение питания машины/deep-sleep cycle отдельно не проверялось. На момент этого wired-цикла Stage 2/wireless ещё не был установлен. Позже по запросу владельца полный комплект установлен для отдельной wireless-проверки; после ручного перезапуска активирован Stage 2 и подтверждено wireless-видео, остальные функции требуют доработки. [Точный состав и граница проверки](../archive/internal-reference-2026-10-29/wireless-carplay/SI_STAGE2_OFFLINE.md#hu-installation-2026-10-21). Причина потери iAP interface-enable при повторном USB-подключении остаётся отдельной открытой задачей.
+Physically confirmed the launch of a new entry point after a manual HU reboot and first connection; **full USB reconnect acceptance was not passed**. Full power-off of the machine/deep-sleep cycle was not separately tested. At the time of this wired cycle, Stage 2/wireless was not yet installed. Later, upon the owner's request, a full set was installed for separate wireless testing; after a manual reboot, Stage 2 was activated and wireless-video was confirmed, with other functions requiring further development. [The exact composition and boundary of the test](../archive/internal-reference-2026-10-29/wireless-carplay/SI_STAGE2_OFFLINE.md#hu-installation-2026-10-21). The reason for the loss of iAP interface-enable upon re-USB connection remains an open issue.

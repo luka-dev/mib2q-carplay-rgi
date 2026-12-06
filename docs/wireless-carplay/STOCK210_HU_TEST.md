@@ -6,7 +6,9 @@ _Prepared 2026-10-17. Local and QNX checks are separate from physical HU results
 
 ## 📦 Candidate and boundaries
 
-Build the current candidate with
+This record covers the October 17 standalone kit. For the standard installer and subsequent vehicle results, see [Deploy and release](../build-and-deploy/DEPLOY_AND_RELEASE.md) and the [wireless validation ledger](../carplay-lab/WIRELESS_COMPLETION_PLAN.md).
+
+The October kit was built with
 [`build_stock210_hu_test.py`](../../wireless/integration/build_stock210_hu_test.py).
 It rebuilds the production hook with audio, production btstack graft, PF,
 stock210 bridge, owner/supervisor, wrapper and default-feature QNX daemon.

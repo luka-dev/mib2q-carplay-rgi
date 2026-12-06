@@ -72,18 +72,20 @@ Why both View modes are equal: the Street grid (view + `0x19f0`, column descript
 
 No competing label: the distance label's visibility behaviour tests `Nav_Map_TurnToInfo_available` (`0x0400005a`, chain `sub_6107EC → sub_611A84 → sub_654830`, behaviour object at `0xd5d488` = view + `0x1fa0`, attached at `0x4a3fb4–0x4a3fd8`); with our empty TurnToInfo it is hidden. The separator/SignPost behaviour (`sub_610718`/`sub_611900`, attached at `0x4a42a0–0x4a42cc`) needs both TurnToInfo and SignPost, so it is hidden too, even if an old SignPost string stays in the data pool. `[decompile]`
 
-Host widths with Pillow at size 27 (font SHA-256 `4e0f6fb1d522df648c7430b3a345f24c7f85af1e3b7ba82a07b55c316f036b5e`), estimates only: `[model]`
+Host widths measured with Pillow at size 27 (font SHA-256 `4e0f6fb1d522df648c7430b3a345f24c7f85af1e3b7ba82a07b55c316f036b5e`), estimates only: `[model]`
 
-| Text | Chars | Advance px |
+| Sample | Characters | Advance (px) |
 |---|---:|---:|
-| `W` / `i` / `Ш` | 1 | 27.922 / 7.391 / 29.641 |
+| `W` / `i` / Cyrillic capital Sha (U+0428) | 1 | 27.922 / 7.391 / 29.641 |
 | `Main Street` | 11 | 146.83 |
 | `North Pennsylvania Avenue` | 25 | 343.81 |
 | `‹North Pennsylvania Avenue›` | 27 | 364.56 |
-| `Ленинградский проспект` | 22 | 326.92 |
-| `улица Большая Дмитровка` | 23 | 347.86 |
-| `‹улица Большая Дмитровка›` | 25 | 368.61 |
-| `улица Большая Дмитровка, 1` | 26 | 380.30 |
+| Leningradsky Avenue (Russian) | 22 | 326.92 |
+| Bolshaya Dmitrovka Street (Russian) | 23 | 347.86 |
+| Same street enclosed in `‹ ›` | 25 | 368.61 |
+| Same street followed by `, 1` | 26 | 380.30 |
+
+For the Russian street names, character counts and advances refer to the original Cyrillic text. The table gives their names in English. [Street-name samples](../../tests/test_vc_text_metrics.py) · [CurrentPosition test](../../tests/CurrentPositionStockChainTest.java)
 
 359 px ≈ 12 × `W` or 48 × `i`; ordinary names fit around 20–26 characters; `‹›` alone costs ≈ 20.75 px. Measure the whole formatted string and keep the independent 96-byte guard. The earlier "High Normal" measurements used the wrong face and are superseded.
 

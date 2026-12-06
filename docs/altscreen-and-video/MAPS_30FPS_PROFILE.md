@@ -1,6 +1,6 @@
 # Maps 30 FPS profile in the HU hook
 
-_2026-10-21 · always enabled; native vphone verified; physical HU cadence remains unmeasured_
+_2026-10-21 · always enabled; native vphone verified; wired HU renderer-input cadence measured_
 
 ---
 
@@ -18,7 +18,7 @@ phone to request a Maps source target of 30 FPS.[^profile]
 | Accessory PPID-only control | 1189 AltScreen AUs / 40 s = 29.725 AU/s |
 | Consecutive reconnect with PPID | 1179 AltScreen AUs / 40 s = 29.475 AU/s |
 | Next reconnect without PPID, retaining the prior cache initially | Profile returned to empty userInfo; camera requested 15; 855 AUs / 40 s = 21.375 AU/s |
-| Physical HU with this hook change | Not measured |
+| Wired physical HU with this hook change | 29.64 FPS at the renderer’s compressed-frame input over five sampled windows. [Vehicle measurement](WIRED_PERFORMANCE_2026-10-21.md) |
 
 The controls used an owned native iOS 26.6.2 / 23G90 vphone. They establish
 source-policy control, not perfectly spaced presentation on the instrument
@@ -86,8 +86,7 @@ skipped APAC capture integration and install end-to-end checks because their
 external fixtures were unavailable.
 
 Build with `bash scripts/build_hook.sh`. The ordinary unprotected output is
-`build/unprotected/libcarplay_hook.so`; no physical-HU deployment is part of
-this change.
+`build/unprotected/libcarplay_hook.so`; the [wired vehicle report](WIRED_PERFORMANCE_2026-10-21.md) identifies the build used for the physical measurement.
 
 ## 🔗 Sources
 

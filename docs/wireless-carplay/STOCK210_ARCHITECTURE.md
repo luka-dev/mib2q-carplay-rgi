@@ -44,8 +44,8 @@ The source-level implementation recipe is now in
 owner's `Refferences/Carplay` 280.33.8 source and checked receiver handlers.
 The daemon contract now binds StartSession field 4 (named `public_key` in the
 vendor codec) to the active receiver's CU pairing identifier (`pi`), obtained
-with receiver-bridge operation 5. `MHI2Q_CP_PAIRING_ID` optionally pins it;
-the old Ed25519 interpretation and `MHI2Q_CP_PUBLIC_KEY` setting are rejected.
+with receiver-bridge operation 5. `CP_PAIRING_ID` optionally pins it;
+the old Ed25519 interpretation and `CP_PUBLIC_KEY` setting are rejected.
 
 Implementation is in [`hook/wireless`](../../hook/wireless/README.md), inside
 `libcarplay_hook.so`, as requested. It uses private namespaced 280 pairing
@@ -53,7 +53,7 @@ primitives with the original 210 HTTP structures. See
 [stock210_http_pairing_abi.md](STOCK210_HTTP_PAIRING_ABI.md) for verified
 offsets and the plaintext Verify-M4 completion seam. Events and media adapters
 now live in the same module; their stock offsets and protocol limits are in
-[stock210_media_crypto_abi.md](STOCK210_MEDIA_CRYPTO_ABI.md). Media remains opt-in.
+[stock210_media_crypto_abi.md](STOCK210_MEDIA_CRYPTO_ABI.md). Media is enabled by default in wireless owner mode. [Runtime feature selection](../../hook/framework/common.h)
 Capability/Bonjour publication and production stock210 startup now pass the
 combined [receiver lifecycle fixture](STOCK210_RECEIVER_LIFECYCLE.md).
 

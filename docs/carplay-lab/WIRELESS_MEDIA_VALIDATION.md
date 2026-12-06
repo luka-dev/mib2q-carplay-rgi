@@ -10,7 +10,7 @@ The observed native sender uses capability and wire transport **102** for wirele
 
 Pinned stock `libairplay.so` SHA-256: `01c116b1674215daa0602d556a6d9b2eb48c2113ca294ea1f5d58787e3f656f2`. Its main/alt worker at `0x261C4` unconditionally swaps incoming PCM bytes before native jitter insertion. `AudioConverterNew_compat`/`FillComplexBuffer_compat` return unsupported and have no decoder call path from this worker. Advertising AAC alone cannot fix playback.
 
-The opt-in path (`MHI2Q_CP_WIRELESS_AUDIO=1`, admitted wireless owner only) therefore:
+An admitted wireless receiver enables compressed audio by default. Set `CP_WIRELESS_AUDIO=0` to disable it for a diagnostic run. The receiver handles audio as follows.
 
 1. Advertises actual probed AAC-LC stereo support in capability 102, and Opus mono in 100/101.
 2. Authenticates encrypted RTP before queueing compressed access units.
@@ -22,7 +22,7 @@ The opt-in path (`MHI2Q_CP_WIRELESS_AUDIO=1`, admitted wireless owner only) ther
 
 ```mermaid
 flowchart LR
-    accTitle: Opt-in wireless audio path
+    accTitle: Wireless audio path
     accDescr: Authenticated compressed packets are reordered and decoded before native AudioStream reads PCM. Microphone PCM is encoded to Opus before encryption. QSA and HMI focus remain native and need separate integration acceptance.
     Phone[Native iOS sender] --> Auth[RTP authentication]
     Auth --> Queue[Bounded AU reorder queue]
@@ -83,7 +83,7 @@ Generation tickets cover both data and cleanup. Receive snapshots its route befo
 
 Cinemo AAC priming can produce zero output for the first AU. Later PCM retains the **current** AU timestamp; it must not inherit that first AU's timestamp. Gaps are represented as silence. Cinemo codec configuration runs outside `pthread_once` because it starts and waits for another thread; the remaining once-initializer resolves symbols only.
 
-The native vphone audio profile lives in [wireless_audio_lab.py](../../tests/carplay_lab/vphone/wireless_audio_lab.py). It uses actual AVAudioPlayer/AVQueuePlayer and native receiver codecs, with declared HMI/QSA and receive-only MainHigh control models. The peripheral's `controlPort` isolates codec testing; it does not implement RTCP clock or retransmission. Keep that receipt flag false and the audio path opt-in until the [MainHigh gate](WIRELESS_COMPLETION_PLAN.md#mainhigh-control) is accepted.
+The native vphone audio profile lives in [wireless_audio_lab.py](../../tests/carplay_lab/vphone/wireless_audio_lab.py). It uses actual AVAudioPlayer/AVQueuePlayer and native receiver codecs, with declared HMI/QSA and receive-only MainHigh control models. The peripheral's `controlPort` isolates codec testing; it does not implement RTCP clock or retransmission. That receipt describes the test peripheral. The [production MainHigh control engine](WIRELESS_COMPLETION_PLAN.md#mainhigh-control) implements clock sync and retransmission on its own socket.
 
 Retained results include native AAC tone playback, discrete APAC PCM and APAC→AAC transitions. The APAC run-7 capture spans about 114 ms; AAC's 45-second player run contains a short 64-KiB PCM window. Neither is a long-duration loss/drift measurement. Exact frequencies, SNR, source hashes, negative controls and failure receipts remain in the archived record.
 
