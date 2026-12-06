@@ -5,18 +5,24 @@
 #   ./scripts/prepare_install.sh build/wireless     # full wired + wireless package
 #   SKIP_BUILD=1 ./scripts/prepare_install.sh       # reuse existing build/ jar + renderers + autoconf
 #
-# Takes libcarplay_hook.so (+ libcarplay_apac.so if the build has audio) from the
-# given folder, rebuilds the jar, renderers and wireless_autoconf from the current tree,
-# stages the wireless stack under mod/carplay/wireless/ (outside root/manifest so only
-# verified MU1316 btstack/SI units activate it; other trains stay wired cleanly), and
+# Takes the hook and APAC audio library from the selected build directory,
+# rebuilds the jar, renderers and wireless stack from the current tree,
+# stages wireless under mod/carplay/wireless/ for the installer's compatibility checks, and
 # builds build/install_<name>/install_MoreIncredibleBash/, uninstall_MoreIncredibleBash/,
 # and build/install_<name>.zip.
 set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+INCLUDE_WIRELESS=${INCLUDE_WIRELESS:-1}
+HOOK_AUDIO=${HOOK_AUDIO:-1}
+for flag in INCLUDE_WIRELESS HOOK_AUDIO; do
+  case "${!flag}" in 0|1) ;; *) echo "error: $flag must be 0 or 1" >&2; exit 2 ;; esac
+done
+
 if [ "$#" -eq 0 ]; then
   IN_ARG="$PROJECT_DIR/build/wireless"
+  if [ "$INCLUDE_WIRELESS" = 0 ]; then IN_ARG="$PROJECT_DIR/build/unprotected"; fi
 elif [ "$#" -eq 1 ]; then
   IN_ARG="$1"
 elif [ "$#" -eq 3 ] && [ "$2" = --network-stage ]; then
@@ -31,11 +37,6 @@ NETWORK_STAGE=
 if [ "$#" -eq 3 ]; then
   NETWORK_STAGE="$(cd "$3" && pwd)"
   python3 "$SCRIPT_DIR/network_patcher.py" verify "$NETWORK_STAGE" > /dev/null
-fi
-
-INCLUDE_WIRELESS=${INCLUDE_WIRELESS:-1}
-if [ "$(basename "$IN")" = unprotected ] && [ "${INCLUDE_WIRELESS_FORCE:-0}" != 1 ]; then
-  INCLUDE_WIRELESS=0
 fi
 
 export CARPLAY_BUILD_DATE="${CARPLAY_BUILD_DATE:-$(date +%Y-%m-%d)}"
@@ -54,6 +55,13 @@ if [ -z "${SKIP_BUILD:-}" ]; then
 fi
 
 [ -f "$IN/libcarplay_hook.so" ] || { echo "error: no libcarplay_hook.so in $IN" >&2; exit 1; }
+if [ "$HOOK_AUDIO" = 1 ] && [ ! -f "$IN/libcarplay_apac.so" ]; then
+  echo "error: the full installer requires $IN/libcarplay_apac.so; rebuild with audio enabled" >&2
+  exit 1
+elif [ "$HOOK_AUDIO" = 0 ] && [ -f "$IN/libcarplay_apac.so" ]; then
+  echo "error: HOOK_AUDIO=0 requires artifacts built without audio; found $IN/libcarplay_apac.so" >&2
+  exit 1
+fi
 
 if [ "$INCLUDE_WIRELESS" = 1 ]; then
   # The receiver bridge ships inside libcarplay_hook.so (no libdio_receiver_bridge.so). A wired-only
@@ -67,7 +75,7 @@ if [ "$INCLUDE_WIRELESS" = 1 ]; then
   for sym in kill bind AirPlayReceiverServerCreate AirPlayReceiverServerSetDelegate; do
     printf '%s\n' "$HOOK_EXPORTS" | grep -qx "$sym" || {
       echo "error: $IN/libcarplay_hook.so does not export '$sym': it is a wired-only hook without the receiver bridge;" >&2
-      echo "       build it with scripts/build_hook_wireless.sh or package with INCLUDE_WIRELESS=0" >&2
+      echo "       run scripts/prepare_install.sh without arguments for the full installer" >&2
       exit 1
     }
   done
@@ -106,17 +114,10 @@ p=Path(sys.argv[1]);m=json.loads((p/'payload_manifest.json').read_text())
 for name,key in [('wifi_code.bin','code_sha256'),('wifi_state.bin','state_init_sha256')]:
     if hashlib.sha256((p/name).read_bytes()).hexdigest()!=m[key]: raise SystemExit('network resource SHA mismatch: '+name)
 PYVERIFY
-# Standalone uninstall has the same authenticated rollback path; unknown drivers are preserved.
-cp -R "$PROJECT_DIR/uninstall_MoreIncredibleBash" "$OUT/"
 UMOD="$OUT/uninstall_MoreIncredibleBash/mod"
-mkdir -p "$UMOD/carplay/wifi/runtime"
-cp "$PROJECT_DIR/deploy/binpatch/wifi_runtime.py" "$UMOD/carplay/"
-for wf in wifi_code.bin wifi_state.bin payload_manifest.json; do
-  cp "$PROJECT_DIR/deploy/wifi/runtime/$wf" "$UMOD/carplay/wifi/runtime/$wf"
-done
+mkdir -p "$UMOD/carplay"
+cp "$PROJECT_DIR/uninstall_MoreIncredibleBash/mod/"{command,custom}.sh "$UMOD/"
 cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$UMOD/carplay/"
-cp -R "$PROJECT_DIR/reset_pairings_MoreIncredibleBash" "$OUT/"
-chmod 755 "$OUT/reset_pairings_MoreIncredibleBash/mod/custom.sh" "$OUT/reset_pairings_MoreIncredibleBash/mod/command.sh"
 
 # Wireless CarPlay stack stays OUTSIDE root/manifest and patches THIS unit's own btstack + SI
 # dynamically on-device (firmware-agnostic across US/ER/JP/etc.; unsupported trains stay wired).
@@ -233,7 +234,7 @@ audio=$AUDIO
 wireless=$WIRELESS_STAGED
 EOF
 
-( cd "$OUT" && set -- install_MoreIncredibleBash uninstall_MoreIncredibleBash reset_pairings_MoreIncredibleBash
+( cd "$OUT" && set -- install_MoreIncredibleBash uninstall_MoreIncredibleBash
   COPYFILE_DISABLE=1 zip -qrX "$ZIP_OUT" "$@" )
 
 echo "Built $BUILD_HUMAN from $GIT_REV$GIT_DIRTY, audio: $AUDIO, wireless: $WIRELESS_STAGED"

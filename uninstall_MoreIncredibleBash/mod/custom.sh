@@ -1,6 +1,6 @@
 #!/bin/sh
 # M.I.B. -> Advanced Settings -> Run Custom Script.  QNX 6.5 /bin/sh is ksh.
-# CarPlay uninstaller; Wi-Fi restore requires verified helper/resources.
+# CarPlay uninstaller.
 #   - restore every *.carplay-stock the installer left (firmware binaries,
 #     smartphone_integrator.json, all pf profiles, dio_manager.json, lang_data.zip) by renaming
 #     the backup back;
@@ -52,21 +52,6 @@ echo "Remounting app and system read-write..."
 mount -uw /mnt/app    2>/dev/null || true
 mount -uw /mnt/system 2>/dev/null || true
 
-
-restore_wifi_verified() {
-    mp=
-    for candidate in "$D/../apps/sbin/beta/micropython" /fs/sda0/apps/sbin/beta/micropython /fs/sdb0/apps/sbin/beta/micropython "$(command -v micropython 2>/dev/null)" /mnt/app/root/micropython /mnt/app/root/M.I.B./apps/micropython /mnt/sdcard10t12/Tools/micropython; do
-        [ -n "$candidate" ] && [ -x "$candidate" ] && { mp=$candidate; break; }
-    done
-    [ -n "${CARPLAY_MICROPYTHON:-}" ] && mp=$CARPLAY_MICROPYTHON
-    if [ -z "$mp" ] || [ ! -f "$D/carplay/wifi_runtime.py" ]; then
-        echo "  WARN Wi-Fi preserved: verified helper/resources or MicroPython unavailable"
-        return 0
-    fi
-    "$mp" -X heapsize=16M "$D/carplay/wifi_runtime.py" restore "$D/carplay/wifi/runtime" "$1"; rc=$?
-    case $rc in 0|3) : ;; *) echo "  WARN Wi-Fi restore refused; current driver and backups preserved" ;; esac
-}
-
 # 0. roll back Wireless CarPlay autostart in rc.local + boot.sh before removing helpers.
 RCM=
 for candidate in "$D/carplay/rc_local_manage.sh" /mnt/app/root/hooks/rc_local_manage.sh; do
@@ -106,7 +91,6 @@ for orig in \
     /mnt/system/etc/pf.ppp0.conf; do
     bak=$orig.carplay-stock
     [ -e "$bak" ] || continue
-    case $orig in */devnp-mrvl_wlan-sdiorm.so) restore_wifi_verified "$orig"; continue ;; esac
     mv -f "$bak" "$orig" && echo "  restored $orig" || { echo "  ERROR restore $orig"; RESTORE_FAIL=1; }
 done
 
@@ -117,7 +101,6 @@ find /mnt/app /mnt/system -name '*.carplay-stock' > "$LIST" 2>/dev/null || true
 while IFS= read -r bak; do
     [ -n "$bak" ] && [ -e "$bak" ] || continue
     orig=${bak%.carplay-stock}
-    case $orig in */devnp-mrvl_wlan-sdiorm.so) restore_wifi_verified "$orig"; continue ;; esac
     mv -f "$bak" "$orig" && echo "  restored $orig" || { echo "  ERROR restore $orig"; RESTORE_FAIL=1; }
 done < "$LIST"
 rm -f "$LIST"

@@ -41,13 +41,26 @@ for py in interpreters:
   fresh();run('er-p5092-matching-hash-install','install',0,'MHI2Q_ER_AUG22_P5092');assert sha(d)==meta['target_sha256'] and sha(saved)==meta['stock_sha256']
   fresh();run('no-train-arg-install','install',0,None);assert sha(d)==meta['target_sha256'] and sha(saved)==meta['stock_sha256']
   fresh(b'future-runtime');saved.write_bytes((r/'stock.so').read_bytes());run('future-with-valid-old-backup','install',1);run('future-with-valid-old-backup-rollback','restore',1);assert d.read_bytes()==b'future-runtime'
-for mode in ['verified','missing-helper','unknown']:
+# Shell uninstall trusts the adjacent backup; no Wi-Fi payload or interpreter is needed.
+for mode in ['backup', 'missing-driver', 'no-backup']:
  with tempfile.TemporaryDirectory(prefix='wifi-uninstall-') as temporary:
-  t=Path(temporary);app=t/'mnt/app';system=t/'mnt/system';app.mkdir(parents=True);system.mkdir(parents=True);d=app/'devnp-mrvl_wlan-sdiorm.so';before=(res/'driver.so').read_bytes() if mode!='unknown' else b'future-runtime';d.write_bytes(before);saved=Path(str(d)+'.carplay-stock');saved.write_bytes((res/'stock.so').read_bytes())
-  mod=t/'mod';mod.mkdir();source=(root/'uninstall_MoreIncredibleBash/mod/custom.sh').read_text().replace('/mnt/',str(t)+'/mnt/').replace('/tmp/',str(t)+'/tmp/');(t/'tmp').mkdir();(mod/'custom.sh').write_text(source)
-  if mode!='missing-helper':
-   (mod/'carplay/wifi').mkdir(parents=True);shutil.copyfile(helper,mod/'carplay/wifi_runtime.py');shutil.copytree(res,mod/'carplay/wifi/runtime')
-  out=subprocess.run([shutil.which('mksh') or '/bin/sh',str(mod/'custom.sh')],env=dict(os.environ,CARPLAY_SAVE_WAIT='0',CARPLAY_MICROPYTHON=mp or interpreters[0]),capture_output=True,text=True);assert out.returncode==0,out.stderr
-  assert (sha(d)==meta['stock_sha256']) if mode=='verified' else (d.read_bytes()==before)
-  assert saved.exists();rows.append({'name':'standalone-uninstall-'+mode,'status':'pass','output':out.stdout})
+  t = Path(temporary)
+  app = t / 'mnt/app/armle/lib/dll'
+  app.mkdir(parents=True)
+  (t / 'mnt/system').mkdir()
+  (t / 'tmp').mkdir()
+  driver = app / 'devnp-mrvl_wlan-sdiorm.so'
+  backup = driver.with_name(driver.name + '.carplay-stock')
+  if mode != 'missing-driver':
+   driver.write_bytes(b'current driver')
+  if mode != 'no-backup':
+   backup.write_bytes(b'original driver')
+  script = t / 'custom.sh'
+  source = (root / 'uninstall_MoreIncredibleBash/mod/custom.sh').read_text()
+  script.write_text(source.replace('/mnt/', str(t) + '/mnt/').replace('/tmp/', str(t) + '/tmp/'))
+  expected = b'current driver' if mode == 'no-backup' else b'original driver'
+  for attempt in range(2):
+   subprocess.run(['/bin/sh', str(script)], env=dict(os.environ, CARPLAY_SAVE_WAIT='0'), check=True, capture_output=True)
+   assert driver.read_bytes() == expected and not backup.exists(), (mode, attempt)
+  rows.append({'name': 'standalone-uninstall-' + mode, 'status': 'pass'})
 a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps({'status':'pass','cases':len(rows),'target_sha256':meta['target_sha256'],'rows':rows},indent=2)+'\n');print('PASS',len(rows),'cases',a.output)

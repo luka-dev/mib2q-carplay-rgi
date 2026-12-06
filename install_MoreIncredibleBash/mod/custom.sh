@@ -709,15 +709,10 @@ wifi_runtime_action() {
     [ -f "$WIFI_SO" ] || { echo "  WARN no $WIFI_SO; Wi-Fi skipped"; return 0; }
     find_mp || { echo "  FAILED no MicroPython for verified Wi-Fi operation"; return 1; }
     [ -f "$RES/wifi_runtime.py" ] || { echo "  FAILED missing verified Wi-Fi helper"; return 1; }
-    if [ "$1" = restore ]; then
-        "$mp" -X heapsize=16M "$RES/wifi_runtime.py" restore "$RES/wifi/runtime" "$WIFI_SO"; rc=$?
-    else
-        "$mp" -X heapsize=16M "$RES/wifi_runtime.py" "$1" "$RES/wifi/runtime" "$WIFI_SO" "$WIFI_STACK"; rc=$?
-    fi
+    "$mp" -X heapsize=16M "$RES/wifi_runtime.py" "$1" "$RES/wifi/runtime" "$WIFI_SO" "$WIFI_STACK"; rc=$?
     case $rc in 0|3|4) return 0 ;; *) echo "  FAILED verified Wi-Fi operation; file preserved"; return 1 ;; esac
 }
 patch_wifi() { wifi_runtime_action install; }
-restore_wifi() { wifi_runtime_action restore || echo "  WARN Wi-Fi preserved; continuing other uninstall restores"; }
 
 # ---- Wireless CarPlay stack (firmware-agnostic btstack + SI + daemon + autostart) ----
 # Patches THIS unit's own btstack and smartphone_integrator on-device using verified
@@ -1246,7 +1241,7 @@ uninstall)
         # Mirror the install exclusions so repeat uninstall with an old manifest never deletes
         # live stock firmware binaries or network profiles.
         case $dest in
-            */armle/sbin/io-sdiorm-mib2-qc|*/proc/boot/io-sdiorm-mib2-qc|*/etc/pf.conf|*/etc/pf.ecm0.conf|*/etc/pf.mlan0.conf|*/etc/pf.ppp0.conf|*/armle/lib/dll/deva-ctrl-qc.so|*/eso/bin/apps/smartphone_integrator)
+            */armle/sbin/io-sdiorm-mib2-qc|*/proc/boot/io-sdiorm-mib2-qc|*/etc/pf.conf|*/etc/pf.ecm0.conf|*/etc/pf.mlan0.conf|*/etc/pf.ppp0.conf|"$WIFI_SO"|*/armle/lib/dll/deva-ctrl-qc.so|*/eso/bin/apps/smartphone_integrator)
                 continue ;;
         esac
         if is_replaced "$dest"; then
@@ -1260,7 +1255,9 @@ uninstall)
     [ -e "$CFG.carplay-stock" ] && mv -f "$CFG.carplay-stock" "$CFG"
     [ -e "$DIO.carplay-stock" ] && mv -f "$DIO.carplay-stock" "$DIO"
     [ -e "$SI_BIN.carplay-stock" ] && mv -f "$SI_BIN.carplay-stock" "$SI_BIN"
-    restore_wifi || exit 1
+    if [ -e "$WIFI_SO.carplay-stock" ]; then
+        mv -f "$WIFI_SO.carplay-stock" "$WIFI_SO" || { echo "ERROR restore $WIFI_SO"; exit 1; }
+    fi
     [ -e "$AIRPLAY_LIB.carplay-stock" ] && mv -f "$AIRPLAY_LIB.carplay-stock" "$AIRPLAY_LIB"
     [ -e "$DEVA_LIB.carplay-stock" ] && mv -f "$DEVA_LIB.carplay-stock" "$DEVA_LIB"
     [ -e "$DM_LIB.carplay-stock" ] && mv -f "$DM_LIB.carplay-stock" "$DM_LIB"
