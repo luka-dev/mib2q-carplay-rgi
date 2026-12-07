@@ -23,7 +23,8 @@ The table records the results of running those checks independently on stock fil
 | --- | --- | --- | --- | --- |
 | US P5087, ER P5092, JP P1017 | Pass | Pass | Pass | Proceeds with wireless installation |
 | CN K1004, CN P1404 | Pass, layout detected | Pass | Pass | Proceeds with wireless installation; wireless has yet to run on a CN car |
-| US P5145, ER P5152 | Unverified | Unverified | Unverified | Stock files needed for verification |
+| US P5145 | Pass | Pass | Pass | Proceeds with wireless installation. Checked by the installer on an owner's car, where wireless CarPlay then connected ([#129](https://github.com/luka-dev/mib2q-carplay-rgi/issues/129)); the stock files have not been inspected here |
+| ER P5152 | Unverified | Unverified | Unverified | Stock files needed for verification |
 
 All five inspected receivers contain the AirPlay version string `210.81` and the same
 receiver code. US, ER and JP share one binary layout; CN K1004 and CN P1404 each place the
