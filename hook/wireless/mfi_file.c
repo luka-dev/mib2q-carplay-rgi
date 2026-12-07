@@ -25,6 +25,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef HOOK_EXPORT
+#define HOOK_EXPORT __attribute__((visibility("default")))
+#endif
+
 #define MFI_FILE_MAX_CERT 1280
 #define MFI_FILE_MAX_KEY 2048
 #define MFI_FILE_SHA1_SLOTS 8
@@ -236,7 +240,7 @@ static void mfi_file_ensure(void)
 
 /* --- SHA1 capture for the P-256 SAP remap --- */
 
-int SHA1_Init_compat(void *ctx)
+HOOK_EXPORT int SHA1_Init_compat(void *ctx)
 {
     typedef int (*fn_t)(void *);
     static fn_t real_fn = NULL;
@@ -262,7 +266,7 @@ int SHA1_Init_compat(void *ctx)
     return real_fn ? real_fn(ctx) : 0;
 }
 
-int SHA1_Update_compat(void *ctx, const void *data, size_t len)
+HOOK_EXPORT int SHA1_Update_compat(void *ctx, const void *data, size_t len)
 {
     typedef int (*fn_t)(void *, const void *, size_t);
     static fn_t real_fn = NULL;
@@ -289,7 +293,7 @@ int SHA1_Update_compat(void *ctx, const void *data, size_t len)
     return real_fn ? real_fn(ctx, data, len) : 0;
 }
 
-int SHA1_Final_compat(unsigned char *md, void *ctx)
+HOOK_EXPORT int SHA1_Final_compat(unsigned char *md, void *ctx)
 {
     typedef int (*fn_t)(unsigned char *, void *);
     static fn_t real_fn = NULL;
@@ -318,7 +322,7 @@ int SHA1_Final_compat(unsigned char *md, void *ctx)
 
 /* --- Stock MFi seam --- */
 
-int APSMFiPlatform_CreateSignature(const void *inDigestPtr, size_t inDigestLen,
+HOOK_EXPORT int APSMFiPlatform_CreateSignature(const void *inDigestPtr, size_t inDigestLen,
                                    uint8_t **outSigPtr, size_t *outSigLen)
 {
     typedef int (*fn_t)(const void *, size_t, uint8_t **, size_t *);
@@ -378,7 +382,7 @@ int APSMFiPlatform_CreateSignature(const void *inDigestPtr, size_t inDigestLen,
     return real_fn ? real_fn(inDigestPtr, inDigestLen, outSigPtr, outSigLen) : -1;
 }
 
-int APSMFiPlatform_CopyCertificate(uint8_t **outCertPtr, size_t *outCertLen)
+HOOK_EXPORT int APSMFiPlatform_CopyCertificate(uint8_t **outCertPtr, size_t *outCertLen)
 {
     typedef int (*fn_t)(uint8_t **, size_t *);
     static fn_t real_fn = NULL;
