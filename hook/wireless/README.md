@@ -2,7 +2,7 @@
 
 Offline candidate for the original MU1316 AirPlay 210.81. The module is C,
 uses the existing hook framework, and links a private archive built from the
-owner-provided 280.33.8 SDK. It is **not** a replacement `libairplay.so` or a
+SDK sources in `wireless/vendor/carplay/sdk/AccessorySDK/`. It is **not** a replacement `libairplay.so` or a
 separate pairing daemon. The Bluetooth/iAP2 bridge remains in the Rust daemon.
 
 Implemented here:
@@ -51,9 +51,17 @@ production receiver bridge (`wireless/receiver_bridge`, formerly the separate
 `DNSServiceRegister`) and serves CPRX on `127.0.0.1:57343`. All of them pass
 straight through to the stock symbol unless `CARPLAY_DIO_OWNER_MODE=wireless`,
 so the same library is the only DIO preload for wired and wireless. `HOOK_AUDIO=0` can isolate control testing.
-The SDK builder reads `Refferences/Carplay` in place, records source hashes,
-and renames SDK globals `cp280_*`. All those symbols remain hidden.
-The build requires the local `qnx65-armv7-toolchain:latest` Docker image.
+To build just the pairing archive, run this from the repository root with
+Python 3, Docker and the local `qnx65-armv7-toolchain:8.5` image:
+
+```sh
+QNX_TOOLCHAIN_VARIANT=8.5 python3 hook/wireless/build_pairing.py
+```
+
+The builder compiles the pairing subset of `wireless/vendor/carplay/sdk/AccessorySDK/` and the QNX
+wrappers `pairing_sdk.c` and `mfi_stock.c` with `hook/wireless/shims/glib.h`.
+It writes `build/wireless-sdk/libwireless_pairing.a` and a source hash manifest.
+SDK globals receive the private `cp280_` prefix.
 
 Runtime configuration for the offline candidate:
 

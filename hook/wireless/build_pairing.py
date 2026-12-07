@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build private 280 pairing primitives into an archive for libcarplay_hook.
 
-Reads the owner's SDK in place; never builds/replaces libairplay. Every SDK
+Compiles the SDK sources under wireless/vendor/carplay/sdk/AccessorySDK. Every SDK
 global is renamed cp280_* (including references between object files), so
 stock 210 and our private CFLite cannot preempt one another. No HU access.
 """
@@ -14,8 +14,9 @@ import os
 import fcntl
 
 REPO = Path(__file__).resolve().parents[2]
-AUDI = REPO.parents[1]
-SDK = AUDI / 'Refferences/Carplay/AccessorySDK'
+SDK = REPO / 'wireless/vendor/carplay/sdk/AccessorySDK'
+SOURCE = REPO / 'hook/wireless'
+SHIM = SOURCE / 'shims/glib.h'
 OUT = REPO / 'build/wireless-sdk'
 SUPPORT = '''AESUtils ArrayUtils AtomicUtils CFCompat CFLite CFLiteBinaryPlist
 CFLitePreferencesFile CFLiteRunLoopSelect CFPrefUtils CFUtils ChaCha20Poly1305
@@ -40,15 +41,14 @@ def main():
         image = f'qnx65-armv7-toolchain:{variant}'
         image_id = run('docker', 'image', 'inspect', '--format={{.Id}}', image,
                        capture_output=True).stdout.strip()
-        inputs = sorted(p for root in (SDK,
-                            AUDI / 'Patches/dio_asm_to_c/_legacy_attempt/libairplay-mhi2q/vendor/shims')
-                        for p in root.rglob('*') if p.suffix in ('.c', '.h'))
-        inputs += [REPO / 'hook/wireless' / name for name in
+        inputs = sorted(p for p in SDK.rglob('*') if p.suffix in ('.c', '.h'))
+        inputs.append(SHIM)
+        inputs += [SOURCE / name for name in
                    ('build_pairing.py', 'pairing_sdk.c', 'pairing.h', 'mfi_stock.c')]
         def source_key():
             digest = hashlib.sha256(image_id.encode())
             for file in inputs:
-                digest.update(str(file.relative_to(AUDI)).encode())
+                digest.update(str(file.relative_to(REPO)).encode())
                 digest.update(file.read_bytes())
             return digest.hexdigest()
         key = source_key()
@@ -59,15 +59,13 @@ def main():
             print('Private pairing SDK unchanged; reusing verified source build')
             return
         run('docker', 'run', '--rm', '--platform=linux/amd64',
-            '-v', f'{AUDI}:/src:ro', '-v', f'{OUT}:/out',
-            image, 'python3',
-            '/src/Patches/mhi2-carplay/hook/wireless/build_pairing.py', '--inside')
+            '-v', f'{REPO}:/src:ro', '-v', f'{OUT}:/out',
+            image, 'python3', '/src/hook/wireless/build_pairing.py', '--inside')
         if source_key() != key:
             raise SystemExit('Pairing build inputs changed during compilation; rebuild required')
         stamp.write_text(key + ':' + hashlib.sha256(archive.read_bytes()).hexdigest())
         return
-    sdk = Path('/src/Refferences/Carplay/AccessorySDK')
-    source = Path('/src/Patches/mhi2-carplay/hook/wireless')
+    sdk = SDK
     out = Path('/out')
     obj = out / 'obj'; obj.mkdir(exist_ok=True)
     files = [sdk / 'Support' / (n + '.c') for n in SUPPORT]
@@ -78,7 +76,7 @@ def main():
               ['cstr.c', 'srp.c', 'srp6_client.c', 'srp6_server.c', 't_math.c']]
     files += [sdk / 'External/GladmanAES' / n for n in
               ['aes_modes.c', 'aescrypt.c', 'aeskey.c', 'aestab.c']]
-    files += [source / 'pairing_sdk.c', source / 'mfi_stock.c']
+    files += [SOURCE / 'pairing_sdk.c', SOURCE / 'mfi_stock.c']
     flags = ['-O2', '-fPIC', '-fvisibility=hidden', '-ffunction-sections', '-fdata-sections',
              '-include', 'stddef.h',
              '-std=gnu99', '-D_GNU_SOURCE', '-D__STDC_LIMIT_MACROS=1',
@@ -91,11 +89,9 @@ def main():
              '-DAES_UTILS_USE_GLADMAN_AES=1', '-DUSE_VIA_ACE_IF_PRESENT=0',
              '-DTOMMATH=1', '-DAtomicUtils_USE_BUILTINS=1']
     for inc in ['', 'Support', 'External/Curve25519', 'External/Ed25519',
-                'External/GladmanAES', 'External/Small25519', 'External/SRP',
-                'External/LibTomMath', 'CoreUtils']:
+                'External/GladmanAES', 'External/SRP', 'External/LibTomMath']:
         flags += ['-I' + str(sdk / inc)]
-    flags += ['-I' + str(source)]
-    flags += ['-I/src/Patches/dio_asm_to_c/_legacy_attempt/libairplay-mhi2q/vendor/shims']
+    flags += ['-I' + str(SOURCE), '-I' + str(SHIM.parent)]
     prefix = 'arm-unknown-nto-qnx6.5.0eabi-'
     objects = []
     with (out / 'compile.log').open('w') as log:
@@ -116,7 +112,7 @@ def main():
     archive = out / 'libwireless_pairing.a'
     archive.unlink(missing_ok=True)
     run(prefix + 'ar', 'rcs', str(archive), *map(str, objects))
-    manifest = {str(f.relative_to('/src')): hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
+    manifest = {str(f.relative_to(REPO)): hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
     (out / 'sources.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print(f'Built {archive.name}: {len(objects)} objects; {len(symbols)} private SDK symbols')
 

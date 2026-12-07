@@ -124,8 +124,9 @@ must not install the stock210 hook candidate.
 Run from the repository root. Prerequisites are the local
 `qnx65-armv7-toolchain:latest` C image and explicit `8.5-rust` image
 (see [toolchain reproduction](STOCK210_HU_TEST.md#-build-and-baseline)), pinned firmware inputs under
-`Firmwares/HU`, and owner-provided SDK sources under `Refferences/Carplay`.
-Those external inputs are not committed here.
+`Firmwares/HU` for the firmware review. The production pairing archive builds
+from the pairing subset of `wireless/vendor/carplay/sdk/AccessorySDK/` and the project's QNX shim.
+[Pairing archive build](../../hook/wireless/README.md)
 
 ```sh
 python3 wireless/si/build_si_review.py --full-cycle
