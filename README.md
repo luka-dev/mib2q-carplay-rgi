@@ -96,8 +96,7 @@ connection. [Wired measurements](docs/altscreen-and-video/WIRED_PERFORMANCE_2026
 </p>
 
 - **Spatial Audio.** Supported Apple Music Spatial Audio / Dolby Atmos tracks can play in
-  5.1, with separate front, centre, rear and bass channels. Native Spatial playback still
-  needs in-car confirmation on CN K1004 and P1404.
+  5.1, with separate front, centre, rear and bass channels.
 - **UpMix for ordinary music.** Expands stereo music from apps such as Spotify and YouTube Music
   into surround sound. Vocals stay focused at the front, while instruments and ambience can
   extend behind you. Choose **Off**, **Normal** or **Intense** in CarPlay settings.
