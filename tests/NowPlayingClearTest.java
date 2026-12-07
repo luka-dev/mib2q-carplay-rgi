@@ -615,6 +615,75 @@ public final class NowPlayingClearTest {
         check(activeSources.size() == 2 && activeSources.get(1).intValue() == 37,
             "ActiveSource 37 not re-sent after disconnect");
 
-        System.out.println("NowPlayingClearTest: metadata/artwork clears, cache replay, artwork hold across track changes, active source sync, and mainAudioType skip guard PASS");
+        /* 5. A dropped session, a shutdown or a boot focus hold must blank the last track
+         *    on the VC, once, and only while TerminalMode owns the audio focus. */
+        final List<CombiBAPCurrentStationInfo> blanks = new ArrayList<CombiBAPCurrentStationInfo>();
+        final int[] positions = {0};
+        TerminalModeBapCombi clrCombi = (TerminalModeBapCombi)U.allocateInstance(TerminalModeBapCombi.class);
+        lcField.set(clrCombi, LOG);
+        bapField.set(clrCombi, (CombiBAPServiceTerminalMode)Proxy.newProxyInstance(
+            CombiBAPServiceTerminalMode.class.getClassLoader(),
+            new Class[]{CombiBAPServiceTerminalMode.class},
+            (p, m, a) -> {
+                if ("updateCurrentStation".equals(m.getName())) blanks.add((CombiBAPCurrentStationInfo)a[0]);
+                if ("updatePlayPosition".equals(m.getName())) positions[0]++;
+                return null;
+            }));
+        for (int i = 0; i < ctorArgs.length; i++) {
+            if (evCtor.getParameterTypes()[i] == TerminalModeBapCombi.class) ctorArgs[i] = clrCombi;
+        }
+        Object clrListener = evCtor.newInstance(ctorArgs);
+        Field evField = TerminalModeBapCombi.class.getDeclaredField("eventListener");
+        evField.setAccessible(true);
+        U.putObject(clrCombi, U.objectFieldOffset(evField), clrListener);
+        Field focusField = TerminalModeBapCombi.class.getDeclaredField("audioFocusActive");
+        focusField.setAccessible(true);
+        Method clearOwned = TerminalModeBapCombi.class.getDeclaredMethod("clearClusterIfOwned", new Class[]{String.class});
+        clearOwned.setAccessible(true);
+        Method suspend = evClass.getDeclaredMethod("suspendPresentation", new Class[0]);
+        suspend.setAccessible(true);
+        TrackDataChangedEvent song = new TrackDataChangedEvent.Builder()
+            .setTitle("Last Song").setArtist("Artist B").setAlbum("Album B").build();
+        setCarPlayActive(true);
+        try {
+            focusField.setBoolean(clrCombi, true);
+            updateTrack.invoke(clrListener, new Object[]{song});
+            check(blanks.size() == 1 && "Last Song".equals(blanks.get(0).getPrimaryInformation()),
+                "track did not reach the VC");
+            focusField.setBoolean(clrCombi, false);
+            clearOwned.invoke(clrCombi, new Object[]{"disconnect"});
+            check(blanks.size() == 1, "clear overwrote the station of the source that took the focus");
+            focusField.setBoolean(clrCombi, true);
+            suspend.invoke(clrListener, new Object[0]);
+            clearOwned.invoke(clrCombi, new Object[]{"disconnect"});
+            check(blanks.size() == 2 && "".equals(blanks.get(1).getPrimaryInformation())
+                    && "".equals(blanks.get(1).getSecondaryInformation())
+                    && blanks.get(1).getPictureURL() == null && positions[0] == 1,
+                "disconnect left the last track on the VC");
+            check("".equals(currentTitleField.get(clrListener)), "clear retained the title internally");
+            clearOwned.invoke(clrCombi, new Object[]{"detached"});
+            clearOwned.invoke(clrCombi, new Object[]{"deinit"});
+            check(blanks.size() == 2 && positions[0] == 1, "blank station sent more than once");
+            Method resume = evClass.getDeclaredMethod("resumePresentation", new Class[0]);
+            resume.setAccessible(true);
+            resume.invoke(clrListener, new Object[0]);
+            updateTrack.invoke(clrListener, new Object[]{song});
+            clearOwned.invoke(clrCombi, new Object[]{"disconnect"});
+            check(blanks.size() == 4 && "Last Song".equals(blanks.get(2).getPrimaryInformation())
+                    && "".equals(blanks.get(3).getPrimaryInformation()),
+                "clear did not re-arm after new metadata");
+        } finally {
+            setCarPlayActive(false);
+        }
+        /* Boot focus hold: nothing was ever sent in this JVM, the VC still gets one blank. */
+        blanks.clear();
+        Object bootListener = evCtor.newInstance(ctorArgs);
+        U.putObject(clrCombi, U.objectFieldOffset(evField), bootListener);
+        clearOwned.invoke(clrCombi, new Object[]{"focus without session"});
+        clearOwned.invoke(clrCombi, new Object[]{"service without session"});
+        check(blanks.size() == 1 && "".equals(blanks.get(0).getPrimaryInformation()),
+            "boot focus hold did not blank the VC exactly once");
+
+        System.out.println("NowPlayingClearTest: metadata/artwork clears, cache replay, artwork hold across track changes, active source sync, cluster blank on disconnect/boot, and mainAudioType skip guard PASS");
     }
 }

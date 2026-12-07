@@ -72,6 +72,7 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
     }
 
     public void deinit() {
+        this.clearClusterIfOwned("deinit");
         this.eventListener.suspendPresentation();
         try { com.luka.carplay.core.CarPlayApp.onDeactivateAndWait(); }
         catch (Throwable t) { /* optional lifecycle cleanup */ }
@@ -105,6 +106,18 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
             return true;
         }
         return false;
+    }
+
+    /* Stock hands entertainment focus to the tuner when a phone leaves, and the tuner then
+     * overwrites the station on the VC. This patch keeps the focus with CarPlay (across a
+     * drop, and silently from boot until the phone connects), so nothing overwrites the
+     * last track: it stayed on the cluster after a restart or sleep. Blank it ourselves,
+     * but only while TerminalMode owns the focus; otherwise the station on the VC belongs
+     * to the source that took over. */
+    private void clearClusterIfOwned(String reason) {
+        if (!this.audioFocusActive) return;
+        try { this.eventListener.clearCluster(reason); }
+        catch (Throwable t) { /* never crash the stock flow */ }
     }
 
     private synchronized void clearActiveSourceSentOnly() {
@@ -225,10 +238,17 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
                     com.luka.carplay.coverart.CoverArt.getInstance().resetSession();
                     this.this$0.cachingEventListener.clearCachedEvents();
                     this.this$0.eventListener.resetCoverMerge();
+                    this.this$0.clearClusterIfOwned("disconnect");
                 } catch (Throwable t) { /* never crash the stock flow */ }
             } else if (tmdevice.connectionState().is(TMDevice.ConnectionState.INVALID)
                     || tmdevice.connectionState().is(TMDevice.ConnectionState.NOT_ATTACHED)) {
                 this.this$0.clearActiveSourceTracking();
+                if (!com.luka.carplay.core.CarPlayApp.isActive()) {
+                    /* Reached without the branch above when the session was already
+                     * deactivated: a cached track must not be replayed on the next focus gain. */
+                    this.this$0.cachingEventListener.clearCachedEvents();
+                    this.this$0.clearClusterIfOwned("detached");
+                }
             }
         }
 
@@ -261,6 +281,9 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
                 int activeType = this.this$0.activeBapSourceType;
                 if (activeType > 0) {
                     this.this$0.ensureActiveSourceSent(activeType, false, "audioFocus");
+                } else if (!com.luka.carplay.core.CarPlayApp.isActive()) {
+                    /* Boot hold: focus is ours, the phone is not here yet. */
+                    this.this$0.clearClusterIfOwned("focus without session");
                 }
                 this.this$0.cachingEventListener.sendCachedEvents();
             } else {
@@ -330,6 +353,8 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
                     if (this.this$0.audioFocusActive) {
                         this.this$0.cachingEventListener.sendCachedEvents();
                     }
+                } else if (!com.luka.carplay.core.CarPlayApp.isActive()) {
+                    this.this$0.clearClusterIfOwned("service without session");
                 }
             }
 
@@ -370,6 +395,7 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         private boolean loggedPositivePlayPos = false;
         private int lastLoggedCoverId = 0;
         private boolean lastLoggedMismatch = false;
+        private boolean clusterBlank;   /* the VC already shows an empty station */
 
         private EventListener(TerminalModeBapCombi terminalmodebapcombi) {
             this.this$0 = terminalmodebapcombi;
@@ -557,6 +583,19 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
             publish(false);
         }
 
+        /* Blank the station on the VC once; real metadata re-arms it. Works while suspended. */
+        private synchronized void clearCluster(String reason) {
+            resetCoverMerge();
+            if (clusterBlank) return;
+            com.luka.carplay.framework.Log.i("CoverArt", "BAP clear now playing: " + reason);
+            sendNowPlaying("", "", "", null, 0);
+            this.this$0.bapService.updatePlayPosition(
+                PlayPosition.builder()
+                    .setTimePosition(TimeStamp.getInstanceFromSeconds(65535))
+                    .setTotalPlayTime(TimeStamp.getInstanceFromSeconds(65535))
+                    .build());
+        }
+
         private synchronized void suspendPresentation() {
             suspended = true;
             resetCoverMerge();
@@ -599,6 +638,8 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
                 combibapcurrentstationinfo.setPicture(coverId, coverPath);
                 sentCoverId = coverId;
             }
+            clusterBlank = sentCoverId == 0 && i == 0 && j == 0 && k == 0
+                && !(this.this$0.bapService instanceof NullCombiBAPService);
             if (sentCoverId != lastLoggedCoverId) {
                 lastLoggedCoverId = sentCoverId;
                 com.luka.carplay.framework.Log.i("CoverArt",
