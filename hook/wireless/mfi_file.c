@@ -18,6 +18,7 @@
  */
 #define _GNU_SOURCE
 #include "qnx_filemfi.h"
+#include "../framework/logging.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -54,10 +55,8 @@ static uint8_t mfi_file_last_sha1[20];
 static uint8_t mfi_file_last_sha256[32];
 static int mfi_file_last_valid;
 
-static void mfi_file_log(const char *message)
-{
-    fprintf(stderr, "[mfi-file] %s\n", message);
-}
+/* WARN so the status survives a normal drive without the verbose marker. */
+DEFINE_LOG_MODULE(MFI_FILE);
 
 /* Stock lookup: RTLD_NEXT in production. The host test points
  * MFI_FILE_STOCK_LIB at an explicit stock library instead, which also
@@ -197,23 +196,22 @@ static void mfi_file_init(void)
     const char *key_path = getenv("CP_MFI_KEY_FILE");
     uint8_t *cert = NULL, *key = NULL;
     size_t cert_len = 0, key_len = 0;
-    char detail[128];
     if (!cert_path || !cert_path[0] || !key_path || !key_path[0])
         return;
     cert = mfi_file_read(cert_path, MFI_FILE_MAX_CERT, &cert_len);
     key = mfi_file_read(key_path, MFI_FILE_MAX_KEY, &key_len);
     if (!cert || !key) {
-        mfi_file_log("file identity unreadable; stock MFi kept");
+        LOG_WARN(LOG_MODULE, "file identity unreadable; stock MFi kept");
         goto fail;
     }
     mfi_file_key_type = mhi2q_filemfi_key_type(key, (unsigned)key_len);
     if (mfi_file_key_type != MHI2Q_FILEMFI_RSA &&
         mfi_file_key_type != MHI2Q_FILEMFI_EC_P256) {
-        mfi_file_log("file identity key rejected; stock MFi kept");
+        LOG_WARN(LOG_MODULE, "file identity key rejected; stock MFi kept");
         goto fail;
     }
     if (mhi2q_filemfi_match(cert, (unsigned)cert_len, key, (unsigned)key_len) != 1) {
-        mfi_file_log("file identity mismatch; stock MFi kept");
+        LOG_WARN(LOG_MODULE, "file identity mismatch; stock MFi kept");
         goto fail;
     }
     mfi_file_cert = cert;
@@ -221,10 +219,9 @@ static void mfi_file_init(void)
     mfi_file_key = key;
     mfi_file_key_len = key_len;
     mfi_file_active = 1;
-    snprintf(detail, sizeof(detail), "file identity active (%s, cert %luB)",
+    LOG_WARN(LOG_MODULE, "file identity active (%s, cert %luB)",
              mfi_file_key_type == MHI2Q_FILEMFI_RSA ? "rsa" : "ec-p256",
              (unsigned long)cert_len);
-    mfi_file_log(detail);
     return;
 fail:
     free(cert);
