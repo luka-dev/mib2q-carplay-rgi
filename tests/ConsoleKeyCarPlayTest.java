@@ -44,8 +44,31 @@ public final class ConsoleKeyCarPlayTest {
         check(ConsoleKeyCarPlay.requestScreen(RADIO) && "nowplaying:".equals(lastUrl) && lastUi == 0,
                 "RADIO sends nowplaying:");
 
+        /* "RADIO Key Opens Radio" takes only RADIO back; the master switch still rules. */
+        for (int i = 0; i < keys.length; i++) {
+            check(ConsoleKeyCarPlay.diverts(keys[i], true, false), "default diverts " + keys[i]);
+            check(!ConsoleKeyCarPlay.diverts(keys[i], false, false)
+                    && !ConsoleKeyCarPlay.diverts(keys[i], false, true), "console keys off diverts " + keys[i]);
+            check(ConsoleKeyCarPlay.diverts(keys[i], true, true) == (keys[i] != RADIO),
+                    "radio-key option changed " + keys[i]);
+        }
+        check(!ConsoleKeyCarPlay.diverts(115, true, false), "unknown key diverted");
+        /* With RADIO back on the radio, MEDIA takes over Now Playing; the rest keep their screens. */
+        check("nowplaying:".equals(ConsoleKeyCarPlay.urlFor(MEDIA, true))
+                && "media:".equals(ConsoleKeyCarPlay.urlFor(MEDIA, false)), "MEDIA url under the option");
+        check("maps:".equals(ConsoleKeyCarPlay.urlFor(NAV, true))
+                && "mobilephone:".equals(ConsoleKeyCarPlay.urlFor(TEL, true)), "NAV/TEL url under the option");
+        ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
+            public void open(String url) { lastUrl = url; }
+        });
+        check(ConsoleKeyCarPlay.requestScreen(MEDIA, true) && "nowplaying:".equals(lastUrl),
+                "MEDIA must send nowplaying: under the option");
+        check(ConsoleKeyCarPlay.requestScreen(MEDIA, false) && "media:".equals(lastUrl),
+                "MEDIA must send media: without the option");
+        ConsoleKeyCarPlay.setUrlRequester(null);
+
         ConsoleKeyCarPlay.setUrlRequester(null);
         ConsoleKeyCarPlay.setUiRequester(null);
-        System.out.println("ConsoleKeyCarPlay: key URLs, UI ids and requester choice PASS");
+        System.out.println("ConsoleKeyCarPlay: key URLs, UI ids, requester choice and RADIO key option PASS");
     }
 }

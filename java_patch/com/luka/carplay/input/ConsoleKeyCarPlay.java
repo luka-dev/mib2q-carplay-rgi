@@ -18,6 +18,9 @@
  * diverted there; keyPressed / keyReleased still reach stock.  The stock listener is wrapped
  * on CarPlay connect and restored on disconnect, so with CarPlay off the keys behave as
  * standard.  The feature is gated by the "Console Keys Open CarPlay" setting (default on).
+ * "RADIO Key Opens Radio" (default off) leaves RADIO with the stock listener, for drivers who
+ * listen to the radio while CarPlay is connected (#130).  MEDIA then takes over Now Playing,
+ * the screen with the playback controls; the player's library is one tap back from there.
  * Java 1.4 / Foundation 1.1.
  */
 package com.luka.carplay.input;
@@ -40,7 +43,8 @@ public final class ConsoleKeyCarPlay {
     private static final String URL_PHONE = "mobilephone:", URL_NAVIGATION = "maps:",
                                 URL_MEDIA = "media:", URL_NOWPLAYING = "nowplaying:";
 
-    private static final int[]    MODEL  = { 116, 114, 118, 119 };              // NAV, MEDIA, TEL, RADIO
+    private static final int MODEL_RADIO = 119, MODEL_MEDIA = 114;
+    private static final int[]    MODEL  = { 116, MODEL_MEDIA, 118, MODEL_RADIO };   // NAV, MEDIA, TEL, RADIO
     private static final int[]    SCREEN = { UI_NAVIGATION, UI_MEDIA_NOWPLAYING, UI_PHONE, UI_MEDIA_NOWPLAYING };
     private static final String[] URL    = { URL_NAVIGATION, URL_MEDIA, URL_PHONE, URL_NOWPLAYING };
 
@@ -72,6 +76,11 @@ public final class ConsoleKeyCarPlay {
         return i < 0 ? null : URL[i];
     }
 
+    /** The URL under the RADIO-key option: with RADIO back on the radio, MEDIA opens Now Playing. */
+    public static String urlFor(int model, boolean radioKeyStock) {
+        return radioKeyStock && model == MODEL_MEDIA ? URL_NOWPLAYING : urlFor(model);
+    }
+
     /** The DSICarplay UI id for the same screen, or 0 (UI_UNKNOWN). */
     public static int uiFor(int model) {
         int i = indexOf(model);
@@ -79,14 +88,21 @@ public final class ConsoleKeyCarPlay {
     }
 
     /** Asks the phone for the screen of a console key; false when nothing could be sent. */
-    public static boolean requestScreen(int model) {
+    public static boolean requestScreen(int model) { return requestScreen(model, false); }
+
+    public static boolean requestScreen(int model, boolean radioKeyStock) {
         int i = indexOf(model);
         if (i < 0) return false;
         UrlRequester u = urlRequester;
-        if (u != null) { u.open(URL[i]); return true; }
+        if (u != null) { u.open(urlFor(model, radioKeyStock)); return true; }
         UiRequester r = requester;
         if (r != null) { r.open(SCREEN[i]); return true; }
         return false;
+    }
+
+    /** Whether a tap on this key goes to CarPlay under the given settings. */
+    public static boolean diverts(int model, boolean consoleKeys, boolean radioKeyStock) {
+        return consoleKeys && indexOf(model) >= 0 && !(model == MODEL_RADIO && radioKeyStock);
     }
 
     public static void install(IFrameworkAccess fw) {
@@ -142,9 +158,10 @@ public final class ConsoleKeyCarPlay {
 
         public void keyTyped(int id, int key, int terminal) {
             try {
+                boolean radioKeyStock = CarPlaySettingsUi.isRadioKeyStock();
                 if (terminal == 0 && CarPlayApp.isActive()
-                        && CarPlaySettingsUi.isConsoleKeysEnabled()) {
-                    requestScreen(model);
+                        && diverts(model, CarPlaySettingsUi.isConsoleKeysEnabled(), radioKeyStock)) {
+                    requestScreen(model, radioKeyStock);
                     CarPlayDisclaimerSkip.press(fw, "console key");
                     return;
                 }

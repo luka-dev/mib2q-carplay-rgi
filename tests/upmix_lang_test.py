@@ -37,13 +37,13 @@ assert ru[897:1000] == [""] * 103 and ru[:897] == strings(z, "resources/HMIToneE
 xx = strings(z, "resources/HMIToneEvoHigh/strings_xx_XX.data")[0]
 assert xx[1000:1009] == ["CarPlay UpMix", "Off"] + upmix_lang.LEVELS["en"] + upmix_lang.SURROUND_EXTRAS["en"] + ["CarPlay settings"]
 cm_ru = strings(z, "resources/HMIConnectivityEvoHigh/strings_ru_RU.data")[0]
-assert cm_ru[1500:1547] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1547]
-assert len(cm_ru) == 1547
-assert len(upmix_lang.cm_texts("en_US")) == 47
+assert cm_ru[1500:1549] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1549]
+assert len(cm_ru) == 1549
+assert len(upmix_lang.cm_texts("en_US")) == 49
 for loc, vals in upmix_lang.CM_TEXTS.items():
     assert len(vals) == 25, (loc, len(vals))
 for loc, vals in upmix_lang.CM_TEXTS_EXTRA.items():
-    assert len(vals) == 22, (loc, len(vals))
+    assert len(vals) == 24, (loc, len(vals))
 # Verify English texts match CarPlaySettingsUi.FALLBACK_TEXTS slot-for-slot (no menu label drift)
 import re
 ui_src = open(os.path.join(here, "..", "java_patch", "com", "luka", "carplay", "connectivity", "CarPlaySettingsUi.java"), "r", encoding="utf-8").read()
@@ -69,11 +69,11 @@ for _script in ("upmix_lang.py", "ldzip.py"):
         if isinstance(_node, ast.Delete):
             for _tgt in _node.targets:
                 assert not isinstance(_tgt, ast.Subscript), f"MicroPython forbids del subscript in {_script}:{_node.lineno}"
-# upgrade from older 51-slot Connectivity install (with stale slots) trims cleanly to 47 slots
+# upgrade from older 51-slot Connectivity install (with stale slots) trims cleanly to 49 slots
 names, meta, raw = ldzip.zip_read(once)
 cs, cfl = ldzip.d_unpack(raw[ck])
-stale_cs = cs[:1547] + ["stale1", "stale2", "stale3", "stale4"]
-stale_cfl = bytearray(cfl[:1547]) + bytearray([8] * 4)
+stale_cs = cs[:1549] + ["stale1", "stale2", "stale3", "stale4"]
+stale_cfl = bytearray(cfl[:1549]) + bytearray([8] * 4)
 body = ldzip.d_pack(stale_cs, stale_cfl)
 raw[ck] = body; meta[ck] = (0, ldzip.crc32(body), len(body))
 open(z, "wb").write(ldzip.zip_write(names, meta, raw))

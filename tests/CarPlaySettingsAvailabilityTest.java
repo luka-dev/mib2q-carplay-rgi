@@ -95,7 +95,7 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(factory,"buildCarPlaySettingsScreen",new Class[]{Screen.class,int.class},screen,0);
             audio=(MenuItemController)screen.findViews(2500500)[0];
             mix=(MenuItemController)screen.findViews(2500501)[0];
-            final int expectedRows=17;
+            final int expectedRows=18;
             check(menu.getChildrenSize()==expectedRows,"all settings + 4 section headers must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
             // Verify all 4 non-focusable section headers (Connection, Audio, Cluster & Navigation, Controls)
             int[] headerIndices=new int[]{0,4,7,13};
@@ -131,6 +131,18 @@ public final class CarPlaySettingsAvailabilityTest {
             check(menu.getChild(14)==mode,"touchpad mode must sit directly under Controls");
             check(menu.getChild(15)==speed,"cursor speed must sit right after touchpad mode");
             check(menu.getChild(16)==screen.findViews(CarPlaySettingsUi.MODEL_CONSOLE_KEYS)[0],"console keys must sit under Controls");
+            HMIView[] radioViews=screen.findViews(CarPlaySettingsUi.MODEL_RADIO_KEY);
+            check(radioViews!=null && radioViews.length==1,"missing radio key row");
+            MenuItemController radioKey=(MenuItemController)radioViews[0];
+            check(menu.getChild(17)==radioKey,"radio key must sit right after console keys");
+            check(!CarPlaySettingsUi.isRadioKeyStock(),"RADIO must open CarPlay by default");
+            check(radioKey.isEnabled(),"radio key row must be enabled while console keys are on");
+            put(UI,null,"currentConsoleKeys",Integer.valueOf(CarPlaySettingsUi.CONSOLE_KEYS_OFF));
+            invoke(null,"syncMenuEnabledStates",new Class[0]);
+            check(!radioKey.isEnabled(),"radio key row must grey out with console keys off");
+            put(UI,null,"currentConsoleKeys",Integer.valueOf(CarPlaySettingsUi.CONSOLE_KEYS_ON));
+            invoke(null,"syncMenuEnabledStates",new Class[0]);
+            check(radioKey.isEnabled(),"radio key row must come back with console keys on");
             check(CarPlaySettingsUi.isTouchpadCursorMode(),"cursor is the default touchpad mode");
             check(CarPlaySettingsUi.getCursorSpeed()==CarPlaySettingsUi.CURSOR_SPEED_NORMAL,"cursor speed must default to Normal");
             check(Math.abs(CarPlaySettingsUi.cursorGain()-0.72)<1e-6,"Normal cursor gain mismatch");
@@ -146,7 +158,7 @@ public final class CarPlaySettingsAvailabilityTest {
             put(MenuController.class,menu,"focusedIndex",new MenuItemIndex(1,0));
         }
         void verify(boolean enabled) throws Exception {
-            final int expectedRows=17;
+            final int expectedRows=18;
             check(audio.isEnabled()==enabled && mix.isEnabled()==enabled,"wrong native enabled state");
             check(menu.getChildrenSize()==expectedRows && menu.getChild(5)==audio && menu.getChild(6)==mix,"rows removed/reordered");
             check(audio.getParent()==menu && mix.getParent()==menu,"row detached");

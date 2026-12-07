@@ -459,7 +459,7 @@ CM_TEXTS = {
         "\u63d0\u524d\u986f\u793a\u4e0b\u4e00\u8f49\u5411\uff0c\u6216\u5728\u63a5\u8fd1\u8def\u53e3\u524d\u986f\u793a\u76f4\u884c\u7bad\u982d",
     ],
 }
-# Slots 1525..1546 in HMIConnectivityEvoHigh (text ids 2501525..2501546),
+# Slots 1525..1548 in HMIConnectivityEvoHigh (text ids 2501525..2501548),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
 # 25: TEXT_WIRELESS_CARPLAY       (2501525)
 # 26: TEXT_WIRELESS_CARPLAY_HINT  (2501526)
@@ -483,6 +483,8 @@ CM_TEXTS = {
 # 44: TEXT_CURSOR_SPEED_NORMAL    (2501544)
 # 45: TEXT_CURSOR_SPEED_FAST      (2501545)
 # 46: TEXT_CURSOR_SPEED_HINT      (2501546)
+# 47: TEXT_RADIO_KEY              (2501547)
+# 48: TEXT_RADIO_KEY_HINT         (2501548)
 CM_TEXTS_EXTRA = {
     "en": [
         "Wireless CarPlay",
@@ -507,6 +509,8 @@ CM_TEXTS_EXTRA = {
         "Normal",
         "Fast",
         "Adjust how fast the touchpad cursor moves across the screen",
+        "RADIO Key Opens Radio",
+        "RADIO stays the car radio; MEDIA then opens CarPlay Now Playing",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -531,6 +535,8 @@ CM_TEXTS_EXTRA = {
         "Normal",
         "Schnell",
         "Bewegungsgeschwindigkeit des Touchpad-Cursors anpassen",
+        "RADIO-Taste \u00f6ffnet Radio",
+        "RADIO bleibt Fahrzeugradio; MEDIA \u00f6ffnet dann die CarPlay-Wiedergabe",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -555,6 +561,8 @@ CM_TEXTS_EXTRA = {
         "\u041e\u0431\u044b\u0447\u043d\u043e",
         "\u0411\u044b\u0441\u0442\u0440\u043e",
         "\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430 \u0441\u043a\u043e\u0440\u043e\u0441\u0442\u0438 \u043f\u0435\u0440\u0435\u043c\u0435\u0449\u0435\u043d\u0438\u044f \u043a\u0443\u0440\u0441\u043e\u0440\u0430 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u043f\u043e \u044d\u043a\u0440\u0430\u043d\u0443",
+        "\u041a\u043b\u0430\u0432\u0438\u0448\u0430 RADIO \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u0440\u0430\u0434\u0438\u043e",
+        "RADIO \u043e\u0441\u0442\u0430\u0451\u0442\u0441\u044f \u0440\u0430\u0434\u0438\u043e \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044f; MEDIA \u0442\u043e\u0433\u0434\u0430 \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u00ab\u0418\u0441\u043f\u043e\u043b\u043d\u044f\u0435\u0442\u0441\u044f\u00bb \u0432 CarPlay",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -579,6 +587,8 @@ CM_TEXTS_EXTRA = {
         "\u0417\u0432\u0438\u0447\u0430\u0439\u043d\u043e",
         "\u0428\u0432\u0438\u0434\u043a\u043e",
         "\u041d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u043d\u044f \u0448\u0432\u0438\u0434\u043a\u043e\u0441\u0442\u0456 \u0440\u0443\u0445\u0443 \u043a\u0443\u0440\u0441\u043e\u0440\u0430 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u043f\u043e \u0435\u043a\u0440\u0430\u043d\u0443",
+        "\u041a\u043b\u0430\u0432\u0456\u0448\u0430 RADIO \u0432\u0456\u0434\u043a\u0440\u0438\u0432\u0430\u0454 \u0440\u0430\u0434\u0456\u043e",
+        "RADIO \u043b\u0438\u0448\u0430\u0454\u0442\u044c\u0441\u044f \u0440\u0430\u0434\u0456\u043e \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0456\u043b\u044f; MEDIA \u0442\u043e\u0434\u0456 \u0432\u0456\u0434\u043a\u0440\u0438\u0432\u0430\u0454 \u00ab\u0417\u0430\u0440\u0430\u0437 \u0433\u0440\u0430\u0454\u00bb \u0432 CarPlay",
     ],
 }
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())

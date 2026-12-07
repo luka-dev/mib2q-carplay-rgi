@@ -185,6 +185,10 @@ one of the buttons below. Turn the setting off to use their usual Audi functions
 | **TEL** | The **Phone** app, or the in-call screen if you’re already on a call. |
 | **RADIO** | **Now Playing**, with playback controls for the current track. |
 
+If you listen to the radio while CarPlay is connected, turn on **RADIO Key Opens Radio**:
+RADIO then keeps its usual Audi function, and MEDIA opens **Now Playing** instead of the
+audio app's library. NAV/MAP and TEL are unchanged.
+
 <a id="installation"></a>
 <a id="deployment"></a>
 
@@ -346,6 +350,7 @@ Both settings require an external amplifier and active audio processing. [Sound 
 | Setting | What it does |
 | --- | --- |
 | **Console Keys Open CarPlay** — On / Off | Opens CarPlay navigation, media or phone screens with a console button. On by default. [Button assignments](#navmap-media-tel-and-radio) |
+| **RADIO Key Opens Radio** — On / Off | Keeps the RADIO button for the car radio; MEDIA then opens CarPlay Now Playing. Off by default; available while Console Keys Open CarPlay is on. |
 | **Touchpad Mode** — Cursor / D-pad | Switches between pointing with the ring and directional swipes. |
 | **Cursor Speed** — Very Slow / Slow / Normal / Fast | Adjusts pointer travel in Cursor mode. |
 
