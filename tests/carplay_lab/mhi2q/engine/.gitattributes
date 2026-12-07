@@ -1,2 +1,0 @@
-# Blank context lines in unified diffs carry a required leading space.
-*.patch whitespace=-blank-at-eol,-blank-at-eof

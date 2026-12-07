@@ -1,0 +1,54 @@
+diff --git a/spinand.c b/spinand.c
+index a52aff8..9841bbe 100644
+--- a/spinand.c
++++ b/spinand.c
+@@ -341,6 +341,16 @@ static void spinand_helper_erase(struct xfel_ctx_t * ctx, struct spinand_pdata_t
+ 	}
+ }
+ 
++static int spinand_all_ff(const uint8_t * p, int32_t n)
++{
++	while(n-- > 0)
++	{
++		if(*p++ != 0xff)
++			return 0;
++	}
++	return 1;
++}
++
+ static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint32_t addr, uint8_t * buf, uint32_t count)
+ {
+ 	uint8_t * cbuf;
+@@ -364,6 +374,16 @@ static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t
+ 				n = count > granularity ? granularity : count;
+ 				pa = addr / pdat->info.page_size;
+ 				ca = addr & (pdat->info.page_size - 1);
++				/* Leave fully-erased pages erased: programming 0xFF is not the same as erased (on-die ECC / UBI) */
++				if((ca == 0) && (n == (int32_t)pdat->info.page_size) && spinand_all_ff(buf, n))
++				{
++					addr += n;
++					buf += n;
++					count -= n;
++					if(!count)
++						break;
++					continue;
++				}
+ 				cbuf[clen++] = SPI_CMD_SELECT;
+ 				cbuf[clen++] = SPI_CMD_FAST;
+ 				cbuf[clen++] = 1;
+@@ -410,9 +430,12 @@ static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t
+ 					break;
+ 			}
+ 			cbuf[clen++] = SPI_CMD_END;
+-			fel_write(ctx, pdat->swapbuf, txbuf, txlen);
+-			if(clen <= pdat->cmdlen)
+-				fel_chip_spi_run(ctx, cbuf, clen);
++			if(txlen > 0)
++			{
++				fel_write(ctx, pdat->swapbuf, txbuf, txlen);
++				if(clen <= pdat->cmdlen)
++					fel_chip_spi_run(ctx, cbuf, clen);
++			}
+ 		}
+ 	}
+ 	if(cbuf)
