@@ -10,8 +10,8 @@
  * HTTP workers. Sign operations are rare (once per authentication), so the
  * serialization cost is negligible.
  *
- * Supported identities: DER PKCS#8 RSA-1024 (legacy 20-byte SHA-1 digest,
- * 128-byte PKCS#1 v1.5 signature) and DER PKCS#8 EC P-256 (32-byte SHA-256
+ * Supported identities: DER PKCS#8 RSA-1024 only (legacy 20-byte SHA-1 digest,
+ * 128-byte PKCS#1 v1.5 signature; other RSA sizes are rejected) and DER PKCS#8 EC P-256 (32-byte SHA-256
  * digest, 64-byte raw r||s signature). Certificates may be DER X.509 or DER
  * PKCS#7 SignedData carrying the accessory certificate first.
  */
@@ -278,7 +278,12 @@ static EVP_PKEY *filemfi_from_key(const uint8_t *key, size_t key_len, int *type)
     {
         RSA *rsa = filemfi_fn.get_rsa(pkey);
         if (rsa) {
+            /* RSA_sign writes RSA_size bytes into the caller's fixed
+             * 128-byte buffer, so only RSA-1024 is accepted. */
+            int bytes = filemfi_fn.rsa_size(rsa);
             filemfi_fn.free_rsa(rsa);
+            if (bytes != MHI2Q_FILEMFI_RSA_SIG)
+                goto cleanup;
             *type = MHI2Q_FILEMFI_RSA;
         } else {
             EC_KEY *ec = filemfi_fn.get_ec(pkey);
