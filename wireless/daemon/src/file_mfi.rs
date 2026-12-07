@@ -755,6 +755,17 @@ mod tests {
     }
 
     #[test]
+    fn der_rejects_lengths_past_input() {
+        // Maximal 4-octet lengths must fail cleanly, never wrap or panic.
+        let huge = [0x30, 0x84, 0xff, 0xff, 0xff, 0xff, 0x02, 0x01, 0x00];
+        assert!(der_child(&huge, 0x30).is_none());
+        assert!(!der_is_exact_sequence(&huge));
+        assert!(detect_key_type(&huge).is_err());
+        let nested = [0x30, 0x06, 0x02, 0x84, 0xff, 0xff, 0xff, 0xfa];
+        assert!(detect_key_type(&nested).is_err());
+    }
+
+    #[test]
     fn key_type_dispatch_by_oid() {
         let rsa = pkcs8_shell(&[
             0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
