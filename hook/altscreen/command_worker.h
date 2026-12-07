@@ -16,7 +16,6 @@ static void alt_command_dispose(alt_cmd_item_t *item, int status, int notify) {
 static void alt_command_revoke(uint32_t gen) {
     alt_cmd_item_t retired[ALT_COMMAND_CAPACITY];
     unsigned count, i;
-    alt_settle_revoke(gen);
     pthread_mutex_lock(&g_alt_cmd_lock);
     count = alt_command_generation(&g_alt_commands, gen, 0, retired);
     pthread_cond_broadcast(g_alt_cmd_clock.active);
@@ -212,7 +211,6 @@ static void alt_command_worker_shutdown(void) {
     int collect = 0;
     pthread_t thread;
     uint64_t deadline;
-    alt_settle_shutdown();
     pthread_mutex_lock(&g_alt_cmd_lock);
     g_alt_cmd_shutdown = 1;
     count = alt_command_generation(&g_alt_commands, g_alt_commands.generation, 0, retired);

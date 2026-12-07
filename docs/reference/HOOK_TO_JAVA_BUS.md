@@ -97,7 +97,7 @@ valid queued state. See [Input commands](../altscreen-and-video/ALTSCREEN_INPUT_
 | 1005 | `rgi` | 0 Off, 1 On; Java route-guidance policy |
 | 1006 | `rgi_far` | 0 Always next turn, 1 Straight arrow when far; Java route-guidance policy |
 
-`CMD_ALT_CFG 0x011B` carries `[enable, url_mode, layout]` plus an optional fourth byte `[rhd]` (`0` LHD / `1` RHD from `sysConst(464)`); the native handler rejects payloads shorter than three bytes and treats missing byte 3 as unchanged (`0` default). RGI policy also invokes Java module callbacks; do not invent a separate native command for it. `spa_settings_reload()` restores audio boot values, while AltScreen reads its own fields. See [current audio controls](../audio/STEREO_TO_5_1_UPMIX.md#mmi-level), [CarPlaySettingsUi.java](../../java_patch/com/luka/carplay/connectivity/CarPlaySettingsUi.java) and `cfg_on_cmd` in [altscreen_hook.c](../../hook/altscreen/altscreen_hook.c). **[code]**
+`CMD_ALT_CFG 0x011B` is **three bytes**: `[enable, url_mode, layout]`; the native handler rejects payloads shorter than three bytes. RGI policy also invokes Java module callbacks; do not invent a separate native command for it. `spa_settings_reload()` restores audio boot values, while AltScreen reads its own fields. See [current audio controls](../audio/STEREO_TO_5_1_UPMIX.md#mmi-level), [CarPlaySettingsUi.java](../../java_patch/com/luka/carplay/connectivity/CarPlaySettingsUi.java) and `cfg_on_cmd` in [altscreen_hook.c](../../hook/altscreen/altscreen_hook.c). **[code]**
 
 ---
 

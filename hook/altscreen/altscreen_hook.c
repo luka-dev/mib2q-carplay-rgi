@@ -139,20 +139,11 @@ static volatile int g_alt_night_mode;
 static void *volatile g_alt_night_dio_session;
 static void advert_apply_night_locked(int night);
 static int alt_zone_mode_get(void);
-static int alt_zone_dur_get(void);
-static int alt_rhd_get(void);
 static const char *alt_cluster_url(void);
 static const char *alt_cluster_url_for_mode(int mode);
 static int alt_show_ui_for_mode(uint32_t gen, int mode, const char *reason);
-static int alt_url_same(const char *a, const char *b);
-static void alt_settle_snapshot(const char **shown_url, uint32_t *shown_gen,
-                                const char **temp_url, unsigned *epoch);
-static void alt_settle_note_zone_change(int mode, int dur);
-static void alt_settle_start(uint32_t gen, int mode, int dur, const char *url,
-                             unsigned epoch, int skip_other);
-static void alt_settle_cancel(void);
-static void alt_settle_revoke(uint32_t gen);
-static void alt_settle_shutdown(void);
+static uint32_t g_alt_shown_ui_gen;
+static const char *g_alt_shown_ui_url;
 
 /* the CFLite array-callbacks constant has moved names across builds; try both */
 static const void *resolve_arr_cb(void)
@@ -350,8 +341,8 @@ static int set_i64(void *d, const char *key, int64_t val)
  *   sportscreen rectangular safeArea (compact Sport layout):
  *              = x 108..456, y 88..382 = (108,88) 348x294
  *              (clears the top-left bezel in B2 and the central tachometer in F3..F4)
- *   classicscreen compact safeArea, centered between the two big gauges:
- *              = x 540..900, y 88..382 = (540,88) 360x294
+ *   classicscreen compact safeArea, between the two big gauges, 2 px left of centre:
+ *              = x 538..898, y 88..382 = (538,88) 360x294
  *
  * Top/bottom edges: the VC top header border ends at y=84 and the translucent
  * NavStatus bar ("10ft ... 100ft N" in fullscreen, "offroad" in small stage)
@@ -376,8 +367,17 @@ static int set_i64(void *d, const char *key, int64_t val)
 #define SMALLSCREEN_SAFE_Y       88
 #define SMALLSCREEN_SAFE_W      348
 #define SMALLSCREEN_SAFE_H      294
-#define CLASSICSCREEN_SAFE_X    540
+/* Not 540: a view-area switch between two safe areas with the same centre x (540+360/2 ==
+ * 330+780/2 == 720) leaves a third-party app's maneuver card at the compact width against
+ * the left edge of the fullscreen safe area until the next showUI with another position.
+ * Sport <-> fullscreen, whose centres differ, never did. With the compact area 2 px off
+ * centre the phone lays the card out again by itself (iOS 26.6.2, Waze, card position
+ * Centre, 2026-12-07; issue #119). */
+#define CLASSICSCREEN_SAFE_X    538
 #define CLASSICSCREEN_SAFE_W    360
+typedef char alt_safe_centres_differ[
+    (2 * CLASSICSCREEN_SAFE_X + CLASSICSCREEN_SAFE_W != 2 * FULL_SAFE_X + FULL_SAFE_W &&
+     2 * SMALLSCREEN_SAFE_X + SMALLSCREEN_SAFE_W != 2 * FULL_SAFE_X + FULL_SAFE_W) ? 1 : -1];
 
 /* one rect dict, iOS keys: {originXPixels, originYPixels, widthPixels, heightPixels}
  * (CarKit CROrigin/CRSizeFromAirPlayDictionary). */
@@ -925,7 +925,6 @@ enum {
 static volatile int g_alt_user_enable = 1;
 static volatile int g_alt_url_mode = ALT_URL_MODE_MAP_WHEN_RGI;
 static volatile int g_alt_layout = ALT_LAYOUT_RIGHT;
-static volatile int g_alt_rhd = 0;
 
 static pthread_mutex_t g_alt_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_alt_cfg_cond = PTHREAD_COND_INITIALIZER;
@@ -942,8 +941,6 @@ static void alt_layout_set(int v)
     if (v < ALT_LAYOUT_LEFT || v > ALT_LAYOUT_RIGHT) v = ALT_LAYOUT_RIGHT;
     __atomic_store_n(&g_alt_layout, v, __ATOMIC_RELEASE);
 }
-static int alt_rhd_get(void) { return __atomic_load_n(&g_alt_rhd, __ATOMIC_ACQUIRE); }
-static void alt_rhd_set(int v) { __atomic_store_n(&g_alt_rhd, v ? 1 : 0, __ATOMIC_RELEASE); }
 
 /* Wait briefly (<=300 ms, at most once per process) for Java's connect-time
  * sticky CMD_ALT_CFG replay over CarplayBus before /info or SETUP response. */
@@ -2479,19 +2476,12 @@ enum {
     ALT_ZONE_CLASSICSCREEN = 2
 };
 static volatile int g_alt_zone_mode = ALT_ZONE_FULLSCREEN;
-static volatile int g_alt_zone_dur = 250;
 /* Java's confirmed RGI presentation (CMD_ALT_RGI); selects the Maps cluster URL. */
 static volatile int g_alt_rgi_active = 0;
 
 static int alt_zone_mode_get(void) { return __atomic_load_n(&g_alt_zone_mode, __ATOMIC_ACQUIRE); }
 static void alt_zone_mode_set(int mode) {
     __atomic_store_n(&g_alt_zone_mode, mode, __ATOMIC_RELEASE);
-}
-static int alt_zone_dur_get(void) { return __atomic_load_n(&g_alt_zone_dur, __ATOMIC_ACQUIRE); }
-static void alt_zone_dur_set(int dur) {
-    if (dur < 0) dur = 0;
-    if (dur > 5000) dur = 5000;
-    __atomic_store_n(&g_alt_zone_dur, dur, __ATOMIC_RELEASE);
 }
 static int alt_rgi_active_get(void) { return __atomic_load_n(&g_alt_rgi_active, __ATOMIC_ACQUIRE); }
 static void alt_rgi_active_set(int active) {
@@ -2533,34 +2523,16 @@ static void zone_cmd_done(int status, void *resp, void *ctx)
     LOG_INFO(LOG_MODULE, "updateViewArea ack: mode=%d gen=%u status=%d%s",
              mode, (unsigned)gen, status, ap_status(status));
     zone_send_ack(mode, status);
-    if (!alt_user_enable_get() || mode != alt_zone_mode_get())
+    if (status != 0 || !alt_user_enable_get() || mode != alt_zone_mode_get() ||
+        __atomic_load_n(&g_alt_shown_ui_gen, __ATOMIC_ACQUIRE) != gen)
         return;
 
+    /* A zone that keeps the URL needs nothing more: the phone lays the card out
+     * again by itself (see the safe-area centre note at CLASSICSCREEN_SAFE_X). */
     const char *want_url = alt_cluster_url_for_mode(mode);
-    const char *shown_url = NULL;
-    const char *temp_url = NULL;
-    uint32_t shown_gen = 0;
-    unsigned epoch = 0;
-    alt_settle_snapshot(&shown_url, &shown_gen, &temp_url, &epoch);
-    if (!shown_url || shown_gen != gen)
-        return;
-
-    if (status == 0) {
-        if (alt_url_same(want_url, shown_url)) {
-            /* Same URL in the new zone: the phone does not act on a repeat, so the
-             * position is re-applied once it has finished the switch. */
-            alt_settle_start(gen, mode, alt_zone_dur_get(), want_url, epoch, 0);
-        } else if (temp_url && alt_url_same(shown_url, temp_url)) {
-            /* Interrupted during gap_ms while the phone held the temporary hop: wait
-             * for this new transition to finish, then apply want_url directly. */
-            alt_settle_start(gen, mode, alt_zone_dur_get(), want_url, epoch, 1);
-        } else {
-            (void)alt_show_ui_for_mode(gen, mode, "viewArea-ack");
-        }
-    } else if (temp_url && alt_url_same(shown_url, temp_url)) {
-        /* Switch failed after step 1 left the temporary hop active; restore at once. */
-        (void)alt_show_ui_for_mode(gen, mode, "viewArea-fail-restore");
-    }
+    const char *shown_url = __atomic_load_n(&g_alt_shown_ui_url, __ATOMIC_ACQUIRE);
+    if (shown_url && strcmp(want_url, shown_url))
+        (void)alt_show_ui_for_mode(gen, mode, "viewArea-ack");
 }
 
 static uint32_t alt_generation_for_session(void *session)
@@ -2692,7 +2664,7 @@ static void zone_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, ui
 
     /* Cache even before the RTSP session exists. The first IDR will apply the
      * latest Audi mode, making fast reconnect and pre-session View presses safe. */
-    alt_settle_note_zone_change(mode, dur);
+    alt_zone_mode_set(mode);
     gen = alt_generation_for_session(NULL);
     rc = zone_send_mode(gen, mode, dur, (void *)zone_cmd_done);
     if (rc != 0 && (!gen || alt_generation_is_current(gen))) zone_send_ack(mode, rc); /* no async completion on sync failure */
@@ -2941,9 +2913,8 @@ static void alt_kick_viewarea(uint32_t gen)
  * the child contentView, which trip updates can unhide (26.6 / 27.0 static analysis).
  * The normal protocol is app -> suggestUI{urls:[...]} -> HU chooses -> showUI{uuid,url};
  * stock 210 has no policy layer, so we choose: when the 111 stream first becomes
- * decodable, after an accepted view-area switch (at once when the URL changes, as a
- * position settle when it does not, see alt_settle_worker_main), and on every RGI edge from
- * Java (CMD_ALT_RGI is the runtime switch).
+ * decodable, after an accepted view-area switch when the URL changes, and on every
+ * RGI edge from Java (CMD_ALT_RGI is the runtime switch).
  *   Cards visible -> map + cards, ETA on; fullscreen uses the user's layout,
  *                    compact zones use topAligned.
  *   Hide cards when RGI is active -> /map = itemType 1 (map only), ETA off,
@@ -2978,333 +2949,9 @@ static const char *alt_cluster_url(void)
     return alt_cluster_url_for_mode(alt_zone_mode_get());
 }
 
-/* The map-only scene with another position; sent only as the first half of a position
- * settle. */
-#define ALT_CLUSTER_URL_RGI_ON_LEFT    "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=leftAligned&showSpeedLimit=no"
-#define ALT_CLUSTER_URL_RGI_ON_RIGHT   "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=rightAligned&showSpeedLimit=no"
-
-/* The same scene with another position, matching the car's steering-side automatic
- * column when possible (Left on LHD, Right on RHD) so step 1 produces minimal or zero
- * intermediate flicker before step 2 moves to the wanted position. */
-static const char *alt_cluster_url_other_position(const char *url, int rhd)
-{
-    if (!url) return NULL;
-    if (!strcmp(url, ALT_CLUSTER_URL_RGI_ON))
-        return rhd ? ALT_CLUSTER_URL_RGI_ON_RIGHT : ALT_CLUSTER_URL_RGI_ON_LEFT;
-    if (!strcmp(url, ALT_CLUSTER_URL_RGI_OFF_CENTER))
-        return rhd ? ALT_CLUSTER_URL_RGI_OFF_RIGHT : ALT_CLUSTER_URL_RGI_OFF_LEFT;
-    if (!strcmp(url, ALT_CLUSTER_URL_RGI_OFF_LEFT))
-        return rhd ? ALT_CLUSTER_URL_RGI_OFF_RIGHT : ALT_CLUSTER_URL_RGI_OFF_CENTER;
-    if (!strcmp(url, ALT_CLUSTER_URL_RGI_OFF_RIGHT))
-        return rhd ? ALT_CLUSTER_URL_RGI_OFF_CENTER : ALT_CLUSTER_URL_RGI_OFF_LEFT;
-    return NULL;
-}
-
-static int alt_url_same(const char *a, const char *b)
-{
-    return a == b || (a && b && !strcmp(a, b));
-}
-
-static int alt_show_ui_url_kind(uint32_t gen, int mode, const char *url,
-                                const char *reason, int is_temp_other);
-
-/* ---- position settle after a view-area switch ---------------------------------------
- *
- * What a car showed (2019 A4 B9, MU1316 P5087, LHD, Google Maps during guidance,
- * 2026-11-29 .. 2026-12-01; confirmed in iOS 27.2 DashBoard / CarPlaySupport /
- * AirPlaySender):
- *   - DashBoard drops a repeat showUI whose URL equals the previous URL without updating
- *     FBScene settings, and CRSUIInstrumentClusterSettingsDiffInspector only notifies on
- *     actual layoutJustification changes.
- *   - During a viewArea resize, CPSInstrumentClusterCardViewController viewDidLayoutSubviews
- *     calls _evaluateLayout (ignoring _layoutOverride) and snaps fullscreen >= ~498 px to
- *     the steering-side column (2=left on LHD, 3=right on RHD) and compact < ~498 px to
- *     center (1), racing early showUI commands across async IPC + the ~250 ms animation.
- *   - AirPlaySender updateViewArea only swaps kFigEndpointStreamProperty_ViewArea when
- *     visibleFrame stays 1440x542 and emits no video/control completion frame to the HU.
- *
- * So one monotonic-timed settle worker runs after an accepted zone switch that keeps
- * the URL: wait >=450 ms (scaled above dur+200 when dur > 250 ms), send an intermediate
- * position (matching the steering side), wait 200 ms, then send the wanted position.
- * Redundant same-URL suggestUI echoes do not cancel step 1; real zone/config/RGI/
- * enable/generation transitions cancel or adapt cleanly. */
-static unsigned g_alt_settle_wait_ms = 450; /* ack -> other position; 0 = no settle */
-static unsigned g_alt_settle_gap_ms = 200;  /* other position -> wanted position */
-
-static struct {
-    pthread_mutex_t lock;
-    alt_monotonic_condition_t cond;
-    pthread_t thread;
-    int created;
-    int exited;
-    int stop;
-    int active;
-    int step;
-    int skip_other;
-    uint32_t shown_ui_gen;
-    const char *shown_ui_url;
-    const char *temp_url;
-    unsigned zone_epoch;
-    unsigned settle_epoch;
-    uint64_t seq;
-    uint32_t gen;
-    unsigned epoch;
-    int mode;
-    const char *url;
-    unsigned gap_ms;
-    uint64_t deadline_us;
-} g_alt_settle = {
-    .lock = PTHREAD_MUTEX_INITIALIZER,
-    .cond = {.fallback = PTHREAD_COND_INITIALIZER, .active = &g_alt_settle.cond.fallback}
-};
-
-static unsigned alt_settle_wait_for_dur(int dur)
-{
-    unsigned wait_ms = g_alt_settle_wait_ms;
-    if (!wait_ms) return 0;
-    if (dur > 250) {
-        unsigned scaled = (unsigned)dur + 200u;
-        if (scaled > wait_ms) wait_ms = scaled;
-    }
-    return wait_ms;
-}
-
-static void alt_settle_wake_locked(void)
-{
-    ++g_alt_settle.seq;
-    if (g_alt_settle.active) {
-        g_alt_settle.active = 0;
-        pthread_cond_broadcast(g_alt_settle.cond.active);
-    }
-}
-
-static void alt_settle_snapshot(const char **shown_url, uint32_t *shown_gen,
-                                const char **temp_url, unsigned *epoch)
-{
-    pthread_mutex_lock(&g_alt_settle.lock);
-    *shown_url = g_alt_settle.shown_ui_url;
-    *shown_gen = g_alt_settle.shown_ui_gen;
-    *temp_url = g_alt_settle.temp_url;
-    *epoch = g_alt_settle.zone_epoch;
-    pthread_mutex_unlock(&g_alt_settle.lock);
-}
-
-static void alt_settle_note_zone_change(int mode, int dur)
-{
-    pthread_mutex_lock(&g_alt_settle.lock);
-    if (mode != alt_zone_mode_get()) {
-        ++g_alt_settle.zone_epoch;
-        alt_settle_wake_locked();
-    }
-    alt_zone_dur_set(dur);
-    alt_zone_mode_set(mode);
-    pthread_mutex_unlock(&g_alt_settle.lock);
-}
-
-static void alt_settle_cancel(void)
-{
-    pthread_mutex_lock(&g_alt_settle.lock);
-    alt_settle_wake_locked();
-    pthread_mutex_unlock(&g_alt_settle.lock);
-}
-
-static void alt_settle_revoke(uint32_t gen)
-{
-    pthread_mutex_lock(&g_alt_settle.lock);
-    if (g_alt_settle.active && (!gen || g_alt_settle.gen == gen))
-        alt_settle_wake_locked();
-    if (!gen || g_alt_settle.shown_ui_gen == gen)
-        g_alt_settle.temp_url = NULL;
-    pthread_mutex_unlock(&g_alt_settle.lock);
-}
-
-/* Caller holds g_alt_settle.lock. Returns 1 when deadline for seq elapsed without
- * cancellation or stop; returns 0 on stop or state supersession. */
-static int alt_settle_wait_locked(uint64_t seq, uint64_t deadline_us)
-{
-    while (!g_alt_settle.stop && g_alt_settle.active && g_alt_settle.seq == seq) {
-        uint64_t now = alt_timing_now_us();
-        if (!now || now >= deadline_us)
-            return 1;
-        if (alt_condition_wait_until(&g_alt_settle.cond, &g_alt_settle.lock, deadline_us) == ETIMEDOUT)
-            return !g_alt_settle.stop && g_alt_settle.active && g_alt_settle.seq == seq;
-    }
-    return 0;
-}
-
-static void *alt_settle_worker_main(void *unused)
-{
-    (void)unused;
-    for (;;) {
-        uint64_t seq, deadline_us;
-        uint32_t gen, shown_gen;
-        unsigned epoch, cur_epoch, gap_ms;
-        int mode, step, skip_other;
-        const char *url, *shown_url, *temp_url, *other;
-
-        pthread_mutex_lock(&g_alt_settle.lock);
-        while (!g_alt_settle.stop && !g_alt_settle.active)
-            pthread_cond_wait(g_alt_settle.cond.active, &g_alt_settle.lock);
-        if (g_alt_settle.stop) {
-            g_alt_settle.exited = 1;
-            pthread_cond_broadcast(g_alt_settle.cond.active);
-            pthread_mutex_unlock(&g_alt_settle.lock);
-            return NULL;
-        }
-        seq = g_alt_settle.seq;
-        deadline_us = g_alt_settle.deadline_us;
-        if (!alt_settle_wait_locked(seq, deadline_us)) {
-            pthread_mutex_unlock(&g_alt_settle.lock);
-            continue;
-        }
-        gen = g_alt_settle.gen;
-        epoch = g_alt_settle.epoch;
-        mode = g_alt_settle.mode;
-        url = g_alt_settle.url;
-        gap_ms = g_alt_settle.gap_ms;
-        step = g_alt_settle.step;
-        skip_other = g_alt_settle.skip_other;
-        shown_url = g_alt_settle.shown_ui_url;
-        shown_gen = g_alt_settle.shown_ui_gen;
-        temp_url = g_alt_settle.temp_url;
-        cur_epoch = g_alt_settle.zone_epoch;
-        g_alt_settle.active = 0;
-        pthread_mutex_unlock(&g_alt_settle.lock);
-
-        if (!alt_user_enable_get() || !alt_generation_is_current(gen) ||
-            cur_epoch != epoch || alt_zone_mode_get() != mode || shown_gen != gen) {
-            LOG_INFO(LOG_MODULE, "alt: position settle dropped (state moved) gen=%u", (unsigned)gen);
-            continue;
-        }
-
-        if (step == 1 && !skip_other) {
-            other = alt_cluster_url_other_position(url, alt_rhd_get());
-            if (!other || !alt_url_same(shown_url, url) ||
-                !alt_url_same(alt_cluster_url_for_mode(mode), url)) {
-                LOG_INFO(LOG_MODULE, "alt: position settle dropped (url moved) gen=%u", (unsigned)gen);
-                continue;
-            }
-            if (alt_show_ui_url_kind(gen, mode, other, "viewArea-settle-other", 1) != 0)
-                continue;
-            if (!gap_ms) {
-                if (alt_user_enable_get() && alt_generation_is_current(gen))
-                    (void)alt_show_ui_for_mode(gen, alt_zone_mode_get(), "viewArea-settle-place");
-                continue;
-            }
-            pthread_mutex_lock(&g_alt_settle.lock);
-            if (!g_alt_settle.stop && !g_alt_settle.active &&
-                alt_user_enable_get() &&
-                g_alt_settle.seq == seq && g_alt_settle.zone_epoch == epoch &&
-                g_alt_settle.shown_ui_gen == gen &&
-                alt_url_same(g_alt_settle.shown_ui_url, other)) {
-                uint64_t now = alt_timing_now_us();
-                g_alt_settle.active = 1;
-                g_alt_settle.step = 2;
-                g_alt_settle.url = other;
-                g_alt_settle.deadline_us = now ? (now + (uint64_t)gap_ms * 1000u) : 0u;
-            }
-            pthread_mutex_unlock(&g_alt_settle.lock);
-            continue;
-        }
-
-        /* step == 2, or step == 1 with skip_other after an interrupted gap_ms switch */
-        const char *expected_cur = skip_other ? temp_url : url;
-        if (!expected_cur || !alt_url_same(shown_url, expected_cur)) {
-            LOG_INFO(LOG_MODULE, "alt: position settle place skipped (shown changed) gen=%u", (unsigned)gen);
-            continue;
-        }
-        (void)alt_show_ui_for_mode(gen, alt_zone_mode_get(), "viewArea-settle-place");
-    }
-}
-
-static int alt_settle_worker_start_locked(void)
-{
-    int rc;
-    if (g_alt_settle.stop) return kUnsupportedErr;
-    if (g_alt_settle.created) return 0;
-    rc = alt_condition_init(&g_alt_settle.cond);
-    if (rc) return kNoMemoryErr;
-    g_alt_settle.exited = 0;
-    rc = pthread_create(&g_alt_settle.thread, NULL, alt_settle_worker_main, NULL);
-    if (!rc) g_alt_settle.created = 1;
-    return rc ? kNoMemoryErr : 0;
-}
-
-static void alt_settle_shutdown(void)
-{
-    int collect = 0;
-    pthread_t thread;
-    uint64_t deadline;
-    pthread_mutex_lock(&g_alt_settle.lock);
-    g_alt_settle.stop = 1;
-    g_alt_settle.active = 0;
-    ++g_alt_settle.seq;
-    pthread_cond_broadcast(g_alt_settle.cond.active);
-    if (g_alt_settle.created) {
-        thread = g_alt_settle.thread;
-        deadline = alt_timing_now_us() + ALT_CMD_SHUTDOWN_WAIT_MS * UINT64_C(1000);
-        while (!g_alt_settle.exited) {
-            if (alt_condition_wait_until(&g_alt_settle.cond, &g_alt_settle.lock, deadline) != 0)
-                break;
-        }
-        if (g_alt_settle.exited) {
-            g_alt_settle.created = 0;
-            collect = 1;
-        }
-    }
-    pthread_mutex_unlock(&g_alt_settle.lock);
-    if (collect)
-        pthread_join(thread, NULL);
-    else if (g_alt_settle.created)
-        LOG_WARN(LOG_MODULE, "alt position settle stop timed out");
-}
-
-/* zone_cmd_done: arm the settle timer once per real zone change. */
-static void alt_settle_start(uint32_t gen, int mode, int dur, const char *url,
-                             unsigned epoch, int skip_other)
-{
-    unsigned wait_ms = alt_settle_wait_for_dur(dur);
-    int rc;
-    if (!alt_user_enable_get()) return;
-    if (!wait_ms) {
-        if (skip_other) (void)alt_show_ui_for_mode(gen, mode, "viewArea-ack");
-        return;
-    }
-    pthread_mutex_lock(&g_alt_settle.lock);
-    if (g_alt_settle.stop || g_alt_settle.zone_epoch != epoch ||
-        g_alt_settle.settle_epoch == epoch) {
-        pthread_mutex_unlock(&g_alt_settle.lock);
-        return;
-    }
-    rc = alt_settle_worker_start_locked();
-    if (rc == 0) {
-        uint64_t now = alt_timing_now_us();
-        g_alt_settle.settle_epoch = epoch;
-        g_alt_settle.active = 1;
-        g_alt_settle.step = 1;
-        g_alt_settle.skip_other = skip_other ? 1 : 0;
-        g_alt_settle.gen = gen;
-        g_alt_settle.epoch = epoch;
-        g_alt_settle.mode = mode;
-        g_alt_settle.url = url;
-        g_alt_settle.gap_ms = g_alt_settle_gap_ms;
-        g_alt_settle.deadline_us = now ? (now + (uint64_t)wait_ms * 1000u) : 0u;
-        ++g_alt_settle.seq;
-        pthread_cond_signal(g_alt_settle.cond.active);
-    }
-    pthread_mutex_unlock(&g_alt_settle.lock);
-    if (rc != 0 && skip_other)
-        (void)alt_show_ui_for_mode(gen, mode, "viewArea-ack");
-}
-
 static int alt_show_ui_for_mode(uint32_t gen, int mode, const char *reason)
 {
-    return alt_show_ui_url_kind(gen, mode, alt_cluster_url_for_mode(mode), reason, 0);
-}
-
-static int alt_show_ui_url_kind(uint32_t gen, int mode, const char *url,
-                                const char *reason, int is_temp_other)
-{
+    const char *url = alt_cluster_url_for_mode(mode);
     if (!gen) gen = alt_generation_for_session(NULL);
     if (!gen) {
         LOG_INFO(LOG_MODULE,
@@ -3320,21 +2967,8 @@ static int alt_show_ui_url_kind(uint32_t gen, int mode, const char *url,
     }
     int rc = alt_ship(gen, "showUI", p);
     if (rc == 0) {
-        pthread_mutex_lock(&g_alt_settle.lock);
-        const char *prev_url = g_alt_settle.shown_ui_url;
-        uint32_t prev_gen = g_alt_settle.shown_ui_gen;
-        g_alt_settle.shown_ui_url = url;
-        g_alt_settle.shown_ui_gen = gen;
-        if (is_temp_other) {
-            g_alt_settle.temp_url = url;
-        } else {
-            int was_temp = g_alt_settle.temp_url != NULL &&
-                           alt_url_same(prev_url, g_alt_settle.temp_url);
-            g_alt_settle.temp_url = NULL;
-            if (!alt_url_same(prev_url, url) || prev_gen != gen || was_temp)
-                alt_settle_wake_locked();
-        }
-        pthread_mutex_unlock(&g_alt_settle.lock);
+        __atomic_store_n(&g_alt_shown_ui_url, url, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_alt_shown_ui_gen, gen, __ATOMIC_RELEASE);
     }
     LOG_INFO(LOG_MODULE, "alt: showUI mode=%s rgi=%d reason=%s uuid=%s url=%s rc=%d%s",
              alt_zone_name(mode), (int)alt_rgi_active_get(),
@@ -3364,21 +2998,17 @@ static void rgi_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
 
 static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
-    int en, url_mode, layout, rhd;
+    int en, url_mode, layout;
     int url_changed, was_received;
     (void)type; (void)flags; (void)ctx;
     if (!payload || len < 3) return;
     en = payload[0] ? 1 : 0;
     url_mode = payload[1] ? 1 : 0;
     layout = (payload[2] <= 2) ? (int)payload[2] : ALT_LAYOUT_RIGHT;
-    rhd = (len >= 4) ? (payload[3] ? 1 : 0) : alt_rhd_get();
     url_changed = (url_mode != alt_url_mode_get()) || (layout != alt_layout_get());
     alt_user_enable_set(en);
     alt_url_mode_set(url_mode);
     alt_layout_set(layout);
-    alt_rhd_set(rhd);
-    if (!en || url_changed)
-        alt_settle_cancel();
     pthread_mutex_lock(&g_alt_cfg_lock);
     was_received = g_alt_cfg_received;
     g_alt_cfg_received = 1;
@@ -3387,11 +3017,11 @@ static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     if (was_received && url_changed && en) {
         int rc = alt_show_ui_for_mode(0, alt_zone_mode_get(), "cfg-change");
         (void)rc;
-        LOG_WARN(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d rhd=%d -> cluster url %s rc=%d%s",
-                 en, url_mode, layout, rhd, alt_cluster_url(), rc, ap_status(rc));
+        LOG_WARN(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d -> cluster url %s rc=%d%s",
+                 en, url_mode, layout, alt_cluster_url(), rc, ap_status(rc));
     } else {
-        LOG_INFO(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d rhd=%d%s",
-                 en, url_mode, layout, rhd, was_received ? "" : " (initial bus sync)");
+        LOG_INFO(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d%s",
+                 en, url_mode, layout, was_received ? "" : " (initial bus sync)");
     }
 }
 

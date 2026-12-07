@@ -384,12 +384,6 @@ static void expect_show_ui_total(unsigned expected, unsigned *out) {
         pthread_cond_wait(&test_cond, &test_lock);
     pthread_mutex_unlock(&test_lock);
 }
-/* Longer than any settle the tests configure (wait + gap). */
-static void settle_window(void) {
-    struct timespec ts = {0, 250 * 1000 * 1000};
-    while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
-    }
-}
 /* One accepted view-area switch: waits for its success ACK. */
 static void switch_zone(int mode) {
     uint8_t area[3] = {(uint8_t)mode, 0, 0};
@@ -448,7 +442,6 @@ static void cluster_url_policy(void) {
 
 int main(void) {
     alarm(10);
-    g_alt_settle_wait_ms = 0; /* the position settle runs only where it is under test */
     cluster_url_policy();
     cf_ok = 1;
     alt_enabled = 1;
@@ -610,145 +603,47 @@ int main(void) {
         release_object(cmd_other);
         release_object(cmd_suggest);
     }
-    /* Position settle.  The phone ignores a showUI whose URL it already has, and its
-     * own re-layout after a zone switch does not always end at the position.  So an
-     * accepted zone switch that keeps the URL is followed, after a wait, by showUI with
-     * another position and, after a gap, by showUI with the position.  The URLs are
+    /* View-area switches and showUI.  A switch that keeps the URL sends nothing more:
+     * the compact safe area is off centre, so the phone lays the card out again by
+     * itself.  A switch that changes the URL sends the new URL once.  The URLs are
      * spelled out here, independently of the production constants. */
     {
-        const char *off_left = "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=leftAligned&showSpeedLimit=no";
         const char *off_center = "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no";
         const char *off_right = "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=no";
         const char *map_center = "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=no";
-        const char *map_left = "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=leftAligned&showSpeedLimit=no";
-        const char *map_right = "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=rightAligned&showSpeedLimit=no";
-        unsigned shown, mark, va, other, pos;
-        g_alt_settle_wait_ms = 40;
-        g_alt_settle_gap_ms = 30;
+        unsigned shown;
+        /* two safe areas with one centre x leave a third-party card misplaced */
+        assert(2 * CLASSICSCREEN_SAFE_X + CLASSICSCREEN_SAFE_W != 2 * FULL_SAFE_X + FULL_SAFE_W);
+        assert(2 * SMALLSCREEN_SAFE_X + SMALLSCREEN_SAFE_W != 2 * FULL_SAFE_X + FULL_SAFE_W);
+        assert(CLASSICSCREEN_SAFE_X == 538 && CLASSICSCREEN_SAFE_W == 360);
+
         expect_show_ui_total(0, &shown); /* quiescent: nothing pending */
         alt_layout_set(ALT_LAYOUT_CENTER);
         assert(!alt_show_ui_for_mode(1, alt_zone_mode_get(), "test"));
         assert(!strcmp(wait_show_ui(++shown), off_center));
 
-        /* into a compact zone with the same URL */
-        pthread_mutex_lock(&test_lock);
-        mark = sent_count;
-        pthread_mutex_unlock(&test_lock);
+        /* Centre keeps its URL in every zone: no showUI follows a switch */
         switch_zone(ALT_ZONE_CLASSICSCREEN);
-        shown += 2;
-        assert(!strcmp(wait_show_ui(shown), off_center));
-        settle_window();
         expect_show_ui_total(shown, NULL);
-        pthread_mutex_lock(&test_lock);
-        other = 0;
-        for (unsigned i = mark; i < sent_count && !other; ++i)
-            if (!strcmp(sent[i].type, "showUI"))
-                other = i;
-        assert(other && !strcmp(sent[other].url, off_left));
-        pthread_mutex_unlock(&test_lock);
-
-        /* into fullscreen with the same URL: switch, wait, other position, gap, position */
-        pthread_mutex_lock(&test_lock);
-        mark = sent_count;
-        pthread_mutex_unlock(&test_lock);
         switch_zone(ALT_ZONE_FULLSCREEN);
-        shown += 2;
-        assert(!strcmp(wait_show_ui(shown), off_center));
-        settle_window();
         expect_show_ui_total(shown, NULL);
-        pthread_mutex_lock(&test_lock);
-        va = other = pos = 0;
-        for (unsigned i = mark; i < sent_count; ++i) {
-            if (!strcmp(sent[i].type, "updateViewArea") && !va)
-                va = i;
-            else if (!strcmp(sent[i].type, "showUI") && !other)
-                other = i;
-            else if (!strcmp(sent[i].type, "showUI"))
-                pos = i;
-        }
-        assert(va && other > va && pos > other && sent[va].value == 0);
-        assert(!strcmp(sent[other].url, off_left) && !strcmp(sent[pos].url, off_center));
-        assert(sent[other].time - sent[va].time >= 39000u);  /* the wait */
-        assert(sent[pos].time - sent[other].time >= 29000u); /* the gap */
-        pthread_mutex_unlock(&test_lock);
-
-        /* the same zone again is not a switch: no settle */
+        switch_zone(ALT_ZONE_SPORTSCREEN);
+        expect_show_ui_total(shown, NULL);
         switch_zone(ALT_ZONE_FULLSCREEN);
-        settle_window();
         expect_show_ui_total(shown, NULL);
 
-        /* map only (cards hidden during guidance): one URL for every zone and layout,
-         * so every switch is settled, through the map-only scene's own other position */
+        /* map only (cards hidden during guidance): one URL for every zone and layout */
         alt_rgi_active_set(1);
         assert(!alt_show_ui_for_mode(1, alt_zone_mode_get(), "test"));
         assert(!strcmp(wait_show_ui(++shown), map_center));
-        pthread_mutex_lock(&test_lock);
-        mark = sent_count;
-        pthread_mutex_unlock(&test_lock);
-        switch_zone(ALT_ZONE_SPORTSCREEN);
-        shown += 2;
-        assert(!strcmp(wait_show_ui(shown), map_center));
-        settle_window();
-        expect_show_ui_total(shown, NULL);
-        pthread_mutex_lock(&test_lock);
-        other = 0;
-        for (unsigned i = mark; i < sent_count && !other; ++i)
-            if (!strcmp(sent[i].type, "showUI"))
-                other = i;
-        assert(other && !strcmp(sent[other].url, map_left));
-        pthread_mutex_unlock(&test_lock);
-        alt_layout_set(ALT_LAYOUT_RIGHT); /* the layout does not matter while hidden */
+        switch_zone(ALT_ZONE_CLASSICSCREEN);
         switch_zone(ALT_ZONE_FULLSCREEN);
-        shown += 2;
-        assert(!strcmp(wait_show_ui(shown), map_center));
-        settle_window();
         expect_show_ui_total(shown, NULL);
-        alt_layout_set(ALT_LAYOUT_CENTER);
         alt_rgi_active_set(0);
         assert(!alt_show_ui_for_mode(1, alt_zone_mode_get(), "test"));
         assert(!strcmp(wait_show_ui(++shown), off_center));
 
-        /* a newer zone change during the wait cancels the settle; the newer one has
-         * its own, so two quick switches give one settle, not two */
-        switch_zone(ALT_ZONE_CLASSICSCREEN);
-        shown += 2;
-        assert(!strcmp(wait_show_ui(shown), off_center));
-        settle_window();
-        expect_show_ui_total(shown, NULL);
-        g_alt_settle_wait_ms = 120;
-        switch_zone(ALT_ZONE_FULLSCREEN);
-        switch_zone(ALT_ZONE_CLASSICSCREEN);
-        shown += 2;
-        assert(!strcmp(wait_show_ui(shown), off_center));
-        settle_window();
-        expect_show_ui_total(shown, NULL);
-
-        /* a zone change after the first half: waits for the new transition, then sends wanted once */
-        g_alt_settle_wait_ms = 40;
-        g_alt_settle_gap_ms = 150;
-        switch_zone(ALT_ZONE_FULLSCREEN);
-        assert(!strcmp(wait_show_ui(++shown), off_left));
-        pthread_mutex_lock(&test_lock);
-        mark = sent_count;
-        pthread_mutex_unlock(&test_lock);
-        switch_zone(ALT_ZONE_CLASSICSCREEN);
-        assert(!strcmp(wait_show_ui(++shown), off_center));
-        settle_window();
-        expect_show_ui_total(shown, NULL);
-        pthread_mutex_lock(&test_lock);
-        va = pos = 0;
-        for (unsigned i = mark; i < sent_count; ++i) {
-            if (!strcmp(sent[i].type, "updateViewArea") && !va)
-                va = i;
-            else if (!strcmp(sent[i].type, "showUI") && !pos)
-                pos = i;
-        }
-        assert(va && pos > va && sent[pos].time - sent[va].time >= 39000u);
-        pthread_mutex_unlock(&test_lock);
-
-        /* a failed switch during gap_ms restores the wanted URL instead of staying on temp */
-        switch_zone(ALT_ZONE_FULLSCREEN);
-        assert(!strcmp(wait_show_ui(++shown), off_left));
+        /* a failed switch sends no showUI */
         {
             uint8_t area[3] = {ALT_ZONE_CLASSICSCREEN, 0, 0};
             unsigned failed_before;
@@ -763,129 +658,14 @@ int main(void) {
                 assert(pthread_cond_timedwait(&test_cond, &test_lock, &until) != ETIMEDOUT);
             assert(acks[ack_count - 1].mode == ALT_ZONE_CLASSICSCREEN &&
                    acks[ack_count - 1].status == -6729);
+            fail_view = 0;
             pthread_mutex_unlock(&test_lock);
-            assert(!strcmp(wait_show_ui(++shown), off_center));
-            settle_window();
             expect_show_ui_total(shown, NULL);
-        }
-        g_alt_settle_gap_ms = 30;
-
-        /* RHD settles through Right (not Left), and 3-byte CMD_ALT_CFG preserves RHD */
-        {
-            uint8_t cfg_rhd[4] = {1, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_CENTER, 1};
-            uint8_t cfg_3[3] = {1, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_CENTER};
-            uint8_t cfg_lhd[4] = {1, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_CENTER, 0};
-            cfg_on_cmd(0, 0, cfg_rhd, sizeof(cfg_rhd), NULL);
-            pthread_mutex_lock(&test_lock);
-            mark = sent_count;
-            pthread_mutex_unlock(&test_lock);
             switch_zone(ALT_ZONE_FULLSCREEN);
-            shown += 2;
-            assert(!strcmp(wait_show_ui(shown), off_center));
-            settle_window();
-            expect_show_ui_total(shown, NULL);
-            pthread_mutex_lock(&test_lock);
-            other = 0;
-            for (unsigned i = mark; i < sent_count && !other; ++i)
-                if (!strcmp(sent[i].type, "showUI"))
-                    other = i;
-            assert(other && !strcmp(sent[other].url, off_right));
-            pthread_mutex_unlock(&test_lock);
-
-            cfg_on_cmd(0, 0, cfg_3, sizeof(cfg_3), NULL);
-            assert(alt_rhd_get() == 1);
-            alt_rgi_active_set(1);
-            assert(!alt_show_ui_for_mode(1, alt_zone_mode_get(), "test"));
-            assert(!strcmp(wait_show_ui(++shown), map_center));
-            pthread_mutex_lock(&test_lock);
-            mark = sent_count;
-            pthread_mutex_unlock(&test_lock);
-            switch_zone(ALT_ZONE_CLASSICSCREEN);
-            shown += 2;
-            assert(!strcmp(wait_show_ui(shown), map_center));
-            settle_window();
-            expect_show_ui_total(shown, NULL);
-            pthread_mutex_lock(&test_lock);
-            other = 0;
-            for (unsigned i = mark; i < sent_count && !other; ++i)
-                if (!strcmp(sent[i].type, "showUI"))
-                    other = i;
-            assert(other && !strcmp(sent[other].url, map_right));
-            pthread_mutex_unlock(&test_lock);
-
-            alt_rgi_active_set(0);
-            cfg_on_cmd(0, 0, cfg_lhd, sizeof(cfg_lhd), NULL);
-            assert(alt_rhd_get() == 0);
-            assert(!alt_show_ui_for_mode(1, alt_zone_mode_get(), "test"));
-            assert(!strcmp(wait_show_ui(++shown), off_center));
-        }
-
-        /* disabling AltScreen during wait_ms cancels the pending settle */
-        {
-            uint8_t cfg_off[4] = {0, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_CENTER, 0};
-            uint8_t cfg_on[4] = {1, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_CENTER, 0};
-            g_alt_settle_wait_ms = 120;
-            switch_zone(ALT_ZONE_FULLSCREEN);
-            cfg_on_cmd(0, 0, cfg_off, sizeof(cfg_off), NULL);
-            settle_window();
-            expect_show_ui_total(shown, NULL);
-            cfg_on_cmd(0, 0, cfg_on, sizeof(cfg_on), NULL);
-        }
-
-        /* redundant same-URL suggestUI during wait_ms does not drop step 1 */
-        {
-            fake_cf_t *cmd_suggest = make_string(NULL, "suggestUI", 0);
-            void *resp_ptr = NULL;
-            hook_control_ctx_t ctrl = {0};
-            g_alt_settle_wait_ms = 60;
-            switch_zone(ALT_ZONE_CLASSICSCREEN);
-            ctrl.session = one;
-            ctrl.command = cmd_suggest;
-            ctrl.response_out = &resp_ptr;
-            alt_on_control(&ctrl);
-            assert(ctrl.handled && ctrl.result == 0);
-            ++shown;
-            shown += 2;
-            assert(!strcmp(wait_show_ui(shown), off_center));
-            settle_window();
-            expect_show_ui_total(shown, NULL);
-            release_object(cmd_suggest);
-        }
-
-        /* animationDurationMillis > 250 ms scales settle wait above 250 ms */
-        g_alt_settle_wait_ms = 40;
-        assert(alt_settle_wait_for_dur(0) == 40);
-        assert(alt_settle_wait_for_dur(250) == 40);
-        assert(alt_settle_wait_for_dur(500) == 700);
-        g_alt_settle_wait_ms = 450;
-        assert(alt_settle_wait_for_dur(250) == 450);
-        assert(alt_settle_wait_for_dur(500) == 700);
-        g_alt_settle_wait_ms = 40;
-
-        /* a failed switch starts no settle */
-        {
-            uint8_t area[3] = {ALT_ZONE_FULLSCREEN, 0, 0};
-            unsigned failed_before;
-            pthread_mutex_lock(&test_lock);
-            fail_view = 1;
-            failed_before = ack_count;
-            pthread_mutex_unlock(&test_lock);
-            zone_on_cmd(0, 0, area, 3, NULL);
-            alt_deadline_after_ms(&until, 1500);
-            pthread_mutex_lock(&test_lock);
-            while (ack_count == failed_before)
-                assert(pthread_cond_timedwait(&test_cond, &test_lock, &until) != ETIMEDOUT);
-            assert(acks[ack_count - 1].mode == ALT_ZONE_FULLSCREEN &&
-                   acks[ack_count - 1].status == -6729);
-            pthread_mutex_unlock(&test_lock);
-            settle_window();
             expect_show_ui_total(shown, NULL);
         }
 
-        /* Left and Right change on the way in: one showUI each way, no settle */
-        pthread_mutex_lock(&test_lock);
-        mark = sent_count;
-        pthread_mutex_unlock(&test_lock);
+        /* Left and Right change on the way in: one showUI each way */
         alt_layout_set(ALT_LAYOUT_RIGHT);
         assert(!alt_show_ui_for_mode(1, alt_zone_mode_get(), "test"));
         assert(!strcmp(wait_show_ui(++shown), off_right));
@@ -893,13 +673,7 @@ int main(void) {
         assert(!strcmp(wait_show_ui(++shown), off_center));
         switch_zone(ALT_ZONE_FULLSCREEN);
         assert(!strcmp(wait_show_ui(++shown), off_right));
-        settle_window();
         expect_show_ui_total(shown, NULL);
-        pthread_mutex_lock(&test_lock);
-        for (unsigned i = mark; i < sent_count; ++i)
-            assert(strcmp(sent[i].url, off_left) && strcmp(sent[i].url, map_left));
-        pthread_mutex_unlock(&test_lock);
-        g_alt_settle_wait_ms = 0; /* off for the rest */
     }
     /* Concurrent rapid area changes exercise real completion/state reads. */
     for (unsigned i = 0; i < 24; ++i) {
