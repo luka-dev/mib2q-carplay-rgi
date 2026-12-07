@@ -58,6 +58,8 @@ startup error, never a silent fallback.
 - Signing runs against factory `libcrypto.so.2` through `qnx_filemfi.c`;
   no key material is logged. The daemon logs only the key type and sizes
   (`[mfi] file identity selected`, `[file-mfi] loaded ec-p256 identity`).
+  The hook logs `file identity active` at WARN in `/tmp/carplay_hook.log`.
+- RSA keys other than 1024-bit are rejected at load.
 
 ## 🧪 Validation status
 
@@ -65,9 +67,13 @@ Host suites execute the production C shim and the hook adapter against the
 pinned fixture plus generated RSA material (`run_tests.sh`
 `file_mfi_shim_test`/`file_mfi_hook_test`, `cargo test --test file_mfi`).
 Chip cars are unaffected: without the variables every new branch forwards
-to stock. A hub-less vehicle run is still needed to confirm the phone
-accepts the imported identity end to end; capture the daemon log if it
-does not proceed past iAP2 authentication.
+to stock. A hub-less ER P5152 unit completed iAP2 authentication and a
+wireless session with an imported P-256 identity.
+
+Hub-less cars may also lack the CarPlay FEC. Authentication then succeeds,
+but stock SI refuses the session: the daemon logs `SI policy denied` and
+SI logs `appFecInfo=FecState: [... carplay=DENIED ...]`. Enable the FEC
+(M.I.B. AIO patch) before debugging the identity.
 
 ## 🔗 Implementation
 
