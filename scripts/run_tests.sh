@@ -152,6 +152,8 @@ openssl req -new -x509 -key "$OUT/fm_rsa.pem" -subj "/CN=MHI2Q file MFi test" \
 openssl pkey -in "$OUT/fm_rsa.pem" -outform DER -out "$OUT/fm_rsa_key.der" 2>/dev/null
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
     -outform DER -out "$OUT/fm_ec2.der" 2>/dev/null
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
+    -outform DER -out "$OUT/fm_rsa2048.der" 2>/dev/null
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
     -fsanitize=address,undefined $OPENSSL_CPPFLAGS -Iwireless/daemon/src \
     tests/file_mfi_shim_test.c wireless/daemon/src/qnx_filemfi.c \
@@ -164,7 +166,7 @@ if [ -n "$OPENSSL_HINT" ]; then
     fi
 fi
 "$OUT/file_mfi_shim" tests/carplay_lab/fixtures/diplay_mfi \
-    "$OUT/fm_rsa_key.der" "$OUT/fm_rsa_cert.der" "$OUT/fm_ec2.der"
+    "$OUT/fm_rsa_key.der" "$OUT/fm_rsa_cert.der" "$OUT/fm_ec2.der" "$OUT/fm_rsa2048.der"
 unset MHI2Q_FILEMFI_LIBCRYPTO
 
 printf '%-32s ' file_mfi_hook_test

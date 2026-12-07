@@ -4,6 +4,7 @@
  * only to verify signatures independently.
  *
  * Usage: file_mfi_shim_test FIXTURE_DIR RSA_KEY_DER RSA_CERT_DER EC_KEY2_DER
+ *        RSA2048_KEY_DER
  */
 #include <assert.h>
 #include <stdint.h>
@@ -198,11 +199,12 @@ static void check_reject(const uint8_t *cert, size_t cert_len,
 int main(int argc, char **argv)
 {
     char cert_path[1024], key_path[1024];
-    uint8_t *cert, *key, *rsa_key, *rsa_cert, *ec_key2;
+    uint8_t *cert, *key, *rsa_key, *rsa_cert, *ec_key2, *rsa_big;
     uint8_t digest32[32], sig64[64], digest20[20], sig128[128];
+    uint8_t guarded[128 + 256];
     unsigned sig_len = 0;
-    size_t cert_len, key_len, rsa_key_len, rsa_cert_len, ec_key2_len;
-    assert(argc == 5);
+    size_t cert_len, key_len, rsa_key_len, rsa_cert_len, ec_key2_len, rsa_big_len, i;
+    assert(argc == 6);
     assert(snprintf(cert_path, sizeof(cert_path), "%s/certificate.p7b", argv[1]) > 0);
     assert(snprintf(key_path, sizeof(key_path), "%s/identity.pk8", argv[1]) > 0);
     cert = read_file(cert_path, &cert_len, 1280);
@@ -210,6 +212,7 @@ int main(int argc, char **argv)
     rsa_key = read_file(argv[2], &rsa_key_len, 2048);
     rsa_cert = read_file(argv[3], &rsa_cert_len, 1280);
     ec_key2 = read_file(argv[4], &ec_key2_len, 2048);
+    rsa_big = read_file(argv[5], &rsa_big_len, 2048);
     assert(cert_len == 607 && key_len == 67);
 
     assert(mhi2q_filemfi_key_type(key, (unsigned)key_len) == 2);
@@ -239,6 +242,17 @@ int main(int argc, char **argv)
     assert(mhi2q_filemfi_sign_rsa(rsa_key, (unsigned)rsa_key_len, NULL, sig128, &sig_len) != 0);
     assert(mhi2q_filemfi_sign_ecdsa_raw(key, (unsigned)key_len, NULL, sig64) != 0);
 
+    /* RSA-2048 would make RSA_sign write 256 bytes into the 128-byte
+     * buffer: it must be rejected before signing, with nothing written past
+     * the signature area. */
+    assert(mhi2q_filemfi_key_type(rsa_big, (unsigned)rsa_big_len) == -1);
+    memset(guarded, 0xa5, sizeof(guarded));
+    assert(mhi2q_filemfi_sign_rsa(rsa_big, (unsigned)rsa_big_len, digest20,
+                                  guarded, &sig_len) != 0);
+    assert(sig_len == 0);
+    for (i = 128; i < sizeof(guarded); i++)
+        assert(guarded[i] == 0xa5);
+
     check_reject(cert, cert_len, key, key_len);
     check_reject(rsa_cert, rsa_cert_len, rsa_key, rsa_key_len);
 
@@ -247,6 +261,7 @@ int main(int argc, char **argv)
     free(rsa_key);
     free(rsa_cert);
     free(ec_key2);
+    free(rsa_big);
     printf("file_mfi_shim_test passed\n");
     return 0;
 }
