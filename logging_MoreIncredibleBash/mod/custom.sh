@@ -181,7 +181,8 @@ for f in /mnt/system/etc/eso/production/dio_manager.json \
          /mnt/app/root/rc.local /mnt/system/etc/boot/boot.sh \
          /mnt/app/root/hooks/carplay_startup.sh \
          /mnt/app/root/hooks/wireless_si_runtime.sh \
-         /mnt/app/root/hooks/pf_reload_wireless.sh; do
+         /mnt/app/root/hooks/pf_reload_wireless.sh \
+         /mnt/app/root/hooks/airplay210.profile; do
     [ -f "$f" ] && cp "$f" "$OUT/config/" 2>/dev/null
 done
 

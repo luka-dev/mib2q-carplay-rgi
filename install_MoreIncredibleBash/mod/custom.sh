@@ -717,6 +717,8 @@ patch_wifi() { wifi_runtime_action install; }
 # ---- Wireless CarPlay stack (firmware-agnostic btstack + SI + daemon + autostart) ----
 # Patches THIS unit's own btstack and smartphone_integrator on-device using verified
 # symbol/signature patchers (works on US, ER, JP, and any compatible MHI2Q train).
+# The AirPlay receiver's functions are located in THIS unit's libairplay.so (exported ones
+# by name, internal ones by unique signature) and their addresses handed to the hook.
 # Foreign/unsupported binaries skip wireless cleanly (rc=4) and keep full wired CarPlay.
 BT_BIN=/mnt/app/eso/bin/apps/btstack
 SI_WIRELESS_DIR=/mnt/app/root/si-wireless
@@ -725,6 +727,7 @@ BOOT_SH=/mnt/system/etc/boot/boot.sh
 WIRELESS_DIR=/mnt/persist/carplay
 WIRELESS_PAIRING_DIR=$WIRELESS_DIR/pairing
 WIRELESS_ENV=$WIRELESS_DIR/wireless_carplay.env
+AIRPLAY_PROFILE=/mnt/app/root/hooks/airplay210.profile
 WIRELESS_ACTIVE=0
 
 install_one() {
@@ -745,28 +748,35 @@ patch_wireless() {
     done
     "$mp" -X heapsize=16M "$RES/wireless_install.py" verify-stage "$WDIR" ||
         { echo "FAILED wireless payload verification"; return 1; }
-    "$mp" -X heapsize=8M "$RES/wireless_install.py" check-airplay "$AIRPLAY_LIB"; rc=$?
+    ap_profile=/tmp/airplay210.profile.$$
+    rm -f "$ap_profile"
+    "$mp" -X heapsize=16M "$RES/wireless_install.py" check-airplay "$AIRPLAY_LIB" "$ap_profile"; rc=$?
     case $rc in
-        0) ;;
-        4) echo "  WARN wireless CarPlay skipped for ${TRAIN:-unknown train} (AirPlay receiver check, see result above) - wired CarPlay active"; return 0 ;;
-        *) echo "FAILED wireless libairplay compatibility check"; return 1 ;;
+        0) [ -s "$ap_profile" ] || { rm -f "$ap_profile"; echo "FAILED wireless AirPlay receiver profile was not written"; return 1; } ;;
+        4) rm -f "$ap_profile"
+           echo "  WARN wireless CarPlay skipped for ${TRAIN:-unknown train} (AirPlay receiver check, see result above) - wired CarPlay active"; return 0 ;;
+        *) rm -f "$ap_profile"; echo "FAILED wireless libairplay compatibility check"; return 1 ;;
     esac
     "$mp" -X heapsize=32M "$RES/btstack_patcher.py" check "$WDIR" "$BT_BIN"; rc=$?
     case $rc in
         0|3) ;;
-        4) echo "  WARN wireless CarPlay skipped (btstack layout unsupported) - wired CarPlay active"; return 0 ;;
-        *) echo "FAILED wireless btstack compatibility check"; return 1 ;;
+        4) rm -f "$ap_profile"; echo "  WARN wireless CarPlay skipped (btstack layout unsupported) - wired CarPlay active"; return 0 ;;
+        *) rm -f "$ap_profile"; echo "FAILED wireless btstack compatibility check"; return 1 ;;
     esac
     "$mp" -X heapsize=32M "$RES/si_wireless_patcher.py" check "$SI_BIN"; rc=$?
     case $rc in
         0|3) ;;
-        4) echo "  WARN wireless CarPlay skipped (smartphone_integrator layout unsupported) - wired CarPlay active"; return 0 ;;
-        *) echo "FAILED wireless SI compatibility check"; return 1 ;;
+        4) rm -f "$ap_profile"; echo "  WARN wireless CarPlay skipped (smartphone_integrator layout unsupported) - wired CarPlay active"; return 0 ;;
+        *) rm -f "$ap_profile"; echo "FAILED wireless SI compatibility check"; return 1 ;;
     esac
     if [ -f "$BOOT_SH" ]; then
         /bin/sh "$WDIR/hooks/rc_local_manage.sh" preflight "$RC_LOCAL" "$BOOT_SH" ||
-            { echo "  WARN wireless CarPlay skipped ($BOOT_SH lacks startup.sh anchor) - wired CarPlay active"; return 0; }
+            { rm -f "$ap_profile"; echo "  WARN wireless CarPlay skipped ($BOOT_SH lacks startup.sh anchor) - wired CarPlay active"; return 0; }
     fi
+    # The hook reads this before it touches the receiver; it must be in place before activation.
+    install_one "$ap_profile" "$AIRPLAY_PROFILE" 644; rc=$?
+    rm -f "$ap_profile"
+    [ "$rc" -eq 0 ] || return 1
     backup_once "$BT_BIN" "$BT_BIN.carplay-stock" || return 1
     backup_once "$SI_BIN" "$SI_BIN.carplay-stock" || return 1
     mkdir -p "$SI_WIRELESS_DIR" || { echo "FAILED mkdir $SI_WIRELESS_DIR"; return 1; }
@@ -841,7 +851,8 @@ uninstall_wireless() {
              /mnt/app/root/hooks/carplay_install_prep \
              /mnt/app/root/hooks/wireless_si_runtime.sh \
              /mnt/app/root/hooks/pf_reload_wireless.sh \
-             /mnt/app/root/hooks/rc_local_manage.sh; do
+             /mnt/app/root/hooks/rc_local_manage.sh \
+             "$AIRPLAY_PROFILE"; do
         [ -e "$f" ] && rm -f "$f"
     done
     rm -rf "$SI_WIRELESS_DIR" /mnt/app/root/si-wireless-stage2 "$WIRELESS_DIR"

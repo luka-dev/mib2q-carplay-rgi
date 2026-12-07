@@ -4,7 +4,11 @@ Only the test phone loads raw Ed/Curve/ChaCha primitives. Its SRP, HKDF,
 TLV exchange and HTTP framing are implemented independently in the probe.
 """
 from hashlib import sha256
+import os
+from pathlib import Path
 import shutil
+import subprocess
+import sys
 import re
 from tests.carplay_lab.qnx.qemu_capture import AUDI, REPO, docker
 
@@ -14,6 +18,24 @@ def prepare(work, media=False, lifecycle=False, active_stop=False):
                     'advanced/MU1316-appimg/eso/lib/libairplay.so')
     if sha256(stock.read_bytes()).hexdigest() != '01c116b1674215daa0602d556a6d9b2eb48c2113ca294ea1f5d58787e3f656f2':
         raise RuntimeError('stock 210 changed')
+    # CARPLAY_LAB_AIRPLAY boots another train's stock receiver (a path below the
+    # firmware tree). The installer's own detection writes the address profile,
+    # as on a unit; the hook has no other source of addresses.
+    # CARPLAY_LAB_AIRPLAY_PROFILE=0 leaves the profile out, which the hook must
+    # answer by staying out of the receiver.
+    other = os.environ.get('CARPLAY_LAB_AIRPLAY')
+    profile = None
+    if other:
+        stock = Path(other).resolve()
+        stock.relative_to(AUDI)
+    if os.environ.get('CARPLAY_LAB_AIRPLAY_PROFILE', '1') != '0':
+        profile = work / 'airplay210.profile'
+        info = subprocess.run([sys.executable, str(REPO / 'deploy/binpatch/wireless_install.py'),
+                               'check-airplay', str(stock), str(profile)],
+                              check=True, capture_output=True, text=True).stdout.strip()
+        print(f'[fixture] receiver {stock.relative_to(AUDI)}: {info}')
+    else:
+        print(f'[fixture] receiver {stock.relative_to(AUDI)} without an address profile')
     shutil.copyfile(REPO / 'build/wireless/libcarplay_hook.so', work / 'libcarplay_hook.so')
     # Export raw primitives for the independent client only; never preload it.
     prototypes = [
@@ -72,7 +94,7 @@ def prepare(work, media=False, lifecycle=False, active_stop=False):
                  '    CARPLAY_DIO_OWNER_MODE=wireless\n'
                  '    CP_WIRELESS_PAIRING=1\n'
                  '    CP_PAIRING_DIR=/mnt/pairing/store\n'
-                 '    LD_PRELOAD=/proc/boot/libcarplay_hook.so:/proc/boot/libdio_capture_probe.so:/proc/boot/libdioprobe.so\n')
+                 '    LD_PRELOAD=/proc/boot/libdio_capture_probe.so:/proc/boot/libcarplay_hook.so:/proc/boot/libdioprobe.so\n')
     replace_once('    /proc/boot/ifconfig lo0 alias 10.0.0.16\n',
                  '    /proc/boot/ifconfig lo0 alias 10.0.0.16\n'
                  '    /proc/boot/load-hook\n'
@@ -87,6 +109,8 @@ def prepare(work, media=False, lifecycle=False, active_stop=False):
     for name in ('libcarplay_hook.so', 'libphone_crypto.so', 'independent-srp-qemu',
                  'load-hook', 'pairing-store-qemu'):
         assets += f'/proc/boot/{name}=/work/{name}\n'
+    if profile:
+        assets += '[perms=+r] /mnt/app/root/hooks/airplay210.profile=/work/airplay210.profile\n[perms=+r,+x]\n'
     sdk = '/opt/qnx650/target/qnx6/armle-v7'
     for name, path in [('devb-ram', 'sbin'), ('mount', 'bin'), ('io-blk.so', 'lib/dll'),
                        ('cam-disk.so', 'lib/dll'), ('fs-qnx4.so', 'lib/dll'),

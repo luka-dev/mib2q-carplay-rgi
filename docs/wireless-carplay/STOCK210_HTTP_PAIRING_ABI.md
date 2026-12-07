@@ -122,6 +122,11 @@ dispatch, message read, socket write, state machine and original finalizer.
 The current [fingerprint table](../../hook/wireless/stock210_fingerprint.h)
 contains 23 prefixes after the media/readiness extensions.
 `cp210_matches` also checks ARM32 and the Create/request relative addresses.
+The addresses quoted in this document are those of the US/ER/JP layout. On every
+layout the installer finds the functions in the unit's library and records them in
+`airplay210.profile`; `cp210_matches` applies the 23 prefixes at the recorded addresses.
+The hook holds no addresses of its own: without a valid profile it leaves the receiver alone.
+[Layout detection](README.md#firmware-compatibility)
 This is an ABI guard for the pinned image, not a whole-file integrity check.
 
 Pairing and [media](STOCK210_MEDIA_CRYPTO_ABI.md) are enabled by default for the admitted wireless child. The receiver reads `CARPLAY_DIO_OWNER_MODE` and the per-feature diagnostic overrides. [Feature selection](../../hook/framework/common.h)

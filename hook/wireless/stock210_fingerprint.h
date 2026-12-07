@@ -1,4 +1,7 @@
-/* Pinned stock 210.81 ARM instruction bytes; generated from verified ELF. */
+/* Pinned stock 210.81 ARM instruction bytes; generated from verified ELF.
+ * `address` is where the function sits in the US/ER/JP library. It labels the
+ * entry for the installer's scanner and the tests; the hook compares only the
+ * bytes, at the addresses the installer's profile gives. */
 static const struct { uintptr_t address; uint8_t bytes[16]; } cp210_fingerprints[] = {
     { 0x6c324, { 0xf0, 0x45, 0x2d, 0xe9, 0xc, 0xd0, 0x4d, 0xe2, 0x1, 0x40, 0xa0, 0xe1, 0x0, 0xa0, 0xa0, 0xe1 } },
     { 0x302e0, { 0xf0, 0x4f, 0x2d, 0xe9, 0x1c, 0x30, 0x2, 0xe3, 0xa1, 0xdf, 0x4d, 0xe2, 0x20, 0x20, 0x2, 0xe3 } },

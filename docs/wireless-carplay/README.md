@@ -22,13 +22,27 @@ The table records the results of running those checks independently on stock fil
 | MHI2Q firmware | AirPlay receiver | Bluetooth stack | Smartphone Integrator | Installer outcome |
 | --- | --- | --- | --- | --- |
 | US P5087, ER P5092, JP P1017 | Pass | Pass | Pass | Proceeds with wireless installation |
-| CN K1004, CN P1404 | No matching profile | Pass | Pass | Skips the wireless component and keeps wired CarPlay available |
+| CN K1004, CN P1404 | Pass, layout detected | Pass | Pass | Proceeds with wireless installation; wireless has yet to run on a CN car |
 | US P5145, ER P5152 | Unverified | Unverified | Unverified | Stock files needed for verification |
 
-All five inspected receivers contain the AirPlay version string `210.81`. The CN
-libraries have different binary layouts. The wireless integration depends on
-functions inside the receiver, so the installer checks the library itself.
-Its log includes the SHA-256 of an unmatched library to identify the exact build.
+All five inspected receivers contain the AirPlay version string `210.81` and the same
+receiver code. US, ER and JP share one binary layout; CN K1004 and CN P1404 each place the
+functions at different addresses. The wireless integration depends on functions inside the
+receiver, so the installer locates them in the unit's own library: exported functions by
+name, internal ones by an instruction signature that must occur exactly once. It writes the
+addresses to `/mnt/app/root/hooks/airplay210.profile` on every firmware, US/ER/JP included,
+and the hook checks the same pinned bytes at those addresses again before it touches the
+receiver. The hook carries no addresses of its own, so without a valid profile it leaves the
+receiver alone. A library where any function
+is missing, changed or ambiguous is skipped, and the log gives the reason and the library's
+SHA-256. Detection confirms that the pinned functions are present and unchanged; it cannot
+stand in for a drive, and CN audio uses receiver classes that differ from the US build.
+
+The QEMU [stock210 fixture](../../tests/carplay_lab/qnx/wireless_hook_fixture.py) boots either
+CN receiver with `CARPLAY_LAB_AIRPLAY=<libairplay.so>`. With the installer's profile, both
+complete the same pairing, encrypted control, screen, PCM and microphone sequence as the US
+receiver; without it the hook stays out, on the US receiver too. The fixture runs the US `dio_manager` and emulated
+audio and video sinks, so the CN `dio_manager` and real audio output remain car tests.
 [Installer check](../../deploy/binpatch/wireless_install.py) · [Runtime compatibility check](../../hook/wireless/stock210_abi.c).
 
 ## 📋 Current status

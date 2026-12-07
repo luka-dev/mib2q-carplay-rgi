@@ -5,24 +5,101 @@
 #include "../framework/ap_status.h"
 #include <dlfcn.h>
 #include <errno.h>
-static uintptr_t verified_base;
+#include "stock210_profile.h"
+#include "../framework/logging.h"
+#include <stdio.h>
+DEFINE_LOG_MODULE(W210ABI);
 
+#define CP210_FP_COUNT (sizeof(cp210_fingerprints) / sizeof(cp210_fingerprints[0]))
+static uintptr_t verified_base;
+static uint32_t verified_callsite_srcvers;
+
+/* The installer writes the unit's own addresses. They are the only source:
+ * without a valid file the hook leaves the receiver alone. */
+static int load_profile(struct cp210_profile *profile)
+{
+    char text[CP210_PROFILE_MAX_TEXT];
+    size_t got;
+    FILE *file = fopen(CP210_PROFILE_PATH, "rb");
+    if (!file) {
+        LOG_WARN(LOG_MODULE, "no %s: run the installer", CP210_PROFILE_PATH);
+        return 0;
+    }
+    got = fread(text, 1, sizeof(text), file);
+    if (got == sizeof(text) && fgetc(file) != EOF) got = sizeof(text) + 1;
+    fclose(file);
+    if (got > sizeof(text) || !cp210_profile_parse(text, got, CP210_FP_COUNT, profile)) {
+        LOG_WARN(LOG_MODULE, "ignoring malformed %s", CP210_PROFILE_PATH);
+        return 0;
+    }
+    return 1;
+}
+
+/* End of the loaded image's executable segment, read from its own ELF32
+ * program headers, so a profile can never make the checks read unmapped memory. */
+static uint32_t text_limit(uintptr_t base)
+{
+    const uint8_t *elf = (const uint8_t *)base;
+    uint32_t phoff, limit = 0;
+    uint16_t phentsize, phnum, i;
+    if (memcmp(elf, "\177ELF\001\001", 6)) return 0;
+    memcpy(&phoff, elf + 28, 4);
+    memcpy(&phentsize, elf + 42, 2);
+    memcpy(&phnum, elf + 44, 2);
+    if (phentsize != 32 || !phnum || phnum > 16 || phoff > 0x1000) return 0;
+    for (i = 0; i < phnum; ++i) {
+        uint32_t type, vaddr, memsz, flags;
+        const uint8_t *ph = elf + phoff + (uint32_t)i * 32;
+        memcpy(&type, ph, 4);
+        memcpy(&vaddr, ph + 8, 4);
+        memcpy(&memsz, ph + 20, 4);
+        memcpy(&flags, ph + 24, 4);
+        if (type == 1 && (flags & 1) && memsz < CP210_PROFILE_ADDR_LIMIT &&
+            vaddr < CP210_PROFILE_ADDR_LIMIT && vaddr + memsz > limit) limit = vaddr + memsz;
+    }
+    return limit;
+}
+
+/* Entry 0 is HTTPServerCreate and entry 1 the stock request handler; every
+ * pinned prologue must be present and the srcvers return site must follow a BL. */
+static int profile_matches(const struct cp210_profile *profile, uintptr_t base,
+                           void *create, void *request)
+{
+    size_t i;
+    uint32_t limit = text_limit(base);
+    if (profile->count != CP210_FP_COUNT || limit < 16 ||
+        profile->callsite_srcvers < 4 || profile->callsite_srcvers > limit ||
+        (uintptr_t)create - base != profile->fp[0] ||
+        (uintptr_t)request - base != profile->fp[1]) return 0;
+    for (i = 0; i < CP210_FP_COUNT; ++i)
+        if (profile->fp[i] > limit - 16 ||
+            memcmp((void *)(base + profile->fp[i]), cp210_fingerprints[i].bytes, 16)) return 0;
+    return ((const uint8_t *)(base + profile->callsite_srcvers - 4))[3] == 0xeb;
+}
+
+/* `offset` names a call site by its US/ER/JP address, used as an identifier only. */
 int cp210_callsite(void *caller, uintptr_t offset)
 {
-    return verified_base && (uintptr_t)caller == verified_base + offset;
+    if (!verified_base || offset != CP210_REF_CALLSITE_SRCVERS) return 0;
+    return (uintptr_t)caller == verified_base + verified_callsite_srcvers;
 }
 
 int cp210_matches(void *create, void *request)
 {
     Dl_info info;
+    struct cp210_profile profile;
     if (sizeof(void *) != 4 || !dladdr(create, &info) || !info.dli_fbase) return 0;
     uintptr_t base = (uintptr_t)info.dli_fbase;
-    if ((uintptr_t)create - base != 0x6c324u ||
-        (uintptr_t)request - base != 0x302e0u) return 0;
-    size_t i;
-    for (i = 0; i < sizeof(cp210_fingerprints) / sizeof(cp210_fingerprints[0]); ++i)
-        if (memcmp((void *)(base + cp210_fingerprints[i].address),
-                   cp210_fingerprints[i].bytes, 16)) return 0;
+    if (!load_profile(&profile)) return 0;
+    if (!profile_matches(&profile, base, create, request)) {
+        LOG_WARN(LOG_MODULE, "stock receiver layout not recognised (create=+%#lx request=+%#lx)",
+                 (unsigned long)((uintptr_t)create - base), (unsigned long)((uintptr_t)request - base));
+        return 0;
+    }
+    if (verified_base != base || verified_callsite_srcvers != profile.callsite_srcvers)
+        LOG_INFO(LOG_MODULE, "stock receiver verified by installer profile (create=+%#lx)",
+                 (unsigned long)profile.fp[0]);
+    verified_callsite_srcvers = profile.callsite_srcvers;
     verified_base = base;
     return 1;
 }

@@ -88,6 +88,11 @@ cc -std=gnu99 -O1 -Wall -Wextra -Werror -DMHI2Q_HTTP210_LAB -Ihook \
     tests/http210_composition_test.c -o "$OUT/http210_lab_composition"
 "$OUT/http210_lab_composition"
 
+printf '%-32s ' stock210_profile_test
+cc -std=gnu99 -O1 -Wall -Wextra -Werror -Ihook \
+    tests/stock210_profile_test.c -o "$OUT/stock210_profile"
+"$OUT/stock210_profile" tests/fixtures/airplay210_cn_k1004.profile
+
 printf '%-32s ' aac_fifo_test
 cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
     tests/aac_fifo_test.c -o "$OUT/aac_fifo"
@@ -442,6 +447,10 @@ bash scripts/audit_java_variants.sh
 
 printf '%-32s ' binpatch_test
 bash scripts/test_binpatch.sh
+printf '%-32s ' airplay_profile_test
+python3 -m unittest discover -s tests -p test_airplay_profile.py
+printf '%-32s ' airplay_layout_test
+bash scripts/test_airplay_layout.sh
 printf '%-32s ' network_patcher_test
 python3 -m unittest discover -s tests -p test_network_patcher.py
 printf '%-32s ' install_e2e_test

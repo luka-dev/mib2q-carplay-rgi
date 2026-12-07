@@ -5,7 +5,7 @@
 #   3) Standalone uninstall_MoreIncredibleBash back to byte-exact stock
 #   4) Pre-existing custom rc.local preserved across install + uninstall
 #   5) Upgrade from legacy wired-only install (already-widened PF + re-arm SI)
-#   6) Non-MU1316 firmware (CN K1004) skips wireless cleanly and keeps wired CarPlay
+#   6) CN K1004 with an unsupported btstack skips wireless cleanly and keeps wired CarPlay
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PKG_OUT=${PKG_OUT:-$ROOT/build/install_wireless}
@@ -122,7 +122,11 @@ make_unit() {
         cp "$ER_DIR/mcd" "$U/mnt/app/armle/usr/sbin/mcd"
         cp "$ER_DIR/deva-ctrl-qc.so" "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so"
     else
-        printf 'foreign-cn-btstack\n' > "$U/mnt/app/eso/bin/apps/btstack"
+        if [ "$kind" = cnw ]; then
+            cp "$CN_DIR/btstack" "$U/mnt/app/eso/bin/apps/btstack"
+        else
+            printf 'foreign-cn-btstack\n' > "$U/mnt/app/eso/bin/apps/btstack"
+        fi
         cp "$CN_DIR/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
         cp "$CN_DIR/libairplay.so" "$U/mnt/app/eso/lib/libairplay.so"
         cp "$CN_DIR/devnp-mrvl_wlan-sdiorm.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
@@ -185,6 +189,11 @@ for h in libcarplay_hook.so libcarplay_apac.so wireless-daemon dio_owner_exec wi
          wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
     [ -x "$U/mnt/app/root/hooks/$h" ] || fail fresh "missing executable hook $h"
 done
+# the receiver layout found in this unit's own libairplay.so, for the hook's load-time check
+grep -qx 'airplay210-profile 1' "$U/mnt/app/root/hooks/airplay210.profile" || fail fresh "receiver profile missing"
+grep -qx 'fp=0x6c324' "$U/mnt/app/root/hooks/airplay210.profile" &&
+    grep -qx 'callsite_srcvers=0x211cc' "$U/mnt/app/root/hooks/airplay210.profile" || fail fresh "receiver profile is not the US layout"
+[ "$(grep -c '^fp=' "$U/mnt/app/root/hooks/airplay210.profile")" = 23 ] || fail fresh "receiver profile entry count"
 # one hook (bridge merged), one daemon name, settings only under /mnt/persist/carplay
 for h in libdio_receiver_bridge.so mhi2q-wireless-daemon mhi2q-wireless-daemon.conf mhi2q_mdns_probe wireless_carplay.env; do
     [ ! -e "$U/mnt/app/root/hooks/$h" ] || fail fresh "legacy $h installed"
@@ -245,7 +254,7 @@ done
 
 # ---- 3. Standalone uninstall back to byte-exact stock ----
 run_uninstall || fail uninstall "uninstall failed"
-for h in wireless-daemon mdns_probe dio_owner_exec wireless_runtime wireless_autoconf carplay_install_prep wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
+for h in wireless-daemon mdns_probe dio_owner_exec wireless_runtime wireless_autoconf carplay_install_prep wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh airplay210.profile; do
     [ ! -e "$U/mnt/app/root/hooks/$h" ] || fail uninstall "$h not removed"
 done
 cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$US_APP/eso/bin/apps/btstack" || fail uninstall "btstack not restored"
@@ -337,7 +346,8 @@ else
     echo "SKIP #6 ER_P5092 (missing $ER_DIR)"
 fi
 
-# ---- 7. CN K1004 (MU1003): Wi-Fi patches dynamically; wireless skips cleanly (libairplay != 210.81) ----
+# ---- 7. CN K1004 (MU1003): Wi-Fi patches dynamically; the receiver layout is detected, and the
+#         placeholder btstack makes wireless skip cleanly without leaving a profile behind ----
 if [ -d "$CN_DIR" ]; then
 make_unit cn
 run_install "cat $T/cn" || fail cn-fallback "CN install failed"
@@ -346,6 +356,7 @@ grep -qx 'foreign-cn-btstack' "$U/mnt/app/eso/bin/apps/btstack" || fail cn-fallb
 [ ! -e "$U/mnt/app/root/rc.local" ] || fail cn-fallback "rc.local created on CN"
 cmp -s "$U/mnt/system/etc/boot/boot.sh" "$STOCK_BOOT" || fail cn-fallback "boot.sh touched on CN"
 [ ! -e "$U/mnt/app/root/hooks/wireless-daemon" ] || fail cn-fallback "wireless daemon installed on CN"
+[ ! -e "$U/mnt/app/root/hooks/airplay210.profile" ] || fail cn-fallback "receiver profile installed without wireless"
 [ -f "$U/mnt/app/eso/hmi/lsd/jars/carplay_hook_cn.jar" ] || fail cn-fallback "CN jar missing"
 grep -a -q 'MWLX' "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail cn-fallback "CN Wi-Fi driver not dynamically patched"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
@@ -356,6 +367,32 @@ run_uninstall || fail cn-uninstall "CN uninstall failed"
 cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$CN_DIR/devnp-mrvl_wlan-sdiorm.so" || fail cn-uninstall "CN Wi-Fi not restored"
 else
     echo "SKIP #7 CN_K1004 (missing $CN_DIR)"
+fi
+
+# ---- 7b. CN K1004 with its own btstack: every on-device check passes, so wireless installs with
+#          the receiver addresses of the CN layout, and uninstall returns the unit to stock ----
+if [ -f "$CN_DIR/btstack" ]; then
+make_unit cnw
+run_install "cat $T/cn" || fail cn-wireless "CN wireless install failed"
+grep -q 'Wireless CarPlay installed' "$T/log" || fail cn-wireless "wireless not installed on CN"
+! grep -q 'wireless CarPlay skipped' "$T/log" || fail cn-wireless "wireless skipped on CN"
+grep -q '"layout": "detected"' "$T/log" || fail cn-wireless "CN receiver layout not reported as detected"
+CN_PROFILE="$U/mnt/app/root/hooks/airplay210.profile"
+# The installer checks the library after its decoder-queue patch, so only the SHA line may differ.
+grep -v '^sha256=' "$CN_PROFILE" > "$T/cn_profile"
+grep -v '^sha256=' "$ROOT/tests/fixtures/airplay210_cn_k1004.profile" | cmp -s - "$T/cn_profile" ||
+    fail cn-wireless "CN receiver profile differs from the reviewed K1004 layout"
+[ -x "$U/mnt/app/root/hooks/wireless-daemon" ] || fail cn-wireless "wireless daemon missing on CN"
+cmp -s "$U/mnt/app/eso/bin/apps/btstack.carplay-stock" "$CN_DIR/btstack" || fail cn-wireless "CN stock btstack backup missing"
+! cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$CN_DIR/btstack" || fail cn-wireless "CN btstack not grafted"
+run_uninstall || fail cn-wireless-uninstall "CN uninstall failed"
+cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$CN_DIR/btstack" || fail cn-wireless-uninstall "CN btstack not restored"
+cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$CN_DIR/smartphone_integrator" || fail cn-wireless-uninstall "CN SI not restored"
+cmp -s "$U/mnt/app/eso/lib/libairplay.so" "$CN_DIR/libairplay.so" || fail cn-wireless-uninstall "CN libairplay not restored"
+[ ! -e "$CN_PROFILE" ] || fail cn-wireless-uninstall "CN receiver profile left behind"
+[ ! -e "$U/mnt/app/root/hooks/wireless-daemon" ] || fail cn-wireless-uninstall "wireless daemon left behind on CN"
+else
+    echo "SKIP #7b CN_K1004 wireless (missing $CN_DIR/btstack)"
 fi
 
 # ---- 8. rc_local_manage.sh boot.sh anchor + comment-only rc.local guard ----
