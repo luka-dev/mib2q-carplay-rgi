@@ -53,7 +53,7 @@ impl<A: AuthProvider> ActiveTunnel<A> {
             generation,
             stream,
             engine,
-            machine: ControlMachine::new(config, auth),
+            machine: ControlMachine::new_for_tunnel(config, auth),
             csm_reader: CsmReader::default(),
             transfers: Transfers::default(),
             tx_buf,
