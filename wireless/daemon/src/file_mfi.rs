@@ -223,7 +223,8 @@ fn der_child(bytes: &[u8], tag: u8) -> Option<(&[u8], usize)> {
         return None;
     }
     let (length, header) = der_length(&bytes[1..])?;
-    let total = 1 + header + length;
+    // A 4-octet length can wrap a 32-bit usize on the QNX target.
+    let total = (1 + header).checked_add(length)?;
     if bytes.len() < total {
         return None;
     }
