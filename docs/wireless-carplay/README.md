@@ -22,13 +22,14 @@ The table records the results of running those checks independently on stock fil
 | MHI2Q firmware | AirPlay receiver | Bluetooth stack | Smartphone Integrator | Installer outcome |
 | --- | --- | --- | --- | --- |
 | US P5087, ER P5092, JP P1017 | Pass | Pass | Pass | Proceeds with wireless installation |
-| CN K1004, CN P1404 | Pass, layout detected | Pass | Pass | Proceeds with wireless installation; wireless has yet to run on a CN car |
+| CN K1004, CN P1404 | Pass, layout detected | Pass | Pass | Proceeds with wireless installation |
+| CN P1002 (MU1002) | Pass, layout detected | Pass | Pass with MU1002 listener layout | Wireless video verified on one head unit with a P1002 trial overlay. Standard installer and HMI JAR compatibility pending |
 | US P5145 | Pass | Pass | Pass | Proceeds with wireless installation. Checked by the installer on an owner's car, where wireless CarPlay then connected ([#129](https://github.com/luka-dev/mib2q-carplay-rgi/issues/129)); the stock files have not been inspected here |
 | ER P5152 | Unverified | Unverified | Unverified | Stock files needed for verification |
 
-All five inspected receivers contain the AirPlay version string `210.81` and the same
-receiver code. US, ER and JP share one binary layout; CN K1004 and CN P1404 each place the
-functions at different addresses. The wireless integration depends on functions inside the
+The six inspected receivers contain the AirPlay version string `210.81`. US, ER and JP
+share one binary layout. The inspected CN trains place the receiver functions at different
+addresses. The wireless integration depends on functions inside the
 receiver, so the installer locates them in the unit's own library: exported functions by
 name, internal ones by an instruction signature that must occur exactly once. It writes the
 addresses to `/mnt/app/root/hooks/airplay210.profile` on every firmware, US/ER/JP included,

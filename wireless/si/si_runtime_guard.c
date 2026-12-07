@@ -133,13 +133,19 @@ int si_guard_ready(si_read_memory read_memory, void *ctx,
     const uint32_t ctrl_ptr = g_cave_hdr.controller_ptr;
     const uint32_t reg_arr = g_cave_hdr.registration_array;
     const uint32_t exp_disp = g_cave_hdr.listener_dispatch;
+    /* MU1002 exposes this listener's callback two slots earlier. Match
+     * the verified controller, registration array, and callback together. */
+    const int p1002_layout = ctrl_ptr == 0x1c3930u && reg_arr == 0x1c1db8u &&
+                             exp_disp == 0x164598u;
+    const uint32_t listener_dispatch_offset = p1002_layout ? 16u : 24u;
     if (!read_word(read_memory, ctx, ctrl_ptr, &c) || !pointer_ok(c) ||
         !read_word(read_memory, ctx, c + SI_CONTROLLER_IMPL_OFF, &impl) || !pointer_ok(impl) ||
         !read_word(read_memory, ctx, impl + SI_IMPL_STATE_OFF, &state) || state != 0 ||
         !read_word(read_memory, ctx, reg_arr + 4u * SI_VA_CTRL_AO_ID, &listener) ||
         !pointer_ok(listener) || listener != c + 0xd8u ||
         !read_word(read_memory, ctx, listener + 4u, &vt) || !pointer_ok(vt) ||
-        !read_word(read_memory, ctx, vt + 24u, &dispatch) || dispatch != exp_disp ||
+        (p1002_layout && vt != 0x1bf420u) ||
+        !read_word(read_memory, ctx, vt + listener_dispatch_offset, &dispatch) || dispatch != exp_disp ||
         !read_word(read_memory, ctx, ctrl_ptr, &again) || again != c ||
         !read_word(read_memory, ctx, c + SI_CONTROLLER_IMPL_OFF, &again) || again != impl ||
         !read_word(read_memory, ctx, reg_arr + 4u * SI_VA_CTRL_AO_ID, &again) || again != listener ||
