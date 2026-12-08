@@ -46,20 +46,20 @@ const struct si_cave_header *si_guard_header(void) {
     return g_cave_valid ? &g_cave_hdr : NULL;
 }
 
-#ifdef SI_CN_P1404
-static uint32_t g_dispatch_off;
+#ifdef SI_CN
+static const struct si_firmware_profile *g_profile;
 
-uint32_t si_guard_dispatch_offset(void) {
-    return g_dispatch_off;
+const struct si_firmware_profile *si_guard_profile(void) {
+    return g_cave_valid ? g_profile : NULL;
 }
 
 /* FakeConnectJob::execute is vtable[2]. Its first 12 bytes are patched, but
  * the virtual call at +0x18..+0x2c still describes the factory listener ABI.
- * The slot is selected by the code, never by looking for a matching pointer. */
-static uint32_t dispatch_offset(si_read_memory reader, void *ctx,
-                                const struct si_cave_header *h, uint32_t rx_hi) {
+ * The native call must independently confirm the configured byte offset. */
+static int dispatch_matches(si_read_memory reader, void *ctx, uint32_t job_vtable,
+                            uint32_t rx_hi, uint32_t offset) {
     uint32_t execute, call[6];
-    if (!read_word(reader, ctx, h->job_vtable + 8u, &execute) ||
+    if (!read_word(reader, ctx, job_vtable + 8u, &execute) ||
         (execute & 3u) || execute < SI_ELF_BASE || execute >= rx_hi || rx_hi - execute < 0x30u ||
         !reader(ctx, execute + 0x18u, call, sizeof(call))) return 0;
     if (call[0] != 0xe5903004u ||  /* ldr r3,[r0,#4]   listener vptr */
@@ -67,15 +67,8 @@ static uint32_t dispatch_offset(si_read_memory reader, void *ctx,
         call[2] != 0xe2800004u ||  /* add r0,r0,#4     listener this */
         call[3] != 0xe594101cu ||  /* ldr r1,[r4,#28]  device */
         call[5] != 0xe12fff33u) return 0;  /* blx r3 */
-    switch (call[4]) { /* ldr r3,[r3,#slot] */
-    case 0xe5933010u: return 0x10u; /* CN P1404 */
-    case 0xe5933018u: return 0x18u; /* original layout */
-    default: return 0;
-    }
+    return call[4] == (0xe5933000u | offset); /* ldr r3,[r3,#slot] */
 }
-
-#else
-static const uint32_t g_dispatch_off = 24u;
 #endif
 
 int si_guard_candidate(si_read_memory read_memory, void *ctx) {
@@ -152,14 +145,15 @@ int si_guard_candidate(si_read_memory read_memory, void *ctx) {
     uint32_t root = 0;
     if (!read_word(read_memory, ctx, hdr.root_va, &root) || root != 0u) return 0;
 
-#ifdef SI_CN_P1404
-    /* The private NOOP vtable includes the two prefix words and six slots. */
-    if (hdr.job_vtable - rw_lo < 8u || hdr.job_vtable >= rw_hi ||
-        rw_hi - hdr.job_vtable < 24u) return 0;
-    uint32_t off = dispatch_offset(read_memory, ctx, &hdr, rx_hi);
-    if (!off || (g_cave_valid && (off != g_dispatch_off ||
-                                 memcmp(&hdr, &g_cave_hdr, sizeof(hdr))))) return 0;
-    g_dispatch_off = off;
+#ifdef SI_CN
+    const struct si_firmware_profile *profile = si_profile_match(&hdr);
+    if (!profile || hdr.job_vtable - rw_lo < 8u || hdr.job_vtable >= rw_hi ||
+        rw_hi - hdr.job_vtable < profile->job_slots * 4u ||
+        !dispatch_matches(read_memory, ctx, hdr.job_vtable, rx_hi, profile->dispatch_off))
+        return 0;
+    if (g_cave_valid && (profile != g_profile || memcmp(&hdr, &g_cave_hdr, sizeof(hdr))))
+        return 0;
+    g_profile = profile;
 #endif
     g_cave_hdr = hdr;
     g_cave_valid = 1;
@@ -174,13 +168,21 @@ int si_guard_ready(si_read_memory read_memory, void *ctx,
     const uint32_t ctrl_ptr = g_cave_hdr.controller_ptr;
     const uint32_t reg_arr = g_cave_hdr.registration_array;
     const uint32_t exp_disp = g_cave_hdr.listener_dispatch;
+#ifdef SI_CN
+    const uint32_t dispatch_off = g_profile->dispatch_off;
+#else
+    const uint32_t dispatch_off = 24u;
+#endif
     if (!read_word(read_memory, ctx, ctrl_ptr, &c) || !pointer_ok(c) ||
         !read_word(read_memory, ctx, c + SI_CONTROLLER_IMPL_OFF, &impl) || !pointer_ok(impl) ||
         !read_word(read_memory, ctx, impl + SI_IMPL_STATE_OFF, &state) || state != 0 ||
         !read_word(read_memory, ctx, reg_arr + 4u * SI_VA_CTRL_AO_ID, &listener) ||
         !pointer_ok(listener) || listener != c + 0xd8u ||
         !read_word(read_memory, ctx, listener + 4u, &vt) || !pointer_ok(vt) ||
-        !read_word(read_memory, ctx, vt + g_dispatch_off, &dispatch) || dispatch != exp_disp ||
+#ifdef SI_CN
+        vt != g_profile->listener_vtable ||
+#endif
+        !read_word(read_memory, ctx, vt + dispatch_off, &dispatch) || dispatch != exp_disp ||
         !read_word(read_memory, ctx, ctrl_ptr, &again) || again != c ||
         !read_word(read_memory, ctx, c + SI_CONTROLLER_IMPL_OFF, &again) || again != impl ||
         !read_word(read_memory, ctx, reg_arr + 4u * SI_VA_CTRL_AO_ID, &again) || again != listener ||

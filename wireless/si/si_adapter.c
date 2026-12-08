@@ -131,8 +131,8 @@ static system_fn real_system;
 static open_fn real_open;
 static open_fn real_open64;
 /* Two ABI prefix words plus the native slots, used only by tracked NOOPs. */
-#ifdef SI_CN_P1404
-static uint32_t g_noop_vtable[8]; /* P1404 also calls the job name at +0x14. */
+#ifdef SI_CN
+static uint32_t g_noop_vtable[2 + SI_MAX_JOB_SLOTS];
 #else
 static uint32_t g_noop_vtable[7];
 #endif
@@ -529,9 +529,11 @@ static void *worker_main(void *arg) {
     /* A controller pointer alone is insufficient: require DSI startup plus
      * the registered native CarPlay listener. Timeout leaves root unpublished. */
     disabled_stage="controller readiness";
-#ifdef SI_CN_P1404
-    log_line("SI layout CN dispatch=+%#x", si_guard_dispatch_offset());
-    const int attempts = 900;
+#ifdef SI_CN
+    const struct si_firmware_profile *profile = si_guard_profile();
+    if (!profile) goto disabled;
+    log_line("SI layout CN dispatch=+%#x train=%s", profile->dispatch_off, profile->train);
+    const int attempts = (int)profile->wait_seconds * 10;
 #else
     const int attempts = 300;
 #endif
@@ -571,9 +573,11 @@ static void *worker_main(void *arg) {
     si_control_init(epoch,&si_native_operations);
 #endif
     if (g_cfg.track_jobs) {
-#ifdef SI_CN_P1404
+#ifdef SI_CN
         disabled_stage="NOOP job vtable";
-        if (!read_memory(&g_memfd, ch->job_vtable - 8u, g_noop_vtable, sizeof(g_noop_vtable)))
+        size_t bytes = (2u + profile->job_slots) * sizeof(g_noop_vtable[0]);
+        if (bytes > sizeof(g_noop_vtable) ||
+            !read_memory(&g_memfd, ch->job_vtable - 8u, g_noop_vtable, bytes))
             goto disabled;
 #else
         memcpy(g_noop_vtable, (const void *)(uintptr_t)(ch->job_vtable - 8u), sizeof(g_noop_vtable));

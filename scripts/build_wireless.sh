@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the entire Wireless CarPlay QNX/ARMv7 stack fresh from source:
 #   1. btstack universal PIC graft  (wireless/graft/out/btstack_graft.{bin,json})
-#   2. SI stage2 adapters           (build/si-wireless-stage2/libsi_adapter{,.cn-p1404}.so)
+#   2. SI stage2 adapters           (build/si-wireless-stage2/libsi_adapter{,.cn}.so)
 #   3. SI exec-only launcher        (build/si-wireless-stage2/si_startup)
 #   4. DIO owner + runtime + mDNS   (wireless/integration/out/{dio_owner_exec.handoff.offline,wireless_runtime,mdns_probe,carplay_startup.stock210.offline.sh})
 #   5. Per-unit autoconf helper     (wireless/integration/out/wireless_autoconf)
@@ -25,9 +25,9 @@ echo "=== Full Wireless Stack Build (C=$IMG, Rust=$QNX_RUST_IMAGE) ==="
 echo "--- 1/7 btstack universal PIC graft ---"
 python3 "$PROJECT_DIR/wireless/graft/build_universal_blob.py"
 
-echo "--- 2/7 SI stage2 adapters (default and CN P1404) ---"
+echo "--- 2/7 SI stage2 adapters (default and CN) ---"
 bash "$PROJECT_DIR/wireless/si/build_si_adapter.sh" --stage2
-bash "$PROJECT_DIR/wireless/si/build_si_adapter.sh" --stage2 --cn-p1404
+bash "$PROJECT_DIR/wireless/si/build_si_adapter.sh" --stage2 --cn
 
 echo "--- 3/7 SI stage2 exec launcher (si_startup) ---"
 SI_S2_OUT="$PROJECT_DIR/build/si-wireless-stage2"

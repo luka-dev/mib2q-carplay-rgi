@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Run the compiled SI worker against P5087 and optionally CN P1404 in Unicorn.
+"""Run the compiled SI worker against P5087 and a P1404 model in Unicorn.
 
 The QNX loader, clock, process memory, socket API and native job scheduler
 are modeled. The adapter and the patcher's job trampoline run as ARM code.
+An optional stock P1404 image exercises the real layout without modeling it.
 """
 import argparse
+import binascii
 import hashlib
 import struct
 import sys
@@ -25,9 +27,18 @@ from wireless_install import select_si_adapter
 
 STOCK = ROOT / 'deploy/experimental/usb_replug_recovery/bundle_mu1316_p5087/stock/smartphone_integrator'
 BASE, EXT, END, DATA = 0x78000000, 0x500000, 0x510000, 0x520000
+# Byte offsets in the ABI 3 SIHX header and the values from the P1404 image.
+P1404_FIELDS = {
+    'controller': (24, 0x1c3938),
+    'registry': (28, 0x1c1cc8),
+    'dispatch': (32, 0x164600),
+    'job-vtable': (44, 0x1bd6c0),
+}
+P1404_VTABLE = 0x1bf420
+P5087_VTABLE = 0x1c1220
 
 
-def run(adapter, image, case, delay, *, cn=False):
+def run(adapter, image, case, delay, *, layout):
     u = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     for start, size in [(BASE, 0x30000), (0x100000, 0x100000), (0x300000, 0x20000),
                         (0x400000, 0x22000), (EXT, 0x30000)]:
@@ -45,9 +56,12 @@ def run(adapter, image, case, delay, *, cn=False):
     # Resolve the adapter's imports to traps, preserving local ARM calls.
     plugs = {EXT: 'open-real'}
     with image.open('rb') as f:
-        for seg in ELFFile(f).iter_segments():
+        si = ELFFile(f)
+        for index, seg in enumerate(si.iter_segments()):
             if seg['p_type'] == 'PT_LOAD':
                 u.mem_write(seg['p_vaddr'], seg.data())
+                if seg['p_flags'] & 2:
+                    rw_phdr = 0x100000 + si['e_phoff'] + index * si['e_phentsize']
     with adapter.open('rb') as f:
         elf = ELFFile(f)
         for seg in elf.iter_segments():
@@ -68,23 +82,64 @@ def run(adapter, image, case, delay, *, cn=False):
     u.reg_write(UC_ARM_REG_C1_C0_2, 0xf00000)
     u.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
     u.mem_write(DATA + 32, b'1\0')
-    # Use the factory vtable bytes, including P1404's unrelated method at +24.
-    cave, vt, slot = (0x1c4000, 0x1bf420, 0x10) if cn else (0x1c6000, 0x1c1220, 0x18)
+    # Only the model changes the loaded P5087 image. Keep its real trampoline,
+    # job allocator, enqueue address and root so HELLO still crosses the hook.
+    cave = 0x1c4000 if layout == 'P1404' else 0x1c6000
+    cn = layout != 'P5087'
+    vt, slot = (P1404_VTABLE, 0x10) if cn else (P5087_VTABLE, 0x18)
+    if layout == 'P1404 model':
+        # The P1404 job vtable falls in the page just below P5087's RW segment.
+        # Extend that segment into the gap, preserving its upper boundary.
+        assert word(rw_phdr + 8) == 0x1bda24
+        for offset in (4, 8, 12):
+            put(rw_phdr + offset, word(rw_phdr + offset) - 0x1000)
+        for offset in (16, 20):
+            put(rw_phdr + offset, word(rw_phdr + offset) + 0x1000)
+        original_job = word(cave + 44)
+        # Each partial identity retains one valid P5087 address. Its backing
+        # data follows that address too, so readiness would otherwise succeed.
+        for field, (offset, value) in P1404_FIELDS.items():
+            assert word(cave + offset) != value
+            if case != 'wrong-' + field:
+                put(cave + offset, value)
+        if case == 'p1002-fields':
+            # Only the three SIHX addresses reported for P1002 in #143.
+            # Keep the model's P1404 job table and shared listener address.
+            u.mem_write(cave + 24, struct.pack('<3I', 0x1c3930, 0x1c1db8, 0x164598))
+        put(cave + 12, 0)
+        put(cave + 12, binascii.crc32(u.mem_read(cave, word(cave + 8))))
+        model_job = word(cave + 44)
+        u.mem_write(model_job - 8, bytes(u.mem_read(original_job - 8, 28)))
+        put(model_job + 20, 0x12abc0)  # distinct nonzero sixth entry, never executed
+        put(word(model_job + 8) + 0x28, 0xe5933010)
+        u.mem_write(vt - 8, bytes(u.mem_read(P5087_VTABLE - 8, 36)))
+        put(vt + slot, word(cave + 32))
+        put(vt + 24, 0x166684)
+
     root, ctrl, registry, dispatch, alloc, enqueue, job_vt = [
         word(cave + i) for i in range(20, 48, 4)]
     execute = word(job_vt + 8)
     assert word(vt + slot) == dispatch and word(vt - 8) == 0xffffff24
-    if cn:
-        assert word(vt + 24) == 0x166684 and dispatch == 0x164600
+    if layout == 'P1404':
+        assert all(word(cave + off) == value for off, value in P1404_FIELDS.values())
+        assert word(vt + 24) == 0x166684
     put(ctrl, 0x300000)
     put(registry + 4, 0x3000d8)
     put(0x3000dc, vt)
     put(0x300000 + 264 + 1240, 0xffffffff)  # idle
     if case == 'slot-16':
-        # Cover the CN call shape even when no private firmware is supplied.
+        # P5087 identity with a superficially compatible CN call shape.
         put(execute + 0x28, 0xe5933010)
         put(vt + 16, dispatch)
         put(vt + 24, 0x166684)
+    elif case == 'slot-24':
+        # Reject a P1404 identity using the legacy call even with both thunks.
+        put(execute + 0x28, 0xe5933018)
+        put(vt + 24, dispatch)
+    elif case == 'wrong-listener-vtable':
+        # The exact same methods, but at an unverified address.
+        u.mem_write(P5087_VTABLE - 8, bytes(u.mem_read(vt - 8, 36)))
+        put(0x3000dc, P5087_VTABLE)
     elif case == 'bad-dispatch':
         put(vt + slot, 0x165390)
         put(vt + (16 if slot == 24 else 24), dispatch)  # misleading alternate slot
@@ -177,7 +232,13 @@ def run(adapter, image, case, delay, *, cn=False):
         elif name == 'listen':
             opened = True
             if cn:
-                assert word(sym['g_noop_vtable'] + 28) == word(job_vt + 20) != 0
+                # Two ABI prefix words, then six slots. Only the adapter's
+                # deleting destructor should replace a native entry.
+                noop = sym['g_noop_vtable'] + 8
+                assert word(job_vt + 20) != 0
+                for off in (-8, -4, 0, 8, 12, 16, 20):
+                    assert word(noop + off) == word(job_vt + off), off
+                assert word(noop + 4) == sym['noop_deleting_destructor']
         elif name == 'select':
             val = 1
         elif name == 'accept':
@@ -235,18 +296,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('adapter', type=Path, nargs='?',
                         default=ROOT / 'build/si-wireless-stage2/libsi_adapter.so')
-    parser.add_argument('--cn-adapter', type=Path, help='P1404 build, defaults to sibling libsi_adapter.cn-p1404.so')
+    parser.add_argument('--cn-adapter', type=Path, help='Shared CN build, defaults to sibling libsi_adapter.cn.so')
     parser.add_argument('--cn-stock', type=Path, help='Optional P1404 smartphone_integrator.carplay-stock')
     args = parser.parse_args()
-    cn_adapter = args.cn_adapter or args.adapter.with_name('libsi_adapter.cn-p1404.so')
+    cn_adapter = args.cn_adapter or args.adapter.with_name('libsi_adapter.cn.so')
     with tempfile.TemporaryDirectory() as tmp:
         image = Path(tmp) / 'si.elf'
         rc, info = apply_si_stage2(STOCK, image)
         assert rc == 0, info
 
-        def check(adapter, case, delay, expected, elapsed, *, cn=False):
-            actual = run(adapter, image, case, delay, cn=cn)
-            label = (adapter, 'P1404' if cn else 'P5087 fixture', case, delay)
+        def check(adapter, case, delay, expected, elapsed, *, layout='P5087'):
+            actual = run(adapter, image, case, delay, layout=layout)
+            label = (adapter, layout, case, delay)
             assert actual == (expected, elapsed * 1000000), (label, actual)
             print(f'PASS {label} HELLO={expected} elapsed={elapsed}s')
 
@@ -257,31 +318,37 @@ def main():
             ('bad-dispatch', 0, False, 30), ('bad-crc', 0, False, 0),
         ]:
             check(args.adapter, case, delay, expected, elapsed)
-        # Use the public fixture for both known call shapes and negative cases.
-        for case, delay, expected, elapsed in [
-            ('baseline', 0, True, 0), ('late', 48, True, 48),
-            ('slot-16', 0, True, 0), ('bad-call', 0, False, 0),
-            ('bad-execute', 0, False, 0), ('bad-slot', 0, False, 0),
-            ('bad-crc', 0, False, 0), ('bad-dispatch', 0, False, 90),
-            ('unreadable', 0, False, 90), ('revoked', 0, False, 90),
-            ('stuck', 91, False, 90),
-        ]:
-            check(cn_adapter, case, delay, expected, elapsed)
+        for train in ('MHI2Q_US_AUG22_P5087', 'MHI2Q_CN_AUG22_P1404', 'MHI2Q_CN_AUG22_P1002'):
+            assert select_si_adapter(train, str(STOCK)) == 'si/libsi_adapter.so', train
+        for case in ('baseline', 'slot-16'):
+            check(cn_adapter, case, 0, False, 0)
+
+        def check_p1404(layout):
+            check(args.adapter, 'baseline', 0, False, 30, layout=layout)
+            for case, delay, expected, elapsed in [
+                ('baseline', 0, True, 0), ('late', 48, True, 48),
+                ('bad-call', 0, False, 0), ('slot-24', 0, False, 0),
+                ('bad-execute', 0, False, 0), ('bad-slot', 0, False, 0),
+                ('bad-crc', 0, False, 0), ('bad-dispatch', 0, False, 90),
+                ('wrong-listener-vtable', 0, False, 90),
+                ('unreadable', 0, False, 90), ('revoked', 0, False, 90),
+                ('stuck', 91, False, 90),
+            ]:
+                check(cn_adapter, case, delay, expected, elapsed, layout=layout)
+
+        check_p1404('P1404 model')
+        check(cn_adapter, 'p1002-fields', 0, False, 0, layout='P1404 model')
+        for field in P1404_FIELDS:
+            check(cn_adapter, 'wrong-' + field, 0, False, 0, layout='P1404 model')
         if args.cn_stock:
             selected = select_si_adapter('MHI2Q_CN_AUG22_P1404', str(args.cn_stock))
-            assert selected == 'si/libsi_adapter.cn-p1404.so', selected
+            assert selected == 'si/libsi_adapter.cn.so', selected
             rc, info = apply_si_stage2(args.cn_stock, image)
             assert rc == 0, info
             # Require the exact SI image captured on the affected vehicle.
             assert hashlib.sha256(image.read_bytes()).hexdigest() == (
                 '07f0f7eb0c1affa0639896e722032a25be556c2be7694677f761794acc4594e9')
-            check(args.adapter, 'baseline', 0, False, 30, cn=True)
-            for case, delay, expected, elapsed in [
-                ('baseline', 0, True, 0), ('late', 30, True, 30),
-                ('bad-dispatch', 0, False, 90), ('bad-call', 0, False, 0),
-                ('bad-slot', 0, False, 0), ('revoked', 0, False, 90),
-            ]:
-                check(cn_adapter, case, delay, expected, elapsed, cn=True)
+            check_p1404('P1404')
 
 
 if __name__ == '__main__':

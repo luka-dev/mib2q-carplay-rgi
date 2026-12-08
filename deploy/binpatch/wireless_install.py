@@ -105,15 +105,22 @@ def load_manifest(wdir):
         return json.load(fp)
 
 
-# Select by the exact E2P train and the unmodified SI used by the patcher.
-# Each verified variant has its own stock SHA-256 and SD payload. A reserved
-# train continues to use the original adapter until independently validated.
+# The installer and the CN runtime table share this registry. A reserved
+# train has no stock match and contributes no entry to the generated C table.
 SI_DEFAULT = 'si/libsi_adapter.so'
+SI_CN = 'si/libsi_adapter.cn.so'
 SI_PROFILES = {
-    'MHI2Q_CN_AUG22_P1404': (
-        'c19250821f8d251e145e0eb242ee8f2b5184a266b947e8408b3746d0e4515d52',
-        'si/libsi_adapter.cn-p1404.so',
-    ),
+    'MHI2Q_CN_AUG22_P1404': {
+        'stock_sha256': 'c19250821f8d251e145e0eb242ee8f2b5184a266b947e8408b3746d0e4515d52',
+        'controller_ptr': 0x1C3938,
+        'registration_array': 0x1C1CC8,
+        'listener_dispatch': 0x164600,
+        'job_vtable': 0x1BD6C0,
+        'listener_vtable': 0x1BF420,
+        'dispatch_off': 0x10,  # byte offset, checked against the native ARM call
+        'job_slots': 6,        # excludes the two vtable prefix words
+        'wait_seconds': 90,
+    },
     'MHI2Q_CN_AUG22_K1004': None,  # #126
     'MHI2Q_CN_AUG22_P1002': None,  # separate layout under review in #143
 }
@@ -125,8 +132,8 @@ def select_si_adapter(train, si_path):
         stock = si_path + '.carplay-stock'
         if stat_reg(stock) is None:
             stock = si_path
-        if stat_reg(stock) is not None and sha256_file(stock) == profile[0]:
-            return profile[1]
+        if stat_reg(stock) is not None and sha256_file(stock) == profile['stock_sha256']:
+            return SI_CN
     return SI_DEFAULT
 
 
@@ -135,14 +142,13 @@ def verify_stage(wdir, adapter=None):
     files = meta.get('files') or {}
     if not files:
         raise ValueError('empty wireless manifest')
-    variants = [p[1] for p in SI_PROFILES.values() if p]
     if adapter is not None and adapter not in files:
         raise ValueError('missing or invalid SI adapter in manifest: ' + adapter)
     verified = 0
     for rel, expected in files.items():
         # A damaged optional adapter must not break an unrelated train.
         # With no selection (offline verification), check the entire package.
-        if adapter is not None and rel in variants and rel != adapter:
+        if adapter == SI_DEFAULT and rel == SI_CN:
             continue
         if sha256_file(wdir + '/' + rel) != expected:
             raise ValueError('staged wireless payload SHA mismatch: ' + rel)

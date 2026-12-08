@@ -12,25 +12,28 @@ OUT="$REPO/build/si-wireless-stage1"
 IMG="qnx65-armv7-toolchain:$(resolve_qnx_toolchain_variant)"
 OUT_NAME="libsi_adapter.so"
 SI_BUILD_STAGE2=0
-SI_BUILD_CN_P1404=0
+SI_BUILD_CN=0
 CANDIDATE_FLAGS=()
 for arg in "$@"; do
     case "$arg" in
         --diagnostic) OUT_NAME="libsi_adapter.diagnostic.so" ;;
-        --cn-p1404) SI_BUILD_CN_P1404=1 ;;
+        --cn) SI_BUILD_CN=1 ;;
         --stage2) SI_BUILD_STAGE2=1; OUT="$REPO/build/si-wireless-stage2"; CANDIDATE_FLAGS=(--stage2) ;;
-        *) echo "usage: $0 [--diagnostic] [--stage2] | --stage2 --cn-p1404" >&2; exit 2 ;;
+        *) echo "usage: $0 [--diagnostic] [--stage2] | --stage2 --cn" >&2; exit 2 ;;
     esac
 done
-if [ "$SI_BUILD_CN_P1404" = 1 ]; then
+if [ "$SI_BUILD_CN" = 1 ]; then
     if [ "$SI_BUILD_STAGE2" != 1 ] || [ "$OUT_NAME" != libsi_adapter.so ]; then
-        echo "--cn-p1404 requires a production --stage2 build" >&2
+        echo "--cn requires a production --stage2 build" >&2
         exit 2
     fi
-    OUT_NAME=libsi_adapter.cn-p1404.so
+    OUT_NAME=libsi_adapter.cn.so
 fi
 
 mkdir -p "$OUT"
+if [ "$SI_BUILD_CN" = 1 ]; then
+    python3 "$SRC/generate_si_profiles.py" "$OUT/si_cn_profiles.inc"
+fi
 # ABI 3 libsi_adapter.so is firmware-agnostic (reads CRC32-verified si_cave_header
 # from the target SI's 'SIHX' PT_LOAD at runtime; no per-firmware guard header).
 cat > "$OUT/.docker_build.sh" <<'EOF'
@@ -55,9 +58,11 @@ FLAGS="-O2 -fPIC -fvisibility=hidden -std=gnu99 -Wall -Wextra -Werror -mfpu=neon
 EXTRA_OBJECTS=
 if [ "${SI_BUILD_STAGE2:-0}" = 1 ]; then
     FLAGS="$FLAGS -DSI_STAGE2"
-    if [ "${SI_BUILD_CN_P1404:-0}" = 1 ]; then
-        FLAGS="$FLAGS -DSI_CN_P1404"
-        SO=$OUTD/libsi_adapter.cn-p1404.so
+    if [ "${SI_BUILD_CN:-0}" = 1 ]; then
+        FLAGS="$FLAGS -DSI_CN"
+        SO=$OUTD/libsi_adapter.cn.so
+        $CC $FLAGS -I$OUTD -c /src/wireless/si/si_firmware_profiles.c -o $OBJ/si_firmware_profiles.o
+        EXTRA_OBJECTS="$OBJ/si_firmware_profiles.o"
     fi
     for module in si_wire si_policy si_controller si_native si_media_watch; do
         $CC $FLAGS -I/src/wireless/si -c /src/wireless/si/$module.c -o $OBJ/$module.o
@@ -98,7 +103,7 @@ EOF
 
 SI_BUILD_DIAGNOSTIC=0
 [ "$OUT_NAME" = libsi_adapter.diagnostic.so ] && SI_BUILD_DIAGNOSTIC=1
-docker run --rm --platform=linux/amd64 -e SI_BUILD_STAGE2="$SI_BUILD_STAGE2" -e SI_BUILD_CN_P1404="$SI_BUILD_CN_P1404" \
+docker run --rm --platform=linux/amd64 -e SI_BUILD_STAGE2="$SI_BUILD_STAGE2" -e SI_BUILD_CN="$SI_BUILD_CN" \
     -e SI_BUILD_DIAGNOSTIC="$SI_BUILD_DIAGNOSTIC" -v "$REPO":/src "$IMG" bash "/src/${OUT#"$REPO/"}/.docker_build.sh"
 
 echo "built: $OUT/$OUT_NAME"
@@ -113,6 +118,9 @@ inputs = ["si_adapter.c", "si_envv.c", "si_envv.h", "si_runtime_guard.c",
           "si_runtime_guard.h", "si_protocol.h", "si_adapter.map", "build_si_adapter.sh"]
 if sys.argv[4] == "1":
     inputs += ["si_wire.c", "si_wire.h", "si_policy.c", "si_policy.h", "si_controller.c", "si_media_watch.c", "si_media_watch.h", "si_controller.h", "si_child_state.h", "si_native.c", "si_native.h"]
+if name == "libsi_adapter.cn.so":
+    inputs += ["si_firmware_profiles.c", "si_firmware_profiles.h", "generate_si_profiles.py",
+               "../../deploy/binpatch/wireless_install.py"]
 receipt = {"adapter": name, "sha256": digest(out / name),
            "abi_version": 3 if sys.argv[4] == "1" else 1,
            "diagnostic": name.endswith(".diagnostic.so"),

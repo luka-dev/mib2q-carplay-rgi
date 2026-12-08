@@ -11,9 +11,26 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('wireless_install', ROOT / 'deploy/binpatch/wireless_install.py')
 wi = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(wi)
+GEN_SPEC = importlib.util.spec_from_file_location('generate_si_profiles', ROOT / 'wireless/si/generate_si_profiles.py')
+generator = importlib.util.module_from_spec(GEN_SPEC)
+GEN_SPEC.loader.exec_module(generator)
 P1404 = 'MHI2Q_CN_AUG22_P1404'
-VARIANT = 'si/libsi_adapter.cn-p1404.so'
+VARIANT = 'si/libsi_adapter.cn.so'
 DEFAULT = 'si/libsi_adapter.so'
+
+
+class ProfileGenerationTest(unittest.TestCase):
+    def test_conflicting_identity_is_rejected_even_with_distinct_stock_hashes(self):
+        alternate = dict(wi.SI_PROFILES[P1404], stock_sha256='0' * 64, dispatch_off=0x18)
+        with self.assertRaisesRegex(ValueError, 'ambiguous'):
+            generator.render({P1404: wi.SI_PROFILES[P1404], 'MHI2Q_CN_AUG22_P9999': alternate})
+
+    def test_reject_unusable_layouts_before_install(self):
+        for field, bad in [('stock_sha256', ''), ('controller_ptr', 0),
+                           ('listener_vtable', 0x1bf421), ('dispatch_off', 0x11),
+                           ('dispatch_off', 0x1000), ('job_slots', 7), ('wait_seconds', 0)]:
+            with self.subTest(field=field, bad=bad), self.assertRaises(ValueError):
+                generator.render({P1404: dict(wi.SI_PROFILES[P1404], **{field: bad})})
 
 
 class AdapterSelectionTest(unittest.TestCase):
@@ -26,7 +43,7 @@ class AdapterSelectionTest(unittest.TestCase):
         self.si.write_bytes(b'fixture SI')
         # Exercise the actual hash and source selection without shipping firmware.
         digest = hashlib.sha256(self.si.read_bytes()).hexdigest()
-        profiles = patch.dict(wi.SI_PROFILES, {P1404: (digest, wi.SI_PROFILES[P1404][1])})
+        profiles = patch.dict(wi.SI_PROFILES[P1404], stock_sha256=digest)
         profiles.start()
         self.addCleanup(profiles.stop)
 
