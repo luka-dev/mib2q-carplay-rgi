@@ -22,7 +22,7 @@ The table records the results of running those checks independently on stock fil
 | MHI2Q firmware | AirPlay receiver | Bluetooth stack | Smartphone Integrator | Installer outcome |
 | --- | --- | --- | --- | --- |
 | US P5087, ER P5092, JP P1017 | Pass | Pass | Pass | Proceeds with wireless installation |
-| CN K1004, CN P1404 | Pass, layout detected | Pass | Pass | Proceeds with wireless installation; wireless has yet to run on a CN car |
+| CN K1004, CN P1404 | Pass, layout detected | Pass | Pass, layout detected | Proceeds with wireless installation. An owner's P1404 car connected with a trial adapter ([#144](https://github.com/luka-dev/mib2q-carplay-rgi/pull/144)); the adapter in this repository has yet to run on a CN car |
 | US P5145 | Pass | Pass | Pass | Proceeds with wireless installation. Checked by the installer on an owner's car, where wireless CarPlay then connected ([#129](https://github.com/luka-dev/mib2q-carplay-rgi/issues/129)); the stock files have not been inspected here |
 | ER P5152 | Pass | Pass | Pass | Proceeds with wireless installation. Checked by the installer on an owner's car (MU1329), where wireless CarPlay then connected ([#136](https://github.com/luka-dev/mib2q-carplay-rgi/issues/136)); the stock files have not been inspected here |
 
@@ -38,6 +38,15 @@ receiver alone. A library where any function
 is missing, changed or ambiguous is skipped, and the log gives the reason and the library's
 SHA-256. Detection confirms that the pinned functions are present and unchanged; it cannot
 stand in for a drive, and CN audio uses receiver classes that differ from the US build.
+
+The Smartphone Integrator differs between trains in the same way. Its connect listener keeps
+the connect method in slot `+0x18` on US P5087 and in slot `+0x10` on CN K1004 and P1404
+(P1002 is reported the same in [#143](https://github.com/luka-dev/mib2q-carplay-rgi/pull/143)),
+and the job class has five virtual methods on US and six on CN. The adapter reads both numbers
+from the unit's own Smartphone Integrator code and stays out when the code does not have the
+expected shape. With a fixed `+0x18` the adapter never became ready on a CN unit: the iPhone
+showed the CarPlay prompt and the connection did not complete
+([#126](https://github.com/luka-dev/mib2q-carplay-rgi/issues/126)).
 
 The QEMU [stock210 fixture](../../tests/carplay_lab/qnx/wireless_hook_fixture.py) boots either
 CN receiver with `CARPLAY_LAB_AIRPLAY=<libairplay.so>`. With the installer's profile, both

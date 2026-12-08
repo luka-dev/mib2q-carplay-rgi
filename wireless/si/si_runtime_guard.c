@@ -46,6 +46,42 @@ const struct si_cave_header *si_guard_header(void) {
     return g_cave_valid ? &g_cave_hdr : NULL;
 }
 
+/* Listener vtable byte offset of the connect method, and the number of virtual
+ * slots of FakeConnectJob. Neither is the same on every train (US/ER/JP P5087:
+ * 0x18 and 5; CN K1004 and P1404: 0x10 and 6), so both come from the SI image. */
+static uint32_t g_dispatch_off;
+static uint32_t g_job_slots;
+
+uint32_t si_guard_dispatch_offset(void) { return g_cave_valid ? g_dispatch_off : 0u; }
+uint32_t si_guard_job_slots(void) { return g_cave_valid ? g_job_slots : 0u; }
+
+/* FakeConnectJob::execute is slot 2. The graft replaces its first 12 bytes; the
+ * native call to the listener at +0x18 is untouched and names the slot:
+ *   ldr r3,[r0,#4]   listener vptr
+ *   add r2,r4,#32    job method
+ *   add r0,r0,#4     listener this
+ *   ldr r1,[r4,#28]  device
+ *   ldr r3,[r3,#off] connect method
+ *   blx r3 */
+static int native_job_layout(si_read_memory read_memory, void *ctx,
+                             const struct si_cave_header *hdr, uint32_t rx_lo, uint32_t rx_hi,
+                             uint32_t *dispatch_off, uint32_t *job_slots) {
+    uint32_t slot[SI_MAX_JOB_SLOTS + 1u], call[6], count = 0;
+    if (!read_memory(ctx, hdr->job_vtable, slot, sizeof(slot))) return 0;
+    while (count <= SI_MAX_JOB_SLOTS && in_code(slot[count], rx_lo, rx_hi)) ++count;
+    if (count < SI_MIN_JOB_SLOTS || count > SI_MAX_JOB_SLOTS ||
+        slot[1] != hdr->job_delete || rx_hi - slot[2] < 0x30u ||
+        !read_memory(ctx, slot[2] + 0x18u, call, sizeof(call))) return 0;
+    if (call[0] != 0xe5903004u || call[1] != 0xe2842020u || call[2] != 0xe2800004u ||
+        call[3] != 0xe594101cu || (call[4] & 0xfffff000u) != 0xe5933000u ||
+        call[5] != 0xe12fff33u) return 0;
+    uint32_t off = call[4] & 0xfffu;
+    if (!off || (off & 3u) || off > 0x40u) return 0;
+    *dispatch_off = off;
+    *job_slots = count;
+    return 1;
+}
+
 int si_guard_candidate(si_read_memory read_memory, void *ctx) {
     unsigned char ehdr[52];
     unsigned char phbuf[32];
@@ -120,6 +156,14 @@ int si_guard_candidate(si_read_memory read_memory, void *ctx) {
     uint32_t root = 0;
     if (!read_word(read_memory, ctx, hdr.root_va, &root) || root != 0u) return 0;
 
+    uint32_t dispatch_off = 0, job_slots = 0;
+    if (!native_job_layout(read_memory, ctx, &hdr, rx_lo, rx_hi, &dispatch_off, &job_slots))
+        return 0;
+    /* The image is immutable: a later check that reads another layout is a failure. */
+    if (g_cave_valid && (dispatch_off != g_dispatch_off || job_slots != g_job_slots ||
+                         memcmp(&hdr, &g_cave_hdr, sizeof(hdr)))) return 0;
+    g_dispatch_off = dispatch_off;
+    g_job_slots = job_slots;
     g_cave_hdr = hdr;
     g_cave_valid = 1;
     return 1;
@@ -139,7 +183,7 @@ int si_guard_ready(si_read_memory read_memory, void *ctx,
         !read_word(read_memory, ctx, reg_arr + 4u * SI_VA_CTRL_AO_ID, &listener) ||
         !pointer_ok(listener) || listener != c + 0xd8u ||
         !read_word(read_memory, ctx, listener + 4u, &vt) || !pointer_ok(vt) ||
-        !read_word(read_memory, ctx, vt + 24u, &dispatch) || dispatch != exp_disp ||
+        !read_word(read_memory, ctx, vt + g_dispatch_off, &dispatch) || dispatch != exp_disp ||
         !read_word(read_memory, ctx, ctrl_ptr, &again) || again != c ||
         !read_word(read_memory, ctx, c + SI_CONTROLLER_IMPL_OFF, &again) || again != impl ||
         !read_word(read_memory, ctx, reg_arr + 4u * SI_VA_CTRL_AO_ID, &again) || again != listener ||

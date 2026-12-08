@@ -129,6 +129,8 @@ cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     tests/wireless_iap2_semantic_test.c hook/coverart/coverart_stream.c \
     hook/framework/iap2_protocol.c -lpthread $SEM_STRIP -o "$OUT/wireless_semantic"
 "$OUT/wireless_semantic"
+printf '%-32s ' si_guard_layout_test
+python3 wireless/si/test_si_guard_layout.py
 printf '%-32s ' coverart_stream_test
 cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror -Ihook \
     tests/coverart_stream_test.c hook/coverart/coverart_stream.c \
