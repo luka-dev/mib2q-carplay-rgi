@@ -1159,10 +1159,13 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                         }
                         if (ConsoleKeyCarPlay.URL_HOME.equals(url)) {
                             /* BUTTON_HOME 2: dio_manager forwards it only while CarPlay owns
-                             * the screen; otherwise it is parked and sent on the hand-over. */
+                             * the screen; otherwise ask for CarPlay Home (1) to take the screen
+                             * and post BUTTON_HOME on the hand-over. */
                             if (owned) {
                                 outer.dsiCarplaySafe.postButtonEvent(2, 0);
                                 outer.dsiCarplaySafe.postButtonEvent(2, 1);
+                            } else {
+                                outer.dsiCarplaySafe.requestUI(1);
                             }
                             return;
                         }
