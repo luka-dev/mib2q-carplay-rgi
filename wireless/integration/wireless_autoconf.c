@@ -267,6 +267,8 @@ typedef struct {
     char ie_monitor[16];
     char vehicle_engine[32];
     char passphrase[64];
+    char mfi_cert[512];
+    char mfi_key[512];
 } existing_pins;
 
 static int unquote_shell_value(const char *src, char *dst, size_t cap)
@@ -357,6 +359,13 @@ static void read_existing_env(const char *path, existing_pins *pins)
             copy_bounded(pins->ie_monitor, sizeof(pins->ie_monitor), val);
         else if (key_eq(p, klen, "IAP2_VEHICLE_ENGINE"))
             copy_bounded(pins->vehicle_engine, sizeof(pins->vehicle_engine), val);
+        else if (key_eq(p, klen, "CP_MFI_CERT_FILE") || key_eq(p, klen, "MHI2Q_CP_MFI_CERT_FILE")) {
+            if (val[0] == '/' && !has_control_chars(val, strlen(val)))
+                copy_bounded(pins->mfi_cert, sizeof(pins->mfi_cert), val);
+        } else if (key_eq(p, klen, "CP_MFI_KEY_FILE") || key_eq(p, klen, "MHI2Q_CP_MFI_KEY_FILE")) {
+            if (val[0] == '/' && !has_control_chars(val, strlen(val)))
+                copy_bounded(pins->mfi_key, sizeof(pins->mfi_key), val);
+        }
         else if (key_eq(p, klen, "CP_PASSPHRASE")) {
             size_t plen = strlen(val);
             if (plen >= 8 && plen <= 63 && !has_control_chars(val, plen))
@@ -961,6 +970,8 @@ static int format_env_text(char *buf, size_t cap,
         { "CP_PAIRING_ID", pins->pairing_id[0] ? pins->pairing_id : NULL },
         { "CP_IE_MONITOR_SECONDS", pins->ie_monitor[0] ? pins->ie_monitor : "0" },
         { "IAP2_VEHICLE_ENGINE", pins->vehicle_engine[0] ? pins->vehicle_engine : NULL },
+        { "CP_MFI_CERT_FILE", pins->mfi_cert[0] ? pins->mfi_cert : NULL },
+        { "CP_MFI_KEY_FILE", pins->mfi_key[0] ? pins->mfi_key : NULL },
     };
     for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
         if (!pairs[i][1]) continue;
