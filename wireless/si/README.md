@@ -71,7 +71,9 @@ Both adapters still require `controller+0xCC4` for the DSI implementation, `Impl
 | CN P1404 | `0x12ADB0` | `0x1BF420 + 0x10` | `0x164600` |
 | US P5087 | `0x128DE4` | `0x1C1220 + 0x18` | `0x1653C0` |
 
-The P1404 vehicle log showed `0x166684` at `0x1BF438` for 90 seconds. That address belongs to a different method at offset `0x18`. The correct slot is at `0x1BF430`. The owner confirmed wireless CarPlay connected with the earlier P1404-specific package. The shared CN adapter has been checked in ARM emulation with the captured P1404 SI image. Vehicle validation of this build is pending.
+The P1404 vehicle log showed `0x166684` at `0x1BF438` for 90 seconds. That address belongs to a different method at offset `0x18`. The correct slot is at `0x1BF430`.
+
+On 2026-12-08 the owner confirmed that wireless CarPlay connected on P1404 with the shared CN adapter built from `a7a2a11`. The earlier P1404-specific adapter also worked on this unit. K1004 and P1002 remain unverified with the shared adapter.
 
 The P1404 worker allows up to 90 seconds for startup. In `/tmp/carplay_si_startup.log`, look for `SI layout CN dispatch=+0x10` on P1404 and then `status socket /tmp/carplay_si_control.sock`. A missing socket after `disabled at` leaves the daemon unable to send START. An open socket confirms only the SI control endpoint. Repeat the phone connection to verify the whole session.
 
