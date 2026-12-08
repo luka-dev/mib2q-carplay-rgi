@@ -172,10 +172,47 @@ pub enum Phase {
     Failed,
 }
 
+/// StartLocationInformation (phone), LocationInformation (accessory) and
+/// StopLocationInformation (phone).
+pub const START_LOCATION_INFORMATION: u16 = 0xfffa;
+pub const LOCATION_INFORMATION: u16 = 0xfffb;
+pub const STOP_LOCATION_INFORMATION: u16 = 0xfffc;
+
+fn is_location_message(id: u16) -> bool {
+    matches!(id, START_LOCATION_INFORMATION | LOCATION_INFORMATION | STOP_LOCATION_INFORMATION)
+}
+
+/// The iAP2 link one control session runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// Bluetooth RFCOMM: Wireless CarPlay bootstrap.
+    Rfcomm,
+    /// Wi-Fi iAPChannel tunnel inside the CarPlay session.
+    Tunnel,
+}
+
+impl Link {
+    /// iOS subscribes to location on one link only, and while CarPlay runs only
+    /// the tunnel carries the receiver's GGA/RMC and PASCD; the bridge drops
+    /// RFCOMM semantic traffic once the tunnel is up.
+    pub fn offers_location(self) -> bool {
+        self == Link::Tunnel
+    }
+}
+
+impl std::fmt::Display for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Link::Rfcomm => "rfcomm",
+            Link::Tunnel => "tunnel",
+        })
+    }
+}
+
 pub struct ControlMachine<A: AuthProvider> {
     config: Config,
     auth: A,
-    offer_location: bool,
+    link: Link,
     phase: Phase,
     identification_complete: bool,
     authentication_complete: bool,
@@ -192,7 +229,7 @@ impl<A: AuthProvider> ControlMachine<A> {
         Self {
             config,
             auth,
-            offer_location: false,
+            link: Link::Rfcomm,
             phase: Phase::AwaitIdentification,
             identification_complete: false,
             authentication_complete: false,
@@ -204,9 +241,9 @@ impl<A: AuthProvider> ControlMachine<A> {
             identification_published: false,
         }
     }
+    /// The session on the Wi-Fi iAPChannel tunnel; the only one that offers location.
     pub fn new_for_tunnel(config: Config, auth: A) -> Self {
-        // iOS subscribes on only one link. Use the link that carries NMEA in-session.
-        Self { offer_location: true, ..Self::new(config, auth) }
+        Self { link: Link::Tunnel, ..Self::new(config, auth) }
     }
     pub fn phase(&self) -> Phase {
         self.phase
@@ -335,19 +372,28 @@ impl<A: AuthProvider> ControlMachine<A> {
         let id = message_id(frame)?;
         if id != 0x5001 {
             eprintln!(
-                "[iap2] rx=0x{id:04X} len={} phase={:?}",
+                "[iap2] rx=0x{id:04X} len={} phase={:?} link={}",
                 frame.len(),
-                self.phase
+                self.phase,
+                self.link
             );
         }
         if self.phase == Phase::Failed {
             return Err("iAP2 control session failed; a new link generation is required".into());
         }
         match (self.phase, id) {
+            // Not in this link's Identification: never let the receiver answer
+            // it with LocationInformation the phone was not offered here.
+            (_, START_LOCATION_INFORMATION | STOP_LOCATION_INFORMATION)
+                if !self.link.offers_location() =>
+            {
+                eprintln!("[iap2] ignoring location 0x{id:04X}: not offered on link={}", self.link);
+                Ok(None)
+            }
             (
                 Phase::Authenticated,
-                0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | 0xfffa | 0xfffc | 0x4155 | 0x4158
-                | 0x4171 | 0xae01,
+                0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | START_LOCATION_INFORMATION
+                | STOP_LOCATION_INFORMATION | 0x4155 | 0x4158 | 0x4171 | 0xae01,
             ) => {
                 if frame.len() > 8187 || self.semantic.len() == 128 {
                     eprintln!(
@@ -381,8 +427,8 @@ impl<A: AuthProvider> ControlMachine<A> {
                 Ok(None)
             }
             (Phase::AwaitIdentification, 0x1D00) => {
-                let (location, link) = if self.offer_location { ("on", "tunnel") } else { ("off", "rfcomm") };
-                eprintln!("[iap2] identification location={location} link={link}");
+                let location = if self.link.offers_location() { "on" } else { "off" };
+                eprintln!("[iap2] identification location={location} link={}", self.link);
                 Ok(Some(self.identification_frame()))
             }
             (_, 0x1D02) => {
@@ -509,7 +555,7 @@ impl<A: AuthProvider> ControlMachine<A> {
     fn identification(&self) -> IdentificationInformation {
         let ids = |values: &[u16]| {
             values.iter()
-                .filter(|&&id| self.offer_location || !(0xfffa..=0xfffc).contains(&id))
+                .filter(|&&id| self.link.offers_location() || !is_location_message(id))
                 .flat_map(|id| id.to_be_bytes())
                 .collect()
         };
@@ -553,7 +599,7 @@ impl<A: AuthProvider> ControlMachine<A> {
             vehicle_status_component: Some(VehicleStatusComponent {
                 id:0x0f21,name:"VehicleStatus".into(),range:true,outside_temperature:true,range_warning:true,
             }),
-            location_information_component: self.offer_location.then(|| LocationInformationComponent {
+            location_information_component: self.link.offers_location().then(|| LocationInformationComponent {
                 id:0x0f22,name:"Location".into(),global_positioning_system_fix_data:true,
                 recommended_minimum_specific_gps_transit_data:true,
             }),
@@ -1021,7 +1067,27 @@ mod tests {
             &identity.messages_received_from_accessory,
         ] {
             assert!(list.chunks_exact(2)
-                .all(|id| !(0xfffa..=0xfffc).contains(&u16::from_be_bytes([id[0], id[1]]))));
+                .all(|id| !is_location_message(u16::from_be_bytes([id[0], id[1]]))));
+        }
+    }
+
+    #[test]
+    fn location_requests_reach_the_receiver_only_on_the_tunnel() {
+        let start = [0x40, 0x40, 0, 6, 0xff, 0xfa];
+        let stop = [0x40, 0x40, 0, 6, 0xff, 0xfc];
+        for (mut machine, served) in [
+            (ControlMachine::new(config(), TestAuth), false),
+            (ControlMachine::new_for_tunnel(config(), TestAuth), true),
+        ] {
+            machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+            machine.handle(&AuthenticationSucceeded {}.encode()).unwrap();
+            assert_eq!(machine.phase(), Phase::Authenticated);
+            assert_eq!(machine.handle(&start).unwrap(), None);
+            assert_eq!(machine.handle(&stop).unwrap(), None);
+            let queued: Vec<_> = std::iter::from_fn(|| machine.take_semantic()).collect();
+            let expected: Vec<Vec<u8>> =
+                if served { vec![start.to_vec(), stop.to_vec()] } else { vec![] };
+            assert_eq!(queued, expected, "link={}", machine.link);
         }
     }
 

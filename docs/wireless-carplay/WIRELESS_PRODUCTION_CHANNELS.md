@@ -77,6 +77,8 @@ Stream 111 uses its own connection ID, HKDF key and nonce state. A key claim is 
 
 Rust advertises the RGI component ID 16, vehicle information/status and location capabilities. It retains actual negotiated file-transfer-session payloads, rather than inventing a USB transport wrapper. Pre-authentication payloads are discarded. The bounded worker keeps receiver IPC away from the iAP2 link timer.
 
+Location (component 22 and messages `FFFA`/`FFFB`/`FFFC`) is offered only in the Identification of the Wi-Fi iAPChannel tunnel. The Bluetooth RFCOMM Identification leaves it out, and the daemon ignores a location start or stop that arrives on RFCOMM. iOS subscribes to location on one link only, and once the tunnel is up the bridge drops RFCOMM semantic traffic, so a Bluetooth subscription would get no GGA/RMC or PASCD. The log shows `[iap2] identification location=on link=tunnel` and `location=off link=rfcomm`. A phone that never opens the iAPChannel tunnel gets no vehicle location. iOS 26.6.2 accepts the Bluetooth Identification without location; which link iOS picks for `FFFA` still needs a log from a real car.
+
 | CPRX v3 operation | Body after the 32-byte SI-bound header | Delivery rule |
 |---|---|---|
 | 8, Now Playing | u16 LE length, CSM | Existing bounded native event publication |
