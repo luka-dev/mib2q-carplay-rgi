@@ -9,7 +9,9 @@
 //! (real MFi auth + Identification + RGI/PASCD/VehicleStatus/NowPlaying/CoverArt)
 //! over Wi-Fi so Bluetooth can be disabled cleanly on `disableBluetooth`!
 
-use crate::control::{AuthProvider, Config, ControlMachine, CsmReader, Phase, message_id};
+use crate::control::{
+    AuthProvider, Config, ControlMachine, CsmReader, LOCATION_INFORMATION, Phase, message_id,
+};
 use crate::file_transfer::Transfers;
 use crate::receiver_control::{ReceiverWorker, TUNNEL_GEN_BASE};
 use iap2_link::{
@@ -31,6 +33,7 @@ struct ActiveTunnel<A: AuthProvider> {
     tx_buf: VecDeque<u8>,
     authenticated: bool,
     subscribed: bool,
+    location_tx_count: u64,
 }
 
 impl<A: AuthProvider> ActiveTunnel<A> {
@@ -59,6 +62,7 @@ impl<A: AuthProvider> ActiveTunnel<A> {
             tx_buf,
             authenticated: false,
             subscribed: false,
+            location_tx_count: 0,
         }
     }
 
@@ -86,6 +90,18 @@ impl<A: AuthProvider> ActiveTunnel<A> {
     fn send_control(&mut self, frame: Vec<u8>, now_ms: u64) {
         if self.engine.state() != LinkState::Normal {
             return;
+        }
+        if message_id(&frame).ok() == Some(LOCATION_INFORMATION) {
+            self.location_tx_count = self.location_tx_count.wrapping_add(1);
+            if self.location_tx_count == 1 || self.location_tx_count % 100 == 0 {
+                eprintln!(
+                    "[iap-tunnel] tx=0x{:04X} count={} len={} gen={:#x}",
+                    LOCATION_INFORMATION,
+                    self.location_tx_count,
+                    frame.len(),
+                    self.generation
+                );
+            }
         }
         self.engine.send(CONTROL_SESSION_ID, frame, now_ms);
         self.tx_buf.extend(self.engine.take_output());
@@ -145,7 +161,12 @@ impl<A: AuthProvider> ActiveTunnel<A> {
         }
 
         if let Some(identify) = self.machine.take_identification() {
-            let _ = receiver.identification(self.generation, identify);
+            if let Err(err) = receiver.identification(self.generation, identify) {
+                eprintln!(
+                    "[iap-tunnel] identification drop gen={:#x}: {err}",
+                    self.generation
+                );
+            }
         }
         if self.authenticated && !self.subscribed {
             self.subscribed = true;
