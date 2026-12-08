@@ -188,6 +188,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         try { ConsoleKeyCarPlay.uninstall(this.fw); } catch (Throwable t) { }
         ConsoleKeyCarPlay.setUiRequester(null);
         ConsoleKeyCarPlay.setUrlRequester(null);
+        ConsoleKeyCarPlay.setScreenChecker(null);
         GatedPhoneService.setCommands(null);
         this.dsiCarPlayListener.resetPlaybackState();
         super.deinit();
@@ -308,7 +309,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             if (CursorPad.start(this.this$0.fw, this.this$0.configuration,
                     this.this$0.dsiCarplaySafe)) b0 |= 4;
             try {
-                if (CarPlaySettingsUi.isConsoleKeysEnabled()) ConsoleKeyCarPlay.install(this.this$0.fw);
+                ConsoleKeyCarPlay.install(this.this$0.fw);
             } catch (Throwable t) { }
             serviceconfiguration.inputFeatures = b0;
             if (3 == this.this$0.configuration.getDSICarPlayScreenResolution()) {
@@ -361,7 +362,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             int mapped = this.mapUIId(i);
             if (mapped == 0) {
                 String pendingUrl = this.this$0.dsiCarPlayListener.peekPendingTelUrl(System.currentTimeMillis());
-                if (pendingUrl != null) {
+                /* A parked Home is a HID button, sent once CarPlay owns the screen. */
+                if (pendingUrl != null && !ConsoleKeyCarPlay.URL_HOME.equals(pendingUrl)) {
                     this.this$0.dsiCarplaySafe.requestUI2(pendingUrl);
                     return;
                 }
@@ -652,7 +654,10 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     this.screenOwnedByDevice = owned;
                     if (owned && this.dsiCarplaySafe != null) {
                         String url = consumePendingTelUrl(System.currentTimeMillis());
-                        if (url != null) {
+                        if (ConsoleKeyCarPlay.URL_HOME.equals(url)) {
+                            this.dsiCarplaySafe.postButtonEvent(2, 0);
+                            this.dsiCarplaySafe.postButtonEvent(2, 1);
+                        } else if (url != null) {
                             this.dsiCarplaySafe.requestUI2(url);
                         }
                     }
@@ -1134,7 +1139,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 }
             });
             /* Console keys open CarPlay: bridge requestUI to the DSI proxy, then wrap the
-             * stock button listeners (when the setting is on).  Removed in deinit(). */
+             * stock button listeners; the per-key settings decide at each press.  Removed
+             * in deinit(). */
             ConsoleKeyCarPlay.setUiRequester(new ConsoleKeyCarPlay.UiRequester() {
                 public void open(int ui) {
                     try { if (outer.dsiCarplaySafe != null) outer.dsiCarplaySafe.requestUI(ui); }
@@ -1148,14 +1154,32 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 public void open(String url) {
                     try {
                         if (outer.dsiCarplaySafe == null) return;
-                        if (!outer.dsiCarPlayListener.isScreenOwnedByDevice()) {
+                        boolean owned = outer.dsiCarPlayListener.isScreenOwnedByDevice();
+                        if (!owned) {
                             outer.dsiCarPlayListener.setPendingTelUrl(url);
+                        }
+                        if (ConsoleKeyCarPlay.URL_HOME.equals(url)) {
+                            /* BUTTON_HOME 2: dio_manager forwards it only while CarPlay owns
+                             * the screen; otherwise ask for CarPlay Home (1) to take the screen
+                             * and post BUTTON_HOME on the hand-over. */
+                            if (owned) {
+                                outer.dsiCarplaySafe.postButtonEvent(2, 0);
+                                outer.dsiCarplaySafe.postButtonEvent(2, 1);
+                            } else {
+                                outer.dsiCarplaySafe.requestUI(1);
+                            }
+                            return;
                         }
                         outer.dsiCarplaySafe.requestUI2(url);
                     } catch (Throwable t) { /* never break the DSI flow */ }
                 }
             });
-            try { if (CarPlaySettingsUi.isConsoleKeysEnabled()) ConsoleKeyCarPlay.install(outer.fw); } catch (Throwable t) { }
+            ConsoleKeyCarPlay.setScreenChecker(new ConsoleKeyCarPlay.ScreenChecker() {
+                public boolean isCarPlayOnScreen() {
+                    return outer.dsiCarPlayListener.isScreenOwnedByDevice();
+                }
+            });
+            try { ConsoleKeyCarPlay.install(outer.fw); } catch (Throwable t) { }
         }
 
         public void updateKey(Key key, KeyState keystate) {

@@ -172,9 +172,47 @@ pub enum Phase {
     Failed,
 }
 
+/// StartLocationInformation (phone), LocationInformation (accessory) and
+/// StopLocationInformation (phone).
+pub const START_LOCATION_INFORMATION: u16 = 0xfffa;
+pub const LOCATION_INFORMATION: u16 = 0xfffb;
+pub const STOP_LOCATION_INFORMATION: u16 = 0xfffc;
+
+fn is_location_message(id: u16) -> bool {
+    matches!(id, START_LOCATION_INFORMATION | LOCATION_INFORMATION | STOP_LOCATION_INFORMATION)
+}
+
+/// The iAP2 link one control session runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    /// Bluetooth RFCOMM: Wireless CarPlay bootstrap.
+    Rfcomm,
+    /// Wi-Fi iAPChannel tunnel inside the CarPlay session.
+    Tunnel,
+}
+
+impl Link {
+    /// iOS subscribes to location on one link only, and while CarPlay runs only
+    /// the tunnel carries the receiver's GGA/RMC and PASCD; the bridge drops
+    /// RFCOMM semantic traffic once the tunnel is up.
+    pub fn offers_location(self) -> bool {
+        self == Link::Tunnel
+    }
+}
+
+impl std::fmt::Display for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Link::Rfcomm => "rfcomm",
+            Link::Tunnel => "tunnel",
+        })
+    }
+}
+
 pub struct ControlMachine<A: AuthProvider> {
     config: Config,
     auth: A,
+    link: Link,
     phase: Phase,
     identification_complete: bool,
     authentication_complete: bool,
@@ -191,6 +229,7 @@ impl<A: AuthProvider> ControlMachine<A> {
         Self {
             config,
             auth,
+            link: Link::Rfcomm,
             phase: Phase::AwaitIdentification,
             identification_complete: false,
             authentication_complete: false,
@@ -201,6 +240,10 @@ impl<A: AuthProvider> ControlMachine<A> {
             semantic: std::collections::VecDeque::new(),
             identification_published: false,
         }
+    }
+    /// The session on the Wi-Fi iAPChannel tunnel; the only one that offers location.
+    pub fn new_for_tunnel(config: Config, auth: A) -> Self {
+        Self { link: Link::Tunnel, ..Self::new(config, auth) }
     }
     pub fn phase(&self) -> Phase {
         self.phase
@@ -329,19 +372,28 @@ impl<A: AuthProvider> ControlMachine<A> {
         let id = message_id(frame)?;
         if id != 0x5001 {
             eprintln!(
-                "[iap2] rx=0x{id:04X} len={} phase={:?}",
+                "[iap2] rx=0x{id:04X} len={} phase={:?} link={}",
                 frame.len(),
-                self.phase
+                self.phase,
+                self.link
             );
         }
         if self.phase == Phase::Failed {
             return Err("iAP2 control session failed; a new link generation is required".into());
         }
         match (self.phase, id) {
+            // Not in this link's Identification: never let the receiver answer
+            // it with LocationInformation the phone was not offered here.
+            (_, START_LOCATION_INFORMATION | STOP_LOCATION_INFORMATION)
+                if !self.link.offers_location() =>
+            {
+                eprintln!("[iap2] ignoring location 0x{id:04X}: not offered on link={}", self.link);
+                Ok(None)
+            }
             (
                 Phase::Authenticated,
-                0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | 0xfffa | 0xfffc | 0x4155 | 0x4158
-                | 0x4171 | 0xae01,
+                0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | START_LOCATION_INFORMATION
+                | STOP_LOCATION_INFORMATION | 0x4155 | 0x4158 | 0x4171 | 0xae01,
             ) => {
                 if frame.len() > 8187 || self.semantic.len() == 128 {
                     eprintln!(
@@ -374,7 +426,11 @@ impl<A: AuthProvider> ControlMachine<A> {
                 }
                 Ok(None)
             }
-            (Phase::AwaitIdentification, 0x1D00) => Ok(Some(self.identification_frame())),
+            (Phase::AwaitIdentification, 0x1D00) => {
+                let location = if self.link.offers_location() { "on" } else { "off" };
+                eprintln!("[iap2] identification location={location} link={}", self.link);
+                Ok(Some(self.identification_frame()))
+            }
             (_, 0x1D02) => {
                 self.identification_complete = true;
                 self.update_phase();
@@ -497,7 +553,12 @@ impl<A: AuthProvider> ControlMachine<A> {
         let length=frame.len() as u16;frame[2..4].copy_from_slice(&length.to_be_bytes());frame
     }
     fn identification(&self) -> IdentificationInformation {
-        let ids = |values: &[u16]| values.iter().flat_map(|id| id.to_be_bytes()).collect();
+        let ids = |values: &[u16]| {
+            values.iter()
+                .filter(|&&id| self.link.offers_location() || !is_location_message(id))
+                .flat_map(|id| id.to_be_bytes())
+                .collect()
+        };
         IdentificationInformation {
             name: self.config.name.clone(),
             model_identifier: self.config.model.clone(),
@@ -508,13 +569,14 @@ impl<A: AuthProvider> ControlMachine<A> {
             // Native iOS 26.6.2 rejects the Identification exchange itself in
             // these capability lists (1D03 parameters 6/7 name all four IDs).
             messages_sent_by_accessory: ids(&[
-                0xAA01, 0xAA03, 0x5703, 0x4301, 0x5000, 0x5002, 0x5200, 0x5203, 0xa101, 0xfffb,
-                0x4154, 0x4156, 0x4157, 0x4159, 0x415B, 0x415C, 0x415D, 0x415F, 0x4160, 0x4170,
-                0xAE00, 0xAE02,
+                0xAA01, 0xAA03, 0x5703, 0x4301, 0x5000, 0x5002, 0x5200, 0x5203, 0xa101,
+                LOCATION_INFORMATION, 0x4154, 0x4156, 0x4157, 0x4159, 0x415B, 0x415C, 0x415D,
+                0x415F, 0x4160, 0x4170, 0xAE00, 0xAE02,
             ]),
             messages_received_from_accessory: ids(&[
                 0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x5702, 0x4300, 0x4E09, 0x4E0D, 0x5001, 0x5201,
-                0x5202, 0x5204, 0xa100, 0xa102, 0xfffa, 0xfffc, 0x4155, 0x4158, 0x4171, 0xAE01,
+                0x5202, 0x5204, 0xa100, 0xa102, START_LOCATION_INFORMATION,
+                STOP_LOCATION_INFORMATION, 0x4155, 0x4158, 0x4171, 0xAE01,
             ]),
             power_providing_capability: PowerProvidingCapability::None,
             maximum_current_drawn_from_device: 0,
@@ -538,7 +600,7 @@ impl<A: AuthProvider> ControlMachine<A> {
             vehicle_status_component: Some(VehicleStatusComponent {
                 id:0x0f21,name:"VehicleStatus".into(),range:true,outside_temperature:true,range_warning:true,
             }),
-            location_information_component: Some(LocationInformationComponent {
+            location_information_component: self.link.offers_location().then(|| LocationInformationComponent {
                 id:0x0f22,name:"Location".into(),global_positioning_system_fix_data:true,
                 recommended_minimum_specific_gps_transit_data:true,
             }),
@@ -673,7 +735,7 @@ mod tests {
             }
         };
         let config = Config::from_lookup(&lookup).unwrap();
-        let encoded = ControlMachine::new(config, TestAuth)
+        let encoded = ControlMachine::new_for_tunnel(config, TestAuth)
             .identification()
             .encode();
         let identity = IdentificationInformation::decode(&encoded).unwrap();
@@ -993,6 +1055,66 @@ mod tests {
         assert!(identity.bluetooth_transport_component[0].supports_iap2_connection);
         assert!(identity.usb_device_transport_component.is_empty());
         assert!(identity.usb_host_transport_component.is_empty());
+    }
+
+    #[test]
+    fn bluetooth_identification_omits_location() {
+        let reply = ControlMachine::new(config(), TestAuth)
+            .handle(&StartIdentification {}.encode()).unwrap().unwrap();
+        let identity = IdentificationInformation::decode(&reply).unwrap();
+        assert!(identity.location_information_component.is_none());
+        for list in [
+            &identity.messages_sent_by_accessory,
+            &identity.messages_received_from_accessory,
+        ] {
+            assert!(list.chunks_exact(2)
+                .all(|id| !is_location_message(u16::from_be_bytes([id[0], id[1]]))));
+        }
+    }
+
+    #[test]
+    fn location_requests_reach_the_receiver_only_on_the_tunnel() {
+        let start = [0x40, 0x40, 0, 6, 0xff, 0xfa];
+        let stop = [0x40, 0x40, 0, 6, 0xff, 0xfc];
+        for (mut machine, served) in [
+            (ControlMachine::new(config(), TestAuth), false),
+            (ControlMachine::new_for_tunnel(config(), TestAuth), true),
+        ] {
+            machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+            machine.handle(&AuthenticationSucceeded {}.encode()).unwrap();
+            assert_eq!(machine.phase(), Phase::Authenticated);
+            assert_eq!(machine.handle(&start).unwrap(), None);
+            assert_eq!(machine.handle(&stop).unwrap(), None);
+            let queued: Vec<_> = std::iter::from_fn(|| machine.take_semantic()).collect();
+            let expected: Vec<Vec<u8>> =
+                if served { vec![start.to_vec(), stop.to_vec()] } else { vec![] };
+            assert_eq!(queued, expected, "link={}", machine.link);
+        }
+    }
+
+    #[test]
+    fn tunnel_identification_matches_release_bytes() {
+        let reply = ControlMachine::new_for_tunnel(config(), TestAuth)
+            .handle(&StartIdentification {}.encode()).unwrap().unwrap();
+        let hex: String = reply.iter().map(|b| format!("{b:02x}")).collect();
+        // Full 10b873f3 reply for config(), including the VehicleSpeedData splice.
+        assert_eq!(hex, concat!(
+            "404001dc1d01000e000041756469205465737400000a00014d48493251000009",
+            "0002417564690000090003746573740000090004746573740000090005746573",
+            "740000300006aa01aa03570343015000500252005203a101fffb415441564157",
+            "4159415b415c415d415f41604170ae00ae02002c0007aa00aa02aa04aa055702",
+            "43004e094e0d5001520152025204a100a102fffafffc415541584171ae010005",
+            "0008000006000900000007000c656e000007000d656e00003800110006000000",
+            "00000e0001426c7565746f6f74680000040002000a0003010203040506000e00",
+            "04426c7565746f6f7468000004000500240014000600000f20000c0001566568",
+            "69636c6500000500020000090006417564690000280015000600000f21001200",
+            "0156656869636c65537461747573000004000300040004000400060023001600",
+            "0600000f22000d00014c6f636174696f6e000004001100040012000400140028",
+            "0018000600000001000c0001546573742d415000000400020006000300010004",
+            "0004000400050056001e00060000001000220001526f75746547756964616e63",
+            "65446973706c6179436f6d706f6e656e74000006000201000006000301000006",
+            "00040100000600050100000600060006000600070100000600080006",
+        ));
     }
 
     #[test]

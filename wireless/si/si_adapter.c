@@ -130,9 +130,11 @@ static spawn_fn real_spawn;
 static system_fn real_system;
 static open_fn real_open;
 static open_fn real_open64;
-/* Two ABI prefix words, then the five native FakeConnectJob virtual slots.
+/* Two ABI prefix words, then the native FakeConnectJob virtual slots.
  * Used only by our freshly allocated NOOPs when explicitly enabled. */
-static uint32_t g_noop_vtable[7];
+static uint32_t g_noop_vtable[2 + SI_MAX_JOB_SLOTS];
+/* How long the native controller may take to start before the adapter stays out. */
+#define SI_READY_WAIT_SECONDS 90
 
 static void log_line(const char *fmt, ...) {
     if (!g_cfg.verbose) return;
@@ -523,11 +525,13 @@ static void *worker_main(void *arg) {
     if (!ch) goto disabled;
     if (g_cfg.root_va && g_cfg.root_va != ch->root_va) goto disabled;
     g_cfg.root_va = ch->root_va;
+    log_line("SI layout: listener connect slot +%#x, %u job slots",
+             (unsigned)si_guard_dispatch_offset(), (unsigned)si_guard_job_slots());
     /* A controller pointer alone is insufficient: require DSI startup plus
      * the registered native CarPlay listener. Timeout leaves root unpublished. */
     disabled_stage="controller readiness";
     for (int attempt = 0; !controller_ready(); ++attempt) {
-        if (attempt == 300) goto disabled;
+        if (attempt == SI_READY_WAIT_SECONDS * 10) goto disabled;
         usleep(100000);
     }
     g_table.magic = 0x78414953u;
@@ -562,7 +566,8 @@ static void *worker_main(void *arg) {
     si_control_init(epoch,&si_native_operations);
 #endif
     if (g_cfg.track_jobs) {
-        memcpy(g_noop_vtable, (const void *)(uintptr_t)(ch->job_vtable - 8u), sizeof(g_noop_vtable));
+        memcpy(g_noop_vtable, (const void *)(uintptr_t)(ch->job_vtable - 8u),
+               (2u + si_guard_job_slots()) * sizeof(g_noop_vtable[0]));
         g_noop_vtable[3] = (uint32_t)(uintptr_t)noop_deleting_destructor;
     }
     /* Recheck the immutable image and unclaimed root after the wait. */

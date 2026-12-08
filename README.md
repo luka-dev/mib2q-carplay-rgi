@@ -174,19 +174,41 @@ effect immediately. [Hardware and gesture details](docs/reference/MMI_TOUCH_CURS
 
 <a id="navmap-media-tel-and-radio"></a>
 
-**Console Keys Open CarPlay** is on by default. With your iPhone connected, tap
-one of the buttons below. Turn the setting off to use their usual Audi functions.
+Each console button has its own row under **CarPlay settings → Controls**. While your iPhone
+is connected, a short press opens the CarPlay screen you chose for that button:
 
-| Console button | What opens in CarPlay |
+| Choice | What a short press opens |
 | --- | --- |
-| **NAV/MAP** | The app guiding your current route. With no route active, it opens your default navigation app. |
-| **MEDIA** | The current audio app, so you can browse its library. Opens **Now Playing** if the MMI uses the older CarPlay screen request or can’t identify a supported player. |
-| **TEL** | The **Phone** app, or the in-call screen if you’re already on a call. |
-| **RADIO** | **Now Playing**, with playback controls for the current track. |
+| **Off** | Nothing in CarPlay: the button keeps its usual Audi function. |
+| **CarPlay Home** | The CarPlay home screen. |
+| **Maps** | The app guiding your current route. With no route active, it opens your default navigation app. |
+| **Media App** | The current audio app, so you can browse its library. Opens **Now Playing** if the MMI uses the older CarPlay screen request or can’t identify a supported player. |
+| **Now Playing** | **Now Playing**, with playback controls for the current track. |
+| **Phone** | The **Phone** app, or the in-call screen if you’re already on a call. |
 
-If you listen to the radio while CarPlay is connected, turn on **RADIO Key Opens Radio**:
-RADIO then keeps its usual Audi function, and MEDIA opens **Now Playing** instead of the
-audio app's library. NAV/MAP and TEL are unchanged.
+| Console button | Default |
+| --- | --- |
+| **MENU** | Off |
+| **BACK** | Off |
+| **NAV/MAP** | Maps |
+| **MEDIA** | Media App |
+| **TEL** | Phone |
+| **RADIO** | Now Playing |
+
+If you listen to the radio while CarPlay is connected, set **RADIO Key** to **Off** and, if you
+like, **MEDIA Key** to **Now Playing**. To get the CarPlay home screen on MENU, set **MENU Key**
+to **CarPlay Home**.
+
+**Hold Key for Car Function** is on by default: press and hold a button that opens CarPlay and
+it does its usual Audi function instead, so MENU still reaches the MMI menu. The CarPlay
+screen then opens when you release the button. Turn the setting off to open it the moment
+you press.
+
+BACK reaches the mod only on the CarPlay screen. A BACK assignment applies there, and
+**Off** leaves it as CarPlay's Back.
+
+An update keeps what you had: buttons follow the earlier **Console Keys Open CarPlay** and
+**RADIO Key Opens Radio** switches until you change them.
 
 <a id="installation"></a>
 <a id="deployment"></a>
@@ -348,8 +370,8 @@ Both settings require an external amplifier and active audio processing. [Sound 
 
 | Setting | What it does |
 | --- | --- |
-| **Console Keys Open CarPlay** — On / Off | Opens CarPlay navigation, media or phone screens with a console button. On by default. [Button assignments](#navmap-media-tel-and-radio) |
-| **RADIO Key Opens Radio** — On / Off | Keeps the RADIO button for the car radio; MEDIA then opens CarPlay Now Playing. Off by default; available while Console Keys Open CarPlay is on. |
+| **MENU Key**, **BACK Key**, **NAV Key**, **MEDIA Key**, **TEL Key**, **RADIO Key** — Off / CarPlay Home / Maps / Media App / Now Playing / Phone | The CarPlay screen a short press of that console button opens while CarPlay is connected. Off keeps the button's Audi function. [Button assignments](#navmap-media-tel-and-radio) |
+| **Hold Key for Car Function** — On / Off | Press and hold a button that opens CarPlay to use its Audi function. On by default. |
 | **Touchpad Mode** — Cursor / D-pad | Switches between pointing with the ring and directional swipes. |
 | **Cursor Speed** — Very Slow / Slow / Normal / Fast | Adjusts pointer travel in Cursor mode. |
 

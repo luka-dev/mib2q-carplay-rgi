@@ -111,12 +111,32 @@ size_t tel_build_status(uint8_t* out, size_t out_max, bool on) {
 
 /* ---------------- parser ---------------- */
 
+static size_t utf8_scalar_len(const uint8_t* src, size_t remaining) {
+    uint8_t lead = src[0];
+    if (lead < 0x80) return lead && lead != '\r' && lead != '\n' ? 1 : 0;
+    if (lead < 0xc2 || lead > 0xf4) return 0;
+    size_t width = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+    if (width > remaining) return 0;
+    uint8_t second = src[1];
+    if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second >= 0xa0) ||
+        (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second >= 0x90))
+        return 0;
+    for (size_t i = 1; i < width; i++)
+        if ((src[i] & 0xc0) != 0x80) return 0;
+    return width;
+}
+
 static void copy_str(char* dst, const iap2_tlv_t* t) {
-    size_t n = t->value_len;
-    if (n >= TEL_TEXT_MAX) n = TEL_TEXT_MAX - 1;
+    size_t limit = t->value_len < TEL_TEXT_MAX ? t->value_len : TEL_TEXT_MAX - 1;
+    size_t n = 0;
+    /* A partial or malformed scalar can make J9 discard the rest of the text frame. */
+    while (n < limit) {
+        size_t width = utf8_scalar_len(t->value + n, limit - n);
+        if (!width) break;
+        n += width;
+    }
     memcpy(dst, t->value, n);
     dst[n] = 0;
-    dst[strcspn(dst, "\r\n")] = 0;      /* one bus text line per value */
 }
 
 static uint64_t be_n(const uint8_t* p, size_t n) {

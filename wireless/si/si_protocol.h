@@ -42,7 +42,7 @@ struct si_cave_header {
     uint32_t root_va;             /* RW 4-byte root pointer in BSS tail */
     uint32_t controller_ptr;      /* CSmartphoneIntegratorController::s_pInstance */
     uint32_t registration_array;  /* CControllerInternalJobListener::s_listenerArray */
-    uint32_t listener_dispatch;   /* expected listener vtable+24 method VA */
+    uint32_t listener_dispatch;   /* expected listener connect thunk VA; its slot is read from execute */
     uint32_t job_alloc;           /* FakeConnectJob_allocCtor */
     uint32_t job_enqueue;         /* Mediator_enqueueJob(job, oob) */
     uint32_t job_vtable;          /* FakeConnectJob vtable address point (+8) */
