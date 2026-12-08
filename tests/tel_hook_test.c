@@ -96,10 +96,45 @@ static void parse(const uint8_t* frame, size_t n, tel_lists_t* l) {
     assert(tel_parse_list_update(frame + 6, n - 6, l));
 }
 
+static void check_name(const uint8_t* tail, size_t tail_len, size_t prefix, size_t copied) {
+    uint8_t rows[100] = {0, 0, 0, 1, 0, 0, 0, 2};
+    size_t end = 8 + prefix + tail_len;
+    tel_lists_t parsed;
+    rows[1] = (uint8_t)end;
+    rows[5] = (uint8_t)(end - 4);
+    memset(rows + 8, 'A', prefix);
+    memcpy(rows + 8 + prefix, tail, tail_len);
+    memcpy(rows + end, "\x00\x0c\x00\x01\x00\x08\x00\x02" "Next", 12);
+    assert(tel_parse_list_update(rows, end + 12, &parsed));
+    assert(parsed.recents.n == 2 && !strcmp(parsed.recents.e[1].b, "Next"));
+    assert(strlen(parsed.recents.e[0].b) == copied);
+    assert(!memcmp(parsed.recents.e[0].b, rows + 8, copied));
+
+    tel_call_t call;
+    rows[7] = 1;    /* CallStateUpdate CallerName, rather than ListUpdate DisplayName. */
+    memcpy(rows + end, "\x00\x08\x00\x04" "next", 8);
+    assert(tel_parse_call_state_update(rows + 4, end + 4, &call));
+    assert(call.has_id && !strcmp(call.id, "next"));
+    assert(call.has_name && strlen(call.name) == copied);
+    assert(!memcmp(call.name, rows + 8, copied));
+}
+
 int main(void) {
     uint8_t buf[256];
     size_t n;
     tel_lists_t l, last;
+
+    static const char* const scalars[] = {"\xc3\xa9", "\xe2\x82\xac", "\xf0\x9f\x98\x80"};
+    for (size_t i = 0; i < sizeof(scalars) / sizeof(scalars[0]); i++) {
+        size_t width = strlen(scalars[i]);
+        const uint8_t* bytes = (const uint8_t*)scalars[i];
+        check_name(bytes, width, TEL_TEXT_MAX - 1 - width, TEL_TEXT_MAX - 1);
+        check_name(bytes, width, TEL_TEXT_MAX - width, TEL_TEXT_MAX - width);
+    }
+    check_name((const uint8_t*)"\xe2""X\xac" "Z", 4, 3, 3);
+    check_name((const uint8_t*)"\xed\xa0\x80" "Z", 4, 3, 3);
+    check_name((const uint8_t*)"\xf4\x90\x80\x80" "Z", 5, 3, 3);
+    check_name((const uint8_t*)"\xc0\xab" "Z", 3, 3, 3);
 
     n = tel_build_status(buf, sizeof(buf), true);
     assert(n == 5 && memcmp(buf, "\x00\x05\x00\x00\x01", 5) == 0);
