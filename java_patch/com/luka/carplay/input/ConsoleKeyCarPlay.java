@@ -1,26 +1,34 @@
 /*
- * ConsoleKeyCarPlay - a tap on a console hard key jumps to CarPlay while it is connected.
+ * ConsoleKeyCarPlay - per-key mapping of the console hard keys to CarPlay screens.
  *
- * NAV/MAP (button model 116) opens navigation, MEDIA (114) opens the active audio player's
- * app window (library/tabs), RADIO (119) opens CarPlay Now Playing, and TEL (118) opens the
- * phone, through a DSICarplay requestUI2 URL and the stock SWITCH_TO_TERMINAL_MODE flip that
- * CarPlayDisclaimerSkip already uses for the TEL key.  The phone handles the URL (iOS
- * DashBoard -[DBDashboard _handleSessionURL:]):
- *   maps:         the app that is navigating, else the default navigation app
- *   media:        rewritten by libcarplay_hook.so (media_nav_hook) from the active iAP2 0x5001
- *                 PlaybackAppBundleID to that player's URL scheme / Universal Link, falling
- *                 back to nowplaying: when unknown or idle
- *   nowplaying:   the Now Playing screen of the active audio player
- *   mobilephone:  the in-call screen during a call, else Phone
- *   music:        always Apple Music, whatever is playing; no key sends it directly.
- * Stock dio_manager turns requestUI(2..5) into mobilephone: / maps: / music: / nowplaying:.
- * The HMI fires keyTyped on press (and never keyLongTyped for these keys), so the tap is
- * diverted there; keyPressed / keyReleased still reach stock.  The stock listener is wrapped
- * on CarPlay connect and restored on disconnect, so with CarPlay off the keys behave as
- * standard.  The feature is gated by the "Console Keys Open CarPlay" setting (default on).
- * "RADIO Key Opens Radio" (default off) leaves RADIO with the stock listener, for drivers who
- * listen to the radio while CarPlay is connected (#130).  MEDIA then takes over Now Playing,
- * the screen with the playback controls; the player's library is one tap back from there.
+ * While CarPlay is connected, a short press of MENU, BACK, NAV/MAP, MEDIA, TEL or RADIO does
+ * the action chosen for that key in CarPlay settings -> Controls:
+ *   Off          the key keeps its standard function
+ *   CarPlay Home the CarPlay home screen (HID AC Home, DSICarplay BUTTON_HOME 2)
+ *   Maps         maps:         the app that is navigating, else the default navigation app
+ *   Media App    media:        rewritten by libcarplay_hook.so (media_nav_hook) from the active
+ *                              iAP2 0x5001 PlaybackAppBundleID to that player's URL scheme /
+ *                              Universal Link, falling back to nowplaying: when unknown or idle
+ *   Now Playing  nowplaying:   the Now Playing screen of the active audio player
+ *   Phone        mobilephone:  the in-call screen during a call, else Phone
+ * music: (always Apple Music, whatever is playing) is never sent.  The phone handles the URLs
+ * (iOS DashBoard -[DBDashboard _handleSessionURL:]) through DSICarplay requestUI2 and the stock
+ * SWITCH_TO_TERMINAL_MODE flip that CarPlayDisclaimerSkip already uses for the TEL key.  Stock
+ * dio_manager turns requestUI(2..5) into mobilephone: / maps: / music: / nowplaying: and has no
+ * URL for UI_HOME 1, so Home is the HID button: dio_manager sends AC Home for button 2 while
+ * CarPlay owns the screen (dio_manager.json "acHome": true on P5087 and CN P1404).
+ *
+ * Keys.  MENU 115, NAV 116, MEDIA 114, TEL 118 and RADIO 119 are system button models: the
+ * keyboard stack (VirtualButtonHandler) calls keyPressed and keyTyped on the physical press and
+ * keyReleased on the release, never keyLongTyped, and the stock listener (AbstractAppManagerCore)
+ * acts in keyTyped.  The stock listener is wrapped on CarPlay connect and restored on
+ * disconnect, so with CarPlay off the keys behave as standard.  BACK is no button model: on
+ * the CarPlay screen it reaches CarplayDSILifecycleController.updateKey, which calls backKey().
+ * So a BACK mapping applies on the CarPlay screen only, and "Off" there is CarPlay's Back.
+ *
+ * "Hold Key for Car Function" (default on): the action waits for the release; a key held for
+ * HOLD_MS or longer does its standard function instead.  With it off the action fires on the
+ * press, as it did before the per-key settings.
  * Java 1.4 / Foundation 1.1.
  */
 package com.luka.carplay.input;
@@ -38,97 +46,159 @@ public final class ConsoleKeyCarPlay {
 
     private static final String TAG = "ConsoleKey";
 
-    // DSICarplay UI ids: PHONE 2, NAVIGATION 3, MEDIA_NOWPLAYING 5.  MEDIA 4 is music:, unused.
-    private static final int UI_PHONE = 2, UI_NAVIGATION = 3, UI_MEDIA_NOWPLAYING = 5;
-    private static final String URL_PHONE = "mobilephone:", URL_NAVIGATION = "maps:",
-                                URL_MEDIA = "media:", URL_NOWPLAYING = "nowplaying:";
+    public static final int KEY_MENU = 0, KEY_BACK = 1, KEY_NAV = 2, KEY_MEDIA = 3, KEY_TEL = 4,
+                            KEY_RADIO = 5, KEY_COUNT = 6;
+    public static final int ACTION_OFF = 0, ACTION_HOME = 1, ACTION_MAPS = 2, ACTION_MEDIA = 3,
+                            ACTION_NOWPLAYING = 4, ACTION_PHONE = 5, ACTION_COUNT = 6;
+    /** A key held this long does its standard function (with the hold option on). */
+    public static final long HOLD_MS = 600L;
 
-    private static final int MODEL_RADIO = 119, MODEL_MEDIA = 114;
-    private static final int[]    MODEL  = { 116, MODEL_MEDIA, 118, MODEL_RADIO };   // NAV, MEDIA, TEL, RADIO
-    private static final int[]    SCREEN = { UI_NAVIGATION, UI_MEDIA_NOWPLAYING, UI_PHONE, UI_MEDIA_NOWPLAYING };
-    private static final String[] URL    = { URL_NAVIGATION, URL_MEDIA, URL_PHONE, URL_NOWPLAYING };
+    /** Not a phone URL: the requester turns it into the HID home button. */
+    public static final String URL_HOME = "home:";
+    private static final String[] ACTION_URL = { null, URL_HOME, "maps:", "media:", "nowplaying:", "mobilephone:" };
+    // DSICarplay UI ids: HOME 1, PHONE 2, NAVIGATION 3, MEDIA_NOWPLAYING 5.  MEDIA 4 is music:, unused.
+    private static final int[] ACTION_UI = { 0, 1, 3, 5, 5, 2 };
+
+    /** System button models (ICoreSystemModelBank HK_*_VIRTUAL_BUTTON); BACK has none. */
+    private static final int[] MODEL = { 115, 0, 116, 114, 118, 119 };
+    private static final String[] NAME = { "MENU", "BACK", "NAV", "MEDIA", "TEL", "RADIO" };
+    private static final int[] DEFAULT_ACTION = {
+        ACTION_OFF, ACTION_OFF, ACTION_MAPS, ACTION_MEDIA, ACTION_PHONE, ACTION_NOWPLAYING };
+
+    /** What a key event leads to. */
+    public static final int DO_STOCK = 0, DO_ACTION = 1, DO_WAIT = 2;
+    /** backKey() results: not ours, swallowed, or send one stock BACK tap. */
+    public static final int BACK_PASS = 0, BACK_CONSUMED = 1, BACK_STOCK_TAP = 2;
 
     /** Supplied by CarplayDSILifecycleController; forwards to DSICarplay.requestUI. */
     public interface UiRequester { void open(int ui); }
     private static volatile UiRequester requester;
 
     /** Optional, preferred over UiRequester: forwards the URL to DSICarplay.requestUI2 and can
-     *  hold it until CarPlay owns the screen. */
+     *  hold it until CarPlay owns the screen.  URL_HOME is the HID home button instead. */
     public interface UrlRequester { void open(String url); }
     private static volatile UrlRequester urlRequester;
 
     private static final Object LOCK = new Object();
-    private static final Wrapper[] installed = new Wrapper[MODEL.length];
+    private static final Wrapper[] installed = new Wrapper[KEY_COUNT];
+    private static boolean backWaiting, backSwallow;
+    private static long backPressMs;
 
     private ConsoleKeyCarPlay() {}
 
     public static void setUiRequester(UiRequester r) { requester = r; }
     public static void setUrlRequester(UrlRequester r) { urlRequester = r; }
 
-    private static int indexOf(int model) {
-        for (int i = 0; i < MODEL.length; i++) if (MODEL[i] == model) return i;
+    public static boolean validKey(int key) { return key >= 0 && key < KEY_COUNT; }
+    public static boolean validAction(int action) { return action >= 0 && action < ACTION_COUNT; }
+    public static String keyName(int key) { return validKey(key) ? NAME[key] : "?"; }
+
+    /** The key of a system button model, or -1. */
+    public static int keyOfModel(int model) {
+        for (int i = 0; i < KEY_COUNT; i++) if (MODEL[i] != 0 && MODEL[i] == model) return i;
         return -1;
     }
 
-    /** The requestUI URL a console key sends, or null for a key this class does not handle. */
-    public static String urlFor(int model) {
-        int i = indexOf(model);
-        return i < 0 ? null : URL[i];
+    /** The action of a key that was never set.  The two switches these settings replace carry
+     *  over: "Console Keys Open CarPlay" off left all four keys standard, and "RADIO Key Opens
+     *  Radio" gave RADIO back to the radio and Now Playing to MEDIA. */
+    public static int defaultAction(int key, boolean legacyConsoleKeys, boolean legacyRadioStock) {
+        if (!validKey(key)) return ACTION_OFF;
+        if (key == KEY_MENU || key == KEY_BACK) return ACTION_OFF;
+        if (!legacyConsoleKeys) return ACTION_OFF;
+        if (legacyRadioStock && key == KEY_RADIO) return ACTION_OFF;
+        if (legacyRadioStock && key == KEY_MEDIA) return ACTION_NOWPLAYING;
+        return DEFAULT_ACTION[key];
     }
 
-    /** The URL under the RADIO-key option: with RADIO back on the radio, MEDIA opens Now Playing. */
-    public static String urlFor(int model, boolean radioKeyStock) {
-        return radioKeyStock && model == MODEL_MEDIA ? URL_NOWPLAYING : urlFor(model);
-    }
+    /** The requestUI URL of an action, null for Off. */
+    public static String urlFor(int action) { return validAction(action) ? ACTION_URL[action] : null; }
 
-    /** The DSICarplay UI id for the same screen, or 0 (UI_UNKNOWN). */
-    public static int uiFor(int model) {
-        int i = indexOf(model);
-        return i < 0 ? 0 : SCREEN[i];
-    }
+    /** The DSICarplay UI id nearest to an action, or 0 (UI_UNKNOWN). */
+    public static int uiFor(int action) { return validAction(action) ? ACTION_UI[action] : 0; }
 
-    /** Asks the phone for the screen of a console key; false when nothing could be sent. */
-    public static boolean requestScreen(int model) { return requestScreen(model, false); }
-
-    public static boolean requestScreen(int model, boolean radioKeyStock) {
-        int i = indexOf(model);
-        if (i < 0) return false;
+    /** Asks the phone for the screen of an action; false when nothing could be sent. */
+    public static boolean perform(int action) {
+        String url = urlFor(action);
+        if (url == null) return false;
         UrlRequester u = urlRequester;
-        if (u != null) { u.open(urlFor(model, radioKeyStock)); return true; }
+        if (u != null) { u.open(url); return true; }
         UiRequester r = requester;
-        if (r != null) { r.open(SCREEN[i]); return true; }
+        if (r != null) { r.open(ACTION_UI[action]); return true; }
         return false;
     }
 
-    /** Whether a tap on this key goes to CarPlay under the given settings. */
-    public static boolean diverts(int model, boolean consoleKeys, boolean radioKeyStock) {
-        return consoleKeys && indexOf(model) >= 0 && !(model == MODEL_RADIO && radioKeyStock);
+    /** On the press: the stock function, our action now, or wait for the release. */
+    public static int onPress(int action, boolean active, boolean holdForStock) {
+        if (!active || !validAction(action) || action == ACTION_OFF) return DO_STOCK;
+        return holdForStock ? DO_WAIT : DO_ACTION;
+    }
+
+    /** On the release of a waiting key. */
+    public static int onRelease(long heldMs) {
+        return heldMs >= HOLD_MS ? DO_STOCK : DO_ACTION;
+    }
+
+    /**
+     * BACK on the CarPlay screen (updateKey).  BACK_PASS leaves the event to the stock path
+     * (CarPlay Back), BACK_CONSUMED drops it, BACK_STOCK_TAP asks the caller for one Back tap:
+     * the key was held, and its press was withheld while we waited.
+     */
+    public static int backKey(boolean pressed, boolean released, long nowMs) {
+        synchronized (LOCK) {
+            if (pressed) {
+                backWaiting = false;
+                backSwallow = false;
+                int action = CarPlaySettingsUi.keyAction(KEY_BACK);
+                int what = onPress(action, CarPlayApp.isActive(), CarPlaySettingsUi.isKeyHoldStock());
+                if (what == DO_STOCK) return BACK_PASS;
+                if (what == DO_WAIT) { backWaiting = true; backPressMs = nowMs; return BACK_CONSUMED; }
+                backSwallow = true;
+                perform(action);
+                return BACK_CONSUMED;
+            }
+            if (released) {
+                if (backWaiting) {
+                    backWaiting = false;
+                    if (onRelease(nowMs - backPressMs) == DO_STOCK) return BACK_STOCK_TAP;
+                    perform(CarPlaySettingsUi.keyAction(KEY_BACK));
+                    return BACK_CONSUMED;
+                }
+                if (backSwallow) { backSwallow = false; return BACK_CONSUMED; }
+                return BACK_PASS;
+            }
+            return (backWaiting || backSwallow) ? BACK_CONSUMED : BACK_PASS;
+        }
     }
 
     public static void install(IFrameworkAccess fw) {
         if (fw == null) return;
-        int wrapped = 0;
+        int wrapped = 0, models = 0;
         synchronized (LOCK) {
-            for (int i = 0; i < MODEL.length; i++) {
+            for (int i = 0; i < KEY_COUNT; i++) {
+                if (MODEL[i] == 0) continue;
+                models++;
                 try {
                     Object model = fw.getHMIService().getModel(MODEL[i]);
                     if (!(model instanceof ButtonModel)) continue;
                     ButtonModel bm = (ButtonModel) model;
                     ButtonListener stock = RgiButtonAccess.getListener(bm);
                     if (stock instanceof Wrapper) { installed[i] = (Wrapper) stock; wrapped++; continue; }
-                    Wrapper w = new Wrapper(stock, MODEL[i], fw);
+                    Wrapper w = new Wrapper(stock, i, fw);
                     bm.setButtonListener(w);
                     installed[i] = w;
                     wrapped++;
-                } catch (Throwable t) { Log.w(TAG, "wrap " + MODEL[i] + " failed: " + t); }
+                } catch (Throwable t) { Log.w(TAG, "wrap " + NAME[i] + " failed: " + t); }
             }
         }
-        Log.i(TAG, "installed " + wrapped + "/" + MODEL.length + " button wrappers");
+        Log.i(TAG, "installed " + wrapped + "/" + models + " button wrappers");
     }
 
     public static void uninstall(IFrameworkAccess fw) {
         synchronized (LOCK) {
-            for (int i = 0; i < MODEL.length; i++) {
+            backWaiting = false;
+            backSwallow = false;
+            for (int i = 0; i < KEY_COUNT; i++) {
                 Wrapper w = installed[i];
                 installed[i] = null;
                 if (w == null || fw == null) continue;
@@ -138,35 +208,61 @@ public final class ConsoleKeyCarPlay {
                             && RgiButtonAccess.getListener((ButtonModel) model) == w) {
                         ((ButtonModel) model).setButtonListener(w.stock);
                     }
-                } catch (Throwable t) { Log.w(TAG, "unwrap " + MODEL[i] + " failed: " + t); }
+                } catch (Throwable t) { Log.w(TAG, "unwrap " + NAME[i] + " failed: " + t); }
             }
         }
     }
 
     static final class Wrapper implements ButtonListener {
         final ButtonListener stock;
-        final int model;
+        final int key;
         final IFrameworkAccess fw;
+        private boolean waiting;
+        private long pressMs;
 
-        Wrapper(ButtonListener stock, int model, IFrameworkAccess fw) {
-            this.stock = stock; this.model = model; this.fw = fw;
+        Wrapper(ButtonListener stock, int key, IFrameworkAccess fw) {
+            this.stock = stock; this.key = key; this.fw = fw;
         }
 
-        public void keyPressed(int id, int key, int terminal)   { if (stock != null) stock.keyPressed(id, key, terminal); }
-        public void keyReleased(int id, int key, int terminal)  { if (stock != null) stock.keyReleased(id, key, terminal); }
-        public void keyLongTyped(int id, int key, int terminal) { if (stock != null) stock.keyLongTyped(id, key, terminal); }
+        public void keyPressed(int id, int code, int terminal) {
+            waiting = false;
+            pressMs = System.currentTimeMillis();
+            if (stock != null) stock.keyPressed(id, code, terminal);
+        }
 
-        public void keyTyped(int id, int key, int terminal) {
+        public void keyLongTyped(int id, int code, int terminal) {
+            if (stock != null) stock.keyLongTyped(id, code, terminal);
+        }
+
+        public void keyTyped(int id, int code, int terminal) {
             try {
-                boolean radioKeyStock = CarPlaySettingsUi.isRadioKeyStock();
-                if (terminal == 0 && CarPlayApp.isActive()
-                        && diverts(model, CarPlaySettingsUi.isConsoleKeysEnabled(), radioKeyStock)) {
-                    requestScreen(model, radioKeyStock);
-                    CarPlayDisclaimerSkip.press(fw, "console key");
-                    return;
-                }
+                int action = CarPlaySettingsUi.keyAction(key);
+                int what = onPress(action, terminal == 0 && CarPlayApp.isActive(),
+                                   CarPlaySettingsUi.isKeyHoldStock());
+                if (what == DO_WAIT) { waiting = true; return; }
+                if (what == DO_ACTION) { open(action); return; }
             } catch (Throwable t) { Log.w(TAG, "key divert failed: " + t); }
-            if (stock != null) stock.keyTyped(id, key, terminal);
+            if (stock != null) stock.keyTyped(id, code, terminal);
+        }
+
+        public void keyReleased(int id, int code, int terminal) {
+            boolean stockTyped = false;
+            try {
+                if (waiting) {
+                    waiting = false;
+                    if (onRelease(System.currentTimeMillis() - pressMs) == DO_STOCK) stockTyped = true;
+                    else open(CarPlaySettingsUi.keyAction(key));
+                }
+            } catch (Throwable t) { Log.w(TAG, "key release failed: " + t); }
+            if (stock != null) {
+                if (stockTyped) stock.keyTyped(id, code, terminal);
+                stock.keyReleased(id, code, terminal);
+            }
+        }
+
+        private void open(int action) {
+            if (!perform(action)) return;
+            CarPlayDisclaimerSkip.press(fw, "console key");
         }
     }
 }

@@ -331,9 +331,7 @@ public final class CarPlayApp {
                     catch (Throwable t) { Log.w(TAG, "bt profile guard deactivate: " + t); }
                 }
                 try {
-                    if (CarPlaySettingsUi.isConsoleKeysEnabled()) {
-                        ConsoleKeyCarPlay.install(next.framework());
-                    }
+                    ConsoleKeyCarPlay.install(next.framework());
                 } catch (Throwable t) { Log.w(TAG, "console keys install: " + t); }
                 CarplayBus.getInstance().start();        /* idempotent; off stock lifecycle thread */
                 stopModules();

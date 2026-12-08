@@ -82,6 +82,11 @@ public final class CarPlaySettingsUi {
     private static final int KEY_CURSOR_SPEED     = 1016;
     /* 1017 belongs to CarPlayAudioFocusPolicy (same namespace). */
     private static final int KEY_RADIO_KEY        = 1018;
+    /* 1013 and 1018 are the two switches the per-key actions replaced; they are only read,
+     * for a key whose action was never set.  1019..1024: action + 1 of MENU, BACK, NAV, MEDIA,
+     * TEL, RADIO (ConsoleKeyCarPlay.KEY_*), 0 = never set. */
+    private static final int KEY_KEY_ACTION_BASE  = 1019;
+    private static final int KEY_KEY_HOLD         = 1025;
 
     public static final int LEVEL_OFF = 0;
     public static final int LEVEL_NORMAL = 1;
@@ -119,16 +124,9 @@ public final class CarPlaySettingsUi {
     public static final int USB_CARPLAY_DEFAULT      = 1;
     public static final int WIFI_INTERNET_DEFAULT    = 0;
 
-    public static final int CONSOLE_KEYS_OFF = 0;
-    public static final int CONSOLE_KEYS_ON = 1;
-    public static final int CONSOLE_KEYS_DEFAULT = CONSOLE_KEYS_ON;
-    /* RADIO key while Console Keys is on: 0 = CarPlay Now Playing, 1 = stays the car radio
-     * (MEDIA then opens Now Playing instead of the player's library). */
-    public static final int RADIO_KEY_CARPLAY = 0;
-    public static final int RADIO_KEY_RADIO = 1;
-    public static final int RADIO_KEY_DEFAULT = RADIO_KEY_CARPLAY;
+    /* Hold a mapped key for its car function: 0 = off (the action fires on the press), 1 = on. */
+    public static final int KEY_HOLD_DEFAULT = 1;
 
-    /* Touch-cursor build: what the MMI touchpad drives on the CarPlay screen (combo index). */
     public static final int TOUCHPAD_MODE_CURSOR = 0;   // free cursor, knob press clicks
     public static final int TOUCHPAD_MODE_DPAD = 1;     // swipe = focus movement (TouchpadController)
     public static final int TOUCHPAD_MODE_DEFAULT = TOUCHPAD_MODE_CURSOR;
@@ -156,11 +154,14 @@ public final class CarPlaySettingsUi {
     /* 2500507 reserved (formerly cursor_magnet). */
     public static final int MODEL_WIRELESS_CARPLAY = 2500508;     // module 25, index 508
     public static final int MODEL_USB_CARPLAY      = 2500509;     // module 25, index 509
-    public static final int MODEL_CONSOLE_KEYS     = 2500511;     // module 25, index 511
+    /* 2500511 reserved (formerly console_keys). */
     public static final int MODEL_TOUCHPAD_MODE    = 2500512;     // module 25, index 512
     public static final int MODEL_WIFI_INTERNET    = 2500513;     // module 25, index 513
     public static final int MODEL_CURSOR_SPEED     = 2500514;     // module 25, index 514
-    public static final int MODEL_RADIO_KEY        = 2500515;     // module 25, index 515
+    /* 2500515 reserved (formerly radio_key).  516..521: one combo per console key, in
+     * ConsoleKeyCarPlay.KEY_* order (MENU, BACK, NAV, MEDIA, TEL, RADIO). */
+    public static final int MODEL_KEY_ACTION_BASE  = 2500516;     // module 25, index 516..521
+    public static final int MODEL_KEY_HOLD         = 2500522;     // module 25, index 522
 
     private static final int INDEX_SPATIAL          = MODEL_SPATIAL % 100000;
     private static final int INDEX_UPMIX            = MODEL_UPMIX % 100000;
@@ -171,11 +172,11 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_RGI_FAR          = MODEL_RGI_FAR % 100000;
     private static final int INDEX_WIRELESS_CARPLAY = MODEL_WIRELESS_CARPLAY % 100000;
     private static final int INDEX_USB_CARPLAY      = MODEL_USB_CARPLAY % 100000;
-    private static final int INDEX_CONSOLE_KEYS     = MODEL_CONSOLE_KEYS % 100000;
     private static final int INDEX_TOUCHPAD_MODE    = MODEL_TOUCHPAD_MODE % 100000;
     private static final int INDEX_WIFI_INTERNET    = MODEL_WIFI_INTERNET % 100000;
     private static final int INDEX_CURSOR_SPEED     = MODEL_CURSOR_SPEED % 100000;
-    private static final int INDEX_RADIO_KEY        = MODEL_RADIO_KEY % 100000;
+    private static final int INDEX_KEY_ACTION_BASE  = MODEL_KEY_ACTION_BASE % 100000;
+    private static final int INDEX_KEY_HOLD         = MODEL_KEY_HOLD % 100000;
 
     private static final int DRAWER_CM_OPT        = 2500001;
     private static final int SCREEN_ABOUT_CARPLAY = 2500140;
@@ -192,17 +193,17 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_RGI_FAR          = 2509916;
     private static final int INTERNAL_ID_WIRELESS_CARPLAY = 2509918;
     private static final int INTERNAL_ID_USB_CARPLAY      = 2509919;
-    private static final int INTERNAL_ID_CONSOLE_KEYS     = 2509921;
     private static final int INTERNAL_ID_TOUCHPAD_MODE    = 2509922;
     private static final int INTERNAL_ID_WIFI_INTERNET    = 2509923;
     private static final int INTERNAL_ID_CURSOR_SPEED     = 2509924;
-    private static final int INTERNAL_ID_RADIO_KEY        = 2509925;
+    private static final int INTERNAL_ID_KEY_ACTION_BASE  = 2509940;   // ..2509945
+    private static final int INTERNAL_ID_KEY_HOLD         = 2509946;
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
     private static final int INTERNAL_ID_SEC_CONTROLS     = 2509933;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1548 (text ids 2501500..2501548)
+    // HMIConnectivityEvoHigh string table slots 1500..1559 (text ids 2501500..2501559)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -232,8 +233,8 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_WIRELESS_CARPLAY_HINT  = 2501526;
     public static final int TEXT_USB_CARPLAY            = 2501527;
     public static final int TEXT_USB_CARPLAY_HINT       = 2501528;
-    public static final int TEXT_CONSOLE_KEYS           = 2501529;
-    public static final int TEXT_CONSOLE_KEYS_HINT      = 2501530;
+    public static final int TEXT_KEY_MENU               = 2501529;
+    public static final int TEXT_KEY_HINT               = 2501530;
     public static final int TEXT_TOUCHPAD_MODE          = 2501531;
     public static final int TEXT_TOUCHPAD_MODE_CURSOR   = 2501532;
     public static final int TEXT_TOUCHPAD_MODE_DPAD     = 2501533;
@@ -250,9 +251,27 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_CURSOR_SPEED_NORMAL    = 2501544;
     public static final int TEXT_CURSOR_SPEED_FAST      = 2501545;
     public static final int TEXT_CURSOR_SPEED_HINT      = 2501546;
-    public static final int TEXT_RADIO_KEY              = 2501547;
-    public static final int TEXT_RADIO_KEY_HINT         = 2501548;
-    private static final int TEXT_LAST                  = TEXT_RADIO_KEY_HINT;
+    public static final int TEXT_KEY_HOLD               = 2501547;
+    public static final int TEXT_KEY_HOLD_HINT          = 2501548;
+    public static final int TEXT_KEY_BACK               = 2501549;
+    public static final int TEXT_KEY_NAV                = 2501550;
+    public static final int TEXT_KEY_MEDIA              = 2501551;
+    public static final int TEXT_KEY_TEL                = 2501552;
+    public static final int TEXT_KEY_RADIO              = 2501553;
+    public static final int TEXT_KEY_BACK_HINT          = 2501554;
+    public static final int TEXT_KEY_ACTION_HOME        = 2501555;
+    public static final int TEXT_KEY_ACTION_MAPS        = 2501556;
+    public static final int TEXT_KEY_ACTION_MEDIA       = 2501557;
+    public static final int TEXT_KEY_ACTION_NOWPLAYING  = 2501558;
+    public static final int TEXT_KEY_ACTION_PHONE       = 2501559;
+    private static final int TEXT_LAST                  = TEXT_KEY_ACTION_PHONE;
+
+    /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
+    private static final int[] KEY_LABEL_TEXTS = new int[]{
+        TEXT_KEY_MENU, TEXT_KEY_BACK, TEXT_KEY_NAV, TEXT_KEY_MEDIA, TEXT_KEY_TEL, TEXT_KEY_RADIO };
+    private static final int[] KEY_ACTION_TEXTS = new int[]{
+        TEXT_UPMIX_OFF, TEXT_KEY_ACTION_HOME, TEXT_KEY_ACTION_MAPS, TEXT_KEY_ACTION_MEDIA,
+        TEXT_KEY_ACTION_NOWPLAYING, TEXT_KEY_ACTION_PHONE };
 
     private static final String[] FALLBACK_TEXTS = new String[]{
         "CarPlay settings",
@@ -284,8 +303,8 @@ public final class CarPlaySettingsUi {
         "Allow wireless CarPlay connections (first connected phone stays active)",
         "USB CarPlay",
         "Allow wired CarPlay over USB (uncheck to use USB for charging only)",
-        "Console Keys Open CarPlay",
-        "Tap NAV, MEDIA, TEL or RADIO to jump to the matching CarPlay screen",
+        "MENU Key",
+        "CarPlay screen a short press opens while CarPlay is connected (Off = car function)",
         "Touchpad Mode",
         "Cursor",
         "D-pad",
@@ -302,8 +321,19 @@ public final class CarPlaySettingsUi {
         "Normal",
         "Fast",
         "Adjust how fast the touchpad cursor moves across the screen",
-        "RADIO Key Opens Radio",
-        "RADIO stays the car radio; MEDIA then opens CarPlay Now Playing"
+        "Hold Key for Car Function",
+        "Press and hold a key that opens CarPlay to use its car function instead",
+        "BACK Key",
+        "NAV Key",
+        "MEDIA Key",
+        "TEL Key",
+        "RADIO Key",
+        "CarPlay screen a short press opens on the CarPlay screen (Off = CarPlay Back)",
+        "CarPlay Home",
+        "Maps",
+        "Media App",
+        "Now Playing",
+        "Phone"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -320,11 +350,11 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel rgiFarModel;
     private static volatile ChoiceModel wirelessCarPlayModel;
     private static volatile ChoiceModel usbCarPlayModel;
-    private static volatile ChoiceModel consoleKeysModel;
     private static volatile ChoiceModel touchpadModeModel;
     private static volatile ChoiceModel wifiInternetModel;
     private static volatile ChoiceModel cursorSpeedModel;
-    private static volatile ChoiceModel radioKeyModel;
+    private static final ChoiceModel[] keyActionModels = new ChoiceModel[ConsoleKeyCarPlay.KEY_COUNT];
+    private static volatile ChoiceModel keyHoldModel;
 
     private static volatile MenuItemController spatialMenuItem;
     private static volatile MenuItemController upmixMenuItem;
@@ -333,7 +363,7 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController rgiFarMenuItem;
     private static volatile MenuItemController wifiInternetMenuItem;
     private static volatile MenuItemController cursorSpeedMenuItem;
-    private static volatile MenuItemController radioKeyMenuItem;
+    private static volatile MenuItemController keyHoldMenuItem;
 
     private static volatile int pendingSpatial         = SPATIAL_DEFAULT;
     private static volatile int pendingUpmixChoice     = CHOICE_NORMAL;
@@ -344,11 +374,10 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingRgiFar          = RGI_FAR_DEFAULT;
     private static volatile int pendingWirelessCarPlay = WIRELESS_CARPLAY_DEFAULT;
     private static volatile int pendingUsbCarPlay      = USB_CARPLAY_DEFAULT;
-    private static volatile int pendingConsoleKeys     = CONSOLE_KEYS_DEFAULT;
     private static volatile int pendingTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
     private static volatile int pendingWifiInternet    = WIFI_INTERNET_DEFAULT;
     private static volatile int pendingCursorSpeed     = CURSOR_SPEED_DEFAULT;
-    private static volatile int pendingRadioKey        = RADIO_KEY_DEFAULT;
+    private static volatile int pendingKeyHold         = KEY_HOLD_DEFAULT;
 
     private static volatile int currentSpatial         = SPATIAL_DEFAULT;
     private static volatile int currentLevel           = LEVEL_NORMAL;
@@ -359,11 +388,12 @@ public final class CarPlaySettingsUi {
     private static volatile int currentRgiFar          = RGI_FAR_DEFAULT;
     private static volatile int currentWirelessCarPlay = WIRELESS_CARPLAY_DEFAULT;
     private static volatile int currentUsbCarPlay      = USB_CARPLAY_DEFAULT;
-    private static volatile int currentConsoleKeys     = CONSOLE_KEYS_DEFAULT;
     private static volatile int currentTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
     private static volatile int currentWifiInternet    = WIFI_INTERNET_DEFAULT;
     private static volatile int currentCursorSpeed     = CURSOR_SPEED_DEFAULT;
-    private static volatile int currentRadioKey        = RADIO_KEY_DEFAULT;
+    private static volatile int currentKeyHold         = KEY_HOLD_DEFAULT;
+    /* Replaced as a whole on every change, so readers never see a half-written set. */
+    private static volatile int[] currentKeyActions    = defaultKeyActions(true, false);
 
     private CarPlaySettingsUi() {}
 
@@ -466,13 +496,29 @@ public final class CarPlaySettingsUi {
         return currentWifiInternet != 0;
     }
 
-    public static boolean isConsoleKeysEnabled() {
-        return currentConsoleKeys == CONSOLE_KEYS_ON;
+    /** The action of a console key (ConsoleKeyCarPlay.KEY_* -> ACTION_*). */
+    public static int keyAction(int key) {
+        int[] actions = currentKeyActions;
+        return ConsoleKeyCarPlay.validKey(key) ? actions[key] : ConsoleKeyCarPlay.ACTION_OFF;
     }
 
-    /** True when the RADIO console key keeps its stock function while CarPlay is connected. */
-    public static boolean isRadioKeyStock() {
-        return currentRadioKey == RADIO_KEY_RADIO;
+    /** True when holding a mapped key does its car function instead of the CarPlay action. */
+    public static boolean isKeyHoldStock() {
+        return currentKeyHold != 0;
+    }
+
+    static int[] defaultKeyActions(boolean legacyConsoleKeys, boolean legacyRadioStock) {
+        int[] actions = new int[ConsoleKeyCarPlay.KEY_COUNT];
+        for (int k = 0; k < actions.length; k++) {
+            actions[k] = ConsoleKeyCarPlay.defaultAction(k, legacyConsoleKeys, legacyRadioStock);
+        }
+        return actions;
+    }
+
+    /** Stored value (action + 1, 0 = never set) to an action; unset or invalid gives the default. */
+    public static int keyActionFromStored(int stored, int def) {
+        int action = stored - 1;
+        return (stored > 0 && ConsoleKeyCarPlay.validAction(action)) ? action : def;
     }
 
     /** True when the MMI touchpad should drive the cursor; false = DPAD focus movement. */
@@ -553,6 +599,10 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_WIFI_INTERNET);
                 FlushValuesDict.register(NAMESPACE, KEY_CURSOR_SPEED);
                 FlushValuesDict.register(NAMESPACE, KEY_RADIO_KEY);
+                for (int k = 0; k < ConsoleKeyCarPlay.KEY_COUNT; k++) {
+                    FlushValuesDict.register(NAMESPACE, KEY_KEY_ACTION_BASE + k);
+                }
+                FlushValuesDict.register(NAMESPACE, KEY_KEY_HOLD);
             } catch (Throwable t) {
                 Log.w(TAG, "flush key not registered: " + t);
             }
@@ -577,12 +627,18 @@ public final class CarPlaySettingsUi {
             currentRgiFar = readBounded(KEY_RGI_FAR, RGI_FAR_DEFAULT, 0, 1);
             currentWirelessCarPlay = readBounded(KEY_WIRELESS_CARPLAY, WIRELESS_CARPLAY_DEFAULT, 0, 1);
             currentUsbCarPlay = readBounded(KEY_USB_CARPLAY, USB_CARPLAY_DEFAULT, 0, 1);
-            currentConsoleKeys = readBounded(KEY_CONSOLE_KEYS, CONSOLE_KEYS_DEFAULT, 0, 1);
             currentTouchpadMode = readBounded(KEY_TOUCHPAD_MODE, TOUCHPAD_MODE_DEFAULT, 0, 1);
             currentWifiInternet = readBounded(KEY_WIFI_INTERNET, WIFI_INTERNET_DEFAULT, 0, 1);
             currentCursorSpeed = readBounded(KEY_CURSOR_SPEED, CURSOR_SPEED_DEFAULT,
                 CURSOR_SPEED_VERY_SLOW, CURSOR_SPEED_FAST);
-            currentRadioKey = readBounded(KEY_RADIO_KEY, RADIO_KEY_DEFAULT, 0, 1);
+            int[] keyActions = defaultKeyActions(readBounded(KEY_CONSOLE_KEYS, 1, 0, 1) != 0,
+                readBounded(KEY_RADIO_KEY, 0, 0, 1) != 0);
+            for (int k = 0; k < keyActions.length; k++) {
+                keyActions[k] = keyActionFromStored(
+                    readBounded(KEY_KEY_ACTION_BASE + k, 0, 0, ConsoleKeyCarPlay.ACTION_COUNT), keyActions[k]);
+            }
+            currentKeyActions = keyActions;
+            currentKeyHold = readBounded(KEY_KEY_HOLD, KEY_HOLD_DEFAULT, 0, 1);
             CarPlaySettingsServer.getInstance().start();
             publishDaemonSettings();
             CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_UPMIX, new byte[]{(byte) currentLevel});
@@ -595,14 +651,13 @@ public final class CarPlaySettingsUi {
             showRgiFar(currentRgiFar);
             showWirelessCarPlay(currentWirelessCarPlay);
             showUsbCarPlay(currentUsbCarPlay);
-            showConsoleKeys(currentConsoleKeys);
             showTouchpadMode(currentTouchpadMode);
             showWifiInternet(currentWifiInternet);
             showCursorSpeed(currentCursorSpeed);
-            showRadioKey(currentRadioKey);
+            for (int k = 0; k < keyActions.length; k++) showKeyAction(k, keyActions[k]);
+            showKeyHold(currentKeyHold);
             try {
-                if (currentConsoleKeys == CONSOLE_KEYS_ON && CarPlayApp.isActive()) ConsoleKeyCarPlay.install(fw);
-                else ConsoleKeyCarPlay.uninstall(fw);
+                if (CarPlayApp.isActive()) ConsoleKeyCarPlay.install(fw);
             } catch (Throwable t) { Log.w(TAG, "console keys boot sync: " + t); }
             CursorPad.touchpadModeChanged();
             CursorPad.cursorSpeedChanged();
@@ -612,8 +667,7 @@ public final class CarPlaySettingsUi {
                 + "), spatial=" + currentSpatial + ", altscreen=" + currentAltScreen
                 + ", alt_url=" + currentAltUrl + ", alt_layout=" + currentAltLayout
                 + ", rgi=" + currentRgiEnabled + ", rgi_far=" + currentRgiFar
-                + ", console_keys=" + currentConsoleKeys
-                + ", radio_key=" + (currentRadioKey == RADIO_KEY_RADIO ? "radio" : "carplay")
+                + ", keys=" + formatKeyActions(keyActions) + ", key_hold=" + currentKeyHold
                 + ", touchpad_mode=" + (currentTouchpadMode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad")
                 + ", cursor_speed=" + currentCursorSpeed);
         } catch (Throwable t) {
@@ -740,25 +794,33 @@ public final class CarPlaySettingsUi {
         Log.i(TAG, "selected cursor_speed " + speed + " (gain=" + cursorGain() + ")");
     }
 
-    /** The user toggled the console hard-key -> CarPlay mapping (0=Off, 1=On). */
-    public static void selectConsoleKeys(int enable) {
-        if (enable != CONSOLE_KEYS_OFF && enable != CONSOLE_KEYS_ON) return;
-        currentConsoleKeys = enable;
-        storeKey(KEY_CONSOLE_KEYS, enable);
-        try {
-            if (enable == CONSOLE_KEYS_ON && CarPlayApp.isActive()) ConsoleKeyCarPlay.install(fw);
-            else ConsoleKeyCarPlay.uninstall(fw);
-        } catch (Throwable t) { Log.w(TAG, "console keys sync: " + t); }
-        syncMenuEnabledStates();
-        Log.i(TAG, "selected console keys " + enable);
+    /** "MENU=0 BACK=0 NAV=2 ..." for the log. */
+    static String formatKeyActions(int[] actions) {
+        StringBuffer sb = new StringBuffer();
+        for (int k = 0; k < actions.length; k++) {
+            if (k > 0) sb.append(' ');
+            sb.append(ConsoleKeyCarPlay.keyName(k)).append('=').append(actions[k]);
+        }
+        return sb.toString();
     }
 
-    /** The user chose what RADIO does while Console Keys is on (0=CarPlay, 1=car radio). */
-    public static void selectRadioKey(int keep) {
-        if (keep != RADIO_KEY_CARPLAY && keep != RADIO_KEY_RADIO) return;
-        currentRadioKey = keep;
-        storeKey(KEY_RADIO_KEY, keep);
-        Log.i(TAG, "selected radio key " + (keep == RADIO_KEY_RADIO ? "radio" : "carplay"));
+    /** The user chose what a short press of a console key opens (ConsoleKeyCarPlay.ACTION_*). */
+    public static void selectKeyAction(int key, int action) {
+        if (!ConsoleKeyCarPlay.validKey(key) || !ConsoleKeyCarPlay.validAction(action)) return;
+        int[] actions = (int[]) currentKeyActions.clone();
+        actions[key] = action;
+        currentKeyActions = actions;
+        storeKey(KEY_KEY_ACTION_BASE + key, action + 1);
+        syncMenuEnabledStates();
+        Log.i(TAG, "selected key " + ConsoleKeyCarPlay.keyName(key) + " action " + action);
+    }
+
+    /** The user toggled "hold a mapped key for its car function" (0=Off, 1=On). */
+    public static void selectKeyHold(int enable) {
+        int v = enable != 0 ? 1 : 0;
+        currentKeyHold = v;
+        storeKey(KEY_KEY_HOLD, v);
+        Log.i(TAG, "selected key hold " + v);
     }
 
     static void syncMenuEnabledStates() {
@@ -776,8 +838,15 @@ public final class CarPlaySettingsUi {
             if (farItem != null) farItem.setEnabled(rgiOn);
             MenuItemController speedItem = cursorSpeedMenuItem;
             if (speedItem != null) speedItem.setEnabled(currentTouchpadMode == TOUCHPAD_MODE_CURSOR);
-            MenuItemController radioItem = radioKeyMenuItem;
-            if (radioItem != null) radioItem.setEnabled(currentConsoleKeys == CONSOLE_KEYS_ON);
+            MenuItemController holdItem = keyHoldMenuItem;
+            if (holdItem != null) {
+                int[] actions = currentKeyActions;
+                boolean mapped = false;
+                for (int k = 0; k < actions.length; k++) {
+                    if (actions[k] != ConsoleKeyCarPlay.ACTION_OFF) mapped = true;
+                }
+                holdItem.setEnabled(mapped);
+            }
         } catch (Throwable t) { /* ignore */ }
     }
 
@@ -991,11 +1060,19 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
-    public static void showConsoleKeys(int enable) {
+    public static void showKeyAction(int key, int action) {
+        try {
+            if (!ConsoleKeyCarPlay.validKey(key) || !ConsoleKeyCarPlay.validAction(action)) return;
+            ChoiceModel m = keyActionModels[key];
+            if (m != null) m.setValue(action);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
+    public static void showKeyHold(int enable) {
         try {
             int v = enable != 0 ? 1 : 0;
-            pendingConsoleKeys = v;
-            ChoiceModel m = consoleKeysModel;
+            pendingKeyHold = v;
+            ChoiceModel m = keyHoldModel;
             if (m != null) m.setValue(v);
         } catch (Throwable t) { /* UI mirror only */ }
     }
@@ -1027,26 +1104,19 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
-    public static void showRadioKey(int keep) {
-        try {
-            int v = keep != 0 ? 1 : 0;
-            pendingRadioKey = v;
-            ChoiceModel m = radioKeyModel;
-            if (m != null) m.setValue(v);
-        } catch (Throwable t) { /* UI mirror only */ }
-    }
-
     static final class Bank extends ConnectivityModelBank {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
             MODEL_ALT_LAYOUT, MODEL_RGI_ENABLED, MODEL_RGI_FAR,
-            MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY, MODEL_CONSOLE_KEYS,
+            MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY,
             MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET, MODEL_CURSOR_SPEED,
-            MODEL_RADIO_KEY
+            MODEL_KEY_ACTION_BASE, MODEL_KEY_ACTION_BASE + 1, MODEL_KEY_ACTION_BASE + 2,
+            MODEL_KEY_ACTION_BASE + 3, MODEL_KEY_ACTION_BASE + 4, MODEL_KEY_ACTION_BASE + 5,
+            MODEL_KEY_HOLD
         };
 
         Bank() {
-            int need = INDEX_RADIO_KEY + 1;
+            int need = INDEX_KEY_HOLD + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1216,23 +1286,6 @@ public final class CarPlaySettingsUi {
                 usbCarPlayModel = m;
                 return;
             }
-            if (i == INDEX_CONSOLE_KEYS) {
-                if (this.models[i] != null) return;
-                final ChoiceModel m = new ChoiceModel(MODEL_CONSOLE_KEYS);
-                m.setChoiceListener(new DefaultChoiceListener() {
-                    public void itemSelected(int id, int value, int unused, int terminal) {
-                        try {
-                            int v = value != 0 ? 1 : 0;
-                            m.setValue(v);
-                            selectConsoleKeys(v);
-                        } catch (Throwable t) { /* never into the HMI thread */ }
-                    }
-                });
-                m.setValue(pendingConsoleKeys);
-                this.models[i] = m;
-                consoleKeysModel = m;
-                return;
-            }
             if (i == INDEX_TOUCHPAD_MODE) {
                 if (this.models[i] != null) return;
                 final ChoiceModel m = new ChoiceModel(MODEL_TOUCHPAD_MODE);
@@ -1285,21 +1338,39 @@ public final class CarPlaySettingsUi {
                 cursorSpeedModel = m;
                 return;
             }
-            if (i == INDEX_RADIO_KEY) {
+            if (i >= INDEX_KEY_ACTION_BASE && i < INDEX_KEY_ACTION_BASE + ConsoleKeyCarPlay.KEY_COUNT) {
                 if (this.models[i] != null) return;
-                final ChoiceModel m = new ChoiceModel(MODEL_RADIO_KEY);
+                final int key = i - INDEX_KEY_ACTION_BASE;
+                final ChoiceModel m = new ChoiceModel(MODEL_KEY_ACTION_BASE + key);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            if (!ConsoleKeyCarPlay.validAction(value)) return;
+                            m.setValue(value);
+                            selectKeyAction(key, value);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(keyAction(key));
+                this.models[i] = m;
+                keyActionModels[key] = m;
+                return;
+            }
+            if (i == INDEX_KEY_HOLD) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_KEY_HOLD);
                 m.setChoiceListener(new DefaultChoiceListener() {
                     public void itemSelected(int id, int value, int unused, int terminal) {
                         try {
                             int v = value != 0 ? 1 : 0;
                             m.setValue(v);
-                            selectRadioKey(v);
+                            selectKeyHold(v);
                         } catch (Throwable t) { /* never into the HMI thread */ }
                     }
                 });
-                m.setValue(pendingRadioKey);
+                m.setValue(pendingKeyHold);
                 this.models[i] = m;
-                radioKeyModel = m;
+                keyHoldModel = m;
                 return;
             }
             super.createModel(i);
@@ -1626,16 +1697,20 @@ public final class CarPlaySettingsUi {
             menu.addWithPosition(cursorSpeedItem, pos++);
             cursorSpeedMenuItem = cursorSpeedItem;
 
-            MenuItemController consoleKeysItem = createCheckboxItem(terminal, MODEL_CONSOLE_KEYS,
-                TEXT_CONSOLE_KEYS, TEXT_CONSOLE_KEYS_HINT, INTERNAL_ID_CONSOLE_KEYS);
-            registerScreenView(screen, MODEL_CONSOLE_KEYS, consoleKeysItem);
-            menu.addWithPosition(consoleKeysItem, pos++);
+            for (int k = 0; k < ConsoleKeyCarPlay.KEY_COUNT; k++) {
+                MenuItemController keyItem = createComboItem(terminal, MODEL_KEY_ACTION_BASE + k,
+                    KEY_LABEL_TEXTS[k], KEY_ACTION_TEXTS,
+                    k == ConsoleKeyCarPlay.KEY_BACK ? TEXT_KEY_BACK_HINT : TEXT_KEY_HINT,
+                    INTERNAL_ID_KEY_ACTION_BASE + k);
+                registerScreenView(screen, MODEL_KEY_ACTION_BASE + k, keyItem);
+                menu.addWithPosition(keyItem, pos++);
+            }
 
-            MenuItemController radioKeyItem = createCheckboxItem(terminal, MODEL_RADIO_KEY,
-                TEXT_RADIO_KEY, TEXT_RADIO_KEY_HINT, INTERNAL_ID_RADIO_KEY);
-            registerScreenView(screen, MODEL_RADIO_KEY, radioKeyItem);
-            menu.addWithPosition(radioKeyItem, pos++);
-            radioKeyMenuItem = radioKeyItem;
+            MenuItemController keyHoldItem = createCheckboxItem(terminal, MODEL_KEY_HOLD,
+                TEXT_KEY_HOLD, TEXT_KEY_HOLD_HINT, INTERNAL_ID_KEY_HOLD);
+            registerScreenView(screen, MODEL_KEY_HOLD, keyHoldItem);
+            menu.addWithPosition(keyHoldItem, pos++);
+            keyHoldMenuItem = keyHoldItem;
 
             syncAudioRowsEnabledState();
             syncMenuEnabledStates();

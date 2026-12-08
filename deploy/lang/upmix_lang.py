@@ -188,6 +188,33 @@ CM_TEXTS = {
         "\u041f\u0440\u0438\u0445\u043e\u0432\u0443\u0432\u0430\u0442\u0438",
         "\u041f\u043e\u043a\u0430\u0437\u0443\u0432\u0430\u0442\u0438 \u043d\u0430\u0441\u0442\u0443\u043f\u043d\u0438\u0439 \u043f\u043e\u0432\u043e\u0440\u043e\u0442 \u0437\u0430\u0437\u0434\u0430\u043b\u0435\u0433\u0456\u0434\u044c \u0430\u0431\u043e \u0441\u0442\u0440\u0456\u043b\u043a\u0443 \u043f\u0440\u044f\u043c\u043e \u0434\u043e \u043d\u0430\u0431\u043b\u0438\u0436\u0435\u043d\u043d\u044f",
     ],
+    "cs": [
+        "Nastaven\u00ed CarPlay",
+        "Spatial Audio",
+        "P\u0159ehr\u00e1vat v\u00edcekan\u00e1lov\u00fd zvuk 5.1 v podporovan\u00fdch aplikac\u00edch",
+        "UpMix",
+        "Vyp.",
+        "Norm\u00e1ln\u00ed",
+        "Intenzivn\u00ed",
+        "P\u0159ev\u00e1d\u011bt stereofonn\u00ed zvuk na prostorov\u00fd zvuk 5.1",
+        "Mapy v p\u0159\u00edstrojov\u00e9m \u0161t\u00edtu",
+        "Zobrazovat mapy CarPlay na p\u0159\u00edstrojov\u00e9m \u0161t\u00edtu",
+        "Pozice karet man\u00e9vr\u016f",
+        "Vlevo",
+        "Uprost\u0159ed",
+        "Vpravo",
+        "Vyberte um\u00edst\u011bn\u00ed karet man\u00e9vr\u016f a \u010dasu p\u0159\u00edjezdu na map\u011b",
+        "Nav\u00e1d\u011bn\u00ed k c\u00edli",
+        "Zobrazovat pokyny navigace na p\u0159\u00edstrojov\u00e9m \u0161t\u00edtu a displeji HUD",
+        "Karty p\u0159i navigaci",
+        "Skryt\u00e9",
+        "Zobrazen\u00e9",
+        "Skr\u00fdt karty man\u00e9vr\u016f CarPlay na map\u011b p\u0159i aktivn\u00edm nav\u00e1d\u011bn\u00ed",
+        "Vzd\u00e1len\u00e9 man\u00e9vry",
+        "V\u017edy dal\u0161\u00ed man\u00e9vr",
+        "Rovn\u011b, kdy\u017e daleko",
+        "Zobrazit dal\u0161\u00ed odbo\u010dku p\u0159edem, nebo \u0161ipku rovn\u011b a\u017e do p\u0159ibl\u00ed\u017een\u00ed",
+    ],
     "es": [
         "Ajustes de CarPlay",
         "Spatial Audio",
@@ -350,33 +377,6 @@ CM_TEXTS = {
         "Em frente se longe",
         "Mostra a pr\u00f3xima curva antecipadamente ou uma seta em frente at\u00e9 se aproximar",
     ],
-    "cs": [
-        "Nastaven\u00ed CarPlay",
-        "Spatial Audio",
-        "P\u0159ehr\u00e1vat v\u00edcekan\u00e1lov\u00fd zvuk 5.1 v podporovan\u00fdch aplikac\u00edch",
-        "UpMix",
-        "Vyp.",
-        "Norm\u00e1ln\u00ed",
-        "Intenzivn\u00ed",
-        "P\u0159ev\u00e1d\u011bt stereofonn\u00ed zvuk na prostorov\u00fd zvuk 5.1",
-        "Mapy v p\u0159\u00edstrojov\u00e9m \u0161t\u00edtu",
-        "Zobrazovat mapy CarPlay na p\u0159\u00edstrojov\u00e9m \u0161t\u00edtu",
-        "Pozice karet man\u00e9vr\u016f",
-        "Vlevo",
-        "Uprost\u0159ed",
-        "Vpravo",
-        "Vyberte um\u00edst\u011bn\u00ed karet man\u00e9vr\u016f a \u010dasu p\u0159\u00edjezdu na map\u011b",
-        "Nav\u00e1d\u011bn\u00ed k c\u00edli",
-        "Zobrazovat pokyny navigace na p\u0159\u00edstrojov\u00e9m \u0161t\u00edtu a displeji HUD",
-        "Karty p\u0159i navigaci",
-        "Skryt\u00e9",
-        "Zobrazen\u00e9",
-        "Skr\u00fdt karty man\u00e9vr\u016f CarPlay na map\u011b p\u0159i aktivn\u00edm nav\u00e1d\u011bn\u00ed",
-        "Vzd\u00e1len\u00e9 man\u00e9vry",
-        "V\u017edy dal\u0161\u00ed man\u00e9vr",
-        "Rovn\u011b, kdy\u017e daleko",
-        "Zobrazit dal\u0161\u00ed odbo\u010dku p\u0159edem, nebo \u0161ipku rovn\u011b a\u017e do p\u0159ibl\u00ed\u017een\u00ed",
-    ],
     "tr": [
         "CarPlay ayarlar\u0131",
         "Spatial Audio",
@@ -459,14 +459,15 @@ CM_TEXTS = {
         "\u63d0\u524d\u986f\u793a\u4e0b\u4e00\u8f49\u5411\uff0c\u6216\u5728\u63a5\u8fd1\u8def\u53e3\u524d\u986f\u793a\u76f4\u884c\u7bad\u982d",
     ],
 }
-# Slots 1525..1548 in HMIConnectivityEvoHigh (text ids 2501525..2501548),
+
+# Slots 1525..1559 in HMIConnectivityEvoHigh (text ids 2501525..2501559),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
 # 25: TEXT_WIRELESS_CARPLAY       (2501525)
 # 26: TEXT_WIRELESS_CARPLAY_HINT  (2501526)
 # 27: TEXT_USB_CARPLAY            (2501527)
 # 28: TEXT_USB_CARPLAY_HINT       (2501528)
-# 29: TEXT_CONSOLE_KEYS           (2501529)
-# 30: TEXT_CONSOLE_KEYS_HINT      (2501530)
+# 29: TEXT_KEY_MENU               (2501529)
+# 30: TEXT_KEY_HINT               (2501530)
 # 31: TEXT_TOUCHPAD_MODE          (2501531)
 # 32: TEXT_TOUCHPAD_MODE_CURSOR   (2501532)
 # 33: TEXT_TOUCHPAD_MODE_DPAD     (2501533)
@@ -483,16 +484,27 @@ CM_TEXTS = {
 # 44: TEXT_CURSOR_SPEED_NORMAL    (2501544)
 # 45: TEXT_CURSOR_SPEED_FAST      (2501545)
 # 46: TEXT_CURSOR_SPEED_HINT      (2501546)
-# 47: TEXT_RADIO_KEY              (2501547)
-# 48: TEXT_RADIO_KEY_HINT         (2501548)
+# 47: TEXT_KEY_HOLD               (2501547)
+# 48: TEXT_KEY_HOLD_HINT          (2501548)
+# 49: TEXT_KEY_BACK               (2501549)
+# 50: TEXT_KEY_NAV                (2501550)
+# 51: TEXT_KEY_MEDIA              (2501551)
+# 52: TEXT_KEY_TEL                (2501552)
+# 53: TEXT_KEY_RADIO              (2501553)
+# 54: TEXT_KEY_BACK_HINT          (2501554)
+# 55: TEXT_KEY_ACTION_HOME        (2501555)
+# 56: TEXT_KEY_ACTION_MAPS        (2501556)
+# 57: TEXT_KEY_ACTION_MEDIA       (2501557)
+# 58: TEXT_KEY_ACTION_NOWPLAYING  (2501558)
+# 59: TEXT_KEY_ACTION_PHONE       (2501559)
 CM_TEXTS_EXTRA = {
     "en": [
         "Wireless CarPlay",
         "Allow wireless CarPlay connections (first connected phone stays active)",
         "USB CarPlay",
         "Allow wired CarPlay over USB (uncheck to use USB for charging only)",
-        "Console Keys Open CarPlay",
-        "Tap NAV, MEDIA, TEL or RADIO to jump to the matching CarPlay screen",
+        "MENU Key",
+        "CarPlay screen a short press opens while CarPlay is connected (Off = car function)",
         "Touchpad Mode",
         "Cursor",
         "D-pad",
@@ -509,16 +521,27 @@ CM_TEXTS_EXTRA = {
         "Normal",
         "Fast",
         "Adjust how fast the touchpad cursor moves across the screen",
-        "RADIO Key Opens Radio",
-        "RADIO stays the car radio; MEDIA then opens CarPlay Now Playing",
+        "Hold Key for Car Function",
+        "Press and hold a key that opens CarPlay to use its car function instead",
+        "BACK Key",
+        "NAV Key",
+        "MEDIA Key",
+        "TEL Key",
+        "RADIO Key",
+        "CarPlay screen a short press opens on the CarPlay screen (Off = CarPlay Back)",
+        "CarPlay Home",
+        "Maps",
+        "Media App",
+        "Now Playing",
+        "Phone",
     ],
     "de": [
         "Kabelloses CarPlay",
         "Kabellose CarPlay-Verbindungen zulassen (erstes verbundenes Telefon bleibt aktiv)",
         "USB-CarPlay",
         "Kabelgebundenes CarPlay \u00fcber USB zulassen (deaktivieren zum reinen Laden)",
-        "Konsolentasten \u00f6ffnen CarPlay",
-        "NAV, MEDIA, TEL oder RADIO antippen, um den CarPlay-Bereich zu \u00f6ffnen",
+        "MENU-Taste",
+        "CarPlay-Bereich, den ein kurzer Druck \u00f6ffnet, solange CarPlay verbunden ist (Aus = Fahrzeugfunktion)",
         "Touchpad-Modus",
         "Cursor",
         "Steuerkreuz",
@@ -535,16 +558,27 @@ CM_TEXTS_EXTRA = {
         "Normal",
         "Schnell",
         "Bewegungsgeschwindigkeit des Touchpad-Cursors anpassen",
-        "RADIO-Taste \u00f6ffnet Radio",
-        "RADIO bleibt Fahrzeugradio; MEDIA \u00f6ffnet dann die CarPlay-Wiedergabe",
+        "Halten f\u00fcr Fahrzeugfunktion",
+        "Eine Taste, die CarPlay \u00f6ffnet, gedr\u00fcckt halten, um ihre Fahrzeugfunktion zu nutzen",
+        "BACK-Taste",
+        "NAV-Taste",
+        "MEDIA-Taste",
+        "TEL-Taste",
+        "RADIO-Taste",
+        "CarPlay-Bereich, den ein kurzer Druck in CarPlay \u00f6ffnet (Aus = Zur\u00fcck in CarPlay)",
+        "CarPlay-Home",
+        "Karten",
+        "Medien-App",
+        "Aktuelle Wiedergabe",
+        "Telefon",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
         "\u0420\u0430\u0437\u0440\u0435\u0448\u0438\u0442\u044c \u0431\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0435 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435 CarPlay (\u043f\u0435\u0440\u0432\u044b\u0439 \u0442\u0435\u043b\u0435\u0444\u043e\u043d \u043e\u0441\u0442\u0430\u0451\u0442\u0441\u044f \u0430\u043a\u0442\u0438\u0432\u043d\u044b\u043c)",
         "USB CarPlay",
         "\u0420\u0430\u0437\u0440\u0435\u0448\u0438\u0442\u044c \u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay \u043f\u043e USB (\u043e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u0435, \u0447\u0442\u043e\u0431\u044b USB \u0442\u043e\u043b\u044c\u043a\u043e \u0437\u0430\u0440\u044f\u0436\u0430\u043b)",
-        "\u041a\u043b\u0430\u0432\u0438\u0448\u0438 \u043a\u043e\u043d\u0441\u043e\u043b\u0438 \u0434\u043b\u044f CarPlay",
-        "\u041d\u0430\u0436\u0430\u0442\u0438\u0435 NAV, MEDIA, TEL \u0438\u043b\u0438 RADIO \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u0441\u043e\u043e\u0442\u0432\u0435\u0442\u0441\u0442\u0432\u0443\u044e\u0449\u0438\u0439 \u044d\u043a\u0440\u0430\u043d CarPlay",
+        "\u041a\u043b\u0430\u0432\u0438\u0448\u0430 MENU",
+        "\u042d\u043a\u0440\u0430\u043d CarPlay \u043f\u043e \u043a\u043e\u0440\u043e\u0442\u043a\u043e\u043c\u0443 \u043d\u0430\u0436\u0430\u0442\u0438\u044e, \u043f\u043e\u043a\u0430 CarPlay \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0451\u043d (\u0412\u044b\u043a\u043b. = \u0444\u0443\u043d\u043a\u0446\u0438\u044f \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044f)",
         "\u0420\u0435\u0436\u0438\u043c \u0442\u0430\u0447\u043f\u0430\u0434\u0430",
         "\u041a\u0443\u0440\u0441\u043e\u0440",
         "D-pad",
@@ -561,16 +595,27 @@ CM_TEXTS_EXTRA = {
         "\u041e\u0431\u044b\u0447\u043d\u043e",
         "\u0411\u044b\u0441\u0442\u0440\u043e",
         "\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430 \u0441\u043a\u043e\u0440\u043e\u0441\u0442\u0438 \u043f\u0435\u0440\u0435\u043c\u0435\u0449\u0435\u043d\u0438\u044f \u043a\u0443\u0440\u0441\u043e\u0440\u0430 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u043f\u043e \u044d\u043a\u0440\u0430\u043d\u0443",
-        "\u041a\u043b\u0430\u0432\u0438\u0448\u0430 RADIO \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u0440\u0430\u0434\u0438\u043e",
-        "RADIO \u043e\u0441\u0442\u0430\u0451\u0442\u0441\u044f \u0440\u0430\u0434\u0438\u043e \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044f; MEDIA \u0442\u043e\u0433\u0434\u0430 \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u00ab\u0418\u0441\u043f\u043e\u043b\u043d\u044f\u0435\u0442\u0441\u044f\u00bb \u0432 CarPlay",
+        "\u0423\u0434\u0435\u0440\u0436\u0430\u043d\u0438\u0435 \u2014 \u0444\u0443\u043d\u043a\u0446\u0438\u044f \u0430\u0432\u0442\u043e",
+        "\u0423\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0439\u0442\u0435 \u043a\u043b\u0430\u0432\u0438\u0448\u0443, \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u044e\u0449\u0443\u044e CarPlay, \u0447\u0442\u043e\u0431\u044b \u0432\u044b\u0437\u0432\u0430\u0442\u044c \u0435\u0451 \u0444\u0443\u043d\u043a\u0446\u0438\u044e \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044f",
+        "\u041a\u043b\u0430\u0432\u0438\u0448\u0430 BACK",
+        "\u041a\u043b\u0430\u0432\u0438\u0448\u0430 NAV",
+        "\u041a\u043b\u0430\u0432\u0438\u0448\u0430 MEDIA",
+        "\u041a\u043b\u0430\u0432\u0438\u0448\u0430 TEL",
+        "\u041a\u043b\u0430\u0432\u0438\u0448\u0430 RADIO",
+        "\u042d\u043a\u0440\u0430\u043d CarPlay \u043f\u043e \u043a\u043e\u0440\u043e\u0442\u043a\u043e\u043c\u0443 \u043d\u0430\u0436\u0430\u0442\u0438\u044e \u043d\u0430 \u044d\u043a\u0440\u0430\u043d\u0435 CarPlay (\u0412\u044b\u043a\u043b. = \u00ab\u041d\u0430\u0437\u0430\u0434\u00bb \u0432 CarPlay)",
+        "\u0414\u043e\u043c\u043e\u0439 CarPlay",
+        "\u041a\u0430\u0440\u0442\u044b",
+        "\u041c\u0435\u0434\u0438\u0430\u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435",
+        "\u0418\u0441\u043f\u043e\u043b\u043d\u044f\u0435\u0442\u0441\u044f",
+        "\u0422\u0435\u043b\u0435\u0444\u043e\u043d",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
         "\u0414\u043e\u0437\u0432\u043e\u043b\u0438\u0442\u0438 \u0431\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0435 \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043d\u044f CarPlay (\u043f\u0435\u0440\u0448\u0438\u0439 \u0442\u0435\u043b\u0435\u0444\u043e\u043d \u0437\u0430\u043b\u0438\u0448\u0430\u0454\u0442\u044c\u0441\u044f \u0430\u043a\u0442\u0438\u0432\u043d\u0438\u043c)",
         "USB CarPlay",
         "\u0414\u043e\u0437\u0432\u043e\u043b\u0438\u0442\u0438 \u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay \u0447\u0435\u0440\u0435\u0437 USB (\u0432\u0438\u043c\u043a\u043d\u0456\u0442\u044c \u043b\u0438\u0448\u0435 \u0434\u043b\u044f \u0437\u0430\u0440\u044f\u0434\u0436\u0430\u043d\u043d\u044f)",
-        "\u041a\u043b\u0430\u0432\u0456\u0448\u0456 \u043a\u043e\u043d\u0441\u043e\u043b\u0456 \u0434\u043b\u044f CarPlay",
-        "\u041d\u0430\u0442\u0438\u0441\u043a\u0430\u043d\u043d\u044f NAV, MEDIA, TEL \u0430\u0431\u043e RADIO \u0432\u0456\u0434\u043a\u0440\u0438\u0432\u0430\u0454 \u0432\u0456\u0434\u043f\u043e\u0432\u0456\u0434\u043d\u0438\u0439 \u0435\u043a\u0440\u0430\u043d CarPlay",
+        "\u041a\u043b\u0430\u0432\u0456\u0448\u0430 MENU",
+        "\u0415\u043a\u0440\u0430\u043d CarPlay \u0437\u0430 \u043a\u043e\u0440\u043e\u0442\u043a\u0438\u043c \u043d\u0430\u0442\u0438\u0441\u043a\u0430\u043d\u043d\u044f\u043c, \u043f\u043e\u043a\u0438 CarPlay \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043e (\u0412\u0438\u043c\u043a. = \u0444\u0443\u043d\u043a\u0446\u0456\u044f \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0456\u043b\u044f)",
         "\u0420\u0435\u0436\u0438\u043c \u0442\u0430\u0447\u043f\u0430\u0434\u0430",
         "\u041a\u0443\u0440\u0441\u043e\u0440",
         "D-pad",
@@ -587,8 +632,19 @@ CM_TEXTS_EXTRA = {
         "\u0417\u0432\u0438\u0447\u0430\u0439\u043d\u043e",
         "\u0428\u0432\u0438\u0434\u043a\u043e",
         "\u041d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u043d\u044f \u0448\u0432\u0438\u0434\u043a\u043e\u0441\u0442\u0456 \u0440\u0443\u0445\u0443 \u043a\u0443\u0440\u0441\u043e\u0440\u0430 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u043f\u043e \u0435\u043a\u0440\u0430\u043d\u0443",
-        "\u041a\u043b\u0430\u0432\u0456\u0448\u0430 RADIO \u0432\u0456\u0434\u043a\u0440\u0438\u0432\u0430\u0454 \u0440\u0430\u0434\u0456\u043e",
-        "RADIO \u043b\u0438\u0448\u0430\u0454\u0442\u044c\u0441\u044f \u0440\u0430\u0434\u0456\u043e \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0456\u043b\u044f; MEDIA \u0442\u043e\u0434\u0456 \u0432\u0456\u0434\u043a\u0440\u0438\u0432\u0430\u0454 \u00ab\u0417\u0430\u0440\u0430\u0437 \u0433\u0440\u0430\u0454\u00bb \u0432 CarPlay",
+        "\u0423\u0442\u0440\u0438\u043c\u0430\u043d\u043d\u044f \u2014 \u0444\u0443\u043d\u043a\u0446\u0456\u044f \u0430\u0432\u0442\u043e",
+        "\u0423\u0442\u0440\u0438\u043c\u0443\u0439\u0442\u0435 \u043a\u043b\u0430\u0432\u0456\u0448\u0443, \u0449\u043e \u0432\u0456\u0434\u043a\u0440\u0438\u0432\u0430\u0454 CarPlay, \u0449\u043e\u0431 \u0432\u0438\u043a\u043b\u0438\u043a\u0430\u0442\u0438 \u0457\u0457 \u0444\u0443\u043d\u043a\u0446\u0456\u044e \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0456\u043b\u044f",
+        "\u041a\u043b\u0430\u0432\u0456\u0448\u0430 BACK",
+        "\u041a\u043b\u0430\u0432\u0456\u0448\u0430 NAV",
+        "\u041a\u043b\u0430\u0432\u0456\u0448\u0430 MEDIA",
+        "\u041a\u043b\u0430\u0432\u0456\u0448\u0430 TEL",
+        "\u041a\u043b\u0430\u0432\u0456\u0448\u0430 RADIO",
+        "\u0415\u043a\u0440\u0430\u043d CarPlay \u0437\u0430 \u043a\u043e\u0440\u043e\u0442\u043a\u0438\u043c \u043d\u0430\u0442\u0438\u0441\u043a\u0430\u043d\u043d\u044f\u043c \u043d\u0430 \u0435\u043a\u0440\u0430\u043d\u0456 CarPlay (\u0412\u0438\u043c\u043a. = \u00ab\u041d\u0430\u0437\u0430\u0434\u00bb \u0443 CarPlay)",
+        "\u0414\u043e\u0434\u043e\u043c\u0443 CarPlay",
+        "\u041a\u0430\u0440\u0442\u0438",
+        "\u041c\u0435\u0434\u0456\u0430\u043f\u0440\u043e\u0433\u0440\u0430\u043c\u0430",
+        "\u0417\u0430\u0440\u0430\u0437 \u0433\u0440\u0430\u0454",
+        "\u0422\u0435\u043b\u0435\u0444\u043e\u043d",
     ],
 }
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())
