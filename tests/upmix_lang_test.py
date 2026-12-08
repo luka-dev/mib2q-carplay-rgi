@@ -44,6 +44,20 @@ for loc, vals in upmix_lang.CM_TEXTS.items():
     assert len(vals) == 25, (loc, len(vals))
 for loc, vals in upmix_lang.CM_TEXTS_EXTRA.items():
     assert len(vals) == 35, (loc, len(vals))
+# every language is translated in full: no row falls back to English beside translated ones (#126)
+assert set(upmix_lang.CM_TEXTS) == set(upmix_lang.CM_TEXTS_EXTRA), set(upmix_lang.CM_TEXTS) ^ set(upmix_lang.CM_TEXTS_EXTRA)
+assert set(upmix_lang.LEVELS) == set(upmix_lang.CM_TEXTS) == set(upmix_lang.SURROUND_EXTRAS)
+for loc in upmix_lang.CM_TEXTS:
+    full = upmix_lang.cm_texts(loc)
+    assert all(full) and len(full) == 60, loc
+    # the two key hints name the language's own Off choice
+    assert full[4] + " = " in full[30] and full[4] + " = " in full[54], (loc, full[4], full[30])
+    if loc != "en":
+        same = [t for t, e in zip(full, upmix_lang.cm_texts("en"))
+                if t == e and len(t) > 12 and " " in t and t not in ("Spatial Audio", "USB CarPlay")]
+        assert not same, (loc, same)
+assert upmix_lang.cm_texts("zh_CN")[25] != upmix_lang.cm_texts("en")[25] and upmix_lang.cm_texts("zh_HK") != upmix_lang.cm_texts("zh_CN")
+assert upmix_lang.cm_texts("ja_JP")[38] != "Controls" and upmix_lang.cm_texts("ko_KR") == upmix_lang.cm_texts("en")
 # Verify English texts match CarPlaySettingsUi.FALLBACK_TEXTS slot-for-slot (no menu label drift)
 import re
 ui_src = open(os.path.join(here, "..", "java_patch", "com", "luka", "carplay", "connectivity", "CarPlaySettingsUi.java"), "r", encoding="utf-8").read()
