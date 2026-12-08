@@ -95,7 +95,7 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(factory,"buildCarPlaySettingsScreen",new Class[]{Screen.class,int.class},screen,0);
             audio=(MenuItemController)screen.findViews(2500500)[0];
             mix=(MenuItemController)screen.findViews(2500501)[0];
-            final int expectedRows=23;
+            final int expectedRows=22;
             check(menu.getChildrenSize()==expectedRows,"all settings + 4 section headers must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
             // Verify all 4 non-focusable section headers (Connection, Audio, Cluster & Navigation, Controls)
             int[] headerIndices=new int[]{0,4,7,13};
@@ -134,11 +134,16 @@ public final class CarPlaySettingsAvailabilityTest {
                 CarPlaySettingsUi.TEXT_KEY_NAV,CarPlaySettingsUi.TEXT_KEY_MEDIA,
                 CarPlaySettingsUi.TEXT_KEY_TEL,CarPlaySettingsUi.TEXT_KEY_RADIO};
             int[] keyDefaults=new int[]{0,0,2,3,5,4};
+            int keyPos=16;
             for(int k=0;k<keyLabels.length;k++) {
+                if(k==1) {
+                    check(screen.findViews(CarPlaySettingsUi.MODEL_KEY_ACTION_BASE+k)==null,"BACK key row must not exist");
+                    continue;
+                }
                 HMIView[] keyViews=screen.findViews(CarPlaySettingsUi.MODEL_KEY_ACTION_BASE+k);
                 check(keyViews!=null && keyViews.length==1,"missing key row "+k);
                 MenuItemController keyRow=(MenuItemController)keyViews[0];
-                check(menu.getChild(16+k)==keyRow,"key row "+k+" out of place");
+                check(menu.getChild(keyPos++)==keyRow,"key row "+k+" out of place");
                 check(keyRow.getType()==MenuItemController.TYPE_COMBO_BOX,"key row "+k+" must be a combo");
                 check(keyRow.getLabelId()==keyLabels[k],"key row "+k+" label");
                 check(CarPlaySettingsUi.keyAction(k)==keyDefaults[k],"key "+k+" default action");
@@ -146,7 +151,7 @@ public final class CarPlaySettingsAvailabilityTest {
             HMIView[] holdViews=screen.findViews(CarPlaySettingsUi.MODEL_KEY_HOLD);
             check(holdViews!=null && holdViews.length==1,"missing key hold row");
             MenuItemController keyHold=(MenuItemController)holdViews[0];
-            check(menu.getChild(22)==keyHold,"key hold must sit right after the key rows");
+            check(menu.getChild(21)==keyHold,"key hold must sit right after the key rows");
             check(keyHold.getType()==MenuItemController.TYPE_CHECKBOX,"key hold must be a checkbox");
             check(CarPlaySettingsUi.isKeyHoldStock(),"hold for the car function must default on");
             check(keyHold.isEnabled(),"key hold row must be enabled while a key is mapped");
@@ -172,7 +177,7 @@ public final class CarPlaySettingsAvailabilityTest {
             put(MenuController.class,menu,"focusedIndex",new MenuItemIndex(1,0));
         }
         void verify(boolean enabled) throws Exception {
-            final int expectedRows=23;
+            final int expectedRows=22;
             check(audio.isEnabled()==enabled && mix.isEnabled()==enabled,"wrong native enabled state");
             check(menu.getChildrenSize()==expectedRows && menu.getChild(5)==audio && menu.getChild(6)==mix,"rows removed/reordered");
             check(audio.getParent()==menu && mix.getParent()==menu,"row detached");

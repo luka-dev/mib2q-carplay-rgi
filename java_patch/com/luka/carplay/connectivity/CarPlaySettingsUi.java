@@ -1698,9 +1698,10 @@ public final class CarPlaySettingsUi {
             cursorSpeedMenuItem = cursorSpeedItem;
 
             for (int k = 0; k < ConsoleKeyCarPlay.KEY_COUNT; k++) {
+                /* BACK already works as CarPlay Back on the CarPlay screen; keep slot 1 reserved. */
+                if (k == ConsoleKeyCarPlay.KEY_BACK) continue;
                 MenuItemController keyItem = createComboItem(terminal, MODEL_KEY_ACTION_BASE + k,
-                    KEY_LABEL_TEXTS[k], KEY_ACTION_TEXTS,
-                    k == ConsoleKeyCarPlay.KEY_BACK ? TEXT_KEY_BACK_HINT : TEXT_KEY_HINT,
+                    KEY_LABEL_TEXTS[k], KEY_ACTION_TEXTS, TEXT_KEY_HINT,
                     INTERNAL_ID_KEY_ACTION_BASE + k);
                 registerScreenView(screen, MODEL_KEY_ACTION_BASE + k, keyItem);
                 menu.addWithPosition(keyItem, pos++);

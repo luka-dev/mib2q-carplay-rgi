@@ -1189,20 +1189,6 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 return;
             }
 
-            /* BACK with a CarPlay screen assigned (CarPlay settings -> Controls): a short
-             * press opens that screen; held, or with no assignment, it stays CarPlay Back. */
-            if (Key.BACK.is(key)) {
-                int back = ConsoleKeyCarPlay.backKey(keystate.is(KeyState.PRESSED),
-                    keystate.is(KeyState.RELEASED), System.currentTimeMillis());
-                if (back != ConsoleKeyCarPlay.BACK_PASS) {
-                    if (back == ConsoleKeyCarPlay.BACK_STOCK_TAP) {
-                        this.this$0.dsiCarplaySafe.postButtonEvent(3, 0);
-                        this.this$0.dsiCarplaySafe.postButtonEvent(3, 1);
-                    }
-                    return;
-                }
-            }
-
             /* Central-console knob press (DDS_SELECT = Dreh-Drück-Steller):
              * When touch-cursor is visible, pressing the physical knob clicks/drags
              * at the cursor position instead of firing stock knob focus-select.

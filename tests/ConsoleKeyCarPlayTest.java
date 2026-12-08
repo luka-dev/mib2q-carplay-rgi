@@ -147,32 +147,18 @@ public final class ConsoleKeyCarPlayTest {
         menu.keyReleased(115, 33, 0);
         check("PR".equals(stockLog), "without the hold option a long press is not stock");
 
-        /* BACK = Maps on the CarPlay screen. */
-        long t = 1000000L;
-        lastUrl = null;
-        check(ConsoleKeyCarPlay.backKey(true, false, t) == ConsoleKeyCarPlay.BACK_CONSUMED && "maps:".equals(lastUrl),
-                "BACK acts on the press without the hold option");
-        check(ConsoleKeyCarPlay.backKey(false, true, t + 100) == ConsoleKeyCarPlay.BACK_CONSUMED, "and its release is swallowed");
-        check(ConsoleKeyCarPlay.backKey(false, true, t + 200) == ConsoleKeyCarPlay.BACK_PASS, "a stray release passes");
+        /* Real hold timer: fires stock action at HOLD_MS before release, and release does not double-fire. */
+        set(CarPlayApp.class, "active", Boolean.TRUE);
         set(CarPlaySettingsUi.class, "currentKeyHold", Integer.valueOf(1));
-        lastUrl = null;
-        check(ConsoleKeyCarPlay.backKey(true, false, t) == ConsoleKeyCarPlay.BACK_CONSUMED && lastUrl == null, "BACK waits");
-        check(ConsoleKeyCarPlay.backKey(false, false, t + 50) == ConsoleKeyCarPlay.BACK_CONSUMED, "other states of a waiting BACK");
-        check(ConsoleKeyCarPlay.backKey(false, true, t + 100) == ConsoleKeyCarPlay.BACK_CONSUMED && "maps:".equals(lastUrl),
-                "short BACK opens Maps");
-        lastUrl = null;
-        ConsoleKeyCarPlay.backKey(true, false, t);
-        check(ConsoleKeyCarPlay.backKey(false, true, t + ConsoleKeyCarPlay.HOLD_MS) == ConsoleKeyCarPlay.BACK_STOCK_TAP
-                && lastUrl == null, "held BACK is one CarPlay Back");
-        set(CarPlaySettingsUi.class, "currentKeyActions", new int[]{ HOME, OFF, MAPS, OFF, PHONE, NOWPLAYING });
-        check(ConsoleKeyCarPlay.backKey(true, false, t) == ConsoleKeyCarPlay.BACK_PASS
-                && ConsoleKeyCarPlay.backKey(false, true, t + 10) == ConsoleKeyCarPlay.BACK_PASS, "BACK set to Off is CarPlay Back");
-        set(CarPlaySettingsUi.class, "currentKeyActions", new int[]{ HOME, MAPS, MAPS, OFF, PHONE, NOWPLAYING });
-        set(CarPlayApp.class, "active", Boolean.FALSE);
-        check(ConsoleKeyCarPlay.backKey(true, false, t) == ConsoleKeyCarPlay.BACK_PASS, "CarPlay inactive: BACK passes");
+        lastUrl = null; stockLog = "";
+        menu.keyPressed(115, 33, 0); menu.keyTyped(115, 33, 0);
+        Thread.sleep(ConsoleKeyCarPlay.HOLD_MS + 80L);
+        check("PT".equals(stockLog) && lastUrl == null, "held MENU fires stock typed at HOLD_MS before release");
+        menu.keyReleased(115, 33, 0);
+        check("PTR".equals(stockLog) && lastUrl == null, "release after hold timer does not double-fire");
 
         ConsoleKeyCarPlay.setUrlRequester(null);
         ConsoleKeyCarPlay.setUiRequester(null);
-        System.out.println("ConsoleKeyCarPlay: actions, defaults, hold decision, button wrapper and BACK PASS");
+        System.out.println("ConsoleKeyCarPlay: actions, defaults, hold decision, button wrapper and hold timer");
     }
 }

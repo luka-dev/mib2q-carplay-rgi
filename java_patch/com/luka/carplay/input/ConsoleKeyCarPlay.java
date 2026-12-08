@@ -41,6 +41,8 @@ import de.audi.atip.base.IFrameworkAccess;
 import de.audi.atip.hmi.model.ButtonListener;
 import de.audi.atip.hmi.model.ButtonModel;
 import de.audi.atip.hmi.model.RgiButtonAccess;
+import java.util.Timer;
+import java.util.TimerTask;
 
 public final class ConsoleKeyCarPlay {
 
@@ -67,8 +69,6 @@ public final class ConsoleKeyCarPlay {
 
     /** What a key event leads to. */
     public static final int DO_STOCK = 0, DO_ACTION = 1, DO_WAIT = 2;
-    /** backKey() results: not ours, swallowed, or send one stock BACK tap. */
-    public static final int BACK_PASS = 0, BACK_CONSUMED = 1, BACK_STOCK_TAP = 2;
 
     /** Supplied by CarplayDSILifecycleController; forwards to DSICarplay.requestUI. */
     public interface UiRequester { void open(int ui); }
@@ -81,13 +81,22 @@ public final class ConsoleKeyCarPlay {
 
     private static final Object LOCK = new Object();
     private static final Wrapper[] installed = new Wrapper[KEY_COUNT];
-    private static boolean backWaiting, backSwallow;
-    private static long backPressMs;
+    private static Timer holdTimer;
 
     private ConsoleKeyCarPlay() {}
 
     public static void setUiRequester(UiRequester r) { requester = r; }
     public static void setUrlRequester(UrlRequester r) { urlRequester = r; }
+
+    private static void scheduleHold(TimerTask task, long delayMs) {
+        if (holdTimer == null) holdTimer = new Timer(true);
+        try {
+            holdTimer.schedule(task, delayMs);
+        } catch (IllegalStateException e) {
+            holdTimer = new Timer(true);
+            holdTimer.schedule(task, delayMs);
+        }
+    }
 
     public static boolean validKey(int key) { return key >= 0 && key < KEY_COUNT; }
     public static boolean validAction(int action) { return action >= 0 && action < ACTION_COUNT; }
@@ -139,38 +148,6 @@ public final class ConsoleKeyCarPlay {
         return heldMs >= HOLD_MS ? DO_STOCK : DO_ACTION;
     }
 
-    /**
-     * BACK on the CarPlay screen (updateKey).  BACK_PASS leaves the event to the stock path
-     * (CarPlay Back), BACK_CONSUMED drops it, BACK_STOCK_TAP asks the caller for one Back tap:
-     * the key was held, and its press was withheld while we waited.
-     */
-    public static int backKey(boolean pressed, boolean released, long nowMs) {
-        synchronized (LOCK) {
-            if (pressed) {
-                backWaiting = false;
-                backSwallow = false;
-                int action = CarPlaySettingsUi.keyAction(KEY_BACK);
-                int what = onPress(action, CarPlayApp.isActive(), CarPlaySettingsUi.isKeyHoldStock());
-                if (what == DO_STOCK) return BACK_PASS;
-                if (what == DO_WAIT) { backWaiting = true; backPressMs = nowMs; return BACK_CONSUMED; }
-                backSwallow = true;
-                perform(action);
-                return BACK_CONSUMED;
-            }
-            if (released) {
-                if (backWaiting) {
-                    backWaiting = false;
-                    if (onRelease(nowMs - backPressMs) == DO_STOCK) return BACK_STOCK_TAP;
-                    perform(CarPlaySettingsUi.keyAction(KEY_BACK));
-                    return BACK_CONSUMED;
-                }
-                if (backSwallow) { backSwallow = false; return BACK_CONSUMED; }
-                return BACK_PASS;
-            }
-            return (backWaiting || backSwallow) ? BACK_CONSUMED : BACK_PASS;
-        }
-    }
-
     public static void install(IFrameworkAccess fw) {
         if (fw == null) return;
         int wrapped = 0, models = 0;
@@ -196,12 +173,12 @@ public final class ConsoleKeyCarPlay {
 
     public static void uninstall(IFrameworkAccess fw) {
         synchronized (LOCK) {
-            backWaiting = false;
-            backSwallow = false;
             for (int i = 0; i < KEY_COUNT; i++) {
                 Wrapper w = installed[i];
                 installed[i] = null;
-                if (w == null || fw == null) continue;
+                if (w == null) continue;
+                w.cancelWait();
+                if (fw == null) continue;
                 try {
                     Object model = fw.getHMIService().getModel(MODEL[i]);
                     if (model instanceof ButtonModel
@@ -219,21 +196,33 @@ public final class ConsoleKeyCarPlay {
         final IFrameworkAccess fw;
         private boolean waiting;
         private long pressMs;
+        private int holdSeq, waitId, waitCode, waitTerminal;
+        private TimerTask holdTask;
 
         Wrapper(ButtonListener stock, int key, IFrameworkAccess fw) {
             this.stock = stock; this.key = key; this.fw = fw;
         }
 
-        public void keyPressed(int id, int code, int terminal) {
+        void cancelWait() {
             waiting = false;
-            pressMs = System.currentTimeMillis();
+            holdSeq++;
+            if (holdTask != null) { holdTask.cancel(); holdTask = null; }
+        }
+
+        public void keyPressed(int id, int code, int terminal) {
+            synchronized (LOCK) {
+                cancelWait();
+                pressMs = System.currentTimeMillis();
+            }
             if (stock != null) stock.keyPressed(id, code, terminal);
         }
 
         public void keyLongTyped(int id, int code, int terminal) {
             /* If the HMI already fired a long-press while we waited, release must not
              * fire a second stock tap or CarPlay action after it. */
-            waiting = false;
+            synchronized (LOCK) {
+                cancelWait();
+            }
             if (stock != null) stock.keyLongTyped(id, code, terminal);
         }
 
@@ -242,7 +231,28 @@ public final class ConsoleKeyCarPlay {
                 int action = CarPlaySettingsUi.keyAction(key);
                 int what = onPress(action, terminal == 0 && CarPlayApp.isActive(),
                                    CarPlaySettingsUi.isKeyHoldStock());
-                if (what == DO_WAIT) { waiting = true; return; }
+                if (what == DO_WAIT) {
+                    synchronized (LOCK) {
+                        cancelWait();
+                        waiting = true;
+                        waitId = id;
+                        waitCode = code;
+                        waitTerminal = terminal;
+                        final int seq = holdSeq;
+                        holdTask = new TimerTask() {
+                            public void run() {
+                                synchronized (LOCK) {
+                                    if (!waiting || holdSeq != seq) return;
+                                    waiting = false;
+                                    holdTask = null;
+                                }
+                                if (stock != null) stock.keyTyped(waitId, waitCode, waitTerminal);
+                            }
+                        };
+                        scheduleHold(holdTask, HOLD_MS);
+                    }
+                    return;
+                }
                 if (what == DO_ACTION) { open(action); return; }
             } catch (Throwable t) { Log.w(TAG, "key divert failed: " + t); }
             if (stock != null) stock.keyTyped(id, code, terminal);
@@ -250,12 +260,21 @@ public final class ConsoleKeyCarPlay {
 
         public void keyReleased(int id, int code, int terminal) {
             boolean stockTyped = false;
+            boolean doAction = false;
             try {
-                if (waiting) {
-                    waiting = false;
-                    if (onRelease(System.currentTimeMillis() - pressMs) == DO_STOCK) stockTyped = true;
-                    else open(CarPlaySettingsUi.keyAction(key));
+                synchronized (LOCK) {
+                    if (holdTask != null) { holdTask.cancel(); holdTask = null; }
+                    if (waiting) {
+                        waiting = false;
+                        holdSeq++;
+                        if (onRelease(System.currentTimeMillis() - pressMs) == DO_STOCK) {
+                            stockTyped = true;
+                        } else {
+                            doAction = true;
+                        }
+                    }
                 }
+                if (doAction) open(CarPlaySettingsUi.keyAction(key));
             } catch (Throwable t) { Log.w(TAG, "key release failed: " + t); }
             if (stock != null) {
                 if (stockTyped) stock.keyTyped(id, code, terminal);
