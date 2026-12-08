@@ -383,6 +383,7 @@ grep -v '^sha256=' "$CN_PROFILE" > "$T/cn_profile"
 grep -v '^sha256=' "$ROOT/tests/fixtures/airplay210_cn_k1004.profile" | cmp -s - "$T/cn_profile" ||
     fail cn-wireless "CN receiver profile differs from the reviewed K1004 layout"
 [ -x "$U/mnt/app/root/hooks/wireless-daemon" ] || fail cn-wireless "wireless daemon missing on CN"
+cmp -s "$U/mnt/app/root/si-wireless/libsi_adapter.so" "$MOD/carplay/wireless/si/libsi_adapter.so" || fail cn-wireless "K1004 must keep the original SI adapter"
 cmp -s "$U/mnt/app/eso/bin/apps/btstack.carplay-stock" "$CN_DIR/btstack" || fail cn-wireless "CN stock btstack backup missing"
 ! cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$CN_DIR/btstack" || fail cn-wireless "CN btstack not grafted"
 run_uninstall || fail cn-wireless-uninstall "CN uninstall failed"

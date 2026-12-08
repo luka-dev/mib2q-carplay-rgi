@@ -12,14 +12,23 @@ OUT="$REPO/build/si-wireless-stage1"
 IMG="qnx65-armv7-toolchain:$(resolve_qnx_toolchain_variant)"
 OUT_NAME="libsi_adapter.so"
 SI_BUILD_STAGE2=0
+SI_BUILD_CN_P1404=0
 CANDIDATE_FLAGS=()
 for arg in "$@"; do
     case "$arg" in
         --diagnostic) OUT_NAME="libsi_adapter.diagnostic.so" ;;
+        --cn-p1404) SI_BUILD_CN_P1404=1 ;;
         --stage2) SI_BUILD_STAGE2=1; OUT="$REPO/build/si-wireless-stage2"; CANDIDATE_FLAGS=(--stage2) ;;
-        *) echo "usage: $0 [--diagnostic] [--stage2]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--diagnostic] [--stage2] | --stage2 --cn-p1404" >&2; exit 2 ;;
     esac
 done
+if [ "$SI_BUILD_CN_P1404" = 1 ]; then
+    if [ "$SI_BUILD_STAGE2" != 1 ] || [ "$OUT_NAME" != libsi_adapter.so ]; then
+        echo "--cn-p1404 requires a production --stage2 build" >&2
+        exit 2
+    fi
+    OUT_NAME=libsi_adapter.cn-p1404.so
+fi
 
 mkdir -p "$OUT"
 # ABI 3 libsi_adapter.so is firmware-agnostic (reads CRC32-verified si_cave_header
@@ -46,6 +55,10 @@ FLAGS="-O2 -fPIC -fvisibility=hidden -std=gnu99 -Wall -Wextra -Werror -mfpu=neon
 EXTRA_OBJECTS=
 if [ "${SI_BUILD_STAGE2:-0}" = 1 ]; then
     FLAGS="$FLAGS -DSI_STAGE2"
+    if [ "${SI_BUILD_CN_P1404:-0}" = 1 ]; then
+        FLAGS="$FLAGS -DSI_CN_P1404"
+        SO=$OUTD/libsi_adapter.cn-p1404.so
+    fi
     for module in si_wire si_policy si_controller si_native si_media_watch; do
         $CC $FLAGS -I/src/wireless/si -c /src/wireless/si/$module.c -o $OBJ/$module.o
         EXTRA_OBJECTS="$EXTRA_OBJECTS $OBJ/$module.o"
@@ -85,7 +98,8 @@ EOF
 
 SI_BUILD_DIAGNOSTIC=0
 [ "$OUT_NAME" = libsi_adapter.diagnostic.so ] && SI_BUILD_DIAGNOSTIC=1
-docker run --rm --platform=linux/amd64 -e SI_BUILD_STAGE2="$SI_BUILD_STAGE2" -e SI_BUILD_DIAGNOSTIC="$SI_BUILD_DIAGNOSTIC" -v "$REPO":/src "$IMG" bash "/src/${OUT#"$REPO/"}/.docker_build.sh"
+docker run --rm --platform=linux/amd64 -e SI_BUILD_STAGE2="$SI_BUILD_STAGE2" -e SI_BUILD_CN_P1404="$SI_BUILD_CN_P1404" \
+    -e SI_BUILD_DIAGNOSTIC="$SI_BUILD_DIAGNOSTIC" -v "$REPO":/src "$IMG" bash "/src/${OUT#"$REPO/"}/.docker_build.sh"
 
 echo "built: $OUT/$OUT_NAME"
 shasum -a 256 "$OUT/$OUT_NAME"

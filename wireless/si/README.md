@@ -2,7 +2,7 @@
 
 _MHI2Q MU1316/P5087. The stage-1 vehicle test covered publication, native NOOP dispatch and deletion, and wired USB connection, disconnection and reconnection. On October 21, 2026, the stage-2 QEMU fixture passed native startup, queue and discovery tests, UTF-8 checks, refusal on coding grounds, and an SI-owned DIO receiver lifecycle with a test RCC FEC peer. The full kit was activated on the HU that day. A physical iPhone displayed wireless video. Input, audio, AltScreen and metadata did not pass that run._
 
-[Stage-2 implementation and exact evidence limits](../../docs/wireless-carplay/SI_STAGE2_OFFLINE.md). The ABI 1 contracts below describe stage 1. Use `--stage2` explicitly for ABI 2, five hooks (including connect and WLAN transport admission) and wireless control.
+[Stage-2 implementation and exact evidence limits](../../docs/wireless-carplay/SI_STAGE2_OFFLINE.md). The ABI 1 contracts below describe stage 1. The current `--stage2` adapter uses ABI 3, five hooks (including connect and WLAN transport admission) and wireless control. The earlier stage-2 vehicle results refer to ABI 2.
 
 Current local extension: [production wireless channels](../../docs/wireless-carplay/WIRELESS_PRODUCTION_CHANNELS.md) documents paired AltScreen, semantic iAP2, native GPS and SIA3 v2 ownership. The new `features` full-cycle profile exercises real AltAV forwarding, RGI/lanes, artwork and vehicle data; old-child state/watchdog/flush/teardown/restart are rejected in the native fixture. Use fresh matched receipts, not the historical counts below. For later HU results, see the [wireless acceptance ledger](../../docs/carplay-lab/WIRELESS_COMPLETION_PLAN.md).
 
@@ -31,6 +31,7 @@ Earlier HU update (2026-10-21): the exec-only launcher is installed and verified
 | [test_si_stage1.py](test_si_stage1.py) | Runs the combined host suite, including ARM and native C guard tests. |
 | [test_si_trampolines.py](test_si_trampolines.py) | Runs 192 ARM cases covering null roots and slots, pass-through and consumed jobs. |
 | [test_si_runtime_guard.py](test_si_runtime_guard.py) | Exercises the same C guard across 30 positive and negative scenarios. |
+| [test_si_readiness_arm.py](test_si_readiness_arm.py) | Tests startup and an SIW2 HELLO through the ARM worker and patched job trampoline on P5087 and optionally P1404. |
 | [qemu_stage1.py](qemu_stage1.py) | Boots SI through the native broker and Service Manager in a separate VM, with ABI 1/2 support and receipts. |
 | [qemu_vehicle_providers.py](qemu_vehicle_providers.py), [test_qemu_vehicle_providers.py](test_qemu_vehicle_providers.py) | Provides a separate diagnostic profile using native persistence, diagnosis and FEC with a copy of vehicle data. RCC adaptation and FEC were still missing from that profile. |
 | [si_payload.c](si_payload.c), [test_si_payload.py](test_si_payload.py) | Transfers unmodified ELF files using zlib and QNX4, verifies readback and tests failure cases with ASan/UBSan. |
@@ -51,9 +52,24 @@ Stage 1 treats prepare and cleanup as notifications and ignores their verdicts. 
 
 The worker starts only after one of three imported `servmngt::Application` lifecycle methods returns: `reportAppRunMode`, `reportSystemRunMode` or `setWatchdogPeriod`. Startup uses no constructors or getenv interposer. Generic open and spawn calls do not start threads.
 
-The guard reads `/proc/<pid>/as` with `pread`, without SIGSEGV probes, `siglongjmp` or changes to process-wide signal handlers. The generated `si_candidate_guard.h` checks the ELF and program headers, re-arm change, patched entries, native queue and readiness primitives, and the full immutable hook page. The runtime check covers pinned bytes. The manifest and receipt store the SHA-256 of the complete artifact.
+The guard reads `/proc/<pid>/as` with `pread`, without SIGSEGV probes, `siglongjmp` or changes to process-wide signal handlers. The ABI 3 worker checks the ELF segments, the unique SIHX page, the header CRC32, the resolved address ranges and the unclaimed root. It repeats the image and controller checks before publishing the slot table.
 
-Publication requires a free root, the controller singleton at `0x1C5928`, the DSI implementation at `controller+0xCC4` and completed startup (`Impl+0x90==0`). The listener in `CControllerInternalJobListener::s_listenerArray` (`0x1C3C90[AO=1]`) must match `controller+0xD8`, with thunk `0x1653C0` in slot 24 of the vtable at `listener+4`. State `2` means startup is pending (`0x1809E8`). The completion callback writes `0` (`0x180724`). The GOT lookup at `0x128994` resolves the job-listener array. The mediator registration array is at `0x1C5118`. These relationships were verified on running stock SI and on the candidate. The wait is bounded to 30 seconds, and the checks repeat before publication and ENQ.
+The M.I.B. installer selects `si/libsi_adapter.cn-p1404.so` only when both the E2P train `MHI2Q_CN_AUG22_P1404` and the stock SI SHA-256 match [the P1404 profile](../../deploy/binpatch/wireless_install.py). It checks the adjacent `.carplay-stock` file on a reinstall. The default is `si/libsi_adapter.so` for every other combination. Both install as `/mnt/app/root/si-wireless/libsi_adapter.so`. The existing firmware warnings and compatibility checks still apply.
+
+K1004 ([#126](https://github.com/luka-dev/mib2q-carplay-rgi/issues/126)) and P1002 ([#143](https://github.com/luka-dev/mib2q-carplay-rgi/pull/143)) have separate reserved entries. A new profile needs its own stock fingerprint, verified listener layout and adapter selection. The P1404 controller pointer is at `0x1C3938`, the registration array at `0x1C1CC8` and the listener thunk at `0x164600`.
+
+Both builds require the DSI implementation at `controller+0xCC4` and completed startup at `Impl+0x90==0`. AO 1 must register the listener at `controller+0xD8`. Its vtable pointer is at `listener+4`. The original build reads the connect thunk at byte offset `0x18` and waits up to 30 seconds.
+
+The P1404 build checks six A32 instructions in `FakeConnectJob::execute` after the patched prologue. It takes the byte offset from the native `ldr r3,[r3,#slot]` and accepts `0x10` or `0x18`. The selected slot must contain the exact connect thunk identified by the installer. An unknown call sequence or a matching address in another slot cannot satisfy the guard. The worker leaves the hook table unpublished on failure. Only P1404 has been checked against a captured CN SI image.
+
+| Firmware | Native load | Listener vtable | Expected thunk |
+|---|---|---|---|
+| CN P1404 | `0x12ADB0` | `0x1BF420 + 0x10` | `0x164600` |
+| US P5087 | `0x128DE4` | `0x1C1220 + 0x18` | `0x1653C0` |
+
+The P1404 vehicle log showed `0x166684` at `0x1BF438` for 90 seconds. That address belongs to a different method at offset `0x18`. The correct slot is at `0x1BF430`. The P1404 owner confirmed wireless CarPlay connected with the corrected adapter. The version-specific installer uses the same adapter bytes and has been tested offline.
+
+The P1404 worker allows up to 90 seconds for startup. In `/tmp/carplay_si_startup.log`, look for `SI layout CN dispatch=+0x10` on P1404 and then `status socket /tmp/carplay_si_control.sock`. A missing socket after `disabled at` leaves the daemon unable to send START. An open socket confirms only the SI control endpoint. Repeat the phone connection to verify the whole session.
 
 ## 🌐 Environment and local endpoint
 
@@ -73,6 +89,18 @@ The controlled spawn fixture sets `CARPLAY_SI_HOOK_CHILD_ENVS=CARPLAY_DIO_OWNER_
 `STATUS` returns counters. After publication and readiness checks, `ENQ <deviceID hex> 1000` accepts only NOOP. Accepted sockets have send and receive timeouts. The native queue and deletion of the adapter’s NOOP objects were verified on the HU. Native enqueue returns 1 for acceptance, which the adapter maps to its own success code of 0. For its own NOOP objects, the deletion observer temporarily replaces the deleting-destructor slot in the private vtable, restores the native vptr and calls the original at `0x129050`. It increments `job_deleted` after the call returns. Shutdown races and the full wireless IPC path were outside this check. USB/PPS open counters provide diagnostic evidence but cannot exclude every possible USB command.
 
 ## ✅ Build and checks
+
+For the ABI 3 readiness test, install Unicorn and pyelftools, then run
+
+```sh
+bash wireless/si/build_si_adapter.sh --stage2
+bash wireless/si/build_si_adapter.sh --stage2 --cn-p1404
+python3 wireless/si/test_si_readiness_arm.py
+```
+
+The test accepts the unstripped original adapter as its first argument and the P1404 build via `--cn-adapter`. Pass `--cn-stock /path/to/smartphone_integrator.carplay-stock` to exercise the captured P1404 layout. It checks that the patcher reproduces the vehicle's image hash before testing. The QNX kernel, native job scheduling and device state are simulated. A real iPhone session still requires a vehicle test.
+
+Historical stage-1 checks
 
 ```sh
 python3 wireless/si/test_si_stage1.py

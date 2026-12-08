@@ -746,8 +746,9 @@ patch_wireless() {
     for helper in wireless_install.py btstack_patcher.py si_wireless_patcher.py; do
         [ -f "$RES/$helper" ] || { echo "FAILED missing $helper"; return 1; }
     done
-    "$mp" -X heapsize=16M "$RES/wireless_install.py" verify-stage "$WDIR" ||
-        { echo "FAILED wireless payload verification"; return 1; }
+    # Select and verify against the same stock SI used by the patcher on a reinstall.
+    SI_ADAPTER_REL=$("$mp" -X heapsize=16M "$RES/wireless_install.py" select-stage "$WDIR" "$TRAIN" "$SI_BIN") ||
+        { echo "FAILED wireless payload verification: $SI_ADAPTER_REL"; return 1; }
     ap_profile=/tmp/airplay210.profile.$$
     rm -f "$ap_profile"
     "$mp" -X heapsize=16M "$RES/wireless_install.py" check-airplay "$AIRPLAY_LIB" "$ap_profile"; rc=$?
@@ -792,7 +793,8 @@ patch_wireless() {
     chmod 755 "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" &&
         mv -f "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator" ||
         { rm -f "$BT_BIN.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"; echo "FAILED stage wireless SI"; return 1; }
-    install_one "$WDIR/si/libsi_adapter.so" "$SI_WIRELESS_DIR/libsi_adapter.so" 755 ||
+    echo "  Wireless SI adapter: $SI_ADAPTER_REL ($TRAIN)"
+    install_one "$WDIR/$SI_ADAPTER_REL" "$SI_WIRELESS_DIR/libsi_adapter.so" 755 ||
         { rm -f "$BT_BIN.carplay-new"; return 1; }
     for name in wireless-daemon dio_owner_exec wireless_runtime mdns_probe \
                 wireless_autoconf carplay_install_prep carplay_startup.sh \

@@ -11,6 +11,10 @@ struct si_ready_snapshot { uint32_t controller, impl, listener; };
 #define SI_CONTROLLER_IMPL_OFF 0xcc4u
 #define SI_IMPL_STATE_OFF 0x90u
 
+#ifdef SI_CN_P1404
+/* Valid after si_guard_candidate succeeds. */
+uint32_t si_guard_dispatch_offset(void);
+#endif
 int si_guard_candidate(si_read_memory read_memory, void *ctx);
 const struct si_cave_header *si_guard_header(void);
 int si_guard_ready(si_read_memory read_memory, void *ctx,

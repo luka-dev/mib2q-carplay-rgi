@@ -126,6 +126,7 @@ for req in \
     "$PROJECT_DIR/wireless/graft/out/btstack_graft.json" \
     "$SI_STARTUP_BIN" \
     "$SI_S2/libsi_adapter.so" \
+    "$SI_S2/libsi_adapter.cn-p1404.so" \
     "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon" \
     "$PROJECT_DIR/wireless/integration/out/dio_owner_exec.handoff.offline" \
     "$PROJECT_DIR/wireless/integration/out/wireless_runtime" \
@@ -146,6 +147,7 @@ cp "$PROJECT_DIR/wireless/graft/out/btstack_graft.bin" "$WSTAGE/btstack_graft.bi
 cp "$PROJECT_DIR/wireless/graft/out/btstack_graft.json" "$WSTAGE/btstack_graft.json"
 cp "$SI_STARTUP_BIN" "$WSTAGE/si_startup"
 cp "$SI_S2/libsi_adapter.so" "$WSTAGE/si/libsi_adapter.so"
+cp "$SI_S2/libsi_adapter.cn-p1404.so" "$WSTAGE/si/libsi_adapter.cn-p1404.so"
 cp "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon" "$WSTAGE/hooks/wireless-daemon"
 cp "$PROJECT_DIR/wireless/integration/out/dio_owner_exec.handoff.offline" "$WSTAGE/hooks/dio_owner_exec"
 cp "$PROJECT_DIR/wireless/integration/out/wireless_runtime" "$WSTAGE/hooks/wireless_runtime"

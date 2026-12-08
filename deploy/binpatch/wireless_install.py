@@ -105,15 +105,49 @@ def load_manifest(wdir):
         return json.load(fp)
 
 
-def verify_stage(wdir):
+# Select by the exact E2P train and the unmodified SI used by the patcher.
+# Each verified variant has its own stock SHA-256 and SD payload. A reserved
+# train continues to use the original adapter until independently validated.
+SI_DEFAULT = 'si/libsi_adapter.so'
+SI_PROFILES = {
+    'MHI2Q_CN_AUG22_P1404': (
+        'c19250821f8d251e145e0eb242ee8f2b5184a266b947e8408b3746d0e4515d52',
+        'si/libsi_adapter.cn-p1404.so',
+    ),
+    'MHI2Q_CN_AUG22_K1004': None,  # #126
+    'MHI2Q_CN_AUG22_P1002': None,  # separate layout under review in #143
+}
+
+
+def select_si_adapter(train, si_path):
+    profile = SI_PROFILES.get(train)
+    if profile:
+        stock = si_path + '.carplay-stock'
+        if stat_reg(stock) is None:
+            stock = si_path
+        if stat_reg(stock) is not None and sha256_file(stock) == profile[0]:
+            return profile[1]
+    return SI_DEFAULT
+
+
+def verify_stage(wdir, adapter=None):
     meta = load_manifest(wdir)
     files = meta.get('files') or {}
     if not files:
         raise ValueError('empty wireless manifest')
+    variants = [p[1] for p in SI_PROFILES.values() if p]
+    if adapter is not None and adapter not in files:
+        raise ValueError('missing or invalid SI adapter in manifest: ' + adapter)
+    verified = 0
     for rel, expected in files.items():
+        # A damaged optional adapter must not break an unrelated train.
+        # With no selection (offline verification), check the entire package.
+        if adapter is not None and rel in variants and rel != adapter:
+            continue
         if sha256_file(wdir + '/' + rel) != expected:
             raise ValueError('staged wireless payload SHA mismatch: ' + rel)
-    return 0, {'status': 'stage-verified', 'files': len(files)}
+        verified += 1
+    return 0, {'status': 'stage-verified', 'files': verified}
 
 
 class Unsupported(Exception):
@@ -278,6 +312,11 @@ def is_si_launcher(wdir, si_path):
 
 def main(argv):
     try:
+        if len(argv) == 5 and argv[1] == 'select-stage':
+            adapter = select_si_adapter(argv[3], argv[4])
+            verify_stage(argv[2], adapter)
+            print(adapter, end="")  # ksh captures exactly one relative path
+            return 0
         if len(argv) == 3 and argv[1] == 'verify-stage':
             code, info = verify_stage(argv[2])
         elif len(argv) in (3, 4) and argv[1] == 'check-airplay':
@@ -285,7 +324,7 @@ def main(argv):
         elif len(argv) == 4 and argv[1] == 'is-si-launcher':
             code, info = is_si_launcher(argv[2], argv[3])
         else:
-            print('usage: wireless_install.py verify-stage WDIR | check-airplay LIBAIRPLAY [PROFILE] | is-si-launcher WDIR SI_BIN')
+            print('usage: wireless_install.py verify-stage WDIR | select-stage WDIR TRAIN SI_BIN | check-airplay LIBAIRPLAY [PROFILE] | is-si-launcher WDIR SI_BIN')
             return 1
         print(json.dumps(info))
         return code
