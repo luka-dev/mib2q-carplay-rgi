@@ -39,6 +39,13 @@ public final class CockpitContactNameTest {
         lists.invoke(service, CarplayBus.parseText(frame, frame.length));
     }
 
+    private static void samePersonRows(Method lists, GatedPhoneService service, String recentId,
+                                       String favoriteId) throws Exception {
+        byte[] frame = ("r.n:n:1\nr.0.a:s:" + recentId + "\nr.0.b:s:Sam\n"
+            + "f.n:n:1\nf.0.a:s:" + favoriteId + "\nf.0.b:s:Sam\n").getBytes("UTF-8");
+        lists.invoke(service, CarplayBus.parseText(frame, frame.length));
+    }
+
     private static void checkSamDial(String[] dialed, int[] dialResult, String expected) {
         dialed[0] = "";
         dialResult[0] = -1;
@@ -109,6 +116,37 @@ public final class CockpitContactNameTest {
         setSamRows(lists, service, "(555) 0102", "555-0102");
         checkSamDial(dialed, dialResult, "5550102");
 
+        // Rows of one contact (same name from the phone) keep the first number.
+        samePersonRows(lists, service, "sam@example.com", "5550102");
+        GatedPhoneService.onVcAction(GatedPhoneService.ACT_DIAL, "sam@example.com", "Sam");
+        equal("5550102", dialed[0]);
+        samePersonRows(lists, service, "5550199", "5550102");
+        checkSamDial(dialed, dialResult, "5550102");
+        samePersonRows(lists, service, "facetime-sam-5550199", "sam@example.com");
+        checkSamDial(dialed, dialResult, "");
+        setSamRows(lists, service, "+1\u00a0555\u00a00102", null);
+        checkSamDial(dialed, dialResult, "+15550102");
+        setSamRows(lists, service, "\u202a+1 555 0102\u202c", null);
+        checkSamDial(dialed, dialResult, "+15550102");
+
+        // A handle with digits is never shown or dialled as those digits.
+        samePersonRows(lists, service, "sam2010@example.com", "sam2010@example.com");
+        equal("sam2010@example.com", recents[0][0].getTelNumber());
+        equal("sam2010@example.com", favorites[0][0].getTelNumber());
+        GatedPhoneService.onVcAction(GatedPhoneService.ACT_DIAL, "sam2010@example.com", "Sam");
+        equal("sam2010@example.com", dialed[0]);
+        equal("", GatedPhoneService.sanitizeDialNumber("sam2010@example.com"));
+        equal("+15550102", GatedPhoneService.sanitizeDialNumber("+1 (555) 010-2"));
+        equal("+15550102", GatedPhoneService.sanitizeDialNumber("TEL:+1 555 0102"));
+        // A pressed handle row of a look-alike contact dials that handle, not the other number.
+        setSamRows(lists, service, "sam@example.com", "5550102");
+        GatedPhoneService.onVcAction(GatedPhoneService.ACT_DIAL, "sam@example.com", "Sam");
+        equal("sam@example.com", dialed[0]);
+        samePersonRows(lists, service, "", "");
+        dialed[0] = "";
+        GatedPhoneService.onVcAction(GatedPhoneService.ACT_DIAL, "", "Sam 2");
+        equal("", dialed[0]);
+
         GatedPhoneService.resetSession();
         checkSamDial(dialed, dialResult, "");
         setSamRows(lists, service, "5550101", null);
@@ -125,6 +163,12 @@ public final class CockpitContactNameTest {
         wireName(new BAPString(100), calls[0][0].getPbName(), "Éva");
         equal("", calls[0][1].getPbName());
         equal("302", calls[0][1].getTelNumber());
+        GatedPhoneService.onCarPlayCalls(new CallState[]{
+            new CallState("+15550102", "+1 (555) 010-2", 3, 0, "test0")});
+        equal("", calls[0][0].getPbName());
+        GatedPhoneService.onCarPlayCalls(new CallState[]{
+            new CallState("+15550102", "\u200e+1 (555) 010-2\u200e", 3, 0, "test0")});
+        equal("", calls[0][0].getPbName());
 
         StringBuilder prefix = new StringBuilder();
         for (int i = 0; i < 95; i++) prefix.append('A');
