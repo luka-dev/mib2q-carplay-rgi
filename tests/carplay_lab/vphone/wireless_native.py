@@ -27,7 +27,8 @@ RUST_IMAGE = "qnx65-armv7-toolchain:8.5-rust"
 
 def build(*, paired_altscreen: bool = False, hook_file: Path | None = None,
           audio: bool = False, audio_peripheral: bool = False, spatial: bool = False,
-          ip_address: str = '192.168.64.200') -> None:
+          ip_address: str = '192.168.64.200', capture_video_long: bool = False,
+          daemon_dir: Path | None = None) -> None:
     if audio_peripheral and not audio:raise ValueError('audio peripheral requires the explicit audio profile')
     if spatial and (not audio or not hook_file or not hook_file.with_name('libcarplay_apac.so').is_file()):
         raise ValueError('spatial profile requires audio and the matching APAC decoder')
@@ -40,11 +41,23 @@ def build(*, paired_altscreen: bool = False, hook_file: Path | None = None,
         raise RuntimeError("stop the owned native-wireless QNX receiver before building")
     OUT.mkdir(parents=True, exist_ok=True)
     container_out = "/src/" + str(OUT.relative_to(capture.AUDI))
+    # A scratch copy of wireless/daemon (e.g. a PR under test) must live in build/.
+    cargo_manifest = "wireless/daemon/Cargo.toml"
+    # Separate target dir: the same package from another path would otherwise
+    # leave one binary at the same output path that cargo considers fresh.
+    target_dir = "rust-target"
+    if daemon_dir is not None:
+        daemon_dir = daemon_dir.resolve()
+        repo = capture.AUDI / "Patches/mhi2-carplay"
+        if not daemon_dir.is_relative_to((repo / "build").resolve()) or not (daemon_dir / "Cargo.toml").is_file():
+            raise ValueError("--daemon-dir must be a wireless/daemon copy below build/")
+        cargo_manifest = str(daemon_dir.relative_to(repo.resolve()) / "Cargo.toml")
+        target_dir = "rust-target-scratch"
     subprocess.run(["docker", "run", "--rm", "--platform=linux/amd64", "-v", f"{capture.AUDI}:/src",
-        "-w", "/src/Patches/mhi2-carplay", "-e", f"CARGO_TARGET_DIR={container_out}/rust-target",
+        "-w", "/src/Patches/mhi2-carplay", "-e", f"CARGO_TARGET_DIR={container_out}/{target_dir}",
         RUST_IMAGE, "/opt/rust/qnx-cargo", "build", "-q", "--manifest-path",
-        "wireless/daemon/Cargo.toml", "--features", "native-api-lab", "--bin", "wireless-daemon"], check=True)
-    shutil.copy2(OUT / "rust-target/armv7-unknown-nto-qnx650/release/wireless-daemon", OUT / "wireless-daemon")
+        cargo_manifest, "--features", "native-api-lab", "--bin", "wireless-daemon"], check=True)
+    shutil.copy2(OUT / target_dir / "armv7-unknown-nto-qnx650/release/wireless-daemon", OUT / "wireless-daemon")
     if spatial:
         # Hook-owned cold buffered QSA calls resolve RTLD_NEXT. Keep the
         # hardware model after the hook, not inside the outer capture DSO.
@@ -151,7 +164,7 @@ def build(*, paired_altscreen: bool = False, hook_file: Path | None = None,
     try:
         qnx_receiver.build("qnx65-armv7-toolchain:8.5", pairing=True, media=True, software_mfi=True,
                            request_ui=True, request_ui_maps=not audio, request_ui_music=audio,
-                           capture_video=True, input_control=True, clock_realtime=True,
+                           capture_video=True, capture_video_long=capture_video_long, input_control=True, clock_realtime=True,
                            paired_altscreen=paired_altscreen, capture_only_altscreen=paired_altscreen,hook_file=hook_file)
     finally:
         qnx_receiver.network_manifest, capture.docker = original_manifest, original_docker
@@ -169,6 +182,7 @@ def build(*, paired_altscreen: bool = False, hook_file: Path | None = None,
     record["native_dio_owner"] = "up to four normal exits; never restart a crashed child"
     record["native_dio_owner_sha256"] = hashlib.sha256((OUT/"native-dio-owner").read_bytes()).hexdigest()
     record["native_api_daemon_sha256"] = hashlib.sha256((OUT/"wireless-daemon").read_bytes()).hexdigest()
+    record["daemon_manifest"] = cargo_manifest
     path.write_text(json.dumps(record, indent=2) + "\n")
 
 
@@ -453,16 +467,18 @@ def main():
     parser.add_argument("--require-video",action="store_true",help="(default with --guest-logs) fail run unless fresh native wireless H.264 independently decodes")
     parser.add_argument("--no-require-video",action="store_true",help="do not fail run --guest-logs when H.264 video was not decoded")
     parser.add_argument("--paired-altscreen",action="store_true",help="build authenticated stream111 with independent capture of both screens")
+    parser.add_argument("--daemon-dir",type=Path,help="build: compile the QNX daemon from this wireless/daemon copy below build/")
+    parser.add_argument("--capture-video-long",action="store_true",help="build: capture up to 4096 AVC records instead of the first 32 (watch the CarPlay screen for a whole run)")
     args=parser.parse_args()
-    if args.paired_altscreen and args.action!="build":
-        parser.error("--paired-altscreen requires build")
+    if (args.paired_altscreen or args.capture_video_long or args.daemon_dir) and args.action!="build":
+        parser.error("--paired-altscreen, --capture-video-long and --daemon-dir require build")
     if args.require_video and args.no_require_video:
         parser.error("--require-video and --no-require-video are mutually exclusive")
     if args.require_video and (args.action!="run" or not args.guest_logs):
         parser.error("--require-video requires run --guest-logs")
     require_video = args.action=="run" and args.guest_logs and not args.no_require_video
     qnx_receiver.set_output(OUT)
-    if args.action=="build":build(paired_altscreen=args.paired_altscreen)
+    if args.action=="build":build(paired_altscreen=args.paired_altscreen,capture_video_long=args.capture_video_long,daemon_dir=args.daemon_dir)
     elif args.action in ("run","recover"):
         result=run(args.seconds,guest_logs=args.guest_logs) if args.action=="run" else recover(args.seconds)
         print(json.dumps(result,indent=2))

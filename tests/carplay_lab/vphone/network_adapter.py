@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
@@ -215,13 +216,17 @@ def stage():
     built=build()
     info=lab.rpc(settings,'device.info')['result']
     if info.get('model') not in ('iPhone99,11','iPhone17,3') or info.get('ios_version')!='26.6.2':raise ValueError('owned native VM differs')
-    addresses=[x.split()[1] for x in info['network']['addresses'] if x.startswith('en0 192.168.64.')]
-    if len(addresses)!=1:raise ValueError('owned NAT interface is missing')
+    # macOS vmnet host: guest en0. Linux host: the guest's USB NCM interface
+    # (en1) carries 192.168.64.x and en0 is QEMU user networking.
+    rows=[x.split()[:2] for x in info['network']['addresses'] if re.fullmatch(r'en\d+ 192\.168\.64\.\d+',x)]
+    if len(rows)!=1:raise ValueError('owned NAT interface is missing')
+    interface,address=rows[0];addresses=[address]
     preferences=lab.rpc(settings,'files.plist',{'path':'/var/mobile/Library/Preferences/com.apple.carplay.plist'})['result']['plist']
     vehicles=[v for v in preferences.get('pairings',{}).values() if v.get('bluetoothAddress')=='02:00:00:00:00:01']
     if len(vehicles)!=1:raise ValueError('run native bootstrap first to create one real CarKit vehicle')
     network_uuid=str(uuid.UUID(vehicles[0]['carplayWiFiUUID'])).upper()
     config={'Enabled':True,'UDID':machine['udid'],'LocalIP':addresses[0],'CarPlayUUID':network_uuid}
+    if interface!='en0':config['Interface']=interface
     lab.rpc(settings,'files.mkdir',{'path':GUEST_DIR});lab.rpc(settings,'files.chmod',{'path':GUEST_DIR,'mode':'755'})
     upload(settings,LOADER,(OUT/'wireless-loader.dylib').read_bytes(),'755')
     upload(settings,ADAPTER,(OUT/'wireless-network.dylib').read_bytes(),'755')

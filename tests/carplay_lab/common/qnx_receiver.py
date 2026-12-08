@@ -121,6 +121,11 @@ def network_manifest(source: str, pairing: bool = False, media: bool = False, so
     index = source.index("/eso/lib/factories/")
     extra = ("\n[type=dir] /mnt/pairing\n" if pairing else "\n") + "".join(f"[type=file perms=0755 data=copy] /proc/boot/{name}={path}\n"
                             for name, path in assets.items())
+    if pairing:
+        # The hook reads the stock receiver's addresses only from the installer
+        # profile (hook/wireless/stock210_abi.c); without it the hook stays out of
+        # the receiver, so no pi= Bonjour key and no wireless receiver at all.
+        extra += "[type=file perms=0644 data=copy] /mnt/app/root/hooks/airplay210.profile=/work/airplay210.profile\n"
     source = source[:index] + extra + source[index:]
     # mkifs defaults to data=uip; those executables are removed after one use.
     return source.replace("/proc/boot/ifconfig=/work/", "[data=copy] /proc/boot/ifconfig=/work/").replace(
@@ -238,6 +243,11 @@ def build(image: str, pairing: bool = False, media: bool = False, software_mfi: 
         path = args[0] / "capture.build"
         if pairing:
             shutil.copy2(hook, args[0] / "libcarplay_hook.so")
+            # Same address profile the installer writes on a unit, for the exact
+            # stock210 library network_manifest puts into the image.
+            stock = capture.AUDI / "Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/advanced/MU1316-appimg/eso/lib/libairplay.so"
+            subprocess.run([sys.executable, str(ROOT / "deploy/binpatch/wireless_install.py"), "check-airplay",
+                            str(stock), str(args[0] / "airplay210.profile")], check=True, capture_output=True)
         path.write_text(network_manifest(path.read_text(), pairing, media, software_mfi, legacy_altscreen, paired_altscreen, pacing_only, capture_only_altscreen))
         if clock_realtime:
             startup = args[0] / "startup-virt"

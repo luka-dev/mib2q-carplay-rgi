@@ -49,7 +49,9 @@ extern int socket(int,int,int),bind(int,const void *,u32),close(int),inet_pton(i
 #define LOG "/var/mobile/Library/Caches/mhi2-wireless-adapter.log"
 #define STRIP(p) __builtin_ptrauth_strip((void *)(p),0)
 #define SIGN(p) __builtin_ptrauth_sign_unauthenticated((void *)(p),0,0)
-static char uuid[64],local_ip[32];
+/* Guest interface that carries LocalIP: en0 on the macOS vmnet host, the
+ * USB NCM interface (en1) on the Linux host. Optional config key "Interface". */
+static char uuid[64],local_ip[32],iface[16]="en0";
 static void *events;
 static unsigned map_lock;
 typedef void (*Handler)(void *,unsigned,CFRef,CFRef);
@@ -88,6 +90,12 @@ static int load_config(void){
     CFRef data=CFDataCreate(0,bytes,(long)n),config=CFPropertyListCreateWithData(0,data,0,0,0);CFRelease(data);
     int valid=config&&CFGetTypeID(config)==CFDictionaryGetTypeID()&&get(config,"Enabled")==kCFBooleanTrue&&owned_vm(config)&&
         read_string(config,"CarPlayUUID",uuid,sizeof(uuid))&&read_string(config,"LocalIP",local_ip,sizeof(local_ip));
+    if(valid&&get(config,"Interface")){
+        char name[16];
+        valid=read_string(config,"Interface",name,sizeof(name))&&name[0]=='e'&&name[1]=='n'&&
+            name[2]>='0'&&name[2]<='9'&&(!name[3]||(name[3]>='0'&&name[3]<='9'&&!name[4]));
+        if(valid)memcpy(iface,name,sizeof(name));
+    }
     if(config)CFRelease(config);
     if(!valid)return 0;
     struct {unsigned char len,family;unsigned short port;u32 address;unsigned char zero[8];} address={16,2,0,0,{0}};
@@ -99,7 +107,7 @@ static int load_config(void){
 static CFMutableRef network_info(void){
     CFMutableRef d=CFDictionaryCreateMutable(0,0,kCFTypeDictionaryKeyCallBacks,kCFTypeDictionaryValueCallBacks);
     if(!d)return 0;
-    if(!put_string(d,"networkInterfaceName","en0")||!put_string(d,"wifiNetworkSSID","MHI2-Native-Lab")||
+    if(!put_string(d,"networkInterfaceName",iface)||!put_string(d,"wifiNetworkSSID","MHI2-Native-Lab")||
        !put_string(d,"wifiNetworkCarPlayUUID",uuid)||!put(d,"wifiNetworkIsCarPlay",kCFBooleanTrue)){CFRelease(d);return 0;}
     return d;
 }
@@ -120,7 +128,7 @@ static int emit(void *helper,CFRef client,unsigned type){
     if(type==10){
         CFMutableRef d=CFDictionaryCreateMutable(0,0,kCFTypeDictionaryKeyCallBacks,kCFTypeDictionaryValueCallBacks);
         CFRef ip=string(local_ip),list=ip?CFArrayCreate(0,&ip,1,kCFTypeArrayCallBacks):0;if(ip)CFRelease(ip);
-        int ok=put_string(d,"networkInterfaceName","en0")&&put(d,"IPv4Addresses",list);if(list)CFRelease(list);
+        int ok=put_string(d,"networkInterfaceName",iface)&&put(d,"IPv4Addresses",list);if(list)CFRelease(list);
         if(ok)e->info=d;else if(d)CFRelease(d);
     }
     if((type==3||type==10)&&!e->info){CFRelease(e->client);CFRelease(e->helper);free(e);return 0;}
@@ -217,7 +225,10 @@ int mhi2_vphone_network_adapter_probe(void){
     RegisterEvent subscribe=SIGN(STRIP(dlsym(ap,"APConnectivityHelperRegisterForEvent")));
     CFRef client=string("mhi2-owned-network-probe");
     if(reg(helper,client,probe_handler)||subscribe(helper,client,3)||register_event_original(helper,client,10)){CFRelease(client);return -3;}
-    CFRef name=string("mhi2-owned-network-probe"),store=SCDynamicStoreCreate(0,name,0,0),key=string("State:/Network/Interface/en0/IPv4");
+    CFRef name=string("mhi2-owned-network-probe"),store=SCDynamicStoreCreate(0,name,0,0);
+    char path[64]="State:/Network/Interface/";unsigned at=sizeof("State:/Network/Interface/")-1,i=0;
+    while(iface[i]&&at<sizeof(path)-6)path[at++]=iface[i++];
+    memcpy(path+at,"/IPv4",6);CFRef key=string(path);
     CFRelease(name);if(store){SCDynamicStoreNotifyValue(store,key);CFRelease(store);}CFRelease(key);
     for(unsigned i=0;i<200&&__atomic_load_n(&probe_event,__ATOMIC_ACQUIRE)!=3;i++)usleep(10000);
     CFRelease(client);
