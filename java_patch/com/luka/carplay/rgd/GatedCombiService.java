@@ -29,12 +29,12 @@ public class GatedCombiService implements CombiBAPServiceNavi {
     private static final long SYNC = bit(17) | bit(39) | bit(23) | bit(18) | bit(49);
     private static final long POSITION = bit(19) | bit(20) | bit(21) | bit(22) | bit(46);
     private static final long ROUTE = SYNC | bit(24) | bit(55);
-    private static final long MAP_OVERLAY = bit(45) | bit(47);
-    private static final int[] ORDER = {17, 39, 23, 18, 49, 24, 55, 19, 20, 21, 22, 46, 45, 47};
+    private static final long MAP_OVERLAY = bit(45);
+    private static final int[] ORDER = {17, 39, 23, 18, 49, 24, 55, 19, 20, 21, 22, 46, 45};
     private interface Value { void send(CombiBAPServiceNavi to); }
     private final Value[] latest = new Value[56];
     private long known, pending;
-    private boolean hideScalePending, hideAltitudePending;
+    private boolean hideScalePending;
     private boolean replayFailureLogged;
 
     public GatedCombiService(CombiBAPServiceNavi r) { this.real = r; }
@@ -53,14 +53,14 @@ public class GatedCombiService implements CombiBAPServiceNavi {
         pending |= known & ROUTE;
     }
 
-    /** Gate stock MapScale (FctID 45) and Altitude (FctID 47) independently of RG:
+    /** Gate stock MapScale (FctID 45) independently of RG:
      * hide only when CarPlay Maps owns the cluster (Maps on Cluster = ON), so stock Audi
-     * map keeps its scale bar and elevation whenever Maps on Cluster = OFF. */
+     * map keeps its scale bar whenever Maps on Cluster = OFF. Altitude stays visible. */
     public synchronized void setMapOverlayBlocked(boolean active) {
         if (retired || blockMapOverlay == active) return;
         blockMapOverlay = active;
         pending |= known & MAP_OVERLAY;
-        hideScalePending = hideAltitudePending = active;
+        hideScalePending = active;
     }
 
     public synchronized void setCurrentPositionInfoBlocked(boolean blocked) {
@@ -77,12 +77,12 @@ public class GatedCombiService implements CombiBAPServiceNavi {
     public synchronized void retire() {
         retired = true;
         pending = known = 0L;
-        hideScalePending = hideAltitudePending = false;
+        hideScalePending = false;
         for (int i = 0; i < latest.length; i++) latest[i] = null;
     }
 
     public synchronized boolean hasPendingReplay() {
-        return !retired && (hideScalePending || hideAltitudePending || (pending & allowed()) != 0L);
+        return !retired && (hideScalePending || (pending & allowed()) != 0L);
     }
 
     private void publish(int id, Value value) {
@@ -104,10 +104,6 @@ public class GatedCombiService implements CombiBAPServiceNavi {
         if (hideScalePending) {
             try { sendHiddenMapScale(); hideScalePending = false; }
             catch (Throwable t) { replayFailure(45, t); }
-        }
-        if (hideAltitudePending) {
-            try { real.updateAltitude(0x7FFF, 2); hideAltitudePending = false; }
-            catch (Throwable t) { replayFailure(47, t); }
         }
         long work = pending & allowed();
         long syncWork = (work & SYNC) == 0L ? 0L : known & SYNC;
@@ -226,9 +222,7 @@ public class GatedCombiService implements CombiBAPServiceNavi {
     }
 
     public synchronized void updateAltitude(final int altitude, final int unit) {
-        publish(47, new Value() { public void send(CombiBAPServiceNavi to) {
-            to.updateAltitude(altitude, unit);
-        } });
+        if (!retired) real.updateAltitude(altitude, unit);
     }
 
     private static byte[] copyBytes(byte[] data) { return data == null ? null : (byte[]) data.clone(); }

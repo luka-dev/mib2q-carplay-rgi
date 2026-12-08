@@ -211,7 +211,7 @@ public final class AltScreenNavStatusGate {
         setMapOverlayBlocked(blocked);
     }
 
-    /** Gate stock MapScale (FctID 45) & Altitude (FctID 47) only while CarPlay Maps owns the cluster. */
+    /** Gate stock MapScale (FctID 45) only while CarPlay Maps owns the cluster. */
     public static synchronized void setMapOverlayBlocked(boolean blocked) {
         if (desiredMapOverlayBlocked != blocked) ++policyRevision;
         desiredMapOverlayBlocked = blocked;

@@ -15,7 +15,7 @@ public final class NativeBapReplayTest {
     static final String[] OWNED = {"updateRGStatus", "updateActiveRGType", "updateManeuverDescriptor",
         "updateDistanceToNextManeuver", "updateExitView", "updateLaneGuidance", "updateManeuverState",
         "updateCurrentPositionInfo", "updateTurnToInfo", "updateDistanceToDestination",
-        "updateTimeToDestination", "updateDestinationInfo", "updateMapScale", "updateAltitude"};
+        "updateTimeToDestination", "updateDestinationInfo", "updateMapScale"};
     static class Sink implements InvocationHandler {
         Map<String,Object[]> values = new HashMap<String,Object[]>();
         List<String> calls = new ArrayList<String>();
@@ -46,9 +46,10 @@ public final class NativeBapReplayTest {
         Sink s = new Sink(); GatedCombiService g = new GatedCombiService(s.endpoint()); seed(g);
         s.calls.clear(); g.setRouteGuidanceBlocked(true); g.setCurrentPositionInfoBlocked(true); g.setMapOverlayBlocked(true);
         check(s.calls.isEmpty(),"acquisition did endpoint I/O");
-        g.replayPending(); check(s.calls.equals(Arrays.asList("updateMapScale","updateAltitude")),"hide policy");
-        s.calls.clear(); seed(g); // MapScale must ACK each SetGet even while gated.
-        check(s.calls.equals(Arrays.asList("updateMapScale")),"blocked data escaped / SetGet ACK missing");
+        g.replayPending(); check(s.calls.equals(Arrays.asList("updateMapScale")),"hide policy");
+        s.calls.clear(); seed(g); // MapScale must ACK each SetGet and Altitude passes through while gated.
+        check(s.calls.equals(Arrays.asList("updateMapScale","updateAltitude")),"blocked data escaped / SetGet ACK missing");
+        check(((Integer)s.values.get("updateAltitude")[0])==120,"altitude was hidden while gated");
         g.updateCurrentPositionInfo("latest"); g.updateTurnToInfo("cleared next", "");
         g.updateTurnToInfo("", ""); s.calls.clear();
         g.setCurrentPositionInfoBlocked(false); check(s.calls.isEmpty(),"release did endpoint I/O");
@@ -59,9 +60,8 @@ public final class NativeBapReplayTest {
         check(!g.hasPendingReplay(),"blocked route data kept recovery spinning");
         s.calls.clear(); g.setRouteGuidanceBlocked(false); g.setMapOverlayBlocked(false); g.replayPending();
         check(s.calls.subList(0,5).equals(Arrays.asList(SYNC)),"sync ordering");
-        check(s.calls.size()==9,"disconnect restored wrong group");
+        check(s.calls.size()==8,"disconnect restored wrong group");
         check(((Integer)s.values.get("updateMapScale")[2])==250,"scale not restored");
-        check(((Integer)s.values.get("updateAltitude")[0])==120,"altitude not restored");
         s.calls.clear(); g.replayPending(); check(s.calls.isEmpty(),"successful replay duplicated");
         g.requestReplay(false); g.replayPending(); check(s.calls.size()==5,"repeated cleanup not repaired");
         // Verify independent MapOverlay vs RouteGuidance gating (Maps on Cluster = OFF with RGI = ON)
