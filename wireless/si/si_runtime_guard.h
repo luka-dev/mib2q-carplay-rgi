@@ -12,9 +12,19 @@ struct si_ready_snapshot { uint32_t controller, impl, listener; };
 #define SI_IMPL_STATE_OFF 0x90u
 
 #ifdef SI_CN
-#include "si_firmware_profiles.h"
-/* Available after the first successful image check. */
-const struct si_firmware_profile *si_guard_profile(void);
+#define SI_MAX_JOB_SLOTS 6u
+#define SI_CN_LAYOUT_MAGIC 0x314e4353u  /* SCN1 */
+
+/* CN-only record after the ABI 3 header. CRC covers the first five words. */
+struct si_cn_layout {
+    uint32_t magic;
+    uint32_t header_crc;
+    uint32_t listener_vtable;
+    uint32_t dispatch_off;
+    uint32_t job_slots;
+    uint32_t crc32;
+};
+const struct si_cn_layout *si_guard_layout(void);
 #endif
 int si_guard_candidate(si_read_memory read_memory, void *ctx);
 const struct si_cave_header *si_guard_header(void);

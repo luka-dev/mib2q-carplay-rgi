@@ -47,15 +47,15 @@ const struct si_cave_header *si_guard_header(void) {
 }
 
 #ifdef SI_CN
-static const struct si_firmware_profile *g_profile;
+static struct si_cn_layout g_layout;
 
-const struct si_firmware_profile *si_guard_profile(void) {
-    return g_cave_valid ? g_profile : NULL;
+const struct si_cn_layout *si_guard_layout(void) {
+    return g_cave_valid ? &g_layout : NULL;
 }
 
 /* FakeConnectJob::execute is vtable[2]. Its first 12 bytes are patched, but
  * the virtual call at +0x18..+0x2c still describes the factory listener ABI.
- * The native call must independently confirm the configured byte offset. */
+ * The native call must independently confirm the detected byte offset. */
 static int dispatch_matches(si_read_memory reader, void *ctx, uint32_t job_vtable,
                             uint32_t rx_hi, uint32_t offset) {
     uint32_t execute, call[6];
@@ -69,6 +69,41 @@ static int dispatch_matches(si_read_memory reader, void *ctx, uint32_t job_vtabl
         call[5] != 0xe12fff33u) return 0;  /* blx r3 */
     return call[4] == (0xe5933000u | offset); /* ldr r3,[r3,#slot] */
 }
+
+static int check_cn_layout(si_read_memory reader, void *ctx, const struct si_cave_header *hdr,
+                           uint32_t rx_hi, uint32_t rw_lo, uint32_t rw_file_hi) {
+    struct si_cn_layout layout;
+    if (!reader(ctx, hdr->cave_va + sizeof(*hdr), &layout, sizeof(layout)) ||
+        layout.magic != SI_CN_LAYOUT_MAGIC || layout.header_crc != hdr->crc32 ||
+        ieee_crc32((const unsigned char *)&layout, offsetof(struct si_cn_layout, crc32))
+            != layout.crc32) return 0;
+
+    if (g_cave_valid && (memcmp(hdr, &g_cave_hdr, sizeof(*hdr)) ||
+                         memcmp(&layout, &g_layout, sizeof(layout)))) return 0;
+    const uint32_t vt = layout.listener_vtable, off = layout.dispatch_off, slots = layout.job_slots;
+    uint32_t top;
+    if (slots < 3u || slots > SI_MAX_JOB_SLOTS || !off || off > 0xffcu || (off & 3u) ||
+        hdr->job_vtable - rw_lo < 8u || hdr->job_vtable >= rw_file_hi ||
+        rw_file_hi - hdr->job_vtable < slots * 4u ||
+        vt < rw_lo || vt - rw_lo < 8u || vt >= rw_file_hi || rw_file_hi - vt < off + 4u ||
+        !read_word(reader, ctx, vt - 8u, &top) || top != 0xffffff24u ||
+        !dispatch_matches(reader, ctx, hdr->job_vtable, rx_hi, off)) return 0;
+
+    /* A shortened copy would drop native methods from tracked NOOPs.
+     * Require the primary table prefix, its methods and its upper boundary. */
+    uint32_t fn, end = hdr->job_vtable + slots * 4u;
+    if (!read_word(reader, ctx, hdr->job_vtable - 8u, &top) || top) return 0;
+    for (uint32_t i = 0; i < slots; ++i) {
+        if (!read_word(reader, ctx, hdr->job_vtable + 4u * i, &fn) ||
+            (fn & 3u) || fn < SI_ELF_BASE || fn >= rx_hi ||
+            (i == 1u && fn != hdr->job_delete)) return 0;
+    }
+    if (rw_file_hi - end >= 4u &&
+        (!read_word(reader, ctx, end, &fn) || (fn >= SI_ELF_BASE && fn < rx_hi))) return 0;
+
+    if (!g_cave_valid) g_layout = layout;
+    return 1;
+}
 #endif
 
 int si_guard_candidate(si_read_memory read_memory, void *ctx) {
@@ -76,6 +111,9 @@ int si_guard_candidate(si_read_memory read_memory, void *ctx) {
     unsigned char phbuf[32];
     struct si_cave_header hdr;
     uint32_t rx_lo = 0, rx_hi = 0, rw_lo = 0, rw_hi = 0, cave_va = 0;
+#ifdef SI_CN
+    uint32_t rw_file_hi = 0;
+#endif
     int found_cave = 0;
 
     if (!read_memory) return 0;
@@ -110,6 +148,10 @@ int si_guard_candidate(si_read_memory read_memory, void *ctx) {
         } else if ((p_flags & 2u) && !(p_flags & 1u)) {
             rw_lo = p_vaddr;
             rw_hi = p_vaddr + p_memsz;
+#ifdef SI_CN
+            if (p_filesz > p_memsz || rw_hi < rw_lo) return 0;
+            rw_file_hi = p_vaddr + p_filesz;
+#endif
         }
     }
 
@@ -146,14 +188,7 @@ int si_guard_candidate(si_read_memory read_memory, void *ctx) {
     if (!read_word(read_memory, ctx, hdr.root_va, &root) || root != 0u) return 0;
 
 #ifdef SI_CN
-    const struct si_firmware_profile *profile = si_profile_match(&hdr);
-    if (!profile || hdr.job_vtable - rw_lo < 8u || hdr.job_vtable >= rw_hi ||
-        rw_hi - hdr.job_vtable < profile->job_slots * 4u ||
-        !dispatch_matches(read_memory, ctx, hdr.job_vtable, rx_hi, profile->dispatch_off))
-        return 0;
-    if (g_cave_valid && (profile != g_profile || memcmp(&hdr, &g_cave_hdr, sizeof(hdr))))
-        return 0;
-    g_profile = profile;
+    if (!check_cn_layout(read_memory, ctx, &hdr, rx_hi, rw_lo, rw_file_hi)) return 0;
 #endif
     g_cave_hdr = hdr;
     g_cave_valid = 1;
@@ -169,7 +204,7 @@ int si_guard_ready(si_read_memory read_memory, void *ctx,
     const uint32_t reg_arr = g_cave_hdr.registration_array;
     const uint32_t exp_disp = g_cave_hdr.listener_dispatch;
 #ifdef SI_CN
-    const uint32_t dispatch_off = g_profile->dispatch_off;
+    const uint32_t dispatch_off = g_layout.dispatch_off;
 #else
     const uint32_t dispatch_off = 24u;
 #endif
@@ -180,7 +215,7 @@ int si_guard_ready(si_read_memory read_memory, void *ctx,
         !pointer_ok(listener) || listener != c + 0xd8u ||
         !read_word(read_memory, ctx, listener + 4u, &vt) || !pointer_ok(vt) ||
 #ifdef SI_CN
-        vt != g_profile->listener_vtable ||
+        vt != g_layout.listener_vtable ||
 #endif
         !read_word(read_memory, ctx, vt + dispatch_off, &dispatch) || dispatch != exp_disp ||
         !read_word(read_memory, ctx, ctrl_ptr, &again) || again != c ||

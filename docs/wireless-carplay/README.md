@@ -22,7 +22,8 @@ The table records the results of running those checks independently on stock fil
 | MHI2Q firmware | AirPlay receiver | Bluetooth stack | Smartphone Integrator | Installer outcome |
 | --- | --- | --- | --- | --- |
 | US P5087, ER P5092, JP P1017 | Pass | Pass | Pass | Proceeds with wireless installation |
-| CN K1004, CN P1404 | Pass, layout detected | Pass | Pass | Proceeds with wireless installation; wireless has yet to run on a CN car |
+| CN P1404 | Pass, layout detected | Pass | Pass, dispatch `+0x10` | Owner confirmed wireless CarPlay connected with [automatic SI detection](../../wireless/si/README.md#cn-layout-detection) |
+| CN K1004 | Pass, layout detected | Pass | New SI layout check pending | A vehicle test is still needed |
 | US P5145 | Pass | Pass | Pass | Proceeds with wireless installation. Checked by the installer on an owner's car, where wireless CarPlay then connected ([#129](https://github.com/luka-dev/mib2q-carplay-rgi/issues/129)); the stock files have not been inspected here |
 | ER P5152 | Unverified | Unverified | Unverified | Stock files needed for verification |
 

@@ -31,6 +31,9 @@ except ImportError:
 
 SI_MAGIC = 0x58484953  # 'SIHX'
 SI_ABI = 3
+# Optional SCN1 record directly after the ABI 3 header, before offset 0x100.
+# Keep in sync with si_runtime_guard.h. The base SIHX CRC is unchanged.
+CN_MAGIC = 0x314e4353
 PAGE = 0x1000
 PT_ARM_EXIDX = 0x70000001
 
@@ -239,7 +242,83 @@ def check_safe_prologue(raw, fo):
     return pro
 
 
-def resolve_si(raw):
+def resolve_cn_layout(raw, info, job_exec, job_size, controller_ztv):
+    """Recover the native listener call and corroborate it against the stock vtable."""
+    rx, rw, addrs = info['rx'], info['rw'], info['addrs']
+    for name, size in (('controller_ptr', 4), ('registration_array', 8)):
+        va = addrs[name]
+        if va & 3 or not rw[2] <= va <= rw[2] + rw[5] - size:
+            return None, 'CN invalid ' + name
+
+    def word(at):
+        return struct.unpack_from('<I', raw, at)[0]
+
+    def methods_valid(start, end):
+        for at in range(start, end, 4):
+            fn = word(at)
+            if fn & 3 or not rx[2] <= fn <= rx[2] + rx[4] - 4:
+                return False
+        return True
+
+    job_vtable = addrs['job_vtable']
+    slots = job_size // 4 - 2  # exclude the ABI offset-to-top and RTTI words
+    if job_size % 4 or not 3 <= slots <= 6:
+        return None, 'CN unsupported FakeConnectJob vtable size'
+    if (rx[1] + rx[4] > len(raw) or rw[1] + rw[4] > len(raw) or
+            not (rw[6] & 2) or rw[4] > rw[5] or
+            job_vtable & 3 or job_vtable - 8 < rw[2] or
+            job_vtable + slots * 4 > rw[2] + rw[4]):
+        return None, 'CN invalid file-backed job table'
+    table = rw[1] + job_vtable - rw[2]
+    after = table + 4 * slots
+    if word(table - 8) != 0 or not methods_valid(table, after):
+        return None, 'CN invalid primary job vtable'
+    if after + 4 <= rw[1] + rw[4] and rx[2] <= word(after) < rx[2] + rx[4]:
+        return None, 'CN truncated job vtable symbol'
+    if job_exec + 0x30 > rx[2] + rx[4]:
+        return None, 'CN truncated FakeConnectJob::execute'
+    # Same A32 sequence checked independently by dispatch_matches() at startup.
+    call = struct.unpack_from('<6I', raw, rx[1] + job_exec - rx[2] + 0x18)
+    if (call[:4] != (0xe5903004, 0xe2842020, 0xe2800004, 0xe594101c) or
+            (call[4] & 0xfffff000) != 0xe5933000 or call[5] != 0xe12fff33):
+        return None, 'CN unknown listener call'
+    offset = call[4] & 0xfff
+    if not offset or offset % 4:
+        return None, 'CN invalid listener dispatch offset'
+
+    # Only look within the controller's vtable group. The listener subobject
+    # is at controller+0xd8+4, so its ABI offset-to-top must be -0xdc.
+    base, size = controller_ztv
+    if (base & 3 or size & 3 or base < rw[2] or base + size > rw[2] + rw[4] or
+            size < 12 + offset):
+        return None, 'CN invalid controller vtable group'
+    start = rw[1] + base - rw[2]
+    listener = None
+    for vt in range(start + 8, start + size - offset, 4):
+        if word(vt - 8) != 0xffffff24 or word(vt + offset) != addrs['listener_dispatch']:
+            continue
+        if not methods_valid(vt, vt + offset):
+            continue
+        if listener is not None:
+            return None, 'CN ambiguous listener vtable'
+        listener = base + vt - start
+    if listener is None:
+        return None, 'CN listener vtable does not match native dispatch'
+    return {'listener_vtable': listener, 'dispatch_off': offset, 'job_slots': slots}, None
+
+
+def resolve_si(raw, cn=False):
+    if not cn:
+        return _resolve_si(raw, False)
+    # Only ELF decoding errors are compatibility failures. Leave file I/O
+    # and allocation failures visible to the installer.
+    try:
+        return _resolve_si(raw, True)
+    except (ValueError, IndexError, OverflowError, getattr(struct, 'error', ValueError)) as err:
+        return None, 'invalid CN SI ELF: ' + str(err)
+
+
+def _resolve_si(raw, cn):
     try:
         e_phoff, phdrs, shdrs, secs = parse_elf32(raw)
     except ValueError as err:
@@ -274,7 +353,10 @@ def resolve_si(raw):
         '_ZN10smartphone30CControllerInternalJobListener15s_listenerArrayE': 'registration_array',
         '_ZTVN10smartphone40CControllerInternalJob_FakeConnectDeviceE': 'job_ztv',
     }
+    if cn:
+        want_dyn['_ZTVN10smartphone31CSmartphoneIntegratorControllerE'] = 'controller_ztv'
     dyn_vals = {}
+    dyn_sizes = {}
     for off in range(ds[4], ds[4] + ds[5], ds[9]):
         ni, val, sz, info, other, shndx = struct.unpack_from('<IIIBBH', raw, off)
         if not val:
@@ -282,7 +364,11 @@ def resolve_si(raw):
         end = strtab.find(b'\x00', ni)
         nm = strtab[ni:end].decode('ascii') if end >= ni else ''
         if nm in want_dyn:
-            dyn_vals[want_dyn[nm]] = val
+            key = want_dyn[nm]
+            if cn and key in dyn_vals:
+                return None, 'CN ambiguous SI symbol'
+            dyn_vals[key] = val
+            dyn_sizes[key] = sz
     if len(dyn_vals) != len(want_dyn):
         return None, 'missing required .dynsym symbols'
 
@@ -458,7 +544,7 @@ def resolve_si(raw):
             return None, 'unsafe displaced prologue for ' + hname
         displaced[hname] = pro
 
-    return {
+    info = {
         'e_phoff': e_phoff,
         'phdrs': phdrs,
         'rx': rx,
@@ -492,13 +578,20 @@ def resolve_si(raw):
             'chk_app_ok': sigs['chk_app_ok'],
             'chk_dev_app': sigs['chk_dev_app'],
         },
-    }, None
+    }
+    if cn:
+        controller_ztv = (dyn_vals['controller_ztv'], dyn_sizes['controller_ztv'])
+        layout, err = resolve_cn_layout(raw, info, job_exec, dyn_sizes['job_ztv'], controller_ztv)
+        if layout is None:
+            return None, err
+        info['cn_layout'] = layout
+    return info, None
 
 
-def apply_si_stage2(stock_path, out_path):
+def apply_si_stage2(stock_path, out_path, cn=False):
     with open(stock_path, 'rb') as fp:
         raw = fp.read()
-    info, err = resolve_si(raw)
+    info, err = resolve_si(raw, cn)
     if info is None:
         return 4, {'status': 'skipped', 'reason': err}
 
@@ -538,6 +631,12 @@ def apply_si_stage2(stock_path, out_path):
 
     cave = bytearray(PAGE)
     cave[0:len(hdr_bytes)] = hdr_bytes
+    if cn:
+        layout = info['cn_layout']
+        record = struct.pack('<5I', CN_MAGIC, crc, layout['listener_vtable'],
+                             layout['dispatch_off'], layout['job_slots'])
+        record += struct.pack('<I', ieee_crc32(record))
+        cave[len(hdr_bytes):len(hdr_bytes) + len(record)] = record
 
     cursor = 0x100
     edits = []
@@ -597,34 +696,43 @@ def apply_si_stage2(stock_path, out_path):
     }
 
 
-def check_si(si_path):
+def check_si(si_path, cn=False):
     if stat_reg(si_path) is None:
         return 4, {'status': 'skipped', 'reason': 'missing smartphone_integrator'}
     bak = si_path + '.carplay-stock'
     src = bak if stat_reg(bak) is not None else si_path
     with open(src, 'rb') as fp:
         raw = fp.read()
-    info, err = resolve_si(raw)
+    info, err = resolve_si(raw, cn)
     del raw
     gc.collect()
     if info is None:
         return 4, {'status': 'skipped', 'reason': err}
-    return 0, {
+    result = {
         'status': 'ready',
         'source': src,
         'controller_ptr': hex(info['addrs']['controller_ptr']),
         'job_alloc': hex(info['addrs']['job_alloc']),
     }
+    if cn:
+        layout = info['cn_layout']
+        result['dispatch_off'] = hex(layout['dispatch_off'])
+        result['listener_vtable'] = hex(layout['listener_vtable'])
+        result['job_slots'] = layout['job_slots']
+    return 0, result
 
 
 def main(argv):
     try:
+        cn = argv[-1] == '--cn'
+        if cn:
+            argv = argv[:-1]
         if len(argv) == 3 and argv[1] == 'check':
-            rc, res = check_si(argv[2])
+            rc, res = check_si(argv[2], cn)
         elif len(argv) == 4 and argv[1] == 'patch':
-            rc, res = apply_si_stage2(argv[2], argv[3])
+            rc, res = apply_si_stage2(argv[2], argv[3], cn)
         else:
-            print('usage: si_wireless_patcher.py check SI_BIN | patch STOCK_SI OUT_SI')
+            print('usage: si_wireless_patcher.py check SI_BIN [--cn] | patch STOCK_SI OUT_SI [--cn]')
             return 1
         print(json.dumps(res))
         return rc

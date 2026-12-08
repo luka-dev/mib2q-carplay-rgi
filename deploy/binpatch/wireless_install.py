@@ -11,7 +11,7 @@ bytes again at load.
 Exit codes:
   0 - verified / compatible / is launcher
   3 - not launcher (for is-si-launcher)
-  4 - incompatible libairplay.so (skip wireless cleanly; keep wired CarPlay)
+  4 - incompatible receiver or invalid CN train (skip wireless, keep wired CarPlay)
   1 - corrupt/missing staged payload or invalid state
 """
 import os
@@ -105,36 +105,21 @@ def load_manifest(wdir):
         return json.load(fp)
 
 
-# The installer and the CN runtime table share this registry. A reserved
-# train has no stock match and contributes no entry to the generated C table.
 SI_DEFAULT = 'si/libsi_adapter.so'
 SI_CN = 'si/libsi_adapter.cn.so'
-SI_PROFILES = {
-    'MHI2Q_CN_AUG22_P1404': {
-        'stock_sha256': 'c19250821f8d251e145e0eb242ee8f2b5184a266b947e8408b3746d0e4515d52',
-        'controller_ptr': 0x1C3938,
-        'registration_array': 0x1C1CC8,
-        'listener_dispatch': 0x164600,
-        'job_vtable': 0x1BD6C0,
-        'listener_vtable': 0x1BF420,
-        'dispatch_off': 0x10,  # byte offset, checked against the native ARM call
-        'job_slots': 6,        # excludes the two vtable prefix words
-        'wait_seconds': 90,
-    },
-    'MHI2Q_CN_AUG22_K1004': None,  # #126
-    'MHI2Q_CN_AUG22_P1002': None,  # separate layout under review in #143
-}
 
 
-def select_si_adapter(train, si_path):
-    profile = SI_PROFILES.get(train)
-    if profile:
-        stock = si_path + '.carplay-stock'
-        if stat_reg(stock) is None:
-            stock = si_path
-        if stat_reg(stock) is not None and sha256_file(stock) == profile['stock_sha256']:
-            return SI_CN
-    return SI_DEFAULT
+def select_si_adapter(train):
+    """Route by train only. The SI patcher checks the actual stock layout."""
+    if not train.startswith('MHI2Q_CN_'):
+        return SI_DEFAULT
+    fields = train.split('_')
+    if (len(fields) != 4 or not fields[2].startswith('AU') or len(fields[2]) <= 2 or
+            any(c not in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' for c in fields[2]) or
+            len(fields[3]) != 5 or not 'A' <= fields[3][0] <= 'Z' or
+            any(c not in '0123456789' for c in fields[3][1:])):
+        return None
+    return SI_CN
 
 
 def verify_stage(wdir, adapter=None):
@@ -318,8 +303,11 @@ def is_si_launcher(wdir, si_path):
 
 def main(argv):
     try:
-        if len(argv) == 5 and argv[1] == 'select-stage':
-            adapter = select_si_adapter(argv[3], argv[4])
+        if len(argv) == 4 and argv[1] == 'select-stage':
+            adapter = select_si_adapter(argv[3])
+            if adapter is None:
+                print('invalid CN firmware train')
+                return 4
             verify_stage(argv[2], adapter)
             print(adapter, end="")  # ksh captures exactly one relative path
             return 0
@@ -330,7 +318,7 @@ def main(argv):
         elif len(argv) == 4 and argv[1] == 'is-si-launcher':
             code, info = is_si_launcher(argv[2], argv[3])
         else:
-            print('usage: wireless_install.py verify-stage WDIR | select-stage WDIR TRAIN SI_BIN | check-airplay LIBAIRPLAY [PROFILE] | is-si-launcher WDIR SI_BIN')
+            print('usage: wireless_install.py verify-stage WDIR | select-stage WDIR TRAIN | check-airplay LIBAIRPLAY [PROFILE] | is-si-launcher WDIR SI_BIN')
             return 1
         print(json.dumps(info))
         return code

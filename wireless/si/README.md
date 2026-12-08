@@ -54,17 +54,17 @@ The worker starts only after one of three imported `servmngt::Application` lifec
 
 The guard reads `/proc/<pid>/as` with `pread`, without SIGSEGV probes, `siglongjmp` or changes to process-wide signal handlers. The ABI 3 worker checks the ELF segments, the unique SIHX page, the header CRC32, the resolved address ranges and the unclaimed root. It repeats the image and controller checks before publishing the slot table.
 
-### CN firmware profiles
+### CN layout detection
 
-The installer and the shared CN adapter use one [firmware registry](../../deploy/binpatch/wireless_install.py) named `SI_PROFILES`. The installer selects `si/libsi_adapter.cn.so` only for an exact E2P train and stock SI SHA-256 match. It checks the adjacent `.carplay-stock` backup on a reinstall. Other combinations use the original `si/libsi_adapter.so`. Both install under the same name on the unit, `/mnt/app/root/si-wireless/libsi_adapter.so`.
+For Audi MHI2Q CN trains, the installer selects `si/libsi_adapter.cn.so` and passes `--cn` to the SI preflight and patch steps. Other regions keep `si/libsi_adapter.so`, the original ABI 3 image and the 30-second startup budget. Both variants install as `/mnt/app/root/si-wireless/libsi_adapter.so`. The firmware warning, Bluetooth and AirPlay checks still apply.
 
-Only `MHI2Q_CN_AUG22_P1404` is enabled. K1004 ([#126](https://github.com/luka-dev/mib2q-carplay-rgi/issues/126)) and P1002 ([#143](https://github.com/luka-dev/mib2q-carplay-rgi/pull/143)) are reserved with `None`. They retain the default adapter and the existing firmware checks.
+[The patcher](../../deploy/binpatch/si_wireless_patcher.py) reads the unit's stock `smartphone_integrator`, preferring the adjacent `.carplay-stock` backup on reinstall. It checks the six A32 instructions around the native virtual call in `FakeConnectJob::execute` and decodes the byte offset from `ldr r3, [r3, #imm]`. Exactly one listener table in the controller's vtable group must have offset-to-top `-0xDC` and resolve that slot to the independently identified connect thunk. The job vtable symbol supplies the number of native methods (3–6), excluding the two ABI prefix words. An unsupported or ambiguous layout skips the wireless install before replacing the live BT or SI executables.
 
-During a CN build, [generate_si_profiles.py](generate_si_profiles.py) validates the registry and emits a read-only table for [si_firmware_profiles.c](si_firmware_profiles.c). The worker matches four addresses from the CRC-checked SIHX header. On P1404 these are the controller pointer at `0x1C3938`, registration array at `0x1C1CC8`, connect thunk at `0x164600` and job vtable at `0x1BD6C0`. It verifies the native A32 call in `FakeConnectJob::execute` against the profile's byte offset and checks the live listener vtable and selected thunk. If any check fails the worker leaves the hook table unpublished.
+The CN patcher puts a 24-byte `SCN1` record at SIHX + `0x84`, in the unused space before the first trampoline at `0x100`. The six little-endian words are magic, SIHX header CRC, listener vtable, dispatch byte offset, job slot count and CRC32 of the preceding five words. The CN worker checks this record, the native call and the live listener before publication. It repeats the image check after waiting up to 90 seconds. An unexpected layout leaves the hook table unpublished.
 
-To add a compatible train, record its stock SI digest, those four addresses, listener vtable, dispatch byte offset, job slot count and startup timeout in the registry. Build the shared CN adapter and ship the matching installer from the same checkout. Add positive and mismatched-layout fixtures. Duplicate runtime identities are rejected at build time. A different native call sequence or object layout needs separate analysis before enabling the profile.
+All CN trains, including P1404, use the same checks. The [installer](../../install_MoreIncredibleBash/mod/custom.sh) regenerates the patched SI from the stock backup before replacing the adapter. To upgrade an older installation without `SCN1`, run the full installer. Replacing the adapter alone leaves wireless CarPlay disabled. The installer still verifies the package manifest.
 
-Both adapters still require `controller+0xCC4` for the DSI implementation, `Impl+0x90==0` for completed startup and the AO 1 listener at `controller+0xD8`. Its vtable pointer is at `listener+4`. The original adapter uses offset `0x18` and a 30-second startup budget.
+Both adapters still require `controller+0xCC4` for the DSI implementation, `Impl+0x90==0` for completed startup and the AO 1 listener at `controller+0xD8`. Its vtable pointer is at `listener+4`. The original adapter uses offset `0x18`.
 
 | Firmware | Native load | Listener vtable | Expected thunk |
 |---|---|---|---|
@@ -73,9 +73,9 @@ Both adapters still require `controller+0xCC4` for the DSI implementation, `Impl
 
 The P1404 vehicle log showed `0x166684` at `0x1BF438` for 90 seconds. That address belongs to a different method at offset `0x18`. The correct slot is at `0x1BF430`.
 
-On 2026-12-08 the owner confirmed that wireless CarPlay connected on P1404 with the shared CN adapter built from `a7a2a11`. The earlier P1404-specific adapter also worked on this unit. K1004 and P1002 remain unverified with the shared adapter.
+On 2026-12-08 the owner confirmed wireless CarPlay on P1404 with automatic SI layout detection. K1004 ([#126](https://github.com/luka-dev/mib2q-carplay-rgi/issues/126)) and P1002 ([#143](https://github.com/luka-dev/mib2q-carplay-rgi/pull/143)) still need vehicle validation.
 
-The P1404 worker allows up to 90 seconds for startup. In `/tmp/carplay_si_startup.log`, look for `SI layout CN dispatch=+0x10` on P1404 and then `status socket /tmp/carplay_si_control.sock`. A missing socket after `disabled at` leaves the daemon unable to send START. An open socket confirms only the SI control endpoint. Repeat the phone connection to verify the whole session.
+In `/tmp/carplay_si_startup.log`, look for `SI layout CN dispatch=+0x10` on P1404 followed by `status socket /tmp/carplay_si_control.sock`. The socket confirms SI readiness. Reconnect the phone to verify the whole session.
 
 ## 🌐 Environment and local endpoint
 
@@ -104,7 +104,7 @@ bash wireless/si/build_si_adapter.sh --stage2 --cn
 python3 wireless/si/test_si_readiness_arm.py
 ```
 
-The test accepts the unstripped original adapter as its first argument and the shared CN build via `--cn-adapter`. The default test models P1404 in memory using the public P5087 fixture. Pass `--cn-stock /path/to/smartphone_integrator.carplay-stock` to exercise the captured P1404 layout. It checks that the patcher reproduces the vehicle's image hash before testing. The QNX kernel, native job scheduling and device state are simulated. A real iPhone session still requires a vehicle test.
+The test accepts the unstripped original adapter as its first argument and the shared CN build via `--cn-adapter`. The default test uses the public P5087 fixture to model P1404 and exercise a five-slot layout, including corrupt records and inconsistent calls. Pass `--cn-stock /path/to/smartphone_integrator.carplay-stock` to exercise the captured P1404 layout. The CN adapter must reject an image without the layout record and accept the newly patched image. The QNX kernel, native job scheduling and device state are simulated. A real iPhone session still requires a vehicle test.
 
 Historical stage-1 checks
 

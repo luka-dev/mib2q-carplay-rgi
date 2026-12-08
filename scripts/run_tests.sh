@@ -447,6 +447,8 @@ bash scripts/audit_java_variants.sh
 
 printf '%-32s ' binpatch_test
 bash scripts/test_binpatch.sh
+printf '%-32s ' si_adapter_selection_test
+python3 -m unittest discover -s tests -p test_si_adapter_selection.py
 printf '%-32s ' airplay_profile_test
 python3 -m unittest discover -s tests -p test_airplay_profile.py
 printf '%-32s ' airplay_layout_test

@@ -746,9 +746,20 @@ patch_wireless() {
     for helper in wireless_install.py btstack_patcher.py si_wireless_patcher.py; do
         [ -f "$RES/$helper" ] || { echo "FAILED missing $helper"; return 1; }
     done
-    # Select and verify against the same stock SI used by the patcher on a reinstall.
-    SI_ADAPTER_REL=$("$mp" -X heapsize=16M "$RES/wireless_install.py" select-stage "$WDIR" "$TRAIN" "$SI_BIN") ||
-        { echo "FAILED wireless payload verification: $SI_ADAPTER_REL"; return 1; }
+    # Verify the selected adapter before checking the stock SI layout.
+    SI_ADAPTER_REL=$("$mp" -X heapsize=16M "$RES/wireless_install.py" select-stage "$WDIR" "$TRAIN"); rc=$?
+    case $rc in
+        0) ;;
+        4) echo "  WARN wireless CarPlay skipped ($SI_ADAPTER_REL) - wired CarPlay active"; return 0 ;;
+        *) echo "FAILED wireless payload verification: $SI_ADAPTER_REL"; return 1 ;;
+    esac
+    # Pass the same mode to preflight and patch. Keep the stock CLI for all
+    # other regions, even if their SI happens to match a CN binary.
+    case "$SI_ADAPTER_REL" in
+        si/libsi_adapter.cn.so) set -- --cn ;;
+        si/libsi_adapter.so) set -- ;;
+        *) echo "FAILED unexpected SI adapter selection"; return 1 ;;
+    esac
     ap_profile=/tmp/airplay210.profile.$$
     rm -f "$ap_profile"
     "$mp" -X heapsize=16M "$RES/wireless_install.py" check-airplay "$AIRPLAY_LIB" "$ap_profile"; rc=$?
@@ -764,7 +775,7 @@ patch_wireless() {
         4) rm -f "$ap_profile"; echo "  WARN wireless CarPlay skipped (btstack layout unsupported) - wired CarPlay active"; return 0 ;;
         *) rm -f "$ap_profile"; echo "FAILED wireless btstack compatibility check"; return 1 ;;
     esac
-    "$mp" -X heapsize=32M "$RES/si_wireless_patcher.py" check "$SI_BIN"; rc=$?
+    "$mp" -X heapsize=32M "$RES/si_wireless_patcher.py" check "$SI_BIN" ${1+"$@"}; rc=$?
     case $rc in
         0|3) ;;
         4) rm -f "$ap_profile"; echo "  WARN wireless CarPlay skipped (smartphone_integrator layout unsupported) - wired CarPlay active"; return 0 ;;
@@ -788,7 +799,7 @@ patch_wireless() {
         { rm -f "$BT_BIN.carplay-new"; echo "FAILED on-device btstack graft"; return 1; }
     chmod 755 "$BT_BIN.carplay-new" ||
         { rm -f "$BT_BIN.carplay-new"; echo "FAILED chmod $BT_BIN.carplay-new"; return 1; }
-    "$mp" -X heapsize=32M "$RES/si_wireless_patcher.py" patch "$SI_BIN.carplay-stock" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" ||
+    "$mp" -X heapsize=32M "$RES/si_wireless_patcher.py" patch "$SI_BIN.carplay-stock" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" ${1+"$@"} ||
         { rm -f "$BT_BIN.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"; echo "FAILED on-device wireless SI patch"; return 1; }
     chmod 755 "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" &&
         mv -f "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator" ||

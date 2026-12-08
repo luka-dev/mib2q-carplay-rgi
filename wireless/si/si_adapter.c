@@ -530,10 +530,11 @@ static void *worker_main(void *arg) {
      * the registered native CarPlay listener. Timeout leaves root unpublished. */
     disabled_stage="controller readiness";
 #ifdef SI_CN
-    const struct si_firmware_profile *profile = si_guard_profile();
-    if (!profile) goto disabled;
-    log_line("SI layout CN dispatch=+%#x train=%s", profile->dispatch_off, profile->train);
-    const int attempts = (int)profile->wait_seconds * 10;
+    const struct si_cn_layout *layout = si_guard_layout();
+    if (!layout) goto disabled;
+    log_line("SI layout CN dispatch=+%#x vtable=%#x slots=%u",
+             layout->dispatch_off, layout->listener_vtable, layout->job_slots);
+    const int attempts = 900; /* 90 seconds */
 #else
     const int attempts = 300;
 #endif
@@ -575,7 +576,7 @@ static void *worker_main(void *arg) {
     if (g_cfg.track_jobs) {
 #ifdef SI_CN
         disabled_stage="NOOP job vtable";
-        size_t bytes = (2u + profile->job_slots) * sizeof(g_noop_vtable[0]);
+        size_t bytes = (2u + layout->job_slots) * sizeof(g_noop_vtable[0]);
         if (bytes > sizeof(g_noop_vtable) ||
             !read_memory(&g_memfd, ch->job_vtable - 8u, g_noop_vtable, bytes))
             goto disabled;
