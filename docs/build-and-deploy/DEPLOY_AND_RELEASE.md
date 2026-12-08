@@ -92,13 +92,16 @@ flowchart LR
   class marker,reconnect primary
 ```
 
-- **Where:** `<card>/carplay_logs/NNN/`, where `NNN` is the highest existing number + 1, so a deleted older folder is never reused. The unit clock is often wrong, so `info.txt` records what it said and whether verbose was already on. A read-only card is remounted writable (`mount -uw`, trying `sda0`, `sdb0`, `usb0_0`).
+- Each run writes to `<card>/carplay_logs/NNN/` using the highest existing number plus one. The collector retries a read-only launch card through the local and MMX paths of the same slot (`sda0`, `sdb0` or `usb0_0`). It leaves other cards alone.
+- `info.txt` records the unit clock, the previous verbose state, the presence of the SI control socket and missing configuration files. Socket presence alone cannot confirm a working CarPlay session.
 - **What:**
 
 | In the folder | Content |
 |---|---|
 | `tmp/` | `/tmp/*.log*`, `carplay_*`, `spatial_*`, `*.pid`; never the shared-memory objects that also live in `/tmp` |
-| `config/` | `dio_manager.json`, `smartphone_integrator.json`, `pf.conf`, `pf.ecm0.conf` |
+| `config/` | Active `smartphone_integrator.json` and `dio_manager.json`, their `.carplay-stock` backups when available, startup and cleanup scripts, AirPlay profile and packet filter configuration |
+| `wireless_policy.conf` | Policy version and global wireless, USB, auto-connect and Bluetooth guard switches when available. Per-phone keys are omitted. |
+| `binary_hashes.txt` | Fingerprints of SI, its adapter and other components. The collector does not copy the SI executables. |
 | `core/` | cores of `dio_manager`, both renderers and `smartphone_integrator` from `/mnt/ota/system/core` |
 | `*.txt` | `sloginfo` of MMX and RCC, `pidin ar` / `info`, `mount`, `df`, `ifconfig`, `netstat -rn`, `pfctl -sr`, the hook and jar listing, every `*.carplay-stock`, the `/tmp` and core listings |
 

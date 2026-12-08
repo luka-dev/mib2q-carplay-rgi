@@ -28,31 +28,68 @@ fi
 SRC=${CP_LOG_SRC:-/tmp}                  # override only for a host test
 CARD=${D%/mod}                           # this script sits in <card>/mod/
 
-# The card may be mounted read-only: remount the mount point that holds it.
-can_write() { : > "$1/.carplay_write_test" 2>/dev/null && rm -f "$1/.carplay_write_test"; }
-if ! can_write "$CARD"; then
-    for m in "$CARD" /fs/sda0 /fs/sdb0 /fs/usb0_0 /net/mmx/fs/sda0 /net/mmx/fs/sdb0 /net/mmx/fs/usb0_0; do
-        [ -d "$m/mod" ] || continue
-        mount -uw "$m" 2>/dev/null
-        can_write "$m" && { CARD=$m; break; }
-    done
-fi
-can_write "$CARD" || { echo "FAILED: card at $CARD is not writable"; exit 1; }
+# MMX can see the launch card at a local and a network path. Only try
+# aliases of this slot, even if another card also contains a mod folder.
+LOCAL=$CARD
+NET=$CARD
+case $CARD in
+    /fs/*|/net/mmx/fs/*|/net/mmx.mibhigh.net/fs/*)
+        slot=${CARD##*/}
+        case $slot in
+            sda0|sdb0|usb0_0)
+                LOCAL=/fs/$slot
+                NET=/net/mmx/fs/$slot ;;
+        esac ;;
+esac
 
-BASE=$CARD/carplay_logs
-mkdir -p "$BASE" || { echo "FAILED mkdir $BASE"; exit 1; }
-# Next number = highest existing save + 1 (a deleted older folder is never reused).
-last=0
-for d in "$BASE"/*; do
-    v=${d##*/}
-    case $v in ''|*[!0-9]*) continue ;; esac
-    while :; do case $v in 0?*) v=${v#0} ;; *) break ;; esac; done   # 008 is octal to ksh
-    [ "$v" -gt "$last" ] && last=$v
-done
-n=$((last+1))
-case $n in ?) NN=00$n ;; ??) NN=0$n ;; *) NN=$n ;; esac
-OUT=$BASE/$NN
-mkdir "$OUT" || { echo "FAILED mkdir $OUT"; exit 1; }
+# Creating the actual numbered directory tests write access without a
+# shell redirection that can abort a noninteractive QNX shell on EROFS.
+prepare_save() {
+    [ -f "$1/mod/custom.sh" ] || return 1
+    BASE=$1/carplay_logs
+    if [ -e "$BASE" ] && [ ! -d "$BASE" ]; then
+        echo "FAILED: $BASE is not a directory"
+        exit 1
+    fi
+    ERR=$(mkdir -p "$BASE" 2>&1) || return 1
+    # Highest existing number + 1. Keep last for the core comparison below.
+    last=0
+    for d in "$BASE"/*; do
+        v=${d##*/}
+        case $v in ''|*[!0-9]*) continue ;; esac
+        while :; do case $v in 0?*) v=${v#0} ;; *) break ;; esac; done
+        [ "$v" -gt "$last" ] && last=$v
+    done
+    n=$((last+1))
+    case $n in ?) NN=00$n ;; ??) NN=0$n ;; *) NN=$n ;; esac
+    OUT=$BASE/$NN
+    ERR=$(mkdir "$OUT" 2>&1) || return 1
+    CARD=$1
+}
+
+try_save() {
+    if prepare_save "$LOCAL"; then return 0; fi
+    if [ "$NET" != "$LOCAL" ] && prepare_save "$NET"; then return 0; fi
+    if [ "$CARD" != "$LOCAL" ] && [ "$CARD" != "$NET" ] && prepare_save "$CARD"; then return 0; fi
+    return 1
+}
+
+ERR="cannot find mod/custom.sh on $CARD"
+if ! try_save; then
+    saved=0
+    if [ "$LOCAL" != "$NET" ]; then
+        for m in "$LOCAL" "$NET"; do
+            [ -f "$m/mod/custom.sh" ] || continue
+            echo "Retrying SD card read/write: $m"
+            mount -uw "$m" 2>&1 || :
+            if try_save; then saved=1; break; fi
+        done
+    fi
+    if [ "$saved" != 1 ]; then
+        echo "FAILED: cannot save logs to $CARD ($ERR)"
+        exit 1
+    fi
+fi
 echo "custom.sh: saving CarPlay logs to $OUT"
 
 run() {   # run <file> <command...>: best effort, output and errors into <file>
@@ -66,9 +103,10 @@ run() {   # run <file> <command...>: best effort, output and errors into <file>
     echo "date        $(date 2>&1)"
     echo "verbose     $( [ -e /mnt/app/carplay_verbose ] || [ -e "$SRC/carplay_verbose" ] && echo on || echo off) (before this run)"
     echo "startupFlag $( [ -e "$SRC/startupFinishedFlag" ] && echo present || echo absent)"
+    echo "siControl   $( [ -e "$SRC/carplay_si_control.sock" ] && echo present || echo absent)"
     echo "card        $CARD"
     echo "script      $D/custom.sh"
-} > "$OUT/info.txt"
+} > "$OUT/info.txt" || { echo "FAILED: cannot write $OUT/info.txt"; exit 1; }
 run uname.txt uname -a
 run pidin_ar.txt pidin ar
 run pidin_info.txt pidin info
@@ -115,7 +153,8 @@ if [ -f /tmp/uaputl.cfg ]; then
 fi
 for _wdir in /mnt/persist/carplay /mnt/persist/mhi2q-carplay; do
     if [ -f "$_wdir/wireless_policy.conf" ]; then
-        cp "$_wdir/wireless_policy.conf" "$OUT/wireless_policy.conf" 2>/dev/null || true
+        # Keep the global SI switches without paired or denied phone IDs.
+        grep -E '^(version=[0-9]+|(wireless|usb|auto|bt_guard)=[01])$' "$_wdir/wireless_policy.conf" > "$OUT/wireless_policy.conf" 2>/dev/null || :
         break
     fi
 done
@@ -167,23 +206,40 @@ run foreign_find.txt find /mnt/app /mnt/system -name 'mibr-*' -o -name '*altscre
 mkdir "$OUT/tmp"
 for f in "$SRC"/*.log "$SRC"/*.log.* "$SRC"/carplay_* "$SRC"/spatial_* "$SRC"/*.pid "$SRC"/mhi2q_* "$SRC"/dhcpd.leases; do
     [ -f "$f" ] || continue
+    [ "${f##*/}" != carplay_si_control.sock ] || continue
     cp "$f" "$OUT/tmp/" 2>/dev/null || echo "copy failed: $f" >> "$OUT/info.txt"
 done
 
 # ---- configs we patch ----
 mkdir "$OUT/config"
-for f in /mnt/system/etc/eso/production/dio_manager.json \
-         /mnt/system/etc/eso/production/smartphone_integrator.json \
-         /mnt/system/etc/pf.conf /mnt/system/etc/pf.ecm0.conf \
+# Compare the active SI and DIO configuration with the installer's
+# adjacent stock backups. Neither the launcher nor the SI ELF is copied.
+for name in smartphone_integrator.json dio_manager.json; do
+    for suffix in "" .carplay-stock; do
+        f=/mnt/system/etc/eso/production/$name$suffix
+        if [ -f "$f" ]; then
+            cp "$f" "$OUT/config/" 2>/dev/null || echo "copy failed: $f" >> "$OUT/info.txt"
+        else
+            echo "missing: $f" >> "$OUT/info.txt"
+        fi
+    done
+done
+for f in /mnt/system/etc/pf.conf /mnt/system/etc/pf.ecm0.conf \
          /mnt/system/etc/pf.mlan0.conf /mnt/system/etc/pf.ppp0.conf \
          /mnt/system/etc/usblauncher_otg.lua* \
          /mnt/system/etc/scripts/startncm.sh* /mnt/system/etc/scripts/stopncm.sh* \
          /mnt/app/root/rc.local /mnt/system/etc/boot/boot.sh \
+         /mnt/app/root/hooks/carplay_cleanup.sh \
+         /mnt/app/root/hooks/carplay_ncm_cleanup.sh \
          /mnt/app/root/hooks/carplay_startup.sh \
          /mnt/app/root/hooks/wireless_si_runtime.sh \
          /mnt/app/root/hooks/pf_reload_wireless.sh \
          /mnt/app/root/hooks/airplay210.profile; do
-    [ -f "$f" ] && cp "$f" "$OUT/config/" 2>/dev/null
+    [ -f "$f" ] || continue
+    cp "$f" "$OUT/config/" 2>/dev/null || echo "copy failed: $f" >> "$OUT/info.txt"
+done
+for f in config/airplay210.profile wireless_policy.conf; do
+    [ -s "$OUT/$f" ] || echo "not collected: $f" >> "$OUT/info.txt"
 done
 
 # ---- SI's own dumps at a CarPlay failure (sloginfo of that moment): the newest five ----
