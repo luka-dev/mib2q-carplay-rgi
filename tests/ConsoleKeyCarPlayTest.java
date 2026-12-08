@@ -125,6 +125,13 @@ public final class ConsoleKeyCarPlayTest {
         check(lastUrl == null && "PTR".equals(stockLog), "held MENU does its car function once");
 
         lastUrl = null; stockLog = "";
+        menu.keyPressed(115, 33, 0); menu.keyTyped(115, 33, 0);
+        backdate(menu, ConsoleKeyCarPlay.HOLD_MS + 50);
+        menu.keyLongTyped(115, 33, 0);
+        menu.keyReleased(115, 33, 0);
+        check(lastUrl == null && "PLR".equals(stockLog), "keyLongTyped while waiting suppresses duplicate typed on release");
+
+        lastUrl = null; stockLog = "";
         media.keyPressed(114, 20, 0); media.keyTyped(114, 20, 0); media.keyReleased(114, 20, 0);
         check(lastUrl == null && "PTR".equals(stockLog), "a key set to Off is untouched");
 

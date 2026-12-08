@@ -231,6 +231,9 @@ public final class ConsoleKeyCarPlay {
         }
 
         public void keyLongTyped(int id, int code, int terminal) {
+            /* If the HMI already fired a long-press while we waited, release must not
+             * fire a second stock tap or CarPlay action after it. */
+            waiting = false;
             if (stock != null) stock.keyLongTyped(id, code, terminal);
         }
 
