@@ -188,6 +188,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         try { ConsoleKeyCarPlay.uninstall(this.fw); } catch (Throwable t) { }
         ConsoleKeyCarPlay.setUiRequester(null);
         ConsoleKeyCarPlay.setUrlRequester(null);
+        ConsoleKeyCarPlay.setScreenChecker(null);
         GatedPhoneService.setCommands(null);
         this.dsiCarPlayListener.resetPlaybackState();
         super.deinit();
@@ -1171,6 +1172,11 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                         }
                         outer.dsiCarplaySafe.requestUI2(url);
                     } catch (Throwable t) { /* never break the DSI flow */ }
+                }
+            });
+            ConsoleKeyCarPlay.setScreenChecker(new ConsoleKeyCarPlay.ScreenChecker() {
+                public boolean isCarPlayOnScreen() {
+                    return outer.dsiCarPlayListener.isScreenOwnedByDevice();
                 }
             });
             try { ConsoleKeyCarPlay.install(outer.fw); } catch (Throwable t) { }

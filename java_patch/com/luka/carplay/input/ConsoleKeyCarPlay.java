@@ -79,6 +79,10 @@ public final class ConsoleKeyCarPlay {
     public interface UrlRequester { void open(String url); }
     private static volatile UrlRequester urlRequester;
 
+    /** Reports whether CarPlay currently owns the HMI screen (MENU only remaps there). */
+    public interface ScreenChecker { boolean isCarPlayOnScreen(); }
+    private static volatile ScreenChecker screenChecker;
+
     private static final Object LOCK = new Object();
     private static final Wrapper[] installed = new Wrapper[KEY_COUNT];
     private static Timer holdTimer;
@@ -87,6 +91,7 @@ public final class ConsoleKeyCarPlay {
 
     public static void setUiRequester(UiRequester r) { requester = r; }
     public static void setUrlRequester(UrlRequester r) { urlRequester = r; }
+    public static void setScreenChecker(ScreenChecker c) { screenChecker = c; }
 
     private static void scheduleHold(TimerTask task, long delayMs) {
         if (holdTimer == null) holdTimer = new Timer(true);
@@ -135,6 +140,13 @@ public final class ConsoleKeyCarPlay {
         UiRequester r = requester;
         if (r != null) { r.open(ACTION_UI[action]); return true; }
         return false;
+    }
+
+    /** Whether a key's CarPlay mapping applies right now.  MENU only remaps while
+     *  CarPlay owns the screen; source keys also switch into CarPlay from MMI. */
+    public static boolean isKeyActive(int key, boolean appActive, boolean screenOwned) {
+        if (!appActive || !validKey(key)) return false;
+        return key != KEY_MENU || screenOwned;
     }
 
     /** On the press: the stock function, our action now, or wait for the release. */
@@ -228,8 +240,11 @@ public final class ConsoleKeyCarPlay {
 
         public void keyTyped(int id, int code, int terminal) {
             try {
+                ScreenChecker sc = screenChecker;
+                boolean screenOwned = sc == null || sc.isCarPlayOnScreen();
                 int action = CarPlaySettingsUi.keyAction(key);
-                int what = onPress(action, terminal == 0 && CarPlayApp.isActive(),
+                int what = onPress(action,
+                                   terminal == 0 && isKeyActive(key, CarPlayApp.isActive(), screenOwned),
                                    CarPlaySettingsUi.isKeyHoldStock());
                 if (what == DO_WAIT) {
                     synchronized (LOCK) {

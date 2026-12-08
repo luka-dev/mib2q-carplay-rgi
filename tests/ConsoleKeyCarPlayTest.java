@@ -157,6 +157,21 @@ public final class ConsoleKeyCarPlayTest {
         menu.keyReleased(115, 33, 0);
         check("PTR".equals(stockLog) && lastUrl == null, "release after hold timer does not double-fire");
 
+        /* MENU only remaps while CarPlay owns the screen; off-screen it stays stock MMI MENU. */
+        final boolean[] onScreen = { false };
+        ConsoleKeyCarPlay.setScreenChecker(new ConsoleKeyCarPlay.ScreenChecker() {
+            public boolean isCarPlayOnScreen() { return onScreen[0]; }
+        });
+        lastUrl = null; stockLog = "";
+        menu.keyPressed(115, 33, 0); menu.keyTyped(115, 33, 0); menu.keyReleased(115, 33, 0);
+        check("PTR".equals(stockLog) && lastUrl == null, "MENU off CarPlay screen stays stock immediately");
+        check(ConsoleKeyCarPlay.isKeyActive(NAV, true, false), "source key still switches into CarPlay off-screen");
+        onScreen[0] = true;
+        lastUrl = null; stockLog = "";
+        menu.keyPressed(115, 33, 0); menu.keyTyped(115, 33, 0); menu.keyReleased(115, 33, 0);
+        check("PR".equals(stockLog) && "home:".equals(lastUrl), "MENU on CarPlay screen remaps to Home");
+        ConsoleKeyCarPlay.setScreenChecker(null);
+
         ConsoleKeyCarPlay.setUrlRequester(null);
         ConsoleKeyCarPlay.setUiRequester(null);
         System.out.println("ConsoleKeyCarPlay: actions, defaults, hold decision, button wrapper and hold timer");
