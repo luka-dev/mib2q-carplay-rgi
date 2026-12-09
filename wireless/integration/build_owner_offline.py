@@ -14,7 +14,6 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-AUDI = HERE.parents[3]
 OUT = HERE / "out"
 IMAGE = f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', '8.5')}"
 
@@ -41,8 +40,8 @@ def main() -> None:
                       else "dio_owner_exec.offline")
     owner_command = [
         "docker", "run", "--rm", "--platform=linux/amd64",
-        "-v", f"{AUDI}:/src:ro", "-v", f"{OUT}:/out",
-        "-w", "/src/Patches/mhi2-carplay", IMAGE,
+        "-v", f"{REPO}:/src:ro", "-v", f"{OUT}:/out",
+        "-w", "/src", IMAGE,
         "arm-unknown-nto-qnx6.5.0eabi-gcc", "-std=c11", "-Os",
         "-Wall", "-Wextra", "-Werror", "-o", f"/out/{artifact.name}",
         "wireless/integration/dio_owner_exec.c", "-lsocket",
@@ -58,8 +57,8 @@ def main() -> None:
                             else "wireless_dio_supervisor_bin.offline")
     supervisor_command = [
         "docker", "run", "--rm", "--platform=linux/amd64",
-        "-v", f"{AUDI}:/src:ro", "-v", f"{OUT}:/out",
-        "-w", "/src/Patches/mhi2-carplay", IMAGE,
+        "-v", f"{REPO}:/src:ro", "-v", f"{OUT}:/out",
+        "-w", "/src", IMAGE,
         "arm-unknown-nto-qnx6.5.0eabi-gcc", "-std=c11", "-Os",
         "-Wall", "-Wextra", "-Werror", "-o", f"/out/{supervisor_bin.name}",
         "wireless/integration/wireless_dio_supervisor.c", "-lsocket",
@@ -74,8 +73,8 @@ def main() -> None:
                          ("mdns_probe.c", "mdns_probe")):
         subprocess.run([
             'docker', 'run', '--rm', '--platform=linux/amd64',
-            '-v', f'{AUDI}:/src:ro', '-v', f'{OUT}:/out',
-            '-w', '/src/Patches/mhi2-carplay', IMAGE,
+            '-v', f'{REPO}:/src:ro', '-v', f'{OUT}:/out',
+            '-w', '/src', IMAGE,
             'arm-unknown-nto-qnx6.5.0eabi-gcc', '-std=c11', '-Os',
             '-Wall', '-Wextra', '-Werror', '-o', f'/out/{name}',
             f'wireless/integration/{source}', '-lsocket',
