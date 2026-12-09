@@ -19,6 +19,7 @@
  */
 package de.audi.app.terminalmode.smartphone.carplay;
 
+import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.framework.Log;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.dsi.carplay.ICarplayDSIController;
@@ -32,6 +33,7 @@ public class CarPlaySpeechRequestHandler implements ISpeechRequestHandler {
     private static final String TM_SDS_HANDLER = "de.audi.app.terminalmode.SDSAppHandler";
     private final IContext context;
     private final ICarplayDSIController dioDSIController;
+    private volatile boolean speechActive = false;
 
     public CarPlaySpeechRequestHandler(IContext icontext, ICarplayDSIController icarplaydsicontroller) {
         this.context = icontext;
@@ -42,15 +44,17 @@ public class CarPlaySpeechRequestHandler implements ISpeechRequestHandler {
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_PREWARM);
     }
 
-    /** Short press released while speech is free: a Siri tap through the stock long-press path. */
+    /** Cancel prewarm when speech is free, or stop if speech is currently active. */
     public void cancelPrewarm() {
-        if (tapThroughStockLongPress()) return;
-        Log.w("Siri", "voice key short press: TerminalMode SDS handler not found, plain Siri tap");
-        this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_START);
+        if (this.speechActive) {
+            abortActiveSpeechSession();
+            return;
+        }
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_STOP);
     }
 
     private boolean tapThroughStockLongPress() {
+        if (this.speechActive || !CarPlayApp.isActive()) return false;
         try {
             IServiceManager sm = this.context != null ? this.context.getServiceManager() : null;
             ServiceReference[] refs = sm != null ? sm.getServiceReferences(ISDSKeyInterceptor.class) : null;
@@ -76,10 +80,12 @@ public class CarPlaySpeechRequestHandler implements ISpeechRequestHandler {
     }
 
     public void startSpeechSession() {
+        this.speechActive = true;
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_START);
     }
 
     public void abortActiveSpeechSession() {
+        this.speechActive = false;
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_START);
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_STOP);
     }

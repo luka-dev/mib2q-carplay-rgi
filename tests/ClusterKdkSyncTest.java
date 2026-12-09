@@ -35,7 +35,10 @@ public final class ClusterKdkSyncTest implements InvocationHandler {
         field("navActive",Boolean.TRUE);
         ClusterLayerController.bind(dm,1);
         ClusterLayerController.onVcPresentation(true);
-        ClusterLayerController.onVcVisibility(true);capture.visible(100,0,100);
+        ClusterLayerController.onVcVisibility(true);
+        check(capture.opacity.isEmpty(),"bind() must not set haveLayout before connected()");
+        ClusterLayerController.apply(dm,1,null,false,0,false);
+        capture.visible(100,0,100);
         // View request is not the stage event; it must not expose the destination rectangle.
         field("desiredViewAreaMode",Integer.valueOf(1));
         ClusterLayerController.reapply();capture.visible(100,0,100);

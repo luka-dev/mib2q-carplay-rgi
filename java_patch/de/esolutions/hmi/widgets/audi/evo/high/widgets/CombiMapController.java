@@ -164,6 +164,10 @@ public class CombiMapController extends DisplayControllerEvo implements NaviMoKo
             return;   // unchanged KDK backup poll: no duplicate read/publish/reposition
         }
         this.appliedViewSizeSmall = now;
+        if (dm instanceof IDisplayManagerKombiControl) {
+            com.luka.carplay.cluster.ClusterLayerController.updateLayout(
+                (IDisplayManagerKombiControl) dm, this.kombiTerminal, layout);
+        }
         if (forcePublish || changed) {
             /* The Audi View button is the authoritative fullscreen/smallscreen transition.
              * Publish it to the altScreen hook even while its RTSP session is not up; both Java and C
@@ -261,9 +265,13 @@ public class CombiMapController extends DisplayControllerEvo implements NaviMoKo
             dm.setOpacity(kdk, this.kombiTerminal, this.kdkOpacity);
         }
 
-        this.positionKdkBackgrounds(dm, layout);
-        dm.setOpacity(visibleBg, this.kombiTerminal, visibleBgOpacity);
-        dm.setOpacity(hiddenBg,  this.kombiTerminal, OPACITY_HIDDEN_FULL);
+        if (!(this.kombiTerminal == CLUSTER_TERMINAL
+                && com.luka.carplay.core.AltScreenModule.isConnected()
+                && com.luka.carplay.core.AltScreenModule.isNavActive())) {
+            this.positionKdkBackgrounds(dm, layout);
+            dm.setOpacity(visibleBg, this.kombiTerminal, visibleBgOpacity);
+            dm.setOpacity(hiddenBg,  this.kombiTerminal, OPACITY_HIDDEN_FULL);
+        }
         dm.setKDKVisible(kdk, this.kombiTerminal);
     }
 

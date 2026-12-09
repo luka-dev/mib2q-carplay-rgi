@@ -34,6 +34,7 @@ public final class ClusterKdkBapChainTest {
         ClusterKdkSyncTest.field("platformSupported",Boolean.TRUE);
         ClusterKdkSyncTest.field("connected",Boolean.TRUE);ClusterKdkSyncTest.field("navActive",Boolean.TRUE);
         ClusterLayerController.bind(dm,1);
+        ClusterLayerController.apply(dm,1,null,false,0,true);
         final int[] acknowledgements={0,0};
         CombiBAPServiceNavi sink=(CombiBAPServiceNavi)Proxy.newProxyInstance(
             ClusterKdkBapChainTest.class.getClassLoader(),new Class[]{CombiBAPServiceNavi.class},new InvocationHandler(){

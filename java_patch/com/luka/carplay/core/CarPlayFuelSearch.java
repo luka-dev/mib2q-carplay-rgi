@@ -75,7 +75,9 @@ public final class CarPlayFuelSearch implements CarplayBus.Listener {
 
     public static synchronized void session(boolean active) {
         connected = active;
-        phoneGuidance = false;
+        if (!active) {
+            phoneGuidance = false;
+        }
         loggedSuppressed = false;
     }
 
@@ -84,13 +86,17 @@ public final class CarPlayFuelSearch implements CarplayBus.Listener {
             phoneGuidance = false;
             return;
         }
-        if (!connected || states == null) return;
-        for (int i = 0; i < states.length; i++) {
-            AppState state = states[i];
-            if (state != null && state.getAppStateID() == DSICarplay.APPLICATIONID_NAVIGATION) {
-                phoneGuidance = (state.getOwner() == DSICarplay.APPLICATIONOWNER_DEVICE);
+        boolean nextGuidance = false;
+        if (states != null) {
+            for (int i = 0; i < states.length; i++) {
+                AppState state = states[i];
+                if (state != null && state.getAppStateID() == DSICarplay.APPLICATIONID_NAVIGATION) {
+                    nextGuidance = (state.getOwner() == DSICarplay.APPLICATIONOWNER_DEVICE);
+                    break;
+                }
             }
         }
+        phoneGuidance = nextGuidance;
     }
 
     public void onFrame(int type, int flags, byte[] p, int len) {
