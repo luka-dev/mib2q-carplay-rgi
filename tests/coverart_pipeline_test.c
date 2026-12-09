@@ -181,7 +181,7 @@ hook_result_t bus_send_text(uint16_t type, uint8_t flags, bus_text_builder_t *b)
 { (void)flags; (void)b; assert(type == EVT_COVERART); ++notifications; return HOOK_OK; }
 
 static void announce_item(uint64_t item, const char *title, const char *artist, int file) {
-    uint8_t attrs[128], payload[140], id = (uint8_t)file;
+    uint8_t attrs[512], payload[540], id = (uint8_t)file;
     size_t n = 0;
     if (item) {
         uint8_t item_id[8];
@@ -284,7 +284,7 @@ int main(void)
     interrupt_write = 1;
     assert(decode_size_only_transfer());
     assert(notifications == 1 && write_calls > 2 && g_coverart.images_found == 1);
-    assert(!strcmp(notified_title, "C") && !strcmp(notified_artist, "Singer"));
+    assert(!strcmp(notified_title, "C") && !notified_artist[0]);
     f = fopen(COVERART_FILE, "rb"); assert(f);
     png_len = fread(png, 1, sizeof(png), f); fclose(f);
     rgb = stbi_load_from_memory(png, (int)png_len, &width, &height, &channels, 3);
@@ -300,14 +300,14 @@ int main(void)
     wait_for_decode();
     assert(!early_data && track.claimed && track.transfer != previous_transfer);
     assert(notifications == held + 1 && notified_crc == previous_crc && g_coverart.images_found == 1);
-    assert(!strcmp(notified_title, "C") && !strcmp(notified_artist, "Singer"));
+    assert(!strcmp(notified_title, "C") && !notified_artist[0]);
 
     /* A file on a different ID can still arrive before its track metadata. */
     previous_transfer = track.transfer;
     held = notifications;
     send_image(127, 0xc0, jpeg, jpeg_len);
     assert(early_data && track.claimed && track.transfer == previous_transfer && notifications == held);
-    announce("D", NULL, 127);
+    announce("D", "Singer", 127);
     wait_for_artwork(1);
     assert(!strcmp(notified_title, "D") && !strcmp(notified_artist, "Singer"));
     assert(track.transfer != previous_transfer && g_coverart.images_found == 1);
@@ -340,7 +340,7 @@ int main(void)
     assert(!track.claimed && !early_data && !track.transfer);
     send_image(19, 0xc0, jpeg, jpeg_len);
     wait_for_artwork(1);
-    assert(!strcmp(notified_title, "Second skip") && !strcmp(notified_artist, "Singer"));
+    assert(!strcmp(notified_title, "Second skip") && !notified_artist[0]);
 
     /* Cancel between Setup and data; a fresh transfer can satisfy the same
      * announcement without a second NowPlayingUpdate. */
@@ -392,6 +392,19 @@ int main(void)
     wait_for_artwork(0);
     assert(notifications == before_clear + 1 && !early_data);
     assert(access(COVERART_FILE,F_OK)!=0);
+
+    /* A new track with only a title clears stale artist from the previous song. */
+    announce("PrevTitle", "PrevArtist", 101);
+    announce("OnlyTitle", NULL, 102);
+    assert(!strcmp(track.title, "OnlyTitle") && track.artist[0] == 0);
+
+    /* Long CJK titles (>255 bytes) truncate cleanly on a UTF-8 codepoint boundary. */
+    char cjk[300];
+    for (int i = 0; i < 90; i++) { memcpy(cjk + i * 3, "\xe3\x81\x82", 3); }
+    cjk[270] = 0;
+    announce(cjk, NULL, 103);
+    assert(strlen(track.title) == 255 && (unsigned char)track.title[252] == 0xe3);
+
     coverart_runtime_shutdown();
     puts("coverart_pipeline_test: real EXIF JPEG decode, session reset, early/late artwork, reused ID during decode and transfer, metadata deltas, retained cover across ID/file churn, placeholder flag and PNG publication PASS");
     return 0;

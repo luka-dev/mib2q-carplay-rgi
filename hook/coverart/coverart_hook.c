@@ -504,12 +504,40 @@ static uint64_t begin_artwork_transfer(uint8_t file) {
 }
 
 /* Ignore unrepresentable strings rather than binding two truncated titles. */
+/* Match now_playing.h (np_text_lenient): cap at 255 UTF-8 bytes on a codepoint
+ * boundary and replace control bytes with space so CoverArt.matches() agrees
+ * with the DSI track strings even on long CJK titles. */
 static void read_label(const iap2_tlv_t *field, char *dest, size_t cap) {
-    size_t n = field->value_len;
-    if (n && field->value[n-1] == 0) --n;
-    if (!n || n >= cap || memchr(field->value, 0, n)) { dest[0] = 0; return; }
-    memcpy(dest, field->value, n);
-    dest[n] = 0;
+    size_t n = field->value_len, max_out = (cap > 256 ? 256 : cap) - 1, w = 0;
+    const uint8_t *p = field->value;
+    while (n && p[n - 1] == 0) --n;
+    if (!cap) return;
+    for (size_t i = 0; i < n;) {
+        uint8_t b = p[i];
+        if (b < 0x80) {
+            if (w + 1 > max_out) break;
+            dest[w++] = (b < 32 || b == 127) ? ' ' : (char)b;
+            ++i;
+            continue;
+        }
+        unsigned k = 0; uint32_t c = b, min = 0;
+        if (b >= 0xc2 && b <= 0xdf) { k = 1; min = 0x80; c &= 31; }
+        else if (b >= 0xe0 && b <= 0xef) { k = 2; min = 0x800; c &= 15; }
+        else if (b >= 0xf0 && b <= 0xf4) { k = 3; min = 0x10000; c &= 7; }
+        else { ++i; continue; }
+        if (1 + k > n - i) break;
+        int ok = 1;
+        for (unsigned j = 1; j <= k; ++j) {
+            if ((p[i + j] & 0xc0) != 0x80) { ok = 0; break; }
+            c = (c << 6) | (p[i + j] & 63);
+        }
+        if (!ok || c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) { ++i; continue; }
+        if (w + 1 + k > max_out) break;
+        memcpy(dest + w, p + i, 1 + k);
+        w += 1 + k;
+        i += 1 + k;
+    }
+    dest[w] = 0;
 }
 
 static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame) {
@@ -541,10 +569,15 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
         track.item = 0;
         track.expected_file = -1;
         track.transfer = 0;
-        /* iAP2 sends deltas. Omitted title/artist retain their last values. */
     }
     if (has_item) track.item = item;
-    if (has_title) strcpy(track.title, title);
+    if (has_title) {
+        /* Match now_playing.c: a new track title drops stale artist from the
+         * previous song when omitted in the new packet. */
+        if (!track.title[0] || strcmp(title, track.title) != 0)
+            track.artist[0] = 0;
+        strcpy(track.title, title);
+    }
     if (has_artist) strcpy(track.artist, artist);
     bool refile = has_file && (track.expected_file != file ||
         (file >= 0 && arrivals[file].serial && !arrivals[file].bound &&
