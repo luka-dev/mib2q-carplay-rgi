@@ -162,7 +162,7 @@ public final class NativeBapHandoffTest {
                 // text is still owned by CarPlay until the last clear completes.
                 f.jobs.drain();check(f.sink.calls.isEmpty(),"native replay interrupted CarPlay cleanup");return null;
             }}));
-        bridge.onRouteEnd();check(order.size()==11,"real bridge cleanup incomplete");
+        bridge.onRouteEnd();check(order.size()==12,"real bridge cleanup incomplete");
         f.jobs.drain();check("native-road".equals(f.sink.road),"real bridge did not return text ownership");
         check(!f.sink.calls.contains("updateRGStatus"),"real bridge opened route gate before disconnect");
     }
