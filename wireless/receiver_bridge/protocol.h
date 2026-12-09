@@ -33,11 +33,11 @@ typedef struct {
     uint8_t operation;
     uint32_t generation;
     uint16_t airplay_port;
-} mhi2q_rbr_request;
+} rbr_request;
 
 /* Decode the receiver's published pi, never pk. Clear output on every error
  * so a malformed later registration cannot leave a previous identity live. */
-static inline int mhi2q_rbr_copy_pairing_id(const void *txt, uint16_t length,
+static inline int rbr_copy_pairing_id(const void *txt, uint16_t length,
                                           char out[MHI2Q_RBR_ID_MAX + 1])
 {
     const uint8_t *bytes = txt;
@@ -64,8 +64,8 @@ invalid:
     return -1;
 }
 
-static inline int mhi2q_rbr_decode_request(
-    const uint8_t bytes[MHI2Q_RBR_REQUEST_SIZE], mhi2q_rbr_request *out)
+static inline int rbr_decode_request(
+    const uint8_t bytes[MHI2Q_RBR_REQUEST_SIZE], rbr_request *out)
 {
     if (!bytes || !out || memcmp(bytes, "CPRX", 4) != 0 ||
         bytes[4] != MHI2Q_RBR_VERSION ||
@@ -90,7 +90,7 @@ static inline int mhi2q_rbr_decode_request(
     return 0;
 }
 
-static inline void mhi2q_rbr_encode_response(
+static inline void rbr_encode_response(
     uint8_t bytes[MHI2Q_RBR_RESPONSE_SIZE], uint8_t status)
 {
     memcpy(bytes, "CPRA", 4);

@@ -50,8 +50,8 @@ static int native_create(void **out,const void *delegate) {
 static void *test_lookup(void *scope,const char *name) {
 #ifdef MHI2Q_HTTP210_LAB
     if(scope==RTLD_DEFAULT) {
-        if(!strcmp(name,"mhi2q_lab_http_request"))return (void *)lab_request;
-        if(!strcmp(name,"mhi2q_lab_http_done"))return (void *)lab_done;
+        if(!strcmp(name,"lab_http_request"))return (void *)lab_request;
+        if(!strcmp(name,"lab_http_done"))return (void *)lab_done;
         assert(!"unexpected lab symbol");
     }
 #endif

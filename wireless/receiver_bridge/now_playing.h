@@ -158,6 +158,6 @@ static inline int np_decode_live(const uint8_t *frame,size_t length,struct np_up
     }
     *out=next;return 0;
 }
-int mhi2q_now_playing_capture(void *manager);
-int mhi2q_now_playing_submit(const uint8_t *frame,size_t length);
+int now_playing_capture(void *manager);
+int now_playing_submit(const uint8_t *frame,size_t length);
 #endif

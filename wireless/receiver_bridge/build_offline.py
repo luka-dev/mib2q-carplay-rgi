@@ -73,9 +73,9 @@ def main() -> None:
         with artifact.open('rb') as stream:
             exports = {s.name for s in ELFFile(stream).get_section_by_name('.dynsym').iter_symbols()
                        if s['st_shndx'] != 'SHN_UNDEF'}
-        required={'kill','bind','mhi2q_si_transport_install','mhi2q_si_transport_initialized',
-                  'mhi2q_now_playing_capture','mhi2q_now_playing_submit',
-                  'mhi2q_si_state_install','mhi2q_si_location_install'}
+        required={'kill','bind','si_transport_install','si_transport_initialized',
+                  'now_playing_capture','now_playing_submit',
+                  'si_state_install','si_location_install'}
         if not required <= exports:
             raise SystemExit(f'stock210 bridge omits required interpositions: {required-exports}')
         if any(name.startswith('si_qemu_') or name in

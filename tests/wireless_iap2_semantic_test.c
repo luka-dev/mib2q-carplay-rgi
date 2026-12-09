@@ -35,40 +35,40 @@ int main(void) {
     uint8_t location[]={0x40,0x40,0,10,0xff,0xfa,0,4,0,1};
     uint8_t stop[]={0x40,0x40,0,6,0xff,0xfc},out[512];
     setenv("CP_SI_EPOCH","1",1);setenv("CARPLAY_DIO_OWNER_MODE","wired",1);
-    assert(mhi2q_wireless_iap2_receive(0,begin,sizeof(begin))<0);
+    assert(wireless_iap2_receive(0,begin,sizeof(begin))<0);
     setenv("CARPLAY_DIO_OWNER_MODE","wireless",1);
-    assert(mhi2q_wireless_iap2_receive(1,location,sizeof(location))<0);
-    assert(mhi2q_wireless_iap2_receive(0,begin,sizeof(begin))==1&&hook_is_ready());
-    assert(mhi2q_wireless_iap2_receive(1,location,sizeof(location))==1&&messages==1);
+    assert(wireless_iap2_receive(1,location,sizeof(location))<0);
+    assert(wireless_iap2_receive(0,begin,sizeof(begin))==1&&hook_is_ready());
+    assert(wireless_iap2_receive(1,location,sizeof(location))==1&&messages==1);
     uint8_t now_playing[]={0x40,0x40,0,6,0x50,1};
-    assert(mhi2q_wireless_iap2_receive(1,now_playing,sizeof(now_playing))==1&&messages==2);
+    assert(wireless_iap2_receive(1,now_playing,sizeof(now_playing))==1&&messages==2);
     uint8_t comm[]={0x40,0x40,0,6,0x41,0x58};
     uint8_t power[]={0x40,0x40,0,6,0xae,0x01};
     uint8_t big_list[5000]={0x40,0x40,(uint8_t)(5000>>8),(uint8_t)(5000&0xff),0x41,0x71};
-    assert(mhi2q_wireless_iap2_receive(1,comm,sizeof(comm))==1&&messages==3);
-    assert(mhi2q_wireless_iap2_receive(1,power,sizeof(power))==1&&messages==4);
-    assert(mhi2q_wireless_iap2_receive(1,big_list,sizeof(big_list))==1&&messages==5);
+    assert(wireless_iap2_receive(1,comm,sizeof(comm))==1&&messages==3);
+    assert(wireless_iap2_receive(1,power,sizeof(power))==1&&messages==4);
+    assert(wireless_iap2_receive(1,big_list,sizeof(big_list))==1&&messages==5);
     char sentence[161];nmea(sentence,"GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,");
-    assert(mhi2q_wireless_iap2_nmea(sentence,strlen(sentence))==1);
-    int size=mhi2q_wireless_iap2_outgoing(out,sizeof(out));iap2_frame_t parsed;iap2_tlv_t text;
+    assert(wireless_iap2_nmea(sentence,strlen(sentence))==1);
+    int size=wireless_iap2_outgoing(out,sizeof(out));iap2_frame_t parsed;iap2_tlv_t text;
     assert(size>0&&iap2_find_frame(out,(size_t)size,&parsed)&&parsed.msgid==0xfffb);
     assert(iap2_find_tlv(parsed.payload,parsed.payload_len,0,&text)&&!strcmp((const char *)text.value,sentence));
-    sentence[strlen(sentence)-1]^=1;assert(mhi2q_wireless_iap2_nmea(sentence,strlen(sentence))<0);
+    sentence[strlen(sentence)-1]^=1;assert(wireless_iap2_nmea(sentence,strlen(sentence))<0);
     nmea(sentence,"GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W");
-    assert(!mhi2q_wireless_iap2_nmea(sentence,strlen(sentence))); /* not subscribed */
-    assert(mhi2q_wireless_iap2_receive(1,stop,sizeof(stop))==1);
+    assert(!wireless_iap2_nmea(sentence,strlen(sentence))); /* not subscribed */
+    assert(wireless_iap2_receive(1,stop,sizeof(stop))==1);
     nmea(sentence,"GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,");
-    assert(!mhi2q_wireless_iap2_nmea(sentence,strlen(sentence)));
+    assert(!wireless_iap2_nmea(sentence,strlen(sentence)));
     uint8_t setup[10]={7,4},first[]={7,0x80,137,80,78,71},last[]={7,0x40,13,10,26,10,33};
     setup[9]=9;
-    assert(mhi2q_wireless_iap2_receive(2,setup,sizeof(setup))==1);
-    assert(mhi2q_wireless_iap2_receive(2,first,sizeof(first))==1&&!files);
-    assert(mhi2q_wireless_iap2_receive(2,last,sizeof(last))==1&&files==1);
+    assert(wireless_iap2_receive(2,setup,sizeof(setup))==1);
+    assert(wireless_iap2_receive(2,first,sizeof(first))==1&&!files);
+    assert(wireless_iap2_receive(2,last,sizeof(last))==1&&files==1);
     uint8_t request[]={0x40,0x40,0,6,0x52,0};
     for(unsigned i=0;i<64;++i)assert(hook_inject_frame(request,sizeof(request))==HOOK_OK);
     assert(hook_inject_frame(request,sizeof(request))==HOOK_ERR_IO);
-    for(unsigned i=0;i<64;++i)assert(mhi2q_wireless_iap2_outgoing(out,sizeof(out))==6);
-    assert(!mhi2q_wireless_iap2_outgoing(out,sizeof(out)));
+    for(unsigned i=0;i<64;++i)assert(wireless_iap2_outgoing(out,sizeof(out))==6);
+    assert(!wireless_iap2_outgoing(out,sizeof(out)));
     /* Periodic GPS 0xFFFB filling all 64 slots must never block CMD_TEL / RGI control frames. */
     uint8_t gps[]={0x40,0x40,0,6,0xff,0xfb};
     uint8_t accept_call[]={0x40,0x40,0,6,0x41,0x5b};
@@ -77,21 +77,21 @@ int main(void) {
     assert(hook_inject_frame(accept_call,sizeof(accept_call))==HOOK_OK);
     int saw_accept=0;
     for(unsigned i=0;i<64;++i){
-        size=mhi2q_wireless_iap2_outgoing(out,sizeof(out));
+        size=wireless_iap2_outgoing(out,sizeof(out));
         assert(size==6&&iap2_find_frame(out,(size_t)size,&parsed));
         if(parsed.msgid==0x415b)saw_accept=1;
     }
-    assert(saw_accept&&!mhi2q_wireless_iap2_outgoing(out,sizeof(out)));
-    assert(mhi2q_wireless_iap2_receive(0,begin,sizeof(begin))==1);
-    size=mhi2q_wireless_iap2_outgoing(out,sizeof(out));
+    assert(saw_accept&&!wireless_iap2_outgoing(out,sizeof(out)));
+    assert(wireless_iap2_receive(0,begin,sizeof(begin))==1);
+    size=wireless_iap2_outgoing(out,sizeof(out));
     assert(size==150&&iap2_find_frame(out,(size_t)size,&parsed)&&parsed.msgid==0x5000);
-    assert(!mhi2q_wireless_iap2_outgoing(out,sizeof(out)));
+    assert(!wireless_iap2_outgoing(out,sizeof(out)));
     unsigned random=47;
     for(unsigned i=0;i<20000;++i) {
         uint8_t mutation[sizeof(begin)];memcpy(mutation,begin,sizeof(begin));
         random=random*1664525+1013904223;unsigned index=random%sizeof(begin);
         random=random*1664525+1013904223;mutation[index]^=(uint8_t)(1+random%255);
-        (void)mhi2q_wireless_iap2_receive(1,mutation,sizeof(mutation));
+        (void)wireless_iap2_receive(1,mutation,sizeof(mutation));
     }
     coverart_stream_dispose(&artwork);
     puts("wireless semantic boundary: admission, CSM routing, FTS reassembly, real NMEA/checksum/subscription, bounded output and 20000 mutations PASS");

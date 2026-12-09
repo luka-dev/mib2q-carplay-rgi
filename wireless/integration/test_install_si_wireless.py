@@ -149,7 +149,7 @@ def main() -> None:
             assert not list(root.rglob('*.carplay-stock'))
             assert not list(root.rglob('*.carplay-created'))
             assert not list(root.rglob('.mhi2q-si-new.*'))
-            assert not (root / 'mnt/persist/.mhi2q_si_wireless_install.lock').exists()
+            assert not (root / 'mnt/persist/.si_wireless_install.lock').exists()
             assert not (root / 'mnt/app/root/si-wireless-stage2/libsi_adapter.so').exists()
 
         # 1. Preflight guards

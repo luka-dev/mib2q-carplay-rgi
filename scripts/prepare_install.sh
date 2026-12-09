@@ -68,7 +68,7 @@ done
 if ! exports "$IN/libcarplay_apac.so" | grep -qx spa_apac_codec_get_api; then
   echo "error: missing APAC codec API in $IN/libcarplay_apac.so" >&2; exit 1
 fi
-if grep -aEq '/tmp/carplay_(state_trace|alt_pace)\.log|RGD 0x5201 raw|mhi2q_lab_http_request|CP_WIRELESS_ALT_QEMU' "$IN/libcarplay_hook.so"; then
+if grep -aEq '/tmp/carplay_(state_trace|alt_pace)\.log|RGD 0x5201 raw|lab_http_request|CP_WIRELESS_ALT_QEMU' "$IN/libcarplay_hook.so"; then
   echo "error: diagnostic hook in $IN; a release requires the production profile" >&2; exit 1
 fi
 

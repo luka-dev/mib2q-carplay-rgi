@@ -11,8 +11,8 @@ static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static uint32_t registration[6];
 static int ready;
 static struct np_update retained;
-int mhi2q_now_playing_capture(void *manager) {
-    const struct mhi2q_dio_symbols *syms=mhi2q_dio_symbols();
+int now_playing_capture(void *manager) {
+    const struct dio_symbols *syms=dio_symbols();
     if(!syms)return 0;
     /* Manager ctor registers CIAP2ClientEventListener(manager+8).
      * Its token lives at listener+8 (manager+16).
@@ -38,7 +38,7 @@ int mhi2q_now_playing_capture(void *manager) {
     if(published)fputs("[dio-si] native Now Playing listener captured\n",stderr);
     return 1;
 }
-int mhi2q_now_playing_submit(const uint8_t *frame,size_t length) {
+int now_playing_submit(const uint8_t *frame,size_t length) {
     struct np_update update;
     if(np_decode_live(frame,length,&update)) {
         fprintf(stderr,"[dio-si] Now Playing decode failed len=%u head=%02x%02x%02x%02x%02x%02x\n",
@@ -52,7 +52,7 @@ int mhi2q_now_playing_submit(const uint8_t *frame,size_t length) {
     ctor_fn ctor=(ctor_fn)dlsym(RTLD_DEFAULT,"_ZN4util14UnicodeString8C1Ev");
     ctor_fn destroy=(ctor_fn)dlsym(RTLD_DEFAULT,"_ZN4util14UnicodeString8D1Ev");
     set_fn set_string=(set_fn)dlsym(RTLD_DEFAULT,"_ZN4util14UnicodeString89setStringEPKcNS_20UnicodeString_common8EncodingEjb");
-    const struct mhi2q_dio_symbols *syms=mhi2q_dio_symbols();
+    const struct dio_symbols *syms=dio_symbols();
     if(!ctor||!destroy||!set_string||!syms)return 0;
     pthread_mutex_lock(&lock);
     if(!ready){pthread_mutex_unlock(&lock);return 0;}

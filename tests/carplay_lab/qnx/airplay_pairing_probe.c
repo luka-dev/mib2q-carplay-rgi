@@ -281,7 +281,7 @@ exit:
     return result;
 }
 
-void mhi2q_probe_pairing_full(void)
+void probe_pairing_full(void)
 {
     pair_create_fn create = (pair_create_fn)dlsym(RTLD_DEFAULT, "PairingSessionCreate");
     pair_identifier_fn set_identifier =

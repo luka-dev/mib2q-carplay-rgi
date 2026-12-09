@@ -50,13 +50,13 @@ static int connection_request(void *connection, void *message)
      * Shipping builds contain neither lookup nor callback. */
     typedef int (*lab_request_fn)(void *,void *,int *);
     typedef void (*lab_done_fn)(void *,void *,int);
-    lab_request_fn lab_request=(lab_request_fn)dlsym(RTLD_DEFAULT,"mhi2q_lab_http_request");
+    lab_request_fn lab_request=(lab_request_fn)dlsym(RTLD_DEFAULT,"lab_http_request");
     if(lab_request && lab_request(connection,message,&result))return result;
 #endif
     int (*fallback)(void *,void *)=__sync_val_compare_and_swap(&request_fallback,NULL,NULL);
     result=fallback ? fallback(connection,message) : stock_request(connection, message);
 #ifdef MHI2Q_HTTP210_LAB
-    lab_done_fn lab_done=(lab_done_fn)dlsym(RTLD_DEFAULT,"mhi2q_lab_http_done");
+    lab_done_fn lab_done=(lab_done_fn)dlsym(RTLD_DEFAULT,"lab_http_done");
     if(lab_done)lab_done(connection,message,result);
 #endif
     return result;

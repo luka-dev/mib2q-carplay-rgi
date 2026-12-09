@@ -167,8 +167,8 @@ static int claim_wired(int priority_fd, int owner_fd)
             continue;
         }
         if (holder != signaled) {
-            if (mhi2q_bridge_quiesce_required()) {
-                int quiesce = mhi2q_bridge_quiesce();
+            if (bridge_quiesce_required()) {
+                int quiesce = bridge_quiesce();
                 if (quiesce != 0) {
                     /* Only an explicit BUSY permits the wired child to ask
                      * the receiver to end active media. Other failures keep
@@ -176,7 +176,7 @@ static int claim_wired(int priority_fd, int owner_fd)
                     if (quiesce == MHI2Q_RBR_BUSY &&
                         drain_attempted != holder) {
                         drain_attempted = holder;
-                        (void)mhi2q_bridge_wired_drain();
+                        (void)bridge_wired_drain();
                     }
                     pause_short();
                     continue;
@@ -200,7 +200,7 @@ static int claim_wired(int priority_fd, int owner_fd)
         }
         pause_short();
     }
-    if (mhi2q_bridge_quiesce_required())
+    if (bridge_quiesce_required())
         fprintf(stderr, "dio_owner_exec: bridge quiesce not confirmed before deadline\n");
     return -1;
 }

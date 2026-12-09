@@ -99,10 +99,10 @@ static int stop_owner(pid_t owner)
     int status;
     if (owner <= 0 || reap_if_done(owner, &status))
         return 0;
-    if (mhi2q_bridge_quiesce_required()) {
+    if (bridge_quiesce_required()) {
         int attempt;
         for (attempt = 0; attempt < 5; ++attempt) {
-            if (mhi2q_bridge_quiesce() == 0)
+            if (bridge_quiesce() == 0)
                 break;
             pause_ms(100);
         }

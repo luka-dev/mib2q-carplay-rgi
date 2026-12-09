@@ -15,7 +15,7 @@
  *     other mode every interposer is a plain pass-through to the stock symbol;
  *   - it yields to a standalone bridge or capture probe preloaded beside the
  *     hook (lab/QEMU fixtures, or a not yet repackaged kit). Those objects
- *     export mhi2q_probe_manager; the hook keeps it hidden, which the build
+ *     export probe_manager; the hook keeps it hidden, which the build
  *     verifies. Exactly one bridge therefore owns the manager capture, the
  *     SI vtable slots and the CPRX listener, never two.
  */
@@ -33,12 +33,12 @@
 #define MHI2Q_BRIDGE_EXPORT
 #endif
 
-static inline int mhi2q_bridge_owner_active(void)
+static inline int bridge_owner_active(void)
 {
     const char *mode = getenv("CARPLAY_DIO_OWNER_MODE");
 #ifdef MHI2Q_BRIDGE_UNIFIED_HOOK
     return mode && strcmp(mode, "wireless") == 0 &&
-        !dlsym(RTLD_DEFAULT, "mhi2q_probe_manager");
+        !dlsym(RTLD_DEFAULT, "probe_manager");
 #else
     return !(mode && strcmp(mode, "wired") == 0);
 #endif

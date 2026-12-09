@@ -182,7 +182,7 @@ finish() {
     if [ "$INSTALLING" = 1 ]; then
         restore_all || echo 'si-wireless: rollback incomplete; retain bundle and backups' >&2
     fi
-    [ "$LOCK_HELD" = 0 ] || rmdir "$(dest /mnt/persist/.mhi2q_si_wireless_install.lock)"
+    [ "$LOCK_HELD" = 0 ] || rmdir "$(dest /mnt/persist/.si_wireless_install.lock)"
     exit "$code"
 }
 trap 'finish $?' 0
@@ -206,7 +206,7 @@ if [ "$ACTION" != rollback ]; then
     fi
 fi
 
-mkdir "$(dest /mnt/persist/.mhi2q_si_wireless_install.lock)" || { fail 'cannot acquire installer lock'; exit 1; }
+mkdir "$(dest /mnt/persist/.si_wireless_install.lock)" || { fail 'cannot acquire installer lock'; exit 1; }
 LOCK_HELD=1
 
 if [ "$ACTION" = rollback ]; then

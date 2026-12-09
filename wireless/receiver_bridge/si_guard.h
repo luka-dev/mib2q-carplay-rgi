@@ -7,8 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-struct mhi2q_si_binding { uint64_t epoch; uint32_t session,link,parent; int enabled,valid; };
-static inline uint64_t mhi2q_si_number(const char *s,int base,uint64_t max) {
+struct si_binding { uint64_t epoch; uint32_t session,link,parent; int enabled,valid; };
+static inline uint64_t si_number(const char *s,int base,uint64_t max) {
     char *end; unsigned long long n;
     if (!s || !*s || *s=='-' || *s=='+') return 0;
     for(const char *p=s;*p;++p)
@@ -17,24 +17,24 @@ static inline uint64_t mhi2q_si_number(const char *s,int base,uint64_t max) {
     errno=0; n=strtoull(s,&end,base);
     return errno || *end || n>max ? 0:(uint64_t)n;
 }
-static inline struct mhi2q_si_binding mhi2q_si_environment(void) {
-    struct mhi2q_si_binding b; memset(&b,0,sizeof(b));
+static inline struct si_binding si_environment(void) {
+    struct si_binding b; memset(&b,0,sizeof(b));
     const char *epoch=getenv("CP_SI_EPOCH");
     const char *session=getenv("CP_SI_SESSION");
     const char *link=getenv("CP_SI_LINK");
     const char *parent=getenv("CP_SI_PARENT_PID");
     b.enabled=epoch || session || link || parent;
-    b.epoch=mhi2q_si_number(epoch,16,UINT64_MAX);
-    b.session=(uint32_t)mhi2q_si_number(session,10,UINT32_MAX);
-    b.link=(uint32_t)mhi2q_si_number(link,10,UINT32_MAX);
-    b.parent=(uint32_t)mhi2q_si_number(parent,10,INT32_MAX);
+    b.epoch=si_number(epoch,16,UINT64_MAX);
+    b.session=(uint32_t)si_number(session,10,UINT32_MAX);
+    b.link=(uint32_t)si_number(link,10,UINT32_MAX);
+    b.parent=(uint32_t)si_number(parent,10,INT32_MAX);
     b.valid=b.epoch && b.session && b.link && b.parent>1;
     return b;
 }
-static inline int mhi2q_si_parent_ended(struct mhi2q_si_binding b,uint32_t parent) {
+static inline int si_parent_ended(struct si_binding b,uint32_t parent) {
     return b.enabled && b.valid && parent!=b.parent;
 }
-static inline int mhi2q_si_authorize(struct mhi2q_si_binding b,uint32_t parent,
+static inline int si_authorize(struct si_binding b,uint32_t parent,
                                     unsigned version,unsigned operation,uint32_t link,
                                     const uint8_t context[16]) {
     if (!b.enabled) return version==2;

@@ -20,14 +20,14 @@ for symbol in kill bind CFObjectSetPropertyCString _ZnwjRKSt9nothrow_t _ZdlPv \
               AirPlayReceiverServerCreate AirPlayReceiverServerSetDelegate DNSServiceRegister; do
     echo "$dynamic" | grep -qx "$symbol" || bridge_fail "receiver-bridge interposer $symbol is not exported"
 done
-private=$(echo "$dynamic" | grep -E '^mhi2q_(bridge|probe|property|si|now_playing)_' || true)
+private=$(echo "$dynamic" | grep -E '^(bridge|probe|property_handoff|si|now_playing)_' || true)
 [ -z "$private" ] || bridge_fail "receiver-bridge internals exported: $private"
 all=$(readelf -Ws "$OUT" | awk '{ print $8 }')
-for symbol in mhi2q_bridge_on_manager mhi2q_si_transport_install mhi2q_si_state_install \
-              mhi2q_si_location_install mhi2q_now_playing_submit mhi2q_property_handoff_quiesce; do
+for symbol in bridge_on_manager si_transport_install si_state_install \
+              si_location_install now_playing_submit property_handoff_quiesce; do
     echo "$all" | grep -qx "$symbol" || bridge_fail "receiver-bridge function $symbol is missing"
 done
-lab=$(echo "$all" | grep -iE 'qemu|^mhi2q_lab_|^mhi2q_probe_alt_video$|^OMX_|^video_omx_|^si_qemu_' || true)
+lab=$(echo "$all" | grep -iE 'qemu|^lab_|^probe_alt_video$|^OMX_|^video_omx_|^si_qemu_' || true)
 [ -z "$lab" ] || bridge_fail "lab-only symbols in the production hook: $lab"
 if strings "$OUT" | grep -qE '\[(dio-capture|native-[a-z-]*qemu|audio-qemu|http-delegate-qemu|dio-crash-qemu)\]'; then
     bridge_fail "lab-only diagnostics in the production hook"

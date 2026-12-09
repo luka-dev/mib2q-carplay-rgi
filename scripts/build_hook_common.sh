@@ -252,7 +252,7 @@ carplay_build_hook() {
         mv /tmp/hook_exports_expected_noasbd /tmp/hook_exports_expected
     fi
     if [ "$HOOK_WIRELESS" = "0" ]; then
-        grep -vE "^(RTPJitterBuffer(Init|Read|Free|Reset|PutBusyNode)|mhi2q_wireless_iap2_receive|mhi2q_wireless_iap2_outgoing|mhi2q_wireless_iap2_nmea|HTTPServerCreate|HTTPMessageReadMessage|SocketWriteData|carplay_wireless_copy_pairing_identity|carplay_wireless_receiver_ready|carplay_wireless_receiver_control|AirPlayGetFeatures|TXTRecordSetValue|HTTPServerSetDispatchQueue|HTTPClientCreateWithSocket|AirPlayReceiverSessionScreen_SetSecurityInfo|AirPlayReceiverSessionScreen_ProcessFrames|SocketRecvFrom|sendto|close|kill|bind|CFObjectSetPropertyCString|_ZnwjRKSt9nothrow_t|_ZdlPv|AirPlayReceiverServerCreate|AirPlayReceiverServerSetDelegate|DNSServiceRegister)$" \
+        grep -vE "^(RTPJitterBuffer(Init|Read|Free|Reset|PutBusyNode)|wireless_iap2_receive|wireless_iap2_outgoing|wireless_iap2_nmea|HTTPServerCreate|HTTPMessageReadMessage|SocketWriteData|carplay_wireless_copy_pairing_identity|carplay_wireless_receiver_ready|carplay_wireless_receiver_control|AirPlayGetFeatures|TXTRecordSetValue|HTTPServerSetDispatchQueue|HTTPClientCreateWithSocket|AirPlayReceiverSessionScreen_SetSecurityInfo|AirPlayReceiverSessionScreen_ProcessFrames|SocketRecvFrom|sendto|close|kill|bind|CFObjectSetPropertyCString|_ZnwjRKSt9nothrow_t|_ZdlPv|AirPlayReceiverServerCreate|AirPlayReceiverServerSetDelegate|DNSServiceRegister)$" \
             /tmp/hook_exports_expected > /tmp/hook_exports_expected_nowireless
         mv /tmp/hook_exports_expected_nowireless /tmp/hook_exports_expected
     fi

@@ -10,7 +10,7 @@
 #include <netinet/in.h>
 #include <stddef.h>
 #include <stdint.h>
-static inline int mhi2q_prepare_airplay_listener(int fd,const struct sockaddr *address,
+static inline int prepare_airplay_listener(int fd,const struct sockaddr *address,
                                                 socklen_t length,int enabled) {
     int type=0,one=1; socklen_t size=sizeof(type);
     uint16_t port=0;

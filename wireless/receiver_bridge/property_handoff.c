@@ -19,7 +19,7 @@
 #include "dio_symbols.h"
 
 extern char *__progname;
-extern void *mhi2q_probe_manager(void);
+extern void *probe_manager(void);
 
 typedef void *(*copy_property_fn)(void *, void *, const void *, int *, void *);
 typedef void (*session_created_fn)(void *, void *, void *);
@@ -39,11 +39,11 @@ static volatile unsigned int property_quiesced;
 #ifdef MHI2Q_PROPERTY_HANDOFF_RACE_QEMU
 static volatile unsigned int property_race_inflight;
 static volatile unsigned int property_race_armed;
-void mhi2q_property_handoff_qemu_arm(unsigned int armed)
+void property_handoff_qemu_arm(unsigned int armed)
 {
     __sync_lock_test_and_set(&property_race_armed, armed);
 }
-unsigned int mhi2q_property_handoff_qemu_inflight(void)
+unsigned int property_handoff_qemu_inflight(void)
 {
     return __sync_val_compare_and_swap(&property_race_inflight, 0, 0);
 }
@@ -54,7 +54,7 @@ static int exact_property_image(void)
 #ifdef MHI2Q_PROPERTY_HANDOFF_FORCE_GUARD_FAIL_QEMU
     return 0;
 #else
-    return mhi2q_dio_symbols() != NULL;
+    return dio_symbols() != NULL;
 #endif
 }
 
@@ -79,7 +79,7 @@ static void callback_leave(void)
 
 static void handoff_session_created(void *server, void *session, void *context)
 {
-    if (!context || context != mhi2q_probe_manager() || !callback_enter())
+    if (!context || context != probe_manager() || !callback_enter())
         return;
     original_session_created(server, session, context);
     callback_leave();
@@ -87,7 +87,7 @@ static void handoff_session_created(void *server, void *session, void *context)
 
 static void handoff_session_failed(void *server, int reason, void *context)
 {
-    if (!context || context != mhi2q_probe_manager() || !callback_enter())
+    if (!context || context != probe_manager() || !callback_enter())
         return;
     original_session_failed(server, reason, context);
     callback_leave();
@@ -168,7 +168,7 @@ static void *handoff_copy_property(void *server, void *key,
 #ifdef MHI2Q_PROPERTY_HANDOFF_RACE_QEMU
     int race_paused = 0;
 #endif
-    if (!context || context != mhi2q_probe_manager()) {
+    if (!context || context != probe_manager()) {
         *error = -6714;
         return NULL;
     }
@@ -178,7 +178,7 @@ static void *handoff_copy_property(void *server, void *key,
     }
     sync_mutex = (pthread_mutex_t *)((char *)context + 0x1a0);
     pthread_mutex_lock(&property_gate);
-    if (context != mhi2q_probe_manager() ||
+    if (context != probe_manager() ||
         __sync_val_compare_and_swap(&property_quiesced, 0, 0)) {
         pthread_mutex_unlock(&property_gate);
         callback_leave();
@@ -216,19 +216,19 @@ static void *handoff_copy_property(void *server, void *key,
     return value;
 }
 
-unsigned int mhi2q_property_handoff_ready(void)
+unsigned int property_handoff_ready(void)
 {
     return __sync_val_compare_and_swap(&property_installed, 0, 0) &&
            !__sync_val_compare_and_swap(&property_failed, 0, 0) &&
            !__sync_val_compare_and_swap(&property_quiesced, 0, 0);
 }
 
-unsigned int mhi2q_property_handoff_is_quiesced(void)
+unsigned int property_handoff_is_quiesced(void)
 {
     return __sync_val_compare_and_swap(&property_quiesced, 0, 0);
 }
 
-unsigned int mhi2q_property_handoff_quiesce(void)
+unsigned int property_handoff_quiesce(void)
 {
     /* A later property-result mismatch blocks START but must not prevent a
      * controlled takeover: the installed wrappers can still drain safely. */
@@ -254,19 +254,19 @@ MHI2Q_BRIDGE_EXPORT void AirPlayReceiverServerSetDelegate(void *server, const vo
         real = (set_delegate_fn)dlsym(RTLD_NEXT, "AirPlayReceiverServerSetDelegate");
     if (!real)
         return;
-    if(!mhi2q_bridge_owner_active()) {real(server,delegate);return;}
+    if(!bridge_owner_active()) {real(server,delegate);return;}
     if (!__progname || strcmp(__progname, "dio_manager") != 0 || !delegate) {
         real(server, delegate);
         return;
     }
-    const struct mhi2q_dio_symbols *syms = mhi2q_dio_symbols();
+    const struct dio_symbols *syms = dio_symbols();
     if (!syms || (uintptr_t)__builtin_return_address(0) != (uintptr_t)syms->set_delegate_caller) {
         real(server, delegate);
         return;
     }
     if (!exact_property_image() || !delegate_copy_matches(real) ||
-        !mhi2q_probe_manager() ||
-        ((void *const *)delegate)[0] != mhi2q_probe_manager() ||
+        !probe_manager() ||
+        ((void *const *)delegate)[0] != probe_manager() ||
         ((void *const *)delegate)[2] != NULL ||
         ((void *const *)delegate)[3] != (void *)(uintptr_t)syms->delegate_slot3 ||
         ((void *const *)delegate)[4] != NULL ||

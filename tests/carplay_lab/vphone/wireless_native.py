@@ -32,7 +32,7 @@ def build(*, paired_altscreen: bool = False, hook_file: Path | None = None,
     if audio_peripheral and not audio:raise ValueError('audio peripheral requires the explicit audio profile')
     if spatial and (not audio or not hook_file or not hook_file.with_name('libcarplay_apac.so').is_file()):
         raise ValueError('spatial profile requires audio and the matching APAC decoder')
-    if spatial and b'mhi2q_lab_http_request' not in hook_file.read_bytes():
+    if spatial and b'lab_http_request' not in hook_file.read_bytes():
         raise ValueError('spatial software-MFi profile requires the isolated HTTP210_LAB hook')
     if ipaddress.IPv4Address(ip_address) not in ipaddress.IPv4Network('192.168.64.0/24'):
         raise ValueError('native laboratory address must remain on the owned virtual subnet')

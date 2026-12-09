@@ -1,8 +1,8 @@
 {
     global:
-        mhi2q_wireless_iap2_receive;
-        mhi2q_wireless_iap2_outgoing;
-        mhi2q_wireless_iap2_nmea;
+        wireless_iap2_receive;
+        wireless_iap2_outgoing;
+        wireless_iap2_nmea;
         HTTPServerCreate;
         HTTPMessageReadMessage;
         SocketWriteData;

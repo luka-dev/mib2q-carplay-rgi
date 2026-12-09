@@ -18,7 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-struct mhi2q_dio_symbols {
+struct dio_symbols {
     int valid;
     int fail_stage;
 
@@ -80,13 +80,13 @@ struct mhi2q_dio_symbols {
     uint32_t np_resolve_listener;
 };
 
-typedef uint32_t (*mhi2q_dio_sym_lookup_fn)(const char *name, void *ctx);
+typedef uint32_t (*dio_sym_lookup_fn)(const char *name, void *ctx);
 
-const struct mhi2q_dio_symbols *mhi2q_dio_symbols(void);
-int mhi2q_dio_symbols_resolve_from(const uint8_t *rx_mem, uint32_t rx_va, uint32_t rx_size,
+const struct dio_symbols *dio_symbols(void);
+int dio_symbols_resolve_from(const uint8_t *rx_mem, uint32_t rx_va, uint32_t rx_size,
                                    const uint8_t *rw_mem, uint32_t rw_va, uint32_t rw_size,
-                                   mhi2q_dio_sym_lookup_fn lookup, void *lookup_ctx,
-                                   struct mhi2q_dio_symbols *out);
+                                   dio_sym_lookup_fn lookup, void *lookup_ctx,
+                                   struct dio_symbols *out);
 
 #ifdef CARPLAY_DIO_SYMBOLS_IMPL
 
@@ -294,10 +294,10 @@ static int dio_scan_unique_bytes(const uint8_t *mem, uint32_t base_va, uint32_t 
     return count == 1u;
 }
 
-int mhi2q_dio_symbols_resolve_from(const uint8_t *rx_mem, uint32_t rx_va, uint32_t rx_size,
+int dio_symbols_resolve_from(const uint8_t *rx_mem, uint32_t rx_va, uint32_t rx_size,
                                    const uint8_t *rw_mem, uint32_t rw_va, uint32_t rw_size,
-                                   mhi2q_dio_sym_lookup_fn lookup, void *lookup_ctx,
-                                   struct mhi2q_dio_symbols *out)
+                                   dio_sym_lookup_fn lookup, void *lookup_ctx,
+                                   struct dio_symbols *out)
 {
     static const uint8_t iface_literal[22] = {
         0x56, 0x07, 0x01, 0x00, 0xff, 0xff, 0xff, 0x7f,
@@ -483,7 +483,7 @@ int mhi2q_dio_symbols_resolve_from(const uint8_t *rx_mem, uint32_t rx_va, uint32
     return 1;
 }
 
-static struct mhi2q_dio_symbols g_dio_symbols;
+static struct dio_symbols g_dio_symbols;
 static pthread_once_t g_dio_symbols_once = PTHREAD_ONCE_INIT;
 
 static uint32_t dio_live_dlsym(const char *name, void *ctx)
@@ -535,7 +535,7 @@ static void dio_symbols_init_once(void)
         rw_va < rx_va + rx_size || rw_size < 0x1000u || rw_size > 0x200000u)
         return;
 
-    if (!mhi2q_dio_symbols_resolve_from((const uint8_t *)(uintptr_t)rx_va, rx_va, rx_size,
+    if (!dio_symbols_resolve_from((const uint8_t *)(uintptr_t)rx_va, rx_va, rx_size,
                                         (const uint8_t *)(uintptr_t)rw_va, rw_va, rw_size,
                                         dio_live_dlsym, NULL, &g_dio_symbols)) {
         len = snprintf(msg, sizeof(msg), "[dio-symbols] image guard failed stage=%d\n",
@@ -544,7 +544,7 @@ static void dio_symbols_init_once(void)
     }
 }
 
-const struct mhi2q_dio_symbols *mhi2q_dio_symbols(void)
+const struct dio_symbols *dio_symbols(void)
 {
     pthread_once(&g_dio_symbols_once, dio_symbols_init_once);
     return g_dio_symbols.valid ? &g_dio_symbols : NULL;

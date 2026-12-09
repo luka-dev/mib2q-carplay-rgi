@@ -192,7 +192,7 @@ static void video_capture_record(const char *marker, const uint8_t *data, uint32
 
 /* Called only by the explicitly compiled QEMU paired-111 receiver after
  * authentication and whole-AU validation/conversion. No production export. */
-void mhi2q_probe_alt_video(const void *data, uint32_t length)
+void probe_alt_video(const void *data, uint32_t length)
 {
     static unsigned records;
     static size_t bytes;
@@ -473,7 +473,7 @@ static void native_ui_after_record(void *connection, void *message, int result)
     pthread_detach(thread);
 }
 #endif
-int mhi2q_lab_http_request(void *connection,void *message,int *result)
+int lab_http_request(void *connection,void *message,int *result)
 {
 #ifdef MHI2Q_CAPTURE_SOFTWARE_MFI_QEMU
     return sap_request(connection,message,result);
@@ -481,7 +481,7 @@ int mhi2q_lab_http_request(void *connection,void *message,int *result)
     (void)connection;(void)message;(void)result;return 0;
 #endif
 }
-void mhi2q_lab_http_done(void *connection,void *message,int stock_result)
+void lab_http_done(void *connection,void *message,int stock_result)
 {
 #ifdef MHI2Q_CAPTURE_VIDEO_MEMORY_QEMU
     if (!stock_result && message && sap_word(message, 8224) == 6) {
@@ -501,9 +501,9 @@ static int trace_http_handle(void *connection, void *message, void *context)
     static const char marker[] = "[http-delegate-qemu] route-called\n";
     int result;
     (void)write(2, marker, sizeof(marker) - 1);
-    if(mhi2q_lab_http_request(connection,message,&result))return result;
+    if(lab_http_request(connection,message,&result))return result;
     int stock_result=stock_http_handle(connection,message,context);
-    mhi2q_lab_http_done(connection,message,stock_result);
+    lab_http_done(connection,message,stock_result);
     return stock_result;
 }
 
@@ -1011,14 +1011,14 @@ static volatile unsigned int capture_error;
 static volatile unsigned int airplay_bonjour_port;
 static volatile unsigned int airplay_bonjour_successes;
 static volatile uintptr_t observed_airplay_server;
-unsigned int mhi2q_probe_airplay_bonjour_port(void);
-unsigned int mhi2q_probe_airplay_bonjour_successes(void);
-void *mhi2q_probe_airplay_server(void);
-void mhi2q_probe_record_airplay_bonjour(unsigned int port);
-void mhi2q_probe_record_airplay_server(void *server);
+unsigned int probe_airplay_bonjour_port(void);
+unsigned int probe_airplay_bonjour_successes(void);
+void *probe_airplay_server(void);
+void probe_record_airplay_bonjour(unsigned int port);
+void probe_record_airplay_server(void *server);
 #ifdef MHI2Q_CAPTURE_BRIDGE
-extern void mhi2q_bridge_on_manager(void *manager);
-extern void mhi2q_bridge_on_manager_release(void *manager);
+extern void bridge_on_manager(void *manager);
+extern void bridge_on_manager_release(void *manager);
 #endif
 static pthread_mutex_t pending_lock = PTHREAD_MUTEX_INITIALIZER;
 static PendingManager pending[PENDING_SLOTS];
@@ -1223,7 +1223,7 @@ int DNSServiceRegister(void **out_ref, uint32_t flags, uint32_t interface_index,
                   host, port, txt_length, txt_record, callback, context);
     log_hid_result("DNSServiceRegister status", status);
     if (status == 0 && regtype && strcmp(regtype, "_airplay._tcp.") == 0) {
-        mhi2q_probe_record_airplay_bonjour(ntohs(port));
+        probe_record_airplay_bonjour(ntohs(port));
     }
     return status;
 }
@@ -1343,7 +1343,7 @@ int getifaddrs(struct ifaddrs **out)
 
 #ifndef MHI2Q_CAPTURE_BRIDGE_DRIVES_START
 #ifdef MHI2Q_CAPTURE_AIRPLAY280_TRACE
-extern void mhi2q_probe_pairing_full(void);
+extern void probe_pairing_full(void);
 #endif
 
 static void probe_info_listener(void)
@@ -1468,7 +1468,7 @@ static void probe_info_listener(void)
             }
 #endif
 #ifdef MHI2Q_CAPTURE_AIRPLAY280_TRACE
-            mhi2q_probe_pairing_full();
+            probe_pairing_full();
 #ifdef MHI2Q_CAPTURE_INDEPENDENT_SRP_QEMU
             {
                 int marker = open("/dev/shmem/independent_srp_ready",
@@ -1541,7 +1541,7 @@ static void probe_soft_restart(uintptr_t manager)
         CAPTURE_TRACE("[dio-capture] QEMU probing restarted /info\n");
         probe_info_listener();
         log_hid_result("QEMU AirPlay Bonjour successes after restart",
-                       (int)mhi2q_probe_airplay_bonjour_successes());
+                       (int)probe_airplay_bonjour_successes());
         log_hid_result("QEMU manager retained",
                        __sync_val_compare_and_swap(&captured_manager,
                                                    manager, manager) == manager);
@@ -1703,7 +1703,7 @@ int AirPlayReceiverServerCreate(void *out_server)
     int status = real(out_server);
     log_hid_result("AirPlayReceiverServerCreate", status);
     if (status == 0 && out_server && *(void **)out_server)
-        mhi2q_probe_record_airplay_server(*(void **)out_server);
+        probe_record_airplay_server(*(void **)out_server);
     return status;
 }
 #endif
@@ -1872,9 +1872,9 @@ static void *post_start_event(void *arg)
     CAPTURE_TRACE("[dio-capture] stock StartAirPlay enqueue returned\n");
     probe_info_listener();
     log_hid_result("observed AirPlay Bonjour port",
-                   (int)mhi2q_probe_airplay_bonjour_port());
+                   (int)probe_airplay_bonjour_port());
     log_hid_result("observed AirPlay Bonjour successes",
-                   (int)mhi2q_probe_airplay_bonjour_successes());
+                   (int)probe_airplay_bonjour_successes());
 #ifdef MHI2Q_CAPTURE_SOFT_RESTART_QEMU
     probe_soft_restart(manager);
 #endif
@@ -1914,10 +1914,10 @@ static void *post_start_event(void *arg)
 static int managed_mdns_target(pid_t pid, int signo, uintptr_t caller,
                                int (*real_kill)(pid_t, int))
 {
-    const struct mhi2q_dio_symbols *syms;
+    const struct dio_symbols *syms;
     if (pid <= 1 || (signo != SIGTERM && signo != SIGKILL) ||
         !__progname || strcmp(__progname, "dio_manager") != 0) return 0;
-    syms = mhi2q_dio_symbols();
+    syms = dio_symbols();
     if (!syms || caller != (uintptr_t)syms->kill_caller) return 0;
 
     const char *mode = getenv("CARPLAY_DIO_OWNER_MODE");
@@ -1983,7 +1983,7 @@ MHI2Q_BRIDGE_EXPORT int CFObjectSetPropertyCString(void *object, void *queue, vo
                              void *, const void *, size_t);
     static setter_fn real;
     uintptr_t caller = (uintptr_t)__builtin_return_address(0);
-    const struct mhi2q_dio_symbols *syms = CAPTURE_ENABLED() ? mhi2q_dio_symbols() : NULL;
+    const struct dio_symbols *syms = CAPTURE_ENABLED() ? dio_symbols() : NULL;
     int substitute = syms && __progname &&
                      strcmp(__progname, "dio_manager") == 0 &&
                      caller == (uintptr_t)syms->iface_caller &&
@@ -2010,10 +2010,10 @@ __attribute__((constructor))
 #endif
 static void enable_capture(void)
 {
-    const struct mhi2q_dio_symbols *syms;
+    const struct dio_symbols *syms;
     if (!__progname || strcmp(__progname, "dio_manager") != 0)
         return;
-    syms = mhi2q_dio_symbols();
+    syms = dio_symbols();
     if (!syms || *(const uintptr_t *)(uintptr_t)syms->dio_manager_vptr != (uintptr_t)syms->dio_manager_dtor) {
         capture_error = 1;
         return;
@@ -2051,7 +2051,7 @@ static unsigned int capture_guard(void)
 {
     static volatile unsigned int decided;
     if (!__sync_val_compare_and_swap(&decided, 0, 0)) {
-        if (mhi2q_bridge_owner_active())
+        if (bridge_owner_active())
             enable_capture();
         __sync_lock_test_and_set(&decided, 1);
     }
@@ -2073,7 +2073,7 @@ MHI2Q_BRIDGE_EXPORT void *_ZnwjRKSt9nothrow_t(unsigned int size, const void *not
     pthread_t self;
     unsigned int i;
 
-    const struct mhi2q_dio_symbols *syms;
+    const struct dio_symbols *syms;
     if (!real_new)
         real_new = (nothrow_new_fn)dlsym(RTLD_NEXT, "_ZnwjRKSt9nothrow_t");
     if (!real_new)
@@ -2081,7 +2081,7 @@ MHI2Q_BRIDGE_EXPORT void *_ZnwjRKSt9nothrow_t(unsigned int size, const void *not
     result = real_new(size, nothrow_tag);
     if (!CAPTURE_ENABLED() || !result)
         return result;
-    syms = mhi2q_dio_symbols();
+    syms = dio_symbols();
     if (!syms)
         return result;
     if ((size != 0x2f0u || caller != (uintptr_t)syms->manager_new_return) &&
@@ -2118,7 +2118,7 @@ MHI2Q_BRIDGE_EXPORT void *_ZnwjRKSt9nothrow_t(unsigned int size, const void *not
             __sync_add_and_fetch(&capture_count, 1);
             CAPTURE_TRACE("[dio-capture] manager captured\n");
 #ifdef MHI2Q_CAPTURE_BRIDGE
-            mhi2q_bridge_on_manager((void *)manager);
+            bridge_on_manager((void *)manager);
 #endif
 #ifdef MHI2Q_CAPTURE_START_EXPERIMENT
             pthread_t worker;
@@ -2155,57 +2155,57 @@ MHI2Q_BRIDGE_EXPORT void _ZdlPv(void *ptr)
         __sync_add_and_fetch(&release_count, 1);
         CAPTURE_TRACE("[dio-capture] manager released\n");
 #ifdef MHI2Q_CAPTURE_BRIDGE
-        mhi2q_bridge_on_manager_release(ptr);
+        bridge_on_manager_release(ptr);
 #endif
     }
     real_delete(ptr);
 }
 
 /* Read-only exports for the future QEMU bridge integration. */
-void *mhi2q_probe_manager(void)
+void *probe_manager(void)
 {
     return (void *)__sync_val_compare_and_swap(&captured_manager, 0, 0);
 }
 
-unsigned int mhi2q_probe_captures(void)
+unsigned int probe_captures(void)
 {
     return __sync_val_compare_and_swap(&capture_count, 0, 0);
 }
 
-unsigned int mhi2q_probe_releases(void)
+unsigned int probe_releases(void)
 {
     return __sync_val_compare_and_swap(&release_count, 0, 0);
 }
 
-unsigned int mhi2q_probe_error(void)
+unsigned int probe_error(void)
 {
     return __sync_val_compare_and_swap(&capture_error, 0, 0);
 }
 
 /* Read-only QEMU evidence for a future START readiness gate. A successful
  * DNSServiceRegister call alone does not prove multicast announcement. */
-unsigned int mhi2q_probe_airplay_bonjour_port(void)
+unsigned int probe_airplay_bonjour_port(void)
 {
     return __sync_val_compare_and_swap(&airplay_bonjour_port, 0, 0);
 }
 
-unsigned int mhi2q_probe_airplay_bonjour_successes(void)
+unsigned int probe_airplay_bonjour_successes(void)
 {
     return __sync_val_compare_and_swap(&airplay_bonjour_successes, 0, 0);
 }
 
-void *mhi2q_probe_airplay_server(void)
+void *probe_airplay_server(void)
 {
     return (void *)__sync_val_compare_and_swap(&observed_airplay_server, 0, 0);
 }
 
-void mhi2q_probe_record_airplay_bonjour(unsigned int port)
+void probe_record_airplay_bonjour(unsigned int port)
 {
     __sync_lock_test_and_set(&airplay_bonjour_port, port);
     __sync_add_and_fetch(&airplay_bonjour_successes, 1);
 }
 
-void mhi2q_probe_record_airplay_server(void *server)
+void probe_record_airplay_server(void *server)
 {
     __sync_lock_test_and_set(&observed_airplay_server, (uintptr_t)server);
 }

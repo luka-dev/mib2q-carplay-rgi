@@ -26,14 +26,14 @@ static int setup_reported, installed;
 static uint32_t get(void *p,unsigned n) {return *(uint32_t *)((char *)p+n);}
 static void set(void *p,unsigned n,uint32_t v) {*(uint32_t *)((char *)p+n)=v;}
 static int bound(void) {
-    struct mhi2q_si_binding b=mhi2q_si_environment();
+    struct si_binding b=si_environment();
     return b.enabled && b.valid && b.parent==(uint32_t)getppid();
 }
 static void state(void *self,unsigned value) {
 #ifdef SI_TRANSPORT_GUARD_TEST
     ((void (*)(void *,unsigned))(uintptr_t)0x164934)(self,value);
 #else
-    const struct mhi2q_dio_symbols *syms=mhi2q_dio_symbols();
+    const struct dio_symbols *syms=dio_symbols();
     if(syms) ((void (*)(void *,unsigned))(uintptr_t)syms->si_svc_state_fn)(self,value);
 #endif
 }
@@ -45,14 +45,14 @@ static int setup_complete(void *self) {
     if (__sync_bool_compare_and_swap(&setup_reported,0,1)) {
         state(self,1);
 #ifdef MHI2Q_BRIDGE_SI_TRANSPORT
-        (void)mhi2q_now_playing_capture(manager);
+        (void)now_playing_capture(manager);
 #endif
         fputs("[dio-si] external transport setup complete; awaiting native HMI configuration\n",stderr);
 #ifdef CARPLAY_SI_QEMU_HMI
         /* Explicit HMI test peer, linked only into the disposable QNX
          * fixture. Production waits for the actual Java/DSI configuration. */
-        extern void mhi2q_si_qemu_hmi_start(void *);
-        mhi2q_si_qemu_hmi_start(manager);
+        extern void si_qemu_hmi_start(void *);
+        si_qemu_hmi_start(manager);
 #endif
     }
     return 1;
@@ -65,14 +65,14 @@ static int init(void *self,void *device,void *client) {
 #ifdef SI_TRANSPORT_GUARD_TEST
     ((void (*)(void *,void *))(uintptr_t)0x113178)((char *)self+584,device);
 #else
-    const struct mhi2q_dio_symbols *syms=mhi2q_dio_symbols();
+    const struct dio_symbols *syms=dio_symbols();
     if(!syms) return 0;
     ((void (*)(void *,void *))(uintptr_t)syms->sharedptr_assign)((char *)self+584,device);
 #endif
     if(!get(self,536)) set(self,536,(uint32_t)(uintptr_t)client);
 #ifdef MHI2Q_BRIDGE_SI_TRANSPORT
-    extern int mhi2q_si_state_install(void *);
-    if(!mhi2q_si_state_install((void *)(uintptr_t)get(self,536)))return 0;
+    extern int si_state_install(void *);
+    if(!si_state_install((void *)(uintptr_t)get(self,536)))return 0;
 #endif
     (void)__sync_lock_test_and_set(&service,self);
     return setup_complete(self);
@@ -84,31 +84,31 @@ static int setup(void *self) {
 }
 static void notify(void *self,unsigned event) {
 #ifdef MHI2Q_BRIDGE_SI_TRANSPORT
-    if(bound())(void)mhi2q_now_playing_capture(manager);
+    if(bound())(void)now_playing_capture(manager);
 #endif
 #ifdef SI_TRANSPORT_GUARD_TEST
     ((void (*)(void *,unsigned))(uintptr_t)0x1650dc)(self,event);
 #else
-    const struct mhi2q_dio_symbols *syms=mhi2q_dio_symbols();
+    const struct dio_symbols *syms=dio_symbols();
     if(syms) ((void (*)(void *,unsigned))(uintptr_t)syms->si_svc_notify_fn)(self,event);
 #endif
 }
 static void notify_base44(void *base,unsigned event) {
     notify((char *)base-44,event);
 }
-int mhi2q_si_transport_initialized(void *native_manager) {
+int si_transport_initialized(void *native_manager) {
     void *current=__sync_val_compare_and_swap(&service,NULL,NULL);
     return bound() && __sync_val_compare_and_swap(&setup_reported,0,0) &&
         native_manager==manager && current && get(current,536);
 }
-int mhi2q_si_transport_install(void *native_manager) {
-    struct mhi2q_si_binding b=mhi2q_si_environment();
+int si_transport_install(void *native_manager) {
+    struct si_binding b=si_environment();
     const char *mode=getenv("CARPLAY_DIO_OWNER_MODE");
     if(!b.enabled) return 0;
     if(!bound() || !mode || strcmp(mode,"wireless") || !native_manager) return -1;
 #ifdef MHI2Q_BRIDGE_SI_TRANSPORT
-    extern int mhi2q_si_location_install(void);
-    if(!mhi2q_si_location_install())return -1;
+    extern int si_location_install(void);
+    if(!si_location_install())return -1;
 #endif
 #ifdef SI_TRANSPORT_GUARD_TEST
     volatile uint32_t *table=SERVICE_TABLE;
@@ -124,7 +124,7 @@ int mhi2q_si_transport_install(void *native_manager) {
     volatile uint32_t *notify_slot=NOTIFY_SLOT;
     if(*notify_slot!=0x1650d4) return -1;
 #else
-    const struct mhi2q_dio_symbols *syms=mhi2q_dio_symbols();
+    const struct dio_symbols *syms=dio_symbols();
     if(!syms) return -1;
     volatile uint32_t *table=(volatile uint32_t *)(uintptr_t)syms->si_svc_vtable;
     volatile uint32_t *notify_slot=(volatile uint32_t *)(uintptr_t)syms->si_svc_notify_slot;

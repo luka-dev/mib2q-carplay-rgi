@@ -30,7 +30,7 @@ def compile_adapter():
     compiler = 'arm-unknown-nto-qnx6.5.0eabi-gcc'
     args = [compiler, '-std=c99', '-Os', '-Wall', '-Wextra', '-Werror', '-fno-pic',
             '-fno-builtin', '-nostdlib', '-Wl,-Ttext=0x500000', '-Wl,-Tdata=0x510000',
-            '-Wl,--entry=mhi2q_si_transport_install',
+            '-Wl,--entry=si_transport_install',
             *[f'-Wl,--defsym={name}={address}' for name, address in SENTINELS.items()],
             '/src/wireless/receiver_bridge/si_transport.c', '-o',
             '/src/build/si-wireless-offline-re/si_transport.arm']
@@ -170,17 +170,17 @@ def main():
             (0, 0, 0, 1, (800, 480)), (1, 0, 0, 9, (960, 540)),
             (2, 0, 0, 9, (1024, 480)), (3, 1280, 720, 0, (1280, 720))):
         m = Machine(adapter)
-        assert m.call(m.symbols['mhi2q_si_transport_install'], m.manager) == 1
+        assert m.call(m.symbols['si_transport_install'], m.manager) == 1
         init, setup = m.word(0x1a4e18), m.word(0x1a4e1c)
         assert m.call(init, m.service, m.device, HEAP + 0x6000) == 1
         assert m.states == [1] and not m.starts, 'transport setup must not start unconfigured Screen/HID'
         assert m.call(setup, m.service) == 1 and m.states == [1] and not m.starts
-        assert m.call(m.symbols['mhi2q_si_transport_initialized'], m.manager) == 1
+        assert m.call(m.symbols['si_transport_initialized'], m.manager) == 1
         m.configure(mode, width, height, hid)
         assert m.starts == [{'width': dimensions[0], 'height': dimensions[1], 'hid': hid,
                              'touch': [1024, 1024], 'physical': [188, 88]}], m.starts
         m.parent += 1
-        assert m.call(m.symbols['mhi2q_si_transport_initialized'], m.manager) == 0
+        assert m.call(m.symbols['si_transport_initialized'], m.manager) == 0
         cases.append({'mode': mode, **m.starts[0]})
     m = Machine(adapter)
     m.configure(3, 0, 480, 9)

@@ -1304,7 +1304,7 @@ HOOK_EXPORT int _ZN12NmeTransport4RecvER8NmeArrayIhE(void* self, void* out_array
  * boundary lazily calls hook_framework_init() on its first invocation, so all hook-owned
  * work starts on the first real iAP2 call. */
 #if HOOK_WIRELESS
-HOOK_EXPORT int mhi2q_wireless_iap2_receive(unsigned kind,const uint8_t *data,size_t size) {
+HOOK_EXPORT int wireless_iap2_receive(unsigned kind,const uint8_t *data,size_t size) {
     if(!cp_dio_owner_is_wireless()||!getenv("CP_SI_EPOCH")||!data||!size||size>8191||
        (kind==CP_IAP2_BEGIN&&size>4096)||kind>CP_IAP2_FILE)return -1;
     if(hook_framework_init()!=HOOK_OK||g_fw.shutting_down)return 0;
@@ -1373,7 +1373,7 @@ HOOK_EXPORT int mhi2q_wireless_iap2_receive(unsigned kind,const uint8_t *data,si
 done:
     pthread_mutex_unlock(&semantic_rx);return result;
 }
-HOOK_EXPORT int mhi2q_wireless_iap2_outgoing(uint8_t *data,size_t capacity) {
+HOOK_EXPORT int wireless_iap2_outgoing(uint8_t *data,size_t capacity) {
     if(!data||capacity<512||!cp_dio_owner_is_wireless())return -1;
     pthread_mutex_lock(&semantic_tx);int result=0;
     if(semantic_active&&semantic_count) {
@@ -1382,7 +1382,7 @@ HOOK_EXPORT int mhi2q_wireless_iap2_outgoing(uint8_t *data,size_t capacity) {
     }
     pthread_mutex_unlock(&semantic_tx);return result;
 }
-HOOK_EXPORT int mhi2q_wireless_iap2_nmea(const char *sentence,size_t length) {
+HOOK_EXPORT int wireless_iap2_nmea(const char *sentence,size_t length) {
     if(!sentence||length<10||length>160||sentence[0]!='$'||!cp_dio_owner_is_wireless())return -1;
     while(length&&(sentence[length-1]=='\r'||sentence[length-1]=='\n'))--length;
     if(length<10||sentence[length-3]!='*')return -1;

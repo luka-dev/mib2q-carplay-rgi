@@ -108,17 +108,17 @@ def main() -> None:
 \t\tint valid = CFLValidObject( inObject );
 \t\tif( !valid )
 \t\t{
-\t\t\tunsigned index = mhi2q_cf_release_index;
+\t\t\tunsigned index = cf_release_index;
 \t\t\tunsigned n;
 \t\t\tchar line[160];
 \t\t\tint used;
 \t\t\tfor( n = 0; n < 128 && n < index; ++n )
 \t\t\t{
 \t\t\t\tunsigned slot = ( index - 1 - n ) & 127;
-\t\t\t\tif( mhi2q_cf_release_ring[ slot ].object != inObject ) continue;
+\t\t\t\tif( cf_release_ring[ slot ].object != inObject ) continue;
 \t\t\t\tused = snprintf( line, sizeof( line ),
 \t\t\t\t\t"[cfassertcaller-qemu] object=%p caller=%p age=%u\\n",
-\t\t\t\t\tinObject, mhi2q_cf_release_ring[ slot ].caller, n );
+\t\t\t\t\tinObject, cf_release_ring[ slot ].caller, n );
 \t\t\t\tif( used > 0 && used < (int) sizeof( line ) ) write( 2, line, (size_t) used );
 \t\t\t\tif( n > 0 ) break;
 \t\t\t}
@@ -134,7 +134,7 @@ def main() -> None:
 \t\t\tconst uint8_t *raw = (const uint8_t *) inObject;
 \t\t\tint used = snprintf( line, sizeof( line ),
 \t\t\t\t"[cfreturn-qemu] object=%p caller0=%p top=%p topobj=%p bytes=%02x%02x%02x%02x\\n",
-\t\t\t\tinObject, __builtin_return_address( 0 ), mhi2q_cf_release_top_caller,
+\t\t\t\tinObject, __builtin_return_address( 0 ), cf_release_top_caller,
 \t\t\t\tmhi2q_cf_release_top_object, raw ? raw[0] : 0, raw ? raw[1] : 0,
 \t\t\t\traw ? raw[2] : 0, raw ? raw[3] : 0 );
 \t\t\tif( used > 0 && used < (int) sizeof( line ) ) write( 2, line, (size_t) used );
@@ -149,13 +149,13 @@ def main() -> None:
 ''',
                  '''#include "DebugServices.h"
 #ifdef MHI2Q_QEMU_CFRELEASE_ASSERT
-struct mhi2q_cf_release_entry { const void *object; void *caller; };
-extern struct mhi2q_cf_release_entry mhi2q_cf_release_ring[ 128 ];
-extern volatile unsigned mhi2q_cf_release_index;
+struct cf_release_entry { const void *object; void *caller; };
+extern struct cf_release_entry cf_release_ring[ 128 ];
+extern volatile unsigned cf_release_index;
 #endif
 #ifdef MHI2Q_QEMU_ASSERT_STACK
-extern void *volatile mhi2q_cf_release_top_caller;
-extern const void *volatile mhi2q_cf_release_top_object;
+extern void *volatile cf_release_top_caller;
+extern const void *volatile cf_release_top_object;
 #endif
 ''')
     replace_once(support / 'CFCompat.c',
@@ -164,18 +164,18 @@ extern const void *volatile mhi2q_cf_release_top_object;
 \tCFLRelease( inObject );
 }''',
                  '''#ifdef MHI2Q_QEMU_CFRELEASE_ASSERT
-struct mhi2q_cf_release_entry { const void *object; void *caller; };
-struct mhi2q_cf_release_entry mhi2q_cf_release_ring[ 128 ];
-volatile unsigned mhi2q_cf_release_index;
+struct cf_release_entry { const void *object; void *caller; };
+struct cf_release_entry cf_release_ring[ 128 ];
+volatile unsigned cf_release_index;
 #endif
 #ifdef MHI2Q_QEMU_ASSERT_STACK
-void *volatile mhi2q_cf_release_top_caller;
-const void *volatile mhi2q_cf_release_top_object;
+void *volatile cf_release_top_caller;
+const void *volatile cf_release_top_object;
 #endif
 void\tCFRelease( CFTypeRef inObject )
 {
 #ifdef MHI2Q_QEMU_CFRELEASE_ASSERT
-\tunsigned index = __sync_fetch_and_add( &mhi2q_cf_release_index, 1 );
+\tunsigned index = __sync_fetch_and_add( &cf_release_index, 1 );
 \tmhi2q_cf_release_ring[ index & 127 ].object = inObject;
 \tmhi2q_cf_release_ring[ index & 127 ].caller = __builtin_return_address( 0 );
 #endif

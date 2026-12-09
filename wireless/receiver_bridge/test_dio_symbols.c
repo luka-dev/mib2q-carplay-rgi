@@ -1,7 +1,7 @@
 /* Host unit test for wireless/receiver_bridge/dio_symbols.h.
  *
  * Loads real MHI2Q dio_manager ELF32 images (passed on argv as
- * <label>=<path>) and verifies that mhi2q_dio_symbols_resolve_from()
+ * <label>=<path>) and verifies that dio_symbols_resolve_from()
  * resolves all 29 symbols/addresses uniquely and fails closed on
  * corrupted signatures, missing .dynsym entries, or truncated segments.
  */
@@ -105,12 +105,12 @@ int main(int argc, char **argv)
         const char *label = argv[idx];
         const char *path = eq ? eq + 1 : argv[idx];
         struct elf_image img;
-        struct mhi2q_dio_symbols s;
+        struct dio_symbols s;
         if (!load_elf(path, &img)) {
             fprintf(stderr, "FAIL load_elf(%s)\n", path);
             return 1;
         }
-        int ok = mhi2q_dio_symbols_resolve_from(
+        int ok = dio_symbols_resolve_from(
             img.buf + img.rx_off, img.rx_va, img.rx_sz,
             img.buf + img.rw_off, img.rw_va, img.rw_sz,
             elf_dynsym_lookup, &img, &s);
@@ -168,21 +168,21 @@ int main(int argc, char **argv)
 
         /* Negative tests on first image */
         if (idx == 1) {
-            struct mhi2q_dio_symbols bad;
+            struct dio_symbols bad;
             /* 1) Missing dynsym -> fails closed */
-            assert(!mhi2q_dio_symbols_resolve_from(
+            assert(!dio_symbols_resolve_from(
                 img.buf + img.rx_off, img.rx_va, img.rx_sz,
                 img.buf + img.rw_off, img.rw_va, img.rw_sz,
                 fail_lookup, NULL, &bad) && !bad.valid);
             /* 2) Truncated RX -> fails closed */
-            assert(!mhi2q_dio_symbols_resolve_from(
+            assert(!dio_symbols_resolve_from(
                 img.buf + img.rx_off, img.rx_va, 0x1000u,
                 img.buf + img.rw_off, img.rw_va, img.rw_sz,
                 elf_dynsym_lookup, &img, &bad) && !bad.valid);
             /* 3) Corrupted init_fn byte -> fails closed at stage 2 */
             uint32_t off = img.rx_off + (s.init_fn - img.rx_va);
             img.buf[off] ^= 0xffu;
-            assert(!mhi2q_dio_symbols_resolve_from(
+            assert(!dio_symbols_resolve_from(
                 img.buf + img.rx_off, img.rx_va, img.rx_sz,
                 img.buf + img.rw_off, img.rw_va, img.rw_sz,
                 elf_dynsym_lookup, &img, &bad) && !bad.valid && bad.fail_stage == 2);
@@ -190,7 +190,7 @@ int main(int argc, char **argv)
             /* 4) Corrupted CSIService notify thunk -> fails closed at stage 9 */
             off = img.rx_off + (s.si_svc_notify_thunk - img.rx_va);
             img.buf[off] ^= 0xffu;
-            assert(!mhi2q_dio_symbols_resolve_from(
+            assert(!dio_symbols_resolve_from(
                 img.buf + img.rx_off, img.rx_va, img.rx_sz,
                 img.buf + img.rw_off, img.rw_va, img.rw_sz,
                 elf_dynsym_lookup, &img, &bad) && !bad.valid && bad.fail_stage == 9);

@@ -92,7 +92,7 @@ static int si_qemu_position(void *sink,unsigned elapsed,int valid) {
 }
 #endif
 
-void mhi2q_si_qemu_hmi_start(void *manager) {
+void si_qemu_hmi_start(void *manager) {
     uint32_t *m=manager;
     void *dsi=(void *)(uintptr_t)m[480/4];
     uint32_t config[25]={0}, string[10]={0};

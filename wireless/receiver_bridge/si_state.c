@@ -106,8 +106,8 @@ static void *restart(void *self){return emit_event(self,SI_ASI_RESTART,0,0);}
  * SMetaInfo supplies a generic USB volume name; never let it overwrite that
  * identity or enqueue an uncorrelated old-child metadata event. */
 static void *volume_name(void *self,void *info){(void)self;(void)info;return NULL;}
-int mhi2q_si_state_install(void *client) {
-    struct mhi2q_si_binding b=mhi2q_si_environment();
+int si_state_install(void *client) {
+    struct si_binding b=si_environment();
     if(!b.valid||!b.enabled||(uint32_t)getppid()!=b.parent||!client)return 0;
     const char *socket_path=getenv("CP_SI_STATE_SOCKET");
     if(!socket_path||!*socket_path||strlen(socket_path)>=sizeof(endpoint))return 0;

@@ -903,7 +903,7 @@ static int alt_wireless_blocked(void)
 static pthread_once_t cluster_capture_once = PTHREAD_ONCE_INIT;
 static void (*cluster_capture)(const void *, uint32_t);
 static void cluster_capture_resolve(void)
-{ *(void **)(&cluster_capture) = dlsym(RTLD_DEFAULT,"mhi2q_probe_alt_video"); }
+{ *(void **)(&cluster_capture) = dlsym(RTLD_DEFAULT,"probe_alt_video"); }
 static void cluster_capture_native(const void *data, uint32_t length)
 {
     pthread_once(&cluster_capture_once,cluster_capture_resolve);

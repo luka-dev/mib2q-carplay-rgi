@@ -11,7 +11,7 @@
 
 /* Only the guarded property-handoff variant enables this protocol. A positive
  * reply means the bridge drained copy-property and closed the AirPlay port. */
-static int mhi2q_bridge_quiesce_required(void)
+static int bridge_quiesce_required(void)
 {
 #ifdef CARPLAY_REQUIRE_QUIESCE_ALWAYS
     return 1;
@@ -21,7 +21,7 @@ static int mhi2q_bridge_quiesce_required(void)
 #endif
 }
 
-static int mhi2q_bridge_command(uint8_t operation)
+static int bridge_command(uint8_t operation)
 {
     uint8_t request[MHI2Q_RBR_REQUEST_SIZE] = {
         'C', 'P', 'R', 'X', MHI2Q_RBR_VERSION, 0,
@@ -91,14 +91,14 @@ static int mhi2q_bridge_command(uint8_t operation)
            response[5] == MHI2Q_RBR_BUSY ? response[5] : -1;
 }
 
-static inline int mhi2q_bridge_quiesce(void)
+static inline int bridge_quiesce(void)
 {
-    return mhi2q_bridge_command(MHI2Q_RBR_QUIESCE);
+    return bridge_command(MHI2Q_RBR_QUIESCE);
 }
 
-static inline int mhi2q_bridge_wired_drain(void)
+static inline int bridge_wired_drain(void)
 {
-    return mhi2q_bridge_command(MHI2Q_RBR_WIRED_DRAIN);
+    return bridge_command(MHI2Q_RBR_WIRED_DRAIN);
 }
 
 #endif
