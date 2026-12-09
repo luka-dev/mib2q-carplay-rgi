@@ -828,6 +828,14 @@ patch_wireless() {
     rm -rf /mnt/app/root/si-wireless-stage2 /mnt/app/root/hooks/mhi2q_mdns_probe /mnt/app/root/hooks/pf_reload_wireless.sh
     WIRELESS_ACTIVE=1
     echo "  Wireless CarPlay installed (btstack + SI + daemon + rc.local autostart)"
+    if [ -r /tmp/uaputl.cfg ] && awk -F= '
+        /^[ \t]*BroadcastSSID[ \t]*=/ {
+            v = $2; gsub(/["'\'' \t]/, "", v); if (v == "0") found = 1
+        }
+        END { exit !found }
+    ' /tmp/uaputl.cfg 2>/dev/null; then
+        echo "  WARN: /tmp/uaputl.cfg has BroadcastSSID=0 (hidden SSID); enable SSID broadcast in MMI Wi-Fi settings for Wireless CarPlay"
+    fi
 }
 
 uninstall_wireless() {

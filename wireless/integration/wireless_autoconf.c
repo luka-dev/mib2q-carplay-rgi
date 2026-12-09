@@ -643,11 +643,13 @@ static void parse_conman_wlan_json(sqlite3 *db, conman_wlan_state *st)
 /* ---- /tmp/uaputl.cfg parser ----------------------------------------------- */
 
 static int parse_uaputl_cfg(const char *path,
-                            char ssid[33], char psk_hex[65], int *channel)
+                            char ssid[33], char psk_hex[65], int *channel,
+                            int *broadcast_ssid)
 {
     FILE *f = fopen(path, "r");
     if (!f) return -1;
     int got_ssid = 0, got_psk = 0, got_ch = 0;
+    if (broadcast_ssid) *broadcast_ssid = -1;
     char line[512];
     while (fgets(line, sizeof(line), f)) {
         const char *p = line;
@@ -676,6 +678,12 @@ static int parse_uaputl_cfg(const char *path,
             if (!end || *end != '\0' || ch < 1 || ch > 11) { fclose(f); return -1; }
             *channel = (int)ch;
             ++got_ch;
+        } else if (broadcast_ssid && klen == 13 && memcmp(p, "BroadcastSSID", 13) == 0) {
+            char *end = NULL;
+            long bs = strtol(val, &end, 10);
+            if (end && *end == '\0' && (bs == 0 || bs == 1)) {
+                *broadcast_ssid = (int)bs;
+            }
         }
     }
     fclose(f);
@@ -1100,13 +1108,19 @@ int main(int argc, char **argv)
     }
 
     char ssid[33] = {0}, psk_hex[65] = {0};
-    int channel = 0;
-    if (parse_uaputl_cfg(cfg_path, ssid, psk_hex, &channel) != 0) {
+    int channel = 0, broadcast_ssid = -1;
+    if (parse_uaputl_cfg(cfg_path, ssid, psk_hex, &channel, &broadcast_ssid) != 0) {
         sqlite3_close(db);
         erase_buf(&cm, sizeof(cm));
         erase_buf(&pins, sizeof(pins));
         fprintf(stderr, "wireless_autoconf: waiting for valid %s\n", cfg_path);
         return 75;
+    }
+    if (broadcast_ssid == 0) {
+        fprintf(stderr,
+                "wireless_autoconf: WARN: %s has BroadcastSSID=0 (hidden SSID); "
+                "enable SSID broadcast in MMI Wi-Fi settings for Wireless CarPlay\n",
+                cfg_path);
     }
 
     uint8_t expected_psk[32];

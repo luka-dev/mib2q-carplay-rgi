@@ -438,6 +438,15 @@ def main() -> None:
         locker.close()
         assert p_timeout.returncode == 75
 
+        # 15. BroadcastSSID=0 emits a clear warning to stderr without failing config generation.
+        orig_cfg = cfg.read_text()
+        cfg.write_text(orig_cfg + "BroadcastSSID=0\n")
+        r_hidden = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+        assert "BroadcastSSID=0" in r_hidden.stderr
+        cfg.write_text(orig_cfg + "BroadcastSSID=1\n")
+        r_visible = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+        assert "BroadcastSSID=0" not in r_visible.stderr
+
     print("wireless_autoconf host tests: PASS")
 
 

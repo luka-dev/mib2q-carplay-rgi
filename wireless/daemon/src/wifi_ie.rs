@@ -644,6 +644,46 @@ pub fn install_on_qnx_with_bss(bt_mac: [u8; 6], device_id: [u8; 6]) -> Result<bo
     install_on_qnx_with_bss_and_internet(bt_mac, device_id).map(|(started, _)| started)
 }
 
+/// Parse `BroadcastSSID` from `/tmp/uaputl.cfg` via plain text (no radio ioctls).
+pub fn parse_uaputl_cfg_broadcast_ssid(contents: &str) -> Option<u8> {
+    for raw in contents.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "BroadcastSSID" {
+            continue;
+        }
+        let val = val
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim();
+        if let Ok(parsed) = val.parse::<u8>()
+            && (parsed == 0 || parsed == 1)
+        {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "nto")]
+fn warn_if_hidden_ssid_on_qnx() {
+    if let Ok(contents) = std::fs::read_to_string("/tmp/uaputl.cfg")
+        && parse_uaputl_cfg_broadcast_ssid(&contents) == Some(0)
+    {
+        eprintln!(
+            "[wifi-ie] WARN: /tmp/uaputl.cfg has BroadcastSSID=0; enable SSID broadcast in MMI Wi-Fi settings for Wireless CarPlay"
+        );
+    }
+}
+
 /// Same as `install_on_qnx_with_bss`, also returning the exact `InternetAccess`
 /// flag that was installed so the monitor starts with the same applied state
 /// without a TOCTOU gap if `/tmp/carplay_settings` changes mid-install.
@@ -652,6 +692,7 @@ pub fn install_on_qnx_with_bss_and_internet(
     bt_mac: [u8; 6],
     device_id: [u8; 6],
 ) -> Result<(bool, bool), String> {
+    warn_if_hidden_ssid_on_qnx();
     let cfg = WifiIeConfig::from_env()?;
     let internet = effective_wifi_internet_setting();
     let ie_off = device_ie_with_internet(bt_mac, device_id, false);
@@ -1414,5 +1455,13 @@ MAC Address: invalid\n";
             ]
         );
         assert!(parse_sta_macs("Number of STA = 0\n").is_empty());
+    }
+
+    #[test]
+    fn parses_uaputl_cfg_broadcast_ssid() {
+        assert_eq!(parse_uaputl_cfg_broadcast_ssid("SSID=\"Audi\"\nBroadcastSSID=0\n"), Some(0));
+        assert_eq!(parse_uaputl_cfg_broadcast_ssid("BroadcastSSID = \"1\"\n"), Some(1));
+        assert_eq!(parse_uaputl_cfg_broadcast_ssid("# BroadcastSSID=0\nSSID=\"Audi\"\n"), None);
+        assert_eq!(parse_uaputl_cfg_broadcast_ssid("BroadcastSSID=invalid\n"), None);
     }
 }
