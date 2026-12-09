@@ -951,6 +951,9 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         CallStartTime[] durations = noDurations();
         long now = System.currentTimeMillis();
         boolean hasActive = false, hasHeld = false, hasPending = false;
+        String[] prevIds = new String[SLOTS];
+        long[] prevSince = new long[SLOTS];
+        for (int k = 0; k < SLOTS; k++) { prevIds[k] = activeIds[k]; prevSince[k] = activeSince[k]; }
         int n = 0;
         for (int i = 0; i < calls.length && n < SLOTS; i++) {
             CallState c = calls[i];
@@ -966,8 +969,13 @@ public class GatedPhoneService implements CombiBAPServicePhone {
             infos[n] = new CombiBAPCallInfo(name(c), str(c.phoneNumber), BAP_CALL_TYPE_VOICE, 0);
             if (st == BAP_ACTIVE || st == BAP_HELD) {
                 String id = str(c.uniqueCallID);
-                if (!id.equals(activeIds[n])) { activeIds[n] = id; activeSince[n] = now; }
-                durations[n] = elapsed(now - activeSince[n]);
+                long since = now;
+                for (int k = 0; k < SLOTS; k++) {
+                    if (id.equals(prevIds[k])) { since = prevSince[k]; break; }
+                }
+                activeIds[n] = id;
+                activeSince[n] = since;
+                durations[n] = elapsed(now - since);
             } else {
                 activeIds[n] = null;
             }
@@ -1050,11 +1058,11 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         stockBattery = b;
         if (!gated) real.updateMobileBatteryLevel(b);
     }
-    public void updateMissedCalls(CombiBAPCallStackEntry[] acombibapcallstackentry) { real.updateMissedCalls(acombibapcallstackentry); }
-    public void updateReceivedCalls(CombiBAPCallStackEntry[] acombibapcallstackentry) { real.updateReceivedCalls(acombibapcallstackentry); }
-    public void updateDialedNumbers(CombiBAPCallStackEntry[] acombibapcallstackentry) { real.updateDialedNumbers(acombibapcallstackentry); }
-    public void updateRingToneMuteState(boolean flag) { real.updateRingToneMuteState(flag); }
-    public void updateAutomaticRedialActive(boolean flag) { real.updateAutomaticRedialActive(flag); }
-    public void updateAutomaticRedialExtendedInfo(int i, String s, String s1, int j) { real.updateAutomaticRedialExtendedInfo(i, s, s1, j); }
-    public void updateSupportedServiceNumbers(boolean flag, boolean flag1, boolean flag2, boolean flag3) { real.updateSupportedServiceNumbers(flag, flag1, flag2, flag3); }
+    public synchronized void updateMissedCalls(CombiBAPCallStackEntry[] acombibapcallstackentry) { if (!gated) real.updateMissedCalls(acombibapcallstackentry); }
+    public synchronized void updateReceivedCalls(CombiBAPCallStackEntry[] acombibapcallstackentry) { if (!gated) real.updateReceivedCalls(acombibapcallstackentry); }
+    public synchronized void updateDialedNumbers(CombiBAPCallStackEntry[] acombibapcallstackentry) { if (!gated) real.updateDialedNumbers(acombibapcallstackentry); }
+    public synchronized void updateRingToneMuteState(boolean flag) { if (!gated) real.updateRingToneMuteState(flag); }
+    public synchronized void updateAutomaticRedialActive(boolean flag) { if (!gated) real.updateAutomaticRedialActive(flag); }
+    public synchronized void updateAutomaticRedialExtendedInfo(int i, String s, String s1, int j) { if (!gated) real.updateAutomaticRedialExtendedInfo(i, s, s1, j); }
+    public synchronized void updateSupportedServiceNumbers(boolean flag, boolean flag1, boolean flag2, boolean flag3) { if (!gated) real.updateSupportedServiceNumbers(flag, flag1, flag2, flag3); }
 }

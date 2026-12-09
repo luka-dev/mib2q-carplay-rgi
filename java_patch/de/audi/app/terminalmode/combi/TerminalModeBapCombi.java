@@ -663,7 +663,11 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
                 com.luka.carplay.framework.Log.i("CoverArt",
                     "BAP playPosition total=" + total + "s pos=" + pos + "s");
             }
-            if (total == 0) {
+            /* VC AsgAudioTimeController marks kDpidMediaTimeValid only when both
+             * elapsed and total are <= 0x8ACE (35534 s); clamp invalid/negative
+             * or over-range values to 65535 (unknown) instead of letting VC
+             * blank the timer. */
+            if (total <= 0 || pos < 0 || total > 35534 || pos > 35534) {
                 this.this$0
                     .bapService
                     .updatePlayPosition(

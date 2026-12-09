@@ -928,6 +928,10 @@ public class BAPBridge {
                 catch (Throwable t) { Log.w(TAG, "onShutdown: destination distance clear failed: " + t); }
                 try { appConnectorNavi.updateTimeToDestination(0, 0, -1); }
                 catch (Throwable t) { Log.w(TAG, "onShutdown: destination time clear failed: " + t); }
+                try {
+                    appConnectorNavi.updateDestinationInfo(
+                        new CombiBAPDestinationInfo(new CombiBAPNaviDestination()));
+                } catch (Throwable t) { Log.w(TAG, "onShutdown: destination info clear failed: " + t); }
                 try { appConnectorNavi.updateLaneGuidance(false, new CombiBAPNaviLaneGuidanceData[0]); }
                 catch (Throwable t) { Log.w(TAG, "onShutdown: lane guidance clear failed: " + t); }
                 /* CarPlay RGI no longer owns FctIDs 19/20. Keep the rest of native RG
@@ -1247,6 +1251,7 @@ public class BAPBridge {
                 dest = limitUtf8(dest, 50);
                 CombiBAPNaviDestination naviDest =
                     new CombiBAPNaviDestination("", "", dest, "", "", "", "");
+                naviDest.setPOIInfo(255, dest);
                 CombiBAPDestinationInfo destInfo = new CombiBAPDestinationInfo(naviDest);
                 appConnectorNavi.updateDestinationInfo(destInfo);
             }

@@ -928,7 +928,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 case 2:
                     return PlaybackInfoChangedEvent.PlaybackState.PAUSED;
                 case 3:
-                    return PlaybackInfoChangedEvent.PlaybackState.SEEKBACKWARD;
+                    return PlaybackInfoChangedEvent.PlaybackState.SEEKFORWARD;
                 case 4:
                     return PlaybackInfoChangedEvent.PlaybackState.SEEKBACKWARD;
             }
