@@ -4,14 +4,18 @@
 Reads the verified stock PA00003_1420_Apl.bin from amp_rollback_SWUP/, applies:
   1. V850 SinkNr 0x32 MOST channel labels: 0x13/0x14 (BCL/BCR) -> 0x0D/0x0F (TFL/TFR)
   2. V850 outer_api18_writer hook (0x000AA7DA -> cave 0x000EE840):
-     - Bank 2 (SinkNr 0x32, 5.1.2): force pair_b[8:10] = 0.0 dB (1.0f) so discrete Height
-       plays regardless of MMI 3D Effect setting.
-     - Bank 1 & 2 (5.1 & 5.1.2) when MMI 3D Effect = Off (pair_b[8] == -99): mute
-       pair_b[0..7] (-100 dB) so 3D Effect = Off is true 3D-off without Symphoria bleed.
-  3. V850 matrix writer hook (loc_A9138 @ 0x000A9138 -> cave 0x000EE8A0):
-     - Bank 1 & 2 (5.1 & 5.1.2): mute -3 dB Front L/R bleed into rear/effect buses
-       (busLs, busRs, bus6, bus7; r26 >= 4, r13 <= 1 -> -100 dB). Stereo Bank 0 untouched.
-  4. SHARC SPI stream (Apl +0x01014, exact length 0x27764):
+     - Bank 2 (SinkNr 0x32, 5.1.2): scale discrete Height pair_b[8:10] by MMI 3D Effect:
+       Off (row 1) = 0.0 dB, Low (row 2) = +2.0 dB, Med (row 3) = +4.0 dB, High (row 4) = +6.0 dB.
+     - Bank 1 & 2 (5.1 & 5.1.2) when MMI 3D Effect = Off (row 1): mute Symphoria pair_b
+       (-100 dB) so 3D Effect = Off is true 3D-off without Symphoria bleed.
+  3. V850 matrix writer hook (loc_A9138 @ 0x000A9138 -> cave 0x000EE8B0):
+     - Bank 1 & 2 (5.1 & 5.1.2): eliminate crosstalk in matrix (out <= 3 mutes in != out,
+       removing C->L/R, L/R->C, and L/R/C/Ls/Rs->LFE bleed; out >= 4 mutes in <= 1,
+       removing Front L/R -> Ls/Rs/Effect bleed). Stereo Bank 0 untouched.
+  4. V850 C4AB7 loudness builder patch (0x000A8984):
+     - Replace `ld.h [r18], r17` with `mov r0, r17; nop` so all 16 volume banks of C4AB7
+       (55 Hz / 10 kHz / 4.5 kHz) are built flat at 0.0 dB without ODIS-E dataset flash.
+  5. SHARC SPI stream (Apl +0x01014, exact length 0x27764):
      - first_b port_ids [3..4]: [97, 97] -> [36, 37] (TopFrontL/R)
      - Hook 0x124EA8 -> 0x1331B0: when DM(0xC0260) >= 0.5f (Bank 2), copy port 36 -> port 40
        (Height L) and port 37 -> port 41 (Height R), and zero ports 36/37 to prevent C-pillar bleed.
@@ -80,7 +84,7 @@ def patch_v850(buf: bytearray) -> None:
 
     cave1_off = 0x0AE840
     cave1_pc = APL_BASE + cave1_off
-    assert buf[cave1_off : cave1_off + 96] == b"\xff" * 96, "Cave 0x0AE840 not empty"
+    assert buf[cave1_off : cave1_off + 112] == b"\xff" * 112, "Cave 0x0AE840 not empty"
     buf[hook_off : hook_off + 4] = v850_jr32(hook_pc, cave1_pc)
 
     # Cave 1 (0x000EE840):
@@ -91,21 +95,29 @@ def patch_v850(buf: bytearray) -> None:
     #   blt normal            ; cond=0x6
     #   cmp 15, r12           ; 0x626f -> r12 > 15 means pair_b[8..9] (17, 19)
     #   ble check_true_3d_off ; cond=0x7
-    #   cmp 2, r1             ; 0x0a62 -> Bank 2 only for discrete Height 0 dB
-    #   bnz normal            ; cond=0xA
-    #   mov r0, r11           ; 0x5800 -> force 0.0 dB
+    #   cmp 2, r1             ; 0x0a62 -> Bank 2 only for discrete Height
+    #   bnz check_true_3d_off ; cond=0xA (Bank 1 5.1: apply 3D Off mute to pair_b[8..9] too)
+    #   cmp 1, r27            ; 0xda61 -> r27 <= 1 (Off / bypass) -> 0.0 dB
+    #   ble height_zero       ; cond=0x7
+    #   addi -1, r27, r11     ; 0x5e1b 0xffff -> 1 (Low), 2 (Med), 3 (High)
+    #   shl 2, r11            ; 0x5ac2 -> *4
+    #   mov r11, r1           ; 0x080b
+    #   shl 2, r1             ; 0x0ac2 -> *16
+    #   add r1, r11           ; 0x59c1 -> *20 -> +2.0 / +4.0 / +6.0 dB
+    #   jr 0x000AA822
+    # height_zero:
+    #   mov r0, r11           ; 0x5800 -> 0.0 dB
     #   jr 0x000AA822
     # check_true_3d_off:
-    #   ld.b 17[r6], r15      ; 0x7f06 0x0011 -> active row pair_b[8]
-    #   movea -99, r0, r1     ; 0x0e20 0xff9d -> Row 1 (MMI 3D Effect = Off)
-    #   cmp r1, r15           ; 0x79e1
+    #   cmp 1, r27            ; 0xda61 -> Row 1 (MMI 3D Effect = Off)
     #   bnz normal            ; cond=0xA
-    #   movea -1000, r0, r11  ; 0x5e20 0xfc18 -> mute pair_b[0..7] (-100 dB)
+    #   movea -1000, r0, r11  ; 0x5e20 0xfc18 -> mute Symphoria pair_b (-100 dB)
     #   jr 0x000AA822
     # normal:
     #   cmp r0, r27           ; 0xd9e0
-    #   bgt +6                ; cond=0xF
+    #   bgt after1            ; cond=0xF
     #   jr 0x000AA822
+    # after1:
     #   jr 0x000AA7DE
     c1 = bytearray()
     pc1 = lambda: cave1_pc + len(c1)
@@ -117,21 +129,31 @@ def patch_v850(buf: bytearray) -> None:
     c1 += struct.pack("<H", 0x626F)  # cmp 15, r12
     ble_3d = len(c1); c1 += b"\x00\x00"
     c1 += struct.pack("<H", 0x0A62)  # cmp 2, r1
-    bnz1 = len(c1); c1 += b"\x00\x00"
+    bnz_3d = len(c1); c1 += b"\x00\x00"
+    c1 += struct.pack("<H", 0xDA61)  # cmp 1, r27
+    ble_hz = len(c1); c1 += b"\x00\x00"
+    c1 += struct.pack("<HH", 0x5E1B, 0xFFFF)  # addi -1, r27, r11
+    c1 += struct.pack("<H", 0x5AC2)  # shl 2, r11
+    c1 += struct.pack("<H", 0x080B)  # mov r11, r1
+    c1 += struct.pack("<H", 0x0AC2)  # shl 2, r1
+    c1 += struct.pack("<H", 0x59C1)  # add r1, r11
+    c1 += v850_jr32(pc1(), 0x000AA822)
+
+    hz_pc = pc1()
+    c1[ble_hz : ble_hz + 2] = v850_bcond(0x7, cave1_pc + ble_hz, hz_pc)
     c1 += struct.pack("<H", 0x5800)  # mov r0, r11
     c1 += v850_jr32(pc1(), 0x000AA822)
 
     chk3d_pc = pc1()
     c1[ble_3d : ble_3d + 2] = v850_bcond(0x7, cave1_pc + ble_3d, chk3d_pc)
-    c1 += struct.pack("<HH", 0x7F06, 0x0011)  # ld.b 17[r6], r15
-    c1 += struct.pack("<HH", 0x0E20, 0xFF9D)  # movea -99, r0, r1
-    c1 += struct.pack("<H", 0x79E1)           # cmp r1, r15
+    c1[bnz_3d : bnz_3d + 2] = v850_bcond(0xA, cave1_pc + bnz_3d, chk3d_pc)
+    c1 += struct.pack("<H", 0xDA61)  # cmp 1, r27
     bnz2 = len(c1); c1 += b"\x00\x00"
     c1 += struct.pack("<HH", 0x5E20, 0xFC18)  # movea -1000, r0, r11
     c1 += v850_jr32(pc1(), 0x000AA822)
 
     norm1_pc = pc1()
-    for pos, cond in ((bz1, 0x2), (blt1, 0x6), (bnz1, 0xA), (bnz2, 0xA)):
+    for pos, cond in ((bz1, 0x2), (blt1, 0x6), (bnz2, 0xA)):
         c1[pos : pos + 2] = v850_bcond(cond, cave1_pc + pos, norm1_pc)
 
     c1 += bytes.fromhex("e0 d9")  # cmp r0, r27
@@ -140,51 +162,75 @@ def patch_v850(buf: bytearray) -> None:
     after1_pc = pc1()
     c1[bgt1 : bgt1 + 2] = v850_bcond(0xF, cave1_pc + bgt1, after1_pc)
     c1 += v850_jr32(pc1(), 0x000AA7DE)
+    assert len(c1) <= 112, f"Cave 1 overflow: {len(c1)}"
     buf[cave1_off : cave1_off + len(c1)] = c1
 
-    # 3. Matrix writer hook at loc_A9138 (Flash 0x000A9138 / Apl 0x069138) -> cave 0x000EE8A0 (Apl 0x0AE8A0)
+    # 3. Matrix writer hook at loc_A9138 (Flash 0x000A9138 / Apl 0x069138) -> cave 0x000EE8B0 (Apl 0x0AE8B0)
     mhook_off = 0x069138
     mhook_pc = APL_BASE + mhook_off
     assert buf[mhook_off : mhook_off + 4] == bytes.fromhex("20 0e 22 fc"), "Unexpected bytes at 0x069138"
 
-    cave2_off = 0x0AE8A0
+    cave2_off = 0x0AE8B0
     cave2_pc = APL_BASE + cave2_off
-    assert buf[cave2_off : cave2_off + 48] == b"\xff" * 48, "Cave 0x0AE8A0 not empty"
+    assert buf[cave2_off : cave2_off + 64] == b"\xff" * 64, "Cave 0x0AE8B0 not empty"
     buf[mhook_off : mhook_off + 4] = v850_jr32(mhook_pc, cave2_pc)
 
-    # Cave 2 (0x000EE8A0):
-    #   cmp 4, r26            ; 0xd264 -> out >= 4 (busLs/busRs/bus6/bus7)
-    #   blt mnorm             ; cond=0x6
-    #   cmp 1, r13            ; 0x6a61 -> in <= 1 (Front L / Front R)
-    #   bgt mnorm             ; cond=0xF
+    # Cave 2 (0x000EE8B0):
     #   ld.bu -0x3D90[gp], r1 ; 84 0f 71 c2 -> Bank 1 (5.1) or Bank 2 (5.1.2)
     #   cmp 1, r1             ; 0x0a61
-    #   blt mnorm             ; cond=0x6
-    #   movea -1000, r0, r12  ; 0x6620 0xfc18 -> mute -3 dB L/R bleed
+    #   blt mnorm             ; cond=0x6 (Stereo Bank 0 untouched)
+    #   cmp 3, r26            ; 0xd263 -> out <= 3 (busL/busR/busC/busLFE)
+    #   bgt check_rear        ; cond=0xF
+    #   cmp r13, r26          ; 0xd1ed -> in == out?
+    #   bz mnorm              ; cond=0x2
+    #   movea -1000, r0, r12  ; 0x6620 0xfc18 -> mute off-diagonal L/R/C/LFE bleed
+    #   br mnorm              ; cond=0x5
+    # check_rear:
+    #   cmp 1, r13            ; 0x6a61 -> in <= 1 (Front L/R)
+    #   bgt mnorm             ; cond=0xF
+    #   movea -1000, r0, r12  ; 0x6620 0xfc18 -> mute -3 dB L/R bleed into Ls/Rs/Effect
     # mnorm:
     #   movea -990, r0, r1    ; 20 0e 22 fc (restored from 0x000A9138)
     #   jr 0x000A913C
     c2 = bytearray()
     pc2 = lambda: cave2_pc + len(c2)
-    c2 += struct.pack("<H", 0xD264)  # cmp 4, r26
-    m_blt1 = len(c2); c2 += b"\x00\x00"
-    c2 += struct.pack("<H", 0x6A61)  # cmp 1, r13
-    m_bgt1 = len(c2); c2 += b"\x00\x00"
     c2 += bytes.fromhex("84 0f 71 c2")
     c2 += struct.pack("<H", 0x0A61)  # cmp 1, r1
-    m_blt2 = len(c2); c2 += b"\x00\x00"
+    m_blt_bank = len(c2); c2 += b"\x00\x00"
+    c2 += struct.pack("<H", 0xD263)  # cmp 3, r26
+    m_bgt_rear = len(c2); c2 += b"\x00\x00"
+    c2 += struct.pack("<H", 0xD1ED)  # cmp r13, r26
+    m_bz_diag = len(c2); c2 += b"\x00\x00"
+    c2 += struct.pack("<HH", 0x6620, 0xFC18)  # movea -1000, r0, r12
+    m_br_done = len(c2); c2 += b"\x00\x00"
+
+    rear_pc = pc2()
+    c2[m_bgt_rear : m_bgt_rear + 2] = v850_bcond(0xF, cave2_pc + m_bgt_rear, rear_pc)
+    c2 += struct.pack("<H", 0x6A61)  # cmp 1, r13
+    m_bgt_in = len(c2); c2 += b"\x00\x00"
     c2 += struct.pack("<HH", 0x6620, 0xFC18)  # movea -1000, r0, r12
 
     mnorm_pc = pc2()
-    for pos, cond in ((m_blt1, 0x6), (m_bgt1, 0xF), (m_blt2, 0x6)):
+    for pos, cond in (
+        (m_blt_bank, 0x6),
+        (m_bz_diag, 0x2),
+        (m_br_done, 0x5),
+        (m_bgt_in, 0xF),
+    ):
         c2[pos : pos + 2] = v850_bcond(cond, cave2_pc + pos, mnorm_pc)
 
     c2 += bytes.fromhex("20 0e 22 fc")
     c2 += v850_jr32(pc2(), 0x000A913C)
+    assert len(c2) <= 64, f"Cave 2 overflow: {len(c2)}"
     buf[cave2_off : cave2_off + len(c2)] = c2
 
+    # 4. Flatten C4AB7 loudness (0x000A8984 / Apl 0x068984): ld.h [r18], r17 -> mov r0, r17; nop
+    c4_off = 0x068984
+    assert buf[c4_off : c4_off + 4] == struct.pack("<HH", 0x8F32, 0x0000), "Unexpected bytes at 0x068984"
+    buf[c4_off : c4_off + 4] = struct.pack("<HH", 0x8800, 0x0000)
+
     print(
-        f"[+] Patched V850: Sink 0x32 -> 0x0D/0x0F, "
+        f"[+] Patched V850: Sink 0x32 -> 0x0D/0x0F, C4AB7 flat 0 dB, "
         f"pair_b cave ({len(c1)} B @ 0x{cave1_pc:06X}), "
         f"matrix cave ({len(c2)} B @ 0x{cave2_pc:06X})"
     )
