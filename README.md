@@ -364,7 +364,7 @@ Both settings require an external amplifier and active audio processing. [Sound 
 | **Maneuver Cards Position** — Left / Center / Right | Moves the phone's turn cards and arrival time on the cluster map during the session. Available with Maps on Cluster. |
 | **Route Guidance** — On / Off | Shows or hides the car's turn arrows in the cluster and HUD immediately. |
 | **Map Cards during Guidance** — Hidden / Shown | Shows or hides the phone's turn cards alongside the car's own guidance. Available with Maps on Cluster and Route Guidance enabled. |
-| **Guidance Maneuver Preview** — Always next maneuver / Follow road when far | Shows the next turn early, or a straight-ahead arrow until you get closer. Available with Route Guidance enabled. |
+| **Guidance Maneuver Preview** — Always next maneuver / Follow road when far / Hidden | Shows the next turn early, a straight-ahead arrow until you get closer, or hides the cluster and HUD guidance until the turn is near (350 m in town, 1600 m on highways). While hidden, the status bar text and the left steering-wheel roller keep working. Available with Route Guidance enabled. |
 
 ### Controls
 
