@@ -235,7 +235,7 @@ public final class CarPlayBtProfileGuard {
     private static final Map lastDisconnectMs = new HashMap();
     private static final Set activeKnownBtMacs = new HashSet();
     private static final Set activeUnknownBtMacs = new HashSet();
-    private static final Set forgottenBtMacs = new HashSet();
+    private static final Map forgottenBtMacs = new HashMap();
     private static final Map lastNewProbeMs = new HashMap();
     private static final Map disconnectedDevices = new HashMap();
     private static Timer graceTimer;
@@ -245,6 +245,7 @@ public final class CarPlayBtProfileGuard {
     private static final long RESTORE_DEBOUNCE_MS = 2000L;
     private static int lastPowerState = -1;
     private static boolean powerStandby = false;
+    private static final Object STANDBY_PUBLISH_LOCK = new Object();
     private static int lastClampSState = -1;
     private static int lastBtWakeState = -1;
     private static long lastPowerWakeMs = 0L;
@@ -328,6 +329,7 @@ public final class CarPlayBtProfileGuard {
             disconnectedDevices.clear();
             cachedDevices = null;
             lastPowerState = -1;
+            powerStandby = false;
             lastClampSState = -1;
             lastBtWakeState = -1;
             lastPowerWakeMs = 0L;
@@ -740,11 +742,12 @@ public final class CarPlayBtProfileGuard {
 
     /** Suppress one-shot new-peer BT probing while a phone deleted in MMI stays connected over BT. */
     public static void suppressNewProbeForMac(String btKeyOrMac) {
+        if (btKeyOrMac == null) return;
         String norm = normalizeSdkPeerKey(btKeyOrMac);
         if (norm == null) norm = normalizeCanonicalMac(btKeyOrMac);
         if (norm == null) return;
         synchronized (LOCK) {
-            forgottenBtMacs.add(norm);
+            forgottenBtMacs.put(norm, Boolean.FALSE);
             knownMacs.remove(norm);
             activeKnownBtMacs.remove(norm);
             activeUnknownBtMacs.remove(norm);
@@ -1040,7 +1043,7 @@ public final class CarPlayBtProfileGuard {
         int svc = req.getBtServiceType();
         boolean blockNow = false;
         synchronized (LOCK) {
-            if (!isCarPlaySessionActive()) return;
+            if (!isAnyCarPlayActive()) return;
             refreshLocked();
             if (!isActiveCarPlayPeerLocked(norm)) return;
             if ((svc & ALL_BLOCKED_MASK) != 0) {
@@ -1129,7 +1132,7 @@ public final class CarPlayBtProfileGuard {
         }
         /* Publish standby=0 before the wake event so the daemon is unblocked first. */
         if (standbyChange != -1) {
-            publishStandby(standbyChange == 1, state, nowMs);
+            publishStandby(state, nowMs);
         }
         if (fireWake) {
             emitWakeEvent("power", nowMs);
@@ -1155,7 +1158,7 @@ public final class CarPlayBtProfileGuard {
             }
         }
         if (leftStandby) {
-            publishStandby(false, -1, nowMs);
+            publishStandby(-1, nowMs);
         }
         if (fireWake) {
             emitWakeEvent("power", nowMs);
@@ -1169,12 +1172,18 @@ public final class CarPlayBtProfileGuard {
         }
     }
 
-    private static void publishStandby(boolean standby, int state, long nowMs) {
-        Log.i(TAG, "MMI power standby=" + (standby ? 1 : 0) + " (powerState=" + state + ") at " + nowMs);
-        try {
-            CarPlaySettingsUi.setPowerStandby(standby);
-        } catch (Throwable t) {
-            Log.w(TAG, "standby publish failed: " + t);
+    private static void publishStandby(int state, long nowMs) {
+        synchronized (STANDBY_PUBLISH_LOCK) {
+            boolean standby;
+            synchronized (LOCK) {
+                standby = powerStandby;
+            }
+            Log.i(TAG, "MMI power standby=" + (standby ? 1 : 0) + " (powerState=" + state + ") at " + nowMs);
+            try {
+                CarPlaySettingsUi.setPowerStandby(standby);
+            } catch (Throwable t) {
+                Log.w(TAG, "standby publish failed: " + t);
+            }
         }
     }
 
@@ -1322,14 +1331,15 @@ public final class CarPlayBtProfileGuard {
                     if (!isBlockedDeviceLocked(norm)) {
                         if (knownMacs.contains(norm)) {
                             forgottenBtMacs.remove(norm);
-                        } else if (active != 0 && forgottenBtMacs.contains(norm)) {
+                        } else if (active != 0 && forgottenBtMacs.containsKey(norm)) {
+                            forgottenBtMacs.put(norm, Boolean.TRUE);
                             seenForgotten.add(norm);
                         }
                         /* MMI-initiated brand-new BT phone probe: when a phone not yet in known=/denied=
                          * connects via stock Bluetooth, trigger one bounded CarPlay SDP+RFCOMM probe so
                          * iPhones prompt "Use CarPlay?" immediately without waiting for iOS to initiate. */
                         if (wirelessOn && !knownMacs.contains(norm) && !deniedMacs.contains(norm)
-                                && !fallbackMacs.contains(norm) && !forgottenBtMacs.contains(norm)) {
+                                && !fallbackMacs.contains(norm) && !forgottenBtMacs.containsKey(norm)) {
                             if (active != 0) {
                                 seenActiveUnknown.add(norm);
                                 if (wirelessDaemonReady && !powerStandby && !activeUnknownBtMacs.contains(norm)
@@ -1441,9 +1451,10 @@ public final class CarPlayBtProfileGuard {
                     }
                 }
                 if (!forgottenBtMacs.isEmpty()) {
-                    Iterator fit = forgottenBtMacs.iterator();
+                    Iterator fit = forgottenBtMacs.entrySet().iterator();
                     while (fit.hasNext()) {
-                        if (!seenForgotten.contains(fit.next())) {
+                        Map.Entry e = (Map.Entry) fit.next();
+                        if (!seenForgotten.contains(e.getKey()) && Boolean.TRUE.equals(e.getValue())) {
                             fit.remove();
                         }
                     }

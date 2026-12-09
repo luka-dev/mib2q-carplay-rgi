@@ -320,6 +320,7 @@ public final class CarPlayBtProfileGuardTest {
         probe.delete();
         writeFile(policy, "version=1\nwireless=1\nauto=1\n");
         TrustedDevice deletedPhone = device("AA:BB:CC:DD:EE:FF", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
+        CarPlayBtProfileGuard.suppressNewProbeForMac(null);
         CarPlayBtProfileGuard.suppressNewProbeForMac("bt:FF:EE:DD:CC:BB:AA");
         CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ deletedPhone }, 1, 600000L);
         check(!probe.exists(), "suppressed deleted phone must not immediately trigger new-peer BT probe");
@@ -330,6 +331,13 @@ public final class CarPlayBtProfileGuardTest {
         CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[0], 1, 601000L);
         CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ deletedPhone }, 1, 670000L);
         check(probe.exists(), "after BT disconnect/reconnect, one-shot probe must work again");
+        // An empty snapshot before a deleted phone is seen active must not clear suppression prematurely.
+        probe.delete();
+        CarPlayBtProfileGuard.suppressNewProbeForMac("bt:22:33:44:55:66:77");
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[0], 1, 670500L);
+        TrustedDevice deletedPhone2 = device("77:66:55:44:33:22", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ deletedPhone2 }, 1, 670600L);
+        check(!probe.exists(), "suppression must survive empty snapshot before device is seen active");
 
         // 7. Known fallback peer must wake wireless-daemon on BT reconnect (0 -> active)
         //    without spamming every 15s while staying continuously connected on BT audio.

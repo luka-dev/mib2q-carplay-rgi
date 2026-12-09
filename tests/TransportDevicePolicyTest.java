@@ -298,6 +298,16 @@ public final class TransportDevicePolicyTest {
             TMDevice namelessUsb = phone("usb-nameless");
             check(!TransportDevicePolicy.shouldHandoverToUsb(namelessUsb, wirelessPhone),
                   "nameless USB device must not steal active Wireless session");
+            TMDevice curlyUsb = phone("usb-curly");
+            setName.invoke(curlyUsb, "Luka\u2019s iPhone");
+            check(TransportDevicePolicy.shouldHandoverToUsb(curlyUsb, wirelessPhone),
+                  "same phone with curly apostrophe should hand over");
+            TMDevice genericWireless = phone("bt:22:33:44:55:66:77");
+            setName.invoke(genericWireless, "iPhone");
+            TMDevice genericUsb = phone("usb-generic");
+            setName.invoke(genericUsb, "iPhone");
+            check(!TransportDevicePolicy.shouldHandoverToUsb(genericUsb, genericWireless),
+                  "generic 'iPhone' name alone must not hand over across different transports");
 
             // 2) USB CarPlay = OFF + Wireless active -> charge-only: NEITHER activate NOR deactivate (no iPod)!
             CarPlaySettingsUi.selectUsbCarPlay(0);
@@ -644,6 +654,18 @@ public final class TransportDevicePolicyTest {
         }
         check(!TransportDevicePolicy.isKnownWirelessAddress(md5),
               "forgotten device should not remain known once wireless_policy.conf drops it");
+        TMDevice nullUidDev = (TMDevice) U.allocateInstance(TMDevice.class);
+        TMDeviceControl nullUidCtrl = (TMDeviceControl) U.allocateInstance(TMDeviceControl.class);
+        put(nullUidCtrl, "tmDevice", nullUidDev);
+        check(!TransportDevicePolicy.interceptAttachedDelete(null, nullUidCtrl),
+              "null UniqueID must be handled cleanly without NPE");
+        TMDeviceID nullAddrId = (TMDeviceID) U.allocateInstance(TMDeviceID.class);
+        put(nullAddrId, "smartphoneType", SmartphoneManager.SmartphoneType.CARPLAY);
+        TMDevice nullAddrDev = new TMDevice(nullAddrId);
+        TMDeviceControl nullAddrCtrl = (TMDeviceControl) U.allocateInstance(TMDeviceControl.class);
+        put(nullAddrCtrl, "tmDevice", nullAddrDev);
+        check(!TransportDevicePolicy.interceptAttachedDelete(null, nullAddrCtrl),
+              "null MAC address must be handled cleanly without NPE");
         TransportDevicePolicy.setPolicyPathForTest(null);
         policyFile.delete();
     }

@@ -14,7 +14,7 @@ public final class VehicleDataEncodingTest {
         return GatedPhoneService.batteryLevel(pct).getMobileChargeLevel1().getChargeLevelPercent();
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         byte[] p = VehicleDataModule.encode(0x1F, 1389, VehicleDataModule.GEAR_REVERSE, 412, -6, 1, 0x01020304L);
         byte[] want = { 1, 0x1F, 0x6D, 0x05, 2, (byte)0x9C, 0x01, (byte)0xFA, (byte)0xFF, 1, 4, 3, 2, 1 };
         check(p.length == want.length, "length");
@@ -32,6 +32,37 @@ public final class VehicleDataEncodingTest {
         check(level(60) == 79 && level(80) == 100 && level(100) == 100, "buckets high");
         check(GatedPhoneService.batteryLevel(15).getMobileChargeLevel1().isCritical(), "critical");
         check(!GatedPhoneService.batteryLevel(20).getMobileChargeLevel1().isCritical(), "not critical");
+
+        // Clock jump backwards (now < speedAt) must not report stale speed, and invalid DSI clears speedCms.
+        VehicleDataModule mod = new VehicleDataModule();
+        java.lang.reflect.Constructor dCtor = Class.forName("com.luka.carplay.core.VehicleDataModule$DynamicListener")
+            .getDeclaredConstructor(new Class[]{VehicleDataModule.class});
+        dCtor.setAccessible(true);
+        org.dsi.ifc.carvehiclestates.DSICarVehicleStatesListener dyn =
+            (org.dsi.ifc.carvehiclestates.DSICarVehicleStatesListener) dCtor.newInstance(new Object[]{mod});
+        org.dsi.ifc.carvehiclestates.DynamicVehicleInfoHighFrequent dInfo =
+            new org.dsi.ifc.carvehiclestates.DynamicVehicleInfoHighFrequent();
+        dInfo.realVehicleSpeed = new org.dsi.ifc.global.CarBCSpeed(1, 50f, 0);
+        long t0 = System.currentTimeMillis();
+        dyn.updateDynamicVehicleInfoHighFrequent(dInfo, 1);
+        check((mod.snapshot(t0 + 100L)[1] & VehicleDataModule.VALID_SPEED) != 0, "fresh speed valid");
+        check((mod.snapshot(t0 - 1000L)[1] & VehicleDataModule.VALID_SPEED) == 0, "clock-back speed must be invalid");
+        dyn.updateDynamicVehicleInfoHighFrequent(dInfo, 0);
+        check((mod.snapshot(System.currentTimeMillis())[1] & VehicleDataModule.VALID_SPEED) == 0, "invalid DSI clears speed");
+
+        // GeneralListener automatic gear shift trans mode emits NEUTRAL (3) / PARK (4) / DRIVE (1).
+        java.lang.reflect.Constructor gCtor = Class.forName("com.luka.carplay.core.VehicleDataModule$GeneralListener")
+            .getDeclaredConstructor(new Class[]{VehicleDataModule.class});
+        gCtor.setAccessible(true);
+        org.dsi.ifc.generalvehiclestates.DSIGeneralVehicleStatesListener gen =
+            (org.dsi.ifc.generalvehiclestates.DSIGeneralVehicleStatesListener) gCtor.newInstance(new Object[]{mod});
+        gen.updateAutomaticGearShiftTransMode(org.dsi.ifc.carvehiclestates.DSICarVehicleStates.GEARTRANSMISSIONMODE_POSITION_N, 1);
+        byte[] gn = mod.snapshot(System.currentTimeMillis());
+        check((gn[1] & VehicleDataModule.VALID_GEAR) != 0 && gn[4] == VehicleDataModule.GEAR_NEUTRAL, "neutral gear");
+        gen.updateAutomaticGearShiftTransMode(org.dsi.ifc.carvehiclestates.DSICarVehicleStates.GEARTRANSMISSIONMODE_POSITION_P, 1);
+        byte[] gp = mod.snapshot(System.currentTimeMillis());
+        check((gp[1] & VehicleDataModule.VALID_GEAR) != 0 && gp[4] == VehicleDataModule.GEAR_PARK, "park gear");
+
         System.out.println("VehicleDataEncodingTest: CMD_VEHICLE layout, unit conversions, battery buckets PASS");
     }
 }

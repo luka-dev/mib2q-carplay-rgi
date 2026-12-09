@@ -212,6 +212,12 @@ public final class SoundControlUi {
         return soundSystemChoice(amplifier, rawChoice);
     }
 
+    /** Called from patched stock ThreeDMode.updateConnectionStatus(slot, status, ?):
+     *  neutralize the slot-13 TM-connect reset (dsiSound.setThreeDMode(1)) when savedThreeDMode > 0. */
+    public static boolean shouldSuppressThreeDResetOnConnect(int slot) {
+        return slot == 13 && savedThreeDMode > 0;
+    }
+
     /** Re-evaluate Amplifier Variant, Subwoofer, and VNC range limits when the active amplifier type is reported. */
     public static void updateAmplifier(int type) {
         amplifier = type;
@@ -234,7 +240,7 @@ public final class SoundControlUi {
                 }
             }
             ChoiceModel ap = audioPilotModel;
-            if (ap != null && !vncValueReceived) {
+            if (ap != null && !vncValueReceived && boseAudioPilotAmp(type)) {
                 ap.setValue(1);
             }
         } catch (Throwable t) { /* ignore */ }
@@ -485,7 +491,9 @@ public final class SoundControlUi {
                         super.setValue(value > 0 ? 1 : 0);
                     }
                 };
-                m.setValue(1);
+                if (boseAudioPilotAmp()) {
+                    m.setValue(1);
+                }
                 initDone[0] = true;
                 this.models[i] = m;
                 audioPilotModel = m;
