@@ -237,6 +237,12 @@ gate_audio() {
                 else
                     [ "$amp_external" = 1 ] || line="export AUDIO_SPATIAL_ATMOS_MODE=downmix"
                 fi ;;
+            "export AUDIO_UPMIX_BLEED_CANCEL="*)
+                if [ "$amp_512" = 1 ]; then
+                    line="export AUDIO_UPMIX_BLEED_CANCEL=0"
+                else
+                    line="export AUDIO_UPMIX_BLEED_CANCEL=1"
+                fi ;;
         esac
         printf '%s\n' "$line"
     done < "$STARTUP" >> "$tmp"

@@ -1551,6 +1551,30 @@ static void spa_env_centre_gate(struct spa_stereo_upmix_config *upmix)
     if (v && *v) spa_stereo_upmix_config_set_scene_centre_gate(upmix, (float)atof(v));
 }
 
+/* AUDIO_UPMIX_BLEED_CANCEL: opposes J525 stock -3 dB front->rear bleed
+ * (0/off = disabled for patched clean-matrix amp; 1/on/unset = vehicle default 0.15;
+ * numeric 0.0..0.5 overrides directly). */
+static void spa_env_bleed_cancel(struct spa_stereo_upmix_config *upmix)
+{
+    const char *v = getenv(SPA_AUDIO_UPMIX_BLEED_CANCEL_ENV);
+    char *end = NULL;
+    double val;
+    if (!v || !*v) return;
+    if (strcasecmp(v, "0") == 0 || strcasecmp(v, "false") == 0 ||
+        strcasecmp(v, "no") == 0 || strcasecmp(v, "off") == 0) {
+        spa_stereo_upmix_config_set_scene_bleed_cancel(upmix, 0.0f);
+        return;
+    }
+    if (strcasecmp(v, "1") == 0 || strcasecmp(v, "true") == 0 ||
+        strcasecmp(v, "yes") == 0 || strcasecmp(v, "on") == 0) {
+        return;
+    }
+    val = strtod(v, &end);
+    if (end != v && *end == '\0') {
+        spa_stereo_upmix_config_set_scene_bleed_cancel(upmix, (float)val);
+    }
+}
+
 /* Buffered media only: the realtime rail has no matching latency negotiation.
  * Unset/invalid keeps today's timing. Read at SETUP, never during rendering. */
 static int spa_env_scene_lookahead_value(void)
@@ -2087,6 +2111,7 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     spa_stereo_upmix_config_set_vehicle_scene(&upmixConfig);
     spa_env_rear_floor(&upmixConfig);
     spa_env_centre_gate(&upmixConfig);
+    spa_env_bleed_cancel(&upmixConfig);
     spa_env_scene_lookahead(&upmixConfig);
     (void)spa_settings_reload();
     upmixConfig.level = spa_upmix_level;
@@ -4509,6 +4534,7 @@ static void spa_rt_upmix_start(snd_pcm_t *handle)
     spa_stereo_upmix_config_set_vehicle_scene(&upmixConfig);
     spa_env_rear_floor(&upmixConfig);
     spa_env_centre_gate(&upmixConfig);
+    spa_env_bleed_cancel(&upmixConfig);
     (void)spa_settings_reload();
     upmixConfig.level = spa_upmix_level;
     spa_apply_scene_mask_blob(&upmixConfig);

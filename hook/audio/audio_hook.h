@@ -47,6 +47,11 @@
 #define SPA_AUDIO_ENV                 "AUDIO_SPATIAL"
 #define SPA_AUDIO_ATMOS_ENV           "AUDIO_SPATIAL_ATMOS"
 #define SPA_AUDIO_ATMOS_MODE_ENV      "AUDIO_SPATIAL_ATMOS_MODE"
+/* Upmix bleed cancellation against J525 stock -3 dB front->rear bleed:
+ * 1/on/yes/true keeps the 0.15 vehicle default; 0/off/no/false disables it
+ * when the amplifier matrix is already patched clean (e.g. amp_512);
+ * numeric values (0.0..0.5) override the factor directly. */
+#define SPA_AUDIO_UPMIX_BLEED_CANCEL_ENV "AUDIO_UPMIX_BLEED_CANCEL"
 /* Installer hardware policy, independent of user-selected audio features.
  * Only a verified external amplifier may enable sample processing. */
 #define SPA_AUDIO_EXTERNAL_AMP_ENV    "AUDIO_EXTERNAL_AMP"
