@@ -1,6 +1,8 @@
 import com.luka.carplay.bus.CarplayBus;
+import com.luka.carplay.telephony.GatedPhoneListener;
 import com.luka.carplay.telephony.GatedPhoneService;
 import de.audi.atip.interapp.combi.bap.phone.CombiBAPServicePhone;
+import de.audi.atip.interapp.combi.bap.phone.CombiBAPServicePhoneListener;
 import de.audi.atip.interapp.combi.bap.phone.data.CombiBAPCallState;
 import de.audi.atip.interapp.combi.bap.phone.data.FsgSetup;
 import java.lang.reflect.InvocationHandler;
@@ -62,9 +64,39 @@ public final class GatedPhoneCallTest {
         check(lastStates[0].getCallState() == 3, "dialing must be BAP_DIALING(3), got " + lastStates[0].getCallState());
         check(!lastStates[0].isCallOptionAcceptCallEnabled(), "dialing must not enable AcceptCall");
 
-        /* Clean gate-off. */
+        /* Gate all remaining passthrough listener actions while CarPlay gate is active. */
+        final int[] listenerCalls = new int[1];
+        CombiBAPServicePhoneListener realListener = (CombiBAPServicePhoneListener) Proxy.newProxyInstance(
+            CombiBAPServicePhoneListener.class.getClassLoader(),
+            new Class[] { CombiBAPServicePhoneListener.class },
+            new InvocationHandler() {
+                public Object invoke(Object proxy, Method method, Object[] params) {
+                    listenerCalls[0]++;
+                    return null;
+                }
+            });
+        CombiBAPServicePhoneListener gatedListener = GatedPhoneListener.wrap(realListener);
+        invokePassthroughActions(gatedListener);
+        check(listenerCalls[0] == 0, "gated listener must block passthrough actions while gate is on, got " + listenerCalls[0]);
+
+        /* Clean gate-off: passthrough actions resume reaching real listener. */
         setBusCalls.invoke(svc, busData("c.n:i:0\n"));
         svc.updateFsgSetup(new FsgSetup.Builder().setMobileConnectionType(0).build());
-        System.out.println("GatedPhoneCallTest: BAP_RINGING/BAP_DIALING and paired FLASH drop PASS");
+        invokePassthroughActions(gatedListener);
+        check(listenerCalls[0] == 10, "ungated listener must forward all 10 passthrough actions, got " + listenerCalls[0]);
+        System.out.println("GatedPhoneCallTest: BAP_RINGING/BAP_DIALING, paired FLASH drop, and GatedPhoneListener gate PASS");
+    }
+
+    private static void invokePassthroughActions(CombiBAPServicePhoneListener l) {
+        l.dialService(1);
+        l.confirmEmergencyCall(true);
+        l.releaseActiveCallAcceptWaitingCall();
+        l.callHoldAcceptWaitingCall();
+        l.releaseAllCallsAcceptWaitingCall();
+        l.setWaitingCallOnHold();
+        l.joinCalls();
+        l.splitCall(1);
+        l.setRingToneMuteState(true);
+        l.setAutomaticRedialActive(true);
     }
 }

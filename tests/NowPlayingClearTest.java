@@ -142,6 +142,14 @@ public final class NowPlayingClearTest {
         push.invoke(connector, stations.get(5));
         mux.requestPicture(0);
         check(replies.size() == 6 && replies.get(5)[2] != null, "matching artwork after clear unavailable");
+        int beforeNonCarPlay = replies.size();
+        mux.requestPicture(0, 1);
+        check(replies.size() == beforeNonCarPlay && forwarded.size() == 1 && forwarded.get(0) == 0L,
+            "non-CarPlay sourceType requesting entryID=0 must forward to stockMedia");
+        mux.requestPicture(0, 37);
+        mux.requestPicture(0, -1);
+        check(replies.size() == beforeNonCarPlay + 2 && forwarded.size() == 1,
+            "CarPlay sourceTypes 37 and -1 must be handled by CarPlay provider");
         connector.focused = false;
         mux.requestPicture(0);
         /* Artwork pushed while TerminalMode lacks audio focus is cached, then pushed
@@ -158,7 +166,7 @@ public final class NowPlayingClearTest {
                 && Boolean.TRUE.equals(replies.get(beforeUnfocused)[3]),
             "focus gain must push cached cover art with push=true");
         mux.requestPicture(42, 21);
-        check(forwarded.size() == 2 && forwarded.get(0) == 0 && forwarded.get(1) == 42,
+        check(forwarded.size() == 3 && forwarded.get(0) == 0 && forwarded.get(1) == 0 && forwarded.get(2) == 42,
             "non-CarPlay requests must use the stock provider");
     }
 

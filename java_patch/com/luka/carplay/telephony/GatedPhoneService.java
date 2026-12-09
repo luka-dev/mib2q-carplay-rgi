@@ -253,6 +253,17 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         return gated && liveCalls() > 0;
     }
 
+    /** True while the CarPlay telephony gate is active (GatedPhoneListener). */
+    static boolean isGated() {
+        GatedPhoneService g;
+        synchronized (GatedPhoneService.class) { g = instance; }
+        return g != null && g.isGatedSync();
+    }
+
+    private synchronized boolean isGatedSync() {
+        return gated;
+    }
+
     /** A VC telephone action. Returns false when the gate is off, so stock handles it. */
     static boolean onVcAction(int action, String number) {
         return onVcAction(action, number, null);

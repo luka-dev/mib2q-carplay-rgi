@@ -1514,11 +1514,13 @@ public class BAPBridge {
          * exactly what the smallscreen OK toggle used to do.  See
          * docs/cluster-and-rgi/KDK_GEOMETRY_AND_ANIMATION.md. */
         long timeVal = currentArrivalSeconds();
+        if (timeVal < 0L) {
+            appConnectorNavi.updateTimeToDestination(0, 0, -1);
+            return;
+        }
         /* JVM default TZ is UTC on MHI2Q. AppConnectorNavi converts a type-1
          * epoch with GregorianCalendar, so shift it to HU local time first. */
-        if (timeVal >= 0L) {
-            timeVal = HuTime.convertUtcToLocalMs(timeVal * 1000L) / 1000L;
-        }
+        timeVal = HuTime.convertUtcToLocalMs(timeVal * 1000L) / 1000L;
         appConnectorNavi.updateTimeToDestination(1, timeFormat, timeVal);
     }
 
