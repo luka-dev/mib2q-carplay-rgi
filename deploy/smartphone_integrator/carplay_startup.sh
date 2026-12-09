@@ -106,6 +106,10 @@ export AUDIO_EXTERNAL_AMP=0
 export AUDIO_SPATIAL=1
 export AUDIO_SPATIAL_ATMOS=0
 export AUDIO_SPATIAL_ATMOS_MODE=downmix
+if [ "${AUDIO_EXTERNAL_AMP:-0}" = "1" ] && [ -f /HBpersistence/SWDL/amp_512 ]; then
+    export AUDIO_SPATIAL_ATMOS=1
+    export AUDIO_SPATIAL_ATMOS_MODE=passthrough
+fi
 export AUDIO_SCENE_MASK_BLOB="$H/scene_masknet_c.bin"
 export AUDIO_SPATIAL_CODEC_LIB="$H/libcarplay_apac.so"
 

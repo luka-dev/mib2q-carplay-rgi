@@ -207,6 +207,11 @@ gate_audio() {
         amp_external=0; AMP="$AMP, stock deva"
         echo "  WARN deva-ctrl-qc.so is stock - CarPlay 5.1 and UpMix stay off"
     fi
+    amp_512=0
+    if [ "$amp_external" = 1 ] && [ -f /HBpersistence/SWDL/amp_512 ]; then
+        amp_512=1
+        echo "  Amplifier firmware: J525 5.1.2 marker (/HBpersistence/SWDL/amp_512) detected - Atmos 5.1.2 passthrough on"
+    fi
     while IFS= read -r line || [ -n "$line" ]; do
         if [ "$amp_policy_written" = 0 ]; then
             amp_policy_written=1
@@ -221,7 +226,17 @@ gate_audio() {
             "export AUDIO_SPATIAL="*)
                 [ "$amp_external" = 1 ] || line="export AUDIO_SPATIAL=0  # set by the installer: $AMP amplifier" ;;
             "export AUDIO_SPATIAL_ATMOS="*)
-                [ "$amp_external" = 1 ] || line="export AUDIO_SPATIAL_ATMOS=0" ;;
+                if [ "$amp_512" = 1 ]; then
+                    line="export AUDIO_SPATIAL_ATMOS=1"
+                else
+                    [ "$amp_external" = 1 ] || line="export AUDIO_SPATIAL_ATMOS=0"
+                fi ;;
+            "export AUDIO_SPATIAL_ATMOS_MODE="*)
+                if [ "$amp_512" = 1 ]; then
+                    line="export AUDIO_SPATIAL_ATMOS_MODE=passthrough"
+                else
+                    [ "$amp_external" = 1 ] || line="export AUDIO_SPATIAL_ATMOS_MODE=downmix"
+                fi ;;
         esac
         printf '%s\n' "$line"
     done < "$STARTUP" >> "$tmp"
@@ -646,14 +661,19 @@ patch_mcd_conf() {
 }
 
 
-# ---- deva-ctrl-qc.so: 6-channel PCM + 48 kHz nav + 24 kHz voice/calls on THIS unit's binary ----
+# ---- deva-ctrl-qc.so: 6-channel (or 8-channel 5.1.2) PCM + 48 kHz nav + 24 kHz voice/calls ----
 DEVA_LIB=/mnt/app/armle/lib/dll/deva-ctrl-qc.so
-# Sets DEVA_PATCHED (1 = the driver has the 6ch / 48 kHz / 24 kHz geometry); gate_audio hands it to
+ACDB_FILE=/mnt/efs-system/etc/acdb/mmxf_8064/Speaker_cal.acdb
+# Sets DEVA_PATCHED (1 = the driver has the 6ch/8ch / 48 kHz / 24 kHz geometry); gate_audio hands it to
 # the hook, which otherwise would offer the phone formats a stock driver cannot play.
 patch_deva() {
     DEVA_PATCHED=0
-    # No patcher this time, but our stock backup beside the library means an earlier install
-    # already patched it: that driver is still the patched one.
+    deva_target=deva
+    deva_label="6ch PCM"
+    if [ -f /HBpersistence/SWDL/amp_512 ]; then
+        deva_target=deva_512
+        deva_label="8ch 5.1.2 PCM"
+    fi
     find_mp || {
         if [ -f "$DEVA_LIB.carplay-stock" ]; then
             DEVA_PATCHED=1; echo "  WARN no M.I.B. micropython - $DEVA_LIB left as patched earlier"
@@ -663,18 +683,36 @@ patch_deva() {
         return 0
     }
     [ -f "$DEVA_LIB" ] || { echo "  WARN no $DEVA_LIB"; return 0; }
+    # Always patch from stock backup when present so 5.1 <-> 5.1.2 switches cleanly.
     src=$DEVA_LIB
+    [ -f "$DEVA_LIB.carplay-stock" ] && src="$DEVA_LIB.carplay-stock"
     rm -f "$DEVA_LIB.carplay-new"
-    "$mp" -X heapsize=8M "$RES/binpatch.py" deva "$src" "$DEVA_LIB.carplay-new"; rc=$?
+    "$mp" -X heapsize=8M "$RES/binpatch.py" "$deva_target" "$src" "$DEVA_LIB.carplay-new"; rc=$?
     case $rc in
         0) backup_once "$DEVA_LIB" "$DEVA_LIB.carplay-stock" || { rm -f "$DEVA_LIB.carplay-new"; return 1; }
            chmod 755 "$DEVA_LIB.carplay-new" && mv -f "$DEVA_LIB.carplay-new" "$DEVA_LIB" ||
                { rm -f "$DEVA_LIB.carplay-new"; echo "FAILED activate $DEVA_LIB"; return 1; }
            DEVA_PATCHED=1
-           echo "  $DEVA_LIB (6ch PCM + 48kHz nav + 24kHz voice/calls patched in)" ;;
-        3) DEVA_PATCHED=1; echo "  $DEVA_LIB already patched" ;;
+           echo "  $DEVA_LIB ($deva_label + 48kHz nav + 24kHz voice/calls patched in)" ;;
+        3) DEVA_PATCHED=1; echo "  $DEVA_LIB already patched ($deva_label)" ;;
         *) rm -f "$DEVA_LIB.carplay-new"; echo "  WARN $DEVA_LIB stays stock (unsupported library), CarPlay keeps stock voice/nav formats" ;;
     esac
+    if [ "$deva_target" = deva_512 ] && [ -f "$ACDB_FILE" ]; then
+        acdb_src=$ACDB_FILE
+        [ -f "$ACDB_FILE.carplay-stock" ] && acdb_src="$ACDB_FILE.carplay-stock"
+        rm -f "$ACDB_FILE.carplay-new"
+        "$mp" -X heapsize=8M "$RES/binpatch.py" acdb_512 "$acdb_src" "$ACDB_FILE.carplay-new"; acdb_rc=$?
+        case $acdb_rc in
+            0) backup_once "$ACDB_FILE" "$ACDB_FILE.carplay-stock" || { rm -f "$ACDB_FILE.carplay-new"; return 1; }
+               chmod 644 "$ACDB_FILE.carplay-new" && mv -f "$ACDB_FILE.carplay-new" "$ACDB_FILE" ||
+                   { rm -f "$ACDB_FILE.carplay-new"; echo "FAILED activate $ACDB_FILE"; return 1; }
+               echo "  $ACDB_FILE (dev 78 TDM 8-slot 5.1.2 patched in)" ;;
+            3) echo "  $ACDB_FILE already patched (8-slot 5.1.2)" ;;
+            *) rm -f "$ACDB_FILE.carplay-new"; echo "  WARN $ACDB_FILE stays stock" ;;
+        esac
+    elif [ "$deva_target" = deva ] && [ -f "$ACDB_FILE.carplay-stock" ]; then
+        mv -f "$ACDB_FILE.carplay-stock" "$ACDB_FILE" && echo "  restored $ACDB_FILE (5.1)"
+    fi
     return 0
 }
 
@@ -1280,6 +1318,7 @@ uninstall)
     fi
     [ -e "$AIRPLAY_LIB.carplay-stock" ] && mv -f "$AIRPLAY_LIB.carplay-stock" "$AIRPLAY_LIB"
     [ -e "$DEVA_LIB.carplay-stock" ] && mv -f "$DEVA_LIB.carplay-stock" "$DEVA_LIB"
+    [ -e "$ACDB_FILE.carplay-stock" ] && mv -f "$ACDB_FILE.carplay-stock" "$ACDB_FILE"
     [ -e "$DM_LIB.carplay-stock" ] && mv -f "$DM_LIB.carplay-stock" "$DM_LIB"
     [ -e "$MCD_BIN.carplay-stock" ] && mv -f "$MCD_BIN.carplay-stock" "$MCD_BIN"
     [ -e "$MCD_CONF.carplay-stock" ] && mv -f "$MCD_CONF.carplay-stock" "$MCD_CONF"
@@ -1292,7 +1331,7 @@ uninstall)
         [ -e "$s.carplay-stock" ] && mv -f "$s.carplay-stock" "$s"
     done
     rm -f "$SI_BIN.carplay-new" "$BT_BIN.carplay-new" "$AIRPLAY_LIB.carplay-new" \
-          "$DEVA_LIB.carplay-new" "$DM_LIB.carplay-new" "$MCD_BIN.carplay-new" \
+          "$DEVA_LIB.carplay-new" "$ACDB_FILE.carplay-new" "$DM_LIB.carplay-new" "$MCD_BIN.carplay-new" \
           "$LANG_ZIP.carplay-new"
     # renderers' GL program-binary cache (common/gl_program_cache.h)
     rm -rf /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
