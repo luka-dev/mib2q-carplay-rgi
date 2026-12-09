@@ -5988,13 +5988,14 @@ static unsigned spa_audio_requested_output_channels(void)
  * so a2/a3/a4 are channels, bits, rate.  Both template instantiations are exported weak, and
  * libairplay reaches them through its PLT, which is the same seam SessionSetup uses. */
 typedef int (*spa_create_meta_t)(void *, uint32_t, uint32_t, uint32_t, int, int);
+typedef int (*spa_create_meta3_t)(void *, uint32_t, uint32_t, uint32_t);
 
-static int spa_create_metadata_common(spa_create_meta_t real, const char *which,
-                                      void *self, uint32_t channels, uint32_t bits,
-                                      uint32_t rate, int encryption, int codec)
+static void spa_adjust_create_metadata(const char *which, uint32_t *channels,
+                                       uint32_t *bits, uint32_t rate)
 {
     unsigned want = spa_audio_requested_output_channels();
-    uint32_t forcedCh = channels, forcedBits = bits;
+    uint32_t inCh = *channels, inBits = *bits;
+    uint32_t forcedCh = inCh, forcedBits = inBits;
 
     /* Params widening is limited to the tracked 48-kHz media sink. A global
      * AUDIO_SPATIAL flag is not evidence that a 44.1-kHz AAC or voice device
@@ -6003,7 +6004,7 @@ static int spa_create_metadata_common(spa_create_meta_t real, const char *which,
     if(rate!=SPA_SR || !spa_pcm_sink.handle ||
        spa_pcm_sink.paramsState!=SPA_PCM_PARAMS_READY ||
        !spa_pcm_sink.expandedParams || spa_pcm_sink.outputChannels!=want ||
-       spa_pcm_sink.sourceChannels!=channels)
+       spa_pcm_sink.sourceChannels!=inCh)
         want=0;
     pthread_mutex_unlock(&spa_pcm_sink.lock);
 
@@ -6011,22 +6012,43 @@ static int spa_create_metadata_common(spa_create_meta_t real, const char *which,
         forcedCh   = want;
         forcedBits = 24u;
     }
-    if (forcedCh != channels || forcedBits != bits)
+    if (forcedCh != inCh || forcedBits != inBits)
         LOG_WARN(LOG_MODULE,
                  "createMetadata(%s): announcing %uch/%ubit instead of %uch/%ubit "
                  "at %u Hz -- the SAD header is what the MOST side reads",
                  which, (unsigned)forcedCh, (unsigned)forcedBits,
-                 (unsigned)channels, (unsigned)bits, (unsigned)rate);
+                 (unsigned)inCh, (unsigned)inBits, (unsigned)rate);
     else
         LOG_INFO(LOG_MODULE, "createMetadata(%s): %uch/%ubit/%uHz unchanged",
-                 which, (unsigned)channels, (unsigned)bits, (unsigned)rate);
-    return real(self, forcedCh, forcedBits, rate, encryption, codec);
+                 which, (unsigned)inCh, (unsigned)inBits, (unsigned)rate);
+    *channels = forcedCh;
+    *bits = forcedBits;
+}
+
+static int spa_create_metadata_common(spa_create_meta_t real, const char *which,
+                                      void *self, uint32_t channels, uint32_t bits,
+                                      uint32_t rate, int encryption, int codec)
+{
+    spa_adjust_create_metadata(which, &channels, &bits, rate);
+    return real(self, channels, bits, rate, encryption, codec);
+}
+
+static int spa_create_metadata3_common(spa_create_meta3_t real, const char *which,
+                                       void *self, uint32_t channels, uint32_t bits,
+                                       uint32_t rate)
+{
+    spa_adjust_create_metadata(which, &channels, &bits, rate);
+    return real(self, channels, bits, rate);
 }
 
 #define SPA_CREATE_META_SYM_ST \
     "_ZN3dio11CQNXSoundIFINS_18SingleThreadPolicyEE14createMetadataEjjjNS_15en_encryption_tENS_10en_codec_tE"
 #define SPA_CREATE_META_SYM_OL \
     "_ZN3dio11CQNXSoundIFINS_16ObjectLockPolicyILNS_6CMutex10en_mutex_tE2ELNS_14en_lock_type_tE0EEEE14createMetadataEjjjNS_15en_encryption_tENS_10en_codec_tE"
+#define SPA_CREATE_META3_SYM_ST \
+    "_ZN3dio11CQNXSoundIFINS_18SingleThreadPolicyEE14createMetadataEjjj"
+#define SPA_CREATE_META3_SYM_OL \
+    "_ZN3dio11CQNXSoundIFINS_16ObjectLockPolicyILNS_6CMutex10en_mutex_tE2ELNS_14en_lock_type_tE0EEEE14createMetadataEjjj"
 
 HOOK_EXPORT int _ZN3dio11CQNXSoundIFINS_18SingleThreadPolicyEE14createMetadataEjjjNS_15en_encryption_tENS_10en_codec_tE(
         void *self, uint32_t ch, uint32_t bits, uint32_t rate, int enc, int codec)
@@ -6044,6 +6066,25 @@ HOOK_EXPORT int _ZN3dio11CQNXSoundIFINS_16ObjectLockPolicyILNS_6CMutex10en_mutex
     if (!real) real = (spa_create_meta_t)dlsym(RTLD_NEXT, SPA_CREATE_META_SYM_OL);
     if (!real) return 0;
     return spa_create_metadata_common(real, "locked", self, ch, bits, rate, enc, codec);
+}
+
+/* CN K1004 / P1404 libairplay.so exports the 3-argument createMetadata ABI. */
+HOOK_EXPORT int _ZN3dio11CQNXSoundIFINS_18SingleThreadPolicyEE14createMetadataEjjj(
+        void *self, uint32_t ch, uint32_t bits, uint32_t rate)
+{
+    static spa_create_meta3_t real;
+    if (!real) real = (spa_create_meta3_t)dlsym(RTLD_NEXT, SPA_CREATE_META3_SYM_ST);
+    if (!real) return 0;
+    return spa_create_metadata3_common(real, "single3", self, ch, bits, rate);
+}
+
+HOOK_EXPORT int _ZN3dio11CQNXSoundIFINS_16ObjectLockPolicyILNS_6CMutex10en_mutex_tE2ELNS_14en_lock_type_tE0EEEE14createMetadataEjjj(
+        void *self, uint32_t ch, uint32_t bits, uint32_t rate)
+{
+    static spa_create_meta3_t real;
+    if (!real) real = (spa_create_meta3_t)dlsym(RTLD_NEXT, SPA_CREATE_META3_SYM_OL);
+    if (!real) return 0;
+    return spa_create_metadata3_common(real, "locked3", self, ch, bits, rate);
 }
 
 static void spa_pcm_sink_reset_stock_counters_locked(void)

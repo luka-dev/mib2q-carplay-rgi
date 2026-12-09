@@ -50,7 +50,9 @@
         _ZN12NmeTransport4RecvER8NmeArrayIhE;
         _ZN12NmeTransport4SendEPKhjPj;
         _ZN14NmeIAP2Message6DecodeEPKhi;
+        _ZN3dio11CQNXSoundIFINS_16ObjectLockPolicyILNS_6CMutex10en_mutex_tE2ELNS_14en_lock_type_tE0EEEE14createMetadataEjjj;
         _ZN3dio11CQNXSoundIFINS_16ObjectLockPolicyILNS_6CMutex10en_mutex_tE2ELNS_14en_lock_type_tE0EEEE14createMetadataEjjjNS_15en_encryption_tENS_10en_codec_tE;
+        _ZN3dio11CQNXSoundIFINS_18SingleThreadPolicyEE14createMetadataEjjj;
         _ZN3dio11CQNXSoundIFINS_18SingleThreadPolicyEE14createMetadataEjjjNS_15en_encryption_tENS_10en_codec_tE;
         _ZNK14NmeIAP2Message6EncodeER8NmeArrayIhE;
         snd_pcm_close;
