@@ -165,6 +165,10 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
     private static boolean rendererReady;
     private static int rendererEpoch;
     private static volatile boolean navActive = false;
+    /* "Hidden" far-route option: our overlay is closed on purpose while the turn is far. Keep the
+     * hook's RGI state on, so the Maps cluster URL follows the Map Cards setting instead of
+     * flipping to the cards-visible one for the gap. */
+    private static volatile boolean farHold = false;
     private static boolean navHidePending;
     private static volatile boolean acceptVideoFallback = false;
     private static int lifecycleGeneration;
@@ -340,7 +344,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
             } else {
                 desiredCtx = navActive ? CTX_CLUSTER_STOCK_MAP_NAV : CTX_STOCK_CLUSTER;
             }
-            rgi = ownClusterMap && navActive;
+            rgi = ownClusterMap && (navActive || farHold);
             rgiQueued = sendRgiStateLocked();
             overlaySeq = ++mapOverlaySeq;
             LOCK.notifyAll();
@@ -359,7 +363,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
     private static boolean sendRgiStateLocked() {
         boolean rgi = com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled()
             && com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled()
-            && (connected || videoAvailable) && navActive;
+            && (connected || videoAvailable) && (navActive || farHold);
         return CarplayBus.getInstance().sendBinary(CarplayBus.CMD_ALT_RGI,
             new byte[] { (byte) (rgi ? 1 : 0) });
     }
@@ -435,6 +439,16 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         }
     }
 
+    /** "Hidden" far-route option: set before the overlay closes and cleared after it has reopened
+     *  (or the route ended), so the hook never sees a gap in the RGI state. */
+    public static void setFarHold(boolean hold) {
+        synchronized (LOCK) {
+            if (farHold == hold) return;
+            farHold = hold;
+        }
+        republish();
+    }
+
     /** Called after the layer controller has applied the received Fct44 visibility.
      * A View fade-out must not release context while the route remains active. */
     public static void onVcKdkVisibility(boolean visible) {
@@ -504,6 +518,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
             connected = true;
             beginRendererSessionLocked();
             navActive = false;
+            farHold = false;
             navHidePending = false;
             clusterActive = false;
             acceptVideoFallback = true;
@@ -542,6 +557,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
             videoAvailable = false;
             rendererReady = false; /* a reconnect must wait for freshly posted content */
             navActive = false;
+            farHold = false;
             navHidePending = false;
             clusterActive = false;
             acceptVideoFallback = false;

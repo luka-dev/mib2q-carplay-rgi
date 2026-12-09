@@ -127,7 +127,7 @@ CM_TEXTS = {
         "Guidance Maneuver Preview",
         "Always next maneuver",
         "Follow road when far",
-        "Show the next turn in advance, a straight arrow, or hide guidance until you get closer",
+        "Show the next turn in advance, a straight arrow, or hide cluster and HUD guidance until you get closer",
     ],
     "de": [
         "CarPlay-Einstellungen",

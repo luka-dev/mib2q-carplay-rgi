@@ -299,7 +299,7 @@ public final class CarPlaySettingsUi {
         "Guidance Maneuver Preview",
         "Always next maneuver",
         "Follow road when far",
-        "Show the next turn in advance, a straight arrow, or hide guidance until you get closer",
+        "Show the next turn in advance, a straight arrow, or hide cluster and HUD guidance until you get closer",
         "Wireless CarPlay",
         "Allow wireless CarPlay connections (first connected phone stays active)",
         "USB CarPlay",

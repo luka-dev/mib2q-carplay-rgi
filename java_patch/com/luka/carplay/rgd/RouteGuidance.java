@@ -533,9 +533,10 @@ public class RouteGuidance implements CarplayBus.Listener {
             if (state.routeState == ROUTE_STATE_NO_ROUTE_SET) wantActive = false;
             /* "Hidden" option: a far-away next maneuver counts as no route, so the stock stop
              * path closes the overlay and the stock start path reopens it. */
+            boolean wasFarClosed = closedByFarGate;
             boolean farClosed = wantActive
                 && com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiFarHidden()
-                && BAPBridge.isBeyondPrepareDistance(state, rgActive);
+                && BAPBridge.isBeyondRevealDistance(state, rgActive);
             closedByFarGate = farClosed;
             if (farClosed) wantActive = false;
             if (!wantActive && routeWantsActive) resetInfoPresentation();
@@ -550,6 +551,10 @@ public class RouteGuidance implements CarplayBus.Listener {
 
             boolean effectiveWant = wantActive
                 && com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled();
+
+            /* Hidden option: keep the hook's RGI state on across the closed gap, set before the
+             * close below so the Maps cluster URL never flips to the cards-visible one. */
+            if (farClosed) com.luka.carplay.core.AltScreenModule.setFarHold(true);
 
             if (effectiveWant && !rgActive) {
                 Log.i(TAG, "RG activate: route_state=" + state.routeState
@@ -587,6 +592,9 @@ public class RouteGuidance implements CarplayBus.Listener {
                 /* RGI off -> hide the CarPlay cluster layers (ctx 81 = map only). */
                 com.luka.carplay.core.AltScreenModule.setNavActive(false);
             }
+
+            /* Release the hold only after the overlay reopened (or the route ended). */
+            if (wasFarClosed && !farClosed) com.luka.carplay.core.AltScreenModule.setFarHold(false);
         }
 
         if (!rgActive) {
