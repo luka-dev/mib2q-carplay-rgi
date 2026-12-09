@@ -78,11 +78,11 @@ public final class RouteInfoPresentationTest {
         output.positionCalls = output.turnCalls = output.timeCalls = 0;
         bridge.refreshInfoPresentation(state, phase);
         equal("one position publish", Integer.valueOf(1), Integer.valueOf(output.positionCalls));
-        equal("clear separate text layer", Integer.valueOf(1), Integer.valueOf(output.turnCalls));
-        equal("TurnTo stays empty", "", output.turnTo);
-        equal("SignPost stays empty", "", output.signPost);
+        equal("one turn publish", Integer.valueOf(1), Integer.valueOf(output.turnCalls));
+        check("TurnTo UTF-8 wire budget", output.turnTo.getBytes("UTF-8").length <= 76);
+        check("SignPost UTF-8 wire budget", output.signPost.getBytes("UTF-8").length <= 31);
         equal("native ETA is republished", Integer.valueOf(1), Integer.valueOf(output.timeCalls));
-        equal("native ETA never switches to duration", Integer.valueOf(1), Integer.valueOf(output.timeType));
+        check("native ETA is 1 when known or 0 when unknown", output.timeType == 0 || output.timeType == 1);
         check("position never empty during RGI", output.position.length() > 0);
         check("UTF-8 wire budget", output.position.getBytes("UTF-8").length <= 96);
         check("no synthetic arrow", output.position.indexOf('\u2191') < 0);
@@ -110,55 +110,72 @@ public final class RouteInfoPresentationTest {
         for (int view = 0; view < 2; view++) {
             boolean small = view == 1;
             RouteGuidance.State state = route();
-            equal("signpost priority, no road stripping", "\u2039Exit 12: Main Street\u203A",
-                render(bridge, output, state, small, 0).position);
-            equal("unknown ETA retains navigation", "\u2039Exit 12: Main Street\u203A",
-                render(bridge, output, state, small, 1).position);
+            render(bridge, output, state, small, 0);
+            equal("FctID 20 turnTo strips road prefix", "Main Street", output.turnTo);
+            equal("FctID 20 signPost keeps exit info", "Exit 12: Main Street", output.signPost);
+            equal("FctID 19 keeps current road", "Current Road", output.position);
+            render(bridge, output, state, small, 1);
+            equal("unknown ETA retains current road", "Current Road", output.position);
+            equal("unknown ETA retains turnTo", "Main Street", output.turnTo);
+            equal("unknown ETA retains signPost", "Exit 12: Main Street", output.signPost);
             state.mExitInfo[0] = " \t\n";
-            equal("next road fallback", "\u25CF Main Street", render(bridge, output, state, small, 0).position);
+            render(bridge, output, state, small, 0);
+            equal("empty signpost clears SignPostLabel", "", output.signPost);
+            equal("next road stays in TurnTo", "Main Street", output.turnTo);
             state.mAfterRoad[0] = repeat("\u0416", 70);
-            String wide = render(bridge, output, state, small, 0).position;
-            check("wide Cyrillic fits pixels before wire limit", wide.startsWith("\u25CF ")
-                && wide.length() > 3 && wide.length() < 20);
+            render(bridge, output, state, small, 0);
+            check("wide Cyrillic turnTo fits 76-byte wire limit",
+                output.turnTo.length() > 3 && output.turnTo.length() < 70);
             state.mAfterRoad[0] = " \t";
-            equal("maneuver name fallback", "\u25CF Maneuver name", render(bridge, output, state, small, 0).position);
+            render(bridge, output, state, small, 0);
+            equal("maneuver name fallback in TurnTo", "Maneuver name", output.turnTo);
+            equal("SignPost empty on maneuver name fallback", "", output.signPost);
             state.mName[0] = null;
-            equal("current road fallback", "Current Road", render(bridge, output, state, small, 0).position);
+            render(bridge, output, state, small, 0);
+            equal("TurnTo empty when no turn info", "", output.turnTo);
+            equal("SignPost empty when no signpost info", "", output.signPost);
+            equal("current road fallback", "Current Road", output.position);
             state.currentRoad = null;
             equal("pending, not empty or fake arrow", "\u2026", render(bridge, output, state, small, 0).position);
             equal("unknown ETA and road", "\u2026", render(bridge, output, state, small, 1).position);
             state = route();
             state.maneuverOrder = new int[0];
-            equal("empty list ignores stale maneuver slots", "Current Road",
-                render(bridge, output, state, small, 0).position);
+            render(bridge, output, state, small, 0);
+            equal("empty list clears TurnTo", "", output.turnTo);
+            equal("empty list clears SignPost", "", output.signPost);
+            equal("empty list ignores stale maneuver slots", "Current Road", output.position);
             state = route();
             state.mExitInfo[0] = "  Exit\n12\t Main  Street  ";
-            equal("transport whitespace", "\u2039Exit 12 Main Street\u203A", render(bridge, output, state, small, 0).position);
+            render(bridge, output, state, small, 0);
+            equal("transport whitespace in SignPost", "Exit 12 Main Street", output.signPost);
             String[] longSigns = {repeat("x", 120), repeat("\u0416", 70),
                 repeat("\u9053", 31), repeat("x", 89) + "\uD83D\uDE97z",
                 repeat("x", 86) + "\uD83D\uDE97z"};
             for (int i = 0; i < longSigns.length; i++) {
                 state.mExitInfo[0] = longSigns[i];
-                String frame = render(bridge, output, state, small, 0).position;
-                check("every long signpost retains both quotes", frame.startsWith("\u2039") && frame.endsWith("\u203A"));
-                check("overflow is fitted in pixels, not only bytes", frame.length() < longSigns[i].length());
+                render(bridge, output, state, small, 0);
+                check("long signpost fits wire limit cleanly",
+                    output.signPost.length() > 0 && output.signPost.length() < longSigns[i].length());
             }
             state.mExitInfo[0] = "Cafe\u0301";
-            equal("composed accent reaches the firmware font", "\u2039Caf\u00E9\u203A",
-                render(bridge, output, state, small, 0).position);
+            render(bridge, output, state, small, 0);
+            equal("composed accent reaches the firmware font in SignPost", "Caf\u00E9", output.signPost);
         }
 
         RouteGuidance.State state = route();
         set(BAPBridge.class, bridge, "lastEtaSeconds", Long.valueOf(System.currentTimeMillis() / 1000L + 2220));
         equal("small dotted-circle time", "\u25CC 37 min", render(bridge, output, state, true, 1).position);
+        equal("native ETA never switches to duration", Integer.valueOf(1), Integer.valueOf(output.timeType));
         byte[] wire = output.position.getBytes("UTF-8");
         check("exact U+25CC wire prefix", (wire[0] & 255) == 0xE2
             && (wire[1] & 255) == 0x97 && (wire[2] & 255) == 0x8C && wire[3] == 0x20);
         String full = render(bridge, output, state, false, 1).position;
         check("full marked arrival and duration in one field", full.startsWith("\u25CC ") && full.endsWith(" | 37 min"));
         check("full marker appears only once", full.indexOf('\u25CC', 1) < 0);
-        equal("next click restores quoted navigation", "\u2039Exit 12: Main Street\u203A",
-            render(bridge, output, state, false, 0).position);
+        render(bridge, output, state, false, 0);
+        equal("next click restores current road", "Current Road", output.position);
+        equal("next click retains turnTo", "Main Street", output.turnTo);
+        equal("next click retains signPost", "Exit 12: Main Street", output.signPost);
         set(BAPBridge.class, bridge, "lastEtaSeconds", Long.valueOf(-1));
         set(BAPBridge.class, bridge, "lastTimeRemainingSeconds", Long.valueOf(3900));
         set(BAPBridge.class, bridge, "lastTimeRemainingSampleSeconds", Long.valueOf(System.currentTimeMillis() / 1000L));
