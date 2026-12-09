@@ -40,6 +40,8 @@ public final class TransportDevicePolicy {
     private static Hashtable cachedDigestToBtKey = new Hashtable();
     private static final Hashtable forgottenTombstones = new Hashtable();
     private static final long FORGOTTEN_TOMBSTONE_MS = 15000L;
+    private static volatile TMDevice activeDeviceForTest;
+    private static volatile boolean activeDeviceTestOverride;
 
     // RFC 1321 MD5 constants for matching stock SI DataProxy::addUniqueID (0x16EEF4):
     // MD5(uint16_le(vid=0x05ac) || uint16_le(pid=0x0000) || ascii_key).
@@ -83,6 +85,39 @@ public final class TransportDevicePolicy {
         cachedAllWireless = new Hashtable();
         cachedDigestToBtKey = new Hashtable();
         forgottenTombstones.clear();
+        activeDeviceForTest = null;
+        activeDeviceTestOverride = false;
+    }
+
+    public static synchronized void setActiveDeviceForTest(TMDevice device, boolean override) {
+        activeDeviceForTest = device;
+        activeDeviceTestOverride = override;
+    }
+
+    private static TMDevice activeDeviceForPolicy() {
+        return activeDeviceTestOverride ? activeDeviceForTest : CarPlayApp.activeDevice();
+    }
+
+    private static boolean samePhoneName(String a, String b) {
+        if (a == null || b == null) return false;
+        String ta = a.trim(), tb = b.trim();
+        return ta.length() > 0 && ta.equalsIgnoreCase(tb);
+    }
+
+    /** True when a plugged-in wired USB CarPlay phone should take over from the currently
+     *  active session. When Wireless CarPlay is active, only auto-switch if the plugged-in
+     *  USB phone has the same name as the active wireless phone (same phone -> wired handover;
+     *  different phone or unknown name -> keep Wireless CarPlay running, USB charge-only). */
+    public static boolean shouldHandoverToUsb(TMDevice usbDevice, TMDevice activeDevice) {
+        if (!isWiredCarPlayDevice(usbDevice) || !CarPlaySettingsUi.isUsbCarPlayEnabled()) {
+            return false;
+        }
+        if (activeDevice != null && activeDevice.isValid()
+                && activeDevice.isCarplayDevice()
+                && isWirelessAddress(activeDevice.getUniqueID().address)) {
+            return samePhoneName(activeDevice.getDevicename(), usbDevice.getDevicename());
+        }
+        return true;
     }
 
     /** Compute the 32-char lowercase hex MD5 that stock MHI2Q smartphone_integrator
@@ -585,16 +620,25 @@ public final class TransportDevicePolicy {
      * TerminalMode device is already active (e.g. Wireless CarPlay running when USB is plugged in).
      * Stock called deactivateDevice() -> SI.disconnectDevice(usbId) -> SI released the iPhone to
      * media (iPod), stealing audio focus. Instead:
-     * - USB CarPlay = On: activate the wired USB device (clean handover to full Wired CarPlay).
+     * - USB CarPlay = On & same phone as active Wireless (or non-wireless active): activate wired USB.
+     * - USB CarPlay = On & different phone (or unknown name) while Wireless active: charge-only.
      * - USB CarPlay = Off: charge-only (do nothing; keep Wireless CarPlay running, zero iPod). */
     public static void handleAlreadyActive(TMDeviceControl control, TMDevice device) {
         if (control == null) return;
         if (isWiredCarPlayDevice(device)) {
-            if (CarPlaySettingsUi.isUsbCarPlayEnabled()) {
+            if (!CarPlaySettingsUi.isUsbCarPlayEnabled()) {
+                Log.i(TAG, "USB CarPlay disabled: keeping USB iPhone charge-only (no iPod)");
+                return;
+            }
+            TMDevice active = activeDeviceForPolicy();
+            if (shouldHandoverToUsb(device, active)) {
                 Log.i(TAG, "USB CarPlay handover: activating wired device over active session");
                 control.activateDevice();
             } else {
-                Log.i(TAG, "USB CarPlay disabled: keeping USB iPhone charge-only (no iPod)");
+                String usbName = device != null ? device.getDevicename() : null;
+                String actName = active != null ? active.getDevicename() : null;
+                Log.i(TAG, "USB CarPlay skipped: plugged device (" + usbName
+                    + ") != active wireless device (" + actName + "); keeping USB charge-only");
             }
             return;
         }

@@ -248,7 +248,14 @@ public final class TransportDevicePolicyTest {
         TMDevice wirelessPhone=phone("bt:54:D4:A9:52:E2:F8");
         TMDevice wirelessPhone2=phone("bt:11:22:33:44:55:66");
         TMDevice usbPhone=phone("usb-hash");
+        TMDevice otherUsbPhone=phone("usb-other-hash");
+        Method setName = TMDevice.class.getDeclaredMethod("setName", String.class);
+        setName.setAccessible(true);
+        setName.invoke(wirelessPhone, "Luka's iPhone");
+        setName.invoke(usbPhone, "Luka's iPhone");
+        setName.invoke(otherUsbPhone, "Guest iPhone");
         usbPhone.setUserAcceptState(TMDevice.UserAcceptState.DISCLAIMER_ACCEPTED);
+        otherUsbPhone.setUserAcceptState(TMDevice.UserAcceptState.DISCLAIMER_ACCEPTED);
         wirelessPhone2.setUserAcceptState(TMDevice.UserAcceptState.DISCLAIMER_ACCEPTED);
 
         int[] usbAct={0}, usbDeact={0}, wl2Act={0}, wl2Deact={0};
@@ -256,7 +263,7 @@ public final class TransportDevicePolicyTest {
         TMDeviceControl wl2Spy = makeSpy(wl2Act, wl2Deact);
         IDeviceManager dm = proxy(IDeviceManager.class, (n, a) -> {
             check(n.equals("control"), "unexpected IDeviceManager call: " + n);
-            return a[0] == usbPhone ? usbSpy : wl2Spy;
+            return (a[0] == usbPhone || a[0] == otherUsbPhone) ? usbSpy : wl2Spy;
         });
         AutomaticDeviceActivator activator = (AutomaticDeviceActivator)U.allocateInstance(AutomaticDeviceActivator.class);
         put(activator, "logger", LOG);
@@ -273,11 +280,24 @@ public final class TransportDevicePolicyTest {
         ready.setAccessible(true);
 
         try {
-            // 1) USB CarPlay = ON + Wireless active -> wired USB hands over to activateDevice(), NEVER deactivateDevice()!
+            // 1) USB CarPlay = ON + Wireless active + SAME phone -> wired USB hands over to activateDevice()!
             CarPlaySettingsUi.selectUsbCarPlay(1);
+            TransportDevicePolicy.setActiveDeviceForTest(wirelessPhone, true);
             ready.invoke(listener, usbPhone);
             check(usbAct[0] == 1 && usbDeact[0] == 0,
-                  "USB CarPlay=ON over active Wireless did not activate wired CarPlay: act=" + usbAct[0] + " deact=" + usbDeact[0]);
+                  "USB CarPlay=ON same phone over active Wireless did not activate wired CarPlay: act=" + usbAct[0] + " deact=" + usbDeact[0]);
+
+            // 1b) USB CarPlay = ON + Wireless active + DIFFERENT phone -> keep Wireless active, USB charge-only!
+            ready.invoke(listener, otherUsbPhone);
+            check(usbAct[0] == 1 && usbDeact[0] == 0,
+                  "USB CarPlay=ON different phone over active Wireless triggered action: act=" + usbAct[0] + " deact=" + usbDeact[0]);
+            TMDevice trimUsb = phone("usb-trim");
+            setName.invoke(trimUsb, " luka's iphone ");
+            check(TransportDevicePolicy.shouldHandoverToUsb(trimUsb, wirelessPhone),
+                  "same phone with case/whitespace difference should hand over");
+            TMDevice namelessUsb = phone("usb-nameless");
+            check(!TransportDevicePolicy.shouldHandoverToUsb(namelessUsb, wirelessPhone),
+                  "nameless USB device must not steal active Wireless session");
 
             // 2) USB CarPlay = OFF + Wireless active -> charge-only: NEITHER activate NOR deactivate (no iPod)!
             CarPlaySettingsUi.selectUsbCarPlay(0);
@@ -408,6 +428,7 @@ public final class TransportDevicePolicyTest {
                 CarPlaySettingsUi.selectWirelessCarPlay(1);
             }
         } finally {
+            TransportDevicePolicy.setActiveDeviceForTest(null, false);
             CarPlaySettingsUi.selectUsbCarPlay(1);
         }
     }

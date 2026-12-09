@@ -69,6 +69,13 @@ public final class CarPlayApp {
         return r != null ? r.framework() : null;
     }
 
+    /** Active TerminalMode device from DeviceManager, or null when unavailable. */
+    public static de.audi.app.terminalmode.device.TMDevice activeDevice() {
+        FrameworkRef r = fwRef;
+        de.audi.app.terminalmode.device.IDeviceManager dm = r != null ? r.deviceManager() : null;
+        return dm != null ? dm.getActiveDevice() : null;
+    }
+
     /** True when the MMI reports a right-hand-drive vehicle (stock sysConst 464).
      *  Used only as the traffic-side fallback when a CarPlay app omits TLV 0x08. */
     public static boolean isVehicleRightHandDrive() {
