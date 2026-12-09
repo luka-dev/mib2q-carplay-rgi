@@ -1005,12 +1005,12 @@ void rgd_clear_state(const char* reason) {
     g_rgd.start_5200_attempts = 0;
     pthread_mutex_unlock(&g_rgd_start_lock);
     g_rgd.have_update = false;
-    g_rgd.last_route_state = 0;
     /* Disconnect bypasses time-based debounce — emit state=0 immediately
      * regardless of debounce window, and reset bookkeeping for next session.
      * Lock guards against concurrent rgd_periodic_tick() (heartbeat thread)
      * reading these fields. */
     pthread_mutex_lock(&g_rgd_debounce_lock);
+    g_rgd.last_route_state = 0;
     g_rgd.state_zero_started_ms = 0;
     g_rgd.state_zero_deadline_ms = 0;
     g_rgd.state_zero_from_reroute = false;

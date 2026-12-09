@@ -621,7 +621,7 @@ static void publish_lists(const tel_lists_t* upd) {
             return;
         }
     }
-    if (bus_text_begin_heap(&b, "telephony", BUS_TEXT_BUILDER_DEFAULT_CAP * 4) == HOOK_OK) {
+    if (bus_text_begin_heap(&b, "telephony", BUS_TEXT_BUILDER_DEFAULT_CAP * 8) == HOOK_OK) {
         add_list(&b, "r", tel_last.recents.e, tel_last.recents.n, true);
         add_list(&b, "f", tel_last.favorites.e, tel_last.favorites.n, false);
         bus_send_text(EVT_TEL_LISTS, BUS_FLAG_STICKY, &b);
@@ -667,7 +667,7 @@ static void publish_calls(const tel_call_t* upd) {
     pthread_mutex_lock(&tel_lock);
     if (!upd) memset(&tel_calls, 0, sizeof(tel_calls));
     else tel_merge_call_state(&tel_calls, upd);
-    if (bus_text_begin_heap(&b, "telephony_calls", BUS_TEXT_BUILDER_DEFAULT_CAP) == HOOK_OK) {
+    if (bus_text_begin_heap(&b, "telephony_calls", BUS_TEXT_BUILDER_DEFAULT_CAP * 2) == HOOK_OK) {
         bus_text_int(&b, "c.n", (int64_t)tel_calls.n);
         if (tel_calls.has_last_disconnect_reason) {
             bus_text_int(&b, "disc_reason", tel_calls.last_disconnect_reason);
