@@ -44,12 +44,13 @@ public class CarPlaySpeechRequestHandler implements ISpeechRequestHandler {
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_PREWARM);
     }
 
-    /** Cancel prewarm when speech is free, or stop if speech is currently active. */
+    /** Short-release fallback: start Siri via stock long-press path when speech is free. */
     public void cancelPrewarm() {
         if (this.speechActive) {
-            abortActiveSpeechSession();
             return;
         }
+        if (tapThroughStockLongPress()) return;
+        this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_START);
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_STOP);
     }
 

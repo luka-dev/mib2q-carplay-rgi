@@ -27,20 +27,28 @@ public class TerminalModeSDSHandler extends DefaultTerminalModeUpdateListener im
     private volatile boolean terminalModeDeviceActive = false;
     private volatile boolean terminalModeSpeechActive = false;
     private volatile boolean carPlayActive = false;
+    private boolean combiSdsActive = false;
 
     public void updateActiveDeviceState(TerminalModeDevice terminalmodedevice) {
         boolean flag = terminalmodedevice.isActive();
         this.lc.log(10000000, "TerminalModeSDSHandler#updateActiveDeviceState: terminal mode device active: %1!", flag);
-        boolean wasCarPlaySpeech = this.carPlayActive && this.terminalModeSpeechActive;
-        if (!flag) {
-            this.terminalModeSpeechActive = false;
+        boolean notify = false;
+        boolean wantCombi = false;
+        synchronized (this) {
+            if (!flag) {
+                this.terminalModeSpeechActive = false;
+            }
+            this.carPlayActive = flag
+                && terminalmodedevice.getConnectionMethod() == TerminalModeDevice.CONN_METHOD_CARPLAY;
+            this.terminalModeDeviceActive = flag;
+            wantCombi = this.carPlayActive && this.terminalModeSpeechActive;
+            if (wantCombi != this.combiSdsActive) {
+                this.combiSdsActive = wantCombi;
+                notify = true;
+            }
         }
-
-        this.carPlayActive = flag
-            && terminalmodedevice.getConnectionMethod() == TerminalModeDevice.CONN_METHOD_CARPLAY;
-        this.terminalModeDeviceActive = flag;
-        if (wasCarPlaySpeech && (!flag || !this.carPlayActive)) {
-            updateCombiSDSState(false);
+        if (notify) {
+            updateCombiSDSState(wantCombi);
         }
     }
 
@@ -49,7 +57,6 @@ public class TerminalModeSDSHandler extends DefaultTerminalModeUpdateListener im
     }
 
     public void updateAppStates(TerminalModeAppState[] aterminalmodeappstate) {
-        boolean prevSpeech = this.terminalModeSpeechActive;
         boolean nextSpeech = false;
         if (aterminalmodeappstate != null) {
             for (int i = 0; i < aterminalmodeappstate.length; i++) {
@@ -68,9 +75,18 @@ public class TerminalModeSDSHandler extends DefaultTerminalModeUpdateListener im
             this.lc
                 .log(10000000, "TerminalModeSDSHandler#updateAppStates: Currently no SDS running on terminal mode device!");
         }
-        this.terminalModeSpeechActive = nextSpeech;
-        if (this.carPlayActive && prevSpeech != nextSpeech) {
-            updateCombiSDSState(nextSpeech);
+        boolean notify = false;
+        boolean wantCombi = false;
+        synchronized (this) {
+            this.terminalModeSpeechActive = nextSpeech;
+            wantCombi = this.carPlayActive && nextSpeech;
+            if (wantCombi != this.combiSdsActive) {
+                this.combiSdsActive = wantCombi;
+                notify = true;
+            }
+        }
+        if (notify) {
+            updateCombiSDSState(wantCombi);
         }
     }
 

@@ -23,6 +23,7 @@
 
 #include <pthread.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -521,22 +522,32 @@ static void add_list(bus_text_builder_t* b, const char* p, const tel_entry_t* e,
 /* Running lists; the sticky frame always carries both. */
 static tel_lists_t tel_last;
 
+#define TEL_LIST_PENDING_TIMEOUT_MS 500u
+
 typedef struct {
     bool active;
     uint8_t target;
     uint32_t received_mask;
+    uint64_t deadline_ms;
 } tel_list_pending_t;
 
 static tel_list_pending_t tel_pending_recents;
 static tel_list_pending_t tel_pending_favorites;
 
-static void update_list_pending(tel_list_pending_t* p, const tel_list_t* u) {
+static uint64_t tel_monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static void update_list_pending(tel_list_pending_t* p, const tel_list_t* u, uint64_t now_ms) {
     uint32_t full_mask;
     size_t i;
     if (u->count_set) {
         p->target = (uint8_t)(u->count < TEL_LIST_MAX ? u->count : TEL_LIST_MAX);
         p->received_mask = 0;
         p->active = true;
+        p->deadline_ms = now_ms + TEL_LIST_PENDING_TIMEOUT_MS;
     }
     if (!p->active) return;
     for (i = 0; i < u->n; i++) {
@@ -545,13 +556,14 @@ static void update_list_pending(tel_list_pending_t* p, const tel_list_t* u) {
         }
     }
     full_mask = p->target ? ((1u << p->target) - 1u) : 0u;
-    if (p->received_mask == full_mask) {
+    if (p->received_mask == full_mask || (now_ms && now_ms >= p->deadline_ms)) {
         p->active = false;
     }
 }
 
 static void publish_lists(const tel_lists_t* upd) {
     bus_text_builder_t b;
+    uint64_t now_ms = tel_monotonic_ms();
     pthread_mutex_lock(&tel_lock);
     if (!upd) {
         memset(&tel_last, 0, sizeof(tel_last));
@@ -559,8 +571,8 @@ static void publish_lists(const tel_lists_t* upd) {
         memset(&tel_pending_favorites, 0, sizeof(tel_pending_favorites));
     } else {
         tel_merge_lists(&tel_last, upd);
-        update_list_pending(&tel_pending_recents, &upd->recents);
-        update_list_pending(&tel_pending_favorites, &upd->favorites);
+        update_list_pending(&tel_pending_recents, &upd->recents, now_ms);
+        update_list_pending(&tel_pending_favorites, &upd->favorites, now_ms);
         if (tel_pending_recents.active || tel_pending_favorites.active) {
             pthread_mutex_unlock(&tel_lock);
             return;

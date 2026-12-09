@@ -1005,6 +1005,7 @@ void rgd_clear_state(const char* reason) {
     g_rgd.emitted_route_state = 0;
     rgd_maneuver_map_reset();
     rgd_update_cache_reset();
+    uint32_t gen = g_rgd.route_generation;
     pthread_mutex_unlock(&g_rgd_debounce_lock);
 
     {
@@ -1012,7 +1013,7 @@ void rgd_clear_state(const char* reason) {
         bus_text_builder_t* b = &_b_storage;
         uint8_t scratch[256];
         bus_text_begin_with(b, "routeguidance", scratch, sizeof(scratch));
-        bus_text_uint(b, "route_generation", g_rgd.route_generation);
+        bus_text_uint(b, "route_generation", gen);
         bus_text_int(b, "route_state", RGD_STATE_NOT_ACTIVE);
         bus_text_int(b, "maneuver_count", 0);
         if (reason) bus_text_str(b, "disconnect_reason", reason);
@@ -1493,14 +1494,11 @@ static void rgd_state_handler(hook_context_t* ctx, int event, void* event_data) 
  * out: Maps can remain in REROUTING for a long time with poor network,
  * and route teardown must then come from hard-clear/disconnect evidence.
  *
- * Cross-thread safety: this runs on the bus timer thread, while
- * the iAP2 handler thread may concurrently be inside rgd_message_handler
- * mutating g_rgd.update_cache via write_bus_update_partial().  We
- * **deliberately do not** go through write_bus_update_partial() here —
- * that path reads/writes g_rgd.update_cache without synchronisation.
- * Instead emit a self-contained minimal bus frame (route_state=0,
- * maneuver_count=0) directly, which is exactly what Java needs to see
- * for "route ended".  bus_send_text() is itself thread-safe.
+ * Cross-thread safety: this runs on the bus timer thread, while the iAP2
+ * handler thread may concurrently run rgd_message_handler().  All access to
+ * g_rgd.update_cache and slot/lane caches is serialized under
+ * g_rgd_debounce_lock, so on timeout we reset the caches and emit a
+ * consistent sticky snapshot via write_bus_snapshot_from_cache().
  *
  * Idempotent: re-emitting state=0 to a Java side that already saw it
  * is a no-op (Java's RG handler short-circuits identical states). */
