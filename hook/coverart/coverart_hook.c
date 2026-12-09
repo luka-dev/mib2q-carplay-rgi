@@ -177,36 +177,97 @@ static int is_jpeg(const uint8_t* data, size_t size) {
     return data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
 }
 
+static const uint8_t* sample_oriented_rgb(const uint8_t* src, int sw, int sh,
+                                          int ox, int oy, int orientation) {
+    int sx = ox, sy = oy;
+    switch (orientation) {
+        case 3:  sx = sw - 1 - ox; sy = sh - 1 - oy; break; /* 180 deg */
+        case 4:  sx = ox;          sy = sh - 1 - oy; break; /* flip vertical */
+        case 6:  sx = oy;          sy = sh - 1 - ox; break; /* 90 deg CW */
+        case 8:  sx = sw - 1 - oy; sy = ox;          break; /* 90 deg CCW */
+        default: sx = ox;          sy = oy;          break;
+    }
+    return src + (sy * sw + sx) * 3;
+}
+
 static void resize_rgb(const uint8_t* src, int sw, int sh,
-                       uint8_t* dst, int dw, int dh, int flip) {
-    for (int y = 0; y < dh; y++) {
-        int sy = y * sh / dh;
-        int src_y = flip ? (sh - 1 - sy) : sy;
-        const uint8_t* src_row = src + src_y * sw * 3;
-        uint8_t* dst_row = dst + y * dw * 3;
-        for (int x = 0; x < dw; x++) {
-            int sx = x * sw / dw;
-            const uint8_t* p = src_row + sx * 3;
-            dst_row[x * 3 + 0] = p[0];
-            dst_row[x * 3 + 1] = p[1];
-            dst_row[x * 3 + 2] = p[2];
+                       uint8_t* dst, int dw, int dh, int orientation) {
+    int ow = (orientation == 6 || orientation == 8) ? sh : sw;
+    int oh = (orientation == 6 || orientation == 8) ? sw : sh;
+
+    if (ow >= dw && oh >= dh) {
+        /* Box-average downscaling */
+        for (int y = 0; y < dh; y++) {
+            int y0 = (y * oh) / dh;
+            int y1 = ((y + 1) * oh) / dh;
+            if (y1 <= y0) y1 = y0 + 1;
+            if (y1 > oh) y1 = oh;
+            uint8_t* dst_row = dst + y * dw * 3;
+            for (int x = 0; x < dw; x++) {
+                int x0 = (x * ow) / dw;
+                int x1 = ((x + 1) * ow) / dw;
+                if (x1 <= x0) x1 = x0 + 1;
+                if (x1 > ow) x1 = ow;
+                uint32_t r = 0, g = 0, b = 0, count = 0;
+                for (int oy = y0; oy < y1; oy++) {
+                    for (int ox = x0; ox < x1; ox++) {
+                        const uint8_t* p = sample_oriented_rgb(src, sw, sh, ox, oy, orientation);
+                        r += p[0]; g += p[1]; b += p[2];
+                        count++;
+                    }
+                }
+                dst_row[x * 3 + 0] = (uint8_t)((r + count / 2) / count);
+                dst_row[x * 3 + 1] = (uint8_t)((g + count / 2) / count);
+                dst_row[x * 3 + 2] = (uint8_t)((b + count / 2) / count);
+            }
+        }
+    } else {
+        /* Bilinear upscaling */
+        for (int y = 0; y < dh; y++) {
+            double fy = ((y + 0.5) * oh / (double)dh) - 0.5;
+            if (fy < 0.0) fy = 0.0;
+            if (fy > (double)(oh - 1)) fy = (double)(oh - 1);
+            int y0 = (int)fy;
+            int y1 = (y0 + 1 < oh) ? y0 + 1 : y0;
+            double wy = fy - y0;
+            uint8_t* dst_row = dst + y * dw * 3;
+            for (int x = 0; x < dw; x++) {
+                double fx = ((x + 0.5) * ow / (double)dw) - 0.5;
+                if (fx < 0.0) fx = 0.0;
+                if (fx > (double)(ow - 1)) fx = (double)(ow - 1);
+                int x0 = (int)fx;
+                int x1 = (x0 + 1 < ow) ? x0 + 1 : x0;
+                double wx = fx - x0;
+                const uint8_t* p00 = sample_oriented_rgb(src, sw, sh, x0, y0, orientation);
+                const uint8_t* p10 = sample_oriented_rgb(src, sw, sh, x1, y0, orientation);
+                const uint8_t* p01 = sample_oriented_rgb(src, sw, sh, x0, y1, orientation);
+                const uint8_t* p11 = sample_oriented_rgb(src, sw, sh, x1, y1, orientation);
+                for (int c = 0; c < 3; c++) {
+                    double v = (1.0 - wy) * ((1.0 - wx) * p00[c] + wx * p10[c])
+                             + wy         * ((1.0 - wx) * p01[c] + wx * p11[c]);
+                    dst_row[x * 3 + c] = (uint8_t)(v + 0.5);
+                }
+            }
         }
     }
 }
 
 /* Contain resize into dst canvas with black background */
 static void resize_rgb_contain(const uint8_t* src, int sw, int sh,
-                               uint8_t* dst, int dw, int dh, int flip) {
+                               uint8_t* dst, int dw, int dh, int orientation) {
     if (!src || !dst || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
 
     memset(dst, 0, (size_t)dw * dh * 3);
 
-    double sx = (double)dw / (double)sw;
-    double sy = (double)dh / (double)sh;
+    int ow = (orientation == 6 || orientation == 8) ? sh : sw;
+    int oh = (orientation == 6 || orientation == 8) ? sw : sh;
+
+    double sx = (double)dw / (double)ow;
+    double sy = (double)dh / (double)oh;
     double scale = (sx < sy) ? sx : sy;
 
-    int nw = (int)(sw * scale + 0.5);
-    int nh = (int)(sh * scale + 0.5);
+    int nw = (int)(ow * scale + 0.5);
+    int nh = (int)(oh * scale + 0.5);
     if (nw < 1) nw = 1;
     if (nh < 1) nh = 1;
     if (nw > dw) nw = dw;
@@ -215,7 +276,7 @@ static void resize_rgb_contain(const uint8_t* src, int sw, int sh,
     uint8_t* tmp = (uint8_t*)malloc((size_t)nw * nh * 3);
     if (!tmp) return;
 
-    resize_rgb(src, sw, sh, tmp, nw, nh, flip);
+    resize_rgb(src, sw, sh, tmp, nw, nh, orientation);
 
     int x0 = (dw - nw) / 2;
     int y0 = (dh - nh) / 2;
@@ -702,15 +763,11 @@ static int save_artwork(const uint8_t* data, size_t len, uint32_t generation, ui
      * flipped by default, which produced upside-down cover art once stb_image's
      * own flip state was made deterministic.
      *
-     * We keep a very narrow EXIF handling here:
-     * - Most incoming CarPlay cover art has orientation=1 (or no EXIF).
-     * - If we ever see EXIF "flip vertical" (4), we correct it via a flip.
-     * - Other orientations (rotations, transpose) are currently not handled.
+     * Support EXIF orientations 3 (180 deg), 4 (flip vertical), 6 (90 deg CW),
+     * and 8 (90 deg CCW); default (1/0) is unrotated top-to-bottom.
      */
-    int flip = (orientation == 4) ? 1 : 0;
-
-    LOG_INFO(LOG_MODULE, "Decoded: %dx%d, %d ch, %zu bytes, orient=%d flip=%d",
-             src_w, src_h, channels, len, orientation, flip);
+    LOG_INFO(LOG_MODULE, "Decoded: %dx%d, %d ch, %zu bytes, orient=%d",
+             src_w, src_h, channels, len, orientation);
 
     /* Resize to output size */
     uint8_t* resized = (uint8_t*)malloc(OUTPUT_WIDTH * OUTPUT_HEIGHT * 3);
@@ -719,7 +776,7 @@ static int save_artwork(const uint8_t* data, size_t len, uint32_t generation, ui
         return 0;
     }
 
-    resize_rgb_contain(rgb, src_w, src_h, resized, OUTPUT_WIDTH, OUTPUT_HEIGHT, flip);
+    resize_rgb_contain(rgb, src_w, src_h, resized, OUTPUT_WIDTH, OUTPUT_HEIGHT, orientation);
     stbi_image_free(rgb);
 
     /* Encode as PNG */
@@ -850,7 +907,9 @@ static void* coverart_worker_main(void* arg) {
             } else {
                 pthread_mutex_lock(&worker_mutex);
                 if(generation==worker_generation) {
-                    g_coverart.last_crc=0;unlink(COVERART_FILE);
+                    g_coverart.last_crc=0;
+                    g_coverart.provisional = false;
+                    unlink(COVERART_FILE);
                     if (g_coverart.image_path[0]) unlink(g_coverart.image_path);
                     g_coverart.image_path[0] = 0;
                     track.decoded_transfer = 0;
@@ -1056,6 +1115,7 @@ static void coverart_reset_recv_stream(void) {
     free(early_data);
     early_data = NULL;
     g_coverart.last_crc = 0;
+    g_coverart.provisional = false;
     free(pending_data); pending_data = NULL; pending_len = 0;
     pthread_mutex_unlock(&worker_mutex);
     pthread_mutex_unlock(&recv_mutex);

@@ -221,12 +221,15 @@ static bool veh_env_on(const char* name, bool def) {
     return !(!*v || !strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "false") || !strcmp(v, "no"));
 }
 
-static uint8_t veh_env_engine(void) {
+#ifndef VEHICLE_HOOK_TESTING
+static
+#endif
+uint8_t veh_env_engine(void) {
     const char* v = getenv("IAP2_VEHICLE_ENGINE");
-    if (!v || !strcmp(v, "gasoline")) return VEH_ENGINE_GASOLINE;
-    if (!strcmp(v, "diesel")) return VEH_ENGINE_DIESEL;
-    if (!strcmp(v, "electric")) return VEH_ENGINE_ELECTRIC;
-    if (!strcmp(v, "cng")) return VEH_ENGINE_CNG;
+    if (!v || !strcmp(v, "gasoline") || !strcmp(v, "0")) return VEH_ENGINE_GASOLINE;
+    if (!strcmp(v, "diesel") || !strcmp(v, "1")) return VEH_ENGINE_DIESEL;
+    if (!strcmp(v, "electric") || !strcmp(v, "2")) return VEH_ENGINE_ELECTRIC;
+    if (!strcmp(v, "cng") || !strcmp(v, "3")) return VEH_ENGINE_CNG;
     LOG_WARN(LOG_MODULE, "IAP2_VEHICLE_ENGINE='%s' unknown; using gasoline", v);
     return VEH_ENGINE_GASOLINE;
 }

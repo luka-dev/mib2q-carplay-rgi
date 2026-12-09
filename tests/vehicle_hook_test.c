@@ -10,6 +10,7 @@
 
 void veh_test_set_clock(uint64_t (*fn)(void));
 void veh_test_set_config(bool status_on, bool speed_on, uint8_t engine);
+uint8_t veh_env_engine(void);
 
 /* ---- framework stubs ---- */
 static bus_handler_t cmd_handler;
@@ -86,8 +87,25 @@ int main(void) {
     assert(!strcmp(s + n - 3, "*57") && strstr(s, ",C,R,0,10,"));
     v[0].t_ms = 86400000ull + 1500; v[0].gear = VEH_GEAR_UNKNOWN;   /* daily rollover, unknown gear */
     assert(veh_format_pascd(s, sizeof(s), v, 1) && !strncmp(s, "$PASCD,1.500,C,U,0,1,0.00,0.123*", 32));
+    v[0].gear = VEH_GEAR_NEUTRAL;
+    assert(veh_format_pascd(s, sizeof(s), v, 1) && !strncmp(s, "$PASCD,1.500,C,N,0,1,0.00,0.123*", 32));
+    v[0].gear = VEH_GEAR_PARK;
+    assert(veh_format_pascd(s, sizeof(s), v, 1) && !strncmp(s, "$PASCD,1.500,C,P,0,1,0.00,0.123*", 32));
     assert(veh_format_pascd(s, 20, v, 10) == 0 && veh_format_pascd(s, sizeof(s), v, 0) == 0);
     assert(veh_format_pascd(s, sizeof(s), v, 11) == 0);
+
+    /* IAP2_VEHICLE_ENGINE accepts "0".."3" alongside named strings. */
+    unsetenv("IAP2_VEHICLE_ENGINE"); assert(veh_env_engine() == VEH_ENGINE_GASOLINE);
+    setenv("IAP2_VEHICLE_ENGINE", "0", 1); assert(veh_env_engine() == VEH_ENGINE_GASOLINE);
+    setenv("IAP2_VEHICLE_ENGINE", "1", 1); assert(veh_env_engine() == VEH_ENGINE_DIESEL);
+    setenv("IAP2_VEHICLE_ENGINE", "2", 1); assert(veh_env_engine() == VEH_ENGINE_ELECTRIC);
+    setenv("IAP2_VEHICLE_ENGINE", "3", 1); assert(veh_env_engine() == VEH_ENGINE_CNG);
+    setenv("IAP2_VEHICLE_ENGINE", "gasoline", 1); assert(veh_env_engine() == VEH_ENGINE_GASOLINE);
+    setenv("IAP2_VEHICLE_ENGINE", "diesel", 1); assert(veh_env_engine() == VEH_ENGINE_DIESEL);
+    setenv("IAP2_VEHICLE_ENGINE", "electric", 1); assert(veh_env_engine() == VEH_ENGINE_ELECTRIC);
+    setenv("IAP2_VEHICLE_ENGINE", "cng", 1); assert(veh_env_engine() == VEH_ENGINE_CNG);
+    setenv("IAP2_VEHICLE_ENGINE", "bogus", 1); assert(veh_env_engine() == VEH_ENGINE_GASOLINE);
+    unsetenv("IAP2_VEHICLE_ENGINE");
 
     /* VehicleStatusUpdate: only wanted and valid fields; -0.6 C rounds to -1. */
     {

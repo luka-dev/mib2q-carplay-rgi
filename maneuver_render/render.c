@@ -1090,6 +1090,8 @@ int render_init(int fb_width, int fb_height) {
 
     if (build_fxaa_program() < 0) {
         fprintf(stderr, "render: FXAA init failed, continuing without\n");
+        if (g_fxaa_fbo) { glDeleteFramebuffers(1, &g_fxaa_fbo); g_fxaa_fbo = 0; }
+        if (g_fxaa_tex) { glDeleteTextures(1, &g_fxaa_tex); g_fxaa_tex = 0; }
     } else {
         fprintf(stderr, "render: FXAA FBO %dx%d tex=%u fbo=%u attr=%d\n",
                 g_ss_w, g_ss_h, g_fxaa_tex, g_fxaa_fbo, g_fxaa_attr_pos);
@@ -1739,7 +1741,6 @@ void render_sprite_flag_ex(float x, float y, float size, int frame, int flip_x) 
     float rz1 = rz0 + up_z * flat_top;
 
     glDisable(GL_DEPTH_TEST);
-    glUniformMatrix4fv(g_uni_mvp, 1, GL_FALSE, g_mvp_current);
 
     if (g_flag_tex && g_flag_frame_count > 0) {
         if (frame < 0) frame = 0;
@@ -1781,6 +1782,7 @@ void render_sprite_flag_ex(float x, float y, float size, int frame, int flip_x) 
         vb_v(rx1, top_y, rz1,  0,0,1);
         vb_v(lx1, top_y, lz1,  0,0,1);
         render_set_material(RENDER_MAT_GENERIC_SOLID);
+        glUniformMatrix4fv(g_uni_mvp, 1, GL_FALSE, g_mvp_current);
         vb_flush(1.0f, 0.0f, 1.0f, 1.0f);
     }
 

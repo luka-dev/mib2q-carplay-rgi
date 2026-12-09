@@ -63,6 +63,29 @@ pub struct Config {
     pub pairing_id: Option<String>,
     pub source_version: String,
     pub vehicle_engine: EngineType,
+    pub language: String,
+    pub supported_languages: Vec<String>,
+    pub vehicle_display_name: String,
+}
+
+fn allow_eu_24g_channels(get: &impl Fn(&str) -> Option<String>) -> bool {
+    if let Some(v) = get("CP_ALLOW_EU_CHANNELS") {
+        if matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes") {
+            return true;
+        }
+    }
+    if let Some(region) = get("CP_REGION") {
+        if matches!(region.trim().to_ascii_uppercase().as_str(), "EU" | "ETSI") {
+            return true;
+        }
+    }
+    if let Some(country) = get("CP_COUNTRY") {
+        let code = country.trim().to_ascii_uppercase();
+        if !code.is_empty() && !matches!(code.as_str(), "US" | "CA" | "MX" | "TW") {
+            return true;
+        }
+    }
+    false
 }
 
 impl Config {
@@ -93,6 +116,23 @@ impl Config {
                 "CP_SOURCE_VERSION must match {receiver}: {expected_version}"
             ));
         }
+        let language = get("CP_LANGUAGE")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "en".into());
+        let supported_languages = get("CP_SUPPORTED_LANGUAGES")
+            .map(|v| {
+                v.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| vec![language.clone()]);
+        let vehicle_display_name = get("CP_VEHICLE_DISPLAY_NAME")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| identity.manufacturer.clone());
         let config = Self {
             name: identity.name,
             manufacturer: identity.manufacturer,
@@ -118,6 +158,9 @@ impl Config {
                 "2"|"electric"=>EngineType::Electric,"3"|"cng"=>EngineType::Cng,
                 _=>return Err("invalid IAP2_VEHICLE_ENGINE (expected 0..3)".into()),
             },
+            language,
+            supported_languages,
+            vehicle_display_name,
         };
         if config.airplay_port != expected_port {
             return Err(format!(
@@ -130,8 +173,11 @@ impl Config {
         if let Some(id) = &config.pairing_id {
             validate_pairing_id(id)?;
         }
-        if !(1..=11).contains(&config.channel) {
-            return Err("CP_CHANNEL must be 1..11 for this US unit".into());
+        let max_channel = if allow_eu_24g_channels(get) { 13 } else { 11 };
+        if !(1..=max_channel).contains(&config.channel) {
+            return Err(format!(
+                "CP_CHANNEL must be 1..{max_channel} (2.4 GHz only)"
+            ));
         }
         if config.ssid.len() > 32 || !(8..=63).contains(&config.passphrase.len()) {
             return Err("invalid AP SSID or WPA2 passphrase length".into());
@@ -582,8 +628,8 @@ impl<A: AuthProvider> ControlMachine<A> {
             maximum_current_drawn_from_device: 0,
             supported_external_accessory_protocol: vec![],
             app_match_team_id: None,
-            current_language: "en".into(),
-            supported_language: vec!["en".into()],
+            current_language: self.config.language.clone(),
+            supported_language: self.config.supported_languages.clone(),
             serial_transport_component: vec![],
             usb_device_transport_component: vec![],
             usb_host_transport_component: vec![],
@@ -595,7 +641,7 @@ impl<A: AuthProvider> ControlMachine<A> {
             }],
             vehicle_information_component: Some(VehicleInformationComponent {
                 id:0x0f20,name:"Vehicle".into(),engine_type:self.config.vehicle_engine,
-                display_name:Some("Audi".into()),maps_display_name:None,
+                display_name:Some(self.config.vehicle_display_name.clone()),maps_display_name:None,
             }),
             vehicle_status_component: Some(VehicleStatusComponent {
                 id:0x0f21,name:"VehicleStatus".into(),range:true,outside_temperature:true,range_warning:true,
@@ -824,6 +870,9 @@ mod tests {
             pairing_id: None,
             source_version: "test".into(),
             vehicle_engine: EngineType::Gas,
+            language: "en".into(),
+            supported_languages: vec!["en".into()],
+            vehicle_display_name: "Audi".into(),
         }
     }
 
@@ -1296,5 +1345,73 @@ mod tests {
         assert_eq!(machine.take_semantic().as_deref(), Some(&comm[..]));
         assert_eq!(machine.take_semantic().as_deref(), Some(&power[..]));
         assert_eq!(machine.take_semantic().as_deref(), Some(&large_list[..]));
+    }
+
+    #[test]
+    fn eu_24g_channels_and_configurable_identity_strings() {
+        let dir = std::env::temp_dir().join(format!("mhi2q-eu-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dio_manager.json");
+        std::fs::write(&path, include_str!("../probes/dio_manager.fixture.json")).unwrap();
+
+        let base = |extra: &[(&str, &str)]| -> Result<Config, String> {
+            Config::from_lookup(&|key| {
+                for (k, v) in extra {
+                    if *k == key {
+                        return Some((*v).to_string());
+                    }
+                }
+                match key {
+                    "IPL_CONFIG_DIR_DIO_MANAGER" => Some(dir.to_str().unwrap().into()),
+                    "CP_MODEL" | "CP_SERIAL" | "CP_HARDWARE" => Some("unit".into()),
+                    "CP_BT_MAC" | "CP_DEVICE_ID" => Some("02:00:00:00:00:01".into()),
+                    "CP_SSID" => Some("Wireless Test".into()),
+                    "CP_PASSPHRASE" => Some("testpassword".into()),
+                    "CP_CHANNEL" => Some("11".into()),
+                    "CP_IP_ADDRESS" => Some("127.0.0.1".into()),
+                    "CP_AIRPLAY_PORT" => Some("5000".into()),
+                    _ => None,
+                }
+            })
+        };
+
+        // Default US unit: 12..13 and 5 GHz rejected.
+        assert!(base(&[("CP_CHANNEL", "12")]).is_err());
+        assert!(base(&[("CP_CHANNEL", "36")]).is_err());
+
+        // EU 2.4 GHz channels 12-13 allowed when configured; 14 and 5 GHz still rejected.
+        assert_eq!(base(&[("CP_CHANNEL", "12"), ("CP_ALLOW_EU_CHANNELS", "1")]).unwrap().channel, 12);
+        assert_eq!(base(&[("CP_CHANNEL", "13"), ("CP_REGION", "EU")]).unwrap().channel, 13);
+        assert_eq!(base(&[("CP_CHANNEL", "13"), ("CP_COUNTRY", "DE")]).unwrap().channel, 13);
+        assert!(base(&[("CP_CHANNEL", "13"), ("CP_COUNTRY", "US")]).is_err());
+        assert!(base(&[("CP_CHANNEL", "14"), ("CP_ALLOW_EU_CHANNELS", "1")]).is_err());
+        assert!(base(&[("CP_CHANNEL", "36"), ("CP_ALLOW_EU_CHANNELS", "1")]).is_err());
+
+        // Configurable language and vehicle display name (fallback to manufacturer from factory JSON).
+        let cfg_default = base(&[]).unwrap();
+        assert_eq!(cfg_default.language, "en");
+        assert_eq!(cfg_default.supported_languages, vec!["en"]);
+        assert_eq!(cfg_default.vehicle_display_name, "Test Manufacturer");
+
+        let cfg_custom = base(&[
+            ("CP_LANGUAGE", "de"),
+            ("CP_SUPPORTED_LANGUAGES", "de, en"),
+            ("CP_VEHICLE_DISPLAY_NAME", "Porsche"),
+        ])
+        .unwrap();
+        assert_eq!(cfg_custom.supported_languages, vec!["de", "en"]);
+        let encoded = ControlMachine::new_for_tunnel(cfg_custom, TestAuth)
+            .identification()
+            .encode();
+        let identity = IdentificationInformation::decode(&encoded).unwrap();
+        assert_eq!(identity.current_language, "de");
+        assert!(!identity.supported_language.is_empty());
+        assert_eq!(
+            identity.vehicle_information_component.unwrap().display_name.as_deref(),
+            Some("Porsche")
+        );
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

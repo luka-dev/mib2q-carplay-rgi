@@ -105,6 +105,7 @@ static struct {
 	    uint32_t lane_slot_born[MANEUVER_CACHE_SIZE];       /* insertion order; lookups never touch it */
 	    uint32_t lane_born_counter;
 	    rgd_lane_guidance_t lane_cache[MANEUVER_CACHE_SIZE];
+	    bool lane_slot_published[MANEUVER_CACHE_SIZE];
 	    /*
 	     * Per-slot maneuver data cache.
 	     * Cache the last 0x5202 data per slot and re-publish it inside the
@@ -243,6 +244,7 @@ static void rgd_update_cache_merge(const rgd_update_t* upd) {
     }
     if (upd->present & RGD_UPD_VISIBLE_IN_APP) c->visible_in_app = upd->visible_in_app;
     if (upd->present & RGD_UPD_LANE_INDEX) c->lane_guidance_index = upd->lane_guidance_index;
+    if (upd->present & RGD_UPD_LANE_TOTAL) c->lane_guidance_total = upd->lane_guidance_total;
     if (upd->present & RGD_UPD_LANE_SHOWING) c->lane_guidance_showing = upd->lane_guidance_showing;
     if (upd->present & RGD_UPD_SOURCE_NAME) memcpy(c->source_name, upd->source_name, sizeof(c->source_name));
     if (upd->present & RGD_UPD_SOURCE_SUPPORTS_RG) c->source_supports_route_guidance = upd->source_supports_route_guidance;
@@ -294,6 +296,7 @@ static const uint64_t RGD_UPD_WRITE_MASK = RGD_UPD_ROUTE_STATE |
                                             RGD_UPD_DISTANCE_STRING |
                                             RGD_UPD_DIST_TO_MANEUVER_STR |
                                             RGD_UPD_LANE_INDEX |
+                                            RGD_UPD_LANE_TOTAL |
                                             RGD_UPD_LANE_SHOWING |
                                             RGD_UPD_SOURCE_NAME |
                                             RGD_UPD_SOURCE_SUPPORTS_RG |
@@ -601,6 +604,10 @@ static void write_slot_data_keys(bus_text_builder_t* b, unsigned idx, const rgd_
         snprintf(key, sizeof(key), "m%u_exit_info", idx);
         bus_text_str(b, key, man->exit_info_str);
     }
+    if (man->present & RGD_MAN_LINKED_LANE_INDEX) {
+        snprintf(key, sizeof(key), "m%u_linked_lane_guidance", idx);
+        bus_text_int(b, key, man->linked_lane_guidance_index);
+    }
 }
 
 static void write_lane_data_keys(bus_text_builder_t* b, unsigned idx, const rgd_lane_guidance_t* lane) {
@@ -730,7 +737,8 @@ static void write_bus_maneuver_partial(const rgd_maneuver_t* man) {
                           RGD_MAN_AFTER_ROAD |
                           RGD_MAN_JUNCTION_ANGLES |
                           RGD_MAN_EXIT_INFO_RAW |
-                          RGD_MAN_EXIT_INFO_STR;
+                          RGD_MAN_EXIT_INFO_STR |
+                          RGD_MAN_LINKED_LANE_INDEX;
     if ((man->present & write_mask) == 0) return;
 
     /* Accept 0x5202 in any packet order: iOS CRAccNavController and Apple Maps
@@ -795,7 +803,7 @@ static void write_bus_snapshot_from_cache(int extra_slot, const rgd_maneuver_t* 
     bool have_lane_cache = false;
 
     for (int i = 0; i < MANEUVER_CACHE_SIZE; i++) {
-        if (rgd_lane_slot_has_data(i)) {
+        if (rgd_lane_slot_has_data(i) || g_rgd.lane_slot_published[i]) {
             have_lane_cache = true;
         }
     }
@@ -843,6 +851,8 @@ static void write_bus_snapshot_from_cache(int extra_slot, const rgd_maneuver_t* 
         bus_text_str(b, "dist_maneuver_str", upd->dist_to_maneuver_string);
     if (present & RGD_UPD_LANE_INDEX)
         bus_text_int(b, "lane_guidance_index", upd->lane_guidance_index);
+    if (present & RGD_UPD_LANE_TOTAL)
+        bus_text_int(b, "lane_guidance_total", upd->lane_guidance_total);
     if (present & RGD_UPD_LANE_SHOWING)
         bus_text_int(b, "lane_guidance_showing", upd->lane_guidance_showing);
     /* This is a full cached snapshot: unknown source must also replace Java's
@@ -965,8 +975,10 @@ static void write_bus_snapshot_from_cache(int extra_slot, const rgd_maneuver_t* 
     for (int i = 0; i < MANEUVER_CACHE_SIZE; i++) {
         if (rgd_lane_slot_has_data(i)) {
             write_lane_data_keys(b, (unsigned)i, &g_rgd.lane_cache[i]);
-        } else {
+            g_rgd.lane_slot_published[i] = true;
+        } else if (g_rgd.lane_slot_published[i]) {
             write_lane_clear_keys(b, (unsigned)i);
+            g_rgd.lane_slot_published[i] = false;
         }
     }
 
@@ -1004,6 +1016,7 @@ void rgd_clear_state(const char* reason) {
     g_rgd.state_zero_from_reroute = false;
     g_rgd.emitted_route_state = 0;
     rgd_maneuver_map_reset();
+    memset(g_rgd.lane_slot_published, 0, sizeof(g_rgd.lane_slot_published));
     rgd_update_cache_reset();
     uint32_t gen = g_rgd.route_generation;
     pthread_mutex_unlock(&g_rgd_debounce_lock);
