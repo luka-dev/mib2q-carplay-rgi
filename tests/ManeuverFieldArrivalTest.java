@@ -35,7 +35,9 @@ public final class ManeuverFieldArrivalTest {
         int main, direction, descriptors, distance, bar, distanceFailures, maneuverStateFailures;
         boolean barOn;
         byte[] streets;
+        final List<String> positionTexts = new ArrayList<String>();
         public Object invoke(Object proxy, Method method, Object[] args) {
+            if (method.getName().equals("updateCurrentPositionInfo")) positionTexts.add((String) args[0]);
             if (method.getName().equals("updateManeuverState") && maneuverStateFailures > 0) {
                 maneuverStateFailures--;
                 throw new IllegalStateException("injected maneuver-state delivery failure");
@@ -541,7 +543,11 @@ public final class ManeuverFieldArrivalTest {
         int starts, stops, ends;
         public boolean preparePresentation() { return true; }
         public boolean isPresentationReady() { return true; }
-        public boolean onStart() { starts++; return true; }
+        public boolean onStart() {
+            starts++;
+            try { set(this, BAPBridge.class, "infoOnly", Boolean.FALSE); } catch (Exception e) { throw new RuntimeException(e); }
+            return true;
+        }
         public void onStop() { stops++; super.onStop(); }
         public void onRouteEnd() { ends++; super.onRouteEnd(); }
     }
@@ -550,6 +556,7 @@ public final class ManeuverFieldArrivalTest {
         set(g, BAPBridge.class, "initialized", Boolean.TRUE);
         set(g, BAPBridge.class, "bapSessionStarted", Boolean.TRUE);
         set(g, BAPBridge.class, "customRendererStarted", Boolean.TRUE);
+        set(g, BAPBridge.class, "takeoverEngaged", Boolean.TRUE);   // as in production: RgdModule starts only after engageTakeover
         set(g, BAPBridge.class, "rendererClient", f.renderer);
         set(g, BAPBridge.class, "appConnectorNavi", Proxy.newProxyInstance(
             ManeuverFieldArrivalTest.class.getClassLoader(), new Class[]{CombiBAPServiceNavi.class}, f.hud));
@@ -661,12 +668,176 @@ public final class ManeuverFieldArrivalTest {
             } finally { f.close(); }
         } finally { far.setInt(null, saved); AltScreenModule.setFarHold(false); }
     }
+
+    private static boolean infoOnly(GateBridge g) throws Exception {
+        return field(BAPBridge.class, "infoOnly").getBoolean(g);
+    }
+    private static boolean positionBlocked() throws Exception {
+        return field(com.luka.carplay.core.AltScreenNavStatusGate.class, "desiredCurrentPositionBlocked").getBoolean(null);
+    }
+    private static boolean closedByGate(Fixture f) throws Exception {
+        return field(RouteGuidance.class, "closedByFarGate").getBoolean(f.rg);
+    }
+    private static String lastPosition(Fixture f) {
+        return f.hud.positionTexts.isEmpty() ? null : f.hud.positionTexts.get(f.hud.positionTexts.size() - 1);
+    }
+    private static Object call(Fixture f, String name, Class<?>[] types, Object... args) throws Exception {
+        Method m = RouteGuidance.class.getDeclaredMethod(name, types);
+        m.setAccessible(true);
+        return m.invoke(f.rg, args);
+    }
+    private static final String TEXT_ROUTE = GATE_ROUTE + "m0_name:s:Oak Avenue\ncurrent_road:s:Main Street\n";
+    /** After a release the status bar is handed back: text cleared, stock ungated, hold and flags dropped. */
+    private static void checkReleased(Fixture f, GateBridge g, String why) throws Exception {
+        check("".equals(lastPosition(f)), why + ": status text must be cleared, was " + lastPosition(f));
+        check(!positionBlocked(), why + ": stock status text must be ungated");
+        check(!farHold() && !closedByGate(f) && !infoOnly(g), why + ": hold and flags must be dropped");
+        check(!AltScreenModule.isRouteInfoActive(), why + ": route info must not stay active");
+    }
+    /** "Hidden" option: the status text and the roller click keep working while the overlay is closed. */
+    private static void farHiddenStatusText() throws Exception {
+        Class<?> settings = com.luka.carplay.connectivity.CarPlaySettingsUi.class;
+        Field far = field(settings, "currentRgiFar");
+        Field rgiOn = field(settings, "currentRgiEnabled");
+        int savedFar = far.getInt(null), savedRgi = rgiOn.getInt(null);
+        final int[] clicks = {0};
+        AltScreenModule.InfoModeListener counter = new AltScreenModule.InfoModeListener() {
+            public void onInfoModeToggle() { clicks[0]++; }
+        };
+        try {
+            far.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_HIDDEN);
+
+            // 1. The close keeps the text; the click and a road change work; a long name still scrolls.
+            Fixture f = new Fixture();
+            try {
+                GateBridge g = gateBridge(f);
+                f.feed(TEXT_ROUTE + "dist_maneuver_m:n:5000\n");
+                check(!rgActive(f) && g.stops == 1 && g.ends == 1, "setup: closed by the gate");
+                check(!f.hud.positionTexts.contains(""), "the close must never blank the status text");
+                check(lastPosition(f) != null && lastPosition(f).indexOf("Oak Avenue") >= 0,
+                    "status text must be published while closed, was " + lastPosition(f));
+                check(positionBlocked() && infoOnly(g), "stock must stay gated off the status text while closed: blocked="
+                    + positionBlocked() + " infoOnly=" + infoOnly(g));
+                check(AltScreenModule.isRouteInfoActive(), "route info must stay active while closed");
+
+                AltScreenModule.setInfoModeListener(counter);
+                AltScreenModule.onSteeringWheelOkPressed();
+                check(clicks[0] == 1, "the roller click must reach the route-info listener while closed");
+                call(f, "requestInfoModeToggle", new Class<?>[0]);
+                check(field(RouteGuidance.class, "desiredInfoPhase").getInt(f.rg) == 1,
+                    "the click must toggle the info phase while closed");
+                check(((Boolean) call(f, "driveInfoPresentation", new Class<?>[]{int.class}, 1)).booleanValue()
+                    && field(BAPBridge.class, "infoPhase").getInt(g) == 1, "phase 1 must be applied while closed");
+                call(f, "driveInfoPresentation", new Class<?>[]{int.class}, 0);
+                check(field(BAPBridge.class, "infoPhase").getInt(g) == 0
+                    && lastPosition(f).indexOf("Oak Avenue") >= 0, "toggling back must restore the road text");
+
+                f.feed("m0_name:s:Elm Street\n");
+                check(lastPosition(f).indexOf("Elm Street") >= 0, "a road change must refresh the status text while closed");
+
+                StringBuilder longName = new StringBuilder();
+                for (int i = 0; i < 12; i++) longName.append("Boulevard").append(i).append(' ');
+                f.feed("m0_name:s:" + longName + "\n");
+                int before = f.hud.positionTexts.size();
+                long t0 = System.currentTimeMillis();
+                for (int i = 1; i <= 6; i++) g.tickPositionScroll(t0 + i * 3000L);
+                check(f.hud.positionTexts.size() > before, "a long status text must keep scrolling while closed");
+            } finally { f.close(); AltScreenModule.clearInfoModeListener(counter); }
+            resetStatusState();
+
+            // 2. A reopen takes the text back and drops the hold.
+            f = new Fixture();
+            try {
+                GateBridge g = gateBridge(f);
+                f.feed(TEXT_ROUTE + "dist_maneuver_m:n:5000\n");
+                f.feed("dist_maneuver_m:n:300\n");
+                check(rgActive(f) && g.starts == 1 && !infoOnly(g) && !farHold() && AltScreenModule.isNavActive(),
+                    "reopen must own the text again and drop the hold");
+            } finally { f.close(); }
+            resetStatusState();
+
+            // 3. The route really ends while closed.
+            f = new Fixture();
+            try {
+                GateBridge g = gateBridge(f);
+                f.feed(TEXT_ROUTE + "dist_maneuver_m:n:5000\n");
+                AltScreenModule.setInfoModeListener(counter);
+                f.feed("route_state:n:0\n");
+                checkReleased(f, g, "route end while closed");
+                int clicksBefore = clicks[0];
+                AltScreenModule.onSteeringWheelOkPressed();
+                check(clicks[0] == clicksBefore, "no click may reach route info after the route ended");
+            } finally { f.close(); AltScreenModule.clearInfoModeListener(counter); }
+            resetStatusState();
+
+            // 4. A session reset frame (re-identify or disconnect) while closed.
+            f = new Fixture();
+            try {
+                GateBridge g = gateBridge(f);
+                f.feed(TEXT_ROUTE + "dist_maneuver_m:n:5000\n");
+                f.feed("disconnect_reason:s:usb_unplugged\n");
+                checkReleased(f, g, "session reset while closed");
+            } finally { f.close(); }
+            resetStatusState();
+
+            // 5. RouteGuidance.stop() (module stop, replug) while closed.
+            f = new Fixture();
+            try {
+                GateBridge g = gateBridge(f);
+                f.feed(TEXT_ROUTE + "dist_maneuver_m:n:5000\n");
+                f.rg.stop();
+                checkReleased(f, g, "stop while closed");
+            } finally { f.close(); }
+            resetStatusState();
+
+            // 6. Route Guidance switched off while closed, via a frame and via the settings worker.
+            for (int path = 0; path < 2; path++) {
+                far.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_HIDDEN);
+                rgiOn.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_ENABLED_ON);
+                f = new Fixture();
+                try {
+                    GateBridge g = gateBridge(f);
+                    f.feed(TEXT_ROUTE + "dist_maneuver_m:n:5000\n");
+                    check(!rgActive(f) && infoOnly(g), "setup: closed with the text held");
+                    rgiOn.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_ENABLED_OFF);
+                    if (path == 0) f.feed("dist_maneuver_m:n:4900\n");
+                    else call(f, "driveCachedPresentation", new Class<?>[0]);
+                    checkReleased(f, g, "Route Guidance off while closed, path " + path);
+                    check(!rgActive(f) && g.starts == 0, "Route Guidance off must not reopen the overlay");
+                } finally { f.close(); rgiOn.setInt(null, savedRgi); }
+                resetStatusState();
+            }
+
+            // 7. Without the Hidden choice none of this exists.
+            far.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_NEXT);
+            f = new Fixture();
+            try {
+                GateBridge g = gateBridge(f);
+                f.feed(TEXT_ROUTE + "dist_maneuver_m:n:5000\n");
+                AltScreenModule.setInfoModeListener(counter);
+                int clicksBefore = clicks[0];
+                AltScreenModule.onSteeringWheelOkPressed();
+                check(rgActive(f) && !infoOnly(g) && !closedByGate(f) && !farHold(),
+                    "info-only state appeared while Hidden was not selected");
+                check(clicks[0] == clicksBefore + 1, "the stock click path must be unchanged");
+            } finally { f.close(); AltScreenModule.clearInfoModeListener(counter); }
+        } finally {
+            far.setInt(null, savedFar);
+            rgiOn.setInt(null, savedRgi);
+            resetStatusState();
+        }
+    }
+    private static void resetStatusState() {
+        AltScreenModule.setFarHold(false);
+        com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
+    }
     public static void main(String[] args) throws Exception {
         Log.setLevel(-1);
         sourceStacks();
         missingJunction();
         farStraightTransition();
         farHiddenGate();
+        farHiddenStatusText();
         distanceOwnership();
         blinkGapPhases();
         presentationMatrix();

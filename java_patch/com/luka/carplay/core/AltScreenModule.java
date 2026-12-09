@@ -218,7 +218,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
      *  SteeringWheelInputModule already gates this callback to the confirmed
      *  VC map tab. Route-info is meaningful only with an active RGI snapshot. */
     public static void onSteeringWheelOkPressed() {
-        if (!isConnected() || !isNavActive()) {
+        if (!isConnected() || !isRouteInfoActive()) {
             return;
         }
         InfoModeListener listener = infoModeListener;
@@ -464,6 +464,10 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
     }
 
     public static boolean isNavActive() { return navActive; }
+
+    /** Route info (status text, roller toggle) is live: guidance is active, or the Hidden option
+     *  holds the overlay closed on purpose. */
+    public static boolean isRouteInfoActive() { return navActive || farHold; }
 
     /** Re-evaluate cluster ownership after a settings change. */
     public static void onSettingsChanged() {

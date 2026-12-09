@@ -347,6 +347,7 @@ public class RouteGuidance implements CarplayBus.Listener {
             presentationConfirmed = false;
             hasRouteUpdate = false;
             routeWantsActive = false;
+            closedByFarGate = false;
             state.reset();
         }
         /* stop() clears static listeners so a restarted module never retains a
@@ -413,8 +414,11 @@ public class RouteGuidance implements CarplayBus.Listener {
             presentationConfirmed = false;
             hasRouteUpdate = false;
             routeWantsActive = false;
+            closedByFarGate = false;
             com.luka.carplay.core.AltScreenModule.setNavActive(false);
+            com.luka.carplay.core.AltScreenModule.setFarHold(false);
             if (bap != null) {
+                bap.releaseInfoOnly();
                 bap.onStop();
                 bap.onShutdown();
                 bap.setPresentationListener(null);
@@ -464,11 +468,14 @@ public class RouteGuidance implements CarplayBus.Listener {
             resetInfoPresentation();
             // Identify and hook init both send a reset. An idle bridge can
             // keep its hidden renderer and has no route to withdraw from BAP.
+            closedByFarGate = false;
+            if (bap != null) bap.releaseInfoOnly();
             if (bap != null && (!sessionStart || rgActive)) { bap.onStop(); bap.onShutdown(); }
             rgActive = false;
             presentationConfirmed = false;
             routeWantsActive = false;
             com.luka.carplay.core.AltScreenModule.setNavActive(false);  /* hide layers (ctx 81) */
+            com.luka.carplay.core.AltScreenModule.setFarHold(false);
             hasRouteUpdate = false;
             state.reset();
             if (bap != null && sessionStart && com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled()) {
@@ -535,6 +542,7 @@ public class RouteGuidance implements CarplayBus.Listener {
              * path closes the overlay and the stock start path reopens it. */
             boolean wasFarClosed = closedByFarGate;
             boolean farClosed = wantActive
+                && com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled()
                 && com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiFarHidden()
                 && BAPBridge.isBeyondRevealDistance(state, rgActive);
             closedByFarGate = farClosed;
@@ -554,7 +562,10 @@ public class RouteGuidance implements CarplayBus.Listener {
 
             /* Hidden option: keep the hook's RGI state on across the closed gap, set before the
              * close below so the Maps cluster URL never flips to the cards-visible one. */
-            if (farClosed) com.luka.carplay.core.AltScreenModule.setFarHold(true);
+            if (farClosed) {
+                com.luka.carplay.core.AltScreenModule.setFarHold(true);
+                if (bap != null) bap.setInfoOnly(true);   /* the route-end shutdown below keeps the status text */
+            }
 
             if (effectiveWant && !rgActive) {
                 Log.i(TAG, "RG activate: route_state=" + state.routeState
@@ -594,10 +605,18 @@ public class RouteGuidance implements CarplayBus.Listener {
             }
 
             /* Release the hold only after the overlay reopened (or the route ended). */
-            if (wasFarClosed && !farClosed) com.luka.carplay.core.AltScreenModule.setFarHold(false);
+            if (wasFarClosed && !farClosed) {
+                com.luka.carplay.core.AltScreenModule.setFarHold(false);
+                if (!rgActive && bap != null) bap.releaseInfoOnly();   /* no reopen: hand the text back */
+            }
         }
 
         if (!rgActive) {
+            /* Hidden option: the overlay is closed, the status bar keeps the CarPlay route text. */
+            if (closedByFarGate && bap != null) {
+                bap.publishInfoOnly(state, desiredInfoPhase);
+                if (bap.takePositionScrollChange()) wakePositionScroll();
+            }
             state.clearDirty();
             return;
         }
@@ -670,7 +689,7 @@ public class RouteGuidance implements CarplayBus.Listener {
          * FctID 20 stays empty. The old smallscreen branch
          * flipped FctID 22's timeInfoType instead, which the cluster cannot render -
          * it has no remaining-duration widget - so it only blanked the clock. */
-        if (!running || !rgActive) {
+        if (!running || !(rgActive || closedByFarGate)) {
             Log.i(TAG, "route-info toggle ignored without active RGI");
             return;
         }
@@ -718,7 +737,9 @@ public class RouteGuidance implements CarplayBus.Listener {
     /** No lock inversion: never take RouteGuidance.this inside presentationLock. */
     private synchronized long drivePositionScroll() {
         if (!running || bap == null) return -1L;
-        if (!rgActive || !presentationConfirmed || !bap.isPresentationReady()) {
+        /* Hidden option: while the overlay is closed the status text still scrolls; it needs no renderer. */
+        if (!(rgActive || closedByFarGate)
+                || (rgActive && (!presentationConfirmed || !bap.isPresentationReady()))) {
             bap.suspendPositionScroll();
             return -1L;
         }
@@ -808,8 +829,9 @@ public class RouteGuidance implements CarplayBus.Listener {
 
     /** Serialized with onFrame/stop; publishes cached FctID 19/20/22 immediately. */
     private synchronized boolean driveInfoPresentation(int phase) {
-        if (!running || bap == null || !rgActive) return true;
-        boolean applied = bap.refreshInfoPresentation(state, phase);
+        if (!running || bap == null || !(rgActive || closedByFarGate)) return true;
+        boolean applied = rgActive ? bap.refreshInfoPresentation(state, phase)
+                                   : bap.publishInfoOnly(state, phase);
         if (applied && phase == 1) {
             synchronized (presentationLock) {
                 // Arm once after publication. Deltas/recovery retries do not
@@ -832,6 +854,12 @@ public class RouteGuidance implements CarplayBus.Listener {
                 rgActive = false;
                 presentationConfirmed = false;
                 com.luka.carplay.core.AltScreenModule.setNavActive(false);
+            }
+            /* Route Guidance switched off while the Hidden gate holds the overlay closed. */
+            if (closedByFarGate) {
+                closedByFarGate = false;
+                com.luka.carplay.core.AltScreenModule.setFarHold(false);
+                bap.releaseInfoOnly();
             }
             /* Reopen native RG gate strictly AFTER CarPlay BAP teardown (onRouteEnd)
              * so stock native BAP replay is never clobbered by a late RGStatus(0). */

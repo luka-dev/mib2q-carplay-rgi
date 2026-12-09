@@ -148,6 +148,10 @@ public class BAPBridge {
     private volatile boolean takeoverComplete = false;
     private boolean takeoverLogged = false;
     private boolean bapGuidanceOwned = false;
+    /* "Hidden" far-route option: the overlay is closed on purpose, but the status bar keeps the
+     * CarPlay route text. Honoured only by a route-end shutdown; a full session shutdown always
+     * clears, whatever this says. */
+    private volatile boolean infoOnly = false;
     private boolean clusterRouteInfoForced = false;
     private boolean gfxAvailableForced = false;
     private boolean nativeStopAttempted = false;
@@ -718,6 +722,7 @@ public class BAPBridge {
             if (bapSessionStarted) bapGuidanceOwned = true;
             bapSessionStarted = false;
             clearPositionScroll();
+            infoOnly = false;   /* a (re)opened session owns the text again */
             inApproachZone = false;
             latchedPositionText = "";
             routeTextPublished = false;
@@ -915,6 +920,7 @@ public class BAPBridge {
              * session takeover. When Route Guidance = OFF (never started, takeover disengaged),
              * leave raw appConnectorNavi untouched so active stock Audi Navigation is never wiped.
              */
+            boolean keepText = infoOnly && preserveSurface;
             if (hadBap) {
                 try { appConnectorNavi.updateRGStatus(0); }
                 catch (Throwable t) { Log.w(TAG, "onShutdown: RGStatus clear failed: " + t); }
@@ -928,10 +934,12 @@ public class BAPBridge {
                 catch (Throwable t) { Log.w(TAG, "onShutdown: ExitView clear failed: " + t); }
                 try { appConnectorNavi.updateManeuverState(0); }
                 catch (Throwable t) { Log.w(TAG, "onShutdown: maneuver state clear failed: " + t); }
-                try { appConnectorNavi.updateTurnToInfo("", ""); }
-                catch (Throwable t) { Log.w(TAG, "onShutdown: TurnToInfo clear failed: " + t); }
-                try { appConnectorNavi.updateCurrentPositionInfo(""); }
-                catch (Throwable t) { Log.w(TAG, "onShutdown: CurrentPositionInfo clear failed: " + t); }
+                if (!keepText) {
+                    try { appConnectorNavi.updateTurnToInfo("", ""); }
+                    catch (Throwable t) { Log.w(TAG, "onShutdown: TurnToInfo clear failed: " + t); }
+                    try { appConnectorNavi.updateCurrentPositionInfo(""); }
+                    catch (Throwable t) { Log.w(TAG, "onShutdown: CurrentPositionInfo clear failed: " + t); }
+                }
                 try { sendDistanceToDestinationRaw(0, false); }
                 catch (Throwable t) { Log.w(TAG, "onShutdown: destination distance clear failed: " + t); }
                 try { appConnectorNavi.updateTimeToDestination(0, 0, -1); }
@@ -940,7 +948,8 @@ public class BAPBridge {
                 catch (Throwable t) { Log.w(TAG, "onShutdown: lane guidance clear failed: " + t); }
                 /* CarPlay RGI no longer owns FctIDs 19/20. Keep the rest of native RG
                  * gated until phone disconnect, but let stock update route text. */
-                com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
+                if (!keepText)
+                    com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
             }
 
             stopCustomRenderer(preserveSurface);
@@ -955,6 +964,7 @@ public class BAPBridge {
                 rendererClient = null;
             }
             rendererPrimed = false;
+            if (!preserveSurface) infoOnly = false;   /* full session shutdown always clears */
             /* REPLACE: keep the native RG gate SHUT for the whole connected session.
              * This path also runs when navigation ends within a session, so without
              * this guard the gate would reopen mid-session and stock nav RG could reappear on
@@ -1304,6 +1314,60 @@ public class BAPBridge {
         return bapSessionStarted && customRendererStarted && r != null && r.isFrameReady();
     }
 
+    /** "Hidden" far-route option: set before the overlay closes, so the route-end shutdown keeps
+     *  the status text, and stock keeps being gated off it. */
+    public void setInfoOnly(boolean on) {
+        infoOnly = on;
+        if (on) com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(true);
+    }
+
+    /** The hold ends without a reopen (route ended, Route Guidance off, session reset or stop):
+     *  clear the CarPlay text and hand the status bar back to stock. No-op when not held. */
+    public void releaseInfoOnly() {
+        if (!infoOnly) return;
+        infoOnly = false;
+        clearPositionScroll();
+        routeTextPublished = false;
+        latchedPositionText = "";
+        infoPhase = 0;
+        if (initialized) {
+            try { appConnectorNavi.updateTurnToInfo("", ""); } catch (Throwable t) { }
+            try { appConnectorNavi.updateCurrentPositionInfo(""); } catch (Throwable t) { }
+        }
+        com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
+    }
+
+    /** Status text only (FctID 19) while the overlay is closed: same builders as the open path,
+     *  no maneuver, ETA widget or renderer output. Cheap when nothing text-relevant changed. */
+    public boolean publishInfoOnly(RouteGuidance.State s, int phase) {
+        if (!initialized || s == null) return false;
+        try {
+            int newPhase = (phase == 0) ? 0 : 1;
+            boolean phaseChanged = newPhase != infoPhase;
+            infoPhase = newPhase;
+            if (phaseChanged) positionRestart = true;
+            cacheTravelInfo(s, s.dirtyMask);
+            int textDirty = RouteGuidance.State.DIRTY_CURRENT_ROAD
+                | RouteGuidance.State.DIRTY_MANEUVER_TEXT
+                | RouteGuidance.State.DIRTY_MANEUVER_LIST
+                | RouteGuidance.State.DIRTY_MANEUVER_ICON
+                | RouteGuidance.State.DIRTY_MANEUVER_COUNT;
+            if (infoPhase != 0) {
+                textDirty |= RouteGuidance.State.DIRTY_DIST_DEST
+                    | RouteGuidance.State.DIRTY_TIME_REMAINING
+                    | RouteGuidance.State.DIRTY_ETA;
+            }
+            if (!routeTextPublished || phaseChanged || (s.dirtyMask & textDirty) != 0) {
+                updateLatchedRouteText(s);
+                publishRouteTextForMode();
+            }
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "info-only publish failed: " + t);
+            return false;
+        }
+    }
+
     /**
      * Immediate View/OK refresh, executed by RouteGuidance's serialized worker.
      * State and the explicit output caches survive ordinary delta clearing, so
@@ -1419,7 +1483,7 @@ public class BAPBridge {
     }
 
     long positionScrollWait(long now) {
-        return positionRestart || !bapSessionStarted || !routeTextPublished ? -1L : positionScroll.waitMillis(now);
+        return positionRestart || !(bapSessionStarted || infoOnly) || !routeTextPublished ? -1L : positionScroll.waitMillis(now);
     }
 
     boolean takePositionScrollChange() {
@@ -1430,7 +1494,7 @@ public class BAPBridge {
 
     /** No FctID 20/22, renderer frame, icon, or BAP sync transaction here. */
     void tickPositionScroll(long now) {
-        if (positionRestart || !bapSessionStarted || !routeTextPublished) return;
+        if (positionRestart || !(bapSessionStarted || infoOnly) || !routeTextPublished) return;
         String frame = positionScroll.next(now);
         if (frame == null) return;
         try {
