@@ -5,6 +5,7 @@
  *   speed           DSICarVehicleStates DynamicVehicleInfoHighFrequent (CAN wheel speed;
  *                   realVehicleSpeed preferred over the displayed vehicleSpeed)
  *   reverse gear    DSIGeneralVehicleStates updateReverseGear
+ *   parking brake   DSIGeneralVehicleStates updateParkingBrake (GEAR_PARK when stationary)
  *   standstill      DSIGeneralVehicleStates updateVehicleStandstill (speed 0 while the car
  *                   stands, in case the speed stream only reports changes)
  *   fuel warning    DSIGeneralVehicleStates updateTankInfo
@@ -63,7 +64,7 @@ public final class VehicleDataModule implements Module {
     private static final int ATTR_BCCURRENTRANGE1 = 8, ATTR_BCOUTSIDETEMPERATURE = 65,
                              ATTR_BCTOTALCURRENTRANGE = 69;
     private static final int ATTR_TANKINFO = 4, ATTR_REVERSEGEAR = 20, ATTR_VEHICLESTANDSTILL = 22,
-                             ATTR_AUTOMATICGEARSHIFTTRANSMODE = 32;
+                             ATTR_PARKINGBRAKE = 28, ATTR_AUTOMATICGEARSHIFTTRANSMODE = 32;
     private static final int ATTR_DYNAMICVEHICLEINFOHIGHFREQUENT = 14;
 
     /* hook/vehicle/vehicle_hook.h */
@@ -77,6 +78,7 @@ public final class VehicleDataModule implements Module {
     private long speedAt;
     private int reverse = -1;                               /* -1 unknown, 0 no, 1 yes */
     private int transGear = -1;                             /* -1 unknown, else GEAR_* */
+    private int parkingBrake = -1;                          /* -1 unknown, 0 off, 1 on */
     private boolean standstill;
     private int rangeKmTotal = -1, rangeKm1 = -1;
     private int tempDc = Integer.MIN_VALUE;
@@ -107,7 +109,7 @@ public final class VehicleDataModule implements Module {
                 general = new Binding("DSIGeneralVehicleStates", DSIGeneralVehicleStates.class,
                     DSIGeneralVehicleStatesListener.class, new GeneralListener(),
                     new int[] { ATTR_TANKINFO, ATTR_REVERSEGEAR, ATTR_VEHICLESTANDSTILL,
-                                ATTR_AUTOMATICGEARSHIFTTRANSMODE });
+                                ATTR_PARKINGBRAKE, ATTR_AUTOMATICGEARSHIFTTRANSMODE });
                 dynamic = new Binding("DSICarVehicleStates", DSICarVehicleStates.class,
                     DSICarVehicleStatesListener.class, new DynamicListener(),
                     new int[] { ATTR_DYNAMICVEHICLEINFOHIGHFREQUENT });
@@ -163,7 +165,7 @@ public final class VehicleDataModule implements Module {
         if (general != null) general.release();
         if (dynamic != null) dynamic.release();
         synchronized (state) {
-            speedCms = -1; reverse = -1; transGear = -1; standstill = false;
+            speedCms = -1; reverse = -1; transGear = -1; parkingBrake = -1; standstill = false;
             rangeKmTotal = -1; rangeKm1 = -1;
             tempDc = Integer.MIN_VALUE; fuelWarning = -1;
         }
@@ -217,13 +219,23 @@ public final class VehicleDataModule implements Module {
             }
             if (reverse == 1) { valid |= VALID_GEAR; gear = GEAR_REVERSE; }
             else if (transGear > 0) { valid |= VALID_GEAR; gear = transGear; }
-            else if (reverse == 0) { valid |= VALID_GEAR; gear = GEAR_DRIVE; }
+            else {
+                gear = resolveGear(reverse, parkingBrake, (valid & VALID_SPEED) != 0, speed);
+                if (gear != 0) valid |= VALID_GEAR;
+            }
             int r = rangeKmTotal >= 0 ? rangeKmTotal : rangeKm1;
             if (r >= 0) { valid |= VALID_RANGE; range = r; }
             if (tempDc != Integer.MIN_VALUE) { valid |= VALID_TEMP; temp = tempDc; }
             if (fuelWarning >= 0) { valid |= VALID_WARNING; warn = fuelWarning; }
         }
         return encode(valid, speed, gear, range, temp, warn, now);
+    }
+
+    static int resolveGear(int reverse, int parkingBrake, boolean speedValid, int speedCms) {
+        if (reverse == 1) return GEAR_REVERSE;
+        if (parkingBrake == 1 && (!speedValid || speedCms == 0)) return GEAR_PARK;
+        if (reverse == 0) return GEAR_DRIVE;
+        return 0;
     }
 
     static byte[] encode(int valid, int speedCms, int gear, int rangeKm, int tempDc, int warn, long now) {
@@ -355,6 +367,10 @@ public final class VehicleDataModule implements Module {
     private final class GeneralListener extends GeneralVehicleStatesListenerBase {
         public void updateReverseGear(boolean on, int valid) {
             synchronized (state) { reverse = valid == ATTR_VALID ? (on ? 1 : 0) : -1; }
+        }
+
+        public void updateParkingBrake(boolean on, int valid) {
+            synchronized (state) { parkingBrake = valid == ATTR_VALID ? (on ? 1 : 0) : -1; }
         }
 
         public void updateVehicleStandstill(boolean on, int valid) {
