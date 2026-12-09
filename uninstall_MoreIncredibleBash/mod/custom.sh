@@ -36,6 +36,7 @@ OWNED="/mnt/app/root/hooks/libcarplay_hook.so
 /mnt/app/root/hooks/dio_owner_exec
 /mnt/app/root/hooks/wireless_runtime
 /mnt/app/root/hooks/mdns_probe
+/mnt/app/root/hooks/mhi2q_mdns_probe
 /mnt/app/root/hooks/wireless_autoconf
 /mnt/app/root/hooks/carplay_install_prep
 /mnt/app/root/hooks/wireless_si_runtime.sh

@@ -408,6 +408,38 @@ fi
 cmp -s "$BAD_BOOT" "$BAD_BOOT.orig" || fail rc-install "failed install modified boot.sh"
 [ ! -e "$T/rc_bad" ] || fail rc-install "failed install left rc.local behind"
 
+# ---- 8b. rc_local_manage.sh strips legacy mhi2q-wireless-carplay-autostart block on upgrade/rollback ----
+cat > "$T/rc_legacy" <<'RC_LEGACY'
+#!/bin/sh
+echo "rc.local: start" >> /tmp/rc.local.log
+# >>> mhi2q-wireless-carplay-autostart >>>
+respawn /bin/sh /mnt/app/root/hooks/wireless_si_runtime.sh
+# <<< mhi2q-wireless-carplay-autostart <<<
+
+# >>> wireless-carplay-autostart >>>
+respawn /bin/sh /mnt/app/root/hooks/wireless_si_runtime.sh
+# <<< wireless-carplay-autostart <<<
+
+/mnt/app/root/tailscale up &
+echo "rc.local: done" >> /tmp/rc.local.log
+RC_LEGACY
+"$SH" "$ROOT/wireless/integration/rc_local_manage.sh" install "$T/rc_legacy" ||
+    fail rc-legacy "install over legacy+current rc.local failed"
+if grep -Fq "mhi2q-wireless-carplay-autostart" "$T/rc_legacy"; then
+    fail rc-legacy "legacy autostart block survived upgrade"
+fi
+[ "$(grep -Fc '# >>> wireless-carplay-autostart >>>' "$T/rc_legacy")" -eq 1 ] ||
+    fail rc-legacy "expected exactly one current autostart block"
+grep -Fq "/mnt/app/root/tailscale up &" "$T/rc_legacy" ||
+    fail rc-legacy "unrelated rc.local line lost"
+"$SH" "$ROOT/wireless/integration/rc_local_manage.sh" rollback "$T/rc_legacy" ||
+    fail rc-legacy "rollback failed"
+if grep -Fq "wireless-carplay-autostart" "$T/rc_legacy"; then
+    fail rc-legacy "autostart block survived rollback"
+fi
+grep -Fq "/mnt/app/root/tailscale up &" "$T/rc_legacy" ||
+    fail rc-legacy "unrelated rc.local line lost on rollback"
+
 # ---- 9. Standalone uninstall survives unreadable dir (non-zero find) without losing SI ----
 make_unit us
 run_install "cat $T/us" || fail find-err "install failed"

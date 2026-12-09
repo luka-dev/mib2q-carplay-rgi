@@ -825,7 +825,7 @@ patch_wireless() {
         echo "FAILED activate wireless SI launcher (rolled back btstack/autostart)"
         return 1
     }
-    rm -rf /mnt/app/root/si-wireless-stage2
+    rm -rf /mnt/app/root/si-wireless-stage2 /mnt/app/root/hooks/mhi2q_mdns_probe
     WIRELESS_ACTIVE=1
     echo "  Wireless CarPlay installed (btstack + SI + daemon + rc.local autostart)"
 }
@@ -847,6 +847,7 @@ uninstall_wireless() {
              /mnt/app/root/hooks/dio_owner_exec \
              /mnt/app/root/hooks/wireless_runtime \
              /mnt/app/root/hooks/mdns_probe \
+             /mnt/app/root/hooks/mhi2q_mdns_probe \
              /mnt/app/root/hooks/wireless_autoconf \
              /mnt/app/root/hooks/carplay_install_prep \
              /mnt/app/root/hooks/wireless_si_runtime.sh \

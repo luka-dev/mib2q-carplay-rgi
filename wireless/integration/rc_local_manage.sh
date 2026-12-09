@@ -15,6 +15,8 @@ BACKUP="${RC_PATH}.carplay-stock"
 CREATED_MARK="${RC_PATH}.carplay-created"
 BEGIN_MARK="# >>> wireless-carplay-autostart >>>"
 END_MARK="# <<< wireless-carplay-autostart <<<"
+LEGACY_BEGIN_MARK="# >>> mhi2q-wireless-carplay-autostart >>>"
+LEGACY_END_MARK="# <<< mhi2q-wireless-carplay-autostart <<<"
 BOOT_HOOK='[ -x /mnt/app/root/rc.local ] && on -p 10 /mnt/app/root/rc.local &'
 
 case "$ACTION" in
@@ -70,9 +72,9 @@ SCAFFOLD
 }
 
 strip_block() {
-    awk -v b="$BEGIN_MARK" -v e="$END_MARK" '
-        $0 == b { skip = 1; just_ended = 0; next }
-        $0 == e { skip = 0; just_ended = 1; next }
+    awk -v b="$BEGIN_MARK" -v e="$END_MARK" -v lb="$LEGACY_BEGIN_MARK" -v le="$LEGACY_END_MARK" '
+        $0 == b || $0 == lb { skip = 1; just_ended = 0; next }
+        $0 == e || $0 == le { skip = 0; just_ended = 1; next }
         skip { next }
         just_ended && $0 == "" { just_ended = 0; next }
         { just_ended = 0; print }
