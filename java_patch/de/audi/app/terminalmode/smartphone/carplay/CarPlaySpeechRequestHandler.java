@@ -33,7 +33,6 @@ public class CarPlaySpeechRequestHandler implements ISpeechRequestHandler {
     private static final String TM_SDS_HANDLER = "de.audi.app.terminalmode.SDSAppHandler";
     private final IContext context;
     private final ICarplayDSIController dioDSIController;
-    private volatile boolean speechActive = false;
 
     public CarPlaySpeechRequestHandler(IContext icontext, ICarplayDSIController icarplaydsicontroller) {
         this.context = icontext;
@@ -44,18 +43,15 @@ public class CarPlaySpeechRequestHandler implements ISpeechRequestHandler {
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_PREWARM);
     }
 
-    /** Short-release fallback: start Siri via stock long-press path when speech is free. */
+    /** Short-release fallback: start Siri via stock long-press path. */
     public void cancelPrewarm() {
-        if (this.speechActive) {
-            return;
-        }
         if (tapThroughStockLongPress()) return;
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_START);
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_STOP);
     }
 
     private boolean tapThroughStockLongPress() {
-        if (this.speechActive || !CarPlayApp.isActive()) return false;
+        if (!CarPlayApp.isActive()) return false;
         try {
             IServiceManager sm = this.context != null ? this.context.getServiceManager() : null;
             ServiceReference[] refs = sm != null ? sm.getServiceReferences(ISDSKeyInterceptor.class) : null;
@@ -81,12 +77,10 @@ public class CarPlaySpeechRequestHandler implements ISpeechRequestHandler {
     }
 
     public void startSpeechSession() {
-        this.speechActive = true;
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_START);
     }
 
     public void abortActiveSpeechSession() {
-        this.speechActive = false;
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_START);
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_STOP);
     }
