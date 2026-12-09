@@ -1,0 +1,43 @@
+[common]
+MetafileChecksum = "ea1f40bf078e8258408fa1f65b774e51b3d6843e"
+release = "MHI2Q_US_AUG22_P5087"
+MUVersion = "1316"
+vendor = "HARMAN (HAD)"
+variant = "FM?-*-*-*-*"
+variant2 = "QC2-*-*-*-*"
+region = "USA"
+region2 = "Europe"
+region3 = "RoW"
+region4 = "Japan"
+region5 = "China"
+region6 = "Taiwan"
+ExclusiveUpdate = "AMP16bAPN"
+skipCheckVariant = "true"
+skipCheckRegion = "true"
+skipSaveMuVersion = "true"
+skipSaveTrainName = "true"
+
+[AMP16bAPN]
+VendorInfo = "Alpine Electronics"
+DeviceDescription = "Premium Audio Amplifier (5.1.2)"
+DeviceRelease = "0421"
+[AMP16bAPN\AMP16bAPPL\11\default\application]
+FileName = "PA00003_1420_Apl.bin"
+FileSize = "786432"
+CheckSum = "825151aa4fb57494c73e472d1be17d19b0953091"
+CheckSum1 = "38188ee267fb84998c4d22b0eaa29a6bc565b17d"
+Version = "421"
+AppName = "AMP Application"
+
+[AMP16bAPN\AMP16bAPPL\10\default\application]
+Link = "[AMP16bAPN\AMP16bAPPL\11\default\application]"
+
+[Signature]
+signature1 = "00000000000000000000000000000000"
+signature2 = "00000000000000000000000000000000"
+signature3 = "00000000000000000000000000000000"
+signature4 = "00000000000000000000000000000000"
+signature5 = "00000000000000000000000000000000"
+signature6 = "000000000001426f4c81d3416ab8d0fb"
+signature7 = "ef85c3f1b34c61f8bce6c1cd88d2c537"
+signature8 = "9914857524665d3df69d9c77e63a03a5"

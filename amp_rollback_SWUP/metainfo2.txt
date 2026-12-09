@@ -1,0 +1,52 @@
+[common]
+MetafileChecksum = "3a290a157a820db038fca880e97485a1f45ca851"
+release = "MHI2Q_US_AUG22_P5087"
+MUVersion = "1316"
+vendor = "HARMAN (HAD)"
+variant = "FM?-*-*-*-*"
+variant2 = "QC2-*-*-*-*"
+region = "USA"
+region2 = "Europe"
+region3 = "RoW"
+region4 = "Japan"
+region5 = "China"
+region6 = "Taiwan"
+ExclusiveUpdate = "AMP16bAPN"
+skipCheckVariant = "true"
+skipCheckRegion = "true"
+skipSaveMuVersion = "true"
+skipSaveTrainName = "true"
+
+[AMP16bAPN]
+VendorInfo = "Alpine Electronics"
+DeviceDescription = "Premium Audio Amplifier"
+DeviceRelease = "0420"
+[AMP16bAPN\AMP16bAPPL\11\default\application]
+FileName = "PA00003_1420_Apl.bin"
+FileSize = "786432"
+CheckSum = "1d069f583b73126765cb077b89c1c7dfeb482ccc"
+CheckSum1 = "fee293a89d5ebc86303355c24657ee3f7f19b1fa"
+Version = "420"
+AppName = "AMP Application"
+
+[AMP16bAPN\AMP16bAPPL\10\default\application]
+Link = "[AMP16bAPN\AMP16bAPPL\11\default\application]"
+[AMP16bAPN\AMP16bAPPL\11\default\bootloader]
+FileName = "PA00003_1420_Pbl.bin"
+FileSize = "131072"
+CheckSum = "09577d29b394332a4b4ea7003a897382754faa49"
+Version = "420"
+AppName = "AMP Bootloader"
+
+[AMP16bAPN\AMP16bAPPL\10\default\bootloader]
+Link = "[AMP16bAPN\AMP16bAPPL\11\default\bootloader]"
+
+[Signature]
+signature1 = "00000000000000000000000000000000"
+signature2 = "00000000000000000000000000000000"
+signature3 = "00000000000000000000000000000000"
+signature4 = "00000000000000000000000000000000"
+signature5 = "00000000000000000000000000000000"
+signature6 = "000000000001426f4c81d341d108b480"
+signature7 = "7137b0398f8b80e2e5dff1c1208e43b5"
+signature8 = "077cae4e821f9411468981ce7252ba21"
