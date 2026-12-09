@@ -756,6 +756,21 @@ public final class ManeuverFieldArrivalTest {
             } finally { f.close(); }
             resetStatusState();
 
+            // 2b. The trip times survive the close: a click right after it must show them, not the road.
+            f = new Fixture();
+            try {
+                GateBridge g = gateBridge(f);
+                f.feed(TEXT_ROUTE + "time_remaining_seconds:n:1800\neta_seconds:n:4102444800\ndist_maneuver_m:n:300\n");
+                check(rgActive(f), "setup: open near the turn");
+                f.feed("dist_maneuver_m:n:5000\n");
+                check(!rgActive(f) && infoOnly(g), "setup: closed with no new ETA frame since");
+                call(f, "requestInfoModeToggle", new Class<?>[0]);
+                call(f, "driveInfoPresentation", new Class<?>[]{int.class}, 1);
+                check(lastPosition(f) != null && lastPosition(f).indexOf("Oak Avenue") < 0 && lastPosition(f).length() > 0,
+                    "first click after the close must show the trip summary, was " + lastPosition(f));
+            } finally { f.close(); }
+            resetStatusState();
+
             // 3. The route really ends while closed.
             f = new Fixture();
             try {

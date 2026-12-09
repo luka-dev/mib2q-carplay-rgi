@@ -1346,7 +1346,10 @@ public class BAPBridge {
             boolean phaseChanged = newPhase != infoPhase;
             infoPhase = newPhase;
             if (phaseChanged) positionRestart = true;
-            cacheTravelInfo(s, s.dirtyMask);
+            /* The close wiped these caches and the phone only resends them on change: seed from State. */
+            cacheTravelInfo(s, RouteGuidance.State.DIRTY_ETA
+                | RouteGuidance.State.DIRTY_TIME_REMAINING
+                | RouteGuidance.State.DIRTY_DIST_DEST);
             int textDirty = RouteGuidance.State.DIRTY_CURRENT_ROAD
                 | RouteGuidance.State.DIRTY_MANEUVER_TEXT
                 | RouteGuidance.State.DIRTY_MANEUVER_LIST
