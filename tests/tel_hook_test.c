@@ -16,18 +16,43 @@ static bus_handler_t cmd_handler;
 hook_result_t bus_on(uint16_t t, bus_handler_t h, void* c) { (void)c; if (t == CMD_TEL) cmd_handler = h; return HOOK_OK; }
 void bus_off(uint16_t t) { (void)t; }
 static int lists_pub_count;
+static int calls_pub_count;
+static char last_bus_dump[4096];
+static size_t last_bus_dump_len;
+static void bus_dump_append(const char* k, const char* v) {
+    int w;
+    if (last_bus_dump_len >= sizeof(last_bus_dump) - 1) return;
+    w = snprintf(last_bus_dump + last_bus_dump_len,
+                 sizeof(last_bus_dump) - last_bus_dump_len, "%s=%s\n", k, v);
+    if (w > 0) {
+        size_t add = (size_t)w;
+        last_bus_dump_len += add < sizeof(last_bus_dump) - last_bus_dump_len
+            ? add : sizeof(last_bus_dump) - 1 - last_bus_dump_len;
+    }
+}
 hook_result_t bus_text_begin_heap(bus_text_builder_t* b, const char* o, uint32_t c) {
     (void)o; (void)c;
     memset(b, 0, sizeof(*b));
+    last_bus_dump_len = 0;
+    last_bus_dump[0] = 0;
     return HOOK_OK;
 }
-void bus_text_int(bus_text_builder_t* b, const char* k, int64_t v) { (void)b; (void)k; (void)v; }
-void bus_text_uint(bus_text_builder_t* b, const char* k, uint64_t v) { (void)b; (void)k; (void)v; }
-void bus_text_str(bus_text_builder_t* b, const char* k, const char* v) { (void)b; (void)k; (void)v; }
-void bus_text_bool(bus_text_builder_t* b, const char* k, bool v) { (void)b; (void)k; (void)v; }
+void bus_text_int(bus_text_builder_t* b, const char* k, int64_t v) {
+    char buf[32]; (void)b;
+    snprintf(buf, sizeof(buf), "%lld", (long long)v);
+    bus_dump_append(k, buf);
+}
+void bus_text_uint(bus_text_builder_t* b, const char* k, uint64_t v) {
+    char buf[32]; (void)b;
+    snprintf(buf, sizeof(buf), "%llu", (unsigned long long)v);
+    bus_dump_append(k, buf);
+}
+void bus_text_str(bus_text_builder_t* b, const char* k, const char* v) { (void)b; bus_dump_append(k, v ? v : ""); }
+void bus_text_bool(bus_text_builder_t* b, const char* k, bool v) { (void)b; bus_dump_append(k, v ? "1" : "0"); }
 hook_result_t bus_send_text(uint16_t t, uint8_t f, bus_text_builder_t* b) {
     (void)f; (void)b;
     if (t == EVT_TEL_LISTS) lists_pub_count++;
+    if (t == EVT_TEL_CALLS) calls_pub_count++;
     return HOOK_OK;
 }
 static uint16_t sent_msg;
@@ -198,9 +223,14 @@ int main(void) {
     assert(!l.recents.count_set && l.recents.n == 3 && l.favorites.n == 0);
     assert(strcmp(l.recents.e[0].a, "+8613800000001") == 0);
     assert(strcmp(l.recents.e[0].b, "Alice Test") == 0);
+    assert(strcmp(l.recents.e[0].label, "\xe6\x89\x8b\xe6\x9c\xba") == 0);
+    assert(strcmp(l.recents.e[0].adb_id, "7D19170A-959C-4204-AC2A-6BE3864DCCBC") == 0);
+    assert(l.recents.e[0].service == 3);
     assert(l.recents.e[0].type == 2 && l.recents.e[0].timestamp == 0x69EC6754ULL);
     assert(l.recents.e[0].occurrences == 2 && l.recents.e[2].occurrences == 7);
     assert(strcmp(l.recents.e[1].a, "+8613800000002") == 0 && strcmp(l.recents.e[1].b, "+86 138 0000 0002") == 0);
+    assert(strcmp(l.recents.e[1].label, "\xe6\xb5\x99\xe6\xb1\x9f \xe6\x9d\xad\xe5\xb7\x9e") == 0);
+    assert(l.recents.e[1].adb_id[0] == 0 && l.recents.e[1].service == 3);
     assert(l.recents.e[2].index == 2 && l.recents.e[2].timestamp == 0x69457538ULL);
     tel_merge_lists(&last, &l);
     assert(last.recents.n == 3 && strcmp(last.recents.e[2].a, "+8613800000002") == 0);
@@ -397,6 +427,85 @@ int main(void) {
         assert(tel_parse_call_state_update(disc, sizeof(disc) - 1, &u));
         tel_merge_call_state(&cs, &u);
         assert(cs.n == 0);
+    }
+
+    /* P2: Recents Duration (8) + Favorites Label/AddressBookID/Service + CallStateUpdate
+     * Label (7), IsConferenced (9), DisconnectReason (11) + EVT_TEL_* bus forwarding. */
+    {
+        static const uint8_t rec_dur[] =
+            "\x00\x24\x00\x01"
+            "\x00\x06\x00\x00\x00\x00"
+            "\x00\x09\x00\x01" "1001\0"
+            "\x00\x09\x00\x03" "home\0"
+            "\x00\x08\x00\x08\x00\x00\x00\x7d"; /* duration = 125s */
+        static const uint8_t fav_lbl[] =
+            "\x00\x23\x00\x06"
+            "\x00\x06\x00\x00\x00\x00"
+            "\x00\x09\x00\x01" "2002\0"
+            "\x00\x0b\x00\x03" "mobile\0"
+            "\x00\x05\x00\x05\x01";
+        static const uint8_t call_conf[] =
+            "\x00\x0b\x00\x00" "+15559\0"
+            "\x00\x05\x00\x02\x04"
+            "\x00\x0b\x00\x04" "uuid-c\0"
+            "\x00\x09\x00\x07" "work\0"
+            "\x00\x05\x00\x09\x01";
+        static const uint8_t call_disc_reason[] =
+            "\x00\x05\x00\x02\x00"
+            "\x00\x0b\x00\x04" "uuid-c\0"
+            "\x00\x05\x00\x0b\x04"; /* DisconnectReason = 4 */
+        hook_context_t ctx;
+        iap2_frame_t f;
+        tel_lists_t lt;
+        tel_calls_t cs;
+        tel_call_t u;
+        memset(&ctx, 0, sizeof(ctx));
+        memset(&f, 0, sizeof(f));
+        memset(&cs, 0, sizeof(cs));
+
+        assert(tel_parse_list_update(rec_dur, sizeof(rec_dur) - 1, &lt));
+        assert(lt.recents.n == 1 && strcmp(lt.recents.e[0].label, "home") == 0 && lt.recents.e[0].duration == 125);
+        assert(tel_parse_list_update(fav_lbl, sizeof(fav_lbl) - 1, &lt));
+        assert(lt.favorites.n == 1 && strcmp(lt.favorites.e[0].label, "mobile") == 0 && lt.favorites.e[0].service == 1);
+
+        assert(tel_parse_call_state_update(call_conf, sizeof(call_conf) - 1, &u));
+        assert(u.has_label && strcmp(u.label, "work") == 0);
+        assert(u.has_conferenced && u.conferenced);
+        tel_merge_call_state(&cs, &u);
+        assert(cs.n == 1 && cs.e[0].conferenced && strcmp(cs.e[0].label, "work") == 0 && !cs.has_last_disconnect_reason);
+
+        assert(tel_parse_call_state_update(call_disc_reason, sizeof(call_disc_reason) - 1, &u));
+        assert(u.has_disconnect_reason && u.disconnect_reason == 4);
+        tel_merge_call_state(&cs, &u);
+        assert(cs.n == 0 && cs.has_last_disconnect_reason && cs.last_disconnect_reason == 4);
+
+        /* End-to-end EVT_TEL_LISTS and EVT_TEL_CALLS bus text output + disconnect reset. */
+        tel_module_def.on_state(&ctx, HOOK_EVENT_IDENTIFY_START, NULL);
+        ctx.direction = MSG_DIR_INCOMING;
+        f.msgid = 0x4171;
+        f.payload = rec_dur; f.payload_len = sizeof(rec_dur) - 1;
+        tel_module_def.on_message(&ctx, &f);
+        assert(strstr(last_bus_dump, "r.0.lbl=home\n") != NULL);
+        assert(strstr(last_bus_dump, "r.0.dur=125\n") != NULL);
+
+        f.payload = fav_lbl; f.payload_len = sizeof(fav_lbl) - 1;
+        tel_module_def.on_message(&ctx, &f);
+        assert(strstr(last_bus_dump, "f.0.lbl=mobile\n") != NULL);
+        assert(strstr(last_bus_dump, "f.0.svc=1\n") != NULL);
+
+        f.msgid = 0x4155;
+        f.payload = call_conf; f.payload_len = sizeof(call_conf) - 1;
+        tel_module_def.on_message(&ctx, &f);
+        assert(strstr(last_bus_dump, "c.0.lbl=work\n") != NULL);
+        assert(strstr(last_bus_dump, "c.0.conf=1\n") != NULL);
+
+        f.payload = call_disc_reason; f.payload_len = sizeof(call_disc_reason) - 1;
+        tel_module_def.on_message(&ctx, &f);
+        assert(strstr(last_bus_dump, "c.n=0\n") != NULL);
+        assert(strstr(last_bus_dump, "disc_reason=4\n") != NULL);
+
+        tel_module_def.on_state(&ctx, HOOK_EVENT_DISCONNECT, NULL);
+        assert(strstr(last_bus_dump, "disc_reason=") == NULL);
     }
 
     /* Truncated / garbage: never reads past len, reports failure. */

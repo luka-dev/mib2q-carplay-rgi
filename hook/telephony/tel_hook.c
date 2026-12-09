@@ -62,6 +62,9 @@ static bool tel_power_requested;        /* once per Identify cycle */
 static uint8_t tel_power_union[96];
 static size_t tel_power_union_len;
 static bool tel_battery_enabled;        /* IAP2_PHONE_BATTERY, read at init */
+static int tel_power_last_level = -1;
+static int tel_power_last_state = -1;
+static unsigned tel_power_seen;
 
 /* On by value: unset, "", 0, off, false, no = off (an exported "0" means off). */
 static bool tel_env_on(const char* name, bool def) {
@@ -161,8 +164,12 @@ static void parse_entry(const uint8_t* p, size_t len, tel_entry_t* e) {
             case 0: if (t.value_len == 2) e->index = (uint16_t)be_n(t.value, 2); break;
             case 1: copy_str(e->a, &t); break;
             case 2: copy_str(e->b, &t); break;
+            case 3: copy_str(e->label, &t); break;
+            case 4: copy_str(e->adb_id, &t); break;
+            case 5: if (t.value_len == 1) e->service = t.value[0]; break;
             case 6: if (t.value_len == 1) e->type = t.value[0]; break;
             case 7: if (t.value_len == 8) e->timestamp = be_n(t.value, 8); break;
+            case 8: if (t.value_len == 4) e->duration = (uint32_t)be_n(t.value, 4); break;
             case 9: if (t.value_len == 1) e->occurrences = t.value[0]; break;
             default: break;
         }
@@ -326,6 +333,19 @@ bool tel_parse_call_state_update(const uint8_t* payload, size_t len, tel_call_t*
                 }
                 break;
             case 4: out->has_id = true; copy_str(out->id, &t); break;
+            case 7: out->has_label = true; copy_str(out->label, &t); break;
+            case 9:
+                if (t.value_len == 1) {
+                    out->has_conferenced = true;
+                    out->conferenced = t.value[0] != 0;
+                }
+                break;
+            case 11:
+                if (t.value_len == 1) {
+                    out->has_disconnect_reason = true;
+                    out->disconnect_reason = t.value[0];
+                }
+                break;
             default: break;
         }
         off += t.len;
@@ -433,6 +453,10 @@ void tel_merge_call_state(tel_calls_t* calls, const tel_call_t* upd) {
         bool matched_known = idx >= 0;
         char removed_id[TEL_TEXT_MAX] = {0};
         char removed_num[TEL_TEXT_MAX] = {0};
+        if (upd->has_disconnect_reason) {
+            calls->has_last_disconnect_reason = true;
+            calls->last_disconnect_reason = upd->disconnect_reason;
+        }
         if (idx >= 0) {
             if (calls->e[idx].id[0]) memcpy(removed_id, calls->e[idx].id, sizeof(removed_id));
             if (calls->e[idx].num[0]) memcpy(removed_num, calls->e[idx].num, sizeof(removed_num));
@@ -498,6 +522,16 @@ void tel_merge_call_state(tel_calls_t* calls, const tel_call_t* upd) {
         calls->e[idx].has_direction = true;
         calls->e[idx].direction = upd->direction;
     }
+    if (upd->has_label) {
+        calls->e[idx].has_label = true;
+        memcpy(calls->e[idx].label, upd->label, sizeof(calls->e[idx].label));
+    }
+    if (upd->has_conferenced) {
+        calls->e[idx].has_conferenced = true;
+        calls->e[idx].conferenced = upd->conferenced;
+    }
+    calls->has_last_disconnect_reason = false;
+    calls->last_disconnect_reason = 0;
 }
 
 /* ---------------- bus ---------------- */
@@ -511,10 +545,19 @@ static void add_list(bus_text_builder_t* b, const char* p, const tel_entry_t* e,
     for (i = 0; i < n; i++) {
         snprintf(key, sizeof(key), "%s.%u.a", p, (unsigned)i); bus_text_str(b, key, e[i].a);
         snprintf(key, sizeof(key), "%s.%u.b", p, (unsigned)i); bus_text_str(b, key, e[i].b);
+        if (e[i].label[0]) {
+            snprintf(key, sizeof(key), "%s.%u.lbl", p, (unsigned)i); bus_text_str(b, key, e[i].label);
+        }
+        if (e[i].service) {
+            snprintf(key, sizeof(key), "%s.%u.svc", p, (unsigned)i); bus_text_int(b, key, e[i].service);
+        }
         if (recents) {
             snprintf(key, sizeof(key), "%s.%u.type", p, (unsigned)i); bus_text_int(b, key, e[i].type);
             snprintf(key, sizeof(key), "%s.%u.ts", p, (unsigned)i); bus_text_uint(b, key, e[i].timestamp);
             snprintf(key, sizeof(key), "%s.%u.occ", p, (unsigned)i); bus_text_int(b, key, e[i].occurrences);
+            if (e[i].duration) {
+                snprintf(key, sizeof(key), "%s.%u.dur", p, (unsigned)i); bus_text_uint(b, key, e[i].duration);
+            }
         }
     }
 }
@@ -626,12 +669,21 @@ static void publish_calls(const tel_call_t* upd) {
     else tel_merge_call_state(&tel_calls, upd);
     if (bus_text_begin_heap(&b, "telephony_calls", BUS_TEXT_BUILDER_DEFAULT_CAP) == HOOK_OK) {
         bus_text_int(&b, "c.n", (int64_t)tel_calls.n);
+        if (tel_calls.has_last_disconnect_reason) {
+            bus_text_int(&b, "disc_reason", tel_calls.last_disconnect_reason);
+        }
         for (i = 0; i < tel_calls.n; i++) {
             snprintf(key, sizeof(key), "c.%u.id", (unsigned)i); bus_text_str(&b, key, tel_calls.e[i].id);
             snprintf(key, sizeof(key), "c.%u.num", (unsigned)i); bus_text_str(&b, key, tel_calls.e[i].num);
             snprintf(key, sizeof(key), "c.%u.name", (unsigned)i); bus_text_str(&b, key, tel_calls.e[i].name);
             snprintf(key, sizeof(key), "c.%u.st", (unsigned)i); bus_text_int(&b, key, tel_calls.e[i].status);
             snprintf(key, sizeof(key), "c.%u.dir", (unsigned)i); bus_text_int(&b, key, tel_calls.e[i].direction);
+            if (tel_calls.e[i].label[0]) {
+                snprintf(key, sizeof(key), "c.%u.lbl", (unsigned)i); bus_text_str(&b, key, tel_calls.e[i].label);
+            }
+            if (tel_calls.e[i].conferenced) {
+                snprintf(key, sizeof(key), "c.%u.conf", (unsigned)i); bus_text_int(&b, key, 1);
+            }
         }
         bus_send_text(EVT_TEL_CALLS, BUS_FLAG_STICKY, &b);
     }
@@ -743,21 +795,32 @@ static bool tel_on_message(hook_context_t* ctx, const iap2_frame_t* f) {
             }
         }
         if (tel_parse_power_update(f->payload, f->payload_len, &pwr)) {
-            static int last_level = -1, last_state = -1;    /* Cinemo's receive thread only */
-            static unsigned seen;
-            if (seen++ < 5) {
+            bool log_hex, log_chg = false;
+            int log_level, log_state;
+            pthread_mutex_lock(&tel_lock);
+            log_hex = tel_power_seen++ < 5;
+            if ((pwr.has_level && pwr.level != tel_power_last_level) ||
+                (pwr.has_state && pwr.state != tel_power_last_state)) {
+                if (pwr.has_level) tel_power_last_level = pwr.level;
+                if (pwr.has_state) tel_power_last_state = pwr.state;
+                log_chg = true;
+            }
+            log_level = tel_power_last_level;
+            log_state = tel_power_last_state;
+            pthread_mutex_unlock(&tel_lock);
+            if (log_hex) {
                 char hex[3 * 24 + 1];
                 size_t i;
                 for (i = 0; i < f->payload_len && i < 24; i++) snprintf(hex + 3 * i, 4, "%02X ", f->payload[i]);
                 hex[3 * i] = 0;
                 LOG_WARN(LOG_MODULE, "PowerUpdate [%s]", hex);
             }
-            if ((pwr.has_level && pwr.level != last_level) || (pwr.has_state && pwr.state != last_state)) {
-                if (pwr.has_level) last_level = pwr.level;
-                if (pwr.has_state) last_state = pwr.state;
+            if (log_chg) {
                 LOG_WARN(LOG_MODULE, "iPhone battery %d%% charging=%d (PowerUpdate len=%u)",
-                         last_level, last_state, (unsigned)f->payload_len);
+                         log_level, log_state, (unsigned)f->payload_len);
             }
+            (void)log_level;
+            (void)log_state;
             if (pwr.has_level || pwr.has_state) publish_comm(NULL, &pwr);
         } else {
             LOG_WARN(LOG_MODULE, "malformed PowerUpdate len=%u", (unsigned)f->payload_len);
@@ -781,6 +844,9 @@ static void tel_on_state(hook_context_t* ctx, int event, void* data) {
         tel_lists_requested = false;
         tel_power_requested = false;
         tel_power_union_len = 0;
+        tel_power_last_level = -1;
+        tel_power_last_state = -1;
+        tel_power_seen = 0;
         pthread_mutex_unlock(&tel_lock);
         publish_lists(NULL);
         publish_comm(NULL, NULL);
@@ -789,6 +855,14 @@ static void tel_on_state(hook_context_t* ctx, int event, void* data) {
 }
 
 static void tel_init(void) {
+    pthread_mutex_lock(&tel_lock);
+    tel_lists_requested = false;
+    tel_power_requested = false;
+    tel_power_union_len = 0;
+    tel_power_last_level = -1;
+    tel_power_last_state = -1;
+    tel_power_seen = 0;
+    pthread_mutex_unlock(&tel_lock);
     bus_set_sticky(EVT_TEL_LISTS, true);
     bus_set_sticky(EVT_TEL_COMM, true);
     bus_set_sticky(EVT_TEL_CALLS, true);

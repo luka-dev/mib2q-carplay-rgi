@@ -41,9 +41,9 @@ public class GatedPhoneListener implements CombiBAPServicePhoneListener {
     public void callHold() { if (!GatedPhoneService.onVcAction(GatedPhoneService.ACT_HOLD, null)) real.callHold(); }
     public void resumeCall() { if (!GatedPhoneService.onVcAction(GatedPhoneService.ACT_RESUME, null)) real.resumeCall(); }
     public void setMicMuteState(boolean flag) { if (!GatedPhoneService.onVcAction(flag ? GatedPhoneService.ACT_MUTE_ON : GatedPhoneService.ACT_MUTE_OFF, null)) real.setMicMuteState(flag); }
-    public void releaseActiveCallAcceptWaitingCall() { if (!GatedPhoneService.isGated()) real.releaseActiveCallAcceptWaitingCall(); }
+    public void releaseActiveCallAcceptWaitingCall() { if (!GatedPhoneService.onVcAction(GatedPhoneService.ACT_RELEASE_ACCEPT, null)) real.releaseActiveCallAcceptWaitingCall(); }
     public void swapCalls() { if (!GatedPhoneService.onVcAction(GatedPhoneService.ACT_SWAP, null)) real.swapCalls(); }
-    public void callHoldAcceptWaitingCall() { if (!GatedPhoneService.isGated()) real.callHoldAcceptWaitingCall(); }
+    public void callHoldAcceptWaitingCall() { if (!GatedPhoneService.onVcAction(GatedPhoneService.ACT_HOLD_ACCEPT, null)) real.callHoldAcceptWaitingCall(); }
     public void releaseAllCallsAcceptWaitingCall() { if (!GatedPhoneService.isGated()) real.releaseAllCallsAcceptWaitingCall(); }
     public void setWaitingCallOnHold() { if (!GatedPhoneService.isGated()) real.setWaitingCallOnHold(); }
     public void joinCalls() { if (!GatedPhoneService.isGated()) real.joinCalls(); }
