@@ -340,6 +340,8 @@ def sign_metainfo(apl_bytes: bytes) -> bytes:
 
     cs0 = hashlib.sha1(apl_bytes[:0x80000]).hexdigest()
     cs1 = hashlib.sha1(apl_bytes[0x80000:]).hexdigest()
+    final_script = OUT_DIR / "common/tools/0/default/finalScript.sh"
+    final_cs = hashlib.sha1(final_script.read_bytes()).hexdigest()
     text = (
         "[common]\r\n"
         'release = "MHI2Q_US_AUG22_P5087"\r\n'
@@ -354,6 +356,10 @@ def sign_metainfo(apl_bytes: bytes) -> bytes:
         'region5 = "China"\r\n'
         'region6 = "Taiwan"\r\n'
         'ExclusiveUpdate = "AMP16bAPN"\r\n'
+        'FinalScript = "./common/tools/0/default/finalScript.sh"\r\n'
+        f'FinalScriptChecksum = "{final_cs}"\r\n'
+        'FinalScriptMaxTime = "20"\r\n'
+        'FinalScriptName = "Final Script"\r\n'
         'skipCheckVariant = "true"\r\n'
         'skipCheckRegion = "true"\r\n'
         'skipSaveMuVersion = "true"\r\n'
