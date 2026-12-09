@@ -536,11 +536,126 @@ public final class ManeuverFieldArrivalTest {
                 "default stack did not resume normal mapping");
         } finally { f.close(); }
     }
+    /** Counts the stock start/stop path that the "Hidden" far-route gate must reuse, nothing else. */
+    private static final class GateBridge extends BAPBridge {
+        int starts, stops, ends;
+        public boolean preparePresentation() { return true; }
+        public boolean isPresentationReady() { return true; }
+        public boolean onStart() { starts++; return true; }
+        public void onStop() { stops++; super.onStop(); }
+        public void onRouteEnd() { ends++; super.onRouteEnd(); }
+    }
+    private static GateBridge gateBridge(Fixture f) throws Exception {
+        GateBridge g = new GateBridge();
+        set(g, BAPBridge.class, "initialized", Boolean.TRUE);
+        set(g, BAPBridge.class, "bapSessionStarted", Boolean.TRUE);
+        set(g, BAPBridge.class, "customRendererStarted", Boolean.TRUE);
+        set(g, BAPBridge.class, "rendererClient", f.renderer);
+        set(g, BAPBridge.class, "appConnectorNavi", Proxy.newProxyInstance(
+            ManeuverFieldArrivalTest.class.getClassLoader(), new Class[]{CombiBAPServiceNavi.class}, f.hud));
+        set(f.rg, RouteGuidance.class, "bap", g);
+        return g;
+    }
+    private static final String GATE_ROUTE = "route_generation:n:501\nsource_supports_rg:n:1\nroute_state:n:1\n"
+        + "maneuver_count:n:1\nmaneuver_list:s:0\nm0_ver:n:1\nm0_type:n:2\nm0_junction_type:n:0\n";
+    private static boolean rgActive(Fixture f) throws Exception {
+        return field(RouteGuidance.class, "rgActive").getBoolean(f.rg);
+    }
+    /** "Hidden" far-route option: same distance as the straight-arrow flip, no flapping, off = stock. */
+    private static void farHiddenGate() throws Exception {
+        Class<?> settings = com.luka.carplay.connectivity.CarPlaySettingsUi.class;
+        Field far = field(settings, "currentRgiFar");
+        int saved = far.getInt(null);
+        try {
+            // 1. Same threshold as the stock "Straight arrow when far" flip, for several distances.
+            far.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_STRAIGHT);
+            int[] samples = {5000, 2000, 1501, 1500, 1499, 400};
+            for (int i = 0; i < samples.length; i++) {
+                Fixture f = new Fixture();
+                try {
+                    f.feed(GATE_ROUTE + "dist_maneuver_m:n:" + samples[i] + "\n");
+                    boolean stockShowsTurn = f.renderer.icon == 2;
+                    check(stockShowsTurn == !BAPBridge.isBeyondPrepareDistance(f.state, false),
+                        "Hidden gate and straight-arrow flip disagree at " + samples[i] + " m");
+                } finally { f.close(); }
+            }
+            // 2. Highway rule, hysteresis, unknown distance and arrivals.
+            Fixture f = new Fixture();
+            try {
+                f.feed(GATE_ROUTE + "dist_maneuver_m:n:1500\n");
+                check(!BAPBridge.isBeyondPrepareDistance(f.state, false), "reopen exactly at 1500 m");
+                f.feed("dist_maneuver_m:n:1501\n");
+                check(BAPBridge.isBeyondPrepareDistance(f.state, false), "closed overlay stays closed past 1500 m");
+                check(!BAPBridge.isBeyondPrepareDistance(f.state, true), "open overlay survives threshold jitter");
+                f.feed("dist_maneuver_m:n:1650\n");
+                check(!BAPBridge.isBeyondPrepareDistance(f.state, true), "hysteresis band edge stays open");
+                f.feed("dist_maneuver_m:n:1651\n");
+                check(BAPBridge.isBeyondPrepareDistance(f.state, true), "open overlay closes past the margin");
+                f.feed("dist_maneuver_m:n:0\n");
+                check(!BAPBridge.isBeyondPrepareDistance(f.state, false), "at-the-turn distance must fail visible");
+                f.feed("m0_distance:n:9000\ndist_maneuver_m:n:3000\n");
+                check(!BAPBridge.isBeyondPrepareDistance(f.state, false), "highway step reopens at 3000 m");
+                f.feed("dist_maneuver_m:n:3001\n");
+                check(BAPBridge.isBeyondPrepareDistance(f.state, false), "highway step stays closed past 3000 m");
+                f.feed("m0_type:n:" + ManeuverMapper.MT_ARRIVE_AT_DESTINATION + "\ndist_maneuver_m:n:9000\n");
+                check(!BAPBridge.isBeyondPrepareDistance(f.state, false), "arrival is always near, like stock");
+            } finally { f.close(); }
+
+            // 3. The gate drives the stock stop/start path exactly once per crossing.
+            far.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_HIDDEN);
+            f = new Fixture();
+            try {
+                GateBridge g = gateBridge(f);
+                f.feed(GATE_ROUTE + "dist_maneuver_m:n:5000\n");
+                check(!rgActive(f) && g.stops == 1 && g.ends == 1 && g.starts == 0
+                    && !AltScreenModule.isNavActive(), "far route must take the stock close path once");
+                f.feed("dist_maneuver_m:n:4000\n");
+                f.feed("dist_maneuver_m:n:1501\n");
+                check(!rgActive(f) && g.stops == 1 && g.starts == 0, "far updates must not close or open again");
+                f.feed("dist_maneuver_m:n:1500\n");
+                check(rgActive(f) && g.starts == 1 && AltScreenModule.isNavActive(),
+                    "reaching the stock threshold must take the stock start path");
+                f.feed("dist_maneuver_m:n:1600\n");
+                f.feed("dist_maneuver_m:n:1650\n");
+                f.feed("dist_maneuver_m:n:1520\n");
+                check(rgActive(f) && g.stops == 1 && g.starts == 1, "threshold jitter must not flap the overlay");
+                f.feed("dist_maneuver_m:n:1651\n");
+                check(!rgActive(f) && g.stops == 2 && g.starts == 1, "past the margin it closes again");
+                f.feed("dist_maneuver_m:n:1400\n");
+                check(rgActive(f) && g.starts == 2, "and reopens at the threshold");
+            } finally { f.close(); }
+
+            // 4. Without the Hidden choice the stock behaviour is untouched.
+            far.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_NEXT);
+            f = new Fixture();
+            try {
+                GateBridge g = gateBridge(f);
+                f.feed(GATE_ROUTE + "dist_maneuver_m:n:5000\n");
+                f.feed("dist_maneuver_m:n:3000\n");
+                f.feed("dist_maneuver_m:n:1400\n");
+                check(rgActive(f) && g.stops == 0 && g.ends == 0 && g.starts == 0,
+                    "far-route gate acted while Hidden was not selected");
+            } finally { f.close(); }
+
+            // 5. Leaving Hidden while the overlay is closed reopens it on the next distance update.
+            far.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_HIDDEN);
+            f = new Fixture();
+            try {
+                GateBridge g = gateBridge(f);
+                f.feed(GATE_ROUTE + "dist_maneuver_m:n:5000\n");
+                check(!rgActive(f) && g.stops == 1, "setup: closed by the gate");
+                far.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_NEXT);
+                f.feed("dist_maneuver_m:n:4900\n");
+                check(rgActive(f) && g.starts == 1, "leaving Hidden must not strand a closed overlay");
+            } finally { f.close(); }
+        } finally { far.setInt(null, saved); }
+    }
     public static void main(String[] args) throws Exception {
         Log.setLevel(-1);
         sourceStacks();
         missingJunction();
         farStraightTransition();
+        farHiddenGate();
         distanceOwnership();
         blinkGapPhases();
         presentationMatrix();

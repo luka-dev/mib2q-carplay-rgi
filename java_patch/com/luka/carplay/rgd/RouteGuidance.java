@@ -45,6 +45,9 @@ public class RouteGuidance implements CarplayBus.Listener {
     private boolean bapStartPendingLogged = false;
     private boolean hasRouteUpdate = false;
     private boolean routeWantsActive = false;
+    /* "Hidden" far-route option: the overlay is closed because the next maneuver is far, not
+     * because the route ended. Keeps distance updates re-checking activation until it reopens. */
+    private boolean closedByFarGate = false;
 
     /* Renderer readiness is independent of iOS RGI deltas. A tiny dedicated worker advances
      * the cached presentation state on READY/FRAME_READY/death and on a bounded retry tick. */
@@ -488,7 +491,9 @@ public class RouteGuidance implements CarplayBus.Listener {
             | State.DIRTY_MANEUVER_LIST
             | State.DIRTY_MANEUVER_ICON
             | State.DIRTY_VISIBLE_IN_APP
-            | State.DIRTY_SOURCE_SUPPORTS_RG;
+            | State.DIRTY_SOURCE_SUPPORTS_RG
+            | ((com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiFarHidden() || closedByFarGate)
+                ? State.DIRTY_DIST_MAN : 0);
         boolean hasActivationDelta = (state.dirtyMask & actMask) != 0;
 
         if (hasActivationDelta) {
@@ -526,6 +531,13 @@ public class RouteGuidance implements CarplayBus.Listener {
             /* route_state=0 (NO_ROUTE_SET) is authoritative -- no route means
              * nothing to show, regardless of stale visible_in_app from C hook. */
             if (state.routeState == ROUTE_STATE_NO_ROUTE_SET) wantActive = false;
+            /* "Hidden" option: a far-away next maneuver counts as no route, so the stock stop
+             * path closes the overlay and the stock start path reopens it. */
+            boolean farClosed = wantActive
+                && com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiFarHidden()
+                && BAPBridge.isBeyondPrepareDistance(state, rgActive);
+            closedByFarGate = farClosed;
+            if (farClosed) wantActive = false;
             if (!wantActive && routeWantsActive) resetInfoPresentation();
             if (!wantActive) bapStartPendingLogged = false;
             routeWantsActive = wantActive;

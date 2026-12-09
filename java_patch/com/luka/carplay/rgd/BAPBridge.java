@@ -54,6 +54,9 @@ public class BAPBridge {
     private static final int CITY_PREPARE_THRESHOLD_M = 1500;
     private static final int HIGHWAY_PREPARE_THRESHOLD_M = 3000;
     private static final int HIGHWAY_STEP_THRESHOLD_M = 2000;
+    /* "Hidden" far-route option only: once open, the overlay closes again only this far past the
+     * prepare threshold, so distance jitter around the threshold cannot flap it. */
+    private static final int FAR_HIDE_HYSTERESIS_M = 150;
     private static final int BARGRAPH_ACTION_PERCENT_OF_PREPARE = 15;
     private static final int BARGRAPH_BLINK_PERCENT = 20;
     private static final int ACTION_BLINK_INTERVAL_MS = 600;
@@ -1016,15 +1019,8 @@ public class BAPBridge {
              * highways which the type-based check would miss.
              * Fallback: when step length unknown (route setup), fall back
              * to the maneuver-type heuristic. */
-            int rawStepM = (firstIdx >= 0 && s.mDistance != null
-                    && firstIdx < s.mDistance.length) ? s.mDistance[firstIdx] : -1;
-            boolean isHighway;
-            if (rawStepM > 0) {
-                isHighway = rawStepM > HIGHWAY_STEP_THRESHOLD_M;
-            } else {
-                isHighway = (type0 >= 0) && ManeuverMapper.isHighwayManeuver(type0);
-            }
-            int prepareThreshold  = isHighway ? HIGHWAY_PREPARE_THRESHOLD_M : CITY_PREPARE_THRESHOLD_M;
+            int prepareThreshold = prepareThresholdM(s, firstIdx);
+            boolean isHighway = (prepareThreshold == HIGHWAY_PREPARE_THRESHOLD_M);
             int bargraphDenominatorM = getBargraphDenominatorM(s, firstIdx, prepareThreshold);
             updateActionBlinkContext(
                 hasManeuverList && showManeuver && (bargraphDenominatorM > 0) && !shouldClearManeuver && !explicitClear,
@@ -1062,11 +1058,7 @@ public class BAPBridge {
             boolean hasUsableDistance = (distM > 0);
             /* Treat arrival types as approach state even with distM==0 so their
              * maneuver-state transition remains Prepare rather than Follow. */
-            boolean isArrival = (type0 == ManeuverMapper.MT_ARRIVE_END_OF_NAVIGATION
-                || type0 == ManeuverMapper.MT_ARRIVE_AT_DESTINATION
-                || type0 == ManeuverMapper.MT_ARRIVE_END_OF_DIRECTIONS
-                || type0 == ManeuverMapper.MT_ARRIVE_DESTINATION_LEFT
-                || type0 == ManeuverMapper.MT_ARRIVE_DESTINATION_RIGHT);
+            boolean isArrival = isArrivalType(type0);
             boolean nowApproach = isArrival
                 || (hasUsableDistance ? (distM <= prepareThreshold) : inApproachZone);
             boolean showFollowStraight = maneuver != ManeuverPresentation.NONE
@@ -2343,6 +2335,44 @@ public class BAPBridge {
         if (a == null || b == null || a.length != b.length) return false;
         for (int i = 0; i < a.length; i++) if (a[i] != b[i]) return false;
         return true;
+    }
+
+    /** Prepare distance (m) for the maneuver in {@code slot}: the city/highway rule, one place. */
+    static int prepareThresholdM(RouteGuidance.State s, int slot) {
+        int type0 = slot >= 0 ? s.mType[slot] : -1;
+        int rawStepM = (slot >= 0 && s.mDistance != null && slot < s.mDistance.length)
+            ? s.mDistance[slot] : -1;
+        boolean isHighway;
+        if (rawStepM > 0) {
+            isHighway = rawStepM > HIGHWAY_STEP_THRESHOLD_M;
+        } else {
+            isHighway = (type0 >= 0) && ManeuverMapper.isHighwayManeuver(type0);
+        }
+        return isHighway ? HIGHWAY_PREPARE_THRESHOLD_M : CITY_PREPARE_THRESHOLD_M;
+    }
+
+    static boolean isArrivalType(int type) {
+        return type == ManeuverMapper.MT_ARRIVE_END_OF_NAVIGATION
+            || type == ManeuverMapper.MT_ARRIVE_AT_DESTINATION
+            || type == ManeuverMapper.MT_ARRIVE_END_OF_DIRECTIONS
+            || type == ManeuverMapper.MT_ARRIVE_DESTINATION_LEFT
+            || type == ManeuverMapper.MT_ARRIVE_DESTINATION_RIGHT;
+    }
+
+    /**
+     * "Hidden" far-route option: true while the cluster overlay should stay closed. This is the
+     * inverse of update()'s {@code nowApproach}, the point where "Straight arrow when far" turns
+     * into the real maneuver: same slot, same prepare threshold, arrivals always near. It reopens
+     * exactly there; once open it closes again only past threshold + hysteresis.
+     * Unknown distance (<= 0, including "at the turn") counts as near, so it fails visible.
+     */
+    static boolean isBeyondPrepareDistance(RouteGuidance.State s, boolean currentlyOpen) {
+        int distM = s.distManeuverM;
+        if (distM <= 0) return false;
+        int slot = ManeuverPresentation.resolve(s, true).slot;
+        if (slot >= 0 && isArrivalType(s.mType[slot])) return false;
+        int limit = prepareThresholdM(s, slot);
+        return distM > (currentlyOpen ? limit + FAR_HIDE_HYSTERESIS_M : limit);
     }
 
     private static int getBargraphDenominatorM(RouteGuidance.State s, int manIdx, int prepareThresholdM) {
