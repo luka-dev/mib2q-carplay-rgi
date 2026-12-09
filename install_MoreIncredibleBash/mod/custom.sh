@@ -796,7 +796,7 @@ patch_wireless() {
         { rm -f "$BT_BIN.carplay-new"; return 1; }
     for name in wireless-daemon dio_owner_exec wireless_runtime mdns_probe \
                 wireless_autoconf carplay_install_prep carplay_startup.sh \
-                wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
+                wireless_si_runtime.sh rc_local_manage.sh; do
         install_one "$WDIR/hooks/$name" "/mnt/app/root/hooks/$name" 755 ||
             { rm -f "$BT_BIN.carplay-new"; return 1; }
     done
@@ -825,7 +825,7 @@ patch_wireless() {
         echo "FAILED activate wireless SI launcher (rolled back btstack/autostart)"
         return 1
     }
-    rm -rf /mnt/app/root/si-wireless-stage2 /mnt/app/root/hooks/mhi2q_mdns_probe
+    rm -rf /mnt/app/root/si-wireless-stage2 /mnt/app/root/hooks/mhi2q_mdns_probe /mnt/app/root/hooks/pf_reload_wireless.sh
     WIRELESS_ACTIVE=1
     echo "  Wireless CarPlay installed (btstack + SI + daemon + rc.local autostart)"
 }

@@ -59,7 +59,7 @@ def build_mock_stage(stage: Path) -> tuple[dict[str, bytes], dict[str, bytes]]:
     daemon.write_text('#!/bin/sh\n[ "$1" = --check-config ] && [ -n "${CP_MODEL:-}" ]\n')
     daemon.chmod(0o755)
 
-    for script_name in ('wireless_si_runtime.sh', 'pf_reload_wireless.sh', 'rc_local_manage.sh', 'install_si_wireless.sh'):
+    for script_name in ('wireless_si_runtime.sh', 'rc_local_manage.sh', 'install_si_wireless.sh'):
         dst = stage / 'integration' / script_name
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(INT / script_name, dst)
@@ -179,7 +179,7 @@ def main() -> None:
         rc_after = rc_target.read_text()
         assert 'wlan_watchdog.sh' in rc_after
         assert 'wireless_si_runtime.sh' in rc_after
-        assert 'pf_reload_wireless.sh' in rc_after
+        assert 'pf_reload_wireless.sh' not in rc_after
         assert rc_after.index('wireless_si_runtime.sh') < rc_after.index('echo "rc.local: done"')
         assert boot_target.read_bytes() == boot_with_hook
         assert not (root / 'mnt/system/etc/boot/boot.sh.carplay-stock').exists()

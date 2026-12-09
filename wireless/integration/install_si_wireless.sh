@@ -53,7 +53,6 @@ lib/libdio_receiver_bridge.so /mnt/app/root/hooks/libdio_receiver_bridge.so 755
 lib/libcarplay_wireless_stock210.so /mnt/app/root/hooks/libcarplay_wireless_stock210.so 755
 lib/libcarplay_wireless_apac.so /mnt/app/root/hooks/libcarplay_wireless_apac.so 755
 integration/wireless_si_runtime.sh /mnt/app/root/hooks/wireless_si_runtime.sh 755
-integration/pf_reload_wireless.sh /mnt/app/root/hooks/pf_reload_wireless.sh 755
 integration/wireless_carplay.env /mnt/app/root/hooks/wireless_carplay.env 600
 MAP
 }
