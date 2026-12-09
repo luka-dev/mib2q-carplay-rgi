@@ -540,7 +540,7 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         final int seq = ++hangupSeq;
         final java.util.ArrayList snapshotKeys = new java.util.ArrayList(calls.length);
         for (int i = 0; i < calls.length; i++) {
-            if (calls[i] != null && bapState(calls[i]) != 0) {
+            if (calls[i] != null && resolveBapState(calls[i]) != 0) {
                 snapshotKeys.add(callKey(calls[i]));
             }
         }

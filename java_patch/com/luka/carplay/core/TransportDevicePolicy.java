@@ -578,7 +578,7 @@ public final class TransportDevicePolicy {
         while (keys.hasMoreElements()) {
             TMDeviceControl c = (TMDeviceControl) keys.nextElement();
             TMDevice d = c.getTmDevice();
-            if (d == null || !d.isValid() || !wireless(d)) {
+            if (d == null || !d.isValid()) {
                 liveDsiStates.remove(c);
                 controlMachines.remove(c);
             }

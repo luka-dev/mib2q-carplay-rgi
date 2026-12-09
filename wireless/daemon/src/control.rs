@@ -70,8 +70,10 @@ pub struct Config {
 
 fn allow_eu_24g_channels(get: &impl Fn(&str) -> Option<String>) -> bool {
     if let Some(v) = get("CP_ALLOW_EU_CHANNELS") {
-        if matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes") {
-            return true;
+        match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" => return true,
+            "0" | "false" | "no" => return false,
+            _ => {}
         }
     }
     if let Some(region) = get("CP_REGION") {
