@@ -220,8 +220,14 @@ int main(void) {
     route_state(0); expire_pending(); route_state(1);
     int before = frames; rgd_periodic_tick(); assert(frames == before && last_state == 1);
 
-    // Genuine silence ends the route exactly once.
+    // Genuine silence ends the route exactly once and emits a full consistent snapshot.
+    source_with_route("Maps", 1, 0);
     route_state(0); expire_pending(); rgd_periodic_tick(); assert(last_state == 0);
+    assert(strstr(last_frame, "route_generation:n:") != NULL);
+    assert(strstr(last_frame, "source_name:s:Maps\n") != NULL);
+    assert(strstr(last_frame, "maneuver_count:n:0\n") != NULL);
+    assert(strstr(last_frame, "lg0_index:n:-1\n") != NULL);
+    assert(g_rgd.update_cache.route_state == 0 && (g_rgd.update_cache.present & RGD_UPD_ROUTE_STATE));
     before = frames; rgd_periodic_tick(); assert(frames == before);
 
     // A reset while rerouting retains its no-timeout policy.

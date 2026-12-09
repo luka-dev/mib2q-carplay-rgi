@@ -1,6 +1,7 @@
 /* Production RGD parser: reject damaged deltas before any prefix reaches caches. */
 #include "routeguidance/rgd_tlv.h"
 #include <assert.h>
+#include <string.h>
 
 static void header(uint8_t *p, size_t n, uint16_t msg) {
     p[0] = p[1] = 0x40; write_be16(p + 2, (uint16_t)n); write_be16(p + 4, msg);
@@ -99,6 +100,42 @@ int main(void) {
     rgd_parse_update(NULL, 100, &u); assert(!u.present);
     rgd_parse_maneuver(NULL, 100, &m); assert(!m.present);
     rgd_parse_lane_guidance(NULL, 100, &l); assert(!l.present);
+
+    /* UTF-8 codepoint-boundary truncation on 63-byte and 255-byte fields. */
+    {
+        uint8_t big[320];
+        /* 63-byte limit: 61 'A's + 3-byte UTF-8 U+20AC ("€") -> must keep 61 bytes, not split € */
+        memset(big, 0, sizeof(big));
+        header(big, 6 + 4 + 64, 0x5201);
+        write_be16(big + 6, 4 + 64);
+        write_be16(big + 8, RGD_TLV_DISTANCE_STRING);
+        memset(big + 10, 'A', 61);
+        memcpy(big + 10 + 61, "\xe2\x82\xac", 3);
+        assert(rgd_parse_update(big, 6 + 4 + 64, &u));
+        assert((u.present & RGD_UPD_DISTANCE_STRING) && strlen(u.distance_string) == 61);
+
+        /* 255-byte limit: 253 'B's + 4-byte emoji U+1F600 -> must keep 253 bytes */
+        memset(big, 0, sizeof(big));
+        header(big, 6 + 4 + 257, 0x5201);
+        write_be16(big + 6, 4 + 257);
+        write_be16(big + 8, RGD_TLV_CURRENT_ROAD_NAME);
+        memset(big + 10, 'B', 253);
+        memcpy(big + 10 + 253, "\xf0\x9f\x98\x80", 4);
+        assert(rgd_parse_update(big, 6 + 4 + 257, &u));
+        assert((u.present & RGD_UPD_CURRENT_ROAD) && strlen(u.current_road) == 253);
+
+        /* replace_newlines expansion near 255-byte boundary must also respect UTF-8 boundary */
+        memset(big, 0, sizeof(big));
+        header(big, 6 + 4 + 254, 0x5202);
+        write_be16(big + 6, 4 + 254);
+        write_be16(big + 8, MAN_TLV_DESCRIPTION);
+        big[10] = '\n'; /* expands to " / " (+2 bytes -> total 256 bytes if not bounded) */
+        memset(big + 11, 'C', 250);
+        memcpy(big + 11 + 250, "\xe2\x82\xac", 3);
+        assert(rgd_parse_maneuver(big, 6 + 4 + 254, &m));
+        assert((m.present & RGD_MAN_DESCRIPTION) && strlen(m.description) == 3 + 250);
+    }
+
     puts("rgd_tlv_test: atomic deltas, nested lanes, unknown/empty fields and 120000 malformed inputs PASS");
     return 0;
 }

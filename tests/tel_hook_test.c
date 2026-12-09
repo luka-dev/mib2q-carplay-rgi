@@ -15,14 +15,21 @@ void bus_set_sticky(uint16_t t, bool s) { (void)t; (void)s; }
 static bus_handler_t cmd_handler;
 hook_result_t bus_on(uint16_t t, bus_handler_t h, void* c) { (void)c; if (t == CMD_TEL) cmd_handler = h; return HOOK_OK; }
 void bus_off(uint16_t t) { (void)t; }
+static int lists_pub_count;
 hook_result_t bus_text_begin_heap(bus_text_builder_t* b, const char* o, uint32_t c) {
-    (void)b; (void)o; (void)c; return HOOK_ERR_IO;
+    (void)o; (void)c;
+    memset(b, 0, sizeof(*b));
+    return HOOK_OK;
 }
 void bus_text_int(bus_text_builder_t* b, const char* k, int64_t v) { (void)b; (void)k; (void)v; }
 void bus_text_uint(bus_text_builder_t* b, const char* k, uint64_t v) { (void)b; (void)k; (void)v; }
 void bus_text_str(bus_text_builder_t* b, const char* k, const char* v) { (void)b; (void)k; (void)v; }
 void bus_text_bool(bus_text_builder_t* b, const char* k, bool v) { (void)b; (void)k; (void)v; }
-hook_result_t bus_send_text(uint16_t t, uint8_t f, bus_text_builder_t* b) { (void)t; (void)f; (void)b; return HOOK_OK; }
+hook_result_t bus_send_text(uint16_t t, uint8_t f, bus_text_builder_t* b) {
+    (void)f; (void)b;
+    if (t == EVT_TEL_LISTS) lists_pub_count++;
+    return HOOK_OK;
+}
 static uint16_t sent_msg;
 static uint8_t sent_payload[32];
 static size_t sent_len;
@@ -97,10 +104,13 @@ static void parse(const uint8_t* frame, size_t n, tel_lists_t* l) {
 }
 
 static void check_name(const uint8_t* tail, size_t tail_len, size_t prefix, size_t copied) {
-    uint8_t rows[100] = {0, 0, 0, 1, 0, 0, 0, 2};
+    uint8_t rows[256] = {0, 0, 0, 1, 0, 0, 0, 2};
     size_t end = 8 + prefix + tail_len;
     tel_lists_t parsed;
+    assert(end + 12 <= sizeof(rows));
+    rows[0] = (uint8_t)(end >> 8);
     rows[1] = (uint8_t)end;
+    rows[4] = (uint8_t)((end - 4) >> 8);
     rows[5] = (uint8_t)(end - 4);
     memset(rows + 8, 'A', prefix);
     memcpy(rows + 8 + prefix, tail, tail_len);
@@ -135,6 +145,19 @@ int main(void) {
     check_name((const uint8_t*)"\xed\xa0\x80" "Z", 4, 3, 3);
     check_name((const uint8_t*)"\xf4\x90\x80\x80" "Z", 5, 3, 3);
     check_name((const uint8_t*)"\xc0\xab" "Z", 3, 3, 3);
+
+    /* Control chars (\r, \n, \t, DEL) are replaced with space instead of truncating,
+     * and strings up to TEL_TEXT_MAX - 1 (127) are preserved. */
+    {
+        uint8_t ctrl_payload[] = {
+            0x00, 0x10, 0x00, 0x01,
+            0x00, 0x0c, 0x00, 0x02, 'A', '\r', '\n', 'B', '\t', 0x7f, 'C', 'D'
+        };
+        tel_lists_t parsed;
+        assert(tel_parse_list_update(ctrl_payload, sizeof(ctrl_payload), &parsed));
+        assert(parsed.recents.n == 1 && strcmp(parsed.recents.e[0].b, "A  B  CD") == 0);
+        check_name((const uint8_t*)"XYZ", 3, 80, 83);
+    }
 
     n = tel_build_status(buf, sizeof(buf), true);
     assert(n == 5 && memcmp(buf, "\x00\x05\x00\x00\x01", 5) == 0);
@@ -288,6 +311,32 @@ int main(void) {
         ctx.direction = MSG_DIR_INCOMING; f.msgid = 0xAE01; f.payload = pu; f.payload_len = sizeof(pu);
         tel_module_def.on_message(&ctx, &f);
         assert(sent_count == before + 2);
+    }
+
+    /* Split ListUpdate: count-only frame (cap_avail) must NOT publish a transient
+     * incomplete list before entries arrive (cap_entries); count=0 publishes at once. */
+    {
+        hook_context_t ctx;
+        iap2_frame_t f;
+        int before;
+        memset(&ctx, 0, sizeof(ctx));
+        memset(&f, 0, sizeof(f));
+        tel_module_def.on_state(&ctx, HOOK_EVENT_IDENTIFY_START, NULL);
+        before = lists_pub_count;
+        ctx.direction = MSG_DIR_INCOMING;
+        f.msgid = 0x4171;
+        f.payload = cap_avail + 6;
+        f.payload_len = sizeof(cap_avail) - 1 - 6;
+        tel_module_def.on_message(&ctx, &f);
+        assert(lists_pub_count == before);
+        f.payload = cap_entries + 6;
+        f.payload_len = sizeof(cap_entries) - 1 - 6;
+        tel_module_def.on_message(&ctx, &f);
+        assert(lists_pub_count == before + 1);
+        f.payload = cap_fav + 6;
+        f.payload_len = sizeof(cap_fav) - 1 - 6;
+        tel_module_def.on_message(&ctx, &f);
+        assert(lists_pub_count == before + 2);
     }
 
     /* CallStateUpdate 0x4155: wireless live calls lifecycle (ringing -> active -> held -> disconnected). */

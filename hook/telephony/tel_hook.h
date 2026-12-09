@@ -23,7 +23,7 @@ size_t tel_build_start_list_updates(uint8_t* out, size_t out_max,
 size_t tel_build_status(uint8_t* out, size_t out_max, bool on);
 
 #define TEL_LIST_MAX      20
-#define TEL_TEXT_MAX      64
+#define TEL_TEXT_MAX      128
 
 typedef struct {
     uint16_t index;

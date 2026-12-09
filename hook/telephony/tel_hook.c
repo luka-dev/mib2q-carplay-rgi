@@ -113,7 +113,7 @@ size_t tel_build_status(uint8_t* out, size_t out_max, bool on) {
 
 static size_t utf8_scalar_len(const uint8_t* src, size_t remaining) {
     uint8_t lead = src[0];
-    if (lead < 0x80) return lead && lead != '\r' && lead != '\n' ? 1 : 0;
+    if (lead < 0x80) return lead ? 1 : 0;
     if (lead < 0xc2 || lead > 0xf4) return 0;
     size_t width = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
     if (width > remaining) return 0;
@@ -131,11 +131,17 @@ static void copy_str(char* dst, const iap2_tlv_t* t) {
     size_t n = 0;
     /* A partial or malformed scalar can make J9 discard the rest of the text frame. */
     while (n < limit) {
+        uint8_t b = t->value[n];
+        if (!b) break;
         size_t width = utf8_scalar_len(t->value + n, limit - n);
         if (!width) break;
+        if (width == 1 && (b < 32 || b == 127)) {
+            dst[n] = ' ';
+        } else {
+            memcpy(dst + n, t->value + n, width);
+        }
         n += width;
     }
-    memcpy(dst, t->value, n);
     dst[n] = 0;
 }
 
@@ -515,11 +521,51 @@ static void add_list(bus_text_builder_t* b, const char* p, const tel_entry_t* e,
 /* Running lists; the sticky frame always carries both. */
 static tel_lists_t tel_last;
 
+typedef struct {
+    bool active;
+    uint8_t target;
+    uint32_t received_mask;
+} tel_list_pending_t;
+
+static tel_list_pending_t tel_pending_recents;
+static tel_list_pending_t tel_pending_favorites;
+
+static void update_list_pending(tel_list_pending_t* p, const tel_list_t* u) {
+    uint32_t full_mask;
+    size_t i;
+    if (u->count_set) {
+        p->target = (uint8_t)(u->count < TEL_LIST_MAX ? u->count : TEL_LIST_MAX);
+        p->received_mask = 0;
+        p->active = true;
+    }
+    if (!p->active) return;
+    for (i = 0; i < u->n; i++) {
+        if (u->e[i].index < p->target) {
+            p->received_mask |= (1u << u->e[i].index);
+        }
+    }
+    full_mask = p->target ? ((1u << p->target) - 1u) : 0u;
+    if (p->received_mask == full_mask) {
+        p->active = false;
+    }
+}
+
 static void publish_lists(const tel_lists_t* upd) {
     bus_text_builder_t b;
     pthread_mutex_lock(&tel_lock);
-    if (!upd) memset(&tel_last, 0, sizeof(tel_last));
-    else tel_merge_lists(&tel_last, upd);
+    if (!upd) {
+        memset(&tel_last, 0, sizeof(tel_last));
+        memset(&tel_pending_recents, 0, sizeof(tel_pending_recents));
+        memset(&tel_pending_favorites, 0, sizeof(tel_pending_favorites));
+    } else {
+        tel_merge_lists(&tel_last, upd);
+        update_list_pending(&tel_pending_recents, &upd->recents);
+        update_list_pending(&tel_pending_favorites, &upd->favorites);
+        if (tel_pending_recents.active || tel_pending_favorites.active) {
+            pthread_mutex_unlock(&tel_lock);
+            return;
+        }
+    }
     if (bus_text_begin_heap(&b, "telephony", BUS_TEXT_BUILDER_DEFAULT_CAP * 4) == HOOK_OK) {
         add_list(&b, "r", tel_last.recents.e, tel_last.recents.n, true);
         add_list(&b, "f", tel_last.favorites.e, tel_last.favorites.n, false);
@@ -643,11 +689,17 @@ static bool tel_on_message(hook_context_t* ctx, const iap2_frame_t* f) {
          * message is on the wire, and the injection worker could overtake it; the extended
          * request therefore waits for the phone's first PowerUpdate, which proves stock's own
          * request has arrived. */
+        uint8_t union_buf[sizeof(tel_power_union)];
         size_t n;
         if (!tel_battery_enabled) return false;
-        n = tel_build_power_union(f->payload, f->payload_len, tel_power_union, sizeof(tel_power_union));
+        n = tel_build_power_union(f->payload, f->payload_len, union_buf, sizeof(union_buf));
         pthread_mutex_lock(&tel_lock);
-        tel_power_union_len = tel_power_requested ? 0 : n;
+        if (tel_power_requested) {
+            tel_power_union_len = 0;
+        } else {
+            if (n) memcpy(tel_power_union, union_buf, n);
+            tel_power_union_len = n;
+        }
         pthread_mutex_unlock(&tel_lock);
         {
             char hex[3 * 24 + 1];
