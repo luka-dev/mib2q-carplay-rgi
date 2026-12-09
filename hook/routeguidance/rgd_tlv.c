@@ -25,6 +25,50 @@ static void hex_encode_preview(const uint8_t* data, int len, char* out, size_t o
     out[off] = '\0';
 }
 
+/* Copy up to dst_sz - 1 bytes of UTF-8 from src[0..src_len), never splitting a
+ * multi-byte UTF-8 sequence across the boundary.  Stops at NUL if present. */
+static void copy_utf8_bounded(char* dst, size_t dst_sz, const uint8_t* src, int src_len) {
+    if (!dst || dst_sz == 0) return;
+    dst[0] = '\0';
+    if (!src || src_len <= 0) return;
+
+    size_t n = (size_t)src_len;
+    size_t max_out = dst_sz - 1;
+    size_t w = 0;
+
+    for (size_t i = 0; i < n;) {
+        uint8_t b = src[i];
+        if (b == 0) break;
+        if (b < 0x80) {
+            if (w + 1 > max_out) break;
+            dst[w++] = (char)b;
+            ++i;
+            continue;
+        }
+        unsigned k = 0;
+        uint32_t c = b, min = 0;
+        if (b >= 0xc2 && b <= 0xdf) { k = 1; min = 0x80; c &= 31; }
+        else if (b >= 0xe0 && b <= 0xef) { k = 2; min = 0x800; c &= 15; }
+        else if (b >= 0xf0 && b <= 0xf4) { k = 3; min = 0x10000; c &= 7; }
+        else { ++i; continue; }
+        if (1 + k > n - i) break;
+        int ok = 1;
+        for (unsigned j = 1; j <= k; ++j) {
+            if ((src[i + j] & 0xc0) != 0x80) { ok = 0; break; }
+            c = (c << 6) | (src[i + j] & 63);
+        }
+        if (!ok || c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) {
+            ++i;
+            continue;
+        }
+        if (w + 1 + k > max_out) break;
+        memcpy(dst + w, src + i, 1 + k);
+        w += 1 + k;
+        i += 1 + k;
+    }
+    dst[w] = '\0';
+}
+
 /* Replace newlines (\r\n or \n) with " / " separator in-place.
  * iOS packs multi-part location info (street + bus stop, etc.) into a single
  * string separated by newlines.  " / " keeps it readable on the HUD. */
@@ -32,7 +76,7 @@ static void replace_newlines(char* s, size_t buf_sz) {
     if (!s || buf_sz == 0) return;
     const char sep[] = " / ";
     const size_t sep_len = 3;
-    char tmp[256];
+    char tmp[768];
     size_t si = 0;
     for (size_t i = 0; s[i] != '\0' && si < sizeof(tmp) - sep_len - 1; i++) {
         if (s[i] == '\r' && s[i + 1] == '\n') {
@@ -44,9 +88,7 @@ static void replace_newlines(char* s, size_t buf_sz) {
         }
     }
     tmp[si] = '\0';
-    size_t copy = si < buf_sz - 1 ? si : buf_sz - 1;
-    memcpy(s, tmp, copy);
-    s[copy] = '\0';
+    copy_utf8_bounded(s, buf_sz, (const uint8_t*)tmp, (int)si);
 }
 
 static void copy_printable_string_preview(const uint8_t* data, int len, char* out, size_t out_sz) {
@@ -297,9 +339,7 @@ bool rgd_parse_update(const uint8_t* buf, size_t len, rgd_update_t* out) {
 
             case RGD_TLV_CURRENT_ROAD_NAME:
                 if (val_len >= 0) {
-                    int n = val_len < 255 ? val_len : 255;
-                    if (n > 0) memcpy(out->current_road, val, (size_t)n);
-                    out->current_road[n] = '\0';
+                    copy_utf8_bounded(out->current_road, sizeof(out->current_road), val, val_len);
                     replace_newlines(out->current_road, sizeof(out->current_road));
                     out->present |= RGD_UPD_CURRENT_ROAD;
                 }
@@ -307,9 +347,7 @@ bool rgd_parse_update(const uint8_t* buf, size_t len, rgd_update_t* out) {
 
             case RGD_TLV_DESTINATION_NAME:
                 if (val_len >= 0) {
-                    int n = val_len < 255 ? val_len : 255;
-                    if (n > 0) memcpy(out->destination, val, (size_t)n);
-                    out->destination[n] = '\0';
+                    copy_utf8_bounded(out->destination, sizeof(out->destination), val, val_len);
                     replace_newlines(out->destination, sizeof(out->destination));
                     out->present |= RGD_UPD_DESTINATION;
                 }
@@ -338,9 +376,7 @@ bool rgd_parse_update(const uint8_t* buf, size_t len, rgd_update_t* out) {
 
             case RGD_TLV_DISTANCE_STRING:
                 if (val_len >= 0) {
-                    int n = val_len < 63 ? val_len : 63;
-                    if (n > 0) memcpy(out->distance_string, val, (size_t)n);
-                    out->distance_string[n] = '\0';
+                    copy_utf8_bounded(out->distance_string, sizeof(out->distance_string), val, val_len);
                     out->present |= RGD_UPD_DISTANCE_STRING;
                 }
                 break;
@@ -361,9 +397,7 @@ bool rgd_parse_update(const uint8_t* buf, size_t len, rgd_update_t* out) {
 
             case RGD_TLV_DIST_TO_MANEUVER_STRING:
                 if (val_len >= 0) {
-                    int n = val_len < 63 ? val_len : 63;
-                    if (n > 0) memcpy(out->dist_to_maneuver_string, val, (size_t)n);
-                    out->dist_to_maneuver_string[n] = '\0';
+                    copy_utf8_bounded(out->dist_to_maneuver_string, sizeof(out->dist_to_maneuver_string), val, val_len);
                     out->present |= RGD_UPD_DIST_TO_MANEUVER_STR;
                 }
                 break;
@@ -420,9 +454,7 @@ bool rgd_parse_update(const uint8_t* buf, size_t len, rgd_update_t* out) {
 
             case RGD_TLV_SOURCE_NAME:
                 if (val_len >= 0) {
-                    int n = val_len < 63 ? val_len : 63;
-                    if (n > 0) memcpy(out->source_name, val, (size_t)n);
-                    out->source_name[n] = '\0';
+                    copy_utf8_bounded(out->source_name, sizeof(out->source_name), val, val_len);
                     replace_newlines(out->source_name, sizeof(out->source_name));
                     out->present |= RGD_UPD_SOURCE_NAME;
                 }
@@ -497,9 +529,7 @@ bool rgd_parse_maneuver(const uint8_t* buf, size_t len, rgd_maneuver_t* out) {
 
             case MAN_TLV_DESCRIPTION:
                 if (val_len >= 0) {
-                    int n = val_len < 255 ? val_len : 255;
-                    if (n > 0) memcpy(out->description, val, (size_t)n);
-                    out->description[n] = '\0';
+                    copy_utf8_bounded(out->description, sizeof(out->description), val, val_len);
                     replace_newlines(out->description, sizeof(out->description));
                     out->present |= RGD_MAN_DESCRIPTION;
                 }
@@ -514,9 +544,7 @@ bool rgd_parse_maneuver(const uint8_t* buf, size_t len, rgd_maneuver_t* out) {
 
             case MAN_TLV_AFTER_ROAD_NAME:
                 if (val_len >= 0) {
-                    int n = val_len < 255 ? val_len : 255;
-                    if (n > 0) memcpy(out->after_road_name, val, (size_t)n);
-                    out->after_road_name[n] = '\0';
+                    copy_utf8_bounded(out->after_road_name, sizeof(out->after_road_name), val, val_len);
                     replace_newlines(out->after_road_name, sizeof(out->after_road_name));
                     out->present |= RGD_MAN_AFTER_ROAD;
                 }
@@ -531,9 +559,7 @@ bool rgd_parse_maneuver(const uint8_t* buf, size_t len, rgd_maneuver_t* out) {
 
             case MAN_TLV_DISTANCE_STRING:
                 if (val_len >= 0) {
-                    int n = val_len < 63 ? val_len : 63;
-                    if (n > 0) memcpy(out->distance_string, val, (size_t)n);
-                    out->distance_string[n] = '\0';
+                    copy_utf8_bounded(out->distance_string, sizeof(out->distance_string), val, val_len);
                     out->present |= RGD_MAN_DISTANCE_STRING;
                 }
                 break;
@@ -677,11 +703,8 @@ bool rgd_parse_lane_guidance(const uint8_t* buf, size_t len, rgd_lane_guidance_t
 
             case LANE_MSG_TLV_LANE_GUIDANCE_DESC:
                 if (val_len >= 0) {
-                    int n = val_len < (int)(sizeof(out->lane_guidance_description) - 1)
-                        ? val_len
-                        : (int)(sizeof(out->lane_guidance_description) - 1);
-                    if (n > 0) memcpy(out->lane_guidance_description, val, (size_t)n);
-                    out->lane_guidance_description[n] = '\0';
+                    copy_utf8_bounded(out->lane_guidance_description, sizeof(out->lane_guidance_description),
+                                      val, val_len);
                     out->present |= RGD_LANE_GUIDANCE_DESC;
                 }
                 break;

@@ -184,8 +184,8 @@ public final class ClusterLayerController {
         }
     }
 
-    /** Cold-boot fallback before the first stock KDK model update. The first real update replaces
-     * the conservative popup geometry with the authoritative popup/in-tube layout. */
+    /** Bind the cluster DisplayManager before CombiMapController.connected() publishes
+     * the authoritative Layout; keep haveLayout false until updateLayout() or apply(). */
     public static void bind(IDisplayManagerKombiControl dm, int terminal) {
         synchronized (LOCK) {
             if (lastDm != dm) {
@@ -194,7 +194,6 @@ public final class ClusterLayerController {
             }
             lastDm = dm;
             lastTerminal = terminal;
-            haveLayout = true;
         }
     }
 
@@ -318,6 +317,7 @@ public final class ClusterLayerController {
                 dm.setOpacity(MANEUVER, terminal, 0);
                 dm.setOpacity(BACKING_SPORT, terminal, 0);
                 dm.setOpacity(BACKING_POPUP, terminal, 0);
+                errorLogged = false;
                 return;
             }
             // One composition path for both stock stages; visibility is independent.

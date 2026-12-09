@@ -220,9 +220,61 @@ int main(void) {
     route_state(0); expire_pending(); route_state(1);
     int before = frames; rgd_periodic_tick(); assert(frames == before && last_state == 1);
 
-    // Genuine silence ends the route exactly once.
+    // Genuine silence ends the route exactly once and emits a full consistent snapshot
+    // without emitting >200 unused lg* clear keys when no lane guidance was published.
+    source_with_route("Maps", 1, 0);
     route_state(0); expire_pending(); rgd_periodic_tick(); assert(last_state == 0);
+    assert(strstr(last_frame, "route_generation:n:") != NULL);
+    assert(strstr(last_frame, "source_name:s:Maps\n") != NULL);
+    assert(strstr(last_frame, "maneuver_count:n:0\n") != NULL);
+    assert(strstr(last_frame, "lg0_index:") == NULL);
+    assert(g_rgd.update_cache.route_state == 0 && (g_rgd.update_cache.present & RGD_UPD_ROUTE_STATE));
     before = frames; rgd_periodic_tick(); assert(frames == before);
+
+    // Forward RGD_TLV_LANE_GUIDANCE_TOTAL and MAN_TLV_LINKED_LANE_GUIDANCE, and
+    // emit lg* clear keys only for previously published lane slots.
+    {
+        uint8_t raw_man[64] = {0x40, 0x40, 0, 0, 0x52, 0x02};
+        size_t moff = 6;
+        write_be16(raw_man + moff, 6); write_be16(raw_man + moff + 2, MAN_TLV_INDEX); write_be16(raw_man + moff + 4, 0); moff += 6;
+        write_be16(raw_man + moff, 5); write_be16(raw_man + moff + 2, MAN_TLV_TYPE); raw_man[moff + 4] = MAN_TYPE_RIGHT_TURN; moff += 5;
+        write_be16(raw_man + moff, 6); write_be16(raw_man + moff + 2, MAN_TLV_LINKED_LANE_GUIDANCE); write_be16(raw_man + moff + 4, 7); moff += 6;
+        write_be16(raw_man + 2, (uint16_t)moff);
+        iap2_frame_t mf;
+        memset(&mf, 0, sizeof(mf)); mf.msgid = 0x5202; mf.frame_len = (uint16_t)moff;
+        ctx.direction = MSG_DIR_INCOMING; ctx.raw_buf = raw_man; ctx.raw_len = moff;
+        rgd_message_handler(&ctx, &mf);
+
+        uint8_t raw_upd[128] = {0x40, 0x40, 0, 0, 0x52, 0x01};
+        size_t uoff = 6;
+        write_be16(raw_upd + uoff, 5); write_be16(raw_upd + uoff + 2, RGD_TLV_ROUTE_GUIDANCE_STATE); raw_upd[uoff + 4] = 1; uoff += 5;
+        write_be16(raw_upd + uoff, 6); write_be16(raw_upd + uoff + 2, RGD_TLV_MANEUVER_COUNT); write_be16(raw_upd + uoff + 4, 1); uoff += 6;
+        write_be16(raw_upd + uoff, 6); write_be16(raw_upd + uoff + 2, RGD_TLV_MANEUVER_LIST); write_be16(raw_upd + uoff + 4, 0); uoff += 6;
+        write_be16(raw_upd + uoff, 6); write_be16(raw_upd + uoff + 2, RGD_TLV_LANE_GUIDANCE_TOTAL); write_be16(raw_upd + uoff + 4, 3); uoff += 6;
+        write_be16(raw_upd + 2, (uint16_t)uoff);
+        iap2_frame_t uf;
+        memset(&uf, 0, sizeof(uf)); uf.msgid = 0x5201; uf.frame_len = (uint16_t)uoff;
+        ctx.direction = MSG_DIR_INCOMING; ctx.raw_buf = raw_upd; ctx.raw_len = uoff;
+        rgd_message_handler(&ctx, &uf);
+
+        assert(strstr(last_frame, "lane_guidance_total:n:3\n") != NULL);
+        assert(strstr(last_frame, "m0_linked_lane_guidance:n:7\n") != NULL);
+        assert(strstr(last_frame, "lg0_index:") == NULL);
+
+        // Publish lane data in slot 0, then clear it on route end -> emits lg0_index:n:-1 once, not twice.
+        g_rgd.lane_cache[0].present = RGD_LANE_GUIDANCE_INDEX | RGD_LANE_INFORMATIONS;
+        g_rgd.lane_cache[0].lane_guidance_index = 7;
+        g_rgd.lane_cache[0].lane_count = 1;
+        g_rgd.lane_slot_to_iap_idx[0] = 7;
+        route_state(1);
+        assert(strstr(last_frame, "lg0_index:n:7\n") != NULL);
+        assert(strstr(last_frame, "lg1_index:") == NULL);
+        route_state(0); expire_pending(); rgd_periodic_tick(); assert(last_state == 0);
+        assert(strstr(last_frame, "lg0_index:n:-1\n") != NULL);
+        assert(strstr(last_frame, "lg1_index:") == NULL);
+        route_state(1);
+        assert(strstr(last_frame, "lg0_index:") == NULL);
+    }
 
     // A reset while rerouting retains its no-timeout policy.
     route_state(5); route_state(0); expire_pending();

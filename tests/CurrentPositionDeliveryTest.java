@@ -139,13 +139,13 @@ public final class CurrentPositionDeliveryTest {
         int writes = f.out.textWrites;
         int attempts = f.out.attempts;
         f.out.failures = 2;
-        f.feed("m0_exit_info:s:International Airport via Washington Boulevard and Main Street\n");
+        f.feed("current_road:s:International Airport via Washington Boulevard and Main Street\n");
         Worker w = new Worker(f); w.start();
         try {
             long end = System.nanoTime() + 1600000000L;
             while (f.out.textWrites == writes && System.nanoTime() < end) Thread.sleep(5);
             synchronized (f.rg) {
-                check(f.out.text.startsWith("‹International") && f.confirmed() && f.state.dirtyMask == 0,
+                check(f.out.text.startsWith("International") && f.confirmed() && f.state.dirtyMask == 0,
                     "failed initial publication did not recover cached text");
                 check(f.out.attempts - attempts == 3, "initial-publication retry spun");
                 check(f.deadline() > System.currentTimeMillis() + 1000, "initial recovery lost first hold");
@@ -196,8 +196,8 @@ public final class CurrentPositionDeliveryTest {
         Fixture() throws Exception {
             set(bridge, "appConnectorNavi", Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class[] {CombiBAPServiceNavi.class}, out));
-            feed("m0_exit_info:s:" + ROAD + "\n");
-            check(out.text != null && out.text.startsWith("‹North"), "long-road fixture");
+            feed("current_road:s:" + ROAD + "\n");
+            check(out.text != null && out.text.startsWith("North"), "long-road fixture");
         }
         CurrentPositionScroll scroll() throws Exception { return (CurrentPositionScroll) get(bridge, "positionScroll"); }
         long deadline() throws Exception { return (Long) get(scroll(), "deadline"); }
@@ -219,7 +219,7 @@ public final class CurrentPositionDeliveryTest {
         deadline = f.deadline();
         f.feed("dist_maneuver_m:n:4999\n");
         check(f.deadline() == deadline && get(f.scroll(), "starts") == plan, "distance changed scroll plan/deadline");
-        f.feed("m0_exit_info:s:" + ROAD + "\n");
+        f.feed("current_road:s:" + ROAD + "\n");
         check(f.deadline() == deadline && f.out.text.equals(second), "duplicate source restarted scroll");
         check(!f.replay() && f.deadline() == deadline && f.out.text.equals(second), "cached replay restarted scroll");
         f.out.failures = 1;
@@ -230,7 +230,7 @@ public final class CurrentPositionDeliveryTest {
         check(f.out.textWrites == writes, "retry busy-loop");
         f.tick();
         check(f.out.textWrites == writes + 1, "retry did not converge");
-        f.feed("m0_ver:n:3\nm0_type:n:1\nm0_exit_info:s:" + ROAD + "\n");
+        f.feed("m0_ver:n:3\nm0_type:n:1\ncurrent_road:s:" + ROAD + "\n");
         check(f.out.text.equals(first), "same text in a new maneuver must restart");
         f.tick();
         f.renderer.ready = false;
@@ -271,7 +271,7 @@ public final class CurrentPositionDeliveryTest {
             check(f.out.textWrites > initial, "existing worker did not deliver text without incoming RGI");
             check(f.out.otherWrites == other, "worker text tick sent non-text BAP fields");
             synchronized (f.rg) {
-                f.feed("m0_exit_info:s:Main Street\n");
+                f.feed("current_road:s:Main Street\n");
             }
             Thread.sleep(300);
             int staticWrites = f.out.textWrites;
@@ -287,7 +287,7 @@ public final class CurrentPositionDeliveryTest {
         // A retired worker generation must not send even an already-due frame.
         set(f.rg, "running", true);
         set(f.rg, "presentationGeneration", 1);
-        f.feed("m0_exit_info:s:" + ROAD + "\n");
+        f.feed("current_road:s:" + ROAD + "\n");
         set(f.scroll(), "deadline", System.currentTimeMillis() - 1);
         int writes = f.out.textWrites;
         loop.invoke(f.rg, 0);

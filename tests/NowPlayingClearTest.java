@@ -9,6 +9,7 @@ import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.coverart.CoverArt;
 import de.audi.atip.interapp.combi.bap.audio.CombiBAPServiceTerminalMode;
+import de.audi.atip.interapp.combi.bap.audio.data.CombiBAPAudioSource;
 import de.audi.atip.interapp.combi.bap.audio.data.CombiBAPCurrentStationInfo;
 import de.audi.atip.log.LogChannel;
 import de.esolutions.fw.util.commons.job.DispatcherBase;
@@ -25,6 +26,7 @@ import de.audi.app.terminalmode.dsi.IDSIResource;
 import de.audi.app.terminalmode.dsi.carplay.CarplayDSILifecycleController.DSICarplayListenerImpl;
 import de.audi.app.terminalmode.dsi.carplay.ICarplayDSIControllerListener;
 import de.audi.app.terminalmode.events.IEventBus;
+import de.audi.app.terminalmode.events.PlaybackInfoChangedEvent;
 import de.audi.app.terminalmode.events.TrackDataChangedEvent;
 import de.audi.app.terminalmode.events.TrackPlayPositionEvent;
 import de.audi.app.terminalmode.statemachine.IStateHandler;
@@ -142,6 +144,14 @@ public final class NowPlayingClearTest {
         push.invoke(connector, stations.get(5));
         mux.requestPicture(0);
         check(replies.size() == 6 && replies.get(5)[2] != null, "matching artwork after clear unavailable");
+        int beforeNonCarPlay = replies.size();
+        mux.requestPicture(0, 1);
+        check(replies.size() == beforeNonCarPlay && forwarded.size() == 1 && forwarded.get(0) == 0L,
+            "non-CarPlay sourceType requesting entryID=0 must forward to stockMedia");
+        mux.requestPicture(0, 37);
+        mux.requestPicture(0, -1);
+        check(replies.size() == beforeNonCarPlay + 2 && forwarded.size() == 1,
+            "CarPlay sourceTypes 37 and -1 must be handled by CarPlay provider");
         connector.focused = false;
         mux.requestPicture(0);
         /* Artwork pushed while TerminalMode lacks audio focus is cached, then pushed
@@ -158,7 +168,7 @@ public final class NowPlayingClearTest {
                 && Boolean.TRUE.equals(replies.get(beforeUnfocused)[3]),
             "focus gain must push cached cover art with push=true");
         mux.requestPicture(42, 21);
-        check(forwarded.size() == 2 && forwarded.get(0) == 0 && forwarded.get(1) == 42,
+        check(forwarded.size() == 3 && forwarded.get(0) == 0 && forwarded.get(1) == 0 && forwarded.get(2) == 42,
             "non-CarPlay requests must use the stock provider");
     }
 
@@ -684,6 +694,74 @@ public final class NowPlayingClearTest {
         check(blanks.size() == 1 && "".equals(blanks.get(0).getPrimaryInformation()),
             "boot focus hold did not blank the VC exactly once");
 
-        System.out.println("NowPlayingClearTest: metadata/artwork clears, cache replay, artwork hold across track changes, active source sync, cluster blank on disconnect/boot, and mainAudioType skip guard PASS");
+        /* 6. SourceList (FctID 32) / playbackApp name sync & SourceState (FctID 20) Seek/Normal. */
+        final List<String> sourceNames = new ArrayList<String>();
+        final List<int[]> sourceStates = new ArrayList<int[]>();
+        TerminalModeBapCombi mediaCombi = (TerminalModeBapCombi)U.allocateInstance(TerminalModeBapCombi.class);
+        lcField.set(mediaCombi, LOG);
+        bapField.set(mediaCombi, (CombiBAPServiceTerminalMode)Proxy.newProxyInstance(
+            CombiBAPServiceTerminalMode.class.getClassLoader(),
+            new Class[]{CombiBAPServiceTerminalMode.class},
+            (p, m, a) -> {
+                if ("updateSourceListTerminalMode".equals(m.getName())) {
+                    CombiBAPAudioSource[][] srcs = (CombiBAPAudioSource[][])a[1];
+                    sourceNames.add(srcs[0][0].getName());
+                } else if ("updateActiveSourceState".equals(m.getName())) {
+                    sourceStates.add(new int[]{((Integer)a[0]).intValue(), ((Integer)a[1]).intValue()});
+                }
+                return null;
+            }));
+        Object mediaListener = evCtor.newInstance(ctorArgs);
+        for (int i = 0; i < ctorArgs.length; i++) {
+            if (evCtor.getParameterTypes()[i] == TerminalModeBapCombi.class) ctorArgs[i] = mediaCombi;
+        }
+        mediaListener = evCtor.newInstance(ctorArgs);
+        U.putObject(mediaCombi, U.objectFieldOffset(evField), mediaListener);
+        Field activeInstField = TerminalModeBapCombi.class.getDeclaredField("activeInstance");
+        activeInstField.setAccessible(true);
+        activeInstField.set(null, mediaCombi);
+        setCarPlayActive(true);
+        try {
+            ensureSrc.invoke(mediaCombi, new Object[]{Integer.valueOf(37), Boolean.FALSE, "ACTIVE"});
+            check(sourceNames.size() == 1 && "Apple CarPlay".equals(sourceNames.get(0)),
+                "initial SourceList name should be Apple CarPlay");
+            TerminalModeBapCombi.onCarPlayPlaybackAppChanged("Spotify");
+            check(sourceNames.size() == 2 && "Spotify".equals(sourceNames.get(1)),
+                "playbackApp change should update SourceList name to Spotify");
+            TerminalModeBapCombi.onCarPlayPlaybackAppChanged("Spotify");
+            check(sourceNames.size() == 2, "duplicate playbackApp should not re-send SourceList");
+            clearSrc.invoke(mediaCombi, new Object[0]);
+            ensureSrc.invoke(mediaCombi, new Object[]{Integer.valueOf(37), Boolean.FALSE, "ACTIVE"});
+            check(sourceNames.size() == 3 && "Apple CarPlay".equals(sourceNames.get(2)),
+                "disconnect must reset playbackApp back to Apple CarPlay");
+
+            Method updatePlaybackInfo = evClass.getDeclaredMethod(
+                "updatePlaybackInfo", new Class[]{PlaybackInfoChangedEvent.class});
+            updatePlaybackInfo.setAccessible(true);
+            updatePlaybackInfo.invoke(mediaListener, new Object[]{
+                new PlaybackInfoChangedEvent(PlaybackInfoChangedEvent.PlaybackState.SEEKFORWARD)});
+            check(sourceStates.size() == 1 && sourceStates.get(0)[0] == 6 && sourceStates.get(0)[1] == 1,
+                "SEEKFORWARD must publish SourceState(6, 1)");
+            updatePlaybackInfo.invoke(mediaListener, new Object[]{
+                new PlaybackInfoChangedEvent(PlaybackInfoChangedEvent.PlaybackState.SEEKBACKWARD)});
+            check(sourceStates.size() == 1, "SEEKBACKWARD after SEEKFORWARD keeps same SourceState(6)");
+            updatePlaybackInfo.invoke(mediaListener, new Object[]{
+                new PlaybackInfoChangedEvent(PlaybackInfoChangedEvent.PlaybackState.PLAYING)});
+            check(sourceStates.size() == 2 && sourceStates.get(1)[0] == 0 && sourceStates.get(1)[1] == 0,
+                "PLAYING must restore SourceState(0, 0)");
+            updatePlaybackInfo.invoke(mediaListener, new Object[]{
+                new PlaybackInfoChangedEvent(PlaybackInfoChangedEvent.PlaybackState.SEEKBACKWARD)});
+            check(sourceStates.size() == 3 && sourceStates.get(2)[0] == 6 && sourceStates.get(2)[1] == 1,
+                "SEEKBACKWARD must publish SourceState(6, 1)");
+            focusField.setBoolean(mediaCombi, true);
+            clearOwned.invoke(mediaCombi, new Object[]{"disconnect"});
+            check(sourceStates.size() == 4 && sourceStates.get(3)[0] == 0 && sourceStates.get(3)[1] == 0,
+                "disconnect mid-seek must reset SourceState(0, 0)");
+        } finally {
+            activeInstField.set(null, null);
+            setCarPlayActive(false);
+        }
+
+        System.out.println("NowPlayingClearTest: metadata/artwork clears, cache replay, artwork hold across track changes, active source sync, SourceList/playbackApp, SourceState seek/normal, cluster blank on disconnect/boot, and mainAudioType skip guard PASS");
     }
 }

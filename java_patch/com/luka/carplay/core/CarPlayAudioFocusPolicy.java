@@ -44,8 +44,9 @@ public final class CarPlayAudioFocusPolicy {
     private static int cachedPersistedFlag = -1;
     private static boolean bootHoldPending;
     private static boolean awaitingBootFocusAck;
+    private static boolean bootStaleFocusAbsorbed;
     private static long bootAckDeadlineMs;
-    private static boolean suppressDisconnectClear;
+    private static long suppressDisconnectClearUntilMs;
     private static int disconnectClearGen;
     private static boolean triggeredFirstAudio;
 
@@ -59,8 +60,9 @@ public final class CarPlayAudioFocusPolicy {
             cachedPersistedFlag = -1;
             bootHoldPending = false;
             awaitingBootFocusAck = false;
+            bootStaleFocusAbsorbed = false;
             bootAckDeadlineMs = 0L;
-            suppressDisconnectClear = false;
+            suppressDisconnectClearUntilMs = 0L;
             disconnectClearGen++;
             triggeredFirstAudio = false;
         }
@@ -85,8 +87,9 @@ public final class CarPlayAudioFocusPolicy {
             cachedPersistedFlag = stored;
             bootHoldPending = shouldHoldBoot;
             awaitingBootFocusAck = false;
+            bootStaleFocusAbsorbed = false;
             bootAckDeadlineMs = 0L;
-            suppressDisconnectClear = false;
+            suppressDisconnectClearUntilMs = 0L;
             disconnectClearGen++;
             triggeredFirstAudio = false;
         }
@@ -142,8 +145,9 @@ public final class CarPlayAudioFocusPolicy {
             if (isTerminalMode || appId == APP_TERMINALMODE_UI || appId == APP_TERMINALMODE_AUDIO) {
                 bootHoldPending = false;
                 awaitingBootFocusAck = false;
+                bootStaleFocusAbsorbed = false;
                 bootAckDeadlineMs = 0L;
-                suppressDisconnectClear = false;
+                suppressDisconnectClearUntilMs = 0L;
                 disconnectClearGen++;
                 if (cachedPersistedFlag != 1) {
                     cachedPersistedFlag = 1;
@@ -151,16 +155,21 @@ public final class CarPlayAudioFocusPolicy {
                 }
             } else {
                 long now = System.currentTimeMillis();
-                if (bootHoldPending || (awaitingBootFocusAck && now < bootAckDeadlineMs)) {
+                if (!bootStaleFocusAbsorbed
+                        && (bootHoldPending || (awaitingBootFocusAck && now < bootAckDeadlineMs))) {
                     /* Initial LastmodeHandler$2 callback while boot claim is in flight: preserve flag. */
+                    bootStaleFocusAbsorbed = true;
                     return;
                 }
+                bootHoldPending = false;
                 awaitingBootFocusAck = false;
-                if (suppressDisconnectClear) {
+                bootStaleFocusAbsorbed = false;
+                bootAckDeadlineMs = 0L;
+                if (now < suppressDisconnectClearUntilMs) {
                     /* Disconnect release scheduled a delayed clear in case MMI is shutting down. */
-                    suppressDisconnectClear = false;
                     return;
                 }
+                suppressDisconnectClearUntilMs = 0L;
                 disconnectClearGen++;
                 if (cachedPersistedFlag != 0) {
                     cachedPersistedFlag = 0;
@@ -183,7 +192,7 @@ public final class CarPlayAudioFocusPolicy {
                 context = ctx;
             }
             targetCtx = context;
-            suppressDisconnectClear = true;
+            suppressDisconnectClearUntilMs = System.currentTimeMillis() + DISCONNECT_CLEAR_DELAY_MS;
             gen = ++disconnectClearGen;
         }
         if (targetCtx == null || targetCtx.getDispatcher() == null) {
@@ -208,8 +217,9 @@ public final class CarPlayAudioFocusPolicy {
         synchronized (LOCK) {
             bootHoldPending = false;
             awaitingBootFocusAck = false;
+            bootStaleFocusAbsorbed = false;
             bootAckDeadlineMs = 0L;
-            suppressDisconnectClear = false;
+            suppressDisconnectClearUntilMs = 0L;
             disconnectClearGen++;
             triggeredFirstAudio = false;
             context = null;
@@ -224,7 +234,7 @@ public final class CarPlayAudioFocusPolicy {
                 return;
             }
             ctx = context;
-            suppressDisconnectClear = false;
+            suppressDisconnectClearUntilMs = 0L;
             if (cachedPersistedFlag == 0) {
                 return;
             }

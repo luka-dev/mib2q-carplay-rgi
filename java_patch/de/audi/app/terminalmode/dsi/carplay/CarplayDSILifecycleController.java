@@ -592,6 +592,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         private ICarplayDSIControllerListener dioDSIControllerListener;
         private volatile TrackPlayPositionEvent notifiedPlayPosition;
         private volatile PlaybackInfoChangedEvent.PlaybackState notifiedPlaybackState;
+        private volatile String notifiedPlaybackApp;
         private volatile boolean screenOwnedByDevice;
         private final Object mainAudioLock = new Object();
         private int lastForwardedAudioType;
@@ -740,6 +741,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
 
         public void init() {
             this.notifiedPlaybackState = null;
+            this.notifiedPlaybackApp = null;
             this.dioDSIControllerListener = (ICarplayDSIControllerListener)this.context
                 .get(
                     SmartphoneManager.SmartphoneType.CARPLAY,
@@ -749,6 +751,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
 
         void resetPlaybackState() {
             this.notifiedPlaybackState = null;
+            this.notifiedPlaybackApp = null;
             this.screenOwnedByDevice = false;
             synchronized (this.mainAudioLock) {
                 this.lastForwardedAudioType = 0;
@@ -897,6 +900,12 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
 
         public void updatePlaybackState(PlaybackInfo playbackinfo, int i) {
             if (this.isValid(i)) {
+                String app = playbackinfo.getPlaybackApp();
+                String normApp = (app != null && app.trim().length() > 0) ? app.trim() : "";
+                if (!normApp.equals(this.notifiedPlaybackApp)) {
+                    this.notifiedPlaybackApp = normApp;
+                    de.audi.app.terminalmode.combi.TerminalModeBapCombi.onCarPlayPlaybackAppChanged(normApp);
+                }
                 /* Deduplicate PlaybackState just like notifyPlayPosition above.
                  * dio_manager invokes updatePlaybackState on every iAP2 0x5001
                  * PlaybackAttributes update (shuffle/repeat/speed/queue/retry).
@@ -928,7 +937,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 case 2:
                     return PlaybackInfoChangedEvent.PlaybackState.PAUSED;
                 case 3:
-                    return PlaybackInfoChangedEvent.PlaybackState.SEEKBACKWARD;
+                    return PlaybackInfoChangedEvent.PlaybackState.SEEKFORWARD;
                 case 4:
                     return PlaybackInfoChangedEvent.PlaybackState.SEEKBACKWARD;
             }

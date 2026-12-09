@@ -67,15 +67,17 @@ public class BAPBridge {
      * RouteGuidance combines this with renderer FRAME_READY before exposing context 80. */
     private volatile boolean bapSessionStarted = false;
     private static final String ROUTE_TEXT_PENDING = "\u2026";
-    private static final String ROUTE_SIGN_OPEN = "\u2039";
-    private static final String ROUTE_SIGN_CLOSE = "\u203A";
-    private static final String ROUTE_TURN_PREFIX = "\u25CF "; // filled circle + space
     /* U+25CC DOTTED CIRCLE, not a combining mark or an emoji sequence.
      * Present in VC's supplementary fonts; on-unit fallback still needs testing. */
     private static final String ROUTE_TIME_PREFIX = "\u25CC ";
+    /* TurnToInfo_Status (FctID 20) BAPString wire limits in UTF-8 bytes. */
+    private static final int TURN_TO_MAX_BYTES = 76;
+    private static final int SIGN_POST_MAX_BYTES = 31;
 
     /* CarPlay owns FctID 19/20/21/22/46 for the whole active RGI interval. */
     private String latchedPositionText = "";
+    private String latchedTurnTo = "";
+    private String latchedSignPost = "";
     private String positionPrefix = "", positionSuffix = "";
     private final CurrentPositionScroll positionScroll = new CurrentPositionScroll();
     private String lastPositionSent;
@@ -712,6 +714,8 @@ public class BAPBridge {
             clearPositionScroll();
             inApproachZone = false;
             latchedPositionText = "";
+            latchedTurnTo = "";
+            latchedSignPost = "";
             routeTextPublished = false;
             infoPhase = 0;
             lastEtaSeconds = -1L;
@@ -861,6 +865,8 @@ public class BAPBridge {
             stopActionBlinkThread();
             inApproachZone = false;
             latchedPositionText = "";
+            latchedTurnTo = "";
+            latchedSignPost = "";
             routeTextPublished = false;
             infoPhase = 0;
             lastFirstManeuverIdx = -1;
@@ -895,6 +901,8 @@ public class BAPBridge {
              * states too — e.g., disconnect mid-route). */
             stopActionBlinkThread();
             latchedPositionText = "";
+            latchedTurnTo = "";
+            latchedSignPost = "";
             routeTextPublished = false;
             infoPhase = 0;
             lastEtaSeconds = -1L;
@@ -928,6 +936,10 @@ public class BAPBridge {
                 catch (Throwable t) { Log.w(TAG, "onShutdown: destination distance clear failed: " + t); }
                 try { appConnectorNavi.updateTimeToDestination(0, 0, -1); }
                 catch (Throwable t) { Log.w(TAG, "onShutdown: destination time clear failed: " + t); }
+                try {
+                    appConnectorNavi.updateDestinationInfo(
+                        new CombiBAPDestinationInfo(new CombiBAPNaviDestination()));
+                } catch (Throwable t) { Log.w(TAG, "onShutdown: destination info clear failed: " + t); }
                 try { appConnectorNavi.updateLaneGuidance(false, new CombiBAPNaviLaneGuidanceData[0]); }
                 catch (Throwable t) { Log.w(TAG, "onShutdown: lane guidance clear failed: " + t); }
                 /* CarPlay RGI no longer owns FctIDs 19/20. Keep the rest of native RG
@@ -1247,6 +1259,7 @@ public class BAPBridge {
                 dest = limitUtf8(dest, 50);
                 CombiBAPNaviDestination naviDest =
                     new CombiBAPNaviDestination("", "", dest, "", "", "", "");
+                naviDest.setPOIInfo(255, dest);
                 CombiBAPDestinationInfo destInfo = new CombiBAPDestinationInfo(naviDest);
                 appConnectorNavi.updateDestinationInfo(destInfo);
             }
@@ -1353,18 +1366,30 @@ public class BAPBridge {
             }
         }
 
-        /* Preserve the full payload. Decorations are budgeted on EVERY fragment. */
+        latchedTurnTo = fitUtf8Graphemes(turnTo, TURN_TO_MAX_BYTES);
+        latchedSignPost = fitUtf8Graphemes(signPost, SIGN_POST_MAX_BYTES);
+        latchedPositionText = normalizeRouteText(s.currentRoad);
         positionPrefix = positionSuffix = "";
-        if (signPost.length() > 0) {
-            latchedPositionText = signPost;
-            positionPrefix = ROUTE_SIGN_OPEN;
-            positionSuffix = ROUTE_SIGN_CLOSE;
-        } else if (turnTo.length() > 0) {
-            latchedPositionText = turnTo;
-            positionPrefix = ROUTE_TURN_PREFIX;
-        } else {
-            latchedPositionText = normalizeRouteText(s.currentRoad);
+    }
+
+    private static String fitUtf8Graphemes(String text, int maxBytes) {
+        if (text == null || text.length() == 0) return "";
+        String normalized = VCUnicode.nfc(text);
+        int[] boundaries = VCUnicode.boundaries(normalized);
+        int used = 0;
+        int end = 0;
+        for (int c = 0; c < boundaries.length - 1; c++) {
+            int clusterBytes = 0;
+            for (int i = boundaries[c]; i < boundaries[c + 1];) {
+                int cp = VCUnicode.codePoint(normalized, i);
+                clusterBytes += VCUnicode.bytes(cp);
+                i += VCUnicode.chars(cp);
+            }
+            if (used + clusterBytes > maxBytes) break;
+            used += clusterBytes;
+            end = boundaries[c + 1];
         }
+        return end == normalized.length() ? normalized : normalized.substring(0, end);
     }
 
     private void publishRouteTextForMode() {
@@ -1387,11 +1412,12 @@ public class BAPBridge {
             Log.w(TAG, "CurrentPosition font coverage=" + !positionScroll.missingGlyphs
                 + " oversized-cluster=" + positionScroll.isFallback());
         }
-        /* Keep the stock text gate for FctID 20. Timer ticks only write FctID 19. */
+        /* Keep FctID 20 synchronized with the maneuver's turnTo/signPost (or ""/""
+         * when inactive so VC hides SignPostLabel). Timer ticks only write FctID 19. */
         String frame = positionScroll.current();
         boolean delivered = false;
         try {
-            appConnectorNavi.updateTurnToInfo("", "");
+            appConnectorNavi.updateTurnToInfo(latchedTurnTo, latchedSignPost);
             appConnectorNavi.updateCurrentPositionInfo(frame);
             delivered = true;
         } finally {
@@ -1509,11 +1535,13 @@ public class BAPBridge {
          * exactly what the smallscreen OK toggle used to do.  See
          * docs/cluster-and-rgi/KDK_GEOMETRY_AND_ANIMATION.md. */
         long timeVal = currentArrivalSeconds();
+        if (timeVal < 0L) {
+            appConnectorNavi.updateTimeToDestination(0, 0, -1);
+            return;
+        }
         /* JVM default TZ is UTC on MHI2Q. AppConnectorNavi converts a type-1
          * epoch with GregorianCalendar, so shift it to HU local time first. */
-        if (timeVal >= 0L) {
-            timeVal = HuTime.convertUtcToLocalMs(timeVal * 1000L) / 1000L;
-        }
+        timeVal = HuTime.convertUtcToLocalMs(timeVal * 1000L) / 1000L;
         appConnectorNavi.updateTimeToDestination(1, timeFormat, timeVal);
     }
 

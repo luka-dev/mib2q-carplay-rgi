@@ -569,6 +569,9 @@ pub(crate) mod testing {
             pairing_id: None,
             source_version: "test".into(),
             vehicle_engine: iap2_csm::messages::identification::EngineType::Gas,
+            language: "en".into(),
+            supported_languages: vec!["en".into()],
+            vehicle_display_name: "Audi".into(),
         }
     }
     /// Tick with a frozen injected clock until the worker reports. The wall

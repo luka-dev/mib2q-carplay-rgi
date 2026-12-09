@@ -98,23 +98,56 @@ public final class TransportDevicePolicy {
         return activeDeviceTestOverride ? activeDeviceForTest : CarPlayApp.activeDevice();
     }
 
+    private static String normalizePhoneName(String name) {
+        if (name == null) return "";
+        String t = name.trim();
+        if (t.length() == 0) return "";
+        StringBuffer sb = new StringBuffer(t.length());
+        boolean prevSpace = false;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c == '\u2018' || c == '\u2019') c = '\'';
+            if (Character.isWhitespace(c)) {
+                if (!prevSpace) { sb.append(' '); prevSpace = true; }
+            } else {
+                sb.append(Character.toLowerCase(c));
+                prevSpace = false;
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean isGenericPhoneName(String norm) {
+        return norm.length() == 0 || "iphone".equals(norm)
+            || "apple iphone".equals(norm) || "apple inc.-iphone".equals(norm);
+    }
+
     private static boolean samePhoneName(String a, String b) {
-        if (a == null || b == null) return false;
-        String ta = a.trim(), tb = b.trim();
-        return ta.length() > 0 && ta.equalsIgnoreCase(tb);
+        String na = normalizePhoneName(a);
+        String nb = normalizePhoneName(b);
+        return !isGenericPhoneName(na) && na.equals(nb);
     }
 
     /** True when a plugged-in wired USB CarPlay phone should take over from the currently
      *  active session. When Wireless CarPlay is active, only auto-switch if the plugged-in
-     *  USB phone has the same name as the active wireless phone (same phone -> wired handover;
-     *  different phone or unknown name -> keep Wireless CarPlay running, USB charge-only). */
+     *  USB phone shares the same unique address or has a matching non-generic phone name
+     *  (same phone -> wired handover; different phone, generic "iPhone", or unknown name
+     *  -> keep Wireless CarPlay running, USB charge-only). */
     public static boolean shouldHandoverToUsb(TMDevice usbDevice, TMDevice activeDevice) {
         if (!isWiredCarPlayDevice(usbDevice) || !CarPlaySettingsUi.isUsbCarPlayEnabled()) {
             return false;
         }
+        de.audi.app.terminalmode.device.TMDeviceID activeUid =
+            activeDevice != null ? activeDevice.getUniqueID() : null;
         if (activeDevice != null && activeDevice.isValid()
                 && activeDevice.isCarplayDevice()
-                && isWirelessAddress(activeDevice.getUniqueID().address)) {
+                && activeUid != null && isWirelessAddress(activeUid.address)) {
+            de.audi.app.terminalmode.device.TMDeviceID usbUid = usbDevice.getUniqueID();
+            String usbAddr = usbUid != null ? usbUid.address : null;
+            if (usbAddr != null && activeUid.address != null
+                    && usbAddr.length() > 0 && usbAddr.equalsIgnoreCase(activeUid.address)) {
+                return true;
+            }
             return samePhoneName(activeDevice.getDevicename(), usbDevice.getDevicename());
         }
         return true;
@@ -294,7 +327,7 @@ public final class TransportDevicePolicy {
         String target = address.trim().toLowerCase();
         if (target.length() == 0) return false;
         if (isForgottenAddress(target)) return false;
-        loadPolicyLocked(true);
+        loadPolicyLocked(false);
         if (cachedDenied.containsKey(target)) return false;
         return cachedKnown.containsKey(target);
     }
@@ -307,6 +340,9 @@ public final class TransportDevicePolicy {
         boolean carplay = (source.connectionMethod & CARPLAY_MASK) != 0;
         if (source.deviceAddress != null && source.deviceAddress.length() > 0) {
             if (carplay && (source.connectionType == USB || source.connectionType == WLAN)) {
+                if (transports.size() >= 100 && !transports.containsKey(source.deviceAddress)) {
+                    pruneTransportsLocked();
+                }
                 if (transports.size() < 100 || transports.containsKey(source.deviceAddress)) {
                     transports.put(source.deviceAddress, new Integer(source.connectionType));
                 }
@@ -316,6 +352,20 @@ public final class TransportDevicePolicy {
         }
         return new Device(source.deviceID, source.deviceName, source.connectionType,
                           source.deviceAddress, source.connectionMethod);
+    }
+
+    private static void pruneTransportsLocked() {
+        java.util.Enumeration keys = transports.keys();
+        while (keys.hasMoreElements() && transports.size() >= 100) {
+            Object k = keys.nextElement();
+            Integer v = (Integer) transports.get(k);
+            if (v != null && v.intValue() == USB) {
+                transports.remove(k);
+            }
+        }
+        if (transports.size() >= 100) {
+            transports.clear();
+        }
     }
 
     /** True if the device address belongs to Wireless CarPlay (recorded WLAN, bt: prefix,
@@ -431,8 +481,9 @@ public final class TransportDevicePolicy {
     }
 
     private static synchronized boolean isForgottenDevice(TMDevice device) {
-        if (device == null || !device.isCarplayDevice()) return false;
-        return isForgottenAddress(device.getUniqueID().address);
+        if (device == null) return false;
+        de.audi.app.terminalmode.device.TMDeviceID uid = device.getUniqueID();
+        return uid != null && device.isCarplayDevice() && isForgottenAddress(uid.address);
     }
 
     /** Intercept Delete on an attached-but-inactive Wireless CarPlay phone in MMI Connection Manager:
@@ -452,12 +503,20 @@ public final class TransportDevicePolicy {
                     || cs.is(TMDevice.ConnectionState.CONNECTING))) {
             return false;
         }
-        String addr = device.getUniqueID().address;
-        String btKey = resolveWirelessBtKey(addr);
+        de.audi.app.terminalmode.device.TMDeviceID uid = device.getUniqueID();
+        String addr = uid != null ? uid.address : null;
+        String btKey = addr != null ? resolveWirelessBtKey(addr) : null;
         markForgotten(addr, btKey);
-        CarPlayBtProfileGuard.suppressNewProbeForMac(btKey != null ? btKey : addr);
+        String macOrKey = btKey != null ? btKey : addr;
+        if (macOrKey != null && macOrKey.length() > 0) {
+            CarPlayBtProfileGuard.suppressNewProbeForMac(macOrKey);
+        }
         if (btKey != null) {
             CarPlaySettingsServer.getInstance().sendEvent("forget_peer=" + btKey + "\n---\n");
+        }
+        synchronized (liveDsiStates) {
+            liveDsiStates.remove(control);
+            controlMachines.remove(control);
         }
         Log.i(TAG, "Forgetting inactive wireless CarPlay device addr=" + addr + " btKey=" + btKey);
         if (deviceManager != null) {
@@ -467,8 +526,9 @@ public final class TransportDevicePolicy {
     }
 
     private static synchronized boolean wireless(TMDevice device) {
-        if (device == null || !device.isCarplayDevice()) return false;
-        return isWirelessAddress(device.getUniqueID().address);
+        if (device == null) return false;
+        de.audi.app.terminalmode.device.TMDeviceID uid = device.getUniqueID();
+        return uid != null && device.isCarplayDevice() && isWirelessAddress(uid.address);
     }
 
     /* SI -> HMI DSI connection states (TMDeviceControl.setConnectionStateByDSIState). */
@@ -513,22 +573,52 @@ public final class TransportDevicePolicy {
         }
     }
 
+    private static void pruneControlMapsLocked() {
+        java.util.Enumeration keys = liveDsiStates.keys();
+        while (keys.hasMoreElements()) {
+            TMDeviceControl c = (TMDeviceControl) keys.nextElement();
+            TMDevice d = c.getTmDevice();
+            if (d == null || !d.isValid()) {
+                liveDsiStates.remove(c);
+                controlMachines.remove(c);
+            }
+        }
+        if (liveDsiStates.size() > 32) {
+            liveDsiStates.clear();
+            controlMachines.clear();
+        }
+        keys = controlMachines.keys();
+        while (keys.hasMoreElements()) {
+            Object c = keys.nextElement();
+            if (!liveDsiStates.containsKey(c)) {
+                controlMachines.remove(c);
+            }
+        }
+    }
+
     /** Inserted at the top of stock TMDeviceControl.setConnectionStateByDSIState(int). The stock
      *  switch still runs afterwards, so a replayed CONNECTED is queued before its STARTED. */
     public static void observeDsiConnectionState(TMDeviceControl control, StateMachine sm, int state) {
         if (control == null || sm == null) return;
         TMDevice device = control.getTmDevice();
         if (!wireless(device)) {
-            liveDsiStates.remove(control);
-            controlMachines.remove(control);
+            synchronized (liveDsiStates) {
+                liveDsiStates.remove(control);
+                controlMachines.remove(control);
+            }
             return;
         }
-        if (state == DSI_STATE_CONNECTED || state == DSI_STATE_STARTED) {
-            liveDsiStates.put(control, new Integer(state));
-            controlMachines.put(control, sm);
-        } else {
-            liveDsiStates.remove(control);
-            controlMachines.remove(control);
+        synchronized (liveDsiStates) {
+            if (state == DSI_STATE_CONNECTED || state == DSI_STATE_STARTED) {
+                if (liveDsiStates.size() >= 32 && !liveDsiStates.containsKey(control)) {
+                    pruneControlMapsLocked();
+                }
+                liveDsiStates.put(control, new Integer(state));
+                controlMachines.put(control, sm);
+            } else {
+                liveDsiStates.remove(control);
+                controlMachines.remove(control);
+            }
         }
         if (shouldReplayConnectedBeforeStarted(state, inReadyForConnect(sm), true)) {
             Log.i(TAG, "SI STARTED while HMI is in ReadyForConnect for "
@@ -542,8 +632,12 @@ public final class TransportDevicePolicy {
         if (control == null) return false;
         TMDevice device = control.getTmDevice();
         if (!wireless(device)) return false;
-        Integer last = (Integer) liveDsiStates.get(control);
-        StateMachine sm = (StateMachine) controlMachines.get(control);
+        Integer last;
+        StateMachine sm;
+        synchronized (liveDsiStates) {
+            last = (Integer) liveDsiStates.get(control);
+            sm = (StateMachine) controlMachines.get(control);
+        }
         if (last == null || sm == null) return false;
         int lastState = last.intValue();
         if (!shouldResumeLiveSession(lastState, inReadyForConnect(sm), true)) return false;
@@ -558,8 +652,9 @@ public final class TransportDevicePolicy {
 
     /** True for a wired USB CarPlay iPhone (never WLAN / bt:, never Android Auto / MirrorLink). */
     public static synchronized boolean isWiredCarPlayDevice(TMDevice device) {
-        if (device == null || !device.isCarplayDevice()) return false;
-        return !isWirelessAddress(device.getUniqueID().address);
+        if (device == null) return false;
+        de.audi.app.terminalmode.device.TMDeviceID uid = device.getUniqueID();
+        return uid != null && device.isCarplayDevice() && !isWirelessAddress(uid.address);
     }
 
     /** True when USB CarPlay is disabled (charge-only mode) and this is a wired USB CarPlay iPhone:

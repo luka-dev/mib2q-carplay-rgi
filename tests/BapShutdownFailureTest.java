@@ -17,7 +17,7 @@ public final class BapShutdownFailureTest {
         "updateRGStatus", "updateActiveRGType", "updateManeuverDescriptor",
         "updateDistanceToNextManeuver", "updateExitView", "updateManeuverState",
         "updateTurnToInfo", "updateCurrentPositionInfo", "updateDistanceToDestination",
-        "updateTimeToDestination", "updateLaneGuidance"
+        "updateTimeToDestination", "updateDestinationInfo", "updateLaneGuidance"
     };
     private static int checks, cases;
     private static void check(boolean ok, String why) {

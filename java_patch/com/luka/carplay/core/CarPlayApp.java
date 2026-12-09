@@ -468,10 +468,18 @@ public final class CarPlayApp {
          * Holding both in the old order made cold boot an ABBA deadlock. */
         boolean allUp = true;
         for (int i = 0; i < MODULES.length; i++) {
+            boolean altScreenReady;
             synchronized (lock) {
                 if (!active || expectedLifecycleGeneration != lifecycleGeneration
                         || fwRef != fw) return false;
                 if (started[i]) continue;
+                altScreenReady = started[0];
+            }
+            if (i == RGD_MODULE_INDEX && !altScreenReady) {
+                /* RGI must not consume/replay a snapshot before altScreen has reset
+                 * navActive and physically owns ctx 81. */
+                allUp = false;
+                continue;
             }
             boolean ok;
             try { ok = MODULES[i].start(fw); }
@@ -493,10 +501,7 @@ public final class CarPlayApp {
             if (ok) {
                 Log.i(TAG, "started " + MODULES[i].name());
             } else {
-                /* MODULES is an ordered dependency chain: RGI must not consume/replay a
-                 * snapshot before altScreen has reset navActive and physically owns ctx 81. */
                 allUp = false;
-                break;
             }
         }
         if (allUp) Log.i(TAG, "all modules started (" + MODULES.length + ")");

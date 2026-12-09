@@ -19,6 +19,7 @@
  */
 package de.audi.app.terminalmode.smartphone.carplay;
 
+import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.framework.Log;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.dsi.carplay.ICarplayDSIController;
@@ -42,15 +43,15 @@ public class CarPlaySpeechRequestHandler implements ISpeechRequestHandler {
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_PREWARM);
     }
 
-    /** Short press released while speech is free: a Siri tap through the stock long-press path. */
+    /** Short-release fallback: start Siri via stock long-press path. */
     public void cancelPrewarm() {
         if (tapThroughStockLongPress()) return;
-        Log.w("Siri", "voice key short press: TerminalMode SDS handler not found, plain Siri tap");
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_START);
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_STOP);
     }
 
     private boolean tapThroughStockLongPress() {
+        if (!CarPlayApp.isActive()) return false;
         try {
             IServiceManager sm = this.context != null ? this.context.getServiceManager() : null;
             ServiceReference[] refs = sm != null ? sm.getServiceReferences(ISDSKeyInterceptor.class) : null;

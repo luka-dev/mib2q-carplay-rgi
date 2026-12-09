@@ -54,7 +54,7 @@ public class GatedAddressBook implements CombiBAPServiceAddressBook {
         Log.i(TAG, "cluster directory " + (on ? "-> no phonebook (CarPlay)" : "-> stock"));
         if (on) {
             /* PbState must stay supported so the VC reads the "no phonebook" state. */
-            real.updateMobileServiceSupport(true, stockPhonebook, false);
+            real.updateMobileServiceSupport(true, false, false);
             real.updatePbState(DOWNLOAD_STATE_NO_PHONE_BOOK_AVAILABLE, 0);
         } else {
             if (haveStockSupport) real.updateMobileServiceSupport(stockPbState, stockPhonebook, stockSpeller);
@@ -83,8 +83,8 @@ public class GatedAddressBook implements CombiBAPServiceAddressBook {
 
     /* ---------------- pass-through ---------------- */
 
-    public void responsePhonebookListElements(int i, CombiBAPPhonebookEntry[] e) { real.responsePhonebookListElements(i, e); }
-    public void responsePhonebookEntryDetails(long l, CombiBAPPhonebookEntryDetails[] d) { real.responsePhonebookEntryDetails(l, d); }
-    public void phonebookChanged(int i) { real.phonebookChanged(i); }
-    public void pbSpellerResult(int i, int j, int k) { real.pbSpellerResult(i, j, k); }
+    public synchronized void responsePhonebookListElements(int i, CombiBAPPhonebookEntry[] e) { if (!gated) real.responsePhonebookListElements(i, e); }
+    public synchronized void responsePhonebookEntryDetails(long l, CombiBAPPhonebookEntryDetails[] d) { if (!gated) real.responsePhonebookEntryDetails(l, d); }
+    public synchronized void phonebookChanged(int i) { if (!gated) real.phonebookChanged(i); }
+    public synchronized void pbSpellerResult(int i, int j, int k) { if (!gated) real.pbSpellerResult(i, j, k); }
 }

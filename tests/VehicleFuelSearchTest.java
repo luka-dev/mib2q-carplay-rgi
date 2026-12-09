@@ -127,21 +127,24 @@ public final class VehicleFuelSearchTest {
             mode(DSICarplay.APPLICATIONID_NAVIGATION, DSICarplay.APPLICATIONOWNER_DEVICE, 1);
             check(!CarPlayFuelSearch.suppressNativeOffer(), "disconnected callback");
 
+            sendSubFrame(peer, CarPlayFuelSearch.WANT_RANGE_WARNING);
             CarPlayFuelSearch.session(true);
+            awaitSuppress(true, "early navigation preserved across session(true)");
+
             mode(DSICarplay.APPLICATIONID_PHONE, DSICarplay.APPLICATIONOWNER_DEVICE, 1);
             check(!CarPlayFuelSearch.suppressNativeOffer(), "phone app is not guidance");
 
             mode(DSICarplay.APPLICATIONID_NAVIGATION, DSICarplay.APPLICATIONOWNER_DEVICE, 1);
-            check(!CarPlayFuelSearch.suppressNativeOffer(), "session without RangeWarning subscription");
-
-            sendSubFrame(peer, CarPlayFuelSearch.WANT_RANGE_WARNING);
             awaitSuppress(true, "subscribed phone guidance");
 
             mode(DSICarplay.APPLICATIONID_NAVIGATION, DSICarplay.APPLICATIONOWNER_DEVICE, 1 | 0x80);
             check(CarPlayFuelSearch.suppressNativeOffer(), "valid confirmation snapshot");
 
             mode(DSICarplay.APPLICATIONID_SPEECH, DSICarplay.APPLICATIONOWNER_DEVICE, 1);
-            check(CarPlayFuelSearch.suppressNativeOffer(), "partial speech update keeps navigation owner");
+            check(!CarPlayFuelSearch.suppressNativeOffer(), "navigation disappearing from AppState[] clears guidance");
+
+            mode(DSICarplay.APPLICATIONID_NAVIGATION, DSICarplay.APPLICATIONOWNER_DEVICE, 1);
+            check(CarPlayFuelSearch.suppressNativeOffer(), "navigation back in AppState[] restores guidance");
 
             mode(DSICarplay.APPLICATIONID_NAVIGATION, DSICarplay.APPLICATIONOWNER_MAINUNIT, 1);
             check(!CarPlayFuelSearch.suppressNativeOffer(), "native guidance restores popup");

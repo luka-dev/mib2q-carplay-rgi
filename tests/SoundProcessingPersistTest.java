@@ -112,6 +112,26 @@ public final class SoundProcessingPersistTest {
         check(sent.size() == 5, "sent after the owner switched it on");
         SoundControlUi.updateAmplifier(4); drain();
         check(sent.size() == 5, "restored twice");
+
+        // AudioPilot (1000046) must only default to 1 on Bose AudioPilot amps (17/18/19), never on B&O/Burmester.
+        create.invoke(bank, SoundControlUi.MODEL_AUDIOPILOT % 100000);
+        Field apf = SoundControlUi.class.getDeclaredField("audioPilotModel"); apf.setAccessible(true);
+        ChoiceModel apModel = (ChoiceModel) apf.get(null);
+        apModel.setValue(0);
+        Field vncRecv = SoundControlUi.class.getDeclaredField("vncValueReceived"); vncRecv.setAccessible(true);
+        vncRecv.setBoolean(null, false);
+        SoundControlUi.updateAmplifier(21); drain();
+        check(apModel.getValue() == 0, "AudioPilot must stay 0 on non-Bose amp 21");
+        SoundControlUi.updateAmplifier(17); drain();
+        check(apModel.getValue() == 1, "AudioPilot must default to 1 on Bose amp 17");
+
+        // ThreeDMode.updateConnectionStatus(13, 2, 0) must be neutralized when savedThreeDMode > 0.
+        check(!SoundControlUi.shouldSuppressThreeDResetOnConnect(13), "no suppression when savedThreeDMode <= 0");
+        Field tdSaved = SoundControlUi.class.getDeclaredField("savedThreeDMode"); tdSaved.setAccessible(true);
+        tdSaved.setInt(null, 2);
+        check(SoundControlUi.shouldSuppressThreeDResetOnConnect(13), "suppress slot-13 reset when savedThreeDMode > 0");
+        check(!SoundControlUi.shouldSuppressThreeDResetOnConnect(5), "never suppress non-slot-13");
+
         System.out.println("SoundProcessingPersistTest: PASS (" + checks + " checks; restore at startup, bounded resend, stored clicks)");
     }
 }

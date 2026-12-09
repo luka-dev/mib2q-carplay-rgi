@@ -405,6 +405,72 @@ int main(void)
     announce(cjk, NULL, 103);
     assert(strlen(track.title) == 255 && (unsigned char)track.title[252] == 0xe3);
 
+    /* Provisional flag clears on 0-byte clear and on coverart_reset_recv_stream(). */
+    announce("GrayClear", NULL, 104);
+    send_image(104, 0xc0, gray_jpeg, sizeof(gray_jpeg));
+    wait_for_artwork(1);
+    assert(g_coverart.provisional == true);
+    uint8_t clear_gray[12] = {104,4,0,0,0,0,0,0,0,0,0,2};
+    coverart_wireless_file(clear_gray, sizeof(clear_gray));
+    wait_for_artwork(0);
+    assert(g_coverart.provisional == false);
+
+    announce("GrayReset", NULL, 105);
+    send_image(105, 0xc0, gray_jpeg, sizeof(gray_jpeg));
+    wait_for_artwork(1);
+    assert(g_coverart.provisional == true);
+    coverart_reset_recv_stream();
+    assert(g_coverart.provisional == false);
+
+    /* Box-average downscaling: 4x4 alternating black/white rows -> 2x2 averages to ~128, not 0 or 255. */
+    {
+        uint8_t src4x4[4 * 4 * 3];
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 4; x++) {
+                uint8_t v = ((x + y) & 1) ? 255 : 0;
+                uint8_t* p = src4x4 + (y * 4 + x) * 3;
+                p[0] = v; p[1] = v; p[2] = v;
+            }
+        }
+        uint8_t dst2x2[2 * 2 * 3];
+        resize_rgb(src4x4, 4, 4, dst2x2, 2, 2, 1);
+        for (int i = 0; i < 4 * 3; i++) {
+            assert(dst2x2[i] >= 127 && dst2x2[i] <= 128);
+        }
+    }
+
+    /* EXIF orientations 3 (180), 4 (flip-v), 6 (90 CW), 8 (90 CCW) on asymmetric 2x2 and 4x2 buffers. */
+    {
+        /* 2x2: TL=R(10,0,0), TR=G(0,20,0), BL=B(0,0,30), BR=W(40,40,40) */
+        const uint8_t s2[2 * 2 * 3] = {
+            10,0,0,   0,20,0,
+            0,0,30,  40,40,40
+        };
+        uint8_t d2[2 * 2 * 3];
+        /* Orient 3 (180): TL=BR, TR=BL, BL=TR, BR=TL */
+        resize_rgb(s2, 2, 2, d2, 2, 2, 3);
+        assert(d2[0]==40 && d2[3]==0 && d2[5]==30 && d2[7]==20 && d2[9]==10);
+        /* Orient 4 (flip-v): TL=BL, TR=BR, BL=TL, BR=TR */
+        resize_rgb(s2, 2, 2, d2, 2, 2, 4);
+        assert(d2[2]==30 && d2[3]==40 && d2[6]==10 && d2[10]==20);
+        /* Orient 6 (90 CW): TL=BL, TR=TL, BL=BR, BR=TR */
+        resize_rgb(s2, 2, 2, d2, 2, 2, 6);
+        assert(d2[2]==30 && d2[3]==10 && d2[6]==40 && d2[10]==20);
+        /* Orient 8 (90 CCW): TL=TR, TR=BR, BL=TL, BR=BL */
+        resize_rgb(s2, 2, 2, d2, 2, 2, 8);
+        assert(d2[1]==20 && d2[3]==40 && d2[6]==10 && d2[11]==30);
+
+        /* Non-square 4x2 rotated 90 CW (orient 6) in 4x4 contain -> 2x4 centered at x0=1..2 */
+        uint8_t s4x2[4 * 2 * 3];
+        memset(s4x2, 200, sizeof(s4x2));
+        uint8_t c4x4[4 * 4 * 3];
+        resize_rgb_contain(s4x2, 4, 2, c4x4, 4, 4, 6);
+        assert(c4x4[(0 * 4 + 0) * 3] == 0);   /* left letterbox bar */
+        assert(c4x4[(0 * 4 + 1) * 3] == 200); /* rotated content */
+        assert(c4x4[(3 * 4 + 2) * 3] == 200);
+        assert(c4x4[(3 * 4 + 3) * 3] == 0);   /* right letterbox bar */
+    }
+
     coverart_runtime_shutdown();
     puts("coverart_pipeline_test: real EXIF JPEG decode, session reset, early/late artwork, reused ID during decode and transfer, metadata deltas, retained cover across ID/file churn, placeholder flag and PNG publication PASS");
     return 0;

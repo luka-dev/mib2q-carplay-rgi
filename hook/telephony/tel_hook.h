@@ -23,14 +23,18 @@ size_t tel_build_start_list_updates(uint8_t* out, size_t out_max,
 size_t tel_build_status(uint8_t* out, size_t out_max, bool on);
 
 #define TEL_LIST_MAX      20
-#define TEL_TEXT_MAX      64
+#define TEL_TEXT_MAX      128
 
 typedef struct {
     uint16_t index;
     char a[TEL_TEXT_MAX];       /* param 1: RemoteID (number) */
     char b[TEL_TEXT_MAX];       /* param 2: DisplayName */
+    char label[TEL_TEXT_MAX];   /* param 3: Label (e.g. "mobile", "home", "work") */
+    char adb_id[TEL_TEXT_MAX];  /* param 4: AddressBookID */
+    uint8_t service;            /* param 5: 1 phone, 2 FaceTime audio, 3 FaceTime video, 0 other */
     uint8_t type;               /* recents only: 1 incoming, 2 outgoing, 3 missed */
     uint64_t timestamp;         /* recents only: UnixTimestamp */
+    uint32_t duration;          /* recents only: Duration (seconds, u32) */
     uint8_t occurrences;        /* recents only: combined calls, 0 = not sent */
 } tel_entry_t;
 
@@ -98,11 +102,15 @@ size_t tel_build_power_union(const uint8_t* stock, size_t stock_len, uint8_t* ou
 
 typedef struct {
     bool has_id, has_num, has_name, has_status, has_direction;
+    bool has_label, has_conferenced, has_disconnect_reason;
     char id[TEL_TEXT_MAX];      /* param 4: CallUUID */
     char num[TEL_TEXT_MAX];     /* param 0: RemoteID */
     char name[TEL_TEXT_MAX];    /* param 1: DisplayName */
+    char label[TEL_TEXT_MAX];   /* param 7: Label */
     uint8_t status;             /* mapped DSI status: 0..3 */
     uint8_t direction;          /* 0 incoming, 1 outgoing */
+    bool conferenced;           /* param 9: IsConferenced */
+    uint8_t disconnect_reason;  /* param 11: DisconnectReason */
 } tel_call_t;
 
 #define TEL_RECENT_REMOVED_MAX 4
@@ -117,6 +125,8 @@ typedef struct {
     tel_call_t e[TEL_CALLS_MAX];
     size_t removed_head;
     tel_removed_key_t removed[TEL_RECENT_REMOVED_MAX];
+    bool has_last_disconnect_reason;
+    uint8_t last_disconnect_reason;
 } tel_calls_t;
 
 bool tel_parse_call_state_update(const uint8_t* payload, size_t len, tel_call_t* out);
