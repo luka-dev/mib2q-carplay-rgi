@@ -604,8 +604,9 @@ public class RouteGuidance implements CarplayBus.Listener {
                 com.luka.carplay.core.AltScreenModule.setNavActive(false);
             }
 
-            /* Release the hold only after the overlay reopened (or the route ended). */
-            if (wasFarClosed && !farClosed) {
+            /* Release the hold only after the overlay reopened (or the route ended, not while
+             * bap-start-pending is waiting to retry onStart()). */
+            if (wasFarClosed && !farClosed && (!effectiveWant || rgActive)) {
                 com.luka.carplay.core.AltScreenModule.setFarHold(false);
                 if (!rgActive && bap != null) bap.releaseInfoOnly();   /* no reopen: hand the text back */
             }
@@ -916,6 +917,7 @@ public class RouteGuidance implements CarplayBus.Listener {
             rgActive = bap.onStart();
             if (!rgActive) return true;
             com.luka.carplay.core.AltScreenModule.setNavActive(true);
+            com.luka.carplay.core.AltScreenModule.setFarHold(false);
         }
         if (wasFarClosed && !closedByFarGate) {
             com.luka.carplay.core.AltScreenModule.setFarHold(false);

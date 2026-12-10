@@ -540,10 +540,11 @@ public final class ManeuverFieldArrivalTest {
     }
     /** Counts the stock start/stop path that the "Hidden" far-route gate must reuse, nothing else. */
     private static final class GateBridge extends BAPBridge {
-        int starts, stops, ends;
+        int starts, stops, ends, startFailures;
         public boolean preparePresentation() { return true; }
         public boolean isPresentationReady() { return true; }
         public boolean onStart() {
+            if (startFailures > 0) { startFailures--; return false; }
             starts++;
             try { set(this, BAPBridge.class, "infoOnly", Boolean.FALSE); } catch (Exception e) { throw new RuntimeException(e); }
             return true;
@@ -833,6 +834,23 @@ public final class ManeuverFieldArrivalTest {
                 f.feed(TEXT_ROUTE + "dist_maneuver_m:n:5000\n");
                 f.rg.stop();
                 checkReleased(f, g, "stop while closed");
+            } finally { f.close(); }
+            resetStatusState();
+
+            // 5b. Transient bap.onStart() failure on reopen must keep farHold + infoOnly until retry succeeds.
+            f = new Fixture();
+            try {
+                GateBridge g = gateBridge(f);
+                f.feed(TEXT_ROUTE + "dist_maneuver_m:n:5000\n");
+                check(!rgActive(f) && farHold() && infoOnly(g), "setup: closed before transient onStart failure");
+                g.startFailures = 1;
+                f.feed("dist_maneuver_m:n:350\n");
+                check(!rgActive(f) && farHold() && infoOnly(g) && positionBlocked()
+                    && !"".equals(lastPosition(f)),
+                    "transient onStart failure on reopen must preserve farHold and status text");
+                call(f, "driveCachedPresentation", new Class<?>[0]);
+                check(rgActive(f) && g.starts == 1 && !farHold() && !infoOnly(g),
+                    "retry after onStart failure must reopen and release farHold");
             } finally { f.close(); }
             resetStatusState();
 
