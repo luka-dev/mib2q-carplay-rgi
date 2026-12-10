@@ -99,6 +99,8 @@
 #define EVT_APPLINKS_ICON       0x0048  /* text: bundle, hash, path            */
 #define EVT_AUDIO_FORMAT        0x0049  /* sticky binary [u8 fmt]: 0=none,     */
                                         /* 1=2.0, 2=5.1, 3=5.1.2               */
+#define EVT_DESTINATION         0x004A  /* non-sticky text: uid, name, lat,    */
+                                        /* lon (iAP2 0x10DB DestinationInfo)   */
 
 /* ============================================================
  * Command types (Java -> Hook)

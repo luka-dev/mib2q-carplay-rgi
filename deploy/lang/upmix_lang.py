@@ -1642,7 +1642,7 @@ CM_TEXTS = {
     ],
 }
 
-# Slots 1525..1578 in HMIConnectivityEvoHigh (text ids 2501525..2501578),
+# Slots 1525..1582 in HMIConnectivityEvoHigh (text ids 2501525..2501582),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
 # 25: TEXT_WIRELESS_CARPLAY            (2501525)
 # 26: TEXT_WIRELESS_CARPLAY_HINT       (2501526)
@@ -1698,6 +1698,10 @@ CM_TEXTS = {
 # 76: TEXT_FAV_EMPTY_DISCONNECTED_HINT (2501576)
 # 77: TEXT_FAV_EMPTY_ENHANCED_HINT     (2501577)
 # 78: TEXT_FAV_EMPTY_REFRESH_HINT      (2501578)
+# 79: TEXT_DEST_SHARING                (2501579)
+# 80: TEXT_DEST_SHARING_AUDI_NAV       (2501580)
+# 81: TEXT_DEST_SHARING_CARPLAY        (2501581)
+# 82: TEXT_DEST_SHARING_HINT           (2501582)
 # Every language of CM_TEXTS has its own list here: a language missing from this table used to
 # show these rows in English beside its translated ones (#126).
 CM_TEXTS_EXTRA = {
@@ -1756,6 +1760,10 @@ CM_TEXTS_EXTRA = {
         "Connect an iPhone via CarPlay to load its app list",
         "Allow Enhanced Integration on iPhone (Forget & re-pair CarPlay once)",
         "Select Refresh app list above to reload apps from iPhone",
+        "Apple Maps Destination",
+        "Switch to Audi Nav",
+        "Stay in CarPlay",
+        "Choose what happens after accepting a destination shared from Apple Maps",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -1812,6 +1820,10 @@ CM_TEXTS_EXTRA = {
         "iPhone \u00fcber CarPlay verbinden, um die App-Liste zu laden",
         "Erweiterte Integration am iPhone erlauben (CarPlay einmal entfernen & neu koppeln)",
         "Oben \u00abApp-Liste aktualisieren\u00bb w\u00e4hlen, um Apps vom iPhone zu laden",
+        "Apple-Karten-Ziel",
+        "Zu Audi-Navi wechseln",
+        "In CarPlay bleiben",
+        "Aktion nach Best\u00e4tigung eines von Apple Karten geteilten Ziels w\u00e4hlen",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -1868,6 +1880,10 @@ CM_TEXTS_EXTRA = {
         "\u041f\u043e\u0434\u043a\u043b\u044e\u0447\u0438\u0442\u0435 iPhone \u043f\u043e CarPlay \u0434\u043b\u044f \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438 \u0441\u043f\u0438\u0441\u043a\u0430",
         "\u0420\u0430\u0437\u0440\u0435\u0448\u0438\u0442\u0435 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043d\u043d\u0443\u044e \u0438\u043d\u0442\u0435\u0433\u0440\u0430\u0446\u0438\u044e \u043d\u0430 iPhone (\u0437\u0430\u0431\u0443\u0434\u044c\u0442\u0435 \u0438 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0438\u0442\u0435 CarPlay \u0437\u0430\u043d\u043e\u0432\u043e)",
         "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u00ab\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u0441\u043f\u0438\u0441\u043e\u043a \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0439\u00bb \u0432\u044b\u0448\u0435 \u0434\u043b\u044f \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438 \u0441 iPhone",
+        "\u0426\u0435\u043b\u044c \u0438\u0437 Apple Maps",
+        "\u041f\u0435\u0440\u0435\u0439\u0442\u0438 \u0432 \u043d\u0430\u0432\u0438\u0433\u0430\u0446\u0438\u044e Audi",
+        "\u041e\u0441\u0442\u0430\u0442\u044c\u0441\u044f \u0432 CarPlay",
+        "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u043f\u043e\u0441\u043b\u0435 \u043f\u0440\u0438\u043d\u044f\u0442\u0438\u044f \u0446\u0435\u043b\u0438 \u0438\u0437 Apple Maps",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -1924,6 +1940,10 @@ CM_TEXTS_EXTRA = {
         "\u041f\u0456\u0434\u043a\u043b\u044e\u0447\u0456\u0442\u044c iPhone \u0447\u0435\u0440\u0435\u0437 CarPlay \u0434\u043b\u044f \u0437\u0430\u0432\u0430\u043d\u0442\u0430\u0436\u0435\u043d\u043d\u044f \u0441\u043f\u0438\u0441\u043a\u0443",
         "\u0414\u043e\u0437\u0432\u043e\u043b\u044c\u0442\u0435 \u0440\u043e\u0437\u0448\u0438\u0440\u0435\u043d\u0443 \u0456\u043d\u0442\u0435\u0433\u0440\u0430\u0446\u0456\u044e \u043d\u0430 iPhone (\u0437\u0430\u0431\u0443\u0434\u044c\u0442\u0435 \u0442\u0430 \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0456\u0442\u044c CarPlay \u0437\u0430\u043d\u043e\u0432\u043e)",
         "\u0412\u0438\u0431\u0435\u0440\u0456\u0442\u044c \u00ab\u041e\u043d\u043e\u0432\u0438\u0442\u0438 \u0441\u043f\u0438\u0441\u043e\u043a \u0434\u043e\u0434\u0430\u0442\u043a\u0456\u0432\u00bb \u0432\u0438\u0449\u0435 \u0434\u043b\u044f \u0437\u0430\u0432\u0430\u043d\u0442\u0430\u0436\u0435\u043d\u043d\u044f \u0437 iPhone",
+        "\u0426\u0456\u043b\u044c \u0456\u0437 Apple Maps",
+        "\u041f\u0435\u0440\u0435\u0439\u0442\u0438 \u0434\u043e \u043d\u0430\u0432\u0456\u0433\u0430\u0446\u0456\u0457 Audi",
+        "\u0417\u0430\u043b\u0438\u0448\u0438\u0442\u0438\u0441\u044f \u0432 CarPlay",
+        "\u0412\u0438\u0431\u0435\u0440\u0456\u0442\u044c \u0434\u0456\u044e \u043f\u0456\u0441\u043b\u044f \u043f\u0440\u0438\u0439\u043d\u044f\u0442\u0442\u044f \u0446\u0456\u043b\u0456 \u0437 Apple Maps",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -1980,6 +2000,10 @@ CM_TEXTS_EXTRA = {
         "\u0642\u0645 \u0628\u062a\u0648\u0635\u064a\u0644 iPhone \u0639\u0628\u0631 CarPlay \u0644\u062a\u062d\u0645\u064a\u0644 \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u062a\u0637\u0628\u064a\u0642\u0627\u062a",
         "\u0627\u0633\u0645\u062d \u0628\u0627\u0644\u062a\u0643\u0627\u0645\u0644 \u0627\u0644\u0645\u062d\u0633\u0651\u0646 \u0639\u0644\u0649 iPhone (\u0627\u0646\u0633\u064e CarPlay \u0648\u0623\u0639\u062f \u0625\u0642\u0631\u0627\u0646\u0647 \u0645\u0631\u0629 \u0648\u0627\u062d\u062f\u0629)",
         "\u0627\u062e\u062a\u0631 \u00ab\u062a\u062d\u062f\u064a\u062b \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u062a\u0637\u0628\u064a\u0642\u0627\u062a\u00bb \u0623\u0639\u0644\u0627\u0647 \u0644\u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u062a\u062d\u0645\u064a\u0644 \u0645\u0646 iPhone",
+        "\u0648\u062c\u0647\u0629 \u062e\u0631\u0627\u0626\u0637 Apple",
+        "\u0627\u0644\u0627\u0646\u062a\u0642\u0627\u0644 \u0625\u0644\u0649 \u0645\u0644\u0627\u062d\u0629 Audi",
+        "\u0627\u0644\u0628\u0642\u0627\u0621 \u0641\u064a CarPlay",
+        "\u0627\u062e\u062a\u0631 \u0645\u0627 \u064a\u062d\u062f\u062b \u0628\u0639\u062f \u0642\u0628\u0648\u0644 \u0648\u062c\u0647\u0629 \u0645\u0634\u0627\u0631\u0643\u0629 \u0645\u0646 \u062e\u0631\u0627\u0626\u0637 Apple",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -2036,6 +2060,10 @@ CM_TEXTS_EXTRA = {
         "Pro na\u010dten\u00ed seznamu aplikac\u00ed p\u0159ipojte iPhone p\u0159es CarPlay",
         "Povolte Roz\u0161\u00ed\u0159enou integraci na iPhonu (jednou zapome\u0148te a znovu sp\u00e1rujte CarPlay)",
         "Vyberte v\u00fd\u0161e \u00abObnovit seznam aplikac\u00ed\u00bb pro na\u010dten\u00ed z iPhonu",
+        "C\u00edl z Apple Maps",
+        "P\u0159epnout na Audi Navi",
+        "Z\u016fstat v CarPlay",
+        "Zvolte akci po p\u0159ijet\u00ed c\u00edle sd\u00edlen\u00e9ho z Apple Maps",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2092,6 +2120,10 @@ CM_TEXTS_EXTRA = {
         "Tilslut en iPhone via CarPlay for at indl\u00e6se applisten",
         "Tillad udvidet integration p\u00e5 iPhone (glem og par CarPlay \u00e9n gang igen)",
         "V\u00e6lg \u00abOpdater appliste\u00bb ovenfor for at indl\u00e6se apps fra iPhone",
+        "Destination fra Apple Maps",
+        "Skift til Audi Nav",
+        "Bliv i CarPlay",
+        "V\u00e6lg, hvad der sker efter accept af en destination delt fra Apple Maps",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -2148,6 +2180,10 @@ CM_TEXTS_EXTRA = {
         "\u03a3\u03c5\u03bd\u03b4\u03ad\u03c3\u03c4\u03b5 \u03ad\u03bd\u03b1 iPhone \u03bc\u03ad\u03c3\u03c9 CarPlay \u03b3\u03b9\u03b1 \u03c6\u03cc\u03c1\u03c4\u03c9\u03c3\u03b7 \u03c4\u03b7\u03c2 \u03bb\u03af\u03c3\u03c4\u03b1\u03c2 \u03b5\u03c6\u03b1\u03c1\u03bc\u03bf\u03b3\u03ce\u03bd",
         "\u0395\u03c0\u03b9\u03c4\u03c1\u03ad\u03c8\u03c4\u03b5 \u03c4\u03b7\u03bd \u0395\u03ba\u03c4\u03b5\u03c4\u03b1\u03bc\u03ad\u03bd\u03b7 \u03b5\u03bd\u03c3\u03c9\u03bc\u03ac\u03c4\u03c9\u03c3\u03b7 \u03c3\u03c4\u03bf iPhone (\u03b4\u03b9\u03b1\u03b3\u03c1\u03ac\u03c8\u03c4\u03b5 \u03ba\u03b1\u03b9 \u03c3\u03c5\u03bd\u03b4\u03ad\u03c3\u03c4\u03b5 \u03be\u03b1\u03bd\u03ac \u03c4\u03bf CarPlay)",
         "\u0395\u03c0\u03b9\u03bb\u03ad\u03be\u03c4\u03b5 \u00ab\u0391\u03bd\u03b1\u03bd\u03ad\u03c9\u03c3\u03b7 \u03bb\u03af\u03c3\u03c4\u03b1\u03c2 \u03b5\u03c6\u03b1\u03c1\u03bc\u03bf\u03b3\u03ce\u03bd\u00bb \u03c0\u03b1\u03c1\u03b1\u03c0\u03ac\u03bd\u03c9 \u03b3\u03b9\u03b1 \u03c6\u03cc\u03c1\u03c4\u03c9\u03c3\u03b7 \u03b1\u03c0\u03cc \u03c4\u03bf iPhone",
+        "\u03a0\u03c1\u03bf\u03bf\u03c1\u03b9\u03c3\u03bc\u03cc\u03c2 Apple Maps",
+        "\u039c\u03b5\u03c4\u03ac\u03b2\u03b1\u03c3\u03b7 \u03c3\u03b5 Audi Nav",
+        "\u03a0\u03b1\u03c1\u03b1\u03bc\u03bf\u03bd\u03ae \u03c3\u03c4\u03bf CarPlay",
+        "\u0395\u03c0\u03b9\u03bb\u03ad\u03be\u03c4\u03b5 \u03c4\u03b9 \u03c3\u03c5\u03bc\u03b2\u03b1\u03af\u03bd\u03b5\u03b9 \u03bc\u03b5\u03c4\u03ac \u03c4\u03b7\u03bd \u03b1\u03c0\u03bf\u03b4\u03bf\u03c7\u03ae \u03c0\u03c1\u03bf\u03bf\u03c1\u03b9\u03c3\u03bc\u03bf\u03cd \u03b1\u03c0\u03cc \u03c4\u03bf Apple Maps",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -2204,6 +2240,10 @@ CM_TEXTS_EXTRA = {
         "Conecta un iPhone por CarPlay para cargar su lista de apps",
         "Permite la integraci\u00f3n mejorada en el iPhone (olvida y vuelve a enlazar CarPlay)",
         "Selecciona \u00abActualizar lista de apps\u00bb arriba para recargar desde el iPhone",
+        "Destino de Apple Maps",
+        "Cambiar a Audi Nav",
+        "Permanecer en CarPlay",
+        "Elegir qu\u00e9 ocurre tras aceptar un destino compartido desde Apple Maps",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -2260,6 +2300,10 @@ CM_TEXTS_EXTRA = {
         "Yhdist\u00e4 iPhone CarPlaylla ladataksesi sovellusluettelon",
         "Salli laajennettu integraatio iPhonessa (unohda ja yhdist\u00e4 CarPlay kerran uudelleen)",
         "Valitse yll\u00e4 \u00abP\u00e4ivit\u00e4 sovellusluettelo\u00bb ladataksesi sovellukset iPhonesta",
+        "Apple Maps -kohde",
+        "Vaihda Audi-naviin",
+        "Pysy CarPlayssa",
+        "Valitse mit\u00e4 tapahtuu, kun Apple Mapsista jaettu kohde hyv\u00e4ksyt\u00e4\u00e4n",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -2316,6 +2360,10 @@ CM_TEXTS_EXTRA = {
         "Connectez un iPhone via CarPlay pour charger sa liste d'apps",
         "Autorisez l'int\u00e9gration \u00e9tendue sur l'iPhone (oubliez et r\u00e9associez CarPlay une fois)",
         "S\u00e9lectionnez \u00abActualiser la liste d'apps\u00bb ci-dessus pour recharger depuis l'iPhone",
+        "Destination Apple Plans",
+        "Basculer sur GPS Audi",
+        "Rester dans CarPlay",
+        "Choisir l'action apr\u00e8s acceptation d'une destination partag\u00e9e depuis Apple Plans",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -2372,6 +2420,10 @@ CM_TEXTS_EXTRA = {
         "Csatlakoztasson iPhone-t CarPlay-en a lista bet\u00f6lt\u00e9s\u00e9hez",
         "Enged\u00e9lyezze a b\u0151v\u00edtett integr\u00e1ci\u00f3t az iPhone-on (t\u00f6r\u00f6lje \u00e9s p\u00e1ros\u00edtsa \u00fajra a CarPlayt)",
         "V\u00e1lassza fent az \u00abAlkalmaz\u00e1slista friss\u00edt\u00e9se\u00bb opci\u00f3t az iPhone-r\u00f3l val\u00f3 bet\u00f6lt\u00e9shez",
+        "Apple Maps \u00fatic\u00e9l",
+        "V\u00e1lt\u00e1s Audi navig\u00e1ci\u00f3ra",
+        "Marad\u00e1s a CarPlayben",
+        "V\u00e1lassza ki, mi t\u00f6rt\u00e9njen az Apple Maps \u00fatic\u00e9l elfogad\u00e1sa ut\u00e1n",
     ],
     "it": [
         "CarPlay wireless",
@@ -2428,6 +2480,10 @@ CM_TEXTS_EXTRA = {
         "Collega un iPhone tramite CarPlay per caricare l'elenco app",
         "Consenti integrazione avanzata su iPhone (dissocia e riassocia CarPlay una volta)",
         "Seleziona \u00abAggiorna elenco app\u00bb sopra per ricaricare dall'iPhone",
+        "Destinazione Apple Mappe",
+        "Passa a Audi Nav",
+        "Resta in CarPlay",
+        "Scegli cosa succede dopo aver accettato una destinazione da Apple Mappe",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -2484,6 +2540,10 @@ CM_TEXTS_EXTRA = {
         "\u30a2\u30d7\u30ea\u4e00\u89a7\u3092\u8aad\u307f\u8fbc\u3080\u306b\u306f iPhone \u3092 CarPlay \u63a5\u7d9a\u3057\u3066\u304f\u3060\u3055\u3044",
         "iPhone \u3067\u62e1\u5f35\u9023\u643a\u3092\u8a31\u53ef\u3057\u3066\u304f\u3060\u3055\u3044\uff08CarPlay \u3092\u4e00\u5ea6\u524a\u9664\u3057\u3066\u518d\u30da\u30a2\u30ea\u30f3\u30b0\uff09",
         "\u4e0a\u306e\u300c\u30a2\u30d7\u30ea\u4e00\u89a7\u3092\u66f4\u65b0\u300d\u3092\u9078\u629e\u3057\u3066 iPhone \u304b\u3089\u518d\u8aad\u307f\u8fbc\u307f",
+        "Apple\u30de\u30c3\u30d7\u76ee\u7684\u5730",
+        "Audi\u30ca\u30d3\u306b\u5207\u308a\u66ff\u3048",
+        "CarPlay\u306b\u7559\u307e\u308b",
+        "Apple\u30de\u30c3\u30d7\u304b\u3089\u5171\u6709\u3055\u308c\u305f\u76ee\u7684\u5730\u3092\u53d7\u3051\u5165\u308c\u305f\u5f8c\u306e\u52d5\u4f5c\u3092\u9078\u629e",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -2540,6 +2600,10 @@ CM_TEXTS_EXTRA = {
         "Sambungkan iPhone melalui CarPlay untuk memuatkan senarai aplikasi",
         "Benarkan Integrasi Dipertingkat pada iPhone (lupa & gandingkan semula CarPlay sekali)",
         "Pilih \u00abSegar semula senarai aplikasi\u00bb di atas untuk memuat semula dari iPhone",
+        "Destinasi Apple Maps",
+        "Tukar ke Audi Nav",
+        "Kekal di CarPlay",
+        "Pilih tindakan selepas menerima destinasi yang dikongsi daripada Apple Maps",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2596,6 +2660,10 @@ CM_TEXTS_EXTRA = {
         "Koble til en iPhone via CarPlay for \u00e5 laste applisten",
         "Tillat utvidet integrasjon p\u00e5 iPhone (glem og par CarPlay p\u00e5 nytt \u00e9n gang)",
         "Velg \u00abOppdater appliste\u00bb ovenfor for \u00e5 laste apper fra iPhone",
+        "Destinasjon fra Apple Maps",
+        "Bytt til Audi Nav",
+        "Bli i CarPlay",
+        "Velg hva som skjer etter godkjenning av et reisem\u00e5l delt fra Apple Maps",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -2652,6 +2720,10 @@ CM_TEXTS_EXTRA = {
         "Sluit een iPhone via CarPlay aan om de applijst te laden",
         "Sta uitgebreide integratie toe op iPhone (vergeet en koppel CarPlay eenmaal opnieuw)",
         "Kies hierboven \u00abApp-lijst vernieuwen\u00bb om apps vanaf de iPhone te laden",
+        "Apple Kaarten-bestemming",
+        "Schakel naar Audi Nav",
+        "Blijf in CarPlay",
+        "Kies wat er gebeurt na acceptatie van een bestemming gedeeld via Apple Kaarten",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -2708,6 +2780,10 @@ CM_TEXTS_EXTRA = {
         "Pod\u0142\u0105cz iPhone'a przez CarPlay, aby za\u0142adowa\u0107 list\u0119 aplikacji",
         "Zezw\u00f3l na rozszerzon\u0105 integracj\u0119 na iPhonie (usu\u0144 i sparuj CarPlay ponownie)",
         "Wybierz powy\u017cej \u00abOd\u015bwie\u017c list\u0119 aplikacji\u00bb, aby pobra\u0107 je z iPhone'a",
+        "Cel z Apple Maps",
+        "Prze\u0142\u0105cz na Audi Nav",
+        "Zosta\u0144 w CarPlay",
+        "Wybierz akcj\u0119 po zaakceptowaniu celu udost\u0119pnionego z Apple Maps",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -2764,6 +2840,10 @@ CM_TEXTS_EXTRA = {
         "Ligue um iPhone via CarPlay para carregar a lista de apps",
         "Permita integra\u00e7\u00e3o avan\u00e7ada no iPhone (esque\u00e7a e volte a emparelhar o CarPlay)",
         "Selecione \u00abAtualizar lista de apps\u00bb acima para recarregar do iPhone",
+        "Destino Apple Maps",
+        "Mudar para Audi Nav",
+        "Ficar no CarPlay",
+        "Escolher o que acontece ap\u00f3s aceitar um destino partilhado do Apple Maps",
     ],
     "ro": [
         "CarPlay wireless",
@@ -2820,6 +2900,10 @@ CM_TEXTS_EXTRA = {
         "Conecteaz\u0103 un iPhone prin CarPlay pentru a \u00eenc\u0103rca lista de aplica\u021bii",
         "Permite integrarea avansat\u0103 pe iPhone (uit\u0103 \u0219i asociaz\u0103 din nou CarPlay o dat\u0103)",
         "Selecteaz\u0103 \u00abActualizeaz\u0103 lista de aplica\u021bii\u00bb mai sus pentru re\u00eenc\u0103rcare de pe iPhone",
+        "Destina\u021bie Apple Maps",
+        "Comut\u0103 pe Audi Nav",
+        "R\u0103m\u00e2i \u00een CarPlay",
+        "Alege ce se \u00eent\u00e2mpl\u0103 dup\u0103 acceptarea unei destina\u021bii din Apple Maps",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -2876,6 +2960,10 @@ CM_TEXTS_EXTRA = {
         "Za nalaganje seznama aplikacij pove\u017eite iPhone prek CarPlaya",
         "Dovoli raz\u0161irjeno integracijo na iPhonu (enkrat pozabite in znova seznanite CarPlay)",
         "Zgoraj izberite \u00abOsve\u017ei seznam aplikacij\u00bb za ponovno nalaganje z iPhona",
+        "Cilj iz Apple Maps",
+        "Preklopi na Audi Nav",
+        "Ostani v CarPlay",
+        "Izberite dejanje po sprejemu cilja, poslanega iz Apple Maps",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -2932,6 +3020,10 @@ CM_TEXTS_EXTRA = {
         "Anslut en iPhone via CarPlay f\u00f6r att l\u00e4sa in applistan",
         "Till\u00e5t ut\u00f6kad integration p\u00e5 iPhone (gl\u00f6m och parkoppla CarPlay en g\u00e5ng igen)",
         "V\u00e4lj \u00abUppdatera applista\u00bb ovan f\u00f6r att l\u00e4sa in appar fr\u00e5n iPhone",
+        "Destination fr\u00e5n Apple Maps",
+        "Byt till Audi Nav",
+        "Stanna i CarPlay",
+        "V\u00e4lj vad som h\u00e4nder efter att ett resm\u00e5l delat fr\u00e5n Apple Maps godk\u00e4nts",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -2988,6 +3080,10 @@ CM_TEXTS_EXTRA = {
         "Uygulama listesini y\u00fcklemek i\u00e7in CarPlay ile bir iPhone ba\u011flay\u0131n",
         "iPhone'da Geli\u015fmi\u015f Entegrasyona izin verin (CarPlay'i bir kez unutup yeniden e\u015fleyin)",
         "iPhone'dan y\u00fcklemek i\u00e7in yukar\u0131dan \u00abUygulama listesini yenile\u00bbyi se\u00e7in",
+        "Apple Maps Hedefi",
+        "Audi Nav'a Ge\u00e7",
+        "CarPlay'de Kal",
+        "Apple Maps'ten payla\u015f\u0131lan hedef kabul edildi\u011finde ne olaca\u011f\u0131n\u0131 se\u00e7in",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -3044,6 +3140,10 @@ CM_TEXTS_EXTRA = {
         "\u901a\u8fc7 CarPlay \u8fde\u63a5 iPhone \u4ee5\u52a0\u8f7d\u5e94\u7528\u5217\u8868",
         "\u8bf7\u5728 iPhone \u4e0a\u5141\u8bb8\u589e\u5f3a\u96c6\u6210\uff08\u5ffd\u7565\u5e76\u91cd\u65b0\u914d\u5bf9 CarPlay \u4e00\u6b21\uff09",
         "\u9009\u62e9\u4e0a\u65b9\u300c\u5237\u65b0\u5e94\u7528\u5217\u8868\u300d\u4ee5\u4ece iPhone \u91cd\u65b0\u52a0\u8f7d\u5e94\u7528",
+        "Apple \u5730\u56fe\u76ee\u7684\u5730",
+        "\u5207\u6362\u81f3\u5965\u8fea\u5bfc\u822a",
+        "\u4fdd\u7559\u5728 CarPlay",
+        "\u9009\u62e9\u63a5\u53d7\u6765\u81ea Apple \u5730\u56fe\u7684\u76ee\u7684\u5730\u540e\u7684\u64cd\u4f5c",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -3100,6 +3200,10 @@ CM_TEXTS_EXTRA = {
         "\u900f\u904e CarPlay \u9023\u63a5 iPhone \u4ee5\u8f09\u5165\u61c9\u7528\u7a0b\u5f0f\u6e05\u55ae",
         "\u8acb\u5728 iPhone \u5141\u8a31\u589e\u5f37\u6574\u5408\uff08\u5fd8\u8a18\u4e26\u91cd\u65b0\u914d\u5c0d CarPlay \u4e00\u6b21\uff09",
         "\u9078\u64c7\u4e0a\u65b9\u300c\u91cd\u65b0\u6574\u7406\u61c9\u7528\u7a0b\u5f0f\u6e05\u55ae\u300d\u4ee5\u5f9e iPhone \u91cd\u65b0\u8f09\u5165",
+        "Apple \u5730\u5716\u76ee\u7684\u5730",
+        "\u5207\u63db\u81f3\u5967\u8fea\u5c0e\u822a",
+        "\u4fdd\u7559\u5728 CarPlay",
+        "\u9078\u64c7\u63a5\u53d7\u4f86\u81ea Apple \u5730\u5716\u7684\u76ee\u7684\u5730\u5f8c\u7684\u64cd\u4f5c",
     ],
 }
 

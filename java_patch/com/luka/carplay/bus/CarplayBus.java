@@ -57,6 +57,7 @@ public final class CarplayBus {
     public static final int EVT_APPLINKS_CATALOG   = 0x0047; /* sticky text: state, n, a.<i> */
     public static final int EVT_APPLINKS_ICON      = 0x0048; /* text: bundle, hash, path */
     public static final int EVT_AUDIO_FORMAT       = 0x0049; /* sticky binary: [u8 fmt 0=none 1=2.0 2=5.1 3=5.1.2] */
+    public static final int EVT_DESTINATION        = 0x004A; /* non-sticky text: uid, name, lat, lon */
 
     /* commands Java -> hook (mirror bus_protocol.h) */
     public static final int CMD_SYNC_REQ       = 0x0100;   /* replay all sticky state       */

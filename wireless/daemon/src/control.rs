@@ -440,7 +440,7 @@ impl<A: AuthProvider> ControlMachine<A> {
             }
             (
                 Phase::Authenticated,
-                0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | START_LOCATION_INFORMATION
+                0x10db | 0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | START_LOCATION_INFORMATION
                 | STOP_LOCATION_INFORMATION | 0x4155 | 0x4158 | 0x4171 | 0xae01
                 | 0xad01 | 0xad04,
             ) => {
@@ -636,12 +636,12 @@ impl<A: AuthProvider> ControlMachine<A> {
             messages_sent_by_accessory: ids(&[
                 0xAA01, 0xAA03, 0x5703, 0x4301, 0x5000, 0x5002, 0x5200, 0x5203, 0xa101,
                 LOCATION_INFORMATION, 0x4154, 0x4156, 0x4157, 0x4159, 0x415B, 0x415C, 0x415D,
-                0x415F, 0x4160, 0x4170, 0xAE00, 0xAE02, 0xAD00, 0xAD02, 0xAD03,
+                0x415F, 0x4160, 0x4170, 0xAE00, 0xAE02, 0xAD00, 0xAD02, 0xAD03, 0x10DA, 0x10DC, 0x10DD,
             ]),
             messages_received_from_accessory: ids(&[
                 0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x5702, 0x4300, 0x4E09, 0x4E0D, 0x5001, 0x5201,
                 0x5202, 0x5204, 0xa100, 0xa102, START_LOCATION_INFORMATION,
-                STOP_LOCATION_INFORMATION, 0x4155, 0x4158, 0x4171, 0xAE01, 0xAD01, 0xAD04,
+                STOP_LOCATION_INFORMATION, 0x4155, 0x4158, 0x4171, 0xAE01, 0xAD01, 0xAD04, 0x10DB,
             ]),
             power_providing_capability: PowerProvidingCapability::None,
             maximum_current_drawn_from_device: 0,
@@ -660,7 +660,7 @@ impl<A: AuthProvider> ControlMachine<A> {
             }],
             vehicle_information_component: Some(VehicleInformationComponent {
                 id:0x0f20,name:"Vehicle".into(),engine_type:self.config.vehicle_engine,
-                display_name:Some(self.config.vehicle_display_name.clone()),maps_display_name:None,
+                display_name:Some(self.config.vehicle_display_name.clone()),maps_display_name:Some(self.config.vehicle_display_name.clone()),
             }),
             vehicle_status_component: Some(VehicleStatusComponent {
                 id:0x0f21,name:"VehicleStatus".into(),range:true,outside_temperature:true,range_warning:true,
