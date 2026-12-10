@@ -54,6 +54,14 @@ public class BAPBridge {
     private static final int CITY_PREPARE_THRESHOLD_M = 1500;
     private static final int HIGHWAY_PREPARE_THRESHOLD_M = 3000;
     private static final int HIGHWAY_STEP_THRESHOLD_M = 2000;
+    /* "Hidden" far-route option only: the overlay opens this far from the maneuver (same
+     * city/highway rule as the prepare threshold) and, once open, closes again only this much
+     * further out. That keeps it open for a turn that follows quickly and stops distance jitter
+     * from flapping it. Both reveal distances are inside the prepare thresholds, so the arrow
+     * and progress bar are unaffected. */
+    private static final int HIDDEN_CITY_REVEAL_M = 350;
+    private static final int HIDDEN_HIGHWAY_REVEAL_M = 1600;
+    private static final int FAR_HIDE_HYSTERESIS_M = 150;
     private static final int BARGRAPH_ACTION_PERCENT_OF_PREPARE = 15;
     private static final int BARGRAPH_BLINK_PERCENT = 20;
     private static final int ACTION_BLINK_INTERVAL_MS = 600;
@@ -140,6 +148,10 @@ public class BAPBridge {
     private volatile boolean takeoverComplete = false;
     private boolean takeoverLogged = false;
     private boolean bapGuidanceOwned = false;
+    /* "Hidden" far-route option: the overlay is closed on purpose, but the status bar keeps the
+     * CarPlay route text. Honoured only by a route-end shutdown; a full session shutdown always
+     * clears, whatever this says. */
+    private volatile boolean infoOnly = false;
     private boolean clusterRouteInfoForced = false;
     private boolean gfxAvailableForced = false;
     private boolean nativeStopAttempted = false;
@@ -710,6 +722,7 @@ public class BAPBridge {
             if (bapSessionStarted) bapGuidanceOwned = true;
             bapSessionStarted = false;
             clearPositionScroll();
+            infoOnly = false;   /* a (re)opened session owns the text again */
             inApproachZone = false;
             latchedPositionText = "";
             routeTextPublished = false;
@@ -907,6 +920,7 @@ public class BAPBridge {
              * session takeover. When Route Guidance = OFF (never started, takeover disengaged),
              * leave raw appConnectorNavi untouched so active stock Audi Navigation is never wiped.
              */
+            boolean keepText = infoOnly && preserveSurface;
             if (hadBap) {
                 try { appConnectorNavi.updateRGStatus(0); }
                 catch (Throwable t) { Log.w(TAG, "onShutdown: RGStatus clear failed: " + t); }
@@ -920,10 +934,12 @@ public class BAPBridge {
                 catch (Throwable t) { Log.w(TAG, "onShutdown: ExitView clear failed: " + t); }
                 try { appConnectorNavi.updateManeuverState(0); }
                 catch (Throwable t) { Log.w(TAG, "onShutdown: maneuver state clear failed: " + t); }
-                try { appConnectorNavi.updateTurnToInfo("", ""); }
-                catch (Throwable t) { Log.w(TAG, "onShutdown: TurnToInfo clear failed: " + t); }
-                try { appConnectorNavi.updateCurrentPositionInfo(""); }
-                catch (Throwable t) { Log.w(TAG, "onShutdown: CurrentPositionInfo clear failed: " + t); }
+                if (!keepText) {
+                    try { appConnectorNavi.updateTurnToInfo("", ""); }
+                    catch (Throwable t) { Log.w(TAG, "onShutdown: TurnToInfo clear failed: " + t); }
+                    try { appConnectorNavi.updateCurrentPositionInfo(""); }
+                    catch (Throwable t) { Log.w(TAG, "onShutdown: CurrentPositionInfo clear failed: " + t); }
+                }
                 try { sendDistanceToDestinationRaw(0, false); }
                 catch (Throwable t) { Log.w(TAG, "onShutdown: destination distance clear failed: " + t); }
                 try { appConnectorNavi.updateTimeToDestination(0, 0, -1); }
@@ -932,7 +948,8 @@ public class BAPBridge {
                 catch (Throwable t) { Log.w(TAG, "onShutdown: lane guidance clear failed: " + t); }
                 /* CarPlay RGI no longer owns FctIDs 19/20. Keep the rest of native RG
                  * gated until phone disconnect, but let stock update route text. */
-                com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
+                if (!keepText)
+                    com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
             }
 
             stopCustomRenderer(preserveSurface);
@@ -947,6 +964,7 @@ public class BAPBridge {
                 rendererClient = null;
             }
             rendererPrimed = false;
+            if (!preserveSurface) infoOnly = false;   /* full session shutdown always clears */
             /* REPLACE: keep the native RG gate SHUT for the whole connected session.
              * This path also runs when navigation ends within a session, so without
              * this guard the gate would reopen mid-session and stock nav RG could reappear on
@@ -1016,15 +1034,8 @@ public class BAPBridge {
              * highways which the type-based check would miss.
              * Fallback: when step length unknown (route setup), fall back
              * to the maneuver-type heuristic. */
-            int rawStepM = (firstIdx >= 0 && s.mDistance != null
-                    && firstIdx < s.mDistance.length) ? s.mDistance[firstIdx] : -1;
-            boolean isHighway;
-            if (rawStepM > 0) {
-                isHighway = rawStepM > HIGHWAY_STEP_THRESHOLD_M;
-            } else {
-                isHighway = (type0 >= 0) && ManeuverMapper.isHighwayManeuver(type0);
-            }
-            int prepareThreshold  = isHighway ? HIGHWAY_PREPARE_THRESHOLD_M : CITY_PREPARE_THRESHOLD_M;
+            int prepareThreshold = prepareThresholdM(s, firstIdx);
+            boolean isHighway = (prepareThreshold == HIGHWAY_PREPARE_THRESHOLD_M);
             int bargraphDenominatorM = getBargraphDenominatorM(s, firstIdx, prepareThreshold);
             updateActionBlinkContext(
                 hasManeuverList && showManeuver && (bargraphDenominatorM > 0) && !shouldClearManeuver && !explicitClear,
@@ -1062,11 +1073,7 @@ public class BAPBridge {
             boolean hasUsableDistance = (distM > 0);
             /* Treat arrival types as approach state even with distM==0 so their
              * maneuver-state transition remains Prepare rather than Follow. */
-            boolean isArrival = (type0 == ManeuverMapper.MT_ARRIVE_END_OF_NAVIGATION
-                || type0 == ManeuverMapper.MT_ARRIVE_AT_DESTINATION
-                || type0 == ManeuverMapper.MT_ARRIVE_END_OF_DIRECTIONS
-                || type0 == ManeuverMapper.MT_ARRIVE_DESTINATION_LEFT
-                || type0 == ManeuverMapper.MT_ARRIVE_DESTINATION_RIGHT);
+            boolean isArrival = isArrivalType(type0);
             boolean nowApproach = isArrival
                 || (hasUsableDistance ? (distM <= prepareThreshold) : inApproachZone);
             boolean showFollowStraight = maneuver != ManeuverPresentation.NONE
@@ -1307,6 +1314,63 @@ public class BAPBridge {
         return bapSessionStarted && customRendererStarted && r != null && r.isFrameReady();
     }
 
+    /** "Hidden" far-route option: set before the overlay closes, so the route-end shutdown keeps
+     *  the status text, and stock keeps being gated off it. */
+    public void setInfoOnly(boolean on) {
+        infoOnly = on;
+        if (on) com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(true);
+    }
+
+    /** The hold ends without a reopen (route ended, Route Guidance off, session reset or stop):
+     *  clear the CarPlay text and hand the status bar back to stock. No-op when not held. */
+    public void releaseInfoOnly() {
+        if (!infoOnly) return;
+        infoOnly = false;
+        clearPositionScroll();
+        routeTextPublished = false;
+        latchedPositionText = "";
+        infoPhase = 0;
+        if (initialized) {
+            try { appConnectorNavi.updateTurnToInfo("", ""); } catch (Throwable t) { }
+            try { appConnectorNavi.updateCurrentPositionInfo(""); } catch (Throwable t) { }
+        }
+        com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
+    }
+
+    /** Status text only (FctID 19) while the overlay is closed: same builders as the open path,
+     *  no maneuver, ETA widget or renderer output. Cheap when nothing text-relevant changed. */
+    public boolean publishInfoOnly(RouteGuidance.State s, int phase) {
+        if (!initialized || s == null) return false;
+        try {
+            int newPhase = (phase == 0) ? 0 : 1;
+            boolean phaseChanged = newPhase != infoPhase;
+            infoPhase = newPhase;
+            if (phaseChanged) positionRestart = true;
+            /* The close wiped these caches and the phone only resends them on change: seed from State. */
+            cacheTravelInfo(s, RouteGuidance.State.DIRTY_ETA
+                | RouteGuidance.State.DIRTY_TIME_REMAINING
+                | RouteGuidance.State.DIRTY_DIST_DEST);
+            int textDirty = RouteGuidance.State.DIRTY_CURRENT_ROAD
+                | RouteGuidance.State.DIRTY_MANEUVER_TEXT
+                | RouteGuidance.State.DIRTY_MANEUVER_LIST
+                | RouteGuidance.State.DIRTY_MANEUVER_ICON
+                | RouteGuidance.State.DIRTY_MANEUVER_COUNT;
+            if (infoPhase != 0) {
+                textDirty |= RouteGuidance.State.DIRTY_DIST_DEST
+                    | RouteGuidance.State.DIRTY_TIME_REMAINING
+                    | RouteGuidance.State.DIRTY_ETA;
+            }
+            if (!routeTextPublished || phaseChanged || (s.dirtyMask & textDirty) != 0) {
+                updateLatchedRouteText(s);
+                publishRouteTextForMode();
+            }
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "info-only publish failed: " + t);
+            return false;
+        }
+    }
+
     /**
      * Immediate View/OK refresh, executed by RouteGuidance's serialized worker.
      * State and the explicit output caches survive ordinary delta clearing, so
@@ -1422,7 +1486,7 @@ public class BAPBridge {
     }
 
     long positionScrollWait(long now) {
-        return positionRestart || !bapSessionStarted || !routeTextPublished ? -1L : positionScroll.waitMillis(now);
+        return positionRestart || !(bapSessionStarted || infoOnly) || !routeTextPublished ? -1L : positionScroll.waitMillis(now);
     }
 
     boolean takePositionScrollChange() {
@@ -1433,7 +1497,7 @@ public class BAPBridge {
 
     /** No FctID 20/22, renderer frame, icon, or BAP sync transaction here. */
     void tickPositionScroll(long now) {
-        if (positionRestart || !bapSessionStarted || !routeTextPublished) return;
+        if (positionRestart || !(bapSessionStarted || infoOnly) || !routeTextPublished) return;
         String frame = positionScroll.next(now);
         if (frame == null) return;
         try {
@@ -2343,6 +2407,45 @@ public class BAPBridge {
         if (a == null || b == null || a.length != b.length) return false;
         for (int i = 0; i < a.length; i++) if (a[i] != b[i]) return false;
         return true;
+    }
+
+    /** Prepare distance (m) for the maneuver in {@code slot}: the city/highway rule, one place. */
+    static int prepareThresholdM(RouteGuidance.State s, int slot) {
+        int type0 = slot >= 0 ? s.mType[slot] : -1;
+        int rawStepM = (slot >= 0 && s.mDistance != null && slot < s.mDistance.length)
+            ? s.mDistance[slot] : -1;
+        boolean isHighway;
+        if (rawStepM > 0) {
+            isHighway = rawStepM > HIGHWAY_STEP_THRESHOLD_M;
+        } else {
+            isHighway = (type0 >= 0) && ManeuverMapper.isHighwayManeuver(type0);
+        }
+        return isHighway ? HIGHWAY_PREPARE_THRESHOLD_M : CITY_PREPARE_THRESHOLD_M;
+    }
+
+    static boolean isArrivalType(int type) {
+        return type == ManeuverMapper.MT_ARRIVE_END_OF_NAVIGATION
+            || type == ManeuverMapper.MT_ARRIVE_AT_DESTINATION
+            || type == ManeuverMapper.MT_ARRIVE_END_OF_DIRECTIONS
+            || type == ManeuverMapper.MT_ARRIVE_DESTINATION_LEFT
+            || type == ManeuverMapper.MT_ARRIVE_DESTINATION_RIGHT;
+    }
+
+    /**
+     * "Hidden" far-route option: true while the cluster overlay should stay closed. The maneuver
+     * is classified city or highway by the stock prepare rule, then compared with the Hidden
+     * reveal distance. It reopens at that distance; once open it closes again only past it plus
+     * the margin. Arrivals are always near. Unknown distance (<= 0, including "at the turn")
+     * counts as near, so it fails visible.
+     */
+    static boolean isBeyondRevealDistance(RouteGuidance.State s, boolean currentlyOpen) {
+        int distM = s.distManeuverM;
+        if (distM <= 0) return false;
+        int slot = ManeuverPresentation.resolve(s, true).slot;
+        if (slot >= 0 && isArrivalType(s.mType[slot])) return false;
+        int limit = (prepareThresholdM(s, slot) == HIGHWAY_PREPARE_THRESHOLD_M)
+            ? HIDDEN_HIGHWAY_REVEAL_M : HIDDEN_CITY_REVEAL_M;
+        return distM > (currentlyOpen ? limit + FAR_HIDE_HYSTERESIS_M : limit);
     }
 
     private static int getBargraphDenominatorM(RouteGuidance.State s, int manIdx, int prepareThresholdM) {

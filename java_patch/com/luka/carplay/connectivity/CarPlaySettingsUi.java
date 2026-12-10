@@ -118,6 +118,7 @@ public final class CarPlaySettingsUi {
 
     public static final int RGI_FAR_NEXT = 0;
     public static final int RGI_FAR_STRAIGHT = 1;
+    public static final int RGI_FAR_HIDDEN = 2;
     public static final int RGI_FAR_DEFAULT = RGI_FAR_NEXT;
 
     public static final int WIRELESS_CARPLAY_DEFAULT = 1;
@@ -298,7 +299,7 @@ public final class CarPlaySettingsUi {
         "Guidance Maneuver Preview",
         "Always next maneuver",
         "Follow road when far",
-        "Show the next turn in advance, or a straight arrow until you get closer",
+        "Show the next turn in advance, a straight arrow, or hide cluster and HUD guidance until you get closer",
         "Wireless CarPlay",
         "Allow wireless CarPlay connections (first connected phone stays active)",
         "USB CarPlay",
@@ -484,6 +485,10 @@ public final class CarPlaySettingsUi {
         return currentRgiFar == RGI_FAR_STRAIGHT;
     }
 
+    public static boolean isRgiFarHidden() {
+        return currentRgiFar == RGI_FAR_HIDDEN;
+    }
+
     public static boolean isWirelessCarPlayEnabled() {
         return currentWirelessCarPlay != 0;
     }
@@ -624,7 +629,7 @@ public final class CarPlaySettingsUi {
             currentAltUrl = readBounded(KEY_ALT_URL, ALT_URL_DEFAULT, 0, 1);
             currentAltLayout = readBounded(KEY_ALT_LAYOUT, ALT_LAYOUT_DEFAULT, 0, 2);
             currentRgiEnabled = readBounded(KEY_RGI_ENABLED, RGI_ENABLED_DEFAULT, 0, 1);
-            currentRgiFar = readBounded(KEY_RGI_FAR, RGI_FAR_DEFAULT, 0, 1);
+            currentRgiFar = readBounded(KEY_RGI_FAR, RGI_FAR_DEFAULT, 0, 2);
             currentWirelessCarPlay = readBounded(KEY_WIRELESS_CARPLAY, WIRELESS_CARPLAY_DEFAULT, 0, 1);
             currentUsbCarPlay = readBounded(KEY_USB_CARPLAY, USB_CARPLAY_DEFAULT, 0, 1);
             currentTouchpadMode = readBounded(KEY_TOUCHPAD_MODE, TOUCHPAD_MODE_DEFAULT, 0, 1);
@@ -738,9 +743,10 @@ public final class CarPlaySettingsUi {
         Log.i(TAG, "selected rgi " + enable);
     }
 
-    /** The user picked Guidance Maneuver Preview (0=Always next maneuver, 1=Follow road when far). */
+    /** The user picked Guidance Maneuver Preview (0=Always next maneuver, 1=Follow road when far,
+     *  2=Hidden until the turn is near). */
     public static void selectRgiFar(int mode) {
-        if (mode != RGI_FAR_NEXT && mode != RGI_FAR_STRAIGHT) return;
+        if (mode != RGI_FAR_NEXT && mode != RGI_FAR_STRAIGHT && mode != RGI_FAR_HIDDEN) return;
         currentRgiFar = mode;
         storeKey(KEY_RGI_FAR, mode);
         RouteGuidance.onRgiSettingsChanged();
@@ -1035,7 +1041,7 @@ public final class CarPlaySettingsUi {
 
     public static void showRgiFar(int mode) {
         try {
-            int v = mode != 0 ? 1 : 0;
+            int v = (mode < 0 || mode > RGI_FAR_HIDDEN) ? RGI_FAR_NEXT : mode;
             pendingRgiFar = v;
             ChoiceModel m = rgiFarModel;
             if (m != null) m.setValue(v);
@@ -1241,7 +1247,7 @@ public final class CarPlaySettingsUi {
                 m.setChoiceListener(new DefaultChoiceListener() {
                     public void itemSelected(int id, int value, int unused, int terminal) {
                         try {
-                            int v = value != 0 ? 1 : 0;
+                            int v = (value < 0 || value > RGI_FAR_HIDDEN) ? RGI_FAR_NEXT : value;
                             m.setValue(v);
                             selectRgiFar(v);
                         } catch (Throwable t) { /* never into the HMI thread */ }
@@ -1672,7 +1678,8 @@ public final class CarPlaySettingsUi {
             altUrlMenuItem = altUrlItem;
 
             MenuItemController rgiFarItem = createComboItem(terminal, MODEL_RGI_FAR,
-                TEXT_RGI_FAR, new int[]{TEXT_RGI_FAR_NEXT, TEXT_RGI_FAR_STRAIGHT},
+                TEXT_RGI_FAR, new int[]{TEXT_RGI_FAR_NEXT, TEXT_RGI_FAR_STRAIGHT,
+                    TEXT_ALT_URL_MAP_WHEN_RGI /* "Hidden" */},
                 TEXT_RGI_FAR_HINT, INTERNAL_ID_RGI_FAR);
             registerScreenView(screen, MODEL_RGI_FAR, rgiFarItem);
             menu.addWithPosition(rgiFarItem, pos++);
