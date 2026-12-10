@@ -23,14 +23,14 @@ public final class LaneGuidanceE2ETest {
     static final int[] ANGLES = {-90, -45, 0, 45, 90};
     /** Stock BAP boundary: capture lane guidance and current-maneuver distance. */
     public static final class HUD extends AppConnectorNavi {
-        boolean showing, barOn; int writes, distance, turnMain; String turnStreet;
+        boolean showing, barOn; int writes, distance, turnMain; String turnStreet, turnTo, signPost;
         HUD() { super(null); } // skipped: allocated without the native framework
         public void updateLaneGuidance(boolean on, CombiBAPNaviLaneGuidanceData[] d) { showing = on; writes++; }
         public void updateRGStatus(int v) { }
         public void updateActiveRGType(int v) { }
         public void updateDistanceToNextManeuver(int a, int b, boolean c, int d) { distance = a; barOn = c; }
         public void updateCurrentPositionInfo(String v) { turnStreet = v; }
-        public void updateTurnToInfo(String a, String b) { }
+        public void updateTurnToInfo(String a, String b) { turnTo = a; signPost = b; }
         public void updateDistanceToDestination(int a, int b, boolean c) { }
         public void updateTimeToDestination(int a, int b, long c) { }
         public void updateManeuverDescriptor(CombiBAPNaviManeuverDescriptor[] d) {
@@ -129,21 +129,29 @@ public final class LaneGuidanceE2ETest {
                 continue;
             }
             if (p[0].equals("T")) {
-                String at = "route line after frame " + (frames - 1) + " (street=" + hud.turnStreet + ")";
-                check(hud.turnStreet != null && hud.turnStreet.indexOf(p[1]) >= 0, at + ": expected " + p[1]);
-                check(hud.turnStreet.indexOf(p[2]) < 0, at + ": still shows " + p[2]);
+                String combined = (hud.turnStreet != null ? hud.turnStreet : "") + " "
+                    + (hud.turnTo != null ? hud.turnTo : "") + " "
+                    + (hud.signPost != null ? hud.signPost : "");
+                String at = "route line after frame " + (frames - 1) + " (street=" + hud.turnStreet
+                    + " turnTo=" + hud.turnTo + " signPost=" + hud.signPost + ")";
+                check(combined.indexOf(p[1]) >= 0, at + ": expected " + p[1]);
+                check(combined.indexOf(p[2]) < 0, at + ": still shows " + p[2]);
                 checks++;
                 continue;
             }
             if (p[0].equals("M")) {
                 boolean expectTurn = p[1].equals("1");
                 String road = p[2];
+                String combined = (hud.turnStreet != null ? hud.turnStreet : "") + " "
+                    + (hud.turnTo != null ? hud.turnTo : "") + " "
+                    + (hud.signPost != null ? hud.signPost : "");
                 String at = "maneuver after frame " + (frames - 1) + " (icon=" + renderer.lastIcon
-                    + " hudMain=" + hud.turnMain + " street=" + hud.turnStreet + ")";
+                    + " hudMain=" + hud.turnMain + " street=" + hud.turnStreet
+                    + " turnTo=" + hud.turnTo + ")";
                 if (expectTurn) {
                     check(renderer.lastIcon == RendererMapper.ICON_TURN, at + ": expected ICON_TURN");
                     check(hud.turnMain == ManeuverMapper.TURN, at + ": expected HUD TURN");
-                    check(hud.turnStreet != null && hud.turnStreet.indexOf(road) >= 0,
+                    check(combined.indexOf(road) >= 0,
                         at + ": expected street containing " + road);
                 }
                 checks++;

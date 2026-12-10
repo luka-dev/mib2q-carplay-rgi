@@ -6,7 +6,9 @@ are fixtures. Does not emulate QNX services or HUD hardware.
 Run after scripts/build_java.sh; generated sources/frames stay under build/.
 """
 from pathlib import Path
+import os
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / 'build/rgd-native-contract'
@@ -128,8 +130,14 @@ public class NativeInputProbe {
 }
 '''
 (BUILD/'NativeInputProbe.java').write_text(java)
-tools = ROOT.parent.parent/'Tools/jxe2jar'
-jdk=tools/'jvms/zulu8.78.0.19-ca-jdk8.0.412-macosx_aarch64/zulu-8.jdk/Contents/Home'
+tools = Path(os.environ['JXE2JAR']) if 'JXE2JAR' in os.environ else ROOT.parent.parent/'Tools/jxe2jar'
+jdk_candidates = [
+    Path(os.environ['JAVA8_HOME']) if 'JAVA8_HOME' in os.environ else None,
+    tools/'jvms/zulu8.78.0.19-ca-jdk8.0.412-macosx_aarch64/zulu-8.jdk/Contents/Home' if sys.platform == 'darwin' else tools/'jvms/zulu8.78.0.19-ca-jdk8.0.412-linux_x64',
+]
+jdk = next((p for p in jdk_candidates if p and (p/'bin/javac').is_file()), None)
+if jdk is None:
+    raise RuntimeError("No JDK 8 found; set JAVA8_HOME")
 cp=':'.join(map(str,[ROOT/'build/carplay_hook.jar',tools/'out/MU1316-final.jar',tools/'libs/org.osgi.framework-1.10.0.jar',tools/'libs/org.osgi.util.tracker-1.5.4.jar']))
 subprocess.run([str(jdk/'bin/javac'),'-encoding','UTF-8','-cp',cp,'-d',str(BUILD),str(ROOT/'tests/ManeuverChainAudit.java'),str(BUILD/'NativeInputProbe.java')],check=True)
 result=subprocess.run([str(jdk/'bin/java'),'-Xverify:none','-cp',str(BUILD)+':'+cp,'NativeInputProbe',*map(str,frames)],check=True,text=True,capture_output=True)

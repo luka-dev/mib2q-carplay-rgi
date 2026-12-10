@@ -28,7 +28,7 @@ public final class HuTimePresentationTest {
     }
 
     private static CombiBAPCallStackEntry recent(long timestamp) throws Exception {
-        return (CombiBAPCallStackEntry) recent.invoke(null, 0, "Caller", "123", 2, timestamp);
+        return (CombiBAPCallStackEntry) recent.invoke(null, 0, "Caller", "123", 0, 2, timestamp, 1);
     }
 
     private static String date(CombiBAPCallStackEntry entry) {
@@ -49,7 +49,7 @@ public final class HuTimePresentationTest {
         framework.setAccessible(true);
         Object originalFramework = framework.get(null);
         recent = GatedPhoneService.class.getDeclaredMethod("recent",
-            int.class, String.class, String.class, int.class, long.class);
+            int.class, String.class, String.class, int.class, int.class, long.class, int.class);
         recent.setAccessible(true);
         arrival = BAPBridge.class.getDeclaredMethod("formatArrivalForText", long.class);
         arrival.setAccessible(true);
