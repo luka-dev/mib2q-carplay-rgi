@@ -172,6 +172,8 @@ public final class RouteInfoPresentationTest {
         String full = render(bridge, output, state, false, 1).position;
         check("full marked arrival and duration in one field", full.startsWith("\u25CC ") && full.endsWith(" | 37 min"));
         check("full marker appears only once", full.indexOf('\u25CC', 1) < 0);
+        equal("phase 1 clears TurnTo so FPK1 displays FctID 19", "", output.turnTo);
+        equal("phase 1 clears SignPost so FPK1 displays FctID 19", "", output.signPost);
         render(bridge, output, state, false, 0);
         equal("next click restores current road", "Current Road", output.position);
         equal("next click retains turnTo", "Main Street", output.turnTo);

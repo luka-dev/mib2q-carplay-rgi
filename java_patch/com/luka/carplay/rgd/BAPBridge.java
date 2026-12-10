@@ -1394,9 +1394,11 @@ public class BAPBridge {
 
     private void publishRouteTextForMode() {
         boolean smallScreen = com.luka.carplay.core.AltScreenModule.isSmallScreenViewArea();
-        String text = infoPhase == 0 ? "" : (smallScreen ? buildShortSummary() : buildTripSummary());
+        String summary = infoPhase == 0 ? "" : (smallScreen ? buildShortSummary() : buildTripSummary());
+        boolean showingSummary = summary.length() > 0;
+        String text = summary;
         String before = "", after = "";
-        if (text.length() == 0) {
+        if (!showingSummary) {
             text = latchedPositionText;
             before = positionPrefix;
             after = positionSuffix;
@@ -1412,12 +1414,15 @@ public class BAPBridge {
             Log.w(TAG, "CurrentPosition font coverage=" + !positionScroll.missingGlyphs
                 + " oversized-cluster=" + positionScroll.isFallback());
         }
-        /* Keep FctID 20 synchronized with the maneuver's turnTo/signPost (or ""/""
-         * when inactive so VC hides SignPostLabel). Timer ticks only write FctID 19. */
+        /* Keep FctID 20 synchronized with the maneuver's turnTo/signPost during phase 0,
+         * but clear it while showing phase-1 ETA/duration because FPK1 updateNavStatusBar()
+         * ignores FctID 19 (CurrentPositionInfo) whenever FctID 20 (TurnToInfo) is non-empty. */
+        String turnTo = showingSummary ? "" : latchedTurnTo;
+        String signPost = showingSummary ? "" : latchedSignPost;
         String frame = positionScroll.current();
         boolean delivered = false;
         try {
-            appConnectorNavi.updateTurnToInfo(latchedTurnTo, latchedSignPost);
+            appConnectorNavi.updateTurnToInfo(turnTo, signPost);
             appConnectorNavi.updateCurrentPositionInfo(frame);
             delivered = true;
         } finally {

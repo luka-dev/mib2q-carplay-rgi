@@ -49,7 +49,7 @@ public final class RouteInfoTimeoutTest {
             // The latest exit is cached while Time is showing; it must be the
             // text restored later. Neither fresh ETA nor replay extends Time.
             synchronized (f.rg) {
-                f.feed("m0_exit_info:s:" + NEXT + "\ntime_remaining_seconds:n:599\n");
+                f.feed("current_road:s:" + NEXT + "\ntime_remaining_seconds:n:599\n");
                 check(!f.replay(), "cached Time replay failed");
                 check(deadline(f) == expiry, "route delta/replay extended Time");
                 if (failReturn) f.out.failures = 1;
@@ -57,7 +57,7 @@ public final class RouteInfoTimeoutTest {
             shortenDeadline(f);
             waitFor(f, false);
             synchronized (f.rg) {
-                check(f.out.text.startsWith("‹International"), "timeout restored obsolete route text");
+                check(f.out.text.startsWith("International"), "timeout restored obsolete route text");
                 check(deadline(f) == 0L && ((Integer) get(f.rg, "desiredInfoPhase")) == 0,
                     "timeout left Time selected/armed");
                 check(f.deadline() >= System.currentTimeMillis() + 1000,

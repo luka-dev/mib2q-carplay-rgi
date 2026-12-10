@@ -27,14 +27,15 @@ public class GatedCombiService implements CombiBAPServiceNavi {
     /* Index by BAP function ID. Typed closures retain one value per function,
      * never a history of maneuvers. SYNC is the stock RGStatus sync(0) group. */
     private static final long SYNC = bit(17) | bit(39) | bit(23) | bit(18) | bit(49);
-    private static final long POSITION = bit(19) | bit(20) | bit(21) | bit(22) | bit(46);
+    private static final long POSITION = bit(16) | bit(19) | bit(20) | bit(21) | bit(22) | bit(46);
     private static final long ROUTE = SYNC | bit(24) | bit(55);
     private static final long MAP_OVERLAY = bit(45);
-    private static final int[] ORDER = {17, 39, 23, 18, 49, 24, 55, 19, 20, 21, 22, 46, 45};
+    private static final int[] ORDER = {17, 39, 23, 18, 49, 24, 55, 19, 20, 21, 22, 46, 45, 16};
     private interface Value { void send(CombiBAPServiceNavi to); }
     private final Value[] latest = new Value[56];
     private long known, pending;
     private boolean hideScalePending;
+    private boolean hideCompassPending;
     private boolean replayFailureLogged;
 
     public GatedCombiService(CombiBAPServiceNavi r) { this.real = r; }
@@ -67,6 +68,7 @@ public class GatedCombiService implements CombiBAPServiceNavi {
         if (retired || blockCurrentPositionInfo == blocked) return;
         blockCurrentPositionInfo = blocked;
         pending |= known & POSITION;
+        hideCompassPending = blocked && (known & bit(16)) != 0L;
     }
 
     /** Also used after repeated CarPlay cleanup while ownership is already released. */
@@ -78,11 +80,12 @@ public class GatedCombiService implements CombiBAPServiceNavi {
         retired = true;
         pending = known = 0L;
         hideScalePending = false;
+        hideCompassPending = false;
         for (int i = 0; i < latest.length; i++) latest[i] = null;
     }
 
     public synchronized boolean hasPendingReplay() {
-        return !retired && (hideScalePending || (pending & allowed()) != 0L);
+        return !retired && (hideScalePending || hideCompassPending || (pending & allowed()) != 0L);
     }
 
     private void publish(int id, Value value) {
@@ -104,6 +107,10 @@ public class GatedCombiService implements CombiBAPServiceNavi {
         if (hideScalePending) {
             try { sendHiddenMapScale(); hideScalePending = false; }
             catch (Throwable t) { replayFailure(45, t); }
+        }
+        if (hideCompassPending) {
+            try { sendHiddenCompassInfo(); hideCompassPending = false; }
+            catch (Throwable t) { replayFailure(16, t); }
         }
         long work = pending & allowed();
         long syncWork = (work & SYNC) == 0L ? 0L : known & SYNC;
@@ -131,6 +138,10 @@ public class GatedCombiService implements CombiBAPServiceNavi {
 
     private void sendHiddenMapScale() {
         real.updateMapScale(15, false, 0xFFFF, 0xFF, false);
+    }
+
+    private void sendHiddenCompassInfo() {
+        real.updateCompassInfo(0xFFFF, 254);
     }
 
     public synchronized void updateRGStatus(final int status) {
@@ -265,7 +276,11 @@ public class GatedCombiService implements CombiBAPServiceNavi {
     /* Unowned functions retain stock behavior. */
     public void showInitializingScreen() { real.showInitializingScreen(); }
     public void hideInitializingScreen() { real.hideInitializingScreen(); }
-    public void updateCompassInfo(int a, int b) { real.updateCompassInfo(a, b); }
+    public synchronized void updateCompassInfo(final int a, final int b) {
+        publish(16, new Value() {
+            public void send(CombiBAPServiceNavi to) { to.updateCompassInfo(a, b); }
+        });
+    }
     public void updateTMCInfoMessages(CombiBAPTMCInfoMessage[] a) {
         real.updateTMCInfoMessages(a); }
     public void updateLastDestinationsList(CombiBAPDestinationListEntry[] a) {
