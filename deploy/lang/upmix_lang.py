@@ -779,7 +779,7 @@ CM_TEXTS = {
     ],
 }
 
-# Slots 1525..1559 in HMIConnectivityEvoHigh (text ids 2501525..2501559),
+# Slots 1525..1564 in HMIConnectivityEvoHigh (text ids 2501525..2501564),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
 # 25: TEXT_WIRELESS_CARPLAY       (2501525)
 # 26: TEXT_WIRELESS_CARPLAY_HINT  (2501526)
@@ -816,6 +816,11 @@ CM_TEXTS = {
 # 57: TEXT_KEY_ACTION_MEDIA       (2501557)
 # 58: TEXT_KEY_ACTION_NOWPLAYING  (2501558)
 # 59: TEXT_KEY_ACTION_PHONE       (2501559)
+# 60: TEXT_RGI_FAR_TIMING         (2501560)
+# 61: TEXT_RGI_FAR_TIMING_EARLY   (2501561)
+# 62: TEXT_RGI_FAR_TIMING_MEDIUM  (2501562)
+# 63: TEXT_RGI_FAR_TIMING_LATE    (2501563)
+# 64: TEXT_RGI_FAR_TIMING_HINT    (2501564)
 # Every language of CM_TEXTS has its own list here: a language missing from this table used to
 # show these rows in English beside its translated ones (#126).
 CM_TEXTS_EXTRA = {
@@ -855,6 +860,11 @@ CM_TEXTS_EXTRA = {
         "Media App",
         "Now Playing",
         "Phone",
+        "Preview Timing",
+        "Early",
+        "Medium",
+        "Late",
+        "Choose how early the next turn appears in Follow road or Hidden mode",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -892,6 +902,11 @@ CM_TEXTS_EXTRA = {
         "Medien-App",
         "Aktuelle Wiedergabe",
         "Telefon",
+        "Vorschau-Zeitpunkt",
+        "Fr\u00fch",
+        "Mittel",
+        "Sp\u00e4t",
+        "Zeitpunkt der n\u00e4chsten Abbiegeanzeige bei Geradeaus- oder Ausgeblendet-Modus w\u00e4hlen",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -929,6 +944,11 @@ CM_TEXTS_EXTRA = {
         "\u041c\u0435\u0434\u0438\u0430\u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435",
         "\u0418\u0441\u043f\u043e\u043b\u043d\u044f\u0435\u0442\u0441\u044f",
         "\u0422\u0435\u043b\u0435\u0444\u043e\u043d",
+        "\u041f\u043e\u0440\u043e\u0433 \u043f\u043e\u043a\u0430\u0437\u0430",
+        "\u0420\u0430\u043d\u043e",
+        "\u0421\u0440\u0435\u0434\u043d\u0435",
+        "\u041f\u043e\u0437\u0434\u043d\u043e",
+        "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435, \u043d\u0430\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0440\u0430\u043d\u043e \u043f\u043e\u044f\u0432\u043b\u044f\u0435\u0442\u0441\u044f \u0441\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u043f\u043e\u0432\u043e\u0440\u043e\u0442",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -966,6 +986,11 @@ CM_TEXTS_EXTRA = {
         "\u041c\u0435\u0434\u0456\u0430\u043f\u0440\u043e\u0433\u0440\u0430\u043c\u0430",
         "\u0417\u0430\u0440\u0430\u0437 \u0433\u0440\u0430\u0454",
         "\u0422\u0435\u043b\u0435\u0444\u043e\u043d",
+        "\u041f\u043e\u0440\u0456\u0433 \u043f\u043e\u043a\u0430\u0437\u0443",
+        "\u0420\u0430\u043d\u043e",
+        "\u0421\u0435\u0440\u0435\u0434\u043d\u0454",
+        "\u041f\u0456\u0437\u043d\u043e",
+        "\u041e\u0431\u0435\u0440\u0456\u0442\u044c, \u043d\u0430\u0441\u043a\u0456\u043b\u044c\u043a\u0438 \u0440\u0430\u043d\u043e \u0437\u2019\u044f\u0432\u043b\u044f\u0454\u0442\u044c\u0441\u044f \u043d\u0430\u0441\u0442\u0443\u043f\u043d\u0438\u0439 \u043f\u043e\u0432\u043e\u0440\u043e\u0442",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -1003,6 +1028,11 @@ CM_TEXTS_EXTRA = {
         "\u062a\u0637\u0628\u064a\u0642 \u0627\u0644\u0648\u0633\u0627\u0626\u0637",
         "\u0642\u064a\u062f \u0627\u0644\u062a\u0634\u063a\u064a\u0644",
         "\u0627\u0644\u0647\u0627\u062a\u0641",
+        "\u062a\u0648\u0642\u064a\u062a \u0627\u0644\u0645\u0639\u0627\u064a\u0646\u0629",
+        "\u0645\u0628\u0643\u0631",
+        "\u0645\u062a\u0648\u0633\u0637",
+        "\u0645\u062a\u0623\u062e\u0631",
+        "\u0627\u062e\u062a\u0631 \u0645\u0648\u0639\u062f \u0638\u0647\u0648\u0631 \u0627\u0644\u0645\u0646\u0639\u0637\u0641 \u0627\u0644\u062a\u0627\u0644\u064a",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -1040,6 +1070,11 @@ CM_TEXTS_EXTRA = {
         "Aplikace m\u00e9di\u00ed",
         "Pr\u00e1v\u011b hraje",
         "Telefon",
+        "Na\u010dasov\u00e1n\u00ed n\u00e1hledu",
+        "Brzy",
+        "St\u0159edn\u011b",
+        "Pozd\u011b",
+        "Zvolte, jak brzy se zobraz\u00ed dal\u0161\u00ed odbo\u010den\u00ed",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -1077,6 +1112,11 @@ CM_TEXTS_EXTRA = {
         "Medieapp",
         "Afspiller nu",
         "Telefon",
+        "Tidspunkt for visning",
+        "Tidligt",
+        "Mellem",
+        "Sent",
+        "V\u00e6lg, hvor tidligt n\u00e6ste sving vises",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -1114,6 +1154,11 @@ CM_TEXTS_EXTRA = {
         "\u0395\u03c6\u03b1\u03c1\u03bc\u03bf\u03b3\u03ae \u03c0\u03bf\u03bb\u03c5\u03bc\u03ad\u03c3\u03c9\u03bd",
         "\u03a0\u03b1\u03af\u03b6\u03b5\u03b9 \u03c4\u03ce\u03c1\u03b1",
         "\u03a4\u03b7\u03bb\u03ad\u03c6\u03c9\u03bd\u03bf",
+        "\u03a7\u03c1\u03bf\u03bd\u03b9\u03c3\u03bc\u03cc\u03c2 \u03c0\u03c1\u03bf\u03b5\u03c0\u03b9\u03c3\u03ba\u03cc\u03c0\u03b7\u03c3\u03b7\u03c2",
+        "\u039d\u03c9\u03c1\u03af\u03c2",
+        "\u039c\u03b5\u03c3\u03b1\u03af\u03bf",
+        "\u0391\u03c1\u03b3\u03ac",
+        "\u0395\u03c0\u03b9\u03bb\u03ad\u03be\u03c4\u03b5 \u03c0\u03cc\u03c3\u03bf \u03bd\u03c9\u03c1\u03af\u03c2 \u03b5\u03bc\u03c6\u03b1\u03bd\u03af\u03b6\u03b5\u03c4\u03b1\u03b9 \u03b7 \u03b5\u03c0\u03cc\u03bc\u03b5\u03bd\u03b7 \u03c3\u03c4\u03c1\u03bf\u03c6\u03ae",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -1151,6 +1196,11 @@ CM_TEXTS_EXTRA = {
         "App multimedia",
         "Ahora suena",
         "Tel\u00e9fono",
+        "Momento de aviso",
+        "Temprano",
+        "Medio",
+        "Tarde",
+        "Elige con qu\u00e9 antelaci\u00f3n aparece el pr\u00f3ximo giro",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -1188,6 +1238,11 @@ CM_TEXTS_EXTRA = {
         "Media-appi",
         "Nyt toistetaan",
         "Puhelin",
+        "Ennakoinnin ajoitus",
+        "Aikaisin",
+        "Keskitaso",
+        "My\u00f6h\u00e4\u00e4n",
+        "Valitse kuinka aikaisin seuraava k\u00e4\u00e4nn\u00f6s n\u00e4kyy",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -1225,6 +1280,11 @@ CM_TEXTS_EXTRA = {
         "App multim\u00e9dia",
         "\u00c0 l'\u00e9coute",
         "T\u00e9l\u00e9phone",
+        "D\u00e9lai d\u2019aper\u00e7u",
+        "T\u00f4t",
+        "Moyen",
+        "Tard",
+        "Choisissez \u00e0 quel moment afficher le prochain virage",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -1262,6 +1322,11 @@ CM_TEXTS_EXTRA = {
         "M\u00e9diaapp",
         "Most sz\u00f3l",
         "Telefon",
+        "El\u0151n\u00e9zet id\u0151z\u00edt\u00e9se",
+        "Korai",
+        "K\u00f6zepes",
+        "K\u00e9s\u0151i",
+        "V\u00e1lassza ki, milyen kor\u00e1n jelenjen meg a k\u00f6vetkez\u0151 kanyar",
     ],
     "it": [
         "CarPlay wireless",
@@ -1299,6 +1364,11 @@ CM_TEXTS_EXTRA = {
         "App multimediale",
         "In riproduzione",
         "Telefono",
+        "Tempistica anteprima",
+        "Presto",
+        "Medio",
+        "Tardi",
+        "Scegli quanto prima mostrare la prossima svolta",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -1336,6 +1406,11 @@ CM_TEXTS_EXTRA = {
         "\u30e1\u30c7\u30a3\u30a2App",
         "\u518d\u751f\u4e2d",
         "\u96fb\u8a71",
+        "\u8868\u793a\u30bf\u30a4\u30df\u30f3\u30b0",
+        "\u65e9\u3081",
+        "\u6a19\u6e96",
+        "\u9045\u3081",
+        "\u6b21\u306e\u66f2\u304c\u308a\u89d2\u3092\u8868\u793a\u3059\u308b\u30bf\u30a4\u30df\u30f3\u30b0\u3092\u9078\u629e",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -1373,6 +1448,11 @@ CM_TEXTS_EXTRA = {
         "Aplikasi media",
         "Kini Dimainkan",
         "Telefon",
+        "Masa Pratonton",
+        "Awal",
+        "Sederhana",
+        "Lewat",
+        "Pilih seawal mana belokan seterusnya dipaparkan",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -1410,6 +1490,11 @@ CM_TEXTS_EXTRA = {
         "Medieapp",
         "Spilles n\u00e5",
         "Telefon",
+        "Tidspunkt for visning",
+        "Tidlig",
+        "Middels",
+        "Sent",
+        "Velg hvor tidlig neste sving vises",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -1447,6 +1532,11 @@ CM_TEXTS_EXTRA = {
         "Media-app",
         "Huidige",
         "Telefoon",
+        "Weergavetiming",
+        "Vroeg",
+        "Gemiddeld",
+        "Laat",
+        "Kies hoe vroeg de volgende afslag wordt getoond",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -1484,6 +1574,11 @@ CM_TEXTS_EXTRA = {
         "Aplikacja Media",
         "Teraz odtwarzane",
         "Telefon",
+        "Czas podgl\u0105du",
+        "Wcze\u015bnie",
+        "\u015arednio",
+        "P\u00f3\u017ano",
+        "Wybierz, jak wcze\u015bnie ma si\u0119 pojawia\u0107 kolejny skr\u0119t",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -1521,6 +1616,11 @@ CM_TEXTS_EXTRA = {
         "App multim\u00e9dia",
         "A reproduzir",
         "Telefone",
+        "Tempo de aviso",
+        "Cedo",
+        "M\u00e9dio",
+        "Tarde",
+        "Escolha com que anteced\u00eancia a pr\u00f3xima curva aparece",
     ],
     "ro": [
         "CarPlay wireless",
@@ -1558,6 +1658,11 @@ CM_TEXTS_EXTRA = {
         "Aplica\u021bia media",
         "\u00cen redare",
         "Telefon",
+        "Moment previzualizare",
+        "Devreme",
+        "Mediu",
+        "T\u00e2rziu",
+        "Alege\u021bi c\u00e2t de devreme apare urm\u0103torul viraj",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -1595,6 +1700,11 @@ CM_TEXTS_EXTRA = {
         "Medijska aplikacija",
         "Predvaja se",
         "Telefon",
+        "\u010cas predogleda",
+        "Zgodaj",
+        "Srednje",
+        "Pozno",
+        "Izberite, kako zgodaj se prika\u017ee naslednji zavoj",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -1632,6 +1742,11 @@ CM_TEXTS_EXTRA = {
         "Mediaapp",
         "Spelas nu",
         "Telefon",
+        "Tidpunkt f\u00f6r visning",
+        "Tidig",
+        "Mellan",
+        "Sen",
+        "V\u00e4lj hur tidigt n\u00e4sta sv\u00e4ng visas",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -1669,6 +1784,11 @@ CM_TEXTS_EXTRA = {
         "Medya uygulamas\u0131",
         "\u015eu An \u00c7al\u0131nan",
         "Telefon",
+        "\u00d6nizleme Zaman\u0131",
+        "Erken",
+        "Orta",
+        "Ge\u00e7",
+        "Sonraki d\u00f6n\u00fc\u015f\u00fcn ne kadar erken g\u00f6sterilece\u011fini se\u00e7in",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -1706,6 +1826,11 @@ CM_TEXTS_EXTRA = {
         "\u5a92\u4f53\u5e94\u7528",
         "\u6b63\u5728\u64ad\u653e",
         "\u7535\u8bdd",
+        "\u9884\u89c8\u65f6\u673a",
+        "\u65e9",
+        "\u4e2d",
+        "\u665a",
+        "\u9009\u62e9\u4e0b\u4e00\u4e2a\u8f6c\u5f2f\u63d0\u793a\u51fa\u73b0\u7684\u65f6\u673a",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -1743,6 +1868,11 @@ CM_TEXTS_EXTRA = {
         "\u5a92\u9ad4 App",
         "\u64ad\u653e\u4e2d",
         "\u96fb\u8a71",
+        "\u9810\u89bd\u6642\u6a5f",
+        "\u65e9",
+        "\u4e2d",
+        "\u665a",
+        "\u9078\u64c7\u4e0b\u4e00\u500b\u8f49\u5f4e\u63d0\u793a\u51fa\u73fe\u7684\u6642\u6a5f",
     ],
 }
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())

@@ -48,19 +48,15 @@ public class BAPBridge {
     private static final int EXITVIEW_NAR = 1;
 
     /*
-     * Fixed maneuver thresholds (meters).
+     * Fixed maneuver thresholds (meters), shared by Follow road and Hidden modes.
+     * Indexed by CarPlaySettingsUi.getRgiFarTiming(): Early (0), Medium (1), Late (2).
      * These are intentionally static (no speed/time conversion at runtime).
      */
-    private static final int CITY_PREPARE_THRESHOLD_M = 1500;
-    private static final int HIGHWAY_PREPARE_THRESHOLD_M = 3000;
+    private static final int[] CITY_THRESHOLDS_M = new int[]{ 1500, 750, 350 };
+    private static final int[] HIGHWAY_THRESHOLDS_M = new int[]{ 3000, 2000, 1600 };
     private static final int HIGHWAY_STEP_THRESHOLD_M = 2000;
-    /* "Hidden" far-route option only: the overlay opens this far from the maneuver (same
-     * city/highway rule as the prepare threshold) and, once open, closes again only this much
-     * further out. That keeps it open for a turn that follows quickly and stops distance jitter
-     * from flapping it. Both reveal distances are inside the prepare thresholds, so the arrow
-     * and progress bar are unaffected. */
-    private static final int HIDDEN_CITY_REVEAL_M = 350;
-    private static final int HIDDEN_HIGHWAY_REVEAL_M = 1600;
+    /* "Hidden" far-route option: once open, the overlay closes again only this much past the
+     * active reveal threshold, keeping quick successive turns open and preventing jitter flaps. */
     private static final int FAR_HIDE_HYSTERESIS_M = 150;
     private static final int BARGRAPH_ACTION_PERCENT_OF_PREPARE = 15;
     private static final int BARGRAPH_BLINK_PERCENT = 20;
@@ -1035,7 +1031,7 @@ public class BAPBridge {
              * Fallback: when step length unknown (route setup), fall back
              * to the maneuver-type heuristic. */
             int prepareThreshold = prepareThresholdM(s, firstIdx);
-            boolean isHighway = (prepareThreshold == HIGHWAY_PREPARE_THRESHOLD_M);
+            boolean isHighway = isHighwayStep(s, firstIdx);
             int bargraphDenominatorM = getBargraphDenominatorM(s, firstIdx, prepareThreshold);
             updateActionBlinkContext(
                 hasManeuverList && showManeuver && (bargraphDenominatorM > 0) && !shouldClearManeuver && !explicitClear,
@@ -2409,18 +2405,24 @@ public class BAPBridge {
         return true;
     }
 
-    /** Prepare distance (m) for the maneuver in {@code slot}: the city/highway rule, one place. */
-    static int prepareThresholdM(RouteGuidance.State s, int slot) {
+    /** Classify the maneuver in {@code slot} as highway vs city using step length with type fallback. */
+    static boolean isHighwayStep(RouteGuidance.State s, int slot) {
         int type0 = slot >= 0 ? s.mType[slot] : -1;
         int rawStepM = (slot >= 0 && s.mDistance != null && slot < s.mDistance.length)
             ? s.mDistance[slot] : -1;
-        boolean isHighway;
         if (rawStepM > 0) {
-            isHighway = rawStepM > HIGHWAY_STEP_THRESHOLD_M;
-        } else {
-            isHighway = (type0 >= 0) && ManeuverMapper.isHighwayManeuver(type0);
+            return rawStepM > HIGHWAY_STEP_THRESHOLD_M;
         }
-        return isHighway ? HIGHWAY_PREPARE_THRESHOLD_M : CITY_PREPARE_THRESHOLD_M;
+        return (type0 >= 0) && ManeuverMapper.isHighwayManeuver(type0);
+    }
+
+    /** Prepare / reveal distance (m) for the maneuver in {@code slot}, unified across Follow and Hidden. */
+    static int prepareThresholdM(RouteGuidance.State s, int slot) {
+        int timing = com.luka.carplay.connectivity.CarPlaySettingsUi.getRgiFarTiming();
+        if (timing < 0 || timing >= CITY_THRESHOLDS_M.length) {
+            timing = com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_TIMING_DEFAULT;
+        }
+        return isHighwayStep(s, slot) ? HIGHWAY_THRESHOLDS_M[timing] : CITY_THRESHOLDS_M[timing];
     }
 
     static boolean isArrivalType(int type) {
@@ -2432,19 +2434,16 @@ public class BAPBridge {
     }
 
     /**
-     * "Hidden" far-route option: true while the cluster overlay should stay closed. The maneuver
-     * is classified city or highway by the stock prepare rule, then compared with the Hidden
-     * reveal distance. It reopens at that distance; once open it closes again only past it plus
-     * the margin. Arrivals are always near. Unknown distance (<= 0, including "at the turn")
-     * counts as near, so it fails visible.
+     * "Hidden" far-route option: true while the cluster overlay should stay closed. Uses the
+     * unified {@link #prepareThresholdM} rule; once open it closes again only past that limit
+     * plus {@link #FAR_HIDE_HYSTERESIS_M}. Arrivals and unknown distances (<= 0) count as near.
      */
     static boolean isBeyondRevealDistance(RouteGuidance.State s, boolean currentlyOpen) {
         int distM = s.distManeuverM;
         if (distM <= 0) return false;
         int slot = ManeuverPresentation.resolve(s, true).slot;
         if (slot >= 0 && isArrivalType(s.mType[slot])) return false;
-        int limit = (prepareThresholdM(s, slot) == HIGHWAY_PREPARE_THRESHOLD_M)
-            ? HIDDEN_HIGHWAY_REVEAL_M : HIDDEN_CITY_REVEAL_M;
+        int limit = prepareThresholdM(s, slot);
         return distM > (currentlyOpen ? limit + FAR_HIDE_HYSTERESIS_M : limit);
     }
 

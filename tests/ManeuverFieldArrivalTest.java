@@ -557,6 +557,7 @@ public final class ManeuverFieldArrivalTest {
         set(g, BAPBridge.class, "bapSessionStarted", Boolean.TRUE);
         set(g, BAPBridge.class, "customRendererStarted", Boolean.TRUE);
         set(g, BAPBridge.class, "takeoverEngaged", Boolean.TRUE);   // as in production: RgdModule starts only after engageTakeover
+        set(g, BAPBridge.class, "takeoverComplete", Boolean.TRUE);
         set(g, BAPBridge.class, "rendererClient", f.renderer);
         set(g, BAPBridge.class, "appConnectorNavi", Proxy.newProxyInstance(
             ManeuverFieldArrivalTest.class.getClassLoader(), new Class[]{CombiBAPServiceNavi.class}, f.hud));
@@ -571,24 +572,44 @@ public final class ManeuverFieldArrivalTest {
     private static boolean farHold() throws Exception {
         return field(AltScreenModule.class, "farHold").getBoolean(null);
     }
-    /** "Hidden" far-route option: own reveal distances, quick turns stay open, no flapping, off = stock. */
+    /** "Hidden" far-route option + unified Preview Timing (Early/Medium/Late). */
     private static void farHiddenGate() throws Exception {
         Class<?> settings = com.luka.carplay.connectivity.CarPlaySettingsUi.class;
         Field far = field(settings, "currentRgiFar");
+        Field timing = field(settings, "currentRgiFarTiming");
         int saved = far.getInt(null);
+        int savedTiming = timing.getInt(null);
         try {
-            // 1. The reveal is inside the stock prepare distance: the arrow is already the real turn.
-            far.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_STRAIGHT);
-            String[] reveals = {"dist_maneuver_m:n:350\n", "m0_distance:n:9000\ndist_maneuver_m:n:1600\n"};
-            for (int i = 0; i < reveals.length; i++) {
-                Fixture f = new Fixture();
+            // 1. Unified thresholds apply to both Follow road when far and Hidden.
+            int[] timings = {
+                com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_TIMING_EARLY,
+                com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_TIMING_MEDIUM,
+                com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_TIMING_LATE
+            };
+            int[] cityLimits = { 1500, 750, 350 };
+            int[] hwyLimits = { 3000, 2000, 1600 };
+            for (int t = 0; t < timings.length; t++) {
+                timing.setInt(null, timings[t]);
+                far.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_STRAIGHT);
+                Fixture fs = new Fixture();
                 try {
-                    f.feed(GATE_ROUTE + reveals[i]);
-                    check(f.renderer.icon == 2 && !BAPBridge.isBeyondRevealDistance(f.state, false),
-                        "the overlay must open only where the stock arrow already shows the real turn: " + i);
-                } finally { f.close(); }
+                    fs.feed(GATE_ROUTE + "dist_maneuver_m:n:" + (cityLimits[t] + 1) + "\n");
+                    check(fs.renderer.icon == RendererMapper.ICON_APPROACH,
+                        "Follow road must stay straight past city limit for timing " + t);
+                    fs.feed("dist_maneuver_m:n:" + cityLimits[t] + "\n");
+                    check(fs.renderer.icon == 2 && !BAPBridge.isBeyondRevealDistance(fs.state, false),
+                        "Follow road and Hidden must reveal at same city limit for timing " + t);
+                    fs.feed("m0_distance:n:9000\ndist_maneuver_m:n:" + (hwyLimits[t] + 1) + "\n");
+                    check(BAPBridge.isBeyondRevealDistance(fs.state, false),
+                        "highway must stay beyond limit+1 for timing " + t);
+                    fs.feed("dist_maneuver_m:n:" + hwyLimits[t] + "\n");
+                    check(fs.renderer.icon == 2 && !BAPBridge.isBeyondRevealDistance(fs.state, false),
+                        "highway must reveal at exact limit for timing " + t);
+                } finally { fs.close(); }
             }
-            // 2. City and highway reveal, margin, unknown distance and arrivals.
+
+            // 2. City and highway reveal, margin, unknown distance and arrivals (using Late = 350/1600).
+            timing.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_TIMING_LATE);
             Fixture f = new Fixture();
             try {
                 f.feed(GATE_ROUTE + "dist_maneuver_m:n:350\n");
@@ -655,18 +676,28 @@ public final class ManeuverFieldArrivalTest {
                     "far-route gate acted while Hidden was not selected");
             } finally { f.close(); }
 
-            // 5. Leaving Hidden while the overlay is closed reopens it on the next distance update.
+            // 5. Leaving Hidden or changing Preview Timing while stationary reopens immediately.
             far.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_HIDDEN);
+            timing.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_TIMING_LATE);
             f = new Fixture();
             try {
                 GateBridge g = gateBridge(f);
-                f.feed(GATE_ROUTE + "dist_maneuver_m:n:5000\n");
-                check(!rgActive(f) && g.stops == 1, "setup: closed by the gate");
+                f.feed(GATE_ROUTE + "dist_maneuver_m:n:900\n");
+                check(!rgActive(f) && g.stops == 1, "setup: closed at 900 m under Late");
+                timing.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_TIMING_EARLY);
+                call(f, "driveCachedPresentation", new Class<?>[0]);
+                check(rgActive(f) && g.starts == 1 && !farHold(),
+                    "switching Preview Timing to Early at 900 m must reopen immediately");
+                timing.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_TIMING_LATE);
+                call(f, "driveCachedPresentation", new Class<?>[0]);
+                check(!rgActive(f) && g.stops == 2 && farHold(),
+                    "switching Preview Timing back to Late at 900 m must close immediately");
                 far.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_NEXT);
-                f.feed("dist_maneuver_m:n:4900\n");
-                check(rgActive(f) && g.starts == 1 && !farHold(), "leaving Hidden must not strand a closed overlay");
+                call(f, "driveCachedPresentation", new Class<?>[0]);
+                check(rgActive(f) && g.starts == 2 && !farHold(),
+                    "leaving Hidden while stationary must reopen immediately");
             } finally { f.close(); }
-        } finally { far.setInt(null, saved); AltScreenModule.setFarHold(false); }
+        } finally { far.setInt(null, saved); timing.setInt(null, savedTiming); AltScreenModule.setFarHold(false); }
     }
 
     private static boolean infoOnly(GateBridge g) throws Exception {

@@ -876,6 +876,20 @@ public class RouteGuidance implements CarplayBus.Listener {
          * Never block renderer prewarm while waiting for Navigation takeover. */
         boolean takeoverPending = !rgActive && !bap.isTakeoverComplete() && !bap.engageTakeover();
 
+        /* Re-evaluate the Hidden gate on settings changes (e.g. leaving Hidden or changing
+         * Preview Timing while stationary) without waiting for the next distance delta. */
+        boolean wasFarClosed = closedByFarGate;
+        if (routeWantsActive || wasFarClosed) {
+            boolean farClosed = com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiFarHidden()
+                && BAPBridge.isBeyondRevealDistance(state, rgActive);
+            closedByFarGate = farClosed;
+            routeWantsActive = !farClosed;
+            if (farClosed) {
+                com.luka.carplay.core.AltScreenModule.setFarHold(true);
+                bap.setInfoOnly(true);
+            }
+        }
+
         if (!routeWantsActive) {
             if (rgActive) {
                 bap.onStop();
@@ -883,6 +897,13 @@ public class RouteGuidance implements CarplayBus.Listener {
                 rgActive = false;
                 presentationConfirmed = false;
                 com.luka.carplay.core.AltScreenModule.setNavActive(false);
+            }
+            if (closedByFarGate) {
+                bap.publishInfoOnly(state, desiredInfoPhase);
+                if (bap.takePositionScrollChange()) wakePositionScroll();
+            } else if (wasFarClosed) {
+                com.luka.carplay.core.AltScreenModule.setFarHold(false);
+                bap.releaseInfoOnly();
             }
             bap.continueRendererPrewarm();
             return takeoverPending;
@@ -895,6 +916,9 @@ public class RouteGuidance implements CarplayBus.Listener {
             rgActive = bap.onStart();
             if (!rgActive) return true;
             com.luka.carplay.core.AltScreenModule.setNavActive(true);
+        }
+        if (wasFarClosed && !closedByFarGate) {
+            com.luka.carplay.core.AltScreenModule.setFarHold(false);
         }
 
         // FRAME_READY can win the race with the worker's first wake. Rebase
