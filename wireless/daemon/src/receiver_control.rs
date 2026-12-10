@@ -436,7 +436,10 @@ impl LoopbackReceiverControl {
                 let id=crate::control::message_id(&frame).map_err(|e| (io::Error::other(e), false))?;
                 if !matches!(
                     id,
-                    0x5000
+                    0x10da
+                        | 0x10dc
+                        | 0x10dd
+                        | 0x5000
                         | 0x5200
                         | 0x5203
                         | 0xa101

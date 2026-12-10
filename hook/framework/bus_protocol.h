@@ -93,6 +93,8 @@
                                         /* name|st|dir (iAP2 0x4155 calls)     */
 #define EVT_VEHICLE_STATUS_SUB  0x0046  /* sticky binary [u8 want_mask]        */
                                         /* (VEH_WANT_* bits from Start/Stop)   */
+#define EVT_DESTINATION         0x0047  /* non-sticky text: uid, name, lat,    */
+                                        /* lon (iAP2 0x10DB DestinationInfo)   */
 
 /* ============================================================
  * Command types (Java -> Hook)

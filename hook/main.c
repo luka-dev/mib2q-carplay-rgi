@@ -20,6 +20,7 @@
 #include "altscreen/altscreen_hook.h"
 #include "telephony/tel_hook.h"
 #include "vehicle/vehicle_hook.h"
+#include "destination/dest_hook.h"
 #include "media/media_nav_hook.h"
 #include "siri/siri_mixable_hook.h"
 #include "decoder_optimize/decoder_optimize_hook.h"
@@ -45,6 +46,7 @@ const hook_module_def_t* const hook_module_table[] = {
     &altscreen_module_def,
     &tel_module_def,
     &vehicle_module_def,
+    &dest_module_def,
     &media_nav_module_def,
     &siri_mixable_module_def,
 #ifdef HOOK_TOUCH_CURSOR
