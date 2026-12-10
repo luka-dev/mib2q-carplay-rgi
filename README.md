@@ -62,6 +62,7 @@ The **Connection manager** screenshot from the MHI2Q emulator shows a test iPhon
 - **Head-up display.** If your car has a HUD, turn arrows, lane guidance and distance also
   appear on the windshield.
 - **Album art.** The Virtual Cockpit media tab shows the cover of the music playing in CarPlay.
+- **Send destination from Apple Maps to Audi Navigation.** Share a destination from Apple Maps ("Share with Audi") over wired or wireless CarPlay, confirm it on the native MMI popup, and start guidance in factory Audi Navigation. [Destination sharing](docs/cluster-and-rgi/DESTINATION_SHARING.md)
 
 <p align="center">
   <img src="assets/gallery/vc_lane_guidance.jpeg" alt="Recommended lanes below the next turn on the instrument cluster" width="32%" />
@@ -370,6 +371,7 @@ Both settings require an external amplifier and active audio processing. [Sound 
 | **Map Cards during Guidance** — Hidden / Shown | Shows or hides the phone's turn cards alongside the car's own guidance. Available with Maps on Cluster and Route Guidance enabled. |
 | **Guidance Maneuver Preview** — Always next maneuver / Follow road when far / Hidden | Shows the next turn early, a straight-ahead arrow until you get closer, or hides the cluster and HUD guidance until the turn is near. While hidden, the status bar text and the left steering-wheel roller keep working. Available with Route Guidance enabled. |
 | **Preview Timing** — Early / Medium / Late | Chooses how far before a turn Follow road or Hidden switches to the maneuver: Early (1500 m city / 3000 m highway), Medium (750 m / 2000 m), or Late (350 m / 1600 m). Available with Follow road when far or Hidden. |
+| **Apple Maps Destination** — Switch to Audi Nav / Stay in CarPlay | Chooses whether accepting a destination shared from Apple Maps switches the centre screen to factory Audi Navigation (default) or stays in CarPlay. |
 
 ### Controls
 
