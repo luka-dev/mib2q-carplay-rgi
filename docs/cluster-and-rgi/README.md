@@ -59,6 +59,7 @@ flowchart TB
 | [HUD Renderer](HUD_RENDERER.md) | The three renderers, the procedural arrow, the stock KOMO map pipeline (unused by CarPlay code), and the VC FPK state machine. |
 | [AltScreen Input Commands](../altscreen-and-video/ALTSCREEN_INPUT_COMMANDS.md) | Native roller cadence, priority, immutable selected age, state ACKs and CF ownership; preserves the BAP reply. |
 | [Third-party Nav Apps](THIRD_PARTY_NAV_APPS.md) | Waze limitations and the later owner confirmation that AMap RGI works, `updateViewArea`, `CMD_ALT_ZOOM`, and the cluster scene URL. |
+| [Destination Sharing](DESTINATION_SHARING.md) | Forwarding destinations from Apple Maps ("Share with Audi") to native MMI navigation over iAP2 (`0x10DA`–`0x10DD`) in wired and wireless CarPlay, with confirmation popup (`3300001`), `NaviADBService` handoff, and the CarPlay Settings screen-switch option. |
 | [CarPlay Telephony](CARPLAY_TELEPHONY.md) | CarPlay calls, actions, recents/favorites, mic mute, missed calls and signal on the cluster telephone tab: the gated PHONE 0x28 service, status and the on-car checks (working on the car since 2026-09-23). |
 | [VC Telephone Tab](VC_TELEPHONE_TAB.md) | How the VC telephone tab reads PHONE 0x28: `mobileConnectionType` and the CarPlay note, callOptions, mute, lists, and the steering-wheel Tel key on the VC and HU sides. |
 | [iAP2 Communications](IAP2_COMMUNICATIONS.md) | iAP2 call state, communications, hold/mute and list updates: every parameter, the Identify rules and the iOS/Cinemo/car evidence. |

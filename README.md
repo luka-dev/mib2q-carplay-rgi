@@ -59,6 +59,7 @@ Enable wireless and USB independently in **CarPlay settings → Connection**. In
 - **Cluster map (up to 30 fps).** Shows the CarPlay map even without an active route across Classic, Sport and expanded layouts (**VIEW** switches layout; the steering-wheel roller zooms). Apple Maps can show a separate driving view on the cluster while you use the centre screen. Measured at **29.64 fps** average in a wired car test ([measurements](docs/altscreen-and-video/WIRED_PERFORMANCE_2026-10-21.md)).
 - **Turn-by-turn directions & HUD.** Displays 3D turn arrows, roundabout exits, lane guidance and a filling distance bar in the cluster and on the windshield HUD where equipped. Long road names scroll; press **OK** on the left steering-wheel roller to toggle road info vs. arrival time / time remaining.
 - **Album art.** Shows the current CarPlay track cover on the Virtual Cockpit media tab.
+- **Send destination from Apple Maps to Audi Navigation.** Share a destination from Apple Maps ("Share with Audi") over wired or wireless CarPlay, confirm it on the native MMI popup, and start guidance in factory Audi Navigation. [Destination sharing](docs/cluster-and-rgi/DESTINATION_SHARING.md)
 
 <p align="center">
   <img src="assets/gallery/vc_lane_guidance.jpeg" alt="Recommended lanes below the next turn on the instrument cluster" width="31%" />
@@ -363,6 +364,7 @@ Both settings require an external amplifier and active audio processing. [Sound 
 | **Map Cards during Guidance** — Hidden / Shown | Shows or hides the phone's turn cards alongside the car's own arrows. Available with **Maps on Cluster** and **Route Guidance**. |
 | **Guidance Maneuver Preview** — Always next maneuver / Follow road when far / Hidden | Controls whether distant turns show immediately, as a straight-ahead arrow, or stay hidden until near (status bar text and left steering-wheel roller keep working). Available with **Route Guidance**. |
 | **Preview Timing** — Early / Medium / Late | Distance threshold before a turn switches to the maneuver: Early (1500 m city / 3000 m highway), Medium (750 m / 2000 m) or Late (350 m / 1600 m). Available with **Follow road when far** or **Hidden**. |
+| **Apple Maps Destination** — Switch to Audi Nav / Stay in CarPlay | Chooses whether accepting a destination shared from Apple Maps switches the centre screen to factory Audi Navigation (default) or stays in CarPlay. |
 
 ### Controls
 
