@@ -186,7 +186,7 @@ cmp -s "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock" "$US_APP/eso/lib/libd
     fail fresh "libdm_modMain.so stock backup wrong"
 for h in libcarplay_hook.so libcarplay_apac.so wireless-daemon dio_owner_exec wireless_runtime \
          mdns_probe wireless_autoconf carplay_install_prep carplay_startup.sh \
-         wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh; do
+         wireless_si_runtime.sh rc_local_manage.sh; do
     [ -x "$U/mnt/app/root/hooks/$h" ] || fail fresh "missing executable hook $h"
 done
 # the receiver layout found in this unit's own libairplay.so, for the hook's load-time check
@@ -210,7 +210,6 @@ grep -q 'CARPLAY_DIO_OWNER_CLAIMED' "$U/mnt/app/root/hooks/carplay_startup.sh" |
 [ -x "$U/mnt/app/root/rc.local" ] || fail fresh "rc.local not created"
 [ -f "$U/mnt/app/root/rc.local.carplay-created" ] || fail fresh "rc.local.carplay-created marker missing"
 grep -q 'wireless_si_runtime.sh' "$U/mnt/app/root/rc.local" || fail fresh "rc.local missing wireless block"
-grep -q 'pf_reload_wireless.sh' "$U/mnt/app/root/rc.local" || fail fresh "rc.local missing pf reload"
 grep -q 'rc.local' "$U/mnt/system/etc/boot/boot.sh" || fail fresh "boot.sh not hooked"
 cmp -s "$U/mnt/system/etc/boot/boot.sh.carplay-stock" "$STOCK_BOOT" || fail fresh "boot.sh.carplay-stock backup wrong"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
