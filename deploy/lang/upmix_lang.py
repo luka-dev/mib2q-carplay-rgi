@@ -586,7 +586,7 @@ CM_TEXTS = {
         "Wskaz\u00f3wki manewr\u00f3w",
         "Zawsze nast\u0119pny manewr",
         "Prosto, gdy daleko",
-        "Pokazuj nast\u0119pny zakr\u0119t z wyprzedzeniem lub strza\u0142k\u0119 prosto do zbli\u017cenia si\u0119",
+        "Pokazuj nast\u0119pny manewr z wyprzedzeniem lub strza\u0142k\u0119 prosto do zbli\u017cenia si\u0119",
     ],
     "pt": [
         "Defini\u00e7\u00f5es do CarPlay",
@@ -1578,7 +1578,7 @@ CM_TEXTS_EXTRA = {
         "Wcze\u015bnie",
         "\u015arednio",
         "P\u00f3\u017ano",
-        "Wybierz, jak wcze\u015bnie ma si\u0119 pojawia\u0107 kolejny skr\u0119t",
+        "Wybierz, jak wcze\u015bnie ma si\u0119 pojawia\u0107 kolejny manewr",
     ],
     "pt": [
         "CarPlay sem fios",
