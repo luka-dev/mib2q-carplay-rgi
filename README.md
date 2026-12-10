@@ -122,6 +122,10 @@ See [audio documentation](docs/audio/README.md) for the audio processing and
   hold, mute, call waiting and keypad dialling are also available. Caller photos are not available.
 - **Siri with a short press.** Press the steering-wheel voice button briefly to open Siri
   while CarPlay is connected. A long press still works.
+- **Mixable Siri audio (wired & wireless).** Siri speaks over music without interrupting
+  playback (`AudioAux` → `ann3_dio_ann`), while steering-wheel Siri voice capture uses Audi's
+  native Nuance SSE (`Siri_1.bsd`) processing over both wired PCM and wireless Opus + AEAD.
+  [Mixable Siri audio](docs/altscreen-and-video/SIRI_MIXABLE_AUDIO.md)
 - **Parking sensors beside CarPlay.** The parking sensor display can appear alongside CarPlay
   instead of covering the whole screen.
 - **Car information for the iPhone.** Sends wheel speed, remaining fuel range, outside temperature
