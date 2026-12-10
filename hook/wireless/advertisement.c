@@ -192,6 +192,15 @@ void cp_advertisement_info(void *session,void *info)
         int64_t type=cf.integer(entry,cf.type_key,&err);
         if(!err && type==103 && spa_buffered_wireless_offer &&
            spa_buffered_wireless_offer(session)) { has_103=1; continue; }
+        if(!err && (type==106 || type==107)) {
+            if(cp_wireless_audio_enabled() && (codecs&CP_AUDIO_OPUS)) {
+                if(cf.get(entry,cf.input))
+                    cf.set_integer(entry,cf.input,cf.integer(entry,cf.input,NULL)|(int64_t)(codecs&CP_AUDIO_OPUS));
+                if(cf.get(entry,cf.output))
+                    cf.set_integer(entry,cf.output,cf.integer(entry,cf.output,NULL)|(int64_t)(codecs&CP_AUDIO_OPUS));
+            }
+            continue;
+        }
         if(err || (type!=100 && type!=101)) { cf.remove_at(audio,i);continue; }
         /* /info may reuse its mutable capability objects. Preserve our own
          * already-normalized Opus masks on a repeated final pass. */

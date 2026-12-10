@@ -34,6 +34,7 @@
 #include "media_transport.h"
 #include "../framework/logging.h"
 #include "../framework/state_trace.h"
+#include "../siri/siri_mixable_hook.h"
 #if HOOK_WIRELESS
 #include "../framework/http210_seams.h"
 #endif
@@ -4853,6 +4854,8 @@ HOOK_EXPORT int AudioStreamPrepare(void *stream)
     isNonEnt = mainAudio && audioType != SPA_DIO_AUDIO_TYPE_MEDIA &&
                audioType != SPA_DIO_AUDIO_TYPE_ALERT;
     if (isNonEnt) {
+        if (audioType == SPA_DIO_AUDIO_TYPE_TELEPHONY)
+            siri_mixable_set_call_active(1);
         prepStartNs = spa_monotonic_ns();
         pthread_mutex_lock(&spa_pcm_sink.lock);
         spa_pcm_sink.nonMediaPrepareStartNs = prepStartNs;
@@ -4868,8 +4871,11 @@ HOOK_EXPORT int AudioStreamPrepare(void *stream)
                  (int)audioType, (unsigned long long)prepMs, result);
         (void)prepMs;
     }
-    if (mainAudio && added == 1 && result != 0)
+    if (mainAudio && added == 1 && result != 0) {
+        if (audioType == SPA_DIO_AUDIO_TYPE_TELEPHONY)
+            siri_mixable_set_call_active(0);
         spa_stock_main_audio_end(stream, "prepare_failed");
+    }
     return result;
 }
 
@@ -4889,6 +4895,8 @@ HOOK_EXPORT void AudioStreamStop(void *stream, unsigned char drain)
         pthread_mutex_unlock(&spa_pcm_sink.lock);
     }
     real(stream, drain); /* workers and stock tornDown complete before unblocking */
+    if (mainAudio && audioType == SPA_DIO_AUDIO_TYPE_TELEPHONY)
+        siri_mixable_set_call_active(0);
     if (fastStop) {
         pthread_mutex_lock(&spa_pcm_sink.lock);
         if (spa_pcm_sink.stockMediaStopDiscardDepth > 0)
@@ -7759,6 +7767,7 @@ HOOK_EXPORT int snd_pcm_close(snd_pcm_t *handle)
         }
         pthread_mutex_unlock(&spa_pcm_sink.lock);
         if (wasMic2) {
+            siri_mixable_set_call_active(0);
             LOG_WARN(LOG_MODULE,
                      "audio capture: closed mic2_dio handle=%p reads=%llu "
                      "zero_reads=%llu had_nonzero=%d",
