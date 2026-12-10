@@ -34,6 +34,7 @@
 #include "media_transport.h"
 #include "../framework/logging.h"
 #include "../framework/state_trace.h"
+#include "../siri/siri_mixable_hook.h"
 #if HOOK_WIRELESS
 #include "../framework/http210_seams.h"
 #endif
@@ -5313,6 +5314,8 @@ HOOK_EXPORT int AudioStreamPrepare(void *stream)
     isNonEnt = mainAudio && audioType != SPA_DIO_AUDIO_TYPE_MEDIA &&
                audioType != SPA_DIO_AUDIO_TYPE_ALERT;
     if (isNonEnt) {
+        if (audioType == SPA_DIO_AUDIO_TYPE_TELEPHONY)
+            siri_mixable_set_call_active(1);
         prepStartNs = spa_monotonic_ns();
         pthread_mutex_lock(&spa_pcm_sink.lock);
         spa_pcm_sink.nonMediaPrepareStartNs = prepStartNs;
@@ -5328,8 +5331,11 @@ HOOK_EXPORT int AudioStreamPrepare(void *stream)
                  (int)audioType, (unsigned long long)prepMs, result);
         (void)prepMs;
     }
-    if (mainAudio && added == 1 && result != 0)
+    if (mainAudio && added == 1 && result != 0) {
+        if (audioType == SPA_DIO_AUDIO_TYPE_TELEPHONY)
+            siri_mixable_set_call_active(0);
         spa_stock_main_audio_end(stream, "prepare_failed");
+    }
     return result;
 }
 
@@ -5349,6 +5355,8 @@ HOOK_EXPORT void AudioStreamStop(void *stream, unsigned char drain)
         pthread_mutex_unlock(&spa_pcm_sink.lock);
     }
     real(stream, drain); /* workers and stock tornDown complete before unblocking */
+    if (mainAudio && audioType == SPA_DIO_AUDIO_TYPE_TELEPHONY)
+        siri_mixable_set_call_active(0);
     if (fastStop) {
         pthread_mutex_lock(&spa_pcm_sink.lock);
         if (spa_pcm_sink.stockMediaStopDiscardDepth > 0)
@@ -6133,6 +6141,9 @@ static int spa_pcm_sink_detached_pending(size_t *pendingOut)
  * remainder in one burst, so the next network/scheduler hiccup became an
  * audible underrun.  The APAP loop now calls this once per pump iteration and
  * applies TCP backpressure around the configured high-water mark. */
+static int32_t spa_siri_duck_q15(void);
+static void spa_siri_duck_s32(int32_t *samples, size_t count);
+
 static int spa_pcm_sink_write_one_detached_period(void)
 {
     static spa_snd_write_t realWrite;
@@ -6291,6 +6302,8 @@ static int spa_pcm_sink_write_one_detached_period(void)
         }
         if (!realWrite)
             realWrite = (spa_snd_write_t)dlsym(RTLD_NEXT, "snd_pcm_plugin_write");
+        spa_siri_duck_s32(spa_pcm_sink.scratch,
+                          (size_t)SPA_PCM_SINK_PERIOD_FRAMES * channels);
         written = spa_pcm_write_bounded(realWrite, handle, spa_pcm_sink.scratch,
                                          bytes, channels, 1, 1);
         if ((written == -EIO || written == -ETIMEDOUT) &&
@@ -7678,6 +7691,35 @@ static ssize_t spa_voice_write_boosted(spa_snd_write_t real, snd_pcm_t *handle,
     return real(handle, staged, size);
 }
 
+static int32_t spa_siri_duck_q15(void)
+{
+    static int initialized = 0;
+    static int32_t duck_q15 = 8192; /* -12 dB default */
+    if (!initialized) {
+        const char *v = getenv("CARPLAY_SIRI_MEDIA_DUCK_Q15");
+        if (v && v[0]) {
+            char *end = NULL;
+            long parsed = strtol(v, &end, 10);
+            if (end != v && *end == '\0' && parsed >= 0 && parsed <= 32768)
+                duck_q15 = (int32_t)parsed;
+        }
+        initialized = 1;
+    }
+    if (duck_q15 >= 32768 || !siri_mixable_is_active()) return 32768;
+    return duck_q15;
+}
+
+static void spa_siri_duck_s32(int32_t *samples, size_t count)
+{
+    int32_t q15 = spa_siri_duck_q15();
+    size_t i;
+    if (q15 >= 32768 || !samples) return;
+    for (i = 0; i < count; ++i) {
+        int64_t s = ((int64_t)samples[i] * (int64_t)q15) >> 15;
+        samples[i] = (int32_t)s;
+    }
+}
+
 HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, size_t size)
 {
     static spa_snd_write_t real;
@@ -7742,8 +7784,14 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
     sourceChannels = spa_pcm_sink.sourceChannels;
     outputChannels = spa_pcm_sink.outputChannels;
     if (!useBridge) {
+        int32_t duck_q15 = spa_siri_duck_q15();
         pthread_mutex_unlock(&spa_pcm_sink.lock);
-        written = real(handle, buffer, size);
+        if (duck_q15 < 32768 && buffer && size > 0 && (size & 1u) == 0u) {
+            written = spa_voice_write_boosted(real, handle, buffer, size,
+                                              (uint32_t)(duck_q15 >> 2));
+        } else {
+            written = real(handle, buffer, size);
+        }
         writeError = errno;
         spa_pcm_io_unlock();
         errno = writeError;
@@ -7874,6 +7922,7 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
      * the state lock into the real plugin write.  ioLock keeps scratch and the
      * handle stable until the call returns. */
     pthread_mutex_unlock(&spa_pcm_sink.lock);
+    spa_siri_duck_s32(spa_pcm_sink.scratch, frames * outputChannels);
     /* Physical QSA is configured natively for S32_LE (Q1.31 / 24-in-32), so
      * libasound passes these samples straight through to deva-ctrl-qc without
      * running a software S16->S32 conversion loop. */
@@ -8219,6 +8268,7 @@ HOOK_EXPORT int snd_pcm_close(snd_pcm_t *handle)
         }
         pthread_mutex_unlock(&spa_pcm_sink.lock);
         if (wasMic2) {
+            siri_mixable_set_call_active(0);
             LOG_WARN(LOG_MODULE,
                      "audio capture: closed mic2_dio handle=%p reads=%llu "
                      "zero_reads=%llu had_nonzero=%d",
