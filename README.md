@@ -128,6 +128,7 @@ Cars with the MMI's built-in amplifier play in stereo (**Spatial Audio** and **U
 - **Pin CarPlay apps to buttons `1–8`.** Open **CarPlay settings → Controls → Assign App to Favorite**, highlight any app from the connected iPhone, and press-and-hold a physical preset button `1–8` to save it with its native icon for one-touch launching.
 - **Calls on the Virtual Cockpit phone tab.** Displays caller name and number, timer, recent calls and favourites, with steering-wheel answer/reject/end plus hold, mute, call waiting and keypad dialling (caller photos are not available).
 - **Short-press Siri.** Tap the steering-wheel voice button briefly while CarPlay is connected to open Siri (a long press still works).
+- **Mixable Siri audio (wired & wireless).** Siri speaks over music without interrupting playback (`AudioAux` → `ann3_dio_ann`), while steering-wheel Siri voice capture uses Audi's native Nuance SSE (`Siri_1.bsd`) processing over both wired PCM and wireless Opus + AEAD. [Mixable Siri audio](docs/altscreen-and-video/SIRI_MIXABLE_AUDIO.md)
 - **Parking sensors beside CarPlay.** Shows the PDC overlay alongside CarPlay instead of covering the entire screen.
 - **Vehicle telemetry, USB reconnection & video pacing.** Sends wheel speed, fuel range, outside temperature and low-fuel warnings to iOS; fixes USB replug hangs; caps main-screen decode and display queues to two commands each on supported firmware ([verified decoder patches](docs/altscreen-and-video/DECODER_QUEUE_PATCH.md)).
 
