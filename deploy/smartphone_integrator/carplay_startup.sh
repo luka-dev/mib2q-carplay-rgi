@@ -6,6 +6,22 @@
 DIODIR=${DIODIR:-/mnt/app/eso/bin/apps}
 H=${H:-/mnt/app/root/hooks}
 WLOG=${WLOG:-/tmp/carplay_wrapper.log}
+# Native owner publication needs filesystem rename (qnx4 /ramdisk/var/run; QNX /tmp lacks it).
+if [ -d /ramdisk/var/run ] && [ -w /ramdisk/var/run ]; then
+    export OWNER_FILE=${OWNER_FILE:-/ramdisk/var/run/.carplay_dio_generation}
+else
+    export OWNER_FILE=${OWNER_FILE:-/mnt/persist/.carplay_dio_generation}
+fi
+export CP_AIRPLAY_PORT=5000
+export CARPLAY_REQUIRE_BRIDGE_QUIESCE=1
+# Claim dio ownership before publishing the generation or forking its monitor.
+# The helper keeps both lock descriptors across this script and exec dio_manager.
+if [ "${CARPLAY_DIO_OWNER_CLAIMED:-0}" != 1 ] && [ -x "$H/dio_owner_exec" ]; then
+    export CARPLAY_DIO_PUBLISH_OWNER=1
+    OWNER_MODE=${CARPLAY_DIO_OWNER_MODE:-wired}
+    case "$OWNER_MODE" in wired|wireless) ;; *) exit 78 ;; esac
+    exec "$H/dio_owner_exec" "$OWNER_MODE" "$H/carplay_startup.sh" "$@"
+fi
 OWNER_FILE=${OWNER_FILE:-/tmp/carplay_supervisor.owner}
 DIO_PID=$$
 MONITOR_PID=
@@ -37,27 +53,48 @@ trap 'startup_fail' 1 2 15
 cd "$DIODIR" 2>/dev/null || startup_fail
 
 # Never expose a partially-written owner file to an older monitor.
-OWNER_STAGE=${OWNER_FILE}.${DIO_PID}
-echo "$DIO_PID" > "$OWNER_STAGE" || startup_fail
-mv "$OWNER_STAGE" "$OWNER_FILE" || startup_fail
+if [ "${CARPLAY_DIO_GENERATION_PUBLISHED:-0}" != 1 ]; then
+    OWNER_STAGE=${OWNER_FILE}.${DIO_PID}
+    echo "$DIO_PID" > "$OWNER_STAGE" || startup_fail
+    mv "$OWNER_STAGE" "$OWNER_FILE" || startup_fail
+fi
 echo "===== CarPlay generation pid=$DIO_PID ppid=${PPID:-unknown} =====" >> "$WLOG"
 
 # The NCM generation this session starts on, for carplay_ncm_cleanup.sh (SI's
 # otgStackCleanupScript): only that carplay0 may be destroyed after this session.
 NCM_GEN=
-[ -r /tmp/ncm_generation_carplay0 ] && read NCM_GEN < /tmp/ncm_generation_carplay0
-if [ -n "$NCM_GEN" ]; then
-    echo "$NCM_GEN" > /tmp/ncm_session_generation.$DIO_PID && mv -f /tmp/ncm_session_generation.$DIO_PID /tmp/ncm_session_generation
-else
-    rm -f /tmp/ncm_session_generation
+if [ "${CARPLAY_DIO_OWNER_MODE:-}" != wireless ]; then
+    [ -r /tmp/ncm_generation_carplay0 ] && read NCM_GEN < /tmp/ncm_generation_carplay0
+    if [ -n "$NCM_GEN" ]; then
+        echo "$NCM_GEN" > /tmp/ncm_session_generation.$DIO_PID && mv -f /tmp/ncm_session_generation.$DIO_PID /tmp/ncm_session_generation
+    else
+        rm -f /tmp/ncm_session_generation
+    fi
 fi
 
-LD_PRELOAD= "$H/carplay_monitor.sh" "$DIO_PID" </dev/null >>"$WLOG" 2>&1 &
-MONITOR_PID=$!
+if [ "${CARPLAY_DIO_OWNER_MODE:-}" != wireless ] || [ -n "${CP_SI_EPOCH:-}" ]; then
+    LD_PRELOAD= "$H/carplay_monitor.sh" "$DIO_PID" </dev/null >>"$WLOG" 2>&1 &
+    MONITOR_PID=$!
+fi
 
 # Only dio_manager receives the hook. The monitor and both renderers explicitly
 # clear LD_PRELOAD.
-export LD_PRELOAD="$H/libcarplay_hook.so"
+if [ "${CARPLAY_DIO_OWNER_MODE:-}" = wireless ]; then
+    CP_ENV=${CP_ENV_FILE:-${CP_CONFIG:-/mnt/persist/carplay/wireless_carplay.env}}
+    [ -r "$CP_ENV" ] || CP_ENV=$H/wireless_carplay.env
+    [ -r "$CP_ENV" ] || startup_fail
+    . "$CP_ENV" || startup_fail
+    export CARPLAY_DIO_OWNER_MODE=wireless
+    if [ -n "${CP_SI_EPOCH:-}" ]; then
+        export CP_MDNS_MANAGED=1
+        export CP_MDNS_BINARY=${CP_MDNS_BINARY:-/mnt/app/armle/usr/sbin/mdnsd}
+    fi
+    WIRELESS_HOOK=${CP_WIRELESS_HOOK:-$H/libcarplay_hook.so}
+    [ -r "$WIRELESS_HOOK" ] || startup_fail
+    export LD_PRELOAD="$WIRELESS_HOOK"
+else
+    export LD_PRELOAD="$H/libcarplay_hook.so"
+fi
 
 # Native cluster altScreen (stream 111).
 export ALTSCREEN_HANDLE_ALT=1
@@ -116,6 +153,11 @@ export AUDIO_SCENE_MASK_BLOB="$H/scene_masknet_c.bin"
 export AUDIO_SPATIAL_CODEC_LIB="$H/libcarplay_apac.so"
 
 echo "[startup] exec dio_manager pid=$DIO_PID monitor=$MONITOR_PID" >> "$WLOG"
+# Resolve dio_manager's libairplay.so from the installed MU1316 app image.
+if [ "${CARPLAY_DIO_OWNER_MODE:-}" = wireless ] && [ -n "${CP_WIRELESS_APAC:-}" ]; then
+    export AUDIO_SPATIAL_CODEC_LIB="$CP_WIRELESS_APAC"
+fi
+export LD_LIBRARY_PATH=/mnt/app/eso/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 exec "$DIODIR/dio_manager" "$@"
 
 # Preflight makes this reachable only for an exec/runtime loader failure.

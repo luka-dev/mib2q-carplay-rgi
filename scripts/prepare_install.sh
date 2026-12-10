@@ -132,7 +132,6 @@ for req in \
     "$PROJECT_DIR/wireless/integration/out/mdns_probe" \
     "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" \
     "$PROJECT_DIR/wireless/integration/out/carplay_install_prep" \
-    "$PROJECT_DIR/wireless/integration/out/carplay_startup.stock210.offline.sh" \
     "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" \
     "$PROJECT_DIR/wireless/integration/pf_reload_wireless.sh" \
     "$PROJECT_DIR/wireless/integration/rc_local_manage.sh"; do
@@ -152,7 +151,7 @@ cp "$PROJECT_DIR/wireless/integration/out/wireless_runtime" "$WSTAGE/hooks/wirel
 cp "$PROJECT_DIR/wireless/integration/out/mdns_probe" "$WSTAGE/hooks/mdns_probe"
 cp "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" "$WSTAGE/hooks/wireless_autoconf"
 cp "$PROJECT_DIR/wireless/integration/out/carplay_install_prep" "$WSTAGE/hooks/carplay_install_prep"
-cp "$PROJECT_DIR/wireless/integration/out/carplay_startup.stock210.offline.sh" "$WSTAGE/hooks/carplay_startup.sh"
+cp "$SI/carplay_startup.sh" "$WSTAGE/hooks/carplay_startup.sh"
 cp "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" "$WSTAGE/hooks/wireless_si_runtime.sh"
 cp "$PROJECT_DIR/wireless/integration/pf_reload_wireless.sh" "$WSTAGE/hooks/pf_reload_wireless.sh"
 cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$WSTAGE/hooks/rc_local_manage.sh"

@@ -134,30 +134,33 @@ def main() -> None:
         parser.error("--stock210 requires --property-handoff")
     raw = args.source.read_bytes()
     source = raw.decode()
-    if (source.count(CHECK) != 1 or source.count(OLD_PRELOAD) != 1 or
-            source.count(OWNER_ANCHOR) != 1 or source.count(OWNER_SOURCE) != 1 or
-            source.count(NCM_SOURCE) != 1 or source.count(MONITOR_SOURCE) != 1 or
-            source.count(EXEC_DIO) != 1):
-        raise RuntimeError("wrapper preload or file guard is not unique")
-    candidate = (source.replace(OWNER_ANCHOR, OWNER_ANCHOR + OWNER_TRAMPOLINE)
-                       .replace(OWNER_SOURCE, OWNER_PUBLISHED)
-                       .replace(NCM_SOURCE, NCM_WIRELESS_GUARD)
-                       .replace(MONITOR_SOURCE, MONITOR_WIRELESS_GUARD)
-                       .replace(OLD_PRELOAD, NEW_PRELOAD)
-                       .replace(EXEC_DIO, EXEC_DIO_WITH_AIRPLAY))
-    if args.property_handoff:
-        candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + QUIESCE_EXPORT)
-    if args.stock210:
-        candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + STOCK210_EXPORT)
-    if (candidate.replace(OWNER_TRAMPOLINE, "")
-                 .replace(QUIESCE_EXPORT, "")
-                 .replace(STOCK210_EXPORT, "")
-                 .replace(OWNER_PUBLISHED, OWNER_SOURCE)
-                 .replace(NCM_WIRELESS_GUARD, NCM_SOURCE)
-                 .replace(MONITOR_WIRELESS_GUARD, MONITOR_SOURCE)
-                 .replace(NEW_PRELOAD, OLD_PRELOAD)
-                 .replace(EXEC_DIO_WITH_AIRPLAY, EXEC_DIO)) != source:
-        raise RuntimeError("candidate has changes outside the owner guard/preload")
+    if "CARPLAY_DIO_OWNER_CLAIMED" in source:
+        candidate = source
+    else:
+        if (source.count(CHECK) != 1 or source.count(OLD_PRELOAD) != 1 or
+                source.count(OWNER_ANCHOR) != 1 or source.count(OWNER_SOURCE) != 1 or
+                source.count(NCM_SOURCE) != 1 or source.count(MONITOR_SOURCE) != 1 or
+                source.count(EXEC_DIO) != 1):
+            raise RuntimeError("wrapper preload or file guard is not unique")
+        candidate = (source.replace(OWNER_ANCHOR, OWNER_ANCHOR + OWNER_TRAMPOLINE)
+                           .replace(OWNER_SOURCE, OWNER_PUBLISHED)
+                           .replace(NCM_SOURCE, NCM_WIRELESS_GUARD)
+                           .replace(MONITOR_SOURCE, MONITOR_WIRELESS_GUARD)
+                           .replace(OLD_PRELOAD, NEW_PRELOAD)
+                           .replace(EXEC_DIO, EXEC_DIO_WITH_AIRPLAY))
+        if args.property_handoff:
+            candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + QUIESCE_EXPORT)
+        if args.stock210:
+            candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + STOCK210_EXPORT)
+        if (candidate.replace(OWNER_TRAMPOLINE, "")
+                     .replace(QUIESCE_EXPORT, "")
+                     .replace(STOCK210_EXPORT, "")
+                     .replace(OWNER_PUBLISHED, OWNER_SOURCE)
+                     .replace(NCM_WIRELESS_GUARD, NCM_SOURCE)
+                     .replace(MONITOR_WIRELESS_GUARD, MONITOR_SOURCE)
+                     .replace(NEW_PRELOAD, OLD_PRELOAD)
+                     .replace(EXEC_DIO_WITH_AIRPLAY, EXEC_DIO)) != source:
+            raise RuntimeError("candidate has changes outside the owner guard/preload")
     output = HANDOFF_OUT if args.property_handoff else OUT
     if args.stock210:
         output = OUT.parent / "carplay_startup.stock210.offline.sh"
