@@ -1303,19 +1303,29 @@ static int _StartDecoder(ScreenSink *me) {
     OMX_U32 i, outCount;
     int waitRc;
     int wasLoaderReady = 0;
+    int warmReconnect = me->present && me->presentOutCount > 0 &&
+                        me->presentWidth == me->width && me->presentHeight == me->height;
     uint64_t begin = _NowMs(), sourcesReady;
-    fprintf(stderr, "altscreen_render[qnx]: decoder start begin at %llu ms\n",
-            (unsigned long long)begin);
+    fprintf(stderr, "altscreen_render[qnx]: decoder start begin at %llu ms (warm=%d)\n",
+            (unsigned long long)begin, warmReconnect);
     if (me->present) {
-        pthread_mutex_lock(&me->lock);
-        wasLoaderReady = me->loaderReady;
-        pthread_mutex_unlock(&me->lock);
-        if (_StartLoader(me) != 0) goto fail;
+        if (warmReconnect) {
+            pthread_mutex_lock(&me->lock);
+            me->loaderReady = 1;
+            pthread_mutex_unlock(&me->lock);
+            wasLoaderReady = 1;
+        } else {
+            pthread_mutex_lock(&me->lock);
+            wasLoaderReady = me->loaderReady;
+            pthread_mutex_unlock(&me->lock);
+            if (_StartLoader(me) != 0) goto fail;
+        }
     }
     {
         long settleMs = 0;
         const char *es = getenv("ALTSCREEN_OMX_SETTLE_MS");
-        if (es && *es) settleMs = atol(es);
+        if (warmReconnect) settleMs = 0L;
+        else if (es && *es) settleMs = atol(es);
 #if defined(__QNX__) && !defined(__APPLE__)
         else settleMs = wasLoaderReady ? 400L : 2000L;
 #endif
