@@ -480,7 +480,7 @@ static void cluster_url_policy(void) {
     alt_layout_set(ALT_LAYOUT_RIGHT);
     alt_zone_mode_set(ALT_ZONE_FULLSCREEN);
 }
-/* The marker is read by alt_settings_reload (hook init and every SETUP), with or
+/* The marker is re-read by alt_url_diag_refresh (hook init and every SETUP), with or
  * without a settings file, and disarms again once it is gone. */
 static void url_diag_marker(void) {
     const char *dir = getenv("TMPDIR");
@@ -491,15 +491,15 @@ static void url_diag_marker(void) {
     fd = mkstemp(alt_test_url_diag_marker);
     assert(fd >= 0);
     close(fd);
-    alt_settings_reload();
+    alt_url_diag_refresh();
     assert(alt_url_diag_get() == 1);
-    alt_settings_reload();
+    alt_url_diag_refresh();
     assert(alt_url_diag_get() == 1);
     assert(!unlink(alt_test_url_diag_marker));
-    alt_settings_reload();
+    alt_url_diag_refresh();
     assert(alt_url_diag_get() == 0);
     alt_test_url_diag_marker[0] = '\0';
-    alt_settings_reload();
+    alt_url_diag_refresh();
     assert(alt_url_diag_get() == 0);
 }
 static unsigned count_show_ui_from(unsigned from) {
@@ -509,7 +509,7 @@ static unsigned count_show_ui_from(unsigned from) {
             ++count;
     return count;
 }
-static void wait_show_ui(unsigned from, unsigned target) {
+static void wait_show_ui_from(unsigned from, unsigned target) {
     struct timespec until;
     alt_deadline_after_ms(&until, 1500);
     pthread_mutex_lock(&test_lock);
@@ -546,6 +546,12 @@ static void url_diag_cfg_resend(void) {
     assert(fd >= 0);
     close(fd);
     assert(!alt_url_diag_get());
+    /* The first CMD_ALT_CFG of a session is the bus sync: it sets the state and sends no
+     * showUI.  Take it with the baseline state so the toggles below are measured. */
+    {
+        uint8_t sync[3] = {1, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_CENTER};
+        cfg_on_cmd(0, 0, sync, sizeof(sync), NULL);
+    }
     pthread_mutex_lock(&test_lock);
     from = sent_count;
     pthread_mutex_unlock(&test_lock);
@@ -563,7 +569,7 @@ static void url_diag_cfg_resend(void) {
     cfg[2] = ALT_LAYOUT_RIGHT;
     cfg_on_cmd(0, 0, cfg, sizeof(cfg), NULL);
     assert(shown_url() == alt_cluster_url() && !strcmp(shown_url(), expect[3]));
-    wait_show_ui(from, 4);
+    wait_show_ui_from(from, 4);
     /* The view-area ack for a fullscreen switch keeps the armed pointer: nothing
      * queued.  Disarmed, the same ack for the compact zone does re-send. */
     block_worker();
@@ -585,7 +591,7 @@ static void url_diag_cfg_resend(void) {
     assert(g_alt_commands.count == 1 && g_alt_commands.items[0].key == ALT_COMMAND_SHOW_UI);
     pthread_mutex_unlock(&g_alt_cmd_lock);
     unblock_worker();
-    wait_show_ui(from, 5);
+    wait_show_ui_from(from, 5);
     pthread_mutex_lock(&test_lock);
     for (unsigned i = from; i < sent_count; ++i)
         if (!strcmp(sent[i].type, "showUI")) {
@@ -658,7 +664,7 @@ static void nav_card_live(void) {
     altscreen_nav_card_update(1, "Waze");                 /* unchanged: nothing */
     altscreen_nav_card_update(0, "Google Maps");
     assert(!alt_nav_card_get() && !strcmp(shown_url(), map));
-    wait_show_ui(from, 2);
+    wait_show_ui_from(from, 2);
     alt_nav_card_pref_set(0);
     altscreen_nav_card_update(1, "Waze");                 /* recorded, map kept */
     assert(alt_nav_card_get() == 1 && !strcmp(alt_cluster_url(), map));

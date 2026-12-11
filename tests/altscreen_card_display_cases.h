@@ -381,9 +381,9 @@ static void scenario_card_dict(void)
     assert(!g_advert_card && g_advert_legacy && t_arrcount(g_advert_displays) == 2);
     assert(!alt_card_seq_for_session(sess) && t_armed() && t_log_has("ignored (legacy advert armed)"));
     t_touch(t_legacy, 0);
-    setenv("MHI2Q_DIO_OWNER_MODE", "wireless", 1);
+    setenv("CARPLAY_DIO_OWNER_MODE", "wireless", 1);
     assert(alt_card_armed_for_advert(0) == 0 && t_log_has("ignored (wireless owner)"));
-    unsetenv("MHI2Q_DIO_OWNER_MODE");
+    unsetenv("CARPLAY_DIO_OWNER_MODE");
     assert(alt_card_armed_for_advert(0) == 1);
     t_end(sess);
 
