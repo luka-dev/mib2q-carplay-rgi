@@ -77,7 +77,7 @@ To uninstall, copy the contents of `uninstall_MoreIncredibleBash/` onto the card
 
 Download `logging_*.zip` from **Assets** in the [latest release](https://github.com/luka-dev/mib2q-carplay-rgi/releases/latest). Extract the ZIP, copy the `mod` folder from `logging_MoreIncredibleBash/` to the root of the M.I.B. SD card and run it through the same menu entry used for installation.
 
-Without a MIBSI trigger file (below), it deletes nothing on the unit or the card.
+Without a MIBSI trigger file (below), it does not remove or change any MIBSI file on the unit or the card. It only saves logs and sets or clears the diagnostic markers, and renames a spent `card_display.txt` trigger (see the script header).
 
 ```mermaid
 flowchart LR
