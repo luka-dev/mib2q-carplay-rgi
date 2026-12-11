@@ -971,15 +971,8 @@ static void cluster_capture_native(const void *data, uint32_t length)
 }
 #endif
 
-/* alt_waze_card settings file and the bare-root test switch: QNX paths only, like the
- * diagnostic markers below; host builds read no file unless a test predefines the path. */
-#ifndef ALT_SETTINGS_FILE
-#if defined(__QNX__) || defined(__QNXNTO__)
-#define ALT_SETTINGS_FILE "/tmp/carplay_settings"
-#else
-#define ALT_SETTINGS_FILE ((const char *)0)
-#endif
-#endif
+/* The bare-root test switch: QNX paths only, like the diagnostic markers below; host
+ * builds read no file unless a test predefines the path. */
 #ifndef ALT_BARE_ROOT_MARKER
 #if defined(__QNX__) || defined(__QNXNTO__)
 #define ALT_BARE_ROOT_MARKER "/tmp/carplay_bare_root_url"
@@ -1030,7 +1023,6 @@ enum { ALT_ROLE_MAP = 0, ALT_ROLE_CARD = 1 };
 static const char *const alt_card_marker_path = ALT_CARD_DISPLAY_MARKER;
 static const char *const alt_url_diag_marker_path = ALT_URL_DIAG_MARKER;
 static const char *const alt_advert_legacy_marker_path = ALT_ADVERT_LEGACY_MARKER;
-static const char *const alt_settings_file_path = ALT_SETTINGS_FILE;
 static const char *const alt_bare_root_marker_path = ALT_BARE_ROOT_MARKER;
 
 enum {
@@ -1068,28 +1060,14 @@ static void alt_url_diag_refresh(void)
     }
 }
 /* Third-party navigation turn card (Waze): g_alt_nav_card is the live source state
- * from rgd_hook.c (altscreen_nav_card_update), g_alt_nav_card_pref the
- * alt_waze_card=0|1 setting (default on). */
+ * from rgd_hook.c (altscreen_nav_card_update), g_alt_nav_card_pref the card
+ * preference.  It is on and no input on the unit changes it (the CMD_ALT_CFG payload
+ * has no field for it); alt_nav_card_pref_set is the test hook. */
 static volatile int g_alt_nav_card;
 static volatile int g_alt_nav_card_pref = 1;
 static int alt_nav_card_get(void) { return __atomic_load_n(&g_alt_nav_card, __ATOMIC_ACQUIRE); }
 static int alt_nav_card_pref_get(void) { return __atomic_load_n(&g_alt_nav_card_pref, __ATOMIC_ACQUIRE); }
 static void alt_nav_card_pref_set(int v) { __atomic_store_n(&g_alt_nav_card_pref, v ? 1 : 0, __ATOMIC_RELEASE); }
-/* alt_waze_card=0|1 from the settings file: the CMD_ALT_CFG bus payload carries only
- * enable/url/layout.  Missing file or key keeps the default (on). */
-static void alt_settings_file_load(void)
-{
-    FILE *f;
-    char line[64];
-    int val;
-    if (!alt_settings_file_path) return;
-    f = fopen(alt_settings_file_path, "r");
-    if (!f) return;
-    while (fgets(line, sizeof(line), f)) {
-        if (sscanf(line, "alt_waze_card=%d", &val) == 1 && (val == 0 || val == 1)) alt_nav_card_pref_set(val);
-    }
-    fclose(f);
-}
 static int alt_user_enable_get(void) { return __atomic_load_n(&g_alt_user_enable, __ATOMIC_ACQUIRE); }
 static void alt_user_enable_set(int v) { __atomic_store_n(&g_alt_user_enable, v ? 1 : 0, __ATOMIC_RELEASE); }
 static int alt_url_mode_get(void) { return __atomic_load_n(&g_alt_url_mode, __ATOMIC_ACQUIRE); }
@@ -1106,7 +1084,6 @@ static void alt_layout_set(int v)
 static void alt_settings_wait(void)
 {
     alt_url_diag_refresh();
-    alt_settings_file_load();
     if (__atomic_load_n(&g_alt_cfg_received, __ATOMIC_ACQUIRE)) return;
     pthread_mutex_lock(&g_alt_cfg_lock);
     if (!g_alt_cfg_received && !g_alt_cfg_timed_out) {
@@ -3366,7 +3343,7 @@ void altscreen_nav_card_update(int on, const char *source)
     on = on ? 1 : 0;
     if (__atomic_exchange_n(&g_alt_nav_card, on, __ATOMIC_ACQ_REL) == on) return;
     if (!alt_nav_card_pref_get()) {
-        LOG_WARN(LOG_MODULE, "alt: nav source \"%s\" card=%d (alt_waze_card=0: map kept)",
+        LOG_WARN(LOG_MODULE, "alt: nav source \"%s\" card=%d (card preference off: map kept)",
                  source ? source : "", on);
         return;
     }
