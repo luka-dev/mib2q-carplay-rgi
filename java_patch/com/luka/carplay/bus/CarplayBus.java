@@ -56,6 +56,7 @@ public final class CarplayBus {
     public static final int EVT_VEHICLE_STATUS_SUB = 0x0046; /* sticky binary: [u8 want_mask] */
     public static final int EVT_APPLINKS_CATALOG   = 0x0047; /* sticky text: state, n, a.<i> */
     public static final int EVT_APPLINKS_ICON      = 0x0048; /* text: bundle, hash, path */
+    public static final int EVT_AUDIO_FORMAT       = 0x0049; /* sticky binary: [u8 fmt 0=none 1=2.0 2=5.1 3=5.1.2] */
 
     /* commands Java -> hook (mirror bus_protocol.h) */
     public static final int CMD_SYNC_REQ       = 0x0100;   /* replay all sticky state       */
@@ -66,12 +67,12 @@ public final class CarplayBus {
     public static final int CMD_TEL            = 0x0117;   /* [u8 action][u8 on]: 1 = mute, 2 = hold */
     public static final int CMD_VEHICLE        = 0x0118;   /* LE [u8 ver=1][u8 valid][u16 speed cm/s][u8 gear][u16 range km][i16 temp 0.1C][u8 warn][u32 ms] */
     public static final int CMD_UPMIX          = 0x0119;   /* [u8 level 0 off..4 aggressive], MMI CarPlay settings "UpMix" */
-    public static final int CMD_SPATIAL        = 0x011A;   /* [u8 enable 0=off 1=on], MMI CarPlay settings "Spatial Audio" */
+    public static final int CMD_SPATIAL        = 0x011A;   /* [u8 mode 0=off 1=on/max 2=5.1-cap], MMI "Spatial Audio" */
     public static final int CMD_ALT_CFG        = 0x011B;   /* [u8 altscreen 0/1][u8 url_mode 0/1][u8 layout 0..2] */
     public static final int CMD_PINCH_INPUT    = 0x011C;   /* binary: [u32 BE tok][u8 op][4*u16 LE] */
     public static final int CMD_CURSOR_STATE   = 0x011D;   /* binary: [u8 flags][u16 LE x][u16 LE y][u8 alpha][4B rsvd=0] */
+    public static final int CMD_AUDIO_CFG      = 0x011E;   /* binary: [u8 height20 0/1][u8 height51 0/1] */
     public static final int CMD_APPLINKS_REFRESH = 0x011F; /* [u8 1] or ASCII bundleID */
-    /* 0x011E reserved (formerly CMD_CURSOR_MAGNET). */
 
     public interface Listener {
         void onFrame(int type, int flags, byte[] payload, int len);

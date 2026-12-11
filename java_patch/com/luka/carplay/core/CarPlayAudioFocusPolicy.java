@@ -138,11 +138,15 @@ public final class CarPlayAudioFocusPolicy {
 
     /** Called at the end of AudioManager$AudioFocusClient$1.run() for terminal 0. */
     public static void onAudioFocusChanged(int appId, boolean isTerminalMode, IAudioManager mgr) {
+        boolean isCpAudio = isTerminalMode || appId == APP_TERMINALMODE_UI || appId == APP_TERMINALMODE_AUDIO;
+        try {
+            com.luka.carplay.tone.SoundProcessingProfiles.onAudioFocusSourceChanged(isCpAudio);
+        } catch (Throwable ignored) { }
         IContext ctx;
         int persistTarget = -1;
         synchronized (LOCK) {
             ctx = context;
-            if (isTerminalMode || appId == APP_TERMINALMODE_UI || appId == APP_TERMINALMODE_AUDIO) {
+            if (isCpAudio) {
                 bootHoldPending = false;
                 awaitingBootFocusAck = false;
                 bootStaleFocusAbsorbed = false;

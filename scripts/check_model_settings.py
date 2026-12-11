@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Every knob a models/*/settings.json records must match the shipped startup script.
+"""Every knob a models/*/settings.json records must match the shipped runtime env.
 
-usage: check_model_settings.py deploy/smartphone_integrator/carplay_startup.sh models/*/settings.json
+usage: check_model_settings.py deploy/smartphone_integrator/carplay.env models/*/settings.json
 A knob with value null must be unset (not exported) there.  Exit 1 on any drift.
 """
 import json

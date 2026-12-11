@@ -177,6 +177,8 @@ public final class CarPlayApp {
         if (triggerFuelSession) {
             try { CarPlayFuelSearch.session(true); }
             catch (Throwable t) { Log.w(TAG, "fuel search session: " + t); }
+            try { com.luka.carplay.tone.SoundProcessingProfiles.onCarPlayConnected(true); }
+            catch (Throwable t) { Log.w(TAG, "sound profiles activate: " + t); }
         }
         if (triggerBtGuardActivate) {
             notifyBtGuardAsync(true);
@@ -221,6 +223,8 @@ public final class CarPlayApp {
         /* Hide/release cursor visual outside lock without destroying CursorPad.current,
          * so a transient TMDevice INVALID -> ACTIVE bounce does not kill touchpad input. */
         if (wasActive) {
+            try { com.luka.carplay.tone.SoundProcessingProfiles.onCarPlayConnected(false); }
+            catch (Throwable t) { Log.w(TAG, "sound profiles deactivate: " + t); }
             try { CarPlayFuelSearch.session(false); }
             catch (Throwable t) { Log.w(TAG, "fuel search session clear: " + t); }
             try { CursorPad.hideOnDeactivate(); }

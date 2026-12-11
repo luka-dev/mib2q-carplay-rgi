@@ -898,11 +898,13 @@ static void *test_dlsym(void *scope, const char *name)
 
 /* CF boundaries for the real final SETUP and /info callbacks. */
 struct contract_array { const char *items[3]; long count; };
-struct contract_dict { void *features, *enabled, *info; };
+struct contract_dict { void *features, *enabled, *info, *dcx; };
 static int contract_alloc_fail, contract_info_string_fail, contract_allocations;
 static struct contract_dict contract_empty_info;
 static char contract_info_key[] = "mainBufferedInfo";
-static int contract_key_refs, contract_info_refs;
+static char contract_dcx_key[] = "DCXEnabled";
+static int contract_bool_true = 1;
+static int contract_key_refs, contract_info_refs, contract_dcx_key_refs;
 static void *contract_string(void *allocator, const char *text, uint32_t encoding)
 {
     if ((contract_info_string_fail == 1 && !strcmp(text, "mainBufferedInfo")) ||
@@ -911,17 +913,23 @@ static void *contract_string(void *allocator, const char *text, uint32_t encodin
         ++contract_key_refs;
         return contract_info_key;
     }
+    if (!strcmp(text, "DCXEnabled")) {
+        ++contract_dcx_key_refs;
+        return contract_dcx_key;
+    }
     return fake_string(allocator, text, encoding);
 }
 static const void *contract_retain(const void *p)
 {
     if (p == contract_info_key) ++contract_key_refs;
+    if (p == contract_dcx_key) ++contract_dcx_key_refs;
     if (p == &contract_empty_info) ++contract_info_refs;
     return p;
 }
 static void contract_release(const void *p)
 {
     if (p == contract_info_key) assert(--contract_key_refs >= 0);
+    if (p == contract_dcx_key) assert(--contract_dcx_key_refs >= 0);
     if (p == &contract_empty_info) assert(--contract_info_refs >= 0);
 }
 static int contract_equal(const void *a, const void *b)
@@ -932,13 +940,19 @@ static void *contract_dict_get(const void *p, const void *key)
     if (!strcmp(key, "features")) return d->features;
     if (!strcmp(key, "enabledFeatures")) return d->enabled;
     if (!strcmp(key, "mainBufferedInfo")) return d->info;
+    if (!strcmp(key, "DCXEnabled")) return d->dcx;
     return NULL;
 }
 static void contract_dict_set(void *p, const void *key, const void *value)
 {
     struct contract_dict *d = p;
-    assert(!strcmp(key, "mainBufferedInfo"));
-    d->info = (void *)value;
+    if (!strcmp(key, "mainBufferedInfo")) {
+        d->info = (void *)value;
+    } else if (!strcmp(key, "DCXEnabled")) {
+        d->dcx = (void *)value;
+    } else {
+        assert(0 && "unexpected contract dict key");
+    }
 }
 static void *contract_dict_create(void *allocator, long capacity,
                                    const void *keys, const void *values)
@@ -946,6 +960,7 @@ static void *contract_dict_create(void *allocator, long capacity,
     (void)allocator; (void)capacity; (void)keys; (void)values;
     ++contract_allocations;
     if (contract_alloc_fail) return NULL;
+    contract_empty_info.dcx = NULL;
     ++contract_info_refs;
     return &contract_empty_info;
 }
@@ -959,8 +974,8 @@ static void buffered_contract_tests(void)
     struct contract_array offered = {{"mainBuffered", "altScreen"}, 2};
     struct contract_array accepted = {{"altScreen", "mainBuffered"}, 2};
     struct contract_array removed = {{"altScreen"}, 1};
-    struct contract_dict request = {&offered, NULL, NULL};
-    struct contract_dict response = {NULL, &accepted, NULL};
+    struct contract_dict request = {&offered, NULL, NULL, NULL};
+    struct contract_dict response = {NULL, &accepted, NULL, NULL};
     struct contract_dict info = {0};
     int session_a, session_b, allocations;
     hook_setup_ctx_t setup = {0};
@@ -969,11 +984,14 @@ static void buffered_contract_tests(void)
     cfa_dictm = contract_dict_create;
     cfa_arrcount = contract_array_count; cfa_arridx = contract_array_index;
     cfa_retain = contract_retain; cfa_rel = contract_release;
+    cfa_bool_true = &contract_bool_true;
     setup.session = &session_a; setup.request = &request; setup.response = &response;
     setup.sequence = spa_contract_sequence + 1;
 
     spa_on_setup_response_final(&setup);
     assert(!setup.result && spa_mainbuffered_session == &session_a);
+    assert(contract_empty_info.dcx == &contract_bool_true && spa_mainbuffered_dcx == 1);
+    assert(contract_dcx_key_refs == 0);
     assert(!spa_buffered_wireless_offer(&session_a)); /* no HTTP receiver */
     void *dispatcher=NULL;
     spa103_http_process_slot=&dispatcher;
@@ -1050,9 +1068,18 @@ static void buffered_contract_tests(void)
     spa_teardown_buffered_receiver(&session_a, NULL);
     assert(spa_mainbuffered_session == &session_b);
     spa_teardown_buffered_receiver(&session_b, NULL);
-    assert(!spa_mainbuffered_info_key && !spa_mainbuffered_info_value);
-    assert(!contract_key_refs && !contract_info_refs);
-    puts("audio_interposer_test: final mainBuffered/info pairing, allocation and stale-session PASS");
+    assert(!spa_mainbuffered_info_key && !spa_mainbuffered_info_value && !spa_mainbuffered_dcx);
+    assert(!contract_key_refs && !contract_info_refs && !contract_dcx_key_refs);
+
+    /* Without kCFLBooleanTrue resolved, mainBufferedInfo still pairs cleanly without DCXEnabled. */
+    request.features = &offered;
+    cfa_bool_true = NULL; setup.session = &session_a; setup.result = 0; setup.sequence += 2;
+    spa_on_setup_response_final(&setup);
+    assert(!setup.result && spa_mainbuffered_session == &session_a);
+    assert(!contract_empty_info.dcx && !spa_mainbuffered_dcx);
+    spa_teardown_buffered_receiver(&session_a, NULL);
+    assert(!contract_key_refs && !contract_info_refs && !contract_dcx_key_refs);
+    puts("audio_interposer_test: final mainBuffered/info pairing, DCXEnabled, allocation and stale-session PASS");
 }
 /* Fixture bytes/addresses come from the stock images, not the profile table.
  * Each invocation is a fresh process, including the cached rejection cases. */

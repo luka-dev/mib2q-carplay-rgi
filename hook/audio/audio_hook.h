@@ -182,14 +182,22 @@ static inline int spa_type103_audio_buffer_size_for_offer(int64_t selectedIndex,
  * the hook may inspect files, initialise logging or create a writer thread. */
 extern const hook_module_def_t audio_module_def;
 
-/* MMI "CarPlay settings" audio controls:
+/* MMI "CarPlay settings" / "Sound processing" audio controls:
  *   - UpMix level (enum spa_upmix_level, stereo_upmix.h): CMD_UPMIX
- *   - Spatial Audio enable (0=off, 1=on): CMD_SPATIAL
- * Java owns persistence (CarPlaySettingsUi.java) and replays sticky CMD_UPMIX / CMD_SPATIAL
- * over CarplayBus on every hook connect and on every live UI change. */
+ *   - Spatial Audio mode (0=off/2.0, 1=on/max 5.1 or 5.1.2, 2=5.1 cap): CMD_SPATIAL
+ *   - ML Height toggles (height20, height51 for clear_512 8ch): CMD_AUDIO_CFG
+ * Java owns persistence and replays sticky commands over CarplayBus on connect + live. */
+#define SPA_BUS_FMT_NONE   0u
+#define SPA_BUS_FMT_2_0    1u
+#define SPA_BUS_FMT_5_1    2u
+#define SPA_BUS_FMT_5_1_2  3u
+
 extern volatile int spa_upmix_level;
 extern volatile int spa_spatial_enable;
+extern volatile int spa_height_20;
+extern volatile int spa_height_51;
 void spa_settings_mark_received(int bit);
+void spa_audio_format_set_notifier(void (*cb)(uint8_t fmt));
 int spa_settings_reload(void);
 int spa_upmix_level_reload(void);
 int spa_spatial_reload(void);

@@ -309,6 +309,7 @@ struct spa_stereo_upmix {
     float _tune_from[SPA_UPMIX_TUNE_SLOTS];
     float _tune_target[SPA_UPMIX_TUNE_SLOTS];
     float _tune_t;                   /* 0..1 through the glide */
+    volatile int _height_req;        /* 1 = synthesize TFL/TFR on clear_512 8ch (default 1), 0 = mute height */
 
     /* A complete 1024-frame stereo packet is staged before output starts.
      * This makes widening safe even when the PCM2 and PCM6 ranges overlap. */
@@ -341,6 +342,8 @@ enum spa_upmix_level {
 #define SPA_UPMIX_LEVEL_FADE_MS 300
 /* Safe from any thread (one int store); out of range is ignored. */
 void spa_stereo_upmix_set_level(struct spa_stereo_upmix *state, int level);
+/* Live toggle for clear_512 8-channel TFL/TFR height synthesis (default 1). */
+void spa_stereo_upmix_set_height_enabled(struct spa_stereo_upmix *state, int enabled);
 
 /* Front ~=0.958 with LFE V2, otherwise ~=0.997; the dynamic limiter still bounds output. */
 void spa_stereo_upmix_config_set_lfe(

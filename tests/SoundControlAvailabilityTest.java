@@ -94,13 +94,16 @@ public final class SoundControlAvailabilityTest {
             screen.setViews(new int[]{ICoreToneModelBank.DSP_SOURROUND_RANGE,SoundControlUi.MODEL_THREE_D},
                 new HMIView[][]{new HMIView[]{level},new HMIView[]{effect}});
             call(factory,"addSurroundRow",new Class[]{Screen.class,int.class},screen,0);
-            item=(MenuItemController)screen.findViews(SoundControlUi.MODEL_SURROUND)[0];
+            item=(MenuItemController)menu.getChild(1);
         }
         void verify(boolean supported) {
+            check(item.getType()==MenuItemController.TYPE_SUBMENU,"entry row must be TYPE_SUBMENU");
+            check(item.getLabelId()==SoundControlUi.TEXT_SURROUND_LABEL,"entry row label mismatch");
             check(item.isVisible()==supported,"wrong visibility");
             check(item.isEnabled()==supported,"wrong availability");
+            check(level.isVisible()==!supported && effect.isVisible()==!supported,"stock rows visibility mismatch");
             check(menu.getChildrenSize()==4 && menu.getChild(1)==item,"duplicate or reordered row");
-            check(item.getParent()==menu && screen.findViews(SoundControlUi.MODEL_SURROUND)[0]==item,"lost binding");
+            check(item.getParent()==menu,"entry row detached");
         }
     }
     static void drain() {
@@ -117,7 +120,7 @@ public final class SoundControlAvailabilityTest {
         f.verify(false); check(events.size()==1,"amplifier callback bypassed HMI queue");
         drain(); f.verify(true);
         surround.setValue(0); drain();
-        check(!f.level.isEnabled() && !f.effect.isEnabled(),"external surround gate lost");
+        check(!f.level.isVisible() && !f.effect.isVisible(),"stock rows must stay hidden behind Sound processing submenu on external amp");
         threeD.setValue(2);
         SoundControlUi.updateAmplifier(3);
         // A selection already queued before detection must not change either model.
@@ -138,17 +141,16 @@ public final class SoundControlAvailabilityTest {
         onHmiThread=true;
         try { SoundControlUi.updateAmplifier(0); f.verify(false); check(events.isEmpty(),"HMI callback unnecessarily queued"); }
         finally { onHmiThread=false; }
-        // Returning to external restores the saved off state, without duplicate insertion.
+        // Returning to external restores submenu visibility without duplicate insertion.
         SoundControlUi.updateAmplifier(4); drain(); f.verify(true);
-        check(surround.getValue()==0 && !f.level.isEnabled(),"saved off state lost");
+        check(surround.getValue()==0 && !f.level.isVisible(),"saved off state lost");
         surround.setValue(1); drain();
         stockBlock.setValue(1);
         call(factory,"executeCondition",new Class[]{int.class,int.class,HMIView[].class,int.class},
             SoundControlUi.MODEL_SURROUND,1000006,new HMIView[]{f.item},0);
         check(f.item.isVisible() && !f.item.isEnabled(),"stock restriction overridden");
-        check(!f.level.isEnabled() && !f.effect.isEnabled(),"stock child restriction overridden");
         SoundControlUi.updateAmplifier(3); drain(); f.verify(false);
         check(!f.level.isEnabled() && !f.effect.isEnabled(),"overlay release ignored stock restriction");
-        System.out.println("SoundControlAvailabilityTest: PASS ("+checks+" checks; late detection, HMI queue, stable bindings, stock controls, stale selection)");
+        System.out.println("SoundControlAvailabilityTest: PASS ("+checks+" checks; late detection, HMI queue, submenu visibility, stock controls, stale selection)");
     }
 }

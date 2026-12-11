@@ -29,6 +29,7 @@ import com.luka.carplay.input.ConsoleKeyCarPlay;
 import com.luka.carplay.input.CursorPad;
 import com.luka.carplay.rgd.RouteGuidance;
 import com.luka.carplay.tone.SoundControlUi;
+import com.luka.carplay.tone.SoundProcessingProfiles;
 import de.audi.atip.base.IFrameworkAccess;
 import de.audi.atip.hmi.IDrawerContextConnectivity;
 import de.audi.atip.hmi.event.EventDispatcher;
@@ -93,6 +94,11 @@ public final class CarPlaySettingsUi {
     private static final int KEY_KEY_ACTION_BASE  = 1019;
     private static final int KEY_KEY_HOLD         = 1025;
     private static final int KEY_RGI_FAR_TIMING   = 1026;
+    private static final int KEY_AUDIO_FORMAT     = 1027; /* stored = mode + 1 (1=2.0, 2=5.1, 3=5.1.2); 0=unset */
+
+    public static final int AUDIO_FORMAT_STEREO = 0;
+    public static final int AUDIO_FORMAT_5_1    = 1;
+    public static final int AUDIO_FORMAT_5_1_2  = 2;
 
     public static final int LEVEL_OFF = 0;
     public static final int LEVEL_NORMAL = 1;
@@ -288,6 +294,10 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_FAV_BUTTONS            = 2501565;
     public static final int TEXT_FAV_BUTTONS_HINT       = 2501566;
     private static final int TEXT_LAST                  = TEXT_FAV_BUTTONS_HINT;
+    /* Extra dynamic/international text IDs outside FALLBACK_TEXTS / lang_data.zip. */
+    public static final int TEXT_AUDIO_FMT_5_1          = 2501650;
+    public static final int TEXT_AUDIO_FMT_5_1_2        = 2501651;
+    public static final int TEXT_AUDIO_FMT_HINT_512     = 2501652;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -363,7 +373,7 @@ public final class CarPlaySettingsUi {
         "Late",
         "Choose how early the next turn appears in Follow road or Hidden mode",
         "Assign App to Favorite",
-        "Pick a CarPlay app and assign it to favorite button 1-8"
+        "Highlight a CarPlay app and press and hold favorite button 1-8"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -413,6 +423,7 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingKeyHold         = KEY_HOLD_DEFAULT;
 
     private static volatile int currentSpatial         = SPATIAL_DEFAULT;
+    private static volatile int currentAudioFormat     = -1;
     private static volatile int currentLevel           = LEVEL_NORMAL;
     private static volatile int currentAltScreen       = ALTSCREEN_DEFAULT;
     private static volatile int currentAltUrl          = ALT_URL_DEFAULT;
@@ -457,27 +468,107 @@ public final class CarPlaySettingsUi {
         return amplifier > 3 && hookProcessesAudio();
     }
 
-    /** The startup script the installer writes; its AUDIO_EXTERNAL_AMP line is the hook's
-     *  hardware policy (hook/audio/audio_hook.c, spa_audio_config_init_once). */
-    public static final String STARTUP_FILE = "/mnt/app/root/hooks/carplay_startup.sh";
+    /** The shared runtime env file the installer writes; its AUDIO_AMP_MODE line drives the
+     *  hook's hardware policy (hook/audio/audio_hook.c, spa_audio_config_init_once). */
+    public static final String ENV_FILE = "/mnt/app/root/hooks/carplay.env";
     /** -1 = not read yet, 0 = the hook bypasses all sample processing, 1 = it processes. */
     private static volatile int hookPolicy = -1;
+    /** -1 = not read yet, 0 = standard/5.1 amp, 1 = patched 5.1.2 external amp. */
+    private static volatile int amp512Policy = -1;
+
+    public static IFrameworkAccess getFramework() {
+        return fw;
+    }
+
+    public static int currentLevel() {
+        return currentLevel;
+    }
+
+    public static boolean isAmp512() {
+        int p = amp512Policy;
+        if (p < 0) {
+            p = readAmp512Policy(ENV_FILE) ? 1 : 0;
+            amp512Policy = p;
+        }
+        return p == 1;
+    }
+
+    public static void setAmp512ForTest(boolean enabled) {
+        amp512Policy = enabled ? 1 : 0;
+    }
+
+    public static void resetAmp512ForTest() {
+        amp512Policy = -1;
+    }
+
+    private static String readAudioAmpMode(String path) {
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(path);
+            byte[] buf = new byte[65536];
+            int n = 0, r;
+            while (n < buf.length && (r = in.read(buf, n, buf.length - n)) > 0) n += r;
+            String text = new String(buf, 0, n, "ISO-8859-1");
+            String modeKey = "export AUDIO_AMP_MODE=";
+            int at = text.startsWith(modeKey) ? 0 : text.indexOf("\n" + modeKey);
+            if (at >= 0) {
+                int start = text.indexOf('=', at) + 1;
+                int end = start;
+                while (end < text.length()) {
+                    char c = text.charAt(end);
+                    if (c == '\n' || c == '\r' || c == ' ' || c == '\t') break;
+                    end++;
+                }
+                return text.substring(start, end);
+            }
+            return null;
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            try { if (in != null) in.close(); } catch (Throwable t) { /* nothing to do */ }
+        }
+    }
+
+    public static boolean readAmp512Policy(String path) {
+        return "external_512".equals(readAudioAmpMode(path));
+    }
+
+    public static int getAudioFormatMode() {
+        int m = currentAudioFormat;
+        if (m < 0) {
+            m = (currentSpatial == SPATIAL_OFF)
+                ? AUDIO_FORMAT_STEREO
+                : (isAmp512() ? AUDIO_FORMAT_5_1_2 : AUDIO_FORMAT_5_1);
+        }
+        if (!isAmp512() && m > AUDIO_FORMAT_5_1) {
+            return AUDIO_FORMAT_5_1;
+        }
+        return m;
+    }
+
+    /** Map UI audio format mode to CMD_SPATIAL wire byte (0=off, 1=on/max, 2=5.1-cap). */
+    public static int audioFormatToWire(int mode) {
+        if (mode <= AUDIO_FORMAT_STEREO) return 0;
+        if (mode == AUDIO_FORMAT_5_1) return isAmp512() ? 2 : 1;
+        return 1;
+    }
 
     private static boolean hookProcessesAudio() {
         int policy = hookPolicy;
         if (policy < 0) {
-            policy = readHookPolicy(STARTUP_FILE) ? 1 : 0;
+            policy = readHookPolicy(ENV_FILE) ? 1 : 0;
             hookPolicy = policy;
-            if (policy == 0) Log.w(TAG, "hook amplifier policy is bypass (" + STARTUP_FILE
+            if (policy == 0) Log.w(TAG, "hook amplifier policy is bypass (" + ENV_FILE
                 + "); audio controls stay disabled");
         }
         return policy == 1;
     }
 
-    /** The hook's own reading of the line: only "=1" turns processing on, a missing line is
-     *  bypass.  The runtime AmplifierListener and the installer's one-time E2P read can
-     *  disagree (a slow RCC at install time leaves 0 on a B&amp;O car); the hook obeys the
-     *  script, so the menu must too.  An unreadable script proves nothing: amplifier alone. */
+    /** The hook's own reading of the hardware profile: AUDIO_AMP_MODE=external or external_512
+     *  (or legacy AUDIO_EXTERNAL_AMP=1) turns processing on; anything else or missing is bypass.
+     *  The runtime AmplifierListener and the installer's one-time E2P read can disagree (a slow
+     *  RCC at install time leaves internal on a B&amp;O car); the hook obeys carplay.env, so the
+     *  menu must too. An unreadable file proves nothing: fall back to amplifier alone. */
     public static boolean readHookPolicy(String path) {
         FileInputStream in = null;
         try {
@@ -486,8 +577,21 @@ public final class CarPlaySettingsUi {
             int n = 0, r;
             while (n < buf.length && (r = in.read(buf, n, buf.length - n)) > 0) n += r;
             String text = new String(buf, 0, n, "ISO-8859-1");
+            String modeKey = "export AUDIO_AMP_MODE=";
+            int at = text.startsWith(modeKey) ? 0 : text.indexOf("\n" + modeKey);
+            if (at >= 0) {
+                int start = text.indexOf('=', at) + 1;
+                int end = start;
+                while (end < text.length()) {
+                    char c = text.charAt(end);
+                    if (c == '\n' || c == '\r' || c == ' ' || c == '\t') break;
+                    end++;
+                }
+                String mode = text.substring(start, end);
+                return "external".equals(mode) || "external_512".equals(mode);
+            }
             String key = "export AUDIO_EXTERNAL_AMP=";
-            int at = text.startsWith(key) ? 0 : text.indexOf("\n" + key);
+            at = text.startsWith(key) ? 0 : text.indexOf("\n" + key);
             if (at < 0) return false;
             at = text.indexOf('=', at) + 1;
             return at < text.length() && text.charAt(at) == '1';
@@ -625,9 +729,11 @@ public final class CarPlaySettingsUi {
         try {
             fw = framework;
             try { com.luka.carplay.tone.SoundControlUi.setFramework(framework); } catch (Throwable ignored) { }
+            try { SoundProcessingProfiles.setFramework(framework); } catch (Throwable ignored) { }
             try {
                 FlushValuesDict.register(NAMESPACE, KEY_UPMIX);
                 FlushValuesDict.register(NAMESPACE, KEY_SPATIAL);
+                FlushValuesDict.register(NAMESPACE, KEY_AUDIO_FORMAT);
                 FlushValuesDict.register(NAMESPACE, KEY_ALTSCREEN);
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_URL);
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_LAYOUT);
@@ -663,6 +769,8 @@ public final class CarPlaySettingsUi {
             }
             currentLevel = read();
             currentSpatial = readSpatial();
+            currentAudioFormat = readAudioFormat();
+            currentSpatial = (currentAudioFormat == AUDIO_FORMAT_STEREO) ? SPATIAL_OFF : SPATIAL_ON;
             currentAltScreen = readBounded(KEY_ALTSCREEN, ALTSCREEN_DEFAULT, 0, 1);
             currentAltUrl = readBounded(KEY_ALT_URL, ALT_URL_DEFAULT, 0, 1);
             currentAltLayout = readBounded(KEY_ALT_LAYOUT, ALT_LAYOUT_DEFAULT, 0, 2);
@@ -686,8 +794,10 @@ public final class CarPlaySettingsUi {
             CarPlaySettingsServer.getInstance().start();
             publishDaemonSettings();
             CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_UPMIX, new byte[]{(byte) currentLevel});
-            CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_SPATIAL, new byte[]{(byte) currentSpatial});
-            show(currentSpatial, levelToChoice(currentLevel));
+            CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_SPATIAL,
+                new byte[]{(byte) audioFormatToWire(currentAudioFormat)});
+            try { SoundProcessingProfiles.sendAudioHeightCfgToHook(); } catch (Throwable ignored) { }
+            show(isAmp512() ? currentAudioFormat : currentSpatial, levelToChoice(currentLevel));
             showAltScreen(currentAltScreen);
             showAltUrl(currentAltUrl);
             showAltLayout(currentAltLayout);
@@ -746,17 +856,34 @@ public final class CarPlaySettingsUi {
         if (level < 0 || level >= COUNT) return;
         currentLevel = level;
         storeKey(KEY_UPMIX, level);
+        showUpmixChoice(levelToChoice(level));
         boolean sent = CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_UPMIX, new byte[]{(byte) level});
+        try { SoundProcessingProfiles.onUpmixChangedExternally(level); } catch (Throwable ignored) { }
         Log.i(TAG, "selected upmix " + level + (sent ? "" : " (queued for next hook connect)"));
     }
 
     /** The user toggled Spatial Audio (0=Off, 1=On) in the CarPlay settings checkbox (HMI thread). */
     public static void selectSpatial(int enable) {
         if (enable != SPATIAL_OFF && enable != SPATIAL_ON) return;
-        currentSpatial = enable;
-        storeKey(KEY_SPATIAL, enable);
-        boolean sent = CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_SPATIAL, new byte[]{(byte) enable});
-        Log.i(TAG, "selected spatial " + enable + (sent ? "" : " (queued for next hook connect)"));
+        int mode = (enable == SPATIAL_OFF)
+            ? AUDIO_FORMAT_STEREO
+            : (isAmp512() ? AUDIO_FORMAT_5_1_2 : AUDIO_FORMAT_5_1);
+        selectAudioFormat(mode);
+    }
+
+    /** The user selected Spatial Audio format (0=Off/2.0, 1=5.1, 2=5.1.2 Dolby Atmos). */
+    public static void selectAudioFormat(int mode) {
+        if (mode < AUDIO_FORMAT_STEREO || mode > AUDIO_FORMAT_5_1_2) return;
+        if (!isAmp512() && mode > AUDIO_FORMAT_5_1) mode = AUDIO_FORMAT_5_1;
+        currentAudioFormat = mode;
+        currentSpatial = (mode == AUDIO_FORMAT_STEREO) ? SPATIAL_OFF : SPATIAL_ON;
+        storeKey(KEY_SPATIAL, currentSpatial);
+        storeKey(KEY_AUDIO_FORMAT, mode + 1);
+        int wire = audioFormatToWire(mode);
+        boolean sent = CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_SPATIAL, new byte[]{(byte) wire});
+        try { SoundProcessingProfiles.onAudioFormatPolicyChanged(); } catch (Throwable ignored) { }
+        Log.i(TAG, "selected audio_format " + mode + " (wire=" + wire + ")"
+            + (sent ? "" : " (queued for next hook connect)"));
     }
 
     /** The user toggled CarPlay on Cluster (0=Off, 1=On). */
@@ -985,6 +1112,18 @@ public final class CarPlaySettingsUi {
         return readBounded(KEY_SPATIAL, SPATIAL_DEFAULT, 0, 1);
     }
 
+    private static int readAudioFormat() {
+        int stored = readBounded(KEY_AUDIO_FORMAT, 0, 0, 3);
+        if (stored >= 1 && stored <= 3) {
+            int mode = stored - 1;
+            if (!isAmp512() && mode > AUDIO_FORMAT_5_1) mode = AUDIO_FORMAT_5_1;
+            return mode;
+        }
+        int sp = readSpatial();
+        if (sp == SPATIAL_OFF) return AUDIO_FORMAT_STEREO;
+        return isAmp512() ? AUDIO_FORMAT_5_1_2 : AUDIO_FORMAT_5_1;
+    }
+
     private static int readBounded(int key, int def, int min, int max) {
         try {
             IFrameworkAccess f = fw;
@@ -1055,7 +1194,13 @@ public final class CarPlaySettingsUi {
 
     public static void showSpatial(int spatial) {
         try {
-            int v = spatial != 0 ? 1 : 0;
+            int v;
+            if (isAmp512()) {
+                v = (spatial >= AUDIO_FORMAT_STEREO && spatial <= AUDIO_FORMAT_5_1_2)
+                    ? spatial : AUDIO_FORMAT_5_1_2;
+            } else {
+                v = spatial != 0 ? 1 : 0;
+            }
             pendingSpatial = v;
             ChoiceModel m = spatialModel;
             if (m != null) m.setValue(v);
@@ -1223,9 +1368,16 @@ public final class CarPlaySettingsUi {
                     public void itemSelected(int id, int value, int unused, int terminal) {
                         try {
                             if (!available()) return;
-                            int v = value != 0 ? 1 : 0;
-                            m.setValue(v);
-                            selectSpatial(v);
+                            if (isAmp512()) {
+                                int v = (value >= AUDIO_FORMAT_STEREO && value <= AUDIO_FORMAT_5_1_2)
+                                    ? value : AUDIO_FORMAT_5_1_2;
+                                m.setValue(v);
+                                selectAudioFormat(v);
+                            } else {
+                                int v = value != 0 ? 1 : 0;
+                                m.setValue(v);
+                                selectSpatial(v);
+                            }
                         } catch (Throwable t) { /* never into the HMI thread */ }
                     }
                 });
@@ -1491,7 +1643,23 @@ public final class CarPlaySettingsUi {
         }
     }
 
-    static int getScreenBreadcrumbTextId(AbstractScreenWidget screen) {
+    public static int getScreenTitleTextId(AbstractScreenWidget screen) {
+        if (screen == null) return -1;
+        TitleBarWidget titleBar = findTitleBar(screen);
+        if (titleBar == null) return -1;
+        List titles = titleBar.getTitleWidgets();
+        if (titles == null) return -1;
+        for (int i = 0; i < titles.size(); i++) {
+            Object w = titles.get(i);
+            if (w instanceof LabelController) {
+                int[] ids = ((LabelController) w).getTextIds();
+                if (ids != null && ids.length > 0) return ids[0];
+            }
+        }
+        return -1;
+    }
+
+    public static int getScreenBreadcrumbTextId(AbstractScreenWidget screen) {
         if (screen == null) return -1;
         TitleBarWidget titleBar = findTitleBar(screen);
         if (titleBar == null) return -1;
@@ -1507,7 +1675,7 @@ public final class CarPlaySettingsUi {
         return -1;
     }
 
-    static void updateScreenTitleAndBreadcrumb(AbstractScreenWidget screen, int titleTextId, int breadcrumbTextId) {
+    public static void updateScreenTitleAndBreadcrumb(AbstractScreenWidget screen, int titleTextId, int breadcrumbTextId) {
         if (screen == null) return;
         TitleBarWidget titleBar = findTitleBar(screen);
         if (titleBar == null) return;
@@ -1594,6 +1762,9 @@ public final class CarPlaySettingsUi {
         }
 
         public String getText(int id) {
+            if (id == TEXT_AUDIO_FMT_5_1) return "5.1";
+            if (id == TEXT_AUDIO_FMT_5_1_2) return "5.1.2 (Dolby Atmos)";
+            if (id == TEXT_AUDIO_FMT_HINT_512) return "Choose CarPlay multichannel format: Off (stereo), 5.1, or 5.1.2 Dolby Atmos";
             String dyn = AppLinksSettingsMenu.getDynamicText(id);
             if (dyn != null) {
                 return dyn;
@@ -1606,6 +1777,9 @@ public final class CarPlaySettingsUi {
         }
 
         public int getTextStatus(int id) {
+            if (id == TEXT_AUDIO_FMT_5_1 || id == TEXT_AUDIO_FMT_5_1_2 || id == TEXT_AUDIO_FMT_HINT_512) {
+                return 8;
+            }
             if (AppLinksSettingsMenu.hasDynamicText(id)) {
                 return 8;
             }
@@ -1836,8 +2010,12 @@ public final class CarPlaySettingsUi {
             menu.addWithPosition(createSectionHeaderItem(terminal, TEXT_SECTION_AUDIO,
                 INTERNAL_ID_SEC_AUDIO, true), pos++);
 
-            MenuItemController spatialItem = createCheckboxItem(terminal, MODEL_SPATIAL,
-                TEXT_SPATIAL, TEXT_SPATIAL_HINT, INTERNAL_ID_SPATIAL);
+            MenuItemController spatialItem = isAmp512()
+                ? createComboItem(terminal, MODEL_SPATIAL, TEXT_SPATIAL,
+                    new int[]{TEXT_UPMIX_OFF, TEXT_AUDIO_FMT_5_1, TEXT_AUDIO_FMT_5_1_2},
+                    TEXT_AUDIO_FMT_HINT_512, INTERNAL_ID_SPATIAL)
+                : createCheckboxItem(terminal, MODEL_SPATIAL,
+                    TEXT_SPATIAL, TEXT_SPATIAL_HINT, INTERNAL_ID_SPATIAL);
             spatialItem.setEnabled(false);
             registerScreenView(screen, MODEL_SPATIAL, spatialItem);
             menu.addWithPosition(spatialItem, pos++);

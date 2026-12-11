@@ -97,6 +97,8 @@
                                         /* p.<name>, a.<i>=cat|hash|bundle|    */
                                         /* path|name                           */
 #define EVT_APPLINKS_ICON       0x0048  /* text: bundle, hash, path            */
+#define EVT_AUDIO_FORMAT        0x0049  /* sticky binary [u8 fmt]: 0=none,     */
+                                        /* 1=2.0, 2=5.1, 3=5.1.2               */
 
 /* ============================================================
  * Command types (Java -> Hook)
@@ -137,15 +139,16 @@
 #define CMD_UPMIX               0x0119  /* binary [u8 level 0 off 1 normal     */
                                         /* 2 intense], the MMI "UpMix" row     */
                                         /* (replayed on CarplayBus connect)    */
-#define CMD_SPATIAL             0x011A  /* binary [u8 enable 0=off 1=on], the  */
-                                        /* MMI "Spatial Audio" checkbox        */
+#define CMD_SPATIAL             0x011A  /* binary [u8 mode]: 0=off (2.0),      */
+                                        /* 1=on/max (5.1 or 5.1.2), 2=5.1 cap  */
                                         /* (replayed on CarplayBus connect)    */
 #define CMD_ALT_CFG             0x011B  /* binary [u8 altscreen 0/1][u8 url_mode 0/1] */
                                         /* [u8 layout 0=left 1=center 2=right] */
 #define CMD_PINCH_INPUT         0x011C  /* binary [u32 BE tok][u8 op][4*u16 LE] */
 #define CMD_CURSOR_STATE        0x011D  /* binary [u8 flags][u16 LE x][u16 LE y] */
                                         /* [u8 alpha][4B rsvd=0] = 10 B          */
-/* 0x011E reserved (formerly CMD_CURSOR_MAGNET).                                */
+#define CMD_AUDIO_CFG           0x011E  /* binary [u8 height20 0/1][u8 height51 0/1] */
+                                        /* ML Height synthesis toggles (8ch)   */
 #define CMD_APPLINKS_REFRESH    0x011F  /* [u8 mode=1] or ASCII bundleID icon  */
 /* NOTE: dispatchable inbound types must be < MAX_TYPES in bus.c (grown to      */
 /* cover this 0x11x block).                                                     */

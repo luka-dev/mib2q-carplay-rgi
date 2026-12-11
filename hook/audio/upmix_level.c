@@ -32,30 +32,58 @@ static void upmix_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, u
     LOG_WARN(LOG_MODULE, "upmix level %s (from CarplayBus)", kLevelNames[payload[0]]);
 }
 
+static void audio_format_to_bus(uint8_t fmt)
+{
+    bus_send(EVT_AUDIO_FORMAT, BUS_FLAG_STICKY | BUS_FLAG_BINARY, &fmt, 1u);
+}
+
 static void spatial_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
     (void)type; (void)flags; (void)ctx;
-    if (len < 1u || payload[0] > 1u) {
-        LOG_WARN(LOG_MODULE, "CMD_SPATIAL rejected len=%u enable=%u", (unsigned)len, len ? payload[0] : 0u);
+    if (len < 1u || payload[0] > 2u) {
+        LOG_WARN(LOG_MODULE, "CMD_SPATIAL rejected len=%u mode=%u", (unsigned)len, len ? payload[0] : 0u);
         return;
     }
     spa_spatial_enable = payload[0];
     spa_settings_mark_received(2);
-    LOG_WARN(LOG_MODULE, "spatial audio %s (from CarplayBus)", payload[0] ? "on" : "off");
+    LOG_WARN(LOG_MODULE, "spatial audio %s (from CarplayBus)",
+             payload[0] == 0 ? "off" : (payload[0] == 2 ? "5.1-cap" : "on/max"));
+}
+
+static void audio_cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
+{
+    (void)type; (void)flags; (void)ctx;
+    if (len < 2u || payload[0] > 1u || payload[1] > 1u) {
+        LOG_WARN(LOG_MODULE, "CMD_AUDIO_CFG rejected len=%u", (unsigned)len);
+        return;
+    }
+    spa_height_20 = payload[0] ? 1 : 0;
+    spa_height_51 = payload[1] ? 1 : 0;
+    spa_settings_mark_received(4);
+    LOG_WARN(LOG_MODULE, "audio height cfg h20=%d h51=%d (from CarplayBus)",
+             spa_height_20, spa_height_51);
 }
 
 static void upmix_init(void)
 {
+    bus_set_sticky(EVT_AUDIO_FORMAT, true);
+    bus_set_policy(EVT_AUDIO_FORMAT, BUS_POLICY_LOSSY);
     bus_on(CMD_UPMIX, upmix_on_cmd, NULL);
     bus_on(CMD_SPATIAL, spatial_on_cmd, NULL);
-    LOG_WARN(LOG_MODULE, "upmix/spatial listeners registered (defaults: upmix=%s spatial=%s)%s",
+    bus_on(CMD_AUDIO_CFG, audio_cfg_on_cmd, NULL);
+    spa_audio_format_set_notifier(audio_format_to_bus);
+    LOG_WARN(LOG_MODULE, "audio ctrl listeners registered (defaults: upmix=%s spatial=%d h20=%d h51=%d)%s",
              kLevelNames[spa_upmix_level],
-             spa_spatial_enable ? "on" : "off",
-             spa_audio_external_amp() ? "" : " -- both inactive: no external amplifier");
+             spa_spatial_enable,
+             spa_height_20,
+             spa_height_51,
+             spa_audio_external_amp() ? "" : " -- inactive: no external amplifier");
 }
 
 static void upmix_shutdown(void)
 {
+    spa_audio_format_set_notifier(NULL);
+    bus_off(CMD_AUDIO_CFG);
     bus_off(CMD_UPMIX);
     bus_off(CMD_SPATIAL);
 }

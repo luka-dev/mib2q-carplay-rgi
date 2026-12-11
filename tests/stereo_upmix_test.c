@@ -3071,6 +3071,73 @@ static void test_upmix_profiles_stock_51_and_clear_512(void)
     }
 }
 
+static void test_live_height_toggle_on_clear_512(void)
+{
+    enum { N = 4096, BLOCK = 512, CH8 = 8 };
+    static struct spa_stereo_upmix st;
+    static float in_f32[N * 2];
+    static float out_on[N * CH8];
+    static float out_off[N * CH8];
+    static float out_re[N * CH8];
+    struct spa_stereo_upmix_config cfg;
+    size_t i, f;
+    double e_on = 0.0, e_off = 0.0, e_re = 0.0, e_front_off = 0.0;
+
+    /* Decorrelated wideband ambient signal above 1 kHz so height synthesis is strongly active. */
+    for (i = 0; i < N; ++i) {
+        double t = (double)i / 48000.0;
+        in_f32[2 * i + 0] = 0.35f * sinf((float)(2.0 * 3.14159265 * 1400.0 * t)) +
+                            0.20f * sinf((float)(2.0 * 3.14159265 * 3100.0 * t));
+        in_f32[2 * i + 1] = -0.35f * sinf((float)(2.0 * 3.14159265 * 1400.0 * t)) +
+                            0.20f * cosf((float)(2.0 * 3.14159265 * 2600.0 * t));
+    }
+
+    spa_stereo_upmix_default_config(&cfg);
+    cfg.backend = SPA_STEREO_UPMIX_SCENE;
+    cfg.level = SPA_UPMIX_LEVEL_NORMAL;
+    spa_stereo_upmix_config_set_profile(&cfg, SPA_UPMIX_PROFILE_CLEAR_512);
+    spa_stereo_upmix_config_set_output_channels(&cfg, CH8);
+    assert(spa_stereo_upmix_init(&st, &cfg) == SPA_STEREO_UPMIX_OK);
+
+    /* 1. Default height enabled -> non-zero TFL/TFR energy. */
+    for (f = 0; f < N; f += BLOCK) {
+        assert(spa_stereo_upmix_process_gain_f32(&st, in_f32 + f * 2, BLOCK,
+                                                 out_on + f * CH8, BLOCK, NULL) == SPA_STEREO_UPMIX_OK);
+    }
+    for (i = N / 2; i < N; ++i) {
+        e_on += (double)out_on[i * CH8 + 6] * out_on[i * CH8 + 6] +
+                (double)out_on[i * CH8 + 7] * out_on[i * CH8 + 7];
+    }
+    assert(e_on > 1e-4);
+
+    /* 2. Live height disable -> TFL/TFR drop to exact 0.0 while L/R keep playing. */
+    spa_stereo_upmix_set_height_enabled(&st, 0);
+    for (f = 0; f < N; f += BLOCK) {
+        assert(spa_stereo_upmix_process_gain_f32(&st, in_f32 + f * 2, BLOCK,
+                                                 out_off + f * CH8, BLOCK, NULL) == SPA_STEREO_UPMIX_OK);
+    }
+    for (i = N / 2; i < N; ++i) {
+        e_front_off += (double)out_off[i * CH8 + 0] * out_off[i * CH8 + 0] +
+                       (double)out_off[i * CH8 + 1] * out_off[i * CH8 + 1];
+        e_off += (double)out_off[i * CH8 + 6] * out_off[i * CH8 + 6] +
+                 (double)out_off[i * CH8 + 7] * out_off[i * CH8 + 7];
+    }
+    assert(e_front_off > 1e-2);
+    assert(e_off == 0.0);
+
+    /* 3. Live height re-enable -> TFL/TFR recover non-zero energy. */
+    spa_stereo_upmix_set_height_enabled(&st, 1);
+    for (f = 0; f < N; f += BLOCK) {
+        assert(spa_stereo_upmix_process_gain_f32(&st, in_f32 + f * 2, BLOCK,
+                                                 out_re + f * CH8, BLOCK, NULL) == SPA_STEREO_UPMIX_OK);
+    }
+    for (i = N / 2; i < N; ++i) {
+        e_re += (double)out_re[i * CH8 + 6] * out_re[i * CH8 + 6] +
+                (double)out_re[i * CH8 + 7] * out_re[i * CH8 + 7];
+    }
+    assert(e_re > 1e-4);
+}
+
 int main(void)
 {
     test_sound_memory();
@@ -3110,6 +3177,7 @@ int main(void)
     test_vocal_net_runtime_and_worker_row();
     test_scene_lookahead_programme_gain();
     test_upmix_profiles_stock_51_and_clear_512();
-    puts("stereo_upmix_test: OK (validation, OFF bypass, LFE V2 + cabin guard, centre spillover, S32 24-bit precision, SCENE smoke, mask worker, levels, vehicle refinements, stock_51/clear_512 profiles)");
+    test_live_height_toggle_on_clear_512();
+    puts("stereo_upmix_test: OK (validation, OFF bypass, LFE V2 + cabin guard, centre spillover, S32 24-bit precision, SCENE smoke, mask worker, levels, vehicle refinements, stock_51/clear_512 profiles, live height toggle)");
     return 0;
 }

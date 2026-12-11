@@ -65,6 +65,36 @@
  * at most once) for Java's connect-time replay so /info never races the bus. */
 volatile int spa_upmix_level = SPA_UPMIX_LEVEL_NORMAL;
 volatile int spa_spatial_enable = 1;
+volatile int spa_height_20 = 1;
+volatile int spa_height_51 = 0;
+
+static pthread_mutex_t g_spa_fmt_lock = PTHREAD_MUTEX_INITIALIZER;
+static void (*g_spa_fmt_cb)(uint8_t fmt) = NULL;
+static uint8_t g_spa_fmt_last = SPA_BUS_FMT_NONE;
+
+void spa_audio_format_set_notifier(void (*cb)(uint8_t fmt))
+{
+    uint8_t cur;
+    pthread_mutex_lock(&g_spa_fmt_lock);
+    g_spa_fmt_cb = cb;
+    cur = g_spa_fmt_last;
+    pthread_mutex_unlock(&g_spa_fmt_lock);
+    if (cb) cb(cur);
+}
+
+static void spa_audio_format_notify(uint8_t fmt)
+{
+    void (*cb)(uint8_t);
+    pthread_mutex_lock(&g_spa_fmt_lock);
+    if (g_spa_fmt_last == fmt) {
+        pthread_mutex_unlock(&g_spa_fmt_lock);
+        return;
+    }
+    g_spa_fmt_last = fmt;
+    cb = g_spa_fmt_cb;
+    pthread_mutex_unlock(&g_spa_fmt_lock);
+    if (cb) cb(fmt);
+}
 
 static pthread_mutex_t g_spa_settings_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_spa_settings_cond = PTHREAD_COND_INITIALIZER;
@@ -478,6 +508,7 @@ static cf_plwrite_t  cfa_plwrite;
 static cf_retain_t   cfa_retain;
 static cf_rel_t      cfa_rel;
 static void         *cfa_arr_cb, *cfa_dk_cb, *cfa_dv_cb;
+static const void   *cfa_bool_true;
 static int           cfa_ready = -1;
 static int spa103_private_image_compatible(void);
 static int spa_pcm_sink_detached_feedback_rate(double *rateHz, int *measured);
@@ -493,6 +524,7 @@ static void            *spa_mainbuffered_session;
 static uint32_t         spa_contract_sequence;
 static const void      *spa_mainbuffered_info_key;
 static const void      *spa_mainbuffered_info_value;
+static int              spa_mainbuffered_dcx;
 
 /* updateFeedback belongs to the stock realtime stream, but iOS deliberately
  * tears that stream down when the phone/app leaves the foreground while the
@@ -511,7 +543,7 @@ static void            *spa_feedback_session;
 static const void      *spa_feedback_response;
 
 static int spa_set_mainbuffered_contract(void *session, int enabled, uint32_t sequence,
-                                          const void *infoKey, const void *infoValue)
+                                          const void *infoKey, const void *infoValue, int dcx)
 {
     const void *oldKey = 0, *oldValue = 0;
     int current = 0;
@@ -523,6 +555,7 @@ static int spa_set_mainbuffered_contract(void *session, int enabled, uint32_t se
         spa_mainbuffered_session = enabled ? session : 0;
         spa_mainbuffered_info_key = enabled ? cfa_retain(infoKey) : 0;
         spa_mainbuffered_info_value = enabled ? cfa_retain(infoValue) : 0;
+        spa_mainbuffered_dcx = enabled ? dcx : 0;
         current = 1;
     }
     pthread_mutex_unlock(&spa_contract_lock);
@@ -555,6 +588,14 @@ static int spa_cf_resolve(void)
     cfa_arr_cb   = dlsym(RTLD_DEFAULT, "kCFLArrayCallBacksCFLTypes");
     cfa_dk_cb    = dlsym(RTLD_DEFAULT, "kCFLDictionaryKeyCallBacksCFLTypes");
     cfa_dv_cb    = dlsym(RTLD_DEFAULT, "kCFLDictionaryValueCallBacksCFLTypes");
+    {
+        /* libairplay.so exports kCFLBooleanTrue as a 4-byte CFLBooleanRef pointer
+         * (same indirection as Apple's kCFBooleanTrue; verified in CFBooleanGetValue
+         * and AirPlayCopyServerInfo), so dereference once to get the singleton ref. */
+        const void * const *bt = (const void * const *)dlsym(RTLD_DEFAULT, "kCFLBooleanTrue");
+        if (!bt) bt = (const void * const *)dlsym(RTLD_DEFAULT, "kCFBooleanTrue");
+        cfa_bool_true = bt ? *bt : 0;
+    }
 
     cfa_ready = (cfa_str && cfa_equal && cfa_dictm && cfa_arrm && cfa_arrapp && cfa_arrcount &&
                  cfa_arridx && cfa_dictset && cfa_dictseti && cfa_dictsetd && cfa_dictsetc && cfa_dictget &&
@@ -711,7 +752,8 @@ static int spa_probe103_index(void)
     (void)spa_spatial_reload();
     if (!spa_spatial_enable)
         return SPA_AAC_LC_48K_STEREO;
-    return spa_audio_config()->atmos ? SPA_APAC_48K_5_1_2 : SPA_APAC_48K_5_1;
+    return (spa_audio_config()->atmos && spa_spatial_enable == 1)
+        ? SPA_APAC_48K_5_1_2 : SPA_APAC_48K_5_1;
 }
 
 /* Secondary buffered format index: AAC-LC/48k/stereo (23) so non-spatial tracks
@@ -1803,6 +1845,7 @@ typedef struct {
     float extensionLoudness[3];
     int haveExtensionLoudness;
     int atmosMode;
+    int height51Live;
     struct spa_stereo_upmix stereoUpmix;
     struct spa_scene_mask_worker sceneMaskWorker;
     int sceneMaskWorkerStarted;
@@ -2027,8 +2070,7 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     uint32_t activeFrontGainQ15, activeLfeGainQ15;
     int activeLfeAssist;
     uint32_t outputChannels =
-        formatIndex == SPA_APAC_48K_5_1_2 &&
-        config->atmosMode == SPA_ATMOS_PASSTHROUGH ?
+        config->atmos && config->atmosMode == SPA_ATMOS_PASSTHROUGH ?
         SPA_PCM_5_1_2_CHANNELS : SPA_PCM_5_1_CHANNELS;
     int state, upmixStatus;
 
@@ -2128,6 +2170,7 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     spa103_render.haveExtensionLoudness = 0;
     spa103_render.probeFraming = 0;
     spa103_render.atmosMode = config->atmosMode;
+    spa103_render.height51Live = 0;
     spa_soundcheck_init(&spa103_render.soundCheck, &config->soundCheck,
                         haveSoundCheckTarget, soundCheckMediaKind,
                         soundCheckTargetDb);
@@ -2291,6 +2334,8 @@ static void spa103_render_stop(void)
     }
     (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
     spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
+    spa103_render.height51Live = 0;
+    spa_audio_format_notify(SPA_BUS_FMT_NONE);
     free(spa103_render.ring);
     free(spa103_render.ringSequence);
     free(spa103_render.ringRTP);
@@ -3863,37 +3908,36 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
              * cleanly zero-padded to 8ch (ch6=ch7=0) when the sink is 5.1.2. */
             {
                 const int upmixOutOk = (out == SPA_PCM_5_1_CHANNELS || out == SPA_PCM_5_1_2_CHANNELS);
+                const int is512Input =
+                    spa103_render.decodedPcmKind == SPA_DECODED_PCM_APAC_5_1_2 &&
+                    dch == SPA_PCM_5_1_2_CHANNELS;
                 const int spatialFold51 =
                     action == SPA_DECODED_PCM_ACTION_REORDER_5_1 && !spa_spatial_enable && upmixOutOk;
                 const int spatialFold512 =
-                    spa103_render.decodedPcmKind == SPA_DECODED_PCM_APAC_5_1_2 &&
-                    dch == SPA_PCM_5_1_2_CHANNELS && !spa_spatial_enable && upmixOutOk;
+                    is512Input && !spa_spatial_enable && upmixOutOk;
                 const int viaUpmix =
                     spatialFold51 || spatialFold512 ||
                     action == SPA_DECODED_PCM_ACTION_STEREO_UPMIX;
 
                 if (viaUpmix) {
-                    /* stereo -> stereo across a decoder change: the plain reset */
-                    if (spa103_render.upmixResetPending) {
+                    /* stereo -> stereo across a decoder change, or returning from 5.1 height synthesis */
+                    if (spa103_render.upmixResetPending || spa103_render.height51Live) {
                         spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, spa_upmix_level);
+                        spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, spa_height_20);
                         (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
                         spa103_render.upmixResetPending = 0;
                         spa103_render.upmixLive = 0;
+                        spa103_render.height51Live = 0;
                     }
                 } else if (spa103_render.upmixLive || spa103_render.upmixResetPending) {
                     /* Upmixed audio is followed by audio that bypasses the
                      * upmixer (a stereo item into a discrete 5.1/5.1.2 one, or
-                     * Spatial switched back on inside an item).  The bypass
-                     * has no latency, the upmixer holds its configured latency: its tail is the
-                     * end of what was playing.  Flush it with silence into the
-                     * ring ahead of this run, at the gain it was playing at;
-                     * the join is then sample-continuous.  Dropping it lost
-                     * 21 ms at every such boundary, and keeping the state
-                     * replayed it when the upmixer was next used. */
+                     * Spatial switched back on inside an item). */
                     if (spa103_render.upmixLive && upmixOutOk) {
                         (void)spa103_upmix_drain_locked(renderedF32, rendered, packetSequence, packetRTP);
                     }
                     spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, spa_upmix_level);
+                    spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, spa_height_20);
                     (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
                     spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
                 }
@@ -3916,11 +3960,8 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                 float *upDst = direct ? renderedF32 : upmix6;
                 const int is512 = (dch == SPA_PCM_5_1_2_CHANNELS);
                 size_t f;
+                spa_audio_format_notify(SPA_BUS_FMT_2_0);
                 soundCheckApplied = 1;
-                /* L + 0.707 C + 0.707 Ls (+ 0.707 Tl) can exceed full scale.
-                 * Same policy as the cabin guard: a linked reduction taken at
-                 * once and released over ~150 ms, so quiet and normal passages
-                 * keep their level and loud ones are limited, not clipped. */
                 for (f = 0; f < run; f++) {
                     const float *s = src + f * dch;
                     const float kM3db = 0.70710678f;
@@ -3956,6 +3997,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                     foldedStereo[f * 2 + 1] = r;
                 }
                 spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, spa_upmix_level);
+                spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, spa_height_20);
                 rc = (direct || upCh == SPA_PCM_5_1_CHANNELS)
                     ? spa_stereo_upmix_process_gain_f32(&spa103_render.stereoUpmix,
                                                         foldedStereo, run, upDst, run,
@@ -3969,12 +4011,62 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                 } else if (!direct) {
                     spa103_widen_f32(upmix6, upCh, renderedF32, out, run);
                 }
-            } else if (action == SPA_DECODED_PCM_ACTION_REORDER_5_1) {
-                if (out == SPA_PCM_5_1_CHANNELS)
-                    spa_reorder_5_1_decoder_to_declared_f32(src, run,
-                                                            renderedF32);
-                else
-                    spa103_reorder_5_1_f32(src, renderedF32, out, run);
+            } else if (action == SPA_DECODED_PCM_ACTION_REORDER_5_1 ||
+                       (spa103_render.decodedPcmKind == SPA_DECODED_PCM_APAC_5_1_2 &&
+                        dch == SPA_PCM_5_1_2_CHANNELS &&
+                        spa_spatial_enable == 2)) {
+                /* Native 5.1 (or live 5.1-cap downmix of a 5.1.2 Atmos stream). */
+                spa_audio_format_notify(SPA_BUS_FMT_5_1);
+                if (action == SPA_DECODED_PCM_ACTION_REORDER_5_1) {
+                    if (out == SPA_PCM_5_1_CHANNELS)
+                        spa_reorder_5_1_decoder_to_declared_f32(src, run, renderedF32);
+                    else
+                        spa103_reorder_5_1_f32(src, renderedF32, out, run);
+                } else {
+                    static float dm6[SPA_STEREO_UPMIX_MAX_FRAMES * SPA_PCM_5_1_CHANNELS];
+                    spa_downmix_5_1_2_f32(src, run, dm6);
+                    if (out == SPA_PCM_5_1_CHANNELS)
+                        memcpy(renderedF32, dm6, run * SPA_PCM_5_1_CHANNELS * sizeof(float));
+                    else
+                        spa103_widen_f32(dm6, SPA_PCM_5_1_CHANNELS, renderedF32, out, run);
+                }
+                /* Optional ML Height synthesis (5.1 -> 5.1.2): leaves native L/R/C/LFE/Ls/Rs
+                 * untouched and populates only TFL/TFR [6..7] via the idle 8ch SCENE engine. */
+                if (out == SPA_PCM_5_1_2_CHANNELS && spa_height_51 &&
+                    spa103_render.stereoUpmix.config.output_channels == SPA_PCM_5_1_2_CHANNELS &&
+                    spa103_render.stereoUpmix.config.backend == SPA_STEREO_UPMIX_SCENE) {
+                    static float feed51[SPA_STEREO_UPMIX_MAX_FRAMES * 2];
+                    static float height8[SPA_STEREO_UPMIX_MAX_FRAMES * SPA_PCM_5_1_2_CHANNELS];
+                    const float *gain = spa_soundcheck_take_gains(
+                        &spa103_render.soundCheck, spa103_render.soundCheckGain, run);
+                    size_t f;
+                    if (!spa103_render.height51Live) {
+                        spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, SPA_UPMIX_LEVEL_NORMAL);
+                        spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, 1);
+                        (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
+                        spa103_render.height51Live = 1;
+                    }
+                    for (f = 0; f < run; f++) {
+                        const float *d = renderedF32 + f * out;
+                        feed51[f * 2 + 0] = 0.5f * (d[0] + d[4]);
+                        feed51[f * 2 + 1] = 0.5f * (d[1] + d[5]);
+                    }
+                    spa_soundcheck_scale_f32(renderedF32, run, out, gain);
+                    soundCheckApplied = 1;
+                    spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, SPA_UPMIX_LEVEL_NORMAL);
+                    spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, 1);
+                    if (spa_stereo_upmix_process_gain_f32(&spa103_render.stereoUpmix,
+                                                          feed51, run, height8, run,
+                                                          gain) == SPA_STEREO_UPMIX_OK) {
+                        for (f = 0; f < run; f++) {
+                            renderedF32[f * out + 6] = height8[f * SPA_PCM_5_1_2_CHANNELS + 6];
+                            renderedF32[f * out + 7] = height8[f * SPA_PCM_5_1_2_CHANNELS + 7];
+                        }
+                    }
+                } else if (spa103_render.height51Live) {
+                    (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
+                    spa103_render.height51Live = 0;
+                }
             } else if (action == SPA_DECODED_PCM_ACTION_STEREO_UPMIX) {
                 /* MainLoudnessParameters is a programme gain, not an upmix
                  * input feature: the engine and the mask net see unscaled
@@ -3989,8 +4081,10 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                 const int direct = (upCh == out);
                 float *upDst = direct ? renderedF32 : upmix6;
 
+                spa_audio_format_notify(SPA_BUS_FMT_2_0);
                 soundCheckApplied = 1;
                 spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, spa_upmix_level);
+                spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, spa_height_20);
                 rc = (direct || upCh == SPA_PCM_5_1_CHANNELS)
                     ? spa_stereo_upmix_process_gain_f32(&spa103_render.stereoUpmix,
                                                         src, run, upDst, run,
@@ -4011,6 +4105,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                     spa103_widen_f32(upmix6, upCh, renderedF32, out, run);
                 }
             } else if (dch < out) {
+                spa_audio_format_notify(dch >= SPA_PCM_5_1_CHANNELS ? SPA_BUS_FMT_5_1 : SPA_BUS_FMT_2_0);
                 spa103_widen_f32(src, dch, renderedF32, out, run);
             } else if (spa103_render.decodedPcmKind ==
                            SPA_DECODED_PCM_APAC_5_1_2 &&
@@ -4022,14 +4117,21 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                  * its configured fallback is the explicit height drop. The
                  * decoder's native PCM8 order remains unmeasured; never enter
                  * this branch from a stale 65/23 SETUP hint. */
+                spa_audio_format_notify(SPA_BUS_FMT_5_1);
                 if (spa103_render.atmosMode == SPA_ATMOS_DOWNMIX)
                     spa_downmix_5_1_2_f32(src, run, renderedF32);
                 else
                     spa_drop_5_1_2_f32(src, run, renderedF32);
             } else if (dch == out) {
+                if (spa103_render.height51Live) {
+                    (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
+                    spa103_render.height51Live = 0;
+                }
+                spa_audio_format_notify(out == SPA_PCM_5_1_2_CHANNELS ? SPA_BUS_FMT_5_1_2 : SPA_BUS_FMT_5_1);
                 memcpy(renderedF32, src,
                        run * out * sizeof(*renderedF32));
             } else {
+                spa_audio_format_notify(SPA_BUS_FMT_2_0);
                 spa103_widen_f32(src, dch, renderedF32, out, run);
             }
 
@@ -4821,6 +4923,11 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
          * costs no DSP at all, which is what the guard is for. */
         spa_stereo_upmix_set_level(&spa_rt_upmix.upmix,
                                    guardOff ? SPA_UPMIX_LEVEL_OFF : spa_upmix_level);
+        spa_stereo_upmix_set_height_enabled(&spa_rt_upmix.upmix, spa_height_20);
+        if (!spa_pcm_all_zero(buffer, frames * sourceChannels)) {
+            spa_audio_format_notify(sourceChannels >= SPA_PCM_5_1_CHANNELS ?
+                                    SPA_BUS_FMT_5_1 : SPA_BUS_FMT_2_0);
+        }
         upmixed = frames > 0;
         while (upmixed && done < frames) {
             static int32_t rt6[SPA_STEREO_UPMIX_MAX_FRAMES * SPA_PCM_5_1_CHANNELS];
@@ -10268,6 +10375,7 @@ static void spa_teardown_buffered_receiver(void *session, void *request)
             oldKey = spa_mainbuffered_info_key;
             oldValue = spa_mainbuffered_info_value;
             spa_mainbuffered_info_key = spa_mainbuffered_info_value = 0;
+            spa_mainbuffered_dcx = 0;
         }
         pthread_mutex_unlock(&spa_contract_lock);
         if (oldKey) cfa_rel(oldKey);
@@ -10462,7 +10570,7 @@ static int spa_augment_setup_response(void *session, void *request, void *respon
 
     /* Retire the previous contract; the final response pass commits the new
      * owner only after all response mutations and paired /info preparation. */
-    spa_set_mainbuffered_contract(session, 0, sequence, 0, 0);
+    spa_set_mainbuffered_contract(session, 0, sequence, 0, 0, 0);
     mode = spa_probe103_mode();
     if (!mode) return 0;
 
@@ -10516,7 +10624,7 @@ static void spa_finalize_mainbuffered_contract(hook_setup_ctx_t *setup)
     void *requestKey = 0, *enabledKey = 0, *featureToken = 0;
     void *infoKey = 0, *infoValue = 0;
     void *proposed, *enabled;
-    int accepted = 0;
+    int accepted = 0, dcx = 0;
 
     if (!setup->session || !setup->request || !spa_cf_resolve()) return;
     requestKey = cfa_str(0, "features", SPA_CFENC_UTF8);
@@ -10542,13 +10650,24 @@ static void spa_finalize_mainbuffered_contract(hook_setup_ctx_t *setup)
     if (!infoKey || !infoValue) {
         setup->result = kNoMemoryErr;
         accepted = 0;
+    } else if (cfa_bool_true && spa_probe103_index() != SPA_AAC_LC_48K_STEREO) {
+        /* AirPlaySender (_bufferedAudioEngine_updateInternalBadgeInfoAndPostNotificationIfNecessary)
+         * downgrades "Dolby Atmos"/"Dolby Audio" badges to "Spatial Audio" whenever
+         * IsDolbyCertified (mainBufferedInfo["DCXEnabled"]) is false, even while streaming
+         * discrete 5.1.2 / 5.1 APAC. Set DCXEnabled=true whenever multichannel APAC is active. */
+        void *dcxKey = cfa_str(0, "DCXEnabled", SPA_CFENC_UTF8);
+        if (dcxKey) {
+            cfa_dictset(infoValue, dcxKey, cfa_bool_true);
+            cfa_rel(dcxKey);
+            dcx = 1;
+        }
     }
 commit:
     if (!spa_set_mainbuffered_contract(setup->session, accepted, setup->sequence,
-                                       infoKey, infoValue) && !setup->result)
+                                       infoKey, infoValue, dcx) && !setup->result)
         setup->result = -ECANCELED;
-    STATE_TRACE("BUFFERED_CONTRACT", "setup_seq=%u accepted=%d result=%d",
-                (unsigned)setup->sequence, accepted, setup->result);
+    STATE_TRACE("BUFFERED_CONTRACT", "setup_seq=%u accepted=%d dcx=%d result=%d",
+                (unsigned)setup->sequence, accepted, dcx, setup->result);
     if (infoValue) cfa_rel(infoValue);
     if (infoKey) cfa_rel(infoKey);
     if (featureToken) cfa_rel(featureToken);
@@ -10558,20 +10677,22 @@ commit:
 static void spa_augment_server_info(void *session, void *info)
 {
     const void *key = 0, *dict = 0;
+    int dcx = 0;
 
     if (!session || !info || !spa_cf_resolve()) return;
     pthread_mutex_lock(&spa_contract_lock);
     if (spa_mainbuffered_session == session) {
         key = cfa_retain(spa_mainbuffered_info_key);
         dict = cfa_retain(spa_mainbuffered_info_value);
+        dcx = spa_mainbuffered_dcx;
     }
     pthread_mutex_unlock(&spa_contract_lock);
     if (key && dict) {
         cfa_dictset(info, key, dict);
         if (cfa_dictget(info, key))
             LOG_INFO(LOG_MODULE,
-                     "probe103: /info mainBufferedInfo={} added for negotiated mainBuffered "
-                     "(DCXEnabled absent)");
+                     "probe103: /info mainBufferedInfo={%s} added for negotiated mainBuffered",
+                     dcx ? "DCXEnabled=true" : "");
         else
             LOG_ERROR(LOG_MODULE, "buffer103: paired /info insertion failed after final SETUP");
     }

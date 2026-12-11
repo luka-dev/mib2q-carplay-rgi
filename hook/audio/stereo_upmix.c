@@ -1070,6 +1070,7 @@ int spa_stereo_upmix_init(struct spa_stereo_upmix *state,
     state->_tune_t = 1.0f;
     state->_level_applied = saved.level;
     state->_level_req = saved.level;
+    state->_height_req = 1;
     if (saved.backend == SPA_STEREO_UPMIX_SCENE)
         spa_upmix_glide_tuning(state, 0, 1);
     state->_wet = saved.level != SPA_UPMIX_LEVEL_OFF ? 1.0f : 0.0f;
@@ -1373,6 +1374,11 @@ void spa_stereo_upmix_set_level(struct spa_stereo_upmix *state, int level)
     if (state && level >= 0 && level < SPA_UPMIX_LEVEL_COUNT) state->_level_req = level;
 }
 
+void spa_stereo_upmix_set_height_enabled(struct spa_stereo_upmix *state, int enabled)
+{
+    if (state) state->_height_req = enabled ? 1 : 0;
+}
+
 static void spa_upmix_set_tune_target(struct spa_stereo_upmix *state, int level)
 {
     const struct scene_config *c = &state->config.scene;
@@ -1457,7 +1463,8 @@ static void spa_upmix_glide_tuning(struct spa_stereo_upmix *state, size_t frames
     state->_runtime._scene.amb_uncold = cur[12];
     state->_runtime._scene.place_commit = cur[13];
     state->_runtime._scene.height_gain =
-        (state->config.profile == SPA_UPMIX_PROFILE_CLEAR_512 &&
+        (state->_height_req &&
+         state->config.profile == SPA_UPMIX_PROFILE_CLEAR_512 &&
          state->config.output_channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS)
         ? (0.35f + 0.15f * cur[kIntenseMix]) : 0.0f;
 }
@@ -1727,6 +1734,13 @@ static void spa_scene_process(struct spa_stereo_upmix *state, size_t frames,
         rt->_centre_trim = 1.0f - cs;
         rt->_scene.centre_scale = cs;
     }
+
+    /* Apply live height toggle every block even when _tune_t has already landed. */
+    rt->_scene.height_gain =
+        (state->_height_req &&
+         state->config.profile == SPA_UPMIX_PROFILE_CLEAR_512 &&
+         state->config.output_channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS)
+        ? (0.35f + 0.15f * state->_tune[kIntenseMix]) : 0.0f;
 
     /* The push is split on the mask cadence (SPA_SCENE_MASK_PREFILL_FRAMES in
      * the header): whenever 512 frames have accumulated the net runs on them
