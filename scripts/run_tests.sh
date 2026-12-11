@@ -173,6 +173,12 @@ for suite in worker reversal age refresh night; do
         "tests/altscreen_command_${suite}_test.c" "$CMD_STRIP" -lpthread -lm -ldl -o "$OUT/alt_command_$suite"
     "$OUT/alt_command_$suite"
 done
+printf '%-32s ' altscreen_card_display_test
+cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-function -Wno-unused-parameter \
+    -Wno-unused-but-set-variable -ffunction-sections -fdata-sections -fsanitize=address,undefined \
+    -fno-sanitize=alignment -Ihook -Icommon tests/altscreen_card_display_test.c "$CMD_STRIP" \
+    -lpthread -lm -ldl -o "$OUT/alt_card_display"
+"$OUT/alt_card_display"
 printf '%-32s ' altscreen_deadline_test
 cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-variable -Ihook \
     tests/altscreen_deadline_test.c -lpthread -o "$OUT/alt_deadline"
@@ -213,6 +219,32 @@ cc -std=gnu99 -O1 -Wall -Wextra -Werror \
     -lpthread -o "$OUT/altscreen_readiness"
 "$OUT/altscreen_readiness"
 
+printf '%-32s ' altscreen_cap111_test
+cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -Icommon tests/altscreen_cap111_test.c altscreen_render/frame_io.c \
+    -lpthread -o "$OUT/altscreen_cap111"
+"$OUT/altscreen_cap111"
+
+# The parity half needs car frames and navigation-app art, which are never
+# committed: CARD_REC_FIXTURES opts in, otherwise it SKIPs after the API checks.
+printf '%-32s ' card_rec_test
+cc -std=c99 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined \
+    -Ialtscreen_render tests/card_rec_test.c altscreen_render/card_rec.c \
+    altscreen_render/card_rec_match.c altscreen_render/card_rec_load.c \
+    altscreen_render/card_rec_gates.c altscreen_render/card_rec_text.c altscreen_render/card_rec_stab.c \
+    -lz -o "$OUT/card_rec"
+"$OUT/card_rec"
+
+# The time-driven stabiliser feed; with CARD_REC_FIXTURES it also replays the
+# reference decisions as sequences.
+printf '%-32s ' card_rec_stab_test
+cc -std=c99 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined \
+    -Ialtscreen_render tests/card_rec_stab_test.c altscreen_render/card_rec.c \
+    altscreen_render/card_rec_match.c altscreen_render/card_rec_load.c \
+    altscreen_render/card_rec_gates.c altscreen_render/card_rec_text.c altscreen_render/card_rec_stab.c \
+    -o "$OUT/card_rec_stab"
+"$OUT/card_rec_stab"
+
 printf '%-32s ' altscreen_timing_test
 cc -std=gnu99 -O1 -Wall -Wextra -Werror tests/altscreen_timing_test.c -o "$OUT/altscreen_timing"
 "$OUT/altscreen_timing"
@@ -237,6 +269,9 @@ cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
 
 printf '%-32s ' maneuver_reroute_clear
 bash scripts/test_maneuver_reroute.sh
+
+printf '%-32s ' waze_card_maneuver_test
+bash scripts/test_waze_card_maneuver.sh
 
 printf '%-32s ' rgd_lane_cache_test
 python3 -I tests/test_rgd_lane_cache.py
@@ -462,6 +497,8 @@ bash scripts/test_install_network_policy.sh
 
 printf '%-32s ' logging_mib_test
 sh scripts/test_logging_mib.sh
+printf '%-32s ' mibsi_stock_restore_test
+sh scripts/test_mibsi_stock_restore.sh
 
 printf '%-32s ' supervisor_lifecycle_test
 sh scripts/test_supervisor_lifecycle.sh
