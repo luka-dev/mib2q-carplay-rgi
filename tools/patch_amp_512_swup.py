@@ -16,31 +16,52 @@ Reads the verified stock PA00003_1420_Apl.bin from amp_rollback_SWUP/, applies:
      - Replace `ld.h [r18], r17` with `mov r0, r17; nop` so all 16 volume banks of C4AB7
        (55 Hz / 10 kHz / 4.5 kHz) are built flat at 0.0 dB without ODIS-E dataset flash.
   5. SHARC SPI stream (Apl +0x01014, exact length 0x27764):
-     - first_b port_ids [3..4]: [97, 97] -> [36, 37] (TopFrontL/R)
-     - Hook 0x124EA8 -> 0x1331B0: when DM(0xC0260) >= 0.5f (Bank 2), copy port 36 -> port 40
-       (Height L) and port 37 -> port 41 (Height R), and zero ports 36/37 to prevent C-pillar bleed.
-  5. Recalculate V850 CRC-16/CCITT-FALSE at +0xBFFFC.
-  6. Emit amp_upgrade_SWUP/AMP16bAPN/AMP16bAPPL/11/default/PA00003_1420_Apl.bin
-     and BB'06-signed amp_upgrade_SWUP/metainfo2.txt (Version = 421).
+     - Reorder DM[0xC579F..0xC57A1]: [first_b, deint44, deint45] -> [deint44, deint45, first_b]
+       so post-EQ TFL/TFR (ports 36/37) are deinterleaved BEFORE first_b runs.
+     - first_b port_ids [3..4]: [97, 97] -> [36, 37] (TopFrontL/R), and 0x124E31 LCNTR=5 -> 3
+       so Symphoria's 5-ch FFT still receives only L/R/C (matching stock silent slots 3..4).
+     - Hook 0x124EA8 -> 0x133410 (separate INIT_L16 block in verified free Block 0 SRAM gap
+       0x133402..0x1380FC, preserving live 48-bit blk[2] @ NW 0x091090..0x091156): guard R13 <= 0;
+       when DM(0xC0260) >= 0.0078f (-42 dB, Bank 2), copy port 36 -> port 40 (Height L) and
+       port 37 -> port 41 (Height R) using 48-bit VISA DO-loop instructions (ADSP-214xx loop-end
+       rule), and zero ports 36/37 to prevent C-pillar bleed.
+  6. Recalculate V850 CRC-16/CCITT-FALSE at +0xBFFFC.
+  7. Emit amp_upgrade_SWUP/{AMP16bAPN,AMP16qAPN} (Apl.bin + stock Pbl.bin) and BB'06-signed
+     metainfo2.txt for BOTH amp_upgrade_SWUP and amp_rollback_SWUP (Version = 420,
+     EnableUserDefinedSWDLMode = true, per-device scriptPost + FinalScript, verified MetafileChecksum).
 """
 
 from __future__ import annotations
 
 import hashlib
-import importlib.util
+import re
 import struct
 import sys
-import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import extract_amp_sharc_app as sharc_ex  # noqa: E402
+import inspect_amp_visa as visa  # noqa: E402
 
 STOCK_APL = ROOT / "amp_rollback_SWUP/AMP16bAPN/AMP16bAPPL/11/default/PA00003_1420_Apl.bin"
+STOCK_PBL = ROOT / "amp_rollback_SWUP/AMP16bAPN/AMP16bAPPL/11/default/PA00003_1420_Pbl.bin"
 STOCK_APL_SHA256 = "bd617442f93190860d161f4de9f97700f944237bf1f609271c67a4ca6d40ec29"
+STOCK_Q_APL = ROOT / "amp_rollback_SWUP/AMP16qAPN/AMP16qAPPL/6/default/AD602_1420_Apl.bin"
+STOCK_Q_PBL = ROOT / "amp_rollback_SWUP/AMP16qAPN/AMP16qAPPL/6/default/AD602_1420_Pbl.bin"
+STOCK_Q_APL_SHA256 = "26fb9ad4550bcec04d748597dbc02fc64068d2e18e906831201ddd7b5484cb9f"
 OUT_DIR = ROOT / "amp_upgrade_SWUP"
-SIGNER_PATH = Path("/home/luka/.local/state/herdr-core/default/files/t1jn/Meta_signer_v2.1.py")
+ROLLBACK_DIR = ROOT / "amp_rollback_SWUP"
+
+# MHI2 stock metainfo2.txt 1024-bit RSA public modulus (e = 3, vulnerable to BB'06 Hensel).
+DEFAULT_RSA_MODULUS = (
+    "c0f389eec7b66c9dc736508ff88aeb1fb113942ead020814"
+    "d08d29e868f14b2086bcd7ddccba7559f999e76d24619660"
+    "bbe17434da59988087f2a99cd465b1ff423522b78cb0de46"
+    "3a669613d356dfa9e86e0e2e0b6dab5de89131c5a0727aea"
+    "b1767278ab101dcd9c3cfc1026705c1dab3bf53bf50afafb"
+    "3f52da2ceb0bee57"
+)
 
 APL_BASE = 0x040000
 SHARC_APL_OFF = 0x001014
@@ -176,17 +197,21 @@ def patch_v850(buf: bytearray) -> None:
     buf[mhook_off : mhook_off + 4] = v850_jr32(mhook_pc, cave2_pc)
 
     # Cave 2 (0x000EE8B0):
+    #   In sub_A91BC (loc_A9040..loc_A9150):
+    #     r26 = input index  (0=L, 1=R, 2=C, 3=LFE, 4=Ls, 5=Rs, 6=Ch6/TFL, 7=Ch7/TFR)
+    #     r13 = output index (0=BusL, 1=BusR, 2=BusC, 3=BusLFE, 4=BusLs, 5=BusRs, 6=Bus7, 7=Bus8)
+    #     RAM read: matrix[r13*8 + r26], SHARC write: 0xC022A + r26*8 + r13
     #   ld.bu -0x3D90[gp], r1 ; 84 0f 71 c2 -> Bank 1 (5.1) or Bank 2 (5.1.2)
     #   cmp 1, r1             ; 0x0a61
     #   blt mnorm             ; cond=0x6 (Stereo Bank 0 untouched)
-    #   cmp 3, r26            ; 0xd263 -> out <= 3 (busL/busR/busC/busLFE)
+    #   cmp 3, r13            ; 0x6a63 -> out <= 3 (BusL/BusR/BusC/BusLFE)
     #   bgt check_rear        ; cond=0xF
     #   cmp r13, r26          ; 0xd1ed -> in == out?
     #   bz mnorm              ; cond=0x2
-    #   movea -1000, r0, r12  ; 0x6620 0xfc18 -> mute off-diagonal L/R/C/LFE bleed
+    #   movea -1000, r0, r12  ; 0x6620 0xfc18 -> mute ALL off-diagonal bleed into L/R/C/LFE (incl. Ls/Rs->LFE)
     #   br mnorm              ; cond=0x5
     # check_rear:
-    #   cmp 1, r13            ; 0x6a61 -> in <= 1 (Front L/R)
+    #   cmp 1, r26            ; 0xd261 -> in <= 1 (Front L/R)
     #   bgt mnorm             ; cond=0xF
     #   movea -1000, r0, r12  ; 0x6620 0xfc18 -> mute -3 dB L/R bleed into Ls/Rs/Effect
     # mnorm:
@@ -197,16 +222,16 @@ def patch_v850(buf: bytearray) -> None:
     c2 += bytes.fromhex("84 0f 71 c2")
     c2 += struct.pack("<H", 0x0A61)  # cmp 1, r1
     m_blt_bank = len(c2); c2 += b"\x00\x00"
-    c2 += struct.pack("<H", 0xD263)  # cmp 3, r26
+    c2 += struct.pack("<H", 0x6A63)  # cmp 3, r13 (out <= 3)
     m_bgt_rear = len(c2); c2 += b"\x00\x00"
-    c2 += struct.pack("<H", 0xD1ED)  # cmp r13, r26
+    c2 += struct.pack("<H", 0xD1ED)  # cmp r13, r26 (in == out)
     m_bz_diag = len(c2); c2 += b"\x00\x00"
     c2 += struct.pack("<HH", 0x6620, 0xFC18)  # movea -1000, r0, r12
     m_br_done = len(c2); c2 += b"\x00\x00"
 
     rear_pc = pc2()
     c2[m_bgt_rear : m_bgt_rear + 2] = v850_bcond(0xF, cave2_pc + m_bgt_rear, rear_pc)
-    c2 += struct.pack("<H", 0x6A61)  # cmp 1, r13
+    c2 += struct.pack("<H", 0xD261)  # cmp 1, r26 (in <= 1)
     m_bgt_in = len(c2); c2 += b"\x00\x00"
     c2 += struct.pack("<HH", 0x6620, 0xFC18)  # movea -1000, r0, r12
 
@@ -243,55 +268,220 @@ def build_sharc_hook(hook_addr: int, ret_addr: int) -> list[int]:
     def emit(*w: int) -> None:
         words.extend(w)
 
-    def rel32(target: int, from_addr: int) -> tuple[int, int]:
-        off = (target - from_addr) & 0xFFFFFFFF
-        return (off >> 16) & 0xFFFF, off & 0xFFFF
+    def rel24(target: int, from_addr: int) -> tuple[int, int]:
+        disp = target - from_addr
+        assert -0x800000 <= disp <= 0x7FFFFF, f"SHARC rel24 out of range: {disp}"
+        off = disp & 0xFFFFFF
+        # Bits 31:24 carry (DB)/(LA)/(CI) control flags and MUST remain 0x00 for plain JUMP.
+        return (off >> 16) & 0xFF, off & 0xFFFF
 
+    # Guard: if R13 <= 0, stock jumped 0x124E71 -> 0x124EA8 (skipping the 8-ch loop so I1 != base+13)
+    emit(0xC22D)                  # R2 = PASS R13
+    jle_idx = len(words)
+    emit(0x0704, 0x0000, 0x0000)  # IF LE JUMP done
+
+    # Only run in Bank 2 (5.1.2): DM(0xC0260) >= 0.0078125f (-42 dB; Bank 2 min is -7 dB, Bank 0/1 = 0.0f)
     emit(0x1001, 0x000C, 0x0260)  # R1 = DM(0xC0260)
-    emit(0x0F02, 0x3F00, 0x0000)  # R2 = 0x3F000000 (0.5f)
-    emit(0xC312)                  # COMP(R1, R2)
+    emit(0x0F02, 0x3C00, 0x0000)  # R2 = 0x3C000000 (0.0078125f)
+    emit(0xCB12)                  # COMP(F1, F2)
     jlt_idx = len(words)
     emit(0x0702, 0x0000, 0x0000)  # IF LT JUMP done
 
-    # Copy port 36 (I1-10) -> port 40 (I1-2) and zero port 36
+    # Copy port 36 (I1-10) -> port 40 (I1-2) and zero port 36.
+    # ADSP-214xx VISA rule: the last 4 instructions of any DO...UNTIL LCE loop MUST be 48-bit (3 words).
     emit(0x0F82, 0x0000)          # R2 = 0x0
     emit(0x1601, 0xFFFF, 0xFFF6)  # I1 = MODIFY(I1, -10) -> port 36
     emit(0x437E, 0x083F)          # I0 = DM(M5, I1)
     emit(0x1601, 0x0000, 0x0008)  # I1 = MODIFY(I1, +8)  -> port 40
     emit(0x437E, 0x093F)          # I2 = DM(M5, I1)
-    emit(0x0D0D, 0x0000, 0x0005)  # LCNTR = R13, DO +5 UNTIL LCE
-    emit(0x9151)                  # R1 = DM(I0, M5)
-    emit(0x91B2)                  # DM(I0, M6) = R2
-    emit(0x95B1)                  # DM(I2, M6) = R1
+    emit(0x0D0D, 0x0000, 0x0009)  # LCNTR = R13, DO +9 UNTIL LCE
+    emit(0x417E, 0x0080, 0x0000)  # R1 = DM(M5, I0)
+    emit(0x51BE, 0x8100, 0x0000)  # DM(I0, M6) = R2
+    emit(0x55BE, 0x8080, 0x0000)  # DM(I2, M6) = R1
 
-    # Copy port 37 (I1-7) -> port 41 (I1+1) and zero port 37
+    # Copy port 37 (I1-7) -> port 41 (I1+1) and zero port 37.
     emit(0x1601, 0xFFFF, 0xFFF9)  # I1 = MODIFY(I1, -7)  -> port 37
     emit(0x437E, 0x083F)          # I0 = DM(M5, I1)
     emit(0x1601, 0x0000, 0x0008)  # I1 = MODIFY(I1, +8)  -> port 41
     emit(0x437E, 0x093F)          # I2 = DM(M5, I1)
-    emit(0x0D0D, 0x0000, 0x0005)  # LCNTR = R13, DO +5 UNTIL LCE
-    emit(0x9151)                  # R1 = DM(I0, M5)
-    emit(0x91B2)                  # DM(I0, M6) = R2
-    emit(0x95B1)                  # DM(I2, M6) = R1
+    emit(0x0D0D, 0x0000, 0x0009)  # LCNTR = R13, DO +9 UNTIL LCE
+    emit(0x417E, 0x0080, 0x0000)  # R1 = DM(M5, I0)
+    emit(0x51BE, 0x8100, 0x0000)  # DM(I0, M6) = R2
+    emit(0x55BE, 0x8080, 0x0000)  # DM(I2, M6) = R1
 
     done_addr = hook_addr + len(words)
-    hi, lo = rel32(done_addr, hook_addr + jlt_idx)
-    words[jlt_idx + 1] = hi
-    words[jlt_idx + 2] = lo
+    for idx in (jle_idx, jlt_idx):
+        hi, lo = rel24(done_addr, hook_addr + idx)
+        words[idx + 1] = hi
+        words[idx + 2] = lo
 
     emit(0x9A08, 0x0105)          # R2 = DM(+5, I5)
     emit(0xC222)                  # R2 = PASS R2
     jmp_addr = hook_addr + len(words)
-    hi, lo = rel32(ret_addr, jmp_addr)
+    hi, lo = rel24(ret_addr, jmp_addr)
     emit(0x073E, hi, lo)          # JUMP 0x124EAB
     return words
 
 
+def _block0_phys_span(b: sharc_ex.Block) -> tuple[int, int] | None:
+    """Project an ADSP-21489 Block 0 SRAM LDR block onto physical bytes [0x00000..0x30000)."""
+    if b.tag in (2, 5) and 0x08C000 <= b.address < 0x094000:
+        start = (b.address - 0x08C000) * 6
+        return start, start + b.count * 6
+    if b.tag in (1, 4) and 0x092000 <= b.address < 0x09E000:
+        start = (b.address - 0x092000) * 4
+        return start, start + b.count * 4
+    if b.tag in (1, 3) and 0x124000 <= b.address < 0x13C000:
+        start = (b.address - 0x124000) * 2
+        return start, start + b.count * 2
+    return None
+
+
+def _verify_sharc_stream(
+    orig_decoded: bytes,
+    new_decoded: bytes,
+    hook_addr: int,
+    hook_len: int,
+    pad_addr: int,
+) -> None:
+    """Self-verify patched SHARC LDR: physical Block 0 SRAM non-overlap across ALL tags (1..5),
+    lossless block merge, schedule reorder, Symphoria LCNTR=3, valid rel24 jumps, 48-bit DO loops."""
+    def load_maps(stream: bytes) -> tuple[dict[int, int], dict[int, int], bytearray, bytearray]:
+        pm: dict[int, int] = {}
+        dm: dict[int, int] = {}
+        phys_used = bytearray(0x30000)
+        phys_bytes = bytearray(0x30000)
+        for b in sharc_ex.parse_blocks(stream):
+            span = _block0_phys_span(b)
+            if span is not None:
+                s, e = span
+                assert 0 <= s <= e <= 0x30000, f"Block 0 out of bounds: {b} -> {s:#x}..{e:#x}"
+                # Ensure no two blocks in the same stream alias the same physical SRAM bytes.
+                for off in range(s, e):
+                    assert phys_used[off] == 0, f"Physical Block 0 SRAM overlap at byte {off:#x} (block {b})"
+                    phys_used[off] = 1
+                if b.tag in (3, 4, 5):
+                    raw = stream[b.offset + 12 : b.offset + 12 + (e - s)]
+                    phys_bytes[s:e] = raw
+                elif b.tag in (1, 2):
+                    phys_bytes[s:e] = b"\x00" * (e - s)
+            if b.tag == 3:
+                for idx, w in enumerate(struct.unpack_from(f"<{b.count}H", stream, b.offset + 12)):
+                    pm[b.address + idx] = w
+            elif b.tag == 1 and b.address >= 0x100000:
+                for idx in range(b.count):
+                    pm[b.address + idx] = 0
+            elif b.tag == 4:
+                for idx, w in enumerate(struct.unpack_from(f"<{b.count}I", stream, b.offset + 12)):
+                    dm[b.address + idx] = w
+        return pm, dm, phys_used, phys_bytes
+
+    orig_pm, orig_dm, orig_phys_used, orig_phys_bytes = load_maps(orig_decoded)
+    new_pm, new_dm, new_phys_used, new_phys_bytes = load_maps(new_decoded)
+
+    # 1. Verify physical Block 0 SRAM: every stock byte (including tag=5 INIT_L48 blk[2]
+    #    @ NW 0x091090..0x091156 -> phys 0x1E360..0x1E804 and tag=1 ZERO_L32 blk[3]) is preserved
+    #    byte-for-byte outside our 2 patched instruction sites (0x124E32 and 0x124EA8..0x124EAA).
+    patched_phys: set[int] = set()
+    for sw_addr in (0x124E32, 0x124EA8, 0x124EA9, 0x124EAA):
+        po = (sw_addr - 0x124000) * 2
+        patched_phys.add(po)
+        patched_phys.add(po + 1)
+    for off in range(0x30000):
+        if orig_phys_used[off]:
+            assert new_phys_used[off], f"Stock Block 0 byte {off:#x} dropped"
+            if off not in patched_phys:
+                assert new_phys_bytes[off] == orig_phys_bytes[off], (
+                    f"Stock Block 0 byte {off:#x} corrupted: {new_phys_bytes[off]:#x} != {orig_phys_bytes[off]:#x}"
+                )
+
+    # Verify hook & pad sit strictly in previously-free Block 0 SRAM.
+    hook_phys_s = (hook_addr - 0x124000) * 2
+    hook_phys_e = hook_phys_s + hook_len * 2
+    assert all(orig_phys_used[o] == 0 for o in range(hook_phys_s, hook_phys_e)), (
+        f"SHARC hook @ {hook_addr:#x} overlaps stock Block 0 SRAM!"
+    )
+    pad_phys_s = (pad_addr - 0x124000) * 2
+    assert orig_phys_used[pad_phys_s] == 0, f"SHARC pad @ {pad_addr:#x} overlaps stock Block 0 SRAM!"
+
+    # 2. Verify lossless PM merge & Symphoria LCNTR=3 & DM schedule/port edits
+    for addr, val in orig_pm.items():
+        if addr in (0x124E32, 0x124EA8, 0x124EA9, 0x124EAA):
+            continue
+        assert new_pm.get(addr) == val, f"PM mismatch at {addr:#x}: {new_pm.get(addr):#x} != {val:#x}"
+
+    n_lc, desc_lc, tgt_lc = visa.decode(new_pm, 0x124E31)
+    assert n_lc == 3 and desc_lc == "LCNTR=3, DO 0x124e60 UNTIL LCE" and tgt_lc == 0x124E60, (
+        f"Bad Symphoria LCNTR patch: {(n_lc, desc_lc, tgt_lc)}"
+    )
+
+    assert [new_dm[0xC579F + k] for k in range(3)] == [0x0C4AE3, 0x0C4AE8, 0x0C4AD9], (
+        f"Bad SHARC schedule order: {[hex(new_dm[0xC579F + k]) for k in range(3)]}"
+    )
+    assert [new_dm[0xC5448 + k] for k in range(5)] == [24, 23, 22, 36, 37], (
+        f"Bad first_b input ports: {[new_dm[0xC5448 + k] for k in range(5)]}"
+    )
+
+    # 3. Verify trampoline at 0x124EA8 (plain JUMP hook_addr, no DB/LA/CI flags)
+    assert (new_pm[0x124EA9] >> 8) == 0, f"0x124EA8 JUMP has flag bits set: {new_pm[0x124EA9]:#06x}"
+    n, desc, tgt = visa.decode(new_pm, 0x124EA8)
+    assert n == 3 and desc == f"JUMP {hook_addr:#x}" and tgt == hook_addr, f"Bad trampoline: {(n, desc, tgt)}"
+
+    # 4. Disassemble and validate every instruction in the hook
+    pc = hook_addr
+    end = hook_addr + hook_len
+    decoded_insns: list[tuple[int, int, str, int | None]] = []
+    while pc < end:
+        n, desc, tgt = visa.decode(new_pm, pc)
+        if (new_pm[pc] >> 8) == 7:
+            assert (new_pm[pc + 1] >> 8) == 0, f"JUMP at {pc:#x} has flag bits set: {new_pm[pc+1]:#06x}"
+            assert "(DB)" not in desc, f"Unexpected (DB) at {pc:#x}: {desc}"
+        decoded_insns.append((pc, n, desc, tgt))
+        pc += n
+    assert pc == end, f"Hook end misaligned: {pc:#x} != {end:#x}"
+
+    # 5. Enforce ADSP-214xx VISA rule: last 4 instructions (here all 3) of every DO loop must be 48-bit
+    by_pc = {addr: (n, desc, tgt) for addr, n, desc, tgt in decoded_insns}
+    for addr, n, desc, tgt in decoded_insns:
+        if (new_pm[addr] >> 8) in (0x0C, 0x0D):
+            assert tgt is not None and addr + n <= tgt < end
+            p2 = addr + n
+            body_sizes: list[int] = []
+            while p2 <= tgt:
+                bn, _, _ = by_pc[p2]
+                body_sizes.append(bn)
+                p2 += bn
+            assert p2 == tgt + by_pc[tgt][0], f"DO target {tgt:#x} misaligned"
+            for sz in body_sizes[-4:]:
+                assert sz == 3, f"ADSP-214xx VISA violation in DO loop @ {addr:#x}: non-48-bit trailing insn ({sz}w)"
+
+    # 6. Verify final instruction returns cleanly to 0x124EAB
+    last_pc, _, last_desc, last_tgt = decoded_insns[-1]
+    assert last_desc == "JUMP 0x124eab" and last_tgt == 0x124EAB, (
+        f"Bad hook return at {last_pc:#x}: {last_desc}"
+    )
+
+
 def patch_sharc(buf: bytearray) -> None:
     raw_sharc = bytes(buf[SHARC_APL_OFF : SHARC_APL_OFF + SHARC_LEN])
-    decoded = bytearray(sharc_ex.bit_reverse_bytes(raw_sharc))
+    orig_decoded = sharc_ex.bit_reverse_bytes(raw_sharc)
+    decoded = bytearray(orig_decoded)
     blocks = sharc_ex.parse_blocks(bytes(decoded))
 
+    # 1. Reorder SHARC graph schedule DM[0xC579F..0xC57A1] so deinterleave nodes [12] (0xC4AE3)
+    #    and [13] (0xC4AE8: port 45 -> 36/37 TFL/TFR) execute BEFORE node [11] (0xC4AD9 first_b).
+    patched_sched = False
+    for b in blocks:
+        if b.tag == 4 and b.address <= 0x0C579F and 0x0C57A1 < b.address + b.count:
+            off = b.offset + 12 + (0x0C579F - b.address) * 4
+            assert struct.unpack_from("<3I", decoded, off) == (0x0C4AD9, 0x0C4AE3, 0x0C4AE8)
+            struct.pack_into("<3I", decoded, off, 0x0C4AE3, 0x0C4AE8, 0x0C4AD9)
+            patched_sched = True
+            break
+    assert patched_sched
+
+    # 2. Wire first_b inputs [3..4] to post-EQ TFL/TFR ports [36, 37] so the hook can copy
+    #    36->40 and 37->41 and zero 36/37 before the 8x8 matrix (node [14]).
     patched_ports = False
     for b in blocks:
         if b.tag == 4 and b.address <= 0x0C5448 < b.address + b.count:
@@ -302,14 +492,32 @@ def patch_sharc(buf: bytearray) -> None:
             break
     assert patched_ports
 
-    hook_addr = 0x1331B0
+    # 3. Restrict first_b's Symphoria 5-ch FFT copy loop at 0x124E31 from LCNTR=5 to LCNTR=3
+    #    so TFL/TFR never leak into Symphoria's surround/front outputs when 3D Effect != Off
+    #    (stock ports [3..4] were silent port 97; I1 = I4 + 5 is already latched at 0x124E29).
+    patched_lcntr = False
+    for b in blocks:
+        if b.tag == 3 and b.address <= 0x124E31 and 0x124E33 < b.address + b.count:
+            off = b.offset + 12 + (0x124E31 - b.address) * 2
+            assert struct.unpack_from("<3H", decoded, off) == (0x0C00, 0x0500, 0x002F)
+            struct.pack_into("<3H", decoded, off, 0x0C00, 0x0300, 0x002F)
+            patched_lcntr = True
+            break
+    assert patched_lcntr
+
+    # 4. Place hook & pad strictly inside the verified free Block 0 SRAM gap SW 0x133402..0x1380FC
+    #    (39,412 B free after live 48-bit blk[2] @ NW 0x091090..0x091156 = SW 0x1331B0..0x133402).
+    hook_addr = 0x133410
+    pad_addr = 0x133480
     patched_jump = False
     for b in blocks:
         if b.tag == 3 and b.address <= 0x124EA8 < b.address + b.count:
             off = b.offset + 12 + (0x124EA8 - b.address) * 2
             assert struct.unpack_from("<3H", decoded, off) == (0x9A08, 0x0105, 0xC222)
-            disp = (hook_addr - 0x124EA8) & 0xFFFFFFFF
-            struct.pack_into("<3H", decoded, off, 0x073E, (disp >> 16) & 0xFFFF, disp & 0xFFFF)
+            raw_disp = hook_addr - 0x124EA8
+            assert -0x800000 <= raw_disp <= 0x7FFFFF
+            disp = raw_disp & 0xFFFFFF
+            struct.pack_into("<3H", decoded, off, 0x073E, (disp >> 16) & 0xFF, disp & 0xFFFF)
             patched_jump = True
             break
     assert patched_jump
@@ -338,31 +546,28 @@ def patch_sharc(buf: bytearray) -> None:
                 raise ValueError(f"Unexpected tag {b.tag} in merge")
         return make_l16_block(base_addr, merged)
 
-    last_l16_idx = next(i for i, b in enumerate(blocks) if b.tag == 3 and b.address == 0x1316B1)
-    assert blocks[last_l16_idx].address + blocks[last_l16_idx].count == 0x1331AF
+    hook_words = build_sharc_hook(hook_addr, 0x124EAB)
+    assert hook_addr + len(hook_words) <= pad_addr, "Hook overlaps pad block"
 
     out = bytearray(decoded[: sharc_ex.BOOT_KERNEL_SIZE])
     i = 0
     while i < len(blocks):
         if i == 462:
-            out += merge_range(462, 473)
-            i = 474
+            out += merge_range(462, 480)
+            i = 481
         elif i == 547:
             out += merge_range(547, 550)
             i = 551
-        elif i == last_l16_idx:
-            base_words = get_l16_words(blocks[i])
-            base_words.append(0x0001)
-            base_words.extend(build_sharc_hook(hook_addr, 0x124EAB))
-            out += make_l16_block(blocks[i].address, base_words)
-            i += 1
         elif blocks[i].tag == 0:
+            out += make_l16_block(hook_addr, hook_words)
             cur_len = len(out) + 12 + sharc_ex.FINAL_IVT_SIZE
             diff = SHARC_LEN - cur_len
             assert diff >= 0 and diff % 4 == 0, f"Unexpected size diff {diff}"
             if diff > 0:
                 assert diff >= 12
-                out += make_l16_block(0x133200, [0x0001] * ((diff - 12) // 2))
+                pad_words = (diff - 12) // 2
+                assert pad_addr + pad_words <= 0x1380FC, "Pad block overlaps blk[3] ZERO_L32"
+                out += make_l16_block(pad_addr, [0x0001] * pad_words)
             out += decoded[blocks[i].offset :]
             break
         else:
@@ -371,26 +576,230 @@ def patch_sharc(buf: bytearray) -> None:
             i += 1
 
     assert len(out) == SHARC_LEN, f"SHARC len {len(out):#x} != {SHARC_LEN:#x}"
-    sharc_ex.parse_blocks(bytes(out))
+    _verify_sharc_stream(orig_decoded, bytes(out), hook_addr, len(hook_words), pad_addr)
     buf[SHARC_APL_OFF : SHARC_APL_OFF + SHARC_LEN] = sharc_ex.bit_reverse_bytes(bytes(out))
-    print(f"[+] Patched SHARC SPI stream ({SHARC_LEN} B): port_ids [36, 37] + hook @ 0x{hook_addr:06X}")
+    print(
+        f"[+] Patched & verified SHARC SPI stream ({SHARC_LEN} B): "
+        f"schedule [12,13,11] + LCNTR=3 + port_ids [36, 37] + hook ({len(hook_words)}w @ 0x{hook_addr:06X})"
+    )
 
 
-def sign_metainfo(apl_bytes: bytes) -> bytes:
-    for m in ("tkinter", "tkinter.filedialog", "tkinter.messagebox", "tkinter.scrolledtext"):
-        sys.modules[m] = types.ModuleType(m)
-    sys.modules["tkinter"].Tk = object
-    spec = importlib.util.spec_from_file_location("ms", str(SIGNER_PATH))
-    ms = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ms)
+# ---------------- Self-contained BB'06 metainfo2.txt signer ----------------
 
+def _icbrt(n: int) -> int:
+    if n == 0:
+        return 0
+    x = 1 << ((n.bit_length() + 2) // 3)
+    while True:
+        x1 = (2 * x + n // (x * x)) // 3
+        if x1 >= x:
+            break
+        x = x1
+    while x * x * x > n:
+        x -= 1
+    while (x + 1) ** 3 <= n:
+        x += 1
+    return x
+
+
+def _digest_info_sha1(data: bytes) -> bytes:
+    return b"\x30\x21\x30\x09\x06\x05\x2b\x0e\x03\x02\x1a\x05\x00\x04\x14" + hashlib.sha1(data).digest()
+
+
+def _bb06_sign_e3(data: bytes) -> bytes:
+    """BB'06 Hensel cube-root signature: s^3 = 00 01 FF [garbage] 00 DigestInfo [opt trail]."""
+    di = _digest_info_sha1(data)
+    k = 128
+
+    def _hensel(low_bytes: bytes) -> bytes | None:
+        L = len(low_bytes)
+        D = int.from_bytes(low_bytes, "big")
+        if (D & 1) == 0:
+            return None
+        bits = L * 8
+        x, mod = 1, 2
+        while mod.bit_length() <= bits:
+            next_mod = mod * 2
+            if (x * x * x) % next_mod != D % next_mod:
+                x += mod
+            mod = next_mod
+        s_low = x % (1 << bits)
+        step = 1 << bits
+        target_mid = int.from_bytes(b"\x00\x01\xff\x80" + b"\x00" * (k - 4), "big")
+        k_est = (_icbrt(target_mid) - s_low) // step
+        for delta in range(-8, 32):
+            k_try = k_est + delta
+            if k_try < 0:
+                continue
+            s_try = s_low + k_try * step
+            cube = s_try ** 3
+            if cube.bit_length() > k * 8:
+                break
+            cb = cube.to_bytes(k, "big")
+            if cb[0] == 0x00 and cb[1] == 0x01 and cb[2] == 0xFF and cb[k - L :] == low_bytes:
+                return s_try.to_bytes(k, "big")
+        return None
+
+    res = _hensel(b"\x00" + di)
+    if res is not None:
+        return res
+    for trail in (b"\x01", b"\x03", b"\x05", b"\x07", b"\x09", b"\x0b"):
+        res = _hensel(b"\x00" + di + trail)
+        if res is not None:
+            return res
+    raise RuntimeError("BB'06 Hensel search failed to find valid cube root")
+
+
+def _sign_and_verify_metainfo(base_body_crlf: bytes, pkg_dir: Path) -> bytes:
+    """Compute pure-CRLF MetafileChecksum + BB'06 signature so BOTH MIBRoot_RCC checks pass.
+
+    Unlike Meta_signer_v2.1.py (which appended bare LF bytes AFTER computing MetafileChecksum,
+    causing MIBRoot_RCC error 6), we add CRLF salt BEFORE computing MetafileChecksum so the
+    final bytes before [Signature] have an odd SHA-1 last byte AND exact MetafileChecksum match.
+    """
+    assert b"\r\n" in base_body_crlf and base_body_crlf.startswith(b"[common]\r\n")
+    assert b"\n" not in base_body_crlf.replace(b"\r\n", b""), "base body contains bare LF"
+
+    body_bytes: bytes | None = None
+    declared_meta_cs = ""
+    for salt in range(64):
+        no_meta = base_body_crlf + (b"\r\n" * salt)
+        meta_cs = hashlib.sha1(no_meta).hexdigest()
+        candidate = (
+            b"[common]\r\n"
+            + f'MetafileChecksum = "{meta_cs}"\r\n'.encode("ascii")
+            + no_meta[len(b"[common]\r\n") :]
+        )
+        if hashlib.sha1(candidate).digest()[-1] & 1:
+            body_bytes = candidate
+            declared_meta_cs = meta_cs
+            break
+    assert body_bytes is not None, "Failed to find odd-SHA1 CRLF salt"
+
+    sig_raw = _bb06_sign_e3(body_bytes)
+    sig_blocks = [sig_raw[i * 16 : (i + 1) * 16].hex() for i in range(8)]
+    sig_section = b"[Signature]\r\n" + b"".join(
+        f'signature{i} = "{blk}"\r\n'.encode("ascii") for i, blk in enumerate(sig_blocks, 1)
+    )
+    final_bytes = body_bytes + sig_section
+    _verify_metainfo2(final_bytes, declared_meta_cs, pkg_dir)
+    return final_bytes
+
+
+def _verify_metainfo2(final_bytes: bytes, expected_meta_cs: str, pkg_dir: Path) -> None:
+    """Verify final metainfo2.txt byte-for-byte against MIBRoot_RCC's actual checks."""
+    # 1. Pure CRLF (zero bare LF bytes)
+    assert b"\n" not in final_bytes.replace(b"\r\n", b""), "metainfo2.txt contains bare LF!"
+
+    # 2. Exact MetafileChecksum (MIBRoot_RCC 0x5A5424..0x5A5864 hashes every byte before [Signature]
+    #    except the MetafileChecksum line itself).
+    sig_pos = final_bytes.index(b"[Signature]\r\n")
+    pre_sig = final_bytes[:sig_pos]
+    lines = pre_sig.splitlines(keepends=True)
+    meta_lines = [l for l in lines if l.startswith(b"MetafileChecksum")]
+    assert len(meta_lines) == 1
+    no_meta = b"".join(l for l in lines if not l.startswith(b"MetafileChecksum"))
+    actual_meta_cs = hashlib.sha1(no_meta).hexdigest()
+    assert actual_meta_cs == expected_meta_cs, f"MetafileChecksum mismatch: {actual_meta_cs} != {expected_meta_cs}"
+    assert f'MetafileChecksum = "{actual_meta_cs}"\r\n'.encode("ascii") == meta_lines[0]
+
+    # 3. Verify BB'06 RSA e=3 signature against stock modulus
+    sig_text = final_bytes[sig_pos:].decode("ascii")
+    sig_hex = "".join(
+        m.group(1)
+        for line in sig_text.splitlines()
+        if (m := re.match(r'^signature\d+\s*=\s*"([0-9a-fA-F]{32})"$', line.strip()))
+    )
+    assert len(sig_hex) == 256
+    n = int(DEFAULT_RSA_MODULUS, 16)
+    s = int(sig_hex, 16)
+    cb = pow(s, 3, n).to_bytes(128, "big")
+    assert cb[:3] == b"\x00\x01\xff", "BB'06 prefix mismatch"
+    assert (b"\x00" + _digest_info_sha1(pre_sig)) in cb, "BB'06 DigestInfo missing from s^3 mod n"
+
+    # 4. Verify referenced script checksum matches file on disk
+    script_path = pkg_dir / "common/tools/0/default/finalScript.sh"
+    script_sha1 = hashlib.sha1(script_path.read_bytes()).hexdigest()
+    assert f'FinalScriptChecksum = "{script_sha1}"'.encode("ascii") in pre_sig
+    assert f'scriptPostChecksum = "{script_sha1}"'.encode("ascii") in pre_sig
+
+
+def _device_section(
+    dev: str,
+    appl_group: str,
+    main_slot: int,
+    link_slots: list[int],
+    desc: str,
+    post_script_name: str,
+    post_script_cs: str,
+    apl_name: str,
+    apl_bytes: bytes,
+    pbl_name: str,
+    pbl_bytes: bytes,
+) -> str:
+    """Format an AMP device block with per-device scriptPost and primary/linked app+bootloader entries."""
     cs0 = hashlib.sha1(apl_bytes[:0x80000]).hexdigest()
     cs1 = hashlib.sha1(apl_bytes[0x80000:]).hexdigest()
-    final_script = OUT_DIR / "common/tools/0/default/finalScript.sh"
+    pbl_cs = hashlib.sha1(pbl_bytes).hexdigest()
+    lines = [
+        f"[{dev}]",
+        'VendorInfo = "Alpine Electronics"',
+        f'DeviceDescription = "{desc}"',
+        'DeviceRelease = "0420"',
+        'scriptPost = "./common/tools/0/default/finalScript.sh"',
+        f'scriptPostChecksum = "{post_script_cs}"',
+        'scriptPostMaxTime = "20"',
+        f'scriptPostName = "{post_script_name}"',
+        f"[{dev}\\{appl_group}\\{main_slot}\\default\\application]",
+        f'FileName = "{apl_name}"',
+        f'FileSize = "{len(apl_bytes)}"',
+        f'CheckSum = "{cs0}"',
+        f'CheckSum1 = "{cs1}"',
+        'Version = "420"',
+        'AppName = "AMP Application"',
+        'checkUpdate = "true"',
+        "",
+    ]
+    for slot in link_slots:
+        lines.extend([
+            f"[{dev}\\{appl_group}\\{slot}\\default\\application]",
+            f'Link = "[{dev}\\{appl_group}\\{main_slot}\\default\\application]"',
+            'checkUpdate = "true"',
+            "",
+        ])
+    lines.extend([
+        f"[{dev}\\{appl_group}\\{main_slot}\\default\\bootloader]",
+        f'FileName = "{pbl_name}"',
+        f'FileSize = "{len(pbl_bytes)}"',
+        f'CheckSum = "{pbl_cs}"',
+        'Version = "420"',
+        'AppName = "AMP Bootloader"',
+        "",
+    ])
+    for slot in link_slots:
+        lines.extend([
+            f"[{dev}\\{appl_group}\\{slot}\\default\\bootloader]",
+            f'Link = "[{dev}\\{appl_group}\\{main_slot}\\default\\bootloader]"',
+            "",
+        ])
+    return "\r\n".join(lines) + "\r\n"
+
+
+def build_metainfo(
+    pkg_dir: Path,
+    release: str,
+    desc: str,
+    post_script_name: str,
+    b_apl_bytes: bytes,
+    b_pbl_bytes: bytes,
+    q_apl_bytes: bytes,
+    q_pbl_bytes: bytes,
+) -> bytes:
+    final_script = pkg_dir / "common/tools/0/default/finalScript.sh"
     final_cs = hashlib.sha1(final_script.read_bytes()).hexdigest()
-    text = (
+    body = (
         "[common]\r\n"
-        'release = "MHI2Q_US_AUG22_P5087"\r\n'
+        f'release = "{release}"\r\n'
         'MUVersion = "1316"\r\n'
         'vendor = "HARMAN (HAD)"\r\n'
         'variant = "FM?-*-*-*-*"\r\n'
@@ -401,42 +810,44 @@ def sign_metainfo(apl_bytes: bytes) -> bytes:
         'region4 = "Japan"\r\n'
         'region5 = "China"\r\n'
         'region6 = "Taiwan"\r\n'
-        'ExclusiveUpdate = "AMP16bAPN"\r\n'
+        'ExclusiveUpdate = "AMP16bAPN,AMP16qAPN"\r\n'
+        'MaxParallelDevices = "1"\r\n'
         'FinalScript = "./common/tools/0/default/finalScript.sh"\r\n'
         f'FinalScriptChecksum = "{final_cs}"\r\n'
         'FinalScriptMaxTime = "20"\r\n'
         'FinalScriptName = "Final Script"\r\n'
+        'EnableUserDefinedSWDLMode = "true"\r\n'
         'skipCheckVariant = "true"\r\n'
         'skipCheckRegion = "true"\r\n'
         'skipSaveMuVersion = "true"\r\n'
         'skipSaveTrainName = "true"\r\n'
         "\r\n"
-        "[AMP16bAPN]\r\n"
-        'VendorInfo = "Alpine Electronics"\r\n'
-        'DeviceDescription = "Premium Audio Amplifier (5.1.2)"\r\n'
-        'DeviceRelease = "0421"\r\n'
-        "[AMP16bAPN\\AMP16bAPPL\\11\\default\\application]\r\n"
-        'FileName = "PA00003_1420_Apl.bin"\r\n'
-        f'FileSize = "{len(apl_bytes)}"\r\n'
-        f'CheckSum = "{cs0}"\r\n'
-        f'CheckSum1 = "{cs1}"\r\n'
-        'Version = "421"\r\n'
-        'AppName = "AMP Application"\r\n'
-        "\r\n"
-        "[AMP16bAPN\\AMP16bAPPL\\10\\default\\application]\r\n"
-        'Link = "[AMP16bAPN\\AMP16bAPPL\\11\\default\\application]"\r\n'
-        "\r\n"
-        "[Signature]\r\n"
-        'signature1 = "00000000000000000000000000000000"\r\n'
-    )
-    signed = ms.update_metainfo_in_place(text, ms.DEFAULT_RSA_MODULUS, log_fn=print)
-    assert signed is not None
-    return signed
+        + _device_section(
+            "AMP16bAPN", "AMP16bAPPL", 11, [10],
+            desc, post_script_name, final_cs,
+            "PA00003_1420_Apl.bin", b_apl_bytes,
+            "PA00003_1420_Pbl.bin", b_pbl_bytes,
+        )
+        + _device_section(
+            "AMP16qAPN", "AMP16qAPPL", 6, [2, 3, 4, 5],
+            desc, post_script_name, final_cs,
+            "AD602_1420_Apl.bin", q_apl_bytes,
+            "AD602_1420_Pbl.bin", q_pbl_bytes,
+        )
+    ).encode("ascii")
+    return _sign_and_verify_metainfo(body, pkg_dir)
 
 
-def main() -> int:
-    raw = STOCK_APL.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == STOCK_APL_SHA256, "Stock Apl.bin SHA-256 mismatch"
+def _build_amp_variant(
+    stock_apl: Path,
+    expected_sha256: str,
+    stock_pbl: Path,
+    out_dir: Path,
+) -> tuple[bytes, bytes, bytes]:
+    """Patch one J525 Apl.bin variant, recalculate its CRC-16, and copy its Pbl.bin."""
+    raw = stock_apl.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == expected_sha256, f"{stock_apl.name} SHA-256 mismatch"
+    pbl_bytes = stock_pbl.read_bytes()
     buf = bytearray(raw)
 
     patch_v850(buf)
@@ -444,17 +855,54 @@ def main() -> int:
 
     new_crc = crc16_ccitt_false(bytes(buf[:-4]))
     struct.pack_into(">H", buf, len(buf) - 4, new_crc)
-    print(f"[+] Recalculated V850 Apl CRC-16/CCITT-FALSE @ +0xBFFFC: 0x{new_crc:04X}")
+    print(f"[+] {stock_apl.name}: V850 Apl CRC-16/CCITT-FALSE @ +0xBFFFC = 0x{new_crc:04X}")
 
-    out_apl = OUT_DIR / "AMP16bAPN/AMP16bAPPL/11/default/PA00003_1420_Apl.bin"
-    out_apl.parent.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_apl = out_dir / stock_apl.name
     out_apl.write_bytes(bytes(buf))
     print(f"[+] Wrote {out_apl}")
 
-    signed_meta = sign_metainfo(bytes(buf))
+    out_pbl = out_dir / stock_pbl.name
+    out_pbl.write_bytes(pbl_bytes)
+    print(f"[+] Wrote {out_pbl} ({len(pbl_bytes)} B)")
+    return raw, bytes(buf), pbl_bytes
+
+
+def main() -> int:
+    b_stock_apl, b_apl, b_pbl = _build_amp_variant(
+        STOCK_APL,
+        STOCK_APL_SHA256,
+        STOCK_PBL,
+        OUT_DIR / "AMP16bAPN/AMP16bAPPL/11/default",
+    )
+    q_stock_apl, q_apl, q_pbl = _build_amp_variant(
+        STOCK_Q_APL,
+        STOCK_Q_APL_SHA256,
+        STOCK_Q_PBL,
+        OUT_DIR / "AMP16qAPN/AMP16qAPPL/6/default",
+    )
+
+    upgrade_meta = build_metainfo(
+        OUT_DIR,
+        "BO_512_AMP_UPGRADE",
+        "Premium Audio Amplifier (5.1.2)",
+        "amp_512_post",
+        b_apl, b_pbl, q_apl, q_pbl,
+    )
     out_meta = OUT_DIR / "metainfo2.txt"
-    out_meta.write_bytes(signed_meta)
-    print(f"[+] Wrote {out_meta} ({len(signed_meta)} B)")
+    out_meta.write_bytes(upgrade_meta)
+    print(f"[+] Wrote & verified {out_meta} ({len(upgrade_meta)} B)")
+
+    rollback_meta = build_metainfo(
+        ROLLBACK_DIR,
+        "BO_512_AMP_ROLLBACK",
+        "Premium Audio Amplifier (Stock 0420)",
+        "amp_512_rollback_post",
+        b_stock_apl, b_pbl, q_stock_apl, q_pbl,
+    )
+    rb_meta = ROLLBACK_DIR / "metainfo2.txt"
+    rb_meta.write_bytes(rollback_meta)
+    print(f"[+] Wrote & verified {rb_meta} ({len(rollback_meta)} B)")
     return 0
 
 

@@ -1,6 +1,6 @@
 [common]
-MetafileChecksum = "fec1a9edb0832c05c360bd0b132ef74fbccdde33"
-release = "MHI2Q_US_AUG22_P5087"
+MetafileChecksum = "7c4022485eb229f2ccf62434ab8642f836634565"
+release = "BO_512_AMP_UPGRADE"
 MUVersion = "1316"
 vendor = "HARMAN (HAD)"
 variant = "FM?-*-*-*-*"
@@ -11,11 +11,13 @@ region3 = "RoW"
 region4 = "Japan"
 region5 = "China"
 region6 = "Taiwan"
-ExclusiveUpdate = "AMP16bAPN"
+ExclusiveUpdate = "AMP16bAPN,AMP16qAPN"
+MaxParallelDevices = "1"
 FinalScript = "./common/tools/0/default/finalScript.sh"
-FinalScriptChecksum = "8cc78a4813bc1f17bbaac8c13753d6a85724c550"
+FinalScriptChecksum = "102c6a1547871aa361b753906952d257ad1a060d"
 FinalScriptMaxTime = "20"
 FinalScriptName = "Final Script"
+EnableUserDefinedSWDLMode = "true"
 skipCheckVariant = "true"
 skipCheckRegion = "true"
 skipSaveMuVersion = "true"
@@ -24,17 +26,86 @@ skipSaveTrainName = "true"
 [AMP16bAPN]
 VendorInfo = "Alpine Electronics"
 DeviceDescription = "Premium Audio Amplifier (5.1.2)"
-DeviceRelease = "0421"
+DeviceRelease = "0420"
+scriptPost = "./common/tools/0/default/finalScript.sh"
+scriptPostChecksum = "102c6a1547871aa361b753906952d257ad1a060d"
+scriptPostMaxTime = "20"
+scriptPostName = "amp_512_post"
 [AMP16bAPN\AMP16bAPPL\11\default\application]
 FileName = "PA00003_1420_Apl.bin"
 FileSize = "786432"
-CheckSum = "7b5045a5ad8eaa4bacc72ce5e654cea27fd14bdc"
-CheckSum1 = "daff03a76f6042e823ad09b5e5333ee38321280d"
-Version = "421"
+CheckSum = "01ddff6e3ccb062dea30eb5fe6df4e93469c2d44"
+CheckSum1 = "1d07bbdfd81e0f3b6fd797566762d8fa555a48e6"
+Version = "420"
 AppName = "AMP Application"
+checkUpdate = "true"
 
 [AMP16bAPN\AMP16bAPPL\10\default\application]
 Link = "[AMP16bAPN\AMP16bAPPL\11\default\application]"
+checkUpdate = "true"
+
+[AMP16bAPN\AMP16bAPPL\11\default\bootloader]
+FileName = "PA00003_1420_Pbl.bin"
+FileSize = "131072"
+CheckSum = "09577d29b394332a4b4ea7003a897382754faa49"
+Version = "420"
+AppName = "AMP Bootloader"
+
+[AMP16bAPN\AMP16bAPPL\10\default\bootloader]
+Link = "[AMP16bAPN\AMP16bAPPL\11\default\bootloader]"
+
+[AMP16qAPN]
+VendorInfo = "Alpine Electronics"
+DeviceDescription = "Premium Audio Amplifier (5.1.2)"
+DeviceRelease = "0420"
+scriptPost = "./common/tools/0/default/finalScript.sh"
+scriptPostChecksum = "102c6a1547871aa361b753906952d257ad1a060d"
+scriptPostMaxTime = "20"
+scriptPostName = "amp_512_post"
+[AMP16qAPN\AMP16qAPPL\6\default\application]
+FileName = "AD602_1420_Apl.bin"
+FileSize = "786432"
+CheckSum = "226c3afdf7f48b0a4d6dd98e4a05c9bb2644a92d"
+CheckSum1 = "617f28ac575bef190cecae8d6929cdcdf860c08d"
+Version = "420"
+AppName = "AMP Application"
+checkUpdate = "true"
+
+[AMP16qAPN\AMP16qAPPL\2\default\application]
+Link = "[AMP16qAPN\AMP16qAPPL\6\default\application]"
+checkUpdate = "true"
+
+[AMP16qAPN\AMP16qAPPL\3\default\application]
+Link = "[AMP16qAPN\AMP16qAPPL\6\default\application]"
+checkUpdate = "true"
+
+[AMP16qAPN\AMP16qAPPL\4\default\application]
+Link = "[AMP16qAPN\AMP16qAPPL\6\default\application]"
+checkUpdate = "true"
+
+[AMP16qAPN\AMP16qAPPL\5\default\application]
+Link = "[AMP16qAPN\AMP16qAPPL\6\default\application]"
+checkUpdate = "true"
+
+[AMP16qAPN\AMP16qAPPL\6\default\bootloader]
+FileName = "AD602_1420_Pbl.bin"
+FileSize = "131072"
+CheckSum = "ddcdedd9dac9c835247b27a863bcb8f723f3d878"
+Version = "420"
+AppName = "AMP Bootloader"
+
+[AMP16qAPN\AMP16qAPPL\2\default\bootloader]
+Link = "[AMP16qAPN\AMP16qAPPL\6\default\bootloader]"
+
+[AMP16qAPN\AMP16qAPPL\3\default\bootloader]
+Link = "[AMP16qAPN\AMP16qAPPL\6\default\bootloader]"
+
+[AMP16qAPN\AMP16qAPPL\4\default\bootloader]
+Link = "[AMP16qAPN\AMP16qAPPL\6\default\bootloader]"
+
+[AMP16qAPN\AMP16qAPPL\5\default\bootloader]
+Link = "[AMP16qAPN\AMP16qAPPL\6\default\bootloader]"
+
 
 [Signature]
 signature1 = "00000000000000000000000000000000"
@@ -42,6 +113,6 @@ signature2 = "00000000000000000000000000000000"
 signature3 = "00000000000000000000000000000000"
 signature4 = "00000000000000000000000000000000"
 signature5 = "00000000000000000000000000000000"
-signature6 = "000000000001426f4c81d3418cdc5ff3"
-signature7 = "c2109903cdd76b9405a4edc2b1cc14d8"
-signature8 = "bcb2e73a837e776a3d7a987b959656bf"
+signature6 = "000000000001426f4c81d341621b318d"
+signature7 = "94ab89b4039cb165be42a93d99d076e7"
+signature8 = "25b3dd6a32cb208ee03dc7eacba496dd"

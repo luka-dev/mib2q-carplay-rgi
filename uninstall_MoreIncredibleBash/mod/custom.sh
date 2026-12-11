@@ -81,6 +81,7 @@ for orig in \
     /mnt/app/eso/lib/libairplay.so \
     /mnt/app/eso/lib/libdm_modMain.so \
     /mnt/app/armle/lib/dll/deva-ctrl-qc.so \
+    /mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb \
     /mnt/app/armle/usr/sbin/mcd \
     /mnt/system/etc/mcd.conf \
     /mnt/system/etc/eso/production/smartphone_integrator.json \
@@ -123,7 +124,8 @@ if [ "$RESTORE_FAIL" = 0 ]; then
            /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
     rm -f "$SI_BIN.carplay-new" /mnt/app/eso/bin/apps/btstack.carplay-new \
           /mnt/app/eso/lib/libairplay.so.carplay-new /mnt/app/eso/lib/libdm_modMain.so.carplay-new \
-          /mnt/app/armle/lib/dll/deva-ctrl-qc.so.carplay-new /mnt/app/armle/usr/sbin/mcd.carplay-new \
+          /mnt/app/armle/lib/dll/deva-ctrl-qc.so.carplay-new /mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb.carplay-new \
+          /mnt/app/armle/usr/sbin/mcd.carplay-new \
           /mnt/app/eso/hmi/lsd/jars/lang_data.zip.carplay-new \
           /mnt/persist/.carplay_dio_generation /mnt/persist/.carplay_dio_owner.lock \
           /mnt/persist/.carplay_dio_wired_priority.lock /mnt/persist/.carplay_mdns_runtime.lock \

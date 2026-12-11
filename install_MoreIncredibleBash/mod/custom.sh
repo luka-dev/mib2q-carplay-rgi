@@ -202,41 +202,39 @@ gate_audio() {
     : > "$tmp" || { echo "FAILED create $tmp"; return 1; }
     amp_policy_written=0
     deva_patched=${DEVA_PATCHED:-0}
+    deva_channels=${DEVA_CHANNELS:-6}
     # a stock driver has no 6-channel geometry either
     if [ "$deva_patched" != 1 ] && [ "$amp_external" = 1 ]; then
-        amp_external=0; AMP="$AMP, stock deva"
+        amp_external=0; deva_channels=2; AMP="$AMP, stock deva"
         echo "  WARN deva-ctrl-qc.so is stock - CarPlay 5.1 and UpMix stay off"
     fi
     amp_512=0
-    if [ "$amp_external" = 1 ] && [ -f /HBpersistence/SWDL/amp_512 ]; then
+    if [ "$amp_external" = 1 ] && { [ -f /net/rcc/mnt/efs-persist/SWDL/amp_512 ] || [ -f /HBpersistence/SWDL/amp_512 ]; }; then
         amp_512=1
-        echo "  Amplifier firmware: J525 5.1.2 marker (/HBpersistence/SWDL/amp_512) detected - Atmos 5.1.2 passthrough on"
+        if [ "$deva_channels" = 8 ]; then
+            echo "  Amplifier firmware: J525 5.1.2 marker detected + 8ch deva/acdb - Atmos 5.1.2 passthrough on"
+        else
+            echo "  Amplifier firmware: J525 5.1.2 marker detected (6ch driver) - bleed_cancel off, Atmos downmix"
+        fi
     fi
     while IFS= read -r line || [ -n "$line" ]; do
         if [ "$amp_policy_written" = 0 ]; then
             amp_policy_written=1
             case $line in
-                '#!'*) printf '%s\nexport AUDIO_EXTERNAL_AMP=%s\nexport AUDIO_DEVA_PATCHED=%s\n' "$line" "$amp_external" "$deva_patched"; continue ;;
+                '#!'*) printf '%s\nexport AUDIO_EXTERNAL_AMP=%s\nexport AUDIO_DEVA_PATCHED=%s\nexport AUDIO_DEVA_CHANNELS=%s\n' "$line" "$amp_external" "$deva_patched" "$deva_channels"; continue ;;
             esac
-            printf 'export AUDIO_EXTERNAL_AMP=%s\nexport AUDIO_DEVA_PATCHED=%s\n' "$amp_external" "$deva_patched"
+            printf 'export AUDIO_EXTERNAL_AMP=%s\nexport AUDIO_DEVA_PATCHED=%s\nexport AUDIO_DEVA_CHANNELS=%s\n' "$amp_external" "$deva_patched" "$deva_channels"
         fi
         case $line in
             "export AUDIO_EXTERNAL_AMP="*) continue ;;
             "export AUDIO_DEVA_PATCHED="*) continue ;;
+            "export AUDIO_DEVA_CHANNELS="*) continue ;;
             "export AUDIO_SPATIAL="*)
                 [ "$amp_external" = 1 ] || line="export AUDIO_SPATIAL=0  # set by the installer: $AMP amplifier" ;;
             "export AUDIO_SPATIAL_ATMOS="*)
-                if [ "$amp_512" = 1 ]; then
-                    line="export AUDIO_SPATIAL_ATMOS=1"
-                else
-                    [ "$amp_external" = 1 ] || line="export AUDIO_SPATIAL_ATMOS=0"
-                fi ;;
+                [ "$amp_external" = 1 ] || line="export AUDIO_SPATIAL_ATMOS=0" ;;
             "export AUDIO_SPATIAL_ATMOS_MODE="*)
-                if [ "$amp_512" = 1 ]; then
-                    line="export AUDIO_SPATIAL_ATMOS_MODE=passthrough"
-                else
-                    [ "$amp_external" = 1 ] || line="export AUDIO_SPATIAL_ATMOS_MODE=downmix"
-                fi ;;
+                [ "$amp_external" = 1 ] || line="export AUDIO_SPATIAL_ATMOS_MODE=downmix" ;;
             "export AUDIO_UPMIX_BLEED_CANCEL="*)
                 if [ "$amp_512" = 1 ]; then
                     line="export AUDIO_UPMIX_BLEED_CANCEL=0"
@@ -248,6 +246,7 @@ gate_audio() {
     done < "$STARTUP" >> "$tmp"
     [ "$(grep -c '^export AUDIO_EXTERNAL_AMP=' "$tmp")" = 1 ] || { rm -f "$tmp"; echo "FAILED: duplicate amplifier policy in $STARTUP"; return 1; }
     [ "$(grep -c '^export AUDIO_DEVA_PATCHED=' "$tmp")" = 1 ] || { rm -f "$tmp"; echo "FAILED: duplicate driver policy in $STARTUP"; return 1; }
+    [ "$(grep -c '^export AUDIO_DEVA_CHANNELS=' "$tmp")" = 1 ] || { rm -f "$tmp"; echo "FAILED: duplicate channel policy in $STARTUP"; return 1; }
     if [ "$amp_external" = 0 ]; then
         grep -q '^export AUDIO_SPATIAL=0 ' "$tmp" || { rm -f "$tmp"; echo "FAILED: no AUDIO_SPATIAL line in $STARTUP"; return 1; }
     fi
@@ -669,16 +668,16 @@ patch_mcd_conf() {
 
 # ---- deva-ctrl-qc.so: 6-channel (or 8-channel 5.1.2) PCM + 48 kHz nav + 24 kHz voice/calls ----
 DEVA_LIB=/mnt/app/armle/lib/dll/deva-ctrl-qc.so
-ACDB_FILE=/mnt/efs-system/etc/acdb/mmxf_8064/Speaker_cal.acdb
-# Sets DEVA_PATCHED (1 = the driver has the 6ch/8ch / 48 kHz / 24 kHz geometry); gate_audio hands it to
-# the hook, which otherwise would offer the phone formats a stock driver cannot play.
+ACDB_FILE=/mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb
+# Sets DEVA_PATCHED (1 = the driver has the 6ch/8ch / 48 kHz / 24 kHz geometry) and DEVA_CHANNELS (6 or 8);
+# gate_audio hands them to the hook, which otherwise would offer formats a stock driver cannot play.
 patch_deva() {
     DEVA_PATCHED=0
-    deva_target=deva
-    deva_label="6ch PCM"
-    if [ -f /HBpersistence/SWDL/amp_512 ]; then
-        deva_target=deva_512
-        deva_label="8ch 5.1.2 PCM"
+    DEVA_CHANNELS=6
+    [ -n "${AMP:-}" ] || read_amp
+    want_512=0
+    if [ "${AMP:-}" = external ] && { [ -f /net/rcc/mnt/efs-persist/SWDL/amp_512 ] || [ -f /HBpersistence/SWDL/amp_512 ]; }; then
+        want_512=1
     fi
     find_mp || {
         if [ -f "$DEVA_LIB.carplay-stock" ]; then
@@ -692,31 +691,62 @@ patch_deva() {
     # Always patch from stock backup when present so 5.1 <-> 5.1.2 switches cleanly.
     src=$DEVA_LIB
     [ -f "$DEVA_LIB.carplay-stock" ] && src="$DEVA_LIB.carplay-stock"
+
+    # For 5.1.2, require BOTH acdb_512 and deva_512 to succeed; never pair 8ch deva with 6-slot stock ACDB.
+    if [ "$want_512" = 1 ]; then
+        acdb_ok=0
+        if [ -f "$ACDB_FILE" ]; then
+            acdb_src=$ACDB_FILE
+            [ -f "$ACDB_FILE.carplay-stock" ] && acdb_src="$ACDB_FILE.carplay-stock"
+            rm -f "$ACDB_FILE.carplay-new"
+            "$mp" -X heapsize=8M "$RES/binpatch.py" acdb_512 "$acdb_src" "$ACDB_FILE.carplay-new"; acdb_rc=$?
+            case $acdb_rc in
+                0) backup_once "$ACDB_FILE" "$ACDB_FILE.carplay-stock" || { rm -f "$ACDB_FILE.carplay-new"; return 1; }
+                   chmod 644 "$ACDB_FILE.carplay-new" && mv -f "$ACDB_FILE.carplay-new" "$ACDB_FILE" ||
+                       { rm -f "$ACDB_FILE.carplay-new"; echo "FAILED activate $ACDB_FILE"; return 1; }
+                   acdb_ok=1
+                   echo "  $ACDB_FILE (dev 78 TDM 8-slot 5.1.2 patched in)" ;;
+                3) acdb_ok=1; echo "  $ACDB_FILE already patched (8-slot 5.1.2)" ;;
+                *) rm -f "$ACDB_FILE.carplay-new"; echo "  WARN $ACDB_FILE patch failed (rc=$acdb_rc) - falling back to 6ch 5.1" ;;
+            esac
+        else
+            echo "  WARN $ACDB_FILE missing - falling back to 6ch 5.1"
+        fi
+
+        if [ "$acdb_ok" = 1 ]; then
+            rm -f "$DEVA_LIB.carplay-new"
+            "$mp" -X heapsize=8M "$RES/binpatch.py" deva_512 "$src" "$DEVA_LIB.carplay-new"; rc=$?
+            case $rc in
+                0) backup_once "$DEVA_LIB" "$DEVA_LIB.carplay-stock" || { rm -f "$DEVA_LIB.carplay-new"; return 1; }
+                   chmod 755 "$DEVA_LIB.carplay-new" && mv -f "$DEVA_LIB.carplay-new" "$DEVA_LIB" ||
+                       { rm -f "$DEVA_LIB.carplay-new"; echo "FAILED activate $DEVA_LIB"; return 1; }
+                   DEVA_PATCHED=1; DEVA_CHANNELS=8
+                   echo "  $DEVA_LIB (8ch 5.1.2 PCM + 48kHz nav + 24kHz voice/calls patched in)"
+                   return 0 ;;
+                3) DEVA_PATCHED=1; DEVA_CHANNELS=8
+                   echo "  $DEVA_LIB already patched (8ch 5.1.2 PCM)"
+                   return 0 ;;
+                *) rm -f "$DEVA_LIB.carplay-new"
+                   echo "  WARN $DEVA_LIB deva_512 failed (rc=$rc) - restoring stock ACDB and falling back to 6ch"
+                   [ -f "$ACDB_FILE.carplay-stock" ] && mv -f "$ACDB_FILE.carplay-stock" "$ACDB_FILE" ;;
+            esac
+        fi
+    fi
+
+    # Standard 6ch 5.1 path (also fallback if 5.1.2 ACDB/deva unavailable).
     rm -f "$DEVA_LIB.carplay-new"
-    "$mp" -X heapsize=8M "$RES/binpatch.py" "$deva_target" "$src" "$DEVA_LIB.carplay-new"; rc=$?
+    "$mp" -X heapsize=8M "$RES/binpatch.py" deva "$src" "$DEVA_LIB.carplay-new"; rc=$?
     case $rc in
         0) backup_once "$DEVA_LIB" "$DEVA_LIB.carplay-stock" || { rm -f "$DEVA_LIB.carplay-new"; return 1; }
            chmod 755 "$DEVA_LIB.carplay-new" && mv -f "$DEVA_LIB.carplay-new" "$DEVA_LIB" ||
                { rm -f "$DEVA_LIB.carplay-new"; echo "FAILED activate $DEVA_LIB"; return 1; }
-           DEVA_PATCHED=1
-           echo "  $DEVA_LIB ($deva_label + 48kHz nav + 24kHz voice/calls patched in)" ;;
-        3) DEVA_PATCHED=1; echo "  $DEVA_LIB already patched ($deva_label)" ;;
+           DEVA_PATCHED=1; DEVA_CHANNELS=6
+           echo "  $DEVA_LIB (6ch PCM + 48kHz nav + 24kHz voice/calls patched in)" ;;
+        3) DEVA_PATCHED=1; DEVA_CHANNELS=6
+           echo "  $DEVA_LIB already patched (6ch PCM)" ;;
         *) rm -f "$DEVA_LIB.carplay-new"; echo "  WARN $DEVA_LIB stays stock (unsupported library), CarPlay keeps stock voice/nav formats" ;;
     esac
-    if [ "$deva_target" = deva_512 ] && [ -f "$ACDB_FILE" ]; then
-        acdb_src=$ACDB_FILE
-        [ -f "$ACDB_FILE.carplay-stock" ] && acdb_src="$ACDB_FILE.carplay-stock"
-        rm -f "$ACDB_FILE.carplay-new"
-        "$mp" -X heapsize=8M "$RES/binpatch.py" acdb_512 "$acdb_src" "$ACDB_FILE.carplay-new"; acdb_rc=$?
-        case $acdb_rc in
-            0) backup_once "$ACDB_FILE" "$ACDB_FILE.carplay-stock" || { rm -f "$ACDB_FILE.carplay-new"; return 1; }
-               chmod 644 "$ACDB_FILE.carplay-new" && mv -f "$ACDB_FILE.carplay-new" "$ACDB_FILE" ||
-                   { rm -f "$ACDB_FILE.carplay-new"; echo "FAILED activate $ACDB_FILE"; return 1; }
-               echo "  $ACDB_FILE (dev 78 TDM 8-slot 5.1.2 patched in)" ;;
-            3) echo "  $ACDB_FILE already patched (8-slot 5.1.2)" ;;
-            *) rm -f "$ACDB_FILE.carplay-new"; echo "  WARN $ACDB_FILE stays stock" ;;
-        esac
-    elif [ "$deva_target" = deva ] && [ -f "$ACDB_FILE.carplay-stock" ]; then
+    if [ -f "$ACDB_FILE.carplay-stock" ]; then
         mv -f "$ACDB_FILE.carplay-stock" "$ACDB_FILE" && echo "  restored $ACDB_FILE (5.1)"
     fi
     return 0

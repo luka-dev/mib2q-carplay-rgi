@@ -1,3 +1,15 @@
-Discrete 5.1.2 profile under development for J525 8W0035465 H11, version 0420.
-Model: ../tools/soundamp-virtual-cabin/render_discrete_5_1_2.py
-The channel routing has been verified in the model. Installation requires a firmware image containing the change and a verified way to deliver it through the MMI.
+J525 discrete 5.1.2 firmware upgrade SWUP package (version 0420) for:
+  - AMP16bAPN (8W0 035 465 / PA00003, B9 A4/A5/S4/S5/RS5, HW H10/H11)
+  - AMP16qAPN (80A 035 223 A / AD602, Q5/SQ5, HW H02..H06)
+
+Built and BB'06-signed by tools/patch_amp_512_swup.py:
+  - V850 SinkNr 0x32 MOST labels 0x13/0x14 -> 0x0D/0x0F (TFL/TFR)
+  - V850 outer_api18_writer & matrix hooks (3D Effect height gain, true 3D-off, clean 5.1/5.1.2 matrix)
+  - V850 C4AB7 loudness flattened to 0.0 dB
+  - SHARC graph schedule [deint44, deint45, first_b], Symphoria LCNTR=3 isolation, and
+    discrete height copy/zero hook @ SW 0x133410 (free Block 0 SRAM gap)
+  - Per-device scriptPost (+ FinalScript) installs /HBpersistence/SWDL/amp_512 on RCC
+    (read from MMX at /net/rcc/mnt/efs-persist/SWDL/amp_512 by the CarPlay installer/startup).
+
+Install via Red Engineering Menu (User-Defined SWDL) selecting AMP Application only, then
+re-run the CarPlay M.I.B. installer so deva-ctrl-qc.so and mmx2_8064/Speaker_cal.acdb switch to 8ch.

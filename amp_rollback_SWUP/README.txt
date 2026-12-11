@@ -1,13 +1,12 @@
-J525 amplifier application rollback to factory version 0420 (8W0 035 465, H11)
+J525 factory stock 0420 rollback SWUP package for:
+  - AMP16bAPN (8W0 035 465 / PA00003, B9 A4/A5/S4/S5/RS5, HW H10/H11)
+  - AMP16qAPN (80A 035 223 A / AD602, Q5/SQ5, HW H02..H06)
 
-This is a draft Red Menu installation package. Installation requires a metainfo2.txt issued for these components that the stock MU1316 SWDL accepts.
+Generated and BB'06-signed by tools/patch_amp_512_swup.py from the factory 0420 images.
+Per-device scriptPost (+ FinalScript) removes /HBpersistence/SWDL/amp_512 on RCC.
 
-AMP16bAPN/AMP16bAPPL/11/default/ contains the original 0420 application and bootloader. The factory H10 entries reference H11. metainfo2.txt.in contains only the Alpine B9 AMP16bAPN entries. It is a template for a separate package. Renaming it is insufficient to produce a release manifest.
+Install via Red Engineering Menu (User-Defined SWDL) selecting AMP Application only, then
+re-run the CarPlay M.I.B. installer to restore 6ch deva-ctrl-qc.so and stock Speaker_cal.acdb.
 
-User Defined is a selection mode on the head unit. SWDL tells the HMI whether that mode is available and separately checks the compatibility of the selected update. The target version is 0420, as in the factory package. On a unit already running 0420, the operation is a reinstall. Whether the J525 permits a downgrade or reinstall remains unconfirmed.
-
-calibration_backup/ contains the original AD301A07 and AD301B01 data from the dump. The installation component list excludes these backups. Restoring modified acoustic calibration requires a separately verified procedure.
-
-Package source: /Users/luka/Desktop/AUDI_2/Firmwares/HU/MHI2Q_US_AUG22_P5087_MU1316/MHI2Q_US_AUG22_P5087_MU1316.zip
-Calibration source: /Users/luka/Desktop/AUDI_2/Firmwares/SoundAmp/uPD70f3479_8W0035465_0420_H11/CodeFlash_24082026_172027.bin
-To verify the local copies, run shasum -a 256 -c SHA256SUMS from this directory.
+calibration_backup/ contains stock AD301A07 and AD301B01 calibration dumps (excluded from SWUP).
+To verify local copies, run: shasum -a 256 -c SHA256SUMS
