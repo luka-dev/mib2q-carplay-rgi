@@ -216,5 +216,18 @@ if : > "$SRC/carplay_verbose" 2>/dev/null; then
 else
     echo "WARN could not create $SRC/carplay_verbose"
 fi
+# ---- Waze test switch: card file bare_root_url.txt -> RAM marker the hook reads at each showUI ----
+# Present on the card: the marker is created (the hook asks for the bare root cluster URL).
+# Gone from the card: the marker is removed (back to the normal URL) on the next run.
+if [ -f "$CARD/bare_root_url.txt" ]; then
+    if : > "$SRC/carplay_bare_root_url" 2>/dev/null; then
+        echo "bare root URL: on ($SRC/carplay_bare_root_url, next showUI)"
+    else
+        echo "WARN could not create $SRC/carplay_bare_root_url"
+    fi
+else
+    rm -f "$SRC/carplay_bare_root_url"
+    echo "bare root URL: off"
+fi
 echo "DONE: $OUT"
 echo "Reconnect the phone, use CarPlay, then run this again to save the verbose session."
