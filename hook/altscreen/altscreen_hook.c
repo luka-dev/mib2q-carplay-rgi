@@ -3238,12 +3238,19 @@ static void alt_kick_viewarea(uint32_t gen)
 #define ALT_CLUSTER_URL_RGI_OFF_RIGHT  "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=no"
 #define ALT_CLUSTER_URL_RGI_ON         "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=no"
 #define ALT_CLUSTER_URL_CARD_ONLY      "maps:/car/instrumentcluster/instructioncard"
+/* Test switch for the Waze cluster map: while this file exists (RAM, /tmp, armed by the SD card),
+ * showUI asks for the bare root URL, the one that showed Waze's map under MIBSI.  No file = unchanged. */
+#define ALT_CLUSTER_URL_BARE_ROOT      "maps:/car/instrumentcluster"
+#define ALT_BARE_ROOT_MARKER           "/tmp/carplay_bare_root_url"
 
 /* allow_card == 0 while a card display record is open: the map display never
  * gets /instructioncard and falls through to today's map URLs.  allow_card == 1 is
  * today's function. */
 static const char *alt_cluster_url_select(int mode, int allow_card)
 {
+    if (access(ALT_BARE_ROOT_MARKER, F_OK) == 0) {
+        return ALT_CLUSTER_URL_BARE_ROOT;
+    }
     if (alt_rgi_active_get() && alt_url_mode_get() == ALT_URL_MODE_MAP_WHEN_RGI) {
         return ALT_CLUSTER_URL_RGI_ON;
     }
