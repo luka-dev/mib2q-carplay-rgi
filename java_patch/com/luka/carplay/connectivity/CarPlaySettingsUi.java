@@ -290,8 +290,9 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_FAV_BUTTONS            = 2501565;
     public static final int TEXT_FAV_BUTTONS_HINT       = 2501566;
     private static final int TEXT_LAST                  = TEXT_FAV_BUTTONS_HINT;
-    /* Extra dynamic text ID outside FALLBACK_TEXTS / lang_data.zip. */
+    /* Extra dynamic text IDs outside FALLBACK_TEXTS / lang_data.zip. */
     public static final int TEXT_SPATIAL_HINT_512       = 2501652;
+    public static final int TEXT_UPMIX_HINT_512         = 2501653;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -1697,6 +1698,7 @@ public final class CarPlaySettingsUi {
 
         public String getText(int id) {
             if (id == TEXT_SPATIAL_HINT_512) return "Play discrete 5.1.2 Dolby Atmos and 5.1 audio in supported apps";
+            if (id == TEXT_UPMIX_HINT_512) return "Expand stereo audio into multichannel surround sound";
             String dyn = AppLinksSettingsMenu.getDynamicText(id);
             if (dyn != null) {
                 return dyn;
@@ -1709,7 +1711,7 @@ public final class CarPlaySettingsUi {
         }
 
         public int getTextStatus(int id) {
-            if (id == TEXT_SPATIAL_HINT_512) {
+            if (id == TEXT_SPATIAL_HINT_512 || id == TEXT_UPMIX_HINT_512) {
                 return 8;
             }
             if (AppLinksSettingsMenu.hasDynamicText(id)) {
@@ -1960,7 +1962,7 @@ public final class CarPlaySettingsUi {
 
             MenuItemController upmixItem = createComboItem(terminal, MODEL_UPMIX,
                 TEXT_UPMIX, new int[]{TEXT_UPMIX_OFF, TEXT_UPMIX_NORMAL, TEXT_UPMIX_INTENSE},
-                TEXT_UPMIX_HINT, INTERNAL_ID_UPMIX);
+                amp512 ? TEXT_UPMIX_HINT_512 : TEXT_UPMIX_HINT, INTERNAL_ID_UPMIX);
             upmixItem.setEnabled(false);
             registerScreenView(screen, MODEL_UPMIX, upmixItem);
             menu.addWithPosition(upmixItem, pos++);

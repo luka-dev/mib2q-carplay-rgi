@@ -426,24 +426,25 @@ public final class SoundProcessingProfilesTest {
         call(nav, "openRootPage", new Class[]{ int.class }, Integer.valueOf(-1));
         check(menu.getChildrenSize() == 4, "external_512 root page must have 4 sections, got " + menu.getChildrenSize());
         check(titleLbl.getTextIds()[0] == SoundControlUi.TEXT_SURROUND_LABEL, "root title = Sound processing");
+        check(crumbLbl.getTextIds()[0] == 1000502, "root breadcrumb preserves stock localized Sound effects title");
 
-        /* Open CarPlay 2.0 page: ML Height enabled when UpMix=Normal, Surround disabled. */
+        /* Open CarPlay 2.0 page: Height effect enabled when UpMix=Normal, Surround disabled. */
         call(nav, "openProfilePage", new Class[]{ int.class, int.class }, Integer.valueOf(3), Integer.valueOf(1009921));
-        check(menu.getChildrenSize() == 3, "CarPlay 2.0 has 3 rows (UpMix, Surround, ML Height)");
+        check(menu.getChildrenSize() == 3, "CarPlay 2.0 has 3 rows (UpMix, Surround, Height effect)");
         MenuItemController cp20Surr = (MenuItemController) menu.getChild(1);
         MenuItemController cp20Ht = (MenuItemController) menu.getChild(2);
         check(!cp20Surr.isEnabled(), "CarPlay 2.0 Surround disabled while UpMix=Normal");
-        check(cp20Ht.isEnabled(), "CarPlay 2.0 ML Height enabled while UpMix=Normal");
-        check("ML Height".equals(call(toneFactory, "getText", new Class[]{ int.class }, Integer.valueOf(cp20Ht.getLabelId()))),
-            "5.1.2 CarPlay 2.0 height label must be ML Height");
+        check(cp20Ht.isEnabled(), "CarPlay 2.0 Height effect enabled while UpMix=Normal");
+        check("Height effect".equals(call(toneFactory, "getText", new Class[]{ int.class }, Integer.valueOf(cp20Ht.getLabelId()))),
+            "5.1.2 CarPlay 2.0 height label must be Height effect");
 
-        /* Flip UpMix -> Off: Surround enables, ML Height disables on external_512. */
+        /* Flip UpMix -> Off: Surround enables, Height effect disables on external_512. */
         CarPlaySettingsUi.select(CarPlaySettingsUi.LEVEL_OFF);
         drain();
         check(cp20Surr.isEnabled(), "CarPlay 2.0 Surround enabled when UpMix=Off");
         check(cp20Surr.getType() == MenuItemController.TYPE_ROTARY, "CarPlay 2.0 Surround row must be native TYPE_ROTARY");
         check(cp20Surr.getModel() instanceof RangeModel, "CarPlay 2.0 Surround row must bind RangeModel");
-        check(!cp20Ht.isEnabled(), "5.1.2 CarPlay 2.0 ML Height disabled when UpMix=Off");
+        check(!cp20Ht.isEnabled(), "5.1.2 CarPlay 2.0 Height effect disabled when UpMix=Off");
 
         /* Open native Surround Level rotary dial from CarPlay 2.0, turn wheel +2, then press OK (17) to return. */
         ContainerController rotaryOverlay = (ContainerController) field(nav.getClass(), "rotaryOverlay").get(nav);

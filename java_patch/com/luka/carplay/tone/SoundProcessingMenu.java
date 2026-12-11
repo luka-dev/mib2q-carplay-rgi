@@ -83,9 +83,9 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     static final int TEXT_SURROUND_LEVEL_OFF_HINT    = 1001022;
     static final int TEXT_THREE_D_EFFECT             = 1001023;
     static final int TEXT_THREE_D_HINT               = 1001024;
-    static final int TEXT_ML_HEIGHT                  = 1001025;
-    static final int TEXT_ML_HEIGHT_20_HINT          = 1001026;
-    static final int TEXT_ML_HEIGHT_51_HINT          = 1001027;
+    static final int TEXT_HEIGHT_EFFECT              = 1001025;
+    static final int TEXT_HEIGHT_EFFECT_20_HINT      = 1001026;
+    static final int TEXT_HEIGHT_EFFECT_51_HINT      = 1001027;
     static final int TEXT_HEIGHT_LEVEL               = 1001028;
     static final int TEXT_HEIGHT_LEVEL_HINT          = 1001029;
     static final int TEXT_UPMIX                      = 1001030;
@@ -97,7 +97,9 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     static final int TEXT_NORMAL                     = 1001036;
     static final int TEXT_INTENSE                    = 1001037;
     static final int TEXT_SOUND_EFFECTS              = 1001038;
-    static final int TEXT_LAST                       = 1001038;
+    static final int TEXT_SPATIAL_REQUIRED_HINT      = 1001039;
+    static final int TEXT_HEIGHT_EFFECT_OFF_HINT     = 1001040;
+    static final int TEXT_LAST                       = 1001040;
 
     private static final String[] FALLBACK_TEXTS = new String[]{
         "General",
@@ -115,11 +117,11 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         "Disabled while UpMix is active (prevents double upmix)",
         "3D effect",
         "Amplifier 3D height effect intensity",
-        "ML Height",
+        "Height effect",
         "Synthesize overhead height channels when UpMix is active",
         "Synthesize overhead height channels from discrete 5.1",
         "Height level",
-        "Overhead speaker balance for Dolby Atmos 5.1.2 (0 / +3 / +6 dB)",
+        "Overhead speaker level for Dolby Atmos 5.1.2 (Off / 0 / +3 / +6 dB)",
         "UpMix",
         "Expand CarPlay stereo into multichannel surround",
         "Off",
@@ -128,7 +130,9 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         "High",
         "Normal",
         "Intense",
-        "Sound effects"
+        "Sound effects",
+        "Enable Spatial Audio in CarPlay settings to configure",
+        "Enable UpMix above to use Height effect"
     };
 
     /* Deterministic internal IDs for focus restoration across Back and refreshes. */
@@ -166,6 +170,9 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     private final int[] refComboBitmaps;
     private final IWrappedFont[] refNormalFonts;
     private final IWrappedFont[] refComboFonts;
+    private final int refSurroundLabelId;
+    private final int refThreeDLabelId;
+    private final int[] refHeightChoiceIds;
 
     private AbstractWidget[] effectsItems = null;
     private MenuItemController entryItem = null;
@@ -207,6 +214,13 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
             ? refCombo.getBitmapIndices() : COMBO_BITMAPS;
         this.refNormalFonts = extractFonts(refSubmenu, 0, terminal, fw);
         this.refComboFonts = extractFonts(refCombo, 3, terminal, fw);
+        this.refSurroundLabelId = (refSubmenu != null && refSubmenu.getLabelId() > 0)
+            ? refSubmenu.getLabelId() : TEXT_SURROUND_LEVEL;
+        this.refThreeDLabelId = (refCombo != null && refCombo.getLabelId() > 0)
+            ? refCombo.getLabelId() : TEXT_THREE_D_EFFECT;
+        int[] stockChoices = (refCombo != null) ? refCombo.getTextIds() : null;
+        this.refHeightChoiceIds = (stockChoices != null && stockChoices.length == 4)
+            ? stockChoices : new int[]{ TEXT_OFF, TEXT_LOW, TEXT_MEDIUM, TEXT_HIGH };
         initRotaryOverlay();
         SoundProcessingProfiles.setUiListener(this);
     }
@@ -381,7 +395,7 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         rotaryCtrl.setFocused(true);
 
         CarPlaySettingsUi.updateScreenTitleAndBreadcrumb(
-            screen, TEXT_SURROUND_LEVEL, breadcrumbTextId);
+            screen, refSurroundLabelId, breadcrumbTextId);
         try { rotaryOverlay.makeSubtreeDirty(); } catch (Throwable ignored) {}
         try { if (screen != null) screen.makeSubtreeDirty(); } catch (Throwable ignored) {}
     }
@@ -512,7 +526,7 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
             if (page == PAGE_ROOT) {
                 buildRootPage();
                 CarPlaySettingsUi.updateScreenTitleAndBreadcrumb(
-                    screen, SoundControlUi.TEXT_SURROUND_LABEL, TEXT_SOUND_EFFECTS);
+                    screen, SoundControlUi.TEXT_SURROUND_LABEL, effectsTitleTextId);
                 syncCurrentPageEnabledStates();
                 finalizeMenuRebuild(restoreFocusId, null);
                 return;
@@ -561,6 +575,7 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
             INTERNAL_ID_ROW_CP51, new Runnable() {
                 public void run() { openProfilePage(PAGE_CP_5_1, INTERNAL_ID_ROW_CP51); }
             });
+        cp51.setInfolineTextIdsDisabled(new int[]{ TEXT_SPATIAL_REQUIRED_HINT });
         menu.addWithPosition(cp51, pos++);
         rootCp51Item = cp51;
 
@@ -569,6 +584,7 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
                 INTERNAL_ID_ROW_CP512, true, new Runnable() {
                     public void run() { openProfilePage(PAGE_CP_5_1_2, INTERNAL_ID_ROW_CP512); }
                 });
+            cp512.setInfolineTextIdsDisabled(new int[]{ TEXT_SPATIAL_REQUIRED_HINT });
             menu.addWithPosition(cp512, pos++);
             rootCp512Item = cp512;
         }
@@ -582,14 +598,14 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         menu.addWithPosition(dsp, pos++);
 
         MenuItemController surr = createRotaryRow(SoundControlUi.MODEL_GEN_SURROUND,
-            TEXT_SURROUND_LEVEL, TEXT_SURROUND_LEVEL_HINT, INTERNAL_ID_GEN_SURR,
+            refSurroundLabelId, TEXT_SURROUND_LEVEL_HINT, INTERNAL_ID_GEN_SURR,
             PAGE_GENERAL, TEXT_SEC_GENERAL);
         SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_GEN_SURROUND, surr);
         menu.addWithPosition(surr, pos++);
         genSurroundItem = surr;
 
         MenuItemController td = createComboRow(SoundControlUi.MODEL_GEN_THREE_D,
-            TEXT_THREE_D_EFFECT, heightChoiceTextIds(), TEXT_THREE_D_HINT, INTERNAL_ID_GEN_3D);
+            refThreeDLabelId, heightChoiceTextIds(), TEXT_THREE_D_HINT, INTERNAL_ID_GEN_3D);
         SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_GEN_THREE_D, td);
         menu.addWithPosition(td, pos++);
         genThreeDItem = td;
@@ -598,13 +614,13 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     private void buildCp20Page() {
         int pos = 0;
         MenuItemController upmix = createComboRow(SoundControlUi.MODEL_CP20_UPMIX,
-            TEXT_UPMIX, new int[]{ TEXT_OFF, TEXT_NORMAL, TEXT_INTENSE },
+            TEXT_UPMIX, new int[]{ refHeightChoiceIds[0], TEXT_NORMAL, TEXT_INTENSE },
             TEXT_UPMIX_HINT, INTERNAL_ID_CP20_UPMIX);
         SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP20_UPMIX, upmix);
         menu.addWithPosition(upmix, pos++);
 
         MenuItemController surr = createRotaryRow(SoundControlUi.MODEL_CP20_SURROUND,
-            TEXT_SURROUND_LEVEL, TEXT_SURROUND_LEVEL_HINT, INTERNAL_ID_CP20_SURR,
+            refSurroundLabelId, TEXT_SURROUND_LEVEL_HINT, INTERNAL_ID_CP20_SURR,
             PAGE_CP_2_0, TEXT_SEC_CP20);
         surr.setInfolineTextIdsDisabled(new int[]{ TEXT_SURROUND_LEVEL_OFF_HINT });
         SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP20_SURROUND, surr);
@@ -612,11 +628,11 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         cp20SurroundItem = surr;
 
         boolean amp512 = SoundProcessingProfiles.isAmp512();
-        int hLabel = amp512 ? TEXT_ML_HEIGHT : TEXT_THREE_D_EFFECT;
-        int hHint = amp512 ? TEXT_ML_HEIGHT_20_HINT : TEXT_THREE_D_HINT;
+        int hLabel = amp512 ? TEXT_HEIGHT_EFFECT : refThreeDLabelId;
+        int hHint = amp512 ? TEXT_HEIGHT_EFFECT_20_HINT : TEXT_THREE_D_HINT;
         MenuItemController height = createComboRow(SoundControlUi.MODEL_CP20_HEIGHT,
             hLabel, heightChoiceTextIds(), hHint, INTERNAL_ID_CP20_HEIGHT);
-        if (amp512) height.setInfolineTextIdsDisabled(new int[]{ TEXT_ML_HEIGHT_20_HINT });
+        if (amp512) height.setInfolineTextIdsDisabled(new int[]{ TEXT_HEIGHT_EFFECT_OFF_HINT });
         SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP20_HEIGHT, height);
         menu.addWithPosition(height, pos++);
         cp20HeightItem = height;
@@ -625,15 +641,15 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     private void buildCp51Page() {
         int pos = 0;
         MenuItemController surr = createRotaryRow(SoundControlUi.MODEL_CP51_SURROUND,
-            TEXT_SURROUND_LEVEL, TEXT_SURROUND_LEVEL_HINT, INTERNAL_ID_CP51_SURR,
+            refSurroundLabelId, TEXT_SURROUND_LEVEL_HINT, INTERNAL_ID_CP51_SURR,
             PAGE_CP_5_1, TEXT_SEC_CP51);
         SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP51_SURROUND, surr);
         menu.addWithPosition(surr, pos++);
         cp51SurroundItem = surr;
 
         boolean amp512 = SoundProcessingProfiles.isAmp512();
-        int hLabel = amp512 ? TEXT_ML_HEIGHT : TEXT_THREE_D_EFFECT;
-        int hHint = amp512 ? TEXT_ML_HEIGHT_51_HINT : TEXT_THREE_D_HINT;
+        int hLabel = amp512 ? TEXT_HEIGHT_EFFECT : refThreeDLabelId;
+        int hHint = amp512 ? TEXT_HEIGHT_EFFECT_51_HINT : TEXT_THREE_D_HINT;
         MenuItemController height = createComboRow(SoundControlUi.MODEL_CP51_HEIGHT,
             hLabel, heightChoiceTextIds(), hHint, INTERNAL_ID_CP51_HEIGHT);
         SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP51_HEIGHT, height);
@@ -668,8 +684,8 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         } catch (Throwable ignored) {}
     }
 
-    private static int[] heightChoiceTextIds() {
-        return new int[]{ TEXT_OFF, TEXT_LOW, TEXT_MEDIUM, TEXT_HIGH };
+    private int[] heightChoiceTextIds() {
+        return refHeightChoiceIds;
     }
 
     private MenuItemController createRotaryRow(final int modelId, int labelId, int hintId,
