@@ -89,6 +89,7 @@ public final class AppLinksManager implements CarplayBus.Listener {
     private String activePhoneKey = null;
     private String activePhoneName = null;
     private int currentCatalogGen = -1;
+    private int lastCatalogState = -1;
     private boolean sessionHasCatalog = false;
     private AppEntry[] pendingApps = null;
 
@@ -125,6 +126,7 @@ public final class AppLinksManager implements CarplayBus.Listener {
             loaded = false;
             pendingApps = null;
             sessionHasCatalog = false;
+            lastCatalogState = -1;
             clearCatalogChunksLocked();
         }
         loadFromDisk();
@@ -188,6 +190,7 @@ public final class AppLinksManager implements CarplayBus.Listener {
                 activePhoneName = null;
                 pendingApps = null;
                 sessionHasCatalog = false;
+                lastCatalogState = -1;
                 clearCatalogChunksLocked();
             } else {
                 String key = keyForDevice(dev);
@@ -286,6 +289,10 @@ public final class AppLinksManager implements CarplayBus.Listener {
             }
         }
         return sb.length() > 0 ? sb.toString() : KEY_DEFAULT;
+    }
+
+    public int getLastCatalogState() {
+        synchronized (lock) { return lastCatalogState; }
     }
 
     public int getPhoneCount() {
@@ -665,7 +672,8 @@ public final class AppLinksManager implements CarplayBus.Listener {
         if (state != 2) {
             boolean cleared;
             synchronized (lock) {
-                cleared = sessionHasCatalog || pendingApps != null || chunkParts != null;
+                cleared = sessionHasCatalog || pendingApps != null || chunkParts != null || lastCatalogState != state;
+                lastCatalogState = state;
                 sessionHasCatalog = false;
                 pendingApps = null;
                 clearCatalogChunksLocked();
@@ -747,6 +755,7 @@ public final class AppLinksManager implements CarplayBus.Listener {
             } else {
                 pendingApps = completeArr;
             }
+            lastCatalogState = state;
             sessionHasCatalog = true;
             currentCatalogGen = CarplayBus.getInstance().getDispatchGeneration();
         }

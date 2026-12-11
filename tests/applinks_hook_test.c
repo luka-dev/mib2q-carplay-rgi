@@ -449,6 +449,32 @@ static void test_end_to_end_caching(void) {
     assert(wait_for_int_at_least(&g_catalog_frame_count, cat_before + 2));
     assert(g_max_catalog_frame_len < 65536u);
 
+    /* Refresh command (payload {1}) after initial StartAppLinks must inject
+     * StopAppLinks (0xAD02) before StartAppLinks (0xAD00) so iOS accessoryd
+     * clears started state and re-emits 0xAD01. */
+    assert(g_cmd_cb != NULL);
+    pthread_mutex_lock(&g_stub_lock);
+    int inj_before_refresh = g_injected_count;
+    pthread_mutex_unlock(&g_stub_lock);
+    uint8_t refresh_cmd = 1;
+    g_cmd_cb(CMD_APPLINKS_REFRESH, 0, &refresh_cmd, 1, NULL);
+    pthread_mutex_lock(&g_stub_lock);
+    assert(g_injected_count >= inj_before_refresh + 2);
+    assert(g_injected_msgs[inj_before_refresh] == IAP2_MSG_APPLINKS_STOP);
+    assert(g_injected_lens[inj_before_refresh] == 0);
+    assert(g_injected_msgs[inj_before_refresh + 1] == IAP2_MSG_APPLINKS_START);
+    assert(g_injected_lens[inj_before_refresh + 1] > 0);
+    int inj_before_resync = g_injected_count;
+    pthread_mutex_unlock(&g_stub_lock);
+
+    /* HOOK_EVENT_RESYNC after already started must also stop then start. */
+    applinks_module_def.on_state(&ctx, HOOK_EVENT_RESYNC, NULL);
+    pthread_mutex_lock(&g_stub_lock);
+    assert(g_injected_count >= inj_before_resync + 2);
+    assert(g_injected_msgs[inj_before_resync] == IAP2_MSG_APPLINKS_STOP);
+    assert(g_injected_msgs[inj_before_resync + 1] == IAP2_MSG_APPLINKS_START);
+    pthread_mutex_unlock(&g_stub_lock);
+
     /* H2.13 + transient /tmp policy: disconnect clears sticky catalog AND purges /tmp icons
      * while leaving persistent saved-preset icons untouched. */
     int cat_before_disc = g_catalog_frame_count;

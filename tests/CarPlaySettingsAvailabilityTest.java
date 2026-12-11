@@ -219,12 +219,17 @@ public final class CarPlaySettingsAvailabilityTest {
     }
     public static void main(String[] args) throws Exception {
         setup();
-        // The hook's hardware policy, read the way the hook reads it.
-        check(CarPlaySettingsUi.readHookPolicy(startup("#!/bin/sh\nexport AUDIO_EXTERNAL_AMP=1\nexport AUDIO_SPATIAL=1\n")),"=1 is processing");
-        check(!CarPlaySettingsUi.readHookPolicy(startup("#!/bin/sh\nexport AUDIO_EXTERNAL_AMP=0\nexport AUDIO_SPATIAL=1\n")),"=0 is bypass");
+        // The hook's hardware profile in carplay.env (AUDIO_AMP_MODE) and legacy AUDIO_EXTERNAL_AMP.
+        check(CarPlaySettingsUi.readHookPolicy(startup("export AUDIO_AMP_MODE=external\n")),"external is processing");
+        check(CarPlaySettingsUi.readHookPolicy(startup("export AUDIO_AMP_MODE=external_512\n")),"external_512 is processing");
+        check(!CarPlaySettingsUi.readHookPolicy(startup("export AUDIO_AMP_MODE=internal\n")),"internal is bypass");
+        check(!CarPlaySettingsUi.readHookPolicy(startup("export AUDIO_AMP_MODE=stock\n")),"stock is bypass");
+        check(!CarPlaySettingsUi.readHookPolicy(startup("# export AUDIO_AMP_MODE=external\nexport AUDIO_AMP_MODE=internal\n")),"commented mode is ignored");
+        check(CarPlaySettingsUi.readHookPolicy(startup("#!/bin/sh\nexport AUDIO_EXTERNAL_AMP=1\nexport AUDIO_SPATIAL=1\n")),"legacy =1 is processing");
+        check(!CarPlaySettingsUi.readHookPolicy(startup("#!/bin/sh\nexport AUDIO_EXTERNAL_AMP=0\nexport AUDIO_SPATIAL=1\n")),"legacy =0 is bypass");
         check(!CarPlaySettingsUi.readHookPolicy(startup("#!/bin/sh\nexport AUDIO_SPATIAL=1\n")),"a missing line is bypass");
         check(!CarPlaySettingsUi.readHookPolicy(startup("#!/bin/sh\n# export AUDIO_EXTERNAL_AMP=1\nexport AUDIO_EXTERNAL_AMP=0\n")),"a comment is not the line");
-        check(CarPlaySettingsUi.readHookPolicy("/nonexistent/carplay_startup.sh"),"an unreadable script leaves the amplifier gate alone");
+        check(CarPlaySettingsUi.readHookPolicy("/nonexistent/carplay.env"),"an unreadable env file leaves the amplifier gate alone");
         // A hook in bypass disables the rows even on an external amplifier.
         put(UI,null,"hookPolicy",0);
         new Fixture(21).verify(false);
@@ -302,44 +307,47 @@ public final class CarPlaySettingsAvailabilityTest {
             "row 0 must be TYPE_ACTION Refresh app list");
         check("Refresh app list".equals(getDynamicTextForTest(refreshRow.getLabelId())),
             "row 0 label must be Refresh app list");
+        check(refreshRow.getPresetPopupData() == null,
+            "row 0 Refresh app list must not be storable as a preset");
         int appRows = 0;
+        MenuItemController firstAppRow = null;
         for (int i = 0; i < f.menu.getChildrenSize(); i++) {
             MenuItemController row = (MenuItemController) f.menu.getChild(i);
             String txt = getDynamicTextForTest(row.getLabelId());
             check(txt == null || !txt.contains("< Back"), "non-OEM < Back row must not exist");
             check(txt == null || !txt.contains("[Assigned]"), "non-OEM [Assigned] tag must not exist");
-            if (row.getType() == MenuItemController.TYPE_SUBMENU) {
+            de.audi.tghu.hmi.evo.IPresetPopupData ppd = row.getPresetPopupData();
+            if (ppd != null && ppd.getPreset() != null
+                    && ppd.getPreset().getExecutionType()
+                        == com.luka.carplay.applinks.CarPlayPresetHandler.EXECUTION_TYPE_CARPLAY) {
                 appRows++;
-                check(row.getWidgetID() == 1, "app submenu row widgetID must be 1");
-                check(row.getPresetPopupData() != null, "app row must keep hardware long-press PresetPopupData");
+                if (firstAppRow == null) firstAppRow = row;
+                check(row.getType() == MenuItemController.TYPE_ACTION,
+                    "app row must use TYPE_ACTION (no submenu chevron)");
+                check(row.getWidgetID() == 1, "app row widgetID must be 1");
+                String hint = getDynamicTextForTest(row.getInfolineTextIdEnabled());
+                check(hint != null && hint.contains("1-8"),
+                    "app row infoline hint must explain holding button 1-8 (got: " + hint + ")");
             }
         }
-        check(appRows == 2, "PAGE_PICK_APP must render both apps as TYPE_SUBMENU (got " + appRows + ")");
+        check(appRows == 2, "PAGE_PICK_APP must render both apps with PresetPopupData (got " + appRows + ")");
 
-        /* Enter PAGE_PICK_SLOT for Waze -> pick Button 1..8 to override. */
-        com.luka.carplay.applinks.AppLinksManager.PhoneProfile prof = mgr.getActiveOrFirstPhone();
-        check(prof != null && prof.apps != null && prof.apps.length == 2, "expected 2 cached apps");
-        invoke(nav, "openPickSlotPage",
-            new Class[]{ int.class, com.luka.carplay.applinks.AppLinksManager.AppEntry.class },
-            Integer.valueOf(0), prof.apps[0]);
-        check(crumbLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_FAV_BUTTONS,
-            "PAGE_PICK_SLOT breadcrumb must be Assign App to Favorite");
-        String pickTitle = getDynamicTextForTest(titleLbl.getTextIds()[0]);
-        check("Waze".equals(pickTitle), "PAGE_PICK_SLOT title mismatch: " + pickTitle);
-        check(f.menu.getChildrenSize() == 8, "PAGE_PICK_SLOT must contain exactly 8 buttons");
-        for (int s = 0; s < 8; s++) {
-            MenuItemController slotRow = (MenuItemController) f.menu.getChild(s);
-            check(slotRow.getType() == MenuItemController.TYPE_SUBMENU_PREVIEW,
-                "slot " + s + " must use TYPE_SUBMENU_PREVIEW (512)");
-            String lblText = getDynamicTextForTest(slotRow.getLabelId());
-            check(("Button " + (s + 1)).equals(lblText), "slot label mismatch: " + lblText);
-            check(slotRow.getTextIds() != null && slotRow.getTextIds().length == 1,
-                "empty slot must carry right preview textId");
-        }
+        /* Pressing OK on an app row is ignored (no slot submenu); stays on PAGE_PICK_APP. */
+        int beforeCount = f.menu.getChildrenSize();
+        de.audi.atip.hmi.event.KeyEvent okPress = new de.audi.atip.hmi.event.KeyEvent(
+            null, de.audi.atip.hmi.event.KeyEvent.KEY_PRESSED, 17, 0);
+        firstAppRow.keyPressed(okPress);
+        check(okPress.isConsumed(), "OK press on app row must be consumed silently");
+        de.audi.atip.hmi.event.KeyEvent okRel = new de.audi.atip.hmi.event.KeyEvent(
+            null, de.audi.atip.hmi.event.KeyEvent.KEY_RELEASED, 17, 0);
+        firstAppRow.keyReleased(okRel);
+        check(okRel.isConsumed(), "OK release on app row must be consumed silently");
+        check(titleLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_FAV_BUTTONS,
+            "OK press on app row must keep PAGE_PICK_APP active");
+        check(f.menu.getChildrenSize() == beforeCount,
+            "OK press on app row must not replace menu with a slot submenu");
 
-        /* Back twice -> restores PAGE_MAIN with original breadcrumb & intact bindings. */
-        check(Boolean.TRUE.equals(invoke(nav, "handleBack", new Class[0])), "Back to PAGE_PICK_APP");
-        check(crumbLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_TITLE, "breadcrumb back on PAGE_PICK_APP");
+        /* Back once -> restores PAGE_MAIN with original breadcrumb & intact bindings. */
         check(Boolean.TRUE.equals(invoke(nav, "handleBack", new Class[0])), "Back to PAGE_MAIN");
         check(crumbLbl.getTextIds()[0] == 2500907, "original Options breadcrumb must be restored");
         check(titleLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_TITLE, "CarPlay settings title restored");

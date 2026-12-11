@@ -4,23 +4,23 @@
  *
  * Flow:
  *   Assign App to Favorite (PAGE_MAIN)
- *     -> Pick an app from list (PAGE_PICK_APP, with "Refresh app list" at top)
- *     -> Pick a button 1-8 to override (PAGE_PICK_SLOT, immediate assign)
+ *     -> App list (PAGE_PICK_APP, with "Refresh app list" at top):
+ *        highlight an app and press & hold physical favorite button 1-8 to save
+ *        via Audi's native PresetManager flow (no click action / no slot submenu).
  *
  * Uses authentic Audi EVO High widget types and patterns (verified against stock
  * ConnectivityScreenBag / MediaScreenBag / SettingsScreenBag2 / MenuItemBuilder):
  *   - Main entry row: TYPE_SUBMENU (4) matching stock WLAN / CarPlay settings
  *   - TitleBarWidget: updates both title and breadcrumb ("CarPlay settings <-
- *     Assign App to Favorite", "Assign App to Favorite <- <App Name>") and
- *     restores the original localized "Options" breadcrumb on Back
- *   - Hardware BACK key pops one level (no non-OEM "< Back" row) and restores
+ *     Assign App to Favorite") and restores the original localized "Options"
+ *     breadcrumb on Back
+ *   - Hardware BACK key pops to PAGE_MAIN (no non-OEM "< Back" row) and restores
  *     focus to the originating row
  *   - PAGE_PICK_APP: "Refresh app list" at row 0, optional iPhone switcher when
- *     multiple phones are cached, then CarPlay apps as TYPE_SUBMENU (4) with
- *     crisp left PNG icons (bitmaps[4..7]) and right submenu chevron, plus
- *     PresetPopupData for hardware long-press 1-8 saving directly from the list
- *   - PAGE_PICK_SLOT: Buttons 1..8 as TYPE_SUBMENU_PREVIEW (512) showing each
- *     slot's current assignment; clicking a button immediately overrides it
+ *     multiple phones are cached, then CarPlay apps as TYPE_ACTION (1) with
+ *     crisp left PNG icons (ACTION_LEFT_ICON_BITMAPS, no right chevron), no OK
+ *     click action, infoline hold-1-8 hint, and PresetPopupData for hardware
+ *     long-press 1-8 saving directly from the list
  *
  * Original main-page MenuItemControllers are preserved intact across submenu
  * navigation so screen.views and live ChoiceModel bindings stay valid on Back.
@@ -51,16 +51,9 @@ import de.eso.widgets.preset.PresetPopupData;
 import de.esolutions.hmi.widgets.audi.base.AbstractScreenWidget;
 import de.esolutions.hmi.widgets.audi.base.AbstractWidget;
 import de.esolutions.hmi.widgets.audi.base.widgets.AbstractWidgetController;
-import de.esolutions.hmi.widgets.audi.evo.gridlayout.AxisConstraints;
-import de.esolutions.hmi.widgets.audi.evo.gridlayout.GridLayout;
-import de.esolutions.hmi.widgets.audi.evo.gridlayout.GridLayoutHints;
 import de.esolutions.hmi.widgets.audi.evo.high.widgets.CompositeRendererHigh;
-import de.esolutions.hmi.widgets.audi.evo.high.widgets.IconRendererHigh;
-import de.esolutions.hmi.widgets.audi.evo.high.widgets.LabelRendererHigh;
 import de.esolutions.hmi.widgets.audi.evo.widgets.IconController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.IconRenderer;
-import de.esolutions.hmi.widgets.audi.evo.widgets.LabelController;
-import de.esolutions.hmi.widgets.audi.evo.widgets.LayoutContainerController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemIndex;
@@ -75,7 +68,6 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
 
     static final int PAGE_MAIN = 0;
     static final int PAGE_PICK_APP = 1;
-    static final int PAGE_PICK_SLOT = 2;
 
     /* 4,000 dynamic text IDs (>7x 256 apps * 2 strings + headers). */
     static final int DYNAMIC_TEXT_BASE = 2501700;
@@ -83,7 +75,6 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
     private static final long REFRESH_DEBOUNCE_MS = 250L;
 
     /* Deterministic internal IDs so focus survives live refreshes and Back navigation. */
-    private static final int INTERNAL_ID_SLOT_BASE      = 2509950; /* ..2509957 (Buttons 1..8) */
     private static final int INTERNAL_ID_PHONE_SWITCH   = 2509960;
     private static final int INTERNAL_ID_REFRESH        = 2509961;
     private static final int INTERNAL_ID_EMPTY_INFO     = 2509965;
@@ -91,21 +82,18 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
     private static final int INTERNAL_ID_APP_BASE       = 2510000; /* + app index */
 
     /* Stock Audi EVO High bitmaps & color palettes (verified in MenuItemBuilder bytecode).
-     * TYPE_SUBMENU draws right chevron from bitmaps[0..3]=39 and creates a left IconController
-     * when bitmaps[4] != -1 (SUBMENU_LEFT_ICON_BITMAPS). */
+     * TYPE_SUBMENU draws right chevron from bitmaps[0..3]=39; TYPE_ACTION with
+     * ACTION_LEFT_ICON_BITMAPS omits the right chevron and creates a left IconController
+     * from bitmaps[4..7]. */
     private static final int[] SUBMENU_BITMAPS           = new int[]{ 39, 39, 39, 39 };
-    private static final int[] SUBMENU_LEFT_ICON_BITMAPS = new int[]{ 39, 39, 39, 39, 0, 0, 0, 0 };
     private static final int[] ACTION_LEFT_ICON_BITMAPS  = new int[]{ -1, -1, -1, -1, 0, 0, 0, 0 };
     private static final int[] PLAIN_BITMAPS             = new int[]{ -1, -1, -1, -1 };
     private static final int[] PREVIEW_COLOR_INDICES     = new int[]{ 3, 0, 4, 0, 2, 3 };
-    private static final int[] CONTAINER_COLOR_INDICES   = new int[]{ 0, 0, 0, 0 };
 
-    /* Stock MenuItemBuilder.setupSubmenuPreviewMenuItem custom-preview role (0x800000). */
-    private static final int ROLE_SUBMENU_PREVIEW = 8388608;
-
-    /* Icon sizing tuned to Audi EVO High 29pt row height (~52px) & FormfieldInput pill height. */
+    /* Icon sizing tuned to Audi EVO High 29pt row height (~52px). */
     private static final int PICKER_ICON_PX  = 36;
-    private static final int PREVIEW_ICON_PX = 28;
+
+    private static final String APP_HOLD_HINT = "Press and hold favorite button 1-8 to assign";
 
     interface MainPageCallback {
         void onMainPageRestored();
@@ -126,9 +114,7 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
     private int mainBreadcrumbTextId = -1;
 
     private int page = PAGE_MAIN;
-    private int lastPickedAppIndex = -1;
     private String selectedPhoneKey = null;
-    private AppLinksManager.AppEntry selectedApp = null;
     private boolean rebuilding = false;
     private boolean listenerRegistered = false;
     private boolean disconnectResetPending = false;
@@ -274,7 +260,7 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
         if (d == null) return;
         Runnable task = new Runnable() {
             public void run() {
-                if (isScreenConnected() && (page == PAGE_PICK_APP || page == PAGE_PICK_SLOT)) {
+                if (isScreenConnected() && page == PAGE_PICK_APP) {
                     renderCurrentPage(true, -1);
                 }
             }
@@ -310,34 +296,14 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
     private void openPickAppPage(int focusAppIndex) {
         captureMainStateIfNeeded();
         page = PAGE_PICK_APP;
-        selectedApp = null;
         setListenerActive(true);
         int focusId = (focusAppIndex >= 0) ? (INTERNAL_ID_APP_BASE + focusAppIndex) : -1;
         renderCurrentPage(false, focusId);
     }
 
-    private void openPickSlotPage(int appRowIndex, AppLinksManager.AppEntry app) {
-        if (app == null) return;
-        captureMainStateIfNeeded();
-        lastPickedAppIndex = appRowIndex;
-        selectedApp = app;
-        page = PAGE_PICK_SLOT;
-        setListenerActive(true);
-        renderCurrentPage(false, -1);
-    }
-
     boolean handleBack() {
-        if (page == PAGE_PICK_SLOT) {
-            int restoreAppId = lastPickedAppIndex >= 0 ? (INTERNAL_ID_APP_BASE + lastPickedAppIndex) : -1;
-            page = PAGE_PICK_APP;
-            selectedApp = null;
-            renderCurrentPage(false, restoreAppId);
-            return true;
-        }
         if (page == PAGE_PICK_APP) {
             page = PAGE_MAIN;
-            selectedApp = null;
-            lastPickedAppIndex = -1;
             setListenerActive(false);
             renderCurrentPage(false, -1);
             return true;
@@ -367,17 +333,6 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
             } else if (page == PAGE_PICK_APP) {
                 setTitleAndBreadcrumb(CarPlaySettingsUi.TEXT_FAV_BUTTONS, CarPlaySettingsUi.TEXT_TITLE);
                 defaultFocusId = buildPickAppPage();
-            } else if (page == PAGE_PICK_SLOT) {
-                if (selectedApp == null) {
-                    page = PAGE_PICK_APP;
-                    setTitleAndBreadcrumb(CarPlaySettingsUi.TEXT_FAV_BUTTONS, CarPlaySettingsUi.TEXT_TITLE);
-                    defaultFocusId = buildPickAppPage();
-                } else {
-                    String appTitle = (selectedApp.displayName != null && selectedApp.displayName.length() > 0)
-                        ? selectedApp.displayName : selectedApp.bundleId;
-                    setTitleAndBreadcrumb(allocText(appTitle), CarPlaySettingsUi.TEXT_FAV_BUTTONS);
-                    defaultFocusId = buildPickSlotPage();
-                }
             }
 
             if (targetFocusId < 0) targetFocusId = defaultFocusId;
@@ -447,7 +402,6 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
             menu.addWithPosition(createPreviewSubmenuItem(
                 "iPhone",
                 phoneName,
-                null,
                 "Switch cached iPhone app list",
                 new Runnable() {
                     public void run() {
@@ -472,29 +426,30 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
             for (int i = 0; i < apps.length; i++) {
                 final AppLinksManager.AppEntry app = apps[i];
                 if (app == null) continue;
-                final int rowIndex = i;
                 String label = (app.displayName != null && app.displayName.length() > 0)
                     ? app.displayName : app.bundleId;
-                String hint = categoryName(app.category)
-                    + " - select to choose button 1-8, or hold button 1-8";
                 String iconPath = mgr.resolveIconPath(app.bundleId);
                 int rowId = INTERNAL_ID_APP_BASE + i;
                 if (firstAppId < 0) firstAppId = rowId;
-                menu.addWithPosition(createAppSubmenuItem(
-                    label, hint, iconPath, i, apps,
-                    new Runnable() {
-                        public void run() {
-                            openPickSlotPage(rowIndex, app);
-                        }
-                    },
-                    rowId
+                menu.addWithPosition(createAppPresetItem(
+                    label, APP_HOLD_HINT, iconPath, i, apps, rowId
                 ), pos++);
             }
             if (firstAppId >= 0) {
                 defaultFocusId = firstAppId;
             }
         } else {
-            String disabledHint = "Connect an iPhone via CarPlay to load its app list";
+            String disabledHint;
+            if (!active) {
+                disabledHint = "Connect an iPhone via CarPlay to load its app list";
+            } else {
+                int st = mgr.getLastCatalogState();
+                if (st == 0 || st == 1) {
+                    disabledHint = "Allow Enhanced Integration on iPhone (Forget & re-pair CarPlay once)";
+                } else {
+                    disabledHint = "Select Refresh app list above to reload apps from iPhone";
+                }
+            }
             MenuItemController emptyRow = createActionItem(
                 "No CarPlay apps available",
                 disabledHint,
@@ -508,58 +463,6 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
             if (defaultFocusId < 0) defaultFocusId = INTERNAL_ID_EMPTY_INFO;
         }
         return defaultFocusId;
-    }
-
-    /** Builds PAGE_PICK_SLOT: Buttons 1..8 to assign/override immediately with the selected app. */
-    private int buildPickSlotPage() {
-        int pos = 0;
-        final AppLinksManager.AppEntry app = selectedApp;
-        final int returnAppIndex = lastPickedAppIndex;
-        final String appName = (app.displayName != null && app.displayName.length() > 0)
-            ? app.displayName : app.bundleId;
-
-        CarPlayPresetHandler presetHandler = CarPlayPresetHandler.getInstance();
-        int assignedSlotId = -1;
-
-        for (int s = 0; s < CarPlayPresetHandler.SLOT_COUNT; s++) {
-            final int slot = s;
-            CarPlayPresetHandler.SlotInfo info = presetHandler.getSlotInfo(slot);
-            String leftLabel = "Button " + (slot + 1);
-            String rightValue;
-            String hint;
-            String iconPath = null;
-
-            if (info == null || info.empty) {
-                rightValue = "Empty";
-                hint = "Assign " + appName + " to favorite button " + (slot + 1);
-            } else if (info.carPlay) {
-                rightValue = (info.label != null && info.label.length() > 0) ? info.label : "CarPlay";
-                iconPath = info.iconPath;
-                if (app.bundleId != null && app.bundleId.equals(info.bundleId)) {
-                    hint = appName + " is already on button " + (slot + 1);
-                    if (assignedSlotId < 0) assignedSlotId = INTERNAL_ID_SLOT_BASE + slot;
-                } else {
-                    hint = "Replace " + rightValue + " with " + appName + " on button " + (slot + 1);
-                }
-            } else {
-                String sub = (info.subLabel != null && info.subLabel.length() > 0) ? info.subLabel : "MMI preset";
-                rightValue = (info.label != null && info.label.length() > 0) ? info.label : sub;
-                hint = "Replace " + rightValue + " with " + appName + " on button " + (slot + 1);
-            }
-
-            menu.addWithPosition(createPreviewSubmenuItem(
-                leftLabel, rightValue, iconPath, hint,
-                new Runnable() {
-                    public void run() {
-                        CarPlayPresetHandler.getInstance().assignAppToSlot(slot, app);
-                        openPickAppPage(returnAppIndex);
-                    }
-                },
-                INTERNAL_ID_SLOT_BASE + slot
-            ), pos++);
-        }
-
-        return assignedSlotId >= 0 ? assignedSlotId : INTERNAL_ID_SLOT_BASE;
     }
 
     private AppLinksManager.PhoneProfile resolveSelectedPhone(AppLinksManager mgr) {
@@ -610,11 +513,9 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
         return item;
     }
 
-    /** Creates an OEM Audi EVO TYPE_SUBMENU_PREVIEW row (left label + tabulator-aligned right
-     *  FormfieldInput glass pill, with optional app PNG icon inside the pill). */
+    /** Creates an OEM Audi EVO TYPE_SUBMENU_PREVIEW row (left label + right FormfieldInput pill). */
     private MenuItemController createPreviewSubmenuItem(String leftLabel, String rightValue,
-                                                        String previewIconPath, String hint,
-                                                        Runnable action, int internalId) {
+                                                        String hint, Runnable action, int internalId) {
         int leftId = allocText(leftLabel);
         int rightId = allocText(rightValue);
         int hintId = (hint != null && hint.length() > 0) ? allocText(hint) : -1;
@@ -625,11 +526,7 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
         r.setFonts(FontFactory.getFonts(0, terminal, fw));
         item.setColorIndices(PREVIEW_COLOR_INDICES);
         item.setLabelId(leftId);
-        if (previewIconPath != null) {
-            item.add(createIconTextPreview(previewIconPath, rightId));
-        } else {
-            item.setTextIds(new int[]{ rightId });
-        }
+        item.setTextIds(new int[]{ rightId });
         if (hintId != -1) {
             item.setInfolineTextIdEnabled(hintId);
         }
@@ -642,78 +539,22 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
         return item;
     }
 
-    /** Builds Audi's native ROLE_SUBMENU_PREVIEW (8388608) 2-column icon+label container
-     *  matching stock SettingsScreenBag2 (language flag + name inside FormfieldInput). */
-    private LayoutContainerController createIconTextPreview(String iconPath, int textId) {
-        IconController ic = new IconController();
-        IconRendererHigh ir = new IconRendererHigh(ic);
-        ir.setAlignment(2, 5);
-        ir.setScaleMode(IconRenderer.SCALE_MODE_AUTOSCALE_FIT);
-        ir.setAutoscaleModification(IconRenderer.AUTOSCALE_ONLY_DOWN);
-        ic.setRenderer(ir);
-        ic.setBitmaps(PLAIN_BITMAPS);
-        ic.setProcessStateChange(0);
-        ic.setPreferredWidth(PREVIEW_ICON_PX);
-        ic.setPreferredHeight(PREVIEW_ICON_PX);
-        ic.setModel(new HMIResourceLocator(-1, iconPath));
-        ic.setChainedAction(3, 17);
-
-        LabelController lbl = new LabelController();
-        LabelRendererHigh lr = new LabelRendererHigh(lbl);
-        lr.setAlignment(1, 5);
-        lbl.setRenderer(lr);
-        lbl.setTextIds(new int[]{ textId });
-        lbl.setChainedAction(3, 17);
-
-        LayoutContainerController box = new LayoutContainerController();
-        box.setRenderer(new CompositeRendererHigh(box));
-        box.setBounds(0, 0, 100, 100);
-        box.setColorIndices(CONTAINER_COLOR_INDICES);
-        box.setRole(ROLE_SUBMENU_PREVIEW);
-
-        GridLayout grid = new GridLayout();
-        AxisConstraints cols = new AxisConstraints(2);
-        cols.gaps = new int[]{ 9, 9, 10 };
-        cols.shrink = new float[]{ 0.0f, 1.0f };
-        grid.setColumnConstraints(cols);
-        grid.setRowConstraints(new AxisConstraints(1));
-
-        GridLayoutHints hIcon = new GridLayoutHints(0, 0);
-        hIcon.alignmentVert = 5;
-        hIcon.heightMin = 22;
-        hIcon.heightMax = PREVIEW_ICON_PX;
-        hIcon.widthMin = PREVIEW_ICON_PX;
-        hIcon.widthMax = PREVIEW_ICON_PX;
-
-        GridLayoutHints hLbl = new GridLayoutHints(1, 0);
-        hLbl.alignmentVert = 5;
-
-        grid.setCellConstraints(
-            new GridLayoutHints[]{ hIcon, hLbl },
-            new Object[]{ ic, lbl }
-        );
-        box.setLayoutManager(grid);
-        box.add(ic);
-        box.add(lbl);
-        return box;
-    }
-
-    /** Creates an OEM Audi EVO TYPE_SUBMENU app picker row with crisp left PNG icon,
-     *  native Audi right submenu chevron, and PresetPopupData for hardware long-press 1-8. */
-    private MenuItemController createAppSubmenuItem(String label, String hint, String iconPath,
-                                                    int pickerRowIndex,
-                                                    AppLinksManager.AppEntry[] pickerSnapshot,
-                                                    Runnable action, int internalId) {
+    /** Creates an OEM Audi EVO TYPE_ACTION app row with crisp left PNG icon, no right
+     *  submenu chevron, no OK click action, and PresetPopupData for hardware long-press 1-8. */
+    private MenuItemController createAppPresetItem(String label, String hint, String iconPath,
+                                                   int pickerRowIndex,
+                                                   AppLinksManager.AppEntry[] pickerSnapshot,
+                                                   int internalId) {
         int labelId = allocText(label);
         int hintId = (hint != null && hint.length() > 0) ? allocText(hint) : -1;
 
         DynamicMenuItem item = new DynamicMenuItem(
-            this, iconPath, pickerRowIndex, pickerSnapshot, action, iconPath != null
+            this, iconPath, pickerRowIndex, pickerSnapshot, null, iconPath != null
         );
         CompositeRendererHigh r = new CompositeRendererHigh(item);
         item.setRenderer(r);
         r.setFonts(FontFactory.getFonts(0, terminal, fw));
-        item.setBitmaps(iconPath != null ? SUBMENU_LEFT_ICON_BITMAPS : SUBMENU_BITMAPS);
+        item.setBitmaps(iconPath != null ? ACTION_LEFT_ICON_BITMAPS : PLAIN_BITMAPS);
         item.setLabelId(labelId);
         if (hintId != -1) {
             item.setInfolineTextIdEnabled(hintId);
@@ -723,7 +564,7 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
         item.setGlassplateInsetsBottom(6);
         item.setInternalID(internalId);
         item.setWidgetID(1);
-        item.setType(MenuItemController.TYPE_SUBMENU);
+        item.setType(MenuItemController.TYPE_ACTION);
         return item;
     }
 
@@ -865,15 +706,13 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
                         disconnectResetPending = false;
                         if (isScreenConnected()) {
                             /* Screen re-connected before teardown ran: restore live listener. */
-                            if (page == PAGE_PICK_APP || page == PAGE_PICK_SLOT) {
+                            if (page == PAGE_PICK_APP) {
                                 setListenerActive(true);
                             }
                             return;
                         }
                         if (page != PAGE_MAIN) {
                             page = PAGE_MAIN;
-                            selectedApp = null;
-                            lastPickedAppIndex = -1;
                             renderCurrentPage(false, -1);
                         }
                     }
@@ -881,16 +720,6 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
             } catch (Throwable ignored) {
                 disconnectResetPending = false;
             }
-        }
-    }
-
-    private static String categoryName(int cat) {
-        switch (cat) {
-            case 1: return "Phone";
-            case 2: return "Navigation";
-            case 3: return "Audio";
-            case 4: return "Messaging";
-            default: return "CarPlay app";
         }
     }
 
@@ -949,13 +778,29 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
                     keyEvent.consume(true);
                     return;
                 }
-                if (code == 17 && action != null && isEnabled()) {
-                    keyEvent.consume(true);
-                    action.run();
-                    return;
+                if (code == 17) {
+                    if (action != null && isEnabled()) {
+                        keyEvent.consume(true);
+                        action.run();
+                        return;
+                    }
+                    if (pickerRowIndex >= 0) {
+                        keyEvent.consume(true);
+                        return;
+                    }
                 }
             }
             super.keyPressed(keyEvent);
+        }
+
+        public void keyReleased(KeyEvent keyEvent) {
+            if (keyEvent != null && !keyEvent.isConsumed()
+                    && keyEvent.getKeyCode() == 17
+                    && action == null && pickerRowIndex >= 0) {
+                keyEvent.consume(true);
+                return;
+            }
+            super.keyReleased(keyEvent);
         }
 
         public IPresetPopupData getPresetPopupData() {
@@ -971,7 +816,7 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
                 );
                 return new PresetPopupData(0, -1, preset, null, null, pickerRowIndex, null);
             }
-            return super.getPresetPopupData();
+            return null;
         }
     }
 }

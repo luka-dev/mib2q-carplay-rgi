@@ -620,6 +620,21 @@ struct StartAction {
     synthetic_connect: Option<(u32, String)>,
 }
 
+/// iAP2 AppLinks accessory->device control messages (Start/Stop/RequestIcons).
+/// Must only be sent over the Wi-Fi CarPlay iAPChannel tunnel, never over BT
+/// RFCOMM: iOS accessoryd's ACCAppLinksManager breaks on the first subscriber
+/// matching certSerial, so subscribing on RFCOMM shadows the Wi-Fi tunnel
+/// subscriber and suppresses 0xAD01 updates on the active CarPlay link.
+fn is_applinks_control_msg(frame: &[u8]) -> bool {
+    if frame.len() < 6 || frame[0] != 0x40 || frame[1] != 0x40 {
+        return false;
+    }
+    matches!(
+        u16::from_be_bytes([frame[4], frame[5]]),
+        0xad00 | 0xad02 | 0xad03
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn complete_receiver_starts<A: control::AuthProvider>(
     link: &mut BridgeLink,
@@ -634,6 +649,9 @@ fn complete_receiver_starts<A: control::AuthProvider>(
 ) -> io::Result<StartAction> {
     while let Some((generation,frame))=receiver.try_outgoing() {
         if tunnel.send_control(generation, frame.clone(), now_ms) {
+            continue;
+        }
+        if is_applinks_control_msg(&frame) {
             continue;
         }
         if link.generation()==Some(generation) && link.is_normal() { link.send_control(frame,now_ms)?; }
@@ -5333,5 +5351,20 @@ mod tests {
                 .any(|f| f.kind == TYPE_DISCONNECTED && f.generation == 1),
             "daemon must request graft disconnect for dead gen=1; got {frames:?}"
         );
+    }
+
+    #[test]
+    fn applinks_control_msg_classifier_blocks_only_applinks_outgoing() {
+        for id in [0xad00u16, 0xad02, 0xad03] {
+            let f = [0x40, 0x40, 0x00, 0x06, (id >> 8) as u8, id as u8];
+            assert!(is_applinks_control_msg(&f), "expected 0x{id:04x} blocked on RFCOMM");
+        }
+        // StartNowPlaying (0x5000), StartCallState (0x4154), and short/malformed frames pass through.
+        for id in [0x5000u16, 0x4154, 0xae00, 0xad01, 0xad04] {
+            let f = [0x40, 0x40, 0x00, 0x06, (id >> 8) as u8, id as u8];
+            assert!(!is_applinks_control_msg(&f), "0x{id:04x} must not be classified as outgoing AppLinks");
+        }
+        assert!(!is_applinks_control_msg(&[0x40, 0x40, 0x00, 0x05, 0xad]));
+        assert!(!is_applinks_control_msg(&[0x00, 0x00, 0x00, 0x06, 0xad, 0x00]));
     }
 }

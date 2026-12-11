@@ -1316,10 +1316,19 @@ static size_t applinks_on_identify(hook_context_t* ctx, uint8_t* buf, size_t len
 
 static void trigger_start_applinks(bool force) {
     bool send_now = false;
+    bool send_stop_first = false;
     uint32_t gen = 0;
     ensure_cond_init();
     pthread_mutex_lock(&g_lock);
     if (g_identified_links && (force || !g_start_sent)) {
+        send_stop_first = force && g_start_sent;
+        if (send_stop_first) {
+            /* Drop any half-assembled chunked stage before requesting a fresh catalog. */
+            g_catalog.assembling = false;
+            g_catalog.stage_total = 0;
+            g_catalog.stage_received = 0;
+            g_catalog.stage_skipped = 0;
+        }
         g_start_sent = true;
         g_retry_start = false;
         gen = g_session_gen;
@@ -1327,6 +1336,16 @@ static void trigger_start_applinks(bool force) {
     }
     pthread_mutex_unlock(&g_lock);
     if (!send_now) return;
+
+    if (send_stop_first) {
+        /* iOS accessoryd _iap2_appLinks_start() silently ignores 0xAD00 while
+         * AppLinks is already started ([feature+0x68] != 0). Sending 0xAD02
+         * first clears the started flag and removes the old subscriber so the
+         * subsequent 0xAD00 triggers a fresh 0xAD01 update. */
+        if (hook_inject_message(IAP2_MSG_APPLINKS_STOP, NULL, 0) == HOOK_OK) {
+            LOG_INFO(LOG_MODULE, "Sent StopAppLinks (0xAD02) before StartAppLinks");
+        }
+    }
 
     uint8_t payload[32];
     size_t n = applinks_build_start(payload, sizeof(payload), 0, APPLINKS_DEFAULT_ICON_PX);
@@ -1364,9 +1383,17 @@ static bool applinks_on_message(hook_context_t* ctx, const iap2_frame_t* f) {
     if (ctx->direction != MSG_DIR_INCOMING) return false;
 
     if (f->msgid == IAP2_MSG_APPLINKS_UPDATE) {
+        bool parsed = false;
         bool completed = false;
+        uint8_t state = 0;
+        uint16_t received = 0;
+        uint16_t total = 0;
         pthread_mutex_lock(&g_lock);
-        if (applinks_parse_update(&g_catalog, f->payload, f->payload_len, &completed) && completed) {
+        parsed = applinks_parse_update(&g_catalog, f->payload, f->payload_len, &completed);
+        state = g_catalog.state;
+        received = completed ? g_catalog.received : g_catalog.stage_received;
+        total = completed ? g_catalog.total : g_catalog.stage_total;
+        if (parsed && completed) {
             g_pending_cat = g_catalog;
             g_pending_cat_dirty = true;
             g_pending_cat_enqueue_icons = (g_catalog.state == 2);
@@ -1376,12 +1403,19 @@ static bool applinks_on_message(hook_context_t* ctx, const iap2_frame_t* f) {
             pthread_cond_broadcast(&g_cond);
         }
         pthread_mutex_unlock(&g_lock);
+        LOG_INFO(LOG_MODULE, "Rx AppLinksUpdate (0xAD01): len=%zu ok=%d completed=%d state=%u apps=%u/%u",
+                 f->payload_len, parsed ? 1 : 0, completed ? 1 : 0,
+                 (unsigned)state, (unsigned)received, (unsigned)total);
         return false;
     }
 
     if (f->msgid == IAP2_MSG_APPLINKS_APP_ICON) {
         applinks_icon_rsp_t rsp;
         if (applinks_parse_app_icon_rsp(f->payload, f->payload_len, &rsp)) {
+            if (rsp.status != 1) {
+                LOG_INFO(LOG_MODULE, "Rx AppLinksIcon (0xAD04): bundle=%s status=%u (unavailable)",
+                         rsp.bundle, (unsigned)rsp.status);
+            }
             pthread_mutex_lock(&g_lock);
             if (rsp.status == 1 && rsp.has_ft_id) {
                 /* Overwrite any existing slot carrying the same ft_id so reused
