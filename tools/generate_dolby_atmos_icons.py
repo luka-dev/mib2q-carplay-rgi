@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
 """
 Generate Audi EVO High monochrome white-on-transparent Dolby Double-D PNG icon
-bundled into carplay_hook.jar at java_resources/com/luka/carplay/tone/dolby_atmos.png.
+staged to /mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png via deploy/hmi/.
 
 Pure mathematical geometry (16x supersampled Lanczos downscale, no external font
 dependencies) with pure white RGB=(255,255,255) and anti-aliased alpha so Audi's
 Kanzi IconRendererHigh can tint/dim cleanly via setModulateColor().
 
 Output:
-  java_resources/com/luka/carplay/tone/dolby_atmos.png (30x22, optical 26x18 mark)
+  deploy/hmi/carplay_dolby_atmos.png (30x22, optical 26x18 mark)
 """
 import os
 from PIL import Image, ImageChops, ImageDraw
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT_PATH = os.path.join(
-    REPO_ROOT, "java_resources", "com", "luka", "carplay", "tone", "dolby_atmos.png"
-)
+OUT_PATH = os.path.join(REPO_ROOT, "deploy", "hmi", "carplay_dolby_atmos.png")
 
 
 def render_double_d_icon(target_w=30, target_h=22, mark_h_1x=18):

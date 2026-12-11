@@ -22,7 +22,7 @@ D=$(cd "$D" && pwd) || exit 1
 
 # The logs live in the MMX's /tmp.  Forward a manual RCC launch.
 if [ ! -d /mnt/app/eso/hmi/lsd ] && [ -d /net/mmx/mnt/app/eso/hmi/lsd ]; then
-    exec on -f mmx /bin/sh "$D/custom.sh" "$@"
+    exec on -f mmx /bin/sh "$D/custom.sh" ${1+"$@"}
 fi
 
 SRC=${CP_LOG_SRC:-/tmp}                  # override only for a host test

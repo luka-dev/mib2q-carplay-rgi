@@ -66,9 +66,9 @@ The MU1316 image carries a real Dolby Digital Plus decoder on the **local-media*
 
 Since spatial rides the buffered stream and the stock stack never opens it, **our hook supplies the type-103 buffered stream itself**: APAP BE32 framing + ChaCha20-Poly1305 auth + TLV/cookie extraction, then decode via `libcarplay_apac.so` (APAC) or Cinemo `libNmeSDK.so` (AAC-LC index 23). The **inline magic cookie is the decoder authority** — not the APAP TLV index hint. Full receiver in [Buffered Audio Path](BUFFERED_AUDIO_PATH.md); decoders in [APAC Codec](APAC_CODEC.md) and [Cinemo AAC Decoder](CINEMO_AAC_DECODER.md); the PCM6 route to the amp in [Discrete 5.1 Routing](DISCRETE_5_1_ROUTING.md).
 
-Channel handling: the APAC decoder emits native order `C L R Ls Rs LFE`, permuted to CarPlay order `L R C LFE Ls Rs` — exactly what `deva` wants (`hook/audio/spatial_downmix.c:47-69`, measured three ways in [APAC Codec](APAC_CODEC.md)). `[car]` for the 5.1 case end to end.
+Channel handling: the APAC 5.1 decoder emits native order `C L R Ls Rs LFE`, permuted to CarPlay order `L R C LFE Ls Rs` (`hook/audio/spatial_downmix.c:47-69`, measured three ways in [APAC Codec](APAC_CODEC.md)). The APAC 5.1.2 decoder (index 66) emits native order `L R C LFE Ls Rs TFL TFR` **[car]**.
 
-For 5.1.2 (index 66) the hook has an 8→6 fold: L/R/C unchanged, LFE −6 dB, each height folded into its matching surround at −6 dB (`hook/audio/spatial_downmix.c:71-98`). It runs only on the experimental `AUDIO_SPATIAL_ATMOS=1` path; the shipped startup sets `AUDIO_SPATIAL_ATMOS=0` (`deploy/smartphone_integrator/carplay_startup.sh:61`), so the primary index is 65 (`hook/audio/audio_hook.c:785-788`), and a decoded 5.1.2 stream outside a SETUP-66 session is rejected as `unsupported-layout` (`hook/audio/audio_hook.c:3226-3246`). The index-66 native order is `[open]`.
+With the J525 5.1.2 firmware upgrade (`amp_upgrade_SWUP/`) and the 8-channel `deva_512` + `acdb_512` TDM route (`AUDIO_AMP_MODE=external_512` in `deploy/smartphone_integrator/carplay.env`), the hook sets `AUDIO_SPATIAL_ATMOS=1`, advertises index 66 (`APAC/48000/5.1.2`) + index 23 (`AAC-LC/48000/2.0`), and passes all 8 discrete channels (`L R C LFE Ls Rs TFL TFR`) end-to-end into the amplifier's discrete height speakers **[car]**. On a stock 6-channel external amplifier (`AUDIO_AMP_MODE=external`), `AUDIO_SPATIAL_ATMOS=0` keeps index 65 (`5.1`) as the primary buffered format; if index 66 is decoded on a 6-channel sink, the hook falls back to its explicit 8→6 downmix/drop helper (`hook/audio/spatial_downmix.c:71-98`).
 
 ## ⚠️ Why phone-side spatial over the realtime stream is blocked
 
@@ -83,7 +83,7 @@ The cheap lever — "advertise a multichannel bit on the realtime stream" — is
 - **Both bits were offered live and refused.** Interposition provably reached negotiation; advertising is not sufficient.
 - **The named gate:** `APAudioFormatIsScreenSpatialAudioReceiver` returns 0 unless the phone-side feature flag `ScreenSpatialAudioReceiver` is enabled — an argument-less gate upstream of anything the accessory advertises, plus a device-model check. The handset was an iPhone 17 Pro Max on iOS 27 beta 6, so "device too old" is ruled out. Nothing in `/info` can flip that flag.
 
-So multichannel on CarPlay lives only on the **buffered** stream; the realtime lever cannot touch it. And **5.1.2 height is impossible on this amp** anyway (no 8-channel route in deva; input positions 7/8 = BCL/BCR with no height codes) — the 8→6 fold discards exactly the layer the amp could not render discretely, a phone-side cost, not a musical loss. See [Virtual Cabin and Amp RE](VIRTUAL_CABIN_AND_AMP_RE.md).
+So multichannel on CarPlay lives only on the **buffered** stream; the realtime lever cannot touch it. On a **stock** J525 amplifier (`AUDIO_AMP_MODE=external`), stock `deva` and stock V850 MOST labels (`0x13`/`0x14` = BCL/BCR) only carry 6 discrete channels (`5.1`). With the custom J525 5.1.2 firmware (`amp_upgrade_SWUP/`) plus `deva_512` + `acdb_512` (`AUDIO_AMP_MODE=external_512`), MOST labels `0x0D`/`0x0F` carry discrete `TFL`/`TFR` heights over all 8 channels end-to-end **[car]**. See [Virtual Cabin and Amp RE](VIRTUAL_CABIN_AND_AMP_RE.md).
 
 ## 📊 The Dolby DSP teardown
 
@@ -118,9 +118,11 @@ Key reconstructed facts (**our RE, verified by emulation**):
 - **Decorrelation by per-bin delay** (5-stream mode): three streams built from residuals delayed by frequency-dependent taps (larger at low frequency). **The kernel call period is unknown**, so these taps cannot be converted to milliseconds — the single biggest open number.
 - **Attack/transient detector:** slow energy history `H ← βH + (1−β)E`; transient weight `clamp(0.5017·log2(0.5012·E/H), 0, 1)` (0 at +3 dB → 1 at +9 dB, as the formula gives and the HSSR port documents at `hook/audio/hssr_dsp.c:1170-1171`), `β ≈ 0.98169` per Dolby unit. On a transient, front coefficients rise and surround coefficients fall — Dolby pulls the transient toward the front to reduce spatial smear. The two matrices crossfade with a power-normalizing form `M = (w·M_transient + b·M_steady)/sqrt(1+2ρwb)`, `b = sqrt(1−w²)` — the same energy-conservation form HSSR reuses as `r* = sqrt(1−b²)`.
 
-## 💡 What HSSR borrowed
+## 💡 Historical note: what HSSR borrowed (retired; replaced by SCENE)
 
-All three are implemented behind flags that default off in code and are bit-exact when off (`hook/audio/audio_hook.h:75-81`). The shipped startup turns them on — retention 0.5, bed delays on, owner attack at collapse 0.75 (`deploy/smartphone_integrator/carplay_startup.sh:71-78`):
+> **Current runtime:** The shipped upmixer is now **SCENE** (`hook/audio/scene_engine.c` + `hook/audio/stereo_upmix.c` + `models/scene-masknet-c/scene_masknet_c.bin`), configured via `deploy/smartphone_integrator/carplay.env`. The legacy `hssr_dsp.c` renderer was retired at tag `upmix-universal-last-2026-10-09`; the notes below preserve what the earlier HSSR prototype borrowed from the Dolby teardown.
+
+In the archived HSSR renderer (`hook/audio/hssr_dsp.c` at tag `upmix-universal-last-2026-10-09`), all three principles sat behind feature flags:
 
 | Principle | How HSSR uses it |
 |---|---|

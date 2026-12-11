@@ -22,14 +22,16 @@ static const char *const kLevelNames[SPA_UPMIX_LEVEL_COUNT] = {
 
 static void upmix_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
+    int level;
     (void)type; (void)flags; (void)ctx;
     if (len < 1u || payload[0] >= SPA_UPMIX_LEVEL_COUNT) {
         LOG_WARN(LOG_MODULE, "CMD_UPMIX rejected len=%u level=%u", (unsigned)len, len ? payload[0] : 0u);
         return;
     }
-    spa_upmix_level = payload[0];
+    level = (int)payload[0];
+    __atomic_store_n(&spa_upmix_level, level, __ATOMIC_RELEASE);
     spa_settings_mark_received(1);
-    LOG_WARN(LOG_MODULE, "upmix level %s (from CarplayBus)", kLevelNames[payload[0]]);
+    LOG_WARN(LOG_MODULE, "upmix level %s (from CarplayBus)", kLevelNames[level]);
 }
 
 static void audio_format_to_bus(uint8_t fmt)
@@ -39,29 +41,34 @@ static void audio_format_to_bus(uint8_t fmt)
 
 static void spatial_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
+    int enable;
     (void)type; (void)flags; (void)ctx;
     if (len < 1u || payload[0] > 1u) {
         LOG_WARN(LOG_MODULE, "CMD_SPATIAL rejected len=%u enable=%u", (unsigned)len, len ? payload[0] : 0u);
         return;
     }
-    spa_spatial_enable = payload[0] ? 1 : 0;
+    enable = payload[0] ? 1 : 0;
+    __atomic_store_n(&spa_spatial_enable, enable, __ATOMIC_RELEASE);
     spa_settings_mark_received(2);
     LOG_WARN(LOG_MODULE, "spatial audio %s (from CarplayBus)",
-             spa_spatial_enable ? "on" : "off");
+             enable ? "on" : "off");
 }
 
 static void audio_cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
+    int h20, h51;
     (void)type; (void)flags; (void)ctx;
     if (len < 2u || payload[0] > 1u || payload[1] > 1u) {
         LOG_WARN(LOG_MODULE, "CMD_AUDIO_CFG rejected len=%u", (unsigned)len);
         return;
     }
-    spa_height_20 = payload[0] ? 1 : 0;
-    spa_height_51 = payload[1] ? 1 : 0;
+    h20 = payload[0] ? 1 : 0;
+    h51 = payload[1] ? 1 : 0;
+    __atomic_store_n(&spa_height_20, h20, __ATOMIC_RELEASE);
+    __atomic_store_n(&spa_height_51, h51, __ATOMIC_RELEASE);
     spa_settings_mark_received(4);
     LOG_WARN(LOG_MODULE, "audio height cfg h20=%d h51=%d (from CarplayBus)",
-             spa_height_20, spa_height_51);
+             h20, h51);
 }
 
 static void upmix_init(void)

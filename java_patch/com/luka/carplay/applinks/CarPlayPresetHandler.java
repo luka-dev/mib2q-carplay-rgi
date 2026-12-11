@@ -240,8 +240,28 @@ public final class CarPlayPresetHandler implements IAppPresetDefinitionHandler, 
         Log.i(TAG, "Defined preset via long-press slot=" + req.getPresetIndex() + " app=" + e.bundleId);
     }
 
-    /** Reconcile persistent pinned icons after a hardware long-press define (prunes
-     *  overwritten slots or cancelled popups once PresetManager finishes persisting). */
+    /** Called by PresetPatch right after PresetManager.saveToPersistence(slot) finishes. */
+    public static void onPresetPersisted(int slot) {
+        try {
+            INSTANCE.cancelDelayedPinSync();
+            INSTANCE.syncPinnedIconsForAllSlots();
+        } catch (Throwable t) {
+            Log.w(TAG, "onPresetPersisted(" + slot + ") failed: " + t);
+        }
+    }
+
+    private void cancelDelayedPinSync() {
+        synchronized (pinSyncLock) {
+            if (pendingPinSyncTask != null) {
+                try { pendingPinSyncTask.cancel(); } catch (Throwable ignored) {}
+                pendingPinSyncTask = null;
+            }
+        }
+    }
+
+    /** Fallback cleanup ONLY for cancelled hardware long-press popups where the user
+     *  touched the button (pinning the preview icon in requestDefinition) and walked away
+     *  without pressing. Normal saves are handled immediately by onPresetPersisted(slot). */
     private void scheduleDelayedPinSync() {
         synchronized (pinSyncLock) {
             if (pendingPinSyncTask != null) {
@@ -260,10 +280,10 @@ public final class CarPlayPresetHandler implements IAppPresetDefinitionHandler, 
             };
             pendingPinSyncTask = task;
             try {
-                pinSyncTimer.schedule(task, 3000L);
+                pinSyncTimer.schedule(task, 15000L);
             } catch (IllegalStateException ex) {
                 pinSyncTimer = new java.util.Timer(true);
-                pinSyncTimer.schedule(task, 3000L);
+                pinSyncTimer.schedule(task, 15000L);
             }
         }
     }

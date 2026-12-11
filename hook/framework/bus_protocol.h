@@ -139,8 +139,8 @@
 #define CMD_UPMIX               0x0119  /* binary [u8 level 0 off 1 normal     */
                                         /* 2 intense], the MMI "UpMix" row     */
                                         /* (replayed on CarplayBus connect)    */
-#define CMD_SPATIAL             0x011A  /* binary [u8 mode]: 0=off (2.0),      */
-                                        /* 1=on/max (5.1 or 5.1.2), 2=5.1 cap  */
+#define CMD_SPATIAL             0x011A  /* binary [u8 enable]: 0=off (2.0),    */
+                                        /* 1=on (5.1 or 5.1.2 on amp_512)      */
                                         /* (replayed on CarplayBus connect)    */
 #define CMD_ALT_CFG             0x011B  /* binary [u8 altscreen 0/1][u8 url_mode 0/1] */
                                         /* [u8 layout 0=left 1=center 2=right] */

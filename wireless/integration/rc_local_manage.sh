@@ -79,7 +79,9 @@ strip_block() {
 }
 
 has_block() {
-    [ -f "$1" ] && grep -Fq "$BEGIN_MARK" "$1" && grep -Fq "$END_MARK" "$1"
+    [ -f "$1" ] || return 1
+    { grep -Fq "$BEGIN_MARK" "$1" && grep -Fq "$END_MARK" "$1"; } ||
+        { grep -Fq "$LEGACY_BEGIN_MARK" "$1" && grep -Fq "$LEGACY_END_MARK" "$1"; }
 }
 
 boot_has_rc_local() {

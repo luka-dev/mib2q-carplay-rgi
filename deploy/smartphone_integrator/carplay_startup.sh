@@ -4,13 +4,15 @@
 # renderer monitor, and execs dio_manager so SI keeps exact PID/watchdog ownership.
 
 H=${H:-/mnt/app/root/hooks}
+WLOG=${WLOG:-/tmp/carplay_wrapper.log}
 if [ -r "$H/carplay.env" ]; then
     . "$H/carplay.env"
 elif [ -r "${0%/*}/carplay.env" ]; then
     . "${0%/*}/carplay.env"
+else
+    echo "[startup] WARN carplay.env missing under $H - running with stock defaults" >> "$WLOG"
 fi
 DIODIR=${DIODIR:-/mnt/app/eso/bin/apps}
-WLOG=${WLOG:-/tmp/carplay_wrapper.log}
 OWNER_FILE=${OWNER_FILE:-/ramdisk/var/run/.carplay_dio_generation}
 CP_ENV_FILE=${CP_ENV_FILE:-/mnt/persist/carplay/wireless_carplay.env}
 

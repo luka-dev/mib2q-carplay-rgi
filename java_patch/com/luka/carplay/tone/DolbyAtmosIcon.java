@@ -1,15 +1,15 @@
 /*
- * Monochrome Audi EVO High Dolby Double-D PNG icon extractor and widget helper.
+ * Monochrome Audi EVO High Dolby Double-D PNG icon helper.
  *
- * Bundles a single pure-white transparent RGBA PNG inside carplay_hook.jar:
- *   - dolby_atmos.png (30x22, optical 26x18 Double-D mark) used in:
- *       * Sound Processing -> CarPlay 5.1.2 menu row
- *       * CarPlay Settings -> Spatial Audio menu row (external_512 amp)
- *       * MMI Entertainment Drawer header & collapsed bottom Now Playing bar (tERMINALAUDIO)
+ * Uses a static pure-white transparent RGBA PNG installed alongside HMI images at:
+ *   /mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png (30x22, optical 26x18 Double-D mark)
+ * displayed in:
+ *   - Sound Processing -> CarPlay 5.1.2 menu row
+ *   - CarPlay Settings -> Spatial Audio menu row (external_512 amp)
+ *   - MMI Entertainment Drawer header & collapsed bottom Now Playing bar (tERMINALAUDIO)
  *
- * Extracts lazily once per JVM boot to a flat file in /tmp (QNX /dev/shmem has no
- * subdirectories) and binds it to Audi's native IconController + IconRendererHigh
- * via HMIResourceLocator(-1, path).
+ * Bound directly to Audi's native IconController + IconRendererHigh via
+ * HMIResourceLocator(-1, path) with no runtime /tmp extraction.
  *
  * Java 1.4 / Foundation 1.1 compatible.
  *
@@ -35,83 +35,48 @@ import de.esolutions.hmi.widgets.audi.evo.widgets.LayoutContainerController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemColumnsConstraints;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemController;
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 
 public final class DolbyAtmosIcon {
     private static final String TAG = "DolbyIcon";
 
-    public static final String RES_ICON  = "/com/luka/carplay/tone/dolby_atmos.png";
-    public static final String FILE_ICON = "carplay_dolby_atmos.png";
+    public static final String ICON_PATH = "/mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png";
 
     public static final int ICON_WIDTH  = 30;
     public static final int ICON_HEIGHT = 22;
 
     private static final int[] PLAIN_BITMAPS = new int[]{ -1, -1, -1, -1 };
 
-    private static final Object LOCK = new Object();
-    private static volatile File tmpDirOverride;
-    private static volatile String extractedIconPath;
+    private static volatile String iconPathOverride;
+    private static volatile boolean missingLogged;
 
     private DolbyAtmosIcon() {}
 
-    /** Override extraction directory for host unit tests (null resets to /tmp). */
-    public static void setTmpDirForTest(File dir) {
-        synchronized (LOCK) {
-            tmpDirOverride = dir;
-            extractedIconPath = null;
-        }
+    /** Override static PNG path for host unit tests (null resets to ICON_PATH). */
+    public static void setIconPathForTest(String path) {
+        iconPathOverride = path;
+        missingLogged = false;
     }
 
     public static String getIconPath() {
-        String p = extractedIconPath;
-        if (p != null) return p;
-        synchronized (LOCK) {
-            if (extractedIconPath != null) return extractedIconPath;
-            extractedIconPath = extractResource(RES_ICON, FILE_ICON);
-            return extractedIconPath;
+        String path = iconPathOverride;
+        if (path == null) {
+            path = ICON_PATH;
         }
-    }
-
-    private static String extractResource(String resourcePath, String fileName) {
-        InputStream in = null;
-        FileOutputStream out = null;
         try {
-            in = DolbyAtmosIcon.class.getResourceAsStream(resourcePath);
-            if (in == null) {
-                Log.w(TAG, "resource missing: " + resourcePath);
-                return null;
+            if (new File(path).isFile()) {
+                return path;
             }
-            File dir = tmpDirOverride;
-            if (dir == null) {
-                dir = new File("/tmp");
+            if (!missingLogged) {
+                missingLogged = true;
+                Log.w(TAG, "icon missing: " + path);
             }
-            File target = new File(dir, fileName);
-            File staging = new File(dir, fileName + ".tmp");
-            out = new FileOutputStream(staging);
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                out.write(buf, 0, n);
-            }
-            out.flush();
-            out.close();
-            out = null;
-            if (target.exists()) {
-                target.delete();
-            }
-            if (!staging.renameTo(target)) {
-                staging.delete();
-                return null;
-            }
-            return target.getAbsolutePath();
         } catch (Throwable t) {
-            Log.w(TAG, "extract failed for " + resourcePath + ": " + t);
-            return null;
-        } finally {
-            try { if (out != null) out.close(); } catch (Throwable ignored) {}
-            try { if (in != null) in.close(); } catch (Throwable ignored) {}
+            if (!missingLogged) {
+                missingLogged = true;
+                Log.w(TAG, "icon check failed for " + path + ": " + t);
+            }
         }
+        return null;
     }
 
     /** Create an Audi IconController bound to the Dolby Double-D PNG (menu or header). */

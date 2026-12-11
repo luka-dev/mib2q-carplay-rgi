@@ -74,37 +74,33 @@ static uint8_t g_spa_fmt_last = SPA_BUS_FMT_NONE;
 
 void spa_audio_format_set_notifier(void (*cb)(uint8_t fmt))
 {
-    uint8_t cur;
     pthread_mutex_lock(&g_spa_fmt_lock);
     g_spa_fmt_cb = cb;
-    cur = g_spa_fmt_last;
+    if (cb) cb(g_spa_fmt_last);
     pthread_mutex_unlock(&g_spa_fmt_lock);
-    if (cb) cb(cur);
 }
 
 static void spa_audio_format_notify(uint8_t fmt)
 {
-    void (*cb)(uint8_t);
     pthread_mutex_lock(&g_spa_fmt_lock);
     if (g_spa_fmt_last == fmt) {
         pthread_mutex_unlock(&g_spa_fmt_lock);
         return;
     }
     g_spa_fmt_last = fmt;
-    cb = g_spa_fmt_cb;
+    if (g_spa_fmt_cb) g_spa_fmt_cb(fmt);
     pthread_mutex_unlock(&g_spa_fmt_lock);
-    if (cb) cb(fmt);
 }
 
 static pthread_mutex_t g_spa_settings_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_spa_settings_cond = PTHREAD_COND_INITIALIZER;
-static int g_spa_settings_mask = 0;      /* bit 0 = upmix, bit 1 = spatial */
+static int g_spa_settings_mask = 0;      /* bit 0 = upmix, bit 1 = spatial, bit 2 = audio_cfg */
 static int g_spa_settings_timed_out = 0;
 
 void spa_settings_mark_received(int bit)
 {
     pthread_mutex_lock(&g_spa_settings_lock);
-    g_spa_settings_mask |= bit;
+    __atomic_fetch_or(&g_spa_settings_mask, bit, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&g_spa_settings_cond);
     pthread_mutex_unlock(&g_spa_settings_lock);
 }
@@ -115,7 +111,8 @@ static int spa_settings_wait(int need_mask, unsigned timeout_ms)
     if ((cur & need_mask) == need_mask) return cur;
 
     pthread_mutex_lock(&g_spa_settings_lock);
-    if ((g_spa_settings_mask & need_mask) != need_mask && !g_spa_settings_timed_out) {
+    if ((__atomic_load_n(&g_spa_settings_mask, __ATOMIC_RELAXED) & need_mask) != need_mask &&
+        !g_spa_settings_timed_out) {
         struct timespec ts;
         if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
             ts.tv_sec  += (time_t)(timeout_ms / 1000u);
@@ -124,7 +121,7 @@ static int spa_settings_wait(int need_mask, unsigned timeout_ms)
                 ts.tv_sec += 1;
                 ts.tv_nsec -= 1000000000L;
             }
-            while ((g_spa_settings_mask & need_mask) != need_mask) {
+            while ((__atomic_load_n(&g_spa_settings_mask, __ATOMIC_RELAXED) & need_mask) != need_mask) {
                 int rc = pthread_cond_timedwait(&g_spa_settings_cond, &g_spa_settings_lock, &ts);
                 if (rc == ETIMEDOUT) {
                     g_spa_settings_timed_out = 1;
@@ -134,15 +131,15 @@ static int spa_settings_wait(int need_mask, unsigned timeout_ms)
             }
         }
     }
-    cur = g_spa_settings_mask;
+    cur = __atomic_load_n(&g_spa_settings_mask, __ATOMIC_ACQUIRE);
     pthread_mutex_unlock(&g_spa_settings_lock);
     return cur;
 }
 
-/* Bitmask of loaded keys: bit 0 = upmix, bit 1 = spatial. */
+/* Bitmask of loaded keys: bit 0 = upmix, bit 1 = spatial, bit 2 = audio_cfg. */
 int spa_settings_reload(void)
 {
-    return spa_settings_wait(3, 300u);
+    return spa_settings_wait(7, 300u);
 }
 
 int spa_upmix_level_reload(void)
@@ -395,7 +392,8 @@ HOOK_EXPORT int64_t AudioSessionGetSupportedOutputFormats(int streamType)
 
     (void)spa_spatial_reload();
     spa_tune(&bit, &channels);
-    if (spa_enabled() && spa_spatial_enable && streamType == 100 /* main audio only */)
+    if (spa_enabled() && __atomic_load_n(&spa_spatial_enable, __ATOMIC_RELAXED) &&
+        streamType == 100 /* main audio only */)
         caps |= (int64_t)((uint64_t)1 << bit);
 
     /* PROBE (always): what we advertise to the phone, per stream type. */
@@ -509,6 +507,7 @@ static cf_retain_t   cfa_retain;
 static cf_rel_t      cfa_rel;
 static void         *cfa_arr_cb, *cfa_dk_cb, *cfa_dv_cb;
 static const void   *cfa_bool_true;
+static pthread_mutex_t cfa_lock = PTHREAD_MUTEX_INITIALIZER;
 static int           cfa_ready = -1;
 static int spa103_private_image_compatible(void);
 static int spa_pcm_sink_detached_feedback_rate(double *rateHz, int *measured);
@@ -566,44 +565,51 @@ static int spa_set_mainbuffered_contract(void *session, int enabled, uint32_t se
 
 static int spa_cf_resolve(void)
 {
-    if (cfa_ready >= 0) return cfa_ready;
-    cfa_str      = (cf_str_t)      dlsym(RTLD_DEFAULT, "CFStringCreateWithCString");
-    cfa_equal    = (cf_equal_t)    dlsym(RTLD_DEFAULT, "CFEqual");
-    cfa_dictm    = (cf_dictm_t)    dlsym(RTLD_DEFAULT, "CFDictionaryCreateMutable");
-    cfa_arrm     = (cf_arrm_t)     dlsym(RTLD_DEFAULT, "CFArrayCreateMutable");
-    cfa_arrapp   = (cf_arrapp_t)   dlsym(RTLD_DEFAULT, "CFArrayAppendValue");
-    cfa_arrappc  = (cf_arrappc_t)  dlsym(RTLD_DEFAULT, "CFArrayAppendCString");
-    cfa_arrcount = (cf_arrcount_t) dlsym(RTLD_DEFAULT, "CFArrayGetCount");
-    cfa_arridx   = (cf_arridx_t)   dlsym(RTLD_DEFAULT, "CFArrayGetValueAtIndex");
-    cfa_dictset  = (cf_dictset_t)  dlsym(RTLD_DEFAULT, "CFDictionarySetValue");
-    cfa_dictseti = (cf_dictseti_t) dlsym(RTLD_DEFAULT, "CFDictionarySetInt64");
-    cfa_dictsetd = (cf_dictsetd_t) dlsym(RTLD_DEFAULT, "CFDictionarySetDouble");
-    cfa_dictsetc = (cf_dictsetc_t) dlsym(RTLD_DEFAULT, "CFDictionarySetCString");
-    cfa_dictget  = (cf_dictget_t)  dlsym(RTLD_DEFAULT, "CFDictionaryGetValue");
-    cfa_dictgeti = (cf_dictgeti_t) dlsym(RTLD_DEFAULT, "CFDictionaryGetInt64");
-    cfa_strgetc  = (cf_strgetc_t)  dlsym(RTLD_DEFAULT, "CFStringGetCString");
-    cfa_plwrite  = (cf_plwrite_t)  dlsym(RTLD_DEFAULT, "CFPropertyListWriteToANSIFile");
-    cfa_retain   = (cf_retain_t)   dlsym(RTLD_DEFAULT, "CFRetain");
-    cfa_rel      = (cf_rel_t)      dlsym(RTLD_DEFAULT, "CFRelease");
-    cfa_arr_cb   = dlsym(RTLD_DEFAULT, "kCFLArrayCallBacksCFLTypes");
-    cfa_dk_cb    = dlsym(RTLD_DEFAULT, "kCFLDictionaryKeyCallBacksCFLTypes");
-    cfa_dv_cb    = dlsym(RTLD_DEFAULT, "kCFLDictionaryValueCallBacksCFLTypes");
-    {
-        /* libairplay.so exports kCFLBooleanTrue as a 4-byte CFLBooleanRef pointer
-         * (same indirection as Apple's kCFBooleanTrue; verified in CFBooleanGetValue
-         * and AirPlayCopyServerInfo), so dereference once to get the singleton ref. */
-        const void * const *bt = (const void * const *)dlsym(RTLD_DEFAULT, "kCFLBooleanTrue");
-        if (!bt) bt = (const void * const *)dlsym(RTLD_DEFAULT, "kCFBooleanTrue");
-        cfa_bool_true = bt ? *bt : 0;
-    }
+    int ready = __atomic_load_n(&cfa_ready, __ATOMIC_ACQUIRE);
+    if (ready >= 0) return ready;
+    pthread_mutex_lock(&cfa_lock);
+    ready = __atomic_load_n(&cfa_ready, __ATOMIC_RELAXED);
+    if (ready < 0) {
+        cfa_str      = (cf_str_t)      dlsym(RTLD_DEFAULT, "CFStringCreateWithCString");
+        cfa_equal    = (cf_equal_t)    dlsym(RTLD_DEFAULT, "CFEqual");
+        cfa_dictm    = (cf_dictm_t)    dlsym(RTLD_DEFAULT, "CFDictionaryCreateMutable");
+        cfa_arrm     = (cf_arrm_t)     dlsym(RTLD_DEFAULT, "CFArrayCreateMutable");
+        cfa_arrapp   = (cf_arrapp_t)   dlsym(RTLD_DEFAULT, "CFArrayAppendValue");
+        cfa_arrappc  = (cf_arrappc_t)  dlsym(RTLD_DEFAULT, "CFArrayAppendCString");
+        cfa_arrcount = (cf_arrcount_t) dlsym(RTLD_DEFAULT, "CFArrayGetCount");
+        cfa_arridx   = (cf_arridx_t)   dlsym(RTLD_DEFAULT, "CFArrayGetValueAtIndex");
+        cfa_dictset  = (cf_dictset_t)  dlsym(RTLD_DEFAULT, "CFDictionarySetValue");
+        cfa_dictseti = (cf_dictseti_t) dlsym(RTLD_DEFAULT, "CFDictionarySetInt64");
+        cfa_dictsetd = (cf_dictsetd_t) dlsym(RTLD_DEFAULT, "CFDictionarySetDouble");
+        cfa_dictsetc = (cf_dictsetc_t) dlsym(RTLD_DEFAULT, "CFDictionarySetCString");
+        cfa_dictget  = (cf_dictget_t)  dlsym(RTLD_DEFAULT, "CFDictionaryGetValue");
+        cfa_dictgeti = (cf_dictgeti_t) dlsym(RTLD_DEFAULT, "CFDictionaryGetInt64");
+        cfa_strgetc  = (cf_strgetc_t)  dlsym(RTLD_DEFAULT, "CFStringGetCString");
+        cfa_plwrite  = (cf_plwrite_t)  dlsym(RTLD_DEFAULT, "CFPropertyListWriteToANSIFile");
+        cfa_retain   = (cf_retain_t)   dlsym(RTLD_DEFAULT, "CFRetain");
+        cfa_rel      = (cf_rel_t)      dlsym(RTLD_DEFAULT, "CFRelease");
+        cfa_arr_cb   = dlsym(RTLD_DEFAULT, "kCFLArrayCallBacksCFLTypes");
+        cfa_dk_cb    = dlsym(RTLD_DEFAULT, "kCFLDictionaryKeyCallBacksCFLTypes");
+        cfa_dv_cb    = dlsym(RTLD_DEFAULT, "kCFLDictionaryValueCallBacksCFLTypes");
+        {
+            /* libairplay.so exports kCFLBooleanTrue as a 4-byte CFLBooleanRef pointer
+             * (same indirection as Apple's kCFBooleanTrue; verified in CFBooleanGetValue
+             * and AirPlayCopyServerInfo), so dereference once to get the singleton ref. */
+            const void * const *bt = (const void * const *)dlsym(RTLD_DEFAULT, "kCFLBooleanTrue");
+            if (!bt) bt = (const void * const *)dlsym(RTLD_DEFAULT, "kCFBooleanTrue");
+            cfa_bool_true = bt ? *bt : 0;
+        }
 
-    cfa_ready = (cfa_str && cfa_equal && cfa_dictm && cfa_arrm && cfa_arrapp && cfa_arrcount &&
+        ready = (cfa_str && cfa_equal && cfa_dictm && cfa_arrm && cfa_arrapp && cfa_arrcount &&
                  cfa_arridx && cfa_dictset && cfa_dictseti && cfa_dictsetd && cfa_dictsetc && cfa_dictget &&
                  cfa_dictgeti && cfa_retain && cfa_rel && cfa_arr_cb && cfa_dk_cb &&
                  cfa_dv_cb) ? 1 : 0;
-    if (!cfa_ready)
-        LOG_ERROR(LOG_MODULE, "probe103: CFLite symbol resolution FAILED — probe disabled");
-    return cfa_ready;
+        if (!ready)
+            LOG_ERROR(LOG_MODULE, "probe103: CFLite symbol resolution FAILED — probe disabled");
+        __atomic_store_n(&cfa_ready, ready, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&cfa_lock);
+    return ready;
 }
 
 static int spa_feedback_has_realtime_clock(const void *response)
@@ -735,7 +741,8 @@ static int spa_probe103_can_install_dispatcher(void)
 static int spa_probe103(void)
 {
     (void)spa_spatial_reload();
-    return spa_probe103_can_install_dispatcher() && spa_spatial_enable;
+    return spa_probe103_can_install_dispatcher() &&
+           __atomic_load_n(&spa_spatial_enable, __ATOMIC_RELAXED);
 }
 
 /* Both halves of the buffered-audio contract (the /info descriptor and the
@@ -750,7 +757,7 @@ static unsigned spa_probe103_mode(void)
 static int spa_probe103_index(void)
 {
     (void)spa_spatial_reload();
-    if (!spa_spatial_enable)
+    if (!__atomic_load_n(&spa_spatial_enable, __ATOMIC_RELAXED))
         return SPA_AAC_LC_48K_STEREO;
     return spa_audio_config()->atmos ? SPA_APAC_48K_5_1_2 : SPA_APAC_48K_5_1;
 }
@@ -1844,7 +1851,14 @@ typedef struct {
     float extensionLoudness[3];
     int haveExtensionLoudness;
     int atmosMode;
+    uint8_t lastDecodedFmt;
     int height51Live;
+    int height51BedActive;
+    float height51Mix;
+    uint32_t height51BedPos;
+    uint32_t height51BedFill;
+    uint32_t height51BedFadePos;
+    float height51BedRing[(SPA_SCENE_LATENCY_FRAMES + SPA_SCENE_LOOKAHEAD_MAX * SCENE_MASK_HOP) * SPA_PCM_5_1_CHANNELS];
     struct spa_stereo_upmix stereoUpmix;
     struct spa_scene_mask_worker sceneMaskWorker;
     int sceneMaskWorkerStarted;
@@ -1852,11 +1866,36 @@ typedef struct {
     float soundCheckGain[SPA_STEREO_UPMIX_MAX_FRAMES];
 } spa103_render_t;
 
+#define SPA_HEIGHT51_MAX_DELAY_FRAMES (SPA_SCENE_LATENCY_FRAMES + SPA_SCENE_LOOKAHEAD_MAX * SCENE_MASK_HOP)
+#define SPA_HEIGHT51_FADE_FRAMES 960u /* 20 ms at 48 kHz */
+
 static spa103_render_t spa103_render = {
     .lock = PTHREAD_MUTEX_INITIALIZER,
     .readDone = PTHREAD_COND_INITIALIZER,
     .state = SPA_103_RENDER_IDLE
 };
+
+static void spa103_height51_reset_locked(int resetUpmix)
+{
+    if (resetUpmix && spa103_render.height51Live)
+        (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
+    if (spa103_render.height51BedFill || spa103_render.height51BedActive ||
+        spa103_render.height51Live) {
+        memset(spa103_render.height51BedRing, 0, sizeof(spa103_render.height51BedRing));
+    }
+    spa103_render.height51Live = 0;
+    spa103_render.height51BedActive = 0;
+    spa103_render.height51Mix = 0.0f;
+    spa103_render.height51BedPos = 0;
+    spa103_render.height51BedFill = 0;
+    spa103_render.height51BedFadePos = 0;
+}
+
+static void spa103_report_format_locked(uint8_t fmt)
+{
+    spa103_render.lastDecodedFmt = fmt;
+    spa_audio_format_notify(fmt);
+}
 
 /* FLUSH and generation teardown may rewrite/free the ring, so they wait until
  * the in-flight QSA call commits or releases its reservation.  pthread_cond_wait
@@ -2169,7 +2208,8 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     spa103_render.haveExtensionLoudness = 0;
     spa103_render.probeFraming = 0;
     spa103_render.atmosMode = config->atmosMode;
-    spa103_render.height51Live = 0;
+    spa103_render.lastDecodedFmt = SPA_BUS_FMT_NONE;
+    spa103_height51_reset_locked(0);
     spa_soundcheck_init(&spa103_render.soundCheck, &config->soundCheck,
                         haveSoundCheckTarget, soundCheckMediaKind,
                         soundCheckTargetDb);
@@ -2184,7 +2224,7 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     spa_env_bleed_cancel(&upmixConfig);
     spa_env_scene_lookahead(&upmixConfig);
     (void)spa_settings_reload();
-    upmixConfig.level = spa_upmix_level;
+    upmixConfig.level = __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED);
     if (upmixConfig.backend == SPA_STEREO_UPMIX_SCENE) {
         spa_apply_scene_mask_blob(&upmixConfig);
         spa_scene_mask_worker_attach(&spa103_render.sceneMaskWorker,
@@ -2210,6 +2250,8 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
         (void)spa_stereo_upmix_init(&spa103_render.stereoUpmix,
                                     &upmixConfig);
     }
+    spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix,
+                                        __atomic_load_n(&spa_height_20, __ATOMIC_RELAXED));
     activeUpmixBackend = spa103_render.stereoUpmix.config.backend;
     activeFrontGainQ15 = spa103_render.stereoUpmix.config.front_gain_q15;
     activeLfeAssist = spa103_render.stereoUpmix.config.lfe_enabled != 0;
@@ -2333,8 +2375,8 @@ static void spa103_render_stop(void)
     }
     (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
     spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
-    spa103_render.height51Live = 0;
-    spa_audio_format_notify(SPA_BUS_FMT_NONE);
+    spa103_height51_reset_locked(0);
+    spa103_report_format_locked(SPA_BUS_FMT_NONE);
     free(spa103_render.ring);
     free(spa103_render.ringSequence);
     free(spa103_render.ringRTP);
@@ -2456,6 +2498,7 @@ static void spa103_note_authenticated_sequence(const uint8_t *packet, int isApap
              * render, same reset a prefix FLUSH or a cookie change does. */
             (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
             spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
+            spa103_height51_reset_locked(0);
             spa103_render.foldReduction = spa103_render.railReduction = 0.0f;
         }
     }
@@ -2798,6 +2841,14 @@ static int spa103_render_set_rate(uint32_t generation, int64_t rate)
     if (rate == 1) {
         spa103_render.qsaDrained = 0;
         if (!previous) spa103_render_arm_ramp_locked(SPA_103_RESUME_RAMP_FRAMES);
+        if (spa103_render.lastDecodedFmt != SPA_BUS_FMT_NONE) {
+            uint8_t resumeFmt = spa103_render.lastDecodedFmt;
+            if (!__atomic_load_n(&spa_spatial_enable, __ATOMIC_RELAXED) &&
+                (resumeFmt == SPA_BUS_FMT_5_1 || resumeFmt == SPA_BUS_FMT_5_1_2)) {
+                resumeFmt = SPA_BUS_FMT_2_0;
+            }
+            spa_audio_format_notify(resumeFmt);
+        }
     }
     packets = spa103_render.lifecycle.queued_packets;
     bytes = spa103_render.lifecycle.queued_bytes;
@@ -2904,6 +2955,8 @@ static int spa103_render_flush(uint32_t generation, const spa_apap_flush_range_t
             spa103_render.codec->reset(spa103_render.decoder);
         (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
         spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
+        spa103_height51_reset_locked(0);
+        spa103_render.lastDecodedFmt = SPA_BUS_FMT_NONE;
         spa103_render.foldReduction = spa103_render.railReduction = 0.0f;
         spa103_render.haveLastSequence = 0;
         spa103_render.currentPacketRTP = 0;
@@ -3702,14 +3755,18 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
              * why only natively-Atmos tracks worked. Take
              * anything from mono up to our output width and widen it below. */
             {
+                int allowAtmos512 =
+                    spa_audio_config()->atmos ||
+                    spa103_render.outputChannels == SPA_PCM_5_1_2_CHANNELS ||
+                    spa103_render.formatIndex == SPA_APAC_48K_5_1_2;
                 int narrower = channels >= 1 && channels < SPA_PCM_5_1_CHANNELS;
                 int nativeSpatial =
                     decodedPcmKind == SPA_DECODED_PCM_APAC_5_1 ||
-                    (decodedPcmKind == SPA_DECODED_PCM_APAC_5_1_2 &&
-                     spa103_render.formatIndex == SPA_APAC_48K_5_1_2);
+                    (decodedPcmKind == SPA_DECODED_PCM_APAC_5_1_2 && allowAtmos512);
                 if (rc != SPA_APAC_OK ||
                     frameLength != SPA_103_RENDER_FRAMES || sampleRate != SPA_SR ||
                     (!narrower && !nativeSpatial)) {
+                int64_t rejectedFormatIndex = spa103_render.formatIndex;
                 if (spa103_render.decoder) {
                     spa103_render.codec->destroy(spa103_render.decoder);
                     spa103_render.decoder = 0;
@@ -3727,7 +3784,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                           "setupIndex=%lld geometry=%uHz/%uch/%u layout=%#x kind=%s; "
                           "capture continues",
                           codecName, rc, (unsigned)cookieSize, cookieHex,
-                          (long long)spa103_render.formatIndex,
+                          (long long)rejectedFormatIndex,
                           (unsigned)sampleRate, (unsigned)channels, (unsigned)frameLength,
                           (unsigned)info.channelLayoutTag,
                           spa103_decoded_pcm_kind_name(decodedPcmKind));
@@ -3735,7 +3792,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                             "codec=%s status=%d cookie_bytes=%u setup_index=%lld "
                             "rate=%u channels=%u frame_length=%u layout=0x%x kind=%s",
                             codecName, rc, (unsigned)cookieSize,
-                            (long long)spa103_render.formatIndex,
+                            (long long)rejectedFormatIndex,
                             (unsigned)sampleRate, (unsigned)channels,
                             (unsigned)frameLength, (unsigned)info.channelLayoutTag,
                             spa103_decoded_pcm_kind_name(decodedPcmKind));
@@ -3905,28 +3962,33 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
 
             /* Which way this run goes.  The SCENE upmixer emits 6ch (5.1) and is
              * cleanly zero-padded to 8ch (ch6=ch7=0) when the sink is 5.1.2. */
+            const int curSpatialEnable = __atomic_load_n(&spa_spatial_enable, __ATOMIC_RELAXED);
+            const int curUpmixLevel    = __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED);
+            const int curHeight20      = __atomic_load_n(&spa_height_20, __ATOMIC_RELAXED);
+            const int curHeight51      = __atomic_load_n(&spa_height_51, __ATOMIC_RELAXED);
             {
                 const int upmixOutOk = (out == SPA_PCM_5_1_CHANNELS || out == SPA_PCM_5_1_2_CHANNELS);
                 const int is512Input =
                     spa103_render.decodedPcmKind == SPA_DECODED_PCM_APAC_5_1_2 &&
                     dch == SPA_PCM_5_1_2_CHANNELS;
                 const int spatialFold51 =
-                    action == SPA_DECODED_PCM_ACTION_REORDER_5_1 && !spa_spatial_enable && upmixOutOk;
+                    action == SPA_DECODED_PCM_ACTION_REORDER_5_1 && !curSpatialEnable && upmixOutOk;
                 const int spatialFold512 =
-                    is512Input && !spa_spatial_enable && upmixOutOk;
+                    is512Input && !curSpatialEnable && upmixOutOk;
                 const int viaUpmix =
                     spatialFold51 || spatialFold512 ||
                     action == SPA_DECODED_PCM_ACTION_STEREO_UPMIX;
 
                 if (viaUpmix) {
                     /* stereo -> stereo across a decoder change, or returning from 5.1 height synthesis */
-                    if (spa103_render.upmixResetPending || spa103_render.height51Live) {
-                        spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, spa_upmix_level);
-                        spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, spa_height_20);
+                    if (spa103_render.upmixResetPending || spa103_render.height51Live ||
+                        spa103_render.height51BedActive || spa103_render.height51BedFill) {
+                        spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, curUpmixLevel);
+                        spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, curHeight20);
                         (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
                         spa103_render.upmixResetPending = 0;
                         spa103_render.upmixLive = 0;
-                        spa103_render.height51Live = 0;
+                        spa103_height51_reset_locked(0);
                     }
                 } else if (spa103_render.upmixLive || spa103_render.upmixResetPending) {
                     /* Upmixed audio is followed by audio that bypasses the
@@ -3935,17 +3997,18 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                     if (spa103_render.upmixLive && upmixOutOk) {
                         (void)spa103_upmix_drain_locked(renderedF32, rendered, packetSequence, packetRTP);
                     }
-                    spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, spa_upmix_level);
-                    spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, spa_height_20);
+                    spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, curUpmixLevel);
+                    spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, curHeight20);
                     (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
                     spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
+                    spa103_height51_reset_locked(0);
                 }
             }
 
             if (((action == SPA_DECODED_PCM_ACTION_REORDER_5_1) ||
                  (spa103_render.decodedPcmKind == SPA_DECODED_PCM_APAC_5_1_2 &&
                   dch == SPA_PCM_5_1_2_CHANNELS)) &&
-                !spa_spatial_enable &&
+                !curSpatialEnable &&
                 (out == SPA_PCM_5_1_CHANNELS || out == SPA_PCM_5_1_2_CHANNELS)) {
                 /* Live Spatial Audio = Off override during an active APAC 5.1 or 5.1.2 session:
                  * fold to ITU 2.0 stereo (L, R) and route through the stereo upmixer
@@ -3959,7 +4022,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                 float *upDst = direct ? renderedF32 : upmix6;
                 const int is512 = (dch == SPA_PCM_5_1_2_CHANNELS);
                 size_t f;
-                spa_audio_format_notify(SPA_BUS_FMT_2_0);
+                spa103_report_format_locked(SPA_BUS_FMT_2_0);
                 soundCheckApplied = 1;
                 for (f = 0; f < run; f++) {
                     const float *s = src + f * dch;
@@ -3995,8 +4058,8 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                     foldedStereo[f * 2 + 0] = l;
                     foldedStereo[f * 2 + 1] = r;
                 }
-                spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, spa_upmix_level);
-                spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, spa_height_20);
+                spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, curUpmixLevel);
+                spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, curHeight20);
                 rc = (direct || upCh == SPA_PCM_5_1_CHANNELS)
                     ? spa_stereo_upmix_process_gain_f32(&spa103_render.stereoUpmix,
                                                         foldedStereo, run, upDst, run,
@@ -4012,47 +4075,118 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                 }
             } else if (action == SPA_DECODED_PCM_ACTION_REORDER_5_1) {
                 /* Native 5.1 APAC stream. */
-                spa_audio_format_notify(SPA_BUS_FMT_5_1);
+                const int canHeight51 =
+                    out == SPA_PCM_5_1_2_CHANNELS &&
+                    spa103_render.stereoUpmix.config.output_channels == SPA_PCM_5_1_2_CHANNELS &&
+                    spa103_render.stereoUpmix.config.backend == SPA_STEREO_UPMIX_SCENE;
+                spa103_report_format_locked(SPA_BUS_FMT_5_1);
                 if (out == SPA_PCM_5_1_CHANNELS)
                     spa_reorder_5_1_decoder_to_declared_f32(src, run, renderedF32);
                 else
                     spa103_reorder_5_1_f32(src, renderedF32, out, run);
-                /* Optional ML Height synthesis (5.1 -> 5.1.2): leaves native L/R/C/LFE/Ls/Rs
-                 * untouched and populates only TFL/TFR [6..7] via the idle 8ch SCENE engine. */
-                if (out == SPA_PCM_5_1_2_CHANNELS && spa_height_51 &&
-                    spa103_render.stereoUpmix.config.output_channels == SPA_PCM_5_1_2_CHANNELS &&
-                    spa103_render.stereoUpmix.config.backend == SPA_STEREO_UPMIX_SCENE) {
+                /* Optional Height effect synthesis (5.1 -> 5.1.2): time-aligns native
+                 * L/R/C/LFE/Ls/Rs [0..5] to SCENE's exact STFT + lookahead latency so
+                 * TFL/TFR [6..7] stay inside the 6.6/7.35 ms Haas pre-delay window,
+                 * and crossfades smoothly over 20 ms on live enable/disable. */
+                if (canHeight51) {
                     static float feed51[SPA_STEREO_UPMIX_MAX_FRAMES * 2];
                     static float height8[SPA_STEREO_UPMIX_MAX_FRAMES * SPA_PCM_5_1_2_CHANNELS];
+                    uint32_t lat = spa_stereo_upmix_scene_latency_frames(&spa103_render.stereoUpmix.config);
                     const float *gain = spa_soundcheck_take_gains(
                         &spa103_render.soundCheck, spa103_render.soundCheckGain, run);
+                    const int wantHeight51 = curHeight51 != 0;
+                    const float fadeStep = 1.0f / (float)SPA_HEIGHT51_FADE_FRAMES;
+                    int runScene = 0;
                     size_t f;
-                    if (!spa103_render.height51Live) {
-                        spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, SPA_UPMIX_LEVEL_NORMAL);
-                        spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, 1);
-                        (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
-                        spa103_render.height51Live = 1;
+
+                    if (lat == 0u || lat > SPA_HEIGHT51_MAX_DELAY_FRAMES)
+                        lat = SPA_SCENE_LATENCY_FRAMES;
+
+                    if (wantHeight51 && !spa103_render.height51BedActive) {
+                        spa103_render.height51BedActive = 1;
+                        /* If enabled from frame 0 of the track, start 100% delayed (exact match
+                         * with SCENE prime); if toggled mid-track, crossfade bed over 20 ms. */
+                        spa103_render.height51BedFadePos =
+                            (spa103_render.height51BedFill == 0u) ? SPA_HEIGHT51_FADE_FRAMES : 0u;
                     }
-                    for (f = 0; f < run; f++) {
-                        const float *d = renderedF32 + f * out;
-                        feed51[f * 2 + 0] = 0.5f * (d[0] + d[4]);
-                        feed51[f * 2 + 1] = 0.5f * (d[1] + d[5]);
+                    if (wantHeight51 || (spa103_render.height51Live && spa103_render.height51Mix > 0.0f)) {
+                        for (f = 0; f < run; f++) {
+                            const float *d = renderedF32 + f * out;
+                            feed51[f * 2 + 0] = 0.5f * (d[0] + d[4]);
+                            feed51[f * 2 + 1] = 0.5f * (d[1] + d[5]);
+                        }
+                        runScene = 1;
                     }
+
                     spa_soundcheck_scale_f32(renderedF32, run, out, gain);
                     soundCheckApplied = 1;
-                    spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, SPA_UPMIX_LEVEL_NORMAL);
-                    spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, 1);
-                    if (spa_stereo_upmix_process_gain_f32(&spa103_render.stereoUpmix,
-                                                          feed51, run, height8, run,
-                                                          gain) == SPA_STEREO_UPMIX_OK) {
-                        for (f = 0; f < run; f++) {
-                            renderedF32[f * out + 6] = height8[f * SPA_PCM_5_1_2_CHANNELS + 6];
-                            renderedF32[f * out + 7] = height8[f * SPA_PCM_5_1_2_CHANNELS + 7];
+
+                    /* Record SoundCheck-scaled 5.1 bed into the latency ring and replace
+                     * [0..5] with the latency-aligned bed whenever height51BedActive is on. */
+                    for (f = 0; f < run; f++) {
+                        float *d = renderedF32 + f * out;
+                        float *slot = spa103_render.height51BedRing +
+                                      spa103_render.height51BedPos * SPA_PCM_5_1_CHANNELS;
+                        float delayed[SPA_PCM_5_1_CHANNELS];
+                        unsigned c;
+                        for (c = 0; c < SPA_PCM_5_1_CHANNELS; c++) {
+                            delayed[c] = (spa103_render.height51BedFill >= lat) ? slot[c] : 0.0f;
+                            slot[c] = d[c];
+                        }
+                        if (++spa103_render.height51BedPos >= lat)
+                            spa103_render.height51BedPos = 0u;
+                        if (spa103_render.height51BedFill < lat)
+                            spa103_render.height51BedFill++;
+                        if (spa103_render.height51BedActive) {
+                            if (spa103_render.height51BedFadePos >= SPA_HEIGHT51_FADE_FRAMES) {
+                                for (c = 0; c < SPA_PCM_5_1_CHANNELS; c++) d[c] = delayed[c];
+                            } else {
+                                float a = (float)(spa103_render.height51BedFadePos + 1u) * fadeStep;
+                                float b = 1.0f - a;
+                                for (c = 0; c < SPA_PCM_5_1_CHANNELS; c++)
+                                    d[c] = d[c] * b + delayed[c] * a;
+                                spa103_render.height51BedFadePos++;
+                            }
                         }
                     }
-                } else if (spa103_render.height51Live) {
-                    (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
-                    spa103_render.height51Live = 0;
+
+                    if (runScene) {
+                        if (!spa103_render.height51Live) {
+                            spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, SPA_UPMIX_LEVEL_NORMAL);
+                            spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, 1);
+                            (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
+                            spa103_render.height51Live = 1;
+                            spa103_render.height51Mix = 0.0f;
+                        }
+                        spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, SPA_UPMIX_LEVEL_NORMAL);
+                        spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, 1);
+                        if (spa_stereo_upmix_process_gain_f32(&spa103_render.stereoUpmix,
+                                                              feed51, run, height8, run,
+                                                              gain) == SPA_STEREO_UPMIX_OK) {
+                            for (f = 0; f < run; f++) {
+                                if (wantHeight51) {
+                                    spa103_render.height51Mix += fadeStep;
+                                    if (spa103_render.height51Mix > 1.0f)
+                                        spa103_render.height51Mix = 1.0f;
+                                } else {
+                                    spa103_render.height51Mix -= fadeStep;
+                                    if (spa103_render.height51Mix < 0.0f)
+                                        spa103_render.height51Mix = 0.0f;
+                                }
+                                renderedF32[f * out + 6] =
+                                    height8[f * SPA_PCM_5_1_2_CHANNELS + 6] * spa103_render.height51Mix;
+                                renderedF32[f * out + 7] =
+                                    height8[f * SPA_PCM_5_1_2_CHANNELS + 7] * spa103_render.height51Mix;
+                            }
+                        }
+                        if (!wantHeight51 && spa103_render.height51Mix <= 0.0f) {
+                            (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
+                            spa103_render.height51Live = 0;
+                            spa103_render.height51Mix = 0.0f;
+                        }
+                    }
+                } else {
+                    spa103_height51_reset_locked(1);
                 }
             } else if (action == SPA_DECODED_PCM_ACTION_STEREO_UPMIX) {
                 /* MainLoudnessParameters is a programme gain, not an upmix
@@ -4068,10 +4202,10 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                 const int direct = (upCh == out);
                 float *upDst = direct ? renderedF32 : upmix6;
 
-                spa_audio_format_notify(SPA_BUS_FMT_2_0);
+                spa103_report_format_locked(SPA_BUS_FMT_2_0);
                 soundCheckApplied = 1;
-                spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, spa_upmix_level);
-                spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, spa_height_20);
+                spa_stereo_upmix_set_level(&spa103_render.stereoUpmix, curUpmixLevel);
+                spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix, curHeight20);
                 rc = (direct || upCh == SPA_PCM_5_1_CHANNELS)
                     ? spa_stereo_upmix_process_gain_f32(&spa103_render.stereoUpmix,
                                                         src, run, upDst, run,
@@ -4092,7 +4226,8 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                     spa103_widen_f32(upmix6, upCh, renderedF32, out, run);
                 }
             } else if (dch < out) {
-                spa_audio_format_notify(dch >= SPA_PCM_5_1_CHANNELS ? SPA_BUS_FMT_5_1 : SPA_BUS_FMT_2_0);
+                spa103_height51_reset_locked(1);
+                spa103_report_format_locked(dch >= SPA_PCM_5_1_CHANNELS ? SPA_BUS_FMT_5_1 : SPA_BUS_FMT_2_0);
                 spa103_widen_f32(src, dch, renderedF32, out, run);
             } else if (spa103_render.decodedPcmKind ==
                            SPA_DECODED_PCM_APAC_5_1_2 &&
@@ -4104,21 +4239,20 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                  * its configured fallback is the explicit height drop. The
                  * decoder's native PCM8 order remains unmeasured; never enter
                  * this branch from a stale 65/23 SETUP hint. */
-                spa_audio_format_notify(SPA_BUS_FMT_5_1);
+                spa103_height51_reset_locked(1);
+                spa103_report_format_locked(SPA_BUS_FMT_5_1);
                 if (spa103_render.atmosMode == SPA_ATMOS_DOWNMIX)
                     spa_downmix_5_1_2_f32(src, run, renderedF32);
                 else
                     spa_drop_5_1_2_f32(src, run, renderedF32);
             } else if (dch == out) {
-                if (spa103_render.height51Live) {
-                    (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
-                    spa103_render.height51Live = 0;
-                }
-                spa_audio_format_notify(out == SPA_PCM_5_1_2_CHANNELS ? SPA_BUS_FMT_5_1_2 : SPA_BUS_FMT_5_1);
+                spa103_height51_reset_locked(1);
+                spa103_report_format_locked(out == SPA_PCM_5_1_2_CHANNELS ? SPA_BUS_FMT_5_1_2 : SPA_BUS_FMT_5_1);
                 memcpy(renderedF32, src,
                        run * out * sizeof(*renderedF32));
             } else {
-                spa_audio_format_notify(SPA_BUS_FMT_2_0);
+                spa103_height51_reset_locked(1);
+                spa103_report_format_locked(SPA_BUS_FMT_2_0);
                 spa103_widen_f32(src, dch, renderedF32, out, run);
             }
 
@@ -4715,7 +4849,10 @@ static void spa_rt_upmix_reset_locked(void)
 {
     if (!spa_rt_upmix.ready) return;
     spa_stereo_upmix_set_level(&spa_rt_upmix.upmix,
-                               spa_rt_upmix.guard.disabled ? SPA_UPMIX_LEVEL_OFF : spa_upmix_level);
+                               spa_rt_upmix.guard.disabled ? SPA_UPMIX_LEVEL_OFF :
+                               __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED));
+    spa_stereo_upmix_set_height_enabled(&spa_rt_upmix.upmix,
+                                        __atomic_load_n(&spa_height_20, __ATOMIC_RELAXED));
     (void)spa_stereo_upmix_reset(&spa_rt_upmix.upmix);
     spa_rt_upmix.lastPeriodUpmixed = 0;
     spa_rt_upmix_guard_cold(&spa_rt_upmix.guard);
@@ -4759,12 +4896,16 @@ static void spa_rt_upmix_start(snd_pcm_t *handle)
     spa_env_centre_gate(&upmixConfig);
     spa_env_bleed_cancel(&upmixConfig);
     (void)spa_settings_reload();
-    upmixConfig.level = spa_upmix_level;
+    upmixConfig.level = __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED);
     spa_apply_scene_mask_blob(&upmixConfig);
     spa_scene_mask_worker_attach(&spa_rt_upmix.sceneMaskWorker, &spa_rt_upmix.sceneMaskWorkerStarted,
                                  &upmixConfig, "rt", &spa_scene_voc_rt);
     spa_stereo_upmix_config_set_lfe(&upmixConfig, config->stereoLfeAssist);
     status = spa_stereo_upmix_init(&spa_rt_upmix.upmix, &upmixConfig);
+    if (status == SPA_STEREO_UPMIX_OK) {
+        spa_stereo_upmix_set_height_enabled(&spa_rt_upmix.upmix,
+                                            __atomic_load_n(&spa_height_20, __ATOMIC_RELAXED));
+    }
     pthread_mutex_lock(&spa_pcm_sink.lock);
     spa_rt_upmix.ready = status == SPA_STEREO_UPMIX_OK &&
                          handle == spa_pcm_sink.handle && spa_pcm_sink.expandedParams;
@@ -4849,6 +4990,7 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
                                       unsigned sourceChannels, unsigned outputChannels)
 {
     int upmixed = 0;
+    int allZero = 1;
 
     spa_rt_upmix.periods++;
     /* Realtime periods arrive every 16 ms while the phone is playing, so a long
@@ -4881,9 +5023,9 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
                      "audio realtime dropout: %llu ms gap between periods (voice %lld ms ago)",
                      (unsigned long long)(gap / UINT64_C(1000000)),
                      spa_pcm_voice_ms_ago_locked(now));
+        allZero = spa_pcm_all_zero(buffer, frames * sourceChannels);
         {
-            uint32_t run = spa_rt_dropout_period(&spa_rt_upmix.dropout,
-                                                 spa_pcm_all_zero(buffer, frames * sourceChannels));
+            uint32_t run = spa_rt_dropout_period(&spa_rt_upmix.dropout, allZero);
 
             if (run)
                 LOG_WARN(LOG_MODULE,
@@ -4892,6 +5034,13 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
                          (unsigned)run, (unsigned)(run * SPA_PCM_SINK_PERIOD_MS),
                          spa_pcm_voice_ms_ago_locked(now));
         }
+    }
+    /* Report active realtime stream format even when realtime upmix is off/disallowed
+     * (e.g., 5.1 realtime or disabled realtime upmix after an Atmos 103 track). */
+    if (!allZero) {
+        spa_audio_format_notify(sourceChannels >= SPA_PCM_5_1_2_CHANNELS ? SPA_BUS_FMT_5_1_2 :
+                                sourceChannels >= SPA_PCM_5_1_CHANNELS   ? SPA_BUS_FMT_5_1 :
+                                                                           SPA_BUS_FMT_2_0);
     }
     if (spa_media_route_realtime_upmix_allowed(&spa_pcm_sink.route, 1, sourceChannels,
                                                outputChannels,
@@ -4909,12 +5058,10 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
          * to the time-aligned dry signal over SPA_UPMIX_LEVEL_FADE_MS and then
          * costs no DSP at all, which is what the guard is for. */
         spa_stereo_upmix_set_level(&spa_rt_upmix.upmix,
-                                   guardOff ? SPA_UPMIX_LEVEL_OFF : spa_upmix_level);
-        spa_stereo_upmix_set_height_enabled(&spa_rt_upmix.upmix, spa_height_20);
-        if (!spa_pcm_all_zero(buffer, frames * sourceChannels)) {
-            spa_audio_format_notify(sourceChannels >= SPA_PCM_5_1_CHANNELS ?
-                                    SPA_BUS_FMT_5_1 : SPA_BUS_FMT_2_0);
-        }
+                                   guardOff ? SPA_UPMIX_LEVEL_OFF :
+                                   __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED));
+        spa_stereo_upmix_set_height_enabled(&spa_rt_upmix.upmix,
+                                            __atomic_load_n(&spa_height_20, __ATOMIC_RELAXED));
         upmixed = frames > 0;
         while (upmixed && done < frames) {
             static int32_t rt6[SPA_STEREO_UPMIX_MAX_FRAMES * SPA_PCM_5_1_CHANNELS];
@@ -8119,7 +8266,10 @@ HOOK_EXPORT int snd_pcm_close(snd_pcm_t *handle)
             released = 1;
         }
         pthread_mutex_unlock(&spa_pcm_sink.lock);
-        if (released) spa_rt_upmix_stop();
+        if (released) {
+            spa_rt_upmix_stop();
+            spa_audio_format_notify(SPA_BUS_FMT_NONE);
+        }
         LOG_INFO(LOG_MODULE, "audio sink: released %s handle=%p result=%d",
                  SPA_PCM_SINK_NAME, handle, result);
         STATE_TRACE("QSA_CLOSE",

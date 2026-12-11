@@ -591,6 +591,7 @@ public final class SoundProcessingProfilesTest {
         check("Faith No More".equals(labelText.get(Integer.valueOf(3200029))), "artist passed through");
 
         /* 2. Hook reports 5.1.2 -> live title immediately prefixed with [5.1.2]. */
+        SoundProcessingProfiles.onCarPlayConnected(true);
         SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1_2);
         check("[5.1.2] Midlife Crisis".equals(labelText.get(Integer.valueOf(3200025))),
             "expected [5.1.2] prefix, got " + labelText.get(Integer.valueOf(3200025)));
@@ -625,6 +626,13 @@ public final class SoundProcessingProfilesTest {
         check("Bohemian Rhapsody".equals(labelText.get(Integer.valueOf(3200025))),
             "disconnect must strip audio badge, got " + labelText.get(Integer.valueOf(3200025)));
 
+        /* 7. Trailing EVT_AUDIO_FORMAT after disconnect must be ignored (no AA/CarLife bleed). */
+        SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1_2);
+        check(SoundProcessingProfiles.getActiveHookFormat() == SoundProcessingProfiles.FMT_NONE,
+            "trailing format after disconnect must stay FMT_NONE");
+        check("Bohemian Rhapsody".equals(labelText.get(Integer.valueOf(3200025))),
+            "trailing format after disconnect must not re-add badge");
+
         h.deinit();
         SoundProcessingProfiles.resetForTest();
     }
@@ -645,15 +653,13 @@ public final class SoundProcessingProfilesTest {
         SoundProcessingProfiles.resetForTest();
         EntertainmentDrawerFormatBadge.resetForTest();
 
-        File tmpDir = File.createTempFile("dolby_icons_", "_dir");
-        tmpDir.delete();
-        tmpDir.mkdirs();
-        tmpDir.deleteOnExit();
-        DolbyAtmosIcon.setTmpDirForTest(tmpDir);
+        File staticPng = new File("deploy/hmi/carplay_dolby_atmos.png").getAbsoluteFile();
+        DolbyAtmosIcon.setIconPathForTest(staticPng.getPath());
         try {
-            /* 1. Bundled PNG extraction + PNG magic + widget sizing. */
+            /* 1. Static PNG presence + PNG magic + widget sizing (no /tmp extraction). */
             String iconPath = DolbyAtmosIcon.getIconPath();
-            check(iconPath != null && new File(iconPath).isFile(), "dolby_atmos.png extracted");
+            check(iconPath != null && iconPath.equals(staticPng.getPath()) && new File(iconPath).isFile(),
+                "static carplay_dolby_atmos.png resolved directly");
             byte[] hdr = readHeader4(iconPath);
             check((hdr[0] & 0xFF) == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G',
                 "dolby PNG magic valid");
@@ -709,6 +715,14 @@ public final class SoundProcessingProfilesTest {
             check(sp512.getClass().getName().endsWith("$DolbyCheckboxMenuItem"),
                 "512 Spatial Audio row must carry Dolby badge item class, got " + sp512.getClass().getName());
 
+            /* M3: Small Stage getAltText / getAltTextStatus must serve custom & dynamic IDs. */
+            String altHint = (String) call(cmFactory, "getAltText", new Class[]{ int.class },
+                Integer.valueOf(CarPlaySettingsUi.TEXT_SPATIAL_HINT_512));
+            int altSt = ((Integer) call(cmFactory, "getAltTextStatus", new Class[]{ int.class },
+                Integer.valueOf(CarPlaySettingsUi.TEXT_SPATIAL_HINT_512))).intValue();
+            check(altHint != null && altHint.indexOf("Dolby Atmos") >= 0 && altSt == 8,
+                "CarPlaySettingsUi.Factory.getAltText serves 5.1.2 hint in Small Stage");
+
             CarPlaySettingsUi.setAmp512ForTest(false);
             ScreenWidgetEVO cm51 = new ScreenWidgetEVO(2500140);
             ContainerController cm51Main = new ContainerController();
@@ -739,14 +753,17 @@ public final class SoundProcessingProfilesTest {
             LayoutContainerController barCont = (LayoutContainerController) field(slot.getClass(), "barContainer").get(slot);
             AxisConstraints barCols = (AxisConstraints) field(slot.getClass(), "barCols").get(slot);
             IconController barIcon = (IconController) field(slot.getClass(), "barIcon").get(slot);
+            IconController barCpIcon = (IconController) field(slot.getClass(), "barCpIcon").get(slot);
 
             check(hdrCont != null && hdrIcon != null && hdrCols != null, "expanded header instrumented");
-            check(barCont != null && barIcon != null && barCols != null, "collapsed bottom bar instrumented");
+            check(barCont != null && barIcon != null && barCols != null && barCpIcon != null,
+                "collapsed bottom bar instrumented with cpIcon ref");
             check(!hdrIcon.isVisible() && !barIcon.isVisible(), "both Dolby icons start hidden when FMT_NONE");
             check(hdrCols.gaps[4] == 0 && barCols.gaps[3] == 0 && barCols.gaps[4] == 15,
                 "stock gaps preserved while hidden");
 
             /* Switch to 5.1.2 -> both drawer icons appear AND text formatAudioBadge omits duplicate [5.1.2]! */
+            SoundProcessingProfiles.onCarPlayConnected(true);
             SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1_2);
             drain();
             check(hdrIcon.isVisible() && barIcon.isVisible(), "both Dolby Atmos icons visible on FMT_5_1_2");
@@ -754,6 +771,16 @@ public final class SoundProcessingProfilesTest {
                 "active gaps set for 5.1.2 Dolby Atmos badges");
             check("".equals(SoundProcessingProfiles.formatAudioBadge()),
                 "text badge suppressed on 5.1.2 when graphical Dolby Atmos logo is active");
+
+            /* M1: Mute hides CarPlay source icon -> Dolby barIcon must hide in lockstep, then restore on unmute. */
+            barCpIcon.setVisible(false);
+            EntertainmentDrawerFormatBadge.syncVisibilityFromCurrentState();
+            check(!barIcon.isVisible() && barCols.gaps[3] == 0 && barCols.gaps[4] == 15,
+                "muted bar hides Dolby Atmos icon and restores stock gaps");
+            barCpIcon.setVisible(true);
+            EntertainmentDrawerFormatBadge.syncVisibilityFromCurrentState();
+            check(barIcon.isVisible() && barCols.gaps[3] == 12 && barCols.gaps[4] == 14,
+                "unmuted bar restores Dolby Atmos icon and active gaps");
 
             /* Switch to 5.1 -> icons hide, stock gaps return, text badge shows [5.1]! */
             SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1);
@@ -779,16 +806,151 @@ public final class SoundProcessingProfilesTest {
             check(hdrCols.gaps[4] == 0 && barCols.gaps[3] == 0 && barCols.gaps[4] == 15,
                 "exact stock gaps restored on disconnect");
         } finally {
-            DolbyAtmosIcon.setTmpDirForTest(null);
+            DolbyAtmosIcon.setIconPathForTest(null);
             EntertainmentDrawerFormatBadge.resetForTest();
             CarPlaySettingsUi.resetAmp512ForTest();
             SoundProcessingProfiles.resetForTest();
-            File[] files = tmpDir.listFiles();
-            if (files != null) {
-                for (int i = 0; i < files.length; i++) files[i].delete();
-            }
-            tmpDir.delete();
         }
+    }
+
+    private static void testReviewRegressionGuards() throws Exception {
+        /* H7: Cold boot reads General Sound processing=0 directly from Tone storage even before CarPlaySettingsUi.boot(). */
+        SoundProcessingProfiles.resetForTest();
+        store.clear();
+        store.put(Integer.valueOf(1008), Integer.valueOf(0));
+        Object prevCmFw = field(CarPlaySettingsUi.class, "fw").get(null);
+        field(CarPlaySettingsUi.class, "fw").set(null, null);
+        try {
+            SoundProcessingProfiles.setFramework(framework);
+            check(SoundProcessingProfiles.getGeneralSoundProcessing() == 0,
+                "H7: cold boot must read persisted General Sound processing=0 when CarPlaySettingsUi.fw is null");
+        } finally {
+            field(CarPlaySettingsUi.class, "fw").set(null, prevCmFw);
+        }
+
+        /* Re-arm test environment cleanly for H5/H8/H11/M2/M3/M4/L19. */
+        store.clear();
+        setup();
+        CarPlaySettingsUi.setAmp512ForTest(true);
+        CarPlaySettingsUi.selectSpatial(CarPlaySettingsUi.SPATIAL_ON);
+        CarPlaySettingsUi.select(CarPlaySettingsUi.LEVEL_OFF);
+        drain();
+
+        /* H5: Transient disconnect -> reconnect while audio focus stays held must return to CarPlay profile. */
+        SoundProcessingProfiles.onCarPlayConnected(true);
+        SoundProcessingProfiles.onAudioFocusSourceChanged(true);
+        SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1_2);
+        drain();
+        check(SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_CP_5_1_2,
+            "H5 setup: active profile is CarPlay 5.1.2");
+        SoundProcessingProfiles.onCarPlayConnected(false);
+        drain();
+        check(SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_GENERAL,
+            "H5: disconnect drops to General");
+        SoundProcessingProfiles.onCarPlayConnected(true);
+        drain();
+        check(SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_CP_2_0,
+            "H5: reconnect with focus still held immediately re-enters CarPlay profile (not stranded in General)");
+
+        /* H11: Disabling Spatial Audio while paused on 5.1.2 immediately switches active profile to CarPlay 2.0. */
+        SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1_2);
+        drain();
+        check(SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_CP_5_1_2,
+            "H11 setup: active profile 5.1.2");
+        CarPlaySettingsUi.selectSpatial(CarPlaySettingsUi.SPATIAL_OFF);
+        drain();
+        check(SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_CP_2_0,
+            "H11: disabling Spatial Audio while paused switches active profile to CarPlay 2.0");
+        CarPlaySettingsUi.selectSpatial(CarPlaySettingsUi.SPATIAL_ON);
+        drain();
+
+        /* H8: Rapid Surround rotary turns with delayed MOST reply must not overshoot;
+         *     and 350ms reconcile must re-send dropped commands. */
+        SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_2_0);
+        drain();
+        final List<Integer> delayedDeltas = new ArrayList<Integer>();
+        RangeListener prevRangeListener = null;
+        surroundLevelModel.setRangeListener(proxy(RangeListener.class, (o, m, a) -> {
+            if (m.getName().equals("increment")) delayedDeltas.add((Integer) a[1]);
+            else if (m.getName().equals("decrement")) delayedDeltas.add(Integer.valueOf(-((Integer) a[1]).intValue()));
+            return null; /* simulate delayed MOST: do NOT echo setValue immediately! */
+        }));
+        SoundProcessingProfiles.setCp20Surround(1);
+        drain();
+        SoundProcessingProfiles.setCp20Surround(2);
+        drain();
+        SoundProcessingProfiles.setCp20Surround(3);
+        drain();
+        check(delayedDeltas.size() == 3 && delayedDeltas.get(0).intValue() == 1
+                && delayedDeltas.get(1).intValue() == 1 && delayedDeltas.get(2).intValue() == 1,
+            "H8: 3 rapid rotary clicks send [+1, +1, +1] relative to in-flight target, got " + delayedDeltas);
+        /* Delayed reply for click #1 arrives (value=1) while target=3 is still in-flight: must NOT overshoot! */
+        surroundLevelModel.setValue(1);
+        drain();
+        check(delayedDeltas.size() == 3,
+            "H8: delayed MOST reply during in-flight window must not stack extra deltas, got " + delayedDeltas);
+        /* When follow-up reconcile fires (amp still stuck at 1), it sends exact missing +2! */
+        call(SoundProcessingProfiles.class, "applyDesiredOnHmiThread", new Class[]{ boolean.class }, Boolean.TRUE);
+        check(delayedDeltas.size() == 4 && delayedDeltas.get(3).intValue() == 2,
+            "H8: reconcile after dropped commands sends exact missing +2, got " + delayedDeltas);
+
+        /* M4: Bipolar -9..+9 surround value captured before real limits arrive must not clamp to 0. */
+        SoundProcessingProfiles.resetForTest();
+        SoundProcessingProfiles.setFramework(framework);
+        SoundControlUi.updateAmplifier(4);
+        surroundLevelModel.setValue(-5);
+        check(SoundProcessingProfiles.getGeneralSurround() == 0,
+            "M4 pre-limits: clamped by default 0..9 getter while raw -5 is retained internally");
+        surroundLevelModel.setLimits(-9, 9, 1, 0);
+        drain();
+        check(SoundProcessingProfiles.getSurroundMin() == -9 && SoundProcessingProfiles.getGeneralSurround() == -5,
+            "M4 post-limits: raw -5 preserved once real -9..+9 limits arrive, got " + SoundProcessingProfiles.getGeneralSurround());
+
+        /* M2: Multi-breadcrumb TitleBarWidget (2-slot ChoiceModel + secondary crumb) preserved & restored. */
+        ScreenWidgetEVO tbScreen = new ScreenWidgetEVO(1000017);
+        TitleBarWidget tb = new TitleBarWidget();
+        LabelController titleLbl = new LabelController();
+        titleLbl.setTextIds(new int[]{ 50001 });
+        LabelController crumb0 = new LabelController();
+        crumb0.setTextIds(new int[]{ 60001, 60002 });
+        LabelController crumb1 = new LabelController();
+        crumb1.setTextIds(new int[]{ 60003 });
+        field(TitleBarWidget.class, "titleWidgets").set(tb, Collections.singletonList(titleLbl));
+        field(TitleBarWidget.class, "breadcrumbWidgets").set(tb, java.util.Arrays.asList(crumb0, crumb1));
+        tbScreen.add(tb);
+        int[][] savedCrumbs = CarPlaySettingsUi.getScreenBreadcrumbTextIds(tbScreen);
+        CarPlaySettingsUi.updateScreenTitleAndBreadcrumb(tbScreen, 70001, 70002);
+        check(crumb0.getTextIds().length == 2 && crumb0.getTextIds()[0] == 70002 && crumb0.getTextIds()[1] == 70002,
+            "M2: 2-slot breadcrumb filled across both ChoiceModel slots");
+        check(crumb1.getTextIds().length == 1 && crumb1.getTextIds()[0] == 70002,
+            "M2: secondary Media/Radio breadcrumb updated");
+        CarPlaySettingsUi.restoreScreenTitleAndBreadcrumbs(tbScreen, 50001, savedCrumbs);
+        check(crumb0.getTextIds().length == 2 && crumb0.getTextIds()[0] == 60001 && crumb0.getTextIds()[1] == 60002
+                && crumb1.getTextIds()[0] == 60003 && titleLbl.getTextIds()[0] == 50001,
+            "M2: multi-breadcrumb TitleBarWidget restored bit-for-bit");
+
+        /* M3: ToneScreenFactory getAltText / getAltTextStatus serves SoundProcessingMenu dynamic strings. */
+        String toneAlt = (String) call(toneFactory, "getAltText", new Class[]{ int.class },
+            Integer.valueOf(SoundControlUi.TEXT_SURROUND_LABEL));
+        int toneAltSt = ((Integer) call(toneFactory, "getAltTextStatus", new Class[]{ int.class },
+            Integer.valueOf(SoundControlUi.TEXT_SURROUND_LABEL))).intValue();
+        check("Sound processing".equals(toneAlt) && toneAltSt == 8,
+            "M3: SoundControlUi.Factory.getAltText serves Sound processing in Small Stage");
+
+        /* L19: Bose (amp=17) enabling General DSP with generalThreeD=0 sends ThreeD=1 instead of flat bypass. */
+        SoundProcessingProfiles.resetForTest();
+        SoundProcessingProfiles.setFramework(framework);
+        sentThreeD.clear();
+        SoundControlUi.updateAmplifier(17);
+        SoundProcessingProfiles.setGeneralThreeD(SoundProcessingProfiles.HEIGHT_OFF);
+        sentThreeD.clear();
+        SoundProcessingProfiles.setGeneralSoundProcessing(1);
+        drain();
+        check(!sentThreeD.isEmpty() && sentThreeD.get(sentThreeD.size() - 1).intValue() == SoundProcessingProfiles.HEIGHT_LOW,
+            "L19: Bose enabling General DSP with ThreeD=0 must activate ThreeD=1, got " + sentThreeD);
+
+        CarPlaySettingsUi.resetAmp512ForTest();
+        SoundProcessingProfiles.resetForTest();
     }
 
     public static void main(String[] args) throws Exception {
@@ -798,7 +960,8 @@ public final class SoundProcessingProfilesTest {
         testSubmenuNavigationAndAdaptiveLabels();
         testEntertainmentDrawerAudioFormatBadge();
         testDolbyAtmosBadgesAndLiveDrawer();
+        testReviewRegressionGuards();
         System.out.println("SoundProcessingProfilesTest: PASS (" + checks
-            + " checks; 4 profiles, zero-dropout transitions, General fallback, mutual exclusion, 2-level OEM submenu, drawer format badge & Dolby Atmos logos)");
+            + " checks; 4 profiles, zero-dropout transitions, General fallback, mutual exclusion, 2-level OEM submenu, drawer format badge, Dolby Atmos logos & review regression guards)");
     }
 }

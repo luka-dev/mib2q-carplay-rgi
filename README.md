@@ -88,34 +88,47 @@ connection. [Wired measurements](docs/altscreen-and-video/WIRED_PERFORMANCE_2026
 
 <a id="audio-and-upmix"></a>
 
-### 🔊 5.1 surround sound and UpMix
+### 🔊 Spatial Audio (5.1 / 5.1.2 Dolby Atmos), UpMix and Sound Processing
 
 <p align="center">
   <img src="assets/gallery/mmi_carplay_settings/audio.png" alt="MMI CarPlay audio settings showing the Spatial Audio checkbox and UpMix set to Normal" width="49%" />
   <img src="assets/gallery/spatial_audio_now_playing.jpeg" alt="Apple Music Now Playing during Spatial Audio playback" width="45%" />
 </p>
 
-- **Spatial Audio.** Supported Apple Music Spatial Audio / Dolby Atmos tracks can play in
-  5.1, with separate front, centre, rear and bass channels.
+- **Spatial Audio (5.1 and discrete 5.1.2 Dolby Atmos).** Supported Apple Music Spatial Audio /
+  Dolby Atmos tracks play natively over the buffered stream — 5.1 on stock external amplifiers,
+  or full discrete 8-channel **5.1.2** (front, centre, LFE, surround and discrete height channels)
+  on B&O J525 amplifiers running the companion 5.1.2 firmware (`amp_upgrade_SWUP/`). The MMI
+  Now Playing drawer displays a live format indicator (`[2.0]`, `[5.1]`, or the monochrome Dolby
+  Double-D icon for discrete `5.1.2`).
 - **UpMix for ordinary music.** Expands stereo music from apps such as Spotify and YouTube Music
-  into surround sound. Vocals stay focused at the front, while instruments and ambience can
-  extend behind you. Choose **Off**, **Normal** or **Intense** in CarPlay settings.
+  into multichannel surround sound (`SCENE` + mask-net DSP). Vocals stay focused at the front,
+  while instruments and ambience extend around the cabin (including optional **Height effect**
+  on 5.1.2 systems). Choose **Off**, **Normal** or **Intense**.
+- **Per-source Sound processing profiles.** In the MMI's **Sound effects -> Sound processing**
+  submenu, configure separate amplifier and DSP profiles for **General** (Radio, Media, BT),
+  **CarPlay 2.0**, **CarPlay 5.1**, and **CarPlay 5.1.2** — switching smoothly between formats
+  without amplifier DSP mute dropouts, and automatically falling back to **General** on any
+  non-CarPlay source or disconnect.
 - **Normal voice audio.** Calls, Siri and navigation prompts keep their normal voice playback.
 
 Cars with the MMI's built-in amplifier use stereo. **Spatial Audio** and **UpMix** stay
 visible and greyed out. On a car with an external amplifier, the controls become available
 when the MMI detects the amplifier and the installed audio configuration allows processing.
-
-In the MMI's **Sound effects** menu, **Sound processing** switches the amplifier's processing
-on supported systems. Bose uses an **AudioPilot** checkbox for road-noise compensation;
-B&O variants use a level control. A **Subwoofer** control is available on equipped systems.
+Bose uses an **AudioPilot** checkbox for road-noise compensation; B&O variants use a level
+control. A **Subwoofer** control is available on equipped systems.
 
 See [audio documentation](docs/audio/README.md) for the audio processing and
 [amplifier comparison](docs/audio/ODIS_AMP_MAPPING.md#external-amplifier-support) for compatibility details.
 
 <a id="calls-and-controls"></a>
 
-### 📞 Calls and everyday controls
+### 📞 Calls, App Shortcuts and everyday controls
+
+- **Assign CarPlay apps to console favourite buttons (1–8).** Under **CarPlay settings ->
+  Assign app to favourite**, browse the live list of CarPlay apps from the connected iPhone and
+  press-and-hold any physical preset button `1–8` to pin that app (with its native app icon in
+  the MMI preset bar) for one-touch launching.
 
 - **Calls on the Virtual Cockpit phone tab.** See the caller's name and number, call status,
   timer, recent calls and favourites. Answer, reject or end calls from the steering wheel;

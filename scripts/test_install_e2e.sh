@@ -9,7 +9,7 @@
 # (scripts/prepare_install.sh) and the unpacked firmware; skips without them.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-MOD=${MOD:-$ROOT/build/install_unprotected/install_MoreIncredibleBash/mod}
+MOD=${MOD:-$ROOT/build/install_wireless/install_MoreIncredibleBash/mod}
 UNPACKED=${CARPLAY_UNPACKED_ROOT:-$ROOT/../../Tools/mhi2q-qemu/out/unpacked}
 FW=$UNPACKED/MHI2Q_US_AUG22_P5087_MU1316/qnx6/MMX2QC/efs-sys/10/default/system
 APP_SI=qnx6/MMX2QC/app/10/default/app/eso/bin/apps/smartphone_integrator
@@ -42,7 +42,7 @@ unit() {   # unit [stock SI file] [stock deva size]: a fresh fake unit, BOTH jar
     cp "$FW/etc/scripts/startncm.sh" "$FW/etc/scripts/stopncm.sh" "$U/mnt/system/etc/scripts/"
     cp "${1:-$US_SI}" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
     cp "${3:-$US_AIRPLAY}" "$U/mnt/app/eso/lib/libairplay.so"
-    cp "$MOD/carplay/wifi/runtime/stock.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
+    cp "$ROOT/deploy/wifi/runtime/stock.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
     cp "$UNPACKED/MHI2Q_US_AUG22_P5087_MU1316/qnx6/MMX2QC/app/10/default/app/armle/sbin/io-pkt-v6-hc" "$U/sbin/io-pkt-v6-hc"
     cp "$UNPACKED/MHI2Q_US_AUG22_P5087_MU1316/qnx6/MMX2QC/app/10/default/app/armle/usr/sbin/mcd" "$U/mnt/app/armle/usr/sbin/mcd"
     cp "$FW/etc/mcd.conf" "$U/mnt/system/etc/mcd.conf"
@@ -84,8 +84,8 @@ cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$ROOT/deploy/smartphone_
 run "cat $T/us" && cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$ROOT/deploy/smartphone_integrator/smartphone_integrator" &&
     cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_SI" || fail us-again "reinstall changed the SI or its stock copy"
 
-cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$MOD/carplay/wifi/runtime/driver.so" || fail wifi "full runtime not activated"
-cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" "$MOD/carplay/wifi/runtime/stock.so" || fail wifi "stock backup changed"
+cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$ROOT/deploy/wifi/runtime/driver.so" || fail wifi "full runtime not activated"
+cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" "$ROOT/deploy/wifi/runtime/stock.so" || fail wifi "stock backup changed"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     grep -q ' 6030:6032,' "$U/mnt/system/etc/$profile" || fail pf-ports "required AltScreen/audio ports missing"
 done

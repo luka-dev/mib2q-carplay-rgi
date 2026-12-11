@@ -76,3 +76,8 @@ install_MoreIncredibleBash/mod/carplay/carplay_child.json
 
 # Obsidian per-user UI state (open panes, last file) — changes on every open
 docs/.obsidian/
+
+# Local 3D cabin acoustic research models & viewers (large offline assets)
+/assets/model/
+/tools/bo-cabin-anatomy/
+/tools/bo-cabin-viewer/

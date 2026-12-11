@@ -228,13 +228,17 @@ list_payload() {
 }
 
 # ---- Audio hardware profile -> carplay.env (startup scripts stay static) -----
+has_amp_512_marker() {
+    [ -f /net/rcc/mnt/efs-persist/SWDL/amp_512 ] || [ -f /HBpersistence/SWDL/amp_512 ]
+}
+
 gate_audio() {
-    read_amp
+    [ -n "${AMP:-}" ] || read_amp
     amp_mode=internal
     case $AMP in
         external)
             if [ "${DEVA_CHANNELS:-6}" = 8 ] &&
-               { [ -f /net/rcc/mnt/efs-persist/SWDL/amp_512 ] || [ -f /HBpersistence/SWDL/amp_512 ]; }; then
+               { has_amp_512_marker || [ "${PREV_AMP_MODE:-}" = external_512 ]; }; then
                 amp_mode=external_512
                 echo "  Amplifier: external (J525 5.1.2 + 8ch deva/ACDB) -> AUDIO_AMP_MODE=external_512"
             else
@@ -242,7 +246,14 @@ gate_audio() {
                 echo "  Amplifier: external (Sound_System 2, B&O/Bose 5.1) -> AUDIO_AMP_MODE=external"
             fi ;;
         internal) echo "  Amplifier: internal (Sound_System 1) -> AUDIO_AMP_MODE=internal (rate upgrades only)" ;;
-        *)        echo "  WARN amplifier coding unreadable -> AUDIO_AMP_MODE=internal (rate upgrades only)" ;;
+        *)
+            if [ "${DEVA_CHANNELS:-6}" = 8 ] &&
+               { has_amp_512_marker || [ "${PREV_AMP_MODE:-}" = external_512 ]; }; then
+                amp_mode=external_512
+                echo "  WARN amplifier coding unreadable - preserving AUDIO_AMP_MODE=external_512"
+            else
+                echo "  WARN amplifier coding unreadable -> AUDIO_AMP_MODE=internal (rate upgrades only)"
+            fi ;;
     esac
     if [ "${DEVA_PATCHED:-0}" != 1 ]; then
         amp_mode=stock
@@ -318,18 +329,44 @@ patch_deva() {
     DEVA_CHANNELS=6
     [ -n "${AMP:-}" ] || read_amp
     want_512=0
-    if [ "${AMP:-}" = external ] && { [ -f /net/rcc/mnt/efs-persist/SWDL/amp_512 ] || [ -f /HBpersistence/SWDL/amp_512 ]; }; then
-        want_512=1
+    if [ "${AMP:-}" = external ]; then
+        if has_amp_512_marker; then
+            want_512=1
+        elif [ "${PREV_AMP_MODE:-}" = external_512 ] &&
+             [ ! -d /net/rcc/mnt/efs-persist/SWDL ] && [ ! -d /HBpersistence/SWDL ]; then
+            echo "  WARN SWDL directory unreachable - preserving existing external_512"
+            want_512=1
+        fi
+    elif [ "${AMP:-}" = unknown ]; then
+        if has_amp_512_marker || [ "${PREV_AMP_MODE:-}" = external_512 ]; then
+            echo "  WARN amplifier coding unreadable - preserving existing 8ch 5.1.2 setup"
+            want_512=1
+        fi
     fi
     find_mp || {
         if [ -f "$DEVA_LIB.carplay-stock" ]; then
-            DEVA_PATCHED=1; echo "  WARN no M.I.B. micropython - $DEVA_LIB left as patched earlier"
+            DEVA_PATCHED=1
+            if { [ "$want_512" = 1 ] || [ "${PREV_AMP_MODE:-}" = external_512 ]; } &&
+               [ -f "$ACDB_FILE.carplay-stock" ]; then
+                DEVA_CHANNELS=8
+            fi
+            echo "  WARN no M.I.B. micropython - $DEVA_LIB left as patched earlier (${DEVA_CHANNELS}ch)"
         else
             echo "  WARN no M.I.B. micropython - deva-ctrl-qc.so stays stock"
         fi
         return 0
     }
     [ -f "$DEVA_LIB" ] || { echo "  WARN no $DEVA_LIB"; return 0; }
+    # Never silently downgrade an existing deva_512 when RCC E2P coding read fails.
+    if [ "$want_512" = 0 ] && [ "${AMP:-}" = unknown ]; then
+        rm -f "$DEVA_LIB.carplay-chk"
+        "$mp" -X heapsize=8M "$RES/binpatch.py" deva_512 "$DEVA_LIB" "$DEVA_LIB.carplay-chk" >/dev/null 2>&1; d8_rc=$?
+        rm -f "$DEVA_LIB.carplay-chk"
+        if [ "$d8_rc" = 3 ]; then
+            echo "  WARN amplifier coding unreadable - keeping existing 8ch deva_512"
+            want_512=1
+        fi
+    fi
 
     # For 5.1.2, stage BOTH acdb_512 and deva_512 before activating either.
     if [ "$want_512" = 1 ]; then
@@ -529,12 +566,21 @@ patch_pf() {
            grep -q '^block in quick on \$wlan_if from any to (\$wlan_if)$' "$src_in"; then
             add_wlan=1
         fi
-        tmp=$dst.carplay-new.$$; : > "$tmp"; hits=0; wlan_hits=0
+        tmp=$dst.carplay-new.$$; : > "$tmp"; hits=0; wlan_hits=0; skip_wlan=0
         while IFS= read -r line || [ -n "$line" ]; do
-            case $line in 'pass in quick on carplay0 proto tcp from any to any port {'*)
-                for tok in ' 6030,' ' 6030:6031,' ' 6030:6032,' ' 6030:6033,'; do
-                    case $line in *"$tok"*) line=${line%%"$tok"*}' 6030:6032,'${line#*"$tok"}; hits=$((hits+1)); break ;; esac
-                done ;;
+            if [ "$skip_wlan" = 1 ]; then
+                case $line in
+                    '# WLAN to WLAN traffic') skip_wlan=0 ;;
+                    *) continue ;;
+                esac
+            fi
+            case $line in
+                '# Wireless CarPlay on the local access point'*)
+                    skip_wlan=1; continue ;;
+                'pass in quick on carplay0 proto tcp from any to any port {'*)
+                    for tok in ' 6030,' ' 6030:6031,' ' 6030:6032,' ' 6030:6033,'; do
+                        case $line in *"$tok"*) line=${line%%"$tok"*}' 6030:6032,'${line#*"$tok"}; hits=$((hits+1)); break ;; esac
+                    done ;;
             esac
             if [ "$add_wlan" = 1 ] && [ "$line" = '# WLAN to WLAN traffic' ]; then
                 wlan_hits=$((wlan_hits+1))
@@ -562,7 +608,8 @@ PFWLAN
         if same_text "$tmp" "$dst"; then
             rm -f "$tmp"; echo "  pf $profile already up to date"; continue
         fi
-        commit_patched "$tmp" "$dst" 644 && echo "  pf $profile updated (wireless=$add_wlan)"
+        commit_patched "$tmp" "$dst" 644 || return 1
+        echo "  pf $profile updated (wireless=$add_wlan)"
     done
     [ "$seen" -gt 0 ] || echo "  WARN no pf profiles found"
 }
@@ -604,9 +651,9 @@ patch_dio() {
     while IFS= read -r line || [ -n "$line" ]; do
         case $line in
             *'##'*) new=$line ;;
-            *'"MessagesSentByAccessory":['*']'*)
+            *'"MessagesSentByAccessory":'*'['*']'*)
                 sent=$((sent+1)); new=$(add_ids "$(del_ids "$line" $DIO_RECV_IDS)" $DIO_SENT_IDS) ;;
-            *'"MessagesReceivedFromDevice":['*']'*)
+            *'"MessagesReceivedFromDevice":'*'['*']'*)
                 recv=$((recv+1)); new=$(add_ids "$(del_ids "$line" $DIO_SENT_IDS)" $DIO_RECV_IDS) ;;
             *'"nmea":"0x'*)
                 new=$(add_nmea_speed "$line") ;;
@@ -671,6 +718,7 @@ patch_wireless() {
         4) rm -f "$ap_profile"; echo "  WARN wireless CarPlay skipped for ${TRAIN:-unknown train} (AirPlay receiver check) - wired CarPlay active"; return 0 ;;
         *) rm -f "$ap_profile"; echo "FAILED wireless libairplay compatibility check"; return 1 ;;
     esac
+    [ -f "$BT_BIN" ] || { rm -f "$ap_profile"; echo "  WARN no $BT_BIN - wireless CarPlay skipped (wired stays active)"; return 0; }
     "$mp" -X heapsize=32M "$RES/btstack_patcher.py" check "$WDIR" "$BT_BIN"; rc=$?
     case $rc in
         0|3) ;;
@@ -1012,6 +1060,12 @@ EOF
         echo "       no Java patch is installed - CarPlay runs without cluster/HUD features."
     fi
 
+    # Capture prior AUDIO_AMP_MODE before Step 1 overwrites carplay.env with the default template.
+    PREV_AMP_MODE=
+    if [ -f "$ENV_FILE" ]; then
+        PREV_AMP_MODE=$(sed -n 's/^export AUDIO_AMP_MODE=//p' "$ENV_FILE" 2>/dev/null | head -n 1)
+    fi
+
     # 1. Install static owned payload files (hooks, .so, .jar, carplay.env, startup scripts).
     cd "$ROOT" || { rm -f "$LIST"; exit 1; }
     while IFS= read -r f; do
@@ -1044,6 +1098,7 @@ EOF
     patch_si || { sync; exit 1; }
     patch_airplay_decoder || { sync; exit 1; }
     patch_deva || { sync; exit 1; }
+    gate_audio || { sync; exit 1; }
     patch_displaymanager || { sync; exit 1; }
     patch_wifi || { sync; exit 1; }
     patch_mcd || { sync; exit 1; }
@@ -1052,11 +1107,10 @@ EOF
     FRESH_WIRELESS=0
     [ ! -e "$BT_BIN.carplay-stock" ] && FRESH_WIRELESS=1
     patch_wireless || { sync; exit 1; }
-    gate_audio || { sync; exit 1; }
-    patch_json
-    patch_ncm
-    patch_pf
-    patch_dio
+    patch_json || { sync; exit 1; }
+    patch_ncm || { sync; exit 1; }
+    patch_pf || { sync; exit 1; }
+    patch_dio || { sync; exit 1; }
     patch_lang
 
     # 3. Prepare wireless AP, optional pairing reset, and persistence flush.
@@ -1108,39 +1162,50 @@ reset-pairings)
     ;;
 
 uninstall)
+    RESTORE_FAIL=0
     # Restore stock SI first before uninstall_wireless removes $SI_WIRELESS_DIR.
-    [ -e "$SI_BIN.carplay-stock" ] && mv -f "$SI_BIN.carplay-stock" "$SI_BIN" && echo "  restored $SI_BIN"
-    if [ ! -e "$SI_BIN.carplay-stock" ]; then
-        uninstall_wireless
-    else
-        echo "  ERROR could not restore $SI_BIN; keeping $SI_WIRELESS_DIR intact"
+    if [ -e "$SI_BIN.carplay-stock" ]; then
+        mv -f "$SI_BIN.carplay-stock" "$SI_BIN" && echo "  restored $SI_BIN" ||
+            { echo "  ERROR restore $SI_BIN"; RESTORE_FAIL=1; }
     fi
-    rm -f /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch
-    cd "$ROOT" || { rm -f "$LIST"; exit 1; }
-    while IFS= read -r f; do
-        case $f in *.DS_Store|*/._*) continue ;; esac
-        dest=/${f#./}
-        case $dest in
-            */armle/sbin/io-sdiorm-mib2-qc|*/proc/boot/io-sdiorm-mib2-qc|*/etc/pf.conf|*/etc/pf.ecm0.conf|*/etc/pf.mlan0.conf|*/etc/pf.ppp0.conf|"$WIFI_SO"|*/armle/lib/dll/deva-ctrl-qc.so|*/eso/bin/apps/smartphone_integrator)
-                continue ;;
-        esac
-        rm -f "$dest" "$dest.carplay-stock"
-    done < "$LIST"
-    rm -f "$LIST"
     for orig in $STOCK_BACKUPS; do
+        [ "$orig" = "$SI_BIN" ] && continue
         [ -e "$orig.carplay-stock" ] || continue
         mv -f "$orig.carplay-stock" "$orig" && echo "  restored $orig" ||
-            { echo "ERROR restore $orig"; exit 1; }
+            { echo "  ERROR restore $orig"; RESTORE_FAIL=1; }
     done
-    rm -f "$SI_BIN.carplay-new" "$BT_BIN.carplay-new" "$AIRPLAY_LIB.carplay-new" \
-          "$DEVA_LIB.carplay-new" "$ACDB_FILE.carplay-new" "$DM_LIB.carplay-new" \
-          "$MCD_BIN.carplay-new" "$LANG_ZIP.carplay-new"
-    rm -rf /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
+    if [ -e "$SI_BIN.carplay-stock" ]; then
+        echo "  ERROR could not restore $SI_BIN; keeping $SI_WIRELESS_DIR intact"
+        RESTORE_FAIL=1
+    fi
+    if [ "$RESTORE_FAIL" = 0 ]; then
+        uninstall_wireless
+        rm -f /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch \
+              /mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png
+        cd "$ROOT" || { rm -f "$LIST"; sync; exit 1; }
+        while IFS= read -r f; do
+            case $f in *.DS_Store|*/._*) continue ;; esac
+            dest=/${f#./}
+            case $dest in
+                */armle/sbin/io-sdiorm-mib2-qc|*/proc/boot/io-sdiorm-mib2-qc|*/etc/pf.conf|*/etc/pf.ecm0.conf|*/etc/pf.mlan0.conf|*/etc/pf.ppp0.conf|"$WIFI_SO"|*/armle/lib/dll/deva-ctrl-qc.so|*/eso/bin/apps/smartphone_integrator)
+                    continue ;;
+            esac
+            rm -f "$dest" "$dest.carplay-stock"
+        done < "$LIST"
+        rm -f "$SI_BIN.carplay-new" "$BT_BIN.carplay-new" "$AIRPLAY_LIB.carplay-new" \
+              "$DEVA_LIB.carplay-new" "$ACDB_FILE.carplay-new" "$DM_LIB.carplay-new" \
+              "$MCD_BIN.carplay-new" "$LANG_ZIP.carplay-new"
+        rm -rf /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
+    fi
+    rm -f "$LIST"
     sync
     echo "Making sure it is saved (20 s)..."
     sleep "${CARPLAY_SAVE_WAIT:-20}"
     sync
-    [ ! -e "$SI_BIN.carplay-stock" ] || { echo "FAILED (uninstall): stock $SI_BIN could not be restored"; exit 1; }
+    if [ "$RESTORE_FAIL" != 0 ]; then
+        echo "FAILED (uninstall): one or more stock files could not be restored; runtime preserved for retry"
+        exit 1
+    fi
     echo "DONE (uninstall). Reboot the HU."
     ;;
 

@@ -2,7 +2,7 @@
 # Exercise the actual installer against stale SDIO/PF payloads using the E2E firmware fixture.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-export MOD=${MOD:-$ROOT/build/install_unprotected/install_MoreIncredibleBash/mod}
+export MOD=${MOD:-$ROOT/build/install_wireless/install_MoreIncredibleBash/mod}
 CHECK=$(mktemp); trap 'rm -f "$CHECK"' EXIT
 python3 - "$ROOT" "$CHECK" <<'PY'
 from pathlib import Path

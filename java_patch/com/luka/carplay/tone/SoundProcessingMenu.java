@@ -177,7 +177,16 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     private AbstractWidget[] effectsItems = null;
     private MenuItemController entryItem = null;
     private int effectsTitleTextId = TEXT_SOUND_EFFECTS;
-    private int effectsBreadcrumbTextId = -1;
+    private int[][] effectsBreadcrumbTextIds = null;
+
+    /* Cached subpage item arrays so revisiting subpages reuses the exact same widgets
+     * and never leaks HMIModel.references or detached views in screen.views. */
+    private boolean cachedPagesAmp512;
+    private MenuItemController[] cachedRootItems;
+    private MenuItemController[] cachedGeneralItems;
+    private MenuItemController[] cachedCp20Items;
+    private MenuItemController[] cachedCp51Items;
+    private MenuItemController[] cachedCp512Items;
 
     private int page = PAGE_EFFECTS;
     private int lastRootFocusId = INTERNAL_ID_ROW_GENERAL;
@@ -454,7 +463,7 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         if (effectsItems != null) return;
         int origTitle = CarPlaySettingsUi.getScreenTitleTextId(screen);
         if (origTitle > 0) effectsTitleTextId = origTitle;
-        effectsBreadcrumbTextId = CarPlaySettingsUi.getScreenBreadcrumbTextId(screen);
+        effectsBreadcrumbTextIds = CarPlaySettingsUi.getScreenBreadcrumbTextIds(screen);
         List children = menu.getChildren();
         if (children == null) {
             effectsItems = new AbstractWidget[0];
@@ -477,15 +486,33 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         }
     }
 
-    private void clearItemRefs() {
-        genSurroundItem = null;
-        genThreeDItem = null;
-        cp20SurroundItem = null;
-        cp20HeightItem = null;
-        cp51SurroundItem = null;
-        rootCp20Item = null;
-        rootCp51Item = null;
-        rootCp512Item = null;
+    private void invalidateAmpDependentCachesIfNeeded() {
+        boolean amp512 = SoundProcessingProfiles.isAmp512();
+        if (cachedRootItems != null || cachedCp20Items != null
+                || cachedCp51Items != null || cachedCp512Items != null) {
+            if (cachedPagesAmp512 != amp512) {
+                cachedRootItems = null;
+                cachedCp20Items = null;
+                cachedCp51Items = null;
+                cachedCp512Items = null;
+                rootCp20Item = null;
+                rootCp51Item = null;
+                rootCp512Item = null;
+                cp20SurroundItem = null;
+                cp20HeightItem = null;
+                cp51SurroundItem = null;
+            }
+        }
+        cachedPagesAmp512 = amp512;
+    }
+
+    private void addCachedItems(MenuItemController[] items) {
+        if (items == null) return;
+        for (int i = 0; i < items.length; i++) {
+            if (items[i] != null) {
+                menu.addWithPosition(items[i], i);
+            }
+        }
     }
 
     private void clearMenuItems() {
@@ -504,7 +531,7 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         rebuilding = true;
         try {
             SoundControlUi.syncProfileModelsFromState();
-            clearItemRefs();
+            invalidateAmpDependentCachesIfNeeded();
             clearMenuItems();
 
             if (page == PAGE_EFFECTS) {
@@ -516,8 +543,8 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
                         }
                     }
                 }
-                CarPlaySettingsUi.updateScreenTitleAndBreadcrumb(
-                    screen, effectsTitleTextId, effectsBreadcrumbTextId);
+                CarPlaySettingsUi.restoreScreenTitleAndBreadcrumbs(
+                    screen, effectsTitleTextId, effectsBreadcrumbTextIds);
                 SoundControlUi.syncSoundEffectsRootVisibility();
                 finalizeMenuRebuild(INTERNAL_ID_ENTRY, entryItem);
                 return;
@@ -557,111 +584,119 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     }
 
     private void buildRootPage() {
-        int pos = 0;
-        MenuItemController gen = createSubmenuRow(TEXT_SEC_GENERAL, TEXT_SEC_GENERAL_HINT,
-            INTERNAL_ID_ROW_GENERAL, new Runnable() {
-                public void run() { openProfilePage(PAGE_GENERAL, INTERNAL_ID_ROW_GENERAL); }
-            });
-        menu.addWithPosition(gen, pos++);
-
-        MenuItemController cp20 = createSubmenuRow(TEXT_SEC_CP20, TEXT_SEC_CP20_HINT,
-            INTERNAL_ID_ROW_CP20, new Runnable() {
-                public void run() { openProfilePage(PAGE_CP_2_0, INTERNAL_ID_ROW_CP20); }
-            });
-        menu.addWithPosition(cp20, pos++);
-        rootCp20Item = cp20;
-
-        MenuItemController cp51 = createSubmenuRow(TEXT_SEC_CP51, TEXT_SEC_CP51_HINT,
-            INTERNAL_ID_ROW_CP51, new Runnable() {
-                public void run() { openProfilePage(PAGE_CP_5_1, INTERNAL_ID_ROW_CP51); }
-            });
-        cp51.setInfolineTextIdsDisabled(new int[]{ TEXT_SPATIAL_REQUIRED_HINT });
-        menu.addWithPosition(cp51, pos++);
-        rootCp51Item = cp51;
-
-        if (SoundProcessingProfiles.isAmp512()) {
-            MenuItemController cp512 = createSubmenuRow(TEXT_SEC_CP512, TEXT_SEC_CP512_HINT,
-                INTERNAL_ID_ROW_CP512, true, new Runnable() {
-                    public void run() { openProfilePage(PAGE_CP_5_1_2, INTERNAL_ID_ROW_CP512); }
+        if (cachedRootItems == null) {
+            MenuItemController gen = createSubmenuRow(TEXT_SEC_GENERAL, TEXT_SEC_GENERAL_HINT,
+                INTERNAL_ID_ROW_GENERAL, new Runnable() {
+                    public void run() { openProfilePage(PAGE_GENERAL, INTERNAL_ID_ROW_GENERAL); }
                 });
-            cp512.setInfolineTextIdsDisabled(new int[]{ TEXT_SPATIAL_REQUIRED_HINT });
-            menu.addWithPosition(cp512, pos++);
-            rootCp512Item = cp512;
+
+            MenuItemController cp20 = createSubmenuRow(TEXT_SEC_CP20, TEXT_SEC_CP20_HINT,
+                INTERNAL_ID_ROW_CP20, new Runnable() {
+                    public void run() { openProfilePage(PAGE_CP_2_0, INTERNAL_ID_ROW_CP20); }
+                });
+            rootCp20Item = cp20;
+
+            MenuItemController cp51 = createSubmenuRow(TEXT_SEC_CP51, TEXT_SEC_CP51_HINT,
+                INTERNAL_ID_ROW_CP51, new Runnable() {
+                    public void run() { openProfilePage(PAGE_CP_5_1, INTERNAL_ID_ROW_CP51); }
+                });
+            cp51.setInfolineTextIdsDisabled(new int[]{ TEXT_SPATIAL_REQUIRED_HINT });
+            rootCp51Item = cp51;
+
+            if (SoundProcessingProfiles.isAmp512()) {
+                MenuItemController cp512 = createSubmenuRow(TEXT_SEC_CP512, TEXT_SEC_CP512_HINT,
+                    INTERNAL_ID_ROW_CP512, true, new Runnable() {
+                        public void run() { openProfilePage(PAGE_CP_5_1_2, INTERNAL_ID_ROW_CP512); }
+                    });
+                cp512.setInfolineTextIdsDisabled(new int[]{ TEXT_SPATIAL_REQUIRED_HINT });
+                rootCp512Item = cp512;
+                cachedRootItems = new MenuItemController[]{ gen, cp20, cp51, cp512 };
+            } else {
+                rootCp512Item = null;
+                cachedRootItems = new MenuItemController[]{ gen, cp20, cp51 };
+            }
         }
+        addCachedItems(cachedRootItems);
     }
 
     private void buildGeneralPage() {
-        int pos = 0;
-        MenuItemController dsp = createCheckboxRow(SoundControlUi.MODEL_GEN_SOUND_PROC,
-            TEXT_AMP_DSP, TEXT_AMP_DSP_HINT, INTERNAL_ID_GEN_DSP);
-        SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_GEN_SOUND_PROC, dsp);
-        menu.addWithPosition(dsp, pos++);
+        if (cachedGeneralItems == null) {
+            MenuItemController dsp = createCheckboxRow(SoundControlUi.MODEL_GEN_SOUND_PROC,
+                TEXT_AMP_DSP, TEXT_AMP_DSP_HINT, INTERNAL_ID_GEN_DSP);
+            SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_GEN_SOUND_PROC, dsp);
 
-        MenuItemController surr = createRotaryRow(SoundControlUi.MODEL_GEN_SURROUND,
-            refSurroundLabelId, TEXT_SURROUND_LEVEL_HINT, INTERNAL_ID_GEN_SURR,
-            PAGE_GENERAL, TEXT_SEC_GENERAL);
-        SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_GEN_SURROUND, surr);
-        menu.addWithPosition(surr, pos++);
-        genSurroundItem = surr;
+            MenuItemController surr = createRotaryRow(SoundControlUi.MODEL_GEN_SURROUND,
+                refSurroundLabelId, TEXT_SURROUND_LEVEL_HINT, INTERNAL_ID_GEN_SURR,
+                PAGE_GENERAL, TEXT_SEC_GENERAL);
+            SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_GEN_SURROUND, surr);
+            genSurroundItem = surr;
 
-        MenuItemController td = createComboRow(SoundControlUi.MODEL_GEN_THREE_D,
-            refThreeDLabelId, heightChoiceTextIds(), TEXT_THREE_D_HINT, INTERNAL_ID_GEN_3D);
-        SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_GEN_THREE_D, td);
-        menu.addWithPosition(td, pos++);
-        genThreeDItem = td;
+            MenuItemController td = createComboRow(SoundControlUi.MODEL_GEN_THREE_D,
+                refThreeDLabelId, heightChoiceTextIds(), TEXT_THREE_D_HINT, INTERNAL_ID_GEN_3D);
+            SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_GEN_THREE_D, td);
+            genThreeDItem = td;
+
+            cachedGeneralItems = new MenuItemController[]{ dsp, surr, td };
+        }
+        addCachedItems(cachedGeneralItems);
     }
 
     private void buildCp20Page() {
-        int pos = 0;
-        MenuItemController upmix = createComboRow(SoundControlUi.MODEL_CP20_UPMIX,
-            TEXT_UPMIX, new int[]{ refHeightChoiceIds[0], TEXT_NORMAL, TEXT_INTENSE },
-            TEXT_UPMIX_HINT, INTERNAL_ID_CP20_UPMIX);
-        SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP20_UPMIX, upmix);
-        menu.addWithPosition(upmix, pos++);
+        if (cachedCp20Items == null) {
+            MenuItemController upmix = createComboRow(SoundControlUi.MODEL_CP20_UPMIX,
+                TEXT_UPMIX, new int[]{ refHeightChoiceIds[0], TEXT_NORMAL, TEXT_INTENSE },
+                TEXT_UPMIX_HINT, INTERNAL_ID_CP20_UPMIX);
+            SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP20_UPMIX, upmix);
 
-        MenuItemController surr = createRotaryRow(SoundControlUi.MODEL_CP20_SURROUND,
-            refSurroundLabelId, TEXT_SURROUND_LEVEL_HINT, INTERNAL_ID_CP20_SURR,
-            PAGE_CP_2_0, TEXT_SEC_CP20);
-        surr.setInfolineTextIdsDisabled(new int[]{ TEXT_SURROUND_LEVEL_OFF_HINT });
-        SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP20_SURROUND, surr);
-        menu.addWithPosition(surr, pos++);
-        cp20SurroundItem = surr;
+            MenuItemController surr = createRotaryRow(SoundControlUi.MODEL_CP20_SURROUND,
+                refSurroundLabelId, TEXT_SURROUND_LEVEL_HINT, INTERNAL_ID_CP20_SURR,
+                PAGE_CP_2_0, TEXT_SEC_CP20);
+            surr.setInfolineTextIdsDisabled(new int[]{ TEXT_SURROUND_LEVEL_OFF_HINT });
+            SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP20_SURROUND, surr);
+            cp20SurroundItem = surr;
 
-        boolean amp512 = SoundProcessingProfiles.isAmp512();
-        int hLabel = amp512 ? TEXT_HEIGHT_EFFECT : refThreeDLabelId;
-        int hHint = amp512 ? TEXT_HEIGHT_EFFECT_20_HINT : TEXT_THREE_D_HINT;
-        MenuItemController height = createComboRow(SoundControlUi.MODEL_CP20_HEIGHT,
-            hLabel, heightChoiceTextIds(), hHint, INTERNAL_ID_CP20_HEIGHT);
-        if (amp512) height.setInfolineTextIdsDisabled(new int[]{ TEXT_HEIGHT_EFFECT_OFF_HINT });
-        SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP20_HEIGHT, height);
-        menu.addWithPosition(height, pos++);
-        cp20HeightItem = height;
+            boolean amp512 = SoundProcessingProfiles.isAmp512();
+            int hLabel = amp512 ? TEXT_HEIGHT_EFFECT : refThreeDLabelId;
+            int hHint = amp512 ? TEXT_HEIGHT_EFFECT_20_HINT : TEXT_THREE_D_HINT;
+            MenuItemController height = createComboRow(SoundControlUi.MODEL_CP20_HEIGHT,
+                hLabel, heightChoiceTextIds(), hHint, INTERNAL_ID_CP20_HEIGHT);
+            if (amp512) height.setInfolineTextIdsDisabled(new int[]{ TEXT_HEIGHT_EFFECT_OFF_HINT });
+            SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP20_HEIGHT, height);
+            cp20HeightItem = height;
+
+            cachedCp20Items = new MenuItemController[]{ upmix, surr, height };
+        }
+        addCachedItems(cachedCp20Items);
     }
 
     private void buildCp51Page() {
-        int pos = 0;
-        MenuItemController surr = createRotaryRow(SoundControlUi.MODEL_CP51_SURROUND,
-            refSurroundLabelId, TEXT_SURROUND_LEVEL_HINT, INTERNAL_ID_CP51_SURR,
-            PAGE_CP_5_1, TEXT_SEC_CP51);
-        SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP51_SURROUND, surr);
-        menu.addWithPosition(surr, pos++);
-        cp51SurroundItem = surr;
+        if (cachedCp51Items == null) {
+            MenuItemController surr = createRotaryRow(SoundControlUi.MODEL_CP51_SURROUND,
+                refSurroundLabelId, TEXT_SURROUND_LEVEL_HINT, INTERNAL_ID_CP51_SURR,
+                PAGE_CP_5_1, TEXT_SEC_CP51);
+            SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP51_SURROUND, surr);
+            cp51SurroundItem = surr;
 
-        boolean amp512 = SoundProcessingProfiles.isAmp512();
-        int hLabel = amp512 ? TEXT_HEIGHT_EFFECT : refThreeDLabelId;
-        int hHint = amp512 ? TEXT_HEIGHT_EFFECT_51_HINT : TEXT_THREE_D_HINT;
-        MenuItemController height = createComboRow(SoundControlUi.MODEL_CP51_HEIGHT,
-            hLabel, heightChoiceTextIds(), hHint, INTERNAL_ID_CP51_HEIGHT);
-        SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP51_HEIGHT, height);
-        menu.addWithPosition(height, pos++);
+            boolean amp512 = SoundProcessingProfiles.isAmp512();
+            int hLabel = amp512 ? TEXT_HEIGHT_EFFECT : refThreeDLabelId;
+            int hHint = amp512 ? TEXT_HEIGHT_EFFECT_51_HINT : TEXT_THREE_D_HINT;
+            MenuItemController height = createComboRow(SoundControlUi.MODEL_CP51_HEIGHT,
+                hLabel, heightChoiceTextIds(), hHint, INTERNAL_ID_CP51_HEIGHT);
+            SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP51_HEIGHT, height);
+
+            cachedCp51Items = new MenuItemController[]{ surr, height };
+        }
+        addCachedItems(cachedCp51Items);
     }
 
     private void buildCp512Page() {
-        int pos = 0;
-        MenuItemController height = createComboRow(SoundControlUi.MODEL_CP512_HEIGHT,
-            TEXT_HEIGHT_LEVEL, heightChoiceTextIds(), TEXT_HEIGHT_LEVEL_HINT, INTERNAL_ID_CP512_HEIGHT);
-        SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP512_HEIGHT, height);
-        menu.addWithPosition(height, pos++);
+        if (cachedCp512Items == null) {
+            MenuItemController height = createComboRow(SoundControlUi.MODEL_CP512_HEIGHT,
+                TEXT_HEIGHT_LEVEL, heightChoiceTextIds(), TEXT_HEIGHT_LEVEL_HINT, INTERNAL_ID_CP512_HEIGHT);
+            SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP512_HEIGHT, height);
+            cachedCp512Items = new MenuItemController[]{ height };
+        }
+        addCachedItems(cachedCp512Items);
     }
 
     void syncCurrentPageEnabledStates() {
@@ -965,8 +1000,12 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         public void keyPressed(KeyEvent keyEvent) {
             if (keyEvent != null && !keyEvent.isConsumed()) {
                 int code = keyEvent.getKeyCode();
-                if (code == KeyEvent.KEY_BACK && owner != null && owner.handleBack()) {
-                    keyEvent.consume(true);
+                if (code == KeyEvent.KEY_BACK) {
+                    /* Let an open ComboBox dropdown consume BACK first before leaving the subpage. */
+                    super.keyPressed(keyEvent);
+                    if (!keyEvent.isConsumed() && owner != null && owner.handleBack()) {
+                        keyEvent.consume(true);
+                    }
                     return;
                 }
                 if (code == 17 && action != null && isEnabled()) {

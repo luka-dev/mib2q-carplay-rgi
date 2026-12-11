@@ -179,6 +179,8 @@ public final class CarPlayApp {
             catch (Throwable t) { Log.w(TAG, "fuel search session: " + t); }
             try { com.luka.carplay.tone.SoundProcessingProfiles.onCarPlayConnected(true); }
             catch (Throwable t) { Log.w(TAG, "sound profiles activate: " + t); }
+            try { CarPlayAudioFocusPolicy.syncCurrentFocusToSoundProfiles(); }
+            catch (Throwable t) { Log.w(TAG, "sound profiles focus sync: " + t); }
         }
         if (triggerBtGuardActivate) {
             notifyBtGuardAsync(true);

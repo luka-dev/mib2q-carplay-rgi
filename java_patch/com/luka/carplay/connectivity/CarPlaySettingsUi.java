@@ -794,7 +794,7 @@ public final class CarPlaySettingsUi {
             } catch (Throwable t) { Log.w(TAG, "applinks/preset boot: " + t); }
             CursorPad.touchpadModeChanged();
             CursorPad.cursorSpeedChanged();
-            syncMenuEnabledStates();
+            requestMenuEnabledStatesSync();
             sendAltConfigToHook();
             Log.i(TAG, "boot level=" + currentLevel + " (choice=" + levelToChoice(currentLevel)
                 + "), spatial=" + currentSpatial + ", altscreen=" + currentAltScreen
@@ -982,6 +982,21 @@ public final class CarPlaySettingsUi {
         Log.i(TAG, "selected key hold " + v);
     }
 
+    private static void requestMenuEnabledStatesSync() {
+        try {
+            IFrameworkAccess f = fw;
+            EventDispatcher dispatcher = (f != null && f.getHMIService() != null)
+                ? f.getHMIService().getEventDispatcher() : null;
+            if (dispatcher == null || dispatcher.isDispatchThread()) {
+                syncMenuEnabledStates();
+            } else {
+                dispatcher.postEvent(new RunnableEvent(new Runnable() {
+                    public void run() { syncMenuEnabledStates(); }
+                }));
+            }
+        } catch (Throwable t) { /* ignore */ }
+    }
+
     static void syncMenuEnabledStates() {
         try {
             boolean wirelessOn = (currentWirelessCarPlay != 0);
@@ -1057,6 +1072,7 @@ public final class CarPlaySettingsUi {
     private static void storeKey(int key, int val) {
         try {
             IFrameworkAccess f = fw;
+            if (f == null) f = SoundControlUi.getFramework();
             if (f != null) f.getStorageMgr().setInt(NAMESPACE, key, val);
             else Log.w(TAG, "key " + key + " not stored: no framework yet");
         } catch (Throwable t) {
@@ -1075,6 +1091,7 @@ public final class CarPlaySettingsUi {
     private static int readBounded(int key, int def, int min, int max) {
         try {
             IFrameworkAccess f = fw;
+            if (f == null) f = SoundControlUi.getFramework();
             IStorageAccess s = f != null ? f.getStorageMgr() : null;
             int v = s != null ? s.getInt(NAMESPACE, key, def) : def;
             return (v >= min && v <= max) ? v : def;
@@ -1570,11 +1587,11 @@ public final class CarPlaySettingsUi {
         if (screen == null) return;
         TitleBarWidget titleBar = findTitleBar(screen);
         if (titleBar == null) return;
-        if (applyTitleText(titleBar, titleBar.getTitleWidgets(), titleTextId)) return;
-        if (applyTitleText(titleBar, titleBar.getBreadcrumbWidgets(), titleTextId)) return;
+        if (applyTitleText(titleBar, titleBar.getTitleWidgets(), titleTextId, false)) return;
+        if (applyTitleText(titleBar, titleBar.getBreadcrumbWidgets(), titleTextId, true)) return;
         for (int j = 0; j < titleBar.getChildrenSize(); j++) {
             AbstractWidget w = titleBar.getChild(j);
-            if (setLabelTextId(titleBar, w, titleTextId)) return;
+            if (setLabelTextId(titleBar, w, titleTextId, false)) return;
         }
     }
 
@@ -1610,17 +1627,66 @@ public final class CarPlaySettingsUi {
         return -1;
     }
 
+    /** Capture full textId arrays for EVERY breadcrumb LabelController (multi-slot ChoiceModel + secondary Media/Radio crumbs). */
+    public static int[][] getScreenBreadcrumbTextIds(AbstractScreenWidget screen) {
+        if (screen == null) return null;
+        TitleBarWidget titleBar = findTitleBar(screen);
+        if (titleBar == null) return null;
+        List crumbs = titleBar.getBreadcrumbWidgets();
+        if (crumbs == null || crumbs.isEmpty()) return null;
+        int[][] saved = new int[crumbs.size()][];
+        for (int i = 0; i < crumbs.size(); i++) {
+            Object w = crumbs.get(i);
+            if (w instanceof LabelController) {
+                int[] ids = ((LabelController) w).getTextIds();
+                if (ids != null) {
+                    int[] copy = new int[ids.length];
+                    System.arraycopy(ids, 0, copy, 0, ids.length);
+                    saved[i] = copy;
+                }
+            }
+        }
+        return saved;
+    }
+
+    public static void restoreScreenTitleAndBreadcrumbs(AbstractScreenWidget screen,
+                                                        int titleTextId,
+                                                        int[][] savedBreadcrumbs) {
+        if (screen == null) return;
+        TitleBarWidget titleBar = findTitleBar(screen);
+        if (titleBar == null) return;
+        if (savedBreadcrumbs != null) {
+            List crumbs = titleBar.getBreadcrumbWidgets();
+            if (crumbs != null) {
+                int count = Math.min(crumbs.size(), savedBreadcrumbs.length);
+                for (int i = 0; i < count; i++) {
+                    if (savedBreadcrumbs[i] != null) {
+                        int[] copy = new int[savedBreadcrumbs[i].length];
+                        System.arraycopy(savedBreadcrumbs[i], 0, copy, 0, copy.length);
+                        setLabelTextIds(titleBar, (AbstractWidget) crumbs.get(i), copy);
+                    }
+                }
+            }
+        }
+        if (applyTitleText(titleBar, titleBar.getTitleWidgets(), titleTextId, false)) return;
+        for (int j = 0; j < titleBar.getChildrenSize(); j++) {
+            AbstractWidget w = titleBar.getChild(j);
+            if (setLabelTextId(titleBar, w, titleTextId, false)) return;
+        }
+    }
+
     public static void updateScreenTitleAndBreadcrumb(AbstractScreenWidget screen, int titleTextId, int breadcrumbTextId) {
         if (screen == null) return;
         TitleBarWidget titleBar = findTitleBar(screen);
         if (titleBar == null) return;
         if (breadcrumbTextId > 0) {
-            applyTitleText(titleBar, titleBar.getBreadcrumbWidgets(), breadcrumbTextId);
+            /* Update ALL breadcrumb labels and preserve multi-slot ChoiceModel array lengths. */
+            applyTitleText(titleBar, titleBar.getBreadcrumbWidgets(), breadcrumbTextId, true);
         }
-        if (applyTitleText(titleBar, titleBar.getTitleWidgets(), titleTextId)) return;
+        if (applyTitleText(titleBar, titleBar.getTitleWidgets(), titleTextId, false)) return;
         for (int j = 0; j < titleBar.getChildrenSize(); j++) {
             AbstractWidget w = titleBar.getChild(j);
-            if (setLabelTextId(titleBar, w, titleTextId)) return;
+            if (setLabelTextId(titleBar, w, titleTextId, false)) return;
         }
     }
 
@@ -1646,20 +1712,35 @@ public final class CarPlaySettingsUi {
         return null;
     }
 
-    private static boolean applyTitleText(TitleBarWidget titleBar, List widgets, int titleTextId) {
+    private static boolean applyTitleText(TitleBarWidget titleBar, List widgets, int titleTextId, boolean updateAll) {
         if (widgets == null) return false;
+        boolean updated = false;
         for (int i = 0; i < widgets.size(); i++) {
-            if (setLabelTextId(titleBar, (AbstractWidget) widgets.get(i), titleTextId)) {
-                return true;
+            if (setLabelTextId(titleBar, (AbstractWidget) widgets.get(i), titleTextId, updateAll)) {
+                updated = true;
+                if (!updateAll) return true;
             }
         }
-        return false;
+        return updated;
     }
 
-    private static boolean setLabelTextId(TitleBarWidget titleBar, AbstractWidget w, int titleTextId) {
+    private static boolean setLabelTextId(TitleBarWidget titleBar, AbstractWidget w, int titleTextId, boolean preserveSlots) {
         if (!(w instanceof LabelController)) return false;
         LabelController lbl = (LabelController) w;
-        lbl.setTextIds(new int[]{titleTextId});
+        int len = 1;
+        if (preserveSlots) {
+            int[] cur = lbl.getTextIds();
+            if (cur != null && cur.length > 1) len = cur.length;
+        }
+        int[] next = new int[len];
+        for (int i = 0; i < len; i++) next[i] = titleTextId;
+        return setLabelTextIds(titleBar, lbl, next);
+    }
+
+    private static boolean setLabelTextIds(TitleBarWidget titleBar, AbstractWidget w, int[] ids) {
+        if (!(w instanceof LabelController) || ids == null) return false;
+        LabelController lbl = (LabelController) w;
+        lbl.setTextIds(ids);
         if (lbl.isConnected()) {
             lbl.updateContent();
             titleBar.invalidateChildrenBounds();
@@ -1722,6 +1803,27 @@ public final class CarPlaySettingsUi {
                 return 8;
             }
             return st;
+        }
+
+        public String getAltText(int id) {
+            if (id == TEXT_SPATIAL_HINT_512 || id == TEXT_UPMIX_HINT_512
+                    || AppLinksSettingsMenu.hasDynamicText(id)) {
+                return getText(id);
+            }
+            String s = super.getAltText(id);
+            if (s == null || s.length() == 0) {
+                return getText(id);
+            }
+            return s;
+        }
+
+        public int getAltTextStatus(int id) {
+            if (id == TEXT_SPATIAL_HINT_512 || id == TEXT_UPMIX_HINT_512
+                    || AppLinksSettingsMenu.hasDynamicText(id)) {
+                return 8;
+            }
+            int st = super.getAltTextStatus(id);
+            return st != 0 ? st : getTextStatus(id);
         }
 
         private void patchOptionDrawer(DrawerController drawer, int terminal) {

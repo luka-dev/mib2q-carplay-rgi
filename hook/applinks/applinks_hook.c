@@ -56,6 +56,7 @@ typedef struct {
     char     bundle[APPLINKS_MAX_BUNDLE];
     uint8_t  hash[APPLINKS_MAX_HASH];
     uint8_t  hash_len;
+    uint32_t gen;
     uint8_t* data;
     size_t   len;
 } icon_save_job_t;
@@ -799,16 +800,25 @@ typedef struct {
     size_t line_len;
 } formatted_app_t;
 
-/* Runs outside g_lock on icon_worker_main. Checks transient tmp_dir and
- * read-only persist_dir (saved 1-8 presets) in one pass, collects missing
- * icons for download to tmp_dir, and publishes in chunks <= 64 KiB. */
+/* Runs disk scan outside g_lock on icon_worker_main. Checks transient tmp_dir and
+ * read-only persist_dir (saved 1-8 presets) in one pass, collects missing icons for
+ * download to tmp_dir, then re-acquires g_lock to verify snap_gen == g_session_gen
+ * before publishing chunks <= 64 KiB (prevents overwriting a newer disconnect/switch
+ * empty sticky catalog). */
 static void publish_catalog_offlock(const applinks_catalog_t* cat, const char* tmp_dir,
-                                    const char* persist_dir, uint32_t pub_gen,
+                                    const char* persist_dir, uint32_t snap_gen,
                                     icon_req_t* missing_out, size_t* missing_count_out) {
     if (missing_count_out) *missing_count_out = 0;
     if (cat->state != 2) {
-        publish_empty_catalog(cat->state, pub_gen);
-        LOG_INFO(LOG_MODULE, "Published catalog: state=%u count=0", (unsigned)cat->state);
+        bool sent = false;
+        pthread_mutex_lock(&g_lock);
+        if (!g_worker_shutdown && g_session_gen == snap_gen) {
+            uint32_t pub_gen = ++g_catalog_pub_gen;
+            publish_empty_catalog(cat->state, pub_gen);
+            sent = true;
+        }
+        pthread_mutex_unlock(&g_lock);
+        if (sent) LOG_INFO(LOG_MODULE, "Published catalog: state=%u count=0", (unsigned)cat->state);
         return;
     }
 
@@ -864,9 +874,16 @@ static void publish_catalog_offlock(const applinks_catalog_t* cat, const char* t
     if (missing_count_out) *missing_count_out = missing_n;
 
     if (emit_total == 0) {
-        publish_empty_catalog(cat->state, pub_gen);
+        bool sent = false;
+        pthread_mutex_lock(&g_lock);
+        if (!g_worker_shutdown && g_session_gen == snap_gen) {
+            uint32_t pub_gen = ++g_catalog_pub_gen;
+            publish_empty_catalog(cat->state, pub_gen);
+            sent = true;
+        }
+        pthread_mutex_unlock(&g_lock);
         free(items);
-        LOG_INFO(LOG_MODULE, "Published catalog: state=%u count=0", (unsigned)cat->state);
+        if (sent) LOG_INFO(LOG_MODULE, "Published catalog: state=%u count=0", (unsigned)cat->state);
         return;
     }
 
@@ -889,27 +906,37 @@ static void publish_catalog_offlock(const applinks_catalog_t* cat, const char* t
         parts++;
     }
 
-    for (size_t p = 0; p < parts; p++) {
-        bus_text_builder_t b;
-        if (bus_text_begin_heap(&b, "applinks", BUS_TEXT_BUILDER_LARGE_CAP) != HOOK_OK) break;
-        bus_text_int(&b, "state", (int64_t)cat->state);
-        bus_text_int(&b, "gen", (int64_t)pub_gen);
-        bus_text_int(&b, "part", (int64_t)p);
-        bus_text_int(&b, "parts", (int64_t)parts);
-        bus_text_str(&b, "dir", tmp_dir);
-        char key[16];
-        for (size_t k = 0; k < chunk_count[p]; k++) {
-            snprintf(key, sizeof(key), "a.%u", (unsigned)k);
-            bus_text_str(&b, key, items[chunk_start[p] + k].line);
+    uint32_t pub_gen = 0;
+    bool sent = false;
+    pthread_mutex_lock(&g_lock);
+    if (!g_worker_shutdown && g_session_gen == snap_gen) {
+        pub_gen = ++g_catalog_pub_gen;
+        for (size_t p = 0; p < parts; p++) {
+            bus_text_builder_t b;
+            if (bus_text_begin_heap(&b, "applinks", BUS_TEXT_BUILDER_LARGE_CAP) != HOOK_OK) break;
+            bus_text_int(&b, "state", (int64_t)cat->state);
+            bus_text_int(&b, "gen", (int64_t)pub_gen);
+            bus_text_int(&b, "part", (int64_t)p);
+            bus_text_int(&b, "parts", (int64_t)parts);
+            bus_text_str(&b, "dir", tmp_dir);
+            char key[16];
+            for (size_t k = 0; k < chunk_count[p]; k++) {
+                snprintf(key, sizeof(key), "a.%u", (unsigned)k);
+                bus_text_str(&b, key, items[chunk_start[p] + k].line);
+            }
+            bus_text_int(&b, "n", (int64_t)chunk_count[p]);
+            uint8_t flags = (p + 1 == parts) ? BUS_FLAG_STICKY : 0;
+            bus_send_text(EVT_APPLINKS_CATALOG, flags, &b);
         }
-        bus_text_int(&b, "n", (int64_t)chunk_count[p]);
-        uint8_t flags = (p + 1 == parts) ? BUS_FLAG_STICKY : 0;
-        bus_send_text(EVT_APPLINKS_CATALOG, flags, &b);
+        sent = true;
     }
+    pthread_mutex_unlock(&g_lock);
 
     free(items);
-    LOG_INFO(LOG_MODULE, "Published catalog: state=%u count=%zu parts=%zu gen=%u",
-             (unsigned)cat->state, emit_total, parts, (unsigned)pub_gen);
+    if (sent) {
+        LOG_INFO(LOG_MODULE, "Published catalog: state=%u count=%zu parts=%zu gen=%u",
+                 (unsigned)cat->state, emit_total, parts, (unsigned)pub_gen);
+    }
 }
 
 static void publish_icon_event(const char* bundle, const char* hash_hex, const char* path) {
@@ -972,7 +999,7 @@ static bool write_file_atomic_or_direct(const char* dst_path, const uint8_t* dat
 
 static void save_icon_file(const char* tmp_dir, const char* bundle,
                            const uint8_t* hash, size_t hash_len,
-                           const uint8_t* data, size_t len) {
+                           const uint8_t* data, size_t len, uint32_t job_gen) {
     const char* ext = NULL;
     char p_img[512], p_alt[512], p_hash[512];
     char hash_hex[APPLINKS_MAX_HASH * 2 + 1];
@@ -1011,8 +1038,14 @@ static void save_icon_file(const char* tmp_dir, const char* bundle,
     }
 
     prune_icon_cache(tmp_dir, bundle);
-    publish_icon_event(bundle, hash_hex, p_img);
-    LOG_INFO(LOG_MODULE, "Cached transient icon %s (%zu bytes)", p_img, len);
+    bool sent = false;
+    pthread_mutex_lock(&g_lock);
+    if (!g_worker_shutdown && g_session_gen == job_gen) {
+        publish_icon_event(bundle, hash_hex, p_img);
+        sent = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (sent) LOG_INFO(LOG_MODULE, "Cached transient icon %s (%zu bytes)", p_img, len);
 }
 
 static void discard_save_queue_locked(void) {
@@ -1066,7 +1099,8 @@ static void* icon_worker_main(void* arg) {
             g_save_count--;
             pthread_mutex_unlock(&g_lock);
 
-            save_icon_file(job.base_dir, job.bundle, job.hash, job.hash_len, job.data, job.len);
+            save_icon_file(job.base_dir, job.bundle, job.hash, job.hash_len,
+                           job.data, job.len, job.gen);
             free(job.data);
             continue;
         }
@@ -1080,7 +1114,6 @@ static void* icon_worker_main(void* arg) {
             snprintf(persist_dir, sizeof(persist_dir), "%s", g_persist_dir);
             uint32_t snap_gen = g_pending_cat_gen;
             bool want_icons = g_pending_cat_enqueue_icons && g_identified_icons && g_runtime_active;
-            uint32_t pub_gen = ++g_catalog_pub_gen;
             g_pending_cat_dirty = false;
             g_pending_cat_enqueue_icons = false;
             pthread_mutex_unlock(&g_lock);
@@ -1089,7 +1122,7 @@ static void* icon_worker_main(void* arg) {
                 ? (icon_req_t*)malloc(ICON_QUEUE_CAP * sizeof(icon_req_t))
                 : NULL;
             size_t missing_n = 0;
-            publish_catalog_offlock(&g_worker_snap, tmp_dir, persist_dir, pub_gen, missing, &missing_n);
+            publish_catalog_offlock(&g_worker_snap, tmp_dir, persist_dir, snap_gen, missing, &missing_n);
 
             if (missing) {
                 pthread_mutex_lock(&g_lock);
@@ -1272,6 +1305,7 @@ static void on_applink_icon_file(uint8_t file_id, uint16_t setup_type,
             snprintf(g_save_q[tail].bundle, sizeof(g_save_q[tail].bundle), "%s", bundle);
             memcpy(g_save_q[tail].hash, hash, hash_len);
             g_save_q[tail].hash_len = hash_len;
+            g_save_q[tail].gen = g_session_gen;
             g_save_q[tail].data = copy;
             g_save_q[tail].len = len;
             g_save_count++;
@@ -1483,17 +1517,41 @@ static void applinks_on_state(hook_context_t* ctx, int event, void* data) {
         discard_save_queue_locked();
         g_purge_tmp_dirty = true;
         if (g_runtime_active && event != HOOK_EVENT_SHUTDOWN) ensure_worker_locked();
+        /* Clear sticky catalog under g_lock so an in-flight off-lock scan from the
+         * old session cannot overwrite Phone B / disconnected sticky state. */
+        publish_empty_catalog(0, pub_gen);
         pthread_cond_broadcast(&g_cond);
         pthread_mutex_unlock(&g_lock);
-        /* Clear sticky catalog so Phone A's list cannot replay into Phone B. */
-        publish_empty_catalog(0, pub_gen);
+        return;
+    }
+
+    if (event == HOOK_EVENT_RESYNC) {
+        /* Transport switch (RFCOMM <-> Wi-Fi tunnel): drop stale in-flight
+         * file-transfer bindings and partial catalog fragments before re-querying.
+         * Keep g_start_sent intact so trigger_start_applinks(true) sends StopAppLinks
+         * before StartAppLinks when already started. */
+        pthread_mutex_lock(&g_lock);
+        g_session_gen++;
+        g_retry_start = false;
+        g_retry_start_left = 0;
+        g_inflight = false;
+        g_inflight_has_ft_id = false;
+        g_inflight_done = true;
+        g_q_head = g_q_count = 0;
+        g_pending_cat_dirty = false;
+        g_pending_cat_enqueue_icons = false;
+        memset(g_ft_map, 0, sizeof(g_ft_map));
+        memset(&g_catalog, 0, sizeof(g_catalog));
+        discard_save_queue_locked();
+        pthread_cond_broadcast(&g_cond);
+        pthread_mutex_unlock(&g_lock);
+        trigger_start_applinks(true);
         return;
     }
 
     if (event == HOOK_EVENT_AUTH_DONE ||
-        (event == HOOK_EVENT_IDENTIFY_OK && ctx && ctx->auth_done) ||
-        event == HOOK_EVENT_RESYNC) {
-        trigger_start_applinks(event == HOOK_EVENT_RESYNC);
+        (event == HOOK_EVENT_IDENTIFY_OK && ctx && ctx->auth_done)) {
+        trigger_start_applinks(false);
     }
 }
 
@@ -1508,9 +1566,10 @@ static void applinks_on_cmd(uint16_t type, uint8_t flags, const uint8_t* payload
         /* Replay current cached catalog chunks to Java without re-querying iPhone. */
         pthread_mutex_lock(&g_lock);
         if (g_catalog.complete && g_runtime_active) {
+            bool had_pending = g_pending_cat_dirty;
             g_pending_cat = g_catalog;
             g_pending_cat_dirty = true;
-            g_pending_cat_enqueue_icons = false;
+            if (!had_pending) g_pending_cat_enqueue_icons = false;
             g_pending_cat_gen = g_session_gen;
             ensure_worker_locked();
             pthread_cond_broadcast(&g_cond);

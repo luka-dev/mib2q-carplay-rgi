@@ -187,6 +187,20 @@ public final class CarPlayAudioFocusPolicy {
         }
     }
 
+    /** Re-sync current entertainment audio focus into SoundProcessingProfiles on CarPlay activate. */
+    public static void syncCurrentFocusToSoundProfiles() {
+        IAudioManager mgr;
+        synchronized (LOCK) {
+            mgr = audioManager;
+        }
+        if (mgr == null) return;
+        try {
+            if (mgr.hasAudioFocus()) {
+                com.luka.carplay.tone.SoundProcessingProfiles.onAudioFocusSourceChanged(true);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     /** Called by ReleaseAudioFocus immediately before releasing to lastAudioContext on real disconnect. */
     public static void onDisconnectRelease(IContext ctx) {
         final int gen;

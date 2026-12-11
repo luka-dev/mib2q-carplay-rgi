@@ -69,21 +69,35 @@ public final class PresetPatch {
         ClassNode c = new ClassNode();
         new ClassReader(input).accept(c, 0);
         c.version = Opcodes.V1_4;
-        int edits = 0;
+        int initEdits = 0;
+        int saveEdits = 0;
         for (MethodNode m : c.methods) {
-            if (!m.name.equals("<init>")) continue;
-            for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-                if (insn.getOpcode() == Opcodes.RETURN) {
-                    InsnList hook = new InsnList();
-                    hook.add(new VarInsnNode(Opcodes.ALOAD, 0));
-                    hook.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HANDLER,
-                        "registerPresetManager", "(Ljava/lang/Object;)V", false));
-                    m.instructions.insertBefore(insn, hook);
-                    edits++;
+            if (m.name.equals("<init>")) {
+                for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                    if (insn.getOpcode() == Opcodes.RETURN) {
+                        InsnList hook = new InsnList();
+                        hook.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                        hook.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HANDLER,
+                            "registerPresetManager", "(Ljava/lang/Object;)V", false));
+                        m.instructions.insertBefore(insn, hook);
+                        initEdits++;
+                    }
+                }
+            } else if (m.name.equals("saveToPersistence") && m.desc.equals("(I)V")) {
+                for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                    if (insn.getOpcode() == Opcodes.RETURN) {
+                        InsnList hook = new InsnList();
+                        hook.add(new VarInsnNode(Opcodes.ILOAD, 1));
+                        hook.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HANDLER,
+                            "onPresetPersisted", "(I)V", false));
+                        m.instructions.insertBefore(insn, hook);
+                        saveEdits++;
+                    }
                 }
             }
         }
-        TransportDevicePatch.require(edits >= 1, "Expected PresetManager.<init> return, got " + edits);
+        TransportDevicePatch.require(initEdits >= 1, "Expected PresetManager.<init> return, got " + initEdits);
+        TransportDevicePatch.require(saveEdits == 1, "Expected PresetManager.saveToPersistence(I)V return once, got " + saveEdits);
         writeClass(outDir, PRESET_MGR, c);
     }
 

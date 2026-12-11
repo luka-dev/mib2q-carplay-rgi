@@ -44,9 +44,12 @@ OWNED="/mnt/app/root/hooks/libcarplay_hook.so
 /mnt/app/root/hooks/pf_reload_wireless.sh
 /mnt/app/root/hooks/airplay210.profile
 /mnt/app/root/hooks/rc_local_manage.sh
+/mnt/app/root/hooks/carplay_pf_dynamic.enabled
+/mnt/app/root/hooks/carplay_pf_watch
 /mnt/app/eso/hmi/lsd/jars/carplay_hook.jar
 /mnt/app/eso/hmi/lsd/jars/carplay_hook_cn.jar
 /mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh/2199999.png
+/mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png
 /mnt/app/carplay_verbose
 /tmp/carplay_verbose"
 
@@ -89,6 +92,9 @@ for orig in \
     /mnt/system/etc/eso/production/dio_manager.json \
     /mnt/app/eso/hmi/lsd/jars/lang_data.zip \
     /mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so \
+    /mnt/system/etc/scripts/startncm.sh \
+    /mnt/system/etc/scripts/stopncm.sh \
+    /mnt/system/etc/usblauncher_otg.lua \
     /mnt/system/etc/pf.conf \
     /mnt/system/etc/pf.ecm0.conf \
     /mnt/system/etc/pf.mlan0.conf \

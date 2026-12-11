@@ -149,7 +149,7 @@ public final class SoundControlUi {
         }
     }
 
-    static IFrameworkAccess getFramework() {
+    public static IFrameworkAccess getFramework() {
         return framework;
     }
 
@@ -319,6 +319,11 @@ public final class SoundControlUi {
     }
 
     /* ---- Profile-driven amplifier control (HMI thread, called by SoundProcessingProfiles) ---- */
+
+    static void cancelBootSurroundRestore() {
+        surroundResendsLeft = 0;
+        threeDResendsLeft = 0;
+    }
 
     static void applySurroundOnOffFromProfile(boolean on) {
         if (!surroundSupported()) return;
@@ -490,6 +495,10 @@ public final class SoundControlUi {
         Runnable off = new Runnable() {
             public void run() {
                 try {
+                    if (SoundProcessingProfiles.getActiveProfile() != SoundProcessingProfiles.PROFILE_GENERAL) {
+                        cancelBootSurroundRestore();
+                        return;
+                    }
                     ChoiceModel m = surroundModel;
                     if (m != null && surroundSupported()) m.itemSelected(0, surroundTerminal);
                 } catch (Throwable t) { /* ignore */ }
@@ -588,10 +597,13 @@ public final class SoundControlUi {
                 ChoiceModel m = new ChoiceModel(MODEL_SURROUND) {
                     public void setValue(int value) {
                         super.setValue(value);
-                        SoundProcessingProfiles.onAmpSurroundOnReported(value);
+                        if (!surroundSelecting) {
+                            SoundProcessingProfiles.onAmpSurroundOnReported(value);
+                        }
                         requestSurroundState();
                         /* a report from the amplifier, not the owner's click */
                         if (!surroundSelecting && !SoundProcessingProfiles.isApplyingToAmp()
+                                && SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_GENERAL
                                 && value != 0 && surroundRestoreStarted && surroundResendsLeft > 0
                                 && CarPlaySettingsUi.storedSoundProcessing() == 0) {
                             surroundResendsLeft--;
@@ -670,6 +682,7 @@ public final class SoundControlUi {
                         /* Bounded boot-restore resend for Bose (17/18/19) and B&O Adv / Burmester (21/22/23)
                          * where THREE_D_MODE_CHOICE (PosX=4) is the hardware gate. */
                         if (!surroundSelecting && !SoundProcessingProfiles.isApplyingToAmp()
+                                && SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_GENERAL
                                 && value > 0 && separateThreeDGatingAmp()
                                 && surroundRestoreStarted && threeDResendsLeft > 0
                                 && CarPlaySettingsUi.storedSoundProcessing() == 0) {
@@ -959,6 +972,25 @@ public final class SoundControlUi {
                 return 8;
             }
             return st;
+        }
+
+        public String getAltText(int id) {
+            if (SoundProcessingMenu.handlesText(id)) {
+                return SoundProcessingMenu.getText(id);
+            }
+            String s = super.getAltText(id);
+            if (s == null || s.length() == 0) {
+                return getText(id);
+            }
+            return s;
+        }
+
+        public int getAltTextStatus(int id) {
+            if (SoundProcessingMenu.handlesText(id)) {
+                return 8;
+            }
+            int st = super.getAltTextStatus(id);
+            return st != 0 ? st : getTextStatus(id);
         }
 
         /** A submenu row with no model: nothing to register in the screen's views. */

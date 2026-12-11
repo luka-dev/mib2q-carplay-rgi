@@ -140,6 +140,7 @@ def main() -> None:
         candidate = source
         env_src = SOURCE.with_name("carplay.env")
         if env_src.exists():
+            OUT.parent.mkdir(parents=True, exist_ok=True)
             (OUT.parent / "carplay.env").write_bytes(env_src.read_bytes())
     else:
         if (source.count(CHECK) != 1 or source.count(OLD_PRELOAD) != 1 or

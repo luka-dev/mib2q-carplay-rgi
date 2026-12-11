@@ -79,6 +79,7 @@ public final class AppLinksManager implements CarplayBus.Listener {
     private static AppLinksManager instance;
 
     private final Object lock = new Object();
+    private final Object iconIoLock = new Object();
     private final ArrayList phones = new ArrayList(); /* PhoneProfile */
     private final ArrayList listeners = new ArrayList(); /* Listener */
     private String rootDir = DEFAULT_ROOT_DIR;
@@ -94,9 +95,11 @@ public final class AppLinksManager implements CarplayBus.Listener {
     private AppEntry[] pendingApps = null;
 
     /* Chunked EVT_APPLINKS_CATALOG assembly state (guarded by lock). */
+    private int chunkBusGen = -1;
     private int chunkGen = -1;
     private int chunkTotalParts = 0;
     private AppEntry[][] chunkParts = null;
+    private int lastReplayBusGen = -1;
     private int lastReplayRequestedGen = -1;
 
     /* Debounced phones.dat persistence for icon bursts (guarded by lock). */
@@ -462,35 +465,37 @@ public final class AppLinksManager implements CarplayBus.Listener {
 
         String persistBase;
         synchronized (lock) { persistBase = rootDir; }
-        File iconsDir = new File(persistBase, "icons");
-        if (!iconsDir.exists() && !iconsDir.mkdirs()) return null;
+        String persistedPath;
+        synchronized (iconIoLock) {
+            File iconsDir = new File(persistBase, "icons");
+            if (!iconsDir.exists() && !iconsDir.mkdirs()) return null;
 
-        String low = srcPath.toLowerCase();
-        String ext = low.endsWith(".jpg") ? "jpg" : "png";
-        String altExt = "png".equals(ext) ? "jpg" : "png";
-        File dst = new File(iconsDir, bundleId + "." + ext);
+            String low = srcPath.toLowerCase();
+            String ext = low.endsWith(".jpg") ? "jpg" : "png";
+            String altExt = "png".equals(ext) ? "jpg" : "png";
+            File dst = new File(iconsDir, bundleId + "." + ext);
 
-        if (!dst.getAbsolutePath().equals(src.getAbsolutePath())) {
-            File tmp = new File(iconsDir, bundleId + "." + ext + ".tmp");
-            if (!copyFileAtomic(src, tmp, dst)) return null;
-            File alt = new File(iconsDir, bundleId + "." + altExt);
-            if (alt.exists()) alt.delete();
-        }
-
-        /* Keep .hash beside persistent icon so C-hook can reuse it without re-fetching. */
-        if (hash != null && hash.length() > 0) {
-            writeHashFileAtomic(new File(iconsDir, bundleId + ".hash"), hash);
-        } else {
-            File parent = src.getParentFile();
-            File srcHash = new File(parent, TEMP_ICON_PREFIX + bundleId + ".hash");
-            if (!srcHash.isFile()) srcHash = new File(parent, bundleId + ".hash");
-            File dstHash = new File(iconsDir, bundleId + ".hash");
-            if (srcHash.isFile() && !dstHash.getAbsolutePath().equals(srcHash.getAbsolutePath())) {
-                copyFileAtomic(srcHash, new File(iconsDir, bundleId + ".hash.tmp"), dstHash);
+            if (!dst.getAbsolutePath().equals(src.getAbsolutePath())) {
+                File tmp = new File(iconsDir, bundleId + "." + ext + ".tmp");
+                if (!copyFileAtomic(src, tmp, dst)) return null;
+                File alt = new File(iconsDir, bundleId + "." + altExt);
+                if (alt.exists()) alt.delete();
             }
-        }
 
-        String persistedPath = dst.getAbsolutePath();
+            /* Keep .hash beside persistent icon so C-hook can reuse it without re-fetching. */
+            if (hash != null && hash.length() > 0) {
+                writeHashFileAtomic(new File(iconsDir, bundleId + ".hash"), hash);
+            } else {
+                File parent = src.getParentFile();
+                File srcHash = new File(parent, TEMP_ICON_PREFIX + bundleId + ".hash");
+                if (!srcHash.isFile()) srcHash = new File(parent, bundleId + ".hash");
+                File dstHash = new File(iconsDir, bundleId + ".hash");
+                if (srcHash.isFile() && !dstHash.getAbsolutePath().equals(srcHash.getAbsolutePath())) {
+                    copyFileAtomic(srcHash, new File(iconsDir, bundleId + ".hash.tmp"), dstHash);
+                }
+            }
+            persistedPath = dst.getAbsolutePath();
+        }
         if (updateEntries) {
             synchronized (lock) {
                 for (int i = 0; i < phones.size(); i++) {
@@ -516,28 +521,30 @@ public final class AppLinksManager implements CarplayBus.Listener {
     public void syncPinnedIcons(String[] pinnedBundles) {
         String persistBase;
         synchronized (lock) { persistBase = rootDir; }
-        File iconsDir = new File(persistBase, "icons");
-        if (!iconsDir.isDirectory()) return;
-        File[] files = iconsDir.listFiles();
-        if (files == null) return;
-        for (int i = 0; i < files.length; i++) {
-            File f = files[i];
-            if (f == null || !f.isFile()) continue;
-            String name = f.getName();
-            String stem = null;
-            if (name.endsWith(".png") || name.endsWith(".jpg")) {
-                stem = name.substring(0, name.length() - 4);
-            } else if (name.endsWith(".hash")) {
-                stem = name.substring(0, name.length() - 5);
-            } else if (name.endsWith(".tmp")) {
-                f.delete();
-                continue;
-            } else {
-                continue;
-            }
-            if (!containsString(pinnedBundles, stem)) {
-                if (f.delete()) {
-                    Log.i(TAG, "Removed unpinned persistent icon file: " + name);
+        synchronized (iconIoLock) {
+            File iconsDir = new File(persistBase, "icons");
+            if (!iconsDir.isDirectory()) return;
+            File[] files = iconsDir.listFiles();
+            if (files == null) return;
+            for (int i = 0; i < files.length; i++) {
+                File f = files[i];
+                if (f == null || !f.isFile()) continue;
+                String name = f.getName();
+                String stem = null;
+                if (name.endsWith(".png") || name.endsWith(".jpg")) {
+                    stem = name.substring(0, name.length() - 4);
+                } else if (name.endsWith(".hash")) {
+                    stem = name.substring(0, name.length() - 5);
+                } else if (name.endsWith(".tmp")) {
+                    f.delete();
+                    continue;
+                } else {
+                    continue;
+                }
+                if (!containsString(pinnedBundles, stem)) {
+                    if (f.delete()) {
+                        Log.i(TAG, "Removed unpinned persistent icon file: " + name);
+                    }
                 }
             }
         }
@@ -654,12 +661,16 @@ public final class AppLinksManager implements CarplayBus.Listener {
     }
 
     private void clearCatalogChunksLocked() {
+        chunkBusGen = -1;
         chunkGen = -1;
         chunkTotalParts = 0;
         chunkParts = null;
+        lastReplayBusGen = -1;
+        lastReplayRequestedGen = -1;
     }
 
     private void handleCatalogFrame(byte[] payload, int len) {
+        int busGen = CarplayBus.getInstance().getDispatchGeneration();
         CarplayBus.Data d = CarplayBus.parseText(payload, len);
         int state = d.num("state", 0);
         int n = d.num("n", 0);
@@ -702,7 +713,8 @@ public final class AppLinksManager implements CarplayBus.Listener {
                 clearCatalogChunksLocked();
                 completeArr = partArr;
             } else if (parts <= MAX_CATALOG_PARTS && part >= 0 && part < parts) {
-                if (chunkParts == null || chunkGen != gen || chunkTotalParts != parts) {
+                if (chunkParts == null || chunkBusGen != busGen || chunkGen != gen || chunkTotalParts != parts) {
+                    chunkBusGen = busGen;
                     chunkGen = gen;
                     chunkTotalParts = parts;
                     chunkParts = new AppEntry[parts][];
@@ -722,8 +734,10 @@ public final class AppLinksManager implements CarplayBus.Listener {
                         off += chunkParts[i].length;
                     }
                     clearCatalogChunksLocked();
-                } else if (part > 0 && chunkParts[0] == null && lastReplayRequestedGen != gen) {
+                } else if (part > 0 && chunkParts[0] == null
+                        && (lastReplayBusGen != busGen || lastReplayRequestedGen != gen)) {
                     /* Late Java connect saw sticky trailing chunk: ask C hook to replay cached chunks. */
+                    lastReplayBusGen = busGen;
                     lastReplayRequestedGen = gen;
                     needReplay = true;
                 }

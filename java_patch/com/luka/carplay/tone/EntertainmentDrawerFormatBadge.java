@@ -29,6 +29,7 @@ import com.luka.carplay.framework.Log;
 import de.audi.atip.base.IFrameworkAccess;
 import de.audi.atip.hmi.event.EventDispatcher;
 import de.audi.atip.hmi.event.RunnableEvent;
+import de.audi.atip.hmi.view.HMIView;
 import de.audi.atip.hmi.view.IDrawerController;
 import de.audi.tghu.terminalmode.hmi.evohigh.TerminalModeScreenFactory;
 import de.esolutions.hmi.widgets.audi.base.AbstractWidget;
@@ -47,6 +48,7 @@ import java.util.List;
 public final class EntertainmentDrawerFormatBadge implements SoundProcessingProfiles.AudioFormatListener {
     private static final String TAG = "DrawerDolby";
 
+    private static final int MODEL_MUTE_COND    = 379;     /* Mute state condition hiding source icon */
     private static final int MODEL_HEADER_TITLE = 4239;    /* "Apple CarPlay" label */
     private static final int MODEL_SOURCE_ICON  = 4451;    /* CarPlay / AA / Baidu icon */
     private static final int MODEL_TRACK_TITLE  = 3200025; /* Now Playing track title */
@@ -67,20 +69,26 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
         final LayoutContainerController headerContainer;
         final AxisConstraints headerCols;
         final IconController headerIcon;
+        final IconController headerCpIcon;
         final LayoutContainerController barContainer;
         final AxisConstraints barCols;
         final IconController barIcon;
+        final IconController barCpIcon;
 
         DrawerSlot(Object drawerRoot,
-                   LayoutContainerController headerContainer, AxisConstraints headerCols, IconController headerIcon,
-                   LayoutContainerController barContainer, AxisConstraints barCols, IconController barIcon) {
+                   LayoutContainerController headerContainer, AxisConstraints headerCols,
+                   IconController headerIcon, IconController headerCpIcon,
+                   LayoutContainerController barContainer, AxisConstraints barCols,
+                   IconController barIcon, IconController barCpIcon) {
             this.drawerRoot = drawerRoot;
             this.headerContainer = headerContainer;
             this.headerCols = headerCols;
             this.headerIcon = headerIcon;
+            this.headerCpIcon = headerCpIcon;
             this.barContainer = barContainer;
             this.barCols = barCols;
             this.barIcon = barIcon;
+            this.barCpIcon = barCpIcon;
         }
     }
 
@@ -116,6 +124,23 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
             }
             return drawers;
         }
+
+        public void executeCondition(int modelId, int screenId, HMIView[] views, int terminal) {
+            super.executeCondition(modelId, screenId, views, terminal);
+            if (modelId == MODEL_MUTE_COND) {
+                try {
+                    syncVisibilityFromCurrentState();
+                } catch (Throwable t) {
+                    Log.w(TAG, "mute badge sync failed: " + t);
+                }
+            }
+        }
+    }
+
+    /** Re-apply Dolby badge visibility using current audio format and stock mute state. */
+    public static void syncVisibilityFromCurrentState() {
+        applyVisibilityOnHmiThread(
+            SoundProcessingProfiles.getActiveHookFormat() == SoundProcessingProfiles.FMT_5_1_2);
     }
 
     /** Instrument tERMINALAUDIO drawer(s) returned by TerminalModeScreenFactory. */
@@ -161,24 +186,32 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
 
         AxisConstraints headerCols = null;
         IconController headerIcon = null;
+        IconController headerCpIcon = null;
         if (header != null) {
             headerIcon = DolbyAtmosIcon.createBadgeIcon(false);
             if (headerIcon != null) {
-                headerCols = attachToExpandedHeader(header, headerIcon, initial512);
+                IconController[] cpOut = new IconController[1];
+                headerCols = attachToExpandedHeader(header, headerIcon, initial512, cpOut);
                 if (headerCols == null) {
                     headerIcon = null;
+                } else {
+                    headerCpIcon = cpOut[0];
                 }
             }
         }
 
         AxisConstraints barCols = null;
         IconController barIcon = null;
+        IconController barCpIcon = null;
         if (bar != null) {
             barIcon = DolbyAtmosIcon.createBarIcon();
             if (barIcon != null) {
-                barCols = attachToCollapsedBar(bar, barIcon, initial512);
+                IconController[] cpOut = new IconController[1];
+                barCols = attachToCollapsedBar(bar, barIcon, initial512, cpOut);
                 if (barCols == null) {
                     barIcon = null;
+                } else {
+                    barCpIcon = cpOut[0];
                 }
             }
         }
@@ -189,8 +222,8 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
 
         DrawerSlot slot = new DrawerSlot(
             root,
-            headerIcon != null ? header : null, headerCols, headerIcon,
-            barIcon != null ? bar : null, barCols, barIcon
+            headerIcon != null ? header : null, headerCols, headerIcon, headerCpIcon,
+            barIcon != null ? bar : null, barCols, barIcon, barCpIcon
         );
         synchronized (LOCK) {
             SLOTS.add(slot);
@@ -245,8 +278,9 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
             DrawerSlot s = snapshot[i];
             if (s.headerContainer != null && s.headerIcon != null && s.headerCols != null) {
                 try {
-                    s.headerIcon.setVisible(show);
-                    s.headerCols.gaps[4] = show ? HEADER_GAP_SHOWN : 0;
+                    boolean showHeader = show && (s.headerCpIcon == null || s.headerCpIcon.isVisible());
+                    s.headerIcon.setVisible(showHeader);
+                    s.headerCols.gaps[4] = showHeader ? HEADER_GAP_SHOWN : 0;
                     relayoutContainer(s.headerContainer, s.headerIcon);
                 } catch (Throwable t) {
                     Log.w(TAG, "header badge update failed: " + t);
@@ -254,9 +288,10 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
             }
             if (s.barContainer != null && s.barIcon != null && s.barCols != null) {
                 try {
-                    s.barIcon.setVisible(show);
-                    s.barCols.gaps[3] = show ? BAR_GAP_LEFT_SHOWN : 0;
-                    s.barCols.gaps[4] = show ? BAR_GAP_RIGHT_SHOWN : BAR_GAP_STOCK;
+                    boolean showBar = show && (s.barCpIcon == null || s.barCpIcon.isVisible());
+                    s.barIcon.setVisible(showBar);
+                    s.barCols.gaps[3] = showBar ? BAR_GAP_LEFT_SHOWN : 0;
+                    s.barCols.gaps[4] = showBar ? BAR_GAP_RIGHT_SHOWN : BAR_GAP_STOCK;
                     relayoutContainer(s.barContainer, s.barIcon);
                 } catch (Throwable t) {
                     Log.w(TAG, "bar badge update failed: " + t);
@@ -326,7 +361,8 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
      */
     private static AxisConstraints attachToExpandedHeader(LayoutContainerController container,
                                                           IconController dolbyIcon,
-                                                          boolean initial512) {
+                                                          boolean initial512,
+                                                          IconController[] cpOut) {
         if (!(container.getLayoutManager() instanceof GridLayout)) return null;
         GridLayout oldGl = (GridLayout) container.getLayoutManager();
 
@@ -345,9 +381,11 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
             }
         }
         if (cpIcon == null || titleLbl == null) return null;
+        if (cpOut != null && cpOut.length > 0) cpOut[0] = cpIcon;
+        boolean showInit = initial512 && cpIcon.isVisible();
 
         AxisConstraints cols = new AxisConstraints(6);
-        cols.gaps     = new int[]{ 28, 0, 0, 15, initial512 ? HEADER_GAP_SHOWN : 0, 0, 28 };
+        cols.gaps     = new int[]{ 28, 0, 0, 15, showInit ? HEADER_GAP_SHOWN : 0, 0, 28 };
         cols.grow     = new float[]{ 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f };
         cols.min      = new int[]{ -1, -1, -1, -1, -1, 0 };
         cols.shrink   = new float[]{ 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f };
@@ -377,7 +415,7 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
             );
         }
 
-        dolbyIcon.setVisible(initial512);
+        dolbyIcon.setVisible(showInit);
         container.add(dolbyIcon);
         container.setLayoutManager(newGl);
         return cols;
@@ -394,7 +432,8 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
      */
     private static AxisConstraints attachToCollapsedBar(LayoutContainerController container,
                                                         IconController dolbyIcon,
-                                                        boolean initial512) {
+                                                        boolean initial512,
+                                                        IconController[] cpOut) {
         if (!(container.getLayoutManager() instanceof GridLayout)) return null;
         GridLayout oldGl = (GridLayout) container.getLayoutManager();
 
@@ -413,9 +452,11 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
             }
         }
         if (cpIcon == null || trackLbl == null) return null;
+        if (cpOut != null && cpOut.length > 0) cpOut[0] = cpIcon;
+        boolean showInit = initial512 && cpIcon.isVisible();
 
         AxisConstraints cols = new AxisConstraints(6);
-        cols.gaps     = new int[]{ 0, 0, 0, initial512 ? BAR_GAP_LEFT_SHOWN : 0, initial512 ? BAR_GAP_RIGHT_SHOWN : BAR_GAP_STOCK, 0, 0 };
+        cols.gaps     = new int[]{ 0, 0, 0, showInit ? BAR_GAP_LEFT_SHOWN : 0, showInit ? BAR_GAP_RIGHT_SHOWN : BAR_GAP_STOCK, 0, 0 };
         cols.grow     = new float[]{ 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f };
         cols.min      = new int[]{ 42, -1, -1, -1, -1, 42 };
         cols.shrink   = new float[]{ 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f };
@@ -445,7 +486,7 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
             );
         }
 
-        dolbyIcon.setVisible(initial512);
+        dolbyIcon.setVisible(showInit);
         container.add(dolbyIcon);
         container.setLayoutManager(newGl);
         return cols;

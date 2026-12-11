@@ -24,19 +24,12 @@ if [ "$#" -eq 0 ]; then
   IN_ARG="$PROJECT_DIR/build/wireless"
 elif [ "$#" -eq 1 ]; then
   IN_ARG="$1"
-elif [ "$#" -eq 3 ] && [ "$2" = --network-stage ]; then
-  IN_ARG="$1"
 else
-  echo "usage: $0 [hook build dir (default: build/wireless)] [--network-stage <verified network directory>]" >&2; exit 2
+  echo "usage: $0 [hook build dir (default: build/wireless)]" >&2; exit 2
 fi
 
 mkdir -p "$IN_ARG"
 IN="$(cd "$IN_ARG" && pwd)"
-NETWORK_STAGE=
-if [ "$#" -eq 3 ]; then
-  NETWORK_STAGE="$(cd "$3" && pwd)"
-  python3 "$SCRIPT_DIR/network_patcher.py" verify "$NETWORK_STAGE" > /dev/null
-fi
 
 export CARPLAY_BUILD_DATE="${CARPLAY_BUILD_DATE:-$(date +%Y-%m-%d)}"
 export CARPLAY_BUILD_STAMP="${CARPLAY_BUILD_STAMP:-$(date +%Y-%m-%d_%H%M)}"
@@ -192,6 +185,7 @@ done
 cp "$PROJECT_DIR/build/carplay_hook.jar" "$ROOT/mnt/app/eso/hmi/lsd/jars/carplay_hook.jar"
 cp "$PROJECT_DIR/build/carplay_hook_cn.jar" "$ROOT/mnt/app/eso/hmi/lsd/jars/"
 cp "$PROJECT_DIR/deploy/hmi/HMIEarlyAppsEvoHigh/2199999.png" "$ROOT/mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh/"
+cp "$PROJECT_DIR/deploy/hmi/carplay_dolby_atmos.png" "$ROOT/mnt/app/eso/hmi/lsd/images/"
 
 # custom.sh sets the on-unit modes; make the card copy match anyway.
 find "$ROOT" -type f -exec chmod 644 {} +

@@ -73,8 +73,10 @@ public final class SoundProcessingProfiles {
 
     /* Delay for one follow-up reconcile after a source switch (lets DSISound switch activeEntConn). */
     private static final long SOURCE_RECONCILE_DELAY_MS = 350L;
+    private static final long SURROUND_INFLIGHT_WINDOW_MS = 300L;
     private static final long RECONCILE_WINDOW_MS = 1500L;
     private static final int MAX_AMP_RESENDS = 2;
+    private static final int KEY_SOUND_PROCESSING = 1008;
 
     public interface UiListener {
         void onProfilesStateChanged();
@@ -128,9 +130,16 @@ public final class SoundProcessingProfiles {
     private static boolean desiredSurroundOn = true;
     private static int desiredSurroundLevel = 0;
     private static int desiredThreeD = 0;
+    /* In-flight commands sent to MOST (separate from MOST-confirmed amp* telemetry). */
+    private static boolean sentSurroundOn = true;
+    private static long surroundOnCmdSentAtMs;
+    private static int pendingSurroundTarget = UNSET;
+    private static long surroundCmdSentAtMs;
+    private static int sentThreeD = UNSET;
+    private static long threeDCmdSentAtMs;
     private static long reconcileUntilMs;
     private static int reconcileResendsLeft;
-    private static boolean applyingToAmp;
+    private static volatile boolean applyingToAmp;
     private static Timer reconcileTimer;
     private static TimerTask pendingReconcileTask;
 
@@ -172,6 +181,12 @@ public final class SoundProcessingProfiles {
             desiredSurroundOn = true;
             desiredSurroundLevel = 0;
             desiredThreeD = 0;
+            sentSurroundOn = true;
+            surroundOnCmdSentAtMs = 0L;
+            pendingSurroundTarget = UNSET;
+            surroundCmdSentAtMs = 0L;
+            sentThreeD = UNSET;
+            threeDCmdSentAtMs = 0L;
             reconcileUntilMs = 0L;
             reconcileResendsLeft = 0;
             applyingToAmp = false;
@@ -331,7 +346,10 @@ public final class SoundProcessingProfiles {
     public static void loadFromStorage() {
         registerStorageKeys();
         IStorageAccess st = storage();
-        int sp = CarPlaySettingsUi.storedSoundProcessing();
+        /* Read key 1008 directly from Tone's storage access because Tone Activator
+         * often calls loadFromStorage() before CarPlaySettingsUi.boot() sets its fw. */
+        int sp = (st != null) ? readInt(st, KEY_SOUND_PROCESSING, 1)
+                              : CarPlaySettingsUi.storedSoundProcessing();
         int gs = readInt(st, KEY_GEN_SURROUND, 0);
         int g3 = readInt(st, KEY_GEN_THREE_D, 0);
         int c20s = readInt(st, KEY_CP20_SURROUND, 0);
@@ -575,7 +593,9 @@ public final class SoundProcessingProfiles {
             changed = (carPlayConnected != connected);
             carPlayConnected = connected;
             if (!connected) {
-                carPlayAudioFocus = false;
+                /* Preserve carPlayAudioFocus across transient TMDevice INVALID -> ACTIVE
+                 * bounces while focus 48 stays held; resolveProfileLocked() already
+                 * returns PROFILE_GENERAL whenever !carPlayConnected. */
                 if (activeHookFormat != FMT_NONE) {
                     formatCleared = true;
                 }
@@ -612,11 +632,15 @@ public final class SoundProcessingProfiles {
         if (fmt < FMT_NONE || fmt > FMT_5_1_2) return;
         boolean changed;
         synchronized (LOCK) {
+            /* Ignore trailing non-empty hook format frames after CarPlay disconnect
+             * so they cannot re-arm carPlayConnected or bleed into Android Auto / CarLife. */
+            if (fmt != FMT_NONE && !carPlayConnected) {
+                return;
+            }
             changed = (activeHookFormat != fmt);
             activeHookFormat = fmt;
             if (fmt != FMT_NONE) {
                 lastCarPlayFormat = fmt;
-                carPlayConnected = true;
             }
         }
         if (changed) {
@@ -656,17 +680,25 @@ public final class SoundProcessingProfiles {
 
     static void onAmpSurroundOnReported(int value) {
         boolean needReconcile = false;
+        long now = System.currentTimeMillis();
         synchronized (LOCK) {
             ampSurroundOn = (value != 0) ? 1 : 0;
+            if ((value != 0) == sentSurroundOn) {
+                surroundOnCmdSentAtMs = 0L;
+            }
             if (!applyingToAmp && haveDesired && reconcileResendsLeft > 0
-                    && System.currentTimeMillis() < reconcileUntilMs
+                    && now < reconcileUntilMs
                     && ((value != 0) != desiredSurroundOn)) {
-                reconcileResendsLeft--;
-                needReconcile = true;
+                if ((now - surroundOnCmdSentAtMs) >= SURROUND_INFLIGHT_WINDOW_MS) {
+                    reconcileResendsLeft--;
+                    needReconcile = true;
+                } else {
+                    scheduleFollowUpReconcileLocked();
+                }
             }
         }
         if (needReconcile) {
-            postApplyToAmp();
+            postApplyToAmp(true);
         }
     }
 
@@ -674,14 +706,24 @@ public final class SoundProcessingProfiles {
         /* Ignore AbstractSoundRange's synthetic (val-1..val+1) placeholder before real limits arrive. */
         if (max < min || (max - min) < 3) return;
         boolean changed;
+        boolean needReapply = false;
         synchronized (LOCK) {
             changed = (!surroundLimitsKnown || surroundMin != min || surroundMax != max);
             surroundMin = min;
             surroundMax = max;
             surroundLimitsKnown = true;
+            if (changed) {
+                if (generalSurround != UNSET) generalSurround = clamp(generalSurround, min, max);
+                if (cp20Surround != UNSET) cp20Surround = clamp(cp20Surround, min, max);
+                if (cp51Surround != UNSET) cp51Surround = clamp(cp51Surround, min, max);
+                needReapply = haveDesired || activeProfile != PROFILE_GENERAL;
+            }
         }
         if (changed) {
             Log.i(TAG, "amplifier surround range: " + min + ".." + max);
+            if (needReapply) {
+                applyActiveProfile(false);
+            }
             notifyUi();
         }
     }
@@ -689,26 +731,38 @@ public final class SoundProcessingProfiles {
     static void onAmpSurroundLevelReported(int value) {
         boolean needReconcile = false;
         boolean capturedGeneral = false;
+        long now = System.currentTimeMillis();
         synchronized (LOCK) {
             ampSurroundLevel = value;
             ampSurroundLevelKnown = true;
+            if (value == pendingSurroundTarget) {
+                pendingSurroundTarget = UNSET;
+                surroundCmdSentAtMs = 0L;
+            }
             if (generalSurround == UNSET && activeProfile == PROFILE_GENERAL && ampSurroundOn != 0) {
-                generalSurround = clamp(value, surroundMin, surroundMax);
+                /* Preserve raw negative bipolar values before real limits (-9..+9) arrive. */
+                generalSurround = surroundLimitsKnown ? clamp(value, surroundMin, surroundMax) : value;
                 capturedGeneral = true;
             }
             if (!applyingToAmp && haveDesired && desiredSurroundOn && desiredSurroundLevel != UNSET
                     && reconcileResendsLeft > 0
-                    && System.currentTimeMillis() < reconcileUntilMs
+                    && now < reconcileUntilMs
                     && value != desiredSurroundLevel) {
-                reconcileResendsLeft--;
-                needReconcile = true;
+                if ((now - surroundCmdSentAtMs) >= SURROUND_INFLIGHT_WINDOW_MS) {
+                    reconcileResendsLeft--;
+                    needReconcile = true;
+                } else {
+                    /* Rapid rotary turn in flight: wait for MOST replies to settle,
+                     * then verify once via the follow-up reconcile instead of stacking deltas. */
+                    scheduleFollowUpReconcileLocked();
+                }
             }
         }
         if (capturedGeneral) {
             notifyUi();
         }
         if (needReconcile) {
-            postApplyToAmp();
+            postApplyToAmp(true);
         }
     }
 
@@ -716,26 +770,35 @@ public final class SoundProcessingProfiles {
         int clamped = clamp(value, HEIGHT_OFF, HEIGHT_HIGH);
         boolean needReconcile = false;
         boolean capturedGeneral = false;
+        long now = System.currentTimeMillis();
         synchronized (LOCK) {
             ampThreeD = clamped;
             ampThreeDKnown = true;
+            if (clamped == sentThreeD) {
+                sentThreeD = UNSET;
+                threeDCmdSentAtMs = 0L;
+            }
             if (generalThreeD == UNSET && activeProfile == PROFILE_GENERAL && ampSurroundOn != 0) {
                 generalThreeD = clamped;
                 capturedGeneral = true;
             }
             if (!applyingToAmp && haveDesired && desiredSurroundOn && desiredThreeD != UNSET
                     && reconcileResendsLeft > 0
-                    && System.currentTimeMillis() < reconcileUntilMs
+                    && now < reconcileUntilMs
                     && clamped != desiredThreeD) {
-                reconcileResendsLeft--;
-                needReconcile = true;
+                if ((now - threeDCmdSentAtMs) >= SURROUND_INFLIGHT_WINDOW_MS) {
+                    reconcileResendsLeft--;
+                    needReconcile = true;
+                } else {
+                    scheduleFollowUpReconcileLocked();
+                }
             }
         }
         if (capturedGeneral) {
             notifyUi();
         }
         if (needReconcile) {
-            postApplyToAmp();
+            postApplyToAmp(true);
         }
     }
 
@@ -760,6 +823,9 @@ public final class SoundProcessingProfiles {
         if (!carPlayAudioFocus || !carPlayConnected) {
             return PROFILE_GENERAL;
         }
+        if (!CarPlaySettingsUi.isSpatialEnabled()) {
+            return PROFILE_CP_2_0;
+        }
         int fmt = (activeHookFormat != FMT_NONE) ? activeHookFormat : lastCarPlayFormat;
         if (fmt == FMT_5_1_2 && isAmp512()) {
             return PROFILE_CP_5_1_2;
@@ -773,6 +839,7 @@ public final class SoundProcessingProfiles {
     public static void applyActiveProfile(boolean scheduleFollowUp) {
         if (!SoundControlUi.surroundSupported()) return;
         boolean amp512 = isAmp512();
+        boolean boseAmp = SoundControlUi.boseAudioPilotAmp();
         int upmix = getCp20Upmix();
         int profile;
         boolean wantOn;
@@ -793,6 +860,10 @@ public final class SoundProcessingProfiles {
                 wantThreeD = (generalThreeD != UNSET)
                     ? clamp(generalThreeD, HEIGHT_OFF, HEIGHT_HIGH)
                     : (ampThreeDKnown ? clamp(ampThreeD, HEIGHT_OFF, HEIGHT_HIGH) : UNSET);
+                /* On Bose (17/18/19), THREE_D_MODE_CHOICE is the AudioPilot DSP gate (no separate SurroundOnOff). */
+                if (wantOn && boseAmp && (wantThreeD == UNSET || wantThreeD <= HEIGHT_OFF)) {
+                    wantThreeD = HEIGHT_LOW;
+                }
             } else if (profile == PROFILE_CP_2_0) {
                 wantSurround = (upmix != CarPlaySettingsUi.LEVEL_OFF)
                     ? surroundMin
@@ -835,12 +906,15 @@ public final class SoundProcessingProfiles {
             }
         }
 
+        if (profile != PROFILE_GENERAL) {
+            SoundControlUi.cancelBootSurroundRestore();
+        }
         if (profileChanged) {
             Log.i(TAG, "active profile -> " + profileName(profile)
                 + " (dsp=" + (wantOn ? "on" : "off")
                 + " surr=" + wantSurround + " 3d=" + wantThreeD + ")");
         }
-        postApplyToAmp();
+        postApplyToAmp(false);
     }
 
     private static void cancelReconcileTaskLocked() {
@@ -861,7 +935,7 @@ public final class SoundProcessingProfiles {
                     if (pendingReconcileTask != this) return;
                     pendingReconcileTask = null;
                 }
-                postApplyToAmp();
+                postApplyToAmp(true);
             }
         };
         pendingReconcileTask = task;
@@ -872,7 +946,7 @@ public final class SoundProcessingProfiles {
         }
     }
 
-    private static void postApplyToAmp() {
+    private static void postApplyToAmp(final boolean isReconcile) {
         IFrameworkAccess f = fw;
         if (f == null) f = SoundControlUi.getFramework();
         if (f == null || f.getHMIService() == null) return;
@@ -880,7 +954,7 @@ public final class SoundProcessingProfiles {
         if (d == null) return;
         Runnable job = new Runnable() {
             public void run() {
-                applyDesiredOnHmiThread();
+                applyDesiredOnHmiThread(isReconcile);
             }
         };
         if (d.isDispatchThread()) {
@@ -892,57 +966,80 @@ public final class SoundProcessingProfiles {
     }
 
     static void applyDesiredOnHmiThread() {
+        applyDesiredOnHmiThread(false);
+    }
+
+    static void applyDesiredOnHmiThread(boolean isReconcile) {
         if (!SoundControlUi.surroundSupported()) return;
         boolean wantOn;
         int wantSurround;
         int wantThreeD;
         int curOn;
+        boolean effOn;
         int curSurround;
         boolean curSurroundKnown;
+        int surrBase;
         int curThreeD;
         boolean curThreeDKnown;
+        boolean threeDInFlightSame;
+        long now = System.currentTimeMillis();
         synchronized (LOCK) {
             if (!haveDesired) return;
             wantOn = desiredSurroundOn;
             wantSurround = desiredSurroundLevel;
             wantThreeD = desiredThreeD;
             curOn = ampSurroundOn;
+            boolean onInFlight = !isReconcile && surroundOnCmdSentAtMs > 0L
+                && (now - surroundOnCmdSentAtMs) < SURROUND_INFLIGHT_WINDOW_MS;
+            effOn = onInFlight ? sentSurroundOn : (curOn != 0);
             curSurround = ampSurroundLevel;
             curSurroundKnown = ampSurroundLevelKnown;
+            boolean surrInFlight = !isReconcile && pendingSurroundTarget != UNSET
+                && surroundCmdSentAtMs > 0L
+                && (now - surroundCmdSentAtMs) < SURROUND_INFLIGHT_WINDOW_MS;
+            surrBase = surrInFlight ? pendingSurroundTarget
+                : (curSurroundKnown ? curSurround : UNSET);
             curThreeD = ampThreeD;
             curThreeDKnown = ampThreeDKnown;
+            threeDInFlightSame = !isReconcile && sentThreeD == wantThreeD
+                && threeDCmdSentAtMs > 0L
+                && (now - threeDCmdSentAtMs) < SURROUND_INFLIGHT_WINDOW_MS;
         }
 
         applyingToAmp = true;
         try {
             boolean turnedOn = false;
             /* 1. SurroundOnOff: ONLY send when state actually differs (avoids ~1 s Alpine B&O mute). */
-            if ((curOn != 0) != wantOn) {
+            if (effOn != wantOn) {
                 SoundControlUi.applySurroundOnOffFromProfile(wantOn);
-                synchronized (LOCK) { ampSurroundOn = wantOn ? 1 : 0; }
+                synchronized (LOCK) {
+                    sentSurroundOn = wantOn;
+                    surroundOnCmdSentAtMs = System.currentTimeMillis();
+                }
                 turnedOn = wantOn;
             }
             if (wantOn) {
                 /* 2. Surround level (seamless delta via stock SurroundRange). */
-                if (wantSurround != UNSET && (!curSurroundKnown || curSurround != wantSurround)) {
-                    int base = curSurroundKnown ? curSurround : SoundControlUi.getAmpSurroundLevelValue();
+                if (wantSurround != UNSET) {
+                    int base = (surrBase != UNSET) ? surrBase : SoundControlUi.getAmpSurroundLevelValue();
                     int delta = wantSurround - base;
                     if (delta != 0) {
+                        synchronized (LOCK) {
+                            pendingSurroundTarget = wantSurround;
+                            surroundCmdSentAtMs = System.currentTimeMillis();
+                        }
                         SoundControlUi.applySurroundLevelDeltaFromProfile(delta);
-                    }
-                    synchronized (LOCK) {
-                        ampSurroundLevel = wantSurround;
-                        ampSurroundLevelKnown = true;
                     }
                 }
                 /* 3. 3D effect / Height level (seamless choice via stock ThreeDMode). */
                 boolean forceThreeDAfterOn = turnedOn && SoundControlUi.separateThreeDGatingAmp();
-                if (wantThreeD != UNSET && (forceThreeDAfterOn || !curThreeDKnown || curThreeD != wantThreeD)) {
-                    SoundControlUi.applyThreeDModeFromProfile(wantThreeD);
+                if (wantThreeD != UNSET && (forceThreeDAfterOn
+                        || (!threeDInFlightSame && (!curThreeDKnown || curThreeD != wantThreeD)))) {
                     synchronized (LOCK) {
-                        ampThreeD = wantThreeD;
-                        ampThreeDKnown = true;
+                        sentThreeD = wantThreeD;
+                        threeDCmdSentAtMs = System.currentTimeMillis();
                     }
+                    SoundControlUi.applyThreeDModeFromProfile(wantThreeD);
                 }
             }
         } catch (Throwable t) {
