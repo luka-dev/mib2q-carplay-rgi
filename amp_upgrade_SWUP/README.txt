@@ -4,7 +4,9 @@ J525 discrete 5.1.2 firmware upgrade SWUP package (version 0420) for:
 
 Built and BB'06-signed by tools/patch_amp_512_swup.py:
   - V850 SinkNr 0x32 MOST labels 0x13/0x14 -> 0x0D/0x0F (TFL/TFR)
-  - V850 outer_api18_writer & matrix hooks (3D Effect height gain, true 3D-off, clean 5.1/5.1.2 matrix)
+  - V850 outer_api18_writer hook (Surround Level stock on pair_b[0..7]; Height pair_b[8..9]:
+    true 3D Off = -100 dB, Linear/Low = 0 dB, Med = +3 dB, High = +6 dB in Bank 2)
+  - V850 matrix hook (clean L/R/C/Rear/Effect without crosstalk; hardware Bus_LFE 33-66 Hz sub crossover kept stock)
   - V850 C4AB7 loudness flattened to 0.0 dB
   - SHARC graph schedule [deint44, deint45, first_b], Symphoria LCNTR=3 isolation, and
     discrete height copy/zero hook @ SW 0x133410 (free Block 0 SRAM gap)

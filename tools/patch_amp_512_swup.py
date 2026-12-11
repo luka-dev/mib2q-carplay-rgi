@@ -4,14 +4,20 @@
 Reads the verified stock PA00003_1420_Apl.bin from amp_rollback_SWUP/, applies:
   1. V850 SinkNr 0x32 MOST channel labels: 0x13/0x14 (BCL/BCR) -> 0x0D/0x0F (TFL/TFR)
   2. V850 outer_api18_writer hook (0x000AA7DA -> cave 0x000EE840):
-     - Bank 2 (SinkNr 0x32, 5.1.2): scale discrete Height pair_b[8:10] by MMI 3D Effect:
-       Off (row 1) = 0.0 dB, Low (row 2) = +2.0 dB, Med (row 3) = +4.0 dB, High (row 4) = +6.0 dB.
-     - Bank 1 & 2 (5.1 & 5.1.2) when MMI 3D Effect = Off (row 1): mute Symphoria pair_b
-       (-100 dB) so 3D Effect = Off is true 3D-off without Symphoria bleed.
+     - Leaves pair_b[0..7] (r12 <= 15, Symphoria Surround) on stock path so MMI Surround Level
+       slider works normally at all 3D Effect settings.
+     - Bank 1 & 2 (5.1 & 5.1.2) on Height pair_b[8..9] (r12 = 17, 19):
+       * MMI 3D Effect = Off (r27 == 1): true mute -100 dB (0.0f) so 3D Off actually turns off
+         ceiling/height speakers.
+       * Bank 1 (5.1) Low/Med/High/Bypass: stock Symphoria 3D.
+       * Bank 2 (5.1.2) discrete Height: Bypass (r27 == 0) = 0.0 dB (flat linear),
+         Low (r27 == 2) = 0.0 dB, Med (r27 == 3) = +3.0 dB, High (r27 == 4) = +6.0 dB.
   3. V850 matrix writer hook (loc_A9138 @ 0x000A9138 -> cave 0x000EE8B0):
-     - Bank 1 & 2 (5.1 & 5.1.2): eliminate crosstalk in matrix (out <= 3 mutes in != out,
-       removing C->L/R, L/R->C, and L/R/C/Ls/Rs->LFE bleed; out >= 4 mutes in <= 1,
-       removing Front L/R -> Ls/Rs/Effect bleed). Stereo Bank 0 untouched.
+     - Bank 1 & 2 (5.1 & 5.1.2): eliminate mid/high crosstalk in matrix while preserving
+       hardware Bus_LFE (out == 3) 33-66 Hz subwoofer bass management (doors R21/R23 have
+       HP 62 Hz, sub R211 has LP 66 Hz): out <= 2 mutes in != out (removing C->L/R and
+       L/R->C bleed); out == 3 (Bus_LFE) stays 100% stock; out >= 4 mutes in <= 1
+       (removing Front L/R -> Ls/Rs/Effect -3 dB bleed). Stereo Bank 0 untouched.
   4. V850 C4AB7 loudness builder patch (0x000A8984):
      - Replace `ld.h [r18], r17` with `mov r0, r17; nop` so all 16 volume banks of C4AB7
        (55 Hz / 10 kHz / 4.5 kHz) are built flat at 0.0 dB without ODIS-E dataset flash.
@@ -66,6 +72,11 @@ DEFAULT_RSA_MODULUS = (
 APL_BASE = 0x040000
 SHARC_APL_OFF = 0x001014
 SHARC_LEN = sharc_ex.SHARC_LENGTH  # 0x27764
+# Alpine custom SHARC boot kernel (0x08C0D1..0x08C07A) accumulates all 32-bit SPI words
+# from 0x0000 through the tag=0 FINAL_INIT 12-byte header into R15, negates it (-sum),
+# and stores it to DM(0x0BDFFF). V850 sub_AD0AC (Flash 0x000AD0D4) checks == 0xE5BD746D;
+# any mismatch triggers sub_DD2D4(1, 0x10) -> sub_DEB50 (I2C hardware shutdown of all Class-D ICs).
+STOCK_SHARC_BOOT_CHECKSUM = 0xE5BD746D
 
 
 def crc16_ccitt_false(data: bytes, init: int = 0xFFFF) -> int:
@@ -109,30 +120,40 @@ def patch_v850(buf: bytearray) -> None:
     buf[hook_off : hook_off + 4] = v850_jr32(hook_pc, cave1_pc)
 
     # Cave 1 (0x000EE840):
+    #   Only intercept Height pair_b[8..9] (odd r12 > 15, i.e. 17 & 19).
+    #   pair_b[0..7] (r12 <= 15) stay on stock path so MMI Surround Level works normally.
+    #   During source/bank transition mute (gp-0x4190 == 0xFF), stay on stock -100 dB mute
+    #   so Height speakers never click/pop on input switch.
     #   andi 1, r12, r1       ; 0x0ecc 0x0001 -> only pair_b (odd r12)
-    #   bz normal
+    #   bz normal             ; cond=0x2
+    #   cmp 15, r12           ; 0x626f -> r12 > 15 means pair_b[8..9] (17, 19)
+    #   ble normal            ; cond=0x7 (pair_b[0..7] -> stock Surround Level!)
+    #   ld.bu -0x4190[gp], r1 ; 84 0f 71 be -> transition state (0xFF = mute)
+    #   addi -255, r1, r1     ; 0x0e01 0xff01 -> Z=1 iff state == 0xFF
+    #   bz normal             ; cond=0x2 (preserve stock -100 dB transition mute)
     #   ld.bu -0x3D90[gp], r1 ; 84 0f 71 c2 -> matrix bank (0=2.0, 1=5.1, 2=5.1.2)
     #   cmp 1, r1             ; 0x0a61 -> Bank >= 1?
-    #   blt normal            ; cond=0x6
-    #   cmp 15, r12           ; 0x626f -> r12 > 15 means pair_b[8..9] (17, 19)
-    #   ble check_true_3d_off ; cond=0x7
-    #   cmp 2, r1             ; 0x0a62 -> Bank 2 only for discrete Height
-    #   bnz check_true_3d_off ; cond=0xA (Bank 1 5.1: apply 3D Off mute to pair_b[8..9] too)
-    #   cmp 1, r27            ; 0xda61 -> r27 <= 1 (Off / bypass) -> 0.0 dB
+    #   blt normal            ; cond=0x6 (Stereo Bank 0 untouched)
+    #   cmp 1, r27            ; 0xda61 -> Row 1 (MMI 3D Effect = Off)?
+    #   bnz not_3d_off        ; cond=0xA
+    #   movea -1000, r0, r11  ; 0x5e20 0xfc18 -> true mute 0.0f (-100 dB) for Height L/R
+    #   jr 0x000AA822
+    # not_3d_off:
+    #   cmp 2, r1             ; 0x0a62 -> Bank 2 (5.1.2) only for discrete Height scaling
+    #   bnz normal            ; cond=0xA (Bank 1 5.1 Low/Med/High/Bypass -> stock)
+    #   cmp 2, r27            ; 0xda62 -> r27 <= 2 (Bypass=0 or Low=2; Off=1 handled above) -> 0.0 dB
     #   ble height_zero       ; cond=0x7
-    #   addi -1, r27, r11     ; 0x5e1b 0xffff -> 1 (Low), 2 (Med), 3 (High)
-    #   shl 2, r11            ; 0x5ac2 -> *4
-    #   mov r11, r1           ; 0x080b
-    #   shl 2, r1             ; 0x0ac2 -> *16
-    #   add r1, r11           ; 0x59c1 -> *20 -> +2.0 / +4.0 / +6.0 dB
+    #   addi -2, r27, r11     ; 0x5e1b 0xfffe -> 1 (Med), 2 (High)
+    #   shl 1, r11            ; 0x5ac1 -> *2
+    #   mov r11, r1           ; 0x080b -> r1 = *2
+    #   shl 2, r1             ; 0x0ac2 -> r1 = *8
+    #   add r1, r11           ; 0x59c1 -> r11 = *10
+    #   mov r11, r1           ; 0x080b -> r1 = *10
+    #   shl 1, r1             ; 0x0ac1 -> r1 = *20
+    #   add r1, r11           ; 0x59c1 -> r11 = *30 (+3.0 dB Med, +6.0 dB High)
     #   jr 0x000AA822
     # height_zero:
-    #   mov r0, r11           ; 0x5800 -> 0.0 dB
-    #   jr 0x000AA822
-    # check_true_3d_off:
-    #   cmp 1, r27            ; 0xda61 -> Row 1 (MMI 3D Effect = Off)
-    #   bnz normal            ; cond=0xA
-    #   movea -1000, r0, r11  ; 0x5e20 0xfc18 -> mute Symphoria pair_b (-100 dB)
+    #   mov r0, r11           ; 0x5800 -> 0.0 dB (unity 1.0f)
     #   jr 0x000AA822
     # normal:
     #   cmp r0, r27           ; 0xd9e0
@@ -142,42 +163,47 @@ def patch_v850(buf: bytearray) -> None:
     #   jr 0x000AA7DE
     c1 = bytearray()
     pc1 = lambda: cave1_pc + len(c1)
-    c1 += struct.pack("<HH", 0x0ECC, 0x0001)
-    bz1 = len(c1); c1 += b"\x00\x00"
-    c1 += bytes.fromhex("84 0f 71 c2")
-    c1 += struct.pack("<H", 0x0A61)  # cmp 1, r1
-    blt1 = len(c1); c1 += b"\x00\x00"
-    c1 += struct.pack("<H", 0x626F)  # cmp 15, r12
-    ble_3d = len(c1); c1 += b"\x00\x00"
-    c1 += struct.pack("<H", 0x0A62)  # cmp 2, r1
-    bnz_3d = len(c1); c1 += b"\x00\x00"
-    c1 += struct.pack("<H", 0xDA61)  # cmp 1, r27
-    ble_hz = len(c1); c1 += b"\x00\x00"
-    c1 += struct.pack("<HH", 0x5E1B, 0xFFFF)  # addi -1, r27, r11
-    c1 += struct.pack("<H", 0x5AC2)  # shl 2, r11
-    c1 += struct.pack("<H", 0x080B)  # mov r11, r1
-    c1 += struct.pack("<H", 0x0AC2)  # shl 2, r1
-    c1 += struct.pack("<H", 0x59C1)  # add r1, r11
+    c1 += struct.pack("<HH", 0x0ECC, 0x0001)  # andi 1, r12, r1
+    bz1 = len(c1); c1 += b"\x00\x00"          # bz normal
+    c1 += struct.pack("<H", 0x626F)           # cmp 15, r12
+    ble_surr = len(c1); c1 += b"\x00\x00"     # ble normal (keep pair_b[0..7] stock!)
+    c1 += bytes.fromhex("84 0f 71 be")        # ld.bu -0x4190[gp], r1 (transition state)
+    c1 += struct.pack("<HH", 0x0E01, 0xFF01)  # addi -255, r1, r1 (Z=1 iff 0xFF mute)
+    bz_mute = len(c1); c1 += b"\x00\x00"      # bz normal
+    c1 += bytes.fromhex("84 0f 71 c2")        # ld.bu -0x3D90[gp], r1
+    c1 += struct.pack("<H", 0x0A61)           # cmp 1, r1
+    blt_bank = len(c1); c1 += b"\x00\x00"     # blt normal
+    c1 += struct.pack("<H", 0xDA61)           # cmp 1, r27
+    bnz_off = len(c1); c1 += b"\x00\x00"      # bnz not_3d_off
+    c1 += struct.pack("<HH", 0x5E20, 0xFC18)  # movea -1000, r0, r11 (-100 dB = 0.0f)
+    c1 += v850_jr32(pc1(), 0x000AA822)
+
+    not_off_pc = pc1()
+    c1[bnz_off : bnz_off + 2] = v850_bcond(0xA, cave1_pc + bnz_off, not_off_pc)
+    c1 += struct.pack("<H", 0x0A62)           # cmp 2, r1
+    bnz_b2 = len(c1); c1 += b"\x00\x00"       # bnz normal
+    c1 += struct.pack("<H", 0xDA62)           # cmp 2, r27
+    ble_hz = len(c1); c1 += b"\x00\x00"       # ble height_zero
+    c1 += struct.pack("<HH", 0x5E1B, 0xFFFE)  # addi -2, r27, r11
+    c1 += struct.pack("<H", 0x5AC1)           # shl 1, r11 (*2)
+    c1 += struct.pack("<H", 0x080B)           # mov r11, r1
+    c1 += struct.pack("<H", 0x0AC2)           # shl 2, r1 (*8)
+    c1 += struct.pack("<H", 0x59C1)           # add r1, r11 (*10)
+    c1 += struct.pack("<H", 0x080B)           # mov r11, r1
+    c1 += struct.pack("<H", 0x0AC1)           # shl 1, r1 (*20)
+    c1 += struct.pack("<H", 0x59C1)           # add r1, r11 (*30: +3 / +6 dB)
     c1 += v850_jr32(pc1(), 0x000AA822)
 
     hz_pc = pc1()
     c1[ble_hz : ble_hz + 2] = v850_bcond(0x7, cave1_pc + ble_hz, hz_pc)
-    c1 += struct.pack("<H", 0x5800)  # mov r0, r11
-    c1 += v850_jr32(pc1(), 0x000AA822)
-
-    chk3d_pc = pc1()
-    c1[ble_3d : ble_3d + 2] = v850_bcond(0x7, cave1_pc + ble_3d, chk3d_pc)
-    c1[bnz_3d : bnz_3d + 2] = v850_bcond(0xA, cave1_pc + bnz_3d, chk3d_pc)
-    c1 += struct.pack("<H", 0xDA61)  # cmp 1, r27
-    bnz2 = len(c1); c1 += b"\x00\x00"
-    c1 += struct.pack("<HH", 0x5E20, 0xFC18)  # movea -1000, r0, r11
+    c1 += struct.pack("<H", 0x5800)           # mov r0, r11 (0.0 dB)
     c1 += v850_jr32(pc1(), 0x000AA822)
 
     norm1_pc = pc1()
-    for pos, cond in ((bz1, 0x2), (blt1, 0x6), (bnz2, 0xA)):
+    for pos, cond in ((bz1, 0x2), (ble_surr, 0x7), (bz_mute, 0x2), (blt_bank, 0x6), (bnz_b2, 0xA)):
         c1[pos : pos + 2] = v850_bcond(cond, cave1_pc + pos, norm1_pc)
 
-    c1 += bytes.fromhex("e0 d9")  # cmp r0, r27
+    c1 += bytes.fromhex("e0 d9")              # cmp r0, r27
     bgt1 = len(c1); c1 += b"\x00\x00"
     c1 += v850_jr32(pc1(), 0x000AA822)
     after1_pc = pc1()
@@ -204,11 +230,12 @@ def patch_v850(buf: bytearray) -> None:
     #   ld.bu -0x3D90[gp], r1 ; 84 0f 71 c2 -> Bank 1 (5.1) or Bank 2 (5.1.2)
     #   cmp 1, r1             ; 0x0a61
     #   blt mnorm             ; cond=0x6 (Stereo Bank 0 untouched)
-    #   cmp 3, r13            ; 0x6a63 -> out <= 3 (BusL/BusR/BusC/BusLFE)
-    #   bgt check_rear        ; cond=0xF
-    #   cmp r13, r26          ; 0xd1ed -> in == out?
+    #   cmp 3, r13            ; 0x6a63 -> compare out vs 3 (BusLFE)
+    #   bz mnorm              ; cond=0x2 (BusLFE stays 100% stock hardware 33-66 Hz bass management)
+    #   bgt check_rear        ; cond=0xF (out >= 4: BusLs/BusRs/Bus7/Bus8)
+    #   cmp r13, r26          ; 0xd1ed -> out <= 2 (BusL/BusR/BusC): in == out?
     #   bz mnorm              ; cond=0x2
-    #   movea -1000, r0, r12  ; 0x6620 0xfc18 -> mute ALL off-diagonal bleed into L/R/C/LFE (incl. Ls/Rs->LFE)
+    #   movea -1000, r0, r12  ; 0x6620 0xfc18 -> mute C->L/R and L/R->C crosstalk
     #   br mnorm              ; cond=0x5
     # check_rear:
     #   cmp 1, r26            ; 0xd261 -> in <= 1 (Front L/R)
@@ -222,7 +249,8 @@ def patch_v850(buf: bytearray) -> None:
     c2 += bytes.fromhex("84 0f 71 c2")
     c2 += struct.pack("<H", 0x0A61)  # cmp 1, r1
     m_blt_bank = len(c2); c2 += b"\x00\x00"
-    c2 += struct.pack("<H", 0x6A63)  # cmp 3, r13 (out <= 3)
+    c2 += struct.pack("<H", 0x6A63)  # cmp 3, r13 (compare out vs BusLFE)
+    m_bz_lfe = len(c2); c2 += b"\x00\x00"
     m_bgt_rear = len(c2); c2 += b"\x00\x00"
     c2 += struct.pack("<H", 0xD1ED)  # cmp r13, r26 (in == out)
     m_bz_diag = len(c2); c2 += b"\x00\x00"
@@ -238,6 +266,7 @@ def patch_v850(buf: bytearray) -> None:
     mnorm_pc = pc2()
     for pos, cond in (
         (m_blt_bank, 0x6),
+        (m_bz_lfe, 0x2),
         (m_bz_diag, 0x2),
         (m_br_done, 0x5),
         (m_bgt_in, 0xF),
@@ -254,11 +283,171 @@ def patch_v850(buf: bytearray) -> None:
     assert buf[c4_off : c4_off + 4] == struct.pack("<HH", 0x8F32, 0x0000), "Unexpected bytes at 0x068984"
     buf[c4_off : c4_off + 4] = struct.pack("<HH", 0x8800, 0x0000)
 
+    _verify_v850_caves(bytes(buf))
     print(
-        f"[+] Patched V850: Sink 0x32 -> 0x0D/0x0F, C4AB7 flat 0 dB, "
+        f"[+] Patched & verified V850: Sink 0x32 -> 0x0D/0x0F, C4AB7 flat 0 dB, "
         f"pair_b cave ({len(c1)} B @ 0x{cave1_pc:06X}), "
-        f"matrix cave ({len(c2)} B @ 0x{cave2_pc:06X})"
+        f"matrix cave ({len(c2)} B @ 0x{cave2_pc:06X}, Bus_LFE stock)"
     )
+
+
+def _exec_v850_cave(
+    buf: bytes,
+    entry_pc: int,
+    regs: dict[int, int],
+    bank: int,
+    exits: set[int],
+    trans_state: int = 0x5A,
+) -> tuple[int, dict[int, int]]:
+    """Minimal exact V850 machine-code emulator for verifying Cave 1 & Cave 2 bytes."""
+    r = {i: 0 for i in range(32)}
+    for k, v in regs.items():
+        r[k] = v & 0xFFFFFFFF
+    pc = entry_pc
+    z_flag = s_flag = ov_flag = False
+    for _ in range(64):
+        if pc in exits:
+            return pc, r
+        off = pc - APL_BASE
+        hw = struct.unpack_from("<H", buf, off)[0]
+        r[0] = 0
+        if (hw & 0xFFC0) == 0x0780:  # JR disp22 (r2 == 0)
+            w1 = struct.unpack_from("<H", buf, off + 2)[0]
+            disp = ((hw & 0x3F) << 16) | (w1 & 0xFFFE)
+            if disp & (1 << 21):
+                disp -= 1 << 22
+            pc = (pc + disp) & 0xFFFFFFFF
+        elif (hw & 0x0780) == 0x0580:  # Bcond disp9
+            cond = hw & 0xF
+            d9 = (((hw >> 11) & 0x1F) << 4) | (((hw >> 4) & 0x7) << 1)
+            if d9 & 0x100:
+                d9 -= 0x200
+            lt = s_flag != ov_flag
+            take = {
+                0x2: z_flag,              # bz
+                0x5: True,                # br
+                0x6: lt,                  # blt
+                0x7: z_flag or lt,        # ble
+                0xA: not z_flag,          # bnz
+                0xF: (not z_flag) and (not lt),  # bgt
+            }[cond]
+            pc = (pc + (d9 if take else 2)) & 0xFFFFFFFF
+        elif hw == 0x0F84 and struct.unpack_from("<H", buf, off + 2)[0] == 0xC271:  # ld.bu -0x3D90[gp], r1
+            r[1] = bank & 0xFF
+            pc += 4
+        elif hw == 0x0F84 and struct.unpack_from("<H", buf, off + 2)[0] == 0xBE71:  # ld.bu -0x4190[gp], r1
+            r[1] = trans_state & 0xFF
+            pc += 4
+        elif (hw & 0x07E0) in (0x0600, 0x0620, 0x06C0):  # addi / movea / andi
+            w1 = struct.unpack_from("<H", buf, off + 2)[0]
+            op = (hw >> 5) & 0x3F
+            r2 = (hw >> 11) & 0x1F
+            r1 = hw & 0x1F
+            s16 = w1 - 0x10000 if (w1 & 0x8000) else w1
+            if op == 0x36:  # andi
+                val = (r[r1] & w1) & 0xFFFFFFFF
+                r[r2] = val
+                z_flag, s_flag, ov_flag = (val == 0), False, False
+            elif op == 0x31:  # movea (no flags)
+                r[r2] = (r[r1] + s16) & 0xFFFFFFFF
+            elif op == 0x30:  # addi
+                a = r[r1] - 0x100000000 if r[r1] & 0x80000000 else r[r1]
+                res = a + s16
+                val = res & 0xFFFFFFFF
+                r[r2] = val
+                z_flag = val == 0
+                s_flag = bool(val & 0x80000000)
+                ov_flag = res < -0x80000000 or res > 0x7FFFFFFF
+            pc += 4
+        else:
+            op = (hw >> 5) & 0x3F
+            r2 = (hw >> 11) & 0x1F
+            r1 = hw & 0x1F
+            s5 = r1 - 32 if (r1 & 16) else r1
+            a = r[r2] - 0x100000000 if r[r2] & 0x80000000 else r[r2]
+            if op == 0x13:  # cmp imm5, reg2 (reg2 - imm5)
+                res = a - s5
+                val = res & 0xFFFFFFFF
+                z_flag, s_flag = (val == 0), bool(val & 0x80000000)
+                ov_flag = res < -0x80000000 or res > 0x7FFFFFFF
+            elif op == 0x0F:  # cmp reg1, reg2 (reg2 - reg1)
+                b = r[r1] - 0x100000000 if r[r1] & 0x80000000 else r[r1]
+                res = a - b
+                val = res & 0xFFFFFFFF
+                z_flag, s_flag = (val == 0), bool(val & 0x80000000)
+                ov_flag = res < -0x80000000 or res > 0x7FFFFFFF
+            elif op == 0x00:  # mov reg1, reg2
+                r[r2] = r[r1]
+            elif op == 0x0E:  # add reg1, reg2
+                b = r[r1] - 0x100000000 if r[r1] & 0x80000000 else r[r1]
+                res = a + b
+                val = res & 0xFFFFFFFF
+                r[r2] = val
+                z_flag, s_flag = (val == 0), bool(val & 0x80000000)
+                ov_flag = res < -0x80000000 or res > 0x7FFFFFFF
+            elif op == 0x16:  # shl imm5, reg2
+                val = (r[r2] << r1) & 0xFFFFFFFF
+                r[r2] = val
+                z_flag, s_flag, ov_flag = (val == 0), bool(val & 0x80000000), False
+            else:
+                raise AssertionError(f"Unsupported V850 opcode 0x{hw:04X} @ 0x{pc:06X}")
+            pc += 2
+    raise AssertionError(f"V850 cave @ 0x{entry_pc:06X} did not terminate")
+
+
+def _verify_v850_caves(buf: bytes) -> None:
+    """Exhaustively execute Cave 1 (3 banks x 5 rows x 20 slots) and Cave 2 (3 banks x 8x8 cells)."""
+    def s32(v: int) -> int:
+        return v - 0x100000000 if v & 0x80000000 else v
+
+    # Cave 1 verification via hook site 0x000AA7DA (all 3 transition states x 3 banks x 5 rows x 20 slots)
+    for trans_state in (0x5A, 0xAA, 0xFF):
+        for bank in (0, 1, 2):
+            for r27 in (0, 1, 2, 3, 4):
+                for r12 in range(20):
+                    init_r11 = -1000 if trans_state == 0xFF else 77
+                    exit_pc, regs = _exec_v850_cave(
+                        buf, 0x000AA7DA, {11: init_r11, 12: r12, 27: r27}, bank, {0x000AA7DE, 0x000AA822},
+                        trans_state=trans_state,
+                    )
+                    r11 = s32(regs[11])
+                    is_height_b = (r12 in (17, 19))
+                    if not is_height_b or bank == 0 or trans_state == 0xFF:
+                        assert r11 == init_r11, (
+                            f"Cave1 mutated stock/mute path state={trans_state:#x} bank={bank} r27={r27} r12={r12}: {r11}"
+                        )
+                        assert exit_pc == (0x000AA7DE if r27 > 0 else 0x000AA822)
+                    elif r27 == 1:
+                        assert r11 == -1000 and exit_pc == 0x000AA822, f"Cave1 3D-Off failed: bank={bank} r12={r12}"
+                    elif bank == 1:
+                        assert r11 == init_r11 and exit_pc == (0x000AA7DE if r27 > 0 else 0x000AA822)
+                    else:  # bank == 2, height pair_b, r27 != 1, not in mute transition
+                        want = {0: 0, 2: 0, 3: 30, 4: 60}[r27]
+                        assert r11 == want and exit_pc == 0x000AA822, (
+                            f"Cave1 Bank2 Height failed: r27={r27} r12={r12} got {r11} want {want}"
+                        )
+
+    # Cave 2 verification via hook site 0x000A9138 (all 3 banks x 8 outputs x 8 inputs)
+    for bank in (0, 1, 2):
+        for r13 in range(8):      # output bus: 0=L,1=R,2=C,3=LFE,4=Ls,5=Rs,6=Bus7,7=Bus8
+            for r26 in range(8):  # input ch:   0=L,1=R,2=C,3=LFE,4=Ls,5=Rs,6=TFL,7=TFR
+                init_r12 = 55     # sentinel stock matrix gain
+                exit_pc, regs = _exec_v850_cave(
+                    buf, 0x000A9138, {12: init_r12, 13: r13, 26: r26}, bank, {0x000A913C}
+                )
+                assert exit_pc == 0x000A913C and s32(regs[1]) == -990
+                r12 = s32(regs[12])
+                if bank == 0:
+                    want_muted = False
+                elif r13 == 3:
+                    want_muted = False  # Bus_LFE stays 100% stock hardware bass management!
+                elif r13 <= 2:
+                    want_muted = (r26 != r13)  # BusL/R/C diagonal only
+                else:
+                    want_muted = (r26 <= 1)    # BusLs/Rs/7/8 mute Front L/R bleed only
+                assert r12 == (-1000 if want_muted else init_r12), (
+                    f"Cave2 mismatch bank={bank} out={r13} in={r26}: got {r12} want_muted={want_muted}"
+                )
 
 
 def build_sharc_hook(hook_addr: int, ret_addr: int) -> list[int]:
@@ -321,6 +510,33 @@ def build_sharc_hook(hook_addr: int, ret_addr: int) -> list[int]:
     hi, lo = rel24(ret_addr, jmp_addr)
     emit(0x073E, hi, lo)          # JUMP 0x124EAB
     return words
+
+
+def _sharc_boot_checksum(stream: bytes) -> int:
+    """Exact simulation of Alpine ADSP-21489 boot kernel DM(0x0BDFFF) checksum (0x08C0D1..0x08C07A)."""
+    r15 = sum(struct.unpack_from("<384I", stream, 0)) & 0xFFFFFFFF
+    pos = sharc_ex.BOOT_KERNEL_SIZE  # 0x600
+    while True:
+        tag, cnt, addr = struct.unpack_from("<3I", stream, pos)
+        r15 = (r15 + tag + cnt + addr) & 0xFFFFFFFF
+        pos += 12
+        if tag == 0:
+            break
+        if tag in (1, 2):
+            continue
+        if tag == 3:
+            n32 = (cnt + 1) // 2
+        elif tag == 4:
+            n32 = cnt
+        elif tag == 5:
+            n32 = ((cnt + 1) // 2) * 3
+        elif tag == 6:
+            n32 = cnt * 2
+        else:
+            raise ValueError(f"Unsupported SHARC boot tag {tag} at {pos - 12:#x}")
+        r15 = (r15 + sum(struct.unpack_from(f"<{n32}I", stream, pos))) & 0xFFFFFFFF
+        pos += n32 * 4
+    return ((~r15) + 1) & 0xFFFFFFFF
 
 
 def _block0_phys_span(b: sharc_ex.Block) -> tuple[int, int] | None:
@@ -461,6 +677,14 @@ def _verify_sharc_stream(
         f"Bad hook return at {last_pc:#x}: {last_desc}"
     )
 
+    # 7. Verify SHARC boot kernel 32-bit checksum DM(0x0BDFFF) matches V850 sub_AD0AC (0xE5BD746D)
+    orig_ck = _sharc_boot_checksum(orig_decoded)
+    new_ck = _sharc_boot_checksum(new_decoded)
+    assert orig_ck == STOCK_SHARC_BOOT_CHECKSUM, f"Unexpected stock SHARC boot checksum: {orig_ck:#010x}"
+    assert new_ck == STOCK_SHARC_BOOT_CHECKSUM, (
+        f"Patched SHARC boot checksum mismatch: {new_ck:#010x} != {STOCK_SHARC_BOOT_CHECKSUM:#010x}"
+    )
+
 
 def patch_sharc(buf: bytearray) -> None:
     raw_sharc = bytes(buf[SHARC_APL_OFF : SHARC_APL_OFF + SHARC_LEN])
@@ -563,12 +787,18 @@ def patch_sharc(buf: bytearray) -> None:
             cur_len = len(out) + 12 + sharc_ex.FINAL_IVT_SIZE
             diff = SHARC_LEN - cur_len
             assert diff >= 0 and diff % 4 == 0, f"Unexpected size diff {diff}"
-            if diff > 0:
-                assert diff >= 12
-                pad_words = (diff - 12) // 2
-                assert pad_addr + pad_words <= 0x1380FC, "Pad block overlaps blk[3] ZERO_L32"
-                out += make_l16_block(pad_addr, [0x0001] * pad_words)
+            assert diff >= 16, f"Need >=16 B slack for SHARC boot checksum compensation word (got {diff} B)"
+            pad_words = (diff - 12) // 2
+            assert pad_words >= 2 and pad_addr + pad_words <= 0x1380FC, "Pad block overlaps blk[3] ZERO_L32"
+            # Place 32-bit two's-complement checksum compensation word at start of unexecuted pad block
+            # (SW 0x133480..0x133481) so Alpine boot kernel DM(0x0BDFFF) stays == 0xE5BD746D.
+            pad_payload_off = len(out) + 12
+            out += make_l16_block(pad_addr, [0x0000, 0x0000] + [0x0001] * (pad_words - 2))
             out += decoded[blocks[i].offset :]
+            cur_ck = _sharc_boot_checksum(bytes(out))
+            # _sharc_boot_checksum returns (-sum) & 0xFFFFFFFF; adding comp to sum subtracts comp from ck.
+            comp_u32 = (cur_ck - STOCK_SHARC_BOOT_CHECKSUM) & 0xFFFFFFFF
+            struct.pack_into("<I", out, pad_payload_off, comp_u32)
             break
         else:
             b = blocks[i]
