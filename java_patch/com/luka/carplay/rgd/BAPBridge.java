@@ -93,6 +93,9 @@ public class BAPBridge {
     private String lastPositionSent;
     private String lastTurnToSent;
     private String lastSignPostSent = "";
+    private String desiredSignPost = "";
+    private boolean turnToClearPending = false;
+    private boolean routeTextRetryPending = false;
     private boolean positionRestart = true;
     private boolean positionSendFailed;
     private boolean positionScrollChanged;
@@ -1514,6 +1517,7 @@ public class BAPBridge {
             turnTo = "";
         }
         turnToScrollActive = useTurnToScroll;
+        desiredSignPost = signPost;
         positionScrollChanged |= changed;
         positionRestart = false;
         if (changed && (positionScroll.missingGlyphs || positionScroll.isFallback())) {
@@ -1521,9 +1525,14 @@ public class BAPBridge {
                 + " oversized-cluster=" + positionScroll.isFallback());
         }
         String frame = positionScroll.current();
+        boolean turnToDelivered = false;
         boolean delivered = false;
         try {
             appConnectorNavi.updateTurnToInfo(turnTo, signPost);
+            turnToDelivered = true;
+            lastTurnToSent = turnTo;
+            lastSignPostSent = signPost;
+            turnToClearPending = false;
             appConnectorNavi.updateCurrentPositionInfo(frame);
             delivered = true;
         } finally {
@@ -1531,15 +1540,17 @@ public class BAPBridge {
                 long failNow = System.currentTimeMillis();
                 positionScroll.failed(failNow);
                 if (useTurnToScroll) turnToScroll.failed(failNow);
+                if (!turnToDelivered && !useTurnToScroll) turnToClearPending = true;
+                routeTextRetryPending = true;
+                positionScrollChanged = true;
             }
         }
         long sentNow = System.currentTimeMillis();
         lastPositionSent = frame;
-        lastTurnToSent = turnTo;
-        lastSignPostSent = signPost;
         positionScroll.sent(sentNow);
         if (useTurnToScroll) turnToScroll.sent(sentNow);
         positionSendFailed = false;
+        routeTextRetryPending = false;
         routeTextPublished = true;
     }
 
@@ -1550,6 +1561,9 @@ public class BAPBridge {
         lastPositionSent = null;
         lastTurnToSent = null;
         lastSignPostSent = "";
+        desiredSignPost = "";
+        turnToClearPending = false;
+        routeTextRetryPending = false;
         positionRestart = true;
         positionSendFailed = false;
         positionScrollChanged = true;
@@ -1562,12 +1576,15 @@ public class BAPBridge {
     void suspendPositionScroll() {
         positionRestart = true;
         routeTextPublished = false;
+        routeTextRetryPending = false;
+        turnToClearPending = false;
         lastPositionSent = null;
         lastTurnToSent = null;
     }
 
     long positionScrollWait(long now) {
-        if (positionRestart || !(bapSessionStarted || infoOnly) || !routeTextPublished) return -1L;
+        if (positionRestart || !(bapSessionStarted || infoOnly)
+                || !(routeTextPublished || routeTextRetryPending)) return -1L;
         return turnToScrollActive ? turnToScroll.waitMillis(now) : positionScroll.waitMillis(now);
     }
 
@@ -1580,17 +1597,29 @@ public class BAPBridge {
     /** Tick only the active status-bar text channel (FctID 20 while turnTo is displayed,
      *  otherwise FctID 19). No FctID 22, renderer frame, icon, or BAP sync transaction here. */
     void tickPositionScroll(long now) {
-        if (positionRestart || !(bapSessionStarted || infoOnly) || !routeTextPublished) return;
+        if (positionRestart || !(bapSessionStarted || infoOnly)
+                || !(routeTextPublished || routeTextRetryPending)) return;
         if (turnToScrollActive) {
             String frame = turnToScroll.next(now);
             if (frame == null) return;
             try {
-                if (!frame.equals(lastTurnToSent)) {
-                    appConnectorNavi.updateTurnToInfo(frame, lastSignPostSent);
+                if (!frame.equals(lastTurnToSent) || !desiredSignPost.equals(lastSignPostSent)) {
+                    appConnectorNavi.updateTurnToInfo(frame, desiredSignPost);
+                    lastTurnToSent = frame;
+                    lastSignPostSent = desiredSignPost;
                 }
-                lastTurnToSent = frame;
+                if (routeTextRetryPending) {
+                    String posFrame = positionScroll.current();
+                    if (!posFrame.equals(lastPositionSent)) {
+                        appConnectorNavi.updateCurrentPositionInfo(posFrame);
+                        lastPositionSent = posFrame;
+                    }
+                    positionScroll.sent(now);
+                }
                 turnToScroll.sent(now);
                 positionSendFailed = false;
+                routeTextRetryPending = false;
+                routeTextPublished = true;
             } catch (Throwable t) {
                 turnToScroll.failed(now);
                 if (!positionSendFailed) Log.w(TAG, "TurnTo scroll retry: " + t);
@@ -1601,10 +1630,18 @@ public class BAPBridge {
         String frame = positionScroll.next(now);
         if (frame == null) return;
         try {
+            if (turnToClearPending) {
+                appConnectorNavi.updateTurnToInfo("", "");
+                lastTurnToSent = "";
+                lastSignPostSent = "";
+                turnToClearPending = false;
+            }
             if (!frame.equals(lastPositionSent)) appConnectorNavi.updateCurrentPositionInfo(frame);
             lastPositionSent = frame;
             positionScroll.sent(now);
             positionSendFailed = false;
+            routeTextRetryPending = false;
+            routeTextPublished = true;
         } catch (Throwable t) {
             positionScroll.failed(now);
             if (!positionSendFailed) Log.w(TAG, "CurrentPosition scroll retry: " + t);

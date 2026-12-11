@@ -39,6 +39,7 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
     private CombiBAPServiceTerminalMode activeSourceSentService;
     private int activeSourceSentType;
     private String activeSourceSentName = "";
+    private boolean activeSourceSentActive;
     private volatile boolean audioFocusActive;
     private static volatile TerminalModeBapCombi activeInstance;
     private static volatile String latestCarPlayPlaybackApp = "";
@@ -127,26 +128,33 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         if (svc == null) return false;
         boolean realService = !(svc instanceof NullCombiBAPService);
         String sourceName = resolveSourceName(sourceType);
-        if (!force && realService
-                && this.activeSourceSentService == svc
-                && this.activeSourceSentType == sourceType
-                && sourceName.equals(this.activeSourceSentName)) {
+        /* Avoid stealing VC ActiveSource from FM Radio / Media on background playbackApp updates. */
+        boolean wantActiveSource = !"playbackApp".equals(reason) || this.audioFocusActive;
+        boolean sameListSent = realService
+            && this.activeSourceSentService == svc
+            && this.activeSourceSentType == sourceType
+            && sourceName.equals(this.activeSourceSentName);
+        if (!force && sameListSent && (!wantActiveSource || this.activeSourceSentActive)) {
             return false;
         }
         CombiBAPAudioSource listSource = new CombiBAPAudioSource(sourceType, 0, 0, 0, sourceName);
         svc.updateSourceListTerminalMode(
             new int[] { sourceType },
             new CombiBAPAudioSource[][] { new CombiBAPAudioSource[] { listSource } });
-        /* Avoid stealing VC ActiveSource from FM Radio / Media on background playbackApp updates. */
-        if (!"playbackApp".equals(reason) || this.audioFocusActive) {
+        if (wantActiveSource) {
             svc.updateActiveSource(sourceType, 0, 0, false, false, 0);
         }
         if (realService) {
+            boolean wasActiveForSame = (this.activeSourceSentService == svc
+                && this.activeSourceSentType == sourceType
+                && this.activeSourceSentActive);
             this.activeSourceSentService = svc;
             this.activeSourceSentType = sourceType;
             this.activeSourceSentName = sourceName;
+            this.activeSourceSentActive = wantActiveSource || wasActiveForSame;
             com.luka.carplay.framework.Log.i("CoverArt",
-                "BAP ensureActiveSource: type=" + sourceType + " name=" + sourceName + " reason=" + reason);
+                "BAP ensureActiveSource: type=" + sourceType + " name=" + sourceName
+                + " reason=" + reason + (wantActiveSource ? "" : " (list-only)"));
             return true;
         }
         return false;
@@ -168,6 +176,7 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         this.activeSourceSentService = null;
         this.activeSourceSentType = 0;
         this.activeSourceSentName = "";
+        this.activeSourceSentActive = false;
     }
 
     private synchronized void clearActiveSourceTracking() {
@@ -175,6 +184,7 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         this.activeSourceSentService = null;
         this.activeSourceSentType = 0;
         this.activeSourceSentName = "";
+        this.activeSourceSentActive = false;
         latestCarPlayPlaybackApp = "";
     }
 
