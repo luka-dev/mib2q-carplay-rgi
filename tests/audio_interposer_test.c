@@ -23,6 +23,8 @@ static int test_cond_wait(pthread_cond_t *, pthread_mutex_t *);
 #undef pthread_mutex_lock
 #undef pthread_cond_wait
 
+void siri_mixable_set_call_active(int active) { (void)active; }
+
 static int allocation_fail, params_failures, readback_bad, nonblock_fail;
 static int native_writes, params_calls, cancelled_write, short_error, probe_during_params;
 static snd_pcm_t media_device = { 1 }, phone_device = { 2 }, mic_device = { 3 };
