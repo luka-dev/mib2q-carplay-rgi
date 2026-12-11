@@ -971,7 +971,22 @@ static void cluster_capture_native(const void *data, uint32_t length)
 }
 #endif
 
+/* alt_waze_card settings file and the bare-root test switch: QNX paths only, like the
+ * diagnostic markers below; host builds read no file unless a test predefines the path. */
+#ifndef ALT_SETTINGS_FILE
+#if defined(__QNX__) || defined(__QNXNTO__)
 #define ALT_SETTINGS_FILE "/tmp/carplay_settings"
+#else
+#define ALT_SETTINGS_FILE ((const char *)0)
+#endif
+#endif
+#ifndef ALT_BARE_ROOT_MARKER
+#if defined(__QNX__) || defined(__QNXNTO__)
+#define ALT_BARE_ROOT_MARKER "/tmp/carplay_bare_root_url"
+#else
+#define ALT_BARE_ROOT_MARKER ((const char *)0)
+#endif
+#endif
 /* Opt-in cluster diagnostics.  Each marker lives in RAM /tmp, so a reboot is the
  * rollback; with no marker present nothing below changes behaviour.  The paths are
  * compile-time literals in the product.  Host builds never read /tmp (the
@@ -1015,6 +1030,8 @@ enum { ALT_ROLE_MAP = 0, ALT_ROLE_CARD = 1 };
 static const char *const alt_card_marker_path = ALT_CARD_DISPLAY_MARKER;
 static const char *const alt_url_diag_marker_path = ALT_URL_DIAG_MARKER;
 static const char *const alt_advert_legacy_marker_path = ALT_ADVERT_LEGACY_MARKER;
+static const char *const alt_settings_file_path = ALT_SETTINGS_FILE;
+static const char *const alt_bare_root_marker_path = ALT_BARE_ROOT_MARKER;
 
 enum {
     ALT_URL_MODE_MAP_WHEN_RGI = 0,
@@ -1031,8 +1048,8 @@ static volatile int g_alt_user_enable = 1;
 static volatile int g_alt_url_mode = ALT_URL_MODE_MAP_WHEN_RGI;
 static volatile int g_alt_layout = ALT_LAYOUT_RIGHT;
 /* URL diagnostic mapping (alt_cluster_url_for_mode), armed by ALT_URL_DIAG_MARKER.
- * Refreshed at hook init, at every SETUP (alt_settings_reload) and at every
- * CMD_ALT_CFG (cfg_on_cmd); the new mapping takes effect at the next showUI. */
+ * Refreshed at every SETUP (alt_settings_wait) and at every CMD_ALT_CFG (cfg_on_cmd);
+ * the new mapping takes effect at the next showUI. */
 static volatile int g_alt_url_diag;
 
 static pthread_mutex_t g_alt_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1065,7 +1082,8 @@ static void alt_settings_file_load(void)
     FILE *f;
     char line[64];
     int val;
-    f = fopen(ALT_SETTINGS_FILE, "r");
+    if (!alt_settings_file_path) return;
+    f = fopen(alt_settings_file_path, "r");
     if (!f) return;
     while (fgets(line, sizeof(line), f)) {
         if (sscanf(line, "alt_waze_card=%d", &val) == 1 && (val == 0 || val == 1)) alt_nav_card_pref_set(val);
@@ -3241,14 +3259,13 @@ static void alt_kick_viewarea(uint32_t gen)
 /* Test switch for the Waze cluster map: while this file exists (RAM, /tmp, armed by the SD card),
  * showUI asks for the bare root URL, the one that showed Waze's map under MIBSI.  No file = unchanged. */
 #define ALT_CLUSTER_URL_BARE_ROOT      "maps:/car/instrumentcluster"
-#define ALT_BARE_ROOT_MARKER           "/tmp/carplay_bare_root_url"
 
 /* allow_card == 0 while a card display record is open: the map display never
  * gets /instructioncard and falls through to today's map URLs.  allow_card == 1 is
  * today's function. */
 static const char *alt_cluster_url_select(int mode, int allow_card)
 {
-    if (access(ALT_BARE_ROOT_MARKER, F_OK) == 0) {
+    if (alt_bare_root_marker_path && access(alt_bare_root_marker_path, F_OK) == 0) {
         return ALT_CLUSTER_URL_BARE_ROOT;
     }
     if (alt_rgi_active_get() && alt_url_mode_get() == ALT_URL_MODE_MAP_WHEN_RGI) {
