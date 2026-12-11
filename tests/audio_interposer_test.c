@@ -1889,6 +1889,39 @@ int main(int argc, char **argv)
     assert(spa_audio_config()->stereoLfeGainQ15 == SPA_STEREO_UPMIX_LFE_Q15_DEFAULT);
     assert(spa_audio_config()->voiceGainQ13 == SPA_VOICE_GAIN_Q13_DEFAULT);
     assert(spa_probe103_extra_index(SPA_APAC_48K_5_1) == SPA_AAC_LC_48K_STEREO);
+    {
+        struct spa_stereo_upmix_config ucfg;
+        unsetenv(SPA_AUDIO_UPMIX_PROFILE_ENV);
+        spa_stereo_upmix_default_config(&ucfg);
+        spa_stereo_upmix_config_set_vehicle_scene(&ucfg);
+        spa_env_upmix_profile(&ucfg, SPA_PCM_5_1_2_CHANNELS);
+        assert(ucfg.profile == SPA_UPMIX_PROFILE_STOCK_51);
+        assert(ucfg.output_channels == SPA_PCM_5_1_CHANNELS);
+        assert(ucfg.scene.bleed_cancel > 0.14f && ucfg.scene.bleed_cancel < 0.16f);
+
+        assert(!setenv(SPA_AUDIO_UPMIX_PROFILE_ENV, "clear_512", 1));
+        spa_stereo_upmix_default_config(&ucfg);
+        spa_stereo_upmix_config_set_vehicle_scene(&ucfg);
+        spa_env_upmix_profile(&ucfg, SPA_PCM_5_1_CHANNELS);
+        assert(ucfg.profile == SPA_UPMIX_PROFILE_CLEAR_512);
+        assert(ucfg.output_channels == SPA_PCM_5_1_CHANNELS);
+        assert(ucfg.scene.bleed_cancel == 0.0f);
+
+        spa_stereo_upmix_default_config(&ucfg);
+        spa_stereo_upmix_config_set_vehicle_scene(&ucfg);
+        spa_env_upmix_profile(&ucfg, SPA_PCM_5_1_2_CHANNELS);
+        assert(ucfg.profile == SPA_UPMIX_PROFILE_CLEAR_512);
+        assert(ucfg.output_channels == SPA_PCM_5_1_2_CHANNELS);
+        assert(ucfg.scene.bleed_cancel == 0.0f);
+
+        assert(!setenv(SPA_AUDIO_UPMIX_PROFILE_ENV, "unknown_profile", 1));
+        spa_stereo_upmix_default_config(&ucfg);
+        spa_stereo_upmix_config_set_vehicle_scene(&ucfg);
+        spa_env_upmix_profile(&ucfg, SPA_PCM_5_1_2_CHANNELS);
+        assert(ucfg.profile == SPA_UPMIX_PROFILE_STOCK_51);
+        assert(ucfg.output_channels == SPA_PCM_5_1_CHANNELS);
+        unsetenv(SPA_AUDIO_UPMIX_PROFILE_ENV);
+    }
     assert(!pipe(poll_pipe));
     qsa_transactions();
     buffered_audio_mode_tests();

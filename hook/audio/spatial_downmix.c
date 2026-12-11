@@ -35,7 +35,9 @@ enum spa_decoded_pcm_action spa_select_decoded_pcm_action(
     uint32_t output_channels, uint32_t sample_rate)
 {
     if (kind == SPA_DECODED_PCM_STEREO && source_channels == 2u &&
-        output_channels == SPA_PCM_5_1_CHANNELS && sample_rate == 48000u)
+        (output_channels == SPA_PCM_5_1_CHANNELS ||
+         output_channels == SPA_PCM_5_1_2_CHANNELS) &&
+        sample_rate == 48000u)
         return SPA_DECODED_PCM_ACTION_STEREO_UPMIX;
     if (kind == SPA_DECODED_PCM_APAC_5_1 &&
         source_channels == SPA_PCM_5_1_CHANNELS &&

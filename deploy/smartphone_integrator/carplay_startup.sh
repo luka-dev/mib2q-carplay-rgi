@@ -136,8 +136,8 @@ export IAP2_PHONE_BATTERY=on
 #     user-facing bypass and level (OFF / NORMAL / INTENSE) controlled from MMI.
 #   - Phase-coherent LFE assist (11585 Q15) + 45-65 Hz front-door woofer relief + J525 cabin guard.
 #   - Variant J scene defaults (alpha=0.7, inst_alpha=0.9, inst_gamma=1, duck_depth=0.25,
-#     side_lp_hz=7000, rear_delay_ms=0, bleed_cancel=1/0.15 on stock amp or 0 on patched 5.1.2 amp,
-#     front_keep_db=1.0) on the SCHED_RR 17 worker.
+#     side_lp_hz=7000, rear_delay_ms=0, front_keep_db=1.5) on the SCHED_RR 17 worker;
+#     AUDIO_UPMIX_PROFILE=stock_51 (default) or clear_512 (auto-selected when amp_512 marker exists).
 #   - Apple SoundCheck loudness metadata enabled; voice/nav announcement gain +5.0 dB;
 #     type-103 secondary format index 23 (AAC-LC/48k/stereo); APAP receiver thread SCHED_RR 18.
 #   - Optional ring/diagnostic overrides in code: AUDIO_RING_MS (500), AUDIO_HIGH_MS (250),
@@ -148,9 +148,9 @@ export AUDIO_EXTERNAL_AMP=0
 export AUDIO_SPATIAL=1
 export AUDIO_SPATIAL_ATMOS=0
 export AUDIO_SPATIAL_ATMOS_MODE=downmix
-export AUDIO_UPMIX_BLEED_CANCEL=1
+export AUDIO_UPMIX_PROFILE=stock_51
 if [ "${AUDIO_EXTERNAL_AMP:-0}" = "1" ] && { [ -f /net/rcc/mnt/efs-persist/SWDL/amp_512 ] || [ -f /HBpersistence/SWDL/amp_512 ]; }; then
-    export AUDIO_UPMIX_BLEED_CANCEL=0
+    export AUDIO_UPMIX_PROFILE=clear_512
     if [ "${AUDIO_DEVA_CHANNELS:-6}" = "8" ]; then
         export AUDIO_SPATIAL_ATMOS=1
         export AUDIO_SPATIAL_ATMOS_MODE=passthrough

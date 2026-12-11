@@ -47,10 +47,15 @@
 #define SPA_AUDIO_ENV                 "AUDIO_SPATIAL"
 #define SPA_AUDIO_ATMOS_ENV           "AUDIO_SPATIAL_ATMOS"
 #define SPA_AUDIO_ATMOS_MODE_ENV      "AUDIO_SPATIAL_ATMOS_MODE"
-/* Upmix bleed cancellation against J525 stock -3 dB front->rear bleed:
- * 1/on/yes/true keeps the 0.15 vehicle default; 0/off/no/false disables it
- * when the amplifier matrix is already patched clean (e.g. amp_512);
- * numeric values (0.0..0.5) override the factor directly. */
+/* Upmix amplifier calibration profile:
+ *   - stock_51  (default): stock J525 Bank 1 / Bose / B&O Adv (bleed_cancel=0.15,
+ *                          bleed-aware cabin guard and centre vocal).
+ *   - clear_512: patched J525 5.1.2 firmware (clean diagonal L/R/C/Rear matrix,
+ *                hardware Bus_LFE preserved, constant-power centre vocal, soft
+ *                Normal rear floor, and native 8ch TFL/TFR height synthesis). */
+#define SPA_AUDIO_UPMIX_PROFILE_ENV      "AUDIO_UPMIX_PROFILE"
+/* Low-level debug override for bleed_cancel (0/off or numeric 0.0..0.5).
+ * Deployment scripts select the profile via AUDIO_UPMIX_PROFILE instead. */
 #define SPA_AUDIO_UPMIX_BLEED_CANCEL_ENV "AUDIO_UPMIX_BLEED_CANCEL"
 /* Installer hardware policy, independent of user-selected audio features.
  * Only a verified external amplifier may enable sample processing. */

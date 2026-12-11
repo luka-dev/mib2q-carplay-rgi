@@ -22,6 +22,7 @@
 enum {
     SPA_STEREO_UPMIX_INPUT_CHANNELS = 2,
     SPA_STEREO_UPMIX_OUTPUT_CHANNELS = 6,
+    SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS = 8,
     SPA_STEREO_UPMIX_MAX_FRAMES = 1024,
     SPA_STEREO_UPMIX_SAMPLE_RATE = 48000,
 
@@ -66,7 +67,19 @@ enum spa_stereo_upmix_output_channel {
     SPA_STEREO_UPMIX_CHANNEL_C = 2,
     SPA_STEREO_UPMIX_CHANNEL_LFE = 3,
     SPA_STEREO_UPMIX_CHANNEL_LS = 4,
-    SPA_STEREO_UPMIX_CHANNEL_RS = 5
+    SPA_STEREO_UPMIX_CHANNEL_RS = 5,
+    SPA_STEREO_UPMIX_CHANNEL_TFL = 6,
+    SPA_STEREO_UPMIX_CHANNEL_TFR = 7
+};
+
+/* Amplifier matrix profile (AUDIO_UPMIX_PROFILE):
+ *  - STOCK_51:  Stock J525 Bank 1 / Bose / B&O Adv with front->rear (-3 dB)
+ *               and C<->L/R crosstalk (bit-exact calibrated default).
+ *  - CLEAR_512: Patched J525 5.1.2 firmware (clean diagonal L/R/C/Rear matrix,
+ *               hardware Bus_LFE crossover preserved, discrete TFL/TFR height). */
+enum spa_upmix_profile {
+    SPA_UPMIX_PROFILE_STOCK_51  = 0,
+    SPA_UPMIX_PROFILE_CLEAR_512 = 1
 };
 
 
@@ -171,6 +184,10 @@ struct spa_stereo_upmix_config {
      * spa_stereo_upmix_scene_latency_frames() to the sender and drain as much at the end of a stream.
      * 0 = as before, sample for sample.  Set through spa_stereo_upmix_config_set_scene_lookahead(). */
     uint32_t scene_lookahead;
+    /* Amplifier calibration profile (STOCK_51 default, CLEAR_512 for patched J525 5.1.2)
+     * and interleaved output stride (6 for 5.1, 8 for 5.1.2 with TFL/TFR height). */
+    enum spa_upmix_profile profile;
+    uint32_t output_channels;
 };
 enum { SPA_SCENE_LOOKAHEAD_MAX = 8 };
 
@@ -209,10 +226,11 @@ struct spa_stereo_upmix_runtime {
     uint32_t _lfe_correlation_tick;
     /* Cabin guard: the gain reductions it is holding, 0 = none (so a zeroed
      * runtime is the idle guard).  See spa_upmix_cabin_guard(). */
-    float _guard_reduction[5];   /* [0] linked, [1] rears alone, [2] centre->L/R spill,
+    float _guard_reduction[6];   /* [0] linked, [1] rears alone, [2] centre->L/R spill,
                                   * [3] linked reduction attributable to centre bus 2,
                                   * [4] the bus that bound the last linked event
-                                  *     (0-7; 8 = a channel rail, 9 = the sub excursion; set only with [0]) */
+                                  *     (0-7; 8 = a channel rail, 9 = the sub excursion; set only with [0]),
+                                  * [5] height TFL/TFR rail ceiling (clear_512 8ch only) */
     float _tx_trim;              /* rear trim: 1 - the engine's transfer scale (0 = the whole scene) */
     float _centre_trim;          /* centre trim: 1 - centre_vocal's share scale (0 = the full move to C) */
     float _centre_quiet;         /* centre trim: seconds since centre bus 2 last asked anything */
@@ -237,9 +255,9 @@ struct spa_stereo_upmix_runtime {
     uint32_t _floor_pos[6];
     float _floor_pf, _floor_pr, _floor_ps, _floor_gain;
     /* SCENE backend: the engine (265 KB, so it lives here, never on a stack)
-     * and its output FIFO in engine order L R C LFE Ls Rs, float [-1,1]. */
+     * and its output FIFO in engine order L R C LFE Ls Rs [TFL TFR], float [-1,1]. */
     struct scene_state _scene;
-    float _scene_fifo[SPA_SCENE_FIFO_FRAMES * SPA_STEREO_UPMIX_OUTPUT_CHANNELS];
+    float _scene_fifo[SPA_SCENE_FIFO_FRAMES * SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS];
     uint32_t _scene_fifo_count;
     /* the stereo input SPA_SCENE_LATENCY_FRAMES late: the bypass side of the level fade */
     float _dry_ring[SPA_SCENE_LATENCY_FRAMES * SPA_STEREO_UPMIX_INPUT_CHANNELS];
@@ -357,6 +375,11 @@ uint32_t spa_stereo_upmix_scene_latency_frames(const struct spa_stereo_upmix_con
 /* The calibrated scene the hook ships (both audio paths); a default config is the bare algorithm.
  * What the car plays is this plus the LFE assist (scene_render_hook --vehicle on sets both). */
 void spa_stereo_upmix_config_set_vehicle_scene(struct spa_stereo_upmix_config *config);
+void spa_stereo_upmix_config_set_profile(struct spa_stereo_upmix_config *config,
+                                         enum spa_upmix_profile profile);
+void spa_stereo_upmix_config_set_output_channels(struct spa_stereo_upmix_config *config,
+                                                 uint32_t channels);
+const char *spa_upmix_profile_name(enum spa_upmix_profile profile);
 void spa_stereo_upmix_config_set_scene_wide_pair(struct spa_stereo_upmix_config *config, float alpha);
 
 /* SCENE only: install the mask row of the control period that starts now

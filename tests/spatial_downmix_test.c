@@ -157,6 +157,9 @@ static void test_cookie_resolved_pcm_kind(void)
 
     assert(spa_select_decoded_pcm_action(SPA_DECODED_PCM_STEREO,
                                          2, 8, 48000) ==
+           SPA_DECODED_PCM_ACTION_STEREO_UPMIX);
+    assert(spa_select_decoded_pcm_action(SPA_DECODED_PCM_STEREO,
+                                         2, 4, 48000) ==
            SPA_DECODED_PCM_ACTION_GENERIC);
     assert(spa_select_decoded_pcm_action(SPA_DECODED_PCM_STEREO,
                                          2, 6, 44100) ==

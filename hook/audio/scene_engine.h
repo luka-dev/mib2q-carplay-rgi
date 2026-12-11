@@ -50,6 +50,8 @@
 #endif
 #define SCENE_RING          (4 * SCENE_NFFT)          /* overlap-add ring, pad-index space */
 #define SCENE_DELAY_MAX     2400                      /* 50 ms of signed rear/front delay */
+#define SCENE_HEIGHT_DELAY_L 317                      /* 6.60 ms Haas pre-delay for TFL (prime) */
+#define SCENE_HEIGHT_DELAY_R 353                      /* 7.35 ms Haas pre-delay for TFR (prime, +0.75 ms spread) */
 #define SCENE_MAX_BLOCK     1024                      /* frames per push (the hook's packet) */
 #define SCENE_RAMP_HOPS     32
 #define SCENE_ANCHOR_BANDS  3                         /* hp_hz..600, 600..1900, 1900..6000 Hz */
@@ -179,6 +181,10 @@ struct scene_state {
     int       same_sign[SCENE_BINS];
     int       anc_band[SCENE_BINS];               /* bin -> front-anchor band (0..2) */
     scene_cpx phL[SCENE_BINS], phR[SCENE_BINS];
+    scene_cpx phHL[SCENE_BINS], phHR[SCENE_BINS]; /* orthogonal causal decorrelation for clear_512 height TFL/TFR */
+    float     ht_hp[SCENE_BINS + 3], ht_air[SCENE_BINS + 3]; /* 500-900 Hz HP + 2.5-4.5 kHz vertical air shelf */
+    int       centre_clean_matrix;                /* 0 = stock J525 bleed-aware centre law; 1 = clean constant-power split */
+    float     height_gain;                        /* 0 = off (stock_51 / 6ch, 0 extra CPU); >0 = clear_512 height level */
     float     front_side_keep;                    /* INTENSE front Side (L-R) amplitude floor 0..1 (0 = off; kept across resets) */
     float     tx_top[SCENE_BINS + 3];             /* per bin, how much of it may leave the front at all (1 after init; set by the caller, kept across resets) */
     float     tx_scale;                           /* 0..1 on every transfer (set by the caller, 1 after init; kept across resets):
@@ -220,6 +226,9 @@ struct scene_state {
     int       in_head, in_count;                  /* ring head sample index (pad space) and fill */
     int       next_frame;                         /* frame t to compute next (covers pad[tH, tH+N)) */
     float     ola[SCENE_RING][4];                 /* subL, subR, rearL, rearR, pad-index space */
+    float     ola_h[SCENE_RING][2];               /* height TFL, TFR, pad-index space (clear_512 8ch only) */
+    float     hdline_l[SCENE_HEIGHT_DELAY_L], hdline_r[SCENE_HEIGHT_DELAY_R];
+    int       hdpos_l, hdpos_r;
     /* centre (scene_engine_set_vocal): the centred lead vocal leaves L/R for C */
     float     voc_row[SCENE_MASK_BINS_MAX], oth_row[SCENE_MASK_BINS_MAX], own_row[SCENE_MASK_BINS_MAX];
     float     e_voc[SCENE_BINS], e_voc_gate[SCENE_BINS], ola_c[SCENE_RING + 4];
@@ -234,6 +243,7 @@ struct scene_state {
     float     bline[SCENE_DELAY_MAX][2]; int bpos, blen;
     /* scratch for one frame */
     scene_cpx XL[SCENE_BINS], XR[SCENE_BINS], subL[SCENE_BINS], subR[SCENE_BINS], rearL[SCENE_BINS], rearR[SCENE_BINS];
+    scene_cpx htL[SCENE_BINS], htR[SCENE_BINS];
     float     fft_scratch[8 * SCENE_NFFT];           /* FFT work [0,2N), time-domain pairs: in [2N,4N), sub out [4N,6N), rear out [6N,8N) */
 };
 
@@ -283,6 +293,9 @@ void scene_engine_frame(struct scene_state *s, const scene_cpx *XL, const scene_
  * the first call(s) return fewer frames).
  * frames <= SCENE_MAX_BLOCK. Never allocates, never looks ahead. */
 size_t scene_engine_push(struct scene_state *s, const float *in, size_t frames, float *out, size_t out_capacity);
+/* Extended 6ch or 8ch ([L R C LFE Ls Rs TFL TFR]) block driver for clear_512 height synthesis. */
+size_t scene_engine_push_ex(struct scene_state *s, const float *in, size_t frames, float *out,
+                            size_t out_capacity, unsigned out_channels);
 
 /* Flush = push SCENE_NFFT zeros (end of a finite stream, tests only). */
 size_t scene_engine_flush(struct scene_state *s, float *out, size_t out_capacity);

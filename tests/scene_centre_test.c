@@ -90,7 +90,7 @@ static void test_attack_does_not_change_section_decision(void)
 }
 
 /* RMS per channel over the second half second; the mask says "all vocal, protected" every control */
-static void run(float frac, double rms[6])
+static void run_mode(float frac, int clean_matrix, double rms[6])
 {
     struct scene_config cfg;
     float elig[257], prot[257], voc[257];
@@ -99,6 +99,7 @@ static void run(float frac, double rms[6])
 
     scene_config_defaults(&cfg);
     assert(scene_engine_init(&st, &cfg) == 0);
+    st.centre_clean_matrix = clean_matrix;
     for (i = 0; i < 257; i++) { elig[i] = 0.0f; prot[i] = 1.0f; voc[i] = 1.0f; }
     for (b = 0; b < 48000 / 512; b++) {
         scene_engine_set_mask(&st, elig, prot, 257);
@@ -109,6 +110,44 @@ static void run(float frac, double rms[6])
     for (f = 24000; f < n; f++)
         for (c = 0; c < 6; c++) rms[c] += (double)out[6 * f + c] * out[6 * f + c];
     for (c = 0; c < 6; c++) rms[c] = sqrt(rms[c] / (double)(n - 24000));
+}
+
+static void run(float frac, double rms[6])
+{
+    run_mode(frac, 0, rms);
+}
+
+/* clear_512 clean diagonal matrix: Bus_L = -2 dB * L, Bus_C = -3 dB * C, zero crosstalk.
+ * Vocal transfer caps at 65% to C (retaining 35% chest warmth in front doors) and preserves
+ * constant acoustic power across partial and full moves (no -3 dB dip). */
+static void test_clean_matrix_constant_power(void)
+{
+    double off[6], half[6], on[6];
+    const double a = pow(10.0, -2.0 / 20.0);
+    const double d = pow(10.0, -3.0 / 20.0);
+    double p_ref, p_half, p_on;
+    int i;
+
+    for (i = 0; i < 48000; i++)
+        in[2 * i] = in[2 * i + 1] = 0.3f * sinf(2.0f * 3.14159265f * 1000.0f * (float)i / 48000.0f);
+    run_mode(0.0f, 1, off);
+    run_mode(0.5f, 1, half);
+    run_mode(1.0f, 1, on);
+
+    assert(off[2] == 0.0);
+    assert(fabs(on[0] / off[0] - sqrt(0.35)) < 0.03);
+    assert(fabs(on[1] / off[1] - sqrt(0.35)) < 0.03);
+    assert(fabs(half[0] / off[0] - sqrt(0.675)) < 0.03);
+
+    p_ref  = a * a * (off[0] * off[0] + off[1] * off[1]);
+    p_half = a * a * (half[0] * half[0] + half[1] * half[1]) + d * d * half[2] * half[2];
+    p_on   = a * a * (on[0] * on[0] + on[1] * on[1]) + d * d * on[2] * on[2];
+    assert(fabs(p_half - p_ref) < 0.03 * p_ref);
+    assert(fabs(p_on   - p_ref) < 0.03 * p_ref);
+
+    for (i = 0; i < 48000; i++) in[2 * i + 1] = 0.0f;
+    run_mode(1.0f, 1, on);
+    assert(on[2] < 0.05 * on[0]);
 }
 
 int main(void)
@@ -140,6 +179,7 @@ int main(void)
     run(1.0f, on);
     assert(on[2] < 0.05 * on[0]);
     test_attack_does_not_change_section_decision();
-    printf("scene_centre_test: OK (off silent, centred vocal to C power-kept, half share, panned stays, attack/gate independence)\n");
+    test_clean_matrix_constant_power();
+    printf("scene_centre_test: OK (off silent, centred vocal to C power-kept, half share, panned stays, attack/gate independence, clear_512 constant-power)\n");
     return 0;
 }

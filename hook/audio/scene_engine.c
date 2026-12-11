@@ -118,6 +118,9 @@ int scene_engine_init(struct scene_state *s, const struct scene_config *cfg)
         float f = s->freqs[k];
         s->hp[k] = scene_smoothstep(f, cfg->hp_hz, cfg->hp_hz + 60.0f);
         s->air[k] = air_lin * scene_smoothstep(f, 2000.0f, 2500.0f);
+        /* clear_512 height band shaping: matches J525 R276/R277 (HP 500 Hz) + R220/R221 (HP 870 Hz) */
+        s->ht_hp[k] = scene_smoothstep(f, 500.0f, 900.0f);
+        s->ht_air[k] = 0.22f * scene_smoothstep(f, 2500.0f, 4500.0f);
         s->same_sign[k] = f <= cfg->same_sign_below_hz;
         s->anc_band[k] = (f >= 600.0f) + (f >= 1900.0f);
         /* per-bin eligibility exponent: gamma_lo below the split when > 0, else gamma (1 = no sharpening) */
@@ -128,8 +131,13 @@ int scene_engine_init(struct scene_state *s, const struct scene_config *cfg)
     if (cfg->decorrelate_ambient) {
         scene_phase_table(SCENE_BINS, (uint32_t)cfg->seed, +1.0f, s->phL);
         scene_phase_table(SCENE_BINS, (uint32_t)cfg->seed, -1.0f, s->phR);
+        scene_phase_table(SCENE_BINS, (uint32_t)cfg->seed + 211u, +1.0f, s->phHL);
+        scene_phase_table(SCENE_BINS, (uint32_t)cfg->seed + 211u, -1.0f, s->phHR);
     } else {
-        for (k = 0; k < SCENE_BINS; k++) { s->phL[k].re = 1.0f; s->phL[k].im = 0.0f; s->phR[k] = s->phL[k]; }
+        for (k = 0; k < SCENE_BINS; k++) {
+            s->phL[k].re = 1.0f; s->phL[k].im = 0.0f; s->phR[k] = s->phL[k];
+            s->phHL[k] = s->phL[k]; s->phHR[k] = s->phL[k];
+        }
     }
     /* keep the low band in phase (no scramble where the pair is same-sign) */
     for (k = 0; k < SCENE_BINS; k++)
@@ -658,6 +666,21 @@ static inline void output_quad(struct scene_state *s, const struct frame_scratch
     v4_st2_n((float *)(s->subR + k), subRr, subRi, n);
     v4_st2_n((float *)(s->rearL + k), rearLr, rearLi, n);
     v4_st2_n((float *)(s->rearR + k), rearRr, rearRi, n);
+    if (s->height_gain > 0.0f) {
+        const scene_v4 h_prot = fc->prot_on ? v4_sub(one, v4_ld_n(s->d_prot + k, n)) : omD;
+        scene_v4 phHLr, phHLi, phHRr, phHRi, ht_hp_v, ht_air_v, h_scl, hr1, hi1, hr2, hi2;
+        v4_ld2_n((const float *)(s->phHL + k), n, &phHLr, &phHLi);
+        v4_ld2_n((const float *)(s->phHR + k), n, &phHRr, &phHRi);
+        ht_hp_v  = v4_ld_n(s->ht_hp + k, n);
+        ht_air_v = v4_mul(v4_ld_n(s->ht_air + k, n), h_prot);
+        h_scl    = v4_mul(v4_s(s->height_gain * fc->m), ht_hp_v);
+        v4_cmul(v4_add(ambLr, v4_mul(Lr, ht_air_v)),
+                v4_add(ambLi, v4_mul(Li, ht_air_v)), phHLr, phHLi, &hr1, &hi1);
+        v4_cmul(v4_add(ambRr, v4_mul(Rr, ht_air_v)),
+                v4_add(ambRi, v4_mul(Ri, ht_air_v)), phHRr, phHRi, &hr2, &hi2);
+        v4_st2_n((float *)(s->htL + k), v4_mul(hr1, h_scl), v4_mul(hi1, h_scl), n);
+        v4_st2_n((float *)(s->htR + k), v4_mul(hr2, h_scl), v4_mul(hi2, h_scl), n);
+    }
 }
 
 /* Front anchor: a sparse mix of only off-centre and wide parts (no vocal, bass or drums the mask
@@ -775,14 +798,24 @@ static void centre_vocal(struct scene_state *s, const scene_cpx *XL, const scene
         }
         mr = 0.5f * ((XL[k].re - s->subL[k].re) + (XR[k].re - s->subR[k].re));
         mi = 0.5f * ((XL[k].im - s->subL[k].im) + (XR[k].im - s->subR[k].im));
-        {
+        if (s->centre_clean_matrix) {
+            /* Clean diagonal matrix (clear_512): Bus_L = -2 dB * L, Bus_C = -3 dB * C, zero crosstalk.
+             * Constant-power split capped at 65% to C (35% stays in front doors for chest warmth):
+             * 2*(0.7943*sqrt(1-w))^2 + (0.7079*sqrt(2*w)*1.12201845)^2 == 2*0.7943^2 (+0.000 dB flat). */
+            const float w_eff = w * 0.65f;
+            const float sub_frac = 1.0f - sqrtf(1.0f - w_eff);
+            g = sqrtf(2.0f * w_eff) * 1.122018454f;
+            s->subL[k].re += sub_frac * mr; s->subL[k].im += sub_frac * mi;
+            s->subR[k].re += sub_frac * mr; s->subR[k].im += sub_frac * mi;
+            s->ctrX[k].re = g * mr;         s->ctrX[k].im = g * mi;
+        } else {
             const float front_bound = 1.5848931925f * w;
             const float centre_bound = 1.4142135624f - 1.1246826504f * (1.0f - w);
             g = front_bound < centre_bound ? front_bound : centre_bound;
+            s->subL[k].re += w * mr; s->subL[k].im += w * mi;
+            s->subR[k].re += w * mr; s->subR[k].im += w * mi;
+            s->ctrX[k].re = g * mr;  s->ctrX[k].im = g * mi;
         }
-        s->subL[k].re += w * mr; s->subL[k].im += w * mi;
-        s->subR[k].re += w * mr; s->subR[k].im += w * mi;
-        s->ctrX[k].re = g * mr;  s->ctrX[k].im = g * mi;
     }
     s->voc_band = voc_den > 1e-12f ? voc_num / voc_den : 0.0f;
     if (s->gate_on && s->have_voc) {
@@ -1109,7 +1142,36 @@ static void emit_hop(struct scene_state *s, int base, float *out)
     }
 }
 
-static size_t push_chunk(struct scene_state *s, const float *in, int frames, float *out, size_t out_capacity)
+static float delay1(float *line, int *pos, int len, float v)
+{
+    float o = line[*pos];
+    line[*pos] = v;
+    *pos = *pos + 1 == len ? 0 : *pos + 1;
+    return o;
+}
+
+static void ola_height_frame(struct scene_state *s, int base, const float *hl, const float *hr)
+{
+    const int N = SCENE_NFFT, M = SCENE_RING - 1;
+    int n = 0;
+    while (n < N) {
+        const int idx = (base + n) & M;
+        int run = SCENE_RING - idx, i = 0;
+        if (run > N - n) run = N - n;
+        {
+            float *o = &s->ola_h[idx][0];
+            const float *w = s->window + n;
+            for (; i < run; i++) {
+                o[2 * i + 0] += hl[n + i] * w[i];
+                o[2 * i + 1] += hr[n + i] * w[i];
+            }
+        }
+        n += run;
+    }
+}
+
+static size_t push_chunk(struct scene_state *s, const float *in, int frames, float *out,
+                         size_t out_capacity, unsigned out_channels)
 {
     const int N = SCENE_NFFT, H = SCENE_HOP, M = SCENE_RING - 1;      /* ring size is a power of two */
     const struct scene_config *cfg = &s->cfg;
@@ -1139,9 +1201,14 @@ static size_t push_chunk(struct scene_state *s, const float *in, int frames, flo
             scene_irfft1024(s->ctrX, tsub, s->fft_scratch);
             for (n = 0; n < N; n++) s->ola_c[(base + n) & M] += tsub[n] * s->window[n];
         }
+        if (out_channels == 8u && s->height_gain > 0.0f) {          /* TFL/TFR: one pair inverse into the free sub buffer */
+            scene_irfft1024_pair(s->htL, s->htR, tsub, tsub + N, s->fft_scratch);
+            ola_height_frame(s, base, tsub, tsub + N);
+        }
         /* pad indices [tH, (t+1)H) are final now (the last covering frame is t); the window-power sum
          * of the sine window at hop N/4 is the constant 2. The first N/H hops are the pad: not emitted. */
-        if (t >= N / H && !s->delay_rear && !s->delay_front && !(cfg->bleed_cancel > 0.0f && s->blen > 0) &&
+        if (out_channels == 6u && t >= N / H && !s->delay_rear && !s->delay_front &&
+            !(cfg->bleed_cancel > 0.0f && s->blen > 0) &&
             n_out + (size_t)H <= out_capacity) {
             emit_hop(s, base, out + 6 * n_out);
             n_out += (size_t)H;
@@ -1152,6 +1219,11 @@ static size_t push_chunk(struct scene_state *s, const float *in, int frames, flo
                 float fl = s->inbuf[idx][0] - s->ola[idx][0] / 2.0f;
                 float fr = s->inbuf[idx][1] - s->ola[idx][1] / 2.0f;
                 float rl = s->ola[idx][2] / 2.0f, rr = s->ola[idx][3] / 2.0f, c = s->ola_c[idx] / 2.0f;
+                float hl = 0.0f, hr = 0.0f;
+                if (out_channels == 8u) {
+                    hl = delay1(s->hdline_l, &s->hdpos_l, SCENE_HEIGHT_DELAY_L, s->ola_h[idx][0] * 0.5f);
+                    hr = delay1(s->hdline_r, &s->hdpos_r, SCENE_HEIGHT_DELAY_R, s->ola_h[idx][1] * 0.5f);
+                }
                 if (s->delay_rear)       delay2(s->dline, &s->dpos, s->dlen, &rl, &rr);
                 else if (s->delay_front) delay2(s->dline, &s->dpos, s->dlen, &fl, &fr);
                 if (cfg->bleed_cancel > 0.0f && s->blen > 0) {      /* delayed front->rear bleed cancel (0-offset is applied in output_quad above hp_hz) */
@@ -1160,12 +1232,14 @@ static size_t push_chunk(struct scene_state *s, const float *in, int frames, flo
                     rl = rl - cfg->bleed_cancel * bl; rr = rr - cfg->bleed_cancel * br;
                 }
                 if (n_out < out_capacity) {                         /* ponytail: a full output buffer drops the sample; out_capacity >= frames + SCENE_HOP never does */
-                    float *o = out + 6 * n_out;
+                    float *o = out + out_channels * n_out;
                     o[0] = fl; o[1] = fr; o[2] = c; o[3] = 0.0f; o[4] = rl; o[5] = rr;
+                    if (out_channels == 8u) { o[6] = hl; o[7] = hr; }
                     n_out++;
                 }
             }
             s->ola[idx][0] = s->ola[idx][1] = s->ola[idx][2] = s->ola[idx][3] = s->ola_c[idx] = 0.0f;
+            if (out_channels == 8u) s->ola_h[idx][0] = s->ola_h[idx][1] = 0.0f;
         }
         s->in_count -= H;
         s->next_frame = t + 1;
@@ -1173,16 +1247,23 @@ static size_t push_chunk(struct scene_state *s, const float *in, int frames, flo
     return n_out;
 }
 
-size_t scene_engine_push(struct scene_state *s, const float *in, size_t frames, float *out, size_t out_capacity)
+size_t scene_engine_push_ex(struct scene_state *s, const float *in, size_t frames, float *out,
+                            size_t out_capacity, unsigned out_channels)
 {
     size_t n_out = 0;
+    if (out_channels != 6u && out_channels != 8u) return 0;
     while (frames > 0) {                                            /* chunks of SCENE_MAX_BLOCK keep the ring from lapping itself */
         int n = frames > SCENE_MAX_BLOCK ? SCENE_MAX_BLOCK : (int)frames;
-        n_out += push_chunk(s, in, n, out + 6 * n_out, out_capacity - n_out);
+        n_out += push_chunk(s, in, n, out + out_channels * n_out, out_capacity - n_out, out_channels);
         in += 2 * n;
         frames -= (size_t)n;
     }
     return n_out;
+}
+
+size_t scene_engine_push(struct scene_state *s, const float *in, size_t frames, float *out, size_t out_capacity)
+{
+    return scene_engine_push_ex(s, in, frames, out, out_capacity, 6u);
 }
 
 size_t scene_engine_flush(struct scene_state *s, float *out, size_t out_capacity)
@@ -1191,7 +1272,7 @@ size_t scene_engine_flush(struct scene_state *s, float *out, size_t out_capacity
     size_t n_out = 0;
     int i;
     for (i = 0; i < SCENE_NFFT / SCENE_HOP; i++)
-        n_out += push_chunk(s, zeros, SCENE_HOP, out + 6 * n_out, out_capacity - n_out);
+        n_out += push_chunk(s, zeros, SCENE_HOP, out + 6 * n_out, out_capacity - n_out, 6u);
     return n_out;
 }
 

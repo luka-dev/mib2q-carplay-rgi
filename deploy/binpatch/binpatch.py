@@ -280,7 +280,15 @@ def patch(data, sites, target=None):
     """(sorted [(offset, bytes)], 0) | (None, 3) already patched | (None, 1) no unique match."""
     edits, done = [], 0
     matched_offs = []
-    for pre, old, new, post in sites:
+    done_idxs = set()
+    alt_idxs = set()
+    deva_6ch_alts = None
+    if target == 'deva_512':
+        deva_6ch_alts = {
+            8: PATCHES['deva'][3][2],
+            10: PATCHES['deva'][4][2],
+        }
+    for idx, (pre, old, new, post) in enumerate(sites):
         if len(old) != len(new):
             return None, 1
         at = find_once(data, pre + old + post)
@@ -288,17 +296,34 @@ def patch(data, sites, target=None):
             off = at + len(pre)
             edits.append((off, new))
             matched_offs.append(off)
+            continue
+        if deva_6ch_alts and idx in deva_6ch_alts:
+            alt = deva_6ch_alts[idx]
+            at_alt = find_once(data, pre + alt + post)
+            if at_alt >= 0:
+                off = at_alt + len(pre)
+                edits.append((off, new))
+                matched_offs.append(off)
+                alt_idxs.add(idx)
+                continue
+        at2 = find_once(data, pre + new + post)
+        if at2 >= 0:
+            done += 1
+            done_idxs.add(idx)
+            matched_offs.append(at2 + len(pre))
         else:
-            at2 = find_once(data, pre + new + post)
-            if at2 >= 0:
-                done += 1
-                matched_offs.append(at2 + len(pre))
-            else:
-                return None, 1
+            return None, 1
     if done == len(sites):
         return None, 3
-    if done and not (len(sites) == 7 and done == 5 and len(edits) == 2):
-        return None, 1          # half patched: not ours to finish
+    if done or alt_idxs:
+        ok_deva_upgrade = (len(sites) == 7 and done == 5 and len(edits) == 2)
+        ok_deva512_from_6ch = (
+            target == 'deva_512'
+            and alt_idxs == {8, 10}
+            and (done_idxs == {0, 1, 7} or done_idxs == {0, 1, 7, 11, 12})
+        )
+        if not (ok_deva_upgrade or ok_deva512_from_6ch):
+            return None, 1          # half patched: not ours to finish
     if target == 'deva_512':
         # Verify hardcoded ARM B/BL branch targets into the two .rodata string caves
         # (site 0 -> cave7+1 = +0x3867c, site 1 -> cave8+1 = +0x38f00) and 4-byte alignment.

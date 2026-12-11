@@ -49,7 +49,7 @@ enum {
 typedef struct spa_apac_decoder spa_apac_decoder_t;
 
 enum {
-    SPA_APAC_CODEC_ABI_VERSION = 4,
+    SPA_APAC_CODEC_ABI_VERSION = 5,
     SPA_APAC_MAX_CHANNELS = 16,
     SPA_APAC_FRAME_LENGTH = 1024
 };
@@ -59,6 +59,10 @@ typedef struct {
     uint32_t frameLength;
     uint32_t sampleRate;
     uint32_t channelLayoutTag; /* cookie GlobalConfig layout; 0 means unspecified */
+    uint8_t numElements;       /* codecConfigs[0].numElements (clamped to SPA_APAC_MAX_CHANNELS) */
+    uint8_t hasRemap;          /* codecConfigs[0].hasRemap (0 or 1) */
+    uint8_t elementTypes[SPA_APAC_MAX_CHANNELS]; /* 0=SCE, 1=CPE, 3=LFE */
+    uint8_t remap[SPA_APAC_MAX_CHANNELS];        /* output permutation when hasRemap != 0 */
 } spa_apac_stream_info_t;
 
 /* Parse `cookie` (the whole SETMAGICCOOKIE payload, atom chain and all) and

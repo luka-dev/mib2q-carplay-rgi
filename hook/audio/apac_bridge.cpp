@@ -232,10 +232,26 @@ extern "C" int spa_apac_get_info(const spa_apac_decoder_t* decoder,
                                   spa_apac_stream_info_t* info)
 {
     if (!decoder || !info) return SPA_APAC_ERR_ARGS;
+    memset(info, 0, sizeof(*info));
     info->channels = decoder->channels;
     info->frameLength = decoder->frameLength;
     info->sampleRate = decoder->config.sampleRate;
     info->channelLayoutTag = decoder->config.layout.tag;
+    if (decoder->config.numCodecConfigs > 0) {
+        const apac::CoreDecoderConfig& cc = decoder->config.codecConfigs[0];
+        uint32_t ne = cc.numElements;
+        if (ne > SPA_APAC_MAX_CHANNELS) ne = SPA_APAC_MAX_CHANNELS;
+        info->numElements = (uint8_t)ne;
+        for (uint32_t i = 0; i < ne; ++i)
+            info->elementTypes[i] = cc.elementTypes[i];
+        info->hasRemap = cc.hasRemap ? 1u : 0u;
+        if (info->hasRemap) {
+            uint32_t nc = decoder->channels;
+            if (nc > SPA_APAC_MAX_CHANNELS) nc = SPA_APAC_MAX_CHANNELS;
+            for (uint32_t i = 0; i < nc; ++i)
+                info->remap[i] = cc.remap[i];
+        }
+    }
     return SPA_APAC_OK;
 }
 

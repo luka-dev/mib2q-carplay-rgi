@@ -190,10 +190,12 @@ static void realtime_upmix_policy(void)
     assert(!spa_media_route_realtime_upmix_allowed(&route, 1, 2, 6, 1));
     assert(spa_media_route_stock_begin_type(&route, &media, 1) == 1);
     assert(spa_media_route_realtime_upmix_allowed(&route, 1, 2, 6, 1));
-    /* never inside a type-103 pause/shortage, never for non-2->6, never unready */
+    assert(spa_media_route_realtime_upmix_allowed(&route, 1, 2, 8, 1));
+    /* never inside a type-103 pause/shortage, never for non-2->6/8, never unready */
     assert(!spa_media_route_realtime_upmix_allowed(&route, 0, 2, 6, 1));
     assert(!spa_media_route_realtime_upmix_allowed(&route, 1, 1, 6, 1));
-    assert(!spa_media_route_realtime_upmix_allowed(&route, 1, 2, 8, 1));
+    assert(!spa_media_route_realtime_upmix_allowed(&route, 1, 2, 4, 1));
+    assert(!spa_media_route_realtime_upmix_allowed(&route, 1, 2, 7, 1));
     assert(!spa_media_route_realtime_upmix_allowed(&route, 1, 2, 6, 0));
     /* a phone/Siri/alert owner anywhere wins, even beside live media */
     assert(spa_media_route_stock_begin_type(&route, &phone, 3) == 1);
