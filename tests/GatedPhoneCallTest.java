@@ -149,10 +149,16 @@ public final class GatedPhoneCallTest {
         check(lastStates[0].getCallType() == 4 && lastInfos[0].getTelCallType() == 4,
               "911 must use Emergency CallType 4");
         lastDisconnectReason = -1;
-        setBusCalls.invoke(svc, busData("c.n:i:0\ndisc_reason:i:4\n"));
-        check(lastDisconnectReason == 4, "DisconnectReason 4 must be emitted via FctID 25, got " + lastDisconnectReason);
+        setBusCalls.invoke(svc, busData("c.n:i:0\ndisc_reason:i:1\n"));
+        check(lastDisconnectReason == 10, "iAP2 DisconnectReason 1 (Declined) must map to BAP 10 (CALL_REJECT), got " + lastDisconnectReason);
         check(lastStates[0] != null && lastStates[0].getCallState() == 4,
               "disconnect with reason must emit callState=4 (DISCONNECTING)");
+
+        setBusCalls.invoke(svc, busData(
+            "c.n:i:1\nc.0.id:s:emg2\nc.0.num:s:911\nc.0.name:s:\nc.0.st:i:1\nc.0.dir:i:1\n"));
+        lastDisconnectReason = -1;
+        setBusCalls.invoke(svc, busData("c.n:i:0\ndisc_reason:i:2\n"));
+        check(lastDisconnectReason == 7, "iAP2 DisconnectReason 2 (Failed) must map to BAP 7 (NETWORK_FAILURE), got " + lastDisconnectReason);
 
         System.out.println("GatedPhoneCallTest: BAP_RINGING/BAP_DIALING, paired FLASH drop, GatedPhoneListener gate, and P2 BAP enhancements PASS");
     }

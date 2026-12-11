@@ -237,14 +237,10 @@ macro_rules! csm_field_encode {
             $crate::put_param($out, $pid, &$crate::csm_val_encode!(v, $($k)+));
         }
     };
-    // Lists go on the wire as one param with all element payloads concatenated.
+    // Lists go on the wire as repeated params with the same param ID (matching csm_field_decode!).
     ($out:expr_2021, $pid:expr_2021, $v:expr_2021, list $($k:tt)+) => {
-        if !$v.is_empty() {
-            let mut p = Vec::new();
-            for v in &$v {
-                p.extend_from_slice(&$crate::csm_val_encode!(v, $($k)+));
-            }
-            $crate::put_param($out, $pid, &p);
+        for v in &$v {
+            $crate::put_param($out, $pid, &$crate::csm_val_encode!(v, $($k)+));
         }
     };
     ($out:expr_2021, $pid:expr_2021, $v:expr_2021, flag) => {

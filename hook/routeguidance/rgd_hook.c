@@ -1004,12 +1004,13 @@ void rgd_clear_state(const char* reason) {
     g_rgd.last_5200_ms = 0;
     g_rgd.start_5200_attempts = 0;
     pthread_mutex_unlock(&g_rgd_start_lock);
-    g_rgd.have_update = false;
     /* Disconnect bypasses time-based debounce — emit state=0 immediately
      * regardless of debounce window, and reset bookkeeping for next session.
-     * Lock guards against concurrent rgd_periodic_tick() (heartbeat thread)
-     * reading these fields. */
+     * Hold g_rgd_debounce_lock across state reset and sticky bus emission so
+     * concurrent rgd_periodic_tick() or an incoming packet cannot reorder
+     * or overwrite the cleared sticky snapshot. */
     pthread_mutex_lock(&g_rgd_debounce_lock);
+    g_rgd.have_update = false;
     g_rgd.last_route_state = 0;
     g_rgd.state_zero_started_ms = 0;
     g_rgd.state_zero_deadline_ms = 0;
@@ -1018,8 +1019,7 @@ void rgd_clear_state(const char* reason) {
     rgd_maneuver_map_reset();
     memset(g_rgd.lane_slot_published, 0, sizeof(g_rgd.lane_slot_published));
     rgd_update_cache_reset();
-    uint32_t gen = g_rgd.route_generation;
-    pthread_mutex_unlock(&g_rgd_debounce_lock);
+    uint64_t gen = g_rgd.route_generation;
 
     {
         bus_text_builder_t _b_storage;
@@ -1032,6 +1032,7 @@ void rgd_clear_state(const char* reason) {
         if (reason) bus_text_str(b, "disconnect_reason", reason);
         bus_send_text(EVT_RGD_UPDATE, BUS_FLAG_STICKY, b);
     }
+    pthread_mutex_unlock(&g_rgd_debounce_lock);
 
     rgd_update_session_active();
 

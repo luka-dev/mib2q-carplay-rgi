@@ -675,7 +675,7 @@ static int parse_uaputl_cfg(const char *path,
         } else if (klen == 7 && memcmp(p, "Channel", 7) == 0) {
             char *end = NULL;
             long ch = strtol(val, &end, 10);
-            if (!end || *end != '\0' || ch < 1 || ch > 11) { fclose(f); return -1; }
+            if (!end || *end != '\0' || ch < 1 || ch > 13) { fclose(f); return -1; }
             *channel = (int)ch;
             ++got_ch;
         } else if (broadcast_ssid && klen == 13 && memcmp(p, "BroadcastSSID", 13) == 0) {

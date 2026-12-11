@@ -456,6 +456,8 @@ void tel_merge_call_state(tel_calls_t* calls, const tel_call_t* upd) {
         if (upd->has_disconnect_reason) {
             calls->has_last_disconnect_reason = true;
             calls->last_disconnect_reason = upd->disconnect_reason;
+        } else {
+            calls->has_last_disconnect_reason = false;
         }
         if (idx >= 0) {
             if (calls->e[idx].id[0]) memcpy(removed_id, calls->e[idx].id, sizeof(removed_id));
@@ -604,8 +606,18 @@ static void update_list_pending(tel_list_pending_t* p, const tel_list_t* u, uint
     }
 }
 
-static void publish_lists(const tel_lists_t* upd) {
+static void emit_lists_locked(void) {
     bus_text_builder_t b;
+    if (bus_text_begin_heap(&b, "telephony", BUS_TEXT_BUILDER_DEFAULT_CAP * 8) == HOOK_OK) {
+        add_list(&b, "r", tel_last.recents.e, tel_last.recents.n, true);
+        add_list(&b, "f", tel_last.favorites.e, tel_last.favorites.n, false);
+        bus_send_text(EVT_TEL_LISTS, BUS_FLAG_STICKY, &b);
+    }
+    LOG_INFO(LOG_MODULE, "lists: recents=%u favorites=%u",
+             (unsigned)tel_last.recents.n, (unsigned)tel_last.favorites.n);
+}
+
+static void publish_lists(const tel_lists_t* upd) {
     uint64_t now_ms = tel_monotonic_ms();
     pthread_mutex_lock(&tel_lock);
     if (!upd) {
@@ -621,13 +633,24 @@ static void publish_lists(const tel_lists_t* upd) {
             return;
         }
     }
-    if (bus_text_begin_heap(&b, "telephony", BUS_TEXT_BUILDER_DEFAULT_CAP * 8) == HOOK_OK) {
-        add_list(&b, "r", tel_last.recents.e, tel_last.recents.n, true);
-        add_list(&b, "f", tel_last.favorites.e, tel_last.favorites.n, false);
-        bus_send_text(EVT_TEL_LISTS, BUS_FLAG_STICKY, &b);
+    emit_lists_locked();
+    pthread_mutex_unlock(&tel_lock);
+}
+
+static void tel_periodic_tick(void) {
+    uint64_t now_ms = tel_monotonic_ms();
+    if (!now_ms) return;
+    pthread_mutex_lock(&tel_lock);
+    bool was_pending = tel_pending_recents.active || tel_pending_favorites.active;
+    if (tel_pending_recents.active && now_ms >= tel_pending_recents.deadline_ms) {
+        tel_pending_recents.active = false;
     }
-    LOG_INFO(LOG_MODULE, "lists: recents=%u favorites=%u",
-             (unsigned)tel_last.recents.n, (unsigned)tel_last.favorites.n);
+    if (tel_pending_favorites.active && now_ms >= tel_pending_favorites.deadline_ms) {
+        tel_pending_favorites.active = false;
+    }
+    if (was_pending && !tel_pending_recents.active && !tel_pending_favorites.active) {
+        emit_lists_locked();
+    }
     pthread_mutex_unlock(&tel_lock);
 }
 
@@ -867,6 +890,7 @@ static void tel_init(void) {
     bus_set_sticky(EVT_TEL_COMM, true);
     bus_set_sticky(EVT_TEL_CALLS, true);
     bus_on(CMD_TEL, tel_on_cmd, NULL);
+    bus_add_periodic_tick(tel_periodic_tick);
     tel_battery_enabled = tel_env_on("IAP2_PHONE_BATTERY", true);
     publish_lists(NULL);                        /* known baseline for Java */
     publish_comm(NULL, NULL);
@@ -874,6 +898,7 @@ static void tel_init(void) {
 }
 
 static void tel_shutdown(void) {
+    bus_remove_periodic_tick(tel_periodic_tick);
     bus_off(CMD_TEL);
 }
 

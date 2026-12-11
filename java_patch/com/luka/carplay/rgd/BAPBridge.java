@@ -77,6 +77,10 @@ public class BAPBridge {
     /* TurnToInfo_Status (FctID 20) BAPString wire limits in UTF-8 bytes. */
     private static final int TURN_TO_MAX_BYTES = 76;
     private static final int SIGN_POST_MAX_BYTES = 31;
+    /* Reserve inside FPK1's 359 px PriorityLayoutContainer when FctID 20 is non-empty
+     * (flag-2 distance label + optional flag-1 SignPost + separator). */
+    private static final int TURN_TO_DIST_RESERVE_64 = 64 * 64;
+    private static final int TURN_TO_MIN_WIDTH_64 = 180 * 64;
 
     /* CarPlay owns FctID 19/20/21/22/46 for the whole active RGI interval. */
     private String latchedPositionText = "";
@@ -84,7 +88,11 @@ public class BAPBridge {
     private String latchedSignPost = "";
     private String positionPrefix = "", positionSuffix = "";
     private final CurrentPositionScroll positionScroll = new CurrentPositionScroll();
+    private final CurrentPositionScroll turnToScroll = new CurrentPositionScroll();
+    private boolean turnToScrollActive = false;
     private String lastPositionSent;
+    private String lastTurnToSent;
+    private String lastSignPostSent = "";
     private boolean positionRestart = true;
     private boolean positionSendFailed;
     private boolean positionScrollChanged;
@@ -1044,7 +1052,11 @@ public class BAPBridge {
              * to the maneuver-type heuristic. */
             int prepareThreshold = prepareThresholdM(s, firstIdx);
             boolean isHighway = isHighwayStep(s, firstIdx);
-            int bargraphDenominatorM = getBargraphDenominatorM(s, firstIdx, prepareThreshold);
+            /* Keep bargraph & call-for-action blink anchored to the baseline prepare range
+             * (1500 m city -> 225 m bargraph / <45 m blink; 3000 m highway -> 450 m / <90 m)
+             * independent of the user's far-route Preview Timing setting. */
+            int bargraphBaseM = isHighway ? HIGHWAY_THRESHOLDS_M[0] : CITY_THRESHOLDS_M[0];
+            int bargraphDenominatorM = getBargraphDenominatorM(s, firstIdx, bargraphBaseM);
             updateActionBlinkContext(
                 hasManeuverList && showManeuver && (bargraphDenominatorM > 0) && !shouldClearManeuver && !explicitClear,
                 distM, bargraphDenominatorM);
@@ -1338,6 +1350,8 @@ public class BAPBridge {
         clearPositionScroll();
         routeTextPublished = false;
         latchedPositionText = "";
+        latchedTurnTo = "";
+        latchedSignPost = "";
         infoPhase = 0;
         if (initialized) {
             try { appConnectorNavi.updateTurnToInfo("", ""); } catch (Throwable t) { }
@@ -1426,7 +1440,9 @@ public class BAPBridge {
             }
         }
 
-        latchedTurnTo = fitUtf8Graphemes(turnTo, TURN_TO_MAX_BYTES);
+        /* Keep the full turnTo string un-truncated so turnToScroll can scroll long
+         * street names within the 76-byte FctID 20 wire limit and FPK1's pixel budget. */
+        latchedTurnTo = turnTo;
         latchedSignPost = fitUtf8Graphemes(signPost, SIGN_POST_MAX_BYTES);
         latchedPositionText = normalizeRouteText(s.currentRoad);
         positionPrefix = positionSuffix = "";
@@ -1467,18 +1483,43 @@ public class BAPBridge {
             text = text.substring(before.length());
         }
         if (text.length() == 0) text = ROUTE_TEXT_PENDING;
-        boolean changed = positionScroll.configure(text, before, after, positionRestart);
+        boolean restart = positionRestart;
+        boolean changed = positionScroll.configure(text, before, after, restart);
+        /* Keep FctID 20 synchronized with the maneuver's turnTo/signPost during phase 0,
+         * scrolling long turnTo names directly in FctID 20, and clear FctID 20 while showing
+         * phase-1 ETA/duration because FPK1 updateNavStatusBar() ignores FctID 19 whenever
+         * FctID 20 is non-empty. */
+        String signPost = showingSummary ? "" : latchedSignPost;
+        boolean useTurnToScroll = !showingSummary && latchedTurnTo.length() > 0;
+        String turnTo;
+        if (useTurnToScroll) {
+            int budgetW = CurrentPositionScroll.WIDTH_64 - (infoOnly ? 0 : TURN_TO_DIST_RESERVE_64);
+            if (signPost.length() > 0) {
+                budgetW -= CurrentPositionScroll.measureWidth64(" | " + signPost);
+            }
+            if (budgetW < TURN_TO_MIN_WIDTH_64) budgetW = TURN_TO_MIN_WIDTH_64;
+            boolean turnChanged = turnToScroll.configure(
+                latchedTurnTo, "", "", restart, budgetW, TURN_TO_MAX_BYTES);
+            changed |= turnChanged;
+            if (turnChanged && (turnToScroll.missingGlyphs || turnToScroll.isFallback())) {
+                Log.w(TAG, "TurnTo font coverage=" + !turnToScroll.missingGlyphs
+                    + " oversized-cluster=" + turnToScroll.isFallback());
+            }
+            turnTo = turnToScroll.current();
+        } else {
+            if (turnToScrollActive) {
+                turnToScroll.clear();
+                changed = true;
+            }
+            turnTo = "";
+        }
+        turnToScrollActive = useTurnToScroll;
         positionScrollChanged |= changed;
         positionRestart = false;
         if (changed && (positionScroll.missingGlyphs || positionScroll.isFallback())) {
             Log.w(TAG, "CurrentPosition font coverage=" + !positionScroll.missingGlyphs
                 + " oversized-cluster=" + positionScroll.isFallback());
         }
-        /* Keep FctID 20 synchronized with the maneuver's turnTo/signPost during phase 0,
-         * but clear it while showing phase-1 ETA/duration because FPK1 updateNavStatusBar()
-         * ignores FctID 19 (CurrentPositionInfo) whenever FctID 20 (TurnToInfo) is non-empty. */
-        String turnTo = showingSummary ? "" : latchedTurnTo;
-        String signPost = showingSummary ? "" : latchedSignPost;
         String frame = positionScroll.current();
         boolean delivered = false;
         try {
@@ -1486,17 +1527,29 @@ public class BAPBridge {
             appConnectorNavi.updateCurrentPositionInfo(frame);
             delivered = true;
         } finally {
-            if (!delivered) positionScroll.failed(System.currentTimeMillis());
+            if (!delivered) {
+                long failNow = System.currentTimeMillis();
+                positionScroll.failed(failNow);
+                if (useTurnToScroll) turnToScroll.failed(failNow);
+            }
         }
+        long sentNow = System.currentTimeMillis();
         lastPositionSent = frame;
-        positionScroll.sent(System.currentTimeMillis());
+        lastTurnToSent = turnTo;
+        lastSignPostSent = signPost;
+        positionScroll.sent(sentNow);
+        if (useTurnToScroll) turnToScroll.sent(sentNow);
         positionSendFailed = false;
         routeTextPublished = true;
     }
 
     private void clearPositionScroll() {
         positionScroll.clear();
+        turnToScroll.clear();
+        turnToScrollActive = false;
         lastPositionSent = null;
+        lastTurnToSent = null;
+        lastSignPostSent = "";
         positionRestart = true;
         positionSendFailed = false;
         positionScrollChanged = true;
@@ -1510,10 +1563,12 @@ public class BAPBridge {
         positionRestart = true;
         routeTextPublished = false;
         lastPositionSent = null;
+        lastTurnToSent = null;
     }
 
     long positionScrollWait(long now) {
-        return positionRestart || !(bapSessionStarted || infoOnly) || !routeTextPublished ? -1L : positionScroll.waitMillis(now);
+        if (positionRestart || !(bapSessionStarted || infoOnly) || !routeTextPublished) return -1L;
+        return turnToScrollActive ? turnToScroll.waitMillis(now) : positionScroll.waitMillis(now);
     }
 
     boolean takePositionScrollChange() {
@@ -1522,9 +1577,27 @@ public class BAPBridge {
         return changed;
     }
 
-    /** No FctID 20/22, renderer frame, icon, or BAP sync transaction here. */
+    /** Tick only the active status-bar text channel (FctID 20 while turnTo is displayed,
+     *  otherwise FctID 19). No FctID 22, renderer frame, icon, or BAP sync transaction here. */
     void tickPositionScroll(long now) {
         if (positionRestart || !(bapSessionStarted || infoOnly) || !routeTextPublished) return;
+        if (turnToScrollActive) {
+            String frame = turnToScroll.next(now);
+            if (frame == null) return;
+            try {
+                if (!frame.equals(lastTurnToSent)) {
+                    appConnectorNavi.updateTurnToInfo(frame, lastSignPostSent);
+                }
+                lastTurnToSent = frame;
+                turnToScroll.sent(now);
+                positionSendFailed = false;
+            } catch (Throwable t) {
+                turnToScroll.failed(now);
+                if (!positionSendFailed) Log.w(TAG, "TurnTo scroll retry: " + t);
+                positionSendFailed = true;
+            }
+            return;
+        }
         String frame = positionScroll.next(now);
         if (frame == null) return;
         try {

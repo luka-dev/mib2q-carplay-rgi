@@ -181,10 +181,32 @@ public final class PdcSmallStageGuard {
         }
     }
 
-    public static synchronized void carPlayDisconnected() {
-        // The lifecycle worker may have waited behind a new activation. Check
-        // again under the same monitor that protects the new OPS interval.
-        if (!CarPlayApp.isActive()) reset();
+    public static void carPlayDisconnected() {
+        EventDispatcher dispatcher;
+        synchronized (PdcSmallStageGuard.class) {
+            // The lifecycle worker may have waited behind a new activation. Check
+            // again under the same monitor that protects the new OPS interval.
+            if (CarPlayApp.isActive()) return;
+            dispatcher = hmiDispatcherLocked();
+            if (dispatcher == null || dispatcher.isDispatchThread()) {
+                reset();
+                return;
+            }
+        }
+        try {
+            dispatcher.postEvent(new RunnableEvent(new Runnable() {
+                public void run() {
+                    synchronized (PdcSmallStageGuard.class) {
+                        if (!CarPlayApp.isActive()) reset();
+                    }
+                }
+            }));
+        } catch (Throwable t) {
+            Log.w(TAG, "OPS guard: disconnect dispatch failed: " + t);
+            synchronized (PdcSmallStageGuard.class) {
+                if (!CarPlayApp.isActive()) reset();
+            }
+        }
     }
 
     public static synchronized void showRequested(int popupId, HMIService hmiService) {

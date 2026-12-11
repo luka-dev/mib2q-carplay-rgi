@@ -128,7 +128,8 @@ receipt = {
     "source_dirty": bool(subprocess.check_output([
         "git", "-C", root, "status", "--porcelain", "--", "java_patch", "java_patch_cn", "java_resources",
         "scripts/build_java.sh", "tools/java/TransportDevicePatch.java",
-        "tools/java/TouchpadWidgetPatch.java", "tools/java/AudioLatencyPatch.java"])),
+        "tools/java/TouchpadWidgetPatch.java", "tools/java/AudioLatencyPatch.java",
+        "tools/java/ThreeDModePatch.java"])),
     "transport_ui": {
         "stock_jar_sha256": digest(stock.read_bytes()), "classes": transport_classes,
         "sources": {name: digest((pathlib.Path(root) / name).read_bytes()) for name in (

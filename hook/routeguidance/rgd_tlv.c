@@ -117,6 +117,23 @@ static void copy_printable_string_preview(const uint8_t* data, int len, char* ou
             out[n] = '?';
         }
     }
+    /* Back up off any partial multi-byte UTF-8 sequence at the truncation boundary. */
+    if (n == max_bytes && (size_t)len > max_bytes && data[max_bytes] != 0) {
+        size_t trim = n;
+        while (trim > 0 && (((uint8_t)out[trim - 1] & 0xC0) == 0x80)) {
+            trim--;
+        }
+        if (trim > 0) {
+            uint8_t lead = (uint8_t)out[trim - 1];
+            size_t seq_len = 1;
+            if ((lead & 0xE0) == 0xC0) seq_len = 2;
+            else if ((lead & 0xF0) == 0xE0) seq_len = 3;
+            else if ((lead & 0xF8) == 0xF0) seq_len = 4;
+            if (seq_len > 1 && (n - (trim - 1)) < seq_len) {
+                n = trim - 1;
+            }
+        }
+    }
     out[n] = '\0';
 }
 

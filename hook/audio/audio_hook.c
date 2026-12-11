@@ -1570,7 +1570,7 @@ static void spa_env_bleed_cancel(struct spa_stereo_upmix_config *upmix)
         return;
     }
     val = strtod(v, &end);
-    if (end != v && *end == '\0') {
+    if (end != v && *end == '\0' && isfinite(val)) {
         spa_stereo_upmix_config_set_scene_bleed_cancel(upmix, (float)val);
     }
 }

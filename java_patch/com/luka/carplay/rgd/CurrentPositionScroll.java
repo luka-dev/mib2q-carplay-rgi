@@ -10,6 +10,7 @@ final class CurrentPositionScroll {
     private static final int RETRY_MS = 500;
     private String raw = "", source = "", prefix = "", suffix = "";
     private String directionMark = "";
+    private int budgetWidth64 = WIDTH_64, budgetBytes = MAX_BYTES;
     private int[] starts = new int[0], ends = new int[0], dwell = new int[0];
     private int frameIndex;
     private String pendingText;
@@ -20,6 +21,8 @@ final class CurrentPositionScroll {
     void clear() {
         raw = source = prefix = suffix = "";
         directionMark = "";
+        budgetWidth64 = WIDTH_64;
+        budgetBytes = MAX_BYTES;
         starts = ends = dwell = new int[0];
         pendingText = null;
         pending = fallback = missingGlyphs = false;
@@ -28,19 +31,26 @@ final class CurrentPositionScroll {
     }
 
     boolean configure(String text, String before, String after, boolean reset) {
-        if (starts.length != 0 && raw.equals(text) && prefix.equals(before) && suffix.equals(after)) {
+        return configure(text, before, after, reset, WIDTH_64, MAX_BYTES);
+    }
+
+    boolean configure(String text, String before, String after, boolean reset, int maxWidth64, int maxBytes) {
+        boolean budgetChanged = budgetWidth64 != maxWidth64 || budgetBytes != maxBytes;
+        if (!budgetChanged && starts.length != 0 && raw.equals(text) && prefix.equals(before) && suffix.equals(after)) {
             if (reset) restart();
             return reset;
         }
         String normalized = VCUnicode.nfc(text);
         raw = text;
-        if (starts.length != 0 && source.equals(normalized) && prefix.equals(before) && suffix.equals(after)) {
+        if (!budgetChanged && starts.length != 0 && source.equals(normalized) && prefix.equals(before) && suffix.equals(after)) {
             if (reset) restart();
             return reset;
         }
         source = normalized;
         prefix = before;
         suffix = after;
+        budgetWidth64 = maxWidth64;
+        budgetBytes = maxBytes;
         build();
         restart();
         return true;
@@ -51,6 +61,11 @@ final class CurrentPositionScroll {
         pendingText = null;
         pending = true;
         deadline = lastClock = 0;
+    }
+
+    static int measureWidth64(String text) {
+        if (text == null || text.length() == 0) return 0;
+        return width(VCUnicode.nfc(text));
     }
 
     private static int width(String text) {
@@ -110,8 +125,8 @@ final class CurrentPositionScroll {
         // Keep the source paragraph's first-strong direction when a later page
         // starts with digits or the opposite script. Never reverse source text.
         directionMark = hasRtl ? (direction == 2 ? "\u200F" : "\u200E") : "";
-        int availableWidth = WIDTH_64 - width(prefix) - width(suffix);
-        int availableBytes = MAX_BYTES - bytes(prefix) - bytes(suffix) - bytes(directionMark);
+        int availableWidth = budgetWidth64 - width(prefix) - width(suffix);
+        int availableBytes = budgetBytes - bytes(prefix) - bytes(suffix) - bytes(directionMark);
         for (int c = 0; c < n; c++) {
             if (widths[c + 1] - widths[c] > availableWidth || wire[c + 1] - wire[c] > availableBytes) {
                 // A single extended grapheme cannot be divided safely. Keep the

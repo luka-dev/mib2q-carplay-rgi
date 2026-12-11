@@ -276,21 +276,38 @@ def find_once(data, needle):
     return first
 
 
-def patch(data, sites):
+def patch(data, sites, target=None):
     """(sorted [(offset, bytes)], 0) | (None, 3) already patched | (None, 1) no unique match."""
     edits, done = [], 0
+    matched_offs = []
     for pre, old, new, post in sites:
+        if len(old) != len(new):
+            return None, 1
         at = find_once(data, pre + old + post)
         if at >= 0:
-            edits.append((at + len(pre), new))
-        elif find_once(data, pre + new + post) >= 0:
-            done += 1
+            off = at + len(pre)
+            edits.append((off, new))
+            matched_offs.append(off)
         else:
-            return None, 1
+            at2 = find_once(data, pre + new + post)
+            if at2 >= 0:
+                done += 1
+                matched_offs.append(at2 + len(pre))
+            else:
+                return None, 1
     if done == len(sites):
         return None, 3
     if done and not (len(sites) == 7 and done == 5 and len(edits) == 2):
         return None, 1          # half patched: not ours to finish
+    if target == 'deva_512':
+        # Verify hardcoded ARM B/BL branch targets into the two .rodata string caves
+        # (site 0 -> cave7+1 = +0x3867c, site 1 -> cave8+1 = +0x38f00) and 4-byte alignment.
+        at0, at1, cave7, cave8 = matched_offs[0], matched_offs[1], matched_offs[7], matched_offs[8]
+        if ((at0 & 3) != 0 or (at1 & 3) != 0
+                or ((cave7 + 1) & 3) != 0 or ((cave8 + 1) & 3) != 0
+                or (cave7 + 1) - at0 != 0x3867C
+                or (cave8 + 1) - at1 != 0x38F00):
+            return None, 1
     return sorted(edits), 0
 
 
@@ -307,7 +324,7 @@ def main(argv):
     if argv[1] == 'airplay_decoder':
         edits, rc = patch_decoder(data)
     else:
-        edits, rc = patch(data, PATCHES[argv[1]])
+        edits, rc = patch(data, PATCHES[argv[1]], argv[1])
     if rc == 3:
         print('binpatch: %s already patched' % argv[2])
     elif rc:

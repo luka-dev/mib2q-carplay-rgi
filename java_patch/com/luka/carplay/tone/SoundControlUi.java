@@ -86,6 +86,7 @@ public final class SoundControlUi {
     private static volatile RangeModel subwooferModel;
     private static volatile RangeModel vncModel;
     private static volatile boolean vncValueReceived;
+    private static volatile boolean settingSyntheticVnc;
     private static volatile MenuItemController surroundItem;
     private static volatile MenuItemController surroundLevelItem;
     private static volatile MenuItemController threeDModeItem;
@@ -236,7 +237,12 @@ public final class SoundControlUi {
                 int vncMax = vncMaxLevel(type);
                 vnc.setLimits(0, vncMax, 1, vncMax / 2);
                 if (!vncValueReceived && vncMax > 0) {
-                    vnc.setValue(vncDefaultLevel(type));
+                    settingSyntheticVnc = true;
+                    try {
+                        vnc.setValue(vncDefaultLevel(type));
+                    } finally {
+                        settingSyntheticVnc = false;
+                    }
                 }
             }
             ChoiceModel ap = audioPilotModel;
@@ -454,7 +460,7 @@ public final class SoundControlUi {
                         }
                     }
                     public void setValue(int value) {
-                        if (initDone[0]) vncValueReceived = true;
+                        if (initDone[0] && !settingSyntheticVnc) vncValueReceived = true;
                         super.setValue(value);
                     }
                     public void increment(int steps, int terminal) {

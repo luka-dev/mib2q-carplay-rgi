@@ -136,6 +136,14 @@ def main() -> None:
     source = raw.decode()
     if "CARPLAY_DIO_OWNER_CLAIMED" in source:
         candidate = source
+        if not args.property_handoff:
+            candidate = candidate.replace(QUIESCE_EXPORT, "")
+        elif QUIESCE_EXPORT not in candidate:
+            candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + QUIESCE_EXPORT, 1)
+        if not args.stock210:
+            candidate = candidate.replace(STOCK210_EXPORT, "")
+        elif STOCK210_EXPORT not in candidate:
+            candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + STOCK210_EXPORT, 1)
     else:
         if (source.count(CHECK) != 1 or source.count(OLD_PRELOAD) != 1 or
                 source.count(OWNER_ANCHOR) != 1 or source.count(OWNER_SOURCE) != 1 or

@@ -36,8 +36,10 @@ public final class ManeuverFieldArrivalTest {
         boolean barOn;
         byte[] streets;
         final List<String> positionTexts = new ArrayList<String>();
+        final List<String> turnToTexts = new ArrayList<String>();
         public Object invoke(Object proxy, Method method, Object[] args) {
             if (method.getName().equals("updateCurrentPositionInfo")) positionTexts.add((String) args[0]);
+            if (method.getName().equals("updateTurnToInfo")) turnToTexts.add((String) args[0]);
             if (method.getName().equals("updateManeuverState") && maneuverStateFailures > 0) {
                 maneuverStateFailures--;
                 throw new IllegalStateException("injected maneuver-state delivery failure");
@@ -713,6 +715,9 @@ public final class ManeuverFieldArrivalTest {
     private static String lastPosition(Fixture f) {
         return f.hud.positionTexts.isEmpty() ? null : f.hud.positionTexts.get(f.hud.positionTexts.size() - 1);
     }
+    private static String lastTurnTo(Fixture f) {
+        return f.hud.turnToTexts.isEmpty() ? null : f.hud.turnToTexts.get(f.hud.turnToTexts.size() - 1);
+    }
     private static Object call(Fixture f, String name, Class<?>[] types, Object... args) throws Exception {
         Method m = RouteGuidance.class.getDeclaredMethod(name, types);
         m.setAccessible(true);
@@ -745,9 +750,10 @@ public final class ManeuverFieldArrivalTest {
                 GateBridge g = gateBridge(f);
                 f.feed(TEXT_ROUTE + "dist_maneuver_m:n:5000\n");
                 check(!rgActive(f) && g.stops == 1 && g.ends == 1, "setup: closed by the gate");
-                check(!f.hud.positionTexts.contains(""), "the close must never blank the status text");
-                check(lastPosition(f) != null && lastPosition(f).indexOf("Oak Avenue") >= 0,
-                    "status text must be published while closed, was " + lastPosition(f));
+                check(!f.hud.positionTexts.contains(""), "the close must never blank FctID 19 status text");
+                check(!f.hud.turnToTexts.contains(""), "the close must never blank FctID 20 turnTo text");
+                check(lastTurnTo(f) != null && lastTurnTo(f).indexOf("Oak Avenue") >= 0,
+                    "turnTo text must be published while closed, was " + lastTurnTo(f));
                 check(positionBlocked() && infoOnly(g), "stock must stay gated off the status text while closed: blocked="
                     + positionBlocked() + " infoOnly=" + infoOnly(g));
                 check(AltScreenModule.isRouteInfoActive(), "route info must stay active while closed");
@@ -762,18 +768,18 @@ public final class ManeuverFieldArrivalTest {
                     && field(BAPBridge.class, "infoPhase").getInt(g) == 1, "phase 1 must be applied while closed");
                 call(f, "driveInfoPresentation", new Class<?>[]{int.class}, 0);
                 check(field(BAPBridge.class, "infoPhase").getInt(g) == 0
-                    && lastPosition(f).indexOf("Oak Avenue") >= 0, "toggling back must restore the road text");
+                    && lastTurnTo(f).indexOf("Oak Avenue") >= 0, "toggling back must restore the road text");
 
                 f.feed("m0_name:s:Elm Street\n");
-                check(lastPosition(f).indexOf("Elm Street") >= 0, "a road change must refresh the status text while closed");
+                check(lastTurnTo(f).indexOf("Elm Street") >= 0, "a road change must refresh the status text while closed");
 
                 StringBuilder longName = new StringBuilder();
                 for (int i = 0; i < 12; i++) longName.append("Boulevard").append(i).append(' ');
                 f.feed("m0_name:s:" + longName + "\n");
-                int before = f.hud.positionTexts.size();
+                int before = f.hud.turnToTexts.size();
                 long t0 = System.currentTimeMillis();
                 for (int i = 1; i <= 6; i++) g.tickPositionScroll(t0 + i * 3000L);
-                check(f.hud.positionTexts.size() > before, "a long status text must keep scrolling while closed");
+                check(f.hud.turnToTexts.size() > before, "a long turnTo text must keep scrolling while closed");
             } finally { f.close(); AltScreenModule.clearInfoModeListener(counter); }
             resetStatusState();
 

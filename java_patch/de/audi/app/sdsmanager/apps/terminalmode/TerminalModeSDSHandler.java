@@ -28,12 +28,11 @@ public class TerminalModeSDSHandler extends DefaultTerminalModeUpdateListener im
     private volatile boolean terminalModeSpeechActive = false;
     private volatile boolean carPlayActive = false;
     private boolean combiSdsActive = false;
+    private final Object combiSdsNotifyLock = new Object();
 
     public void updateActiveDeviceState(TerminalModeDevice terminalmodedevice) {
         boolean flag = terminalmodedevice.isActive();
         this.lc.log(10000000, "TerminalModeSDSHandler#updateActiveDeviceState: terminal mode device active: %1!", flag);
-        boolean notify = false;
-        boolean wantCombi = false;
         synchronized (this) {
             if (!flag) {
                 this.terminalModeSpeechActive = false;
@@ -41,15 +40,8 @@ public class TerminalModeSDSHandler extends DefaultTerminalModeUpdateListener im
             this.carPlayActive = flag
                 && terminalmodedevice.getConnectionMethod() == TerminalModeDevice.CONN_METHOD_CARPLAY;
             this.terminalModeDeviceActive = flag;
-            wantCombi = this.carPlayActive && this.terminalModeSpeechActive;
-            if (wantCombi != this.combiSdsActive) {
-                this.combiSdsActive = wantCombi;
-                notify = true;
-            }
         }
-        if (notify) {
-            updateCombiSDSState(wantCombi);
-        }
+        syncCombiSDSState();
     }
 
     public boolean isTerminalModeDeviceActive() {
@@ -75,24 +67,34 @@ public class TerminalModeSDSHandler extends DefaultTerminalModeUpdateListener im
             this.lc
                 .log(10000000, "TerminalModeSDSHandler#updateAppStates: Currently no SDS running on terminal mode device!");
         }
-        boolean notify = false;
-        boolean wantCombi = false;
         synchronized (this) {
             this.terminalModeSpeechActive = nextSpeech;
-            wantCombi = this.carPlayActive && nextSpeech;
-            if (wantCombi != this.combiSdsActive) {
-                this.combiSdsActive = wantCombi;
-                notify = true;
-            }
         }
-        if (notify) {
-            updateCombiSDSState(wantCombi);
+        syncCombiSDSState();
+    }
+
+    private void syncCombiSDSState() {
+        synchronized (this.combiSdsNotifyLock) {
+            boolean wantCombi;
+            boolean notify = false;
+            synchronized (this) {
+                wantCombi = this.carPlayActive && this.terminalModeSpeechActive;
+                if (wantCombi != this.combiSdsActive) {
+                    this.combiSdsActive = wantCombi;
+                    notify = true;
+                }
+            }
+            if (notify) {
+                updateCombiSDSState(wantCombi);
+            }
         }
     }
 
-    /** Reflect actual active speech on the terminal-mode device (stock behavior). */
+    /** Route short PTT to Siri while CarPlay is the active terminal-mode device
+     *  (SDSHMIListener.handlePTTShort only forwards to TerminalMode when this is true).
+     *  BAP Combi SDS state (14/6) still tracks actual terminalModeSpeechActive only. */
     public boolean isTerminalModeSpeechActive() {
-        return this.terminalModeDeviceActive && this.terminalModeSpeechActive;
+        return this.terminalModeDeviceActive && (this.terminalModeSpeechActive || this.carPlayActive);
     }
 
     private static void updateCombiSDSState(boolean active) {

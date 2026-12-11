@@ -1407,7 +1407,7 @@ mod tests {
             .encode();
         let identity = IdentificationInformation::decode(&encoded).unwrap();
         assert_eq!(identity.current_language, "de");
-        assert!(!identity.supported_language.is_empty());
+        assert_eq!(identity.supported_language, vec!["de", "en"]);
         assert_eq!(
             identity.vehicle_information_component.unwrap().display_name.as_deref(),
             Some("Porsche")

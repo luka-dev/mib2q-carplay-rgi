@@ -277,9 +277,14 @@ public class GatedCombiService implements CombiBAPServiceNavi {
     public void showInitializingScreen() { real.showInitializingScreen(); }
     public void hideInitializingScreen() { real.hideInitializingScreen(); }
     public synchronized void updateCompassInfo(final int a, final int b) {
+        boolean firstWhileBlocked = !retired && blockCurrentPositionInfo && (known & bit(16)) == 0L;
         publish(16, new Value() {
             public void send(CombiBAPServiceNavi to) { to.updateCompassInfo(a, b); }
         });
+        if (firstWhileBlocked) {
+            try { sendHiddenCompassInfo(); }
+            catch (Throwable t) { hideCompassPending = true; replayFailure(16, t); }
+        }
     }
     public void updateTMCInfoMessages(CombiBAPTMCInfoMessage[] a) {
         real.updateTMCInfoMessages(a); }

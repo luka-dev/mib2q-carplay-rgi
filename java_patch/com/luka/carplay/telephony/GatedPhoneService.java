@@ -57,13 +57,19 @@ public class GatedPhoneService implements CombiBAPServicePhone {
                              BAP_CALL_TYPE_ACN_EMERGENCY = 8;
     private static final int BAP_CAT_UNKNOWN = 0, BAP_CAT_GENERAL = 1, BAP_CAT_MOBILE = 2,
                              BAP_CAT_OFFICE = 3, BAP_CAT_HOME = 4, BAP_CAT_FAX = 5, BAP_CAT_PAGER = 6;
-    private static final int BAP_DISCONNECT_REASON_UNKNOWN = 14;
+    private static final int BAP_DISCONNECT_REASON_REGULAR = 0,
+                             BAP_DISCONNECT_REASON_NETWORK_FAILURE = 7,
+                             BAP_DISCONNECT_REASON_CALL_REJECT = 10,
+                             BAP_DISCONNECT_REASON_UNKNOWN = 14;
     private static final long DISCONNECT_REASON_HOLD_MS = 1500L;
 
     /* VC actions handled for CarPlay (GatedPhoneListener). */
     static final int ACT_ACCEPT = 1, ACT_HANGUP = 2, ACT_HOLD = 3, ACT_RESUME = 4, ACT_SWAP = 5, ACT_DIAL = 6,
                      ACT_MUTE_ON = 7, ACT_MUTE_OFF = 8, ACT_RESET_MISSED = 9,
-                     ACT_HOLD_ACCEPT = 10, ACT_RELEASE_ACCEPT = 11;
+                     ACT_HOLD_ACCEPT = 10, ACT_RELEASE_ACCEPT = 11,
+                     ACT_UNSUPPORTED_DIAL_SERVICE = 12, ACT_UNSUPPORTED_CONFIRM_EMERGENCY = 13,
+                     ACT_UNSUPPORTED_RELEASE_ALL_ACCEPT = 14, ACT_UNSUPPORTED_WAITING_ON_HOLD = 15,
+                     ACT_UNSUPPORTED_JOIN_CALLS = 16, ACT_UNSUPPORTED_SPLIT_CALL = 17;
     /* hook/telephony CMD_TEL actions: MuteStatusUpdate, HoldStatusUpdate, AcceptCall, EndCall, SwapCalls. */
     private static final int TEL_CMD_MUTE = 1, TEL_CMD_HOLD = 2, TEL_CMD_ACCEPT = 3, TEL_CMD_END = 4,
                              TEL_CMD_SWAP = 5;
@@ -370,6 +376,24 @@ public class GatedPhoneService implements CombiBAPServicePhone {
                 real.dialNumberResult(result);
                 break;
             }
+            case ACT_UNSUPPORTED_DIAL_SERVICE:
+                real.dialServiceResult(RESULT_FAILED);
+                break;
+            case ACT_UNSUPPORTED_CONFIRM_EMERGENCY:
+                real.confirmEmergencyCallResult(RESULT_FAILED);
+                break;
+            case ACT_UNSUPPORTED_RELEASE_ALL_ACCEPT:
+                real.releaseAllCallsAcceptWaitingCallResult(RESULT_FAILED);
+                break;
+            case ACT_UNSUPPORTED_WAITING_ON_HOLD:
+                real.setWaitingCallOnHoldResult(RESULT_FAILED);
+                break;
+            case ACT_UNSUPPORTED_JOIN_CALLS:
+                real.joinCallsResult(RESULT_FAILED);
+                break;
+            case ACT_UNSUPPORTED_SPLIT_CALL:
+                real.splitCallResult(RESULT_FAILED);
+                break;
             default:
                 return false;
         }
@@ -1099,7 +1123,7 @@ public class GatedPhoneService implements CombiBAPServicePhone {
             int cat = resolveCallCategory(c);
             infos[n] = new CombiBAPCallInfo(name(c), str(c.phoneNumber), callType, cat);
             if (st == BAP_ACTIVE || st == BAP_HELD || st == BAP_CONNECTED_CIB || st == BAP_INCOMING_ON_HOLD) {
-                String id = str(c.uniqueCallID);
+                String id = callKey(c);
                 long since = now;
                 for (int k = 0; k < SLOTS; k++) {
                     if (id.equals(prevIds[k])) { since = prevSince[k]; break; }
@@ -1177,8 +1201,15 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         t.start();
     }
 
+    /** Map iAP2 CallStateUpdate param 11 DisconnectReason (0=Ended, 1=Declined, 2=Failed)
+     *  to BAP DisconnectReason_Status (0=Regular, 10=CallReject, 7=NetworkFailure, 14=Unknown). */
     private static int bapDisconnectReason(int iap2Reason) {
-        return (iap2Reason >= 0 && iap2Reason <= 15) ? iap2Reason : BAP_DISCONNECT_REASON_UNKNOWN;
+        switch (iap2Reason) {
+            case 0: return BAP_DISCONNECT_REASON_REGULAR;
+            case 1: return BAP_DISCONNECT_REASON_CALL_REJECT;
+            case 2: return BAP_DISCONNECT_REASON_NETWORK_FAILURE;
+            default: return BAP_DISCONNECT_REASON_UNKNOWN;
+        }
     }
 
     private int resolveBapState(CallState c) {
@@ -1229,7 +1260,10 @@ public class GatedPhoneService implements CombiBAPServicePhone {
     private static String str(String s) { return s != null ? s : ""; }
 
     private static CallStartTime elapsed(long ms) {
-        int s = (int)(ms / 1000);
+        if (ms < 0L) ms = 0L;
+        long secs = ms / 1000L;
+        if (secs > 99L * 3600L + 59L * 60L + 59L) secs = 99L * 3600L + 59L * 60L + 59L;
+        int s = (int)secs;
         return new CallStartTime(s / 3600, (s / 60) % 60, s % 60);
     }
 

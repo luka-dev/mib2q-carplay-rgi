@@ -1043,7 +1043,7 @@ public final class CarPlayBtProfileGuard {
         int svc = req.getBtServiceType();
         boolean blockNow = false;
         synchronized (LOCK) {
-            if (!isAnyCarPlayActive()) return;
+            if (!isCarPlaySessionActive()) return;
             refreshLocked();
             if (!isActiveCarPlayPeerLocked(norm)) return;
             if ((svc & ALL_BLOCKED_MASK) != 0) {

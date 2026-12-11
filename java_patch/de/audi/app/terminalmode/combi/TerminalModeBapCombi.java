@@ -137,7 +137,10 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         svc.updateSourceListTerminalMode(
             new int[] { sourceType },
             new CombiBAPAudioSource[][] { new CombiBAPAudioSource[] { listSource } });
-        svc.updateActiveSource(sourceType, 0, 0, false, false, 0);
+        /* Avoid stealing VC ActiveSource from FM Radio / Media on background playbackApp updates. */
+        if (!"playbackApp".equals(reason) || this.audioFocusActive) {
+            svc.updateActiveSource(sourceType, 0, 0, false, false, 0);
+        }
         if (realService) {
             this.activeSourceSentService = svc;
             this.activeSourceSentType = sourceType;

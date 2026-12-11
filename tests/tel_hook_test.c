@@ -13,8 +13,11 @@
 /* ---- stubs for the framework seams tel_hook.c links against ---- */
 void bus_set_sticky(uint16_t t, bool s) { (void)t; (void)s; }
 static bus_handler_t cmd_handler;
+static bus_tick_cb_t registered_tick_cb;
 hook_result_t bus_on(uint16_t t, bus_handler_t h, void* c) { (void)c; if (t == CMD_TEL) cmd_handler = h; return HOOK_OK; }
 void bus_off(uint16_t t) { (void)t; }
+void bus_add_periodic_tick(bus_tick_cb_t cb) { registered_tick_cb = cb; }
+void bus_remove_periodic_tick(bus_tick_cb_t cb) { if (registered_tick_cb == cb) registered_tick_cb = NULL; }
 static int lists_pub_count;
 static int calls_pub_count;
 static char last_bus_dump[4096];

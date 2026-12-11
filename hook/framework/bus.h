@@ -93,6 +93,8 @@ hook_result_t bus_send(uint16_t type, uint8_t flags,
  * ============================================================ */
 typedef void (*bus_tick_cb_t)(void);
 void bus_set_periodic_tick(bus_tick_cb_t cb);
+void bus_add_periodic_tick(bus_tick_cb_t cb);
+void bus_remove_periodic_tick(bus_tick_cb_t cb);
 
 /* ============================================================
  * Text payload builder (key:type:value format)

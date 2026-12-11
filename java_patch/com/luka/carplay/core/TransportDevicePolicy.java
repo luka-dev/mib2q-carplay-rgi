@@ -673,14 +673,14 @@ public final class TransportDevicePolicy {
         if (control == null) return false;
         TMDevice device = control.getTmDevice();
         if (device == null) return false;
+        if (wireless(device) && CarPlaySettingsUi.isWirelessCarPlayEnabled()) {
+            clearForgotten(device.getUniqueID().address);
+        }
         if (shouldIgnoreAutoActivation(device)) {
             if (isWiredCarPlayDevice(device)) {
                 Log.i(TAG, "Ignoring manual USB CarPlay tap while USB CarPlay is disabled (charge-only)");
             }
             return true;
-        }
-        if (wireless(device)) {
-            clearForgotten(device.getUniqueID().address);
         }
         if (wireless(device) && CarPlaySettingsUi.isWirelessCarPlayEnabled()
                 && isKnownWirelessAddress(device.getUniqueID().address)) {

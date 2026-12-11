@@ -16,13 +16,17 @@ export CP_AIRPLAY_PORT=5000
 export CARPLAY_REQUIRE_BRIDGE_QUIESCE=1
 # Claim dio ownership before publishing the generation or forking its monitor.
 # The helper keeps both lock descriptors across this script and exec dio_manager.
-if [ "${CARPLAY_DIO_OWNER_CLAIMED:-0}" != 1 ] && [ -x "$H/dio_owner_exec" ]; then
-    export CARPLAY_DIO_PUBLISH_OWNER=1
+if [ "${CARPLAY_DIO_OWNER_CLAIMED:-0}" != 1 ]; then
     OWNER_MODE=${CARPLAY_DIO_OWNER_MODE:-wired}
     case "$OWNER_MODE" in wired|wireless) ;; *) exit 78 ;; esac
-    exec "$H/dio_owner_exec" "$OWNER_MODE" "$H/carplay_startup.sh" "$@"
+    if [ -x "$H/dio_owner_exec" ]; then
+        export CARPLAY_DIO_PUBLISH_OWNER=1
+        exec "$H/dio_owner_exec" "$OWNER_MODE" "$H/carplay_startup.sh" "$@"
+    elif [ "$OWNER_MODE" = wireless ]; then
+        echo "[startup] missing $H/dio_owner_exec" >> "$WLOG"
+        exit 127
+    fi
 fi
-OWNER_FILE=${OWNER_FILE:-/tmp/carplay_supervisor.owner}
 DIO_PID=$$
 MONITOR_PID=
 
