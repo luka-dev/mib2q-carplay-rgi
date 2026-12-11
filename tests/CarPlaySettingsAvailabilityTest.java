@@ -95,7 +95,7 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(factory,"buildCarPlaySettingsScreen",new Class[]{Screen.class,int.class},screen,0);
             audio=(MenuItemController)screen.findViews(2500500)[0];
             mix=(MenuItemController)screen.findViews(2500501)[0];
-            final int expectedRows=23;
+            final int expectedRows=24;
             check(menu.getChildrenSize()==expectedRows,"all settings + 4 section headers must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
             // Verify all 4 non-focusable section headers (Connection, Audio, Cluster & Navigation, Controls)
             int[] headerIndices=new int[]{0,4,7,14};
@@ -153,6 +153,9 @@ public final class CarPlaySettingsAvailabilityTest {
             check(holdViews!=null && holdViews.length==1,"missing key hold row");
             MenuItemController keyHold=(MenuItemController)holdViews[0];
             check(menu.getChild(22)==keyHold,"key hold must sit right after the key rows");
+            MenuItemController favBtns=(MenuItemController)menu.getChild(23);
+            check(favBtns.getType()==MenuItemController.TYPE_SUBMENU,"favorite buttons row must be TYPE_SUBMENU");
+            check(favBtns.getLabelId()==CarPlaySettingsUi.TEXT_FAV_BUTTONS,"favorite buttons row wrong labelId");
             MenuItemController farTiming=(MenuItemController)screen.findViews(CarPlaySettingsUi.MODEL_RGI_FAR_TIMING)[0];
             check(farTiming.getType()==MenuItemController.TYPE_COMBO_BOX,"rgi_far_timing must be a combo");
             invoke(null,"syncMenuEnabledStates",new Class[0]);
@@ -190,7 +193,7 @@ public final class CarPlaySettingsAvailabilityTest {
             put(MenuController.class,menu,"focusedIndex",new MenuItemIndex(1,0));
         }
         void verify(boolean enabled) throws Exception {
-            final int expectedRows=23;
+            final int expectedRows=24;
             check(audio.isEnabled()==enabled && mix.isEnabled()==enabled,"wrong native enabled state");
             check(menu.getChildrenSize()==expectedRows && menu.getChild(5)==audio && menu.getChild(6)==mix,"rows removed/reordered");
             check(audio.getParent()==menu && mix.getParent()==menu,"row detached");
@@ -244,6 +247,111 @@ public final class CarPlaySettingsAvailabilityTest {
         finally { onHmiThread=false; }
         new Fixture(3).verify(false);
         new Fixture(21).verify(true);
-        System.out.println("CarPlaySettingsAvailabilityTest: PASS (native disabled, saved values, stable focus/bindings, HMI queue, late/repeated detection)");
+        verifyAppLinksOemSubmenu();
+        System.out.println("CarPlaySettingsAvailabilityTest: PASS (native disabled, saved values, stable focus/bindings, HMI queue, late/repeated detection, OEM AppLinks submenu)");
+    }
+
+    static void verifyAppLinksOemSubmenu() throws Exception {
+        Fixture f = new Fixture(21);
+        de.esolutions.hmi.widgets.audi.evo.widgets.TitleBarWidget titleBar =
+            new de.esolutions.hmi.widgets.audi.evo.widgets.TitleBarWidget();
+        de.esolutions.hmi.widgets.audi.evo.widgets.LabelController crumbLbl =
+            new de.esolutions.hmi.widgets.audi.evo.widgets.LabelController();
+        crumbLbl.setTextIds(new int[]{ 2500907 });
+        de.esolutions.hmi.widgets.audi.evo.widgets.LabelController titleLbl =
+            new de.esolutions.hmi.widgets.audi.evo.widgets.LabelController();
+        titleLbl.setTextIds(new int[]{ CarPlaySettingsUi.TEXT_TITLE });
+        put(de.esolutions.hmi.widgets.audi.evo.widgets.TitleBarWidget.class, titleBar,
+            "breadcrumbWidgets", java.util.Collections.singletonList(crumbLbl));
+        put(de.esolutions.hmi.widgets.audi.evo.widgets.TitleBarWidget.class, titleBar,
+            "titleWidgets", java.util.Collections.singletonList(titleLbl));
+        f.screen.add(titleBar);
+
+        /* Prepare one cached phone with Waze + Spotify so PAGE_PICK_APP renders submenu rows. */
+        java.io.File tmpDir = java.nio.file.Files.createTempDirectory("applinks-ui-test").toFile();
+        java.io.File iconsDir = new java.io.File(tmpDir, "icons");
+        iconsDir.mkdirs();
+        java.io.File wazeIcon = new java.io.File(iconsDir, "com.waze.iphone.png");
+        java.io.FileOutputStream fos = new java.io.FileOutputStream(wazeIcon);
+        try { fos.write(new byte[]{ (byte)0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a }); }
+        finally { fos.close(); }
+        com.luka.carplay.applinks.AppLinksManager mgr = com.luka.carplay.applinks.AppLinksManager.getInstance();
+        mgr.setStorageRootForTest(tmpDir.getAbsolutePath());
+        mgr.setTempDirForTest(tmpDir.getAbsolutePath());
+        byte[] cat = ("state:i:2\ngen:i:7\nn:i:2\n"
+            + "a.0:s:2|aa|com.waze.iphone|" + wazeIcon.getAbsolutePath() + "|Waze\n"
+            + "a.1:s:3|bb|com.spotify.client||Spotify\n").getBytes("UTF-8");
+        mgr.onFrame(com.luka.carplay.bus.CarplayBus.EVT_APPLINKS_CATALOG, 0, cat, cat.length);
+        de.audi.app.terminalmode.device.TMDevice dev = new de.audi.app.terminalmode.device.TMDevice(
+            new de.audi.app.terminalmode.device.TMDeviceID("AA:11:22:33:44:55",
+                de.audi.app.terminalmode.SmartphoneManager.SmartphoneType.CARPLAY));
+        mgr.onDeviceChanged(dev, true);
+
+        MenuItemController favBtns = (MenuItemController) f.menu.getChild(23);
+        Object nav = field(favBtns.getClass(), "owner").get(favBtns);
+
+        /* Enter PAGE_PICK_APP via OEM main entry item ("Assign App to Favorite"). */
+        invoke(nav, "openPickAppPage", new Class[]{ int.class }, Integer.valueOf(-1));
+        check(crumbLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_TITLE,
+            "PAGE_PICK_APP breadcrumb must be CarPlay settings");
+        check(titleLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_FAV_BUTTONS,
+            "PAGE_PICK_APP title must be Assign App to Favorite");
+        /* Row 0 must be "Refresh app list" right at the top. */
+        MenuItemController refreshRow = (MenuItemController) f.menu.getChild(0);
+        check(refreshRow.getType() == MenuItemController.TYPE_ACTION,
+            "row 0 must be TYPE_ACTION Refresh app list");
+        check("Refresh app list".equals(getDynamicTextForTest(refreshRow.getLabelId())),
+            "row 0 label must be Refresh app list");
+        int appRows = 0;
+        for (int i = 0; i < f.menu.getChildrenSize(); i++) {
+            MenuItemController row = (MenuItemController) f.menu.getChild(i);
+            String txt = getDynamicTextForTest(row.getLabelId());
+            check(txt == null || !txt.contains("< Back"), "non-OEM < Back row must not exist");
+            check(txt == null || !txt.contains("[Assigned]"), "non-OEM [Assigned] tag must not exist");
+            if (row.getType() == MenuItemController.TYPE_SUBMENU) {
+                appRows++;
+                check(row.getWidgetID() == 1, "app submenu row widgetID must be 1");
+                check(row.getPresetPopupData() != null, "app row must keep hardware long-press PresetPopupData");
+            }
+        }
+        check(appRows == 2, "PAGE_PICK_APP must render both apps as TYPE_SUBMENU (got " + appRows + ")");
+
+        /* Enter PAGE_PICK_SLOT for Waze -> pick Button 1..8 to override. */
+        com.luka.carplay.applinks.AppLinksManager.PhoneProfile prof = mgr.getActiveOrFirstPhone();
+        check(prof != null && prof.apps != null && prof.apps.length == 2, "expected 2 cached apps");
+        invoke(nav, "openPickSlotPage",
+            new Class[]{ int.class, com.luka.carplay.applinks.AppLinksManager.AppEntry.class },
+            Integer.valueOf(0), prof.apps[0]);
+        check(crumbLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_FAV_BUTTONS,
+            "PAGE_PICK_SLOT breadcrumb must be Assign App to Favorite");
+        String pickTitle = getDynamicTextForTest(titleLbl.getTextIds()[0]);
+        check("Waze".equals(pickTitle), "PAGE_PICK_SLOT title mismatch: " + pickTitle);
+        check(f.menu.getChildrenSize() == 8, "PAGE_PICK_SLOT must contain exactly 8 buttons");
+        for (int s = 0; s < 8; s++) {
+            MenuItemController slotRow = (MenuItemController) f.menu.getChild(s);
+            check(slotRow.getType() == MenuItemController.TYPE_SUBMENU_PREVIEW,
+                "slot " + s + " must use TYPE_SUBMENU_PREVIEW (512)");
+            String lblText = getDynamicTextForTest(slotRow.getLabelId());
+            check(("Button " + (s + 1)).equals(lblText), "slot label mismatch: " + lblText);
+            check(slotRow.getTextIds() != null && slotRow.getTextIds().length == 1,
+                "empty slot must carry right preview textId");
+        }
+
+        /* Back twice -> restores PAGE_MAIN with original breadcrumb & intact bindings. */
+        check(Boolean.TRUE.equals(invoke(nav, "handleBack", new Class[0])), "Back to PAGE_PICK_APP");
+        check(crumbLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_TITLE, "breadcrumb back on PAGE_PICK_APP");
+        check(Boolean.TRUE.equals(invoke(nav, "handleBack", new Class[0])), "Back to PAGE_MAIN");
+        check(crumbLbl.getTextIds()[0] == 2500907, "original Options breadcrumb must be restored");
+        check(titleLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_TITLE, "CarPlay settings title restored");
+        check(f.menu.getChildrenSize() == 24, "all 24 main items must be restored");
+        check(f.menu.getChild(5) == f.audio && f.menu.getChild(6) == f.mix, "original main widgets must be preserved");
+        mgr.onDeviceChanged(null, false);
+    }
+
+    static String getDynamicTextForTest(int id) throws Exception {
+        Class<?> cls = Class.forName("com.luka.carplay.connectivity.AppLinksSettingsMenu");
+        Method m = cls.getDeclaredMethod("getDynamicText", new Class[]{ int.class });
+        m.setAccessible(true);
+        return (String) m.invoke(null, new Object[]{ Integer.valueOf(id) });
     }
 }

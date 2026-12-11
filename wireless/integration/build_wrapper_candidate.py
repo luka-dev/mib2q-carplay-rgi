@@ -57,14 +57,15 @@ else
 fi'''
 OWNER_ANCHOR = 'WLOG=${WLOG:-/tmp/carplay_wrapper.log}\n'
 QUIESCE_EXPORT = 'export CARPLAY_REQUIRE_BRIDGE_QUIESCE=1\n'
-STOCK210_EXPORT = '''# Native owner publication needs filesystem rename (qnx4 /ramdisk/var/run; QNX /tmp lacks it).
+OWNER_FILE_EXPORT = '''# Native owner publication needs filesystem rename (qnx4 /ramdisk/var/run; QNX /tmp lacks it).
 if [ -d /ramdisk/var/run ] && [ -w /ramdisk/var/run ]; then
     export OWNER_FILE=${OWNER_FILE:-/ramdisk/var/run/.carplay_dio_generation}
 else
     export OWNER_FILE=${OWNER_FILE:-/mnt/persist/.carplay_dio_generation}
 fi
-export CP_AIRPLAY_PORT=5000
 '''
+STOCK210_PORT_EXPORT = 'export CP_AIRPLAY_PORT=5000\n'
+STOCK210_EXPORT = OWNER_FILE_EXPORT + STOCK210_PORT_EXPORT
 OWNER_TRAMPOLINE = '''# Claim dio ownership before publishing the generation or forking its monitor.
 # The helper keeps both lock descriptors across this script and exec dio_manager.
 if [ "${CARPLAY_DIO_OWNER_CLAIMED:-0}" != 1 ]; then
@@ -141,9 +142,14 @@ def main() -> None:
         elif QUIESCE_EXPORT not in candidate:
             candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + QUIESCE_EXPORT, 1)
         if not args.stock210:
-            candidate = candidate.replace(STOCK210_EXPORT, "")
-        elif STOCK210_EXPORT not in candidate:
-            candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + STOCK210_EXPORT, 1)
+            candidate = candidate.replace(STOCK210_PORT_EXPORT, "")
+        elif STOCK210_PORT_EXPORT not in candidate:
+            if OWNER_FILE_EXPORT in candidate:
+                candidate = candidate.replace(OWNER_FILE_EXPORT, STOCK210_EXPORT, 1)
+            else:
+                candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + STOCK210_EXPORT, 1)
+        if OWNER_FILE_EXPORT not in candidate:
+            candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + OWNER_FILE_EXPORT, 1)
     else:
         if (source.count(CHECK) != 1 or source.count(OLD_PRELOAD) != 1 or
                 source.count(OWNER_ANCHOR) != 1 or source.count(OWNER_SOURCE) != 1 or

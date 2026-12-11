@@ -9,11 +9,17 @@
 #define COVERART_STREAM_MAX_ACTIVE 4u
 #define COVERART_STREAM_MAX_PENDING (1024u * 1024u)
 
+#define COVERART_FILE_ARTWORK      2u
+#define COVERART_FILE_APPLINK_ICON 8u
+
 typedef struct {
     uint8_t *data;
     size_t len, cap;
     uint64_t expected, transfer;
     uint32_t order;
+    uint16_t setup_type;
+    uint16_t setup_meta_len;
+    uint8_t setup_meta[256];
     uint8_t session, kind, started;
 } coverart_file_t;
 
@@ -43,6 +49,11 @@ typedef struct {
     uint64_t (*begin_transfer)(uint8_t file);
     void (*discard_transfer)(uint8_t file, uint64_t transfer);
     uint64_t last_image_transfer;
+    /* Optional typed file completion hook (e.g. AppLinks icon setup_type 8). */
+    void (*on_typed_file)(uint8_t file_id, uint16_t setup_type,
+                          const uint8_t *meta, size_t meta_len,
+                          const uint8_t *data, size_t len, void *ctx);
+    void *on_typed_ctx;
     uint8_t next_seq, have_seq, have_image_order, last_image_file;
     /* 0 unknown, 1 control, 2 file transfer, 3 external accessory. */
     uint8_t session_kind[256];

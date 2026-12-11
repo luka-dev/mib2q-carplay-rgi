@@ -93,6 +93,10 @@
                                         /* name|st|dir (iAP2 0x4155 calls)     */
 #define EVT_VEHICLE_STATUS_SUB  0x0046  /* sticky binary [u8 want_mask]        */
                                         /* (VEH_WANT_* bits from Start/Stop)   */
+#define EVT_APPLINKS_CATALOG    0x0047  /* sticky text: state, count,          */
+                                        /* p.<name>, a.<i>=cat|hash|bundle|    */
+                                        /* path|name                           */
+#define EVT_APPLINKS_ICON       0x0048  /* text: bundle, hash, path            */
 
 /* ============================================================
  * Command types (Java -> Hook)
@@ -142,6 +146,7 @@
 #define CMD_CURSOR_STATE        0x011D  /* binary [u8 flags][u16 LE x][u16 LE y] */
                                         /* [u8 alpha][4B rsvd=0] = 10 B          */
 /* 0x011E reserved (formerly CMD_CURSOR_MAGNET).                                */
+#define CMD_APPLINKS_REFRESH    0x011F  /* [u8 mode=1] or ASCII bundleID icon  */
 /* NOTE: dispatchable inbound types must be < MAX_TYPES in bus.c (grown to      */
 /* cover this 0x11x block).                                                     */
 

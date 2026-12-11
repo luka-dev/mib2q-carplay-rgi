@@ -17,11 +17,11 @@ impl Transfers {
                 return (true,vec![[id,2]]);
             }
             let size=u64::from_be_bytes(data[2..10].try_into().unwrap());
-            if size>800_000 || (data.len()>=12&&data[10..12]!=[0,2]) {
+            if size>800_000 || (data.len()>=12&&data[10..12]!=[0,2]&&data[10..12]!=[0,8]) {
                 eprintln!("[file-transfer] cancel id={id} size={size} len={}", data.len());
                 return (true,vec![[id,2]]);
             }
-            if size==0&&data.len()>=12 {return (true,vec![[id,1],[id,5]]);}
+            if size==0&&data.len()>=12&&data[10..12]==[0,2] {return (true,vec![[id,1],[id,5]]);}
             let mut replies=vec![];
             if self.pending.len()==4 {replies.push([self.pending.remove(0).id,2]);}
             self.pending.push(Transfer{id,expected:if size==0{None}else{Some(size as usize)},received:0,started:false});
@@ -52,11 +52,18 @@ impl Transfers {
 #[cfg(test)]mod tests {
     use super::*;
     fn setup(id:u8,size:u64)->Vec<u8>{let mut p=vec![id,4];p.extend_from_slice(&size.to_be_bytes());p.extend([0,2]);p}
-    #[test]fn native_artwork_handshake_and_bounds() {
+    fn setup_typed(id:u8,size:u64,ty:u16,meta:&[u8])->Vec<u8>{let mut p=vec![id,4];p.extend_from_slice(&size.to_be_bytes());p.extend_from_slice(&ty.to_be_bytes());p.extend_from_slice(meta);p}
+    #[test]fn native_artwork_and_applinks_icon_handshake() {
         let mut t=Transfers::default();
         assert_eq!(t.accept(&setup(129,5)),(true,vec![[129,1]]));
         assert_eq!(t.accept(&[129,0x80,1,2]),(true,vec![]));
         assert_eq!(t.accept(&[129,0x40,3,4,5]),(true,vec![[129,5]]));
+        assert_eq!(t.accept(&setup_typed(130,3,8,b"\0\x11com.spotify.client\0")),(true,vec![[130,1]]));
+        assert_eq!(t.accept(&[130,0xc0,0x89,b'P',b'N']),(true,vec![[130,5]]));
+        assert_eq!(t.accept(&setup_typed(132,0,8,b"\0\x05a.b.c")),(true,vec![[132,1]]));
+        assert_eq!(t.accept(&[132,0xc0,0x89,b'P',b'N']),(true,vec![[132,5]]));
+        assert_eq!(t.accept(&setup_typed(133,0,2,b"")),(true,vec![[133,1],[133,5]]));
+        assert_eq!(t.accept(&setup_typed(131,3,99,b"")),(true,vec![[131,2]]));
         assert_eq!(t.accept(&[129,0x40,5]),(false,vec![]));
         assert_eq!(t.accept(&setup(1,800_001)),(true,vec![[1,2]]));
         t.accept(&setup(1,4));assert_eq!(t.accept(&[1,0xc0,1]),(false,vec![[1,2]]));

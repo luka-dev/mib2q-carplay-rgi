@@ -3,7 +3,8 @@
 
 #define LINK_HEADER 9u
 #define LINK_MAX 65535u
-#define FILE_ARTWORK 2u
+#define FILE_ARTWORK COVERART_FILE_ARTWORK
+#define FILE_APPLINK_ICON COVERART_FILE_APPLINK_ICON
 
 static void discard_token(coverart_stream_t *s, coverart_file_t *f)
 {
@@ -14,6 +15,11 @@ static void discard_token(coverart_stream_t *s, coverart_file_t *f)
 
 static void file_clear(coverart_stream_t *s, coverart_file_t *f)
 {
+    if (f->setup_type == FILE_APPLINK_ICON && f->kind == 1 && s->on_typed_file) {
+        s->on_typed_file((uint8_t)(f - s->files), f->setup_type,
+                         f->setup_meta, f->setup_meta_len,
+                         NULL, 0, s->on_typed_ctx);
+    }
     discard_token(s, f);
     free(f->data);
     memset(f, 0, sizeof(*f));
@@ -50,6 +56,7 @@ void coverart_stream_clear_file(coverart_stream_t *s, uint8_t file_id)
 
 void coverart_stream_dispose(coverart_stream_t *s)
 {
+    s->on_typed_file = NULL;
     transfers_clear(s);
     free(s->raw);
     memset(s, 0, sizeof(*s));
@@ -116,15 +123,27 @@ static void file_payload(coverart_stream_t *s, uint8_t session,
         s->stats.setup_type = len >= 10 ? read_be16(p + 8) : 0xffff;
         /* The live iPhone sends size-only Setup (8 bytes). Typed Setup is an
          * extension, not a prerequisite for an image transfer. Reject partial
-         * size/type fields, and reject a known non-artwork type when present. */
-        if (len < 8 || len == 9 || (len >= 10 && s->stats.setup_type != FILE_ARTWORK)) {
+         * size/type fields, and reject unsupported transfer types when present. */
+        if (len < 8 || len == 9 ||
+            (len >= 10 && s->stats.setup_type != FILE_ARTWORK &&
+             s->stats.setup_type != FILE_APPLINK_ICON)) {
             ++s->stats.rejected_setups;
             return;
         }
         f->expected = read_be64(p);
         if (f->expected > COVERART_STREAM_MAX_FILE) return;
         f->kind = 1;
-        if (s->begin_transfer) f->transfer = s->begin_transfer(s->stats.file);
+        f->setup_type = (len >= 10) ? s->stats.setup_type : FILE_ARTWORK;
+        if (len > 10) {
+            size_t m = len - 10;
+            if (m > sizeof(f->setup_meta)) m = sizeof(f->setup_meta);
+            memcpy(f->setup_meta, p + 10, m);
+            f->setup_meta_len = (uint16_t)m;
+        } else {
+            f->setup_meta_len = 0;
+        }
+        if (f->setup_type != FILE_APPLINK_ICON && s->begin_transfer)
+            f->transfer = s->begin_transfer(s->stats.file);
         return;
     }
     if (op == 2 || op == 5 || op == 6) { /* Cancel, success, failure */
@@ -135,7 +154,7 @@ static void file_payload(coverart_stream_t *s, uint8_t session,
     if (f->kind == 2) return;
     if (op & 0x80) {
         if (f->started) discard_token(s, f);
-        if (s->begin_transfer && !f->transfer)
+        if (f->setup_type != FILE_APPLINK_ICON && s->begin_transfer && !f->transfer)
             f->transfer = s->begin_transfer(s->stats.file);
         ++s->stats.starts;
         free(f->data); f->data = NULL; f->len = f->cap = 0; f->started = 0;
@@ -168,6 +187,17 @@ static void file_payload(coverart_stream_t *s, uint8_t session,
         return;
     }
     if (op & 0x40) {
+        if (f->setup_type == FILE_APPLINK_ICON) {
+            if ((!f->expected || f->expected == f->len) &&
+                image_signature(f->data, f->len) && s->on_typed_file) {
+                s->on_typed_file(s->stats.file, f->setup_type,
+                                 f->setup_meta, f->setup_meta_len,
+                                 f->data, f->len, s->on_typed_ctx);
+                f->setup_type = 0; /* delivered; suppress cancel notification in file_clear */
+            }
+            file_clear(s, f);
+            return;
+        }
         if ((!f->expected || f->expected == f->len) && image_signature(f->data, f->len) &&
             (!s->have_image_order || (int32_t)(f->order - s->last_image_order) > 0)) {
             drop_output(s, image, image_len);

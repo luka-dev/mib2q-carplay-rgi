@@ -155,6 +155,7 @@ carplay_build_hook() {
           framework/airplay_seams.c \
           routeguidance/rgd_tlv.c routeguidance/rgd_hook.c \
           coverart/jpeg_safety.c coverart/coverart_stream.c coverart/coverart_hook.c \
+          applinks/applinks_hook.c \
           altscreen/altscreen_av.c altscreen/altscreen_hook.c telephony/tel_hook.c vehicle/vehicle_hook.c \
           media/media_nav_hook.c decoder_optimize/decoder_optimize_hook.c main.c"
     AUDIO_SRCS="audio/spatial_downmix.c audio/apap_crypto.c audio/apap_lifecycle.c \
@@ -294,7 +295,7 @@ carplay_build_hook() {
     [ "$n" = "1" ] || fail "APAC: versioned C API export missing/duplicated"
 
     echo "  undefined:$($NM -D --undefined-only $SO | sed "s/^ *//" | awk "\$1 == \"U\" { printf \" %s\", \$2 }" | head -c 400)"
-    echo "  built $OUTDIR_REL/libcarplay_apac.so (ABI v4, emutls=0 exceptions=0 rtti=0 stl=0 libstdc++=0)"
+    echo "  built $OUTDIR_REL/libcarplay_apac.so (ABI v5, emutls=0 exceptions=0 rtti=0 stl=0 libstdc++=0)"
     echo "  built $OUTDIR_REL/libcarplay_hook.so (APAC=dlopen, emutls=0 init_array=compiler-only)"
   ' || return 1
 

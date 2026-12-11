@@ -212,9 +212,9 @@ gate_audio() {
     if [ "$amp_external" = 1 ] && { [ -f /net/rcc/mnt/efs-persist/SWDL/amp_512 ] || [ -f /HBpersistence/SWDL/amp_512 ]; }; then
         amp_512=1
         if [ "$deva_channels" = 8 ]; then
-            echo "  Amplifier firmware: J525 5.1.2 marker detected + 8ch deva/acdb - Atmos 5.1.2 passthrough on"
+            echo "  Amplifier firmware: J525 5.1.2 marker detected + 8ch deva/acdb - Atmos 5.1.2 passthrough + clear_512 UpMix on"
         else
-            echo "  Amplifier firmware: J525 5.1.2 marker detected (6ch driver) - bleed_cancel off, Atmos downmix"
+            echo "  Amplifier firmware: J525 5.1.2 marker detected (6ch driver) - clear_512 UpMix, Atmos downmix"
         fi
     fi
     while IFS= read -r line || [ -n "$line" ]; do
@@ -235,12 +235,10 @@ gate_audio() {
                 [ "$amp_external" = 1 ] || line="export AUDIO_SPATIAL_ATMOS=0" ;;
             "export AUDIO_SPATIAL_ATMOS_MODE="*)
                 [ "$amp_external" = 1 ] || line="export AUDIO_SPATIAL_ATMOS_MODE=downmix" ;;
+            "export AUDIO_UPMIX_PROFILE="*)
+                [ "$amp_external" = 1 ] || line="export AUDIO_UPMIX_PROFILE=stock_51" ;;
             "export AUDIO_UPMIX_BLEED_CANCEL="*)
-                if [ "$amp_512" = 1 ]; then
-                    line="export AUDIO_UPMIX_BLEED_CANCEL=0"
-                else
-                    line="export AUDIO_UPMIX_BLEED_CANCEL=1"
-                fi ;;
+                continue ;;
         esac
         printf '%s\n' "$line"
     done < "$STARTUP" >> "$tmp"
@@ -506,8 +504,9 @@ del_ids() {   # $1 = line holding one list, rest = IDs that belong to the other 
 #   list updates             sent 0x4170*                  received 0x4171*
 #   route guidance           sent 0x5200* 0x5203*          received 0x5201* 0x5202* 0x5204
 #   vehicle status           sent 0xA101*                  received 0xA100* 0xA102*
-DIO_SENT_IDS="0x5000 0x5002 0xAE00 0xAE02 0xFFFB 0x4154 0x4157 0x415B 0x415C 0x415D 0x415F 0x4160 0x4170 0x5200 0x5203 0xA101"
-DIO_RECV_IDS="0x5001 0xAE01 0xFFFA 0xFFFC 0x4155 0x4158 0x4171 0x5201 0x5202 0x5204 0xA100 0xA102"
+#   app links (1-8 buttons)  sent 0xAD00* 0xAD02* 0xAD03   received 0xAD01* 0xAD04
+DIO_SENT_IDS="0x5000 0x5002 0xAE00 0xAE02 0xFFFB 0x4154 0x4157 0x415B 0x415C 0x415D 0x415F 0x4160 0x4170 0x5200 0x5203 0xA101 0xAD00 0xAD02 0xAD03"
+DIO_RECV_IDS="0x5001 0xAE01 0xFFFA 0xFFFC 0x4155 0x4158 0x4171 0x5201 0x5202 0x5204 0xA100 0xA102 0xAD01 0xAD04"
 # "nmea":"0xNNNN" is the NMEA bitmask dio advertises in Identify (LocationInformationComponent).
 # Bit 0x08 = PASCD (VehicleSpeedData): the hook supplies the wheel-speed sentences.
 add_nmea_speed() {   # $1 = line; prints the new line
@@ -692,43 +691,52 @@ patch_deva() {
     src=$DEVA_LIB
     [ -f "$DEVA_LIB.carplay-stock" ] && src="$DEVA_LIB.carplay-stock"
 
-    # For 5.1.2, require BOTH acdb_512 and deva_512 to succeed; never pair 8ch deva with 6-slot stock ACDB.
+    # For 5.1.2, stage BOTH acdb_512 and deva_512 before activating either; never pair 8ch deva with 6-slot stock ACDB.
     if [ "$want_512" = 1 ]; then
-        acdb_ok=0
+        acdb_state=0 # 0=unavailable, 1=staged in .carplay-new, 3=already patched
         if [ -f "$ACDB_FILE" ]; then
             acdb_src=$ACDB_FILE
             [ -f "$ACDB_FILE.carplay-stock" ] && acdb_src="$ACDB_FILE.carplay-stock"
             rm -f "$ACDB_FILE.carplay-new"
             "$mp" -X heapsize=8M "$RES/binpatch.py" acdb_512 "$acdb_src" "$ACDB_FILE.carplay-new"; acdb_rc=$?
             case $acdb_rc in
-                0) backup_once "$ACDB_FILE" "$ACDB_FILE.carplay-stock" || { rm -f "$ACDB_FILE.carplay-new"; return 1; }
-                   chmod 644 "$ACDB_FILE.carplay-new" && mv -f "$ACDB_FILE.carplay-new" "$ACDB_FILE" ||
-                       { rm -f "$ACDB_FILE.carplay-new"; echo "FAILED activate $ACDB_FILE"; return 1; }
-                   acdb_ok=1
-                   echo "  $ACDB_FILE (dev 78 TDM 8-slot 5.1.2 patched in)" ;;
-                3) acdb_ok=1; echo "  $ACDB_FILE already patched (8-slot 5.1.2)" ;;
+                0) acdb_state=1 ;;
+                3) acdb_state=3 ;;
                 *) rm -f "$ACDB_FILE.carplay-new"; echo "  WARN $ACDB_FILE patch failed (rc=$acdb_rc) - falling back to 6ch 5.1" ;;
             esac
         else
             echo "  WARN $ACDB_FILE missing - falling back to 6ch 5.1"
         fi
 
-        if [ "$acdb_ok" = 1 ]; then
+        if [ "$acdb_state" != 0 ]; then
             rm -f "$DEVA_LIB.carplay-new"
             "$mp" -X heapsize=8M "$RES/binpatch.py" deva_512 "$src" "$DEVA_LIB.carplay-new"; rc=$?
             case $rc in
-                0) backup_once "$DEVA_LIB" "$DEVA_LIB.carplay-stock" || { rm -f "$DEVA_LIB.carplay-new"; return 1; }
-                   chmod 755 "$DEVA_LIB.carplay-new" && mv -f "$DEVA_LIB.carplay-new" "$DEVA_LIB" ||
-                       { rm -f "$DEVA_LIB.carplay-new"; echo "FAILED activate $DEVA_LIB"; return 1; }
-                   DEVA_PATCHED=1; DEVA_CHANNELS=8
-                   echo "  $DEVA_LIB (8ch 5.1.2 PCM + 48kHz nav + 24kHz voice/calls patched in)"
-                   return 0 ;;
-                3) DEVA_PATCHED=1; DEVA_CHANNELS=8
-                   echo "  $DEVA_LIB already patched (8ch 5.1.2 PCM)"
-                   return 0 ;;
-                *) rm -f "$DEVA_LIB.carplay-new"
-                   echo "  WARN $DEVA_LIB deva_512 failed (rc=$rc) - restoring stock ACDB and falling back to 6ch"
-                   [ -f "$ACDB_FILE.carplay-stock" ] && mv -f "$ACDB_FILE.carplay-stock" "$ACDB_FILE" ;;
+                0|3)
+                    if [ "$acdb_state" = 1 ]; then
+                        backup_once "$ACDB_FILE" "$ACDB_FILE.carplay-stock" || { rm -f "$ACDB_FILE.carplay-new" "$DEVA_LIB.carplay-new"; return 1; }
+                        chmod 644 "$ACDB_FILE.carplay-new" && mv -f "$ACDB_FILE.carplay-new" "$ACDB_FILE" ||
+                            { rm -f "$ACDB_FILE.carplay-new" "$DEVA_LIB.carplay-new"; echo "FAILED activate $ACDB_FILE"; return 1; }
+                        echo "  $ACDB_FILE (dev 78 TDM 8-slot 5.1.2 patched in)"
+                    else
+                        echo "  $ACDB_FILE already patched (8-slot 5.1.2)"
+                    fi
+                    if [ "$rc" = 0 ]; then
+                        if ! backup_once "$DEVA_LIB" "$DEVA_LIB.carplay-stock" ||
+                           ! (chmod 755 "$DEVA_LIB.carplay-new" && mv -f "$DEVA_LIB.carplay-new" "$DEVA_LIB"); then
+                            rm -f "$DEVA_LIB.carplay-new"
+                            [ "$acdb_state" = 1 ] && [ -f "$ACDB_FILE.carplay-stock" ] && mv -f "$ACDB_FILE.carplay-stock" "$ACDB_FILE"
+                            echo "FAILED activate $DEVA_LIB"
+                            return 1
+                        fi
+                        echo "  $DEVA_LIB (8ch 5.1.2 PCM + 48kHz nav + 24kHz voice/calls patched in)"
+                    else
+                        echo "  $DEVA_LIB already patched (8ch 5.1.2 PCM)"
+                    fi
+                    DEVA_PATCHED=1; DEVA_CHANNELS=8
+                    return 0 ;;
+                *) rm -f "$ACDB_FILE.carplay-new" "$DEVA_LIB.carplay-new"
+                   echo "  WARN $DEVA_LIB deva_512 failed (rc=$rc) - falling back to 6ch" ;;
             esac
         fi
     fi

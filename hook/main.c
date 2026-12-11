@@ -17,6 +17,7 @@
 
 #include "routeguidance/rgd_hook.h"
 #include "coverart/coverart_hook.h"
+#include "applinks/applinks_hook.h"
 #include "altscreen/altscreen_hook.h"
 #include "telephony/tel_hook.h"
 #include "vehicle/vehicle_hook.h"
@@ -41,6 +42,7 @@ const hook_module_def_t* const hook_module_table[] = {
 #endif
     &rgd_module_def,
     &coverart_module_def,
+    &applinks_module_def,
     &altscreen_module_def,
     &tel_module_def,
     &vehicle_module_def,

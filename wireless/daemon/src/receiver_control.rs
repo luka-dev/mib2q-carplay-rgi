@@ -450,6 +450,9 @@ impl LoopbackReceiverControl {
                         | 0x4160
                         | 0x4170
                         | 0xae00
+                        | 0xad00
+                        | 0xad02
+                        | 0xad03
                 ) {
                     return Err((io::Error::other("forbidden semantic output"), false));
                 }
@@ -1620,6 +1623,46 @@ mod tests {
         );
         assert_eq!(client.observe(3).unwrap(), ReceiverPhase::Streaming);
         assert!(client.semantic_outgoing(3).unwrap().is_none());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn semantic_outgoing_allows_applinks_messages_and_rejects_unknown() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let allowed_ids: [u16; 3] = [0xad00, 0xad02, 0xad03];
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut poll_req = [0u8; 36];
+            for (i, &id) in allowed_ids.iter().enumerate() {
+                stream.read_exact(&mut poll_req).unwrap();
+                let seq = (i + 1) as u32;
+                let frame = [0x40, 0x40, 0, 6, (id >> 8) as u8, id as u8];
+                stream.write_all(b"CPRA\x02\0\0\0").unwrap();
+                stream.write_all(&seq.to_le_bytes()).unwrap();
+                stream.write_all(&(frame.len() as u16).to_le_bytes()).unwrap();
+                stream.write_all(&frame).unwrap();
+            }
+            // Reject an undeclared message ID.
+            stream.read_exact(&mut poll_req).unwrap();
+            let bad = [0x40, 0x40, 0, 6, 0xde, 0xad];
+            stream.write_all(b"CPRA\x02\0\0\0").unwrap();
+            stream.write_all(&4u32.to_le_bytes()).unwrap();
+            stream.write_all(&(bad.len() as u16).to_le_bytes()).unwrap();
+            stream.write_all(&bad).unwrap();
+        });
+        let mut client = LoopbackReceiverControl::new(5000).unwrap();
+        client.test_endpoint(address);
+        client.bind_si(42, 7);
+        client.bind_child(1234);
+        for &id in &allowed_ids {
+            let expected = vec![0x40, 0x40, 0, 6, (id >> 8) as u8, id as u8];
+            assert_eq!(client.semantic_outgoing(3).unwrap(), Some(expected));
+        }
+        let err = client.semantic_outgoing(3).unwrap_err();
+        assert!(err.to_string().contains("forbidden semantic output"), "unexpected err: {err}");
         server.join().unwrap();
     }
     use super::*;

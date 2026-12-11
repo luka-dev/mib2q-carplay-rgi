@@ -54,6 +54,11 @@
 #define IAP2_MSG_WIFI_CONFIG_REQ_ALT      0x56F2
 #define IAP2_MSG_WIFI_CONFIG_INFO_ALT     0x56F3
 #define IAP2_MSG_TRANSPORT_NOTIFY_ALT     0x4E1D
+#define IAP2_MSG_APPLINKS_START           0xAD00
+#define IAP2_MSG_APPLINKS_UPDATE          0xAD01
+#define IAP2_MSG_APPLINKS_STOP            0xAD02
+#define IAP2_MSG_APPLINKS_REQUEST_ICONS   0xAD03
+#define IAP2_MSG_APPLINKS_APP_ICON        0xAD04
 
 /* iAP2 link-layer checksum is fixed at "negated 8-bit sum" by Apple's
  * spec (R12+ USB Host transport).  No algo enum - every payload uses

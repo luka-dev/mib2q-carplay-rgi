@@ -108,6 +108,13 @@ static coverart_stream_t g_recv_stream = {
 static pthread_mutex_t recv_mutex = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t recv_generation = 1;
 
+void coverart_set_typed_file_cb(coverart_typed_file_cb_t cb, void *ctx) {
+    pthread_mutex_lock(&recv_mutex);
+    g_recv_stream.on_typed_file = cb;
+    g_recv_stream.on_typed_ctx = ctx;
+    pthread_mutex_unlock(&recv_mutex);
+}
+
 /* Module state */
 static struct {
     uint32_t last_crc;

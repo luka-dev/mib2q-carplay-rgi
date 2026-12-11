@@ -54,6 +54,8 @@ public final class CarplayBus {
     /* 0x0044 reserved (formerly EVT_CURSOR_TARGETS). */
     public static final int EVT_TEL_CALLS      = 0x0045; /* sticky text: c.n / c.<i>.{id,num,name,st,dir} */
     public static final int EVT_VEHICLE_STATUS_SUB = 0x0046; /* sticky binary: [u8 want_mask] */
+    public static final int EVT_APPLINKS_CATALOG   = 0x0047; /* sticky text: state, n, a.<i> */
+    public static final int EVT_APPLINKS_ICON      = 0x0048; /* text: bundle, hash, path */
 
     /* commands Java -> hook (mirror bus_protocol.h) */
     public static final int CMD_SYNC_REQ       = 0x0100;   /* replay all sticky state       */
@@ -68,6 +70,7 @@ public final class CarplayBus {
     public static final int CMD_ALT_CFG        = 0x011B;   /* [u8 altscreen 0/1][u8 url_mode 0/1][u8 layout 0..2] */
     public static final int CMD_PINCH_INPUT    = 0x011C;   /* binary: [u32 BE tok][u8 op][4*u16 LE] */
     public static final int CMD_CURSOR_STATE   = 0x011D;   /* binary: [u8 flags][u16 LE x][u16 LE y][u8 alpha][4B rsvd=0] */
+    public static final int CMD_APPLINKS_REFRESH = 0x011F; /* [u8 1] or ASCII bundleID */
     /* 0x011E reserved (formerly CMD_CURSOR_MAGNET). */
 
     public interface Listener {

@@ -253,6 +253,12 @@ cc -std=c99 -D_POSIX_C_SOURCE=200809L -O1 -Wall -Wextra -Werror -Wno-unused-func
     hook/framework/iap2_protocol.c -o "$OUT/tel_hook"
 "$OUT/tel_hook"
 
+printf '%-32s ' applinks_hook_test
+cc -std=gnu99 -O2 -Wall -Wextra -Werror -Ihook \
+    tests/applinks_hook_test.c hook/applinks/applinks_hook.c \
+    hook/coverart/coverart_stream.c hook/framework/iap2_protocol.c -lpthread -o "$OUT/applinks"
+"$OUT/applinks"
+
 printf '%-32s ' vehicle_hook_test
 cc -std=c99 -D_POSIX_C_SOURCE=200809L -O1 -Wall -Wextra -Werror -Wno-unused-function \
     -DENABLE_LOGGING=0 -DVEHICLE_HOOK_TESTING -Ihook tests/vehicle_hook_test.c hook/vehicle/vehicle_hook.c \

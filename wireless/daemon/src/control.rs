@@ -362,7 +362,7 @@ impl<A: AuthProvider> ControlMachine<A> {
     /// Exact wire-equivalent of `tel_build_start_list_updates` (0x4170) for recents + favorites.
     pub fn list_updates_subscription(recents_max: u16, favorites_max: u16) -> Vec<u8> {
         let mut frame = vec![0x40, 0x40, 0, 0, 0x41, 0x70];
-        let mut put_tlv = |buf: &mut Vec<u8>, id: u16, value: &[u8]| {
+        let put_tlv = |buf: &mut Vec<u8>, id: u16, value: &[u8]| {
             buf.extend_from_slice(&((4 + value.len()) as u16).to_be_bytes());
             buf.extend_from_slice(&id.to_be_bytes());
             buf.extend_from_slice(value);
@@ -441,8 +441,25 @@ impl<A: AuthProvider> ControlMachine<A> {
             (
                 Phase::Authenticated,
                 0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | START_LOCATION_INFORMATION
-                | STOP_LOCATION_INFORMATION | 0x4155 | 0x4158 | 0x4171 | 0xae01,
+                | STOP_LOCATION_INFORMATION | 0x4155 | 0x4158 | 0x4171 | 0xae01
+                | 0xad01 | 0xad04,
             ) => {
+                if id == 0xad01 && frame.len() > 8187 {
+                    if let Some(chunks) = split_applinks_update(frame, 8187) {
+                        if self.semantic.len() + chunks.len() <= 128 {
+                            for chunk in chunks {
+                                self.semantic.push_back(chunk);
+                            }
+                            return Ok(None);
+                        }
+                    }
+                    eprintln!(
+                        "[iap2] dropping oversized 0xAD01 (len={} queued={})",
+                        frame.len(),
+                        self.semantic.len()
+                    );
+                    return Ok(None);
+                }
                 if frame.len() > 8187 || self.semantic.len() == 128 {
                     eprintln!(
                         "[iap2] dropping semantic 0x{id:04X} (len={} queued={})",
@@ -619,12 +636,12 @@ impl<A: AuthProvider> ControlMachine<A> {
             messages_sent_by_accessory: ids(&[
                 0xAA01, 0xAA03, 0x5703, 0x4301, 0x5000, 0x5002, 0x5200, 0x5203, 0xa101,
                 LOCATION_INFORMATION, 0x4154, 0x4156, 0x4157, 0x4159, 0x415B, 0x415C, 0x415D,
-                0x415F, 0x4160, 0x4170, 0xAE00, 0xAE02,
+                0x415F, 0x4160, 0x4170, 0xAE00, 0xAE02, 0xAD00, 0xAD02, 0xAD03,
             ]),
             messages_received_from_accessory: ids(&[
                 0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x5702, 0x4300, 0x4E09, 0x4E0D, 0x5001, 0x5201,
                 0x5202, 0x5204, 0xa100, 0xa102, START_LOCATION_INFORMATION,
-                STOP_LOCATION_INFORMATION, 0x4155, 0x4158, 0x4171, 0xAE01,
+                STOP_LOCATION_INFORMATION, 0x4155, 0x4158, 0x4171, 0xAE01, 0xAD01, 0xAD04,
             ]),
             power_providing_capability: PowerProvidingCapability::None,
             maximum_current_drawn_from_device: 0,
@@ -718,6 +735,86 @@ impl CsmReader {
     }
 }
 
+/// Split an oversized AppLinksUpdate (0xAD01) iAP2 frame into valid <= max_len
+/// 0xAD01 frames so large unchunked catalogs fit through the 8187-byte loopback
+/// semantic bridge without dropping any app entries.
+fn split_applinks_update(frame: &[u8], max_len: usize) -> Option<Vec<Vec<u8>>> {
+    if frame.len() < 6 || max_len < 10 || frame[0] != 0x40 || frame[1] != 0x40 {
+        return None;
+    }
+    let declared = u16::from_be_bytes([frame[2], frame[3]]) as usize;
+    if declared != frame.len() || frame[4] != 0xad || frame[5] != 0x01 {
+        return None;
+    }
+    let mut header_tlvs: Vec<&[u8]> = Vec::new();
+    let mut entry_tlvs: Vec<&[u8]> = Vec::new();
+    let mut has_total_tlv = false;
+    let mut off = 6usize;
+    while off < frame.len() {
+        if frame.len() - off < 4 {
+            return None;
+        }
+        let tlv_len = u16::from_be_bytes([frame[off], frame[off + 1]]) as usize;
+        let tlv_id = u16::from_be_bytes([frame[off + 2], frame[off + 3]]);
+        if tlv_len < 4 || off + tlv_len > frame.len() {
+            return None;
+        }
+        let slice = &frame[off..off + tlv_len];
+        if tlv_id == 1 {
+            entry_tlvs.push(slice);
+        } else {
+            if tlv_id == 2 {
+                has_total_tlv = true;
+            }
+            header_tlvs.push(slice);
+        }
+        off += tlv_len;
+    }
+    let mut synth_total: Option<[u8; 6]> = None;
+    if !has_total_tlv && !entry_tlvs.is_empty() && entry_tlvs.len() <= u16::MAX as usize {
+        let n = (entry_tlvs.len() as u16).to_be_bytes();
+        synth_total = Some([0x00, 0x06, 0x00, 0x02, n[0], n[1]]);
+    }
+    let header_bytes: usize =
+        header_tlvs.iter().map(|s| s.len()).sum::<usize>() + synth_total.map_or(0, |t| t.len());
+    if 6 + header_bytes > max_len {
+        return None;
+    }
+    let build = |body: &[u8]| -> Vec<u8> {
+        let total = (6 + body.len()) as u16;
+        let mut out = Vec::with_capacity(6 + body.len());
+        out.extend_from_slice(&[0x40, 0x40]);
+        out.extend_from_slice(&total.to_be_bytes());
+        out.extend_from_slice(&[0xad, 0x01]);
+        out.extend_from_slice(body);
+        out
+    };
+    let mut chunks = Vec::new();
+    let mut cur = Vec::with_capacity(max_len);
+    for h in header_tlvs {
+        cur.extend_from_slice(h);
+    }
+    if let Some(t) = synth_total {
+        cur.extend_from_slice(&t);
+    }
+    for entry in entry_tlvs {
+        if 6 + entry.len() > max_len {
+            return None;
+        }
+        if 6 + cur.len() + entry.len() > max_len {
+            if !cur.is_empty() {
+                chunks.push(build(&cur));
+                cur.clear();
+            }
+        }
+        cur.extend_from_slice(entry);
+    }
+    if !cur.is_empty() {
+        chunks.push(build(&cur));
+    }
+    if chunks.is_empty() { None } else { Some(chunks) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,6 +896,7 @@ mod tests {
                 0xAA, 1, 0xAA, 3, 0x57, 3, 0x43, 1, 0x50, 0, 0x50, 2, 0x52, 0, 0x52, 3, 0xa1, 1,
                 0xff, 0xfb, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x41, 0x59, 0x41, 0x5b, 0x41,
                 0x5c, 0x41, 0x5d, 0x41, 0x5f, 0x41, 0x60, 0x41, 0x70, 0xae, 0x00, 0xae, 0x02,
+                0xad, 0x00, 0xad, 0x02, 0xad, 0x03,
             ]
         );
         assert_eq!(
@@ -806,7 +904,7 @@ mod tests {
             vec![
                 0xAA, 0, 0xAA, 2, 0xAA, 4, 0xAA, 5, 0x57, 2, 0x43, 0, 0x4E, 0x09, 0x4E, 0x0D, 0x50,
                 1, 0x52, 1, 0x52, 2, 0x52, 4, 0xa1, 0, 0xa1, 2, 0xff, 0xfa, 0xff, 0xfc, 0x41,
-                0x55, 0x41, 0x58, 0x41, 0x71, 0xae, 0x01,
+                0x55, 0x41, 0x58, 0x41, 0x71, 0xae, 0x01, 0xad, 0x01, 0xad, 0x04,
             ]
         );
         assert!(identity.usb_host_transport_component.is_empty());
@@ -1148,23 +1246,24 @@ mod tests {
         let reply = ControlMachine::new_for_tunnel(config(), TestAuth)
             .handle(&StartIdentification {}.encode()).unwrap().unwrap();
         let hex: String = reply.iter().map(|b| format!("{b:02x}")).collect();
-        // Full 10b873f3 reply for config(), including the VehicleSpeedData splice.
+        // Full reply for config(), including AppLinks IDs and the VehicleSpeedData splice.
         assert_eq!(hex, concat!(
-            "404001dc1d01000e000041756469205465737400000a00014d48493251000009",
+            "404001e61d01000e000041756469205465737400000a00014d48493251000009",
             "0002417564690000090003746573740000090004746573740000090005746573",
-            "740000300006aa01aa03570343015000500252005203a101fffb415441564157",
-            "4159415b415c415d415f41604170ae00ae02002c0007aa00aa02aa04aa055702",
-            "43004e094e0d5001520152025204a100a102fffafffc415541584171ae010005",
-            "0008000006000900000007000c656e000007000d656e00003800110006000000",
-            "00000e0001426c7565746f6f74680000040002000a0003010203040506000e00",
-            "04426c7565746f6f7468000004000500240014000600000f20000c0001566568",
-            "69636c6500000500020000090006417564690000280015000600000f21001200",
-            "0156656869636c65537461747573000004000300040004000400060023001600",
-            "0600000f22000d00014c6f636174696f6e000004001100040012000400140028",
-            "0018000600000001000c0001546573742d415000000400020006000300010004",
-            "0004000400050056001e00060000001000220001526f75746547756964616e63",
-            "65446973706c6179436f6d706f6e656e74000006000201000006000301000006",
-            "00040100000600050100000600060006000600070100000600080006",
+            "740000360006aa01aa03570343015000500252005203a101fffb415441564157",
+            "4159415b415c415d415f41604170ae00ae02ad00ad02ad0300300007aa00aa02",
+            "aa04aa05570243004e094e0d5001520152025204a100a102fffafffc41554158",
+            "4171ae01ad01ad0400050008000006000900000007000c656e000007000d656e",
+            "0000380011000600000000000e0001426c7565746f6f74680000040002000a00",
+            "03010203040506000e0004426c7565746f6f7468000004000500240014000600",
+            "000f20000c000156656869636c65000005000200000900064175646900002800",
+            "15000600000f210012000156656869636c655374617475730000040003000400",
+            "040004000600230016000600000f22000d00014c6f636174696f6e0000040011",
+            "000400120004001400280018000600000001000c0001546573742d4150000004",
+            "000200060003000100040004000400050056001e00060000001000220001526f",
+            "75746547756964616e6365446973706c6179436f6d706f6e656e740000060002",
+            "0100000600030100000600040100000600050100000600060006000600070100",
+            "000600080006",
         ));
     }
 
@@ -1415,5 +1514,116 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn oversized_applinks_update_is_chunked_within_semantic_bridge_limit() {
+        let mut machine = ControlMachine::new_for_tunnel(config(), TestAuth);
+        authenticate(&mut machine);
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+
+        let mut body = Vec::new();
+        // param 0: state = 2
+        body.extend_from_slice(&[0, 5, 0, 0, 2]);
+        // param 2: total = 150
+        body.extend_from_slice(&[0, 6, 0, 2, 0, 150]);
+        for i in 0u16..150 {
+            let mut app = Vec::new();
+            // subparam 0: index
+            app.extend_from_slice(&[0, 6, 0, 0]);
+            app.extend_from_slice(&i.to_be_bytes());
+            // subparam 1: bundle
+            let bundle = format!("com.example.carplay.app.{i:03}\0");
+            app.extend_from_slice(&((4 + bundle.len()) as u16).to_be_bytes());
+            app.extend_from_slice(&[0, 1]);
+            app.extend_from_slice(bundle.as_bytes());
+            // subparam 2: display name
+            let name = format!("CarPlay App Number {i:03} Long Name\0");
+            app.extend_from_slice(&((4 + name.len()) as u16).to_be_bytes());
+            app.extend_from_slice(&[0, 2]);
+            app.extend_from_slice(name.as_bytes());
+            // param 1: app entry
+            body.extend_from_slice(&((4 + app.len()) as u16).to_be_bytes());
+            body.extend_from_slice(&[0, 1]);
+            body.extend_from_slice(&app);
+        }
+        let mut big = Vec::with_capacity(6 + body.len());
+        big.extend_from_slice(&[0x40, 0x40]);
+        big.extend_from_slice(&((6 + body.len()) as u16).to_be_bytes());
+        big.extend_from_slice(&[0xad, 0x01]);
+        big.extend_from_slice(&body);
+        assert!(big.len() > 8187, "expected oversized 0xAD01, got {}", big.len());
+
+        assert!(machine.handle(&big).unwrap().is_none());
+        let mut chunks = Vec::new();
+        while let Some(c) = machine.take_semantic() {
+            chunks.push(c);
+        }
+        assert!(chunks.len() >= 2, "expected >=2 chunks, got {}", chunks.len());
+        let mut total_entries = 0usize;
+        let mut saw_state = false;
+        let mut saw_total = false;
+        for (idx, chunk) in chunks.iter().enumerate() {
+            assert!(chunk.len() <= 8187, "chunk {idx} len {} > 8187", chunk.len());
+            assert_eq!(&chunk[0..2], &[0x40, 0x40]);
+            assert_eq!(u16::from_be_bytes([chunk[2], chunk[3]]) as usize, chunk.len());
+            assert_eq!(&chunk[4..6], &[0xad, 0x01]);
+            let mut off = 6;
+            while off < chunk.len() {
+                let tlen = u16::from_be_bytes([chunk[off], chunk[off + 1]]) as usize;
+                let tid = u16::from_be_bytes([chunk[off + 2], chunk[off + 3]]);
+                assert!(tlen >= 4 && off + tlen <= chunk.len());
+                if tid == 0 { saw_state = true; }
+                else if tid == 2 { saw_total = true; }
+                else if tid == 1 { total_entries += 1; }
+                off += tlen;
+            }
+        }
+        assert!(saw_state && saw_total);
+        assert_eq!(total_entries, 150);
+    }
+
+    #[test]
+    fn oversized_applinks_update_without_total_synthesizes_param2_in_chunk0() {
+        let mut body = Vec::new();
+        // param 0: state = 2 (deliberately omit param 2 total)
+        body.extend_from_slice(&[0, 5, 0, 0, 2]);
+        for i in 0u16..150 {
+            let mut app = Vec::new();
+            app.extend_from_slice(&[0, 6, 0, 0]);
+            app.extend_from_slice(&i.to_be_bytes());
+            let bundle = format!("com.example.nototal.{i:03}\0");
+            app.extend_from_slice(&((4 + bundle.len()) as u16).to_be_bytes());
+            app.extend_from_slice(&[0, 1]);
+            app.extend_from_slice(bundle.as_bytes());
+            let name = format!("No Total App Number {i:03} Long Name\0");
+            app.extend_from_slice(&((4 + name.len()) as u16).to_be_bytes());
+            app.extend_from_slice(&[0, 2]);
+            app.extend_from_slice(name.as_bytes());
+            body.extend_from_slice(&((4 + app.len()) as u16).to_be_bytes());
+            body.extend_from_slice(&[0, 1]);
+            body.extend_from_slice(&app);
+        }
+        let mut big = Vec::with_capacity(6 + body.len());
+        big.extend_from_slice(&[0x40, 0x40]);
+        big.extend_from_slice(&((6 + body.len()) as u16).to_be_bytes());
+        big.extend_from_slice(&[0xad, 0x01]);
+        big.extend_from_slice(&body);
+        assert!(big.len() > 8187);
+
+        let chunks = split_applinks_update(&big, 8187).expect("chunks");
+        assert!(chunks.len() >= 2);
+        let c0 = &chunks[0];
+        let mut off = 6;
+        let mut synth_total = None;
+        while off < c0.len() {
+            let tlen = u16::from_be_bytes([c0[off], c0[off + 1]]) as usize;
+            let tid = u16::from_be_bytes([c0[off + 2], c0[off + 3]]);
+            if tid == 2 && tlen == 6 {
+                synth_total = Some(u16::from_be_bytes([c0[off + 4], c0[off + 5]]));
+            }
+            off += tlen;
+        }
+        assert_eq!(synth_total, Some(150));
     }
 }

@@ -266,6 +266,7 @@ typedef struct {
     char pairing_id[256];
     char ie_monitor[16];
     char vehicle_engine[32];
+    char allow_eu_channels[16];
     char passphrase[64];
 } existing_pins;
 
@@ -357,6 +358,8 @@ static void read_existing_env(const char *path, existing_pins *pins)
             copy_bounded(pins->ie_monitor, sizeof(pins->ie_monitor), val);
         else if (key_eq(p, klen, "IAP2_VEHICLE_ENGINE"))
             copy_bounded(pins->vehicle_engine, sizeof(pins->vehicle_engine), val);
+        else if (key_eq(p, klen, "CP_ALLOW_EU_CHANNELS"))
+            copy_bounded(pins->allow_eu_channels, sizeof(pins->allow_eu_channels), val);
         else if (key_eq(p, klen, "CP_PASSPHRASE")) {
             size_t plen = strlen(val);
             if (plen >= 8 && plen <= 63 && !has_control_chars(val, plen))
@@ -946,6 +949,8 @@ static int format_env_text(char *buf, size_t cap,
         { "CP_SSID", ssid },
         { "CP_PASSPHRASE", passphrase },
         { "CP_CHANNEL", ch_buf },
+        { "CP_ALLOW_EU_CHANNELS", (channel >= 12) ? "1"
+            : (pins->allow_eu_channels[0] ? pins->allow_eu_channels : NULL) },
         { "CP_IP_ADDRESS", ip_addr },
         { "CP_AIRPLAY_PORT", "5000" },
         { "CP_RECEIVER", "stock210" },

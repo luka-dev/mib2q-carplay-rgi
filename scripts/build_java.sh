@@ -44,7 +44,8 @@ mkdir -p "$WORK/transport-tools"
     "$PROJECT_DIR/tools/java/TransportDevicePatch.java" \
     "$PROJECT_DIR/tools/java/TouchpadWidgetPatch.java" \
     "$PROJECT_DIR/tools/java/AudioLatencyPatch.java" \
-    "$PROJECT_DIR/tools/java/ThreeDModePatch.java"
+    "$PROJECT_DIR/tools/java/ThreeDModePatch.java" \
+    "$PROJECT_DIR/tools/java/PresetPatch.java"
 
 # build_variant <name> <stock jar> <output jar> [patch dir]
 build_variant() {
@@ -55,7 +56,7 @@ SRC_DIR="$WORK/$VARIANT-src"
 OUTPUT_DIR="$WORK/$VARIANT-classes"
 mkdir -p "$SRC_DIR" "$OUTPUT_DIR"
 if git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    (cd "$PROJECT_DIR" && git ls-files -z java_patch/ | tar --null -T - -cf -) | (cd "$WORK" && tar -xf - && cp -R "$WORK/java_patch/." "$SRC_DIR/" && rm -rf "$WORK/java_patch")
+    (cd "$PROJECT_DIR" && git ls-files -co --exclude-standard -z java_patch/ | tar --null -T - -cf -) | (cd "$WORK" && tar -xf - && cp -R "$WORK/java_patch/." "$SRC_DIR/" && rm -rf "$WORK/java_patch")
 else
     cp -R "$PROJECT_DIR/java_patch/." "$SRC_DIR/"
 fi
@@ -93,6 +94,7 @@ printf '%s\n' "$GEN_APP" >> "$SOURCES_LIST"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" TouchpadWidgetPatch "$STOCK_JAR" "$OUTPUT_DIR"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" AudioLatencyPatch "$STOCK_JAR" "$OUTPUT_DIR"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" ThreeDModePatch "$STOCK_JAR" "$OUTPUT_DIR"
+"$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" PresetPatch "$STOCK_JAR" "$OUTPUT_DIR"
 # Compact generated metrics/Unicode tables live inside the hook JAR. Ordinary
 # builds never read firmware fonts or invoke the offline generator.
 cp -R "$PROJECT_DIR/java_resources/." "$OUTPUT_DIR/"
@@ -129,7 +131,7 @@ receipt = {
         "git", "-C", root, "status", "--porcelain", "--", "java_patch", "java_patch_cn", "java_resources",
         "scripts/build_java.sh", "tools/java/TransportDevicePatch.java",
         "tools/java/TouchpadWidgetPatch.java", "tools/java/AudioLatencyPatch.java",
-        "tools/java/ThreeDModePatch.java"])),
+        "tools/java/ThreeDModePatch.java", "tools/java/PresetPatch.java"])),
     "transport_ui": {
         "stock_jar_sha256": digest(stock.read_bytes()), "classes": transport_classes,
         "sources": {name: digest((pathlib.Path(root) / name).read_bytes()) for name in (

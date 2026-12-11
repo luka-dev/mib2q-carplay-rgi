@@ -68,6 +68,19 @@ for variant in us eu cn cn1404; do
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         com.luka.carplay.telephony.CockpitContactNameTest
 done
+JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
+    -d "$TEST_DIR" "$PROJECT_DIR/tests/AppLinksPresetTest.java"
+for variant in us eu cn cn1404; do
+    case "$variant" in
+        us) patch=carplay_hook.jar; stock=US_MU1316_lsd.jar ;;
+        eu) patch=carplay_hook.jar; stock=EU_MU1329_lsd.jar ;;
+        cn) patch=carplay_hook_cn.jar; stock=CN_MU1003_lsd.jar ;;
+        cn1404) patch=carplay_hook_cn.jar; stock=CN_MU1404_lsd.jar ;;
+    esac
+    JAVA -Xverify:none \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        AppLinksPresetTest
+done
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar" -d "$TEST_DIR" \
     "$PROJECT_DIR/tests/CarplayBusTransportTest.java" \
     "$PROJECT_DIR/tests/RendererServerTransportTest.java" \

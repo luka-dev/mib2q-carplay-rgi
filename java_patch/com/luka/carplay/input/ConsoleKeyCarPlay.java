@@ -142,6 +142,19 @@ public final class ConsoleKeyCarPlay {
         return false;
     }
 
+    /** Opens an arbitrary CarPlay URL (e.g. "app:com.spotify.client") via DSICarplay requestUI2. */
+    public static boolean openUrl(String url, IFrameworkAccess fw) {
+        if (url == null || url.length() == 0) return false;
+        UrlRequester u = urlRequester;
+        if (u == null) return false;
+        u.open(url);
+        ScreenChecker sc = screenChecker;
+        if (fw != null && (sc == null || !sc.isCarPlayOnScreen())) {
+            CarPlayDisclaimerSkip.press(fw, "applinks preset");
+        }
+        return true;
+    }
+
     /** Whether a key's CarPlay mapping applies right now.  MENU only remaps while
      *  CarPlay owns the screen; source keys also switch into CarPlay from MMI. */
     public static boolean isKeyActive(int key, boolean appActive, boolean screenOwned) {

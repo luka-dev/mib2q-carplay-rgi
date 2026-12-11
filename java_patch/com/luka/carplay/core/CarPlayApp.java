@@ -319,6 +319,8 @@ public final class CarPlayApp {
                     stopModules();
                     try { CarPlayBtProfileGuard.onCarPlayDeactivated(); }
                     catch (Throwable t) { Log.w(TAG, "bt profile guard deactivate: " + t); }
+                    try { CarPlaySettingsUi.onCarPlaySessionChanged(null, false); }
+                    catch (Throwable t) { Log.w(TAG, "applinks deactivate: " + t); }
                     return;
                 }
 
@@ -340,6 +342,9 @@ public final class CarPlayApp {
                 try {
                     ConsoleKeyCarPlay.install(next.framework());
                 } catch (Throwable t) { Log.w(TAG, "console keys install: " + t); }
+                try {
+                    CarPlaySettingsUi.onCarPlaySessionChanged(activeDevice(), true);
+                } catch (Throwable t) { Log.w(TAG, "applinks activate: " + t); }
                 CarplayBus.getInstance().start();        /* idempotent; off stock lifecycle thread */
                 stopModules();
                 if (!lifecycleCurrent(generation, true, context)) return;
