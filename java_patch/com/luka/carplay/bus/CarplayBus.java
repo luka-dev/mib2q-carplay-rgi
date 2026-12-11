@@ -67,7 +67,7 @@ public final class CarplayBus {
     public static final int CMD_TEL            = 0x0117;   /* [u8 action][u8 on]: 1 = mute, 2 = hold */
     public static final int CMD_VEHICLE        = 0x0118;   /* LE [u8 ver=1][u8 valid][u16 speed cm/s][u8 gear][u16 range km][i16 temp 0.1C][u8 warn][u32 ms] */
     public static final int CMD_UPMIX          = 0x0119;   /* [u8 level 0 off..4 aggressive], MMI CarPlay settings "UpMix" */
-    public static final int CMD_SPATIAL        = 0x011A;   /* [u8 mode 0=off 1=on/max 2=5.1-cap], MMI "Spatial Audio" */
+    public static final int CMD_SPATIAL        = 0x011A;   /* [u8 enable 0=off 1=on], MMI "Spatial Audio" */
     public static final int CMD_ALT_CFG        = 0x011B;   /* [u8 altscreen 0/1][u8 url_mode 0/1][u8 layout 0..2] */
     public static final int CMD_PINCH_INPUT    = 0x011C;   /* binary: [u32 BE tok][u8 op][4*u16 LE] */
     public static final int CMD_CURSOR_STATE   = 0x011D;   /* binary: [u8 flags][u16 LE x][u16 LE y][u8 alpha][4B rsvd=0] */

@@ -566,7 +566,7 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
 
         if (SoundProcessingProfiles.isAmp512()) {
             MenuItemController cp512 = createSubmenuRow(TEXT_SEC_CP512, TEXT_SEC_CP512_HINT,
-                INTERNAL_ID_ROW_CP512, new Runnable() {
+                INTERNAL_ID_ROW_CP512, true, new Runnable() {
                     public void run() { openProfilePage(PAGE_CP_5_1_2, INTERNAL_ID_ROW_CP512); }
                 });
             menu.addWithPosition(cp512, pos++);
@@ -651,10 +651,10 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     void syncCurrentPageEnabledStates() {
         try {
             boolean cpAvail = CarPlaySettingsUi.available();
-            int fmtMode = CarPlaySettingsUi.getAudioFormatMode();
+            boolean spatialOn = CarPlaySettingsUi.isSpatialEnabled();
             if (rootCp20Item != null) rootCp20Item.setEnabled(cpAvail);
-            if (rootCp51Item != null) rootCp51Item.setEnabled(cpAvail && fmtMode >= CarPlaySettingsUi.AUDIO_FORMAT_5_1);
-            if (rootCp512Item != null) rootCp512Item.setEnabled(cpAvail && fmtMode >= CarPlaySettingsUi.AUDIO_FORMAT_5_1_2);
+            if (rootCp51Item != null) rootCp51Item.setEnabled(cpAvail && spatialOn);
+            if (rootCp512Item != null) rootCp512Item.setEnabled(cpAvail && spatialOn);
 
             boolean genOn = SoundProcessingProfiles.getGeneralSoundProcessing() != 0;
             if (genSurroundItem != null) genSurroundItem.setEnabled(genOn);
@@ -698,7 +698,12 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     }
 
     private MenuItemController createSubmenuRow(int labelId, int hintId, int internalId, Runnable action) {
-        ProfileItem item = new ProfileItem(this, action);
+        return createSubmenuRow(labelId, hintId, internalId, false, action);
+    }
+
+    private MenuItemController createSubmenuRow(int labelId, int hintId, int internalId,
+                                                boolean dolbyBadge, Runnable action) {
+        ProfileItem item = new ProfileItem(this, action, dolbyBadge);
         CompositeRendererHigh r = new CompositeRendererHigh(item);
         item.setRenderer(r);
         item.setBitmaps(refSubmenuBitmaps);
@@ -916,10 +921,24 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     private static final class ProfileItem extends MenuItemController {
         private final SoundProcessingMenu owner;
         private final Runnable action;
+        private final boolean dolbyBadge;
+        private boolean dolbyBadgeAttached;
 
         ProfileItem(SoundProcessingMenu owner, Runnable action) {
+            this(owner, action, false);
+        }
+
+        ProfileItem(SoundProcessingMenu owner, Runnable action, boolean dolbyBadge) {
             this.owner = owner;
             this.action = action;
+            this.dolbyBadge = dolbyBadge;
+        }
+
+        protected void autoSetup() {
+            super.autoSetup();
+            if (dolbyBadge && !dolbyBadgeAttached) {
+                dolbyBadgeAttached = DolbyAtmosIcon.attachSubmenuRightBadge(this);
+            }
         }
 
         public void disconnecting() {

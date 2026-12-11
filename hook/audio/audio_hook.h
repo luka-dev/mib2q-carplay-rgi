@@ -184,7 +184,7 @@ extern const hook_module_def_t audio_module_def;
 
 /* MMI "CarPlay settings" / "Sound processing" audio controls:
  *   - UpMix level (enum spa_upmix_level, stereo_upmix.h): CMD_UPMIX
- *   - Spatial Audio mode (0=off/2.0, 1=on/max 5.1 or 5.1.2, 2=5.1 cap): CMD_SPATIAL
+ *   - Spatial Audio enable (0=off/2.0, 1=on 5.1 or 5.1.2): CMD_SPATIAL
  *   - ML Height toggles (height20, height51 for clear_512 8ch): CMD_AUDIO_CFG
  * Java owns persistence and replays sticky commands over CarplayBus on connect + live. */
 #define SPA_BUS_FMT_NONE   0u

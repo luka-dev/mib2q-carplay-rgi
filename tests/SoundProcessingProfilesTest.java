@@ -1,5 +1,7 @@
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
+import com.luka.carplay.tone.DolbyAtmosIcon;
+import com.luka.carplay.tone.EntertainmentDrawerFormatBadge;
 import com.luka.carplay.tone.SoundControlUi;
 import com.luka.carplay.tone.SoundProcessingProfiles;
 import de.audi.atip.base.IFrameworkAccess;
@@ -14,7 +16,10 @@ import de.audi.atip.hmi.model.ChoiceModel;
 import de.audi.atip.hmi.model.RangeListener;
 import de.audi.atip.hmi.model.RangeModel;
 import de.audi.atip.hmi.view.HMIView;
+import de.audi.atip.hmi.view.IDrawerController;
 import de.audi.atip.hmi.view.Screen;
+import de.audi.atip.hmi.model.HMIResourceLocator;
+import de.audi.tghu.terminalmode.hmi.evohigh.TerminalModeScreenFactory;
 import de.audi.atip.log.LogChannel;
 import de.audi.atip.log.LogChannelFactory;
 import de.audi.atip.model.ICoreToneModelBank;
@@ -22,13 +27,20 @@ import de.audi.atip.storage.IStorageAccess;
 import de.esolutions.hmi.widgets.audi.base.AbstractWidget;
 import de.esolutions.hmi.widgets.audi.base.eal.IWrappedFont;
 import de.esolutions.hmi.widgets.audi.evo.ScreenWidgetEVO;
+import de.esolutions.hmi.widgets.audi.evo.gridlayout.AxisConstraints;
+import de.esolutions.hmi.widgets.audi.evo.gridlayout.GridLayout;
 import de.esolutions.hmi.widgets.audi.evo.high.widgets.CompositeRendererHigh;
+import de.esolutions.hmi.widgets.audi.evo.widgets.CheckboxController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.ContainerController;
+import de.esolutions.hmi.widgets.audi.evo.widgets.IconController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.LabelController;
+import de.esolutions.hmi.widgets.audi.evo.widgets.LayoutContainerController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.TitleBarWidget;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuController;
+import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemColumnsConstraints;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemController;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.lang.reflect.*;
 import java.util.ArrayList;
@@ -222,11 +234,12 @@ public final class SoundProcessingProfilesTest {
         check(!CarPlaySettingsUi.readAmp512Policy(writeTempEnv("export AUDIO_AMP_MODE=internal\n")), "internal is not 512");
         check(!CarPlaySettingsUi.readAmp512Policy("/nonexistent/carplay.env"), "missing file is not 512");
 
-        /* On external_512, CarPlay settings renders Spatial Audio as 3-choice combo with wire mapping 0/2/1. */
+        /* On both external_512 and external 5.1, Spatial Audio is a simple On/Off checkbox. */
         CarPlaySettingsUi.setAmp512ForTest(true);
-        check(CarPlaySettingsUi.audioFormatToWire(CarPlaySettingsUi.AUDIO_FORMAT_STEREO) == 0, "512 stereo wire=0");
-        check(CarPlaySettingsUi.audioFormatToWire(CarPlaySettingsUi.AUDIO_FORMAT_5_1) == 2, "512 5.1-cap wire=2");
-        check(CarPlaySettingsUi.audioFormatToWire(CarPlaySettingsUi.AUDIO_FORMAT_5_1_2) == 1, "512 atmos wire=1");
+        CarPlaySettingsUi.selectSpatial(CarPlaySettingsUi.SPATIAL_OFF);
+        check(!CarPlaySettingsUi.isSpatialEnabled(), "512 spatial off");
+        CarPlaySettingsUi.selectSpatial(CarPlaySettingsUi.SPATIAL_ON);
+        check(CarPlaySettingsUi.isSpatialEnabled(), "512 spatial on");
 
         ScreenWidgetEVO cmScreen = new ScreenWidgetEVO(2500140);
         MenuController cmMenu = new MenuController();
@@ -236,13 +249,11 @@ public final class SoundProcessingProfilesTest {
         Object cmFactory = CarPlaySettingsUi.newFactory(framework);
         call(cmFactory, "buildCarPlaySettingsScreen", new Class[]{ Screen.class, int.class }, cmScreen, 0);
         MenuItemController spatial512 = (MenuItemController) cmScreen.findViews(CarPlaySettingsUi.MODEL_SPATIAL)[0];
-        check(spatial512.getType() == MenuItemController.TYPE_COMBO_BOX, "512 Spatial Audio must be 3-choice combo");
-        check(spatial512.getTextIds() != null && spatial512.getTextIds().length == 3, "512 Spatial Audio must have 3 choices");
+        check(spatial512.getType() == MenuItemController.TYPE_CHECKBOX, "512 Spatial Audio must be On/Off checkbox");
+        check(spatial512.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_SPATIAL_HINT_512,
+            "512 Spatial Audio must use 5.1.2 hint");
 
-        /* On external 5.1, wire mapping is 0/1 and Spatial Audio stays checkbox. */
         CarPlaySettingsUi.setAmp512ForTest(false);
-        check(CarPlaySettingsUi.audioFormatToWire(CarPlaySettingsUi.AUDIO_FORMAT_STEREO) == 0, "51 stereo wire=0");
-        check(CarPlaySettingsUi.audioFormatToWire(CarPlaySettingsUi.AUDIO_FORMAT_5_1) == 1, "51 on wire=1");
         ScreenWidgetEVO cmScreen51 = new ScreenWidgetEVO(2500140);
         MenuController cmMenu51 = new MenuController();
         ContainerController cmMain51 = new ContainerController();
@@ -251,11 +262,13 @@ public final class SoundProcessingProfilesTest {
         call(cmFactory, "buildCarPlaySettingsScreen", new Class[]{ Screen.class, int.class }, cmScreen51, 0);
         MenuItemController spatial51 = (MenuItemController) cmScreen51.findViews(CarPlaySettingsUi.MODEL_SPATIAL)[0];
         check(spatial51.getType() == MenuItemController.TYPE_CHECKBOX, "5.1 Spatial Audio must remain checkbox");
+        check(spatial51.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_SPATIAL_HINT,
+            "5.1 Spatial Audio must use stock 5.1 hint");
     }
 
     static void testZeroDropoutTransitionsAndGeneralFallback() throws Exception {
         CarPlaySettingsUi.setAmp512ForTest(true);
-        CarPlaySettingsUi.selectAudioFormat(CarPlaySettingsUi.AUDIO_FORMAT_5_1_2);
+        CarPlaySettingsUi.selectSpatial(CarPlaySettingsUi.SPATIAL_ON);
         CarPlaySettingsUi.select(CarPlaySettingsUi.LEVEL_NORMAL);
         drain();
 
@@ -401,7 +414,7 @@ public final class SoundProcessingProfilesTest {
 
         /* Test on external_512: 4 sections (General, CarPlay 2.0, CarPlay 5.1, CarPlay 5.1.2) + ML Height / Height level. */
         CarPlaySettingsUi.setAmp512ForTest(true);
-        CarPlaySettingsUi.selectAudioFormat(CarPlaySettingsUi.AUDIO_FORMAT_5_1_2);
+        CarPlaySettingsUi.selectSpatial(CarPlaySettingsUi.SPATIAL_ON);
         CarPlaySettingsUi.select(CarPlaySettingsUi.LEVEL_NORMAL);
         call(toneFactory, "addSurroundRow", new Class[]{ Screen.class, int.class }, screen, 0);
         MenuItemController entry = (MenuItemController) menu.getChild(1);
@@ -615,13 +628,176 @@ public final class SoundProcessingProfilesTest {
         SoundProcessingProfiles.resetForTest();
     }
 
+    private static byte[] readHeader4(String path) throws Exception {
+        FileInputStream in = new FileInputStream(path);
+        try {
+            byte[] b = new byte[4];
+            int n = in.read(b);
+            check(n == 4, "PNG file must have >=4 bytes: " + path);
+            return b;
+        } finally {
+            in.close();
+        }
+    }
+
+    private static void testDolbyAtmosBadgesAndLiveDrawer() throws Exception {
+        SoundProcessingProfiles.resetForTest();
+        EntertainmentDrawerFormatBadge.resetForTest();
+
+        File tmpDir = File.createTempFile("dolby_icons_", "_dir");
+        tmpDir.delete();
+        tmpDir.mkdirs();
+        tmpDir.deleteOnExit();
+        DolbyAtmosIcon.setTmpDirForTest(tmpDir);
+        try {
+            /* 1. Bundled PNG extraction + PNG magic + widget sizing. */
+            String iconPath = DolbyAtmosIcon.getIconPath();
+            check(iconPath != null && new File(iconPath).isFile(), "dolby_atmos.png extracted");
+            byte[] hdr = readHeader4(iconPath);
+            check((hdr[0] & 0xFF) == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G',
+                "dolby PNG magic valid");
+
+            IconController menuIc = DolbyAtmosIcon.createBadgeIcon(true);
+            check(menuIc != null && menuIc.getPreferredWidth() == 30 && menuIc.getPreferredHeight() == 22,
+                "menu icon dimensions 30x22");
+            check(menuIc.getProcessStateChange() == 2, "menu badge uses Kanzi state color modulation");
+            check(menuIc.getModel() instanceof HMIResourceLocator
+                && iconPath.equals(((HMIResourceLocator) menuIc.getModel()).getResourceURI()),
+                "badge HMIResourceLocator path");
+
+            IconController barIc = DolbyAtmosIcon.createBarIcon();
+            check(barIc != null && barIc.getPreferredWidth() == 30 && barIc.getPreferredHeight() == 22,
+                "bar icon dimensions 30x22");
+            check(barIc.getProcessStateChange() == 0, "bar icon uses direct white rendering");
+
+            /* 2. Menu attachments: submenu right badge (CarPlay 5.1.2) + checkbox right badge (Spatial Audio). */
+            MenuItemController subItem = new MenuItemController();
+            LabelController subLbl = new LabelController();
+            subItem.add(subLbl);
+            GridLayout prevSubGl = new GridLayout();
+            MenuItemColumnsConstraints prevCols = new MenuItemColumnsConstraints(3);
+            prevCols.rightOptionsIconSpace = 34;
+            prevSubGl.setColumnConstraints(prevCols);
+            subItem.setLayoutManager(prevSubGl);
+            check(DolbyAtmosIcon.attachSubmenuRightBadge(subItem), "attachSubmenuRightBadge succeeds");
+            check(subItem.getChildrenSize() == 2 && subItem.getChild(1) instanceof IconController,
+                "submenu item now carries Dolby IconController");
+            GridLayout newSubGl = (GridLayout) subItem.getLayoutManager();
+            check(((MenuItemColumnsConstraints) newSubGl.getColumnConstraints()).rightOptionsIconSpace == 34,
+                "submenu rightOptionsIconSpace preserved for '>' chevron");
+
+            MenuItemController cbItem = new MenuItemController();
+            cbItem.add(new LabelController());
+            cbItem.add(new CheckboxController());
+            check(DolbyAtmosIcon.attachCheckboxRightBadge(cbItem), "attachCheckboxRightBadge succeeds");
+            check(cbItem.getChildrenSize() == 3 && cbItem.getChild(2) instanceof IconController,
+                "checkbox item carries label + checkbox + Dolby IconController");
+            GridLayout cbGl = (GridLayout) cbItem.getLayoutManager();
+            MenuItemColumnsConstraints cbCols = (MenuItemColumnsConstraints) cbGl.getColumnConstraints();
+            check(cbCols.getLength() == 4, "checkbox badge layout has 4 columns");
+
+            /* Verify Spatial Audio row uses DolbyCheckboxMenuItem ONLY on external_512. */
+            Object cmFactory = CarPlaySettingsUi.newFactory(framework);
+            CarPlaySettingsUi.setAmp512ForTest(true);
+            ScreenWidgetEVO cm512 = new ScreenWidgetEVO(2500140);
+            ContainerController cm512Main = new ContainerController();
+            cm512Main.add(new MenuController());
+            cm512.add(cm512Main, 1);
+            call(cmFactory, "buildCarPlaySettingsScreen", new Class[]{ Screen.class, int.class }, cm512, 0);
+            Object sp512 = cm512.findViews(CarPlaySettingsUi.MODEL_SPATIAL)[0];
+            check(sp512.getClass().getName().endsWith("$DolbyCheckboxMenuItem"),
+                "512 Spatial Audio row must carry Dolby badge item class, got " + sp512.getClass().getName());
+
+            CarPlaySettingsUi.setAmp512ForTest(false);
+            ScreenWidgetEVO cm51 = new ScreenWidgetEVO(2500140);
+            ContainerController cm51Main = new ContainerController();
+            cm51Main.add(new MenuController());
+            cm51.add(cm51Main, 1);
+            call(cmFactory, "buildCarPlaySettingsScreen", new Class[]{ Screen.class, int.class }, cm51, 0);
+            Object sp51 = cm51.findViews(CarPlaySettingsUi.MODEL_SPATIAL)[0];
+            check(sp51.getClass() == MenuItemController.class,
+                "stock 5.1 Spatial Audio row must NOT carry Dolby Atmos badge");
+
+            /* 3. Real stock TerminalModeScreenBag1.tERMINALAUDIO live drawer instrumentation! */
+            IWrappedFont[][] tmFonts = new IWrappedFont[12][];
+            for (int i = 0; i < tmFonts.length; i++) tmFonts[i] = new IWrappedFont[0];
+            field(Class.forName("de.audi.tghu.terminalmode.hmi.evohigh.FontFactory"), "fontArrays").set(null, tmFonts);
+
+            TerminalModeScreenFactory tmFactory = EntertainmentDrawerFormatBadge.newFactory(framework);
+            IDrawerController[] drawers = tmFactory.getEntertainmentDrawerContents(0);
+            check(drawers != null && drawers.length == 2, "TerminalMode factory returned 2 drawers");
+            check(SoundProcessingProfiles.isDrawerDolbyLogoActive(),
+                "instrumentDrawers activated live drawer Dolby Atmos logo");
+
+            List slots = (List) field(EntertainmentDrawerFormatBadge.class, "SLOTS").get(null);
+            check(slots.size() == 1, "exactly 1 instrumented tERMINALAUDIO slot, got " + slots.size());
+            Object slot = slots.get(0);
+            LayoutContainerController hdrCont = (LayoutContainerController) field(slot.getClass(), "headerContainer").get(slot);
+            AxisConstraints hdrCols = (AxisConstraints) field(slot.getClass(), "headerCols").get(slot);
+            IconController hdrIcon = (IconController) field(slot.getClass(), "headerIcon").get(slot);
+            LayoutContainerController barCont = (LayoutContainerController) field(slot.getClass(), "barContainer").get(slot);
+            AxisConstraints barCols = (AxisConstraints) field(slot.getClass(), "barCols").get(slot);
+            IconController barIcon = (IconController) field(slot.getClass(), "barIcon").get(slot);
+
+            check(hdrCont != null && hdrIcon != null && hdrCols != null, "expanded header instrumented");
+            check(barCont != null && barIcon != null && barCols != null, "collapsed bottom bar instrumented");
+            check(!hdrIcon.isVisible() && !barIcon.isVisible(), "both Dolby icons start hidden when FMT_NONE");
+            check(hdrCols.gaps[4] == 0 && barCols.gaps[3] == 0 && barCols.gaps[4] == 15,
+                "stock gaps preserved while hidden");
+
+            /* Switch to 5.1.2 -> both drawer icons appear AND text formatAudioBadge omits duplicate [5.1.2]! */
+            SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1_2);
+            drain();
+            check(hdrIcon.isVisible() && barIcon.isVisible(), "both Dolby Atmos icons visible on FMT_5_1_2");
+            check(hdrCols.gaps[4] == 14 && barCols.gaps[3] == 12 && barCols.gaps[4] == 14,
+                "active gaps set for 5.1.2 Dolby Atmos badges");
+            check("".equals(SoundProcessingProfiles.formatAudioBadge()),
+                "text badge suppressed on 5.1.2 when graphical Dolby Atmos logo is active");
+
+            /* Switch to 5.1 -> icons hide, stock gaps return, text badge shows [5.1]! */
+            SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1);
+            drain();
+            check(!hdrIcon.isVisible() && !barIcon.isVisible(), "Dolby Atmos icons hidden on FMT_5_1");
+            check(hdrCols.gaps[4] == 0 && barCols.gaps[3] == 0 && barCols.gaps[4] == 15,
+                "exact stock gaps restored on FMT_5_1");
+            check("[5.1] ".equals(SoundProcessingProfiles.formatAudioBadge()), "text badge [5.1] on FMT_5_1");
+
+            /* Switch to 2.0 -> icons stay hidden, text badge shows [2.0]! */
+            SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_2_0);
+            drain();
+            check(!hdrIcon.isVisible() && !barIcon.isVisible(), "Dolby Atmos icons hidden on FMT_2_0");
+            check("[2.0] ".equals(SoundProcessingProfiles.formatAudioBadge()), "text badge [2.0] on FMT_2_0");
+
+            /* Back to 5.1.2 then CarPlay disconnect -> icons immediately hide! */
+            SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1_2);
+            drain();
+            check(hdrIcon.isVisible() && barIcon.isVisible(), "Dolby Atmos icons re-appear on FMT_5_1_2");
+            SoundProcessingProfiles.onCarPlayConnected(false);
+            drain();
+            check(!hdrIcon.isVisible() && !barIcon.isVisible(), "Dolby Atmos icons hidden on disconnect");
+            check(hdrCols.gaps[4] == 0 && barCols.gaps[3] == 0 && barCols.gaps[4] == 15,
+                "exact stock gaps restored on disconnect");
+        } finally {
+            DolbyAtmosIcon.setTmpDirForTest(null);
+            EntertainmentDrawerFormatBadge.resetForTest();
+            CarPlaySettingsUi.resetAmp512ForTest();
+            SoundProcessingProfiles.resetForTest();
+            File[] files = tmpDir.listFiles();
+            if (files != null) {
+                for (int i = 0; i < files.length; i++) files[i].delete();
+            }
+            tmpDir.delete();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         setup();
         testEnvAndSpatialFormatPolicy();
         testZeroDropoutTransitionsAndGeneralFallback();
         testSubmenuNavigationAndAdaptiveLabels();
         testEntertainmentDrawerAudioFormatBadge();
+        testDolbyAtmosBadgesAndLiveDrawer();
         System.out.println("SoundProcessingProfilesTest: PASS (" + checks
-            + " checks; 4 profiles, zero-dropout transitions, General fallback, mutual exclusion, 2-level OEM submenu, drawer format badge)");
+            + " checks; 4 profiles, zero-dropout transitions, General fallback, mutual exclusion, 2-level OEM submenu, drawer format badge & Dolby Atmos logos)");
     }
 }

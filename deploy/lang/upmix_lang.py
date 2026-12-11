@@ -868,7 +868,7 @@ CM_TEXTS_EXTRA = {
         "Late",
         "Choose how early the next turn appears in Follow road or Hidden mode",
         "Assign App to Favorite",
-        "Pick a CarPlay app and assign it to favorite button 1-8",
+        "Highlight a CarPlay app and press and hold favorite button 1-8",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -912,7 +912,7 @@ CM_TEXTS_EXTRA = {
         "Sp\u00e4t",
         "Zeitpunkt der n\u00e4chsten Abbiegeanzeige bei Geradeaus- oder Ausgeblendet-Modus w\u00e4hlen",
         "App zu Favorit zuweisen",
-        "CarPlay-App w\u00e4hlen und einer Favoritentaste 1-8 zuweisen",
+        "CarPlay-App markieren und Favoritentaste 1-8 gedr\u00fcckt halten",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -956,7 +956,7 @@ CM_TEXTS_EXTRA = {
         "\u041f\u043e\u0437\u0434\u043d\u043e",
         "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435, \u043d\u0430\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0440\u0430\u043d\u043e \u043f\u043e\u044f\u0432\u043b\u044f\u0435\u0442\u0441\u044f \u0441\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u043f\u043e\u0432\u043e\u0440\u043e\u0442",
         "\u041d\u0430\u0437\u043d\u0430\u0447\u0438\u0442\u044c \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435 \u043d\u0430 1-8",
-        "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435 CarPlay \u0438 \u043d\u0430\u0437\u043d\u0430\u0447\u044c\u0442\u0435 \u043d\u0430 \u043a\u043d\u043e\u043f\u043a\u0443 1-8",
+        "\u041d\u0430\u0432\u0435\u0434\u0438\u0442\u0435 \u043d\u0430 \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435 CarPlay \u0438 \u0443\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0439\u0442\u0435 \u043a\u043d\u043e\u043f\u043a\u0443 1-8",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -1000,7 +1000,7 @@ CM_TEXTS_EXTRA = {
         "\u041f\u0456\u0437\u043d\u043e",
         "\u041e\u0431\u0435\u0440\u0456\u0442\u044c, \u043d\u0430\u0441\u043a\u0456\u043b\u044c\u043a\u0438 \u0440\u0430\u043d\u043e \u0437\u2019\u044f\u0432\u043b\u044f\u0454\u0442\u044c\u0441\u044f \u043d\u0430\u0441\u0442\u0443\u043f\u043d\u0438\u0439 \u043f\u043e\u0432\u043e\u0440\u043e\u0442",
         "\u041f\u0440\u0438\u0437\u043d\u0430\u0447\u0438\u0442\u0438 \u0434\u043e\u0434\u0430\u0442\u043e\u043a \u043d\u0430 1-8",
-        "\u0412\u0438\u0431\u0435\u0440\u0456\u0442\u044c \u0434\u043e\u0434\u0430\u0442\u043e\u043a CarPlay \u0456 \u043f\u0440\u0438\u0437\u043d\u0430\u0447\u0442\u0435 \u043d\u0430 \u043a\u043d\u043e\u043f\u043a\u0443 1-8",
+        "\u041d\u0430\u0432\u0435\u0434\u0456\u0442\u044c \u043d\u0430 \u0434\u043e\u0434\u0430\u0442\u043e\u043a CarPlay \u0456 \u0443\u0442\u0440\u0438\u043c\u0443\u0439\u0442\u0435 \u043a\u043d\u043e\u043f\u043a\u0443 1-8",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -1044,7 +1044,7 @@ CM_TEXTS_EXTRA = {
         "\u0645\u062a\u0623\u062e\u0631",
         "\u0627\u062e\u062a\u0631 \u0645\u0648\u0639\u062f \u0638\u0647\u0648\u0631 \u0627\u0644\u0645\u0646\u0639\u0637\u0641 \u0627\u0644\u062a\u0627\u0644\u064a",
         "\u062a\u0639\u064a\u064a\u0646 \u062a\u0637\u0628\u064a\u0642 \u0644\u0644\u0645\u0641\u0636\u0644\u0629",
-        "\u0627\u062e\u062a\u0631 \u062a\u0637\u0628\u064a\u0642 CarPlay \u0648\u0639\u064a\u0651\u0646\u0647 \u0644\u0632\u0631 \u0627\u0644\u0645\u0641\u0636\u0644\u0629 1-8",
+        "\u062d\u062f\u062f \u062a\u0637\u0628\u064a\u0642 CarPlay \u0648\u0627\u0636\u063a\u0637 \u0645\u0637\u0648\u0644\u0627\u064b \u0639\u0644\u0649 \u0632\u0631 \u0627\u0644\u0645\u0641\u0636\u0644\u0629 1-8",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -1088,7 +1088,7 @@ CM_TEXTS_EXTRA = {
         "Pozd\u011b",
         "Zvolte, jak brzy se zobraz\u00ed dal\u0161\u00ed odbo\u010den\u00ed",
         "P\u0159i\u0159adit aplikaci k obl\u00edben\u00fdm",
-        "Vyberte aplikaci CarPlay a p\u0159i\u0159a\u010fte ji tla\u010d\u00edtku 1-8",
+        "Zv\u00fdrazn\u011bte aplikaci CarPlay a podr\u017ete tla\u010d\u00edtko 1-8",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -1132,7 +1132,7 @@ CM_TEXTS_EXTRA = {
         "Sent",
         "V\u00e6lg, hvor tidligt n\u00e6ste sving vises",
         "Tildel app til favorit",
-        "V\u00e6lg en CarPlay-app og tildel den til favoritknap 1-8",
+        "Marker en CarPlay-app, og hold favoritknap 1-8 inde",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -1176,7 +1176,7 @@ CM_TEXTS_EXTRA = {
         "\u0391\u03c1\u03b3\u03ac",
         "\u0395\u03c0\u03b9\u03bb\u03ad\u03be\u03c4\u03b5 \u03c0\u03cc\u03c3\u03bf \u03bd\u03c9\u03c1\u03af\u03c2 \u03b5\u03bc\u03c6\u03b1\u03bd\u03af\u03b6\u03b5\u03c4\u03b1\u03b9 \u03b7 \u03b5\u03c0\u03cc\u03bc\u03b5\u03bd\u03b7 \u03c3\u03c4\u03c1\u03bf\u03c6\u03ae",
         "\u0391\u03bd\u03c4\u03b9\u03c3\u03c4\u03bf\u03af\u03c7\u03b9\u03c3\u03b7 \u03c3\u03b5 \u03b1\u03b3\u03b1\u03c0\u03b7\u03bc\u03ad\u03bd\u03b1",
-        "\u0395\u03c0\u03b9\u03bb\u03ad\u03be\u03c4\u03b5 \u03b5\u03c6\u03b1\u03c1\u03bc\u03bf\u03b3\u03ae CarPlay \u03b3\u03b9\u03b1 \u03c4\u03bf \u03ba\u03bf\u03c5\u03bc\u03c0\u03af \u03b1\u03b3\u03b1\u03c0\u03b7\u03bc\u03ad\u03bd\u03c9\u03bd 1-8",
+        "\u0395\u03c0\u03b9\u03c3\u03b7\u03bc\u03ac\u03bd\u03b5\u03c4\u03b5 \u03b5\u03c6\u03b1\u03c1\u03bc\u03bf\u03b3\u03ae CarPlay \u03ba\u03b1\u03b9 \u03ba\u03c1\u03b1\u03c4\u03ae\u03c3\u03c4\u03b5 \u03c0\u03b1\u03c4\u03b7\u03bc\u03ad\u03bd\u03bf \u03c4\u03bf \u03ba\u03bf\u03c5\u03bc\u03c0\u03af 1-8",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -1220,7 +1220,7 @@ CM_TEXTS_EXTRA = {
         "Tarde",
         "Elige con qu\u00e9 antelaci\u00f3n aparece el pr\u00f3ximo giro",
         "Asignar app a favorito",
-        "Elige una app de CarPlay y as\u00edgnala al bot\u00f3n 1-8",
+        "Resalta una app de CarPlay y mant\u00e9n pulsado el bot\u00f3n 1-8",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -1264,7 +1264,7 @@ CM_TEXTS_EXTRA = {
         "My\u00f6h\u00e4\u00e4n",
         "Valitse kuinka aikaisin seuraava k\u00e4\u00e4nn\u00f6s n\u00e4kyy",
         "M\u00e4\u00e4rit\u00e4 sovellus suosikiksi",
-        "Valitse CarPlay-sovellus ja m\u00e4\u00e4rit\u00e4 se painikkeeseen 1-8",
+        "Korosta CarPlay-sovellus ja pid\u00e4 painiketta 1-8 painettuna",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -1308,7 +1308,7 @@ CM_TEXTS_EXTRA = {
         "Tard",
         "Choisissez \u00e0 quel moment afficher le prochain virage",
         "Affecter app aux favoris",
-        "Choisir une app CarPlay et l'affecter \u00e0 la touche 1-8",
+        "S\u00e9lectionnez une app CarPlay et maintenez la touche 1-8",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -1352,7 +1352,7 @@ CM_TEXTS_EXTRA = {
         "K\u00e9s\u0151i",
         "V\u00e1lassza ki, milyen kor\u00e1n jelenjen meg a k\u00f6vetkez\u0151 kanyar",
         "Alkalmaz\u00e1s kedvenchez",
-        "V\u00e1lasszon CarPlay-alkalmaz\u00e1st az 1-8 kedvenc gombhoz",
+        "Jel\u00f6lj\u00f6n ki egy CarPlay-alkalmaz\u00e1st \u00e9s tartsa nyomva az 1-8 gombot",
     ],
     "it": [
         "CarPlay wireless",
@@ -1396,7 +1396,7 @@ CM_TEXTS_EXTRA = {
         "Tardi",
         "Scegli quanto prima mostrare la prossima svolta",
         "Assegna app a preferito",
-        "Scegli un'app CarPlay e assegnala al tasto 1-8",
+        "Evidenzia un'app CarPlay e tieni premuto il tasto 1-8",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -1440,7 +1440,7 @@ CM_TEXTS_EXTRA = {
         "\u9045\u3081",
         "\u6b21\u306e\u66f2\u304c\u308a\u89d2\u3092\u8868\u793a\u3059\u308b\u30bf\u30a4\u30df\u30f3\u30b0\u3092\u9078\u629e",
         "\u304a\u6c17\u306b\u5165\u308a\u306b\u30a2\u30d7\u30ea\u767b\u9332",
-        "CarPlay\u30a2\u30d7\u30ea\u3092\u9078\u3093\u3067\u304a\u6c17\u306b\u5165\u308a\u30dc\u30bf\u30f31-8\u306b\u5272\u308a\u5f53\u3066",
+        "CarPlay\u30a2\u30d7\u30ea\u3092\u9078\u629e\u3057\u304a\u6c17\u306b\u5165\u308a\u30dc\u30bf\u30f31-8\u3092\u9577\u62bc\u3057",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -1484,7 +1484,7 @@ CM_TEXTS_EXTRA = {
         "Lewat",
         "Pilih seawal mana belokan seterusnya dipaparkan",
         "Tetapkan app ke kegemaran",
-        "Pilih aplikasi CarPlay dan tetapkan ke butang 1-8",
+        "Serlahkan aplikasi CarPlay dan tekan tahan butang 1-8",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -1528,7 +1528,7 @@ CM_TEXTS_EXTRA = {
         "Sent",
         "Velg hvor tidlig neste sving vises",
         "Tilordne app til favoritt",
-        "Velg en CarPlay-app og tilordne den til favorittknapp 1-8",
+        "Marker en CarPlay-app og hold inne favorittknapp 1-8",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -1572,7 +1572,7 @@ CM_TEXTS_EXTRA = {
         "Laat",
         "Kies hoe vroeg de volgende afslag wordt getoond",
         "App aan favoriet toewijzen",
-        "Kies een CarPlay-app en wijs toe aan favoriettoets 1-8",
+        "Markeer een CarPlay-app en houd favoriettoets 1-8 ingedrukt",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -1616,7 +1616,7 @@ CM_TEXTS_EXTRA = {
         "P\u00f3\u017ano",
         "Wybierz, jak wcze\u015bnie ma si\u0119 pojawia\u0107 kolejny manewr",
         "Przypisz aplikacj\u0119 do 1-8",
-        "Wybierz aplikacj\u0119 CarPlay i przypisz do przycisku 1-8",
+        "Zaznacz aplikacj\u0119 CarPlay i przytrzymaj przycisk 1-8",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -1660,7 +1660,7 @@ CM_TEXTS_EXTRA = {
         "Tarde",
         "Escolha com que anteced\u00eancia a pr\u00f3xima curva aparece",
         "Atribuir app a favorito",
-        "Escolha um app do CarPlay e atribua ao bot\u00e3o 1-8",
+        "Destaque um app do CarPlay e mantenha pressionado o bot\u00e3o 1-8",
     ],
     "ro": [
         "CarPlay wireless",
@@ -1704,7 +1704,7 @@ CM_TEXTS_EXTRA = {
         "T\u00e2rziu",
         "Alege\u021bi c\u00e2t de devreme apare urm\u0103torul viraj",
         "Asociere aplica\u021bie favorit",
-        "Alege\u021bi o aplica\u021bie CarPlay \u0219i asocia\u021bi-o butonului 1-8",
+        "Eviden\u021bia\u021bi o aplica\u021bie CarPlay \u0219i \u021bine\u021bi ap\u0103sat butonul 1-8",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -1748,7 +1748,7 @@ CM_TEXTS_EXTRA = {
         "Pozno",
         "Izberite, kako zgodaj se prika\u017ee naslednji zavoj",
         "Dodeli aplikacijo gumbu",
-        "Izberite aplikacijo CarPlay in jo dodelite gumbu 1-8",
+        "Ozna\u010dite aplikacijo CarPlay in pridr\u017eite gumb 1-8",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -1792,7 +1792,7 @@ CM_TEXTS_EXTRA = {
         "Sen",
         "V\u00e4lj hur tidigt n\u00e4sta sv\u00e4ng visas",
         "Tilldela app till favorit",
-        "V\u00e4lj en CarPlay-app och tilldela till favoritknapp 1-8",
+        "Markera en CarPlay-app och h\u00e5ll ned favoritknapp 1-8",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -1836,7 +1836,7 @@ CM_TEXTS_EXTRA = {
         "Ge\u00e7",
         "Sonraki d\u00f6n\u00fc\u015f\u00fcn ne kadar erken g\u00f6sterilece\u011fini se\u00e7in",
         "Uygulamay\u0131 favoriye ata",
-        "Bir CarPlay uygulamas\u0131 se\u00e7ip 1-8 favori d\u00fc\u011fmeye atay\u0131n",
+        "Bir CarPlay uygulamas\u0131n\u0131 vurgulay\u0131n ve 1-8 d\u00fc\u011fmesine bas\u0131l\u0131 tutun",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -1880,7 +1880,7 @@ CM_TEXTS_EXTRA = {
         "\u665a",
         "\u9009\u62e9\u4e0b\u4e00\u4e2a\u8f6c\u5f2f\u63d0\u793a\u51fa\u73b0\u7684\u65f6\u673a",
         "\u5206\u914d\u5e94\u7528\u5230\u5feb\u6377\u952e",
-        "\u9009\u62e9 CarPlay \u5e94\u7528\u5e76\u5206\u914d\u5230\u5feb\u6377\u6309\u94ae 1-8",
+        "\u9ad8\u4eae\u9009\u62e9 CarPlay \u5e94\u7528\u5e76\u957f\u6309\u5feb\u6377\u6309\u94ae 1-8",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -1924,7 +1924,7 @@ CM_TEXTS_EXTRA = {
         "\u665a",
         "\u9078\u64c7\u4e0b\u4e00\u500b\u8f49\u5f4e\u63d0\u793a\u51fa\u73fe\u7684\u6642\u6a5f",
         "\u6307\u6d3e\u61c9\u7528\u7a0b\u5f0f\u81f3\u5feb\u6377\u9375",
-        "\u9078\u64c7 CarPlay \u61c9\u7528\u7a0b\u5f0f\u4e26\u6307\u6d3e\u81f3\u5feb\u6377\u6309\u9215 1-8",
+        "\u9078\u53d6 CarPlay \u61c9\u7528\u7a0b\u5f0f\u4e26\u9577\u6309\u5feb\u6377\u6309\u9215 1-8",
     ],
 }
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())

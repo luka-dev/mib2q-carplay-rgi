@@ -752,8 +752,7 @@ static int spa_probe103_index(void)
     (void)spa_spatial_reload();
     if (!spa_spatial_enable)
         return SPA_AAC_LC_48K_STEREO;
-    return (spa_audio_config()->atmos && spa_spatial_enable == 1)
-        ? SPA_APAC_48K_5_1_2 : SPA_APAC_48K_5_1;
+    return spa_audio_config()->atmos ? SPA_APAC_48K_5_1_2 : SPA_APAC_48K_5_1;
 }
 
 /* Secondary buffered format index: AAC-LC/48k/stereo (23) so non-spatial tracks
@@ -4011,25 +4010,13 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                 } else if (!direct) {
                     spa103_widen_f32(upmix6, upCh, renderedF32, out, run);
                 }
-            } else if (action == SPA_DECODED_PCM_ACTION_REORDER_5_1 ||
-                       (spa103_render.decodedPcmKind == SPA_DECODED_PCM_APAC_5_1_2 &&
-                        dch == SPA_PCM_5_1_2_CHANNELS &&
-                        spa_spatial_enable == 2)) {
-                /* Native 5.1 (or live 5.1-cap downmix of a 5.1.2 Atmos stream). */
+            } else if (action == SPA_DECODED_PCM_ACTION_REORDER_5_1) {
+                /* Native 5.1 APAC stream. */
                 spa_audio_format_notify(SPA_BUS_FMT_5_1);
-                if (action == SPA_DECODED_PCM_ACTION_REORDER_5_1) {
-                    if (out == SPA_PCM_5_1_CHANNELS)
-                        spa_reorder_5_1_decoder_to_declared_f32(src, run, renderedF32);
-                    else
-                        spa103_reorder_5_1_f32(src, renderedF32, out, run);
-                } else {
-                    static float dm6[SPA_STEREO_UPMIX_MAX_FRAMES * SPA_PCM_5_1_CHANNELS];
-                    spa_downmix_5_1_2_f32(src, run, dm6);
-                    if (out == SPA_PCM_5_1_CHANNELS)
-                        memcpy(renderedF32, dm6, run * SPA_PCM_5_1_CHANNELS * sizeof(float));
-                    else
-                        spa103_widen_f32(dm6, SPA_PCM_5_1_CHANNELS, renderedF32, out, run);
-                }
+                if (out == SPA_PCM_5_1_CHANNELS)
+                    spa_reorder_5_1_decoder_to_declared_f32(src, run, renderedF32);
+                else
+                    spa103_reorder_5_1_f32(src, renderedF32, out, run);
                 /* Optional ML Height synthesis (5.1 -> 5.1.2): leaves native L/R/C/LFE/Ls/Rs
                  * untouched and populates only TFL/TFR [6..7] via the idle 8ch SCENE engine. */
                 if (out == SPA_PCM_5_1_2_CHANNELS && spa_height_51 &&

@@ -40,14 +40,14 @@ static void audio_format_to_bus(uint8_t fmt)
 static void spatial_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
     (void)type; (void)flags; (void)ctx;
-    if (len < 1u || payload[0] > 2u) {
-        LOG_WARN(LOG_MODULE, "CMD_SPATIAL rejected len=%u mode=%u", (unsigned)len, len ? payload[0] : 0u);
+    if (len < 1u || payload[0] > 1u) {
+        LOG_WARN(LOG_MODULE, "CMD_SPATIAL rejected len=%u enable=%u", (unsigned)len, len ? payload[0] : 0u);
         return;
     }
-    spa_spatial_enable = payload[0];
+    spa_spatial_enable = payload[0] ? 1 : 0;
     spa_settings_mark_received(2);
     LOG_WARN(LOG_MODULE, "spatial audio %s (from CarplayBus)",
-             payload[0] == 0 ? "off" : (payload[0] == 2 ? "5.1-cap" : "on/max"));
+             spa_spatial_enable ? "on" : "off");
 }
 
 static void audio_cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)

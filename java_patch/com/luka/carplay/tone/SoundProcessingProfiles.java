@@ -33,6 +33,8 @@ import de.audi.atip.hmi.event.EventDispatcher;
 import de.audi.atip.hmi.event.RunnableEvent;
 import de.audi.atip.storage.IStorageAccess;
 import de.audi.tghu.storage.FlushValuesDict;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Timer;
 import java.util.TimerTask;
 
@@ -88,7 +90,9 @@ public final class SoundProcessingProfiles {
     private static boolean busRegistered;
     private static volatile IFrameworkAccess fw;
     private static volatile UiListener uiListener;
-    private static volatile AudioFormatListener audioFormatListener;
+    private static volatile AudioFormatListener primaryAudioFormatListener;
+    private static final List extraAudioFormatListeners = new ArrayList();
+    private static volatile boolean drawerDolbyLogoActive;
 
     /* Amplifier surround range (updated live when stock SurroundRange reports setLimits). */
     private static int surroundMin = 0;
@@ -140,7 +144,9 @@ public final class SoundProcessingProfiles {
             busRegistered = false;
             fw = null;
             uiListener = null;
-            audioFormatListener = null;
+            primaryAudioFormatListener = null;
+            extraAudioFormatListeners.clear();
+            drawerDolbyLogoActive = false;
             surroundMin = 0;
             surroundMax = 9;
             surroundLimitsKnown = false;
@@ -191,7 +197,40 @@ public final class SoundProcessingProfiles {
     }
 
     public static void setAudioFormatListener(AudioFormatListener listener) {
-        audioFormatListener = listener;
+        primaryAudioFormatListener = listener;
+    }
+
+    public static void addAudioFormatListener(AudioFormatListener listener) {
+        if (listener == null) return;
+        synchronized (LOCK) {
+            if (!extraAudioFormatListeners.contains(listener)) {
+                extraAudioFormatListeners.add(listener);
+            }
+        }
+    }
+
+    public static void removeAudioFormatListener(AudioFormatListener listener) {
+        if (listener == null) return;
+        synchronized (LOCK) {
+            extraAudioFormatListeners.remove(listener);
+        }
+    }
+
+    public static void setDrawerDolbyLogoActive(boolean active) {
+        boolean changed;
+        int curFmt;
+        synchronized (LOCK) {
+            changed = (drawerDolbyLogoActive != active);
+            drawerDolbyLogoActive = active;
+            curFmt = carPlayConnected ? activeHookFormat : FMT_NONE;
+        }
+        if (changed && curFmt == FMT_5_1_2) {
+            notifyAudioFormatListener(curFmt);
+        }
+    }
+
+    public static boolean isDrawerDolbyLogoActive() {
+        return drawerDolbyLogoActive;
     }
 
     public static int getActiveHookFormat() {
@@ -202,7 +241,7 @@ public final class SoundProcessingProfiles {
 
     public static String formatAudioBadge() {
         int fmt = getActiveHookFormat();
-        if (fmt == FMT_5_1_2) return "[5.1.2] ";
+        if (fmt == FMT_5_1_2) return drawerDolbyLogoActive ? "" : "[5.1.2] ";
         if (fmt == FMT_5_1) return "[5.1] ";
         if (fmt == FMT_2_0) return "[2.0] ";
         return "";
@@ -589,10 +628,27 @@ public final class SoundProcessingProfiles {
     }
 
     private static void notifyAudioFormatListener(int fmt) {
-        AudioFormatListener l = audioFormatListener;
-        if (l != null) {
-            try { l.onAudioFormatChanged(fmt); }
+        AudioFormatListener primary = primaryAudioFormatListener;
+        AudioFormatListener[] extras = null;
+        synchronized (LOCK) {
+            if (!extraAudioFormatListeners.isEmpty()) {
+                extras = new AudioFormatListener[extraAudioFormatListeners.size()];
+                for (int i = 0; i < extras.length; i++) {
+                    extras[i] = (AudioFormatListener) extraAudioFormatListeners.get(i);
+                }
+            }
+        }
+        if (primary != null) {
+            try { primary.onAudioFormatChanged(fmt); }
             catch (Throwable ignored) {}
+        }
+        if (extras != null) {
+            for (int i = 0; i < extras.length; i++) {
+                if (extras[i] != null && extras[i] != primary) {
+                    try { extras[i].onAudioFormatChanged(fmt); }
+                    catch (Throwable ignored) {}
+                }
+            }
         }
     }
 
