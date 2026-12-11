@@ -179,6 +179,7 @@ for f in /mnt/system/etc/eso/production/dio_manager.json \
          /mnt/system/etc/usblauncher_otg.lua* \
          /mnt/system/etc/scripts/startncm.sh* /mnt/system/etc/scripts/stopncm.sh* \
          /mnt/app/root/rc.local /mnt/system/etc/boot/boot.sh \
+         /mnt/app/root/hooks/carplay.env \
          /mnt/app/root/hooks/carplay_startup.sh \
          /mnt/app/root/hooks/wireless_si_runtime.sh \
          /mnt/app/root/hooks/pf_reload_wireless.sh \

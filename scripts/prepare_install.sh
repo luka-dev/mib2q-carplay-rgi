@@ -85,7 +85,7 @@ SI="$PROJECT_DIR/deploy/smartphone_integrator"
 # Fail before replacing an existing output if any reviewed network resource changed.
 python3 "$PROJECT_DIR/scripts/network_patcher.py" status > /dev/null
 rm -rf "$OUT" "$ZIP_OUT"
-mkdir -p "$HOOKS" "$ROOT/mnt/app/eso/hmi/lsd/jars" "$ROOT/mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh" "$ROOT/mnt/app/eso/bin/apps" "$ROOT/mnt/app/armle/lib/dll"
+mkdir -p "$HOOKS" "$ROOT/mnt/app/eso/hmi/lsd/jars" "$ROOT/mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh"
 
 cp "$PROJECT_DIR/install_MoreIncredibleBash/mod/custom.sh" "$PROJECT_DIR/install_MoreIncredibleBash/mod/command.sh" "$MOD/"
 cp "$SI/carplay_child.json" "$MOD/carplay/"
@@ -133,7 +133,6 @@ for req in \
     "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" \
     "$PROJECT_DIR/wireless/integration/out/carplay_install_prep" \
     "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" \
-    "$PROJECT_DIR/wireless/integration/pf_reload_wireless.sh" \
     "$PROJECT_DIR/wireless/integration/rc_local_manage.sh"; do
   [ -f "$req" ] || { echo "error: missing wireless build artifact: $req" >&2; exit 1; }
 done
@@ -151,9 +150,7 @@ cp "$PROJECT_DIR/wireless/integration/out/wireless_runtime" "$WSTAGE/hooks/wirel
 cp "$PROJECT_DIR/wireless/integration/out/mdns_probe" "$WSTAGE/hooks/mdns_probe"
 cp "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" "$WSTAGE/hooks/wireless_autoconf"
 cp "$PROJECT_DIR/wireless/integration/out/carplay_install_prep" "$WSTAGE/hooks/carplay_install_prep"
-cp "$SI/carplay_startup.sh" "$WSTAGE/hooks/carplay_startup.sh"
 cp "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" "$WSTAGE/hooks/wireless_si_runtime.sh"
-cp "$PROJECT_DIR/wireless/integration/pf_reload_wireless.sh" "$WSTAGE/hooks/pf_reload_wireless.sh"
 cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$WSTAGE/hooks/rc_local_manage.sh"
 chmod 755 "$WSTAGE/si_startup" "$WSTAGE/si"/* "$WSTAGE/hooks"/*
 chmod 644 "$WSTAGE/btstack_graft.bin" "$WSTAGE/btstack_graft.json"
@@ -174,15 +171,15 @@ manifest = {
 (wdir / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
 PYWMAN
 
-# the knob values recorded beside each model must be the ones the startup script ships
-python3 "$PROJECT_DIR/scripts/check_model_settings.py" "$SI/carplay_startup.sh" "$PROJECT_DIR"/models/*/settings.json
+# the knob values recorded beside each model must be the ones carplay.env ships
+python3 "$PROJECT_DIR/scripts/check_model_settings.py" "$SI/carplay.env" "$PROJECT_DIR"/models/*/settings.json
 
 cp "$IN/libcarplay_hook.so" "$HOOKS/"
 cp "$IN/libcarplay_apac.so" "$HOOKS/"
 cp "$PROJECT_DIR/models/scene-masknet-c/scene_masknet_c.bin" "$HOOKS/"
 cp "$PROJECT_DIR/build/maneuver_render" "$PROJECT_DIR/build/altscreen_render" "$HOOKS/"
 cp "$PROJECT_DIR/maneuver_render/resources/flag_atlas.rgba" "$HOOKS/"
-cp "$SI"/carplay_{startup,monitor,processes,cleanup,ncm_cleanup}.sh "$HOOKS/"
+cp "$SI/carplay.env" "$SI"/carplay_{startup,monitor,processes,cleanup,ncm_cleanup}.sh "$HOOKS/"
 # NCM fence: the installer replaces the scripts only over the exact stock copy and patches the two
 # command lines of the Lua in place (patch_ncm); the Lua pair is the uninstall copy and the test reference.
 NCM=$PROJECT_DIR/deploy/experimental/usb_replug_recovery/bundle_mu1316_p5087

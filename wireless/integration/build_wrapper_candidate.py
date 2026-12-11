@@ -136,20 +136,11 @@ def main() -> None:
     raw = args.source.read_bytes()
     source = raw.decode()
     if "CARPLAY_DIO_OWNER_CLAIMED" in source:
+        # Unified wrapper already includes dio_owner_exec trampoline and sources carplay.env.
         candidate = source
-        if not args.property_handoff:
-            candidate = candidate.replace(QUIESCE_EXPORT, "")
-        elif QUIESCE_EXPORT not in candidate:
-            candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + QUIESCE_EXPORT, 1)
-        if not args.stock210:
-            candidate = candidate.replace(STOCK210_PORT_EXPORT, "")
-        elif STOCK210_PORT_EXPORT not in candidate:
-            if OWNER_FILE_EXPORT in candidate:
-                candidate = candidate.replace(OWNER_FILE_EXPORT, STOCK210_EXPORT, 1)
-            else:
-                candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + STOCK210_EXPORT, 1)
-        if OWNER_FILE_EXPORT not in candidate:
-            candidate = candidate.replace(OWNER_ANCHOR, OWNER_ANCHOR + OWNER_FILE_EXPORT, 1)
+        env_src = SOURCE.with_name("carplay.env")
+        if env_src.exists():
+            (OUT.parent / "carplay.env").write_bytes(env_src.read_bytes())
     else:
         if (source.count(CHECK) != 1 or source.count(OLD_PRELOAD) != 1 or
                 source.count(OWNER_ANCHOR) != 1 or source.count(OWNER_SOURCE) != 1 or

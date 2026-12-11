@@ -25,6 +25,12 @@ exec </dev/null
 ( : >&1 ) 2>/dev/null || exec >/dev/null
 ( : >&2 ) 2>/dev/null || exec 2>/dev/null
 
+H=${H:-/mnt/app/root/hooks}
+if [ -r "$H/carplay.env" ]; then
+    . "$H/carplay.env"
+elif [ -r "${0%/*}/carplay.env" ]; then
+    . "${0%/*}/carplay.env"
+fi
 WLOG=${WLOG:-/tmp/carplay_wrapper.log}
 MDNS_MARKER=${CP_MDNS_MARKER:-/tmp/carplay_mdns_managed}
 

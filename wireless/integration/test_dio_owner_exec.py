@@ -108,6 +108,7 @@ while :; do sleep 1; done
         apps.mkdir()
         shutil.copy2(binary, hooks / "dio_owner_exec")
         shutil.copy2(WRAPPER, hooks / "carplay_startup.sh")
+        shutil.copy2(WRAPPER.with_name("carplay.env"), hooks / "carplay.env")
         (hooks / "carplay_startup.sh").chmod(0o755)
         shutil.copy2(script, apps / "dio_manager")
         for filename in ("libcarplay_hook.so",
@@ -121,6 +122,7 @@ while :; do sleep 1; done
         integration_env = env | {"H": str(hooks), "DIODIR": str(apps),
                                  "WLOG": str(root / "wrapper.log"),
                                  "OWNER_FILE": str(root / "generation"),
+                                 "CP_ENV_FILE": str(hooks / "wireless_carplay.env"),
                                  "CP_WIRELESS_HOOK": str(hooks / 'libcarplay_wireless_stock210.so'),
                                  "CP_WIRELESS_APAC": str(hooks / 'libcarplay_wireless_apac.so')}
         listener = socket.socket()

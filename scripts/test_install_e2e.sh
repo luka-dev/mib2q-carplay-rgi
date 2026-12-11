@@ -49,19 +49,26 @@ unit() {   # unit [stock SI file] [stock deva size]: a fresh fake unit, BOTH jar
     cp "${2:-$US_DEVA}" "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so"
     echo old > "$U/$JARS/carplay_hook.jar"; echo old > "$U/$JARS/carplay_hook_cn.jar"
     cp -R "$MOD" "$T/mod"
-    # the installer and the startup are sources: test the checked-in ones, binaries come from the stage
+    # the installer, carplay.env and startup are sources: test the checked-in ones, binaries come from the stage
+    cp "$ROOT/deploy/smartphone_integrator/carplay.env" "$T/mod/carplay/root/mnt/app/root/hooks/carplay.env"
     cp "$ROOT/deploy/smartphone_integrator/carplay_startup.sh" "$T/mod/carplay/root/mnt/app/root/hooks/carplay_startup.sh"
     cp "$ROOT/deploy/binpatch/binpatch.py" "$T/mod/carplay/"
     cp "$ROOT/deploy/binpatch/wifi_runtime.py" "$T/mod/carplay/"
     rm -f "$T/mod/carplay/root/mnt/app/eso/bin/apps/smartphone_integrator" "$T/mod/carplay/root/mnt/app/armle/lib/dll/deva-ctrl-qc.so"
     grep -Ev '/(eso/bin/apps/smartphone_integrator|armle/lib/dll/deva-ctrl-qc\.so)$' "$MOD/carplay/manifest.txt" > "$T/mod/carplay/manifest.txt"
+    grep -qx './mnt/app/root/hooks/carplay.env' "$T/mod/carplay/manifest.txt" || echo './mnt/app/root/hooks/carplay.env' >> "$T/mod/carplay/manifest.txt"
     sed -e "s#/mnt/#$U/mnt/#g" -e "s#WIFI_STACK=/sbin/#WIFI_STACK=$U/sbin/#" -e "s#dest=/\${f\#./}#dest=$U/\${f\#./}#" -e "/carlife_active/!s#/tmp/#$U/tmp/#g" "$ROOT/install_MoreIncredibleBash/mod/custom.sh" > "$T/mod/custom.sh"
     grep -q "dest=$U/" "$T/mod/custom.sh" || { echo "FAIL: harness could not redirect the install root"; exit 1; }
 }
 run() { CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP E2P_READ="$1" E2P_AMP_READ="${2:-echo 0x000000fc 02}" "$SH" "$T/mod/custom.sh" install > "$T/log" 2>&1; }
-spatial() { grep '^export AUDIO_SPATIAL=' "$U/mnt/app/root/hooks/carplay_startup.sh"; }
-# exactly one policy line, with the wanted value, on the real startup template
-amp_policy() { [ "$(grep '^export AUDIO_EXTERNAL_AMP=' "$U/mnt/app/root/hooks/carplay_startup.sh")" = "export AUDIO_EXTERNAL_AMP=$1" ]; }
+spatial() { "$SH" -c ". '$U/mnt/app/root/hooks/carplay.env'; echo export AUDIO_SPATIAL=\$AUDIO_SPATIAL"; }
+# exactly one profile line in carplay.env, derived AUDIO_EXTERNAL_AMP matches, and startup stays pristine
+amp_policy() {
+    want_mode=internal; [ "$1" = 1 ] && want_mode=external
+    [ "$(grep '^export AUDIO_AMP_MODE=' "$U/mnt/app/root/hooks/carplay.env")" = "export AUDIO_AMP_MODE=$want_mode" ] &&
+    [ "$("$SH" -c ". '$U/mnt/app/root/hooks/carplay.env'; echo \$AUDIO_EXTERNAL_AMP")" = "$1" ] &&
+    cmp -s "$U/mnt/app/root/hooks/carplay_startup.sh" "$ROOT/deploy/smartphone_integrator/carplay_startup.sh"
+}
 has() { [ -f "$U/$JARS/$1" ] && ! grep -qx old "$U/$JARS/$1"; }
 
 e2p MHI2Q_US_AUG22_P5087 > "$T/us"; e2p MHI2Q_CN_AUG22_K1004 > "$T/cn"
@@ -135,13 +142,12 @@ cmp -s "$U/$LUA" "$T/lua.before" && [ ! -e "$U/$LUA.carplay-stock" ] && grep -q 
 
 # amplifier gate: only an external amp (E2P 0xFC = 02) keeps the 6-channel path
 spatial | grep -qx 'export AUDIO_SPATIAL=1' && grep -q 'Amplifier: external' "$T/log" || fail amp-ext "external amp lost AUDIO_SPATIAL=1"
-amp_policy 1 || fail amp-ext "external amp not exported as AUDIO_EXTERNAL_AMP=1 on the real template"
+amp_policy 1 || fail amp-ext "external amp not exported as AUDIO_EXTERNAL_AMP=1 in carplay.env"
 unit; run "cat $T/us" "echo 0x000000fc 01" || fail amp-int "install failed"
-spatial | grep -q '^export AUDIO_SPATIAL=0 ' && grep -q '^export AUDIO_SPATIAL_ATMOS=0$' "$U/mnt/app/root/hooks/carplay_startup.sh" &&
-    grep -q 'Amplifier: internal' "$T/log" || fail amp-int "internal amp kept the 6-channel path"
+spatial | grep -qx 'export AUDIO_SPATIAL=0' && grep -q 'Amplifier: internal' "$T/log" || fail amp-int "internal amp kept the 6-channel path"
 amp_policy 0 || fail amp-int "internal amp not exported as AUDIO_EXTERNAL_AMP=0"
 unit; run "cat $T/us" false || fail amp-none "install failed"
-spatial | grep -q '^export AUDIO_SPATIAL=0 ' && grep -q 'amplifier coding unreadable' "$T/log" || fail amp-none "unreadable coding kept the 6-channel path"
+spatial | grep -qx 'export AUDIO_SPATIAL=0' && grep -q 'amplifier coding unreadable' "$T/log" || fail amp-none "unreadable coding kept the 6-channel path"
 amp_policy 0 || fail amp-none "unreadable coding not exported as AUDIO_EXTERNAL_AMP=0"
 
 unit "$CN_SI" "$CN_DEVA" "$CN_AIRPLAY"

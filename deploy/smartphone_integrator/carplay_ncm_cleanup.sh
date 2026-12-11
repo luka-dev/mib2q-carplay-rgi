@@ -19,6 +19,12 @@ exec </dev/null
 
 # One line per decision and one per finished teardown, keyed by this pid and the
 # generation, so a capture shows whether the hook ran at all and what it destroyed.
+H=${H:-/mnt/app/root/hooks}
+if [ -r "$H/carplay.env" ]; then
+    . "$H/carplay.env"
+elif [ -r "${0%/*}/carplay.env" ]; then
+    . "${0%/*}/carplay.env"
+fi
 WLOG=${WLOG:-/tmp/carplay_wrapper.log}
 log() { echo "[ncm-cleanup] pid=$$ $*" >> "$WLOG" 2>/dev/null; }
 

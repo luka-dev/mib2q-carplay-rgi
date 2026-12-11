@@ -1,9 +1,10 @@
 #!/bin/sh
-# patch_ncm() + patch_otg_cleanup() from the M.I.B. installer, and the stopncm.sh path
+# patch_ncm() + patch_json() from the M.I.B. installer, and the stopncm.sh path
 # for SI's cleanup (NCM_EXPECT_GENERATION).  Installer: replaces the NCM scripts only over
 # the exact stock and patches the Lua's two command lines, keeps a stock backup, is a no-op
 # on re-run, leaves unknown scripts alone (the Lua is independent);
-# repoints otgStackCleanupScript once.  stopncm: destroys only the expected generation.
+# repoints otgStackCleanupScript + carplay child cleanly from .carplay-stock once.
+# stopncm: destroys only the expected generation.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$ROOT/install_MoreIncredibleBash/mod/custom.sh
@@ -12,21 +13,33 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL ($1): $2"; exit 1; }
 
 { echo 'set -u'
-  sed -n '/^mode_for()/,/^}/p' "$SRC"
+  sed -n '/^mode_for()/,/^}/p;/^count_char()/,/^}/p;/^backup_once()/,/^}/p;/^commit_patched()/,/^}/p;/^stock_text_src()/,/^}/p' "$SRC"
   sed -n "/^NCM_MARK=/p;/^same_text()/p" "$SRC"
   sed -n '/^ncm_known()/,/^}/p;/^ncm_lua()/,/^}/p' "$SRC"
-  sed -n '/^patch_ncm()/,/^}/p;/^OTG_CLEANUP=/p;/^patch_otg_cleanup()/,/^}/p' "$SRC"
-  echo 'RES=$1; CFG=$2; NCM_SCRIPTS="$3/startncm.sh $3/stopncm.sh"; NCM_LUA=$3/usblauncher_otg.lua; patch_ncm; patch_otg_cleanup'
+  sed -n '/^patch_ncm()/,/^}/p;/^OTG_CLEANUP=/p;/^patch_json()/,/^}/p' "$SRC"
+  echo 'RES=$1; CFG=$2; NCM_SCRIPTS="$3/startncm.sh $3/stopncm.sh"; NCM_LUA=$3/usblauncher_otg.lua; patch_ncm; patch_json'
 } > "$T/h.sh"
 # printf that passes only as many args as its format has conversions (the QNX one)
 { echo 'printf() { _c=$(command printf %s "$1" | tr -cd % | wc -c); _a="\"\$1\""; _i=1'
   echo '  while [ $_i -le $_c ]; do _i=$((_i + 1)); _a="$_a \"\${$_i}\""; done; eval "command printf $_a"; }'
   cat "$T/h.sh"; } > "$T/hq.sh"
 mkdir -p "$T/res/ncm/stock" "$T/res/ncm/payload"
+cp "$ROOT/deploy/smartphone_integrator/carplay_child.json" "$T/res/"
 for f in startncm.sh stopncm.sh usblauncher_otg.lua; do
     cp "$NCM/stock/$f" "$T/res/ncm/stock/"; cp "$NCM/payload/$f" "$T/res/ncm/payload/"
 done
-printf '    "usb":{\n        "otgStackCleanupScript":"/etc/scripts/stopncm.sh",\n    },\n' > "$T/si.stock"
+cat > "$T/si.stock" <<'SIJSON'
+{
+    "usb":{
+        "otgStackCleanupScript":"/etc/scripts/stopncm.sh",
+    },
+    "children":{
+        "carplay":{
+            "exec":"/eso/bin/apps/dio_manager"
+        }
+    }
+}
+SIJSON
 
 # every Lua the installer writes must still parse (when a luac is at hand)
 LUAC=$(command -v luac 2>/dev/null || true)
@@ -47,24 +60,26 @@ for sh in $shells; do
     # the unit's printf prints its format once and drops extra args (issue #39: a 5-line block
     # came out as its first line, usblauncher_otg.lua:269 did not load): same install, that printf
     rm -rf "$T/q"; mkdir "$T/q"; cp "$NCM/stock/usblauncher_otg.lua" "$T/q/"
-    "$sh" "$T/hq.sh" "$T/res" "$T/si.stock" "$T/q" > /dev/null || fail "$sh" "install (unit printf) returned non-zero"
+    cp "$T/si.stock" "$T/q/si"
+    "$sh" "$T/hq.sh" "$T/res" "$T/q/si" "$T/q" > /dev/null || fail "$sh" "install (unit printf) returned non-zero"
     cmp -s "$T/q/usblauncher_otg.lua" "$NCM/payload/usblauncher_otg.lua" || fail "$sh" "Lua differs under the unit's printf"
     # what that release wrote (the block's first line only) is repaired from the stock backup
     sed 's#iopkt_instance)$#iopkt_instance .. " $(busno) $(devno) $(iface)")#
          s#^\( *\)return "/etc/scripts/stopncm.sh"$#\1if not posix.stat("/tmp/carlife_active") then#' \
         "$NCM/stock/usblauncher_otg.lua" > "$T/q/usblauncher_otg.lua"
     [ -z "$LUAC" ] || ! "$LUAC" -p "$T/q/usblauncher_otg.lua" 2>/dev/null || fail harness "broken Lua parses"
-    "$sh" "$T/hq.sh" "$T/res" "$T/si.stock" "$T/q" > /dev/null || fail "$sh" "broken Lua repair returned non-zero"
+    "$sh" "$T/hq.sh" "$T/res" "$T/q/si" "$T/q" > /dev/null || fail "$sh" "broken Lua repair returned non-zero"
     cmp -s "$T/q/usblauncher_otg.lua" "$NCM/payload/usblauncher_otg.lua" || fail "$sh" "broken Lua not repaired"
     grep -q '"otgStackCleanupScript":"/mnt/app/root/hooks/carplay_ncm_cleanup.sh",' "$T/si" || fail "$sh" "otg cleanup not repointed"
+    cmp -s "$T/si.carplay-stock" "$T/si.stock" || fail "$sh" "SI json backup is not stock"
     out=$("$sh" "$T/h.sh" "$T/res" "$T/si" "$T/u") || fail "$sh" "re-run returned non-zero"
-    case $out in *'already fenced'*'already ours'*) ;; *) fail "$sh" "re-run not a no-op: $out" ;; esac
+    case $out in *'already fenced'*'SI json already up to date'*) ;; *) fail "$sh" "re-run not a no-op: $out" ;; esac
 
     # an older copy of our own stopncm.sh (marker line) is updated, backup still stock
     rm -rf "$T/u"; mkdir "$T/u"
     cp "$NCM/stock/startncm.sh" "$NCM/stock/usblauncher_otg.lua" "$T/u/"
     { cat "$NCM/payload/stopncm.sh"; echo '# older revision'; } > "$T/u/stopncm.sh"
-    cp "$T/si.stock" "$T/si"
+    rm -f "$T/si" "$T/si.carplay-stock"; cp "$T/si.stock" "$T/si"
     "$sh" "$T/h.sh" "$T/res" "$T/si" "$T/u" > /dev/null || fail "$sh" "update returned non-zero"
     cmp -s "$T/u/stopncm.sh" "$NCM/payload/stopncm.sh" || fail "$sh" "older copy of ours not updated"
     cmp -s "$T/u/stopncm.sh.carplay-stock" "$NCM/stock/stopncm.sh" || fail "$sh" "update backup is not stock"
@@ -99,14 +114,16 @@ for sh in $shells; do
     rm -rf "$T/u"; mkdir "$T/u"
     for f in startncm.sh stopncm.sh usblauncher_otg.lua; do cp "$NCM/stock/$f" "$T/u/"; done
     echo '# vendor change' >> "$T/u/stopncm.sh"
-    printf '    "otgStackCleanupScript":"/etc/scripts/other.sh",\n' > "$T/si"; cp "$T/si" "$T/si0"
+    rm -f "$T/si" "$T/si.carplay-stock"
+    sed 's#/etc/scripts/stopncm.sh#/etc/scripts/other.sh#' "$T/si.stock" > "$T/si"
     out=$("$sh" "$T/h.sh" "$T/res" "$T/si" "$T/u") || fail "$sh" "skip returned non-zero"
     case $out in *'NCM scripts skipped'*) ;; *) fail "$sh" "no skip: $out" ;; esac
     cmp -s "$T/u/startncm.sh" "$NCM/stock/startncm.sh" || fail "$sh" "script touched on other firmware"
     ls "$T/u" | grep -q 'ncm.sh.carplay-stock' && fail "$sh" "script backup made on other firmware"
     cmp -s "$T/u/usblauncher_otg.lua" "$NCM/payload/usblauncher_otg.lua" || fail "$sh" "stock Lua not fenced beside unknown scripts"
     lua_ok "$T/u/usblauncher_otg.lua" "$sh"
-    cmp -s "$T/si" "$T/si0" || fail "$sh" "unknown otg cleanup value modified"
+    grep -q '"otgStackCleanupScript":"/etc/scripts/other.sh",' "$T/si" || fail "$sh" "unknown otg cleanup value modified"
+    rm -f "$T/si" "$T/si.carplay-stock"
 done
 ls -R "$T" | grep -q carplay-new && fail all "temporary file left behind"
 

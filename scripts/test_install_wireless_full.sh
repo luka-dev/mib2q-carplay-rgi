@@ -143,6 +143,7 @@ make_unit() {
     cp -R "$UMOD" "$T/umod"
     sed -e "/carlife_active/!s#/tmp/#$U/tmp/#g" \
         -e "s#/mnt/#$U/mnt/#g" \
+        -e "s#/HBpersistence/#$U/HBpersistence/#g" \
         -e "s#WIFI_STACK=/sbin/#WIFI_STACK=$U/sbin/#" \
         -e "s#dest=/\${f\#./}#dest=$U/\${f\#./}#" \
         "$MOD/custom.sh" > "$T/mod/custom.sh"
@@ -189,6 +190,7 @@ for h in libcarplay_hook.so libcarplay_apac.so wireless-daemon dio_owner_exec wi
          wireless_si_runtime.sh rc_local_manage.sh; do
     [ -x "$U/mnt/app/root/hooks/$h" ] || fail fresh "missing executable hook $h"
 done
+[ -f "$U/mnt/app/root/hooks/carplay.env" ] || fail fresh "missing shared carplay.env"
 # the receiver layout found in this unit's own libairplay.so, for the hook's load-time check
 grep -qx 'airplay210-profile 1' "$U/mnt/app/root/hooks/airplay210.profile" || fail fresh "receiver profile missing"
 grep -qx 'fp=0x6c324' "$U/mnt/app/root/hooks/airplay210.profile" &&
@@ -202,7 +204,8 @@ done
 grep -q 'wireless-daemon' "$U/mnt/app/root/hooks/wireless_si_runtime.sh" &&
     ! grep -q 'mhi2q-wireless-daemon\|\$H/wireless_carplay.env' "$U/mnt/app/root/hooks/wireless_si_runtime.sh" ||
     fail fresh "wireless_si_runtime.sh still uses the legacy daemon name or hooks env"
-grep -qx 'export AUDIO_EXTERNAL_AMP=1' "$U/mnt/app/root/hooks/carplay_startup.sh" || fail fresh "gate_audio did not run on wireless carplay_startup.sh"
+grep -qx 'export AUDIO_AMP_MODE=external' "$U/mnt/app/root/hooks/carplay.env" || fail fresh "gate_audio did not set AUDIO_AMP_MODE=external in carplay.env"
+cmp -s "$U/mnt/app/root/hooks/carplay_startup.sh" "$ROOT/deploy/smartphone_integrator/carplay_startup.sh" || fail fresh "carplay_startup.sh was mutated by installer"
 grep -q 'CARPLAY_DIO_OWNER_CLAIMED' "$U/mnt/app/root/hooks/carplay_startup.sh" || fail fresh "carplay_startup.sh is not wireless-capable"
 [ -d "$U/mnt/persist/carplay/pairing" ] || fail fresh "pairing dir missing"
 [ "$(stat -c '%a' "$U/mnt/persist/carplay")" = "700" ] || fail fresh "persist dir mode != 700"
@@ -253,7 +256,7 @@ done
 
 # ---- 3. Standalone uninstall back to byte-exact stock ----
 run_uninstall || fail uninstall "uninstall failed"
-for h in wireless-daemon mdns_probe dio_owner_exec wireless_runtime wireless_autoconf carplay_install_prep wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh airplay210.profile; do
+for h in carplay.env wireless-daemon mdns_probe dio_owner_exec wireless_runtime wireless_autoconf carplay_install_prep wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh airplay210.profile; do
     [ ! -e "$U/mnt/app/root/hooks/$h" ] || fail uninstall "$h not removed"
 done
 cmp -s "$U/mnt/app/eso/bin/apps/btstack" "$US_APP/eso/bin/apps/btstack" || fail uninstall "btstack not restored"
@@ -567,5 +570,41 @@ DPW_LOG="$DPW_LOG" PREP_LOG="$PREP_LOG" CARPLAY_WIFI_WAIT=0 \
 grep -qx -- 'prep:--timeout 5000 --enable-wifi 1' "$PREP_LOG" || fail auto-upgrade "upgrade missing --enable-wifi 1"
 grep -qx -- 'prep:--timeout 8000 --flush-db 1' "$PREP_LOG" || fail auto-upgrade "upgrade missing --flush-db 1"
 grep -q -- '--install-cache' "$PREP_LOG" || fail auto-upgrade "upgrade missing --install-cache"
+
+# ---- 12. 5.1 <-> 5.1.2 clean switching from .carplay-stock (deva + ACDB + carplay.env) ----
+ACDB_STOCK="$ROOT/docs/sources/acdb/Speaker_cal.acdb"
+if [ -f "$ACDB_STOCK" ]; then
+    make_unit us
+    mkdir -p "$U/mnt/system/etc/acdb/mmx2_8064" "$U/HBpersistence/SWDL"
+    cp "$ACDB_STOCK" "$U/mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb"
+    # 12a. Install without amp_512 -> 6ch deva, stock ACDB, AUDIO_AMP_MODE=external
+    run_install "cat $T/us" || fail amp512 "6ch install failed"
+    grep -qx 'export AUDIO_AMP_MODE=external' "$U/mnt/app/root/hooks/carplay.env" || fail amp512 "expected AUDIO_AMP_MODE=external"
+    cmp -s "$U/mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb" "$ACDB_STOCK" || fail amp512 "ACDB modified without amp_512"
+    # 12b. Add amp_512 marker -> switches cleanly from 6ch to 8ch via deva.carplay-stock + patches ACDB + AUDIO_AMP_MODE=external_512
+    : > "$U/HBpersistence/SWDL/amp_512"
+    run_install "cat $T/us" || fail amp512 "5.1.2 upgrade install failed"
+    grep -qx 'export AUDIO_AMP_MODE=external_512' "$U/mnt/app/root/hooks/carplay.env" || fail amp512 "expected AUDIO_AMP_MODE=external_512"
+    ! cmp -s "$U/mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb" "$ACDB_STOCK" || fail amp512 "ACDB not patched for 5.1.2"
+    cmp -s "$U/mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb.carplay-stock" "$ACDB_STOCK" || fail amp512 "ACDB stock backup wrong"
+    cmp -s "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so.carplay-stock" "$US_APP/armle/lib/dll/deva-ctrl-qc.so" || fail amp512 "deva stock backup lost"
+    "$SH" -c ". '$U/mnt/app/root/hooks/carplay.env'; env" > "$T/env512"
+    grep -qx 'AUDIO_SPATIAL=1' "$T/env512" && grep -qx 'AUDIO_SPATIAL_ATMOS=1' "$T/env512" &&
+        grep -qx 'AUDIO_SPATIAL_ATMOS_MODE=passthrough' "$T/env512" && grep -qx 'AUDIO_UPMIX_PROFILE=clear_512' "$T/env512" ||
+        fail amp512 "carplay.env did not derive 5.1.2 Atmos passthrough + clear_512"
+    # 12c. Remove amp_512 -> reverts cleanly from 8ch back to 6ch via deva.carplay-stock + restores stock ACDB + AUDIO_AMP_MODE=external
+    rm -f "$U/HBpersistence/SWDL/amp_512"
+    run_install "cat $T/us" || fail amp512 "revert 5.1.2 -> 5.1 failed"
+    grep -qx 'export AUDIO_AMP_MODE=external' "$U/mnt/app/root/hooks/carplay.env" || fail amp512 "expected AUDIO_AMP_MODE=external after revert"
+    cmp -s "$U/mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb" "$ACDB_STOCK" || fail amp512 "ACDB not restored on 5.1 revert"
+    [ ! -e "$U/mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb.carplay-stock" ] || fail amp512 "ACDB backup left after 5.1 revert"
+    "$SH" -c ". '$U/mnt/app/root/hooks/carplay.env'; env" > "$T/env51"
+    grep -qx 'AUDIO_SPATIAL=1' "$T/env51" && grep -qx 'AUDIO_SPATIAL_ATMOS=0' "$T/env51" &&
+        grep -qx 'AUDIO_UPMIX_PROFILE=stock_51' "$T/env51" ||
+        fail amp512 "carplay.env did not revert to 5.1 + stock_51"
+    run_uninstall || fail amp512 "uninstall after 5.1.2 cycle failed"
+    cmp -s "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so" "$US_APP/armle/lib/dll/deva-ctrl-qc.so" || fail amp512 "deva not restored"
+    cmp -s "$U/mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb" "$ACDB_STOCK" || fail amp512 "ACDB not restored"
+fi
 
 echo "Unified full M.I.B. wireless+wired installer/uninstaller E2E ($SH): PASS"

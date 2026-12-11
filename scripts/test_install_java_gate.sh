@@ -60,35 +60,40 @@ for sh in $shells; do
         got=$(E2P_AMP_READ="echo $line" "$sh" -c ". $T/f.sh; read_amp; echo \$AMP")
         [ "$got" = "$want" ] || fail "$sh" "amp '$line' -> '$got', want '$want'"
     done
-    # Execute a harmless startup fixture: the hardware policy must be exported
-    # before exec, including when upgrading an older template with no policy key.
+    # Execute the real carplay.env after gate_audio: single AUDIO_AMP_MODE hardware
+    # profile derives AUDIO_DEVA_PATCHED, AUDIO_EXTERNAL_AMP, AUDIO_SPATIAL,
+    # AUDIO_SPATIAL_ATMOS, and AUDIO_UPMIX_PROFILE cleanly without modifying carplay_startup.sh.
     for coding in 01 02 ff missing; do
-        for template in current legacy; do
-            {
-                echo '#!/bin/sh'
-                [ "$template" = legacy ] || echo 'export AUDIO_EXTERNAL_AMP=1'
-                echo 'export AUDIO_SPATIAL=1'
-                echo 'export AUDIO_SPATIAL_ATMOS=1'
-                echo 'exec env'
-            } > "$T/startup"
-            reader="echo 0xfc $coding"
-            [ "$coding" != missing ] || reader=false
-            STARTUP="$T/startup" E2P_AMP_READ="$reader" DEVA_PATCHED=1 "$sh" -c ". $T/f.sh; gate_audio" > "$T/amp-log"
-            "$sh" "$T/startup" > "$T/amp-env"
-            expected=0; [ "$coding" != 02 ] || expected=1
-            grep -qx "AUDIO_DEVA_PATCHED=1" "$T/amp-env" || fail deva-policy "$coding/$template patched driver not exported"
-            grep -qx "AUDIO_EXTERNAL_AMP=$expected" "$T/amp-env" || fail amp-policy "$coding/$template not applied before exec"
-            grep -qx "AUDIO_SPATIAL=$expected" "$T/amp-env" || fail amp-policy "$coding/$template wrong spatial policy"
-            grep -qx "AUDIO_SPATIAL_ATMOS=$expected" "$T/amp-env" || fail amp-policy "$coding/$template wrong Atmos policy"
-            cp "$T/startup" "$T/startup-once"
-            STARTUP="$T/startup" E2P_AMP_READ="$reader" DEVA_PATCHED=1 "$sh" -c ". $T/f.sh; gate_audio" > "$T/amp-log"
-            cmp -s "$T/startup" "$T/startup-once" || fail amp-policy "$coding/$template reinstall not idempotent"
-            # A driver that stayed stock: no upgraded formats and no 6-channel path, whatever the amp.
-            STARTUP="$T/startup" E2P_AMP_READ="$reader" DEVA_PATCHED=0 "$sh" -c ". $T/f.sh; gate_audio" > "$T/amp-log"
-            "$sh" "$T/startup" > "$T/amp-env"
-            grep -qx "AUDIO_DEVA_PATCHED=0" "$T/amp-env" && grep -qx "AUDIO_EXTERNAL_AMP=0" "$T/amp-env" &&
-                grep -qx "AUDIO_SPATIAL=0" "$T/amp-env" || fail deva-policy "$coding/$template stock driver kept an upgraded path"
-        done
+        cp "$ROOT/deploy/smartphone_integrator/carplay.env" "$T/carplay.env"
+        reader="echo 0xfc $coding"
+        [ "$coding" != missing ] || reader=false
+        ENV_FILE="$T/carplay.env" E2P_AMP_READ="$reader" DEVA_PATCHED=1 DEVA_CHANNELS=6 "$sh" -c ". $T/f.sh; gate_audio" > "$T/amp-log"
+        "$sh" -c ". $T/carplay.env; env" > "$T/amp-env"
+        expected=0; want_mode=internal
+        [ "$coding" != 02 ] || { expected=1; want_mode=external; }
+        grep -qx "export AUDIO_AMP_MODE=$want_mode" "$T/carplay.env" || fail amp-policy "$coding wrong AUDIO_AMP_MODE (want $want_mode)"
+        grep -qx "AUDIO_DEVA_PATCHED=1" "$T/amp-env" || fail deva-policy "$coding patched driver not exported"
+        grep -qx "AUDIO_EXTERNAL_AMP=$expected" "$T/amp-env" || fail amp-policy "$coding not applied in carplay.env"
+        grep -qx "AUDIO_SPATIAL=$expected" "$T/amp-env" || fail amp-policy "$coding wrong spatial policy"
+        grep -qx "AUDIO_SPATIAL_ATMOS=0" "$T/amp-env" || fail amp-policy "$coding wrong Atmos policy on 6ch"
+        grep -qx "AUDIO_UPMIX_PROFILE=stock_51" "$T/amp-env" || fail amp-policy "$coding wrong UpMix profile on 6ch"
+        cp "$T/carplay.env" "$T/carplay.env.once"
+        ENV_FILE="$T/carplay.env" E2P_AMP_READ="$reader" DEVA_PATCHED=1 DEVA_CHANNELS=6 "$sh" -c ". $T/f.sh; gate_audio" > "$T/amp-log"
+        cmp -s "$T/carplay.env" "$T/carplay.env.once" || fail amp-policy "$coding reinstall not idempotent"
+        # A driver that stayed stock -> AUDIO_AMP_MODE=stock (no upgrades, no DSP/5.1).
+        ENV_FILE="$T/carplay.env" E2P_AMP_READ="$reader" DEVA_PATCHED=0 "$sh" -c ". $T/f.sh; gate_audio" > "$T/amp-log"
+        "$sh" -c ". $T/carplay.env; env" > "$T/amp-env"
+        grep -qx "export AUDIO_AMP_MODE=stock" "$T/carplay.env" &&
+            grep -qx "AUDIO_DEVA_PATCHED=0" "$T/amp-env" &&
+            grep -qx "AUDIO_EXTERNAL_AMP=0" "$T/amp-env" && grep -qx "AUDIO_SPATIAL=0" "$T/amp-env" ||
+            fail deva-policy "$coding stock driver kept an upgraded path"
     done
+    # Verify external_512 profile derivation directly in carplay.env.
+    sed 's/^export AUDIO_AMP_MODE=.*/export AUDIO_AMP_MODE=external_512/' "$ROOT/deploy/smartphone_integrator/carplay.env" > "$T/carplay512.env"
+    "$sh" -c ". $T/carplay512.env; env" > "$T/amp512-env"
+    grep -qx "AUDIO_DEVA_PATCHED=1" "$T/amp512-env" && grep -qx "AUDIO_EXTERNAL_AMP=1" "$T/amp512-env" &&
+        grep -qx "AUDIO_SPATIAL=1" "$T/amp512-env" && grep -qx "AUDIO_SPATIAL_ATMOS=1" "$T/amp512-env" &&
+        grep -qx "AUDIO_SPATIAL_ATMOS_MODE=passthrough" "$T/amp512-env" && grep -qx "AUDIO_UPMIX_PROFILE=clear_512" "$T/amp512-env" ||
+        fail amp512-policy "external_512 did not derive full 5.1.2 Atmos + clear_512 policy"
 done
 echo "Firmware gates (Java variant by E2P region, verified trains, E2P train parse, amplifier coding):$shells PASS"
