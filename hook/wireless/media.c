@@ -45,6 +45,8 @@ struct media_session {
     uint64_t generation;
     int retired, timing_fd;
     uint8_t event_read[32], event_write[32];
+    uint8_t aux106_key[32], aux107_key[32];
+    int aux106_valid, aux107_valid;
     struct media_stream streams[STREAMS];
     uint64_t used[HISTORY];
     unsigned used_count, used_next;
@@ -276,6 +278,34 @@ int cp_media_alt_claim(void *session, uint64_t connection_id, uint8_t key[32])
     return err;
 }
 #endif
+int cp_media_aux_claim(void *session, int type, uint8_t key[32])
+{
+    int err = kStateErr;
+    struct media_session *m;
+    if (!key) return kParamErr;
+    erase(key, 32);
+    pthread_mutex_lock(&media_lock);
+    m = session ? find_session(session) : NULL;
+    if (!m && !session) {
+        for (unsigned i = 0; i < SESSIONS; ++i) {
+            if (sessions[i].owner && !sessions[i].retired) {
+                m = &sessions[i];
+                break;
+            }
+        }
+    }
+    if (m && !m->retired) {
+        if (type == 106 && m->aux106_valid) {
+            memcpy(key, m->aux106_key, 32);
+            err = 0;
+        } else if (type == 107 && m->aux107_valid) {
+            memcpy(key, m->aux107_key, 32);
+            err = 0;
+        }
+    }
+    pthread_mutex_unlock(&media_lock);
+    return err;
+}
 static int derive_stream(cp_pair_connection *pair,struct media_stream *stream)
 {
     char salt[64];
@@ -349,6 +379,22 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
             if(!err)err=cp_iap_channel_stage(session,iap_key,seed);
             erase(iap_key,sizeof(iap_key));
             if(err)goto exit;
+            continue;
+        }
+        if(!err && (type==106 || type==107)) {
+            int id_err=0;
+            uint64_t cid=(uint64_t)number(desc,"streamConnectionID",&id_err);
+            if(!id_err && cid) {
+                char salt[64];
+                snprintf(salt,sizeof(salt),"DataStream-Salt%llu",(unsigned long long)cid);
+                if(type==106) {
+                    if(cp_pair_derive(pair,salt,"DataStream-Output-Encryption-Key",pending.aux106_key)==0)
+                        pending.aux106_valid=1;
+                } else {
+                    if(cp_pair_derive(pair,salt,"DataStream-Input-Encryption-Key",pending.aux107_key)==0)
+                        pending.aux107_valid=1;
+                }
+            }
             continue;
         }
         if(err || slot<0){err=kUnsupportedErr;goto exit;}

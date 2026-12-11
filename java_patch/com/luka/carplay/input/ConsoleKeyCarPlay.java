@@ -183,6 +183,28 @@ public final class ConsoleKeyCarPlay {
         Log.i(TAG, "installed " + wrapped + "/" + models + " button wrappers");
     }
 
+    /** Re-request CarPlay screen ownership (e.g. after a native MMI popup closes). */
+    public static boolean resumeCarPlayScreen() {
+        UiRequester r = requester;
+        if (r == null) return false;
+        r.open(0);
+        return true;
+    }
+
+    /** Trigger the stock NAV console key action (opens native Audi Navigation), bypassing CarPlay diversion. */
+    public static boolean openStockNav() {
+        Wrapper w;
+        synchronized (LOCK) { w = installed[KEY_NAV]; }
+        if (w == null || w.stock == null) return false;
+        try {
+            w.stock.keyTyped(MODEL[KEY_NAV], 0, 0);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "openStockNav failed: " + t);
+            return false;
+        }
+    }
+
     public static void uninstall(IFrameworkAccess fw) {
         synchronized (LOCK) {
             for (int i = 0; i < KEY_COUNT; i++) {

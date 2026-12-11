@@ -465,3 +465,8 @@ sh scripts/test_logging_mib.sh
 
 printf '%-32s ' supervisor_lifecycle_test
 sh scripts/test_supervisor_lifecycle.sh
+
+printf '%-32s ' siri_mixable_test
+cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ihook \
+    tests/siri_mixable_test.c -lpthread -o "$OUT/siri_mixable"
+"$OUT/siri_mixable"

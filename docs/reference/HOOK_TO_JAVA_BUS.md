@@ -85,6 +85,8 @@ valid queued state. See [Input commands](../altscreen-and-video/ALTSCREEN_INPUT_
 
 **Vehicle data goes the other way.** `CMD_VEHICLE 0x0118` (Java → hook, binary, little-endian, 14 bytes) is `[u8 version 1][u8 valid bits: speed, gear, range, temperature, warning][u16 speed cm/s][u8 gear 0 unknown / 1 D / 2 R / 3 N / 4 P][u16 range km][i16 outside temperature 0.1 °C][u8 range warning][u32 Java ms]`, sent every 200 ms by `VehicleDataModule`; `hook/vehicle` turns it into `$PASCD` and VehicleStatusUpdate. Conversely, `EVT_VEHICLE_STATUS_SUB 0x0046` (hook → Java, sticky binary `[u8 want_mask]`) reports when the phone's `StartVehicleStatusUpdates` (`0xA100`) subscribes to `RangeWarning` (`VEH_WANT_WARNING = 0x04`) so `CarPlayFuelSearch` can suppress the native low-fuel popup while CarPlay guides. See [Vehicle Data To Phone](../connect-and-usb/VEHICLE_DATA_TO_PHONE.md). **[code]**
 
+**Destination sharing rides it too.** `EVT_DESTINATION 0x0047` (hook → Java, non-sticky text: `uid`, `name`, `lat`, `lon`) forwards Apple Maps destinations received via iAP2 `DestinationInformation` (`0x10DB`) to `DestinationSharingModule`, which presents the native MMI confirmation popup (`3300001`) before invoking `NaviADBService.setDestination()`. See [Destination Sharing](../cluster-and-rgi/DESTINATION_SHARING.md). **[code]**
+
 **CarPlay settings are persisted by Java.** `CarPlaySettingsUi` uses `IStorageAccess`, namespace `1009`, and writes `/tmp/carplay_settings` at HMI start and after changes. The current production serializer writes all seven fields below; its two-argument overload retains the older audio-only format for compatibility/tests.
 
 | Key | Persisted field | Values / delivery |
@@ -97,6 +99,7 @@ valid queued state. See [Input commands](../altscreen-and-video/ALTSCREEN_INPUT_
 | 1005 | `rgi` | 0 Off, 1 On; Java route-guidance policy |
 | 1006 | `rgi_far` | 0 Always next turn, 1 Straight arrow when far, 2 Hidden until the turn is near; Java route-guidance policy |
 | 1026 | `rgi_far_timing` | 0 Early (1500/3000 m), 1 Medium (750/2000 m), 2 Late (350/1600 m); Java route-guidance policy |
+| 1027 | `dest_sharing` | 0 Switch to Audi Nav, 1 Stay in CarPlay; Java `DestinationSharingModule` post-confirm screen behavior |
 
 `CMD_ALT_CFG 0x011B` is **three bytes**: `[enable, url_mode, layout]`; the native handler rejects payloads shorter than three bytes. RGI policy also invokes Java module callbacks; do not invent a separate native command for it. `spa_settings_reload()` restores audio boot values, while AltScreen reads its own fields. See [current audio controls](../audio/STEREO_TO_5_1_UPMIX.md#mmi-level), [CarPlaySettingsUi.java](../../java_patch/com/luka/carplay/connectivity/CarPlaySettingsUi.java) and `cfg_on_cmd` in [altscreen_hook.c](../../hook/altscreen/altscreen_hook.c). **[code]**
 

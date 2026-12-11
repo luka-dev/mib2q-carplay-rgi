@@ -86,6 +86,8 @@ int main(void) {
     assert(!strcmp(s + n - 3, "*57") && strstr(s, ",C,R,0,10,"));
     v[0].t_ms = 86400000ull + 1500; v[0].gear = VEH_GEAR_UNKNOWN;   /* daily rollover, unknown gear */
     assert(veh_format_pascd(s, sizeof(s), v, 1) && !strncmp(s, "$PASCD,1.500,C,U,0,1,0.00,0.123*", 32));
+    v[0].gear = VEH_GEAR_PARK; v[0].speed_mms = 0;                  /* parking brake engaged at standstill -> P */
+    assert(veh_format_pascd(s, sizeof(s), v, 1) && !strncmp(s, "$PASCD,1.500,C,P,0,1,0.00,0.000*", 32));
     assert(veh_format_pascd(s, 20, v, 10) == 0 && veh_format_pascd(s, sizeof(s), v, 0) == 0);
     assert(veh_format_pascd(s, sizeof(s), v, 11) == 0);
 

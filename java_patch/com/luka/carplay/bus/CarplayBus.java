@@ -54,6 +54,7 @@ public final class CarplayBus {
     /* 0x0044 reserved (formerly EVT_CURSOR_TARGETS). */
     public static final int EVT_TEL_CALLS      = 0x0045; /* sticky text: c.n / c.<i>.{id,num,name,st,dir} */
     public static final int EVT_VEHICLE_STATUS_SUB = 0x0046; /* sticky binary: [u8 want_mask] */
+    public static final int EVT_DESTINATION    = 0x0047; /* non-sticky text: uid, name, lat, lon */
 
     /* commands Java -> hook (mirror bus_protocol.h) */
     public static final int CMD_SYNC_REQ       = 0x0100;   /* replay all sticky state       */

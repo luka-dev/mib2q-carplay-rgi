@@ -779,7 +779,7 @@ CM_TEXTS = {
     ],
 }
 
-# Slots 1525..1564 in HMIConnectivityEvoHigh (text ids 2501525..2501564),
+# Slots 1525..1568 in HMIConnectivityEvoHigh (text ids 2501525..2501568),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
 # 25: TEXT_WIRELESS_CARPLAY       (2501525)
 # 26: TEXT_WIRELESS_CARPLAY_HINT  (2501526)
@@ -821,6 +821,10 @@ CM_TEXTS = {
 # 62: TEXT_RGI_FAR_TIMING_MEDIUM  (2501562)
 # 63: TEXT_RGI_FAR_TIMING_LATE    (2501563)
 # 64: TEXT_RGI_FAR_TIMING_HINT    (2501564)
+# 65: TEXT_DEST_SHARING           (2501565)
+# 66: TEXT_DEST_SHARING_AUDI_NAV  (2501566)
+# 67: TEXT_DEST_SHARING_CARPLAY   (2501567)
+# 68: TEXT_DEST_SHARING_HINT      (2501568)
 # Every language of CM_TEXTS has its own list here: a language missing from this table used to
 # show these rows in English beside its translated ones (#126).
 CM_TEXTS_EXTRA = {
@@ -865,6 +869,10 @@ CM_TEXTS_EXTRA = {
         "Medium",
         "Late",
         "Choose how early the next turn appears in Follow road or Hidden mode",
+        "Apple Maps Destination",
+        "Switch to Audi Nav",
+        "Stay in CarPlay",
+        "Choose what happens after accepting a destination shared from Apple Maps",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -907,6 +915,10 @@ CM_TEXTS_EXTRA = {
         "Mittel",
         "Sp\u00e4t",
         "Zeitpunkt der n\u00e4chsten Abbiegeanzeige bei Geradeaus- oder Ausgeblendet-Modus w\u00e4hlen",
+        "Apple-Karten-Ziel",
+        "Zu Audi-Navi wechseln",
+        "In CarPlay bleiben",
+        "Aktion nach Best\u00e4tigung eines von Apple Karten geteilten Ziels w\u00e4hlen",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -949,6 +961,10 @@ CM_TEXTS_EXTRA = {
         "\u0421\u0440\u0435\u0434\u043d\u0435",
         "\u041f\u043e\u0437\u0434\u043d\u043e",
         "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435, \u043d\u0430\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0440\u0430\u043d\u043e \u043f\u043e\u044f\u0432\u043b\u044f\u0435\u0442\u0441\u044f \u0441\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u043f\u043e\u0432\u043e\u0440\u043e\u0442",
+        "\u0426\u0435\u043b\u044c \u0438\u0437 Apple Maps",
+        "\u041f\u0435\u0440\u0435\u0439\u0442\u0438 \u0432 \u043d\u0430\u0432\u0438\u0433\u0430\u0446\u0438\u044e Audi",
+        "\u041e\u0441\u0442\u0430\u0442\u044c\u0441\u044f \u0432 CarPlay",
+        "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u043f\u043e\u0441\u043b\u0435 \u043f\u0440\u0438\u043d\u044f\u0442\u0438\u044f \u0446\u0435\u043b\u0438 \u0438\u0437 Apple Maps",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -991,6 +1007,10 @@ CM_TEXTS_EXTRA = {
         "\u0421\u0435\u0440\u0435\u0434\u043d\u0454",
         "\u041f\u0456\u0437\u043d\u043e",
         "\u041e\u0431\u0435\u0440\u0456\u0442\u044c, \u043d\u0430\u0441\u043a\u0456\u043b\u044c\u043a\u0438 \u0440\u0430\u043d\u043e \u0437\u2019\u044f\u0432\u043b\u044f\u0454\u0442\u044c\u0441\u044f \u043d\u0430\u0441\u0442\u0443\u043f\u043d\u0438\u0439 \u043f\u043e\u0432\u043e\u0440\u043e\u0442",
+        "\u0426\u0456\u043b\u044c \u0456\u0437 Apple Maps",
+        "\u041f\u0435\u0440\u0435\u0439\u0442\u0438 \u0434\u043e \u043d\u0430\u0432\u0456\u0433\u0430\u0446\u0456\u0457 Audi",
+        "\u0417\u0430\u043b\u0438\u0448\u0438\u0442\u0438\u0441\u044f \u0432 CarPlay",
+        "\u0412\u0438\u0431\u0435\u0440\u0456\u0442\u044c \u0434\u0456\u044e \u043f\u0456\u0441\u043b\u044f \u043f\u0440\u0438\u0439\u043d\u044f\u0442\u0442\u044f \u0446\u0456\u043b\u0456 \u0437 Apple Maps",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -1033,6 +1053,10 @@ CM_TEXTS_EXTRA = {
         "\u0645\u062a\u0648\u0633\u0637",
         "\u0645\u062a\u0623\u062e\u0631",
         "\u0627\u062e\u062a\u0631 \u0645\u0648\u0639\u062f \u0638\u0647\u0648\u0631 \u0627\u0644\u0645\u0646\u0639\u0637\u0641 \u0627\u0644\u062a\u0627\u0644\u064a",
+        "\u0648\u062c\u0647\u0629 \u062e\u0631\u0627\u0626\u0637 Apple",
+        "\u0627\u0644\u0627\u0646\u062a\u0642\u0627\u0644 \u0625\u0644\u0649 \u0645\u0644\u0627\u062d\u0629 Audi",
+        "\u0627\u0644\u0628\u0642\u0627\u0621 \u0641\u064a CarPlay",
+        "\u0627\u062e\u062a\u0631 \u0645\u0627 \u064a\u062d\u062f\u062b \u0628\u0639\u062f \u0642\u0628\u0648\u0644 \u0648\u062c\u0647\u0629 \u0645\u0634\u0627\u0631\u0643\u0629 \u0645\u0646 \u062e\u0631\u0627\u0626\u0637 Apple",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -1075,6 +1099,10 @@ CM_TEXTS_EXTRA = {
         "St\u0159edn\u011b",
         "Pozd\u011b",
         "Zvolte, jak brzy se zobraz\u00ed dal\u0161\u00ed odbo\u010den\u00ed",
+        "C\u00edl z Apple Maps",
+        "P\u0159epnout na Audi Navi",
+        "Z\u016fstat v CarPlay",
+        "Zvolte akci po p\u0159ijet\u00ed c\u00edle sd\u00edlen\u00e9ho z Apple Maps",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -1117,6 +1145,10 @@ CM_TEXTS_EXTRA = {
         "Mellem",
         "Sent",
         "V\u00e6lg, hvor tidligt n\u00e6ste sving vises",
+        "Destination fra Apple Maps",
+        "Skift til Audi Nav",
+        "Bliv i CarPlay",
+        "V\u00e6lg, hvad der sker efter accept af en destination delt fra Apple Maps",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -1159,6 +1191,10 @@ CM_TEXTS_EXTRA = {
         "\u039c\u03b5\u03c3\u03b1\u03af\u03bf",
         "\u0391\u03c1\u03b3\u03ac",
         "\u0395\u03c0\u03b9\u03bb\u03ad\u03be\u03c4\u03b5 \u03c0\u03cc\u03c3\u03bf \u03bd\u03c9\u03c1\u03af\u03c2 \u03b5\u03bc\u03c6\u03b1\u03bd\u03af\u03b6\u03b5\u03c4\u03b1\u03b9 \u03b7 \u03b5\u03c0\u03cc\u03bc\u03b5\u03bd\u03b7 \u03c3\u03c4\u03c1\u03bf\u03c6\u03ae",
+        "\u03a0\u03c1\u03bf\u03bf\u03c1\u03b9\u03c3\u03bc\u03cc\u03c2 Apple Maps",
+        "\u039c\u03b5\u03c4\u03ac\u03b2\u03b1\u03c3\u03b7 \u03c3\u03b5 Audi Nav",
+        "\u03a0\u03b1\u03c1\u03b1\u03bc\u03bf\u03bd\u03ae \u03c3\u03c4\u03bf CarPlay",
+        "\u0395\u03c0\u03b9\u03bb\u03ad\u03be\u03c4\u03b5 \u03c4\u03b9 \u03c3\u03c5\u03bc\u03b2\u03b1\u03af\u03bd\u03b5\u03b9 \u03bc\u03b5\u03c4\u03ac \u03c4\u03b7\u03bd \u03b1\u03c0\u03bf\u03b4\u03bf\u03c7\u03ae \u03c0\u03c1\u03bf\u03bf\u03c1\u03b9\u03c3\u03bc\u03bf\u03cd \u03b1\u03c0\u03cc \u03c4\u03bf Apple Maps",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -1201,6 +1237,10 @@ CM_TEXTS_EXTRA = {
         "Medio",
         "Tarde",
         "Elige con qu\u00e9 antelaci\u00f3n aparece el pr\u00f3ximo giro",
+        "Destino de Apple Maps",
+        "Cambiar a Audi Nav",
+        "Permanecer en CarPlay",
+        "Elegir qu\u00e9 ocurre tras aceptar un destino compartido desde Apple Maps",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -1243,6 +1283,10 @@ CM_TEXTS_EXTRA = {
         "Keskitaso",
         "My\u00f6h\u00e4\u00e4n",
         "Valitse kuinka aikaisin seuraava k\u00e4\u00e4nn\u00f6s n\u00e4kyy",
+        "Apple Maps -kohde",
+        "Vaihda Audi-naviin",
+        "Pysy CarPlayssa",
+        "Valitse mit\u00e4 tapahtuu, kun Apple Mapsista jaettu kohde hyv\u00e4ksyt\u00e4\u00e4n",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -1285,6 +1329,10 @@ CM_TEXTS_EXTRA = {
         "Moyen",
         "Tard",
         "Choisissez \u00e0 quel moment afficher le prochain virage",
+        "Destination Apple Plans",
+        "Basculer sur GPS Audi",
+        "Rester dans CarPlay",
+        "Choisir l'action apr\u00e8s acceptation d'une destination partag\u00e9e depuis Apple Plans",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -1327,6 +1375,10 @@ CM_TEXTS_EXTRA = {
         "K\u00f6zepes",
         "K\u00e9s\u0151i",
         "V\u00e1lassza ki, milyen kor\u00e1n jelenjen meg a k\u00f6vetkez\u0151 kanyar",
+        "Apple Maps \u00fatic\u00e9l",
+        "V\u00e1lt\u00e1s Audi navig\u00e1ci\u00f3ra",
+        "Marad\u00e1s a CarPlayben",
+        "V\u00e1lassza ki, mi t\u00f6rt\u00e9njen az Apple Maps \u00fatic\u00e9l elfogad\u00e1sa ut\u00e1n",
     ],
     "it": [
         "CarPlay wireless",
@@ -1369,6 +1421,10 @@ CM_TEXTS_EXTRA = {
         "Medio",
         "Tardi",
         "Scegli quanto prima mostrare la prossima svolta",
+        "Destinazione Apple Mappe",
+        "Passa a Audi Nav",
+        "Resta in CarPlay",
+        "Scegli cosa succede dopo aver accettato una destinazione da Apple Mappe",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -1411,6 +1467,10 @@ CM_TEXTS_EXTRA = {
         "\u6a19\u6e96",
         "\u9045\u3081",
         "\u6b21\u306e\u66f2\u304c\u308a\u89d2\u3092\u8868\u793a\u3059\u308b\u30bf\u30a4\u30df\u30f3\u30b0\u3092\u9078\u629e",
+        "Apple\u30de\u30c3\u30d7\u76ee\u7684\u5730",
+        "Audi\u30ca\u30d3\u306b\u5207\u308a\u66ff\u3048",
+        "CarPlay\u306b\u7559\u307e\u308b",
+        "Apple\u30de\u30c3\u30d7\u304b\u3089\u5171\u6709\u3055\u308c\u305f\u76ee\u7684\u5730\u3092\u53d7\u3051\u5165\u308c\u305f\u5f8c\u306e\u52d5\u4f5c\u3092\u9078\u629e",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -1453,6 +1513,10 @@ CM_TEXTS_EXTRA = {
         "Sederhana",
         "Lewat",
         "Pilih seawal mana belokan seterusnya dipaparkan",
+        "Destinasi Apple Maps",
+        "Tukar ke Audi Nav",
+        "Kekal di CarPlay",
+        "Pilih tindakan selepas menerima destinasi yang dikongsi daripada Apple Maps",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -1495,6 +1559,10 @@ CM_TEXTS_EXTRA = {
         "Middels",
         "Sent",
         "Velg hvor tidlig neste sving vises",
+        "Destinasjon fra Apple Maps",
+        "Bytt til Audi Nav",
+        "Bli i CarPlay",
+        "Velg hva som skjer etter godkjenning av et reisem\u00e5l delt fra Apple Maps",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -1537,6 +1605,10 @@ CM_TEXTS_EXTRA = {
         "Gemiddeld",
         "Laat",
         "Kies hoe vroeg de volgende afslag wordt getoond",
+        "Apple Kaarten-bestemming",
+        "Schakel naar Audi Nav",
+        "Blijf in CarPlay",
+        "Kies wat er gebeurt na acceptatie van een bestemming gedeeld via Apple Kaarten",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -1579,6 +1651,10 @@ CM_TEXTS_EXTRA = {
         "\u015arednio",
         "P\u00f3\u017ano",
         "Wybierz, jak wcze\u015bnie ma si\u0119 pojawia\u0107 kolejny manewr",
+        "Cel z Apple Maps",
+        "Prze\u0142\u0105cz na Audi Nav",
+        "Zosta\u0144 w CarPlay",
+        "Wybierz akcj\u0119 po zaakceptowaniu celu udost\u0119pnionego z Apple Maps",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -1621,6 +1697,10 @@ CM_TEXTS_EXTRA = {
         "M\u00e9dio",
         "Tarde",
         "Escolha com que anteced\u00eancia a pr\u00f3xima curva aparece",
+        "Destino Apple Maps",
+        "Mudar para Audi Nav",
+        "Ficar no CarPlay",
+        "Escolher o que acontece ap\u00f3s aceitar um destino partilhado do Apple Maps",
     ],
     "ro": [
         "CarPlay wireless",
@@ -1663,6 +1743,10 @@ CM_TEXTS_EXTRA = {
         "Mediu",
         "T\u00e2rziu",
         "Alege\u021bi c\u00e2t de devreme apare urm\u0103torul viraj",
+        "Destina\u021bie Apple Maps",
+        "Comut\u0103 pe Audi Nav",
+        "R\u0103m\u00e2i \u00een CarPlay",
+        "Alege ce se \u00eent\u00e2mpl\u0103 dup\u0103 acceptarea unei destina\u021bii din Apple Maps",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -1705,6 +1789,10 @@ CM_TEXTS_EXTRA = {
         "Srednje",
         "Pozno",
         "Izberite, kako zgodaj se prika\u017ee naslednji zavoj",
+        "Cilj iz Apple Maps",
+        "Preklopi na Audi Nav",
+        "Ostani v CarPlay",
+        "Izberite dejanje po sprejemu cilja, poslanega iz Apple Maps",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -1747,6 +1835,10 @@ CM_TEXTS_EXTRA = {
         "Mellan",
         "Sen",
         "V\u00e4lj hur tidigt n\u00e4sta sv\u00e4ng visas",
+        "Destination fr\u00e5n Apple Maps",
+        "Byt till Audi Nav",
+        "Stanna i CarPlay",
+        "V\u00e4lj vad som h\u00e4nder efter att ett resm\u00e5l delat fr\u00e5n Apple Maps godk\u00e4nts",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -1789,6 +1881,10 @@ CM_TEXTS_EXTRA = {
         "Orta",
         "Ge\u00e7",
         "Sonraki d\u00f6n\u00fc\u015f\u00fcn ne kadar erken g\u00f6sterilece\u011fini se\u00e7in",
+        "Apple Maps Hedefi",
+        "Audi Nav'a Ge\u00e7",
+        "CarPlay'de Kal",
+        "Apple Maps'ten payla\u015f\u0131lan hedef kabul edildi\u011finde ne olaca\u011f\u0131n\u0131 se\u00e7in",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -1831,6 +1927,10 @@ CM_TEXTS_EXTRA = {
         "\u4e2d",
         "\u665a",
         "\u9009\u62e9\u4e0b\u4e00\u4e2a\u8f6c\u5f2f\u63d0\u793a\u51fa\u73b0\u7684\u65f6\u673a",
+        "Apple \u5730\u56fe\u76ee\u7684\u5730",
+        "\u5207\u6362\u81f3\u5965\u8fea\u5bfc\u822a",
+        "\u4fdd\u7559\u5728 CarPlay",
+        "\u9009\u62e9\u63a5\u53d7\u6765\u81ea Apple \u5730\u56fe\u7684\u76ee\u7684\u5730\u540e\u7684\u64cd\u4f5c",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -1873,6 +1973,10 @@ CM_TEXTS_EXTRA = {
         "\u4e2d",
         "\u665a",
         "\u9078\u64c7\u4e0b\u4e00\u500b\u8f49\u5f4e\u63d0\u793a\u51fa\u73fe\u7684\u6642\u6a5f",
+        "Apple \u5730\u5716\u76ee\u7684\u5730",
+        "\u5207\u63db\u81f3\u5967\u8fea\u5c0e\u822a",
+        "\u4fdd\u7559\u5728 CarPlay",
+        "\u9078\u64c7\u63a5\u53d7\u4f86\u81ea Apple \u5730\u5716\u7684\u76ee\u7684\u5730\u5f8c\u7684\u64cd\u4f5c",
     ],
 }
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())

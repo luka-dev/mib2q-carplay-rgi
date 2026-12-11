@@ -37,19 +37,19 @@ assert ru[897:1000] == [""] * 103 and ru[:897] == strings(z, "resources/HMIToneE
 xx = strings(z, "resources/HMIToneEvoHigh/strings_xx_XX.data")[0]
 assert xx[1000:1009] == ["CarPlay UpMix", "Off"] + upmix_lang.LEVELS["en"] + upmix_lang.SURROUND_EXTRAS["en"] + ["CarPlay settings"]
 cm_ru = strings(z, "resources/HMIConnectivityEvoHigh/strings_ru_RU.data")[0]
-assert cm_ru[1500:1565] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1565]
-assert len(cm_ru) == 1565
-assert len(upmix_lang.cm_texts("en_US")) == 65
+assert cm_ru[1500:1569] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1569]
+assert len(cm_ru) == 1569
+assert len(upmix_lang.cm_texts("en_US")) == 69
 for loc, vals in upmix_lang.CM_TEXTS.items():
     assert len(vals) == 25, (loc, len(vals))
 for loc, vals in upmix_lang.CM_TEXTS_EXTRA.items():
-    assert len(vals) == 40, (loc, len(vals))
+    assert len(vals) == 44, (loc, len(vals))
 # every language is translated in full: no row falls back to English beside translated ones (#126)
 assert set(upmix_lang.CM_TEXTS) == set(upmix_lang.CM_TEXTS_EXTRA), set(upmix_lang.CM_TEXTS) ^ set(upmix_lang.CM_TEXTS_EXTRA)
 assert set(upmix_lang.LEVELS) == set(upmix_lang.CM_TEXTS) == set(upmix_lang.SURROUND_EXTRAS)
 for loc in upmix_lang.CM_TEXTS:
     full = upmix_lang.cm_texts(loc)
-    assert all(full) and len(full) == 65, loc
+    assert all(full) and len(full) == 69, loc
     # the two key hints name the language's own Off choice
     assert full[4] + " = " in full[30] and full[4] + " = " in full[54], (loc, full[4], full[30])
     if loc != "en":

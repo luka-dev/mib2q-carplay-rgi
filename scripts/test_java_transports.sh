@@ -161,7 +161,7 @@ JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$STOCK_JAR" -d "$
     "$PROJECT_DIR/tests/stubs/app-lifecycle/de/audi/app/terminalmode/IContext.java" \
     "$PROJECT_DIR/tests/stubs/app-lifecycle/de/audi/atip/base/IFrameworkAccess.java"
 for scenario in publication during-start replug failure bounce; do
-    JAVA -cp "$TEST_DIR/lifecycle" com.luka.carplay.core.CarPlayAppLifecycleTest "$scenario"
+    JAVA -cp "$TEST_DIR/lifecycle:$STOCK_JAR" com.luka.carplay.core.CarPlayAppLifecycleTest "$scenario"
 done
 
 # Parking resource policy also uses the freshly built shipping JAR.

@@ -6,11 +6,11 @@
 
 ## 🧭 Verdict
 
-- **Zero-latency button (ZLL) is buildable in principle but not cheap.** It needs five hook pieces. Two of them cannot be decoded from the phone binary: the wire framing of the phone→car `'zll '` message, and the exact way buffered pre-trigger audio is fed into the speech input stream. Both need a car-side capture. **[decompile]** / **[open]**
+- **Mixable Siri + steering-wheel button (`106`/`107` + `'zll '`) is now implemented and vehicle-verified.** `siri_mixable_hook.c` negotiates `enhancedSiri`, responds `200 OK` to `'zll '` (`enhancedSiriParameters`), mixes Siri `106 AudioAux` into `ann3_dio_ann`, and captures `sse_bundle_1` through native Nuance `libsse.so` (`Siri_1.bsd`) into `107 OutOfBandAVVCAudio` over both wired PCM and wireless Opus + AEAD. **[code]**
 - **Voice trigger ("Hey Siri" heard by the car microphone) is not practical on this unit.** The car must run its own keyword detector, in a language the phone selects from the car's list of voice models. It must also keep an always-open microphone ring buffer, 5,000 ms by default. We have no Apple keyword model, and stock owns `mic2_dio`. **[decompile]**
-- Stock libairplay 210.81 has none of this vocabulary. It knows only the plain `requestSiri {siriAction}` (`AirPlayReceiverSessionRequestSiriAction`). Everything below would have to live in the hook. **[code]**
+- Stock libairplay 210.81 has none of this vocabulary. It knows only the plain `requestSiri {siriAction}` (`AirPlayReceiverSessionRequestSiriAction`). Everything below lives in the hook. **[code]**
 
-Background: [Call and Siri Routing](../audio/CALL_AND_SIRI_ROUTING.md), [CarPlay Feature Survey](CARPLAY_FEATURE_SURVEY.md) (tier entry "Siri hardware button + enhanced voice"), and the negotiation gate shared with altScreen in [AltScreen Cluster Video](ALTSCREEN_CLUSTER_VIDEO.md).
+Background: [Call and Siri Routing](../audio/CALL_AND_SIRI_ROUTING.md), [CarPlay Feature Survey](CARPLAY_FEATURE_SURVEY.md) (tier entry "Siri hardware button + enhanced voice"), [Mixable Siri Audio](SIRI_MIXABLE_AUDIO.md) (full wired & wireless `106`/`107` implementation), and the negotiation gate shared with altScreen in [AltScreen Cluster Video](ALTSCREEN_CLUSTER_VIDEO.md).
 
 ## 🔐 Activation gate
 

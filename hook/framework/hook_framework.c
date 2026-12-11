@@ -1347,7 +1347,7 @@ HOOK_EXPORT int wireless_iap2_receive(unsigned kind,const uint8_t *data,size_t s
         iap2_frame_t frame;
         if(!iap2_validate_frame(data,size)||read_be16(data+2)!=size||!iap2_find_frame(data,size,&frame))goto done;
         switch(frame.msgid) {
-        case 0x5001:case 0x5201:case 0x5202:case 0x5204:case 0xa100:case 0xa102:case 0xfffa:case 0xfffc:
+        case 0x10db:case 0x5001:case 0x5201:case 0x5202:case 0x5204:case 0xa100:case 0xa102:case 0xfffa:case 0xfffc:
         case 0x4155:case 0x4158:case 0x4171:case 0xae01:break;
         default:goto done;
         }
