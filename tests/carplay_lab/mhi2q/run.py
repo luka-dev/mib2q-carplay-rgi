@@ -22,6 +22,10 @@ PAYLOAD = {
     "carplay_hook.jar": "mnt/app/eso/hmi/lsd/jars/carplay_hook.jar",
     "libcarplay_hook.so": "mnt/app/root/hooks/libcarplay_hook.so",
 }
+OPTIONAL_PAYLOAD = {
+    "libcarplay_apac.so": "mnt/app/root/hooks/libcarplay_apac.so",
+    "scene_masknet_c.bin": "mnt/app/root/hooks/scene_masknet_c.bin",
+}
 PREFIX = "install_MoreIncredibleBash/mod/carplay/root/"
 LIMIT = 16 * 1024 * 1024
 
@@ -38,6 +42,14 @@ def payload(installer, target):
             item.size = len(data)
             tar.addfile(item, io.BytesIO(data))
             hashes[name] = hashlib.sha256(data).hexdigest()
+        for name, location in OPTIONAL_PAYLOAD.items():
+            matches = [i for i in z.infolist() if i.filename == PREFIX + location]
+            if len(matches) == 1 and 0 < matches[0].file_size < LIMIT:
+                data = z.read(matches[0])
+                item = tarfile.TarInfo(name)
+                item.size = len(data)
+                tar.addfile(item, io.BytesIO(data))
+                hashes[name] = hashlib.sha256(data).hexdigest()
     if target.stat().st_size > LIMIT:
         raise ValueError("Installer patch exceeds the 16 MiB guest payload slot")
     return hashes

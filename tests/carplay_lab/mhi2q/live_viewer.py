@@ -441,24 +441,26 @@ class LiveAudioPlayer:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
-    def _open_sink(self, rate: int, channels: int) -> None:
-        if self._fmt == (rate, channels) and self._proc and self._proc.poll() is None:
+    def _open_sink(self, rate: int, channels: int, bits: int = 16) -> None:
+        if self._fmt == (rate, channels, bits) and self._proc and self._proc.poll() is None:
             return
         self._close_sink()
         pw = shutil.which("pw-cat")
         pa = shutil.which("paplay")
+        pw_fmt = "s32" if bits == 32 else "s16"
+        pa_fmt = "s32le" if bits == 32 else "s16le"
         if pw:
-            cmd = [pw, "--playback", "--raw", "--format=s16",
+            cmd = [pw, "--playback", "--raw", f"--format={pw_fmt}",
                    f"--rate={rate}", f"--channels={channels}", "--latency=40ms", "-"]
         elif pa:
-            cmd = [pa, "--raw", "--format=s16le",
+            cmd = [pa, "--raw", f"--format={pa_fmt}",
                    f"--rate={rate}", f"--channels={channels}"]
         else:
             return
         try:
             self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self._fmt = (rate, channels)
+            self._fmt = (rate, channels, bits)
         except OSError:
             self._proc = None
             self._fmt = None
@@ -512,7 +514,7 @@ class LiveAudioPlayer:
                     parsed = parse_audio_header(hdr)
                     if parsed is None:
                         break
-                    rate, channels, _bits, length = parsed
+                    rate, channels, bits, length = parsed
                     pcm = self._recv_exact(sock, length)
                     if pcm is None:
                         break
@@ -520,7 +522,7 @@ class LiveAudioPlayer:
                     self.rate = rate
                     self.channels = channels
                     if not self.muted:
-                        self._open_sink(rate, channels)
+                        self._open_sink(rate, channels, bits)
                         if self._proc and self._proc.stdin:
                             try:
                                 self._proc.stdin.write(pcm)

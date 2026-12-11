@@ -40,7 +40,7 @@ int main(int argc,char **argv)
 {
     unsigned seconds=argc==5?(unsigned)atoi(argv[2]):45;
     unsigned channels=argc==5?(unsigned)atoi(argv[3]):2;
-    if(argc!=5 || seconds<10 || seconds>120 || (channels!=2&&channels!=6))return 2;
+    if(argc!=5 || seconds<10 || seconds>120 || (channels!=2&&channels!=6&&channels!=8))return 2;
     int avplayer=!strcmp(argv[4],"avplayer");
     alarm(seconds+20);
     if(!dlopen("/System/Library/Frameworks/Foundation.framework/Foundation",2) ||

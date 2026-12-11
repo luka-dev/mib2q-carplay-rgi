@@ -392,24 +392,78 @@ def build(bsp, kit, target, toolchain, mifs=None, ifs2=None, si_source=None, sto
             dio[0x55988:0x5598c] = bytes.fromhex("3c1aa0e3")
             (work / "dio_manager").write_bytes(dio)
             (work / "dio_manager").chmod(0o755)
-            extras.append("[data=copy perms=0755] /lab/dio/dio_manager=/work/dio_manager")
+            dio_launch = (
+                "#!/proc/boot/sh\n"
+                "export IPL_CONFIG_DIR_DIO_MANAGER=/lab/dio\n"
+                "export ALTSCREEN_HANDLE_ALT=1\n"
+                "export ALTSCREEN_ADVERT_DISPLAYS=1\n"
+                "export IAP2_VEHICLE_STATUS=on\n"
+                "export IAP2_VEHICLE_ENGINE=gasoline\n"
+                "export IAP2_VEHICLE_SPEED=on\n"
+                "export IAP2_PHONE_BATTERY=on\n"
+                "export AUDIO_EXTERNAL_AMP=1\n"
+                "export AUDIO_SPATIAL=1\n"
+                "export AUDIO_SPATIAL_ATMOS=1\n"
+                "export AUDIO_SPATIAL_ATMOS_MODE=passthrough\n"
+                "export AUDIO_SPATIAL_CODEC_LIB=/dev/shmem/libcarplay_apac.so\n"
+                "export AUDIO_SCENE_MASK_BLOB=/dev/shmem/scene_masknet_c.bin\n"
+                "export AUDIO_UPMIX_PROFILE=clear_512\n"
+                "export LD_PRELOAD=/dev/shmem/libcarplay_hook.so:/lab/dio/libairplay_log.so\n"
+                'exec /lab/dio/bin/dio_manager "$@"\n'
+            )
+            (work / "dio_launch.sh").write_text(dio_launch)
+            (work / "dio_launch.sh").chmod(0o755)
+            extras.append("[data=copy perms=0755] /lab/dio/bin/dio_manager=/work/dio_manager")
+            extras.append("[data=copy perms=0755] /lab/dio/dio_launch.sh=/work/dio_launch.sh")
             extras.append("[data=copy] /lab/dio/libairplay_log.so=/work/libairplay_log.so")
-            # The installer's hook (wired.sh extracts it from the payload before SI
-            # starts) with AltScreen enabled as carplay_startup.sh does in the car,
-            # and a diagnostic: the stock libairplay's own log, on the console.
+            # Patch stock dio_manager.json with the full hook iAP2 message set
+            # (RGD 0x5200..0x5204, Vehicle 0xA100..0xA102, Telephony 0x4154..0x4171,
+            # AppLinks 0xAD00..0xAD04, NMEA PASCD bit) so the lab mirrors custom.sh.
+            dio_json_path = si_source.parents[4] / "system/etc/eso/production/dio_manager.json"
+            dio_json = dio_json_path.read_text()
+            want_sent = ("0x5000", "0x5002", "0xAE00", "0xAE02", "0xFFFB",
+                         "0x4154", "0x4157", "0x415B", "0x415C", "0x415D",
+                         "0x415F", "0x4160", "0x4170", "0x5200", "0x5203",
+                         "0xA101", "0xAD00", "0xAD02", "0xAD03")
+            want_recv = ("0x5001", "0xAE01", "0xFFFA", "0xFFFC", "0x4155",
+                         "0x4158", "0x4171", "0x5201", "0x5202", "0x5204",
+                         "0xA100", "0xA102", "0xAD01", "0xAD04")
+
+            def _merge_ids(src, key, extra):
+                pat = re.compile(rf'("{key}"\s*:\s*\[)([^\]]*)(\])')
+                m = pat.search(src)
+                if not m:
+                    raise ValueError(f"missing {key} in dio_manager.json")
+                cur = re.findall(r'"(0x[0-9A-Fa-f]+)"', m.group(2))
+                seen = {x.lower() for x in cur}
+                for item in extra:
+                    if item.lower() not in seen:
+                        cur.append(item)
+                        seen.add(item.lower())
+                rep = m.group(1) + ", ".join(f'"{x}"' for x in cur) + m.group(3)
+                return src[:m.start()] + rep + src[m.end():]
+
+            dio_json = _merge_ids(dio_json, "MessagesSentByAccessory", want_sent)
+            dio_json = _merge_ids(dio_json, "MessagesReceivedFromDevice", want_recv)
+            dio_json = re.sub(r'("nmea"\s*:\s*)"0x0003"', r'\1"0x000b"', dio_json, count=1)
+            (work / "dio_manager.json").write_text(dio_json)
+            extras.append("[data=copy] /lab/dio/dio_manager.json=/work/dio_manager.json")
+            # Keep smartphone_integrator.json's envs line short (<512 B for
+            # Harman libutil JSONParser.cxx) and let dio_launch.sh export the
+            # hook/AltScreen/5.1.2/UpMix env vars before exec'ing dio_manager
+            # (matching carplay_startup.sh in the car).
             env = '"IPL_CONFIG_DIR_DIO_MANAGER=/etc/eso/production"'
             if config.count(env) != 1:
                 raise ValueError("unexpected dio_manager environment")
-            config = config.replace(env, env + ', "LD_PRELOAD=/dev/shmem/libcarplay_hook.so:'
-                                               '/lab/dio/libairplay_log.so", "ALTSCREEN_HANDLE_ALT=1", '
-                                               '"ALTSCREEN_ADVERT_DISPLAYS=1"')
+            config = config.replace(env, '"IPL_CONFIG_DIR_DIO_MANAGER=/lab/dio"')
             carplay = '"exec":"dio_manager",\n            "path":"/mnt/app/eso/bin/apps",'
             if config.count(carplay) != 1:
                 raise ValueError("unexpected carplay process entry in smartphone_integrator.json")
-            config = config.replace(carplay, carplay.replace("/mnt/app/eso/bin/apps", "/lab/dio"))
+            carplay_new = '"exec":"dio_launch.sh",\n            "path":"/lab/dio",'
+            config = config.replace(carplay, carplay_new)
             # SI's start window for the CarPlay process is sized for the hardware
             # (10 s); the emulated dio_manager needs longer to report started.
-            entry = config.index(carplay.replace("/mnt/app/eso/bin/apps", "/lab/dio"))
+            entry = config.index(carplay_new)
             window = '"startupTimeout":10000,'
             at = config.index(window, entry)
             config = config[:at] + '"startupTimeout":60000,' + config[at + len(window):]

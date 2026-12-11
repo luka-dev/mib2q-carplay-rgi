@@ -207,8 +207,31 @@ if test "$1" = services; then
                      echo MHI2Q_ALT_LOG_BEGIN
                      /proc/boot/cat /dev/shmem/altscreen_render.log
                      echo MHI2Q_ALT_LOG_END
+                     echo MHI2Q_HOOK_LOG_BEGIN
+                     /proc/boot/cat /tmp/carplay_hook.log 2>/dev/null
+                     echo MHI2Q_HOOK_LOG_END
                      echo MHI2Q_DIO_STATE_END
                  done) &
+                (
+                    # Stream carplay_hook.log live into serial.log so A-to-Z tests
+                    # observe AppLinks, RGD, APAC cookie/elements/remap and 8ch PCM stats.
+                    while ! test -e /tmp/carplay_hook.log; do /proc/boot/sleep 1; done
+                    if test -x /mnt/app/armle/usr/bin/tail; then
+                        /mnt/app/armle/usr/bin/tail -n +1 -f /tmp/carplay_hook.log | while IFS= read -r hl; do
+                            echo "[HOOK] $hl"
+                        done
+                    fi
+                ) &
+                (
+                    while ! test -e /dev/shmem/airplay.log; do /proc/boot/sleep 1; done
+                    if test -x /mnt/app/armle/usr/bin/tail; then
+                        /mnt/app/armle/usr/bin/tail -n +1 -f /dev/shmem/airplay.log | while IFS= read -r al; do
+                            case "$al" in
+                                *"QSA params"*|*"Setup"*|*"Stream"*|*"audio"*|*"APAC"*|*"ERROR"*|*"fail"*) echo "[AIRPLAY] $al" ;;
+                            esac
+                        done
+                    fi
+                ) &
                 /proc/boot/sloginfo | while read -r line; do
                     case "$line" in
                         *edia*on*|*ridge*|*2530*|*4502*|*uth*|*i2c*|*MFI*|*arPlay*|*pple*|*CSIState*|*evice*etect*|*onnect*|*oding*|*FEC*|*gnored*|*app=*) echo "$line" ;;
@@ -266,6 +289,9 @@ cd /dev/shmem || exit 1
 # The hook too: SI may spawn dio_manager (which preloads it) before probe.sh
 # unpacks the whole payload.
 /mnt/app/armle/bin/pax -rf /dev/shmem/patch.tar wired-peer libcarplay_hook.so || exit 1
+/mnt/app/armle/bin/pax -rf /dev/shmem/patch.tar libcarplay_apac.so 2>/dev/null || true
+/mnt/app/armle/bin/pax -rf /dev/shmem/patch.tar scene_masknet_c.bin 2>/dev/null || true
+: > /dev/shmem/carplay_verbose
 { read -r peer; read -r probe; } < wired-peer
 if test "$probe" = display-check; then
     : > /dev/shmem/check-media-plane

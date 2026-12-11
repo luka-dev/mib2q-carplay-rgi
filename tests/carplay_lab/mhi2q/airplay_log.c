@@ -850,15 +850,15 @@ int snd_pcm_plugin_info(snd_pcm_t *p, snd_pcm_channel_info_t *i)
 {
     (void)p;
     if (!i) return -EINVAL;
-    i->formats = SND_PCM_FMT_S16_LE;
+    i->formats = SND_PCM_FMT_S16_LE | SND_PCM_FMT_S32_LE;
     i->rates = SND_PCM_RATE_48000 | SND_PCM_RATE_44100 | SND_PCM_RATE_16000;
     i->min_rate = 8000;
     i->max_rate = 48000;
     i->min_voices = 1;
     i->max_voices = 8;
     i->min_fragment_size = 256;
-    i->max_fragment_size = 4096;
-    i->max_buffer_size = 65536;
+    i->max_fragment_size = 32768;
+    i->max_buffer_size = 262144;
     return 0;
 }
 
@@ -870,7 +870,21 @@ int snd_pcm_channel_info(snd_pcm_t *p, snd_pcm_channel_info_t *i)
 int snd_pcm_plugin_params(snd_pcm_t *p, snd_pcm_channel_params_t *v)
 {
     if (!p || !v) return -EINVAL;
+    /* Mirror patched deva-ctrl-qc.so's fixed 16 ms hardware period (768 frames
+     * at 48 kHz: 18432 B for 6ch S32_LE, 24576 B for 8ch S32_LE). */
+    if (!p->capture && v->mode == SND_PCM_MODE_BLOCK &&
+        v->format.format == SND_PCM_SFMT_S32_LE && v->format.rate == 48000 &&
+        v->format.voices >= 6) {
+        v->buf.block.frag_size = 768 * v->format.voices * 4;
+    }
     p->params = *v;
+    FILE *f = fopen("/dev/shmem/airplay.log", "a");
+    if (f) {
+        fprintf(f, "[airplay_log] QSA params voices=%d rate=%d fmt=%d frag=%d capture=%d\n",
+                v->format.voices, v->format.rate, (int)v->format.format,
+                v->buf.block.frag_size, p->capture);
+        fclose(f);
+    }
     return 0;
 }
 
@@ -880,22 +894,27 @@ int snd_pcm_plugin_setup(snd_pcm_t *p, snd_pcm_channel_setup_t *v)
     v->format = p->params.format;
     v->mode = p->params.mode;
     v->buf.block.frag_size = p->params.buf.block.frag_size > 0 ? p->params.buf.block.frag_size : 2048;
-    v->buf.block.frags = 4;
+    v->buf.block.frags = 8;
     v->buf.block.frags_min = 1;
-    v->buf.block.frags_max = 4;
-    v->msbits_per_sample = 16;
+    v->buf.block.frags_max = 8;
+    v->msbits_per_sample = (p->params.format.format == SND_PCM_SFMT_S32_LE) ? 24 : 16;
     return 0;
 }
 
 int snd_pcm_plugin_prepare(snd_pcm_t *p, int channel) { (void)p; (void)channel; return 0; }
 int snd_pcm_plugin_flush(snd_pcm_t *p, int channel) { (void)p; (void)channel; return 0; }
+int snd_pcm_plugin_playback_drain(snd_pcm_t *p) { (void)p; return 0; }
+int snd_pcm_playback_drain(snd_pcm_t *p) { (void)p; return 0; }
+int snd_pcm_channel_prepare(snd_pcm_t *p, int channel) { (void)p; (void)channel; return 0; }
+int snd_pcm_channel_flush(snd_pcm_t *p, int channel) { (void)p; (void)channel; return 0; }
+int snd_pcm_plugin_drop(snd_pcm_t *p, int channel) { (void)p; (void)channel; return 0; }
 
 int snd_pcm_plugin_status(snd_pcm_t *p, snd_pcm_channel_status_t *s)
 {
     (void)p;
     if (!s) return -EINVAL;
     s->status = SND_PCM_STATUS_RUNNING;
-    s->free = 65536;
+    s->free = 262144;
     s->count = 0;
     return 0;
 }
@@ -905,7 +924,8 @@ ssize_t snd_pcm_plugin_write(snd_pcm_t *p, const void *bytes, size_t length)
     if (!p || !bytes) return -EINVAL;
     unsigned rate = p->params.format.rate;
     unsigned channels = p->params.format.voices;
-    if (!rate || !channels || length > LAB_AUD_BUF_BYTES || (length % (2u * channels)) != 0)
+    unsigned bps = (p->params.format.format == SND_PCM_SFMT_S32_LE) ? 4u : 2u;
+    if (!rate || !channels || length > LAB_AUD_BUF_BYTES || (length % (bps * channels)) != 0)
         return -EINVAL;
 
     if (!p->capture && lab_map_gpu_ctrl() && g_aud_buf) {
@@ -914,11 +934,11 @@ ssize_t snd_pcm_plugin_write(snd_pcm_t *p, const void *bytes, size_t length)
         g_gpu_ctrl[LAB_AUD_PA_REG]   = (uint32_t)g_aud_pa;
         g_gpu_ctrl[LAB_AUD_LEN_REG]  = (uint32_t)length;
         g_gpu_ctrl[LAB_AUD_RATE_REG] = rate;
-        g_gpu_ctrl[LAB_AUD_FMT_REG]  = channels | (16u << 16);
+        g_gpu_ctrl[LAB_AUD_FMT_REG]  = channels | ((bps * 8u) << 16);
         g_gpu_ctrl[LAB_AUD_CMD_REG]  = 1u;
         pthread_mutex_unlock(&g_gpu_lock);
     }
-    usleep((useconds_t)((uint64_t)length * 1000000ULL / ((uint64_t)rate * channels * 2ULL)));
+    usleep((useconds_t)((uint64_t)length * 1000000ULL / ((uint64_t)rate * channels * bps)));
     return (ssize_t)length;
 }
 
@@ -927,10 +947,11 @@ ssize_t snd_pcm_plugin_read(snd_pcm_t *p, void *bytes, size_t length)
     if (!p || !bytes) return -EINVAL;
     unsigned rate = p->params.format.rate;
     unsigned channels = p->params.format.voices;
-    if (!p->capture || !rate || !channels || length > LAB_AUD_BUF_BYTES || (length % (2u * channels)) != 0)
+    unsigned bps = (p->params.format.format == SND_PCM_SFMT_S32_LE) ? 4u : 2u;
+    if (!p->capture || !rate || !channels || length > LAB_AUD_BUF_BYTES || (length % (bps * channels)) != 0)
         return -EINVAL;
     memset(bytes, 0, length);
-    usleep((useconds_t)((uint64_t)length * 1000000ULL / ((uint64_t)rate * channels * 2ULL)));
+    usleep((useconds_t)((uint64_t)length * 1000000ULL / ((uint64_t)rate * channels * bps)));
     return (ssize_t)length;
 }
 
