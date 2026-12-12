@@ -159,26 +159,28 @@ Route end goes back to ctx 81, not to the stock cluster. Ctx 74 returns only whe
 
 ## 📍 Route text, ETA and the MFW OK key
 
-All CarPlay route text goes into FctID 19 (`CurrentPositionInfo`, one UTF-8 field of at most 96 bytes). FctID 20 (`TurnToInfo`) is sent as `("", "")` during RGI and stock writes to it stay gated. FctID 22 is always absolute arrival time (`timeInfoType = 1`), because the VC has no remaining-time widget (see [VC FPK State Machine](VC_FPK_STATE_MACHINE.md)). `[code]` (`java_patch/com/luka/carplay/rgd/BAPBridge.java:1442-1457`, `:1273-1330`)
+CarPlay route text uses **FctID 20 (`TurnToInfo`: `turnToInfo` ≤ 76 UTF-8 B + `signPost` ≤ 31 UTF-8 B)** and **FctID 19 (`CurrentPositionInfo` ≤ 96 UTF-8 B)** together, matching `gtf2::updateNavStatusBar` (`hmi_178218`). Stock writes to both stay gated during RGI. FctID 22 is always absolute arrival time (`timeInfoType = 1`), because the VC has no remaining-time widget (see [VC FPK State Machine](VC_FPK_STATE_MACHINE.md)). `[code]` `[decompile]`
 
 | View | Phase 0 | Phase 1 (after OK) |
 |---|---|---|
-| Fullscreen | `‹exit/signpost›`, else `● next road or maneuver description`, else current road | `◌ 10:42 PM \| 37 min` (or `1 h 05 min`) |
-| Smallscreen | same as fullscreen | `◌ 37 min` |
+| Fullscreen | FctID 20: native VC `●` + next road (`mAfterRoad` / `mName`) + optional `SignPost` (`mExitInfo`); FctID 19: current road fallback | FctID 19: `◌ 10:42 PM \| 37 min` (or `1 h 05 min`); FctID 20 cleared `("", "")` |
+| Smallscreen | same as fullscreen | FctID 19: `◌ 37 min`; FctID 20 cleared `("", "")` |
 
-Rules: `[code]` (`BAPBridge.java:69-74`, `:1273-1308`)
+Rules: `[code]` (`java_patch/com/luka/carplay/rgd/BAPBridge.java`)
 
-- Input priority: `mExitInfo → mAfterRoad → mName → currentRoad`, after whitespace normalisation. Exit text keeps its full input, including any colon prefix; `mAfterRoad` keeps the last-colon-part normalisation.
-- Prefixes: exit text in U+2039/U+203A angle quotes; next road or description after U+25CF BLACK CIRCLE + space (chosen 2026-09-13, 4 of the 96 bytes); time after U+25CC DOTTED CIRCLE + space (replaces a literal `ETA`; not a combining mark, not emoji). Current-road and pending fallbacks get no prefix.
-- The quotes reserve 6 bytes, leaving 90 for exit content. Multibyte characters and surrogate pairs are never split at the limit.
-- Unknown ETA falls back to route text. With neither text nor an estimate, active RGI publishes a neutral `…`. **Never publish `""`**: this VC then shows its native circle/`---` placeholder.
-- Every View transition resets to phase 0 and republishes cached state at once, without waiting for an iOS delta. A second click restores route text. Teardown clears the fields and releases stock ownership.
+- **VC priority (`gtf2::updateNavStatusBar`, `0x178218`):** whenever `TurnToInfo` is non-empty, `gtf2` sets `Nav_Map_TurnToInfo_available = 1` (native dot `●`), publishes `TurnToInfo` + `SignPost`, and ignores `CurrentPositionInfo`. When `TurnToInfo` is empty, `gtf2` clears the dot and displays `CurrentPositionInfo` (or `−−−` if empty).
+- **Phase 0 inputs:** `mAfterRoad` (last-colon part, whitespace-normalized) → fallback `mName` into FctID 20 `turnToInfo`; `mExitInfo` into FctID 20 `signPost`; `currentRoad` into FctID 19 `positionInfo` (displayed automatically when `turnToInfo` is empty).
+- **Phase 1 inputs:** `U+25CC DOTTED CIRCLE + space` prefix + arrival/duration in FctID 19; FctID 20 cleared to `("", "")`. Unknown ETA falls back to phase-0 route text. With neither text nor an estimate, active RGI publishes a neutral `…`. **Never publish `""` in FctID 19**: the VC then shows its native `−−−` placeholder.
+- **Staged BAP-BCL handoff (no road flash on OK):** on AU491 VC (`gss_ipc` `0x19d75c`/`0x19d784`), FctID 19 and 20 share segmented BCL channel 6, so an unsegmented 2-byte `FctID 20 = ("", "")` clear overtakes an 11–22 byte segmented `FctID 19` summary (~67 ms measured on-car) and briefly exposes the previous `currentRoad`. `BAPBridge` therefore stages any transition across the empty/non-empty `TurnToInfo` boundary:
+  - `TurnTo → ETA` (or `TurnTo → currentRoad`): sends FctID 19 immediately while FctID 20 keeps masking it, then clears FctID 20 on `RouteGuidance.presentationLoop` once a 180 ms floor plus `BAPFunctionPropertyFSG.isStatusAcknowledged()` + 60 ms VC IPC settle have elapsed (450 ms hard ceiling).
+  - `ETA → TurnTo`: sends FctID 20 immediately (0 ms visual latency), then defers background FctID 19 update until FctID 20 settles so a short road name cannot overtake a long segmented `TurnToInfo`.
+- Every View transition resets to phase 0 and republishes cached state at once, without waiting for an iOS delta. A second OK click restores phase 0 (and cancels any pending deferred clear). Teardown clears the fields and releases stock ownership.
 - The 12/24-hour clock follows the HU setting and local-time conversion.
-- Overlong text is split into fragments by `CurrentPositionScroll` (96-byte limit, 1800 ms hold, 250 ms minimum step) and ticks write only FctID 19 (`java_patch/com/luka/carplay/rgd/CurrentPositionScroll.java:5-10`).
+- Overlong text is split into overlapping fragments by `CurrentPositionScroll` (1800 ms hold, 250 ms minimum step) on whichever channel is active — FctID 20 (76-byte wire budget, pixel budget minus the VC dot/distance reserve and optional `SignPost`) or FctID 19 (96-byte budget) (`java_patch/com/luka/carplay/rgd/CurrentPositionScroll.java`).
 
-Glyph coverage `[open]`: VC 0379's Arabic and JP/KR fonts contain U+25CC, but the five Audi faces do not, so the fallback is an on-unit test. The angle quotes are in all five Audi faces (see [VC_FONT_GLYPHS](VC_LAYOUT_AND_FONTS.md)). Luka reported that this text does not appear on the HUD in the tested configuration, so the layout targets the VC only. `[car]`
+Glyph coverage: VC 0379's supplementary fonts render `U+25CC` on-car; `●` comes from the native VC `TurnToInfo` widget (`Nav_Map_TurnToInfo_available = 1`). Luka reported that this text does not appear on the HUD in the tested configuration, so the layout targets the VC only. `[car]`
 
-History: commit `3f1ef4a` (2026-09-09) moved text into FctID 20 and emptied FctID 19 on smallscreen clicks, removing the non-empty fallback from `2308e51` (2026-08-08). The VC then showed its placeholder, and the change was rolled back on 2026-09-10 to the all-FctID-19 layout with bracketed exit text and no synthetic arrow. An earlier smallscreen OK toggled FctID 22 between type 1 and type 0; that erased the clock on the car, so OK is not a time-type switch. `[car]`
+History: commit `3f1ef4a` (2026-09-09) moved text into FctID 20 without keeping a non-empty FctID 19 fallback and was rolled back on 2026-09-10 to all-FctID-19. In December 2026, native FctID 20 (`TurnToInfo` + `SignPost` with in-place scrolling) was restored for phase 0 while keeping `currentRoad`/phase-1 ETA in FctID 19, and the BAP ACK-gated staged handoff eliminated the ~67 ms stale-road flash on OK toggle. An earlier smallscreen OK toggled FctID 22 between type 1 and type 0; that erased the clock on the car, so OK is not a time-type switch. `[car]`
 
 **The OK key.** It is the left steering-wheel roller press, raw `KEY_MFW_ROLLER_LEFT` (key 40), watched by a dedicated `DSIKeyPanel` listener in `SteeringWheelInputModule` before the stock stack collapses it and the console DDS (key 16) into `INC_MENU_ENTER` / `Key.DDS_SELECT`. The marked key-40 copy is removed at the CarPlay DSI controller on every tab, so it never becomes an iOS Select; unmarked key 16 stays normal CarPlay Select. It is not derived from FctID 45 (that carries map-scale steps). `[code]` (`java_patch/com/luka/carplay/core/SteeringWheelInputModule.java:10-13`, `:37`, `:147`, `:207-223`)
 

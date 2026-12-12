@@ -16,11 +16,11 @@ public final class CurrentPositionDeliveryTest {
         return RgiDeliveryRecoveryTest.method(obj.getClass(), name).invoke(obj);
     }
     static class Output implements InvocationHandler {
-        volatile int textWrites, otherWrites, attempts, timeWrites, timeAttempts;
+        volatile int textWrites, otherWrites, attempts, timeWrites, timeAttempts, turnWrites;
         int failures;
         String failMethod;
         int otherFailures;
-        volatile String text;
+        volatile String text, turnTo;
         final java.util.List<String> texts = new java.util.ArrayList<String>();
         public Object invoke(Object p, Method m, Object[] args) {
             if (m.getName().equals("updateCurrentPositionInfo")) {
@@ -34,6 +34,10 @@ public final class CurrentPositionDeliveryTest {
                 if (m.getName().equals(failMethod) && otherFailures-- > 0)
                     throw new IllegalStateException("injected " + failMethod + " failure");
                 if (m.getName().equals("updateTimeToDestination")) timeWrites++;
+                if (m.getName().equals("updateTurnToInfo")) {
+                    turnTo = (String) args[0];
+                    turnWrites++;
+                }
                 otherWrites++;
             }
             return null;
@@ -181,6 +185,43 @@ public final class CurrentPositionDeliveryTest {
             }
         }
     }
+    private static void stagedTurnToHandoffWorker() throws Exception {
+        Fixture f = new Fixture();
+        f.feed("m0_after_road:s:NJ-31\nm0_type:n:1\ncurrent_road:s:Bear Tavern Rd\ntime_remaining_seconds:n:1560\n");
+        Worker w = new Worker(f);
+        w.start();
+        try {
+            /* Wait for initial phase-0 cover handoff (FctID 20="NJ-31" -> FctID 19="Bear Tavern Rd"). */
+            long end = System.nanoTime() + 1000000000L;
+            while ((!"NJ-31".equals(f.out.turnTo) || !"Bear Tavern Rd".equals(f.out.text))
+                    && System.nanoTime() < end) Thread.sleep(5);
+            check("NJ-31".equals(f.out.turnTo) && "Bear Tavern Rd".equals(f.out.text),
+                "worker did not finish phase-0 cover handoff");
+
+            /* OK press (phase 0 -> 1): FctID 19 must switch immediately, while FctID 20 stays
+             * non-empty during the settle floor, then clears automatically. */
+            long pressedNs = System.nanoTime();
+            call(f.rg, "requestInfoModeToggle");
+            end = pressedNs + 1000000000L;
+            while ((f.out.text == null || !f.out.text.startsWith("\u25CC "))
+                    && System.nanoTime() < end) Thread.sleep(2);
+            check(f.out.text != null && f.out.text.startsWith("\u25CC "), "worker did not send phase-1 FctID 19");
+            check("NJ-31".equals(f.out.turnTo), "FctID 20 cleared immediately without settle delay");
+            while (!"".equals(f.out.turnTo) && System.nanoTime() < end) Thread.sleep(5);
+            long clearElapsedMs = (System.nanoTime() - pressedNs) / 1000000L;
+            check("".equals(f.out.turnTo), "worker did not complete deferred FctID 20 clear");
+            check(clearElapsedMs >= 150L, "deferred FctID 20 clear fired too early: " + clearElapsedMs + " ms");
+
+            /* Even if the renderer drops mid-route, OK return handoff must still finish. */
+            f.renderer.ready = false;
+            call(f.rg, "requestInfoModeToggle");
+            end = System.nanoTime() + 1000000000L;
+            while ((!"NJ-31".equals(f.out.turnTo) || !"Bear Tavern Rd".equals(f.out.text))
+                    && System.nanoTime() < end) Thread.sleep(5);
+            check("NJ-31".equals(f.out.turnTo) && "Bear Tavern Rd".equals(f.out.text),
+                "renderer unavailability stranded staged BAP handoff");
+        } finally { w.finish(); }
+    }
     private static void integrationAudit() throws Exception {
         int failures = 0;
         try { blockedRetiredWorker(); } catch (AssertionError e) { failures++; System.err.println(e); }
@@ -189,6 +230,7 @@ public final class CurrentPositionDeliveryTest {
         try { queuedViewBeforeDueTick(); } catch (AssertionError e) { failures++; System.err.println(e); }
         try { firstPublicationRecovery(); } catch (AssertionError e) { failures++; System.err.println(e); }
         try { coldReadyBeforeWorker(); } catch (AssertionError e) { failures++; System.err.println(e); }
+        try { stagedTurnToHandoffWorker(); } catch (AssertionError e) { failures++; System.err.println(e); }
         check(failures == 0, "scroll integration regressions: " + failures);
     }
     static class Fixture extends RgiDeliveryRecoveryTest.Fixture {

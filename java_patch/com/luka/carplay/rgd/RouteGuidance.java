@@ -685,11 +685,12 @@ public class RouteGuidance implements CarplayBus.Listener {
 
     /** Steering-wheel encoder press: toggle phase without touching the HMI/BAP caller thread. */
     private synchronized void requestInfoModeToggle() {
-        /* Same phase toggle in both views, with all text in FctID 19:
-         * smallscreen shows U+25CC + duration, fullscreen shows arrival + duration.
-         * FctID 20 stays empty. The old smallscreen branch
-         * flipped FctID 22's timeInfoType instead, which the cluster cannot render -
-         * it has no remaining-duration widget - so it only blanked the clock. */
+        /* Same phase toggle in both views: phase 0 shows TurnTo/SignPost in FctID 20
+         * (or current road in FctID 19); phase 1 puts U+25CC + duration (smallscreen)
+         * or arrival + duration (fullscreen) in FctID 19 and stages clearing FctID 20
+         * once FctID 19 settles.  The old smallscreen branch flipped FctID 22's
+         * timeInfoType instead, which the cluster cannot render - it has no
+         * remaining-duration widget - so it only blanked the clock. */
         if (!running || !(rgActive || closedByFarGate)) {
             Log.i(TAG, "route-info toggle ignored without active RGI");
             return;
@@ -738,13 +739,17 @@ public class RouteGuidance implements CarplayBus.Listener {
     /** No lock inversion: never take RouteGuidance.this inside presentationLock. */
     private synchronized long drivePositionScroll() {
         if (!running || bap == null) return -1L;
+        long now = System.currentTimeMillis();
         /* Hidden option: while the overlay is closed the status text still scrolls; it needs no renderer. */
-        if (!(rgActive || closedByFarGate)
-                || (rgActive && (!presentationConfirmed || !bap.isPresentationReady()))) {
+        if (!(rgActive || closedByFarGate)) {
             bap.suspendPositionScroll();
             return -1L;
         }
-        long now = System.currentTimeMillis();
+        if (rgActive && (!presentationConfirmed || !bap.isPresentationReady())) {
+            bap.suspendPositionScroll();
+            bap.tickRouteTextHandoff(now);
+            return bap.routeTextHandoffWait(now);
+        }
         bap.tickPositionScroll(now);
         return bap.positionScrollWait(now);
     }
