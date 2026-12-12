@@ -2,7 +2,7 @@
 
 # Wireless CarPlay, Virtual Cockpit maps and 5.1 / 5.1.2 Dolby Atmos sound for Audi MHI2Q
 
-- **Wireless CarPlay without a dongle.** Leave your iPhone in your pocket. On a compatible factory MMI, the car’s own Bluetooth and Wi-Fi handle the connection. Wired CarPlay remains available over USB.
+- **Wireless CarPlay without a dongle — even with a charge-only USB port.** Leave your iPhone in your pocket. On a compatible factory MMI, the car’s own Bluetooth and Wi-Fi handle the connection. Cars with a CarPlay USB hub keep wired CarPlay over USB; cars with a **charge-only USB port** (no MFi hub) can run **wireless-only CarPlay** automatically with no hardware retrofit.
 - **Your route in the Virtual Cockpit.** Keep the CarPlay map and next turn behind the steering wheel while the centre screen shows your music. On cars with a head-up display, turn arrows and lane guidance also appear on the windshield.
 - **Surround and discrete 5.1.2 Dolby Atmos through your Audi speakers.** Hear supported Apple Music Spatial Audio tracks in 5.1 on stock external amplifiers (B&O / Bose), or discrete 8-channel **5.1.2 Dolby Atmos** on upgraded B&O J525 amplifiers ([`amp_upgrade_SWUP/`](amp_upgrade_SWUP/README.txt)). For stereo tracks, UpMix keeps vocals up front and spreads ambience around the cabin, with per-source **Sound processing** profiles in the MMI.
 
@@ -41,6 +41,27 @@ In **CarPlay settings → Connection**, you can enable wireless and USB independ
 The **Connection manager** screenshot from the MHI2Q emulator shows a test iPhone under
 **Audi smartphone**. The tick marks Wi-Fi as active. Select the USB row to switch to the cable.
 [First-time connection](#connect-your-iphone) · [Wireless firmware compatibility](docs/wireless-carplay/README.md#firmware-compatibility)
+
+<a id="charge-only-usb"></a>
+
+#### 🔌 Cars with a charge-only USB port (no MFi hub — Wireless-only CarPlay)
+
+Cars equipped with a **charge-only USB port** lack the factory CarPlay USB hub and its hardware
+MFi authentication chip, so wired CarPlay cannot work over USB. This package now enables
+**Wireless-only CarPlay** on those cars with no USB hub retrofit required:
+
+- **Automatic hardware detection.** During installation, the installer probes the MMI for a
+  hardware MFi coprocessor. Cars with a factory CarPlay USB hub keep using their stock hardware
+  chip untouched. Cars without a hardware MFi chip automatically receive a bundled file-backed
+  MFi identity (no manual certificate setup needed; advanced users can optionally override it
+  with their own `mod/mfi/certificate.p7b` and `mod/mfi/identity.pk8` on the SD card).
+- **Wireless-only by hardware.** Because a charge-only USB port has no data lines to the MMI,
+  CarPlay connects exclusively over Bluetooth + Wi-Fi; the USB port continues to charge your phone.
+- **CarPlay FEC still required.** Audi Smartphone Interface (CarPlay FEC) must be enabled on the
+  MMI (for example using M.I.B. AIO patch). Without the FEC, authentication completes but the
+  MMI refuses to launch the CarPlay session.
+
+See [Imported MFi identity for hub-less units](docs/wireless-carplay/FILE_MFI.md) for technical details.
 
 <a id="virtual-cockpit-and-hud"></a>
 
@@ -265,7 +286,7 @@ Then check the equipment for the features you want.
 
 | Feature | What your car needs |
 | --- | --- |
-| Wireless CarPlay | Factory wired CarPlay and compatible MMI software. [Checked firmware](docs/wireless-carplay/README.md#firmware-compatibility) |
+| Wireless CarPlay | Compatible MMI software and CarPlay FEC enabled. Works with a factory CarPlay USB hub (wired + wireless) or a **charge-only USB port without an MFi chip** (**wireless-only**). [Charge-only USB](#charge-only-usb) · [Checked firmware](docs/wireless-carplay/README.md#firmware-compatibility) |
 | Cluster map and directions | A compatible Audi Virtual Cockpit. The G24 cluster lacks the layout used for the map. Windshield directions also require a head-up display. |
 | 5.1 / 5.1.2 music and stereo UpMix | A compatible external amplifier (B&O or Bose) for 5.1 and stereo UpMix. Discrete 5.1.2 Dolby Atmos also requires a B&O J525 amplifier running the companion [`amp_upgrade_SWUP/`](amp_upgrade_SWUP/README.txt) firmware. Cars with the MMI’s built-in amplifier play in stereo. |
 
@@ -431,6 +452,7 @@ Control changes apply immediately.
 | What you see | What to check |
 | --- | --- |
 | CarPlay works over USB, but the iPhone has no Wi-Fi row | Check that your firmware passes the [wireless checks](docs/wireless-carplay/README.md#firmware-compatibility). Then check **CarPlay settings → Connection → Wireless CarPlay** and pair the phone. |
+| Charge-only USB car (no MFi hub) pairs, then drops without opening CarPlay | Make sure the CarPlay FEC (Audi Smartphone Interface) is enabled on the MMI (for example via M.I.B. AIO). Without the FEC, MFi auth succeeds but Smartphone Integrator denies the session. [Hub-less MFi details](docs/wireless-carplay/FILE_MFI.md) |
 | The cluster map appears, but the car shows no turn arrows | Start a route in Apple Maps or Google Maps and enable **Route Guidance**. The map and the car's arrows depend on different information from the navigation app. [App support](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md) |
 | Spatial Audio and UpMix are greyed out | The built-in amplifier uses stereo. On a car with an external amplifier, check whether the installer recognised it and enabled audio processing. [Audio settings](#audio-and-upmix) |
 
