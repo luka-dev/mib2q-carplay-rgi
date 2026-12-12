@@ -8,6 +8,8 @@ Built and BB'06-signed by tools/patch_amp_512_swup.py:
     true 3D Off = -100 dB, Linear/Low = 0 dB, Med = +3 dB, High = +6 dB in Bank 2)
   - V850 matrix hook (clean L/R/C/Rear/Effect without crosstalk; hardware Bus_LFE 33-66 Hz sub crossover kept stock)
   - V850 C4AB7 loudness flattened to 0.0 dB
+  - V850 C4A54 input-delay hook + SHARC boot init (+1719 samples / 35.81 ms on ch6/ch7 TFL/TFR,
+    aligning R276/R277 to within 0.2 ms of FL/FR and preserving stock R220/R221 phase alignment)
   - SHARC graph schedule [deint44, deint45, first_b], Symphoria LCNTR=3 isolation, and
     discrete height copy/zero hook @ SW 0x133410 (free Block 0 SRAM gap)
   - Per-device scriptPost (+ FinalScript) installs /HBpersistence/SWDL/amp_512 on RCC

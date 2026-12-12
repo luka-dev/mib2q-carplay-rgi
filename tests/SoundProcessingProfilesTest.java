@@ -293,6 +293,10 @@ public final class SoundProcessingProfilesTest {
         check(SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_GENERAL,
             "connected CarPlay without audio focus stays General");
 
+        /* Default unset CarPlay 5.1.2 height is Medium (+3 dB, compensating iOS -3 dB fold). */
+        check(SoundProcessingProfiles.getCp512Height() == SoundProcessingProfiles.HEIGHT_MED,
+            "default unset CarPlay 5.1.2 height must be HEIGHT_MED, got " + SoundProcessingProfiles.getCp512Height());
+
         /* Configure per-profile targets. */
         SoundProcessingProfiles.setCp20Surround(4);
         SoundProcessingProfiles.setCp20Height(SoundProcessingProfiles.HEIGHT_LOW);

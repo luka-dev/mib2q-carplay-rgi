@@ -47,6 +47,10 @@
 #define SPA_AUDIO_ENV                 "AUDIO_SPATIAL"
 #define SPA_AUDIO_ATMOS_ENV           "AUDIO_SPATIAL_ATMOS"
 #define SPA_AUDIO_ATMOS_MODE_ENV      "AUDIO_SPATIAL_ATMOS_MODE"
+/* Optional override for native 5.1.2 small-height bass management (<450 Hz
+ * LR4 fold of TopL/TopR into L/R for upgraded J525 external_512 amp).
+ * Defaults to 1 in 8ch Atmos passthrough mode, 0 on stock 5.1/internal amps. */
+#define SPA_AUDIO_HEIGHT_BASS_MGMT_ENV "AUDIO_HEIGHT_BASS_MGMT"
 /* Upmix amplifier calibration profile:
  *   - stock_51  (default): stock J525 Bank 1 / Bose / B&O Adv (bleed_cancel=0.15,
  *                          bleed-aware cabin guard and centre vocal).

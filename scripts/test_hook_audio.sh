@@ -31,9 +31,9 @@ CXXFLAGS="-std=c++11 -O2 -g -Wall -Wextra -Werror -fno-exceptions -fno-rtti \
 cd "$ROOT"
 
 echo "=== spatial_downmix_test ==="
-$CC $CFLAGS tests/spatial_downmix_test.c hook/audio/spatial_downmix.c -o "$OUT/spatial_downmix_test"
+$CC $CFLAGS tests/spatial_downmix_test.c hook/audio/spatial_downmix.c -lm -o "$OUT/spatial_downmix_test"
 "$OUT/spatial_downmix_test"
-echo "OK  downmix matrix, saturation, in-place, reorder"
+echo "OK  downmix matrix, saturation, in-place, reorder, height bass mgmt"
 
 echo "=== rt_upmix_guard_test ==="
 $CC $CFLAGS -Ihook tests/rt_upmix_guard_test.c -o "$OUT/rtguard" && "$OUT/rtguard"

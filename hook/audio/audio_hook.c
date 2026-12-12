@@ -190,6 +190,7 @@ typedef struct {
     int buffered;
     int atmos;
     int atmosMode;
+    int heightBassMgmt;            /* 5.1.2 <450 Hz height->L/R bass mgmt (8ch passthrough only) */
     enum spa_stereo_upmix_backend stereoUpmixBackend;
     int stereoLfeAssist;
     int realtimeUpmix;
@@ -283,6 +284,15 @@ static void spa_audio_config_init_once(void)
                       "audio config: invalid %s='%s'; expected downmix/drop/passthrough; "
                       "using downmix",
                       SPA_AUDIO_ATMOS_MODE_ENV, modeValue);
+    }
+
+    /* Small-height bass management (<450 Hz LR4 from TopL/TopR into L/R) applies
+     * only to upgraded 5.1.2 external amps in 8ch Atmos passthrough mode (stock
+     * 5.1/internal amps stay completely untouched). Default ON, env overridable. */
+    if (spa_audio_config_value.atmos &&
+        spa_audio_config_value.atmosMode == SPA_ATMOS_PASSTHROUGH) {
+        int hbm = spa_parse_bool(SPA_AUDIO_HEIGHT_BASS_MGMT_ENV, &present);
+        spa_audio_config_value.heightBassMgmt = present ? hbm : 1;
     }
 }
 
@@ -1851,6 +1861,9 @@ typedef struct {
     float extensionLoudness[3];
     int haveExtensionLoudness;
     int atmosMode;
+    int heightBassMgmtEnabled;
+    int heightBassMgmtLive;
+    spa_height_bass_mgmt_state_t heightBassMgmt;
     uint8_t lastDecodedFmt;
     int height51Live;
     int height51BedActive;
@@ -2208,6 +2221,10 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     spa103_render.haveExtensionLoudness = 0;
     spa103_render.probeFraming = 0;
     spa103_render.atmosMode = config->atmosMode;
+    spa103_render.heightBassMgmtEnabled =
+        (outputChannels == SPA_PCM_5_1_2_CHANNELS && config->heightBassMgmt) ? 1 : 0;
+    spa103_render.heightBassMgmtLive = 0;
+    spa_height_bass_mgmt_reset(&spa103_render.heightBassMgmt);
     spa103_render.lastDecodedFmt = SPA_BUS_FMT_NONE;
     spa103_height51_reset_locked(0);
     spa_soundcheck_init(&spa103_render.soundCheck, &config->soundCheck,
@@ -2277,7 +2294,7 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     pthread_mutex_unlock(&spa103_render.lock);
 
     LOG_INFO(LOG_MODULE,
-             "buffer103: render %s formatIndex=%lld key=%s output=%uch atmosMode=%s "
+             "buffer103: render %s formatIndex=%lld key=%s output=%uch atmosMode=%s heightBm=%s "
              "stereoUpmix=%s profile=%s/%uch frontGainQ15=%u sceneMask=%s stereoLfe=%s lfeGainQ15=%u "
              "soundCheck=%s target=%s%ddB/kind%u "
              "fallback=%d limiter=%d compressedQueueLimit=%u initialRate=0",
@@ -2285,6 +2302,7 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
              haveKey ? "yes" : "no", (unsigned)outputChannels,
              config->atmosMode == SPA_ATMOS_DOWNMIX ? "downmix" :
              config->atmosMode == SPA_ATMOS_DROP ? "drop" : "passthrough",
+             spa103_render.heightBassMgmtEnabled ? "on" : "off",
              spa_stereo_upmix_backend_name(activeUpmixBackend),
              spa_upmix_profile_name(spa103_render.stereoUpmix.config.profile),
              (unsigned)spa103_render.stereoUpmix.config.output_channels,
@@ -2499,6 +2517,8 @@ static void spa103_note_authenticated_sequence(const uint8_t *packet, int isApap
             (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
             spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
             spa103_height51_reset_locked(0);
+            spa_height_bass_mgmt_reset(&spa103_render.heightBassMgmt);
+            spa103_render.heightBassMgmtLive = 0;
             spa103_render.foldReduction = spa103_render.railReduction = 0.0f;
         }
     }
@@ -2956,6 +2976,8 @@ static int spa103_render_flush(uint32_t generation, const spa_apap_flush_range_t
         (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
         spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
         spa103_height51_reset_locked(0);
+        spa_height_bass_mgmt_reset(&spa103_render.heightBassMgmt);
+        spa103_render.heightBassMgmtLive = 0;
         spa103_render.lastDecodedFmt = SPA_BUS_FMT_NONE;
         spa103_render.foldReduction = spa103_render.railReduction = 0.0f;
         spa103_render.haveLastSequence = 0;
@@ -3665,6 +3687,8 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
          * around the upmixer (discrete 5.1), the 21 ms it still holds of the
          * outgoing item are played out first instead of being thrown away. */
         spa103_render.upmixResetPending = 1;
+        spa_height_bass_mgmt_reset(&spa103_render.heightBassMgmt);
+        spa103_render.heightBassMgmtLive = 0;
         spa103_render.foldReduction = 0.0f;
         spa103_render.railReduction = 0.0f;
         spa103_render.decodedPcmKind = SPA_DECODED_PCM_OTHER;
@@ -3956,6 +3980,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                 spa103_render.sampleRate);
             size_t run = renderFrames - at;
             int soundCheckApplied = 0;
+            int ranHeightBassMgmt = 0;
 
             if (run > SPA_STEREO_UPMIX_MAX_FRAMES)
                 run = SPA_STEREO_UPMIX_MAX_FRAMES;
@@ -4250,10 +4275,23 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                 spa103_report_format_locked(out == SPA_PCM_5_1_2_CHANNELS ? SPA_BUS_FMT_5_1_2 : SPA_BUS_FMT_5_1);
                 memcpy(renderedF32, src,
                        run * out * sizeof(*renderedF32));
+                if (out == SPA_PCM_5_1_2_CHANNELS &&
+                    spa103_render.decodedPcmKind == SPA_DECODED_PCM_APAC_5_1_2 &&
+                    spa103_render.heightBassMgmtEnabled) {
+                    spa_height_bass_mgmt_5_1_2_f32(&spa103_render.heightBassMgmt,
+                                                   renderedF32, run);
+                    spa103_render.heightBassMgmtLive = 1;
+                    ranHeightBassMgmt = 1;
+                }
             } else {
                 spa103_height51_reset_locked(1);
                 spa103_report_format_locked(SPA_BUS_FMT_2_0);
                 spa103_widen_f32(src, dch, renderedF32, out, run);
+            }
+
+            if (!ranHeightBassMgmt && spa103_render.heightBassMgmtLive) {
+                spa_height_bass_mgmt_reset(&spa103_render.heightBassMgmt);
+                spa103_render.heightBassMgmtLive = 0;
             }
 
             if (!soundCheckApplied)

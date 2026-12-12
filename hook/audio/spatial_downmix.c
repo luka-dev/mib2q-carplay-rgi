@@ -5,6 +5,8 @@
 #include "spatial_downmix.h"
 
 #include <limits.h>
+#include <math.h>
+#include <string.h>
 
 static int16_t spa_saturate_s16(int32_t value)
 {
@@ -181,4 +183,48 @@ size_t spa_drop_5_1_2_f32(const float *input, size_t frames, float *output)
             dst[ch] = src[ch];
     }
     return frames * SPA_PCM_5_1_CHANNELS;
+}
+
+/* 4th-order Linkwitz-Riley (two cascaded 2nd-order Butterworth Q=1/sqrt(2))
+ * low-pass at fc = 450 Hz, fs = 48000 Hz:
+ *   0.0 dB @ 40..150 Hz, -0.8 dB @ 250 Hz, -6.0 dB @ 450 Hz,
+ *  -8.0 dB @ 500 Hz, -28.1 dB @ 1000 Hz, -42.0 dB @ 1500 Hz, -52.0 dB @ 2000 Hz. */
+static const double SPA_HBM_B0 =  0.00083253805952620413;
+static const double SPA_HBM_B1 =  0.0016650761190524083;
+static const double SPA_HBM_B2 =  0.00083253805952620413;
+static const double SPA_HBM_A1 = -1.9167412231576224;
+static const double SPA_HBM_A2 =  0.92007137539572725;
+
+void spa_height_bass_mgmt_reset(spa_height_bass_mgmt_state_t *state)
+{
+    if (!state) return;
+    memset(state, 0, sizeof(*state));
+}
+
+size_t spa_height_bass_mgmt_5_1_2_f32(spa_height_bass_mgmt_state_t *state,
+                                      float *samples, size_t frames)
+{
+    size_t frame;
+
+    if (!state || !samples) return 0;
+    for (frame = 0; frame < frames; frame++) {
+        float *f = samples + frame * SPA_PCM_5_1_2_CHANNELS;
+        int side;
+
+        for (side = 0; side < 2; side++) {
+            float raw = f[6 + side];
+            double x = isfinite(raw) ? (double)raw : 0.0;
+            int st;
+
+            for (st = 0; st < 2; st++) {
+                double y = SPA_HBM_B0 * x + state->z1[side][st];
+                state->z1[side][st] = SPA_HBM_B1 * x - SPA_HBM_A1 * y + state->z2[side][st];
+                state->z2[side][st] = SPA_HBM_B2 * x - SPA_HBM_A2 * y;
+                x = y;
+            }
+            if (isfinite(f[side]))
+                f[side] += (float)x;
+        }
+    }
+    return frames * SPA_PCM_5_1_2_CHANNELS;
 }

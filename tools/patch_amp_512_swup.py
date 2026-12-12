@@ -21,7 +21,15 @@ Reads the verified stock PA00003_1420_Apl.bin from amp_rollback_SWUP/, applies:
   4. V850 C4AB7 loudness builder patch (0x000A8984):
      - Replace `ld.h [r18], r17` with `mov r0, r17; nop` so all 16 volume banks of C4AB7
        (55 Hz / 10 kHz / 4.5 kHz) are built flat at 0.0 dB without ODIS-E dataset flash.
-  5. SHARC SPI stream (Apl +0x01014, exact length 0x27764):
+  5. V850 C4A54 input-delay writer hook (0x000A9E3A clamp + 0x000A9E96 -> cave 0x000EE8F0):
+     - Bypassing first_b skips C4AF7 (1632) + C4B0F (87 for FL/FR), leaving discrete Height
+       (R220/R221/R276/R277) ~36-37 ms early relative to FL/FR.
+     - Clamp uniform base delay at 9170 samples (8*9170 + 2*1719 = 76798 <= 76800 ring cap)
+       and add +1719 samples on lanes 6 & 7 (TFL/TFR), aligning R276/R277 to -0.17/-0.08 ms
+       of FL/FR mid/tw while preserving stock R220/R221 alignment.
+  6. SHARC SPI stream (Apl +0x01014, exact length 0x27764):
+     - Initialize C4A54 target delays DM(0xE0012..0xE0013) = [1719, 1719] right from DSP boot
+       (splitting ZERO_L32 blk[490] @ 0xE0000 and merging lossless PM blk[552..558]).
      - Reorder DM[0xC579F..0xC57A1]: [first_b, deint44, deint45] -> [deint44, deint45, first_b]
        so post-EQ TFL/TFR (ports 36/37) are deinterleaved BEFORE first_b runs.
      - first_b port_ids [3..4]: [97, 97] -> [36, 37] (TopFrontL/R), and 0x124E31 LCNTR=5 -> 3
@@ -31,8 +39,8 @@ Reads the verified stock PA00003_1420_Apl.bin from amp_rollback_SWUP/, applies:
        when DM(0xC0260) >= 0.0078f (-42 dB, Bank 2), copy port 36 -> port 40 (Height L) and
        port 37 -> port 41 (Height R) using 48-bit VISA DO-loop instructions (ADSP-214xx loop-end
        rule), and zero ports 36/37 to prevent C-pillar bleed.
-  6. Recalculate V850 CRC-16/CCITT-FALSE at +0xBFFFC.
-  7. Emit amp_upgrade_SWUP/{AMP16bAPN,AMP16qAPN} (Apl.bin + stock Pbl.bin) and BB'06-signed
+  7. Recalculate V850 CRC-16/CCITT-FALSE at +0xBFFFC.
+  8. Emit amp_upgrade_SWUP/{AMP16bAPN,AMP16qAPN} (Apl.bin + stock Pbl.bin) and BB'06-signed
      metainfo2.txt for BOTH amp_upgrade_SWUP and amp_rollback_SWUP (Version = 420,
      EnableUserDefinedSWDLMode = true, per-device scriptPost + FinalScript, verified MetafileChecksum).
 """
@@ -283,11 +291,54 @@ def patch_v850(buf: bytearray) -> None:
     assert buf[c4_off : c4_off + 4] == struct.pack("<HH", 0x8F32, 0x0000), "Unexpected bytes at 0x068984"
     buf[c4_off : c4_off + 4] = struct.pack("<HH", 0x8800, 0x0000)
 
+    # 5. C4A54 input-delay alignment for discrete Height ch6/ch7 (+1719 samples = 1632 C4AF7 + 87 C4B0F):
+    #    5a. Lower uniform max clamp at 0x000A9E3A (Apl 0x069E3A) from 9600 to 9170 samples so
+    #        8*base + 2*1719 <= 76798 <= 76800 (SHARC 0x124517 ring sum limit DM(0xC4A61)).
+    dclamp_off = 0x069E3A
+    assert buf[dclamp_off : dclamp_off + 4] == struct.pack("<HH", 0x5E20, 9600), "Unexpected bytes at 0x069E3A"
+    buf[dclamp_off : dclamp_off + 4] = struct.pack("<HH", 0x5E20, 9170)
+
+    #    5b. Hook st.w r28, 0[r17] at 0x000A9E96 (Apl 0x069E96) -> cave 0x000EE8F0 (Apl 0x0AE8F0)
+    dhook_off = 0x069E96
+    dhook_pc = APL_BASE + dhook_off
+    assert buf[dhook_off : dhook_off + 4] == bytes.fromhex("71 e7 01 00"), "Unexpected bytes at 0x069E96"
+
+    cave3_off = 0x0AE8F0
+    cave3_pc = APL_BASE + cave3_off
+    assert buf[cave3_off : cave3_off + 32] == b"\xff" * 32, "Cave 0x0AE8F0 not empty"
+    buf[dhook_off : dhook_off + 4] = v850_jr32(dhook_pc, cave3_pc)
+
+    # Cave 3 (0x000EE8F0):
+    #   r11 = channel index (0..7), r17 = &spi_buf[slot], r28 = base delay (0..9170), r1 = dead scratch.
+    #   cmp 6, r11            ; 0x5A66 -> ch6..7 (TFL/TFR)?
+    #   blt dnorm             ; cond=0x6 (ch0..5 -> untouched base delay r28)
+    #   movea 1719, r28, r1   ; 0x0E3C 0x06B7 -> r1 = r28 + 1719 (aligns R276/R277 to FL/FR!)
+    #   st.w r1, 0[r17]       ; 0x0F71 0x0001
+    #   jr 0x000A9E9A
+    # dnorm:
+    #   st.w r28, 0[r17]      ; 0xE771 0x0001 (restored from 0x000A9E96)
+    #   jr 0x000A9E9A
+    c3 = bytearray()
+    pc3 = lambda: cave3_pc + len(c3)
+    c3 += struct.pack("<H", 0x5A66)              # cmp 6, r11
+    d_blt = len(c3); c3 += b"\x00\x00"           # blt dnorm
+    c3 += struct.pack("<HH", 0x0E3C, 1719)       # movea 1719, r28, r1
+    c3 += struct.pack("<HH", 0x0F71, 0x0001)     # st.w r1, 0[r17]
+    c3 += v850_jr32(pc3(), 0x000A9E9A)
+
+    dnorm_pc = pc3()
+    c3[d_blt : d_blt + 2] = v850_bcond(0x6, cave3_pc + d_blt, dnorm_pc)
+    c3 += struct.pack("<HH", 0xE771, 0x0001)     # st.w r28, 0[r17]
+    c3 += v850_jr32(pc3(), 0x000A9E9A)
+    assert len(c3) <= 32, f"Cave 3 overflow: {len(c3)}"
+    buf[cave3_off : cave3_off + len(c3)] = c3
+
     _verify_v850_caves(bytes(buf))
     print(
         f"[+] Patched & verified V850: Sink 0x32 -> 0x0D/0x0F, C4AB7 flat 0 dB, "
         f"pair_b cave ({len(c1)} B @ 0x{cave1_pc:06X}), "
-        f"matrix cave ({len(c2)} B @ 0x{cave2_pc:06X}, Bus_LFE stock)"
+        f"matrix cave ({len(c2)} B @ 0x{cave2_pc:06X}, Bus_LFE stock), "
+        f"C4A54 delay cave ({len(c3)} B @ 0x{cave3_pc:06X}, +1719 samp ch6/ch7)"
     )
 
 
@@ -299,7 +350,7 @@ def _exec_v850_cave(
     exits: set[int],
     trans_state: int = 0x5A,
 ) -> tuple[int, dict[int, int]]:
-    """Minimal exact V850 machine-code emulator for verifying Cave 1 & Cave 2 bytes."""
+    """Minimal exact V850 machine-code emulator for verifying Cave 1, Cave 2 & Cave 3 bytes."""
     r = {i: 0 for i in range(32)}
     for k, v in regs.items():
         r[k] = v & 0xFFFFFFFF
@@ -337,6 +388,15 @@ def _exec_v850_cave(
             pc += 4
         elif hw == 0x0F84 and struct.unpack_from("<H", buf, off + 2)[0] == 0xBE71:  # ld.bu -0x4190[gp], r1
             r[1] = trans_state & 0xFF
+            pc += 4
+        elif (hw & 0x07E0) == 0x0760:  # st.w reg2, disp16[reg1] (bit 0 of w1 == 1)
+            w1 = struct.unpack_from("<H", buf, off + 2)[0]
+            assert (w1 & 1) == 1, f"Expected st.w at 0x{pc:06X}"
+            r2 = (hw >> 11) & 0x1F
+            r1 = hw & 0x1F
+            disp = (w1 & 0xFFFE) - (0x10000 if (w1 & 0x8000) else 0)
+            r["st_addr"] = (r[r1] + disp) & 0xFFFFFFFF
+            r["st_val"] = r[r2]
             pc += 4
         elif (hw & 0x07E0) in (0x0600, 0x0620, 0x06C0):  # addi / movea / andi
             w1 = struct.unpack_from("<H", buf, off + 2)[0]
@@ -448,6 +508,23 @@ def _verify_v850_caves(buf: bytes) -> None:
                 assert r12 == (-1000 if want_muted else init_r12), (
                     f"Cave2 mismatch bank={bank} out={r13} in={r26}: got {r12} want_muted={want_muted}"
                 )
+
+    # Cave 3 verification via hook site 0x000A9E96 (all 8 channels x representative base delays)
+    for base_delay in (0, 1, 64, 1833, 9170):
+        total_sum = 0
+        for ch in range(8):
+            target_ptr = 0xFFFF1000 + ch * 4
+            exit_pc, regs = _exec_v850_cave(
+                buf, 0x000A9E96, {11: ch, 17: target_ptr, 28: base_delay}, 2, {0x000A9E9A}
+            )
+            assert exit_pc == 0x000A9E9A
+            assert regs[11] == ch and regs[17] == target_ptr and regs[28] == base_delay
+            want_delay = base_delay + (1719 if ch >= 6 else 0)
+            assert regs["st_addr"] == target_ptr and regs["st_val"] == want_delay, (
+                f"Cave3 mismatch ch={ch} base={base_delay}: got {regs.get('st_val')} want {want_delay}"
+            )
+            total_sum += want_delay
+        assert total_sum <= 76800, f"C4A54 8-ch delay sum overflow: {total_sum} > 76800"
 
 
 def build_sharc_hook(hook_addr: int, ret_addr: int) -> list[int]:
@@ -587,6 +664,9 @@ def _verify_sharc_stream(
             elif b.tag == 1 and b.address >= 0x100000:
                 for idx in range(b.count):
                     pm[b.address + idx] = 0
+            elif b.tag == 1 and b.address < 0x100000:
+                for idx in range(b.count):
+                    dm[b.address + idx] = 0
             elif b.tag == 4:
                 for idx, w in enumerate(struct.unpack_from(f"<{b.count}I", stream, b.offset + 12)):
                     dm[b.address + idx] = w
@@ -637,6 +717,13 @@ def _verify_sharc_stream(
     assert [new_dm[0xC5448 + k] for k in range(5)] == [24, 23, 22, 36, 37], (
         f"Bad first_b input ports: {[new_dm[0xC5448 + k] for k in range(5)]}"
     )
+    assert [new_dm.get(0xE000C + k, 0) for k in range(8)] == [0, 0, 0, 0, 0, 0, 1719, 1719], (
+        f"Bad C4A54 boot target delays: {[new_dm.get(0xE000C + k, 0) for k in range(8)]}"
+    )
+    for addr, val in orig_dm.items():
+        if addr in (0xC579F, 0xC57A0, 0xC57A1, 0xC544B, 0xC544C, 0xE0012, 0xE0013):
+            continue
+        assert new_dm.get(addr) == val, f"DM mismatch at {addr:#x}: {new_dm.get(addr)} != {val}"
 
     # 3. Verify trampoline at 0x124EA8 (plain JUMP hook_addr, no DB/LA/CI flags)
     assert (new_pm[0x124EA9] >> 8) == 0, f"0x124EA8 JUMP has flag bits set: {new_pm[0x124EA9]:#06x}"
@@ -779,9 +866,22 @@ def patch_sharc(buf: bytearray) -> None:
         if i == 462:
             out += merge_range(462, 480)
             i = 481
+        elif i == 490:
+            # Split ZERO_L32 0x0E0000 (count 45) so C4A54 target delays DM(0xE0012..0xE0013)
+            # initialize to [1719, 1719] (ch6/ch7 TFL/TFR) right from DSP boot!
+            b = blocks[i]
+            assert b.tag == 1 and b.address == 0x0E0000 and b.count == 45, f"Unexpected blk[490]: {b}"
+            out += struct.pack("<III", 1, 18, 0x0E0000)           # 0xE0000..0xE0011 = 0
+            out += struct.pack("<IIIII", 4, 2, 0x0E0012, 1719, 1719)  # 0xE0012..0xE0013 = 1719
+            out += struct.pack("<III", 1, 25, 0x0E0014)           # 0xE0014..0xE002C = 0
+            i = 491
         elif i == 547:
             out += merge_range(547, 550)
             i = 551
+        elif i == 552:
+            # Lossless PM merge freeing +52 B to cover the 32 B blk[490] split + >=16 B pad slack.
+            out += merge_range(552, 558)
+            i = 559
         elif blocks[i].tag == 0:
             out += make_l16_block(hook_addr, hook_words)
             cur_len = len(out) + 12 + sharc_ex.FINAL_IVT_SIZE
