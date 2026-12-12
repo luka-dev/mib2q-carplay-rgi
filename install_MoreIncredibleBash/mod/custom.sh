@@ -703,22 +703,6 @@ patch_wifi() { wifi_runtime_action install; }
 # ---- Optional imported MFi identity for hub-less units (/mnt/app/root/hooks/mfi)
 MFI_LIB_PATH=/mnt/app/root/lib-target:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/lib/dll:/mnt/app/armle/usr/lib
 
-strip_legacy_mfi_env() {
-    [ -f "$WIRELESS_ENV" ] || return 0
-    grep -q 'persist/carplay/mfi/' "$WIRELESS_ENV" 2>/dev/null || return 0
-    _mtmp=$WIRELESS_ENV.carplay-new.$$
-    : > "$_mtmp" || { echo "  WARN could not stage $_mtmp"; return 0; }
-    while IFS= read -r line || [ -n "$line" ]; do
-        case $line in
-            *CP_MFI_CERT_FILE=*persist/carplay/mfi/*|*CP_MFI_KEY_FILE=*persist/carplay/mfi/*) continue ;;
-        esac
-        printf '%s\n' "$line"
-    done < "$WIRELESS_ENV" > "$_mtmp" &&
-        chmod 600 "$_mtmp" &&
-        mv -f "$_mtmp" "$WIRELESS_ENV" ||
-        { rm -f "$_mtmp"; echo "  WARN could not strip legacy MFi pins from $WIRELESS_ENV"; }
-}
-
 # Sets MFI_CHIP=present | absent | unknown.
 probe_hardware_mfi() {
     MFI_CHIP=unknown
@@ -793,47 +777,28 @@ install_mfi_pair() {
 install_mfi_identity() {
     MFI_SRC=$D/mfi
     MFI_BUNDLED=$WDIR/mfi
-    MFI_LEGACY=$WIRELESS_DIR/mfi
     probe_hardware_mfi
     if [ "$MFI_CHIP" = present ]; then
-        if [ -d "$MFI_DIR" ] || [ -d "$MFI_LEGACY" ]; then
-            rm -rf "$MFI_DIR" "$MFI_LEGACY"
-            strip_legacy_mfi_env
+        if [ -d "$MFI_DIR" ]; then
+            rm -rf "$MFI_DIR"
             echo "  MFi: hardware coprocessor detected -> removed unused file MFi identity (using stock MFi chip)"
         elif [ -e "$MFI_SRC/certificate.p7b" ] || [ -e "$MFI_SRC/identity.pk8" ]; then
-            strip_legacy_mfi_env
             echo "  MFi: hardware coprocessor detected -> skipped $MFI_SRC (file MFi not needed)"
         else
-            strip_legacy_mfi_env
             echo "  MFi: hardware coprocessor detected -> using stock MFi chip"
         fi
         return 0
     fi
     if [ -f "$MFI_SRC/certificate.p7b" ] && [ -f "$MFI_SRC/identity.pk8" ]; then
         install_mfi_pair "$MFI_SRC" || return 1
-        rm -rf "$MFI_LEGACY"
-        strip_legacy_mfi_env
         echo "  MFi: no hardware coprocessor -> imported custom MFi identity from $MFI_SRC -> $MFI_DIR (via carplay.env)"
     elif [ -e "$MFI_SRC/certificate.p7b" ] || [ -e "$MFI_SRC/identity.pk8" ]; then
         echo "  WARN $MFI_SRC holds only one MFi file (need both certificate.p7b and identity.pk8); existing MFi config kept"
-    elif [ ! -f "$MFI_DIR/certificate.p7b" ] && [ ! -f "$MFI_DIR/identity.pk8" ] &&
-         [ -f "$MFI_LEGACY/certificate.p7b" ] && [ -f "$MFI_LEGACY/identity.pk8" ]; then
-        if install_mfi_pair "$MFI_LEGACY"; then
-            rm -rf "$MFI_LEGACY"
-            strip_legacy_mfi_env
-            echo "  MFi: no hardware coprocessor -> migrated file MFi identity from $MFI_LEGACY -> $MFI_DIR"
-        else
-            echo "  WARN legacy MFi identity in $MFI_LEGACY failed validation; skipped migration"
-        fi
     elif [ -f "$MFI_DIR/certificate.p7b" ] && [ -f "$MFI_DIR/identity.pk8" ]; then
-        rm -rf "$MFI_LEGACY"
-        strip_legacy_mfi_env
         echo "  MFi: no hardware coprocessor -> kept existing file MFi identity in $MFI_DIR"
     elif [ "$MFI_CHIP" = absent ] &&
          [ -f "$MFI_BUNDLED/certificate.p7b" ] && [ -f "$MFI_BUNDLED/identity.pk8" ]; then
         install_mfi_pair "$MFI_BUNDLED" || return 1
-        rm -rf "$MFI_LEGACY"
-        strip_legacy_mfi_env
         echo "  MFi: no hardware coprocessor -> installed bundled file MFi identity -> $MFI_DIR (via carplay.env)"
     elif [ "$MFI_CHIP" = absent ]; then
         echo "  WARN: no hardware MFi coprocessor detected and no MFi identity files found"

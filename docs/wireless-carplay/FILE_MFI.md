@@ -35,8 +35,8 @@ read-only certificate read):
 
 - **Hardware MFi chip present (cars with a CarPlay USB hub):** file MFi is not
   needed. The installer skips both the bundled pair and any `/mod/mfi/` files,
-  removes any leftover `/mnt/app/root/hooks/mfi/` or legacy
-  `/mnt/persist/carplay/mfi/`, and keeps the genuine hardware coprocessor active.
+  removes any leftover `/mnt/app/root/hooks/mfi/`, and keeps the genuine
+  hardware coprocessor active.
 - **No hardware MFi chip detected (hub-less units):** the installer validates
   the pair cryptographically (`wireless-daemon --check-mfi`, matching key/cert
   plus sign smoke test against factory `libcrypto.so.2`) and installs it
@@ -45,8 +45,7 @@ read-only certificate read):
   rather than `/mnt/persist`:
   1. Custom owner override `/mod/mfi/certificate.p7b` + `/mod/mfi/identity.pk8`
      on the SD card, if both files are supplied.
-  2. Existing `/mnt/app/root/hooks/mfi/` pair (or migrated legacy
-     `/mnt/persist/carplay/mfi/` pair), preserved across upgrades.
+  2. Existing `/mnt/app/root/hooks/mfi/` pair, preserved across upgrades.
   3. Bundled fallback `mod/carplay/wireless/mfi/{certificate.p7b,identity.pk8}`,
      installed automatically with zero manual setup.
 
@@ -86,10 +85,10 @@ startup error, never a silent fallback.
 Host suites execute the production C shim and the hook adapter against the
 pinned fixture plus generated RSA material (`run_tests.sh`
 `file_mfi_shim_test`/`file_mfi_hook_test`, `cargo test --test file_mfi`) and
-verify SD import, `carplay.env` wiring, legacy migration, and full uninstall in
-`test_install_wireless_full.sh`. Chip cars are unaffected: without the files
-under `/mnt/app/root/hooks/mfi/` neither variable is exported and every new
-branch forwards to stock. A hub-less ER P5152 unit completed iAP2
+verify hardware chip probing, bundled/custom import, `carplay.env` wiring, and
+full uninstall in `test_install_wireless_full.sh`. Chip cars are unaffected:
+without the files under `/mnt/app/root/hooks/mfi/` neither variable is exported
+and every new branch forwards to stock. A hub-less ER P5152 unit completed iAP2
 authentication and a wireless session with an imported P-256 identity.
 
 Hub-less cars may also lack the CarPlay FEC. Authentication then succeeds,
@@ -106,4 +105,4 @@ SI logs `appFecInfo=FecState: [... carplay=DENIED ...]`. Enable the FEC
 | Daemon chip/file selection | [main.rs](../../wireless/daemon/src/main.rs) (`QnxAuthSource`, `QnxAuth`) |
 | Hook SAP adapter | [mfi_file.c](../../hook/wireless/mfi_file.c) |
 | Shared runtime environment | [carplay.env](../../deploy/smartphone_integrator/carplay.env) |
-| Card import & migration | [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh) (`install_mfi_identity`) |
+| Card import & hardware probe | [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh) (`install_mfi_identity`) |

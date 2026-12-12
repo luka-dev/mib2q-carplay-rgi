@@ -681,28 +681,14 @@ if [ -f "$MFI_FIX/certificate.p7b" ] && [ -f "$MFI_FIX/identity.pk8" ]; then
     grep -q "removed unused file MFi identity" "$T/log" || fail mfi "expected cleanup log on hardware chip retrofit"
     [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "stale /mnt/app/root/hooks/mfi survived hardware chip detection"
 
-    # 13i. Legacy /mnt/persist/carplay/mfi migration -> /mnt/app/root/hooks/mfi + strip wireless_carplay.env
-    make_unit us
-    mkdir -p "$U/mnt/persist/carplay/mfi"
-    cp "$MFI_FIX/certificate.p7b" "$MFI_FIX/identity.pk8" "$U/mnt/persist/carplay/mfi/"
-    cat > "$U/mnt/persist/carplay/wireless_carplay.env" <<EOF
-export CP_MODEL='Audi'
-export CP_MFI_CERT_FILE='$U/mnt/persist/carplay/mfi/certificate.p7b'
-export CP_MFI_KEY_FILE='$U/mnt/persist/carplay/mfi/identity.pk8'
-EOF
+    # 13i. Standalone uninstall removes /mnt/app/root/hooks/mfi completely
     CARPLAY_MFI_PROBE=/bin/false CARPLAY_MFI_CHECK=/bin/true run_install "cat $T/us" ||
-        fail mfi "legacy migration install failed"
-    cmp -s "$U/mnt/app/root/hooks/mfi/certificate.p7b" "$MFI_FIX/certificate.p7b" || fail mfi "legacy cert not migrated"
-    cmp -s "$U/mnt/app/root/hooks/mfi/identity.pk8" "$MFI_FIX/identity.pk8" || fail mfi "legacy key not migrated"
-    [ ! -e "$U/mnt/persist/carplay/mfi" ] || fail mfi "legacy /mnt/persist/carplay/mfi not removed"
-    ! grep -q 'CP_MFI_' "$U/mnt/persist/carplay/wireless_carplay.env" || fail mfi "legacy CP_MFI_* still in wireless_carplay.env"
-    grep -q "CP_MODEL='Audi'" "$U/mnt/persist/carplay/wireless_carplay.env" || fail mfi "unrelated wireless_carplay.env line lost"
-
-    # 13j. Standalone uninstall removes /mnt/app/root/hooks/mfi completely
+        fail mfi "setup for standalone uninstall failed"
+    [ -f "$U/mnt/app/root/hooks/mfi/certificate.p7b" ] || fail mfi "setup bundled cert missing"
     run_uninstall || fail mfi "standalone uninstall failed"
     [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "standalone uninstall left /mnt/app/root/hooks/mfi"
 
-    # 13k. Main installer uninstall action also removes /mnt/app/root/hooks/mfi
+    # 13j. Main installer uninstall action also removes /mnt/app/root/hooks/mfi
     make_unit us
     CARPLAY_MFI_PROBE=/bin/false CARPLAY_MFI_CHECK=/bin/true run_install "cat $T/us" ||
         fail mfi "setup for main uninstall failed"
