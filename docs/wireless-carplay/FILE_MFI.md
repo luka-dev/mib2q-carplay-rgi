@@ -25,26 +25,37 @@ The pair must match: the private key must be the certificate's key. The
 CarLink/DiPlay offline pair (`certificate.p7b` plus `identity.pk8`, EC
 P-256) is this shape, as are dumps from official RSA or P-256 chips.
 
-## 📥 Import
+## 📥 Automatic hardware detection & install
 
-Copy the two files into an `mfi` directory next to the installer on the SD
-card, keeping these exact names:
+The release package bundles the public CarLink/DiPlay EC P-256 fallback pair
+in `deploy/mfi/` (staged under `mod/carplay/wireless/mfi/` and SHA-256 verified
+by `wireless/manifest.json`). During installation, `custom.sh` probes the
+unit's hardware MFi coprocessor over `/dev/i2c8` (`wireless-daemon --probe-mfi`,
+read-only certificate read):
 
-```text
-/mod/mfi/certificate.p7b
-/mod/mfi/identity.pk8
-```
+- **Hardware MFi chip present (cars with a CarPlay USB hub):** file MFi is not
+  needed. The installer skips both the bundled pair and any `/mod/mfi/` files,
+  removes any leftover `/mnt/app/root/hooks/mfi/` or legacy
+  `/mnt/persist/carplay/mfi/`, and keeps the genuine hardware coprocessor active.
+- **No hardware MFi chip detected (hub-less units):** the installer validates
+  the pair cryptographically (`wireless-daemon --check-mfi`, matching key/cert
+  plus sign smoke test against factory `libcrypto.so.2`) and installs it
+  atomically into `/mnt/app/root/hooks/mfi/` (directory mode `0700`, files
+  `0600`) — keeping certificate material on `/mnt/app` (read-only at runtime)
+  rather than `/mnt/persist`:
+  1. Custom owner override `/mod/mfi/certificate.p7b` + `/mod/mfi/identity.pk8`
+     on the SD card, if both files are supplied.
+  2. Existing `/mnt/app/root/hooks/mfi/` pair (or migrated legacy
+     `/mnt/persist/carplay/mfi/` pair), preserved across upgrades.
+  3. Bundled fallback `mod/carplay/wireless/mfi/{certificate.p7b,identity.pk8}`,
+     installed automatically with zero manual setup.
 
-The wireless installer copies them atomically into `/mnt/app/root/hooks/mfi/`
-(directory mode `0700`, files `0600`) — keeping certificate material on
-`/mnt/app` (read-only at runtime) rather than `/mnt/persist`.
 The shared `/mnt/app/root/hooks/carplay.env` automatically exports
 `CP_MFI_CERT_FILE` and `CP_MFI_KEY_FILE` whenever files are present under
 `/mnt/app/root/hooks/mfi/` (for both `wireless-daemon` and `dio_manager`), and
-leaves both unset when absent. Reinstalling without `/mod/mfi/` preserves a
-previous import untouched (and migrates any legacy `/mnt/persist/carplay/mfi/`
-copy automatically); `reset-pairings` never touches `/mnt/app/root/hooks/mfi/`;
-uninstalling removes `/mnt/app/root/hooks/mfi/` completely.
+leaves both unset when absent. `reset-pairings` never touches
+`/mnt/app/root/hooks/mfi/`; uninstalling removes `/mnt/app/root/hooks/mfi/`
+completely.
 
 Manual setup over SSH is equivalent: remount `/mnt/app` writable, place the two
 files in `/mnt/app/root/hooks/mfi/` (`0700`/`0600`) — or export custom

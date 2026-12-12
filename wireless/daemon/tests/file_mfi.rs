@@ -256,3 +256,47 @@ fn control_machine_authenticates_with_file_identity() {
     assert_eq!(machine.phase(), Phase::Authenticated);
     std::fs::remove_dir_all(&work).unwrap();
 }
+
+#[test]
+fn cli_check_mfi_validates_and_rejects_pairs() {
+    let bin = env!("CARGO_BIN_EXE_wireless-daemon");
+    let dir = fixture_dir();
+    let cert = dir.join("certificate.p7b");
+    let key = dir.join("identity.pk8");
+    let ok = Command::new(bin)
+        .arg("--check-mfi")
+        .env("CP_MFI_CERT_FILE", &cert)
+        .env("CP_MFI_KEY_FILE", &key)
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "stderr: {}", String::from_utf8_lossy(&ok.stderr));
+    let stderr = String::from_utf8_lossy(&ok.stderr);
+    assert!(stderr.contains("valid ec-p256 identity"), "{stderr}");
+
+    let work = temp_dir();
+    let (rsa_cert, rsa_key) = gen_rsa_pair(&work);
+    let ok_rsa = Command::new(bin)
+        .arg("--check-mfi")
+        .env("CP_MFI_CERT_FILE", &rsa_cert)
+        .env("CP_MFI_KEY_FILE", &rsa_key)
+        .output()
+        .unwrap();
+    assert!(ok_rsa.status.success());
+
+    let mismatch = Command::new(bin)
+        .arg("--check-mfi")
+        .env("CP_MFI_CERT_FILE", &cert)
+        .env("CP_MFI_KEY_FILE", &rsa_key)
+        .output()
+        .unwrap();
+    assert!(!mismatch.status.success());
+
+    let partial = Command::new(bin)
+        .arg("--check-mfi")
+        .env("CP_MFI_CERT_FILE", &cert)
+        .env_remove("CP_MFI_KEY_FILE")
+        .output()
+        .unwrap();
+    assert!(!partial.status.success());
+    std::fs::remove_dir_all(&work).unwrap();
+}

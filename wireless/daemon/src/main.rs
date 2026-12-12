@@ -184,6 +184,37 @@ fn main() -> std::io::Result<()> {
         )
         .map_err(std::io::Error::other);
     }
+    if argument.as_deref() == Some("--probe-mfi") {
+        #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+        {
+            let bus = QnxBus::from_env().map_err(std::io::Error::other)?;
+            let mut chip = MfiChip::new(bus);
+            let cert = chip.certificate().map_err(std::io::Error::other)?;
+            if !wireless_daemon::file_mfi::der_is_exact_sequence(&cert) {
+                return Err(std::io::Error::other(
+                    "hardware MFi chip returned non-DER certificate",
+                ));
+            }
+            eprintln!("[mfi-probe] hardware MFi chip present (cert {}B)", cert.len());
+            return Ok(());
+        }
+        #[cfg(any(not(target_os = "nto"), feature = "native-api-lab"))]
+        {
+            return Err(std::io::Error::other(
+                "hardware MFi probe is only available on QNX",
+            ));
+        }
+    }
+    if argument.as_deref() == Some("--check-mfi") {
+        let identity =
+            wireless_daemon::file_mfi::FileMfi::from_env().map_err(std::io::Error::other)?;
+        eprintln!(
+            "[mfi-check] valid {} identity (cert {}B)",
+            identity.key_type().as_str(),
+            identity.certificate_len(),
+        );
+        return Ok(());
+    }
     if argument.as_deref() == Some("--check-config") {
         let config = Config::from_env().map_err(std::io::Error::other)?;
         #[cfg(unix)]

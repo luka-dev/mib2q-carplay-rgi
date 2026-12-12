@@ -242,7 +242,7 @@ fn read_bounded(path: &str, cap: usize, kind: &str) -> Result<Vec<u8>, String> {
 }
 
 /// The outer tag must be one SEQUENCE whose length covers the file exactly.
-fn der_is_exact_sequence(bytes: &[u8]) -> bool {
+pub fn der_is_exact_sequence(bytes: &[u8]) -> bool {
     match der_child(bytes, 0x30) {
         Some((body, consumed)) => consumed == bytes.len() && !body.is_empty(),
         None => false,

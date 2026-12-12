@@ -107,7 +107,7 @@ cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$UMOD/carplay/"
 # Wireless CarPlay stack stays OUTSIDE root/manifest and patches THIS unit's own btstack + SI
 # dynamically on-device (firmware-agnostic across US/ER/JP/etc.; unsupported trains stay wired).
 WSTAGE="$MOD/carplay/wireless"
-mkdir -p "$WSTAGE/si" "$WSTAGE/hooks"
+mkdir -p "$WSTAGE/si" "$WSTAGE/hooks" "$WSTAGE/mfi"
 cp "$PROJECT_DIR/deploy/binpatch/wireless_install.py" \
    "$PROJECT_DIR/deploy/binpatch/btstack_patcher.py" \
    "$PROJECT_DIR/deploy/binpatch/si_wireless_patcher.py" \
@@ -126,7 +126,9 @@ for req in \
     "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" \
     "$PROJECT_DIR/wireless/integration/out/carplay_install_prep" \
     "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" \
-    "$PROJECT_DIR/wireless/integration/rc_local_manage.sh"; do
+    "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" \
+    "$PROJECT_DIR/deploy/mfi/certificate.p7b" \
+    "$PROJECT_DIR/deploy/mfi/identity.pk8"; do
   [ -f "$req" ] || { echo "error: missing wireless build artifact: $req" >&2; exit 1; }
 done
 grep -a -q '/mnt/app/root/si-wireless/smartphone_integrator' "$SI_STARTUP_BIN" || {
@@ -145,8 +147,10 @@ cp "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" "$WSTAGE/hooks/wire
 cp "$PROJECT_DIR/wireless/integration/out/carplay_install_prep" "$WSTAGE/hooks/carplay_install_prep"
 cp "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" "$WSTAGE/hooks/wireless_si_runtime.sh"
 cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$WSTAGE/hooks/rc_local_manage.sh"
+cp "$PROJECT_DIR/deploy/mfi/certificate.p7b" "$WSTAGE/mfi/certificate.p7b"
+cp "$PROJECT_DIR/deploy/mfi/identity.pk8" "$WSTAGE/mfi/identity.pk8"
 chmod 755 "$WSTAGE/si_startup" "$WSTAGE/si"/* "$WSTAGE/hooks"/*
-chmod 644 "$WSTAGE/btstack_graft.bin" "$WSTAGE/btstack_graft.json"
+chmod 644 "$WSTAGE/btstack_graft.bin" "$WSTAGE/btstack_graft.json" "$WSTAGE/mfi/certificate.p7b" "$WSTAGE/mfi/identity.pk8"
 python3 - "$WSTAGE" <<'PYWMAN'
 import hashlib, json, sys
 from pathlib import Path

@@ -701,6 +701,8 @@ wifi_runtime_action() {
 patch_wifi() { wifi_runtime_action install; }
 
 # ---- Optional imported MFi identity for hub-less units (/mnt/app/root/hooks/mfi)
+MFI_LIB_PATH=/mnt/app/root/lib-target:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/lib/dll:/mnt/app/armle/usr/lib
+
 strip_legacy_mfi_env() {
     [ -f "$WIRELESS_ENV" ] || return 0
     grep -q 'persist/carplay/mfi/' "$WIRELESS_ENV" 2>/dev/null || return 0
@@ -717,6 +719,44 @@ strip_legacy_mfi_env() {
         { rm -f "$_mtmp"; echo "  WARN could not strip legacy MFi pins from $WIRELESS_ENV"; }
 }
 
+# Sets MFI_CHIP=present | absent | unknown.
+probe_hardware_mfi() {
+    MFI_CHIP=unknown
+    if [ -n "${CARPLAY_MFI_PROBE:-}" ]; then
+        if "$CARPLAY_MFI_PROBE" --probe-mfi >/dev/null 2>&1; then
+            MFI_CHIP=present
+        else
+            MFI_CHIP=absent
+        fi
+        return 0
+    fi
+    [ "$(uname -s 2>/dev/null)" = QNX ] || return 0
+    _wd=
+    for _c in /mnt/app/root/hooks/wireless-daemon "$RES/wireless/hooks/wireless-daemon"; do
+        [ -x "$_c" ] && { _wd=$_c; break; }
+    done
+    [ -n "$_wd" ] || return 0
+    if LD_LIBRARY_PATH="$MFI_LIB_PATH" "$_wd" --probe-mfi >/dev/null 2>&1; then
+        MFI_CHIP=present
+    else
+        MFI_CHIP=absent
+    fi
+}
+
+verify_mfi_pair() {
+    _vcert=$1; _vkey=$2
+    _chk=${CARPLAY_MFI_CHECK:-}
+    if [ -z "$_chk" ] && [ "$(uname -s 2>/dev/null)" = QNX ]; then
+        for _c in /mnt/app/root/hooks/wireless-daemon "$RES/wireless/hooks/wireless-daemon"; do
+            [ -x "$_c" ] && { _chk=$_c; break; }
+        done
+    fi
+    [ -n "$_chk" ] || return 0
+    LD_LIBRARY_PATH="$MFI_LIB_PATH" \
+        CP_MFI_CERT_FILE="$_vcert" CP_MFI_KEY_FILE="$_vkey" \
+        "$_chk" --check-mfi >/dev/null 2>&1
+}
+
 mfi_file_ok() {
     _f=$1; _cap=$2
     [ -f "$_f" ] && [ -s "$_f" ] || return 1
@@ -729,6 +769,10 @@ install_mfi_pair() {
     [ -f "$MFI_DIR/certificate.p7b" ] && [ -f "$MFI_DIR/identity.pk8" ] && _had=1
     if ! mfi_file_ok "$_src/certificate.p7b" 1280 || ! mfi_file_ok "$_src/identity.pk8" 2048; then
         echo "FAILED invalid MFi file size in $_src (cert <=1280B, key <=2048B)"
+        return 1
+    fi
+    if ! verify_mfi_pair "$_src/certificate.p7b" "$_src/identity.pk8"; then
+        echo "FAILED invalid or mismatched MFi identity in $_src (check DER cert/key pair)"
         return 1
     fi
     _ctmp=$MFI_DIR/certificate.p7b.carplay-new.$$
@@ -748,24 +792,52 @@ install_mfi_pair() {
 
 install_mfi_identity() {
     MFI_SRC=$D/mfi
+    MFI_BUNDLED=$WDIR/mfi
     MFI_LEGACY=$WIRELESS_DIR/mfi
+    probe_hardware_mfi
+    if [ "$MFI_CHIP" = present ]; then
+        if [ -d "$MFI_DIR" ] || [ -d "$MFI_LEGACY" ]; then
+            rm -rf "$MFI_DIR" "$MFI_LEGACY"
+            strip_legacy_mfi_env
+            echo "  MFi: hardware coprocessor detected -> removed unused file MFi identity (using stock MFi chip)"
+        elif [ -e "$MFI_SRC/certificate.p7b" ] || [ -e "$MFI_SRC/identity.pk8" ]; then
+            strip_legacy_mfi_env
+            echo "  MFi: hardware coprocessor detected -> skipped $MFI_SRC (file MFi not needed)"
+        else
+            strip_legacy_mfi_env
+            echo "  MFi: hardware coprocessor detected -> using stock MFi chip"
+        fi
+        return 0
+    fi
     if [ -f "$MFI_SRC/certificate.p7b" ] && [ -f "$MFI_SRC/identity.pk8" ]; then
         install_mfi_pair "$MFI_SRC" || return 1
         rm -rf "$MFI_LEGACY"
         strip_legacy_mfi_env
-        echo "  imported file MFi identity -> $MFI_DIR (activated via carplay.env)"
+        echo "  MFi: no hardware coprocessor -> imported custom MFi identity from $MFI_SRC -> $MFI_DIR (via carplay.env)"
     elif [ -e "$MFI_SRC/certificate.p7b" ] || [ -e "$MFI_SRC/identity.pk8" ]; then
         echo "  WARN $MFI_SRC holds only one MFi file (need both certificate.p7b and identity.pk8); existing MFi config kept"
     elif [ ! -f "$MFI_DIR/certificate.p7b" ] && [ ! -f "$MFI_DIR/identity.pk8" ] &&
          [ -f "$MFI_LEGACY/certificate.p7b" ] && [ -f "$MFI_LEGACY/identity.pk8" ]; then
-        install_mfi_pair "$MFI_LEGACY" || return 1
-        rm -rf "$MFI_LEGACY"
-        strip_legacy_mfi_env
-        echo "  migrated file MFi identity from $MFI_LEGACY -> $MFI_DIR"
+        if install_mfi_pair "$MFI_LEGACY"; then
+            rm -rf "$MFI_LEGACY"
+            strip_legacy_mfi_env
+            echo "  MFi: no hardware coprocessor -> migrated file MFi identity from $MFI_LEGACY -> $MFI_DIR"
+        else
+            echo "  WARN legacy MFi identity in $MFI_LEGACY failed validation; skipped migration"
+        fi
     elif [ -f "$MFI_DIR/certificate.p7b" ] && [ -f "$MFI_DIR/identity.pk8" ]; then
         rm -rf "$MFI_LEGACY"
         strip_legacy_mfi_env
-        echo "  kept existing file MFi identity in $MFI_DIR"
+        echo "  MFi: no hardware coprocessor -> kept existing file MFi identity in $MFI_DIR"
+    elif [ "$MFI_CHIP" = absent ] &&
+         [ -f "$MFI_BUNDLED/certificate.p7b" ] && [ -f "$MFI_BUNDLED/identity.pk8" ]; then
+        install_mfi_pair "$MFI_BUNDLED" || return 1
+        rm -rf "$MFI_LEGACY"
+        strip_legacy_mfi_env
+        echo "  MFi: no hardware coprocessor -> installed bundled file MFi identity -> $MFI_DIR (via carplay.env)"
+    elif [ "$MFI_CHIP" = absent ]; then
+        echo "  WARN: no hardware MFi coprocessor detected and no MFi identity files found"
+        echo "        Wireless CarPlay auth needs a CarPlay USB hub or /mod/mfi/{certificate.p7b,identity.pk8}"
     fi
     return 0
 }
