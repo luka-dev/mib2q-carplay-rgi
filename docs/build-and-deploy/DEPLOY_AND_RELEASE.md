@@ -15,10 +15,11 @@ The ZIP contains two M.I.B. folders. Copy the contents of the folder for the ope
 
 | Card location under `mod/carplay/` | Contents and destination |
 | --- | --- |
-| `root/mnt/app/root/hooks/` | Hook, renderers, atlas, startup scripts, APAC library and SCENE model. |
+| `root/mnt/app/root/hooks/` | Hook, renderers, atlas, `carplay.env`, static startup scripts, APAC library and SCENE model. |
 | `root/mnt/app/eso/hmi/lsd/jars/` | Regional Java archives. The installer selects the variant for the unit. |
+| `root/mnt/app/eso/hmi/lsd/images/` | Static MMI UI image assets (including `carplay_dolby_atmos.png`). |
 | `manifest.txt`, `build_info.txt` | Raw-copy file list and package identity, including commit, build date and audio/wireless selection. |
-| `binpatch.py` | Patches the unit’s own SI, AirPlay receiver, audio driver, display manager and MCD where the respective checks pass. |
+| `binpatch.py` | Patches the unit’s own SI, BT stack, AirPlay receiver, audio driver (`deva` or `deva_512` + `acdb_512`), display manager and MCD where the respective checks pass. |
 | `wifi_runtime.py`, `wifi/runtime/` | Wi-Fi patcher, code/state payloads and manifest. The patcher checks the resident driver and io-pkt. |
 | `wireless/` | Wireless integration included in the release ZIP. The installer checks the unit’s firmware before activation. [Firmware compatibility](../wireless-carplay/README.md#firmware-compatibility) |
 | `carplay_child.json`, `ncm/` | SI child definition and USB reconnect resources. |
@@ -39,7 +40,7 @@ For the owner-facing steps and supported firmware list, use the
 
 The installer reads the E2P train before replacing any payload file. An unreadable train or a unit outside Audi MHI2Q stops installation. An unverified Audi train and a conflicting mod each produce a warning on first detection. A repeat run in the same power cycle can acknowledge that warning. Each binary patch still uses its own compatibility checks.
 
-For 5.1 and UpMix, `gate_audio` requires both external amplifier coding and a driver marked as patched. Internal or unreadable coding selects stereo. [Amplifier support](../audio/ODIS_AMP_MAPPING.md#external-amplifier-support)
+For 5.1 / 5.1.2 and UpMix, `gate_audio` writes a single `AUDIO_AMP_MODE` (`stock`, `internal`, `external`, or `external_512`) into `/mnt/app/root/hooks/carplay.env`: external amplifier coding + `deva` selects `external` (6ch 5.1); external coding + `/HBpersistence/SWDL/amp_512` (installed by [amp_upgrade_SWUP](../../amp_upgrade_SWUP/README.txt)) atomically stages and activates the paired `deva_512` + `acdb_512` patches and selects `external_512` (8ch 5.1.2 Dolby Atmos); internal coding selects `internal` (stereo music with 48 kHz nav / 24 kHz voice rate upgrades). [Amplifier support](../audio/ODIS_AMP_MAPPING.md#external-amplifier-support)
 
 Copy the contents of `install_MoreIncredibleBash/` to the root of the M.I.B. card. The prepared folder already contains `mod/carplay/`, its manifest, and the payloads listed above.
 
@@ -126,6 +127,8 @@ Stock MU1316 P5087 lists none of them (checked against the firmware copy of `dio
 | `MessagesReceivedFromDevice` | `0x4171` | ListUpdate (recents and favorites) |
 | `MessagesSentByAccessory` | `0xA101` | VehicleStatusUpdate ([Vehicle Data To Phone](../connect-and-usb/VEHICLE_DATA_TO_PHONE.md)) |
 | `MessagesReceivedFromDevice` | `0xA100`, `0xA102` | Start/StopVehicleStatusUpdates |
+| `MessagesSentByAccessory` | `0xAD00`, `0xAD02`, `0xAD03` | AppLinks discovery (`StartAppLinks`, `StopAppLinks`, `RequestAppLinkIcon`) |
+| `MessagesReceivedFromDevice` | `0xAD01`, `0xAD04` | AppLinks catalog updates and icon transfer setup |
 | `"nmea"` | bit `0x08` ORed in (`0x0003` → `0x000B`) | PASCD / VehicleSpeedData advertised; the hook sends the sentences |
 
 Without the telephony IDs the call screen still works (it comes from stock `DSICarplay`); only the cluster's recents/favorites lists, hold/resume and mic mute are missing. If iOS rejects the telephony IDs in Identify, Cinemo removes them from its identification pool by itself and continues (`OnIdentificationRejected`, `libNmeVfs.so@0xE438C`). **[decompile]**
@@ -149,8 +152,8 @@ python3 - dio_manager.json <<'PY'
 import re, sys
 path = sys.argv[1]
 text = open(path).read()
-add = {"MessagesSentByAccessory": ["0x5200", "0x5203", "0x415B", "0x415C", "0x415D", "0x415F", "0x4160", "0x4170", "0xA101"],
-       "MessagesReceivedFromDevice": ["0x5201", "0x5202", "0x5204", "0x4171", "0xA100", "0xA102"]}
+add = {"MessagesSentByAccessory": ["0x5200", "0x5203", "0x415B", "0x415C", "0x415D", "0x415F", "0x4160", "0x4170", "0xA101", "0xAD00", "0xAD02", "0xAD03"],
+       "MessagesReceivedFromDevice": ["0x5201", "0x5202", "0x5204", "0x4171", "0xA100", "0xA102", "0xAD01", "0xAD04"]}
 for key, ids in add.items():
     m = re.search(r'"%s"\s*:\s*\[([^\]]*)\]' % key, text)
     have = [h.upper() for h in re.findall(r'"(0x[0-9A-Fa-f]+)"', m.group(1))]

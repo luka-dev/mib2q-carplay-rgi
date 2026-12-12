@@ -47,15 +47,15 @@ Sources: `ARCHITECTURE`, `DEPLOYMENT`
 
 ## 🎵 Audio runtime
 
-The current stereo renderer is SCENE with the fine mask net c. Both buffered stereo and realtime media can enter it; discrete APAC 5.1 follows the reorder path. Live MMI settings control UpMix and Spatial Audio. The installer keeps internal amplifiers on stock stereo; all supported external amplifier families use the six-channel path, including confirmed B&O and Bose support.
+The current stereo renderer is SCENE with the fine mask net c. Both buffered stereo and realtime media can enter it; discrete APAC 5.1 and 5.1.2 Dolby Atmos (`external_512`) follow the reorder/passthrough path. Live MMI settings control Spatial Audio, UpMix, and per-source **Sound processing** profiles (**General**, **CarPlay 2.0**, **CarPlay 5.1**, and **CarPlay 5.1.2** on `external_512`). The installer writes a single hardware profile `AUDIO_AMP_MODE` (`stock`, `internal`, `external`, or `external_512`) into `/mnt/app/root/hooks/carplay.env`: internal amplifiers stay on stock stereo music (with 48 kHz nav / 24 kHz voice rate upgrades), stock external amplifiers (B&O and Bose confirmed) use the 6-channel path, and B&O J525 amplifiers running [amp_upgrade_SWUP](../../amp_upgrade_SWUP/README.txt) use the 8-channel 5.1.2 path.
 
 ```mermaid
 flowchart LR
   accTitle: Current audio architecture
-  accDescr: Stereo media enters the scene renderer and discrete multichannel audio follows a separate reorder path, both feeding external amplifier PCM6.
+  accDescr: Stereo media enters the scene renderer and discrete multichannel audio follows a separate reorder path, both feeding external amplifier PCM6 or PCM8.
   stereo[Stereo media] --> scene[SCENE and mask net c]
-  discrete[APAC 5.1] --> reorder[Channel reorder]
-  scene --> pcm[PCM6 to external amplifier]
+  discrete[APAC 5.1 / 5.1.2] --> reorder[Channel reorder / passthrough]
+  scene --> pcm[PCM6 / PCM8 to external amplifier]
   reorder --> pcm
 ```
 
@@ -63,7 +63,7 @@ See [current audio runtime](../audio/STEREO_TO_5_1_UPMIX.md), [amplifier compati
 
 ## ⚙️ Native hook: a module table over framework seams
 
-[hook/main.c](../../hook/main.c) registers optional `wireless` first, then `rgd`, `coverart`, `altscreen`, `telephony`, `vehicle`, `decoder_optimize`, and `audio` plus `upmix_level` when `HOOK_AUDIO=1`. The framework never names a module. It registers the table in order through one `pthread_once` at the **first real Cinemo boundary** (`hook/framework/hook_framework.c`) and logs one WARN, `lazy runtime init complete (constructor-free; first Cinemo boundary)`. It tears the table down in reverse from its destructor. There is no ELF constructor, and the build enforces that ([Build System](../build-and-deploy/BUILD_SYSTEM.md)). **[code]**
+[hook/main.c](../../hook/main.c) registers optional `wireless` first, then `rgd`, `coverart`, `applinks`, `altscreen`, `telephony`, `vehicle`, `media_nav`, optional `cursor-pinch` / `cursor-overlay`, `decoder_optimize`, and `audio` plus `upmix_level` when `HOOK_AUDIO=1`. The framework never names a module. It registers the table in order through one `pthread_once` at the **first real Cinemo boundary** (`hook/framework/hook_framework.c`) and logs one WARN, `lazy runtime init complete (constructor-free; first Cinemo boundary)`. It tears the table down in reverse from its destructor. There is no ELF constructor, and the build enforces that ([Build System](../build-and-deploy/BUILD_SYSTEM.md)). **[code]**
 
 Each module declares its needs in one `hook_module_def_t` next to its code (`hook/framework/hook_framework.h`):
 
@@ -86,11 +86,14 @@ The three AirPlay entry points that more than one module wants (`AirPlayReceiver
 | `audio` (optional) | high | Audio messages, setup/info/teardown and control |
 | `routeguidance` | normal | Identify, route messages, state and transport send |
 | `altscreen` | normal | Identify, setup/info/teardown and control |
+| `media_nav` | normal | Media/navigation console key routing and active app tracking |
 | `coverart` | low | Transport receive/reset and wireless file transfer |
+| `applinks` | low | iAP2 AppLinks discovery (`0xAD00..0xAD04`) and app icon caching |
 | `telephony` | low | Phone messages and state |
 | `vehicle` | low | Identify, vehicle messages and state |
+| `cursor-pinch` / `cursor-overlay` (optional) | low | MMI touchpad cursor overlay and two-finger pinch/drag |
 | `decoder_optimize` | last | Decoder lifecycle |
-| `upmix_level` (optional) | low | Live audio settings bus |
+| `upmix_level` (optional) | low | Live audio settings bus (`CMD_UPMIX`, `CMD_SPATIAL`, `CMD_AUDIO_CFG`) |
 
 The authoritative registrations and priorities are in [main.c](../../hook/main.c) and each module's `hook_module_def_t`; registration order and callback priority are distinct.
 
@@ -221,7 +224,7 @@ Sources: `ARCHITECTURE`, `STOCK_INTEGRATION_SEAM_AUDIT`
 
 | Process | Owner | Rule |
 |---|---|---|
-| `carplay_startup.sh` | smartphone_integrator child | Writes its generation to the owner file atomically (stage file + `mv`, `deploy/smartphone_integrator/carplay_startup.sh`), forks the monitor with `LD_PRELOAD=` cleared, exports `LD_PRELOAD` and `exec`s `dio_manager` so SI keeps the exact PID for its watchdog |
+| `carplay_startup.sh` | smartphone_integrator child | Sources `/mnt/app/root/hooks/carplay.env` (static config + `AUDIO_AMP_MODE`), writes its generation to the owner file atomically (stage file + `mv`, `deploy/smartphone_integrator/carplay_startup.sh`), forks the monitor with `LD_PRELOAD=` cleared, exports `LD_PRELOAD` and `exec`s `dio_manager` so SI keeps the exact PID for its watchdog |
 | `carplay_monitor.sh` | its own generation | Acts only while the owner file holds its dio PID and that PID is alive; waits 1 s before any `pidin`/EGL work so dio's 10 s SI startup budget is untouched; starts or adopts `altscreen_render` then `maneuver_render`; re-checks every 2 s; caps logs every 150 ticks (`carplay_monitor.sh`) |
 | Renderers | the generation monitor | Launched with `LD_PRELOAD=` and `GRAPHICS_ROOT=/proc/boot` (`carplay_monitor.sh`). When dio exits the monitor **leaves them running** for the next generation to adopt. Never add them as `servicemgr external:true` services |
 | `carplay_cleanup.sh` | SI `cleanupScript` | Does not know which generation it serves, so it only runs Audi's stock `/etc/scripts/carplay_cleanup.sh` for mdnsd/PPS (`carplay_cleanup.sh`); never overwrite that stock script |

@@ -85,20 +85,27 @@ valid queued state. See [Input commands](../altscreen-and-video/ALTSCREEN_INPUT_
 
 **Vehicle data goes the other way.** `CMD_VEHICLE 0x0118` (Java → hook, binary, little-endian, 14 bytes) is `[u8 version 1][u8 valid bits: speed, gear, range, temperature, warning][u16 speed cm/s][u8 gear 0 unknown / 1 D / 2 R / 3 N / 4 P][u16 range km][i16 outside temperature 0.1 °C][u8 range warning][u32 Java ms]`, sent every 200 ms by `VehicleDataModule`; `hook/vehicle` turns it into `$PASCD` and VehicleStatusUpdate. Conversely, `EVT_VEHICLE_STATUS_SUB 0x0046` (hook → Java, sticky binary `[u8 want_mask]`) reports when the phone's `StartVehicleStatusUpdates` (`0xA100`) subscribes to `RangeWarning` (`VEH_WANT_WARNING = 0x04`) so `CarPlayFuelSearch` can suppress the native low-fuel popup while CarPlay guides. See [Vehicle Data To Phone](../connect-and-usb/VEHICLE_DATA_TO_PHONE.md). **[code]**
 
-**CarPlay settings are persisted by Java.** `CarPlaySettingsUi` uses `IStorageAccess`, namespace `1009`, and writes `/tmp/carplay_settings` at HMI start and after changes. The current production serializer writes all seven fields below; its two-argument overload retains the older audio-only format for compatibility/tests.
+**AppLinks and live audio format ride the same bus.** `EVT_APPLINKS_CATALOG 0x0047` (sticky text) delivers the connected iPhone's CarPlay app list (`state`, `count`, `p.<name>`, `a.<i>=cat|hash|bundle|path|name`) discovered via iAP2 `0xAD00..0xAD02`; `EVT_APPLINKS_ICON 0x0048` delivers cached app icon paths (`bundle`, `hash`, `path`) fetched via `0xAD03..0xAD04` + FileTransfer `setup_type=8`; Java requests a catalog refresh or on-demand icon download via `CMD_APPLINKS_REFRESH 0x011F` (`[u8 mode=1]` or ASCII bundle ID). `EVT_AUDIO_FORMAT 0x0049` (sticky binary `[u8 fmt]`: `0=none`, `1=2.0`, `2=5.1`, `3=5.1.2`) reports the live decoded audio stream format so `SoundProcessingProfiles` switches the active profile and the Now Playing drawer updates its format badge (`[2.0]` / `[5.1]` / Dolby Double-D icon). Conversely, `CMD_AUDIO_CFG 0x011E` (Java → hook, binary `[u8 height20 0/1][u8 height51 0/1]`) toggles height synthesis for CarPlay 2.0 and CarPlay 5.1 on `external_512` systems. **[code]**
+
+**CarPlay settings and Sound processing profiles are persisted by Java.** `CarPlaySettingsUi` and `SoundProcessingProfiles` share `IStorageAccess`, namespace `1009` (registered in `FlushValuesDict`). `CarPlaySettingsUi` also writes `/tmp/carplay_settings` at HMI start and after changes, and pushes live snapshots to the wireless daemon on `127.0.0.1:19811` (`CarPlaySettingsServer`).
 
 | Key | Persisted field | Values / delivery |
 | --- | --- | --- |
 | 1000 | `upmix` | 0 Off, 1 Normal, 2 Intense; `CMD_UPMIX 0x0119`, one byte |
-| 1001 | `spatial` | 0 Off, 1 On; `CMD_SPATIAL 0x011A`, one byte |
+| 1001 | `spatial` | 0 Off, 1 On (5.1 or 5.1.2 on `external_512`); `CMD_SPATIAL 0x011A`, one byte |
 | 1002 | `altscreen` | 0 Off, 1 On; first byte of `CMD_ALT_CFG` |
 | 1003 | `alt_url` | 0 Hide cards when guiding, 1 Always show; second byte |
 | 1004 | `alt_layout` | 0 Left, 1 Center, 2 Right; third byte |
 | 1005 | `rgi` | 0 Off, 1 On; Java route-guidance policy |
 | 1006 | `rgi_far` | 0 Always next turn, 1 Straight arrow when far, 2 Hidden until the turn is near; Java route-guidance policy |
+| 1008 | `sound_processing` | 0 Off, 1 On; General profile **Sound processing** toggle (`SoundProcessingProfiles`) |
+| 1010–1011, 1015 | `wireless_carplay`, `usb_carplay`, `wifi_internet` | 0 Off, 1 On; connection settings |
+| 1014, 1016 | `touchpad_mode`, `cursor_speed` | Touchpad Cursor/D-pad mode and speed preset (`0..3`) |
+| 1019–1025 | `key_action[0..5]`, `key_hold` | Console button assignments (`MENU`, `NAV`, `MEDIA`, `TEL`, `RADIO`) and **Hold Key for Car Function** |
 | 1026 | `rgi_far_timing` | 0 Early (1500/3000 m), 1 Medium (750/2000 m), 2 Late (350/1600 m); Java route-guidance policy |
+| 1028–1034 | `SoundProcessingProfiles` | Per-source Sound processing profiles (`1028` General surround, `1029` General 3D, `1030` CP 2.0 surround, `1031` CP 2.0 height/3D, `1032` CP 5.1 surround, `1033` CP 5.1 height/3D, `1034` CP 5.1.2 height level; `1027` reserved) |
 
-`CMD_ALT_CFG 0x011B` is **three bytes**: `[enable, url_mode, layout]`; the native handler rejects payloads shorter than three bytes. RGI policy also invokes Java module callbacks; do not invent a separate native command for it. `spa_settings_reload()` restores audio boot values, while AltScreen reads its own fields. See [current audio controls](../audio/STEREO_TO_5_1_UPMIX.md#mmi-level), [CarPlaySettingsUi.java](../../java_patch/com/luka/carplay/connectivity/CarPlaySettingsUi.java) and `cfg_on_cmd` in [altscreen_hook.c](../../hook/altscreen/altscreen_hook.c). **[code]**
+`CMD_ALT_CFG 0x011B` is **three bytes**: `[enable, url_mode, layout]`; the native handler rejects payloads shorter than three bytes. RGI policy also invokes Java module callbacks; do not invent a separate native command for it. `spa_settings_reload()` restores audio boot values, while AltScreen reads its own fields. See [current audio controls](../audio/STEREO_TO_5_1_UPMIX.md#mmi-level), [CarPlaySettingsUi.java](../../java_patch/com/luka/carplay/connectivity/CarPlaySettingsUi.java), [SoundProcessingProfiles.java](../../java_patch/com/luka/carplay/tone/SoundProcessingProfiles.java) and `cfg_on_cmd` in [altscreen_hook.c](../../hook/altscreen/altscreen_hook.c). **[code]**
 
 ---
 

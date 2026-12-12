@@ -1,29 +1,30 @@
 # Stereo to 5.1 Upmix
 
-The stereo renderer is **SCENE**, with the fine mask net c. It supplies six-channel media for supported external amplifiers and is controlled live from MMI.
+The stereo renderer is **SCENE**, with the fine mask net c. It supplies six-channel media for stock external amplifiers (`external`) and eight-channel media with optional **Height effect** (`clear_512`) for upgraded B&O J525 5.1.2 amplifiers (`external_512`), controlled live from MMI.
 
 ## 🧭 Audio paths
 
 | Input | Processing | Output |
 | --- | --- | --- |
-| Buffered type 103, stereo AAC or supported decoded stereo | SCENE, controlled by the MMI UpMix setting | Six-channel PCM; Off keeps L/R only |
-| Buffered type 103, APAC 5.1 with Spatial Audio enabled | Reorder decoded channels; bypass stereo synthesis | Discrete `L R C LFE Ls Rs` |
-| APAC 5.1 with the live Spatial Audio setting disabled | Fold to stereo, then follow the UpMix setting | Stereo or synthesized six-channel PCM |
-| Realtime type 100, media stereo | Separate SCENE instance, subject to media ownership and deadline guards | Six-channel PCM or L/R fallback |
+| Buffered type 103, stereo AAC or supported decoded stereo | SCENE, controlled by the MMI UpMix setting (plus optional **Height effect** on `external_512`) | Six- or eight-channel PCM; Off keeps L/R only |
+| Buffered type 103, APAC 5.1 with Spatial Audio enabled | Reorder decoded channels; bypass stereo synthesis (optional **Height effect** synthesizes TFL/TFR on `external_512`) | Discrete `L R C LFE Ls Rs` (6ch) or + `TFL TFR` (8ch) |
+| Buffered type 103, APAC 5.1.2 with Spatial Audio enabled (`external_512`) | Discrete 8-channel reorder; bypass stereo synthesis | Discrete `L R C LFE Ls Rs TFL TFR` (8ch) |
+| APAC 5.1 / 5.1.2 with the live Spatial Audio setting disabled | Fold to stereo, then follow the UpMix setting | Stereo or synthesized multichannel PCM |
+| Realtime type 100, media stereo | Separate SCENE instance, subject to media ownership and deadline guards | Six- or eight-channel PCM or L/R fallback |
 | Calls, Siri and announcements | Dedicated voice/announcement routes | No music upmix |
-| Internal amplifier | Installer disables the six-channel path | Stock stereo |
+| Internal amplifier | Installer sets `AUDIO_AMP_MODE=internal` (stereo music, rate upgrades only) | Stock stereo |
 
-The type-103 offer is `[65,23]`: APAC 5.1 and AAC-LC stereo. The inline magic cookie selects the decoder; decoded geometry selects processing. Index 66 / 5.1.2 remains experimental and is not enabled by the standard startup configuration. See [Discrete 5.1 Routing](DISCRETE_5_1_ROUTING.md) and [Buffered Audio Path](BUFFERED_AUDIO_PATH.md).
+On stock external amplifiers (`external`), the type-103 offer is `[65, 23]` (APAC 5.1 and AAC-LC stereo). On upgraded B&O 5.1.2 systems (`external_512`), the offer is `[66, 65, 23]` (APAC 5.1.2 Dolby Atmos, APAC 5.1, and AAC-LC stereo). The inline magic cookie selects the decoder; decoded geometry selects processing and publishes the active format (`EVT_AUDIO_FORMAT`) so Java switches the matching **Sound processing** profile automatically. See [Discrete 5.1 Routing](DISCRETE_5_1_ROUTING.md) and [Buffered Audio Path](BUFFERED_AUDIO_PATH.md).
 
 ```mermaid
 flowchart LR
   accTitle: Current CarPlay audio processing
-  accDescr: Buffered audio is decoded and either reordered from discrete 5.1 or synthesized from stereo. Realtime media has a separate scene instance. Music goes to the external amplifier while voice retains its dedicated routes.
+  accDescr: Buffered audio is decoded and either reordered from discrete 5.1 or 5.1.2 or synthesized from stereo. Realtime media has a separate scene instance. Music goes to the external amplifier while voice retains its dedicated routes.
   buffered[Buffered type 103] --> decode[Decode to float32 by inline cookie]
-  decode --> discrete[Discrete 5.1 reorder + SoundCheck]
+  decode --> discrete[Discrete 5.1 / 5.1.2 reorder + SoundCheck]
   decode --> scene[SCENE on unscaled float32 -> SoundCheck gain -> float cabin guard]
   realtime[Realtime media type 100] --> guarded[SCENE S16->S32 with ownership, deadline and float cabin guards]
-  discrete --> amp[S32 PCM6 to external amplifier]
+  discrete --> amp[S32 PCM6 / PCM8 to external amplifier]
   scene --> amp
   guarded --> amp
   voice[Calls and announcements] --> route[Dedicated voice routes]
@@ -33,7 +34,7 @@ flowchart LR
 
 <a id="mmi-level"></a>
 
-**CarPlay UpMix** has three values: **Off, Normal, Intense**. Java persists the selection and sends `CMD_UPMIX` (`0x0119`) to the hook. **Spatial Audio** uses `CMD_SPATIAL` (`0x011A`). These are separate settings: disabling discrete spatial playback does not by itself disable stereo upmix.
+**CarPlay UpMix** has three values: **Off, Normal, Intense**. Java persists the selection and sends `CMD_UPMIX` (`0x0119`) to the hook. **Spatial Audio** uses `CMD_SPATIAL` (`0x011A`). On `external_512` systems, the **Height effect** toggles in **Sound processing → CarPlay 2.0 / CarPlay 5.1** send `CMD_AUDIO_CFG` (`0x011E`, `[height20, height51]`), while **Height level** in **CarPlay 5.1.2** trims the discrete overhead speaker gain (`Off / Low (0 dB) / Medium (+3 dB) / High (+6 dB)`). These are independent settings: disabling discrete spatial playback does not by itself disable stereo upmix.
 
 `hook/audio/upmix_level.c` reloads `/tmp/carplay_settings` at initialization and session/stream boundaries. Level changes are applied by the audio render paths; they do not directly mutate a worker's engine from the bus thread. Once the Off fade finishes, the renderer skips scene and mask computation and preserves its dry-path latency, with output `L,R,0,0,0,0`.
 
@@ -70,17 +71,22 @@ The values above are the compiled runtime calibration. The [scene algorithm](UPM
 
 ## ⚙️ Startup configuration
 
-The standard startup exports:
+All runtime audio flags live in the single shared configuration file `/mnt/app/root/hooks/carplay.env` ([carplay.env](../../deploy/smartphone_integrator/carplay.env)), sourced by the static startup scripts. The installer (`gate_audio` in [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh)) writes a single hardware profile line, `AUDIO_AMP_MODE`, from which `carplay.env` derives the hook exports:
 
 ```sh
-export AUDIO_SPATIAL=1
-export AUDIO_SPATIAL_ATMOS=0
-export AUDIO_SPATIAL_ATMOS_MODE=downmix
+# Written by installer gate_audio: stock | internal | external | external_512
+export AUDIO_AMP_MODE=external      # or external_512 on J525 5.1.2 systems
+
+# Derived automatically in carplay.env:
+#   external     -> AUDIO_DEVA_PATCHED=1, AUDIO_EXTERNAL_AMP=1, AUDIO_SPATIAL=1,
+#                   AUDIO_SPATIAL_ATMOS=0, AUDIO_SPATIAL_ATMOS_MODE=downmix, AUDIO_UPMIX_PROFILE=stock_51
+#   external_512 -> AUDIO_DEVA_PATCHED=1, AUDIO_EXTERNAL_AMP=1, AUDIO_SPATIAL=1,
+#                   AUDIO_SPATIAL_ATMOS=1, AUDIO_SPATIAL_ATMOS_MODE=passthrough, AUDIO_UPMIX_PROFILE=clear_512
 export AUDIO_SCENE_MASK_BLOB="$H/scene_masknet_c.bin"
 export AUDIO_SPATIAL_CODEC_LIB="$H/libcarplay_apac.so"
 ```
 
-The installer gates `AUDIO_SPATIAL` for the detected amplifier. All supported external amplifier families use the six-channel route; **B&O and Bose are confirmed**. An internal amplifier stays on stock stereo. See [amplifier compatibility](ODIS_AMP_MAPPING.md#external-amplifier-support) and the installer functions `read_amp` / `gate_audio` in [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh).
+All supported external amplifier families use the six-channel `external` route (**B&O and Bose are confirmed**); B&O J525 amplifiers upgraded with [amp_upgrade_SWUP](../../amp_upgrade_SWUP/README.txt) automatically select `external_512` (eight-channel discrete 5.1.2 + `clear_512` UpMix calibration). Internal amplifiers stay on `internal` (stock stereo music). See [amplifier compatibility](ODIS_AMP_MAPPING.md#external-amplifier-support).
 
 `AUDIO_SCENE_MASK_BLOB` selects the scene engine’s model file. Use MMI for bypass and level; the scene calibration is compiled into the runtime. Diagnostic buffering controls are a separate interface; see [Buffered Audio Path](BUFFERED_AUDIO_PATH.md).
 

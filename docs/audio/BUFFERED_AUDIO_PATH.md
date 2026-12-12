@@ -20,7 +20,7 @@ Newer VAG stacks were checked first and have no 103 receiver: MPR3 AirPlay 450.1
 
 ## 🎯 What ships today
 
-`AUDIO_SPATIAL=1` and `AUDIO_SPATIAL_ATMOS=0` select the standard `[65,23]` offer: APAC 5.1 and AAC-LC/48 kHz stereo. Secondary index 23 is fixed in the current policy. Startup policy is read at process initialization; the MMI Spatial Audio and UpMix settings can also change playback live through `/tmp/carplay_settings` and bus commands. See [current controls](STEREO_TO_5_1_UPMIX.md#mmi-level).
+With `AUDIO_AMP_MODE=external` (`AUDIO_SPATIAL=1`, `AUDIO_SPATIAL_ATMOS=0` via `carplay.env`), the hook selects the `[65, 23]` offer: APAC 5.1 and AAC-LC/48 kHz stereo. With `AUDIO_AMP_MODE=external_512` (`AUDIO_SPATIAL=1`, `AUDIO_SPATIAL_ATMOS=1`, `AUDIO_SPATIAL_ATMOS_MODE=passthrough`), the hook selects `[66, 65, 23]`: APAC 5.1.2 Dolby Atmos, APAC 5.1, and AAC-LC/48 kHz stereo. Secondary index 23 is fixed in the current policy. Startup policy is read at process initialization; the MMI Spatial Audio, UpMix and per-source Sound processing settings also control playback live through `/tmp/carplay_settings` and bus commands. See [current controls](STEREO_TO_5_1_UPMIX.md#mmi-level).
 
 The private dispatcher seam is fingerprinted: VA/prologue data lives in
 `spa103_private_profiles` in `hook/audio/audio_hook.c`. The supported profiles are

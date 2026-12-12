@@ -1,10 +1,10 @@
 <a id="mhi2q-carplay-cluster-integration"></a>
 
-# Wireless CarPlay, Virtual Cockpit maps and 5.1 sound for Audi MHI2Q
+# Wireless CarPlay, Virtual Cockpit maps and 5.1 / 5.1.2 Dolby Atmos sound for Audi MHI2Q
 
 - **Wireless CarPlay without a dongle.** Leave your iPhone in your pocket. On a compatible factory MMI, the car’s own Bluetooth and Wi-Fi handle the connection. Wired CarPlay remains available over USB.
 - **Your route in the Virtual Cockpit.** Keep the CarPlay map and next turn behind the steering wheel while the centre screen shows your music. On cars with a head-up display, turn arrows and lane guidance also appear on the windshield.
-- **Surround sound through your Audi speakers.** Hear supported Apple Music Spatial Audio tracks in 5.1. For stereo tracks, UpMix keeps vocals up front and spreads ambience around the cabin. Both features use a compatible external amplifier, including B&O and Bose systems.
+- **Surround and discrete 5.1.2 Dolby Atmos through your Audi speakers.** Hear supported Apple Music Spatial Audio tracks in 5.1 on stock external amplifiers (B&O / Bose), or discrete 8-channel **5.1.2 Dolby Atmos** on upgraded B&O J525 amplifiers ([`amp_upgrade_SWUP/`](amp_upgrade_SWUP/README.txt)). For stereo tracks, UpMix keeps vocals up front and spreads ambience around the cabin, with per-source **Sound processing** profiles in the MMI.
 
 <p align="center">
   <img src="assets/gallery/vc_full_map.jpeg" alt="Google Maps fills the Audi Virtual Cockpit, with the next turn above the speedometer" width="840" />
@@ -15,7 +15,7 @@ One installer includes all features. Availability depends on your MMI firmware a
 
 <a id="contents"></a>
 
-[Wireless CarPlay](#wireless-carplay) · [Virtual Cockpit and HUD](#virtual-cockpit-and-hud) · [5.1 audio and UpMix](#audio-and-upmix) · [MMI touchpad and console buttons](#mmi-touchpad-and-console-buttons)
+[Wireless CarPlay](#wireless-carplay) · [Virtual Cockpit and HUD](#virtual-cockpit-and-hud) · [5.1 / 5.1.2 audio and UpMix](#audio-and-upmix) · [MMI touchpad and console buttons](#mmi-touchpad-and-console-buttons)
 
 [Compatibility](#requirements) · [Install](#install-with-mib) · [CarPlay settings](#mmi-settings) · [Troubleshooting](#logging) · [Uninstall](#uninstall) · [Build and documentation](#build)
 
@@ -91,26 +91,49 @@ connection. [Wired measurements](docs/altscreen-and-video/WIRED_PERFORMANCE_2026
 ### 🔊 Spatial Audio (5.1 / 5.1.2 Dolby Atmos), UpMix and Sound Processing
 
 <p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/audio.png" alt="MMI CarPlay audio settings showing the Spatial Audio checkbox and UpMix set to Normal" width="49%" />
+  <img src="assets/gallery/mmi_carplay_settings/audio.png" alt="MMI CarPlay audio settings showing Spatial Audio enabled with the Dolby icon and UpMix set to Normal" width="49%" />
   <img src="assets/gallery/spatial_audio_now_playing.jpeg" alt="Apple Music Now Playing during Spatial Audio playback" width="45%" />
 </p>
 
 - **Spatial Audio (5.1 and discrete 5.1.2 Dolby Atmos).** Supported Apple Music Spatial Audio /
   Dolby Atmos tracks play natively over the buffered stream — 5.1 on stock external amplifiers,
   or full discrete 8-channel **5.1.2** (front, centre, LFE, surround and discrete height channels)
-  on B&O J525 amplifiers running the companion 5.1.2 firmware (`amp_upgrade_SWUP/`). The MMI
-  Now Playing drawer displays a live format indicator (`[2.0]`, `[5.1]`, or the monochrome Dolby
-  Double-D icon for discrete `5.1.2`).
+  on B&O J525 amplifiers running the companion 5.1.2 firmware ([`amp_upgrade_SWUP/`](amp_upgrade_SWUP/README.txt),
+  reversible via [`amp_rollback_SWUP/`](amp_rollback_SWUP/README.txt)). The MMI Now Playing drawer
+  displays a live format indicator (`[2.0]`, `[5.1]`, or the monochrome Dolby Double-D icon for
+  discrete `5.1.2`).
 - **UpMix for ordinary music.** Expands stereo music from apps such as Spotify and YouTube Music
   into multichannel surround sound (`SCENE` + mask-net DSP). Vocals stay focused at the front,
   while instruments and ambience extend around the cabin (including optional **Height effect**
   on 5.1.2 systems). Choose **Off**, **Normal** or **Intense**.
-- **Per-source Sound processing profiles.** In the MMI's **Sound effects -> Sound processing**
+- **Per-source Sound processing profiles.** In the MMI's **Sound → Sound effects → Sound processing**
   submenu, configure separate amplifier and DSP profiles for **General** (Radio, Media, BT),
   **CarPlay 2.0**, **CarPlay 5.1**, and **CarPlay 5.1.2** — switching smoothly between formats
   without amplifier DSP mute dropouts, and automatically falling back to **General** on any
   non-CarPlay source or disconnect.
 - **Normal voice audio.** Calls, Siri and navigation prompts keep their normal voice playback.
+
+#### Per-source Sound processing profiles
+
+<p align="center">
+  <img src="assets/gallery/mmi_carplay_settings/sound_menu.png" alt="Audi MMI Sound: Entertainment menu with Sound effects and CarPlay settings shortcut" width="48%" />
+  <img src="assets/gallery/mmi_carplay_settings/sound_effects.png" alt="Audi MMI Sound effects menu with Focus and Sound processing" width="48%" />
+</p>
+
+<p align="center">
+  <img src="assets/gallery/mmi_carplay_settings/sound_processing.png" alt="Sound processing profiles list showing General, CarPlay 2.0, CarPlay 5.1 and CarPlay 5.1.2 with the Dolby icon" width="48%" />
+  <img src="assets/gallery/mmi_carplay_settings/sound_processing_general.png" alt="General Sound processing profile with Sound processing switch, Surround level rotary icon and 3D effect" width="48%" />
+</p>
+
+<p align="center">
+  <img src="assets/gallery/mmi_carplay_settings/sound_processing_surround_rotary.png" alt="Native Audi MMI Surround level rotary dial from Off to Max" width="48%" />
+  <img src="assets/gallery/mmi_carplay_settings/sound_processing_cp20.png" alt="CarPlay 2.0 Sound processing profile with UpMix, disabled Surround level hint and Height effect" width="48%" />
+</p>
+
+<p align="center">
+  <img src="assets/gallery/mmi_carplay_settings/sound_processing_cp51.png" alt="CarPlay 5.1 Sound processing profile with Surround level and Height effect" width="48%" />
+  <img src="assets/gallery/mmi_carplay_settings/sound_processing_cp512.png" alt="CarPlay 5.1.2 Sound processing profile with Height level dropdown (Off, Low, Medium, High)" width="48%" />
+</p>
 
 Cars with the MMI's built-in amplifier use stereo. **Spatial Audio** and **UpMix** stay
 visible and greyed out. On a car with an external amplifier, the controls become available
@@ -125,10 +148,15 @@ See [audio documentation](docs/audio/README.md) for the audio processing and
 
 ### 📞 Calls, App Shortcuts and everyday controls
 
-- **Assign CarPlay apps to console favourite buttons (1–8).** Under **CarPlay settings ->
-  Assign app to favourite**, browse the live list of CarPlay apps from the connected iPhone and
+- **Assign CarPlay apps to console favourite buttons (1–8).** Under **CarPlay settings →
+  Assign App to Favorite**, browse the live list of CarPlay apps from the connected iPhone and
   press-and-hold any physical preset button `1–8` to pin that app (with its native app icon in
   the MMI preset bar) for one-touch launching.
+
+<p align="center">
+  <img src="assets/gallery/mmi_carplay_settings/controls_assign_entry.png" alt="CarPlay settings Controls showing Hold Key for Car Function and Assign App to Favorite" width="48%" />
+  <img src="assets/gallery/mmi_carplay_settings/assign_app.png" alt="Assign App to Favorite submenu listing CarPlay apps with rounded icons" width="48%" />
+</p>
 
 - **Calls on the Virtual Cockpit phone tab.** See the caller's name and number, call status,
   timer, recent calls and favourites. Answer, reject or end calls from the steering wheel;
@@ -172,7 +200,7 @@ visible as you aim.
 
 <p align="center">
   <a href="assets/gallery/mmi_touch_cursor_keyboard.mp4"><img src="assets/gallery/mmi_touch_cursor_keyboard.webp" alt="A white ring cursor moving between letters on the CarPlay keyboard" width="35%" /></a>
-  <a href="assets/gallery/mmi_carplay_settings/controls.png"><img src="assets/gallery/mmi_carplay_settings/controls.png" alt="MMI Controls menu with Touchpad Mode set to Cursor, Cursor Speed set to Normal and Console Keys Open CarPlay enabled" width="61%" /></a>
+  <a href="assets/gallery/mmi_carplay_settings/controls.png"><img src="assets/gallery/mmi_carplay_settings/controls.png" alt="MMI Controls menu with Touchpad Mode set to Cursor, Cursor Speed set to Normal and per-key console button assignments" width="61%" /></a>
 </p>
 
 To drag, place two fingers on the pad and slide them together. The drag starts at
@@ -202,7 +230,6 @@ is connected, a short press opens the CarPlay screen you chose for that button:
 | Console button | Default |
 | --- | --- |
 | **MENU** | Off |
-| **BACK** | Off |
 | **NAV/MAP** | Maps |
 | **MEDIA** | Media App |
 | **TEL** | Phone |
@@ -216,9 +243,6 @@ to **CarPlay Home**.
 it does its usual Audi function instead, so MENU still reaches the MMI menu. The CarPlay
 screen then opens when you release the button. Turn the setting off to open it the moment
 you press.
-
-BACK reaches the mod only on the CarPlay screen. A BACK assignment applies there, and
-**Off** leaves it as CarPlay's Back.
 
 An update keeps what you had: buttons follow the earlier **Console Keys Open CarPlay** and
 **RADIO Key Opens Radio** switches until you change them.
@@ -248,7 +272,7 @@ Then check the equipment for the features you want.
 | --- | --- |
 | Wireless CarPlay | Factory wired CarPlay and compatible MMI software. [Checked firmware](docs/wireless-carplay/README.md#firmware-compatibility) |
 | Cluster map and directions | A compatible Audi Virtual Cockpit. The G24 cluster lacks the layout used for the map. Windshield directions also require a head-up display. |
-| 5.1 music and stereo UpMix | A compatible external amplifier, including B&O or Bose. Cars with the MMI’s built-in amplifier play in stereo. |
+| 5.1 / 5.1.2 music and stereo UpMix | A compatible external amplifier (B&O or Bose) for 5.1 and stereo UpMix. Discrete 5.1.2 Dolby Atmos also requires a B&O J525 amplifier running the companion [`amp_upgrade_SWUP/`](amp_upgrade_SWUP/README.txt) firmware. Cars with the MMI’s built-in amplifier play in stereo. |
 
 | Region | Firmware recognised by the current installer |
 | --- | --- |
@@ -364,12 +388,25 @@ highlight **Audi smartphone interface**, push the rotary knob **to the right** a
 
 | Setting | What it does |
 | --- | --- |
-| **Spatial Audio** — On / Off | Enables multichannel playback in supported apps. Reconnect the iPhone for the new audio format. |
+| **Spatial Audio** — On / Off | Enables multichannel playback (5.1, or discrete 5.1.2 Dolby Atmos on upgraded B&O J525 amplifiers) in supported apps. Reconnect the iPhone for the new audio format. |
 | **UpMix** — Off / Normal / Intense | Adjusts the surround effect for stereo music while it plays. |
 
 Both settings require an external amplifier and active audio processing. [Sound system details](#audio-and-upmix)
 
+### Sound processing profiles (`Sound → Sound effects → Sound processing`)
+
+| Profile | Controls |
+| --- | --- |
+| **General** | **Sound processing** (On / Off linear bypass), **Surround level** (`Off..Max` rotary dial), and **3D effect** (`Off / Low / Medium / High`) for Radio, Media, Bluetooth and disconnected CarPlay. |
+| **CarPlay 2.0** | **UpMix** (`Off / Normal / Intense`), **Surround level** (automatically disabled while UpMix is active to prevent double upmix), and **Height effect** (`Off / Low / Medium / High`, active with UpMix on 5.1.2 systems; **3D effect** on 5.1 systems). |
+| **CarPlay 5.1** | **Surround level** (`Off..Max` rotary dial) and **Height effect** (`Off / Low / Medium / High`, synthesizes overhead height channels from discrete 5.1 on 5.1.2 systems; **3D effect** on 5.1 systems). |
+| **CarPlay 5.1.2** *(5.1.2 systems)* | **Height level** (`Off / Low (0 dB) / Medium (+3 dB) / High (+6 dB)`) trims the discrete overhead A-pillar speakers during native Dolby Atmos 5.1.2 playback. |
+
 ### Cluster & Navigation
+
+<p align="center">
+  <img src="assets/gallery/mmi_carplay_settings/cluster_navigation.png" alt="MMI CarPlay settings Cluster and Navigation options including Preview Timing" width="56%" />
+</p>
 
 | Setting | What it does |
 | --- | --- |
@@ -384,10 +421,11 @@ Both settings require an external amplifier and active audio processing. [Sound 
 
 | Setting | What it does |
 | --- | --- |
-| **MENU Key**, **BACK Key**, **NAV Key**, **MEDIA Key**, **TEL Key**, **RADIO Key** — Off / CarPlay Home / Maps / Media App / Now Playing / Phone | The CarPlay screen a short press of that console button opens while CarPlay is connected. Off keeps the button's Audi function. [Button assignments](#navmap-media-tel-and-radio) |
-| **Hold Key for Car Function** — On / Off | Press and hold a button that opens CarPlay to use its Audi function. On by default. |
 | **Touchpad Mode** — Cursor / D-pad | Switches between pointing with the ring and directional swipes. |
 | **Cursor Speed** — Very Slow / Slow / Normal / Fast | Adjusts pointer travel in Cursor mode. |
+| **MENU Key**, **NAV Key**, **MEDIA Key**, **TEL Key**, **RADIO Key** — Off / CarPlay Home / Maps / Media App / Now Playing / Phone | The CarPlay screen a short press of that console button opens while CarPlay is connected. Off keeps the button's Audi function. [Button assignments](#navmap-media-tel-and-radio) |
+| **Hold Key for Car Function** — On / Off | Press and hold a button that opens CarPlay to use its Audi function. On by default. |
+| **Assign App to Favorite** | Lists CarPlay apps from the connected iPhone; highlight any app and press-and-hold physical preset button `1–8` to pin it for one-touch launching. |
 
 Control changes apply immediately.
 
