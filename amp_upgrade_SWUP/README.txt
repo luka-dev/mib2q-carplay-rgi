@@ -14,5 +14,8 @@ Built and BB'06-signed by tools/patch_amp_512_swup.py:
     (read from MMX at /net/rcc/mnt/efs-persist/SWDL/amp_512 by the CarPlay installer, which
     sets AUDIO_AMP_MODE=external_512 in /mnt/app/root/hooks/carplay.env).
 
-Install via Red Engineering Menu (User-Defined SWDL) selecting AMP Application only, then
-re-run the CarPlay M.I.B. installer so deva-ctrl-qc.so and mmx2_8064/Speaker_cal.acdb switch to 8ch.
+Install via Red Engineering Menu (Update -> SD1 -> Standard) and let the MMI decide which
+amplifier modules need updating (so an outdated AMP Bootloader is updated automatically if
+needed; if already on 0420 and Standard shows N/A, use User-Defined SWDL -> AMP Application).
+Then re-run the CarPlay M.I.B. installer so deva-ctrl-qc.so and mmx2_8064/Speaker_cal.acdb
+switch to 8ch.
