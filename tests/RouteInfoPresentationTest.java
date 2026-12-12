@@ -15,15 +15,18 @@ public final class RouteInfoPresentationTest {
     private static final class Output implements InvocationHandler {
         String position, turnTo, signPost;
         int positionCalls, turnCalls, timeCalls, timeType;
+        int seq, positionOrder, turnOrder;
         public Object invoke(Object proxy, Method method, Object[] args) {
             String name = method.getName();
             if (name.equals("updateCurrentPositionInfo")) {
                 position = (String) args[0];
                 positionCalls++;
+                positionOrder = ++seq;
             } else if (name.equals("updateTurnToInfo")) {
                 turnTo = (String) args[0];
                 signPost = (String) args[1];
                 turnCalls++;
+                turnOrder = ++seq;
             } else if (name.equals("updateTimeToDestination")) {
                 timeType = ((Integer) args[0]).intValue();
                 timeCalls++;
@@ -76,9 +79,17 @@ public final class RouteInfoPresentationTest {
                                   : AltScreenModule.VIEWAREA_FULLSCREEN));
         output.position = output.turnTo = output.signPost = "STALE";
         output.positionCalls = output.turnCalls = output.timeCalls = 0;
+        output.seq = output.positionOrder = output.turnOrder = 0;
         bridge.refreshInfoPresentation(state, phase);
         equal("one position publish", Integer.valueOf(1), Integer.valueOf(output.positionCalls));
         equal("one turn publish", Integer.valueOf(1), Integer.valueOf(output.turnCalls));
+        if (output.turnTo.length() == 0 && output.signPost.length() == 0) {
+            check("FctID 19 updated before clearing FctID 20 (no stale-road flash)",
+                output.positionOrder < output.turnOrder);
+        } else {
+            check("non-empty FctID 20 covers FctID 19 before FctID 19 update",
+                output.turnOrder < output.positionOrder);
+        }
         check("TurnTo UTF-8 wire budget", output.turnTo.getBytes("UTF-8").length <= 76);
         check("SignPost UTF-8 wire budget", output.signPost.getBytes("UTF-8").length <= 31);
         equal("native ETA is republished", Integer.valueOf(1), Integer.valueOf(output.timeCalls));

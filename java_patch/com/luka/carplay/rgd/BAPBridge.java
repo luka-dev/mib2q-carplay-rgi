@@ -817,10 +817,10 @@ public class BAPBridge {
                 + ", cr=" + customRendererStarted + ")");
             bapSessionStarted = true;
             /* Keep the VC's empty "---" shell out while route text is pending.
-             * Clear the separate FctID 20 layer; never synthesize a text arrow. */
+             * Update FctID 19 before clearing FctID 20 so stale FctID 19 never flashes. */
             try {
-                appConnectorNavi.updateTurnToInfo("", "");
                 appConnectorNavi.updateCurrentPositionInfo(ROUTE_TEXT_PENDING);
+                appConnectorNavi.updateTurnToInfo("", "");
             } catch (Throwable t) {
                 Log.w(TAG, "BAP FctID 19/20 startup fallback failed: " + t);
             }
@@ -1357,8 +1357,8 @@ public class BAPBridge {
         latchedSignPost = "";
         infoPhase = 0;
         if (initialized) {
-            try { appConnectorNavi.updateTurnToInfo("", ""); } catch (Throwable t) { }
             try { appConnectorNavi.updateCurrentPositionInfo(""); } catch (Throwable t) { }
+            try { appConnectorNavi.updateTurnToInfo("", ""); } catch (Throwable t) { }
         }
         com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
     }
@@ -1525,28 +1525,44 @@ public class BAPBridge {
                 + " oversized-cluster=" + positionScroll.isFallback());
         }
         String frame = positionScroll.current();
+        boolean clearingTurnTo = turnTo.length() == 0 && signPost.length() == 0;
         boolean turnToDelivered = false;
-        boolean delivered = false;
+        boolean positionDelivered = false;
         try {
-            appConnectorNavi.updateTurnToInfo(turnTo, signPost);
-            turnToDelivered = true;
-            lastTurnToSent = turnTo;
-            lastSignPostSent = signPost;
-            turnToClearPending = false;
-            appConnectorNavi.updateCurrentPositionInfo(frame);
-            delivered = true;
+            if (clearingTurnTo) {
+                /* Update FctID 19 first while non-empty FctID 20 still masks it on FPK1,
+                 * then clear FctID 20 so the stale current road never flashes between
+                 * TurnTo and phase-1 ETA/duration (or a refreshed road name). */
+                appConnectorNavi.updateCurrentPositionInfo(frame);
+                positionDelivered = true;
+                lastPositionSent = frame;
+                appConnectorNavi.updateTurnToInfo("", "");
+                turnToDelivered = true;
+                lastTurnToSent = "";
+                lastSignPostSent = "";
+                turnToClearPending = false;
+            } else {
+                /* Cover FctID 19 with non-empty FctID 20 first, then update FctID 19 underneath. */
+                appConnectorNavi.updateTurnToInfo(turnTo, signPost);
+                turnToDelivered = true;
+                lastTurnToSent = turnTo;
+                lastSignPostSent = signPost;
+                turnToClearPending = false;
+                appConnectorNavi.updateCurrentPositionInfo(frame);
+                positionDelivered = true;
+                lastPositionSent = frame;
+            }
         } finally {
-            if (!delivered) {
+            if (!(turnToDelivered && positionDelivered)) {
                 long failNow = System.currentTimeMillis();
                 positionScroll.failed(failNow);
                 if (useTurnToScroll) turnToScroll.failed(failNow);
-                if (!turnToDelivered && !useTurnToScroll) turnToClearPending = true;
+                if (!turnToDelivered && clearingTurnTo) turnToClearPending = true;
                 routeTextRetryPending = true;
                 positionScrollChanged = true;
             }
         }
         long sentNow = System.currentTimeMillis();
-        lastPositionSent = frame;
         positionScroll.sent(sentNow);
         if (useTurnToScroll) turnToScroll.sent(sentNow);
         positionSendFailed = false;
@@ -1630,14 +1646,22 @@ public class BAPBridge {
         String frame = positionScroll.next(now);
         if (frame == null) return;
         try {
+            if (routeTextRetryPending && desiredSignPost.length() > 0
+                    && (!"".equals(lastTurnToSent) || !desiredSignPost.equals(lastSignPostSent))) {
+                appConnectorNavi.updateTurnToInfo("", desiredSignPost);
+                lastTurnToSent = "";
+                lastSignPostSent = desiredSignPost;
+            }
+            if (!frame.equals(lastPositionSent)) {
+                appConnectorNavi.updateCurrentPositionInfo(frame);
+                lastPositionSent = frame;
+            }
             if (turnToClearPending) {
                 appConnectorNavi.updateTurnToInfo("", "");
                 lastTurnToSent = "";
                 lastSignPostSent = "";
                 turnToClearPending = false;
             }
-            if (!frame.equals(lastPositionSent)) appConnectorNavi.updateCurrentPositionInfo(frame);
-            lastPositionSent = frame;
             positionScroll.sent(now);
             positionSendFailed = false;
             routeTextRetryPending = false;
