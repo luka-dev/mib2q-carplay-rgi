@@ -6,6 +6,7 @@ pub mod carplay_control;
 pub mod control;
 mod device_name;
 mod factory_identity;
+pub mod file_mfi;
 mod file_transfer;
 pub mod iap_tunnel;
 pub mod mfi;

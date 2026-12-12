@@ -763,6 +763,48 @@ patch_wireless() {
     done
     mkdir -p "$WIRELESS_PAIRING_DIR" && chmod 700 "$WIRELESS_DIR" "$WIRELESS_PAIRING_DIR" ||
         { rm -f "$BT_BIN.carplay-new"; echo "FAILED prepare $WIRELESS_PAIRING_DIR"; return 1; }
+    # Optional imported MFi identity for hub-less units: the owner's card holds
+    # mfi/certificate.p7b + mfi/identity.pk8 beside this script. Installed 0600
+    # with env pins that wireless_autoconf preserves. Absent files change nothing.
+    MFI_SRC=$D/mfi
+    MFI_DST=$WIRELESS_DIR/mfi
+    if [ -f "$MFI_SRC/certificate.p7b" ] && [ -f "$MFI_SRC/identity.pk8" ]; then
+        mkdir -p "$MFI_DST" && chmod 700 "$MFI_DST" &&
+        install_one "$MFI_SRC/certificate.p7b" "$MFI_DST/certificate.p7b" 600 &&
+        install_one "$MFI_SRC/identity.pk8" "$MFI_DST/identity.pk8" 600 || {
+            rm -rf "$MFI_DST"
+            echo "FAILED import MFi identity from $MFI_SRC"
+            rm -f "$BT_BIN.carplay-new"
+            return 1
+        }
+        if [ -f "$WIRELESS_ENV" ]; then
+            sed -e "/^export CP_MFI_CERT_FILE=/d" -e "/^export CP_MFI_KEY_FILE=/d" \
+                "$WIRELESS_ENV" > "$WIRELESS_ENV.carplay-new" &&
+            mv -f "$WIRELESS_ENV.carplay-new" "$WIRELESS_ENV" &&
+            chmod 600 "$WIRELESS_ENV" || {
+                echo "FAILED update $WIRELESS_ENV for file MFi"
+                rm -f "$BT_BIN.carplay-new"
+                return 1
+            }
+        else
+            : > "$WIRELESS_ENV" && chmod 600 "$WIRELESS_ENV" || {
+                echo "FAILED create $WIRELESS_ENV for file MFi"
+                rm -f "$BT_BIN.carplay-new"
+                return 1
+            }
+        fi
+        {
+            echo "export CP_MFI_CERT_FILE='$MFI_DST/certificate.p7b'"
+            echo "export CP_MFI_KEY_FILE='$MFI_DST/identity.pk8'"
+        } >> "$WIRELESS_ENV" || {
+            echo "FAILED update $WIRELESS_ENV for file MFi"
+            rm -f "$BT_BIN.carplay-new"
+            return 1
+        }
+        echo "  imported file MFi identity from $MFI_SRC"
+    elif [ -e "$MFI_SRC/certificate.p7b" ] || [ -e "$MFI_SRC/identity.pk8" ]; then
+        echo "  WARN $MFI_SRC holds only one MFi file (need both certificate.p7b and identity.pk8); chip mode kept"
+    fi
     if [ -f "$BOOT_SH" ]; then
         /bin/sh "$WDIR/hooks/rc_local_manage.sh" install "$RC_LOCAL" "$BOOT_SH" ||
             { rm -f "$BT_BIN.carplay-new"; echo "FAILED wireless autostart install ($RC_LOCAL / $BOOT_SH)"; return 1; }

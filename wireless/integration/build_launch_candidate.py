@@ -74,6 +74,9 @@ def main() -> None:
         + ("export CARPLAY_REQUIRE_BRIDGE_QUIESCE=1\n" if args.property_handoff else "")
         + "# The bundled AirPlay receiver reports sourceVersion 280.33.8.\n"
         + "# Optional CP_PAIRING_ID pins the receiver pi (not its Ed25519 pk).\n"
+        + "# Optional CP_MFI_CERT_FILE/CP_MFI_KEY_FILE select an imported MFi\n"
+        + "# identity (DER certificate plus DER PKCS#8 key) instead of the\n"
+        + "# USB-hub coprocessor. Units with a hub leave both unset.\n"
     )
     if args.stock210:
         text=example.read_text().replace("# The bundled AirPlay 280 receiver uses port 7000.",

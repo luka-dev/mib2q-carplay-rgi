@@ -1,6 +1,10 @@
 #[cfg(not(target_os = "nto"))]
 use wireless_daemon::control::UnavailableAuth;
 #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+use wireless_daemon::control::AuthProvider;
+#[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+use wireless_daemon::file_mfi::FileMfi;
+#[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
 use wireless_daemon::mfi::{MfiChip, SharedCertCache, qnx::QnxBus};
 #[cfg(not(unix))]
 use wireless_daemon::receiver_control::LoopbackReceiverControl;
@@ -20,6 +24,32 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
+
+/// Hardware chip or imported file identity, selected once at startup from
+/// `CP_MFI_CERT_FILE`/`CP_MFI_KEY_FILE`. File mode never opens the I2C bus,
+/// for units without the USB hub; otherwise the chip path is unchanged.
+#[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+enum QnxAuth {
+    Chip(MfiChip<QnxBus>),
+    File(FileMfi),
+}
+
+#[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+impl AuthProvider for QnxAuth {
+    fn certificate(&mut self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Chip(auth) => auth.certificate(),
+            Self::File(auth) => auth.certificate(),
+        }
+    }
+
+    fn sign(&mut self, challenge: &[u8]) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Chip(auth) => auth.sign(challenge),
+            Self::File(auth) => auth.sign(challenge),
+        }
+    }
+}
 
 #[cfg(target_os = "nto")]
 struct WifiIeGuard {
@@ -131,6 +161,10 @@ fn main() -> std::io::Result<()> {
         let config = Config::from_env().map_err(std::io::Error::other)?;
         #[cfg(unix)]
         let _ = ConfiguredReceiverControl::from_env(config.airplay_port)?;
+        #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+        if FileMfi::env_configured() {
+            FileMfi::from_env().map_err(std::io::Error::other)?;
+        }
         #[cfg(target_os = "nto")]
         {
             #[cfg(not(feature = "native-api-lab"))]
@@ -161,6 +195,13 @@ fn main() -> std::io::Result<()> {
         QnxBus::from_env().map_err(std::io::Error::other)?,
         SharedCertCache::default(),
     );
+    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+    let file_mfi = if FileMfi::env_configured() {
+        eprintln!("[mfi] file identity selected; I2C chip not used");
+        Some(FileMfi::from_env().map_err(std::io::Error::other)?)
+    } else {
+        None
+    };
     let receiver = ReceiverWorker::new(receiver_control);
     wireless_daemon::settings_client::start(receiver.policy_sender());
     // Reserve the transport before advertising wireless CarPlay. If another
@@ -185,7 +226,7 @@ fn main() -> std::io::Result<()> {
             .unwrap_or_else(|_| "/mnt/persist/carplay/wireless_policy.conf".into()),
     );
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-    let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<MfiChip<QnxBus>>::default();
+    let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<QnxAuth>::default();
     #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
     let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<wireless_daemon::native_api_mfi::NativeApiMfi>::default();
     #[cfg(not(target_os = "nto"))]
@@ -204,7 +245,13 @@ fn main() -> std::io::Result<()> {
                 // Keep Wi-Fi iAPChannel tunnel alive even while no BT graft is connected!
                 let now_ms = daemon_start.elapsed().as_millis() as u64;
                 #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-                let mut auth_factory = || MfiChip::with_shared_cache(mfi_bus.clone(), mfi_cert_cache.clone());
+                let mut auth_factory = || match &file_mfi {
+                    Some(identity) => QnxAuth::File(identity.clone()),
+                    None => QnxAuth::Chip(MfiChip::with_shared_cache(
+                        mfi_bus.clone(),
+                        mfi_cert_cache.clone(),
+                    )),
+                };
                 #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
                 let mut auth_factory = || wireless_daemon::native_api_mfi::NativeApiMfi;
                 #[cfg(not(target_os = "nto"))]
@@ -253,7 +300,13 @@ fn main() -> std::io::Result<()> {
             wifi_ie_guard = Some(WifiIeGuard::start(config.bt_mac, device_id)?);
         }
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-        let auth_factory = || MfiChip::with_shared_cache(mfi_bus.clone(), mfi_cert_cache.clone());
+        let auth_factory = || match &file_mfi {
+            Some(identity) => QnxAuth::File(identity.clone()),
+            None => QnxAuth::Chip(MfiChip::with_shared_cache(
+                mfi_bus.clone(),
+                mfi_cert_cache.clone(),
+            )),
+        };
         #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
         let auth_factory = || wireless_daemon::native_api_mfi::NativeApiMfi;
         #[cfg(target_os = "nto")]

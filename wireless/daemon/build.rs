@@ -7,7 +7,7 @@ fn main() {
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("nto") {
         let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-        let mut sources = vec!["src/qnx_i2c.c", "src/qnx_process.c"];
+        let mut sources = vec!["src/qnx_i2c.c", "src/qnx_process.c", "src/qnx_filemfi.c"];
         if std::env::var_os("CARGO_FEATURE_QEMU_PROBE").is_some() {
             sources.push("probes/software_mfi_verify_qemu.c");
         }
