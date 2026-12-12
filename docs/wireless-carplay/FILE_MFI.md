@@ -97,7 +97,8 @@ session: the daemon logs `SI policy denied` and SI logs
 `appFecInfo=FecState: [... carplay=DENIED ...]`. Apply the
 [M.I.B. AIO patch](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash/wiki/Prepare-M.I.B-SD-card-&-install-M.I.B)
 (`M.I.B. → patch_unit_aio → PATCH NOW`, with the matching `/patches/<train>_PATCH`
-folder from [mib.mibsolution.one](https://mib.mibsolution.one)) to enable FEC
+folder extracted from `20230926_M.I.B_Patches.7z` on
+[mibvault.com](https://mibvault.com/files/MHI2%20-%20HARMAN)) to enable FEC
 `00060800` and CarPlay coding before debugging the identity. See also
 [Charge-only USB setup](../../README.md#charge-only-usb).
 

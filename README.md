@@ -67,9 +67,10 @@ MFi authentication chip, so wired CarPlay cannot work over USB. This package now
    (for example `MHI2Q_ER_AUG22_P5092` or `MHI2Q_US_AUG22_P5087`).
 2. **Prepare an M.I.B. SD card** following the official
    [M.I.B. setup and SD card guide](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash/wiki/Prepare-M.I.B-SD-card-&-install-M.I.B).
-3. **Add the patch folder for your firmware train.** Download the matching pre-patched
-   `ifs-root-stage2` patch folder for your exact train from [mib.mibsolution.one](https://mib.mibsolution.one)
-   and place it under `/patches/` on the SD card (for example `/patches/MHI2Q_ER_AUG22_P5092_MU1329_PATCH`).
+3. **Add the patch folder for your firmware train.** Download `20230926_M.I.B_Patches.7z` from
+   [mibvault.com (MHI2 - HARMAN)](https://mibvault.com/files/MHI2%20-%20HARMAN), extract the
+   matching pre-patched `ifs-root-stage2` folder for your exact train, and place it under
+   `/patches/` on the SD card (for example `/patches/MHI2Q_ER_AUG22_P5092_MU1329_PATCH`).
 4. **Run the AIO patch in the Green Engineering Menu (GEM).** Insert the SD card into **SD1**, open GEM
    → **M.I.B.** → **patch_unit_aio** (`PATCH AIO`) → **PATCH NOW: Patch | add FECs | enable CP/AA coding | and more**.
    M.I.B. automatically backs up the unit, enables CarPlay/Android Auto coding, flashes the patched
@@ -130,8 +131,13 @@ connection. [Wired measurements](docs/altscreen-and-video/WIRED_PERFORMANCE_2026
 ### 🔊 Spatial Audio (5.1 / 5.1.2 Dolby Atmos), UpMix and Sound Processing
 
 <p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/audio.png" alt="MMI CarPlay audio settings showing Spatial Audio enabled with the Dolby icon and UpMix set to Normal" width="49%" />
-  <img src="assets/gallery/spatial_audio_now_playing.jpeg" alt="Apple Music Now Playing during Spatial Audio playback" width="45%" />
+  <img src="assets/gallery/mmi_carplay_settings/audio.png" alt="MMI CarPlay audio settings showing Spatial Audio enabled with the Dolby icon and UpMix set to Normal" width="48%" />
+  <img src="assets/gallery/spatial_audio_now_playing.jpeg" alt="Apple Music Now Playing on CarPlay showing the Dolby Atmos badge" width="48%" />
+</p>
+
+<p align="center">
+  <img src="assets/gallery/mmi_dolby_now_playing_bar.jpeg" alt="Audi MMI bottom Now Playing bar showing the CarPlay icon and monochrome Dolby Double-D indicator" width="48%" />
+  <img src="assets/gallery/mmi_dolby_now_playing_drawer.jpeg" alt="Audi MMI expanded Now Playing drawer showing Apple CarPlay with the Dolby Double-D icon during 5.1.2 playback" width="48%" />
 </p>
 
 - **Spatial Audio (5.1 and discrete 5.1.2 Dolby Atmos).** Supported Apple Music Spatial Audio /
