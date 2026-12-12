@@ -126,12 +126,7 @@ connection. [Wired measurements](docs/altscreen-and-video/WIRED_PERFORMANCE_2026
 </p>
 
 <p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/sound_processing_surround_rotary.png" alt="Native Audi MMI Surround level rotary dial from Off to Max" width="48%" />
   <img src="assets/gallery/mmi_carplay_settings/sound_processing_cp20.png" alt="CarPlay 2.0 Sound processing profile with UpMix, disabled Surround level hint and Height effect" width="48%" />
-</p>
-
-<p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/sound_processing_cp51.png" alt="CarPlay 5.1 Sound processing profile with Surround level and Height effect" width="48%" />
   <img src="assets/gallery/mmi_carplay_settings/sound_processing_cp512.png" alt="CarPlay 5.1.2 Sound processing profile with Height level dropdown (Off, Low, Medium, High)" width="48%" />
 </p>
 
