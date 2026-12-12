@@ -8,7 +8,30 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use wireless_daemon::control::{AuthProvider, Config, ControlMachine, Phase};
-use wireless_daemon::file_mfi::{FileMfi, KeyType, raw_to_der};
+use wireless_daemon::file_mfi::{FileMfi, KeyType};
+
+fn raw_to_der(raw: &[u8]) -> Result<Vec<u8>, String> {
+    if raw.len() != 64 {
+        return Err("file MFi ECDSA signature must be 64 bytes".into());
+    }
+    let mut body = Vec::new();
+    for value in [&raw[..32], &raw[32..]] {
+        let start = value
+            .iter()
+            .position(|b| *b != 0)
+            .ok_or("zero ECDSA scalar")?;
+        let value = &value[start..];
+        let pad = value[0] & 0x80 != 0;
+        body.extend_from_slice(&[2, (value.len() + usize::from(pad)) as u8]);
+        if pad {
+            body.push(0);
+        }
+        body.extend_from_slice(value);
+    }
+    let mut der = vec![0x30, body.len() as u8];
+    der.extend_from_slice(&body);
+    Ok(der)
+}
 
 const KEY_SHA256: &str = "bd50eda2d8dd95a8464440f1aebca7068dcab46a2461ecaf826c7f98f5621a75";
 const CERT_SHA256: &str = "634a93dd6c4338080524025411752597ecb828591839cd062a8292fd7e9e844e";
@@ -202,6 +225,16 @@ fn rejects_mismatched_and_broken_pairs() {
     let key = dir.join("identity.pk8").to_str().unwrap().to_string();
     let error = FileMfi::from_files(&rsa_cert, &key).unwrap_err();
     assert!(error.contains("do not match"), "{error}");
+    openssl(
+        &["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-outform", "DER", "-out", "rsa2048.der"],
+        &work,
+    );
+    assert!(FileMfi::from_files(&rsa_cert, work.join("rsa2048.der").to_str().unwrap()).is_err());
+    openssl(
+        &["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-384", "-outform", "DER", "-out", "p384.der"],
+        &work,
+    );
+    assert!(FileMfi::from_files(&cert, work.join("p384.der").to_str().unwrap()).is_err());
     assert!(FileMfi::from_files("/no/such/cert.der", &key).is_err());
     assert!(FileMfi::from_files(&cert, "/no/such/key.der").is_err());
     let mut truncated = fixture_bytes("certificate.p7b");

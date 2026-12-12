@@ -74,9 +74,6 @@ def main() -> None:
         + ("export CARPLAY_REQUIRE_BRIDGE_QUIESCE=1\n" if args.property_handoff else "")
         + "# The bundled AirPlay receiver reports sourceVersion 280.33.8.\n"
         + "# Optional CP_PAIRING_ID pins the receiver pi (not its Ed25519 pk).\n"
-        + "# Optional imported MFi identity for hub-less units lives under\n"
-        + "# /mnt/app/root/hooks/mfi/ and is exported by /mnt/app/root/hooks/carplay.env\n"
-        + "# (CP_MFI_CERT_FILE/CP_MFI_KEY_FILE). Units with a hub leave both unset.\n"
     )
     if args.stock210:
         text=example.read_text().replace("# The bundled AirPlay 280 receiver uses port 7000.",

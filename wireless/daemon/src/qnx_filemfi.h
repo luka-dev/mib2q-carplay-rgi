@@ -1,5 +1,5 @@
-/* File-backed MFi signing, shared by the QNX daemon and the wireless hook.
- * Implemented in qnx_filemfi.c against factory libcrypto via dlopen. */
+/* File-backed MFi signing, shared by the daemon and the wireless hook.
+ * Implemented in qnx_filemfi.c against libcrypto via dlopen. */
 #ifndef MHI2Q_FILEMFI_H
 #define MHI2Q_FILEMFI_H
 
@@ -17,5 +17,6 @@ int mhi2q_filemfi_sign_rsa(const uint8_t *key, unsigned key_len,
                            unsigned *sig_len);
 int mhi2q_filemfi_sign_ecdsa_raw(const uint8_t *key, unsigned key_len,
                                  const uint8_t digest[32], uint8_t sig[64]);
+int mhi2q_filemfi_sha256(const uint8_t *data, size_t len, uint8_t out[32]);
 
 #endif

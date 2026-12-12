@@ -100,8 +100,8 @@ SI logs `appFecInfo=FecState: [... carplay=DENIED ...]`. Enable the FEC
 
 | Component | Source |
 |---|---|
-| Shared crypto shim (dlopened libcrypto) | [qnx_filemfi.c](../../wireless/daemon/src/qnx_filemfi.c) · [qnx_filemfi.h](../../wireless/daemon/src/qnx_filemfi.h) |
-| Daemon provider and host test backend | [file_mfi.rs](../../wireless/daemon/src/file_mfi.rs) |
+| Shared crypto shim (dlopened libcrypto, QNX & host) | [qnx_filemfi.c](../../wireless/daemon/src/qnx_filemfi.c) · [qnx_filemfi.h](../../wireless/daemon/src/qnx_filemfi.h) |
+| Daemon file-backed MFi provider | [file_mfi.rs](../../wireless/daemon/src/file_mfi.rs) |
 | Daemon chip/file selection | [main.rs](../../wireless/daemon/src/main.rs) (`QnxAuthSource`, `QnxAuth`) |
 | Hook SAP adapter | [mfi_file.c](../../hook/wireless/mfi_file.c) |
 | Shared runtime environment | [carplay.env](../../deploy/smartphone_integrator/carplay.env) |

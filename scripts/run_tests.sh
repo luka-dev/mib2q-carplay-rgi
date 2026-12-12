@@ -158,9 +158,12 @@ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 \
     -out "$OUT/fm_ec384.pem" 2>/dev/null
 openssl req -new -x509 -key "$OUT/fm_ec384.pem" -subj "/CN=MHI2Q P-384 test" \
     -days 1 -sha256 -outform DER -out "$OUT/fm_ec384_cert.der" 2>/dev/null
+cc -std=c11 -O1 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -Iwireless/daemon/src \
+    -c wireless/daemon/src/qnx_filemfi.c -o "$OUT/qnx_filemfi.o"
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
     -fsanitize=address,undefined $OPENSSL_CPPFLAGS -Iwireless/daemon/src \
-    tests/file_mfi_shim_test.c wireless/daemon/src/qnx_filemfi.c \
+    tests/file_mfi_shim_test.c "$OUT/qnx_filemfi.o" \
     $OPENSSL_LDFLAGS -lcrypto -lpthread -ldl -o "$OUT/file_mfi_shim"
 if [ -n "$OPENSSL_HINT" ]; then
     if [ -f "$OPENSSL_HINT/lib/libcrypto.dylib" ]; then
@@ -175,8 +178,8 @@ fi
 unset MHI2Q_FILEMFI_LIBCRYPTO
 
 printf '%-32s ' file_mfi_hook_test
-cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations -fPIC \
-    $OPENSSL_CPPFLAGS -DENABLE_LOGGING=0 -Ihook -Iwireless/daemon/src \
+cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fPIC \
+    -DENABLE_LOGGING=0 -Ihook -Iwireless/daemon/src \
     -c hook/wireless/mfi_file.c -o "$OUT/mfi_file.o"
 for symbol in APSMFiPlatform_CreateSignature APSMFiPlatform_CopyCertificate \
     SHA1_Init_compat SHA1_Update_compat SHA1_Final_compat; do
@@ -186,9 +189,13 @@ done
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations -fPIC -shared \
     $OPENSSL_CPPFLAGS tests/file_mfi_hook_stock.c \
     $OPENSSL_LDFLAGS -lcrypto -o "$OUT/libstock_mfi.so"
+cc -std=c11 -O1 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -DENABLE_LOGGING=0 -DMFI_FILE_TEST_STOCK_LIB \
+    -Ihook -Iwireless/daemon/src -c hook/wireless/mfi_file.c -o "$OUT/mfi_file_asan.o"
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
-    -fsanitize=address,undefined $OPENSSL_CPPFLAGS -DENABLE_LOGGING=0 -DMFI_FILE_TEST_STOCK_LIB \
-    -Ihook -Iwireless/daemon/src tests/file_mfi_hook_test.c hook/wireless/mfi_file.c wireless/daemon/src/qnx_filemfi.c \
+    -fsanitize=address,undefined $OPENSSL_CPPFLAGS \
+    -Ihook -Iwireless/daemon/src tests/file_mfi_hook_test.c \
+    "$OUT/mfi_file_asan.o" "$OUT/qnx_filemfi.o" \
     $OPENSSL_LDFLAGS -L"$OUT" -lstock_mfi -Wl,-rpath,"$OUT" -lcrypto -lpthread -ldl \
     -o "$OUT/file_mfi_hook_test"
 if [ -n "$OPENSSL_HINT" ]; then

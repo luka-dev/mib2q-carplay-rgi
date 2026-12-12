@@ -952,19 +952,8 @@ static int format_env_text(char *buf, size_t cap,
         { "CP_ALLOW_EU_CHANNELS", (channel >= 12) ? "1"
             : (pins->allow_eu_channels[0] ? pins->allow_eu_channels : NULL) },
         { "CP_IP_ADDRESS", ip_addr },
-        { "CP_AIRPLAY_PORT", "5000" },
-        { "CP_RECEIVER", "stock210" },
-        { "CP_SOURCE_VERSION", "210.81" },
-        { "CP_PAIRING_DIR", "/mnt/persist/carplay/pairing" },
-        { "OWNER_FILE", (access("/ramdisk/var/run", W_OK) == 0)
-            ? "/ramdisk/var/run/.carplay_dio_generation"
-            : "/mnt/persist/.carplay_dio_generation" },
-        { "CP_SI_CONTROL", "/tmp/carplay_si_control.sock" },
-        { "CARPLAY_REQUIRE_BRIDGE_QUIESCE", "1" },
-        { "IAP2_VEHICLE_STATUS", "1" },
-        { "IAP2_VEHICLE_SPEED", "1" },
         { "CP_PAIRING_ID", pins->pairing_id[0] ? pins->pairing_id : NULL },
-        { "CP_IE_MONITOR_SECONDS", pins->ie_monitor[0] ? pins->ie_monitor : "0" },
+        { "CP_IE_MONITOR_SECONDS", pins->ie_monitor[0] ? pins->ie_monitor : NULL },
         { "IAP2_VEHICLE_ENGINE", pins->vehicle_engine[0] ? pins->vehicle_engine : NULL },
     };
     for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {

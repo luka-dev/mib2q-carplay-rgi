@@ -70,8 +70,10 @@ def make_fake_uaputl(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-def read_sh_vars(env_file: Path, names: list[str]) -> dict[str, str]:
-    script = f'. "{env_file}"\n' + "\n".join(f'printf "%s\\0" "${{{n}:-}}"' for n in names)
+def read_sh_vars(env_files: Path | list[Path], names: list[str]) -> dict[str, str]:
+    files = [env_files] if isinstance(env_files, Path) else env_files
+    sources = "\n".join(f'. "{f}"' for f in files)
+    script = f"{sources}\n" + "\n".join(f'printf "%s\\0" "${{{n}:-}}"' for n in names)
     out = subprocess.check_output(["/bin/sh", "-c", script])
     parts = out.split(b"\x00")[:-1]
     return {n: p.decode("utf-8") for n, p in zip(names, parts)}
@@ -119,6 +121,9 @@ def main() -> None:
             "CP_BT_MAC", "CP_DEVICE_ID", "CP_IE_INDEX",
             "CP_MODEL", "CP_SERIAL", "CP_HARDWARE",
             "CP_AIRPLAY_PORT", "CP_RECEIVER", "CP_SOURCE_VERSION",
+            "CP_PAIRING_DIR", "CP_IE_MONITOR_SECONDS", "OWNER_FILE",
+            "CP_SI_CONTROL", "CARPLAY_REQUIRE_BRIDGE_QUIESCE",
+            "IAP2_VEHICLE_STATUS", "IAP2_VEHICLE_SPEED",
         ])
         assert got["CP_SSID"] == ssid, got
         assert got["CP_PASSPHRASE"] == secret, got
@@ -128,7 +133,32 @@ def main() -> None:
         assert got["CP_DEVICE_ID"] == "2C:DC:AD:56:64:3E"
         assert got["CP_IE_INDEX"] == "2"
         assert got["CP_SERIAL"] == "MHI2Q-D8543A010203"
-        assert got["CP_AIRPLAY_PORT"] == "5000"
+        # Static runtime defaults belong in carplay.env, not per-unit wireless_carplay.env.
+        for static_var in (
+            "CP_AIRPLAY_PORT", "CP_RECEIVER", "CP_SOURCE_VERSION",
+            "CP_PAIRING_DIR", "CP_IE_MONITOR_SECONDS", "OWNER_FILE",
+            "CP_SI_CONTROL", "CARPLAY_REQUIRE_BRIDGE_QUIESCE",
+            "IAP2_VEHICLE_STATUS", "IAP2_VEHICLE_SPEED",
+        ):
+            assert got[static_var] == "", (static_var, got[static_var])
+        combined = read_sh_vars(
+            [ROOT / "deploy/smartphone_integrator/carplay.env", out_env],
+            [
+                "CP_SSID", "CP_AIRPLAY_PORT", "CP_RECEIVER", "CP_SOURCE_VERSION",
+                "CP_PAIRING_DIR", "CP_IE_MONITOR_SECONDS", "CP_SI_CONTROL",
+                "CARPLAY_REQUIRE_BRIDGE_QUIESCE", "IAP2_VEHICLE_STATUS", "IAP2_VEHICLE_SPEED",
+            ],
+        )
+        assert combined["CP_SSID"] == ssid
+        assert combined["CP_AIRPLAY_PORT"] == "5000"
+        assert combined["CP_RECEIVER"] == "stock210"
+        assert combined["CP_SOURCE_VERSION"] == "210.81"
+        assert combined["CP_PAIRING_DIR"] == "/mnt/persist/carplay/pairing"
+        assert combined["CP_IE_MONITOR_SECONDS"] == "0"
+        assert combined["CP_SI_CONTROL"] == "/tmp/carplay_si_control.sock"
+        assert combined["CARPLAY_REQUIRE_BRIDGE_QUIESCE"] == "1"
+        assert combined["IAP2_VEHICLE_STATUS"] == "on"
+        assert combined["IAP2_VEHICLE_SPEED"] == "on"
 
         # 2. Existing Apple Device IE slot reuse (slot 1 has dd 18 00 a0 40 00)
         out_env.unlink()
@@ -176,15 +206,11 @@ def main() -> None:
         }
 
         # 3. Refresh AP password while preserving user-pinned PAIR/MODEL/MONITOR
-        #    and stripping legacy MFi paths (MFi lives in /mnt/app/root/hooks/mfi
-        #    and is exported by /mnt/app/root/hooks/carplay.env).
         out_env.write_text(
             "export CP_MODEL='CustomMHI2Q'\n"
             "export CP_PAIRING_ID='pin-123'\n"
-            "export CP_IE_MONITOR_SECONDS='0'\n"
+            "export CP_IE_MONITOR_SECONDS='15'\n"
             "export CP_IE_INDEX='3'\n"
-            "export CP_MFI_CERT_FILE='/mnt/persist/carplay/mfi/certificate.p7b'\n"
-            "export CP_MFI_KEY_FILE='/mnt/persist/carplay/mfi/identity.pk8'\n"
         )
         new_secret = "NewStrongPass2026"
         make_db(db, new_secret, "10.173.189.1", "2c:dc:ad:56:64:3e")
@@ -197,17 +223,14 @@ def main() -> None:
         got = read_sh_vars(out_env, [
             "CP_SSID", "CP_PASSPHRASE", "CP_CHANNEL",
             "CP_MODEL", "CP_PAIRING_ID", "CP_IE_MONITOR_SECONDS", "CP_IE_INDEX",
-            "CP_MFI_CERT_FILE", "CP_MFI_KEY_FILE",
         ])
         assert got["CP_SSID"] == "Audi_MMI_NEW"
         assert got["CP_PASSPHRASE"] == new_secret
         assert got["CP_CHANNEL"] == "6"
         assert got["CP_MODEL"] == "CustomMHI2Q"
         assert got["CP_PAIRING_ID"] == "pin-123"
-        assert got["CP_IE_MONITOR_SECONDS"] == "0"
+        assert got["CP_IE_MONITOR_SECONDS"] == "15"
         assert got["CP_IE_INDEX"] == "3"
-        assert got["CP_MFI_CERT_FILE"] == ""
-        assert got["CP_MFI_KEY_FILE"] == ""
 
         # 4. PBKDF2 mismatch fails closed
         make_uaputl_cfg(cfg, "Audi_MMI_NEW", new_secret, 6, bad_psk=True)
@@ -340,6 +363,9 @@ def main() -> None:
             f"--uaputl \"{uaputl}\" --pending \"{pending}\" --bt-address \"{bt_path}\" \"$@\"\n"
         )
         wrapper.chmod(0o755)
+        (hooks / "carplay.env").write_text(
+            (ROOT / "deploy/smartphone_integrator/carplay.env").read_text()
+        )
         si_rt = hooks / "wireless_si_runtime.sh"
         si_rt.write_text((ROOT / "wireless/integration/wireless_si_runtime.sh").read_text())
         si_rt.chmod(0o755)

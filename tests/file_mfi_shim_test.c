@@ -18,6 +18,7 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
+#include <openssl/sha.h>
 #include <openssl/x509.h>
 
 #include "qnx_filemfi.h"
@@ -163,6 +164,26 @@ static void check_rsa_sign(const uint8_t *key, size_t key_len)
     EVP_PKEY_free(pkey);
 }
 
+static void check_sha256(void)
+{
+    static const size_t lengths[] = {0, 1, 3, 55, 56, 63, 64, 65, 128};
+    uint8_t buf[128], got[32], want[32];
+    size_t i, k;
+    for (i = 0; i < sizeof(buf); i++)
+        buf[i] = (uint8_t)(i * 37u + 11u);
+    assert(mhi2q_filemfi_sha256(buf, 64, NULL) != 0);
+    assert(mhi2q_filemfi_sha256(NULL, 1, got) != 0);
+    assert(mhi2q_filemfi_sha256(NULL, 0, got) == 0);
+    assert(SHA256((const unsigned char *)"", 0, want) == want);
+    assert(memcmp(got, want, 32) == 0);
+    for (k = 0; k < sizeof(lengths) / sizeof(lengths[0]); k++) {
+        size_t len = lengths[k];
+        assert(mhi2q_filemfi_sha256(buf, len, got) == 0);
+        assert(SHA256(buf, len, want) == want);
+        assert(memcmp(got, want, 32) == 0);
+    }
+}
+
 static void check_reject(const uint8_t *cert, size_t cert_len,
                          const uint8_t *key, size_t key_len)
 {
@@ -239,6 +260,7 @@ int main(int argc, char **argv)
     /* Shim must leave the calling thread's OpenSSL error queue clean. */
     assert(ERR_peek_error() == 0);
 
+    check_sha256();
     check_ec_sign(key, key_len);
     check_rsa_sign(rsa_key, rsa_key_len);
     /* Clear errors pushed by the harness's own negative verify checks above so
