@@ -106,11 +106,11 @@ static EVP_PKEY *pkey_from_pkcs8(const char *path)
 static void sap_exchange(const uint8_t pair[64], unsigned char sha1[20])
 {
     SHA_CTX ctx;
-    assert(SHA1_Init_compat(&ctx) == 1);
-    assert(SHA1_Update_compat(&ctx, NULL, 0) == 1);
-    assert(SHA1_Update_compat(&ctx, pair, 40) == 1);
-    assert(SHA1_Update_compat(&ctx, pair + 40, 24) == 1);
-    assert(SHA1_Final_compat(sha1, &ctx) == 1);
+    assert(SHA1_Init_compat(&ctx) == 0);
+    assert(SHA1_Update_compat(&ctx, NULL, 0) == 0);
+    assert(SHA1_Update_compat(&ctx, pair, 40) == 0);
+    assert(SHA1_Update_compat(&ctx, pair + 40, 24) == 0);
+    assert(SHA1_Final_compat(sha1, &ctx) == 0);
 }
 
 static void check_ec_active(const char *key_path, const char *cert_path)
@@ -218,9 +218,9 @@ static void check_inactive(void)
     SHA_CTX ctx;
     unsigned char md[20];
     memset(digest, 0x11, sizeof(digest));
-    assert(SHA1_Init_compat(&ctx) == 1);
-    assert(SHA1_Update_compat(&ctx, digest, sizeof(digest)) == 1);
-    assert(SHA1_Final_compat(md, &ctx) == 1);
+    assert(SHA1_Init_compat(&ctx) == 0);
+    assert(SHA1_Update_compat(&ctx, digest, sizeof(digest)) == 0);
+    assert(SHA1_Final_compat(md, &ctx) == 0);
     assert(APSMFiPlatform_CreateSignature(digest, 20, &out, &out_len) == 7);
     assert(out_len == 4 && memcmp(out, "STK", 4) == 0);
     free(out);

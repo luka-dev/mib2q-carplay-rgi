@@ -696,6 +696,29 @@ if [ -f "$MFI_FIX/certificate.p7b" ] && [ -f "$MFI_FIX/identity.pk8" ]; then
     CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP "$SH" "$T/mod/custom.sh" uninstall > "$T/log" 2>&1 ||
         fail mfi "main installer uninstall failed"
     [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "main installer uninstall left /mnt/app/root/hooks/mfi"
+
+    # 13k. Probe exec failure (rc 127) stays unknown and must NOT auto-install file MFi
+    make_unit us
+    CARPLAY_MFI_PROBE=/nonexistent/mfi_probe CARPLAY_MFI_CHECK=/bin/true run_install "cat $T/us" ||
+        fail mfi "install with unreadable probe failed"
+    [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "rc 127 probe wrongly installed bundled file MFi"
+
+    # 13l. Corrupted existing /mnt/app/root/hooks/mfi on hub-less unit is auto-healed from bundled pair
+    mkdir -p "$U/mnt/app/root/hooks/mfi"
+    printf 'corrupt-cert' > "$U/mnt/app/root/hooks/mfi/certificate.p7b"
+    printf 'corrupt-key' > "$U/mnt/app/root/hooks/mfi/identity.pk8"
+    cat > "$T/check_mfi_real.sh" <<EOF
+#!/bin/sh
+cmp -s "\$CP_MFI_CERT_FILE" "$MFI_FIX/certificate.p7b" && cmp -s "\$CP_MFI_KEY_FILE" "$MFI_FIX/identity.pk8"
+EOF
+    chmod 755 "$T/check_mfi_real.sh"
+    CARPLAY_MFI_PROBE=/bin/false CARPLAY_MFI_CHECK="$T/check_mfi_real.sh" run_install "cat $T/us" ||
+        fail mfi "hub-less auto-heal of corrupted MFi pair failed"
+    cmp -s "$U/mnt/app/root/hooks/mfi/certificate.p7b" "$MFI_FIX/certificate.p7b" ||
+        fail mfi "corrupted cert was not replaced by bundled pair"
+    cmp -s "$U/mnt/app/root/hooks/mfi/identity.pk8" "$MFI_FIX/identity.pk8" ||
+        fail mfi "corrupted key was not replaced by bundled pair"
+    rm -f "$T/check_mfi_real.sh"
 fi
 
 echo "Unified full M.I.B. wireless+wired installer/uninstaller E2E ($SH): PASS"

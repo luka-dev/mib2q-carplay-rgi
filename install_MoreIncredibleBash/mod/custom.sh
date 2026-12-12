@@ -707,9 +707,10 @@ MFI_LIB_PATH=/mnt/app/root/lib-target:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/l
 probe_hardware_mfi() {
     MFI_CHIP=unknown
     if [ -n "${CARPLAY_MFI_PROBE:-}" ]; then
-        if "$CARPLAY_MFI_PROBE" --probe-mfi >/dev/null 2>&1; then
+        "$CARPLAY_MFI_PROBE" --probe-mfi >/dev/null 2>&1; _prc=$?
+        if [ "$_prc" -eq 0 ]; then
             MFI_CHIP=present
-        else
+        elif [ "$_prc" -eq 1 ]; then
             MFI_CHIP=absent
         fi
         return 0
@@ -720,10 +721,13 @@ probe_hardware_mfi() {
         [ -x "$_c" ] && { _wd=$_c; break; }
     done
     [ -n "$_wd" ] || return 0
-    if LD_LIBRARY_PATH="$MFI_LIB_PATH" "$_wd" --probe-mfi >/dev/null 2>&1; then
+    LD_LIBRARY_PATH="$MFI_LIB_PATH" "$_wd" --probe-mfi >/dev/null 2>&1; _prc=$?
+    if [ "$_prc" -eq 0 ]; then
         MFI_CHIP=present
-    else
+    elif [ "$_prc" -eq 1 ]; then
         MFI_CHIP=absent
+    else
+        echo "  WARN MFi probe exited with status $_prc; leaving MFi mode unchanged"
     fi
 }
 
@@ -794,7 +798,9 @@ install_mfi_identity() {
         echo "  MFi: no hardware coprocessor -> imported custom MFi identity from $MFI_SRC -> $MFI_DIR (via carplay.env)"
     elif [ -e "$MFI_SRC/certificate.p7b" ] || [ -e "$MFI_SRC/identity.pk8" ]; then
         echo "  WARN $MFI_SRC holds only one MFi file (need both certificate.p7b and identity.pk8); existing MFi config kept"
-    elif [ -f "$MFI_DIR/certificate.p7b" ] && [ -f "$MFI_DIR/identity.pk8" ]; then
+    elif [ -f "$MFI_DIR/certificate.p7b" ] && [ -f "$MFI_DIR/identity.pk8" ] &&
+         mfi_file_ok "$MFI_DIR/certificate.p7b" 1280 && mfi_file_ok "$MFI_DIR/identity.pk8" 2048 &&
+         verify_mfi_pair "$MFI_DIR/certificate.p7b" "$MFI_DIR/identity.pk8"; then
         echo "  MFi: no hardware coprocessor -> kept existing file MFi identity in $MFI_DIR"
     elif [ "$MFI_CHIP" = absent ] &&
          [ -f "$MFI_BUNDLED/certificate.p7b" ] && [ -f "$MFI_BUNDLED/identity.pk8" ]; then

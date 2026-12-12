@@ -244,7 +244,7 @@ HOOK_EXPORT int SHA1_Init_compat(void *ctx)
         mfi_file_slots[slot].overflow = 0;
         pthread_mutex_unlock(&mfi_file_lock);
     }
-    return real_sha1_init ? real_sha1_init(ctx) : 0;
+    return real_sha1_init ? real_sha1_init(ctx) : -1;
 }
 
 HOOK_EXPORT int SHA1_Update_compat(void *ctx, const void *data, size_t len)
@@ -273,7 +273,7 @@ HOOK_EXPORT int SHA1_Update_compat(void *ctx, const void *data, size_t len)
         }
         pthread_mutex_unlock(&mfi_file_lock);
     }
-    return real_sha1_update ? real_sha1_update(ctx, data, len) : 0;
+    return real_sha1_update ? real_sha1_update(ctx, data, len) : -1;
 }
 
 HOOK_EXPORT int SHA1_Final_compat(unsigned char *md, void *ctx)
@@ -283,12 +283,14 @@ HOOK_EXPORT int SHA1_Final_compat(unsigned char *md, void *ctx)
     uint8_t pair[64];
     uint8_t sha256[32];
     mfi_file_ensure();
-    rc = real_sha1_final ? real_sha1_final(md, ctx) : 0;
+    rc = real_sha1_final ? real_sha1_final(md, ctx) : -1;
     if (mfi_file_needs_sha1_remap() && ctx) {
         pthread_mutex_lock(&mfi_file_lock);
         for (i = 0; i < MFI_FILE_SHA1_SLOTS; i++) {
             if (mfi_file_slots[i].ctx == ctx) {
-                if (rc == 1 && md && !mfi_file_slots[i].overflow &&
+                /* Apple CoreUtils SHA1_Final_compat in libairplay.so returns
+                 * 0 (kNoErr) on success, unlike OpenSSL's SHA1_Final (1). */
+                if (real_sha1_final && rc == 0 && md && !mfi_file_slots[i].overflow &&
                     mfi_file_slots[i].len == 64) {
                     memcpy(pair, mfi_file_slots[i].buf, 64);
                     captured = 1;

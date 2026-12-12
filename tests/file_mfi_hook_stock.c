@@ -13,22 +13,24 @@ int fake_sha1_calls;
 int fake_sign_calls;
 int fake_cert_calls;
 
+/* Match real MU1316/MU1003/MU1017 libairplay.so CoreUtils ABI:
+ * SHA1_{Init,Update,Final}_compat return 0 (kNoErr) on success. */
 int SHA1_Init_compat(void *ctx)
 {
     fake_sha1_calls++;
-    return SHA1_Init(ctx);
+    return SHA1_Init(ctx) == 1 ? 0 : -1;
 }
 
 int SHA1_Update_compat(void *ctx, const void *data, size_t len)
 {
     fake_sha1_calls++;
-    return SHA1_Update(ctx, data, len);
+    return SHA1_Update(ctx, data, len) == 1 ? 0 : -1;
 }
 
 int SHA1_Final_compat(unsigned char *md, void *ctx)
 {
     fake_sha1_calls++;
-    return SHA1_Final(md, ctx);
+    return SHA1_Final(md, ctx) == 1 ? 0 : -1;
 }
 
 int APSMFiPlatform_CreateSignature(const void *digest, size_t length,
