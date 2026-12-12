@@ -17,7 +17,7 @@ The ZIP contains two M.I.B. folders. Copy the contents of the folder for the ope
 | --- | --- |
 | `root/mnt/app/root/hooks/` | Hook, renderers, atlas, `carplay.env`, static startup scripts, APAC library and SCENE model. |
 | `root/mnt/app/eso/hmi/lsd/jars/` | Regional Java archives. The installer selects the variant for the unit. |
-| `root/mnt/app/eso/hmi/lsd/images/` | Static MMI UI image assets (including `carplay_dolby_atmos.png`). |
+| `root/mnt/app/eso/hmi/lsd/images/` | Static MMI UI image assets (`carplay_badge_20.png`, `carplay_badge_51.png`, `carplay_dolby_atmos.png`). |
 | `manifest.txt`, `build_info.txt` | Raw-copy file list and package identity, including commit, build date and audio/wireless selection. |
 | `binpatch.py` | Patches the unit’s own SI, BT stack, AirPlay receiver, audio driver (`deva` or `deva_512` + `acdb_512`), display manager and MCD where the respective checks pass. |
 | `wifi_runtime.py`, `wifi/runtime/` | Wi-Fi patcher, code/state payloads and manifest. The patcher checks the resident driver and io-pkt. |

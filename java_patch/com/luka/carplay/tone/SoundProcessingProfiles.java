@@ -239,7 +239,7 @@ public final class SoundProcessingProfiles {
             drawerDolbyLogoActive = active;
             curFmt = carPlayConnected ? activeHookFormat : FMT_NONE;
         }
-        if (changed && curFmt == FMT_5_1_2) {
+        if (changed && curFmt != FMT_NONE) {
             notifyAudioFormatListener(curFmt);
         }
     }
@@ -256,7 +256,15 @@ public final class SoundProcessingProfiles {
 
     public static String formatAudioBadge() {
         int fmt = getActiveHookFormat();
-        if (fmt == FMT_5_1_2) return drawerDolbyLogoActive ? "" : "[5.1.2] ";
+        if (fmt == FMT_NONE) return "";
+        if (drawerDolbyLogoActive) {
+            try {
+                if (DolbyAtmosIcon.hasIconForFormat(fmt)) {
+                    return "";
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (fmt == FMT_5_1_2) return "[5.1.2] ";
         if (fmt == FMT_5_1) return "[5.1] ";
         if (fmt == FMT_2_0) return "[2.0] ";
         return "";

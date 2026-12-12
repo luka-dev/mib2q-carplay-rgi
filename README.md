@@ -145,7 +145,7 @@ connection. [Wired measurements](docs/altscreen-and-video/WIRED_PERFORMANCE_2026
   or full discrete 8-channel **5.1.2** (front, centre, LFE, surround and discrete height channels)
   on B&O J525 amplifiers running the companion 5.1.2 firmware ([`amp_upgrade_SWUP/`](amp_upgrade_SWUP/README.txt),
   reversible via [`amp_rollback_SWUP/`](amp_rollback_SWUP/README.txt)). The MMI Now Playing drawer
-  displays a live format indicator (`[2.0]`, `[5.1]`, or the monochrome Dolby Double-D icon for
+  displays a live monochrome format badge (**2.0**, **5.1**, or the Dolby Double-D icon for
   discrete `5.1.2`).
 - **UpMix for ordinary music.** Expands stereo music from apps such as Spotify and YouTube Music
   into multichannel surround sound (`SCENE` + mask-net DSP). Vocals stay focused at the front,
@@ -166,7 +166,7 @@ connection. [Wired measurements](docs/altscreen-and-video/WIRED_PERFORMANCE_2026
 </p>
 
 <p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/sound_processing.png" alt="Sound processing profiles list showing General, CarPlay 2.0, CarPlay 5.1 and CarPlay 5.1.2 with the Dolby icon" width="48%" />
+  <img src="assets/gallery/mmi_carplay_settings/sound_processing.png" alt="Sound processing profiles list showing General, and CarPlay 2.0, CarPlay 5.1 and CarPlay 5.1.2 with leading 2.0, 5.1 and Dolby Double-D badges" width="48%" />
   <img src="assets/gallery/mmi_carplay_settings/sound_processing_general.png" alt="General Sound processing profile with Sound processing switch, Surround level rotary icon and 3D effect" width="48%" />
 </p>
 

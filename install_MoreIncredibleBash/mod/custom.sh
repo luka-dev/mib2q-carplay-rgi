@@ -1296,7 +1296,9 @@ uninstall)
     if [ "$RESTORE_FAIL" = 0 ]; then
         uninstall_wireless
         rm -f /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch \
-              /mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png
+              /mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png \
+              /mnt/app/eso/hmi/lsd/images/carplay_badge_20.png \
+              /mnt/app/eso/hmi/lsd/images/carplay_badge_51.png
         cd "$ROOT" || { rm -f "$LIST"; sync; exit 1; }
         while IFS= read -r f; do
             case $f in *.DS_Store|*/._*) continue ;; esac

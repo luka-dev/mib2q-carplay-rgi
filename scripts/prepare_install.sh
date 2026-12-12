@@ -191,7 +191,10 @@ done
 cp "$PROJECT_DIR/build/carplay_hook.jar" "$ROOT/mnt/app/eso/hmi/lsd/jars/carplay_hook.jar"
 cp "$PROJECT_DIR/build/carplay_hook_cn.jar" "$ROOT/mnt/app/eso/hmi/lsd/jars/"
 cp "$PROJECT_DIR/deploy/hmi/HMIEarlyAppsEvoHigh/2199999.png" "$ROOT/mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh/"
-cp "$PROJECT_DIR/deploy/hmi/carplay_dolby_atmos.png" "$ROOT/mnt/app/eso/hmi/lsd/images/"
+cp "$PROJECT_DIR/deploy/hmi/carplay_dolby_atmos.png" \
+   "$PROJECT_DIR/deploy/hmi/carplay_badge_20.png" \
+   "$PROJECT_DIR/deploy/hmi/carplay_badge_51.png" \
+   "$ROOT/mnt/app/eso/hmi/lsd/images/"
 
 # custom.sh sets the on-unit modes; make the card copy match anyway.
 find "$ROOT" -type f -exec chmod 644 {} +
