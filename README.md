@@ -57,11 +57,29 @@ MFi authentication chip, so wired CarPlay cannot work over USB. This package now
   with their own `mod/mfi/certificate.p7b` and `mod/mfi/identity.pk8` on the SD card).
 - **Wireless-only by hardware.** Because a charge-only USB port has no data lines to the MMI,
   CarPlay connects exclusively over Bluetooth + Wi-Fi; the USB port continues to charge your phone.
-- **CarPlay FEC still required.** Audi Smartphone Interface (CarPlay FEC) must be enabled on the
-  MMI (for example using M.I.B. AIO patch). Without the FEC, authentication completes but the
-  MMI refuses to launch the CarPlay session.
+- **CarPlay FEC (`00060800`) still required.** Audi Smartphone Interface (CarPlay FEC) and
+  CarPlay coding must be enabled on the MMI before installing this package. Without a valid
+  CarPlay FEC, MFi authentication completes but the MMI's Smartphone Integrator denies the session.
 
-See [Imported MFi identity for hub-less units](docs/wireless-carplay/FILE_MFI.md) for technical details.
+**Enabling CarPlay FEC with the M.I.B. AIO patch** (for cars without factory Audi Smartphone Interface):
+
+1. **Note your exact MMI firmware train** from MMI **Version information** or the Red Engineering Menu
+   (for example `MHI2Q_ER_AUG22_P5092` or `MHI2Q_US_AUG22_P5087`).
+2. **Prepare an M.I.B. SD card** following the official
+   [M.I.B. setup and SD card guide](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash/wiki/Prepare-M.I.B-SD-card-&-install-M.I.B).
+3. **Add the patch folder for your firmware train.** Download the matching pre-patched
+   `ifs-root-stage2` patch folder for your exact train from [mib.mibsolution.one](https://mib.mibsolution.one)
+   and place it under `/patches/` on the SD card (for example `/patches/MHI2Q_ER_AUG22_P5092_MU1329_PATCH`).
+4. **Run the AIO patch in the Green Engineering Menu (GEM).** Insert the SD card into **SD1**, open GEM
+   → **M.I.B.** → **patch_unit_aio** (`PATCH AIO`) → **PATCH NOW: Patch | add FECs | enable CP/AA coding | and more**.
+   M.I.B. automatically backs up the unit, enables CarPlay/Android Auto coding, flashes the patched
+   `ifs-root-stage2`, adds the Apple CarPlay FEC (`00060800`) to `FecContainer.fec`, and reboots the MMI.
+   Keep stable power connected and **never** press Back or remove the SD card while flashing.
+5. **Confirm and install this package.** After the MMI reboots, check that **Audi smartphone interface**
+   is present in the MMI menu (and `00060800` is listed as valid under Red Engineering Menu → **FEC/SWaP**),
+   then follow [Install with M.I.B.](#install-with-mib) below.
+
+[M.I.B. project](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash) · [M.I.B. menu overview](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash/wiki/M.I.B-MENU-STRUCTURE) · [Imported MFi identity details](docs/wireless-carplay/FILE_MFI.md)
 
 <a id="virtual-cockpit-and-hud"></a>
 

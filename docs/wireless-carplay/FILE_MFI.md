@@ -91,10 +91,15 @@ without the files under `/mnt/app/root/hooks/mfi/` neither variable is exported
 and every new branch forwards to stock. A hub-less ER P5152 unit completed iAP2
 authentication and a wireless session with an imported P-256 identity.
 
-Hub-less cars may also lack the CarPlay FEC. Authentication then succeeds,
-but stock SI refuses the session: the daemon logs `SI policy denied` and
-SI logs `appFecInfo=FecState: [... carplay=DENIED ...]`. Enable the FEC
-(M.I.B. AIO patch) before debugging the identity.
+Hub-less cars may also lack the Apple CarPlay FEC (`00060800`) and Smartphone
+Interface coding. Authentication then succeeds, but stock SI refuses the
+session: the daemon logs `SI policy denied` and SI logs
+`appFecInfo=FecState: [... carplay=DENIED ...]`. Apply the
+[M.I.B. AIO patch](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash/wiki/Prepare-M.I.B-SD-card-&-install-M.I.B)
+(`M.I.B. → patch_unit_aio → PATCH NOW`, with the matching `/patches/<train>_PATCH`
+folder from [mib.mibsolution.one](https://mib.mibsolution.one)) to enable FEC
+`00060800` and CarPlay coding before debugging the identity. See also
+[Charge-only USB setup](../../README.md#charge-only-usb).
 
 ## 🔗 Implementation
 
