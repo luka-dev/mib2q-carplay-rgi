@@ -33,6 +33,10 @@ int SHA1_Final_compat(unsigned char *md, void *ctx);
 int APSMFiPlatform_CreateSignature(const void *digest, size_t length,
                                    uint8_t **out, size_t *out_len);
 int APSMFiPlatform_CopyCertificate(uint8_t **out, size_t *out_len);
+void cp_mfi_file_record_sha1(const void *data, size_t len, const uint8_t sha1[20]);
+int cp_mfi_file_create_signature(const void *digest, size_t length,
+                                 uint8_t **out, size_t *out_len);
+int cp_mfi_file_copy_certificate(uint8_t **out, size_t *out_len);
 
 /* --- Test helpers (linked libcrypto verifies independently) --- */
 
@@ -153,6 +157,26 @@ static void check_ec_active(const char *key_path, const char *cert_path)
     assert(fake_sign_calls == 0);
     assert(raw_to_der(sig, der, &der_len) == 0);
     assert(ECDSA_verify(0, sha256_2, 32, der, (int)der_len, ec) == 1);
+    /* MFi-Pair-Setup M4 bridge: 32-byte HKDF challenge hashed with private SHA-1
+     * must remap to SHA-256(msg) through cp_mfi_file_record_sha1 / create_signature. */
+    {
+        uint8_t hkdf32[32], hkdf_sha256[32];
+        unsigned char hkdf_sha1[20];
+        for (i = 0; i < sizeof(hkdf32); i++)
+            hkdf32[i] = (uint8_t)(0xa0 + i);
+        assert(SHA1(hkdf32, sizeof(hkdf32), hkdf_sha1) != NULL);
+        assert(SHA256(hkdf32, sizeof(hkdf32), hkdf_sha256) != NULL);
+        cp_mfi_file_record_sha1(hkdf32, sizeof(hkdf32), hkdf_sha1);
+        out = NULL;
+        out_len = 0;
+        rc = cp_mfi_file_create_signature(hkdf_sha1, 20, &out, &out_len);
+        assert(rc == 0 && out_len == 64);
+        memcpy(sig, out, 64);
+        free(out);
+        assert(fake_sign_calls == 0);
+        assert(raw_to_der(sig, der, &der_len) == 0);
+        assert(ECDSA_verify(0, hkdf_sha256, 32, der, (int)der_len, ec) == 1);
+    }
     /* Direct 32-byte SHA-256 signing (MFi 3.0 path) also signs without remap. */
     out = NULL;
     out_len = 0;
@@ -177,6 +201,11 @@ static void check_ec_active(const char *key_path, const char *cert_path)
     rc = APSMFiPlatform_CopyCertificate(&out, &out_len);
     assert(rc == 0 && out_len == cert_len && memcmp(out, cert_file, cert_len) == 0);
     free(out);
+    out = NULL;
+    out_len = 0;
+    rc = cp_mfi_file_copy_certificate(&out, &out_len);
+    assert(rc == 0 && out_len == cert_len && memcmp(out, cert_file, cert_len) == 0);
+    free(out);
     free(cert_file);
     assert(fake_cert_calls == 0);
     EC_KEY_free(ec);
@@ -195,8 +224,14 @@ static void check_rsa_active(const char *key_path, const char *cert_path)
     for (i = 0; i < sizeof(digest); i++)
         digest[i] = (uint8_t)(i + 0x40);
     fake_sign_calls = 0;
-    /* RSA needs no SHA-1 capture: the 20-byte digest signs directly. */
+    /* RSA needs no SHA-1 capture: the 20-byte digest signs directly (SAP + Pair-Setup M4). */
     rc = APSMFiPlatform_CreateSignature(digest, 20, &out, &out_len);
+    assert(rc == 0 && out_len == 128);
+    assert(RSA_verify(NID_sha1, digest, 20, out, (unsigned)out_len, rsa) == 1);
+    free(out);
+    out = NULL;
+    out_len = 0;
+    rc = cp_mfi_file_create_signature(digest, 20, &out, &out_len);
     assert(rc == 0 && out_len == 128);
     assert(RSA_verify(NID_sha1, digest, 20, out, (unsigned)out_len, rsa) == 1);
     free(out);
@@ -204,6 +239,11 @@ static void check_rsa_active(const char *key_path, const char *cert_path)
     cert_file = read_file(cert_path, &cert_len);
     out = NULL;
     rc = APSMFiPlatform_CopyCertificate(&out, &out_len);
+    assert(rc == 0 && out_len == cert_len && memcmp(out, cert_file, cert_len) == 0);
+    free(out);
+    out = NULL;
+    out_len = 0;
+    rc = cp_mfi_file_copy_certificate(&out, &out_len);
     assert(rc == 0 && out_len == cert_len && memcmp(out, cert_file, cert_len) == 0);
     free(out);
     free(cert_file);
@@ -228,7 +268,15 @@ static void check_inactive(void)
     assert(APSMFiPlatform_CopyCertificate(&out, &out_len) == 7);
     assert(out_len == 6 && memcmp(out, "STKCER", 6) == 0);
     free(out);
-    assert(fake_sign_calls == 1 && fake_cert_calls == 1);
+    out = NULL;
+    assert(cp_mfi_file_create_signature(digest, 20, &out, &out_len) == 7);
+    assert(out_len == 4 && memcmp(out, "STK", 4) == 0);
+    free(out);
+    out = NULL;
+    assert(cp_mfi_file_copy_certificate(&out, &out_len) == 7);
+    assert(out_len == 6 && memcmp(out, "STKCER", 6) == 0);
+    free(out);
+    assert(fake_sign_calls == 2 && fake_cert_calls == 2);
 }
 
 int main(int argc, char **argv)

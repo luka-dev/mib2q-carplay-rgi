@@ -99,6 +99,18 @@ def main():
             dest = obj / f'{index:03d}_{file.stem}.o'
             run(prefix + 'gcc', *flags, '-c', str(file), '-o', str(dest), stdout=log, stderr=log)
             objects.append(dest)
+    # Redirect PairingUtils.c's single MFi-Pair-Setup SHA1() call through
+    # mfi_stock.c::mfi_pair_sha1 so EC P-256 file MFi receives the 32-byte
+    # HKDF challenge without editing vendored SDK sources.
+    pairing_obj = next(p for p in objects if p.name.endswith('_PairingUtils.o'))
+    pairing_undef = {
+        line.split()[-1]
+        for line in run(prefix + 'nm', '-u', str(pairing_obj), capture_output=True).stdout.splitlines()
+        if line.strip()
+    }
+    if 'SHA1_compat' not in pairing_undef:
+        raise SystemExit(f'{pairing_obj.name} no longer references SHA1_compat')
+    run(prefix + 'objcopy', '--redefine-sym', 'SHA1_compat=mfi_pair_sha1', str(pairing_obj))
     symbols = set()
     for file in objects:
         for line in run(prefix + 'nm', '-g', '--defined-only', str(file), capture_output=True).stdout.splitlines():
@@ -109,6 +121,13 @@ def main():
     mapping.write_text(''.join(f'{s} cp280_{s}\n' for s in sorted(symbols)))
     for file in objects:
         run(prefix + 'objcopy', '--redefine-syms=' + str(mapping), str(file))
+    pairing_undef_after = {
+        line.split()[-1]
+        for line in run(prefix + 'nm', '-u', str(pairing_obj), capture_output=True).stdout.splitlines()
+        if line.strip()
+    }
+    if 'cp280_mfi_pair_sha1' not in pairing_undef_after or 'cp280_SHA1_compat' in pairing_undef_after:
+        raise SystemExit(f'{pairing_obj.name} MFi-Pair-Setup SHA1 redirect failed')
     archive = out / 'libwireless_pairing.a'
     archive.unlink(missing_ok=True)
     run(prefix + 'ar', 'rcs', str(archive), *map(str, objects))

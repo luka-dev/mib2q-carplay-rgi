@@ -276,12 +276,29 @@ HOOK_EXPORT int SHA1_Update_compat(void *ctx, const void *data, size_t len)
     return real_sha1_update ? real_sha1_update(ctx, data, len) : -1;
 }
 
+static void mfi_file_record_remap(const void *msg, size_t msg_len, const uint8_t sha1[20])
+{
+    uint8_t sha256[32];
+    if (!msg || !sha1 || (msg_len != 32 && msg_len != 64))
+        return;
+    if (file_mfi_sha256((const uint8_t *)msg, msg_len, sha256) == 0) {
+        unsigned idx;
+        pthread_mutex_lock(&mfi_file_lock);
+        idx = mfi_file_remap_next % MFI_FILE_REMAP_SLOTS;
+        mfi_file_remap_next++;
+        memcpy(mfi_file_remaps[idx].sha1, sha1, 20);
+        memcpy(mfi_file_remaps[idx].sha256, sha256, 32);
+        mfi_file_remaps[idx].valid = 1;
+        pthread_mutex_unlock(&mfi_file_lock);
+    }
+    mfi_file_wipe(sha256, sizeof(sha256));
+}
+
 HOOK_EXPORT int SHA1_Final_compat(unsigned char *md, void *ctx)
 {
     int rc, i;
     int captured = 0;
     uint8_t pair[64];
-    uint8_t sha256[32];
     mfi_file_ensure();
     rc = real_sha1_final ? real_sha1_final(md, ctx) : -1;
     if (mfi_file_needs_sha1_remap() && ctx) {
@@ -304,19 +321,8 @@ HOOK_EXPORT int SHA1_Final_compat(unsigned char *md, void *ctx)
         }
         pthread_mutex_unlock(&mfi_file_lock);
         if (captured) {
-            int hash_ok = file_mfi_sha256(pair, sizeof(pair), sha256) == 0;
+            mfi_file_record_remap(pair, sizeof(pair), md);
             mfi_file_wipe(pair, sizeof(pair));
-            if (hash_ok) {
-                unsigned idx;
-                pthread_mutex_lock(&mfi_file_lock);
-                idx = mfi_file_remap_next % MFI_FILE_REMAP_SLOTS;
-                mfi_file_remap_next++;
-                memcpy(mfi_file_remaps[idx].sha1, md, 20);
-                memcpy(mfi_file_remaps[idx].sha256, sha256, 32);
-                mfi_file_remaps[idx].valid = 1;
-                pthread_mutex_unlock(&mfi_file_lock);
-            }
-            mfi_file_wipe(sha256, sizeof(sha256));
         }
     }
     return rc;
@@ -420,4 +426,26 @@ HOOK_EXPORT int APSMFiPlatform_CopyCertificate(uint8_t **outCertPtr, size_t *out
         return 0;
     }
     return real_mfi_cert ? real_mfi_cert(outCertPtr, outCertLen) : -1;
+}
+
+/* --- Internal bridge for private AirPlay 280 MFi-Pair-Setup (mfi_stock.c) ---
+ * Kept hidden (not exported in .dynsym); mfi_stock.c binds weakly so standalone
+ * libwireless_pairing.a test harnesses still link without mfi_file.c. */
+
+void cp_mfi_file_record_sha1(const void *data, size_t len, const uint8_t sha1[20])
+{
+    mfi_file_ensure();
+    if (mfi_file_needs_sha1_remap() && data && sha1 && (len == 32 || len == 64))
+        mfi_file_record_remap(data, len, sha1);
+}
+
+int cp_mfi_file_create_signature(const void *digest, size_t length,
+                                 uint8_t **out, size_t *out_len)
+{
+    return APSMFiPlatform_CreateSignature(digest, length, out, out_len);
+}
+
+int cp_mfi_file_copy_certificate(uint8_t **out, size_t *out_len)
+{
+    return APSMFiPlatform_CopyCertificate(out, out_len);
 }

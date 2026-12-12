@@ -69,10 +69,11 @@ startup error, never a silent fallback.
   with PKCS#1 v1.5/SHA-1; P-256 answers 32-byte challenges with raw ECDSA
   `r || s`. Any other challenge size is rejected.
 - The hook serves the file certificate from
-  `APSMFiPlatform_CopyCertificate` and signs `/auth-setup` digests: RSA
-  directly, P-256 through the SHA-1/SHA-256 SAP remap proven by the lab
-  adapter (or directly if a 32-byte digest is supplied). Non-SAP digests still
-  fall through to stock.
+  `APSMFiPlatform_CopyCertificate` and signs both `/auth-setup` (MFi-SAP) and
+  `/pair-setup` Method 1 (`kTLVMethod_MFiPairSetup` M4) digests: RSA directly,
+  P-256 through the SHA-1/SHA-256 remap (64-byte SAP key pair or 32-byte
+  `MFi-Pair-Setup` HKDF challenge, or directly if a 32-byte digest is
+  supplied). Non-captured digests still fall through to stock.
 - Signing runs against factory `libcrypto.so.2` through `file_mfi.c`;
   no key material is logged and private key buffers are zeroized on teardown.
   The daemon logs only the key type and certificate size

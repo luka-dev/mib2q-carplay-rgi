@@ -55,6 +55,8 @@ exports() {
 }
 HOOK_EXPORTS=$(exports "$IN/libcarplay_hook.so")
 for sym in kill bind AirPlayReceiverServerCreate AirPlayReceiverServerSetDelegate HIDDevicePostReport \
+           APSMFiPlatform_CreateSignature APSMFiPlatform_CopyCertificate \
+           SHA1_Init_compat SHA1_Update_compat SHA1_Final_compat \
            snd_pcm_open_name snd_pcm_plugin_params snd_pcm_plugin_setup snd_pcm_plugin_write snd_pcm_close; do
   grep -qx "$sym" <<< "$HOOK_EXPORTS" || { echo "error: release hook is missing $sym" >&2; exit 1; }
 done
