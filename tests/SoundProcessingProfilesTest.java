@@ -991,13 +991,66 @@ public final class SoundProcessingProfilesTest {
                 && crumb1.getTextIds()[0] == 60003 && titleLbl.getTextIds()[0] == 50001,
             "M2: multi-breadcrumb TitleBarWidget restored bit-for-bit");
 
-        /* M3: ToneScreenFactory getAltText / getAltTextStatus serves SoundProcessingMenu dynamic strings. */
+        /* M3: ToneScreenFactory & CarPlaySettingsUi.Factory serve localized strings from
+         * lang_data.zip (AbstractScreenFactory.stringResources) whenever present, and fall back
+         * to English when absent. */
         String toneAlt = (String) call(toneFactory, "getAltText", new Class[]{ int.class },
             Integer.valueOf(SoundControlUi.TEXT_SURROUND_LABEL));
         int toneAltSt = ((Integer) call(toneFactory, "getAltTextStatus", new Class[]{ int.class },
             Integer.valueOf(SoundControlUi.TEXT_SURROUND_LABEL))).intValue();
         check("Sound processing".equals(toneAlt) && toneAltSt == 8,
             "M3: SoundControlUi.Factory.getAltText serves Sound processing in Small Stage");
+        String spGenFb = (String) call(toneFactory, "getText", new Class[]{ int.class },
+            Integer.valueOf(1001010));
+        int spGenSt = ((Integer) call(toneFactory, "getTextStatus", new Class[]{ int.class },
+            Integer.valueOf(1001010))).intValue();
+        check("General".equals(spGenFb) && spGenSt == 8,
+            "M3: SoundControlUi.Factory falls back to English when lang_data.zip has no slot 1010");
+
+        java.lang.reflect.Field srField = field(
+            Class.forName("de.audi.atip.hmi.view.AbstractScreenFactory"), "stringResources");
+        Object oldToneSr = srField.get(toneFactory);
+        try {
+            String[] ukTone = new String[1041];
+            byte[] ukToneFl = new byte[1041];
+            for (int i = 0; i < ukTone.length; i++) ukTone[i] = "";
+            ukTone[1010] = "\u0417\u0430\u0433\u0430\u043b\u044c\u043d\u0438\u0439";
+            ukToneFl[1010] = 8;
+            ukTone[1025] = "\u0415\u0444\u0435\u043a\u0442 \u0432\u0438\u0441\u043e\u0442\u0438";
+            ukToneFl[1025] = 8;
+            srField.set(toneFactory, new de.esolutions.fw.util.commons.ByteArrayData(ukTone, null, ukToneFl));
+            String locGen = (String) call(toneFactory, "getText", new Class[]{ int.class }, Integer.valueOf(1001010));
+            String locHeight = (String) call(toneFactory, "getAltText", new Class[]{ int.class }, Integer.valueOf(1001025));
+            check("\u0417\u0430\u0433\u0430\u043b\u044c\u043d\u0438\u0439".equals(locGen),
+                "Localized lang_data.zip text must win over English fallback for 1001010, got: " + locGen);
+            check("\u0415\u0444\u0435\u043a\u0442 \u0432\u0438\u0441\u043e\u0442\u0438".equals(locHeight),
+                "Localized lang_data.zip text must win in getAltText for 1001025, got: " + locHeight);
+        } finally {
+            srField.set(toneFactory, oldToneSr);
+        }
+
+        Object cmLocFactory = CarPlaySettingsUi.newFactory(framework);
+        Object oldCmSr = srField.get(cmLocFactory);
+        try {
+            String[] ukCm = new String[1579];
+            byte[] ukCmFl = new byte[1579];
+            for (int i = 0; i < ukCm.length; i++) ukCm[i] = "";
+            ukCm[1567] = "\u0412\u0456\u0434\u0442\u0432\u043e\u0440\u044e\u0432\u0430\u0442\u0438 Dolby Atmos 5.1.2";
+            ukCmFl[1567] = 8;
+            ukCm[1569] = "\u041e\u043d\u043e\u0432\u0438\u0442\u0438 \u0441\u043f\u0438\u0441\u043e\u043a \u0434\u043e\u0434\u0430\u0442\u043a\u0456\u0432";
+            ukCmFl[1569] = 8;
+            srField.set(cmLocFactory, new de.esolutions.fw.util.commons.ByteArrayData(ukCm, null, ukCmFl));
+            String loc512 = (String) call(cmLocFactory, "getText", new Class[]{ int.class },
+                Integer.valueOf(CarPlaySettingsUi.TEXT_SPATIAL_HINT_512));
+            String locRef = (String) call(cmLocFactory, "getAltText", new Class[]{ int.class },
+                Integer.valueOf(CarPlaySettingsUi.TEXT_FAV_REFRESH));
+            check(ukCm[1567].equals(loc512),
+                "Localized 5.1.2 Spatial hint must win over English fallback, got: " + loc512);
+            check(ukCm[1569].equals(locRef),
+                "Localized Assign App Refresh label must win over English fallback, got: " + locRef);
+        } finally {
+            srField.set(cmLocFactory, oldCmSr);
+        }
 
         /* L19: Bose (amp=17) enabling General DSP with generalThreeD=0 sends ThreeD=1 instead of flat bypass. */
         SoundProcessingProfiles.resetForTest();
