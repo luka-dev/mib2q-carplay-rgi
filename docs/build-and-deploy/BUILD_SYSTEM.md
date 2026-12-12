@@ -27,6 +27,28 @@ The hook and renderers honor `QNX_TOOLCHAIN_VARIANT`. When it is unset, both pre
 
 The BSP client libraries (`libscreen`, `libEGL`, `libGLESv2`, `libOmxCore`) export their API **only on the unit**, because the generic SDP does not have them. The renderer build therefore generates **import stubs**: the right symbol names with empty bodies, under the right SONAME, so the link resolves. It also links with `--allow-shlib-undefined`, which leaves each BSP library's own dependencies to be resolved on the unit at runtime.
 
+## 🍎 Building and testing on macOS
+
+`scripts/build_release_macos.sh` is the one-step release build on an Apple Silicon Mac. It checks the host tools and names the missing ones. If an image is absent, it builds `:8.5` and `:8.5-rust` from `../qnx65-armv7-toolchain` (or `QNX_TOOLCHAIN_DIR`) and then runs `scripts/prepare_install.sh`. It also checks that both zips open. Under amd64 emulation an image build sometimes drops with `error reading from server: EOF`; the script retries once.
+
+| Host tool | Why | Install |
+|---|---|---|
+| `readelf` | release library checks in `prepare_install.sh` | `brew install binutils` (keg-only, the script adds it to `PATH`) |
+| `ld.lld` | `wireless/graft/build_universal_blob.py` links the btstack graft on the host | `brew install lld` |
+| JDK 8 | the Java patch compiles with `-source/-target 1.4` | `brew install --cask zulu@8`, or `JAVA8_HOME` |
+| Python 3.10+ | `scripts/network_patcher.py` | `brew install python` |
+| `7zz` | unpacking firmware updates | `brew install sevenzip` |
+
+Installer tests run against real firmware. `scripts/unpack_firmware.sh <update.7z|folder> <NAME>` unpacks an update into `$CARPLAY_UNPACKED_ROOT/<NAME>/qnx6/MMX2QC/{app,efs-sys}/10/default/…`. The default root is `../../Tools/mhi2q-qemu/out/unpacked`. The script reads the QNX6 `app.img`/`system.img` with [`tools/qnx6_extract.py`](../../tools/qnx6_extract.py), whose filesystem starts at `0x2000`. Name the folder `<train>_<MU>`, for example `MHI2Q_ER_AUG22_P5092_MU1329`.
+
+`scripts/test_install_eu.sh` builds a fake unit only from the EU `MHI2Q_ER_AUG22_P5092_MU1329` firmware. It then runs the staged installer, a re-run and the standalone uninstaller. It checks the verified-train gate and wired + wireless + Wi-Fi activation, that each stock file keeps a byte-exact `.carplay-stock`, that a re-run leaves the unit unchanged, and that uninstall returns the whole unit to stock byte for byte. The unit ships GNU awk, and `rc_local_manage.sh` passes it multi-line `-v` values. Because the macOS awk rejects these, the installer tests and `scripts/run_tests.sh` run in Debian through `scripts/run_linux_tests.sh`. Its container uses a Korn `/bin/sh` as the unit does. Debian has no JDK 8, so in the container `run_tests.sh` stops at `java_variants_link_test`. The tests from that one on (`build_java.sh` + `audit_java_variants.sh`, `test_binpatch.sh`, `test_airplay_*`, `test_network_patcher.py`, `test_install_e2e.sh`, `test_install_network_policy.sh`, `test_logging_mib.sh`, `test_supervisor_lifecycle.sh`) run natively on macOS with JDK 8.
+
+```bash
+./scripts/build_release_macos.sh
+./scripts/unpack_firmware.sh ~/Firmwares/HU/<update>.7z MHI2Q_ER_AUG22_P5092_MU1329
+./scripts/run_linux_tests.sh
+```
+
 ## ⚙️ What each script builds
 
 | Script | Input | Output | Notes |
