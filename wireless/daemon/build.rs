@@ -23,7 +23,7 @@ fn main() {
             command
                 .args(["-std=c11", "-D_DEFAULT_SOURCE", "-fPIC", "-c", source, "-o"])
                 .arg(&object);
-            if source == "probes/software_mfi_verify_qemu.c" {
+            if source == "probes/software_mfi_verify_qemu.c" || source == "src/qnx_filemfi.c" {
                 command.args(["-Wall", "-Wextra", "-Werror"]);
             }
             let compile = command.status().expect("run QNX C compiler");
@@ -31,6 +31,7 @@ fn main() {
             objects.push(object);
             println!("cargo:rerun-if-changed={source}");
         }
+        println!("cargo:rerun-if-changed=src/qnx_filemfi.h");
         let archive_status = std::process::Command::new(archiver)
             .arg("crs")
             .arg(&archive)

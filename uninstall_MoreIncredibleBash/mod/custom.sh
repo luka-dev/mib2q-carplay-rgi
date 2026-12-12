@@ -125,10 +125,10 @@ if [ "$RESTORE_FAIL" = 0 ]; then
     for f in $OWNED; do
         [ -e "$f" ] && rm -f "$f" && echo "  removed $f"
     done
-    # wireless SI directory, pairing store, kernel lock/generation markers, and
-    # renderers' GL program-binary cache (common/gl_program_cache.h)
-    rm -rf /mnt/app/root/si-wireless /mnt/app/root/si-wireless-stage2 /mnt/persist/carplay \
-           /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
+    # wireless SI directory, imported MFi identity, pairing store, kernel lock/generation markers,
+    # and renderers' GL program-binary cache (common/gl_program_cache.h)
+    rm -rf /mnt/app/root/si-wireless /mnt/app/root/si-wireless-stage2 /mnt/app/root/hooks/mfi \
+           /mnt/persist/carplay /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
     rm -f "$SI_BIN.carplay-new" /mnt/app/eso/bin/apps/btstack.carplay-new \
           /mnt/app/eso/lib/libairplay.so.carplay-new /mnt/app/eso/lib/libdm_modMain.so.carplay-new \
           /mnt/app/armle/lib/dll/deva-ctrl-qc.so.carplay-new /mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb.carplay-new \

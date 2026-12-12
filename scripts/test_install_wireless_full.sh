@@ -607,4 +607,77 @@ if [ -f "$ACDB_STOCK" ]; then
     cmp -s "$U/mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb" "$ACDB_STOCK" || fail amp512 "ACDB not restored"
 fi
 
+# ---- 13. Imported MFi identity (/mnt/app/root/hooks/mfi + carplay.env, never /mnt/persist) ----
+MFI_FIX="$ROOT/tests/carplay_lab/fixtures/diplay_mfi"
+if [ -f "$MFI_FIX/certificate.p7b" ] && [ -f "$MFI_FIX/identity.pk8" ]; then
+    make_unit us
+    # 13a. Without /mod/mfi/, carplay.env leaves CP_MFI_* unset and /mnt/app/root/hooks/mfi absent
+    run_install "cat $T/us" || fail mfi "baseline install failed"
+    [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "unexpected /mnt/app/root/hooks/mfi without /mod/mfi"
+    [ ! -e "$U/mnt/persist/carplay/mfi" ] || fail mfi "unexpected /mnt/persist/carplay/mfi"
+    "$SH" -c "unset CP_MFI_CERT_FILE CP_MFI_KEY_FILE; H='$U/mnt/app/root/hooks' . '$U/mnt/app/root/hooks/carplay.env'; env" > "$T/env_nomfi"
+    ! grep -q '^CP_MFI_CERT_FILE=' "$T/env_nomfi" && ! grep -q '^CP_MFI_KEY_FILE=' "$T/env_nomfi" ||
+        fail mfi "carplay.env exported CP_MFI_* when no MFi files installed"
+
+    # 13b. With /mod/mfi/, files install 0700/0600 into /mnt/app/root/hooks/mfi (NOT /mnt/persist)
+    mkdir -p "$T/mod/mfi"
+    cp "$MFI_FIX/certificate.p7b" "$MFI_FIX/identity.pk8" "$T/mod/mfi/"
+    run_install "cat $T/us" || fail mfi "install with /mod/mfi failed"
+    [ "$(stat -c '%a' "$U/mnt/app/root/hooks/mfi")" = "700" ] || fail mfi "mfi dir mode != 700"
+    [ "$(stat -c '%a' "$U/mnt/app/root/hooks/mfi/certificate.p7b")" = "600" ] || fail mfi "cert mode != 600"
+    [ "$(stat -c '%a' "$U/mnt/app/root/hooks/mfi/identity.pk8")" = "600" ] || fail mfi "key mode != 600"
+    cmp -s "$U/mnt/app/root/hooks/mfi/certificate.p7b" "$MFI_FIX/certificate.p7b" || fail mfi "cert content mismatch"
+    cmp -s "$U/mnt/app/root/hooks/mfi/identity.pk8" "$MFI_FIX/identity.pk8" || fail mfi "key content mismatch"
+    [ ! -e "$U/mnt/persist/carplay/mfi" ] || fail mfi "MFi files leaked into /mnt/persist/carplay/mfi"
+    "$SH" -c "unset CP_MFI_CERT_FILE CP_MFI_KEY_FILE; H='$U/mnt/app/root/hooks' . '$U/mnt/app/root/hooks/carplay.env'; env" > "$T/env_mfi"
+    grep -qx "CP_MFI_CERT_FILE=$U/mnt/app/root/hooks/mfi/certificate.p7b" "$T/env_mfi" &&
+        grep -qx "CP_MFI_KEY_FILE=$U/mnt/app/root/hooks/mfi/identity.pk8" "$T/env_mfi" ||
+        fail mfi "carplay.env did not auto-export CP_MFI_* from /mnt/app/root/hooks/mfi"
+
+    # 13c. Reinstall without /mod/mfi/ preserves existing /mnt/app/root/hooks/mfi
+    rm -rf "$T/mod/mfi"
+    run_install "cat $T/us" || fail mfi "reinstall without /mod/mfi failed"
+    cmp -s "$U/mnt/app/root/hooks/mfi/certificate.p7b" "$MFI_FIX/certificate.p7b" || fail mfi "reinstall lost cert"
+    cmp -s "$U/mnt/app/root/hooks/mfi/identity.pk8" "$MFI_FIX/identity.pk8" || fail mfi "reinstall lost key"
+
+    # 13d. reset-pairings preserves /mnt/app/root/hooks/mfi
+    CARPLAY_PERSIST_WRITER=/bin/true CARPLAY_SAVE_WAIT=0 "$SH" "$T/mod/custom.sh" reset-pairings > "$T/log" 2>&1 ||
+        fail mfi "reset-pairings failed"
+    cmp -s "$U/mnt/app/root/hooks/mfi/certificate.p7b" "$MFI_FIX/certificate.p7b" || fail mfi "reset-pairings wiped cert"
+    cmp -s "$U/mnt/app/root/hooks/mfi/identity.pk8" "$MFI_FIX/identity.pk8" || fail mfi "reset-pairings wiped key"
+
+    # 13e. Half-pair /mod/mfi/ warns without overwriting working pair
+    mkdir -p "$T/mod/mfi"
+    cp "$MFI_FIX/certificate.p7b" "$T/mod/mfi/"
+    run_install "cat $T/us" || fail mfi "half-pair install failed"
+    grep -q "holds only one MFi file" "$T/log" || fail mfi "half-pair WARN missing"
+    cmp -s "$U/mnt/app/root/hooks/mfi/identity.pk8" "$MFI_FIX/identity.pk8" || fail mfi "half-pair clobbered key"
+    rm -rf "$T/mod/mfi"
+
+    # 13f. Standalone uninstall removes /mnt/app/root/hooks/mfi completely
+    run_uninstall || fail mfi "standalone uninstall failed"
+    [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "standalone uninstall left /mnt/app/root/hooks/mfi"
+
+    # 13g. Legacy /mnt/persist/carplay/mfi migration -> /mnt/app/root/hooks/mfi + strip wireless_carplay.env
+    make_unit us
+    mkdir -p "$U/mnt/persist/carplay/mfi"
+    cp "$MFI_FIX/certificate.p7b" "$MFI_FIX/identity.pk8" "$U/mnt/persist/carplay/mfi/"
+    cat > "$U/mnt/persist/carplay/wireless_carplay.env" <<EOF
+export CP_MODEL='Audi'
+export CP_MFI_CERT_FILE='$U/mnt/persist/carplay/mfi/certificate.p7b'
+export CP_MFI_KEY_FILE='$U/mnt/persist/carplay/mfi/identity.pk8'
+EOF
+    run_install "cat $T/us" || fail mfi "legacy migration install failed"
+    cmp -s "$U/mnt/app/root/hooks/mfi/certificate.p7b" "$MFI_FIX/certificate.p7b" || fail mfi "legacy cert not migrated"
+    cmp -s "$U/mnt/app/root/hooks/mfi/identity.pk8" "$MFI_FIX/identity.pk8" || fail mfi "legacy key not migrated"
+    [ ! -e "$U/mnt/persist/carplay/mfi" ] || fail mfi "legacy /mnt/persist/carplay/mfi not removed"
+    ! grep -q 'CP_MFI_' "$U/mnt/persist/carplay/wireless_carplay.env" || fail mfi "legacy CP_MFI_* still in wireless_carplay.env"
+    grep -q "CP_MODEL='Audi'" "$U/mnt/persist/carplay/wireless_carplay.env" || fail mfi "unrelated wireless_carplay.env line lost"
+
+    # 13h. Main installer uninstall action also removes /mnt/app/root/hooks/mfi
+    CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP "$SH" "$T/mod/custom.sh" uninstall > "$T/log" 2>&1 ||
+        fail mfi "main installer uninstall failed"
+    [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "main installer uninstall left /mnt/app/root/hooks/mfi"
+fi
+
 echo "Unified full M.I.B. wireless+wired installer/uninstaller E2E ($SH): PASS"

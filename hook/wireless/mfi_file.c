@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #ifndef HOOK_EXPORT
 #define HOOK_EXPORT __attribute__((visibility("default")))
@@ -33,6 +34,13 @@
 #define MFI_FILE_MAX_CERT 1280
 #define MFI_FILE_MAX_KEY 2048
 #define MFI_FILE_SHA1_SLOTS 8
+#define MFI_FILE_REMAP_SLOTS 4
+
+typedef int (*sha1_init_fn_t)(void *);
+typedef int (*sha1_update_fn_t)(void *, const void *, size_t);
+typedef int (*sha1_final_fn_t)(unsigned char *, void *);
+typedef int (*mfi_sign_fn_t)(const void *, size_t, uint8_t **, size_t *);
+typedef int (*mfi_cert_fn_t)(uint8_t **, size_t *);
 
 static pthread_once_t mfi_file_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t mfi_file_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -43,6 +51,12 @@ static size_t mfi_file_cert_len;
 static uint8_t *mfi_file_key;
 static size_t mfi_file_key_len;
 
+static sha1_init_fn_t real_sha1_init;
+static sha1_update_fn_t real_sha1_update;
+static sha1_final_fn_t real_sha1_final;
+static mfi_sign_fn_t real_mfi_sign;
+static mfi_cert_fn_t real_mfi_cert;
+
 struct mfi_file_sha1 {
     void *ctx;
     uint8_t buf[64];
@@ -50,29 +64,60 @@ struct mfi_file_sha1 {
     int overflow;
 };
 
+struct mfi_file_remap {
+    uint8_t sha1[20];
+    uint8_t sha256[32];
+    int valid;
+};
+
 static struct mfi_file_sha1 mfi_file_slots[MFI_FILE_SHA1_SLOTS];
-static uint8_t mfi_file_last_sha1[20];
-static uint8_t mfi_file_last_sha256[32];
-static int mfi_file_last_valid;
+static unsigned mfi_file_evict_next;
+static struct mfi_file_remap mfi_file_remaps[MFI_FILE_REMAP_SLOTS];
+static unsigned mfi_file_remap_next;
 
 /* WARN so the status survives a normal drive without the verbose marker. */
 DEFINE_LOG_MODULE(MFI_FILE);
 
-/* Stock lookup: RTLD_NEXT in production. The host test points
- * MFI_FILE_STOCK_LIB at an explicit stock library instead, which also
- * covers hosts whose RTLD_NEXT cannot see later images. */
-static void *mfi_file_next(const char *symbol)
+static void mfi_file_wipe(void *ptr, size_t len)
 {
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+    while (len--)
+        *p++ = 0;
+}
+
+/* Stock lookup: RTLD_NEXT in production. Host tests built with
+ * -DMFI_FILE_TEST_STOCK_LIB may point MFI_FILE_STOCK_LIB at a fake stock
+ * shared object once during pthread_once init. */
+static void mfi_file_resolve_stock(void)
+{
+    void *stock = RTLD_NEXT;
+#ifdef MFI_FILE_TEST_STOCK_LIB
     const char *path = getenv("MFI_FILE_STOCK_LIB");
     if (path && path[0]) {
         void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        if (lib) {
-            void *found = dlsym(lib, symbol);
-            if (found)
-                return found;
-        }
+        if (lib)
+            stock = lib;
     }
-    return dlsym(RTLD_NEXT, symbol);
+#endif
+    real_sha1_init = (sha1_init_fn_t)dlsym(stock, "SHA1_Init_compat");
+    real_sha1_update = (sha1_update_fn_t)dlsym(stock, "SHA1_Update_compat");
+    real_sha1_final = (sha1_final_fn_t)dlsym(stock, "SHA1_Final_compat");
+    real_mfi_sign = (mfi_sign_fn_t)dlsym(stock, "APSMFiPlatform_CreateSignature");
+    real_mfi_cert = (mfi_cert_fn_t)dlsym(stock, "APSMFiPlatform_CopyCertificate");
+#ifdef MFI_FILE_TEST_STOCK_LIB
+    if (stock != RTLD_NEXT) {
+        if (!real_sha1_init)
+            real_sha1_init = (sha1_init_fn_t)dlsym(RTLD_NEXT, "SHA1_Init_compat");
+        if (!real_sha1_update)
+            real_sha1_update = (sha1_update_fn_t)dlsym(RTLD_NEXT, "SHA1_Update_compat");
+        if (!real_sha1_final)
+            real_sha1_final = (sha1_final_fn_t)dlsym(RTLD_NEXT, "SHA1_Final_compat");
+        if (!real_mfi_sign)
+            real_mfi_sign = (mfi_sign_fn_t)dlsym(RTLD_NEXT, "APSMFiPlatform_CreateSignature");
+        if (!real_mfi_cert)
+            real_mfi_cert = (mfi_cert_fn_t)dlsym(RTLD_NEXT, "APSMFiPlatform_CopyCertificate");
+    }
+#endif
 }
 
 /* --- Self-contained SHA-256 (FIPS 180-4), as in airplay_log.c --- */
@@ -158,35 +203,33 @@ static void mfi_file_sha256_64(const uint8_t in[64], uint8_t out[32])
 
 static uint8_t *mfi_file_read(const char *path, size_t cap, size_t *length)
 {
+    struct stat st;
     FILE *file;
     uint8_t *data;
-    size_t got;
-    long size;
+    size_t size, got;
     *length = 0;
     file = fopen(path, "rb");
     if (!file)
         return NULL;
-    if (fseek(file, 0, SEEK_END) != 0) {
+    if (fstat(fileno(file), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size <= 0 || (uint64_t)st.st_size > (uint64_t)cap) {
         fclose(file);
         return NULL;
     }
-    size = ftell(file);
-    if (size <= 0 || (size_t)size > cap || fseek(file, 0, SEEK_SET) != 0) {
-        fclose(file);
-        return NULL;
-    }
-    data = malloc((size_t)size);
+    size = (size_t)st.st_size;
+    data = malloc(size);
     if (!data) {
         fclose(file);
         return NULL;
     }
-    got = fread(data, 1, (size_t)size, file);
+    got = fread(data, 1, size, file);
     fclose(file);
-    if (got != (size_t)size) {
+    if (got != size) {
+        mfi_file_wipe(data, size);
         free(data);
         return NULL;
     }
-    *length = (size_t)size;
+    *length = size;
     return data;
 }
 
@@ -194,19 +237,27 @@ static void mfi_file_init(void)
 {
     const char *cert_path = getenv("CP_MFI_CERT_FILE");
     const char *key_path = getenv("CP_MFI_KEY_FILE");
+    int has_cert = cert_path && cert_path[0];
+    int has_key = key_path && key_path[0];
     uint8_t *cert = NULL, *key = NULL;
     size_t cert_len = 0, key_len = 0;
-    if (!cert_path || !cert_path[0] || !key_path || !key_path[0])
+    int key_type;
+    mfi_file_resolve_stock();
+    if (!has_cert && !has_key)
         return;
+    if (!has_cert || !has_key) {
+        LOG_WARN(LOG_MODULE, "only one of CP_MFI_CERT_FILE/CP_MFI_KEY_FILE set; stock MFi kept");
+        return;
+    }
     cert = mfi_file_read(cert_path, MFI_FILE_MAX_CERT, &cert_len);
     key = mfi_file_read(key_path, MFI_FILE_MAX_KEY, &key_len);
     if (!cert || !key) {
         LOG_WARN(LOG_MODULE, "file identity unreadable; stock MFi kept");
         goto fail;
     }
-    mfi_file_key_type = mhi2q_filemfi_key_type(key, (unsigned)key_len);
-    if (mfi_file_key_type != MHI2Q_FILEMFI_RSA &&
-        mfi_file_key_type != MHI2Q_FILEMFI_EC_P256) {
+    key_type = mhi2q_filemfi_key_type(key, (unsigned)key_len);
+    if (key_type != MHI2Q_FILEMFI_RSA &&
+        key_type != MHI2Q_FILEMFI_EC_P256) {
         LOG_WARN(LOG_MODULE, "file identity key rejected; stock MFi kept");
         goto fail;
     }
@@ -218,67 +269,81 @@ static void mfi_file_init(void)
     mfi_file_cert_len = cert_len;
     mfi_file_key = key;
     mfi_file_key_len = key_len;
+    mfi_file_key_type = key_type;
     mfi_file_active = 1;
     LOG_WARN(LOG_MODULE, "file identity active (%s, cert %luB)",
              mfi_file_key_type == MHI2Q_FILEMFI_RSA ? "rsa" : "ec-p256",
              (unsigned long)cert_len);
     return;
 fail:
+    if (key) {
+        mfi_file_wipe(key, key_len);
+        free(key);
+    }
     free(cert);
-    free(key);
 }
 
 static void mfi_file_ensure(void)
 {
-    /* The flag read below is racy by design: pthread_once guarantees the
-     * writer ran before any reader that passed through here. */
     pthread_once(&mfi_file_once, mfi_file_init);
+}
+
+static int mfi_file_needs_sha1_remap(void)
+{
+    return mfi_file_active && mfi_file_key_type == MHI2Q_FILEMFI_EC_P256;
 }
 
 /* --- SHA1 capture for the P-256 SAP remap --- */
 
 HOOK_EXPORT int SHA1_Init_compat(void *ctx)
 {
-    typedef int (*fn_t)(void *);
-    static fn_t real_fn = NULL;
-    int slot = -1, i;
-    if (!real_fn)
-        real_fn = (fn_t)mfi_file_next("SHA1_Init_compat");
+    int slot = -1, free_slot = -1, i;
     mfi_file_ensure();
-    if (mfi_file_active) {
+    if (mfi_file_needs_sha1_remap() && ctx) {
         pthread_mutex_lock(&mfi_file_lock);
         for (i = 0; i < MFI_FILE_SHA1_SLOTS; i++) {
-            if (mfi_file_slots[i].ctx == ctx || mfi_file_slots[i].ctx == NULL) {
+            if (mfi_file_slots[i].ctx == ctx) {
                 slot = i;
                 break;
             }
+            if (free_slot < 0 && mfi_file_slots[i].ctx == NULL)
+                free_slot = i;
         }
-        if (slot < 0)
-            slot = 0;
+        if (slot < 0) {
+            if (free_slot >= 0) {
+                slot = free_slot;
+            } else {
+                slot = (int)(mfi_file_evict_next % MFI_FILE_SHA1_SLOTS);
+                mfi_file_evict_next++;
+            }
+        }
+        mfi_file_wipe(mfi_file_slots[slot].buf, sizeof(mfi_file_slots[slot].buf));
         mfi_file_slots[slot].ctx = ctx;
         mfi_file_slots[slot].len = 0;
         mfi_file_slots[slot].overflow = 0;
         pthread_mutex_unlock(&mfi_file_lock);
     }
-    return real_fn ? real_fn(ctx) : 0;
+    return real_sha1_init ? real_sha1_init(ctx) : 0;
 }
 
 HOOK_EXPORT int SHA1_Update_compat(void *ctx, const void *data, size_t len)
 {
-    typedef int (*fn_t)(void *, const void *, size_t);
-    static fn_t real_fn = NULL;
     int i;
-    if (!real_fn)
-        real_fn = (fn_t)mfi_file_next("SHA1_Update_compat");
     mfi_file_ensure();
-    if (mfi_file_active) {
+    if (mfi_file_needs_sha1_remap() && ctx) {
         pthread_mutex_lock(&mfi_file_lock);
         for (i = 0; i < MFI_FILE_SHA1_SLOTS; i++) {
             if (mfi_file_slots[i].ctx == ctx) {
                 if (!mfi_file_slots[i].overflow &&
-                    mfi_file_slots[i].len + len <= 64) {
-                    memcpy(mfi_file_slots[i].buf + mfi_file_slots[i].len, data, len);
-                    mfi_file_slots[i].len += len;
+                    len <= sizeof(mfi_file_slots[i].buf) - mfi_file_slots[i].len) {
+                    if (len > 0) {
+                        if (data) {
+                            memcpy(mfi_file_slots[i].buf + mfi_file_slots[i].len, data, len);
+                            mfi_file_slots[i].len += len;
+                        } else {
+                            mfi_file_slots[i].overflow = 1;
+                        }
+                    }
                 } else {
                     mfi_file_slots[i].overflow = 1;
                 }
@@ -287,28 +352,30 @@ HOOK_EXPORT int SHA1_Update_compat(void *ctx, const void *data, size_t len)
         }
         pthread_mutex_unlock(&mfi_file_lock);
     }
-    return real_fn ? real_fn(ctx, data, len) : 0;
+    return real_sha1_update ? real_sha1_update(ctx, data, len) : 0;
 }
 
 HOOK_EXPORT int SHA1_Final_compat(unsigned char *md, void *ctx)
 {
-    typedef int (*fn_t)(unsigned char *, void *);
-    static fn_t real_fn = NULL;
     int rc, i;
-    if (!real_fn)
-        real_fn = (fn_t)mfi_file_next("SHA1_Final_compat");
     mfi_file_ensure();
-    rc = real_fn ? real_fn(md, ctx) : 0;
-    if (mfi_file_active) {
+    rc = real_sha1_final ? real_sha1_final(md, ctx) : 0;
+    if (mfi_file_needs_sha1_remap() && ctx) {
         pthread_mutex_lock(&mfi_file_lock);
         for (i = 0; i < MFI_FILE_SHA1_SLOTS; i++) {
             if (mfi_file_slots[i].ctx == ctx) {
-                if (!mfi_file_slots[i].overflow && mfi_file_slots[i].len == 64 && md) {
-                    memcpy(mfi_file_last_sha1, md, 20);
-                    mfi_file_sha256_64(mfi_file_slots[i].buf, mfi_file_last_sha256);
-                    mfi_file_last_valid = 1;
+                if (rc == 1 && md && !mfi_file_slots[i].overflow &&
+                    mfi_file_slots[i].len == 64) {
+                    unsigned idx = mfi_file_remap_next % MFI_FILE_REMAP_SLOTS;
+                    mfi_file_remap_next++;
+                    memcpy(mfi_file_remaps[idx].sha1, md, 20);
+                    mfi_file_sha256_64(mfi_file_slots[i].buf, mfi_file_remaps[idx].sha256);
+                    mfi_file_remaps[idx].valid = 1;
                 }
+                mfi_file_wipe(mfi_file_slots[i].buf, sizeof(mfi_file_slots[i].buf));
                 mfi_file_slots[i].ctx = NULL;
+                mfi_file_slots[i].len = 0;
+                mfi_file_slots[i].overflow = 0;
                 break;
             }
         }
@@ -319,28 +386,47 @@ HOOK_EXPORT int SHA1_Final_compat(unsigned char *md, void *ctx)
 
 /* --- Stock MFi seam --- */
 
-HOOK_EXPORT int APSMFiPlatform_CreateSignature(const void *inDigestPtr, size_t inDigestLen,
-                                   uint8_t **outSigPtr, size_t *outSigLen)
+static int mfi_file_sign_ecdsa_alloc(const uint8_t digest32[32],
+                                     uint8_t **outSigPtr, size_t *outSigLen)
 {
-    typedef int (*fn_t)(const void *, size_t, uint8_t **, size_t *);
-    static fn_t real_fn = NULL;
-    uint8_t digest32[32];
     uint8_t raw[64];
     uint8_t *sig;
-    if (!real_fn)
-        real_fn = (fn_t)mfi_file_next("APSMFiPlatform_CreateSignature");
+    int rc = mhi2q_filemfi_sign_ecdsa_raw(mfi_file_key,
+                                          (unsigned)mfi_file_key_len, digest32, raw);
+    if (rc != 0) {
+        mfi_file_wipe(raw, sizeof(raw));
+        return -1;
+    }
+    sig = malloc(64);
+    if (!sig) {
+        mfi_file_wipe(raw, sizeof(raw));
+        return -1;
+    }
+    memcpy(sig, raw, 64);
+    mfi_file_wipe(raw, sizeof(raw));
+    *outSigPtr = sig;
+    *outSigLen = 64;
+    return 0;
+}
+
+HOOK_EXPORT int APSMFiPlatform_CreateSignature(const void *inDigestPtr, size_t inDigestLen,
+                                               uint8_t **outSigPtr, size_t *outSigLen)
+{
+    uint8_t digest32[32];
+    uint8_t *sig;
     mfi_file_ensure();
-    if (mfi_file_active && inDigestPtr && inDigestLen == 20 && outSigPtr && outSigLen) {
-        *outSigPtr = NULL;
-        *outSigLen = 0;
-        if (mfi_file_key_type == MHI2Q_FILEMFI_RSA) {
+    if (mfi_file_active && inDigestPtr && outSigPtr && outSigLen) {
+        if (mfi_file_key_type == MHI2Q_FILEMFI_RSA && inDigestLen == 20) {
             unsigned sig_len = 0;
+            *outSigPtr = NULL;
+            *outSigLen = 0;
             sig = malloc(128);
             if (!sig)
                 return -1;
             if (mhi2q_filemfi_sign_rsa(mfi_file_key, (unsigned)mfi_file_key_len,
                                        inDigestPtr, sig, &sig_len) != 0 ||
                 sig_len != 128) {
+                mfi_file_wipe(sig, 128);
                 free(sig);
                 return -1;
             }
@@ -348,46 +434,45 @@ HOOK_EXPORT int APSMFiPlatform_CreateSignature(const void *inDigestPtr, size_t i
             *outSigLen = 128;
             return 0;
         }
-        {
-            int matched = 0;
+        if (mfi_file_key_type == MHI2Q_FILEMFI_EC_P256 && inDigestLen == 32) {
+            *outSigPtr = NULL;
+            *outSigLen = 0;
+            return mfi_file_sign_ecdsa_alloc(inDigestPtr, outSigPtr, outSigLen);
+        }
+        if (mfi_file_key_type == MHI2Q_FILEMFI_EC_P256 && inDigestLen == 20) {
+            int matched = 0, i;
             pthread_mutex_lock(&mfi_file_lock);
-            if (mfi_file_last_valid && memcmp(inDigestPtr, mfi_file_last_sha1, 20) == 0) {
-                memcpy(digest32, mfi_file_last_sha256, 32);
-                matched = 1;
+            for (i = 0; i < MFI_FILE_REMAP_SLOTS; i++) {
+                if (mfi_file_remaps[i].valid &&
+                    memcmp(inDigestPtr, mfi_file_remaps[i].sha1, 20) == 0) {
+                    memcpy(digest32, mfi_file_remaps[i].sha256, 32);
+                    mfi_file_wipe(&mfi_file_remaps[i], sizeof(mfi_file_remaps[i]));
+                    matched = 1;
+                    break;
+                }
             }
             pthread_mutex_unlock(&mfi_file_lock);
             if (matched) {
-                int rc = mhi2q_filemfi_sign_ecdsa_raw(mfi_file_key,
-                                                     (unsigned)mfi_file_key_len, digest32, raw);
-                memset(digest32, 0, sizeof(digest32));
-                if (rc != 0)
-                    return -1;
-                sig = malloc(64);
-                if (!sig) {
-                    memset(raw, 0, sizeof(raw));
-                    return -1;
-                }
-                memcpy(sig, raw, 64);
-                memset(raw, 0, sizeof(raw));
-                *outSigPtr = sig;
-                *outSigLen = 64;
-                return 0;
+                int rc;
+                *outSigPtr = NULL;
+                *outSigLen = 0;
+                rc = mfi_file_sign_ecdsa_alloc(digest32, outSigPtr, outSigLen);
+                mfi_file_wipe(digest32, sizeof(digest32));
+                return rc;
             }
             /* Not a captured SAP hash: fall through to stock. */
         }
     }
-    return real_fn ? real_fn(inDigestPtr, inDigestLen, outSigPtr, outSigLen) : -1;
+    return real_mfi_sign ? real_mfi_sign(inDigestPtr, inDigestLen, outSigPtr, outSigLen) : -1;
 }
 
 HOOK_EXPORT int APSMFiPlatform_CopyCertificate(uint8_t **outCertPtr, size_t *outCertLen)
 {
-    typedef int (*fn_t)(uint8_t **, size_t *);
-    static fn_t real_fn = NULL;
     uint8_t *cert;
-    if (!real_fn)
-        real_fn = (fn_t)mfi_file_next("APSMFiPlatform_CopyCertificate");
     mfi_file_ensure();
     if (mfi_file_active && outCertPtr && outCertLen) {
+        *outCertPtr = NULL;
+        *outCertLen = 0;
         cert = malloc(mfi_file_cert_len);
         if (!cert)
             return -1;
@@ -396,5 +481,5 @@ HOOK_EXPORT int APSMFiPlatform_CopyCertificate(uint8_t **outCertPtr, size_t *out
         *outCertLen = mfi_file_cert_len;
         return 0;
     }
-    return real_fn ? real_fn(outCertPtr, outCertLen) : -1;
+    return real_mfi_cert ? real_mfi_cert(outCertPtr, outCertLen) : -1;
 }

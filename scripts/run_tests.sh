@@ -154,6 +154,10 @@ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
     -outform DER -out "$OUT/fm_ec2.der" 2>/dev/null
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
     -outform DER -out "$OUT/fm_rsa2048.der" 2>/dev/null
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 \
+    -out "$OUT/fm_ec384.pem" 2>/dev/null
+openssl req -new -x509 -key "$OUT/fm_ec384.pem" -subj "/CN=MHI2Q P-384 test" \
+    -days 1 -sha256 -outform DER -out "$OUT/fm_ec384_cert.der" 2>/dev/null
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
     -fsanitize=address,undefined $OPENSSL_CPPFLAGS -Iwireless/daemon/src \
     tests/file_mfi_shim_test.c wireless/daemon/src/qnx_filemfi.c \
@@ -166,7 +170,8 @@ if [ -n "$OPENSSL_HINT" ]; then
     fi
 fi
 "$OUT/file_mfi_shim" tests/carplay_lab/fixtures/diplay_mfi \
-    "$OUT/fm_rsa_key.der" "$OUT/fm_rsa_cert.der" "$OUT/fm_ec2.der" "$OUT/fm_rsa2048.der"
+    "$OUT/fm_rsa_key.der" "$OUT/fm_rsa_cert.der" "$OUT/fm_ec2.der" "$OUT/fm_rsa2048.der" \
+    "$OUT/fm_ec384_cert.der"
 unset MHI2Q_FILEMFI_LIBCRYPTO
 
 printf '%-32s ' file_mfi_hook_test
@@ -182,8 +187,8 @@ cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations -fPIC -sha
     $OPENSSL_CPPFLAGS tests/file_mfi_hook_stock.c \
     $OPENSSL_LDFLAGS -lcrypto -o "$OUT/libstock_mfi.so"
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
-    -fsanitize=address,undefined $OPENSSL_CPPFLAGS -DENABLE_LOGGING=0 -Ihook \
-    -Iwireless/daemon/src tests/file_mfi_hook_test.c hook/wireless/mfi_file.c wireless/daemon/src/qnx_filemfi.c \
+    -fsanitize=address,undefined $OPENSSL_CPPFLAGS -DENABLE_LOGGING=0 -DMFI_FILE_TEST_STOCK_LIB \
+    -Ihook -Iwireless/daemon/src tests/file_mfi_hook_test.c hook/wireless/mfi_file.c wireless/daemon/src/qnx_filemfi.c \
     $OPENSSL_LDFLAGS -L"$OUT" -lstock_mfi -Wl,-rpath,"$OUT" -lcrypto -lpthread -ldl \
     -o "$OUT/file_mfi_hook_test"
 if [ -n "$OPENSSL_HINT" ]; then
@@ -200,6 +205,8 @@ env "CP_MFI_CERT_FILE=$PWD/tests/carplay_lab/fixtures/diplay_mfi/certificate.p7b
 env "CP_MFI_CERT_FILE=$OUT/fm_rsa_cert.der" "CP_MFI_KEY_FILE=$OUT/fm_rsa_key.der" \
     "$OUT/file_mfi_hook_test" rsa-active
 env -u CP_MFI_CERT_FILE -u CP_MFI_KEY_FILE "$OUT/file_mfi_hook_test" inactive
+env -u CP_MFI_KEY_FILE "CP_MFI_CERT_FILE=$PWD/tests/carplay_lab/fixtures/diplay_mfi/certificate.p7b" \
+    "$OUT/file_mfi_hook_test" partial
 unset MFI_FILE_STOCK_LIB MHI2Q_FILEMFI_LIBCRYPTO
 
 printf '%-32s ' coverart_stream_test

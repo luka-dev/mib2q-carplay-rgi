@@ -175,7 +175,9 @@ def main() -> None:
             "CP_DEVICE_ID": "2C:DC:AD:56:64:3E",
         }
 
-        # 3. Refresh AP password while preserving user-pinned PAIR/MODEL/MONITOR/MFI
+        # 3. Refresh AP password while preserving user-pinned PAIR/MODEL/MONITOR
+        #    and stripping legacy MFi paths (MFi lives in /mnt/app/root/hooks/mfi
+        #    and is exported by /mnt/app/root/hooks/carplay.env).
         out_env.write_text(
             "export CP_MODEL='CustomMHI2Q'\n"
             "export CP_PAIRING_ID='pin-123'\n"
@@ -204,22 +206,8 @@ def main() -> None:
         assert got["CP_PAIRING_ID"] == "pin-123"
         assert got["CP_IE_MONITOR_SECONDS"] == "0"
         assert got["CP_IE_INDEX"] == "3"
-        assert got["CP_MFI_CERT_FILE"] == "/mnt/persist/carplay/mfi/certificate.p7b"
-        assert got["CP_MFI_KEY_FILE"] == "/mnt/persist/carplay/mfi/identity.pk8"
-
-        # 3b. Relative MFi paths are dropped instead of preserved
-        out_env.write_text(
-            "export CP_MFI_CERT_FILE='mfi/certificate.p7b'\n"
-            "export CP_MFI_KEY_FILE='/mnt/persist/carplay/mfi/identity.pk8'\n"
-        )
-        subprocess.run(
-            [str(binary), "--output", str(out_env), "--db", str(db),
-             "--uaputl-cfg", str(cfg), "--uaputl", str(uaputl), "--pending", str(pending), "--bt-address", str(bt_path)],
-            env=env, capture_output=True, text=True, check=True,
-        )
-        got = read_sh_vars(out_env, ["CP_MFI_CERT_FILE", "CP_MFI_KEY_FILE"])
         assert got["CP_MFI_CERT_FILE"] == ""
-        assert got["CP_MFI_KEY_FILE"] == "/mnt/persist/carplay/mfi/identity.pk8"
+        assert got["CP_MFI_KEY_FILE"] == ""
 
         # 4. PBKDF2 mismatch fails closed
         make_uaputl_cfg(cfg, "Audi_MMI_NEW", new_secret, 6, bad_psk=True)

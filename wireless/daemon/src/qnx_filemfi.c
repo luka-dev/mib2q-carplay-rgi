@@ -59,49 +59,31 @@ struct filemfi_api {
     __typeof__(&d2i_X509) d2i_cert;
     __typeof__(&X509_get_pubkey) cert_pubkey;
     __typeof__(&X509_free) free_cert;
+    void (*clear_error)(void);
 };
 
 static struct filemfi_api filemfi_fn;
 static int filemfi_ready;
 
-static void *filemfi_open(void)
+static void filemfi_wipe(void *ptr, size_t len)
 {
-    static const char *candidates[] = {
-        "/proc/boot/libcrypto.so.2",
-        "libcrypto.so.2",
-        "libcrypto.so.1.1",
-        "libcrypto.so",
-        "libcrypto.dylib",
-    };
-    const char *override = getenv("MHI2Q_FILEMFI_LIBCRYPTO");
-    size_t i;
-    if (override && override[0]) {
-        void *lib = dlopen(override, RTLD_NOW | RTLD_LOCAL);
-        if (lib)
-            return lib;
-    }
-    for (i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-        void *lib = dlopen(candidates[i], RTLD_NOW | RTLD_LOCAL);
-        if (lib)
-            return lib;
-    }
-    return NULL;
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+    while (len--)
+        *p++ = 0;
 }
 
-static int filemfi_api(void)
+static void filemfi_clear_err(void)
 {
-    struct filemfi_api fn;
-    if (filemfi_ready)
-        return 0;
-    if (filemfi_tried)
-        return -1;
-    filemfi_tried = 1;
-    filemfi_lib = filemfi_open();
-    if (!filemfi_lib)
-        return -1;
+    if (filemfi_fn.clear_error)
+        filemfi_fn.clear_error();
+}
+
+static int filemfi_load_from(void *lib, struct filemfi_api *fn)
+{
+    memset(fn, 0, sizeof(*fn));
 #define FILEMFI_LOAD(field, symbol) \
-    fn.field = (__typeof__(fn.field))dlsym(filemfi_lib, #symbol); \
-    if (!fn.field) \
+    fn->field = (__typeof__(fn->field))dlsym(lib, #symbol); \
+    if (!fn->field) \
         return -1
     FILEMFI_LOAD(d2i_key, d2i_PKCS8_PRIV_KEY_INFO);
     FILEMFI_LOAD(free_key_info, PKCS8_PRIV_KEY_INFO_free);
@@ -123,9 +105,55 @@ static int filemfi_api(void)
     FILEMFI_LOAD(cert_pubkey, X509_get_pubkey);
     FILEMFI_LOAD(free_cert, X509_free);
 #undef FILEMFI_LOAD
-    filemfi_fn = fn;
-    filemfi_ready = 1;
+    fn->clear_error = (void (*)(void))dlsym(lib, "ERR_clear_error");
     return 0;
+}
+
+static int filemfi_try_candidate(const char *path, struct filemfi_api *fn)
+{
+    void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!lib)
+        return -1;
+    if (filemfi_load_from(lib, fn) != 0) {
+        dlclose(lib);
+        return -1;
+    }
+    filemfi_lib = lib;
+    return 0;
+}
+
+static int filemfi_api(void)
+{
+    static const char *candidates[] = {
+        "/proc/boot/libcrypto.so.2",
+        "/mnt/app/armle/usr/lib/libcrypto.so.2",
+        "libcrypto.so.2",
+        "libcrypto.so.3",
+        "libcrypto.so.1.1",
+        "libcrypto.so",
+        "libcrypto.dylib",
+    };
+    const char *override = getenv("MHI2Q_FILEMFI_LIBCRYPTO");
+    struct filemfi_api fn;
+    size_t i;
+    if (filemfi_ready)
+        return 0;
+    if (filemfi_tried)
+        return -1;
+    filemfi_tried = 1;
+    if (override && override[0] && filemfi_try_candidate(override, &fn) == 0) {
+        filemfi_fn = fn;
+        filemfi_ready = 1;
+        return 0;
+    }
+    for (i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        if (filemfi_try_candidate(candidates[i], &fn) == 0) {
+            filemfi_fn = fn;
+            filemfi_ready = 1;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 /* --- Strict DER helpers (bounds-checked, short/long lengths only) --- */
@@ -144,9 +172,14 @@ static int filemfi_length(const uint8_t **cursor, const uint8_t *end, size_t *le
     octets = value & 0x7f;
     if (!octets || octets > 4 || (size_t)(end - *cursor) < octets)
         return -1;
+    /* X.690 §10.1: long-form DER lengths must use the fewest octets. */
+    if (**cursor == 0)
+        return -1;
     value = 0;
-    for (i = 0; i < octets; i++)
-        value = (value << 8) | **cursor, (*cursor)++;
+    for (i = 0; i < octets; i++) {
+        value = (value << 8) | **cursor;
+        (*cursor)++;
+    }
     if (value < 128)
         return -1;
     *length = value;
@@ -341,33 +374,43 @@ static X509 *filemfi_from_cert(const uint8_t *cert, size_t cert_len)
 static int filemfi_rsa_match(EVP_PKEY *a, EVP_PKEY *b)
 {
     RSA *first = NULL, *second = NULL;
-    /* Caller-provided i2d buffers avoid allocator pairing entirely. */
+    /* Caller-provided i2d buffers avoid allocator pairing entirely; query the
+     * exact encoded size with NULL first so i2d can never overrun the stack
+     * even for a certificate with an oversized public exponent. */
     unsigned char der_first[512], der_second[512];
     unsigned char *at_first = der_first, *at_second = der_second;
     int first_len, second_len, match = -1;
     first = filemfi_fn.get_rsa(a);
     second = filemfi_fn.get_rsa(b);
-    if (!first || !second)
+    if (!first)
         goto done;
-    /* i2d performs no bounds checking: refuse encodings the stack
-     * buffers cannot hold rather than risk an overflow. */
-    if (filemfi_fn.rsa_size(first) != filemfi_fn.rsa_size(second)) {
+    if (!second) {
         match = 0;
         goto done;
     }
-    if (filemfi_fn.rsa_size(first) <= 0 || filemfi_fn.rsa_size(first) > 384)
+    if (filemfi_fn.rsa_size(first) != MHI2Q_FILEMFI_RSA_SIG)
         goto done;
-    first_len = filemfi_fn.encode_rsa_public(first, &at_first);
-    second_len = filemfi_fn.encode_rsa_public(second, &at_second);
+    if (filemfi_fn.rsa_size(second) != MHI2Q_FILEMFI_RSA_SIG) {
+        match = 0;
+        goto done;
+    }
+    first_len = filemfi_fn.encode_rsa_public(first, NULL);
+    second_len = filemfi_fn.encode_rsa_public(second, NULL);
     if (first_len <= 0 || second_len <= 0 ||
         first_len > (int)sizeof(der_first) ||
         second_len > (int)sizeof(der_second))
         goto done;
-    match = first_len == second_len &&
-            memcmp(der_first, der_second, (size_t)first_len) == 0;
+    if (first_len != second_len) {
+        match = 0;
+        goto done;
+    }
+    if (filemfi_fn.encode_rsa_public(first, &at_first) != first_len ||
+        filemfi_fn.encode_rsa_public(second, &at_second) != second_len)
+        goto done;
+    match = memcmp(der_first, der_second, (size_t)first_len) == 0;
 done:
-    memset(der_first, 0, sizeof(der_first));
-    memset(der_second, 0, sizeof(der_second));
+    filemfi_wipe(der_first, sizeof(der_first));
+    filemfi_wipe(der_second, sizeof(der_second));
     if (first)
         filemfi_fn.free_rsa(first);
     if (second)
@@ -378,27 +421,39 @@ done:
 static int filemfi_ec_match(EVP_PKEY *a, EVP_PKEY *b)
 {
     EC_KEY *first = NULL, *second = NULL;
+    const EC_GROUP *g1, *g2;
+    const EC_POINT *p1, *p2;
     uint8_t oct_first[65], oct_second[65];
     size_t first_len = 0, second_len = 0;
     int match = -1;
     first = filemfi_fn.get_ec(a);
     second = filemfi_fn.get_ec(b);
-    if (!first || !second)
+    if (!first)
         goto done;
-    first_len = filemfi_fn.point_octets(filemfi_fn.ec_group(first),
-                                        filemfi_fn.ec_point(first),
-                                        POINT_CONVERSION_UNCOMPRESSED,
+    if (!second) {
+        match = 0;
+        goto done;
+    }
+    g1 = filemfi_fn.ec_group(first);
+    g2 = filemfi_fn.ec_group(second);
+    p1 = filemfi_fn.ec_point(first);
+    p2 = filemfi_fn.ec_point(second);
+    if (!g1 || !p1 || filemfi_fn.curve_name(g1) != NID_X9_62_prime256v1)
+        goto done;
+    if (!g2 || !p2 || filemfi_fn.curve_name(g2) != NID_X9_62_prime256v1) {
+        match = 0;
+        goto done;
+    }
+    first_len = filemfi_fn.point_octets(g1, p1, POINT_CONVERSION_UNCOMPRESSED,
                                         oct_first, sizeof(oct_first), NULL);
-    second_len = filemfi_fn.point_octets(filemfi_fn.ec_group(second),
-                                         filemfi_fn.ec_point(second),
-                                         POINT_CONVERSION_UNCOMPRESSED,
+    second_len = filemfi_fn.point_octets(g2, p2, POINT_CONVERSION_UNCOMPRESSED,
                                          oct_second, sizeof(oct_second), NULL);
-    if (!first_len || first_len != second_len)
+    if (first_len != sizeof(oct_first) || second_len != sizeof(oct_second))
         goto done;
     match = memcmp(oct_first, oct_second, first_len) == 0;
 done:
-    memset(oct_first, 0, sizeof(oct_first));
-    memset(oct_second, 0, sizeof(oct_second));
+    filemfi_wipe(oct_first, sizeof(oct_first));
+    filemfi_wipe(oct_second, sizeof(oct_second));
     if (first)
         filemfi_fn.free_ec(first);
     if (second)
@@ -419,12 +474,13 @@ int mhi2q_filemfi_key_type(const uint8_t *key, unsigned key_len)
         result = type;
     }
 done:
+    filemfi_clear_err();
     pthread_mutex_unlock(&filemfi_lock);
     return result;
 }
 
 int mhi2q_filemfi_match(const uint8_t *cert, unsigned cert_len,
-                       const uint8_t *key, unsigned key_len)
+                        const uint8_t *key, unsigned key_len)
 {
     EVP_PKEY *file_key = NULL, *cert_key = NULL;
     X509 *parsed = NULL;
@@ -439,16 +495,6 @@ int mhi2q_filemfi_match(const uint8_t *cert, unsigned cert_len,
     cert_key = filemfi_fn.cert_pubkey(parsed);
     if (!cert_key)
         goto done;
-    {
-        RSA *probe = filemfi_fn.get_rsa(cert_key);
-        int cert_is_rsa = probe != NULL;
-        if (probe)
-            filemfi_fn.free_rsa(probe);
-        if (cert_is_rsa != (key_type == MHI2Q_FILEMFI_RSA)) {
-            result = 0;
-            goto done;
-        }
-    }
     if (key_type == MHI2Q_FILEMFI_RSA)
         result = filemfi_rsa_match(file_key, cert_key);
     else
@@ -460,6 +506,7 @@ done:
         filemfi_fn.free_cert(parsed);
     if (file_key)
         filemfi_fn.free_pkey(file_key);
+    filemfi_clear_err();
     pthread_mutex_unlock(&filemfi_lock);
     return result;
 }
@@ -492,11 +539,12 @@ int mhi2q_filemfi_sign_rsa(const uint8_t *key, unsigned key_len,
     result = 0;
 done:
     if (result != 0)
-        memset(sig, 0, MHI2Q_FILEMFI_RSA_SIG);
+        filemfi_wipe(sig, MHI2Q_FILEMFI_RSA_SIG);
     if (rsa)
         filemfi_fn.free_rsa(rsa);
     if (pkey)
         filemfi_fn.free_pkey(pkey);
+    filemfi_clear_err();
     pthread_mutex_unlock(&filemfi_lock);
     return result;
 }
@@ -511,7 +559,7 @@ int mhi2q_filemfi_sign_ecdsa_raw(const uint8_t *key, unsigned key_len,
     int key_type = 0, result = -1;
     if (!digest || !sig)
         return -1;
-    memset(sig, 0, MHI2Q_FILEMFI_EC_RAW_SIG);
+    filemfi_wipe(sig, MHI2Q_FILEMFI_EC_RAW_SIG);
     pthread_mutex_lock(&filemfi_lock);
     if (filemfi_api() != 0)
         goto done;
@@ -525,17 +573,18 @@ int mhi2q_filemfi_sign_ecdsa_raw(const uint8_t *key, unsigned key_len,
      * already the SHA-256 the phone expects. No second hash is applied. */
     if (filemfi_fn.ecdsa_sign(NID_sha256, digest, 32, der, &der_len, ec) != 1)
         goto done;
-    if (filemfi_der_to_raw(der, der_len, sig) != 0) {
-        memset(sig, 0, MHI2Q_FILEMFI_EC_RAW_SIG);
+    if (der_len > sizeof(der) || filemfi_der_to_raw(der, der_len, sig) != 0) {
+        filemfi_wipe(sig, MHI2Q_FILEMFI_EC_RAW_SIG);
         goto done;
     }
     result = 0;
 done:
-    memset(der, 0, sizeof(der));
+    filemfi_wipe(der, sizeof(der));
     if (ec)
         filemfi_fn.free_ec(ec);
     if (pkey)
         filemfi_fn.free_pkey(pkey);
+    filemfi_clear_err();
     pthread_mutex_unlock(&filemfi_lock);
     return result;
 }

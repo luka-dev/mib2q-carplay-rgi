@@ -15,6 +15,7 @@
 #include <openssl/bn.h>
 #include <openssl/ec.h>
 #include <openssl/ecdsa.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
@@ -199,12 +200,12 @@ static void check_reject(const uint8_t *cert, size_t cert_len,
 int main(int argc, char **argv)
 {
     char cert_path[1024], key_path[1024];
-    uint8_t *cert, *key, *rsa_key, *rsa_cert, *ec_key2, *rsa_big;
+    uint8_t *cert, *key, *rsa_key, *rsa_cert, *ec_key2, *rsa_big, *ec384_cert;
     uint8_t digest32[32], sig64[64], digest20[20], sig128[128];
     uint8_t guarded[128 + 256];
     unsigned sig_len = 0;
-    size_t cert_len, key_len, rsa_key_len, rsa_cert_len, ec_key2_len, rsa_big_len, i;
-    assert(argc == 6);
+    size_t cert_len, key_len, rsa_key_len, rsa_cert_len, ec_key2_len, rsa_big_len, ec384_cert_len, i;
+    assert(argc == 7);
     assert(snprintf(cert_path, sizeof(cert_path), "%s/certificate.p7b", argv[1]) > 0);
     assert(snprintf(key_path, sizeof(key_path), "%s/identity.pk8", argv[1]) > 0);
     cert = read_file(cert_path, &cert_len, 1280);
@@ -213,6 +214,7 @@ int main(int argc, char **argv)
     rsa_cert = read_file(argv[3], &rsa_cert_len, 1280);
     ec_key2 = read_file(argv[4], &ec_key2_len, 2048);
     rsa_big = read_file(argv[5], &rsa_big_len, 2048);
+    ec384_cert = read_file(argv[6], &ec384_cert_len, 1280);
     assert(cert_len == 607 && key_len == 67);
 
     assert(mhi2q_filemfi_key_type(key, (unsigned)key_len) == 2);
@@ -228,11 +230,20 @@ int main(int argc, char **argv)
     assert(mhi2q_filemfi_match(rsa_cert, (unsigned)rsa_cert_len,
                                key, (unsigned)key_len) == 0);
     assert(mhi2q_filemfi_match(cert, (unsigned)cert_len, rsa_key, (unsigned)rsa_key_len) == 0);
+    assert(mhi2q_filemfi_match(ec384_cert, (unsigned)ec384_cert_len,
+                               key, (unsigned)key_len) == 0);
+    assert(mhi2q_filemfi_match(ec384_cert, (unsigned)ec384_cert_len,
+                               rsa_key, (unsigned)rsa_key_len) == 0);
     assert(mhi2q_filemfi_match(NULL, 0, key, (unsigned)key_len) == -1);
     assert(mhi2q_filemfi_match(cert, (unsigned)cert_len, NULL, 0) == -1);
+    /* Shim must leave the calling thread's OpenSSL error queue clean. */
+    assert(ERR_peek_error() == 0);
 
     check_ec_sign(key, key_len);
     check_rsa_sign(rsa_key, rsa_key_len);
+    /* Clear errors pushed by the harness's own negative verify checks above so
+     * the final assertion checks the shim's error-queue hygiene cleanly. */
+    ERR_clear_error();
     /* Wrong key type for each signer fails closed. */
     memset(digest32, 1, sizeof(digest32));
     assert(mhi2q_filemfi_sign_ecdsa_raw(rsa_key, (unsigned)rsa_key_len,
@@ -262,6 +273,8 @@ int main(int argc, char **argv)
     free(rsa_cert);
     free(ec_key2);
     free(rsa_big);
+    free(ec384_cert);
+    assert(ERR_peek_error() == 0);
     printf("file_mfi_shim_test passed\n");
     return 0;
 }

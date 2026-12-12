@@ -107,6 +107,7 @@ static void sap_exchange(const uint8_t pair[64], unsigned char sha1[20])
 {
     SHA_CTX ctx;
     assert(SHA1_Init_compat(&ctx) == 1);
+    assert(SHA1_Update_compat(&ctx, NULL, 0) == 1);
     assert(SHA1_Update_compat(&ctx, pair, 40) == 1);
     assert(SHA1_Update_compat(&ctx, pair + 40, 24) == 1);
     assert(SHA1_Final_compat(sha1, &ctx) == 1);
@@ -116,30 +117,53 @@ static void check_ec_active(const char *key_path, const char *cert_path)
 {
     EVP_PKEY *pkey = pkey_from_pkcs8(key_path);
     EC_KEY *ec = EVP_PKEY_get1_EC_KEY(pkey);
-    uint8_t pair[64], sha256[32], sig[64], der[80];
-    unsigned char sha1[20];
+    uint8_t pair[64], pair2[64], sha256[32], sha256_2[32], sig[64], der[80];
+    unsigned char sha1[20], sha1_2[20];
     size_t der_len, cert_len, i;
     uint8_t *cert_file, *out = NULL;
     size_t out_len = 0;
     int rc;
     assert(ec);
-    for (i = 0; i < sizeof(pair); i++)
+    for (i = 0; i < sizeof(pair); i++) {
         pair[i] = (uint8_t)(i * 3 + 1);
+        pair2[i] = (uint8_t)(i * 5 + 7);
+    }
     assert(SHA256(pair, sizeof(pair), sha256) != NULL);
+    assert(SHA256(pair2, sizeof(pair2), sha256_2) != NULL);
     fake_sha1_calls = 0;
     fake_sign_calls = 0;
+    /* Two back-to-back 64-byte SHA-1 hashes must both survive in the remap ring. */
     sap_exchange(pair, sha1);
+    sap_exchange(pair2, sha1_2);
     /* The interposer forwarded every SHA-1 call to stock. */
-    assert(fake_sha1_calls == 4);
+    assert(fake_sha1_calls == 10);
     rc = APSMFiPlatform_CreateSignature(sha1, 20, &out, &out_len);
     assert(rc == 0 && out_len == 64);
     memcpy(sig, out, 64);
     free(out);
-    /* No stock fallback: the file identity answered. */
     assert(fake_sign_calls == 0);
     assert(raw_to_der(sig, der, &der_len) == 0);
     assert(ECDSA_verify(0, sha256, 32, der, (int)der_len, ec) == 1);
-    /* An uncaptured digest falls through to stock. */
+    out = NULL;
+    out_len = 0;
+    rc = APSMFiPlatform_CreateSignature(sha1_2, 20, &out, &out_len);
+    assert(rc == 0 && out_len == 64);
+    memcpy(sig, out, 64);
+    free(out);
+    assert(fake_sign_calls == 0);
+    assert(raw_to_der(sig, der, &der_len) == 0);
+    assert(ECDSA_verify(0, sha256_2, 32, der, (int)der_len, ec) == 1);
+    /* Direct 32-byte SHA-256 signing (MFi 3.0 path) also signs without remap. */
+    out = NULL;
+    out_len = 0;
+    rc = APSMFiPlatform_CreateSignature(sha256, 32, &out, &out_len);
+    assert(rc == 0 && out_len == 64);
+    memcpy(sig, out, 64);
+    free(out);
+    assert(fake_sign_calls == 0);
+    assert(raw_to_der(sig, der, &der_len) == 0);
+    assert(ECDSA_verify(0, sha256, 32, der, (int)der_len, ec) == 1);
+    /* Consumed remap or uncaptured digest falls through to stock. */
     memset(sha1, 0x33, sizeof(sha1));
     out = NULL;
     out_len = 0;
@@ -213,6 +237,9 @@ int main(int argc, char **argv)
     assert(argc == 2);
     if (!strcmp(argv[1], "inactive")) {
         assert(!getenv("CP_MFI_CERT_FILE") && !getenv("CP_MFI_KEY_FILE"));
+        check_inactive();
+    } else if (!strcmp(argv[1], "partial")) {
+        assert(getenv("CP_MFI_CERT_FILE") && !getenv("CP_MFI_KEY_FILE"));
         check_inactive();
     } else {
         key_path = getenv("CP_MFI_KEY_FILE");

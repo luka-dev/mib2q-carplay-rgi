@@ -11,6 +11,10 @@
 //! operations. Other targets cannot construct this provider.
 
 use crate::control::AuthProvider;
+use std::io::Read;
+use std::sync::Arc;
+#[cfg(all(unix, not(target_os = "nto")))]
+use std::sync::Mutex;
 
 pub const CERT_ENV: &str = "CP_MFI_CERT_FILE";
 pub const KEY_ENV: &str = "CP_MFI_KEY_FILE";
@@ -21,6 +25,14 @@ const RSA_SIGNATURE: usize = 128;
 const EC_DIGEST: usize = 32;
 const EC_SIGNATURE: usize = 64;
 
+fn wipe_bytes(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        // SAFETY: `byte` is a valid mutable reference to an initialized u8.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyType {
     Rsa,
@@ -28,7 +40,7 @@ pub enum KeyType {
 }
 
 impl KeyType {
-    fn name(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Rsa => "rsa",
             Self::EcP256 => "ec-p256",
@@ -36,32 +48,31 @@ impl KeyType {
     }
 }
 
-pub struct FileMfi {
+struct FileMfiInner {
     certificate: Vec<u8>,
     key_der: Vec<u8>,
     key_type: KeyType,
     #[cfg(all(unix, not(target_os = "nto")))]
-    signer: host::HostSigner,
+    signer: Mutex<host::HostSigner>,
 }
 
-impl Clone for FileMfi {
-    fn clone(&self) -> Self {
-        Self {
-            certificate: self.certificate.clone(),
-            key_der: self.key_der.clone(),
-            key_type: self.key_type,
-            #[cfg(all(unix, not(target_os = "nto")))]
-            signer: self.signer.clone_for(&self.key_der, &self.certificate),
-        }
+impl Drop for FileMfiInner {
+    fn drop(&mut self) {
+        wipe_bytes(&mut self.key_der);
     }
+}
+
+#[derive(Clone)]
+pub struct FileMfi {
+    inner: Arc<FileMfiInner>,
 }
 
 impl std::fmt::Debug for FileMfi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FileMfi")
-            .field("key_type", &self.key_type)
-            .field("certificate_len", &self.certificate.len())
-            .field("key_len", &self.key_der.len())
+            .field("key_type", &self.inner.key_type)
+            .field("certificate_len", &self.inner.certificate.len())
+            .field("key_len", &self.inner.key_der.len())
             .finish()
     }
 }
@@ -92,8 +103,10 @@ impl FileMfi {
 
     pub fn from_files(cert_path: &str, key_path: &str) -> Result<Self, String> {
         let certificate = read_bounded(cert_path, MAX_CERTIFICATE, "certificate")?;
-        let key_der = read_bounded(key_path, MAX_KEY, "private key")?;
-        Self::from_bytes(&certificate, &key_der)
+        let mut key_der = read_bounded(key_path, MAX_KEY, "private key")?;
+        let result = Self::from_bytes(&certificate, &key_der);
+        wipe_bytes(&mut key_der);
+        result
     }
 
     pub fn from_bytes(certificate: &[u8], key_der: &[u8]) -> Result<Self, String> {
@@ -110,30 +123,24 @@ impl FileMfi {
         #[cfg(target_os = "nto")]
         {
             nto::validate(certificate, key_der, key_type)?;
-            eprintln!(
-                "[file-mfi] loaded {} identity (cert {}B)",
-                key_type.name(),
-                certificate.len()
-            );
             Ok(Self {
-                certificate: certificate.to_vec(),
-                key_der: key_der.to_vec(),
-                key_type,
+                inner: Arc::new(FileMfiInner {
+                    certificate: certificate.to_vec(),
+                    key_der: key_der.to_vec(),
+                    key_type,
+                }),
             })
         }
         #[cfg(all(unix, not(target_os = "nto")))]
         {
             let signer = host::HostSigner::validate(key_der, certificate, key_type)?;
-            eprintln!(
-                "[file-mfi] loaded {} identity (cert {}B)",
-                key_type.name(),
-                certificate.len()
-            );
             Ok(Self {
-                certificate: certificate.to_vec(),
-                key_der: key_der.to_vec(),
-                key_type,
-                signer,
+                inner: Arc::new(FileMfiInner {
+                    certificate: certificate.to_vec(),
+                    key_der: key_der.to_vec(),
+                    key_type,
+                    signer: Mutex::new(signer),
+                }),
             })
         }
         #[cfg(not(unix))]
@@ -144,18 +151,27 @@ impl FileMfi {
     }
 
     pub fn key_type(&self) -> KeyType {
-        self.key_type
+        self.inner.key_type
+    }
+
+    pub fn certificate_len(&self) -> usize {
+        self.inner.certificate.len()
     }
 
     fn sign_rsa(&mut self, digest: &[u8]) -> Result<Vec<u8>, String> {
         debug_assert_eq!(digest.len(), RSA_DIGEST);
         #[cfg(target_os = "nto")]
         {
-            nto::sign_rsa(&self.key_der, digest)
+            nto::sign_rsa(&self.inner.key_der, digest)
         }
         #[cfg(all(unix, not(target_os = "nto")))]
         {
-            self.signer.sign_rsa(digest)
+            let signer = self
+                .inner
+                .signer
+                .lock()
+                .map_err(|_| "file MFi signer lock poisoned".to_string())?;
+            signer.sign_rsa(digest)
         }
         #[cfg(not(unix))]
         {
@@ -168,11 +184,16 @@ impl FileMfi {
         debug_assert_eq!(digest.len(), EC_DIGEST);
         #[cfg(target_os = "nto")]
         {
-            nto::sign_ecdsa(&self.key_der, digest)
+            nto::sign_ecdsa(&self.inner.key_der, digest)
         }
         #[cfg(all(unix, not(target_os = "nto")))]
         {
-            self.signer.sign_ecdsa(digest)
+            let signer = self
+                .inner
+                .signer
+                .lock()
+                .map_err(|_| "file MFi signer lock poisoned".to_string())?;
+            signer.sign_ecdsa(digest)
         }
         #[cfg(not(unix))]
         {
@@ -184,16 +205,16 @@ impl FileMfi {
 
 impl AuthProvider for FileMfi {
     fn certificate(&mut self) -> Result<Vec<u8>, String> {
-        Ok(self.certificate.clone())
+        Ok(self.inner.certificate.clone())
     }
 
     fn sign(&mut self, challenge: &[u8]) -> Result<Vec<u8>, String> {
-        match (self.key_type, challenge.len()) {
+        match (self.inner.key_type, challenge.len()) {
             (KeyType::Rsa, RSA_DIGEST) => self.sign_rsa(challenge),
             (KeyType::EcP256, EC_DIGEST) => self.sign_ecdsa(challenge),
             _ => Err(format!(
                 "file MFi {} rejects {}-byte challenge",
-                self.key_type.name(),
+                self.inner.key_type.as_str(),
                 challenge.len()
             )),
         }
@@ -201,9 +222,20 @@ impl AuthProvider for FileMfi {
 }
 
 fn read_bounded(path: &str, cap: usize, kind: &str) -> Result<Vec<u8>, String> {
-    let bytes =
-        std::fs::read(path).map_err(|e| format!("cannot read MFi {kind} {path}: {e}"))?;
+    let file =
+        std::fs::File::open(path).map_err(|e| format!("cannot read MFi {kind} {path}: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot stat MFi {kind} {path}: {e}"))?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > cap as u64 {
+        return Err(format!("invalid MFi {kind} size in {path}"));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take((cap + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read MFi {kind} {path}: {e}"))?;
     if bytes.is_empty() || bytes.len() > cap {
+        wipe_bytes(&mut bytes);
         return Err(format!("invalid MFi {kind} size in {path}"));
     }
     Ok(bytes)
@@ -240,6 +272,10 @@ fn der_length(bytes: &[u8]) -> Option<(usize, usize)> {
     if octets == 0 || octets > 4 || bytes.len() < 1 + octets {
         return None;
     }
+    // X.690 §10.1: long-form DER lengths must use the fewest octets.
+    if bytes[1] == 0 {
+        return None;
+    }
     let mut length = 0usize;
     for byte in &bytes[1..1 + octets] {
         length = (length << 8) | *byte as usize;
@@ -258,7 +294,10 @@ const OID_PRIME256V1: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]
 /// The crypto backend re-parses the key, so this is dispatch, not trust.
 fn detect_key_type(key_der: &[u8]) -> Result<KeyType, String> {
     let err = || "MFi private key is not PKCS#8 RSA or EC P-256".to_string();
-    let (outer, _) = der_child(key_der, 0x30).ok_or_else(err)?;
+    let (outer, consumed) = der_child(key_der, 0x30).ok_or_else(err)?;
+    if consumed != key_der.len() {
+        return Err(err());
+    }
     let (_, used) = der_child(outer, 0x02).ok_or_else(err)?;
     let rest = &outer[used..];
     let (algorithm, _) = der_child(rest, 0x30).ok_or_else(err)?;
@@ -446,17 +485,6 @@ mod host {
                 return Err("file MFi sign smoke test failed".into());
             }
             Ok(me)
-        }
-
-        pub fn clone_for(&self, key_der: &[u8], certificate: &[u8]) -> Self {
-            // Clone refreshes the scratch directory; a failed refresh leaves
-            // a signer whose operations fail closed on missing files.
-            Self::validate_with_openssl(key_der, certificate, self.key_type, &self.openssl)
-                .unwrap_or(Self {
-                    scratch: self.scratch.join("invalid-clone"),
-                    openssl: self.openssl.clone(),
-                    key_type: self.key_type,
-                })
         }
 
         fn digest_len(&self) -> usize {
@@ -763,6 +791,16 @@ mod tests {
         assert!(detect_key_type(&huge).is_err());
         let nested = [0x30, 0x06, 0x02, 0x84, 0xff, 0xff, 0xff, 0xfa];
         assert!(detect_key_type(&nested).is_err());
+        // Non-canonical multi-octet length with leading zero (X.690 §10.1).
+        let mut noncanon = vec![0x30, 0x82, 0x00, 0x80];
+        noncanon.resize(4 + 0x80, 0);
+        assert!(der_child(&noncanon, 0x30).is_none());
+        // Trailing bytes after PKCS#8 outer SEQUENCE must be rejected.
+        let mut rsa_trailing = pkcs8_shell(&[
+            0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+        ]);
+        rsa_trailing.push(0x00);
+        assert!(detect_key_type(&rsa_trailing).is_err());
     }
 
     #[test]

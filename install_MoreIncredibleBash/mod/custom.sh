@@ -56,6 +56,7 @@ WIRELESS_DIR=/mnt/persist/carplay
 WIRELESS_PAIRING_DIR=$WIRELESS_DIR/pairing
 WIRELESS_ENV=$WIRELESS_DIR/wireless_carplay.env
 AIRPLAY_PROFILE=/mnt/app/root/hooks/airplay210.profile
+MFI_DIR=/mnt/app/root/hooks/mfi
 WIRELESS_ACTIVE=0
 
 OLD_FW_MARK=/tmp/carplay_unverified_fw_ok
@@ -699,6 +700,76 @@ wifi_runtime_action() {
 }
 patch_wifi() { wifi_runtime_action install; }
 
+# ---- Optional imported MFi identity for hub-less units (/mnt/app/root/hooks/mfi)
+strip_legacy_mfi_env() {
+    [ -f "$WIRELESS_ENV" ] || return 0
+    grep -q 'persist/carplay/mfi/' "$WIRELESS_ENV" 2>/dev/null || return 0
+    _mtmp=$WIRELESS_ENV.carplay-new.$$
+    : > "$_mtmp" || { echo "  WARN could not stage $_mtmp"; return 0; }
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            *CP_MFI_CERT_FILE=*persist/carplay/mfi/*|*CP_MFI_KEY_FILE=*persist/carplay/mfi/*) continue ;;
+        esac
+        printf '%s\n' "$line"
+    done < "$WIRELESS_ENV" > "$_mtmp" &&
+        chmod 600 "$_mtmp" &&
+        mv -f "$_mtmp" "$WIRELESS_ENV" ||
+        { rm -f "$_mtmp"; echo "  WARN could not strip legacy MFi pins from $WIRELESS_ENV"; }
+}
+
+mfi_file_ok() {
+    _f=$1; _cap=$2
+    [ -f "$_f" ] && [ -s "$_f" ] || return 1
+    set -- $(wc -c < "$_f" 2>/dev/null)
+    [ -n "${1:-}" ] && [ "$1" -ge 1 ] && [ "$1" -le "$_cap" ] 2>/dev/null
+}
+
+install_mfi_pair() {
+    _src=$1; _had=0
+    [ -f "$MFI_DIR/certificate.p7b" ] && [ -f "$MFI_DIR/identity.pk8" ] && _had=1
+    if ! mfi_file_ok "$_src/certificate.p7b" 1280 || ! mfi_file_ok "$_src/identity.pk8" 2048; then
+        echo "FAILED invalid MFi file size in $_src (cert <=1280B, key <=2048B)"
+        return 1
+    fi
+    _ctmp=$MFI_DIR/certificate.p7b.carplay-new.$$
+    _ktmp=$MFI_DIR/identity.pk8.carplay-new.$$
+    mkdir -p "$MFI_DIR" && chmod 700 "$MFI_DIR" &&
+        cp "$_src/certificate.p7b" "$_ctmp" && chmod 600 "$_ctmp" &&
+        cp "$_src/identity.pk8" "$_ktmp" && chmod 600 "$_ktmp" &&
+        mv -f "$_ctmp" "$MFI_DIR/certificate.p7b" &&
+        mv -f "$_ktmp" "$MFI_DIR/identity.pk8" || {
+        rm -f "$_ctmp" "$_ktmp"
+        [ "$_had" = 0 ] && rm -rf "$MFI_DIR"
+        echo "FAILED import MFi identity from $_src"
+        return 1
+    }
+    return 0
+}
+
+install_mfi_identity() {
+    MFI_SRC=$D/mfi
+    MFI_LEGACY=$WIRELESS_DIR/mfi
+    if [ -f "$MFI_SRC/certificate.p7b" ] && [ -f "$MFI_SRC/identity.pk8" ]; then
+        install_mfi_pair "$MFI_SRC" || return 1
+        rm -rf "$MFI_LEGACY"
+        strip_legacy_mfi_env
+        echo "  imported file MFi identity -> $MFI_DIR (activated via carplay.env)"
+    elif [ -e "$MFI_SRC/certificate.p7b" ] || [ -e "$MFI_SRC/identity.pk8" ]; then
+        echo "  WARN $MFI_SRC holds only one MFi file (need both certificate.p7b and identity.pk8); existing MFi config kept"
+    elif [ ! -f "$MFI_DIR/certificate.p7b" ] && [ ! -f "$MFI_DIR/identity.pk8" ] &&
+         [ -f "$MFI_LEGACY/certificate.p7b" ] && [ -f "$MFI_LEGACY/identity.pk8" ]; then
+        install_mfi_pair "$MFI_LEGACY" || return 1
+        rm -rf "$MFI_LEGACY"
+        strip_legacy_mfi_env
+        echo "  migrated file MFi identity from $MFI_LEGACY -> $MFI_DIR"
+    elif [ -f "$MFI_DIR/certificate.p7b" ] && [ -f "$MFI_DIR/identity.pk8" ]; then
+        rm -rf "$MFI_LEGACY"
+        strip_legacy_mfi_env
+        echo "  kept existing file MFi identity in $MFI_DIR"
+    fi
+    return 0
+}
+
 # ---- Wireless CarPlay stack (btstack graft + wireless SI + daemon + rc.local)
 patch_wireless() {
     WIRELESS_ACTIVE=0
@@ -763,48 +834,7 @@ patch_wireless() {
     done
     mkdir -p "$WIRELESS_PAIRING_DIR" && chmod 700 "$WIRELESS_DIR" "$WIRELESS_PAIRING_DIR" ||
         { rm -f "$BT_BIN.carplay-new"; echo "FAILED prepare $WIRELESS_PAIRING_DIR"; return 1; }
-    # Optional imported MFi identity for hub-less units: the owner's card holds
-    # mfi/certificate.p7b + mfi/identity.pk8 beside this script. Installed 0600
-    # with env pins that wireless_autoconf preserves. Absent files change nothing.
-    MFI_SRC=$D/mfi
-    MFI_DST=$WIRELESS_DIR/mfi
-    if [ -f "$MFI_SRC/certificate.p7b" ] && [ -f "$MFI_SRC/identity.pk8" ]; then
-        mkdir -p "$MFI_DST" && chmod 700 "$MFI_DST" &&
-        install_one "$MFI_SRC/certificate.p7b" "$MFI_DST/certificate.p7b" 600 &&
-        install_one "$MFI_SRC/identity.pk8" "$MFI_DST/identity.pk8" 600 || {
-            rm -rf "$MFI_DST"
-            echo "FAILED import MFi identity from $MFI_SRC"
-            rm -f "$BT_BIN.carplay-new"
-            return 1
-        }
-        if [ -f "$WIRELESS_ENV" ]; then
-            sed -e "/^export CP_MFI_CERT_FILE=/d" -e "/^export CP_MFI_KEY_FILE=/d" \
-                "$WIRELESS_ENV" > "$WIRELESS_ENV.carplay-new" &&
-            mv -f "$WIRELESS_ENV.carplay-new" "$WIRELESS_ENV" &&
-            chmod 600 "$WIRELESS_ENV" || {
-                echo "FAILED update $WIRELESS_ENV for file MFi"
-                rm -f "$BT_BIN.carplay-new"
-                return 1
-            }
-        else
-            : > "$WIRELESS_ENV" && chmod 600 "$WIRELESS_ENV" || {
-                echo "FAILED create $WIRELESS_ENV for file MFi"
-                rm -f "$BT_BIN.carplay-new"
-                return 1
-            }
-        fi
-        {
-            echo "export CP_MFI_CERT_FILE='$MFI_DST/certificate.p7b'"
-            echo "export CP_MFI_KEY_FILE='$MFI_DST/identity.pk8'"
-        } >> "$WIRELESS_ENV" || {
-            echo "FAILED update $WIRELESS_ENV for file MFi"
-            rm -f "$BT_BIN.carplay-new"
-            return 1
-        }
-        echo "  imported file MFi identity from $MFI_SRC"
-    elif [ -e "$MFI_SRC/certificate.p7b" ] || [ -e "$MFI_SRC/identity.pk8" ]; then
-        echo "  WARN $MFI_SRC holds only one MFi file (need both certificate.p7b and identity.pk8); chip mode kept"
-    fi
+    install_mfi_identity || { rm -f "$BT_BIN.carplay-new"; return 1; }
     if [ -f "$BOOT_SH" ]; then
         /bin/sh "$WDIR/hooks/rc_local_manage.sh" install "$RC_LOCAL" "$BOOT_SH" ||
             { rm -f "$BT_BIN.carplay-new"; echo "FAILED wireless autostart install ($RC_LOCAL / $BOOT_SH)"; return 1; }
@@ -856,7 +886,7 @@ uninstall_wireless() {
              "$AIRPLAY_PROFILE"; do
         [ -e "$f" ] && rm -f "$f"
     done
-    rm -rf "$SI_WIRELESS_DIR" /mnt/app/root/si-wireless-stage2 "$WIRELESS_DIR"
+    rm -rf "$SI_WIRELESS_DIR" /mnt/app/root/si-wireless-stage2 "$MFI_DIR" "$WIRELESS_DIR"
     rm -f /mnt/persist/.carplay_dio_generation /mnt/persist/.carplay_dio_owner.lock \
           /mnt/persist/.carplay_dio_wired_priority.lock /mnt/persist/.carplay_mdns_runtime.lock \
           /mnt/persist/.carplay_si_adapter.lock \

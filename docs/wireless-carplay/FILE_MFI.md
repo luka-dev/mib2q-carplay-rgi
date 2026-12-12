@@ -35,14 +35,21 @@ card, keeping these exact names:
 /mod/mfi/identity.pk8
 ```
 
-The wireless installer copies them to `/mnt/persist/carplay/mfi/` (directory
-mode `0700`, files `0600`) and pins the two variables in
-`wireless_carplay.env`. `wireless_autoconf` preserves the pins across
-refreshes. Reinstalling without the `mfi` directory leaves a previous
-import untouched; uninstalling removes `/mnt/persist/carplay` wholesale.
+The wireless installer copies them atomically into `/mnt/app/root/hooks/mfi/`
+(directory mode `0700`, files `0600`) — keeping certificate material on
+`/mnt/app` (read-only at runtime) rather than `/mnt/persist`.
+The shared `/mnt/app/root/hooks/carplay.env` automatically exports
+`CP_MFI_CERT_FILE` and `CP_MFI_KEY_FILE` whenever files are present under
+`/mnt/app/root/hooks/mfi/` (for both `wireless-daemon` and `dio_manager`), and
+leaves both unset when absent. Reinstalling without `/mod/mfi/` preserves a
+previous import untouched (and migrates any legacy `/mnt/persist/carplay/mfi/`
+copy automatically); `reset-pairings` never touches `/mnt/app/root/hooks/mfi/`;
+uninstalling removes `/mnt/app/root/hooks/mfi/` completely.
 
-Manual setup over SSH is equivalent: place the files, set both variables in
-the env file, and restart the daemon. One variable without the other is a
+Manual setup over SSH is equivalent: remount `/mnt/app` writable, place the two
+files in `/mnt/app/root/hooks/mfi/` (`0700`/`0600`) — or export custom
+`CP_MFI_CERT_FILE` and `CP_MFI_KEY_FILE` paths in `carplay.env` — and restart
+the daemon. One variable without the other (or a missing half of the pair) is a
 startup error, never a silent fallback.
 
 ## 🔐 Behavior
@@ -54,10 +61,12 @@ startup error, never a silent fallback.
 - The hook serves the file certificate from
   `APSMFiPlatform_CopyCertificate` and signs `/auth-setup` digests: RSA
   directly, P-256 through the SHA-1/SHA-256 SAP remap proven by the lab
-  adapter. Non-SAP digests still fall through to stock.
+  adapter (or directly if a 32-byte digest is supplied). Non-SAP digests still
+  fall through to stock.
 - Signing runs against factory `libcrypto.so.2` through `qnx_filemfi.c`;
-  no key material is logged. The daemon logs only the key type and sizes
-  (`[mfi] file identity selected`, `[file-mfi] loaded ec-p256 identity`).
+  no key material is logged and private key buffers are zeroized on teardown.
+  The daemon logs only the key type and certificate size
+  (`[mfi] file identity active (ec-p256, cert 607B); I2C chip not used`).
   The hook logs `file identity active` at WARN in `/tmp/carplay_hook.log`.
 - RSA keys other than 1024-bit are rejected at load.
 
@@ -65,10 +74,12 @@ startup error, never a silent fallback.
 
 Host suites execute the production C shim and the hook adapter against the
 pinned fixture plus generated RSA material (`run_tests.sh`
-`file_mfi_shim_test`/`file_mfi_hook_test`, `cargo test --test file_mfi`).
-Chip cars are unaffected: without the variables every new branch forwards
-to stock. A hub-less ER P5152 unit completed iAP2 authentication and a
-wireless session with an imported P-256 identity.
+`file_mfi_shim_test`/`file_mfi_hook_test`, `cargo test --test file_mfi`) and
+verify SD import, `carplay.env` wiring, legacy migration, and full uninstall in
+`test_install_wireless_full.sh`. Chip cars are unaffected: without the files
+under `/mnt/app/root/hooks/mfi/` neither variable is exported and every new
+branch forwards to stock. A hub-less ER P5152 unit completed iAP2
+authentication and a wireless session with an imported P-256 identity.
 
 Hub-less cars may also lack the CarPlay FEC. Authentication then succeeds,
 but stock SI refuses the session: the daemon logs `SI policy denied` and
@@ -81,7 +92,7 @@ SI logs `appFecInfo=FecState: [... carplay=DENIED ...]`. Enable the FEC
 |---|---|
 | Shared crypto shim (dlopened libcrypto) | [qnx_filemfi.c](../../wireless/daemon/src/qnx_filemfi.c) · [qnx_filemfi.h](../../wireless/daemon/src/qnx_filemfi.h) |
 | Daemon provider and host test backend | [file_mfi.rs](../../wireless/daemon/src/file_mfi.rs) |
-| Daemon chip/file selection | [main.rs](../../wireless/daemon/src/main.rs) (`QnxAuth`) |
+| Daemon chip/file selection | [main.rs](../../wireless/daemon/src/main.rs) (`QnxAuthSource`, `QnxAuth`) |
 | Hook SAP adapter | [mfi_file.c](../../hook/wireless/mfi_file.c) |
-| Env pin preservation | [wireless_autoconf.c](../../wireless/integration/wireless_autoconf.c) |
-| Card import | [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh) (`patch_wireless`) |
+| Shared runtime environment | [carplay.env](../../deploy/smartphone_integrator/carplay.env) |
+| Card import & migration | [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh) (`install_mfi_identity`) |
