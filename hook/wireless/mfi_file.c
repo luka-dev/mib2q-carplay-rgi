@@ -4,7 +4,7 @@
  * APSMFiPlatform_CopyCertificate/CreateSignature, which need the USB-hub
  * coprocessor. When CP_MFI_CERT_FILE/CP_MFI_KEY_FILE select an imported
  * identity, this unit serves the file certificate and signs through the
- * shared qnx_filemfi.c shim instead. Without those variables every entry
+ * shared file_mfi.c shim instead. Without those variables every entry
  * forwards to stock after one cheap flag check, so hub cars are unaffected.
  *
  * MFi 3.0 P-256 needs one remap: stock APSMFiSAP_Exchange was built for RSA
@@ -17,7 +17,7 @@
  * directly, exactly like the chip. Unmatched digests fall through to stock.
  */
 #define _GNU_SOURCE
-#include "qnx_filemfi.h"
+#include "file_mfi.h"
 #include "../framework/logging.h"
 #include <dlfcn.h>
 #include <pthread.h>
@@ -176,13 +176,13 @@ static void mfi_file_init(void)
         LOG_WARN(LOG_MODULE, "file identity unreadable; stock MFi kept");
         goto fail;
     }
-    key_type = mhi2q_filemfi_key_type(key, (unsigned)key_len);
-    if (key_type != MHI2Q_FILEMFI_RSA &&
-        key_type != MHI2Q_FILEMFI_EC_P256) {
+    key_type = file_mfi_key_type(key, (unsigned)key_len);
+    if (key_type != FILE_MFI_RSA &&
+        key_type != FILE_MFI_EC_P256) {
         LOG_WARN(LOG_MODULE, "file identity key rejected; stock MFi kept");
         goto fail;
     }
-    if (mhi2q_filemfi_match(cert, (unsigned)cert_len, key, (unsigned)key_len) != 1) {
+    if (file_mfi_match(cert, (unsigned)cert_len, key, (unsigned)key_len) != 1) {
         LOG_WARN(LOG_MODULE, "file identity mismatch; stock MFi kept");
         goto fail;
     }
@@ -193,7 +193,7 @@ static void mfi_file_init(void)
     mfi_file_key_type = key_type;
     mfi_file_active = 1;
     LOG_WARN(LOG_MODULE, "file identity active (%s, cert %luB)",
-             mfi_file_key_type == MHI2Q_FILEMFI_RSA ? "rsa" : "ec-p256",
+             mfi_file_key_type == FILE_MFI_RSA ? "rsa" : "ec-p256",
              (unsigned long)cert_len);
     return;
 fail:
@@ -211,7 +211,7 @@ static void mfi_file_ensure(void)
 
 static int mfi_file_needs_sha1_remap(void)
 {
-    return mfi_file_active && mfi_file_key_type == MHI2Q_FILEMFI_EC_P256;
+    return mfi_file_active && mfi_file_key_type == FILE_MFI_EC_P256;
 }
 
 /* --- SHA1 capture for the P-256 SAP remap --- */
@@ -302,7 +302,7 @@ HOOK_EXPORT int SHA1_Final_compat(unsigned char *md, void *ctx)
         }
         pthread_mutex_unlock(&mfi_file_lock);
         if (captured) {
-            int hash_ok = mhi2q_filemfi_sha256(pair, sizeof(pair), sha256) == 0;
+            int hash_ok = file_mfi_sha256(pair, sizeof(pair), sha256) == 0;
             mfi_file_wipe(pair, sizeof(pair));
             if (hash_ok) {
                 unsigned idx;
@@ -327,7 +327,7 @@ static int mfi_file_sign_ecdsa_alloc(const uint8_t digest32[32],
 {
     uint8_t raw[64];
     uint8_t *sig;
-    int rc = mhi2q_filemfi_sign_ecdsa_raw(mfi_file_key,
+    int rc = file_mfi_sign_ecdsa_raw(mfi_file_key,
                                           (unsigned)mfi_file_key_len, digest32, raw);
     if (rc != 0) {
         mfi_file_wipe(raw, sizeof(raw));
@@ -352,14 +352,14 @@ HOOK_EXPORT int APSMFiPlatform_CreateSignature(const void *inDigestPtr, size_t i
     uint8_t *sig;
     mfi_file_ensure();
     if (mfi_file_active && inDigestPtr && outSigPtr && outSigLen) {
-        if (mfi_file_key_type == MHI2Q_FILEMFI_RSA && inDigestLen == 20) {
+        if (mfi_file_key_type == FILE_MFI_RSA && inDigestLen == 20) {
             unsigned sig_len = 0;
             *outSigPtr = NULL;
             *outSigLen = 0;
             sig = malloc(128);
             if (!sig)
                 return -1;
-            if (mhi2q_filemfi_sign_rsa(mfi_file_key, (unsigned)mfi_file_key_len,
+            if (file_mfi_sign_rsa(mfi_file_key, (unsigned)mfi_file_key_len,
                                        inDigestPtr, sig, &sig_len) != 0 ||
                 sig_len != 128) {
                 mfi_file_wipe(sig, 128);
@@ -370,12 +370,12 @@ HOOK_EXPORT int APSMFiPlatform_CreateSignature(const void *inDigestPtr, size_t i
             *outSigLen = 128;
             return 0;
         }
-        if (mfi_file_key_type == MHI2Q_FILEMFI_EC_P256 && inDigestLen == 32) {
+        if (mfi_file_key_type == FILE_MFI_EC_P256 && inDigestLen == 32) {
             *outSigPtr = NULL;
             *outSigLen = 0;
             return mfi_file_sign_ecdsa_alloc(inDigestPtr, outSigPtr, outSigLen);
         }
-        if (mfi_file_key_type == MHI2Q_FILEMFI_EC_P256 && inDigestLen == 20) {
+        if (mfi_file_key_type == FILE_MFI_EC_P256 && inDigestLen == 20) {
             int matched = 0, i;
             pthread_mutex_lock(&mfi_file_lock);
             for (i = 0; i < MFI_FILE_REMAP_SLOTS; i++) {

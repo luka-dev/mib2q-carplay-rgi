@@ -73,7 +73,7 @@ startup error, never a silent fallback.
   directly, P-256 through the SHA-1/SHA-256 SAP remap proven by the lab
   adapter (or directly if a 32-byte digest is supplied). Non-SAP digests still
   fall through to stock.
-- Signing runs against factory `libcrypto.so.2` through `qnx_filemfi.c`;
+- Signing runs against factory `libcrypto.so.2` through `file_mfi.c`;
   no key material is logged and private key buffers are zeroized on teardown.
   The daemon logs only the key type and certificate size
   (`[mfi] file identity active (ec-p256, cert 607B); I2C chip not used`).
@@ -100,7 +100,7 @@ SI logs `appFecInfo=FecState: [... carplay=DENIED ...]`. Enable the FEC
 
 | Component | Source |
 |---|---|
-| Shared crypto shim (dlopened libcrypto, QNX & host) | [qnx_filemfi.c](../../wireless/daemon/src/qnx_filemfi.c) · [qnx_filemfi.h](../../wireless/daemon/src/qnx_filemfi.h) |
+| Shared crypto shim (dlopened libcrypto, QNX & host) | [file_mfi.c](../../wireless/daemon/src/file_mfi.c) · [file_mfi.h](../../wireless/daemon/src/file_mfi.h) |
 | Daemon file-backed MFi provider | [file_mfi.rs](../../wireless/daemon/src/file_mfi.rs) |
 | Daemon chip/file selection | [main.rs](../../wireless/daemon/src/main.rs) (`QnxAuthSource`, `QnxAuth`) |
 | Hook SAP adapter | [mfi_file.c](../../hook/wireless/mfi_file.c) |

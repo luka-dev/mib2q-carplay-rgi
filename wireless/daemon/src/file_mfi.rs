@@ -7,7 +7,7 @@
 //! sign failure is fail-closed and names the cause without key material.
 //!
 //! All Unix targets (QNX production and Linux/macOS host tests) share the
-//! single `qnx_filemfi.c` shim, which resolves `libcrypto` via `dlopen`.
+//! single `file_mfi.c` shim, which resolves `libcrypto` via `dlopen`.
 
 use crate::control::AuthProvider;
 use std::io::Read;
@@ -255,21 +255,21 @@ mod native {
     use super::{EC_DIGEST, EC_SIGNATURE, KeyType, RSA_DIGEST, RSA_SIGNATURE};
 
     unsafe extern "C" {
-        fn mhi2q_filemfi_key_type(key: *const u8, key_len: u32) -> i32;
-        fn mhi2q_filemfi_match(
+        fn file_mfi_key_type(key: *const u8, key_len: u32) -> i32;
+        fn file_mfi_match(
             cert: *const u8,
             cert_len: u32,
             key: *const u8,
             key_len: u32,
         ) -> i32;
-        fn mhi2q_filemfi_sign_rsa(
+        fn file_mfi_sign_rsa(
             key: *const u8,
             key_len: u32,
             digest: *const u8,
             sig: *mut u8,
             sig_len: *mut u32,
         ) -> i32;
-        fn mhi2q_filemfi_sign_ecdsa_raw(
+        fn file_mfi_sign_ecdsa_raw(
             key: *const u8,
             key_len: u32,
             digest: *const u8,
@@ -280,14 +280,14 @@ mod native {
     pub fn validate_and_type(certificate: &[u8], key_der: &[u8]) -> Result<KeyType, String> {
         // SAFETY: slices are valid for their lengths for each call; the shim
         // copies what it needs under its own lock and writes only the outputs.
-        let key_type = match unsafe { mhi2q_filemfi_key_type(key_der.as_ptr(), key_der.len() as u32) }
+        let key_type = match unsafe { file_mfi_key_type(key_der.as_ptr(), key_der.len() as u32) }
         {
             1 => KeyType::Rsa,
             2 => KeyType::EcP256,
             _ => return Err("MFi private key is not PKCS#8 RSA-1024 or EC P-256".into()),
         };
         let matched = unsafe {
-            mhi2q_filemfi_match(
+            file_mfi_match(
                 certificate.as_ptr(),
                 certificate.len() as u32,
                 key_der.as_ptr(),
@@ -319,7 +319,7 @@ mod native {
         let mut sig_len = 0u32;
         // SAFETY: digest and key are valid reads; sig has RSA_SIGNATURE bytes.
         let rc = unsafe {
-            mhi2q_filemfi_sign_rsa(
+            file_mfi_sign_rsa(
                 key_der.as_ptr(),
                 key_der.len() as u32,
                 digest.as_ptr(),
@@ -337,7 +337,7 @@ mod native {
         let mut sig = vec![0u8; EC_SIGNATURE];
         // SAFETY: digest and key are valid reads; sig has EC_SIGNATURE bytes.
         let rc = unsafe {
-            mhi2q_filemfi_sign_ecdsa_raw(
+            file_mfi_sign_ecdsa_raw(
                 key_der.as_ptr(),
                 key_der.len() as u32,
                 digest.as_ptr(),

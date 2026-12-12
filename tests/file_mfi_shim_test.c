@@ -1,4 +1,4 @@
-/* Host execution test for wireless/daemon/src/qnx_filemfi.c, the file-backed
+/* Host execution test for wireless/daemon/src/file_mfi.c, the file-backed
  * MFi signer shared by the QNX daemon and the wireless hook. The shim itself
  * resolves libcrypto through dlopen; this harness links libcrypto directly
  * only to verify signatures independently.
@@ -21,7 +21,7 @@
 #include <openssl/sha.h>
 #include <openssl/x509.h>
 
-#include "qnx_filemfi.h"
+#include "file_mfi.h"
 
 static uint32_t rng_state = 0x12345678u;
 
@@ -116,18 +116,18 @@ static void check_ec_sign(const uint8_t *key, size_t key_len)
     size_t der_len, i, trial;
     assert(ec);
     memset(digest, 0, sizeof(digest));
-    assert(mhi2q_filemfi_sign_ecdsa_raw(key, (unsigned)key_len, digest, sig) == 0);
+    assert(file_mfi_sign_ecdsa_raw(key, (unsigned)key_len, digest, sig) == 0);
     assert(!raw_is_zero(sig));
     assert(raw_to_der(sig, der, &der_len) == 0);
     assert(ECDSA_verify(0, digest, 32, der, (int)der_len, ec) == 1);
     memset(digest, 0xff, sizeof(digest));
-    assert(mhi2q_filemfi_sign_ecdsa_raw(key, (unsigned)key_len, digest, sig) == 0);
+    assert(file_mfi_sign_ecdsa_raw(key, (unsigned)key_len, digest, sig) == 0);
     assert(raw_to_der(sig, der, &der_len) == 0);
     assert(ECDSA_verify(0, digest, 32, der, (int)der_len, ec) == 1);
     for (trial = 0; trial < 200; trial++) {
         for (i = 0; i < sizeof(digest); i++)
             digest[i] = (uint8_t)rng_next();
-        assert(mhi2q_filemfi_sign_ecdsa_raw(key, (unsigned)key_len, digest, sig) == 0);
+        assert(file_mfi_sign_ecdsa_raw(key, (unsigned)key_len, digest, sig) == 0);
         assert(raw_to_der(sig, der, &der_len) == 0);
         assert(ECDSA_verify(0, digest, 32, der, (int)der_len, ec) == 1);
         /* A corrupted signature must fail the same verifier. */
@@ -147,7 +147,7 @@ static void check_rsa_sign(const uint8_t *key, size_t key_len)
     size_t i, trial;
     assert(rsa);
     memset(digest, 0x5a, sizeof(digest));
-    assert(mhi2q_filemfi_sign_rsa(key, (unsigned)key_len, digest, sig, &sig_len) == 0);
+    assert(file_mfi_sign_rsa(key, (unsigned)key_len, digest, sig, &sig_len) == 0);
     assert(sig_len == 128);
     assert(RSA_verify(NID_sha1, digest, 20, sig, sig_len, rsa) == 1);
     sig[64] ^= 0x01;
@@ -156,7 +156,7 @@ static void check_rsa_sign(const uint8_t *key, size_t key_len)
         for (i = 0; i < sizeof(digest); i++)
             digest[i] = (uint8_t)rng_next();
         sig_len = 0;
-        assert(mhi2q_filemfi_sign_rsa(key, (unsigned)key_len, digest, sig, &sig_len) == 0);
+        assert(file_mfi_sign_rsa(key, (unsigned)key_len, digest, sig, &sig_len) == 0);
         assert(sig_len == 128);
         assert(RSA_verify(NID_sha1, digest, 20, sig, sig_len, rsa) == 1);
     }
@@ -171,14 +171,14 @@ static void check_sha256(void)
     size_t i, k;
     for (i = 0; i < sizeof(buf); i++)
         buf[i] = (uint8_t)(i * 37u + 11u);
-    assert(mhi2q_filemfi_sha256(buf, 64, NULL) != 0);
-    assert(mhi2q_filemfi_sha256(NULL, 1, got) != 0);
-    assert(mhi2q_filemfi_sha256(NULL, 0, got) == 0);
+    assert(file_mfi_sha256(buf, 64, NULL) != 0);
+    assert(file_mfi_sha256(NULL, 1, got) != 0);
+    assert(file_mfi_sha256(NULL, 0, got) == 0);
     assert(SHA256((const unsigned char *)"", 0, want) == want);
     assert(memcmp(got, want, 32) == 0);
     for (k = 0; k < sizeof(lengths) / sizeof(lengths[0]); k++) {
         size_t len = lengths[k];
-        assert(mhi2q_filemfi_sha256(buf, len, got) == 0);
+        assert(file_mfi_sha256(buf, len, got) == 0);
         assert(SHA256(buf, len, want) == want);
         assert(memcmp(got, want, 32) == 0);
     }
@@ -191,9 +191,9 @@ static void check_reject(const uint8_t *cert, size_t cert_len,
     size_t i, trial;
     /* Every truncation of either input must fail closed, never crash. */
     for (i = 0; i < cert_len; i++)
-        assert(mhi2q_filemfi_match(cert, (unsigned)i, key, (unsigned)key_len) != 1);
+        assert(file_mfi_match(cert, (unsigned)i, key, (unsigned)key_len) != 1);
     for (i = 0; i < key_len; i++)
-        assert(mhi2q_filemfi_match(cert, (unsigned)cert_len, key, (unsigned)i) != 1);
+        assert(file_mfi_match(cert, (unsigned)cert_len, key, (unsigned)i) != 1);
     mutated = malloc(cert_len > key_len ? cert_len : key_len);
     assert(mutated);
     for (trial = 0; trial < 20000; trial++) {
@@ -210,9 +210,9 @@ static void check_reject(const uint8_t *cert, size_t cert_len,
         for (i = 0; i < span; i++)
             mutated[at + i] ^= (uint8_t)(1 + rng_next() % 255);
         if (which)
-            rc = mhi2q_filemfi_match(cert, (unsigned)cert_len, mutated, (unsigned)src_len);
+            rc = file_mfi_match(cert, (unsigned)cert_len, mutated, (unsigned)src_len);
         else
-            rc = mhi2q_filemfi_match(mutated, (unsigned)src_len, key, (unsigned)key_len);
+            rc = file_mfi_match(mutated, (unsigned)src_len, key, (unsigned)key_len);
         assert(rc == -1 || rc == 0 || rc == 1);
     }
     free(mutated);
@@ -238,25 +238,25 @@ int main(int argc, char **argv)
     ec384_cert = read_file(argv[6], &ec384_cert_len, 1280);
     assert(cert_len == 607 && key_len == 67);
 
-    assert(mhi2q_filemfi_key_type(key, (unsigned)key_len) == 2);
-    assert(mhi2q_filemfi_key_type(rsa_key, (unsigned)rsa_key_len) == 1);
-    assert(mhi2q_filemfi_key_type(cert, (unsigned)cert_len) == -1);
-    assert(mhi2q_filemfi_key_type(NULL, 0) == -1);
-    assert(mhi2q_filemfi_key_type(key, 0) == -1);
+    assert(file_mfi_key_type(key, (unsigned)key_len) == 2);
+    assert(file_mfi_key_type(rsa_key, (unsigned)rsa_key_len) == 1);
+    assert(file_mfi_key_type(cert, (unsigned)cert_len) == -1);
+    assert(file_mfi_key_type(NULL, 0) == -1);
+    assert(file_mfi_key_type(key, 0) == -1);
 
-    assert(mhi2q_filemfi_match(cert, (unsigned)cert_len, key, (unsigned)key_len) == 1);
-    assert(mhi2q_filemfi_match(rsa_cert, (unsigned)rsa_cert_len,
+    assert(file_mfi_match(cert, (unsigned)cert_len, key, (unsigned)key_len) == 1);
+    assert(file_mfi_match(rsa_cert, (unsigned)rsa_cert_len,
                                rsa_key, (unsigned)rsa_key_len) == 1);
-    assert(mhi2q_filemfi_match(cert, (unsigned)cert_len, ec_key2, (unsigned)ec_key2_len) == 0);
-    assert(mhi2q_filemfi_match(rsa_cert, (unsigned)rsa_cert_len,
+    assert(file_mfi_match(cert, (unsigned)cert_len, ec_key2, (unsigned)ec_key2_len) == 0);
+    assert(file_mfi_match(rsa_cert, (unsigned)rsa_cert_len,
                                key, (unsigned)key_len) == 0);
-    assert(mhi2q_filemfi_match(cert, (unsigned)cert_len, rsa_key, (unsigned)rsa_key_len) == 0);
-    assert(mhi2q_filemfi_match(ec384_cert, (unsigned)ec384_cert_len,
+    assert(file_mfi_match(cert, (unsigned)cert_len, rsa_key, (unsigned)rsa_key_len) == 0);
+    assert(file_mfi_match(ec384_cert, (unsigned)ec384_cert_len,
                                key, (unsigned)key_len) == 0);
-    assert(mhi2q_filemfi_match(ec384_cert, (unsigned)ec384_cert_len,
+    assert(file_mfi_match(ec384_cert, (unsigned)ec384_cert_len,
                                rsa_key, (unsigned)rsa_key_len) == 0);
-    assert(mhi2q_filemfi_match(NULL, 0, key, (unsigned)key_len) == -1);
-    assert(mhi2q_filemfi_match(cert, (unsigned)cert_len, NULL, 0) == -1);
+    assert(file_mfi_match(NULL, 0, key, (unsigned)key_len) == -1);
+    assert(file_mfi_match(cert, (unsigned)cert_len, NULL, 0) == -1);
     /* Shim must leave the calling thread's OpenSSL error queue clean. */
     assert(ERR_peek_error() == 0);
 
@@ -268,19 +268,19 @@ int main(int argc, char **argv)
     ERR_clear_error();
     /* Wrong key type for each signer fails closed. */
     memset(digest32, 1, sizeof(digest32));
-    assert(mhi2q_filemfi_sign_ecdsa_raw(rsa_key, (unsigned)rsa_key_len,
+    assert(file_mfi_sign_ecdsa_raw(rsa_key, (unsigned)rsa_key_len,
                                         digest32, sig64) != 0);
     memset(digest20, 1, sizeof(digest20));
-    assert(mhi2q_filemfi_sign_rsa(key, (unsigned)key_len, digest20, sig128, &sig_len) != 0);
-    assert(mhi2q_filemfi_sign_rsa(rsa_key, (unsigned)rsa_key_len, NULL, sig128, &sig_len) != 0);
-    assert(mhi2q_filemfi_sign_ecdsa_raw(key, (unsigned)key_len, NULL, sig64) != 0);
+    assert(file_mfi_sign_rsa(key, (unsigned)key_len, digest20, sig128, &sig_len) != 0);
+    assert(file_mfi_sign_rsa(rsa_key, (unsigned)rsa_key_len, NULL, sig128, &sig_len) != 0);
+    assert(file_mfi_sign_ecdsa_raw(key, (unsigned)key_len, NULL, sig64) != 0);
 
     /* RSA-2048 would make RSA_sign write 256 bytes into the 128-byte
      * buffer: it must be rejected before signing, with nothing written past
      * the signature area. */
-    assert(mhi2q_filemfi_key_type(rsa_big, (unsigned)rsa_big_len) == -1);
+    assert(file_mfi_key_type(rsa_big, (unsigned)rsa_big_len) == -1);
     memset(guarded, 0xa5, sizeof(guarded));
-    assert(mhi2q_filemfi_sign_rsa(rsa_big, (unsigned)rsa_big_len, digest20,
+    assert(file_mfi_sign_rsa(rsa_big, (unsigned)rsa_big_len, digest20,
                                   guarded, &sig_len) != 0);
     assert(sig_len == 0);
     for (i = 128; i < sizeof(guarded); i++)

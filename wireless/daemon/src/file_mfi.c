@@ -15,18 +15,18 @@
  * digest, 64-byte raw r||s signature). Certificates may be DER X.509 or DER
  * PKCS#7 SignedData carrying the accessory certificate first.
  */
-#include "qnx_filemfi.h"
+#include "file_mfi.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define MHI2Q_FILEMFI_MAX_KEY 2048
-#define MHI2Q_FILEMFI_MAX_CERT 1280
-#define MHI2Q_FILEMFI_RSA_SIG 128
-#define MHI2Q_FILEMFI_EC_RAW_SIG 64
-#define MHI2Q_FILEMFI_EC_DER_SIG 80
+#define FILE_MFI_MAX_KEY 2048
+#define FILE_MFI_MAX_CERT 1280
+#define FILE_MFI_RSA_SIG 128
+#define FILE_MFI_EC_RAW_SIG 64
+#define FILE_MFI_EC_DER_SIG 80
 
 /* Immutable OpenSSL ABI constants (identical across 0.9.8 / 1.0 / 1.1 / 3.x).
  * Using opaque handles and explicit function pointers avoids any build-time
@@ -150,7 +150,7 @@ static int filemfi_api(void)
         "/usr/local/opt/openssl@3/lib/libcrypto.dylib",
         "libcrypto.dylib",
     };
-    const char *override = getenv("MHI2Q_FILEMFI_LIBCRYPTO");
+    const char *override = getenv("FILE_MFI_LIBCRYPTO");
     struct filemfi_api fn;
     size_t i;
     if (filemfi_ready)
@@ -271,7 +271,7 @@ static int filemfi_der_to_raw(const uint8_t *der, size_t der_len, uint8_t raw[64
     const uint8_t *cursor = der, *end = der + der_len;
     const uint8_t *body;
     size_t length, part;
-    if (der_len < 8 || der_len > MHI2Q_FILEMFI_EC_DER_SIG)
+    if (der_len < 8 || der_len > FILE_MFI_EC_DER_SIG)
         return -1;
     if (filemfi_tlv(&cursor, end, 0x30, &body, &length) != 0 || cursor != end)
         return -1;
@@ -315,7 +315,7 @@ static filemfi_evp_pkey_t *filemfi_from_key(const uint8_t *key, size_t key_len, 
     filemfi_pkcs8_t *info = NULL;
     filemfi_evp_pkey_t *pkey = NULL;
     *type = 0;
-    if (!key || !key_len || key_len > MHI2Q_FILEMFI_MAX_KEY)
+    if (!key || !key_len || key_len > FILE_MFI_MAX_KEY)
         return NULL;
     info = filemfi_fn.d2i_key(NULL, &cursor, (long)key_len);
     if (!info || cursor != key + key_len)
@@ -332,9 +332,9 @@ static filemfi_evp_pkey_t *filemfi_from_key(const uint8_t *key, size_t key_len, 
              * 128-byte buffer, so only RSA-1024 is accepted. */
             int bytes = filemfi_fn.rsa_size(rsa);
             filemfi_fn.free_rsa(rsa);
-            if (bytes != MHI2Q_FILEMFI_RSA_SIG)
+            if (bytes != FILE_MFI_RSA_SIG)
                 goto cleanup;
-            *type = MHI2Q_FILEMFI_RSA;
+            *type = FILE_MFI_RSA;
         } else {
             filemfi_ec_key_t *ec = filemfi_fn.get_ec(pkey);
             int p256 = 0;
@@ -348,7 +348,7 @@ static filemfi_evp_pkey_t *filemfi_from_key(const uint8_t *key, size_t key_len, 
                 pkey = NULL;
                 goto cleanup;
             }
-            *type = MHI2Q_FILEMFI_EC_P256;
+            *type = FILE_MFI_EC_P256;
         }
     }
 cleanup:
@@ -367,7 +367,7 @@ static filemfi_x509_t *filemfi_from_cert(const uint8_t *cert, size_t cert_len)
     const uint8_t *inner;
     size_t inner_len;
     filemfi_x509_t *parsed;
-    if (!cert || !cert_len || cert_len > MHI2Q_FILEMFI_MAX_CERT)
+    if (!cert || !cert_len || cert_len > FILE_MFI_MAX_CERT)
         return NULL;
     parsed = filemfi_fn.d2i_cert(NULL, &cursor, (long)cert_len);
     if (parsed) {
@@ -405,9 +405,9 @@ static int filemfi_rsa_match(filemfi_evp_pkey_t *a, filemfi_evp_pkey_t *b)
         match = 0;
         goto done;
     }
-    if (filemfi_fn.rsa_size(first) != MHI2Q_FILEMFI_RSA_SIG)
+    if (filemfi_fn.rsa_size(first) != FILE_MFI_RSA_SIG)
         goto done;
-    if (filemfi_fn.rsa_size(second) != MHI2Q_FILEMFI_RSA_SIG) {
+    if (filemfi_fn.rsa_size(second) != FILE_MFI_RSA_SIG) {
         match = 0;
         goto done;
     }
@@ -478,7 +478,7 @@ done:
     return match;
 }
 
-int mhi2q_filemfi_key_type(const uint8_t *key, unsigned key_len)
+int file_mfi_key_type(const uint8_t *key, unsigned key_len)
 {
     filemfi_evp_pkey_t *pkey;
     int type = 0, result = -1;
@@ -496,7 +496,7 @@ done:
     return result;
 }
 
-int mhi2q_filemfi_match(const uint8_t *cert, unsigned cert_len,
+int file_mfi_match(const uint8_t *cert, unsigned cert_len,
                         const uint8_t *key, unsigned key_len)
 {
     filemfi_evp_pkey_t *file_key = NULL, *cert_key = NULL;
@@ -512,7 +512,7 @@ int mhi2q_filemfi_match(const uint8_t *cert, unsigned cert_len,
     cert_key = filemfi_fn.cert_pubkey(parsed);
     if (!cert_key)
         goto done;
-    if (key_type == MHI2Q_FILEMFI_RSA)
+    if (key_type == FILE_MFI_RSA)
         result = filemfi_rsa_match(file_key, cert_key);
     else
         result = filemfi_ec_match(file_key, cert_key);
@@ -528,7 +528,7 @@ done:
     return result;
 }
 
-int mhi2q_filemfi_sign_rsa(const uint8_t *key, unsigned key_len,
+int file_mfi_sign_rsa(const uint8_t *key, unsigned key_len,
                            const uint8_t digest[20], uint8_t sig[128],
                            unsigned *sig_len)
 {
@@ -543,20 +543,20 @@ int mhi2q_filemfi_sign_rsa(const uint8_t *key, unsigned key_len,
     if (filemfi_api() != 0)
         goto done;
     pkey = filemfi_from_key(key, key_len, &key_type);
-    if (!pkey || key_type != MHI2Q_FILEMFI_RSA)
+    if (!pkey || key_type != FILE_MFI_RSA)
         goto done;
     rsa = filemfi_fn.get_rsa(pkey);
     if (!rsa)
         goto done;
     if (filemfi_fn.rsa_sign(FILEMFI_NID_SHA1, digest, 20, sig, &length, rsa) != 1)
         goto done;
-    if (length != MHI2Q_FILEMFI_RSA_SIG)
+    if (length != FILE_MFI_RSA_SIG)
         goto done;
     *sig_len = length;
     result = 0;
 done:
     if (result != 0)
-        filemfi_wipe(sig, MHI2Q_FILEMFI_RSA_SIG);
+        filemfi_wipe(sig, FILE_MFI_RSA_SIG);
     if (rsa)
         filemfi_fn.free_rsa(rsa);
     if (pkey)
@@ -566,22 +566,22 @@ done:
     return result;
 }
 
-int mhi2q_filemfi_sign_ecdsa_raw(const uint8_t *key, unsigned key_len,
+int file_mfi_sign_ecdsa_raw(const uint8_t *key, unsigned key_len,
                                  const uint8_t digest[32], uint8_t sig[64])
 {
     filemfi_evp_pkey_t *pkey = NULL;
     filemfi_ec_key_t *ec = NULL;
-    uint8_t der[MHI2Q_FILEMFI_EC_DER_SIG];
+    uint8_t der[FILE_MFI_EC_DER_SIG];
     unsigned der_len = 0;
     int key_type = 0, result = -1;
     if (!digest || !sig)
         return -1;
-    filemfi_wipe(sig, MHI2Q_FILEMFI_EC_RAW_SIG);
+    filemfi_wipe(sig, FILE_MFI_EC_RAW_SIG);
     pthread_mutex_lock(&filemfi_lock);
     if (filemfi_api() != 0)
         goto done;
     pkey = filemfi_from_key(key, key_len, &key_type);
-    if (!pkey || key_type != MHI2Q_FILEMFI_EC_P256)
+    if (!pkey || key_type != FILE_MFI_EC_P256)
         goto done;
     ec = filemfi_fn.get_ec(pkey);
     if (!ec)
@@ -591,7 +591,7 @@ int mhi2q_filemfi_sign_ecdsa_raw(const uint8_t *key, unsigned key_len,
     if (filemfi_fn.ecdsa_sign(FILEMFI_NID_SHA256, digest, 32, der, &der_len, ec) != 1)
         goto done;
     if (der_len > sizeof(der) || filemfi_der_to_raw(der, der_len, sig) != 0) {
-        filemfi_wipe(sig, MHI2Q_FILEMFI_EC_RAW_SIG);
+        filemfi_wipe(sig, FILE_MFI_EC_RAW_SIG);
         goto done;
     }
     result = 0;
@@ -606,7 +606,7 @@ done:
     return result;
 }
 
-int mhi2q_filemfi_sha256(const uint8_t *data, size_t len, uint8_t out[32])
+int file_mfi_sha256(const uint8_t *data, size_t len, uint8_t out[32])
 {
     static const uint8_t empty = 0;
     const uint8_t *src;

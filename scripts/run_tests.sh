@@ -160,22 +160,22 @@ openssl req -new -x509 -key "$OUT/fm_ec384.pem" -subj "/CN=MHI2Q P-384 test" \
     -days 1 -sha256 -outform DER -out "$OUT/fm_ec384_cert.der" 2>/dev/null
 cc -std=c11 -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -Iwireless/daemon/src \
-    -c wireless/daemon/src/qnx_filemfi.c -o "$OUT/qnx_filemfi.o"
+    -c wireless/daemon/src/file_mfi.c -o "$OUT/file_mfi.o"
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
     -fsanitize=address,undefined $OPENSSL_CPPFLAGS -Iwireless/daemon/src \
-    tests/file_mfi_shim_test.c "$OUT/qnx_filemfi.o" \
+    tests/file_mfi_shim_test.c "$OUT/file_mfi.o" \
     $OPENSSL_LDFLAGS -lcrypto -lpthread -ldl -o "$OUT/file_mfi_shim"
 if [ -n "$OPENSSL_HINT" ]; then
     if [ -f "$OPENSSL_HINT/lib/libcrypto.dylib" ]; then
-        export MHI2Q_FILEMFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.dylib"
+        export FILE_MFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.dylib"
     else
-        export MHI2Q_FILEMFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.so"
+        export FILE_MFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.so"
     fi
 fi
 "$OUT/file_mfi_shim" tests/carplay_lab/fixtures/diplay_mfi \
     "$OUT/fm_rsa_key.der" "$OUT/fm_rsa_cert.der" "$OUT/fm_ec2.der" "$OUT/fm_rsa2048.der" \
     "$OUT/fm_ec384_cert.der"
-unset MHI2Q_FILEMFI_LIBCRYPTO
+unset FILE_MFI_LIBCRYPTO
 
 printf '%-32s ' file_mfi_hook_test
 cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fPIC \
@@ -195,14 +195,14 @@ cc -std=c11 -O1 -g -Wall -Wextra -Werror \
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
     -fsanitize=address,undefined $OPENSSL_CPPFLAGS \
     -Ihook -Iwireless/daemon/src tests/file_mfi_hook_test.c \
-    "$OUT/mfi_file_asan.o" "$OUT/qnx_filemfi.o" \
+    "$OUT/mfi_file_asan.o" "$OUT/file_mfi.o" \
     $OPENSSL_LDFLAGS -L"$OUT" -lstock_mfi -Wl,-rpath,"$OUT" -lcrypto -lpthread -ldl \
     -o "$OUT/file_mfi_hook_test"
 if [ -n "$OPENSSL_HINT" ]; then
     if [ -f "$OPENSSL_HINT/lib/libcrypto.dylib" ]; then
-        export MHI2Q_FILEMFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.dylib"
+        export FILE_MFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.dylib"
     else
-        export MHI2Q_FILEMFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.so"
+        export FILE_MFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.so"
     fi
 fi
 export MFI_FILE_STOCK_LIB="$OUT/libstock_mfi.so"
@@ -214,7 +214,7 @@ env "CP_MFI_CERT_FILE=$OUT/fm_rsa_cert.der" "CP_MFI_KEY_FILE=$OUT/fm_rsa_key.der
 env -u CP_MFI_CERT_FILE -u CP_MFI_KEY_FILE "$OUT/file_mfi_hook_test" inactive
 env -u CP_MFI_KEY_FILE "CP_MFI_CERT_FILE=$PWD/tests/carplay_lab/fixtures/diplay_mfi/certificate.p7b" \
     "$OUT/file_mfi_hook_test" partial
-unset MFI_FILE_STOCK_LIB MHI2Q_FILEMFI_LIBCRYPTO
+unset MFI_FILE_STOCK_LIB FILE_MFI_LIBCRYPTO
 
 printf '%-32s ' coverart_stream_test
 cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror -Ihook \

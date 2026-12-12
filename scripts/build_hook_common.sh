@@ -165,7 +165,7 @@ carplay_build_hook() {
     DSP_OBJS=""
     WIRELESS_LIB=""
     if [ "$HOOK_WIRELESS" = "1" ]; then
-        SRCS="$SRCS framework/http210_seams.c wireless/stock210_abi.c wireless/wireless_hook.c wireless/media.c wireless/mainhigh_control.c wireless/iap_channel.c wireless/advertisement.c wireless/audio_codec.c wireless/audio_queue.c wireless/audio_stream.c wireless/mfi_file.c ../wireless/daemon/src/qnx_filemfi.c"
+        SRCS="$SRCS framework/http210_seams.c wireless/stock210_abi.c wireless/wireless_hook.c wireless/media.c wireless/mainhigh_control.c wireless/iap_channel.c wireless/advertisement.c wireless/audio_codec.c wireless/audio_queue.c wireless/audio_stream.c wireless/mfi_file.c ../wireless/daemon/src/file_mfi.c"
         HOOK_CFLAGS="$HOOK_CFLAGS -I/src/wireless/daemon/src"
         # The former libdio_receiver_bridge.so (stock210 production profile):
         # one wrapper per wireless/receiver_bridge source, see dio_bridge_profile.h.

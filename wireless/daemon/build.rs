@@ -16,7 +16,7 @@ fn compile_static_lib(
         command
             .args(["-std=c11", "-D_DEFAULT_SOURCE", "-O2", "-fPIC", "-c", source, "-o"])
             .arg(&object);
-        if *source == "probes/software_mfi_verify_qemu.c" || *source == "src/qnx_filemfi.c" {
+        if *source == "probes/software_mfi_verify_qemu.c" || *source == "src/file_mfi.c" {
             command.args(["-Wall", "-Wextra", "-Werror"]);
         }
         let compile = command.status().expect("run C compiler");
@@ -48,12 +48,12 @@ fn main() {
     }
 
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    println!("cargo:rerun-if-changed=src/qnx_filemfi.h");
+    println!("cargo:rerun-if-changed=src/file_mfi.h");
     println!("cargo:rerun-if-env-changed=CC");
     println!("cargo:rerun-if-env-changed=AR");
 
     if target_os == "nto" {
-        let mut sources = vec!["src/qnx_i2c.c", "src/qnx_process.c", "src/qnx_filemfi.c"];
+        let mut sources = vec!["src/qnx_i2c.c", "src/qnx_process.c", "src/file_mfi.c"];
         if std::env::var_os("CARGO_FEATURE_QEMU_PROBE").is_some() {
             sources.push("probes/software_mfi_verify_qemu.c");
         }
@@ -69,8 +69,8 @@ fn main() {
             &output,
             &compiler,
             &archiver,
-            &["src/qnx_filemfi.c"],
-            "mhi2q_filemfi",
+            &["src/file_mfi.c"],
+            "file_mfi",
         );
         if target_os == "linux" {
             println!("cargo:rustc-link-lib=dylib=dl");

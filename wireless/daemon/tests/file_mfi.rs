@@ -73,7 +73,7 @@ fn sha256_hex(path: &std::path::Path) -> String {
 
 fn temp_dir() -> PathBuf {
     let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("mhi2q-file-mfi-test-{}-{id}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("file-mfi-test-{}-{id}", std::process::id()));
     std::fs::create_dir_all(&path).unwrap();
     path
 }
