@@ -80,17 +80,18 @@ Enable wireless and USB independently in **CarPlay settings → Connection**. In
 ### 🔊 Spatial Audio (5.1 / 5.1.2 Dolby Atmos), UpMix and Sound Processing
 
 <p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/audio.png" alt="MMI CarPlay audio settings showing Spatial Audio enabled with the Dolby icon and UpMix set to Normal" width="48%" />
-  <img src="assets/gallery/spatial_audio_now_playing.jpeg" alt="Apple Music Now Playing on CarPlay showing the Dolby Atmos badge" width="48%" />
+  <img src="assets/gallery/spatial_audio_now_playing.jpeg" alt="Apple Music Now Playing on CarPlay showing the Spatial Audio badge (discrete 5.1)" width="48%" />
+  <img src="assets/gallery/dolby_atmos_now_playing.jpeg" alt="Apple Music Now Playing on CarPlay showing the Dolby Atmos badge (discrete 5.1.2 on B&O with custom firmware)" width="48%" />
 </p>
 
 <p align="center">
-  <img src="assets/gallery/mmi_dolby_now_playing_bar.jpeg" alt="Audi MMI bottom Now Playing bar showing the CarPlay icon and monochrome Dolby Double-D indicator" width="48%" />
-  <img src="assets/gallery/mmi_dolby_now_playing_drawer.jpeg" alt="Audi MMI expanded Now Playing drawer showing Apple CarPlay with the Dolby Double-D icon during 5.1.2 playback" width="48%" />
+  <img src="assets/gallery/mmi_carplay_settings/audio.png" alt="MMI CarPlay audio settings showing Spatial Audio enabled with the Dolby icon and UpMix set to Normal" width="32%" />
+  <img src="assets/gallery/mmi_dolby_now_playing_bar.jpeg" alt="Audi MMI bottom Now Playing bar showing the CarPlay icon and monochrome Dolby Double-D indicator" width="32%" />
+  <img src="assets/gallery/mmi_dolby_now_playing_drawer.jpeg" alt="Audi MMI expanded Now Playing drawer showing Apple CarPlay with the Dolby Double-D icon during 5.1.2 playback" width="32%" />
 </p>
 
 <p align="center">
-  <em><strong>Note:</strong> Discrete 5.1.2 <strong>Dolby Atmos</strong> (including the Apple Music <code>Dolby Atmos</code> badge and MMI Double-D indicator shown above) is available <strong>only with a Bang &amp; Olufsen (B&amp;O J525) amplifier running the <a href="#amp-512-upgrade">custom 5.1.2 firmware</a></strong>. Stock external B&amp;O and Bose amplifiers play discrete 5.1.</em>
+  <em><strong>Left:</strong> <code>Spatial Audio</code> (discrete 5.1, works on stock external B&amp;O and Bose amplifiers). <strong>Right &amp; bottom:</strong> discrete 5.1.2 <strong>Dolby Atmos</strong> (Apple Music <code>Dolby Atmos</code> badge and MMI Double-D indicator) — available <strong>only with a Bang &amp; Olufsen (B&amp;O J525) amplifier running the <a href="#amp-512-upgrade">custom 5.1.2 firmware</a></strong>.</em>
 </p>
 
 - **Spatial Audio (5.1 and discrete 5.1.2 Dolby Atmos).** Supported Apple Music Spatial Audio / Dolby Atmos tracks play natively over the buffered stream — **5.1** on stock external amplifiers (B&O / Bose), or full discrete 8-channel **5.1.2** (front, centre, LFE, surround and dedicated A-pillar heights) on upgraded B&O J525 amplifiers. The MMI Now Playing bar and drawer show a live monochrome format badge (**2.0**, **5.1**, or the Dolby Double-D icon for `5.1.2`).
