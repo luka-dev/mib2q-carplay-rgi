@@ -24,7 +24,7 @@ public class CarPlayPhoneSMM extends PhoneSMM {
     public boolean checkGuard(int transition, int branch) {
         boolean taken = super.checkGuard(transition, branch);
         if (taken && branch == 0 && isDisclaimerEntry(transition))
-            CarPlayDisclaimerSkip.press(getFramework(), "phone transition " + transition);
+            CarPlayDisclaimerSkip.openPhone(getFramework(), "phone transition " + transition);
         return taken;
     }
 
