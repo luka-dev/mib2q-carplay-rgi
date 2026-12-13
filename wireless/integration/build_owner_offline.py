@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 import argparse
 import os
+import platform
 import shutil
 import struct
 import subprocess
@@ -16,6 +17,17 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 OUT = HERE / "out"
 IMAGE = f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', '8.5')}"
+
+
+def docker_user_args() -> list[str]:
+    override = os.environ.get("DOCKER_BUILD_USER", "")
+    if override == "none":
+        return []
+    if override:
+        return ["-u", override]
+    if platform.system() == "Linux":
+        return ["-u", f"{os.getuid()}:{os.getgid()}"]
+    return []
 
 
 def report(path: Path) -> None:
@@ -30,6 +42,7 @@ def main() -> None:
     if args.stock210 and not args.property_handoff:
         parser.error("--stock210 requires --property-handoff")
     OUT.mkdir(exist_ok=True)
+    user_args = docker_user_args()
     wrapper_build = ["python3", str(HERE / "build_wrapper_candidate.py")]
     if args.property_handoff:
         wrapper_build.append("--property-handoff")
@@ -38,8 +51,10 @@ def main() -> None:
     subprocess.run(wrapper_build, check=True)
     artifact = OUT / ("dio_owner_exec.handoff.offline" if args.property_handoff
                       else "dio_owner_exec.offline")
+    if artifact.exists():
+        artifact.unlink()
     owner_command = [
-        "docker", "run", "--rm", "--platform=linux/amd64",
+        "docker", "run", "--rm", "--platform=linux/amd64", *user_args,
         "-v", f"{REPO}:/src:ro", "-v", f"{OUT}:/out",
         "-w", "/src", IMAGE,
         "arm-unknown-nto-qnx6.5.0eabi-gcc", "-std=c11", "-Os",
@@ -55,8 +70,10 @@ def main() -> None:
     supervisor_bin = OUT / ("wireless_dio_supervisor_bin.handoff.offline"
                             if args.property_handoff
                             else "wireless_dio_supervisor_bin.offline")
+    if supervisor_bin.exists():
+        supervisor_bin.unlink()
     supervisor_command = [
-        "docker", "run", "--rm", "--platform=linux/amd64",
+        "docker", "run", "--rm", "--platform=linux/amd64", *user_args,
         "-v", f"{REPO}:/src:ro", "-v", f"{OUT}:/out",
         "-w", "/src", IMAGE,
         "arm-unknown-nto-qnx6.5.0eabi-gcc", "-std=c11", "-Os",
@@ -71,15 +88,18 @@ def main() -> None:
         raise RuntimeError("wireless supervisor is not ARM little-endian ELF32")
     for source, name in (("wireless_runtime.c", "wireless_runtime"),
                          ("mdns_probe.c", "mdns_probe")):
+        out_bin = OUT / name
+        if out_bin.exists():
+            out_bin.unlink()
         subprocess.run([
-            'docker', 'run', '--rm', '--platform=linux/amd64',
+            'docker', 'run', '--rm', '--platform=linux/amd64', *user_args,
             '-v', f'{REPO}:/src:ro', '-v', f'{OUT}:/out',
             '-w', '/src', IMAGE,
             'arm-unknown-nto-qnx6.5.0eabi-gcc', '-std=c11', '-Os',
             '-Wall', '-Wextra', '-Werror', '-o', f'/out/{name}',
             f'wireless/integration/{source}', '-lsocket',
         ], check=True)
-        report(OUT / name)
+        report(out_bin)
     supervisor = OUT / "wireless_dio_supervisor.offline.sh"
     shutil.copyfile(HERE / "wireless_dio_supervisor.sh", supervisor)
     subprocess.run(["sh", "-n", str(supervisor)], check=True)

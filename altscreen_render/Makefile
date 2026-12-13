@@ -57,12 +57,13 @@ test: $(TESTBIN)
 
 # Offline C/type-check of the QNX OMX sink against stub screen.h + OMX shims
 # (the real screen/OMX libs are BSP-only).  Host compiler, syntax only.
+HOST_CC ?= cc
 hostcheck:
-	$(CC) -fsyntax-only -std=gnu99 -Wall -D__QNX__ -DPLATFORM_QNX \
+	$(HOST_CC) -fsyntax-only -std=gnu99 -Wall -D__QNX__ -DPLATFORM_QNX \
 	      -Ihostcheck -I$(OMX_INC) -I$(COMMON_INC) -I. sink_omx_qnx.c
-	$(CC) -fsyntax-only -std=gnu99 -Wall -D__QNX__ -DPLATFORM_QNX \
+	$(HOST_CC) -fsyntax-only -std=gnu99 -Wall -D__QNX__ -DPLATFORM_QNX \
 	      -Ihostcheck -I$(COMMON_INC) -I. screen_egl_present.c
-	$(CC) -fsyntax-only -std=gnu99 -Wall -D__QNX__ -DPLATFORM_QNX \
+	$(HOST_CC) -fsyntax-only -std=gnu99 -Wall -D__QNX__ -DPLATFORM_QNX \
 	      -Ihostcheck -I$(COMMON_INC) $(COMMON_INC)/cluster_surface.c
 	# The Docker QNX build remains the authoritative Screen/OMX ABI link check.
 

@@ -4,6 +4,7 @@ import ctypes
 from pathlib import Path
 import random
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
@@ -33,10 +34,15 @@ def run(fn, original: bytes) -> bytes:
 
 def main():
     with tempfile.TemporaryDirectory(prefix='mhi2q-eir-test-') as temp:
-        lib = Path(temp) / 'eir.dylib'
-        subprocess.run(['clang', '-O2', '-Wall', '-Wextra', '-Werror',
-                        '-dynamiclib', str(ROOT / 'eir.c'), '-o', str(lib)],
-                       check=True)
+        if sys.platform == 'darwin':
+            lib = Path(temp) / 'eir.dylib'
+            cmd = ['clang', '-O2', '-Wall', '-Wextra', '-Werror',
+                   '-dynamiclib', str(ROOT / 'eir.c'), '-o', str(lib)]
+        else:
+            lib = Path(temp) / 'eir.so'
+            cmd = ['cc', '-O2', '-Wall', '-Wextra', '-Werror',
+                   '-fPIC', '-shared', str(ROOT / 'eir.c'), '-o', str(lib)]
+        subprocess.run(cmd, check=True)
         fn = ctypes.CDLL(str(lib)).eir_append_carplay_uuid
         fn.argtypes = [ctypes.POINTER(ctypes.c_ubyte), ctypes.c_uint]
         fn.restype = ctypes.c_uint

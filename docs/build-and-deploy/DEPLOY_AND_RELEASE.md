@@ -2,14 +2,13 @@
 
 ## 📦 Build and package
 
-Run `scripts/prepare_install.sh` from the repository root to build the release ZIP with USB and Wireless CarPlay, cluster renderers, APAC audio, UpMix and MMI controls. The default hook directory is `build/wireless`. A custom hook directory must supply the same features. Each run rebuilds Java, both renderers and the wireless stack with audio and normal logging. The installer selects the supported features on the unit. The script prints the timestamped ZIP path. [Packaging script](../../scripts/prepare_install.sh)
+Run `scripts/prepare_install.sh` from the repository root to build the unified release archives (USB + Wireless CarPlay, cluster renderers, APAC audio, UpMix and MMI controls). Pass `--no-build` to re-verify and repack existing build outputs without recompiling. Each run stages `build/release/{install,uninstall,logging}/mod/` and writes three flat ZIP archives with `mod/` directly at the ZIP root. [Packaging script](../../scripts/prepare_install.sh)
 
-The ZIP contains two M.I.B. folders. Copy the contents of the folder for the operation you intend to run onto the card.
-
-| Folder | Operation |
-| --- | --- |
-| `install_MoreIncredibleBash/` | Install or update CarPlay |
-| `uninstall_MoreIncredibleBash/` | Restore stock backups and remove project files |
+| Archive | Staged folder | Operation |
+| --- | --- | --- |
+| `build/install_<stamp>.zip` | `build/release/install/mod/` | Install or update CarPlay |
+| `build/uninstall_<stamp>.zip` | `build/release/uninstall/mod/` | Restore stock backups and remove project files |
+| `build/logging_<stamp>.zip` | `build/release/logging/mod/` | Collect logs and enable verbose logging |
 
 ### The artifact map
 
@@ -42,7 +41,7 @@ The installer reads the E2P train before replacing any payload file. An unreadab
 
 For 5.1 / 5.1.2 and UpMix, `gate_audio` writes a single `AUDIO_AMP_MODE` (`stock`, `internal`, `external`, or `external_512`) into `/mnt/app/root/hooks/carplay.env`: external amplifier coding + `deva` selects `external` (6ch 5.1); external coding + `/HBpersistence/SWDL/amp_512` (installed by [amp_upgrade_SWUP](../../amp_upgrade_SWUP/README.txt)) atomically stages and activates the paired `deva_512` + `acdb_512` patches and selects `external_512` (8ch 5.1.2 Dolby Atmos); internal coding selects `internal` (stereo music with 48 kHz nav / 24 kHz voice rate upgrades). [Amplifier support](../audio/ODIS_AMP_MAPPING.md#external-amplifier-support)
 
-Copy the contents of `install_MoreIncredibleBash/` to the root of the M.I.B. card. The prepared folder already contains `mod/carplay/`, its manifest, and the payloads listed above.
+Extract `install_<stamp>.zip` and copy its `mod/` folder to the root of the M.I.B. card. The folder already contains `mod/carplay/`, its manifest, and the payloads listed above.
 
 To install, run the M.I.B. custom-script entry with CarPlay disconnected. Its name depends on the M.I.B. build:
 
@@ -72,11 +71,11 @@ Both counts must be 1. The unit's `grep` has no working `-o`, so check a represe
 
 On a car with the LTE modem the live profile is `pf.ecm0.conf`, not `pf.conf`.
 
-To uninstall, copy the contents of `uninstall_MoreIncredibleBash/` onto the card and run the same menu entry. The uninstaller moves each critical file’s adjacent `*.carplay-stock` backup back into place, including the Wi-Fi driver, then restores any remaining backups. If a critical restore fails, it preserves runtime files for a retry. [Uninstaller](../../uninstall_MoreIncredibleBash/mod/custom.sh)
+To uninstall, extract `uninstall_<stamp>.zip`, copy its `mod/` folder onto the card root, and run the same menu entry. The uninstaller moves each critical file’s adjacent `*.carplay-stock` backup back into place, including the Wi-Fi driver, then restores any remaining backups. If a critical restore fails, it preserves runtime files for a retry. [Uninstaller](../../uninstall_MoreIncredibleBash/mod/custom.sh)
 
 ### Collecting logs
 
-Download `logging_*.zip` from **Assets** in the [latest release](https://github.com/luka-dev/mib2q-carplay-rgi/releases/latest). Extract the ZIP, copy the `mod` folder from `logging_MoreIncredibleBash/` to the root of the M.I.B. SD card and run it through the same menu entry used for installation.
+Download `logging_*.zip` from **Assets** in the [latest release](https://github.com/luka-dev/mib2q-carplay-rgi/releases/latest). Extract the ZIP, copy its `mod/` folder to the root of the M.I.B. SD card and run it through the same menu entry used for installation.
 
 ```mermaid
 flowchart LR

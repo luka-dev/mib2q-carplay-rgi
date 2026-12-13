@@ -8,9 +8,10 @@
 #   6) CN K1004 with an unsupported btstack skips wireless cleanly and keeps wired CarPlay
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-PKG_OUT=${PKG_OUT:-$ROOT/build/install_wireless}
-MOD=$PKG_OUT/install_MoreIncredibleBash/mod
-UMOD=$PKG_OUT/uninstall_MoreIncredibleBash/mod
+PKG_OUT=${PKG_OUT:-$ROOT/build/release}
+MOD=$PKG_OUT/install/mod
+UMOD=$PKG_OUT/uninstall/mod
+LMOD=$PKG_OUT/logging/mod
 
 US_APP=${CARPLAY_US_APP:-$ROOT/../../Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/advanced/MU1316-appimg}
 CN_DIR=${CARPLAY_CN_DIR:-$ROOT/build/profile-audit/CN_K1004}
@@ -20,8 +21,8 @@ MCD_STOCK=$ROOT/mcd/mcd.conf.stock
 MP=$(command -v micropython || command -v python3)
 SH=$(command -v mksh || command -v ksh || command -v bash)
 
-[ -f "$MOD/custom.sh" ] && [ -f "$UMOD/custom.sh" ] && [ -d "$MOD/carplay/wireless" ] || {
-    echo "FAIL: missing staged wireless package at $PKG_OUT (run prepare_install.sh build/wireless)"
+[ -f "$MOD/custom.sh" ] && [ -f "$UMOD/custom.sh" ] && [ -f "$LMOD/custom.sh" ] && [ -d "$MOD/carplay/wireless" ] || {
+    echo "FAIL: missing staged release package at $PKG_OUT (run scripts/prepare_install.sh)"
     exit 1
 }
 [ -f "$US_APP/eso/bin/apps/btstack" ] && [ -f "$US_APP/eso/bin/apps/smartphone_integrator" ] || {
@@ -719,6 +720,23 @@ EOF
     cmp -s "$U/mnt/app/root/hooks/mfi/identity.pk8" "$MFI_FIX/identity.pk8" ||
         fail mfi "corrupted key was not replaced by bundled pair"
     rm -f "$T/check_mfi_real.sh"
+fi
+
+# Verify release ZIP archives have flat mod/ at root (no outer *_MoreIncredibleBash wrapper)
+STAMP=$(sed -n 's/^stamp=//p' "$MOD/carplay/build_info.txt")
+if [ -n "$STAMP" ] && [ -f "$ROOT/build/install_${STAMP}.zip" ]; then
+    python3 - "$ROOT/build" "$STAMP" <<'PYZIP'
+import sys, zipfile
+from pathlib import Path
+bdir, stamp = Path(sys.argv[1]), sys.argv[2]
+for kind in ("install", "uninstall", "logging"):
+    zp = bdir / f"{kind}_{stamp}.zip"
+    assert zp.is_file(), f"missing {zp}"
+    with zipfile.ZipFile(zp) as z:
+        names = z.namelist()
+    assert "mod/custom.sh" in names and "mod/command.sh" in names, (kind, names[:10])
+    assert all(n.startswith("mod/") for n in names), (kind, [n for n in names if not n.startswith("mod/")][:5])
+PYZIP
 fi
 
 echo "Unified full M.I.B. wireless+wired installer/uninstaller E2E ($SH): PASS"

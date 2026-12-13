@@ -35,7 +35,12 @@ fi
 
 echo "=== Cluster Renderer Build (Docker $IMG) ==="
 
-docker run --rm --platform=linux/amd64 -v "$PROJECT_DIR":/src "$IMG" bash -c '
+DOCKER_USER_ARGS=()
+DOCKER_UID="$(resolve_docker_build_user)"
+[ -n "$DOCKER_UID" ] && DOCKER_USER_ARGS=(--user "$DOCKER_UID")
+rm -f "$PROJECT_DIR/build/maneuver_render" "$PROJECT_DIR/build/altscreen_render" "$PROJECT_DIR/build/libmaneuver_scene.a"
+
+docker run --rm --platform=linux/amd64 "${DOCKER_USER_ARGS[@]}" -v "$PROJECT_DIR":/src "$IMG" bash -c '
   set -e
   export PATH=/opt/qnx650/host/linux/x86/usr/bin:$PATH
   export QNX_HOST=/opt/qnx650/host/linux/x86 QNX_TARGET=/opt/qnx650/target/qnx6

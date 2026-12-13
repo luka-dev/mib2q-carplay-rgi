@@ -31,14 +31,16 @@ The BSP client libraries (`libscreen`, `libEGL`, `libGLESv2`, `libOmxCore`) expo
 
 | Script | Input | Output | Notes |
 |---|---|---|---|
-| `scripts/prepare_install.sh` | Java, renderers, wireless stack, audio and installer payloads | `build/install_wireless_<stamp>.zip` | Standard release package. Run without arguments. |
+| `Makefile` | — | — | Convenience entrypoint (`make build`, `make pack`, `make hook`, `make java`, `make renderers`, `make wireless`, `make test`, `make test-fast`). |
+| `scripts/prepare_install.sh [--no-build]` | Java, renderers, wireless stack, audio and installer payloads | `build/install_<stamp>.zip`, `build/uninstall_<stamp>.zip`, `build/logging_<stamp>.zip` (staged under `build/release/`) | Unified release package (`mod/` directly at each ZIP root). Pass `--no-build` to re-verify and repack existing outputs. |
 | `scripts/build_wireless.sh` | Wireless components and the shared hook | Wireless daemon, SI adapter, launcher, helpers and unified hook under their respective build directories | The unified hook and APAC library are written to `build/wireless/`. |
-| `scripts/build_hook.sh` | `hook/`, `apac_decoder/` | `build/unprotected/libcarplay_hook.so` (+ `libcarplay_apac.so`) | Wired-only development build. It takes no arguments, sets `OUTDIR_REL=build/unprotected` and calls the shared core. |
-| `scripts/build_hook_common.sh` | — | — | The one shared compile+verify core, `carplay_build_hook()`, sourced by the hook build scripts. |
+| `scripts/build_hook.sh` | `hook/`, `apac_decoder/`, `wireless/receiver_bridge/` | `build/wireless/libcarplay_hook.so` (+ `libcarplay_apac.so`) | Unified wired + wireless + audio hook build (`HOOK_WIRELESS=1` by default; `scripts/build_hook_wireless.sh` is an alias). Set `HOOK_WIRELESS=0` for a wired-only dev build in `build/unprotected/`. |
+| `scripts/build_hook_common.sh` | — | — | The one shared compile+verify core, `carplay_build_hook()`, sourced by `scripts/build_hook.sh`. |
 | `scripts/build_java.sh` | `java_patch/` (+ `java_patch_cn/*.patch`) + `java_resources/` | `build/carplay_hook.jar` (US/EU) + `build/carplay_hook_cn.jar` (CN), each with a `-build.json` receipt | Targets Foundation 1.1 with `-source 1.4 -target 1.4`. It takes no arguments. |
 | `scripts/build_renderers.sh [grid]` | `maneuver_render/`, `altscreen_render/`, `common/` | `build/maneuver_render`, `build/altscreen_render` (+ `build/libmaneuver_scene.a`) | The `grid` argument adds `-DCR_DEBUG_GRID` to the maneuver build. |
 | `scripts/apac_flags.sh` | — | — | The single source of the APAC compiler flags. The hook core and `apac_decoder/bench/build_qnx_bench.sh` both source it. |
-| `scripts/run_tests.sh` | `hook/`, `tests/` | — | Host-side tests for the hook. The APAC decoder has its own suite, `make -C apac_decoder check`. |
+| `scripts/test_all.sh [--fast] [group ...]` | Entire repository (`checks`, `amp`, `hook`, `renderers`, `java`, `wireless`, `installer`) | — | Single-entry host test runner across C/C++, Rust, Java, Python, amp contract and installer E2E suites. `--fast` skips the long libFuzzer runs. |
+| `scripts/run_tests.sh` | `hook/`, `tests/` | — | Core hook & audio host tests (also invoked by `scripts/test_all.sh hook`). |
 
 ## 🔧 The hook build and its verify
 

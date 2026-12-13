@@ -109,9 +109,11 @@ carplay_build_hook() {
 
   echo "=== CarPlay Hook Build (Docker $IMG) -> $OUTDIR_REL ==="
 
-  # Optional user override for e.g. NFS root-squash; keep Docker's default otherwise.
-  local DOCKER_USER_ARGS=()
-  [ -n "${DOCKER_BUILD_USER:-}" ] && DOCKER_USER_ARGS=(--user "$DOCKER_BUILD_USER")
+  # Match the host user on Linux so Docker never leaves root-owned outputs in build/.
+  local DOCKER_USER_ARGS=() DOCKER_UID
+  DOCKER_UID="$(resolve_docker_build_user)"
+  [ -n "$DOCKER_UID" ] && DOCKER_USER_ARGS=(--user "$DOCKER_UID")
+  rm -f "$OUT" "$APAC_OUT"
   docker run --rm --platform=linux/amd64 "${DOCKER_USER_ARGS[@]}" \
     -v "$PROJECT_DIR":/src "$IMG" bash -c '
     set -e

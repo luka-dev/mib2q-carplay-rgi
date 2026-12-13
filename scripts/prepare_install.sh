@@ -1,15 +1,15 @@
 #!/bin/bash
-# Assemble the full M.I.B. install and uninstall packages (wired + wireless CarPlay).
+# Assemble the unified M.I.B. release packages (wired + wireless CarPlay, audio, UI):
 #
-#   ./scripts/prepare_install.sh                    # defaults to build/wireless (full package)
-#   ./scripts/prepare_install.sh build/wireless     # full wired + wireless package
+#   ./scripts/prepare_install.sh                    # full rebuild + package
+#   ./scripts/prepare_install.sh --no-build         # re-verify & repack existing build outputs
+#   ./scripts/prepare_install.sh [hook_dir]         # optional custom hook dir (default: build/wireless)
 #
-# Takes the hook and APAC audio library from the selected build directory,
-# rebuilds the jar, renderers and wireless stack from the current tree,
-# stages wireless under mod/carplay/wireless/ for the installer's compatibility checks, and
-# builds build/install_<name>/install_MoreIncredibleBash/ and uninstall_MoreIncredibleBash/,
-# then packs them separately as build/install_<name>_<stamp>.zip and
-# build/uninstall_<name>_<stamp>.zip.
+# Stages build/release/{install,uninstall,logging}/mod/ and writes three flat
+# M.I.B. release archives (each containing mod/ directly at the ZIP root):
+#   build/install_<stamp>.zip
+#   build/uninstall_<stamp>.zip
+#   build/logging_<stamp>.zip
 set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -20,13 +20,27 @@ export HOOK_AUDIO=1 HOOK_WIRELESS=1 LOG=1
 export AUDIO_STATE_TRACE=0 ALTSCREEN_PACE_TRACE=0 LOG_RGD_PACKET_RAW=0
 export WIRELESS_ALT_QEMU=0 HTTP210_LAB=0
 
-if [ "$#" -eq 0 ]; then
-  IN_ARG="$PROJECT_DIR/build/wireless"
-elif [ "$#" -eq 1 ]; then
-  IN_ARG="$1"
-else
-  echo "usage: $0 [hook build dir (default: build/wireless)]" >&2; exit 2
-fi
+SKIP_BUILD="${SKIP_BUILD:-0}"
+IN_ARG=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-build) SKIP_BUILD=1 ;;
+    -h|--help)
+      echo "usage: $0 [--no-build] [hook build dir (default: build/wireless)]" >&2
+      exit 0
+      ;;
+    -*)
+      echo "usage: $0 [--no-build] [hook build dir (default: build/wireless)]" >&2
+      exit 2
+      ;;
+    *)
+      [ -z "$IN_ARG" ] || { echo "usage: $0 [--no-build] [hook build dir (default: build/wireless)]" >&2; exit 2; }
+      IN_ARG="$1"
+      ;;
+  esac
+  shift
+done
+[ -n "$IN_ARG" ] || IN_ARG="$PROJECT_DIR/build/wireless"
 
 mkdir -p "$IN_ARG"
 IN="$(cd "$IN_ARG" && pwd)"
@@ -36,9 +50,11 @@ export CARPLAY_BUILD_STAMP="${CARPLAY_BUILD_STAMP:-$(date +%Y-%m-%d_%H%M)}"
 export CARPLAY_BUILD_ISO="${CARPLAY_BUILD_ISO:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 BUILD_HUMAN="$(date '+%Y-%m-%d %H:%M')"
 
-"$SCRIPT_DIR/build_java.sh"
-"$SCRIPT_DIR/build_renderers.sh"
-"$SCRIPT_DIR/build_wireless.sh"
+if [ "$SKIP_BUILD" != "1" ]; then
+  "$SCRIPT_DIR/build_java.sh"
+  "$SCRIPT_DIR/build_renderers.sh"
+  "$SCRIPT_DIR/build_wireless.sh"
+fi
 
 # A caller may supply a separately built hook, so check the artifacts selected
 # for this ZIP as well as the standard hook verified by build_wireless.sh.
@@ -67,19 +83,23 @@ if grep -aEq '/tmp/carplay_(state_trace|alt_pace)\.log|RGD 0x5201 raw|lab_http_r
   echo "error: diagnostic hook in $IN; a release requires the production profile" >&2; exit 1
 fi
 
-NAME="install_$(basename "$IN")"
-OUT="$PROJECT_DIR/build/$NAME"
-ZIP_OUT="$PROJECT_DIR/build/${NAME}_${CARPLAY_BUILD_STAMP}.zip"
-UNINSTALL_ZIP_OUT="$PROJECT_DIR/build/un${NAME}_${CARPLAY_BUILD_STAMP}.zip"
-PKG="$OUT/install_MoreIncredibleBash"
+OUT="$PROJECT_DIR/build/release"
+ZIP_OUT="$PROJECT_DIR/build/install_${CARPLAY_BUILD_STAMP}.zip"
+UNINSTALL_ZIP_OUT="$PROJECT_DIR/build/uninstall_${CARPLAY_BUILD_STAMP}.zip"
+LOGGING_ZIP_OUT="$PROJECT_DIR/build/logging_${CARPLAY_BUILD_STAMP}.zip"
+PKG="$OUT/install"
 MOD="$PKG/mod"
+UPKG="$OUT/uninstall"
+UMOD="$UPKG/mod"
+LPKG="$OUT/logging"
+LMOD="$LPKG/mod"
 ROOT="$MOD/carplay/root"
 HOOKS="$ROOT/mnt/app/root/hooks"
 SI="$PROJECT_DIR/deploy/smartphone_integrator"
 
 # Fail before replacing an existing output if any reviewed network resource changed.
 python3 "$PROJECT_DIR/scripts/network_patcher.py" status > /dev/null
-rm -rf "$OUT" "$ZIP_OUT"
+rm -rf "$OUT" "$ZIP_OUT" "$UNINSTALL_ZIP_OUT" "$LOGGING_ZIP_OUT"
 mkdir -p "$HOOKS" "$ROOT/mnt/app/eso/hmi/lsd/jars" "$ROOT/mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh"
 
 cp "$PROJECT_DIR/install_MoreIncredibleBash/mod/custom.sh" "$PROJECT_DIR/install_MoreIncredibleBash/mod/command.sh" "$MOD/"
@@ -101,10 +121,12 @@ p=Path(sys.argv[1]);m=json.loads((p/'payload_manifest.json').read_text())
 for name,key in [('wifi_code.bin','code_sha256'),('wifi_state.bin','state_init_sha256')]:
     if hashlib.sha256((p/name).read_bytes()).hexdigest()!=m[key]: raise SystemExit('network resource SHA mismatch: '+name)
 PYVERIFY
-UMOD="$OUT/uninstall_MoreIncredibleBash/mod"
-mkdir -p "$UMOD/carplay"
+mkdir -p "$UMOD/carplay" "$LMOD"
 cp "$PROJECT_DIR/uninstall_MoreIncredibleBash/mod/"{command,custom}.sh "$UMOD/"
 cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$UMOD/carplay/"
+chmod 755 "$UMOD/custom.sh" "$UMOD/command.sh" "$UMOD/carplay/rc_local_manage.sh"
+cp "$PROJECT_DIR/logging_MoreIncredibleBash/mod/"{command,custom}.sh "$LMOD/"
+chmod 755 "$LMOD/custom.sh" "$LMOD/command.sh"
 
 # Wireless CarPlay stack stays OUTSIDE root/manifest and patches THIS unit's own btstack + SI
 # dynamically on-device (firmware-agnostic across US/ER/JP/etc.; unsupported trains stay wired).
@@ -215,13 +237,16 @@ audio=yes
 wireless=yes
 EOF
 
-# One folder per archive: the install ZIP carries only the installer.
-rm -f "$ZIP_OUT" "$UNINSTALL_ZIP_OUT"
-( cd "$OUT" && COPYFILE_DISABLE=1 zip -qrX "$ZIP_OUT" install_MoreIncredibleBash
-  COPYFILE_DISABLE=1 zip -qrX "$UNINSTALL_ZIP_OUT" uninstall_MoreIncredibleBash )
+# Flat M.I.B. archives: mod/ sits directly at each ZIP root so extracting onto
+# the SD card root works without stripping an extra wrapper folder.
+rm -f "$ZIP_OUT" "$UNINSTALL_ZIP_OUT" "$LOGGING_ZIP_OUT"
+( cd "$PKG"  && COPYFILE_DISABLE=1 zip -qrX "$ZIP_OUT" mod )
+( cd "$UPKG" && COPYFILE_DISABLE=1 zip -qrX "$UNINSTALL_ZIP_OUT" mod )
+( cd "$LPKG" && COPYFILE_DISABLE=1 zip -qrX "$LOGGING_ZIP_OUT" mod )
 
 echo "Built $BUILD_HUMAN from $GIT_REV$GIT_DIRTY, audio: yes, wireless: yes"
 ( cd "$PKG" && find . -type f | sort )
-echo "Folder: build/$NAME/install_MoreIncredibleBash"
-echo "Zip:    build/$(basename "$ZIP_OUT")  (copy mod/ onto the M.I.B. SD card)"
+echo "Staged:        build/release/{install,uninstall,logging}/mod"
+echo "Install zip:   build/$(basename "$ZIP_OUT")  (extract mod/ onto M.I.B. SD card root)"
 echo "Uninstall zip: build/$(basename "$UNINSTALL_ZIP_OUT")"
+echo "Logging zip:   build/$(basename "$LOGGING_ZIP_OUT")"

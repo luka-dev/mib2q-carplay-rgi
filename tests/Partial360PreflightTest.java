@@ -119,9 +119,10 @@ public final class Partial360PreflightTest {
             Method define = DisplayManagerMIB2High.class.getDeclaredMethod("defineContexts");
             define.setAccessible(true); define.invoke(dm);
             DisplayContext[] contexts = (DisplayContext[])get(dm, "dc");
-            check(contexts.length == (kombi == 4 ? 158 : 82), "context allocation changed: revisit ID audit");
+            check(contexts.length == (kombi == 4 ? 158 : 83), "context allocation changed: revisit ID audit");
             check(Arrays.equals(contexts[3].getDisplayableList(), new int[]{16,17}), "stock RVC context changed");
-            check(Arrays.equals(contexts[78].getDisplayableList(), new int[]{16,59}), "ordinary CarPlay changed");
+            check(Arrays.equals(contexts[78].getDisplayableList(),
+                kombi == 4 ? new int[]{16,59} : new int[]{16,97,59}), "ordinary CarPlay changed");
             List<Integer> holes = new ArrayList<>();
             for (int i = 0; i < contexts.length; i++) {
                 DisplayContext context = contexts[i];

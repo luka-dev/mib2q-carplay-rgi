@@ -262,8 +262,8 @@ Use an SD card with M.I.B. installed and access to the Green Engineering Menu ([
 
 Download the prepared `install_*.zip` from **Assets** on the [latest release](https://github.com/luka-dev/mib2q-carplay-rgi/releases/latest) (the separate **Source code** archive is for development).
 
-1. **Unzip the installation package** on your computer and open the `install_MoreIncredibleBash` folder inside it.
-2. **Copy its `mod` folder to the root of your M.I.B. SD card**, alongside `apps` and `esd`. Merge folders and replace matching files if prompted, keeping all files inside `carplay` together:
+1. **Unzip `install_*.zip`** on your computer — it contains a `mod` folder directly inside.
+2. **Copy that `mod` folder to the root of your M.I.B. SD card**, alongside `apps` and `esd`. Merge folders and replace matching files if prompted, keeping all files inside `carplay` together:
 
    ```text
    M.I.B. SD card/
@@ -275,7 +275,7 @@ Download the prepared `install_*.zip` from **Assets** on the [latest release](ht
        └── carplay/          <- copy this folder with all its contents
    ```
 
-   Make sure `custom.sh` sits directly inside `mod/` — do not copy the outer `install_MoreIncredibleBash` folder onto the card.
+   Make sure `custom.sh` sits directly inside `mod/` on the SD card root.
 
 3. **Disconnect your iPhone and insert the card into SD1.** CarPlay must stay disconnected while the installer runs.
 4. **Run the installer from the Green Engineering Menu.** Find your car's button combination in the [M.I.B. menu and reboot shortcuts](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash/wiki/%22hidden-menus%22---key-combinations), then select **m.i.b. → Advanced Settings → Run Custom Script** (called **Run individual script** on M.I.B. V3.7.1 and older).
@@ -303,7 +303,7 @@ Download the prepared `install_*.zip` from **Assets** on the [latest release](ht
 ### 5. Uninstall
 
 1. Disconnect your iPhone.
-2. Download `uninstall_*.zip` from the release, open `uninstall_MoreIncredibleBash`, and copy its `mod` folder to the root of your M.I.B. SD card (replacing `custom.sh` and `command.sh`).
+2. Download `uninstall_*.zip` from the release, unzip it, and copy its `mod` folder to the root of your M.I.B. SD card (replacing `custom.sh` and `command.sh`).
 3. Insert the card into **SD1** and run **m.i.b. → Advanced Settings → Run Custom Script** (or **Run individual script**) in the Green Engineering Menu.
 4. Wait for saving to finish and for `DONE (uninstall). Reboot the HU.` to appear, then restart the MMI.
 
@@ -384,7 +384,7 @@ All control changes apply immediately.
 
 Every release includes a separate `logging_*.zip` in **Assets** ([latest release](https://github.com/luka-dev/mib2q-carplay-rgi/releases/latest)):
 
-1. Copy the `mod` folder from `logging_MoreIncredibleBash` to the root of your M.I.B. SD card, replacing the previous scripts.
+1. Unzip `logging_*.zip` and copy its `mod` folder to the root of your M.I.B. SD card, replacing the previous scripts.
 2. Run it from the same Green Engineering Menu option used for installation — this saves existing logs and enables verbose logging.
 3. Reconnect your iPhone and reproduce the issue.
 4. Run the logging script again **before restarting the MMI** (restarting clears session logs).

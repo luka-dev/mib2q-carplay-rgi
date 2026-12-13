@@ -161,8 +161,8 @@ int main(int argc, char** argv)
     while (fgets(line, sizeof line, f)) {
         if (line[0] == '#' || line[0] == '\n') continue;
 
-        char name[64];
-        if (sscanf(line, "COOKIE %63s", name) == 1 && strncmp(line, "COOKIEHEX", 9)) {
+        char name[32];
+        if (sscanf(line, "COOKIE %31s", name) == 1 && strncmp(line, "COOKIEHEX", 9)) {
             if (have) { cur.valid = true; if (isLive) live = cur; else gen = cur; }
             memset(&cur, 0, sizeof cur);
             snprintf(cur.name, sizeof cur.name, "%s", name);
