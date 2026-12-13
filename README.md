@@ -89,6 +89,10 @@ Enable wireless and USB independently in **CarPlay settings → Connection**. In
   <img src="assets/gallery/mmi_dolby_now_playing_drawer.jpeg" alt="Audi MMI expanded Now Playing drawer showing Apple CarPlay with the Dolby Double-D icon during 5.1.2 playback" width="48%" />
 </p>
 
+<p align="center">
+  <em><strong>Note:</strong> Discrete 5.1.2 <strong>Dolby Atmos</strong> (including the Apple Music <code>Dolby Atmos</code> badge and MMI Double-D indicator shown above) is available <strong>only with a Bang &amp; Olufsen (B&amp;O J525) amplifier running the <a href="#amp-512-upgrade">custom 5.1.2 firmware</a></strong>. Stock external B&amp;O and Bose amplifiers play discrete 5.1.</em>
+</p>
+
 - **Spatial Audio (5.1 and discrete 5.1.2 Dolby Atmos).** Supported Apple Music Spatial Audio / Dolby Atmos tracks play natively over the buffered stream — **5.1** on stock external amplifiers (B&O / Bose), or full discrete 8-channel **5.1.2** (front, centre, LFE, surround and dedicated A-pillar heights) on upgraded B&O J525 amplifiers. The MMI Now Playing bar and drawer show a live monochrome format badge (**2.0**, **5.1**, or the Dolby Double-D icon for `5.1.2`).
 - **UpMix for stereo music.** Expands stereo tracks from apps such as Spotify and YouTube Music into multichannel surround (`SCENE` + mask-net DSP), keeping vocals anchored up front while spreading ambience around the cabin — choose **Off**, **Normal** or **Intense** (with optional **Height effect** on 5.1.2 systems).
 - **Per-source Sound processing profiles.** Configure separate DSP profiles under **Sound → Sound effects → Sound processing** for **General** (Radio, Media, BT), **CarPlay 2.0**, **CarPlay 5.1** and **CarPlay 5.1.2** — switching smoothly between formats without DSP mute dropouts and falling back to **General** automatically on disconnect or non-CarPlay sources.
