@@ -61,7 +61,7 @@ Enable wireless and USB independently in **CarPlay settings → Connection**. In
 - **Album art.** Shows the current CarPlay track cover on the Virtual Cockpit media tab.
 
 <p align="center">
-  <img src="assets/gallery/vc_lane_guidance.jpeg" alt="Recommended lanes below the next turn on the instrument cluster" width="32%" />
+  <img src="assets/gallery/vc_lane_guidance.jpeg" alt="Recommended lanes below the next turn on the instrument cluster" width="31%" />
   <img src="assets/gallery/hud_roundabout.jpeg" alt="Head-up display showing a roundabout exit" width="31%" />
   <img src="assets/gallery/hud_lane_guidance.jpeg" alt="Head-up display showing a turn with lane guidance" width="31%" />
 </p>
@@ -134,7 +134,7 @@ Cars with the MMI's built-in amplifier play in stereo (**Spatial Audio** and **U
 
 <p align="center">
   <img src="assets/gallery/pdc_over_carplay.jpeg" alt="Front parking sensor overlay beside CarPlay" width="45%" />
-  <img src="assets/gallery/cover_art.jpeg" alt="Album cover on the Virtual Cockpit media tab" width="45%" />
+  <img src="assets/gallery/cover_art.jpeg" alt="Album cover on the Virtual Cockpit media tab" width="48%" />
 </p>
 
 <p align="center">
