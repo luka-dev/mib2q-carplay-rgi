@@ -107,9 +107,27 @@ Over wireless CarPlay, iOS excludes legacy PCM bits (`0x40`) in `APCarPlayAudioF
 
 ---
 
+## 🔇 Acoustic Echo Cancellation (AEC) & Mic Sensitivity Investigation
+
+Firmware inspection (`MHI2Q_ER_AUG22_P5092_MU1329`: `libsse.so`, `sseProc`, `Siri_1.bsd`, `deva-ctrl-qc.so`) and live QSA capture probes on the vehicle established why `107` currently runs without AEC and what remains for future work:
+
+- **Nuance AEC exists in `libsse.so` & `Siri_1.bsd`**: `libsse.so` exports `sseAcousticEchoProcess` / `sseRefLatencyEstGetData`, and `Siri_1.bsd` includes a 318-byte `SSE_AEC_Config` block (`sseProcess` activates the reference path when both the 3rd arg `ref_in_ptrs` and 6th arg `ref_out_ptrs` are non-`NULL`).
+- **No QSA speaker-reference loopback on `platform_id=mib2`**:
+  - Audi's own `sseProc` passes `NULL` for the 3rd and 6th arguments at both `sseProcess` call sites.
+  - `deva-ctrl-qc.so` only creates `/dev/snd/ref_chc` on the `mmxf` (`TDM_MMXF`) development platform, not on `platform_id=mib2` (`io-audio` in production).
+  - Live QSA capture probes while FM radio and CD playback were active showed `/dev/snd/ent1` (`pcmC0D21c`) returning all zeros (`peaks=(0, 0)`) and `sse_bundle_1` (`pcmC0D27c`) returning active cabin mics on `ch0`/`ch1` with `ch2=0`.
+  - Non-CarPlay audio (FM/DAB radio, CD/DVD) is routed via the RCC / MOST hardware path directly to the amplifier and never traverses QSA capture on the MMX2QC CPU.
+- **Implemented mitigations (`siri_mixable_hook.c` + `audio_hook.c`)**:
+  1. **`106` TTS echo suppression (`siri_aux_track_tts` / `siri_aux_tts_is_active`)**: mutes `107` uplink while `106 AudioAux` outputs non-silence (`abs(sample) >= 250`, +`350 ms` acoustic tail; disable with `CARPLAY_SIRI_SUPPRESS_TTS_ECHO=0`). Prevents Siri from self-barge-in during prompts and SMS readback.
+  2. **Pre-AGC noise gate & output attenuation (`siri_mic_gate_process`)**: measures raw `sse.in0` peak before `Siri_1.bsd` AGC (`CARPLAY_SIRI_MIC_GATE_THRESHOLD`, default `550`, `0` = disabled; `400 ms` hold, `160 ms` release) and scales post-SSE `byp0` (`CARPLAY_SIRI_MIC_GAIN_Q15`, default `24576` / `-2.5 dB` open, `-10 dB` floor when closed) so quiet cabin/radio/CD bleed is not boosted.
+  3. **CarPlay `103` / `mpl5_dio_ent` ducking (`spa_siri_duck_q15` / `spa_siri_duck_s32`)**: attenuates CarPlay media by `-12 dB` (`CARPLAY_SIRI_MEDIA_DUCK_Q15`, default `8192`, `32768` = off) while `siri_mixable_is_active()` is true.
+  4. **Future CarPlay-only software AEC (`103` + `106`)**: if driver barge-in during `106` TTS is needed later, `103` + `106` could be mixed at `16 kHz` in `smartphone_integrator` through a latency-compensated ring buffer and passed as `ref_in_ptrs` / `ref_out_ptrs` to `sseProcess`.
+
+---
+
 ## 🧪 Verification
 
-- **Host tests**: `tests/siri_mixable_test.c` (compiled with `-Wall -Wextra -Werror -fsanitize=address,undefined`) covers mode parsing, `'zll '` matching/ACK, `PROBE`/`INFO_ONLY`/`NEGOTIATE` `/info` & `SETUP` mutations, `106`/`107` stream parsing, and teardown handling.
+- **Host tests**: `tests/siri_mixable_test.c` (compiled with `-Wall -Wextra -Werror -fsanitize=address,undefined`) covers mode parsing, `'zll '` matching/ACK, `PROBE`/`INFO_ONLY`/`NEGOTIATE` `/info` & `SETUP` mutations, `106`/`107` stream parsing, teardown handling, and `test_mic_gate_and_gain` (noise gate, hold/release, `106` TTS echo suppression). `scripts/test_audio_interposers.sh` verifies `audio_hook.c` integration.
 - **Vehicle-verified (Audi Q5 MHI2Q + iPhone 13 mini, iOS 27.2.1)**:
   - Wired: Siri button + voice mixing over music (`106` → `ann3_dio_ann`), native `libsse.so` + `Siri_1.bsd` mic capture (`107`), post-Siri phone calls with working `mic2_dio`, and MMI radio/media resume.
   - Wireless: Buffered music (`103`), Siri button + voice mixing (`106` AEAD + Opus 24/48 kHz), mic capture (`107` `Siri_1.bsd` → Opus 16 kHz + AEAD), and post-Siri calls.
