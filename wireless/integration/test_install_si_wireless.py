@@ -254,16 +254,18 @@ def main() -> None:
         assert not (root / 'mnt/system/etc/boot/boot.sh.si-wireless-prev').exists()
         assert not (root / 'mnt/app/root/rc.local.si-wireless-created').exists()
 
-        # 6c. Legacy .si-wireless-prev / .si-wireless-created markers migrate cleanly on rollback
+        # 6c. Legacy mhi2q-wireless-carplay-autostart block in rc.local strips cleanly on rollback
         rc_target.unlink()
         boot_target.write_bytes(boot_stock)
         run('install', True)
-        (root / 'mnt/system/etc/boot/boot.sh.carplay-stock').rename(
-            root / 'mnt/system/etc/boot/boot.sh.si-wireless-prev'
+        rc_legacy = rc_target.read_text().replace(
+            '# >>> wireless-carplay-autostart >>>',
+            '# >>> mhi2q-wireless-carplay-autostart >>>',
+        ).replace(
+            '# <<< wireless-carplay-autostart <<<',
+            '# <<< mhi2q-wireless-carplay-autostart <<<',
         )
-        (root / 'mnt/app/root/rc.local.carplay-created').rename(
-            root / 'mnt/app/root/rc.local.si-wireless-created'
-        )
+        rc_target.write_text(rc_legacy)
         run('rollback', True)
         assert_clean(expected_rc=None, expected_boot=boot_stock)
 

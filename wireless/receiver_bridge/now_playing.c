@@ -10,6 +10,7 @@
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static uint32_t registration[6];
 static int ready;
+static int delivered_logged;
 static struct np_update retained;
 int now_playing_capture(void *manager) {
     const struct dio_symbols *syms=dio_symbols();
@@ -103,8 +104,12 @@ int now_playing_submit(const uint8_t *frame,size_t length) {
     }
     if(result && (update.mask&(1u<<NP_ELAPSED)))
         result=((int (*)(void *,unsigned))(uintptr_t)syms->np_elapsed)(registration,update.number[NP_ELAPSED])!=0;
-    if(result)retained=next;
+    int log_first=0;
+    if(result) {
+        retained=next;
+        if(!delivered_logged) { delivered_logged=1; log_first=1; }
+    }
     pthread_mutex_unlock(&lock);
-    if(result)fputs("[dio-si] Now Playing queued through native listener\n",stderr);
+    if(log_first)fputs("[dio-si] Now Playing queued through native listener\n",stderr);
     return result;
 }

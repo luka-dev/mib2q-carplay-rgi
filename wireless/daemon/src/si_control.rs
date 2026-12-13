@@ -408,7 +408,7 @@ impl SiReceiverControl {
         match result {
             Ok(()) => {
                 if self.watch_failed {
-                    eprintln!("[si-control] wired-release watch restored");
+                    crate::wlog!("[si-control] wired-release watch restored");
                 }
                 self.watch_failed = false;
             }
@@ -416,7 +416,7 @@ impl SiReceiverControl {
                 // A restarted SI has a new epoch and a new counter: greet it again.
                 self.watch_epoch = None;
                 if !self.watch_failed {
-                    eprintln!("[si-control] wired-release watch unavailable: {error}");
+                    crate::wlog!("[si-control] wired-release watch unavailable: {error}");
                 }
                 self.watch_failed = true;
             }
@@ -901,7 +901,7 @@ impl ReceiverControl for SiReceiverControl {
     fn take_wired_release(&mut self) -> Option<u32> {
         let mut wired = self.client.wired.lock().ok()?;
         let release = wired.pending.take()?;
-        eprintln!(
+        crate::wlog!(
             "[si-control] wired CarPlay released (SI release #{release}, epoch {:x})",
             wired.epoch
         );
@@ -910,7 +910,7 @@ impl ReceiverControl for SiReceiverControl {
     fn take_manual_connect(&mut self) -> Option<u32> {
         let mut wired = self.client.wired.lock().ok()?;
         let seq = wired.manual_pending.take()?;
-        eprintln!(
+        crate::wlog!(
             "[si-control] manual HMI connect requested (SI seq #{seq}, epoch {:x})",
             wired.epoch
         );

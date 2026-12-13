@@ -336,24 +336,66 @@ pub fn current_wifi_internet_setting() -> bool {
     )
 }
 
+/// True when `ecm1` is actually brought UP (`IFF_UP`) by `connectionmanager`.
+/// ALS6 USB modems always expose both `ecm0` and `ecm1` (`if_nametoindex("ecm1") != 0`),
+/// even on EU single-APN physical SIM units where `ecm1` stays `DOWN` (`flags=8802`) and
+/// WLAN hotspot NAT runs over `ecm0` (`/tmp/ppp_connected`). On US dual-APN eSIM units,
+/// `ecm1` goes `IFF_UP` around t~34s (~9s before `ecm0` DHCP), so checking `IFF_UP`
+/// cleanly distinguishes dual-APN eSIM from single-APN SIM without extra forks.
 #[cfg(target_os = "nto")]
-fn has_ecm1_uplink() -> bool {
-    unsafe extern "C" {
-        fn if_nametoindex(ifname: *const std::ffi::c_char) -> u32;
+pub fn is_ecm1_up() -> bool {
+    use std::ffi::{CStr, c_char, c_void};
+
+    #[repr(C)]
+    struct IfAddrs {
+        ifa_next: *mut IfAddrs,
+        ifa_name: *mut c_char,
+        ifa_flags: u32,
+        ifa_addr: *mut c_void,
+        ifa_netmask: *mut c_void,
+        ifa_dstaddr: *mut c_void,
+        ifa_data: *mut c_void,
     }
-    unsafe { if_nametoindex(c"ecm1".as_ptr()) != 0 }
+
+    unsafe extern "C" {
+        fn getifaddrs(ifap: *mut *mut IfAddrs) -> i32;
+        fn freeifaddrs(ifa: *mut IfAddrs);
+    }
+
+    const IFF_UP: u32 = 0x1;
+    let mut head: *mut IfAddrs = std::ptr::null_mut();
+    if unsafe { getifaddrs(&mut head) } != 0 || head.is_null() {
+        return false;
+    }
+    let mut up = false;
+    let mut cur = head;
+    while !cur.is_null() {
+        let entry = unsafe { &*cur };
+        if !entry.ifa_name.is_null()
+            && unsafe { CStr::from_ptr(entry.ifa_name) }.to_bytes() == b"ecm1"
+            && (entry.ifa_flags & IFF_UP) != 0
+        {
+            up = true;
+            break;
+        }
+        cur = entry.ifa_next;
+    }
+    unsafe { freeifaddrs(head) };
+    up
 }
 
 #[cfg(not(target_os = "nto"))]
-fn has_ecm1_uplink() -> bool {
+pub fn is_ecm1_up() -> bool {
     false
 }
 
 /// True when the car has cleared the DHCP Option 3 suppression file
 /// (`/tmp/dhcp.opts` removed by `modWLANserver.sh 1`) and brought up the WLAN
-/// NAT uplink. On dual-ECM cars (`ecm1` present, e.g. US MU1316), `/tmp/ppp_connected`
-/// belongs to `ecm0` (no WLAN NAT/DHCP router); only `/tmp/ppp2_connected` (`ecm1`)
-/// or `/eso/hmi/uselocalnet` enables car Wi-Fi Internet.
+/// NAT uplink. On active dual-APN eSIM cars (`ecm1` `IFF_UP`, e.g. US MU1316),
+/// `/tmp/ppp_connected` belongs to `ecm0` (no WLAN NAT/DHCP router); only
+/// `/tmp/ppp2_connected` (`ecm1`) or `/eso/hmi/uselocalnet` enables car Wi-Fi
+/// Internet. On single-APN physical SIM cars (`ecm1` absent or DOWN), WLAN NAT
+/// runs over `ecm0` (`/tmp/ppp_connected`).
 pub fn is_uplink_ready_for_dual_ecm(
     dhcp_opts: &std::path::Path,
     ppp1: &std::path::Path,
@@ -377,7 +419,7 @@ pub fn is_uplink_ready_with_paths(
     ppp2: &std::path::Path,
     uselocalnet: &std::path::Path,
 ) -> bool {
-    is_uplink_ready_for_dual_ecm(dhcp_opts, ppp1, ppp2, uselocalnet, has_ecm1_uplink())
+    is_uplink_ready_for_dual_ecm(dhcp_opts, ppp1, ppp2, uselocalnet, is_ecm1_up())
 }
 
 pub fn is_uplink_ready() -> bool {
@@ -423,7 +465,7 @@ fn deauth_connected_clients_on_qnx(binary: &str) -> Result<(), String> {
         Ok(out) => out,
         Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
         Err(error) => {
-            eprintln!("[wifi-ie] sta_list query skipped: {error}");
+            crate::wlog!("[wifi-ie] sta_list query skipped: {error}");
             return Ok(());
         }
     };
@@ -433,11 +475,11 @@ fn deauth_connected_clients_on_qnx(binary: &str) -> Result<(), String> {
     }
     for mac in &macs {
         match run_uaputl_command(binary, &["-i", "uap0", "sta_deauth", mac]) {
-            Ok(_) => eprintln!(
+            Ok(_) => crate::wlog!(
                 "[wifi-ie] deauth {mac} after InternetAccess became active so iPhone refreshes DHCP Option 3"
             ),
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
-            Err(error) => eprintln!("[wifi-ie] sta_deauth {mac} skipped: {error}"),
+            Err(error) => crate::wlog!("[wifi-ie] sta_deauth {mac} skipped: {error}"),
         }
     }
     // Wait long enough to break iOS's fast-reassoc / cached-lease shortcut, then
@@ -447,11 +489,11 @@ fn deauth_connected_clients_on_qnx(binary: &str) -> Result<(), String> {
         for mac in parse_sta_macs(&recheck) {
             if macs.iter().any(|orig| orig.eq_ignore_ascii_case(&mac)) {
                 match run_uaputl_command(binary, &["-i", "uap0", "sta_deauth", &mac]) {
-                    Ok(_) => eprintln!(
+                    Ok(_) => crate::wlog!(
                         "[wifi-ie] follow-up deauth {mac} after fast-reassoc to force fresh DHCP lease"
                     ),
                     Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
-                    Err(error) => eprintln!("[wifi-ie] follow-up sta_deauth {mac} skipped: {error}"),
+                    Err(error) => crate::wlog!("[wifi-ie] follow-up sta_deauth {mac} skipped: {error}"),
                 }
             }
         }
@@ -538,9 +580,9 @@ fn tune_wmm_on_qnx(binary: &str) -> Result<(), String> {
         ("addbapara", WMM_ADDBAPARA_ARGS),
     ] {
         match run_uaputl_command(binary, args) {
-            Ok(_) => eprintln!("[wifi-ie] WMM {label} applied"),
+            Ok(_) => crate::wlog!("[wifi-ie] WMM {label} applied"),
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
-            Err(error) => eprintln!("[wifi-ie] WMM {label} skipped: {error}"),
+            Err(error) => crate::wlog!("[wifi-ie] WMM {label} skipped: {error}"),
         }
     }
     Ok(())
@@ -554,7 +596,7 @@ fn tune_tx_power_on_qnx(binary: &str) -> Result<(), String> {
         Ok(Some(dbm)) => dbm,
         Ok(None) => return Ok(()),
         Err(error) => {
-            eprintln!("[wifi-ie] TX power skipped: {error}");
+            crate::wlog!("[wifi-ie] TX power skipped: {error}");
             return Ok(());
         }
     };
@@ -562,35 +604,35 @@ fn tune_tx_power_on_qnx(binary: &str) -> Result<(), String> {
         Ok(out) => Ok(parse_tx_power_readback(&out)),
         Err(error) if error.starts_with(CONTROL_STOPPED) => Err(error),
         Err(error) => {
-            eprintln!("[wifi-ie] TX power {label} query failed: {error}");
+            crate::wlog!("[wifi-ie] TX power {label} query failed: {error}");
             Ok(None)
         }
     };
     let Some(before) = query("current")? else {
-        eprintln!("[wifi-ie] TX power skipped: current value unreadable");
+        crate::wlog!("[wifi-ie] TX power skipped: current value unreadable");
         return Ok(());
     };
     if before == i32::from(wanted) {
-        eprintln!("[wifi-ie] TX power already {wanted} dBm");
+        crate::wlog!("[wifi-ie] TX power already {wanted} dBm");
         return Ok(());
     }
     let arg = wanted.to_string();
     match run_uaputl_command(binary, &["-i", "uap0", "sys_cfg_tx_power", &arg]) {
         Ok(out) if out.contains("Tx power setting successful") => {}
         Ok(out) => {
-            eprintln!("[wifi-ie] TX power {wanted} dBm rejected: {}", out.trim());
+            crate::wlog!("[wifi-ie] TX power {wanted} dBm rejected: {}", out.trim());
             return Ok(());
         }
         Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
         Err(error) => {
-            eprintln!("[wifi-ie] TX power skipped: {error}");
+            crate::wlog!("[wifi-ie] TX power skipped: {error}");
             return Ok(());
         }
     }
     // Firmware may clamp to its calibrated range; report what it actually runs.
     match query("readback")? {
-        Some(after) => eprintln!("[wifi-ie] TX power {before} -> {after} dBm (requested {wanted})"),
-        None => eprintln!("[wifi-ie] TX power set to {wanted} dBm, readback unavailable"),
+        Some(after) => crate::wlog!("[wifi-ie] TX power {before} -> {after} dBm (requested {wanted})"),
+        None => crate::wlog!("[wifi-ie] TX power set to {wanted} dBm, readback unavailable"),
     }
     Ok(())
 }
@@ -678,7 +720,7 @@ fn warn_if_hidden_ssid_on_qnx() {
     if let Ok(contents) = std::fs::read_to_string("/tmp/uaputl.cfg")
         && parse_uaputl_cfg_broadcast_ssid(&contents) == Some(0)
     {
-        eprintln!(
+        crate::wlog!(
             "[wifi-ie] WARN: /tmp/uaputl.cfg has BroadcastSSID=0; enable SSID broadcast in MMI Wi-Fi settings for Wireless CarPlay"
         );
     }
@@ -706,21 +748,21 @@ pub fn install_on_qnx_with_bss_and_internet(
             Ok(()) => {
                 APPLIED_INTERNET_IE.store(internet, std::sync::atomic::Ordering::Release);
                 if internet {
-                    eprintln!("[wifi-ie] InternetAccess flag enabled (0x8032, uplink active)");
+                    crate::wlog!("[wifi-ie] InternetAccess flag enabled (0x8032, uplink active)");
                 } else if current_wifi_internet_setting() {
-                    eprintln!(
+                    crate::wlog!(
                         "[wifi-ie] Car Wi-Fi Internet=On, waiting for car uplink before advertising 0x8032 (currently 0x8022)"
                     );
                 }
                 match query_bss_started_on_qnx(&cfg.binary)? {
                     BssStatus::Stopped => {
-                        eprintln!(
+                        crate::wlog!(
                             "[wifi-ie] uap0 BSS not started yet; deferring WMM/TX power and cold-boot connect until BSS starts"
                         );
                         return Ok((false, internet));
                     }
                     BssStatus::TransientError(error) => {
-                        eprintln!(
+                        crate::wlog!(
                             "[wifi-ie] uap0 BSS status transient error ({error}); deferring WMM/TX power until monitor confirms BSS started"
                         );
                         return Ok((false, internet));
@@ -888,25 +930,52 @@ pub fn monitor_on_qnx_with_bss(
     monitor_on_qnx_with_bss_and_internet(bt_mac, device_id, active, bss_ready, applied)
 }
 
+/// Update `applied_flag` and `applied_internet` around a `0x8022 <-> 0x8032`
+/// transition. When turning ON (`false -> true`), invoke `on_deauth` BEFORE
+/// publishing `applied_flag = true` so `UplinkStartupGate` never launches a
+/// cold-boot CarPlay connect concurrently with `sta_deauth` + 1.5s follow-up.
+#[cfg(any(test, target_os = "nto"))]
+fn apply_internet_flag_transition<F>(
+    applied_flag: &std::sync::atomic::AtomicBool,
+    applied_internet: &mut bool,
+    wanted_internet: bool,
+    on_deauth: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    let became_enabled = wanted_internet && !*applied_internet;
+    if !wanted_internet {
+        applied_flag.store(false, std::sync::atomic::Ordering::Release);
+    }
+    if wanted_internet != *applied_internet {
+        crate::wlog!(
+            "[wifi-ie] InternetAccess flag updated -> {}",
+            if wanted_internet { "ON (0x8032)" } else { "OFF (0x8022)" }
+        );
+        if became_enabled {
+            on_deauth()?;
+        }
+        *applied_internet = wanted_internet;
+    }
+    if wanted_internet {
+        applied_flag.store(true, std::sync::atomic::Ordering::Release);
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "nto")]
 fn record_applied_internet_flag(
     binary: &str,
     applied_internet: &mut bool,
     wanted_internet: bool,
 ) -> Result<(), String> {
-    APPLIED_INTERNET_IE.store(wanted_internet, std::sync::atomic::Ordering::Release);
-    if wanted_internet != *applied_internet {
-        eprintln!(
-            "[wifi-ie] InternetAccess flag updated -> {}",
-            if wanted_internet { "ON (0x8032)" } else { "OFF (0x8022)" }
-        );
-        let became_enabled = wanted_internet && !*applied_internet;
-        *applied_internet = wanted_internet;
-        if became_enabled {
-            deauth_connected_clients_on_qnx(binary)?;
-        }
-    }
-    Ok(())
+    apply_internet_flag_transition(
+        &APPLIED_INTERNET_IE,
+        applied_internet,
+        wanted_internet,
+        || deauth_connected_clients_on_qnx(binary),
+    )
 }
 
 #[cfg(target_os = "nto")]
@@ -951,11 +1020,11 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                     Ok(BssStatus::TransientError(error)) => {
                         transient_bss_errors = transient_bss_errors.saturating_add(1);
                         if error != last_error {
-                            eprintln!("[wifi-ie] BSS status transient error: {error}");
+                            crate::wlog!("[wifi-ie] BSS status transient error: {error}");
                             last_error = error;
                         }
                         if transient_bss_errors >= 15 {
-                            eprintln!(
+                            crate::wlog!(
                                 "[wifi-ie] uap0 BSS status failed 15x; failing open so wireless is not blocked"
                             );
                             tune_wmm_on_qnx(&cfg.binary)?;
@@ -987,11 +1056,11 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                             BssStatus::TransientError(error) => {
                                 transient_bss_errors = transient_bss_errors.saturating_add(1);
                                 if error != last_error {
-                                    eprintln!("[wifi-ie] BSS settle recheck transient error: {error}");
+                                    crate::wlog!("[wifi-ie] BSS settle recheck transient error: {error}");
                                     last_error = error;
                                 }
                                 if transient_bss_errors >= 15 {
-                                    eprintln!(
+                                    crate::wlog!(
                                         "[wifi-ie] uap0 BSS status failed 15x; failing open so wireless is not blocked"
                                     );
                                     tune_wmm_on_qnx(&cfg.binary)?;
@@ -1024,13 +1093,13 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                             Err(error) => {
                                 post_bss_ie_errors = post_bss_ie_errors.saturating_add(1);
                                 if error != last_error {
-                                    eprintln!("[wifi-ie] {error}");
+                                    crate::wlog!("[wifi-ie] {error}");
                                     last_error = error;
                                 }
                                 if post_bss_ie_errors < 15 {
                                     continue;
                                 }
-                                eprintln!(
+                                crate::wlog!(
                                     "[wifi-ie] post-BSS IE reinstall failed 15x; failing open so wireless is not blocked"
                                 );
                                 applied_internet = wanted_internet;
@@ -1041,13 +1110,13 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                         tune_wmm_on_qnx(&cfg.binary)?;
                         tune_tx_power_on_qnx(&cfg.binary)?;
                         ready_flag.store(true, Ordering::Release);
-                        eprintln!(
+                        crate::wlog!(
                             "[wifi-ie] uap0 BSS started; WMM/TX power attempted and wireless ready"
                         );
                     }
                     Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
                     Err(error) if error != last_error => {
-                        eprintln!("[wifi-ie] {error}");
+                        crate::wlog!("[wifi-ie] {error}");
                         last_error = error;
                     }
                     Err(_) => {}
@@ -1064,20 +1133,20 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                     ready_flag.store(false, Ordering::Release);
                     transient_bss_errors = 0;
                     post_bss_ie_errors = 0;
-                    eprintln!("[wifi-ie] uap0 BSS stopped; pausing wireless reconnect until restart");
+                    crate::wlog!("[wifi-ie] uap0 BSS stopped; pausing wireless reconnect until restart");
                     last_error.clear();
                     continue;
                 }
                 Ok(BssStatus::Started | BssStatus::Unsupported) => {}
                 Ok(BssStatus::TransientError(error)) => {
                     if error != last_error {
-                        eprintln!("[wifi-ie] BSS stop poll transient error (keeping ready): {error}");
+                        crate::wlog!("[wifi-ie] BSS stop poll transient error (keeping ready): {error}");
                         last_error = error;
                     }
                 }
                 Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
                 Err(error) if error != last_error => {
-                    eprintln!("[wifi-ie] {error}");
+                    crate::wlog!("[wifi-ie] {error}");
                     last_error = error;
                 }
                 Err(_) => {}
@@ -1115,14 +1184,14 @@ pub fn monitor_on_qnx_with_bss_and_internet(
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
             Err(error) => {
                 if error != last_error {
-                    eprintln!("[wifi-ie] {error}");
+                    crate::wlog!("[wifi-ie] {error}");
                     last_error = error;
                 }
                 if setting_changed {
                     internet_retry_failures = internet_retry_failures.saturating_add(1);
                     internet_next_retry_tick = ticks.wrapping_add(10); /* >=5s spacing */
                     if internet_retry_failures >= 3 {
-                        eprintln!(
+                        crate::wlog!(
                             "[wifi-ie] InternetAccess update failed 3x; stopping retries to protect SD8787 radio"
                         );
                         applied_internet = wanted_internet;
@@ -1463,5 +1532,41 @@ MAC Address: invalid\n";
         assert_eq!(parse_uaputl_cfg_broadcast_ssid("BroadcastSSID = \"1\"\n"), Some(1));
         assert_eq!(parse_uaputl_cfg_broadcast_ssid("# BroadcastSSID=0\nSSID=\"Audi\"\n"), None);
         assert_eq!(parse_uaputl_cfg_broadcast_ssid("BroadcastSSID=invalid\n"), None);
+    }
+
+    #[test]
+    fn internet_flag_waits_for_deauth_before_opening_uplink_gate() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let flag = AtomicBool::new(false);
+        let mut applied = false;
+        let mut saw_flag_during_deauth = None;
+
+        apply_internet_flag_transition(&flag, &mut applied, true, || {
+            saw_flag_during_deauth = Some(flag.load(Ordering::Acquire));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(saw_flag_during_deauth, Some(false));
+        assert!(applied);
+        assert!(flag.load(Ordering::Acquire));
+
+        // Turning OFF clears APPLIED_INTERNET_IE immediately and skips deauth.
+        let mut deauth_called = false;
+        apply_internet_flag_transition(&flag, &mut applied, false, || {
+            deauth_called = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!deauth_called);
+        assert!(!applied);
+        assert!(!flag.load(Ordering::Acquire));
+
+        // If deauth aborts (CONTROL_STOPPED), flag stays false so UplinkStartupGate does not open.
+        let err = apply_internet_flag_transition(&flag, &mut applied, true, || {
+            Err("control stopped".into())
+        });
+        assert!(err.is_err());
+        assert!(!applied);
+        assert!(!flag.load(Ordering::Acquire));
     }
 }

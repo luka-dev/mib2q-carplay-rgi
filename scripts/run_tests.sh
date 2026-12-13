@@ -12,7 +12,7 @@ trap 'rm -rf "$OUT"' EXIT
 
 printf '%-32s ' spatial_downmix_test
 cc -std=c99 -O2 -Wall -Wextra -Werror -Ihook \
-    tests/spatial_downmix_test.c hook/audio/spatial_downmix.c -o "$OUT/downmix"
+    tests/spatial_downmix_test.c hook/audio/spatial_downmix.c -lm -o "$OUT/downmix"
 "$OUT/downmix" && echo OK
 
 printf '%-32s ' stereo_upmix_test

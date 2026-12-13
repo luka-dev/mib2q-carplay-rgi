@@ -242,6 +242,9 @@ static void test_android_clean_empty_sdp_stops_immediately(void) {
     fire_sdp_callback(0x46, 0, ANDROID_SDP_RSP, sizeof(ANDROID_SDP_RSP));
     assert(g_state.dial_phase == DIAL_IDLE);
     assert(g_rf_open_calls == 0);
+    assert(g_state.diag_count == 1);
+    assert(g_state.diag[0].kind == DIAG_DIAL);
+    assert(g_state.diag[0].a == DIAL_EV_SDP_EMPTY);
 
     dial_tick(&g_state);
     assert(g_state.dial_held == 0);
@@ -285,6 +288,9 @@ static void test_rf_open_busy_retries_without_resdp(void) {
     assert(g_rf_open_calls == 3);
     assert(g_rf_open_channel == 11);
     assert(g_state.dial_phase == DIAL_OPEN);
+    assert(g_state.diag_count == 3);
+    assert(g_state.diag[0].kind == DIAG_DIAL && g_state.diag[0].a == DIAL_EV_RF_OPEN && g_state.diag[0].d == 1);
+    assert(g_state.diag[2].kind == DIAG_DIAL && g_state.diag[2].a == DIAL_EV_RF_OPEN && g_state.diag[2].c == 2);
 }
 
 static void test_cancel_during_open_retry_releases_cmgr(void) {
@@ -348,6 +354,33 @@ static void test_inbound_connect_during_open_retry_cancels_dial(void) {
     assert(g_rf_disconnect_calls == 0);
 }
 
+static void test_async_cmgr_failure_and_inbound_deadline_diag(void) {
+    /* 1. Async ACL/page-timeout in dial_cmgr_callback pushes DIAL_EV_CMGR_FAIL once. */
+    setup_fixture();
+    dial_begin(&g_state, PEER_IPHONE);
+    assert(g_state.dial_phase == DIAL_ACL);
+    g_state.dial_cmgr.bytes[0x10] = 0x04; /* page timeout */
+    dial_cmgr_callback(&g_state.dial_cmgr, 1u, 1);
+    assert(g_state.dial_cancelled == 1);
+    assert(g_state.diag_count == 1);
+    assert(g_state.diag[0].kind == DIAG_DIAL);
+    assert(g_state.diag[0].a == DIAL_EV_CMGR_FAIL);
+    assert(g_state.diag[0].b == 1u);
+    assert(g_state.diag[0].d == 0x04u);
+    /* Duplicate callback does not spam */
+    dial_cmgr_callback(&g_state.dial_cmgr, 3u, 0);
+    assert(g_state.diag_count == 1);
+
+    /* 2. Inbound RFCOMM arriving on the exact deadline second must NOT log DIAL_EV_TIMEOUT. */
+    setup_fixture();
+    dial_begin(&g_state, PEER_IPHONE); /* deadline = 112 */
+    g_state.active = &g_state.channel;
+    g_now_sec = 112;
+    dial_tick(&g_state);
+    assert(g_state.dial_cancelled == 1);
+    assert(g_state.diag_count == 0);
+}
+
 int main(void) {
     test_sdp_busy_retries_then_opens();
     test_sdp_transient_error_retries_and_succeeds();
@@ -356,6 +389,7 @@ int main(void) {
     test_cancel_during_open_retry_releases_cmgr();
     test_deadline_expiry_while_busy_aborts_cleanly();
     test_inbound_connect_during_open_retry_cancels_dial();
-    puts("graft test_dial_retry: PASS (7/7 scenarios: SDP busy retry, transient SDP error retry, Android empty SDP fast-stop, RF_OPEN busy retry, cancel, deadline expiry, inbound race)");
+    test_async_cmgr_failure_and_inbound_deadline_diag();
+    puts("graft test_dial_retry: PASS (8/8 scenarios: SDP busy retry, transient SDP error retry, Android empty SDP fast-stop, RF_OPEN busy retry, cancel, deadline expiry, inbound race, async cmgr/deadline diag)");
     return 0;
 }

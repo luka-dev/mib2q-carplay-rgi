@@ -155,6 +155,11 @@ static void marker_publish(void)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "--check-lock") == 0) {
+        pid_t owner = lock_owner(default_lock_path("CP_MDNS_LOCK",
+            "/ramdisk/var/run/.carplay_mdns_runtime.lock", "/mnt/persist/.carplay_mdns_runtime.lock"));
+        return owner > 0 ? 75 : 0;
+    }
     if (argc > 2 || !now_ms()) return 78;
     const char *home = value("H", "/mnt/app/root/hooks");
     /* No argument: supervise the installed bootstrap daemon. */

@@ -333,6 +333,43 @@ int run_media_contract_tests(void) {
         cp_media_teardown(main_session,NULL,0);
         cp_media_forget((void *)1);
     }
+    {
+        /* Unblocking a silent 110 screen TCP reader during teardown / peer deadline. */
+        int sv[2]={-1,-1};
+        assert(socketpair(AF_UNIX,SOCK_STREAM,0,sv)==0 && sv[0]>2 && sv[1]>2);
+        reset();
+        descriptions[0]=(struct object){1,110,11,0,0};
+        assert(cp_media_prepare((void *)1,main_session,&request,(void *)3)==0);
+        struct screen_reader r={.session=main_session,.sock_fd=sv[0]};
+        pthread_mutex_lock(&screen_readers_lock);
+        assert(!readers[0]);
+        readers[0]=&r;
+        pthread_mutex_unlock(&screen_readers_lock);
+        /* Unrelated or NULL session must not touch the socket. */
+        assert(cp_media_shutdown_screen(NULL)==0);
+        cp_media_teardown_request((void *)99,NULL,0);
+        assert(r.sock_fd==sv[0]);
+        /* Full teardown shuts down sv[0] immediately and clears r.sock_fd idempotently. */
+        cp_media_teardown_request(main_session,NULL,0);
+        assert(r.sock_fd==-1);
+        assert(cp_media_shutdown_screen(main_session)==0);
+        char byte=0;
+        assert(recv(sv[0],&byte,1,0)<=0);
+        /* Selective type=110 teardown also wakes an active screen reader. */
+        close(sv[0]);close(sv[1]);
+        assert(socketpair(AF_UNIX,SOCK_STREAM,0,sv)==0 && sv[0]>2 && sv[1]>2);
+        r.sock_fd=sv[0];
+        cp_media_teardown_request(main_session,&request,0);
+        assert(r.sock_fd==-1);
+        assert(recv(sv[0],&byte,1,0)<=0);
+        pthread_mutex_lock(&screen_readers_lock);
+        readers[0]=NULL;
+        pthread_mutex_unlock(&screen_readers_lock);
+        close(sv[0]);close(sv[1]);
+        cp_media_teardown(main_session,NULL,0);
+        cp_media_forget((void *)1);
+        puts("wireless110: teardown/deadline shuts down screen socket immediately PASS");
+    }
     puts("wireless media contract: types, authentication, formats, rollback, nonce reuse and teardown PASS");
     return 0;
 }

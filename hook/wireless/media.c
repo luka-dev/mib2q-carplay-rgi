@@ -476,16 +476,26 @@ void cp_media_setup_response(hook_setup_ctx_t *setup)
 void cp_media_teardown_request(void *session,void *request,int reason)
 {
     (void)reason;
-    if(!request || !cp_wireless_audio_enabled())return;
+    int stop_screen=0;
     pthread_mutex_lock(&media_lock);
     struct media_session *m=find_session(session);
-    if(m && m->streams[0].active && m->streams[0].wire_type==102){
-        void *array=stream_array(request);long n=array?cf.count(array):0;
-        for(long i=0;i<n;++i){void *desc=cf.at(array,i);
-            if(number(desc,"type",NULL)==102)set_number(desc,"type",100);
+    if(m){
+        if(!request){
+            stop_screen=1;
+        } else {
+            void *array=stream_array(request);long n=array?cf.count(array):0;
+            for(long i=0;i<n;++i){
+                void *desc=cf.at(array,i);
+                int64_t t=number(desc,"type",NULL);
+                if(t==110)stop_screen=1;
+                if(t==102 && cp_wireless_audio_enabled() &&
+                   m->streams[0].active && m->streams[0].wire_type==102)
+                    set_number(desc,"type",100);
+            }
         }
     }
     pthread_mutex_unlock(&media_lock);
+    if(stop_screen)(void)cp_media_shutdown_screen(session);
 }
 static void destroy_mh_controls(cp_mainhigh_control **list, unsigned count)
 {
@@ -630,7 +640,9 @@ HOOK_EXPORT int close(int fd)
  * processing, decoder selection, and render callbacks. No TCP proxy/thread. */
 typedef int (*net_read_fn)(void *,size_t,size_t,void *,size_t *,int,int);
 struct screen_reader {
+    void *session;
     void *net;net_read_fn real;
+    int sock_fd;
     uint8_t key[32],aad[128];uint64_t nonce;
     size_t body;int encrypted;
     uint64_t win_start_ns, last_frame_ns;
@@ -650,12 +662,43 @@ static struct screen_reader *readers[SESSIONS];
  * per-read lookup must not wait behind media_lock's audio decode/encode/send.
  * Registration/removal lock order is media_lock -> screen_readers_lock. */
 static pthread_mutex_t screen_readers_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct media_stream *screen_stream(void *screen)
+static struct media_session *screen_session(void *screen)
 {
     unsigned i;
     for(i=0;i<SESSIONS;++i)if(sessions[i].owner && sessions[i].streams[2].active &&
-        cp210_ptr(sessions[i].session,S_SCREEN)==screen)return &sessions[i].streams[2];
+        cp210_ptr(sessions[i].session,S_SCREEN)==screen)return &sessions[i];
     return NULL;
+}
+static struct media_stream *screen_stream(void *screen)
+{
+    struct media_session *s=screen_session(screen);
+    return s?&s->streams[2]:NULL;
+}
+int cp_media_shutdown_screen(void *session)
+{
+    int shut_fds[SESSIONS];
+    unsigned i, count=0;
+    if(!session)return 0;
+    pthread_mutex_lock(&screen_readers_lock);
+    for(i=0;i<SESSIONS;++i) {
+        struct screen_reader *r=readers[i];
+        if(r && r->session==session && r->sock_fd>2) {
+            int fd=r->sock_fd;
+            r->sock_fd=-1;
+            /* Non-blocking kernel wakeup while screen_readers_lock pins r/fd
+             * before ProcessFrames unregisters and stock closes/reuses fd.
+             * Avoids a 30s AirPlayReceiverSessionScreen kTimeoutErr stall and
+             * SI TIMEOUT_SHUTDOWN core dump when a wireless phone vanishes. */
+            (void)shutdown(fd,SHUT_RDWR);
+            shut_fds[count++]=fd;
+        }
+    }
+    pthread_mutex_unlock(&screen_readers_lock);
+    for(i=0;i<count;++i) {
+        (void)shut_fds[i];
+        LOG_WARN(LOG_MODULE,"shut down wireless screen 110 socket fd=%d",shut_fds[i]);
+    }
+    return (int)count;
 }
 static int screen_read(void *net,size_t min,size_t max,void *buffer,size_t *length,int flags,int timeout)
 {
@@ -746,34 +789,35 @@ HOOK_EXPORT int AirPlayReceiverSessionScreen_ProcessFrames(void *screen,void *ne
     if(!libc.screen_process)return kUnsupportedErr;
     memset(&r,0,sizeof(r));
     pthread_mutex_lock(&media_lock);
-    struct media_stream *stream=screen_stream(screen);
+    struct media_session *owner=screen_session(screen);
+    struct media_stream *stream=owner?&owner->streams[2]:NULL;
     if(!stream){pthread_mutex_unlock(&media_lock);return libc.screen_process(screen,net,timeout);}
     if(stream->failed){pthread_mutex_unlock(&media_lock);return kAuthenticationErr;}
+    int sock_fd=(net && cp210_get(net,NET_MAGIC)==NET_MAGIC_VALUE)?(int)cp210_get(net,NET_FD):-1;
     pthread_mutex_lock(&screen_readers_lock);
     for(i=0;i<SESSIONS;++i)if(!readers[i])break;
     if(i==SESSIONS){
         pthread_mutex_unlock(&screen_readers_lock);
         pthread_mutex_unlock(&media_lock);return kStateErr;
     }
+    r.session=owner->session;
     r.net=net;r.real=(net_read_fn)cp210_ptr(net,NET_READ);
+    r.sock_fd=sock_fd>2?sock_fd:-1;
     memcpy(r.key,stream->read_key,32);r.nonce=stream->receive_nonce;
     readers[i]=&r;cp210_set(net,NET_READ,(uint32_t)(uintptr_t)screen_read);
     pthread_mutex_unlock(&screen_readers_lock);
     pthread_mutex_unlock(&media_lock);
-    if(net && cp210_get(net,NET_MAGIC)==NET_MAGIC_VALUE) {
-        int sock_fd=(int)cp210_get(net,NET_FD);
-        if(sock_fd>2) {
-            int cur_rcvbuf=0;
-            socklen_t len=sizeof(cur_rcvbuf);
-            if(getsockopt(sock_fd,SOL_SOCKET,SO_RCVBUF,&cur_rcvbuf,&len)==0 &&
-               cur_rcvbuf<SCREEN_RCVBUF_BYTES) {
-                int want_rcvbuf=SCREEN_RCVBUF_BYTES;
-                (void)setsockopt(sock_fd,SOL_SOCKET,SO_RCVBUF,&want_rcvbuf,sizeof(want_rcvbuf));
-                len=sizeof(cur_rcvbuf);
-                (void)getsockopt(sock_fd,SOL_SOCKET,SO_RCVBUF,&cur_rcvbuf,&len);
-            }
-            LOG_INFO(LOG_MODULE,"110 screen socket fd=%d rcvbuf=%d",sock_fd,cur_rcvbuf);
+    if(sock_fd>2) {
+        int cur_rcvbuf=0;
+        socklen_t len=sizeof(cur_rcvbuf);
+        if(getsockopt(sock_fd,SOL_SOCKET,SO_RCVBUF,&cur_rcvbuf,&len)==0 &&
+           cur_rcvbuf<SCREEN_RCVBUF_BYTES) {
+            int want_rcvbuf=SCREEN_RCVBUF_BYTES;
+            (void)setsockopt(sock_fd,SOL_SOCKET,SO_RCVBUF,&want_rcvbuf,sizeof(want_rcvbuf));
+            len=sizeof(cur_rcvbuf);
+            (void)getsockopt(sock_fd,SOL_SOCKET,SO_RCVBUF,&cur_rcvbuf,&len);
         }
+        LOG_INFO(LOG_MODULE,"110 screen socket fd=%d rcvbuf=%d",sock_fd,cur_rcvbuf);
     }
     result=libc.screen_process(screen,net,timeout);
     pthread_mutex_lock(&media_lock);

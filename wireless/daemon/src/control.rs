@@ -419,7 +419,7 @@ impl<A: AuthProvider> ControlMachine<A> {
     pub fn handle(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let id = message_id(frame)?;
         if id != 0x5001 {
-            eprintln!(
+            crate::wlog!(
                 "[iap2] rx=0x{id:04X} len={} phase={:?} link={}",
                 frame.len(),
                 self.phase,
@@ -435,7 +435,7 @@ impl<A: AuthProvider> ControlMachine<A> {
             (_, START_LOCATION_INFORMATION | STOP_LOCATION_INFORMATION)
                 if !self.link.offers_location() =>
             {
-                eprintln!("[iap2] ignoring location 0x{id:04X}: not offered on link={}", self.link);
+                crate::wlog!("[iap2] ignoring location 0x{id:04X}: not offered on link={}", self.link);
                 Ok(None)
             }
             (
@@ -453,7 +453,7 @@ impl<A: AuthProvider> ControlMachine<A> {
                             return Ok(None);
                         }
                     }
-                    eprintln!(
+                    crate::wlog!(
                         "[iap2] dropping oversized 0xAD01 (len={} queued={})",
                         frame.len(),
                         self.semantic.len()
@@ -461,7 +461,7 @@ impl<A: AuthProvider> ControlMachine<A> {
                     return Ok(None);
                 }
                 if frame.len() > 8187 || self.semantic.len() == 128 {
-                    eprintln!(
+                    crate::wlog!(
                         "[iap2] dropping semantic 0x{id:04X} (len={} queued={})",
                         frame.len(),
                         self.semantic.len()
@@ -487,13 +487,13 @@ impl<A: AuthProvider> ControlMachine<A> {
                 match crate::device_name::decode(frame) {
                     Ok(Some(name)) => self.pending_peer_name = Some(name),
                     Ok(None) => {}
-                    Err(err) => eprintln!("[iap2] ignoring malformed 0x4E09 device name: {err}"),
+                    Err(err) => crate::wlog!("[iap2] ignoring malformed 0x4E09 device name: {err}"),
                 }
                 Ok(None)
             }
             (Phase::AwaitIdentification, 0x1D00) => {
                 let location = if self.link.offers_location() { "on" } else { "off" };
-                eprintln!("[iap2] identification location={location} link={}", self.link);
+                crate::wlog!("[iap2] identification location={location} link={}", self.link);
                 Ok(Some(self.identification_frame()))
             }
             (_, 0x1D02) => {
@@ -537,7 +537,7 @@ impl<A: AuthProvider> ControlMachine<A> {
                 Err("MFi authentication rejected by phone".into())
             }
             (Phase::Authenticated, 0x5702) => {
-                eprintln!("[iap2] replying 0x5703 WiFi config (ch={})", self.config.channel);
+                crate::wlog!("[iap2] replying 0x5703 WiFi config (ch={})", self.config.channel);
                 Ok(Some(
                     AccessoryWiFiConfigurationInformation {
                         ssid: Some(self.config.ssid.clone()),
@@ -554,7 +554,7 @@ impl<A: AuthProvider> ControlMachine<A> {
                     .wireless_attributes
                     .and_then(|wireless| wireless.available)
                     == Some(true);
-                eprintln!(
+                crate::wlog!(
                     "[iap2] 0x4300 CarPlayAvailability wireless_available={}",
                     self.wireless_available
                 );
@@ -570,7 +570,7 @@ impl<A: AuthProvider> ControlMachine<A> {
                     .map_err(|e| e.to_string())?
                     .status;
                 self.wireless_available = status == WirelessCarPlayStatus::Available;
-                eprintln!(
+                crate::wlog!(
                     "[iap2] 0x4E0D WirelessCarPlayUpdate status={status:?} available={}",
                     self.wireless_available
                 );

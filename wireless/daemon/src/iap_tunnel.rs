@@ -94,7 +94,7 @@ impl<A: AuthProvider> ActiveTunnel<A> {
         if message_id(&frame).ok() == Some(LOCATION_INFORMATION) {
             self.location_tx_count = self.location_tx_count.wrapping_add(1);
             if self.location_tx_count == 1 || self.location_tx_count % 100 == 0 {
-                eprintln!(
+                crate::wlog!(
                     "[iap-tunnel] tx=0x{:04X} count={} len={} gen={:#x}",
                     LOCATION_INFORMATION,
                     self.location_tx_count,
@@ -141,7 +141,7 @@ impl<A: AuthProvider> ActiveTunnel<A> {
                     }
                 }
                 Event::Dead { reason } => {
-                    eprintln!("[iap-tunnel] link dead gen={:#x}: {:?}", self.generation, reason);
+                    crate::wlog!("[iap-tunnel] link dead gen={:#x}: {:?}", self.generation, reason);
                     dead = true;
                 }
                 _ => {}
@@ -162,7 +162,7 @@ impl<A: AuthProvider> ActiveTunnel<A> {
 
         if let Some(identify) = self.machine.take_identification() {
             if let Err(err) = receiver.identification(self.generation, identify) {
-                eprintln!(
+                crate::wlog!(
                     "[iap-tunnel] identification drop gen={:#x}: {err}",
                     self.generation
                 );
@@ -170,7 +170,7 @@ impl<A: AuthProvider> ActiveTunnel<A> {
         }
         if self.authenticated && !self.subscribed {
             self.subscribed = true;
-            eprintln!(
+            crate::wlog!(
                 "[iap-tunnel] authenticated gen={:#x}; subscribing NowPlaying/Telephony/Power (RGD/PASCD via hook)",
                 self.generation
             );
@@ -186,7 +186,7 @@ impl<A: AuthProvider> ActiveTunnel<A> {
         }
         while let Some(frame) = self.machine.take_semantic() {
             if let Err(err) = receiver.semantic(self.generation, 1, frame) {
-                eprintln!(
+                crate::wlog!(
                     "[iap-tunnel] semantic control drop gen={:#x}: {err}",
                     self.generation
                 );
@@ -205,7 +205,7 @@ impl<A: AuthProvider> ActiveTunnel<A> {
             let (forward, mut replies) = self.transfers.accept(&file_frame);
             if forward {
                 if let Err(err) = receiver.semantic(self.generation, 2, file_frame) {
-                    eprintln!(
+                    crate::wlog!(
                         "[iap-tunnel] semantic file drop gen={:#x} id={file_id} len={file_len}: {err}",
                         self.generation
                     );
@@ -283,7 +283,7 @@ impl<A: AuthProvider> TunnelServer<A> {
                             self.next_gen = TUNNEL_GEN_BASE + 1;
                         }
                         let gen_id = self.next_gen;
-                        eprintln!("[iap-tunnel] Wi-Fi iAPChannel connected gen={gen_id:#x}");
+                        crate::wlog!("[iap-tunnel] Wi-Fi iAPChannel connected gen={gen_id:#x}");
                         self.active = Some(ActiveTunnel::new(
                             gen_id,
                             stream,
@@ -295,7 +295,7 @@ impl<A: AuthProvider> TunnelServer<A> {
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => {
-                        eprintln!("[iap-tunnel] accept error: {e}");
+                        crate::wlog!("[iap-tunnel] accept error: {e}");
                         break;
                     }
                 }
@@ -307,13 +307,13 @@ impl<A: AuthProvider> TunnelServer<A> {
                 Ok(true) => {}
                 Ok(false) => {
                     let gen_id = t.generation;
-                    eprintln!("[iap-tunnel] Wi-Fi iAPChannel closed gen={gen_id:#x}");
+                    crate::wlog!("[iap-tunnel] Wi-Fi iAPChannel closed gen={gen_id:#x}");
                     self.active = None;
                     let _ = receiver.tunnel_closed(gen_id);
                 }
                 Err(e) => {
                     let gen_id = t.generation;
-                    eprintln!("[iap-tunnel] Wi-Fi iAPChannel error gen={gen_id:#x}: {e}");
+                    crate::wlog!("[iap-tunnel] Wi-Fi iAPChannel error gen={gen_id:#x}: {e}");
                     self.active = None;
                     let _ = receiver.tunnel_closed(gen_id);
                 }

@@ -648,7 +648,7 @@ impl<R: ReceiverControl> ReceiverLease<R> {
                     }
                     Err(error) => {
                         self.draining = true;
-                        eprintln!("[receiver-control] stop generation {generation}: {error}");
+                        crate::wlog!("[receiver-control] stop generation {generation}: {error}");
                         return;
                     }
                 }
@@ -758,6 +758,7 @@ impl ReceiverWorker {
         let (wake_tx, wakes) = mpsc::sync_channel::<()>(4);
         let thread = thread::spawn(move || {
             const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
+            const IDLE_WATCH_INTERVAL: Duration = Duration::from_millis(500);
 
             let mut lease = ReceiverLease::new(control);
             let mut current: Option<(u32, u32)> = None;
@@ -819,7 +820,7 @@ impl ReceiverWorker {
                                 while metadata_rx.try_recv().is_ok() {}
                             }
                             if let Err(error) = lease.control.set_peer(peer) {
-                                eprintln!("[receiver-control] peer identity rejected: {error}");
+                                crate::wlog!("[receiver-control] peer identity rejected: {error}");
                             }
                         }
                         Command::PeerName(name) => match lease.control.update_peer_name(&name) {
@@ -828,7 +829,7 @@ impl ReceiverWorker {
                             }
                             Ok(None) => {}
                             Err(error) => {
-                                eprintln!("[receiver-control] peer rename rejected: {error}");
+                                crate::wlog!("[receiver-control] peer rename rejected: {error}");
                             }
                         },
                         Command::Start(generation, epoch) => {
@@ -1010,7 +1011,7 @@ impl ReceiverWorker {
                                         applied_policy = None;
                                         policy_retry =
                                             std::time::Instant::now() + Duration::from_millis(500);
-                                        eprintln!("[receiver-control] policy push deferred: {error}");
+                                        crate::wlog!("[receiver-control] policy push deferred: {error}");
                                     }
                                 }
                             }
@@ -1021,7 +1022,7 @@ impl ReceiverWorker {
                             if let Err(error) = lease.control.forget_peer(&key) {
                                 forget_retry =
                                     std::time::Instant::now() + Duration::from_millis(500);
-                                eprintln!(
+                                crate::wlog!(
                                     "[receiver-control] forget peer deferred for {key}: {error}"
                                 );
                                 pending_forgets.push_back(key);
@@ -1072,7 +1073,7 @@ impl ReceiverWorker {
                             Ok(())=>{semantic_ready=true;did_work=true;},
                             Err(error) if error.kind()==io::ErrorKind::Unsupported=>{},
                             Err(error) if lease.active.is_none() && error.kind()==io::ErrorKind::InvalidData=>{},
-                            Err(error)=>eprintln!("[receiver-control] semantic begin rejected: {error}"),
+                            Err(error)=>crate::wlog!("[receiver-control] semantic begin rejected: {error}"),
                         }
                     }
                     if semantic_ready {
@@ -1081,7 +1082,7 @@ impl ReceiverWorker {
                             did_work = true;
                             if origin==generation {
                                 if let Err(error)=lease.control.semantic(generation,kind,&data) {
-                                    eprintln!("[receiver-control] semantic input rejected: {error}");
+                                    crate::wlog!("[receiver-control] semantic input rejected: {error}");
                                     while semantic_rx.try_recv().is_ok(){}semantic_ready=false;
                                     break;
                                 }
@@ -1095,7 +1096,7 @@ impl ReceiverWorker {
                                     if outgoing_tx.try_send((generation,worker_epoch.load(Ordering::Acquire),frame)).is_err(){semantic_ready=false;}
                                     else { semantic_polled = std::time::Instant::now() - Duration::from_millis(50); }
                                 },
-                                Ok(None)=>{},Err(error)=>eprintln!("[receiver-control] semantic poll rejected: {error}"),
+                                Ok(None)=>{},Err(error)=>crate::wlog!("[receiver-control] semantic poll rejected: {error}"),
                             }
                         }
                     }
@@ -1106,12 +1107,19 @@ impl ReceiverWorker {
                         did_work = true;
                         if identification.as_ref().is_some_and(|(g,_)|*g==generation) {
                             if let Err(error) = lease.control.now_playing(generation, &frame) {
-                                eprintln!("[receiver-control] metadata rejected: {error}");
+                                crate::wlog!("[receiver-control] metadata rejected: {error}");
                             }
                         }
                     }
                 }
-                if polled.elapsed() >= HEARTBEAT_INTERVAL {
+                let poll_interval = if current.is_none()
+                    && !worker_media_active.load(Ordering::Acquire)
+                {
+                    IDLE_WATCH_INTERVAL
+                } else {
+                    HEARTBEAT_INTERVAL
+                };
+                if polled.elapsed() >= poll_interval {
                     match lease.control.poll() {
                         Ok(phase) => {
                             let is_active = matches!(
@@ -1178,7 +1186,7 @@ impl ReceiverWorker {
                                 suppress_failed_start_end = false;
                             }
                         }
-                        Err(error) => eprintln!("[receiver-control] heartbeat: {error}"),
+                        Err(error) => crate::wlog!("[receiver-control] heartbeat: {error}"),
                     }
                     /* Publish updated wired_active BEFORE enqueuing wired_release so the link
                      * loop never observes the release paired with a stale wired_active=true! */
@@ -1193,9 +1201,16 @@ impl ReceiverWorker {
                     polled = std::time::Instant::now();
                 }
                 if !did_work {
+                    let wait_interval = if current.is_none()
+                        && !worker_media_active.load(Ordering::Acquire)
+                    {
+                        IDLE_WATCH_INTERVAL
+                    } else {
+                        HEARTBEAT_INTERVAL
+                    };
                     match requests.recv_timeout(
                         Duration::from_millis(10)
-                            .min(HEARTBEAT_INTERVAL.saturating_sub(polled.elapsed())),
+                            .min(wait_interval.saturating_sub(polled.elapsed())),
                     ) {
                         Ok(command) => next_command = Some(command),
                         Err(mpsc::RecvTimeoutError::Disconnected) => break 'worker,

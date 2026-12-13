@@ -126,7 +126,7 @@ impl WifiIeGuard {
                         guard.1 = false;
                     }
                     Err(error) => {
-                        eprintln!("[wifi-ie] monitor stopped: {error}");
+                        wireless_daemon::wlog!("[wifi-ie] monitor stopped: {error}");
                         // Guard fails monitor_bss open on error or panic so reconnect never freezes.
                     }
                 }
@@ -143,7 +143,7 @@ impl WifiIeGuard {
                 .name("mhi2q-net-diag".into())
                 .spawn(move || net_diag::monitor_on_qnx(&diag_active))
             {
-                eprintln!("[wifi-net] net_diag thread skipped: {error}");
+                wireless_daemon::wlog!("[wifi-net] net_diag thread skipped: {error}");
             }
         }
         Ok(Self {
@@ -162,17 +162,18 @@ impl Drop for WifiIeGuard {
         self.active.store(false, Ordering::Release);
         if let Some(monitor) = self.monitor.take() {
             if monitor.join().is_err() {
-                eprintln!("[wifi-ie] monitor panicked");
+                wireless_daemon::wlog!("[wifi-ie] monitor panicked");
             }
         }
         match wifi_ie::remove_on_qnx(self.bt_mac, self.device_id) {
             Ok(()) => {}
-            Err(error) => eprintln!("[wifi-ie] cleanup error: {error}"),
+            Err(error) => wireless_daemon::wlog!("[wifi-ie] cleanup error: {error}"),
         }
     }
 }
 
 fn main() -> std::io::Result<()> {
+    wireless_daemon::log::init();
     let argument = std::env::args().nth(1);
     #[cfg(target_os = "nto")]
     if argument.as_deref() == Some("--clear-ie") {
@@ -195,7 +196,7 @@ fn main() -> std::io::Result<()> {
                     "hardware MFi chip returned non-DER certificate",
                 ));
             }
-            eprintln!("[mfi-probe] hardware MFi chip present (cert {}B)", cert.len());
+            wireless_daemon::wlog!("[mfi-probe] hardware MFi chip present (cert {}B)", cert.len());
             return Ok(());
         }
         #[cfg(any(not(target_os = "nto"), feature = "native-api-lab"))]
@@ -208,7 +209,7 @@ fn main() -> std::io::Result<()> {
     if argument.as_deref() == Some("--check-mfi") {
         let identity =
             wireless_daemon::file_mfi::FileMfi::from_env().map_err(std::io::Error::other)?;
-        eprintln!(
+        wireless_daemon::wlog!(
             "[mfi-check] valid {} identity (cert {}B)",
             identity.key_type().as_str(),
             identity.certificate_len(),
@@ -248,7 +249,7 @@ fn main() -> std::io::Result<()> {
     let auth_source = {
         let source = QnxAuthSource::from_env().map_err(std::io::Error::other)?;
         if let QnxAuthSource::File(identity) = &source {
-            eprintln!(
+            wireless_daemon::wlog!(
                 "[mfi] file identity active ({}, cert {}B); I2C chip not used",
                 identity.key_type().as_str(),
                 identity.certificate_len(),
@@ -262,15 +263,15 @@ fn main() -> std::io::Result<()> {
     // daemon owns the port, startup fails without leaving a fresh Wi-Fi IE.
     let listener = TcpListener::bind("127.0.0.1:57342")?;
     let _ = listener.set_nonblocking(true);
-    eprintln!("[bridge] listening on 127.0.0.1:57342");
+    wireless_daemon::wlog!("[bridge] listening on 127.0.0.1:57342");
     let tunnel_listener = match TcpListener::bind(TUNNEL_ADDR) {
         Ok(l) => {
             let _ = l.set_nonblocking(true);
-            eprintln!("[iap-tunnel] listening on {TUNNEL_ADDR}");
+            wireless_daemon::wlog!("[iap-tunnel] listening on {TUNNEL_ADDR}");
             Some(l)
         }
         Err(error) => {
-            eprintln!("[iap-tunnel] bind {TUNNEL_ADDR} failed (continuing without Wi-Fi iAPChannel): {error}");
+            wireless_daemon::wlog!("[iap-tunnel] bind {TUNNEL_ADDR} failed (continuing without Wi-Fi iAPChannel): {error}");
             None
         }
     };
@@ -309,7 +310,7 @@ fn main() -> std::io::Result<()> {
                     wireless_daemon::save_peer_name(&policy_path, &key, &name);
                 }
                 while let Some(key) = receiver.try_forgotten_peer() {
-                    eprintln!("[wireless] forgetting peer while idle: {key}");
+                    wireless_daemon::wlog!("[wireless] forgetting peer while idle: {key}");
                     wireless_daemon::remove_peer_name(&policy_path, &key);
                 }
                 while receiver.try_wake() {}
@@ -320,7 +321,7 @@ fn main() -> std::io::Result<()> {
                 continue;
             }
             Err(error) => {
-                eprintln!("[bridge] accept error: {error}");
+                wireless_daemon::wlog!("[bridge] accept error: {error}");
                 if error.kind() != std::io::ErrorKind::Interrupted {
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -332,7 +333,7 @@ fn main() -> std::io::Result<()> {
             .set_read_timeout(Some(Duration::from_millis(20)))
             .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(2))))
         {
-            eprintln!("[bridge] stream timeout setup failed: {error}");
+            wireless_daemon::wlog!("[bridge] stream timeout setup failed: {error}");
             continue;
         }
         #[cfg(target_os = "nto")]
@@ -381,7 +382,7 @@ fn main() -> std::io::Result<()> {
             return Err(error);
         }
         if let Err(error) = result {
-            eprintln!("[bridge] session ended: {error}");
+            wireless_daemon::wlog!("[bridge] session ended: {error}");
         }
     }
 }

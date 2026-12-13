@@ -1018,7 +1018,7 @@ static int write_env_atomic(const char *path,
     /* Skip rewriting unchanged config: avoids eMMC wear and works on RO mounts. */
     if (file_matches_content(path, text, (size_t)tlen)) {
         erase_buf(text, sizeof(text));
-        return 0;
+        return 1;
     }
 
     char tmp[512];
@@ -1241,11 +1241,12 @@ int main(int argc, char **argv)
                               ssid, passphrase, channel, ip_addr, &pins);
     erase_buf(passphrase, sizeof(passphrase));
     erase_buf(&pins, sizeof(pins));
-    if (rc != 0) {
+    if (rc < 0) {
         fprintf(stderr, "wireless_autoconf: failed to write %s\n", out_path);
         return 1;
     }
-    fprintf(stderr, "wireless_autoconf: wrote %s (channel=%d ip=%s ie_index=%d device_id=%s bt_mac=%s)\n",
+    fprintf(stderr, "wireless_autoconf: %s %s (channel=%d ip=%s ie_index=%d device_id=%s bt_mac=%s)\n",
+            rc == 1 ? "unchanged" : "wrote",
             out_path, channel, ip_addr, ie_index, device_id, bt_mac);
     return 0;
 }

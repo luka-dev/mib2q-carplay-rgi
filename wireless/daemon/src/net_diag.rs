@@ -276,7 +276,7 @@ mod qnx {
         if last.get(key).is_some_and(|prev| prev == &val) {
             return;
         }
-        eprintln!("[wifi-net] {key}: {val}");
+        crate::wlog!("[wifi-net] {key}: {val}");
         last.insert(key, val);
     }
 
@@ -390,16 +390,16 @@ mod qnx {
         if !active.load(Ordering::Acquire) {
             return;
         }
-        eprintln!("[wifi-net] http_captive: {}", http_captive_probe());
+        crate::wlog!("[wifi-net] http_captive: {}", http_captive_probe());
         if !active.load(Ordering::Acquire) {
             return;
         }
         let Some(ping) = first_existing(&["/armle/usr/bin/ping", "/usr/bin/ping", "/bin/ping"]) else {
-            eprintln!("[wifi-net] ping_probe: ping binary missing");
+            crate::wlog!("[wifi-net] ping_probe: ping binary missing");
             return;
         };
         let (rc_def, out_def) = capture_raw(ping, &["-c", "1", "-w", "2", "1.1.1.1"]);
-        eprintln!(
+        crate::wlog!(
             "[wifi-net] ping_default(1.1.1.1): rc={rc_def} {}",
             compact_text(&out_def, 4, 220)
         );
@@ -408,7 +408,7 @@ mod qnx {
                 return;
             }
             let (rc, out) = capture_raw(ping, &["-c", "1", "-w", "2", "-I", ip, "1.1.1.1"]);
-            eprintln!(
+            crate::wlog!(
                 "[wifi-net] ping_src(ecm0={ip}->1.1.1.1): rc={rc} {}",
                 compact_text(&out, 4, 220)
             );
@@ -418,7 +418,7 @@ mod qnx {
                 return;
             }
             let (rc, out) = capture_raw(ping, &["-c", "1", "-w", "2", "-I", ip, "1.1.1.1"]);
-            eprintln!(
+            crate::wlog!(
                 "[wifi-net] ping_src(ecm1={ip}->1.1.1.1): rc={rc} {}",
                 compact_text(&out, 4, 220)
             );
@@ -460,7 +460,7 @@ mod qnx {
 
             let poll = tailer.poll(Path::new(DNSMASQ_LOG_PATH));
             for line in &poll.lines {
-                eprintln!("[wifi-net] dnsmasq: {line}");
+                crate::wlog!("[wifi-net] dnsmasq: {line}");
             }
             if poll.dhcp_activity {
                 pending_snapshot = true;

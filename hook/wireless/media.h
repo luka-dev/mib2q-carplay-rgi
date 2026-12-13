@@ -16,6 +16,7 @@ int cp_media_prepare(void *owner, void *session, void *request, cp_pair_connecti
 void cp_media_setup_response(hook_setup_ctx_t *setup);
 void cp_media_teardown_request(void *session,void *request,int reason);
 void cp_media_teardown(void *session, void *request, int reason);
+int cp_media_shutdown_screen(void *session);
 void cp_media_forget(void *owner);
 int cp_media_event_read(int fd, void *message, int *result);
 int cp_media_event_write(int fd, struct iovec **vectors, int *count, int *result);
