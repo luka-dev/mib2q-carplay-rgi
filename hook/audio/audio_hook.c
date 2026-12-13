@@ -63,7 +63,7 @@
  *   - spatial=<0|1> (1 = allow discrete 5.1 APAC/PCM, 0 = force 2.0 stereo), CMD_SPATIAL
  * On cold start before the first AirPlay /info or stream, wait briefly (<=300 ms,
  * at most once) for Java's connect-time replay so /info never races the bus. */
-volatile int spa_upmix_level = SPA_UPMIX_LEVEL_NORMAL;
+volatile int spa_upmix_level = SPA_UPMIX_LEVEL_INTENSE;
 volatile int spa_spatial_enable = 1;
 volatile int spa_height_20 = 1;
 volatile int spa_height_51 = 0;

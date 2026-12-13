@@ -99,7 +99,7 @@ public final class CarPlaySettingsUi {
     public static final int LEVEL_OFF = 0;
     public static final int LEVEL_NORMAL = 1;
     public static final int LEVEL_INTENSE = 2;
-    private static final int NORMAL = LEVEL_NORMAL, COUNT = 3;
+    private static final int UPMIX_DEFAULT = LEVEL_INTENSE, COUNT = 3;
     public static final int CHOICE_OFF = 0;
     public static final int CHOICE_NORMAL = 1;
     public static final int CHOICE_INTENSE = 2;
@@ -424,7 +424,7 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController keyHoldMenuItem;
 
     private static volatile int pendingSpatial         = SPATIAL_DEFAULT;
-    private static volatile int pendingUpmixChoice     = CHOICE_NORMAL;
+    private static volatile int pendingUpmixChoice     = CHOICE_INTENSE;
     private static volatile int pendingAltScreen       = ALTSCREEN_DEFAULT;
     private static volatile int pendingAltUrl          = ALT_URL_DEFAULT;
     private static volatile int pendingAltLayout       = ALT_LAYOUT_DEFAULT;
@@ -439,7 +439,7 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingKeyHold         = KEY_HOLD_DEFAULT;
 
     private static volatile int currentSpatial         = SPATIAL_DEFAULT;
-    private static volatile int currentLevel           = LEVEL_NORMAL;
+    private static volatile int currentLevel           = LEVEL_INTENSE;
     private static volatile int currentAltScreen       = ALTSCREEN_DEFAULT;
     private static volatile int currentAltUrl          = ALT_URL_DEFAULT;
     private static volatile int currentAltLayout       = ALT_LAYOUT_DEFAULT;
@@ -1102,7 +1102,7 @@ public final class CarPlaySettingsUi {
     }
 
     private static int read() {
-        return readBounded(KEY_UPMIX, NORMAL, 0, COUNT - 1);
+        return readBounded(KEY_UPMIX, UPMIX_DEFAULT, 0, COUNT - 1);
     }
 
     private static int readSpatial() {

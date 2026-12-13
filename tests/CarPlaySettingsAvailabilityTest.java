@@ -178,6 +178,7 @@ public final class CarPlaySettingsAvailabilityTest {
             put(UI,null,"currentKeyActions",mappedKeys);
             invoke(null,"syncMenuEnabledStates",new Class[0]);
             check(keyHold.isEnabled(),"key hold row must come back with a mapped key");
+            check(CarPlaySettingsUi.currentLevel()==CarPlaySettingsUi.LEVEL_INTENSE,"UpMix must default to Intense");
             check(CarPlaySettingsUi.isTouchpadCursorMode(),"cursor is the default touchpad mode");
             check(CarPlaySettingsUi.getCursorSpeed()==CarPlaySettingsUi.CURSOR_SPEED_NORMAL,"cursor speed must default to Normal");
             check(Math.abs(CarPlaySettingsUi.cursorGain()-0.72)<1e-6,"Normal cursor gain mismatch");
