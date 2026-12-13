@@ -136,6 +136,9 @@ Cars with the MMI's built-in amplifier play in stereo (**Spatial Audio** and **U
   <img src="assets/gallery/mmi_carplay_settings/assign_app.png" alt="Assign App to Favorite submenu listing CarPlay apps with rounded icons" width="48%" />
 </p>
 
+> [!WARNING]
+> **Assign App to Favorite list is empty?** On your iPhone, open **Settings → General → CarPlay**, select your Audi, tap **Forget This Car**, and reconnect. iOS needs a fresh CarPlay pairing to populate the app list.
+
 <p align="center">
   <img src="assets/gallery/pdc_over_carplay.jpeg" alt="Front parking sensor overlay beside CarPlay" width="45%" />
   <img src="assets/gallery/cover_art.jpeg" alt="Album cover on the Virtual Cockpit media tab" width="48%" />
@@ -383,6 +386,7 @@ All control changes apply immediately.
 | **Cluster map appears, but no turn arrows show** | Start a route in Apple Maps or Google Maps and confirm **Route Guidance** is enabled. Maps and turn arrows use separate app feeds. [Navigation app support](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md) |
 | **Spatial Audio and UpMix are greyed out** | Built-in MMI amplifiers are stereo-only. On an external amplifier, verify the installer recognised the amp and enabled audio processing. [Audio overview](#audio-and-upmix) |
 | **Dolby Atmos plays as 5.1 instead of 5.1.2** | Confirm your B&O J525 amplifier is supported (`AMP16bAPN` / `AMP16qAPN`), flash [`amp_upgrade_SWUP/`](amp_upgrade_SWUP/README.txt) via the Red Engineering Menu, and re-run the CarPlay M.I.B. installer afterward. [5.1.2 amp upgrade](#amp-512-upgrade) |
+| **Assign App to Favorite list is empty** | On your iPhone, open **Settings → General → CarPlay**, select your Audi, tap **Forget This Car**, and reconnect so iOS sends the app list on a fresh pairing. |
 
 ### Collecting diagnostic logs
 
