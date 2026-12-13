@@ -133,22 +133,38 @@ static pid_t wired_owner(void)
     return owner > 1 && owner == priority ? owner : 0;
 }
 
-/* SI's identity-less CarPlay cleanup ends with a global `slay mdnsd`. While
- * this runtime supervises discovery it publishes its pid here so that callback
- * can leave the responder alone. The marker is a courtesy to a script, never
- * an authority for this process: a stale one names a dead pid and is ignored. */
+/* SI's identity-less CarPlay cleanup ends with a global `slay mdnsd`, and wired
+ * dio_manager's CProcessHandler also stops mdnsd. Publish runtime pid on line 1
+ * (kept single-token for sh `read MDNS_OWNER < marker`) and, when owned, our
+ * direct mdnsd child pid on line 2 so wired dio_manager only spares our responder
+ * and still terminates any mdnsd instance it launched itself. */
 static const char *marker_path(void)
 {
     return value("CP_MDNS_MARKER", "/tmp/carplay_mdns_managed");
 }
 static void marker_clear(void) { (void)unlink(marker_path()); }
-static void marker_publish(void)
+static void marker_publish(pid_t mdns_pid)
 {
-    char text[32];
-    int length = snprintf(text, sizeof(text), "%ld\n", (long)getpid());
-    int fd = open(marker_path(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    const char *path = marker_path();
+    char text[64];
+    int length = mdns_pid > 1
+        ? snprintf(text, sizeof(text), "%ld\n%ld\n", (long)getpid(), (long)mdns_pid)
+        : snprintf(text, sizeof(text), "%ld\n", (long)getpid());
+    if (length <= 0 || (size_t)length >= sizeof(text)) { marker_clear(); return; }
+    char tmp[512];
+    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
+    if (tn > 0 && (size_t)tn < sizeof(tmp)) {
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            int complete = write(fd, text, (size_t)length) == (ssize_t)length;
+            close(fd);
+            if (complete && rename(tmp, path) == 0) return;
+            (void)unlink(tmp);
+        }
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
-    int complete = length > 0 && write(fd, text, (size_t)length) == (ssize_t)length;
+    int complete = write(fd, text, (size_t)length) == (ssize_t)length;
     close(fd);
     if (!complete) marker_clear();
 }
@@ -199,7 +215,14 @@ restart:
     if (!ready) fprintf(stderr, mdns > 0 ? "[wireless-runtime] owned mDNS remains ready\n" :
                        "[wireless-runtime] mDNS adopted; external responder preserved\n");
     else if (ready == 2) {
-        if (mdns > 0 && !reaped(&mdns, &status)) goto done;
+        if (mdns > 0 && !reaped(&mdns, &status)) {
+            if (!si_mode) goto done;
+            /* In SI mode a wired dio_manager session can spawn and later stop
+             * its own mdnsd, unlinking /var/run/mdnsd/mdnsd while our original
+             * foreground mdnsd child is still alive on an unlinked socket. */
+            fprintf(stderr, "[wireless-runtime] stopping orphaned mDNS child=%ld before restart\n", (long)mdns);
+            if (stop_child(&mdns, 3000, 1)) goto done;
+        }
         const char *dir = value("CP_MDNS_RUN_DIR", "/var/run/mdnsd");
         struct stat st;
         if (stat(dir, &st) && (errno != ENOENT || mkdir(dir, 0755) || stat(dir, &st))) {
@@ -227,7 +250,7 @@ restart:
     }
     if (setenv("CP_MDNS_MANAGED", "1", 1) ||
         setenv("CP_MDNS_BINARY", binary, 1)) goto done;
-    marker_publish();
+    marker_publish(mdns);
     if (child <= 0) {
         child = launch(program, 0);
         if (child < 0) goto done;

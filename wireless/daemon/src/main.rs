@@ -89,15 +89,25 @@ struct WifiIeGuard {
 
 #[cfg(target_os = "nto")]
 impl WifiIeGuard {
-    fn start(bt_mac: [u8; 6], device_id: [u8; 6]) -> std::io::Result<Self> {
-        let (started, applied_internet) =
-            match wifi_ie::install_on_qnx_with_bss_and_internet(bt_mac, device_id) {
-                Ok(state) => state,
-                Err(error) => {
-                    let _ = wifi_ie::remove_on_qnx(bt_mac, device_id);
-                    return Err(std::io::Error::other(error));
-                }
-            };
+    fn start(
+        bt_mac: [u8; 6],
+        device_id: [u8; 6],
+        standby: Arc<AtomicBool>,
+        standby_wake_epoch: Arc<std::sync::atomic::AtomicU32>,
+        media_active: Arc<AtomicBool>,
+    ) -> std::io::Result<Self> {
+        let (started, applied_internet, initial_snapshot) = match wifi_ie::install_on_qnx_with_state(
+            bt_mac,
+            device_id,
+            Some(standby.as_ref()),
+            Some(standby_wake_epoch.as_ref()),
+        ) {
+            Ok(state) => state,
+            Err(error) => {
+                let _ = wifi_ie::remove_on_qnx(bt_mac, device_id);
+                return Err(std::io::Error::other(error));
+            }
+        };
         let active = Arc::new(AtomicBool::new(true));
         let bss_ready = Arc::new(AtomicBool::new(started));
         let monitor_active = Arc::clone(&active);
@@ -114,12 +124,16 @@ impl WifiIeGuard {
                     }
                 }
                 let mut guard = FailOpenOnExit(&monitor_bss, true);
-                match wifi_ie::monitor_on_qnx_with_bss_and_internet(
+                match wifi_ie::monitor_on_qnx_with_signals(
                     bt_mac,
                     device_id,
                     &monitor_active,
                     Some(&monitor_bss),
                     applied_internet,
+                    initial_snapshot,
+                    Some(standby.as_ref()),
+                    Some(standby_wake_epoch.as_ref()),
+                    Some(media_active.as_ref()),
                 ) {
                     Ok(()) => {
                         // Clean shutdown requested via monitor_active=false.
@@ -346,7 +360,13 @@ fn main() -> std::io::Result<()> {
             }
             let device_id =
                 wifi_ie::parse_mac(&config.device_id).map_err(std::io::Error::other)?;
-            wifi_ie_guard = Some(WifiIeGuard::start(config.bt_mac, device_id)?);
+            wifi_ie_guard = Some(WifiIeGuard::start(
+                config.bt_mac,
+                device_id,
+                receiver.standby_flag(),
+                receiver.standby_wake_epoch_flag(),
+                receiver.media_active_flag(),
+            )?);
         }
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
         let auth_factory = || auth_source.make_auth();

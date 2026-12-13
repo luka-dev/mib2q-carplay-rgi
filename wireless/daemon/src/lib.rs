@@ -497,7 +497,11 @@ impl BssGate {
     fn poll(&mut self, bss_ready: Option<&std::sync::atomic::AtomicBool>, standby: bool) -> BssEdge {
         let ready = !Self::is_waiting(bss_ready, standby);
         if !ready {
-            self.standby_wait = standby;
+            if standby {
+                self.standby_wait = true;
+            } else if self.was_ready {
+                self.standby_wait = false;
+            }
             if self.was_ready {
                 self.was_ready = false;
                 self.logged_wait = true;
@@ -4055,6 +4059,16 @@ mod tests {
         let mut cold = BssGate::new(None, true);
         assert!(cold.poll(None, true) == BssEdge::StillWaiting);
         assert!(cold.poll(None, false) == BssEdge::BecameReady);
+        // Standby wake while wifi_ie holds bss_ready=false to restore Custom IE/WMM/TX power
+        // must keep woke_from_standby() true until bss_ready returns true.
+        flag.store(true, std::sync::atomic::Ordering::Release);
+        assert!(gate.poll(Some(&flag), false) == BssEdge::Ready);
+        assert!(gate.poll(Some(&flag), true) == BssEdge::Stopped);
+        flag.store(false, std::sync::atomic::Ordering::Release);
+        assert!(gate.poll(Some(&flag), false) == BssEdge::StillWaiting);
+        flag.store(true, std::sync::atomic::Ordering::Release);
+        assert!(gate.poll(Some(&flag), false) == BssEdge::BecameReady);
+        assert!(gate.woke_from_standby());
     }
 
     #[test]

@@ -34,6 +34,7 @@
 #define CARPLAY_DIO_SYMBOLS_IMPL
 #include "dio_symbols.h"
 #ifdef MHI2Q_BRIDGE_STOCK210
+#include <errno.h>
 #include <stdlib.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -1907,10 +1908,36 @@ static void *post_start_event(void *arg)
 #endif
 
 #ifdef MHI2Q_BRIDGE_STOCK210
-/* Factory CProcessHandler also kills a responder it did not start. Whenever
- * wireless_runtime supervises mdnsd (in wireless mode OR during a wired
- * session while wireless_runtime is alive), keep the shared responder alive so
- * wired sessions never tear down mDNS and spawn a duplicate mdnsd. */
+static int parse_mdns_marker(const char *buf, pid_t *owner_out, pid_t *mdns_out)
+{
+    char *end = NULL;
+    long owner;
+    if (!buf || !owner_out || !mdns_out) return 0;
+    *owner_out = 0;
+    *mdns_out = 0;
+    errno = 0;
+    owner = strtol(buf, &end, 10);
+    if (errno != 0 || end == buf || owner <= 1) return 0;
+    if (*end != '\0' && *end != '\n' && *end != '\r' && *end != ' ' && *end != '\t')
+        return 0;
+    *owner_out = (pid_t)owner;
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') ++end;
+    if (*end != '\0') {
+        char *end2 = NULL;
+        errno = 0;
+        long mpid = strtol(end, &end2, 10);
+        if (errno == 0 && end2 != end && mpid > 1 &&
+            (*end2 == '\0' || *end2 == '\n' || *end2 == '\r' || *end2 == ' ' || *end2 == '\t')) {
+            *mdns_out = (pid_t)mpid;
+        }
+    }
+    return 1;
+}
+
+/* Factory CProcessHandler stops mdnsd on teardown. When wireless_runtime owns
+ * the shared responder, protect ONLY wireless_runtime's own mdnsd PID (never a
+ * separate mdnsd instance spawned by a wired dio_manager session, which must
+ * be allowed to terminate cleanly on wired teardown instead of leaking). */
 static int managed_mdns_target(pid_t pid, int signo, uintptr_t caller,
                                int (*real_kill)(pid_t, int))
 {
@@ -1923,32 +1950,49 @@ static int managed_mdns_target(pid_t pid, int signo, uintptr_t caller,
     const char *mode = getenv("CARPLAY_DIO_OWNER_MODE");
     const char *managed = getenv("CP_MDNS_MANAGED");
     const char *binary = getenv("CP_MDNS_BINARY");
-    int active_managed = CAPTURE_ENABLED() && mode && !strcmp(mode, "wireless") &&
-                         managed && !strcmp(managed, "1") && binary && binary[0] == '/';
-    if (!active_managed) {
-        const char *marker = getenv("CP_MDNS_MARKER");
-        if (!marker || !marker[0]) marker = "/tmp/carplay_mdns_managed";
-        int mfd = open(marker, O_RDONLY);
-        if (mfd >= 0) {
-            char mbuf[32];
-            ssize_t mn = read(mfd, mbuf, sizeof(mbuf) - 1);
-            close(mfd);
-            if (mn > 0) {
-                mbuf[mn] = 0;
-                long owner = strtol(mbuf, NULL, 10);
-                if (owner > 1 && real_kill && real_kill((pid_t)owner, 0) == 0) {
-                    active_managed = 1;
-                    if (!binary || binary[0] != '/') binary = "/mnt/app/armle/usr/sbin/mdnsd";
-                }
+    int wireless_managed = CAPTURE_ENABLED() && mode && !strcmp(mode, "wireless") &&
+                           managed && !strcmp(managed, "1") && binary && binary[0] == '/';
+
+    pid_t marker_owner = 0;
+    pid_t marker_mdns = 0;
+    const char *marker = getenv("CP_MDNS_MARKER");
+    if (!marker || !marker[0]) marker = "/tmp/carplay_mdns_managed";
+    int mfd = open(marker, O_RDONLY);
+    if (mfd >= 0) {
+        char mbuf[64];
+        ssize_t mn = read(mfd, mbuf, sizeof(mbuf) - 1);
+        close(mfd);
+        if (mn > 0) {
+            mbuf[mn] = 0;
+            pid_t parsed_owner = 0, parsed_mdns = 0;
+            if (parse_mdns_marker(mbuf, &parsed_owner, &parsed_mdns) &&
+                real_kill && real_kill(parsed_owner, 0) == 0) {
+                marker_owner = parsed_owner;
+                marker_mdns = parsed_mdns;
             }
         }
     }
-    if (!active_managed || !binary || binary[0] != '/') return 0;
+
+    if (!wireless_managed && marker_owner <= 1) return 0;
+    if (!binary || binary[0] != '/') binary = "/mnt/app/armle/usr/sbin/mdnsd";
+
+    if (marker_mdns > 1 && pid != marker_mdns) return 0;
 
     char path[80];
     snprintf(path, sizeof(path), "/proc/%ld/as", (long)pid);
     int fd = open(path, O_RDONLY);
     if (fd < 0) return 0;
+    if (!wireless_managed && marker_mdns <= 1) {
+        /* 1-line marker fallback in wired mode: only spare a foreground mdnsd
+         * child directly owned by wireless_runtime, never wired dio's own mdnsd. */
+        procfs_info pinfo;
+        memset(&pinfo, 0, sizeof(pinfo));
+        if (devctl(fd, DCMD_PROC_INFO, &pinfo, sizeof(pinfo), NULL) != 0 ||
+            pinfo.parent != marker_owner) {
+            close(fd);
+            return 0;
+        }
+    }
     union { procfs_debuginfo info; char bytes[sizeof(procfs_debuginfo)+1024]; } debug;
     memset(&debug, 0, sizeof(debug));
     int result = devctl(fd, DCMD_PROC_MAPDEBUG_BASE, &debug, sizeof(debug), NULL);
@@ -1960,11 +2004,14 @@ static int managed_mdns_target(pid_t pid, int signo, uintptr_t caller,
 MHI2Q_BRIDGE_EXPORT int kill(pid_t pid, int signo)
 {
     static int (*real)(pid_t, int);
+    int saved_errno = errno;
     if (!real) real = (int (*)(pid_t, int))dlsym(RTLD_NEXT, "kill");
     if (managed_mdns_target(pid, signo, (uintptr_t)__builtin_return_address(0), real)) {
         CAPTURE_TRACE("[dio-capture] runtime-managed mDNS stop delegated\n");
+        errno = saved_errno;
         return 0;
     }
+    errno = saved_errno;
     return real ? real(pid, signo) : -1;
 }
 #endif

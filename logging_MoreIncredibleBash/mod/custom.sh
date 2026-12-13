@@ -94,8 +94,8 @@ run btstack_mem.txt pidin -p btstack mem
 run wireless_daemon.txt pidin -p wireless-daemon arguments
 # Wireless AP state (read-only queries only; never scan channels; redact PSK)
 {
-    echo "=== bss_status ==="
-    uaputl -i uap0 bss_status 2>&1 || true
+    echo "=== sys_cfg_bss_status ==="
+    uaputl -i uap0 sys_cfg_bss_status 2>&1 || true
     echo "=== sta_list ==="
     uaputl -i uap0 sta_list 2>&1 || true
     echo "=== sys_cfg_custom_ie ==="

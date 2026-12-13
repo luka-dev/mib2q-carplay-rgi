@@ -65,7 +65,7 @@ static hook_result_t semantic_send(const uint8_t *frame,size_t size) {
 #endif
 
 #define MAX_MODULES 16
-#define INJECT_QUEUE_CAPACITY 8
+#define INJECT_QUEUE_CAPACITY 16
 #define INJECT_FRAME_CAPACITY 512
 #define INJECT_SHUTDOWN_WAIT_MS 500
 /* True only for the main dio_manager process.  dio_manager exec()s helper processes that
@@ -222,15 +222,33 @@ static void inject_deadline_after_ms(struct timespec* deadline, long ms) {
     }
 }
 
+static bool inject_worker_sleep_ms(long ms) {
+    struct timespec deadline;
+    int wait_rc = 0;
+    bool shutdown;
+
+    inject_deadline_after_ms(&deadline, ms);
+    pthread_mutex_lock(&g_inject_lock);
+    while (!g_inject_shutdown && wait_rc != ETIMEDOUT) {
+        wait_rc = pthread_cond_timedwait(&g_inject_cond, &g_inject_lock, &deadline);
+        if (wait_rc != 0 && wait_rc != ETIMEDOUT && wait_rc != EINTR) break;
+    }
+    shutdown = g_inject_shutdown;
+    pthread_mutex_unlock(&g_inject_lock);
+    return !shutdown;
+}
+
 static void* inject_worker_main(void* arg) {
+    uint32_t last_send_ok_gen = 0;
+    uint32_t last_link_err_gen = 0;
     (void)arg;
     LOG_INFO(LOG_MODULE, "iAP2 injection worker started");
     for (;;) {
         inject_item_t item;
-        void* iap = NULL;
-        int (*send_iap2)(void*, int, const void*, int) = NULL;
-        int (*release_iap)(void*) = NULL;
-        int ret;
+        unsigned int attempt = 0;
+        int ret = -1;
+        bool dropped = false;
+        bool aborted = false;
 
         pthread_mutex_lock(&g_inject_lock);
         while (!g_inject_shutdown && g_inject_count == 0)
@@ -244,41 +262,78 @@ static void* inject_worker_main(void* arg) {
         --g_inject_count;
         pthread_mutex_unlock(&g_inject_lock);
 
-        /* Revalidate immediately before sending.  A queued frame from an old
-         * phone generation is simply discarded after Identify/reconnect. */
-        ensure_fw_lock_init();
-        pthread_mutex_lock(&g_fw.lock);
-        if (!g_fw.shutting_down && g_fw.initialized &&
-            g_fw.ctx.inject.valid &&
-            g_fw.ctx.inject.generation == item.generation &&
-            g_fw.ctx.inject.link_session == item.link_session &&
-            g_fw.cinemo_iap && g_fw.cinemo_iap_owner_pid == (int)getpid() &&
-            g_fw.real_iap_send_iap2 && g_fw.real_iap_addref &&
-            g_fw.real_iap_release) {
-            iap = g_fw.cinemo_iap;
-            g_fw.real_iap_addref(iap);
-            send_iap2 = g_fw.real_iap_send_iap2;
-            release_iap = g_fw.real_iap_release;
-        }
-        pthread_mutex_unlock(&g_fw.lock);
+        for (;;) {
+            void* iap = NULL;
+            int (*send_iap2)(void*, int, const void*, int) = NULL;
+            int (*release_iap)(void*) = NULL;
+            long delay_ms;
 
-        if (!iap) {
+            /* Revalidate immediately before every attempt.  A queued frame from
+             * an old phone generation is simply discarded after Identify/reconnect. */
+            ensure_fw_lock_init();
+            pthread_mutex_lock(&g_fw.lock);
+            if (!g_fw.shutting_down && g_fw.initialized &&
+                g_fw.ctx.inject.valid &&
+                g_fw.ctx.inject.generation == item.generation &&
+                g_fw.ctx.inject.link_session == item.link_session &&
+                g_fw.cinemo_iap && g_fw.cinemo_iap_owner_pid == (int)getpid() &&
+                g_fw.real_iap_send_iap2 && g_fw.real_iap_addref &&
+                g_fw.real_iap_release) {
+                iap = g_fw.cinemo_iap;
+                g_fw.real_iap_addref(iap);
+                send_iap2 = g_fw.real_iap_send_iap2;
+                release_iap = g_fw.real_iap_release;
+            }
+            pthread_mutex_unlock(&g_fw.lock);
+
+            if (!iap) {
+                dropped = true;
+                break;
+            }
+
+            /* No hook/framework lock is held across the stock synchronous call. */
+            ret = send_iap2(iap, (int)item.link_session, item.frame, (int)item.len);
+            release_iap(iap);
+
+            if (ret == 0) {
+                last_send_ok_gen = item.generation;
+                break;
+            }
+
+            delay_ms = inject_not_ready_retry_delay_ms(
+                ret, attempt, item.generation, last_send_ok_gen, last_link_err_gen);
+            if (delay_ms <= 0L) {
+                if (ret != INJECT_CINEMO_RC_NOT_READY) {
+                    last_link_err_gen = item.generation;
+                }
+                break;
+            }
+
+            ++attempt;
+            if (!inject_worker_sleep_ms(delay_ms)) {
+                aborted = true;
+                break;
+            }
+        }
+
+        if (aborted) break;
+
+        if (dropped) {
             /* WARN: never expected in a live session (a lost StartListUpdates
              * or call command), so it must reach the log without carplay_verbose. */
             LOG_WARN(LOG_MODULE,
                      "Dropped stale semantic frame gen=%u session=%u len=%u",
                      (unsigned)item.generation, (unsigned)item.link_session,
                      (unsigned)item.len);
-            continue;
-        }
-
-        /* No hook/framework lock is held across the stock synchronous call. */
-        ret = send_iap2(iap, (int)item.link_session, item.frame, (int)item.len);
-        release_iap(iap);
-        if (ret != 0) {
+        } else if (ret != 0) {
             LOG_WARN(LOG_MODULE,
-                     "Stock ICinemoIAP::SendIAP2 failed session=%u len=%u rc=%d",
-                     (unsigned)item.link_session, (unsigned)item.len, ret);
+                     "Stock ICinemoIAP::SendIAP2 failed session=%u len=%u rc=%d attempts=%u",
+                     (unsigned)item.link_session, (unsigned)item.len, ret,
+                     attempt + 1u);
+        } else if (attempt > 0) {
+            LOG_INFO(LOG_MODULE,
+                     "Injected semantic frame via stock SendIAP2 session=%u len=%u (after %u retries)",
+                     (unsigned)item.link_session, (unsigned)item.len, attempt);
         } else {
             LOG_INFO(LOG_MODULE,
                      "Injected semantic frame via stock SendIAP2 session=%u len=%u",

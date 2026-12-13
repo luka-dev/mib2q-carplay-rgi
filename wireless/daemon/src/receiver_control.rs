@@ -680,13 +680,18 @@ enum Command {
 pub struct PolicySender {
     commands: Sender<Command>,
     standby: Arc<AtomicBool>,
+    standby_wake_epoch: Arc<AtomicU32>,
 }
 
 impl PolicySender {
     /// MMI power standby (DSIPowerManagement not ON/ON_TEL) as published by Java.
     /// Returns true when the value changed.
     pub fn set_standby(&self, standby: bool) -> bool {
-        self.standby.swap(standby, Ordering::AcqRel) != standby
+        let prev = self.standby.swap(standby, Ordering::AcqRel);
+        if prev && !standby {
+            self.standby_wake_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        prev != standby
     }
 
     pub fn set_policy(&self, flags: u8) {
@@ -730,6 +735,7 @@ pub struct ReceiverWorker {
     forgotten_peers: Receiver<String>,
     wakes: Receiver<()>,
     standby: Arc<AtomicBool>,
+    standby_wake_epoch: Arc<AtomicU32>,
 }
 
 impl ReceiverWorker {
@@ -1237,6 +1243,7 @@ impl ReceiverWorker {
             forgotten_peers,
             wakes,
             standby: Arc::new(AtomicBool::new(false)),
+            standby_wake_epoch: Arc::new(AtomicU32::new(0)),
         }
     }
 
@@ -1244,6 +1251,7 @@ impl ReceiverWorker {
         PolicySender {
             commands: self.commands.clone(),
             standby: self.standby.clone(),
+            standby_wake_epoch: self.standby_wake_epoch.clone(),
         }
     }
 
@@ -1251,6 +1259,18 @@ impl ReceiverWorker {
     /// DNS-SD probes, RFCOMM admission) must not spawn dio_manager with uap0 down.
     pub fn is_standby(&self) -> bool {
         self.standby.load(Ordering::Acquire)
+    }
+
+    pub fn standby_flag(&self) -> Arc<AtomicBool> {
+        self.standby.clone()
+    }
+
+    pub fn standby_wake_epoch_flag(&self) -> Arc<AtomicU32> {
+        self.standby_wake_epoch.clone()
+    }
+
+    pub fn media_active_flag(&self) -> Arc<AtomicBool> {
+        self.media_active.clone()
     }
 
     /// Fence all in-flight and queued `Start` results/phases from a prior graft
@@ -1512,7 +1532,8 @@ mod tests {
             streaming:Arc::new(AtomicBool::new(false)),
             active_media_peer:Arc::new(std::sync::Mutex::new(None)),
             events,peeked:std::sync::Mutex::new(None),renamed_peers,forgotten_peers,wakes,
-            standby:Arc::new(AtomicBool::new(false)),thread:None};
+            standby:Arc::new(AtomicBool::new(false)),
+            standby_wake_epoch:Arc::new(AtomicU32::new(0)),thread:None};
         tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
         assert_eq!(worker.try_outgoing(),Some((7,vec![2])));
         tx.send((7,3,vec![3])).unwrap();worker.delivery_epoch.store(4,Ordering::Release);
