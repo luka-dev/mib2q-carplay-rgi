@@ -178,6 +178,26 @@ static inline void inject_unlink(injection_ctx_t* inj) {
     inj->valid = false;
 }
 
+/* Cinemo ICinemoIAP::SendIAP2 returns rc=13 during the 15-80 ms window after
+ * 0xAA05 (AuthComplete) before Cinemo finishes its post-auth state transition
+ * (causing wired 0xAD00 StartAppLinks and initial 0xA101 VehicleStatusUpdate
+ * to fail on the first attempt). Retry only rc=13 before any send has succeeded
+ * or hit a terminal link error on this generation. */
+#define INJECT_CINEMO_RC_NOT_READY    13
+#define INJECT_NOT_READY_MAX_RETRIES  4u
+
+static inline long inject_not_ready_retry_delay_ms(int rc, unsigned int attempt,
+                                                   uint32_t item_gen,
+                                                   uint32_t last_send_ok_gen,
+                                                   uint32_t last_link_err_gen) {
+    static const long delays_ms[INJECT_NOT_READY_MAX_RETRIES] = { 50L, 100L, 150L, 250L };
+    if (rc != INJECT_CINEMO_RC_NOT_READY) return 0L;
+    if (attempt >= INJECT_NOT_READY_MAX_RETRIES) return 0L;
+    if (last_send_ok_gen != 0u && last_send_ok_gen == item_gen) return 0L;
+    if (last_link_err_gen != 0u && last_link_err_gen == item_gen) return 0L;
+    return delays_ms[attempt];
+}
+
 /* Hook Context */
 struct hook_context {
     msg_direction_t direction;

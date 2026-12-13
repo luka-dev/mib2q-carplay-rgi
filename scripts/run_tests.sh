@@ -12,7 +12,7 @@ trap 'rm -rf "$OUT"' EXIT
 
 printf '%-32s ' spatial_downmix_test
 cc -std=c99 -O2 -Wall -Wextra -Werror -Ihook \
-    tests/spatial_downmix_test.c hook/audio/spatial_downmix.c -o "$OUT/downmix"
+    tests/spatial_downmix_test.c hook/audio/spatial_downmix.c -lm -o "$OUT/downmix"
 "$OUT/downmix" && echo OK
 
 printf '%-32s ' stereo_upmix_test
@@ -131,6 +131,91 @@ cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 "$OUT/wireless_semantic"
 printf '%-32s ' si_guard_layout_test
 python3 wireless/si/test_si_guard_layout.py
+
+printf '%-32s ' file_mfi_shim_test
+OPENSSL_HINT="$(brew --prefix openssl 2>/dev/null || true)"
+if [ -n "$OPENSSL_HINT" ] && [ -d "$OPENSSL_HINT/include/openssl" ]; then
+    OPENSSL_CPPFLAGS="-I$OPENSSL_HINT/include"
+    OPENSSL_LDFLAGS="-L$OPENSSL_HINT/lib"
+elif [ -d /usr/include/openssl ]; then
+    OPENSSL_CPPFLAGS=""
+    OPENSSL_LDFLAGS=""
+else
+    echo "missing OpenSSL headers for file_mfi_shim_test" >&2
+    exit 1
+fi
+export OPENSSL_CONF=/dev/null
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 \
+    -out "$OUT/fm_rsa.pem" 2>/dev/null
+openssl req -new -x509 -key "$OUT/fm_rsa.pem" -subj "/CN=MHI2Q file MFi test" \
+    -days 1 -sha256 -outform DER -out "$OUT/fm_rsa_cert.der" 2>/dev/null
+openssl pkey -in "$OUT/fm_rsa.pem" -outform DER -out "$OUT/fm_rsa_key.der" 2>/dev/null
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+    -outform DER -out "$OUT/fm_ec2.der" 2>/dev/null
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
+    -outform DER -out "$OUT/fm_rsa2048.der" 2>/dev/null
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 \
+    -out "$OUT/fm_ec384.pem" 2>/dev/null
+openssl req -new -x509 -key "$OUT/fm_ec384.pem" -subj "/CN=MHI2Q P-384 test" \
+    -days 1 -sha256 -outform DER -out "$OUT/fm_ec384_cert.der" 2>/dev/null
+cc -std=c11 -O1 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -Iwireless/daemon/src \
+    -c wireless/daemon/src/file_mfi.c -o "$OUT/file_mfi.o"
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
+    -fsanitize=address,undefined $OPENSSL_CPPFLAGS -Iwireless/daemon/src \
+    tests/file_mfi_shim_test.c "$OUT/file_mfi.o" \
+    $OPENSSL_LDFLAGS -lcrypto -lpthread -ldl -o "$OUT/file_mfi_shim"
+if [ -n "$OPENSSL_HINT" ]; then
+    if [ -f "$OPENSSL_HINT/lib/libcrypto.dylib" ]; then
+        export FILE_MFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.dylib"
+    else
+        export FILE_MFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.so"
+    fi
+fi
+"$OUT/file_mfi_shim" tests/carplay_lab/fixtures/diplay_mfi \
+    "$OUT/fm_rsa_key.der" "$OUT/fm_rsa_cert.der" "$OUT/fm_ec2.der" "$OUT/fm_rsa2048.der" \
+    "$OUT/fm_ec384_cert.der"
+unset FILE_MFI_LIBCRYPTO
+
+printf '%-32s ' file_mfi_hook_test
+cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -fPIC \
+    -DENABLE_LOGGING=0 -Ihook -Iwireless/daemon/src \
+    -c hook/wireless/mfi_file.c -o "$OUT/mfi_file.o"
+for symbol in APSMFiPlatform_CreateSignature APSMFiPlatform_CopyCertificate \
+    SHA1_Init_compat SHA1_Update_compat SHA1_Final_compat; do
+    nm -g "$OUT/mfi_file.o" | grep -q "$symbol\$" || {
+        echo "missing hook interposer $symbol" >&2; exit 1; }
+done
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations -fPIC -shared \
+    $OPENSSL_CPPFLAGS tests/file_mfi_hook_stock.c \
+    $OPENSSL_LDFLAGS -lcrypto -o "$OUT/libstock_mfi.so"
+cc -std=c11 -O1 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -DENABLE_LOGGING=0 -DMFI_FILE_TEST_STOCK_LIB \
+    -Ihook -Iwireless/daemon/src -c hook/wireless/mfi_file.c -o "$OUT/mfi_file_asan.o"
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-declarations \
+    -fsanitize=address,undefined $OPENSSL_CPPFLAGS \
+    -Ihook -Iwireless/daemon/src tests/file_mfi_hook_test.c \
+    "$OUT/mfi_file_asan.o" "$OUT/file_mfi.o" \
+    $OPENSSL_LDFLAGS -L"$OUT" -lstock_mfi -Wl,-rpath,"$OUT" -lcrypto -lpthread -ldl \
+    -o "$OUT/file_mfi_hook_test"
+if [ -n "$OPENSSL_HINT" ]; then
+    if [ -f "$OPENSSL_HINT/lib/libcrypto.dylib" ]; then
+        export FILE_MFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.dylib"
+    else
+        export FILE_MFI_LIBCRYPTO="$OPENSSL_HINT/lib/libcrypto.so"
+    fi
+fi
+export MFI_FILE_STOCK_LIB="$OUT/libstock_mfi.so"
+env "CP_MFI_CERT_FILE=$PWD/tests/carplay_lab/fixtures/diplay_mfi/certificate.p7b" \
+    "CP_MFI_KEY_FILE=$PWD/tests/carplay_lab/fixtures/diplay_mfi/identity.pk8" \
+    "$OUT/file_mfi_hook_test" ec-active
+env "CP_MFI_CERT_FILE=$OUT/fm_rsa_cert.der" "CP_MFI_KEY_FILE=$OUT/fm_rsa_key.der" \
+    "$OUT/file_mfi_hook_test" rsa-active
+env -u CP_MFI_CERT_FILE -u CP_MFI_KEY_FILE "$OUT/file_mfi_hook_test" inactive
+env -u CP_MFI_KEY_FILE "CP_MFI_CERT_FILE=$PWD/tests/carplay_lab/fixtures/diplay_mfi/certificate.p7b" \
+    "$OUT/file_mfi_hook_test" partial
+unset MFI_FILE_STOCK_LIB FILE_MFI_LIBCRYPTO
+
 printf '%-32s ' coverart_stream_test
 cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror -Ihook \
     tests/coverart_stream_test.c hook/coverart/coverart_stream.c \

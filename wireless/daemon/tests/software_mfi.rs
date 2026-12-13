@@ -36,6 +36,9 @@ fn config() -> Config {
         pairing_id: Some("TEST_ONLY_PI".into()),
         source_version: "210.81".into(),
         vehicle_engine: iap2_csm::messages::identification::EngineType::Gas,
+        language: "en".into(),
+        supported_languages: vec!["en".into()],
+        vehicle_display_name: "Audi".into(),
     }
 }
 fn availability() -> Vec<u8> {

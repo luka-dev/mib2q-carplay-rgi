@@ -5,6 +5,7 @@
 #include "audio/spatial_downmix.h"
 
 #include <assert.h>
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -187,6 +188,69 @@ static void test_f32_reorder_and_downmix(void)
     assert(memcmp(drop_buf, drop_exp, sizeof(drop_exp)) == 0);
 }
 
+static double measure_hbm_db(double freq_hz, int side)
+{
+    spa_height_bass_mgmt_state_t st;
+    float buf[4096 * 8];
+    const double two_pi = 6.28318530717958647692;
+    size_t i;
+    double sum_sq_out = 0.0, sum_sq_in = 0.0;
+
+    spa_height_bass_mgmt_reset(&st);
+    memset(buf, 0, sizeof(buf));
+    for (i = 0; i < 4096; i++) {
+        float s = (float)(0.5 * sin(two_pi * freq_hz * (double)i / 48000.0));
+        buf[i * 8 + 6 + side] = s;
+    }
+    assert(spa_height_bass_mgmt_5_1_2_f32(&st, buf, 4096) == 4096u * 8u);
+    /* Measure settled second half (frames 2048..4095) and verify channel isolation */
+    for (i = 2048; i < 4096; i++) {
+        const float *f = buf + i * 8;
+        float expected_h = (float)(0.5 * sin(two_pi * freq_hz * (double)i / 48000.0));
+        assert(f[6 + side] == expected_h); /* TopL/TopR untouched */
+        assert(f[1 - side] == 0.0f);       /* opposite front untouched */
+        assert(f[2] == 0.0f && f[3] == 0.0f && f[4] == 0.0f && f[5] == 0.0f);
+        assert(f[6 + (1 - side)] == 0.0f);
+        sum_sq_out += (double)f[side] * (double)f[side];
+        sum_sq_in  += (double)expected_h * (double)expected_h;
+    }
+    return 10.0 * log10((sum_sq_out + 1e-30) / sum_sq_in);
+}
+
+static void test_height_bass_mgmt(void)
+{
+    spa_height_bass_mgmt_state_t st;
+    float nan_frame[8] = { 0.25f, -0.25f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f / 0.0f, 0.0f };
+    float clean_frame[8] = { 0.1f, 0.2f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    double db80, db150, db450, db1000, db1500, db2000, db4000;
+
+    assert(spa_height_bass_mgmt_5_1_2_f32(0, clean_frame, 1) == 0);
+    assert(spa_height_bass_mgmt_5_1_2_f32(&st, 0, 1) == 0);
+
+    db80   = measure_hbm_db(80.0,   0);
+    db150  = measure_hbm_db(150.0,  1);
+    db450  = measure_hbm_db(450.0,  0);
+    db1000 = measure_hbm_db(1000.0, 1);
+    db1500 = measure_hbm_db(1500.0, 0);
+    db2000 = measure_hbm_db(2000.0, 1);
+    db4000 = measure_hbm_db(4000.0, 0);
+
+    assert(db80   > -0.1  && db80   <  0.05);
+    assert(db150  > -0.25 && db150  <  0.05);
+    assert(db450  > -6.2  && db450  < -5.8);  /* exact LR4 -6.0 dB @ 450 Hz */
+    assert(db1000 < -27.5);                   /* > 28 dB ceiling isolation @ 1 kHz */
+    assert(db1500 < -41.5);                   /* > 42 dB isolation @ 1.5 kHz */
+    assert(db2000 < -51.5);                   /* > 52 dB isolation @ 2 kHz */
+    assert(db4000 < -75.0);                   /* > 76 dB isolation @ 4 kHz */
+
+    /* Non-finite TopL must not poison filter state or L output */
+    spa_height_bass_mgmt_reset(&st);
+    assert(spa_height_bass_mgmt_5_1_2_f32(&st, nan_frame, 1) == 8);
+    assert(isfinite(nan_frame[0]) && nan_frame[0] == 0.25f);
+    assert(spa_height_bass_mgmt_5_1_2_f32(&st, clean_frame, 1) == 8);
+    assert(isfinite(clean_frame[0]) && clean_frame[0] == 0.1f);
+}
+
 int main(void)
 {
     int16_t sink = 0;
@@ -213,5 +277,6 @@ int main(void)
     test_reorder_then_downmix();
     test_cookie_resolved_pcm_kind();
     test_f32_reorder_and_downmix();
+    test_height_bass_mgmt();
     return 0;
 }

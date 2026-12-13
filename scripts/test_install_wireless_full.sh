@@ -8,9 +8,10 @@
 #   6) CN K1004 with an unsupported btstack skips wireless cleanly and keeps wired CarPlay
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-PKG_OUT=${PKG_OUT:-$ROOT/build/install_wireless}
-MOD=$PKG_OUT/install_MoreIncredibleBash/mod
-UMOD=$PKG_OUT/uninstall_MoreIncredibleBash/mod
+PKG_OUT=${PKG_OUT:-$ROOT/build/release}
+MOD=$PKG_OUT/install/mod
+UMOD=$PKG_OUT/uninstall/mod
+LMOD=$PKG_OUT/logging/mod
 
 US_APP=${CARPLAY_US_APP:-$ROOT/../../Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/advanced/MU1316-appimg}
 CN_DIR=${CARPLAY_CN_DIR:-$ROOT/build/profile-audit/CN_K1004}
@@ -20,8 +21,8 @@ MCD_STOCK=$ROOT/mcd/mcd.conf.stock
 MP=$(command -v micropython || command -v python3)
 SH=$(command -v mksh || command -v ksh || command -v bash)
 
-[ -f "$MOD/custom.sh" ] && [ -f "$UMOD/custom.sh" ] && [ -d "$MOD/carplay/wireless" ] || {
-    echo "FAIL: missing staged wireless package at $PKG_OUT (run prepare_install.sh build/wireless)"
+[ -f "$MOD/custom.sh" ] && [ -f "$UMOD/custom.sh" ] && [ -f "$LMOD/custom.sh" ] && [ -d "$MOD/carplay/wireless" ] || {
+    echo "FAIL: missing staged release package at $PKG_OUT (run scripts/prepare_install.sh)"
     exit 1
 }
 [ -f "$US_APP/eso/bin/apps/btstack" ] && [ -f "$US_APP/eso/bin/apps/smartphone_integrator" ] || {
@@ -605,6 +606,137 @@ if [ -f "$ACDB_STOCK" ]; then
     run_uninstall || fail amp512 "uninstall after 5.1.2 cycle failed"
     cmp -s "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so" "$US_APP/armle/lib/dll/deva-ctrl-qc.so" || fail amp512 "deva not restored"
     cmp -s "$U/mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb" "$ACDB_STOCK" || fail amp512 "ACDB not restored"
+fi
+
+# ---- 13. Hardware MFi probe + bundled/custom file MFi (/mnt/app/root/hooks/mfi + carplay.env) ----
+MFI_FIX="$ROOT/deploy/mfi"
+if [ -f "$MFI_FIX/certificate.p7b" ] && [ -f "$MFI_FIX/identity.pk8" ]; then
+    make_unit us
+    # 13a. Hardware MFi chip PRESENT + NO /mod/mfi/ -> bundled wireless/mfi is NOT installed!
+    CARPLAY_MFI_PROBE=/bin/true run_install "cat $T/us" || fail mfi "install with hardware MFi chip failed"
+    grep -q "hardware coprocessor detected -> using stock MFi chip" "$T/log" || fail mfi "expected hardware chip log"
+    [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "bundled file MFi installed despite hardware MFi chip"
+    [ ! -e "$U/mnt/persist/carplay/mfi" ] || fail mfi "unexpected /mnt/persist/carplay/mfi"
+    "$SH" -c "unset CP_MFI_CERT_FILE CP_MFI_KEY_FILE; H='$U/mnt/app/root/hooks' . '$U/mnt/app/root/hooks/carplay.env'; env" > "$T/env_nomfi"
+    ! grep -q '^CP_MFI_CERT_FILE=' "$T/env_nomfi" && ! grep -q '^CP_MFI_KEY_FILE=' "$T/env_nomfi" ||
+        fail mfi "carplay.env exported CP_MFI_* on hardware-chip unit"
+
+    # 13b. Hardware MFi chip PRESENT + /mod/mfi/ PRESENT -> skipped, still not installed!
+    mkdir -p "$T/mod/mfi"
+    cp "$MFI_FIX/certificate.p7b" "$MFI_FIX/identity.pk8" "$T/mod/mfi/"
+    CARPLAY_MFI_PROBE=/bin/true run_install "cat $T/us" || fail mfi "hardware-chip install with /mod/mfi failed"
+    grep -q "hardware coprocessor detected -> skipped" "$T/log" || fail mfi "expected hardware chip skip message"
+    [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "custom file MFi installed despite hardware MFi chip"
+    rm -rf "$T/mod/mfi"
+
+    # 13c. Hardware MFi chip ABSENT + NO /mod/mfi/ -> bundled wireless/mfi auto-installed 0700/0600!
+    CARPLAY_MFI_PROBE=/bin/false CARPLAY_MFI_CHECK=/bin/true run_install "cat $T/us" ||
+        fail mfi "hub-less install with bundled MFi failed"
+    grep -q "no hardware coprocessor -> installed bundled file MFi identity" "$T/log" ||
+        fail mfi "expected bundled file MFi auto-install log"
+    [ "$(stat -c '%a' "$U/mnt/app/root/hooks/mfi")" = "700" ] || fail mfi "mfi dir mode != 700"
+    [ "$(stat -c '%a' "$U/mnt/app/root/hooks/mfi/certificate.p7b")" = "600" ] || fail mfi "cert mode != 600"
+    [ "$(stat -c '%a' "$U/mnt/app/root/hooks/mfi/identity.pk8")" = "600" ] || fail mfi "key mode != 600"
+    cmp -s "$U/mnt/app/root/hooks/mfi/certificate.p7b" "$MFI_FIX/certificate.p7b" || fail mfi "bundled cert mismatch"
+    cmp -s "$U/mnt/app/root/hooks/mfi/identity.pk8" "$MFI_FIX/identity.pk8" || fail mfi "bundled key mismatch"
+    [ ! -e "$U/mnt/persist/carplay/mfi" ] || fail mfi "MFi files leaked into /mnt/persist/carplay/mfi"
+    "$SH" -c "unset CP_MFI_CERT_FILE CP_MFI_KEY_FILE; H='$U/mnt/app/root/hooks' . '$U/mnt/app/root/hooks/carplay.env'; env" > "$T/env_mfi"
+    grep -qx "CP_MFI_CERT_FILE=$U/mnt/app/root/hooks/mfi/certificate.p7b" "$T/env_mfi" &&
+        grep -qx "CP_MFI_KEY_FILE=$U/mnt/app/root/hooks/mfi/identity.pk8" "$T/env_mfi" ||
+        fail mfi "carplay.env did not auto-export CP_MFI_* from /mnt/app/root/hooks/mfi"
+
+    # 13d. Hardware MFi chip ABSENT + custom /mod/mfi/ overrides bundled pair
+    mkdir -p "$T/mod/mfi"
+    printf 'custom-cert' > "$T/mod/mfi/certificate.p7b"
+    printf 'custom-key' > "$T/mod/mfi/identity.pk8"
+    CARPLAY_MFI_PROBE=/bin/false CARPLAY_MFI_CHECK=/bin/true run_install "cat $T/us" ||
+        fail mfi "hub-less custom /mod/mfi override failed"
+    grep -q "imported custom MFi identity" "$T/log" || fail mfi "expected custom import log"
+    [ "$(cat "$U/mnt/app/root/hooks/mfi/certificate.p7b")" = "custom-cert" ] || fail mfi "custom cert not installed"
+
+    # 13e. Invalid /mod/mfi/ rejected by --check-mfi without clobbering working pair
+    if CARPLAY_MFI_PROBE=/bin/false CARPLAY_MFI_CHECK=/bin/false run_install "cat $T/us"; then
+        fail mfi "invalid /mod/mfi pair should have been rejected"
+    fi
+    grep -q "FAILED invalid or mismatched MFi identity" "$T/log" || fail mfi "expected check-mfi failure message"
+    [ "$(cat "$U/mnt/app/root/hooks/mfi/certificate.p7b")" = "custom-cert" ] || fail mfi "failed import clobbered cert"
+    rm -rf "$T/mod/mfi"
+
+    # 13f. Hub-less reinstall without /mod/mfi/ and reset-pairings preserve existing custom pair
+    CARPLAY_MFI_PROBE=/bin/false run_install "cat $T/us" || fail mfi "hub-less reinstall without /mod/mfi failed"
+    [ "$(cat "$U/mnt/app/root/hooks/mfi/certificate.p7b")" = "custom-cert" ] || fail mfi "reinstall overwrote custom cert"
+    CARPLAY_PERSIST_WRITER=/bin/true CARPLAY_SAVE_WAIT=0 "$SH" "$T/mod/custom.sh" reset-pairings > "$T/log" 2>&1 ||
+        fail mfi "reset-pairings failed"
+    [ "$(cat "$U/mnt/app/root/hooks/mfi/certificate.p7b")" = "custom-cert" ] || fail mfi "reset-pairings wiped cert"
+
+    # 13g. Half-pair /mod/mfi/ warns without overwriting working pair
+    mkdir -p "$T/mod/mfi"
+    cp "$MFI_FIX/certificate.p7b" "$T/mod/mfi/"
+    CARPLAY_MFI_PROBE=/bin/false run_install "cat $T/us" || fail mfi "half-pair install failed"
+    grep -q "holds only one MFi file" "$T/log" || fail mfi "half-pair WARN missing"
+    [ "$(cat "$U/mnt/app/root/hooks/mfi/identity.pk8")" = "custom-key" ] || fail mfi "half-pair clobbered key"
+    rm -rf "$T/mod/mfi"
+
+    # 13h. Hardware MFi chip later retrofitted -> removes old /mnt/app/root/hooks/mfi and uses stock chip!
+    CARPLAY_MFI_PROBE=/bin/true run_install "cat $T/us" || fail mfi "retrofit hardware chip install failed"
+    grep -q "removed unused file MFi identity" "$T/log" || fail mfi "expected cleanup log on hardware chip retrofit"
+    [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "stale /mnt/app/root/hooks/mfi survived hardware chip detection"
+
+    # 13i. Standalone uninstall removes /mnt/app/root/hooks/mfi completely
+    CARPLAY_MFI_PROBE=/bin/false CARPLAY_MFI_CHECK=/bin/true run_install "cat $T/us" ||
+        fail mfi "setup for standalone uninstall failed"
+    [ -f "$U/mnt/app/root/hooks/mfi/certificate.p7b" ] || fail mfi "setup bundled cert missing"
+    run_uninstall || fail mfi "standalone uninstall failed"
+    [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "standalone uninstall left /mnt/app/root/hooks/mfi"
+
+    # 13j. Main installer uninstall action also removes /mnt/app/root/hooks/mfi
+    make_unit us
+    CARPLAY_MFI_PROBE=/bin/false CARPLAY_MFI_CHECK=/bin/true run_install "cat $T/us" ||
+        fail mfi "setup for main uninstall failed"
+    [ -f "$U/mnt/app/root/hooks/mfi/certificate.p7b" ] || fail mfi "setup bundled cert missing"
+    CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP "$SH" "$T/mod/custom.sh" uninstall > "$T/log" 2>&1 ||
+        fail mfi "main installer uninstall failed"
+    [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "main installer uninstall left /mnt/app/root/hooks/mfi"
+
+    # 13k. Probe exec failure (rc 127) stays unknown and must NOT auto-install file MFi
+    make_unit us
+    CARPLAY_MFI_PROBE=/nonexistent/mfi_probe CARPLAY_MFI_CHECK=/bin/true run_install "cat $T/us" ||
+        fail mfi "install with unreadable probe failed"
+    [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "rc 127 probe wrongly installed bundled file MFi"
+
+    # 13l. Corrupted existing /mnt/app/root/hooks/mfi on hub-less unit is auto-healed from bundled pair
+    mkdir -p "$U/mnt/app/root/hooks/mfi"
+    printf 'corrupt-cert' > "$U/mnt/app/root/hooks/mfi/certificate.p7b"
+    printf 'corrupt-key' > "$U/mnt/app/root/hooks/mfi/identity.pk8"
+    cat > "$T/check_mfi_real.sh" <<EOF
+#!/bin/sh
+cmp -s "\$CP_MFI_CERT_FILE" "$MFI_FIX/certificate.p7b" && cmp -s "\$CP_MFI_KEY_FILE" "$MFI_FIX/identity.pk8"
+EOF
+    chmod 755 "$T/check_mfi_real.sh"
+    CARPLAY_MFI_PROBE=/bin/false CARPLAY_MFI_CHECK="$T/check_mfi_real.sh" run_install "cat $T/us" ||
+        fail mfi "hub-less auto-heal of corrupted MFi pair failed"
+    cmp -s "$U/mnt/app/root/hooks/mfi/certificate.p7b" "$MFI_FIX/certificate.p7b" ||
+        fail mfi "corrupted cert was not replaced by bundled pair"
+    cmp -s "$U/mnt/app/root/hooks/mfi/identity.pk8" "$MFI_FIX/identity.pk8" ||
+        fail mfi "corrupted key was not replaced by bundled pair"
+    rm -f "$T/check_mfi_real.sh"
+fi
+
+# Verify release ZIP archives have flat mod/ at root (no outer *_MoreIncredibleBash wrapper)
+STAMP=$(sed -n 's/^stamp=//p' "$MOD/carplay/build_info.txt")
+if [ -n "$STAMP" ] && [ -f "$ROOT/build/install_${STAMP}.zip" ]; then
+    python3 - "$ROOT/build" "$STAMP" <<'PYZIP'
+import sys, zipfile
+from pathlib import Path
+bdir, stamp = Path(sys.argv[1]), sys.argv[2]
+for kind in ("install", "uninstall", "logging"):
+    zp = bdir / f"{kind}_{stamp}.zip"
+    assert zp.is_file(), f"missing {zp}"
+    with zipfile.ZipFile(zp) as z:
+        names = z.namelist()
+    assert "mod/custom.sh" in names and "mod/command.sh" in names, (kind, names[:10])
+    assert all(n.startswith("mod/") for n in names), (kind, [n for n in names if not n.startswith("mod/")][:5])
+PYZIP
 fi
 
 echo "Unified full M.I.B. wireless+wired installer/uninstaller E2E ($SH): PASS"

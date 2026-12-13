@@ -14,8 +14,34 @@ fi
 export IPL_CONFIG_DIR="${IPL_CONFIG_DIR:-/etc/eso/production}"
 export IPL_CONFIG_DIR_DIO_MANAGER="${IPL_CONFIG_DIR_DIO_MANAGER:-$IPL_CONFIG_DIR}"
 export CP_SI_CONTROL="${CP_SI_CONTROL:-/tmp/carplay_si_control.sock}"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-${CP_WIRELESS_LIB_PATH:-/mnt/app/root/lib-target:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/lib/dll:/mnt/app/armle/usr/lib}}"
 
 WLOG=${CP_WIRELESS_LOG:-/tmp/carplay_wireless.log}
+_WTMP=${TMPDIR:-/tmp}
+_LOCK=${CP_MDNS_LOCK:-}
+if [ -z "$_LOCK" ]; then
+    if [ -d /ramdisk/var/run ] && [ -w /ramdisk/var/run ]; then
+        _LOCK=/ramdisk/var/run/.carplay_mdns_runtime.lock
+    else
+        _LOCK=/mnt/persist/.carplay_mdns_runtime.lock
+    fi
+fi
+# If another instance already owns the runtime lock (e.g. duplicate rc.local),
+# back off cleanly before running wireless_autoconf/sysctl or spamming logs.
+if [ -f "$_LOCK" ] && [ -x "$H/wireless_runtime" ]; then
+    _LCK_RC=0
+    "$H/wireless_runtime" --check-lock >/dev/null 2>&1 || _LCK_RC=$?
+    if [ "$_LCK_RC" -eq 75 ]; then
+        if [ "$WLOG" != "-" ] && [ ! -f "$_WTMP/.carplay_runtime_dup_logged" ]; then
+            echo "[wireless-si-runtime] runtime already active (pid=$$); backing off" >> "$WLOG" 2>&1
+            : > "$_WTMP/.carplay_runtime_dup_logged" 2>/dev/null || true
+        fi
+        sleep "${CP_LOCK_WAIT_SECONDS:-30}"
+        exit 75
+    fi
+fi
+rm -f "$_WTMP/.carplay_runtime_dup_logged" 2>/dev/null || true
+
 if [ "$WLOG" != "-" ]; then
     if [ -f "$WLOG" ]; then
         WLOG_SZ=$(wc -c < "$WLOG" 2>/dev/null || echo 0)
@@ -27,13 +53,11 @@ if [ "$WLOG" != "-" ]; then
     echo "[wireless-si-runtime] start pid=$$ $(date 2>/dev/null || true)"
 fi
 
-export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-${CP_WIRELESS_LIB_PATH:-/mnt/app/root/lib-target:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/lib/dll:/mnt/app/armle/usr/lib}}"
 CP_ENV=${CP_ENV_FILE:-/mnt/persist/carplay/wireless_carplay.env}
 
 if [ -x "$H/wireless_autoconf" ]; then
     mkdir -p /mnt/persist/carplay 2>/dev/null || true
     chmod 700 /mnt/persist/carplay 2>/dev/null || true
-    _WTMP=${TMPDIR:-/tmp}
     _AC_RC=0
     "$H/wireless_autoconf" --output "$CP_ENV" || _AC_RC=$?
     if [ "$_AC_RC" -eq 0 ]; then

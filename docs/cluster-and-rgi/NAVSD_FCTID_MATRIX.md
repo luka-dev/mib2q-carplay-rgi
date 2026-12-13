@@ -24,11 +24,11 @@ Variant legend: `S` Std, `H` HighPrem, `M` MMIKombi, `MH` MMIKombiHUD; `All` = a
 | 4 | 0x04 | HeartBeat | protocol | All | framework | LSG liveness | stock |
 | 5-14 | - | reserved | - | none | none | - | do not use |
 | 15 | 0x0F | FSG_OperationState | property | All | `show/hideInitializingScreen()` | READY / INITIALIZING | session-gated for `appIsReady` only: altScreen ownership defers stock `showInitializingScreen` and replays it. That alone was not enough (`appState == 0`, `initState < 9`, a download or a BAP stack drop still sent INITIALIZING (3), which the VC turns into the NA "Initialising navigation system" screen over the CarPlay map), the September clamp was removed; the October 18 host-verified candidate gates the final writer on an applied CarPlay surface and preserves native init semantics; physical cold-boot verification remains open ([Nav Initializing Screen](NAV_INITIALIZING_SCREEN.md)) |
-| 16 | 0x10 | CompassInfo | property | All | `updateCompassInfo(angle, symbolic)` | heading, N/NE/… | stock |
+| 16 | 0x10 | CompassInfo | property | All | `updateCompassInfo(angle, symbolic)` | heading, N/NE/… | hidden (`0xFFFF, 254`) during CarPlay RGI; stock restored on exit |
 | 17 | 0x11 | RG_Status | property | All | `updateRGStatus(status)` | RG active; opens FctSync | CarPlay-owned for the session |
 | 18 | 0x12 | DistanceToNextManeuver | property | All | `updateDistanceToNextManeuver(dist, unit, barOn, bar)` | distance + bargraph | CarPlay-owned |
-| 19 | 0x13 | CurrentPositionInfo | property | All | `updateCurrentPositionInfo(text)` | VC lower-bar text | CarPlay during RGI; stock for `CP && !RGI` |
-| 20 | 0x14 | TurnToInfo | property | All | `updateTurnToInfo(turnTo, signPost)` | turn-to / signpost overlay | both strings empty during CarPlay RGI; stock writes gated |
+| 19 | 0x13 | CurrentPositionInfo | property | All | `updateCurrentPositionInfo(text)` | VC lower-bar text | CarPlay during RGI (`currentRoad` fallback in phase 0, `◌ ETA/duration` in phase 1); stock for `CP && !RGI` |
+| 20 | 0x14 | TurnToInfo | property | All | `updateTurnToInfo(turnTo, signPost)` | turn-to / signpost overlay | CarPlay during RGI (phase 0 `TurnTo` + `SignPost` with scrolling; cleared `("", "")` in phase 1 via staged BAP ACK handoff); stock gated |
 | 21 | 0x15 | DistanceToDestination | property | All | `updateDistanceToDestination(value, unit, stopover)` | trip distance | CarPlay during RGI; cached for instant refresh |
 | 22 | 0x16 | TimeToDestination | property | All | `updateTimeToDestination(type, format, time)` | ETA / remaining | CarPlay during RGI; always `timeInfoType = 1` |
 | 23 | 0x17 | ManeuverDescriptor | property | S/H/MH | `updateManeuverDescriptor(slots[])` | up to 3 descriptors | CarPlay-owned; current maneuver at any distance |
@@ -55,7 +55,7 @@ Variant legend: `S` Std, `H` HighPrem, `M` MMIKombi, `MH` MMIKombiHUD; `All` = a
 | 44 | 0x2C | MapViewAndOrientation | property/SetGet | H | `updateMapView`, `updateSupportedMapViews`, `updateMapVisibility`, `updateMapOrientation` | stock map view / visibility | stock; its incoming visibility drives KDK opacity |
 | 45 | 0x2D | MapScale | property/SetGet | H | `updateMapScale(auto, enabled, value, unit, intersection)` | scale / auto-zoom; wheel SetGet | cached, hidden while CarPlay owns the cluster, restored after |
 | 46 | 0x2E | DestinationInfo | property | All | `updateDestinationInfo(info)` | destination details | CarPlay during RGI |
-| 47 | 0x2F | Altitude | property | H/M/MH (not China) | `updateAltitude(value, unit)` | lower-bar altitude | cached, suppressed, restored after |
+| 47 | 0x2F | Altitude | property | H/M/MH (not China) | `updateAltitude(value, unit)` | lower-bar altitude | stock (passes through unchanged) |
 | 48 | 0x30 | OnlineNavigationState | property | H/M/MH | `updateOnlineNavigationState(...)` | online map status | stock |
 | 49 | 0x31 | Exitview | property | S/H/MH | `updateExitView(variant, id)` | junction view; FctSync member | CarPlay-owned; variant toggled every send |
 | 50 | 0x32 | SemidynamicRouteGuidance | property | All | `updateSemidynamicRouteGuidance(info)` | traffic delay, alternative route and its ETA | stock; not the live-route ETA |
@@ -74,9 +74,9 @@ Variant legend: `S` Std, `H` HighPrem, `M` MMIKombi, `MH` MMIKombiHUD; `All` = a
 |---|---|---|
 | Session altScreen availability | 15 | While plane 99 owns the cluster, stock `showInitializingScreen` is deferred and `hideInitializingScreen` reasserted; on release the latest request is replayed and `ClusterService` recomputes. This covers `appIsReady` only and did not stop the NA screen (owner, 2026-09-23); the September clamp was removed; the October 18 candidate overrides INITIALIZING only for an applied CarPlay context with a ready renderer, BAP up, power on and no software download; host tests pass, HU validation is pending ([Nav Initializing Screen](NAV_INITIALIZING_SCREEN.md)) |
 | CarPlay exclusive during takeover | 17, 18, 23, 24, 39, 49, 55 | `GatedCombiService` drops stock writes; `BAPBridge` publishes |
-| CarPlay exclusive only during active RGI | 19, 20, 21, 22, 46 | stock route text and trip output allowed again for `CP && !RGI` |
-| Suppressed native-map decorations | 45, 47 | stock value cached; hidden status sent (`updateMapScale(15, false, 0xFFFF, 0xFF, false)`, `updateAltitude(0x7FFF, 2)`); restored on release |
-| Left stock-owned | 16, 25, 29, 30, 33, 36, 38, 40, 43, 44, 48, 50, 53, 54, 56 | avoid disturbing native navigation and menus |
+| CarPlay exclusive only during active RGI | 16, 19, 20, 21, 22, 46 | stock route text, trip output, and compass gated (`CompassInfo` hidden via `0xFFFF, 254`); restored for `CP && !RGI` |
+| Suppressed native-map decorations | 45 | stock value cached; hidden status sent (`updateMapScale(15, false, 0xFFFF, 0xFF, false)`) while CarPlay owns the cluster map; restored on release |
+| Left stock-owned | 25, 29, 30, 33, 36, 38, 40, 43, 44, 47, 48, 50, 53, 54, 56 | avoid disturbing native navigation, altitude, and menus |
 | Framework / command plumbing | 1-4, 26-28, 31, 32, 34, 35, 37, 41, 42, 51, 52 | not UI setters |
 
 The FctID 45 SetGet from the cluster carries the steering-wheel roller steps. While CarPlay owns the cluster, `AltScreenCombiBAPListener.setMapScale` turns them into `CMD_ALT_ZOOM` for the phone and ACKs with the unchanged native scale; `setMapScaleSetting` (auto-zoom) is swallowed. `[code]` (`java_patch/de/audi/tghu/navi/app/cluster/AltScreenCombiBAPListener.java:62-79`)

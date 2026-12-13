@@ -93,8 +93,6 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
     /* Icon sizing tuned to Audi EVO High 29pt row height (~52px). */
     private static final int PICKER_ICON_PX  = 36;
 
-    private static final String APP_HOLD_HINT = "Press and hold favorite button 1-8 to assign";
-
     interface MainPageCallback {
         void onMainPageRestored();
     }
@@ -382,9 +380,9 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
 
         boolean active = CarPlayApp.isActive();
         MenuItemController refreshItem = createActionItem(
-            "Refresh app list",
-            "Reload CarPlay apps and icons from iPhone",
-            "Connect an iPhone via CarPlay to refresh apps",
+            CarPlaySettingsUi.TEXT_FAV_REFRESH,
+            CarPlaySettingsUi.TEXT_FAV_REFRESH_HINT,
+            CarPlaySettingsUi.TEXT_FAV_REFRESH_DISABLED_HINT,
             null,
             new Runnable() {
                 public void run() {
@@ -402,7 +400,7 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
             menu.addWithPosition(createPreviewSubmenuItem(
                 "iPhone",
                 phoneName,
-                "Switch cached iPhone app list",
+                CarPlaySettingsUi.TEXT_FAV_SWITCH_PHONE_HINT,
                 new Runnable() {
                     public void run() {
                         cycleSelectedPhone();
@@ -416,9 +414,9 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
         int defaultFocusId = active ? INTERNAL_ID_REFRESH : -1;
 
         if (apps.length > 0) {
-            String header = (phone != null && phone.phoneName != null && phone.phoneName.length() > 0)
-                ? phone.phoneName : "CarPlay apps";
-            menu.addWithPosition(createSectionHeader(header, INTERNAL_ID_SEC_BASE, true), pos++);
+            int headerId = (phone != null && phone.phoneName != null && phone.phoneName.length() > 0)
+                ? allocText(phone.phoneName) : CarPlaySettingsUi.TEXT_FAV_APPS_HEADER;
+            menu.addWithPosition(createSectionHeader(headerId, INTERNAL_ID_SEC_BASE, true), pos++);
 
             CarPlayPresetHandler.setPickerEntries(apps);
 
@@ -432,28 +430,28 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
                 int rowId = INTERNAL_ID_APP_BASE + i;
                 if (firstAppId < 0) firstAppId = rowId;
                 menu.addWithPosition(createAppPresetItem(
-                    label, APP_HOLD_HINT, iconPath, i, apps, rowId
+                    label, CarPlaySettingsUi.TEXT_FAV_HOLD_HINT, iconPath, i, apps, rowId
                 ), pos++);
             }
             if (firstAppId >= 0) {
                 defaultFocusId = firstAppId;
             }
         } else {
-            String disabledHint;
+            int disabledHintId;
             if (!active) {
-                disabledHint = "Connect an iPhone via CarPlay to load its app list";
+                disabledHintId = CarPlaySettingsUi.TEXT_FAV_EMPTY_DISCONNECTED_HINT;
             } else {
                 int st = mgr.getLastCatalogState();
                 if (st == 0 || st == 1) {
-                    disabledHint = "Allow Enhanced Integration on iPhone (Forget & re-pair CarPlay once)";
+                    disabledHintId = CarPlaySettingsUi.TEXT_FAV_EMPTY_ENHANCED_HINT;
                 } else {
-                    disabledHint = "Select Refresh app list above to reload apps from iPhone";
+                    disabledHintId = CarPlaySettingsUi.TEXT_FAV_EMPTY_REFRESH_HINT;
                 }
             }
             MenuItemController emptyRow = createActionItem(
-                "No CarPlay apps available",
-                disabledHint,
-                disabledHint,
+                CarPlaySettingsUi.TEXT_FAV_EMPTY,
+                disabledHintId,
+                disabledHintId,
                 null,
                 null,
                 INTERNAL_ID_EMPTY_INFO
@@ -495,12 +493,12 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
         selectedPhoneKey = all[(cur + 1) % all.length].phoneKey;
     }
 
-    private MenuItemController createSectionHeader(String text, int internalId, boolean addTopGap) {
+    private MenuItemController createSectionHeader(int labelId, int internalId, boolean addTopGap) {
         MenuItemController item = new MenuItemController();
         CompositeRendererHigh r = new CompositeRendererHigh(item);
         item.setRenderer(r);
         r.setFonts(FontFactory.getFonts(1, terminal, fw));
-        item.setLabelId(allocText(text));
+        item.setLabelId(labelId);
         item.setHasInfolineDisclaimer(false);
         item.setGlassplateInsetsTop(addTopGap ? 14 : 4);
         item.setGlassplateInsetsBottom(2);
@@ -515,10 +513,9 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
 
     /** Creates an OEM Audi EVO TYPE_SUBMENU_PREVIEW row (left label + right FormfieldInput pill). */
     private MenuItemController createPreviewSubmenuItem(String leftLabel, String rightValue,
-                                                        String hint, Runnable action, int internalId) {
+                                                        int hintId, Runnable action, int internalId) {
         int leftId = allocText(leftLabel);
         int rightId = allocText(rightValue);
-        int hintId = (hint != null && hint.length() > 0) ? allocText(hint) : -1;
 
         DynamicMenuItem item = new DynamicMenuItem(this, null, -1, null, action, false);
         CompositeRendererHigh r = new CompositeRendererHigh(item);
@@ -541,12 +538,11 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
 
     /** Creates an OEM Audi EVO TYPE_ACTION app row with crisp left PNG icon, no right
      *  submenu chevron, no OK click action, and PresetPopupData for hardware long-press 1-8. */
-    private MenuItemController createAppPresetItem(String label, String hint, String iconPath,
+    private MenuItemController createAppPresetItem(String label, int hintId, String iconPath,
                                                    int pickerRowIndex,
                                                    AppLinksManager.AppEntry[] pickerSnapshot,
                                                    int internalId) {
         int labelId = allocText(label);
-        int hintId = (hint != null && hint.length() > 0) ? allocText(hint) : -1;
 
         DynamicMenuItem item = new DynamicMenuItem(
             this, iconPath, pickerRowIndex, pickerSnapshot, null, iconPath != null
@@ -569,12 +565,8 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
     }
 
     /** Creates a clean OEM Audi EVO TYPE_ACTION row (optional left PNG icon, optional disabled hint). */
-    private MenuItemController createActionItem(String label, String enabledHint, String disabledHint,
+    private MenuItemController createActionItem(int labelId, int enabledHintId, int disabledHintId,
                                                 String iconPath, Runnable action, int internalId) {
-        int labelId = allocText(label);
-        int enabledHintId = (enabledHint != null && enabledHint.length() > 0) ? allocText(enabledHint) : -1;
-        int disabledHintId = (disabledHint != null && disabledHint.length() > 0) ? allocText(disabledHint) : -1;
-
         DynamicMenuItem item = new DynamicMenuItem(this, iconPath, -1, null, action, iconPath != null);
         CompositeRendererHigh r = new CompositeRendererHigh(item);
         item.setRenderer(r);

@@ -1,6 +1,10 @@
 #[cfg(not(target_os = "nto"))]
 use wireless_daemon::control::UnavailableAuth;
 #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+use wireless_daemon::control::AuthProvider;
+#[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+use wireless_daemon::file_mfi::FileMfi;
+#[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
 use wireless_daemon::mfi::{MfiChip, SharedCertCache, qnx::QnxBus};
 #[cfg(not(unix))]
 use wireless_daemon::receiver_control::LoopbackReceiverControl;
@@ -21,6 +25,59 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+/// Hardware chip or imported file identity, selected once at startup from
+/// `CP_MFI_CERT_FILE`/`CP_MFI_KEY_FILE`. File mode never opens the I2C bus,
+/// for units without the USB hub; otherwise the chip path is unchanged.
+#[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+enum QnxAuthSource {
+    Chip(QnxBus, SharedCertCache),
+    File(FileMfi),
+}
+
+#[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+impl QnxAuthSource {
+    fn from_env() -> Result<Self, String> {
+        if FileMfi::env_configured() {
+            Ok(Self::File(FileMfi::from_env()?))
+        } else {
+            Ok(Self::Chip(QnxBus::from_env()?, SharedCertCache::default()))
+        }
+    }
+
+    fn make_auth(&self) -> QnxAuth {
+        match self {
+            Self::Chip(bus, cache) => QnxAuth::Chip(MfiChip::with_shared_cache(
+                bus.clone(),
+                cache.clone(),
+            )),
+            Self::File(identity) => QnxAuth::File(identity.clone()),
+        }
+    }
+}
+
+#[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+enum QnxAuth {
+    Chip(MfiChip<QnxBus>),
+    File(FileMfi),
+}
+
+#[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+impl AuthProvider for QnxAuth {
+    fn certificate(&mut self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Chip(auth) => auth.certificate(),
+            Self::File(auth) => auth.certificate(),
+        }
+    }
+
+    fn sign(&mut self, challenge: &[u8]) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Chip(auth) => auth.sign(challenge),
+            Self::File(auth) => auth.sign(challenge),
+        }
+    }
+}
+
 #[cfg(target_os = "nto")]
 struct WifiIeGuard {
     bt_mac: [u8; 6],
@@ -32,15 +89,25 @@ struct WifiIeGuard {
 
 #[cfg(target_os = "nto")]
 impl WifiIeGuard {
-    fn start(bt_mac: [u8; 6], device_id: [u8; 6]) -> std::io::Result<Self> {
-        let (started, applied_internet) =
-            match wifi_ie::install_on_qnx_with_bss_and_internet(bt_mac, device_id) {
-                Ok(state) => state,
-                Err(error) => {
-                    let _ = wifi_ie::remove_on_qnx(bt_mac, device_id);
-                    return Err(std::io::Error::other(error));
-                }
-            };
+    fn start(
+        bt_mac: [u8; 6],
+        device_id: [u8; 6],
+        standby: Arc<AtomicBool>,
+        standby_wake_epoch: Arc<std::sync::atomic::AtomicU32>,
+        media_active: Arc<AtomicBool>,
+    ) -> std::io::Result<Self> {
+        let (started, applied_internet, initial_snapshot) = match wifi_ie::install_on_qnx_with_state(
+            bt_mac,
+            device_id,
+            Some(standby.as_ref()),
+            Some(standby_wake_epoch.as_ref()),
+        ) {
+            Ok(state) => state,
+            Err(error) => {
+                let _ = wifi_ie::remove_on_qnx(bt_mac, device_id);
+                return Err(std::io::Error::other(error));
+            }
+        };
         let active = Arc::new(AtomicBool::new(true));
         let bss_ready = Arc::new(AtomicBool::new(started));
         let monitor_active = Arc::clone(&active);
@@ -57,19 +124,23 @@ impl WifiIeGuard {
                     }
                 }
                 let mut guard = FailOpenOnExit(&monitor_bss, true);
-                match wifi_ie::monitor_on_qnx_with_bss_and_internet(
+                match wifi_ie::monitor_on_qnx_with_signals(
                     bt_mac,
                     device_id,
                     &monitor_active,
                     Some(&monitor_bss),
                     applied_internet,
+                    initial_snapshot,
+                    Some(standby.as_ref()),
+                    Some(standby_wake_epoch.as_ref()),
+                    Some(media_active.as_ref()),
                 ) {
                     Ok(()) => {
                         // Clean shutdown requested via monitor_active=false.
                         guard.1 = false;
                     }
                     Err(error) => {
-                        eprintln!("[wifi-ie] monitor stopped: {error}");
+                        wireless_daemon::wlog!("[wifi-ie] monitor stopped: {error}");
                         // Guard fails monitor_bss open on error or panic so reconnect never freezes.
                     }
                 }
@@ -86,7 +157,7 @@ impl WifiIeGuard {
                 .name("mhi2q-net-diag".into())
                 .spawn(move || net_diag::monitor_on_qnx(&diag_active))
             {
-                eprintln!("[wifi-net] net_diag thread skipped: {error}");
+                wireless_daemon::wlog!("[wifi-net] net_diag thread skipped: {error}");
             }
         }
         Ok(Self {
@@ -105,17 +176,18 @@ impl Drop for WifiIeGuard {
         self.active.store(false, Ordering::Release);
         if let Some(monitor) = self.monitor.take() {
             if monitor.join().is_err() {
-                eprintln!("[wifi-ie] monitor panicked");
+                wireless_daemon::wlog!("[wifi-ie] monitor panicked");
             }
         }
         match wifi_ie::remove_on_qnx(self.bt_mac, self.device_id) {
             Ok(()) => {}
-            Err(error) => eprintln!("[wifi-ie] cleanup error: {error}"),
+            Err(error) => wireless_daemon::wlog!("[wifi-ie] cleanup error: {error}"),
         }
     }
 }
 
 fn main() -> std::io::Result<()> {
+    wireless_daemon::log::init();
     let argument = std::env::args().nth(1);
     #[cfg(target_os = "nto")]
     if argument.as_deref() == Some("--clear-ie") {
@@ -127,6 +199,37 @@ fn main() -> std::io::Result<()> {
         )
         .map_err(std::io::Error::other);
     }
+    if argument.as_deref() == Some("--probe-mfi") {
+        #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+        {
+            let bus = QnxBus::from_env().map_err(std::io::Error::other)?;
+            let mut chip = MfiChip::new(bus);
+            let cert = chip.certificate().map_err(std::io::Error::other)?;
+            if !wireless_daemon::file_mfi::der_is_exact_sequence(&cert) {
+                return Err(std::io::Error::other(
+                    "hardware MFi chip returned non-DER certificate",
+                ));
+            }
+            wireless_daemon::wlog!("[mfi-probe] hardware MFi chip present (cert {}B)", cert.len());
+            return Ok(());
+        }
+        #[cfg(any(not(target_os = "nto"), feature = "native-api-lab"))]
+        {
+            return Err(std::io::Error::other(
+                "hardware MFi probe is only available on QNX",
+            ));
+        }
+    }
+    if argument.as_deref() == Some("--check-mfi") {
+        let identity =
+            wireless_daemon::file_mfi::FileMfi::from_env().map_err(std::io::Error::other)?;
+        wireless_daemon::wlog!(
+            "[mfi-check] valid {} identity (cert {}B)",
+            identity.key_type().as_str(),
+            identity.certificate_len(),
+        );
+        return Ok(());
+    }
     if argument.as_deref() == Some("--check-config") {
         let config = Config::from_env().map_err(std::io::Error::other)?;
         #[cfg(unix)]
@@ -134,7 +237,7 @@ fn main() -> std::io::Result<()> {
         #[cfg(target_os = "nto")]
         {
             #[cfg(not(feature = "native-api-lab"))]
-            QnxBus::from_env().map_err(std::io::Error::other)?;
+            let _ = QnxAuthSource::from_env().map_err(std::io::Error::other)?;
             wifi_ie::monitor_seconds_from_env().map_err(std::io::Error::other)?;
             wifi_ie::parse_mac(&config.device_id).map_err(std::io::Error::other)?;
             wifi_ie::WifiIeConfig::from_env().map_err(std::io::Error::other)?;
@@ -157,25 +260,32 @@ fn main() -> std::io::Result<()> {
     #[cfg(not(unix))]
     let receiver_control = LoopbackReceiverControl::new(config.airplay_port)?;
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-    let (mfi_bus, mfi_cert_cache) = (
-        QnxBus::from_env().map_err(std::io::Error::other)?,
-        SharedCertCache::default(),
-    );
+    let auth_source = {
+        let source = QnxAuthSource::from_env().map_err(std::io::Error::other)?;
+        if let QnxAuthSource::File(identity) = &source {
+            wireless_daemon::wlog!(
+                "[mfi] file identity active ({}, cert {}B); I2C chip not used",
+                identity.key_type().as_str(),
+                identity.certificate_len(),
+            );
+        }
+        source
+    };
     let receiver = ReceiverWorker::new(receiver_control);
     wireless_daemon::settings_client::start(receiver.policy_sender());
     // Reserve the transport before advertising wireless CarPlay. If another
     // daemon owns the port, startup fails without leaving a fresh Wi-Fi IE.
     let listener = TcpListener::bind("127.0.0.1:57342")?;
     let _ = listener.set_nonblocking(true);
-    eprintln!("[bridge] listening on 127.0.0.1:57342");
+    wireless_daemon::wlog!("[bridge] listening on 127.0.0.1:57342");
     let tunnel_listener = match TcpListener::bind(TUNNEL_ADDR) {
         Ok(l) => {
             let _ = l.set_nonblocking(true);
-            eprintln!("[iap-tunnel] listening on {TUNNEL_ADDR}");
+            wireless_daemon::wlog!("[iap-tunnel] listening on {TUNNEL_ADDR}");
             Some(l)
         }
         Err(error) => {
-            eprintln!("[iap-tunnel] bind {TUNNEL_ADDR} failed (continuing without Wi-Fi iAPChannel): {error}");
+            wireless_daemon::wlog!("[iap-tunnel] bind {TUNNEL_ADDR} failed (continuing without Wi-Fi iAPChannel): {error}");
             None
         }
     };
@@ -185,7 +295,7 @@ fn main() -> std::io::Result<()> {
             .unwrap_or_else(|_| "/mnt/persist/carplay/wireless_policy.conf".into()),
     );
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-    let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<MfiChip<QnxBus>>::default();
+    let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<QnxAuth>::default();
     #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
     let mut tunnel = wireless_daemon::iap_tunnel::TunnelServer::<wireless_daemon::native_api_mfi::NativeApiMfi>::default();
     #[cfg(not(target_os = "nto"))]
@@ -204,7 +314,7 @@ fn main() -> std::io::Result<()> {
                 // Keep Wi-Fi iAPChannel tunnel alive even while no BT graft is connected!
                 let now_ms = daemon_start.elapsed().as_millis() as u64;
                 #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-                let mut auth_factory = || MfiChip::with_shared_cache(mfi_bus.clone(), mfi_cert_cache.clone());
+                let mut auth_factory = || auth_source.make_auth();
                 #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
                 let mut auth_factory = || wireless_daemon::native_api_mfi::NativeApiMfi;
                 #[cfg(not(target_os = "nto"))]
@@ -214,7 +324,7 @@ fn main() -> std::io::Result<()> {
                     wireless_daemon::save_peer_name(&policy_path, &key, &name);
                 }
                 while let Some(key) = receiver.try_forgotten_peer() {
-                    eprintln!("[wireless] forgetting peer while idle: {key}");
+                    wireless_daemon::wlog!("[wireless] forgetting peer while idle: {key}");
                     wireless_daemon::remove_peer_name(&policy_path, &key);
                 }
                 while receiver.try_wake() {}
@@ -225,7 +335,7 @@ fn main() -> std::io::Result<()> {
                 continue;
             }
             Err(error) => {
-                eprintln!("[bridge] accept error: {error}");
+                wireless_daemon::wlog!("[bridge] accept error: {error}");
                 if error.kind() != std::io::ErrorKind::Interrupted {
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -237,7 +347,7 @@ fn main() -> std::io::Result<()> {
             .set_read_timeout(Some(Duration::from_millis(20)))
             .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(2))))
         {
-            eprintln!("[bridge] stream timeout setup failed: {error}");
+            wireless_daemon::wlog!("[bridge] stream timeout setup failed: {error}");
             continue;
         }
         #[cfg(target_os = "nto")]
@@ -250,10 +360,16 @@ fn main() -> std::io::Result<()> {
             }
             let device_id =
                 wifi_ie::parse_mac(&config.device_id).map_err(std::io::Error::other)?;
-            wifi_ie_guard = Some(WifiIeGuard::start(config.bt_mac, device_id)?);
+            wifi_ie_guard = Some(WifiIeGuard::start(
+                config.bt_mac,
+                device_id,
+                receiver.standby_flag(),
+                receiver.standby_wake_epoch_flag(),
+                receiver.media_active_flag(),
+            )?);
         }
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-        let auth_factory = || MfiChip::with_shared_cache(mfi_bus.clone(), mfi_cert_cache.clone());
+        let auth_factory = || auth_source.make_auth();
         #[cfg(all(target_os = "nto", feature = "native-api-lab"))]
         let auth_factory = || wireless_daemon::native_api_mfi::NativeApiMfi;
         #[cfg(target_os = "nto")]
@@ -286,7 +402,7 @@ fn main() -> std::io::Result<()> {
             return Err(error);
         }
         if let Err(error) = result {
-            eprintln!("[bridge] session ended: {error}");
+            wireless_daemon::wlog!("[bridge] session ended: {error}");
         }
     }
 }

@@ -4,6 +4,11 @@ use std::path::Path;
 // Give stock Bluetooth time to establish a link, then space attempts farther
 // apart and wait for a wake or RFCOMM loss once the boot budget is exhausted.
 const BACKOFF_MS: [u64; 6] = [0, 2_000, 4_000, 8_000, 15_000, 30_000];
+// Wait briefly after a fresh MMI Bluetooth pairing/connection so stock btstack's
+// post-pairing HFP/PBAP/A2DP SDP settles before we probe iAP2, then allow at most
+// 3 bounded attempts (1.5s, 6.5s, 16.5s) before stopping permanently (Android-safe).
+const PROBE_INITIAL_DELAY_MS: u64 = 1_500;
+const PROBE_BACKOFF_MS: [u64; 3] = [0, 5_000, 10_000];
 const POLICY_INTERVAL_MS: u64 = 1_000;
 const REQUEST_LIFETIME_MS: u64 = 13_000;
 
@@ -33,17 +38,21 @@ enum Phase {
         next_due: Option<u64>,
         manual: bool,
     },
-    /// One-shot new-peer probe queued to dispatch on the next eligible tick.
+    /// Bounded new-peer probe queued to dispatch at `due` (no dial active in graft.c).
     QueuedProbe {
         address: [u8; 6],
         due: u64,
+        attempt: usize,
         deferred_known: Option<DeferredKnown>,
     },
-    /// One-shot new-peer probe active in graft.c until `request_until`.
+    /// Bounded new-peer probe active in graft.c until `request_until`,
+    /// with optional next retry at `next_due`.
     ActiveProbe {
         address: [u8; 6],
+        attempt: usize,
         request_until: u64,
         policy_due: u64,
+        next_due: Option<u64>,
         deferred_known: Option<DeferredKnown>,
     },
 }
@@ -101,18 +110,29 @@ impl BtReconnect {
                 };
             }
             Phase::ActiveProbe {
+                address,
+                attempt,
                 request_until,
+                next_due,
                 deferred_known,
                 ..
             } if now >= request_until => {
-                self.phase = match deferred_known {
-                    Some(def) => Phase::QueuedKnown {
-                        due: now,
-                        attempt: 0,
-                        preferred: def.preferred,
-                        manual: def.manual,
+                self.phase = match next_due {
+                    Some(due) => Phase::QueuedProbe {
+                        address,
+                        due,
+                        attempt,
+                        deferred_known,
                     },
-                    None => Phase::Idle,
+                    None => match deferred_known {
+                        Some(def) => Phase::QueuedKnown {
+                            due: now,
+                            attempt: 0,
+                            preferred: def.preferred,
+                            manual: def.manual,
+                        },
+                        None => Phase::Idle,
+                    },
                 };
             }
             _ => {}
@@ -318,9 +338,10 @@ impl BtReconnect {
         self.trigger_internal(now, preferred, true)
     }
 
-    /// Trigger a single bounded outbound SDP+RFCOMM probe for a brand-new BT phone
-    /// connected/paired from MMI (not yet in `wireless_policy.conf` `known=`).
-    /// Never retries on failure so Android phones are probed at most once without disruption.
+    /// Trigger a bounded outbound SDP+RFCOMM probe (at most 3 attempts after a short
+    /// post-pairing settle delay) for a brand-new BT phone connected/paired from MMI
+    /// (not yet in `wireless_policy.conf` `known=`). Stops permanently once the small
+    /// retry budget is exhausted so Android phones are never disrupted continuously.
     pub fn trigger_new_peer_probe(
         &mut self,
         now: u64,
@@ -332,7 +353,11 @@ impl BtReconnect {
         }
         self.expire_if_finished(now);
         let (cancel, deferred_known) = match self.phase {
-            Phase::ActiveProbe { address: cur, .. } if cur == address => return None,
+            Phase::QueuedProbe { address: cur, .. } | Phase::ActiveProbe { address: cur, .. }
+                if cur == address =>
+            {
+                return None;
+            }
             Phase::Idle => (None, None),
             Phase::QueuedKnown {
                 preferred, manual, ..
@@ -349,7 +374,8 @@ impl BtReconnect {
         };
         self.phase = Phase::QueuedProbe {
             address,
-            due: now,
+            due: now.saturating_add(PROBE_INITIAL_DELAY_MS),
+            attempt: 0,
             deferred_known,
         };
         cancel
@@ -487,6 +513,7 @@ impl BtReconnect {
             Phase::QueuedProbe {
                 address,
                 due,
+                attempt,
                 deferred_known,
             } => {
                 if now < due {
@@ -501,21 +528,29 @@ impl BtReconnect {
                         }
                     };
                 }
+                let next_attempt = attempt + 1;
                 self.phase = Phase::ActiveProbe {
                     address,
+                    attempt: next_attempt,
                     request_until: now.saturating_add(REQUEST_LIFETIME_MS),
                     policy_due: now.saturating_add(POLICY_INTERVAL_MS),
+                    next_due: PROBE_BACKOFF_MS
+                        .get(next_attempt)
+                        .map(|delay| now.saturating_add(*delay)),
                     deferred_known,
                 };
                 Some(request_frame(address))
             }
             Phase::ActiveProbe {
                 address,
+                attempt,
                 request_until,
                 policy_due,
+                next_due,
                 deferred_known,
             } => {
-                if now < policy_due {
+                let due = next_due.is_some_and(|d| now >= d);
+                if !due && now < policy_due {
                     return None;
                 }
                 if !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
@@ -530,13 +565,30 @@ impl BtReconnect {
                     };
                     return Some(cancel_frame());
                 }
+                let next_policy_due = now.saturating_add(POLICY_INTERVAL_MS);
+                if !due {
+                    self.phase = Phase::ActiveProbe {
+                        address,
+                        attempt,
+                        request_until,
+                        policy_due: next_policy_due,
+                        next_due,
+                        deferred_known,
+                    };
+                    return None;
+                }
+                let next_attempt = attempt + 1;
                 self.phase = Phase::ActiveProbe {
                     address,
-                    request_until,
-                    policy_due: now.saturating_add(POLICY_INTERVAL_MS),
+                    attempt: next_attempt,
+                    request_until: now.saturating_add(REQUEST_LIFETIME_MS),
+                    policy_due: next_policy_due,
+                    next_due: PROBE_BACKOFF_MS
+                        .get(next_attempt)
+                        .map(|delay| now.saturating_add(*delay)),
                     deferred_known,
                 };
-                None
+                Some(request_frame(address))
             }
             Phase::QueuedKnown {
                 due,
@@ -702,8 +754,21 @@ mod tests {
         std::fs::remove_file(p).unwrap();
     }
 
+    /// Advance a queued new-peer probe through its settle delay and all 3 bounded
+    /// attempts, returning the exact timestamp at which the final attempt expires.
+    fn exhaust_probe(retry: &mut BtReconnect, trigger_at: u64, peer: [u8; 6], policy: &Path) -> u64 {
+        let mut t = trigger_at + PROBE_INITIAL_DELAY_MS;
+        for delay in PROBE_BACKOFF_MS {
+            t += delay;
+            let frame = retry.tick(t, false, policy).unwrap();
+            assert_eq!(frame.kind, TYPE_CONNECT_REQUEST);
+            assert_eq!(frame.data, peer);
+        }
+        t + REQUEST_LIFETIME_MS
+    }
+
     #[test]
-    fn new_peer_probe_is_single_shot_and_respects_wireless_and_denied() {
+    fn new_peer_probe_is_bounded_and_respects_wireless_and_denied() {
         let p = std::env::temp_dir().join(format!(
             "mhi2q-bt-reconnect-new-probe-{}",
             std::process::id()
@@ -719,37 +784,56 @@ mod tests {
         // Fresh unit (no wireless_policy.conf yet): normal tick sends nothing
         assert_eq!(retry.tick(0, false, &p), None);
 
-        // Brand-new phone paired from MMI triggers a single bounded probe
+        // Brand-new phone paired from MMI waits PROBE_INITIAL_DELAY_MS so stock
+        // btstack post-pairing SDP settles, then runs 3 bounded attempts and stops.
         assert_eq!(retry.trigger_new_peer_probe(100, new_phone, &p), None);
-        let frame = retry.tick(100, false, &p).unwrap();
-        assert_eq!(frame.kind, TYPE_CONNECT_REQUEST);
-        assert_eq!(frame.data, new_phone);
+        assert_eq!(retry.tick(100, false, &p), None);
+        assert_eq!(retry.tick(100 + PROBE_INITIAL_DELAY_MS - 1, false, &p), None);
+        // Duplicate probe while queued does not reset the settle deadline or cancel
+        assert_eq!(retry.trigger_new_peer_probe(100 + 500, new_phone, &p), None);
 
-        // Must NOT retry after REQUEST_LIFETIME_MS (Android / non-CarPlay safety)
-        assert_eq!(retry.tick(100 + 2_000, false, &p), None);
-        assert_eq!(retry.tick(100 + REQUEST_LIFETIME_MS, false, &p), None);
-        assert_eq!(retry.tick(100 + 60_000, false, &p), None);
+        let mut t = 100 + PROBE_INITIAL_DELAY_MS;
+        for delay in PROBE_BACKOFF_MS {
+            t += delay;
+            let frame = retry.tick(t, false, &p).unwrap();
+            assert_eq!(frame.kind, TYPE_CONNECT_REQUEST);
+            assert_eq!(frame.data, new_phone);
+            // Duplicate probe while active does not cancel or restart budget
+            assert_eq!(retry.trigger_new_peer_probe(t + 100, new_phone, &p), None);
+        }
+
+        // Must NOT retry after final attempt's REQUEST_LIFETIME_MS (Android / non-CarPlay safety)
+        assert_eq!(retry.tick(t + 2_000, false, &p), None);
+        assert_eq!(retry.tick(t + REQUEST_LIFETIME_MS, false, &p), None);
+        assert_eq!(retry.tick(t + 60_000, false, &p), None);
 
         // Denied phone is never probed
         std::fs::write(&p, "wireless=1\ndenied=bt:AA:BB:CC:DD:EE:01\n").unwrap();
-        assert_eq!(retry.trigger_new_peer_probe(70_000, new_phone, &p), None);
-        assert_eq!(retry.tick(70_000, false, &p), None);
+        assert_eq!(retry.trigger_new_peer_probe(100_000, new_phone, &p), None);
+        assert_eq!(
+            retry.tick(100_000 + PROBE_INITIAL_DELAY_MS, false, &p),
+            None
+        );
 
         // Wireless OFF disables new-peer probing
         std::fs::write(&p, "wireless=0\n").unwrap();
-        assert_eq!(retry.trigger_new_peer_probe(80_000, new_phone, &p), None);
-        assert_eq!(retry.tick(80_000, false, &p), None);
-
-        // Cancels in-flight probe if user denies phone mid-probe
-        std::fs::write(&p, "wireless=1\n").unwrap();
-        assert_eq!(retry.trigger_new_peer_probe(90_000, new_phone, &p), None);
+        assert_eq!(retry.trigger_new_peer_probe(110_000, new_phone, &p), None);
         assert_eq!(
-            retry.tick(90_000, false, &p).unwrap().kind,
+            retry.tick(110_000 + PROBE_INITIAL_DELAY_MS, false, &p),
+            None
+        );
+
+        // Cancels in-flight probe if user disables wireless mid-probe
+        std::fs::write(&p, "wireless=1\n").unwrap();
+        assert_eq!(retry.trigger_new_peer_probe(120_000, new_phone, &p), None);
+        let first = 120_000 + PROBE_INITIAL_DELAY_MS;
+        assert_eq!(
+            retry.tick(first, false, &p).unwrap().kind,
             TYPE_CONNECT_REQUEST
         );
         std::fs::write(&p, "wireless=0\n").unwrap();
         assert_eq!(
-            retry.tick(91_000, false, &p).unwrap().kind,
+            retry.tick(first + POLICY_INTERVAL_MS, false, &p).unwrap().kind,
             TYPE_CONNECT_CANCEL
         );
 
@@ -777,19 +861,22 @@ mod tests {
         now += REQUEST_LIFETIME_MS + 1;
         assert_eq!(retry.tick(now, false, &p), None);
 
-        // Scenario A: one-shot probe in flight + arm() arrives -> runs as soon as one-shot expires
+        // Scenario A: bounded probe in flight + arm() arrives -> runs as soon as probe finishes
         assert_eq!(retry.trigger_new_peer_probe(now, unknown, &p), None);
-        assert_eq!(retry.tick(now, false, &p).unwrap().data, unknown);
-        retry.arm(now + 1_000);
-        assert_eq!(retry.tick(now + 2_000, false, &p), None);
-        // At expiry, deferred arm fires immediately for known peer
-        assert_eq!(
-            retry.tick(now + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
-            known
-        );
+        let mut tp = now + PROBE_INITIAL_DELAY_MS;
+        assert_eq!(retry.tick(tp, false, &p).unwrap().data, unknown);
+        retry.arm(tp + 1_000);
+        assert_eq!(retry.tick(tp + 2_000, false, &p), None);
+        for delay in &PROBE_BACKOFF_MS[1..] {
+            tp += *delay;
+            assert_eq!(retry.tick(tp, false, &p).unwrap().data, unknown);
+        }
+        // At final expiry, deferred arm fires immediately for known peer
+        let exp_a = tp + REQUEST_LIFETIME_MS;
+        assert_eq!(retry.tick(exp_a, false, &p).unwrap().data, known);
 
-        // Scenario B: queued one-shot probe replaced by eligible trigger() gets full retry budget
-        let mut t = now + REQUEST_LIFETIME_MS;
+        // Scenario B: queued probe replaced by eligible trigger() gets full retry budget
+        let mut t = exp_a;
         for delay in &BACKOFF_MS[1..] {
             t += *delay;
             assert_eq!(retry.tick(t, false, &p).unwrap().data, known);
@@ -805,33 +892,26 @@ mod tests {
             assert_eq!(retry.tick(t2, false, &p).unwrap().data, known);
         }
 
-        // Scenario C: arm() while one-shot probe is queued (before tick dispatches it)
-        // must defer known-peer reconnect until after the one-shot probe expires.
+        // Scenario C: arm() while probe is queued (before tick dispatches it)
+        // must defer known-peer reconnect until after the bounded probe expires.
         let mut t3 = t2 + REQUEST_LIFETIME_MS + 1;
         assert_eq!(retry.tick(t3, false, &p), None);
         assert_eq!(retry.trigger_new_peer_probe(t3, unknown, &p), None);
         retry.arm(t3 + 10);
-        assert_eq!(retry.tick(t3 + 10, false, &p).unwrap().data, unknown);
-        assert_eq!(retry.tick(t3 + 10 + 1_000, false, &p), None);
-        assert_eq!(
-            retry.tick(t3 + 10 + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
-            known
-        );
+        let exp_c = exhaust_probe(&mut retry, t3, unknown, &p);
+        assert_eq!(retry.tick(exp_c, false, &p).unwrap().data, known);
 
         // Scenario D: trigger_new_peer_probe after an already-exhausted known cycle's
         // request_until must NOT emit a spurious cancel or revive the exhausted cycle.
-        t3 = t3 + 10 + REQUEST_LIFETIME_MS;
+        t3 = exp_c;
         for delay in &BACKOFF_MS[1..] {
             t3 += *delay;
             assert_eq!(retry.tick(t3, false, &p).unwrap().data, known);
         }
         let at_expiry = t3 + REQUEST_LIFETIME_MS;
         assert_eq!(retry.trigger_new_peer_probe(at_expiry, unknown, &p), None);
-        assert_eq!(retry.tick(at_expiry, false, &p).unwrap().data, unknown);
-        assert_eq!(
-            retry.tick(at_expiry + REQUEST_LIFETIME_MS, false, &p),
-            None
-        );
+        let exp_d = exhaust_probe(&mut retry, at_expiry, unknown, &p);
+        assert_eq!(retry.tick(exp_d, false, &p), None);
 
         let _ = std::fs::remove_file(&p);
     }
@@ -854,34 +934,30 @@ mod tests {
         // Start known-peer reconnect cycle
         assert_eq!(retry.tick(0, false, &p).unwrap().data, known);
 
-        // Passenger's unknown phone connects -> cancels active known request, runs one-shot probe
-        // (graft.c's dial_pending slot queues the replacement request across async teardown)
+        // Passenger's unknown phone connects -> cancels active known request, runs bounded probe
         let cancel = retry.trigger_new_peer_probe(500, unknown, &p).unwrap();
         assert_eq!(cancel.kind, TYPE_CONNECT_CANCEL);
-        let probe = retry.tick(500, false, &p).unwrap();
-        assert_eq!(probe.kind, TYPE_CONNECT_REQUEST);
-        assert_eq!(probe.data, unknown);
+        assert_eq!(retry.tick(500, false, &p), None);
+        let exp1 = exhaust_probe(&mut retry, 500, unknown, &p);
 
-        // While one-shot probe is active, known peer waits
-        assert_eq!(retry.tick(500 + 2_000, false, &p), None);
-
-        // Once one-shot probe expires without connecting, known-peer cycle resumes automatically
-        let resumed = retry.tick(500 + REQUEST_LIFETIME_MS, false, &p).unwrap();
+        // Once bounded probe expires without connecting, known-peer cycle resumes automatically
+        let resumed = retry.tick(exp1, false, &p).unwrap();
         assert_eq!(resumed.kind, TYPE_CONNECT_REQUEST);
         assert_eq!(resumed.data, known);
 
         // Mid-probe policy denial cancels unknown peer AND resumes known cycle
-        let cancel2 = retry.trigger_new_peer_probe(20_000, unknown, &p).unwrap();
+        let cancel2 = retry.trigger_new_peer_probe(exp1 + 500, unknown, &p).unwrap();
         assert_eq!(cancel2.kind, TYPE_CONNECT_CANCEL);
-        assert_eq!(retry.tick(20_000, false, &p).unwrap().data, unknown);
+        let first2 = exp1 + 500 + PROBE_INITIAL_DELAY_MS;
+        assert_eq!(retry.tick(first2, false, &p).unwrap().data, unknown);
         std::fs::write(
             &p,
             "wireless=1\nknown=bt:01:02:03:04:05:06\ndenied=bt:AA:BB:CC:DD:EE:03\n",
         )
         .unwrap();
-        let cancel3 = retry.tick(21_000, false, &p).unwrap();
+        let cancel3 = retry.tick(first2 + POLICY_INTERVAL_MS, false, &p).unwrap();
         assert_eq!(cancel3.kind, TYPE_CONNECT_CANCEL);
-        let resumed2 = retry.tick(21_000, false, &p).unwrap();
+        let resumed2 = retry.tick(first2 + POLICY_INTERVAL_MS, false, &p).unwrap();
         assert_eq!(resumed2.kind, TYPE_CONNECT_REQUEST);
         assert_eq!(resumed2.data, known);
 
@@ -899,44 +975,51 @@ mod tests {
         r2.ready(0);
         assert_eq!(r2.trigger(100, Some(k2), &p), None);
         assert_eq!(r2.trigger_new_peer_probe(100, u2, &p), None);
-        assert_eq!(r2.tick(100, false, &p).unwrap().data, u2);
-        let resumed_k2 = r2.tick(100 + REQUEST_LIFETIME_MS, false, &p).unwrap();
+        let exp_r2 = exhaust_probe(&mut r2, 100, u2, &p);
+        let resumed_k2 = r2.tick(exp_r2, false, &p).unwrap();
         assert_eq!(resumed_k2.kind, TYPE_CONNECT_REQUEST);
         assert_eq!(resumed_k2.data, k2);
         assert_ne!(resumed_k2.data, k1);
 
-        // Case 1: arm() right at one-shot expiry before tick() preserves deferred_preferred (K2)
+        // Case 1: arm() right at probe expiry before tick() preserves deferred_preferred (K2)
         let mut r3 = BtReconnect::default();
         r3.ready(0);
         assert_eq!(r3.trigger(100, Some(k2), &p), None);
         assert_eq!(r3.trigger_new_peer_probe(100, u2, &p), None);
-        assert_eq!(r3.tick(100, false, &p).unwrap().data, u2);
-        r3.arm(100 + REQUEST_LIFETIME_MS);
-        assert_eq!(
-            r3.tick(100 + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
-            k2
-        );
+        let exp_r3 = exhaust_probe(&mut r3, 100, u2, &p);
+        r3.arm(exp_r3);
+        assert_eq!(r3.tick(exp_r3, false, &p).unwrap().data, k2);
 
-        // Case 2a: unaddressed/ineligible trigger during active one-shot preserves deferred_preferred (K2)
+        // Case 2a: unaddressed/ineligible trigger during active probe preserves deferred_preferred (K2)
         let mut r4 = BtReconnect::default();
         r4.ready(0);
         assert_eq!(r4.trigger(100, Some(k2), &p), None);
         assert_eq!(r4.trigger_new_peer_probe(100, u2, &p), None);
-        assert_eq!(r4.tick(100, false, &p).unwrap().data, u2);
-        assert_eq!(r4.trigger(500, None, &p), None);
+        let mut tr4 = 100 + PROBE_INITIAL_DELAY_MS;
+        assert_eq!(r4.tick(tr4, false, &p).unwrap().data, u2);
+        assert_eq!(r4.trigger(tr4 + 400, None, &p), None);
+        for delay in &PROBE_BACKOFF_MS[1..] {
+            tr4 += *delay;
+            assert_eq!(r4.tick(tr4, false, &p).unwrap().data, u2);
+        }
         assert_eq!(
-            r4.tick(100 + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
+            r4.tick(tr4 + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
             k2
         );
 
-        // Case 2b: known trigger matching currently-probed one-shot peer (K2) stores deferred_preferred (K2)
+        // Case 2b: known trigger matching currently-probed peer (K2) stores deferred_preferred (K2)
         let mut r5 = BtReconnect::default();
         r5.ready(0);
         assert_eq!(r5.trigger_new_peer_probe(100, k2, &p), None);
-        assert_eq!(r5.tick(100, false, &p).unwrap().data, k2);
-        assert_eq!(r5.trigger(500, Some(k2), &p), None);
+        let mut tr5 = 100 + PROBE_INITIAL_DELAY_MS;
+        assert_eq!(r5.tick(tr5, false, &p).unwrap().data, k2);
+        assert_eq!(r5.trigger(tr5 + 400, Some(k2), &p), None);
+        for delay in &PROBE_BACKOFF_MS[1..] {
+            tr5 += *delay;
+            assert_eq!(r5.tick(tr5, false, &p).unwrap().data, k2);
+        }
         assert_eq!(
-            r5.tick(100 + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
+            r5.tick(tr5 + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
             k2
         );
 
@@ -960,14 +1043,14 @@ mod tests {
         assert_eq!(r6.trigger(exp7, Some(k2), &p), None);
         assert_eq!(r6.tick(exp7, false, &p).unwrap().data, k2);
 
-        // Suppressed tick at/after one-shot expiry emits NO spurious cancel
+        // Suppressed tick at/after final probe expiry emits NO spurious cancel
         let mut r7 = BtReconnect::default();
         r7.ready(0);
         assert_eq!(r7.trigger_new_peer_probe(100, u2, &p), None);
-        assert_eq!(r7.tick(100, false, &p).unwrap().data, u2);
-        assert_eq!(r7.tick(100 + REQUEST_LIFETIME_MS, true, &p), None);
+        let exp_r7 = exhaust_probe(&mut r7, 100, u2, &p);
+        assert_eq!(r7.tick(exp_r7, true, &p), None);
 
-        // Case 4: unaddressed or ineligible trigger during queued one-shot probe
+        // Case 4: unaddressed or ineligible trigger during queued probe
         // preserves the queued probe and deferred_preferred (K2)
         let mut r8 = BtReconnect::default();
         r8.ready(0);
@@ -975,11 +1058,8 @@ mod tests {
         assert_eq!(r8.trigger_new_peer_probe(100, u2, &p), None);
         assert_eq!(r8.trigger(110, None, &p), None);
         assert_eq!(r8.trigger(120, Some(u3), &p), None);
-        assert_eq!(r8.tick(120, false, &p).unwrap().data, u2);
-        assert_eq!(
-            r8.tick(120 + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
-            k2
-        );
+        let exp_r8 = exhaust_probe(&mut r8, 100, u2, &p);
+        assert_eq!(r8.tick(exp_r8, false, &p).unwrap().data, k2);
 
         // Case 5: pre-dispatch policy denial of queued probe immediately falls back to deferred K2
         let mut r9 = BtReconnect::default();
@@ -991,7 +1071,10 @@ mod tests {
             "wireless=1\nlast_used=bt:01:01:01:01:01:01\nknown=bt:02:02:02:02:02:02\ndenied=bt:AA:BB:CC:DD:EE:04\n",
         )
         .unwrap();
-        assert_eq!(r9.tick(100, false, &p).unwrap().data, k2);
+        assert_eq!(
+            r9.tick(100 + PROBE_INITIAL_DELAY_MS, false, &p).unwrap().data,
+            k2
+        );
 
         // Case 6: during the idle backoff gap after attempt #5 (now >= request_until,
         // next_due = +30s), graft.c is idle so:
@@ -1037,11 +1120,8 @@ mod tests {
         }
         let p_t = t12 + REQUEST_LIFETIME_MS + 1_000;
         assert_eq!(r12.trigger_new_peer_probe(p_t, u2, &p), None);
-        assert_eq!(r12.tick(p_t, false, &p).unwrap().data, u2);
-        assert_eq!(
-            r12.tick(p_t + REQUEST_LIFETIME_MS, false, &p).unwrap().data,
-            k1
-        );
+        let exp_r12 = exhaust_probe(&mut r12, p_t, u2, &p);
+        assert_eq!(r12.tick(exp_r12, false, &p).unwrap().data, k1);
 
         // Case 7: addressed same-peer wake during ActiveKnown (now < request_until,
         // next_due = Some(59_000), e.g. after 5.12s HCI page timeout) wakes immediately

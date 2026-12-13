@@ -100,12 +100,13 @@ def script_checks(root):
     owner = subprocess.Popen(['sleep', '30'])
     try:
         for closed in (False, True):
-            # A live runtime owns mdnsd: the stock script (slay mdnsd) is not
-            # run, and its PPS reset is done here instead.
-            fresh(); pps.unlink(missing_ok=True); marker.write_text(f'{owner.pid}\n')
-            assert run(cleanup, closed).returncode == 0
-            assert not called() and pps.read_text() == 'msgId::0x0000\npayloadLen::0\npayloadHex::\n'
-            assert f'managed by wireless_runtime pid={owner.pid}' in logged()[0]
+            for body in (f'{owner.pid}\n', f'{owner.pid}\n99999\n'):
+                # A live runtime owns mdnsd: the stock script (slay mdnsd) is not
+                # run, and its PPS reset is done here instead (1-line or 2-line marker).
+                fresh(); pps.unlink(missing_ok=True); marker.write_text(body)
+                assert run(cleanup, closed).returncode == 0
+                assert not called() and pps.read_text() == 'msgId::0x0000\npayloadLen::0\npayloadHex::\n'
+                assert f'managed by wireless_runtime pid={owner.pid}' in logged()[0]
     finally:
         owner.kill(); owner.wait()
     # Dead owner, garbage or no marker: stock cleanup exactly as before.
@@ -183,10 +184,11 @@ while True: time.sleep(.1)
         reset(); p = launch()
         try:
             wait_for(lambda: 'supervisor start' in events())
-            # The marker names the supervising runtime for SI's cleanup script.
-            assert (root / 'managed').read_text() == f'{p.pid}\n'
+            mdns_pid = int((root / 'mdns.pid').read_text())
+            # The marker names the supervising runtime (line 1) and owned mdnsd (line 2).
+            assert (root / 'managed').read_text() == f'{p.pid}\n{mdns_pid}\n'
             other = launch(); assert other.wait(timeout=3) == 75
-            assert (root / 'managed').read_text() == f'{p.pid}\n'
+            assert (root / 'managed').read_text() == f'{p.pid}\n{mdns_pid}\n'
             stop(p)
             assert p.returncode == 0
             assert events() == ['mdns start', 'supervisor start', 'supervisor stop', 'mdns stop']
@@ -208,7 +210,8 @@ while True: time.sleep(.1)
                 assert events().count('mdns start')==1
             wait_for(lambda: events().count('supervisor start')==2)
             assert events().count('mdns start')==2
-            assert (root / 'managed').read_text() == f'{p.pid}\n'
+            mdns_pid2 = int((root / 'mdns.pid').read_text())
+            assert (root / 'managed').read_text() == f'{p.pid}\n{mdns_pid2}\n'
             stop(p); assert p.returncode==0
             assert events()==['mdns start','supervisor start','supervisor stop','mdns stop',
                               'mdns start','supervisor start','supervisor stop','mdns stop']
@@ -220,6 +223,8 @@ while True: time.sleep(.1)
             p = launch()
             try:
                 wait_for(lambda: 'supervisor start' in events())
+                # Adopted external responder: 1-line marker (no owned mdnsd pid).
+                assert (root / 'managed').read_text() == f'{p.pid}\n'
                 (root / 'ready').unlink()
                 assert p.wait(timeout=5) == 1
                 assert external.poll() is None and 'mdns stop' not in events()
@@ -284,18 +289,32 @@ while True: time.sleep(.1)
             try:
                 wait_for(lambda: 'daemon start' in events())
                 old = int((root/'mdns.pid').read_text())
+                assert (root / 'managed').read_text() == f'{p.pid}\n{old}\n'
                 os.kill(old,signal.SIGTERM)
                 wait_for(lambda: events().count('mdns start')==2)
+                mid = int((root/'mdns.pid').read_text())
+                assert mid != old
                 assert events().count('daemon start')==1 and p.poll() is None
-                # SI mode keeps supervising across wired ownership.
-                assert (root / 'managed').read_text() == f'{p.pid}\n'
+                # SI mode keeps supervising across wired ownership and updates mdns pid.
+                wait_for(lambda: (root / 'managed').read_text() == f'{p.pid}\n{mid}\n')
+                # Issue #179: wired dio_manager unlinks /var/run/mdnsd/mdnsd on teardown
+                # while our foreground mdnsd child is STILL alive (orphaned socket).
+                # SI mode must stop the orphaned child, respawn mdnsd, update line 2,
+                # and keep wireless-daemon alive uninterrupted.
+                (root / 'ready').unlink()
+                wait_for(lambda: events().count('mdns start') == 3)
+                new = int((root/'mdns.pid').read_text())
+                assert new != mid
+                assert events().count('mdns stop') == 2
+                assert events().count('daemon start') == 1 and p.poll() is None
+                wait_for(lambda: (root / 'managed').read_text() == f'{p.pid}\n{new}\n')
             finally: stop(p)
             assert not (root / 'managed').exists()
             # The live native DIO owns discovery at shutdown; our runtime must
             # preserve that responder, even though bootstrap has exited.
             assert p.returncode==1 and events().count('daemon stop')==1
             os.kill(int((root/'mdns.pid').read_text()),signal.SIGTERM)
-            wait_for(lambda: events().count('mdns stop')==2)
+            wait_for(lambda: events().count('mdns stop')==3)
         script_checks(root / 'scripts')
     print('SI cleanup scripts: closed stdio (EBADF), generation+rc log, fenced/stock/CarLife paths, managed mDNS preserved, stale marker ignored passed')
     print('runtime ASan/UBSan: managed-mDNS marker, ready ordering, wired suspension/discovery recovery, external adoption, exclusive owner, busy DIO preservation, IPC loss, crash, probe deadline and cleanup passed')

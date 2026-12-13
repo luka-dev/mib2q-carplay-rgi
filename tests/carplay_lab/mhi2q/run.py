@@ -26,7 +26,9 @@ OPTIONAL_PAYLOAD = {
     "libcarplay_apac.so": "mnt/app/root/hooks/libcarplay_apac.so",
     "scene_masknet_c.bin": "mnt/app/root/hooks/scene_masknet_c.bin",
 }
-PREFIX = "install_MoreIncredibleBash/mod/carplay/root/"
+PREFIX = "mod/carplay/root/"
+LEGACY_PREFIX = "install_MoreIncredibleBash/mod/carplay/root/"
+PREFIXES = (PREFIX, LEGACY_PREFIX)
 LIMIT = 16 * 1024 * 1024
 
 
@@ -34,7 +36,7 @@ def payload(installer, target):
     hashes = {}
     with ZipFile(installer) as z, tarfile.open(target, "w", format=tarfile.USTAR_FORMAT) as tar:
         for name, location in PAYLOAD.items():
-            matches = [i for i in z.infolist() if i.filename == PREFIX + location]
+            matches = [i for i in z.infolist() if any(i.filename == p + location for p in PREFIXES)]
             if len(matches) != 1 or not 0 < matches[0].file_size < LIMIT:
                 raise ValueError(f"Expected one bounded {name} in installer")
             data = z.read(matches[0])
@@ -43,7 +45,7 @@ def payload(installer, target):
             tar.addfile(item, io.BytesIO(data))
             hashes[name] = hashlib.sha256(data).hexdigest()
         for name, location in OPTIONAL_PAYLOAD.items():
-            matches = [i for i in z.infolist() if i.filename == PREFIX + location]
+            matches = [i for i in z.infolist() if any(i.filename == p + location for p in PREFIXES)]
             if len(matches) == 1 and 0 < matches[0].file_size < LIMIT:
                 data = z.read(matches[0])
                 item = tarfile.TarInfo(name)

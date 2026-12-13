@@ -9,6 +9,9 @@ use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
 pub const POLL_INTERVAL_MS: u64 = 3_000;
+/// Fast poll interval for RAM `/tmp/carplay_bt_wake` and `/tmp/carplay_bt_probe`
+/// signal files (cheap `stat` on tmpfs; keeps `UapWatcher` RX-packet window at 3s).
+pub const BT_SIGNAL_POLL_INTERVAL_MS: u64 = 500;
 
 #[cfg(target_os = "nto")]
 const RX_PACKET_DELTA_THRESHOLD: u64 = 25;
@@ -77,7 +80,7 @@ impl BtWakeWatcher {
         if now_ms < self.next_poll_ms {
             return None;
         }
-        self.next_poll_ms = now_ms.saturating_add(POLL_INTERVAL_MS);
+        self.next_poll_ms = now_ms.saturating_add(BT_SIGNAL_POLL_INTERVAL_MS);
         let stamp = read_stamp(&self.path);
         let content = if stamp.present {
             std::fs::read_to_string(&self.path).ok()
@@ -342,10 +345,10 @@ mod tests {
         assert!(watcher.poll(0).is_none());
 
         std::fs::write(&path, "F8:E2:52:A9:D4:54 1234\n").unwrap();
-        assert!(watcher.poll(1).is_none());
-        assert_eq!(watcher.poll(POLL_INTERVAL_MS).unwrap().peer,
+        assert!(watcher.poll(BT_SIGNAL_POLL_INTERVAL_MS - 1).is_none());
+        assert_eq!(watcher.poll(BT_SIGNAL_POLL_INTERVAL_MS).unwrap().peer,
                    Some([0x54, 0xd4, 0xa9, 0x52, 0xe2, 0xf8]));
-        assert!(watcher.poll(2 * POLL_INTERVAL_MS).is_none());
+        assert!(watcher.poll(2 * BT_SIGNAL_POLL_INTERVAL_MS).is_none());
 
         // Same-length rewrite with unchanged stamp (simulates QNX 1s RAMFS mtime granularity)
         let saved_stamp = watcher.stamp.clone();
@@ -353,12 +356,12 @@ mod tests {
         watcher.stamp = read_stamp(&path);
         assert_eq!(watcher.stamp.len, saved_stamp.len);
         assert_eq!(
-            watcher.poll(3 * POLL_INTERVAL_MS).unwrap().peer,
+            watcher.poll(3 * BT_SIGNAL_POLL_INTERVAL_MS).unwrap().peer,
             Some([0x66, 0x55, 0x44, 0x33, 0x22, 0x11])
         );
 
         std::fs::remove_file(path).unwrap();
-        assert!(watcher.poll(4 * POLL_INTERVAL_MS).is_none());
+        assert!(watcher.poll(4 * BT_SIGNAL_POLL_INTERVAL_MS).is_none());
     }
 
     #[test]

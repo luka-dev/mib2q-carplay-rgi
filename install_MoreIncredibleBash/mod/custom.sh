@@ -56,6 +56,7 @@ WIRELESS_DIR=/mnt/persist/carplay
 WIRELESS_PAIRING_DIR=$WIRELESS_DIR/pairing
 WIRELESS_ENV=$WIRELESS_DIR/wireless_carplay.env
 AIRPLAY_PROFILE=/mnt/app/root/hooks/airplay210.profile
+MFI_DIR=/mnt/app/root/hooks/mfi
 WIRELESS_ACTIVE=0
 
 OLD_FW_MARK=/tmp/carplay_unverified_fw_ok
@@ -699,6 +700,119 @@ wifi_runtime_action() {
 }
 patch_wifi() { wifi_runtime_action install; }
 
+# ---- Optional imported MFi identity for hub-less units (/mnt/app/root/hooks/mfi)
+MFI_LIB_PATH=/mnt/app/root/lib-target:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/lib/dll:/mnt/app/armle/usr/lib
+
+# Sets MFI_CHIP=present | absent | unknown.
+probe_hardware_mfi() {
+    MFI_CHIP=unknown
+    if [ -n "${CARPLAY_MFI_PROBE:-}" ]; then
+        "$CARPLAY_MFI_PROBE" --probe-mfi >/dev/null 2>&1; _prc=$?
+        if [ "$_prc" -eq 0 ]; then
+            MFI_CHIP=present
+        elif [ "$_prc" -eq 1 ]; then
+            MFI_CHIP=absent
+        fi
+        return 0
+    fi
+    [ "$(uname -s 2>/dev/null)" = QNX ] || return 0
+    _wd=
+    for _c in /mnt/app/root/hooks/wireless-daemon "$RES/wireless/hooks/wireless-daemon"; do
+        [ -x "$_c" ] && { _wd=$_c; break; }
+    done
+    [ -n "$_wd" ] || return 0
+    LD_LIBRARY_PATH="$MFI_LIB_PATH" "$_wd" --probe-mfi >/dev/null 2>&1; _prc=$?
+    if [ "$_prc" -eq 0 ]; then
+        MFI_CHIP=present
+    elif [ "$_prc" -eq 1 ]; then
+        MFI_CHIP=absent
+    else
+        echo "  WARN MFi probe exited with status $_prc; leaving MFi mode unchanged"
+    fi
+}
+
+verify_mfi_pair() {
+    _vcert=$1; _vkey=$2
+    _chk=${CARPLAY_MFI_CHECK:-}
+    if [ -z "$_chk" ] && [ "$(uname -s 2>/dev/null)" = QNX ]; then
+        for _c in /mnt/app/root/hooks/wireless-daemon "$RES/wireless/hooks/wireless-daemon"; do
+            [ -x "$_c" ] && { _chk=$_c; break; }
+        done
+    fi
+    [ -n "$_chk" ] || return 0
+    LD_LIBRARY_PATH="$MFI_LIB_PATH" \
+        CP_MFI_CERT_FILE="$_vcert" CP_MFI_KEY_FILE="$_vkey" \
+        "$_chk" --check-mfi >/dev/null 2>&1
+}
+
+mfi_file_ok() {
+    _f=$1; _cap=$2
+    [ -f "$_f" ] && [ -s "$_f" ] || return 1
+    set -- $(wc -c < "$_f" 2>/dev/null)
+    [ -n "${1:-}" ] && [ "$1" -ge 1 ] && [ "$1" -le "$_cap" ] 2>/dev/null
+}
+
+install_mfi_pair() {
+    _src=$1; _had=0
+    [ -f "$MFI_DIR/certificate.p7b" ] && [ -f "$MFI_DIR/identity.pk8" ] && _had=1
+    if ! mfi_file_ok "$_src/certificate.p7b" 1280 || ! mfi_file_ok "$_src/identity.pk8" 2048; then
+        echo "FAILED invalid MFi file size in $_src (cert <=1280B, key <=2048B)"
+        return 1
+    fi
+    if ! verify_mfi_pair "$_src/certificate.p7b" "$_src/identity.pk8"; then
+        echo "FAILED invalid or mismatched MFi identity in $_src (check DER cert/key pair)"
+        return 1
+    fi
+    _ctmp=$MFI_DIR/certificate.p7b.carplay-new.$$
+    _ktmp=$MFI_DIR/identity.pk8.carplay-new.$$
+    mkdir -p "$MFI_DIR" && chmod 700 "$MFI_DIR" &&
+        cp "$_src/certificate.p7b" "$_ctmp" && chmod 600 "$_ctmp" &&
+        cp "$_src/identity.pk8" "$_ktmp" && chmod 600 "$_ktmp" &&
+        mv -f "$_ctmp" "$MFI_DIR/certificate.p7b" &&
+        mv -f "$_ktmp" "$MFI_DIR/identity.pk8" || {
+        rm -f "$_ctmp" "$_ktmp"
+        [ "$_had" = 0 ] && rm -rf "$MFI_DIR"
+        echo "FAILED import MFi identity from $_src"
+        return 1
+    }
+    return 0
+}
+
+install_mfi_identity() {
+    MFI_SRC=$D/mfi
+    MFI_BUNDLED=$WDIR/mfi
+    probe_hardware_mfi
+    if [ "$MFI_CHIP" = present ]; then
+        if [ -d "$MFI_DIR" ]; then
+            rm -rf "$MFI_DIR"
+            echo "  MFi: hardware coprocessor detected -> removed unused file MFi identity (using stock MFi chip)"
+        elif [ -e "$MFI_SRC/certificate.p7b" ] || [ -e "$MFI_SRC/identity.pk8" ]; then
+            echo "  MFi: hardware coprocessor detected -> skipped $MFI_SRC (file MFi not needed)"
+        else
+            echo "  MFi: hardware coprocessor detected -> using stock MFi chip"
+        fi
+        return 0
+    fi
+    if [ -f "$MFI_SRC/certificate.p7b" ] && [ -f "$MFI_SRC/identity.pk8" ]; then
+        install_mfi_pair "$MFI_SRC" || return 1
+        echo "  MFi: no hardware coprocessor -> imported custom MFi identity from $MFI_SRC -> $MFI_DIR (via carplay.env)"
+    elif [ -e "$MFI_SRC/certificate.p7b" ] || [ -e "$MFI_SRC/identity.pk8" ]; then
+        echo "  WARN $MFI_SRC holds only one MFi file (need both certificate.p7b and identity.pk8); existing MFi config kept"
+    elif [ -f "$MFI_DIR/certificate.p7b" ] && [ -f "$MFI_DIR/identity.pk8" ] &&
+         mfi_file_ok "$MFI_DIR/certificate.p7b" 1280 && mfi_file_ok "$MFI_DIR/identity.pk8" 2048 &&
+         verify_mfi_pair "$MFI_DIR/certificate.p7b" "$MFI_DIR/identity.pk8"; then
+        echo "  MFi: no hardware coprocessor -> kept existing file MFi identity in $MFI_DIR"
+    elif [ "$MFI_CHIP" = absent ] &&
+         [ -f "$MFI_BUNDLED/certificate.p7b" ] && [ -f "$MFI_BUNDLED/identity.pk8" ]; then
+        install_mfi_pair "$MFI_BUNDLED" || return 1
+        echo "  MFi: no hardware coprocessor -> installed bundled file MFi identity -> $MFI_DIR (via carplay.env)"
+    elif [ "$MFI_CHIP" = absent ]; then
+        echo "  WARN: no hardware MFi coprocessor detected and no MFi identity files found"
+        echo "        Wireless CarPlay auth needs a CarPlay USB hub or /mod/mfi/{certificate.p7b,identity.pk8}"
+    fi
+    return 0
+}
+
 # ---- Wireless CarPlay stack (btstack graft + wireless SI + daemon + rc.local)
 patch_wireless() {
     WIRELESS_ACTIVE=0
@@ -763,6 +877,7 @@ patch_wireless() {
     done
     mkdir -p "$WIRELESS_PAIRING_DIR" && chmod 700 "$WIRELESS_DIR" "$WIRELESS_PAIRING_DIR" ||
         { rm -f "$BT_BIN.carplay-new"; echo "FAILED prepare $WIRELESS_PAIRING_DIR"; return 1; }
+    install_mfi_identity || { rm -f "$BT_BIN.carplay-new"; return 1; }
     if [ -f "$BOOT_SH" ]; then
         /bin/sh "$WDIR/hooks/rc_local_manage.sh" install "$RC_LOCAL" "$BOOT_SH" ||
             { rm -f "$BT_BIN.carplay-new"; echo "FAILED wireless autostart install ($RC_LOCAL / $BOOT_SH)"; return 1; }
@@ -814,7 +929,7 @@ uninstall_wireless() {
              "$AIRPLAY_PROFILE"; do
         [ -e "$f" ] && rm -f "$f"
     done
-    rm -rf "$SI_WIRELESS_DIR" /mnt/app/root/si-wireless-stage2 "$WIRELESS_DIR"
+    rm -rf "$SI_WIRELESS_DIR" /mnt/app/root/si-wireless-stage2 "$MFI_DIR" "$WIRELESS_DIR"
     rm -f /mnt/persist/.carplay_dio_generation /mnt/persist/.carplay_dio_owner.lock \
           /mnt/persist/.carplay_dio_wired_priority.lock /mnt/persist/.carplay_mdns_runtime.lock \
           /mnt/persist/.carplay_si_adapter.lock \
@@ -1181,7 +1296,9 @@ uninstall)
     if [ "$RESTORE_FAIL" = 0 ]; then
         uninstall_wireless
         rm -f /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch \
-              /mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png
+              /mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png \
+              /mnt/app/eso/hmi/lsd/images/carplay_badge_20.png \
+              /mnt/app/eso/hmi/lsd/images/carplay_badge_51.png
         cd "$ROOT" || { rm -f "$LIST"; sync; exit 1; }
         while IFS= read -r f; do
             case $f in *.DS_Store|*/._*) continue ;; esac

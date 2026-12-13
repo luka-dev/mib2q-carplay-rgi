@@ -30,6 +30,95 @@ static void nmea(char *out,const char *body) {
     unsigned checksum=0;for(const char *p=body;*p;++p)checksum^=(unsigned char)*p;
     snprintf(out,161,"$%s*%02X",body,checksum);
 }
+static pthread_mutex_t mock_iap_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t mock_iap_cond = PTHREAD_COND_INITIALIZER;
+static int mock_iap_refs, mock_iap_calls, mock_iap_rc_count;
+static int mock_iap_rcs[8];
+static int mock_iap_addref(void *obj) {
+    (void)obj;
+    pthread_mutex_lock(&mock_iap_lock);
+    ++mock_iap_refs;
+    pthread_mutex_unlock(&mock_iap_lock);
+    return 0;
+}
+static int mock_iap_release(void *obj) {
+    (void)obj;
+    pthread_mutex_lock(&mock_iap_lock);
+    --mock_iap_refs;
+    pthread_cond_broadcast(&mock_iap_cond);
+    pthread_mutex_unlock(&mock_iap_lock);
+    return 0;
+}
+static int mock_iap_send(void *obj, int sess, const void *buf, int len) {
+    int rc = 0;
+    (void)obj; (void)sess; (void)buf; (void)len;
+    pthread_mutex_lock(&mock_iap_lock);
+    if (mock_iap_calls < mock_iap_rc_count) rc = mock_iap_rcs[mock_iap_calls];
+    ++mock_iap_calls;
+    pthread_cond_broadcast(&mock_iap_cond);
+    pthread_mutex_unlock(&mock_iap_lock);
+    return rc;
+}
+static void wait_mock_iap(int min_calls) {
+    struct timespec dl;
+    inject_deadline_after_ms(&dl, 2000L);
+    pthread_mutex_lock(&mock_iap_lock);
+    while (mock_iap_calls < min_calls || mock_iap_refs != 0) {
+        if (pthread_cond_timedwait(&mock_iap_cond, &mock_iap_lock, &dl) == ETIMEDOUT) break;
+    }
+    pthread_mutex_unlock(&mock_iap_lock);
+}
+static void test_wired_inject_rc13_retry(void) {
+    int dummy_iap = 0;
+    uint8_t applinks[] = { 0x40, 0x40, 0, 6, 0xAD, 0x00 };
+    setenv("CARPLAY_DIO_OWNER_MODE", "wired", 1);
+    ensure_fw_lock_init();
+    pthread_mutex_lock(&g_fw.lock);
+    g_fw.initialized = true;
+    g_fw.shutting_down = false;
+    g_fw.cinemo_iap = &dummy_iap;
+    g_fw.cinemo_iap_owner_pid = (int)getpid();
+    g_fw.real_iap_addref = mock_iap_addref;
+    g_fw.real_iap_release = mock_iap_release;
+    g_fw.real_iap_send_iap2 = mock_iap_send;
+    inject_note_link(&g_fw.ctx.inject, 1);
+    g_fw.ctx.inject.valid = true;
+    pthread_mutex_unlock(&g_fw.lock);
+
+    /* Post-auth window: rc=13 twice then rc=0 -> worker retries and succeeds. */
+    pthread_mutex_lock(&mock_iap_lock);
+    mock_iap_calls = 0; mock_iap_refs = 0; mock_iap_rc_count = 3;
+    mock_iap_rcs[0] = 13; mock_iap_rcs[1] = 13; mock_iap_rcs[2] = 0;
+    pthread_mutex_unlock(&mock_iap_lock);
+    assert(hook_inject_frame(applinks, sizeof(applinks)) == HOOK_OK);
+    wait_mock_iap(3);
+    assert(mock_iap_calls == 3 && mock_iap_refs == 0);
+
+    /* Mid-session disconnect: rc=13 AFTER a successful send on the same gen does NOT retry. */
+    pthread_mutex_lock(&mock_iap_lock);
+    mock_iap_calls = 0; mock_iap_rc_count = 2;
+    mock_iap_rcs[0] = 13; mock_iap_rcs[1] = 0;
+    pthread_mutex_unlock(&mock_iap_lock);
+    assert(hook_inject_frame(applinks, sizeof(applinks)) == HOOK_OK);
+    wait_mock_iap(1);
+    struct timespec pause = { 0, 80000000L };
+    nanosleep(&pause, NULL);
+    assert(mock_iap_calls == 1 && mock_iap_refs == 0);
+
+    /* Shutdown interrupts rc=13 backoff immediately without waiting for full retry budget. */
+    pthread_mutex_lock(&g_fw.lock);
+    inject_note_link(&g_fw.ctx.inject, 2);
+    g_fw.ctx.inject.valid = true;
+    pthread_mutex_unlock(&g_fw.lock);
+    pthread_mutex_lock(&mock_iap_lock);
+    mock_iap_calls = 0; mock_iap_rc_count = 5;
+    mock_iap_rcs[0] = 13; mock_iap_rcs[1] = 13; mock_iap_rcs[2] = 13; mock_iap_rcs[3] = 13; mock_iap_rcs[4] = 13;
+    pthread_mutex_unlock(&mock_iap_lock);
+    assert(hook_inject_frame(applinks, sizeof(applinks)) == HOOK_OK);
+    wait_mock_iap(1);
+    inject_worker_shutdown();
+    assert(g_inject_exited && mock_iap_calls >= 1 && mock_iap_calls <= 2 && mock_iap_refs == 0);
+}
 int main(void) {
     uint8_t begin[]={0x40,0x40,0,16,0x1d,1,0,10,0,30,0,6,0,0,0,16};
     uint8_t location[]={0x40,0x40,0,10,0xff,0xfa,0,4,0,1};
@@ -94,5 +183,6 @@ int main(void) {
         (void)wireless_iap2_receive(1,mutation,sizeof(mutation));
     }
     coverart_stream_dispose(&artwork);
-    puts("wireless semantic boundary: admission, CSM routing, FTS reassembly, real NMEA/checksum/subscription, bounded output and 20000 mutations PASS");
+    test_wired_inject_rc13_retry();
+    puts("wireless semantic boundary: admission, CSM routing, FTS reassembly, real NMEA/checksum/subscription, bounded output, 20000 mutations and wired rc=13 retry PASS");
 }

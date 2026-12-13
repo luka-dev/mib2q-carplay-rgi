@@ -138,9 +138,10 @@ static void receiver_on_queue(void *opaque)
                  * activity, 564=accepted timing responses, 612=correlated
                  * responses rejected only for clock-sync RTT (>70 ms). The finalizer
                  * and ASI notification stay entirely native. */
-                LOG_WARN(LOG_MODULE,"wireless peer deadline expired (%s); closing its control socket",
+                LOG_WARN(LOG_MODULE,"wireless peer deadline expired (%s); closing control and screen sockets",
                          started?"silent 10s":"SETUP without RECORD 30s");
                 (void)shutdown(c->fd,SHUT_RDWR);
+                (void)cp_media_shutdown_screen(session);
             }
         }
         op->result=(int)(flags | (session_seen?4:0));

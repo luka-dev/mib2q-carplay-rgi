@@ -85,7 +85,11 @@ EOF
 
 SI_BUILD_DIAGNOSTIC=0
 [ "$OUT_NAME" = libsi_adapter.diagnostic.so ] && SI_BUILD_DIAGNOSTIC=1
-docker run --rm --platform=linux/amd64 -e SI_BUILD_STAGE2="$SI_BUILD_STAGE2" -e SI_BUILD_DIAGNOSTIC="$SI_BUILD_DIAGNOSTIC" -v "$REPO":/src "$IMG" bash "/src/${OUT#"$REPO/"}/.docker_build.sh"
+DOCKER_USER_ARGS=()
+DOCKER_UID="$(resolve_docker_build_user)"
+[ -n "$DOCKER_UID" ] && DOCKER_USER_ARGS=(--user "$DOCKER_UID")
+rm -f "$OUT/$OUT_NAME"
+docker run --rm --platform=linux/amd64 "${DOCKER_USER_ARGS[@]}" -e SI_BUILD_STAGE2="$SI_BUILD_STAGE2" -e SI_BUILD_DIAGNOSTIC="$SI_BUILD_DIAGNOSTIC" -v "$REPO":/src "$IMG" bash "/src/${OUT#"$REPO/"}/.docker_build.sh"
 
 echo "built: $OUT/$OUT_NAME"
 shasum -a 256 "$OUT/$OUT_NAME"

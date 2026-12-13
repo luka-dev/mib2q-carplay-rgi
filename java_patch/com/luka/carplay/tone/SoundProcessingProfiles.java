@@ -239,7 +239,7 @@ public final class SoundProcessingProfiles {
             drawerDolbyLogoActive = active;
             curFmt = carPlayConnected ? activeHookFormat : FMT_NONE;
         }
-        if (changed && curFmt == FMT_5_1_2) {
+        if (changed && curFmt != FMT_NONE) {
             notifyAudioFormatListener(curFmt);
         }
     }
@@ -256,7 +256,15 @@ public final class SoundProcessingProfiles {
 
     public static String formatAudioBadge() {
         int fmt = getActiveHookFormat();
-        if (fmt == FMT_5_1_2) return drawerDolbyLogoActive ? "" : "[5.1.2] ";
+        if (fmt == FMT_NONE) return "";
+        if (drawerDolbyLogoActive) {
+            try {
+                if (DolbyAtmosIcon.hasIconForFormat(fmt)) {
+                    return "";
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (fmt == FMT_5_1_2) return "[5.1.2] ";
         if (fmt == FMT_5_1) return "[5.1] ";
         if (fmt == FMT_2_0) return "[2.0] ";
         return "";
@@ -446,7 +454,7 @@ public final class SoundProcessingProfiles {
     public static int getCp512Height() {
         synchronized (LOCK) {
             if (cp512Height != UNSET) return clamp(cp512Height, HEIGHT_OFF, HEIGHT_HIGH);
-            return HEIGHT_LOW;
+            return HEIGHT_MED;
         }
     }
 
@@ -885,10 +893,12 @@ public final class SoundProcessingProfiles {
                     ? true
                     : !(ampSurroundOn == 0 && wantSurround == surroundMin && wantThreeD == HEIGHT_OFF);
             } else {
-                /* PROFILE_CP_5_1_2: discrete 8ch Atmos, Symphoria Surround always min, 3D = Height trim. */
+                /* PROFILE_CP_5_1_2: discrete 8ch Atmos, Symphoria Surround always min, 3D = Height trim.
+                 * Default HEIGHT_MED (+3 dB) matches iOS 5.1.2's -3 dB fold of Top Front/Top Rear
+                 * and J525 R276/R277 electrical voicing (-3/-5 dB re FL/FR). */
                 wantSurround = surroundMin;
                 wantThreeD = (cp512Height != UNSET)
-                    ? clamp(cp512Height, HEIGHT_OFF, HEIGHT_HIGH) : HEIGHT_LOW;
+                    ? clamp(cp512Height, HEIGHT_OFF, HEIGHT_HIGH) : HEIGHT_MED;
                 wantOn = true;
             }
 

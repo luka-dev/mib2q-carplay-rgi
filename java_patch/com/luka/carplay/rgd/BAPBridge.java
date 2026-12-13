@@ -81,6 +81,18 @@ public class BAPBridge {
      * (flag-2 distance label + optional flag-1 SignPost + separator). */
     private static final int TURN_TO_DIST_RESERVE_64 = 64 * 64;
     private static final int TURN_TO_MIN_WIDTH_64 = 180 * 64;
+    /* BAP-BCL handoff settle timing between FctID 19 (CurrentPositionInfo) and
+     * FctID 20 (TurnToInfo).  Both share segmented BCL channel 6 on AU491 VC, so
+     * an unsegmented 2-byte FctID 20 clear overtakes a multi-frame segmented
+     * FctID 19 update (~67 ms measured on-car) and briefly exposes the old road.
+     * Stage the uncovering/covering write behind a settle floor plus BAP ACK
+     * confirmation (with a hard ceiling so a lost ACK can never strand the UI). */
+    private static final long ROUTE_TEXT_HANDOFF_MIN_MS = 180L;
+    private static final long ROUTE_TEXT_HANDOFF_ACK_CHECK_MS = 120L;
+    private static final long ROUTE_TEXT_HANDOFF_POST_ACK_MS = 60L;
+    private static final long ROUTE_TEXT_HANDOFF_POLL_MS = 25L;
+    private static final long ROUTE_TEXT_HANDOFF_MAX_MS = 450L;
+    private static final long ROUTE_TEXT_HANDOFF_RETRY_MS = 500L;
 
     /* CarPlay owns FctID 19/20/21/22/46 for the whole active RGI interval. */
     private String latchedPositionText = "";
@@ -95,6 +107,14 @@ public class BAPBridge {
     private String lastSignPostSent = "";
     private String desiredSignPost = "";
     private boolean turnToClearPending = false;
+    private boolean positionUpdatePending = false;
+    private long routeTextHandoffArmedAtMs = 0L;
+    private long routeTextHandoffAckAtMs = 0L;
+    private long routeTextHandoffRetryAtMs = 0L;
+    private long positionSentAtMs = 0L;
+    private long turnToSentAtMs = 0L;
+    private Object bapModuleFsgOwner;
+    private de.audi.app.bap.fw.AbstractBAPModuleFSG bapModuleFsg;
     private boolean routeTextRetryPending = false;
     private boolean positionRestart = true;
     private boolean positionSendFailed;
@@ -1196,10 +1216,11 @@ public class BAPBridge {
              * variant so stock sends ExitView even though its ID remains zero. */
             if (descriptorSent) sendExitView();
 
-            /* 4. All route text lives in CurrentPositionInfo (FctID 19).
-             * Phase 0: angle-quoted exit/signpost, else next road, else current road.
-             * Phase 1: compact ETA duration in smallscreen, arrival + duration
-             * in fullscreen. FctID 20 stays empty in both phases. */
+            /* 4. Status-bar route text across FctID 19 (CurrentPositionInfo) and FctID 20 (TurnToInfo).
+             * Phase 0: FctID 20 carries next road/maneuver name (with SignPost) and native VC dot,
+             * scrolling long names in FctID 20 while FctID 19 keeps the current-road fallback.
+             * Phase 1: FctID 19 carries compact ETA duration (smallscreen) or arrival + duration
+             * (fullscreen), and FctID 20 clears cleanly after FctID 19 settles on BAP-BCL. */
             int routeTextDirty = RouteGuidance.State.DIRTY_CURRENT_ROAD
                 | RouteGuidance.State.DIRTY_MANEUVER_TEXT
                 | RouteGuidance.State.DIRTY_MANEUVER_LIST
@@ -1526,48 +1547,211 @@ public class BAPBridge {
         }
         String frame = positionScroll.current();
         boolean clearingTurnTo = turnTo.length() == 0 && signPost.length() == 0;
+        boolean coveringTurnTo = turnTo.length() > 0;
+        boolean wasTurnToNonEmpty = hasNonEmptyTurnToSent();
+        boolean positionChanged = !frame.equals(lastPositionSent);
+        boolean turnToChanged = !turnTo.equals(lastTurnToSent) || !signPost.equals(lastSignPostSent);
         boolean turnToDelivered = false;
         boolean positionDelivered = false;
+        boolean deferredTurnToClear = false;
+        boolean deferredPositionUpdate = false;
         try {
             if (clearingTurnTo) {
-                /* Update FctID 19 first while non-empty FctID 20 still masks it on FPK1,
-                 * then clear FctID 20 so the stale current road never flashes between
-                 * TurnTo and phase-1 ETA/duration (or a refreshed road name). */
+                /* Switching to FctID 19 (or staying in FctID 19).  Cancel any deferred
+                 * background FctID 19 write from a previous phase-0 cover. */
+                positionUpdatePending = false;
+                /* Update FctID 19 first while non-empty FctID 20 still masks it on FPK1. */
                 appConnectorNavi.updateCurrentPositionInfo(frame);
+                long afterPosMs = System.currentTimeMillis();
                 positionDelivered = true;
-                lastPositionSent = frame;
-                appConnectorNavi.updateTurnToInfo("", "");
-                turnToDelivered = true;
-                lastTurnToSent = "";
-                lastSignPostSent = "";
-                turnToClearPending = false;
+                if (positionChanged) {
+                    lastPositionSent = frame;
+                    positionSentAtMs = afterPosMs;
+                }
+                /* If FctID 20 is currently masking FctID 19 on the cluster AND FctID 19
+                 * just changed (or is still settling in BAP-BCL / VC gss_ipc), defer the
+                 * 2-byte FctID 20 clear so it cannot overtake multi-frame segmented FctID 19
+                 * and flash the previous street name. */
+                boolean needSettle = wasTurnToNonEmpty && (positionChanged
+                    || turnToClearPending
+                    || isRecentlyInFlight(positionSentAtMs, afterPosMs, 19));
+                if (needSettle) {
+                    if (positionChanged || !turnToClearPending) {
+                        routeTextHandoffArmedAtMs = positionSentAtMs > 0L ? positionSentAtMs : afterPosMs;
+                        routeTextHandoffAckAtMs = 0L;
+                    }
+                    routeTextHandoffRetryAtMs = 0L;
+                    turnToClearPending = true;
+                    deferredTurnToClear = true;
+                    positionScrollChanged = true;
+                } else {
+                    appConnectorNavi.updateTurnToInfo("", "");
+                    turnToDelivered = true;
+                    lastTurnToSent = "";
+                    lastSignPostSent = "";
+                    turnToSentAtMs = System.currentTimeMillis();
+                    turnToClearPending = false;
+                    routeTextHandoffArmedAtMs = 0L;
+                    routeTextHandoffAckAtMs = 0L;
+                    routeTextHandoffRetryAtMs = 0L;
+                }
             } else {
-                /* Cover FctID 19 with non-empty FctID 20 first, then update FctID 19 underneath. */
-                appConnectorNavi.updateTurnToInfo(turnTo, signPost);
-                turnToDelivered = true;
-                lastTurnToSent = turnTo;
-                lastSignPostSent = signPost;
+                /* Non-empty FctID 20 (or SignPost-only).  Cancel any deferred clear. */
                 turnToClearPending = false;
-                appConnectorNavi.updateCurrentPositionInfo(frame);
-                positionDelivered = true;
-                lastPositionSent = frame;
+                appConnectorNavi.updateTurnToInfo(turnTo, signPost);
+                long afterTurnMs = System.currentTimeMillis();
+                turnToDelivered = true;
+                if (turnToChanged) {
+                    lastTurnToSent = turnTo;
+                    lastSignPostSent = signPost;
+                    turnToSentAtMs = afterTurnMs;
+                }
+                /* Symmetrically, when FctID 20 just transitioned from empty -> non-empty
+                 * TurnTo (covering FctID 19 on FPK1), defer a changed FctID 19 write until
+                 * segmented FctID 20 has settled so a short current road cannot overtake a
+                 * long TurnTo/SignPost and flash underneath. */
+                boolean needCoverSettle = coveringTurnTo && positionChanged
+                    && (!wasTurnToNonEmpty || positionUpdatePending);
+                if (needCoverSettle) {
+                    if (!wasTurnToNonEmpty || turnToChanged || !positionUpdatePending) {
+                        routeTextHandoffArmedAtMs = turnToSentAtMs > 0L ? turnToSentAtMs : afterTurnMs;
+                        routeTextHandoffAckAtMs = 0L;
+                    }
+                    routeTextHandoffRetryAtMs = 0L;
+                    positionUpdatePending = true;
+                    deferredPositionUpdate = true;
+                    positionScrollChanged = true;
+                } else {
+                    positionUpdatePending = false;
+                    routeTextHandoffArmedAtMs = 0L;
+                    routeTextHandoffAckAtMs = 0L;
+                    routeTextHandoffRetryAtMs = 0L;
+                    appConnectorNavi.updateCurrentPositionInfo(frame);
+                    positionDelivered = true;
+                    if (positionChanged) {
+                        lastPositionSent = frame;
+                        positionSentAtMs = System.currentTimeMillis();
+                    }
+                }
             }
         } finally {
-            if (!(turnToDelivered && positionDelivered)) {
+            boolean turnToOk = turnToDelivered || deferredTurnToClear;
+            boolean positionOk = positionDelivered || deferredPositionUpdate;
+            if (!(turnToOk && positionOk)) {
                 long failNow = System.currentTimeMillis();
                 positionScroll.failed(failNow);
                 if (useTurnToScroll) turnToScroll.failed(failNow);
-                if (!turnToDelivered && clearingTurnTo) turnToClearPending = true;
+                if (!turnToOk && clearingTurnTo) {
+                    turnToClearPending = true;
+                    routeTextHandoffRetryAtMs = failNow + ROUTE_TEXT_HANDOFF_RETRY_MS;
+                }
                 routeTextRetryPending = true;
                 positionScrollChanged = true;
             }
         }
         long sentNow = System.currentTimeMillis();
-        positionScroll.sent(sentNow);
+        if (!deferredTurnToClear && !deferredPositionUpdate) {
+            positionScroll.sent(sentNow);
+        }
         if (useTurnToScroll) turnToScroll.sent(sentNow);
         positionSendFailed = false;
         routeTextRetryPending = false;
         routeTextPublished = true;
+    }
+
+    private boolean hasNonEmptyTurnToSent() {
+        return lastTurnToSent != null && lastTurnToSent.length() > 0;
+    }
+
+    private boolean hasPendingRouteTextHandoff() {
+        return turnToClearPending || positionUpdatePending;
+    }
+
+    private de.audi.app.bap.fw.AbstractBAPModuleFSG resolveBapModuleFsg() {
+        if (bapModuleFsgOwner != appConnectorNavi) {
+            bapModuleFsgOwner = appConnectorNavi;
+            bapModuleFsg = null;
+            if (appConnectorNavi instanceof de.audi.app.combi.bap.AbstractCombiConnector) {
+                try {
+                    java.lang.reflect.Field f =
+                        de.audi.app.combi.bap.AbstractCombiConnector.class.getDeclaredField("moduleFsg");
+                    f.setAccessible(true);
+                    Object v = f.get(appConnectorNavi);
+                    if (v instanceof de.audi.app.bap.fw.AbstractBAPModuleFSG) {
+                        bapModuleFsg = (de.audi.app.bap.fw.AbstractBAPModuleFSG) v;
+                    }
+                } catch (Throwable ignored) {
+                    bapModuleFsg = null;
+                }
+            }
+        }
+        return bapModuleFsg;
+    }
+
+    private boolean isBapPropertyAcknowledged(int fctId) {
+        de.audi.app.bap.fw.AbstractBAPModuleFSG module = resolveBapModuleFsg();
+        if (module == null) return true;
+        try {
+            de.audi.app.bap.fw.functiontypes.BAPFunctionPropertyFSG prop =
+                module.getBAPFunctionPropertyFSG(fctId);
+            if (prop == null) return true;
+            return prop.isStatusAcknowledged() && !prop.isStatusRequestTransmissionPending();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private boolean isRecentlyInFlight(long sentAtMs, long now, int fctId) {
+        if (sentAtMs <= 0L) return false;
+        long elapsed = now - sentAtMs;
+        if (elapsed < 0L) return false;
+        if (elapsed < ROUTE_TEXT_HANDOFF_MIN_MS) return true;
+        return elapsed < ROUTE_TEXT_HANDOFF_MAX_MS && !isBapPropertyAcknowledged(fctId);
+    }
+
+    private long handoffWaitMillis(long now) {
+        if (!hasPendingRouteTextHandoff()) return -1L;
+        if (routeTextHandoffRetryAtMs > 0L) {
+            long retryWait = routeTextHandoffRetryAtMs - now;
+            if (retryWait > ROUTE_TEXT_HANDOFF_RETRY_MS) {
+                routeTextHandoffRetryAtMs = now + ROUTE_TEXT_HANDOFF_RETRY_MS;
+                retryWait = ROUTE_TEXT_HANDOFF_RETRY_MS;
+            }
+            return retryWait > 0L ? retryWait : 0L;
+        }
+        if (routeTextHandoffArmedAtMs <= 0L) return 0L;
+        long elapsed = now - routeTextHandoffArmedAtMs;
+        if (elapsed < 0L) {
+            routeTextHandoffArmedAtMs = now;
+            routeTextHandoffAckAtMs = 0L;
+            elapsed = 0L;
+        }
+        if (elapsed >= ROUTE_TEXT_HANDOFF_MAX_MS) return 0L;
+
+        int waitFctId = turnToClearPending ? 19 : 20;
+        long minRemain = ROUTE_TEXT_HANDOFF_MIN_MS - elapsed;
+        long maxRemain = ROUTE_TEXT_HANDOFF_MAX_MS - elapsed;
+        boolean hasFsg = resolveBapModuleFsg() != null;
+
+        if (routeTextHandoffAckAtMs <= 0L) {
+            if (hasFsg && elapsed < ROUTE_TEXT_HANDOFF_ACK_CHECK_MS) {
+                return ROUTE_TEXT_HANDOFF_ACK_CHECK_MS - elapsed;
+            }
+            if (isBapPropertyAcknowledged(waitFctId)) {
+                routeTextHandoffAckAtMs = now;
+            } else {
+                return ROUTE_TEXT_HANDOFF_POLL_MS < maxRemain ? ROUTE_TEXT_HANDOFF_POLL_MS : maxRemain;
+            }
+        }
+        long postAckElapsed = now - routeTextHandoffAckAtMs;
+        if (postAckElapsed < 0L) {
+            routeTextHandoffAckAtMs = now;
+            postAckElapsed = 0L;
+        }
+        long postAckRemain = ROUTE_TEXT_HANDOFF_POST_ACK_MS - postAckElapsed;
+        long remain = minRemain > postAckRemain ? minRemain : postAckRemain;
+        if (remain > maxRemain) remain = maxRemain;
+        return remain > 0L ? remain : 0L;
     }
 
     private void clearPositionScroll() {
@@ -1579,6 +1763,12 @@ public class BAPBridge {
         lastSignPostSent = "";
         desiredSignPost = "";
         turnToClearPending = false;
+        positionUpdatePending = false;
+        routeTextHandoffArmedAtMs = 0L;
+        routeTextHandoffAckAtMs = 0L;
+        routeTextHandoffRetryAtMs = 0L;
+        positionSentAtMs = 0L;
+        turnToSentAtMs = 0L;
         routeTextRetryPending = false;
         positionRestart = true;
         positionSendFailed = false;
@@ -1592,16 +1782,84 @@ public class BAPBridge {
     void suspendPositionScroll() {
         positionRestart = true;
         routeTextPublished = false;
-        routeTextRetryPending = false;
-        turnToClearPending = false;
-        lastPositionSent = null;
-        lastTurnToSent = null;
+        if (!hasPendingRouteTextHandoff()) {
+            routeTextRetryPending = false;
+            lastPositionSent = null;
+            lastTurnToSent = null;
+            lastSignPostSent = "";
+            positionSentAtMs = 0L;
+            turnToSentAtMs = 0L;
+        }
+    }
+
+    long routeTextHandoffWait(long now) {
+        if (!(bapSessionStarted || infoOnly)) return -1L;
+        return handoffWaitMillis(now);
+    }
+
+    /** Execute any due staged FctID 19 <-> FctID 20 handoff write once the
+     *  preceding BAP property has settled.  Runs even when text scrolling is
+     *  suspended (e.g. renderer reconnecting) so OK/View transitions never stall. */
+    void tickRouteTextHandoff(long now) {
+        if (!(bapSessionStarted || infoOnly)) return;
+        if (!hasPendingRouteTextHandoff()) return;
+        if (handoffWaitMillis(now) != 0L) return;
+        if (turnToClearPending) {
+            try {
+                appConnectorNavi.updateTurnToInfo("", "");
+                lastTurnToSent = "";
+                lastSignPostSent = "";
+                turnToSentAtMs = now;
+                turnToClearPending = false;
+                routeTextHandoffArmedAtMs = 0L;
+                routeTextHandoffAckAtMs = 0L;
+                routeTextHandoffRetryAtMs = 0L;
+                positionScroll.sent(now);
+                positionSendFailed = false;
+                routeTextRetryPending = false;
+                routeTextPublished = true;
+            } catch (Throwable t) {
+                routeTextHandoffRetryAtMs = now + ROUTE_TEXT_HANDOFF_RETRY_MS;
+                routeTextRetryPending = true;
+                if (!positionSendFailed) Log.w(TAG, "Deferred TurnTo clear retry: " + t);
+                positionSendFailed = true;
+            }
+            return;
+        }
+        if (positionUpdatePending) {
+            String posFrame = positionScroll.current();
+            try {
+                if (!posFrame.equals(lastPositionSent)) {
+                    appConnectorNavi.updateCurrentPositionInfo(posFrame);
+                    lastPositionSent = posFrame;
+                    positionSentAtMs = now;
+                }
+                positionUpdatePending = false;
+                routeTextHandoffArmedAtMs = 0L;
+                routeTextHandoffAckAtMs = 0L;
+                routeTextHandoffRetryAtMs = 0L;
+                positionScroll.sent(now);
+                positionSendFailed = false;
+                routeTextRetryPending = false;
+                routeTextPublished = true;
+            } catch (Throwable t) {
+                routeTextHandoffRetryAtMs = now + ROUTE_TEXT_HANDOFF_RETRY_MS;
+                routeTextRetryPending = true;
+                if (!positionSendFailed) Log.w(TAG, "Deferred CurrentPosition update retry: " + t);
+                positionSendFailed = true;
+            }
+        }
     }
 
     long positionScrollWait(long now) {
+        long handoffWait = routeTextHandoffWait(now);
         if (positionRestart || !(bapSessionStarted || infoOnly)
-                || !(routeTextPublished || routeTextRetryPending)) return -1L;
-        return turnToScrollActive ? turnToScroll.waitMillis(now) : positionScroll.waitMillis(now);
+                || !(routeTextPublished || routeTextRetryPending)) return handoffWait;
+        if (turnToClearPending) return handoffWait;
+        long scrollWait = turnToScrollActive ? turnToScroll.waitMillis(now) : positionScroll.waitMillis(now);
+        if (handoffWait < 0L) return scrollWait;
+        if (scrollWait < 0L) return handoffWait;
+        return handoffWait < scrollWait ? handoffWait : scrollWait;
     }
 
     boolean takePositionScrollChange() {
@@ -1613,8 +1871,10 @@ public class BAPBridge {
     /** Tick only the active status-bar text channel (FctID 20 while turnTo is displayed,
      *  otherwise FctID 19). No FctID 22, renderer frame, icon, or BAP sync transaction here. */
     void tickPositionScroll(long now) {
+        tickRouteTextHandoff(now);
         if (positionRestart || !(bapSessionStarted || infoOnly)
                 || !(routeTextPublished || routeTextRetryPending)) return;
+        if (turnToClearPending) return;
         if (turnToScrollActive) {
             String frame = turnToScroll.next(now);
             if (frame == null) return;
@@ -1623,12 +1883,14 @@ public class BAPBridge {
                     appConnectorNavi.updateTurnToInfo(frame, desiredSignPost);
                     lastTurnToSent = frame;
                     lastSignPostSent = desiredSignPost;
+                    turnToSentAtMs = now;
                 }
-                if (routeTextRetryPending) {
+                if (routeTextRetryPending && !positionUpdatePending) {
                     String posFrame = positionScroll.current();
                     if (!posFrame.equals(lastPositionSent)) {
                         appConnectorNavi.updateCurrentPositionInfo(posFrame);
                         lastPositionSent = posFrame;
+                        positionSentAtMs = now;
                     }
                     positionScroll.sent(now);
                 }
@@ -1651,16 +1913,22 @@ public class BAPBridge {
                 appConnectorNavi.updateTurnToInfo("", desiredSignPost);
                 lastTurnToSent = "";
                 lastSignPostSent = desiredSignPost;
+                turnToSentAtMs = now;
             }
             if (!frame.equals(lastPositionSent)) {
                 appConnectorNavi.updateCurrentPositionInfo(frame);
                 lastPositionSent = frame;
+                positionSentAtMs = now;
             }
             if (turnToClearPending) {
                 appConnectorNavi.updateTurnToInfo("", "");
                 lastTurnToSent = "";
                 lastSignPostSent = "";
+                turnToSentAtMs = now;
                 turnToClearPending = false;
+                routeTextHandoffArmedAtMs = 0L;
+                routeTextHandoffAckAtMs = 0L;
+                routeTextHandoffRetryAtMs = 0L;
             }
             positionScroll.sent(now);
             positionSendFailed = false;

@@ -586,18 +586,18 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     private void buildRootPage() {
         if (cachedRootItems == null) {
             MenuItemController gen = createSubmenuRow(TEXT_SEC_GENERAL, TEXT_SEC_GENERAL_HINT,
-                INTERNAL_ID_ROW_GENERAL, new Runnable() {
+                INTERNAL_ID_ROW_GENERAL, SoundProcessingProfiles.FMT_NONE, new Runnable() {
                     public void run() { openProfilePage(PAGE_GENERAL, INTERNAL_ID_ROW_GENERAL); }
                 });
 
             MenuItemController cp20 = createSubmenuRow(TEXT_SEC_CP20, TEXT_SEC_CP20_HINT,
-                INTERNAL_ID_ROW_CP20, new Runnable() {
+                INTERNAL_ID_ROW_CP20, SoundProcessingProfiles.FMT_2_0, new Runnable() {
                     public void run() { openProfilePage(PAGE_CP_2_0, INTERNAL_ID_ROW_CP20); }
                 });
             rootCp20Item = cp20;
 
             MenuItemController cp51 = createSubmenuRow(TEXT_SEC_CP51, TEXT_SEC_CP51_HINT,
-                INTERNAL_ID_ROW_CP51, new Runnable() {
+                INTERNAL_ID_ROW_CP51, SoundProcessingProfiles.FMT_5_1, new Runnable() {
                     public void run() { openProfilePage(PAGE_CP_5_1, INTERNAL_ID_ROW_CP51); }
                 });
             cp51.setInfolineTextIdsDisabled(new int[]{ TEXT_SPATIAL_REQUIRED_HINT });
@@ -605,7 +605,7 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
 
             if (SoundProcessingProfiles.isAmp512()) {
                 MenuItemController cp512 = createSubmenuRow(TEXT_SEC_CP512, TEXT_SEC_CP512_HINT,
-                    INTERNAL_ID_ROW_CP512, true, new Runnable() {
+                    INTERNAL_ID_ROW_CP512, SoundProcessingProfiles.FMT_5_1_2, new Runnable() {
                         public void run() { openProfilePage(PAGE_CP_5_1_2, INTERNAL_ID_ROW_CP512); }
                     });
                 cp512.setInfolineTextIdsDisabled(new int[]{ TEXT_SPATIAL_REQUIRED_HINT });
@@ -748,13 +748,9 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         return item;
     }
 
-    private MenuItemController createSubmenuRow(int labelId, int hintId, int internalId, Runnable action) {
-        return createSubmenuRow(labelId, hintId, internalId, false, action);
-    }
-
     private MenuItemController createSubmenuRow(int labelId, int hintId, int internalId,
-                                                boolean dolbyBadge, Runnable action) {
-        ProfileItem item = new ProfileItem(this, action, dolbyBadge);
+                                                int badgeFormat, Runnable action) {
+        ProfileItem item = new ProfileItem(this, action, badgeFormat);
         CompositeRendererHigh r = new CompositeRendererHigh(item);
         item.setRenderer(r);
         item.setBitmaps(refSubmenuBitmaps);
@@ -972,23 +968,23 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     private static final class ProfileItem extends MenuItemController {
         private final SoundProcessingMenu owner;
         private final Runnable action;
-        private final boolean dolbyBadge;
-        private boolean dolbyBadgeAttached;
+        private final int badgeFormat;
+        private boolean badgeAttached;
 
         ProfileItem(SoundProcessingMenu owner, Runnable action) {
-            this(owner, action, false);
+            this(owner, action, SoundProcessingProfiles.FMT_NONE);
         }
 
-        ProfileItem(SoundProcessingMenu owner, Runnable action, boolean dolbyBadge) {
+        ProfileItem(SoundProcessingMenu owner, Runnable action, int badgeFormat) {
             this.owner = owner;
             this.action = action;
-            this.dolbyBadge = dolbyBadge;
+            this.badgeFormat = badgeFormat;
         }
 
         protected void autoSetup() {
             super.autoSetup();
-            if (dolbyBadge && !dolbyBadgeAttached) {
-                dolbyBadgeAttached = DolbyAtmosIcon.attachSubmenuRightBadge(this);
+            if (badgeFormat != SoundProcessingProfiles.FMT_NONE && !badgeAttached) {
+                badgeAttached = DolbyAtmosIcon.attachSubmenuLeftBadge(this, badgeFormat);
             }
         }
 

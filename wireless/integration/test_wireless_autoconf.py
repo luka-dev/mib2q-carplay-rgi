@@ -70,8 +70,10 @@ def make_fake_uaputl(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-def read_sh_vars(env_file: Path, names: list[str]) -> dict[str, str]:
-    script = f'. "{env_file}"\n' + "\n".join(f'printf "%s\\0" "${{{n}:-}}"' for n in names)
+def read_sh_vars(env_files: Path | list[Path], names: list[str]) -> dict[str, str]:
+    files = [env_files] if isinstance(env_files, Path) else env_files
+    sources = "\n".join(f'. "{f}"' for f in files)
+    script = f"{sources}\n" + "\n".join(f'printf "%s\\0" "${{{n}:-}}"' for n in names)
     out = subprocess.check_output(["/bin/sh", "-c", script])
     parts = out.split(b"\x00")[:-1]
     return {n: p.decode("utf-8") for n, p in zip(names, parts)}
@@ -119,6 +121,9 @@ def main() -> None:
             "CP_BT_MAC", "CP_DEVICE_ID", "CP_IE_INDEX",
             "CP_MODEL", "CP_SERIAL", "CP_HARDWARE",
             "CP_AIRPLAY_PORT", "CP_RECEIVER", "CP_SOURCE_VERSION",
+            "CP_PAIRING_DIR", "CP_IE_MONITOR_SECONDS", "OWNER_FILE",
+            "CP_SI_CONTROL", "CARPLAY_REQUIRE_BRIDGE_QUIESCE",
+            "IAP2_VEHICLE_STATUS", "IAP2_VEHICLE_SPEED",
         ])
         assert got["CP_SSID"] == ssid, got
         assert got["CP_PASSPHRASE"] == secret, got
@@ -128,7 +133,32 @@ def main() -> None:
         assert got["CP_DEVICE_ID"] == "2C:DC:AD:56:64:3E"
         assert got["CP_IE_INDEX"] == "2"
         assert got["CP_SERIAL"] == "MHI2Q-D8543A010203"
-        assert got["CP_AIRPLAY_PORT"] == "5000"
+        # Static runtime defaults belong in carplay.env, not per-unit wireless_carplay.env.
+        for static_var in (
+            "CP_AIRPLAY_PORT", "CP_RECEIVER", "CP_SOURCE_VERSION",
+            "CP_PAIRING_DIR", "CP_IE_MONITOR_SECONDS", "OWNER_FILE",
+            "CP_SI_CONTROL", "CARPLAY_REQUIRE_BRIDGE_QUIESCE",
+            "IAP2_VEHICLE_STATUS", "IAP2_VEHICLE_SPEED",
+        ):
+            assert got[static_var] == "", (static_var, got[static_var])
+        combined = read_sh_vars(
+            [ROOT / "deploy/smartphone_integrator/carplay.env", out_env],
+            [
+                "CP_SSID", "CP_AIRPLAY_PORT", "CP_RECEIVER", "CP_SOURCE_VERSION",
+                "CP_PAIRING_DIR", "CP_IE_MONITOR_SECONDS", "CP_SI_CONTROL",
+                "CARPLAY_REQUIRE_BRIDGE_QUIESCE", "IAP2_VEHICLE_STATUS", "IAP2_VEHICLE_SPEED",
+            ],
+        )
+        assert combined["CP_SSID"] == ssid
+        assert combined["CP_AIRPLAY_PORT"] == "5000"
+        assert combined["CP_RECEIVER"] == "stock210"
+        assert combined["CP_SOURCE_VERSION"] == "210.81"
+        assert combined["CP_PAIRING_DIR"] == "/mnt/persist/carplay/pairing"
+        assert combined["CP_IE_MONITOR_SECONDS"] == "0"
+        assert combined["CP_SI_CONTROL"] == "/tmp/carplay_si_control.sock"
+        assert combined["CARPLAY_REQUIRE_BRIDGE_QUIESCE"] == "1"
+        assert combined["IAP2_VEHICLE_STATUS"] == "on"
+        assert combined["IAP2_VEHICLE_SPEED"] == "on"
 
         # 2. Existing Apple Device IE slot reuse (slot 1 has dd 18 00 a0 40 00)
         out_env.unlink()
@@ -179,7 +209,7 @@ def main() -> None:
         out_env.write_text(
             "export CP_MODEL='CustomMHI2Q'\n"
             "export CP_PAIRING_ID='pin-123'\n"
-            "export CP_IE_MONITOR_SECONDS='0'\n"
+            "export CP_IE_MONITOR_SECONDS='15'\n"
             "export CP_IE_INDEX='3'\n"
         )
         new_secret = "NewStrongPass2026"
@@ -199,7 +229,7 @@ def main() -> None:
         assert got["CP_CHANNEL"] == "6"
         assert got["CP_MODEL"] == "CustomMHI2Q"
         assert got["CP_PAIRING_ID"] == "pin-123"
-        assert got["CP_IE_MONITOR_SECONDS"] == "0"
+        assert got["CP_IE_MONITOR_SECONDS"] == "15"
         assert got["CP_IE_INDEX"] == "3"
 
         # 4. PBKDF2 mismatch fails closed
@@ -333,6 +363,9 @@ def main() -> None:
             f"--uaputl \"{uaputl}\" --pending \"{pending}\" --bt-address \"{bt_path}\" \"$@\"\n"
         )
         wrapper.chmod(0o755)
+        (hooks / "carplay.env").write_text(
+            (ROOT / "deploy/smartphone_integrator/carplay.env").read_text()
+        )
         si_rt = hooks / "wireless_si_runtime.sh"
         si_rt.write_text((ROOT / "wireless/integration/wireless_si_runtime.sh").read_text())
         si_rt.chmod(0o755)
@@ -446,6 +479,51 @@ def main() -> None:
         cfg.write_text(orig_cfg + "BroadcastSSID=1\n")
         r_visible = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
         assert "BroadcastSSID=0" not in r_visible.stderr
+
+        # 16. Identical re-run skips flash write and reports "unchanged" instead of "wrote".
+        out_env.unlink(missing_ok=True)
+        r_first = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+        assert "wireless_autoconf: wrote " in r_first.stderr, r_first.stderr
+        r_second = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+        assert "wireless_autoconf: unchanged " in r_second.stderr, r_second.stderr
+
+        # 17. wireless_runtime --check-lock detects an active lock and wireless_si_runtime.sh
+        # backs off cleanly before running wireless_autoconf.
+        import fcntl
+        runtime_bin = tmp / "wireless_runtime"
+        subprocess.run(
+            ["cc", "-O2", "-Wall", "-Wextra",
+             str(ROOT / "wireless/integration/wireless_runtime.c"),
+             "-o", str(runtime_bin)],
+            check=True,
+        )
+        lock_file = rt_dir / ".carplay_mdns_runtime.lock"
+        dup_log = rt_dir / "wireless_dup.log"
+        lock_env = dict(
+            rt_env,
+            CP_MDNS_LOCK=str(lock_file),
+            CP_WIRELESS_LOG=str(dup_log),
+            CP_LOCK_WAIT_SECONDS="0",
+        )
+        assert subprocess.run([str(runtime_bin), "--check-lock"], env=lock_env).returncode == 0
+        # Install real wireless_runtime and spy wireless_autoconf into hooks
+        (hooks / "wireless_runtime").write_bytes(runtime_bin.read_bytes())
+        (hooks / "wireless_runtime").chmod(0o755)
+        ac_spy = rt_dir / "autoconf_called"
+        (hooks / "wireless_autoconf").write_text(f"#!/bin/sh\n: > \"{ac_spy}\"\nexit 0\n")
+        (hooks / "wireless_autoconf").chmod(0o755)
+        with open(lock_file, "wb") as lf:
+            # Acquire POSIX F_WRLCK (fcntl.lockf) matching wireless_runtime's F_SETLK/F_GETLK.
+            fcntl.lockf(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert subprocess.run([str(runtime_bin), "--check-lock"], env=lock_env).returncode == 75
+            r_dup1 = subprocess.run(["/bin/sh", str(si_rt)], env=lock_env, capture_output=True, text=True)
+            assert r_dup1.returncode == 75, r_dup1
+            r_dup2 = subprocess.run(["/bin/sh", str(si_rt)], env=lock_env, capture_output=True, text=True)
+            assert r_dup2.returncode == 75, r_dup2
+            assert not ac_spy.exists(), "wireless_autoconf must not run while runtime lock is already held"
+            dup_lines = dup_log.read_text().splitlines()
+            assert len(dup_lines) == 1 and "runtime already active" in dup_lines[0], dup_lines
+        assert subprocess.run([str(runtime_bin), "--check-lock"], env=lock_env).returncode == 0
 
     print("wireless_autoconf host tests: PASS")
 

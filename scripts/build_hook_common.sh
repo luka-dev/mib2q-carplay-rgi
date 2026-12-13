@@ -109,9 +109,11 @@ carplay_build_hook() {
 
   echo "=== CarPlay Hook Build (Docker $IMG) -> $OUTDIR_REL ==="
 
-  # Optional user override for e.g. NFS root-squash; keep Docker's default otherwise.
-  local DOCKER_USER_ARGS=()
-  [ -n "${DOCKER_BUILD_USER:-}" ] && DOCKER_USER_ARGS=(--user "$DOCKER_BUILD_USER")
+  # Match the host user on Linux so Docker never leaves root-owned outputs in build/.
+  local DOCKER_USER_ARGS=() DOCKER_UID
+  DOCKER_UID="$(resolve_docker_build_user)"
+  [ -n "$DOCKER_UID" ] && DOCKER_USER_ARGS=(--user "$DOCKER_UID")
+  rm -f "$OUT" "$APAC_OUT"
   docker run --rm --platform=linux/amd64 "${DOCKER_USER_ARGS[@]}" \
     -v "$PROJECT_DIR":/src "$IMG" bash -c '
     set -e
@@ -165,7 +167,8 @@ carplay_build_hook() {
     DSP_OBJS=""
     WIRELESS_LIB=""
     if [ "$HOOK_WIRELESS" = "1" ]; then
-        SRCS="$SRCS framework/http210_seams.c wireless/stock210_abi.c wireless/wireless_hook.c wireless/media.c wireless/mainhigh_control.c wireless/iap_channel.c wireless/advertisement.c wireless/audio_codec.c wireless/audio_queue.c wireless/audio_stream.c"
+        SRCS="$SRCS framework/http210_seams.c wireless/stock210_abi.c wireless/wireless_hook.c wireless/media.c wireless/mainhigh_control.c wireless/iap_channel.c wireless/advertisement.c wireless/audio_codec.c wireless/audio_queue.c wireless/audio_stream.c wireless/mfi_file.c ../wireless/daemon/src/file_mfi.c"
+        HOOK_CFLAGS="$HOOK_CFLAGS -I/src/wireless/daemon/src"
         # The former libdio_receiver_bridge.so (stock210 production profile):
         # one wrapper per wireless/receiver_bridge source, see dio_bridge_profile.h.
         SRCS="$SRCS wireless/dio_bridge_capture.c wireless/dio_bridge_control.c wireless/dio_bridge_property.c wireless/dio_bridge_si_transport.c wireless/dio_bridge_now_playing.c wireless/dio_bridge_si_state.c wireless/dio_bridge_si_location.c"
@@ -253,7 +256,7 @@ carplay_build_hook() {
         mv /tmp/hook_exports_expected_noasbd /tmp/hook_exports_expected
     fi
     if [ "$HOOK_WIRELESS" = "0" ]; then
-        grep -vE "^(RTPJitterBuffer(Init|Read|Free|Reset|PutBusyNode)|wireless_iap2_receive|wireless_iap2_outgoing|wireless_iap2_nmea|HTTPServerCreate|HTTPMessageReadMessage|SocketWriteData|carplay_wireless_copy_pairing_identity|carplay_wireless_receiver_ready|carplay_wireless_receiver_control|AirPlayGetFeatures|TXTRecordSetValue|HTTPServerSetDispatchQueue|HTTPClientCreateWithSocket|AirPlayReceiverSessionScreen_SetSecurityInfo|AirPlayReceiverSessionScreen_ProcessFrames|SocketRecvFrom|sendto|close|kill|bind|CFObjectSetPropertyCString|_ZnwjRKSt9nothrow_t|_ZdlPv|AirPlayReceiverServerCreate|AirPlayReceiverServerSetDelegate|DNSServiceRegister)$" \
+        grep -vE "^(RTPJitterBuffer(Init|Read|Free|Reset|PutBusyNode)|wireless_iap2_receive|wireless_iap2_outgoing|wireless_iap2_nmea|HTTPServerCreate|HTTPMessageReadMessage|SocketWriteData|APSMFiPlatform_CreateSignature|APSMFiPlatform_CopyCertificate|SHA1_Init_compat|SHA1_Update_compat|SHA1_Final_compat|carplay_wireless_copy_pairing_identity|carplay_wireless_receiver_ready|carplay_wireless_receiver_control|AirPlayGetFeatures|TXTRecordSetValue|HTTPServerSetDispatchQueue|HTTPClientCreateWithSocket|AirPlayReceiverSessionScreen_SetSecurityInfo|AirPlayReceiverSessionScreen_ProcessFrames|SocketRecvFrom|sendto|close|kill|bind|CFObjectSetPropertyCString|_ZnwjRKSt9nothrow_t|_ZdlPv|AirPlayReceiverServerCreate|AirPlayReceiverServerSetDelegate|DNSServiceRegister)$" \
             /tmp/hook_exports_expected > /tmp/hook_exports_expected_nowireless
         mv /tmp/hook_exports_expected_nowireless /tmp/hook_exports_expected
     fi

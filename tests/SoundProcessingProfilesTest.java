@@ -293,6 +293,10 @@ public final class SoundProcessingProfilesTest {
         check(SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_GENERAL,
             "connected CarPlay without audio focus stays General");
 
+        /* Default unset CarPlay 5.1.2 height is Medium (+3 dB, compensating iOS -3 dB fold). */
+        check(SoundProcessingProfiles.getCp512Height() == SoundProcessingProfiles.HEIGHT_MED,
+            "default unset CarPlay 5.1.2 height must be HEIGHT_MED, got " + SoundProcessingProfiles.getCp512Height());
+
         /* Configure per-profile targets. */
         SoundProcessingProfiles.setCp20Surround(4);
         SoundProcessingProfiles.setCp20Height(SoundProcessingProfiles.HEIGHT_LOW);
@@ -653,45 +657,79 @@ public final class SoundProcessingProfilesTest {
         SoundProcessingProfiles.resetForTest();
         EntertainmentDrawerFormatBadge.resetForTest();
 
-        File staticPng = new File("deploy/hmi/carplay_dolby_atmos.png").getAbsoluteFile();
-        DolbyAtmosIcon.setIconPathForTest(staticPng.getPath());
+        File hmiDir = new File("deploy/hmi").getAbsoluteFile();
+        File staticPng20 = new File(hmiDir, "carplay_badge_20.png");
+        File staticPng51 = new File(hmiDir, "carplay_badge_51.png");
+        File staticPng512 = new File(hmiDir, "carplay_dolby_atmos.png");
+        DolbyAtmosIcon.setIconDirForTest(hmiDir.getPath());
         try {
-            /* 1. Static PNG presence + PNG magic + widget sizing (no /tmp extraction). */
+            /* 1. Static PNG presence + PNG magic + widget sizing for 2.0, 5.1, and 5.1.2 (no /tmp extraction). */
+            String path20 = DolbyAtmosIcon.getIconPath(SoundProcessingProfiles.FMT_2_0);
+            String path51 = DolbyAtmosIcon.getIconPath(SoundProcessingProfiles.FMT_5_1);
             String iconPath = DolbyAtmosIcon.getIconPath();
-            check(iconPath != null && iconPath.equals(staticPng.getPath()) && new File(iconPath).isFile(),
+            check(path20 != null && path20.equals(staticPng20.getPath()) && new File(path20).isFile(),
+                "static carplay_badge_20.png resolved directly");
+            check(path51 != null && path51.equals(staticPng51.getPath()) && new File(path51).isFile(),
+                "static carplay_badge_51.png resolved directly");
+            check(iconPath != null && iconPath.equals(staticPng512.getPath()) && new File(iconPath).isFile(),
                 "static carplay_dolby_atmos.png resolved directly");
-            byte[] hdr = readHeader4(iconPath);
-            check((hdr[0] & 0xFF) == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G',
-                "dolby PNG magic valid");
+            String[] allPaths = new String[]{ path20, path51, iconPath };
+            for (int pi = 0; pi < allPaths.length; pi++) {
+                byte[] hdr = readHeader4(allPaths[pi]);
+                check((hdr[0] & 0xFF) == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G',
+                    "PNG magic valid: " + allPaths[pi]);
+            }
 
             IconController menuIc = DolbyAtmosIcon.createBadgeIcon(true);
             check(menuIc != null && menuIc.getPreferredWidth() == 30 && menuIc.getPreferredHeight() == 22,
-                "menu icon dimensions 30x22");
+                "menu dolby icon dimensions 30x22");
             check(menuIc.getProcessStateChange() == 2, "menu badge uses Kanzi state color modulation");
             check(menuIc.getModel() instanceof HMIResourceLocator
                 && iconPath.equals(((HMIResourceLocator) menuIc.getModel()).getResourceURI()),
                 "badge HMIResourceLocator path");
 
+            IconController barIc20 = DolbyAtmosIcon.createBarIcon(SoundProcessingProfiles.FMT_2_0);
+            check(barIc20 != null && barIc20.getPreferredWidth() == 38 && barIc20.getPreferredHeight() == 22,
+                "bar 2.0 badge dimensions 38x22");
+            check(barIc20.getProcessStateChange() == 0, "bar icon uses direct white rendering");
+
+            IconController barIc51 = DolbyAtmosIcon.createBarIcon(SoundProcessingProfiles.FMT_5_1);
+            check(barIc51 != null && barIc51.getPreferredWidth() == 38 && barIc51.getPreferredHeight() == 22,
+                "bar 5.1 badge dimensions 38x22");
+
             IconController barIc = DolbyAtmosIcon.createBarIcon();
             check(barIc != null && barIc.getPreferredWidth() == 30 && barIc.getPreferredHeight() == 22,
-                "bar icon dimensions 30x22");
-            check(barIc.getProcessStateChange() == 0, "bar icon uses direct white rendering");
+                "bar dolby icon dimensions 30x22");
 
-            /* 2. Menu attachments: submenu right badge (CarPlay 5.1.2) + checkbox right badge (Spatial Audio). */
-            MenuItemController subItem = new MenuItemController();
-            LabelController subLbl = new LabelController();
-            subItem.add(subLbl);
-            GridLayout prevSubGl = new GridLayout();
-            MenuItemColumnsConstraints prevCols = new MenuItemColumnsConstraints(3);
-            prevCols.rightOptionsIconSpace = 34;
-            prevSubGl.setColumnConstraints(prevCols);
-            subItem.setLayoutManager(prevSubGl);
-            check(DolbyAtmosIcon.attachSubmenuRightBadge(subItem), "attachSubmenuRightBadge succeeds");
-            check(subItem.getChildrenSize() == 2 && subItem.getChild(1) instanceof IconController,
-                "submenu item now carries Dolby IconController");
-            GridLayout newSubGl = (GridLayout) subItem.getLayoutManager();
-            check(((MenuItemColumnsConstraints) newSubGl.getColumnConstraints()).rightOptionsIconSpace == 34,
-                "submenu rightOptionsIconSpace preserved for '>' chevron");
+            /* 2. Menu attachments: left-side submenu badges (2.0 / 5.1 / 5.1.2) + checkbox right badge (Spatial Audio). */
+            int[] fmts = new int[]{
+                SoundProcessingProfiles.FMT_2_0,
+                SoundProcessingProfiles.FMT_5_1,
+                SoundProcessingProfiles.FMT_5_1_2
+            };
+            for (int fi = 0; fi < fmts.length; fi++) {
+                MenuItemController subItem = new MenuItemController();
+                LabelController subLbl = new LabelController();
+                subItem.add(subLbl);
+                GridLayout prevSubGl = new GridLayout();
+                MenuItemColumnsConstraints prevCols = new MenuItemColumnsConstraints(3);
+                prevCols.rightOptionsIconSpace = 34;
+                prevSubGl.setColumnConstraints(prevCols);
+                subItem.setLayoutManager(prevSubGl);
+                check(DolbyAtmosIcon.attachSubmenuLeftBadge(subItem, fmts[fi]),
+                    "attachSubmenuLeftBadge succeeds for fmt=" + fmts[fi]);
+                check(subItem.getChildrenSize() == 2 && subItem.getChild(1) instanceof IconController,
+                    "submenu item carries format IconController");
+                IconController attachedIc = (IconController) subItem.getChild(1);
+                check(attachedIc.getPreferredWidth() == DolbyAtmosIcon.MENU_LEFT_SLOT_W,
+                    "left submenu badge uses uniform 38px slot width for vertical label alignment");
+                GridLayout newSubGl = (GridLayout) subItem.getLayoutManager();
+                MenuItemColumnsConstraints newCols = (MenuItemColumnsConstraints) newSubGl.getColumnConstraints();
+                check(newCols.rightOptionsIconSpace == 34,
+                    "submenu rightOptionsIconSpace preserved for '>' chevron");
+                check(newCols.gaps != null && newCols.gaps[1] >= 10,
+                    "submenu left badge-to-label gap set cleanly");
+            }
 
             MenuItemController cbItem = new MenuItemController();
             cbItem.add(new LabelController());
@@ -742,7 +780,7 @@ public final class SoundProcessingProfilesTest {
             IDrawerController[] drawers = tmFactory.getEntertainmentDrawerContents(0);
             check(drawers != null && drawers.length == 2, "TerminalMode factory returned 2 drawers");
             check(SoundProcessingProfiles.isDrawerDolbyLogoActive(),
-                "instrumentDrawers activated live drawer Dolby Atmos logo");
+                "instrumentDrawers activated live drawer format badge");
 
             List slots = (List) field(EntertainmentDrawerFormatBadge.class, "SLOTS").get(null);
             check(slots.size() == 1, "exactly 1 instrumented tERMINALAUDIO slot, got " + slots.size());
@@ -758,51 +796,79 @@ public final class SoundProcessingProfilesTest {
             check(hdrCont != null && hdrIcon != null && hdrCols != null, "expanded header instrumented");
             check(barCont != null && barIcon != null && barCols != null && barCpIcon != null,
                 "collapsed bottom bar instrumented with cpIcon ref");
-            check(!hdrIcon.isVisible() && !barIcon.isVisible(), "both Dolby icons start hidden when FMT_NONE");
+            check(!hdrIcon.isVisible() && !barIcon.isVisible(), "both format icons start hidden when FMT_NONE");
             check(hdrCols.gaps[4] == 0 && barCols.gaps[3] == 0 && barCols.gaps[4] == 15,
                 "stock gaps preserved while hidden");
 
-            /* Switch to 5.1.2 -> both drawer icons appear AND text formatAudioBadge omits duplicate [5.1.2]! */
+            /* Switch to 5.1.2 -> both drawer icons show Dolby DD (30x22) AND text formatAudioBadge omits [5.1.2]! */
             SoundProcessingProfiles.onCarPlayConnected(true);
             SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1_2);
             drain();
             check(hdrIcon.isVisible() && barIcon.isVisible(), "both Dolby Atmos icons visible on FMT_5_1_2");
+            check(hdrIcon.getPreferredWidth() == 30 && barIcon.getPreferredWidth() == 30,
+                "5.1.2 icons use 30px Dolby Double-D width");
+            check(iconPath.equals(((HMIResourceLocator) barIcon.getModel()).getResourceURI()),
+                "5.1.2 bar icon bound to carplay_dolby_atmos.png");
             check(hdrCols.gaps[4] == 14 && barCols.gaps[3] == 12 && barCols.gaps[4] == 14,
                 "active gaps set for 5.1.2 Dolby Atmos badges");
             check("".equals(SoundProcessingProfiles.formatAudioBadge()),
-                "text badge suppressed on 5.1.2 when graphical Dolby Atmos logo is active");
+                "text badge suppressed on 5.1.2 when graphical badge is active");
 
-            /* M1: Mute hides CarPlay source icon -> Dolby barIcon must hide in lockstep, then restore on unmute. */
+            /* M1: Mute hides CarPlay source icon -> barIcon must hide in lockstep, then restore on unmute. */
             barCpIcon.setVisible(false);
             EntertainmentDrawerFormatBadge.syncVisibilityFromCurrentState();
             check(!barIcon.isVisible() && barCols.gaps[3] == 0 && barCols.gaps[4] == 15,
-                "muted bar hides Dolby Atmos icon and restores stock gaps");
+                "muted bar hides format icon and restores stock gaps");
             barCpIcon.setVisible(true);
             EntertainmentDrawerFormatBadge.syncVisibilityFromCurrentState();
             check(barIcon.isVisible() && barCols.gaps[3] == 12 && barCols.gaps[4] == 14,
-                "unmuted bar restores Dolby Atmos icon and active gaps");
+                "unmuted bar restores format icon and active gaps");
 
-            /* Switch to 5.1 -> icons hide, stock gaps return, text badge shows [5.1]! */
+            /* Switch to 5.1 -> icons swap to carplay_badge_51.png (38x22) and suppress text [5.1]! */
             SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1);
             drain();
-            check(!hdrIcon.isVisible() && !barIcon.isVisible(), "Dolby Atmos icons hidden on FMT_5_1");
-            check(hdrCols.gaps[4] == 0 && barCols.gaps[3] == 0 && barCols.gaps[4] == 15,
-                "exact stock gaps restored on FMT_5_1");
-            check("[5.1] ".equals(SoundProcessingProfiles.formatAudioBadge()), "text badge [5.1] on FMT_5_1");
+            check(hdrIcon.isVisible() && barIcon.isVisible(), "5.1 graphical badges visible on FMT_5_1");
+            check(hdrIcon.getPreferredWidth() == 38 && barIcon.getPreferredWidth() == 38,
+                "5.1 badges use 38px pill width");
+            check(path51.equals(((HMIResourceLocator) hdrIcon.getModel()).getResourceURI())
+                && path51.equals(((HMIResourceLocator) barIcon.getModel()).getResourceURI()),
+                "5.1 icons swapped to carplay_badge_51.png");
+            check(hdrCols.gaps[4] == 14 && barCols.gaps[3] == 12 && barCols.gaps[4] == 14,
+                "active gaps preserved for 5.1 badges");
+            check("".equals(SoundProcessingProfiles.formatAudioBadge()),
+                "text badge suppressed on 5.1 when graphical badge is active");
 
-            /* Switch to 2.0 -> icons stay hidden, text badge shows [2.0]! */
+            /* Switch to 2.0 -> icons swap to carplay_badge_20.png (38x22) and suppress text [2.0]! */
             SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_2_0);
             drain();
-            check(!hdrIcon.isVisible() && !barIcon.isVisible(), "Dolby Atmos icons hidden on FMT_2_0");
-            check("[2.0] ".equals(SoundProcessingProfiles.formatAudioBadge()), "text badge [2.0] on FMT_2_0");
+            check(hdrIcon.isVisible() && barIcon.isVisible(), "2.0 graphical badges visible on FMT_2_0");
+            check(hdrIcon.getPreferredWidth() == 38 && barIcon.getPreferredWidth() == 38,
+                "2.0 badges use 38px pill width");
+            check(path20.equals(((HMIResourceLocator) hdrIcon.getModel()).getResourceURI())
+                && path20.equals(((HMIResourceLocator) barIcon.getModel()).getResourceURI()),
+                "2.0 icons swapped to carplay_badge_20.png");
+            check("".equals(SoundProcessingProfiles.formatAudioBadge()),
+                "text badge suppressed on 2.0 when graphical badge is active");
 
-            /* Back to 5.1.2 then CarPlay disconnect -> icons immediately hide! */
+            /* Missing PNG fallback: if 2.0 PNG is absent, drawer hides badge cleanly and text falls back to [2.0]! */
+            DolbyAtmosIcon.setIconPathForTest(SoundProcessingProfiles.FMT_2_0, "/nonexistent/carplay_badge_20.png");
+            EntertainmentDrawerFormatBadge.syncVisibilityFromCurrentState();
+            check(!hdrIcon.isVisible() && !barIcon.isVisible(),
+                "missing 2.0 PNG hides graphical drawer badges");
+            check(hdrCols.gaps[4] == 0 && barCols.gaps[3] == 0 && barCols.gaps[4] == 15,
+                "exact stock gaps restored when format PNG missing");
+            check("[2.0] ".equals(SoundProcessingProfiles.formatAudioBadge()),
+                "ASCII [2.0] fallback returned when 2.0 PNG missing");
+            DolbyAtmosIcon.setIconPathForTest(SoundProcessingProfiles.FMT_2_0, staticPng20.getPath());
+
+            /* Back to 5.1.2 then CarPlay disconnect -> icons swap back to 30px DD, then immediately hide! */
             SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1_2);
             drain();
-            check(hdrIcon.isVisible() && barIcon.isVisible(), "Dolby Atmos icons re-appear on FMT_5_1_2");
+            check(hdrIcon.isVisible() && barIcon.isVisible() && barIcon.getPreferredWidth() == 30,
+                "Dolby Atmos 30px icons re-appear on FMT_5_1_2");
             SoundProcessingProfiles.onCarPlayConnected(false);
             drain();
-            check(!hdrIcon.isVisible() && !barIcon.isVisible(), "Dolby Atmos icons hidden on disconnect");
+            check(!hdrIcon.isVisible() && !barIcon.isVisible(), "format icons hidden on disconnect");
             check(hdrCols.gaps[4] == 0 && barCols.gaps[3] == 0 && barCols.gaps[4] == 15,
                 "exact stock gaps restored on disconnect");
         } finally {
@@ -929,13 +995,66 @@ public final class SoundProcessingProfilesTest {
                 && crumb1.getTextIds()[0] == 60003 && titleLbl.getTextIds()[0] == 50001,
             "M2: multi-breadcrumb TitleBarWidget restored bit-for-bit");
 
-        /* M3: ToneScreenFactory getAltText / getAltTextStatus serves SoundProcessingMenu dynamic strings. */
+        /* M3: ToneScreenFactory & CarPlaySettingsUi.Factory serve localized strings from
+         * lang_data.zip (AbstractScreenFactory.stringResources) whenever present, and fall back
+         * to English when absent. */
         String toneAlt = (String) call(toneFactory, "getAltText", new Class[]{ int.class },
             Integer.valueOf(SoundControlUi.TEXT_SURROUND_LABEL));
         int toneAltSt = ((Integer) call(toneFactory, "getAltTextStatus", new Class[]{ int.class },
             Integer.valueOf(SoundControlUi.TEXT_SURROUND_LABEL))).intValue();
         check("Sound processing".equals(toneAlt) && toneAltSt == 8,
             "M3: SoundControlUi.Factory.getAltText serves Sound processing in Small Stage");
+        String spGenFb = (String) call(toneFactory, "getText", new Class[]{ int.class },
+            Integer.valueOf(1001010));
+        int spGenSt = ((Integer) call(toneFactory, "getTextStatus", new Class[]{ int.class },
+            Integer.valueOf(1001010))).intValue();
+        check("General".equals(spGenFb) && spGenSt == 8,
+            "M3: SoundControlUi.Factory falls back to English when lang_data.zip has no slot 1010");
+
+        java.lang.reflect.Field srField = field(
+            Class.forName("de.audi.atip.hmi.view.AbstractScreenFactory"), "stringResources");
+        Object oldToneSr = srField.get(toneFactory);
+        try {
+            String[] ukTone = new String[1041];
+            byte[] ukToneFl = new byte[1041];
+            for (int i = 0; i < ukTone.length; i++) ukTone[i] = "";
+            ukTone[1010] = "\u0417\u0430\u0433\u0430\u043b\u044c\u043d\u0438\u0439";
+            ukToneFl[1010] = 8;
+            ukTone[1025] = "\u0415\u0444\u0435\u043a\u0442 \u0432\u0438\u0441\u043e\u0442\u0438";
+            ukToneFl[1025] = 8;
+            srField.set(toneFactory, new de.esolutions.fw.util.commons.ByteArrayData(ukTone, null, ukToneFl));
+            String locGen = (String) call(toneFactory, "getText", new Class[]{ int.class }, Integer.valueOf(1001010));
+            String locHeight = (String) call(toneFactory, "getAltText", new Class[]{ int.class }, Integer.valueOf(1001025));
+            check("\u0417\u0430\u0433\u0430\u043b\u044c\u043d\u0438\u0439".equals(locGen),
+                "Localized lang_data.zip text must win over English fallback for 1001010, got: " + locGen);
+            check("\u0415\u0444\u0435\u043a\u0442 \u0432\u0438\u0441\u043e\u0442\u0438".equals(locHeight),
+                "Localized lang_data.zip text must win in getAltText for 1001025, got: " + locHeight);
+        } finally {
+            srField.set(toneFactory, oldToneSr);
+        }
+
+        Object cmLocFactory = CarPlaySettingsUi.newFactory(framework);
+        Object oldCmSr = srField.get(cmLocFactory);
+        try {
+            String[] ukCm = new String[1579];
+            byte[] ukCmFl = new byte[1579];
+            for (int i = 0; i < ukCm.length; i++) ukCm[i] = "";
+            ukCm[1567] = "\u0412\u0456\u0434\u0442\u0432\u043e\u0440\u044e\u0432\u0430\u0442\u0438 Dolby Atmos 5.1.2";
+            ukCmFl[1567] = 8;
+            ukCm[1569] = "\u041e\u043d\u043e\u0432\u0438\u0442\u0438 \u0441\u043f\u0438\u0441\u043e\u043a \u0434\u043e\u0434\u0430\u0442\u043a\u0456\u0432";
+            ukCmFl[1569] = 8;
+            srField.set(cmLocFactory, new de.esolutions.fw.util.commons.ByteArrayData(ukCm, null, ukCmFl));
+            String loc512 = (String) call(cmLocFactory, "getText", new Class[]{ int.class },
+                Integer.valueOf(CarPlaySettingsUi.TEXT_SPATIAL_HINT_512));
+            String locRef = (String) call(cmLocFactory, "getAltText", new Class[]{ int.class },
+                Integer.valueOf(CarPlaySettingsUi.TEXT_FAV_REFRESH));
+            check(ukCm[1567].equals(loc512),
+                "Localized 5.1.2 Spatial hint must win over English fallback, got: " + loc512);
+            check(ukCm[1569].equals(locRef),
+                "Localized Assign App Refresh label must win over English fallback, got: " + locRef);
+        } finally {
+            srField.set(cmLocFactory, oldCmSr);
+        }
 
         /* L19: Bose (amp=17) enabling General DSP with generalThreeD=0 sends ThreeD=1 instead of flat bypass. */
         SoundProcessingProfiles.resetForTest();

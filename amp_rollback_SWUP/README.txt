@@ -5,8 +5,10 @@ J525 factory stock 0420 rollback SWUP package for:
 Generated and BB'06-signed by tools/patch_amp_512_swup.py from the factory 0420 images.
 Per-device scriptPost (+ FinalScript) removes /HBpersistence/SWDL/amp_512 on RCC.
 
-Install via Red Engineering Menu (User-Defined SWDL) selecting AMP Application only, then
-re-run the CarPlay M.I.B. installer to restore 6ch deva-ctrl-qc.so and stock Speaker_cal.acdb.
+Install via Red Engineering Menu (Update -> SD1 -> Standard, letting the MMI decide which
+modules need updating — or User-Defined SWDL -> AMP Application if Standard skips matching
+version 0420), then re-run the CarPlay M.I.B. installer to restore 6ch deva-ctrl-qc.so and
+stock Speaker_cal.acdb.
 
 calibration_backup/ contains stock AD301A07 and AD301B01 calibration dumps (excluded from SWUP).
 To verify local copies, run: shasum -a 256 -c SHA256SUMS

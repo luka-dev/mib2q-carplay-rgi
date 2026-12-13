@@ -952,19 +952,8 @@ static int format_env_text(char *buf, size_t cap,
         { "CP_ALLOW_EU_CHANNELS", (channel >= 12) ? "1"
             : (pins->allow_eu_channels[0] ? pins->allow_eu_channels : NULL) },
         { "CP_IP_ADDRESS", ip_addr },
-        { "CP_AIRPLAY_PORT", "5000" },
-        { "CP_RECEIVER", "stock210" },
-        { "CP_SOURCE_VERSION", "210.81" },
-        { "CP_PAIRING_DIR", "/mnt/persist/carplay/pairing" },
-        { "OWNER_FILE", (access("/ramdisk/var/run", W_OK) == 0)
-            ? "/ramdisk/var/run/.carplay_dio_generation"
-            : "/mnt/persist/.carplay_dio_generation" },
-        { "CP_SI_CONTROL", "/tmp/carplay_si_control.sock" },
-        { "CARPLAY_REQUIRE_BRIDGE_QUIESCE", "1" },
-        { "IAP2_VEHICLE_STATUS", "1" },
-        { "IAP2_VEHICLE_SPEED", "1" },
         { "CP_PAIRING_ID", pins->pairing_id[0] ? pins->pairing_id : NULL },
-        { "CP_IE_MONITOR_SECONDS", pins->ie_monitor[0] ? pins->ie_monitor : "0" },
+        { "CP_IE_MONITOR_SECONDS", pins->ie_monitor[0] ? pins->ie_monitor : NULL },
         { "IAP2_VEHICLE_ENGINE", pins->vehicle_engine[0] ? pins->vehicle_engine : NULL },
     };
     for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
@@ -1029,7 +1018,7 @@ static int write_env_atomic(const char *path,
     /* Skip rewriting unchanged config: avoids eMMC wear and works on RO mounts. */
     if (file_matches_content(path, text, (size_t)tlen)) {
         erase_buf(text, sizeof(text));
-        return 0;
+        return 1;
     }
 
     char tmp[512];
@@ -1252,11 +1241,12 @@ int main(int argc, char **argv)
                               ssid, passphrase, channel, ip_addr, &pins);
     erase_buf(passphrase, sizeof(passphrase));
     erase_buf(&pins, sizeof(pins));
-    if (rc != 0) {
+    if (rc < 0) {
         fprintf(stderr, "wireless_autoconf: failed to write %s\n", out_path);
         return 1;
     }
-    fprintf(stderr, "wireless_autoconf: wrote %s (channel=%d ip=%s ie_index=%d device_id=%s bt_mac=%s)\n",
+    fprintf(stderr, "wireless_autoconf: %s %s (channel=%d ip=%s ie_index=%d device_id=%s bt_mac=%s)\n",
+            rc == 1 ? "unchanged" : "wrote",
             out_path, channel, ip_addr, ie_index, device_id, bt_mac);
     return 0;
 }

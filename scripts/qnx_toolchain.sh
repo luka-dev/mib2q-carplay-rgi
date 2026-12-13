@@ -22,3 +22,19 @@ resolve_qnx_rust_image() {
   fi
   printf '%s\n' "qnx65-armv7-toolchain:8.5-rust"
 }
+
+# Print Docker --user value so host-mounted build outputs stay owned by the
+# invoking user on Linux instead of root:root.  Empty on macOS (Docker Desktop
+# maps UIDs automatically) or when DOCKER_BUILD_USER=none.
+resolve_docker_build_user() {
+  if [ "${DOCKER_BUILD_USER:-}" = "none" ]; then
+    return 0
+  fi
+  if [ -n "${DOCKER_BUILD_USER:-}" ]; then
+    printf '%s\n' "$DOCKER_BUILD_USER"
+    return 0
+  fi
+  if [ "$(uname -s)" = "Linux" ]; then
+    printf '%s:%s\n' "$(id -u)" "$(id -g)"
+  fi
+}

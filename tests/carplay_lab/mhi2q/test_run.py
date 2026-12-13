@@ -12,9 +12,19 @@ class InstallerTest(unittest.TestCase):
             archive = Path(tmp) / "install.zip"
             with ZipFile(archive, "w") as z:
                 z.writestr(run.PREFIX + run.PAYLOAD["carplay_hook.jar"], b"jar")
-                z.writestr("un" + run.PREFIX + run.PAYLOAD["libcarplay_hook.so"], b"other")
+                z.writestr("un" + run.LEGACY_PREFIX + run.PAYLOAD["libcarplay_hook.so"], b"other")
             with self.assertRaisesRegex(ValueError, "libcarplay_hook"):
                 run.payload(archive, Path(tmp) / "patch.tar")
+
+    def test_accepts_flat_and_legacy_installer_prefixes(self):
+        for prefix in (run.PREFIX, run.LEGACY_PREFIX):
+            with tempfile.TemporaryDirectory() as tmp:
+                archive = Path(tmp) / "install.zip"
+                with ZipFile(archive, "w") as z:
+                    z.writestr(prefix + run.PAYLOAD["carplay_hook.jar"], b"jar")
+                    z.writestr(prefix + run.PAYLOAD["libcarplay_hook.so"], b"hook")
+                hashes = run.payload(archive, Path(tmp) / "patch.tar")
+                self.assertEqual(set(hashes), set(run.PAYLOAD))
 
     def test_loading_background_and_red_status_are_insufficient(self):
         pixels = bytearray(bytes(range(32, 80)) * (1024 * 480 * 3 // 48))

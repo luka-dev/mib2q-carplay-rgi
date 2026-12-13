@@ -200,7 +200,8 @@ stock combined command. Both stock exports returned a synthetic certificate
 and signature in isolated QEMU (`receiver_bridge/out/qemu_stock_mfi_probe.log`).
 The ordinary daemon and combined receiver QEMU fixtures passed with the
 corrected shim. No physical MFi operation has been tested. Host builds still use
-`UnavailableAuth`.
+`UnavailableAuth`. Units without the hub coprocessor can import the owner's
+certificate and key files instead; see [imported MFi identity](FILE_MFI.md).
 The fault-injection QEMU run (`qemu_daemon_bridge.py --phone-probe --control-probe --mfi-retry-qemu`) makes the first combined read
 return a transient NACK and a later read report a zero transfer count. The
 ordinary daemon retried both, completed MFi authentication and reached

@@ -99,7 +99,7 @@ public final class CarPlaySettingsUi {
     public static final int LEVEL_OFF = 0;
     public static final int LEVEL_NORMAL = 1;
     public static final int LEVEL_INTENSE = 2;
-    private static final int NORMAL = LEVEL_NORMAL, COUNT = 3;
+    private static final int UPMIX_DEFAULT = LEVEL_INTENSE, COUNT = 3;
     public static final int CHOICE_OFF = 0;
     public static final int CHOICE_NORMAL = 1;
     public static final int CHOICE_INTENSE = 2;
@@ -221,7 +221,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
     private static final int INTERNAL_ID_SEC_CONTROLS     = 2509933;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1559 (text ids 2501500..2501559)
+    // HMIConnectivityEvoHigh string table slots 1500..1578 (text ids 2501500..2501578)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -287,12 +287,21 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_RGI_FAR_TIMING_MEDIUM  = 2501562;
     public static final int TEXT_RGI_FAR_TIMING_LATE    = 2501563;
     public static final int TEXT_RGI_FAR_TIMING_HINT    = 2501564;
-    public static final int TEXT_FAV_BUTTONS            = 2501565;
-    public static final int TEXT_FAV_BUTTONS_HINT       = 2501566;
-    private static final int TEXT_LAST                  = TEXT_FAV_BUTTONS_HINT;
-    /* Extra dynamic text IDs outside FALLBACK_TEXTS / lang_data.zip. */
-    public static final int TEXT_SPATIAL_HINT_512       = 2501652;
-    public static final int TEXT_UPMIX_HINT_512         = 2501653;
+    public static final int TEXT_FAV_BUTTONS                  = 2501565;
+    public static final int TEXT_FAV_BUTTONS_HINT             = 2501566;
+    public static final int TEXT_SPATIAL_HINT_512             = 2501567;
+    public static final int TEXT_UPMIX_HINT_512               = 2501568;
+    public static final int TEXT_FAV_REFRESH                  = 2501569;
+    public static final int TEXT_FAV_REFRESH_HINT             = 2501570;
+    public static final int TEXT_FAV_REFRESH_DISABLED_HINT    = 2501571;
+    public static final int TEXT_FAV_SWITCH_PHONE_HINT        = 2501572;
+    public static final int TEXT_FAV_APPS_HEADER              = 2501573;
+    public static final int TEXT_FAV_HOLD_HINT                = 2501574;
+    public static final int TEXT_FAV_EMPTY                    = 2501575;
+    public static final int TEXT_FAV_EMPTY_DISCONNECTED_HINT  = 2501576;
+    public static final int TEXT_FAV_EMPTY_ENHANCED_HINT      = 2501577;
+    public static final int TEXT_FAV_EMPTY_REFRESH_HINT       = 2501578;
+    private static final int TEXT_LAST                        = TEXT_FAV_EMPTY_REFRESH_HINT;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -368,7 +377,19 @@ public final class CarPlaySettingsUi {
         "Late",
         "Choose how early the next turn appears in Follow road or Hidden mode",
         "Assign App to Favorite",
-        "Highlight a CarPlay app and press and hold favorite button 1-8"
+        "Highlight a CarPlay app and press and hold favorite button 1-8",
+        "Play discrete 5.1.2 Dolby Atmos and 5.1 audio in supported apps",
+        "Expand stereo audio into multichannel surround sound",
+        "Refresh app list",
+        "Reload CarPlay apps and icons from iPhone",
+        "Connect an iPhone via CarPlay to refresh apps",
+        "Switch cached iPhone app list",
+        "CarPlay apps",
+        "Press and hold favorite button 1-8 to assign",
+        "No CarPlay apps available",
+        "Connect an iPhone via CarPlay to load its app list",
+        "Allow Enhanced Integration on iPhone (Forget & re-pair CarPlay once)",
+        "Select Refresh app list above to reload apps from iPhone"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -403,7 +424,7 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController keyHoldMenuItem;
 
     private static volatile int pendingSpatial         = SPATIAL_DEFAULT;
-    private static volatile int pendingUpmixChoice     = CHOICE_NORMAL;
+    private static volatile int pendingUpmixChoice     = CHOICE_INTENSE;
     private static volatile int pendingAltScreen       = ALTSCREEN_DEFAULT;
     private static volatile int pendingAltUrl          = ALT_URL_DEFAULT;
     private static volatile int pendingAltLayout       = ALT_LAYOUT_DEFAULT;
@@ -418,7 +439,7 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingKeyHold         = KEY_HOLD_DEFAULT;
 
     private static volatile int currentSpatial         = SPATIAL_DEFAULT;
-    private static volatile int currentLevel           = LEVEL_NORMAL;
+    private static volatile int currentLevel           = LEVEL_INTENSE;
     private static volatile int currentAltScreen       = ALTSCREEN_DEFAULT;
     private static volatile int currentAltUrl          = ALT_URL_DEFAULT;
     private static volatile int currentAltLayout       = ALT_LAYOUT_DEFAULT;
@@ -1081,7 +1102,7 @@ public final class CarPlaySettingsUi {
     }
 
     private static int read() {
-        return readBounded(KEY_UPMIX, NORMAL, 0, COUNT - 1);
+        return readBounded(KEY_UPMIX, UPMIX_DEFAULT, 0, COUNT - 1);
     }
 
     private static int readSpatial() {
@@ -1778,8 +1799,6 @@ public final class CarPlaySettingsUi {
         }
 
         public String getText(int id) {
-            if (id == TEXT_SPATIAL_HINT_512) return "Play discrete 5.1.2 Dolby Atmos and 5.1 audio in supported apps";
-            if (id == TEXT_UPMIX_HINT_512) return "Expand stereo audio into multichannel surround sound";
             String dyn = AppLinksSettingsMenu.getDynamicText(id);
             if (dyn != null) {
                 return dyn;
@@ -1792,9 +1811,6 @@ public final class CarPlaySettingsUi {
         }
 
         public int getTextStatus(int id) {
-            if (id == TEXT_SPATIAL_HINT_512 || id == TEXT_UPMIX_HINT_512) {
-                return 8;
-            }
             if (AppLinksSettingsMenu.hasDynamicText(id)) {
                 return 8;
             }
@@ -1806,8 +1822,7 @@ public final class CarPlaySettingsUi {
         }
 
         public String getAltText(int id) {
-            if (id == TEXT_SPATIAL_HINT_512 || id == TEXT_UPMIX_HINT_512
-                    || AppLinksSettingsMenu.hasDynamicText(id)) {
+            if (AppLinksSettingsMenu.hasDynamicText(id)) {
                 return getText(id);
             }
             String s = super.getAltText(id);
@@ -1818,8 +1833,7 @@ public final class CarPlaySettingsUi {
         }
 
         public int getAltTextStatus(int id) {
-            if (id == TEXT_SPATIAL_HINT_512 || id == TEXT_UPMIX_HINT_512
-                    || AppLinksSettingsMenu.hasDynamicText(id)) {
+            if (AppLinksSettingsMenu.hasDynamicText(id)) {
                 return 8;
             }
             int st = super.getAltTextStatus(id);

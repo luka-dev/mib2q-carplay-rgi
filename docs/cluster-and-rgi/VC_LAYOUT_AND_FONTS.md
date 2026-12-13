@@ -6,9 +6,9 @@
 
 ## 📋 Why this matters
 
-During CarPlay all route text goes through **FctID 19 CurrentPositionInfo**; FctID 20 TurnToInfo is cleared and FctID 22 stays the absolute ETA (field matrix in [RGI and BAP Bridge](RGI_AND_BAP_BRIDGE.md)). The VC renders that string with its own fonts and its own layout. We control neither a pixel offset nor a system font fallback, so every symbol and every length decision has to be checked against the shipped fonts and the widget's grid. Nothing on the VC was modified; all of this is static RE plus host renders. `[decompile]`
+During CarPlay, phase-0 next-street/exit text goes through **FctID 20 TurnToInfo** (`turnToInfo` + `signPost`, which activates the VC's native cyan `●` dot) while **FctID 19 CurrentPositionInfo** holds the current-road fallback and the phase-1 `◌` ETA/duration summary (when FctID 20 is cleared via staged BAP handoff); FctID 22 stays the absolute ETA (field matrix in [RGI and BAP Bridge](RGI_AND_BAP_BRIDGE.md)). The VC renders these strings with its own fonts and its own layout. We control neither a pixel offset nor a system font fallback, so every symbol and every length decision has to be checked against the shipped fonts and the widget's grid. Nothing on the VC was modified; all of this is static RE plus host renders. `[decompile]`
 
-NavSD FctIDs in play: 18 distance/bargraph, 19 main text, 20 next text (we clear it), 21 distance to destination, 22 absolute ETA, 23 maneuver descriptors, 24 lanes, 46 destination, 49 ExitView (EU/NAR number 0, kept for the stock 23/18/49 FSG sync). The OK button toggles text/time; FctID 22 stays ETA. `[code]`
+NavSD FctIDs in play: 18 distance/bargraph, 19 current-road fallback / phase-1 ETA text, 20 next-street / SignPost text (cleared in phase 1), 21 distance to destination, 22 absolute ETA, 23 maneuver descriptors, 24 lanes, 46 destination, 49 ExitView (EU/NAR number 0, kept for the stock 23/18/49 FSG sync). The OK button toggles text/time; FctID 22 stays ETA. `[code]`
 
 ## 📦 The extracted font set
 

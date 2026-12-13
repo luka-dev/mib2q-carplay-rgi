@@ -336,24 +336,66 @@ pub fn current_wifi_internet_setting() -> bool {
     )
 }
 
+/// True when `ecm1` is actually brought UP (`IFF_UP`) by `connectionmanager`.
+/// ALS6 USB modems always expose both `ecm0` and `ecm1` (`if_nametoindex("ecm1") != 0`),
+/// even on EU single-APN physical SIM units where `ecm1` stays `DOWN` (`flags=8802`) and
+/// WLAN hotspot NAT runs over `ecm0` (`/tmp/ppp_connected`). On US dual-APN eSIM units,
+/// `ecm1` goes `IFF_UP` around t~34s (~9s before `ecm0` DHCP), so checking `IFF_UP`
+/// cleanly distinguishes dual-APN eSIM from single-APN SIM without extra forks.
 #[cfg(target_os = "nto")]
-fn has_ecm1_uplink() -> bool {
-    unsafe extern "C" {
-        fn if_nametoindex(ifname: *const std::ffi::c_char) -> u32;
+pub fn is_ecm1_up() -> bool {
+    use std::ffi::{CStr, c_char, c_void};
+
+    #[repr(C)]
+    struct IfAddrs {
+        ifa_next: *mut IfAddrs,
+        ifa_name: *mut c_char,
+        ifa_flags: u32,
+        ifa_addr: *mut c_void,
+        ifa_netmask: *mut c_void,
+        ifa_dstaddr: *mut c_void,
+        ifa_data: *mut c_void,
     }
-    unsafe { if_nametoindex(c"ecm1".as_ptr()) != 0 }
+
+    unsafe extern "C" {
+        fn getifaddrs(ifap: *mut *mut IfAddrs) -> i32;
+        fn freeifaddrs(ifa: *mut IfAddrs);
+    }
+
+    const IFF_UP: u32 = 0x1;
+    let mut head: *mut IfAddrs = std::ptr::null_mut();
+    if unsafe { getifaddrs(&mut head) } != 0 || head.is_null() {
+        return false;
+    }
+    let mut up = false;
+    let mut cur = head;
+    while !cur.is_null() {
+        let entry = unsafe { &*cur };
+        if !entry.ifa_name.is_null()
+            && unsafe { CStr::from_ptr(entry.ifa_name) }.to_bytes() == b"ecm1"
+            && (entry.ifa_flags & IFF_UP) != 0
+        {
+            up = true;
+            break;
+        }
+        cur = entry.ifa_next;
+    }
+    unsafe { freeifaddrs(head) };
+    up
 }
 
 #[cfg(not(target_os = "nto"))]
-fn has_ecm1_uplink() -> bool {
+pub fn is_ecm1_up() -> bool {
     false
 }
 
 /// True when the car has cleared the DHCP Option 3 suppression file
 /// (`/tmp/dhcp.opts` removed by `modWLANserver.sh 1`) and brought up the WLAN
-/// NAT uplink. On dual-ECM cars (`ecm1` present, e.g. US MU1316), `/tmp/ppp_connected`
-/// belongs to `ecm0` (no WLAN NAT/DHCP router); only `/tmp/ppp2_connected` (`ecm1`)
-/// or `/eso/hmi/uselocalnet` enables car Wi-Fi Internet.
+/// NAT uplink. On active dual-APN eSIM cars (`ecm1` `IFF_UP`, e.g. US MU1316),
+/// `/tmp/ppp_connected` belongs to `ecm0` (no WLAN NAT/DHCP router); only
+/// `/tmp/ppp2_connected` (`ecm1`) or `/eso/hmi/uselocalnet` enables car Wi-Fi
+/// Internet. On single-APN physical SIM cars (`ecm1` absent or DOWN), WLAN NAT
+/// runs over `ecm0` (`/tmp/ppp_connected`).
 pub fn is_uplink_ready_for_dual_ecm(
     dhcp_opts: &std::path::Path,
     ppp1: &std::path::Path,
@@ -377,7 +419,7 @@ pub fn is_uplink_ready_with_paths(
     ppp2: &std::path::Path,
     uselocalnet: &std::path::Path,
 ) -> bool {
-    is_uplink_ready_for_dual_ecm(dhcp_opts, ppp1, ppp2, uselocalnet, has_ecm1_uplink())
+    is_uplink_ready_for_dual_ecm(dhcp_opts, ppp1, ppp2, uselocalnet, is_ecm1_up())
 }
 
 pub fn is_uplink_ready() -> bool {
@@ -423,7 +465,7 @@ fn deauth_connected_clients_on_qnx(binary: &str) -> Result<(), String> {
         Ok(out) => out,
         Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
         Err(error) => {
-            eprintln!("[wifi-ie] sta_list query skipped: {error}");
+            crate::wlog!("[wifi-ie] sta_list query skipped: {error}");
             return Ok(());
         }
     };
@@ -433,11 +475,11 @@ fn deauth_connected_clients_on_qnx(binary: &str) -> Result<(), String> {
     }
     for mac in &macs {
         match run_uaputl_command(binary, &["-i", "uap0", "sta_deauth", mac]) {
-            Ok(_) => eprintln!(
+            Ok(_) => crate::wlog!(
                 "[wifi-ie] deauth {mac} after InternetAccess became active so iPhone refreshes DHCP Option 3"
             ),
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
-            Err(error) => eprintln!("[wifi-ie] sta_deauth {mac} skipped: {error}"),
+            Err(error) => crate::wlog!("[wifi-ie] sta_deauth {mac} skipped: {error}"),
         }
     }
     // Wait long enough to break iOS's fast-reassoc / cached-lease shortcut, then
@@ -447,11 +489,11 @@ fn deauth_connected_clients_on_qnx(binary: &str) -> Result<(), String> {
         for mac in parse_sta_macs(&recheck) {
             if macs.iter().any(|orig| orig.eq_ignore_ascii_case(&mac)) {
                 match run_uaputl_command(binary, &["-i", "uap0", "sta_deauth", &mac]) {
-                    Ok(_) => eprintln!(
+                    Ok(_) => crate::wlog!(
                         "[wifi-ie] follow-up deauth {mac} after fast-reassoc to force fresh DHCP lease"
                     ),
                     Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
-                    Err(error) => eprintln!("[wifi-ie] follow-up sta_deauth {mac} skipped: {error}"),
+                    Err(error) => crate::wlog!("[wifi-ie] follow-up sta_deauth {mac} skipped: {error}"),
                 }
             }
         }
@@ -538,9 +580,9 @@ fn tune_wmm_on_qnx(binary: &str) -> Result<(), String> {
         ("addbapara", WMM_ADDBAPARA_ARGS),
     ] {
         match run_uaputl_command(binary, args) {
-            Ok(_) => eprintln!("[wifi-ie] WMM {label} applied"),
+            Ok(_) => crate::wlog!("[wifi-ie] WMM {label} applied"),
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
-            Err(error) => eprintln!("[wifi-ie] WMM {label} skipped: {error}"),
+            Err(error) => crate::wlog!("[wifi-ie] WMM {label} skipped: {error}"),
         }
     }
     Ok(())
@@ -554,7 +596,7 @@ fn tune_tx_power_on_qnx(binary: &str) -> Result<(), String> {
         Ok(Some(dbm)) => dbm,
         Ok(None) => return Ok(()),
         Err(error) => {
-            eprintln!("[wifi-ie] TX power skipped: {error}");
+            crate::wlog!("[wifi-ie] TX power skipped: {error}");
             return Ok(());
         }
     };
@@ -562,35 +604,35 @@ fn tune_tx_power_on_qnx(binary: &str) -> Result<(), String> {
         Ok(out) => Ok(parse_tx_power_readback(&out)),
         Err(error) if error.starts_with(CONTROL_STOPPED) => Err(error),
         Err(error) => {
-            eprintln!("[wifi-ie] TX power {label} query failed: {error}");
+            crate::wlog!("[wifi-ie] TX power {label} query failed: {error}");
             Ok(None)
         }
     };
     let Some(before) = query("current")? else {
-        eprintln!("[wifi-ie] TX power skipped: current value unreadable");
+        crate::wlog!("[wifi-ie] TX power skipped: current value unreadable");
         return Ok(());
     };
     if before == i32::from(wanted) {
-        eprintln!("[wifi-ie] TX power already {wanted} dBm");
+        crate::wlog!("[wifi-ie] TX power already {wanted} dBm");
         return Ok(());
     }
     let arg = wanted.to_string();
     match run_uaputl_command(binary, &["-i", "uap0", "sys_cfg_tx_power", &arg]) {
         Ok(out) if out.contains("Tx power setting successful") => {}
         Ok(out) => {
-            eprintln!("[wifi-ie] TX power {wanted} dBm rejected: {}", out.trim());
+            crate::wlog!("[wifi-ie] TX power {wanted} dBm rejected: {}", out.trim());
             return Ok(());
         }
         Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
         Err(error) => {
-            eprintln!("[wifi-ie] TX power skipped: {error}");
+            crate::wlog!("[wifi-ie] TX power skipped: {error}");
             return Ok(());
         }
     }
     // Firmware may clamp to its calibrated range; report what it actually runs.
     match query("readback")? {
-        Some(after) => eprintln!("[wifi-ie] TX power {before} -> {after} dBm (requested {wanted})"),
-        None => eprintln!("[wifi-ie] TX power set to {wanted} dBm, readback unavailable"),
+        Some(after) => crate::wlog!("[wifi-ie] TX power {before} -> {after} dBm (requested {wanted})"),
+        None => crate::wlog!("[wifi-ie] TX power set to {wanted} dBm, readback unavailable"),
     }
     Ok(())
 }
@@ -678,9 +720,330 @@ fn warn_if_hidden_ssid_on_qnx() {
     if let Ok(contents) = std::fs::read_to_string("/tmp/uaputl.cfg")
         && parse_uaputl_cfg_broadcast_ssid(&contents) == Some(0)
     {
-        eprintln!(
+        crate::wlog!(
             "[wifi-ie] WARN: /tmp/uaputl.cfg has BroadcastSSID=0; enable SSID broadcast in MMI Wi-Fi settings for Wireless CarPlay"
         );
+    }
+}
+
+/// Path written by stock ConMan / `start-ap.sh` before starting or restarting `uap0`.
+pub const UAPUTL_CFG_PATH: &str = "/tmp/uaputl.cfg";
+
+const SETTLE_TICKS_UAP_RESET: u64 = 4; // 2.0 s (500 ms ticks)
+const SETTLE_TICKS_STANDBY_WAKE: u64 = 6; // 3.0 s (covers CN K1004 standby->wake BSS restart)
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UapIfaceState {
+    pub up: bool,
+    pub ifindex: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UapCfgStamp {
+    pub len: u64,
+    pub mtime_secs: u64,
+    pub mtime_nanos: u32,
+    pub ino: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PassiveUapSnapshot {
+    pub iface: Option<UapIfaceState>,
+    pub cfg: Option<UapCfgStamp>,
+    pub standby: bool,
+    pub standby_wake_epoch: u32,
+}
+
+#[cfg(any(test, target_os = "nto"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PassiveUapAction {
+    Steady {
+        cfg_updated: bool,
+    },
+    Pause {
+        reason: &'static str,
+        pause_bss: bool,
+        cfg_updated: bool,
+    },
+    HoldPaused {
+        cfg_updated: bool,
+    },
+    DeferWhileStreaming {
+        reason: Option<&'static str>,
+        cfg_updated: bool,
+    },
+    Settling {
+        reason: Option<&'static str>,
+        cfg_updated: bool,
+    },
+    RecoverNow {
+        reason: Option<&'static str>,
+        cfg_updated: bool,
+    },
+}
+
+/// Zero-ioctl passive watcher for `uap0` resets that wipe Marvell SD8787 Custom IEs,
+/// WMM `aggrpriotbl`/`addbapara`, and TX power (cold-boot `start-ap.sh`, BT crash ->
+/// `mrvl_detach` / `devnp_mrvl_wlan` reload, and MMI standby -> wake). Never issues
+/// periodic `uaputl` ioctls and defers recovery while wireless media is active.
+#[cfg(any(test, target_os = "nto"))]
+pub(crate) struct PassiveUapWatcher {
+    ever_saw_iface: bool,
+    last_iface: Option<UapIfaceState>,
+    iface_down: bool,
+    last_cfg: Option<UapCfgStamp>,
+    was_standby: bool,
+    last_wake_epoch: u32,
+    reapply_pending: bool,
+    settle_until_tick: u64,
+    paused_logged: bool,
+    deferred_logged: bool,
+}
+
+#[cfg(any(test, target_os = "nto"))]
+impl PassiveUapWatcher {
+    pub(crate) fn new(initial: PassiveUapSnapshot) -> Self {
+        let iface_down = initial.iface.is_some_and(|i| !i.up);
+        Self {
+            ever_saw_iface: initial.iface.is_some(),
+            last_iface: initial.iface,
+            iface_down,
+            last_cfg: initial.cfg,
+            was_standby: initial.standby,
+            last_wake_epoch: initial.standby_wake_epoch,
+            reapply_pending: initial.standby || iface_down,
+            settle_until_tick: 0,
+            paused_logged: false,
+            deferred_logged: false,
+        }
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        snap: PassiveUapSnapshot,
+        ticks: u64,
+        media_active: bool,
+    ) -> PassiveUapAction {
+        let mut trigger_reason: Option<&'static str> = None;
+        let mut trigger_settle: u64 = 0;
+        let mut cfg_updated = false;
+
+        if snap.iface.is_some() {
+            self.ever_saw_iface = true;
+        }
+        if self.ever_saw_iface {
+            let now_down = snap.iface.is_none_or(|i| !i.up);
+            if now_down {
+                if !self.iface_down {
+                    self.iface_down = true;
+                    self.reapply_pending = true;
+                    self.paused_logged = false;
+                }
+                self.last_iface = snap.iface;
+            } else if let Some(cur) = snap.iface {
+                if self.iface_down {
+                    self.iface_down = false;
+                    self.reapply_pending = true;
+                    trigger_reason = Some("uap0 interface restored");
+                    trigger_settle = trigger_settle.max(SETTLE_TICKS_UAP_RESET);
+                } else if self
+                    .last_iface
+                    .is_some_and(|prev| prev.ifindex != 0 && cur.ifindex != 0 && prev.ifindex != cur.ifindex)
+                {
+                    self.reapply_pending = true;
+                    trigger_reason = Some("uap0 ifindex changed");
+                    trigger_settle = trigger_settle.max(SETTLE_TICKS_UAP_RESET);
+                }
+                self.last_iface = Some(cur);
+            }
+        }
+
+        if snap.cfg != self.last_cfg {
+            match (self.last_cfg, snap.cfg) {
+                (None, Some(_)) => {
+                    cfg_updated = true;
+                    self.reapply_pending = true;
+                    if trigger_reason.is_none() {
+                        trigger_reason = Some("/tmp/uaputl.cfg appeared");
+                    }
+                    trigger_settle = trigger_settle.max(SETTLE_TICKS_UAP_RESET);
+                }
+                (Some(_), Some(_)) => {
+                    cfg_updated = true;
+                    self.reapply_pending = true;
+                    if trigger_reason.is_none() {
+                        trigger_reason = Some("/tmp/uaputl.cfg updated");
+                    }
+                    trigger_settle = trigger_settle.max(SETTLE_TICKS_UAP_RESET);
+                }
+                (Some(_), None) | (None, None) => {}
+            }
+            self.last_cfg = snap.cfg;
+        }
+
+        let wake_edge = !snap.standby
+            && (self.was_standby || snap.standby_wake_epoch != self.last_wake_epoch);
+        if snap.standby {
+            if !self.was_standby {
+                self.was_standby = true;
+                self.reapply_pending = true;
+                self.paused_logged = false;
+            }
+        } else if wake_edge {
+            self.was_standby = false;
+            self.reapply_pending = true;
+            if trigger_reason.is_none() {
+                trigger_reason = Some("MMI woke from standby");
+            }
+            trigger_settle = trigger_settle.max(SETTLE_TICKS_STANDBY_WAKE);
+        }
+        self.last_wake_epoch = snap.standby_wake_epoch;
+
+        if trigger_settle > 0 {
+            let candidate = ticks.saturating_add(trigger_settle);
+            if candidate > self.settle_until_tick {
+                self.settle_until_tick = candidate;
+            }
+        }
+
+        if self.iface_down || self.was_standby {
+            if !self.paused_logged {
+                self.paused_logged = true;
+                self.deferred_logged = false;
+                let reason = if self.was_standby {
+                    "MMI power standby"
+                } else {
+                    "uap0 interface down/detached"
+                };
+                return PassiveUapAction::Pause {
+                    reason,
+                    pause_bss: !media_active,
+                    cfg_updated,
+                };
+            }
+            return PassiveUapAction::HoldPaused { cfg_updated };
+        }
+
+        self.paused_logged = false;
+        if self.reapply_pending {
+            if media_active {
+                let reason = if !self.deferred_logged {
+                    self.deferred_logged = true;
+                    trigger_reason.or(Some("uap0 reset"))
+                } else {
+                    None
+                };
+                return PassiveUapAction::DeferWhileStreaming {
+                    reason,
+                    cfg_updated,
+                };
+            }
+            self.deferred_logged = false;
+            if ticks < self.settle_until_tick {
+                return PassiveUapAction::Settling {
+                    reason: trigger_reason,
+                    cfg_updated,
+                };
+            }
+            self.reapply_pending = false;
+            self.settle_until_tick = 0;
+            return PassiveUapAction::RecoverNow {
+                reason: trigger_reason,
+                cfg_updated,
+            };
+        }
+
+        PassiveUapAction::Steady { cfg_updated }
+    }
+}
+
+pub fn probe_uaputl_cfg_at(path: &std::path::Path) -> Option<UapCfgStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let ino = 0;
+    Some(UapCfgStamp {
+        len: meta.len(),
+        mtime_secs: modified.as_secs(),
+        mtime_nanos: modified.subsec_nanos(),
+        ino,
+    })
+}
+
+#[cfg(target_os = "nto")]
+pub fn probe_uap0_iface() -> Option<UapIfaceState> {
+    use std::ffi::{CStr, c_char, c_void};
+
+    #[repr(C)]
+    struct IfAddrs {
+        ifa_next: *mut IfAddrs,
+        ifa_name: *mut c_char,
+        ifa_flags: u32,
+        ifa_addr: *mut c_void,
+        ifa_netmask: *mut c_void,
+        ifa_dstaddr: *mut c_void,
+        ifa_data: *mut c_void,
+    }
+
+    unsafe extern "C" {
+        fn getifaddrs(ifap: *mut *mut IfAddrs) -> i32;
+        fn freeifaddrs(ifa: *mut IfAddrs);
+        fn if_nametoindex(ifname: *const c_char) -> u32;
+    }
+
+    const IFF_UP: u32 = 0x1;
+    let mut head: *mut IfAddrs = std::ptr::null_mut();
+    if unsafe { getifaddrs(&mut head) } != 0 || head.is_null() {
+        return None;
+    }
+    let mut found = false;
+    let mut up = false;
+    let mut cur = head;
+    while !cur.is_null() {
+        let entry = unsafe { &*cur };
+        if !entry.ifa_name.is_null()
+            && unsafe { CStr::from_ptr(entry.ifa_name) }.to_bytes() == b"uap0"
+        {
+            found = true;
+            if (entry.ifa_flags & IFF_UP) != 0 {
+                up = true;
+                break;
+            }
+        }
+        cur = entry.ifa_next;
+    }
+    unsafe { freeifaddrs(head) };
+    if !found {
+        return None;
+    }
+    let ifindex = unsafe { if_nametoindex(c"uap0".as_ptr()) };
+    Some(UapIfaceState { up, ifindex })
+}
+
+#[cfg(not(target_os = "nto"))]
+pub fn probe_uap0_iface() -> Option<UapIfaceState> {
+    None
+}
+
+pub fn capture_passive_uap_snapshot(
+    standby: Option<&std::sync::atomic::AtomicBool>,
+    standby_wake_epoch: Option<&std::sync::atomic::AtomicU32>,
+) -> PassiveUapSnapshot {
+    use std::sync::atomic::Ordering;
+    PassiveUapSnapshot {
+        iface: probe_uap0_iface(),
+        cfg: probe_uaputl_cfg_at(std::path::Path::new(UAPUTL_CFG_PATH)),
+        standby: standby.is_some_and(|flag| flag.load(Ordering::Acquire)),
+        standby_wake_epoch: standby_wake_epoch.map_or(0, |epoch| epoch.load(Ordering::Acquire)),
     }
 }
 
@@ -692,6 +1055,20 @@ pub fn install_on_qnx_with_bss_and_internet(
     bt_mac: [u8; 6],
     device_id: [u8; 6],
 ) -> Result<(bool, bool), String> {
+    install_on_qnx_with_state(bt_mac, device_id, None, None).map(|(started, internet, _)| (started, internet))
+}
+
+/// Same as `install_on_qnx_with_bss_and_internet`, also capturing the passive `uap0`
+/// snapshot BEFORE `ensure_on_qnx` so a cold-boot `/tmp/uaputl.cfg` rewrite or driver
+/// reload racing with initial installation is caught on the monitor's first tick.
+#[cfg(target_os = "nto")]
+pub fn install_on_qnx_with_state(
+    bt_mac: [u8; 6],
+    device_id: [u8; 6],
+    standby: Option<&std::sync::atomic::AtomicBool>,
+    standby_wake_epoch: Option<&std::sync::atomic::AtomicU32>,
+) -> Result<(bool, bool, PassiveUapSnapshot), String> {
+    let initial_snapshot = capture_passive_uap_snapshot(standby, standby_wake_epoch);
     warn_if_hidden_ssid_on_qnx();
     let cfg = WifiIeConfig::from_env()?;
     let internet = effective_wifi_internet_setting();
@@ -706,29 +1083,29 @@ pub fn install_on_qnx_with_bss_and_internet(
             Ok(()) => {
                 APPLIED_INTERNET_IE.store(internet, std::sync::atomic::Ordering::Release);
                 if internet {
-                    eprintln!("[wifi-ie] InternetAccess flag enabled (0x8032, uplink active)");
+                    crate::wlog!("[wifi-ie] InternetAccess flag enabled (0x8032, uplink active)");
                 } else if current_wifi_internet_setting() {
-                    eprintln!(
+                    crate::wlog!(
                         "[wifi-ie] Car Wi-Fi Internet=On, waiting for car uplink before advertising 0x8032 (currently 0x8022)"
                     );
                 }
                 match query_bss_started_on_qnx(&cfg.binary)? {
                     BssStatus::Stopped => {
-                        eprintln!(
+                        crate::wlog!(
                             "[wifi-ie] uap0 BSS not started yet; deferring WMM/TX power and cold-boot connect until BSS starts"
                         );
-                        return Ok((false, internet));
+                        return Ok((false, internet, initial_snapshot));
                     }
                     BssStatus::TransientError(error) => {
-                        eprintln!(
+                        crate::wlog!(
                             "[wifi-ie] uap0 BSS status transient error ({error}); deferring WMM/TX power until monitor confirms BSS started"
                         );
-                        return Ok((false, internet));
+                        return Ok((false, internet, initial_snapshot));
                     }
                     BssStatus::Started | BssStatus::Unsupported => {
                         tune_wmm_on_qnx(&cfg.binary)?;
                         tune_tx_power_on_qnx(&cfg.binary)?;
-                        return Ok((true, internet));
+                        return Ok((true, internet, initial_snapshot));
                     }
                 }
             }
@@ -888,25 +1265,52 @@ pub fn monitor_on_qnx_with_bss(
     monitor_on_qnx_with_bss_and_internet(bt_mac, device_id, active, bss_ready, applied)
 }
 
+/// Update `applied_flag` and `applied_internet` around a `0x8022 <-> 0x8032`
+/// transition. When turning ON (`false -> true`), invoke `on_deauth` BEFORE
+/// publishing `applied_flag = true` so `UplinkStartupGate` never launches a
+/// cold-boot CarPlay connect concurrently with `sta_deauth` + 1.5s follow-up.
+#[cfg(any(test, target_os = "nto"))]
+fn apply_internet_flag_transition<F>(
+    applied_flag: &std::sync::atomic::AtomicBool,
+    applied_internet: &mut bool,
+    wanted_internet: bool,
+    on_deauth: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    let became_enabled = wanted_internet && !*applied_internet;
+    if !wanted_internet {
+        applied_flag.store(false, std::sync::atomic::Ordering::Release);
+    }
+    if wanted_internet != *applied_internet {
+        crate::wlog!(
+            "[wifi-ie] InternetAccess flag updated -> {}",
+            if wanted_internet { "ON (0x8032)" } else { "OFF (0x8022)" }
+        );
+        if became_enabled {
+            on_deauth()?;
+        }
+        *applied_internet = wanted_internet;
+    }
+    if wanted_internet {
+        applied_flag.store(true, std::sync::atomic::Ordering::Release);
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "nto")]
 fn record_applied_internet_flag(
     binary: &str,
     applied_internet: &mut bool,
     wanted_internet: bool,
 ) -> Result<(), String> {
-    APPLIED_INTERNET_IE.store(wanted_internet, std::sync::atomic::Ordering::Release);
-    if wanted_internet != *applied_internet {
-        eprintln!(
-            "[wifi-ie] InternetAccess flag updated -> {}",
-            if wanted_internet { "ON (0x8032)" } else { "OFF (0x8022)" }
-        );
-        let became_enabled = wanted_internet && !*applied_internet;
-        *applied_internet = wanted_internet;
-        if became_enabled {
-            deauth_connected_clients_on_qnx(binary)?;
-        }
-    }
-    Ok(())
+    apply_internet_flag_transition(
+        &APPLIED_INTERNET_IE,
+        applied_internet,
+        wanted_internet,
+        || deauth_connected_clients_on_qnx(binary),
+    )
 }
 
 #[cfg(target_os = "nto")]
@@ -916,6 +1320,33 @@ pub fn monitor_on_qnx_with_bss_and_internet(
     active: &std::sync::atomic::AtomicBool,
     bss_ready: Option<&std::sync::atomic::AtomicBool>,
     initial_applied_internet: bool,
+) -> Result<(), String> {
+    let initial_snapshot = capture_passive_uap_snapshot(None, None);
+    monitor_on_qnx_with_signals(
+        bt_mac,
+        device_id,
+        active,
+        bss_ready,
+        initial_applied_internet,
+        initial_snapshot,
+        None,
+        None,
+        None,
+    )
+}
+
+#[cfg(target_os = "nto")]
+#[allow(clippy::too_many_arguments)]
+pub fn monitor_on_qnx_with_signals(
+    bt_mac: [u8; 6],
+    device_id: [u8; 6],
+    active: &std::sync::atomic::AtomicBool,
+    bss_ready: Option<&std::sync::atomic::AtomicBool>,
+    initial_applied_internet: bool,
+    initial_snapshot: PassiveUapSnapshot,
+    standby: Option<&std::sync::atomic::AtomicBool>,
+    standby_wake_epoch: Option<&std::sync::atomic::AtomicU32>,
+    media_active: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     let interval = monitor_seconds_from_env()?;
@@ -932,6 +1363,7 @@ pub fn monitor_on_qnx_with_bss_and_internet(
     let mut internet_retry_failures: u8 = 0;
     let mut internet_next_retry_tick: u64 = 0;
     let poll_bss_stop = bss_stop_monitor_enabled(std::env::var("CP_BSS_MONITOR").ok().as_deref());
+    let mut watcher = PassiveUapWatcher::new(initial_snapshot);
     let mut ticks: u64 = 0;
     while active.load(Ordering::Acquire) {
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -939,10 +1371,133 @@ pub fn monitor_on_qnx_with_bss_and_internet(
             break;
         }
         ticks = ticks.wrapping_add(1);
+        let media_active_now = media_active.is_some_and(|flag| flag.load(Ordering::Acquire));
+        let snap = capture_passive_uap_snapshot(standby, standby_wake_epoch);
+        let mut force_bss_check = false;
+        match watcher.observe(snap, ticks, media_active_now) {
+            PassiveUapAction::Steady { cfg_updated } => {
+                if cfg_updated {
+                    warn_if_hidden_ssid_on_qnx();
+                }
+            }
+            PassiveUapAction::Pause {
+                reason,
+                pause_bss,
+                cfg_updated,
+            } => {
+                if cfg_updated {
+                    warn_if_hidden_ssid_on_qnx();
+                }
+                if pause_bss
+                    && let Some(ready_flag) = bss_ready
+                {
+                    ready_flag.store(false, Ordering::Release);
+                }
+                transient_bss_errors = 0;
+                post_bss_ie_errors = 0;
+                crate::wlog!("[wifi-ie] {reason}; pausing wireless until restored");
+                continue;
+            }
+            PassiveUapAction::HoldPaused { cfg_updated } => {
+                if cfg_updated {
+                    warn_if_hidden_ssid_on_qnx();
+                }
+                if !media_active_now
+                    && let Some(ready_flag) = bss_ready
+                {
+                    ready_flag.store(false, Ordering::Release);
+                }
+                continue;
+            }
+            PassiveUapAction::DeferWhileStreaming {
+                reason,
+                cfg_updated,
+            } => {
+                if cfg_updated {
+                    warn_if_hidden_ssid_on_qnx();
+                }
+                if let Some(reason) = reason {
+                    crate::wlog!(
+                        "[wifi-ie] deferring IE/WMM/TX recovery ({reason}) while wireless media is active"
+                    );
+                }
+                continue;
+            }
+            PassiveUapAction::Settling {
+                reason,
+                cfg_updated,
+            } => {
+                if cfg_updated {
+                    warn_if_hidden_ssid_on_qnx();
+                }
+                if let Some(reason) = reason {
+                    crate::wlog!(
+                        "[wifi-ie] uap0 reset detected ({reason}); waiting for AP settle before restoring IE/WMM/TX power"
+                    );
+                }
+                if let Some(ready_flag) = bss_ready {
+                    ready_flag.store(false, Ordering::Release);
+                }
+                transient_bss_errors = 0;
+                post_bss_ie_errors = 0;
+                continue;
+            }
+            PassiveUapAction::RecoverNow {
+                reason,
+                cfg_updated,
+            } => {
+                if cfg_updated {
+                    warn_if_hidden_ssid_on_qnx();
+                }
+                if let Some(reason) = reason {
+                    crate::wlog!(
+                        "[wifi-ie] uap0 reset detected ({reason}); restoring IE/WMM/TX power"
+                    );
+                } else {
+                    crate::wlog!("[wifi-ie] uap0 settle complete; restoring IE/WMM/TX power");
+                }
+                transient_bss_errors = 0;
+                post_bss_ie_errors = 0;
+                if let Some(ready_flag) = bss_ready {
+                    ready_flag.store(false, Ordering::Release);
+                    force_bss_check = true;
+                } else {
+                    let wanted_internet = effective_wifi_internet_setting();
+                    let (ie, args) = if wanted_internet {
+                        (&ie_on, &args_on)
+                    } else {
+                        (&ie_off, &args_off)
+                    };
+                    match ensure_on_qnx(&cfg.binary, cfg.index, ie, &owned, args) {
+                        Ok(()) => {
+                            record_applied_internet_flag(
+                                &cfg.binary,
+                                &mut applied_internet,
+                                wanted_internet,
+                            )?;
+                            last_error.clear();
+                        }
+                        Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
+                        Err(error) => {
+                            if error != last_error {
+                                crate::wlog!("[wifi-ie] {error}");
+                                last_error = error;
+                            }
+                        }
+                    }
+                    tune_wmm_on_qnx(&cfg.binary)?;
+                    tune_tx_power_on_qnx(&cfg.binary)?;
+                    continue;
+                }
+            }
+        }
         if let Some(ready_flag) = bss_ready
             && !ready_flag.load(Ordering::Acquire)
         {
-            if ticks % 2 == 0 {
+            if media_active_now {
+                continue;
+            }
+            if force_bss_check || ticks % 2 == 0 {
                 match query_bss_started_on_qnx(&cfg.binary) {
                     Ok(BssStatus::Stopped) => {
                         transient_bss_errors = 0;
@@ -951,11 +1506,11 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                     Ok(BssStatus::TransientError(error)) => {
                         transient_bss_errors = transient_bss_errors.saturating_add(1);
                         if error != last_error {
-                            eprintln!("[wifi-ie] BSS status transient error: {error}");
+                            crate::wlog!("[wifi-ie] BSS status transient error: {error}");
                             last_error = error;
                         }
                         if transient_bss_errors >= 15 {
-                            eprintln!(
+                            crate::wlog!(
                                 "[wifi-ie] uap0 BSS status failed 15x; failing open so wireless is not blocked"
                             );
                             tune_wmm_on_qnx(&cfg.binary)?;
@@ -987,11 +1542,11 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                             BssStatus::TransientError(error) => {
                                 transient_bss_errors = transient_bss_errors.saturating_add(1);
                                 if error != last_error {
-                                    eprintln!("[wifi-ie] BSS settle recheck transient error: {error}");
+                                    crate::wlog!("[wifi-ie] BSS settle recheck transient error: {error}");
                                     last_error = error;
                                 }
                                 if transient_bss_errors >= 15 {
-                                    eprintln!(
+                                    crate::wlog!(
                                         "[wifi-ie] uap0 BSS status failed 15x; failing open so wireless is not blocked"
                                     );
                                     tune_wmm_on_qnx(&cfg.binary)?;
@@ -1024,13 +1579,13 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                             Err(error) => {
                                 post_bss_ie_errors = post_bss_ie_errors.saturating_add(1);
                                 if error != last_error {
-                                    eprintln!("[wifi-ie] {error}");
+                                    crate::wlog!("[wifi-ie] {error}");
                                     last_error = error;
                                 }
                                 if post_bss_ie_errors < 15 {
                                     continue;
                                 }
-                                eprintln!(
+                                crate::wlog!(
                                     "[wifi-ie] post-BSS IE reinstall failed 15x; failing open so wireless is not blocked"
                                 );
                                 applied_internet = wanted_internet;
@@ -1041,13 +1596,13 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                         tune_wmm_on_qnx(&cfg.binary)?;
                         tune_tx_power_on_qnx(&cfg.binary)?;
                         ready_flag.store(true, Ordering::Release);
-                        eprintln!(
+                        crate::wlog!(
                             "[wifi-ie] uap0 BSS started; WMM/TX power attempted and wireless ready"
                         );
                     }
                     Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
                     Err(error) if error != last_error => {
-                        eprintln!("[wifi-ie] {error}");
+                        crate::wlog!("[wifi-ie] {error}");
                         last_error = error;
                     }
                     Err(_) => {}
@@ -1064,20 +1619,20 @@ pub fn monitor_on_qnx_with_bss_and_internet(
                     ready_flag.store(false, Ordering::Release);
                     transient_bss_errors = 0;
                     post_bss_ie_errors = 0;
-                    eprintln!("[wifi-ie] uap0 BSS stopped; pausing wireless reconnect until restart");
+                    crate::wlog!("[wifi-ie] uap0 BSS stopped; pausing wireless reconnect until restart");
                     last_error.clear();
                     continue;
                 }
                 Ok(BssStatus::Started | BssStatus::Unsupported) => {}
                 Ok(BssStatus::TransientError(error)) => {
                     if error != last_error {
-                        eprintln!("[wifi-ie] BSS stop poll transient error (keeping ready): {error}");
+                        crate::wlog!("[wifi-ie] BSS stop poll transient error (keeping ready): {error}");
                         last_error = error;
                     }
                 }
                 Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
                 Err(error) if error != last_error => {
-                    eprintln!("[wifi-ie] {error}");
+                    crate::wlog!("[wifi-ie] {error}");
                     last_error = error;
                 }
                 Err(_) => {}
@@ -1115,14 +1670,14 @@ pub fn monitor_on_qnx_with_bss_and_internet(
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
             Err(error) => {
                 if error != last_error {
-                    eprintln!("[wifi-ie] {error}");
+                    crate::wlog!("[wifi-ie] {error}");
                     last_error = error;
                 }
                 if setting_changed {
                     internet_retry_failures = internet_retry_failures.saturating_add(1);
                     internet_next_retry_tick = ticks.wrapping_add(10); /* >=5s spacing */
                     if internet_retry_failures >= 3 {
-                        eprintln!(
+                        crate::wlog!(
                             "[wifi-ie] InternetAccess update failed 3x; stopping retries to protect SD8787 radio"
                         );
                         applied_internet = wanted_internet;
@@ -1463,5 +2018,214 @@ MAC Address: invalid\n";
         assert_eq!(parse_uaputl_cfg_broadcast_ssid("BroadcastSSID = \"1\"\n"), Some(1));
         assert_eq!(parse_uaputl_cfg_broadcast_ssid("# BroadcastSSID=0\nSSID=\"Audi\"\n"), None);
         assert_eq!(parse_uaputl_cfg_broadcast_ssid("BroadcastSSID=invalid\n"), None);
+    }
+
+    #[test]
+    fn internet_flag_waits_for_deauth_before_opening_uplink_gate() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let flag = AtomicBool::new(false);
+        let mut applied = false;
+        let mut saw_flag_during_deauth = None;
+
+        apply_internet_flag_transition(&flag, &mut applied, true, || {
+            saw_flag_during_deauth = Some(flag.load(Ordering::Acquire));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(saw_flag_during_deauth, Some(false));
+        assert!(applied);
+        assert!(flag.load(Ordering::Acquire));
+
+        // Turning OFF clears APPLIED_INTERNET_IE immediately and skips deauth.
+        let mut deauth_called = false;
+        apply_internet_flag_transition(&flag, &mut applied, false, || {
+            deauth_called = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!deauth_called);
+        assert!(!applied);
+        assert!(!flag.load(Ordering::Acquire));
+
+        // If deauth aborts (CONTROL_STOPPED), flag stays false so UplinkStartupGate does not open.
+        let err = apply_internet_flag_transition(&flag, &mut applied, true, || {
+            Err("control stopped".into())
+        });
+        assert!(err.is_err());
+        assert!(!applied);
+        assert!(!flag.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn passive_uap_watcher_catches_detach_ifindex_cfg_standby_and_defers_while_streaming() {
+        let up6 = Some(UapIfaceState { up: true, ifindex: 6 });
+        let up7 = Some(UapIfaceState { up: true, ifindex: 7 });
+        let down6 = Some(UapIfaceState { up: false, ifindex: 6 });
+        let cfg1 = Some(UapCfgStamp { len: 120, mtime_secs: 11, mtime_nanos: 0, ino: 10 });
+        let cfg2 = Some(UapCfgStamp { len: 124, mtime_secs: 377, mtime_nanos: 0, ino: 11 });
+
+        // 1. QEMU / absent uap0 stays fail-open (never pauses or falsely triggers).
+        let mut qemu = PassiveUapWatcher::new(PassiveUapSnapshot::default());
+        assert_eq!(
+            qemu.observe(PassiveUapSnapshot::default(), 1, false),
+            PassiveUapAction::Steady { cfg_updated: false }
+        );
+
+        // 2. CN K1004 cold boot: /tmp/uaputl.cfg appears at 00:00:11 after early install.
+        let initial = PassiveUapSnapshot { iface: up6, cfg: None, standby: false, standby_wake_epoch: 0 };
+        let mut w = PassiveUapWatcher::new(initial);
+        assert_eq!(
+            w.observe(initial, 1, false),
+            PassiveUapAction::Steady { cfg_updated: false }
+        );
+        let with_cfg1 = PassiveUapSnapshot { cfg: cfg1, ..initial };
+        assert_eq!(
+            w.observe(with_cfg1, 2, false),
+            PassiveUapAction::Settling { reason: Some("/tmp/uaputl.cfg appeared"), cfg_updated: true }
+        );
+        assert_eq!(
+            w.observe(with_cfg1, 5, false),
+            PassiveUapAction::Settling { reason: None, cfg_updated: false }
+        );
+        assert_eq!(
+            w.observe(with_cfg1, 6, false),
+            PassiveUapAction::RecoverNow { reason: None, cfg_updated: false }
+        );
+        assert_eq!(
+            w.observe(with_cfg1, 7, false),
+            PassiveUapAction::Steady { cfg_updated: false }
+        );
+
+        // 3. BT crash -> mrvl_detach: uap0 disappears then returns with new ifindex.
+        let detached = PassiveUapSnapshot { iface: None, ..with_cfg1 };
+        assert_eq!(
+            w.observe(detached, 10, false),
+            PassiveUapAction::Pause {
+                reason: "uap0 interface down/detached",
+                pause_bss: true,
+                cfg_updated: false,
+            }
+        );
+        assert_eq!(
+            w.observe(detached, 11, false),
+            PassiveUapAction::HoldPaused { cfg_updated: false }
+        );
+        let restored = PassiveUapSnapshot { iface: up7, ..with_cfg1 };
+        assert_eq!(
+            w.observe(restored, 12, false),
+            PassiveUapAction::Settling { reason: Some("uap0 interface restored"), cfg_updated: false }
+        );
+        assert_eq!(
+            w.observe(restored, 16, false),
+            PassiveUapAction::RecoverNow { reason: None, cfg_updated: false }
+        );
+
+        // 4. Fast detach+reattach between ticks caught via ifindex change even while UP.
+        let up8 = Some(UapIfaceState { up: true, ifindex: 8 });
+        let swapped = PassiveUapSnapshot { iface: up8, ..restored };
+        assert_eq!(
+            w.observe(swapped, 20, false),
+            PassiveUapAction::Settling { reason: Some("uap0 ifindex changed"), cfg_updated: false }
+        );
+        assert_eq!(
+            w.observe(swapped, 24, false),
+            PassiveUapAction::RecoverNow { reason: None, cfg_updated: false }
+        );
+
+        // 5. MMI standby -> wake + /tmp/uaputl.cfg rewrite extends settle and recovers once.
+        let in_standby = PassiveUapSnapshot { standby: true, ..swapped };
+        assert_eq!(
+            w.observe(in_standby, 30, false),
+            PassiveUapAction::Pause {
+                reason: "MMI power standby",
+                pause_bss: true,
+                cfg_updated: false,
+            }
+        );
+        let woke = PassiveUapSnapshot { standby: false, standby_wake_epoch: 1, ..swapped };
+        assert_eq!(
+            w.observe(woke, 35, false),
+            PassiveUapAction::Settling { reason: Some("MMI woke from standby"), cfg_updated: false }
+        );
+        // ConMan rewrites /tmp/uaputl.cfg 4 ticks after wake -> extends settle by 4 ticks (39 -> 43).
+        let woke_cfg2 = PassiveUapSnapshot { cfg: cfg2, ..woke };
+        assert_eq!(
+            w.observe(woke_cfg2, 39, false),
+            PassiveUapAction::Settling { reason: Some("/tmp/uaputl.cfg updated"), cfg_updated: true }
+        );
+        assert_eq!(
+            w.observe(woke_cfg2, 42, false),
+            PassiveUapAction::Settling { reason: None, cfg_updated: false }
+        );
+        assert_eq!(
+            w.observe(woke_cfg2, 43, false),
+            PassiveUapAction::RecoverNow { reason: None, cfg_updated: false }
+        );
+
+        // 6. Sub-500ms standby pulse caught via standby_wake_epoch increment.
+        let pulsed = PassiveUapSnapshot { standby_wake_epoch: 2, ..woke_cfg2 };
+        assert_eq!(
+            w.observe(pulsed, 50, false),
+            PassiveUapAction::Settling { reason: Some("MMI woke from standby"), cfg_updated: false }
+        );
+        assert_eq!(
+            w.observe(pulsed, 56, false),
+            PassiveUapAction::RecoverNow { reason: None, cfg_updated: false }
+        );
+
+        // 7. Reset detected during active AirPlay streaming must defer until media_active=false.
+        let cfg3 = Some(UapCfgStamp { len: 128, mtime_secs: 500, mtime_nanos: 0, ino: 12 });
+        let during_stream = PassiveUapSnapshot { cfg: cfg3, ..pulsed };
+        assert_eq!(
+            w.observe(during_stream, 60, true),
+            PassiveUapAction::DeferWhileStreaming {
+                reason: Some("/tmp/uaputl.cfg updated"),
+                cfg_updated: true,
+            }
+        );
+        assert_eq!(
+            w.observe(during_stream, 70, true),
+            PassiveUapAction::DeferWhileStreaming { reason: None, cfg_updated: false }
+        );
+        // Once stream ends (and settle already elapsed), recover immediately without extra delay.
+        assert_eq!(
+            w.observe(during_stream, 71, false),
+            PassiveUapAction::RecoverNow { reason: None, cfg_updated: false }
+        );
+
+        // 8. Interface going !IFF_UP while still listed in getifaddrs also pauses and recovers.
+        let downed = PassiveUapSnapshot { iface: down6, ..during_stream };
+        assert_eq!(
+            w.observe(downed, 80, false),
+            PassiveUapAction::Pause {
+                reason: "uap0 interface down/detached",
+                pause_bss: true,
+                cfg_updated: false,
+            }
+        );
+        let back_up = PassiveUapSnapshot { iface: up6, ..during_stream };
+        assert_eq!(
+            w.observe(back_up, 82, false),
+            PassiveUapAction::Settling { reason: Some("uap0 interface restored"), cfg_updated: false }
+        );
+        assert_eq!(
+            w.observe(back_up, 86, false),
+            PassiveUapAction::RecoverNow { reason: None, cfg_updated: false }
+        );
+    }
+
+    #[test]
+    fn probe_uaputl_cfg_tracks_creation_and_content_updates() {
+        let root = std::env::temp_dir().join(format!("mhi2q-uaputl-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cfg = root.join("uaputl.cfg");
+        assert_eq!(probe_uaputl_cfg_at(&cfg), None);
+        std::fs::write(&cfg, "SSID=\"Audi\"\n").unwrap();
+        let s1 = probe_uaputl_cfg_at(&cfg).expect("stamp after create");
+        std::fs::write(&cfg, "SSID=\"Audi_2\"\nBroadcastSSID=1\n").unwrap();
+        let s2 = probe_uaputl_cfg_at(&cfg).expect("stamp after rewrite");
+        assert_ne!(s1, s2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

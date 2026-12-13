@@ -242,7 +242,7 @@ unsafe extern "C" fn browse_callback(
             result.seen.remove(&item);
             return;
         }
-        eprintln!(
+        crate::wlog!(
             "[carplay-control] browse hit name={name} type={service_type} domain={domain} if={interface}"
         );
         if result.seen.insert(item.clone()) {
@@ -296,7 +296,7 @@ unsafe extern "C" fn resolve_callback(
         } else {
             unsafe { CStr::from_ptr(host) }.to_str().unwrap_or("<utf8>")
         };
-        eprintln!(
+        crate::wlog!(
             "[carplay-control] resolve txt mismatch host={host_s} port={} if={interface} expected={:?} txt={:?}",
             u16::from_be(port),
             result.expected,
@@ -477,7 +477,7 @@ pub fn discover_for_any(
                 if !permission.load(Ordering::Acquire) || Instant::now() >= deadline {
                     return Err(error);
                 }
-                eprintln!("[carplay-control] deferring DNS-SD service '{service}': {error}");
+                crate::wlog!("[carplay-control] deferring DNS-SD service '{service}': {error}");
                 let item = (service, kind, domain, index);
                 if browse_result.borrow().seen.contains(&item) && !deferred.contains(&item) {
                     deferred.push_back(item);
@@ -587,7 +587,7 @@ fn resolve_peer(
         return Err(format!("DNS-SD address error: {}", result.error));
     }
     let address = result.hit.ok_or("no CarPlay address")?;
-    eprintln!("[carplay-control] resolved peer={matched_key} addr={address} host={host}");
+    crate::wlog!("[carplay-control] resolved peer={matched_key} addr={address} host={host}");
     Ok(Some((
         matched_key,
         Controller {

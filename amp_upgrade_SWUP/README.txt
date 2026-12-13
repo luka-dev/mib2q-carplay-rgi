@@ -8,11 +8,16 @@ Built and BB'06-signed by tools/patch_amp_512_swup.py:
     true 3D Off = -100 dB, Linear/Low = 0 dB, Med = +3 dB, High = +6 dB in Bank 2)
   - V850 matrix hook (clean L/R/C/Rear/Effect without crosstalk; hardware Bus_LFE 33-66 Hz sub crossover kept stock)
   - V850 C4AB7 loudness flattened to 0.0 dB
+  - V850 C4A54 input-delay hook + SHARC boot init (+1719 samples / 35.81 ms on ch6/ch7 TFL/TFR,
+    aligning R276/R277 to within 0.2 ms of FL/FR and preserving stock R220/R221 phase alignment)
   - SHARC graph schedule [deint44, deint45, first_b], Symphoria LCNTR=3 isolation, and
     discrete height copy/zero hook @ SW 0x133410 (free Block 0 SRAM gap)
   - Per-device scriptPost (+ FinalScript) installs /HBpersistence/SWDL/amp_512 on RCC
     (read from MMX at /net/rcc/mnt/efs-persist/SWDL/amp_512 by the CarPlay installer, which
     sets AUDIO_AMP_MODE=external_512 in /mnt/app/root/hooks/carplay.env).
 
-Install via Red Engineering Menu (User-Defined SWDL) selecting AMP Application only, then
-re-run the CarPlay M.I.B. installer so deva-ctrl-qc.so and mmx2_8064/Speaker_cal.acdb switch to 8ch.
+Install via Red Engineering Menu (Update -> SD1 -> Standard) and let the MMI decide which
+amplifier modules need updating (so an outdated AMP Bootloader is updated automatically if
+needed; if already on 0420 and Standard shows N/A, use User-Defined SWDL -> AMP Application).
+Then re-run the CarPlay M.I.B. installer so deva-ctrl-qc.so and mmx2_8064/Speaker_cal.acdb
+switch to 8ch.

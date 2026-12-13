@@ -223,7 +223,7 @@ fn run_task<O: ConnectorOps>(
     let device_id = match crate::wifi_ie::parse_mac(&spec.config.device_id) {
         Ok(mac) => receiver_device_id(mac),
         Err(_) => {
-            eprintln!("[carplay-control] invalid receiver device id");
+            crate::wlog!("[carplay-control] invalid receiver device id");
             return false;
         }
     };
@@ -253,16 +253,16 @@ fn run_task<O: ConnectorOps>(
                             *slot = Some(peer_key.clone());
                         }
                         if probe {
-                            eprintln!("[carplay-control] peer {peer_key} reachability accepted");
+                            crate::wlog!("[carplay-control] peer {peer_key} reachability accepted");
                         } else {
-                            eprintln!(
+                            crate::wlog!(
                                 "[carplay-control] connect accepted: HTTP {status} (peer {peer_key})"
                             );
                         }
                         return true;
                     }
                     Err(error) => {
-                        eprintln!("[carplay-control] attempt: {error}");
+                        crate::wlog!("[carplay-control] attempt: {error}");
                         if probe {
                             return false;
                         }
@@ -271,7 +271,7 @@ fn run_task<O: ConnectorOps>(
                 }
             }
             Err(error) if permission.load(Ordering::Acquire) => {
-                eprintln!("[carplay-control] discovery: {error}");
+                crate::wlog!("[carplay-control] discovery: {error}");
                 if probe {
                     return false;
                 }
@@ -400,7 +400,7 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
                 task.active.store(false, Ordering::Release);
                 task.reported = true;
                 self.last_matched_peer = None;
-                eprintln!(
+                crate::wlog!(
                     "[carplay-control] probe generation {} overran {PROBE_DEADLINE_MS} ms",
                     task.spec.generation
                 );

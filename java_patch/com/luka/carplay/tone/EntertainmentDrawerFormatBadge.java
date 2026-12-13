@@ -1,6 +1,6 @@
 /*
- * Live Dolby Atmos icon badge inside Audi's MMI Entertainment Drawer and collapsed
- * bottom Now Playing bar (TerminalModeScreenBag1.tERMINALAUDIO).
+ * Live audio format icon badges (2.0, 5.1, Dolby Double-D) inside Audi's MMI
+ * Entertainment Drawer and collapsed bottom Now Playing bar (TerminalModeScreenBag1.tERMINALAUDIO).
  *
  * Hooked via de.audi.tghu.terminalmode.hmi.Activator -> TerminalModeScreenFactory
  * subclass overriding getEntertainmentDrawerContents(int terminal).
@@ -8,16 +8,16 @@
  * Instrumentation (verified against stock US MU1316, EU MU1329, CN MU1003, CN MU1404):
  *   1. Expanded pull-down drawer header (LayoutContainerController containing model 4239
  *      "Apple CarPlay" label and model 4451 CarPlay icon, 668x50):
- *        5-col -> 6-col GridLayout, inserting the full "[DD] Dolby ATMOS" badge at col 4
+ *        5-col -> 6-col GridLayout, inserting the monochrome format badge at col 4
  *        with hidemode=0 right after "Apple CarPlay".
  *   2. Collapsed bottom Now Playing bar (LayoutContainerController containing model 3200025
  *      Track Title label and model 4451 CarPlay icon, 668x36):
- *        5-col -> 6-col GridLayout, inserting the compact "[DD] ATMOS" badge at col 3
+ *        5-col -> 6-col GridLayout, inserting the monochrome format badge at col 3
  *        with hidemode=0 between the CarPlay icon (col 2) and Track Title (col 4).
  *
- * Whenever EVT_AUDIO_FORMAT switches to FMT_5_1_2, both badges appear live on the HMI
- * dispatch thread; on FMT_5_1, FMT_2_0, or FMT_NONE / disconnect, both badges hide and
- * the column gaps revert to stock values bit-for-bit (0px residual spacing).
+ * Whenever EVT_AUDIO_FORMAT switches between FMT_2_0, FMT_5_1, and FMT_5_1_2, both badges
+ * swap PNGs and update live on the HMI dispatch thread; on FMT_NONE, mute, or disconnect,
+ * both badges hide and the column gaps revert to stock values bit-for-bit (0px residual spacing).
  *
  * Java 1.4 / Foundation 1.1 compatible.
  *
@@ -70,25 +70,29 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
         final AxisConstraints headerCols;
         final IconController headerIcon;
         final IconController headerCpIcon;
+        int headerBoundFmt;
         final LayoutContainerController barContainer;
         final AxisConstraints barCols;
         final IconController barIcon;
         final IconController barCpIcon;
+        int barBoundFmt;
 
         DrawerSlot(Object drawerRoot,
                    LayoutContainerController headerContainer, AxisConstraints headerCols,
-                   IconController headerIcon, IconController headerCpIcon,
+                   IconController headerIcon, IconController headerCpIcon, int headerBoundFmt,
                    LayoutContainerController barContainer, AxisConstraints barCols,
-                   IconController barIcon, IconController barCpIcon) {
+                   IconController barIcon, IconController barCpIcon, int barBoundFmt) {
             this.drawerRoot = drawerRoot;
             this.headerContainer = headerContainer;
             this.headerCols = headerCols;
             this.headerIcon = headerIcon;
             this.headerCpIcon = headerCpIcon;
+            this.headerBoundFmt = headerBoundFmt;
             this.barContainer = barContainer;
             this.barCols = barCols;
             this.barIcon = barIcon;
             this.barCpIcon = barCpIcon;
+            this.barBoundFmt = barBoundFmt;
         }
     }
 
@@ -137,10 +141,9 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
         }
     }
 
-    /** Re-apply Dolby badge visibility using current audio format and stock mute state. */
+    /** Re-apply format badge visibility & icon using current audio format and stock mute state. */
     public static void syncVisibilityFromCurrentState() {
-        applyVisibilityOnHmiThread(
-            SoundProcessingProfiles.getActiveHookFormat() == SoundProcessingProfiles.FMT_5_1_2);
+        applyFormatOnHmiThread(SoundProcessingProfiles.getActiveHookFormat());
     }
 
     /** Instrument tERMINALAUDIO drawer(s) returned by TerminalModeScreenFactory. */
@@ -182,16 +185,22 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
             return false;
         }
 
-        boolean initial512 = (SoundProcessingProfiles.getActiveHookFormat() == SoundProcessingProfiles.FMT_5_1_2);
+        int curFmt = SoundProcessingProfiles.getActiveHookFormat();
+        int seedFmt = DolbyAtmosIcon.findAnyAvailableFormat(curFmt);
+        if (seedFmt == SoundProcessingProfiles.FMT_NONE) {
+            return false;
+        }
+        boolean initialShow = (curFmt != SoundProcessingProfiles.FMT_NONE
+            && DolbyAtmosIcon.hasIconForFormat(curFmt));
 
         AxisConstraints headerCols = null;
         IconController headerIcon = null;
         IconController headerCpIcon = null;
         if (header != null) {
-            headerIcon = DolbyAtmosIcon.createBadgeIcon(false);
+            headerIcon = DolbyAtmosIcon.createBadgeIcon(seedFmt, false);
             if (headerIcon != null) {
                 IconController[] cpOut = new IconController[1];
-                headerCols = attachToExpandedHeader(header, headerIcon, initial512, cpOut);
+                headerCols = attachToExpandedHeader(header, headerIcon, initialShow, cpOut);
                 if (headerCols == null) {
                     headerIcon = null;
                 } else {
@@ -204,10 +213,10 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
         IconController barIcon = null;
         IconController barCpIcon = null;
         if (bar != null) {
-            barIcon = DolbyAtmosIcon.createBarIcon();
+            barIcon = DolbyAtmosIcon.createBarIcon(seedFmt);
             if (barIcon != null) {
                 IconController[] cpOut = new IconController[1];
-                barCols = attachToCollapsedBar(bar, barIcon, initial512, cpOut);
+                barCols = attachToCollapsedBar(bar, barIcon, initialShow, cpOut);
                 if (barCols == null) {
                     barIcon = null;
                 } else {
@@ -222,14 +231,14 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
 
         DrawerSlot slot = new DrawerSlot(
             root,
-            headerIcon != null ? header : null, headerCols, headerIcon, headerCpIcon,
-            barIcon != null ? bar : null, barCols, barIcon, barCpIcon
+            headerIcon != null ? header : null, headerCols, headerIcon, headerCpIcon, seedFmt,
+            barIcon != null ? bar : null, barCols, barIcon, barCpIcon, seedFmt
         );
         synchronized (LOCK) {
             SLOTS.add(slot);
         }
-        Log.i(TAG, "installed Dolby Atmos drawer badges (header=" + (headerIcon != null)
-            + " bar=" + (barIcon != null) + " initial512=" + initial512 + ")");
+        Log.i(TAG, "installed audio format drawer badges (header=" + (headerIcon != null)
+            + " bar=" + (barIcon != null) + " initialFmt=" + curFmt + " seedFmt=" + seedFmt + ")");
         return true;
     }
 
@@ -246,15 +255,14 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
         }
     }
 
-    public void onAudioFormatChanged(int fmt) {
-        final boolean show = (fmt == SoundProcessingProfiles.FMT_5_1_2);
+    public void onAudioFormatChanged(final int fmt) {
         IFrameworkAccess f = fw;
         if (f == null) f = SoundControlUi.getFramework();
         EventDispatcher d = (f != null && f.getHMIService() != null)
             ? f.getHMIService().getEventDispatcher() : null;
         Runnable job = new Runnable() {
             public void run() {
-                applyVisibilityOnHmiThread(show);
+                applyFormatOnHmiThread(fmt);
             }
         };
         if (d == null || d.isDispatchThread()) {
@@ -265,7 +273,7 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
         }
     }
 
-    private static void applyVisibilityOnHmiThread(boolean show) {
+    private static void applyFormatOnHmiThread(int fmt) {
         DrawerSlot[] snapshot;
         synchronized (LOCK) {
             if (SLOTS.isEmpty()) return;
@@ -274,11 +282,17 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
                 snapshot[i] = (DrawerSlot) SLOTS.get(i);
             }
         }
+        String path = DolbyAtmosIcon.getIconPath(fmt);
+        boolean hasBadge = (path != null);
         for (int i = 0; i < snapshot.length; i++) {
             DrawerSlot s = snapshot[i];
             if (s.headerContainer != null && s.headerIcon != null && s.headerCols != null) {
                 try {
-                    boolean showHeader = show && (s.headerCpIcon == null || s.headerCpIcon.isVisible());
+                    boolean showHeader = hasBadge && (s.headerCpIcon == null || s.headerCpIcon.isVisible());
+                    if (showHeader && s.headerBoundFmt != fmt) {
+                        DolbyAtmosIcon.applyFormatToIcon(s.headerIcon, fmt, path);
+                        s.headerBoundFmt = fmt;
+                    }
                     s.headerIcon.setVisible(showHeader);
                     s.headerCols.gaps[4] = showHeader ? HEADER_GAP_SHOWN : 0;
                     relayoutContainer(s.headerContainer, s.headerIcon);
@@ -288,7 +302,11 @@ public final class EntertainmentDrawerFormatBadge implements SoundProcessingProf
             }
             if (s.barContainer != null && s.barIcon != null && s.barCols != null) {
                 try {
-                    boolean showBar = show && (s.barCpIcon == null || s.barCpIcon.isVisible());
+                    boolean showBar = hasBadge && (s.barCpIcon == null || s.barCpIcon.isVisible());
+                    if (showBar && s.barBoundFmt != fmt) {
+                        DolbyAtmosIcon.applyFormatToIcon(s.barIcon, fmt, path);
+                        s.barBoundFmt = fmt;
+                    }
                     s.barIcon.setVisible(showBar);
                     s.barCols.gaps[3] = showBar ? BAR_GAP_LEFT_SHOWN : 0;
                     s.barCols.gaps[4] = showBar ? BAR_GAP_RIGHT_SHOWN : BAR_GAP_STOCK;

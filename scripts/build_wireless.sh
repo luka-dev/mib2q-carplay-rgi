@@ -28,12 +28,16 @@ python3 "$PROJECT_DIR/wireless/graft/build_universal_blob.py"
 echo "--- 2/7 SI stage2 adapter (libsi_adapter.so) ---"
 bash "$PROJECT_DIR/wireless/si/build_si_adapter.sh" --stage2
 
+DOCKER_USER_ARGS=()
+DOCKER_UID="$(resolve_docker_build_user)"
+[ -n "$DOCKER_UID" ] && DOCKER_USER_ARGS=(--user "$DOCKER_UID")
+
 echo "--- 3/7 SI stage2 exec launcher (si_startup) ---"
 SI_S2_OUT="$PROJECT_DIR/build/si-wireless-stage2"
 mkdir -p "$SI_S2_OUT"
 rm -f "$SI_S2_OUT/si_startup"
 docker run --rm --platform=linux/amd64 \
-    -u "$(id -u):$(id -g)" \
+    "${DOCKER_USER_ARGS[@]}" \
     -v "$PROJECT_DIR":/src -w /src "$IMG" \
     arm-unknown-nto-qnx6.5.0eabi-gcc -std=c99 -Os -Wall -Wextra -Werror \
     -DSI_STARTUP_DIR='"/mnt/app/root/si-wireless"' \
@@ -52,16 +56,20 @@ echo "--- 5/7 wireless_autoconf ---"
 python3 "$PROJECT_DIR/wireless/integration/build_autoconf.py"
 
 echo "--- 6/7 Rust wireless-daemon (QNX ARMv7) ---"
+# qnx-cargo writes into container-owned /opt/cargo, so keep the container user
+# and restore host ownership on the cross-target outputs afterwards on Linux.
+RUST_CHOWN=""
+if [ -n "$DOCKER_UID" ]; then
+    RUST_CHOWN=" && { chown -R $DOCKER_UID /src/wireless/daemon/target/armv7-unknown-nto-qnx650 /src/wireless/daemon/target/.rustc_info.json /src/wireless/daemon/target/CACHEDIR.TAG 2>/dev/null || true; }"
+fi
 docker run --rm --platform=linux/amd64 \
     -v "$PROJECT_DIR":/src -w /src "$QNX_RUST_IMAGE" \
-    /opt/rust/qnx-cargo build \
-    --manifest-path /src/wireless/daemon/Cargo.toml \
-    --bin wireless-daemon
+    bash -c "/opt/rust/qnx-cargo build --manifest-path /src/wireless/daemon/Cargo.toml --bin wireless-daemon$RUST_CHOWN"
 DAEMON_BIN="$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon"
 [ -f "$DAEMON_BIN" ] || { echo "error: wireless-daemon build output missing: $DAEMON_BIN" >&2; exit 1; }
 sha256sum "$DAEMON_BIN"
 
-echo "--- 7/7 Unified CarPlay wireless hook + APAC ---"
-bash "$SCRIPT_DIR/build_hook_wireless.sh"
+echo "--- 7/7 Unified CarPlay hook + APAC ---"
+bash "$SCRIPT_DIR/build_hook.sh"
 
 echo "=== Full Wireless Stack Build: DONE ==="

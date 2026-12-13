@@ -6,8 +6,10 @@ pub mod carplay_control;
 pub mod control;
 mod device_name;
 mod factory_identity;
+pub mod file_mfi;
 mod file_transfer;
 pub mod iap_tunnel;
+pub mod log;
 pub mod mfi;
 pub mod net_diag;
 #[cfg(feature = "native-api-lab")]
@@ -230,17 +232,17 @@ impl BridgeLink {
                 Event::FileTransfer(data) => {
                     if !self.authenticated {continue;}
                     if data.len()>MAX_DATA {
-                        eprintln!("[iap2-link] dropping oversized FileTransfer packet len={}", data.len());
+                        crate::wlog!("[iap2-link] dropping oversized FileTransfer packet len={}", data.len());
                     } else {
                         if self.files.len()>=512 {
-                            eprintln!("[iap2-link] FileTransfer queue full (512); evicting oldest");
+                            crate::wlog!("[iap2-link] FileTransfer queue full (512); evicting oldest");
                             self.files.pop_front();
                         }
                         self.files.push_back(data);
                     }
                 }
                 Event::Dead { reason } => {
-                    eprintln!("[iap2-link] dead: {:?}", reason);
+                    crate::wlog!("[iap2-link] dead: {:?}", reason);
                     self.dead = true;
                 }
                 _ => {}
@@ -495,7 +497,11 @@ impl BssGate {
     fn poll(&mut self, bss_ready: Option<&std::sync::atomic::AtomicBool>, standby: bool) -> BssEdge {
         let ready = !Self::is_waiting(bss_ready, standby);
         if !ready {
-            self.standby_wait = standby;
+            if standby {
+                self.standby_wait = true;
+            } else if self.was_ready {
+                self.standby_wait = false;
+            }
             if self.was_ready {
                 self.was_ready = false;
                 self.logged_wait = true;
@@ -503,7 +509,7 @@ impl BssGate {
             } else {
                 if !self.logged_wait {
                     self.logged_wait = true;
-                    eprintln!(
+                    crate::wlog!(
                         "[wireless-bt] deferring cold-boot reconnect until {}",
                         if standby { "MMI leaves power standby" } else { "uap0 BSS is started" }
                     );
@@ -584,7 +590,7 @@ fn publish_peer_name<A: control::AuthProvider>(
             if semantic_allowed {
                 if let Some(generation) = generation {
                     if let Err(error) = receiver.semantic(generation, 1, frame) {
-                        eprintln!("[bridge] semantic drop gen={generation}: {error}");
+                        crate::wlog!("[bridge] semantic drop gen={generation}: {error}");
                     }
                 }
             }
@@ -685,7 +691,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
             let (forward, mut replies)=link.transfers.accept(&frame);
             if forward {
                 if let Err(err) = receiver.semantic(generation, 2, frame) {
-                    eprintln!("[bridge] semantic file drop gen={generation} id={file_id} len={file_len}: {err}");
+                    crate::wlog!("[bridge] semantic file drop gen={generation} id={file_id} len={file_len}: {err}");
                     link.transfers.cancel(file_id);
                     replies.retain(|r| r[0] != file_id);
                     replies.push([file_id, 2]);
@@ -715,7 +721,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
                 Err(error) => {
                     let denied = error.kind() == io::ErrorKind::PermissionDenied;
                     lost_link.probe_failed_at(generation, denied, now_ms);
-                    eprintln!("[wireless-recovery] synthetic START generation {generation}: {error}");
+                    crate::wlog!("[wireless-recovery] synthetic START generation {generation}: {error}");
                 }
             }
             continue;
@@ -736,7 +742,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
                 } else {
                     recovery.started(generation, false, now_ms);
                 }
-                eprintln!("[receiver-control] START generation {generation}: {error}");
+                crate::wlog!("[receiver-control] START generation {generation}: {error}");
                 continue;
             }
         };
@@ -749,7 +755,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
             Ok(reply) => reply,
             Err(error) => {
                 recovery.started(generation, false, now_ms);
-                eprintln!("[receiver-control] identity generation {generation}: {error}");
+                crate::wlog!("[receiver-control] identity generation {generation}: {error}");
                 receiver.reset()?;
                 cached_rfcomm_id.mark_uninstalled();
                 continue;
@@ -772,20 +778,70 @@ fn complete_receiver_starts<A: control::AuthProvider>(
     Ok(action)
 }
 
+const NEW_PROBE_DEFER_MS: u64 = 20_000;
+
+/// Short-lived buffer for an MMI-initiated new-peer BT probe that arrived while
+/// the bridge/receiver was transiently occupied (e.g. previous session tearing down).
+#[derive(Default)]
+struct PendingNewProbe {
+    slot: Option<([u8; 6], u64)>,
+}
+
+impl PendingNewProbe {
+    fn defer(&mut self, peer: [u8; 6], now_ms: u64) {
+        self.slot = Some((peer, now_ms.saturating_add(NEW_PROBE_DEFER_MS)));
+    }
+
+    fn clear(&mut self) {
+        self.slot = None;
+    }
+
+    fn forget_peer(&mut self, key: &str) {
+        if let Some(addr) = bt_reconnect::sdk_address(key) {
+            if self.slot.is_some_and(|(peer, _)| peer == addr) {
+                self.slot = None;
+            }
+        }
+    }
+
+    fn take_ready(&mut self, now_ms: u64, occupied: bool) -> Option<[u8; 6]> {
+        if let Some((_, deadline)) = self.slot {
+            if now_ms > deadline {
+                self.slot = None;
+                return None;
+            }
+        }
+        if occupied {
+            return None;
+        }
+        self.slot.take().map(|(peer, _)| peer)
+    }
+}
+
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 const HMI_WAIT_FALLBACK_MS: u64 = 35_000;
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
+const HMI_SETTINGS_SETTLE_MS: u64 = 2_000;
+#[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
+const UPLINK_WAIT_NO_MODEM_FALLBACK_MS: u64 = 45_000;
+#[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 const UPLINK_WAIT_FALLBACK_MS: u64 = 75_000;
+#[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
+const UPLINK_ECM1_POLL_INTERVAL_MS: u64 = 500;
 
-/// Cold-boot gate for QNX HMI readiness. Wait for `/tmp/startupFinishedFlag`
-/// (not `/tmp/carplay_settings`, which is written at t~11s whenever LastMode is
-/// TerminalMode, ~26s before HMI finishes booting and DSICarplay::startService
-/// is ready). Fails open after 35s from stream start (~t=46s) or immediately on
-/// an explicit manual HMI tap.
+/// Cold-boot gate for QNX HMI readiness. Opens on whichever comes first:
+/// 1. `/tmp/startupFinishedFlag` (stock HMI startup complete),
+/// 2. Java `CarPlaySettingsServer` (`:19811`, started inside `TerminalModeBapCombi.init()`
+///    after `DSISmartphoneIntegration` registers) connected + `HMI_SETTINGS_SETTLE_MS` (2s)
+///    so `DSIBluetooth` & `LastmodeAppReached` settle cleanly (~16-18s faster than waiting
+///    for unrelated Nav/Speech/Gracenote subsystems to write `startupFinishedFlag`),
+/// 3. `HMI_WAIT_FALLBACK_MS` (35s) fail-open safety net, or
+/// 4. Immediate bypass on an explicit manual HMI tap / new-peer BT probe.
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 struct HmiStartupGate {
     flag_path: std::path::PathBuf,
     started_ms: u64,
+    settings_seen_at: Option<u64>,
     ready: bool,
     logged_wait: bool,
 }
@@ -796,6 +852,7 @@ impl HmiStartupGate {
         Self {
             flag_path,
             started_ms,
+            settings_seen_at: None,
             ready: false,
             logged_wait: false,
         }
@@ -804,36 +861,60 @@ impl HmiStartupGate {
     fn mark_ready(&mut self, reason: &str) {
         if !self.ready {
             self.ready = true;
-            eprintln!("[wireless-bt] HMI ready ({reason}); cold-boot connect enabled");
+            crate::wlog!("[wireless-bt] HMI ready ({reason}); cold-boot connect enabled");
         }
     }
 
+    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     fn is_waiting(&mut self, now_ms: u64) -> bool {
+        self.is_waiting_with(now_ms, settings_client::is_hmi_connected())
+    }
+
+    #[cfg(test)]
+    fn is_waiting(&mut self, now_ms: u64) -> bool {
+        self.is_waiting_with(now_ms, false)
+    }
+
+    fn is_waiting_with(&mut self, now_ms: u64, settings_connected: bool) -> bool {
         if self.ready {
             return false;
         }
         if self.flag_path.exists() {
             self.ready = true;
-            eprintln!("[wireless-bt] HMI startupFinishedFlag seen; cold-boot connect enabled");
+            crate::wlog!("[wireless-bt] HMI startupFinishedFlag seen; cold-boot connect enabled");
             return false;
+        }
+        if settings_connected {
+            let seen_at = *self.settings_seen_at.get_or_insert(now_ms);
+            if now_ms >= seen_at.saturating_add(HMI_SETTINGS_SETTLE_MS) {
+                self.ready = true;
+                crate::wlog!(
+                    "[wireless-bt] Java HMI settings connected (+{}s settle); cold-boot connect enabled",
+                    HMI_SETTINGS_SETTLE_MS / 1000
+                );
+                return false;
+            }
         }
         if now_ms >= self.started_ms.saturating_add(HMI_WAIT_FALLBACK_MS) {
             self.ready = true;
-            eprintln!("[wireless-bt] HMI wait fallback elapsed (35s); proceeding with reconnect");
+            crate::wlog!("[wireless-bt] HMI wait fallback elapsed (35s); proceeding with reconnect");
             return false;
         }
         if !self.logged_wait {
             self.logged_wait = true;
-            eprintln!("[wireless-bt] deferring cold-boot connect until HMI startupFinishedFlag");
+            crate::wlog!("[wireless-bt] deferring cold-boot connect until HMI/TerminalMode ready");
         }
         true
     }
 }
 
 /// Optional cold-boot gate when "Car Wi-Fi Internet" (`wifi_internet=1`) is enabled.
-/// Defers automatic CarPlay connect until eSIM/WAN brings up DHCP Option 3
-/// (`!/tmp/dhcp.opts` + `ppp*_connected`/`uselocalnet`) AND `wifi_ie` applies `0x8032`,
-/// or fails open after `fallback_ms` on `0x8022` (e.g. car without SIM/LTE).
+/// Defers automatic CarPlay connect until eSIM/SIM brings up DHCP Option 3
+/// (`!/tmp/dhcp.opts` + `ppp*_connected`/`uselocalnet`) AND `wifi_ie` applies `0x8032`
+/// (after any pre-uplink `sta_deauth`), or fails open on `0x8022` after:
+/// - `UPLINK_WAIT_NO_MODEM_FALLBACK_MS` (45s) when `/tmp/dhcp.opts` is still present and
+///   `ecm1` is down (no SIM / underground garage / WLAN data disabled), or
+/// - `fallback_ms` (75s) when WLAN router is enabled (`!dhcp.opts`) or `ecm1` is `IFF_UP`.
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 struct UplinkStartupGate {
     dhcp_opts_path: std::path::PathBuf,
@@ -842,6 +923,8 @@ struct UplinkStartupGate {
     uselocalnet_path: std::path::PathBuf,
     started_ms: u64,
     fallback_ms: u64,
+    cached_ecm1_up: bool,
+    next_ecm1_poll_ms: u64,
     ready: bool,
     logged_wait: bool,
 }
@@ -863,6 +946,8 @@ impl UplinkStartupGate {
             uselocalnet_path,
             started_ms,
             fallback_ms,
+            cached_ecm1_up: false,
+            next_ecm1_poll_ms: 0,
             ready: false,
             logged_wait: false,
         }
@@ -871,20 +956,48 @@ impl UplinkStartupGate {
     fn mark_ready(&mut self, reason: &str) {
         if !self.ready {
             self.ready = true;
-            eprintln!("[wireless-bt] car uplink wait bypassed ({reason})");
+            crate::wlog!("[wireless-bt] car uplink wait bypassed ({reason})");
         }
+    }
+
+    fn poll_ecm1_up(&mut self, now_ms: u64, query: impl FnOnce() -> bool) -> bool {
+        if now_ms >= self.next_ecm1_poll_ms {
+            self.cached_ecm1_up = query();
+            self.next_ecm1_poll_ms = now_ms.saturating_add(UPLINK_ECM1_POLL_INTERVAL_MS);
+        }
+        self.cached_ecm1_up
     }
 
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     fn is_waiting(&mut self, now_ms: u64) -> bool {
-        self.is_waiting_with(
+        if self.ready {
+            return false;
+        }
+        let want_internet = wifi_ie::current_wifi_internet_setting();
+        if !want_internet {
+            return self.is_waiting_detailed(now_ms, false, false, false);
+        }
+        let ecm1_up = self.poll_ecm1_up(now_ms, wifi_ie::is_ecm1_up);
+        self.is_waiting_detailed(
             now_ms,
-            wifi_ie::current_wifi_internet_setting(),
+            want_internet,
             wifi_ie::is_internet_ie_applied(),
+            ecm1_up,
         )
     }
 
+    #[cfg(test)]
     fn is_waiting_with(&mut self, now_ms: u64, want_internet: bool, ie_applied: bool) -> bool {
+        self.is_waiting_detailed(now_ms, want_internet, ie_applied, false)
+    }
+
+    fn is_waiting_detailed(
+        &mut self,
+        now_ms: u64,
+        want_internet: bool,
+        ie_applied: bool,
+        ecm1_up: bool,
+    ) -> bool {
         if self.ready {
             return false;
         }
@@ -894,29 +1007,37 @@ impl UplinkStartupGate {
             }
             return false;
         }
-        let uplink_ready = wifi_ie::is_uplink_ready_with_paths(
+        let uplink_ready = wifi_ie::is_uplink_ready_for_dual_ecm(
             &self.dhcp_opts_path,
             &self.ppp1_path,
             &self.ppp2_path,
             &self.uselocalnet_path,
+            ecm1_up,
         );
         if uplink_ready && ie_applied {
             self.ready = true;
-            eprintln!("[wireless-bt] car uplink + 0x8032 ready; cold-boot connect enabled");
+            crate::wlog!("[wireless-bt] car uplink + 0x8032 ready; cold-boot connect enabled");
             return false;
         }
-        if now_ms >= self.started_ms.saturating_add(self.fallback_ms) {
+        let modem_active = !self.dhcp_opts_path.exists() || ecm1_up;
+        let effective_fallback = if modem_active {
+            self.fallback_ms
+        } else {
+            self.fallback_ms.min(UPLINK_WAIT_NO_MODEM_FALLBACK_MS)
+        };
+        if now_ms >= self.started_ms.saturating_add(effective_fallback) {
             self.ready = true;
-            eprintln!(
-                "[wireless-bt] car uplink wait timed out ({}s); proceeding on 0x8022",
-                self.fallback_ms / 1000
+            crate::wlog!(
+                "[wireless-bt] car uplink wait timed out ({}s, {}); proceeding on 0x8022",
+                effective_fallback / 1000,
+                if modem_active { "modem active" } else { "no WAN router" }
             );
             return false;
         }
         if !self.logged_wait {
             self.logged_wait = true;
-            eprintln!(
-                "[wireless-bt] deferring cold-boot connect until car uplink (eSIM/DHCP router) is ready"
+            crate::wlog!(
+                "[wireless-bt] deferring cold-boot connect until car uplink (eSIM/SIM DHCP router) is ready"
             );
         }
         true
@@ -951,7 +1072,7 @@ fn step_control<
     if machine.as_mut().is_some_and(|m| m.take_wireless_refused()) {
         if let Some(peer) = current_peer.as_ref() {
             if bt_runtime.add_fallback(&peer.key) {
-                eprintln!(
+                crate::wlog!(
                     "[wireless-bt] iOS declined Wireless CarPlay (0x4300 available=false); unblocked BT fallback for {}",
                     peer.key
                 );
@@ -1093,7 +1214,7 @@ fn apply_probe_outcome_with_peer(
         (ProbeOutcome::Reachable(generation), false) => lost_link
             .probe_reachable_peer(generation, matched_peer, now_ms)
             .map_or(RecoveryAction::Nothing, |peer| {
-                eprintln!(
+                crate::wlog!(
                     "[wireless-recovery] reachable peer {} without RFCOMM; requesting SI admission",
                     peer.key
                 );
@@ -1102,7 +1223,7 @@ fn apply_probe_outcome_with_peer(
         (ProbeOutcome::Failed(generation), false) => {
             lost_link.probe_failed_at(generation, false, now_ms);
             let (attempts, limit) = lost_link.attempts();
-            eprintln!(
+            crate::wlog!(
                 "[wireless-recovery] probe generation {generation:#x} failed (attempt {attempts}/{limit}{})",
                 if attempts >= limit { ", entering passive uap0 watch" } else { "" }
             );
@@ -1167,7 +1288,7 @@ fn handle_phase_without_rfcomm_detail(
         | receiver_control::ReceiverPhase::Restarted => {
             if wired_active {
                 lost_link.cancel_probe();
-                eprintln!(
+                crate::wlog!(
                     "[wireless-recovery] wired CarPlay active after {phase:?}; deferring wireless recovery until wired release"
                 );
                 (true, false)
@@ -1178,7 +1299,7 @@ fn handle_phase_without_rfcomm_detail(
                     lost_link.arm_after_media_end(now_ms)
                 };
                 if armed {
-                    eprintln!(
+                    crate::wlog!(
                         "[wireless-recovery] RFCOMM absent after {phase:?}; armed bounded DNS-SD recovery"
                     );
                 }
@@ -1203,18 +1324,18 @@ fn apply_wired_release(
 ) -> RecoveryAction {
     if let Some(generation) = rfcomm {
         if let Some(reply) = recovery.wired_released(generation, available) {
-            eprintln!(
+            crate::wlog!(
                 "[wireless-recovery] wired release #{release}: re-admitting RFCOMM generation {generation}"
             );
             return RecoveryAction::RfcommStart(generation, reply);
         }
         if recovery.is_session_active() || recovery.is_denied() {
-            eprintln!(
+            crate::wlog!(
                 "[wireless-recovery] wired release #{release}: RFCOMM generation {generation} active or denied; ignoring"
             );
             return RecoveryAction::Nothing;
         }
-        eprintln!(
+        crate::wlog!(
             "[wireless-recovery] wired release #{release}: RFCOMM generation {generation} has no pending start; falling back to DNS-SD recovery"
         );
     }
@@ -1223,16 +1344,16 @@ fn apply_wired_release(
         let primary = peers[0].key.clone();
         let count = peers.len();
         if lost_link.arm_wired_release_peers(peers, now_ms) {
-            eprintln!(
+            crate::wlog!(
                 "[wireless-recovery] wired release #{release}: no RFCOMM; armed bounded DNS-SD recovery ({count} peer(s), primary {primary})"
             );
         } else {
-            eprintln!(
+            crate::wlog!(
                 "[wireless-recovery] wired release #{release}: SI admission already in flight"
             );
         }
     } else {
-        eprintln!(
+        crate::wlog!(
             "[wireless-recovery] wired release #{release}: no eligible peer (policy or no known phone)"
         );
     }
@@ -1279,12 +1400,12 @@ fn prepare_manual_connect_bt(
 ) -> Option<BridgeFrame> {
     if let Some(key) = preferred_key {
         if bt_runtime.clear_fallback(key) {
-            eprintln!(
+            crate::wlog!(
                 "[wireless-bt] manual connect #{seq}: cleared bt_fallback for tapped peer {key}"
             );
         }
     } else if bt_runtime.clear_all_fallback() {
-        eprintln!("[wireless-bt] manual connect #{seq}: cleared bt_fallback for manual tap");
+        crate::wlog!("[wireless-bt] manual connect #{seq}: cleared bt_fallback for manual tap");
     }
     if rfcomm_generation.is_some() {
         return None;
@@ -1317,7 +1438,7 @@ fn apply_wake_signal(
         return;
     }
     if bt_runtime.clear_all_fallback() {
-        eprintln!("[wireless-bt] wake signal: cleared bt_fallback");
+        crate::wlog!("[wireless-bt] wake signal: cleared bt_fallback");
     }
     bt_reconnect.arm(now_ms);
     if rfcomm_generation.is_none()
@@ -1345,7 +1466,7 @@ fn apply_manual_connect_detail(
     now_ms: u64,
 ) -> (RecoveryAction, bool) {
     if lost_link.owns_receiver() {
-        eprintln!(
+        crate::wlog!(
             "[wireless-recovery] manual connect #{seq}: synthetic receiver already owns session; ignoring"
         );
         return (RecoveryAction::Nothing, false);
@@ -1354,22 +1475,22 @@ fn apply_manual_connect_detail(
     if let Some(generation) = rfcomm {
         if rfcomm_matches_target {
             if let Some(reply) = recovery.manual_connect(generation, available) {
-                eprintln!(
+                crate::wlog!(
                     "[wireless-recovery] manual connect #{seq}: re-admitting RFCOMM generation {generation}"
                 );
                 return (RecoveryAction::RfcommStart(generation, reply), false);
             }
             if recovery.is_session_active() {
-                eprintln!(
+                crate::wlog!(
                     "[wireless-recovery] manual connect #{seq}: RFCOMM generation {generation} already active"
                 );
                 return (RecoveryAction::Nothing, false);
             }
-            eprintln!(
+            crate::wlog!(
                 "[wireless-recovery] manual connect #{seq}: RFCOMM generation {generation} has no CarPlay session; falling back to DNS-SD probe"
             );
         } else {
-            eprintln!(
+            crate::wlog!(
                 "[wireless-recovery] manual connect #{seq}: tapped peer {:?} differs from RFCOMM peer {:?}; probing tapped peer via DNS-SD",
                 preferred_key, rfcomm_peer_key
             );
@@ -1380,17 +1501,17 @@ fn apply_manual_connect_detail(
         let primary = peers[0].key.clone();
         let count = peers.len();
         if lost_link.arm_manual_connect_peers(peers, now_ms) {
-            eprintln!(
+            crate::wlog!(
                 "[wireless-recovery] manual connect #{seq}: armed immediate DNS-SD probe ({count} peer(s), primary {primary})"
             );
             return (RecoveryAction::Nothing, true);
         } else {
-            eprintln!(
+            crate::wlog!(
                 "[wireless-recovery] manual connect #{seq}: SI admission already in flight"
             );
         }
     } else {
-        eprintln!(
+        crate::wlog!(
             "[wireless-recovery] manual connect #{seq}: no eligible peer (wireless disabled or no known phone)"
         );
     }
@@ -1655,6 +1776,7 @@ fn serve_stream_inner<
     let mut uap_watcher = uap_watch::UapWatcher::from_env();
     let mut bt_wake = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_wake".into());
     let mut bt_probe = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_probe".into());
+    let mut pending_new_probe = PendingNewProbe::default();
     let mut bt_reconnect = bt_reconnect::BtReconnect::default();
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     let mut hmi_gate = HmiStartupGate::new(
@@ -1721,17 +1843,17 @@ fn serve_stream_inner<
                     };
                     #[cfg(target_os = "nto")]
                     match frame.kind {
-                        TYPE_CONNECTED => eprintln!(
+                        TYPE_CONNECTED => crate::wlog!(
                             "[bridge] RFCOMM connected gen={} peer={:?}",
                             frame.generation,
                             peer.as_ref().map(|p| p.key.as_str())
                         ),
-                        TYPE_DISCONNECTED => eprintln!(
+                        TYPE_DISCONNECTED => crate::wlog!(
                             "[bridge] RFCOMM disconnected gen={}",
                             frame.generation
                         ),
                         TYPE_DATA if frame.data == iap2_link::IAP2_MARKER => {
-                            eprintln!("[bridge] iAP2 marker received from RFCOMM");
+                            crate::wlog!("[bridge] iAP2 marker received from RFCOMM");
                         }
                         _ => {}
                     }
@@ -1823,9 +1945,10 @@ fn serve_stream_inner<
             }
         }
         while let Some(key) = receiver.try_forgotten_peer() {
-            eprintln!("[wireless] forgetting peer deleted from MMI: {key}");
+            crate::wlog!("[wireless] forgetting peer deleted from MMI: {key}");
             recovery::remove_peer_name(&policy_path, &key);
             lost_link.forget_peer(&key);
+            pending_new_probe.forget_peer(&key);
             if let Some(cancel) = bt_reconnect.forget_peer(&key, now_ms) {
                 stream.write_all(&cancel.encode()?)?;
             }
@@ -1851,9 +1974,9 @@ fn serve_stream_inner<
             );
         }
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-        let waiting_for_hmi = hmi_gate.is_waiting(now_ms) || uplink_gate.is_waiting(now_ms);
+        let mut waiting_for_hmi = hmi_gate.is_waiting(now_ms) || uplink_gate.is_waiting(now_ms);
         #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
-        let waiting_for_hmi = false;
+        let mut waiting_for_hmi = false;
         step_control(
             &mut link,
             tunnel,
@@ -1884,7 +2007,7 @@ fn serve_stream_inner<
             BssEdge::Ready => false,
             BssEdge::StillWaiting => true,
             BssEdge::Stopped => {
-                eprintln!(
+                crate::wlog!(
                     "[wireless-bt] {}; pausing wireless reconnect",
                     if standby_now { "MMI power standby" } else { "uap0 BSS stopped" }
                 );
@@ -1899,7 +2022,7 @@ fn serve_stream_inner<
                 true
             }
             BssEdge::BecameReady => {
-                eprintln!(
+                crate::wlog!(
                     "[wireless-bt] {}; proceeding with wireless reconnect",
                     if bss_gate.woke_from_standby() { "MMI left power standby" } else { "uap0 BSS ready" }
                 );
@@ -1911,7 +2034,7 @@ fn serve_stream_inner<
                         || receiver.is_media_active()
                         || tunnel.generation().is_some()
                     {
-                        eprintln!(
+                        crate::wlog!(
                             "[wireless-recovery] deferred manual connect #{pending_seq}: superseded by active session; ignoring"
                         );
                     } else {
@@ -2119,7 +2242,7 @@ fn serve_stream_inner<
                     connector.reset_if_generation(generation);
                 }
             } else if recovery.observe(generation, phase, now_ms) {
-                eprintln!("[wireless-recovery] generation {generation}: {phase:?}");
+                crate::wlog!("[wireless-recovery] generation {generation}: {phase:?}");
                 if matches!(
                     phase,
                     receiver_control::ReceiverPhase::Connecting
@@ -2134,7 +2257,7 @@ fn serve_stream_inner<
                 if recovery.connect_attempts_exhausted() {
                     if let Some(peer) = current_peer.as_ref() {
                         if bt_runtime.add_fallback(&peer.key) {
-                            eprintln!(
+                            crate::wlog!(
                                 "[wireless-bt] connect attempts exhausted after {phase:?} while RFCOMM alive; unblocked BT fallback for {}",
                                 peer.key
                             );
@@ -2187,7 +2310,7 @@ fn serve_stream_inner<
         // RFCOMM peer is connected.
         if !media_active {
             if let Some(stale_gen) = lost_link.starting_timed_out(now_ms) {
-                eprintln!(
+                crate::wlog!(
                     "[wireless-recovery] synthetic START generation {stale_gen:#x} timed out; resetting idle receiver"
                 );
                 lost_link.clear_active();
@@ -2216,7 +2339,7 @@ fn serve_stream_inner<
                 && pending_starts.is_empty()
             {
                 if let Some(reply) = recovery.resume_deferred(gen_id, available) {
-                    eprintln!(
+                    crate::wlog!(
                         "[wireless-recovery] generation {gen_id}: resuming deferred RFCOMM offer"
                     );
                     recovery.probe_cancelled();
@@ -2243,7 +2366,7 @@ fn serve_stream_inner<
                     && pending_starts.is_empty()
                     && let Some(reply) = recovery.busy_retry_due(gen_id, now_ms, available)
                 {
-                    eprintln!(
+                    crate::wlog!(
                         "[wireless-recovery] generation {gen_id}: retrying SI START after transient busy"
                     );
                     recovery.probe_cancelled();
@@ -2258,7 +2381,7 @@ fn serve_stream_inner<
                 match recovery.awaiting_media_tick(gen_id, now_ms, available) {
                     recovery::ConnectRetryAction::None => {}
                     recovery::ConnectRetryAction::RetryConnect(bound_reply) => {
-                        eprintln!(
+                        crate::wlog!(
                             "[wireless-recovery] generation {gen_id} AwaitingMedia timeout; retrying 0x4301 + connect"
                         );
                         if link.is_normal() {
@@ -2273,7 +2396,7 @@ fn serve_stream_inner<
                         }
                     }
                     recovery::ConnectRetryAction::BounceReceiver(template) => {
-                        eprintln!(
+                        crate::wlog!(
                             "[wireless-recovery] generation {gen_id} AwaitingMedia timeout #2; bouncing idle receiver for final attempt"
                         );
                         receiver.reset()?;
@@ -2300,7 +2423,7 @@ fn serve_stream_inner<
                         }
                         if let Some(peer) = current_peer.as_ref() {
                             if bt_runtime.add_fallback(&peer.key) {
-                                eprintln!(
+                                crate::wlog!(
                                     "[wireless-bt] connect retries exhausted while RFCOMM alive; unblocked BT fallback for {}",
                                     peer.key
                                 );
@@ -2328,7 +2451,7 @@ fn serve_stream_inner<
                 bt_reconnect.arm(now_ms);
             }
             if lost_link.on_uap_activity(peers, now_ms) {
-                eprintln!("[wireless-recovery] uap0 client activity detected; re-armed multi-peer DNS-SD + BT reconnect");
+                crate::wlog!("[wireless-recovery] uap0 client activity detected; re-armed multi-peer DNS-SD + BT reconnect");
             }
         }
         while let Some(release) = receiver.try_wired_release() {
@@ -2340,7 +2463,7 @@ fn serve_stream_inner<
                 || lost_link.owns_receiver()
                 || tunnel.generation().is_some()
             {
-                eprintln!(
+                crate::wlog!(
                     "[wireless-recovery] wired release #{release}: superseded by active session; ignoring"
                 );
                 continue;
@@ -2351,7 +2474,7 @@ fn serve_stream_inner<
             if BssGate::is_waiting(bss_ready, receiver.is_standby()) {
                 if let Some(gen_id) = link.generation() {
                     if recovery.mark_deferred(gen_id, available) {
-                        eprintln!(
+                        crate::wlog!(
                             "[wireless-recovery] wired release #{release}: uap0 BSS stopped; deferring RFCOMM generation {gen_id}"
                         );
                         continue;
@@ -2403,19 +2526,20 @@ fn serve_stream_inner<
                 hmi_gate.mark_ready("manual HMI tap");
                 uplink_gate.mark_ready("manual HMI tap");
             }
+            waiting_for_hmi = false;
             if receiver.is_wired_active()
                 || lost_link.owns_receiver()
                 || receiver.is_media_active()
                 || tunnel.generation().is_some()
             {
-                eprintln!(
+                crate::wlog!(
                     "[wireless-recovery] manual connect #{seq}: superseded by active session; ignoring"
                 );
                 continue;
             }
             if BssGate::is_waiting(bss_ready, receiver.is_standby()) {
                 bss_gate.defer_manual(seq);
-                eprintln!(
+                crate::wlog!(
                     "[wireless-recovery] manual connect #{seq}: uap0 BSS stopped; deferring until BSS restarts"
                 );
                 continue;
@@ -2527,7 +2651,7 @@ fn serve_stream_inner<
                     {
                         if let Some((generation, peers)) = lost_link.probe_due_peers(now_ms) {
                             let keys: Vec<String> = peers.into_iter().map(|p| p.key).collect();
-                            eprintln!(
+                            crate::wlog!(
                                 "[wireless-recovery] probing {:?} (generation {generation:#x})",
                                 keys
                             );
@@ -2549,10 +2673,45 @@ fn serve_stream_inner<
             {
                 stream.write_all(&cancel.encode()?)?;
             }
-            if let Some(peer) = new_probe.filter(|_| !occupied).and_then(|w| w.peer)
-                && let Some(cancel) = bt_reconnect.trigger_new_peer_probe(now_ms, peer, &policy_path)
-            {
-                stream.write_all(&cancel.encode()?)?;
+            if let Some(peer) = new_probe.and_then(|w| w.peer) {
+                let peer_id = receiver_control::PeerIdentity::from_sdk_address(peer);
+                crate::wlog!(
+                    "[wireless-bt] new-peer BT probe received for {} (occupied={occupied})",
+                    peer_id.key
+                );
+                #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+                {
+                    hmi_gate.mark_ready("new-peer bt probe");
+                    uplink_gate.mark_ready("new-peer bt probe");
+                }
+                waiting_for_hmi = false;
+                if !occupied {
+                    pending_new_probe.clear();
+                    if let Some(cancel) =
+                        bt_reconnect.trigger_new_peer_probe(now_ms, peer, &policy_path)
+                    {
+                        stream.write_all(&cancel.encode()?)?;
+                    }
+                } else {
+                    pending_new_probe.defer(peer, now_ms);
+                }
+            } else if let Some(peer) = pending_new_probe.take_ready(now_ms, occupied) {
+                let peer_id = receiver_control::PeerIdentity::from_sdk_address(peer);
+                crate::wlog!(
+                    "[wireless-bt] dispatching deferred new-peer BT probe for {}",
+                    peer_id.key
+                );
+                #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+                {
+                    hmi_gate.mark_ready("new-peer bt probe");
+                    uplink_gate.mark_ready("new-peer bt probe");
+                }
+                waiting_for_hmi = false;
+                if let Some(cancel) =
+                    bt_reconnect.trigger_new_peer_probe(now_ms, peer, &policy_path)
+                {
+                    stream.write_all(&cancel.encode()?)?;
+                }
             }
         }
         if !waiting_for_hmi
@@ -2563,7 +2722,7 @@ fn serve_stream_inner<
                 let peer = receiver_control::PeerIdentity::from_sdk_address(
                     frame.data.as_slice().try_into().unwrap(),
                 );
-                eprintln!("[wireless-bt] requesting outbound iAP2 for {}", peer.key);
+                crate::wlog!("[wireless-bt] requesting outbound iAP2 for {}", peer.key);
             }
             stream.write_all(&frame.encode()?)?;
         }
@@ -2584,7 +2743,7 @@ fn serve_stream_inner<
                 && rfcomm_matches_media
                 && rfcomm_disconnect_due(rfcomm_disconnect_sent, rfcomm_gen, now_ms)
             {
-                eprintln!(
+                crate::wlog!(
                     "[bridge] disconnecting BT RFCOMM gen={rfcomm_gen} peer={} (Wi-Fi iAPChannel authenticated + Streaming)",
                     current_peer
                         .as_ref()
@@ -2615,7 +2774,7 @@ fn serve_stream_inner<
                 && !tunnel.is_authenticated()
                 && !receiver.is_streaming();
             if let Some(gen_id) = dead_gen {
-                eprintln!(
+                crate::wlog!(
                     "[bridge] iAP2 link dead on gen={gen_id} peer={}; closing RFCOMM generation without dropping bridge",
                     dead_peer
                         .as_ref()
@@ -2677,7 +2836,7 @@ fn serve_stream_inner<
                 if let Some(peer) = dead_peer.as_ref()
                     && bt_runtime.add_fallback(&peer.key)
                 {
-                    eprintln!(
+                    crate::wlog!(
                         "[wireless-bt] iAP2 link dead during AwaitingMedia; unblocked BT fallback for {}",
                         peer.key
                     );
@@ -3900,6 +4059,16 @@ mod tests {
         let mut cold = BssGate::new(None, true);
         assert!(cold.poll(None, true) == BssEdge::StillWaiting);
         assert!(cold.poll(None, false) == BssEdge::BecameReady);
+        // Standby wake while wifi_ie holds bss_ready=false to restore Custom IE/WMM/TX power
+        // must keep woke_from_standby() true until bss_ready returns true.
+        flag.store(true, std::sync::atomic::Ordering::Release);
+        assert!(gate.poll(Some(&flag), false) == BssEdge::Ready);
+        assert!(gate.poll(Some(&flag), true) == BssEdge::Stopped);
+        flag.store(false, std::sync::atomic::Ordering::Release);
+        assert!(gate.poll(Some(&flag), false) == BssEdge::StillWaiting);
+        flag.store(true, std::sync::atomic::Ordering::Release);
+        assert!(gate.poll(Some(&flag), false) == BssEdge::BecameReady);
+        assert!(gate.woke_from_standby());
     }
 
     #[test]
@@ -4682,6 +4851,14 @@ mod tests {
         assert!(fallback_gate.is_waiting(44_999));
         assert!(!fallback_gate.is_waiting(45_000));
 
+        // Java SettingsSrv (:19811) connected opens the gate after HMI_SETTINGS_SETTLE_MS (2s).
+        let mut settings_gate = HmiStartupGate::new(flag.clone(), 10_000);
+        assert!(settings_gate.is_waiting_with(27_000, false));
+        assert!(settings_gate.is_waiting_with(28_000, true));
+        assert!(settings_gate.is_waiting_with(28_000 + HMI_SETTINGS_SETTLE_MS - 1, true));
+        assert!(!settings_gate.is_waiting_with(28_000 + HMI_SETTINGS_SETTLE_MS, true));
+        assert!(!settings_gate.is_waiting_with(28_000 + HMI_SETTINGS_SETTLE_MS + 1, false));
+
         // Explicit manual HMI tap opens the gate immediately.
         let mut manual_gate = HmiStartupGate::new(flag, 10_000);
         assert!(manual_gate.is_waiting(12_000));
@@ -4713,14 +4890,28 @@ mod tests {
         );
         assert!(!gate.is_waiting_with(1_000, false, false));
 
-        // wifi_internet=1 waits until both uplink is up AND 0x8032 IE is applied.
-        assert!(gate.is_waiting_with(1_000, true, false));
+        // EU single-APN SIM (ecm1 DOWN): !dhcp.opts + ppp_connected + 0x8032 opens immediately.
+        assert!(gate.is_waiting_detailed(1_000, true, false, false));
         std::fs::remove_file(&dhcp_opts).unwrap();
         std::fs::write(&ppp1, "").unwrap();
-        assert!(gate.is_waiting_with(2_000, true, false));
-        assert!(!gate.is_waiting_with(2_500, true, true));
+        assert!(gate.is_waiting_detailed(2_000, true, false, false));
+        assert!(!gate.is_waiting_detailed(2_500, true, true, false));
 
-        // No eSIM at all (car without SIM) fails open after UPLINK_WAIT_FALLBACK_MS.
+        // US dual-APN eSIM (ecm1 IFF_UP): ppp_connected alone must keep waiting until ppp2_connected.
+        let mut dual_gate = UplinkStartupGate::new(
+            dhcp_opts.clone(),
+            ppp1.clone(),
+            ppp2.clone(),
+            uselocalnet.clone(),
+            0,
+            UPLINK_WAIT_FALLBACK_MS,
+        );
+        assert!(dual_gate.is_waiting_detailed(43_000, true, true, true));
+        assert!(dual_gate.is_waiting_detailed(UPLINK_WAIT_NO_MODEM_FALLBACK_MS + 5_000, true, true, true));
+        std::fs::write(&ppp2, "").unwrap();
+        assert!(!dual_gate.is_waiting_detailed(51_000, true, true, true));
+
+        // No SIM / offline garage (dhcp.opts still present, ecm1 DOWN): fails open early at 45s.
         std::fs::write(&dhcp_opts, "3\n").unwrap();
         let mut no_sim_gate = UplinkStartupGate::new(
             dhcp_opts.clone(),
@@ -4730,9 +4921,21 @@ mod tests {
             0,
             UPLINK_WAIT_FALLBACK_MS,
         );
-        assert!(no_sim_gate.is_waiting_with(UPLINK_WAIT_FALLBACK_MS - 1, true, false));
-        assert!(!no_sim_gate.is_waiting_with(UPLINK_WAIT_FALLBACK_MS, true, false));
-        assert!(!no_sim_gate.is_waiting_with(UPLINK_WAIT_FALLBACK_MS + 10_000, true, false));
+        assert!(no_sim_gate.is_waiting_detailed(UPLINK_WAIT_NO_MODEM_FALLBACK_MS - 1, true, false, false));
+        assert!(!no_sim_gate.is_waiting_detailed(UPLINK_WAIT_NO_MODEM_FALLBACK_MS, true, false, false));
+
+        // Active modem (!dhcp.opts or ecm1 UP) still gets the full 75s fallback budget.
+        let mut slow_esim_gate = UplinkStartupGate::new(
+            dhcp_opts.clone(),
+            dir.join("missing_ppp1"),
+            dir.join("missing_ppp2"),
+            dir.join("missing_localnet"),
+            0,
+            UPLINK_WAIT_FALLBACK_MS,
+        );
+        assert!(slow_esim_gate.is_waiting_detailed(UPLINK_WAIT_NO_MODEM_FALLBACK_MS, true, false, true));
+        assert!(slow_esim_gate.is_waiting_detailed(UPLINK_WAIT_FALLBACK_MS - 1, true, false, true));
+        assert!(!slow_esim_gate.is_waiting_detailed(UPLINK_WAIT_FALLBACK_MS, true, false, true));
 
         // Manual HMI tap opens the uplink gate immediately.
         let mut manual_gate = UplinkStartupGate::new(
@@ -4743,11 +4946,61 @@ mod tests {
             0,
             UPLINK_WAIT_FALLBACK_MS,
         );
+        // ecm1 IFF_UP query is throttled to UPLINK_ECM1_POLL_INTERVAL_MS (500ms) so the
+        // 20ms main loop does not hammer QNX io-pkt with getifaddrs().
+        let mut ecm1_calls = 0usize;
+        assert!(!manual_gate.poll_ecm1_up(1_000, || {
+            ecm1_calls += 1;
+            false
+        }));
+        assert!(!manual_gate.poll_ecm1_up(1_000 + UPLINK_ECM1_POLL_INTERVAL_MS - 1, || {
+            ecm1_calls += 1;
+            true
+        }));
+        assert_eq!(ecm1_calls, 1);
+        assert!(manual_gate.poll_ecm1_up(1_000 + UPLINK_ECM1_POLL_INTERVAL_MS, || {
+            ecm1_calls += 1;
+            true
+        }));
+        assert_eq!(ecm1_calls, 2);
+
         assert!(manual_gate.is_waiting_with(5_000, true, false));
         manual_gate.mark_ready("manual HMI tap");
         assert!(!manual_gate.is_waiting_with(5_001, true, false));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_new_probe_defers_across_occupied_expires_and_forgets_peer() {
+        let peer_a = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
+        let peer_b = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
+        let mut pending = PendingNewProbe::default();
+
+        // While occupied, probe stays buffered and is dispatched once idle inside TTL.
+        pending.defer(peer_a, 1_000);
+        assert_eq!(pending.take_ready(2_000, true), None);
+        assert_eq!(pending.take_ready(2_000, false), Some(peer_a));
+        assert_eq!(pending.take_ready(2_001, false), None);
+
+        // Past NEW_PROBE_DEFER_MS TTL, stale probe is discarded cleanly.
+        pending.defer(peer_a, 10_000);
+        assert_eq!(
+            pending.take_ready(10_000 + NEW_PROBE_DEFER_MS + 1, false),
+            None
+        );
+
+        // Forgetting the buffered peer clears only that peer.
+        pending.defer(peer_a, 50_000);
+        pending.forget_peer("bt:11:12:13:14:15:16");
+        assert_eq!(pending.take_ready(51_000, true), None);
+        pending.forget_peer("bt:01:02:03:04:05:06");
+        assert_eq!(pending.take_ready(51_000, false), None);
+
+        // A newer probe overwrites an older buffered probe.
+        pending.defer(peer_a, 60_000);
+        pending.defer(peer_b, 61_000);
+        assert_eq!(pending.take_ready(62_000, false), Some(peer_b));
     }
 
     #[test]

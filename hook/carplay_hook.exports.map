@@ -6,6 +6,11 @@
         HTTPServerCreate;
         HTTPMessageReadMessage;
         SocketWriteData;
+        APSMFiPlatform_CreateSignature;
+        APSMFiPlatform_CopyCertificate;
+        SHA1_Init_compat;
+        SHA1_Update_compat;
+        SHA1_Final_compat;
         carplay_wireless_copy_pairing_identity;
         carplay_wireless_receiver_ready;
         carplay_wireless_receiver_control;

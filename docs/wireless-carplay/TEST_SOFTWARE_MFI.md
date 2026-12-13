@@ -27,10 +27,11 @@ The certificate is test DER, not an Apple MFi certificate chain. The v3 profile
 exercises a crypto format through iAP2 test messages; it does not implement
 AirPlay MFi-SAP or add v3 support to the stock210 receiver.
 
-Production retains `MfiChip` on QNX and `UnavailableAuth` on other targets.
-There is no software-auth runtime selector or external credential loader. The
-feature is disabled by default and its build script rejects QNX and non-Unix
-targets. OpenSSL is invoked only by the host test provider.
+Production uses `MfiChip` on QNX unless an [imported file
+identity](FILE_MFI.md) is configured, and `UnavailableAuth` on other targets.
+This test feature remains synthetic-only: it generates its own marked identity,
+loads no external credential, and its build script rejects QNX and non-Unix
+targets. OpenSSL is invoked only by host test providers.
 
 A separate [DiPlay public-release identity fixture](../../tests/carplay_lab/fixtures/diplay_mfi/README.md)
 records the P-256 private key and certificate extracted from the upstream 0.2.16

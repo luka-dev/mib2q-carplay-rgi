@@ -1,11 +1,13 @@
 /*
- * Monochrome Audi EVO High Dolby Double-D PNG icon helper.
+ * Monochrome Audi EVO High audio format badge PNG helper (2.0, 5.1, Dolby Double-D).
  *
- * Uses a static pure-white transparent RGBA PNG installed alongside HMI images at:
- *   /mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png (30x22, optical 26x18 Double-D mark)
+ * Uses static pure-white transparent RGBA PNGs installed alongside HMI images at:
+ *   /mnt/app/eso/hmi/lsd/images/carplay_badge_20.png    (38x22, optical 34x18 Audi-style 2.0 badge)
+ *   /mnt/app/eso/hmi/lsd/images/carplay_badge_51.png    (38x22, optical 34x18 Audi-style 5.1 badge)
+ *   /mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png (30x22, optical 26x18 Dolby Double-D mark)
  * displayed in:
- *   - Sound Processing -> CarPlay 5.1.2 menu row
- *   - CarPlay Settings -> Spatial Audio menu row (external_512 amp)
+ *   - Sound Processing -> CarPlay 2.0 / CarPlay 5.1 / CarPlay 5.1.2 menu rows (left badge column)
+ *   - CarPlay Settings -> Spatial Audio menu row (external_512 amp, right badge next to checkbox)
  *   - MMI Entertainment Drawer header & collapsed bottom Now Playing bar (tERMINALAUDIO)
  *
  * Bound directly to Audi's native IconController + IconRendererHigh via
@@ -39,58 +41,149 @@ import java.io.File;
 public final class DolbyAtmosIcon {
     private static final String TAG = "DolbyIcon";
 
-    public static final String ICON_PATH = "/mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png";
+    public static final String ICON_PATH_2_0   = "/mnt/app/eso/hmi/lsd/images/carplay_badge_20.png";
+    public static final String ICON_PATH_5_1   = "/mnt/app/eso/hmi/lsd/images/carplay_badge_51.png";
+    public static final String ICON_PATH_5_1_2 = "/mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png";
+    public static final String ICON_PATH       = ICON_PATH_5_1_2;
 
-    public static final int ICON_WIDTH  = 30;
-    public static final int ICON_HEIGHT = 22;
+    public static final int ICON_WIDTH       = 30;
+    public static final int BADGE_WIDTH      = 38;
+    public static final int ICON_HEIGHT      = 22;
+    public static final int MENU_LEFT_SLOT_W = 38;
 
     private static final int[] PLAIN_BITMAPS = new int[]{ -1, -1, -1, -1 };
 
-    private static volatile String iconPathOverride;
-    private static volatile boolean missingLogged;
+    private static volatile String iconPathOverride20;
+    private static volatile String iconPathOverride51;
+    private static volatile String iconPathOverride512;
+    private static volatile int missingLoggedMask;
 
     private DolbyAtmosIcon() {}
 
-    /** Override static PNG path for host unit tests (null resets to ICON_PATH). */
+    /** Override static Dolby PNG path for host unit tests (null resets all format overrides). */
     public static void setIconPathForTest(String path) {
-        iconPathOverride = path;
-        missingLogged = false;
+        if (path == null) {
+            iconPathOverride20 = null;
+            iconPathOverride51 = null;
+            iconPathOverride512 = null;
+            missingLoggedMask = 0;
+        } else {
+            iconPathOverride512 = path;
+            missingLoggedMask &= ~(1 << SoundProcessingProfiles.FMT_5_1_2);
+        }
+    }
+
+    /** Override a specific format badge PNG path for host unit tests (null resets that format). */
+    public static void setIconPathForTest(int fmt, String path) {
+        if (fmt == SoundProcessingProfiles.FMT_2_0) {
+            iconPathOverride20 = path;
+        } else if (fmt == SoundProcessingProfiles.FMT_5_1) {
+            iconPathOverride51 = path;
+        } else if (fmt == SoundProcessingProfiles.FMT_5_1_2) {
+            iconPathOverride512 = path;
+        } else {
+            return;
+        }
+        missingLoggedMask &= ~(1 << fmt);
+    }
+
+    /** Override all 3 badge PNG paths to a directory for host unit tests (null resets all). */
+    public static void setIconDirForTest(String dir) {
+        if (dir == null) {
+            setIconPathForTest((String) null);
+            return;
+        }
+        File d = new File(dir);
+        iconPathOverride20 = new File(d, "carplay_badge_20.png").getPath();
+        iconPathOverride51 = new File(d, "carplay_badge_51.png").getPath();
+        iconPathOverride512 = new File(d, "carplay_dolby_atmos.png").getPath();
+        missingLoggedMask = 0;
     }
 
     public static String getIconPath() {
-        String path = iconPathOverride;
-        if (path == null) {
-            path = ICON_PATH;
+        return getIconPath(SoundProcessingProfiles.FMT_5_1_2);
+    }
+
+    public static String getIconPath(int fmt) {
+        String path;
+        if (fmt == SoundProcessingProfiles.FMT_2_0) {
+            path = (iconPathOverride20 != null) ? iconPathOverride20 : ICON_PATH_2_0;
+        } else if (fmt == SoundProcessingProfiles.FMT_5_1) {
+            path = (iconPathOverride51 != null) ? iconPathOverride51 : ICON_PATH_5_1;
+        } else if (fmt == SoundProcessingProfiles.FMT_5_1_2) {
+            path = (iconPathOverride512 != null) ? iconPathOverride512 : ICON_PATH_5_1_2;
+        } else {
+            return null;
         }
+        int bit = 1 << fmt;
         try {
             if (new File(path).isFile()) {
                 return path;
             }
-            if (!missingLogged) {
-                missingLogged = true;
+            if ((missingLoggedMask & bit) == 0) {
+                missingLoggedMask |= bit;
                 Log.w(TAG, "icon missing: " + path);
             }
         } catch (Throwable t) {
-            if (!missingLogged) {
-                missingLogged = true;
+            if ((missingLoggedMask & bit) == 0) {
+                missingLoggedMask |= bit;
                 Log.w(TAG, "icon check failed for " + path + ": " + t);
             }
         }
         return null;
     }
 
+    public static boolean hasIconForFormat(int fmt) {
+        return getIconPath(fmt) != null;
+    }
+
+    public static int getIconWidth(int fmt) {
+        return (fmt == SoundProcessingProfiles.FMT_5_1_2) ? ICON_WIDTH : BADGE_WIDTH;
+    }
+
+    /** Pick preferredFmt if its PNG exists, else any available format badge PNG, else FMT_NONE. */
+    public static int findAnyAvailableFormat(int preferredFmt) {
+        if (hasIconForFormat(preferredFmt)) return preferredFmt;
+        if (hasIconForFormat(SoundProcessingProfiles.FMT_5_1_2)) return SoundProcessingProfiles.FMT_5_1_2;
+        if (hasIconForFormat(SoundProcessingProfiles.FMT_5_1)) return SoundProcessingProfiles.FMT_5_1;
+        if (hasIconForFormat(SoundProcessingProfiles.FMT_2_0)) return SoundProcessingProfiles.FMT_2_0;
+        return SoundProcessingProfiles.FMT_NONE;
+    }
+
     /** Create an Audi IconController bound to the Dolby Double-D PNG (menu or header). */
     public static IconController createBadgeIcon(boolean menuStateTint) {
-        String path = getIconPath();
-        if (path == null) return null;
-        return buildIcon(path, ICON_WIDTH, ICON_HEIGHT, menuStateTint, 2);
+        return createBadgeIcon(SoundProcessingProfiles.FMT_5_1_2, menuStateTint);
+    }
+
+    /** Create an Audi IconController bound to the given audio format badge PNG. */
+    public static IconController createBadgeIcon(int fmt, boolean menuStateTint) {
+        return createFormatIcon(fmt, getIconWidth(fmt), menuStateTint, menuStateTint ? 2 : 1);
     }
 
     /** Create an Audi IconController bound to the Dolby Double-D PNG for the collapsed bottom bar. */
     public static IconController createBarIcon() {
-        String path = getIconPath();
+        return createBarIcon(SoundProcessingProfiles.FMT_5_1_2);
+    }
+
+    /** Create an Audi IconController bound to the given format badge PNG for the collapsed bottom bar. */
+    public static IconController createBarIcon(int fmt) {
+        return createFormatIcon(fmt, getIconWidth(fmt), false, 1);
+    }
+
+    /** Update an existing IconController in place to display another format's badge PNG. */
+    public static void applyFormatToIcon(IconController ic, int fmt, String path) {
+        if (ic == null || path == null) return;
+        ic.setPreferredWidth(getIconWidth(fmt));
+        ic.setPreferredHeight(ICON_HEIGHT);
+        ic.setModel(new HMIResourceLocator(-1, path));
+        ic.updateContent();
+    }
+
+    private static IconController createFormatIcon(int fmt, int slotW,
+                                                   boolean menuStateTint, int alignH) {
+        String path = getIconPath(fmt);
         if (path == null) return null;
-        return buildIcon(path, ICON_WIDTH, ICON_HEIGHT, false, 1);
+        return buildIcon(path, slotW, ICON_HEIGHT, menuStateTint, alignH);
     }
 
     private static IconController buildIcon(String path, int prefW, int prefH,
@@ -116,6 +209,48 @@ public final class DolbyAtmosIcon {
         }
         ic.setModel(new HMIResourceLocator(-1, path));
         return ic;
+    }
+
+    /**
+     * Attach a format badge icon (2.0, 5.1, or Dolby Double-D) into the leading left icon
+     * column (col 0) of a TYPE_SUBMENU MenuItemController with a uniform 38px slot width
+     * so sibling profile labels align cleanly on one vertical column, while preserving
+     * MenuItemColumnsConstraints.rightOptionsIconSpace for Audi's '>' chevron.
+     */
+    public static boolean attachSubmenuLeftBadge(MenuItemController item, int fmt) {
+        if (item == null) return false;
+        try {
+            LabelController leftLabel = findFirstLabel(item);
+            if (leftLabel == null) return false;
+            IconController badge = createFormatIcon(fmt, MENU_LEFT_SLOT_W, true, 1);
+            if (badge == null) return false;
+            badge.setEnabled(item.isEnabled());
+
+            int rightSpace = extractRightOptionsIconSpace(item);
+            item.add(badge);
+            LayoutManager lm = MenuItemBuilder.createMenuItemLayout(badge, leftLabel, null, null);
+            applyRightOptionsIconSpace(lm, rightSpace);
+            int leftGap = 12;
+            try {
+                if (AbstractWidget.framework != null && AbstractWidget.framework.getScreenRes() == 0) {
+                    leftGap = 10;
+                }
+            } catch (Throwable ignored) {}
+            if (lm instanceof GridLayout) {
+                Object cc = ((GridLayout) lm).getColumnConstraints();
+                if (cc instanceof MenuItemColumnsConstraints) {
+                    MenuItemColumnsConstraints mc = (MenuItemColumnsConstraints) cc;
+                    if (mc.gaps != null && mc.gaps.length > 1) {
+                        mc.gaps[1] = leftGap;
+                    }
+                }
+            }
+            item.setLayoutManager(lm);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "attachSubmenuLeftBadge failed: " + t);
+            return false;
+        }
     }
 
     /**

@@ -9,7 +9,7 @@
 # (scripts/prepare_install.sh) and the unpacked firmware; skips without them.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-MOD=${MOD:-$ROOT/build/install_wireless/install_MoreIncredibleBash/mod}
+MOD=${MOD:-$ROOT/build/release/install/mod}
 UNPACKED=${CARPLAY_UNPACKED_ROOT:-$ROOT/../../Tools/mhi2q-qemu/out/unpacked}
 FW=$UNPACKED/MHI2Q_US_AUG22_P5087_MU1316/qnx6/MMX2QC/efs-sys/10/default/system
 APP_SI=qnx6/MMX2QC/app/10/default/app/eso/bin/apps/smartphone_integrator

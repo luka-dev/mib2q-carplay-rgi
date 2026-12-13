@@ -951,11 +951,9 @@ public final class SoundControlUi {
         }
 
         public String getText(int id) {
-            if (SoundProcessingMenu.handlesText(id)) {
-                return SoundProcessingMenu.getText(id);
-            }
             String s = super.getText(id);
             if (s == null || s.length() == 0) {
+                if (SoundProcessingMenu.handlesText(id)) return SoundProcessingMenu.getText(id);
                 if (id == TEXT_SURROUND_LABEL) return "Sound processing";
                 if (id == TEXT_SURROUND_HINT) return "Configure Sound processing profiles for General and CarPlay";
                 if (id == TEXT_CARPLAY_SETTINGS) return "CarPlay settings";
@@ -964,20 +962,15 @@ public final class SoundControlUi {
         }
 
         public int getTextStatus(int id) {
-            if (SoundProcessingMenu.handlesText(id)) {
-                return 8;
-            }
             int st = super.getTextStatus(id);
-            if (st == 0 && (id == TEXT_SURROUND_LABEL || id == TEXT_SURROUND_HINT || id == TEXT_CARPLAY_SETTINGS)) {
+            if (st == 0 && (SoundProcessingMenu.handlesText(id)
+                    || id == TEXT_SURROUND_LABEL || id == TEXT_SURROUND_HINT || id == TEXT_CARPLAY_SETTINGS)) {
                 return 8;
             }
             return st;
         }
 
         public String getAltText(int id) {
-            if (SoundProcessingMenu.handlesText(id)) {
-                return SoundProcessingMenu.getText(id);
-            }
             String s = super.getAltText(id);
             if (s == null || s.length() == 0) {
                 return getText(id);
@@ -986,9 +979,6 @@ public final class SoundControlUi {
         }
 
         public int getAltTextStatus(int id) {
-            if (SoundProcessingMenu.handlesText(id)) {
-                return 8;
-            }
             int st = super.getAltTextStatus(id);
             return st != 0 ? st : getTextStatus(id);
         }

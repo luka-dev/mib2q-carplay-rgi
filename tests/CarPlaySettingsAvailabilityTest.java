@@ -178,6 +178,7 @@ public final class CarPlaySettingsAvailabilityTest {
             put(UI,null,"currentKeyActions",mappedKeys);
             invoke(null,"syncMenuEnabledStates",new Class[0]);
             check(keyHold.isEnabled(),"key hold row must come back with a mapped key");
+            check(CarPlaySettingsUi.currentLevel()==CarPlaySettingsUi.LEVEL_INTENSE,"UpMix must default to Intense");
             check(CarPlaySettingsUi.isTouchpadCursorMode(),"cursor is the default touchpad mode");
             check(CarPlaySettingsUi.getCursorSpeed()==CarPlaySettingsUi.CURSOR_SPEED_NORMAL,"cursor speed must default to Normal");
             check(Math.abs(CarPlaySettingsUi.cursorGain()-0.72)<1e-6,"Normal cursor gain mismatch");
@@ -301,12 +302,14 @@ public final class CarPlaySettingsAvailabilityTest {
             "PAGE_PICK_APP breadcrumb must be CarPlay settings");
         check(titleLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_FAV_BUTTONS,
             "PAGE_PICK_APP title must be Assign App to Favorite");
-        /* Row 0 must be "Refresh app list" right at the top. */
+        /* Row 0 must be "Refresh app list" right at the top (localized via lang_data.zip text ID). */
         MenuItemController refreshRow = (MenuItemController) f.menu.getChild(0);
         check(refreshRow.getType() == MenuItemController.TYPE_ACTION,
             "row 0 must be TYPE_ACTION Refresh app list");
-        check("Refresh app list".equals(getDynamicTextForTest(refreshRow.getLabelId())),
-            "row 0 label must be Refresh app list");
+        check(refreshRow.getLabelId() == CarPlaySettingsUi.TEXT_FAV_REFRESH,
+            "row 0 label must use CarPlaySettingsUi.TEXT_FAV_REFRESH");
+        check(refreshRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_FAV_REFRESH_HINT,
+            "row 0 enabled hint must use CarPlaySettingsUi.TEXT_FAV_REFRESH_HINT");
         check(refreshRow.getPresetPopupData() == null,
             "row 0 Refresh app list must not be storable as a preset");
         int appRows = 0;
@@ -325,9 +328,8 @@ public final class CarPlaySettingsAvailabilityTest {
                 check(row.getType() == MenuItemController.TYPE_ACTION,
                     "app row must use TYPE_ACTION (no submenu chevron)");
                 check(row.getWidgetID() == 1, "app row widgetID must be 1");
-                String hint = getDynamicTextForTest(row.getInfolineTextIdEnabled());
-                check(hint != null && hint.contains("1-8"),
-                    "app row infoline hint must explain holding button 1-8 (got: " + hint + ")");
+                check(row.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_FAV_HOLD_HINT,
+                    "app row infoline hint must use localized CarPlaySettingsUi.TEXT_FAV_HOLD_HINT");
             }
         }
         check(appRows == 2, "PAGE_PICK_APP must render both apps with PresetPopupData (got " + appRows + ")");

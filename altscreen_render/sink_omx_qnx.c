@@ -48,7 +48,7 @@
 #include <sys/wait.h>
 #include <sys/types.h>
 #include <fcntl.h>
-#if defined(__QNX__) && !defined(__APPLE__)
+#if defined(__QNX__) && !defined(__APPLE__) && !defined(__linux__)
 #include <sys/neutrino.h>   /* setprio() */
 #endif
 
@@ -716,7 +716,7 @@ static void _FatalSlogSnapshot(void) {
     if (pid == 0) {
         int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
-#if defined(__QNX__) && !defined(__APPLE__)
+#if defined(__QNX__) && !defined(__APPLE__) && !defined(__linux__)
         /* Not at the renderer's 15: a full slog dump froze playback on a busy
          * unit (docs/LANDMINES.md, "Never pull a full sloginfo"). */
         setprio(0, 10);
@@ -1316,7 +1316,7 @@ static int _StartDecoder(ScreenSink *me) {
         long settleMs = 0;
         const char *es = getenv("ALTSCREEN_OMX_SETTLE_MS");
         if (es && *es) settleMs = atol(es);
-#if defined(__QNX__) && !defined(__APPLE__)
+#if defined(__QNX__) && !defined(__APPLE__) && !defined(__linux__)
         else settleMs = wasLoaderReady ? 400L : 2000L;
 #endif
         if (settleMs > 0 && settleMs <= 5000L) {

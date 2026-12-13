@@ -44,6 +44,20 @@ public final class RouteInfoPresentationTest {
         field.set(target, value);
     }
 
+    private static Object get(Class owner, Object target, String name)
+            throws Exception {
+        Field field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
+    }
+
+    private static Object call(Class owner, Object target, String name, Class[] types, Object[] args)
+            throws Exception {
+        Method m = owner.getDeclaredMethod(name, types);
+        m.setAccessible(true);
+        return m.invoke(target, args);
+    }
+
     private static void equal(String label, Object expected, Object actual) {
         checks++;
         if (!expected.equals(actual))
@@ -81,6 +95,34 @@ public final class RouteInfoPresentationTest {
         output.positionCalls = output.turnCalls = output.timeCalls = 0;
         output.seq = output.positionOrder = output.turnOrder = 0;
         bridge.refreshInfoPresentation(state, phase);
+        boolean turnClearPending = ((Boolean) get(BAPBridge.class, bridge, "turnToClearPending")).booleanValue();
+        boolean posUpdatePending = ((Boolean) get(BAPBridge.class, bridge, "positionUpdatePending")).booleanValue();
+        check("at most one staged handoff pending", !(turnClearPending && posUpdatePending));
+        if (turnClearPending || posUpdatePending) {
+            if (turnClearPending) {
+                equal("staged TurnTo clear sends FctID 19 immediately", Integer.valueOf(1), Integer.valueOf(output.positionCalls));
+                equal("staged TurnTo clear holds FctID 20 while FctID 19 settles", Integer.valueOf(0), Integer.valueOf(output.turnCalls));
+            } else {
+                equal("staged cover sends FctID 20 immediately", Integer.valueOf(1), Integer.valueOf(output.turnCalls));
+                equal("staged cover holds FctID 19 while FctID 20 settles", Integer.valueOf(0), Integer.valueOf(output.positionCalls));
+            }
+            long now = System.currentTimeMillis();
+            long wait = ((Long) call(BAPBridge.class, bridge, "positionScrollWait",
+                new Class[] {long.class}, new Object[] {Long.valueOf(now)})).longValue();
+            check("staged handoff arms settle wait", wait > 0L);
+            call(BAPBridge.class, bridge, "tickPositionScroll",
+                new Class[] {long.class}, new Object[] {Long.valueOf(now + wait - 1L)});
+            if (turnClearPending) {
+                equal("FctID 20 still held before settle deadline", Integer.valueOf(0), Integer.valueOf(output.turnCalls));
+            } else {
+                equal("FctID 19 still held before cover settle deadline", Integer.valueOf(0), Integer.valueOf(output.positionCalls));
+            }
+            call(BAPBridge.class, bridge, "tickPositionScroll",
+                new Class[] {long.class}, new Object[] {Long.valueOf(now + wait)});
+            check("staged handoff clears pending flags on settle",
+                !((Boolean) get(BAPBridge.class, bridge, "turnToClearPending")).booleanValue()
+                && !((Boolean) get(BAPBridge.class, bridge, "positionUpdatePending")).booleanValue());
+        }
         equal("one position publish", Integer.valueOf(1), Integer.valueOf(output.positionCalls));
         equal("one turn publish", Integer.valueOf(1), Integer.valueOf(output.turnCalls));
         if (output.turnTo.length() == 0 && output.signPost.length() == 0) {
@@ -198,6 +240,35 @@ public final class RouteInfoPresentationTest {
         check("duration-only input produces arrival too", full.startsWith("\u25CC ") && full.endsWith(" | 1 h 05 min"));
         set(BAPBridge.class, bridge, "lastEtaSeconds", Long.valueOf(1));
         equal("past ETA clamps at zero", "\u25CC 0 min", render(bridge, output, state, true, 1).position);
+
+        /* Verify staged handoff resilience against intermediate deltas and fast double-clicks. */
+        RouteGuidance.State staged = route();
+        staged.mAfterRoad[0] = "NJ-31";
+        staged.mExitInfo[0] = "";
+        staged.currentRoad = "Bear Tavern Rd";
+        set(BAPBridge.class, bridge, "lastEtaSeconds", Long.valueOf(System.currentTimeMillis() / 1000L + 1560));
+        render(bridge, output, staged, true, 0);
+        equal("staged baseline TurnTo", "NJ-31", output.turnTo);
+        equal("staged baseline CurrentPosition", "Bear Tavern Rd", output.position);
+
+        /* OK press (phase 0 -> 1): FctID 19 updates immediately; FctID 20 stays covering. */
+        output.positionCalls = output.turnCalls = 0;
+        bridge.refreshInfoPresentation(staged, 1);
+        equal("OK phase 1 sends FctID 19 first", Integer.valueOf(1), Integer.valueOf(output.positionCalls));
+        equal("OK phase 1 text is ETA", "\u25CC 26 min", output.position);
+        equal("OK phase 1 holds FctID 20 clear", Integer.valueOf(0), Integer.valueOf(output.turnCalls));
+        /* A live iOS delta during the settle window must NOT prematurely clear FctID 20. */
+        bridge.refreshInfoPresentation(staged, 1);
+        equal("live delta during settle does not clear FctID 20 early", Integer.valueOf(0), Integer.valueOf(output.turnCalls));
+        /* Fast second OK press (phase 1 -> 0) cancels the pending clear cleanly. */
+        bridge.refreshInfoPresentation(staged, 0);
+        check("fast double-click cancels turnToClearPending",
+            !((Boolean) get(BAPBridge.class, bridge, "turnToClearPending")).booleanValue());
+        long afterDoubleClick = System.currentTimeMillis() + 500L;
+        call(BAPBridge.class, bridge, "tickPositionScroll",
+            new Class[] {long.class}, new Object[] {Long.valueOf(afterDoubleClick)});
+        equal("cancelled clear never wipes NJ-31", "NJ-31", output.turnTo);
+
         System.out.println("RouteInfoPresentationTest: PASS (" + checks + " checks)");
     }
 }
