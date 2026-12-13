@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the release packages on macOS (Apple Silicon): check the host tools, build the
 # missing QNX toolchain images, then run scripts/prepare_install.sh.
-# Output: build/install_wireless_<stamp>.zip and build/uninstall_wireless_<stamp>.zip.
+# Output: build/install_<stamp>.zip, build/uninstall_<stamp>.zip and build/logging_<stamp>.zip.
 #
 # One-time host setup (the script stops and names whatever is missing):
 #   brew install binutils lld sevenzip     # readelf for the library checks, ld.lld for the wireless graft
@@ -45,7 +45,10 @@ done
 cd "$ROOT"
 ./scripts/prepare_install.sh "$@"
 echo
-ls -la build/install_wireless_*.zip build/uninstall_wireless_*.zip | tail -2
-for z in $(ls -t build/install_wireless_*.zip | head -1) $(ls -t build/uninstall_wireless_*.zip | head -1); do
+# Check the newest zip of each kind (by time: install_* also matches old install_wireless_* zips).
+for kind in install uninstall logging; do
+    z=$(ls -t build/${kind}_*.zip 2>/dev/null | head -1 || true)
+    [ -n "$z" ] || { echo "zip MISSING: build/${kind}_<stamp>.zip"; exit 1; }
+    ls -la "$z"
     unzip -tq "$z" >/dev/null && echo "zip ok: $z" || { echo "zip BROKEN: $z"; exit 1; }
 done

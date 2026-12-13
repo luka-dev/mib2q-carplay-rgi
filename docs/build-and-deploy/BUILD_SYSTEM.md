@@ -29,7 +29,7 @@ The BSP client libraries (`libscreen`, `libEGL`, `libGLESv2`, `libOmxCore`) expo
 
 ## 🍎 Building and testing on macOS
 
-`scripts/build_release_macos.sh` is the one-step release build on an Apple Silicon Mac. It checks the host tools and names the missing ones. If an image is absent, it builds `:8.5` and `:8.5-rust` from `../qnx65-armv7-toolchain` (or `QNX_TOOLCHAIN_DIR`) and then runs `scripts/prepare_install.sh`. It also checks that both zips open. Under amd64 emulation an image build sometimes drops with `error reading from server: EOF`; the script retries once.
+`scripts/build_release_macos.sh` is the one-step release build on an Apple Silicon Mac. It checks the host tools and names the missing ones. If an image is absent, it builds `:8.5` and `:8.5-rust` from `../qnx65-armv7-toolchain` (or `QNX_TOOLCHAIN_DIR`) and then runs `scripts/prepare_install.sh`. It then checks that the newest install, uninstall and logging zips open. Under amd64 emulation an image build sometimes drops with `error reading from server: EOF`; the script retries once.
 
 | Host tool | Why | Install |
 |---|---|---|
