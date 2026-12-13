@@ -27,6 +27,16 @@ public final class VehicleDataEncodingTest {
         check(VehicleDataModule.tempToDc(-0.6f, 0) == -6, "-0.6 C");
         check(VehicleDataModule.tempToDc(68f, 1) == 200, "68 F");
 
+        check(VehicleDataModule.resolveGear(0, 1, true, 0) == VehicleDataModule.GEAR_PARK, "park brake at standstill");
+        check(VehicleDataModule.resolveGear(-1, 1, false, 0) == VehicleDataModule.GEAR_PARK, "park brake unknown speed");
+        check(VehicleDataModule.resolveGear(0, 1, true, 500) == VehicleDataModule.GEAR_DRIVE, "moving ignores park brake");
+        check(VehicleDataModule.resolveGear(1, 1, true, 0) == VehicleDataModule.GEAR_REVERSE, "reverse overrides park brake");
+        check(VehicleDataModule.resolveGear(0, 0, true, 0) == VehicleDataModule.GEAR_DRIVE, "park brake released -> drive");
+        check(VehicleDataModule.resolveGear(-1, 0, true, 0) == 0, "unknown reverse + brake off -> unknown");
+        byte[] park = VehicleDataModule.encode(VehicleDataModule.VALID_SPEED | VehicleDataModule.VALID_GEAR,
+            0, VehicleDataModule.GEAR_PARK, 0, 0, 0, 100L);
+        check(park[4] == VehicleDataModule.GEAR_PARK, "encode GEAR_PARK");
+
         check(level(-1) == CombiBAPhoneMobileBatteryLevel.BATTERY_LEVEL_UNKNOWN_LEVEL_NOT_RECEIVED, "unknown");
         check(level(0) == 0 && level(19) == 19 && level(20) == 39 && level(59) == 59, "buckets low");
         check(level(60) == 79 && level(80) == 100 && level(100) == 100, "buckets high");

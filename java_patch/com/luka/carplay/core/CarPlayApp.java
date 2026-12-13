@@ -36,7 +36,8 @@ public final class CarPlayApp {
     private static final VehicleDataModule vehicleData = new VehicleDataModule();
     /* Modules, in start order. */
     private static final Module[] MODULES = new Module[] {
-        new AltScreenModule(), new RgdModule(), new SteeringWheelInputModule(), vehicleData
+        new AltScreenModule(), new RgdModule(), new SteeringWheelInputModule(), vehicleData,
+        new DestinationSharingModule()
     };
 
     private static final Object lock = new Object();
