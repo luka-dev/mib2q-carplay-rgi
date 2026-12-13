@@ -67,6 +67,10 @@ public final class CarPlayBtProfileGuardTest {
         // 1. SDK byte-order reversal matches carplay_control.rs::txt_matches_peer
         check("01:02:03:04:05:06".equals(CarPlayBtProfileGuard.normalizeSdkPeerKey("bt:06:05:04:03:02:01")),
             "SDK byte reversal failed");
+        check("DE:AD:BE:EF:00:01".equals(CarPlayBtProfileGuard.normalizeCanonicalMac("de-ad-be-ef-00-01")),
+            "hyphen MAC normalization failed");
+        check(CarPlayBtProfileGuard.normalizeCanonicalMac("de-ad:be-ef:00-01") == null,
+            "mixed separator MAC must be rejected");
         check(CarPlayBtProfileGuard.normalizeSdkPeerKey("bt:00:00:00:00:00:00") == null, "zero MAC must be rejected");
         check(CarPlayBtProfileGuard.normalizeSdkPeerKey("bt:FF:FF:FF:FF:FF:FF") == null, "broadcast MAC must be rejected");
 
@@ -442,8 +446,75 @@ public final class CarPlayBtProfileGuardTest {
         check(wakeEvents.isEmpty(), "wireless_carplay=0 must suppress wake events, got " + wakeEvents);
         CarPlayBtProfileGuard.setWakeEventSinkForTest(null);
 
+        // 10. MMI-initiated pairing fixes:
+        //   a) Boot baseline offline phone (active==0) must NOT probe, while a newly paired phone
+        //      added after baseline WITH active==0 MUST probe once and not spam.
+        //   b) Unseen forgottenBtMacs entry (deleted while BT disconnected) expires after 15s
+        //      so a later fresh MMI re-pairing still triggers CarPlay.
+        //   c) Brand-new phone paired while another CarPlay session is active gets probed on
+        //      onCarPlayDeactivated().
+        writeFile(policy, "version=1\nwireless=1\nauto=1\nknown=bt:06:05:04:03:02:01\n");
+        writeFile(settings, "wireless_carplay=1\n");
+        CarPlayBtProfileGuard.configurePathsForTest(
+            policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath());
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+        probe.delete(); wake.delete();
+
+        // 10a: Baseline snapshot has an offline non-CarPlay phone -> must NOT probe
+        TrustedDevice oldOffline = device("CA:FE:BA:BE:00:01", 0);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ oldOffline }, 1, 900000L);
+        check(!probe.exists(), "boot baseline offline phone (active==0) must not trigger probe");
+
+        // Brand-new phone paired from MMI enters ATTR_TRUSTEDDEVICES with active==0 -> MUST probe once
+        TrustedDevice newOfflinePair = device("CA:FE:BA:BE:00:02", 0);
+        CarPlayBtProfileGuard.handleTrustedDevices(
+            dsi, new TrustedDevice[]{ oldOffline, newOfflinePair }, 1, 901000L);
+        check(probe.exists(), "newly paired MMI phone with active==0 must trigger probe");
+        probeText = new String(java.nio.file.Files.readAllBytes(probe.toPath()), "UTF-8");
+        check(probeText.startsWith("CA:FE:BA:BE:00:02 "), "expected newly paired MAC, got: " + probeText);
+        probe.delete();
+        // Repeat snapshot while still active==0 must NOT re-probe
+        CarPlayBtProfileGuard.handleTrustedDevices(
+            dsi, new TrustedDevice[]{ oldOffline, newOfflinePair }, 1, 902000L);
+        check(!probe.exists(), "already-probed offline new pair must not re-probe");
+
+        // 10b: Unseen forgottenBtMacs expires after FORGOTTEN_UNSEEN_TTL_MS (15s)
+        CarPlayBtProfileGuard.suppressNewProbeForMac("bt:03:00:BE:BA:FE:CA");
+        CarPlayBtProfileGuard.handleTrustedDevices(
+            dsi, new TrustedDevice[]{ oldOffline, newOfflinePair }, 1, 910000L);
+        // After 16s (>= 15s TTL), fresh MMI re-pairing of CA:FE:BA:BE:00:03 must probe!
+        TrustedDevice repairedPhone = device("CA:FE:BA:BE:00:03", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
+        CarPlayBtProfileGuard.handleTrustedDevices(
+            dsi, new TrustedDevice[]{ oldOffline, newOfflinePair, repairedPhone }, 1, 926000L);
+        check(probe.exists(), "expired unseen forgottenBtMacs must allow fresh MMI re-pairing probe");
+        probeText = new String(java.nio.file.Files.readAllBytes(probe.toPath()), "UTF-8");
+        check(probeText.startsWith("CA:FE:BA:BE:00:03 "), "expected re-paired MAC, got: " + probeText);
+        probe.delete();
+
+        // 10c: Phone paired from MMI while another CarPlay session is active -> probed on onCarPlayDeactivated()
+        CarPlayBtProfileGuard.setActiveDsiForTest(dsi);
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(1);
+        TrustedDevice pairedDuringCp = device("CA:FE:BA:BE:00:04", 0);
+        CarPlayBtProfileGuard.handleTrustedDevices(
+            dsi, new TrustedDevice[]{ oldOffline, newOfflinePair, repairedPhone, pairedDuringCp }, 1, 930000L);
+        check(!probe.exists(), "must not probe while another CarPlay session is active");
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+        CarPlayBtProfileGuard.onCarPlayDeactivated();
+        check(probe.exists(), "onCarPlayDeactivated must probe brand-new phone paired during CarPlay");
+        probeText = new String(java.nio.file.Files.readAllBytes(probe.toPath()), "UTF-8");
+        check(probeText.startsWith("CA:FE:BA:BE:00:04 "), "expected deferred new pair MAC, got: " + probeText);
+        probe.delete();
+
+        // 10d: Known CarPlay phone freshly re-paired from MMI with active==0 triggers bt_wake
+        wake.delete();
+        TrustedDevice knownRepaired = device("01:02:03:04:05:06", 0);
+        CarPlayBtProfileGuard.handleTrustedDevices(
+            dsi, new TrustedDevice[]{ oldOffline, knownRepaired }, 1, 940000L);
+        check(wake.exists(), "known phone freshly re-paired from MMI with active==0 must signal bt_wake");
+        wake.delete();
+
         probe.delete(); wake.delete();
         policy.delete(); settings.delete(); fallback.delete(); rfcomm.delete(); dir.delete();
-        System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, idle BT ACL preserved, CarPlay-active A2DP/PBAP/HFP block, bt_fallback wake/non-spam, passenger exemption, MMI toggles, new-phone probe, BT beacon, power/BT wake)");
+        System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, idle BT ACL preserved, CarPlay-active A2DP/PBAP/HFP block, bt_fallback wake/non-spam, passenger exemption, MMI toggles, new-phone probe, BT beacon, power/BT wake, MMI pairing edge cases)");
     }
 }

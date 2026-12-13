@@ -773,6 +773,46 @@ fn complete_receiver_starts<A: control::AuthProvider>(
     Ok(action)
 }
 
+const NEW_PROBE_DEFER_MS: u64 = 20_000;
+
+/// Short-lived buffer for an MMI-initiated new-peer BT probe that arrived while
+/// the bridge/receiver was transiently occupied (e.g. previous session tearing down).
+#[derive(Default)]
+struct PendingNewProbe {
+    slot: Option<([u8; 6], u64)>,
+}
+
+impl PendingNewProbe {
+    fn defer(&mut self, peer: [u8; 6], now_ms: u64) {
+        self.slot = Some((peer, now_ms.saturating_add(NEW_PROBE_DEFER_MS)));
+    }
+
+    fn clear(&mut self) {
+        self.slot = None;
+    }
+
+    fn forget_peer(&mut self, key: &str) {
+        if let Some(addr) = bt_reconnect::sdk_address(key) {
+            if self.slot.is_some_and(|(peer, _)| peer == addr) {
+                self.slot = None;
+            }
+        }
+    }
+
+    fn take_ready(&mut self, now_ms: u64, occupied: bool) -> Option<[u8; 6]> {
+        if let Some((_, deadline)) = self.slot {
+            if now_ms > deadline {
+                self.slot = None;
+                return None;
+            }
+        }
+        if occupied {
+            return None;
+        }
+        self.slot.take().map(|(peer, _)| peer)
+    }
+}
+
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 const HMI_WAIT_FALLBACK_MS: u64 = 35_000;
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
@@ -1656,6 +1696,7 @@ fn serve_stream_inner<
     let mut uap_watcher = uap_watch::UapWatcher::from_env();
     let mut bt_wake = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_wake".into());
     let mut bt_probe = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_probe".into());
+    let mut pending_new_probe = PendingNewProbe::default();
     let mut bt_reconnect = bt_reconnect::BtReconnect::default();
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     let mut hmi_gate = HmiStartupGate::new(
@@ -1827,6 +1868,7 @@ fn serve_stream_inner<
             eprintln!("[wireless] forgetting peer deleted from MMI: {key}");
             recovery::remove_peer_name(&policy_path, &key);
             lost_link.forget_peer(&key);
+            pending_new_probe.forget_peer(&key);
             if let Some(cancel) = bt_reconnect.forget_peer(&key, now_ms) {
                 stream.write_all(&cancel.encode()?)?;
             }
@@ -1852,9 +1894,9 @@ fn serve_stream_inner<
             );
         }
         #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-        let waiting_for_hmi = hmi_gate.is_waiting(now_ms) || uplink_gate.is_waiting(now_ms);
+        let mut waiting_for_hmi = hmi_gate.is_waiting(now_ms) || uplink_gate.is_waiting(now_ms);
         #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
-        let waiting_for_hmi = false;
+        let mut waiting_for_hmi = false;
         step_control(
             &mut link,
             tunnel,
@@ -2404,6 +2446,7 @@ fn serve_stream_inner<
                 hmi_gate.mark_ready("manual HMI tap");
                 uplink_gate.mark_ready("manual HMI tap");
             }
+            waiting_for_hmi = false;
             if receiver.is_wired_active()
                 || lost_link.owns_receiver()
                 || receiver.is_media_active()
@@ -2550,10 +2593,45 @@ fn serve_stream_inner<
             {
                 stream.write_all(&cancel.encode()?)?;
             }
-            if let Some(peer) = new_probe.filter(|_| !occupied).and_then(|w| w.peer)
-                && let Some(cancel) = bt_reconnect.trigger_new_peer_probe(now_ms, peer, &policy_path)
-            {
-                stream.write_all(&cancel.encode()?)?;
+            if let Some(peer) = new_probe.and_then(|w| w.peer) {
+                let peer_id = receiver_control::PeerIdentity::from_sdk_address(peer);
+                eprintln!(
+                    "[wireless-bt] new-peer BT probe received for {} (occupied={occupied})",
+                    peer_id.key
+                );
+                #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+                {
+                    hmi_gate.mark_ready("new-peer bt probe");
+                    uplink_gate.mark_ready("new-peer bt probe");
+                }
+                waiting_for_hmi = false;
+                if !occupied {
+                    pending_new_probe.clear();
+                    if let Some(cancel) =
+                        bt_reconnect.trigger_new_peer_probe(now_ms, peer, &policy_path)
+                    {
+                        stream.write_all(&cancel.encode()?)?;
+                    }
+                } else {
+                    pending_new_probe.defer(peer, now_ms);
+                }
+            } else if let Some(peer) = pending_new_probe.take_ready(now_ms, occupied) {
+                let peer_id = receiver_control::PeerIdentity::from_sdk_address(peer);
+                eprintln!(
+                    "[wireless-bt] dispatching deferred new-peer BT probe for {}",
+                    peer_id.key
+                );
+                #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+                {
+                    hmi_gate.mark_ready("new-peer bt probe");
+                    uplink_gate.mark_ready("new-peer bt probe");
+                }
+                waiting_for_hmi = false;
+                if let Some(cancel) =
+                    bt_reconnect.trigger_new_peer_probe(now_ms, peer, &policy_path)
+                {
+                    stream.write_all(&cancel.encode()?)?;
+                }
             }
         }
         if !waiting_for_hmi
@@ -4749,6 +4827,38 @@ mod tests {
         assert!(!manual_gate.is_waiting_with(5_001, true, false));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_new_probe_defers_across_occupied_expires_and_forgets_peer() {
+        let peer_a = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
+        let peer_b = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16];
+        let mut pending = PendingNewProbe::default();
+
+        // While occupied, probe stays buffered and is dispatched once idle inside TTL.
+        pending.defer(peer_a, 1_000);
+        assert_eq!(pending.take_ready(2_000, true), None);
+        assert_eq!(pending.take_ready(2_000, false), Some(peer_a));
+        assert_eq!(pending.take_ready(2_001, false), None);
+
+        // Past NEW_PROBE_DEFER_MS TTL, stale probe is discarded cleanly.
+        pending.defer(peer_a, 10_000);
+        assert_eq!(
+            pending.take_ready(10_000 + NEW_PROBE_DEFER_MS + 1, false),
+            None
+        );
+
+        // Forgetting the buffered peer clears only that peer.
+        pending.defer(peer_a, 50_000);
+        pending.forget_peer("bt:11:12:13:14:15:16");
+        assert_eq!(pending.take_ready(51_000, true), None);
+        pending.forget_peer("bt:01:02:03:04:05:06");
+        assert_eq!(pending.take_ready(51_000, false), None);
+
+        // A newer probe overwrites an older buffered probe.
+        pending.defer(peer_a, 60_000);
+        pending.defer(peer_b, 61_000);
+        assert_eq!(pending.take_ready(62_000, false), Some(peer_b));
     }
 
     #[test]

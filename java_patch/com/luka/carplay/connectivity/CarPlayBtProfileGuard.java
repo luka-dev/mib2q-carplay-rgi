@@ -78,6 +78,7 @@ public final class CarPlayBtProfileGuard {
     public static final long DISCONNECT_THROTTLE_MS = 3000L;
     public static final long BT_WAKE_THROTTLE_MS = 15000L;
     public static final long NEW_PROBE_COOLDOWN_MS = 60000L;
+    public static final long FORGOTTEN_UNSEEN_TTL_MS = 15000L;
     public static final long BEACON_CMD_THROTTLE_MS = 10000L;
 
     private static final int[] WATCHED_ATTRS = new int[]{
@@ -232,9 +233,34 @@ public final class CarPlayBtProfileGuard {
         }
     }
 
+    private static final class ForgottenEntry {
+        final long createdWallMs;
+        long firstObservedMs = -1L;
+        boolean seenActive = false;
+
+        ForgottenEntry(long createdWallMs) {
+            this.createdWallMs = createdWallMs;
+        }
+
+        boolean isUnseenExpired(long nowMs) {
+            if (seenActive) return false;
+            if (nowMs >= createdWallMs) {
+                return (nowMs - createdWallMs) >= FORGOTTEN_UNSEEN_TTL_MS;
+            }
+            if (firstObservedMs < 0L) {
+                firstObservedMs = nowMs;
+                return false;
+            }
+            return (nowMs - firstObservedMs) >= FORGOTTEN_UNSEEN_TTL_MS;
+        }
+    }
+
     private static final Map lastDisconnectMs = new HashMap();
     private static final Set activeKnownBtMacs = new HashSet();
     private static final Set activeUnknownBtMacs = new HashSet();
+    private static boolean trustedSnapshotSeen = false;
+    private static final Set knownTrustedMacs = new HashSet();
+    private static final Set pendingNewPairMacs = new HashSet();
     private static final Map forgottenBtMacs = new HashMap();
     private static final Map lastNewProbeMs = new HashMap();
     private static final Map disconnectedDevices = new HashMap();
@@ -264,6 +290,13 @@ public final class CarPlayBtProfileGuard {
     /** Package/test seam to override CarPlay active state in host unit tests. */
     public static void setCarPlayActiveForTest(int state) {
         carPlayActiveOverride = state;
+    }
+
+    /** Package/test seam to bind a mock DSIBluetooth as activeDsi for re-evaluation tests. */
+    public static void setActiveDsiForTest(DSIBluetooth dsi) {
+        synchronized (LOCK) {
+            activeDsi = dsi;
+        }
     }
 
     private static boolean isCarPlaySessionActive() {
@@ -324,9 +357,13 @@ public final class CarPlayBtProfileGuard {
             lastDisconnectMs.clear();
             activeKnownBtMacs.clear();
             activeUnknownBtMacs.clear();
+            trustedSnapshotSeen = false;
+            knownTrustedMacs.clear();
+            pendingNewPairMacs.clear();
             forgottenBtMacs.clear();
             lastNewProbeMs.clear();
             disconnectedDevices.clear();
+            activeDsi = null;
             cachedDevices = null;
             lastPowerState = -1;
             powerStandby = false;
@@ -488,7 +525,8 @@ public final class CarPlayBtProfileGuard {
     }
 
     /** Called by CarPlayApp after CarPlay deactivates so profiles we disconnected for
-     *  the CarPlay session are restored cleanly after a short debounce. */
+     *  the CarPlay session are restored cleanly after a short debounce and any brand-new
+     *  phone paired over BT while CarPlay was active gets probed immediately. */
     public static void onCarPlayDeactivated() {
         DSIBluetooth dsi;
         synchronized (LOCK) {
@@ -496,7 +534,7 @@ public final class CarPlayBtProfileGuard {
             scheduleRestoreLocked();
         }
         if (dsi != null) {
-            syncBeaconMode(dsi, System.currentTimeMillis());
+            evaluateTrustedDevices(dsi, null, System.currentTimeMillis());
         }
     }
 
@@ -692,6 +730,9 @@ public final class CarPlayBtProfileGuard {
         lastBtWakeState = -1;
         activeKnownBtMacs.clear();
         activeUnknownBtMacs.clear();
+        trustedSnapshotSeen = false;
+        knownTrustedMacs.clear();
+        pendingNewPairMacs.clear();
         forgottenBtMacs.clear();
         lastNewProbeMs.clear();
         nextRecheckAtMs = 0L;
@@ -730,27 +771,30 @@ public final class CarPlayBtProfileGuard {
         return out;
     }
 
-    /** Normalize a conventional Bluetooth MAC string ("aa:bb:cc:dd:ee:ff" -> "AA:BB:CC:DD:EE:FF"). */
+    /** Normalize a conventional Bluetooth MAC string ("aa:bb:cc:dd:ee:ff" or "aa-bb-..." -> "AA:BB:CC:DD:EE:FF"). */
     public static String normalizeCanonicalMac(String mac) {
         if (mac == null) return null;
         String s = mac.trim();
         if (!isValidMacSyntax(s)) return null;
-        String out = s.toUpperCase();
+        String out = s.toUpperCase().replace('-', ':');
         if ("00:00:00:00:00:00".equals(out) || "FF:FF:FF:FF:FF:FF".equals(out)) return null;
         return out;
     }
 
-    /** Suppress one-shot new-peer BT probing while a phone deleted in MMI stays connected over BT. */
+    /** Suppress new-peer BT probing while a phone deleted in MMI stays connected over BT.
+     *  If the phone was already disconnected over BT when deleted, the unseen entry expires
+     *  after FORGOTTEN_UNSEEN_TTL_MS so a later fresh MMI re-pairing still triggers CarPlay. */
     public static void suppressNewProbeForMac(String btKeyOrMac) {
         if (btKeyOrMac == null) return;
         String norm = normalizeSdkPeerKey(btKeyOrMac);
         if (norm == null) norm = normalizeCanonicalMac(btKeyOrMac);
         if (norm == null) return;
         synchronized (LOCK) {
-            forgottenBtMacs.put(norm, Boolean.FALSE);
+            forgottenBtMacs.put(norm, new ForgottenEntry(System.currentTimeMillis()));
             knownMacs.remove(norm);
             activeKnownBtMacs.remove(norm);
             activeUnknownBtMacs.remove(norm);
+            pendingNewPairMacs.remove(norm);
             lastNewProbeMs.remove(norm);
             if (norm.equals(lastUsedMac)) {
                 lastUsedMac = null;
@@ -795,10 +839,12 @@ public final class CarPlayBtProfileGuard {
 
     private static boolean isValidMacSyntax(String s) {
         if (s == null || s.length() != 17) return false;
+        char sep = s.charAt(2);
+        if (sep != ':' && sep != '-') return false;
         for (int i = 0; i < 17; i++) {
             char c = s.charAt(i);
             if ((i % 3) == 2) {
-                if (c != ':') return false;
+                if (c != sep) return false;
             } else {
                 boolean hex = (c >= '0' && c <= '9')
                     || (c >= 'a' && c <= 'f')
@@ -1316,6 +1362,17 @@ public final class CarPlayBtProfileGuard {
                     restoreOps = new ArrayList();
                     collectRestoreOpsLocked(false, restoreOps);
                 }
+                if (!forgottenBtMacs.isEmpty()) {
+                    Iterator expIt = forgottenBtMacs.entrySet().iterator();
+                    while (expIt.hasNext()) {
+                        Map.Entry e = (Map.Entry) expIt.next();
+                        ForgottenEntry fe = (ForgottenEntry) e.getValue();
+                        if (fe == null || fe.isUnseenExpired(nowMs)) {
+                            expIt.remove();
+                        }
+                    }
+                }
+                Set seenTrusted = (dsiDevices != null) ? new HashSet() : null;
                 Set seenActiveKnown = new HashSet();
                 Set seenActiveUnknown = new HashSet();
                 Set seenForgotten = new HashSet();
@@ -1327,29 +1384,52 @@ public final class CarPlayBtProfileGuard {
                     String rawAddr = d.getDeviceAddress();
                     String norm = normalizeCanonicalMac(rawAddr);
                     if (norm == null) continue;
+                    if (seenTrusted != null) {
+                        seenTrusted.add(norm);
+                    }
+                    boolean newlyPaired = (dsiDevices != null) && trustedSnapshotSeen
+                        && !knownTrustedMacs.contains(norm);
                     int active = d.getActiveServiceTypes();
                     if (!isBlockedDeviceLocked(norm)) {
                         if (knownMacs.contains(norm)) {
                             forgottenBtMacs.remove(norm);
-                        } else if (active != 0 && forgottenBtMacs.containsKey(norm)) {
-                            forgottenBtMacs.put(norm, Boolean.TRUE);
-                            seenForgotten.add(norm);
+                            pendingNewPairMacs.remove(norm);
+                        } else {
+                            ForgottenEntry fe = (ForgottenEntry) forgottenBtMacs.get(norm);
+                            if (active != 0 && fe != null) {
+                                fe.seenActive = true;
+                                seenForgotten.add(norm);
+                            }
+                            if (newlyPaired && !deniedMacs.contains(norm)
+                                    && !forgottenBtMacs.containsKey(norm)) {
+                                pendingNewPairMacs.add(norm);
+                            }
                         }
                         /* MMI-initiated brand-new BT phone probe: when a phone not yet in known=/denied=
-                         * connects via stock Bluetooth, trigger one bounded CarPlay SDP+RFCOMM probe so
+                         * is freshly paired into ATTR_TRUSTEDDEVICES (even if active==0 initially) or
+                         * connects via stock Bluetooth, trigger a bounded CarPlay SDP+RFCOMM probe so
                          * iPhones prompt "Use CarPlay?" immediately without waiting for iOS to initiate. */
+                        boolean isPendingNewPair = pendingNewPairMacs.contains(norm);
                         if (wirelessOn && !knownMacs.contains(norm) && !deniedMacs.contains(norm)
-                                && !fallbackMacs.contains(norm) && !forgottenBtMacs.containsKey(norm)) {
+                                && (!fallbackMacs.contains(norm) || isPendingNewPair)
+                                && !forgottenBtMacs.containsKey(norm)) {
                             if (active != 0) {
                                 seenActiveUnknown.add(norm);
-                                if (wirelessDaemonReady && !powerStandby && !activeUnknownBtMacs.contains(norm)
-                                        && !anyCpActive && !isRfcommActiveLocked(norm)) {
+                            }
+                            if (active != 0 || isPendingNewPair) {
+                                boolean eligibleNow = wirelessDaemonReady && !powerStandby
+                                    && !anyCpActive && !isRfcommActiveLocked(norm)
+                                    && (isPendingNewPair || !activeUnknownBtMacs.contains(norm));
+                                if (eligibleNow) {
                                     if (probeMac == null) {
                                         Long prevProbe = (Long) lastNewProbeMs.get(norm);
                                         boolean inCooldown = prevProbe != null
                                             && nowMs >= prevProbe.longValue()
                                             && (nowMs - prevProbe.longValue()) < NEW_PROBE_COOLDOWN_MS;
-                                        activeUnknownBtMacs.add(norm);
+                                        if (active != 0) {
+                                            activeUnknownBtMacs.add(norm);
+                                        }
+                                        pendingNewPairMacs.remove(norm);
                                         if (!inCooldown) {
                                             lastNewProbeMs.put(norm, new Long(nowMs));
                                             probePathSnapshot = btProbePath;
@@ -1366,14 +1446,14 @@ public final class CarPlayBtProfileGuard {
                          * yet must still signal bt_wake on a fresh BT reconnect (0 -> active)
                          * without repeating every 15s while continuously idle on BT. */
                         if (fallbackMacs.contains(norm) && wirelessOn && knownMacs.contains(norm)
-                                && !deniedMacs.contains(norm) && active != 0) {
+                                && !deniedMacs.contains(norm) && (active != 0 || newlyPaired)) {
                             if (activeKnownBtMacs.contains(norm) || cpActive || isRfcommActiveLocked(norm)) {
-                                seenActiveKnown.add(norm);
+                                if (active != 0) seenActiveKnown.add(norm);
                             } else if (wirelessDaemonReady && !powerStandby) {
                                 if (wakeMac == null && shouldSignalBtWakeLocked(nowMs)) {
                                     wakePathSnapshot = btWakePath;
                                     wakeMac = norm;
-                                    seenActiveKnown.add(norm);
+                                    if (active != 0) seenActiveKnown.add(norm);
                                 } else {
                                     long waitMs = wakeMac == null
                                         ? remainingBtWakeThrottleMsLocked(nowMs)
@@ -1387,15 +1467,16 @@ public final class CarPlayBtProfileGuard {
                         continue;
                     }
                     activeUnknownBtMacs.remove(norm);
+                    pendingNewPairMacs.remove(norm);
                     forgottenBtMacs.remove(norm);
                     if (active != 0) {
                         seenActiveKnown.add(norm);
                     }
                     /* Signal wireless-daemon whenever a known CarPlay phone appears on BT
-                     * without an active CarPlay/RFCOMM session (e.g. cold boot where iPhone
-                     * reconnected before HMI started and daemon's initial probes slept). */
-                    if (active != 0 && !cpActive && !isRfcommActiveLocked(norm) && wirelessDaemonReady
-                            && !powerStandby) {
+                     * without an active CarPlay/RFCOMM session (e.g. cold boot or fresh MMI
+                     * re-pairing where iPhone is in known= and daemon's initial probes slept). */
+                    if ((active != 0 || newlyPaired) && !cpActive && !isRfcommActiveLocked(norm)
+                            && wirelessDaemonReady && !powerStandby) {
                         if (wakeMac == null && shouldSignalBtWakeLocked(nowMs)) {
                             wakePathSnapshot = btWakePath;
                             wakeMac = norm;
@@ -1417,6 +1498,19 @@ public final class CarPlayBtProfileGuard {
                             if ((toDrop & bit) != 0 && shouldSendDisconnectLocked(norm, bit, nowMs)) {
                                 if (disconnectOps == null) disconnectOps = new ArrayList();
                                 disconnectOps.add(new PendingServiceOp(rawAddr, norm, bit, role));
+                            }
+                        }
+                    }
+                }
+                if (seenTrusted != null) {
+                    knownTrustedMacs.clear();
+                    knownTrustedMacs.addAll(seenTrusted);
+                    trustedSnapshotSeen = true;
+                    if (!pendingNewPairMacs.isEmpty()) {
+                        Iterator pit = pendingNewPairMacs.iterator();
+                        while (pit.hasNext()) {
+                            if (!seenTrusted.contains(pit.next())) {
+                                pit.remove();
                             }
                         }
                     }
@@ -1454,7 +1548,8 @@ public final class CarPlayBtProfileGuard {
                     Iterator fit = forgottenBtMacs.entrySet().iterator();
                     while (fit.hasNext()) {
                         Map.Entry e = (Map.Entry) fit.next();
-                        if (!seenForgotten.contains(e.getKey()) && Boolean.TRUE.equals(e.getValue())) {
+                        ForgottenEntry fe = (ForgottenEntry) e.getValue();
+                        if (fe == null || (!seenForgotten.contains(e.getKey()) && fe.seenActive)) {
                             fit.remove();
                         }
                     }
@@ -1464,7 +1559,7 @@ public final class CarPlayBtProfileGuard {
         }
         if (hasDevices) {
             if (probeMac != null && probePathSnapshot != null) {
-                writeSignalFile(probePathSnapshot, probeMac, nowMs, "one-shot BT probe for new peer ");
+                writeSignalFile(probePathSnapshot, probeMac, nowMs, "BT probe for new peer ");
             }
             if (wakeMac != null && wakePathSnapshot != null) {
                 writeSignalFile(wakePathSnapshot, wakeMac, nowMs, "BT wake for CarPlay peer ");

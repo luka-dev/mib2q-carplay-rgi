@@ -43,7 +43,7 @@ struct RfPacket { u8 bytes[0x64]; } __attribute__((aligned(4)));
 struct CmgrHandler { u8 bytes[124]; } __attribute__((aligned(4)));
 /* Stock OBEX places a second query at +0xc0 from the first. */
 struct SdpQuery { u8 bytes[0xc0]; } __attribute__((aligned(4)));
-enum DialPhase { DIAL_IDLE, DIAL_ACL, DIAL_SDP, DIAL_OPEN };
+enum DialPhase { DIAL_IDLE, DIAL_ACL, DIAL_SDP, DIAL_OPEN, DIAL_OPEN_RETRY };
 struct SdpAttribute { u16 id, length; const u8 *value; u16 cache, reserved; };
 struct SdpRecord { u8 bytes[0x24]; } __attribute__((aligned(4)));
 struct BridgeFrame { u8 type, reserved; u16 length; u32 generation; u8 data[MAX_DATA]; };
@@ -98,6 +98,10 @@ struct GraftState {
     u32 dial_pending;
     u8 dial_pending_peer[6];
     u32 dial_pending_deadline;
+    /* Appended-only backoff/retry state for busy SDP_QUERY / RF_OPEN contention
+     * during fresh MMI Bluetooth pairing (stock btstack PBAP/HFP/A2DP SDP). */
+    u32 dial_retry_at;
+    u32 dial_channel;
 };
 
 typedef char check_event_size[(sizeof(struct RfEvent) == 16) ? 1 : -1];
@@ -157,11 +161,18 @@ struct GraftTable {
     u32 reserved[3];
 };
 
+#ifdef MHI2Q_GRAFT_HOST_TEST
+struct GraftTable graft_table = {
+    .magic = 0x58475442u,
+    .abi_version = 2u,
+};
+#else
 __attribute__((section(".graft.header"), used, visibility("default")))
 const volatile struct GraftTable graft_table = {
     .magic = 0x58475442u,
     .abi_version = 2u,
 };
+#endif
 
 #define GT (&graft_table)
 #define ST ((struct GraftState *)(u32)(GT->state_va))
@@ -470,9 +481,18 @@ static void dial_sdp_callback(const u8 *event) {
     /* SDK clears remDev->activeQuery before dispatch. Retain the query
      * until this terminal callback, including when cancelled by the daemon. */
     s->dial_phase = DIAL_IDLE;
-    if (event[0] != 0x46 || event[1] != 0 || s->dial_cancelled ||
-        monotonic_seconds() >= s->dial_deadline ||
+    u32 now = monotonic_seconds();
+    if (s->dial_cancelled || now >= s->dial_deadline ||
         !s->bridge_ready || s->connected || s->active) return;
+    if (event[0] != 0x46 || event[1] != 0) {
+        /* Transient SDP/L2CAP error (e.g. stock btstack pairing contention):
+         * retry SDP inside the dial deadline rather than aborting immediately. */
+        if (now + 1u < s->dial_deadline) {
+            s->dial_retry_at = now + 1u;
+            s->dial_phase = DIAL_ACL;
+        }
+        return;
+    }
     u8 *remote = CMGR_REMOTE(&s->dial_cmgr);
     if (!remote || remote != *(u8 **)(query + 8) ||
         remote[0x26] != 3 || !same_address(remote + 13, s->dial_peer)) return;
@@ -480,12 +500,19 @@ static void dial_sdp_callback(const u8 *event) {
                                              *(u16 *)(query + 0x34));
     if (!channel) return;
 
+    s->dial_channel = channel;
     bytes_zero(s->client.bytes, sizeof(s->client));
     *(void (**)(void *,const struct RfEvent *))(s->client.bytes + 8) = graft_rf_callback;
     *(u16 *)(s->client.bytes + 12) = 512;
     s->dial_phase = DIAL_OPEN;
-    if (RF_OPEN(remote, (u8)channel, &s->client, 4) != 2)
-        s->dial_phase = DIAL_IDLE;
+    if (RF_OPEN(remote, (u8)channel, &s->client, 4) != 2) {
+        if (now + 1u < s->dial_deadline) {
+            s->dial_retry_at = now + 1u;
+            s->dial_phase = DIAL_OPEN_RETRY;
+        } else {
+            s->dial_phase = DIAL_IDLE;
+        }
+    }
 }
 
 static void dial_cmgr_callback(void *handler, u8 event, int status) {
@@ -528,6 +555,8 @@ static void dial_start_with_deadline(struct GraftState *s, const u8 *address, u3
     bytes_copy(s->dial_peer, address, 6);
     s->dial_cancelled = 0;
     s->dial_deadline = deadline;
+    s->dial_retry_at = 0;
+    s->dial_channel = 0;
     s->dial_phase = DIAL_ACL;
     int rc = CMGR_CREATE_LINK(&s->dial_cmgr, address);
     s->dial_held = rc == 0 || rc == 2;
@@ -561,7 +590,7 @@ static void dial_tick(struct GraftState *s) {
     if (s->dial_phase == DIAL_ACL) {
         if (s->dial_cancelled) {
             s->dial_phase = DIAL_IDLE;
-        } else {
+        } else if (now >= s->dial_retry_at) {
             u8 *remote = CMGR_REMOTE(&s->dial_cmgr);
             if (remote && remote[0x0c] == 1 && remote[0x26] == 3 &&
                 same_address(remote + 13, s->dial_peer)) {
@@ -573,7 +602,40 @@ static void dial_tick(struct GraftState *s) {
                 *(u16 *)(query + 0x14) = sizeof(phone_query);
                 *(void (**)(const u8 *))(query + 0x18) = dial_sdp_callback;
                 s->dial_phase = DIAL_SDP;
-                if (SDP_QUERY(query, 0) != 2) s->dial_phase = DIAL_IDLE;
+                if (SDP_QUERY(query, 0) != 2) {
+                    /* Blue SDK rejects concurrent SDP queries per remDev with
+                     * BT_STATUS_BUSY while stock btstack probes HFP/PBAP/A2DP.
+                     * Back off 1s and retry inside the dial deadline. */
+                    if (now + 1u < s->dial_deadline) {
+                        s->dial_retry_at = now + 1u;
+                        s->dial_phase = DIAL_ACL;
+                    } else {
+                        s->dial_phase = DIAL_IDLE;
+                    }
+                }
+            }
+        }
+    } else if (s->dial_phase == DIAL_OPEN_RETRY) {
+        if (s->dial_cancelled) {
+            s->dial_phase = DIAL_IDLE;
+        } else if (now >= s->dial_retry_at) {
+            u8 *remote = CMGR_REMOTE(&s->dial_cmgr);
+            if (!remote || remote[0x0c] != 1 || remote[0x26] != 3 ||
+                !same_address(remote + 13, s->dial_peer) || !s->dial_channel) {
+                s->dial_phase = DIAL_ACL;
+            } else {
+                bytes_zero(s->client.bytes, sizeof(s->client));
+                *(void (**)(void *,const struct RfEvent *))(s->client.bytes + 8) = graft_rf_callback;
+                *(u16 *)(s->client.bytes + 12) = 512;
+                s->dial_phase = DIAL_OPEN;
+                if (RF_OPEN(remote, (u8)s->dial_channel, &s->client, 4) != 2) {
+                    if (now + 1u < s->dial_deadline) {
+                        s->dial_retry_at = now + 1u;
+                        s->dial_phase = DIAL_OPEN_RETRY;
+                    } else {
+                        s->dial_phase = DIAL_IDLE;
+                    }
+                }
             }
         }
     }
@@ -1259,6 +1321,7 @@ void graft_init(void) {
     }
 }
 
+#ifndef MHI2Q_GRAFT_HOST_TEST
 /* At EIR_HOOK: r7 is the EIR buffer, r0/r2 its current length, r6 is the
  * BluetoothServices instance. Replay its displaced store before resuming. */
 __attribute__((naked, visibility("default"))) void graft_eir_hook(void) {
@@ -1295,3 +1358,4 @@ __attribute__((naked, visibility("default"))) void graft_hook(void) {
 #endif
     );
 }
+#endif
