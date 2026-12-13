@@ -2,8 +2,9 @@
 
 A read-only dump of how the head unit feeds the instrument cluster. It is meant for cars
 **without a Virtual Cockpit** whose analog cluster still shows the stock navigation map
-("Top-Kombi", map sent as H.264 over MOST), so the CarPlay cluster map can be adapted to
-that screen. It works on any Audi MHI2Q.
+("Top-Kombi", map sent over MOST). The dumps help with ongoing work to adapt the
+CarPlay cluster map to that screen. **That support is still in development and is not in
+the installer yet.** The dump itself runs on any Audi MHI2Q.
 
 It changes nothing on the unit: no file under `/mnt/app` or `/mnt/system`, no coding,
 persistence or EEPROM write, no service started or stopped. `dmdt` is used only with
@@ -39,7 +40,8 @@ copying), never with `dc`/`sc`/`sb`/`dm`. Each command is stopped after 15 s.
 
 Скрипт только читает. Он сохраняет, как голова передаёт изображение на приборку, и нужен
 для машин **без Virtual Cockpit**, у которых аналоговая приборка показывает карту штатной
-навигации («Top-Kombi», карта идёт по MOST). На блоке ничего не меняется.
+навигации («Top-Kombi», карта идёт по MOST). Дампы нужны для доработки: вывод карты CarPlay
+на такую приборку **ещё в разработке и в установщике пока нет**. На блоке ничего не меняется.
 
 1. Скопируйте папку `mod` отсюда в корень SD-карты с M.I.B. (`mod/custom.sh` и
    `mod/command.sh` заменятся; перед установкой мода скопируйте установщик заново).

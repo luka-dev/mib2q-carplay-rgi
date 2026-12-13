@@ -2,8 +2,8 @@
 # M.I.B. -> Advanced Settings -> Run Custom Script: READ-ONLY dump of how the head unit
 # feeds the instrument cluster (DisplayManager displays/contexts/displayables, cluster
 # screenshot, video encoder, cluster map coding).  Made for cars WITHOUT a Virtual Cockpit
-# whose analog cluster shows the stock navigation map ("Top-Kombi", map as H.264 over MOST),
-# so the CarPlay cluster map can be adapted to that screen.  Works on any MHI2Q.
+# whose analog cluster shows the stock navigation map ("Top-Kombi", map sent over MOST),
+# for the in-development CarPlay cluster map on that screen.  Works on any MHI2Q.
 # QNX 6.5 /bin/sh is ksh (pdksh) - this script stays inside its portable subset.
 #
 # Nothing on the unit is changed: no file under /mnt/app or /mnt/system is written, no
