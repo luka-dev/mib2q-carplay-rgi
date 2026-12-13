@@ -9,7 +9,7 @@
 | Layer | Component | What it does | Truth |
 |---|---|---|---|
 | Installer | `install_MoreIncredibleBash/mod/custom.sh` | Registers `0x10DA`/`0x10DC`/`0x10DD` (sent) and `0x10DB` (received) in `dio_manager.json` | **[code] [car]** |
-| Native hook | `hook/destination/dest_hook.c` | Injects `MapsDisplayName` (`"Audi"`) into Identify, sends `0x10DA` after `auth_done + 2 s` (and on `HOOK_EVENT_RESYNC`), decodes `0x10DB` Q10.22 coordinates, replies `0x10DD` immediately, publishes `EVT_DESTINATION` (`0x0047`) | **[code] [car]** |
+| Native hook | `hook/destination/dest_hook.c` | Injects `MapsDisplayName` (`"Audi"`) into Identify, sends `0x10DA` after `auth_done + 2 s` (and on `HOOK_EVENT_RESYNC`), decodes `0x10DB` Q10.22 coordinates, replies `0x10DD` immediately, publishes `EVT_DESTINATION` (`0x004A`) | **[code] [car]** |
 | Wireless CarPlay | `wireless/daemon/src/control.rs`, `receiver_control.rs`, `hook/framework/hook_framework.c` | Advertises `0x10DA`/`0x10DC`/`0x10DD`, `0x10DB`, and `maps_display_name = "Audi"` in Wireless Identify; routes `0x10DB` inbound and `0x10DA`/`0x10DC`/`0x10DD` outbound through the semantic bridge | **[code] [car]** |
 | Java MMI handoff | `java_patch/com/luka/carplay/core/DestinationSharingModule.java` | Presents Audi's native confirmation popup (`3300001`), invokes `NaviADBService.setDestination(lon, lat, name)` on driver confirmation, then switches to native Audi Nav or immediately resumes CarPlay | **[code] [car]** |
 | CarPlay Settings UI | `CarPlaySettingsUi.java`, `ConsoleKeyCarPlay.java`, `deploy/lang/upmix_lang.py` | Adds **Apple Maps Destination** (*Switch to Audi Nav* / *Stay in CarPlay*, default *Switch to Audi Nav*) under **Cluster & Navigation**, localized in all 25 MMI languages | **[code] [car]** |
@@ -36,7 +36,7 @@ sequenceDiagram
     Note over iOS: Apple Maps shows "Share with Audi" button
     iOS->>hook: 0x10DB DestinationInformation (uid, name, Q10.22 lat/lon)
     hook->>iOS: 0x10DD DestinationInformationStatus (< 3 s: 0x0000=UUID, 0x0002={0x0002})
-    hook->>bus: EVT_DESTINATION (0x0047: uid, name, lat, lon)
+    hook->>bus: EVT_DESTINATION (0x004A: uid, name, lat, lon)
     bus->>java: onFrame(EVT_DESTINATION)
     java->>mmi: IHMIServiceApp.showPopup(3300001)
     Note over mmi: Driver taps "Start Navigation" (3300018) or "Cancel" (3300020)
@@ -125,7 +125,7 @@ In Wireless CarPlay, `wireless-daemon` owns the iAP2 control session and bridges
 
 `dest_hook.c` publishes a non-sticky text frame on `CarplayBus` (`127.0.0.1:19810`):
 
-- **Type**: `EVT_DESTINATION = 0x0047` (`hook/framework/bus_protocol.h`, `CarplayBus.java`)
+- **Type**: `EVT_DESTINATION = 0x004A` (`hook/framework/bus_protocol.h`, `CarplayBus.java`)
 - **Format**: `key:type:value\n`
   - `uid:s:<uuid>` (if present)
   - `name:s:<display name>` (if present)
@@ -138,7 +138,7 @@ In Wireless CarPlay, `wireless-daemon` owns the iAP2 control session and bridges
 
 ### Confirmation Popup & Navigation Start
 
-`DestinationSharingModule` (started by `CarPlayApp`) listens for `EVT_DESTINATION` (`0x0047`), validates and debounces duplicate handoffs (3 s window), and **never** starts guidance without explicit driver confirmation:
+`DestinationSharingModule` (started by `CarPlayApp`) listens for `EVT_DESTINATION` (`0x004A`), validates and debounces duplicate handoffs (3 s window), and **never** starts guidance without explicit driver confirmation:
 
 1. Opens Audi's stock destination confirmation popup (`3300001`, from `EcallApplicationEvo` / `DestinationPopupHandler`, verified in `EU_MU1329_lsd.jar` and `CN_MU1404_lsd.jar`) on a background thread:
    - `3300016` — destination name (fallback `"Apple Maps"`)

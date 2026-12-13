@@ -98,7 +98,7 @@ public final class CarPlaySettingsAvailabilityTest {
             final int expectedRows=25;
             check(menu.getChildrenSize()==expectedRows,"all settings + 4 section headers must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
             // Verify all 4 non-focusable section headers (Connection, Audio, Cluster & Navigation, Controls)
-            int[] headerIndices=new int[]{0,4,7,16};
+            int[] headerIndices=new int[]{0,4,7,15};
             int[] headerLabels=new int[]{
                 CarPlaySettingsUi.TEXT_SECTION_CONNECTION,
                 CarPlaySettingsUi.TEXT_SECTION_AUDIO,
@@ -133,8 +133,8 @@ public final class CarPlaySettingsAvailabilityTest {
             check(speedViews!=null && speedViews.length==1,"missing cursor speed row");
             MenuItemController speed=(MenuItemController)speedViews[0];
             check(speed.getType()==MenuItemController.TYPE_COMBO_BOX,"cursor speed must be a four-choice combo");
-            check(menu.getChild(17)==mode,"touchpad mode must sit directly under Controls");
-            check(menu.getChild(18)==speed,"cursor speed must sit right after touchpad mode");
+            check(menu.getChild(16)==mode,"touchpad mode must sit directly under Controls");
+            check(menu.getChild(17)==speed,"cursor speed must sit right after touchpad mode");
             /* One combo per console key (MENU, BACK, NAV, MEDIA, TEL, RADIO), then the hold option. */
             int[] keyLabels=new int[]{CarPlaySettingsUi.TEXT_KEY_MENU,CarPlaySettingsUi.TEXT_KEY_BACK,
                 CarPlaySettingsUi.TEXT_KEY_NAV,CarPlaySettingsUi.TEXT_KEY_MEDIA,
