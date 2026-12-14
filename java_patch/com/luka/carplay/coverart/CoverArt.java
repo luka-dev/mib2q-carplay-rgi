@@ -28,11 +28,60 @@ public class CoverArt implements CarplayBus.Listener {
 
     private String title, artist;
 
+    private static final int MAX_LABEL_UTF8_BYTES = 255;
+
+    /** Match native read_label() / np_text_lenient(): replace ASCII control
+     * bytes (<32 or 127) with space, drop unpaired surrogates, and cap at 255
+     * UTF-8 bytes on a codepoint boundary so wired stock dio_manager strings
+     * always agree with coverart_hook.c. */
+    private static String normalizeLabel(String s) {
+        if (s == null || s.length() == 0) return "";
+        int len = s.length();
+        StringBuffer out = new StringBuffer(len < MAX_LABEL_UTF8_BYTES ? len : MAX_LABEL_UTF8_BYTES);
+        int utf8 = 0;
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                if (utf8 + 1 > MAX_LABEL_UTF8_BYTES) break;
+                out.append((c < 32 || c == 127) ? ' ' : c);
+                utf8 += 1;
+            } else if (c < 0x800) {
+                if (utf8 + 2 > MAX_LABEL_UTF8_BYTES) break;
+                out.append(c);
+                utf8 += 2;
+            } else if (c >= 0xD800 && c <= 0xDBFF) {
+                if (i + 1 < len) {
+                    char low = s.charAt(i + 1);
+                    if (low >= 0xDC00 && low <= 0xDFFF) {
+                        if (utf8 + 4 > MAX_LABEL_UTF8_BYTES) break;
+                        out.append(c);
+                        out.append(low);
+                        utf8 += 4;
+                        i++;
+                    }
+                }
+            } else if (c >= 0xDC00 && c <= 0xDFFF) {
+                /* Skip unpaired low surrogate. */
+            } else {
+                if (utf8 + 3 > MAX_LABEL_UTF8_BYTES) break;
+                out.append(c);
+                utf8 += 3;
+            }
+        }
+        return out.toString();
+    }
+
+    private static boolean labelMatches(String expected, String raw) {
+        if (expected == null || raw == null) return expected == raw;
+        if (expected.equals(raw)) return true;
+        return expected.equals(normalizeLabel(raw));
+    }
+
     /** Both fields come from the same iAP2 MediaItem as the artwork transfer ID.
      * A missing title key identifies older hooks that only published a CRC. */
     public synchronized boolean matches(String trackTitle, String trackArtist) {
         return lastCrc != 0 && (title == null ||
-                (title.length() > 0 && title.equals(trackTitle) && artist.equals(trackArtist)));
+                (title.length() > 0 && labelMatches(title, trackTitle) && labelMatches(artist, trackArtist)));
     }
 
     private Callback callback;

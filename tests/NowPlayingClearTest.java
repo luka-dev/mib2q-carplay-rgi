@@ -167,6 +167,25 @@ public final class NowPlayingClearTest {
         check(replies.size() == beforeUnfocused + 1 && replies.get(beforeUnfocused)[2] != null
                 && Boolean.TRUE.equals(replies.get(beforeUnfocused)[3]),
             "focus gain must push cached cover art with push=true");
+        /* Duplicate push of the identical picture while focused (e.g. live lyric text
+         * updates) must skip redundant MOST/BAP image transfer, while explicit VC
+         * requestPicture() still responds. */
+        int beforeDupPush = replies.size();
+        push.invoke(connector, stations.get(5));
+        check(replies.size() == beforeDupPush, "duplicate identical artwork push must be deduplicated");
+        mux.requestPicture(0, 21);
+        check(replies.size() == beforeDupPush + 1 && replies.get(beforeDupPush)[2] != null
+                && Boolean.FALSE.equals(replies.get(beforeDupPush)[3]),
+            "cluster re-request after dedup must still respond");
+        /* Focus loss followed by direct update() on focus regain must push again. */
+        connector.focused = false;
+        push.invoke(connector, stations.get(5));
+        connector.focused = true;
+        int beforeFocusUpdate = replies.size();
+        push.invoke(connector, stations.get(5));
+        check(replies.size() == beforeFocusUpdate + 1 && replies.get(beforeFocusUpdate)[2] != null
+                && Boolean.TRUE.equals(replies.get(beforeFocusUpdate)[3]),
+            "update after focus loss/regain must push artwork again");
         mux.requestPicture(42, 21);
         check(forwarded.size() == 3 && forwarded.get(0) == 0 && forwarded.get(1) == 0 && forwarded.get(2) == 42,
             "non-CarPlay requests must use the stock provider");
@@ -433,6 +452,38 @@ public final class NowPlayingClearTest {
             updateTrack.invoke(evListener, new TrackDataChangedEvent("Hold D", 0, "", "Artist B", "", ""));
             artworkAt("Hold D", 70, false);
             applyCoverArt.invoke(evListener);
+
+            /* Issue #145: live lyric relabel keeps the same picture ID/URL without
+             * flashing or expiring the hold in both EVT-first and DSI-first arrival orders. */
+            int lyricPicId = stations.get(stations.size() - 1).getPictureID();
+            /* Order 1: EVT_COVERART relabel arrives before DSI TrackData. */
+            artworkAt("Hold D Lyric 1", 70, false);
+            applyCoverArt.invoke(evListener);
+            check(holds.size() == 1, "EVT-first lyric relabel must hold until DSI catches up");
+            int beforeLyric1 = stations.size();
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("Hold D Lyric 1", 0, "", "Artist B", "", ""));
+            check(stations.size() == beforeLyric1 + 1
+                    && "Hold D Lyric 1".equals(stations.get(beforeLyric1).getPrimaryInformation())
+                    && "/tmp/coverart_70.png".equals(stations.get(beforeLyric1).getPictureURL())
+                    && stations.get(beforeLyric1).getPictureID() == lyricPicId,
+                "EVT-first lyric relabel lost or changed artwork");
+            holds.remove(0).run();
+            check(stations.size() == beforeLyric1 + 1, "cancelled EVT-first lyric hold still fired");
+
+            /* Order 2: DSI TrackData arrives before EVT_COVERART relabel. */
+            int beforeLyric2 = stations.size();
+            updateTrack.invoke(evListener, new TrackDataChangedEvent("Hold D Lyric 2", 0, "", "Artist B", "", ""));
+            check(stations.size() == beforeLyric2 + 1 && holds.size() == 1
+                    && "/tmp/coverart_70.png".equals(stations.get(beforeLyric2).getPictureURL())
+                    && stations.get(beforeLyric2).getPictureID() == lyricPicId,
+                "DSI-first lyric relabel flashed default picture");
+            artworkAt("Hold D Lyric 2", 70, false);
+            applyCoverArt.invoke(evListener);
+            check(stations.size() == beforeLyric2 + 1,
+                "matching EVT_COVERART confirmation emitted redundant station update");
+            holds.remove(0).run();
+            check(stations.size() == beforeLyric2 + 1, "cancelled DSI-first lyric hold still fired");
+
             updateTrack.invoke(evListener, new TrackDataChangedEvent("Hold E", 0, "", "Artist B", "", ""));
             int beforeReset = stations.size();
             check(holds.size() == 1 && stations.get(beforeReset-1).getPictureURL() != null, "no hold before reset");

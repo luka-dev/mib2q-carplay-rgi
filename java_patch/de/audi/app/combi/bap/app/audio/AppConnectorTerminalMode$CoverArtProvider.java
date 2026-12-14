@@ -32,10 +32,21 @@ class AppConnectorTerminalMode$CoverArtProvider implements IPictureProvider {
         return true;
     }
 
+    private static boolean samePicture(ResourceLocator a, ResourceLocator b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        if (a.getId() != b.getId()) return false;
+        String ua = a.getUrl();
+        String ub = b.getUrl();
+        return ua == null ? ub == null : ua.equals(ub);
+    }
+
     synchronized void update(long entryID, int sourceType, ResourceLocator picture) {
+        boolean same = showingPicture && currentEntry == entryID && samePicture(picture, currentPicture);
         currentEntry = entryID;
         currentPicture = picture;
         if (!connector.isAudioApplicationInFocus()) {
+            showingPicture = false;
             if (picture != null && !loggedFocusDrop) {
                 loggedFocusDrop = true;
                 com.luka.carplay.framework.Log.i("CoverArt",
@@ -45,6 +56,7 @@ class AppConnectorTerminalMode$CoverArtProvider implements IPictureProvider {
             return;
         }
         loggedFocusDrop = false;
+        if (same) return;
         if (picture == null && !showingPicture) return;
         /* A null resource tells the stock manager to send its default artwork. */
         connector.getCombiModule().getPictureManager().responseCoverArt(entryID, sourceType, picture, true);

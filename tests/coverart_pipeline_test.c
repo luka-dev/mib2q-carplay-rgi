@@ -24,6 +24,8 @@ static uint64_t decode_transfer;
 static char notified_artist[512], notified_title[512];
 static uint64_t notified_crc;
 static int notified_provisional;
+static uint64_t fake_now_ms = 10000;
+static uint64_t test_clock_ms(void) { return fake_now_ms; }
 /* 48x48 single-channel JPEG (1211 bytes), the shape of the iOS artwork placeholder. */
 static const uint8_t gray_jpeg[] = {
     0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
@@ -180,8 +182,10 @@ void bus_text_uint(bus_text_builder_t *b, const char *key, uint64_t value)
 hook_result_t bus_send_text(uint16_t type, uint8_t flags, bus_text_builder_t *b)
 { (void)flags; (void)b; assert(type == EVT_COVERART); ++notifications; return HOOK_OK; }
 
-static void announce_item(uint64_t item, const char *title, const char *artist, int file) {
-    uint8_t attrs[512], payload[540], id = (uint8_t)file;
+static void announce_full(uint64_t item, const char *title, const char *artist,
+                          const char *album, uint32_t duration, int has_duration,
+                          int file, int explicit_empty_file) {
+    uint8_t attrs[768], payload[800], id = (uint8_t)file;
     size_t n = 0;
     if (item) {
         uint8_t item_id[8];
@@ -189,12 +193,23 @@ static void announce_item(uint64_t item, const char *title, const char *artist, 
         n += iap2_build_tlv(attrs, sizeof(attrs), 0, item_id, sizeof(item_id));
     }
     if (title) n += iap2_build_tlv(attrs+n, sizeof(attrs)-n, 1, (const uint8_t *)title, strlen(title)+1);
+    if (has_duration) {
+        uint8_t dur[4];
+        write_be32(dur, duration);
+        n += iap2_build_tlv(attrs+n, sizeof(attrs)-n, 4, dur, sizeof(dur));
+    }
+    if (album) n += iap2_build_tlv(attrs+n, sizeof(attrs)-n, 6, (const uint8_t *)album, strlen(album)+1);
     if (artist) n += iap2_build_tlv(attrs+n, sizeof(attrs)-n, 12, (const uint8_t *)artist, strlen(artist)+1);
     if (file >= 0) n += iap2_build_tlv(attrs+n, sizeof(attrs)-n, 26, &id, 1);
+    else if (explicit_empty_file) n += iap2_build_tlv(attrs+n, sizeof(attrs)-n, 26, NULL, 0);
     iap2_frame_t frame = { .msgid = IAP2_MSG_NOW_PLAYING_UPDATE, .payload = payload,
         .payload_len = iap2_build_tlv(payload, sizeof(payload), 0, attrs, n) };
     hook_context_t ctx = { .direction = MSG_DIR_INCOMING };
     assert(!coverart_now_playing(&ctx, &frame));
+}
+
+static void announce_item(uint64_t item, const char *title, const char *artist, int file) {
+    announce_full(item, title, artist, NULL, 0, 0, file, 0);
 }
 
 static void announce(const char *title, const char *artist, int file) {
@@ -263,6 +278,7 @@ int main(void)
     assert(jpeg_len > 500 && jpeg_len < sizeof(jpeg));
     runtime_initialized = 1;
     real_write = short_write;
+    coverart_clock_ms_fn = test_clock_ms;
     announce("Initial", "Singer", 128);
     start_paused_decode(&decoder, begin_artwork_transfer(128));
     pending_data = malloc(8); pending_len = 8; pending_generation = decode_generation;
@@ -421,6 +437,175 @@ int main(void)
     assert(g_coverart.provisional == true);
     coverart_reset_recv_stream();
     assert(g_coverart.provisional == false);
+
+    /* Issue #145 regression 1: synchronized live lyrics mutate MediaItemTitle
+     * mid-song without TLV 26 while artist/album/duration remain unchanged.
+     * Both title-only and title+same-artist updates must preserve artist and
+     * artwork and re-emit EVT_COVERART under the new lyric title. */
+    fake_now_ms = 100000;
+    announce_full(0, "LyricLine1", "Song · Artist", "UnknownAlbum", 250000, 1, -1, 0);
+    fake_now_ms += 11;
+    announce_full(0, NULL, NULL, NULL, 0, 0, 131, 0);
+    send_image(131, 0xc0, jpeg, jpeg_len);
+    wait_for_artwork(1);
+    uint64_t lyric_crc = notified_crc;
+    assert(lyric_crc && !strcmp(notified_title, "LyricLine1") && !strcmp(notified_artist, "Song · Artist"));
+
+    /* Form 1: title-only lyric update (id=0/0 title=1 artist=0 file=-2) */
+    fake_now_ms += 4400;
+    held = notifications;
+    announce_full(0, "LyricLine2", NULL, NULL, 0, 0, -1, 0);
+    assert(track.claimed && notifications == held + 1 && notified_crc == lyric_crc);
+    assert(!strcmp(notified_title, "LyricLine2") && !strcmp(notified_artist, "Song · Artist"));
+    assert(!strcmp(track.artist, "Song · Artist") && !strcmp(track.album, "UnknownAlbum") && track.duration == 250000);
+
+    /* Form 2: title + identical artist (Song #5 00:09:50.088) */
+    fake_now_ms += 500;
+    held = notifications;
+    announce_full(0, "LyricLine3", "Song · Artist", NULL, 0, 0, -1, 0);
+    assert(track.claimed && notifications == held + 1 && notified_crc == lyric_crc);
+    assert(!strcmp(notified_title, "LyricLine3") && !strcmp(notified_artist, "Song · Artist"));
+
+    /* Late duration fill-in (0 -> 220000 while buffering) on a lyric line keeps artwork. */
+    announce_full(0, "BufferingStart", "BufArtist", NULL, 0, 1, 142, 0);
+    send_image(142, 0xc0, jpeg, jpeg_len);
+    wait_for_artwork(1);
+    held = notifications;
+    announce_full(0, "BufferingLyric", "BufArtist", NULL, 220000, 1, -1, 0);
+    assert(track.claimed && notifications == held + 1 && notified_crc != 0);
+    assert(!strcmp(notified_title, "BufferingLyric") && track.duration == 220000);
+
+    /* Switching from a known-duration track to a live stream (duration 220000 -> 0) clears artwork. */
+    held = notifications;
+    announce_full(0, "LiveStream", "BufArtist", NULL, 0, 1, -1, 0);
+    assert(!track.claimed && notifications == held + 1 && notified_crc == 0);
+
+    /* Genuine new track without artwork: different duration -> clears artwork. */
+    announce_full(0, "LyricLine3", "Song · Artist", "UnknownAlbum", 250000, 1, 143, 0);
+    send_image(143, 0xc0, jpeg, jpeg_len);
+    wait_for_artwork(1);
+    fake_now_ms += 5000;
+    held = notifications;
+    announce_full(0, "NextSongNoArt", "Song · Artist", "UnknownAlbum", 180000, 1, -1, 0);
+    assert(!track.claimed && notifications == held + 1 && notified_crc == 0);
+
+    /* Re-establish artwork, then test different album -> clears artwork. */
+    announce_full(0, "AlbumSong1", "SameArtist", "Album1", 200000, 1, 132, 0);
+    send_image(132, 0xc0, jpeg, jpeg_len);
+    wait_for_artwork(1);
+    held = notifications;
+    announce_full(0, "AlbumSong2", "SameArtist", "Album2", 200000, 1, -1, 0);
+    assert(!track.claimed && notifications == held + 1 && notified_crc == 0);
+
+    /* Explicit empty TLV 26 retires artwork even when title/artist are unchanged. */
+    announce_full(0, "ExplicitClearSong", "ArtistE", NULL, 200000, 1, 133, 0);
+    send_image(133, 0xc0, jpeg, jpeg_len);
+    wait_for_artwork(1);
+    held = notifications;
+    announce_full(0, NULL, NULL, NULL, 0, 0, -1, 1);
+    assert(!track.claimed && notifications == held + 1 && notified_crc == 0);
+
+    /* Same PersistentID title update preserves artist and artwork; empty title
+     * with the same PersistentID still clears stale track fields and artwork. */
+    announce_full(77, "Track77", "Artist77", NULL, 200000, 1, 134, 0);
+    send_image(134, 0xc0, jpeg, jpeg_len);
+    wait_for_artwork(1);
+    held = notifications;
+    announce_full(77, "Track77 (Live)", NULL, NULL, 0, 0, -1, 0);
+    assert(track.claimed && notifications == held + 1 && notified_crc != 0);
+    assert(!strcmp(notified_title, "Track77 (Live)") && !strcmp(notified_artist, "Artist77"));
+    held = notifications;
+    announce_full(77, "", NULL, NULL, 0, 0, -1, 0);
+    assert(!track.claimed && notifications == held + 1 && notified_crc == 0 && !track.artist[0]);
+
+    /* Issue #145 regression 2: lyric update arriving MID-DECODE must not drop
+     * the in-flight transfer; once decoded it publishes under the new lyric title. */
+    coverart_reset_recv_stream();
+    fake_now_ms += 5000;
+    announce_full(0, "MidDecodeStart", "ArtistMid", NULL, 210000, 1, 135, 0);
+    uint64_t mid_xfer = begin_artwork_transfer(135);
+    start_paused_decode(&decoder, mid_xfer);
+    announce_full(0, "MidDecodeLyric", NULL, NULL, 0, 0, -1, 0);
+    assert(track.transfer == mid_xfer && !strcmp(track.artist, "ArtistMid"));
+    held = notifications;
+    finish_paused_decode(decoder);
+    assert(decode_result && track.claimed && notifications == held + 1 && notified_crc != 0);
+    assert(!strcmp(notified_title, "MidDecodeLyric") && !strcmp(notified_artist, "ArtistMid"));
+
+    /* Issue #145 regression 3a: early standalone file=136 arrives & decodes
+     * 546 ms BEFORE Song #7's metadata (00:10:27 log sequence). Song #7 must
+     * adopt file=136 and publish immediately under Song #7's title/artist. */
+    fake_now_ms += 10000;
+    announce_full(0, NULL, NULL, NULL, 0, 0, 136, 0);
+    send_image(136, 0xc0, jpeg, jpeg_len);
+    wait_for_decode();
+    fake_now_ms += 546;
+    held = notifications;
+    announce_full(0, "Song7Title", "Song7Artist", "UnknownAlbum", 245000, 1, -1, 0);
+    assert(track.claimed && notifications == held + 1 && notified_crc != 0);
+    assert(!strcmp(notified_title, "Song7Title") && !strcmp(notified_artist, "Song7Artist"));
+
+    /* One-shot adoption: a second skip 300 ms later without file must NOT re-adopt. */
+    fake_now_ms += 300;
+    held = notifications;
+    announce_full(0, "Song8NoArt", "Song8Artist", "UnknownAlbum", 190000, 1, -1, 0);
+    assert(!track.claimed && notifications == held + 1 && notified_crc == 0);
+
+    /* Issue #145 regression 3b: early standalone file=137 arrives while STILL
+     * DECODING when Song #9's metadata arrives 50 ms later (after artwork-less
+     * Song #8 played >= 2000 ms). Song #9 adopts the in-flight transfer. */
+    g_coverart.last_crc = 0; /* force full PNG encode so start_paused_decode pauses */
+    fake_now_ms += 5000;
+    announce_full(0, NULL, NULL, NULL, 0, 0, 137, 0);
+    uint64_t early_xfer = begin_artwork_transfer(137);
+    start_paused_decode(&decoder, early_xfer);
+    fake_now_ms += 50;
+    announce_full(0, "Song9Title", "Song9Artist", NULL, 230000, 1, -1, 0);
+    assert(track.transfer == early_xfer);
+    held = notifications;
+    finish_paused_decode(decoder);
+    assert(decode_result && track.claimed && notifications == held + 1 && notified_crc != 0);
+    assert(!strcmp(notified_title, "Song9Title") && !strcmp(notified_artist, "Song9Artist"));
+
+    /* Issue #145 regression 3c: standalone file that arrived >2000 ms ago is
+     * expired and must NOT be adopted by a later artwork-less track. */
+    fake_now_ms += 10000;
+    announce_full(0, NULL, NULL, NULL, 0, 0, 138, 0);
+    send_image(138, 0xc0, jpeg, jpeg_len);
+    wait_for_decode();
+    fake_now_ms += 2500;
+    held = notifications;
+    announce_full(0, "ExpiredNoArt", "ExpiredArtist", NULL, 175000, 1, -1, 0);
+    assert(!track.claimed && notifications == held + 1 && notified_crc == 0);
+
+    /* Issue #145 regression 3d: initial artwork for Song A arriving 11 ms after
+     * Song A's metadata must NOT be stolen by a fast skip 500 ms later to
+     * artwork-less Song B. */
+    fake_now_ms += 5000;
+    announce_full(0, "FastA", "ArtistFastA", NULL, 200000, 1, -1, 0);
+    fake_now_ms += 11;
+    announce_full(0, NULL, NULL, NULL, 0, 0, 139, 0);
+    send_image(139, 0xc0, jpeg, jpeg_len);
+    wait_for_artwork(1);
+    fake_now_ms += 500;
+    held = notifications;
+    announce_full(0, "FastBNoArt", "ArtistFastB", NULL, 180000, 1, -1, 0);
+    assert(!track.claimed && notifications == held + 1 && notified_crc == 0);
+
+    /* Explicit empty title right after standalone file must clear, not adopt. */
+    announce_full(0, "BeforeStop", "ArtistStop", NULL, 200000, 1, 140, 0);
+    send_image(140, 0xc0, jpeg, jpeg_len);
+    wait_for_artwork(1);
+    fake_now_ms += 5000;
+    announce_full(0, NULL, NULL, NULL, 0, 0, 141, 0);
+    send_image(141, 0xc0, jpeg, jpeg_len);
+    wait_for_decode();
+    fake_now_ms += 200;
+    held = notifications;
+    announce_full(0, "", NULL, NULL, 0, 0, -1, 0);
+    assert(!track.claimed && notifications == held + 1 && notified_crc == 0);
+
+    coverart_reset_recv_stream();
 
     /* Box-average downscaling: 4x4 alternating black/white rows -> 2x2 averages to ~128, not 0 or 255. */
     {

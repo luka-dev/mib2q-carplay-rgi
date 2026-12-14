@@ -12,6 +12,7 @@ static uint32_t registration[6];
 static int ready;
 static int delivered_logged;
 static struct np_update retained;
+static uint64_t retained_item;
 int now_playing_capture(void *manager) {
     const struct dio_symbols *syms=dio_symbols();
     if(!syms)return 0;
@@ -48,6 +49,9 @@ int now_playing_submit(const uint8_t *frame,size_t length) {
                 length>3?frame[3]:0,length>4?frame[4]:0,length>5?frame[5]:0);
         return -1;
     }
+    int has_item=0,has_file=0;
+    uint64_t item=0;
+    np_frame_meta(frame,length,&has_item,&item,&has_file);
     typedef void (*ctor_fn)(void *);
     typedef void (*set_fn)(void *,const char *,int,unsigned,int);
     ctor_fn ctor=(ctor_fn)dlsym(RTLD_DEFAULT,"_ZN4util14UnicodeString8C1Ev");
@@ -57,22 +61,11 @@ int now_playing_submit(const uint8_t *frame,size_t length) {
     if(!ctor||!destroy||!set_string||!syms)return 0;
     pthread_mutex_lock(&lock);
     if(!ready){pthread_mutex_unlock(&lock);return 0;}
-    struct np_update next=retained;
+    struct np_update next;
+    uint64_t next_item=0;
     const unsigned track_mask=(1u<<NP_STATUS)-1;
     const unsigned playback_mask=(1u<<NP_STATUS)|(1u<<NP_SHUFFLE)|(1u<<NP_REPEAT)|(1u<<NP_APP);
-    /* When a new track title arrives, drop stale album/artist/duration from the
-     * previous song; otherwise preserve retained track fields across partial
-     * 0x5001 updates (e.g. duration-only or artwork-ID packets) so DSI never
-     * receives empty title/artist and breaks CoverArt.matches(). */
-    if((update.mask&(1u<<NP_TITLE)) &&
-       (!(retained.mask&(1u<<NP_TITLE)) || strcmp(update.text[NP_TITLE],retained.text[NP_TITLE])!=0)) {
-        next.mask&=~track_mask;
-        for(unsigned i=0;i<NP_STATUS;++i){next.number[i]=0;next.text[i][0]=0;}
-    }
-    for(unsigned i=0;i<NP_FIELDS;++i)if(update.mask&(1u<<i)) {
-        next.mask|=1u<<i;next.number[i]=update.number[i];
-        memcpy(next.text[i],update.text[i],sizeof(next.text[i]));
-    }
+    np_merge_update(&next,&retained,&update,&next_item,retained_item,has_item,item,has_file);
     int result=1;
     if(update.mask&track_mask) {
         union {uint64_t alignment;unsigned char bytes[228];} info;
@@ -107,6 +100,7 @@ int now_playing_submit(const uint8_t *frame,size_t length) {
     int log_first=0;
     if(result) {
         retained=next;
+        retained_item=next_item;
         if(!delivered_logged) { delivered_logged=1; log_first=1; }
     }
     pthread_mutex_unlock(&lock);

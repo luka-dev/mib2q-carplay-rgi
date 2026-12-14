@@ -529,7 +529,7 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
                 }
             }
             boolean differs = path == null ? shownPath != null
-                    : shownPath == null || coverId != lastCoverId;
+                    : shownPath == null || coverId != lastCoverId || !path.equals(shownPath);
             if (mayHold && metadataFromCarPlay && differs && (path == null || provisional)) {
                 if (!holding) startHold();
                 if (holding) {
@@ -540,6 +540,7 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
                 }
             }
             cancelHold();
+            if (artworkUpdate && !differs) return;
             int id = 0;
             if (path != null) {
                 if (coverId != lastCoverId) {

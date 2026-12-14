@@ -158,6 +158,77 @@ static inline int np_decode_live(const uint8_t *frame,size_t length,struct np_up
     }
     *out=next;return 0;
 }
+/* Extract Group 0 PersistentIdentifier (TLV 0) and ArtworkFileTransferIdentifier
+ * presence (TLV 26) so track-transition merging matches coverart_hook.c. */
+static inline void np_frame_meta(const uint8_t *frame,size_t length,
+                                 int *has_item,uint64_t *item,int *has_file) {
+    *has_item=0;*item=0;*has_file=0;
+    if(!frame||length<6||length>NP_FRAME_MAX||memcmp(frame,"@@",2)||
+       np_be16(frame+2)!=length||np_be16(frame+4)!=0x5001)return;
+    for(size_t pos=6;pos+4<=length;) {
+        size_t n=np_be16(frame+pos);unsigned group=np_be16(frame+pos+2);
+        if(n<4||n>length-pos)return;
+        if(group==0) {
+            for(size_t at=pos+4;at+4<=pos+n;) {
+                size_t size=np_be16(frame+at);unsigned id=np_be16(frame+at+2);
+                if(size<4||size>pos+n-at)return;
+                if(id==0&&size==12) {
+                    uint64_t v=0;
+                    for(unsigned i=0;i<8;++i)v=(v<<8)|frame[at+4+i];
+                    *has_item=1;*item=v;
+                } else if(id==26) {
+                    *has_file=1;
+                }
+                at+=size;
+            }
+        }
+        pos+=n;
+    }
+}
+/* Merge a partial 0x5001 update into the retained Now Playing state.
+ * Clears stale track fields (artist/album/duration/genre/composer) on a genuine
+ * new track title, while preserving them across mid-track live lyric updates
+ * (title-only / same-artist deltas without TLV 26) and same-PersistentID updates,
+ * matching stock wired dio_manager and coverart_hook.c. */
+static inline void np_merge_update(struct np_update *next,
+                                   const struct np_update *retained,
+                                   const struct np_update *update,
+                                   uint64_t *next_item,
+                                   uint64_t retained_item,
+                                   int has_item,uint64_t item,int has_file) {
+    const unsigned track_mask=(1u<<NP_STATUS)-1;
+    *next=*retained;
+    *next_item=retained_item;
+    int same_id=has_item&&item!=0&&item==retained_item;
+    int item_changed=!same_id&&has_item&&retained_item!=0&&item!=retained_item;
+    int has_title=(update->mask&(1u<<NP_TITLE))!=0;
+    int had_title=(retained->mask&(1u<<NP_TITLE))!=0&&retained->text[NP_TITLE][0]!=0;
+    int title_changed=has_title&&(!had_title||strcmp(update->text[NP_TITLE],retained->text[NP_TITLE])!=0);
+    const char *ret_artist=(retained->mask&(1u<<NP_ARTIST))?retained->text[NP_ARTIST]:"";
+    const char *ret_album=(retained->mask&(1u<<NP_ALBUM))?retained->text[NP_ALBUM]:"";
+    int had_duration=(retained->mask&(1u<<NP_DURATION))!=0&&retained->number[NP_DURATION]!=0;
+    int has_track_anchor=ret_artist[0]!=0||ret_album[0]!=0||had_duration;
+    int artist_differs=(update->mask&(1u<<NP_ARTIST))&&strcmp(update->text[NP_ARTIST],ret_artist)!=0;
+    int album_differs=(update->mask&(1u<<NP_ALBUM))&&strcmp(update->text[NP_ALBUM],ret_album)!=0;
+    int duration_differs=(update->mask&(1u<<NP_DURATION))&&had_duration&&
+                         update->number[NP_DURATION]!=retained->number[NP_DURATION];
+    int is_lyric_update=!same_id&&!item_changed&&had_title&&title_changed&&
+                        update->text[NP_TITLE][0]!=0&&!has_file&&has_track_anchor&&
+                        !artist_differs&&!album_differs&&!duration_differs;
+    int empty_title=has_title&&update->text[NP_TITLE][0]==0;
+    if(empty_title||(title_changed&&!same_id&&!is_lyric_update)) {
+        next->mask&=~track_mask;
+        for(unsigned i=0;i<NP_STATUS;++i){next->number[i]=0;next->text[i][0]=0;}
+        *next_item=0;
+    } else if(item_changed) {
+        *next_item=0;
+    }
+    if(has_item)*next_item=item;
+    for(unsigned i=0;i<NP_FIELDS;++i)if(update->mask&(1u<<i)) {
+        next->mask|=1u<<i;next->number[i]=update->number[i];
+        memcpy(next->text[i],update->text[i],sizeof(next->text[i]));
+    }
+}
 int now_playing_capture(void *manager);
 int now_playing_submit(const uint8_t *frame,size_t length);
 #endif

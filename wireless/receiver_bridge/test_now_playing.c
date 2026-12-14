@@ -46,5 +46,94 @@ int main(void) {
         size_t at=random%(sizeof(vector)-1);bad[at]^=(uint8_t)(random>>24);
         (void)np_decode(bad,(random&1)?sizeof(vector)-1:(random%sizeof(bad)),&out);
     }
-    puts("Now Playing codec: golden vector, UTF-8, partial update, truncation, duplicate, 20000 mutations PASS");
+    /* Issue #145: np_frame_meta + np_merge_update preserve artist/album/duration
+     * across live lyric title updates and same-PersistentID updates, while
+     * clearing stale track fields on genuine track changes. */
+    int has_item=0,has_file=0;
+    uint64_t item=0;
+    np_frame_meta(vector,sizeof(vector)-1,&has_item,&item,&has_file);
+    assert(has_item==1&&item==0xdeadbeefULL&&has_file==1);
+
+    struct np_update ret,upd,merged;
+    uint64_t ret_item=0,next_item=0;
+    memset(&ret,0,sizeof(ret));
+    ret.mask=(1u<<NP_TITLE)|(1u<<NP_ARTIST)|(1u<<NP_ALBUM)|(1u<<NP_DURATION);
+    strcpy(ret.text[NP_TITLE],"Lyric1");
+    strcpy(ret.text[NP_ARTIST],"Song · Artist");
+    strcpy(ret.text[NP_ALBUM],"UnknownAlbum");
+    ret.number[NP_DURATION]=250000;
+
+    /* Form 1: title-only lyric update without TLV 26 keeps artist/album/duration. */
+    memset(&upd,0,sizeof(upd));
+    upd.mask=(1u<<NP_TITLE);
+    strcpy(upd.text[NP_TITLE],"Lyric2");
+    np_merge_update(&merged,&ret,&upd,&next_item,ret_item,0,0,0);
+    assert(!strcmp(merged.text[NP_TITLE],"Lyric2"));
+    assert((merged.mask&(1u<<NP_ARTIST))&&!strcmp(merged.text[NP_ARTIST],"Song · Artist"));
+    assert((merged.mask&(1u<<NP_ALBUM))&&!strcmp(merged.text[NP_ALBUM],"UnknownAlbum"));
+    assert((merged.mask&(1u<<NP_DURATION))&&merged.number[NP_DURATION]==250000);
+
+    /* Form 2: title + identical artist without TLV 26 keeps album/duration. */
+    memset(&upd,0,sizeof(upd));
+    upd.mask=(1u<<NP_TITLE)|(1u<<NP_ARTIST);
+    strcpy(upd.text[NP_TITLE],"Lyric3");
+    strcpy(upd.text[NP_ARTIST],"Song · Artist");
+    np_merge_update(&merged,&ret,&upd,&next_item,ret_item,0,0,0);
+    assert(!strcmp(merged.text[NP_TITLE],"Lyric3"));
+    assert(!strcmp(merged.text[NP_ARTIST],"Song · Artist"));
+    assert((merged.mask&(1u<<NP_DURATION))&&merged.number[NP_DURATION]==250000);
+
+    /* Genuine new track with TLV 26 clears stale artist/album/duration. */
+    memset(&upd,0,sizeof(upd));
+    upd.mask=(1u<<NP_TITLE);
+    strcpy(upd.text[NP_TITLE],"OnlyTitleNew");
+    np_merge_update(&merged,&ret,&upd,&next_item,ret_item,0,0,1);
+    assert(!strcmp(merged.text[NP_TITLE],"OnlyTitleNew"));
+    assert(!(merged.mask&(1u<<NP_ARTIST))&&!(merged.mask&(1u<<NP_ALBUM))&&!(merged.mask&(1u<<NP_DURATION)));
+
+    /* Late duration fill-in (0 -> 220000) on a lyric line keeps artist/album. */
+    struct np_update buf_ret=ret;
+    buf_ret.number[NP_DURATION]=0;
+    memset(&upd,0,sizeof(upd));
+    upd.mask=(1u<<NP_TITLE)|(1u<<NP_DURATION);
+    strcpy(upd.text[NP_TITLE],"BufferingLyric");
+    upd.number[NP_DURATION]=220000;
+    np_merge_update(&merged,&buf_ret,&upd,&next_item,0,0,0,0);
+    assert(!strcmp(merged.text[NP_TITLE],"BufferingLyric")&&merged.number[NP_DURATION]==220000);
+    assert((merged.mask&(1u<<NP_ARTIST))&&!strcmp(merged.text[NP_ARTIST],"Song · Artist"));
+
+    /* Switching from known duration to 0 (live stream) clears stale artist/album. */
+    memset(&upd,0,sizeof(upd));
+    upd.mask=(1u<<NP_TITLE)|(1u<<NP_DURATION);
+    strcpy(upd.text[NP_TITLE],"LiveStream");
+    upd.number[NP_DURATION]=0;
+    np_merge_update(&merged,&ret,&upd,&next_item,0,0,0,0);
+    assert(!strcmp(merged.text[NP_TITLE],"LiveStream")&&!(merged.mask&(1u<<NP_ARTIST)));
+
+    /* Genuine new track with different duration clears stale artist/album. */
+    memset(&upd,0,sizeof(upd));
+    upd.mask=(1u<<NP_TITLE)|(1u<<NP_DURATION);
+    strcpy(upd.text[NP_TITLE],"NextSong");
+    upd.number[NP_DURATION]=180000;
+    np_merge_update(&merged,&ret,&upd,&next_item,ret_item,0,0,0);
+    assert(!strcmp(merged.text[NP_TITLE],"NextSong")&&merged.number[NP_DURATION]==180000);
+    assert(!(merged.mask&(1u<<NP_ARTIST))&&!(merged.mask&(1u<<NP_ALBUM)));
+
+    /* Same PersistentID title update preserves artist/album/duration. */
+    ret_item=77;
+    memset(&upd,0,sizeof(upd));
+    upd.mask=(1u<<NP_TITLE);
+    strcpy(upd.text[NP_TITLE],"Track77 Live");
+    np_merge_update(&merged,&ret,&upd,&next_item,ret_item,1,77,0);
+    assert(next_item==77&&!strcmp(merged.text[NP_TITLE],"Track77 Live"));
+    assert((merged.mask&(1u<<NP_ARTIST))&&!strcmp(merged.text[NP_ARTIST],"Song · Artist"));
+
+    /* Empty title clears stale track fields (even with same PersistentID). */
+    memset(&upd,0,sizeof(upd));
+    upd.mask=(1u<<NP_TITLE);
+    upd.text[NP_TITLE][0]=0;
+    np_merge_update(&merged,&ret,&upd,&next_item,ret_item,1,77,0);
+    assert(merged.text[NP_TITLE][0]==0&&!(merged.mask&(1u<<NP_ARTIST)));
+
+    puts("Now Playing codec: golden vector, UTF-8, partial update, truncation, duplicate, lyric/track merge, 20000 mutations PASS");
 }

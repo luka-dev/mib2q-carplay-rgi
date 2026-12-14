@@ -87,6 +87,7 @@ DEFINE_LOG_MODULE(COVERART);
 #define OUTPUT_WIDTH  256
 #define COVERART_CALLBACK_DRAIN_MS 500
 #define COVERART_WORKER_DRAIN_MS 1000
+#define COVERART_EARLY_FILE_MS 2000u
 #define OUTPUT_HEIGHT 256
 
 /* Function pointer types — only write() is still resolved (for the PNG output
@@ -150,12 +151,22 @@ static size_t early_len;
 static uint64_t early_transfer;
 static int early_file;
 static void queue_image_locked(uint8_t *data, size_t len, uint64_t owner);
+static uint64_t coverart_monotonic_ms(void) {
+    struct timespec ts = {0, 0};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 1u;
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u + 1u;
+}
+static uint64_t (*coverart_clock_ms_fn)(void) = coverart_monotonic_ms;
+
 /* Both the metadata tap and image worker access this under worker_mutex.
  * File-transfer identifiers are reusable, including on consecutive songs. */
 static struct {
-    char title[512], artist[512];
+    char title[512], artist[512], album[512];
     uint64_t item, transfer, decoded_transfer;
+    uint64_t text_ts_ms, file_only_ts_ms;
+    uint32_t duration;
     int expected_file;
+    bool has_duration;
     bool claimed;
 } track = { .expected_file = -1 };
 
@@ -610,68 +621,119 @@ static void read_label(const iap2_tlv_t *field, char *dest, size_t cap) {
 
 static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame) {
     iap2_tlv_t group, field;
-    char title[sizeof(track.title)], artist[sizeof(track.artist)];
+    char title[sizeof(track.title)], artist[sizeof(track.artist)], album[sizeof(track.album)];
     if (ctx->direction != MSG_DIR_INCOMING || frame->msgid != IAP2_MSG_NOW_PLAYING_UPDATE ||
         !iap2_find_tlv(frame->payload, frame->payload_len, 0, &group)) return false;
     bool has_title = iap2_find_tlv(group.value, group.value_len, 1, &field);
     if (has_title) read_label(&field, title, sizeof(title));
+    bool has_duration = iap2_find_tlv(group.value, group.value_len, 4, &field) && field.value_len == 4;
+    uint32_t duration = has_duration ? read_be32(field.value) : 0;
+    bool has_album = iap2_find_tlv(group.value, group.value_len, 6, &field);
+    if (has_album) read_label(&field, album, sizeof(album));
     bool has_artist = iap2_find_tlv(group.value, group.value_len, 12, &field);
     if (has_artist) read_label(&field, artist, sizeof(artist));
     bool has_item = iap2_find_tlv(group.value, group.value_len, 0, &field) && field.value_len == 8;
     uint64_t item = has_item ? read_be64(field.value) : 0;
     bool has_file = iap2_find_tlv(group.value, group.value_len, 26, &field);
     int file = has_file && field.value_len == 1 ? field.value[0] : -1;
+    bool explicit_no_art = has_file && file < 0;
+    uint64_t now_ms = coverart_clock_ms_fn();
     pthread_mutex_lock(&worker_mutex);
     bool same_id = has_item && item && item == track.item;
+    bool item_changed = !same_id && has_item && track.item && item != track.item;
+    bool title_changed = has_title && track.title[0] && strcmp(title, track.title) != 0;
+    bool artist_differs = has_artist && strcmp(artist, track.artist) != 0;
+    bool album_differs = has_album && strcmp(album, track.album) != 0;
+    bool has_known_duration = track.has_duration && track.duration != 0;
+    bool duration_differs = has_duration && has_known_duration && duration != track.duration;
+    bool has_track_anchor = track.artist[0] != 0 || track.album[0] != 0 || has_known_duration;
+    /* Synchronized lyrics apps (e.g. Soda Music, QQ Music, NetEase) push live
+     * lyric lines by mutating MediaItemTitle mid-song without TLV 26 and with
+     * unchanged artist/album/duration. Treat those as a same-track relabel so
+     * valid artwork and artist survive every lyric tick. */
+    bool is_lyric_update = !same_id && !item_changed && title_changed && title[0] != 0 &&
+                           !has_file && has_track_anchor &&
+                           !artist_differs && !album_differs && !duration_differs;
+    bool empty_title = has_title && title[0] == 0;
     /* Title and artist are what the consumer matches artwork against.
      * Ignore artist-only partial deltas without item ID or title (iOS sends
      * these ~2.5s after connect without announcing a new track/artwork). */
-    bool text_new = !same_id && ((has_title && track.title[0] && strcmp(title, track.title)) ||
-        (has_artist && (has_title || has_item) && track.artist[0] && strcmp(artist, track.artist)));
-    bool new_item = text_new || (!same_id && has_item && track.item && item != track.item);
+    bool text_new = empty_title || (!same_id && !is_lyric_update && (title_changed ||
+        (has_artist && (has_title || has_item) && track.artist[0] && strcmp(artist, track.artist))));
+    bool new_item = text_new || item_changed;
     bool relabel = (has_title && strcmp(title, track.title)) || (has_artist && strcmp(artist, track.artist));
     bool was_claimed = track.claimed;
+    bool adopt_recent_file = new_item && !has_file && (!has_title || title[0] != 0) &&
+                             track.expected_file >= 0 && track.file_only_ts_ms != 0 &&
+                             now_ms >= track.file_only_ts_ms &&
+                             (now_ms - track.file_only_ts_ms) <= COVERART_EARLY_FILE_MS;
     if (new_item) {
         ++item_epoch;
         if (early_data && item_epoch - arrivals[early_file].epoch > 1) drop_early_image();
         track.item = 0;
-        track.expected_file = -1;
-        track.transfer = 0;
+        if (!adopt_recent_file) {
+            track.expected_file = -1;
+            track.transfer = 0;
+        }
+        track.file_only_ts_ms = 0;
+    }
+    if (text_new && has_title) {
+        /* A genuine new track title drops stale fields omitted in the new packet
+         * (never on mid-track lyric updates, same_id, or ID-only deltas). */
+        if (!has_artist) track.artist[0] = 0;
+        if (!has_album) track.album[0] = 0;
+        if (!has_duration) { track.duration = 0; track.has_duration = false; }
     }
     if (has_item) track.item = item;
     if (has_title) {
-        /* Match now_playing.c: a new track title drops stale artist from the
-         * previous song when omitted in the new packet. */
-        if (!track.title[0] || strcmp(title, track.title) != 0)
-            track.artist[0] = 0;
+        if (title[0] == 0) track.text_ts_ms = 0;
+        else if (!track.title[0] || new_item) track.text_ts_ms = now_ms;
         strcpy(track.title, title);
     }
     if (has_artist) strcpy(track.artist, artist);
+    if (has_album) strcpy(track.album, album);
+    if (has_duration) { track.duration = duration; track.has_duration = true; }
     bool refile = has_file && (track.expected_file != file ||
         (file >= 0 && arrivals[file].serial && !arrivals[file].bound &&
          arrivals[file].serial != track.transfer));
     if (refile) {
+        bool standalone_file = !has_title && !has_artist && !has_item &&
+                               !has_album && !has_duration && file >= 0;
+        bool had_real_cover = was_claimed && !g_coverart.provisional;
+        bool after_initial_window = track.text_ts_ms != 0 && now_ms >= track.text_ts_ms &&
+                                    (now_ms - track.text_ts_ms) >= COVERART_EARLY_FILE_MS;
+        if (standalone_file && (had_real_cover || after_initial_window))
+            track.file_only_ts_ms = now_ms;
+        else
+            track.file_only_ts_ms = 0;
         track.expected_file = file;
         track.transfer = 0;
+    } else if (explicit_no_art) {
+        track.file_only_ts_ms = 0;
     }
     bind_announced_file();
-    if (new_item || relabel || refile) {
-        /* The published image stays valid while the track text is unchanged:
-         * a new persistent ID or a re-announced artwork file alone must not
-         * blank it. A replacement file swaps in once it has decoded. Only a
-         * different title or artist retires the image. */
-        bool keep = was_claimed && !text_new && track.title[0] && g_coverart.last_crc;
+    if (new_item || relabel || refile || explicit_no_art) {
+        /* The published image stays valid while the track identity is unchanged:
+         * a new persistent ID, a re-announced artwork file, or a mid-track lyric
+         * title update alone must not blank it. Only a genuine new track (unless
+         * adopting an early standalone artwork) or explicit empty TLV 26 retires it. */
+        bool keep = was_claimed && !text_new && !explicit_no_art && track.title[0] && g_coverart.last_crc;
         set_claim(keep || cover_matches(), relabel);
     }
     bool claimed = track.claimed;
     unsigned long long transfer = track.transfer;
     pthread_mutex_unlock(&worker_mutex);
     /* Flags only, never the text. Explains every claim transition on the unit. */
-    if (new_item || refile || claimed != was_claimed)
+    if (new_item || refile || explicit_no_art || claimed != was_claimed)
         LOG_INFO(LOG_MODULE,
-                 "NowPlaying id=%d/%d title=%d artist=%d file=%d text_new=%d new_item=%d transfer=%llu claimed=%d->%d",
-                 has_item, same_id, has_title, has_artist, has_file ? file : -2, text_new, new_item,
+                 "NowPlaying id=%d/%d title=%d artist=%d alb=%d dur=%d file=%d lyric=%d adopt=%d text_new=%d new_item=%d transfer=%llu claimed=%d->%d",
+                 has_item, same_id, has_title, has_artist, has_album, has_duration,
+                 has_file ? file : -2, is_lyric_update, adopt_recent_file, text_new, new_item,
                  transfer, was_claimed, claimed);
+    else if (is_lyric_update)
+        LOG_DEBUG(LOG_MODULE,
+                  "NowPlaying lyric relabel title=1 artist=%d claimed=%d",
+                  has_artist, claimed);
     return false;
 }
 
@@ -1076,6 +1138,7 @@ void coverart_wireless_file(const uint8_t *data,size_t length) {
                 worker_generation = recv_generation;
                 track.transfer = 0;
                 track.decoded_transfer = 0;
+                track.file_only_ts_ms = 0;
                 /* A following file can coalesce the queued disk cleanup. Clear the
                  * sticky state now so the previous image cannot survive that race. */
                 track.claimed = false;
