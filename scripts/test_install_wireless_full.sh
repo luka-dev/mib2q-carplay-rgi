@@ -572,6 +572,27 @@ grep -qx -- 'prep:--timeout 5000 --enable-wifi 1' "$PREP_LOG" || fail auto-upgra
 grep -qx -- 'prep:--timeout 8000 --flush-db 1' "$PREP_LOG" || fail auto-upgrade "upgrade missing --flush-db 1"
 grep -q -- '--install-cache' "$PREP_LOG" || fail auto-upgrade "upgrade missing --install-cache"
 
+# Hidden SSID check: if --enable-wifi switches BroadcastSSID=0 -> 1, no false WARN; if still 0, WARN is printed
+printf 'SSID="ION"\nBroadcastSSID=0\n' > "$U/tmp/uaputl.cfg"
+PREP_FIX_SSID="$T/stub_prep_ssid.sh"
+cat > "$PREP_FIX_SSID" <<'PSTUB2'
+#!/bin/sh
+case " $* " in *" --enable-wifi 1 "*)
+    [ -n "${CFG_TO_FIX:-}" ] && printf 'SSID="ION"\nBroadcastSSID=1\n' > "$CFG_TO_FIX"
+;; esac
+PSTUB2
+chmod 755 "$PREP_FIX_SSID"
+CFG_TO_FIX="$U/tmp/uaputl.cfg" PREP_LOG="$PREP_LOG" CARPLAY_WIFI_WAIT=0 \
+    CARPLAY_PREP_BIN="$PREP_FIX_SSID" CARPLAY_AUTOCONF_BIN="$AC_STUB" \
+    run_install "cat $T/us" || fail auto-ssid "install with SSID fix failed"
+grep -q "SSID broadcast=on" "$T/log" || fail auto-ssid "missing SSID broadcast=on log"
+! grep -q "BroadcastSSID=0" "$T/log" || fail auto-ssid "unexpected BroadcastSSID=0 WARN after fix"
+
+printf 'SSID="ION"\nBroadcastSSID=0\n' > "$U/tmp/uaputl.cfg"
+PREP_LOG="$PREP_LOG" CARPLAY_WIFI_WAIT=0 CARPLAY_PREP_BIN=/bin/false CARPLAY_AUTOCONF_BIN="$AC_STUB" \
+    run_install "cat $T/us" || fail auto-ssid-warn "install with failed prep should remain non-fatal"
+grep -q "BroadcastSSID=0" "$T/log" || fail auto-ssid-warn "missing BroadcastSSID=0 WARN when SSID stays hidden"
+
 # ---- 12. 5.1 <-> 5.1.2 clean switching from .carplay-stock (deva + ACDB + carplay.env) ----
 ACDB_STOCK="$ROOT/docs/sources/acdb/Speaker_cal.acdb"
 if [ -f "$ACDB_STOCK" ]; then

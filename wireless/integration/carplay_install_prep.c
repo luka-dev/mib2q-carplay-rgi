@@ -3,11 +3,13 @@
  * Connects to /dev/eso/broker as an ephemeral dynamic COMM agent and executes
  * requested steps before clean IOC soft reboot:
  *   - DSIBluetooth.requestRestoreFactorySettings (clear bonded BT devices)
- *   - DSIWLAN.setRole(AP=1) + DSIWLAN.setRFActive(true) (bring up uap0 hotspot)
+ *   - DSIWLAN.setRole(AP=1) + DSIWLAN.setRFActive(true) + ensure sSIDBroadcast=true
+ *     via updateProfile/setProfile (bring up visible uap0 hotspot for Wireless CarPlay)
  *   - DSIPersistence.flushSQLDatabase (flush RAM persistence to persistence.sqlite)
  *
- * Method IDs, UUIDs, and interface keys verified against MU1316 LSD bytecode
- * and libdsi*proxy.so / ems_tables. Zero external dependencies beyond libc/libsocket.
+ * Method IDs, UUIDs, and interface keys verified against MU1316/MU1329/MU1003/MU1404
+ * LSD bytecode, dsi.networking.ems_table.json, and connectionmanager.
+ * Zero external dependencies beyond libc/libsocket.
  */
 #define _POSIX_C_SOURCE 200809L
 #ifdef __QNXNTO__
@@ -86,12 +88,19 @@ static const char KEY_BT_REP[]      = "ad7487e6-9b49-5fc8-9838-2ae2d9bc0388";
 #define PERS_R_ASYNC_EXC       32
 #define PERS_R_FLUSH_SQL       35
 
+#define WLAN_M_CLEAR_NOTIF_ARR 4
+#define WLAN_M_SET_NOTIF_ARR   13
+#define WLAN_M_SET_PROFILE     16
 #define WLAN_M_SET_RF_ACTIVE   17
 #define WLAN_M_SET_ROLE        19
 #define WLAN_R_ASYNC_EXC       2
+#define WLAN_R_SET_PROFILE     52
 #define WLAN_R_SET_RF_ACTIVE   53
 #define WLAN_R_SET_ROLE        54
+#define WLAN_R_UPDATE_PROFILE  57
+#define WLAN_ATTR_PROFILE      22
 #define WLAN_ROLE_AP           1
+#define DSI_ATTR_VALID         1
 
 #define BT_M_RESTORE_FACTORY   17
 #define BT_R_ASYNC_EXC         2
@@ -297,6 +306,90 @@ static int r_opt_string(rbuf *r, char *out, size_t cap)
     if (r_u8(r, &is_null) != 0) return -1;
     if (is_null) { if (cap) out[0] = '\0'; return 0; }
     return r_string(r, out, cap);
+}
+
+/* Wire format from fw_util_serializer DefaultExtendedDeserializer + StringEncodings:
+ *   OptionalFlag (u8: 0 = present, nonzero = null)
+ *   encoding (u8: 0=UTF-8 width 1, 1=UTF-16 width 2, 2=UTF-32 width 4)
+ *   count (u16: 0..32767 code units), followed by count * width raw bytes.
+ */
+static int r_skip_opt_string(rbuf *r)
+{
+    uint8_t is_null = 0;
+    if (r_u8(r, &is_null) != 0) return -1;
+    if (is_null) return 0;
+    uint8_t enc = 0;
+    uint16_t count = 0;
+    if (r_u8(r, &enc) != 0 || r_u16(r, &count) != 0) return -1;
+    if (enc > 2U || count > 32767U) return -1;
+    size_t width = (enc == 0U) ? 1U : (enc == 1U) ? 2U : 4U;
+    size_t nbytes = (size_t)count * width;
+    if (r->len - r->pos < nbytes) return -1;
+    r->pos += nbytes;
+    return 0;
+}
+
+static int r_skip_opt_string_var_array(rbuf *r)
+{
+    uint8_t is_null = 0;
+    if (r_u8(r, &is_null) != 0) return -1;
+    if (is_null) return 0;
+    int32_t count = 0;
+    if (r_i32(r, &count) != 0 || count < 0 || count > 64) return -1;
+    for (int32_t i = 0; i < count; ++i) {
+        if (r_skip_opt_string(r) != 0) return -1;
+    }
+    return 0;
+}
+
+typedef struct {
+    int is_null;
+    int valid_flag;
+    int ssid_broadcast;
+    size_t bcast_off;
+    size_t profile_len;
+} wlan_profile_view;
+
+/* Parses DSIWLANReply.updateProfile(Profile, int validFlag) wire payload
+ * matching ProfileSerializer.getOptionalProfile + trailing i32 validFlag.
+ * Keeps the raw OptionalProfile slice intact so flipping only sSIDBroadcast
+ * preserves every other field (including non-ASCII SSIDs/keys/encodings).
+ */
+static int parse_wlan_update_profile(const uint8_t *payload, size_t len, int be,
+                                     wlan_profile_view *out)
+{
+    memset(out, 0, sizeof(*out));
+    rbuf r;
+    r_init(&r, payload, len, be);
+
+    int is_null = 0;
+    if (r_bool(&r, &is_null) != 0) return -1;
+    out->is_null = is_null;
+
+    if (!is_null) {
+        int32_t identifier = 0, crypto_model = 0, auth_model = 0, channel = 0;
+        int16_t key_number = 0;
+        int bcast = 0, active = 0;
+        if (r_i32(&r, &identifier) != 0) return -1;
+        if (r_skip_opt_string(&r) != 0) return -1;            /* name */
+        if (r_skip_opt_string_var_array(&r) != 0) return -1;  /* keys */
+        if (r_i16(&r, &key_number) != 0) return -1;
+        out->bcast_off = r.pos;
+        if (r_bool(&r, &bcast) != 0) return -1;               /* sSIDBroadcast */
+        out->ssid_broadcast = bcast;
+        if (r_skip_opt_string(&r) != 0) return -1;            /* sSID */
+        if (r_i32(&r, &crypto_model) != 0) return -1;
+        if (r_i32(&r, &auth_model) != 0) return -1;
+        if (r_bool(&r, &active) != 0) return -1;
+        if (r_i32(&r, &channel) != 0) return -1;
+    }
+
+    out->profile_len = r.pos;
+    int32_t valid_flag = 0;
+    if (r_i32(&r, &valid_flag) != 0) return -1;
+    if (r.pos != r.len) return -1;
+    out->valid_flag = valid_flag;
+    return 0;
 }
 
 static int r_proto_instance(rbuf *r, service_id *id, int with_key)
@@ -805,6 +898,116 @@ static int peer_call_i32_reply(rr_peer *p, int16_t call_method,
     return -1;
 }
 
+static int wlan_ensure_ssid_broadcast(rr_peer *wlan, int timeout_ms)
+{
+    wbuf sub;
+    w_init(&sub, wlan->be, MSG_CALL_METHOD);
+    w_i16(&sub, wlan->req_stub_id);
+    w_i16(&sub, WLAN_M_SET_NOTIF_ARR);
+    w_bool(&sub, 0); /* non-null int32[] */
+    w_u32(&sub, 1U);
+    w_i32(&sub, WLAN_ATTR_PROFILE);
+    if (send_frame(wlan->fd, &sub, timeout_ms) != 0) {
+        fprintf(stderr, "carplay_install_prep: DSIWLAN setNotification(ATTR_PROFILE) send failed: %s\n",
+                strerror(errno));
+        return -1;
+    }
+
+    static uint8_t profile_copy[MAX_PACKET];
+    wlan_profile_view pv;
+    memset(&pv, 0, sizeof(pv));
+    int got_profile = 0;
+
+    uint64_t deadline = now_ms() + (uint64_t)timeout_ms;
+    uint8_t body[MAX_PACKET];
+    size_t blen = 0;
+    while (now_ms() < deadline) {
+        int rem = (int)(deadline - now_ms());
+        if (recv_frame(wlan->fd, body, &blen, rem > 0 ? rem : 1) != 0) {
+            fprintf(stderr, "carplay_install_prep: DSIWLAN updateProfile wait failed: %s\n",
+                    strerror(errno));
+            break;
+        }
+        if (body[0] == MSG_PING) continue;
+        if (body[0] == MSG_EXIT || body[0] == MSG_DROP || body[0] == MSG_DESTROY_STUB) {
+            errno = ECONNRESET;
+            fprintf(stderr, "carplay_install_prep: DSIWLAN peer closed while waiting for updateProfile\n");
+            return -1;
+        }
+        if (body[0] != MSG_CALL_METHOD) continue;
+
+        rbuf r;
+        r_init(&r, body + 1, blen - 1, wlan->be);
+        int16_t stub = 0, meth = 0;
+        if (r_i16(&r, &stub) != 0 || r_i16(&r, &meth) != 0) return -1;
+        if (stub != wlan->rep_stub_id) continue;
+
+        if (meth == WLAN_R_ASYNC_EXC) {
+            int32_t err_code = 0, req_type = 0;
+            char msg[160] = {0};
+            if (r_i32(&r, &err_code) == 0) {
+                (void)r_opt_string(&r, msg, sizeof(msg));
+                (void)r_i32(&r, &req_type);
+            }
+            fprintf(stderr, "carplay_install_prep: DSIWLAN updateProfile asyncException err=%d req=%d msg=%s\n",
+                    (int)err_code, (int)req_type, msg);
+            return -1;
+        }
+        if (meth != WLAN_R_UPDATE_PROFILE) continue;
+
+        size_t plen = blen - 5U;
+        if (parse_wlan_update_profile(body + 5, plen, wlan->be, &pv) != 0) {
+            fprintf(stderr, "carplay_install_prep: DSIWLAN updateProfile parse failed (len=%zu)\n", plen);
+            return -1;
+        }
+        if (pv.valid_flag != DSI_ATTR_VALID) continue;
+        if (pv.is_null) {
+            fprintf(stderr, "carplay_install_prep: DSIWLAN updateProfile returned NULL profile\n");
+            return -1;
+        }
+        if (pv.profile_len == 0 || pv.profile_len > MAX_PACKET - 16U || pv.bcast_off >= pv.profile_len) {
+            fprintf(stderr, "carplay_install_prep: DSIWLAN updateProfile invalid bounds (len=%zu off=%zu)\n",
+                    pv.profile_len, pv.bcast_off);
+            return -1;
+        }
+        memcpy(profile_copy, body + 5, pv.profile_len);
+        got_profile = 1;
+        break;
+    }
+
+    wbuf unsub;
+    w_init(&unsub, wlan->be, MSG_CALL_METHOD);
+    w_i16(&unsub, wlan->req_stub_id);
+    w_i16(&unsub, WLAN_M_CLEAR_NOTIF_ARR);
+    w_bool(&unsub, 0);
+    w_u32(&unsub, 1U);
+    w_i32(&unsub, WLAN_ATTR_PROFILE);
+    (void)send_frame(wlan->fd, &unsub, 500);
+
+    if (!got_profile) {
+        fprintf(stderr, "carplay_install_prep: DSIWLAN updateProfile timed out\n");
+        return -1;
+    }
+
+    if (pv.ssid_broadcast != 0) {
+        fprintf(stderr, "carplay_install_prep: DSIWLAN SSID broadcast already enabled\n");
+        return 0;
+    }
+
+    profile_copy[pv.bcast_off] = 0xFF; /* ESO DefaultSerializerBase.putBool(true) */
+    int32_t prof_code = -1;
+    int set_timeout = timeout_ms < 10000 ? 10000 : timeout_ms;
+    int rc = peer_call_i32_reply(wlan, WLAN_M_SET_PROFILE, profile_copy, pv.profile_len,
+                                 WLAN_R_SET_PROFILE, WLAN_R_ASYNC_EXC, &prof_code, set_timeout);
+    if (rc == 0 && prof_code == 0) {
+        fprintf(stderr, "carplay_install_prep: DSIWLAN enabled SSID broadcast (BroadcastSSID=1) OK\n");
+        return 0;
+    }
+    fprintf(stderr, "carplay_install_prep: DSIWLAN setProfile(sSIDBroadcast=1) failed rc=%d code=%d\n",
+            rc, (int)prof_code);
+    return -1;
+}
+
 static int connect_service(broker_session *bs, const char *label,
                            const char *req_uuid, const char *req_key,
                            const char *rep_uuid, const char *rep_key,
@@ -907,13 +1110,14 @@ int main(int argc, char **argv)
         rr_peer wlan;
         if (connect_service(&bs, "DSIWLAN", UUID_WLAN_REQ, KEY_WLAN_REQ,
                             UUID_WLAN_REP, KEY_WLAN_REP, &wlan, timeout_ms) == 0) {
+            int wlan_op_timeout = timeout_ms < 10000 ? 10000 : timeout_ms;
             wbuf role_arg;
             role_arg.be = wlan.be;
             role_arg.len = 0;
             w_i32(&role_arg, WLAN_ROLE_AP);
             int32_t role_code = -1;
             int r1 = peer_call_i32_reply(&wlan, WLAN_M_SET_ROLE, role_arg.buf, role_arg.len,
-                                         WLAN_R_SET_ROLE, WLAN_R_ASYNC_EXC, &role_code, timeout_ms);
+                                         WLAN_R_SET_ROLE, WLAN_R_ASYNC_EXC, &role_code, wlan_op_timeout);
 
             wbuf rf_arg;
             rf_arg.be = wlan.be;
@@ -921,15 +1125,18 @@ int main(int argc, char **argv)
             w_bool(&rf_arg, 1);
             int32_t rf_code = -1;
             int r2 = peer_call_i32_reply(&wlan, WLAN_M_SET_RF_ACTIVE, rf_arg.buf, rf_arg.len,
-                                         WLAN_R_SET_RF_ACTIVE, WLAN_R_ASYNC_EXC, &rf_code, timeout_ms);
-            peer_close(&wlan);
+                                         WLAN_R_SET_RF_ACTIVE, WLAN_R_ASYNC_EXC, &rf_code, wlan_op_timeout);
             if (r1 == 0 && role_code == 0 && r2 == 0 && rf_code == 0) {
                 fprintf(stderr, "carplay_install_prep: DSIWLAN AP role=1 & RFActive=1 OK\n");
+                if (wlan_ensure_ssid_broadcast(&wlan, timeout_ms) != 0) {
+                    ++failures;
+                }
             } else {
                 fprintf(stderr, "carplay_install_prep: DSIWLAN enable failed role=(%d,%d) rf=(%d,%d)\n",
                         r1, (int)role_code, r2, (int)rf_code);
                 ++failures;
             }
+            peer_close(&wlan);
         } else {
             ++failures;
         }

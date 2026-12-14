@@ -900,12 +900,6 @@ patch_wireless() {
     rm -rf /mnt/app/root/si-wireless-stage2 /mnt/app/root/hooks/mhi2q_mdns_probe /mnt/app/root/hooks/pf_reload_wireless.sh
     WIRELESS_ACTIVE=1
     echo "  Wireless CarPlay installed (btstack + SI + daemon + rc.local autostart)"
-    if [ -r /tmp/uaputl.cfg ] && awk -F= '
-        /^[ \t]*BroadcastSSID[ \t]*=/ { v = $2; gsub(/["'\'' \t]/, "", v); if (v == "0") found = 1 }
-        END { exit !found }
-    ' /tmp/uaputl.cfg 2>/dev/null; then
-        echo "  WARN: /tmp/uaputl.cfg has BroadcastSSID=0 (hidden SSID); enable SSID broadcast in MMI Wi-Fi settings for Wireless CarPlay"
-    fi
 }
 
 uninstall_wireless() {
@@ -1046,14 +1040,21 @@ prepare_wireless_and_flush() {
         fi
     fi
     if [ "$WIRELESS_ACTIVE" = 1 ]; then
+        cfg_file=${CARPLAY_UAPUTL_CFG:-/tmp/uaputl.cfg}
         if run_install_prep --timeout 5000 --enable-wifi 1; then
-            echo "  enabled Wi-Fi AP hotspot via DSIWLAN (role=AP, RF=on)"
-            cfg_wait=${CARPLAY_WIFI_WAIT:-8}; cfg_file=${CARPLAY_UAPUTL_CFG:-/tmp/uaputl.cfg}; w_i=0
+            echo "  enabled Wi-Fi AP hotspot via DSIWLAN (role=AP, RF=on, SSID broadcast=on)"
+            cfg_wait=${CARPLAY_WIFI_WAIT:-8}; w_i=0
             while [ ! -r "$cfg_file" ] && [ "$w_i" -lt "$cfg_wait" ]; do sleep 1; w_i=$((w_i + 1)); done
             [ "$cfg_wait" -gt 0 ] && [ -r "$cfg_file" ] && sleep 1
         else
             resolve_install_prep
-            [ -n "$PREP_BIN" ] && echo "  WARN could not enable Wi-Fi AP via DSIWLAN (check MMI Wi-Fi hotspot setting)"
+            [ -n "$PREP_BIN" ] && echo "  WARN could not enable Wi-Fi AP / SSID broadcast via DSIWLAN (check MMI Wi-Fi hotspot settings)"
+        fi
+        if [ -r "$cfg_file" ] && awk -F= '
+            /^[ \t]*BroadcastSSID[ \t]*=/ { v = $2; gsub(/["'\'' \t]/, "", v); if (v == "0") found = 1 }
+            END { exit !found }
+        ' "$cfg_file" 2>/dev/null; then
+            echo "  WARN: $cfg_file has BroadcastSSID=0 (hidden SSID); enable SSID broadcast in MMI Wi-Fi settings for Wireless CarPlay"
         fi
     fi
     if run_install_prep --timeout 8000 --flush-db 1; then

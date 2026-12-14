@@ -76,10 +76,72 @@ def pack_opt_idl_instance(u: bytes, handle: int, k: bytes, be: bool) -> bytes:
     )
 
 
-def run_case(be: bool, fail_wifi: bool = False) -> None:
+def pack_opt_string(s: str | None, be: bool, enc: int = 0) -> bytes:
+    if s is None:
+        return b"\xff"
+    ef = end_fmt(be)
+    if enc == 0:
+        raw = s.encode("utf-8")
+        count = len(raw)
+    elif enc == 1:
+        raw = s.encode("utf-16-be" if be else "utf-16-le")
+        count = len(raw) // 2
+    else:
+        raise ValueError(f"unsupported enc {enc}")
+    return struct.pack(ef + "BBH", 0, enc, count) + raw
+
+
+def pack_opt_profile(
+    be: bool,
+    *,
+    identifier: int = 1,
+    name: str | None = "Default WLAN Name",
+    keys: list[str | None] | None = None,
+    key_number: int = 0,
+    ssid_broadcast: bool = False,
+    ssid: str | None = "ION",
+    crypto_model: int = 7,
+    auth_model: int = 2,
+    active: bool = True,
+    channel: int = 11,
+    enc: int = 0,
+) -> bytes:
+    ef = end_fmt(be)
+    if keys is None:
+        keys = ["SecretPass123", "", "", ""]
+    out = bytearray()
+    out.append(0x00)  # Profile non-null
+    out += struct.pack(ef + "i", identifier)
+    out += pack_opt_string(name, be, enc=enc)
+    out.append(0x00)  # keys[] non-null
+    out += struct.pack(ef + "i", len(keys))
+    for k in keys:
+        out += pack_opt_string(k, be, enc=enc)
+    out += struct.pack(ef + "h", key_number)
+    out.append(0xFF if ssid_broadcast else 0x00)
+    out += pack_opt_string(ssid, be, enc=enc)
+    out += struct.pack(ef + "ii", crypto_model, auth_model)
+    out.append(0xFF if active else 0x00)
+    out += struct.pack(ef + "i", channel)
+    return bytes(out)
+
+
+def run_case(
+    be: bool,
+    *,
+    fail_wifi: bool = False,
+    ssid_broadcast: bool = False,
+    send_invalid_first: bool = False,
+    fail_set_profile: bool = False,
+    str_enc: int = 0,
+) -> None:
     ef = end_fmt(be)
     calls: list[str] = []
+    seen_set_profiles: list[bytes] = []
     srv_stop = threading.Event()
+    expected_hidden = pack_opt_profile(be, ssid_broadcast=False, enc=str_enc)
+    expected_visible = pack_opt_profile(be, ssid_broadcast=True, enc=str_enc)
+    initial_profile = expected_visible if ssid_broadcast else expected_hidden
 
     def make_peer(agent_id: int, handler):
         ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -145,6 +207,22 @@ def run_case(be: bool, fail_wifi: bool = False) -> None:
                 )
             else:
                 send_frame(c, struct.pack(ef_s + "Bhhi", 6, 1, 53, 0))
+        elif meth == 13:  # setNotification(int[])
+            assert args == struct.pack(ef_s + "BIi", 0, 1, 22), args.hex()
+            calls.append("wlan:sub=22")
+            if send_invalid_first:
+                # Unrelated updateRole + INVALID updateProfile before VALID one
+                send_frame(c, struct.pack(ef_s + "Bhhii", 6, 1, 34, 1, 1))
+                send_frame(c, struct.pack(ef_s + "Bhh", 6, 1, 57) + initial_profile + struct.pack(ef_s + "i", 2))
+            send_frame(c, struct.pack(ef_s + "Bhh", 6, 1, 57) + initial_profile + struct.pack(ef_s + "i", 1))
+        elif meth == 4:  # clearNotification(int[])
+            assert args == struct.pack(ef_s + "BIi", 0, 1, 22), args.hex()
+            calls.append("wlan:unsub=22")
+        elif meth == 16:  # setProfile(Profile)
+            seen_set_profiles.append(args)
+            calls.append("wlan:setProfile")
+            rc_code = 2 if fail_set_profile else 0
+            send_frame(c, struct.pack(ef_s + "Bhhi", 6, 1, 52, rc_code))
         else:
             raise AssertionError(f"unexpected wlan meth {meth}")
 
@@ -229,9 +307,20 @@ def run_case(be: bool, fail_wifi: bool = False) -> None:
         if fail_wifi:
             assert res.returncode == 1, res.stderr
             assert "asyncException" in res.stderr, res.stderr
+            assert "wlan:sub=22" not in calls, calls
+            assert not seen_set_profiles
+        elif fail_set_profile:
+            assert res.returncode == 1, res.stderr
+            assert "setProfile(sSIDBroadcast=1) failed" in res.stderr, res.stderr
+            assert seen_set_profiles == [expected_visible]
         else:
             assert res.returncode == 0, res.stderr
-            assert calls == ["bt:restore", "wlan:role=1", "wlan:rf=1", "pers:flush", "broker:unregister"], calls
+            if ssid_broadcast:
+                assert calls == ["bt:restore", "wlan:role=1", "wlan:rf=1", "wlan:sub=22", "wlan:unsub=22", "pers:flush", "broker:unregister"], calls
+                assert not seen_set_profiles
+            else:
+                assert calls == ["bt:restore", "wlan:role=1", "wlan:rf=1", "wlan:sub=22", "wlan:unsub=22", "wlan:setProfile", "pers:flush", "broker:unregister"], calls
+                assert seen_set_profiles == [expected_visible], (seen_set_profiles, expected_visible)
 
     srv_stop.set()
     for s in (lb, s_bt, s_wl, s_ps):
@@ -239,8 +328,12 @@ def run_case(be: bool, fail_wifi: bool = False) -> None:
 
 
 def main() -> None:
-    run_case(be=False)
-    run_case(be=True)
+    run_case(be=False, ssid_broadcast=False)
+    run_case(be=True, ssid_broadcast=False)
+    run_case(be=True, ssid_broadcast=False, send_invalid_first=True, str_enc=1)
+    run_case(be=True, ssid_broadcast=True)
+    run_case(be=False, ssid_broadcast=True)
+    run_case(be=True, fail_set_profile=True)
     run_case(be=True, fail_wifi=True)
     print("carplay_install_prep host tests: PASS")
 
