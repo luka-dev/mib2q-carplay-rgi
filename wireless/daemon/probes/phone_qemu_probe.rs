@@ -348,6 +348,17 @@ fn handle_csm(
                     "CarPlay transport absent in identification",
                 ));
             }
+            // Real iOS 27 accessoryd maps sub-param 5 (void) on WirelessCarPlay (24) and
+            // USBHost (16) transport components to SupportsThemeAssets (CarPlay Ultra).
+            for (tag, body) in iap2_csm::split_params(&frame[6..]) {
+                if matches!(tag, 16 | 24)
+                    && iap2_csm::split_params(body).iter().any(|(sub, _)| *sub == 5)
+                {
+                    return Err(io::Error::other(
+                        "transport component advertises sub-param 5 (SupportsThemeAssets / CarPlay Ultra)",
+                    ));
+                }
+            }
             println!("[phone-qemu] identification=1");
             engine.send(CONTROL_SESSION_ID, IdentificationAccepted {}.encode(), now);
             if std::env::var("MHI2Q_PHONE_QEMU_AUTH_FIRST").as_deref() == Ok("1") {

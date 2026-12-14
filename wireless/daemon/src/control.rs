@@ -1248,23 +1248,52 @@ mod tests {
         let hex: String = reply.iter().map(|b| format!("{b:02x}")).collect();
         // Full reply for config(), including AppLinks IDs and the VehicleSpeedData splice.
         assert_eq!(hex, concat!(
-            "404001e61d01000e000041756469205465737400000a00014d48493251000009",
+            "404001ca1d01000e000041756469205465737400000a00014d48493251000009",
             "0002417564690000090003746573740000090004746573740000090005746573",
             "740000360006aa01aa03570343015000500252005203a101fffb415441564157",
             "4159415b415c415d415f41604170ae00ae02ad00ad02ad0300300007aa00aa02",
             "aa04aa05570243004e094e0d5001520152025204a100a102fffafffc41554158",
             "4171ae01ad01ad0400050008000006000900000007000c656e000007000d656e",
-            "0000380011000600000000000e0001426c7565746f6f74680000040002000a00",
-            "03010203040506000e0004426c7565746f6f7468000004000500240014000600",
-            "000f20000c000156656869636c65000005000200000900064175646900002800",
-            "15000600000f210012000156656869636c655374617475730000040003000400",
-            "040004000600230016000600000f22000d00014c6f636174696f6e0000040011",
-            "000400120004001400280018000600000001000c0001546573742d4150000004",
-            "000200060003000100040004000400050056001e00060000001000220001526f",
-            "75746547756964616e6365446973706c6179436f6d706f6e656e740000060002",
-            "0100000600030100000600040100000600050100000600060006000600070100",
-            "000600080006",
+            "0000260011000600000000000e0001426c7565746f6f74680000040002000a00",
+            "0301020304050600240014000600000f20000c000156656869636c6500000500",
+            "020000090006417564690000280015000600000f210012000156656869636c65",
+            "5374617475730000040003000400040004000600230016000600000f22000d00",
+            "014c6f636174696f6e00000400110004001200040014001e0018000600000001",
+            "000c0001546573742d41500000040002000400040056001e0006000000100022",
+            "0001526f75746547756964616e6365446973706c6179436f6d706f6e656e7400",
+            "0006000201000006000301000006000401000006000501000006000600060006",
+            "00070100000600080006",
         ));
+    }
+
+    #[test]
+    fn identification_omits_theme_assets_and_duplicate_transport_subparams() {
+        for mut machine in [
+            ControlMachine::new(config(), TestAuth),
+            ControlMachine::new_for_tunnel(config(), TestAuth),
+        ] {
+            let reply = machine
+                .handle(&StartIdentification {}.encode())
+                .unwrap()
+                .unwrap();
+            let top = iap2_csm::split_params(&reply[6..]);
+            let bt = top
+                .iter()
+                .find(|(id, _)| *id == 17)
+                .map(|(_, body)| iap2_csm::split_params(body))
+                .expect("BluetoothTransportComponent");
+            let bt_ids: Vec<u16> = bt.iter().map(|(id, _)| *id).collect();
+            assert_eq!(bt_ids, vec![0, 1, 2, 3]);
+
+            let wcp = top
+                .iter()
+                .find(|(id, _)| *id == 24)
+                .map(|(_, body)| iap2_csm::split_params(body))
+                .expect("WirelessCarPlayTransportComponent");
+            let wcp_ids: Vec<u16> = wcp.iter().map(|(id, _)| *id).collect();
+            // Sub-param 5 (void) on tag 24 is iOS 27 SupportsThemeAssets (CarPlay Ultra).
+            assert_eq!(wcp_ids, vec![0, 1, 2, 4]);
+        }
     }
 
     #[test]

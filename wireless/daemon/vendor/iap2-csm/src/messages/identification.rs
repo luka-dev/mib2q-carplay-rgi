@@ -36,8 +36,10 @@ csm_group! {
     }
 }
 
-// Transport components emit their base params (id, name, iap2 flag) twice: as ids 0-2 and
-// again in the 3-5 range, with subclass params overriding single ids in that range.
+// Transport components emit base params (0: id, 1: name, 2: supports_iap2_connection)
+// followed by only their declared subclass params. Never emit unassigned slots in 3..=5:
+// on iOS 27+, sub-param 5 (void) on WirelessCarPlayTransportComponent and
+// USBHostTransportComponent is SupportsThemeAssets (CarPlay Ultra).
 macro_rules! transport_component {
     (
         $name:ident {
@@ -57,7 +59,7 @@ macro_rules! transport_component {
                 csm_field_encode!(out, 0, self.id, u16);
                 csm_field_encode!(out, 1, self.name, str);
                 csm_field_encode!(out, 2, self.supports_iap2_connection, flag);
-                transport_component!(@second out, self, { $( $pid => $f: [$($k)+] ),* });
+                $( csm_field_encode!(out, $pid, self.$f, $($k)+); )*
             }
 
             fn decode_params(params: &[(u16, &[u8])]) -> Result<Self, Error> {
@@ -69,17 +71,6 @@ macro_rules! transport_component {
                     $( $f: csm_field_decode!(
                         params, $pid, stringify!($name), stringify!($f), $($k)+)?, )*
                 })
-            }
-        }
-    };
-    (@second $out:ident, $self:ident, { $( $pid:literal => $f:ident: [$($k:tt)+] ),* }) => {
-        for slot in 3u16..=5 {
-            #[allow(unreachable_patterns)]
-            match slot {
-                $( $pid => csm_field_encode!($out, $pid, $self.$f, $($k)+), )*
-                3 => csm_field_encode!($out, 3, $self.id, u16),
-                4 => csm_field_encode!($out, 4, $self.name, str),
-                _ => csm_field_encode!($out, 5, $self.supports_iap2_connection, flag),
             }
         }
     };
