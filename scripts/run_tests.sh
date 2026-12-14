@@ -350,6 +350,13 @@ cc -std=c99 -D_POSIX_C_SOURCE=200809L -O1 -Wall -Wextra -Werror -Wno-unused-func
     hook/framework/iap2_protocol.c -o "$OUT/vehicle_hook"
 "$OUT/vehicle_hook"
 
+printf '%-32s ' dest_hook_test
+cc -std=c99 -D_POSIX_C_SOURCE=200809L -O1 -g -Wall -Wextra -Werror -Wno-unused-function \
+    -fsanitize=address,undefined -DENABLE_LOGGING=0 -DDEST_HOOK_TESTING \
+    -Ihook tests/dest_hook_test.c hook/destination/dest_hook.c \
+    hook/framework/iap2_protocol.c -lpthread -lm -o "$OUT/dest_hook"
+"$OUT/dest_hook"
+
 printf '%-32s ' media_nav_hook_test
 cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
     -DENABLE_LOGGING=0 -DMEDIA_NAV_HOOK_TESTING -Ihook tests/media_nav_hook_test.c hook/media/media_nav_hook.c \

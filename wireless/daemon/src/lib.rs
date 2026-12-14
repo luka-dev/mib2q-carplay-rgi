@@ -3125,6 +3125,8 @@ mod tests {
             language: "en".into(),
             supported_languages: vec!["en".into()],
             vehicle_display_name: "Audi".into(),
+            destination_sharing: true,
+            maps_display_name: "Audi".into(),
         };
         let mut link = BridgeLink::default();
         link.handle(

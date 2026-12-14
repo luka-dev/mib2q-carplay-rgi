@@ -196,6 +196,53 @@ public final class ConsoleKeyCarPlay {
         Log.i(TAG, "installed " + wrapped + "/" + models + " button wrappers");
     }
 
+    /** True when CarPlay currently owns the centre HMI screen. */
+    public static boolean isCarPlayOnScreen() {
+        ScreenChecker sc = screenChecker;
+        return sc != null && sc.isCarPlayOnScreen();
+    }
+
+    /** Re-request CarPlay screen ownership (e.g. after a native MMI popup closes). */
+    public static boolean resumeCarPlayScreen() {
+        UiRequester r = requester;
+        if (r == null) return false;
+        r.open(0);
+        return true;
+    }
+
+    /** Trigger the stock NAV console key action (opens native Audi Navigation), bypassing CarPlay diversion. */
+    public static boolean openStockNav() {
+        return openStockNav(null);
+    }
+
+    /** Trigger stock NAV, falling back to HMI model lookup when console key wrappers are not installed. */
+    public static boolean openStockNav(IFrameworkAccess fw) {
+        ButtonListener stock = null;
+        synchronized (LOCK) {
+            Wrapper w = installed[KEY_NAV];
+            if (w != null) stock = w.stock;
+        }
+        if (stock == null && fw != null) {
+            try {
+                Object model = fw.getHMIService().getModel(MODEL[KEY_NAV]);
+                if (model instanceof ButtonModel) {
+                    ButtonListener cur = RgiButtonAccess.getListener((ButtonModel) model);
+                    stock = (cur instanceof Wrapper) ? ((Wrapper) cur).stock : cur;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "openStockNav lookup failed: " + t);
+            }
+        }
+        if (stock == null) return false;
+        try {
+            stock.keyTyped(MODEL[KEY_NAV], 0, 0);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "openStockNav failed: " + t);
+            return false;
+        }
+    }
+
     public static void uninstall(IFrameworkAccess fw) {
         synchronized (LOCK) {
             for (int i = 0; i < KEY_COUNT; i++) {

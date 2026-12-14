@@ -66,6 +66,8 @@ pub struct Config {
     pub language: String,
     pub supported_languages: Vec<String>,
     pub vehicle_display_name: String,
+    pub destination_sharing: bool,
+    pub maps_display_name: String,
 }
 
 fn allow_eu_24g_channels(get: &impl Fn(&str) -> Option<String>) -> bool {
@@ -135,6 +137,16 @@ impl Config {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| identity.manufacturer.clone());
+        let destination_sharing = !get("IAP2_DESTINATION_SHARING").is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "no" | "false" | "off"
+            )
+        });
+        let maps_display_name = get("IAP2_MAPS_DISPLAY_NAME")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| vehicle_display_name.clone());
         let config = Self {
             name: identity.name,
             manufacturer: identity.manufacturer,
@@ -163,6 +175,8 @@ impl Config {
             language,
             supported_languages,
             vehicle_display_name,
+            destination_sharing,
+            maps_display_name,
         };
         if config.airplay_port != expected_port {
             return Err(format!(
@@ -438,9 +452,13 @@ impl<A: AuthProvider> ControlMachine<A> {
                 crate::wlog!("[iap2] ignoring location 0x{id:04X}: not offered on link={}", self.link);
                 Ok(None)
             }
+            (_, 0x10db) if !self.config.destination_sharing => {
+                crate::wlog!("[iap2] ignoring 0x10DB: destination sharing disabled");
+                Ok(None)
+            }
             (
                 Phase::Authenticated,
-                0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | START_LOCATION_INFORMATION
+                0x10db | 0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | START_LOCATION_INFORMATION
                 | STOP_LOCATION_INFORMATION | 0x4155 | 0x4158 | 0x4171 | 0xae01
                 | 0xad01 | 0xad04,
             ) => {
@@ -621,6 +639,10 @@ impl<A: AuthProvider> ControlMachine<A> {
         let ids = |values: &[u16]| {
             values.iter()
                 .filter(|&&id| self.link.offers_location() || !is_location_message(id))
+                .filter(|&&id| {
+                    self.config.destination_sharing
+                        || !matches!(id, 0x10DA | 0x10DB | 0x10DC | 0x10DD)
+                })
                 .flat_map(|id| id.to_be_bytes())
                 .collect()
         };
@@ -637,11 +659,13 @@ impl<A: AuthProvider> ControlMachine<A> {
                 0xAA01, 0xAA03, 0x5703, 0x4301, 0x5000, 0x5002, 0x5200, 0x5203, 0xa101,
                 LOCATION_INFORMATION, 0x4154, 0x4156, 0x4157, 0x4159, 0x415B, 0x415C, 0x415D,
                 0x415F, 0x4160, 0x4170, 0xAE00, 0xAE02, 0xAD00, 0xAD02, 0xAD03,
+                0x10DA, 0x10DC, 0x10DD,
             ]),
             messages_received_from_accessory: ids(&[
                 0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x5702, 0x4300, 0x4E09, 0x4E0D, 0x5001, 0x5201,
                 0x5202, 0x5204, 0xa100, 0xa102, START_LOCATION_INFORMATION,
                 STOP_LOCATION_INFORMATION, 0x4155, 0x4158, 0x4171, 0xAE01, 0xAD01, 0xAD04,
+                0x10DB,
             ]),
             power_providing_capability: PowerProvidingCapability::None,
             maximum_current_drawn_from_device: 0,
@@ -660,7 +684,8 @@ impl<A: AuthProvider> ControlMachine<A> {
             }],
             vehicle_information_component: Some(VehicleInformationComponent {
                 id:0x0f20,name:"Vehicle".into(),engine_type:self.config.vehicle_engine,
-                display_name:Some(self.config.vehicle_display_name.clone()),maps_display_name:None,
+                display_name:Some(self.config.vehicle_display_name.clone()),
+                maps_display_name:self.config.destination_sharing.then(|| self.config.maps_display_name.clone()),
             }),
             vehicle_status_component: Some(VehicleStatusComponent {
                 id:0x0f21,name:"VehicleStatus".into(),range:true,outside_temperature:true,range_warning:true,
@@ -896,7 +921,7 @@ mod tests {
                 0xAA, 1, 0xAA, 3, 0x57, 3, 0x43, 1, 0x50, 0, 0x50, 2, 0x52, 0, 0x52, 3, 0xa1, 1,
                 0xff, 0xfb, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x41, 0x59, 0x41, 0x5b, 0x41,
                 0x5c, 0x41, 0x5d, 0x41, 0x5f, 0x41, 0x60, 0x41, 0x70, 0xae, 0x00, 0xae, 0x02,
-                0xad, 0x00, 0xad, 0x02, 0xad, 0x03,
+                0xad, 0x00, 0xad, 0x02, 0xad, 0x03, 0x10, 0xda, 0x10, 0xdc, 0x10, 0xdd,
             ]
         );
         assert_eq!(
@@ -904,7 +929,7 @@ mod tests {
             vec![
                 0xAA, 0, 0xAA, 2, 0xAA, 4, 0xAA, 5, 0x57, 2, 0x43, 0, 0x4E, 0x09, 0x4E, 0x0D, 0x50,
                 1, 0x52, 1, 0x52, 2, 0x52, 4, 0xa1, 0, 0xa1, 2, 0xff, 0xfa, 0xff, 0xfc, 0x41,
-                0x55, 0x41, 0x58, 0x41, 0x71, 0xae, 0x01, 0xad, 0x01, 0xad, 0x04,
+                0x55, 0x41, 0x58, 0x41, 0x71, 0xae, 0x01, 0xad, 0x01, 0xad, 0x04, 0x10, 0xdb,
             ]
         );
         assert!(identity.usb_host_transport_component.is_empty());
@@ -973,6 +998,8 @@ mod tests {
             language: "en".into(),
             supported_languages: vec!["en".into()],
             vehicle_display_name: "Audi".into(),
+            destination_sharing: true,
+            maps_display_name: "Audi".into(),
         }
     }
 
@@ -1246,23 +1273,24 @@ mod tests {
         let reply = ControlMachine::new_for_tunnel(config(), TestAuth)
             .handle(&StartIdentification {}.encode()).unwrap().unwrap();
         let hex: String = reply.iter().map(|b| format!("{b:02x}")).collect();
-        // Full reply for config(), including AppLinks IDs and the VehicleSpeedData splice.
+        // Full reply for config(), including AppLinks, Destination Sharing IDs,
+        // MapsDisplayName (sub-TLV 8), and the VehicleSpeedData splice.
         assert_eq!(hex, concat!(
-            "404001ca1d01000e000041756469205465737400000a00014d48493251000009",
+            "404001db1d01000e000041756469205465737400000a00014d48493251000009",
             "0002417564690000090003746573740000090004746573740000090005746573",
-            "740000360006aa01aa03570343015000500252005203a101fffb415441564157",
-            "4159415b415c415d415f41604170ae00ae02ad00ad02ad0300300007aa00aa02",
-            "aa04aa05570243004e094e0d5001520152025204a100a102fffafffc41554158",
-            "4171ae01ad01ad0400050008000006000900000007000c656e000007000d656e",
-            "0000260011000600000000000e0001426c7565746f6f74680000040002000a00",
-            "0301020304050600240014000600000f20000c000156656869636c6500000500",
-            "020000090006417564690000280015000600000f210012000156656869636c65",
-            "5374617475730000040003000400040004000600230016000600000f22000d00",
-            "014c6f636174696f6e00000400110004001200040014001e0018000600000001",
-            "000c0001546573742d41500000040002000400040056001e0006000000100022",
-            "0001526f75746547756964616e6365446973706c6179436f6d706f6e656e7400",
-            "0006000201000006000301000006000401000006000501000006000600060006",
-            "00070100000600080006",
+            "7400003c0006aa01aa03570343015000500252005203a101fffb415441564157",
+            "4159415b415c415d415f41604170ae00ae02ad00ad02ad0310da10dc10dd0032",
+            "0007aa00aa02aa04aa05570243004e094e0d5001520152025204a100a102fffa",
+            "fffc415541584171ae01ad01ad0410db00050008000006000900000007000c65",
+            "6e000007000d656e0000260011000600000000000e0001426c7565746f6f7468",
+            "0000040002000a0003010203040506002d0014000600000f20000c0001566568",
+            "69636c6500000500020000090006417564690000090008417564690000280015",
+            "000600000f210012000156656869636c65537461747573000004000300040004",
+            "0004000600230016000600000f22000d00014c6f636174696f6e000004001100",
+            "04001200040014001e0018000600000001000c0001546573742d415000000400",
+            "02000400040056001e00060000001000220001526f75746547756964616e6365",
+            "446973706c6179436f6d706f6e656e7400000600020100000600030100000600",
+            "040100000600050100000600060006000600070100000600080006",
         ));
     }
 
@@ -1537,9 +1565,59 @@ mod tests {
         assert_eq!(identity.current_language, "de");
         assert_eq!(identity.supported_language, vec!["de", "en"]);
         assert_eq!(
-            identity.vehicle_information_component.unwrap().display_name.as_deref(),
+            identity.vehicle_information_component.as_ref().unwrap().display_name.as_deref(),
             Some("Porsche")
         );
+        assert_eq!(
+            identity.vehicle_information_component.unwrap().maps_display_name.as_deref(),
+            Some("Porsche")
+        );
+
+        let cfg_maps = base(&[
+            ("CP_VEHICLE_DISPLAY_NAME", "Audi"),
+            ("IAP2_MAPS_DISPLAY_NAME", "Audi MMI"),
+        ])
+        .unwrap();
+        assert!(cfg_maps.destination_sharing);
+        let id_maps = IdentificationInformation::decode(
+            &ControlMachine::new_for_tunnel(cfg_maps, TestAuth).identification().encode(),
+        )
+        .unwrap();
+        let vic = id_maps.vehicle_information_component.unwrap();
+        assert_eq!(vic.display_name.as_deref(), Some("Audi"));
+        assert_eq!(vic.maps_display_name.as_deref(), Some("Audi MMI"));
+
+        let cfg_off = base(&[("IAP2_DESTINATION_SHARING", "0")]).unwrap();
+        assert!(!cfg_off.destination_sharing);
+        let mut machine_off = ControlMachine::new_for_tunnel(cfg_off, TestAuth);
+        let id_off = IdentificationInformation::decode(
+            &machine_off.handle(&StartIdentification {}.encode()).unwrap().unwrap(),
+        )
+        .unwrap();
+        assert!(id_off.vehicle_information_component.unwrap().maps_display_name.is_none());
+        let sent_off: Vec<u16> = id_off
+            .messages_sent_by_accessory
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        let recv_off: Vec<u16> = id_off
+            .messages_received_from_accessory
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        assert!(!sent_off.contains(&0x10DA) && !sent_off.contains(&0x10DC) && !sent_off.contains(&0x10DD));
+        assert!(!recv_off.contains(&0x10DB));
+        machine_off.handle(&IdentificationAccepted {}.encode()).unwrap();
+        authenticate(&mut machine_off);
+        let dest_frame = [0x40, 0x40, 0, 6, 0x10, 0xdb];
+        assert!(machine_off.handle(&dest_frame).unwrap().is_none());
+        assert!(machine_off.take_semantic().is_none());
+
+        let mut machine_on = ControlMachine::new_for_tunnel(config(), TestAuth);
+        machine_on.handle(&IdentificationAccepted {}.encode()).unwrap();
+        authenticate(&mut machine_on);
+        assert!(machine_on.handle(&dest_frame).unwrap().is_none());
+        assert_eq!(machine_on.take_semantic().as_deref(), Some(&dest_frame[..]));
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
