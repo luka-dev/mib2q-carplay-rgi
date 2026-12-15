@@ -3108,7 +3108,7 @@ static void test_upmix_profiles_stock_51_and_clear_512(void)
         assert(nz32 && nz16);
     }
 
-    /* 4. Height rail ceiling (0.48 FS) under hot 0 dBFS + +12 dB SoundCheck gain. */
+    /* 4. Height rail ceiling (0.29 FS = -10.75 dBFS) under hot 0 dBFS + +12 dB SoundCheck gain. */
     for (i = 0; i < BLOCK; ++i) gain_hot[i] = 4.0f;
     for (f = 0; f < N; f += BLOCK) {
         size_t n = N - f < BLOCK ? N - f : BLOCK;
@@ -3119,7 +3119,7 @@ static void test_upmix_profiles_stock_51_and_clear_512(void)
     for (i = 0; i < N; ++i) {
         float hl = fabsf(out8_a[i * CH8 + SPA_STEREO_UPMIX_CHANNEL_TFL]);
         float hr = fabsf(out8_a[i * CH8 + SPA_STEREO_UPMIX_CHANNEL_TFR]);
-        assert(hl <= 0.481f && hr <= 0.481f);
+        assert(hl <= 0.295f && hr <= 0.295f);
         /* Diagonal bus bounds: 1.339 * |Ls/Rs| <= 32275 / 32768 = 0.985 */
         assert(1.3390f * fabsf(out8_a[i * CH8 + 4]) <= 0.986f);
         assert(1.3390f * fabsf(out8_a[i * CH8 + 5]) <= 0.986f);
@@ -3456,6 +3456,54 @@ static void test_vocal_posterior_zero_lag_and_gate_isolation(void)
     for (f = 2; f <= 6; ++f) scene_engine_frame(&sa, XL, XR, f);
     for (k = 0; k < SCENE_BINS; ++k)
         assert(sa.ctrX[k].re == 0.0f && sa.ctrX[k].im == 0.0f);
+
+    /* C-only asymmetric split smoother: faster onset attack & faster voice->guitar collapse
+     * than height e_voc, with soft floor zeroing tiny residuals and clean split->plain reset. */
+    assert(scene_engine_init(&sa, &cfg) == 0);
+    sa.height_gain = 0.85f;
+    sa.centre_clean_matrix = 1;
+    scene_engine_set_mask(&sa, oth, voc, SMASK_BINS);
+    scene_engine_set_vocal(&sa, voc, oth, own, SMASK_BINS, 1.0f);
+    scene_engine_set_vocal_split(&sa, voc, SMASK_BINS, 1);
+    scene_engine_frame(&sa, XL, XR, 0);
+    assert(sa.e_voc_c[32] > sa.e_voc[32] + 0.20f);
+    assert(sa.e_split_band > 0.40f);
+    for (f = 1; f <= 30; ++f) scene_engine_frame(&sa, XL, XR, f);
+    for (k = 0; k < SMASK_BINS; ++k) voc[k] = 0.005f;
+    scene_engine_set_vocal_split(&sa, voc, SMASK_BINS, 1);
+    for (f = 31; f <= 125; ++f) scene_engine_frame(&sa, XL, XR, f);
+    assert(sa.e_voc_c[32] < 0.02f && sa.e_voc[32] > 0.10f);
+    assert(sa.ctrX[32].re == 0.0f && sa.ctrX[32].im == 0.0f);
+    scene_engine_set_vocal_split(&sa, NULL, 0, 0);
+    assert(sa.e_voc_c[32] == 0.0f && sa.e_split_band == 0.0f);
+
+    /* Zero-confidence worker cooldown recovery: voice -> 188 zero-conf hops -> zero split over
+     * coherent guitar must NOT revive stale pre-cooldown C energy! */
+    for (k = 0; k < SMASK_BINS; ++k) voc[k] = 1.0f;
+    scene_engine_set_vocal(&sa, voc, oth, own, SMASK_BINS, 1.0f);
+    scene_engine_set_vocal_split(&sa, voc, SMASK_BINS, 1);
+    sa.mask_conf = 1.0f;
+    for (f = 0; f < 30; ++f) scene_engine_frame(&sa, XL, XR, f);
+    assert(sa.e_voc_c[32] > 0.8f && sa.e_split_band > 0.8f);
+    sa.mask_conf = 0.0f;
+    for (f = 30; f < 218; ++f) scene_engine_frame(&sa, XL, XR, f);
+    assert(sa.e_voc_c[32] < 1e-4f && sa.e_split_band < 1e-4f);
+    for (k = 0; k < SMASK_BINS; ++k) voc[k] = 0.0f;
+    scene_engine_set_vocal_split(&sa, voc, SMASK_BINS, 1);
+    sa.mask_conf = 0.10117477f;
+    scene_engine_frame(&sa, XL, XR, 218);
+    assert(sa.ctrX[32].re == 0.0f && sa.ctrX[32].im == 0.0f);
+
+    /* Standalone plain vocal frame (without explicit NULL split) must also clear dormant split history. */
+    for (k = 0; k < SMASK_BINS; ++k) voc[k] = 1.0f;
+    sa.mask_conf = 1.0f;
+    scene_engine_set_vocal(&sa, voc, oth, own, SMASK_BINS, 1.0f);
+    scene_engine_set_vocal_split(&sa, voc, SMASK_BINS, 1);
+    for (f = 219; f < 249; ++f) scene_engine_frame(&sa, XL, XR, f);
+    assert(sa.e_voc_c[32] > 0.8f);
+    scene_engine_set_vocal(&sa, voc, oth, own, SMASK_BINS, 1.0f); /* plain frame */
+    scene_engine_frame(&sa, XL, XR, 249);
+    assert(sa.e_voc_c[32] == 0.0f && sa.e_split_band == 0.0f);
 }
 
 /* Tier 1.5: dedicated 4-channel native 5.1->5.1.2 extractor (native_height.h):

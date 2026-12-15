@@ -226,6 +226,8 @@ void scene_engine_clear_mask(struct scene_state *s)
     memset(s->d_prot, 0, sizeof s->d_prot);
     memset(s->e_voc, 0, sizeof s->e_voc);
     memset(s->e_voc_gate, 0, sizeof s->e_voc_gate);
+    memset(s->e_voc_c, 0, sizeof s->e_voc_c);
+    s->e_split_band = 0.0f;
     /* the gate is centre state like e_voc: without rows it is inert, and the next stream re-seeds */
     s->gate_g = 1.0f; s->gate_state = 1; s->gate_cnt = 0; s->e_dif = 0.0f; s->e_sum = 0.0f;
     s->gate_seeded = 0;
@@ -281,6 +283,8 @@ void scene_engine_set_vocal(struct scene_state *s, const float *voc, const float
         s->probe_hops_left = 0;
         memset(s->e_voc, 0, sizeof s->e_voc);
         memset(s->e_voc_gate, 0, sizeof s->e_voc_gate);
+        memset(s->e_voc_c, 0, sizeof s->e_voc_c);
+        s->e_split_band = 0.0f;
         s->voc_band = 0.0f;
     }
 }
@@ -293,6 +297,8 @@ void scene_engine_set_vocal_split(struct scene_state *s, const float *voc_split,
             s->have_voc_split = 0;
             s->probe_hold = 0;
             s->probe_hops_left = 0;
+            memset(s->e_voc_c, 0, sizeof s->e_voc_c);
+            s->e_split_band = 0.0f;
         }
         return;
     }
@@ -886,6 +892,8 @@ static void centre_vocal(struct scene_state *s, const scene_cpx *XL, const scene
     const float *tx_row = s->have_voc_split ? s->voc_split_row : s->voc_row;
     const int probe_ready = s->have_voc_split && s->centre_clean_matrix &&
                             s->probe_hops_left > 0 && conf >= 1.0f;
+    const int split_c_mode = s->have_voc_split && s->centre_clean_matrix;
+    const float split_band_gate = split_c_mode ? scene_smoothstep(s->e_split_band, 0.008f, 0.030f) : 1.0f;
     int k;
 
     if (s->probe_hops_left > 0) s->probe_hops_left--;
@@ -893,6 +901,10 @@ static void centre_vocal(struct scene_state *s, const scene_cpx *XL, const scene
         float v = tx_row[s->mbin[k]], ev = s->e_voc[k], psi, w, g, mr, mi;
         const float gate_eff = s->gate_g;
         v = v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f;
+        if (split_c_mode) {
+            const float evc = s->e_voc_c[k];
+            ev = evc * scene_smoothstep(evc, 0.018f, 0.075f) * split_band_gate;
+        }
         /* e_voc and e_voc_gate were already updated once before output_quad() so height synthesis
          * sees the current hop without 5.33 ms lag and independent of centre_on. */
         if (s->freqs[k] >= 220.0f && s->freqs[k] <= 6000.0f) {
@@ -1162,10 +1174,13 @@ void scene_engine_frame(struct scene_state *s, const scene_cpx *XL, const scene_
     }
 
     /* Update vocal posteriors once per frame before output_quad() so clear_512 height synthesis
-     * reads the current hop regardless of centre_on (zero 5.33 ms lag, identical values for centre_vocal). */
+     * reads the current hop regardless of centre_on (zero 5.33 ms lag). Height keeps e_voc (30/300 ms);
+     * clear_512 split centre_vocal uses a dedicated C-only asymmetric smoother (e_voc_c + e_split_band). */
     s->centre_on = s->have_voc && s->centre_frac > 0.0f;
     if (s->have_voc && s->mask_conf > 0.0f) {
         const float *tx_row = s->have_voc_split ? s->voc_split_row : s->voc_row;
+        const int split_c_mode = s->have_voc_split && s->centre_clean_matrix;
+        float sb_num = 0.0f, sb_den = 0.0f;
         for (k = 0; k < F; k++) {
             const int mb = s->mbin[k];
             float vg = s->voc_row[mb];
@@ -1177,7 +1192,53 @@ void scene_engine_frame(struct scene_state *s, const scene_cpx *XL, const scene_
             eg += (vg > eg ? s->a_datt : s->a_drel) * (vg - eg);
             s->e_voc[k] = ev;
             s->e_voc_gate[k] = eg;
+            if (split_c_mode) {
+                float evc = s->e_voc_c[k];
+                if (vt > evc) {
+                    const float p = s->PL[k] + s->PR[k];
+                    const float psi = 2.0f * s->C[k].re / (p + 1e-12f);
+                    const float mid_fast = s->fPL[k] + s->fPR[k] + 2.0f * s->fC[k].re;
+                    const float mid_slow = s->dPL[k] + s->dPR[k] + 2.0f * s->dC[k].re;
+                    const float rise = (mid_fast > mid_slow && mid_fast > 1e-12f)
+                        ? 1.0f - (mid_slow > 0.0f ? mid_slow : 0.0f) / mid_fast : 0.0f;
+                    /* Slow 15 ms attack on weak residuals (<0.08) to reject brief guitar blips,
+                     * snapping to 3 ms (0.83) on verified coherent vocal evidence (>=0.20) and
+                     * 1-hop (0.95) on rising coherent Mid syllables. */
+                    const float pos_v = scene_smoothstep(vt, 0.08f, 0.22f) * scene_smoothstep(psi, 0.50f, 0.80f);
+                    const float boost = rise * pos_v;
+                    const float a_catt = 0.299150f + (0.830987f - 0.299150f) * pos_v + (0.95f - 0.830987f) * boost;
+                    evc += a_catt * (vt - evc);
+                } else {
+                    /* Dual-rate C release: 35 ms when split evidence collapses, 85 ms during legato vocal sustain */
+                    const float sust = scene_smoothstep(vt, 0.05f, 0.20f);
+                    const float a_crel = 0.141339f + (0.060817f - 0.141339f) * sust;
+                    evc += a_crel * (vt - evc);
+                }
+                s->e_voc_c[k] = evc;
+                if (s->freqs[k] >= 220.0f && s->freqs[k] <= 6000.0f) {
+                    const float p = s->PL[k] + s->PR[k];
+                    sb_num += vt * p;
+                    sb_den += p;
+                }
+            }
         }
+        if (split_c_mode) {
+            const float sb = sb_den > 1e-12f ? sb_num / sb_den : 0.0f;
+            const float a_sb = sb > s->e_split_band
+                ? (0.358820f + (0.88f - 0.358820f) * scene_smoothstep(sb, 0.03f, 0.12f))
+                : (0.141339f + (0.060817f - 0.141339f) * scene_smoothstep(sb, 0.05f, 0.15f));
+            s->e_split_band += a_sb * (sb - s->e_split_band);
+        } else {
+            /* Genuinely plain frame (no split row): drop dormant split history so later
+             * re-entry cannot inherit stale pre-plain vocal evidence. */
+            memset(s->e_voc_c, 0, sizeof s->e_voc_c);
+            s->e_split_band = 0.0f;
+        }
+    } else if (s->have_voc && s->have_voc_split && s->centre_clean_matrix) {
+        /* Worker cooldown / zero-confidence gap: decay C-only split history toward 0
+         * (35 ms collapse rate) so post-cooldown recovery cannot revive stale pre-gap vocals. */
+        for (k = 0; k < F; k++) s->e_voc_c[k] *= (1.0f - 0.141339f);
+        s->e_split_band *= (1.0f - 0.141339f);
     }
     if (s->height_gain > 0.0f) {
         const float inv_n2 = 1.0f / ((float)SCENE_NFFT * (float)SCENE_NFFT);

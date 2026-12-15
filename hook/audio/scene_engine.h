@@ -246,7 +246,8 @@ struct scene_state {
     /* centre (scene_engine_set_vocal): the centred lead vocal leaves L/R for C */
     float     voc_row[SCENE_MASK_BINS_MAX], oth_row[SCENE_MASK_BINS_MAX], own_row[SCENE_MASK_BINS_MAX];
     float     voc_split_row[SCENE_MASK_BINS_MAX]; /* clear_512 learned split vocal row (C transfer, H, early confirm) */
-    float     e_voc[SCENE_BINS], e_voc_gate[SCENE_BINS], ola_c[SCENE_RING + 4];
+    float     e_voc[SCENE_BINS], e_voc_gate[SCENE_BINS], e_voc_c[SCENE_BINS], ola_c[SCENE_RING + 4];
+    float     e_split_band;                       /* clear_512 split band evidence EMA for C-only open-gate soft floor */
     /* the section gate on the centre move: band-level voc-minus-other contrast and ownership sum
      * (1 s EMA, seeded from the first control), the hysteresis latch and its counters, and the
      * slewed amount (all after PL, so scene_engine_reset_state() clears them with the rest) */

@@ -100,9 +100,10 @@ static const float kCabinSampleLimit = 32275.0f; /* 0.985 FS + rounding margin *
  * matrix treated the rear buses as 6-9 dB hotter than the speakers are. */
 static const float kCabinTrueMaxColumnNorm = 1.82f;
 static const float kCabinClearMaxColumnNorm = 1.34f;
-/* Height TFL/TFR rail ceiling (0.48 FS = -6.38 dBFS): even with MMI 3D = High (+6 dB)
- * in V850 Cave 1, peak reaches 0.48 * 1.9953 = 0.958 FS without clipping C4ED3. */
-static const float kCabinHeightSampleLimit = 15728.0f;
+/* Height TFL/TFR rail ceiling (0.290 FS = -10.75 dBFS): empirically keeps all 23 mastered
+ * corpus tracks <= -3.0 dBFS (0 clips) at MMI 3D = High (+6 dB) through J525 A-pillar R220
+ * crossover/EQ filters while staying transparent on diffuse pads and -16 dBFS music. */
+static const float kCabinHeightSampleLimit = 9500.0f;
 #define CABIN_FLOOR 0.00001122018454f
 static const float kInputMatrix[6][8] = {
     {0.8360f, CABIN_FLOOR, 0.4040f, CABIN_FLOOR, 0.4750f, CABIN_FLOOR, 0.3190f, CABIN_FLOOR},
