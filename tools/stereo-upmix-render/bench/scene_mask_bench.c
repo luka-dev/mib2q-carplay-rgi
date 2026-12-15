@@ -164,11 +164,14 @@ int main(int argc, char **argv)
 #endif
     f = fopen(weights, "rb");
     if (voc) {
-        if (!f || fread(g_vblob, 1, sizeof g_vblob, f) != sizeof g_vblob || scene_voc_init(&g_voc, g_vblob, sizeof g_vblob) != 0) {
-            fprintf(stderr, "error: %s is not a %lu-byte SCNSPLT1 blob this build accepts\n", weights, (unsigned long)sizeof g_vblob);
+        size_t got = f ? fread(g_vblob, 1, sizeof g_vblob, f) : 0;
+        int extra = f ? fgetc(f) : EOF;
+        if (!f || got < 36u || extra != EOF || scene_voc_init(&g_voc, g_vblob, got) != 0) {
+            fprintf(stderr, "error: %s is not a valid SCNSPLT1/SCNSPLT2 blob this build accepts\n", weights);
             return 1;
         }
-        printf("vocal net: stride %d, sizeof %lu\n", g_voc.stride, (unsigned long)sizeof g_voc);
+        printf("vocal net: v%d fh=%d stride %d, bytes %lu, sizeof %lu\n",
+               g_voc.version, g_voc.m_fh, g_voc.stride, (unsigned long)got, (unsigned long)sizeof g_voc);
     } else
     if (!f || fread(&g_weights, 1, sizeof g_weights, f) != sizeof g_weights) {
         fprintf(stderr, "error: cannot read %lu weight bytes from %s\n", (unsigned long)sizeof g_weights, weights);

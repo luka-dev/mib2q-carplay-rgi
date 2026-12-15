@@ -43,6 +43,12 @@ struct spa_scene_mask_row {
      * threshold: the gate is inert, the move is as without the rows. */
     float other[SMASK_BINS];
     float own[SMASK_BINS];
+    /* Original frozen trunk net-c vocal row and ownership sum at the same timestamp/sequence
+     * when a split vocal net (scene_voc) produced voc[].  clear_512 keeps slow gate & voc_band
+     * on trunk_voc/trunk_own while driving C transfer, H, and confirmed early reopen from voc[]. */
+    float trunk_voc[SMASK_BINS];
+    float trunk_own[SMASK_BINS];
+    uint8_t has_trunk_voc;
 };
 
 /* The backend's view of a mask source (stereo_upmix.h spa_stereo_upmix_config.scene_mask_provider).

@@ -2086,6 +2086,7 @@ static const struct scene_mask_weights *spa_scene_runtime_mask_blob(void)
  * vocal row drives the centre).  Read once; every worker builds its own net from it
  * (scene_voc_init validates magic, widths, size and finiteness). */
 static unsigned char spa_scene_voc_blob_value[SVOC_BLOB_BYTES] SMASK_ALIGN16;
+static size_t spa_scene_voc_blob_len = 0;
 static int spa_scene_voc_blob_status = -1;
 
 static void spa_scene_voc_blob_init_once(void)
@@ -2102,13 +2103,24 @@ static void spa_scene_voc_blob_init_once(void)
         return;
     }
     got = fread(spa_scene_voc_blob_value, 1, sizeof(spa_scene_voc_blob_value), file);
+    if (ferror(file)) {
+        fclose(file);
+        LOG_ERROR(LOG_MODULE, "SCENE: vocal net blob read error path=%s; the centre keeps net c's vocal row", path);
+        return;
+    }
     extra = fgetc(file);
+    if (ferror(file)) {
+        fclose(file);
+        LOG_ERROR(LOG_MODULE, "SCENE: vocal net blob trailing read error path=%s; the centre keeps net c's vocal row", path);
+        return;
+    }
     fclose(file);
-    if (got != sizeof(spa_scene_voc_blob_value) || extra != EOF) {
-        LOG_ERROR(LOG_MODULE, "SCENE: vocal net blob rejected path=%s bytes=%u%s (expected %u); the centre keeps net c's vocal row",
+    if (got < 36u || extra != EOF) {
+        LOG_ERROR(LOG_MODULE, "SCENE: vocal net blob rejected path=%s bytes=%u%s (max %u); the centre keeps net c's vocal row",
                   path, (unsigned)got, extra != EOF ? "+" : "", (unsigned)sizeof(spa_scene_voc_blob_value));
         return;
     }
+    spa_scene_voc_blob_len = got;
     spa_scene_voc_blob_status = 0;
     LOG_WARN(LOG_MODULE, "SCENE: vocal net blob read path=%s bytes=%u", path, (unsigned)got);
 }
@@ -2123,9 +2135,12 @@ static struct scene_voc *spa_scene_voc_for_worker(struct scene_voc *voc,
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, spa_scene_voc_blob_init_once);
     if (spa_scene_voc_blob_status != 0) return NULL;
-    if (scene_voc_init(voc, spa_scene_voc_blob_value, sizeof(spa_scene_voc_blob_value)) != 0) {
+    if (scene_voc_init(voc, spa_scene_voc_blob_value, spa_scene_voc_blob_len) != 0) {
         LOG_ERROR(LOG_MODULE, "SCENE: vocal net blob is not one this build runs (magic, widths or a non-finite weight); the centre keeps net c's vocal row");
-        spa_scene_voc_blob_status = -1;
+        return NULL;
+    }
+    if (voc->version == 2 && upmix->profile != SPA_UPMIX_PROFILE_CLEAR_512) {
+        LOG_WARN(LOG_MODULE, "SCENE: SCNSPLT2 vocal net is clear_512-only; %s keeps net c on stock_51", path);
         return NULL;
     }
     if (voc->late && (!strcmp(path, "rt") || upmix->scene_lookahead < (uint32_t)voc->late + 3u)) {

@@ -175,12 +175,20 @@ int spa_scene_mask_worker_step(struct spa_scene_mask_worker *w)
     } else spa_scene_mask_lfe_posteriors(&w->_net, &result->row.lfe_bass, &result->row.lfe_drum);
     memcpy(result->row.voc, split ? w->_voc_row : w->_net.post[0], sizeof(result->row.voc));
     memcpy(result->row.other, split ? w->_voc->post[3] : w->_net.post[3], sizeof(result->row.other));
+    result->row.has_trunk_voc = split ? 1u : 0u;
+    if (split) {
+        memcpy(result->row.trunk_voc, w->_voc->trunk_voc, sizeof(result->row.trunk_voc));
+    }
     {
         int b;                                                  /* the ownership sum: the centre gate's hedge term */
-        for (b = 0; b < SMASK_BINS; b++)
+        for (b = 0; b < SMASK_BINS; b++) {
             result->row.own[b] = split ?
                 result->row.voc[b] + w->_voc->post[1][b] + w->_voc->post[2][b] + w->_voc->post[3][b] :
                 result->row.voc[b] + w->_net.post[1][b] + w->_net.post[2][b] + w->_net.post[3][b];
+            if (split)
+                result->row.trunk_own[b] =
+                    w->_voc->trunk_voc[b] + w->_voc->post[1][b] + w->_voc->post[2][b] + w->_voc->post[3][b];
+        }
     }
     smw_store(&w->_result_published, next);
     return 1;

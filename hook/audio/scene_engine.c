@@ -162,6 +162,8 @@ int scene_engine_init(struct scene_state *s, const struct scene_config *cfg)
     s->tx_scale = 1.0f;
     s->centre_scale = 1.0f;
     s->gate_on = 1;                                             /* the section gate (caller may disable; see reset_state) */
+    s->early_gate_on = 1;                                       /* clear_512 confirmed 304 ms early reopen when split vocal active */
+    s->height_use_trunk_voc = 0;                                /* default split-H; 1 selects trunk-H replay A/B */
     for (k = 0; k < SCENE_BINS + 3; k++) s->tx_top[k] = 1.0f;       /* the caller shapes it (stereo_upmix.c) */
     scene_rfft1024(s->window, s->XL, s->fft_scratch);                          /* builds the FFT tables before the audio thread */
     scene_engine_reset_state(s);
@@ -213,6 +215,9 @@ void scene_engine_clear_mask(struct scene_state *s)
 {
     s->have_mask = 0;
     s->have_voc = 0;
+    s->have_voc_split = 0;
+    s->probe_hold = 0;
+    s->probe_hops_left = 0;
     s->centre_on = 0;
     s->voc_band = 0.0f;
     /* off = the smoothers of a stream that never had a mask: the next set_mask starts them from 0 */
@@ -259,6 +264,10 @@ void scene_engine_set_vocal(struct scene_state *s, const float *voc, const float
     s->have_voc = voc && s->have_mask && mask_bins > 0 && mask_bins <= SCENE_MASK_BINS_MAX &&
                   mask_bins == s->mask_bins;
     if (s->have_voc) {
+        /* Plain vocal delivery must never retain a stale split row; paired callers
+         * immediately follow with scene_engine_set_vocal_split(), preserving probe_hold. */
+        s->have_voc_split = 0;
+        s->probe_hops_left = 0;
         for (i = 0; i < mask_bins; i++) {
             s->voc_row[i] = voc[i];
             /* a provider that has not caught up (NULL rows): own = voc keeps the ownership sum at
@@ -267,10 +276,41 @@ void scene_engine_set_vocal(struct scene_state *s, const float *voc, const float
             s->own_row[i] = own ? own[i] : voc[i];
         }
     } else {
+        s->have_voc_split = 0;
+        s->probe_hold = 0;
+        s->probe_hops_left = 0;
         memset(s->e_voc, 0, sizeof s->e_voc);
         memset(s->e_voc_gate, 0, sizeof s->e_voc_gate);
         s->voc_band = 0.0f;
     }
+}
+
+void scene_engine_set_vocal_split(struct scene_state *s, const float *voc_split, int mask_bins, int probe_fresh)
+{
+    int i;
+    if (!s || !voc_split || !s->have_voc || mask_bins != s->mask_bins || mask_bins > SCENE_MASK_BINS_MAX) {
+        if (s) {
+            s->have_voc_split = 0;
+            s->probe_hold = 0;
+            s->probe_hops_left = 0;
+        }
+        return;
+    }
+    for (i = 0; i < mask_bins; i++) s->voc_split_row[i] = voc_split[i];
+    s->have_voc_split = 1;
+    if (probe_fresh) {
+        s->probe_hops_left = 2;
+    } else {
+        s->probe_hops_left = 0;
+        s->probe_hold = 0;
+    }
+}
+
+void scene_engine_clear_vocal_probe(struct scene_state *s)
+{
+    if (!s) return;
+    s->probe_hops_left = 0;
+    s->probe_hold = 0;
 }
 
 /* ----------------------------------------------------------------------------- one frame (_engine loop body)
@@ -718,7 +758,9 @@ static inline void output_quad(struct scene_state *s, const struct frame_scratch
          * semantics are available, independent of centre_on. */
         h_prot_amb = v4_sub(one, v4_mul(v4_s(0.35f), dp4));
         h_prot_air = v4_sub(one, v4_mul(v4_s(0.90f), dp4));
-        ev4 = s->have_voc ? v4_ld_n(s->e_voc + k, n) : zero;
+        ev4 = s->have_voc
+            ? v4_ld_n((s->height_use_trunk_voc ? s->e_voc_gate : s->e_voc) + k, n)
+            : zero;
         if (s->have_voc && s->mask_conf < 1.0f) ev4 = v4_mul(ev4, v4_s(s->mask_conf));
         if (s->have_voc) {
             const scene_v4 voc_c = v4_mul(ev4, commit_smoothstep(psi, 0.50f, 2.5f));
@@ -839,12 +881,16 @@ static void front_anchor(struct scene_state *s, const scene_cpx *XL, const scene
  * and off, like the trim's. */
 static void centre_vocal(struct scene_state *s, const scene_cpx *XL, const scene_cpx *XR)
 {
-    float voc_num = 0.0f, voc_den = 0.0f, oth_num = 0.0f, own_num = 0.0f;
+    float voc_num = 0.0f, voc_den = 0.0f, oth_num = 0.0f, own_num = 0.0f, confirm_num = 0.0f;
     const float conf = s->mask_conf;
+    const float *tx_row = s->have_voc_split ? s->voc_split_row : s->voc_row;
+    const int probe_ready = s->have_voc_split && s->centre_clean_matrix &&
+                            s->probe_hops_left > 0 && conf >= 1.0f;
     int k;
 
+    if (s->probe_hops_left > 0) s->probe_hops_left--;
     for (k = 0; k < s->F; k++) {
-        float v = s->voc_row[s->mbin[k]], ev = s->e_voc[k], psi, w, g, mr, mi;
+        float v = tx_row[s->mbin[k]], ev = s->e_voc[k], psi, w, g, mr, mi;
         const float gate_eff = s->gate_g;
         v = v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f;
         /* e_voc and e_voc_gate were already updated once before output_quad() so height synthesis
@@ -853,6 +899,7 @@ static void centre_vocal(struct scene_state *s, const scene_cpx *XL, const scene
             const float p = s->PL[k] + s->PR[k];
             voc_num += s->e_voc_gate[k] * p;
             voc_den += p;
+            confirm_num += v * p;
             oth_num += s->oth_row[s->mbin[k]] * p;
             own_num += s->own_row[s->mbin[k]] * p;
         }
@@ -897,6 +944,8 @@ static void centre_vocal(struct scene_state *s, const scene_cpx *XL, const scene
         }
     }
     s->voc_band = voc_den > 1e-12f ? voc_num / voc_den : 0.0f;
+    /* Strict closed-only 57-hop (304 ms) dwell: accumulate only while the gate is closed and enabled,
+     * never carrying pre-closure dwell across a closing edge. */
     if (s->gate_on && s->have_voc && conf >= 0.5f &&
         (!s->centre_clean_matrix || voc_den > 1e-12f)) {
         const float den = voc_den > 1e-12f ? voc_den : 1.0f;
@@ -910,15 +959,30 @@ static void centre_vocal(struct scene_state *s, const scene_cpx *XL, const scene
             s->e_sum += s->a_gate * (sum - s->e_sum);
         }
         if (s->gate_state) {
+            s->probe_hold = 0;
             if (s->e_dif < SCENE_GATE_SHUT_DIF && s->e_sum > SCENE_GATE_SHUT_SUM) {
-                if (++s->gate_cnt >= s->gate_enter) { s->gate_state = 0; s->gate_cnt = 0; }
+                if (++s->gate_cnt >= s->gate_enter) { s->gate_state = 0; s->gate_cnt = 0; s->probe_hold = 0; }
             } else s->gate_cnt = 0;
         } else {
+            if (probe_ready && voc_den > 1e-12f && confirm_num >= 0.5f * voc_den) {
+                if (s->probe_hold < 57) s->probe_hold++;
+            } else {
+                s->probe_hold = 0;
+            }
             if (s->e_dif > SCENE_GATE_LEAVE_DIF) {
-                if (++s->gate_cnt >= s->gate_leave) { s->gate_state = 1; s->gate_cnt = 0; }
+                if (++s->gate_cnt >= s->gate_leave) {
+                    s->gate_state = 1; s->gate_cnt = 0; s->probe_hold = 0; s->gate_open_slow++;
+                } else if (s->early_gate_on && s->have_voc_split && s->centre_clean_matrix &&
+                           s->probe_hold >= 57 &&
+                           s->e_dif > -SCENE_GATE_SHUT_DIF &&
+                           s->e_sum < SCENE_GATE_SHUT_SUM) {
+                    s->gate_state = 1; s->gate_cnt = 0; s->probe_hold = 0; s->gate_open_fast++;
+                }
             } else s->gate_cnt = 0;
         }
         s->gate_g += step > s->gate_slew ? s->gate_slew : (step < -s->gate_slew ? -s->gate_slew : step);
+    } else {
+        s->probe_hold = 0;
     }
 }
 
@@ -982,6 +1046,8 @@ void scene_engine_frame(struct scene_state *s, const scene_cpx *XL, const scene_
          * (like the centre trim in stereo_upmix.c, which the track change also ends) */
         s->gate_g = 1.0f; s->gate_state = 1; s->gate_cnt = 0; s->e_dif = 0.0f; s->e_sum = 0.0f;
         s->gate_seeded = 0;
+        s->probe_hold = 0;
+        s->probe_hops_left = 0;
         s->ht_warm_power = 0.0f; s->ht_warm_q = 0.0f; s->ht_copy_keep = 1.0f;
         s->pending_reset = 0;
     }
@@ -1099,12 +1165,16 @@ void scene_engine_frame(struct scene_state *s, const scene_cpx *XL, const scene_
      * reads the current hop regardless of centre_on (zero 5.33 ms lag, identical values for centre_vocal). */
     s->centre_on = s->have_voc && s->centre_frac > 0.0f;
     if (s->have_voc && s->mask_conf > 0.0f) {
+        const float *tx_row = s->have_voc_split ? s->voc_split_row : s->voc_row;
         for (k = 0; k < F; k++) {
-            float v = s->voc_row[s->mbin[k]];
+            const int mb = s->mbin[k];
+            float vg = s->voc_row[mb];
+            float vt = tx_row[mb];
             float ev = s->e_voc[k], eg = s->e_voc_gate[k];
-            v = v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f;
-            ev += (v > ev ? s->a_vatt : s->a_drel) * (v - ev);
-            eg += (v > eg ? s->a_datt : s->a_drel) * (v - eg);
+            vg = vg > 0.0f ? (vg < 1.0f ? vg : 1.0f) : 0.0f;
+            vt = vt > 0.0f ? (vt < 1.0f ? vt : 1.0f) : 0.0f;
+            ev += (vt > ev ? s->a_vatt : s->a_drel) * (vt - ev);
+            eg += (vg > eg ? s->a_datt : s->a_drel) * (vg - eg);
             s->e_voc[k] = ev;
             s->e_voc_gate[k] = eg;
         }
@@ -1143,7 +1213,7 @@ void scene_engine_frame(struct scene_state *s, const scene_cpx *XL, const scene_
     if (k < F) output_quad(s, &sc, &fc, XL, XR, wide, k, F - k);
     if (cfg->front_keep_db > 0.0f) front_anchor(s, XL, XR);
     if (s->centre_on) centre_vocal(s, XL, XR);
-    else s->voc_band = 0.0f;
+    else { s->voc_band = 0.0f; s->probe_hold = 0; s->probe_hops_left = 0; }
     if (cfg->bleed_cancel > 0.0f && s->blen == 0) {
         for (k = 0; k + 4 <= F; k += 4) bleed_cancel_quad(s, XL, XR, k, 4);
         if (k < F) bleed_cancel_quad(s, XL, XR, k, F - k);

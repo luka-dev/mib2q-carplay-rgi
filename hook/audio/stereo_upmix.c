@@ -1581,7 +1581,9 @@ static void spa_scene_mask_boundary(struct spa_stereo_upmix *state,
 {
     struct spa_stereo_upmix_runtime *rt = &state->_runtime;
     const struct spa_scene_mask_provider *provider = state->config.scene_mask_provider;
-    const float *voc = NULL;
+    const int clean_matrix = state->config.profile == SPA_UPMIX_PROFILE_CLEAR_512;
+    const float *voc = NULL, *voc_split = NULL;
+    int probe_fresh = 0;
     float bass, drum;
 
     *elig = *prot = NULL;
@@ -1592,15 +1594,19 @@ static void spa_scene_mask_boundary(struct spa_stereo_upmix *state,
             (void)provider->receive(provider->context, rt->_scene_mask_generation,
                                     &rt->_scene_mask_row);
             rt->_scene.mask_conf = 0.0f;
+            scene_engine_clear_vocal_probe(&rt->_scene);
             spa_scene_lfe_smooth(rt, 0.0f, 0.0f);
             if (--rt->_scene_mask_dsp_only_rem == 0u)
                 spa_scene_new_mask_stream_conf(state, 0.0f);
             return;
         }
         {
-            int got_row = provider->receive(provider->context, rt->_scene_mask_generation,
-                                            &rt->_scene_mask_row);
+            int got_row;
+            rt->_scene_mask_row.has_trunk_voc = 0u;
+            got_row = provider->receive(provider->context, rt->_scene_mask_generation,
+                                        &rt->_scene_mask_row);
             uint32_t row_late = 0u;
+            int32_t seq_newer = 0;
             int submitted;
 
             if (got_row) {
@@ -1614,6 +1620,7 @@ static void spa_scene_mask_boundary(struct spa_stereo_upmix *state,
                     got_row = 0; /* reject future, duplicate, out-of-order or >3-control obsolete rows */
                 } else {
                     row_late = (uint32_t)behind;
+                    seq_newer = newer;
                 }
             }
             if (got_row) {
@@ -1631,26 +1638,38 @@ static void spa_scene_mask_boundary(struct spa_stereo_upmix *state,
                 }
                 *elig = rt->_scene_mask_row.elig;
                 *prot = rt->_scene_mask_row.prot;
-                voc = rt->_scene_mask_row.voc;
-                {   /* the centre gate's rows (scene_mask_worker.h): post[3] and post[0..3] summed */
+                if (clean_matrix && rt->_scene_mask_row.has_trunk_voc) {
                     int i;
+                    voc = rt->_scene_mask_row.trunk_voc;
+                    voc_split = rt->_scene_mask_row.voc;
+                    probe_fresh = (row_late == 0u && seq_newer == 1 && rt->_scene.mask_conf >= 1.0f);
+                    for (i = 0; i < SMASK_BINS; i++) {
+                        rt->_scene_voc_other[i] = rt->_scene_mask_row.other[i];
+                        rt->_scene_voc_own[i] = rt->_scene_mask_row.trunk_own[i];
+                    }
+                } else {
+                    int i;
+                    voc = rt->_scene_mask_row.voc;
                     for (i = 0; i < SMASK_BINS; i++) {
                         rt->_scene_voc_other[i] = rt->_scene_mask_row.other[i];
                         rt->_scene_voc_own[i] = rt->_scene_mask_row.own[i];
                     }
                 }
                 spa_scene_lfe_smooth(rt, rt->_scene_mask_row.lfe_bass, rt->_scene_mask_row.lfe_drum);
-            } else if (rt->_scene_mask_primed_cnt >= 4u) {
-                uint32_t late;
-                float kappa;
-                if (rt->_scene_mask_age < 16u) rt->_scene_mask_age++;
-                late = rt->_scene_mask_age > 1u ? rt->_scene_mask_age - 1u : 0u;
-                kappa = 1.0f - (float)late * (1.0f / 3.0f);
-                if (kappa < 0.0f) kappa = 0.0f;
-                /* Never raise confidence on a missed row during recovery. */
-                if (kappa < rt->_scene.mask_conf)
-                    rt->_scene.mask_conf = kappa;
-                spa_scene_lfe_smooth(rt, 0.0f, 0.0f);
+            } else {
+                scene_engine_clear_vocal_probe(&rt->_scene);
+                if (rt->_scene_mask_primed_cnt >= 4u) {
+                    uint32_t late;
+                    float kappa;
+                    if (rt->_scene_mask_age < 16u) rt->_scene_mask_age++;
+                    late = rt->_scene_mask_age > 1u ? rt->_scene_mask_age - 1u : 0u;
+                    kappa = 1.0f - (float)late * (1.0f / 3.0f);
+                    if (kappa < 0.0f) kappa = 0.0f;
+                    /* Never raise confidence on a missed row during recovery. */
+                    if (kappa < rt->_scene.mask_conf)
+                        rt->_scene.mask_conf = kappa;
+                    spa_scene_lfe_smooth(rt, 0.0f, 0.0f);
+                }
             }
             if (!++rt->_scene_mask_sequence) rt->_scene_mask_sequence = 1u;
             if (rt->_scene_mask_primed_cnt < 8u) rt->_scene_mask_primed_cnt++;
@@ -1666,6 +1685,7 @@ static void spa_scene_mask_boundary(struct spa_stereo_upmix *state,
                     rt->_scene_mask_overload_trips++;
                     /* Fence in-flight work immediately and enter 94-control (~1 s) DSP-only cooldown. */
                     spa_scene_new_mask_stream_conf(state, 0.0f);
+                    scene_engine_clear_vocal_probe(&rt->_scene);
                     rt->_scene_mask_dsp_only_rem = 94u;
                     *elig = *prot = NULL;
                 }
@@ -1678,9 +1698,18 @@ static void spa_scene_mask_boundary(struct spa_stereo_upmix *state,
         } else if (!scene_mask_control(&rt->_scene_mask, rt->_scene_mask_acc, NULL, NULL)) return;
         *elig = split ? split->elig : rt->_scene_mask.elig;
         *prot = split ? split->prot : rt->_scene_mask.prot;
-        voc = split ? rt->_scene_vocnet_row : rt->_scene_mask.post[0];
-        {   /* the centre gate's rows (the in-process net runs right here): post[3] and the sum */
+        if (split && clean_matrix) {
             int i;
+            voc = split->trunk_voc;
+            voc_split = rt->_scene_vocnet_row;
+            probe_fresh = (rt->_scene.mask_conf >= 1.0f);
+            for (i = 0; i < SMASK_BINS; i++) {
+                rt->_scene_voc_other[i] = split->post[3][i];
+                rt->_scene_voc_own[i] = split->trunk_voc[i] + split->post[1][i] + split->post[2][i] + split->post[3][i];
+            }
+        } else {
+            int i;
+            voc = split ? rt->_scene_vocnet_row : rt->_scene_mask.post[0];
             for (i = 0; i < SMASK_BINS; i++) {
                 rt->_scene_voc_other[i] = split ? split->post[3][i] : rt->_scene_mask.post[3][i];
                 rt->_scene_voc_own[i] = split ? voc[i] + split->post[1][i] + split->post[2][i] + split->post[3][i] :
@@ -1695,6 +1724,10 @@ static void spa_scene_mask_boundary(struct spa_stereo_upmix *state,
         scene_engine_set_mask(&rt->_scene, *elig, *prot, SMASK_BINS);
         scene_engine_set_vocal(&rt->_scene, voc, rt->_scene_voc_other, rt->_scene_voc_own, SMASK_BINS,
                                state->config.scene_centre);
+        if (voc_split)
+            scene_engine_set_vocal_split(&rt->_scene, voc_split, SMASK_BINS, probe_fresh);
+        else
+            scene_engine_set_vocal_split(&rt->_scene, NULL, 0, 0);
     }
 }
 

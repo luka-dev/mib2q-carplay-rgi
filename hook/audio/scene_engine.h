@@ -200,6 +200,8 @@ struct scene_state {
                                                    * on a loud master the voice stays partly phantom so the centre bus holds (stereo_upmix.c, centre trim) */
     int       gate_on;                            /* the section gate on the centre move (1 after init; kept across resets; set by the caller):
                                                    * 0 = the move behaves as before the gate existed (bit-exact A/B) */
+    int       early_gate_on;                      /* clear_512 confirmed 304 ms early gate reopen when split vocal row is active (1 after init) */
+    int       height_use_trunk_voc;               /* 0 = height reads e_voc (split-H); 1 = height reads e_voc_gate (trunk-H replay A/B) */
     float     amb_uncold;                         /* 0 = amb+air follow cold_bin (NORMAL), 1 = startup ramp only (INTENSE) */
     float     place_commit;                       /* 0..1 INTENSE off-centre placement commitment (0 after init; kept across resets) */
     float     window[SCENE_NFFT];
@@ -243,12 +245,15 @@ struct scene_state {
     float     mask_conf;                          /* 0..1 mask freshness confidence (1 = fresh; decays on worker stalls) */
     /* centre (scene_engine_set_vocal): the centred lead vocal leaves L/R for C */
     float     voc_row[SCENE_MASK_BINS_MAX], oth_row[SCENE_MASK_BINS_MAX], own_row[SCENE_MASK_BINS_MAX];
+    float     voc_split_row[SCENE_MASK_BINS_MAX]; /* clear_512 learned split vocal row (C transfer, H, early confirm) */
     float     e_voc[SCENE_BINS], e_voc_gate[SCENE_BINS], ola_c[SCENE_RING + 4];
     /* the section gate on the centre move: band-level voc-minus-other contrast and ownership sum
      * (1 s EMA, seeded from the first control), the hysteresis latch and its counters, and the
      * slewed amount (all after PL, so scene_engine_reset_state() clears them with the rest) */
     float     gate_g, e_dif, e_sum, a_gate, gate_slew;
     int       gate_state, gate_cnt, gate_enter, gate_leave, gate_seeded;
+    int       have_voc_split, probe_hold, probe_hops_left;
+    uint32_t  gate_open_slow, gate_open_fast;
     float     centre_frac, voc_band; int have_voc, centre_on;
     scene_cpx ctrX[SCENE_BINS];
     float     dline[SCENE_DELAY_MAX][2]; int dpos, dlen; int delay_rear, delay_front;
@@ -293,6 +298,11 @@ void scene_engine_clear_mask(struct scene_state *s);
  * Not part of the Python reference. */
 void scene_engine_set_vocal(struct scene_state *s, const float *voc, const float *oth, const float *own,
                             int mask_bins, float frac);
+/* Dual-row clear_512 split vocal posterior (called after scene_engine_set_vocal with trunk rows):
+ * voc_split drives C transfer, rising-Mid preservation, height (unless height_use_trunk_voc=1),
+ * and the confirmed 304 ms early gate reopen.  probe_fresh=1 arms two scheduled hops; 0 clears probe_hold. */
+void scene_engine_set_vocal_split(struct scene_state *s, const float *voc_split, int mask_bins, int probe_fresh);
+void scene_engine_clear_vocal_probe(struct scene_state *s);
 
 /* One analysis frame: XL/XR = rfft of the sine-windowed 1024-sample frame t; writes the frame's
  * subL/subR (what leaves the front) and rearL/rearR (Ls/Rs) spectra into the state scratch.

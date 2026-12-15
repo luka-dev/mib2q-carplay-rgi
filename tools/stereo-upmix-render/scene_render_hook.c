@@ -193,6 +193,8 @@ int main(int argc, char **argv)
     float vocal_attack_ms = -1.0f;
     int mask_worker = 0;
     int height_enabled = -1;
+    int early_gate = -1;
+    int trunk_h = -1;
     static struct spa_scene_mask_worker worker;
     static struct spa_scene_mask_provider worker_provider;
 
@@ -253,17 +255,18 @@ int main(int argc, char **argv)
                 return 1;
             }
             blob_path = v;
-        } else if (!strcmp(a, "--voc-blob")) {               /* the vocal net (scene_voc.h, SCNSPLT1): one shared trunk and vocal tail */
+        } else if (!strcmp(a, "--voc-blob")) {               /* the vocal net (scene_voc.h, SCNSPLT1/SCNSPLT2): one shared trunk and vocal tail */
             static struct scene_voc vocnet;
-            static unsigned char vblob[SVOC_BLOB_BYTES + 1];
+            static unsigned char vblob[SVOC_BLOB_BYTES + 1] SMASK_ALIGN16;
             FILE *f = fopen(v, "rb");
             size_t got = f ? fread(vblob, 1, sizeof vblob, f) : 0;
 
             if (f) fclose(f);
             if (scene_voc_init(&vocnet, vblob, got) != 0) {
-                fprintf(stderr, "error: %s is not a %u-byte %s blob of this build's widths\n", v, (unsigned)SVOC_BLOB_BYTES, SVOC_MAGIC);
+                fprintf(stderr, "error: %s is not a valid SCNSPLT1/SCNSPLT2 blob of this build's widths\n", v);
                 return 1;
             }
+            blob_path = v;
             spa_stereo_upmix_config_set_scene_voc(&config, &vocnet);
         } else if (!strcmp(a, "--voc-one-shot")) {            /* after --voc-blob: the vocal net's run in one control (scene_voc.h) */
             if (!config.scene_voc || strcmp(v, "1")) goto usage;
@@ -324,6 +327,12 @@ int main(int argc, char **argv)
         } else if (!strcmp(a, "--mask-worker")) {
             if (x != 1.0f) goto usage;
             mask_worker = 1;
+        } else if (!strcmp(a, "--early-gate")) {
+            if (x != 0.0f && x != 1.0f) goto usage;
+            early_gate = (int)x;
+        } else if (!strcmp(a, "--trunk-h")) {
+            if (x != 0.0f && x != 1.0f) goto usage;
+            trunk_h = (int)x;
         } else {
             goto usage;
         }
@@ -353,6 +362,10 @@ int main(int argc, char **argv)
         scene_engine_set_vocal_attack_ms(&state._runtime._scene, vocal_attack_ms);
     if (status == SPA_STEREO_UPMIX_OK && height_enabled >= 0)
         spa_stereo_upmix_set_height_enabled(&state, height_enabled);
+    if (status == SPA_STEREO_UPMIX_OK && early_gate >= 0)
+        state._runtime._scene.early_gate_on = early_gate;
+    if (status == SPA_STEREO_UPMIX_OK && trunk_h >= 0)
+        state._runtime._scene.height_use_trunk_voc = trunk_h;
     if (status != SPA_STEREO_UPMIX_OK) {
         fprintf(stderr, "error: upmixer initialisation failed (%d)\n", status);
         return 1;
@@ -414,7 +427,8 @@ int main(int argc, char **argv)
             state.config.level == SPA_UPMIX_LEVEL_INTENSE ? "intense" : "normal");
     fprintf(stderr, "rendered %ld frames (%.3f s) mode=%s block=%ld latency=%d frames lfe=%s mask=%s "
             "front_q15=%u alpha=%.3f inst_alpha=%.3f inst_gamma=%.3f duck_depth=%.3f "
-            "rear_delay_ms=%.2f sigma_min=%.3f side_lp_hz=%.0f bleed_cancel=%.3f\n%s\n",
+            "rear_delay_ms=%.2f sigma_min=%.3f side_lp_hz=%.0f bleed_cancel=%.3f "
+            "gate_open_slow=%u gate_open_fast=%u\n%s\n",
             total, (double)total / 48000.0,
             state.config.backend == SPA_STEREO_UPMIX_SCENE ? "scene" : "off", block,
             state.config.backend == SPA_STEREO_UPMIX_SCENE ? (int)spa_stereo_upmix_scene_latency_frames(&state.config) : 0,
@@ -423,7 +437,9 @@ int main(int argc, char **argv)
             (double)state._runtime._scene.cfg.alpha, (double)state._runtime._scene.cfg.inst_alpha,
             (double)state.config.scene.inst_gamma, (double)state._runtime._scene.cfg.duck_depth,
             (double)state.config.scene.rear_delay_ms, (double)state.config.scene.sigma_min,
-            (double)state._runtime._scene.cfg.side_lp_hz, (double)state.config.scene.bleed_cancel, paths[1]);
+            (double)state._runtime._scene.cfg.side_lp_hz, (double)state.config.scene.bleed_cancel,
+            (unsigned)state._runtime._scene.gate_open_slow,
+            (unsigned)state._runtime._scene.gate_open_fast, paths[1]);
     return 0;
 
 usage:
@@ -431,6 +447,6 @@ usage:
             "[--alpha A] [--inst-alpha A] [--inst-gamma G] [--duck-depth D] [--rear-delay-ms MS] "
             "[--sigma-min S] [--side-lp-hz HZ] [--bleed-cancel K] [--front-keep-db DB] [--centre F] [--dynamics F] "
             "[--rear-floor-db DB] [--front-side-keep F] [--place-commit F] [--gate 0|1] [--lookahead 0..8] [--mask-blob masknet.bin] [--voc-blob vocnet.bin] "
-            "[--mask-rows rows.f32] [--guard-trace out.f32] [--gate-trace out.f32] [--vocal-attack 0..300] [--mask-worker 1] in.wav out.wav\n", argv[0]);
+            "[--mask-rows rows.f32] [--guard-trace out.f32] [--gate-trace out.f32] [--vocal-attack 0..300] [--mask-worker 1] [--early-gate 0|1] [--trunk-h 0|1] in.wav out.wav\n", argv[0]);
     return 2;
 }

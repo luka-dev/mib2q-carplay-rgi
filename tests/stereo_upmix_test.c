@@ -630,9 +630,108 @@ static void test_vocal_net_runtime_and_worker_row(void)
             assert(!memcmp(row.elig,elig[c-K],sizeof row.elig));
             assert(!memcmp(row.other,posts[c-K][3],sizeof row.other));
             assert(row.lfe_bass==lf[c-K][0] && row.lfe_drum==lf[c-K][1]);
-            for(k=0;k<SMASK_BINS;k++) assert(row.own[k]==row.voc[k]+posts[c-K][1][k]+posts[c-K][2][k]+posts[c-K][3][k]);
+            assert(row.has_trunk_voc==1u);
+            assert(!memcmp(row.trunk_voc,posts[c-K][0],sizeof row.trunk_voc));
+            for(k=0;k<SMASK_BINS;k++) {
+                assert(row.own[k]==row.voc[k]+posts[c-K][1][k]+posts[c-K][2][k]+posts[c-K][3][k]);
+                assert(row.trunk_own[k]==posts[c-K][0][k]+posts[c-K][1][k]+posts[c-K][2][k]+posts[c-K][3][k]);
+            }
         }
         spa_scene_mask_worker_stop(&worker);
+    }
+    /* SCNSPLT2 (CroppedSplitNet M16 & M24, K=0): frozen trunk parity, reset determinism, dual-row worker, bad-blob checks */
+    {
+        const uint32_t fhs[2] = {16u, 24u};
+        int fi;
+        for (fi = 0; fi < 2; fi++) {
+            const uint32_t fh = fhs[fi];
+            const size_t sz = SS2_BLOB_BYTES(fh);
+            uint32_t h2[7] = {SS_UCH, SS_UH, fh, SS2_GH, SS2_VH, 1u, 0u};
+            memcpy(bad, SS2_MAGIC, 8);
+            memcpy(bad + 8, h2, sizeof h2);
+            memcpy(bad + 36, blob + 36, sz - 36);
+            assert(scene_voc_init(&voc, bad, sz) == 0);
+            assert(voc.version == 2 && voc.m_fh == (int)fh && voc.late == 0);
+            for (c = 0; c < 20; c++) {
+                int have = scene_voc_control(&voc, input[c], rows[c]);
+                assert(have == (c >= 2));
+                if (!have) continue;
+                assert(!memcmp(voc.elig, elig[c], sizeof voc.elig));
+                assert(!memcmp(voc.trunk_voc, posts[c][0], sizeof voc.trunk_voc));
+                for (k = 1; k < 4; k++) assert(!memcmp(voc.post[k], posts[c][k], sizeof voc.post[k]));
+                assert(voc.lfe_bass == lf[c][0] && voc.lfe_drum == lf[c][1]);
+                for (k = 0; k < SMASK_BINS; k++) assert(isfinite(rows[c][k]) && rows[c][k] >= 0.0f && rows[c][k] <= 1.0f);
+                for (k = SS_MB; k < SMASK_BINS; k++) assert(rows[c][k] == posts[c][0][k]);
+            }
+            scene_voc_reset(&voc);
+            for (c = 0; c < 20; c++) {
+                float again[SMASK_BINS];
+                if (scene_voc_control(&voc, input[c], again)) assert(!memcmp(again, rows[c], sizeof again));
+            }
+            assert(scene_voc_init(&twin, bad, sz) == 0);
+            assert(spa_scene_mask_worker_start_voc(&worker, NULL, &twin, 1u, SPA_SCENE_MASK_WORKER_NO_THREAD) == 0);
+            prov = spa_scene_mask_worker_provider(&worker); prov->reset(prov->context, 9u);
+            for (c = 0; c < 20; c++) {
+                assert(prov->submit(prov->context, 9u, (uint32_t)c + 1u, input[c]));
+                assert(spa_scene_mask_worker_step(&worker) == 1);
+                if (!prov->receive(prov->context, 9u, &row)) continue;
+                assert(row.has_trunk_voc == 1u);
+                assert(!memcmp(row.voc, rows[c], sizeof row.voc));
+                assert(!memcmp(row.trunk_voc, posts[c][0], sizeof row.trunk_voc));
+                assert(!memcmp(row.elig, elig[c], sizeof row.elig));
+                for (k = 0; k < SMASK_BINS; k++)
+                    assert(row.trunk_own[k] == posts[c][0][k] + posts[c][1][k] + posts[c][2][k] + posts[c][3][k]);
+            }
+            spa_scene_mask_worker_stop(&worker);
+            assert(scene_voc_init(&twin, bad, sz - 4) != 0);
+            assert(scene_voc_init(&twin, bad + 1, sz) != 0); /* misaligned blob rejected */
+            { float nan_v = NAN; unsigned char saved[4]; memcpy(saved, bad + sz - 4, 4); memcpy(bad + sz - 4, &nan_v, 4); assert(scene_voc_init(&twin, bad, sz) != 0); memcpy(bad + sz - 4, saved, 4); }
+            h2[6] = 1u; memcpy(bad + 8, h2, sizeof h2); assert(scene_voc_init(&twin, bad, sz) != 0); /* K>0 rejected on v2 */
+            h2[6] = 0u; h2[2] = 20u; memcpy(bad + 8, h2, sizeof h2); assert(scene_voc_init(&twin, bad, sz) != 0);
+        }
+    }
+    /* Dual-row split->plain->split state transitions & strict closed-only 56->57 early-gate dwell */
+    {
+        static struct scene_state eng;
+        struct scene_config ecfg;
+        float elig_r[SMASK_BINS], prot_r[SMASK_BINS], zero_r[SMASK_BINS], one_r[SMASK_BINS];
+        scene_cpx XL[SCENE_BINS], XR[SCENE_BINS];
+        int hop;
+        scene_config_defaults(&ecfg);
+        assert(scene_engine_init(&eng, &ecfg) == 0);
+        eng.centre_clean_matrix = 1;
+        eng.early_gate_on = 1;
+        for (k = 0; k < SMASK_BINS; k++) { elig_r[k] = 0.0f; prot_r[k] = 1.0f; zero_r[k] = 0.0f; one_r[k] = 1.0f; }
+        /* 1. split -> plain -> split must never leave stale split active */
+        scene_engine_set_mask(&eng, elig_r, prot_r, SMASK_BINS);
+        scene_engine_set_vocal(&eng, zero_r, zero_r, zero_r, SMASK_BINS, 1.0f);
+        scene_engine_set_vocal_split(&eng, one_r, SMASK_BINS, 1);
+        assert(eng.have_voc_split == 1 && eng.probe_hops_left == 2);
+        scene_engine_set_vocal(&eng, zero_r, zero_r, zero_r, SMASK_BINS, 1.0f);
+        assert(eng.have_voc_split == 0 && eng.probe_hops_left == 0);
+        /* 2. Exact closed-only 56->57 transition: pre-closure dwell must NOT carry across close,
+         * and 56 closed hops keep gate closed while 57th closed hop opens via gate_open_fast */
+        memset(XL, 0, sizeof XL); memset(XR, 0, sizeof XR);
+        XL[20].re = XR[20].re = 1.0f; /* ~937 Hz centred tone in 220..6000 Hz */
+        eng.gate_state = 0; eng.gate_g = 0.0f; eng.gate_seeded = 1;
+        eng.e_dif = 0.30f; eng.e_sum = 0.80f; eng.gate_cnt = 0; eng.probe_hold = 0;
+        for (hop = 0; hop < 57; hop++) {
+            if ((hop & 1) == 0) {
+                scene_engine_set_vocal(&eng, one_r, zero_r, one_r, SMASK_BINS, 1.0f);
+                scene_engine_set_vocal_split(&eng, one_r, SMASK_BINS, 1);
+            }
+            scene_engine_frame(&eng, XL, XR, hop);
+            if (hop < 56) {
+                assert(eng.gate_state == 0 && eng.gate_open_fast == 0u && eng.probe_hold == hop + 1);
+            } else {
+                assert(eng.gate_state == 1 && eng.gate_open_fast == 1u && eng.probe_hold == 0);
+            }
+        }
+        /* Open state must never accumulate probe_hold */
+        scene_engine_set_vocal(&eng, one_r, zero_r, one_r, SMASK_BINS, 1.0f);
+        scene_engine_set_vocal_split(&eng, one_r, SMASK_BINS, 1);
+        scene_engine_frame(&eng, XL, XR, 58);
+        assert(eng.gate_state == 1 && eng.probe_hold == 0);
     }
     assert(scene_voc_init(&twin,blob,sizeof blob-4)!=0);
     memcpy(bad,blob,sizeof bad);bad[0]^=1;assert(scene_voc_init(&twin,bad,sizeof bad)!=0);
