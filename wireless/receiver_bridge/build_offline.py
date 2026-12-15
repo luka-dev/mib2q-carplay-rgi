@@ -13,7 +13,7 @@ import subprocess
 AUDI = Path(__file__).resolve().parents[4]
 REPO = Path(__file__).resolve().parents[2]
 OUT = REPO / "wireless/receiver_bridge/out"
-IMAGE = f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', '8.5')}"
+IMAGE = f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', 'latest')}"
 ARTIFACT = OUT / "libdio_receiver_bridge.offline.so"
 
 

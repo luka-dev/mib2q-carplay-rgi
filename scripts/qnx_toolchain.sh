@@ -25,7 +25,7 @@ resolve_qnx_rust_image() {
   if docker image inspect "qnx65-armv7-toolchain:rust" >/dev/null 2>&1; then
     printf '%s\n' "qnx65-armv7-toolchain:rust"
   else
-    printf '%s\n' "qnx65-armv7-toolchain:8.5-rust"
+    printf '%s\n' "qnx65-armv7-toolchain:latest"
   fi
 }
 

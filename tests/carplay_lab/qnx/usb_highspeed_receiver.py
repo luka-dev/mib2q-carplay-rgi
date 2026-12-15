@@ -24,7 +24,7 @@ def digest(path):
 
 def build():
     OUT.mkdir(parents=True, exist_ok=True)
-    qemu_capture.IMAGE = "qnx65-armv7-toolchain:8.5"
+    qemu_capture.IMAGE = "qnx65-armv7-toolchain:latest"
     image = SOURCE / "qemu_start_debug.bin"
     record = json.loads((SOURCE / "build-record.json").read_text())
     if digest(image) != record["output_sha256"]:

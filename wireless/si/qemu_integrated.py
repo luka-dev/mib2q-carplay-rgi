@@ -7,8 +7,8 @@ import zlib
 
 def extend(build, work, repo, payloads):
     audi=repo.parents[1];guest='/src/'+str(work.relative_to(repo))
-    c_image='qnx65-armv7-toolchain:'+os.environ.get('QNX_TOOLCHAIN_VARIANT','8.5')
-    rust_image=os.environ.get('QNX_RUST_IMAGE','qnx65-armv7-toolchain:8.5-rust')
+    c_image='qnx65-armv7-toolchain:'+os.environ.get('QNX_TOOLCHAIN_VARIANT','latest')
+    rust_image=os.environ.get('QNX_RUST_IMAGE','qnx65-armv7-toolchain:rust')
     def docker(command, rust=False):
         subprocess.run(['docker','run','--rm','--platform=linux/amd64','-v',f'{repo}:/src',
                         '-w','/src',rust_image if rust else c_image,

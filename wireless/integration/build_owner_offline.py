@@ -16,7 +16,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 OUT = HERE / "out"
-IMAGE = f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', '8.5')}"
+IMAGE = f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', 'latest')}"
 
 
 def docker_user_args() -> list[str]:

@@ -19,7 +19,7 @@ TOOLS = AUDI / "Tools"
 SDP = TOOLS / "qnx-65-sdp-docker"
 QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
 SYS = SDP / "sdp/target/qnx6/armle-v7"
-IMAGE = os.environ.get("QNX_RUST_IMAGE", "qnx65-armv7-toolchain:8.5-rust")
+IMAGE = os.environ.get("QNX_RUST_IMAGE", "qnx65-armv7-toolchain:rust")
 PROBE = DAEMON / "target/armv7-unknown-nto-qnx650/release/wifi-ie-qemu-probe"
 OUT = DAEMON / "out"
 

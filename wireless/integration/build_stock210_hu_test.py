@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[2]
 AUDI = REPO.parents[1]
 FW = AUDI / 'Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/advanced/MU1316-appimg'
 OUT = REPO / 'wireless/out/mhi2q-stock210-hu-test.tar'
-RUST_IMAGE = os.environ.get('QNX_RUST_IMAGE', 'qnx65-armv7-toolchain:8.5-rust')
+RUST_IMAGE = os.environ.get('QNX_RUST_IMAGE', 'qnx65-armv7-toolchain:rust')
 
 
 def digest(data: bytes) -> str:

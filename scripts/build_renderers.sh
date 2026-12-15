@@ -3,7 +3,7 @@
 #
 # Replaces the old VM-SSH recipe (root@192.168.64.16 + stock ntoarmv7-gcc 4.4.2).
 # Now uses the self-contained image `qnx65-armv7-toolchain`
-# (https://github.com/luka-dev/qnx65-armv7-toolchain, GCC 8.5). No VM required.
+# (https://github.com/luka-dev/qnx65-armv7-toolchain, GCC 15.3 / 8.5). No VM required.
 #
 #   ./scripts/build_renderers.sh            # build both renderers
 #   ./scripts/build_renderers.sh grid       # maneuver_render with -DCR_DEBUG_GRID

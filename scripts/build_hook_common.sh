@@ -24,8 +24,9 @@ carplay_build_hook() {
 
   OUTDIR_REL="${OUTDIR_REL:?carplay_build_hook: OUTDIR_REL must be set}"
 
-  local QNX_TOOLCHAIN_VARIANT
-  QNX_TOOLCHAIN_VARIANT="$(resolve_qnx_toolchain_variant)"
+  local _resolved_variant
+  _resolved_variant="$(resolve_qnx_toolchain_variant)"
+  local QNX_TOOLCHAIN_VARIANT="$_resolved_variant"
   case "$QNX_TOOLCHAIN_VARIANT" in
     latest|15|4.9|8.5) ;;
     *) echo "Invalid QNX_TOOLCHAIN_VARIANT=$QNX_TOOLCHAIN_VARIANT (latest|15|4.9|8.5)"; return 1 ;;
@@ -248,7 +249,7 @@ carplay_build_hook() {
     if [ "$HOOK_AUDIO" = "0" ]; then
         # Every interposer audio_hook.c owns: the QSA bridge, the AirPlay audio
         # format/stream seams, the /info property rail and the CQNXSoundIF seams.
-        grep -vE "^(snd_pcm_.*|AudioSessionGetSupported(Input|Output)Formats|AudioStreamPrepare|AudioStreamStop|AirTunesServer_EnsureCreated|AirPlayReceiverServerPlatformCopyProperty|_ZN3dio11CQNXSoundIF.*createMetadata.*)$" \
+        grep -vE "^(snd_pcm_.*|AudioSessionGetSupported(Input|Output)Formats|AudioStream(Prepare|Stop|SetAudioAvailabilityACKCallback)|AirTunesServer_EnsureCreated|AirPlayReceiverServerPlatformCopyProperty|_ZN3dio11CQNXSoundIF.*createMetadata.*)$" \
             /tmp/hook_exports_expected > /tmp/hook_exports_expected_noaudio
         mv /tmp/hook_exports_expected_noaudio /tmp/hook_exports_expected
     fi

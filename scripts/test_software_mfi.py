@@ -101,7 +101,7 @@ def main() -> int:
             qnx_build = [
                 "docker", "run", "--rm", "--platform=linux/amd64",
                 "-v", f"{ROOT.parents[1]}:/src", "-w", "/src/Patches/mhi2-carplay",
-                os.environ.get("QNX_RUST_IMAGE", "qnx65-armv7-toolchain:8.5-rust"), "/opt/rust/qnx-cargo", "build",
+                os.environ.get("QNX_RUST_IMAGE", "qnx65-armv7-toolchain:rust"), "/opt/rust/qnx-cargo", "build", "--frozen",
                 "--manifest-path", "/src/Patches/mhi2-carplay/wireless/daemon/Cargo.toml",
                 "--bin", "wireless-daemon"]
             run("qnx-default-build", qnx_build)

@@ -35,7 +35,7 @@ def run():
     cflite = firmware_bytes[0x4c000:0x63000]
     if fixture_bytes[0x4c000:0x63000] != cflite:
         raise RuntimeError("fixture CFLite/CFUtils code differs from reviewed stock firmware")
-    qemu_capture.IMAGE = "qnx65-armv7-toolchain:8.5"
+    qemu_capture.IMAGE = "qnx65-armv7-toolchain:latest"
     for name in ("startup-virt", "libstartup.a"):
         shutil.copyfile(snapshot / name, OUT / name)
     shutil.copyfile(ROOT / "hook/altscreen/receiver_runtime.h", OUT / "receiver_runtime.h")

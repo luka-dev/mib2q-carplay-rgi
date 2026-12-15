@@ -26,7 +26,7 @@ def measure(highspeed=False, exynos=False, interrupt_threshold=None, low_latency
         check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         check.bind(("127.0.0.1", PORT))
     OUT.mkdir(parents=True, exist_ok=True)
-    qemu_capture.IMAGE = "qnx65-armv7-toolchain:8.5"
+    qemu_capture.IMAGE = f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', 'latest')}"
     base = ROOT / "build/vphone-lab/qnx-network/qemu_start_debug.bin"
     if not base.is_file():
         raise RuntimeError("build the existing QNX laboratory image first")

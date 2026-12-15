@@ -124,7 +124,7 @@ def main():
     ap.add_argument("--images", required=True, type=Path, help="MU1316 split image directory")
     ap.add_argument("--firmware", required=True, type=Path, help="MU1316 extracted firmware root")
     ap.add_argument("--jdk", required=True, type=Path, help="JDK 8 home")
-    ap.add_argument("--toolchain", default="qnx65-armv7-toolchain:8.5")
+    ap.add_argument("--toolchain", default="qnx65-armv7-toolchain:latest")
     ap.add_argument("--kit", type=Path, default=DEFAULT_KIT)
     args = ap.parse_args()
     kit = args.kit.resolve()

@@ -11,19 +11,22 @@ Everything cross-compiles inside one Docker image family, `qnx65-armv7-toolchain
 ```bash
 git clone https://github.com/luka-dev/qnx65-armv7-toolchain
 cd qnx65-armv7-toolchain
-./host-scripts/qnx-run.sh build        # :8.5-full, also tagged :latest
-./host-scripts/qnx-run.sh build 4.9    # :4.9, only for QNX_TOOLCHAIN_VARIANT=4.9
+./host-scripts/qnx-run.sh build        # :latest (GCC 15.3.0 + binutils 2.47 + Go 1.27.5 + Rust nightly)
+./host-scripts/qnx-run.sh build 15     # :15, GCC 15.3.0 C/C++ only
+./host-scripts/qnx-run.sh build rust   # :rust, GCC 15.3.0 + Rust nightly
+./host-scripts/qnx-run.sh build 8.5    # :8.5, GCC 8.5.0 compat (only for QNX_TOOLCHAIN_VARIANT=8.5)
 ```
 
 The tag picks the compiler:
 
 | Tag | Compiler | Used by |
 |---|---|---|
-| `latest` | GCC 8.5.0 (`:latest` is the `8.5-full` image) | fallback for the hook and renderers |
-| `8.5` | GCC 8.5.0 + gas 2.38 | preferred local image for the hook and renderers |
-| `4.9` | GCC 4.9.4 + stock gas 2.19 | the hook, as the legacy baseline |
+| `latest` | GCC 15.3.0 + binutils 2.47 + Go 1.27.5 + Rust nightly | preferred default for the hook, renderers, wireless C tools, and Rust fallback |
+| `15` | GCC 15.3.0 + binutils 2.47 (C/C++ only) | fallback for the hook and renderers when `:latest` is not installed |
+| `rust` | GCC 15.3.0 + binutils 2.47 + Rust nightly (`libc-0.2.191`) | preferred default for the Rust wireless daemon (`QNX_RUST_IMAGE`) |
+| `8.5` | GCC 8.5.0 + binutils 2.47 | compat fallback (`QNX_TOOLCHAIN_VARIANT=8.5`) |
 
-The hook and renderers honor `QNX_TOOLCHAIN_VARIANT`. When it is unset, both prefer an installed `:8.5` image and fall back to `:latest`. The hook accepts `8.5`, `4.9` and `latest`. The wireless Rust daemon uses `QNX_RUST_IMAGE`, which defaults to `qnx65-armv7-toolchain:8.5-rust`. [Toolchain resolver](../../scripts/qnx_toolchain.sh)
+The hook and renderers honor `QNX_TOOLCHAIN_VARIANT`. When it is unset, both prefer an installed `:latest` image and fall back to `:15`, then `:8.5`. The hook accepts `latest`, `15`, `8.5` and legacy `4.9`. The wireless Rust daemon uses `QNX_RUST_IMAGE`, which prefers `qnx65-armv7-toolchain:rust` and falls back to `qnx65-armv7-toolchain:latest`. [Toolchain resolver](../../scripts/qnx_toolchain.sh)
 
 The BSP client libraries (`libscreen`, `libEGL`, `libGLESv2`, `libOmxCore`) export their API **only on the unit**, because the generic SDP does not have them. The renderer build therefore generates **import stubs**: the right symbol names with empty bodies, under the right SONAME, so the link resolves. It also links with `--allow-shlib-undefined`, which leaves each BSP library's own dependencies to be resolved on the unit at runtime.
 
@@ -118,7 +121,7 @@ All of these are validated as `0`/`1` in `build_hook_common.sh:54-66`, except th
 | `AUDIO_STATE_TRACE` | `0` | `1` sets `-DENABLE_STATE_TRACE=1`, a compact lifecycle trace; like `ALTSCREEN_PACE_TRACE=1` it compiles the normal hook log out (`-DENABLE_LOGGING=0`). It adds the trace-only HID export and checks the trace markers after the build. |
 | `ALTSCREEN_PACE_TRACE` | `0` | `1` sets `-DENABLE_ALTSCREEN_PACE_TRACE=1`, a stream-111 pacing trace. The markers are checked after the build. |
 | `LOG_RGD_PACKET_RAW` | `0` | `1` sets `-DRGD_TRACE_RAW_FULL=1`, which logs raw RGD packets. Not with a trace build. |
-| `QNX_TOOLCHAIN_VARIANT` | Installed `8.5`, otherwise `latest` | Overrides the C toolchain tag. |
+| `QNX_TOOLCHAIN_VARIANT` | Installed `latest`, otherwise `15`, then `8.5` | Overrides the C toolchain tag (`latest`, `15`, `8.5`, legacy `4.9`). |
 
 <a id="logging-options"></a>
 

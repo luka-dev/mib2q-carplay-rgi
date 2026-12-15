@@ -585,7 +585,7 @@ if __name__ == "__main__":
                     help="the unit's sysetsrv storage1.raw backup; its VW_Coding seeds DIAG_COD (stock SI image)")
     ap.add_argument("--kit", default=DEFAULT_KIT, type=Path)
     ap.add_argument("--out", type=Path, default=HERE.parents[2] / "build/mhi2q-lab/wired.ifs")
-    ap.add_argument("--toolchain", default="qnx65-armv7-toolchain:8.5")
+    ap.add_argument("--toolchain", default="qnx65-armv7-toolchain:latest")
     args = ap.parse_args()
     build(args.bsp, args.kit, args.out.resolve(), args.toolchain, args.mifs, args.ifs2,
           args.si_source if args.si_source and args.si_source.is_file() else None, args.unit_storage)

@@ -16,7 +16,7 @@ PREP_OUT = ROOT / "wireless/integration/out/carplay_install_prep"
 
 def main() -> None:
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    variant = os.environ.get("QNX_TOOLCHAIN_VARIANT", "8.5")
+    variant = os.environ.get("QNX_TOOLCHAIN_VARIANT", "latest")
     image = f"qnx65-armv7-toolchain:{variant}"
     for p in (OUT, PREP_OUT):
         if p.exists():

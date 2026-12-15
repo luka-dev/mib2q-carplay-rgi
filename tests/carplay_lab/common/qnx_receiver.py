@@ -305,7 +305,7 @@ def build(image: str, pairing: bool = False, media: bool = False, software_mfi: 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("build", "start", "stop", "status", "info"))
-    parser.add_argument("--image", default="qnx65-armv7-toolchain:8.5")
+    parser.add_argument("--image", default="qnx65-armv7-toolchain:latest")
     parser.add_argument("--transport", choices=("user", "socket", "vmnet", "linux"), default="user")
     parser.add_argument("--trace-network", action="store_true", help="start the owned diagnostic QEMU with bounded TCP/USB stage timestamps")
     parser.add_argument("--lab-dir", type=Path, help="receiver artifacts inside the owned build tree")

@@ -40,7 +40,7 @@ ESO_LIB = FW / "MU1316-appimg/eso/lib"
 PRODUCTION = FW / "MU1316-system/etc/eso/production"
 EMS_TABLES = FW / "MU1316-appimg/eso/ems_tables"
 WORK = REPO / "build/install-prep-qemu"
-IMAGE = "qnx65-armv7-toolchain:" + os.environ.get("QNX_TOOLCHAIN_VARIANT", "8.5")
+IMAGE = "qnx65-armv7-toolchain:" + os.environ.get("QNX_TOOLCHAIN_VARIANT", "latest")
 SDP_LIB = "/opt/qnx650/target/qnx6/armle-v7/lib"
 
 CONMAN_PARTITION = 0x3F57B91D  # 1062713629

@@ -56,7 +56,7 @@ def main():
     run('python3','wireless/integration/build_owner_offline.py','--stock210','--property-handoff')
     run('python3','wireless/integration/build_launch_candidate.py','--stock210','--property-handoff','--si-owned')
     run('docker','run','--rm','--platform=linux/amd64','-v',f'{ROOT.parents[1]}:/src',
-        '-w','/src/Patches/mhi2-carplay',os.environ.get('QNX_RUST_IMAGE','qnx65-armv7-toolchain:8.5-rust'),
+        '-w','/src/Patches/mhi2-carplay',os.environ.get('QNX_RUST_IMAGE','qnx65-armv7-toolchain:rust'),
         '/opt/rust/qnx-cargo','build','--manifest-path','/src/Patches/mhi2-carplay/wireless/daemon/Cargo.toml',
         '--bin','wireless-daemon')
     run('python3','wireless/si/test_qemu_vehicle_providers.py')
@@ -86,7 +86,7 @@ def main():
                 assert record['build']['payloads'][key]['sha256']==digest(path.read_bytes()), f'integrated payload differs: {key}'
             integrated.append((fault,work))
     run('docker','run','--rm','--platform=linux/amd64','-v',f'{ROOT}:/src',
-        '-w','/src',f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', '8.5')}",'arm-unknown-nto-qnx6.5.0eabi-gcc',
+        '-w','/src',f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', 'latest')}",'arm-unknown-nto-qnx6.5.0eabi-gcc',
         '-std=c99','-Wall','-Wextra','-Werror','wireless/si/si_control_client.c','wireless/si/si_wire.c',
         '-lsocket','-o','build/si-wireless-stage2/si_control_client')
     paths={

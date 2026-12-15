@@ -57,13 +57,13 @@ flowchart LR
 
 ## 🔧 Build and baseline
 
-The C image is `qnx65-armv7-toolchain:latest`. Rust callers use the explicit
-`qnx65-armv7-toolchain:8.5-rust` image, overridable by `QNX_RUST_IMAGE`; `latest`
-may be C-only. To reproduce the Rust image in the sibling toolchain repository:
+The C image is `qnx65-armv7-toolchain:latest` (GCC 15.3.0 + binutils 2.47). Rust callers use
+`qnx65-armv7-toolchain:rust` (or `:latest`), overridable by `QNX_RUST_IMAGE`. To build the
+images in the sibling toolchain repository:
 
 ```sh
-docker build --platform=linux/amd64 --target with-rust --build-arg BASE=base-8.5 \
-  -t qnx65-armv7-toolchain:8.5-rust .
+./host-scripts/qnx-run.sh build        # :latest (GCC 15.3.0 + Go 1.27.5 + Rust nightly)
+./host-scripts/qnx-run.sh build rust   # :rust (GCC 15.3.0 + Rust nightly)
 ```
 
 Without arguments the kit contains empty identity/AP fields and a pending

@@ -42,7 +42,7 @@ def extend(buildfile: str, work: Path, fw: Path, repo: Path, payloads: dict,
                '/src/wireless/si/si_qemu_hmi.c '
                '/src/wireless/si/si_qemu_network.c '
                + ('/src/wireless/si/si_qemu_audio.c ' if integrated else '') + '-lsocket')
-    toolchain = 'qnx65-armv7-toolchain:' + os.environ.get('QNX_TOOLCHAIN_VARIANT', '8.5')
+    toolchain = 'qnx65-armv7-toolchain:' + os.environ.get('QNX_TOOLCHAIN_VARIANT', 'latest')
     subprocess.run(['docker', 'run', '--rm', '--platform=linux/amd64',
                     '-v', f'{audi}:/audi', '-v', f'{repo}:/src',
                     toolchain, 'bash', '-c', command], check=True)

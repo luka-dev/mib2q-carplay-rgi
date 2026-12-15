@@ -22,7 +22,7 @@ from tests.carplay_lab.common import qnx_receiver
 from tests.carplay_lab.qnx import qemu_capture as capture
 
 OUT = lab.OUT / "qnx-wireless-native"
-RUST_IMAGE = "qnx65-armv7-toolchain:8.5-rust"
+RUST_IMAGE = os.environ.get("QNX_RUST_IMAGE", "qnx65-armv7-toolchain:rust")
 
 
 def build(*, paired_altscreen: bool = False, hook_file: Path | None = None,
@@ -162,7 +162,7 @@ def build(*, paired_altscreen: bool = False, hook_file: Path | None = None,
 
     qnx_receiver.network_manifest, capture.docker = manifest, docker
     try:
-        qnx_receiver.build("qnx65-armv7-toolchain:8.5", pairing=True, media=True, software_mfi=True,
+        qnx_receiver.build(f"qnx65-armv7-toolchain:{os.environ.get('QNX_TOOLCHAIN_VARIANT', 'latest')}", pairing=True, media=True, software_mfi=True,
                            request_ui=True, request_ui_maps=not audio, request_ui_music=audio,
                            capture_video=True, capture_video_long=capture_video_long, input_control=True, clock_realtime=True,
                            paired_altscreen=paired_altscreen, capture_only_altscreen=paired_altscreen,hook_file=hook_file)

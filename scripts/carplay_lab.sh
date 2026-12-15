@@ -30,7 +30,7 @@ case "$action" in
                 if [[ "$option" == --paired-altscreen ]]; then
                     source scripts/build_hook_common.sh
                     OUTDIR_REL=build/wireless-alt-qemu HOOK_WIRELESS=1 HOOK_AUDIO=0 \
-                        WIRELESS_ALT_QEMU=1 QNX_TOOLCHAIN_VARIANT=8.5 carplay_build_hook
+                        WIRELESS_ALT_QEMU=1 QNX_TOOLCHAIN_VARIANT="${QNX_TOOLCHAIN_VARIANT:-latest}" carplay_build_hook
                     break
                 fi
             done
@@ -59,8 +59,8 @@ case "$action" in
             if [[ "$option" == --pacing-only || "$option" == --capture-memory ]]; then capture_args=(); fi
         done
         OUTDIR_REL=build/wireless-alt-qemu HOOK_WIRELESS=1 HOOK_AUDIO=0 \
-            WIRELESS_ALT_QEMU=1 QNX_TOOLCHAIN_VARIANT=8.5 carplay_build_hook
-        exec env QNX_TOOLCHAIN_VARIANT=8.5 python3 -m tests.carplay_lab.common.qnx_receiver \
+            WIRELESS_ALT_QEMU=1 QNX_TOOLCHAIN_VARIANT="${QNX_TOOLCHAIN_VARIANT:-latest}" carplay_build_hook
+        exec env QNX_TOOLCHAIN_VARIANT="${QNX_TOOLCHAIN_VARIANT:-latest}" python3 -m tests.carplay_lab.common.qnx_receiver \
             build --lab-dir "$qnx_dir" --pairing --media --software-mfi \
             --request-ui "${capture_args[@]}" --paired-altscreen "$@" ;;
     qnx-start|qnx-stop|qnx-status|qnx-info)

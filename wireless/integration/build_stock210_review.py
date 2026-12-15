@@ -27,7 +27,7 @@ def main():
     run('python3','wireless/integration/build_owner_offline.py','--stock210','--property-handoff')
     run('python3','wireless/integration/build_launch_candidate.py','--stock210','--property-handoff')
     run('docker','run','--rm','--platform=linux/amd64','-v',f'{AUDI}:/src',
-        '-w','/src/Patches/mhi2-carplay',os.environ.get('QNX_RUST_IMAGE','qnx65-armv7-toolchain:8.5-rust'),
+        '-w','/src/Patches/mhi2-carplay',os.environ.get('QNX_RUST_IMAGE','qnx65-armv7-toolchain:rust'),
         '/opt/rust/qnx-cargo','build','-q','--manifest-path','wireless/daemon/Cargo.toml',
         '--bin','wireless-daemon')
     files={

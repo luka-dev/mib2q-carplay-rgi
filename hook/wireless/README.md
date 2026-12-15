@@ -52,10 +52,10 @@ production receiver bridge (`wireless/receiver_bridge`, formerly the separate
 straight through to the stock symbol unless `CARPLAY_DIO_OWNER_MODE=wireless`,
 so the same library is the only DIO preload for wired and wireless. `HOOK_AUDIO=0` can isolate control testing.
 To build just the pairing archive, run this from the repository root with
-Python 3, Docker and the local `qnx65-armv7-toolchain:8.5` image:
+Python 3, Docker and the local `qnx65-armv7-toolchain:latest` image:
 
 ```sh
-QNX_TOOLCHAIN_VARIANT=8.5 python3 hook/wireless/build_pairing.py
+python3 hook/wireless/build_pairing.py
 ```
 
 The builder compiles the pairing subset of `wireless/vendor/carplay/sdk/AccessorySDK/` and the QNX
