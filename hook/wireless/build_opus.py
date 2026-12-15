@@ -18,7 +18,7 @@ def build():
         temporary.replace(archive)
     if hashlib.sha256(archive.read_bytes()).hexdigest()!=SHA256:raise RuntimeError('Opus source SHA-256 mismatch')
     variant=os.environ.get('QNX_TOOLCHAIN_VARIANT','latest')
-    if variant not in ('latest','4.9','8.5'):raise ValueError('invalid QNX toolchain variant')
+    if variant not in ('latest','15','4.9','8.5'):raise ValueError('invalid QNX toolchain variant')
     image=f'qnx65-armv7-toolchain:{variant}'
     image_id=subprocess.check_output(['docker','image','inspect','--format','{{.Id}}',image],text=True).strip()
     record={'version':VERSION,'source_sha256':SHA256,'toolchain':variant,'image_id':image_id,

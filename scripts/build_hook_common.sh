@@ -27,8 +27,8 @@ carplay_build_hook() {
   local QNX_TOOLCHAIN_VARIANT
   QNX_TOOLCHAIN_VARIANT="$(resolve_qnx_toolchain_variant)"
   case "$QNX_TOOLCHAIN_VARIANT" in
-    latest|4.9|8.5) ;;
-    *) echo "Invalid QNX_TOOLCHAIN_VARIANT=$QNX_TOOLCHAIN_VARIANT (latest|4.9|8.5)"; return 1 ;;
+    latest|15|4.9|8.5) ;;
+    *) echo "Invalid QNX_TOOLCHAIN_VARIANT=$QNX_TOOLCHAIN_VARIANT (latest|15|4.9|8.5)"; return 1 ;;
   esac
   IMG="qnx65-armv7-toolchain:$QNX_TOOLCHAIN_VARIANT"
   OUT="$PROJECT_DIR/$OUTDIR_REL/libcarplay_hook.so"

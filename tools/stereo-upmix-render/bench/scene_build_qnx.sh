@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Cross-build scene_engine_bench (or, with --bench mask, scene_mask_bench) the way the hook is built:
-# the hook's C flags (scripts/apac_flags.sh, -O2), -mfpu=neon without vfpv4 (no fused
-# multiply-add), softfp, -Werror on every file.
-# SCENE_CFLAGS_EXTRA adds flags (e.g. "-O3 -fno-math-errno" to try the upmix DSP flags).
+# the hook's C flags (scripts/apac_flags.sh + UPMIX_DSP_CFLAGS by default), -mfpu=neon without vfpv4
+# (no fused multiply-add), softfp, -Werror on every file.
+# SCENE_CFLAGS_EXTRA overrides UPMIX_DSP_CFLAGS (set SCENE_CFLAGS_EXTRA="" for plain -O2).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,7 +14,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --variant) VARIANT="${2:?missing QNX toolchain variant}"; shift 2 ;;
         --bench) BENCH="${2:?missing bench}"; shift 2 ;;
-        *) echo "usage: $0 [--variant latest|4.9|8.5] [--bench engine|mask]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--variant latest|15|4.9|8.5] [--bench engine|mask]" >&2; exit 2 ;;
     esac
 done
 case "$BENCH" in
@@ -30,6 +30,7 @@ docker image inspect "$IMAGE" >/dev/null 2>&1 || {
 }
 
 . "$ROOT/scripts/apac_flags.sh"
+DSP_EXTRA="${SCENE_CFLAGS_EXTRA-$UPMIX_DSP_CFLAGS}"
 
 docker run --rm --platform=linux/amd64 \
     -v "$ROOT":/src -w /src "$IMAGE" bash -c '
@@ -43,7 +44,7 @@ OUT=build/'"$OUTDIR"'/qnx-"'"$VARIANT"'"
 BIN='"$BIN"'
 rm -rf "$OUT"
 mkdir -p "$OUT"
-CFLAGS="'"$APAC_CFLAGS_NOINC"' -fPIC -D__QNX__ -mfpu=neon -mfloat-abi=softfp -Ihook/audio '"${SCENE_CFLAGS_EXTRA:-}"'"
+CFLAGS="'"$APAC_CFLAGS_NOINC"' -fPIC -D__QNX__ -mfpu=neon -mfloat-abi=softfp -Ihook/audio '"$DSP_EXTRA"'"
 
 OBJS=""
 for f in '"$SRCS"'; do

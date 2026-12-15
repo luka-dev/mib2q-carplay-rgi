@@ -36,8 +36,8 @@ def main():
         # Hash sources AND headers; never reuse a stale archive after a private
         # wrapper, SDK header or build-flag change. Pin the actual Docker image.
         variant = os.getenv('QNX_TOOLCHAIN_VARIANT', 'latest')
-        if variant not in ('latest', '4.9', '8.5'):
-            raise SystemExit('Invalid QNX_TOOLCHAIN_VARIANT (latest|4.9|8.5)')
+        if variant not in ('latest', '15', '4.9', '8.5'):
+            raise SystemExit('Invalid QNX_TOOLCHAIN_VARIANT (latest|15|4.9|8.5)')
         image = f'qnx65-armv7-toolchain:{variant}'
         image_id = run('docker', 'image', 'inspect', '--format={{.Id}}', image,
                        capture_output=True).stdout.strip()

@@ -29,10 +29,12 @@ $APAC_CXX_NORUNTIME $APAC_CXX_CODEGEN"
 APAC_CFLAGS_NOINC="-O2 -g -std=gnu99 -Wall -Wextra -fdata-sections -ffunction-sections"
 
 # The stereo upmix DSP (the per-period realtime work).  -O3 and -fno-math-errno
-# change no result: no -ffast-math, so nothing is reassociated, and without
-# errno sqrtf is a bare vsqrt.  Measured bit-identical and -6.9% instructions
-# in tools/stereo-upmix-render/bench.  No -mfpu=neon-vfpv4: fused multiply-add
-# changes the arithmetic.  The hook and the bench both compile these files so.
+# stay free of -ffast-math / -mfpu=neon-vfpv4 (no reassociation or FMA drift).
+# --param=max-inline-insns-single=500 restores output_quad inlining under GCC 15.3
+# (-8.2% instructions vs plain -O3) and -fno-schedule-insns avoids Q-register
+# spills around the NEON vrecpeq/vrsqrteq Newton-Raphson kernels in scene_simd.h
+# (-81% static vdiv.f32, -91% static vsqrt.f32 on ARMv7).  The hook and the bench
+# both compile these files with these flags.
 UPMIX_DSP_SRCS="audio/stereo_upmix.c audio/soundcheck.c \
 audio/scene_engine_math.c audio/scene_clusters.c audio/scene_engine.c audio/scene_mask.c audio/scene_voc.c audio/scene_mask_worker.c"
-UPMIX_DSP_CFLAGS="-O3 -fno-math-errno"
+UPMIX_DSP_CFLAGS="-O3 -fno-math-errno --param=max-inline-insns-single=500 -fno-schedule-insns"
