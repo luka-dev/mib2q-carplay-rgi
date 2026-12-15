@@ -78,10 +78,13 @@ struct spa_scene_mask_worker_stats {
     uint32_t stale_discarded;  /* jobs or rows of a generation the audio thread had already left */
     uint32_t superseded;       /* completed rows dropped because a newer one was ready at the same receive */
     uint32_t resets;
+    uint32_t discontinuities;  /* sequence gaps caught on the worker (GRU/history cleanly reset) */
 };
 
 /* Fields are public so the hook can embed the complete object (the net is 193 KB) without a heap
  * allocation.  Callers must treat every field except provider as private. */
+enum { SPA_SMW_RESULT_SLOTS = 4 };
+
 struct spa_scene_mask_worker {
     pthread_t _thread;
     pthread_mutex_t _wake_lock;
@@ -91,8 +94,9 @@ struct spa_scene_mask_worker {
     float _voc_row[SMASK_BINS];
     struct spa_scene_mask_provider provider;
     struct spa_scene_mask_job _jobs[2];
-    struct spa_scene_mask_result _results[2];
+    struct spa_scene_mask_result _results[SPA_SMW_RESULT_SLOTS];
     uint32_t _active_generation;        /* worker thread only */
+    uint32_t _last_sequence;            /* worker thread only: detects dropped/skipped controls */
     volatile uint32_t _stop;
     volatile uint32_t _started;
     volatile uint32_t _requested_generation;
@@ -106,7 +110,9 @@ struct spa_scene_mask_worker {
     volatile uint32_t _stale_discarded;
     volatile uint32_t _superseded;
     volatile uint32_t _resets;
+    volatile uint32_t _discontinuities;
     int _priority;
+    int _use_monotonic;
 };
 
 /* No thread: the caller drives spa_scene_mask_worker_step() itself (deterministic tests, the bench). */

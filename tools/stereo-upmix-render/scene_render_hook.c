@@ -110,15 +110,16 @@ static long open_stereo_wav(FILE *f)
     return -1;
 }
 
-/* Plain WAVE_FORMAT_PCM header, 6 channels: what scene_upmix.write_wav6 writes. */
-static int write_wav6_header(FILE *f, uint32_t frames)
+/* Plain WAVE_FORMAT_PCM header, 6 or 8 channels (6ch matches scene_upmix.write_wav6). */
+static int write_wav_header(FILE *f, uint32_t frames, uint16_t channels)
 {
     uint8_t h[44];
-    const uint32_t bytes = frames * 12u;
+    const uint16_t align = (uint16_t)(channels * 2u);
+    const uint32_t bytes = frames * (uint32_t)align;
 
     memcpy(h, "RIFF", 4); wr32(h + 4, bytes + 36u); memcpy(h + 8, "WAVEfmt ", 8);
-    wr32(h + 16, 16); wr16(h + 20, 1); wr16(h + 22, 6); wr32(h + 24, 48000);
-    wr32(h + 28, 48000u * 12u); wr16(h + 32, 12); wr16(h + 34, 16);
+    wr32(h + 16, 16); wr16(h + 20, 1); wr16(h + 22, channels); wr32(h + 24, 48000);
+    wr32(h + 28, 48000u * (uint32_t)align); wr16(h + 32, align); wr16(h + 34, 16);
     memcpy(h + 36, "data", 4); wr32(h + 40, bytes);
     return fwrite(h, 1, sizeof h, f) == sizeof h;
 }
@@ -179,9 +180,9 @@ int main(int argc, char **argv)
 {
     static struct spa_stereo_upmix state;          /* 700 KB: never on the stack */
     static uint8_t in_bytes[SPA_STEREO_UPMIX_MAX_FRAMES * 4];
-    static uint8_t out_bytes[SPA_STEREO_UPMIX_MAX_FRAMES * 12];
+    static uint8_t out_bytes[SPA_STEREO_UPMIX_MAX_FRAMES * 16];
     static int16_t pcm2[SPA_STEREO_UPMIX_MAX_FRAMES * 2];
-    static int16_t pcm6[SPA_STEREO_UPMIX_MAX_FRAMES * 6];
+    static int16_t pcm_out[SPA_STEREO_UPMIX_MAX_FRAMES * 8];
     static struct scene_mask_weights blob;
     struct spa_stereo_upmix_config config;
     const char *blob_path = NULL;
@@ -191,6 +192,7 @@ int main(int argc, char **argv)
     int i, n_paths = 0, status, vehicle = 0;
     float vocal_attack_ms = -1.0f;
     int mask_worker = 0;
+    int height_enabled = -1;
     static struct spa_scene_mask_worker worker;
     static struct spa_scene_mask_provider worker_provider;
 
@@ -219,6 +221,18 @@ int main(int argc, char **argv)
             if (!strcmp(v, "off")) config.level = SPA_UPMIX_LEVEL_OFF;
             else if (!strcmp(v, "normal")) config.level = SPA_UPMIX_LEVEL_NORMAL;
             else if (!strcmp(v, "intense")) config.level = SPA_UPMIX_LEVEL_INTENSE;
+            else goto usage;
+        } else if (!strcmp(a, "--profile")) {
+            if (!strcmp(v, "stock_51")) spa_stereo_upmix_config_set_profile(&config, SPA_UPMIX_PROFILE_STOCK_51);
+            else if (!strcmp(v, "clear_512")) spa_stereo_upmix_config_set_profile(&config, SPA_UPMIX_PROFILE_CLEAR_512);
+            else goto usage;
+        } else if (!strcmp(a, "--channels")) {
+            if (!strcmp(v, "6")) spa_stereo_upmix_config_set_output_channels(&config, 6u);
+            else if (!strcmp(v, "8")) spa_stereo_upmix_config_set_output_channels(&config, 8u);
+            else goto usage;
+        } else if (!strcmp(a, "--height")) {
+            if (!strcmp(v, "0")) height_enabled = 0;
+            else if (!strcmp(v, "1")) height_enabled = 1;
             else goto usage;
         } else if (!strcmp(a, "--lfe")) {
             if (!strcmp(v, "assist")) spa_stereo_upmix_config_set_lfe(&config, 1);
@@ -337,12 +351,15 @@ int main(int argc, char **argv)
     status = spa_stereo_upmix_init(&state, &config);
     if (status == SPA_STEREO_UPMIX_OK && vocal_attack_ms >= 0.0f)
         scene_engine_set_vocal_attack_ms(&state._runtime._scene, vocal_attack_ms);
+    if (status == SPA_STEREO_UPMIX_OK && height_enabled >= 0)
+        spa_stereo_upmix_set_height_enabled(&state, height_enabled);
     if (status != SPA_STEREO_UPMIX_OK) {
         fprintf(stderr, "error: upmixer initialisation failed (%d)\n", status);
         return 1;
     }
+    const uint16_t out_ch = (uint16_t)state.config.output_channels;
     out = fopen(paths[1], "wb");
-    if (!out || !write_wav6_header(out, (uint32_t)total)) {
+    if (!out || !write_wav_header(out, (uint32_t)total, out_ch)) {
         fprintf(stderr, "error: cannot create %s: %s\n", paths[1], strerror(errno));
         return 1;
     }
@@ -351,7 +368,7 @@ int main(int argc, char **argv)
 
         if (fread(in_bytes, 4, frames, in) != frames) { fprintf(stderr, "error: WAV data truncated\n"); return 1; }
         for (s = 0; s < frames * 2; s++) pcm2[s] = (int16_t)rd16(in_bytes + 2 * s);
-        status = spa_stereo_upmix_process_s16(&state, pcm2, frames, pcm6, frames);
+        status = spa_stereo_upmix_process_s16(&state, pcm2, frames, pcm_out, frames);
         if (status != SPA_STEREO_UPMIX_OK) { fprintf(stderr, "error: upmixer failed (%d)\n", status); return 1; }
         if (trace_file) {
             const float rec[7] = { state._runtime._guard_reduction[0],
@@ -379,8 +396,8 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
-        for (s = 0; s < frames * 6; s++) wr16(out_bytes + 2 * s, (uint16_t)pcm6[s]);
-        if (fwrite(out_bytes, 12, frames, out) != frames) { fprintf(stderr, "error: cannot write %s\n", paths[1]); return 1; }
+        for (s = 0; s < frames * out_ch; s++) wr16(out_bytes + 2 * s, (uint16_t)pcm_out[s]);
+        if (fwrite(out_bytes, (size_t)out_ch * 2u, frames, out) != frames) { fprintf(stderr, "error: cannot write %s\n", paths[1]); return 1; }
         done += (long)frames;
     }
     if (fclose(out)) { fprintf(stderr, "error: cannot finish %s\n", paths[1]); return 1; }

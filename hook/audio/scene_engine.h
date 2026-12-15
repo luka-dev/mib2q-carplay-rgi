@@ -51,7 +51,11 @@
 #define SCENE_RING          (4 * SCENE_NFFT)          /* overlap-add ring, pad-index space */
 #define SCENE_DELAY_MAX     2400                      /* 50 ms of signed rear/front delay */
 #define SCENE_HEIGHT_DELAY_L 317                      /* 6.60 ms Haas pre-delay for TFL (prime) */
-#define SCENE_HEIGHT_DELAY_R 353                      /* 7.35 ms Haas pre-delay for TFR (prime, +0.75 ms spread) */
+#define SCENE_HEIGHT_DELAY_R 431                      /* 8.98 ms Haas pre-delay for TFR (prime, +2.38 ms spread) */
+#define SCENE_HEIGHT_AP1_L   89                       /* 1.85 ms Schroeder all-pass 1 on TFL (prime) */
+#define SCENE_HEIGHT_AP2_L   197                      /* 4.10 ms Schroeder all-pass 2 on TFL (prime) */
+#define SCENE_HEIGHT_AP1_R   113                      /* 2.35 ms Schroeder all-pass 1 on TFR (prime) */
+#define SCENE_HEIGHT_AP2_R   229                      /* 4.77 ms Schroeder all-pass 2 on TFR (prime) */
 #define SCENE_MAX_BLOCK     1024                      /* frames per push (the hook's packet) */
 #define SCENE_RAMP_HOPS     32
 #define SCENE_ANCHOR_BANDS  3                         /* hp_hz..600, 600..1900, 1900..6000 Hz */
@@ -182,7 +186,10 @@ struct scene_state {
     int       anc_band[SCENE_BINS];               /* bin -> front-anchor band (0..2) */
     scene_cpx phL[SCENE_BINS], phR[SCENE_BINS];
     scene_cpx phHL[SCENE_BINS], phHR[SCENE_BINS]; /* orthogonal causal decorrelation for clear_512 height TFL/TFR */
-    float     ht_hp[SCENE_BINS + 3], ht_air[SCENE_BINS + 3]; /* 500-900 Hz HP + 2.5-4.5 kHz vertical air shelf */
+    float     ht_hp_base[SCENE_BINS + 3];         /* 500-900 Hz HP * (1 + 0.10 * S(f, 2k, 6k)) */
+    float     ht_hf_taper[SCENE_BINS + 3];        /* S(f, 2500, 5000) upper-HF control taper */
+    float     ht_warm_lo[SCENE_BINS + 3];         /* 1 - S(f, 1800, 2800) warm diffuse canopy band */
+    float     ht_air[SCENE_BINS + 3];             /* 0.28 * S(f, 2000, 4000) vertical air shelf */
     int       centre_clean_matrix;                /* 0 = stock J525 bleed-aware centre law; 1 = clean constant-power split */
     float     height_gain;                        /* 0 = off (stock_51 / 6ch, 0 extra CPU); >0 = clear_512 height level */
     float     front_side_keep;                    /* INTENSE front Side (L-R) amplitude floor 0..1 (0 = off; kept across resets) */
@@ -228,7 +235,12 @@ struct scene_state {
     float     ola[SCENE_RING][4];                 /* subL, subR, rearL, rearR, pad-index space */
     float     ola_h[SCENE_RING][2];               /* height TFL, TFR, pad-index space (clear_512 8ch only) */
     float     hdline_l[SCENE_HEIGHT_DELAY_L], hdline_r[SCENE_HEIGHT_DELAY_R];
-    int       hdpos_l, hdpos_r;
+    float     hap1_l[SCENE_HEIGHT_AP1_L], hap2_l[SCENE_HEIGHT_AP2_L];
+    float     hap1_r[SCENE_HEIGHT_AP1_R], hap2_r[SCENE_HEIGHT_AP2_R];
+    int       hdpos_l, hdpos_r, happos_l1, happos_l2, happos_r1, happos_r2;
+    int       height_was_on;
+    float     ht_warm_power, ht_warm_q, ht_copy_keep;
+    float     mask_conf;                          /* 0..1 mask freshness confidence (1 = fresh; decays on worker stalls) */
     /* centre (scene_engine_set_vocal): the centred lead vocal leaves L/R for C */
     float     voc_row[SCENE_MASK_BINS_MAX], oth_row[SCENE_MASK_BINS_MAX], own_row[SCENE_MASK_BINS_MAX];
     float     e_voc[SCENE_BINS], e_voc_gate[SCENE_BINS], ola_c[SCENE_RING + 4];

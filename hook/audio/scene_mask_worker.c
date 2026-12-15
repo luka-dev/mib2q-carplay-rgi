@@ -65,10 +65,11 @@ static int smw_receive(void *context, uint32_t generation, struct spa_scene_mask
     if (!w || !row || !smw_load(&w->_started)) return 0;
     published = smw_load(&w->_result_published);
     consumed = smw_load(&w->_result_consumed);
-    /* Drain to the newest row of this generation.  The worker never writes a slot while two are
-     * unconsumed, so everything between consumed and published is stable until the store below. */
+    /* Drain to the newest row of this generation.  The worker never writes a slot while all
+     * SPA_SMW_RESULT_SLOTS are unconsumed, so everything between consumed and published is stable. */
     while (consumed != published) {
-        const struct spa_scene_mask_result *result = &w->_results[(consumed + 1u) & 1u];
+        const struct spa_scene_mask_result *result =
+            &w->_results[(consumed + 1u) & (SPA_SMW_RESULT_SLOTS - 1u)];
 
         if (result->generation == generation) {
             if (found) smw_increment(&w->_superseded);
@@ -102,6 +103,7 @@ static void smw_apply_reset(struct spa_scene_mask_worker *w)
     scene_mask_reset(&w->_net);
     if (w->_voc) scene_voc_reset(w->_voc);
     w->_active_generation = requested;
+    w->_last_sequence = 0u;
     smw_increment(&w->_resets);
 }
 
@@ -130,6 +132,17 @@ int spa_scene_mask_worker_step(struct spa_scene_mask_worker *w)
         smw_increment(&w->_stale_discarded);
         return 1;
     }
+    /* Detect a skipped control (busy drop) so the GRU/2048-sample history never splices a gap. */
+    if (w->_last_sequence != 0u) {
+        uint32_t expected_seq = w->_last_sequence + 1u;
+        if (!expected_seq) expected_seq = 1u;
+        if (sequence != expected_seq) {
+            scene_mask_reset(&w->_net);
+            if (w->_voc) scene_voc_reset(w->_voc);
+            smw_increment(&w->_discontinuities);
+        }
+    }
+    w->_last_sequence = sequence;
     /* The net runs in place on the slot (it copies the frames into its own history); the slot is
      * handed back right after, so one job computes while one waits. */
     const int split = w->_voc && !spa_scene_mask_worker_test_control;
@@ -144,14 +157,14 @@ int spa_scene_mask_worker_step(struct spa_scene_mask_worker *w)
         return 1;
     }
     published = smw_load(&w->_result_published);
-    if ((uint32_t)(published - smw_load(&w->_result_consumed)) >= 2u) {
+    if ((uint32_t)(published - smw_load(&w->_result_consumed)) >= SPA_SMW_RESULT_SLOTS) {
         /* Never overwrite a slot while the audio thread may copy it (it drains every boundary, so
          * this is a paused stream). */
         smw_increment(&w->_stale_discarded);
         return 1;
     }
     next = published + 1u;
-    result = &w->_results[next & 1u];
+    result = &w->_results[next & (SPA_SMW_RESULT_SLOTS - 1u)];
     result->generation = generation;
     result->row.sequence = sequence;
     memcpy(result->row.elig, split ? w->_voc->elig : w->_net.elig, sizeof(result->row.elig));
@@ -204,8 +217,12 @@ static void *smw_main(void *opaque)
         if (pthread_mutex_lock(&w->_wake_lock) == 0) {
             if (!smw_load(&w->_stop) &&
                 smw_load(&w->_job_published) == smw_load(&w->_job_consumed)) {
+#ifdef CLOCK_MONOTONIC
+                (void)clock_gettime(w->_use_monotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, &ts);
+#else
                 (void)clock_gettime(CLOCK_REALTIME, &ts);
-                ts.tv_nsec += 20000000L; /* 20 ms fallback wake */
+#endif
+                ts.tv_nsec += 2000000L; /* 2 ms bounded fallback wake */
                 if (ts.tv_nsec >= 1000000000L) {
                     ts.tv_sec += 1;
                     ts.tv_nsec -= 1000000000L;
@@ -245,10 +262,24 @@ int spa_scene_mask_worker_start_voc(struct spa_scene_mask_worker *w,
             memset(w, 0, sizeof(*w));
             return -1;
         }
-        if (pthread_cond_init(&w->_wake_cond, NULL) != 0) {
-            (void)pthread_mutex_destroy(&w->_wake_lock);
-            memset(w, 0, sizeof(*w));
-            return -1;
+        {
+            pthread_condattr_t cattr;
+            int cond_ok = 0;
+            if (pthread_condattr_init(&cattr) == 0) {
+#ifdef CLOCK_MONOTONIC
+                if (pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC) == 0)
+                    w->_use_monotonic = 1;
+#endif
+                cond_ok = (pthread_cond_init(&w->_wake_cond, &cattr) == 0);
+                (void)pthread_condattr_destroy(&cattr);
+            } else {
+                cond_ok = (pthread_cond_init(&w->_wake_cond, NULL) == 0);
+            }
+            if (!cond_ok) {
+                (void)pthread_mutex_destroy(&w->_wake_lock);
+                memset(w, 0, sizeof(*w));
+                return -1;
+            }
         }
         if (pthread_create(&w->_thread, NULL, smw_main, w) != 0) {
             (void)pthread_cond_destroy(&w->_wake_cond);
@@ -295,4 +326,5 @@ void spa_scene_mask_worker_get_stats(const struct spa_scene_mask_worker *w,
     stats->stale_discarded = smw_load(&w->_stale_discarded);
     stats->superseded = smw_load(&w->_superseded);
     stats->resets = smw_load(&w->_resets);
+    stats->discontinuities = smw_load(&w->_discontinuities);
 }

@@ -717,7 +717,8 @@ void spa_stereo_upmix_config_set_vehicle_scene(struct spa_stereo_upmix_config *c
     spa_stereo_upmix_config_set_scene_front_keep_db(config, 1.5f);
     spa_stereo_upmix_config_set_scene_wide_pair(config, 0.35f);
     spa_stereo_upmix_config_set_scene_inst_gamma_lo(config, 1.5f);
-    spa_stereo_upmix_config_set_scene_bleed_cancel(config, 0.15f);
+    spa_stereo_upmix_config_set_scene_bleed_cancel(
+        config, (config && config->profile == SPA_UPMIX_PROFILE_CLEAR_512) ? 0.0f : 0.15f);
 }
 
 void spa_stereo_upmix_config_set_profile(struct spa_stereo_upmix_config *config,
@@ -951,6 +952,12 @@ int spa_stereo_upmix_scene_track_change(struct spa_stereo_upmix *state)
     state->_runtime._centre_quiet = 0.0f;
     state->_runtime._guard_reduction[3] = 0.0f;   /* bus 2's ask of the last song (never applied, only fed to the trim) */
     state->_runtime._scene.centre_scale = 1.0f;
+    memset(state->_runtime._bus_r_hist, 0, sizeof(state->_runtime._bus_r_hist));
+    state->_runtime._bus_r_count = 0u;
+    state->_runtime._bus_tick = 0u;
+    state->_runtime._bus_hop_peak = 0.0f;
+    state->_runtime._bus_tx = 1.0f;
+    state->_runtime._bus_floor_yield = 1.0f;
     return SPA_STEREO_UPMIX_OK;
 }
 
@@ -972,11 +979,23 @@ static void spa_upmix_reset_runtime_dsp(struct spa_stereo_upmix_runtime *rt)
     rt->_lfe_polarity = 1.0f;
     rt->_lfe_target_polarity = 1.0f;
     rt->_lfe_dynamic_gain = 0.96f;
+    rt->_ht_smooth = 1.0f;
+    rt->_bus_tx = 1.0f;
+    rt->_bus_floor_yield = 1.0f;
+}
+
+/* Signed difference (a - b) on the 1..UINT32_MAX sequence ring (which skips 0 on wrap). */
+static int32_t spa_smw_seq_diff(uint32_t a, uint32_t b)
+{
+    int32_t d = (int32_t)(a - b);
+    if (d > 0 && a < b) d--;
+    else if (d < 0 && a > b) d++;
+    return d;
 }
 
 /* A fresh stream for the worker's net: its state is reset and the rows of the
  * stream before are never accepted. */
-static void spa_scene_new_mask_stream(struct spa_stereo_upmix *state)
+static void spa_scene_new_mask_stream_conf(struct spa_stereo_upmix *state, float initial_conf)
 {
     /* Process-wide, so every init() and reset() of any instance is a generation
      * the worker has never seen: a worker reused across init() (the realtime
@@ -991,7 +1010,18 @@ static void spa_scene_new_mask_stream(struct spa_stereo_upmix *state)
     } while (!rt->_scene_mask_generation);
     if (provider) provider->reset(provider->context, rt->_scene_mask_generation);
     rt->_scene_mask_sequence = 0;
+    rt->_scene_mask_primed_cnt = 0;
+    rt->_scene_mask_last_row_seq = 0;
+    rt->_scene_mask_age = 0;
+    rt->_scene_mask_busy_win = 0;
+    rt->_scene_mask_dsp_only_rem = 0;
+    rt->_scene.mask_conf = initial_conf;
     memset(&rt->_scene_mask_row, 0, sizeof(rt->_scene_mask_row));
+}
+
+static void spa_scene_new_mask_stream(struct spa_stereo_upmix *state)
+{
+    spa_scene_new_mask_stream_conf(state, 1.0f);
 }
 
 static int spa_scene_arm(struct spa_stereo_upmix *state, int first, int keep_dry)
@@ -1085,7 +1115,7 @@ int spa_stereo_upmix_reset(struct spa_stereo_upmix *state)
     if (!state) return SPA_STEREO_UPMIX_ERROR_ARGUMENT;
     if (state->_initialized != SPA_STEREO_UPMIX_MAGIC)
         return SPA_STEREO_UPMIX_ERROR_NOT_INITIALIZED;
-    level = state->_level_req;
+    level = __atomic_load_n(&state->_level_req, __ATOMIC_RELAXED);
     if (level < 0 || level >= SPA_UPMIX_LEVEL_COUNT) level = SPA_UPMIX_LEVEL_NORMAL;
     /* Everything up to the SCENE part; the engine and the mask net keep their
      * tables and re-arm their state below (a reset runs inside the realtime
@@ -1195,6 +1225,8 @@ static inline float spa_upmix_rear_dynamics(struct spa_stereo_upmix *state, floa
         tail = spa_upmix_smoothstep(rt->_dyn_p5, 1.0e-8f, 1.0e-7f) *
                spa_upmix_smoothstep(rt->_dyn_p300 / (rt->_dyn_p5 + 1.0e-10f), 1.58f, 8.0f);    /* 2..9 dB under */
     }
+    rt->_dyn_onset = onset;
+    rt->_dyn_tail = tail;
     target = (rt->_dyn_swell > 0.0f ? rt->_dyn_swell : 1.0f) *
         (1.0f - state->_tune[8] * kDynAttackDuck * onset) * (1.0f + depth * kDynTailLift * tail);
     if (rt->_dyn_gain <= 0.0f) rt->_dyn_gain = target;      /* a zeroed runtime starts on the target */
@@ -1264,7 +1296,17 @@ static void spa_upmix_treble_shelf(struct spa_stereo_upmix *state, float o[6])
     }
 }
 
-static void spa_upmix_rear_floor(struct spa_stereo_upmix *state, float o[6], float prog_gain)
+enum { SPA_HEIGHT_RAMP_FRAMES = 960 }; /* 20 ms raised-cosine live toggle ramp at 48 kHz */
+
+static inline float spa_upmix_height_ramp_gain(uint32_t ramp)
+{
+    if (ramp == 0u) return 0.0f;
+    if (ramp >= SPA_HEIGHT_RAMP_FRAMES) return 1.0f;
+    return 0.5f * (1.0f - cosf(3.14159265358979323846f * (float)ramp * (1.0f / (float)SPA_HEIGHT_RAMP_FRAMES)));
+}
+
+static void spa_upmix_rear_floor(struct spa_stereo_upmix *state, float o[6], float prog_gain,
+                                 float ahead_l, float ahead_r)
 {
     struct spa_stereo_upmix_runtime *rt = &state->_runtime;
     const int clean_matrix = state->config.profile == SPA_UPMIX_PROFILE_CLEAR_512;
@@ -1273,11 +1315,11 @@ static void spa_upmix_rear_floor(struct spa_stereo_upmix *state, float o[6], flo
         ? (db > 0.0f ? expf(-0.2302585093f * (db + 4.0f * (1.0f - state->_tune[kIntenseMix]))) : 0.0f)
         : ((db > 0.0f && state->_tune[kIntenseMix] > 0.0f)
             ? state->_tune[kIntenseMix] * expf(-0.2302585093f * db) : 0.0f);
-    float fl, fr, fc, rl, rr, sv, v_canc, v_keep, src_l, src_r, d_l, d_r;
+    float fl, fr, fc, rl, rr, sv, v_canc, v_keep, onset_keep = 1.0f, src_l, src_r, d_l, d_r;
     float pf, pr, ps, gate, need, g_tgt = 0.0f, guard_yield, g_eff, fill_l, fill_r;
 
     /* Without the vocal posterior (centre_on == 0) the lead voice cannot be kept out;
-     * when configured off (the default) or on NORMAL, return immediately at zero cost. */
+     * when configured off (the default) or on stock NORMAL, return immediately at zero cost. */
     if (!rt->_scene.centre_on || (flr_ratio <= 0.0f && rt->_floor_gain <= 1.0e-5f)) {
         rt->_floor_gain = 0.0f;
         return;
@@ -1289,11 +1331,42 @@ static void spa_upmix_rear_floor(struct spa_stereo_upmix *state, float o[6], flo
     rl = spa_upmix_floor_bandpass(o[SPA_STEREO_UPMIX_CHANNEL_LS] * (1.0f / 32768.0f), rt->_floor_bp_state[3]);
     rr = spa_upmix_floor_bandpass(o[SPA_STEREO_UPMIX_CHANNEL_RS] * (1.0f / 32768.0f), rt->_floor_bp_state[4]);
 
-    /* Above neutral mask prior (0.50), subtract residual centred vocal in L/R via C and
-     * attenuate diffuse vocal bleed so solo vocals supply ~0 energy instead of parking gain. */
+    /* Dual-rate band-limited (220-6000 Hz) onset/density detector on 3 ms ahead dry samples:
+     * deep slap-echo cut (0.90) on isolated dry hits, smoothly relaxing to 0.28 / 7.7 ms release
+     * on repeated kick/drum patterns so EDM/hip-hop rear fills never pump. */
+    if (state->config.scene_dynamics > 0.0f) {
+        const float bpl = spa_upmix_floor_bandpass(ahead_l, rt->_floor_det_bp[0]);
+        const float bpr = spa_upmix_floor_bandpass(ahead_r, rt->_floor_det_bp[1]);
+        const float p = 0.5f * (bpl * bpl + bpr * bpr);
+        float activity = 0.0f, hit = 0.0f, d, depth, release;
+
+        rt->_floor_pfast += 0.04f * (p - rt->_floor_pfast);
+        rt->_floor_p5    += 0.0042f * (p - rt->_floor_p5);
+        rt->_floor_p60   += 0.00035f * (p - rt->_floor_p60);
+        if (rt->_floor_p60 > 1.0e-8f) {
+            const float inv_p60 = 1.0f / (rt->_floor_p60 + 1.0e-10f);
+            activity = spa_upmix_smoothstep(rt->_floor_p5 * inv_p60, 1.41f, 3.16f);
+            hit = spa_upmix_smoothstep(rt->_floor_pfast * inv_p60, 12.0f, 20.0f);
+        }
+        d = spa_upmix_smoothstep(rt->_floor_duty, 0.012f, 0.045f);
+        rt->_floor_duty += 0.00005208f * (activity - rt->_floor_duty);
+        depth = 0.90f - 0.62f * d;
+        release = 0.0013f + 0.0014f * d;
+        if (hit >= rt->_floor_onset && hit > 0.0f) {
+            rt->_floor_hold = 192u;
+        } else if (rt->_floor_hold > 0u) {
+            rt->_floor_hold--;
+            hit = rt->_floor_onset;
+        }
+        if (hit > rt->_floor_onset)
+            rt->_floor_onset = hit;
+        else
+            rt->_floor_onset += release * (hit - rt->_floor_onset);
+        onset_keep = 1.0f - depth * rt->_floor_onset;
+    }
     sv = spa_upmix_smoothstep(rt->_scene.voc_band, 0.55f, 0.82f);
     v_canc = 0.22f * sv;
-    v_keep = 1.0f - 0.85f * sv;
+    v_keep = (1.0f - 0.85f * sv) * onset_keep;
     src_l = v_keep * (fl - v_canc * fc);
     src_r = v_keep * (fr - v_canc * fc);
 
@@ -1326,10 +1399,11 @@ static void spa_upmix_rear_floor(struct spa_stereo_upmix *state, float o[6], flo
     rt->_floor_gain += (g_tgt > rt->_floor_gain ? 0.0005207f : 0.0000694f) *
                        (g_tgt - rt->_floor_gain);            /* 40 ms up, 300 ms down */
 
-    /* Yield smoothly when cabin_guard is holding reduction, and clamp per sample to
-     * remaining rear-bus / channel-rail headroom so the fill never triggers guard ducking. */
+    /* Yield smoothly when cabin_guard is holding reduction (and pre-emptively on clear_512
+     * bus-aware headroom demand), and clamp per sample to remaining rear-bus / rail headroom. */
     guard_yield = 1.0f - spa_upmix_smoothstep(rt->_guard_reduction[0] + rt->_guard_reduction[1],
                                               0.01f, 0.12f);
+    if (clean_matrix) guard_yield *= rt->_bus_floor_yield;
     g_eff = rt->_floor_gain * guard_yield * 32768.0f;
     if (g_eff <= 0.0f) return;
     fill_l = g_eff * d_l;
@@ -1371,12 +1445,14 @@ static const float kUpmixLevels[SPA_UPMIX_LEVEL_COUNT][4] = {
 
 void spa_stereo_upmix_set_level(struct spa_stereo_upmix *state, int level)
 {
-    if (state && level >= 0 && level < SPA_UPMIX_LEVEL_COUNT) state->_level_req = level;
+    if (state && level >= 0 && level < SPA_UPMIX_LEVEL_COUNT)
+        __atomic_store_n(&state->_level_req, level, __ATOMIC_RELAXED);
 }
 
 void spa_stereo_upmix_set_height_enabled(struct spa_stereo_upmix *state, int enabled)
 {
-    if (state) state->_height_req = enabled ? 1 : 0;
+    if (state)
+        __atomic_store_n(&state->_height_req, enabled ? 1 : 0, __ATOMIC_RELAXED);
 }
 
 static void spa_upmix_set_tune_target(struct spa_stereo_upmix *state, int level)
@@ -1418,7 +1494,7 @@ static void spa_upmix_set_tune_target(struct spa_stereo_upmix *state, int level)
 static void spa_upmix_apply_level(struct spa_stereo_upmix *state)
 {
     const int prev = state->_level_applied;
-    const int level = state->_level_req;
+    const int level = __atomic_load_n(&state->_level_req, __ATOMIC_RELAXED);
     int woke_from_off;
     int k;
 
@@ -1462,11 +1538,11 @@ static void spa_upmix_glide_tuning(struct spa_stereo_upmix *state, size_t frames
     state->_runtime._scene.front_side_keep = cur[11];
     state->_runtime._scene.amb_uncold = cur[12];
     state->_runtime._scene.place_commit = cur[13];
+    /* Nominal clear_512 8ch height gain stays active during UpMix; live mute uses the post-FIFO ramp. */
     state->_runtime._scene.height_gain =
-        (state->_height_req &&
-         state->config.profile == SPA_UPMIX_PROFILE_CLEAR_512 &&
+        (state->config.profile == SPA_UPMIX_PROFILE_CLEAR_512 &&
          state->config.output_channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS)
-        ? (0.35f + 0.15f * cur[kIntenseMix]) : 0.0f;
+        ? (0.65f + 0.20f * cur[kIntenseMix]) : 0.0f;
 }
 
 /* The net's bass (post[2]) and drum-core (post[1]) posteriors -> the LFE V2
@@ -1510,26 +1586,91 @@ static void spa_scene_mask_boundary(struct spa_stereo_upmix *state,
 
     *elig = *prot = NULL;
     if (provider) {
-        if (provider->receive(provider->context, rt->_scene_mask_generation,
-                              &rt->_scene_mask_row)) {
-            *elig = rt->_scene_mask_row.elig;
-            *prot = rt->_scene_mask_row.prot;
-            voc = rt->_scene_mask_row.voc;
-            {   /* the centre gate's rows (scene_mask_worker.h): post[3] and post[0..3] summed */
-                int i;
-                for (i = 0; i < SMASK_BINS; i++) {
-                    rt->_scene_voc_other[i] = rt->_scene_mask_row.other[i];
-                    rt->_scene_voc_own[i] = rt->_scene_mask_row.own[i];
+        if (rt->_scene_mask_dsp_only_rem > 0u) {
+            /* Cooldown: stop submitting jobs to truly relieve worker CPU load, drain any
+             * stale mailbox slots, and re-arm a clean generation with mask_conf=0 at expiry. */
+            (void)provider->receive(provider->context, rt->_scene_mask_generation,
+                                    &rt->_scene_mask_row);
+            rt->_scene.mask_conf = 0.0f;
+            spa_scene_lfe_smooth(rt, 0.0f, 0.0f);
+            if (--rt->_scene_mask_dsp_only_rem == 0u)
+                spa_scene_new_mask_stream_conf(state, 0.0f);
+            return;
+        }
+        {
+            int got_row = provider->receive(provider->context, rt->_scene_mask_generation,
+                                            &rt->_scene_mask_row);
+            uint32_t row_late = 0u;
+            int submitted;
+
+            if (got_row) {
+                const uint32_t rseq = rt->_scene_mask_row.sequence;
+                const uint32_t cur_seq = rt->_scene_mask_sequence;
+                const int32_t behind = (cur_seq != 0u && rseq != 0u)
+                    ? spa_smw_seq_diff(cur_seq, rseq) : -1;
+                const int32_t newer = rt->_scene_mask_last_row_seq == 0u
+                    ? 1 : spa_smw_seq_diff(rseq, rt->_scene_mask_last_row_seq);
+                if (rseq == 0u || cur_seq == 0u || behind < 0 || behind > 3 || newer <= 0) {
+                    got_row = 0; /* reject future, duplicate, out-of-order or >3-control obsolete rows */
+                } else {
+                    row_late = (uint32_t)behind;
                 }
             }
-            spa_scene_lfe_smooth(rt, rt->_scene_mask_row.lfe_bass, rt->_scene_mask_row.lfe_drum);
-        } else if (rt->_scene_mask_sequence >= 4u) {
-            spa_scene_lfe_smooth(rt, 0.0f, 0.0f);
+            if (got_row) {
+                const uint32_t eff_late = row_late > 1u ? row_late - 1u : 0u;
+                float ceil_conf = 1.0f - (float)eff_late * (1.0f / 3.0f);
+                if (ceil_conf < 0.0f) ceil_conf = 0.0f;
+                rt->_scene_mask_last_row_seq = rt->_scene_mask_row.sequence;
+                rt->_scene_mask_age = row_late;
+                if (rt->_scene.mask_conf < ceil_conf) {
+                    rt->_scene.mask_conf += 0.10117477f * (ceil_conf - rt->_scene.mask_conf);
+                    if (ceil_conf >= 1.0f && rt->_scene.mask_conf > 0.999f)
+                        rt->_scene.mask_conf = 1.0f;
+                } else {
+                    rt->_scene.mask_conf = ceil_conf;
+                }
+                *elig = rt->_scene_mask_row.elig;
+                *prot = rt->_scene_mask_row.prot;
+                voc = rt->_scene_mask_row.voc;
+                {   /* the centre gate's rows (scene_mask_worker.h): post[3] and post[0..3] summed */
+                    int i;
+                    for (i = 0; i < SMASK_BINS; i++) {
+                        rt->_scene_voc_other[i] = rt->_scene_mask_row.other[i];
+                        rt->_scene_voc_own[i] = rt->_scene_mask_row.own[i];
+                    }
+                }
+                spa_scene_lfe_smooth(rt, rt->_scene_mask_row.lfe_bass, rt->_scene_mask_row.lfe_drum);
+            } else if (rt->_scene_mask_primed_cnt >= 4u) {
+                uint32_t late;
+                float kappa;
+                if (rt->_scene_mask_age < 16u) rt->_scene_mask_age++;
+                late = rt->_scene_mask_age > 1u ? rt->_scene_mask_age - 1u : 0u;
+                kappa = 1.0f - (float)late * (1.0f / 3.0f);
+                if (kappa < 0.0f) kappa = 0.0f;
+                /* Never raise confidence on a missed row during recovery. */
+                if (kappa < rt->_scene.mask_conf)
+                    rt->_scene.mask_conf = kappa;
+                spa_scene_lfe_smooth(rt, 0.0f, 0.0f);
+            }
+            if (!++rt->_scene_mask_sequence) rt->_scene_mask_sequence = 1u;
+            if (rt->_scene_mask_primed_cnt < 8u) rt->_scene_mask_primed_cnt++;
+            /* refused when the worker is behind: these frames are skipped, never waited for */
+            submitted = provider->submit(provider->context, rt->_scene_mask_generation,
+                                         rt->_scene_mask_sequence, rt->_scene_mask_acc);
+            {
+                uint32_t win = ((rt->_scene_mask_busy_win << 1) & 0xFFu) | (submitted ? 0u : 1u);
+                uint32_t misses = 0u, bits = win;
+                rt->_scene_mask_busy_win = win;
+                while (bits) { misses += bits & 1u; bits >>= 1; }
+                if (misses >= 3u) {
+                    rt->_scene_mask_overload_trips++;
+                    /* Fence in-flight work immediately and enter 94-control (~1 s) DSP-only cooldown. */
+                    spa_scene_new_mask_stream_conf(state, 0.0f);
+                    rt->_scene_mask_dsp_only_rem = 94u;
+                    *elig = *prot = NULL;
+                }
+            }
         }
-        if (!++rt->_scene_mask_sequence) rt->_scene_mask_sequence = 1u;
-        /* refused when the worker is behind: these frames are skipped, never waited for */
-        (void)provider->submit(provider->context, rt->_scene_mask_generation,
-                               rt->_scene_mask_sequence, rt->_scene_mask_acc);
     } else {
         struct scene_voc *split = state->config.scene_voc;
         if (split) {
@@ -1576,13 +1717,252 @@ static inline float spa_upmix_finite_gain(const float *gain, size_t frame)
     }
 }
 
+static size_t spa_upmix_fmt_size(int fmt)
+{
+    return fmt == SPA_UPMIX_FMT_S16 ? sizeof(int16_t) : sizeof(int32_t);
+}
+
+static void spa_scene_process_span(struct spa_stereo_upmix *state,
+                                   const float *in_buf, const float *mask_buf,
+                                   const float *gain, size_t frames,
+                                   void *pcm6, int out_fmt,
+                                   float target, float step, int ht_req)
+{
+    struct spa_stereo_upmix_runtime *rt = &state->_runtime;
+    const size_t channels = state->config.output_channels;
+    const int clean_matrix = state->config.profile == SPA_UPMIX_PROFILE_CLEAR_512;
+    size_t i, frame, pop, done = 0;
+
+    if (clean_matrix) {
+        rt->_tx_trim = 1.0f - rt->_bus_tx;
+        rt->_scene.tx_scale = rt->_bus_tx;
+        rt->_centre_trim = 0.0f;
+        rt->_centre_quiet = 0.0f;
+        rt->_scene.centre_scale = 1.0f;
+    }
+
+    /* The push is split on the mask cadence (SPA_SCENE_MASK_PREFILL_FRAMES in
+     * the header): whenever 512 frames have accumulated the net runs on them
+     * and its row is installed before the next frame is pushed, so it applies
+     * to the frames 2r, 2r+1 of the Python indexing.  Without a net the block
+     * goes in whole (spatial only, no row ever installed). */
+    while (done < frames) {
+        const float *in = in_buf + done * SPA_STEREO_UPMIX_INPUT_CHANNELS;
+        size_t n = frames - done;
+
+        if (rt->_scene_mask_on) {
+            size_t room = SCENE_MASK_HOP - rt->_scene_mask_fill;
+
+            if (n > room) n = room;
+            memcpy(rt->_scene_mask_acc +
+                   rt->_scene_mask_fill * SPA_STEREO_UPMIX_INPUT_CHANNELS,
+                   mask_buf + done * SPA_STEREO_UPMIX_INPUT_CHANNELS,
+                   n * SPA_STEREO_UPMIX_INPUT_CHANNELS * sizeof(float));
+            rt->_scene_mask_fill += (uint32_t)n;
+        }
+        rt->_scene_fifo_count += (uint32_t)scene_engine_push_ex(
+            &rt->_scene, in, n,
+            rt->_scene_fifo + rt->_scene_fifo_count * channels,
+            SPA_SCENE_FIFO_FRAMES - rt->_scene_fifo_count,
+            (unsigned)channels);
+        rt->_scene_pushed += n;
+        done += n;
+        if (rt->_scene_mask_on && rt->_scene_mask_fill == SCENE_MASK_HOP) {
+            const float *elig, *prot;
+
+            rt->_scene_mask_fill = 0;
+            spa_scene_mask_boundary(state, &elig, &prot);
+#ifdef SPA_STEREO_UPMIX_TESTING
+            if (spa_stereo_upmix_test_scene_mask_observer)
+                spa_stereo_upmix_test_scene_mask_observer(rt->_scene_pushed, elig, prot);
+#endif
+        }
+    }
+    pop = rt->_scene_fifo_count < frames ? rt->_scene_fifo_count : frames;
+
+    for (frame = 0; frame < frames; frame++) {
+        const float *in = rt->_scene_fifo + frame * channels;
+        float *dry = rt->_dry_ring + rt->_dry_pos * SPA_STEREO_UPMIX_INPUT_CHANNELS;
+        const float dry_l = dry[0], dry_r = dry[1];
+        /* S16-scaled and unclamped until the guard: one rounding, at the end */
+        float o[SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS] = {
+            0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
+        };
+        const float front_gain = (float)state->config.front_gain_q15 * (1.0f / 32768.0f);
+        float sub_lr = 0.0f;
+        float w, g;
+
+        /* the input SPA_SCENE_LATENCY_FRAMES ago: aligned with this output frame */
+        dry[0] = in_buf[frame * SPA_STEREO_UPMIX_INPUT_CHANNELS];
+        dry[1] = in_buf[frame * SPA_STEREO_UPMIX_INPUT_CHANNELS + 1];
+        if (++rt->_dry_pos == SPA_SCENE_LATENCY_FRAMES) rt->_dry_pos = 0;
+        if (channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS && clean_matrix) {
+            if (ht_req) {
+                if (rt->_ht_ramp < SPA_HEIGHT_RAMP_FRAMES) rt->_ht_ramp++;
+            } else {
+                if (rt->_ht_ramp > 0u) rt->_ht_ramp--;
+            }
+        }
+        {
+            const float *ahead_dyn = rt->_dry_ring + SPA_STEREO_UPMIX_INPUT_CHANNELS *
+                ((rt->_dry_pos + SPA_DYN_LOOKAHEAD) % SPA_SCENE_LATENCY_FRAMES);
+            const float ahead_l = ahead_dyn[0], ahead_r = ahead_dyn[1];
+
+            if (frame < pop) {
+                float rear_gain = 1.0f;
+
+                if (state->config.scene_dynamics > 0.0f) {
+                    /* _dry_pos is now the oldest entry (this output frame); the
+                     * input k frames ahead of it sits k further on */
+                    rear_gain = spa_upmix_rear_dynamics(state, ahead_l, ahead_r);
+                }
+                o[SPA_STEREO_UPMIX_CHANNEL_L] = in[0] * 32768.0f;
+                o[SPA_STEREO_UPMIX_CHANNEL_R] = in[1] * 32768.0f;
+                o[SPA_STEREO_UPMIX_CHANNEL_C] = in[2] * 32768.0f;
+                o[SPA_STEREO_UPMIX_CHANNEL_LS] = in[4] * rear_gain * 32768.0f;
+                o[SPA_STEREO_UPMIX_CHANNEL_RS] = in[5] * rear_gain * 32768.0f;
+                if (channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS) {
+                    float ht_t = 1.0f;
+                    if (state->config.scene_dynamics > 0.0f) {
+                        const float swell = rt->_dyn_swell > 0.0f ? rt->_dyn_swell : 1.0f;
+                        ht_t = swell * (1.0f + 0.5f * state->_tune[7] * kDynTailLift * rt->_dyn_tail);
+                    }
+                    rt->_ht_smooth += 0.0042f * (ht_t - rt->_ht_smooth);
+                    {
+                        const float ht_g = rt->_ht_smooth * spa_upmix_height_ramp_gain(rt->_ht_ramp) * 32768.0f;
+                        o[SPA_STEREO_UPMIX_CHANNEL_TFL] = in[6] * ht_g;
+                        o[SPA_STEREO_UPMIX_CHANNEL_TFR] = in[7] * ht_g;
+                    }
+                }
+            }
+            /* Level steering from the net's bass/drum posteriors (0/0 = from the
+             * front alone until the net's first control, or without a net). */
+            if (state->config.lfe_enabled) {
+                /* _dry_pos is now the oldest entry (the input 1024 frames ago, this
+                 * output frame); the one written k frames ago sits k behind it */
+                const float *ahead = rt->_dry_ring + SPA_STEREO_UPMIX_INPUT_CHANNELS *
+                    ((rt->_dry_pos + SPA_UPMIX_LFE_LOOKAHEAD) % SPA_SCENE_LATENCY_FRAMES);
+
+                o[SPA_STEREO_UPMIX_CHANNEL_LFE] = (float)state->config.lfe_gain_q15 *
+                    spa_upmix_lfe_normalized(state, &o[SPA_STEREO_UPMIX_CHANNEL_L],
+                                             &o[SPA_STEREO_UPMIX_CHANNEL_R], ahead[0], ahead[1],
+                                             rt->_scene_lfe_bass, rt->_scene_lfe_drum);
+                sub_lr = 0.398107171f * rt->_lfe_bus_lr * front_gain;
+            }
+            o[SPA_STEREO_UPMIX_CHANNEL_L] *= front_gain;
+            o[SPA_STEREO_UPMIX_CHANNEL_R] *= front_gain;
+            o[SPA_STEREO_UPMIX_CHANNEL_C] *= front_gain;
+            const float g_frame = spa_upmix_finite_gain(gain, frame);
+            if (frame < pop)
+                spa_upmix_rear_floor(state, o, g_frame, ahead_l, ahead_r);
+            spa_upmix_treble_shelf(state, o);
+            w = state->_wet;
+            if (w != target) {
+                w = target > w ? (w + step < target ? w + step : target) : (w - step > target ? w - step : target);
+                state->_wet = w;
+            }
+            if (w < 1.0f) {
+                /* level fade: ease in/out between the scene and the plain stereo */
+                g = w * w * (3.0f - 2.0f * w);
+                for (i = 0; i < channels; i++) o[i] *= g;
+                o[SPA_STEREO_UPMIX_CHANNEL_L] += (1.0f - g) * (dry_l * 32768.0f);
+                o[SPA_STEREO_UPMIX_CHANNEL_R] += (1.0f - g) * (dry_r * 32768.0f);
+                if (state->config.lfe_enabled)
+                    sub_lr = 0.398107171f * rt->_lfe_bus_lr * (g * front_gain + (1.0f - g));
+            }
+            if (gain && g_frame != 1.0f) {
+                for (i = 0; i < channels; i++) o[i] *= g_frame;
+                sub_lr *= g_frame;
+            }
+            if (clean_matrix && frame < pop) {
+                /* Per-256-sample-hop pre-held rear bus peak estimator (clear_512 rear rows have
+                 * F_b == 0, max weight 1.3390).  Compute unclamped full-request feasibility
+                 * r_full = (peak > 32267 * _bus_tx) ? (32267 * _bus_tx / peak) : 1.0f so quiet
+                 * passages always vote unity and recover cleanly with zero cyclic rebound. */
+                const float als = spa_upmix_absf(o[SPA_STEREO_UPMIX_CHANNEL_LS]);
+                const float ars = spa_upmix_absf(o[SPA_STEREO_UPMIX_CHANNEL_RS]);
+                const float r_drive = 1.3390f * (als > ars ? als : ars);
+                if (r_drive > rt->_bus_hop_peak) rt->_bus_hop_peak = r_drive;
+                if (++rt->_bus_tick >= 256u) {
+                    const float peak = rt->_bus_hop_peak;
+                    const float thresh = 32267.0f * rt->_bus_tx;
+                    float r_full = (peak > thresh) ? (thresh / peak) : 1.0f;
+                    uint32_t bin, target_cnt, acc = 0u, b;
+                    float r_p05 = 1.0f, r_tgt, alpha;
+                    rt->_bus_tick = 0u;
+                    rt->_bus_hop_peak = 0.0f;
+                    if (r_full > 1.0f) r_full = 1.0f;
+                    bin = (uint32_t)(r_full * 63.0f);
+                    if (bin > 63u) bin = 63u;
+                    if (rt->_bus_r_hist[bin] < UINT16_MAX) rt->_bus_r_hist[bin]++;
+                    rt->_bus_r_count++;
+                    target_cnt = rt->_bus_r_count / 50u; /* 2nd percentile of 5.3 ms hop peaks (~4 hits/s) */
+                    for (b = 0u; b < 64u; b++) {
+                        acc += rt->_bus_r_hist[b];
+                        if (acc > target_cnt) {
+                            r_p05 = (b == 63u) ? 1.0f : ((float)b + 0.5f) * (1.0f / 63.0f);
+                            break;
+                        }
+                    }
+                    rt->_bus_floor_yield = spa_upmix_smoothstep(r_p05, 0.80f, 0.96f);
+                    r_tgt = spa_upmix_clampf(r_p05 / 0.97162795f, 0.50f, 1.0f);
+                    alpha = r_tgt < rt->_bus_tx ? 0.01762069f : 0.00531915f; /* ~0.3 s down, ~1.0 s up */
+                    rt->_bus_tx += alpha * (r_tgt - rt->_bus_tx);
+                    rt->_tx_trim = 1.0f - rt->_bus_tx;
+                    rt->_scene.tx_scale = rt->_bus_tx;
+                    if (rt->_bus_r_count >= 188u) { /* ~1.0 s sliding window */
+                        uint32_t sum = 0u;
+                        for (b = 0u; b < 64u; b++) {
+                            rt->_bus_r_hist[b] >>= 1;
+                            sum += rt->_bus_r_hist[b];
+                        }
+                        rt->_bus_r_count = sum;
+                    }
+                }
+            }
+        }
+        if (out_fmt == SPA_UPMIX_FMT_F32) {
+            float *output = (float *)pcm6 + frame * channels;
+            spa_upmix_cabin_guard(o, state->config.lfe_enabled,
+                                  sub_lr, rt->_guard_reduction, 0, clean_matrix);
+            if (channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS)
+                spa_upmix_height_guard(o + SPA_STEREO_UPMIX_CHANNEL_TFL,
+                                       &rt->_guard_reduction[5], 0);
+            for (i = 0; i < channels; i++) output[i] = o[i] * (1.0f / 32768.0f);
+        } else if (out_fmt == SPA_UPMIX_FMT_S32) {
+            int32_t *output = (int32_t *)pcm6 + frame * channels;
+            spa_upmix_cabin_guard(o, state->config.lfe_enabled,
+                                  sub_lr, rt->_guard_reduction, 0, clean_matrix);
+            if (channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS)
+                spa_upmix_height_guard(o + SPA_STEREO_UPMIX_CHANNEL_TFL,
+                                       &rt->_guard_reduction[5], 0);
+            for (i = 0; i < channels; i++) output[i] = spa_upmix_float_to_s32(o[i]);
+        } else {
+            int16_t *output = (int16_t *)pcm6 + frame * channels;
+            /* whole S16 units, still unclamped: the guard's bus bound is exact on those */
+            for (i = 0; i < channels; i++) o[i] = rintf(o[i]);
+            spa_upmix_cabin_guard(o, state->config.lfe_enabled,
+                                  sub_lr, rt->_guard_reduction, 1, clean_matrix);
+            if (channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS)
+                spa_upmix_height_guard(o + SPA_STEREO_UPMIX_CHANNEL_TFL,
+                                       &rt->_guard_reduction[5], 1);
+            for (i = 0; i < channels; i++) output[i] = spa_upmix_float_to_s16(o[i]);
+        }
+    }
+    rt->_scene_fifo_count -= (uint32_t)pop;
+    if (rt->_scene_fifo_count > 0u) {
+        memmove(rt->_scene_fifo, rt->_scene_fifo + pop * channels,
+                rt->_scene_fifo_count * channels * sizeof(float));
+    }
+}
+
 static void spa_scene_process(struct spa_stereo_upmix *state, size_t frames,
                               void *pcm6, int out_fmt, const float *gain)
 {
     struct spa_stereo_upmix_runtime *rt = &state->_runtime;
     const size_t channels = state->config.output_channels;
     const int clean_matrix = state->config.profile == SPA_UPMIX_PROFILE_CLEAR_512;
-    size_t i, frame, pop, done = 0;
+    size_t i, frame;
     const float target = state->_level_applied != SPA_UPMIX_LEVEL_OFF ? 1.0f : 0.0f;
     const float step = 1000.0f / ((float)SPA_UPMIX_LEVEL_FADE_MS * (float)SCENE_SR);
     const float *mask_in = state->_scene_input_scratch;
@@ -1668,64 +2048,22 @@ static void spa_scene_process(struct spa_stereo_upmix *state, size_t frames,
 #ifndef SPA_UPMIX_CTRIM_QUIET_S
 #define SPA_UPMIX_CTRIM_QUIET_S 10.0f /* the centre trim: bus 2 must ask nothing this long before the move is given back */
 #endif
-    /* Rear trim.  On a loud master (a streaming app without loudness
-     * normalisation, a rock mix at full scale) the scene asks more of the
-     * amplifier's rear buses than they hold: on two such songs 75 % of the
-     * time, by 3-6 dB on average.  The guard then turns the rear down, but
-     * what the engine has already taken out of the front is gone with it:
-     * the front L/R played 4.5-9.6 dB under the song and the rear 5-7 dB
-     * under what it was sent ("compressed, a range is missing").  So the
-     * guard's reduction is fed back as a scale on the engine's transfers:
-     * down in 0.3 s by what the guard had to take, back in 3 s.  What the
-     * rear cannot carry stays in the front, and the guard is left with the
-     * peaks.  While the guard is idle the scale is exactly 1. */
-    {
+    /* Rear & centre trim (stock_51 keeps exact develop behavior; clear_512 uses hop-aligned _bus_tx). */
+    if (!clean_matrix) {
         const float r = 1.0f - (1.0f - rt->_guard_reduction[0]) * (1.0f - rt->_guard_reduction[1]);
         const float sec = (float)frames / (float)SCENE_SR;
         float tx = 1.0f - rt->_tx_trim;
+        const float r2 = rt->_guard_reduction[3];
+        float cs = 1.0f - rt->_centre_trim;
 
         if (r > SPA_UPMIX_TRIM_ALLOW) tx -= spa_upmix_clampf(sec / 0.3f, 0.0f, 1.0f) * tx * (r - SPA_UPMIX_TRIM_ALLOW);
         else tx += spa_upmix_clampf(sec / 3.0f, 0.0f, 1.0f) * (1.0f - tx);
         tx = spa_upmix_clampf(tx, 0.1f, 1.0f);
         rt->_tx_trim = 1.0f - tx;
         rt->_scene.tx_scale = tx;
-    }
-    /* Centre trim.  Round 5: a centred voice left phantom drives the J525's
-     * centre bus 2 (0.404 (L+R) + 0.718 C) with 0.80 M, fully moved to C with
-     * 1.00 M - and a PARTIAL move drives it harder still: the drive is
-     * 0.808 (1-w) M + 0.718 sqrt(2 w (2-w)) M, which peaks at 1.30 M near
-     * w = 0.4 and only falls under the moved value below w ~ 0.03.  There is
-     * no gradual relief to be had, so this walks DOWN over the hump while bus
-     * 2 keeps asking (held[3], its own required reduction at the linked
-     * events, after the spill gave what it had) - full speed: proportional
-     * descent crawled near the sharp hump edge while bus 2 still asked ~1 dB
-     * - holds wherever that lands it (the ask then sits at the allow margin),
-     * and gives the move back only after bus 2 has asked for nothing at all
-     * for SPA_UPMIX_CTRIM_QUIET_S - a shorter quiet gap is just the space
-     * between attack clusters, and recovering into a bus that re-binds at
-     * once would sawtooth the vocal image (measured: the corpus's bus-2 ask
-     * came back 1.1 dB deep at cs ~ 0.3 that way).  The voice ends up as
-     * phantom as the master forces, power-preserving at every w (the centred
-     * source keeps 2 M^2), which round 5 measured to cost no level at the
-     * speakers.  While the guard is idle the scale is exactly 1: normalised
-     * rows are untouched to the sample. */
-    if (clean_matrix) {
-        rt->_centre_trim = 0.0f;
-        rt->_centre_quiet = 0.0f;
-        rt->_scene.centre_scale = 1.0f;
-    } else {
-        const float r2 = rt->_guard_reduction[3];
-        const float sec = (float)frames / (float)SCENE_SR;
-        float cs = 1.0f - rt->_centre_trim;
 
-        /* Quiet = the linked stage idle, not just bus 2: with the voice phantom bus 2
-         * cannot bind, so its own silence says nothing, and waiting on it alone sent
-         * the move back up into the hump every ~11.5 s on a loud master (round 10). */
         if (r2 > 0.0f || rt->_guard_reduction[0] > 0.0f) rt->_centre_quiet = 0.0f;
         else rt->_centre_quiet += sec;
-        /* Once it has started down it goes all the way while bus 2 is not yet quiet:
-         * a park on the hump's edge (w ~ 0.04 still drives bus 2 harder than the full
-         * move) would leave a standing duck that the phantom voice does not need. */
         if (r2 > SPA_UPMIX_CTRIM_ALLOW || (rt->_centre_trim > 0.0f && rt->_centre_quiet < SPA_UPMIX_CTRIM_QUIET_S))
             cs -= spa_upmix_clampf(sec / 0.3f, 0.0f, 1.0f) * cs;
         else if (rt->_centre_quiet >= SPA_UPMIX_CTRIM_QUIET_S)
@@ -1735,167 +2073,43 @@ static void spa_scene_process(struct spa_stereo_upmix *state, size_t frames,
         rt->_scene.centre_scale = cs;
     }
 
-    /* Apply live height toggle every block even when _tune_t has already landed. */
+    /* Snapshot live height toggle once per block; synthesis stays hot on clear_512 8ch and
+     * the post-FIFO 20 ms raised-cosine ramp gates the output click-free. */
+    const int ht_req = __atomic_load_n(&state->_height_req, __ATOMIC_RELAXED) != 0;
     rt->_scene.height_gain =
-        (state->_height_req &&
-         state->config.profile == SPA_UPMIX_PROFILE_CLEAR_512 &&
-         state->config.output_channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS)
-        ? (0.35f + 0.15f * state->_tune[kIntenseMix]) : 0.0f;
+        (clean_matrix && channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS)
+        ? (0.65f + 0.20f * state->_tune[kIntenseMix]) : 0.0f;
 
-    /* The push is split on the mask cadence (SPA_SCENE_MASK_PREFILL_FRAMES in
-     * the header): whenever 512 frames have accumulated the net runs on them
-     * and its row is installed before the next frame is pushed, so it applies
-     * to the frames 2r, 2r+1 of the Python indexing.  Without a net the block
-     * goes in whole (spatial only, no row ever installed). */
-    while (done < frames) {
-        const float *in = state->_scene_input_scratch +
-            done * SPA_STEREO_UPMIX_INPUT_CHANNELS;
-        size_t n = frames - done;
-
-        if (rt->_scene_mask_on) {
-            size_t room = SCENE_MASK_HOP - rt->_scene_mask_fill;
-
-            if (n > room) n = room;
-            memcpy(rt->_scene_mask_acc +
-                   rt->_scene_mask_fill * SPA_STEREO_UPMIX_INPUT_CHANNELS,
-                   mask_in + done * SPA_STEREO_UPMIX_INPUT_CHANNELS,
-                   n * SPA_STEREO_UPMIX_INPUT_CHANNELS * sizeof(float));
-            rt->_scene_mask_fill += (uint32_t)n;
-        }
-        rt->_scene_fifo_count += (uint32_t)scene_engine_push_ex(
-            &rt->_scene, in, n,
-            rt->_scene_fifo + rt->_scene_fifo_count * channels,
-            SPA_SCENE_FIFO_FRAMES - rt->_scene_fifo_count,
-            (unsigned)channels);
-        rt->_scene_pushed += n;
-        done += n;
-        if (rt->_scene_mask_on && rt->_scene_mask_fill == SCENE_MASK_HOP) {
-            const float *elig, *prot;
-
-            rt->_scene_mask_fill = 0;
-            spa_scene_mask_boundary(state, &elig, &prot);
-#ifdef SPA_STEREO_UPMIX_TESTING
-            if (spa_stereo_upmix_test_scene_mask_observer)
-                spa_stereo_upmix_test_scene_mask_observer(rt->_scene_pushed, elig, prot);
-#endif
-        }
-    }
-    pop = rt->_scene_fifo_count < frames ? rt->_scene_fifo_count : frames;
-
-    for (frame = 0; frame < frames; frame++) {
-        const float *in = rt->_scene_fifo + frame * channels;
-        float *dry = rt->_dry_ring + rt->_dry_pos * SPA_STEREO_UPMIX_INPUT_CHANNELS;
-        const float dry_l = dry[0], dry_r = dry[1];
-        /* S16-scaled and unclamped until the guard: one rounding, at the end */
-        float o[SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS] = {
-            0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
-        };
-        const float front_gain = (float)state->config.front_gain_q15 * (1.0f / 32768.0f);
-        float sub_lr = 0.0f;
-        float w, g;
-
-        /* the input SPA_SCENE_LATENCY_FRAMES ago: aligned with this output frame */
-        dry[0] = state->_scene_input_scratch[frame * SPA_STEREO_UPMIX_INPUT_CHANNELS];
-        dry[1] = state->_scene_input_scratch[frame * SPA_STEREO_UPMIX_INPUT_CHANNELS + 1];
-        if (++rt->_dry_pos == SPA_SCENE_LATENCY_FRAMES) rt->_dry_pos = 0;
-        if (frame < pop) {
-            float rear_gain = 1.0f;
-
-            if (state->config.scene_dynamics > 0.0f) {
-                /* _dry_pos is now the oldest entry (this output frame); the
-                 * input k frames ahead of it sits k further on */
-                const float *ahead = rt->_dry_ring + SPA_STEREO_UPMIX_INPUT_CHANNELS *
-                    ((rt->_dry_pos + SPA_DYN_LOOKAHEAD) % SPA_SCENE_LATENCY_FRAMES);
-
-                rear_gain = spa_upmix_rear_dynamics(state, ahead[0], ahead[1]);
+    if (!clean_matrix) {
+        spa_scene_process_span(state, state->_scene_input_scratch, mask_in, gain,
+                               frames, pcm6, out_fmt, target, step, ht_req);
+    } else {
+        /* Split at exact STFT hop and mask control boundaries so voc_band, LFE posteriors
+         * and _bus_tx are 100% block-partition invariant across all block sizes (1..1024). */
+        const size_t stride_bytes = channels * spa_upmix_fmt_size(out_fmt);
+        size_t off = 0u;
+        while (off < frames) {
+            size_t rem = frames - off;
+            size_t to_hop = (rt->_scene.in_count >= SCENE_NFFT)
+                ? 1u : (size_t)(SCENE_NFFT - rt->_scene.in_count);
+            size_t chunk = to_hop > 1u ? to_hop - 1u : 1u;
+            if (rt->_scene_mask_on) {
+                size_t to_mask = SCENE_MASK_HOP - rt->_scene_mask_fill;
+                size_t mchunk = to_mask > 1u ? to_mask - 1u : 1u;
+                if (mchunk < chunk) chunk = mchunk;
             }
-            o[SPA_STEREO_UPMIX_CHANNEL_L] = in[0] * 32768.0f;
-            o[SPA_STEREO_UPMIX_CHANNEL_R] = in[1] * 32768.0f;
-            o[SPA_STEREO_UPMIX_CHANNEL_C] = in[2] * 32768.0f;
-            o[SPA_STEREO_UPMIX_CHANNEL_LS] = in[4] * rear_gain * 32768.0f;
-            o[SPA_STEREO_UPMIX_CHANNEL_RS] = in[5] * rear_gain * 32768.0f;
-            if (channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS) {
-                o[SPA_STEREO_UPMIX_CHANNEL_TFL] = in[6] * 32768.0f;
-                o[SPA_STEREO_UPMIX_CHANNEL_TFR] = in[7] * 32768.0f;
-            }
-        }
-        /* Level steering from the net's bass/drum posteriors (0/0 = from the
-         * front alone until the net's first control, or without a net). */
-        if (state->config.lfe_enabled) {
-            /* _dry_pos is now the oldest entry (the input 1024 frames ago, this
-             * output frame); the one written k frames ago sits k behind it */
-            const float *ahead = rt->_dry_ring + SPA_STEREO_UPMIX_INPUT_CHANNELS *
-                ((rt->_dry_pos + SPA_UPMIX_LFE_LOOKAHEAD) % SPA_SCENE_LATENCY_FRAMES);
-
-            o[SPA_STEREO_UPMIX_CHANNEL_LFE] = (float)state->config.lfe_gain_q15 *
-                spa_upmix_lfe_normalized(state, &o[SPA_STEREO_UPMIX_CHANNEL_L],
-                                         &o[SPA_STEREO_UPMIX_CHANNEL_R], ahead[0], ahead[1],
-                                         rt->_scene_lfe_bass, rt->_scene_lfe_drum);
-            sub_lr = 0.398107171f * rt->_lfe_bus_lr * front_gain;
-        }
-        o[SPA_STEREO_UPMIX_CHANNEL_L] *= front_gain;
-        o[SPA_STEREO_UPMIX_CHANNEL_R] *= front_gain;
-        o[SPA_STEREO_UPMIX_CHANNEL_C] *= front_gain;
-        const float g_frame = spa_upmix_finite_gain(gain, frame);
-        if (frame < pop)
-            spa_upmix_rear_floor(state, o, g_frame);
-        spa_upmix_treble_shelf(state, o);
-        w = state->_wet;
-        if (w != target) {
-            w = target > w ? (w + step < target ? w + step : target) : (w - step > target ? w - step : target);
-            state->_wet = w;
-        }
-        if (w < 1.0f) {
-            /* level fade: ease in/out between the scene and the plain stereo */
-            g = w * w * (3.0f - 2.0f * w);
-            for (i = 0; i < channels; i++) o[i] *= g;
-            o[SPA_STEREO_UPMIX_CHANNEL_L] += (1.0f - g) * (dry_l * 32768.0f);
-            o[SPA_STEREO_UPMIX_CHANNEL_R] += (1.0f - g) * (dry_r * 32768.0f);
-            if (state->config.lfe_enabled)
-                sub_lr = 0.398107171f * rt->_lfe_bus_lr * (g * front_gain + (1.0f - g));
-        }
-        if (gain && g_frame != 1.0f) {
-            for (i = 0; i < channels; i++) o[i] *= g_frame;
-            sub_lr *= g_frame;
-        }
-        if (out_fmt == SPA_UPMIX_FMT_F32) {
-            float *output = (float *)pcm6 + frame * channels;
-            spa_upmix_cabin_guard(o, state->config.lfe_enabled,
-                                  sub_lr, rt->_guard_reduction, 0, clean_matrix);
-            if (channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS)
-                spa_upmix_height_guard(o + SPA_STEREO_UPMIX_CHANNEL_TFL,
-                                       &rt->_guard_reduction[5], 0);
-            for (i = 0; i < channels; i++) output[i] = o[i] * (1.0f / 32768.0f);
-        } else if (out_fmt == SPA_UPMIX_FMT_S32) {
-            int32_t *output = (int32_t *)pcm6 + frame * channels;
-            spa_upmix_cabin_guard(o, state->config.lfe_enabled,
-                                  sub_lr, rt->_guard_reduction, 0, clean_matrix);
-            if (channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS)
-                spa_upmix_height_guard(o + SPA_STEREO_UPMIX_CHANNEL_TFL,
-                                       &rt->_guard_reduction[5], 0);
-            for (i = 0; i < channels; i++) output[i] = spa_upmix_float_to_s32(o[i]);
-        } else {
-            int16_t *output = (int16_t *)pcm6 + frame * channels;
-            /* whole S16 units, still unclamped: the guard's bus bound is exact on those */
-            for (i = 0; i < channels; i++) o[i] = rintf(o[i]);
-            spa_upmix_cabin_guard(o, state->config.lfe_enabled,
-                                  sub_lr, rt->_guard_reduction, 1, clean_matrix);
-            if (channels == SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS)
-                spa_upmix_height_guard(o + SPA_STEREO_UPMIX_CHANNEL_TFL,
-                                       &rt->_guard_reduction[5], 1);
-            for (i = 0; i < channels; i++) output[i] = spa_upmix_float_to_s16(o[i]);
+            if (chunk > rem) chunk = rem;
+            spa_scene_process_span(
+                state,
+                state->_scene_input_scratch + off * SPA_STEREO_UPMIX_INPUT_CHANNELS,
+                mask_in + off * SPA_STEREO_UPMIX_INPUT_CHANNELS,
+                gain ? gain + off : NULL,
+                chunk,
+                (uint8_t *)pcm6 + off * stride_bytes,
+                out_fmt, target, step, ht_req);
+            off += chunk;
         }
     }
-    rt->_scene_fifo_count -= (uint32_t)pop;
-    if (rt->_scene_fifo_count > 0u) {
-        memmove(rt->_scene_fifo, rt->_scene_fifo + pop * channels,
-                rt->_scene_fifo_count * channels * sizeof(float));
-    }
-}
-
-static size_t spa_upmix_fmt_size(int fmt)
-{
-    return fmt == SPA_UPMIX_FMT_S16 ? sizeof(int16_t) : sizeof(int32_t);
 }
 
 static int spa_upmix_process(struct spa_stereo_upmix *state,
@@ -1937,7 +2151,10 @@ static int spa_upmix_process(struct spa_stereo_upmix *state,
         const float *src = (const float *)pcm2;
         for (i = 0; i < input_samples; i++) {
             float v = src[i];
-            state->_scene_input_scratch[i] = (v == v && v <= FLT_MAX && v >= -FLT_MAX) ? v : 0.0f;
+            if (!(v == v && v <= FLT_MAX && v >= -FLT_MAX)) v = 0.0f;
+            else if (v > 4.0f) v = 4.0f;
+            else if (v < -4.0f) v = -4.0f;
+            state->_scene_input_scratch[i] = v;
         }
     } else {
         memcpy(state->_input_scratch, pcm2, input_bytes);

@@ -2,6 +2,7 @@
  * the OFF bypass, the LFE V2 assist and the cabin guard. */
 
 #include "audio/stereo_upmix.h"
+#include "audio/native_height.h"
 #include "audio/scene_clusters.h"
 
 #include <assert.h>
@@ -827,7 +828,7 @@ static void test_scene_mask_worker(void)
     assert(g_worker_rows >= 1u && g_worker_first_row_boundary >= 4u);
     spa_scene_mask_worker_stop(&g_worker);
 
-    /* 3. slower than the driver */
+    /* 3. slower than the driver: overload breaker trips after 3 misses and stops submitting */
     g_worker_sleep_ms = 5;
     assert(spa_scene_mask_worker_start(&g_worker, &blob, 1u, 0) == 0);
     assert(spa_stereo_upmix_init(&g_worker_state, &config) == SPA_STEREO_UPMIX_OK);
@@ -835,8 +836,9 @@ static void test_scene_mask_worker(void)
     worker_drive(g_output_b, 768, 0, 0);
     spa_scene_mask_worker_stop(&g_worker);                  /* joins: the in-flight job finishes */
     spa_scene_mask_worker_get_stats(&g_worker, &stats);
-    assert(stats.busy > 0);                                 /* refused, never waited for */
-    assert(stats.submitted + stats.busy == g_worker_boundaries);
+    assert(stats.busy >= 3u);                               /* refused, never waited for */
+    assert(g_worker_state._runtime._scene_mask_overload_trips >= 1u);
+    assert(stats.submitted + stats.busy < g_worker_boundaries); /* cooldown actually skipped jobs */
     assert(stats.submitted >= stats.completed && stats.submitted - stats.completed <= 2u);
     spa_scene_mask_worker_test_control = NULL;
     spa_stereo_upmix_test_scene_mask_observer = NULL;
@@ -1481,8 +1483,10 @@ static void test_inst_transfer_conserves_mid_eligibility_power(void)
     assert(scene_engine_init(&eng, &cfg) == 0);
     scene_engine_set_mask(&eng, elig, prot, BINS);
 
-    for (i = 0; i < N; i += HOP)
-        got += scene_engine_push(&eng, in + 2 * i, HOP, out + 6 * got, (N + 1024) - got);
+    for (i = 0; i < N; i += HOP) {
+        const size_t n = (N - i < HOP) ? (N - i) : HOP;
+        got += scene_engine_push(&eng, in + 2 * i, n, out + 6 * got, (N + 1024) - got);
+    }
     assert(got >= N - 1024);
 
     for (i = N / 2; i + 1024 < got; ++i) {
@@ -1522,8 +1526,10 @@ static void test_bleed_cancel_uses_post_centre_front(void)
     scene_engine_set_mask(&eng, elig, prot, BINS);
     scene_engine_set_vocal(&eng, voc, NULL, NULL, BINS, 0.80f);   /* NULL gate rows: inert */
 
-    for (i = 0; i < N; i += HOP)
-        got += scene_engine_push(&eng, in + 2 * i, HOP, out + 6 * got, (N + 1024) - got);
+    for (i = 0; i < N; i += HOP) {
+        const size_t n = (N - i < HOP) ? (N - i) : HOP;
+        got += scene_engine_push(&eng, in + 2 * i, n, out + 6 * got, (N + 1024) - got);
+    }
     for (i = N / 2; i < got; ++i) {
         const float *o = out + 6 * i;
         const double bus_ls = 0.707945784 * (double)o[0] + 1.995262315 * (double)o[4];
@@ -2949,7 +2955,7 @@ static void test_upmix_profiles_stock_51_and_clear_512(void)
     spa_stereo_upmix_config_set_output_channels(&cfg_b, 8u);
     cfg_b.level = SPA_UPMIX_LEVEL_NORMAL;
     assert(spa_stereo_upmix_init(&st_b, &cfg_b) == SPA_STEREO_UPMIX_OK);
-    assert(fabsf(st_b._runtime._scene.height_gain - 0.35f) < 1e-6f);
+    assert(fabsf(st_b._runtime._scene.height_gain - 0.65f) < 1e-6f);
     for (f = 0; f < N; f += BLOCK) {
         size_t n = N - f < BLOCK ? N - f : BLOCK;
         assert(spa_stereo_upmix_process_gain_f32(&st_b, in_f32 + f * 2, n,
@@ -2969,14 +2975,14 @@ static void test_upmix_profiles_stock_51_and_clear_512(void)
         assert(rms_norm > 0.01);
         assert(fabs(cross) / (sqrt(e_hl * e_hr) + 1e-12) < 0.35);
 
-        /* Switch to INTENSE: height_gain glides 0.35 -> 0.50 and TFL/TFR RMS increases. */
+        /* Switch to INTENSE: height_gain glides 0.65 -> 0.85 and TFL/TFR RMS increases. */
         spa_stereo_upmix_set_level(&st_b, SPA_UPMIX_LEVEL_INTENSE);
         for (f = 0; f < N; f += BLOCK) {
             size_t n = N - f < BLOCK ? N - f : BLOCK;
             assert(spa_stereo_upmix_process_gain_f32(&st_b, in_f32 + f * 2, n,
                                                      out8_b + f * CH8, n, NULL) == SPA_STEREO_UPMIX_OK);
         }
-        assert(fabsf(st_b._runtime._scene.height_gain - 0.50f) < 1e-5f);
+        assert(fabsf(st_b._runtime._scene.height_gain - 0.85f) < 1e-5f);
         {
             double e_hi = 0.0, rms_int;
             for (i = N / 2; i < N; ++i) {
@@ -3138,6 +3144,403 @@ static void test_live_height_toggle_on_clear_512(void)
     assert(e_re > 1e-4);
 }
 
+/* Transient-protected rear_floor: a dry centred hit over a quiet midband bed must not echo
+ * loudly 12-25 ms later in Ls/Rs (was ~-15 dB on INTENSE before onset send ducking). */
+static void test_rear_floor_suppresses_dry_hit_slap_echo(void)
+{
+    enum { N = 96000, BLOCK = 768, HIT = 56000, HIT_LEN = 320 };
+    static struct spa_stereo_upmix st;
+    static struct scene_mask_weights blob;
+    static int16_t in[N * 2], out[N * TEST_CHANNELS];
+    struct spa_stereo_upmix_config cfg;
+    uint32_t seed = UINT32_C(0x534c4150);
+    double hit_pk = 0.0, slap_pk = 0.0;
+    size_t i, f, out_hit;
+
+    for (i = 0; i < N; ++i) {
+        double bed = 600.0 * sin(2.0 * 3.14159265358979 * 330.0 * (double)i / 48000.0);
+        in[2 * i] = in[2 * i + 1] = (int16_t)lrint(bed);
+    }
+    for (i = 0; i < HIT_LEN; ++i) {
+        double env = exp(-(double)i / 96.0);
+        double n = ((double)((int32_t)(test_prng(&seed) >> 16) - 32768) / 32768.0);
+        int16_t s = (int16_t)lrint(in[2 * (HIT + i)] + 18000.0 * env * n);
+        in[2 * (HIT + i)] = in[2 * (HIT + i) + 1] = s;
+        if (fabs((double)s) > hit_pk) hit_pk = fabs((double)s);
+    }
+    memcpy(blob.magic, SMASK_MAGIC, sizeof(blob.magic));
+    blob.ch = SMASK_CH; blob.hidden = SMASK_HID; blob.n_out = SMASK_OUT;
+    for (i = 0; i < SMASK_FEAT; ++i) blob.feat_std[i] = 1.0f;
+
+    make_scene_config(&cfg, 0);
+    spa_stereo_upmix_config_set_vehicle_scene(&cfg);
+    spa_stereo_upmix_config_set_scene_mask_blob(&cfg, &blob, sizeof(blob));
+    cfg.level = SPA_UPMIX_LEVEL_INTENSE;
+    assert(spa_stereo_upmix_init(&st, &cfg) == SPA_STEREO_UPMIX_OK);
+    for (f = 0; f < N; f += BLOCK) {
+        size_t n = N - f < BLOCK ? N - f : BLOCK;
+        assert(spa_stereo_upmix_process_s16(&st, in + f * 2, n, out + f * TEST_CHANNELS, n) == SPA_STEREO_UPMIX_OK);
+    }
+    out_hit = HIT + SPA_SCENE_LATENCY_FRAMES;
+    for (i = out_hit + 480u; i < out_hit + 1200u; ++i) {
+        double rl = fabs((double)out[i * TEST_CHANNELS + 4]);
+        double rr = fabs((double)out[i * TEST_CHANNELS + 5]);
+        if (rl > slap_pk) slap_pk = rl;
+        if (rr > slap_pk) slap_pk = rr;
+    }
+    assert(hit_pk > 10000.0);
+    assert(20.0 * log10((slap_pk + 1.0) / hit_pk) < -24.0);
+}
+
+/* Selective 3D height dome on clear_512: elevates wide antiphase shimmer cleanly into
+ * decorrelated TFL/TFR while rejecting centred dry bursts by > 40 dB. */
+static void test_clear_512_height_elevates_antiphase_and_rejects_dry_hits(void)
+{
+    enum { N = 48000, BLOCK = 768, CH8 = 8 };
+    static struct spa_stereo_upmix st;
+    static float in_anti[N * 2], in_mono[N * 2], out_anti[N * CH8], out_mono[N * CH8];
+    struct spa_stereo_upmix_config cfg;
+    uint32_t seed = UINT32_C(0x414e5449);
+    double e_anti_ht = 0.0, e_anti_in = 0.0, e_mono_ht = 0.0, e_mono_in = 0.0;
+    double hl_sq = 0.0, hr_sq = 0.0, cross = 0.0;
+    size_t i, f;
+
+    for (i = 0; i < N; ++i) {
+        double t = (double)i / 48000.0;
+        float s = 0.15f * sinf((float)(2.0 * 3.14159265 * 2400.0 * t)) +
+                  0.12f * sinf((float)(2.0 * 3.14159265 * 4100.0 * t)) +
+                  0.08f * ((float)((int32_t)(test_prng(&seed) >> 16) - 32768) / 32768.0f);
+        in_anti[2 * i + 0] = s;
+        in_anti[2 * i + 1] = -s;
+        in_mono[2 * i + 0] = s;
+        in_mono[2 * i + 1] = s;
+    }
+    spa_stereo_upmix_default_config(&cfg);
+    cfg.backend = SPA_STEREO_UPMIX_SCENE;
+    spa_stereo_upmix_config_set_vehicle_scene(&cfg);
+    spa_stereo_upmix_config_set_profile(&cfg, SPA_UPMIX_PROFILE_CLEAR_512);
+    spa_stereo_upmix_config_set_output_channels(&cfg, CH8);
+    cfg.level = SPA_UPMIX_LEVEL_NORMAL;
+
+    assert(spa_stereo_upmix_init(&st, &cfg) == SPA_STEREO_UPMIX_OK);
+    for (f = 0; f < N; f += BLOCK) {
+        size_t n = N - f < BLOCK ? N - f : BLOCK;
+        assert(spa_stereo_upmix_process_gain_f32(&st, in_anti + f * 2, n, out_anti + f * CH8, n, NULL) == SPA_STEREO_UPMIX_OK);
+    }
+    assert(spa_stereo_upmix_reset(&st) == SPA_STEREO_UPMIX_OK);
+    for (f = 0; f < N; f += BLOCK) {
+        size_t n = N - f < BLOCK ? N - f : BLOCK;
+        assert(spa_stereo_upmix_process_gain_f32(&st, in_mono + f * 2, n, out_mono + f * CH8, n, NULL) == SPA_STEREO_UPMIX_OK);
+    }
+    for (i = N / 2; i < N; ++i) {
+        double al = out_anti[i * CH8 + 6], ar = out_anti[i * CH8 + 7];
+        double ml = out_mono[i * CH8 + 6], mr = out_mono[i * CH8 + 7];
+        e_anti_ht += al * al + ar * ar;
+        e_anti_in += (double)in_anti[2 * i] * in_anti[2 * i] + (double)in_anti[2 * i + 1] * in_anti[2 * i + 1];
+        e_mono_ht += ml * ml + mr * mr;
+        e_mono_in += (double)in_mono[2 * i] * in_mono[2 * i] + (double)in_mono[2 * i + 1] * in_mono[2 * i + 1];
+        hl_sq += al * al; hr_sq += ar * ar; cross += al * ar;
+    }
+    /* Antiphase shimmer elevates strongly (> -10 dB vs input), mono stays deeply below antiphase (> 15 dB gap),
+     * and Schroeder all-passes decorrelate TFL vs TFR. */
+    assert(10.0 * log10(e_anti_ht / (e_anti_in + 1e-12)) > -10.0);
+    assert(10.0 * log10((e_anti_ht / (e_anti_in + 1e-12)) / (e_mono_ht / (e_mono_in + 1e-12))) > 15.0);
+    assert(fabs(cross) / (sqrt(hl_sq * hr_sq) + 1e-12) < 0.30);
+}
+
+/* Tier 1.2: post-FIFO 960-sample raised-cosine height toggle must never hard-cut at a crest,
+ * reaches exact 0.0 after 960 samples, and reverses smoothly mid-ramp. */
+static void test_click_free_height_toggle_ramp(void)
+{
+    enum { N = 12288, BLOCK = 256, CH8 = SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS };
+    static struct spa_stereo_upmix st_ref, st_tog;
+    static float in[N * 2], out_ref[N * CH8], out_tog[N * CH8];
+    struct spa_stereo_upmix_config cfg;
+    size_t i, f;
+    float max_err = 0.0f;
+
+    for (i = 0; i < N; ++i) {
+        double t = (double)i / 48000.0;
+        float s = (float)(0.25 * sin(2.0 * 3.14159265358979323846 * 1200.0 * t) +
+                          0.18 * sin(2.0 * 3.14159265358979323846 * 2700.0 * t));
+        in[2 * i] = s;
+        in[2 * i + 1] = -s;
+    }
+    spa_stereo_upmix_default_config(&cfg);
+    cfg.backend = SPA_STEREO_UPMIX_SCENE;
+    spa_stereo_upmix_config_set_profile(&cfg, SPA_UPMIX_PROFILE_CLEAR_512);
+    /* Setter order check: calling set_vehicle_scene AFTER set_profile(CLEAR_512) must keep bleed_cancel == 0. */
+    spa_stereo_upmix_config_set_vehicle_scene(&cfg);
+    assert(cfg.scene.bleed_cancel == 0.0f);
+    spa_stereo_upmix_config_set_output_channels(&cfg, CH8);
+    cfg.level = SPA_UPMIX_LEVEL_INTENSE;
+    assert(spa_stereo_upmix_init(&st_ref, &cfg) == SPA_STEREO_UPMIX_OK);
+    assert(spa_stereo_upmix_init(&st_tog, &cfg) == SPA_STEREO_UPMIX_OK);
+
+    for (f = 0; f < N; f += BLOCK) {
+        /* Toggle OFF at f = 4096 (loud sustained crest), reverse back ON at f = 6144 (after settled zero),
+         * then reverse mid-ramp OFF at f = 6400 (256 samples into rise). */
+        if (f == 4096) spa_stereo_upmix_set_height_enabled(&st_tog, 0);
+        if (f == 6144) spa_stereo_upmix_set_height_enabled(&st_tog, 1);
+        if (f == 6400) spa_stereo_upmix_set_height_enabled(&st_tog, 0);
+        assert(spa_stereo_upmix_process_gain_f32(&st_ref, in + f * 2, BLOCK, out_ref + f * CH8, BLOCK, NULL) == SPA_STEREO_UPMIX_OK);
+        assert(spa_stereo_upmix_process_gain_f32(&st_tog, in + f * 2, BLOCK, out_tog + f * CH8, BLOCK, NULL) == SPA_STEREO_UPMIX_OK);
+    }
+    /* First sample after disable (4096) must track cosine ramp (w = 0.999997), NOT drop to zero! */
+    assert(fabsf(out_ref[4096 * CH8 + 6]) > 0.01f);
+    assert(fabsf(out_tog[4096 * CH8 + 6] - out_ref[4096 * CH8 + 6]) < 1e-4f);
+    /* Settled OFF region (4096 + 960 .. 6143) must be exact 0.0f. */
+    for (i = 4096 + 960; i < 6144; ++i) {
+        assert(out_tog[i * CH8 + 6] == 0.0f && out_tog[i * CH8 + 7] == 0.0f);
+    }
+    /* Mid-ramp reversal (256 up, then 256 down -> exact zero at 6656). */
+    for (i = 6656; i < N; ++i) {
+        assert(out_tog[i * CH8 + 6] == 0.0f && out_tog[i * CH8 + 7] == 0.0f);
+    }
+    /* During fade-out (4096..5055), out_tog must match out_ref * raised_cosine(ramp) closely. */
+    for (i = 0; i < 960; ++i) {
+        uint32_t r = 959u - (uint32_t)i;
+        float w = (r == 0u) ? 0.0f : 0.5f * (1.0f - cosf(3.14159265358979323846f * (float)r / 960.0f));
+        float err = fabsf(out_tog[(4096 + i) * CH8 + 6] - out_ref[(4096 + i) * CH8 + 6] * w);
+        if (err > max_err) max_err = err;
+    }
+    assert(max_err < 1e-4f);
+}
+
+/* Tier 1.3 + Tier 2: vocal posterior updates before output_quad (independent of centre_on),
+ * closed section gate keeps C silent (no guitar-leak rescue), and mask_conf=0 fades semantics. */
+static void test_vocal_posterior_zero_lag_and_gate_isolation(void)
+{
+    static struct scene_state sa, sb;
+    struct scene_config cfg;
+    static float voc[SMASK_BINS], oth[SMASK_BINS], own[SMASK_BINS];
+    static scene_cpx XL[SCENE_BINS], XR[SCENE_BINS];
+    int k, f;
+
+    scene_config_defaults(&cfg);
+    assert(scene_engine_init(&sa, &cfg) == 0);
+    assert(scene_engine_init(&sb, &cfg) == 0);
+    sa.height_gain = sb.height_gain = 0.85f;
+    sa.centre_clean_matrix = sb.centre_clean_matrix = 1;
+    for (k = 0; k < SMASK_BINS; ++k) { voc[k] = 0.95f; oth[k] = 0.05f; own[k] = 1.0f; }
+    scene_engine_set_mask(&sa, oth, voc, SMASK_BINS);
+    scene_engine_set_mask(&sb, oth, voc, SMASK_BINS);
+    scene_engine_set_vocal(&sa, voc, oth, own, SMASK_BINS, 1.0f); /* centre ON */
+    scene_engine_set_vocal(&sb, voc, oth, own, SMASK_BINS, 0.0f); /* centre OFF */
+    memset(XL, 0, sizeof(XL));
+    memset(XR, 0, sizeof(XR));
+    for (k = 16; k < 120; ++k) {
+        XL[k].re = 10.0f; XL[k].im = 2.0f;
+        XR[k].re = 9.8f;  XR[k].im = 1.9f;
+    }
+    /* Frame 0: e_voc must already be non-zero (> 0.1) on the very first frame (zero lag),
+     * and height spectrum htL/htR must be identical regardless of centre_on! */
+    scene_engine_frame(&sa, XL, XR, 0);
+    scene_engine_frame(&sb, XL, XR, 0);
+    assert(sa.e_voc[32] > 0.1f && fabsf(sa.e_voc[32] - sb.e_voc[32]) < 1e-6f);
+    for (k = 0; k < SCENE_BINS; ++k) {
+        assert(fabsf(sa.htL[k].re - sb.htL[k].re) < 1e-6f);
+        assert(fabsf(sa.htR[k].re - sb.htR[k].re) < 1e-6f);
+    }
+
+    /* Closed section gate (gate_g == 0, gate_state == 0) must keep C exact zero (no guitar rescue). */
+    sa.gate_g = 0.0f;
+    sa.gate_state = 0;
+    sa.gate_on = 0; /* hold gate closed */
+    scene_engine_frame(&sa, XL, XR, 1);
+    for (k = 0; k < SCENE_BINS; ++k)
+        assert(sa.ctrX[k].re == 0.0f && sa.ctrX[k].im == 0.0f);
+
+    /* mask_conf == 0 must fade semantic instrument sends & centre to zero. */
+    sa.gate_g = 1.0f;
+    sa.mask_conf = 0.0f;
+    for (f = 2; f <= 6; ++f) scene_engine_frame(&sa, XL, XR, f);
+    for (k = 0; k < SCENE_BINS; ++k)
+        assert(sa.ctrX[k].re == 0.0f && sa.ctrX[k].im == 0.0f);
+}
+
+/* Tier 1.5: dedicated 4-channel native 5.1->5.1.2 extractor (native_height.h):
+ * - L == -Ls opposite polarity produces real surround height (old 0.5*(L+Ls) fold gave 0)
+ * - C-only, LFE-only, and centred mono produce silence
+ * - Linked -6.38 dBFS rail clamps extreme overload; live toggle ramps cleanly to exact 0.0 */
+static void test_native_4ch_height_extractor(void)
+{
+    enum { N = 8192, BLOCK = 512, CH8 = SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS };
+    static struct spa_native_height nh;
+    static float src[N * CH8], out[N * CH8], gain[BLOCK];
+    uint32_t seed = 0x12345678u;
+    size_t i, f;
+    double e_opp = 0.0, e_c = 0.0, e_mono = 0.0;
+    float max_peak = 0.0f;
+
+    spa_native_height_init(&nh, 0u);
+    for (i = 0; i < BLOCK; ++i) gain[i] = 1.0f;
+
+    /* 1. Opposite polarity L = -Ls, R = -Rs with independent L vs R noise */
+    memset(src, 0, sizeof(src));
+    for (i = 0; i < N; ++i) {
+        float nl = ((float)(test_prng(&seed) >> 8) / 8388608.0f - 1.0f) * 0.25f;
+        float nr = ((float)(test_prng(&seed) >> 8) / 8388608.0f - 1.0f) * 0.25f;
+        src[i * CH8 + 0] = nl;  src[i * CH8 + 1] = nr;
+        src[i * CH8 + 4] = -nl; src[i * CH8 + 5] = -nr;
+    }
+    for (f = 0; f < N; f += BLOCK)
+        spa_native_height_process_f32(&nh, src + f * CH8, CH8, BLOCK, gain, 1, out + f * CH8);
+    for (i = N / 2; i < N; ++i)
+        e_opp += (double)out[i * CH8 + 6] * out[i * CH8 + 6] + (double)out[i * CH8 + 7] * out[i * CH8 + 7];
+    assert(e_opp > 1.0); /* strong surround height preserved despite L == -Ls */
+
+    /* 2. C-only + LFE-only must be exact digital zero */
+    spa_native_height_reset(&nh);
+    memset(src, 0, sizeof(src));
+    for (i = 0; i < N; ++i) {
+        float s = 0.5f * sinf(2.0f * 3.14159265f * 1000.0f * (float)i / 48000.0f);
+        src[i * CH8 + 2] = s;
+        src[i * CH8 + 3] = s;
+    }
+    for (f = 0; f < N; f += BLOCK)
+        spa_native_height_process_f32(&nh, src + f * CH8, CH8, BLOCK, gain, 1, out + f * CH8);
+    for (i = 0; i < N; ++i)
+        e_c += fabsf(out[i * CH8 + 6]) + fabsf(out[i * CH8 + 7]);
+    assert(e_c == 0.0);
+
+    /* 3. Identical centred mono (L == R, Ls == Rs) must be rejected deeply (< 1e-4 energy) */
+    spa_native_height_reset(&nh);
+    memset(src, 0, sizeof(src));
+    for (i = 0; i < N; ++i) {
+        float s = 0.3f * sinf(2.0f * 3.14159265f * 1200.0f * (float)i / 48000.0f);
+        src[i * CH8 + 0] = s; src[i * CH8 + 1] = s;
+        src[i * CH8 + 4] = s; src[i * CH8 + 5] = s;
+    }
+    for (f = 0; f < N; f += BLOCK)
+        spa_native_height_process_f32(&nh, src + f * CH8, CH8, BLOCK, gain, 1, out + f * CH8);
+    for (i = N / 2; i < N; ++i)
+        e_mono += (double)out[i * CH8 + 6] * out[i * CH8 + 6] + (double)out[i * CH8 + 7] * out[i * CH8 + 7];
+    assert(e_mono < 1e-6);
+
+    /* 4. Overload guard (-6.38 dBFS rail) + click-free disable to exact 0.0 */
+    spa_native_height_reset(&nh);
+    memset(src, 0, sizeof(src));
+    for (i = 0; i < N; ++i) {
+        float nl = ((float)(test_prng(&seed) >> 8) / 8388608.0f - 1.0f) * 1.5f;
+        src[i * CH8 + 4] = nl;
+        src[i * CH8 + 5] = -nl;
+    }
+    for (f = 0; f < N; f += BLOCK) {
+        int want = (f < 4096) ? 1 : 0;
+        spa_native_height_process_f32(&nh, src + f * CH8, CH8, BLOCK, gain, want, out + f * CH8);
+    }
+    for (i = 0; i < N; ++i) {
+        float al = fabsf(out[i * CH8 + 6]), ar = fabsf(out[i * CH8 + 7]);
+        if (al > max_peak) max_peak = al;
+        if (ar > max_peak) max_peak = ar;
+    }
+    assert(max_peak <= SPA_NH_GUARD_LIMIT + 1e-5f);
+    for (i = 4096 + SPA_NH_RAMP_FRAMES; i < N; ++i) {
+        assert(out[i * CH8 + 6] == 0.0f && out[i * CH8 + 7] == 0.0f);
+    }
+
+    /* 5. Oversized block (2048 frames) must match 512-frame chunks bit-for-bit (internal chunking). */
+    {
+        static struct spa_native_height nh_big;
+        static float out_big[N * CH8], gain_big[2048];
+        spa_native_height_reset(&nh);
+        spa_native_height_init(&nh_big, 0u);
+        for (i = 0; i < 2048; ++i) gain_big[i] = 1.0f;
+        for (f = 0; f < N; f += BLOCK)
+            spa_native_height_process_f32(&nh, src + f * CH8, CH8, BLOCK, gain, 1, out + f * CH8);
+        for (f = 0; f < N; f += 2048)
+            spa_native_height_process_f32(&nh_big, src + f * CH8, CH8, 2048, gain_big, 1, out_big + f * CH8);
+        for (i = 0; i < N; ++i) {
+            assert(out[i * CH8 + 6] == out_big[i * CH8 + 6]);
+            assert(out[i * CH8 + 7] == out_big[i * CH8 + 7]);
+        }
+    }
+}
+
+/* Tier 2.3 + I4/I6: clear_512 is bit-exact across block partitions (1, 255, 768) and
+ * its headroom controller recovers cleanly from overload back to unity on quiet input. */
+static void test_clear_512_block_invariance_and_headroom_recovery(void)
+{
+    enum { N = 4096, CH8 = SPA_STEREO_UPMIX_MAX_OUTPUT_CHANNELS };
+    static struct spa_stereo_upmix sa, sb, sc;
+    static float in[N * 2], oa[N * CH8], ob[N * CH8], oc[N * CH8];
+    static float loud[512 * 2], quiet[512 * 2], tmp[512 * CH8], g_loud[512];
+    struct spa_stereo_upmix_config cfg;
+    uint32_t seed = 0x51251200u;
+    size_t i, f;
+
+    spa_stereo_upmix_default_config(&cfg);
+    cfg.backend = SPA_STEREO_UPMIX_SCENE;
+    spa_stereo_upmix_config_set_vehicle_scene(&cfg);
+    spa_stereo_upmix_config_set_profile(&cfg, SPA_UPMIX_PROFILE_CLEAR_512);
+    spa_stereo_upmix_config_set_output_channels(&cfg, CH8);
+    cfg.level = SPA_UPMIX_LEVEL_INTENSE;
+    spa_stereo_upmix_config_set_lfe(&cfg, 1);
+
+    for (i = 0; i < N * 2; ++i)
+        in[i] = ((float)(test_prng(&seed) >> 8) / 8388608.0f - 1.0f) * 0.65f;
+
+    assert(spa_stereo_upmix_init(&sa, &cfg) == SPA_STEREO_UPMIX_OK);
+    assert(spa_stereo_upmix_init(&sb, &cfg) == SPA_STEREO_UPMIX_OK);
+    assert(spa_stereo_upmix_init(&sc, &cfg) == SPA_STEREO_UPMIX_OK);
+
+    for (f = 0; f < N; ++f)
+        assert(spa_stereo_upmix_process_gain_f32(&sa, in + f * 2, 1, oa + f * CH8, 1, NULL) == SPA_STEREO_UPMIX_OK);
+    for (f = 0; f < N; f += 255) {
+        size_t n = (N - f < 255) ? (N - f) : 255;
+        assert(spa_stereo_upmix_process_gain_f32(&sb, in + f * 2, n, ob + f * CH8, n, NULL) == SPA_STEREO_UPMIX_OK);
+    }
+    for (f = 0; f < N; f += 768) {
+        size_t n = (N - f < 768) ? (N - f) : 768;
+        assert(spa_stereo_upmix_process_gain_f32(&sc, in + f * 2, n, oc + f * CH8, n, NULL) == SPA_STEREO_UPMIX_OK);
+    }
+    assert(memcmp(oa, ob, sizeof(oa)) == 0);
+    assert(memcmp(oa, oc, sizeof(oa)) == 0);
+
+    /* Overload for 4 s at +6 dB, then quiet 1% for 10 s -> _bus_tx drops < 0.7 then recovers > 0.99. */
+    assert(spa_stereo_upmix_init(&sa, &cfg) == SPA_STEREO_UPMIX_OK);
+    for (i = 0; i < 512; ++i) g_loud[i] = 2.0f;
+    for (f = 0; f < 4 * 48000 / 512; ++f) {
+        for (i = 0; i < 1024; ++i)
+            loud[i] = ((float)(test_prng(&seed) >> 8) / 8388608.0f - 1.0f);
+        assert(spa_stereo_upmix_process_gain_f32(&sa, loud, 512, tmp, 512, g_loud) == SPA_STEREO_UPMIX_OK);
+    }
+    assert(sa._runtime._bus_tx < 0.70f);
+    for (i = 0; i < 1024; ++i) quiet[i] = 0.01f * loud[i];
+    for (f = 0; f < 10 * 48000 / 512; ++f)
+        assert(spa_stereo_upmix_process_gain_f32(&sa, quiet, 512, tmp, 512, NULL) == SPA_STEREO_UPMIX_OK);
+    assert(sa._runtime._bus_tx > 0.99f && sa._runtime._bus_floor_yield > 0.99f);
+}
+
+/* Tier 2.1: worker sequence-gap discontinuity detection cleanly resets GRU history. */
+static void test_worker_discontinuity_detection(void)
+{
+    static struct scene_mask_weights blob;
+    static struct spa_scene_mask_worker w;
+    static float in512[SMASK_HOP * 2];
+    const struct spa_scene_mask_provider *p;
+    struct spa_scene_mask_worker_stats st;
+    unsigned i;
+
+    memset(&blob, 0, sizeof(blob));
+    memcpy(blob.magic, SMASK_MAGIC, sizeof(blob.magic));
+    blob.ch = SMASK_CH; blob.hidden = SMASK_HID; blob.n_out = SMASK_OUT;
+    for (i = 0; i < SMASK_FEAT; ++i) blob.feat_std[i] = 1.0f;
+    memset(in512, 0, sizeof(in512));
+
+    assert(spa_scene_mask_worker_start(&w, &blob, 1u, SPA_SCENE_MASK_WORKER_NO_THREAD) == 0);
+    p = spa_scene_mask_worker_provider(&w);
+    assert(p && p->submit(p->context, 1u, 1u, in512) == 1);
+    assert(spa_scene_mask_worker_step(&w) == 1);
+    /* Skip sequence 2 -> submit sequence 3: worker must detect discontinuity and reset net. */
+    assert(p->submit(p->context, 1u, 3u, in512) == 1);
+    assert(spa_scene_mask_worker_step(&w) == 1);
+    spa_scene_mask_worker_get_stats(&w, &st);
+    assert(st.discontinuities == 1u);
+    spa_scene_mask_worker_stop(&w);
+}
+
 int main(void)
 {
     test_sound_memory();
@@ -3178,6 +3581,13 @@ int main(void)
     test_scene_lookahead_programme_gain();
     test_upmix_profiles_stock_51_and_clear_512();
     test_live_height_toggle_on_clear_512();
-    puts("stereo_upmix_test: OK (validation, OFF bypass, LFE V2 + cabin guard, centre spillover, S32 24-bit precision, SCENE smoke, mask worker, levels, vehicle refinements, stock_51/clear_512 profiles, live height toggle)");
+    test_rear_floor_suppresses_dry_hit_slap_echo();
+    test_clear_512_height_elevates_antiphase_and_rejects_dry_hits();
+    test_click_free_height_toggle_ramp();
+    test_vocal_posterior_zero_lag_and_gate_isolation();
+    test_native_4ch_height_extractor();
+    test_clear_512_block_invariance_and_headroom_recovery();
+    test_worker_discontinuity_detection();
+    puts("stereo_upmix_test: OK (validation, OFF bypass, LFE V2 + cabin guard, centre spillover, S32 24-bit precision, SCENE smoke, mask worker, levels, vehicle refinements, stock_51/clear_512 profiles, live height toggle, transient rear floor, selective 5.1.2 height, click-free ramp, vocal gate isolation, native 4ch height, clear block invariance + headroom recovery, worker discontinuity)");
     return 0;
 }

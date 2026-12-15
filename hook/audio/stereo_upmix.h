@@ -240,7 +240,7 @@ struct spa_stereo_upmix_runtime {
     float _dyn_p5, _dyn_p60, _dyn_p300;
     float _dyn_acc; uint32_t _dyn_acc_n, _dyn_hops;
     float _dyn_energy_short, _dyn_energy_long, _dyn_swell;
-    float _dyn_gain;
+    float _dyn_gain, _dyn_onset, _dyn_tail;
     float _treble_lowpass[SPA_STEREO_UPMIX_OUTPUT_CHANNELS];
     /* Time-domain rear floor (spa_upmix_rear_floor): 220-6000 Hz biquad states
      * for (L, R, C, Ls, Rs), prime pre-delays + 2 Schroeder all-pass sections
@@ -253,7 +253,24 @@ struct spa_stereo_upmix_runtime {
     float _floor_ap1_r[SPA_FLOOR_AP1_R];
     float _floor_ap2_r[SPA_FLOOR_AP2_R];
     uint32_t _floor_pos[6];
-    float _floor_pf, _floor_pr, _floor_ps, _floor_gain;
+    float _floor_pf, _floor_pr, _floor_ps, _floor_gain, _floor_onset;
+    /* Dual-rate band-limited (220-6000 Hz) onset/density detector for rear floor:
+     * separates isolated dry hits (deep slap-echo cut) from repeated kick/drum rolls. */
+    float _floor_det_bp[2][3][2];
+    float _floor_pfast, _floor_p5, _floor_p60, _floor_duty;
+    uint32_t _floor_hold;
+    /* Post-FIFO raised-cosine height ramp (0..960 frames = 20 ms) and per-sample
+     * height dynamics smoother (clear_512 8ch click-free live toggle). */
+    uint32_t _ht_ramp;
+    float _ht_smooth;
+    /* Deterministic bus-aware pre-held headroom controller (clear_512 only):
+     * 64-bin ~1 s sliding histogram of per-256-sample-hop feasible rear peak scale r in [0,1]. */
+    uint16_t _bus_r_hist[64];
+    uint32_t _bus_r_count;
+    uint32_t _bus_tick;
+    float _bus_hop_peak;
+    float _bus_tx;
+    float _bus_floor_yield;
     /* SCENE backend: the engine (265 KB, so it lives here, never on a stack)
      * and its output FIFO in engine order L R C LFE Ls Rs [TFL TFR], float [-1,1]. */
     struct scene_state _scene;
@@ -283,6 +300,12 @@ struct spa_stereo_upmix_runtime {
     float _scene_vocnet_row[SMASK_BINS];          /* the vocal net's row on the synchronous path */
     uint32_t _scene_mask_generation;
     uint32_t _scene_mask_sequence;
+    uint32_t _scene_mask_primed_cnt;     /* saturating submitted boundary count (never wraps) */
+    uint32_t _scene_mask_last_row_seq;   /* sequence of most recently accepted worker row */
+    uint32_t _scene_mask_age;            /* controls elapsed without a fresh row after prime */
+    uint32_t _scene_mask_busy_win;       /* 8-control bitmask of submit refusals */
+    uint32_t _scene_mask_dsp_only_rem;   /* overload circuit-breaker cooldown in controls (~1 s) */
+    uint32_t _scene_mask_overload_trips; /* diagnostic count of overload trips */
     /* the centre gate's working rows, copied from the accepted row (either mask
      * path) at each boundary and handed to scene_engine_set_vocal(); the engine
      * keeps its own copies, these are only the hand-over */
