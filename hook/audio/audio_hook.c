@@ -6708,15 +6708,101 @@ static unsigned spa_audio_requested_output_channels(void)
            SPA_PCM_5_1_2_CHANNELS : SPA_PCM_5_1_CHANNELS;
 }
 
+/* ── QSA DCMD_PCM_SET_SAD_METADATA (0x8018fa01) ─────────────────────────────
+ *
+ * Verified byte-for-byte against deva-ctrl-qc.so pcm_devctl (0x3f8a8..0x3f908)
+ * and dio::CQNXSoundIF::createMetadata in MU1316 (0x4881c) and CN K1004
+ * (0x471e4).  deva stores these fields in [card + 0x2b31..0x2b44] and reads
+ * them during session_csd_setup_playback (prepare) and start to build the MOST
+ * TDM SAD header.  Without this devctl on cold buffered bootstrap (where stock
+ * CQNXSoundIF::createMetadata never runs), deva falls back to asad=0xfc (6ch)
+ * and bitrate=0, causing J525 5.1.2 (V850 0xC2806: ASAD&3==0 -> Bank 1) to
+ * drop discrete Height channels 6/7 (#189). */
+#define SPA_DCMD_PCM_SET_SAD_METADATA 0x8018fa01u
+
+typedef struct {
+    uint8_t  media_type;    /* +0x00 -> deva +0x2b31: 0 (Audio/PCM) */
+    uint8_t  asad;          /* +0x01 -> deva +0x2b32: 2ch=0xc0, 6ch=0xfc, 8ch=0xff */
+    uint8_t  cgms;          /* +0x02 -> deva +0x2b33: 0 */
+    uint8_t  codec_type;    /* +0x03 -> deva +0x2b34: 1 (LPCM) */
+    uint8_t  sample_width;  /* +0x04 -> deva +0x2b35: bits (24 = 0x18) */
+    uint8_t  pad0[3];       /* +0x05..+0x07 */
+    uint32_t sample_rate;   /* +0x08 -> deva +0x2b38: 48000 */
+    uint8_t  bits;          /* +0x0c -> deva +0x2b3c: bits (24 = 0x18) */
+    uint8_t  pad1[3];       /* +0x0d..+0x0f */
+    uint32_t bitrate;       /* +0x10 -> deva +0x2b44: channels * bits * sample_rate */
+    uint32_t pad2;          /* +0x14..+0x17 */
+} spa_sad_metadata_t;
+
+typedef char spa_sad_metadata_size_check[sizeof(spa_sad_metadata_t) == 24u ? 1 : -1];
+typedef int (*spa_devctl_t)(int, int, void *, size_t, int *);
+
+static uint8_t spa_sad_asad_for_channels(unsigned channels)
+{
+    /* Exact lookup table from stock libairplay.so (MU1316 0xa9ff0, K1004 0xa8f40). */
+    static const uint8_t kAsad[8] = {
+        0x20u, 0xc0u, 0xe0u, 0xccu, 0xecu, 0xfcu, 0xefu, 0xffu
+    };
+    if (channels >= 1u && channels <= 8u) return kAsad[channels - 1u];
+    return 0xffu;
+}
+
+static int spa_pcm_set_sad_metadata(snd_pcm_t *handle, unsigned channels,
+                                    unsigned bits, unsigned rate,
+                                    const char *reason)
+{
+    static int (*descriptor)(snd_pcm_t *, int);
+    static spa_devctl_t devctlFn;
+    spa_sad_metadata_t sad;
+    int fd, rc;
+
+    if (!handle || !channels || !bits || !rate) return -EINVAL;
+    if (!descriptor)
+        descriptor = (int (*)(snd_pcm_t *, int))dlsym(RTLD_NEXT, "snd_pcm_file_descriptor");
+    if (!devctlFn)
+        devctlFn = (spa_devctl_t)dlsym(RTLD_NEXT, "devctl");
+    if (!descriptor || !devctlFn) {
+        LOG_WARN(LOG_MODULE,
+                 "audio sink: SAD metadata skipped (%s): descriptor=%d devctl=%d",
+                 reason ? reason : "?", descriptor != 0, devctlFn != 0);
+        return -ENOSYS;
+    }
+
+    fd = descriptor(handle, SND_PCM_CHANNEL_PLAYBACK);
+    if (fd < 0) {
+        LOG_WARN(LOG_MODULE,
+                 "audio sink: SAD metadata skipped (%s): invalid playback fd=%d",
+                 reason ? reason : "?", fd);
+        return fd;
+    }
+
+    memset(&sad, 0, sizeof(sad));
+    sad.media_type = 0u;
+    sad.asad = spa_sad_asad_for_channels(channels);
+    sad.cgms = 0u;
+    sad.codec_type = 1u;
+    sad.sample_width = (uint8_t)bits;
+    sad.sample_rate = (uint32_t)rate;
+    sad.bits = (uint8_t)bits;
+    sad.bitrate = (uint32_t)(channels * bits * rate);
+
+    rc = devctlFn(fd, (int)SPA_DCMD_PCM_SET_SAD_METADATA, &sad, sizeof(sad), NULL);
+    LOG_WARN(LOG_MODULE,
+             "audio sink: SAD metadata (%s): %uch/%ubit/%uHz asad=0x%02x bitrate=0x%x fd=%d rc=%d",
+             reason ? reason : "?", channels, bits, rate,
+             (unsigned)sad.asad, (unsigned)sad.bitrate, fd, rc);
+    return rc;
+}
+
 /* ── dio::CQNXSoundIF::createMetadata ───────────────────────────────────────
  *
  * The SAD (speaker-allocation) header that rides beside the PCM on MOST is built here and
  * pushed to the driver with DCMD_PCM_SET_SAD_METADATA.  deva logs it as
  * "convert_sad_header_to_csd: ... asad=0x%x ... sample_width=0x%x".
  *
- * We widen the ASBD to six channels, but this call still carries the stock stereo count, so
- * the header announces asad=0xc0 -- two active channels -- while six slots are actually
- * formed.  The working internal-media path announces asad=0xfc with sample_width=24.
+ * We widen the ASBD to 6 or 8 channels, but stock's call still carries stereo, so
+ * the header would announce asad=0xc0 -- two active channels -- while 6/8 slots are
+ * actually formed.  Internal multichannel announces asad=0xfc (6ch) / 0xff (8ch) at 24-bit.
  *
  * The function documents its own arguments in its log string:
  *     "[%s]<AUDIO>nChannels: %u, nBitsPerChannel: %u, nSampleRate: %u"
@@ -6733,14 +6819,20 @@ static void spa_adjust_create_metadata(const char *which, uint32_t *channels,
     uint32_t forcedCh = inCh, forcedBits = inBits;
 
     /* Params widening is limited to the tracked 48-kHz media sink. A global
-     * AUDIO_SPATIAL flag is not evidence that a 44.1-kHz AAC or voice device
-     * became PCM6. Its SAD must keep the actual stock geometry. */
+     * AUDIO_SPATIAL flag is not evidence that a 44.1-kHz AAC or mono voice/nav
+     * device became multichannel. Its SAD must keep the actual stock geometry.
+     * Note: a cold-bootstrapped buffered handle stores sourceChannels=6/8 until
+     * stock type-100 reclaims params; allow stereo inCh==2 during detached or
+     * SPA_PCM_RECLAIM_OPEN so stock never downgrades live 6ch/8ch SAD to 0xc0. */
     pthread_mutex_lock(&spa_pcm_sink.lock);
-    if(rate!=SPA_SR || !spa_pcm_sink.handle ||
-       spa_pcm_sink.paramsState!=SPA_PCM_PARAMS_READY ||
-       !spa_pcm_sink.expandedParams || spa_pcm_sink.outputChannels!=want ||
-       spa_pcm_sink.sourceChannels!=inCh)
-        want=0;
+    if (rate != SPA_SR || !spa_pcm_sink.handle ||
+        spa_pcm_sink.paramsState != SPA_PCM_PARAMS_READY ||
+        !spa_pcm_sink.expandedParams || spa_pcm_sink.outputChannels != want ||
+        !(spa_pcm_sink.sourceChannels == inCh ||
+          ((spa_pcm_sink.detached ||
+            spa_pcm_sink.reclaimStage == SPA_PCM_RECLAIM_OPEN) &&
+           inCh == 2u)))
+        want = 0;
     pthread_mutex_unlock(&spa_pcm_sink.lock);
 
     if (want) {
@@ -6980,6 +7072,10 @@ static int spa_pcm_sink_bootstrap_buffered(void)
     stage = "params";
     result = realParams(handle, &params);
     if (result != 0) goto fail;
+    /* Set MOST SAD metadata before prepare so deva's session_csd_setup_playback
+     * emits the true channel count (asad=0xff for 8ch / 0xfc for 6ch, bitrate)
+     * instead of falling back to its 6ch default asad=0xfc / bitrate=0 (#189). */
+    (void)spa_pcm_set_sad_metadata(handle, channels, 24u, SPA_SR, "cold_buffered");
     stage = "prepare";
     result = realPrepare(handle, SND_PCM_CHANNEL_PLAYBACK);
     if (result != 0) goto fail;
@@ -7602,7 +7698,11 @@ HOOK_EXPORT int snd_pcm_plugin_params(snd_pcm_t *handle, snd_pcm_channel_params_
         spa_pcm_sink.paramsState = result ? SPA_PCM_PARAMS_FAILED : SPA_PCM_PARAMS_READY;
     else result = -ECANCELED;
     pthread_mutex_unlock(&spa_pcm_sink.lock);
-    if (result == 0 && expanded) spa_rt_upmix_start(handle);
+    if (result == 0 && expanded) {
+        (void)spa_pcm_set_sad_metadata(handle, channels, 24u, SPA_SR,
+                                       "expanded_params");
+        spa_rt_upmix_start(handle);
+    }
     spa_pcm_io_unlock();
     STATE_TRACE("QSA_PARAMS_COMMIT", "result=%d expanded=%d channels=%u writable=%d",
                 result, expanded, channels, result == 0);

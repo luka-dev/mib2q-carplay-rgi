@@ -114,9 +114,32 @@ static int native_setup(snd_pcm_t *handle, snd_pcm_channel_setup_t *setup)
     if (readback_bad) setup->format.voices = 7;
     return 0;
 }
+static int device_max_voices = 6;
 static int native_info(snd_pcm_t *h, snd_pcm_channel_info_t *info)
 {
-    (void)h; info->max_voices = 6; return 0;
+    (void)h; info->max_voices = device_max_voices; return 0;
+}
+static int native_disable(snd_pcm_t *h, unsigned mask)
+{
+    (void)h; (void)mask; return 0;
+}
+static int sad_devctl_calls;
+static int sad_devctl_prepares_at_call;
+static int sad_devctl_fd;
+static uint32_t sad_devctl_cmd;
+static size_t sad_devctl_len;
+static spa_sad_metadata_t sad_devctl_last;
+static int native_devctl(int fd, int cmd, void *data, size_t len, int *info)
+{
+    ++sad_devctl_calls;
+    sad_devctl_prepares_at_call = native_prepares;
+    sad_devctl_fd = fd;
+    sad_devctl_cmd = (uint32_t)cmd;
+    sad_devctl_len = len;
+    if (data && len == sizeof(sad_devctl_last))
+        memcpy(&sad_devctl_last, data, sizeof(sad_devctl_last));
+    if (info) *info = 0;
+    return 0;
 }
 static int native_nonblock(snd_pcm_t *h, int on)
 {
@@ -249,6 +272,13 @@ static void qsa_transactions(void)
     assert(spa_pcm_sink.expandedParams && device_setup.format.voices == 6);
     assert(device_setup.format.format == SND_PCM_SFMT_S32_LE);
     assert(device_setup.buf.block.frag_size == 18432);
+    assert(sad_devctl_calls == 1);
+    assert(sad_devctl_cmd == SPA_DCMD_PCM_SET_SAD_METADATA);
+    assert(sad_devctl_len == 24u && sad_devctl_fd == poll_pipe[1]);
+    assert(sad_devctl_last.media_type == 0u && sad_devctl_last.asad == 0xfcu);
+    assert(sad_devctl_last.cgms == 0u && sad_devctl_last.codec_type == 1u);
+    assert(sad_devctl_last.sample_width == 24u && sad_devctl_last.sample_rate == 48000u);
+    assert(sad_devctl_last.bits == 24u && sad_devctl_last.bitrate == 0x697800u);
     check_metadata(48000,6,24);
     check_metadata(44100,2,16);
     check_metadata(16000,2,16);
@@ -873,9 +903,11 @@ static void *test_dlsym(void *scope, const char *name)
     SYMBOL("AudioStreamSetAudioAvailabilityACKCallback", native_audio_stream_set_ack_cb);
     SYMBOL("AudioStreamStop", native_audio_stream_stop);
     SYMBOL("snd_pcm_plugin_prepare", native_prepare);
+    SYMBOL("snd_pcm_plugin_set_disable", native_disable);
     SYMBOL("snd_pcm_channel_info", native_info);
     SYMBOL("snd_pcm_nonblock_mode", native_nonblock);
     SYMBOL("snd_pcm_file_descriptor", native_fd);
+    SYMBOL("devctl", native_devctl);
     SYMBOL("AirPlayReceiverSessionSetup", native_airplay_setup);
     SYMBOL("AirPlayReceiverSessionTearDown", native_airplay_teardown);
     SYMBOL("ServerSocketOpen", native_socket_open);
@@ -2168,8 +2200,131 @@ static void hmi_ack_sync_tests(void)
     puts("audio_interposer_test: HMI audio-routing ACK sync PASS");
 }
 
+static int native_metadata3(void *self, uint32_t channels, uint32_t bits, uint32_t rate)
+{
+    (void)self;
+    metadata_channels = channels;
+    metadata_bits = bits;
+    metadata_rate = rate;
+    return 0;
+}
+
+/* Issue #189 regression fixture: cold buffered 8ch (5.1.2) bootstrap must send
+ * DCMD_PCM_SET_SAD_METADATA (0x8018fa01) with asad=0xff and bitrate=0x8ca000
+ * BEFORE snd_pcm_plugin_prepare, and subsequent type-100 reclaim / createMetadata
+ * must never downgrade SAD to stereo 0xc0 while leaving mono 48k nav untouched. */
+static void sad_512_cold_bootstrap_fixture(void)
+{
+    snd_pcm_t *reclaimed = NULL;
+    snd_pcm_channel_params_t p;
+    int calls_before;
+
+    assert(!setenv(SPA_AUDIO_EXTERNAL_AMP_ENV, "1", 1));
+    assert(!setenv("AUDIO_SPATIAL", "0", 1));
+    assert(!setenv(SPA_AUDIO_ATMOS_ENV, "1", 1));
+    assert(!setenv(SPA_AUDIO_ATMOS_MODE_ENV, "passthrough", 1));
+    assert(spa_audio_config()->atmos == 1);
+    assert(spa_audio_requested_output_channels() == 8u);
+    assert(!pipe(poll_pipe));
+
+    device_max_voices = 8;
+    sad_devctl_calls = 0;
+    sad_devctl_prepares_at_call = -1;
+    native_prepares = 0;
+    memset(&sad_devctl_last, 0, sizeof(sad_devctl_last));
+
+    /* Arm cold buffered 8ch ring with >=1 period ready and no prior handle. */
+    spa103_render.ring = calloc(spa103_ring_frames() * 8u, sizeof(int32_t));
+    assert(spa103_render.ring);
+    spa103_render.state = SPA_103_RENDER_RUNNING;
+    spa103_render.outputChannels = 8u;
+    spa103_render.fill = 1024u;
+    spa103_render.head = 0u;
+    spa103_render.primed = 1;
+    spa_apap_lifecycle_init(&spa103_render.lifecycle, 0);
+    spa_apap_lifecycle_set_rate(&spa103_render.lifecycle, 1);
+
+    spa_pcm_sink.handle = NULL;
+    spa_pcm_sink.route.hook_owned = 1;
+
+    assert(spa_pcm_sink_bootstrap_buffered() == 1);
+    assert(spa_pcm_sink.handle == &media_device);
+    assert(spa_pcm_sink.outputChannels == 8u);
+    assert(spa_pcm_sink.sourceChannels == 8u);
+    assert(spa_pcm_sink.detached == 1);
+    assert(device_setup.format.voices == 8);
+    assert(device_setup.buf.block.frag_size == 24576);
+    assert(native_prepares == 1);
+    /* SAD devctl MUST have fired BEFORE prepare so deva's CSD setup gets asad=0xff. */
+    assert(sad_devctl_calls == 1);
+    assert(sad_devctl_prepares_at_call == 0);
+    assert(sad_devctl_cmd == SPA_DCMD_PCM_SET_SAD_METADATA);
+    assert(sad_devctl_len == 24u && sad_devctl_fd == poll_pipe[1]);
+    assert(sad_devctl_last.media_type == 0u);
+    assert(sad_devctl_last.asad == 0xffu);
+    assert(sad_devctl_last.cgms == 0u);
+    assert(sad_devctl_last.codec_type == 1u);
+    assert(sad_devctl_last.sample_width == 24u);
+    assert(sad_devctl_last.sample_rate == 48000u);
+    assert(sad_devctl_last.bits == 24u);
+    assert(sad_devctl_last.bitrate == 0x8ca000u);
+
+    /* While cold-bootstrapped handle is detached (sourceChannels=8), stock stereo
+     * createMetadata(2,16,48000) (both 5-arg US and 3-arg CN K1004 ABIs) MUST still
+     * rewrite to 8ch/24bit instead of downgrading SAD to 0xc0. */
+    assert(!spa_create_metadata_common(native_metadata, "test5", NULL, 2, 16, 48000, 0, 0));
+    assert(metadata_channels == 8u && metadata_bits == 24u && metadata_rate == 48000u);
+    assert(!spa_create_metadata3_common(native_metadata3, "test3", NULL, 2, 16, 48000));
+    assert(metadata_channels == 8u && metadata_bits == 24u && metadata_rate == 48000u);
+
+    /* Mono 48 kHz nav (ann3_dio_ann) and 44.1 kHz must remain untouched. */
+    assert(!spa_create_metadata3_common(native_metadata3, "nav", NULL, 1, 16, 48000));
+    assert(metadata_channels == 1u && metadata_bits == 16u && metadata_rate == 48000u);
+    assert(!spa_create_metadata3_common(native_metadata3, "aac44", NULL, 2, 16, 44100));
+    assert(metadata_channels == 2u && metadata_bits == 16u && metadata_rate == 44100u);
+
+    /* Stock type-100 reclaims live handle: during SPA_PCM_RECLAIM_OPEN (before
+     * params updates sourceChannels 8->2), createMetadata(2,16,48000) must still
+     * announce 8ch/24bit. */
+    assert(snd_pcm_open_name(&reclaimed, (char *)SPA_PCM_SINK_NAME, SND_PCM_OPEN_PLAYBACK) == 0);
+    assert(reclaimed == &media_device);
+    assert(spa_pcm_sink.reclaimStage == SPA_PCM_RECLAIM_OPEN);
+    assert(!spa_create_metadata3_common(native_metadata3, "reclaim", NULL, 2, 16, 48000));
+    assert(metadata_channels == 8u && metadata_bits == 24u && metadata_rate == 48000u);
+
+    /* Reclaim params skips destructive QSA params and re-affirms 8ch SAD devctl. */
+    calls_before = params_calls;
+    p = stereo_params();
+    assert(snd_pcm_plugin_params(&media_device, &p) == 0);
+    assert(params_calls == calls_before);
+    assert(spa_pcm_sink.sourceChannels == 2u);
+    assert(spa_pcm_sink.reclaimStage == SPA_PCM_RECLAIM_PARAMS);
+    assert(sad_devctl_calls == 2);
+    assert(sad_devctl_last.asad == 0xffu && sad_devctl_last.bitrate == 0x8ca000u);
+    assert(!spa_create_metadata3_common(native_metadata3, "reclaim_params", NULL, 2, 16, 48000));
+    assert(metadata_channels == 8u && metadata_bits == 24u && metadata_rate == 48000u);
+
+    /* Cleanup. */
+    free(spa103_render.ring);
+    spa103_render.ring = NULL;
+    spa103_render.state = SPA_103_RENDER_IDLE;
+    spa103_render.fill = 0u;
+    spa_apap_lifecycle_dispose(&spa103_render.lifecycle);
+    free(spa_pcm_sink.scratch);
+    spa_pcm_sink.scratch = NULL;
+    spa_pcm_sink.scratchBytes = 0;
+    spa_pcm_sink.handle = NULL;
+    close(poll_pipe[0]);
+    close(poll_pipe[1]);
+    puts("audio_interposer_test: 5.1.2 cold bootstrap SAD (0x8018fa01 asad=0xff) PASS");
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "sad-512")) {
+        sad_512_cold_bootstrap_fixture();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "scene-lookahead")) {
         scene_lookahead_fixture();
         return 0;

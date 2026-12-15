@@ -3,8 +3,8 @@
  *
  * Purpose: split "the head unit's 6/8-voice path is broken" from "the hook feeds
  * it badly", and verify physical speaker routing per discrete channel (0..7).
- * Note: qsa_play sets no SAD devctl -- play CarPlay for 1s and pause it first so
- * DIO_MEDIA holds amp focus and createMetadata has set asad=0xfc / 0xff.
+ * Note: play CarPlay for 1s and pause it first so DIO_MEDIA holds amp focus;
+ * qsa_play sets DCMD_PCM_SET_SAD_METADATA (0x8018fa01) itself before prepare.
  */
 #include <errno.h>
 #include <math.h>
@@ -14,6 +14,9 @@
 #include <string.h>
 #include <time.h>
 #include <sys/asoundlib.h>
+#ifdef __QNXNTO__
+#include <devctl.h>
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -262,6 +265,41 @@ int main(int argc, char **argv)
     }
     printf("params ok: %d voices, %d Hz, %s, frag request %d\n",
            voices, rate, useS32 ? "S32_LE" : "S16_LE", params.buf.block.frag_size);
+
+#ifdef __QNXNTO__
+    {
+        static const uint8_t kAsad[8] = {
+            0x20u, 0xc0u, 0xe0u, 0xccu, 0xecu, 0xfcu, 0xefu, 0xffu
+        };
+        struct {
+            uint8_t  media_type;
+            uint8_t  asad;
+            uint8_t  cgms;
+            uint8_t  codec_type;
+            uint8_t  sample_width;
+            uint8_t  pad0[3];
+            uint32_t sample_rate;
+            uint8_t  bits;
+            uint8_t  pad1[3];
+            uint32_t bitrate;
+            uint32_t pad2;
+        } sad;
+        unsigned bits = useS32 ? 24u : 16u;
+        int fd = snd_pcm_file_descriptor(pcm, SND_PCM_CHANNEL_PLAYBACK);
+        memset(&sad, 0, sizeof(sad));
+        sad.asad = (voices >= 1 && voices <= 8) ? kAsad[voices - 1] : 0xffu;
+        sad.codec_type = 1u;
+        sad.sample_width = (uint8_t)bits;
+        sad.sample_rate = (uint32_t)rate;
+        sad.bits = (uint8_t)bits;
+        sad.bitrate = (uint32_t)((unsigned)voices * bits * (unsigned)rate);
+        if (fd >= 0) {
+            int drc = devctl(fd, (int)0x8018fa01u, &sad, sizeof(sad), NULL);
+            printf("SAD devctl(0x8018fa01): asad=0x%02x %ubit bitrate=0x%x rc=%d\n",
+                   (unsigned)sad.asad, bits, (unsigned)sad.bitrate, drc);
+        }
+    }
+#endif
 
     if ((rc = snd_pcm_plugin_prepare(pcm, SND_PCM_CHANNEL_PLAYBACK)) < 0) {
         fprintf(stderr, "prepare failed: %s\n", snd_strerror(rc));

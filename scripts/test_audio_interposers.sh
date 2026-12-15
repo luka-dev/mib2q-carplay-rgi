@@ -19,6 +19,7 @@ fi
     hook/audio/spatial_downmix.c hook/audio/apap_lifecycle.c \
     hook/audio/apap_crypto.c hook/audio/aac_bridge.c hook/framework/iap2_protocol.c \
     -lpthread -lm -o "$audio_test_dir/audio_interposers"
+"$audio_test_dir/audio_interposers" sad-512
 "$audio_test_dir/audio_interposers" scene-lookahead
 for policy in 0 missing invalid 1; do
     "$audio_test_dir/audio_interposers" amp-policy "$policy"
