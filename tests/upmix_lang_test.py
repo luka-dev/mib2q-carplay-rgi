@@ -1,5 +1,5 @@
 # upmix_lang_test.py - deploy/lang/upmix_lang.py on a synthetic lang_data.zip:
-# slots 1000..1040 in every Sound locale (incl. SoundProcessingMenu 1010..1040),
+# slots 1000..1052 in every Sound locale (incl. SoundProcessingMenu 1010..1052),
 # slots 1500..1578 in every Connectivity locale (incl. 5.1.2 hints & Assign App),
 # Off from slot 303, uk/ua alias, English for an unknown locale, other entries
 # byte-identical, idempotent, someone else's text in the slots never overwritten.
@@ -39,15 +39,15 @@ assert upmix_lang.patch(z) == 0
 ru, raw = strings(z, "resources/HMIToneEvoHigh/strings_ru_RU.data")
 assert ru[1000:1009] == ["CarPlay UpMix", "vykl"] + upmix_lang.LEVELS["ru"] + upmix_lang.SURROUND_EXTRAS["ru"] + [upmix_lang.CM_TEXTS["ru"][0]], ru[1000:1009]
 assert ru[1009] == ""
-assert ru[1010:1041] == upmix_lang.SOUND_PROC_TEXTS["ru"], ru[1010:1041]
-assert len(ru) == 1041
+assert ru[1010:1053] == upmix_lang.SOUND_PROC_TEXTS["ru"], ru[1010:1053]
+assert len(ru) == 1053
 assert ru[897:1000] == [""] * 103 and ru[:897] == strings(z, "resources/HMIToneEvoHigh/strings_ru_RU.data")[0][:897]
 
 # uk_UA and ua_UA both resolve to Ukrainian across Tone and Connectivity
 uk_tone = strings(z, "resources/HMIToneEvoHigh/strings_uk_UA.data")[0]
 ua_tone = strings(z, "resources/HMIToneEvoHigh/strings_ua_UA.data")[0]
-assert uk_tone[1010:1041] == upmix_lang.SOUND_PROC_TEXTS["uk"]
-assert ua_tone[1010:1041] == upmix_lang.SOUND_PROC_TEXTS["uk"]
+assert uk_tone[1010:1053] == upmix_lang.SOUND_PROC_TEXTS["uk"]
+assert ua_tone[1010:1053] == upmix_lang.SOUND_PROC_TEXTS["uk"]
 assert uk_tone[1006] == upmix_lang.SURROUND_EXTRAS["uk"][0]
 assert "General" not in uk_tone[1007], uk_tone[1007]
 
@@ -58,7 +58,7 @@ assert ua_cm[1500:1583] == upmix_lang.cm_texts("uk_UA")
 
 xx = strings(z, "resources/HMIToneEvoHigh/strings_xx_XX.data")[0]
 assert xx[1000:1009] == ["CarPlay UpMix", "Off"] + upmix_lang.LEVELS["en"] + upmix_lang.SURROUND_EXTRAS["en"] + ["CarPlay settings"]
-assert xx[1010:1041] == upmix_lang.SOUND_PROC_TEXTS["en"]
+assert xx[1010:1053] == upmix_lang.SOUND_PROC_TEXTS["en"]
 
 cm_ru = strings(z, "resources/HMIConnectivityEvoHigh/strings_ru_RU.data")[0]
 assert cm_ru[1500:1583] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1583]
@@ -70,7 +70,7 @@ for loc, vals in upmix_lang.CM_TEXTS.items():
 for loc, vals in upmix_lang.CM_TEXTS_EXTRA.items():
     assert len(vals) == 58, (loc, len(vals))
 for loc, vals in upmix_lang.SOUND_PROC_TEXTS.items():
-    assert len(vals) == 31, (loc, len(vals))
+    assert len(vals) == 43, (loc, len(vals))
 # every language is translated in full: no row falls back to English beside translated ones (#126)
 assert set(upmix_lang.CM_TEXTS) == set(upmix_lang.CM_TEXTS_EXTRA) == set(upmix_lang.SOUND_PROC_TEXTS)
 assert set(upmix_lang.LEVELS) == set(upmix_lang.CM_TEXTS) == set(upmix_lang.SURROUND_EXTRAS)
@@ -80,7 +80,7 @@ for loc in upmix_lang.CM_TEXTS:
     # the two key hints name the language's own Off choice
     assert full[4] + " = " in full[30] and full[4] + " = " in full[54], (loc, full[4], full[30])
     sp = upmix_lang.SOUND_PROC_TEXTS[loc]
-    assert all(sp) and len(sp) == 31, loc
+    assert all(sp) and len(sp) == 43, loc
     if loc != "en":
         same = [t for t, e in zip(full, upmix_lang.cm_texts("en"))
                 if t == e and len(t) > 12 and " " in t and t not in ("Spatial Audio", "USB CarPlay")]
@@ -104,6 +104,27 @@ assert upmix_lang.cm_texts("en_US") == extract_java_fallback(
     "java_patch/com/luka/carplay/connectivity/CarPlaySettingsUi.java")
 assert upmix_lang.SOUND_PROC_TEXTS["en"] == extract_java_fallback(
     "java_patch/com/luka/carplay/tone/SoundProcessingMenu.java")
+
+# Audit: SoundProcessingMenu must never copy stock Audi THREE_D_MODE_CHOICE textIds (e.g. Ukrainian "Слабко")
+spm_src = open(os.path.join(here, "..", "java_patch/com/luka/carplay/tone/SoundProcessingMenu.java"), "r", encoding="utf-8").read()
+assert "refCombo.getTextIds()" not in spm_src, "SoundProcessingMenu must use our own localized text IDs, never stock refCombo.getTextIds()"
+
+# Audit: zero namespace-1009 persistence key collisions across CarPlaySettingsUi, SoundProcessingProfiles, CarPlayAudioFocusPolicy
+def extract_ns1009_keys(rel_path):
+    src = open(os.path.join(here, "..", rel_path), "r", encoding="utf-8").read()
+    found = {}
+    for name, val in re.findall(r"\b(KEY_[A-Z0-9_]+)\s*=\s*(10\d\d)\s*;", src):
+        v = int(val)
+        assert v not in found, f"Duplicate ns1009 key {v} in {rel_path}: {found[v]} vs {name}"
+        found[v] = name
+    return found
+
+keys_cm = extract_ns1009_keys("java_patch/com/luka/carplay/connectivity/CarPlaySettingsUi.java")
+keys_sp = extract_ns1009_keys("java_patch/com/luka/carplay/tone/SoundProcessingProfiles.java")
+keys_af = extract_ns1009_keys("java_patch/com/luka/carplay/core/CarPlayAudioFocusPolicy.java")
+assert (set(keys_cm) & set(keys_sp)) <= {1008}, f"ns1009 collision CM vs SP: {set(keys_cm) & set(keys_sp)}"
+assert not (set(keys_cm) & set(keys_af)), f"ns1009 collision CM vs AF: {set(keys_cm) & set(keys_af)}"
+assert not (set(keys_sp) & set(keys_af)), f"ns1009 collision SP vs AF: {set(keys_sp) & set(keys_af)}"
 
 assert raw["resources/HMICarEvoHigh/strings_ru_RU.data"] == car_before
 once = open(z, "rb").read()
@@ -136,8 +157,8 @@ raw[ck] = body; meta[ck] = (0, ldzip.crc32(body), len(body))
 open(z, "wb").write(ldzip.zip_write(names, meta, raw))
 assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once
 
-# upgrade from older 8-slot and 9-slot Tone installs extends cleanly to 41 slots (1000..1040)
-for old_end in (1008, 1009):
+# upgrade from older 8-slot, 9-slot, and 41-slot Tone installs extends cleanly to 53 slots (1000..1052)
+for old_end in (1008, 1009, 1041):
     names, meta, raw = ldzip.zip_read(once)
     k = "resources/HMIToneEvoHigh/strings_ru_RU.data"
     s, fl = ldzip.d_unpack(raw[k]); body = ldzip.d_pack(s[:old_end], fl[:old_end])
@@ -165,4 +186,4 @@ raw[k] = body; meta[k] = (0, ldzip.crc32(body), len(body))
 open(z, "wb").write(ldzip.zip_write(names, meta, raw))
 assert upmix_lang.patch(z) == 1 and strings(z, k)[0][1000] == "Other mod"
 
-print("upmix_lang_test: Tone 1000..1040, Connectivity 1500..1582, uk/ua alias, 25 langs, upgrades, foreign-slot protection PASS")
+print("upmix_lang_test: Tone 1000..1052, Connectivity 1500..1582, uk/ua alias, 25 langs, upgrades, foreign-slot protection PASS")

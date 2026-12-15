@@ -133,7 +133,18 @@ public final class CarPlaySettingsJumpTest {
             check(row.getType()==MenuItemController.TYPE_SUBMENU && row.getLabelId()==SoundControlUi.TEXT_CARPLAY_SETTINGS,"not a labelled submenu row");
             check(Arrays.equals(row.getBitmapIndices(),new int[]{39,39,39,39}) && row.getWidgetID()==4,"does not look like the stock submenu rows");
             check(menu.getChildren().indexOf(first)==0 && menu.getChildren().indexOf(effects)==1,"stock rows moved");
+            // 5. Round-trip Back: verify SMEventSystem.HK_RETURN == 1741 in stock lsd.jar and row click arms return-to-Tone
+            Class<?> smSys = Class.forName("de.audi.atip.statemachine.SMEventSystem");
+            int hkReturn = smSys.getField("HK_RETURN").getInt(null);
+            check(hkReturn == 1741, "stock SMEventSystem.HK_RETURN must be 1741, got " + hkReturn);
+            Field enteredField = field(Class.forName("com.luka.carplay.connectivity.CarPlaySettingsUi"), "enteredFromToneAtMs");
+            enteredField.setLong(null, 0L);
+            row.setEnabled(true);
+            try { row.keyPressed(new de.audi.atip.hmi.event.KeyEvent(null, de.audi.atip.hmi.event.KeyEvent.KEY_PRESSED, 17, 0)); }
+            catch (Throwable ignored) {}
+            check(enteredField.getLong(null) > 0L, "clicking Sound->CarPlay settings row must arm enteredFromToneAtMs");
+            enteredField.setLong(null, 0L);
         }
-        System.out.println("CarPlaySettingsJumpTest: PASS ("+checks+" checks; system tables otherwise stock, jump event once, Connection manager accepts it, Sound row)");
+        System.out.println("CarPlaySettingsJumpTest: PASS ("+checks+" checks; system tables otherwise stock, jump event once, Connection manager accepts it, Sound row & Back return-to-Tone)");
     }
 }

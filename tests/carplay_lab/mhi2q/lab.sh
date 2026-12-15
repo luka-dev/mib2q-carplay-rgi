@@ -10,6 +10,7 @@ case "${1:-}" in
     usb-capture) shift; exec python3 -m tests.carplay_lab.mhi2q.usb_capture "$@" ;;
     wired) shift; exec python3 -m tests.carplay_lab.mhi2q.wired "$@" ;;
     live) shift; exec python3 -m tests.carplay_lab.mhi2q.live_viewer "$@" ;;
+    ui-e2e) shift; exec python3 -m tests.carplay_lab.mhi2q.ui_e2e "$@" ;;
     fast|menu) exec python3 -m tests.carplay_lab.mhi2q.run "$@" ;;
-    *) echo "usage: $0 {build|prepare|fast|menu|wired-prepare|wired|live|display-check|usb-capture} [options]" >&2; exit 2 ;;
+    *) echo "usage: $0 {build|prepare|fast|menu|ui-e2e|wired-prepare|wired|live|display-check|usb-capture} [options]" >&2; exit 2 ;;
 esac

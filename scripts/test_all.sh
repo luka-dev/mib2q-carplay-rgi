@@ -114,6 +114,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
             run_step "check_model_settings" python3 scripts/check_model_settings.py \
                 deploy/smartphone_integrator/carplay.env models/*/settings.json
             run_step "mhi2q_lab_installer_zip" python3 -m unittest tests/carplay_lab/mhi2q/test_run.py
+            run_step "mhi2q_lab_ui_e2e_unit" python3 -m unittest tests.carplay_lab.mhi2q.test_ui_e2e
             ;;
         amp)
             for t in \
@@ -135,6 +136,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
             run_step "run_tests.sh (hook + audio + installers)" sh scripts/run_tests.sh
             run_step "apac_decoder check" make -C apac_decoder check
             run_step "test_hook_audio" bash scripts/test_hook_audio.sh
+            run_step "test_decoder_optimize_site" bash scripts/test_decoder_optimize_site.sh
             ;;
         renderers)
             if [ "$FAST" -eq 1 ]; then

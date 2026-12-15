@@ -2319,10 +2319,208 @@ static void sad_512_cold_bootstrap_fixture(void)
     puts("audio_interposer_test: 5.1.2 cold bootstrap SAD (0x8018fa01 asad=0xff) PASS");
 }
 
+struct fake_trim_mask_ctx { uint32_t seq; int ready; };
+static int fake_trim_mask_submit(void *ctx, uint32_t gen, uint32_t seq, const float *in512)
+{
+    struct fake_trim_mask_ctx *c = (struct fake_trim_mask_ctx *)ctx;
+    (void)gen; (void)in512;
+    c->seq = seq; c->ready = 1;
+    return 1;
+}
+static int fake_trim_mask_receive(void *ctx, uint32_t gen, struct spa_scene_mask_row *row)
+{
+    struct fake_trim_mask_ctx *c = (struct fake_trim_mask_ctx *)ctx;
+    size_t k;
+    (void)gen;
+    if (!c->ready) return 0;
+    c->ready = 0;
+    memset(row, 0, sizeof(*row));
+    row->sequence = c->seq;
+    for (k = 0; k < SMASK_BINS; k++) {
+        row->elig[k] = 1.0f;
+        row->voc[k] = 1.0f;
+        row->trunk_voc[k] = 1.0f;
+        row->own[k] = 0.0f;
+    }
+    return 1;
+}
+static void fake_trim_mask_reset(void *ctx, uint32_t gen)
+{
+    struct fake_trim_mask_ctx *c = (struct fake_trim_mask_ctx *)ctx;
+    (void)gen;
+    c->ready = 0;
+}
+
+static void audio_cfg_trims_fixture(void)
+{
+    int db;
+    struct spa_stereo_upmix_config ucfg;
+    struct fake_trim_mask_ctx maskCtx = { 0, 0 };
+    struct spa_scene_mask_provider maskProv = {
+        &maskCtx, fake_trim_mask_submit, fake_trim_mask_receive, fake_trim_mask_reset
+    };
+    static int16_t monoIn[SPA_PCM_SINK_PERIOD_FRAMES * 2];
+    static int16_t sideIn[SPA_PCM_SINK_PERIOD_FRAMES * 2];
+    static int32_t outScratch[SPA_PCM_SINK_PERIOD_FRAMES * SPA_PCM_5_1_2_CHANNELS];
+    size_t f;
+    double cRms0 = 0.0, cRmsP3 = 0.0, rRms0 = 0.0, rRmsM3 = 0.0;
+    int p;
+
+    /* 1. dB LUT, clamp, s32 saturation, and native_height guard alignment. */
+    for (db = -6; db <= 6; db++) {
+        float got = spa_trim_db_to_gain(db);
+        float want = powf(10.0f, (float)db / 20.0f);
+        assert(fabsf(got - want) < 1.0e-5f);
+    }
+    assert(spa_trim_db_to_gain(-12) == spa_trim_db_to_gain(-6));
+    assert(spa_trim_db_to_gain(12) == spa_trim_db_to_gain(6));
+    assert(spa_trim_db_to_gain(0) == 1.0f);
+    assert(spa_scale_s32_sat(INT32_MAX, spa_trim_db_to_gain(3)) == INT32_MAX);
+    assert(spa_scale_s32_sat(INT32_MIN, spa_trim_db_to_gain(3)) == INT32_MIN);
+    assert(fabsf(SPA_NH_GUARD_LIMIT - (9500.0f / 32768.0f)) < 1.0e-7f);
+
+    /* 2. Realtime upmix smooth Centre (+3 dB) and Rear (-3 dB) trims + UpMix=Off unity reset. */
+    for (f = 0; f < SPA_PCM_SINK_PERIOD_FRAMES; f++) {
+        double s = sin(2.0 * 3.14159265358979323846 * 1000.0 * (double)f / 48000.0);
+        int16_t v = (int16_t)(s * 8000.0);
+        monoIn[f * 2 + 0] = v;
+        monoIn[f * 2 + 1] = v;
+        sideIn[f * 2 + 0] = v;
+        sideIn[f * 2 + 1] = (int16_t)(-v);
+    }
+    spa_stereo_upmix_default_config(&ucfg);
+    ucfg.backend = SPA_STEREO_UPMIX_SCENE;
+    ucfg.level = SPA_UPMIX_LEVEL_INTENSE;
+    spa_stereo_upmix_config_set_vehicle_scene(&ucfg);
+    spa_stereo_upmix_config_set_scene_mask_provider(&ucfg, &maskProv);
+    ucfg.output_channels = SPA_PCM_5_1_2_CHANNELS;
+    ucfg.profile = SPA_UPMIX_PROFILE_CLEAR_512;
+    assert(spa_stereo_upmix_init(&spa_rt_upmix.upmix, &ucfg) == SPA_STEREO_UPMIX_OK);
+
+    memset(&spa_pcm_sink.route, 0, sizeof(spa_pcm_sink.route));
+    assert(spa_media_route_stock_begin_type(&spa_pcm_sink.route, (const void *)1, 1) == 1);
+    spa_pcm_sink.scratch = outScratch;
+    spa_pcm_sink.scratchBytes = sizeof(outScratch);
+    spa_rt_upmix.ready = 1;
+    spa_rt_upmix.lastPeriodUpmixed = 1;
+    spa_rt_upmix.trimCGain = 1.0f;
+    spa_rt_upmix.trimRGain = 1.0f;
+    __atomic_store_n(&spa_upmix_level, SPA_UPMIX_LEVEL_INTENSE, __ATOMIC_RELEASE);
+    __atomic_store_n(&spa_height_20, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&spa_trim_c_20, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&spa_trim_r_20, 0, __ATOMIC_RELEASE);
+
+    /* Centre baseline (0 dB) vs +3 dB after scene vocal attack + 20 ms trim ramp settle.
+     * Clear the wall-clock CPU overrun guard per period so slow ASan/UBSan builds do not
+     * trip the 12 ms QNX realtime deadline during this numerical trim fixture. */
+    for (p = 0; p < 30; p++) {
+        memset(&spa_rt_upmix.guard, 0, sizeof(spa_rt_upmix.guard));
+        assert(spa_rt_upmix_period_locked(monoIn, SPA_PCM_SINK_PERIOD_FRAMES, 2u, 8u) == 1);
+    }
+    for (f = 0; f < SPA_PCM_SINK_PERIOD_FRAMES; f++) {
+        double c = (double)outScratch[f * 8u + 2u];
+        cRms0 += c * c;
+    }
+    cRms0 = sqrt(cRms0 / (double)SPA_PCM_SINK_PERIOD_FRAMES);
+    assert(cRms0 > 1.0e5);
+    assert(spa_rt_upmix.trimCGain == 1.0f);
+
+    __atomic_store_n(&spa_trim_c_20, 3, __ATOMIC_RELEASE);
+    for (p = 0; p < 8; p++) {
+        memset(&spa_rt_upmix.guard, 0, sizeof(spa_rt_upmix.guard));
+        assert(spa_rt_upmix_period_locked(monoIn, SPA_PCM_SINK_PERIOD_FRAMES, 2u, 8u) == 1);
+    }
+    for (f = 0; f < SPA_PCM_SINK_PERIOD_FRAMES; f++) {
+        double c = (double)outScratch[f * 8u + 2u];
+        cRmsP3 += c * c;
+    }
+    cRmsP3 = sqrt(cRmsP3 / (double)SPA_PCM_SINK_PERIOD_FRAMES);
+    assert(fabsf(spa_rt_upmix.trimCGain - spa_trim_db_to_gain(3)) < 1.0e-5f);
+    {
+        double cDb = 20.0 * log10(cRmsP3 / cRms0);
+        assert(cDb > 2.85 && cDb < 3.15);
+    }
+
+    /* Rear baseline (0 dB) vs -3 dB on antiphase side signal (exact reset parity -> -3.00 dB). */
+    __atomic_store_n(&spa_trim_c_20, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&spa_trim_r_20, 0, __ATOMIC_RELEASE);
+    assert(spa_stereo_upmix_reset(&spa_rt_upmix.upmix) == SPA_STEREO_UPMIX_OK);
+    spa_rt_upmix.trimCGain = 1.0f;
+    spa_rt_upmix.trimRGain = 1.0f;
+    for (p = 0; p < 12; p++) {
+        memset(&spa_rt_upmix.guard, 0, sizeof(spa_rt_upmix.guard));
+        assert(spa_rt_upmix_period_locked(sideIn, SPA_PCM_SINK_PERIOD_FRAMES, 2u, 8u) == 1);
+    }
+    for (f = 0; f < SPA_PCM_SINK_PERIOD_FRAMES; f++) {
+        double ls = (double)outScratch[f * 8u + 4u];
+        double rs = (double)outScratch[f * 8u + 5u];
+        rRms0 += ls * ls + rs * rs;
+    }
+    rRms0 = sqrt(rRms0 / (double)(SPA_PCM_SINK_PERIOD_FRAMES * 2u));
+    assert(rRms0 > 1.0e5);
+
+    __atomic_store_n(&spa_trim_r_20, -3, __ATOMIC_RELEASE);
+    assert(spa_stereo_upmix_reset(&spa_rt_upmix.upmix) == SPA_STEREO_UPMIX_OK);
+    spa_rt_upmix.trimCGain = 1.0f;
+    spa_rt_upmix.trimRGain = 1.0f;
+    for (p = 0; p < 12; p++) {
+        memset(&spa_rt_upmix.guard, 0, sizeof(spa_rt_upmix.guard));
+        assert(spa_rt_upmix_period_locked(sideIn, SPA_PCM_SINK_PERIOD_FRAMES, 2u, 8u) == 1);
+    }
+    for (f = 0; f < SPA_PCM_SINK_PERIOD_FRAMES; f++) {
+        double ls = (double)outScratch[f * 8u + 4u];
+        double rs = (double)outScratch[f * 8u + 5u];
+        rRmsM3 += ls * ls + rs * rs;
+    }
+    rRmsM3 = sqrt(rRmsM3 / (double)(SPA_PCM_SINK_PERIOD_FRAMES * 2u));
+    assert(fabsf(spa_rt_upmix.trimRGain - spa_trim_db_to_gain(-3)) < 1.0e-5f);
+    {
+        double rDb = 20.0 * log10(rRmsM3 / rRms0);
+        assert(rDb < -2.99 && rDb > -3.01);
+    }
+
+    /* UpMix -> Off ramps trims smoothly back to exact 1.0f unity. */
+    __atomic_store_n(&spa_upmix_level, SPA_UPMIX_LEVEL_OFF, __ATOMIC_RELEASE);
+    for (p = 0; p < 4; p++) {
+        memset(&spa_rt_upmix.guard, 0, sizeof(spa_rt_upmix.guard));
+        assert(spa_rt_upmix_period_locked(sideIn, SPA_PCM_SINK_PERIOD_FRAMES, 2u, 8u) == 1);
+    }
+    assert(spa_rt_upmix.trimCGain == 1.0f && spa_rt_upmix.trimRGain == 1.0f);
+
+    /* 3. Height Bass Management (<450 Hz) routes low-frequency Tl/Tr into L/R. */
+    {
+        spa_height_bass_mgmt_state_t hbm;
+        static float buf512[1024 * 8];
+        double lrEnergy = 0.0;
+        spa_height_bass_mgmt_reset(&hbm);
+        memset(buf512, 0, sizeof(buf512));
+        for (f = 0; f < 1024; f++) {
+            float lo = 0.5f * sinf(2.0f * 3.14159265f * 120.0f * (float)f / 48000.0f);
+            buf512[f * 8 + 6] = lo;
+            buf512[f * 8 + 7] = lo;
+        }
+        spa_height_bass_mgmt_5_1_2_f32(&hbm, buf512, 1024);
+        for (f = 256; f < 1024; f++) {
+            lrEnergy += (double)buf512[f * 8 + 0] * (double)buf512[f * 8 + 0]
+                      + (double)buf512[f * 8 + 1] * (double)buf512[f * 8 + 1];
+        }
+        assert(sqrt(lrEnergy / (768.0 * 2.0)) > 0.25);
+    }
+
+    spa_pcm_sink.scratch = NULL;
+    spa_pcm_sink.scratchBytes = 0;
+    spa_rt_upmix.ready = 0;
+    puts("audio_interposer_test: CMD_AUDIO_CFG 9B trims (-3/0/+3 dB), UpMix=Off unity, HBM <450Hz & guard PASS");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "sad-512")) {
         sad_512_cold_bootstrap_fixture();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "audio-cfg-trims")) {
+        audio_cfg_trims_fixture();
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "scene-lookahead")) {

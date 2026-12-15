@@ -209,6 +209,75 @@ static void bounds_and_noise(void)
     reset();
 }
 
+static unsigned typed_ok_count;
+static unsigned typed_cancel_count;
+static unsigned begin_art_count;
+
+static uint64_t count_begin_artwork(uint8_t file)
+{
+    (void)file;
+    return ++begin_art_count;
+}
+
+static void on_test_typed_file(uint8_t file_id, uint16_t setup_type,
+                               const uint8_t *meta, size_t meta_len,
+                               const uint8_t *buf, size_t len, void *ctx)
+{
+    (void)file_id; (void)meta; (void)meta_len; (void)ctx;
+    assert(setup_type == COVERART_FILE_APPLINK_ICON);
+    if (buf && len) ++typed_ok_count;
+    else ++typed_cancel_count;
+}
+
+static void interleaved_applinks_and_artwork(void)
+{
+    static const uint8_t png[16] = {137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0, 'I', 'E', 'N', 'D'};
+    uint8_t setup_art[12], setup_icon[16], pkt[64];
+    uint8_t seq = 1;
+    unsigned i;
+
+    typed_ok_count = typed_cancel_count = begin_art_count = 0;
+    stream.begin_transfer = count_begin_artwork;
+    stream.on_typed_file = on_test_typed_file;
+
+    /* 1. Start an artwork transfer (file=128) with Setup + first half only. */
+    setup_art[0] = 128; setup_art[1] = 4;
+    write_be64(setup_art + 2, 600);
+    setup_art[10] = 0; setup_art[11] = COVERART_FILE_ARTWORK;
+    feed(wire, packet(wire, seq++, 2, 0x40, setup_art, sizeof(setup_art)));
+    feed(wire, data(wire, seq++, 128, 0x80, jpg, 300));
+    assert(!image && begin_art_count == 1 && stream.files[128].started);
+
+    /* 2. Start 6 concurrent AppLinks icon transfers (exceeding MAX_ACTIVE=4) while
+     *    artwork file=128 is still in flight; icons MUST NOT evict artwork file=128! */
+    for (i = 1; i <= 6; ++i) {
+        setup_icon[0] = (uint8_t)i; setup_icon[1] = 4;
+        write_be64(setup_icon + 2, sizeof(png));
+        setup_icon[10] = 0; setup_icon[11] = COVERART_FILE_APPLINK_ICON;
+        setup_icon[12] = 'a'; setup_icon[13] = 'p'; setup_icon[14] = 'p'; setup_icon[15] = (uint8_t)('0' + i);
+        feed(wire, packet(wire, seq++, 2, 0x40, setup_icon, sizeof(setup_icon)));
+        pkt[0] = (uint8_t)i; pkt[1] = 0x80; memcpy(pkt + 2, png, 8);
+        feed(wire, packet(wire, seq++, 2, 0x40, pkt, 10));
+    }
+    assert(begin_art_count == 1); /* AppLinks icons must never claim artwork transfer tokens */
+    assert(stream.files[128].started); /* Artwork file=128 MUST survive concurrent icon flood! */
+    assert(typed_cancel_count == 2); /* Oldest 2 of 6 icons evicted within icon pool only */
+
+    /* Complete the remaining 4 icons cleanly. */
+    for (i = 3; i <= 6; ++i) {
+        pkt[0] = (uint8_t)i; pkt[1] = 0x40; memcpy(pkt + 2, png + 8, 8);
+        feed(wire, packet(wire, seq++, 2, 0x40, pkt, 10));
+    }
+    assert(typed_ok_count == 4 && !image);
+
+    /* 3. Now finish artwork file=128 — must deliver exact JPEG bytes! */
+    feed(wire, data(wire, seq++, 128, 0x40, jpg + 300, 300));
+    expect(jpg, 600);
+    stream.begin_transfer = NULL;
+    stream.on_typed_file = NULL;
+    reset();
+}
+
 int main(void)
 {
     memset(jpg, 0x11, sizeof(jpg)); jpg[0] = 255; jpg[1] = 216; jpg[2] = 255;
@@ -217,6 +286,7 @@ int main(void)
     memcpy(newer, jpg, 600); newer[200] = 0x22;
     fragmented_and_batched(); file_identity_and_lifecycle();
     checksums_order_and_wrap(); size_only_setup(); negotiated_sessions(); bounds_and_noise();
-    puts("coverart_stream_test: fragmentation, batch, file IDs, completion, checksum, reorder/wrap, reset and bounds PASS");
+    interleaved_applinks_and_artwork();
+    puts("coverart_stream_test: fragmentation, batch, file IDs, completion, checksum, reorder/wrap, reset, bounds and AppLinks isolation PASS");
     return 0;
 }

@@ -1,7 +1,7 @@
 # Convenience entrypoint for mhi2-carplay builds, packaging, and host tests.
 # All real logic lives in scripts/; targets below are thin, predictable wrappers.
 
-.PHONY: help build pack hook java renderers wireless test test-fast test-checks test-amp test-wireless test-installer
+.PHONY: help build pack hook java renderers wireless test test-fast test-release test-checks test-amp test-wireless test-installer
 
 help:
 	@echo "mhi2-carplay build & test targets:"
@@ -13,6 +13,7 @@ help:
 	@echo "  make wireless       Build full QNX wireless stack + unified hook"
 	@echo "  make test           Run the entire host test suite (scripts/test_all.sh)"
 	@echo "  make test-fast      Run all host tests skipping long libFuzzer runs (--fast)"
+	@echo "  make test-release   Full pre-release gate (test_all + ASan/UBSan + optional QEMU ui-e2e)"
 	@echo "  make test-checks    Run fast doc/protocol/settings checks only"
 	@echo "  make test-amp       Run amplifier SHARC/control contract tests only"
 	@echo "  make test-wireless  Run wireless daemon/graft/hook/SI host tests only"
@@ -41,6 +42,9 @@ test:
 
 test-fast:
 	./scripts/test_all.sh --fast
+
+test-release:
+	./scripts/test_release.sh $(if $(INSTALLER),--installer "$(INSTALLER)",)
 
 test-checks:
 	./scripts/test_all.sh checks

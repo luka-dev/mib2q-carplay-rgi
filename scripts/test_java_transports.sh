@@ -18,6 +18,7 @@ JAVAC -encoding UTF-8 \
     "$PROJECT_DIR/tests/AudioLatencyPatchTest.java" \
     "$PROJECT_DIR/tests/SDSCombiPatchTest.java" \
     "$PROJECT_DIR/tests/NowPlayingClearTest.java" \
+    "$PROJECT_DIR/tests/CoverArtStockChainTest.java" \
     "$PROJECT_DIR/tests/CarPlaySettingsAvailabilityTest.java" \
     "$PROJECT_DIR/tests/SoundControlAvailabilityTest.java" \
     "$PROJECT_DIR/tests/SoundProcessingPersistTest.java" \
@@ -49,6 +50,9 @@ for variant in us eu cn cn1404; do
     JAVA -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         NowPlayingClearTest
+    JAVA -Xverify:none \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        CoverArtStockChainTest
     JAVA -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         CarPlaySettingsAvailabilityTest
