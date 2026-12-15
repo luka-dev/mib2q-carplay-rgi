@@ -24,7 +24,7 @@ Variant legend: `S` Std, `H` HighPrem, `M` MMIKombi, `MH` MMIKombiHUD; `All` = a
 | 4 | 0x04 | HeartBeat | protocol | All | framework | LSG liveness | stock |
 | 5-14 | - | reserved | - | none | none | - | do not use |
 | 15 | 0x0F | FSG_OperationState | property | All | `show/hideInitializingScreen()` | READY / INITIALIZING | session-gated for `appIsReady` only: altScreen ownership defers stock `showInitializingScreen` and replays it. That alone was not enough (`appState == 0`, `initState < 9`, a download or a BAP stack drop still sent INITIALIZING (3), which the VC turns into the NA "Initialising navigation system" screen over the CarPlay map), the September clamp was removed; the October 18 host-verified candidate gates the final writer on an applied CarPlay surface and preserves native init semantics; physical cold-boot verification remains open ([Nav Initializing Screen](NAV_INITIALIZING_SCREEN.md)) |
-| 16 | 0x10 | CompassInfo | property | All | `updateCompassInfo(angle, symbolic)` | heading, N/NE/… | hidden (`0xFFFF, 254`) during CarPlay RGI; stock restored on exit |
+| 16 | 0x10 | CompassInfo | property | All | `updateCompassInfo(angle, symbolic)` | heading, N/NE/… | stock (passes through unchanged; invalid BAP values force VC map-bar mini-compass to 0° and freeze tab-bar icon) |
 | 17 | 0x11 | RG_Status | property | All | `updateRGStatus(status)` | RG active; opens FctSync | CarPlay-owned for the session |
 | 18 | 0x12 | DistanceToNextManeuver | property | All | `updateDistanceToNextManeuver(dist, unit, barOn, bar)` | distance + bargraph | CarPlay-owned |
 | 19 | 0x13 | CurrentPositionInfo | property | All | `updateCurrentPositionInfo(text)` | VC lower-bar text | CarPlay during RGI (`currentRoad` fallback in phase 0, `◌ ETA/duration` in phase 1); stock for `CP && !RGI` |
@@ -74,9 +74,9 @@ Variant legend: `S` Std, `H` HighPrem, `M` MMIKombi, `MH` MMIKombiHUD; `All` = a
 |---|---|---|
 | Session altScreen availability | 15 | While plane 99 owns the cluster, stock `showInitializingScreen` is deferred and `hideInitializingScreen` reasserted; on release the latest request is replayed and `ClusterService` recomputes. This covers `appIsReady` only and did not stop the NA screen (owner, 2026-09-23); the September clamp was removed; the October 18 candidate overrides INITIALIZING only for an applied CarPlay context with a ready renderer, BAP up, power on and no software download; host tests pass, HU validation is pending ([Nav Initializing Screen](NAV_INITIALIZING_SCREEN.md)) |
 | CarPlay exclusive during takeover | 17, 18, 23, 24, 39, 49, 55 | `GatedCombiService` drops stock writes; `BAPBridge` publishes |
-| CarPlay exclusive only during active RGI | 16, 19, 20, 21, 22, 46 | stock route text, trip output, and compass gated (`CompassInfo` hidden via `0xFFFF, 254`); restored for `CP && !RGI` |
+| CarPlay exclusive only during active RGI | 19, 20, 21, 22, 46 | stock route text and trip output gated; restored for `CP && !RGI` |
 | Suppressed native-map decorations | 45 | stock value cached; hidden status sent (`updateMapScale(15, false, 0xFFFF, 0xFF, false)`) while CarPlay owns the cluster map; restored on release |
-| Left stock-owned | 25, 29, 30, 33, 36, 38, 40, 43, 44, 47, 48, 50, 53, 54, 56 | avoid disturbing native navigation, altitude, and menus |
+| Left stock-owned | 16, 25, 29, 30, 33, 36, 38, 40, 43, 44, 47, 48, 50, 53, 54, 56 | avoid disturbing native navigation, compass, altitude, and menus |
 | Framework / command plumbing | 1-4, 26-28, 31, 32, 34, 35, 37, 41, 42, 51, 52 | not UI setters |
 
 The FctID 45 SetGet from the cluster carries the steering-wheel roller steps. While CarPlay owns the cluster, `AltScreenCombiBAPListener.setMapScale` turns them into `CMD_ALT_ZOOM` for the phone and ACKs with the unchanged native scale; `setMapScaleSetting` (auto-zoom) is swallowed. `[code]` (`java_patch/de/audi/tghu/navi/app/cluster/AltScreenCombiBAPListener.java:62-79`)
@@ -91,7 +91,7 @@ Practical reading: FctID 22 variants and richer 21/46 data are safe; 25/40 only 
 
 | FctID | Selector | Values / effect | CarPlay use |
 |---:|---|---|---|
-| 16 | `direction_Symbolic`, `direction_Angle` | 16 sectors or unsupported, plus angle | stock; `255` does not prove the VC hides the compass |
+| 16 | `direction_Symbolic`, `direction_Angle` | 16 sectors or unsupported, plus angle | stock passthrough; on AU491 VC `gtf2`, invalid values (`0xFFFF, 254/255`) force the map-bar mini-compass to `0°` (North) and freeze the tab-bar icon instead of hiding it |
 | 17 | `rg_Status` | 0 inactive, 1 active, 2 suspended, 255 unsupported | lifecycle, not a display toggle |
 | 18 | `bargraphOnOff`, distance validity | independent on the wire | the AU491 VC hides distance while `BargraphOn != 0`; see [RGI and BAP Bridge](RGI_AND_BAP_BRIDGE.md) |
 | 21 | `distanceToStopover` | false = final destination, true = next stopover | safe with a real waypoint distinction |

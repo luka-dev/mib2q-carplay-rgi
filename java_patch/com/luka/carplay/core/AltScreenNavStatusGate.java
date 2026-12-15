@@ -221,13 +221,6 @@ public final class AltScreenNavStatusGate {
         scheduleInstallLocked();
     }
 
-    /** Wake the retry worker after a late CompassInfo hide failure inside GatedCombiService. */
-    public static synchronized void requestPendingReplay() {
-        if (gate != null) {
-            scheduleInstallLocked();
-        }
-    }
-
     public static synchronized void onCombiBAPServiceChanged(ClusterService cs) {
         CombiBAPServiceNavi current = null;
         try { if (cs != null) current = cs.getCombiBAPListenerCombiService(); }

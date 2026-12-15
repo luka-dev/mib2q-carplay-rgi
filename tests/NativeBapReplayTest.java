@@ -41,15 +41,26 @@ public final class NativeBapReplayTest {
         g.updateCurrentPositionInfo("native"); g.updateTurnToInfo("", "");
         g.updateDistanceToDestination(-1,255,false); g.updateTimeToDestination(15,0,-1);
         g.updateDestinationInfo(destination()); g.updateMapScale(1,false,250,0,true); g.updateAltitude(120,0);
+        g.updateCompassInfo(90,12);
     }
     static void splitOwnership() {
         Sink s = new Sink(); GatedCombiService g = new GatedCombiService(s.endpoint()); seed(g);
         s.calls.clear(); g.setRouteGuidanceBlocked(true); g.setCurrentPositionInfoBlocked(true); g.setMapOverlayBlocked(true);
         check(s.calls.isEmpty(),"acquisition did endpoint I/O");
         g.replayPending(); check(s.calls.equals(Arrays.asList("updateMapScale")),"hide policy");
-        s.calls.clear(); seed(g); // MapScale must ACK each SetGet and Altitude passes through while gated.
-        check(s.calls.equals(Arrays.asList("updateMapScale","updateAltitude")),"blocked data escaped / SetGet ACK missing");
+        s.calls.clear(); seed(g); // MapScale must ACK each SetGet; Altitude & CompassInfo pass through while gated.
+        check(s.calls.equals(Arrays.asList("updateMapScale","updateAltitude","updateCompassInfo")),"blocked data escaped / SetGet ACK missing");
         check(((Integer)s.values.get("updateAltitude")[0])==120,"altitude was hidden while gated");
+        check(((Integer)s.values.get("updateCompassInfo")[0])==90 && ((Integer)s.values.get("updateCompassInfo")[1])==12,
+              "compass was hidden or altered while gated");
+        // First-ever CompassInfo arriving while current-position is blocked must pass through without hidden sentinel.
+        Sink sFresh = new Sink(); GatedCombiService gFresh = new GatedCombiService(sFresh.endpoint());
+        gFresh.setCurrentPositionInfoBlocked(true);
+        gFresh.updateCompassInfo(225, 6);
+        check(sFresh.calls.equals(Arrays.asList("updateCompassInfo"))
+              && ((Integer)sFresh.values.get("updateCompassInfo")[0])==225
+              && ((Integer)sFresh.values.get("updateCompassInfo")[1])==6
+              && !gFresh.hasPendingReplay(), "first compass update while gated was suppressed");
         g.updateCurrentPositionInfo("latest"); g.updateTurnToInfo("cleared next", "");
         g.updateTurnToInfo("", ""); s.calls.clear();
         g.setCurrentPositionInfoBlocked(false); check(s.calls.isEmpty(),"release did endpoint I/O");
