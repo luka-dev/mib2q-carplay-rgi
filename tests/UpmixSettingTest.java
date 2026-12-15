@@ -102,6 +102,10 @@ public final class UpmixSettingTest {
         if (CarPlaySettingsUi.isRgiFarHidden()) throw new AssertionError("rgi_far default not hidden");
         if (CarPlaySettingsUi.getRgiFarTiming() != CarPlaySettingsUi.RGI_FAR_TIMING_MEDIUM)
             throw new AssertionError("rgi_far_timing default medium(1)");
+        if (CarPlaySettingsUi.getRgiInfoView() != CarPlaySettingsUi.RGI_INFO_VIEW_ROAD)
+            throw new AssertionError("rgi_info_view default road info(0)");
+        if (CarPlaySettingsUi.getRgiInfoHold() != CarPlaySettingsUi.RGI_INFO_HOLD_SHORT)
+            throw new AssertionError("rgi_info_hold default 20 s(0)");
 
         System.out.println("UpmixSettingTest: amplifier capabilities, saved-value mapping, unknown amp disabled PASS");
     }
