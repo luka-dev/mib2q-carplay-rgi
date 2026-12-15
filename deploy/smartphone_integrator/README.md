@@ -21,7 +21,7 @@ Install these executable files under `/mnt/app/root/hooks`:
 - `carplay_processes.sh`
 - `libcarplay_hook.so`
 - `libcarplay_apac.so`
-- `scene_masknet_c.bin` (the upmix mask net; without it the renderer runs spatial-only)
+- `scene_masknet_v2.bin` (unified SCENE mask + cropped vocal-split net; without it the renderer runs spatial-only)
 - `maneuver_render`
 - `altscreen_render`
 - `flag_atlas.rgba`
@@ -44,7 +44,7 @@ because the toggle is parsed once at process start. See
 [`../../docs/audio/STEREO_TO_5_1_UPMIX.md`](<../../docs/audio/STEREO_TO_5_1_UPMIX.md>)
 for the signal path, SoundAmp row bounds and required stationary A/B.
 
-The renderer reads `AUDIO_SCENE_MASK_BLOB` (`/mnt/app/root/hooks/scene_masknet_c.bin`)
+The renderer reads `AUDIO_SCENE_MASK_BLOB` and `AUDIO_SCENE_VOC_BLOB` (`/mnt/app/root/hooks/scene_masknet_v2.bin`)
 once at audio init; a missing, short or wrong-magic file is logged once and the
 renderer runs spatial-only (no instrument transfer, no duck). Its 1024/256 STFT
 delays fronts, rears and LFE together by 1024 frames (the buffered SETUP response

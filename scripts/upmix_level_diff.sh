@@ -17,7 +17,7 @@ if [ "${1:-}" = "-r" ]; then REF="$2"; shift 2; fi
 [ "$#" -ge 1 ] || { echo "usage: $0 [-r REF] song.wav [song.wav ...]"; exit 2; }
 
 OUT="$ROOT/build/upmix_level_diff"
-MASK="$ROOT/models/scene-masknet-c/scene_masknet_c.bin"
+MASK="$ROOT/models/scene-masknet-v2/scene_masknet_v2.bin"
 SOURCES=(stereo_upmix soundcheck scene_engine_math scene_clusters scene_engine scene_mask scene_voc scene_mask_worker)
 rm -rf "$OUT"; mkdir -p "$OUT/ref"
 git -C "$ROOT" archive "$REF" hook/audio tools/stereo-upmix-render/scene_render_hook.c | tar -x -C "$OUT/ref"

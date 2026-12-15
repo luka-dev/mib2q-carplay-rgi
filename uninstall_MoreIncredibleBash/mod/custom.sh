@@ -24,6 +24,7 @@ fi
 OWNED="/mnt/app/root/hooks/libcarplay_hook.so
 /mnt/app/root/hooks/libcarplay_apac.so
 /mnt/app/root/hooks/scene_masknet_c.bin
+/mnt/app/root/hooks/scene_masknet_v2.bin
 /mnt/app/root/hooks/maneuver_render
 /mnt/app/root/hooks/altscreen_render
 /mnt/app/root/hooks/flag_atlas.rgba

@@ -1,0 +1,12 @@
+{
+  "model": "scene-masknet-v2",
+  "note": "Unified SCNSPLT2 blob shipping both the embedded net-c SMSKNET1 trunk (used on stock_51 and as the clear_512 trunk/gate) and the M24 cropped-room vocal split head (clear_512 only). scripts/check_model_settings.py compares exported knobs with deploy/smartphone_integrator/carplay.env.",
+  "knobs": {
+    "AUDIO_SCENE_MASK_BLOB": {
+      "value": "$H/scene_masknet_v2.bin"
+    },
+    "AUDIO_SCENE_VOC_BLOB": {
+      "value": "$H/scene_masknet_v2.bin"
+    }
+  }
+}

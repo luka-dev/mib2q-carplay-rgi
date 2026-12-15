@@ -1,0 +1,29 @@
+{
+  "name": "scene-masknet-v2",
+  "purpose": "Unified SCENE upmix mask + cropped vocal-split network (hook/audio/scene_mask.c + hook/audio/scene_voc.c): embeds the frozen 32,544-byte net-c trunk (SMSKNET1, SHA-256 58cdc72f...) at byte offset 36 for eligibility, protection, LFE V2 assist, stock_51, and clear_512 slow section gate, plus the cropped-room M24 vocal split head (bins 0..95 room conv + bi-GRU fh=24 + frame GRU gh=32 + MLP vh=16, stride=1, K=0) for clear_512 C separation, height vocal suppression, and confirmed 304 ms early gate reopening",
+  "file": "scene_masknet_v2.bin",
+  "format": "SCNSPLT2: 8-byte magic, 7 x u32 header (uch=16, uhid=8, fh=24, gh=32, vh=16, stride=1, late=0), embedded 32,544-byte SMSKNET1 trunk at offset 36, then little-endian float32 split weights with baked calibration readout sigmoid(2.2 * (logit - 1.04))",
+  "bytes": 348684,
+  "sha256": "ebe882bc2282ddcb17c5985641567d23b09a03bed942cd70bd1b83edbc67460f",
+  "embedded_trunk_sha256": "58cdc72f573d4718f6325de8a481ecd904096d8f589372e6de5cb05222d98957",
+  "architecture": "conv2048m (CroppedSplitNet M24): frozen conv2048 trunk (ch=24, hidden=12, n_out=4) over 257 bins + cropped room conv (100->98->96 with right halo) + room GRU(8) + skip(36->24) + freq bi-GRU(24) on bins 0..95 + pooled frame GRU(32) combining 6 low freq-GRU groups and 10 upper trunk groups + MLP(16->1) over 65 coarse vocal bins (<=6 kHz)",
+  "calibration": {
+    "scale": 2.2,
+    "bias": -1.04,
+    "early_gate": 1,
+    "trunk_h": 0
+  },
+  "verified": {
+    "host_c_vs_torch_max_err": "7.0e-6 (lag 0 steady audio)",
+    "locked_test_closed_egdb_48": "48/48 digital zero, 0 fast opens",
+    "locked_test_cold_egdb_24": "max RMS -72.04 dBFS, max 20ms -51.12 dBFS (0/24 > -45)",
+    "locked_test_release_egdb_12": "max RMS -53.42 dBFS (0/12 > -45), max 20ms -34.67 dBFS",
+    "locked_test_return_timing_16": "med t_half 4.48 -> 1.87 s (+2.61 s), med t_acq 4.10 -> 1.40 s (+2.70 s), 11/16 fast opens",
+    "locked_test_musdb_45": "macro T_V 104.96% of net_c, macro T_O -20.30% (95% CI [-0.1433, -0.0763]), novoc p95 -30.9%",
+    "locked_test_vocalset_24": "macro T_V 108.88%, macro T_O -27.02% (95% CI [-0.4220, -0.1251])",
+    "locked_test_height": "dry_ctr -83.64 dB, dry_off -73.37 dB, pad_loss 0.000 dB, dry 4-9 kHz -4.60 dB",
+    "virtual_cabin_23x100s": "0 High height clips across 184 contexts, worst High peak <= -3.18 dBFS (9500 rail)"
+  },
+  "on_unit": "/mnt/app/root/hooks/scene_masknet_v2.bin, exported as both AUDIO_SCENE_MASK_BLOB (extracts embedded SMSKNET1 trunk for stock_51 and fallback) and AUDIO_SCENE_VOC_BLOB (full SCNSPLT2 dual-row split on clear_512)",
+  "cost_on_the_unit": "3.247 M mean / 3.257 M max ARMv7 NEON instructions per 512-frame control on QNX 6.5 QEMU -icount shift=0 (<= 3.50 M budget, calibration agreement 0.999498, checksum 0xb0ac075d4ab59eee, state 1,046,176 B, scene_voc_init stack 120 B)"
+}

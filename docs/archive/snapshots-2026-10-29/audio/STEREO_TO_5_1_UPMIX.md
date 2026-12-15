@@ -79,7 +79,7 @@ The installer gates `AUDIO_SPATIAL` for the detected amplifier. All supported ex
 
 Only `AUDIO_SCENE_MASK_BLOB` remains an environment control for the scene engine. The old `AUDIO_STEREO_UPMIX`, `AUDIO_REALTIME_UPMIX`, `AUDIO_SCENE_MASK_SYNC`, scene tuning and HSSR exports are no longer parsed. Diagnostic buffering controls are a separate interface; see [Buffered Audio Path](../../../audio/BUFFERED_AUDIO_PATH.md).
 
-The blob is `SMSKNET1`, 32,544 bytes. [settings.json](../../../../models/scene-masknet-c/settings.json) and [check_model_settings.py](../../../../scripts/check_model_settings.py) check its startup export; they do not expose the compiled calibration as user settings. Startup edits and a replaced hook take effect at the next CarPlay child start. Use MMI settings for live level changes.
+The blob is `SMSKNET1`, 32,544 bytes. `models/scene-masknet-c/settings.json` (retired in favor of `models/scene-masknet-v2/settings.json`) and [check_model_settings.py](../../../../scripts/check_model_settings.py) check its startup export; they do not expose the compiled calibration as user settings. Startup edits and a replaced hook take effect at the next CarPlay child start. Use MMI settings for live level changes.
 
 <a id="output-order"></a>
 

@@ -406,7 +406,8 @@ def build(bsp, kit, target, toolchain, mifs=None, ifs2=None, si_source=None, sto
                 "export AUDIO_SPATIAL_ATMOS=1\n"
                 "export AUDIO_SPATIAL_ATMOS_MODE=passthrough\n"
                 "export AUDIO_SPATIAL_CODEC_LIB=/dev/shmem/libcarplay_apac.so\n"
-                "export AUDIO_SCENE_MASK_BLOB=/dev/shmem/scene_masknet_c.bin\n"
+                "export AUDIO_SCENE_MASK_BLOB=/dev/shmem/scene_masknet_v2.bin\n"
+                "export AUDIO_SCENE_VOC_BLOB=/dev/shmem/scene_masknet_v2.bin\n"
                 "export AUDIO_UPMIX_PROFILE=clear_512\n"
                 "export LD_PRELOAD=/dev/shmem/libcarplay_hook.so:/lab/dio/libairplay_log.so\n"
                 'exec /lab/dio/bin/dio_manager "$@"\n'

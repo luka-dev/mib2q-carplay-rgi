@@ -197,7 +197,7 @@ python3 "$PROJECT_DIR/scripts/check_model_settings.py" "$SI/carplay.env" "$PROJE
 
 cp "$IN/libcarplay_hook.so" "$HOOKS/"
 cp "$IN/libcarplay_apac.so" "$HOOKS/"
-cp "$PROJECT_DIR/models/scene-masknet-c/scene_masknet_c.bin" "$HOOKS/"
+cp "$PROJECT_DIR/models/scene-masknet-v2/scene_masknet_v2.bin" "$HOOKS/"
 cp "$PROJECT_DIR/build/maneuver_render" "$PROJECT_DIR/build/altscreen_render" "$HOOKS/"
 cp "$PROJECT_DIR/maneuver_render/resources/flag_atlas.rgba" "$HOOKS/"
 cp "$SI/carplay.env" "$SI"/carplay_{startup,monitor,processes,cleanup,ncm_cleanup}.sh "$HOOKS/"

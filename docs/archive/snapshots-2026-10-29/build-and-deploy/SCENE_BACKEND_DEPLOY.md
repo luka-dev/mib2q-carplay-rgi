@@ -19,7 +19,7 @@ python3 scripts/check_model_settings.py deploy/smartphone_integrator/carplay_sta
 
 The staging script copies the hook, optional APAC codec and scene blob, both Java jars, both renderers, their assets, startup/monitor/cleanup scripts, the audio-driver payload and NCM components. The installer patches the unit's `smartphone_integrator` in place through `binpatch.py`; it does not replace SI with the old prebuilt re-arm image. The exact package inventory comes from [prepare_install.sh](../../../../scripts/prepare_install.sh), and install gates come from [custom.sh](../../../../install_MoreIncredibleBash/mod/custom.sh).
 
-When the APAC codec is included, the scene blob is copied from `models/scene-masknet-c/scene_masknet_c.bin`. Its format is `SMSKNET1`, 32,544 bytes. The [manifest](../../../../models/scene-masknet-c/manifest.json) records model provenance. The startup settings check verifies the blob export against [settings.json](../../../../models/scene-masknet-c/settings.json); engine calibration is compiled into the hook.
+When the APAC codec is included, the scene blob is copied from `models/scene-masknet-c/scene_masknet_c.bin`. Its format is `SMSKNET1`, 32,544 bytes. `models/scene-masknet-c/manifest.json` records model provenance. The startup settings check verifies the blob export against `models/scene-masknet-c/settings.json`; engine calibration is compiled into the hook.
 
 ## 🎛️ Current controls
 

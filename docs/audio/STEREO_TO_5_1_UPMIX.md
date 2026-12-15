@@ -82,15 +82,16 @@ export AUDIO_AMP_MODE=external      # or external_512 on J525 5.1.2 systems
 #                   AUDIO_SPATIAL_ATMOS=0, AUDIO_SPATIAL_ATMOS_MODE=downmix, AUDIO_UPMIX_PROFILE=stock_51
 #   external_512 -> AUDIO_DEVA_PATCHED=1, AUDIO_EXTERNAL_AMP=1, AUDIO_SPATIAL=1,
 #                   AUDIO_SPATIAL_ATMOS=1, AUDIO_SPATIAL_ATMOS_MODE=passthrough, AUDIO_UPMIX_PROFILE=clear_512
-export AUDIO_SCENE_MASK_BLOB="$H/scene_masknet_c.bin"
+export AUDIO_SCENE_MASK_BLOB="$H/scene_masknet_v2.bin"
+export AUDIO_SCENE_VOC_BLOB="$H/scene_masknet_v2.bin"
 export AUDIO_SPATIAL_CODEC_LIB="$H/libcarplay_apac.so"
 ```
 
 All supported external amplifier families use the six-channel `external` route (**B&O and Bose are confirmed**); B&O J525 amplifiers upgraded with [amp_upgrade_SWUP](../../amp_upgrade_SWUP/README.txt) automatically select `external_512` (eight-channel discrete 5.1.2 + `clear_512` UpMix calibration). Internal amplifiers stay on `internal` (stock stereo music). See [amplifier compatibility](ODIS_AMP_MAPPING.md#external-amplifier-support).
 
-`AUDIO_SCENE_MASK_BLOB` selects the scene engine’s model file. Use MMI for bypass and level; the scene calibration is compiled into the runtime. Diagnostic buffering controls are a separate interface; see [Buffered Audio Path](BUFFERED_AUDIO_PATH.md).
+`AUDIO_SCENE_MASK_BLOB` and `AUDIO_SCENE_VOC_BLOB` select the unified scene model file. Use MMI for bypass and level; the scene calibration is compiled into the runtime. Diagnostic buffering controls are a separate interface; see [Buffered Audio Path](BUFFERED_AUDIO_PATH.md).
 
-The blob is `SMSKNET1`, 32,544 bytes. [settings.json](../../models/scene-masknet-c/settings.json) and [check_model_settings.py](../../scripts/check_model_settings.py) check its startup export; they do not expose the compiled calibration as user settings. Startup edits and a replaced hook take effect at the next CarPlay child start. Use MMI settings for live level changes.
+The blob is `SCNSPLT2`, 348,684 bytes (embedding the 32,544-byte `SMSKNET1` trunk at offset 36 for `stock_51` and the `clear_512` trunk/gate). [settings.json](../../models/scene-masknet-v2/settings.json) and [check_model_settings.py](../../scripts/check_model_settings.py) check its startup exports; they do not expose the compiled calibration as user settings. Startup edits and a replaced hook take effect at the next CarPlay child start. Use MMI settings for live level changes.
 
 <a id="output-order"></a>
 
@@ -117,4 +118,4 @@ Realtime media uses its own engine and worker. The [deadline guard](../../hook/a
 
 Use [Scene Backend Deploy](../build-and-deploy/SCENE_BACKEND_DEPLOY.md) for packaging, log inspection and comparison of MMI settings. Check discrete playback separately from stereo synthesis, then exercise pause/resume, reconnect and calls.
 
-Model provenance is in [manifest.json](../../models/scene-masknet-c/manifest.json). Earlier calibration, listening and deployment records are in the [audio archive](archive/README.md).
+Model provenance is in [manifest.json](../../models/scene-masknet-v2/manifest.json). Earlier calibration, listening and deployment records are in the [audio archive](archive/README.md).

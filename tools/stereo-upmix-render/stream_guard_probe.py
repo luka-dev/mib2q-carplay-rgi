@@ -119,7 +119,7 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def build(out, source=ROOT/'hook/audio', model=ROOT/'models/scene-masknet-c/scene_masknet_c.bin'):
+def build(out, source=ROOT/'hook/audio', model=ROOT/'models/scene-masknet-v2/scene_masknet_v2.bin'):
     out, source, model = Path(out).resolve(), Path(source).resolve(), Path(model).resolve()
     out.mkdir(parents=True, exist_ok=False)
     src = out/'source'; src.mkdir()
@@ -233,7 +233,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--out', required=True)
     p.add_argument('--input', type=Path, required=True, help='48 kHz stereo WAV; FLOAT preserved')
-    p.add_argument('--model', type=Path, default=ROOT/'models/scene-masknet-c/scene_masknet_c.bin')
+    p.add_argument('--model', type=Path, default=ROOT/'models/scene-masknet-v2/scene_masknet_v2.bin')
     p.add_argument('--block', type=int, default=768)
     p.add_argument('--lfe', action='store_true')
     p.add_argument('--vehicle', action='store_true')

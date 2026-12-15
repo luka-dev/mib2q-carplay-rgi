@@ -24,7 +24,7 @@ PAYLOAD = {
 }
 OPTIONAL_PAYLOAD = {
     "libcarplay_apac.so": "mnt/app/root/hooks/libcarplay_apac.so",
-    "scene_masknet_c.bin": "mnt/app/root/hooks/scene_masknet_c.bin",
+    "scene_masknet_v2.bin": "mnt/app/root/hooks/scene_masknet_v2.bin",
 }
 PREFIX = "mod/carplay/root/"
 LEGACY_PREFIX = "install_MoreIncredibleBash/mod/carplay/root/"

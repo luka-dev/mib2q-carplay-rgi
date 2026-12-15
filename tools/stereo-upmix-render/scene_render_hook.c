@@ -244,14 +244,26 @@ int main(int argc, char **argv)
             block = strtol(v, NULL, 10);
             if (block < 1 || block > SPA_STEREO_UPMIX_MAX_FRAMES) goto usage;
         } else if (!strcmp(a, "--mask-blob")) {
+            unsigned char hdr[36];
             FILE *f = fopen(v, "rb");
-            size_t got = f ? fread(&blob, 1, sizeof blob, f) : 0;
-            int extra = f ? fgetc(f) : EOF;
+            size_t got = 0;
+            int extra = EOF, embedded = 0;
 
-            if (f) fclose(f);
+            if (f) {
+                if (fread(hdr, 1, sizeof hdr, f) == sizeof hdr &&
+                    (memcmp(hdr, SVOC_MAGIC, 8) == 0 || memcmp(hdr, SVOC2_MAGIC, 8) == 0)) {
+                    embedded = 1;
+                    got = fread(&blob, 1, sizeof blob, f);
+                } else {
+                    rewind(f);
+                    got = fread(&blob, 1, sizeof blob, f);
+                    extra = fgetc(f);
+                }
+                fclose(f);
+            }
             spa_stereo_upmix_config_set_scene_mask_blob(&config, &blob, got);
-            if (!f || extra != EOF || !config.scene_mask_blob) {
-                fprintf(stderr, "error: %s is not a %u-byte %s mask blob\n", v, (unsigned)sizeof blob, SMASK_MAGIC);
+            if (!f || (!embedded && extra != EOF) || !config.scene_mask_blob) {
+                fprintf(stderr, "error: %s is not a %u-byte %s mask blob or SCNSPLT1/SCNSPLT2 carrier\n", v, (unsigned)sizeof blob, SMASK_MAGIC);
                 return 1;
             }
             blob_path = v;

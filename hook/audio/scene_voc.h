@@ -110,4 +110,5 @@ int scene_voc_control(struct scene_voc *s, const float *in512, float *voc257);
 void scene_voc_set_one_shot(struct scene_voc *s, int on);
 #define SVOC_BLOB_BYTES SS_BLOB_BYTES
 #define SVOC_MAGIC SS_MAGIC
+#define SVOC2_MAGIC SS2_MAGIC
 #endif

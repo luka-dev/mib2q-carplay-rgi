@@ -290,7 +290,7 @@ cd /dev/shmem || exit 1
 # unpacks the whole payload.
 /mnt/app/armle/bin/pax -rf /dev/shmem/patch.tar wired-peer libcarplay_hook.so || exit 1
 /mnt/app/armle/bin/pax -rf /dev/shmem/patch.tar libcarplay_apac.so 2>/dev/null || true
-/mnt/app/armle/bin/pax -rf /dev/shmem/patch.tar scene_masknet_c.bin 2>/dev/null || true
+/mnt/app/armle/bin/pax -rf /dev/shmem/patch.tar scene_masknet_v2.bin 2>/dev/null || true
 : > /dev/shmem/carplay_verbose
 { read -r peer; read -r probe; } < wired-peer
 if test "$probe" = display-check; then

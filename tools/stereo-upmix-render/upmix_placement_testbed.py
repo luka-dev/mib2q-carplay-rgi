@@ -58,7 +58,7 @@ SETTLE_S = 2.0
 VERSE_RANGE_S = (2.0, 12.0)
 CHORUS_RANGE_S = (12.0, 23.5)
 DEFAULT_CORPUS = os.path.expanduser("~/Desktop/AUDI_2/upmix-data/corpus_2026-11-14")
-DEFAULT_BLOB = os.path.join(REPO, "models", "scene-masknet-c", "scene_masknet_c.bin")
+DEFAULT_BLOB = os.path.join(REPO, "models", "scene-masknet-v2", "scene_masknet_v2.bin")
 
 
 @dataclass

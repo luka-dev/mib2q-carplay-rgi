@@ -41,7 +41,7 @@ sys.path.insert(0, str(ROOT / "tools" / "stereo-upmix-render"))
 from amp_dsp_chain import AmpChain, SR  # noqa: E402
 import amp_at_speakers as atsp  # noqa: E402
 
-MASK_DEFAULT = ROOT / "models/scene-masknet-c/scene_masknet_c.bin"
+MASK_DEFAULT = ROOT / "models/scene-masknet-v2/scene_masknet_v2.bin"
 HEIGHT_CIRCUITS = (2, 3, 4, 5)  # R221 A-pillar R, R220 A-pillar L, R276 dash L, R277 dash R
 FRONT_CIRCUITS = (0, 1, 12, 13)
 CENTRE_CIRCUITS = (10, 11)

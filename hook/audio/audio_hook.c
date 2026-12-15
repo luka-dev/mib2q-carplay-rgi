@@ -2047,9 +2047,11 @@ static int spa_scene_mask_blob_status = -1;
 static void spa_scene_mask_blob_init_once(void)
 {
     const char *path = getenv(SPA_AUDIO_SCENE_MASK_BLOB_ENV);
+    unsigned char hdr[36];
     FILE *file;
-    size_t got;
-    int extra;
+    size_t got = 0;
+    int extra = EOF;
+    int embedded = 0;
 
     if (!path || !path[0]) return;
     file = fopen(path, "rb");
@@ -2058,21 +2060,36 @@ static void spa_scene_mask_blob_init_once(void)
                   path, errno);
         return;
     }
-    got = fread(&spa_scene_mask_blob_value, 1, sizeof(spa_scene_mask_blob_value), file);
-    extra = fgetc(file);
+    if (fread(hdr, 1, sizeof(hdr), file) == sizeof(hdr) &&
+        (memcmp(hdr, SVOC_MAGIC, 8) == 0 || memcmp(hdr, SVOC2_MAGIC, 8) == 0)) {
+        /* Unified SCNSPLT1/SCNSPLT2 carrier embeds the exact 32,544-byte SMSKNET1 trunk at offset 36. */
+        embedded = 1;
+        got = fread(&spa_scene_mask_blob_value, 1, sizeof(spa_scene_mask_blob_value), file);
+    } else {
+        rewind(file);
+        got = fread(&spa_scene_mask_blob_value, 1, sizeof(spa_scene_mask_blob_value), file);
+        extra = fgetc(file);
+    }
+    if (ferror(file)) {
+        fclose(file);
+        memset(&spa_scene_mask_blob_value, 0, sizeof(spa_scene_mask_blob_value));
+        LOG_ERROR(LOG_MODULE, "SCENE: mask blob read error path=%s; running without a mask", path);
+        return;
+    }
     fclose(file);
     /* weights_valid also refuses NaN/Inf weights and a zero feat_std: a
      * corrupt file of the right size would otherwise stick NaN into the net. */
-    if (got != sizeof(spa_scene_mask_blob_value) || extra != EOF ||
+    if (got != sizeof(spa_scene_mask_blob_value) || (!embedded && extra != EOF) ||
         !scene_mask_weights_valid(&spa_scene_mask_blob_value)) {
-        LOG_ERROR(LOG_MODULE, "SCENE: mask blob rejected path=%s bytes=%u%s (expected %u bytes of %s with finite weights); running without a mask",
-                  path, (unsigned)got, extra != EOF ? "+" : "",
+        LOG_ERROR(LOG_MODULE, "SCENE: mask blob rejected path=%s bytes=%u%s (expected %u bytes of %s or embedded trunk with finite weights); running without a mask",
+                  path, (unsigned)got, (!embedded && extra != EOF) ? "+" : "",
                   (unsigned)sizeof(spa_scene_mask_blob_value), SMASK_MAGIC);
         memset(&spa_scene_mask_blob_value, 0, sizeof(spa_scene_mask_blob_value));
         return;
     }
     spa_scene_mask_blob_status = 0;
-    LOG_WARN(LOG_MODULE, "SCENE: mask net ready path=%s bytes=%u", path, (unsigned)got);
+    LOG_WARN(LOG_MODULE, "SCENE: mask net ready path=%s bytes=%u%s",
+             path, (unsigned)got, embedded ? " (embedded trunk)" : "");
 }
 
 static const struct scene_mask_weights *spa_scene_runtime_mask_blob(void)

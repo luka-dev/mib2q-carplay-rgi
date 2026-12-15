@@ -86,7 +86,7 @@ import numpy as np
 from scipy.signal import butter, sosfilt
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-MASK = os.path.join(ROOT, 'models/scene-masknet-c/scene_masknet_c.bin')
+MASK = os.path.join(ROOT, 'models/scene-masknet-v2/scene_masknet_v2.bin')
 LOOKAHEAD = int(os.environ.get('UPMIX_LOOKAHEAD', '0'))
 if not 0 <= LOOKAHEAD <= 8:
     raise ValueError('UPMIX_LOOKAHEAD must be 0..8 controls')
