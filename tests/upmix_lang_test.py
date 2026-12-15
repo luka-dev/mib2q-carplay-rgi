@@ -1,6 +1,6 @@
 # upmix_lang_test.py - deploy/lang/upmix_lang.py on a synthetic lang_data.zip:
 # slots 1000..1054 in every Sound locale (incl. SoundProcessingMenu 1010..1054),
-# slots 1500..1595 in every Connectivity locale (incl. 5.1.2 hints, Assign App, Dest Sharing, Map View, Touchpad/Buttons, Cluster Scale),
+# slots 1500..1604 in every Connectivity locale (incl. 5.1.2 hints, Assign App, Dest Sharing, Map View, Touchpad/Buttons, Cluster Scale, route info),
 # Off from slot 303, uk/ua alias, English for an unknown locale, other entries
 # byte-identical, idempotent, someone else's text in the slots never overwritten.
 # python3 tests/upmix_lang_test.py
@@ -53,22 +53,22 @@ assert "General" not in uk_tone[1007], uk_tone[1007]
 
 uk_cm = strings(z, "resources/HMIConnectivityEvoHigh/strings_uk_UA.data")[0]
 ua_cm = strings(z, "resources/HMIConnectivityEvoHigh/strings_ua_UA.data")[0]
-assert uk_cm[1500:1596] == upmix_lang.cm_texts("uk_UA")
-assert ua_cm[1500:1596] == upmix_lang.cm_texts("uk_UA")
+assert uk_cm[1500:1605] == upmix_lang.cm_texts("uk_UA")
+assert ua_cm[1500:1605] == upmix_lang.cm_texts("uk_UA")
 
 xx = strings(z, "resources/HMIToneEvoHigh/strings_xx_XX.data")[0]
 assert xx[1000:1009] == ["CarPlay UpMix", "Off"] + upmix_lang.LEVELS["en"] + upmix_lang.SURROUND_EXTRAS["en"] + ["CarPlay settings"]
 assert xx[1010:1055] == upmix_lang.SOUND_PROC_TEXTS["en"]
 
 cm_ru = strings(z, "resources/HMIConnectivityEvoHigh/strings_ru_RU.data")[0]
-assert cm_ru[1500:1596] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1596]
-assert len(cm_ru) == 1596
-assert len(upmix_lang.cm_texts("en_US")) == 96
+assert cm_ru[1500:1605] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1605]
+assert len(cm_ru) == 1605
+assert len(upmix_lang.cm_texts("en_US")) == 105
 
 for loc, vals in upmix_lang.CM_TEXTS.items():
     assert len(vals) == 25, (loc, len(vals))
 for loc, vals in upmix_lang.CM_TEXTS_EXTRA.items():
-    assert len(vals) == 71, (loc, len(vals))
+    assert len(vals) == 80, (loc, len(vals))
 for loc, vals in upmix_lang.SOUND_PROC_TEXTS.items():
     assert len(vals) == 45, (loc, len(vals))
 # every language is translated in full: no row falls back to English beside translated ones (#126)
@@ -76,7 +76,7 @@ assert set(upmix_lang.CM_TEXTS) == set(upmix_lang.CM_TEXTS_EXTRA) == set(upmix_l
 assert set(upmix_lang.LEVELS) == set(upmix_lang.CM_TEXTS) == set(upmix_lang.SURROUND_EXTRAS)
 for loc in upmix_lang.CM_TEXTS:
     full = upmix_lang.cm_texts(loc)
-    assert all(full) and len(full) == 96, loc
+    assert all(full) and len(full) == 105, loc
     # the two key hints name the language's own Off choice
     assert full[4] + " = " in full[30] and full[4] + " = " in full[54], (loc, full[4], full[30])
     sp = upmix_lang.SOUND_PROC_TEXTS[loc]
@@ -131,8 +131,8 @@ assert raw["resources/HMICarEvoHigh/strings_ru_RU.data"] == car_before
 once = open(z, "rb").read()
 assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once            # idempotent
 
-# upgrade from older 25-slot, 67-slot, 79-slot, 83-slot, 85-slot, 89-slot, and 91-slot Connectivity installs extends cleanly to 96 slots
-for old_end in (1525, 1567, 1579, 1583, 1585, 1589, 1591):
+# upgrade from older 25-slot, 67-slot, 79-slot, 83-slot, 85-slot, 89-slot, 91-slot and 96-slot Connectivity installs extends cleanly to 105 slots
+for old_end in (1525, 1567, 1579, 1583, 1585, 1589, 1591, 1596):
     names, meta, raw = ldzip.zip_read(once)
     ck = "resources/HMIConnectivityEvoHigh/strings_ru_RU.data"
     cs, cfl = ldzip.d_unpack(raw[ck]); body = ldzip.d_pack(cs[:old_end], cfl[:old_end])
@@ -150,7 +150,7 @@ for _script in ("upmix_lang.py", "ldzip.py"):
             for _tgt in _node.targets:
                 assert not isinstance(_tgt, ast.Subscript), f"MicroPython forbids del subscript in {_script}:{_node.lineno}"
 
-# an older 49-slot Connectivity install grows to 79 slots; its old texts are replaced
+# an older 49-slot Connectivity install grows to 88 slots; its old texts are replaced
 names, meta, raw = ldzip.zip_read(once)
 ck = "resources/HMIConnectivityEvoHigh/strings_ru_RU.data"
 cs, cfl = ldzip.d_unpack(raw[ck])
@@ -203,6 +203,20 @@ body = ldzip.d_pack(s2, fl2)
 raw[k] = body; meta[k] = (0, ldzip.crc32(body), len(body))
 open(z, "wb").write(ldzip.zip_write(names, meta, raw))
 assert upmix_lang.patch(z) == 1 and strings(z, k)[0][1011] == "Other mod"
+# a 96-slot install of ours with another mod's text appended at 1596 or 1604: the new
+# Connectivity slots are not taken over, that locale is skipped and left as it was
+for bad_slot in (1596, 1604):
+    names, meta, raw = ldzip.zip_read(once)
+    ck = "resources/HMIConnectivityEvoHigh/strings_ru_RU.data"
+    cs, cfl = ldzip.d_unpack(raw[ck])
+    cs2 = list(cs[:1596]) + [""] * (bad_slot - 1596) + ["Other mod"]
+    cfl2 = bytearray(cfl[:1596]) + bytearray(bad_slot - 1596) + bytearray([8])
+    body = ldzip.d_pack(cs2, cfl2)
+    raw[ck] = body; meta[ck] = (0, ldzip.crc32(body), len(body))
+    open(z, "wb").write(ldzip.zip_write(names, meta, raw))
+    assert upmix_lang.patch(z) == 1
+    assert strings(z, ck)[0] == cs2, strings(z, ck)[0][1592:]
+    assert strings(z, "resources/HMIConnectivityEvoHigh/strings_uk_UA.data")[0][1500:1605] == upmix_lang.cm_texts("uk_UA")
 
 # someone else's text in slot 1000: that locale is skipped, the run reports it
 names, meta, raw = ldzip.zip_read(once)
@@ -251,4 +265,4 @@ if os.path.exists(_audi_font_path):
                 _w = _af.getlength(_sp[_i])
                 assert _w <= 545.0, f"SP[{_i}] {_loc} exceeds 1-line safe width ({_w:.1f}px > 545px): {_sp[_i]}"
 
-print("upmix_lang_test: Tone 1000..1054, Connectivity 1500..1595, uk/ua alias, 25 langs, upgrades, foreign-slot protection PASS")
+print("upmix_lang_test: Tone 1000..1054, Connectivity 1500..1604, uk/ua alias, 25 langs, upgrades, foreign-slot protection PASS")

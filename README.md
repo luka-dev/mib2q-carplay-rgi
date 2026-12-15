@@ -57,7 +57,7 @@ Open **CarPlay settings → Connection** to enable wireless and USB independentl
 </p>
 
 - **Keep the map in view.** Use Classic, Sport or the expanded map layout. Press **VIEW** to change the layout and turn the left steering-wheel roller to zoom. The map also works without a route. Both USB and Wi-Fi request up to **30 fps**. A [wired test in the car](docs/altscreen-and-video/WIRED_PERFORMANCE_2026-10-21.md) averaged **29.64 fps**.
-- **See the next turn.** Follow 3D arrows, roundabout exits, lane guidance and a distance bar in the cluster and on the optional HUD. Long road names scroll. Press **OK** on the left roller to switch between road information and arrival time with time remaining.
+- **See the next turn.** Follow 3D arrows, roundabout exits, lane guidance and a distance bar in the cluster and on the optional HUD. Long road names scroll. Press **OK** on the left roller to switch between road information and arrival time with time remaining. The view picked with OK returns to the default after 20 s; the default view and that hold (20 s / 60 s / Until OK) are in [CarPlay settings](#cluster--navigation).
 
 <p align="center">
   <img src="assets/gallery/vc_lane_guidance.jpeg" alt="Recommended lanes below the next turn on the instrument cluster" width="31%" />
@@ -457,6 +457,8 @@ The earlier layout below shows the guidance options. The current menu adds **App
 | **Map Cards during Guidance** — Hidden / Shown | Shows or hides the phone's turn cards alongside the car's own arrows. Available with **Maps on Cluster** and **Route Guidance**. |
 | **Guidance Maneuver Preview** — Always next maneuver / Follow road when far / Hidden | Controls whether distant turns show immediately, as a straight-ahead arrow, or stay hidden until near (status bar text and left steering-wheel roller keep working). Available with **Route Guidance**. |
 | **Preview Timing** — Early / Medium / Late | Distance threshold before a turn switches to the maneuver: Early (1500 m city / 3000 m highway), Medium (750 m / 2000 m) or Late (350 m / 1600 m). Available with **Follow road when far** or **Hidden**. |
+| **Default Route Info** — Road Info / Arrival Time | What the cluster status line shows when guidance starts, after **VIEW** and when the hold below runs out. **OK** on the left steering-wheel roller switches to the other one. Available with **Route Guidance**. |
+| **Route Info Auto-Return** — 20 s / 60 s / Until OK | How long the view picked with **OK** stays before the default comes back; **Until OK** keeps it until you press **OK** again. Available with **Route Guidance**. |
 | **Apple Maps Destination** — Switch to Audi Nav / Stay in CarPlay | After you accept a shared place, open Audi Navigation (default) or return to CarPlay if it was on screen when the request arrived. |
 
 ### Touchpad
