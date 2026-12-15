@@ -34,7 +34,7 @@ public final class CarplayBus {
     public static final int    MAGIC = 0x43504842;   /* "CPHB" */
     public static final int    HEADER_SIZE = 16;
     public static final int    MAX_PAYLOAD = 128 * 1024;
-    public static final int    MAX_TYPES = 0x0120;
+    public static final int    MAX_TYPES = 0x0128;
 
     /* flags */
     public static final int FLAG_STICKY = 0x01;
@@ -74,6 +74,7 @@ public final class CarplayBus {
     public static final int CMD_CURSOR_STATE   = 0x011D;   /* binary: [u8 flags][u16 LE x][u16 LE y][u8 alpha][4B rsvd=0] */
     public static final int CMD_AUDIO_CFG      = 0x011E;   /* binary: [u8 height20 0/1][u8 height51 0/1] */
     public static final int CMD_APPLINKS_REFRESH = 0x011F; /* [u8 1] or ASCII bundleID */
+    public static final int CMD_AUDIO_TYPE_ACK   = 0x0120; /* [u8 audioType] responseUpdateMainAudioType ACK */
 
     public interface Listener {
         void onFrame(int type, int flags, byte[] payload, int len);
@@ -248,7 +249,24 @@ public final class CarplayBus {
             PendingWrite pending = new PendingWrite();
             putBE32(packet, 4, txSeq++);
             if (writeCount == WRITE_QUEUE_CAPACITY) {
-                PendingWrite dropped = writeQueue[writeHead];
+                /* Prefer evicting the oldest non-ACK frame so CMD_AUDIO_TYPE_ACK cannot
+                 * be starved behind cursor/telemetry bursts and stall AudioStreamPrepare. */
+                int evictPos = 0;
+                for (int i = 0; i < writeCount; i++) {
+                    int idx = (writeHead + i) % WRITE_QUEUE_CAPACITY;
+                    PendingWrite cand = writeQueue[idx];
+                    if (cand == null || cand.type != CMD_AUDIO_TYPE_ACK) {
+                        evictPos = i;
+                        break;
+                    }
+                }
+                int evictIdx = (writeHead + evictPos) % WRITE_QUEUE_CAPACITY;
+                PendingWrite dropped = writeQueue[evictIdx];
+                for (int i = evictPos; i > 0; i--) {
+                    int dst = (writeHead + i) % WRITE_QUEUE_CAPACITY;
+                    int src = (writeHead + i - 1) % WRITE_QUEUE_CAPACITY;
+                    writeQueue[dst] = writeQueue[src];
+                }
                 writeQueue[writeHead] = null;
                 writeHead = (writeHead + 1) % WRITE_QUEUE_CAPACITY;
                 writeCount--;

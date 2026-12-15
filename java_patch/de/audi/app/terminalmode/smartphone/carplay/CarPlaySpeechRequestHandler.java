@@ -10,10 +10,14 @@
  *
  * cancelPrewarm() (whose only caller is that short-release branch) replays the stock LONG-press
  * path on SDSAppHandler, found as the TerminalMode ISDSKeyInterceptor service:
- * pttLongDetected() then pttReleasedAfterLongPress().  Stock thereby sets the SPEECH owner (mic
- * routing) and sends SIRI START followed by STOP, a button tap, after which iOS listens until
- * the speaker stops.  Car test 2026-10-10 of the first version (a bare SIRI START): Siri showed
- * its animation but heard nothing and never got the button release.
+ * pttLongDetected() enters the stock state machine (SPEECH owner = DEVICE, which routes
+ * mic2_dio + ann4_dio_voice) and calls startSpeechSession().  We do NOT enqueue a second
+ * CommandList via pttReleasedAfterLongPress() because PTTLongDetected appends the synchronous
+ * SPEECH_INPUT DEVA audio-connection post-sequence (~500-700 ms), which would delay SIRI STOP
+ * past iOS's hold-to-talk threshold and make Siri treat the short click as an empty hold-to-talk
+ * release.  Instead, tapThroughStockLongPress() arms a short-lived one-shot flag so
+ * startSpeechSession() emits SIRI START followed immediately by SIRI STOP (a true CarPlay button
+ * tap, <1 ms apart) while stock changeState(SPEECH = DEVICE) routes the mic and speaker.
  *
  * Copyright (c) 2026 LuKa (@LuKa_dev)
  */
@@ -31,8 +35,10 @@ import org.osgi.framework.ServiceReference;
 
 public class CarPlaySpeechRequestHandler implements ISpeechRequestHandler {
     private static final String TM_SDS_HANDLER = "de.audi.app.terminalmode.SDSAppHandler";
+    private static final long TAP_STOP_ARM_WINDOW_MS = 500L;
     private final IContext context;
     private final ICarplayDSIController dioDSIController;
+    private long tapStopArmedAtMs = 0L;
 
     public CarPlaySpeechRequestHandler(IContext icontext, ICarplayDSIController icarplaydsicontroller) {
         this.context = icontext;
@@ -40,12 +46,14 @@ public class CarPlaySpeechRequestHandler implements ISpeechRequestHandler {
     }
 
     public void prewarm() {
+        disarmTapStop();
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_PREWARM);
     }
 
     /** Short-release fallback: start Siri via stock long-press path. */
     public void cancelPrewarm() {
         if (tapThroughStockLongPress()) return;
+        disarmTapStop();
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_START);
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_STOP);
     }
@@ -62,8 +70,8 @@ public class CarPlaySpeechRequestHandler implements ISpeechRequestHandler {
                     if (s instanceof ISDSKeyInterceptor && TM_SDS_HANDLER.equals(s.getClass().getName())) {
                         ISDSKeyInterceptor tm = (ISDSKeyInterceptor)s;
                         Log.i("Siri", "voice key short press -> Siri tap (stock long-press path)");
+                        armTapStop();
                         tm.pttLongDetected();
-                        tm.pttReleasedAfterLongPress();
                         return true;
                     }
                 } finally {
@@ -71,21 +79,45 @@ public class CarPlaySpeechRequestHandler implements ISpeechRequestHandler {
                 }
             }
         } catch (Throwable t) {
+            disarmTapStop();
             Log.w("Siri", "voice key short press: stock long-press path failed: " + t);
         }
         return false;
     }
 
     public void startSpeechSession() {
+        boolean sendImmediateStop = consumeTapStop();
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_START);
+        if (sendImmediateStop) {
+            this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_STOP);
+        }
     }
 
     public void abortActiveSpeechSession() {
+        disarmTapStop();
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_START);
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_STOP);
     }
 
     public void pttReleasedAfterLongPress() {
+        disarmTapStop();
         this.dioDSIController.requestSIRIAction(SiriAction.SIRIACTION_STOP);
+    }
+
+    private synchronized void armTapStop() {
+        long now = System.currentTimeMillis();
+        this.tapStopArmedAtMs = now != 0L ? now : 1L;
+    }
+
+    private synchronized void disarmTapStop() {
+        this.tapStopArmedAtMs = 0L;
+    }
+
+    private synchronized boolean consumeTapStop() {
+        long armed = this.tapStopArmedAtMs;
+        this.tapStopArmedAtMs = 0L;
+        if (armed == 0L) return false;
+        long elapsed = System.currentTimeMillis() - armed;
+        return elapsed >= 0L && elapsed <= TAP_STOP_ARM_WINDOW_MS;
     }
 }

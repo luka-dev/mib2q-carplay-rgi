@@ -22,6 +22,8 @@ import org.osgi.framework.ServiceReference;
 public class TerminalModeSDSHandler extends DefaultTerminalModeUpdateListener implements ITerminalModeSDSHandler {
     private static final int COMBI_SDS_DEACTIVATED = 6;
     private static final int COMBI_SDS_EXTERNAL_ACTIVE = 14;
+    private static final byte PTT_BLOCKER_EXTERNAL_SDS = 5;
+    private static volatile boolean activeCombiSds = false;
 
     private final LogChannel lc = Logger.getHMILog();
     private volatile boolean terminalModeDeviceActive = false;
@@ -85,9 +87,45 @@ public class TerminalModeSDSHandler extends DefaultTerminalModeUpdateListener im
                 }
             }
             if (notify) {
+                activeCombiSds = wantCombi;
                 updateCombiSDSState(wantCombi);
             }
         }
+    }
+
+    public boolean isCarPlayActive() {
+        return this.carPlayActive;
+    }
+
+    public static boolean isCombiSdsActive() {
+        return activeCombiSds;
+    }
+
+    /** Suppress stock SDSHMIListener.checkCombiState() VC error popups (9/12/13) and its
+     *  3 s tempCombiTimer when CarPlay is actively handling the steering-wheel PTT key.
+     *  MMI native SDS screen buttons (pttIgnore=false), Android Auto, inactive CarPlay,
+     *  and external-SDS-blocked states (pttBlocked == 5) preserve stock behavior. */
+    public static boolean shouldSuppressCombiCheck(
+        boolean pttIgnore,
+        byte pttBlocked,
+        ITerminalModeSDSHandler handler
+    ) {
+        if (!pttIgnore || pttBlocked == PTT_BLOCKER_EXTERNAL_SDS || handler == null) {
+            return false;
+        }
+        if (!handler.isTerminalModeDeviceActive()) {
+            return false;
+        }
+        if (handler instanceof TerminalModeSDSHandler) {
+            return ((TerminalModeSDSHandler)handler).isCarPlayActive();
+        }
+        return CarPlayApp.isActive();
+    }
+
+    /** Prevent SDSHMIListener.resetTempCombiState() (tempCombiTimer expiry or disabler
+     *  clear) from overwriting BAP SDS_State=14 ("External SDS") with 6 while Siri is live. */
+    public static boolean shouldSuppressCombiReset() {
+        return activeCombiSds;
     }
 
     /** Route short PTT to Siri while CarPlay is the active terminal-mode device

@@ -152,8 +152,10 @@
 #define CMD_AUDIO_CFG           0x011E  /* binary [u8 height20 0/1][u8 height51 0/1] */
                                         /* ML Height synthesis toggles (8ch)   */
 #define CMD_APPLINKS_REFRESH    0x011F  /* [u8 mode=1] or ASCII bundleID icon  */
+#define CMD_AUDIO_TYPE_ACK      0x0120  /* binary [u8 dsiAudioType]: Java      */
+                                        /* responseUpdateMainAudioType ACK     */
 /* NOTE: dispatchable inbound types must be < MAX_TYPES in bus.c (grown to      */
-/* cover this 0x11x block).                                                     */
+/* cover this 0x11x..0x12x block).                                              */
 
 /* ============================================================
  * Classification helpers (header range checks, optional)

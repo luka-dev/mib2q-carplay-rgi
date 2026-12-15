@@ -193,9 +193,37 @@ public final class CarplayBusTransportTest {
         check(art[0] == 9, "held frame not delivered once dispatchLock was free");
     }
 
+    private static void audioAckSurvivesQueueOverflow() throws Exception {
+        final CarplayBus bus = new CarplayBus(0);
+        set(bus, "running", Boolean.TRUE);
+        set(bus, "connectionGeneration", Integer.valueOf(1));
+        set(bus, "out", new ByteArrayOutputStream());
+        /* Enqueue an ACK first, then overflow the 32-slot queue with non-ACK traffic. */
+        check(bus.sendBinary(CarplayBus.CMD_AUDIO_TYPE_ACK, new byte[] {4}), "enqueue ACK");
+        for (int i = 0; i < 35; i++) {
+            check(bus.sendBinary(CarplayBus.CMD_ALT_ZOOM, new byte[] {(byte)i}), "enqueue zoom");
+        }
+        Object[] q = (Object[])get(bus, "writeQueue");
+        int head = ((Integer)get(bus, "writeHead")).intValue();
+        int count = ((Integer)get(bus, "writeCount")).intValue();
+        check(count == 32, "queue should stay at capacity 32, got " + count);
+        int ackCount = 0;
+        for (int i = 0; i < count; i++) {
+            Object pw = q[(head + i) % q.length];
+            Field tf = pw.getClass().getDeclaredField("type");
+            tf.setAccessible(true);
+            int t = ((Integer)tf.get(pw)).intValue();
+            if (t == CarplayBus.CMD_AUDIO_TYPE_ACK) {
+                ackCount++;
+                check(i == 0, "ACK should retain FIFO position at head, got idx=" + i);
+            }
+        }
+        check(ackCount == 1, "CMD_AUDIO_TYPE_ACK must survive non-ACK queue overflow");
+    }
+
     public static void main(String[] args) throws Exception {
         Log.setLevel(-1);
-        malformedLists(); realWireAndRestart(); delayedOldRead(); lateListenerGetsSticky();
-        System.out.println("CarplayBusTransportTest: malformed lists, 30 restarts, fragmented wire, stale bind/read, outbound bounds and late sticky listener PASS");
+        malformedLists(); realWireAndRestart(); delayedOldRead(); lateListenerGetsSticky(); audioAckSurvivesQueueOverflow();
+        System.out.println("CarplayBusTransportTest: malformed lists, 30 restarts, fragmented wire, stale bind/read, outbound bounds, late sticky listener and ACK queue priority PASS");
     }
 }

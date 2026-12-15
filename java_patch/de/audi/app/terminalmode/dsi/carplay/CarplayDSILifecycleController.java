@@ -51,6 +51,7 @@ import org.dsi.ifc.carplay.ResourceRequest;
 import org.dsi.ifc.carplay.ServiceConfiguration;
 import org.dsi.ifc.carplay.TelephonyState;
 import org.dsi.ifc.carplay.TouchEvent;
+import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.input.CursorPad;
 import com.luka.carplay.input.TouchpadController;
@@ -250,6 +251,12 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         public void responseUpdateMainAudioType(int i) {
             this.this$0.logger.log(1000000, "[%1.responseUpdateMainAudioType]", LOGCLASS);
             this.this$0.dsiCarplaySafe.responseUpdateMainAudioType(i);
+            if (i > 0 && i <= 255) {
+                CarplayBus.getInstance().sendBinary(
+                    CarplayBus.CMD_AUDIO_TYPE_ACK,
+                    new byte[] { (byte)i }
+                );
+            }
         }
 
         public void deinit() {

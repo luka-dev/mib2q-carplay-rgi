@@ -4730,6 +4730,7 @@ typedef int (*spa_snd_close_t)(snd_pcm_t *);
 typedef unsigned int (*spa_snd_disable_t)(snd_pcm_t *, unsigned int);
 typedef void (*spa_dio_audio_type_callback_t)(int, void *);
 typedef void (*spa_dio_audio_torn_down_callback_t)(void *);
+typedef int (*spa_dio_audio_ack_callback_t)(int, void *);
 
 /* Exact exported stock callbacks recovered from dio_manager MU1316.
  * AudioStreamPrepare invokes s_audioTypeCallback(kAudioTypeMedia, context)
@@ -5169,11 +5170,11 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
  * callbacks. Only read the private object on the fingerprinted firmware above.
  * Do not classify by audioType alone: alternate 101 has its own independent
  * route. All main 100 purposes (including default/alert) have stock priority. */
-static int spa_stock_main_audio_type(const void *stream, int32_t *audioType)
+static int spa_read_main_stream_audio_type(const void *stream, int32_t *audioType)
 {
     const spa103_private_profile_t *profile;
     int32_t streamType;
-    if (!stream || (!spa_enabled() && !spa_audio_config()->buffered)) return 0;
+    if (!stream || !audioType) return 0;
     profile = spa103_private_profile();
     if (!profile) return 0;
     memcpy(&streamType, (const uint8_t *)stream + profile->audioStreamTypeOffset,
@@ -5182,6 +5183,12 @@ static int spa_stock_main_audio_type(const void *stream, int32_t *audioType)
     memcpy(audioType, (const uint8_t *)stream + profile->audioStreamAudioTypeOffset,
            sizeof(*audioType));
     return 1;
+}
+
+static int spa_stock_main_audio_type(const void *stream, int32_t *audioType)
+{
+    if (!spa_enabled() && !spa_audio_config()->buffered) return 0;
+    return spa_read_main_stream_audio_type(stream, audioType);
 }
 
 static int spa_stock_main_audio_begin(const void *stream, int32_t audioType,
@@ -5300,15 +5307,281 @@ static void spa_pcm_sink_discard_detached_on_non_ent(int32_t audioType)
     (void)tookMs;
 }
 
+/* ---- HMI audio-routing ACK synchronization ----------------------------------
+ * Stock dio_manager signals CDIOManager::m_audioAvailableAckEvent (osal::Event)
+ * on every DSI responseUpdateMainAudioType(dsiAudioType > 0) without matching
+ * the requested audioType, and osal::Event::wait's fast path (0x1764cc->0x17667c
+ * on MU1316) returns 1 without clearing the `signaled` byte if the event was
+ * already signaled while no thread was waiting.  Once cold_buffered or any fast
+ * HMI reply signals with waiters == 0, every later waitAudioAvailableAckEvent()
+ * returns in 0 ms before DEVA disconnects mpl5_dio_ent or routes mic2_dio /
+ * ann4_dio_voice.
+ *
+ * Fix: interpose AudioStreamSetAudioAvailabilityACKCallback and wait on a
+ * proper per-DSI-audioType monotonic sequence counter driven by Java's
+ * CMD_AUDIO_TYPE_ACK (emitted directly from responseUpdateMainAudioType).  If
+ * CarplayBus is not connected (or disconnects mid-wait), fall back cleanly to
+ * the original dio_manager callback. */
+#define SPA_HMI_ACK_MAX_TYPE 8
+#define SPA_HMI_ACK_SLOTS    16
+
+typedef struct {
+    void *stream;
+    spa_dio_audio_ack_callback_t origCb;
+    void *origCtx;
+    int pendingDsiType;
+    uint64_t expectedSeq;
+    int preparing;
+} spa_hmi_ack_slot_t;
+
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    int condInited;
+    int condMono;
+    int (*busReadyFn)(void);
+    uint64_t typeSeq[SPA_HMI_ACK_MAX_TYPE];
+    spa_hmi_ack_slot_t slots[SPA_HMI_ACK_SLOTS];
+    unsigned nextEvict;
+} spa_hmi_ack = {
+    .lock = PTHREAD_MUTEX_INITIALIZER
+};
+
+/* Exact AirPlay kAudioType -> DSI AUDIOTYPE mapping recovered from dio_manager
+ * MU1316 (0x158574..0x1585c4): ALERT(2)->1, MEDIA(1)->2, TELEPHONY(3)->3,
+ * SPEECH(4)->4, default->2. */
+static int spa_dio_airplay_to_dsi_audio_type(int32_t airplayType)
+{
+    switch (airplayType) {
+    case SPA_DIO_AUDIO_TYPE_ALERT:     return 1;
+    case SPA_DIO_AUDIO_TYPE_MEDIA:     return 2;
+    case SPA_DIO_AUDIO_TYPE_TELEPHONY: return 3;
+    case SPA_DIO_AUDIO_TYPE_SPEECH:    return 4;
+    default:                           return 2;
+    }
+}
+
+static void spa_hmi_ack_ensure_cond_locked(void)
+{
+    pthread_condattr_t attr;
+    if (spa_hmi_ack.condInited) return;
+    spa_hmi_ack.condMono = 0;
+    if (pthread_condattr_init(&attr) == 0) {
+        if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0 &&
+            pthread_cond_init(&spa_hmi_ack.cond, &attr) == 0) {
+            spa_hmi_ack.condMono = 1;
+            spa_hmi_ack.condInited = 1;
+        }
+        pthread_condattr_destroy(&attr);
+    }
+    if (!spa_hmi_ack.condInited) {
+        pthread_cond_init(&spa_hmi_ack.cond, NULL);
+        spa_hmi_ack.condInited = 1;
+    }
+}
+
+static void spa_hmi_ack_deadline(struct timespec *ts, uint64_t addMs, int useMono)
+{
+    uint64_t nsec;
+    clock_gettime(useMono ? CLOCK_MONOTONIC : CLOCK_REALTIME, ts);
+    nsec = (uint64_t)ts->tv_nsec + (addMs % UINT64_C(1000)) * UINT64_C(1000000);
+    ts->tv_sec += (time_t)(addMs / UINT64_C(1000) + nsec / UINT64_C(1000000000));
+    ts->tv_nsec = (long)(nsec % UINT64_C(1000000000));
+}
+
+static int spa_hmi_ack_is_bus_live_locked(void)
+{
+    return spa_hmi_ack.busReadyFn ? (spa_hmi_ack.busReadyFn() != 0) : 0;
+}
+
+static spa_hmi_ack_slot_t *spa_hmi_ack_find_slot_locked(void *stream)
+{
+    unsigned i;
+    if (!stream) return NULL;
+    for (i = 0; i < SPA_HMI_ACK_SLOTS; i++) {
+        if (spa_hmi_ack.slots[i].stream == stream)
+            return &spa_hmi_ack.slots[i];
+    }
+    return NULL;
+}
+
+void spa_audio_set_hmi_ack_ready_fn(int (*fn)(void))
+{
+    pthread_mutex_lock(&spa_hmi_ack.lock);
+    spa_hmi_ack.busReadyFn = fn;
+    if (spa_hmi_ack.condInited)
+        pthread_cond_broadcast(&spa_hmi_ack.cond);
+    pthread_mutex_unlock(&spa_hmi_ack.lock);
+}
+
+void spa_audio_on_hmi_ack(int dsiAudioType)
+{
+    if (dsiAudioType <= 0 || dsiAudioType >= SPA_HMI_ACK_MAX_TYPE) return;
+    pthread_mutex_lock(&spa_hmi_ack.lock);
+    spa_hmi_ack.typeSeq[dsiAudioType]++;
+    if (spa_hmi_ack.condInited)
+        pthread_cond_broadcast(&spa_hmi_ack.cond);
+    pthread_mutex_unlock(&spa_hmi_ack.lock);
+}
+
+static void spa_hmi_ack_prepare_begin(void *stream, int32_t airplayAudioType)
+{
+    spa_hmi_ack_slot_t *slot;
+    int dsiType;
+    if (!stream || airplayAudioType < 0) return;
+    dsiType = spa_dio_airplay_to_dsi_audio_type(airplayAudioType);
+    if (dsiType <= 0 || dsiType >= SPA_HMI_ACK_MAX_TYPE) return;
+    pthread_mutex_lock(&spa_hmi_ack.lock);
+    slot = spa_hmi_ack_find_slot_locked(stream);
+    if (slot) {
+        slot->pendingDsiType = dsiType;
+        slot->expectedSeq = spa_hmi_ack.typeSeq[dsiType];
+        slot->preparing = 1;
+    }
+    pthread_mutex_unlock(&spa_hmi_ack.lock);
+}
+
+static void spa_hmi_ack_prepare_end(void *stream)
+{
+    spa_hmi_ack_slot_t *slot;
+    if (!stream) return;
+    pthread_mutex_lock(&spa_hmi_ack.lock);
+    slot = spa_hmi_ack_find_slot_locked(stream);
+    if (slot) slot->preparing = 0;
+    pthread_mutex_unlock(&spa_hmi_ack.lock);
+}
+
+static int spa_hmi_ack_callback_wrapper(int timeoutMs, void *ctx)
+{
+    spa_hmi_ack_slot_t *slot;
+    spa_dio_audio_ack_callback_t origCb = NULL;
+    void *origCtx = NULL;
+    int dsiType = 0, preparing = 0, busLive = 0, matched = 0, fellBack = 0;
+    uint64_t expectedSeq = 0, startNs = 0, waitMs = 0, waitBudgetMs = 0;
+
+    pthread_mutex_lock(&spa_hmi_ack.lock);
+    slot = spa_hmi_ack_find_slot_locked(ctx);
+    if (slot) {
+        origCb = slot->origCb;
+        origCtx = slot->origCtx;
+        dsiType = slot->pendingDsiType;
+        expectedSeq = slot->expectedSeq;
+        preparing = slot->preparing;
+    }
+    busLive = spa_hmi_ack_is_bus_live_locked();
+    if (!slot || !preparing || timeoutMs < 0 ||
+        dsiType <= 0 || dsiType >= SPA_HMI_ACK_MAX_TYPE || !busLive) {
+        pthread_mutex_unlock(&spa_hmi_ack.lock);
+        return origCb ? origCb(timeoutMs, origCtx) : 1;
+    }
+
+    spa_hmi_ack_ensure_cond_locked();
+    waitBudgetMs = (uint64_t)timeoutMs;
+    startNs = spa_monotonic_ns();
+    while (spa_hmi_ack.typeSeq[dsiType] <= expectedSeq) {
+        uint64_t elapsedMs, remMs, sliceMs;
+        struct timespec dl;
+        if (!spa_hmi_ack_is_bus_live_locked()) {
+            fellBack = 1;
+            break;
+        }
+        elapsedMs = (spa_monotonic_ns() - startNs) / UINT64_C(1000000);
+        if (elapsedMs >= waitBudgetMs) break;
+        remMs = waitBudgetMs - elapsedMs;
+        sliceMs = remMs > UINT64_C(50) ? UINT64_C(50) : remMs;
+        spa_hmi_ack_deadline(&dl, sliceMs, spa_hmi_ack.condMono);
+        (void)pthread_cond_timedwait(&spa_hmi_ack.cond, &spa_hmi_ack.lock, &dl);
+    }
+    matched = (spa_hmi_ack.typeSeq[dsiType] > expectedSeq);
+    pthread_mutex_unlock(&spa_hmi_ack.lock);
+
+    waitMs = (spa_monotonic_ns() - startNs) / UINT64_C(1000000);
+    if (!matched && fellBack && origCb) {
+        int remTimeout = (waitMs < waitBudgetMs) ? (int)(waitBudgetMs - waitMs) : 1;
+        LOG_WARN(LOG_MODULE,
+                 "audio prepare: hmi_ack dsi_type=%d bus disconnected after %llu ms, falling back to stock",
+                 dsiType, (unsigned long long)waitMs);
+        return origCb(remTimeout, origCtx);
+    }
+    if (dsiType != 2 || !matched) {
+        LOG_WARN(LOG_MODULE,
+                 "audio prepare: hmi_ack dsi_type=%d via=bus wait_ms=%llu result=%d",
+                 dsiType, (unsigned long long)waitMs, matched ? 1 : 0);
+    }
+    return matched ? 1 : 0;
+}
+
+/* Stock libairplay.so ABI (MU1316 @0x49670, CN K1004 @0x49470): returns void
+ * (r0 still holds `stream` on return!) and refuses to overwrite [stream+0x80]
+ * once non-NULL.  Reserve/populate the slot BEFORE calling real() so there is
+ * no race and so full-table saturation passes (cb, ctx) straight through. */
+HOOK_EXPORT void AudioStreamSetAudioAvailabilityACKCallback(void *stream,
+                                                            spa_dio_audio_ack_callback_t cb,
+                                                            int timeoutMs,
+                                                            void *ctx)
+{
+    static void (*real)(void *, spa_dio_audio_ack_callback_t, int, void *);
+    unsigned i;
+    int wrapped = 0;
+    spa_hmi_ack_slot_t *slot = NULL;
+
+    if (!real)
+        real = (void (*)(void *, spa_dio_audio_ack_callback_t, int, void *))
+            dlsym(RTLD_NEXT, "AudioStreamSetAudioAvailabilityACKCallback");
+    if (!real) return;
+
+    if (!stream || !cb) {
+        real(stream, cb, timeoutMs, ctx);
+        return;
+    }
+
+    pthread_mutex_lock(&spa_hmi_ack.lock);
+    slot = spa_hmi_ack_find_slot_locked(stream);
+    if (!slot) {
+        for (i = 0; i < SPA_HMI_ACK_SLOTS; i++) {
+            if (!spa_hmi_ack.slots[i].stream) {
+                slot = &spa_hmi_ack.slots[i];
+                break;
+            }
+        }
+    }
+    if (!slot) {
+        for (i = 0; i < SPA_HMI_ACK_SLOTS; i++) {
+            unsigned idx = (spa_hmi_ack.nextEvict + i) % SPA_HMI_ACK_SLOTS;
+            if (!spa_hmi_ack.slots[idx].preparing) {
+                slot = &spa_hmi_ack.slots[idx];
+                spa_hmi_ack.nextEvict = (idx + 1u) % SPA_HMI_ACK_SLOTS;
+                break;
+            }
+        }
+    }
+    if (slot) {
+        slot->stream = stream;
+        slot->origCb = cb;
+        slot->origCtx = ctx;
+        slot->pendingDsiType = 0;
+        slot->expectedSeq = 0;
+        slot->preparing = 0;
+        wrapped = 1;
+    }
+    pthread_mutex_unlock(&spa_hmi_ack.lock);
+
+    if (wrapped)
+        real(stream, spa_hmi_ack_callback_wrapper, timeoutMs, stream);
+    else
+        real(stream, cb, timeoutMs, ctx);
+}
+
 HOOK_EXPORT int AudioStreamPrepare(void *stream)
 {
     static int (*real)(void *);
     int32_t audioType = 0;
-    int mainAudio, added = 0, isNonEnt = 0, result;
+    int ackMainAudio, mainAudio, added = 0, isNonEnt = 0, result;
     uint64_t prepStartNs = 0, prepMs = 0;
     if (!real) real = (int (*)(void *))dlsym(RTLD_NEXT, "AudioStreamPrepare");
     if (!real) return kBadReferenceErr;
-    mainAudio = spa_stock_main_audio_type(stream, &audioType);
+    ackMainAudio = spa_read_main_stream_audio_type(stream, &audioType);
+    mainAudio = ackMainAudio && (spa_enabled() || spa_audio_config()->buffered);
     if (mainAudio) added = spa_stock_main_audio_begin(stream, audioType, "prepare");
     isNonEnt = mainAudio && audioType != SPA_DIO_AUDIO_TYPE_MEDIA &&
                audioType != SPA_DIO_AUDIO_TYPE_ALERT;
@@ -5320,7 +5593,9 @@ HOOK_EXPORT int AudioStreamPrepare(void *stream)
         pthread_mutex_unlock(&spa_pcm_sink.lock);
         spa_pcm_sink_discard_detached_on_non_ent(audioType);
     }
+    if (ackMainAudio) spa_hmi_ack_prepare_begin(stream, audioType);
     result = real(stream); /* never hold ioLock through HMI ACK / QSA re-entry */
+    if (ackMainAudio) spa_hmi_ack_prepare_end(stream);
     if (isNonEnt) {
         prepMs = (spa_monotonic_ns() - prepStartNs) / UINT64_C(1000000);
         LOG_WARN(LOG_MODULE,

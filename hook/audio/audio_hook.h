@@ -202,6 +202,8 @@ extern volatile int spa_height_20;
 extern volatile int spa_height_51;
 void spa_settings_mark_received(int bit);
 void spa_audio_format_set_notifier(void (*cb)(uint8_t fmt));
+void spa_audio_on_hmi_ack(int dsiAudioType);
+void spa_audio_set_hmi_ack_ready_fn(int (*fn)(void));
 int spa_settings_reload(void);
 int spa_upmix_level_reload(void);
 int spa_spatial_reload(void);

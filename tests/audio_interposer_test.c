@@ -850,6 +850,9 @@ static void *sync_native_copy_property(void *server, int sessionID,
                                        const void *property,
                                        const void *qualifier, int32_t *outErr);
 static void *sync_cf_num_i64(int64_t val);
+static void native_audio_stream_set_ack_cb(void *stream, spa_dio_audio_ack_callback_t cb,
+                                           int timeoutMs, void *ctx);
+static int native_audio_stream_prepare(void *stream);
 
 static void *test_dlsym(void *scope, const char *name)
 {
@@ -866,6 +869,8 @@ static void *test_dlsym(void *scope, const char *name)
     SYMBOL("snd_pcm_plugin_status", native_status);
     SYMBOL("snd_pcm_plugin_flush", native_flush);
     SYMBOL("snd_pcm_plugin_playback_drain", native_drain);
+    SYMBOL("AudioStreamPrepare", native_audio_stream_prepare);
+    SYMBOL("AudioStreamSetAudioAvailabilityACKCallback", native_audio_stream_set_ack_cb);
     SYMBOL("AudioStreamStop", native_audio_stream_stop);
     SYMBOL("snd_pcm_plugin_prepare", native_prepare);
     SYMBOL("snd_pcm_channel_info", native_info);
@@ -1891,6 +1896,278 @@ static void buffered_ramp_and_speech_recovery_tests(void)
     puts("audio_interposer_test: buffered resume ramp-in and speech recovery PASS");
 }
 
+/* ---- HMI audio-routing ACK sync tests (AudioStreamSetAudioAvailabilityACKCallback) ---- */
+static spa_dio_audio_ack_callback_t mock_ack_cb;
+static void *mock_ack_ctx;
+static int mock_ack_timeout_ms;
+static int mock_ack_fast_dsi_type;
+static int mock_stock_ack_calls;
+static int mock_stock_ack_last_timeout;
+static void *mock_stock_ack_last_ctx;
+static int mock_bus_live_flag;
+
+static int mock_bus_is_live(void)
+{
+    return __atomic_load_n(&mock_bus_live_flag, __ATOMIC_ACQUIRE);
+}
+
+static int mock_stock_orig_ack(int timeoutMs, void *ctx)
+{
+    mock_stock_ack_calls++;
+    mock_stock_ack_last_timeout = timeoutMs;
+    mock_stock_ack_last_ctx = ctx;
+    return 1;
+}
+
+static void native_audio_stream_set_ack_cb(void *stream, spa_dio_audio_ack_callback_t cb,
+                                           int timeoutMs, void *ctx)
+{
+    (void)stream;
+    mock_ack_cb = cb;
+    mock_ack_timeout_ms = timeoutMs;
+    mock_ack_ctx = ctx;
+}
+
+static int native_audio_stream_prepare(void *stream)
+{
+    (void)stream;
+    if (mock_ack_fast_dsi_type > 0) {
+        int fast = mock_ack_fast_dsi_type;
+        mock_ack_fast_dsi_type = 0;
+        spa_audio_on_hmi_ack(fast);
+    }
+    if (mock_ack_cb) {
+        int ok = mock_ack_cb(mock_ack_timeout_ms, mock_ack_ctx);
+        return ok == 1 ? 0 : -6722;
+    }
+    return 0;
+}
+
+struct delayed_ack_arg {
+    int wrongDsiType;
+    int wrongDelayMs;
+    int matchDsiType;
+    int matchDelayMs;
+    int dropBusDelayMs;
+};
+
+static void sleep_ms(int ms)
+{
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+}
+
+static void *delayed_ack_thread(void *p)
+{
+    struct delayed_ack_arg *a = (struct delayed_ack_arg *)p;
+    if (a->wrongDelayMs > 0) {
+        sleep_ms(a->wrongDelayMs);
+        spa_audio_on_hmi_ack(a->wrongDsiType);
+    }
+    if (a->dropBusDelayMs > 0) {
+        sleep_ms(a->dropBusDelayMs);
+        __atomic_store_n(&mock_bus_live_flag, 0, __ATOMIC_RELEASE);
+        spa_audio_set_hmi_ack_ready_fn(mock_bus_is_live);
+        return NULL;
+    }
+    if (a->matchDelayMs > 0) {
+        sleep_ms(a->matchDelayMs);
+        spa_audio_on_hmi_ack(a->matchDsiType);
+    }
+    return NULL;
+}
+
+static void init_mock_stream(uint8_t buf[128], int32_t audioType)
+{
+    int32_t sType = 100;
+    memset(buf, 0, 128);
+    memcpy(buf + 0x6c, &sType, sizeof(sType));
+    memcpy(buf + 0x70, &audioType, sizeof(audioType));
+}
+
+static void hmi_ack_sync_tests(void)
+{
+    uint8_t speechStream[128], mediaStream[128], alertStream[128], telStream[128], defaultStream[128];
+    uint8_t overflowStream[128];
+    int fakeDioMgr = 42;
+    pthread_t th;
+    struct delayed_ack_arg arg;
+    uint64_t t0, elapsedMs;
+    int savedRealtime, savedBuffered;
+    unsigned i;
+
+    init_mock_stream(speechStream, SPA_DIO_AUDIO_TYPE_SPEECH);
+    init_mock_stream(mediaStream, SPA_DIO_AUDIO_TYPE_MEDIA);
+    init_mock_stream(alertStream, SPA_DIO_AUDIO_TYPE_ALERT);
+    init_mock_stream(telStream, SPA_DIO_AUDIO_TYPE_TELEPHONY);
+    init_mock_stream(defaultStream, 0); /* kAudioTypeDefault -> DSI MEDIA(2) */
+    init_mock_stream(overflowStream, SPA_DIO_AUDIO_TYPE_SPEECH);
+
+    __atomic_store_n(&mock_bus_live_flag, 1, __ATOMIC_RELEASE);
+    spa_audio_set_hmi_ack_ready_fn(mock_bus_is_live);
+    mock_stock_ack_calls = 0;
+    mock_ack_fast_dsi_type = 0;
+
+    /* 1. Stale cold_buffered MEDIA(DSI=2) and prior SPEECH(DSI=4) ACKs must NOT
+     *    satisfy a new AudioStreamPrepare(SPEECH); wrong-type MEDIA(2) during wait
+     *    must also be ignored until real SPEECH(4) arrives. */
+    AudioStreamSetAudioAvailabilityACKCallback(
+        speechStream, mock_stock_orig_ack, 500, &fakeDioMgr);
+    spa_audio_on_hmi_ack(2); /* cold_buffered stale media ACK */
+    spa_audio_on_hmi_ack(4); /* prior speech session ACK */
+
+    memset(&arg, 0, sizeof(arg));
+    arg.wrongDsiType = 2; arg.wrongDelayMs = 15;
+    arg.matchDsiType = 4; arg.matchDelayMs = 40;
+    assert(pthread_create(&th, NULL, delayed_ack_thread, &arg) == 0);
+    t0 = spa_monotonic_ns();
+    assert(AudioStreamPrepare(speechStream) == 0);
+    elapsedMs = (spa_monotonic_ns() - t0) / UINT64_C(1000000);
+    assert(pthread_join(th, NULL) == 0);
+    assert(elapsedMs >= 45u);
+    assert(mock_stock_ack_calls == 0);
+    AudioStreamStop(speechStream, 0);
+
+    /* 2. Exact AirPlay->DSI mapping: MEDIA(1)->DSI 2, ALERT(2)->DSI 1, TELEPHONY(3)->DSI 3,
+     *    and kAudioTypeDefault(0)->DSI 2. */
+    AudioStreamSetAudioAvailabilityACKCallback(
+        mediaStream, mock_stock_orig_ack, 500, &fakeDioMgr);
+    memset(&arg, 0, sizeof(arg));
+    arg.wrongDsiType = 1; arg.wrongDelayMs = 10; /* DSI ALERT(1) must NOT satisfy MEDIA(2) */
+    arg.matchDsiType = 2; arg.matchDelayMs = 25;
+    assert(pthread_create(&th, NULL, delayed_ack_thread, &arg) == 0);
+    t0 = spa_monotonic_ns();
+    assert(AudioStreamPrepare(mediaStream) == 0);
+    elapsedMs = (spa_monotonic_ns() - t0) / UINT64_C(1000000);
+    assert(pthread_join(th, NULL) == 0);
+    assert(elapsedMs >= 25u);
+    AudioStreamStop(mediaStream, 0);
+
+    AudioStreamSetAudioAvailabilityACKCallback(
+        defaultStream, mock_stock_orig_ack, 500, &fakeDioMgr);
+    memset(&arg, 0, sizeof(arg));
+    arg.wrongDsiType = 4; arg.wrongDelayMs = 10;
+    arg.matchDsiType = 2; arg.matchDelayMs = 25;
+    assert(pthread_create(&th, NULL, delayed_ack_thread, &arg) == 0);
+    t0 = spa_monotonic_ns();
+    assert(AudioStreamPrepare(defaultStream) == 0);
+    elapsedMs = (spa_monotonic_ns() - t0) / UINT64_C(1000000);
+    assert(pthread_join(th, NULL) == 0);
+    assert(elapsedMs >= 25u);
+    assert(mock_stock_ack_calls == 0);
+    AudioStreamStop(defaultStream, 0);
+
+    AudioStreamSetAudioAvailabilityACKCallback(
+        alertStream, mock_stock_orig_ack, 500, &fakeDioMgr);
+    memset(&arg, 0, sizeof(arg));
+    arg.wrongDsiType = 2; arg.wrongDelayMs = 10; /* DSI MEDIA(2) must NOT satisfy ALERT(1) */
+    arg.matchDsiType = 1; arg.matchDelayMs = 25;
+    assert(pthread_create(&th, NULL, delayed_ack_thread, &arg) == 0);
+    t0 = spa_monotonic_ns();
+    assert(AudioStreamPrepare(alertStream) == 0);
+    elapsedMs = (spa_monotonic_ns() - t0) / UINT64_C(1000000);
+    assert(pthread_join(th, NULL) == 0);
+    assert(elapsedMs >= 25u);
+    AudioStreamStop(alertStream, 0);
+
+    AudioStreamSetAudioAvailabilityACKCallback(
+        telStream, mock_stock_orig_ack, 500, &fakeDioMgr);
+    memset(&arg, 0, sizeof(arg));
+    arg.matchDsiType = 3; arg.matchDelayMs = 20;
+    assert(pthread_create(&th, NULL, delayed_ack_thread, &arg) == 0);
+    assert(AudioStreamPrepare(telStream) == 0);
+    assert(pthread_join(th, NULL) == 0);
+    AudioStreamStop(telStream, 0);
+
+    /* 3. Fast ACK arriving between AudioStreamPrepare entry and ackCallback entry
+     *    succeeds immediately AND does not poison the following prepare. */
+    mock_ack_fast_dsi_type = 4;
+    AudioStreamSetAudioAvailabilityACKCallback(
+        speechStream, mock_stock_orig_ack, 50, &fakeDioMgr);
+    assert(AudioStreamPrepare(speechStream) == 0);
+    AudioStreamStop(speechStream, 0);
+
+    /* 4. Missing ACK times out cleanly (-6722), proving prior fast ACK did NOT stick. */
+    t0 = spa_monotonic_ns();
+    assert(AudioStreamPrepare(speechStream) == -6722);
+    elapsedMs = (spa_monotonic_ns() - t0) / UINT64_C(1000000);
+    assert(elapsedMs >= 35u);
+    assert(mock_stock_ack_calls == 0);
+
+    /* 5. Non-B&O / spatial-off units (realtimePCM=0, buffered=0) must STILL get
+     *    bus ACK synchronization instead of silently bypassing Fix #3. */
+    savedRealtime = spa_audio_config_value.realtimePCM;
+    savedBuffered = spa_audio_config_value.buffered;
+    spa_audio_config_value.realtimePCM = 0;
+    spa_audio_config_value.buffered = 0;
+    AudioStreamSetAudioAvailabilityACKCallback(
+        speechStream, mock_stock_orig_ack, 500, &fakeDioMgr);
+    memset(&arg, 0, sizeof(arg));
+    arg.matchDsiType = 4; arg.matchDelayMs = 25;
+    assert(pthread_create(&th, NULL, delayed_ack_thread, &arg) == 0);
+    t0 = spa_monotonic_ns();
+    assert(AudioStreamPrepare(speechStream) == 0);
+    elapsedMs = (spa_monotonic_ns() - t0) / UINT64_C(1000000);
+    assert(pthread_join(th, NULL) == 0);
+    assert(elapsedMs >= 20u);
+    assert(mock_stock_ack_calls == 0);
+    spa_audio_config_value.realtimePCM = savedRealtime;
+    spa_audio_config_value.buffered = savedBuffered;
+
+    /* 6. Bus offline falls back directly to stock origCb with original (timeoutMs, ctx). */
+    __atomic_store_n(&mock_bus_live_flag, 0, __ATOMIC_RELEASE);
+    AudioStreamSetAudioAvailabilityACKCallback(
+        speechStream, mock_stock_orig_ack, 777, &fakeDioMgr);
+    assert(AudioStreamPrepare(speechStream) == 0);
+    assert(mock_stock_ack_calls == 1);
+    assert(mock_stock_ack_last_timeout == 777);
+    assert(mock_stock_ack_last_ctx == &fakeDioMgr);
+    AudioStreamStop(speechStream, 0);
+
+    /* 7. Bus disconnect mid-wait falls back cleanly to stock origCb instead of timing out. */
+    __atomic_store_n(&mock_bus_live_flag, 1, __ATOMIC_RELEASE);
+    AudioStreamSetAudioAvailabilityACKCallback(
+        speechStream, mock_stock_orig_ack, 500, &fakeDioMgr);
+    memset(&arg, 0, sizeof(arg));
+    arg.dropBusDelayMs = 20;
+    assert(pthread_create(&th, NULL, delayed_ack_thread, &arg) == 0);
+    assert(AudioStreamPrepare(speechStream) == 0);
+    assert(pthread_join(th, NULL) == 0);
+    assert(mock_stock_ack_calls == 2);
+    assert(mock_stock_ack_last_ctx == &fakeDioMgr);
+    AudioStreamStop(speechStream, 0);
+
+    /* 8. Full-table saturation (all 16 slots preparing) passes (cb, ctx) straight through
+     *    to stock instead of installing wrapper with slot==NULL. */
+    __atomic_store_n(&mock_bus_live_flag, 1, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&spa_hmi_ack.lock);
+    for (i = 0; i < SPA_HMI_ACK_SLOTS; i++) {
+        spa_hmi_ack.slots[i].stream = (void *)(uintptr_t)(0x10000u + i * 0x100u);
+        spa_hmi_ack.slots[i].origCb = mock_stock_orig_ack;
+        spa_hmi_ack.slots[i].origCtx = &fakeDioMgr;
+        spa_hmi_ack.slots[i].preparing = 1;
+    }
+    pthread_mutex_unlock(&spa_hmi_ack.lock);
+    AudioStreamSetAudioAvailabilityACKCallback(
+        overflowStream, mock_stock_orig_ack, 333, &fakeDioMgr);
+    assert(mock_ack_cb == mock_stock_orig_ack);
+    assert(mock_ack_ctx == &fakeDioMgr);
+    assert(AudioStreamPrepare(overflowStream) == 0);
+    assert(mock_stock_ack_calls == 3);
+    assert(mock_stock_ack_last_timeout == 333);
+    pthread_mutex_lock(&spa_hmi_ack.lock);
+    memset(spa_hmi_ack.slots, 0, sizeof(spa_hmi_ack.slots));
+    pthread_mutex_unlock(&spa_hmi_ack.lock);
+
+    /* Restore default test state. */
+    spa_audio_set_hmi_ack_ready_fn(NULL);
+    mock_ack_cb = NULL;
+    mock_ack_ctx = NULL;
+    puts("audio_interposer_test: HMI audio-routing ACK sync PASS");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "scene-lookahead")) {
@@ -1961,6 +2238,7 @@ int main(int argc, char **argv)
     speech_capture_latency_tests();
     real_sync_and_latency_tests();
     buffered_ramp_and_speech_recovery_tests();
+    hmi_ack_sync_tests();
     free(spa_pcm_sink.scratch);
     spa_pcm_sink.scratch = NULL; spa_pcm_sink.scratchBytes = 0;
     free(image_base);

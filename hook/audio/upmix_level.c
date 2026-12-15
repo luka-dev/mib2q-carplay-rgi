@@ -39,6 +39,22 @@ static void audio_format_to_bus(uint8_t fmt)
     bus_send(EVT_AUDIO_FORMAT, BUS_FLAG_STICKY | BUS_FLAG_BINARY, &fmt, 1u);
 }
 
+static int audio_ack_bus_ready(void)
+{
+    return bus_is_connected() ? 1 : 0;
+}
+
+static void audio_type_ack_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
+{
+    (void)type; (void)flags; (void)ctx;
+    if (len < 1u || payload[0] == 0u) {
+        LOG_WARN(LOG_MODULE, "CMD_AUDIO_TYPE_ACK rejected len=%u type=%u",
+                 (unsigned)len, len ? payload[0] : 0u);
+        return;
+    }
+    spa_audio_on_hmi_ack((int)payload[0]);
+}
+
 static void spatial_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
     int enable;
@@ -78,6 +94,8 @@ static void upmix_init(void)
     bus_on(CMD_UPMIX, upmix_on_cmd, NULL);
     bus_on(CMD_SPATIAL, spatial_on_cmd, NULL);
     bus_on(CMD_AUDIO_CFG, audio_cfg_on_cmd, NULL);
+    bus_on(CMD_AUDIO_TYPE_ACK, audio_type_ack_on_cmd, NULL);
+    spa_audio_set_hmi_ack_ready_fn(audio_ack_bus_ready);
     spa_audio_format_set_notifier(audio_format_to_bus);
     LOG_WARN(LOG_MODULE, "audio ctrl listeners registered (defaults: upmix=%s spatial=%d h20=%d h51=%d)%s",
              kLevelNames[spa_upmix_level],
@@ -90,6 +108,8 @@ static void upmix_init(void)
 static void upmix_shutdown(void)
 {
     spa_audio_format_set_notifier(NULL);
+    spa_audio_set_hmi_ack_ready_fn(NULL);
+    bus_off(CMD_AUDIO_TYPE_ACK);
     bus_off(CMD_AUDIO_CFG);
     bus_off(CMD_UPMIX);
     bus_off(CMD_SPATIAL);

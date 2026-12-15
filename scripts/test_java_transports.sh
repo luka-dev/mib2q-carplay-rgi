@@ -16,6 +16,7 @@ JAVAC -encoding UTF-8 \
     -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     -d "$TEST_DIR" "$PROJECT_DIR/tests/TransportDevicePolicyTest.java" \
     "$PROJECT_DIR/tests/AudioLatencyPatchTest.java" \
+    "$PROJECT_DIR/tests/SDSCombiPatchTest.java" \
     "$PROJECT_DIR/tests/NowPlayingClearTest.java" \
     "$PROJECT_DIR/tests/CarPlaySettingsAvailabilityTest.java" \
     "$PROJECT_DIR/tests/SoundControlAvailabilityTest.java" \
@@ -42,6 +43,9 @@ for variant in us eu cn cn1404; do
     JAVA -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         AudioLatencyPatchTest
+    JAVA -Xverify:none \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        SDSCombiPatchTest
     JAVA -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         NowPlayingClearTest
