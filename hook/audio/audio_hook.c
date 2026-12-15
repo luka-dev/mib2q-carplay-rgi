@@ -68,6 +68,38 @@ volatile int spa_upmix_level = SPA_UPMIX_LEVEL_INTENSE;
 volatile int spa_spatial_enable = 1;
 volatile int spa_height_20 = 1;
 volatile int spa_height_51 = 0;
+volatile int spa_height_bm_512 = -1;     /* -1 = env/default, 0 = off, 1 = on */
+volatile int spa_trim_c_20 = 0;
+volatile int spa_trim_r_20 = 0;
+volatile int spa_trim_c_51 = 0;
+volatile int spa_trim_r_51 = 0;
+volatile int spa_trim_c_512 = 0;
+volatile int spa_trim_r_512 = 0;
+
+/* 20 ms linear slew at 48 kHz for click-free live trim and HBM toggles. */
+#define SPA_TRIM_RAMP_FRAMES    960.0f
+#define SPA_TRIM_STEP_PER_FRAME (1.0f / SPA_TRIM_RAMP_FRAMES)
+
+static inline float spa_trim_db_to_gain(int db)
+{
+    static const float kLut[13] = {
+        0.50118723f, 0.56234133f, 0.63095734f, 0.70794578f,
+        0.79432823f, 0.89125094f, 1.00000000f, 1.12201845f,
+        1.25892541f, 1.41253754f, 1.58489319f, 1.77827941f,
+        1.99526231f
+    };
+    if (db < -6) db = -6;
+    if (db > 6) db = 6;
+    return kLut[db + 6];
+}
+
+static inline int32_t spa_scale_s32_sat(int32_t s, float g)
+{
+    double v = (double)s * (double)g;
+    if (v >= 2147483647.0) return INT32_MAX;
+    if (v <= -2147483648.0) return INT32_MIN;
+    return (int32_t)v;
+}
 
 static pthread_mutex_t g_spa_fmt_lock = PTHREAD_MUTEX_INITIALIZER;
 static void (*g_spa_fmt_cb)(uint8_t fmt) = NULL;
@@ -1864,7 +1896,11 @@ typedef struct {
     int atmosMode;
     int heightBassMgmtEnabled;
     int heightBassMgmtLive;
+    int heightBassMgmtInit;
+    float heightBassMgmtMix;
     spa_height_bass_mgmt_state_t heightBassMgmt;
+    float trimCGain;
+    float trimRGain;
     uint8_t lastDecodedFmt;
     /* Fixed buffered session clock (D = 1024 + 512*lookahead for SCENE, 0 for OFF)
      * plus unified SoundCheck gain timeline, packet provenance tags, and dedicated
@@ -1896,7 +1932,9 @@ enum spa103_delay_lane {
     SPA_DELAY_LANE_NONE = 0,
     SPA_DELAY_LANE_DIRECT = 1,
     SPA_DELAY_LANE_DIRECT_NH = 2,
-    SPA_DELAY_LANE_UPMIX = 3
+    SPA_DELAY_LANE_UPMIX = 3,
+    SPA_DELAY_LANE_DIRECT_51 = 4,
+    SPA_DELAY_LANE_DIRECT_512 = 5
 };
 
 static spa103_render_t spa103_render = {
@@ -1930,6 +1968,8 @@ static void spa103_height51_reset_locked(int resetUpmix)
     spa103_render.nativeClockFill = 0u;
     spa103_render.upmixTailRem = 0u;
     spa103_render.nativeHeightTailRem = 0u;
+    spa103_render.trimCGain = 1.0f;
+    spa103_render.trimRGain = 1.0f;
     spa_native_height_reset(&spa103_render.nativeHeight);
     if (resetUpmix)
         (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
@@ -2372,6 +2412,8 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     spa103_render.heightBassMgmtEnabled =
         (outputChannels == SPA_PCM_5_1_2_CHANNELS && config->heightBassMgmt) ? 1 : 0;
     spa103_render.heightBassMgmtLive = 0;
+    spa103_render.heightBassMgmtInit = 0;
+    spa103_render.heightBassMgmtMix = 0.0f;
     spa_height_bass_mgmt_reset(&spa103_render.heightBassMgmt);
     spa103_render.lastDecodedFmt = SPA_BUS_FMT_NONE;
     spa103_height51_reset_locked(0);
@@ -2674,6 +2716,8 @@ static void spa103_note_authenticated_sequence(const uint8_t *packet, int isApap
             spa103_height51_reset_locked(0);
             spa_height_bass_mgmt_reset(&spa103_render.heightBassMgmt);
             spa103_render.heightBassMgmtLive = 0;
+            spa103_render.heightBassMgmtInit = 0;
+            spa103_render.heightBassMgmtMix = 0.0f;
             spa103_render.foldReduction = spa103_render.railReduction = 0.0f;
         }
     }
@@ -3155,6 +3199,8 @@ static int spa103_render_flush(uint32_t generation, const spa_apap_flush_range_t
         spa103_height51_reset_locked(0);
         spa_height_bass_mgmt_reset(&spa103_render.heightBassMgmt);
         spa103_render.heightBassMgmtLive = 0;
+        spa103_render.heightBassMgmtInit = 0;
+        spa103_render.heightBassMgmtMix = 0.0f;
         spa103_render.lastDecodedFmt = SPA_BUS_FMT_NONE;
         spa103_render.foldReduction = spa103_render.railReduction = 0.0f;
         spa103_render.haveLastSequence = 0;
@@ -3896,6 +3942,8 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
         spa103_render.upmixResetPending = 1;
         spa_height_bass_mgmt_reset(&spa103_render.heightBassMgmt);
         spa103_render.heightBassMgmtLive = 0;
+        spa103_render.heightBassMgmtInit = 0;
+        spa103_render.heightBassMgmtMix = 0.0f;
         spa103_render.foldReduction = 0.0f;
         spa103_render.railReduction = 0.0f;
         spa103_render.decodedPcmKind = SPA_DECODED_PCM_OTHER;
@@ -4289,7 +4337,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                     spa_reorder_5_1_decoder_to_declared_f32(src, run, directIn);
                 else
                     spa103_reorder_5_1_f32(src, directIn, out, run);
-                curLane = (uint8_t)(canHeight51 ? SPA_DELAY_LANE_DIRECT_NH : SPA_DELAY_LANE_DIRECT);
+                curLane = (uint8_t)(canHeight51 ? SPA_DELAY_LANE_DIRECT_NH : SPA_DELAY_LANE_DIRECT_51);
                 if (canHeight51) nhSrc = directIn;
             } else if (action == SPA_DECODED_PCM_ACTION_STEREO_UPMIX) {
                 spa103_report_format_locked(SPA_BUS_FMT_2_0);
@@ -4299,7 +4347,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
             } else if (dch < out) {
                 spa103_report_format_locked(dch >= SPA_PCM_5_1_CHANNELS ? SPA_BUS_FMT_5_1 : SPA_BUS_FMT_2_0);
                 spa103_widen_f32(src, dch, directIn, out, run);
-                curLane = (uint8_t)SPA_DELAY_LANE_DIRECT;
+                curLane = (uint8_t)(dch >= SPA_PCM_5_1_CHANNELS ? SPA_DELAY_LANE_DIRECT_51 : SPA_DELAY_LANE_DIRECT);
             } else if (spa103_render.decodedPcmKind ==
                            SPA_DECODED_PCM_APAC_5_1_2 &&
                        spa103_render.formatIndex == SPA_APAC_48K_5_1_2 &&
@@ -4310,19 +4358,57 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                     spa_downmix_5_1_2_f32(src, run, directIn);
                 else
                     spa_drop_5_1_2_f32(src, run, directIn);
-                curLane = (uint8_t)SPA_DELAY_LANE_DIRECT;
+                curLane = (uint8_t)SPA_DELAY_LANE_DIRECT_51;
             } else if (dch == out) {
+                const int isAtmos512 =
+                    (out == SPA_PCM_5_1_2_CHANNELS &&
+                     spa103_render.decodedPcmKind == SPA_DECODED_PCM_APAC_5_1_2);
                 spa103_report_format_locked(out == SPA_PCM_5_1_2_CHANNELS ? SPA_BUS_FMT_5_1_2 : SPA_BUS_FMT_5_1);
                 memcpy(directIn, src, run * out * sizeof(*directIn));
-                if (out == SPA_PCM_5_1_2_CHANNELS &&
-                    spa103_render.decodedPcmKind == SPA_DECODED_PCM_APAC_5_1_2 &&
-                    spa103_render.heightBassMgmtEnabled) {
-                    spa_height_bass_mgmt_5_1_2_f32(&spa103_render.heightBassMgmt,
-                                                   directIn, run);
-                    spa103_render.heightBassMgmtLive = 1;
-                    ranHeightBassMgmt = 1;
+                if (isAtmos512) {
+                    const int busHbm = __atomic_load_n(&spa_height_bm_512, __ATOMIC_RELAXED);
+                    const int wantHbm = (busHbm >= 0) ? (busHbm != 0) : (spa103_render.heightBassMgmtEnabled != 0);
+                    const float targetMix = wantHbm ? 1.0f : 0.0f;
+                    if (!spa103_render.heightBassMgmtInit) {
+                        spa103_render.heightBassMgmtMix = targetMix;
+                        spa103_render.heightBassMgmtInit = 1;
+                    }
+                    if (spa103_render.heightBassMgmtMix == 1.0f && targetMix == 1.0f) {
+                        spa_height_bass_mgmt_5_1_2_f32(&spa103_render.heightBassMgmt,
+                                                       directIn, run);
+                        spa103_render.heightBassMgmtLive = 1;
+                        ranHeightBassMgmt = 1;
+                    } else if (spa103_render.heightBassMgmtMix > 0.0f || targetMix > 0.0f) {
+                        static float hbmWet[SPA_STEREO_UPMIX_MAX_FRAMES * SPA_PCM_5_1_2_CHANNELS];
+                        float mix = spa103_render.heightBassMgmtMix;
+                        memcpy(hbmWet, directIn, run * SPA_PCM_5_1_2_CHANNELS * sizeof(float));
+                        spa_height_bass_mgmt_5_1_2_f32(&spa103_render.heightBassMgmt,
+                                                       hbmWet, run);
+                        for (f = 0; f < run; f++) {
+                            float *d = directIn + f * SPA_PCM_5_1_2_CHANNELS;
+                            const float *w = hbmWet + f * SPA_PCM_5_1_2_CHANNELS;
+                            if (mix < targetMix) {
+                                mix += SPA_TRIM_STEP_PER_FRAME;
+                                if (mix > targetMix) mix = targetMix;
+                            } else if (mix > targetMix) {
+                                mix -= SPA_TRIM_STEP_PER_FRAME;
+                                if (mix < targetMix) mix = targetMix;
+                            }
+                            if (mix > 0.0f) {
+                                const float dry = 1.0f - mix;
+                                /* spa_height_bass_mgmt_5_1_2_f32 modifies L(0) and R(1) only. */
+                                d[0] = d[0] * dry + w[0] * mix;
+                                d[1] = d[1] * dry + w[1] * mix;
+                            }
+                        }
+                        spa103_render.heightBassMgmtMix = mix;
+                        if (mix > 0.0f || targetMix > 0.0f) {
+                            spa103_render.heightBassMgmtLive = 1;
+                            ranHeightBassMgmt = 1;
+                        }
+                    }
                 }
-                curLane = (uint8_t)SPA_DELAY_LANE_DIRECT;
+                curLane = (uint8_t)(isAtmos512 ? SPA_DELAY_LANE_DIRECT_512 : SPA_DELAY_LANE_DIRECT_51);
             } else {
                 spa103_report_format_locked(SPA_BUS_FMT_2_0);
                 spa103_widen_f32(src, dch, directIn, out, run);
@@ -4432,6 +4518,63 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
             if (!ranHeightBassMgmt && spa103_render.heightBassMgmtLive) {
                 spa_height_bass_mgmt_reset(&spa103_render.heightBassMgmt);
                 spa103_render.heightBassMgmtLive = 0;
+                if (spa103_render.decodedPcmKind != SPA_DECODED_PCM_APAC_5_1_2) {
+                    spa103_render.heightBassMgmtInit = 0;
+                    spa103_render.heightBassMgmtMix = 0.0f;
+                }
+            }
+
+            /* 5b. Smooth per-profile Centre (ch 2) and Rear (Ls/Rs: ch 4, 5) trims. */
+            if (out >= SPA_PCM_5_1_CHANNELS) {
+                const float gC20  = (curUpmixLevel == SPA_UPMIX_LEVEL_OFF)
+                    ? 1.0f : spa_trim_db_to_gain(__atomic_load_n(&spa_trim_c_20, __ATOMIC_RELAXED));
+                const float gR20  = (curUpmixLevel == SPA_UPMIX_LEVEL_OFF)
+                    ? 1.0f : spa_trim_db_to_gain(__atomic_load_n(&spa_trim_r_20, __ATOMIC_RELAXED));
+                const float gC51  = spa_trim_db_to_gain(__atomic_load_n(&spa_trim_c_51, __ATOMIC_RELAXED));
+                const float gR51  = spa_trim_db_to_gain(__atomic_load_n(&spa_trim_r_51, __ATOMIC_RELAXED));
+                const float gC512 = spa_trim_db_to_gain(__atomic_load_n(&spa_trim_c_512, __ATOMIC_RELAXED));
+                const float gR512 = spa_trim_db_to_gain(__atomic_load_n(&spa_trim_r_512, __ATOMIC_RELAXED));
+                float curC = spa103_render.trimCGain;
+                float curR = spa103_render.trimRGain;
+                if (curC != 1.0f || curR != 1.0f ||
+                    gC20 != 1.0f || gR20 != 1.0f ||
+                    gC51 != 1.0f || gR51 != 1.0f ||
+                    gC512 != 1.0f || gR512 != 1.0f) {
+                    for (f = 0; f < run; f++) {
+                        float tC = 1.0f, tR = 1.0f;
+                        const uint8_t lane = outPruned[f] ? (uint8_t)SPA_DELAY_LANE_NONE : outLane[f];
+                        if (lane == (uint8_t)SPA_DELAY_LANE_UPMIX) {
+                            tC = gC20; tR = gR20;
+                        } else if (lane == (uint8_t)SPA_DELAY_LANE_DIRECT_51 ||
+                                   lane == (uint8_t)SPA_DELAY_LANE_DIRECT_NH) {
+                            tC = gC51; tR = gR51;
+                        } else if (lane == (uint8_t)SPA_DELAY_LANE_DIRECT_512) {
+                            tC = gC512; tR = gR512;
+                        }
+                        if (curC < tC) {
+                            curC += SPA_TRIM_STEP_PER_FRAME;
+                            if (curC > tC) curC = tC;
+                        } else if (curC > tC) {
+                            curC -= SPA_TRIM_STEP_PER_FRAME;
+                            if (curC < tC) curC = tC;
+                        }
+                        if (curR < tR) {
+                            curR += SPA_TRIM_STEP_PER_FRAME;
+                            if (curR > tR) curR = tR;
+                        } else if (curR > tR) {
+                            curR -= SPA_TRIM_STEP_PER_FRAME;
+                            if (curR < tR) curR = tR;
+                        }
+                        if (curC != 1.0f || curR != 1.0f) {
+                            float *dst = renderedF32 + f * out;
+                            dst[2] *= curC;
+                            dst[4] *= curR;
+                            dst[5] *= curR;
+                        }
+                    }
+                    spa103_render.trimCGain = curC;
+                    spa103_render.trimRGain = curR;
+                }
             }
 
             spa_soundcheck_limit_f32(&spa103_render.soundCheck, renderedF32,
@@ -5017,6 +5160,8 @@ static struct {
     uint64_t totalNs;
     uint32_t msHistogram[SPA_RT_UPMIX_HISTOGRAM_BUCKETS];
     spa_rt_dropout_t dropout;   /* late periods and silent periods, see rt_upmix_guard.h */
+    float trimCGain;
+    float trimRGain;
 } spa_rt_upmix;
 
 static void spa_rt_upmix_reset_locked(void)
@@ -5029,6 +5174,8 @@ static void spa_rt_upmix_reset_locked(void)
                                         __atomic_load_n(&spa_height_20, __ATOMIC_RELAXED));
     (void)spa_stereo_upmix_reset(&spa_rt_upmix.upmix);
     spa_rt_upmix.lastPeriodUpmixed = 0;
+    spa_rt_upmix.trimCGain = 1.0f;
+    spa_rt_upmix.trimRGain = 1.0f;
     spa_rt_upmix_guard_cold(&spa_rt_upmix.guard);
     spa_rt_upmix.resets++;
 }
@@ -5085,6 +5232,8 @@ static void spa_rt_upmix_start(snd_pcm_t *handle)
                          handle == spa_pcm_sink.handle && spa_pcm_sink.expandedParams;
     spa_rt_upmix.lastPeriodUpmixed = 0;
     spa_rt_upmix.lastPeriodNs = 0;
+    spa_rt_upmix.trimCGain = 1.0f;
+    spa_rt_upmix.trimRGain = 1.0f;
     spa_rt_upmix_guard_arm(&spa_rt_upmix.guard);
     pthread_mutex_unlock(&spa_pcm_sink.lock);
     LOG_WARN(LOG_MODULE,
@@ -5231,9 +5380,13 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
          * FIFO (21 ms of music) and stepped every channel at once.  OFF fades
          * to the time-aligned dry signal over SPA_UPMIX_LEVEL_FADE_MS and then
          * costs no DSP at all, which is what the guard is for. */
-        spa_stereo_upmix_set_level(&spa_rt_upmix.upmix,
-                                   guardOff ? SPA_UPMIX_LEVEL_OFF :
-                                   __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED));
+        const int effLevel = guardOff ? SPA_UPMIX_LEVEL_OFF :
+            __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED);
+        const float tC = (effLevel == SPA_UPMIX_LEVEL_OFF)
+            ? 1.0f : spa_trim_db_to_gain(__atomic_load_n(&spa_trim_c_20, __ATOMIC_RELAXED));
+        const float tR = (effLevel == SPA_UPMIX_LEVEL_OFF)
+            ? 1.0f : spa_trim_db_to_gain(__atomic_load_n(&spa_trim_r_20, __ATOMIC_RELAXED));
+        spa_stereo_upmix_set_level(&spa_rt_upmix.upmix, effLevel);
         spa_stereo_upmix_set_height_enabled(&spa_rt_upmix.upmix,
                                             __atomic_load_n(&spa_height_20, __ATOMIC_RELAXED));
         upmixed = frames > 0;
@@ -5265,6 +5418,37 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
                 }
             } else {
                 upmixed = 0;
+            }
+            if (upmixed && outputChannels >= SPA_PCM_5_1_CHANNELS) {
+                float curC = spa_rt_upmix.trimCGain;
+                float curR = spa_rt_upmix.trimRGain;
+                if (curC != 1.0f || curR != 1.0f || tC != 1.0f || tR != 1.0f) {
+                    size_t f;
+                    for (f = 0; f < chunk; f++) {
+                        if (curC < tC) {
+                            curC += SPA_TRIM_STEP_PER_FRAME;
+                            if (curC > tC) curC = tC;
+                        } else if (curC > tC) {
+                            curC -= SPA_TRIM_STEP_PER_FRAME;
+                            if (curC < tC) curC = tC;
+                        }
+                        if (curR < tR) {
+                            curR += SPA_TRIM_STEP_PER_FRAME;
+                            if (curR > tR) curR = tR;
+                        } else if (curR > tR) {
+                            curR -= SPA_TRIM_STEP_PER_FRAME;
+                            if (curR < tR) curR = tR;
+                        }
+                        if (curC != 1.0f || curR != 1.0f) {
+                            int32_t *d = dst + f * outputChannels;
+                            d[2] = spa_scale_s32_sat(d[2], curC);
+                            d[4] = spa_scale_s32_sat(d[4], curR);
+                            d[5] = spa_scale_s32_sat(d[5], curR);
+                        }
+                    }
+                    spa_rt_upmix.trimCGain = curC;
+                    spa_rt_upmix.trimRGain = curR;
+                }
             }
             done += chunk;
         }

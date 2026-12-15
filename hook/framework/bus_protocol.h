@@ -149,8 +149,9 @@
 #define CMD_PINCH_INPUT         0x011C  /* binary [u32 BE tok][u8 op][4*u16 LE] */
 #define CMD_CURSOR_STATE        0x011D  /* binary [u8 flags][u16 LE x][u16 LE y] */
                                         /* [u8 alpha][4B rsvd=0] = 10 B          */
-#define CMD_AUDIO_CFG           0x011E  /* binary [u8 height20 0/1][u8 height51 0/1] */
-                                        /* ML Height synthesis toggles (8ch)   */
+#define CMD_AUDIO_CFG           0x011E  /* binary [u8 h20 0/1][u8 h51 0/1]     */
+                                        /* optional ext (9 B): [u8 hbm512 0/1] */
+                                        /* [s8 c20 r20 c51 r51 c512 r512 dB]   */
 #define CMD_APPLINKS_REFRESH    0x011F  /* [u8 mode=1] or ASCII bundleID icon  */
 #define CMD_AUDIO_TYPE_ACK      0x0120  /* binary [u8 dsiAudioType]: Java      */
                                         /* responseUpdateMainAudioType ACK     */

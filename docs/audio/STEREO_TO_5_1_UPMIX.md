@@ -34,7 +34,7 @@ flowchart LR
 
 <a id="mmi-level"></a>
 
-**CarPlay UpMix** has three values: **Off, Normal, Intense**. Java persists the selection and sends `CMD_UPMIX` (`0x0119`) to the hook. **Spatial Audio** uses `CMD_SPATIAL` (`0x011A`). On `external_512` systems, the **Height effect** toggles in **Sound processing → CarPlay 2.0 / CarPlay 5.1** send `CMD_AUDIO_CFG` (`0x011E`, `[height20, height51]`), while **Height level** in **CarPlay 5.1.2** trims the discrete overhead speaker gain (`Off / Low (0 dB) / Medium (+3 dB) / High (+6 dB)`). These are independent settings: disabling discrete spatial playback does not by itself disable stereo upmix.
+**CarPlay UpMix** has three values: **Off, Normal, Intense**. Java persists the selection and sends `CMD_UPMIX` (`0x0119`) to the hook. **Spatial Audio** uses `CMD_SPATIAL` (`0x011A`). **Sound processing → CarPlay 2.0 / 5.1 / 5.1.2** sends 9-byte `CMD_AUDIO_CFG` (`0x011E`, `[h20, h51, hbm512, c20, r20, c51, r51, c512, r512]`) controlling height synthesis on `external_512` (`Off / 0 dB / +3 dB / +6 dB` on 2.0/5.1), live `<450 Hz` **Height bass management** on native Atmos `5.1.2` (with amplifier 3D height trim locked to `0 dB`), and per-profile **Centre balance** and **Rear balance** trims (`-3 / 0 / +3 dB`). These are independent settings: disabling discrete spatial playback does not by itself disable stereo upmix.
 
 `hook/audio/upmix_level.c` reloads `/tmp/carplay_settings` at initialization and session/stream boundaries. Level changes are applied by the audio render paths; they do not directly mutate a worker's engine from the bus thread. Once the Off fade finishes, the renderer skips scene and mask computation and preserves its dry-path latency, with output `L,R,0,0,0,0`.
 

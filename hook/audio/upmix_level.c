@@ -70,6 +70,13 @@ static void spatial_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload,
              enable ? "on" : "off");
 }
 
+static int audio_cfg_clamp_trim(int8_t db)
+{
+    if (db < -6) return -6;
+    if (db > 6) return 6;
+    return (int)db;
+}
+
 static void audio_cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
     int h20, h51;
@@ -78,10 +85,35 @@ static void audio_cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payloa
         LOG_WARN(LOG_MODULE, "CMD_AUDIO_CFG rejected len=%u", (unsigned)len);
         return;
     }
+    if (len >= 9u && payload[2] > 1u) {
+        LOG_WARN(LOG_MODULE, "CMD_AUDIO_CFG rejected hbm512=%u", (unsigned)payload[2]);
+        return;
+    }
     h20 = payload[0] ? 1 : 0;
     h51 = payload[1] ? 1 : 0;
     __atomic_store_n(&spa_height_20, h20, __ATOMIC_RELEASE);
     __atomic_store_n(&spa_height_51, h51, __ATOMIC_RELEASE);
+    if (len >= 9u) {
+        int hbm512 = payload[2] ? 1 : 0;
+        int c20    = audio_cfg_clamp_trim((int8_t)payload[3]);
+        int r20    = audio_cfg_clamp_trim((int8_t)payload[4]);
+        int c51    = audio_cfg_clamp_trim((int8_t)payload[5]);
+        int r51    = audio_cfg_clamp_trim((int8_t)payload[6]);
+        int c512   = audio_cfg_clamp_trim((int8_t)payload[7]);
+        int r512   = audio_cfg_clamp_trim((int8_t)payload[8]);
+        __atomic_store_n(&spa_height_bm_512, hbm512, __ATOMIC_RELEASE);
+        __atomic_store_n(&spa_trim_c_20, c20, __ATOMIC_RELEASE);
+        __atomic_store_n(&spa_trim_r_20, r20, __ATOMIC_RELEASE);
+        __atomic_store_n(&spa_trim_c_51, c51, __ATOMIC_RELEASE);
+        __atomic_store_n(&spa_trim_r_51, r51, __ATOMIC_RELEASE);
+        __atomic_store_n(&spa_trim_c_512, c512, __ATOMIC_RELEASE);
+        __atomic_store_n(&spa_trim_r_512, r512, __ATOMIC_RELEASE);
+        spa_settings_mark_received(4);
+        LOG_WARN(LOG_MODULE,
+                 "audio cfg h20=%d h51=%d hbm512=%d trim(2.0=%+d/%+d 5.1=%+d/%+d 5.1.2=%+d/%+d dB)",
+                 h20, h51, hbm512, c20, r20, c51, r51, c512, r512);
+        return;
+    }
     spa_settings_mark_received(4);
     LOG_WARN(LOG_MODULE, "audio height cfg h20=%d h51=%d (from CarplayBus)",
              h20, h51);

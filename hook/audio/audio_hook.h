@@ -200,6 +200,13 @@ extern volatile int spa_upmix_level;
 extern volatile int spa_spatial_enable;
 extern volatile int spa_height_20;
 extern volatile int spa_height_51;
+extern volatile int spa_height_bm_512; /* -1 = env default, 0 = off, 1 = on (<450 Hz -> L/R) */
+extern volatile int spa_trim_c_20;     /* dB (-6..+6, default 0) */
+extern volatile int spa_trim_r_20;     /* dB (-6..+6, default 0) */
+extern volatile int spa_trim_c_51;     /* dB (-6..+6, default 0) */
+extern volatile int spa_trim_r_51;     /* dB (-6..+6, default 0) */
+extern volatile int spa_trim_c_512;    /* dB (-6..+6, default 0) */
+extern volatile int spa_trim_r_512;    /* dB (-6..+6, default 0) */
 void spa_settings_mark_received(int bit);
 void spa_audio_format_set_notifier(void (*cb)(uint8_t fmt));
 void spa_audio_on_hmi_ack(int dsiAudioType);

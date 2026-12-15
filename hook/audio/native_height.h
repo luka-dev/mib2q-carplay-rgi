@@ -5,8 +5,8 @@
  *    1024/256 sine-window RFFT pairs (no C/LFE input, no synthetic bed, no MaskNet, no rear carve).
  *  - Preserves authored surround ambience even when L == -Ls (destructive-cancellation guard b).
  *  - Matches stereo clear_512 latency (1024 + 512*lookahead frames), orthogonal phase tables,
- *    Haas pre-delay (317/431), 2-stage prime Schroeder all-pass dispersion, 960-sample (20 ms)
- *    raised-cosine live toggle ramp, and linked 15728/32768 (-6.38 dBFS) height rail guard.
+ *    Haas pre-delay (180/156), 2-stage prime Schroeder all-pass dispersion, 960-sample (20 ms)
+ *    raised-cosine live toggle ramp, and linked 9500/32768 (-10.75 dBFS) height rail guard.
  *  - Zero dynamic allocation, zero exported symbols, preallocated in the buffered render state.
  */
 #ifndef SPA_NATIVE_HEIGHT_H
@@ -22,7 +22,7 @@
 
 #define SPA_NH_PI          3.14159265358979323846f
 #define SPA_NH_RAMP_FRAMES 960u
-#define SPA_NH_GUARD_LIMIT (15728.0f / 32768.0f) /* -6.38 dBFS: 0.38 dB margin before MMI 3D High (+6 dB) */
+#define SPA_NH_GUARD_LIMIT (9500.0f / 32768.0f) /* -10.75 dBFS: matches kCabinHeightSampleLimit for J525 3D High (+6 dB) */
 
 struct spa_native_height {
     /* Tables built once at init (off the realtime callback). */
@@ -112,7 +112,7 @@ static void spa_native_height_init(struct spa_native_height *nh, uint32_t lookah
         nh->window[k] = sinf(SPA_NH_PI * ((float)k + 0.5f) / (float)SCENE_NFFT);
     for (k = 0; k < SCENE_BINS; k++) {
         const float hz = (float)k * (float)SCENE_SR / (float)SCENE_NFFT;
-        nh->ht_b[k] = 0.65f * scene_smoothstep(hz, 500.0f, 900.0f) *
+        nh->ht_b[k] = 0.65f * scene_smoothstep(hz, 850.0f, 1600.0f) *
                       (1.0f - 0.30f * scene_smoothstep(hz, 3000.0f, 8000.0f));
     }
     scene_phase_table(SCENE_BINS, 7u + 211u, +1.0f, nh->phHL);
@@ -191,6 +191,7 @@ static void spa_native_height_frame(struct spa_native_height *nh, int t)
         magA2 = (alr * alr + ali * ali) + (arr * arr + ari * ari);
         b = 1.0f - scene_smoothstep(-reAF / (magA2 + eps), 0.15f, 0.50f);
 
+        b *= 0.5f; /* Trim front only after the cancellation test. */
         scl = nh->ht_b[k] * ramp_m;
         srcLr = (alr + b * flv_r) * scl;
         srcLi = (ali + b * flv_i) * scl;
@@ -286,7 +287,7 @@ static void spa_native_height_process_chunk_f32(struct spa_native_height *nh,
         }
     }
 
-    /* 2. Pop aligned samples, apply SoundCheck gain + 20 ms cosine ramp + linked -6.38 dBFS rail. */
+    /* 2. Pop aligned samples, apply SoundCheck gain + 20 ms cosine ramp + linked -10.75 dBFS rail. */
     pop = nh->fifo_count < frames ? nh->fifo_count : frames;
     for (f = 0; f < frames; f++) {
         float hl = 0.0f, hr = 0.0f;

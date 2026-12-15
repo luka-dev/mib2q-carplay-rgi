@@ -345,9 +345,9 @@ Both settings require an external amplifier and active audio processing. [Sound 
 | Profile | Controls |
 | --- | --- |
 | **General** | **Sound processing** (`On` / `Off` linear bypass), **Surround level** (`Off..Max` rotary dial) and **3D effect** (`Off / Low / Medium / High`) for Radio, Media, Bluetooth and disconnected CarPlay. |
-| **CarPlay 2.0** | **UpMix** (`Off / Normal / Intense`), **Surround level** (auto-disabled while UpMix is active to avoid double upmix) and **Height effect** (`Off / Low / Medium / High`, active with UpMix on 5.1.2 systems; **3D effect** on 5.1 systems). |
-| **CarPlay 5.1** | **Surround level** (`Off..Max` rotary dial) and **Height effect** (`Off / Low / Medium / High`, synthesizes overhead heights from discrete 5.1 on 5.1.2 systems; **3D effect** on 5.1 systems). |
-| **CarPlay 5.1.2** *(5.1.2 systems)* | **Height level** (`Off / Low (0 dB) / Medium (+3 dB) / High (+6 dB)`) trims the discrete overhead A-pillar speakers during native Dolby Atmos `5.1.2` playback. |
+| **CarPlay 2.0** | **UpMix** (`Off / Normal / Intense`), **Surround level** (auto-disabled while UpMix is active), **Height effect** (`Off / 0 dB / +3 dB / +6 dB` with UpMix on 5.1.2 systems; **3D effect** on 5.1 systems), **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`, active with UpMix). |
+| **CarPlay 5.1** | **Surround level** (`Off..Max` rotary dial), **Height effect** (`Off / 0 dB / +3 dB / +6 dB` on 5.1.2 systems; **3D effect** on 5.1 systems), **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`). |
+| **CarPlay 5.1.2** *(5.1.2 systems)* | Amplifier height trim locked at `0 dB`; **Height bass management** (`<450 Hz → door woofers`, On/Off), **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`) for native Dolby Atmos `5.1.2`. |
 
 ### Cluster & Navigation
 

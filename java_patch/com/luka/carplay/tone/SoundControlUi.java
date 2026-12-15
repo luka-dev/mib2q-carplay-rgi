@@ -34,6 +34,7 @@ package com.luka.carplay.tone;
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import de.audi.atip.base.IFrameworkAccess;
 import de.audi.atip.hmi.event.EventDispatcher;
+import de.audi.atip.hmi.event.KeyEvent;
 import de.audi.atip.hmi.event.RunnableEvent;
 import de.audi.atip.hmi.model.ChoiceModel;
 import de.audi.atip.hmi.model.HMIModel;
@@ -70,7 +71,7 @@ public final class SoundControlUi {
     public static final int MODEL_THREE_D = ICoreToneModelBank.THREE_D_MODE_CHOICE;                 // 1000152
     private static final int INDEX_THREE_D = MODEL_THREE_D % 100000;
 
-    /* Per-source Sound processing profile UI models (Tone module 10, indices 900..908). */
+    /* Per-source Sound processing profile UI models (Tone module 10, indices 900..914). */
     public static final int MODEL_GEN_SOUND_PROC = 1000900;
     public static final int MODEL_GEN_SURROUND   = 1000901;
     public static final int MODEL_GEN_THREE_D    = 1000902;
@@ -79,7 +80,13 @@ public final class SoundControlUi {
     public static final int MODEL_CP20_HEIGHT    = 1000905;
     public static final int MODEL_CP51_SURROUND  = 1000906;
     public static final int MODEL_CP51_HEIGHT    = 1000907;
-    public static final int MODEL_CP512_HEIGHT   = 1000908;
+    public static final int MODEL_CP512_HBM      = 1000908;
+    public static final int MODEL_CP20_CENTRE    = 1000909;
+    public static final int MODEL_CP20_REAR      = 1000910;
+    public static final int MODEL_CP51_CENTRE    = 1000911;
+    public static final int MODEL_CP51_REAR      = 1000912;
+    public static final int MODEL_CP512_CENTRE   = 1000913;
+    public static final int MODEL_CP512_REAR     = 1000914;
     private static final int INDEX_GEN_SOUND_PROC = MODEL_GEN_SOUND_PROC % 100000;
     private static final int INDEX_GEN_SURROUND   = MODEL_GEN_SURROUND % 100000;
     private static final int INDEX_GEN_THREE_D    = MODEL_GEN_THREE_D % 100000;
@@ -88,7 +95,13 @@ public final class SoundControlUi {
     private static final int INDEX_CP20_HEIGHT    = MODEL_CP20_HEIGHT % 100000;
     private static final int INDEX_CP51_SURROUND  = MODEL_CP51_SURROUND % 100000;
     private static final int INDEX_CP51_HEIGHT    = MODEL_CP51_HEIGHT % 100000;
-    private static final int INDEX_CP512_HEIGHT   = MODEL_CP512_HEIGHT % 100000;
+    private static final int INDEX_CP512_HBM      = MODEL_CP512_HBM % 100000;
+    private static final int INDEX_CP20_CENTRE    = MODEL_CP20_CENTRE % 100000;
+    private static final int INDEX_CP20_REAR      = MODEL_CP20_REAR % 100000;
+    private static final int INDEX_CP51_CENTRE    = MODEL_CP51_CENTRE % 100000;
+    private static final int INDEX_CP51_REAR      = MODEL_CP51_REAR % 100000;
+    private static final int INDEX_CP512_CENTRE   = MODEL_CP512_CENTRE % 100000;
+    private static final int INDEX_CP512_REAR     = MODEL_CP512_REAR % 100000;
 
     private static final int SCREEN_SOUND_MAIN = 1000005;
     private static final int SCREEN_SOUND_EFFECTS = 1000006;
@@ -113,7 +126,13 @@ public final class SoundControlUi {
     private static volatile ChoiceModel cp20HeightModel;
     private static volatile RangeModel cp51SurroundModel;
     private static volatile ChoiceModel cp51HeightModel;
-    private static volatile ChoiceModel cp512HeightModel;
+    private static volatile ChoiceModel cp512HbmModel;
+    private static volatile ChoiceModel cp20CentreModel;
+    private static volatile ChoiceModel cp20RearModel;
+    private static volatile ChoiceModel cp51CentreModel;
+    private static volatile ChoiceModel cp51RearModel;
+    private static volatile ChoiceModel cp512CentreModel;
+    private static volatile ChoiceModel cp512RearModel;
     private static volatile int savedThreeDMode = -1;
     private static volatile ChoiceModel amplifierVariantModel;
     private static volatile ChoiceModel audioPilotModel;
@@ -449,7 +468,13 @@ public final class SoundControlUi {
             if ((m = cp20HeightModel) != null) m.setValue(SoundProcessingProfiles.getCp20Height());
             syncRangeModel(cp51SurroundModel, sMin, sMax, sMed, SoundProcessingProfiles.getCp51Surround());
             if ((m = cp51HeightModel) != null) m.setValue(SoundProcessingProfiles.getCp51Height());
-            if ((m = cp512HeightModel) != null) m.setValue(SoundProcessingProfiles.getCp512Height());
+            if ((m = cp512HbmModel) != null) m.setValue(SoundProcessingProfiles.getCp512HeightBassMgmt());
+            if ((m = cp20CentreModel) != null) m.setValue(SoundProcessingProfiles.getCp20Centre());
+            if ((m = cp20RearModel) != null) m.setValue(SoundProcessingProfiles.getCp20Rear());
+            if ((m = cp51CentreModel) != null) m.setValue(SoundProcessingProfiles.getCp51Centre());
+            if ((m = cp51RearModel) != null) m.setValue(SoundProcessingProfiles.getCp51Rear());
+            if ((m = cp512CentreModel) != null) m.setValue(SoundProcessingProfiles.getCp512Centre());
+            if ((m = cp512RearModel) != null) m.setValue(SoundProcessingProfiles.getCp512Rear());
         } catch (Throwable ignored) {}
     }
 
@@ -572,11 +597,14 @@ public final class SoundControlUi {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_GEN_SOUND_PROC, MODEL_GEN_SURROUND, MODEL_GEN_THREE_D,
             MODEL_CP20_UPMIX, MODEL_CP20_SURROUND, MODEL_CP20_HEIGHT,
-            MODEL_CP51_SURROUND, MODEL_CP51_HEIGHT, MODEL_CP512_HEIGHT
+            MODEL_CP51_SURROUND, MODEL_CP51_HEIGHT, MODEL_CP512_HBM,
+            MODEL_CP20_CENTRE, MODEL_CP20_REAR,
+            MODEL_CP51_CENTRE, MODEL_CP51_REAR,
+            MODEL_CP512_CENTRE, MODEL_CP512_REAR
         };
 
         Bank() {
-            int need = INDEX_CP512_HEIGHT + 1;
+            int need = INDEX_CP512_REAR + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -807,21 +835,124 @@ public final class SoundControlUi {
                 cp51HeightModel = m;
                 return;
             }
-            if (i == INDEX_CP512_HEIGHT) {
+            if (i == INDEX_CP512_HBM) {
                 if (this.models[i] != null) return;
-                final ChoiceModel m = new ChoiceModel(MODEL_CP512_HEIGHT);
+                final ChoiceModel m = new ChoiceModel(MODEL_CP512_HBM);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            if (!surroundSupported()) return;
+                            int v = value != 0 ? 1 : 0;
+                            m.setValue(v);
+                            SoundProcessingProfiles.setCp512HeightBassMgmt(v);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                m.setValue(SoundProcessingProfiles.getCp512HeightBassMgmt());
+                this.models[i] = m;
+                cp512HbmModel = m;
+                return;
+            }
+            if (i == INDEX_CP20_CENTRE) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_CP20_CENTRE);
                 m.setChoiceListener(new DefaultChoiceListener() {
                     public void itemSelected(int id, int value, int unused, int terminal) {
                         try {
                             if (!surroundSupported()) return;
                             m.setValue(value);
-                            SoundProcessingProfiles.setCp512Height(value);
+                            SoundProcessingProfiles.setCp20Centre(value);
                         } catch (Throwable ignored) {}
                     }
                 });
-                m.setValue(SoundProcessingProfiles.getCp512Height());
+                m.setValue(SoundProcessingProfiles.getCp20Centre());
                 this.models[i] = m;
-                cp512HeightModel = m;
+                cp20CentreModel = m;
+                return;
+            }
+            if (i == INDEX_CP20_REAR) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_CP20_REAR);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            if (!surroundSupported()) return;
+                            m.setValue(value);
+                            SoundProcessingProfiles.setCp20Rear(value);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                m.setValue(SoundProcessingProfiles.getCp20Rear());
+                this.models[i] = m;
+                cp20RearModel = m;
+                return;
+            }
+            if (i == INDEX_CP51_CENTRE) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_CP51_CENTRE);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            if (!surroundSupported()) return;
+                            m.setValue(value);
+                            SoundProcessingProfiles.setCp51Centre(value);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                m.setValue(SoundProcessingProfiles.getCp51Centre());
+                this.models[i] = m;
+                cp51CentreModel = m;
+                return;
+            }
+            if (i == INDEX_CP51_REAR) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_CP51_REAR);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            if (!surroundSupported()) return;
+                            m.setValue(value);
+                            SoundProcessingProfiles.setCp51Rear(value);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                m.setValue(SoundProcessingProfiles.getCp51Rear());
+                this.models[i] = m;
+                cp51RearModel = m;
+                return;
+            }
+            if (i == INDEX_CP512_CENTRE) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_CP512_CENTRE);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            if (!surroundSupported()) return;
+                            m.setValue(value);
+                            SoundProcessingProfiles.setCp512Centre(value);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                m.setValue(SoundProcessingProfiles.getCp512Centre());
+                this.models[i] = m;
+                cp512CentreModel = m;
+                return;
+            }
+            if (i == INDEX_CP512_REAR) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_CP512_REAR);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            if (!surroundSupported()) return;
+                            m.setValue(value);
+                            SoundProcessingProfiles.setCp512Rear(value);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                m.setValue(SoundProcessingProfiles.getCp512Rear());
+                this.models[i] = m;
+                cp512RearModel = m;
                 return;
             }
             if (i == INDEX_SUBWOOFER) {
@@ -999,7 +1130,15 @@ public final class SoundControlUi {
             }
             if (ref == null) return;
 
-            MenuItemController item = new MenuItemController();
+            MenuItemController item = new MenuItemController() {
+                public void keyPressed(KeyEvent keyEvent) {
+                    if (keyEvent != null && !keyEvent.isConsumed()
+                            && keyEvent.getKeyCode() == 17 && isEnabled()) {
+                        CarPlaySettingsUi.markEnteredFromTone();
+                    }
+                    super.keyPressed(keyEvent);
+                }
+            };
             CompositeRendererHigh r = new CompositeRendererHigh(item);
             item.setRenderer(r);
             item.setBitmaps(ref.getBitmapIndices());

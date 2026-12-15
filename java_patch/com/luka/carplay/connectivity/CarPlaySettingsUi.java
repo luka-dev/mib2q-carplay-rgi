@@ -49,12 +49,14 @@ import de.audi.tghu.connectivity.hmi.evohigh.FontFactory;
 import de.audi.tghu.storage.FlushValuesDict;
 import de.esolutions.hmi.widgets.audi.base.AbstractScreenWidget;
 import de.esolutions.hmi.widgets.audi.base.AbstractWidget;
+import de.esolutions.hmi.widgets.audi.base.InitializationContext;
 import de.esolutions.hmi.widgets.audi.base.ScreenMainArea;
 import de.esolutions.hmi.widgets.audi.base.widgets.AbstractWidgetController;
 import de.esolutions.hmi.widgets.audi.evo.PropertyObject;
 import de.esolutions.hmi.widgets.audi.evo.high.widgets.AbstractRendererHigh;
 import de.esolutions.hmi.widgets.audi.evo.high.widgets.CompositeRendererHigh;
 import de.esolutions.hmi.widgets.audi.base.StringUtility;
+import de.esolutions.hmi.widgets.audi.evo.widgets.ContainerController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.DrawerController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.LabelController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.TitleBarWidget;
@@ -95,8 +97,23 @@ public final class CarPlaySettingsUi {
     private static final int KEY_KEY_ACTION_BASE  = 1019;
     private static final int KEY_KEY_HOLD         = 1025;
     private static final int KEY_RGI_FAR_TIMING   = 1026;
-    /* 1027 reserved (formerly KEY_AUDIO_FORMAT); 1028..1034 belong to SoundProcessingProfiles. */
+    /* 1027 reserved (formerly KEY_AUDIO_FORMAT); 1028..1034 and 1036..1042 belong to SoundProcessingProfiles. */
     private static final int KEY_DEST_SHARING     = 1035;
+
+    /* Return-to-Sound navigation when CarPlay settings was opened from Sound (HMIToneEvoHigh). */
+    private static final int EVENT_HK_RETURN = 1741; // SMEventSystem.HK_RETURN (verified US MU1316 + CN MU1003)
+    private static final long TONE_ENTRY_WINDOW_MS = 5000L;
+    private static final long SKIP_CM_MAIN_WINDOW_MS = 1000L;
+    private static volatile long enteredFromToneAtMs;
+    private static volatile boolean returnToToneArmed;
+    private static volatile long skipCmMainUntilMs;
+
+    /** Called by SoundControlUi when the user clicks "CarPlay settings" inside Sound. */
+    public static void markEnteredFromTone() {
+        enteredFromToneAtMs = System.currentTimeMillis();
+        returnToToneArmed = false;
+        skipCmMainUntilMs = 0L;
+    }
 
     public static final int LEVEL_OFF = 0;
     public static final int LEVEL_NORMAL = 1;
@@ -1854,11 +1871,78 @@ public final class CarPlaySettingsUi {
             if (id == SCREEN_ABOUT_CARPLAY) {
                 try { buildCarPlaySettingsScreen(s, terminal); }
                 catch (Throwable t) { Log.w(TAG, "settings screen construction failed: " + t); }
+                try { installAboutToneReturnSentinel(s); }
+                catch (Throwable t) { Log.w(TAG, "about tone-return sentinel failed: " + t); }
             } else if (id == SmartphoneTransportIcons.SCREEN_CM_MAIN) {
                 try { SmartphoneTransportIcons.install(s); }
                 catch (Throwable t) { Log.w(TAG, "cMMAIN transport icons failed: " + t); }
+                try { installCmMainToneReturnSentinel(s, terminal); }
+                catch (Throwable t) { Log.w(TAG, "cMMAIN tone-return sentinel failed: " + t); }
             }
             return s;
+        }
+
+        private void installAboutToneReturnSentinel(Screen s) {
+            if (!(s instanceof AbstractScreenWidget)) return;
+            Object mainArea = ((AbstractScreenWidget) s).getMainArea();
+            if (!(mainArea instanceof AbstractWidgetController)) return;
+            ContainerController sentinel = new ContainerController() {
+                public void connected(InitializationContext ctx) {
+                    if (ctx != null) super.connected(ctx);
+                    long enteredAt = enteredFromToneAtMs;
+                    enteredFromToneAtMs = 0L;
+                    returnToToneArmed = (enteredAt > 0L
+                        && (System.currentTimeMillis() - enteredAt) < TONE_ENTRY_WINDOW_MS);
+                    skipCmMainUntilMs = 0L;
+                }
+                public void disconnecting() {
+                    if (returnToToneArmed) {
+                        returnToToneArmed = false;
+                        skipCmMainUntilMs = System.currentTimeMillis() + SKIP_CM_MAIN_WINDOW_MS;
+                    }
+                    super.disconnecting();
+                }
+            };
+            sentinel.setBounds(0, 0, 0, 0);
+            sentinel.setVisible(false);
+            ((AbstractWidgetController) mainArea).add(sentinel);
+        }
+
+        private void installCmMainToneReturnSentinel(Screen s, final int terminalId) {
+            if (!(s instanceof AbstractScreenWidget)) return;
+            Object mainArea = ((AbstractScreenWidget) s).getMainArea();
+            if (!(mainArea instanceof AbstractWidgetController)) return;
+            final IFrameworkAccess factoryFw = this.getFramework();
+            ContainerController sentinel = new ContainerController() {
+                public void connected(InitializationContext ctx) {
+                    if (ctx != null) super.connected(ctx);
+                    long until = skipCmMainUntilMs;
+                    if (until <= 0L) return;
+                    skipCmMainUntilMs = 0L;
+                    if (System.currentTimeMillis() >= until) return;
+                    final IFrameworkAccess f = (factoryFw != null) ? factoryFw : fw;
+                    if (f == null || f.getHMIService() == null) return;
+                    EventDispatcher d = f.getHMIService().getEventDispatcher();
+                    Runnable popCmMain = new Runnable() {
+                        public void run() {
+                            try {
+                                f.getHMIService().fireSMEventFromModelId(EVENT_HK_RETURN, terminalId);
+                            } catch (Throwable t) {
+                                Log.w(TAG, "skip cMMAIN HK_RETURN failed: " + t);
+                            }
+                        }
+                    };
+                    if (d != null) {
+                        try { d.postEvent(new RunnableEvent(popCmMain)); }
+                        catch (Throwable ignored) {}
+                    } else {
+                        popCmMain.run();
+                    }
+                }
+            };
+            sentinel.setBounds(0, 0, 0, 0);
+            sentinel.setVisible(false);
+            ((AbstractWidgetController) mainArea).add(sentinel);
         }
 
         public String getText(int id) {

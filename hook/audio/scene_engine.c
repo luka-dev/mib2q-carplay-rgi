@@ -119,12 +119,11 @@ int scene_engine_init(struct scene_state *s, const struct scene_config *cfg)
         s->hp[k] = scene_smoothstep(f, cfg->hp_hz, cfg->hp_hz + 60.0f);
         s->air[k] = air_lin * scene_smoothstep(f, 2000.0f, 2500.0f);
         /* clear_512 height band shaping: matches J525 R276/R277 (HP 500 Hz) + R220/R221 (HP 870 Hz)
-         * with gentle upper shelf + adaptive HF taper and warm 500-2500 Hz diffuse canopy band. */
-        s->ht_hp_base[k]  = scene_smoothstep(f, 500.0f, 900.0f) *
+         * with gentle upper shelf + adaptive HF taper and diffuse upper air. */
+        s->ht_hp_base[k]  = scene_smoothstep(f, 850.0f, 1600.0f) *
                             (1.0f + 0.10f * scene_smoothstep(f, 2000.0f, 6000.0f));
         s->ht_hf_taper[k] = scene_smoothstep(f, 2500.0f, 5000.0f);
-        s->ht_warm_lo[k]  = 1.0f - scene_smoothstep(f, 1800.0f, 2800.0f);
-        s->ht_air[k]      = 0.28f * scene_smoothstep(f, 2000.0f, 4000.0f);
+        s->ht_air[k]      = 0.14f * scene_smoothstep(f, 2000.0f, 4000.0f);
         s->same_sign[k] = f <= cfg->same_sign_below_hz;
         s->anc_band[k] = (f >= 600.0f) + (f >= 1900.0f);
         /* per-bin eligibility exponent: gamma_lo below the split when > 0, else gamma (1 = no sharpening) */
@@ -753,7 +752,7 @@ static inline void output_quad(struct scene_state *s, const struct frame_scratch
         const scene_v4 q4 = v4_s(s->ht_warm_q);
         const scene_v4 taper_amt = v4_add(v4_s(0.04f), v4_mul(v4_s(0.11f), q4));
         scene_v4 cr4, ci4, psi, dp4, h_prot_amb, h_prot_air, onset_supp, diff_w, anti_w, h_gate_amb, h_gate_air;
-        scene_v4 ev4, warm_u, side_r, side_i, srcLr, srcLi, srcRr, srcRi;
+        scene_v4 ev4, side_r, side_i, srcLr, srcLi, srcRr, srcRi;
         scene_v4 phHLr, phHLi, phHRr, phHRi, ht_b, ht_air_v, h_scl, hr1, hi1, hr2, hi2;
         v4_ld2_n((const float *)(s->C + k), n, &cr4, &ci4);
         psi = v4_mul(v4_mul(v4_s(2.0f), cr4), inv_p);
@@ -779,26 +778,16 @@ static inline void output_quad(struct scene_state *s, const struct frame_scratch
         onset_supp = v4_min(one, v4_sqrt(v4_div(v4_add(v4_add(pl4, pr4), v4_s(1e-12f)),
                                                 v4_add(v4_add(fpl4, fpr4), v4_s(1e-12f)))));
         diff_w = v4_sub(one, W);
-        /* Guarded warm diffuse sustain canopy (500-2500 Hz): active only on diffuse, non-transient,
-         * non-vocal bins when overall side energy is sparse (q > 0) and mask rows are fresh. */
-        if (s->have_voc && s->mask_conf > 0.0f) {
-            const scene_v4 voc_u = v4_sub(one, commit_smoothstep(ev4, 0.45f, 2.5f));
-            warm_u = v4_mul(v4_mul(v4_ld_n(s->ht_warm_lo + k, n), commit_smoothstep(diff_w, 0.02f, 5.0f)),
-                            v4_mul(v4_mul(onset_supp, onset_supp), v4_mul(voc_u, v4_s(s->mask_conf))));
-        } else {
-            warm_u = zero;
-        }
-        /* Wide / antiphase spatial shimmer gate with extra onset_supp factor (effective o^2 after h_gate_amb)
-         * to keep delayed antiphase direct impulses restrained while preserving sustained shimmer. */
+        /* Both layers use slow/fast power. Wide side gets one more onset factor. */
         anti_w = v4_mul(commit_smoothstep(v4_neg(psi), -0.25f, 1.6666667f), onset_supp);
-        h_gate_amb = v4_mul(v4_mul(h_prot_amb, onset_supp), v4_add(one, v4_mul(v4_mul(v4_s(0.85f), q4), warm_u)));
-        h_gate_air = v4_mul(h_prot_air, onset_supp);
-        side_r = v4_mul(v4_mul(half, v4_sub(Lr, Rr)), v4_mul(v4_s(0.75f), anti_w));
-        side_i = v4_mul(v4_mul(half, v4_sub(Li, Ri)), v4_mul(v4_s(0.75f), anti_w));
+        h_gate_amb = v4_mul(h_prot_amb, v4_mul(onset_supp, onset_supp));
+        h_gate_air = v4_mul(h_prot_air, v4_mul(onset_supp, onset_supp));
+        side_r = v4_mul(v4_mul(half, v4_sub(Lr, Rr)), v4_mul(v4_s(0.70f), anti_w));
+        side_i = v4_mul(v4_mul(half, v4_sub(Li, Ri)), v4_mul(v4_s(0.70f), anti_w));
         ht_b = v4_mul(v4_ld_n(s->ht_hp_base + k, n),
                       v4_sub(one, v4_mul(taper_amt, v4_ld_n(s->ht_hf_taper + k, n))));
         ht_air_v = v4_mul(v4_ld_n(s->ht_air + k, n),
-                          v4_mul(v4_add(v4_s(0.20f), v4_mul(v4_s(0.80f), diff_w)), h_gate_air));
+                          v4_mul(diff_w, h_gate_air));
         srcLr = v4_add(v4_mul(v4_add(ambLr, side_r), h_gate_amb), v4_mul(Lr, ht_air_v));
         srcLi = v4_add(v4_mul(v4_add(ambLi, side_i), h_gate_amb), v4_mul(Li, ht_air_v));
         srcRr = v4_add(v4_mul(v4_sub(ambRr, side_r), h_gate_amb), v4_mul(Rr, ht_air_v));
