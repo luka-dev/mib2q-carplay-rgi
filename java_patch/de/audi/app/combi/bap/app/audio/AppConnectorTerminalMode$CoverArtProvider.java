@@ -49,7 +49,7 @@ class AppConnectorTerminalMode$CoverArtProvider implements IPictureProvider {
             showingPicture = false;
             if (picture != null && !loggedFocusDrop) {
                 loggedFocusDrop = true;
-                com.luka.carplay.framework.Log.i("CoverArt",
+                com.luka.carplay.framework.Log.w("CoverArt",
                     "BAP cover deferred: TerminalMode not in audio focus (entry=" + entryID
                     + " id=" + picture.getId() + ")");
             }

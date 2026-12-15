@@ -540,8 +540,14 @@ static void publish_decoded(uint64_t owner) {
  * whether its metadata arrives before Setup, between chunks, or after the file. */
 static void bind_announced_file(void) {
     int file = track.expected_file;
-    if (file < 0 || track.transfer || !arrivals[file].serial || arrivals[file].bound ||
-        item_epoch - arrivals[file].epoch > 1) return;
+    if (file < 0 || track.transfer || !arrivals[file].serial || arrivals[file].bound) return;
+    if (item_epoch - arrivals[file].epoch > 1) {
+        LOG_WARN(LOG_MODULE,
+                 "cover bind skipped: file=%d stale epoch diff=%llu (item=%llu arrival=%llu)",
+                 file, (unsigned long long)(item_epoch - arrivals[file].epoch),
+                 (unsigned long long)item_epoch, (unsigned long long)arrivals[file].epoch);
+        return;
+    }
     track.transfer = arrivals[file].serial;
     arrivals[file].bound = true;
     if (early_data && early_transfer == track.transfer) {
@@ -815,7 +821,7 @@ static int save_artwork(const uint8_t* data, size_t len, uint32_t generation, ui
     uint8_t* rgb = stbi_load_from_memory(data, (int)len, &src_w, &src_h, &channels, 3);
 
     if (!rgb || src_w <= 0 || src_h <= 0) {
-        LOG_DEBUG(LOG_MODULE, "Image decode failed (len=%zu)", len);
+        LOG_WARN(LOG_MODULE, "Image decode failed (len=%zu)", len);
         if (rgb) stbi_image_free(rgb);
         return 0;
     }
@@ -1065,9 +1071,21 @@ static void handle_recv_stream(const uint8_t* buf, size_t len) {
      * logger. No image/control payload capture or receive-thread file I/O. */
     static uint32_t stats_generation;
     static unsigned stats_reports;
+    static unsigned anom_reports;
     const coverart_stream_stats_t *stats = &g_recv_stream.stats;
     if (stats_generation != generation) {
-        stats_generation = generation; stats_reports = 0;
+        stats_generation = generation; stats_reports = 0; anom_reports = 0;
+    }
+    if (anom_reports < 16 &&
+        (stats->rejected_setups != previous.rejected_setups ||
+         stats->gaps != previous.gaps ||
+         stats->bad_checksum != previous.bad_checksum)) {
+        ++anom_reports;
+        LOG_WARN(LOG_MODULE,
+                 "RX anomaly file=%u op=%02x setup_type=%u rejected=%u gaps=%u checksum=%u pending=%u",
+                 stats->file, stats->op, stats->setup_type,
+                 (unsigned)stats->rejected_setups, (unsigned)stats->gaps,
+                 (unsigned)stats->bad_checksum, (unsigned)g_recv_stream.pending_bytes);
     }
     if (stats_reports < 64 &&
         (stats->setups != previous.setups || stats->starts != previous.starts ||
@@ -1150,7 +1168,19 @@ void coverart_wireless_file(const uint8_t *data,size_t length) {
         pthread_mutex_unlock(&recv_mutex);coverart_callback_leave();return;
     }
     uint8_t *image=NULL;size_t size=0;
+    uint32_t prev_rejected = g_recv_stream.stats.rejected_setups;
     coverart_stream_file(&g_recv_stream,data,length,&image,&size);
+    if (g_recv_stream.stats.rejected_setups != prev_rejected) {
+        static unsigned wl_reject_logs = 0;
+        if (wl_reject_logs < 16) {
+            ++wl_reject_logs;
+            LOG_WARN(LOG_MODULE,
+                     "wireless FileTransfer rejected file=%u op=%02x setup_len=%u setup_type=%u total_rejected=%u",
+                     g_recv_stream.stats.file, g_recv_stream.stats.op,
+                     g_recv_stream.stats.setup_len, g_recv_stream.stats.setup_type,
+                     (unsigned)g_recv_stream.stats.rejected_setups);
+        }
+    }
     if (image) enqueue_complete_image(image, size);
     pthread_mutex_unlock(&recv_mutex);coverart_callback_leave();
 }

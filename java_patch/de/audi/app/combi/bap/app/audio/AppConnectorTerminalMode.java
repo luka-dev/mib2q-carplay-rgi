@@ -27,6 +27,7 @@ public class AppConnectorTerminalMode extends AbstractAppConnectorAudio implemen
          * through a small mux instead.  Direct push below remains the fallback if a variant hides
          * the provider map from reflection. */
         if (!CoverArtProviderMux.install(combimoduleaudio.getPictureManager(), this.pictureProvider)) {
+            com.luka.carplay.framework.Log.w("CoverArt", "cover-art mux unavailable; direct push only");
             this.logChannel.log(100000, "[AppConnectorTerminalMode] cover-art mux unavailable; direct push only");
         }
         combimoduleaudio.getPictureManager().setNotification(0);

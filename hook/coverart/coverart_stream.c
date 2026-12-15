@@ -69,13 +69,15 @@ static int image_signature(const uint8_t *p, size_t len)
            (len >= sizeof(png) && !memcmp(p, png, sizeof(png)));
 }
 
-static void make_file_room(coverart_stream_t *s)
+static void make_file_room(coverart_stream_t *s, uint16_t setup_type)
 {
+    const int want_icon = (setup_type == FILE_APPLINK_ICON);
     unsigned i, count = 0, oldest = 0;
     uint32_t age = 0;
     for (i = 0; i < 256; ++i) {
         coverart_file_t *f = &s->files[i];
         if (!f->started) continue;
+        if ((f->setup_type == FILE_APPLINK_ICON) != want_icon) continue;
         ++count;
         if (s->order - f->order >= age) {
             age = s->order - f->order;
@@ -158,7 +160,7 @@ static void file_payload(coverart_stream_t *s, uint8_t session,
             f->transfer = s->begin_transfer(s->stats.file);
         ++s->stats.starts;
         free(f->data); f->data = NULL; f->len = f->cap = 0; f->started = 0;
-        make_file_room(s);
+        make_file_room(s, f->setup_type);
         f->started = 1;
         f->order = ++s->order;
     } else if (!f->started) {
