@@ -27,7 +27,7 @@ def main():
     # Standalone acceptance must not pair a current source snapshot with an
     # older prebuilt hook. The main hook is deterministic; unchanged private
     # pairing primitives keep their separately verified build cache.
-    subprocess.run(['bash','scripts/build_hook_wireless.sh'],cwd=q.REPO,check=True)
+    subprocess.run(['bash','scripts/build_hook.sh'],cwd=q.REPO,check=True)
     q.build_guest_and_ifs(stage2=True,service_manager=True,vehicle_providers=True,
                          carplay_coded=True,rcc_fec_fixture=True,integrated=True)
     changed=[name for name,digest in sources.items() if hashlib.sha256((q.REPO/name).read_bytes()).hexdigest()!=digest]

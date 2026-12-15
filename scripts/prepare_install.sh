@@ -14,9 +14,8 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# The release always builds the full feature set with normal logging. Direct
-# hook and lab builds keep their own profiles.
-export HOOK_AUDIO=1 HOOK_WIRELESS=1 LOG=1
+# The release always builds the unified hook with normal logging and no lab/trace modes.
+export LOG=1
 export AUDIO_STATE_TRACE=0 ALTSCREEN_PACE_TRACE=0 LOG_RGD_PACKET_RAW=0
 export WIRELESS_ALT_QEMU=0 HTTP210_LAB=0
 

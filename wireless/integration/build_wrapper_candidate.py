@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prepare a review-only wrapper with dio ownership and one DIO preload.
 
-The receiver bridge is compiled into libcarplay_hook.so (HOOK_WIRELESS=1), so
+The receiver bridge is compiled into the unified libcarplay_hook.so, so
 wired and wireless dio_manager preload exactly one library. The wrapper only
 selects the transport: the owner helper exports CARPLAY_DIO_OWNER_MODE, and the
 hook keeps every wireless part inert unless that mode is "wireless".

@@ -35,9 +35,7 @@
 #include "media_transport.h"
 #include "../framework/logging.h"
 #include "../framework/state_trace.h"
-#if HOOK_WIRELESS
 #include "../framework/http210_seams.h"
-#endif
 
 #include <dlfcn.h>
 #include <limits.h>
@@ -462,10 +460,8 @@ typedef uint32_t (*fn_fmt_to_asbd_t)(uint64_t /*fmt*/, uint32_t * /*asbd*/, uint
 
 HOOK_EXPORT uint32_t AirPlayAudioFormatToASBD(uint64_t fmt, uint32_t *asbd, uint32_t *bits_out)
 {
-#if HOOK_WIRELESS
     extern int cp_wireless_audio_asbd(uint64_t,uint32_t *,uint32_t *);
     if (cp_wireless_audio_asbd(fmt,asbd,bits_out)) return 0;
-#endif
     /* PROBE (always): the phone's NEGOTIATED format arrives here during SETUP/_UpdateStreams. This is
      * the decisive line — it says exactly what iOS chose. A bit50/53 here = Dolby Atmos bitstream (we
      * must decode, not PCM). A bit44/etc = multichannel PCM (our path works). NOTE: if the phone picks
@@ -10097,7 +10093,6 @@ static int spa103_install_buffered_dispatcher(void)
         goto done;
     }
     if (*callbackSlot != (void *)(imageBase + profile->httpProcessVA)) {
-#if HOOK_WIRELESS
         /* Keep pairing/authentication and SETUP normalization outermost.
          * This framework API accepts only its own router with this exact
          * fingerprinted stock fallback. Never wrap an unknown callback. */
@@ -10109,7 +10104,6 @@ static int spa103_install_buffered_dispatcher(void)
             installed=1;
             goto done;
         }
-#endif
         LOG_ERROR(LOG_MODULE,
                   "buffer103: HTTPServer request slot mismatch actual=%p expected=%p; refusing patch",
                   *callbackSlot, (void *)(imageBase + profile->httpProcessVA));

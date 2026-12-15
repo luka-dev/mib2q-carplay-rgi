@@ -137,9 +137,9 @@ def main() -> None:
     parser.add_argument('--output', type=Path, default=OUT)
     args = parser.parse_args()
     # Fix the production profile explicitly; do not inherit experimental build flags.
-    env = dict(os.environ, HOOK_AUDIO='1', AUDIO_STATE_TRACE='0', ALTSCREEN_PACE_TRACE='0',
+    env = dict(os.environ, AUDIO_STATE_TRACE='0', ALTSCREEN_PACE_TRACE='0',
                LOG_RGD_PACKET_RAW='0', WIRELESS_ALT_QEMU='0', PROT_BUILD='0', QNX_TOOLCHAIN_VARIANT='latest')
-    subprocess.run(['bash', 'scripts/build_hook_wireless.sh'], cwd=REPO, env=env, check=True)
+    subprocess.run(['bash', 'scripts/build_hook.sh'], cwd=REPO, env=env, check=True)
     run('python3', 'wireless/graft/build_offline.py')
     run('python3', 'wireless/firewall/build_offline.py')
     run('python3', 'wireless/integration/build_stock210_review.py')

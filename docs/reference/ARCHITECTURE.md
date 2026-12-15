@@ -63,7 +63,7 @@ See [current audio runtime](../audio/STEREO_TO_5_1_UPMIX.md), [amplifier compati
 
 ## ⚙️ Native hook: a module table over framework seams
 
-[hook/main.c](../../hook/main.c) registers optional `wireless` first, then `rgd`, `coverart`, `applinks`, `altscreen`, `telephony`, `vehicle`, `media_nav`, optional `cursor-pinch` / `cursor-overlay`, `decoder_optimize`, and `audio` plus `upmix_level` when `HOOK_AUDIO=1`. The framework never names a module. It registers the table in order through one `pthread_once` at the **first real Cinemo boundary** (`hook/framework/hook_framework.c`) and logs one WARN, `lazy runtime init complete (constructor-free; first Cinemo boundary)`. It tears the table down in reverse from its destructor. There is no ELF constructor, and the build enforces that ([Build System](../build-and-deploy/BUILD_SYSTEM.md)). **[code]**
+[hook/main.c](../../hook/main.c) registers `wireless` first, then `rgd`, `coverart`, `applinks`, `altscreen`, `telephony`, `vehicle`, `dest`, `media_nav`, `cursor-pinch` / `cursor-overlay`, `decoder_optimize`, `audio` and `upmix_level`. The framework never names a module. It registers the table in order through one `pthread_once` at the **first real Cinemo boundary** (`hook/framework/hook_framework.c`) and logs one WARN, `lazy runtime init complete (constructor-free; first Cinemo boundary)`. It tears the table down in reverse from its destructor. There is no ELF constructor, and the build enforces that ([Build System](../build-and-deploy/BUILD_SYSTEM.md)). **[code]**
 
 Each module declares its needs in one `hook_module_def_t` next to its code (`hook/framework/hook_framework.h`):
 

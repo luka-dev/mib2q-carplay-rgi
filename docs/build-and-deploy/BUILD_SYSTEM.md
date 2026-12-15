@@ -37,7 +37,7 @@ The BSP client libraries (`libscreen`, `libEGL`, `libGLESv2`, `libOmxCore`) expo
 | `Makefile` | — | — | Convenience entrypoint (`make build`, `make pack`, `make hook`, `make java`, `make renderers`, `make wireless`, `make test`, `make test-fast`). |
 | `scripts/prepare_install.sh [--no-build]` | Java, renderers, wireless stack, audio and installer payloads | `build/install_<stamp>.zip`, `build/uninstall_<stamp>.zip`, `build/logging_<stamp>.zip` (staged under `build/release/`) | Unified release package (`mod/` directly at each ZIP root). Pass `--no-build` to re-verify and repack existing outputs. |
 | `scripts/build_wireless.sh` | Wireless components and the shared hook | Wireless daemon, SI adapter, launcher, helpers and unified hook under their respective build directories | The unified hook and APAC library are written to `build/wireless/`. |
-| `scripts/build_hook.sh` | `hook/`, `apac_decoder/`, `wireless/receiver_bridge/` | `build/wireless/libcarplay_hook.so` (+ `libcarplay_apac.so`) | Unified wired + wireless + audio hook build (`HOOK_WIRELESS=1` by default; `scripts/build_hook_wireless.sh` is an alias). Set `HOOK_WIRELESS=0` for a wired-only dev build in `build/unprotected/`. |
+| `scripts/build_hook.sh` | `hook/`, `apac_decoder/`, `wireless/receiver_bridge/` | `build/wireless/libcarplay_hook.so` (+ `libcarplay_apac.so`) | Unified wired + wireless + audio + APAC hook build (always compiles the full feature set; wireless paths stay inert unless `CARPLAY_DIO_OWNER_MODE=wireless`). |
 | `scripts/build_hook_common.sh` | — | — | The one shared compile+verify core, `carplay_build_hook()`, sourced by `scripts/build_hook.sh`. |
 | `scripts/build_java.sh` | `java_patch/` (+ `java_patch_cn/*.patch`) + `java_resources/` | `build/carplay_hook.jar` (US/EU) + `build/carplay_hook_cn.jar` (CN), each with a `-build.json` receipt | Targets Foundation 1.1 with `-source 1.4 -target 1.4`. It takes no arguments. |
 | `scripts/build_renderers.sh [grid]` | `maneuver_render/`, `altscreen_render/`, `common/` | `build/maneuver_render`, `build/altscreen_render` (+ `build/libmaneuver_scene.a`) | The `grid` argument adds `-DCR_DEBUG_GRID` to the maneuver build. |
@@ -64,7 +64,7 @@ flowchart TB
 
   subgraph verify_stage [ABI-safety verify]
     hook_checks["hook asserts 1 to 6"]
-    apac_checks["APAC asserts if HOOK_AUDIO=1"]
+    apac_checks["APAC asserts"]
     markers["trace marker strings"]
   end
 
@@ -99,11 +99,11 @@ Each assert is there because breaking it makes the `.so` crash or fail to load o
 | No undefined `_Znw` / `_Zna` / `_ZdlPv` / `_ZdaPv` / `__cxa_guard` / `_ZSt` / `_ZNSt` | Nothing from the C++ runtime or STL, and no static-init guards. |
 | No `libstdc++` in `DT_NEEDED` | The unit's image does not carry it. |
 | No `libcarplay_apac` in `DT_NEEDED` | The codec must stay `dlopen`-only, never a hard dependency. |
-| QSA bridge exports: exactly 5 with audio, 0 without | `snd_pcm_{open_name,plugin_params,plugin_setup,plugin_write,close}` must match `HOOK_AUDIO`. |
+| QSA bridge exports: exactly 5 | `snd_pcm_{open_name,plugin_params,plugin_setup,plugin_write,close}` must all be exported. |
 | HID exports | Normal builds export `HIDDevicePostReport` for multitouch. State-trace builds also export `HIDRemotePlaybackFillReport`. |
-| Exact export allowlist | The verifier filters the [export map](../../hook/carplay_hook.exports.map) for the selected audio, wireless and trace flags, then compares it with the symbols defined in the built library. A missing or extra export fails the build. |
+| Exact export allowlist | The verifier compares the [export map](../../hook/carplay_hook.exports.map) (minus `HIDRemotePlaybackFillReport` on non-trace builds) with the symbols defined in the built library. A missing or extra export fails the build. |
 | `.init_array` size `000004` and no `*_module_(init\|fini)` | Only the compiler's own entry is allowed. Eager module constructors used to call `pthread_create` while the QNX loader lock was held, so cold start depended on scheduler timing and could deadlock. |
-| APAC: emutls, exceptions/RTTI, STL, `libstdc++` and `.init_array` checks repeated, plus exactly one `spa_apac_codec_get_api` export | Loading the codec with `dlopen` must not bring back the hazards removed from the hook. This is skipped for `HOOK_AUDIO=0`. |
+| APAC: emutls, exceptions/RTTI, STL, `libstdc++` and `.init_array` checks repeated, plus exactly one `spa_apac_codec_get_api` export | Loading the codec with `dlopen` must not bring back the hazards removed from the hook. |
 | Marker strings | `AUDIO_STATE_TRACE=1` must contain `IAP_NOW_PLAYING_START`, and `ALTSCREEN_PACE_TRACE=1` must contain `111 pace gen=`. |
 
 <details>
@@ -117,7 +117,6 @@ All of these are validated as `0`/`1` in `build_hook_common.sh:54-66`, except th
 
 | Flag | Default | Effect |
 |---|---|---|
-| `HOOK_AUDIO` | `1` | `0` removes the type-103 audio path at compile time (`-DHOOK_AUDIO=0`): the `hook/audio/*` sources and the QSA/AirPlay audio interposers are left out, and `libcarplay_apac.so` is not built. A codec left in the output directory by an earlier audio build is removed. `AUDIO_SPATIAL=0` only disables type 103 at runtime; `HOOK_AUDIO=0` takes it out of the binary. |
 | `AUDIO_STATE_TRACE` | `0` | `1` sets `-DENABLE_STATE_TRACE=1`, a compact lifecycle trace; like `ALTSCREEN_PACE_TRACE=1` it compiles the normal hook log out (`-DENABLE_LOGGING=0`). It adds the trace-only HID export and checks the trace markers after the build. |
 | `ALTSCREEN_PACE_TRACE` | `0` | `1` sets `-DENABLE_ALTSCREEN_PACE_TRACE=1`, a stream-111 pacing trace. The markers are checked after the build. |
 | `LOG_RGD_PACKET_RAW` | `0` | `1` sets `-DRGD_TRACE_RAW_FULL=1`, which logs raw RGD packets. Not with a trace build. |

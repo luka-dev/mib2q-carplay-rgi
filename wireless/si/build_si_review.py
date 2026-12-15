@@ -49,7 +49,7 @@ def main():
     run('python3','wireless/si/test_si_stage2.py')
     run('python3','wireless/si/qemu_stage1.py','--stage2','--timeout','100',
         '--workdir',OUT/'qemu-acceptance')
-    run('bash','scripts/build_hook_wireless.sh')
+    run('bash','scripts/build_hook.sh')
     run('bash','scripts/build_java.sh')
     run('python3','wireless/graft/build_offline.py')
     run('python3','wireless/receiver_bridge/build_offline.py','--receiver','stock210','--property-handoff')

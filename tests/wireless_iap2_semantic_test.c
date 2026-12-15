@@ -1,6 +1,5 @@
 /* Real framework boundary and file parser. Module callbacks stand in for
  * their independently tested RGI/vehicle/decoder consumers. No USB framing. */
-#define HOOK_WIRELESS 1
 #define ENABLE_LOGGING 0
 #include "../hook/framework/hook_framework.c"
 #include "../hook/coverart/coverart_stream.h"

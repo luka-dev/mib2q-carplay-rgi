@@ -23,6 +23,19 @@ static int test_cond_wait(pthread_cond_t *, pthread_mutex_t *);
 #undef pthread_mutex_lock
 #undef pthread_cond_wait
 
+int cp_wireless_audio_asbd(uint64_t fmt, uint32_t *asbd, uint32_t *bits_out)
+{
+    (void)fmt; (void)asbd; (void)bits_out;
+    return 0;
+}
+
+int hook_http210_set_request_fallback(void *router, void *expected_stock,
+                                      int (*fallback)(void *, void *))
+{
+    (void)router; (void)expected_stock; (void)fallback;
+    return 0;
+}
+
 static int allocation_fail, params_failures, readback_bad, nonblock_fail;
 static int native_writes, params_calls, cancelled_write, short_error, probe_during_params;
 static snd_pcm_t media_device = { 1 }, phone_device = { 2 }, mic_device = { 3 };

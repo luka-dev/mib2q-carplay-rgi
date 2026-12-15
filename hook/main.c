@@ -24,23 +24,11 @@
 #include "destination/dest_hook.h"
 #include "media/media_nav_hook.h"
 #include "decoder_optimize/decoder_optimize_hook.h"
-#if HOOK_WIRELESS
 #include "wireless/wireless_hook.h"
-#endif
-/* HOOK_AUDIO=0 (scripts/build_hook.sh HOOK_AUDIO=0) leaves the type-103 audio
- * module and its QSA/AirPlay audio interposers out of the build entirely:
- * stock CarPlay audio, no libcarplay_apac.so. */
-#ifndef HOOK_AUDIO
-#define HOOK_AUDIO 1
-#endif
-#if HOOK_AUDIO
 #include "audio/audio_hook.h"
-#endif
 
 const hook_module_def_t* const hook_module_table[] = {
-#if HOOK_WIRELESS
     &wireless_module_def,
-#endif
     &rgd_module_def,
     &coverart_module_def,
     &applinks_module_def,
@@ -54,10 +42,8 @@ const hook_module_def_t* const hook_module_table[] = {
     &cursor_overlay_module,
 #endif
     &decoder_optimize_module_def,
-#if HOOK_AUDIO
     &audio_module_def,
     &upmix_level_module_def,
-#endif
 };
 
 const size_t hook_module_table_count =

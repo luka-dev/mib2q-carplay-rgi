@@ -69,7 +69,7 @@ def _run(streams=False):
         (OUT/'wireless_audio_aac_vectors.h').write_text(header)
         subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-i',str(OUT/'vectors.aac'),
             '-f','s16le','-acodec','pcm_s16le','-y',str(OUT/'reference.pcm')],check=True)
-        capture.docker(OUT,cc,*flags,'-fPIC','-shared','-DHOOK_AUDIO=1','-DENABLE_LOGGING=0','-DSPA_AAC_TRACE',
+        capture.docker(OUT,cc,*flags,'-fPIC','-shared','-DENABLE_LOGGING=0','-DSPA_AAC_TRACE',
             project+'hook/wireless/audio_stream.c',project+'hook/wireless/advertisement.c',*sources,
             '-lm','-o','/work/libwireless_audio_probe.so')
         capture.docker(OUT,cc,*flags,'-I/work',project+'tests/carplay_lab/qnx/wireless_audio_stream_probe.c',

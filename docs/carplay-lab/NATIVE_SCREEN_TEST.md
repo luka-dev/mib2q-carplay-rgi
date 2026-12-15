@@ -258,14 +258,14 @@ enough to establish a working legacy session on this prepared iOS build.
 
 The separate `WIRELESS_ALT_QEMU=1` build adds an authenticated stream-111
 receiver to the working paired path. The build script allows it only with
-`HOOK_WIRELESS=1` and output directory `build/wireless-alt-qemu`. The default
+output directory `build/wireless-alt-qemu`. The default
 and shipping hook retain their wireless AltScreen suppression. This is an
 experiment, not a deployment configuration.
 
 ```sh
 bash -c 'source scripts/build_hook_common.sh; \
-  OUTDIR_REL=build/wireless-alt-qemu HOOK_WIRELESS=1 HOOK_AUDIO=0 \
-  WIRELESS_ALT_QEMU=1 QNX_TOOLCHAIN_VARIANT=8.5 carplay_build_hook'
+  OUTDIR_REL=build/wireless-alt-qemu \
+  WIRELESS_ALT_QEMU=1 carplay_build_hook'
 python3 tests/carplay_lab/legacy_ios/qnx_network.py build \
   --pairing --media --software-mfi --request-ui --request-ui-music \
   --capture-video --paired-altscreen

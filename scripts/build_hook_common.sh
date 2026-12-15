@@ -1,11 +1,12 @@
 #!/bin/bash
-# Shared compile+verify core for the CarPlay hook, sourced by the build entrypoints:
-#   build_hook.sh            -> build into build/unprotected/
+# Shared compile+verify core for the unified CarPlay hook (wired + wireless +
+# audio + APAC), sourced by scripts/build_hook.sh:
+#   build_hook.sh            -> build into build/wireless/
 #
 # The caller sets, then calls carplay_build_hook:
-#   OUTDIR_REL   (required)  output dir relative to the repo root, e.g. build/unprotected
+#   OUTDIR_REL   (required)  output dir relative to the repo root, e.g. build/wireless
 # It also honors: QNX_TOOLCHAIN_VARIANT,
-# HOOK_AUDIO, AUDIO_STATE_TRACE, ALTSCREEN_PACE_TRACE, LOG_RGD_PACKET_RAW.
+# AUDIO_STATE_TRACE, ALTSCREEN_PACE_TRACE, LOG_RGD_PACKET_RAW.
 # On success it sets OUT and APAC_OUT (absolute paths) for the caller.
 #
 # THE APAC DECODER ships as optional <OUTDIR>/libcarplay_apac.so, dlopen'd only
@@ -39,28 +40,22 @@ carplay_build_hook() {
   local LOG_RGD_PACKET_RAW="${LOG_RGD_PACKET_RAW:-0}"
   local AUDIO_STATE_TRACE="${AUDIO_STATE_TRACE:-0}"
   local ALTSCREEN_PACE_TRACE="${ALTSCREEN_PACE_TRACE:-0}"
-  # HOOK_AUDIO=0 builds the hook without the type-103 audio module (stock CarPlay
-  # audio; no QSA/AirPlay audio interposers, no libcarplay_apac.so).
-  local HOOK_AUDIO="${HOOK_AUDIO:-1}"
-  local HOOK_WIRELESS="${HOOK_WIRELESS:-0}"
   local WIRELESS_ALT_QEMU="${WIRELESS_ALT_QEMU:-0}"
   local HTTP210_LAB="${HTTP210_LAB:-0}"
   [[ "$HTTP210_LAB" == "0" || "$HTTP210_LAB" == "1" ]] || { echo "Invalid HTTP210_LAB (0|1)"; return 1; }
   if [ "$HTTP210_LAB" = "1" ]; then
-      [ "$HOOK_WIRELESS" = "1" ] || { echo "HTTP210_LAB requires HOOK_WIRELESS=1"; return 1; }
       case "$OUTDIR_REL" in build/wireless-validation-*/hook-spatial-lab) ;; *) echo "HTTP210_LAB requires an isolated hook-spatial-lab output"; return 1 ;; esac
   fi
-  # There is one production image: logging compiled in, WARN only, and every runtime
-  # diagnostic behind carplay_verbose (log_verbose()).  The old LOG=0 variant is gone.
+  # There is one unified production image: wired + wireless + audio/APAC compiled
+  # in, WARN logging always on, and runtime diagnostics behind carplay_verbose.
   [ "${LOG:-}" = 0 ] && { echo "LOG=0 is gone: the hook always logs WARN; touch carplay_verbose for diagnostics"; return 1; }
+  [ "${HOOK_AUDIO:-}" = 0 ] && { echo "HOOK_AUDIO=0 is gone: audio + APAC are always compiled in (use AUDIO_SPATIAL=0 at runtime)"; return 1; }
+  [ "${HOOK_WIRELESS:-}" = 0 ] && { echo "HOOK_WIRELESS=0 is gone: the hook is always unified wired + wireless (inert unless CARPLAY_DIO_OWNER_MODE=wireless)"; return 1; }
   [[ "$LOG_RGD_PACKET_RAW" == "0" || "$LOG_RGD_PACKET_RAW" == "1" ]] || { echo "Invalid LOG_RGD_PACKET_RAW"; return 1; }
   [[ "$AUDIO_STATE_TRACE" == "0" || "$AUDIO_STATE_TRACE" == "1" ]] || { echo "Invalid AUDIO_STATE_TRACE=$AUDIO_STATE_TRACE (0|1)"; return 1; }
   [[ "$ALTSCREEN_PACE_TRACE" == "0" || "$ALTSCREEN_PACE_TRACE" == "1" ]] || { echo "Invalid ALTSCREEN_PACE_TRACE=$ALTSCREEN_PACE_TRACE (0|1)"; return 1; }
-  [[ "$HOOK_AUDIO" == "0" || "$HOOK_AUDIO" == "1" ]] || { echo "Invalid HOOK_AUDIO=$HOOK_AUDIO (0|1)"; return 1; }
-  [[ "$HOOK_WIRELESS" == "0" || "$HOOK_WIRELESS" == "1" ]] || { echo "Invalid HOOK_WIRELESS=$HOOK_WIRELESS (0|1)"; return 1; }
   [[ "$WIRELESS_ALT_QEMU" == "0" || "$WIRELESS_ALT_QEMU" == "1" ]] || { echo "Invalid WIRELESS_ALT_QEMU (0|1)"; return 1; }
   if [ "$WIRELESS_ALT_QEMU" = "1" ]; then
-      [ "$HOOK_WIRELESS" = "1" ] || { echo "WIRELESS_ALT_QEMU requires HOOK_WIRELESS=1"; return 1; }
       case "$OUTDIR_REL" in build/wireless-alt-qemu) ;; *) echo "WIRELESS_ALT_QEMU must use build/wireless-alt-qemu"; return 1 ;; esac
   fi
   # A trace build writes only its compact ledger, so the normal hook log is compiled out.
@@ -76,22 +71,14 @@ carplay_build_hook() {
   HOOK_BUILD_ID="$(printf '%s-%s%s' "$BUILD_STAMP" "$GIT_REV" "$GIT_DIRTY" | tr -cd 'A-Za-z0-9._-')"
 
   local CFLAGS_EXTRA="-D__QNX__ -mfpu=neon -mfloat-abi=softfp"
-  CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_WIRELESS=$HOOK_WIRELESS -DHOOK_TOUCH_CURSOR=1 -DCARPLAY_BUILD_STAMP=$HOOK_BUILD_ID -I/src/toolchain/qnx65-abi/include"
+  CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_TOUCH_CURSOR=1 -DCARPLAY_WIRELESS_ALT=1 -DCARPLAY_BUILD_STAMP=$HOOK_BUILD_ID -I/src/toolchain/qnx65-abi/include"
   local CURSOR_SRC="touch_cursor/pinch.c touch_cursor/cursor_overlay.c"
   [ "$HTTP210_LAB" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_HTTP210_LAB=1"
   [ "$WIRELESS_ALT_QEMU" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DCARPLAY_WIRELESS_ALT_QEMU=1"
-  if [ "$HOOK_WIRELESS" = "1" ]; then
-      CFLAGS_EXTRA="$CFLAGS_EXTRA -DCARPLAY_WIRELESS_ALT=1"
-      QNX_TOOLCHAIN_VARIANT="$QNX_TOOLCHAIN_VARIANT" python3 "$PROJECT_DIR/hook/wireless/build_pairing.py" || return 1
-      QNX_TOOLCHAIN_VARIANT="$QNX_TOOLCHAIN_VARIANT" python3 "$PROJECT_DIR/hook/wireless/build_opus.py" || return 1
-      cp "$PROJECT_DIR/build/wireless-codecs/opus-1.5.2/COPYING" "$PROJECT_DIR/$OUTDIR_REL/opus-LICENSE.txt" || return 1
-  fi
-  if [ "$HOOK_AUDIO" == "0" ]; then
-      CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_AUDIO=0"
-      echo "Type-103 audio module EXCLUDED (stock CarPlay audio, no libcarplay_apac.so)"
-  else
-      echo "Stereo upmix renderer: scene"
-  fi
+  QNX_TOOLCHAIN_VARIANT="$QNX_TOOLCHAIN_VARIANT" python3 "$PROJECT_DIR/hook/wireless/build_pairing.py" || return 1
+  QNX_TOOLCHAIN_VARIANT="$QNX_TOOLCHAIN_VARIANT" python3 "$PROJECT_DIR/hook/wireless/build_opus.py" || return 1
+  cp "$PROJECT_DIR/build/wireless-codecs/opus-1.5.2/COPYING" "$PROJECT_DIR/$OUTDIR_REL/opus-LICENSE.txt" || return 1
+  echo "Stereo upmix renderer: scene"
   [ "$TRACE_ONLY" == "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DENABLE_LOGGING=0" && echo "Trace build: normal hook log compiled out"
   [ "$AUDIO_STATE_TRACE" == "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DENABLE_STATE_TRACE=1" && echo "Compact lifecycle trace ENABLED"
   [ "$ALTSCREEN_PACE_TRACE" == "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DENABLE_ALTSCREEN_PACE_TRACE=1" && echo "Stream-111 pacing trace ENABLED (no media capture)"
@@ -131,11 +118,8 @@ carplay_build_hook() {
     OUTD=/src/$OUTDIR_REL
     mkdir -p $OUTD
 
-    HOOK_AUDIO='"$HOOK_AUDIO"'
-    HOOK_WIRELESS='"$HOOK_WIRELESS"'
     EXTRA_OBJS=""; EXTRA_CC=""
 
-    if [ "$HOOK_AUDIO" = "1" ]; then
     # The APAC decoder port and its C shim.  The flag set comes from
     # scripts/apac_flags.sh, which apac_decoder/bench/build_qnx_bench.sh sources
     # too - a benchmark compiled with drifted flags reports headroom for a binary
@@ -151,42 +135,34 @@ carplay_build_hook() {
     # contract with libcarplay_hook.so.
     $CC -shared -fPIC -O2 $OBJ/cxx_*.o $EXTRA_OBJS -o $OUTD/libcarplay_apac.so \
         -Wl,--gc-sections -Wl,-soname,libcarplay_apac.so -lm
-    fi
 
     cd /src/hook
     SRCS="framework/logging.c framework/state_trace.c framework/signal_guard.c framework/bus.c framework/iap2_protocol.c framework/hook_framework.c \
-          framework/airplay_seams.c \
+          framework/airplay_seams.c framework/http210_seams.c \
           routeguidance/rgd_tlv.c routeguidance/rgd_hook.c \
           coverart/jpeg_safety.c coverart/coverart_stream.c coverart/coverart_hook.c \
           applinks/applinks_hook.c \
           altscreen/altscreen_av.c altscreen/altscreen_hook.c telephony/tel_hook.c vehicle/vehicle_hook.c \
           destination/dest_hook.c \
-          media/media_nav_hook.c decoder_optimize/decoder_optimize_hook.c main.c"
-    AUDIO_SRCS="audio/spatial_downmix.c audio/apap_crypto.c audio/apap_lifecycle.c \
-          audio/apac_codec_loader.c audio/aac_bridge.c audio/audio_hook.c audio/upmix_level.c"
-    HOOK_CFLAGS="-fPIC -O2 -std=gnu99 -fvisibility=hidden -fdata-sections -ffunction-sections '"$CFLAGS_EXTRA"' $EXTRA_CC -I. -I/src/apac_decoder/include"
+          media/media_nav_hook.c decoder_optimize/decoder_optimize_hook.c main.c \
+          audio/spatial_downmix.c audio/apap_crypto.c audio/apap_lifecycle.c \
+          audio/apac_codec_loader.c audio/aac_bridge.c audio/audio_hook.c audio/upmix_level.c \
+          wireless/stock210_abi.c wireless/wireless_hook.c wireless/media.c wireless/mainhigh_control.c \
+          wireless/iap_channel.c wireless/advertisement.c wireless/audio_codec.c wireless/audio_queue.c \
+          wireless/audio_stream.c wireless/mfi_file.c ../wireless/daemon/src/file_mfi.c \
+          wireless/dio_bridge_capture.c wireless/dio_bridge_control.c wireless/dio_bridge_property.c \
+          wireless/dio_bridge_si_transport.c wireless/dio_bridge_now_playing.c \
+          wireless/dio_bridge_si_state.c wireless/dio_bridge_si_location.c"
+    HOOK_CFLAGS="-fPIC -O2 -std=gnu99 -fvisibility=hidden -fdata-sections -ffunction-sections '"$CFLAGS_EXTRA"' $EXTRA_CC -I. -I/src/apac_decoder/include -I/src/wireless/daemon/src -I/src/build/wireless-codecs/opus-1.5.2/include"
     SRCS="$SRCS '"$CURSOR_SRC"'"
+    WIRELESS_LIB="/src/build/wireless-sdk/libwireless_pairing.a /src/build/wireless-codecs/opus-qnx/.libs/libopus.a -lbacktrace"
     DSP_OBJS=""
-    WIRELESS_LIB=""
-    if [ "$HOOK_WIRELESS" = "1" ]; then
-        SRCS="$SRCS framework/http210_seams.c wireless/stock210_abi.c wireless/wireless_hook.c wireless/media.c wireless/mainhigh_control.c wireless/iap_channel.c wireless/advertisement.c wireless/audio_codec.c wireless/audio_queue.c wireless/audio_stream.c wireless/mfi_file.c ../wireless/daemon/src/file_mfi.c"
-        HOOK_CFLAGS="$HOOK_CFLAGS -I/src/wireless/daemon/src"
-        # The former libdio_receiver_bridge.so (stock210 production profile):
-        # one wrapper per wireless/receiver_bridge source, see dio_bridge_profile.h.
-        SRCS="$SRCS wireless/dio_bridge_capture.c wireless/dio_bridge_control.c wireless/dio_bridge_property.c wireless/dio_bridge_si_transport.c wireless/dio_bridge_now_playing.c wireless/dio_bridge_si_state.c wireless/dio_bridge_si_location.c"
-        HOOK_CFLAGS="$HOOK_CFLAGS -I/src/build/wireless-codecs/opus-1.5.2/include"
-        WIRELESS_LIB="/src/build/wireless-sdk/libwireless_pairing.a /src/build/wireless-codecs/opus-qnx/.libs/libopus.a -lbacktrace"
-        [ "$HOOK_AUDIO" = "1" ] || SRCS="$SRCS audio/aac_bridge.c"
-    fi
-    if [ "$HOOK_AUDIO" = "1" ]; then
-        SRCS="$SRCS $AUDIO_SRCS"
-        # The upmix DSP gets its own optimisation flags (scripts/apac_flags.sh).
-        for f in '"$UPMIX_DSP_SRCS"'; do
-            o=$OBJ/dsp_$(basename "$f" .c).o
-            $CC $HOOK_CFLAGS '"$UPMIX_DSP_CFLAGS"' -c "$f" -o "$o"
-            DSP_OBJS="$DSP_OBJS $o"
-        done
-    fi
+    # The upmix DSP gets its own optimisation flags (scripts/apac_flags.sh).
+    for f in '"$UPMIX_DSP_SRCS"'; do
+        o=$OBJ/dsp_$(basename "$f" .c).o
+        $CC $HOOK_CFLAGS '"$UPMIX_DSP_CFLAGS"' -c "$f" -o "$o"
+        DSP_OBJS="$DSP_OBJS $o"
+    done
     $CC -shared $HOOK_CFLAGS $SRCS $DSP_OBJS $EXTRA_OBJS $WIRELESS_LIB \
         -o $OUTD/libcarplay_hook.so -Wl,--gc-sections \
         -Wl,--version-script=/src/hook/carplay_hook.exports.map \
@@ -216,11 +192,7 @@ carplay_build_hook() {
     n=$($READELF -d $SO | grep -c libcarplay_apac || true)
     [ "$n" = "0" ] || fail "the hook has a hard dependency on libcarplay_apac"
     n=$($NM -D $SO | grep -cE " T snd_pcm_(open_name|plugin_params|plugin_setup|plugin_write|close)$" || true)
-    if [ "$HOOK_AUDIO" = "1" ]; then
-        [ "$n" = "5" ] || fail "QSA bridge exports=$n (expected open/params/setup/write/close)"
-    else
-        [ "$n" = "0" ] || fail "audio-less build still exports $n QSA symbols"
-    fi
+    [ "$n" = "5" ] || fail "QSA bridge exports=$n (expected open/params/setup/write/close)"
     n=$($NM -D $SO | grep -cE " T HID(RemotePlaybackFillReport|DevicePostReport)$" || true)
     if [ "$TRACE_ENABLED" = "1" ]; then
         [ "$n" = "2" ] || fail "state-trace HID seam exports=$n (expected 2)"
@@ -246,22 +218,6 @@ carplay_build_hook() {
         grep -v "^HIDRemotePlaybackFillReport$" \
             /tmp/hook_exports_expected_all > /tmp/hook_exports_expected
     fi
-    if [ "$HOOK_AUDIO" = "0" ]; then
-        # Every interposer audio_hook.c owns: the QSA bridge, the AirPlay audio
-        # format/stream seams, the /info property rail and the CQNXSoundIF seams.
-        grep -vE "^(snd_pcm_.*|AudioSessionGetSupported(Input|Output)Formats|AudioStream(Prepare|Stop|SetAudioAvailabilityACKCallback)|AirTunesServer_EnsureCreated|AirPlayReceiverServerPlatformCopyProperty|_ZN3dio11CQNXSoundIF.*createMetadata.*)$" \
-            /tmp/hook_exports_expected > /tmp/hook_exports_expected_noaudio
-        mv /tmp/hook_exports_expected_noaudio /tmp/hook_exports_expected
-    fi
-    if [ "$HOOK_AUDIO" = "0" ] && [ "$HOOK_WIRELESS" = "0" ]; then
-        grep -v "^AirPlayAudioFormatToASBD$" /tmp/hook_exports_expected > /tmp/hook_exports_expected_noasbd
-        mv /tmp/hook_exports_expected_noasbd /tmp/hook_exports_expected
-    fi
-    if [ "$HOOK_WIRELESS" = "0" ]; then
-        grep -vE "^(RTPJitterBuffer(Init|Read|Free|Reset|PutBusyNode)|wireless_iap2_receive|wireless_iap2_outgoing|wireless_iap2_nmea|HTTPServerCreate|HTTPMessageReadMessage|SocketWriteData|APSMFiPlatform_CreateSignature|APSMFiPlatform_CopyCertificate|SHA1_Init_compat|SHA1_Update_compat|SHA1_Final_compat|carplay_wireless_copy_pairing_identity|carplay_wireless_receiver_ready|carplay_wireless_receiver_control|AirPlayGetFeatures|TXTRecordSetValue|HTTPServerSetDispatchQueue|HTTPClientCreateWithSocket|AirPlayReceiverSessionScreen_SetSecurityInfo|AirPlayReceiverSessionScreen_ProcessFrames|SocketRecvFrom|sendto|close|kill|bind|CFObjectSetPropertyCString|_ZnwjRKSt9nothrow_t|_ZdlPv|AirPlayReceiverServerCreate|AirPlayReceiverServerSetDelegate|DNSServiceRegister)$" \
-            /tmp/hook_exports_expected > /tmp/hook_exports_expected_nowireless
-        mv /tmp/hook_exports_expected_nowireless /tmp/hook_exports_expected
-    fi
     $NM -D --defined-only $SO | awk "NF >= 3 { print \$3 }" | sort \
         > /tmp/hook_exports_actual
     if ! diff -u /tmp/hook_exports_expected /tmp/hook_exports_actual; then
@@ -278,11 +234,6 @@ carplay_build_hook() {
     n=$($NM -an $SO | grep -cE "(rgd|altscreen|audio)_module_(init|fini)" || true)
     [ "$n" = "0" ] || fail "$n eager module constructor/destructor symbols"
 
-    if [ "$HOOK_AUDIO" = "0" ]; then
-        echo "  undefined:$($NM -D --undefined-only $SO | sed "s/^ *//" | awk "\$1 == \"U\" { printf \" %s\", \$2 }" | head -c 400)"
-        echo "  built $OUTDIR_REL/libcarplay_hook.so (AUDIO=excluded, emutls=0 init_array=compiler-only)"
-        exit 0
-    fi
     # Validate the optional decoder independently: dlopen must not reintroduce
     # the QNX emutls/constructor/runtime hazards removed from the main hook.
     APAC_SO=$OUTD/libcarplay_apac.so
@@ -318,13 +269,6 @@ carplay_build_hook() {
   echo ""
   echo "Compiled: $OUT"
   ls -lh "$OUT"
-  if [ "$HOOK_AUDIO" = "1" ]; then
-    echo "Compiled: $APAC_OUT"
-    ls -lh "$APAC_OUT"
-  else
-    # The output dir is per-build; drop a codec left by an earlier audio build so
-    # it cannot ship (or be VIN-stamped) alongside an audio-less hook.
-    rm -f "$APAC_OUT"
-    echo "Audio module excluded: no $APAC_OUT"
-  fi
+  echo "Compiled: $APAC_OUT"
+  ls -lh "$APAC_OUT"
 }

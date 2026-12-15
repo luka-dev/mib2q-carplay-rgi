@@ -7,9 +7,6 @@
 #include "stock210_abi.h"
 #include <stdlib.h>
 #include <time.h>
-#ifndef HOOK_AUDIO
-#define HOOK_AUDIO 1
-#endif
 
 DEFINE_LOG_MODULE(WAUDIO);
 #define AUDIO_STREAMS 16u
@@ -317,11 +314,3 @@ exit:
     pthread_mutex_unlock(&tx_lock);
     return err;
 }
-#if !HOOK_AUDIO
-HOOK_EXPORT uint32_t AirPlayAudioFormatToASBD(uint64_t fmt,uint32_t *asbd,uint32_t *bits)
-{
-    pthread_once(&jb_once,resolve_jb);
-    if(cp_wireless_audio_asbd(fmt,asbd,bits)) return 0;
-    return real_jb.to_asbd?real_jb.to_asbd(fmt,asbd,bits):(uint32_t)kUnsupportedErr;
-}
-#endif

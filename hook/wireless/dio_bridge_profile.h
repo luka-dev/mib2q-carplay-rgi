@@ -1,5 +1,5 @@
-/* Production profile of wireless/receiver_bridge compiled into
- * libcarplay_hook.so (HOOK_WIRELESS=1). It is the former
+/* Production profile of wireless/receiver_bridge compiled into the unified
+ * libcarplay_hook.so. It is the former
  * libdio_receiver_bridge.stock210 build: exact MU1316 stock AirPlay 210
  * receiver, SI-bound transport, guarded copy-property handoff, CPRX on
  * 127.0.0.1:57343. Each dio_bridge_*.c includes this header and then exactly
@@ -10,10 +10,6 @@
  * rejected below; none of them may reach the shipped hook. */
 #ifndef CARPLAY_DIO_BRIDGE_PROFILE_H
 #define CARPLAY_DIO_BRIDGE_PROFILE_H
-
-#if !HOOK_WIRELESS
-#error "the receiver bridge is part of the wireless hook build only"
-#endif
 
 #if \
     defined(MHI2Q_BRIDGE_QEMU_ACTIVE_SESSION) || \

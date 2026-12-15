@@ -21,7 +21,6 @@
 
 DEFINE_LOG_MODULE(HOOK);
 
-#if HOOK_WIRELESS
 #include "../wireless/iap2_semantic.h"
 #define SEMANTIC_QUEUE_CAP 64u
 static pthread_mutex_t semantic_rx=PTHREAD_MUTEX_INITIALIZER;
@@ -62,7 +61,6 @@ static hook_result_t semantic_send(const uint8_t *frame,size_t size) {
     memcpy(semantic_queue[i].bytes,frame,size);semantic_queue[i].length=size;++semantic_count;
     pthread_mutex_unlock(&semantic_tx);return HOOK_OK;
 }
-#endif
 
 #define MAX_MODULES 24
 #define INJECT_QUEUE_CAPACITY 16
@@ -603,9 +601,7 @@ void hook_note_ncm_carrier(const char* stage) {
     bool is_transport;
 
     if (!stage) return;
-#if HOOK_WIRELESS
     if (cp_dio_owner_is_wireless()) return;
-#endif
     is_transport = (strcmp(stage, "transport") == 0);
     if (is_transport) {
         if ((!g_fw.ctx.identify_accepted && !g_fw.ctx.auth_done) ||
@@ -875,7 +871,6 @@ void hook_framework_shutdown(void) {
     memset(&g_fw.ctx.inject, 0, sizeof(g_fw.ctx.inject));
     pthread_mutex_unlock(&g_fw.lock);
 
-#if HOOK_WIRELESS
     /* Fence in-flight wireless semantic / NMEA callbacks before tearing down modules. */
     pthread_mutex_lock(&semantic_rx);
     pthread_mutex_lock(&semantic_tx);
@@ -884,7 +879,6 @@ void hook_framework_shutdown(void) {
     semantic_location = 0;
     pthread_mutex_unlock(&semantic_tx);
     pthread_mutex_unlock(&semantic_rx);
-#endif
 
     notify_state(HOOK_EVENT_SHUTDOWN, NULL);
     if ((g_fw.ctx.identify_accepted || g_fw.ctx.auth_done) &&
@@ -1009,9 +1003,7 @@ hook_result_t hook_inject_frame(const uint8_t* frame, size_t frame_len) {
         read_be16(frame + 2) != frame_len)
         return HOOK_ERR_PARAM;
     if (!g_fw.initialized || g_fw.shutting_down) return HOOK_ERR_INIT;
-#if HOOK_WIRELESS
     if(cp_dio_owner_is_wireless())return semantic_send(frame,frame_len);
-#endif
 
     resolve_functions();
     if (!g_fw.real_iap_send_iap2 || !g_fw.real_iap_addref || !g_fw.real_iap_release)
@@ -1368,7 +1360,6 @@ HOOK_EXPORT int _ZN12NmeTransport4RecvER8NmeArrayIhE(void* self, void* out_array
  * dio_manager's dlopen/link, before dio has initialised itself.  Every hooked Cinemo/NME
  * boundary lazily calls hook_framework_init() on its first invocation, so all hook-owned
  * work starts on the first real iAP2 call. */
-#if HOOK_WIRELESS
 HOOK_EXPORT int wireless_iap2_receive(unsigned kind,const uint8_t *data,size_t size) {
     if(!cp_dio_owner_is_wireless()||!getenv("CP_SI_EPOCH")||!data||!size||size>8191||
        (kind==CP_IAP2_BEGIN&&size>4096)||kind>CP_IAP2_FILE)return -1;
@@ -1470,7 +1461,6 @@ HOOK_EXPORT int wireless_iap2_nmea(const char *sentence,size_t length) {
     }
     pthread_mutex_unlock(&semantic_rx);return result;
 }
-#endif
 __attribute__((destructor))
 static void hook_lib_fini(void) {
     hook_framework_shutdown();
