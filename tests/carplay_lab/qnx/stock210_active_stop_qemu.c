@@ -73,6 +73,9 @@ static int lifecycle_active_recovery(void)
     setenv("CP_DEVICE_ID","02:00:00:00:00:01",1);
     setenv("CP_IE_INDEX","2",1);
     setenv("CP_UAPUTL","/mnt/pairing/bin/fake_uaputl",1);
+    /* With PassiveUapWatcher (no periodic polling), --clear-ie's pre-removal
+     * query is query #3, which otherwise triggers fake_uaputl's synthetic AP reset. */
+    setenv("MHI2Q_QEMU_NO_AP_RESET","1",1);
     pid_t clear=spawnl(P_NOWAIT,"/mnt/pairing/bin/wireless-daemon","wireless-daemon","--clear-ie",(char*)NULL);
     if(clear<=1||lifecycle_wait(clear))return active_fail("explicit IE cleanup command");
     struct{unsigned queries,sets,clears,present,unavailable;char hex[514];}ie={0};

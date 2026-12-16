@@ -1008,7 +1008,16 @@ def main() -> None:
         if options.wireless_lifecycle_qemu:
             # The real wrapper has two preload entries. Keep capture/bridge
             # interposers in its second entry, with mesh stubs as dependencies.
-            compiler += ['-Wl,--no-as-needed', '-L/work/extracted/proc/boot',
+            # mkifs strips ELF section headers (e_shnum=0) from the extracted
+            # libdioprobe.so, which binutils ld-2.47 rejects at link time; emit
+            # a link-only SONAME stub while keeping the real binary in the IFS.
+            stub_dir = work / "dioprobe-link"
+            stub_dir.mkdir()
+            (stub_dir / "stub.c").write_text("void __mhi2q_dioprobe_noop(void) {}\n")
+            docker(work, "arm-unknown-nto-qnx6.5.0eabi-gcc", "-shared", "-fPIC",
+                   "-Wl,-soname,libdioprobe.so", "-o", "/work/dioprobe-link/libdioprobe.so",
+                   "/work/dioprobe-link/stub.c")
+            compiler += ['-Wl,--no-as-needed', '-L/work/dioprobe-link',
                          '-Wl,-rpath,/mnt/pairing/bin', '-l:libdioprobe.so']
         if options.start_experiment:
             compiler.append("-lsocket")

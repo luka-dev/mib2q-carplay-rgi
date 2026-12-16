@@ -62,6 +62,20 @@ def prepare_lifecycle(work, active_stop=False):
         (REPO/'deploy/smartphone_integrator/carplay_processes.sh','carplay_processes.sh'),
     ]:
         shutil.copyfile(source, work/name); assets.append(name)
+    # Production carplay_startup.sh preloads only the unified hook (since fe9ac49a);
+    # prepend the lab-only capture/interposer bridge in wireless mode inside QEMU.
+    staged_startup = (work / 'carplay_startup.sh').read_text()
+    preload_line = 'export LD_PRELOAD="$HOOK_LIB"'
+    if staged_startup.count(preload_line) != 1:
+        raise RuntimeError('cannot locate unique LD_PRELOAD in carplay_startup.sh')
+    (work / 'carplay_startup.sh').write_text(staged_startup.replace(
+        preload_line,
+        'if [ "${CARPLAY_DIO_OWNER_MODE:-}" = wireless ]; then\n'
+        '    export LD_PRELOAD="$H/libdio_receiver_bridge.so:$HOOK_LIB"\n'
+        'else\n'
+        '    export LD_PRELOAD="$HOOK_LIB"\n'
+        'fi',
+    ))
     fw=AUDI/'Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/advanced/MU1316-appimg/armle'
     sdk=AUDI/'Tools/qnx-65-sdp-docker/sdp/target/qnx6/armle-v7'
     for source,name in [(fw/'bin/sh','sh'), (fw/'usr/sbin/mdnsd','mdnsd'),
@@ -75,6 +89,8 @@ def prepare_lifecycle(work, active_stop=False):
     (work/'wireless_carplay.env').write_text("""export CP_RECEIVER=stock210
 export CP_WIRELESS_PAIRING=1
 export CP_WIRELESS_MEDIA=1
+export CP_WIRELESS_AUDIO=0
+export CP_WIRELESS_ALT=0
 export CP_PAIRING_DIR=/mnt/pairing/store
 export CP_MDNS_BINARY=/mnt/pairing/bin/mdnsd
 export CP_MDNS_LOCK=/mnt/pairing/mdns.lock
@@ -133,6 +149,7 @@ snprintf(from,sizeof(from),"/mnt/pairing/bin/%s",i==4?"wired-carplay-hook.so":wi
 snprintf(to,sizeof(to),"/mnt/pairing/wired-hooks/%s",wired[i]);
 a=open(from,O_RDONLY);b=open(to,O_WRONLY|O_CREAT|O_TRUNC,0755);if(a<0||b<0)return 4;
 while((n=read(a,data,sizeof(data)))>0){if(write(b,data,n)!=n)return 5;}close(a);close(b);if(n<0)return 6;}}
+{int f=open("/tmp/startupFinishedFlag",O_WRONLY|O_CREAT|O_TRUNC,0644);if(f>=0)close(f);}
 puts("[stock210-lifecycle] repeated-exec files staged on QNX4");return 0;}
 ''')
     docker(work,cc,'-o','/work/stock210-stage','/work/stage.c')
@@ -145,6 +162,8 @@ puts("[stock210-lifecycle] repeated-exec files staged on QNX4");return 0;}
     text=text.replace('    /proc/boot/mount -t qnx4 /dev/hd0t77 /mnt/pairing\n',
                       '    /proc/boot/mount -t qnx4 /dev/hd0t77 /mnt/pairing\n    /proc/boot/stock210-stage\n')
     text=text.replace(launch,'''    H=/mnt/pairing/bin
+    CP_ENV_FILE=/mnt/pairing/bin/wireless_carplay.env
+    WLOG=/mnt/pairing/wrapper.log
     LD_LIBRARY_PATH=/mnt/pairing/bin:/proc/boot:/eso/lib
     OWNER_FILE=/mnt/pairing/supervisor.owner
     DIODIR=/mnt/pairing/bin
@@ -171,6 +190,7 @@ puts("[stock210-lifecycle] repeated-exec files staged on QNX4");return 0;}
     CP_RECEIVER=stock210
     CP_SOURCE_VERSION=210.81
     MHI2Q_PHONE_QEMU_CONTROL=1
+    MHI2Q_PHONE_QEMU_FACTORY_FIXTURE=1
     LD_PRELOAD=
     /proc/boot/stock210-supervisor-start &
 ''')
@@ -191,20 +211,28 @@ puts("[stock210-lifecycle] repeated-exec files staged on QNX4");return 0;}
 
 
 def validate_lifecycle(output, active_stop=False):
+    # procnto -v writes "\nProcess <pid> (<name>) exited/terminated ...\n"
+    # directly onto the serial console, occasionally splicing another writer's
+    # line (e.g. "[wireless-\nProcess ...\nruntime] ..."). Remove those kernel
+    # notices into a parallel view for marker checks while preserving the raw
+    # log for the mdnsd exit ordering check below.
+    kernel_exit=r'\r?\nProcess \d+ \([^)\n]+\) (?:exited|terminated) [^\n]*\r?\n'
+    text=re.sub(kernel_exit,'',output)
     if active_stop:
         for marker in ('[active-stop-qemu] real media BUSY; TERM bounded; same owner, daemon and mDNS preserved',
                        '[active-stop-qemu] active media refusal and explicit recovery passed',
                        '[wireless-dio] bridge quiesce not confirmed; owner remains running',
                        '[wireless-runtime] owner remains; mDNS preserved for recovery',
                        '[wireless-runtime] exit=1'):
-            if marker not in output:raise RuntimeError(f'missing {marker}')
-        if len(re.findall(r'generation owner=(\d+) daemon=(\d+)',output))!=1:
+            if marker not in text:raise RuntimeError(f'missing {marker}')
+        if len(re.findall(r'generation owner=(\d+) daemon=(\d+)',text))!=1:
             raise RuntimeError('active-stop spawned a duplicate generation')
         print('Stock210 active media: bounded TERM/QUIESCE refusal, preserved owner/discovery and explicit recovery passed')
         return
-    if '[runtime-fault-qemu] all native runtime fault cases passed' not in output:
+    if '[runtime-fault-qemu] all native runtime fault cases passed' not in text:
         raise RuntimeError('native runtime fault matrix incomplete')
-    output=output.split('[runtime-fault-qemu] begin',1)[0]
+    raw=output
+    text=text.split('[runtime-fault-qemu] begin',1)[0]
     required=['[production-launch] missing config refused=78',
         '[production-launch] clean environment; exact supervisor and wrapper',
         '[wireless-runtime] mDNS ready via IPC', '[wireless-runtime] exit=0',
@@ -216,26 +244,27 @@ def validate_lifecycle(output, active_stop=False):
         '[stock210-lifecycle] wired takeover and release verified',
         '[stock210-lifecycle] two media generations, USB priority, wireless resume passed']
     for marker in required:
-        if marker not in output:raise RuntimeError(f'missing {marker}')
-    if output.index('[wireless-runtime] mDNS ready via IPC') > output.index('generation owner='):
+        if marker not in text:raise RuntimeError(f'missing {marker}')
+    if text.index('[wireless-runtime] mDNS ready via IPC') > text.index('generation owner='):
         raise RuntimeError('DIO launched before mDNS readiness')
-    responders=re.findall(r'\[wireless-runtime\] mDNS child=(\d+) starting',output)
+    responders=re.findall(r'\[wireless-runtime\] mDNS child=(\d+) starting',text)
     if len(responders)!=2:raise RuntimeError('expected mDNS restart after factory wired teardown')
-    if output.count('runtime-managed mDNS stop delegated') < 3:
+    if text.count('runtime-managed mDNS stop delegated') < 3:
         raise RuntimeError('factory DIO did not delegate responder shutdown')
-    if output.count('[mdns-ownership-qemu] unrelated process still terminated')!=3:
+    if text.count('[mdns-ownership-qemu] unrelated process still terminated')!=3:
         raise RuntimeError('managed mDNS guard affected unrelated process shutdown')
     responder_exit=f'Process {responders[-1]} (mdnsd) exited'
-    if responder_exit not in output or output.index(responder_exit) < output.rindex('[wireless-dio] generation stopped'):
+    keep_mdns=re.sub(kernel_exit,lambda m:m.group(0) if responder_exit in m.group(0) else '',raw).split('[runtime-fault-qemu] begin',1)[0]
+    if responder_exit not in keep_mdns or keep_mdns.index(responder_exit) < keep_mdns.rindex('[wireless-dio] generation stopped'):
         raise RuntimeError('owned mDNS was not stopped after generation cleanup')
-    if output.count('[phone-qemu] authentication before identification=1') != 1:
+    if text.count('[phone-qemu] authentication before identification=1') != 1:
         raise RuntimeError('second phone must authenticate before identification')
     for marker in ('[phone-qemu] wifi=1','[phone-qemu] CarPlayStartSession=1',
                    '[phone-qemu] full daemon path=1','[dio-property] handoff installed'):
-        if output.count(marker)!=3:raise RuntimeError(f'expected 3: {marker}')
-    ids=re.findall(r'\[stock210-lifecycle\] iAP2 StartSession pi=(\S+) cycle=\d+',output)
+        if text.count(marker)!=3:raise RuntimeError(f'expected 3: {marker}')
+    ids=re.findall(r'\[stock210-lifecycle\] iAP2 StartSession pi=(\S+) cycle=\d+',text)
     if len(ids)!=3 or len(set(ids))!=1:raise RuntimeError('identity changed across DIO restarts')
-    snapshots=re.findall(r'\[stock210-info\] ([0-9a-f]+)',output)
+    snapshots=re.findall(r'\[stock210-info\] ([0-9a-f]+)',text)
     if len(snapshots)!=4:raise RuntimeError(f'expected 4 info snapshots, got {len(snapshots)}')
     for snapshot in snapshots:
         info=plistlib.loads(bytes.fromhex(snapshot))
@@ -255,7 +284,7 @@ def validate_lifecycle(output, active_stop=False):
                     raise RuntimeError('unsupported PCM format advertised')
     # Concurrent QNX serial writers can split the logging prefix. The unique
     # generation body still identifies the supervisor's owner/daemon record.
-    owners=re.findall(r'generation owner=(\d+) daemon=(\d+)',output)
+    owners=re.findall(r'generation owner=(\d+) daemon=(\d+)',text)
     if len(owners)!=3 or len({o for o,_ in owners})!=3:raise RuntimeError('expected three distinct owner PIDs')
-    if output.count('[wireless-dio] generation stopped')!=3:raise RuntimeError('supervisor cleanup incomplete')
+    if text.count('[wireless-dio] generation stopped')!=3:raise RuntimeError('supervisor cleanup incomplete')
     print('Stock210 lifecycle: real daemon iAP2/MFi(mock)/WiFi/StartSession, stable pi, two media generations, USB priority and wireless resume passed')

@@ -95,7 +95,17 @@ int main(void)
     }
     if(result)goto done;
     if(probe()) {puts("[wired-stock-qemu] mDNS unavailable while wired owner active");result=1;goto done;}
-    for(int i=0;i<30;++i){if(!owner_is(child)){result=1;goto done;}pause_short();}
+    /* Wait until AgentStarter publishes /dev/eso/dio_manager (after main()
+     * installs its SIGTERM handler) and allow CDIOController/CDIOManager init
+     * to finish so SIGTERM exercises stock teardown instead of racing boot. */
+    int ready_at=-1;
+    for(int i=0;i<200;++i){
+        if(!owner_is(child)){result=1;goto done;}
+        if(ready_at<0&&access("/dev/eso/dio_manager",F_OK)==0)ready_at=i;
+        if(i>=30&&ready_at>=0&&i-ready_at>=20)break;
+        pause_short();
+    }
+    if(ready_at<0){puts("[wired-stock-qemu] wired DIO did not publish /dev/eso/dio_manager");result=1;}
 done:
     if(!reaped){kill(child,SIGTERM);
         for(int i=0;i<100;++i){if(waitpid(child,&status,WNOHANG)==child){reaped=1;break;}pause_short();}

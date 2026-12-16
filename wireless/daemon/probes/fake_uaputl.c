@@ -28,8 +28,14 @@ int main(int argc, char **argv) {
                s.sets, s.clears, s.queries, s.present, s.unavailable);
         return 0;
     }
-    if (argc < 4 || strcmp(argv[1], "-i") != 0 ||
-        strcmp(argv[2], "uap0") != 0 || strcmp(argv[3], "sys_cfg_custom_ie") != 0)
+    if (argc < 4 || strcmp(argv[1], "-i") != 0 || strcmp(argv[2], "uap0") != 0)
+        return 3;
+    if (argc == 4 && strcmp(argv[3], "sys_cfg_bss_status") == 0) {
+        puts("dev_name:uap0\nBSS status = started");
+        close(fd);
+        return 0;
+    }
+    if (strcmp(argv[3], "sys_cfg_custom_ie") != 0)
         return 3;
     if (argc == 4) {
         const char *delay_text = getenv("MHI2Q_QEMU_AP_DELAY_QUERIES");
