@@ -105,7 +105,14 @@ static int activate(void *ctx, uint32_t id, uint32_t app) {
     if ((int32_t)get(dp,1240)!=-1 && get(dp,1256)!=id) return SI_BUSY;
     if (!receiver_available()) return SI_BUSY;
     ((void (*)(void *,uint32_t,uint32_t))(uintptr_t)h->connect_fn)(ptr(c->controller),id,app);
-    return get(dp,1256)==id && get(dp,1240)==app ? SI_OK:SI_DENIED;
+    if (get(dp,1256)==id && get(dp,1240)==app) return SI_OK;
+    int coding_ok=((int (*)(void *,uint32_t,uint32_t))(uintptr_t)h->chk_app_dev)(dp,app,id);
+    int fec_ok=((int (*)(void *,uint32_t))(uintptr_t)h->chk_app_ok)(dp,app);
+    if (!coding_ok && !fec_ok) return SI_DENIED_FEC_CODING;
+    if (!coding_ok) return SI_DENIED_CODING;
+    if (!fec_ok) return SI_DENIED_FEC;
+    if (!((int (*)(void *,uint32_t,uint32_t))(uintptr_t)h->chk_dev_app)(dp,id,app)) return SI_DENIED_METHOD;
+    return SI_DENIED;
 }
 static int cancel(void *ctx, uint32_t id) {
     const struct si_cave_header *h=hdr();

@@ -159,6 +159,7 @@ run_install() {
         umask 000
         CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP E2P_READ="$1" \
             E2P_AMP_READ="${2:-echo 0x000000fc 02}" \
+            E2P_USB_READ="${E2P_USB_READ:-echo 0x00000104 e4}" \
             "$SH" "$T/mod/custom.sh" install
     ) > "$T/log" 2>&1
 }
@@ -742,6 +743,18 @@ EOF
         fail mfi "corrupted key was not replaced by bundled pair"
     rm -f "$T/check_mfi_real.sh"
 fi
+
+# ---- 14. 5F byte 19 USB coding check (issue #193) ----
+make_unit us
+E2P_USB_READ="echo 0x00000104 a4" run_install "cat $T/us" || fail usb-coding "install with usb_full failed"
+grep -q "WARN: 5F coding byte 19 .*USB=usb_full" "$T/log" &&
+    grep -q "carplay_activation" "$T/log" ||
+    fail usb-coding "usb_full warning missing from installer output"
+E2P_USB_READ="echo 0x00000104 e4" run_install "cat $T/us" || fail usb-coding "install with ipod failed"
+grep -q "USB coding (5F byte 19 = 0xe4): iPod" "$T/log" ||
+    fail usb-coding "ipod status line missing from installer output"
+! grep -q "WARN: 5F coding byte 19" "$T/log" ||
+    fail usb-coding "unexpected USB coding warning when byte 19 is iPod"
 
 # Verify release ZIP archives have flat mod/ at root (no outer *_MoreIncredibleBash wrapper)
 STAMP=$(sed -n 's/^stamp=//p' "$MOD/carplay/build_info.txt")

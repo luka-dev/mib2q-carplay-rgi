@@ -150,6 +150,28 @@ if mode=='probe':
   signal.signal(signal.SIGTERM,signal.SIG_IGN)
   while True: time.sleep(1)
  if os.environ.get('BAD_PROBE'): sys.exit(1)
+ plan = root/'probe_plan'
+ if plan.exists():
+  lines = plan.read_text().splitlines()
+  if lines:
+   action = lines.pop(0)
+   tmp = root/'probe_plan.pop'
+   tmp.write_text('\\n'.join(lines) + ('\\n' if lines else ''))
+   os.replace(tmp, plan)
+   log('probe ' + action)
+   if action == 'kill_mdns_hang':
+    mp = root/'mdns.pid'
+    if mp.exists():
+     try: os.kill(int(mp.read_text()), signal.SIGKILL)
+     except ProcessLookupError: pass
+    signal.signal(signal.SIGTERM,signal.SIG_IGN)
+    while True: time.sleep(1)
+   if action == 'hang':
+    signal.signal(signal.SIGTERM,signal.SIG_IGN)
+    while True: time.sleep(1)
+   if action == 'bad': sys.exit(1)
+   if action == 'absent': sys.exit(2)
+   sys.exit(0)
  sys.exit(0 if (root/'ready').exists() else 2)
 if mode=='supervisor':
  assert os.environ.get('CP_MDNS_MANAGED')=='1'
@@ -176,8 +198,12 @@ while True: time.sleep(.1)
                     CARPLAY_DIO_WIRED_PRIORITY_LOCK=str(root / 'priority'))
         def events(): return (root / 'events').read_text().splitlines() if (root / 'events').exists() else []
         def reset():
-            for name in ('events', 'ready', 'mdns.pid', 'supervisor.pid'):
+            for name in ('events', 'ready', 'mdns.pid', 'supervisor.pid', 'probe_plan', 'probe_plan.tmp', 'probe_plan.pop'):
                 (root / name).unlink(missing_ok=True)
+        def write_plan(*actions):
+            tmp = root / 'probe_plan.tmp'
+            tmp.write_text('\n'.join(actions) + '\n')
+            os.replace(tmp, root / 'probe_plan')
         def launch(extra=None):
             return subprocess.Popen([str(binary), str(root / 'supervisor')], env=base | (extra or {}),
                                     stderr=None)
@@ -315,6 +341,104 @@ while True: time.sleep(.1)
             assert p.returncode==1 and events().count('daemon stop')==1
             os.kill(int((root/'mdns.pid').read_text()),signal.SIGTERM)
             wait_for(lambda: events().count('mdns stop')==3)
+        # Issue #193: startup readiness loop tolerates a transient probe timeout
+        # (status=124) after launching owned mdnsd and still becomes ready before deadline.
+        reset()
+        write_plan('absent', 'hang', 'ok')
+        p = subprocess.Popen([str(binary), str(root / 'daemon')],
+                             env=base | {'CP_SI_CONTROL': str(root / 'si.sock'),
+                                         'CP_MDNS_PROBE_MS': '500',
+                                         'CP_MDNS_READY_MS': '3000'})
+        try:
+            wait_for(lambda: 'daemon start' in events(), timeout=8)
+            assert events().count('probe hang') == 1 and events().count('probe ok') == 1
+            assert p.poll() is None
+            stop(p)
+            assert p.returncode == 0
+        finally: stop(p)
+        # Issue #193: tolerate up to 2 consecutive mDNS probe timeouts (status=124),
+        # resetting on a healthy probe, and only stop the daemon on the 3rd consecutive timeout.
+        reset()
+        p = subprocess.Popen([str(binary), str(root / 'daemon')],
+                             env=base | {'CP_SI_CONTROL': str(root / 'si.sock'),
+                                         'CP_MDNS_PROBE_MS': '500',
+                                         'CP_MDNS_HEALTH_MS': '200'})
+        try:
+            wait_for(lambda: 'daemon start' in events())
+            # 2 timeouts -> healthy -> 2 more timeouts -> healthy: daemon must stay alive.
+            write_plan('hang', 'hang', 'ok', 'hang', 'hang', 'ok')
+            wait_for(lambda: events().count('probe ok') == 2, timeout=12)
+            assert p.poll() is None
+            assert events().count('daemon start') == 1 and 'daemon stop' not in events()
+            assert events().count('probe hang') == 4
+            # Owned mdnsd dying during the 3rd consecutive timeout must restore mdns
+            # and keep daemon alive in si_mode (not tear down wireless-daemon), even
+            # if the first restore discovery probe hits a transient timeout (status=124).
+            write_plan('hang', 'hang', 'kill_mdns_hang', 'hang', 'absent', 'ok')
+            wait_for(lambda: events().count('mdns start') == 2 and events().count('probe ok') == 3, timeout=12)
+            assert p.poll() is None
+            assert events().count('daemon start') == 1 and 'daemon stop' not in events()
+            assert events().count('probe hang') == 7 and events().count('probe kill_mdns_hang') == 1
+            # 3 consecutive timeouts with live mdnsd must fail with exit=1 and stop daemon cleanly.
+            write_plan('hang', 'hang', 'hang')
+            assert p.wait(timeout=12) == 1
+            assert events().count('probe hang') == 10
+            assert events().count('daemon stop') == 1
+            assert not (root / 'managed').exists()
+        finally: stop(p)
+        # Permanently unresponsive mDNS endpoint during SI restore must fail bounded (exit=1).
+        reset()
+        p = subprocess.Popen([str(binary), str(root / 'daemon')],
+                             env=base | {'CP_SI_CONTROL': str(root / 'si.sock'),
+                                         'CP_MDNS_PROBE_MS': '500',
+                                         'CP_MDNS_HEALTH_MS': '200'})
+        try:
+            wait_for(lambda: 'daemon start' in events())
+            write_plan('kill_mdns_hang', 'hang', 'hang', 'hang')
+            assert p.wait(timeout=12) == 1
+            assert events().count('probe kill_mdns_hang') == 1
+            assert events().count('probe hang') == 3
+            assert events().count('daemon stop') == 1
+            assert not (root / 'managed').exists()
+        finally: stop(p)
+        # Issue #193: in si_mode with wired locks held, 3 consecutive probe timeouts
+        # must exit(1) immediately (preserving wired mDNS) rather than hanging in wired-suspend.
+        reset()
+        with (root / 'owner').open('w') as owner, (root / 'priority').open('w') as priority:
+            fcntl.lockf(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.lockf(priority, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            p = subprocess.Popen([str(binary), str(root / 'daemon')],
+                                 env=base | {'CP_SI_CONTROL': str(root / 'si.sock'),
+                                             'CP_MDNS_PROBE_MS': '500',
+                                             'CP_MDNS_HEALTH_MS': '200'})
+            try:
+                wait_for(lambda: 'daemon start' in events())
+                mdns_pid = int((root / 'mdns.pid').read_text())
+                write_plan('hang', 'hang', 'hang')
+                assert p.wait(timeout=12) == 1
+                assert events().count('probe hang') == 3
+                assert events().count('daemon stop') == 1
+                assert 'mdns stop' not in events()
+                os.kill(mdns_pid, 0)
+            finally:
+                stop(p)
+                if (root / 'mdns.pid').exists():
+                    try: os.kill(int((root / 'mdns.pid').read_text()), signal.SIGTERM)
+                    except ProcessLookupError: pass
+                    wait_for(lambda: 'mdns stop' in events())
+        # Non-timeout probe error (status=1) still fails immediately on the first check.
+        reset()
+        p = subprocess.Popen([str(binary), str(root / 'daemon')],
+                             env=base | {'CP_SI_CONTROL': str(root / 'si.sock'),
+                                         'CP_MDNS_PROBE_MS': '500',
+                                         'CP_MDNS_HEALTH_MS': '200'})
+        try:
+            wait_for(lambda: 'daemon start' in events())
+            write_plan('bad')
+            assert p.wait(timeout=8) == 1
+            assert events().count('probe bad') == 1
+            assert events().count('daemon stop') == 1
+        finally: stop(p)
         script_checks(root / 'scripts')
     print('SI cleanup scripts: closed stdio (EBADF), generation+rc log, fenced/stock/CarLife paths, managed mDNS preserved, stale marker ignored passed')
     print('runtime ASan/UBSan: managed-mDNS marker, ready ordering, wired suspension/discovery recovery, external adoption, exclusive owner, busy DIO preservation, IPC loss, crash, probe deadline and cleanup passed')

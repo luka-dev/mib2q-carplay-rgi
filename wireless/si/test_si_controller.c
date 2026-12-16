@@ -12,7 +12,7 @@
 static uint64_t g_fake_ms = 10000;
 static uint64_t fake_clock(void) { return g_fake_ms; }
 
-struct mock { struct si_native_status s; unsigned adds, removes, starts, stops, child_events; int child_alive; int fail_next_wired_start; uint32_t next_id; };
+struct mock { struct si_native_status s; unsigned adds, removes, starts, stops, child_events; int child_alive; int fail_next_wired_start; int fail_next_wireless_start; uint32_t next_id; };
 static int snap(void *v,struct si_native_status *s) { *s=((struct mock *)v)->s; return 1; }
 static int upsert(void *v,uint32_t *id,const char *key,const char *name) {
     struct mock *m=v; assert(*key && *name); ++m->adds;
@@ -23,6 +23,7 @@ static int remove_phone(void *v,uint32_t id) { assert(id>=100); ++((struct mock 
 static int start(void *v,uint32_t id,uint32_t app) {
     struct mock *m=v;
     if (id<100 && m->fail_next_wired_start) { m->fail_next_wired_start=0; return SI_UNAVAILABLE; }
+    if (id>=100 && m->fail_next_wireless_start) { int rc=m->fail_next_wireless_start; m->fail_next_wireless_start=0; return rc; }
     if (id>=100) { assert(si_control_prepare(id)); assert(si_control_connect_wireless(v,id)==1); }
     m->s.app=(int32_t)app; m->s.state=16; m->s.device=id; ++m->starts; return SI_OK;
 }
@@ -653,6 +654,40 @@ int main(void) {
             for (unsigned i = 0; i < SI_POLICY_MAX_PHONES; ++i) {
                 assert(strcmp(polF.phones[i].key, "bt:ff:ee:dd:cc:bb:09") != 0);
             }
+        }
+
+        /* Specific native refusal codes (issue #193) propagate cleanly through
+         * si_controller and SIR2 reply framing without leaving an active session. */
+        {
+            const int reasons[] = {
+                SI_DENIED_CODING, SI_DENIED_FEC, SI_DENIED_METHOD, SI_DENIED_FEC_CODING
+            };
+            struct si_request upR = request(SI_UPSERT_PHONE);
+            upR.si_epoch = 0x33445566778899AAULL; upR.daemon_epoch = 9; upR.link_generation = 1;
+            strcpy(upR.phone_key, "bt:aa:bb:cc:00:00:19"); strcpy(upR.name, "DeniedPhone");
+            assert(execute(&pm, &upR).result == SI_OK);
+            for (unsigned i = 0; i < sizeof(reasons) / sizeof(reasons[0]); ++i) {
+                unsigned char wire[SI_WIRE_SIZE];
+                pm.fail_next_wireless_start = reasons[i];
+                struct si_request actR = request(SI_ACTIVATE);
+                actR.si_epoch = 0x33445566778899AAULL; actR.daemon_epoch = 9;
+                actR.link_generation = 1; actR.flags = SI_FLAG_MANUAL;
+                strcpy(actR.phone_key, "bt:aa:bb:cc:00:00:19"); strcpy(actR.name, "DeniedPhone");
+                struct si_reply repR = execute(&pm, &actR);
+                assert((int)repR.result == reasons[i]);
+                assert(repR.app == -1 && repR.active_device == 0 && repR.child_pid == 0);
+                assert(!si_control_prepare(repR.device_id));
+                si_wire_reply(&repR, wire);
+                assert(wire[32] == (unsigned char)reasons[i] &&
+                       wire[33] == 0 && wire[34] == 0 && wire[35] == 0);
+            }
+            /* A subsequent activation succeeds once the native gate allows it. */
+            struct si_request actOk = request(SI_ACTIVATE);
+            actOk.si_epoch = 0x33445566778899AAULL; actOk.daemon_epoch = 9;
+            actOk.link_generation = 1; actOk.flags = SI_FLAG_MANUAL;
+            strcpy(actOk.phone_key, "bt:aa:bb:cc:00:00:19"); strcpy(actOk.name, "DeniedPhone");
+            assert(execute(&pm, &actOk).result == SI_OK);
+            pm.s.app = -1; pm.s.device = 0; pm.child_alive = 0; si_control_tick(&pm);
         }
 
         unlink(pol_path); unlink(set_path); unlink(hfp_path);

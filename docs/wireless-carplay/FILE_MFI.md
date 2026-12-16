@@ -92,16 +92,40 @@ without the files under `/mnt/app/root/hooks/mfi/` neither variable is exported
 and every new branch forwards to stock. A hub-less ER P5152 unit completed iAP2
 authentication and a wireless session with an imported P-256 identity.
 
-Hub-less cars may also lack the Apple CarPlay FEC (`00060800`) and Smartphone
-Interface coding. Authentication then succeeds, but stock SI refuses the
-session: the daemon logs `SI policy denied` and SI logs
-`appFecInfo=FecState: [... carplay=DENIED ...]`. Apply the
-[M.I.B. AIO patch](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash/wiki/Prepare-M.I.B-SD-card-&-install-M.I.B)
-(`M.I.B. → patch_unit_aio → PATCH NOW`, with the matching `/patches/<train>_PATCH`
-folder extracted from `20230926_M.I.B_Patches.7z` on
-[mibvault.com](https://mibvault.com/files/MHI2%20-%20HARMAN)) to enable FEC
-`00060800` and CarPlay coding before debugging the identity. See also
-[Charge-only USB setup](../../README.md#charge-only-usb).
+Hub-less or non-AIO cars can fail stock SI admission even when MFi
+authentication succeeds. Two distinct prerequisites are checked by stock
+`smartphone_integrator`:
+
+- **FEC gate refused (`SI FEC denied` or `SI FEC and coding denied`):** stock
+  SI requires both the global USB/SI FEC flag and Apple CarPlay FEC (`00060800`)
+  to be granted (older builds log `SI policy denied`). Confirm in
+  `sloginfo_mmx.txt` (or Red Engineering Menu → **FEC/SWaP**) whether
+  `appFecInfo=FecState: [... carplay=DENIED ...]` shows `00060800` actually
+  missing rather than an unavailable FEC provider during startup. If `00060800`
+  is missing, apply the
+  [M.I.B. AIO patch](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash/wiki/Prepare-M.I.B-SD-card-&-install-M.I.B)
+  (`M.I.B. → patch_unit_aio → PATCH NOW`, with the matching `/patches/<train>_PATCH`
+  folder extracted from `20230926_M.I.B_Patches.7z` on
+  [mibvault.com](https://mibvault.com/files/MHI2%20-%20HARMAN)) to enable FEC
+  `00060800` and CarPlay coding before debugging the identity.
+- **FEC granted, but 5F CarPlay / USB coding refused (`SI coding denied`):**
+  stock SI requires both the 5F CarPlay coding bit and 5F long coding byte 19
+  bits 6–7 (E2P `0x104`) set to `3` (`IPOD`, `0xC0..0xFF`) even for wireless
+  CarPlay. If USB configuration is `USB_FULL` (`2`), `CHARGING_ONLY` (`1`) or
+  `OFF` (`0`), or USB is already `IPOD` (`3`) while the 5F CarPlay coding bit
+  is off, the daemon logs
+  `SI coding denied (check 5F CarPlay coding and USB=iPod)` (`SI policy denied`
+  on older builds) while SI logs `appFecInfo=... carplay=GRANTED` alongside
+  `Read usbInfo=valid=1, coding=USB_FULL` (or `CHARGING_ONLY`). Run
+  `M.I.B. → patch_unit_aio → carplay_activation → CarPlay & Android Auto activation`
+  (coding-only — ignore the static `"AIO Patch function has to be run 1st!"`
+  note when factory FEC `00060800` is already valid; nothing is flashed) so USB
+  configuration is set to `iPod` and CarPlay coding is enabled.
+- **Unexpected device/method refusal (`SI device/method denied`):** should not
+  occur on normal wireless records; collect a log save with `logging_*.zip` and
+  attach it to an issue if seen.
+
+See also [Charge-only USB setup](../../README.md#charge-only-usb).
 
 ## 🔗 Implementation
 

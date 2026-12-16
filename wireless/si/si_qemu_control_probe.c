@@ -200,8 +200,10 @@ int main(int argc, char **argv) {
     uint32_t controller=word(SI_CONTROLLER_PTR);
     require(controller>=0x10000 && controller<0xffff0000,"controller pointer");
     dp=controller+264;
+    uint32_t usb_mode=word(dp+1040), cp_coding=(word(dp+1008)>>8)&1;
+    uint32_t fec_cp=word(dp+1020), fec_usb=word(dp+1028);
     printf("SI-NATIVE: configuration usb_mode=%u carplay_coding=%u fec_carplay=%u fec_usb=%u\n",
-           word(dp+1040),(word(dp+1008)>>8)&1,word(dp+1020),word(dp+1028));
+           usb_mode,cp_coding,fec_cp,fec_usb);
     uint32_t responder=dio?mdns_pid():0;
     uint32_t initial=count(), initial_stored=stored();
     unsigned char reply[SI_WIRE_SIZE], original[SI_WIRE_SIZE];
@@ -218,9 +220,20 @@ int main(int argc, char **argv) {
     ask(SI_UPSERT_PHONE,4,epoch,"Renamed QEMU",SI_OK,reply);
     require(get(reply,36,4)==id && count()==initial+1 && stored()==initial_stored+1,"rename keeps ID");
     check_record(id,"Renamed QEMU");
-    /* This minimal mesh has no persistence/coding/FEC providers. The actual
-     * native admission must refuse activation rather than bypass those gates. */
-    ask(SI_ACTIVATE,5,epoch,"Renamed QEMU",dio?SI_OK:SI_DENIED,reply);
+    /* Native admission must refuse activation whenever coding or FEC gates are
+     * unsatisfied rather than bypass them; re-read SI's live DataProxy flags
+     * right before SI_ACTIVATE (providers may deliver asynchronously after boot).
+     * Wireless upsert records always set app-support bit 1, so chk_dev_app passes. */
+    usb_mode=word(dp+1040); cp_coding=(word(dp+1008)>>8)&1;
+    fec_cp=word(dp+1020); fec_usb=word(dp+1028);
+    unsigned coding_ok=(usb_mode==3 && cp_coding==1);
+    unsigned fec_ok=(fec_cp==1 && fec_usb==1);
+    unsigned expected=dio ? SI_OK
+        : (!coding_ok && !fec_ok) ? SI_DENIED_FEC_CODING
+        : (!coding_ok) ? SI_DENIED_CODING
+        : (!fec_ok) ? SI_DENIED_FEC
+        : SI_DENIED;
+    ask(SI_ACTIVATE,5,epoch,"Renamed QEMU",expected,reply);
     if (dio) launched(epoch,100,reply);
     session=(uint32_t)get(reply,40,4);
     if(dio && getenv("MHI2Q_QEMU_PEER_HEALTH")) {

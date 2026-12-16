@@ -302,6 +302,30 @@ impl Client {
                         "SI policy denied",
                     ));
                 }
+                8 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "SI coding denied (check 5F CarPlay coding and USB=iPod)",
+                    ));
+                }
+                9 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "SI FEC denied (verify SI appFecInfo / FEC 00060800)",
+                    ));
+                }
+                10 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "SI device/method denied",
+                    ));
+                }
+                11 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "SI FEC and coding denied (verify SI appFecInfo / 00060800 and 5F CarPlay/USB=iPod coding)",
+                    ));
+                }
                 _ => {
                     return Err(io::Error::other(format!(
                         "SI operation {operation} rejected: {}",
@@ -2284,5 +2308,51 @@ mod tests {
         assert!(c.binding.is_none());
         si.join().unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn specific_si_denial_codes_map_to_permission_denied_with_reason() {
+        use std::os::unix::net::UnixListener;
+        let cases = [
+            (7u32, "SI policy denied"),
+            (8u32, "SI coding denied"),
+            (9u32, "SI FEC denied"),
+            (10u32, "SI device/method denied"),
+            (11u32, "SI FEC and coding denied"),
+        ];
+        for (code, expected_substr) in cases {
+            let path = std::env::temp_dir().join(format!(
+                "si-denied-code-{}-{}.sock",
+                code,
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&path);
+            let unix = UnixListener::bind(&path).unwrap();
+            let si = std::thread::spawn(move || {
+                let (mut stream, _) = unix.accept().unwrap();
+                let mut req = [0; SIZE];
+                stream.read_exact(&mut req).unwrap();
+                let mut rep = [0; SIZE];
+                rep[..4].copy_from_slice(b"SIR2");
+                rep[4] = 2;
+                rep[5] = req[5];
+                put(&mut rep, 8, SIZE as u32);
+                put(&mut rep, 12, word(&req, 12));
+                rep[16..24].copy_from_slice(&42u64.to_le_bytes());
+                put(&mut rep, 32, code);
+                rep[44..48].copy_from_slice(&(-1i32).to_le_bytes());
+                stream.write_all(&rep).unwrap();
+            });
+            let client = Client::new(path.clone()).unwrap();
+            let peer = PeerIdentity::from_sdk_address([1, 2, 3, 4, 5, 6]);
+            let err = client.call(ACTIVATE, 42, 1, 0, &peer).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+            assert!(
+                err.to_string().contains(expected_substr),
+                "code {code}: got {err:?}, expected substring {expected_substr:?}"
+            );
+            si.join().unwrap();
+            std::fs::remove_file(path).unwrap();
+        }
     }
 }

@@ -60,6 +60,26 @@ run() {   # run <file> <command...>: best effort, output and errors into <file>
     "$@" > "$f" 2>&1 || echo "(exit $?)" >> "$f"
 }
 
+run_timed() {   # run_timed <secs> <file> <command...>: bounded best-effort capture (e.g. modifyE2P)
+    _lim=$1; f=$OUT/$2; shift 2
+    "$@" > "$f" 2>&1 &
+    _p=$!; _rc=0; _i=0
+    while kill -0 "$_p" 2>/dev/null && [ "$_i" -lt "$_lim" ]; do
+        sleep 1 & _s=$!; wait "$_s" 2>/dev/null || true
+        _i=$((_i + 1))
+    done
+    if kill -0 "$_p" 2>/dev/null; then
+        kill "$_p" 2>/dev/null || true
+        sleep 1
+        kill -9 "$_p" 2>/dev/null || true
+        wait "$_p" 2>/dev/null || true
+        echo "(timed out after ${_lim}s)" >> "$f"
+    else
+        wait "$_p" 2>/dev/null || _rc=$?
+        [ "$_rc" -ne 0 ] && echo "(exit $_rc)" >> "$f"
+    fi
+}
+
 # ---- what the unit looks like right now ----
 {
     echo "save        $NN"
@@ -85,8 +105,9 @@ run wireless_ls.txt ls -la /mnt/app/root/si-wireless /mnt/app/root/hooks/mfi /mn
 run carplay_stock_ls.txt find /mnt/app /mnt/system -name '*.carplay-stock' -o -name '*.carplay-created' -o -name '*.si-wireless-*'
 run tmp_ls.txt ls -la "$SRC/"     # /tmp is a symlink to /dev/shmem: list what it points at
 run cores_ls.txt ls -la /mnt/ota/system/core
-run e2p_train.txt on -f rcc /usr/apps/modifyE2P r 3A0 19     # firmware train, ASCII bytes
-run e2p_amp.txt on -f rcc /usr/apps/modifyE2P r FC 1         # amplifier coding
+run_timed 10 e2p_train.txt on -f rcc /usr/apps/modifyE2P r 3A0 19     # firmware train, ASCII bytes
+run_timed 10 e2p_amp.txt on -f rcc /usr/apps/modifyE2P r FC 1         # amplifier coding
+run_timed 10 e2p_coding.txt on -f rcc /usr/apps/modifyE2P r F1 19     # 5F long coding (25 bytes, 0xF1..0x109; byte 19 = 0x104)
 run dio_env.txt pidin -p dio_manager env                       # the LD_PRELOAD dio really runs with
 run si_env.txt pidin -p smartphone_integrator env
 run si_mem.txt pidin -p smartphone_integrator mem

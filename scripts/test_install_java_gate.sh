@@ -4,13 +4,14 @@
 #  - train_verified(): only the trains this release was verified on;
 #  - read_train()/train_field(): the E2P train (modifyE2P r 3A0 19, bytes spaced or not)
 #    decodes to text and splits into platform/region/brand/version;
-#  - read_amp(): the amplifier coding byte (modifyE2P r FC 1) -> external / internal / unknown.
+#  - read_amp(): the amplifier coding byte (modifyE2P r FC 1) -> external / internal / unknown;
+#  - read_usb_coding()/check_usb_coding(): 5F byte 19 (modifyE2P r 104 1, bits 6-7) -> ipod / usb_full / charging_only / off / unknown.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$ROOT/install_MoreIncredibleBash/mod/custom.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 { echo 'set -u'
-  sed -n '/^java_jar()/,/^}/p;/^train_verified()/,/^}/p;/^e2p_bytes()/,/^}/p;/^E2P_READ=/p;/^read_train()/,/^}/p;/^train_field()/,/^}/p;/^E2P_AMP_READ=/p;/^read_amp()/,/^}/p;/^gate_audio()/,/^}/p' "$SRC"
+  sed -n '/^java_jar()/,/^}/p;/^train_verified()/,/^}/p;/^e2p_bytes()/,/^}/p;/^E2P_READ=/p;/^read_train()/,/^}/p;/^train_field()/,/^}/p;/^E2P_AMP_READ=/p;/^read_amp()/,/^}/p;/^E2P_USB_READ=/p;/^read_usb_coding()/,/^}/p;/^check_usb_coding()/,/^}/p;/^gate_audio()/,/^}/p' "$SRC"
 } > "$T/f.sh"
 fail() { echo "FAIL ($1): $2"; exit 1; }
 shells=
@@ -60,6 +61,38 @@ for sh in $shells; do
         got=$(E2P_AMP_READ="echo $line" "$sh" -c ". $T/f.sh; read_amp; echo \$AMP")
         [ "$got" = "$want" ] || fail "$sh" "amp '$line' -> '$got', want '$want'"
     done
+    for case in "0x00000104 e4:ipod" "0x104: C0:ipod" "0x104: ff:ipod" \
+                "0x00000104 a4:usb_full" "0x104: 80:usb_full" "0x104: BF:usb_full" \
+                "0x00000104 44:charging_only" "0x104: 7f:charging_only" \
+                "0x00000104 04:off" "0x104: 3f:off" \
+                "0x00000104 zz:unknown" "0x104: failed:unknown" "0x104: bad read:unknown" \
+                "0x000000fc 02:unknown" "0x0001104 e4:unknown" "0x104 e4 00:unknown" ":unknown"; do
+        line=${case%:*}; want=${case##*:}
+        got=$(E2P_USB_READ="echo $line" "$sh" -c ". $T/f.sh; read_usb_coding; echo \$USB_CODING")
+        [ "$got" = "$want" ] || fail "$sh" "usb_coding '$line' -> '$got', want '$want'"
+    done
+    # Non-zero reader exit must be rejected as unknown even if stdout contains a valid 0x104 byte
+    cat > "$T/usb_fail_rc.sh" <<'EOF'
+#!/bin/sh
+echo "0x00000104 e4"
+exit 1
+EOF
+    chmod 755 "$T/usb_fail_rc.sh"
+    got=$(E2P_USB_READ="$T/usb_fail_rc.sh" "$sh" -c ". $T/f.sh; read_usb_coding; echo \$USB_CODING")
+    [ "$got" = "unknown" ] || fail "$sh" "usb_fail_rc -> '$got', want 'unknown'"
+    # Realistic multi-line modifyE2P stdout (DSI header line + tabbed hex byte)
+    printf 'Wait for DSI to connect...\n0x104 \ta4 \n' > "$T/usb_multiline"
+    got=$(E2P_USB_READ="cat $T/usb_multiline" "$sh" -c ". $T/f.sh; read_usb_coding; echo \$USB_CODING:\$USB_CODING_HEX")
+    [ "$got" = "usb_full:a4" ] || fail "$sh" "usb_multiline -> '$got', want 'usb_full:a4'"
+    for case in "a4:usb_full" "44:charging_only" "04:off"; do
+        hx=${case%%:*}; want=${case#*:}
+        got=$(E2P_USB_READ="echo 0x00000104 $hx" "$sh" -c ". $T/f.sh; check_usb_coding")
+        case $got in *"WARN: 5F coding byte 19"*"USB=$want"*"carplay_activation"*) ;; *) fail "$sh" "missing $want warning: $got" ;; esac
+    done
+    got=$(E2P_USB_READ="echo 0x00000104 e4" "$sh" -c ". $T/f.sh; check_usb_coding")
+    case $got in *WARN*) fail "$sh" "unexpected warning for ipod: $got" ;; *"iPod (USB bits OK"*) ;; *) fail "$sh" "missing ipod message: $got" ;; esac
+    got=$(E2P_USB_READ="false" "$sh" -c ". $T/f.sh; check_usb_coding")
+    case $got in *WARN*) fail "$sh" "unreadable usb coding must not print WARN: $got" ;; *"unreadable"*) ;; *) fail "$sh" "missing unreadable status: $got" ;; esac
     # Execute the real carplay.env after gate_audio: single AUDIO_AMP_MODE hardware
     # profile derives AUDIO_DEVA_PATCHED, AUDIO_EXTERNAL_AMP, AUDIO_SPATIAL,
     # AUDIO_SPATIAL_ATMOS, and AUDIO_UPMIX_PROFILE cleanly without modifying carplay_startup.sh.

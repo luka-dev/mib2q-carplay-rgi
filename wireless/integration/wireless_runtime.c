@@ -98,7 +98,7 @@ static int probe(const char *path, int timeout)
     if (pid < 0) return 1;
     int status = 0;
     if (wait_child(&pid, timeout, &status)) {
-        (void)stop_child(&pid, 100, 1);
+        if (stop_child(&pid, 100, 1)) return 125;
         return 124;
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
@@ -198,6 +198,7 @@ int main(int argc, char **argv)
     int deadline = number("CP_MDNS_READY_MS", 8000, 500, 30000);
     int probe_ms = number("CP_MDNS_PROBE_MS", 1000, 100, 3000);
     int health_ms = number("CP_MDNS_HEALTH_MS", 5000, 200, 30000);
+    int probe_timeout_limit = number("CP_MDNS_PROBE_TIMEOUT_LIMIT", 3, 1, 10);
     int stop_ms = number("CP_RUNTIME_STOP_MS", 25000, 1000, 60000);
     int lock = runtime_lock(default_lock_path("CP_MDNS_LOCK",
         "/ramdisk/var/run/.carplay_mdns_runtime.lock", "/mnt/persist/.carplay_mdns_runtime.lock"));
@@ -211,6 +212,17 @@ restart:
     handoff = si_mode ? 0 : wired_owner();
     if (handoff > 1) goto done;
     int ready = probe(check, probe_ms);
+    if (si_mode && child > 0 && ready == 124) {
+        int recovery_timeouts = 1;
+        while (!stopping && ready == 124 && recovery_timeouts < probe_timeout_limit) {
+            fprintf(stderr, "[wireless-runtime] mDNS restore probe timed out (%d/%d); retaining bootstrap\n",
+                    recovery_timeouts, probe_timeout_limit);
+            (void)poll(NULL, 0, 100);
+            if (stopping) break;
+            ready = probe(check, probe_ms);
+            if (ready == 124) ++recovery_timeouts;
+        }
+    }
     if (stopping) goto done;
     if (!ready) fprintf(stderr, mdns > 0 ? "[wireless-runtime] owned mDNS remains ready\n" :
                        "[wireless-runtime] mDNS adopted; external responder preserved\n");
@@ -239,7 +251,7 @@ restart:
             if (reaped(&mdns, &status)) goto done;
             ready = probe(check, probe_ms);
             if (!ready) break;
-            if (ready != 2) goto done;
+            if (ready != 2 && ready != 124) goto done;
             (void)poll(NULL, 0, 100);
         }
         if (stopping || ready || reaped(&mdns, &status)) goto done;
@@ -257,6 +269,7 @@ restart:
         fprintf(stderr, "[wireless-runtime] %s child=%ld\n", si_mode ? "bootstrap" : "supervisor", (long)child);
     }
     uint64_t next = now_ms() + (unsigned)health_ms;
+    int probe_timeouts = 0;
     result = 0;
     while (!stopping) {
         if (reaped(&child, &status)) {
@@ -276,9 +289,22 @@ restart:
         if (!now_ms()) { result = 1; break; }
         if (now_ms() >= next) {
             int health = probe(check, probe_ms);
-            if (health) {
-                if (si_mode && health == 2) goto restart;
+            if (stopping) break;
+            if (!health) {
+                probe_timeouts = 0;
+            } else if (mdns > 0 && reaped(&mdns, &status)) {
+                if (si_mode) {
+                    fprintf(stderr, "[wireless-runtime] restoring mDNS; SI bootstrap retained\n");
+                    goto restart;
+                }
                 handoff = wired_owner();
+                fprintf(stderr, "[wireless-runtime] owned mDNS exited\n"); result = 1; break;
+            } else if (health == 124 && ++probe_timeouts < probe_timeout_limit) {
+                fprintf(stderr, "[wireless-runtime] mDNS probe timed out (%d/%d); retaining %s\n",
+                        probe_timeouts, probe_timeout_limit, si_mode ? "bootstrap" : "supervisor");
+            } else {
+                if (si_mode && health == 2) goto restart;
+                handoff = si_mode ? 0 : wired_owner();
                 fprintf(stderr, "[wireless-runtime] mDNS IPC lost status=%d\n", health); result = 1; break;
             }
             next = now_ms() + (unsigned)health_ms;

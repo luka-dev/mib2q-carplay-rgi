@@ -60,7 +60,7 @@ unit() {   # unit [stock SI file] [stock deva size]: a fresh fake unit, BOTH jar
     sed -e "s#/mnt/#$U/mnt/#g" -e "s#WIFI_STACK=/sbin/#WIFI_STACK=$U/sbin/#" -e "s#dest=/\${f\#./}#dest=$U/\${f\#./}#" -e "/carlife_active/!s#/tmp/#$U/tmp/#g" "$ROOT/install_MoreIncredibleBash/mod/custom.sh" > "$T/mod/custom.sh"
     grep -q "dest=$U/" "$T/mod/custom.sh" || { echo "FAIL: harness could not redirect the install root"; exit 1; }
 }
-run() { CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP E2P_READ="$1" E2P_AMP_READ="${2:-echo 0x000000fc 02}" "$SH" "$T/mod/custom.sh" install > "$T/log" 2>&1; }
+run() { CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP E2P_READ="$1" E2P_AMP_READ="${2:-echo 0x000000fc 02}" E2P_USB_READ="${E2P_USB_READ:-echo 0x00000104 e4}" "$SH" "$T/mod/custom.sh" install > "$T/log" 2>&1; }
 spatial() { "$SH" -c ". '$U/mnt/app/root/hooks/carplay.env'; echo export AUDIO_SPATIAL=\$AUDIO_SPATIAL"; }
 # exactly one profile line in carplay.env, derived AUDIO_EXTERNAL_AMP matches, and startup stays pristine
 amp_policy() {

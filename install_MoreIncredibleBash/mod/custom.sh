@@ -176,6 +176,79 @@ read_amp() {
     case ${1:-} in 02) AMP=external ;; 01) AMP=internal ;; *) AMP=unknown ;; esac
 }
 
+# 5F long coding starts at E2P 0xF1 (byte 11 = 0xFC amp, byte 19 = 0x104 USB config).
+# Bits 6-7 of byte 19 must be 3 (iPod, 0xC0..0xFF) for stock SI to admit CarPlay.
+# Strict single-byte parser: requires exit 0, address 0x104 (any zero-padding),
+# and exactly one complete 2-hex-digit byte (never accepts error words like "failed").
+E2P_USB_READ=${E2P_USB_READ:-"on -f rcc /usr/apps/modifyE2P r 104 1"}
+read_usb_coding() {
+    USB_CODING=unknown
+    USB_CODING_HEX=
+    _uout=/tmp/carplay_e2p_usb.$$
+    $E2P_USB_READ > "$_uout" 2>/dev/null &
+    _up=$!; _ui=0; _urc=0
+    while kill -0 "$_up" 2>/dev/null && [ "$_ui" -lt 10 ]; do
+        sleep 1 & _us=$!; wait "$_us" 2>/dev/null || true
+        _ui=$((_ui + 1))
+    done
+    if kill -0 "$_up" 2>/dev/null; then
+        kill "$_up" 2>/dev/null || true
+        sleep 1
+        kill -9 "$_up" 2>/dev/null || true
+        wait "$_up" 2>/dev/null || true
+        rm -f "$_uout"
+        return 0
+    fi
+    wait "$_up" 2>/dev/null || _urc=$?
+    if [ "$_urc" -ne 0 ]; then
+        rm -f "$_uout"
+        return 0
+    fi
+    _ufound=0
+    while read -r _uaddr _ubyte _uextra; do
+        case $_uaddr in
+            0x*|0X*)
+                _ua=${_uaddr#??}; _ua=${_ua%:}
+                while :; do case $_ua in 0?*) _ua=${_ua#0} ;; *) break ;; esac; done
+                case $_ua in
+                    104)
+                        [ -z "${_uextra:-}" ] || { _ufound=2; break; }
+                        case ${_ubyte:-} in
+                            [0-9a-fA-F][0-9a-fA-F])
+                                USB_CODING_HEX=$_ubyte
+                                _ufound=$((_ufound + 1)) ;;
+                            *)
+                                _ufound=2; break ;;
+                        esac ;;
+                esac ;;
+        esac
+    done < "$_uout"
+    rm -f "$_uout"
+    [ "$_ufound" -eq 1 ] || { USB_CODING_HEX=; return 0; }
+    case $USB_CODING_HEX in
+        [cCdDeEfF][0-9a-fA-F]) USB_CODING=ipod ;;
+        [89aAbB][0-9a-fA-F])   USB_CODING=usb_full ;;
+        [4567][0-9a-fA-F])     USB_CODING=charging_only ;;
+        [0123][0-9a-fA-F])     USB_CODING=off ;;
+        *)                     USB_CODING=unknown; USB_CODING_HEX= ;;
+    esac
+}
+
+check_usb_coding() {
+    read_usb_coding
+    case $USB_CODING in
+        ipod)
+            echo "  USB coding (5F byte 19 = 0x$USB_CODING_HEX): iPod (USB bits OK; CarPlay bit/FEC checked by SI)" ;;
+        usb_full|charging_only|off)
+            echo "  WARN: 5F coding byte 19 (E2P 0x104 = 0x$USB_CODING_HEX) has USB=$USB_CODING, not iPod!"
+            echo "        Stock Smartphone Integrator refuses CarPlay (even wireless) unless USB=iPod."
+            echo "        Fix in GEM: M.I.B. -> patch_unit_aio -> carplay_activation -> CarPlay & Android Auto activation"
+            echo "        (writes coding only; no AIO flash needed if FEC 00060800 is already present)." ;;
+        *)
+            echo "  USB coding (5F byte 19): unreadable (verify USB=iPod in M.I.B. if CarPlay does not launch)" ;;
+    esac
+}
+
 train_field() {
     t=$TRAIN; i=1
     while [ $i -lt "$1" ]; do case $t in *_*) t=${t#*_} ;; *) t= ;; esac; i=$((i+1)); done
@@ -1243,6 +1316,7 @@ EOF
     case "${2:-}" in --reset-pairings) WANT_RESET_PAIRINGS=1 ;; esac
     [ -e "$D/reset_pairings" ] || [ -e "$D/reset_pairings.txt" ] && WANT_RESET_PAIRINGS=1
     prepare_wireless_and_flush "$WANT_RESET_PAIRINGS" || { sync; exit 1; }
+    check_usb_coding
 
     sync
     echo "========================================"

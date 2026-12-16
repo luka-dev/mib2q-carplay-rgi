@@ -204,7 +204,7 @@ This package is built for **Audi MHI2Q**. Check both your equipment and your ful
 
 | Feature | Required equipment & prerequisites |
 | --- | --- |
-| **Wireless CarPlay** | Compatible MHI2Q firmware and CarPlay FEC (`00060800`) enabled. Works with a factory CarPlay USB hub (wired + wireless) or a **charge-only USB port without an MFi chip** (wireless-only). [Charge-only USB](#charge-only-usb) · [Checked firmware](docs/wireless-carplay/README.md#firmware-compatibility) |
+| **Wireless CarPlay** | Compatible MHI2Q firmware, CarPlay FEC (`00060800`) and 5F CarPlay / USB=`iPod` coding enabled. Works with a factory CarPlay USB hub (wired + wireless) or a **charge-only USB port without an MFi chip** (wireless-only). [Charge-only USB](#charge-only-usb) · [Checked firmware](docs/wireless-carplay/README.md#firmware-compatibility) |
 | **Virtual Cockpit & HUD** | Compatible Audi Virtual Cockpit (the G24 cluster lacks the map layout). Windshield arrows also require a factory HUD. |
 | **5.1 / 5.1.2 & UpMix** | External amplifier (B&O or Bose) for `5.1` and stereo UpMix. Discrete `5.1.2` Dolby Atmos requires flashing the custom B&O J525 firmware via the **Red Engineering Menu** ([instructions](#amp-512-upgrade)). Built-in MMI amplifiers play in stereo. |
 
@@ -229,7 +229,7 @@ Cars with a **charge-only USB port** lack the factory CarPlay USB hub and its ha
 
 - **Factory CarPlay USB hub present:** keeps your stock hardware MFi chip untouched (wired + wireless).
 - **No MFi hub (charge-only USB):** automatically installs a bundled file-backed MFi identity for **wireless-only CarPlay** while the USB port continues charging your phone (advanced users can override it via `mod/mfi/certificate.p7b` and `mod/mfi/identity.pk8` on the SD card).
-- **CarPlay FEC (`00060800`) required:** Audi Smartphone Interface and CarPlay coding must be enabled first; otherwise authentication succeeds but the MMI refuses to launch CarPlay.
+- **CarPlay FEC (`00060800`) and USB=`iPod` coding required:** Audi Smartphone Interface, CarPlay coding and 5F byte 19 USB configuration = `iPod` must all be enabled; otherwise authentication succeeds but stock Smartphone Integrator refuses to launch CarPlay (even over Wi-Fi). If factory FEC `00060800` is already valid and only CarPlay or USB coding is off (`USB_FULL` / `CHARGING_ONLY` / `OFF`), GEM → **M.I.B.** → **patch_unit_aio** → **carplay_activation** → **CarPlay & Android Auto activation** writes the coding without flashing `PATCH AIO` (you can ignore the static `"AIO Patch function has to be run 1st!"` text on that screen when factory FEC `00060800` is already active).
 
 **Enabling CarPlay FEC with the M.I.B. AIO patch:**
 
@@ -384,7 +384,7 @@ All control changes apply immediately.
 | What you see | What to check |
 | --- | --- |
 | **CarPlay works over USB, but no Wi-Fi row appears** | Confirm your firmware passes [wireless checks](docs/wireless-carplay/README.md#firmware-compatibility), verify **CarPlay settings → Connection → Wireless CarPlay** is on, and re-pair over Bluetooth. |
-| **Charge-only USB car pairs, then drops without launching CarPlay** | Confirm CarPlay FEC (`00060800`) and CarPlay coding are enabled (for example via M.I.B. AIO). Without the FEC, MFi auth completes but Smartphone Integrator denies the session. [Charge-only USB setup](#charge-only-usb) |
+| **Car pairs over Bluetooth/Wi-Fi, then ticks and unticks without launching CarPlay** | Check `carplay_wireless.log` and `sloginfo_mmx.txt` (`appFecInfo`). Confirm CarPlay FEC (`00060800`) and 5F CarPlay / USB=`iPod` coding (byte 19 bits 6–7 = `3`) are enabled. Confirmed missing FEC (`carplay=DENIED`) requires M.I.B. `PATCH AIO`; if FEC `00060800` is already valid (`carplay=GRANTED`) and only CarPlay or USB coding is wrong (`USB_FULL` / `CHARGING_ONLY` / `OFF`, or CarPlay bit off with `USB=iPod`), run M.I.B. `patch_unit_aio → carplay_activation → CarPlay & Android Auto activation` (coding only, no flash). [Charge-only USB setup](#charge-only-usb) · [File-backed MFi](docs/wireless-carplay/FILE_MFI.md) |
 | **Cluster map appears, but no turn arrows show** | Start a route in Apple Maps or Google Maps and confirm **Route Guidance** is enabled. Maps and turn arrows use separate app feeds. [Navigation app support](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md) |
 | **Spatial Audio and UpMix are greyed out** | Built-in MMI amplifiers are stereo-only. On an external amplifier, verify the installer recognised the amp and enabled audio processing. [Audio overview](#audio-and-upmix) |
 | **Dolby Atmos plays as 5.1 instead of 5.1.2** | Confirm your B&O J525 amplifier is supported (`AMP16bAPN` / `AMP16qAPN`), flash [`amp_upgrade_SWUP/`](amp_upgrade_SWUP/README.txt) via the Red Engineering Menu, and re-run the CarPlay M.I.B. installer afterward. [5.1.2 amp upgrade](#amp-512-upgrade) |

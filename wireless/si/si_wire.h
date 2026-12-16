@@ -22,8 +22,14 @@ enum si_operation { SI_HELLO=1, SI_SNAPSHOT, SI_UPSERT_PHONE, SI_ACTIVATE,
 #define SI_POL_HFP_ACTIVE 0x08u  /* SI_SET_POLICY: native HU HFP call active (volatile) */
 #define SI_FLAGS_MASK     0x0Fu
 
+/* Result codes 8..11 classify native SI activation denials (issue #193).
+ * New daemon + old SI stays compatible (7 -> PermissionDenied); install updates
+ * both together because an older daemon treats unknown codes >7 as generic I/O
+ * errors rather than PermissionDenied. */
 enum si_result { SI_OK=0, SI_BAD_REQUEST=1, SI_STALE=2, SI_BUSY=3,
-                 SI_NOT_FOUND=4, SI_UNAVAILABLE=5, SI_PENDING=6, SI_DENIED=7 };
+                 SI_NOT_FOUND=4, SI_UNAVAILABLE=5, SI_PENDING=6, SI_DENIED=7,
+                 SI_DENIED_CODING=8, SI_DENIED_FEC=9, SI_DENIED_METHOD=10,
+                 SI_DENIED_FEC_CODING=11 };
 struct si_request {
     uint8_t operation;
     uint8_t flags;
