@@ -69,6 +69,9 @@
  * formats exist only in the patched driver, so they are then not advertised.
  * Absent = patched: every install before this flag patched or refused. */
 #define SPA_AUDIO_DEVA_PATCHED_ENV    "AUDIO_DEVA_PATCHED"
+/* Optional microphone capture gain in dB for mic2_dio (-6..+12 dB, default 0 =
+ * bit-exact bypass) with C1 soft-knee clipping protection above -2.5 dBFS. */
+#define SPA_AUDIO_MIC_GAIN_DB_ENV     "AUDIO_MIC_GAIN_DB"
 
 /* Stereo-to-5.1 SCENE ambience renderer (stereo_upmix.h SPA_STEREO_UPMIX_SCENE,
  * spec §18 item 6).  Always armed on both buffered type-103 and realtime

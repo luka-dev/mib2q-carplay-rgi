@@ -316,26 +316,27 @@ int main(void)
         cp_audio_codec_destroy(enc);
     }
     /* Missing-packet gap tests:
-     * 1. Multi-packet gap (packets 1 and 2 missing, packet 3 already queued):
-     *    reading through packet 1's silence MUST NOT prematurely pop packet 3
-     *    and advance input_end, so a late RTCP retransmission of packet 2
-     *    arriving before packet 2's playout time is accepted (late_drops == 0)
+     * 1. Opus PLC on 1..3 lost frames (packets 2 and 3 missing, packet 4 queued):
+     *    reading missing packet 2 conceals with Opus PLC (non-zero audio) and
+     *    MUST NOT advance input_end past packet 2, so a late arrival of packet 3
+     *    before packet 3's playout time is still accepted (late_drops == 0)
      *    and played cleanly!
-     * 2. Unrecovered gap emits smooth micro-ramp fade-out/fade-in and increments
-     *    gap_events / gap_frames stats. */
+     * 2. Long gap (> 3 consecutive missing Opus frames): frames 0..2 use Opus PLC,
+     *    frame 3 falls back smoothly to micro-ramp silence and resumes with fade-in.
+     * 3. Partial-period empty transition still fades out/in cleanly. */
     {
-        uint64_t fmt = UINT64_C(1) << 30; /* 48 kHz mono Opus, 960 frames */
+        uint64_t fmt = CP_AUDIO_OPUS_24K; /* 24 kHz mono Opus, 480 frames = 20 ms/AU */
         cp_audio_geometry mg;
-        assert(!cp_audio_geometry_for(fmt, &mg));
+        assert(!cp_audio_geometry_for(fmt, &mg) && mg.rate == 24000u && mg.frames == 480u);
         cp_audio_codec *enc = cp_audio_codec_create(fmt, 1);
         cp_audio_queue *gq = cp_audio_queue_create(fmt, 60);
         assert(enc && gq);
-        int16_t tone[960], buf[960];
-        uint8_t pkts[5][CP_AUDIO_AU_MAX];
-        unsigned lens[5];
-        for (unsigned k = 0; k < 5; ++k) {
+        int16_t tone[480], buf[480];
+        uint8_t pkts[8][CP_AUDIO_AU_MAX];
+        unsigned lens[8];
+        for (unsigned k = 0; k < 8; ++k) {
             for (unsigned j = 0; j < mg.frames; ++j)
-                tone[j] = (int16_t)(16000 * cos(2 * 3.141592653589793 * 200.0 * (k * mg.frames + j) / mg.rate));
+                tone[j] = (int16_t)(16000 * cos(2 * 3.141592653589793 * 250.0 * (k * mg.frames + j) / mg.rate));
             int n = cp_audio_codec_encode(enc, tone, mg.frames, pkts[k], CP_AUDIO_AU_MAX);
             assert(n > 0);
             lens[k] = (unsigned)n;
@@ -346,35 +347,59 @@ int main(void)
         assert(!cp_audio_queue_put(gq, 2000u + 1u * mg.frames, pkts[1], lens[1], now));
         assert(!cp_audio_queue_put(gq, 2000u + 4u * mg.frames, pkts[4], lens[4], now));
         now += 100000000ULL;
-        /* Play packets 0 and 1 so last_sample is hot. */
+        /* Play packets 0 and 1 so decoder state and last_sample are hot. */
         assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
         assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
         int16_t pre_gap_sample = buf[mg.frames - 1];
         assert(abs(pre_gap_sample) > 1000);
-        /* Read across missing packet 2: must micro-ramp out from pre_gap_sample
-         * and MUST NOT pop packet 4 yet! */
+        /* Read across missing packet 2: Opus PLC produces non-zero speech
+         * continuation (not silence) and MUST NOT pop packet 4 yet! */
         assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
-        assert(abs(buf[0]) > 0 && abs(buf[0]) < abs(pre_gap_sample));
-        assert(buf[63] == 0 && buf[mg.frames - 1] == 0);
-        /* Retransmitted packet 3 arrives right before packet 3's playout! */
+        int32_t plc_peak = 0;
+        for (unsigned j = 0; j < mg.frames; ++j)
+            if (abs(buf[j]) > plc_peak) plc_peak = abs(buf[j]);
+        assert(plc_peak > 2000);
+        /* Late packet 3 arrives right before packet 3's playout! */
         assert(!cp_audio_queue_put(gq, 2000u + 3u * mg.frames, pkts[3], lens[3], now));
         struct cp_audio_queue_stats st;
         cp_audio_queue_get_stats(gq, &st);
         assert(st.late_drops == 0);
         assert(st.gap_events == 1);
         assert(st.gap_frames == mg.frames);
-        /* Reading packet 3 plays real audio with smooth 64-frame fade-in! */
+        /* Reading packet 3 plays real audio cleanly (no silence fade dip). */
         assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
-        int32_t peak_after_ramp = 0;
-        for (unsigned j = 64; j < mg.frames; ++j)
-            if (abs(buf[j]) > peak_after_ramp) peak_after_ramp = abs(buf[j]);
-        assert(abs(buf[0]) < 1500 && peak_after_ramp > 4000);
+        int32_t peak_after_plc = 0;
+        for (unsigned j = 0; j < mg.frames; ++j)
+            if (abs(buf[j]) > peak_after_plc) peak_after_plc = abs(buf[j]);
+        assert(peak_after_plc > 4000);
         /* Packet 4 still plays cleanly right after packet 3. */
         assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
         cp_audio_queue_get_stats(gq, &st);
         assert(st.late_drops == 0 && st.gap_events == 1 && st.gap_frames == mg.frames);
-        /* Partial-period empty transition (remaining < RAMP_FRAMES): read 940
-         * frames of packet 4, then read 960 frames crossing into empty with
+        /* 4-frame gap (packets 2..5 missing, packet 6 queued): first 3 frames
+         * use Opus PLC (1 single gap_event), 4th frame fades smoothly to silence,
+         * and packet 6 resumes with 64-frame fade-in! */
+        cp_audio_queue_reset(gq);
+        assert(!cp_audio_queue_put(gq, 4000u + 0u * mg.frames, pkts[0], lens[0], now));
+        assert(!cp_audio_queue_put(gq, 4000u + 1u * mg.frames, pkts[1], lens[1], now));
+        assert(!cp_audio_queue_put(gq, 4000u + 6u * mg.frames, pkts[6], lens[6], now));
+        now += 100000000ULL;
+        assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
+        assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
+        for (unsigned k = 0; k < 3; ++k) {
+            assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
+        }
+        /* 4th consecutive missing frame exceeds OPUS_PLC_MAX_FRAMES -> silence ramp. */
+        assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
+        assert(buf[63] == 0 && buf[mg.frames - 1] == 0);
+        cp_audio_queue_get_stats(gq, &st);
+        assert(st.gap_events == 2); /* 1 earlier + 1 contiguous 4-frame episode */
+        assert(st.gap_frames == 5u * mg.frames);
+        /* Packet 6 resumes with 64-frame fade-in from near zero. */
+        assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
+        assert(abs(buf[0]) < 1500);
+        /* Partial-period empty transition (remaining < RAMP_FRAMES): read frames-20
+         * of packet 1, then read 40 frames crossing into empty with
          * remaining = 20 < 64 -> must still fade out and arm fade_in cleanly. */
         cp_audio_queue_reset(gq);
         assert(!cp_audio_queue_put(gq, 9000u, pkts[0], lens[0], now));
@@ -396,6 +421,6 @@ int main(void)
         cp_audio_queue_destroy(gq);
         cp_audio_codec_destroy(enc);
     }
-    puts("wireless audio: real Opus encode/decode, reorder, duplicate, wrap, split reads, reset, micro-ramp, MainHigh bursts, gap retx, bounds PASS");
+    puts("wireless audio: real Opus 24k/48k encode/decode, PLC, reorder, duplicate, wrap, split reads, reset, micro-ramp, MainHigh bursts, gap retx, bounds PASS");
     return 0;
 }

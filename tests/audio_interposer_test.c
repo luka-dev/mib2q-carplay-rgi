@@ -2526,8 +2526,59 @@ static void audio_cfg_trims_fixture(void)
     puts("audio_interposer_test: CMD_AUDIO_CFG 9B trims (-3/0/+3 dB), UpMix=Off unity, HBM <450Hz & guard PASS");
 }
 
+static void mic_gain_fixture(void)
+{
+    int16_t buf[8];
+    const int16_t ref[8] = { 0, 100, -100, 5000, -5000, 16000, -24000, 32767 };
+    uint32_t q13;
+
+    /* Unset / 0 / invalid -> exact unity bypass. */
+    unsetenv(SPA_AUDIO_MIC_GAIN_DB_ENV);
+    assert(spa_parse_mic_gain_q13() == SPA_VOICE_GAIN_Q13_UNITY);
+    assert(!setenv(SPA_AUDIO_MIC_GAIN_DB_ENV, "0", 1));
+    assert(spa_parse_mic_gain_q13() == SPA_VOICE_GAIN_Q13_UNITY);
+    assert(!setenv(SPA_AUDIO_MIC_GAIN_DB_ENV, "bogus", 1));
+    assert(spa_parse_mic_gain_q13() == SPA_VOICE_GAIN_Q13_UNITY);
+    memcpy(buf, ref, sizeof(ref));
+    spa_pcm_apply_mic_gain_s16(buf, 8u, SPA_VOICE_GAIN_Q13_UNITY);
+    assert(!memcmp(buf, ref, sizeof(ref)));
+
+    /* +6 dB: strictly linear below 24576 (-2.5 dBFS), smooth soft-knee above. */
+    assert(!setenv(SPA_AUDIO_MIC_GAIN_DB_ENV, "6", 1));
+    q13 = spa_parse_mic_gain_q13();
+    assert(q13 == 16345u);
+    memcpy(buf, ref, sizeof(ref));
+    spa_pcm_apply_mic_gain_s16(buf, 8u, q13);
+    assert(buf[0] == 0);
+    assert(buf[1] == 200 && buf[2] == -200);
+    assert(buf[3] == 9976 && buf[4] == -9976);
+    /* 16000 * 1.995 = 31924 > 24576 -> soft-knee limited, never hard-clips! */
+    assert(buf[5] > 24576 && buf[5] < 30000);
+    assert(buf[6] < -24576 && buf[6] > -31500);
+    assert(buf[7] > 30000 && buf[7] < 32767);
+
+    /* -6 dB attenuation and +12 dB clamp. */
+    assert(!setenv(SPA_AUDIO_MIC_GAIN_DB_ENV, "-20", 1));
+    assert(spa_parse_mic_gain_q13() == 4106u);
+    assert(!setenv(SPA_AUDIO_MIC_GAIN_DB_ENV, "30", 1));
+    q13 = spa_parse_mic_gain_q13();
+    assert(q13 == 32613u);
+    buf[0] = 32767;
+    buf[1] = -32768;
+    spa_pcm_apply_mic_gain_s16(buf, 2u, q13);
+    assert(buf[0] > 31500 && buf[0] < 32767);
+    assert(buf[1] < -31500 && buf[1] > -32767);
+
+    unsetenv(SPA_AUDIO_MIC_GAIN_DB_ENV);
+    puts("audio_interposer_test: mic2_dio AUDIO_MIC_GAIN_DB (-6..+12 dB + soft-knee limiter) PASS");
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "mic-gain")) {
+        mic_gain_fixture();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "sad-512")) {
         sad_512_cold_bootstrap_fixture();
         return 0;

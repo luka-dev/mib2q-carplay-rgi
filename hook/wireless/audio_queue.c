@@ -5,6 +5,7 @@
 #include <string.h>
 #define AU_COUNT 192u /* ~4.46 s @ 44.1 kHz / ~4.09 s @ 48 kHz; fits uint8_t order[] */
 #define RAMP_FRAMES 64u /* ~1.3 ms @ 48 kHz micro-fade on jitter silence */
+#define OPUS_PLC_MAX_FRAMES 3u /* up to 60 ms of Opus PLC before silence fade-out */
 /* Require ~2.1-2.2 s of distinct advancing late AUs before reset so the escape
  * hatch never fights the 2.0 s buffered hold and duplicate retransmits of one
  * stale timestamp can never anchor playout. */
@@ -14,7 +15,7 @@ struct cp_audio_queue {
     cp_audio_codec *codec;
     cp_audio_geometry geometry;
     unsigned count, latency_ms, started, have_input, empty_frames, in_gap;
-    unsigned fade_in, consec_late_drops, have_last_late;
+    unsigned fade_in, consec_late_drops, have_last_late, plc_frames;
     unsigned stutter_events, played_since_empty;
     uint32_t last_late_ts;
     struct cp_audio_queue_stats stats;
@@ -51,6 +52,7 @@ void cp_audio_queue_reset(cp_audio_queue *q)
     if (!q) return;
     q->count=q->started=q->have_input=q->empty_frames=q->in_gap=q->pcm_frames=q->pcm_offset=0;
     q->fade_in=0; q->consec_late_drops=0; q->have_last_late=0; q->last_late_ts=0;
+    q->plc_frames=0;
     q->stutter_events=0; q->played_since_empty=0;
     q->last_sample[0]=0; q->last_sample[1]=0;
     q->deadline=0;
@@ -197,7 +199,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
                 emit_gap_silence(q,out,n,channels);
                 q->cursor+=n;out+=n*channels;remaining-=n;continue;
             }
-            q->in_gap=0;
+            if (!q->plc_frames) q->in_gap=0;
             if (n>remaining) n=(unsigned)remaining;
             memcpy(out,q->pcm+q->pcm_offset*channels,n*channels*sizeof(*out));
             if (q->fade_in) {
@@ -216,7 +218,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
                 q->last_sample[1] = channels > 1u ? out[(n - 1u) * channels + 1u] : out[(n - 1u) * channels];
             }
             q->pcm_offset+=n; q->cursor+=n;
-            if (n) {
+            if (n && !q->plc_frames) {
                 q->played_since_empty += n;
                 if (q->played_since_empty >= 4u * q->geometry.rate)
                     q->stutter_events = 0;
@@ -259,6 +261,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
                 q->last_sample[1] = 0;
             }
             q->fade_in = RAMP_FRAMES;
+            q->plc_frames = 0;
             q->cursor+=(uint32_t)remaining;
             q->empty_frames+=(unsigned)remaining;
             /* Short-latency streams re-anchor after 200 ms; buffered MainHigh
@@ -278,8 +281,30 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             q->empty_frames=0;
             /* Never pop/decode a future AU while missing packets precede it:
              * advancing input_end early would reject RTCP retransmissions for
-             * the remaining gap slots that still have time before playout. */
+             * the remaining gap slots that still have time before playout.
+             * For Opus voice/prompt streams (which have no RTCP retransmit),
+             * conceal up to OPUS_PLC_MAX_FRAMES (60 ms) of whole lost packets
+             * with Opus PLC instead of punching silence holes into speech,
+             * while still advancing input_end by only one frame at a time. */
             if (ahead>0) {
+                if (q->geometry.opus && q->have_input &&
+                    (uint32_t)ahead >= q->geometry.frames &&
+                    q->plc_frames < OPUS_PLC_MAX_FRAMES &&
+                    !cp_audio_codec_conceal(q->codec, q->pcm,
+                                            CP_AUDIO_SAMPLES_MAX, &frames) &&
+                    frames == q->geometry.frames) {
+                    if (!q->in_gap) {
+                        q->in_gap = 1;
+                        q->stats.gap_events++;
+                    }
+                    q->stats.gap_frames += frames;
+                    q->plc_frames++;
+                    q->pcm_stamp = q->cursor;
+                    q->input_end = q->cursor + frames;
+                    q->pcm_frames = frames;
+                    q->pcm_offset = 0;
+                    continue;
+                }
                 n=(uint32_t)ahead;if(n>remaining)n=(unsigned)remaining;
                 emit_gap_silence(q,out,n,channels);
                 q->cursor+=n;out+=n*channels;remaining-=n;continue;
@@ -293,8 +318,10 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
                                           CP_AUDIO_SAMPLES_MAX,&frames);
             pop(q);
             if(err || (frames && frames!=q->geometry.frames)) {
+                q->plc_frames=0;
                 cp_audio_codec_reset(q->codec);continue;
             }
+            q->plc_frames=0;
             /* The native AAC canary suppresses the first priming AU. An
              * independent FFmpeg decode confirms the next output belongs
              * to the CURRENT AU, not to the suppressed predecessor. Keep

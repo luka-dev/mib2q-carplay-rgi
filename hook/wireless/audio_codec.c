@@ -40,9 +40,21 @@ cp_audio_codec *cp_audio_codec_create(uint64_t format, int encoder)
     if (!c || cp_audio_geometry_for(format,&c->geometry)) goto failed;
     if (c->geometry.opus) {
         if (encoder) {
+            /* Match Apple CarPlay SDK low-latency Opus voice profile
+             * (AirPlayCommon.h: 48 kbps <= 24 kHz, 96 kbps @ 48 kHz;
+             * APSAudioConverterStub.c: VOIP, constrained VBR, 16-bit LSB). */
+            opus_int32 bitrate = c->geometry.rate <= 24000u ? 48000 : 96000;
             c->encoder=opus_encoder_create(c->geometry.rate,1,OPUS_APPLICATION_VOIP,&err);
-            if (err || !c->encoder || opus_encoder_ctl(c->encoder,OPUS_SET_BITRATE(32000)) ||
-                opus_encoder_ctl(c->encoder,OPUS_SET_COMPLEXITY(5))) goto failed;
+            if (err || !c->encoder ||
+                opus_encoder_ctl(c->encoder,OPUS_SET_BITRATE(bitrate)) ||
+                opus_encoder_ctl(c->encoder,OPUS_SET_BANDWIDTH(OPUS_AUTO)) ||
+                opus_encoder_ctl(c->encoder,OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE)) ||
+                opus_encoder_ctl(c->encoder,OPUS_SET_VBR(1)) ||
+                opus_encoder_ctl(c->encoder,OPUS_SET_VBR_CONSTRAINT(1)) ||
+                opus_encoder_ctl(c->encoder,OPUS_SET_COMPLEXITY(8)) ||
+                opus_encoder_ctl(c->encoder,OPUS_SET_INBAND_FEC(0)) ||
+                opus_encoder_ctl(c->encoder,OPUS_SET_DTX(0)) ||
+                opus_encoder_ctl(c->encoder,OPUS_SET_LSB_DEPTH(16))) goto failed;
         } else {
             c->decoder=opus_decoder_create(c->geometry.rate,1,&err);
             if (err || !c->decoder) goto failed;
@@ -102,6 +114,17 @@ int cp_audio_codec_decode(cp_audio_codec *c,const void *au,size_t length,
         return 0;
     }
     return -1;
+}
+int cp_audio_codec_conceal(cp_audio_codec *c,int16_t *pcm,size_t samples,unsigned *frames)
+{
+    int n;
+    if (frames) *frames=0;
+    if (!c || !c->decoder || !pcm || !frames ||
+        samples < c->geometry.frames*c->geometry.channels) return -1;
+    n=opus_decode(c->decoder,NULL,0,pcm,(int)c->geometry.frames,0);
+    if (n!=(int)c->geometry.frames) return -1;
+    *frames=(unsigned)n;
+    return 0;
 }
 int cp_audio_codec_encode(cp_audio_codec *c,const int16_t *pcm,unsigned frames,
                          void *au,size_t capacity)

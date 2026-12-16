@@ -162,6 +162,27 @@ int main(void)
     }
     assert(seen103==1);release(extended);release(extendedkey);
     cp_advertisement_info(NULL,info);assert(count(formats)==3); /* no borrowed contract */
+    /* Patched deva advertises 24 kHz-only voice input (0x40, no 16 kHz bit 4):
+     * type=100 must drop 16 kHz Opus (bit 28) -> CP_AUDIO_OPUS_HI (24k|48k),
+     * idempotently across repeated /info passes (#192). */
+    void *info24=dict(0,0,kc,vc),*formats24=array(0,0,ac);
+    void *e100=dict(0,0,kc,vc),*e101=dict(0,0,kc,vc);
+    setnum(e100,typekey,100);setnum(e100,inkey,0x40);setnum(e100,outkey,0x8040);
+    setnum(e101,typekey,101);setnum(e101,outkey,0x4000);
+    append(formats24,e100);release(e100);append(formats24,e101);release(e101);
+    setvalue(info24,formatskey,formats24);
+    cp_advertisement_info(0,info24);
+    assert(!advertisement_failed && count(formats24)==3);
+    assert((uint64_t)getnum(at(formats24,0),inkey,0)==CP_AUDIO_OPUS_HI);
+    assert((uint64_t)getnum(at(formats24,0),outkey,0)==CP_AUDIO_OPUS_HI);
+    assert((uint64_t)getnum(at(formats24,1),outkey,0)==CP_AUDIO_OPUS);
+    assert((uint64_t)getnum(at(formats24,2),outkey,0)==CP_AUDIO_AAC_48K);
+    /* Repeated final pass must preserve CP_AUDIO_OPUS_HI. */
+    cp_advertisement_info(0,info24);
+    assert(!advertisement_failed);
+    assert((uint64_t)getnum(at(formats24,0),inkey,0)==CP_AUDIO_OPUS_HI);
+    assert((uint64_t)getnum(at(formats24,0),outkey,0)==CP_AUDIO_OPUS_HI);
+    release(formats24);release(info24);
     release(typekey);release(inkey);release(outkey);release(formatskey);release(formats);release(info);
     assert(cp_wireless_audio_asbd(format,asbd,&bits) && bits==16 && asbd[0]==48000 && asbd[5]==2);
     int init=RTPJitterBufferInit(jitter,48000,2,0);

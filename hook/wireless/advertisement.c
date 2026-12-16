@@ -107,7 +107,7 @@ static int64_t reported_media_output_latency_us(void)
     if(v && atoi(v)!=0) return 0;
     const char *amp=getenv("AUDIO_EXTERNAL_AMP");
     const char *spa=getenv("AUDIO_SPATIAL");
-    const char *atm=getenv("AUDIO_ATMOS");
+    const char *atm=getenv("AUDIO_SPATIAL_ATMOS");
     if(amp && atoi(amp)!=0 && ((spa && atoi(spa)!=0) || (atm && atoi(atm)!=0)))
         return 180000;
     return 80000;
@@ -200,9 +200,19 @@ void cp_advertisement_info(void *session,void *info)
         if(cf.get(entry,cf.output))output=(uint64_t)cf.integer(entry,cf.output,NULL)&voice_source;
         if(cp_wireless_audio_enabled()) {
             /* iOS's wireless filter excludes the legacy PCM bits. Advertise
-             * one compression family for voice, separately from media. */
-            input=input?(codecs&CP_AUDIO_OPUS):0;
-            output=output?(codecs&CP_AUDIO_OPUS):0;
+             * one compression family for voice, separately from media.
+             * When audio_hook upgraded type=100 voice input to 24 kHz-only
+             * (0x40, patched deva without stock 16 kHz bit 4), drop 16 kHz Opus
+             * (bit 28) so wireless telephony negotiates 24 kHz Opus in both
+             * directions (matching wired 24 kHz PCM and patched tel2_dio_phone)
+             * instead of falling back to 16 kHz SILK wideband (#192). */
+            uint64_t opus_mask=codecs&CP_AUDIO_OPUS;
+            if(type==100 &&
+               (input&((UINT64_C(1)<<6)|CP_AUDIO_OPUS_24K)) &&
+               !(input&((UINT64_C(1)<<4)|CP_AUDIO_OPUS_16K)))
+                opus_mask&=~CP_AUDIO_OPUS_16K;
+            input=input?opus_mask:0;
+            output=output?opus_mask:0;
         }
         if(!input && !output) { cf.remove_at(audio,i);continue; }
         if(input)cf.set_integer(entry,cf.input,(int64_t)input);else cf.remove(entry,cf.input);

@@ -227,6 +227,7 @@ typedef struct {
     int realtimeUpmix;
     uint32_t stereoLfeGainQ15;     /* calibrated 11585 Q15 */
     uint32_t voiceGainQ13;         /* ann3/ann4 boost in Q13 (+5.0 dB = 14568) */
+    uint32_t micGainQ13;           /* mic2_dio optional gain in Q13 (default 8192 = 0 dB) */
     spa_soundcheck_config_t soundCheck;
 } spa_audio_config_t;
 
@@ -251,6 +252,32 @@ static int spa_parse_bool(const char *name, int *present)
     return 0;
 }
 
+static uint32_t spa_parse_mic_gain_q13(void)
+{
+    const char *v = getenv(SPA_AUDIO_MIC_GAIN_DB_ENV);
+    char *end = 0;
+    double db;
+    uint32_t q13;
+
+    if (!v || !v[0]) return SPA_VOICE_GAIN_Q13_UNITY;
+    db = strtod(v, &end);
+    if (end == v || *end != '\0' || !isfinite(db)) {
+        LOG_WARN(LOG_MODULE,
+                 "audio config: invalid %s='%s'; keeping 0 dB mic bypass",
+                 SPA_AUDIO_MIC_GAIN_DB_ENV, v);
+        return SPA_VOICE_GAIN_Q13_UNITY;
+    }
+    if (db < -6.0) db = -6.0;
+    if (db > 12.0) db = 12.0;
+    if (db > -0.05 && db < 0.05) return SPA_VOICE_GAIN_Q13_UNITY;
+    q13 = (uint32_t)floorf(8192.0f * expf((float)(db * 0.11512925464970229)) + 0.5f);
+    if (!q13) q13 = SPA_VOICE_GAIN_Q13_UNITY;
+    LOG_WARN(LOG_MODULE,
+             "audio config: %s=%.1f dB (micGainQ13=%u, soft-knee above -2.5 dBFS)",
+             SPA_AUDIO_MIC_GAIN_DB_ENV, db, (unsigned)q13);
+    return q13;
+}
+
 static void spa_audio_config_init_once(void)
 {
     const char *modeValue;
@@ -271,6 +298,7 @@ static void spa_audio_config_init_once(void)
     spa_audio_config_value.atmosMode = SPA_ATMOS_DOWNMIX;
     spa_audio_config_value.externalAmp = externalAmp;
     spa_audio_config_value.voiceGainQ13 = SPA_VOICE_GAIN_Q13_UNITY;
+    spa_audio_config_value.micGainQ13 = spa_parse_mic_gain_q13();
     spa_soundcheck_default_config(&spa_audio_config_value.soundCheck);
     if (!externalAmp) {
         /* Keep format/rate improvements, but do not alter internal-amp PCM.
@@ -7637,8 +7665,9 @@ HOOK_EXPORT int snd_pcm_open_name(snd_pcm_t **handle, char *name, int mode)
         pthread_mutex_unlock(&spa_pcm_sink.lock);
         LOG_WARN(LOG_MODULE,
                  "audio capture: opened mic2_dio handle=%p mode=0x%x "
-                 "audio_type=%d since_prepare_ms=%llu",
+                 "audio_type=%d micGainQ13=%u since_prepare_ms=%llu",
                  *handle, (unsigned)mode, (int)prepType,
+                 (unsigned)spa_audio_config()->micGainQ13,
                  (unsigned long long)sincePrepareMs);
         (void)sincePrepareMs;
         (void)prepType;
@@ -8724,6 +8753,29 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
     return (ssize_t)(((size_t)written / outputFrameBytes) * sourceFrameBytes);
 }
 
+/* Optional linear gain + C1-continuous soft-knee limiter for mic2_dio capture
+ * (AUDIO_MIC_GAIN_DB, default 0 dB = bit-exact bypass).  Stays strictly linear
+ * below 24576 (-2.5 dBFS) so iOS AEC sees undistorted echo during normal speech,
+ * and smoothly compresses peaks above -2.5 dBFS into the remaining 8191 headroom. */
+static void spa_pcm_apply_mic_gain_s16(int16_t *pcm, size_t samples,
+                                       uint32_t gainQ13)
+{
+    size_t i;
+
+    if (!pcm || !samples || gainQ13 == SPA_VOICE_GAIN_Q13_UNITY) return;
+    for (i = 0; i < samples; i++) {
+        int32_t prod = (int32_t)pcm[i] * (int32_t)gainQ13;
+        int32_t x = (prod >= 0 ? prod + 4096 : prod - 4096) / 8192;
+        int32_t ax = x < 0 ? -x : x;
+        if (ax > 24576) {
+            int32_t excess = ax - 24576;
+            ax = 24576 + (int32_t)(((int64_t)excess * 8191) / (excess + 8191));
+            x = x < 0 ? -ax : ax;
+        }
+        pcm[i] = (int16_t)x;
+    }
+}
+
 HOOK_EXPORT ssize_t snd_pcm_plugin_read(snd_pcm_t *handle, void *buffer, size_t size)
 {
     static spa_snd_read_t real;
@@ -8741,9 +8793,12 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_read(snd_pcm_t *handle, void *buffer, size_t 
     savedErrno = errno;
 
     if (got >= (ssize_t)sizeof(int16_t) && buffer) {
-        const int16_t *pcm = (const int16_t *)buffer;
+        int16_t *pcm = (int16_t *)buffer;
         size_t samples = (size_t)got / sizeof(int16_t);
+        uint32_t micGainQ13 = spa_audio_config()->micGainQ13;
         size_t i;
+        if (micGainQ13 != SPA_VOICE_GAIN_Q13_UNITY)
+            spa_pcm_apply_mic_gain_s16(pcm, samples, micGainQ13);
         for (i = 0; i < samples; i++) {
             int32_t v = pcm[i];
             unsigned av = (unsigned)(v < 0 ? -v : v);
