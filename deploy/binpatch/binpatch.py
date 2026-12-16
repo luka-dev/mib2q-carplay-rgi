@@ -138,13 +138,22 @@ PATCHES = {
          h('08001800000000000200050008000b000e00110014001700'),
          h('')),
     ],
-    # libdm_modMain.so (CGLRenderer::drawDisplayable, BlendMode==1): stock calls
-    # glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_DST_ALPHA),
-    # which computes outA = dstA^2 and zeroes HMI alpha over a transparent cursor
-    # layer (displayable 97 in dc[78] = {16, 97, 59}), breaking dark translucent
-    # HMI popups over hardware video 59.  Patch alpha factors to (GL_ONE,
-    # GL_ONE_MINUS_SRC_ALPHA) so outA = srcA + dstA * (1 - srcA) (exact SRC_OVER).
-    # MOV R2, #0 ; MOV R3, #772  ->  MOV R2, #1 ; MOVW R3, #771
+    # libdm_modMain.so:
+    #   Site 0 (CGLRenderer::drawDisplayable, BlendMode==1): stock calls
+    #   glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_DST_ALPHA),
+    #   which computes outA = dstA^2 and zeroes HMI alpha over a transparent cursor
+    #   layer (displayable 97 in dc[78] = {16, 97, 59}), breaking dark translucent
+    #   HMI popups over hardware video 59.  Patch alpha factors to (GL_ONE,
+    #   GL_ONE_MINUS_SRC_ALPHA) so outA = srcA + dstA * (1 - srcA) (exact SRC_OVER).
+    #   MOV R2, #0 ; MOV R3, #772  ->  MOV R2, #1 ; MOVW R3, #771
+    #
+    #   Sites 1 & 2 (CDisplayable::CDisplayable(int const&) C1 & C2, handled by
+    #   patch_displaymanager below): redirect config lookup for our RGI maneuver
+    #   displayable 98 to stock KDK displayable 20 so DisplayManager blits row
+    #   y=180 (x=0..99, 100x1 px) to LVDS2 (1000, 540).  Un-peeling the first
+    #   iteration of the m_displayableConfigs RB-tree loop frees 3 instructions
+    #   in place with zero PLT/cave dependencies:
+    #   LDR R3,[R4,#4] ; CMP R2,R3 ; BGE +0x18  ->  CMP R2,#98 ; MOVEQ R2,#20 ; B +0x14
     'displaymanager': [
         (h('b4 30 9d e5 01 00 53 e3 a3 ff ff 1a 03 00 a0 e1 03 13 00 e3'),
          h('00 20 a0 e3 c1 3f a0 e3'),
@@ -153,6 +162,15 @@ PATCHES = {
     ],
 
 }
+
+DM_KDK_ANNOT_SITE = (
+    h('06 30 99 e7 00 40 93 e5 00 00 54 e3 0e 00 00 0a ec 20 9d e5'),
+    h('04 30 94 e5 03 00 52 e1 06 00 00 aa'),
+    h('62 00 52 e3 14 20 a0 03 03 00 00 ea'),
+    h('18 30 94 e5 00 00 53 e3 07 00 00 0a 03 40 a0 e1'
+      '04 30 94 e5 03 00 52 e1 f8 ff ff ba 48 00 00 da'
+      '1c 30 94 e5 00 00 53 e3 f7 ff ff 1a'),
+)
 
 # The two ARM call sites take the same arguments on all inspected libraries.
 # Locate them by the instructions after each call, then resolve the BL operands
@@ -268,6 +286,52 @@ def patch_decoder(data):
     return [(present, b'\x02'), (feed, b'\x02')], 0
 
 
+def find_all(data, needle):
+    """Offsets of all occurrences of needle (capped at 3 since callers need <= 2)."""
+    offs, pos = [], 0
+    while len(offs) < 3:
+        at = data.find(needle, pos)
+        if at < 0:
+            break
+        offs.append(at)
+        pos = at + 1
+    return offs
+
+
+def patch_displaymanager(data):
+    """Patch libdm_modMain.so: BlendMode==1 SRC_OVER + CDisplayable(98)->config(20)."""
+    edits, rc_blend = patch(data, PATCHES['displaymanager'], 'displaymanager')
+    if rc_blend == 1:
+        return None, 1
+    blend_done = (rc_blend == 3)
+    if blend_done:
+        edits = []
+
+    pre, old, new, post = DM_KDK_ANNOT_SITE
+    old_offs = find_all(data, pre + old + post)
+    new_offs = find_all(data, pre + new + post)
+    if len(old_offs) + len(new_offs) != 2:
+        return None, 1
+    all_offs = sorted(old_offs + new_offs)
+    if (all_offs[0] & 3) != 0 or (all_offs[1] & 3) != 0:
+        return None, 1
+    if all_offs[1] - all_offs[0] >= 0x1000:
+        return None, 1
+
+    if len(new_offs) == 2:
+        if blend_done:
+            return None, 3
+        return None, 1  # half patched (annot without blend): refuse
+    if len(old_offs) != 2:
+        return None, 1  # half patched (only 1 of C1/C2): refuse
+
+    # Both stock -> fresh (blend_done=False, 3 sites) or upgrade from
+    # legacy 4-byte SRC_OVER patch (blend_done=True, 2 sites).
+    for at in old_offs:
+        edits.append((at + len(pre), new))
+    return sorted(edits), 0
+
+
 def find_once(data, needle):
     """Offset of the only occurrence of needle, or -1 for none or several."""
     first = data.find(needle)
@@ -348,6 +412,8 @@ def main(argv):
         return 1
     if argv[1] == 'airplay_decoder':
         edits, rc = patch_decoder(data)
+    elif argv[1] == 'displaymanager':
+        edits, rc = patch_displaymanager(data)
     else:
         edits, rc = patch(data, PATCHES[argv[1]], argv[1])
     if rc == 3:

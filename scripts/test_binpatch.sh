@@ -75,9 +75,43 @@ for py in $pys; do
         [ "$(cmp -l "$U/$fw/$DEVA" "$T/dout" | wc -l | tr -d ' ')" = 140 ] || { echo "FAIL ($py $fw): deva not 140 differing bytes"; exit 1; }
         if [ -f "$U/$fw/$DM" ]; then
             "$py" "$P" displaymanager "$U/$fw/$DM" "$T/dmout" > /dev/null
-            [ "$(cmp -l "$U/$fw/$DM" "$T/dmout" | wc -l | tr -d ' ')" = 4 ] || { echo "FAIL ($py $fw): displaymanager not 4 differing bytes"; exit 1; }
+            [ "$(cmp -l "$U/$fw/$DM" "$T/dmout" | wc -l | tr -d ' ')" = 24 ] || { echo "FAIL ($py $fw): displaymanager not 24 differing bytes"; exit 1; }
             rc=0; "$py" "$P" displaymanager "$T/dmout" "$T/dmagain" > /dev/null || rc=$?
             [ "$rc" = 3 ] && [ ! -e "$T/dmagain" ] || { echo "FAIL ($py $fw): patched displaymanager not reported as already patched"; exit 1; }
+            # Legacy upgrade path: stock binary carrying only the old 4-byte SRC_OVER patch
+            # must upgrade cleanly to the full 24-byte patch; half-patched states must refuse.
+            python3 - "$U/$fw/$DM" "$T" <<'PY'
+import sys, binascii
+from pathlib import Path
+stock = Path(sys.argv[1]).read_bytes()
+out = Path(sys.argv[2])
+h = lambda s: binascii.unhexlify(s.replace(' ', ''))
+b_pre = h('b4 30 9d e5 01 00 53 e3 a3 ff ff 1a 03 00 a0 e1 03 13 00 e3')
+b_old = h('00 20 a0 e3 c1 3f a0 e3')
+b_new = h('01 20 a0 e3 03 33 00 e3')
+a_pre = h('06 30 99 e7 00 40 93 e5 00 00 54 e3 0e 00 00 0a ec 20 9d e5')
+a_old = h('04 30 94 e5 03 00 52 e1 06 00 00 aa')
+a_new = h('62 00 52 e3 14 20 a0 03 03 00 00 ea')
+a_post = h('18 30 94 e5 00 00 53 e3 07 00 00 0a 03 40 a0 e1'
+           '04 30 94 e5 03 00 52 e1 f8 ff ff ba 48 00 00 da'
+           '1c 30 94 e5 00 00 53 e3 f7 ff ff 1a')
+bi = stock.index(b_pre + b_old) + len(b_pre)
+a1 = stock.index(a_pre + a_old + a_post) + len(a_pre)
+a2 = stock.index(a_pre + a_old + a_post, a1) + len(a_pre)
+legacy = bytearray(stock); legacy[bi:bi+len(b_new)] = b_new
+(out / 'dm-legacy').write_bytes(legacy)
+half_c1 = bytearray(legacy); half_c1[a1:a1+len(a_new)] = a_new
+(out / 'dm-half-c1').write_bytes(half_c1)
+annot_only = bytearray(stock)
+annot_only[a1:a1+len(a_new)] = a_new; annot_only[a2:a2+len(a_new)] = a_new
+(out / 'dm-annot-only').write_bytes(annot_only)
+PY
+            "$py" "$P" displaymanager "$T/dm-legacy" "$T/dm-upgraded" > /dev/null
+            cmp -s "$T/dm-upgraded" "$T/dmout" || { echo "FAIL ($py $fw): legacy displaymanager upgrade mismatch"; exit 1; }
+            for bad in "$T/dm-half-c1" "$T/dm-annot-only"; do
+                rc=0; "$py" "$P" displaymanager "$bad" "$T/dm-refused" > /dev/null || rc=$?
+                [ "$rc" = 1 ] && [ ! -e "$T/dm-refused" ] || { echo "FAIL ($py $fw): unsafe displaymanager accepted: $bad"; exit 1; }
+            done
         fi
     done
     for fw in MHI2Q_US_AUG22_P5087_MU1316 MHI2Q_ER_AUG22_P5092_MU1329; do

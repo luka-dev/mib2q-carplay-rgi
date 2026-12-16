@@ -35,6 +35,7 @@
 #include "maneuver.h"
 #include "visible_area.h"
 #include "lane_panel.h"
+#include "kdk_annotation.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -290,6 +291,9 @@ static GLuint g_fxaa_prog = 0;
 static GLint  g_fxaa_attr_pos = -1;
 static GLint  g_fxaa_uni_tex = -1;
 static GLint  g_fxaa_uni_rcp = -1;  /* 1/width, 1/height */
+#ifdef PLATFORM_QNX
+static GLuint g_kdk_annot_tex = 0;  /* 100x1 GL_NEAREST KDK-V1|1-0 ECC strip */
+#endif
 static float g_mask_half_w = 1.6f;
 static float g_mask_half_h = 1.0f;
 
@@ -1106,6 +1110,22 @@ int render_init(int fb_width, int fb_height) {
 
     fbos_init(g_fb_w, g_fb_h);
 
+#ifdef PLATFORM_QNX
+    {
+        uint8_t annot_rgba[CR_KDK_ANNOT_WIDTH * 4];
+        cr_kdk_annotation_fill_rgba(annot_rgba);
+        glGenTextures(1, &g_kdk_annot_tex);
+        glBindTexture(GL_TEXTURE_2D, g_kdk_annot_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, CR_KDK_ANNOT_WIDTH, CR_KDK_ANNOT_HEIGHT, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, annot_rgba);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+#endif
+
     /* Init tex_mode off */
     use_lit_program();
     glActiveTexture(GL_TEXTURE0);
@@ -1596,6 +1616,21 @@ void render_end_frame(void) {
     vb_v( 1,  1, 0, 0,0,1);
     vb_v(-1,  1, 0, 0,0,1);
     vb_flush(1, 1, 1, 1);
+#ifdef PLATFORM_QNX
+    /* Stamp the 100x1 KDK-V1|1-0 (Follow=0) ECC strip at native 1:1 pixels in
+     * the bottom row of the 328x181 GL framebuffer (top-down y=180, x=0..99).
+     * Drawn after FXAA/SSAA resolve with GL_NEAREST and blending disabled so
+     * DisplayManager blits exact unmodified ECC bytes to LVDS2 (1000, 540). */
+    if (g_kdk_annot_tex && g_win_w >= CR_KDK_ANNOT_WIDTH && g_win_h >= CR_KDK_ANNOT_HEIGHT) {
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_DITHER);
+        glViewport(0, 0, CR_KDK_ANNOT_WIDTH, CR_KDK_ANNOT_HEIGHT);
+        glBindTexture(GL_TEXTURE_2D, g_kdk_annot_tex);
+        vb_flush(1, 1, 1, 1);
+        glEnable(GL_DITHER);
+        glViewport(0, 0, g_win_w, g_win_h);
+    }
+#endif
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
     use_lit_program();
@@ -1810,6 +1845,12 @@ void render_shutdown(void) {
         glDeleteTextures(1, &g_flag_tex);
         g_flag_tex = 0;
     }
+#ifdef PLATFORM_QNX
+    if (g_kdk_annot_tex) {
+        glDeleteTextures(1, &g_kdk_annot_tex);
+        g_kdk_annot_tex = 0;
+    }
+#endif
     if (g_program) {
         glDeleteProgram(g_program);
         g_program = 0;

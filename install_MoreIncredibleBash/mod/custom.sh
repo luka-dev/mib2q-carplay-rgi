@@ -395,7 +395,7 @@ patch_si() {
 
 patch_airplay_decoder() { apply_binpatch_opt airplay_decoder "$AIRPLAY_LIB" 755 "depth-2 decoder queues"; }
 patch_mcd()             { apply_binpatch_opt mcd "$MCD_BIN" 755 "detector fan-out coalescing"; }
-patch_displaymanager()  { apply_binpatch_opt displaymanager "$DM_LIB" 755 "GLES2 SRC_OVER alpha blend"; }
+patch_displaymanager()  { apply_binpatch_opt displaymanager "$DM_LIB" 755 "GLES2 SRC_OVER alpha blend + KDK follow annotation"; }
 
 # ---- deva-ctrl-qc.so + Speaker_cal.acdb (5.1 or atomic 5.1.2 pair) -----------
 patch_deva() {

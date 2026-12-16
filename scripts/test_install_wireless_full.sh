@@ -183,8 +183,8 @@ grep -a -q 'SIHX' "$U/mnt/app/root/si-wireless/smartphone_integrator" || fail fr
 cmp -s "$U/mnt/app/root/si-wireless/libsi_adapter.so" "$MOD/carplay/wireless/si/libsi_adapter.so" || fail fresh "wireless SI adapter missing"
 grep -a -q 'MWLX' "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail fresh "Wi-Fi driver missing MWLX payload"
 cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" "$US_APP/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail fresh "Wi-Fi stock backup wrong"
-[ "$(cmp -l "$U/mnt/app/eso/lib/libdm_modMain.so" "$US_APP/eso/lib/libdm_modMain.so" | wc -l | tr -d ' ')" = 4 ] ||
-    fail fresh "libdm_modMain.so did not get the 4 differing bytes of the GLES2 SRC_OVER patch"
+[ "$(cmp -l "$U/mnt/app/eso/lib/libdm_modMain.so" "$US_APP/eso/lib/libdm_modMain.so" | wc -l | tr -d ' ')" = 24 ] ||
+    fail fresh "libdm_modMain.so did not get the 24 differing bytes of the GLES2 SRC_OVER + KDK annotation patch"
 cmp -s "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock" "$US_APP/eso/lib/libdm_modMain.so" ||
     fail fresh "libdm_modMain.so stock backup wrong"
 for h in libcarplay_hook.so libcarplay_apac.so wireless-daemon dio_owner_exec wireless_runtime \
@@ -246,7 +246,7 @@ grep -a -q 'BTGX' "$U/mnt/app/eso/bin/apps/btstack" || fail upgrade "older btsta
 [ -x "$U/mnt/app/root/hooks/wireless-daemon" ] || fail upgrade "wireless-daemon missing after upgrade"
 [ -x "$U/mnt/app/root/hooks/mdns_probe" ] || fail upgrade "mdns_probe missing after upgrade"
 grep -q "already has the wireless SI launcher" "$T/log" || fail upgrade "patch_si did not recognize si_startup"
-grep -q "already has GLES2 SRC_OVER alpha blend" "$T/log" || fail upgrade "patch_displaymanager not idempotent"
+grep -q "already has GLES2 SRC_OVER alpha blend + KDK follow annotation" "$T/log" || fail upgrade "patch_displaymanager not idempotent"
 cmp -s "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock" "$US_APP/eso/lib/libdm_modMain.so" || fail upgrade "libdm_modMain.so backup clobbered"
 cmp -s "$U/mnt/app/eso/bin/apps/btstack.carplay-stock" "$US_APP/eso/bin/apps/btstack" || fail upgrade "btstack backup clobbered"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail upgrade "SI backup clobbered"
@@ -311,10 +311,23 @@ grep -q 'added_after_install' "$U/mnt/app/root/rc.local" && grep -q 'my_custom_d
 ! grep -q 'wireless_si_runtime.sh' "$U/mnt/app/root/rc.local" || fail custom-rc-edit "wireless block left in rc.local"
 [ ! -e "$U/mnt/app/root/rc.local.carplay-stock" ] || fail custom-rc-edit "rc.local.carplay-stock left behind"
 
-# ---- 5. Upgrade from legacy wired-only install ----
+# ---- 5. Upgrade from legacy wired-only install (incl. old 4-byte SRC_OVER-only libdm_modMain.so) ----
 make_unit us
 cp "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock"
 cp "$ROOT/deploy/smartphone_integrator/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
+cp "$U/mnt/app/eso/lib/libdm_modMain.so" "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock"
+python3 - "$U/mnt/app/eso/lib/libdm_modMain.so" <<'PY'
+import sys, binascii
+from pathlib import Path
+p = Path(sys.argv[1])
+d = bytearray(p.read_bytes())
+pre = binascii.unhexlify('b4309de5010053e3a3ffff1a0300a0e1031300e3')
+old = binascii.unhexlify('0020a0e3c13fa0e3')
+new = binascii.unhexlify('0120a0e3033300e3')
+i = d.index(pre + old) + len(pre)
+d[i:i+len(new)] = new
+p.write_bytes(d)
+PY
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     cp "$U/mnt/system/etc/$profile" "$U/mnt/system/etc/$profile.carplay-stock"
     cp "$ROOT/deploy/pf/patched/$profile" "$U/mnt/system/etc/$profile"
@@ -322,6 +335,10 @@ done
 run_install "cat $T/us" || fail wired-upgrade "upgrade from wired failed"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$MOD/carplay/wireless/si_startup" || fail wired-upgrade "SI not upgraded to si_startup"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail wired-upgrade "stock SI backup lost"
+[ "$(cmp -l "$U/mnt/app/eso/lib/libdm_modMain.so" "$US_APP/eso/lib/libdm_modMain.so" | wc -l | tr -d ' ')" = 24 ] ||
+    fail wired-upgrade "legacy 4-byte libdm_modMain.so was not upgraded to 24-byte patch"
+cmp -s "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock" "$US_APP/eso/lib/libdm_modMain.so" ||
+    fail wired-upgrade "libdm_modMain.so stock backup lost on legacy upgrade"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" || fail wired-upgrade "pf $profile not upgraded to wireless"
     cmp -s "$U/mnt/system/etc/$profile.carplay-stock" "$PF_STOCK/$profile" || fail wired-upgrade "pf stock backup lost"
