@@ -23,6 +23,7 @@ The table records the results of running those checks independently on stock fil
 | --- | --- | --- | --- | --- |
 | US P5087, ER P5092, JP P1017 | Pass | Pass | Pass | Proceeds with wireless installation |
 | CN K1004, CN P1404 | Pass, layout detected | Pass | Pass, layout detected | Proceeds with wireless installation. An owner's P1404 car connected with a trial adapter ([#144](https://github.com/luka-dev/mib2q-carplay-rgi/pull/144)); the adapter in this repository has yet to run on a CN car |
+| CN P1301 | Same `libairplay.so` SHA-256 as K1004 ([#99](https://github.com/luka-dev/mib2q-carplay-rgi/issues/99)) | Checked on unit | Checked on unit (`binpatch.py` 1/1) | Accepted by the installer (Java corpus audited against MU1003); wireless stack files (`btstack`, wireless SI) are verified on the unit at install time and await vehicle confirmation |
 | US P5145 | Pass | Pass | Pass | Proceeds with wireless installation. Checked by the installer on an owner's car, where wireless CarPlay then connected ([#129](https://github.com/luka-dev/mib2q-carplay-rgi/issues/129)); the stock files have not been inspected here |
 | ER P5152 | Pass | Pass | Pass | Proceeds with wireless installation. Checked by the installer on an owner's car (MU1329), where wireless CarPlay then connected ([#136](https://github.com/luka-dev/mib2q-carplay-rgi/issues/136)); the stock files have not been inspected here |
 

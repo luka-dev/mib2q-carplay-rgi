@@ -27,7 +27,8 @@ The private dispatcher seam is fingerprinted: VA/prologue data lives in
 `MHI2Q AirPlay 210.81`, `MHI2Q CN K1004` and `MHI2Q CN P1404`.
 Unknown images leave type 103 disabled.
 The K1004 profile was checked against stock MU1003 libairplay.so (SHA-256
-`ea2c64202f41fe8ad1fbd3cdf9b3ce2b7a2889a333d5e9b49b1b3aaf83be3950`):
+`ea2c64202f41fe8ad1fbd3cdf9b3ce2b7a2889a333d5e9b49b1b3aaf83be3950`, also reported
+byte-identical on CN P1301 MU1301 in #99):
 EnsureCreated `0x2e94c`, plist response `0x2efe0`, HTTP dispatcher `0x30280`,
 server global `0xb948c`. The HTTP callback slot (`0x64`), request fields
 (`0x201c/0x2020/0x209c/0x20a8`), session clock/family (`0x13d0/0x55`),

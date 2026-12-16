@@ -213,7 +213,7 @@ This package is built for **Audi MHI2Q**. Check both your equipment and your ful
 | **US** — North America | `MHI2Q_US_AUG22_P5087`, `MHI2Q_US_AUG22_P5145` |
 | **ER** — Europe / RoW | `MHI2Q_ER_AUG22_P5092`, `MHI2Q_ER_AUG22_P5152` |
 | **JP** — Japan | `MHI2Q_JP_AUG22_P1017` |
-| **CN** — China | `MHI2Q_CN_AUG22_K1004`, `MHI2Q_CN_AUG22_P1404` |
+| **CN** — China | `MHI2Q_CN_AUG22_K1004`, `MHI2Q_CN_AUG22_P1301`, `MHI2Q_CN_AUG22_P1404` |
 
 On an unlisted Audi MHI2Q train, the first run stops with a warning; running the script a second time before rebooting proceeds at your own risk (binary patches still verify target files and skip mismatched components). A readable Audi MHI2Q firmware ID is always required.
 

@@ -29,68 +29,75 @@ JAVAC -encoding UTF-8 \
     "$PROJECT_DIR/tests/GatedPhoneCallTest.java" \
     "$PROJECT_DIR/tests/CockpitContactNameTest.java" \
     "$PROJECT_DIR/tests/CarPlayBtProfileGuardTest.java"
-for variant in us eu cn cn1404; do
+for variant in us eu cn cn1301 cn1404; do
+    extra_stock=""
     case "$variant" in
         us) patch=carplay_hook.jar; stock=US_MU1316_lsd.jar ;;
         eu) patch=carplay_hook.jar; stock=EU_MU1329_lsd.jar ;;
         cn) patch=carplay_hook_cn.jar; stock=CN_MU1003_lsd.jar ;;
+        # CN_MU1301_lsd.jar is lsd.jxe-only (no app.img in #99); it shadows all
+        # 30,348 lsd.jxe classes while CN_MU1003 supplies only app.img OSGi
+        # bundle classes referenced by host reflection (e.g. AbstractBAPDiagnosisConnectorFSG).
+        cn1301) patch=carplay_hook_cn.jar; stock=CN_MU1301_lsd.jar; extra_stock=":$PROJECT_DIR/java_stock/CN_MU1003_lsd.jar" ;;
         cn1404) patch=carplay_hook_cn.jar; stock=CN_MU1404_lsd.jar ;;
     esac
+    stock_cp="$PROJECT_DIR/java_stock/$stock$extra_stock"
     # Real reconstructed J9 stock code uses the same isolated verifier
     # exception as the existing stock chain tests. Shipping output targets 1.4.
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         TransportDevicePolicyTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         AudioLatencyPatchTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         SDSCombiPatchTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         NowPlayingClearTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         CoverArtStockChainTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         CarPlaySettingsAvailabilityTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         SoundControlAvailabilityTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         SoundProcessingPersistTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         SoundProcessingProfilesTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         CarPlaySettingsJumpTest
     JAVA \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         HuTimePresentationTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         com.luka.carplay.core.VehicleFuelSearchTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         GatedPhoneCallTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         com.luka.carplay.telephony.CockpitContactNameTest
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         CarPlayBtProfileGuardTest
 done
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
     -d "$TEST_DIR" "$PROJECT_DIR/tests/AppLinksPresetTest.java"
-for variant in us eu cn cn1404; do
+for variant in us eu cn cn1301 cn1404; do
     case "$variant" in
         us) patch=carplay_hook.jar; stock=US_MU1316_lsd.jar ;;
         eu) patch=carplay_hook.jar; stock=EU_MU1329_lsd.jar ;;
         cn) patch=carplay_hook_cn.jar; stock=CN_MU1003_lsd.jar ;;
+        cn1301) patch=carplay_hook_cn.jar; stock=CN_MU1301_lsd.jar ;;
         cn1404) patch=carplay_hook_cn.jar; stock=CN_MU1404_lsd.jar ;;
     esac
     JAVA -Xverify:none \
@@ -117,11 +124,12 @@ JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java
     "$PROJECT_DIR/tests/DestinationSharingTest.java"
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     com.luka.carplay.core.VehicleDataEncodingTest
-for variant in us eu cn cn1404; do
+for variant in us eu cn cn1301 cn1404; do
     case "$variant" in
         us) patch=carplay_hook.jar; stock=US_MU1316_lsd.jar ;;
         eu) patch=carplay_hook.jar; stock=EU_MU1329_lsd.jar ;;
         cn) patch=carplay_hook_cn.jar; stock=CN_MU1003_lsd.jar ;;
+        cn1301) patch=carplay_hook_cn.jar; stock=CN_MU1301_lsd.jar ;;
         cn1404) patch=carplay_hook_cn.jar; stock=CN_MU1404_lsd.jar ;;
     esac
     JAVA -Xverify:none \
@@ -132,11 +140,12 @@ JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java
     -d "$TEST_DIR" "$PROJECT_DIR/tests/UpmixSettingTest.java"
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     com.luka.carplay.core.UpmixSettingTest
-for variant in us eu cn cn1404; do
+for variant in us eu cn cn1301 cn1404; do
     case "$variant" in
         us) patch=carplay_hook.jar; stock=US_MU1316_lsd.jar ;;
         eu) patch=carplay_hook.jar; stock=EU_MU1329_lsd.jar ;;
         cn) patch=carplay_hook_cn.jar; stock=CN_MU1003_lsd.jar ;;
+        cn1301) patch=carplay_hook_cn.jar; stock=CN_MU1301_lsd.jar ;;
         cn1404) patch=carplay_hook_cn.jar; stock=CN_MU1404_lsd.jar ;;
     esac
     echo "Renderer reroute transport: $variant"
@@ -157,11 +166,12 @@ for scenario in cold warm stop bounce-loss fpk-no-rate; do
         -cp "$TEST_DIR/nav-init:$PROJECT_DIR/build/carplay_hook.jar:$STOCK_JAR" \
         com.luka.carplay.core.AltScreenStartupTest "$scenario"
 done
-for variant in us eu cn cn1404; do
+for variant in us eu cn cn1301 cn1404; do
     case "$variant" in
         us) patch=carplay_hook.jar; stock=US_MU1316_lsd.jar ;;
         eu) patch=carplay_hook.jar; stock=EU_MU1329_lsd.jar ;;
         cn) patch=carplay_hook_cn.jar; stock=CN_MU1003_lsd.jar ;;
+        cn1301) patch=carplay_hook_cn.jar; stock=CN_MU1301_lsd.jar ;;
         cn1404) patch=carplay_hook_cn.jar; stock=CN_MU1404_lsd.jar ;;
     esac
     echo "Context regressions: $variant"
@@ -175,11 +185,12 @@ done
 mkdir -p "$TEST_DIR/altctl"
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$STOCK_JAR" -d "$TEST_DIR/altctl" \
     "$PROJECT_DIR/tests/AltscreenControlTransportTest.java"
-for variant in us eu cn cn1404; do
+for variant in us eu cn cn1301 cn1404; do
     case "$variant" in
         us) patch=carplay_hook.jar; stock=US_MU1316_lsd.jar ;;
         eu) patch=carplay_hook.jar; stock=EU_MU1329_lsd.jar ;;
         cn) patch=carplay_hook_cn.jar; stock=CN_MU1003_lsd.jar ;;
+        cn1301) patch=carplay_hook_cn.jar; stock=CN_MU1301_lsd.jar ;;
         cn1404) patch=carplay_hook_cn.jar; stock=CN_MU1404_lsd.jar ;;
     esac
     JAVA -cp "$TEST_DIR/altctl:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock" \
