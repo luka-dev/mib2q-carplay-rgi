@@ -43,4 +43,114 @@ class WirelessAudioCodec(unittest.TestCase):
             subprocess.run(command,cwd=ROOT,check=True)
             subprocess.run([str(binary)],check=True,timeout=30)
 
+    def test_queue_whitebox_and_logging_weak(self):
+        prefix=Path('/opt/homebrew')
+        with tempfile.TemporaryDirectory(prefix='wireless-audio-wb-') as tmp:
+            wb=Path(tmp)/'wb.c'
+            wb.write_text(r'''
+#define ENABLE_LOGGING 1
+#include "hook/wireless/media.h"
+#include <assert.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static char last_log[512];
+void log_write(log_level_t level, const char *mod, const char *fmt, ...) {
+    (void)level; (void)mod;
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(last_log, sizeof(last_log), fmt, ap);
+    va_end(ap);
+}
+static int fake_init(void *j,int r,int b,int l){(void)j;(void)r;(void)b;(void)l;return 0;}
+static void fake_free(void *j){(void)j;}
+static int fake_put(void *j,void *n){(void)j;(void)n;return 0;}
+static int fake_read(void *j,void *b,size_t n){(void)j;(void)b;(void)n;return 0;}
+static int fake_reset(void *j){(void)j;return 0;}
+static void *wb_dlsym(void *h, const char *s) {
+    (void)h;
+    if(!strcmp(s,"RTPJitterBufferInit")) return (void *)(uintptr_t)fake_init;
+    if(!strcmp(s,"RTPJitterBufferFree")) return (void *)(uintptr_t)fake_free;
+    if(!strcmp(s,"RTPJitterBufferPutFreeNode") || !strcmp(s,"RTPJitterBufferPutBusyNode")) return (void *)(uintptr_t)fake_put;
+    if(!strcmp(s,"RTPJitterBufferRead")) return (void *)(uintptr_t)fake_read;
+    if(!strcmp(s,"RTPJitterBufferReset")) return (void *)(uintptr_t)fake_reset;
+    return NULL;
+}
+int cp_media_enabled(void){return 1;}
+int cp_media_audio_lookup(void *j, struct cp_media_audio_info *out){
+    (void)j; memset(out,0,sizeof(*out));
+    out->format = UINT64_C(1)<<30; out->latency_ms = 1000; out->is_main_high = 1;
+    return 1;
+}
+#include "hook/wireless/audio_queue.c"
+#define dlsym wb_dlsym
+#include "hook/wireless/audio_stream.c"
+#undef dlsym
+int main(void) {
+    /* 1) Whitebox stereo deadband (+/-4), L/R-only, INT16_MIN, saturation, PLC, rate=0. */
+    struct cp_audio_queue q;
+    struct cp_audio_queue_stats st;
+    memset(&q, 0, sizeof(q));
+    q.geometry.rate = 48000; q.geometry.channels = 2; q.geometry.frames = 1024;
+    int16_t stereo[8] = {4,-4, 1,-1, 0,0, -4,4}; /* all within +/-4 deadband */
+    track_tail_silence(&q, stereo, 4, 2);
+    assert(q.had_nonzero == 0 && q.tail_silence_frames == 0);
+    int16_t l_only[8] = {0,0, 5,0, 0,0, 0,0}; /* frame 1 L=5 -> 2 trailing silent frames */
+    track_tail_silence(&q, l_only, 4, 2);
+    assert(q.had_nonzero == 1 && q.tail_silence_frames == 2);
+    track_tail_silence(&q, stereo, 4, 2);
+    assert(q.tail_silence_frames == 6);
+    int16_t r_min[8] = {0,0, 0,0, 0,INT16_MIN, 0,0}; /* frame 2 R=INT16_MIN -> 1 trailing */
+    track_tail_silence(&q, r_min, 4, 2);
+    assert(q.tail_silence_frames == 1);
+    q.tail_silence_frames = UINT32_MAX - 5u;
+    add_tail_silence(&q, 100u);
+    assert(q.tail_silence_frames == UINT32_MAX);
+    cp_audio_queue_get_stats(&q, &st);
+    assert(st.had_audio == 1 && st.tail_silence_ms == (uint32_t)(((uint64_t)UINT32_MAX * 1000u) / 48000u));
+    /* PLC PCM excluded from queued_ms. */
+    q.count = 1; q.pcm_frames = 960; q.pcm_offset = 0; q.plc_frames = 1;
+    cp_audio_queue_get_stats(&q, &st);
+    assert(st.queued_ms == (uint32_t)((1024u * 1000u) / 48000u));
+    q.plc_frames = 0;
+    cp_audio_queue_get_stats(&q, &st);
+    assert(st.queued_ms == (uint32_t)(((1024u + 960u) * 1000u) / 48000u));
+    /* rate == 0 yields all-zero snapshot incl. had_audio=0. */
+    q.geometry.rate = 0;
+    cp_audio_queue_get_stats(&q, &st);
+    assert(st.queued_ms == 0 && st.tail_silence_ms == 0 && st.had_audio == 0);
+    /* 2) Weak spa_audio_realtime_output_latency_ms == NULL + ENABLE_LOGGING=1 formats. */
+    assert(!unsetenv("AUDIO_RT_BUFFER_MS"));
+    assert(spa_audio_realtime_output_latency_ms == NULL);
+    int dummy = 0;
+    assert(!RTPJitterBufferInit(&dummy, 48000, 2, 1000));
+    assert(strstr(last_log, "eff=1000 plat=0") != NULL);
+    RTPJitterBufferFree(&dummy);
+    assert(strstr(last_log, "queued_ms=0 tail_silence_ms=-1") != NULL);
+    assert(!RTPJitterBufferInit(&dummy, 48000, 2, 1000));
+    struct stream *ws = find(&dummy);
+    assert(ws && ws->queue);
+    ws->queue->had_nonzero = 1; ws->queue->tail_silence_frames = 4800; ws->queue->count = 1;
+    RTPJitterBufferFree(&dummy);
+    assert(strstr(last_log, "queued_ms=20 tail_silence_ms=100") != NULL);
+    puts("wireless audio whitebox + logging + weak-NULL PASS");
+    return 0;
+}
+''')
+            binary=Path(tmp)/'wb'
+            command=[os.environ.get('CC','cc'),'-std=gnu99','-O1','-g','-Wall','-Wextra','-Wformat=2','-Werror',
+                     '-fsanitize=address,undefined','-I.',
+                     '-I'+str(prefix/'include/opus'),'-L'+str(prefix/'lib'),
+                     str(wb),'hook/wireless/audio_codec.c','hook/audio/aac_bridge.c',
+                     '-lopus','-lpthread','-lm','-o',str(binary)]
+            if os.uname().sysname=='Darwin':command+=['-Wl,-undefined,dynamic_lookup']
+            if not prefix.exists():
+                command=[arg for arg in command if not arg.startswith(('-I/opt/homebrew','-L/opt/homebrew'))]
+                command.insert(1,'-I/usr/include/opus')
+                command.append('-ldl')
+            subprocess.run(command,cwd=ROOT,check=True)
+            subprocess.run([str(binary)],check=True,timeout=25)
+
 if __name__=='__main__':unittest.main()

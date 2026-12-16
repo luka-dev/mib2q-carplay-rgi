@@ -2,6 +2,7 @@
  * adapter; only the media admission lookup is a fixture. No HMI/audio mock. */
 #include "../../../hook/wireless/audio_stream.h"
 #include "../../../hook/wireless/audio_queue.h"
+#include "../../../hook/wireless/media.h"
 #include "../../../hook/wireless/advertisement.h"
 #include "wireless_audio_aac_vectors.h"
 #include <assert.h>
@@ -40,9 +41,14 @@ int carplay_wireless_receiver_ready(void) { return 1; }
 int carplay_wireless_copy_pairing_identity(char *id,size_t size,uint8_t key[32])
 { snprintf(id,size,"QNX-AUDIO-UNIT");if(key)memset(key,0,32);return 0; }
 void cp_wireless_advertisement_failed(void) { ++advertisement_failed; }
-uint64_t cp_media_audio_format(void *j) { return j==owned?format:j==owned_aac?(UINT64_C(1)<<23):0; }
-unsigned cp_media_audio_latency(void *j) { (void)j; return 0; }
-int cp_media_audio_is_alt(void *j) { (void)j; return 0; }
+int cp_media_audio_lookup(void *j, struct cp_media_audio_info *out)
+{
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (j == owned) { out->format = format; return 1; }
+    if (j == owned_aac) { out->format = UINT64_C(1) << 23; return 1; }
+    return 0;
+}
 int cp_media_enabled(void) { return 1; }
 static unsigned emissions;
 static cp_audio_codec *mic_decoder;

@@ -1735,6 +1735,8 @@ static void real_sync_and_latency_tests(void)
     assert(!setenv("AUDIO_REPORT_EXTRA_LATENCY_ONLY", "1", 1));
     assert(spa103_set_rate_anchor_lead_ms(7u) == SPA_103_ANCHOR_LEAD_MS);
     assert(spa_audio_reported_output_latency_us() == 0);
+    assert(spa_audio_realtime_output_latency_ms(48000u, 2u) == 0u);
+    assert(spa_audio_realtime_output_latency_ms(44100u, 2u) == 0u);
     assert(!unsetenv("AUDIO_REPORT_EXTRA_LATENCY_ONLY"));
     assert(spa_audio_reported_output_latency_us() == 180000);
 
@@ -1769,10 +1771,39 @@ static void real_sync_and_latency_tests(void)
     spa103_render.state = 0;
 
     /* 4. /info audioFormats stays clean; /info audioLatencies aligns media100/default/103. */
-    spa_audio_config_value.realtimePCM = 0;
-    assert(spa_audio_reported_output_latency_us() == 80000);
-    spa_audio_config_value.realtimePCM = 1;
-    assert(spa_audio_reported_output_latency_us() == 180000);
+    {
+        int savedRealtimePCM = spa_audio_config_value.realtimePCM;
+        int savedRtUpmix = spa_audio_config_value.realtimeUpmix;
+        int savedAtmos = spa_audio_config_value.atmos;
+        int savedAtmosMode = spa_audio_config_value.atmosMode;
+        enum spa_stereo_upmix_backend savedBackend = spa_audio_config_value.stereoUpmixBackend;
+        spa_audio_config_value.realtimePCM = 0;
+        assert(spa_audio_reported_output_latency_us() == 80000);
+        assert(spa_audio_realtime_output_latency_ms(48000u, 2u) == 80u);
+        assert(spa_audio_realtime_output_latency_ms(44100u, 2u) == 80u);
+        spa_audio_config_value.realtimePCM = 1;
+        assert(spa_audio_reported_output_latency_us() == 180000);
+        spa_audio_config_value.realtimeUpmix = 1;
+        spa_audio_config_value.stereoUpmixBackend = SPA_STEREO_UPMIX_SCENE;
+        assert(spa_audio_realtime_output_latency_ms(48000u, 2u) == 201u);
+        assert(spa_audio_realtime_output_latency_ms(48000u, 1u) == 180u);
+        assert(spa_audio_realtime_output_latency_ms(44100u, 2u) == 80u);
+        spa_audio_config_value.atmos = 1;
+        spa_audio_config_value.atmosMode = SPA_ATMOS_PASSTHROUGH;
+        assert(!setenv("AUDIO_SCENE_LOOKAHEAD", "2", 1));
+        assert(spa_audio_realtime_output_latency_ms(48000u, 2u) == 201u);
+        assert(!unsetenv("AUDIO_SCENE_LOOKAHEAD"));
+        spa_audio_config_value.realtimeUpmix = 0;
+        assert(spa_audio_realtime_output_latency_ms(48000u, 2u) == 180u);
+        spa_audio_config_value.realtimeUpmix = 1;
+        spa_audio_config_value.stereoUpmixBackend = SPA_STEREO_UPMIX_OFF;
+        assert(spa_audio_realtime_output_latency_ms(48000u, 2u) == 180u);
+        spa_audio_config_value.atmos = savedAtmos;
+        spa_audio_config_value.atmosMode = savedAtmosMode;
+        spa_audio_config_value.realtimeUpmix = savedRtUpmix;
+        spa_audio_config_value.stereoUpmixBackend = savedBackend;
+        spa_audio_config_value.realtimePCM = savedRealtimePCM;
+    }
 
     cfa_ready = 1;
     cfa_dictm = sync_dict_m; cfa_arrm = sync_arr_m; cfa_arrapp = sync_arr_app;

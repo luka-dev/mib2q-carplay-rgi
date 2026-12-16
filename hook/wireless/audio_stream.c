@@ -5,6 +5,7 @@
 #include "audio_queue.h"
 #include "media.h"
 #include "stock210_abi.h"
+#include "../audio/buffered_wireless.h"
 #include <stdlib.h>
 #include <time.h>
 
@@ -107,8 +108,9 @@ static int stream_mutation_matches(void *jitter,struct stream_ticket t)
 /* Keep stock/negotiated wireless main-audio jitter buffer (1000 ms from
  * audioLatencyMs) by default: a 320 ms cap starved 2.4 GHz burst/Spotify
  * streams into zero-cushion stuttering. AUDIO_RT_BUFFER_MS=160..1200 can still
- * clamp it explicitly for tuning; 0 or unset leaves it uncapped, while
- * speech/telephony (80 ms) stays untouched. */
+ * clamp it explicitly for tuning (applied after MainHigh platform-latency
+ * subtraction, and values below 250 ms explicitly override the 250 ms floor);
+ * 0 or unset leaves it uncapped, while speech/telephony (80 ms) stays untouched. */
 static unsigned wireless_rt_buffer_cap_ms(void)
 {
     const char *v=getenv("AUDIO_RT_BUFFER_MS");
@@ -119,30 +121,52 @@ static unsigned wireless_rt_buffer_cap_ms(void)
     if(end==v || *end)return 0u;
     if(n==0u)return 0u;
     if(n<160u)return 160u;
-    if(n>1200u)return 1200u;
+    if(n>CP_AUDIO_QUEUE_MAX_LATENCY_MS)return CP_AUDIO_QUEUE_MAX_LATENCY_MS;
     return (unsigned)n;
 }
 HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
 {
     pthread_once(&jb_once,resolve_jb);
-    uint64_t format=cp_media_audio_format(jitter);
-    unsigned media_latency=cp_media_audio_latency(jitter);
-    unsigned eff_latency=latency<0?0:(unsigned)latency;
-    int is_alt=cp_media_audio_is_alt(jitter);
+    struct cp_media_audio_info info;
+    cp_media_audio_lookup(jitter,&info);
+    uint64_t format=info.format;
+    unsigned media_latency=info.latency_ms;
+    unsigned eff_latency=latency<0?0u:(unsigned)latency;
+    int is_alt=info.is_alt;
+    int is_main_high=info.is_main_high;
     unsigned rt_cap=wireless_rt_buffer_cap_ms();
+    unsigned plat_ms=0u;
     int native_latency=latency;
+    cp_audio_geometry geometry;
+    int is_compressed=cp_audio_geometry_for(format,&geometry)==0;
     if(media_latency>eff_latency)eff_latency=media_latency;
     /* 2.4 GHz Wi-Fi RTT jitter can reach 80-120 ms; raise non-zero wireless
      * AltAudio (slot 101, e.g. 80 ms) floor to 160 ms so brief spikes never
      * drop AUs, without adding 80 ms latency to bidirectional telephony (100). */
     if(eff_latency>0u && eff_latency<160u && is_alt)eff_latency=160u;
+    /* Arrival-relative pre-roll reduction for MainHigh (type 102), analogous to
+     * SDK 280 minLatency - platformAudioLatency (without NTP/PTP clock sync):
+     * subtract configured downstream QSA/CSD (+ SCENE) latency so the jitter
+     * hold does not stack on top of it, floored at CP_AUDIO_QUEUE_BUFFERED_MIN_MS
+     * (250 ms) unless AUDIO_RT_BUFFER_MS explicitly caps lower below.
+     * Query whenever MainHigh is active so plat=%u stays accurate even at the
+     * 250 ms floor; AUDIO_REPORT_EXTRA_LATENCY_ONLY=1 returns 0 (rollback). */
+    if(is_main_high && cp_media_enabled() && rate>0 &&
+       spa_audio_realtime_output_latency_ms) {
+        unsigned ch=is_compressed?geometry.channels:(bpf>0?(unsigned)(bpf/2):0u);
+        plat_ms=spa_audio_realtime_output_latency_ms((unsigned)rate,ch);
+        if(plat_ms>0u && eff_latency>CP_AUDIO_QUEUE_BUFFERED_MIN_MS) {
+            if(eff_latency-CP_AUDIO_QUEUE_BUFFERED_MIN_MS>plat_ms) eff_latency-=plat_ms;
+            else eff_latency=CP_AUDIO_QUEUE_BUFFERED_MIN_MS;
+        }
+    }
     if(rt_cap>0u && !is_alt && cp_media_enabled() &&
        (format || media_latency || latency>=500)) {
         if(eff_latency>rt_cap)eff_latency=rt_cap;
         if(native_latency>(int)rt_cap)native_latency=(int)rt_cap;
     }
-    cp_audio_geometry geometry;
-    int is_compressed=cp_audio_geometry_for(format,&geometry)==0;
+    if(is_compressed && eff_latency>CP_AUDIO_QUEUE_MAX_LATENCY_MS)
+        eff_latency=CP_AUDIO_QUEUE_MAX_LATENCY_MS;
     /* Create codec/queue outside tx_lock/rx_lock so starting AltAudio (101)
      * never stalls an active MainHigh (102) real-time QSA read or UDP RX. */
     cp_audio_queue *new_q=NULL;
@@ -186,8 +210,8 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     }
     stream_mutation_unlock();
     if(new_q)cp_audio_queue_destroy(new_q);
-    LOG_INFO(LOG_MODULE,"compressed stream format=%#llx rate=%d bpf=%d latency=%d eff=%u status=%d",
-             (unsigned long long)format,rate,bpf,latency,eff_latency,err);
+    LOG_INFO(LOG_MODULE,"compressed stream format=%#llx rate=%d bpf=%d latency=%d eff=%u plat=%u status=%d",
+             (unsigned long long)format,rate,bpf,latency,eff_latency,plat_ms,err);
     return err;
 }
 HOOK_EXPORT int RTPJitterBufferPutBusyNode(void *jitter,void *node)
@@ -222,8 +246,10 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
     struct stream_ticket ticket=stream_capture(jitter);
     cp_audio_queue *old_queue=NULL;
     cp_audio_codec *old_encoder=NULL;
+#if ENABLE_LOGGING
     uint64_t old_format=0;
     unsigned old_rate=0;
+#endif
     int had_stream=0;
     stream_mutation_lock();
     pthread_mutex_lock(&lock);
@@ -235,8 +261,10 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
         had_stream=1;
         old_queue=s->queue;
         old_encoder=s->encoder;
+#if ENABLE_LOGGING
         old_format=s->format;
         old_rate=s->geometry.rate;
+#endif
         memset(s,0,sizeof(*s));
     }
     pthread_mutex_unlock(&lock);
@@ -245,12 +273,15 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
     /* Destroy codec/queue and log stats outside tx_lock/rx_lock so tearing down
      * AltAudio (101) never stalls an active MainHigh (102) QSA read or UDP RX. */
     if(had_stream) {
+#if ENABLE_LOGGING
         struct cp_audio_queue_stats st;
         cp_audio_queue_get_stats(old_queue, &st);
         unsigned gap_ms = old_rate ? (unsigned)(((uint64_t)st.gap_frames * 1000u) / old_rate) : 0u;
-        LOG_INFO(LOG_MODULE,"stream stats format=%#llx resets=%u late_drops=%u reanchors=%u gaps=%u gap_ms=%u empty=%u max_lead_ms=%u",
+        LOG_INFO(LOG_MODULE,"stream stats format=%#llx resets=%u late_drops=%u reanchors=%u gaps=%u gap_ms=%u empty=%u max_lead_ms=%u queued_ms=%u tail_silence_ms=%lld",
                  (unsigned long long)old_format,st.resets,st.late_drops,st.reanchors,
-                 st.gap_events,gap_ms,st.empty_events,st.max_lead_ms);
+                 st.gap_events,gap_ms,st.empty_events,st.max_lead_ms,
+                 st.queued_ms,st.had_audio?(long long)st.tail_silence_ms:-1LL);
+#endif
         cp_audio_queue_destroy(old_queue);
         cp_audio_codec_destroy(old_encoder);
     }

@@ -212,42 +212,30 @@ static struct media_ticket media_capture(void *identity,int owner)
 /* media_lock held; static slots stay addressable even after their owner died. */
 static int media_matches(struct media_ticket t)
 { return t.session && t.session->owner && t.session->generation==t.generation; }
-uint64_t cp_media_audio_format(void *jitter)
+int cp_media_audio_lookup(void *jitter, struct cp_media_audio_info *out)
 {
-    uint64_t format=0;
+    int found=0;
     unsigned i,j;
+    if(out)memset(out,0,sizeof(*out));
+    if(!jitter || !out)return 0;
     pthread_mutex_lock(&media_lock);
-    for(i=0;i<SESSIONS;++i)if(sessions[i].owner)for(j=0;j<2;++j)
-        if(sessions[i].streams[j].active &&
-           (uint8_t *)sessions[i].session+(j?S_ALT:S_MAIN)+32==(uint8_t *)jitter)
-            format=sessions[i].streams[j].audio_format;
-    pthread_mutex_unlock(&media_lock);
-    return format;
-}
-unsigned cp_media_audio_latency(void *jitter)
-{
-    unsigned latency=0;
-    unsigned i,j;
-    pthread_mutex_lock(&media_lock);
-    for(i=0;i<SESSIONS;++i)if(sessions[i].owner)for(j=0;j<2;++j)
-        if(sessions[i].streams[j].active &&
-           (uint8_t *)sessions[i].session+(j?S_ALT:S_MAIN)+32==(uint8_t *)jitter)
-            latency=sessions[i].streams[j].audio_latency_ms;
-    pthread_mutex_unlock(&media_lock);
-    return latency;
-}
-int cp_media_audio_is_alt(void *jitter)
-{
-    int alt=0;
-    unsigned i;
-    pthread_mutex_lock(&media_lock);
-    for(i=0;i<SESSIONS;++i)if(sessions[i].owner && sessions[i].streams[1].active &&
-        (uint8_t *)sessions[i].session+S_ALT+32==(uint8_t *)jitter) {
-        alt=1;
-        break;
+    for(i=0;i<SESSIONS && !found;++i) {
+        if(!sessions[i].owner || sessions[i].retired || !sessions[i].session)continue;
+        for(j=0;j<2;++j) {
+            const struct media_stream *s=&sessions[i].streams[j];
+            if(s->active &&
+               (uint8_t *)sessions[i].session+(j?S_ALT:S_MAIN)+32==(uint8_t *)jitter) {
+                out->format=s->audio_format;
+                out->latency_ms=s->audio_latency_ms;
+                out->is_alt=(j==1);
+                out->is_main_high=(j==0 && s->wire_type==102);
+                found=1;
+                break;
+            }
+        }
     }
     pthread_mutex_unlock(&media_lock);
-    return alt;
+    return found;
 }
 static int slot_for(int type) {
 #ifdef CARPLAY_WIRELESS_ALT

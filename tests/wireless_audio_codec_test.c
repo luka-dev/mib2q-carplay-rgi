@@ -19,9 +19,10 @@ static void exercise_full_queue(unsigned bit,uint32_t base)
     cp_audio_codec *decoder=cp_audio_codec_create(format,0);
     cp_audio_queue *q=cp_audio_queue_create(format,0);
     assert(encoder && decoder && q);
-    uint8_t packets[FULL][CP_AUDIO_AU_MAX];
+    static uint8_t packets[FULL][CP_AUDIO_AU_MAX];
     unsigned lengths[FULL],order[FULL],frames;
-    int16_t input[960],reference[FULL*960],output[FULL*960];
+    static int16_t reference[FULL*960],output[FULL*960];
+    int16_t input[960];
     uint32_t random=UINT32_C(0xa492ef37);
     for(unsigned round=0;round<5;++round) {
         if(round==3) {
@@ -188,8 +189,9 @@ int main(void)
         cp_audio_queue *bq = cp_audio_queue_create(fmt, 1000);
         assert(enc && refdec && bq);
         enum { TOTAL_AUS = 200 }; /* 4.0 s of audio in 60-AU (1.2 s) bursts */
-        int16_t src[960], ref_pcm[TOTAL_AUS * 960], got_pcm[TOTAL_AUS * 960];
-        uint8_t pkts[TOTAL_AUS][CP_AUDIO_AU_MAX];
+        int16_t src[960];
+        static int16_t ref_pcm[TOTAL_AUS * 960], got_pcm[TOTAL_AUS * 960];
+        static uint8_t pkts[TOTAL_AUS][CP_AUDIO_AU_MAX];
         unsigned lens[TOTAL_AUS], dec_frames = 0;
         for (unsigned k = 0; k < TOTAL_AUS; ++k) {
             for (unsigned j = 0; j < mg.frames; ++j)
@@ -419,6 +421,91 @@ int main(void)
         assert(!cp_audio_queue_read(gq, buf, mg.frames, now));
         assert(abs(buf[0]) < 1500);
         cp_audio_queue_destroy(gq);
+        cp_audio_codec_destroy(enc);
+    }
+    /* queued_ms and tail_silence_ms teardown telemetry (MainHigh/WAUDIO). */
+    {
+        uint64_t fmt = UINT64_C(1) << 30; /* 48 kHz mono Opus, 960 frames = 20 ms/AU */
+        cp_audio_geometry mg;
+        assert(!cp_audio_geometry_for(fmt, &mg));
+        cp_audio_codec *enc = cp_audio_codec_create(fmt, 1);
+        cp_audio_queue *tq = cp_audio_queue_create(fmt, 200);
+        assert(enc && tq);
+        int16_t src[960], buf[960];
+        uint8_t pkts[10][CP_AUDIO_AU_MAX];
+        unsigned lens[10];
+        for (unsigned k = 0; k < 10; ++k) {
+            for (unsigned j = 0; j < mg.frames; ++j)
+                src[j] = (int16_t)(10000 * sin(2 * 3.141592653589793 * 440.0 * (k * mg.frames + j) / mg.rate));
+            int n = cp_audio_codec_encode(enc, src, mg.frames, pkts[k], CP_AUDIO_AU_MAX);
+            assert(n > 0);
+            lens[k] = (unsigned)n;
+        }
+        uint64_t now = 1000000000ULL;
+        struct cp_audio_queue_stats st;
+        memset(&st, 0xFF, sizeof(st));
+        cp_audio_queue_get_stats(NULL, &st);
+        assert(st.queued_ms == 0 && st.tail_silence_ms == 0 && st.had_audio == 0 && st.resets == 0);
+        cp_audio_queue_get_stats(tq, NULL);
+        for (unsigned k = 0; k < 10; ++k)
+            assert(!cp_audio_queue_put(tq, 5000u + k * mg.frames, pkts[k], lens[k], now));
+        /* Pre-deadline silent read + zero-length + invalid read: never audible. */
+        assert(cp_audio_queue_read(tq, buf, 70000u, now) == -1);
+        assert(!cp_audio_queue_read(tq, buf, 0u, now));
+        assert(!cp_audio_queue_read(tq, buf, mg.frames, now));
+        cp_audio_queue_get_stats(tq, &st);
+        assert(st.had_audio == 0 && st.tail_silence_ms == 0 && st.queued_ms == 200u);
+        /* Half-AU read after deadline -> 9 AUs + 480 PCM frames = 190 ms left. */
+        now += 201000000ULL;
+        assert(!cp_audio_queue_read(tq, buf, mg.frames / 2u, now));
+        cp_audio_queue_get_stats(tq, &st);
+        assert(st.queued_ms == 190u && st.had_audio == 1);
+        /* Drain remaining half + 9 AUs -> audible, queued_ms=0, tail_silence_ms < 20. */
+        assert(!cp_audio_queue_read(tq, buf, mg.frames / 2u, now));
+        for (unsigned k = 1; k < 10; ++k)
+            assert(!cp_audio_queue_read(tq, buf, mg.frames, now));
+        cp_audio_queue_get_stats(tq, &st);
+        assert(st.had_audio == 1 && st.queued_ms == 0 && st.tail_silence_ms < 20u);
+        unsigned base_tail = st.tail_silence_ms;
+        /* 300 ms of empty reads (15 * 20 ms) includes re-anchor at 200 ms and keeps
+         * accumulating trailing silence while !started (minus <= 64-frame ramp). */
+        for (unsigned k = 0; k < 15; ++k)
+            assert(!cp_audio_queue_read(tq, buf, mg.frames, now));
+        cp_audio_queue_get_stats(tq, &st);
+        assert(st.had_audio == 1 && st.reanchors >= 1 && st.queued_ms == 0);
+        assert(st.tail_silence_ms >= 295u && st.tail_silence_ms <= base_tail + 301u);
+        /* Post-reanchor pre-deadline read (count > 0 && now < deadline) keeps counting. */
+        unsigned pre_dl_tail = st.tail_silence_ms;
+        assert(!cp_audio_queue_put(tq, 1000u, pkts[5], lens[5], now));
+        assert(!cp_audio_queue_read(tq, buf, mg.frames, now));
+        cp_audio_queue_get_stats(tq, &st);
+        assert(st.tail_silence_ms >= pre_dl_tail + 19u && st.queued_ms == 20u);
+        /* Partial-audio + trailing-empty read in one call (base vs mutated out). */
+        now += 201000000ULL;
+        int16_t wide[960 * 3];
+        assert(!cp_audio_queue_read(tq, wide, mg.frames * 3u, now));
+        cp_audio_queue_get_stats(tq, &st);
+        assert(st.had_audio == 1 && st.queued_ms == 0);
+        assert(st.tail_silence_ms >= 35u && st.tail_silence_ms <= 60u);
+        /* Explicit cp_audio_queue_reset clears segment telemetry (had_audio, tail_silence_ms, queued_ms). */
+        assert(!cp_audio_queue_put(tq, 5000u, pkts[5], lens[5], now));
+        cp_audio_queue_get_stats(tq, &st);
+        assert(st.queued_ms == 20u);
+        cp_audio_queue_reset(tq);
+        cp_audio_queue_get_stats(tq, &st);
+        assert(st.had_audio == 0 && st.tail_silence_ms == 0 && st.queued_ms == 0);
+        /* Zero-latency queue empty path also tracks trailing silence cleanly. */
+        cp_audio_queue *zq = cp_audio_queue_create(fmt, 0);
+        assert(zq);
+        assert(!cp_audio_queue_put(zq, 3000u, pkts[5], lens[5], now));
+        now += 1000000ULL;
+        assert(!cp_audio_queue_read(zq, buf, mg.frames, now));
+        for (unsigned k = 0; k < 5; ++k)
+            assert(!cp_audio_queue_read(zq, buf, mg.frames, now));
+        cp_audio_queue_get_stats(zq, &st);
+        assert(st.had_audio == 1 && st.queued_ms == 0 && st.tail_silence_ms >= 98u && st.tail_silence_ms <= 120u);
+        cp_audio_queue_destroy(zq);
+        cp_audio_queue_destroy(tq);
         cp_audio_codec_destroy(enc);
     }
     puts("wireless audio: real Opus 24k/48k encode/decode, PLC, reorder, duplicate, wrap, split reads, reset, micro-ramp, MainHigh bursts, gap retx, bounds PASS");

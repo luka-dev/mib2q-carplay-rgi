@@ -4,9 +4,14 @@
 #include "../framework/hook_framework.h"
 int cp_media_enabled(void);
 int cp_media_available(void);
-uint64_t cp_media_audio_format(void *jitter);
-unsigned cp_media_audio_latency(void *jitter);
-int cp_media_audio_is_alt(void *jitter);
+struct cp_media_audio_info {
+    uint64_t format;
+    unsigned latency_ms;
+    int is_alt;
+    int is_main_high;
+};
+/* Atomic snapshot of the active (non-retired) wireless audio stream owning jitter. */
+int cp_media_audio_lookup(void *jitter, struct cp_media_audio_info *out);
 #ifdef CARPLAY_WIRELESS_ALT
 int cp_media_alt_available(void);
 int cp_media_alt_claim(void *session, uint64_t connection_id, uint8_t key[32]);

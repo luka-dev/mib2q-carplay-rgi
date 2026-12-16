@@ -5,6 +5,7 @@
 #include <string.h>
 #define AU_COUNT 192u /* ~4.46 s @ 44.1 kHz / ~4.09 s @ 48 kHz; fits uint8_t order[] */
 #define RAMP_FRAMES 64u /* ~1.3 ms @ 48 kHz micro-fade on jitter silence */
+#define SILENCE_LSB 4 /* ~-78.3 dBFS: absorbs AAC-LC/Opus dither and rounding tail */
 #define OPUS_PLC_MAX_FRAMES 3u /* up to 60 ms of Opus PLC before silence fade-out */
 /* Require ~2.1-2.2 s of distinct advancing late AUs before reset so the escape
  * hatch never fights the 2.0 s buffered hold and duplicate retransmits of one
@@ -17,7 +18,8 @@ struct cp_audio_queue {
     unsigned count, latency_ms, started, have_input, empty_frames, in_gap;
     unsigned fade_in, consec_late_drops, have_last_late, plc_frames;
     unsigned stutter_events, played_since_empty;
-    uint32_t last_late_ts;
+    unsigned had_nonzero;
+    uint32_t last_late_ts, tail_silence_frames;
     struct cp_audio_queue_stats stats;
     int16_t last_sample[2];
     uint64_t deadline;
@@ -40,16 +42,15 @@ cp_audio_queue *cp_audio_queue_create(uint64_t format,unsigned latency_ms)
     for (unsigned i=0;i<AU_COUNT;++i) q->order[i]=(uint8_t)i;
     /* Wireless MainHigh AAC-LC (type 102) arrives in bursts with audioLatencyMs=1000;
      * allow up to 1200 ms buffering (192 slots = ~4.46 s @ 44.1 kHz). */
-    q->latency_ms=latency_ms>1200?1200:latency_ms;
+    q->latency_ms=latency_ms>CP_AUDIO_QUEUE_MAX_LATENCY_MS?CP_AUDIO_QUEUE_MAX_LATENCY_MS:latency_ms;
     return q;
 failed:
     cp_audio_queue_destroy(q); return NULL;
 }
 void cp_audio_queue_destroy(cp_audio_queue *q)
 { if (q) { cp_audio_codec_destroy(q->codec); free(q); } }
-void cp_audio_queue_reset(cp_audio_queue *q)
+static void reset_state(cp_audio_queue *q)
 {
-    if (!q) return;
     q->count=q->started=q->have_input=q->empty_frames=q->in_gap=q->pcm_frames=q->pcm_offset=0;
     q->fade_in=0; q->consec_late_drops=0; q->have_last_late=0; q->last_late_ts=0;
     q->plc_frames=0;
@@ -58,11 +59,32 @@ void cp_audio_queue_reset(cp_audio_queue *q)
     q->deadline=0;
     cp_audio_codec_reset(q->codec);
 }
+void cp_audio_queue_reset(cp_audio_queue *q)
+{
+    if (!q) return;
+    reset_state(q);
+    q->had_nonzero=0;
+    q->tail_silence_frames=0;
+}
 void cp_audio_queue_get_stats(const cp_audio_queue *q, struct cp_audio_queue_stats *out)
 {
     if (!out) return;
     if (!q) { memset(out, 0, sizeof(*out)); return; }
     *out = q->stats;
+    if (q->geometry.rate) {
+        uint64_t queued_frames = (uint64_t)q->count * (uint64_t)q->geometry.frames;
+        if (!q->plc_frames && q->pcm_frames > q->pcm_offset)
+            queued_frames += (uint64_t)(q->pcm_frames - q->pcm_offset);
+        uint64_t qms = (queued_frames * 1000u) / q->geometry.rate;
+        uint64_t tsms = ((uint64_t)q->tail_silence_frames * 1000u) / q->geometry.rate;
+        out->queued_ms = qms > UINT32_MAX ? UINT32_MAX : (uint32_t)qms;
+        out->tail_silence_ms = tsms > UINT32_MAX ? UINT32_MAX : (uint32_t)tsms;
+        out->had_audio = q->had_nonzero ? 1u : 0u;
+    } else {
+        out->queued_ms = 0;
+        out->tail_silence_ms = 0;
+        out->had_audio = 0;
+    }
 }
 static void pop(cp_audio_queue *q)
 {
@@ -85,7 +107,7 @@ int cp_audio_queue_put(cp_audio_queue *q,uint32_t timestamp,const void *au,
                 q->last_late_ts = timestamp;
                 if (++q->consec_late_drops >= CONSEC_LATE_RESET_LIMIT) {
                     q->stats.resets++;
-                    cp_audio_queue_reset(q);
+                    reset_state(q);
                     /* Fall through to accept this advancing AU as fresh anchor. */
                 } else {
                     q->stats.late_drops++;
@@ -110,7 +132,7 @@ int cp_audio_queue_put(cp_audio_queue *q,uint32_t timestamp,const void *au,
                 q->last_late_ts = timestamp;
                 if (++q->consec_late_drops >= CONSEC_LATE_RESET_LIMIT) {
                     q->stats.resets++;
-                    cp_audio_queue_reset(q);
+                    reset_state(q);
                     /* Fall through to accept this advancing AU as fresh anchor. */
                 } else {
                     q->stats.late_drops++;
@@ -138,7 +160,7 @@ int cp_audio_queue_put(cp_audio_queue *q,uint32_t timestamp,const void *au,
     }
     if (q->count==AU_COUNT || ((q->started || q->have_input) && lead>fwd_limit)) {
         q->stats.resets++;
-        cp_audio_queue_reset(q);
+        reset_state(q);
     }
     uint8_t slot=q->order[q->count];
     for (i=q->count;i && distance(timestamp,q->au[q->order[i-1]].timestamp)<0;--i)
@@ -171,15 +193,46 @@ static void emit_gap_silence(struct cp_audio_queue *q, int16_t *out,
     }
     q->fade_in = RAMP_FRAMES;
 }
+static void add_tail_silence(struct cp_audio_queue *q, size_t frames)
+{
+    if (!q->had_nonzero || !frames) return;
+    q->tail_silence_frames = frames >= (size_t)(UINT32_MAX - q->tail_silence_frames)
+        ? UINT32_MAX
+        : q->tail_silence_frames + (uint32_t)frames;
+}
+static void track_tail_silence(struct cp_audio_queue *q, const int16_t *buf,
+                               size_t total_frames, unsigned channels)
+{
+    size_t trailing = 0, f = total_frames;
+    while (f > 0) {
+        size_t i = f - 1u;
+        int audible = 0;
+        for (unsigned c = 0; c < channels; ++c) {
+            int32_t s = buf[i * channels + c];
+            if (s < -SILENCE_LSB || s > SILENCE_LSB) { audible = 1; break; }
+        }
+        if (audible) break;
+        ++trailing;
+        --f;
+    }
+    if (f > 0) {
+        q->had_nonzero = 1;
+        q->tail_silence_frames = trailing > UINT32_MAX ? UINT32_MAX : (uint32_t)trailing;
+    } else {
+        add_tail_silence(q, total_frames);
+    }
+}
 int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t now)
 {
-    size_t remaining;
+    int16_t *base;
+    size_t total_frames, remaining;
     unsigned channels;
     if (!q || !out || samples>65536 || samples%q->geometry.channels) return -1;
     memset(out,0,samples*sizeof(*out));
-    channels=q->geometry.channels; remaining=samples/channels;
+    base=out;
+    channels=q->geometry.channels; total_frames=remaining=samples/channels;
     if (!q->started) {
-        if (!q->count || now<q->deadline) return 0;
+        if (!q->count || now<q->deadline) { add_tail_silence(q,total_frames); return 0; }
         q->cursor=q->au[q->order[0]].timestamp;
         q->started=1;
         q->empty_frames=0;
@@ -230,6 +283,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
                 q->started=0; q->deadline=0; q->empty_frames=0; q->in_gap=0;
                 q->fade_in=0; q->last_sample[0]=0; q->last_sample[1]=0;
                 q->stutter_events=0; q->played_since_empty=0;
+                track_tail_silence(q,base,total_frames,channels);
                 return 0;
             }
             /* Ride out transient Wi-Fi jitter with silence for this read rather
@@ -240,7 +294,7 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
              * without 4 s of clean playback (escapes zero-cushion stutter loops). */
             if (!q->empty_frames) {
                 q->stats.empty_events++;
-                if (q->latency_ms >= 250u) {
+                if (q->latency_ms >= CP_AUDIO_QUEUE_BUFFERED_MIN_MS) {
                     if (q->played_since_empty >= 4u * q->geometry.rate)
                         q->stutter_events = 1;
                     else
@@ -267,12 +321,13 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
             /* Short-latency streams re-anchor after 200 ms; buffered MainHigh
              * (>= 250 ms) holds timeline up to 2.0 s across a single stall,
              * or re-anchors earlier once repeated underruns show 0 ms cushion. */
-            unsigned empty_limit = q->latency_ms < 250u ? (q->geometry.rate / 5u) : (2u * q->geometry.rate);
+            unsigned empty_limit = q->latency_ms < CP_AUDIO_QUEUE_BUFFERED_MIN_MS ? (q->geometry.rate / 5u) : (2u * q->geometry.rate);
             if (q->empty_frames >= empty_limit ||
-                (q->latency_ms >= 250u && q->stutter_events >= 3u)) {
+                (q->latency_ms >= CP_AUDIO_QUEUE_BUFFERED_MIN_MS && q->stutter_events >= 3u)) {
                 q->stats.reanchors++;
-                cp_audio_queue_reset(q);
+                reset_state(q);
             }
+            track_tail_silence(q,base,total_frames,channels);
             return 0;
         } else {
             struct au *a=&q->au[q->order[0]];
@@ -331,5 +386,6 @@ int cp_audio_queue_read(cp_audio_queue *q,int16_t *out,size_t samples,uint64_t n
         }
         out+=n*channels; remaining-=n;
     }
+    track_tail_silence(q,base,total_frames,channels);
     return 0;
 }

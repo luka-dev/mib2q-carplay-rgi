@@ -10986,6 +10986,28 @@ int64_t spa_audio_reported_output_latency_us(void)
         : SPA_STOCK_OUTPUT_LATENCY_US;
 }
 
+/* Configured downstream latency for realtime media (QSA + CSD, plus SCENE
+ * 1024-frame STFT FIFO for widened 48 kHz stereo). Evaluated from startup
+ * policy before snd_pcm_plugin_params/spa_rt_upmix_start; returns 0 when
+ * AUDIO_REPORT_EXTRA_LATENCY_ONLY=1 so it doubles as a rollback switch. */
+unsigned spa_audio_realtime_output_latency_ms(unsigned rate, unsigned channels)
+{
+    const spa_audio_config_t *config;
+    unsigned ms;
+
+    if (!spa103_report_real_latency_enabled()) return 0u;
+    config = spa_audio_config();
+    if (rate == SPA_SR && config->realtimePCM) {
+        ms = (unsigned)((SPA_103_OUTPUT_LATENCY_US + 500) / 1000);
+        if (channels == 2u && config->realtimeUpmix &&
+            config->stereoUpmixBackend == SPA_STEREO_UPMIX_SCENE) {
+            ms += (unsigned)((SPA_SCENE_LATENCY_FRAMES * 1000u + SCENE_SR / 2u) / SCENE_SR);
+        }
+        return ms;
+    }
+    return (unsigned)((SPA_STOCK_OUTPUT_LATENCY_US + 500) / 1000);
+}
+
 static int64_t spa103_upmix_extra_latency_ms(const char **backendName)
 {
     enum spa_stereo_upmix_backend backend;
