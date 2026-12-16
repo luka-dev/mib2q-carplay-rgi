@@ -158,7 +158,9 @@ static void glpc_store(GLuint prog, const char *tag, const char *vs, const char 
     if (fd < 0) { free(data); return; }
     bad = write(fd, &hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr) ||
           write(fd, data, (size_t)got) != (ssize_t)got;
-    bad |= fsync(fd) != 0;
+    /* Skip blocking fsync(): /mnt/persist is a QNX6 copy-on-write snapshot FS
+     * flushed asynchronously, and glpc_load() validates magic/key/length +
+     * GL_LINK_STATUS before trusting any cached binary (recompiling on miss). */
     bad |= close(fd) != 0;
     free(data);
     if (bad || rename(tmp, path) != 0) unlink(tmp);

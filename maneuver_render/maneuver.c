@@ -295,6 +295,8 @@ void maneuver_set_slide(float t) {
     if (t > 2.0f) t = 2.0f;
     g_route_slide = t;
     g_route_animating = 0;
+    g_flag_active = 0;
+    g_tip_morph_active = 0;
     clear_combined_transition();
     clear_camera_settle();
     clear_light_settle();

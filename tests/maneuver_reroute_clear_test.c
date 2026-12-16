@@ -57,6 +57,7 @@ static float t_alpha_at[T_MAX_BATCH];   /* last global alpha set in each loop it
 static int t_delay_ms[T_MAX_BATCH];     /* real sleep before an iteration's drain */
 static int t_draw_icon_none;            /* draws issued with ICON_NONE (real maneuver_draw draws nothing) */
 static int t_draws;
+static int t_clear_frames;
 static maneuver_state_t t_draw_state;
 static float t_draw_alpha;
 
@@ -101,6 +102,8 @@ void cr_server_mark_ready(void) {}
 void cr_server_mark_frame_ready(void) { t_last_ready_seq = ++t_seq; t_ready_count++; }
 void cr_server_clear_frame_ready(void) {}
 void cr_server_mark_frame_cleared(void) { t_last_clear_seq = ++t_seq; t_clear_count++; }
+int cr_server_has_pending_data(void) { return 0; }
+void cr_server_wait_idle(long timeout_ns) { (void)timeout_ns; }
 
 /* platform */
 int platform_init(int w, int h) { (void)w; (void)h; return 0; }
@@ -117,8 +120,14 @@ int platform_key_tap(int key) { (void)key; return 0; }
 
 /* render */
 int render_init(int w, int h) { (void)w; (void)h; return 0; }
+int render_warmup_pending(void) { return 0; }
+int render_warmup_step(void) { return 0; }
+void render_clear_frame(void) { t_clear_frames++; }
+void render_set_flag_atlas_paths(const char *a, const char *b, int w, int h, int n)
+{ (void)a; (void)b; (void)w; (void)h; (void)n; }
 int render_load_flag_atlas(const char *p, int w, int h, int n) { (void)p; (void)w; (void)h; (void)n; return 0; }
 void render_set_debug_grid(int on) { (void)on; }
+int render_is_debug_grid(void) { return 0; }
 void render_debug_grid(void) {}
 void render_set_perspective(int on) { (void)on; }
 void render_set_frame_step(float f) { (void)f; }

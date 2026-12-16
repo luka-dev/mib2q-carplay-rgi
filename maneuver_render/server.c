@@ -23,7 +23,9 @@
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <time.h>
 #include <sys/types.h>
+#include <sys/select.h>
 #include <sys/time.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -233,6 +235,46 @@ void cr_server_poll(void) {
             }
         }
     }
+}
+
+int cr_server_has_pending_data(void) {
+    if (g_recv_len >= CR_PKT_SIZE) return 1;
+    if (g_server_fd < 0) return 0;
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(g_server_fd, &rfds);
+    struct timeval tv = { 0, 0 };
+    return select(g_server_fd + 1, &rfds, NULL, NULL, &tv) > 0;
+}
+
+void cr_server_wait_idle(long timeout_ns) {
+    if (timeout_ns <= 0) return;
+    if (g_recv_len >= CR_PKT_SIZE) return;
+
+    if (g_server_fd >= 0) {
+        fd_set rfds, wfds;
+        fd_set *wptr = NULL;
+        FD_ZERO(&rfds);
+        FD_SET(g_server_fd, &rfds);
+        if (g_event_count > 0) {
+            FD_ZERO(&wfds);
+            FD_SET(g_server_fd, &wfds);
+            wptr = &wfds;
+        }
+        struct timeval tv;
+        tv.tv_sec = timeout_ns / 1000000000L;
+        tv.tv_usec = (timeout_ns % 1000000000L) / 1000L;
+        if (tv.tv_sec == 0 && tv.tv_usec == 0) tv.tv_usec = 1;
+        (void)select(g_server_fd + 1, &rfds, wptr, NULL, &tv);
+        return;
+    }
+
+    if (g_target_port > 0) {
+        long retry_ns = (g_ever_connected ? RETRY_INTERVAL_MS : FAST_RETRY_INTERVAL_MS) * 1000000L;
+        if (timeout_ns > retry_ns) timeout_ns = retry_ns;
+    }
+    struct timespec ts = { timeout_ns / 1000000000L, timeout_ns % 1000000000L };
+    nanosleep(&ts, NULL);
 }
 
 int cr_server_read_cmd(cr_cmd_t *out) {

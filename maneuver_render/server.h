@@ -18,6 +18,15 @@ int cr_server_init(int port);
 /* Poll for new connections and incoming data. Call once per frame. */
 void cr_server_poll(void);
 
+/* Non-blocking check: returns 1 if a command packet is already buffered or the
+ * TCP socket is readable right now (used to abort idle warmup before latency). */
+int cr_server_has_pending_data(void);
+
+/* Sleep up to timeout_ns while idle, waking immediately if TCP data/EOF arrives
+ * or queued outbound events become writable. When disconnected, caps the sleep
+ * to the reconnect retry interval so startup handshake stays responsive. */
+void cr_server_wait_idle(long timeout_ns);
+
 /* Read next complete command packet. Returns 1 if a command was read, 0 if none available. */
 int cr_server_read_cmd(cr_cmd_t *out);
 

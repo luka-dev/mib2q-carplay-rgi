@@ -153,7 +153,19 @@ static void mat4_lookAt(float *m,
 static GLuint g_program = 0;
 static GLuint g_flat_program = 0, g_shadow_program = 0;
 enum { PASS_LIT = 0, PASS_FLAT = 1, PASS_SHADOW = 2 };
-static int g_active_pass = PASS_LIT;
+static int g_active_pass = PASS_FLAT;
+static int g_lit_tried = 0, g_shadow_tried = 0, g_fxaa_tried = 0, g_cutout_tried = 0;
+static int g_flag_tried = 0;
+enum {
+    WARMUP_LIT = 0,
+    WARMUP_SHADOW,
+    WARMUP_FBOS,
+    WARMUP_FXAA,
+    WARMUP_CUTOUT,
+    WARMUP_FLAG_ATLAS,
+    WARMUP_DONE
+};
+static int g_warmup_stage = WARMUP_LIT;
 static GLint g_flat_attr_pos = -1, g_flat_attr_uv = -1;
 static GLint g_flat_mvp = -1, g_flat_zbias = -1, g_flat_mode = -1;
 static GLint g_flat_color = -1, g_flat_tex = -1, g_flat_alpha = -1, g_flat_entry_fade = -1;
@@ -584,7 +596,15 @@ static void apply_material(const material_preset_t *preset,
                 preset->fx[2], preset->fx[3]);
 }
 
+static int ensure_lit_program(void);
+static int ensure_shadow_program(void);
+static int ensure_render_targets(void);
+static int ensure_fxaa(void);
+static int ensure_cutout_program(void);
+static int ensure_flag_atlas(void);
+
 static void use_lit_program(void) {
+    if (!ensure_lit_program()) return;
     glUseProgram(g_program);
     g_active_pass=PASS_LIT;
     glUniform1f(g_uni_tex_mode,0.0f);
@@ -593,6 +613,7 @@ static void use_lit_program(void) {
 }
 
 static void use_flat_program(float mode) {
+    if (!g_flat_program) return;
     glUseProgram(g_flat_program);
     g_active_pass=PASS_FLAT;
     glUniform1f(g_flat_mode,mode);
@@ -601,7 +622,8 @@ static void use_flat_program(float mode) {
     glUniform1i(g_flat_tex,0);
 }
 
-static void use_shadow_program(float mode) {
+static int use_shadow_program(float mode) {
+    if (!ensure_shadow_program()) return 0;
     glUseProgram(g_shadow_program);
     g_active_pass=PASS_SHADOW;
     glUniform1f(g_shadow_mode,mode);
@@ -610,6 +632,7 @@ static void use_shadow_program(float mode) {
     glUniform2f(g_shadow_mask_scale,0.5f/g_mask_half_w,0.5f/g_mask_half_h);
     glUniform3fv(g_shadow_light,1,g_light_vector);
     glUniform1i(g_shadow_tex,0);
+    return 1;
 }
 
 void vb_flush(float r, float g, float b, float a) {
@@ -617,6 +640,7 @@ void vb_flush(float r, float g, float b, float a) {
 
     if (g_vcount == 0) return;
     if (g_active_pass==PASS_FLAT) {
+        if (!g_flat_program) return;
         glUniform4f(g_flat_color,r,g,b,a);
         glUniform1f(g_flat_zbias,g_z_bias);
         g_z_bias+=Z_BIAS_STEP;
@@ -627,6 +651,7 @@ void vb_flush(float r, float g, float b, float a) {
         glDrawArrays(GL_TRIANGLES,0,g_vcount);
         return;
     }
+    if (!g_program) return;
     preset = material_preset(g_active_material);
     apply_material(preset, r, g, b, a);
     glUniform1f(g_uni_zbias, g_z_bias);
@@ -654,7 +679,7 @@ void vb_flush(float r, float g, float b, float a) {
 void render_contact_shadow(const float *verts,int count,float alpha,float thickness) {
     int drawn=0;
     if(count<=0 || alpha<=0)return;
-    use_shadow_program(10.0f);
+    if(!use_shadow_program(10.0f))return;
     glUniform1f(g_shadow_thickness,thickness);
     glUniform1f(g_shadow_opacity,alpha);
     glUniform1f(g_shadow_zbias,g_z_bias);
@@ -972,7 +997,7 @@ static void fbos_init(int w, int h) {
     }
 
     glBindTexture(GL_TEXTURE_2D, 0);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
     g_route_mask_ready = 0;
     fprintf(stderr, "render: %d FBOs init %dx%d (mask half extents %.2f x %.2f)\n",
             FBO_COUNT, g_fbo_w, g_fbo_h, g_mask_half_w, g_mask_half_h);
@@ -987,6 +1012,7 @@ static void fbos_shutdown(void) {
 
 
 static void fbos_resize(int w, int h) {
+    if (!g_fbos[0]) return;
     int alloc_w = (int)ceilf((float)w * g_mask_half_h);
     int alloc_h = (int)ceilf((float)h * g_mask_half_h);
 
@@ -1000,6 +1026,7 @@ static void fbos_resize(int w, int h) {
 
 /* Bind a specific FBO, clear it, set flat overwrite mode */
 static void fbo_bind(int idx) {
+    ensure_render_targets();
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbos[idx]);
     glViewport(0, 0, g_fbo_w, g_fbo_h);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -1027,58 +1054,89 @@ static void update_mask_config(int fb_width, int fb_height) {
 }
 
 /* ================================================================
- * Public API
+ * Lazy program & offscreen render-target initializers
  * ================================================================ */
 
-int render_init(int fb_width, int fb_height) {
-    if (build_program() < 0) return -1;
-    if (build_flat_program() < 0 || build_shadow_program() < 0 ||
-        build_cutout_program() < 0) {
-        render_shutdown();
-        return -1;
+static int ensure_lit_program(void) {
+    if (g_program) return 1;
+    if (g_lit_tried) return 0;
+    g_lit_tried = 1;
+    if (build_program() < 0) {
+        fprintf(stderr, "render: lazy lit program build failed\n");
+        return 0;
     }
+    glUseProgram(g_program);
+    g_active_pass = PASS_LIT;
+    glUniform1i(g_uni_tex, 0);
+    glUniform1f(g_uni_tex_mode, 0.0f);
+    glUniform1f(g_uni_global_alpha, g_global_alpha);
+    glUniform4f(g_uni_progress, 0, 0, 0, 0);
+    return 1;
+}
 
-    g_fb_w = fb_width;
-    g_fb_h = fb_height;
-    update_mask_config(fb_width, fb_height);
+static int ensure_shadow_program(void) {
+    if (g_shadow_program) return 1;
+    if (g_shadow_tried) return 0;
+    g_shadow_tried = 1;
+    if (build_shadow_program() < 0) {
+        fprintf(stderr, "render: lazy shadow program build failed\n");
+        return 0;
+    }
+    return 1;
+}
 
-    glViewport(0, 0, fb_width, fb_height);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glDisable(GL_DITHER);
-    /* MSAA removed — replaced by FXAA post-process for better edge smoothing */
-    glEnable(GL_BLEND);
-    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+static int ensure_cutout_program(void) {
+    if (g_cutout_program) return 1;
+    if (g_cutout_tried) return 0;
+    g_cutout_tried = 1;
+    if (build_cutout_program() < 0) {
+        fprintf(stderr, "render: lazy cutout program build failed\n");
+        return 0;
+    }
+    return 1;
+}
 
-    /* Save default framebuffer -- may not be 0 on macOS with MSAA */
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &g_default_fbo);
-
-    /* 2x supersample: create SS FBO, then override g_fb_w/g_fb_h to 2x
-     * so the entire pipeline renders at double resolution. */
-    g_ss_w = (int)(fb_width * SSAA_SCALE + 0.5f);
-    g_ss_h = (int)(fb_height * SSAA_SCALE + 0.5f);
-    glGenTextures(1, &g_ss_tex);
-    glBindTexture(GL_TEXTURE_2D, g_ss_tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_ss_w, g_ss_h, 0,
-                 GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glGenRenderbuffers(1, &g_ss_depth);
-    glBindRenderbuffer(GL_RENDERBUFFER, g_ss_depth);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_FBO, g_ss_w, g_ss_h);
-    glGenFramebuffers(1, &g_ss_fbo);
-    glBindFramebuffer(GL_FRAMEBUFFER, g_ss_fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                           GL_TEXTURE_2D, g_ss_tex, 0);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
-                              GL_RENDERBUFFER, g_ss_depth);
+static int ensure_render_targets(void) {
+    if (g_ss_fbo && g_fbos[0]) return 1;
+    if (!g_ss_fbo) {
+        glGenTextures(1, &g_ss_tex);
+        glBindTexture(GL_TEXTURE_2D, g_ss_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_ss_w, g_ss_h, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glGenRenderbuffers(1, &g_ss_depth);
+        glBindRenderbuffer(GL_RENDERBUFFER, g_ss_depth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_FBO, g_ss_w, g_ss_h);
+        glGenFramebuffers(1, &g_ss_fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_ss_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, g_ss_tex, 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                  GL_RENDERBUFFER, g_ss_depth);
+        glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        fprintf(stderr, "render: SSAA %dx%d -> %dx%d\n", g_ss_w, g_ss_h, g_win_w, g_win_h);
+    }
+    if (!g_fbos[0]) {
+        fbos_init(g_fb_w, g_fb_h);
+        g_masks_dirty = 1;
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
-    glBindRenderbuffer(GL_RENDERBUFFER, 0);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    fprintf(stderr, "render: SSAA %dx%d -> %dx%d\n", g_ss_w, g_ss_h, fb_width, fb_height);
+    glViewport(0, 0, g_win_w, g_win_h);
+    return 1;
+}
 
-    /* FXAA intermediate FBO (same resolution as SSAA) — QNX only */
+static int ensure_fxaa(void) {
 #if FXAA_ENABLED
+    if (g_fxaa_prog && g_fxaa_fbo) return 1;
+    if (g_fxaa_tried) return 0;
+    g_fxaa_tried = 1;
+    if (build_fxaa_program() < 0) {
+        fprintf(stderr, "render: FXAA init failed, continuing without\n");
+        return 0;
+    }
     glGenTextures(1, &g_fxaa_tex);
     glBindTexture(GL_TEXTURE_2D, g_fxaa_tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_ss_w, g_ss_h, 0,
@@ -1091,24 +1149,47 @@ int render_init(int fb_width, int fb_height) {
                            GL_TEXTURE_2D, g_fxaa_tex, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
     glBindTexture(GL_TEXTURE_2D, 0);
-
-    if (build_fxaa_program() < 0) {
-        fprintf(stderr, "render: FXAA init failed, continuing without\n");
-        if (g_fxaa_fbo) { glDeleteFramebuffers(1, &g_fxaa_fbo); g_fxaa_fbo = 0; }
-        if (g_fxaa_tex) { glDeleteTextures(1, &g_fxaa_tex); g_fxaa_tex = 0; }
-    } else {
-        fprintf(stderr, "render: FXAA FBO %dx%d tex=%u fbo=%u attr=%d\n",
-                g_ss_w, g_ss_h, g_fxaa_tex, g_fxaa_fbo, g_fxaa_attr_pos);
-    }
+    fprintf(stderr, "render: FXAA FBO %dx%d tex=%u fbo=%u attr=%d\n",
+            g_ss_w, g_ss_h, g_fxaa_tex, g_fxaa_fbo, g_fxaa_attr_pos);
+    return 1;
+#else
+    return 0;
 #endif
+}
 
-    /* Save actual window size for final blit, then override to 2x for pipeline */
+/* ================================================================
+ * Public API
+ * ================================================================ */
+
+int render_init(int fb_width, int fb_height) {
+    /* Only the tiny flat blit shader is required at startup (needed for the
+     * initial transparent clear frame + QNX 100x1 KDK Follow=0 annotation).
+     * Heavy 3D/shadow/FXAA/cutout shaders, offscreen FBOs and flag_atlas are
+     * warmed up lazily one step per idle tick, or on-demand if a maneuver
+     * arrives before warmup reaches them. */
+    if (build_flat_program() < 0) {
+        render_shutdown();
+        return -1;
+    }
+
     g_win_w = fb_width;
     g_win_h = fb_height;
+    g_ss_w = (int)(fb_width * SSAA_SCALE + 0.5f);
+    g_ss_h = (int)(fb_height * SSAA_SCALE + 0.5f);
     g_fb_w = g_ss_w;
     g_fb_h = g_ss_h;
+    update_mask_config(fb_width, fb_height);
 
-    fbos_init(g_fb_w, g_fb_h);
+    glViewport(0, 0, fb_width, fb_height);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glDisable(GL_DITHER);
+    /* MSAA removed — replaced by FXAA post-process for better edge smoothing */
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+    /* Save default framebuffer -- may not be 0 on macOS with MSAA */
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &g_default_fbo);
 
 #ifdef PLATFORM_QNX
     {
@@ -1126,14 +1207,71 @@ int render_init(int fb_width, int fb_height) {
     }
 #endif
 
-    /* Init tex_mode off */
-    use_lit_program();
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, g_fbo_texs[0]);
-    glUniform1i(g_uni_tex, 0);
+    g_warmup_stage = WARMUP_LIT;
+    use_flat_program(1.0f);
 
-    fprintf(stderr, "render: init multi-layer %dx%d (default fbo=%d)\n",
-            fb_width, fb_height, (int)g_default_fbo);
+    fprintf(stderr, "render: init minimal %dx%d (ssaa %dx%d, default fbo=%d)\n",
+            fb_width, fb_height, g_ss_w, g_ss_h, (int)g_default_fbo);
+    return 0;
+}
+
+int render_warmup_pending(void) {
+    return g_warmup_stage < WARMUP_DONE;
+}
+
+int render_warmup_step(void) {
+    while (g_warmup_stage < WARMUP_DONE) {
+        int stage = g_warmup_stage++;
+        struct timespec t0, t1;
+        const char *name = NULL;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+
+        switch (stage) {
+        case WARMUP_LIT:
+            if (g_program || g_lit_tried) continue;
+            name = "lit";
+            ensure_lit_program();
+            break;
+        case WARMUP_SHADOW:
+            if (g_shadow_program || g_shadow_tried) continue;
+            name = "shadow";
+            ensure_shadow_program();
+            break;
+        case WARMUP_FBOS:
+            if (g_ss_fbo && g_fbos[0]) continue;
+            name = "fbos";
+            ensure_render_targets();
+            break;
+        case WARMUP_FXAA:
+            if ((g_fxaa_prog && g_fxaa_fbo) || g_fxaa_tried) continue;
+            name = "fxaa";
+            ensure_fxaa();
+            break;
+        case WARMUP_CUTOUT:
+            if (g_cutout_program || g_cutout_tried) continue;
+            name = "cutout";
+            ensure_cutout_program();
+            break;
+        case WARMUP_FLAG_ATLAS:
+            if (g_flag_tried) continue;
+            name = "flag-atlas";
+            ensure_flag_atlas();
+            break;
+        default:
+            break;
+        }
+
+        if (name) {
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            long ms = (t1.tv_sec - t0.tv_sec) * 1000L
+                    + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+            fprintf(stderr, "render: warmup %s (%ld ms)\n", name, ms);
+            if (g_warmup_stage >= WARMUP_DONE)
+                fprintf(stderr, "render: background warmup complete\n");
+            return g_warmup_stage < WARMUP_DONE;
+        }
+    }
+    fprintf(stderr, "render: background warmup complete\n");
     return 0;
 }
 
@@ -1312,10 +1450,9 @@ static void sync_camera_uniforms(void) {
 
         /* mask_scale: maps world (x,z) -> mask UV (0..1).
          * UV = world_coord * scale + 0.5 */
-        glUniform2f(g_uni_mask_scale, 0.5f / g_mask_half_w, 0.5f / g_mask_half_h);
+        if (g_program)
+            glUniform2f(g_uni_mask_scale, 0.5f / g_mask_half_w, 0.5f / g_mask_half_h);
     }
-
-    glUniformMatrix4fv(g_uni_mvp, 1, GL_FALSE, g_mvp_current);
 
     /* World-stable showroom lighting tuned to stay readable during camera motion. */
     float light_cos = cosf(g_light_rot);
@@ -1329,41 +1466,93 @@ static void sync_camera_uniforms(void) {
     g_light_vector[0]=lx/ll;
     g_light_vector[1]=ly/ll;
     g_light_vector[2]=lz/ll;
-    glUniform3f(g_uni_light, lx/ll, ly/ll, lz/ll);
-    glUniform3f(g_uni_light_key_color,
-                k_lighting_state.key_color[0],
-                k_lighting_state.key_color[1],
-                k_lighting_state.key_color[2]);
-    glUniform3f(g_uni_light_fill_color,
-                k_lighting_state.fill_color[0],
-                k_lighting_state.fill_color[1],
-                k_lighting_state.fill_color[2]);
-    glUniform3f(g_uni_light_sky_color,
-                k_lighting_state.sky_color[0],
-                k_lighting_state.sky_color[1],
-                k_lighting_state.sky_color[2]);
-    glUniform3f(g_uni_light_ground_color,
-                k_lighting_state.ground_color[0],
-                k_lighting_state.ground_color[1],
-                k_lighting_state.ground_color[2]);
-    glUniform3f(g_uni_light_spec_color,
-                k_lighting_state.spec_color[0],
-                k_lighting_state.spec_color[1],
-                k_lighting_state.spec_color[2]);
 
-    /* Camera eye position for specular/rim -- lerp between modes */
-    glUniform3f(g_uni_eye,
-                eye_x * ts + 0.0f * (1.0f - ts),
-                eye_y * ts + 5.0f * (1.0f - ts),
-                eye_z * ts + 0.0f * (1.0f - ts));
+    if (g_program) {
+        glUniformMatrix4fv(g_uni_mvp, 1, GL_FALSE, g_mvp_current);
+        glUniform3f(g_uni_light, lx/ll, ly/ll, lz/ll);
+        glUniform3f(g_uni_light_key_color,
+                    k_lighting_state.key_color[0],
+                    k_lighting_state.key_color[1],
+                    k_lighting_state.key_color[2]);
+        glUniform3f(g_uni_light_fill_color,
+                    k_lighting_state.fill_color[0],
+                    k_lighting_state.fill_color[1],
+                    k_lighting_state.fill_color[2]);
+        glUniform3f(g_uni_light_sky_color,
+                    k_lighting_state.sky_color[0],
+                    k_lighting_state.sky_color[1],
+                    k_lighting_state.sky_color[2]);
+        glUniform3f(g_uni_light_ground_color,
+                    k_lighting_state.ground_color[0],
+                    k_lighting_state.ground_color[1],
+                    k_lighting_state.ground_color[2]);
+        glUniform3f(g_uni_light_spec_color,
+                    k_lighting_state.spec_color[0],
+                    k_lighting_state.spec_color[1],
+                    k_lighting_state.spec_color[2]);
+
+        /* Camera eye position for specular/rim -- lerp between modes */
+        glUniform3f(g_uni_eye,
+                    eye_x * ts + 0.0f * (1.0f - ts),
+                    eye_y * ts + 5.0f * (1.0f - ts),
+                    eye_z * ts + 0.0f * (1.0f - ts));
+    }
 
     g_z_bias = 0.0f;
+}
+
+#ifdef PLATFORM_QNX
+/* Stamp the 100x1 KDK-V1|1-0 (Follow=0) ECC strip at native 1:1 pixels in the
+ * bottom row of the 328x181 GL framebuffer (top-down y=180, x=0..99). Drawn
+ * with GL_NEAREST, blending and dithering disabled so DisplayManager blits
+ * exact unmodified ECC bytes to LVDS2 (1000, 540). */
+static void stamp_kdk_annotation(void) {
+    if (!g_kdk_annot_tex || !g_flat_program ||
+        g_win_w < CR_KDK_ANNOT_WIDTH || g_win_h < CR_KDK_ANNOT_HEIGHT)
+        return;
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DITHER);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    use_flat_program(1.0f);
+    glViewport(0, 0, CR_KDK_ANNOT_WIDTH, CR_KDK_ANNOT_HEIGHT);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g_kdk_annot_tex);
+    glUniform1i(g_flat_tex, 0);
+    vb_reset();
+    vb_v(-1, -1, 0, 0,0,1);
+    vb_v( 1, -1, 0, 0,0,1);
+    vb_v( 1,  1, 0, 0,0,1);
+    vb_v(-1, -1, 0, 0,0,1);
+    vb_v( 1,  1, 0, 0,0,1);
+    vb_v(-1,  1, 0, 0,0,1);
+    vb_flush(1, 1, 1, 1);
+    glEnable(GL_DITHER);
+    glViewport(0, 0, g_win_w, g_win_h);
+}
+#endif
+
+void render_clear_frame(void) {
+    double now = viewport_now();
+    cr_rect_animate(&g_visible_area, now);
+    cr_rect_animate(&g_content_offset, now);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
+    glViewport(0, 0, g_win_w, g_win_h);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+#ifdef PLATFORM_QNX
+    stamp_kdk_annotation();
+#endif
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
 }
 
 void render_begin_frame(void) {
     double now=viewport_now();
     cr_rect_animate(&g_visible_area,now);
     cr_rect_animate(&g_content_offset,now);
+    ensure_render_targets();
     /* Render into 2x supersample FBO */
     glBindFramebuffer(GL_FRAMEBUFFER, g_ss_fbo);
     glViewport(0, 0, g_ss_w, g_ss_h);
@@ -1376,9 +1565,13 @@ void render_begin_frame(void) {
 
 void render_set_global_alpha(float alpha) {
     g_global_alpha = alpha;
-    if(g_active_pass==PASS_LIT)glUniform1f(g_uni_global_alpha,alpha);
-    else if(g_active_pass==PASS_FLAT)glUniform1f(g_flat_alpha,alpha);
-    else glUniform1f(g_shadow_alpha,alpha);
+    if (g_active_pass == PASS_LIT) {
+        if (g_program && g_uni_global_alpha >= 0) glUniform1f(g_uni_global_alpha, alpha);
+    } else if (g_active_pass == PASS_FLAT) {
+        if (g_flat_program && g_flat_alpha >= 0) glUniform1f(g_flat_alpha, alpha);
+    } else {
+        if (g_shadow_program && g_shadow_alpha >= 0) glUniform1f(g_shadow_alpha, alpha);
+    }
 }
 
 float render_get_global_alpha(void) {
@@ -1450,7 +1643,7 @@ void render_end_overlay(void) {
 }
 
 void render_overlay_cutout(cr_rect_t area,float fx,float fy,float alpha) {
-    if(alpha<=0 || area.w<=0 || area.h<=0 || !g_cutout_program)return;
+    if(alpha<=0 || area.w<=0 || area.h<=0 || !ensure_cutout_program())return;
     float xy[]={area.x-fx,area.y-fy, area.x+area.w+fx,area.y-fy, area.x+area.w+fx,area.y+area.h,
                 area.x-fx,area.y-fy, area.x+area.w+fx,area.y+area.h, area.x-fx,area.y+area.h};
     glBlendFuncSeparate(GL_ZERO,GL_ONE_MINUS_SRC_ALPHA,GL_ZERO,GL_ONE_MINUS_SRC_ALPHA);
@@ -1475,6 +1668,7 @@ void render_overlay_cutout(cr_rect_t area,float fx,float fy,float alpha) {
 static int g_debug_grid = 0;
 
 void render_set_debug_grid(int on) { g_debug_grid = on; }
+int render_is_debug_grid(void) { return g_debug_grid; }
 
 static void debug_area(cr_rect_t r) {
     float identity[16]={0}, rects[4][4];
@@ -1575,10 +1769,13 @@ void render_sync_camera(void) {
 
 void render_end_frame(void) {
     static const float quad[] = { -1,-1, 1,-1, 1,1, -1,-1, 1,1, -1,1 };
+    int use_fxaa = (FXAA_ENABLED && g_fxaa_prog && g_fxaa_fbo);
 
-    /* Pass 1: FXAA on SSAA FBO → FXAA FBO (same resolution, smoothed edges) */
+    /* Pass 1: FXAA on SSAA FBO → FXAA FBO (same resolution, smoothed edges).
+     * If FXAA hasn't been compiled by background warmup yet, skip it cleanly
+     * and resolve directly from the 1.6x SSAA target without stalling. */
 #if FXAA_ENABLED
-    if (g_fxaa_prog) {
+    if (use_fxaa) {
         glBindFramebuffer(GL_FRAMEBUFFER, g_fxaa_fbo);
         glViewport(0, 0, g_ss_w, g_ss_h);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -1597,7 +1794,7 @@ void render_end_frame(void) {
     }
 #endif
 
-    /* Pass 2: Downsample (FXAA result on QNX / SSAA on macOS) → window */
+    /* Pass 2: Downsample (FXAA result when ready, else SSAA) → window */
     glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);
     glViewport(0, 0, g_win_w, g_win_h);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -1606,7 +1803,7 @@ void render_end_frame(void) {
     glDisable(GL_BLEND);
     use_flat_program(1.0f);  /* fullscreen blit passthrough */
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, (FXAA_ENABLED && g_fxaa_prog) ? g_fxaa_tex : g_ss_tex);
+    glBindTexture(GL_TEXTURE_2D, use_fxaa ? g_fxaa_tex : g_ss_tex);
     glUniform1i(g_flat_tex, 0);
     vb_reset();
     vb_v(-1, -1, 0, 0,0,1);
@@ -1617,23 +1814,11 @@ void render_end_frame(void) {
     vb_v(-1,  1, 0, 0,0,1);
     vb_flush(1, 1, 1, 1);
 #ifdef PLATFORM_QNX
-    /* Stamp the 100x1 KDK-V1|1-0 (Follow=0) ECC strip at native 1:1 pixels in
-     * the bottom row of the 328x181 GL framebuffer (top-down y=180, x=0..99).
-     * Drawn after FXAA/SSAA resolve with GL_NEAREST and blending disabled so
-     * DisplayManager blits exact unmodified ECC bytes to LVDS2 (1000, 540). */
-    if (g_kdk_annot_tex && g_win_w >= CR_KDK_ANNOT_WIDTH && g_win_h >= CR_KDK_ANNOT_HEIGHT) {
-        glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_DITHER);
-        glViewport(0, 0, CR_KDK_ANNOT_WIDTH, CR_KDK_ANNOT_HEIGHT);
-        glBindTexture(GL_TEXTURE_2D, g_kdk_annot_tex);
-        vb_flush(1, 1, 1, 1);
-        glEnable(GL_DITHER);
-        glViewport(0, 0, g_win_w, g_win_h);
-    }
+    stamp_kdk_annotation();
 #endif
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
-    use_lit_program();
+    if (g_program) use_lit_program();
 }
 
 void render_set_perspective(int enabled) {
@@ -1683,6 +1868,33 @@ int render_masks_dirty(void) {
 
 static GLuint g_flag_tex = 0;
 static int g_flag_frame_count = 0;
+static const char *g_flag_primary_path = NULL;
+static const char *g_flag_fallback_path = NULL;
+static int g_flag_req_w = 0, g_flag_req_h = 0, g_flag_req_count = 0;
+
+void render_set_flag_atlas_paths(const char *primary, const char *fallback,
+                                 int frame_w, int frame_h, int frame_count) {
+    g_flag_primary_path = primary;
+    g_flag_fallback_path = fallback;
+    g_flag_req_w = frame_w;
+    g_flag_req_h = frame_h;
+    g_flag_req_count = frame_count;
+}
+
+static int ensure_flag_atlas(void) {
+    if (g_flag_tex && g_flag_frame_count > 0) return 1;
+    if (g_flag_tried) return 0;
+    g_flag_tried = 1;
+    if (g_flag_req_w <= 0 || g_flag_req_h <= 0 || g_flag_req_count <= 0)
+        return 0;
+    if (g_flag_primary_path &&
+        render_load_flag_atlas(g_flag_primary_path, g_flag_req_w, g_flag_req_h, g_flag_req_count) == 0)
+        return 1;
+    if (g_flag_fallback_path &&
+        render_load_flag_atlas(g_flag_fallback_path, g_flag_req_w, g_flag_req_h, g_flag_req_count) == 0)
+        return 1;
+    return 0;
+}
 
 int render_load_flag_atlas(const char *path, int frame_w, int frame_h, int frame_count) {
     int atlas_w = frame_w * frame_count;
@@ -1706,6 +1918,10 @@ int render_load_flag_atlas(const char *path, int frame_w, int frame_h, int frame
         return -1;
     }
 
+    if (g_flag_tex) {
+        glDeleteTextures(1, &g_flag_tex);
+        g_flag_tex = 0;
+    }
     glGenTextures(1, &g_flag_tex);
     glBindTexture(GL_TEXTURE_2D, g_flag_tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, atlas_w, atlas_h, 0,
@@ -1718,6 +1934,7 @@ int render_load_flag_atlas(const char *path, int frame_w, int frame_h, int frame
 
     free(data);
     g_flag_frame_count = frame_count;
+    g_flag_tried = 1;
 
     GLenum err = glGetError();
     fprintf(stderr, "render: flag atlas loaded %dx%d (%d frames) tex=%u gl_err=0x%x\n",
@@ -1726,10 +1943,12 @@ int render_load_flag_atlas(const char *path, int frame_w, int frame_h, int frame
 }
 
 int render_get_flag_frame_count(void) {
+    ensure_flag_atlas();
     return g_flag_frame_count;
 }
 
 void render_sprite_flag_ex(float x, float y, float size, int frame, int flip_x) {
+    ensure_flag_atlas();
     /* Camera-facing billboard quad anchored at pole base.
      * Pole base in sprite UV: u=0.22, v=0.88 (from top).
      * Quad = full sprite (size*2 x size*2), offset so pole base = (x, 0, y).
@@ -1855,6 +2074,10 @@ void render_shutdown(void) {
         glDeleteProgram(g_program);
         g_program = 0;
     }
+    g_flag_frame_count = 0;
+    g_lit_tried = g_shadow_tried = g_fxaa_tried = g_cutout_tried = g_flag_tried = 0;
+    g_warmup_stage = WARMUP_LIT;
+    g_active_pass = PASS_FLAT;
 }
 
 /* ================================================================
@@ -1880,7 +2103,7 @@ static void end_mask(void) {
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
     use_lit_program();
-    glUniformMatrix4fv(g_uni_mvp,1,GL_FALSE,g_mvp_current);
+    if (g_program) glUniformMatrix4fv(g_uni_mvp,1,GL_FALSE,g_mvp_current);
 }
 
 /* Apply a 2D rigid transform to the mask MVP (for rendering a second maneuver).
@@ -1983,16 +2206,16 @@ void render_composite(void) {
     /* Layer 1: Road (combined outline+fill via painter's algorithm).
      * tex_mode 7 reads FBO RGB as base color -- white border gets paint-like shading,
      * grey fill gets asphalt-like shading, all with one material preset. */
-    composite_road_layer();
+    if (g_program && g_fbo_texs[0])
+        composite_road_layer();
 
     /* Layer 2: Route shadow on road surface. Only sample the route mask when it
      * was actually rendered; otherwise skip the pass instead of reading an
      * uninitialized texture. */
-    if (g_route_mask_ready) {
+    if (g_route_mask_ready && g_fbo_texs[FBO_ROUTE] && use_shadow_program(9.0f)) {
         float gx = g_mask_half_w, gz = g_mask_half_h;
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, g_fbo_texs[FBO_ROUTE]);
-        use_shadow_program(9.0f);
         glUniform1f(g_shadow_zbias, g_z_bias);
         g_z_bias += Z_BIAS_STEP;
 
