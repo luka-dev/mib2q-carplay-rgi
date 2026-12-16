@@ -32,14 +32,17 @@ import com.luka.carplay.tone.DolbyAtmosIcon;
 import com.luka.carplay.tone.SoundControlUi;
 import com.luka.carplay.tone.SoundProcessingProfiles;
 import de.audi.atip.base.IFrameworkAccess;
+import de.audi.atip.hmi.HMIService;
 import de.audi.atip.hmi.IDrawerContextConnectivity;
 import de.audi.atip.hmi.event.EventDispatcher;
 import de.audi.atip.hmi.event.RunnableEvent;
+import de.audi.atip.hmi.model.AbstractModelBank;
 import de.audi.atip.hmi.model.ChoiceModel;
 import de.audi.atip.hmi.model.HMIModel;
 import de.audi.atip.hmi.model.listener.DefaultChoiceListener;
 import de.audi.atip.hmi.view.HMIView;
 import de.audi.atip.hmi.view.IDrawerController;
+import de.audi.atip.hmi.view.IPartialPopupController;
 import de.audi.atip.hmi.view.Screen;
 import de.audi.atip.interapp.audio.AmplifierListener;
 import de.audi.atip.model.ConnectivityModelBank;
@@ -52,18 +55,30 @@ import de.esolutions.hmi.widgets.audi.base.AbstractWidget;
 import de.esolutions.hmi.widgets.audi.base.InitializationContext;
 import de.esolutions.hmi.widgets.audi.base.ScreenMainArea;
 import de.esolutions.hmi.widgets.audi.base.widgets.AbstractWidgetController;
+import de.esolutions.hmi.widgets.audi.evo.InstructionTextContoller;
 import de.esolutions.hmi.widgets.audi.evo.PropertyObject;
 import de.esolutions.hmi.widgets.audi.evo.high.widgets.AbstractRendererHigh;
 import de.esolutions.hmi.widgets.audi.evo.high.widgets.CompositeRendererHigh;
+import de.esolutions.hmi.widgets.audi.evo.high.widgets.FocusCursorRendererHigh;
+import de.esolutions.hmi.widgets.audi.evo.high.widgets.MultiLineLabelRendererHigh;
+import de.esolutions.hmi.widgets.audi.evo.high.widgets.PartialPopupGlassplateRendererHigh;
+import de.esolutions.hmi.widgets.audi.evo.high.widgets.PartialPopupRendererHigh;
+import de.esolutions.hmi.widgets.audi.evo.high.widgets.menu.MenuRendererHigh;
 import de.esolutions.hmi.widgets.audi.base.StringUtility;
 import de.esolutions.hmi.widgets.audi.evo.widgets.ContainerController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.DrawerController;
+import de.esolutions.hmi.widgets.audi.evo.widgets.FocusCursorController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.LabelController;
+import de.esolutions.hmi.widgets.audi.evo.widgets.PartialPopupController;
+import de.esolutions.hmi.widgets.audi.evo.widgets.PartialPopupGlassplateController;
+import de.esolutions.hmi.widgets.audi.evo.widgets.PartialPopupStub;
 import de.esolutions.hmi.widgets.audi.evo.widgets.TitleBarWidget;
+import de.esolutions.hmi.widgets.audi.evo.widgets.menu.InfoLineRendererHigh;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.InfolineController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.InfolineTimerController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemController;
+import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuLayout;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MultiLineMenuItemController;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -219,6 +234,17 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_RGI_FAR_TIMING   = MODEL_RGI_FAR_TIMING % 100000;
     private static final int INDEX_DEST_SHARING     = MODEL_DEST_SHARING % 100000;
 
+    /* Stock ConnectivityModelBank WLAN switches (identical across US/EU/CN jars).
+     * Not added to EXTRA_MODELS — already registered in ConnectivityModelBank.modelIDs. */
+    public static final int MODEL_WLAN_MODE         = 2500229; // WlanMode.wlanModeChoice (0=off, 1=on)
+    public static final int MODEL_WLAN_VISIBILITY   = 2500020; // AbstractHotSpotProfile.visibilityChoice (0=hidden, 1=visible)
+    private static final int INDEX_WLAN_MODE        = MODEL_WLAN_MODE % 100000;
+    private static final int INDEX_WLAN_VISIBILITY  = MODEL_WLAN_VISIBILITY % 100000;
+
+    /* Custom unbound partial popups (module 25 -> ConnectivityScreenFactory). */
+    public static final int POPUP_WLAN_OFF_LOCKED   = 2509980;
+    public static final int POPUP_WLAN_VIS_LOCKED   = 2509981;
+
     private static final int DRAWER_CM_OPT        = 2500001;
     private static final int SCREEN_ABOUT_CARPLAY = 2500140;
     private static final int EVENT_ABOUT_CARPLAY  = 2500228; // SMEventConnectivity.RD_CM_OPT_ABOUT_CAR_PLAY
@@ -331,7 +357,9 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_DEST_SHARING_AUDI_NAV        = 2501580;
     public static final int TEXT_DEST_SHARING_CARPLAY         = 2501581;
     public static final int TEXT_DEST_SHARING_HINT            = 2501582;
-    private static final int TEXT_LAST                        = TEXT_DEST_SHARING_HINT;
+    public static final int TEXT_WLAN_OFF_LOCKED_POPUP        = 2501583;
+    public static final int TEXT_WLAN_VIS_LOCKED_POPUP        = 2501584;
+    private static final int TEXT_LAST                        = TEXT_WLAN_VIS_LOCKED_POPUP;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -423,13 +451,17 @@ public final class CarPlaySettingsUi {
         "Apple Maps Destination",
         "Switch to Audi Nav",
         "Stay in CarPlay",
-        "Choose what happens after accepting a destination shared from Apple Maps"
+        "Choose what happens after accepting a destination shared from Apple Maps",
+        "Wi-Fi must stay on for Wireless CarPlay. Turn off Wireless CarPlay in CarPlay settings first.",
+        "Wi-Fi hotspot must stay visible for Wireless CarPlay. Turn off Wireless CarPlay in CarPlay settings first."
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
     private static final int[] COMBO_BITMAPS = createComboBitmaps();
 
     private static volatile IFrameworkAccess fw;
+    private static volatile IFrameworkAccess lastFactoryFw;
+    private static volatile boolean wirelessCarPlayLoaded = false;
     private static volatile int amplifier = -1;
     private static volatile ChoiceModel spatialModel;
     private static volatile ChoiceModel upmixModel;
@@ -674,6 +706,10 @@ public final class CarPlaySettingsUi {
         return currentWirelessCarPlay != 0;
     }
 
+    public static boolean isWirelessCarPlayLoaded() {
+        return wirelessCarPlayLoaded;
+    }
+
     public static boolean isUsbCarPlayEnabled() {
         return currentUsbCarPlay != 0;
     }
@@ -758,6 +794,7 @@ public final class CarPlaySettingsUi {
         if (currentStandby == v) return;
         currentStandby = v;
         publishDaemonSettings();
+        try { CarPlayWlanGuard.onPowerStandbyChanged(); } catch (Throwable t) { /* ignore */ }
     }
 
     public static boolean isPowerStandby() {
@@ -818,6 +855,7 @@ public final class CarPlaySettingsUi {
             currentRgiFarTiming = readBounded(KEY_RGI_FAR_TIMING, RGI_FAR_TIMING_DEFAULT, 0, 2);
             currentDestSharing = readBounded(KEY_DEST_SHARING, DEST_SHARING_DEFAULT, 0, 1);
             currentWirelessCarPlay = readBounded(KEY_WIRELESS_CARPLAY, WIRELESS_CARPLAY_DEFAULT, 0, 1);
+            wirelessCarPlayLoaded = true;
             currentUsbCarPlay = readBounded(KEY_USB_CARPLAY, USB_CARPLAY_DEFAULT, 0, 1);
             currentTouchpadMode = readBounded(KEY_TOUCHPAD_MODE, TOUCHPAD_MODE_DEFAULT, 0, 1);
             currentWifiInternet = readBounded(KEY_WIFI_INTERNET, WIFI_INTERNET_DEFAULT, 0, 1);
@@ -857,6 +895,9 @@ public final class CarPlaySettingsUi {
             try {
                 AppLinksManager.getInstance().start();
             } catch (Throwable t) { Log.w(TAG, "applinks boot: " + t); }
+            try {
+                CarPlayWlanGuard.start(framework);
+            } catch (Throwable t) { Log.w(TAG, "wlan guard boot: " + t); }
             CursorPad.touchpadModeChanged();
             CursorPad.cursorSpeedChanged();
             requestMenuEnabledStatesSync();
@@ -982,10 +1023,12 @@ public final class CarPlaySettingsUi {
     public static void selectWirelessCarPlay(int enable) {
         int v = enable != 0 ? 1 : 0;
         currentWirelessCarPlay = v;
+        wirelessCarPlayLoaded = true;
         storeKey(KEY_WIRELESS_CARPLAY, v);
         publishDaemonSettings();
         syncMenuEnabledStates();
         try { CarPlayBtProfileGuard.onSettingsChanged(); } catch (Throwable t) { /* ignore */ }
+        try { CarPlayWlanGuard.onSettingsChanged(); } catch (Throwable t) { /* ignore */ }
         Log.i(TAG, "selected wireless_carplay " + v);
     }
 
@@ -1680,7 +1723,63 @@ public final class CarPlaySettingsUi {
                 keyHoldModel = m;
                 return;
             }
+            if (i == INDEX_WLAN_MODE) {
+                if (this.models[i] != null) return;
+                this.models[i] = new WlanLockedChoiceModel(MODEL_WLAN_MODE, POPUP_WLAN_OFF_LOCKED);
+                return;
+            }
+            if (i == INDEX_WLAN_VISIBILITY) {
+                if (this.models[i] != null) return;
+                this.models[i] = new WlanLockedChoiceModel(MODEL_WLAN_VISIBILITY, POPUP_WLAN_VIS_LOCKED);
+                return;
+            }
             super.createModel(i);
+        }
+    }
+
+    /** Wraps stock WLAN ON/OFF (2500229) and SSID visibility (2500020) ChoiceModels.
+     *  When Wireless CarPlay is installed and enabled, blocks manual OFF/Hidden clicks
+     *  before they reach WlanMode / AbstractHotSpotProfile (so connectionmanager never
+     *  tears down uap0), forces the widget back to its current value, and shows a hint
+     *  partial popup. Direct DSI updates via setValue() pass through unmodified. */
+    static final class WlanLockedChoiceModel extends ChoiceModel {
+        private final int popupId;
+
+        WlanLockedChoiceModel(int id, int popupId) {
+            super(id);
+            this.popupId = popupId;
+        }
+
+        public void itemSelected(int value, int terminal) {
+            if (value == 0 && CarPlayWlanGuard.isWlanLockActive()) {
+                int restore = getValue();
+                boolean prev = isForceUpdateEnabled();
+                forceUpdate(true);
+                try {
+                    setValue(restore);
+                } finally {
+                    forceUpdate(prev);
+                }
+                showWlanLockedPopup(terminal >= 0 ? terminal : 0, this.popupId);
+                return;
+            }
+            super.itemSelected(value, terminal);
+        }
+    }
+
+    static void showWlanLockedPopup(int terminal, int popupId) {
+        try {
+            IFrameworkAccess f = fw;
+            if (f == null) f = lastFactoryFw;
+            if (f == null) f = SoundControlUi.getFramework();
+            HMIService hmi = (f != null) ? f.getHMIService() : null;
+            if (hmi == null) hmi = AbstractModelBank.getHMIservice();
+            if (hmi == null) return;
+            /* FwHMI.showPartialPopup marshals onto the EDT when needed and calls
+             * showPopupAndRepaintScreen(popupId) (matching stock style-1 popups). */
+            hmi.showPartialPopup(terminal, popupId);
+        } catch (Throwable t) {
+            Log.w(TAG, "showWlanLockedPopup(" + popupId + ") failed: " + t);
         }
     }
 
@@ -1850,7 +1949,128 @@ public final class CarPlaySettingsUi {
     }
 
     static final class Factory extends ConnectivityScreenFactory {
-        Factory(IFrameworkAccess fw) { super(fw); }
+        /* Exact 5x9 EvoHigh palette from stock SystemScreenBag6.fUNCTIONNOTALLOWEDWHILEDRIVING (191). */
+        private static final int[][] HINT_POPUP_PALETTES = new int[][]{
+            { -1, -16777216, -1, -1, -6645094, -5592406, -4868683, -6645094, -1 },
+            { -1, -16777216, -65511, -5546136, -6645094, -5592406, -4868683, -6645094, -4703671 },
+            { -1, -16777216, -19456, -6123155, -6645094, -5592406, -4868683, -6645094, -6123155 },
+            { -1, -16777216, -14775126, -9594974, -6645094, -5592406, -4868683, -6645094, -9594974 },
+            { -1, -16777216, -10180096, -9200779, -6645094, -5592406, -4868683, -6645094, -9200779 }
+        };
+        private static final int WLAN_POPUP_AUTO_HIDE_MS = 4000;
+
+        Factory(IFrameworkAccess fw) {
+            super(fw);
+            if (fw != null) lastFactoryFw = fw;
+        }
+
+        public IPartialPopupController[] getPartialPopupStubs(int terminal) {
+            IPartialPopupController[] base = super.getPartialPopupStubs(terminal);
+            try {
+                int n = (base != null) ? base.length : 0;
+                IPartialPopupController[] out = new IPartialPopupController[n + 2];
+                if (n > 0) System.arraycopy(base, 0, out, 0, n);
+                out[n] = new PartialPopupStub(
+                    POPUP_WLAN_OFF_LOCKED, -1, -1, 155, 0, 4, true, 7, terminal, 1, null, false, true);
+                out[n + 1] = new PartialPopupStub(
+                    POPUP_WLAN_VIS_LOCKED, -1, -1, 155, 0, 4, true, 7, terminal, 1, null, false, true);
+                return out;
+            } catch (Throwable t) {
+                Log.w(TAG, "getPartialPopupStubs fallback: " + t);
+                return base;
+            }
+        }
+
+        public IPartialPopupController getPartialPopup(int id, int terminal) {
+            if (id == POPUP_WLAN_OFF_LOCKED) {
+                return buildWlanLockedPopup(id, TEXT_WLAN_OFF_LOCKED_POPUP, terminal);
+            }
+            if (id == POPUP_WLAN_VIS_LOCKED) {
+                return buildWlanLockedPopup(id, TEXT_WLAN_VIS_LOCKED_POPUP, terminal);
+            }
+            return super.getPartialPopup(id, terminal);
+        }
+
+        /* Self-contained auto-dismissing hint popup mirroring stock popup 191
+         * (SystemScreenBag6.fUNCTIONNOTALLOWEDWHILEDRIVING), with zero references to
+         * stock Bluetooth/WLAN models. Dismisses on knob press, Back, or after 4 s. */
+        private IPartialPopupController buildWlanLockedPopup(int popupId, int textId, int terminal) {
+            PartialPopupGlassplateController glass = new PartialPopupGlassplateController();
+            glass.setRenderer(new PartialPopupGlassplateRendererHigh(glass));
+            glass.setBounds(0, 0, 100, 100);
+            glass.setSeparatorVisible(false);
+            glass.setSeparatorYPosition(143);
+
+            LabelController label = new LabelController();
+            MultiLineLabelRendererHigh labelRenderer = new MultiLineLabelRendererHigh(label);
+            label.setRenderer(labelRenderer);
+            label.setTextIds(new int[]{ textId });
+            label.setBounds(0, 0, 0, 151);
+            labelRenderer.setAlignment(2, 4);
+
+            FocusCursorController cursor = new FocusCursorController();
+            cursor.setRenderer(new FocusCursorRendererHigh(cursor));
+            cursor.setBounds(0, 0, 100, 100);
+            cursor.setColorIndices(new int[]{ 1, 2, 4, 0 });
+            cursor.setOptionsIconVisible(false);
+
+            MenuController options = new MenuController();
+            options.setRenderer(new MenuRendererHigh(options));
+            options.createInfolineWidgets(new InfoLineRendererHigh());
+            options.getInfoline().getInfolineRenderer().setFonts(
+                FontFactory.getFonts(1, terminal, this.getFramework()));
+            options.getInfolineTimer().setIdleTime(800);
+            options.getInfoline().setColorIndices(new int[]{ 2, 0, 4, 3 });
+            MenuLayout layout = options.getLayout();
+            layout.setBackgroundInsetsVert(7);
+            layout.setContentLeftOffset(12);
+            layout.setContentRightOffset(25);
+            layout.setContentRightOffsetSmallStage(25);
+            layout.setItemsGap(9);
+            layout.setOptionsIconAdditionalRightInsets(26);
+            options.setBounds(0, 148, 805, 101);
+            options.setCalculatePreferredSize(true);
+            options.setColorIndices(new int[]{ 1, 0, 4, 0, 2, 3 });
+            options.setCoordinateSets(new int[]{ 3, 0, 148, 805, 101, 551, 423, 337, 214 });
+            options.add(cursor, 1);
+
+            InstructionTextContoller content = new InstructionTextContoller();
+            content.setRenderer(new CompositeRendererHigh(content));
+            content.setBounds(0, 0, 100, 100);
+            content.setColorIndices(new int[]{ 1, 0, 4, 0 });
+            content.addHintText(label);
+            content.setOptions(options);
+
+            PartialPopupController popup = new PartialPopupController(popupId);
+            popup.setScreenFactory(this);
+            PartialPopupRendererHigh popupRenderer = new PartialPopupRendererHigh(popup);
+            popup.setRenderer(popupRenderer);
+            popupRenderer.setFonts(FontFactory.getFonts(0, terminal, this.getFramework()));
+            popup.setAutoHideTime(WLAN_POPUP_AUTO_HIDE_MS);
+            popup.setBounds(512, 400, 805, 263);
+            popup.setColorIndices(new int[]{ 1, 2, 4, 0 });
+            popup.setColorPalettes(HINT_POPUP_PALETTES);
+            popup.setConsumeDDSPress(1);
+            popup.setConsumeHKReturn(1);
+            popup.setConsumeJoystickEast(2);
+            popup.setConsumeJoystickNorth(2);
+            popup.setConsumeJoystickSouth(2);
+            popup.setConsumeJoystickWest(2);
+            popup.setConsumeKeyTurned(4);
+            popup.setContentInset(10);
+            popup.setDynamicSize(true);
+            popup.setGreyOutBackground(true);
+            popup.setID(popupId);
+            popup.setSmallStageType(3);
+            popup.setStyle(1);
+            popup.setSurviveScreenChange(false);
+            popup.setType(7);
+            popup.setZpmPriority(155);
+            popup.setZpmSlot(4);
+            popup.setBackgroundController(glass);
+            popup.add(content);
+            return popup;
+        }
 
         public IDrawerController[] getOptionDrawers(int terminal) {
             IDrawerController[] drawers = super.getOptionDrawers(terminal);

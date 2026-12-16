@@ -53,22 +53,22 @@ assert "General" not in uk_tone[1007], uk_tone[1007]
 
 uk_cm = strings(z, "resources/HMIConnectivityEvoHigh/strings_uk_UA.data")[0]
 ua_cm = strings(z, "resources/HMIConnectivityEvoHigh/strings_ua_UA.data")[0]
-assert uk_cm[1500:1583] == upmix_lang.cm_texts("uk_UA")
-assert ua_cm[1500:1583] == upmix_lang.cm_texts("uk_UA")
+assert uk_cm[1500:1585] == upmix_lang.cm_texts("uk_UA")
+assert ua_cm[1500:1585] == upmix_lang.cm_texts("uk_UA")
 
 xx = strings(z, "resources/HMIToneEvoHigh/strings_xx_XX.data")[0]
 assert xx[1000:1009] == ["CarPlay UpMix", "Off"] + upmix_lang.LEVELS["en"] + upmix_lang.SURROUND_EXTRAS["en"] + ["CarPlay settings"]
 assert xx[1010:1053] == upmix_lang.SOUND_PROC_TEXTS["en"]
 
 cm_ru = strings(z, "resources/HMIConnectivityEvoHigh/strings_ru_RU.data")[0]
-assert cm_ru[1500:1583] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1583]
-assert len(cm_ru) == 1583
-assert len(upmix_lang.cm_texts("en_US")) == 83
+assert cm_ru[1500:1585] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1585]
+assert len(cm_ru) == 1585
+assert len(upmix_lang.cm_texts("en_US")) == 85
 
 for loc, vals in upmix_lang.CM_TEXTS.items():
     assert len(vals) == 25, (loc, len(vals))
 for loc, vals in upmix_lang.CM_TEXTS_EXTRA.items():
-    assert len(vals) == 58, (loc, len(vals))
+    assert len(vals) == 60, (loc, len(vals))
 for loc, vals in upmix_lang.SOUND_PROC_TEXTS.items():
     assert len(vals) == 43, (loc, len(vals))
 # every language is translated in full: no row falls back to English beside translated ones (#126)
@@ -76,7 +76,7 @@ assert set(upmix_lang.CM_TEXTS) == set(upmix_lang.CM_TEXTS_EXTRA) == set(upmix_l
 assert set(upmix_lang.LEVELS) == set(upmix_lang.CM_TEXTS) == set(upmix_lang.SURROUND_EXTRAS)
 for loc in upmix_lang.CM_TEXTS:
     full = upmix_lang.cm_texts(loc)
-    assert all(full) and len(full) == 83, loc
+    assert all(full) and len(full) == 85, loc
     # the two key hints name the language's own Off choice
     assert full[4] + " = " in full[30] and full[4] + " = " in full[54], (loc, full[4], full[30])
     sp = upmix_lang.SOUND_PROC_TEXTS[loc]
@@ -130,8 +130,8 @@ assert raw["resources/HMICarEvoHigh/strings_ru_RU.data"] == car_before
 once = open(z, "rb").read()
 assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once            # idempotent
 
-# upgrade from older 25-slot, 67-slot, and 79-slot Connectivity installs extends cleanly to 83 slots
-for old_end in (1525, 1567, 1579):
+# upgrade from older 25-slot, 67-slot, 79-slot, and 83-slot Connectivity installs extends cleanly to 85 slots
+for old_end in (1525, 1567, 1579, 1583):
     names, meta, raw = ldzip.zip_read(once)
     ck = "resources/HMIConnectivityEvoHigh/strings_ru_RU.data"
     cs, cfl = ldzip.d_unpack(raw[ck]); body = ldzip.d_pack(cs[:old_end], cfl[:old_end])
@@ -186,4 +186,4 @@ raw[k] = body; meta[k] = (0, ldzip.crc32(body), len(body))
 open(z, "wb").write(ldzip.zip_write(names, meta, raw))
 assert upmix_lang.patch(z) == 1 and strings(z, k)[0][1000] == "Other mod"
 
-print("upmix_lang_test: Tone 1000..1052, Connectivity 1500..1582, uk/ua alias, 25 langs, upgrades, foreign-slot protection PASS")
+print("upmix_lang_test: Tone 1000..1052, Connectivity 1500..1584, uk/ua alias, 25 langs, upgrades, foreign-slot protection PASS")

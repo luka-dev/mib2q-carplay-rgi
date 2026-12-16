@@ -28,7 +28,8 @@ JAVAC -encoding UTF-8 \
     "$PROJECT_DIR/tests/VehicleFuelSearchTest.java" \
     "$PROJECT_DIR/tests/GatedPhoneCallTest.java" \
     "$PROJECT_DIR/tests/CockpitContactNameTest.java" \
-    "$PROJECT_DIR/tests/CarPlayBtProfileGuardTest.java"
+    "$PROJECT_DIR/tests/CarPlayBtProfileGuardTest.java" \
+    "$PROJECT_DIR/tests/CarPlayWlanGuardTest.java"
 for variant in us eu cn cn1301 cn1404; do
     extra_stock=""
     case "$variant" in
@@ -89,6 +90,9 @@ for variant in us eu cn cn1301 cn1404; do
     JAVA -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         CarPlayBtProfileGuardTest
+    JAVA -Xverify:none \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
+        CarPlayWlanGuardTest
 done
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
     -d "$TEST_DIR" "$PROJECT_DIR/tests/AppLinksPresetTest.java"
