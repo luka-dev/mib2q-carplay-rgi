@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 from hashlib import sha256
+import os
 from pathlib import Path
 import re
 import shutil
@@ -19,11 +20,14 @@ from elftools.elf.elffile import ELFFile
 
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
 AUDI = HERE.parents[3]
 TOOLS = AUDI / "Tools"
 SDP = TOOLS / "qnx-65-sdp-docker"
 CARPLAY = TOOLS / "qnx-carplay-emu/carplay"
-QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
+_DEFAULT_QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
+_LAB_QEMU = REPO / "build/mhi2q-lab/engine/qemu-9.1.0/build/qemu-system-arm"
+QEMU = Path(os.environ.get("MHI2Q_QEMU_ARM", str(_DEFAULT_QEMU if _DEFAULT_QEMU.is_file() else _LAB_QEMU)))
 FIRMWARE = AUDI / (
     "Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/"
     "advanced/MU1316-appimg"

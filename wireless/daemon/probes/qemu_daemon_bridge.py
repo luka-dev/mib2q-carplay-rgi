@@ -44,7 +44,7 @@ def main() -> None:
     parser.add_argument("--openssl-check", action="store_true",
                         help="run factory QNX openssl SHA-256 for installer integrity checks")
     parser.add_argument("--ie-lifecycle", action="store_true",
-                        help="verify IE absent before graft connect and removed after EOF")
+                        help="verify IE absent before graft connect and retained after EOF")
     options = parser.parse_args()
     if options.recovery_qemu and (not options.control_probe or options.repeat_phone_qemu or options.reject_once):
         parser.error("--recovery-qemu requires --phone-probe --control-probe; excludes repeat/reject")
@@ -116,6 +116,7 @@ def main() -> None:
             })
         for name, source in files.items():
             shutil.copy2(source, work / name)
+        (work / "startupFinishedFlag").write_bytes(b"")
         probes = DAEMON / "probes"
         sources = [("fake_uaputl.c", "fake_uaputl")]
         sources.append(("mock_mfi_qemu.c", "libmock_mfi_qemu.so") if options.phone_probe
@@ -147,7 +148,7 @@ def main() -> None:
     procmgr_symlink /dev/random /dev/urandom
     CACHE_NOP=1 /proc/boot/io-pkt-v4-hc
     /proc/boot/ifconfig lo0 alias 127.0.0.1
-    /proc/boot/cp -p /proc/boot/fake_uaputl /proc/boot/wireless-daemon /dev/shmem
+    /proc/boot/cp -p /proc/boot/fake_uaputl /proc/boot/wireless-daemon /proc/boot/startupFinishedFlag /dev/shmem
     PATH=/proc/boot:/dev/shmem
     LD_LIBRARY_PATH=/proc/boot
     CP_IE_INDEX=2
@@ -194,6 +195,7 @@ def main() -> None:
 /proc/boot/bridge_client=/work/bridge_client
 /proc/boot/wireless-daemon=/work/wireless-daemon
 /proc/boot/dio_manager.json=/work/dio_manager.json
+/proc/boot/startupFinishedFlag=/work/startupFinishedFlag
 """
         if options.phone_probe:
             reject_once = ("    MHI2Q_PHONE_QEMU_REJECT_ONCE=1\n"
@@ -402,7 +404,7 @@ def main() -> None:
             markers.append("[phone-qemu] factory JSON identity verified on wire")
         if options.ie_lifecycle:
             markers += ["[bridge-client] IE before connect sets=0 clears=0 present=0",
-                        "[bridge-client] IE after disconnect sets=1 clears=1 present=0",
+                        "[bridge-client] IE after disconnect sets=1 clears=0 present=1",
                         "(bridge_client) exited status=0"]
         missing = [marker for marker in markers if marker not in output]
         if options.recovery_qemu:

@@ -1,6 +1,7 @@
 /* Read-only oracle for the one-phone native SI fixture. No SIW2 HELLO,
  * admission command, appState fabrication or target-memory writes. */
 #include "si_runtime_guard.h"
+#include "si_probe_cave.h"
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,7 +16,10 @@ int main(int argc,char **argv) {
     if(!f||fscanf(f,"%ld",&pid)!=1||pid<=1)return 1;
     fclose(f);char path[80];snprintf(path,sizeof(path),"/proc/%ld/as",pid);
     fd=open(path,O_RDONLY);if(fd<0)return 1;
-    uint32_t controller=word(SI_CONTROLLER_PTR),dp=controller+264;
+    struct si_cave_header cave;
+    memset(&cave,0,sizeof(cave));
+    if(!si_probe_read_cave(fd,&cave))return 1;
+    uint32_t controller=word(cave.controller_ptr),dp=controller+264;
     uint32_t count=word(dp+440),stored=word(dp+544),array=word(dp+448),id=0;
     printf("[integrated-media] raw native present=%u stored=%u app=%d\n",count,stored,(int32_t)word(dp+1240));fflush(stdout);
     unsigned initial=0,initial_stored=0;

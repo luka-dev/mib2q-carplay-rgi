@@ -158,12 +158,20 @@ class VehicleInputs(unittest.TestCase):
     def test_rcc_peer_requires_positive_lifecycle(self):
         positive=acceptance_markers(True,False,True,True,True)
         negative=acceptance_markers(True,False,True,True)
+        fec_only=acceptance_markers(True,False,True,False,True)
         self.assertIn("native_admission_refusal",negative)
         self.assertNotIn("native_admission_refusal",positive)
         self.assertNotIn("native_coding_gate_passes",positive)
         for name in ("native_fec_grants","dio_native_asi_setup","dio_receiver_ready",
                      "dio_cancel","dio_reconnect","mdns_preserved"):
             self.assertIn(name,positive)
+        # FEC granted + coding denied stays on the refusal boundary (SI_DENIED_CODING=8).
+        self.assertIn("native_admission_refusal",fec_only)
+        self.assertIn("native_coding_gate_denies",fec_only)
+        self.assertIn("native_fec_grants_coding_denies",fec_only)
+        self.assertIn("native_denied_coding_code",fec_only)
+        self.assertIn("rcc_peer_native_comm",fec_only)
+        self.assertNotIn("dio_receiver_ready",fec_only)
 
 
 if __name__ == "__main__":

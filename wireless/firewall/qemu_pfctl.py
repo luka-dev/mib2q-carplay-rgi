@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from hashlib import sha256
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,7 +17,9 @@ REPO = HERE.parents[1]
 AUDI = HERE.parents[3]
 SDP = AUDI / "Tools/qnx-65-sdp-docker"
 BSP = AUDI / "Tools/bsp-qemu-arm/extract"
-QEMU = AUDI / "Tools/qemu-src/build/qemu-system-arm"
+_DEFAULT_QEMU = AUDI / "Tools/qemu-src/build/qemu-system-arm"
+_LAB_QEMU = REPO / "build/mhi2q-lab/engine/qemu-9.1.0/build/qemu-system-arm"
+QEMU = Path(os.environ.get("MHI2Q_QEMU_ARM", str(_DEFAULT_QEMU if _DEFAULT_QEMU.is_file() else _LAB_QEMU)))
 FW = AUDI / ("Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/"
              "advanced/MU1316-appimg/armle")
 SYSTEM = AUDI / ("Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/"

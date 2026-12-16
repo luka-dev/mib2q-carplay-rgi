@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 import shutil
@@ -23,7 +24,9 @@ SDP = TOOLS / "qnx-65-sdp-docker"
 SDK = SDP / "sdp/target/qnx6/armle-v7"
 FW = AUDI / ("Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/"
              "advanced/MU1316-appimg/armle")
-QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
+_DEFAULT_QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
+_LAB_QEMU = REPO / "build/mhi2q-lab/engine/qemu-9.1.0/build/qemu-system-arm"
+QEMU = Path(os.environ.get("MHI2Q_QEMU_ARM", str(_DEFAULT_QEMU if _DEFAULT_QEMU.is_file() else _LAB_QEMU)))
 OUT = HERE / "out/qemu_install_wireless.log"
 IMAGE = "qnx65-armv7-toolchain:latest"
 CONFIG = """export CP_IE_INDEX=2

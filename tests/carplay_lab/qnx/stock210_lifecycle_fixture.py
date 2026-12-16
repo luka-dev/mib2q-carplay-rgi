@@ -210,14 +210,23 @@ puts("[stock210-lifecycle] repeated-exec files staged on QNX4");return 0;}
     manifest.write_text(text)
 
 
-def validate_lifecycle(output, active_stop=False):
+def _strip_kernel_exits(raw, keep=None):
     # procnto -v writes "\nProcess <pid> (<name>) exited/terminated ...\n"
     # directly onto the serial console, occasionally splicing another writer's
-    # line (e.g. "[wireless-\nProcess ...\nruntime] ..."). Remove those kernel
-    # notices into a parallel view for marker checks while preserving the raw
-    # log for the mdnsd exit ordering check below.
-    kernel_exit=r'\r?\nProcess \d+ \([^)\n]+\) (?:exited|terminated) [^\n]*\r?\n'
-    text=re.sub(kernel_exit,'',output)
+    # line (e.g. "[wireless-\nProcess ...\nruntime] ..."). Match consecutive
+    # notices as a run so back-to-back single-newline notices are all stripped.
+    notice = r'Process \d+ \([^)\n]+\) (?:exited|terminated) [^\n]*'
+    pat = re.compile(r'\r?\n(?:' + notice + r'\r?\n)+')
+    if keep is None:
+        return pat.sub('', raw)
+    def _repl(match):
+        kept = [line for line in re.findall(notice, match.group(0)) if keep in line]
+        return ('\n' + '\n'.join(kept) + '\n') if kept else ''
+    return pat.sub(_repl, raw)
+
+
+def validate_lifecycle(output, active_stop=False):
+    text=_strip_kernel_exits(output)
     if active_stop:
         for marker in ('[active-stop-qemu] real media BUSY; TERM bounded; same owner, daemon and mDNS preserved',
                        '[active-stop-qemu] active media refusal and explicit recovery passed',
@@ -254,7 +263,7 @@ def validate_lifecycle(output, active_stop=False):
     if text.count('[mdns-ownership-qemu] unrelated process still terminated')!=3:
         raise RuntimeError('managed mDNS guard affected unrelated process shutdown')
     responder_exit=f'Process {responders[-1]} (mdnsd) exited'
-    keep_mdns=re.sub(kernel_exit,lambda m:m.group(0) if responder_exit in m.group(0) else '',raw).split('[runtime-fault-qemu] begin',1)[0]
+    keep_mdns=_strip_kernel_exits(raw, keep=responder_exit).split('[runtime-fault-qemu] begin',1)[0]
     if responder_exit not in keep_mdns or keep_mdns.index(responder_exit) < keep_mdns.rindex('[wireless-dio] generation stopped'):
         raise RuntimeError('owned mDNS was not stopped after generation cleanup')
     if text.count('[phone-qemu] authentication before identification=1') != 1:

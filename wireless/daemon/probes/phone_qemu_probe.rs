@@ -466,6 +466,10 @@ fn handle_csm(
             }
             *phase = Phase::Done;
         }
+        (Phase::Done | Phase::Recovering, 0x4154 | 0x4157 | 0x4170 | 0xae00) => {
+            // Daemon sends StartCallStateUpdates, StartCommunicationsUpdates,
+            // StartListUpdates and StartPowerUpdates right after CarPlayStartSession.
+        }
         _ => return Err(io::Error::other(format!("unexpected CSM {id:04x}"))),
     }
     Ok(())

@@ -24,11 +24,13 @@ static int read_ie_state(struct IeState *state) {
 
 static int check_ie_after_disconnect(void) {
     struct IeState state;
-    sleep(7);
+    /* Wi-Fi IE is intentionally kept daemon-lifetime across RFCOMM disconnect
+     * (wireless/daemon/src/main.rs), so verify it stays installed after EOF. */
+    sleep(2);
     if (read_ie_state(&state) != 0) return 5;
     printf("[bridge-client] IE after disconnect sets=%u clears=%u present=%u\n",
            state.sets, state.clears, state.present);
-    return state.sets >= 1 && state.clears >= 1 && state.present == 0 ? 0 : 5;
+    return state.sets >= 1 && state.clears == 0 && state.present == 1 ? 0 : 5;
 }
 
 static int read_exact(int fd, unsigned char *out, unsigned length) {
@@ -88,11 +90,14 @@ int main(int argc, char **argv) {
         unsigned char header[8];
         if (read_exact(fd, header, 8) != 0) break;
         unsigned length = (unsigned)header[2] | ((unsigned)header[3] << 8);
-        if (header[0] != 2 || header[1] != 0 || length == 0 || length > 20 ||
+        /* The daemon emits full BRIDGE_TX_CHUNK frames and lets the graft split
+         * to the peer's RFCOMM MTU, so allow any DATA chunk fitting in stream. */
+        if (header[0] != 2 || header[1] != 0 || length == 0 ||
             header[4] != 1 || header[5] != 0 || header[6] != 0 || header[7] != 0 ||
             used + length > sizeof(stream) ||
             read_exact(fd, stream + used, length) != 0) {
-            fprintf(stderr, "[bridge-client] invalid frame\n");
+            fprintf(stderr, "[bridge-client] invalid frame type=%u flags=%u len=%u used=%u\n",
+                    header[0], header[1], length, used);
             close(fd);
             return 3;
         }

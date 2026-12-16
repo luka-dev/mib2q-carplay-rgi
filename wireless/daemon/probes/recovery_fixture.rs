@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct State {
     session: u32,
+    link: u32,
     child: u32,
     active: bool,
     flags: u8,
@@ -66,12 +67,14 @@ impl Fixture {
                 }
                 let mut result = 0;
                 if op == 4 {
-                    if s.child != 0 {
+                    let link = word(&request, 28);
+                    if s.child != 0 || link <= s.link {
                         s.failed = true;
                         result = 3;
                     } else {
                         s.activates += 1;
                         s.session += 1;
+                        s.link = link;
                         s.child = 20000 + s.session;
                         s.active = true;
                         s.flags = 0;
@@ -115,10 +118,16 @@ impl Fixture {
                 if stream.read_exact(&mut request).is_err() {
                     continue;
                 }
-                let mut s = shared.lock().unwrap();
                 let op = request[5];
+                if op == 10 {
+                    let mut ack = [0; 4];
+                    if stream.read_exact(&mut ack).is_err() {
+                        continue;
+                    }
+                }
+                let mut s = shared.lock().unwrap();
                 let valid = &request[..5] == b"CPRX\x03"
-                    && word(&request, 8) == 1
+                    && word(&request, 8) == s.link
                     && word(&request, 24) == s.session
                     && u64::from_le_bytes(request[16..24].try_into().unwrap()) == 42;
                 let status = if !valid {
@@ -143,6 +152,9 @@ impl Fixture {
                 }
                 if op == 6 || op == 7 {
                     let _ = stream.write_all(&[s.flags, 0, 0, 0]);
+                }
+                if op == 10 {
+                    let _ = stream.write_all(&[0; 6]);
                 }
             }
         });

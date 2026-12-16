@@ -5,6 +5,7 @@ EXEC:OK (guest reached main and printed the marker) or EXEC:ENOEXEC.
 Usage: qemu_exec_test.py <elf-file> [guest-marker]"""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -13,7 +14,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 AUDI = REPO.parents[1]
 TOOLS = AUDI / "Tools"
-QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
+_DEFAULT_QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
+_LAB_QEMU = REPO / "build/mhi2q-lab/engine/qemu-9.1.0/build/qemu-system-arm"
+QEMU = Path(os.environ.get("MHI2Q_QEMU_ARM", str(_DEFAULT_QEMU if _DEFAULT_QEMU.is_file() else _LAB_QEMU)))
 IMAGE = "qnx65-armv7-toolchain:latest"
 BSP = TOOLS / "bsp-qemu-arm/extract"
 SDP_QEMU = TOOLS / "qnx-65-sdp-docker/tests/qemu"

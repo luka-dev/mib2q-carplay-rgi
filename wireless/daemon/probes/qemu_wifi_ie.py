@@ -14,10 +14,13 @@ import time
 
 HERE = Path(__file__).resolve().parent
 DAEMON = HERE.parent
+REPO = HERE.parents[2]
 AUDI = HERE.parents[4]
 TOOLS = AUDI / "Tools"
 SDP = TOOLS / "qnx-65-sdp-docker"
-QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
+_DEFAULT_QEMU = TOOLS / "qemu-src/build/qemu-system-arm"
+_LAB_QEMU = REPO / "build/mhi2q-lab/engine/qemu-9.1.0/build/qemu-system-arm"
+QEMU = Path(os.environ.get("MHI2Q_QEMU_ARM", str(_DEFAULT_QEMU if _DEFAULT_QEMU.is_file() else _LAB_QEMU)))
 SYS = SDP / "sdp/target/qnx6/armle-v7"
 IMAGE = os.environ.get("QNX_RUST_IMAGE", "qnx65-armv7-toolchain:rust")
 PROBE = DAEMON / "target/armv7-unknown-nto-qnx650/release/wifi-ie-qemu-probe"
@@ -169,13 +172,13 @@ def main() -> None:
                     raise SystemExit(f"missing {marker}; inspect {log}")
             print(f"QNX native capture deadlines/reap and persistent radio quarantine passed; log: {log}")
             return
-        for marker in ("[wifi-ie-qemu] initial=ok", "[wifi-ie-qemu] restore=ok",
-                       "[wifi-ie-qemu] removal=ok",
+        for marker in ("[wifi-ie-qemu] initial=ok", "[wifi-ie-qemu] idle_zero_poll=ok",
+                       "[wifi-ie-qemu] restore=ok", "[wifi-ie-qemu] removal=ok",
                        "=== wifi IE probe returned ==="):
             if marker not in output:
                 raise SystemExit(f"missing {marker}; inspect {log}")
         match = re.search(r"\[wifi-ie-qemu\] after removal sets=(\d+) clears=(\d+) queries=(\d+) present=(\d+) unavailable=(\d+)", output)
-        expected_queries = 10 if options.delayed_ap_qemu else 7
+        expected_queries = 9 if options.delayed_ap_qemu else 6
         expected_unavailable = 3 if options.delayed_ap_qemu else 0
         if not match or tuple(map(int, match.groups())) != (2, 1, expected_queries, 0,
                                                             expected_unavailable):

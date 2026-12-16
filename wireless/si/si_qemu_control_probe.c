@@ -4,6 +4,7 @@
 #include "si_wire.h"
 #include "si_protocol.h"
 #include "si_runtime_guard.h"
+#include "si_probe_cave.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -197,7 +198,10 @@ int main(int argc, char **argv) {
     fclose(file); fixture_si_pid=(uint32_t)pid;
     char path[64]; snprintf(path,sizeof(path),"/proc/%ld/as",pid);
     memory=open(path,O_RDONLY); require(memory>=0,"open SI read-only");
-    uint32_t controller=word(SI_CONTROLLER_PTR);
+    struct si_cave_header cave;
+    memset(&cave,0,sizeof(cave));
+    require(si_probe_read_cave(memory,&cave),"ABI-3 SIHX cave header");
+    uint32_t controller=word(cave.controller_ptr);
     require(controller>=0x10000 && controller<0xffff0000,"controller pointer");
     dp=controller+264;
     uint32_t usb_mode=word(dp+1040), cp_coding=(word(dp+1008)>>8)&1;

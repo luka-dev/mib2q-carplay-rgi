@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,10 +13,13 @@ import time
 
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
 AUDI = HERE.parents[3]
 SDP = AUDI / "Tools/qnx-65-sdp-docker"
 BSP = AUDI / "Tools/bsp-qemu-arm/extract"
-QEMU = AUDI / "Tools/qemu-src/build/qemu-system-arm"
+_DEFAULT_QEMU = AUDI / "Tools/qemu-src/build/qemu-system-arm"
+_LAB_QEMU = REPO / "build/mhi2q-lab/engine/qemu-9.1.0/build/qemu-system-arm"
+QEMU = Path(os.environ.get("MHI2Q_QEMU_ARM", str(_DEFAULT_QEMU if _DEFAULT_QEMU.is_file() else _LAB_QEMU)))
 OUT = HERE / "out"
 IMAGE = "qnx65-armv7-toolchain:latest"
 
