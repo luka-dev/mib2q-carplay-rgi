@@ -83,6 +83,10 @@ public final class ConsoleKeyCarPlay {
     public interface ScreenChecker { boolean isCarPlayOnScreen(); }
     private static volatile ScreenChecker screenChecker;
 
+    /** Resets cached screen ownership / pending URL on session disconnect even if DSICarplay stays registered. */
+    public interface ScreenResetter { void reset(); }
+    private static volatile ScreenResetter screenResetter;
+
     private static final Object LOCK = new Object();
     private static final Wrapper[] installed = new Wrapper[KEY_COUNT];
     private static Timer holdTimer;
@@ -92,6 +96,12 @@ public final class ConsoleKeyCarPlay {
     public static void setUiRequester(UiRequester r) { requester = r; }
     public static void setUrlRequester(UrlRequester r) { urlRequester = r; }
     public static void setScreenChecker(ScreenChecker c) { screenChecker = c; }
+    public static void setScreenResetter(ScreenResetter r) { screenResetter = r; }
+
+    public static void resetScreenOwnership() {
+        ScreenResetter r = screenResetter;
+        if (r != null) r.reset();
+    }
 
     private static void scheduleHold(TimerTask task, long delayMs) {
         if (holdTimer == null) holdTimer = new Timer(true);
@@ -146,11 +156,19 @@ public final class ConsoleKeyCarPlay {
     public static boolean openUrl(String url, IFrameworkAccess fw) {
         if (url == null || url.length() == 0) return false;
         UrlRequester u = urlRequester;
-        if (u == null) return false;
+        if (u == null) {
+            Log.w(TAG, "openUrl(" + url + ") skipped: urlRequester is null");
+            return false;
+        }
         u.open(url);
         ScreenChecker sc = screenChecker;
-        if (fw != null && (sc == null || !sc.isCarPlayOnScreen())) {
-            CarPlayDisclaimerSkip.press(fw, "applinks preset");
+        boolean onScreen = sc != null && sc.isCarPlayOnScreen();
+        if (!onScreen) {
+            if (fw != null) {
+                CarPlayDisclaimerSkip.press(fw, "applinks preset");
+            } else {
+                Log.w(TAG, "openUrl(" + url + "): CarPlay off-screen but framework is null; cannot switch HMI");
+            }
         }
         return true;
     }

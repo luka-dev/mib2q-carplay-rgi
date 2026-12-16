@@ -318,6 +318,8 @@ public final class CarPlayApp {
                     catch (Throwable t) { Log.w(TAG, "cursor disconnect: " + t); }
                     try { ConsoleKeyCarPlay.uninstall(framework()); }
                     catch (Throwable t) { Log.w(TAG, "console keys uninstall: " + t); }
+                    try { ConsoleKeyCarPlay.resetScreenOwnership(); }
+                    catch (Throwable t) { Log.w(TAG, "screen owner reset on deactivate: " + t); }
                     // Disconnect need not produce another HMI/parking callback.
                     // Restore the OPS screen and APS drawer on the lifecycle
                     // worker, outside the hot device callback/state lock.

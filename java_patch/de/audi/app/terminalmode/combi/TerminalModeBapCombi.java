@@ -84,6 +84,8 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
         }
         this.clearClusterIfOwned("deinit");
         this.eventListener.suspendPresentation();
+        try { com.luka.carplay.applinks.CarPlayPresetHandler.shutdown(); }
+        catch (Throwable t) { /* optional lifecycle cleanup */ }
         try { com.luka.carplay.core.CarPlayApp.onDeactivateAndWait(); }
         catch (Throwable t) { /* optional lifecycle cleanup */ }
         try { com.luka.carplay.coverart.CoverArt.getInstance().stop(this.eventListener); }

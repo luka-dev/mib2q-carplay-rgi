@@ -623,14 +623,22 @@ public final class AppLinksManager implements CarplayBus.Listener {
     }
 
     public boolean launchApp(String bundleId) {
-        if (!isSafeBundleId(bundleId)) return false;
+        if (!isSafeBundleId(bundleId)) {
+            Log.w(TAG, "launchApp skipped: unsafe bundleId=" + bundleId);
+            return false;
+        }
         if (!CarPlayApp.isActive()) {
             Log.w(TAG, "launchApp(" + bundleId + ") skipped: CarPlay inactive");
             return false;
         }
         IFrameworkAccess fw = CarPlayApp.framework();
+        if (fw == null) fw = CarPlayPresetHandler.getFramework();
         boolean ok = ConsoleKeyCarPlay.openUrl("app:" + bundleId, fw);
-        Log.i(TAG, "launchApp(" + bundleId + ") -> " + ok);
+        if (!ok) {
+            Log.w(TAG, "launchApp(" + bundleId + ") -> false (fw=" + (fw != null) + ")");
+        } else {
+            Log.i(TAG, "launchApp(" + bundleId + ") -> true");
+        }
         return ok;
     }
 

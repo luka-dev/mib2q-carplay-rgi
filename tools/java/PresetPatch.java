@@ -11,6 +11,7 @@ public final class PresetPatch {
     private static final String PRESET = "de/audi/atip/preset/Preset";
     private static final String PRESET_MGR = "de/eso/widgets/preset/PresetManager";
     private static final String PRESET_MGR_NAR = "de/eso/widgets/preset/PresetManagerNAR";
+    private static final String PRESET_MGR_NAR_RUN = "de/eso/widgets/preset/PresetManagerNAR$1";
     private static final String PRESET_CTRL = "de/eso/widgets/preset/PresetController";
     private static final String HANDLER = "com/luka/carplay/applinks/CarPlayPresetHandler";
     private static final String ICON_CTRL = "de/esolutions/hmi/widgets/audi/evo/widgets/IconController";
@@ -20,6 +21,7 @@ public final class PresetPatch {
             patchPreset(jar, args[1]);
             patchPresetManager(jar, args[1]);
             patchPresetManagerNAR(jar, args[1]);
+            patchPresetManagerNARRunnable(jar, args[1]);
             patchPresetController(jar, args[1]);
         }
     }
@@ -71,6 +73,8 @@ public final class PresetPatch {
         c.version = Opcodes.V1_4;
         int initEdits = 0;
         int saveEdits = 0;
+        int execEdits = 0;
+        int defLookupEdits = 0;
         for (MethodNode m : c.methods) {
             if (m.name.equals("<init>")) {
                 for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
@@ -94,10 +98,51 @@ public final class PresetPatch {
                         saveEdits++;
                     }
                 }
+            } else if (m.name.equals("handleExecution") && m.desc.equals("(I)Z")) {
+                for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                    if (insn.getOpcode() == Opcodes.INVOKEVIRTUAL && insn instanceof MethodInsnNode) {
+                        MethodInsnNode call = (MethodInsnNode) insn;
+                        if (call.owner.equals("de/eso/widgets/preset/PresetExecutionHandlerRegistry")
+                                && call.name.equals("getPresetExecutionHandler")
+                                && call.desc.equals("(I)Lde/audi/atip/preset/IAppPresetExecutionHandler;")) {
+                            InsnList hook = new InsnList();
+                            hook.add(new VarInsnNode(Opcodes.ILOAD, 4));
+                            hook.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HANDLER,
+                                "resolveExecutionHandler",
+                                "(Lde/audi/atip/preset/IAppPresetExecutionHandler;I)Lde/audi/atip/preset/IAppPresetExecutionHandler;",
+                                false));
+                            m.instructions.insert(insn, hook);
+                            execEdits++;
+                            break;
+                        }
+                    }
+                }
+            } else if (m.name.equals("sendDefinitionRequest") && m.desc.equals("(I)V")) {
+                for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                    if (insn.getOpcode() == Opcodes.INVOKEVIRTUAL && insn instanceof MethodInsnNode) {
+                        MethodInsnNode call = (MethodInsnNode) insn;
+                        if (call.owner.equals("de/eso/widgets/preset/PresetDefinitionHandlerRegistry")
+                                && call.name.equals("getPresetDefinitionHandler")
+                                && call.desc.equals("(II)Lde/audi/atip/preset/IAppPresetDefinitionHandler;")) {
+                            /* First lookup in sendDefinitionRequest is TYPE_LIST where local 4 is modelId. */
+                            InsnList hook = new InsnList();
+                            hook.add(new VarInsnNode(Opcodes.ILOAD, 4));
+                            hook.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HANDLER,
+                                "resolveDefinitionHandler",
+                                "(Lde/audi/atip/preset/IAppPresetDefinitionHandler;I)Lde/audi/atip/preset/IAppPresetDefinitionHandler;",
+                                false));
+                            m.instructions.insert(insn, hook);
+                            defLookupEdits++;
+                            break;
+                        }
+                    }
+                }
             }
         }
         TransportDevicePatch.require(initEdits >= 1, "Expected PresetManager.<init> return, got " + initEdits);
         TransportDevicePatch.require(saveEdits == 1, "Expected PresetManager.saveToPersistence(I)V return once, got " + saveEdits);
+        TransportDevicePatch.require(execEdits == 1, "Expected PresetManager.handleExecution lookup once, got " + execEdits);
+        TransportDevicePatch.require(defLookupEdits == 1, "Expected PresetManager.sendDefinitionRequest TYPE_LIST lookup once, got " + defLookupEdits);
         writeClass(outDir, PRESET_MGR, c);
     }
 
@@ -161,6 +206,48 @@ public final class PresetPatch {
         TransportDevicePatch.require(defEdits == 1, "Expected PresetManagerNAR.responseDefineEvent once, got " + defEdits);
         TransportDevicePatch.require(saveEdits == 1, "Expected PresetManagerNAR.saveToPersistence once, got " + saveEdits);
         writeClass(outDir, PRESET_MGR_NAR, c);
+    }
+
+    /** Guard PresetManagerNAR$1.run() on the HMI event-dispatcher thread (where PresetStorage
+     *  is serialized with saveToPersistence/clearSlot) so NAR Radio MemoryListHandler /
+     *  SdarsDsiUpListener callbacks cannot overwrite a CarPlay preset slot. */
+    private static void patchPresetManagerNARRunnable(JarFile jar, String outDir) throws Exception {
+        byte[] input = TransportDevicePatch.read(jar, PRESET_MGR_NAR_RUN);
+        String hash = TransportDevicePatch.sha(input);
+        TransportDevicePatch.require(
+            hash.equals("8fd42d0a151688d02e633a83aa639e5dc59243c6c954e404286fe8866aa786d7") // US MU1316 / EU MU1329 / CN MU1003
+            || hash.equals("6af698e271f9adef8fea7f1dd65178fc61339e76c8dff0e9af731df98131aeac"), // CN MU1404
+            "Unrecognized PresetManagerNAR$1 sha256=" + hash);
+
+        ClassNode c = new ClassNode();
+        new ClassReader(input).accept(c, 0);
+        c.version = Opcodes.V1_4;
+        int runEdits = 0;
+        for (MethodNode m : c.methods) {
+            if (m.name.equals("run") && m.desc.equals("()V")) {
+                InsnList hook = new InsnList();
+                LabelNode cont = new LabelNode();
+                hook.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                hook.add(new FieldInsnNode(Opcodes.GETFIELD, PRESET_MGR_NAR_RUN,
+                    "this$0", "Lde/eso/widgets/preset/PresetManagerNAR;"));
+                hook.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                hook.add(new FieldInsnNode(Opcodes.GETFIELD, PRESET_MGR_NAR_RUN,
+                    "val$request", "Lde/audi/atip/preset/DefinitionRequest;"));
+                hook.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                hook.add(new FieldInsnNode(Opcodes.GETFIELD, PRESET_MGR_NAR_RUN,
+                    "val$executionType", "I"));
+                hook.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HANDLER,
+                    "shouldBlockExternalPresetOverwrite",
+                    "(Ljava/lang/Object;Lde/audi/atip/preset/DefinitionRequest;I)Z", false));
+                hook.add(new JumpInsnNode(Opcodes.IFEQ, cont));
+                hook.add(new InsnNode(Opcodes.RETURN));
+                hook.add(cont);
+                m.instructions.insertBefore(m.instructions.getFirst(), hook);
+                runEdits++;
+            }
+        }
+        TransportDevicePatch.require(runEdits == 1, "Expected PresetManagerNAR$1.run once, got " + runEdits);
+        writeClass(outDir, PRESET_MGR_NAR_RUN, c);
     }
 
     private static void patchPresetController(JarFile jar, String outDir) throws Exception {

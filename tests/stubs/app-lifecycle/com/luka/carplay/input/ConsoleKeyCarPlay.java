@@ -7,4 +7,5 @@ public final class ConsoleKeyCarPlay {
     private ConsoleKeyCarPlay() {}
     public static void install(IFrameworkAccess fw) {}
     public static void uninstall(IFrameworkAccess fw) {}
+    public static void resetScreenOwnership() {}
 }

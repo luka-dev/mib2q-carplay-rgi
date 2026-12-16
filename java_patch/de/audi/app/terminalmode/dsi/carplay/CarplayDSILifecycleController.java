@@ -190,6 +190,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         ConsoleKeyCarPlay.setUiRequester(null);
         ConsoleKeyCarPlay.setUrlRequester(null);
         ConsoleKeyCarPlay.setScreenChecker(null);
+        ConsoleKeyCarPlay.setScreenResetter(null);
         GatedPhoneService.setCommands(null);
         this.dsiCarPlayListener.resetPlaybackState();
         super.deinit();
@@ -222,6 +223,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
 
     protected void removeDSIService() {
         CursorPad.stop(this.dsiCarplaySafe);
+        this.dsiCarPlayListener.resetScreenOwnership();
         this.dsiCarplayProxy.removeDSIService();
     }
 
@@ -756,15 +758,19 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 );
         }
 
+        void resetScreenOwnership() {
+            this.screenOwnedByDevice = false;
+            this.pendingTelUrl = null;
+            this.pendingTelUrlMs = 0L;
+        }
+
         void resetPlaybackState() {
             this.notifiedPlaybackState = null;
             this.notifiedPlaybackApp = null;
-            this.screenOwnedByDevice = false;
+            this.resetScreenOwnership();
             synchronized (this.mainAudioLock) {
                 this.lastForwardedAudioType = 0;
             }
-            this.pendingTelUrl = null;
-            this.pendingTelUrlMs = 0L;
             appStatePhoneOrSpeech = false;
             mainAudioPhoneOrSpeech = false;
             lastPhoneOrSpeechAudioMs = 0L;
@@ -1169,7 +1175,10 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
                 public void open(String url) {
                     try {
-                        if (outer.dsiCarplaySafe == null) return;
+                        if (outer.dsiCarplaySafe == null) {
+                            com.luka.carplay.framework.Log.w("ConsoleKey", "open(" + url + ") skipped: dsiCarplaySafe is null");
+                            return;
+                        }
                         boolean owned = outer.dsiCarPlayListener.isScreenOwnedByDevice();
                         if (!owned) {
                             outer.dsiCarPlayListener.setPendingTelUrl(url);
@@ -1187,12 +1196,19 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                             return;
                         }
                         outer.dsiCarplaySafe.requestUI2(url);
-                    } catch (Throwable t) { /* never break the DSI flow */ }
+                    } catch (Throwable t) {
+                        com.luka.carplay.framework.Log.w("ConsoleKey", "open(" + url + ") failed: " + t);
+                    }
                 }
             });
             ConsoleKeyCarPlay.setScreenChecker(new ConsoleKeyCarPlay.ScreenChecker() {
                 public boolean isCarPlayOnScreen() {
                     return outer.dsiCarPlayListener.isScreenOwnedByDevice();
+                }
+            });
+            ConsoleKeyCarPlay.setScreenResetter(new ConsoleKeyCarPlay.ScreenResetter() {
+                public void reset() {
+                    outer.dsiCarPlayListener.resetScreenOwnership();
                 }
             });
             try { ConsoleKeyCarPlay.install(outer.fw); } catch (Throwable t) { }

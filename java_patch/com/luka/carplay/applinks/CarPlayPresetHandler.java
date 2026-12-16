@@ -75,6 +75,7 @@ public final class CarPlayPresetHandler implements IAppPresetDefinitionHandler, 
 
     private static final CarPlayPresetHandler INSTANCE = new CarPlayPresetHandler();
     private static volatile PresetManager presetManagerRef;
+    private static volatile IFrameworkAccess frameworkRef;
     private static volatile ServiceRegistration execReg;
     private static volatile ServiceRegistration defReg;
     private static volatile AppLinksManager.AppEntry[] pickerEntries = new AppLinksManager.AppEntry[0];
@@ -83,6 +84,8 @@ public final class CarPlayPresetHandler implements IAppPresetDefinitionHandler, 
 
     public static CarPlayPresetHandler getInstance() { return INSTANCE; }
 
+    public static IFrameworkAccess getFramework() { return frameworkRef; }
+
     /** Called by PresetPatch in PresetManager.<init>. */
     public static void registerPresetManager(Object pm) {
         if (pm instanceof PresetManager) {
@@ -90,23 +93,95 @@ public final class CarPlayPresetHandler implements IAppPresetDefinitionHandler, 
         }
     }
 
-    /** Register OSGi preset definition and execution handlers once at HMI startup. */
+    /** Called by PresetPatch in PresetManager.handleExecution(int) right after OSGi registry lookup.
+     *  If OSGi ServiceTracker missed/unregistered execType=8 (boot order, bundle restart, or boot failure),
+     *  fall back directly to INSTANCE so pressing 1-8 still launches the saved CarPlay app. */
+    public static IAppPresetExecutionHandler resolveExecutionHandler(
+            IAppPresetExecutionHandler stock, int execType) {
+        if (stock != null) return stock;
+        if (execType == EXECUTION_TYPE_CARPLAY) {
+            Log.w(TAG, "OSGi execution handler missing for execType=" + execType + "; using direct fallback");
+            return INSTANCE;
+        }
+        return null;
+    }
+
+    /** Called by PresetPatch in PresetManager.sendDefinitionRequest(int) for TYPE_LIST lookups. */
+    public static IAppPresetDefinitionHandler resolveDefinitionHandler(
+            IAppPresetDefinitionHandler stock, int modelId) {
+        if (stock != null) return stock;
+        if (modelId == MODEL_APPLINKS_PICKER) {
+            Log.w(TAG, "OSGi definition handler missing for modelId=" + modelId + "; using direct fallback");
+            return INSTANCE;
+        }
+        return null;
+    }
+
+    /** Called by PresetPatch at PresetManagerNAR$1.run() entry (on the HMI EventDispatcher thread,
+     *  serialized with saveToPersistence/clearSlot/hover).
+     *  Blocks Radio's NAR MemoryListHandler / SdarsDsiUpListener from overwriting or clearing a CarPlay slot. */
+    public static boolean shouldBlockExternalPresetOverwrite(
+            Object pmObj, DefinitionRequest req, int incomingExecType) {
+        if (incomingExecType == EXECUTION_TYPE_CARPLAY) return false;
+        if (!(pmObj instanceof PresetManager) || req == null) return false;
+        int slot = req.getPresetIndex();
+        if (slot < 0 || slot >= SLOT_COUNT) return false;
+        try {
+            PresetStorageProvider storage = ((PresetManager) pmObj).getPresetStorageProvider();
+            if (storage == null) return false;
+            IPresetPopupData ppd = storage.getPersistedPresetPopupData(slot);
+            if (ppd != null && isCarPlayPreset(ppd.getPreset())) {
+                Log.i(TAG, "Blocked NAR external overwrite of CarPlay preset slot=" + (slot + 1)
+                    + " (incoming execType=" + incomingExecType + ")");
+                return true;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "shouldBlockExternalPresetOverwrite(" + slot + ") failed: " + t);
+        }
+        return false;
+    }
+
+    /** Register OSGi preset definition and execution handlers at HMI startup. */
     public static synchronized void boot(IFrameworkAccess fw) {
         if (fw == null) return;
+        frameworkRef = fw;
         try {
             BundleContext ctx = fw.getBundleCxt();
-            if (ctx == null) return;
+            if (ctx == null) {
+                Log.w(TAG, "OSGi preset handler registration deferred: BundleContext is null");
+                return;
+            }
             Hashtable props = new Hashtable();
             props.put("ApplicationName", "AppCarPlayAppLinks");
+            boolean registered = false;
             if (execReg == null) {
                 execReg = ctx.registerService(IAppPresetExecutionHandler.class.getName(), INSTANCE, props);
+                registered = true;
             }
             if (defReg == null) {
                 defReg = ctx.registerService(IAppPresetDefinitionHandler.class.getName(), INSTANCE, props);
+                registered = true;
             }
-            Log.i(TAG, "Registered OSGi 1-8 preset handlers (execType=" + EXECUTION_TYPE_CARPLAY + ")");
+            if (registered) {
+                Log.i(TAG, "Registered OSGi 1-8 preset handlers (execType=" + EXECUTION_TYPE_CARPLAY + ")");
+            }
         } catch (Throwable t) {
             Log.w(TAG, "OSGi preset handler registration failed: " + t);
+        }
+    }
+
+    /** Unregister OSGi preset handlers on TerminalMode component deinit so a subsequent init()
+     *  does not skip re-registration due to stale ServiceRegistration references. */
+    public static synchronized void shutdown() {
+        ServiceRegistration er = execReg;
+        ServiceRegistration dr = defReg;
+        execReg = null;
+        defReg = null;
+        if (er != null) {
+            try { er.unregister(); } catch (Throwable ignored) {}
+        }
+        if (dr != null) {
+            try { dr.unregister(); } catch (Throwable ignored) {}
         }
     }
 
@@ -289,13 +364,22 @@ public final class CarPlayPresetHandler implements IAppPresetDefinitionHandler, 
     }
 
     public void requestExecute(ExecuteRequest req) {
-        if (req == null || req.getPreset() == null) return;
+        if (req == null || req.getPreset() == null) {
+            Log.w(TAG, "requestExecute skipped: null request or preset");
+            return;
+        }
         String bundle = extractBundleId(req.getPreset().getData());
         if (bundle == null) {
+            Log.w(TAG, "requestExecute failed: invalid preset data=" + req.getPreset().getData());
             req.responseExecute(ExecuteRequest.RESULT_ERROR);
             return;
         }
         boolean ok = AppLinksManager.getInstance().launchApp(bundle);
+        if (!ok) {
+            Log.w(TAG, "requestExecute(" + bundle + ") failed");
+        } else {
+            Log.i(TAG, "requestExecute(" + bundle + ") -> OK");
+        }
         req.responseExecute(ok ? ExecuteRequest.RESULT_OK : ExecuteRequest.RESULT_ERROR);
     }
 

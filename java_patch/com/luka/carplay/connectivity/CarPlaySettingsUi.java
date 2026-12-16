@@ -768,6 +768,7 @@ public final class CarPlaySettingsUi {
     public static void boot(IFrameworkAccess framework) {
         try {
             fw = framework;
+            try { CarPlayPresetHandler.boot(framework); } catch (Throwable t) { Log.w(TAG, "preset boot: " + t); }
             try { com.luka.carplay.tone.SoundControlUi.setFramework(framework); } catch (Throwable ignored) { }
             try { SoundProcessingProfiles.setFramework(framework); } catch (Throwable ignored) { }
             try {
@@ -855,8 +856,7 @@ public final class CarPlaySettingsUi {
             } catch (Throwable t) { Log.w(TAG, "console keys boot sync: " + t); }
             try {
                 AppLinksManager.getInstance().start();
-                CarPlayPresetHandler.boot(framework);
-            } catch (Throwable t) { Log.w(TAG, "applinks/preset boot: " + t); }
+            } catch (Throwable t) { Log.w(TAG, "applinks boot: " + t); }
             CursorPad.touchpadModeChanged();
             CursorPad.cursorSpeedChanged();
             requestMenuEnabledStatesSync();
