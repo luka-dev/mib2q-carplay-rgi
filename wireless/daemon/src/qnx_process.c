@@ -67,7 +67,7 @@ int mhi2q_qnx_capture(const char *path, char *const argv[],
     if (!path || !argv || !output || !incomplete || capacity < 2 || capacity > INT_MAX)
         return -EINVAL;
     output[0] = 0;
-    uint64_t now;
+    uint64_t now = 0;
     int result = monotonic_ms(&now);
     if (result != 0) return result;
     const uint64_t deadline = now + MHI2Q_CAPTURE_TIMEOUT_MS;

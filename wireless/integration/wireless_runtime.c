@@ -828,6 +828,11 @@ static void release_held_prio(struct uds_runner *runner, int *held_prio_fd, uint
     }
     *held_prio_until = 0;
 }
+static void maybe_release_expired_prio(struct uds_runner *runner, int *held_prio_fd, uint64_t *held_prio_until)
+{
+    if (*held_prio_fd >= 0 && (!*held_prio_until || now_ms() >= *held_prio_until))
+        release_held_prio(runner, held_prio_fd, held_prio_until);
+}
 
 /* SI's identity-less CarPlay cleanup ends with a global `slay mdnsd`, and wired
  * dio_manager's CProcessHandler also stops mdnsd. Publish runtime pid on line 1
@@ -990,8 +995,7 @@ restart:
             }
         }
     }
-    if (held_prio_fd >= 0 && (!held_prio_until || now_ms() >= held_prio_until))
-        release_held_prio(&runner, &held_prio_fd, &held_prio_until);
+    maybe_release_expired_prio(&runner, &held_prio_fd, &held_prio_until);
     if (mdns <= 0 && have_owned_sock)
         cleanup_owned_stale_socket(&runner, ext_probe, &have_owned_sock, owned_dev, owned_ino);
     if (mdns <= 0 && !have_owned_sock && launched_from_absent)
@@ -1004,6 +1008,7 @@ restart:
     }
     struct probe_result pr;
     int ready = probe_any(&runner, ext_probe, probe_ms, &pr);
+    maybe_release_expired_prio(&runner, &held_prio_fd, &held_prio_until);
     if (si_mode && child > 0 && pr.worker_unavail) {
         fprintf(stderr, "[wireless-runtime] UDS probe worker unavailable during restore; deferring recovery and retaining bootstrap\n");
         start_deferred = 1;
@@ -1014,6 +1019,7 @@ restart:
     if (si_mode && child > 0 && ready == 124) {
         int recovery_timeouts = 1;
         while (!stopping && ready == 124 && !pr.worker_unavail && recovery_timeouts < probe_timeout_limit) {
+            maybe_release_expired_prio(&runner, &held_prio_fd, &held_prio_until);
             if (reaped(&child, &status)) {
                 result = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
                 goto done;
@@ -1022,7 +1028,9 @@ restart:
                     recovery_timeouts, probe_timeout_limit);
             (void)poll(NULL, 0, 100);
             if (stopping) break;
+            maybe_release_expired_prio(&runner, &held_prio_fd, &held_prio_until);
             ready = probe_any(&runner, ext_probe, probe_ms, &pr);
+            maybe_release_expired_prio(&runner, &held_prio_fd, &held_prio_until);
             if (pr.worker_unavail) break;
             if (!ext_probe && ready == 1 && (pr.conn_refused || pr.transport_drop))
                 ready = 124;
@@ -1111,8 +1119,7 @@ restart:
         fprintf(stderr, "[wireless-runtime] mDNS child=%ld starting\n", (long)mdns);
         uint64_t end = now_ms() + (unsigned)deadline;
         while (!stopping && now_ms() && now_ms() < end) {
-            if (held_prio_fd >= 0 && (!held_prio_until || now_ms() >= held_prio_until))
-                release_held_prio(&runner, &held_prio_fd, &held_prio_until);
+            maybe_release_expired_prio(&runner, &held_prio_fd, &held_prio_until);
             if (reaped(&mdns, &status)) break;
             if (child > 0 && reaped(&child, &status)) {
                 result = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
@@ -1560,8 +1567,13 @@ done:
             } while (!stopping && priority > 0);
             if (mdns > 0 && reaped(&mdns, &status)) mdns_detached = 0;
             if (stopping) {
-                if (mdns <= 0 && have_owned_sock && !dio_owner_busy())
-                    cleanup_owned_stale_socket(&runner, ext_probe, &have_owned_sock, owned_dev, owned_ino);
+                if (mdns <= 0 && !dio_owner_busy()) {
+                    if (have_owned_sock)
+                        cleanup_owned_stale_socket(&runner, ext_probe, &have_owned_sock, owned_dev, owned_ino);
+                    if (!have_owned_sock && launched_from_absent)
+                        cleanup_after_absent_launch(&runner, ext_probe, &launched_from_absent,
+                                                    &have_owned_sock, &owned_dev, &owned_ino);
+                }
                 result = mdns > 0 ? 1 : 0;
                 goto finish;
             }
