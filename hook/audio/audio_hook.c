@@ -527,29 +527,29 @@ HOOK_EXPORT uint32_t AirPlayAudioFormatToASBD(uint64_t fmt, uint32_t *asbd, uint
 /* ================= type-103 buffered-media negotiation probe (see audio_hook.h) ==================
  * CFLite is linked INTO libairplay.so and every symbol below is GLOBAL there, so plain dlsym works.
  * ARITIES VERIFIED AGAINST THE DISASSEMBLY — this stack's CFLite is not stock CoreFoundation:
- *   CFStringGetCString(str, buf, size)          3 args — NO encoding parameter (stock CF has 4)
- *   CFArrayAppendCString(arr, cstr, len)        3 args, len == -1 means strlen
- *   CFDictionarySetCString(dict, key, cstr,len) 4 args, len == -1 means strlen
+ *   CFStringGetCString(str, buf, size, enc)     4 args (CFLite CFCompat.c ignores enc)
+ *   CFArrayAppendCString(arr, cstr, len)        3 args, len == SIZE_MAX (-1) means strlen
+ *   CFDictionarySetCString(dict, key, cstr,len) 4 args, len == SIZE_MAX (-1) means strlen
  *   CFDictionarySetInt64(dict, key, int64)      3 C args (rides two ARM regs)
  *   CFNumberCreateInt64(int64)                  1 arg  — NOT (alloc, type, ptr)
  * Getting an arity wrong here puts register garbage into CFLite; see the CFLite ABI trap note. */
 #define SPA_CFENC_UTF8  134217984u   /* kCFStringEncodingUTF8, the literal libairplay itself passes */
 
 typedef void *(*cf_str_t)(void *, const char *, unsigned);
-typedef int   (*cf_equal_t)(const void *, const void *);
-typedef void *(*cf_dictm_t)(void *, long, const void *, const void *);
-typedef void *(*cf_arrm_t)(void *, long, const void *);
+typedef uint8_t (*cf_equal_t)(const void *, const void *);
+typedef void *(*cf_dictm_t)(void *, int, const void *, const void *);
+typedef void *(*cf_arrm_t)(void *, int, const void *);
 typedef void  (*cf_arrapp_t)(void *, const void *);
-typedef int   (*cf_arrappc_t)(void *, const char *, int);
-typedef long  (*cf_arrcount_t)(const void *);
-typedef void *(*cf_arridx_t)(const void *, long);
+typedef int   (*cf_arrappc_t)(void *, const char *, size_t);
+typedef int   (*cf_arrcount_t)(const void *);
+typedef void *(*cf_arridx_t)(const void *, int);
 typedef void  (*cf_dictset_t)(void *, const void *, const void *);
-typedef void  (*cf_dictseti_t)(void *, const void *, int64_t);
+typedef int   (*cf_dictseti_t)(void *, const void *, int64_t);
 typedef int   (*cf_dictsetd_t)(void *, const void *, double);
-typedef int   (*cf_dictsetc_t)(void *, const void *, const char *, int);
+typedef int   (*cf_dictsetc_t)(void *, const void *, const char *, size_t);
 typedef void *(*cf_dictget_t)(const void *, const void *);
 typedef int64_t (*cf_dictgeti_t)(const void *, const void *, int32_t *);
-typedef int   (*cf_strgetc_t)(const void *, char *, size_t);
+typedef uint8_t (*cf_strgetc_t)(const void *, char *, int, uint32_t);
 typedef int   (*cf_plwrite_t)(const void *, const char *, FILE *);
 typedef const void *(*cf_retain_t)(const void *);
 typedef void  (*cf_rel_t)(const void *);
@@ -845,20 +845,27 @@ static uint32_t spa_probe103_legacy_mask(void)
     return SPA_BUFFERED_AAC_MASK;
 }
 
-static int spa_cf_get_i64(const void *dict, const char *name, int64_t *value)
+/* Returns 1 if key exists and is an integer (writes *value), 0 if absent,
+ * -1 if key exists with a non-integer value or CFString allocation failed. */
+static int spa_cf_try_get_i64(const void *dict, const char *name, int64_t *value)
 {
     void *key;
     int32_t err = 0;
     if (!dict || !name || !value) return 0;
     key = cfa_str(0, name, SPA_CFENC_UTF8);
-    if (!key) return 0;
+    if (!key) return -1;
     if (!cfa_dictget(dict, key)) {
         cfa_rel(key);
         return 0;
     }
     *value = cfa_dictgeti(dict, key, &err);
     cfa_rel(key);
-    return err == 0;
+    return err == 0 ? 1 : -1;
+}
+
+static int spa_cf_get_i64(const void *dict, const char *name, int64_t *value)
+{
+    return spa_cf_try_get_i64(dict, name, value) == 1;
 }
 
 static int spa_cf_get_string(const void *dict, const char *name,
@@ -871,7 +878,9 @@ static int spa_cf_get_string(const void *dict, const char *name,
     key = cfa_str(0, name, SPA_CFENC_UTF8);
     if (!key) return 0;
     value = cfa_dictget(dict, key);
-    if (value) result = cfa_strgetc(value, buffer, capacity) != 0;
+    if (value) result = cfa_strgetc(value, buffer,
+                                    capacity > (size_t)INT_MAX ? INT_MAX : (int)capacity,
+                                    SPA_CFENC_UTF8) != 0;
     cfa_rel(key);
     return result;
 }
@@ -1062,7 +1071,7 @@ static void spa_log_setup_string(const void *desc, const char *keyName)
     if (!key) return;
     value = cfa_dictget(desc, key);
     cfa_rel(key);
-    if (value && cfa_strgetc(value, buf, sizeof(buf)))
+    if (value && cfa_strgetc(value, buf, (int)sizeof(buf), SPA_CFENC_UTF8))
         LOG_INFO(LOG_MODULE, "probe103: request stream.%s=%s", keyName, buf);
 }
 
@@ -1186,13 +1195,13 @@ static void spa_state_trace_setup(const void *object, uint32_t sequence,
 
     if (features)
         STATE_TRACE("AIRPLAY_FEATURES",
-                    "phase=%s setup_seq=%u kind=proposed count=%ld "
+                    "phase=%s setup_seq=%u kind=proposed count=%d "
                     "mainBuffered=%d result=%d",
                     phase, (unsigned)sequence, cfa_arrcount(features),
                     spa_array_contains_string(features, "mainBuffered"), result);
     if (enabled)
         STATE_TRACE("AIRPLAY_FEATURES",
-                    "phase=%s setup_seq=%u kind=enabled count=%ld "
+                    "phase=%s setup_seq=%u kind=enabled count=%d "
                     "mainBuffered=%d result=%d",
                     phase, (unsigned)sequence, cfa_arrcount(enabled),
                     spa_array_contains_string(enabled, "mainBuffered"), result);
@@ -1249,7 +1258,7 @@ static void spa_log_feature_array(const char *label, const void *array)
     if (!cfa_strgetc) return;
     for (i = 0; i < count; i++) {
         void *item = cfa_arridx(array, i);
-        if (item && cfa_strgetc(item, value, sizeof(value)))
+        if (item && cfa_strgetc(item, value, (int)sizeof(value), SPA_CFENC_UTF8))
             LOG_INFO(LOG_MODULE, "probe103: %s[%ld]=%s", label, i, value);
     }
 }
@@ -1271,7 +1280,7 @@ static int spa_inspect_setup_request(void *request, uint32_t sequence)
     spa_log_setup_i64(desc, "timingPort");
     spa_log_setup_i64(desc, "eventPort");
     spa_log_setup_i64(desc, "dataPort");
-    spa_log_setup_i64(desc, "latencyMs");
+    spa_log_setup_i64(desc, "audioLatencyMs");
     spa_log_setup_i64(desc, "supportsDynamicStreamID");
     spa_log_setup_string(desc, "audioType");
     spa_write_setup103_plist(request, "request", sequence);
@@ -1450,8 +1459,10 @@ typedef int (*spa_http_process_t)(void *, void *);
 typedef void *(*spa_cf_create_plist_bytes_t)(const void *, size_t, uint32_t, uint32_t, int32_t *);
 typedef uint32_t (*spa_cf_type_id_t)(void);
 typedef void *(*spa_cf_dict_get_typed_t)(const void *, const void *, uint32_t, int32_t *);
-typedef long (*spa_cf_data_length_t)(const void *);
+typedef int (*spa_cf_data_length_t)(const void *);
 typedef const uint8_t *(*spa_cf_data_bytes_t)(const void *);
+/* Stock 210 libairplay.so @ 0x6b2fc takes 2 args (r2 is overwritten with r1);
+ * SDK 280/410.8 HTTPServer.h:424 takes 3 args. Gated by spa103_private_profile(). */
 typedef int (*spa_http_init_response_t)(void *, int);
 typedef int (*spa_http_send_response_t)(void *);
 typedef int (*spa_http_set_plist_response_t)(void *, void *, void *, int *);
@@ -1904,6 +1915,7 @@ typedef struct {
     uint32_t inPacketOffset;       /* sample index committed within currentPacketRTP */
     uint32_t lastCommittedRTP;     /* next unplayed RTP sample after last QSA commit */
     int haveCommittedRTP;
+    spa103_transport_time_t apapSeed; /* latest unwrapped APAP (value,scale,rtp) for anchorless snapshot */
     uint64_t lastCommitNs;         /* monotonic timestamp of last QSA period commit */
     int qsaDrained;                /* 1 right after QSA timeline/pause drain */
     int64_t formatIndex;           /* active TLV-2 / SETUP index, corrected by cookie/PCM geometry */
@@ -2421,6 +2433,7 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     spa103_render.currentPacketRTP = 0;
     spa103_render.inPacketOffset = 0;
     spa103_render.lastCommittedRTP = 0;
+    memset(&spa103_render.apapSeed, 0, sizeof(spa103_render.apapSeed));
     spa103_render.haveCommittedRTP = 0;
     spa103_render.lastCommitNs = 0;
     spa103_render.qsaDrained = 1;
@@ -3232,6 +3245,7 @@ static int spa103_render_flush(uint32_t generation, const spa_apap_flush_range_t
         spa103_render.inPacketOffset = 0;
         spa103_render.lastCommittedRTP = 0;
         spa103_render.haveCommittedRTP = 0;
+        memset(&spa103_render.apapSeed, 0, sizeof(spa103_render.apapSeed));
         spa103_render.lastCommitNs = 0;
         spa103_render.qsaDrained = 1;
         spa103_render_arm_ramp_locked(SPA_103_SEEK_RAMP_FRAMES);
@@ -3807,6 +3821,20 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
     pthread_mutex_unlock(&spa103_render.lock);
     if (spa103_render_drop_for_flush(packet, isApap))
         return SPA103_RENDER_FRAME_CONSUMED;
+    if (isApap) {
+        int32_t apapScale = spa103_apap_media_scale(packet);
+        if (apapScale > 0) {
+            int64_t apapValue = spa103_apap_media_value(packet);
+            pthread_mutex_lock(&spa103_render.lock);
+            if (spa103_render.flushEpoch == flushEpoch) {
+                spa103_render.apapSeed.valid = 1;
+                spa103_render.apapSeed.rtpTime = (int64_t)packetRTP;
+                spa103_render.apapSeed.mediaTimeValue = apapValue;
+                spa103_render.apapSeed.mediaTimeScale = (int64_t)apapScale;
+            }
+            pthread_mutex_unlock(&spa103_render.lock);
+        }
+    }
 
     /* A refused cookie used to end the session's audio: the state stuck and
      * every later packet was swallowed here, so one transient decoder failure
@@ -9310,23 +9338,42 @@ static void *spa103_parse_control_plist(void *request, const char *methodName,
     return plist;
 }
 
-/* Return 1 when all three keys exist. `valid` mirrors APSAudioTransportTime validity sufficiently
- * for this bridge: a non-zero media timescale is required for rate-1 anchors, while FLUSH may carry
- * an explicitly invalid triple and still be a well-formed request. */
+/* Match AirPlaySupport _APSAudioTransportTimeUtilsDecodeFromRequestResponseDictionary:
+ * iOS emits only the active variant — media time (valueKey, scaleKey with scale > 0) for
+ * type 2, or rtpKey in [0, UINT32_MAX] for type 1 — never both simultaneously.  If either
+ * media-time key is present, it takes precedence and an invalid scale <= 0 is rejected
+ * without falling back to rtpKey (so FLUSH with scale=0 still returns invalid). */
 static int spa103_read_transport_time(const void *dict, const char *rtpKey,
                                       const char *valueKey, const char *scaleKey,
                                       spa103_transport_time_t *out)
 {
     spa103_transport_time_t value;
+    int valState, scaleState;
 
     memset(&value, 0, sizeof(value));
-    if (!spa_cf_get_i64(dict, rtpKey, &value.rtpTime) ||
-        !spa_cf_get_i64(dict, valueKey, &value.mediaTimeValue) ||
-        !spa_cf_get_i64(dict, scaleKey, &value.mediaTimeScale))
-        return 0;
-    value.valid = value.mediaTimeScale != 0;
-    *out = value;
-    return 1;
+    valState = spa_cf_try_get_i64(dict, valueKey, &value.mediaTimeValue);
+    scaleState = spa_cf_try_get_i64(dict, scaleKey, &value.mediaTimeScale);
+    if (valState != 0 || scaleState != 0) {
+        if (valState != 1 || scaleState != 1 ||
+            value.mediaTimeScale <= 0 || value.mediaTimeScale > INT32_MAX)
+            return 0;
+        if (!spa_cf_get_i64(dict, rtpKey, &value.rtpTime) ||
+            (uint64_t)value.rtpTime > UINT32_MAX)
+            value.rtpTime = spa103_media_time_to_rtp(value.mediaTimeValue,
+                                                      value.mediaTimeScale);
+        value.valid = 1;
+        *out = value;
+        return 1;
+    }
+    if (spa_cf_get_i64(dict, rtpKey, &value.rtpTime) &&
+        (uint64_t)value.rtpTime <= UINT32_MAX) {
+        value.mediaTimeValue = 0;
+        value.mediaTimeScale = 0;
+        value.valid = 1;
+        *out = value;
+        return 1;
+    }
+    return 0;
 }
 
 /* Pioneer ConvertMediaTimeToSampleTime computes floor(mediaValue/mediaScale*sampleRate) modulo
@@ -9342,27 +9389,6 @@ static int64_t spa103_media_time_to_rtp(int64_t mediaValue, int64_t mediaScale)
     remainder = (uint64_t)mediaValue % (uint64_t)mediaScale;
     samples = whole * SPA_SR + (remainder * SPA_SR) / (uint64_t)mediaScale;
     return (int64_t)(uint32_t)samples;
-}
-
-/* Apple's serializers omit an invalid RTP component.  Live iOS 27 FLUSHBUFFERED uses this
- * media-only form (flushUntilMediaTimeValue/Scale) and may omit the entire "from" boundary. */
-static int spa103_read_optional_rtp_transport_time(const void *dict, const char *rtpKey,
-                                                   const char *valueKey, const char *scaleKey,
-                                                   spa103_transport_time_t *out)
-{
-    spa103_transport_time_t value;
-
-    memset(&value, 0, sizeof(value));
-    if (!spa_cf_get_i64(dict, valueKey, &value.mediaTimeValue) ||
-        !spa_cf_get_i64(dict, scaleKey, &value.mediaTimeScale) ||
-        value.mediaTimeScale == 0)
-        return 0;
-    if (!spa_cf_get_i64(dict, rtpKey, &value.rtpTime))
-        value.rtpTime = spa103_media_time_to_rtp(value.mediaTimeValue,
-                                                  value.mediaTimeScale);
-    value.valid = 1;
-    *out = value;
-    return 1;
 }
 
 static int spa103_read_network_time(const void *dict, const char *prefix,
@@ -9386,13 +9412,16 @@ static int spa103_read_network_time(const void *dict, const char *prefix,
     return 1;
 }
 
+/* Emit only the active APSAudioTransportTime variant: iOS ignores rtpKey when media keys
+ * are present and rejects scale == 0 without falling back to rtpKey. */
 static int spa103_set_transport_time(void *dict, const char *rtpKey,
                                      const char *valueKey, const char *scaleKey,
                                      const spa103_transport_time_t *value)
 {
-    return spa103_response_set_i64(dict, rtpKey, value->rtpTime) ||
-           spa103_response_set_i64(dict, valueKey, value->mediaTimeValue) ||
-           spa103_response_set_i64(dict, scaleKey, value->mediaTimeScale) ? -1 : 0;
+    if (value->mediaTimeScale > 0)
+        return spa103_response_set_i64(dict, valueKey, value->mediaTimeValue) ||
+               spa103_response_set_i64(dict, scaleKey, value->mediaTimeScale) ? -1 : 0;
+    return spa103_response_set_i64(dict, rtpKey, (int64_t)(uint32_t)value->rtpTime) ? -1 : 0;
 }
 
 static int spa103_set_network_time(void *dict, const char *prefix,
@@ -9414,18 +9443,21 @@ static void spa103_make_fallback_network_time_at(spa103_network_time_t *value,
                                                  uint32_t leadMs)
 {
     struct timespec now;
-    uint64_t totalNs, fraction;
-    uint32_t ntpSeconds;
+    uint64_t totalNs, unixSeconds, fraction;
 
-    clock_gettime(CLOCK_REALTIME, &now);
+    if (clock_gettime(CLOCK_REALTIME, &now) != 0) {
+        now.tv_sec = 0;
+        now.tv_nsec = 0;
+    }
     totalNs = (uint64_t)now.tv_nsec + (uint64_t)leadMs * UINT64_C(1000000);
-    ntpSeconds = (uint32_t)((uint64_t)now.tv_sec + UINT64_C(2208988800) +
-                            totalNs / UINT64_C(1000000000));
-    fraction = ((totalNs % UINT64_C(1000000000)) << 32) / UINT64_C(1000000000);
+    /* AirTunesTime.secs is Unix seconds since 1970 (int32_t) and frac is 1/2^64
+     * (AirTunesClock.h:82-83, AirTunesClock.c:222), matching the live AirTunesClock path. */
+    unixSeconds = (uint64_t)now.tv_sec + totalNs / UINT64_C(1000000000);
+    fraction = (totalNs % UINT64_C(1000000000)) *
+               (UINT64_C(0xFFFFFFFFFFFFFFFF) / UINT64_C(1000000000));
     memset(value, 0, sizeof(*value));
     value->valid = 1;
-    /* Apple's receiver transports the NTP seconds field as a signed 32-bit integer in the plist. */
-    value->secs = (int64_t)(int32_t)ntpSeconds;
+    value->secs = (int64_t)(int32_t)(uint32_t)unixSeconds;
     value->frac = (int64_t)fraction;
 }
 
@@ -9494,12 +9526,14 @@ static int spa103_live_anchor_snapshot(uint32_t generation,
                                        spa103_transport_time_t *out,
                                        int *isLiveOut)
 {
-    int haveCommitted = 0, qsaDrained = 1, playing = 0;
+    int haveCommitted = 0, qsaDrained = 1, playing = 0, isApap = 0;
     uint32_t lastCommitted = 0, ringHeadRTP = 0;
     uint64_t lastCommitNs = 0, framesOut = 0;
     size_t fill = 0;
     int haveRingRTP = 0, haveLive = 0;
     uint32_t liveRTP = 0;
+    spa103_transport_time_t apapSeed = { 0 };
+    const spa103_transport_time_t *effBase;
 
     if (!out) return 0;
     memset(out, 0, sizeof(*out));
@@ -9516,6 +9550,8 @@ static int spa103_live_anchor_snapshot(uint32_t generation,
     qsaDrained = spa103_render.qsaDrained;
     framesOut = spa103_render.framesOut;
     fill = spa103_render.fill;
+    isApap = spa103_render.packetFormatAPAP;
+    apapSeed = spa103_render.apapSeed;
     playing = spa_apap_lifecycle_playing(&spa103_render.lifecycle);
     if (fill > 0 && spa103_render.ringRTP) {
         ringHeadRTP = spa103_render.ringRTP[spa103_render.head];
@@ -9553,17 +9589,32 @@ static int spa103_live_anchor_snapshot(uint32_t generation,
 
     out->valid = 1;
     out->rtpTime = (int64_t)(uint32_t)liveRTP;
-    if (baseAnchor && baseAnchor->valid && baseAnchor->mediaTimeScale > 0) {
-        int64_t delta = (int64_t)(int32_t)(liveRTP - (uint32_t)baseAnchor->rtpTime);
+    effBase = baseAnchor;
+    if ((!effBase || !effBase->valid) && isApap && apapSeed.valid)
+        effBase = &apapSeed;
+    if (effBase && effBase->valid && effBase->mediaTimeScale > 0) {
+        int64_t delta = (int64_t)(int32_t)(liveRTP - (uint32_t)effBase->rtpTime);
         int64_t sec = delta / (int64_t)SPA_SR;
         int64_t rem = delta % (int64_t)SPA_SR;
-        out->mediaTimeValue = baseAnchor->mediaTimeValue +
-                              sec * baseAnchor->mediaTimeScale +
-                              (rem * baseAnchor->mediaTimeScale) / (int64_t)SPA_SR;
-        out->mediaTimeScale = baseAnchor->mediaTimeScale;
-    } else {
+        int64_t offset = sec * effBase->mediaTimeScale +
+                         (rem * effBase->mediaTimeScale) / (int64_t)SPA_SR;
+        if (offset > 0 && effBase->mediaTimeValue > INT64_MAX - offset)
+            out->mediaTimeValue = INT64_MAX;
+        else if (offset < 0 && effBase->mediaTimeValue < INT64_MIN - offset)
+            out->mediaTimeValue = INT64_MIN;
+        else
+            out->mediaTimeValue = effBase->mediaTimeValue + offset;
+        out->mediaTimeScale = effBase->mediaTimeScale;
+    } else if (isApap && (!effBase || !effBase->valid)) {
+        /* APAP hoses reject type-1 RTP replies in iOS hoseSBAR_getMediaTimeForRTPTime;
+         * stay type 2 even if no anchor or APAP packet seed has been recorded yet. */
         out->mediaTimeValue = (int64_t)(uint32_t)liveRTP;
         out->mediaTimeScale = SPA_SR;
+    } else {
+        /* Raw 32-bit RTP timestamp without a media-time anchor: stay type 1 (RTP)
+         * so iOS keeps RTP rollover/epoch translation instead of treating it as CMTime. */
+        out->mediaTimeValue = 0;
+        out->mediaTimeScale = 0;
     }
     if (isLiveOut) *isLiveOut = 1;
     return 1;
@@ -9650,18 +9701,23 @@ static int spa103_process_buffered_control(void *connection, void *request,
 
     switch (method) {
         case SPA103_CONTROL_SET_RATE_ANCHOR:
+            {
+            int haveAnchor = 0, haveFirstAudible = 0, haveNetworkTime = 0;
             if (rate == 1) {
                 /* A resume that we cannot fully parse must still resume.  Rejecting it with 400
                  * leaves `playing` at zero and the session silent until the user presses pause
                  * and play, which is exactly the "sometimes no sound after changing track"
                  * symptom: the anchor only positions the timeline, while audibility depends on
                  * nothing but the rate.  Take what parsed, note what did not, and play. */
-                if (!spa103_read_transport_time(params, "rtpTime", "mediaTimeValue",
-                                                "mediaTimeScale", &anchor) || !anchor.valid ||
-                    !spa103_read_transport_time(params, "firstAudibleRTPTime",
-                                                "firstAudibleMediaTimeValue",
-                                                "firstAudibleMediaTimeScale", &firstAudible) ||
-                    !spa103_read_network_time(params, "networkTime", &networkTime))
+                haveAnchor = spa103_read_transport_time(params, "rtpTime",
+                                                        "mediaTimeValue",
+                                                        "mediaTimeScale", &anchor);
+                haveFirstAudible = spa103_read_transport_time(
+                    params, "firstAudibleRTPTime", "firstAudibleMediaTimeValue",
+                    "firstAudibleMediaTimeScale", &firstAudible);
+                haveNetworkTime = spa103_read_network_time(params, "networkTime",
+                                                           &networkTime);
+                if (!haveAnchor || !haveFirstAudible || !haveNetworkTime)
                     LOG_WARN(LOG_MODULE,
                              "buffer103: %s[%u] rate=1 with an incomplete anchor "
                              "(anchor=%d firstAudible=%d networkTime=%d); resuming anyway",
@@ -9675,9 +9731,9 @@ static int spa103_process_buffered_control(void *connection, void *request,
                 current = 1;
                 spa103_receiver.rate = rate;
                 if (rate == 1) {
-                    spa103_receiver.anchor = anchor;
-                    spa103_receiver.firstAudible = firstAudible;
-                    spa103_receiver.networkTime = networkTime;
+                    if (haveAnchor) spa103_receiver.anchor = anchor;
+                    if (haveFirstAudible) spa103_receiver.firstAudible = firstAudible;
+                    if (haveNetworkTime) spa103_receiver.networkTime = networkTime;
                 }
             }
             pthread_mutex_unlock(&spa103_lock);
@@ -9698,9 +9754,9 @@ static int spa103_process_buffered_control(void *connection, void *request,
                     firstAvail.valid) {
                     response = cfa_dictm(0, 0, cfa_dk_cb, cfa_dv_cb);
                     if (response &&
-                        spa103_set_transport_time(response, "rtpTime",
-                                                  "mediaTimeValue",
-                                                  "mediaTimeScale",
+                        spa103_set_transport_time(response, "firstAvailableSampleTS",
+                                                  "firstAvailableMediaTimeValue",
+                                                  "firstAvailableMediaTimeScale",
                                                   &firstAvail) != 0) {
                         cfa_rel(response);
                         response = 0;
@@ -9716,11 +9772,12 @@ static int spa103_process_buffered_control(void *connection, void *request,
                      (long long)anchor.mediaTimeScale, (long long)firstAudible.rtpTime,
                      (long long)networkTime.timelineID);
             /* Apple's receiver sends an empty 200 on rate=1 and firstAvailable on rate=0. */
+            }
             break;
 
         case SPA103_CONTROL_SET_RATE:
             {
-                int haveInputAnchor = 0, isLive = 0;
+                int haveInputAnchor = 0, isLive = 0, isApap = 0;
                 uint32_t leadMs = 0;
                 spa103_transport_time_t baseAnchor = { 0 };
                 void *sessionPtr = 0;
@@ -9730,17 +9787,12 @@ static int spa103_process_buffered_control(void *connection, void *request,
                      * CFDictionaryGetAudioTransportTime accepts that valid media-time form with an
                      * absent RTP component; its sender-side serializer omits invalid rtpTime.
                      * As above: an unparseable anchor is not a reason to refuse to play. */
-                    if (spa_cf_get_i64(params, "mediaTimeValue", &anchor.mediaTimeValue) &&
-                        spa_cf_get_i64(params, "mediaTimeScale", &anchor.mediaTimeScale) &&
-                        anchor.mediaTimeScale != 0) {
-                        if (!spa_cf_get_i64(params, "rtpTime", &anchor.rtpTime))
-                            anchor.rtpTime = spa103_media_time_to_rtp(anchor.mediaTimeValue,
-                                                                       anchor.mediaTimeScale);
-                        anchor.valid = 1;
+                    if (spa103_read_transport_time(params, "rtpTime", "mediaTimeValue",
+                                                   "mediaTimeScale", &anchor)) {
                         haveInputAnchor = 1;
                     } else {
                         LOG_WARN(LOG_MODULE,
-                                 "buffer103: %s[%u] rate=1 without a usable media time; "
+                                 "buffer103: %s[%u] rate=1 without a usable transport time; "
                                  "resuming anyway", methodName, (unsigned)requestNumber);
                     }
                 }
@@ -9750,6 +9802,7 @@ static int spa103_process_buffered_control(void *connection, void *request,
                     spa103_receiver.generation == generation) {
                     current = 1;
                     sessionPtr = spa103_receiver.session;
+                    isApap = spa103_receiver.packetFormatAPAP;
                     spa103_receiver.rate = rate;
                     if (rate == 1 && haveInputAnchor) spa103_receiver.anchor = anchor;
                     baseAnchor = spa103_receiver.anchor;
@@ -9768,7 +9821,7 @@ static int spa103_process_buffered_control(void *connection, void *request,
                 }
                 if (!anchor.valid) {
                     anchor.valid = 1;
-                    anchor.mediaTimeScale = SPA_SR;
+                    if (isApap) anchor.mediaTimeScale = SPA_SR;
                 }
                 if (!spa103_get_session_network_time_at(sessionPtr, &networkTime, leadMs)) {
                     pthread_mutex_lock(&spa103_lock);
@@ -9806,7 +9859,7 @@ static int spa103_process_buffered_control(void *connection, void *request,
             {
                 spa103_transport_time_t baseAnchor = { 0 };
                 void *sessionPtr = 0;
-                int isLive = 0;
+                int isLive = 0, isApap = 0;
 
                 pthread_mutex_lock(&spa103_lock);
                 if (spa103_receiver.session && !spa103_receiver.stop &&
@@ -9814,6 +9867,7 @@ static int spa103_process_buffered_control(void *connection, void *request,
                     spa103_receiver.generation == generation) {
                     current = 1;
                     sessionPtr = spa103_receiver.session;
+                    isApap = spa103_receiver.packetFormatAPAP;
                     baseAnchor = spa103_receiver.anchor;
                 }
                 pthread_mutex_unlock(&spa103_lock);
@@ -9823,7 +9877,7 @@ static int spa103_process_buffered_control(void *connection, void *request,
                                                   &anchor, &isLive);
                 if (!anchor.valid) {
                     anchor.valid = 1;
-                    anchor.mediaTimeScale = SPA_SR;
+                    if (isApap) anchor.mediaTimeScale = SPA_SR;
                 }
                 if (!spa103_get_session_network_time_at(
                         sessionPtr, &networkTime,
@@ -9863,21 +9917,23 @@ static int spa103_process_buffered_control(void *connection, void *request,
         case SPA103_CONTROL_FLUSH:
             haveFromSeq = spa_cf_get_i64(params, "flushFromSeq", &fromSeq);
             haveUntilSeq = spa_cf_get_i64(params, "flushUntilSeq", &untilSeq);
-            haveFromTime = spa103_read_optional_rtp_transport_time(
+            haveFromTime = spa103_read_transport_time(
                 params, "flushFromTS", "flushFromMediaTimeValue",
                 "flushFromMediaTimeScale", &fromTime);
-            haveUntilTime = spa103_read_optional_rtp_transport_time(
+            haveUntilTime = spa103_read_transport_time(
                 params, "flushUntilTS", "flushUntilMediaTimeValue",
                 "flushUntilMediaTimeScale", &untilTime);
             /* At least one boundary must be present. Each side and each sequence/RTP component
              * is optional; the live pause path carries only untilSeq + until media time. */
             if ((!haveFromSeq && !haveFromTime) && (!haveUntilSeq && !haveUntilTime)) {
-                int64_t scale;
+                int64_t scale, val;
 
                 /* Boundaries that are present but invalid (media timescale 0)
                  * are a well-formed flush of nothing: acknowledge it. */
-                if (spa_cf_get_i64(params, "flushFromMediaTimeScale", &scale) ||
-                    spa_cf_get_i64(params, "flushUntilMediaTimeScale", &scale)) {
+                if ((spa_cf_get_i64(params, "flushFromMediaTimeScale", &scale) && scale == 0 &&
+                     spa_cf_try_get_i64(params, "flushFromMediaTimeValue", &val) != -1) ||
+                    (spa_cf_get_i64(params, "flushUntilMediaTimeScale", &scale) && scale == 0 &&
+                     spa_cf_try_get_i64(params, "flushUntilMediaTimeValue", &val) != -1)) {
                     LOG_WARN(LOG_MODULE,
                              "buffer103: %s[%u] carries only invalid boundaries; "
                              "acknowledged, nothing flushed",
@@ -10297,11 +10353,12 @@ static int spa103_add_response_stream(void *response, void *streamDesc)
 
 static int spa103_response_set_i64(void *responseDesc, const char *name, int64_t value)
 {
+    int err;
     void *key = cfa_str(0, name, SPA_CFENC_UTF8);
     if (!key) return -1;
-    cfa_dictseti(responseDesc, key, value);
+    err = cfa_dictseti(responseDesc, key, value);
     cfa_rel(key);
-    return 0;
+    return err ? -1 : 0;
 }
 
 static int spa103_audio_buffer_size(const void *requestStream)
@@ -11336,7 +11393,7 @@ static void spa_append_audio_latency(void *arr, int64_t streamType, const char *
     if (dict && (streamType < 0 || kType) &&
         (!audioType || kAudioType) && kInLat && kOutLat) {
         if (kType) cfa_dictseti(dict, kType, streamType);
-        if (kAudioType) cfa_dictsetc(dict, kAudioType, audioType, -1);
+        if (kAudioType) cfa_dictsetc(dict, kAudioType, audioType, SIZE_MAX);
         cfa_dictseti(dict, kInLat, inUs);
         cfa_dictseti(dict, kOutLat, outUs);
         cfa_arrapp(arr, dict);
@@ -11370,7 +11427,7 @@ static void spa_augment_audio_latencies(void *result)
     }
     if (widened || offer103) {
         LOG_INFO(LOG_MODULE,
-                 "/info audioLatencies: media100=%lldus type103=%lldus (now %ld entries)",
+                 "/info audioLatencies: media100=%lldus type103=%lldus (now %d entries)",
                  (long long)(widened ? outUs : SPA_STOCK_OUTPUT_LATENCY_US),
                  (long long)(offer103 ? SPA_103_OUTPUT_LATENCY_US : 0),
                  cfa_arrcount(result));
@@ -11435,7 +11492,7 @@ HOOK_EXPORT void *AirPlayReceiverServerPlatformCopyProperty(void *server, int se
         int extraIndex = spa_probe103_extra_index(formatIndex);
 
         cfa_dictseti(dict, kType,      103);
-        cfa_dictsetc(dict, kAudioType, "media", -1);
+        cfa_dictsetc(dict, kAudioType, "media", SIZE_MAX);
         cfa_dictseti(dict, kOut,       legacyMask);
 
         if (cfnum) {
@@ -11453,19 +11510,19 @@ HOOK_EXPORT void *AirPlayReceiverServerPlatformCopyProperty(void *server, int se
                 LOG_INFO(LOG_MODULE,
                          "probe103: /info audioFormats += {type:103, audioType:media, "
                          "audioOutputFormats:%#x, audioOutputFormatsExtended:[%d,%d,%d]} "
-                         "(Atmos 5.1.2 + 5.1 + AAC bridge; now %ld entries)",
+                         "(Atmos 5.1.2 + 5.1 + AAC bridge; now %d entries)",
                          legacyMask, formatIndex, midIndex, extraIndex, cfa_arrcount(result));
             } else if (extraNum) {
                 LOG_INFO(LOG_MODULE,
                          "probe103: /info audioFormats += {type:103, audioType:media, "
                          "audioOutputFormats:%#x, audioOutputFormatsExtended:[%d,%d]} "
-                         "(experimental AAC bridge; now %ld entries)",
+                         "(experimental AAC bridge; now %d entries)",
                          legacyMask, formatIndex, extraIndex, cfa_arrcount(result));
             } else {
                 LOG_INFO(LOG_MODULE,
                          "probe103: /info audioFormats += {type:103, audioType:media, "
                          "audioOutputFormats:%#x, audioOutputFormatsExtended:[%d]} "
-                         "(now %ld entries)",
+                         "(now %d entries)",
                          legacyMask, formatIndex, cfa_arrcount(result));
             }
         } else {
@@ -11538,7 +11595,7 @@ static int spa_augment_setup_response(void *session, void *request, void *respon
         }
         if (spa_array_contains_string(cur, "mainBuffered")) {
             added = 1; /* already accepted by stock: preserve it without duplicating the token */
-        } else if (cfa_arrappc && cfa_arrappc(neg, "mainBuffered", -1) == 0) {
+        } else if (cfa_arrappc && cfa_arrappc(neg, "mainBuffered", SIZE_MAX) == 0) {
             added = 1;
         } else {
             void *s = cfa_str(0, "mainBuffered", SPA_CFENC_UTF8);
@@ -11726,7 +11783,8 @@ static void spa_on_control(hook_control_ctx_t *control)
     control->command_text[0] = '\0';
     if (spa_probe103() && spa_cf_resolve()) {
         if (!control->command || !cfa_strgetc ||
-            !cfa_strgetc(control->command, control->command_text, sizeof(control->command_text)))
+            !cfa_strgetc(control->command, control->command_text,
+                         (int)sizeof(control->command_text), SPA_CFENC_UTF8))
             snprintf(control->command_text, sizeof(control->command_text),
                      "<non-string:%p>", control->command);
 

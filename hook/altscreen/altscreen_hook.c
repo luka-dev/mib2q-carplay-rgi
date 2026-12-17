@@ -72,25 +72,25 @@ DEFINE_LOG_MODULE(altscreen);
 
 /* ── libairplay CFLite builders (resolved lazily; all are dio imports) ─────────── */
 typedef void *(*cf_str_t)(void *, const char *, unsigned);          /* CFStringCreateWithCString */
-typedef void *(*cf_arrm_t)(void *, long, const void *);             /* CFArrayCreateMutable       */
-typedef int   (*cf_arrappc_t)(void *, const char *, int);          /* CFArrayAppendCString(arr,str,len=-1) */
-typedef void  (*cf_arrapp_t)(void *, const void *);                /* CFArrayAppendValue         */
+typedef void *(*cf_arrm_t)(void *, int, const void *);              /* CFArrayCreateMutable       */
+typedef int   (*cf_arrappc_t)(void *, const char *, size_t);        /* CFArrayAppendCString(arr,str,len=SIZE_MAX) */
+typedef void  (*cf_arrapp_t)(void *, const void *);                 /* CFArrayAppendValue         */
 typedef int   (*cf_arrappi64_t)(void *, int64_t);                   /* CFArrayAppendInt64         */
-typedef void *(*cf_ret_t)(void *);                                 /* CFRetain                   */
-typedef void  (*cf_rel_t)(void *);                                 /* CFRelease                  */
-typedef void  (*cf_dictset_t)(void *, const void *, const void *); /* CFDictionarySetValue       */
-typedef void *(*cf_dictm_t)(void *, long, const void *, const void *); /* CFDictionaryCreateMutable */
-typedef int   (*cf_dictseti_t)(void *, const void *, int64_t);     /* CFDictionarySetInt64 -> OSStatus */
-typedef int64_t (*fn_cfdict_geti64_t)(void *, const void *, void *); /* CFDictionaryGetInt64      */
-typedef int64_t (*fn_cf_geti64_t)(void *, void *);                  /* CFGetInt64                 */
+typedef void *(*cf_ret_t)(void *);                                  /* CFRetain                   */
+typedef void  (*cf_rel_t)(void *);                                  /* CFRelease                  */
+typedef void  (*cf_dictset_t)(void *, const void *, const void *);  /* CFDictionarySetValue       */
+typedef void *(*cf_dictm_t)(void *, int, const void *, const void *); /* CFDictionaryCreateMutable */
+typedef int   (*cf_dictseti_t)(void *, const void *, int64_t);      /* CFDictionarySetInt64 -> OSStatus */
+typedef int64_t (*fn_cfdict_geti64_t)(void *, const void *, int32_t *); /* CFDictionaryGetInt64  */
+typedef int64_t (*fn_cf_geti64_t)(void *, int32_t *);               /* CFGetInt64                 */
 typedef void *(*fn_cfdict_getval_t)(void *, const void *);          /* CFDictionaryGetValue       */
-typedef unsigned long (*fn_cf_typeof_t)(const void *);              /* CFGetTypeID                */
-typedef unsigned long (*fn_cf_typeid_t)(void);                      /* CF*GetTypeID               */
-typedef int (*fn_cf_getcstr_t)(const void *, char *, long, uint32_t); /* CFStringGetCString       */
+typedef uint32_t (*fn_cf_typeof_t)(const void *);                   /* CFGetTypeID                */
+typedef uint32_t (*fn_cf_typeid_t)(void);                           /* CF*GetTypeID               */
+typedef uint8_t (*fn_cf_getcstr_t)(const void *, char *, int, uint32_t); /* CFStringGetCString    */
 /* AirPlayReceiverSessionScreen_CopyDisplaysInfo(screenSession, outErr) — 280 ref
  * ignores the session arg ((void)inSession) and builds the MAIN display dict via
  * ScreenCopyMain(); we pass NULL. */
-typedef void *(*fn_copydisp_t)(void *, void *);
+typedef void *(*fn_copydisp_t)(void *, int32_t *);
 
 static cf_str_t     cf_str;
 static cf_arrm_t    cf_arrm;
@@ -250,8 +250,8 @@ static void *build_extfeatures(void)
     void *arr = cf_arrm(0, 2, arr_cb);
     if (!arr) return 0;
     if (cf_arrappc) {
-        if (cf_arrappc(arr, "altScreen", -1) != 0 ||
-            cf_arrappc(arr, "viewAreas", -1) != 0) {
+        if (cf_arrappc(arr, "altScreen", SIZE_MAX) != 0 ||
+            cf_arrappc(arr, "viewAreas", SIZE_MAX) != 0) {
             if (cf_rel) cf_rel(arr);
             return 0;
         }
@@ -285,7 +285,7 @@ static void *build_suggest_urls(void)
     if (!arr) return 0;
     for (i = 0; urls[i]; ++i) {
         if (cf_arrappc) {
-            if (cf_arrappc(arr, urls[i], -1) != 0) {
+            if (cf_arrappc(arr, urls[i], SIZE_MAX) != 0) {
                 if (cf_rel) cf_rel(arr);
                 return 0;
             }
@@ -614,7 +614,7 @@ static void *build_cluster_dict(int night, int zone_mode)
             properties_ok = 1;
             for (i = 0; props[i]; ++i) {
                 if (cf_arrappc) {
-                    if (cf_arrappc(arr, props[i], -1) != 0) {
+                    if (cf_arrappc(arr, props[i], SIZE_MAX) != 0) {
                         properties_ok = 0;
                         break;
                     }
@@ -848,7 +848,7 @@ static int main_disp_modernize(void *mainDisp, int night)
 
 static void *build_displays(int night, int zone_mode)
 {
-    int err = 0;
+    int32_t err = 0;
     void *mainDisp = fn_copydisp(0, &err);      /* arg ignored; builds via ScreenCopyMain */
     if (!mainDisp) {
         /* Without the stock main (display-0) the array degrades to just [cluster];
@@ -857,7 +857,7 @@ static void *build_displays(int night, int zone_mode)
          * happen on an early /info before graphics is up, so publish NEITHER key
          * this request (caller skips injection); a later /info retries. */
         LOG_ERROR(LOG_MODULE, "build_displays: stock main unavailable err=%d%s — skipping displays this /info",
-                  err, ap_status(err));
+                  (int)err, ap_status(err));
         return 0;
     }
     if (main_disp_modernize(mainDisp, night) != 0) {
@@ -962,7 +962,7 @@ static int alt_wireless_blocked(void)
 static pthread_once_t cluster_capture_once = PTHREAD_ONCE_INIT;
 static void (*cluster_capture)(const void *, uint32_t);
 static void cluster_capture_resolve(void)
-{ *(void **)(&cluster_capture) = dlsym(RTLD_DEFAULT,"probe_alt_video"); }
+{ HOOK_LOAD_SYM(cluster_capture, RTLD_DEFAULT, "probe_alt_video"); }
 static void cluster_capture_native(const void *data, uint32_t length)
 {
     pthread_once(&cluster_capture_once,cluster_capture_resolve);
@@ -1179,7 +1179,7 @@ static void alt_on_server_info(void *session, void *info)
          * connected while the HU is already in night mode: read it before
          * replacing displays, cache it for first-IDR replay, and advertise the
          * same value in both main and cluster panel dictionaries. */
-        int nightErr = 0;
+        int32_t nightErr = 0;
         int infoNight = 0;
         void *nightKey = NULL;
         if (g_alt_night_dio_session == session) {
@@ -1204,7 +1204,7 @@ static void alt_on_server_info(void *session, void *info)
                 infoNight = g_alt_night_mode ? 1 : 0;
                 LOG_WARN(LOG_MODULE,
                          "stock /info nightMode unavailable err=%d%s; retaining cached=%d",
-                         nightErr, ap_status(nightErr), infoNight);
+                         (int)nightErr, ap_status(nightErr), infoNight);
             }
             if (cf_rel) cf_rel(nightKey);
         } else {
@@ -1299,15 +1299,15 @@ static void alt_on_server_info(void *session, void *info)
  * not used: stock 210 omits params.uuid, so iOS targets stream 110. */
 /* stock AES-CTR exports (self-contained receiver decrypts opcode-0 bodies itself, no stock ScreenStream) */
 typedef int      (*fn_aes_ctr_init_t)(void *ctx, const uint8_t *key, const uint8_t *iv);        /* AES_CTR_Init  */
-typedef int      (*fn_aes_ctr_update_t)(void *ctx, const uint8_t *src, uint32_t len, uint8_t *dst); /* AES_CTR_Update */
-typedef int      (*fn_aes_ctr_final_t)(void *ctx);                                              /* AES_CTR_Final */
+typedef int      (*fn_aes_ctr_update_t)(void *ctx, const uint8_t *src, size_t len, uint8_t *dst); /* AES_CTR_Update */
+typedef void     (*fn_aes_ctr_final_t)(void *ctx);                                              /* AES_CTR_Final */
 typedef int      (*fn_sess_sendcmd_t)(void *, void *, void *, void *); /* AirPlayReceiverSessionSendCommand(session, cmdDict{type,params}, completion, ctx) */
-typedef void     (*fn_derive_aes_t)(const uint8_t *, int, uint64_t, uint8_t *, uint8_t *);
+typedef void     (*fn_derive_aes_t)(const uint8_t *, size_t, uint64_t, uint8_t *, uint8_t *);
 typedef int      (*fn_srv_sockopen_t)(int, int, int, int, int *, int, int *);
-typedef void     (*fn_sock_setqos_t)(int, int);
+typedef int      (*fn_sock_setqos_t)(int, int);
 typedef int      (*fn_sock_accept_t)(int, int, int *, void *);
-typedef long     (*fn_cfarr_count_t)(void *);
-typedef void *   (*fn_cfarr_getidx_t)(void *, long);
+typedef int      (*fn_cfarr_count_t)(void *);
+typedef void *   (*fn_cfarr_getidx_t)(void *, int);
 
 static fn_aes_ctr_init_t    aes_ctr_init;
 static fn_aes_ctr_update_t  aes_ctr_update;
@@ -2297,9 +2297,9 @@ static void *alt_find_111(void *request)
  * default log). */
 static void alt_log_phone_features(void *request)
 {
-    typedef unsigned long (*fn_typeof_t)(const void *);
-    typedef unsigned long (*fn_typeid_t)(void);
-    typedef int (*fn_getcstr_t)(const void *, char *, long, uint32_t);
+    typedef uint32_t (*fn_typeof_t)(const void *);
+    typedef uint32_t (*fn_typeid_t)(void);
+    typedef uint8_t (*fn_getcstr_t)(const void *, char *, int, uint32_t);
     fn_typeof_t typeOf = (fn_typeof_t)dlsym(RTLD_DEFAULT, "CFGetTypeID");
     fn_typeid_t arrayType = (fn_typeid_t)dlsym(RTLD_DEFAULT, "CFArrayGetTypeID");
     fn_typeid_t stringType = (fn_typeid_t)dlsym(RTLD_DEFAULT, "CFStringGetTypeID");
@@ -2385,8 +2385,8 @@ static void alt_on_setup_response(hook_setup_ctx_t *setup)
                         if (e) cf_arrapp(neg, e);
                     }
                     if (cf_arrappc) {
-                        negOk = (cf_arrappc(neg, "altScreen", -1) == 0 &&
-                                 cf_arrappc(neg, "viewAreas", -1) == 0);
+                        negOk = (cf_arrappc(neg, "altScreen", SIZE_MAX) == 0 &&
+                                 cf_arrappc(neg, "viewAreas", SIZE_MAX) == 0);
                     } else {
                         void *s = cf_str(0, "altScreen", CFENC_UTF8);
                         if (s) { cf_arrapp(neg, s); if (cf_rel) cf_rel(s); }
@@ -2979,7 +2979,7 @@ HOOK_EXPORT int AirPlayReceiverSessionSetNightMode(void *session, uint8_t night,
         sess_gen = alt_generation_snapshot(session, &active_gen);
         pthread_mutex_lock(&advert_lock);
         int own_session = (g_advert_session == session) ||
-                          (g_advert_session == NULL && (active_gen == 0 || sess_gen != 0));
+                          (g_advert_session == NULL && active_gen == 0);
         if (own_session && sess_gen == 0) {
             /* Pre-session call: retain immediately so /info and first-IDR observe it
              * even if stock SendCommand is not yet ready or runs concurrently. */
@@ -2993,20 +2993,23 @@ HOOK_EXPORT int AirPlayReceiverSessionSetNightMode(void *session, uint8_t night,
     rc = fn(session, night_val, completion, context);
     if (rc == 0 && session != NULL) {
         uint32_t gen = alt_generation_for_session(session);
-        if (!committed && gen != 0) {
-            /* Live session (or session that became live during fn): commit only
-             * after stock succeeded, and only if no newer session owns advert_session. */
+        if (gen != 0) {
+            int sync_ok = 0;
+            /* Only commit/sync if no newer session took g_advert_session; for live
+             * sessions (not yet committed), commit only after stock succeeded. */
             pthread_mutex_lock(&advert_lock);
             if (g_advert_session == NULL || g_advert_session == session) {
-                g_alt_night_mode = night_val ? 1 : 0;
-                g_alt_night_dio_session = session;
-                ++g_alt_night_seq;
-                committed = 1;
+                if (!committed) {
+                    g_alt_night_mode = night_val ? 1 : 0;
+                    g_alt_night_dio_session = session;
+                    ++g_alt_night_seq;
+                }
+                sync_ok = 1;
             }
             pthread_mutex_unlock(&advert_lock);
+            if (sync_ok && env_on("ALTSCREEN_HANDLE_ALT"))
+                clusterRc = alt_night_sync(gen, "dio-update");
         }
-        if (committed && gen != 0 && env_on("ALTSCREEN_HANDLE_ALT"))
-            clusterRc = alt_night_sync(gen, "dio-update");
     } else if (rc != 0 && sess_gen != 0) {
         LOG_WARN(LOG_MODULE,
                  "AirPlayReceiverSessionSetNightMode stock failed night=%u stock_rc=%d%s; skipping cluster sync",

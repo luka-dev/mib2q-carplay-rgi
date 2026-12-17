@@ -151,9 +151,9 @@ HOOK_EXPORT void *AirPlayCopyServerInfo(void *session, void *qualifier, void *ma
  * callback exactly the way the old single wrapper threaded its local `ret`: a
  * module gates its own work on setup->result == 0 and writes a non-zero error
  * into it when it cannot fulfil the contract it just advertised. */
-typedef int (*fn_sess_setup_t)(void *, void *, void **, int);
+typedef int (*fn_sess_setup_t)(void *, void *, void **);
 
-HOOK_EXPORT int AirPlayReceiverSessionSetup(void *session, void *request, void **respOut, int a4)
+HOOK_EXPORT int AirPlayReceiverSessionSetup(void *session, void *request, void **respOut)
 {
     static fn_sess_setup_t real;
     hook_setup_ctx_t setup;
@@ -191,7 +191,7 @@ HOOK_EXPORT int AirPlayReceiverSessionSetup(void *session, void *request, void *
     }
 
     beginMs = seam_now_ms();
-    if (!setup.result) setup.result = real(session, request, respOut, a4);
+    if (!setup.result) setup.result = real(session, request, respOut);
     else if (respOut) *respOut = NULL;
     realDoneMs = seam_now_ms();
 
@@ -231,7 +231,7 @@ static pthread_once_t seam_teardown_once = PTHREAD_ONCE_INIT;
 static void *(*seam_td_string)(void *, const char *, unsigned);
 static void *(*seam_td_typed_get)(const void *, const void *, uint32_t, int32_t *);
 static uint32_t (*seam_td_array_type)(void);
-static long (*seam_td_count)(const void *);
+static int (*seam_td_count)(const void *);
 static void (*seam_td_release)(const void *);
 
 static void seam_teardown_resolve(void)
@@ -241,7 +241,7 @@ static void seam_teardown_resolve(void)
     seam_td_typed_get = (void *(*)(const void *, const void *, uint32_t, int32_t *))
         dlsym(RTLD_DEFAULT, "CFDictionaryGetTypedValue");
     seam_td_array_type = (uint32_t (*)(void))dlsym(RTLD_DEFAULT, "CFArrayGetTypeID");
-    seam_td_count = (long (*)(const void *))dlsym(RTLD_DEFAULT, "CFArrayGetCount");
+    seam_td_count = (int (*)(const void *))dlsym(RTLD_DEFAULT, "CFArrayGetCount");
     seam_td_release = (void (*)(const void *))dlsym(RTLD_DEFAULT, "CFRelease");
 }
 
@@ -275,9 +275,9 @@ static int seam_teardown_is_full(void *request)
  * it.  Firing DISCONNECT would clear RGD state that only a new iAP2 Identify
  * restores, stranding RGI dead across an AirPlay restart.  The authoritative
  * per-session reset stays on IAP2_MSG_IDENTIFY_START. */
-typedef int (*fn_sess_teardown_t)(void *, void *, int, int);
+typedef void (*fn_sess_teardown_t)(void *, void *, int32_t, uint8_t *);
 
-HOOK_EXPORT int AirPlayReceiverSessionTearDown(void *session, void *request, int reason, int a4)
+HOOK_EXPORT void AirPlayReceiverSessionTearDown(void *session, void *request, int32_t reason, uint8_t *outDone)
 {
     static fn_sess_teardown_t real;
     size_t i, n;
@@ -290,7 +290,7 @@ HOOK_EXPORT int AirPlayReceiverSessionTearDown(void *session, void *request, int
     STATE_TRACE("AIRPLAY_TEARDOWN",
                 "air_gen=%u scope=%s session=%p reason=%d request=%d",
                 (unsigned)seam_trace_end_session(session, full),
-                full ? "full" : "stream", session, reason,
+                full ? "full" : "stream", session, (int)reason,
                 request ? 1 : 0);
 
     n = hook_framework_module_count();
@@ -300,14 +300,16 @@ HOOK_EXPORT int AirPlayReceiverSessionTearDown(void *session, void *request, int
             def->airplay.on_teardown(session, full ? NULL : request, reason);
     }
 
-    if (!real) return reason;
-    int result = real(session, request, reason, a4);
+    if (!real) {
+        LOG_ERROR(LOG_MODULE, "SessionTearDown real==NULL");
+        return;
+    }
+    real(session, request, reason, outDone);
     for (i = 0; i < n; i++) {
         const hook_module_def_t *def = hook_framework_module_at(i);
         if (def && def->airplay.on_teardown_final)
             def->airplay.on_teardown_final(session, full ? NULL : request, reason);
     }
-    return result;
 }
 
 /* ── AirPlayReceiverSessionControl ──────────────────────────────────────────

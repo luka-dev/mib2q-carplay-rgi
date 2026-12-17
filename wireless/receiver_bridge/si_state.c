@@ -4,6 +4,7 @@
 #include "../si/si_child_state.h"
 #include <pthread.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -75,8 +76,13 @@ static void terminal_barrier(unsigned target) {
     for(;;) {
         pthread_mutex_lock(&mutex);int done=delivered_sequence>=target;pthread_mutex_unlock(&mutex);
         if(done)return;
-        if(clock_gettime(CLOCK_MONOTONIC,&now)||
-           (now.tv_sec-start.tv_sec)*1000+(now.tv_nsec-start.tv_nsec)/1000000>=7000) {
+        if(clock_gettime(CLOCK_MONOTONIC,&now)) {
+            failed();return;
+        }
+        int64_t elapsed_ms=((int64_t)now.tv_sec-(int64_t)start.tv_sec)*INT64_C(1000)+
+                           ((int64_t)now.tv_nsec-(int64_t)start.tv_nsec)/INT64_C(1000000);
+        /* Fail closed on timeout or backward monotonic jump. */
+        if(elapsed_ms<0||elapsed_ms>=7000) {
             failed();return;
         }
         usleep(10000);

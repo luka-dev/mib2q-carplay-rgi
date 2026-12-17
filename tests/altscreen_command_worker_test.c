@@ -69,14 +69,14 @@ static void *make_string(void *a, const char *text, unsigned encoding) {
     snprintf(p->text, sizeof(p->text), "%s", text);
     return p;
 }
-static void *make_dict(void *a, long n, const void *k, const void *v) {
+static void *make_dict(void *a, int n, const void *k, const void *v) {
     (void)a;
     (void)n;
     (void)k;
     (void)v;
     return make_object();
 }
-static void *make_array(void *a, long n, const void *cb) {
+static void *make_array(void *a, int n, const void *cb) {
     (void)a;
     (void)n;
     (void)cb;
@@ -142,7 +142,7 @@ static void dict_set(void *dict, const void *key, const void *value) {
         d->value = (v == cf_bool_true) ? 1 : 0;
     }
 }
-static int fake_getcstr(const void *cf, char *buf, long max, uint32_t enc) {
+static uint8_t fake_getcstr(const void *cf, char *buf, int max, uint32_t enc) {
     const fake_cf_t *f = cf;
     (void)enc;
     if (!f || !buf || max <= 0)

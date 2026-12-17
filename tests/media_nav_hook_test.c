@@ -12,7 +12,7 @@
 int media_nav_test_dispatch(
     int (*real_fn)(void *, const void *, void *, void *),
     void *(*cf_str)(void *, const char *, unsigned int),
-    int (*cf_equal)(const void *, const void *),
+    uint8_t (*cf_equal)(const void *, const void *),
     void (*cf_release)(const void *),
     void *session, const void *inURL, void *inCompletion, void *inContext);
 size_t media_nav_test_table_count(void);
@@ -41,7 +41,7 @@ static void *fake_cf_str(void *alloc, const char *s, unsigned int enc) {
     return o;
 }
 
-static int fake_cf_equal(const void *a, const void *b) {
+static uint8_t fake_cf_equal(const void *a, const void *b) {
     const fake_cfstr_t *sa = (const fake_cfstr_t *)a;
     const fake_cfstr_t *sb = (const fake_cfstr_t *)b;
     if (!sa || !sb) return 0;

@@ -85,12 +85,12 @@ static struct {
 static pthread_once_t libc_once = PTHREAD_ONCE_INIT;
 static void resolve_libc(void)
 {
-    *(void **)(&libc.close_fn) = dlsym(RTLD_NEXT, "close");
-    *(void **)(&libc.http_client_create) = dlsym(RTLD_NEXT, "HTTPClientCreateWithSocket");
-    *(void **)(&libc.screen_set_sec) = dlsym(RTLD_NEXT, "AirPlayReceiverSessionScreen_SetSecurityInfo");
-    *(void **)(&libc.screen_process) = dlsym(RTLD_NEXT, "AirPlayReceiverSessionScreen_ProcessFrames");
-    *(void **)(&libc.socket_recv_from) = dlsym(RTLD_NEXT, "SocketRecvFrom");
-    *(void **)(&libc.sendto_fn) = dlsym(RTLD_NEXT, "sendto");
+    HOOK_LOAD_SYM(libc.close_fn, RTLD_NEXT, "close");
+    HOOK_LOAD_SYM(libc.http_client_create, RTLD_NEXT, "HTTPClientCreateWithSocket");
+    HOOK_LOAD_SYM(libc.screen_set_sec, RTLD_NEXT, "AirPlayReceiverSessionScreen_SetSecurityInfo");
+    HOOK_LOAD_SYM(libc.screen_process, RTLD_NEXT, "AirPlayReceiverSessionScreen_ProcessFrames");
+    HOOK_LOAD_SYM(libc.socket_recv_from, RTLD_NEXT, "SocketRecvFrom");
+    HOOK_LOAD_SYM(libc.sendto_fn, RTLD_NEXT, "sendto");
 }
 static void erase(void *p, size_t n) { volatile uint8_t *b=p; while (n--) *b++=0; }
 static void nonce_bytes(uint64_t value, uint8_t out[8])
@@ -102,23 +102,23 @@ static struct {
     void (*release)(const void *);
     void *(*get)(const void *, const void *);
     uint32_t (*type)(const void *), (*dict_type)(void), (*array_type)(void);
-    long (*count)(const void *);
-    void *(*at)(const void *, long);
+    int (*count)(const void *);
+    void *(*at)(const void *, int);
     int64_t (*integer)(void *, const void *, int *);
-    void (*set_integer)(void *, const void *, int64_t);
+    int (*set_integer)(void *, const void *, int64_t);
     void (*remove)(void *, const void *);
     void *(*parse)(const void *, size_t, uint32_t, uint32_t, int *);
-    void *(*serialize)(void *, const void *, long, long, void **);
+    void *(*serialize)(void *, const void *, int, uint32_t, void **);
     const uint8_t *(*bytes)(const void *);
-    long (*length)(const void *);
+    int (*length)(const void *);
     int (*body_length)(void *, size_t);
-    int (*str_cstr)(const void *, char *, long, unsigned);
+    uint8_t (*str_cstr)(const void *, char *, int, unsigned);
     int ready;
 } cf;
 static pthread_once_t cf_once = PTHREAD_ONCE_INIT;
 static void resolve_cf(void)
 {
-#define RESOLVE(member,name) *(void **)(&cf.member)=dlsym(RTLD_NEXT,name); if (!cf.member) return
+#define RESOLVE(member,name) do { HOOK_LOAD_SYM(cf.member,RTLD_NEXT,name); if (!cf.member) return; } while (0)
     RESOLVE(string,"CFStringCreateWithCString"); RESOLVE(release,"CFRelease");
     RESOLVE(get,"CFDictionaryGetValue"); RESOLVE(type,"CFGetTypeID");
     RESOLVE(dict_type,"CFDictionaryGetTypeID"); RESOLVE(array_type,"CFArrayGetTypeID");
@@ -128,7 +128,7 @@ static void resolve_cf(void)
     RESOLVE(serialize,"CFPropertyListCreateData"); RESOLVE(bytes,"CFDataGetBytePtr");
     RESOLVE(length,"CFDataGetLength"); RESOLVE(body_length,"HTTPMessageSetBodyLength");
 #undef RESOLVE
-    *(void **)(&cf.str_cstr)=dlsym(RTLD_NEXT,"CFStringGetCString");
+    HOOK_LOAD_SYM(cf.str_cstr,RTLD_NEXT,"CFStringGetCString");
     cf.ready=1;
 }
 static void *key(const char *s) { return cf.string(NULL,s,0x08000100); }
@@ -321,7 +321,7 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
              * Foreign/unknown DataStream UUIDs are skipped cleanly (LIVI cpStack.ts:1044). */
             void *uobj=get(desc,"clientTypeUUID");
             char ubuf[64]={0};
-            if(!cf.str_cstr || !uobj || !cf.str_cstr(uobj,ubuf,(long)sizeof(ubuf),0x08000100) ||
+            if(!cf.str_cstr || !uobj || !cf.str_cstr(uobj,ubuf,(int)sizeof(ubuf),0x08000100) ||
                strcasecmp(ubuf,CP_IAP_DATASTREAM_UUID)!=0){
                 LOG_INFO(LOG_MODULE,"SETUP skipping non-iAPChannel DataStream 130 uuid=%s",
                          ubuf[0]?ubuf:"<missing>");

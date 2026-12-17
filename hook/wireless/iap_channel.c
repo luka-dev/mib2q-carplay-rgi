@@ -40,6 +40,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -192,25 +193,25 @@ static uint64_t iap_monotonic_ms(void)
 
 static struct {
     void *(*string)(void *, const char *, unsigned);
-    int (*str_cstr)(const void *, char *, long, unsigned);
-    int (*equal)(const void *, const void *);
+    uint8_t (*str_cstr)(const void *, char *, int, unsigned);
+    uint8_t (*equal)(const void *, const void *);
     void *(*retain)(const void *);
     void (*release)(const void *);
     uint32_t (*type)(const void *), (*dict_type)(void), (*array_type)(void), (*data_type)(void);
-    void *(*dict_create)(void *, long, const void *, const void *);
+    void *(*dict_create)(void *, int, const void *, const void *);
     void *(*dict_get)(const void *, const void *);
     void (*dict_set)(void *, const void *, const void *);
     int64_t (*dict_i64)(const void *, const void *, int *);
-    void (*dict_set_i64)(void *, const void *, int64_t);
+    int (*dict_set_i64)(void *, const void *, int64_t);
     /* Pinned MU1316 libairplay.so 0x56b2c..0x56b88: arg2 (key) MUST be a CFStringRef! */
     int (*dict_set_cstr)(void *, const void *cf_key, const char *, size_t);
-    void *(*arr_create)(void *, long, const void *);
-    long (*arr_count)(const void *);
-    void *(*arr_at)(const void *, long);
+    void *(*arr_create)(void *, int, const void *);
+    int (*arr_count)(const void *);
+    void *(*arr_at)(const void *, int);
     void (*arr_append)(void *, const void *);
-    void *(*data_create)(void *, const uint8_t *, long);
+    void *(*data_create)(void *, const uint8_t *, int);
     const uint8_t *(*data_bytes)(const void *);
-    long (*data_len)(const void *);
+    int (*data_len)(const void *);
     int (*send_cmd)(void *, void *, void *, void *);
     int (*sess_ctrl)(void *, uint32_t, const void *, const void *, const void *, void **);
     void *dict_kcb, *dict_vcb, *arr_cb;
@@ -220,7 +221,7 @@ static pthread_once_t icf_once = PTHREAD_ONCE_INIT;
 
 static void resolve_icf(void)
 {
-#define R(m, n) *(void **)(&icf.m) = dlsym(RTLD_DEFAULT, n); if (!icf.m) return
+#define R(m, n) do { HOOK_LOAD_SYM(icf.m, RTLD_DEFAULT, n); if (!icf.m) return; } while (0)
     R(string, "CFStringCreateWithCString");
     R(str_cstr, "CFStringGetCString");
     R(equal, "CFEqual");
@@ -249,7 +250,7 @@ static void resolve_icf(void)
     R(arr_cb, "kCFLArrayCallBacksCFLTypes");
 #undef R
     /* Optional: real stock AirPlayReceiverSessionControl for deferred disableBluetooth replay. */
-    *(void **)(&icf.sess_ctrl) = dlsym(RTLD_NEXT, "AirPlayReceiverSessionControl");
+    HOOK_LOAD_SYM(icf.sess_ctrl, RTLD_NEXT, "AirPlayReceiverSessionControl");
     icf.ready = 1;
 }
 
@@ -512,10 +513,10 @@ static int open_listen_sockets(int *out_fd4, int *out_fd6, uint16_t *out_port)
 
 static int send_iap_event_to_phone(void *session, uint32_t gen, const uint8_t *bytes, size_t len)
 {
-    if (!session || !bytes || !len || !icf_init()) return kParamErr;
+    if (!session || !bytes || !len || len > (size_t)INT_MAX || !icf_init()) return kParamErr;
     void *params = icf.dict_create(NULL, 0, icf.dict_kcb, icf.dict_vcb);
     void *cmd = icf.dict_create(NULL, 0, icf.dict_kcb, icf.dict_vcb);
-    void *cfdata = icf.data_create(NULL, bytes, (long)len);
+    void *cfdata = icf.data_create(NULL, bytes, (int)len);
     void *k_data = icf.string(NULL, "data", 0x08000100);
     void *k_params = icf.string(NULL, "params", 0x08000100);
     void *k_type = icf.string(NULL, "type", 0x08000100);
@@ -1135,9 +1136,19 @@ void cp_iap_channel_on_setup_response(hook_setup_ctx_t *setup)
     void *k_type = icf.string(NULL, "type", 0x08000100);
     void *k_sid  = icf.string(NULL, "streamID", 0x08000100);
     void *k_port = icf.string(NULL, "dataPort", 0x08000100);
-    if (k_type) { icf.dict_set_i64(entry, k_type, CP_IAP_STREAM_TYPE); icf.release(k_type); }
-    if (k_sid)  { icf.dict_set_i64(entry, k_sid, 1); icf.release(k_sid); }
-    if (k_port) { icf.dict_set_i64(entry, k_port, (int64_t)port); icf.release(k_port); }
+    int entry_err = (!k_type || !k_sid || !k_port ||
+                     icf.dict_set_i64(entry, k_type, CP_IAP_STREAM_TYPE) != 0 ||
+                     icf.dict_set_i64(entry, k_sid, 1) != 0 ||
+                     icf.dict_set_i64(entry, k_port, (int64_t)port) != 0);
+    if (k_type) icf.release(k_type);
+    if (k_sid)  icf.release(k_sid);
+    if (k_port) icf.release(k_port);
+    if (entry_err) {
+        icf.release(entry);
+        icf.release(k_streams);
+        setup->result = kNoMemoryErr;
+        return;
+    }
 
     void *streams = icf.dict_get(setup->response, k_streams);
     if (streams && icf.type(streams) == icf.array_type()) {
@@ -1162,7 +1173,7 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
 {
     if (!control || !control->command || !cp_dio_owner_is_wireless() || !icf_init()) return;
     char cmd[64];
-    if (!icf.str_cstr(control->command, cmd, (long)sizeof(cmd), 0x08000100)) return;
+    if (!icf.str_cstr(control->command, cmd, (int)sizeof(cmd), 0x08000100)) return;
 
     if (strcmp(cmd, "iAPSendMessage") == 0) {
         control->handled = 1;

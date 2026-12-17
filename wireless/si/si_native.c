@@ -71,7 +71,7 @@ static int upsert(void *ctx, uint32_t *id, const char *key, const char *name) {
     }
     union { uint64_t alignment; unsigned char bytes[RECORD_SIZE]; } temporary;
     memset(&temporary,0,sizeof(temporary));
-    ((void (*)(void *))(uintptr_t)h->record_ctor)(temporary.bytes);
+    ((void *(*)(void *))(uintptr_t)h->record_ctor)(temporary.bytes);
     void *info=temporary.bytes+8;
     *(uint16_t *)((char *)info+8)=0x05ac;
     put(info,20,2); put(info,24,2);
@@ -83,7 +83,7 @@ static int upsert(void *ctx, uint32_t *id, const char *key, const char *name) {
         ((void (*)(void *,uint32_t,void *))(uintptr_t)h->upsert_commit)(dp,native_id,info);
     }
     for (unsigned i=0;i<4;++i)
-        ((void (*)(void *))(uintptr_t)h->string_dtor_plt)((char *)info+28+40*i);
+        ((void *(*)(void *))(uintptr_t)h->string_dtor_plt)((char *)info+28+40*i);
     if (!native_id || native_id!=*id || !find(dp,*id)) return SI_UNAVAILABLE;
     publish(ctx); return SI_OK;
 }

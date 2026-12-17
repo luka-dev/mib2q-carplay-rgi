@@ -27,7 +27,7 @@ static void timeout_stack(int signal,siginfo_t *info,void *context)
 
 int RTPJitterBufferInit(void *,int,int,int);
 int RTPJitterBufferRead(void *,void *,size_t);
-int RTPJitterBufferReset(void *);
+void RTPJitterBufferReset(void *);
 void RTPJitterBufferFree(void *);
 int RTPJitterBufferPutBusyNode(void *,void *);
 static void *owned;
@@ -125,15 +125,15 @@ int main(void)
     assert(cp_advertisement_available());
     /* Construct /info using the target CFLite, including real retain/release
      * callbacks. Validate the new capability type102 before booting iOS. */
-    void *(*dict)(void *,long,const void *,const void *)=dlsym(library,"CFDictionaryCreateMutable");
-    void *(*array)(void *,long,const void *)=dlsym(library,"CFArrayCreateMutable");
+    void *(*dict)(void *,int,const void *,const void *)=dlsym(library,"CFDictionaryCreateMutable");
+    void *(*array)(void *,int,const void *)=dlsym(library,"CFArrayCreateMutable");
     void *(*str)(void *,const char *,unsigned)=dlsym(library,"CFStringCreateWithCString");
-    void (*setnum)(void *,const void *,int64_t)=dlsym(library,"CFDictionarySetInt64");
+    int (*setnum)(void *,const void *,int64_t)=dlsym(library,"CFDictionarySetInt64");
     void (*setvalue)(void *,const void *,const void *)=dlsym(library,"CFDictionarySetValue");
     void (*append)(void *,const void *)=dlsym(library,"CFArrayAppendValue");
     void (*release)(const void *)=dlsym(library,"CFRelease");
-    long (*count)(const void *)=dlsym(library,"CFArrayGetCount");
-    void *(*at)(const void *,long)=dlsym(library,"CFArrayGetValueAtIndex");
+    int (*count)(const void *)=dlsym(library,"CFArrayGetCount");
+    void *(*at)(const void *,int)=dlsym(library,"CFArrayGetValueAtIndex");
     int64_t (*getnum)(void *,const void *,int *)=dlsym(library,"CFDictionaryGetInt64");
     void *kc=dlsym(library,"kCFLDictionaryKeyCallBacksCFLTypes"),*vc=dlsym(library,"kCFLDictionaryValueCallBacksCFLTypes");
     void *ac=dlsym(library,"kCFLArrayCallBacksCFLTypes");
@@ -230,7 +230,7 @@ int main(void)
     pthread_mutex_unlock(&mic_gate);assert(!pthread_join(mic_thread,NULL));assert(emissions==2);
     RTPJitterBufferFree(aac_jitter);owned_aac=NULL;free(aac_reference);
     puts("AAC_RX_OPUS_TX_PASS real native AAC PCM while Opus microphone emit is blocked");
-    assert(!RTPJitterBufferReset(jitter));
+    RTPJitterBufferReset(jitter);
     assert(!RTPJitterBufferRead(jitter,out,sizeof(out)));
     for(unsigned i=0;i<960;++i)assert(!out[i]);
     RTPJitterBufferFree(jitter);
@@ -240,7 +240,7 @@ int main(void)
     assert(RTPJitterBufferInit(jitter,48000,4,0));
     assert(cp_wireless_audio_receive(jitter,9000,au,n));
     assert(!RTPJitterBufferInit(jitter,48000,2,0));
-    assert(!RTPJitterBufferReset(jitter));
+    RTPJitterBufferReset(jitter);
     RTPJitterBufferFree(jitter);
     setenv("CARPLAY_DIO_OWNER_MODE","wired",1);
     assert(!cp_wireless_audio_asbd(format,asbd,&bits));

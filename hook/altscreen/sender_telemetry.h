@@ -18,13 +18,13 @@ static const char *const alt_sender_fields[ALT_SENDER_FIELDS] = {
 };
 
 typedef struct {
-    void *(*data_create)(void *, const uint8_t *, long);
-    void *(*plist_create)(void *, void *, unsigned long, long *, void **);
+    void *(*data_create)(void *, const uint8_t *, int);
+    void *(*plist_create)(void *, void *, uint32_t, int *, void **);
     void *(*string_create)(void *, const char *, unsigned);
     void *(*dict_get)(void *, const void *);
-    unsigned long (*type_id)(const void *);
-    unsigned long (*dict_type)(void);
-    unsigned long (*number_type)(void);
+    uint32_t (*type_id)(const void *);
+    uint32_t (*dict_type)(void);
+    uint32_t (*number_type)(void);
     unsigned char (*is_float)(void *);
     unsigned char (*number_get)(void *, int, void *);
     void (*release)(void *);
@@ -85,7 +85,7 @@ static inline int alt_sender_parse(alt_sender_parser_t *p, const uint8_t *bytes,
     if (!p->data_create || !p->keys[ALT_SENDER_FIELDS - 1] ||
         size < 40 || size > ALT_SENDER_PLIST_MAX ||
         memcmp(bytes, "bplist00", 8)) return -1;
-    data = p->data_create(NULL, bytes, (long)size);
+    data = p->data_create(NULL, bytes, (int)size);
     if (!data) return -1;
     plist = p->plist_create(NULL, data, 0, NULL, &error);
     p->release(data);

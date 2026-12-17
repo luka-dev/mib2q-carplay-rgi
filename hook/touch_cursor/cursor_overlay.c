@@ -809,16 +809,17 @@ static bool open_screen_context(void) {
     }
     g_display = NULL;
     int count = 0;
-    screen_display_t displays[8];
-    memset(displays, 0, sizeof(displays));
+    void *raw_displays[8];
+    memset(raw_displays, 0, sizeof(raw_displays));
     if (g_scr.get_context_property_iv(g_ctx, SCREEN_PROPERTY_DISPLAY_COUNT, &count) == 0
             && count > 0 && count <= 8
-            && g_scr.get_context_property_pv(g_ctx, SCREEN_PROPERTY_DISPLAYS, (void **)displays) == 0) {
+            && g_scr.get_context_property_pv(g_ctx, SCREEN_PROPERTY_DISPLAYS, raw_displays) == 0) {
         for (int i = 0; i < count; i++) {
+            screen_display_t disp = (screen_display_t)raw_displays[i];
             int id = -1;
-            if (g_scr.get_display_property_iv(displays[i], SCREEN_PROPERTY_ID, &id) == 0
+            if (g_scr.get_display_property_iv(disp, SCREEN_PROPERTY_ID, &id) == 0
                     && id == CURSOR_DISPLAY_ID) {
-                g_display = displays[i];
+                g_display = disp;
                 break;
             }
         }
@@ -844,8 +845,10 @@ static bool open_managed_window(void) {
     }
     snprintf(idstr, sizeof(idstr), "%d", CURSOR_DISPLAYABLE_ID);
     if (g_scr.set_window_property_cv(g_win, SCREEN_PROPERTY_ID_STRING, (int)strlen(idstr), idstr) != 0) goto fail;
-    if (g_display
-            && g_scr.set_window_property_pv(g_win, SCREEN_PROPERTY_DISPLAY, (void **)&g_display) != 0) goto fail;
+    if (g_display) {
+        void *disp_prop = (void *)g_display;
+        if (g_scr.set_window_property_pv(g_win, SCREEN_PROPERTY_DISPLAY, &disp_prop) != 0) goto fail;
+    }
     if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_VISIBLE, &visible) != 0) goto fail;
     if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_FORMAT, &fmt) != 0) goto fail;
     if (g_scr.set_window_property_iv(g_win, SCREEN_PROPERTY_USAGE, &usage) != 0) goto fail;
@@ -920,18 +923,25 @@ static cursor_rect_t blit_sprite(uint8_t *pixels, int stride, int cx, int cy, in
 /* Draw (show == true) or clear the sprite in the next render buffer and post the
  * damaged rectangle.  Each of the two buffers remembers what was left in it. */
 static bool present_frame(bool show, int cx, int cy, int alpha) {
+    void *raw_buffers[2] = { NULL, NULL };
     screen_buffer_t buffers[2] = { NULL, NULL };
+    void *raw_pixels = NULL;
     uint8_t *pixels = NULL;
     int stride = 0;
     if (!g_win) return false;
-    if (g_scr.get_window_property_pv(g_win, SCREEN_PROPERTY_RENDER_BUFFERS, (void **)buffers) != 0
-            || buffers[0] == NULL
-            || g_scr.get_buffer_property_pv(buffers[0], SCREEN_PROPERTY_POINTER, (void **)&pixels) != 0
-            || pixels == NULL
+    if (g_scr.get_window_property_pv(g_win, SCREEN_PROPERTY_RENDER_BUFFERS, raw_buffers) != 0
+            || raw_buffers[0] == NULL) {
+        return false;
+    }
+    buffers[0] = (screen_buffer_t)raw_buffers[0];
+    buffers[1] = (screen_buffer_t)raw_buffers[1];
+    if (g_scr.get_buffer_property_pv(buffers[0], SCREEN_PROPERTY_POINTER, &raw_pixels) != 0
+            || raw_pixels == NULL
             || g_scr.get_buffer_property_iv(buffers[0], SCREEN_PROPERTY_STRIDE, &stride) != 0
             || stride < CURSOR_SCREEN_W * 4) {
         return false;
     }
+    pixels = (uint8_t *)raw_pixels;
 
     cursor_buf_slot_t *slot = NULL;
     for (int i = 0; i < 2; i++) {

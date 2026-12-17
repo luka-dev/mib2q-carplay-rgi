@@ -490,7 +490,7 @@ static int read_memory(void *ctx, uint32_t va, void *out, size_t size) {
     unsigned char *p = out;
     size_t done = 0;
     while (done < size) {
-        ssize_t n = pread(fd, p + done, size - done, (off_t)va + (off_t)done);
+        ssize_t n = pread64(fd, p + done, size - done, (off64_t)va + (off64_t)done);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return 0;
         done += (size_t)n;

@@ -837,21 +837,21 @@ int AirPlayReceiverSessionScreen_ProcessFrames(void *session, void *socket,
 #endif
 
 #ifdef MHI2Q_CAPTURE_SCREEN_AUDIO_QEMU
-int AirPlayReceiverSessionSetup(void *session,void *request,void **response,int flags)
+int AirPlayReceiverSessionSetup(void *session,void *request,void **response)
 {
-    typedef int (*fn)(void *,void *,void **,int);
+    typedef int (*fn)(void *,void *,void **);
     fn real=(fn)dlsym(RTLD_NEXT,"AirPlayReceiverSessionSetup");
     void *(*str)(void *,const char *,unsigned)=dlsym(RTLD_NEXT,"CFStringCreateWithCString");
     void *(*get)(const void *,const void *)=dlsym(RTLD_NEXT,"CFDictionaryGetValue");
-    long (*count)(const void *)=dlsym(RTLD_NEXT,"CFArrayGetCount");
-    void *(*at)(const void *,long)=dlsym(RTLD_NEXT,"CFArrayGetValueAtIndex");
+    int (*count)(const void *)=dlsym(RTLD_NEXT,"CFArrayGetCount");
+    void *(*at)(const void *,int)=dlsym(RTLD_NEXT,"CFArrayGetValueAtIndex");
     int64_t (*number)(const void *,const void *,int *)=dlsym(RTLD_NEXT,"CFDictionaryGetInt64");
     void (*release)(const void *)=dlsym(RTLD_NEXT,"CFRelease");
     if(str&&get&&count&&at&&number&&release){
         const char *names[]={"streams","type","audioFormat","framesPerPacket"};void *keys[4];
         for(unsigned j=0;j<4;++j)keys[j]=str(NULL,names[j],0x08000100);
-        void *streams=get(request,keys[0]);long n=streams?count(streams):0;
-        for(long i=0;i<n && i<8;++i){void *entry=at(streams,i);
+        void *streams=get(request,keys[0]);int n=streams?count(streams):0;
+        for(int i=0;i<n && i<8;++i){void *entry=at(streams,i);
             fprintf(stderr,"[audio-qemu] SETUP stream type=%lld format=%llx fpp=%lld\n",
                 (long long)number(entry,keys[1],NULL),(unsigned long long)number(entry,keys[2],NULL),
                 (long long)number(entry,keys[3],NULL));
@@ -867,16 +867,16 @@ int AirPlayReceiverSessionSetup(void *session,void *request,void **response,int 
         }
         for(unsigned j=0;j<4;++j)release(keys[j]);
     }
-    int result=real?real(session,request,response,flags):-1;
+    int result=real?real(session,request,response):-1;
     if(!result&&response&&*response&&str&&get&&count&&at&&number&&release){
         const char *names[]={"streams","type","dataPort","controlPort","audioBufferSize","audioLatency"};void *keys[6];
         for(unsigned j=0;j<6;++j)keys[j]=str(NULL,names[j],0x08000100);
-        void *streams=get(*response,keys[0]);long n=streams?count(streams):0;
-        for(long i=0;i<n&&i<8;++i){void *entry=at(streams,i);
+        void *streams=get(*response,keys[0]);int n=streams?count(streams):0;
+        for(int i=0;i<n&&i<8;++i){void *entry=at(streams,i);
 #ifdef MHI2Q_VPHONE_AUDIO_PERIPHERAL
             if(number(entry,keys[1],NULL)==102){
                 extern unsigned mhi2q_audio_peripheral_control_port(void);
-                void (*set)(void *,const void *,int64_t)=dlsym(RTLD_NEXT,"CFDictionarySetInt64");
+                int (*set)(void *,const void *,int64_t)=dlsym(RTLD_NEXT,"CFDictionarySetInt64");
                 unsigned port=mhi2q_audio_peripheral_control_port();
                 if(!set||!port)abort();
                 set(entry,keys[3],port);
@@ -1093,11 +1093,11 @@ static void trace_segv(int signo, siginfo_t *info, void *context)
 #ifdef MHI2Q_CAPTURE_UNICODE_DTOR_QEMU
 /* QEMU-only trace for the libutil destructor reached during screen-session
  * shutdown. The entry is imported by stock dio_manager through its PLT. */
-void mhi2q_trace_unicode8_d1(void *object)
+void *mhi2q_trace_unicode8_d1(void *object)
     __asm__("_ZN4util14UnicodeString8D1Ev");
-void mhi2q_trace_unicode8_d1(void *object)
+void *mhi2q_trace_unicode8_d1(void *object)
 {
-    typedef void (*destructor_fn)(void *);
+    typedef void *(*destructor_fn)(void *);
     static destructor_fn real;
     char line[160];
     int length;
@@ -1110,7 +1110,7 @@ void mhi2q_trace_unicode8_d1(void *object)
         object, __builtin_return_address(0), flags, backing);
     if (length > 0 && (size_t)length < sizeof(line))
         (void)write(2, line, (size_t)length);
-    if (real) real(object);
+    return real ? real(object) : object;
 }
 #endif
 
@@ -1758,9 +1758,9 @@ int HIDRegisterDevice(void *device)
  * and carries a UnicodeString8 pointer at +4 (0x15a8d4, 0x15a984). */
 static int seed_qemu_bluetooth_id(uintptr_t manager)
 {
-    typedef void (*us8_ctor_fn)(void *, const char *, int, unsigned int,
-                                int, unsigned int *);
-    typedef void (*us8_dtor_fn)(void *);
+    typedef void *(*us8_ctor_fn)(void *, const char *, int, unsigned int,
+                                 int, unsigned int *);
+    typedef void *(*us8_dtor_fn)(void *);
     struct source_entry { uint32_t tag; void *value; uint32_t reserved; };
     struct source_list { uint32_t count; struct source_entry *entries; };
     struct source_outer { uint32_t count; struct source_list *lists; };
@@ -2045,7 +2045,8 @@ MHI2Q_BRIDGE_EXPORT int CFObjectSetPropertyCString(void *object, void *queue, vo
         CAPTURE_TRACE("[dio-capture] interfaceName carplay0 -> "
                       MHI2Q_CAPTURE_INTERFACE_NAME "\n");
     return real(object, queue, setter, flags, property, qualifier,
-                substitute ? MHI2Q_CAPTURE_INTERFACE_NAME : value, length);
+                substitute ? MHI2Q_CAPTURE_INTERFACE_NAME : value,
+                substitute ? SIZE_MAX : length);
 }
 #endif
 

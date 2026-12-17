@@ -60,17 +60,18 @@
 
 typedef int32_t (*cinemo_create_t)(void **);
 typedef int32_t (*cinemo_init_t)(void *, void *, void *, const void *, const void *);
-typedef int32_t (*cinemo_write_t)(void *, const void *, uint32_t, int32_t, int64_t, int32_t);
-typedef int32_t (*cinemo_simple_t)(void *);
+typedef int32_t  (*cinemo_write_t)(void *, const void *, uint32_t, uint32_t, int64_t, uint32_t);
+typedef int32_t  (*cinemo_simple_t)(void *);
+typedef uint32_t (*cinemo_release_t)(void *);
 
 static struct {
     int resolved;
-    cinemo_create_t create;
-    cinemo_init_t   initialize;
-    cinemo_write_t  write;
-    cinemo_simple_t drain;
-    cinemo_simple_t flush;
-    cinemo_simple_t release;
+    cinemo_create_t  create;
+    cinemo_init_t    initialize;
+    cinemo_write_t   write;
+    cinemo_simple_t  drain;
+    cinemo_simple_t  flush;
+    cinemo_release_t release;
 } g_cinemo;
 
 struct spa_aac_decoder {
@@ -139,7 +140,7 @@ static void aac_resolve_once(void)
     g_cinemo.write     = (cinemo_write_t) dlsym(RTLD_DEFAULT, "ICinemoAudioCodec_Write");
     g_cinemo.drain     = (cinemo_simple_t)dlsym(RTLD_DEFAULT, "ICinemoAudioCodec_Drain");
     g_cinemo.flush     = (cinemo_simple_t)dlsym(RTLD_DEFAULT, "ICinemoAudioCodec_Flush");
-    g_cinemo.release   = (cinemo_simple_t)dlsym(RTLD_DEFAULT, "ICinemoAudioCodec_Release");
+    g_cinemo.release   = (cinemo_release_t)dlsym(RTLD_DEFAULT, "ICinemoAudioCodec_Release");
     if (!g_cinemo.create || !g_cinemo.initialize || !g_cinemo.write || !g_cinemo.release) {
         g_cinemo.create = 0;
     }
@@ -152,7 +153,12 @@ static int aac_resolve(void)
 }
 
 static void cmt_set32(uint8_t *m, size_t off, uint32_t v) { memcpy(m + off, &v, 4); }
-static void cmt_setp(uint8_t *m, size_t off, const void *p) { memcpy(m + off, &p, sizeof(p)); }
+/* CinemoMediaType is a 32-bit ILP32 ARMv7 layout (pointer field is 4 bytes). */
+static void cmt_setp(uint8_t *m, size_t off, const void *p)
+{
+    uint32_t addr = (uint32_t)(uintptr_t)p;
+    memcpy(m + off, &addr, 4);
+}
 static uint32_t cmt_get32(const uint8_t *m, size_t off)
 {
     uint32_t v; memcpy(&v, m + off, 4); return v;
@@ -239,7 +245,8 @@ static int spa_aac_create(const uint8_t *cookie, size_t cookieLength,
 {
     static const uint32_t kRates[16] = { 96000, 88200, 64000, 48000, 44100, 32000, 24000,
                                          22050, 16000, 12000, 11025, 8000, 7350, 0, 0, 0 };
-    uint8_t input[CMT_SIZE], output[CMT_SIZE];
+    uint8_t input[CMT_SIZE] __attribute__((aligned(8)));
+    uint8_t output[CMT_SIZE] __attribute__((aligned(8)));
     struct spa_aac_decoder *d;
     uint32_t aot, freqIndex, chanConfig;
     int32_t rc;

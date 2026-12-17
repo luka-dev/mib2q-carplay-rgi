@@ -385,7 +385,7 @@ static void t_rel(void *p)
         }
     }
 }
-static void *t_dictm(void *a, long cap, const void *kcb, const void *vcb)
+static void *t_dictm(void *a, int cap, const void *kcb, const void *vcb)
 {
     unsigned idx;
     (void)a; (void)cap; (void)kcb; (void)vcb;
@@ -396,7 +396,7 @@ static void *t_dictm(void *a, long cap, const void *kcb, const void *vcb)
     __atomic_fetch_add(&g_live_dicts, 1, __ATOMIC_RELEASE);
     return &g_dicts[idx];
 }
-static void *t_arrm(void *a, long cap, const void *cb)
+static void *t_arrm(void *a, int cap, const void *cb)
 {
     unsigned idx;
     (void)a; (void)cap; (void)cb;
@@ -406,18 +406,18 @@ static void *t_arrm(void *a, long cap, const void *cb)
     __atomic_store_n(&g_arrs[idx].refcnt, 1, __ATOMIC_RELEASE);
     return &g_arrs[idx];
 }
-static long t_arrcount(void *a) { return ((const mock_arr_t *)a)->count; }
-static void *t_arridx(void *a, long i)
+static int t_arrcount(void *a) { return ((const mock_arr_t *)a)->count; }
+static void *t_arridx(void *a, int i)
 {
     const mock_arr_t *arr = (const mock_arr_t *)a;
     assert(i >= 0 && i < arr->count);
     return (void *)(uintptr_t)arr->items[i];
 }
-static int t_arrappc(void *a, const char *s, int len)
+static int t_arrappc(void *a, const char *s, size_t len)
 {
     mock_arr_t *arr = (mock_arr_t *)a;
     int fail;
-    (void)len;
+    assert(len == SIZE_MAX);
     pthread_mutex_lock(&g_rec_lock);
     fail = (g_arrappc_calls++ == g_fail_arrappc_at);
     pthread_mutex_unlock(&g_rec_lock);
@@ -444,7 +444,7 @@ static void *t_getval(void *d, const void *k)
     if (k && !strcmp((const char *)k, "uuid")) return (void *)(uintptr_t)"main-uuid";
     return NULL;
 }
-static void *t_copydisp(void *arg, int *err)
+static void *t_copydisp(void *arg, int32_t *err)
 {
     mock_dict_t *d = (mock_dict_t *)t_dictm(NULL, 0, NULL, NULL);
     (void)arg;
@@ -561,12 +561,12 @@ static void *trylock_advert_probe(void *arg)
     if (rc == 0) pthread_mutex_unlock(&advert_lock);
     return NULL;
 }
-static int64_t t_geti(void *d, const void *k, void *err)
+static int64_t t_geti(void *d, const void *k, int32_t *err)
 {
     int is_night = (k && !strcmp((const char *)k, "nightMode"));
     int probe, val;
     (void)d;
-    if (err) *(int *)err = is_night ? 0 : -1;
+    if (err) *err = is_night ? 0 : -1;
     pthread_mutex_lock(&g_rec_lock);
     probe = is_night && g_check_advert_lock_on_geti64;
     val = g_info_night;
@@ -582,10 +582,10 @@ static int64_t t_geti(void *d, const void *k, void *err)
     }
     return val;
 }
-static int64_t t_geti_val(void *v, void *err)
+static int64_t t_geti_val(void *v, int32_t *err)
 {
     (void)v;
-    if (err) *(int *)err = 0;
+    if (err) *err = 0;
     return 0;
 }
 static int t_sendcmd(void *session, void *cmd, void *completion, void *ctx)
@@ -799,6 +799,9 @@ static void test_cluster_dict_and_modernize(void)
     cf_arrappc = NULL;
     d = build_cluster_dict(1, 1);
     assert(d != NULL);
+    assert(g_cluster_props != NULL && g_cluster_props->count == 2);
+    assert(!strcmp((const char *)g_cluster_props->items[0], "Instrument Cluster"));
+    assert(!strcmp((const char *)g_cluster_props->items[1], "showsInstruments"));
     t_rel(d);
     rc_c = get_rec(&g_rec_corner); rc_n = get_rec(&g_rec_night); rc_l = get_rec(&g_rec_limited);
     assert(get_i64_bool_calls() == 0);

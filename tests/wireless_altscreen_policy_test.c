@@ -2,7 +2,7 @@
 #include "../hook/altscreen/altscreen_hook.c"
 #include <assert.h>
 static int stock_display_calls, mutations;
-static void *no_display(void *s,void *err) { (void)s;(void)err;++stock_display_calls;return NULL; }
+static void *no_display(void *s,int32_t *err) { (void)s;(void)err;++stock_display_calls;return NULL; }
 static void *test_string(void *a,const char *s,unsigned enc) { (void)a;(void)enc;return (void *)s; }
 static void test_release(void *p) { (void)p; }
 static void *test_get(void *d,const void *k) { (void)d;return !strcmp(k,"features")?(void *)1:NULL; }

@@ -8,6 +8,7 @@
 #include "cluster_surface.h"
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -158,15 +159,15 @@ int cluster_surface_lost(cluster_surface_t *s) {
 
 int cluster_surface_recreate(cluster_surface_t *s) {
     struct timespec now;
-    long dms;
+    int64_t dms;
 
     if (!s) return -1;
 
     /* Backoff: at most one recreate per 100 ms (avoid tit-for-tat flapping). */
     clock_gettime(CLOCK_MONOTONIC, &now);
-    dms = (long)(now.tv_sec - s->last_recreate.tv_sec) * 1000
-        + (long)(now.tv_nsec - s->last_recreate.tv_nsec) / 1000000;
-    if (s->last_recreate.tv_sec != 0 && dms < 100) return -1;
+    dms = ((int64_t)now.tv_sec - (int64_t)s->last_recreate.tv_sec) * INT64_C(1000)
+        + ((int64_t)now.tv_nsec - (int64_t)s->last_recreate.tv_nsec) / INT64_C(1000000);
+    if (s->last_recreate.tv_sec != 0 && dms >= 0 && dms < 100) return -1;
     s->last_recreate = now;
 
     if (s->win) { screen_destroy_window(s->win); s->win = NULL; }
