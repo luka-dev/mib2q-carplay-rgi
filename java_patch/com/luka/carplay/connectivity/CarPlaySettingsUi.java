@@ -295,7 +295,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
-    private static final int INTERNAL_ID_SEC_CONTROLS     = 2509933;
+    /* 2509933 reserved (formerly Controls header, split into Touchpad + Buttons). */
     private static final int INTERNAL_ID_SEC_TOUCHPAD     = 2509934;
     private static final int INTERNAL_ID_SEC_BUTTONS      = 2509935;
 

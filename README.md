@@ -360,6 +360,7 @@ Both settings require an external amplifier and active audio processing. [Sound 
 | **Maps on Cluster** — On / Off | Shows or hides the CarPlay map. Reconnect the iPhone if the map was unavailable when the session started. |
 | **Maneuver Cards Position** — Left / Center / Right | Moves the phone's turn cards and ETA on the cluster map live. Available with **Maps on Cluster**. |
 | **Apple Maps View** — Complementary / Synchronized | Shows route overview on one screen and detailed view on the other (**Complementary**, default), or detailed view on both screens (**Synchronized**). Applies on the next CarPlay session. Available with **Maps on Cluster**. |
+| **Cluster Scale** — Standard (1440x542) / Medium (1792x672) / Compact (1920x720) | Renders the cluster map at higher resolution and downscales onto the 1440x542 panel with an 8-tap RGSS + CAS shader for more map area. Applies on the next CarPlay session. Available with **Maps on Cluster**. |
 | **Route Guidance** — On / Off | Shows or hides the car's turn arrows in the cluster and HUD immediately. |
 | **Map Cards during Guidance** — Hidden / Shown | Shows or hides the phone's turn cards alongside the car's own arrows. Available with **Maps on Cluster** and **Route Guidance**. |
 | **Guidance Maneuver Preview** — Always next maneuver / Follow road when far / Hidden | Controls whether distant turns show immediately, as a straight-ahead arrow, or stay hidden until near (status bar text and left steering-wheel roller keep working). Available with **Route Guidance**. |

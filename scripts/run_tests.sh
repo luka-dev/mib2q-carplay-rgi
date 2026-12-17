@@ -279,6 +279,11 @@ printf '%-32s ' alt_receiver_io_test
 cc -std=gnu99 -O2 -Wall -Wextra -Werror tests/alt_receiver_io_test.c -lpthread -o "$OUT/alt_receiver_io"
 "$OUT/alt_receiver_io"
 
+printf '%-32s ' h264_sps_test
+cc -std=gnu99 -O1 -Wall -Wextra -Werror -Ialtscreen_render \
+    tests/h264_sps_test.c -o "$OUT/h264_sps"
+"$OUT/h264_sps"
+
 printf '%-32s ' altscreen_sink_test
 cc -std=gnu99 -O1 -Wall -Wextra -Werror \
     -Wno-unused-parameter -Wno-unused-variable -Wno-sign-compare \
