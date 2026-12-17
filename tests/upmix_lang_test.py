@@ -140,9 +140,11 @@ for old_end in (1525, 1567, 1579, 1583, 1585, 1589, 1591):
     open(z, "wb").write(ldzip.zip_write(names, meta, raw))
     assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once
 
-# MicroPython compatibility guard: bytearray does not support item/slice deletion (del x[...])
+# MicroPython compatibility guard: pure ASCII and no bytearray subscript deletion (del x[...])
 for _script in ("upmix_lang.py", "ldzip.py"):
-    _tree = ast.parse(open(os.path.join(here, "..", "deploy", "lang", _script), "r", encoding="utf-8").read())
+    _src = open(os.path.join(here, "..", "deploy", "lang", _script), "r", encoding="utf-8").read()
+    _src.encode("ascii")
+    _tree = ast.parse(_src)
     for _node in ast.walk(_tree):
         if isinstance(_node, ast.Delete):
             for _tgt in _node.targets:
@@ -167,7 +169,20 @@ for old_end in (1008, 1009, 1041):
     open(z, "wb").write(ldzip.zip_write(names, meta, raw))
     assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once
 
-# older install with another mod's text in slot 1008 or slot 1010: not overwritten
+# upgrade from older 53-slot Tone install with outdated hint wording in 1011..1052:
+# slot 1010 holds our localized "General" anchor, so in-place update succeeds
+names, meta, raw = ldzip.zip_read(once)
+k = "resources/HMIToneEvoHigh/strings_ru_RU.data"
+s, fl = ldzip.d_unpack(raw[k])
+old_s = list(s)
+old_s[1011] = "Old SoundProcessingMenu wording"
+old_s[1020] = "Old Surround label"
+body = ldzip.d_pack(old_s, fl)
+raw[k] = body; meta[k] = (0, ldzip.crc32(body), len(body))
+open(z, "wb").write(ldzip.zip_write(names, meta, raw))
+assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once
+
+# older install with another mod's text in slot 1008 or slot 1010 (or 1011 with empty 1010): not overwritten
 for bad_slot in (1008, 1010):
     names, meta, raw = ldzip.zip_read(once)
     k = "resources/HMIToneEvoHigh/strings_ru_RU.data"
@@ -179,6 +194,16 @@ for bad_slot in (1008, 1010):
     open(z, "wb").write(ldzip.zip_write(names, meta, raw))
     assert upmix_lang.patch(z) == 1 and strings(z, k)[0][bad_slot] == "Other mod"
 
+names, meta, raw = ldzip.zip_read(once)
+k = "resources/HMIToneEvoHigh/strings_ru_RU.data"
+s, fl = ldzip.d_unpack(raw[k])
+s2 = list(s[:1010]) + ["", "Other mod"]
+fl2 = bytearray(fl[:1010]) + bytearray([0, 8])
+body = ldzip.d_pack(s2, fl2)
+raw[k] = body; meta[k] = (0, ldzip.crc32(body), len(body))
+open(z, "wb").write(ldzip.zip_write(names, meta, raw))
+assert upmix_lang.patch(z) == 1 and strings(z, k)[0][1011] == "Other mod"
+
 # someone else's text in slot 1000: that locale is skipped, the run reports it
 names, meta, raw = ldzip.zip_read(once)
 k = "resources/HMIToneEvoHigh/strings_xx_XX.data"
@@ -186,5 +211,44 @@ s, fl = ldzip.d_unpack(raw[k]); s[1000] = "Other mod"; body = ldzip.d_pack(s, fl
 raw[k] = body; meta[k] = (0, ldzip.crc32(body), len(body))
 open(z, "wb").write(ldzip.zip_write(names, meta, raw))
 assert upmix_lang.patch(z) == 1 and strings(z, k)[0][1000] == "Other mod"
+
+# Optional Infoline pixel-width guard when AudiTypeDisplayHigh font + Pillow are present
+_audi_font_path = "/mnt/shared/AUDI_2/Tools/kzb-repalyer/runtime/fonts/AudiTypeDisplayHigh-Normal_13.ttf"
+if os.path.exists(_audi_font_path):
+    try:
+        from PIL import ImageFont
+    except ImportError:
+        ImageFont = None
+    if ImageFont is not None:
+        _af = ImageFont.truetype(_audi_font_path, 23)
+        _cm_1line = [2, 7, 9, 14, 16, 20, 24, 26, 28, 30, 34, 46, 48, 54, 64, 66, 67, 68, 70, 71, 72, 74, 76, 77, 78, 82, 88, 95]
+        _sp_1line = [1, 3, 5, 7, 9, 11, 12, 14, 16, 17, 19, 21, 29, 30, 32, 34, 36, 37, 42]
+        for _loc in upmix_lang.CM_TEXTS:
+            if _loc in ("ar", "ja", "zh", "zh_HK"):
+                continue
+            _cm = upmix_lang.cm_texts(_loc)
+            for _i in _cm_1line:
+                _w = _af.getlength(_cm[_i])
+                assert _w <= 755.0, f"CM[{_i}] {_loc} exceeds 1-line safe width ({_w:.1f}px > 755px): {_cm[_i]}"
+            # CM[40] is a deliberate 2-line hint; ensure it never risks 3 lines (safe 755px per line)
+            _words = _cm[40].split(" ")
+            _lines, _cur = [], ""
+            for _wd in _words:
+                _cand = (_cur + " " + _wd) if _cur else _wd
+                if _cur and _af.getlength(_cand) > 755.0:
+                    _lines.append(_cur); _cur = _wd
+                else:
+                    _cur = _cand
+            if _cur:
+                _lines.append(_cur)
+            assert len(_lines) <= 2, f"CM[40] {_loc} wraps past 2 lines: {_lines}"
+            if len(_lines) == 2:
+                assert _af.getlength(_lines[1]) <= 650.0, f"CM[40] {_loc} L2 too close to overflow: {_lines[1]}"
+            _surr_w = _af.getlength(upmix_lang.SURROUND_EXTRAS[_loc][1])
+            assert _surr_w <= 545.0, f"SURROUND_EXTRAS[1] {_loc} exceeds 1-line safe width ({_surr_w:.1f}px > 545px)"
+            _sp = upmix_lang.SOUND_PROC_TEXTS[_loc]
+            for _i in _sp_1line:
+                _w = _af.getlength(_sp[_i])
+                assert _w <= 545.0, f"SP[{_i}] {_loc} exceeds 1-line safe width ({_w:.1f}px > 545px): {_sp[_i]}"
 
 print("upmix_lang_test: Tone 1000..1052, Connectivity 1500..1595, uk/ua alias, 25 langs, upgrades, foreign-slot protection PASS")
