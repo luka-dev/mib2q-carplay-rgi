@@ -1095,8 +1095,9 @@ static int _UseScreenBuffers(ScreenSink *me, OMX_U32 count) {
                 || ((unsigned int)pd.nBufferSize > capacity
                     && (unsigned int)pd.nBufferSize - capacity > 64u)) {
             fprintf(stderr,
-                    "altscreen_render[qnx]: source buffer %u too small ptr=%p capacity=%u OMX=%u\n",
-                    (unsigned)i, vaddr, capacity, (unsigned)pd.nBufferSize);
+                    "altscreen_render[qnx]: source buffer %u too small ptr=%p capacity=%u OMX=%u stride=%d slice=%u\n",
+                    (unsigned)i, vaddr, capacity, (unsigned)pd.nBufferSize,
+                    (int)pd.format.video.nStride, (unsigned)pd.format.video.nSliceHeight);
             goto fail;
         }
         if (i == 0 && capacity < (unsigned int)pd.nBufferSize)
@@ -1323,7 +1324,18 @@ static int _StartDecoder(ScreenSink *me) {
     uint64_t begin = _NowMs(), sourcesReady;
     fprintf(stderr, "altscreen_render[qnx]: decoder start begin at %llu ms (present=%d)\n",
             (unsigned long long)begin, me->present != NULL);
-    if (me->present) {
+    /* Rebuild persistent presenter on source geometry change BEFORE starting
+     * PRISM and waiting settleMs, so DisplayManager adopts the new plane 99
+     * once without pulsing LOADER_READY -> VIDEO_OFF -> LOADER_READY mid-settle. */
+    if (me->present && me->presentOutCount != 0 &&
+        (me->presentSrcWidth != me->width || me->presentSrcHeight != me->height)) {
+        fprintf(stderr,
+                "altscreen_render[qnx]: source geometry changed %dx%d -> %dx%d; rebuilding presenter before settle\n",
+                (int)me->presentSrcWidth, (int)me->presentSrcHeight,
+                (int)me->width, (int)me->height);
+        _DestroyPresent(me);
+        if (_CreateEarlyPresent(me) != 0) goto fail;
+    } else if (me->present) {
         pthread_mutex_lock(&me->lock);
         wasLoaderReady = me->loaderReady;
         pthread_mutex_unlock(&me->lock);
@@ -1657,18 +1669,20 @@ int av_sink_frame(const uint8_t *annexb, uint32_t len, uint64_t received_ms) {
                 }
                 g_ss.width = spsW;
                 g_ss.height = spsH;
+            } else {
+                fprintf(stderr,
+                        "altscreen_render[qnx]: WARN SPS parse failed on config (%u bytes); keeping %dx%d\n",
+                        (unsigned)len, (int)g_ss.width, (int)g_ss.height);
             }
         }
-    } else if (!g_ss.started && (nalFlags & NAL_PARAMETER_SET)) {
+    } else if (g_ss.started && (nalFlags & NAL_PARAMETER_SET)) {
         int spsW = 0, spsH = 0;
-        if (h264_sps_parse_annexb(annexb, len, &spsW, &spsH) == 0) {
-            if (g_ss.width != spsW || g_ss.height != spsH) {
-                fprintf(stderr,
-                        "altscreen_render[qnx]: in-band SPS geometry %dx%d (panel output %dx%d)\n",
-                        spsW, spsH, (int)g_ss.outWidth, (int)g_ss.outHeight);
-            }
-            g_ss.width = spsW;
-            g_ss.height = spsH;
+        if (h264_sps_parse_annexb(annexb, len, &spsW, &spsH) == 0 &&
+            (spsW != g_ss.width || spsH != g_ss.height)) {
+            fprintf(stderr,
+                    "altscreen_render[qnx]: in-band SPS geometry changed %dx%d -> %dx%d; require fresh decoder/IDR\n",
+                    (int)g_ss.width, (int)g_ss.height, spsW, spsH);
+            return -1;
         }
     }
     _RecoverPresentationIfNeeded(&g_ss);
@@ -1689,6 +1703,7 @@ int av_sink_frame(const uint8_t *annexb, uint32_t len, uint64_t received_ms) {
         unsigned gate_deaths = 0;
         unsigned long long gate_retry = 0;
         int gate;
+        if (g_ss.configLen == 0) return -1;
         /* FAIL-SAFE: a repeatedly-failing decoder start must NOT loop — each failed OMX GetHandle can
          * hold a hardware decoder slot, and starving the pool made dio's own decoder fail
          * (kBadReferenceErr) → CarPlay crash-loop.  Cap at 3 attempts, then go idle (black, but the

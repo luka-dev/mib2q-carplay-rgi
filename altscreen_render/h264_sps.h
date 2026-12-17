@@ -25,7 +25,7 @@ static uint32_t h264_bs_read_bits(h264_bs_t *bs, unsigned n) {
     uint32_t val = 0;
     unsigned i;
     if (bs->err || n > 32u) { bs->err = 1; return 0; }
-    if (bs->bitpos + n > bs->len * 8u) { bs->err = 1; return 0; }
+    if (bs->len > SIZE_MAX / 8u || n > bs->len * 8u - bs->bitpos) { bs->err = 1; return 0; }
     for (i = 0; i < n; ++i) {
         size_t pos = bs->bitpos++;
         val = (val << 1) | ((uint32_t)(bs->buf[pos >> 3] >> (7u - (pos & 7u))) & 1u);
@@ -43,6 +43,7 @@ static uint32_t h264_bs_read_ue(h264_bs_t *bs) {
     if (bs->err || zeros >= 31u) { bs->err = 1; return 0; }
     if (zeros == 0u) return 0u;
     suffix = h264_bs_read_bits(bs, zeros);
+    if (bs->err) return 0;
     return ((1u << zeros) - 1u) + suffix;
 }
 
@@ -130,7 +131,7 @@ static int h264_parse_sps_rbsp(const uint8_t *rbsp, size_t len,
         (void)h264_bs_read_se(&bs);
         (void)h264_bs_read_se(&bs);
         cycle_len = h264_bs_read_ue(&bs);
-        if (cycle_len > 256u) return -1;
+        if (cycle_len > 255u) return -1;
         for (i = 0; i < cycle_len && !bs.err; ++i)
             (void)h264_bs_read_se(&bs);
     } else if (poc_type != 2u) {
@@ -159,6 +160,8 @@ static int h264_parse_sps_rbsp(const uint8_t *rbsp, size_t len,
 
     coded_w = (pic_w_mbs + 1u) * 16u;
     coded_h = (2u - frame_mbs_only) * (pic_h_map + 1u) * 16u;
+    /* APQ8064 AVC decoder ceiling applies to coded MB dimensions, not just cropped visible. */
+    if (coded_w > 1920u || coded_h > 1088u) return -1;
 
     /* ITU-T H.264 Table 6-1 & Section 7.4.2.1.1 crop units */
     if (separate_colour_plane || chroma_format_idc == 0u) {
@@ -219,21 +222,23 @@ static int h264_sps_parse_annexb(const uint8_t *data, size_t len,
             }
             ++i;
         }
-        if (nal_start < nal_end && (data[nal_start] & 0x1fu) == 7u) {
+        if (nal_start < nal_end && (data[nal_start] & 0x9fu) == 7u &&
+            (data[nal_start] & 0x60u) != 0u) {
             uint8_t rbsp[512];
             size_t rbsp_len = 0;
             size_t p;
             unsigned zeros = 0;
             for (p = nal_start + 1u; p < nal_end && rbsp_len < sizeof(rbsp); ++p) {
                 uint8_t b = data[p];
-                if (zeros >= 2u && b == 3u) {
+                if (zeros >= 2u && b == 3u && p + 1u < nal_end && data[p + 1u] <= 3u) {
                     zeros = 0;
                     continue; /* emulation_prevention_three_byte */
                 }
                 rbsp[rbsp_len++] = b;
                 zeros = (b == 0u) ? (zeros + 1u) : 0u;
             }
-            return h264_parse_sps_rbsp(rbsp, rbsp_len, width_out, height_out);
+            if (h264_parse_sps_rbsp(rbsp, rbsp_len, width_out, height_out) == 0)
+                return 0;
         }
     }
     return -1;

@@ -82,7 +82,25 @@ int main(void) {
         check_sps(sps_high_scaling_1792x672, sizeof(sps_high_scaling_1792x672), 1792, 672);
     }
 
-    /* Truncated / non-SPS / overflow-wrap / bad delta_scale / empty buffers must fail cleanly. */
+    /* EPB 00 00 03 *before* width/height/crop (poc_type=1 offset) -> 1440x542. */
+    {
+        static const uint8_t sps_early_epb_1440x542[] = {
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x28, 0xd0, 0x00, 0x00, 0x03,
+            0x01, 0x00, 0x00, 0x03, 0x00, 0x68, 0x05, 0xa0, 0x45, 0xfa, 0x40
+        };
+        check_sps(sps_early_epb_1440x542, sizeof(sps_early_epb_1440x542), 1440, 542);
+    }
+
+    /* Corrupt/truncated first SPS NAL is skipped if a valid SPS NAL follows. */
+    {
+        uint8_t two[128];
+        static const uint8_t bad_sps[] = { 0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00 };
+        memcpy(two, bad_sps, sizeof(bad_sps));
+        memcpy(two + sizeof(bad_sps), sps_high_1792x672, sizeof(sps_high_1792x672));
+        check_sps(two, sizeof(bad_sps) + sizeof(sps_high_1792x672), 1792, 672);
+    }
+
+    /* Truncated / non-SPS / overflow-wrap / oversized-coded / bad header / cycle_len / empty. */
     {
         static const uint8_t pps_only[] = { 0x00, 0x00, 0x00, 0x01, 0x68, 0xeb, 0xe3 };
         static const uint8_t sps_crop_wrap[] = {
@@ -93,15 +111,32 @@ int main(void) {
         static const uint8_t sps_bad_delta_scale[] = {
             0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x20, 0xad, 0x80, 0x64, 0x60
         };
+        /* Coded 2048x720 cropped down to visible 1920x720 must fail APQ8064 coded ceiling. */
+        static const uint8_t sps_coded_2048[] = {
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x28, 0xf4, 0x01, 0x00, 0x0b,
+            0x7c, 0x08, 0x3a
+        };
+        /* num_ref_frames_in_pic_order_cnt_cycle == 256 (H.264 max is 255). */
+        static const uint8_t sps_cycle_256[] = {
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x28, 0xd3, 0x00, 0x80, 0xc0
+        };
+        uint8_t bad_hdr[sizeof(sps_high_1920x720)];
+        memcpy(bad_hdr, sps_high_1920x720, sizeof(bad_hdr));
         w = 123; h = 456;
         assert(h264_sps_parse_annexb(NULL, 0, &w, &h) == -1);
         assert(h264_sps_parse_annexb(pps_only, sizeof(pps_only), &w, &h) == -1);
         assert(h264_sps_parse_annexb(sps_high_1920x720, 8, &w, &h) == -1);
         assert(h264_sps_parse_annexb(sps_crop_wrap, sizeof(sps_crop_wrap), &w, &h) == -1);
         assert(h264_sps_parse_annexb(sps_bad_delta_scale, sizeof(sps_bad_delta_scale), &w, &h) == -1);
+        assert(h264_sps_parse_annexb(sps_coded_2048, sizeof(sps_coded_2048), &w, &h) == -1);
+        assert(h264_sps_parse_annexb(sps_cycle_256, sizeof(sps_cycle_256), &w, &h) == -1);
+        bad_hdr[4] = 0x87; /* forbidden_zero_bit = 1 */
+        assert(h264_sps_parse_annexb(bad_hdr, sizeof(bad_hdr), &w, &h) == -1);
+        bad_hdr[4] = 0x07; /* nal_ref_idc = 0 */
+        assert(h264_sps_parse_annexb(bad_hdr, sizeof(bad_hdr), &w, &h) == -1);
         assert(w == 123 && h == 456);
     }
 
-    printf("h264_sps_test: PASS (7 real/scaling SPS fixtures + 3-byte SC + wrap/malformed guards)\n");
+    printf("h264_sps_test: PASS (8 real/scaling/EPB SPS fixtures + fallback + coded/header/wrap guards)\n");
     return 0;
 }

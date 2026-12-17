@@ -105,6 +105,7 @@ def source_files():
             "scripts/test_altscreen_pacing.sh",
             "scripts/compare_altscreen_static.py",
             "scripts/run_tests.sh",
+            "tests/h264_sps_test.c",
             "tests/test_altscreen_validation_report.py",
         ]
     )

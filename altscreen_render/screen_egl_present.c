@@ -370,6 +370,7 @@ fail_cleanup:
         glDeleteProgram(p->ds_program);
         p->ds_program = 0;
     }
+    for (int e = 0; e < 32 && glGetError() != GL_NO_ERROR; ++e) {}
     return -1;
 }
 
@@ -743,6 +744,7 @@ static int ep_init_egl(screen_egl_present_t *p) {
     t_yuv = ep_monotonic_ns();
     if (ep_make_loader_program(p) != 0) return -1;
     t_prism = ep_monotonic_ns();
+    for (int e = 0; e < 32 && glGetError() != GL_NO_ERROR; ++e) {}
     if (ep_make_loader_textures(p) != 0) return -1;
     if (ep_make_transition(p) != 0)
         fprintf(stderr,"altscreen_render[loader]: flight unavailable; direct-video fallback\n");

@@ -131,6 +131,8 @@ static void           *g_advert_suggest_urls;
 static int             g_advert_ready;
 static int             g_advert_published;
 static int             g_advert_zone_mode;
+static int             g_advert_map_view;
+static int             g_advert_scale;
 static uint32_t        g_advert_sequence;
 /* Seeded from stock /info's nightMode, then updated by the
  * dio->libairplay AirPlayReceiverSessionSetNightMode boundary call.  The /info
@@ -445,7 +447,7 @@ enum {
 
 #define BALANCED_W                1792
 #define BALANCED_H                 672
-#define BALANCED_FULL_SAFE_X       412
+#define BALANCED_FULL_SAFE_X       410
 #define BALANCED_FULL_SAFE_Y       108
 #define BALANCED_FULL_SAFE_W       972
 #define BALANCED_FULL_SAFE_H       364
@@ -472,8 +474,18 @@ typedef char alt_hires_safe_centres_differ[
      2 * COMPACT_SMALL_SAFE_X    + COMPACT_SMALL_SAFE_W    != 2 * COMPACT_FULL_SAFE_X  + COMPACT_FULL_SAFE_W &&
      BALANCED_FULL_SAFE_X + BALANCED_FULL_SAFE_W <= BALANCED_W &&
      BALANCED_FULL_SAFE_Y + BALANCED_FULL_SAFE_H <= BALANCED_H &&
+     BALANCED_SMALL_SAFE_X + BALANCED_SMALL_SAFE_W <= BALANCED_W &&
+     BALANCED_CLASSIC_SAFE_X + BALANCED_CLASSIC_SAFE_W <= BALANCED_W &&
      COMPACT_FULL_SAFE_X  + COMPACT_FULL_SAFE_W  <= COMPACT_W &&
-     COMPACT_FULL_SAFE_Y  + COMPACT_FULL_SAFE_H  <= COMPACT_H) ? 1 : -1];
+     COMPACT_FULL_SAFE_Y  + COMPACT_FULL_SAFE_H  <= COMPACT_H &&
+     COMPACT_SMALL_SAFE_X + COMPACT_SMALL_SAFE_W <= COMPACT_W &&
+     COMPACT_CLASSIC_SAFE_X + COMPACT_CLASSIC_SAFE_W <= COMPACT_W &&
+     ((BALANCED_W | BALANCED_H | BALANCED_FULL_SAFE_X | BALANCED_FULL_SAFE_Y |
+       BALANCED_FULL_SAFE_W | BALANCED_FULL_SAFE_H | BALANCED_SMALL_SAFE_X |
+       BALANCED_SMALL_SAFE_W | BALANCED_CLASSIC_SAFE_X | BALANCED_CLASSIC_SAFE_W |
+       COMPACT_W | COMPACT_H | COMPACT_FULL_SAFE_X | COMPACT_FULL_SAFE_Y |
+       COMPACT_FULL_SAFE_W | COMPACT_FULL_SAFE_H | COMPACT_SMALL_SAFE_X |
+       COMPACT_SMALL_SAFE_W | COMPACT_CLASSIC_SAFE_X | COMPACT_CLASSIC_SAFE_W) & 1) == 0) ? 1 : -1];
 
 typedef struct {
     int w, h;
@@ -621,17 +633,16 @@ static int alt_cluster_max_fps(void)
 static int alt_map_view_get(void);
 static int alt_scale_get(void);
 
-static const alt_cluster_geom_t *alt_active_geom(void)
+static const alt_cluster_geom_t *alt_geom_for_scale(int s)
 {
-    int s = alt_scale_get();
     if (s < ALT_SCALE_STANDARD || s > ALT_SCALE_COMPACT)
         s = ALT_SCALE_STANDARD;
     return &g_alt_geoms[s];
 }
 
-static void *build_cluster_dict(int night, int zone_mode)
+static void *build_cluster_dict_cfg(int night, int zone_mode, int map_view, int scale)
 {
-    const alt_cluster_geom_t *g = alt_active_geom();
+    const alt_cluster_geom_t *g = alt_geom_for_scale(scale);
     int properties_ok = 0;
     int view_areas_ok = 0;
     int initial_stream_ok = 0;
@@ -681,7 +692,7 @@ static void *build_cluster_dict(int night, int zone_mode)
         const char *props[3];
         int nprops = 0;
         props[nprops++] = "Instrument Cluster";
-        if (alt_map_view_get() == 0)
+        if (map_view == 0)
             props[nprops++] = "showsInstruments";
         props[nprops] = NULL;
         void *k   = cf_str(0, "properties", CFENC_UTF8);
@@ -738,7 +749,7 @@ static void *build_cluster_dict(int night, int zone_mode)
                 view_areas_ok = 1;
                 LOG_INFO(LOG_MODULE,
                          "declared viewAreas (scale=%d): visible=(0,0 %dx%d); fullscreen=(%d,%d %dx%d); sportscreen=(%d,%d %dx%d); classicscreen=(%d,%d %dx%d)",
-                         alt_scale_get(), g->w, g->h,
+                         (int)(g - g_alt_geoms), g->w, g->h,
                          g->full_x, g->full_y, g->full_w, g->full_h,
                          g->small_x, g->small_y, g->small_w, g->small_h,
                          g->classic_x, g->small_y, g->classic_w, g->small_h);
@@ -923,7 +934,7 @@ static int main_disp_modernize(void *mainDisp, int night)
     return 0;
 }
 
-static void *build_displays(int night, int zone_mode)
+static void *build_displays(int night, int zone_mode, int map_view, int scale)
 {
     int32_t err = 0;
     void *mainDisp = fn_copydisp(0, &err);      /* arg ignored; builds via ScreenCopyMain */
@@ -941,7 +952,7 @@ static void *build_displays(int night, int zone_mode)
         if (cf_rel) cf_rel(mainDisp);
         return 0;
     }
-    void *cluster  = build_cluster_dict(night, zone_mode);
+    void *cluster  = build_cluster_dict_cfg(night, zone_mode, map_view, scale);
     if (!cluster) {
         if (cf_rel) cf_rel(mainDisp);
         return 0;
@@ -969,6 +980,8 @@ static void advert_clear_locked(void)
     g_advert_ready = 0;
     g_advert_published = 0;
     g_advert_zone_mode = 0;
+    g_advert_map_view = 0;
+    g_advert_scale = 0;
 }
 
 static void advert_clear_for_session(void *session)
@@ -1136,10 +1149,12 @@ static int advert_preflight(void *session, uint32_t sequence)
     void *suggest_urls = NULL;
     int night_mode = alt_night_mode_get();
     int zone_mode = alt_zone_mode_get();
+    int map_view = alt_map_view_get();
+    int scale = alt_scale_get();
     if (alt_wireless_blocked() || !session ||
         !env_on("ALTSCREEN_ADVERT_DISPLAYS") || disp_ok != 1)
         goto fail;
-    displays = build_displays(night_mode, zone_mode);
+    displays = build_displays(night_mode, zone_mode, map_view, scale);
     if (!displays) goto fail;
     features = build_extfeatures();
     if (!features) goto fail;
@@ -1170,6 +1185,8 @@ static int advert_preflight(void *session, uint32_t sequence)
     g_advert_ready = 1;
     g_advert_published = 0;
     g_advert_zone_mode = zone_mode;
+    g_advert_map_view = map_view;
+    g_advert_scale = scale;
     pthread_mutex_unlock(&advert_lock);
     LOG_INFO(LOG_MODULE,
              "altScreen advert preflight OK session=%p (real main uuid + 2 displays)",
@@ -1257,6 +1274,43 @@ static void alt_on_server_info(void *session, void *info)
             !g_advert_displays || !g_advert_features || !g_advert_suggest_urls) {
             pthread_mutex_unlock(&advert_lock);
             return;
+        }
+        /* If CMD_ALT_CFG updated map_view or scale between advert_preflight()
+         * and first publication (e.g. after alt_settings_wait() timed out),
+         * rebuild displays unlocked so /info reflects the latest setting. */
+        {
+            int rebuild_try;
+            for (rebuild_try = 0; rebuild_try < 2; ++rebuild_try) {
+                int want_mv, want_sc, want_night, want_zone;
+                uint32_t want_seq;
+                void *rebuilt;
+                if (g_advert_published || disp_ok != 1) break;
+                want_mv = alt_map_view_get();
+                want_sc = alt_scale_get();
+                if (g_advert_map_view == want_mv && g_advert_scale == want_sc) break;
+                want_night = g_alt_night_mode ? 1 : 0;
+                want_zone = g_advert_zone_mode;
+                want_seq = g_advert_sequence;
+                pthread_mutex_unlock(&advert_lock);
+                rebuilt = build_displays(want_night, want_zone, want_mv, want_sc);
+                pthread_mutex_lock(&advert_lock);
+                if (!rebuilt) break;
+                if (g_advert_ready && !g_advert_published &&
+                    g_advert_session == session && g_advert_sequence == want_seq) {
+                    if (g_advert_displays && cf_rel) cf_rel(g_advert_displays);
+                    g_advert_displays = rebuilt;
+                    g_advert_map_view = want_mv;
+                    g_advert_scale = want_sc;
+                } else {
+                    if (cf_rel) cf_rel(rebuilt);
+                    break;
+                }
+            }
+            if (!g_advert_ready || g_advert_session != session ||
+                !g_advert_displays || !g_advert_features || !g_advert_suggest_urls) {
+                pthread_mutex_unlock(&advert_lock);
+                return;
+            }
         }
         /* MU1316 dio's serverCopyPropertyCallback returns its startInNightMode
          * byte for the stock top-level /info key "nightMode" (dio 0x160484-
@@ -3301,7 +3355,10 @@ static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     int en, url_mode, layout, map_view, scale;
     int url_changed, was_received;
     (void)type; (void)flags; (void)ctx;
-    if (!payload || len < 5) return;
+    if (!payload || len < 5) {
+        LOG_WARN(LOG_MODULE, "alt: ignoring short CMD_ALT_CFG len=%u (need >=5)", (unsigned)len);
+        return;
+    }
     en = payload[0] ? 1 : 0;
     url_mode = payload[1] ? 1 : 0;
     layout = (payload[2] <= 2) ? (int)payload[2] : ALT_LAYOUT_RIGHT;
@@ -3315,7 +3372,7 @@ static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     alt_scale_set(scale);
     pthread_mutex_lock(&g_alt_cfg_lock);
     was_received = g_alt_cfg_received;
-    g_alt_cfg_received = 1;
+    __atomic_store_n(&g_alt_cfg_received, 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&g_alt_cfg_cond);
     pthread_mutex_unlock(&g_alt_cfg_lock);
     if (was_received && url_changed && en) {

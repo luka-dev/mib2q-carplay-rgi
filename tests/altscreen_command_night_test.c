@@ -6,6 +6,8 @@
 static void *test_dlsym(void *handle, const char *symbol);
 #define dlsym test_dlsym
 #include "../hook/altscreen/altscreen_hook.c"
+#define alt_active_geom() alt_geom_for_scale(alt_scale_get())
+#define build_cluster_dict(n, z) build_cluster_dict_cfg((n), (z), alt_map_view_get(), alt_scale_get())
 #undef dlsym
 #include <assert.h>
 #include <limits.h>
@@ -93,6 +95,7 @@ enum {
 static int g_bool_sym_mode = BOOL_SYM_CFL;
 
 #define MAX_CHILDREN 16
+#define MAX_I64 16
 typedef struct mock_dict {
     int refcnt;
     const char *type;
@@ -103,6 +106,9 @@ typedef struct mock_dict {
     const char *child_keys[MAX_CHILDREN];
     void *child_vals[MAX_CHILDREN];
     int child_count;
+    const char *i64_keys[MAX_I64];
+    int64_t i64_vals[MAX_I64];
+    int i64_count;
 } mock_dict_t;
 
 typedef struct {
@@ -116,7 +122,7 @@ static mock_dict_t g_dicts[MAX_DICTS];
 static unsigned g_dict_next;
 static int g_live_dicts;
 
-#define MAX_ARRS 128
+#define MAX_ARRS 512
 static mock_arr_t g_arrs[MAX_ARRS];
 static unsigned g_arr_next;
 
@@ -331,6 +337,8 @@ static void set_advert_state(void *session, void *displays, void *features, void
     g_advert_suggest_urls = urls ? cf_ret(urls) : NULL;
     g_advert_ready = ready;
     g_advert_published = published;
+    g_advert_map_view = alt_map_view_get();
+    g_advert_scale = alt_scale_get();
     pthread_mutex_unlock(&advert_lock);
 }
 
@@ -543,7 +551,25 @@ static void t_set(void *d, const void *k, const void *v)
 static int t_seti(void *d, const void *k, int64_t v)
 {
     const char *ks = (const char *)k;
-    (void)d;
+    if (!ks) return 0;
+    if (is_mock_dict(d)) {
+        mock_dict_t *md = (mock_dict_t *)d;
+        int i, found = 0;
+        assert(__atomic_load_n(&md->refcnt, __ATOMIC_ACQUIRE) > 0);
+        for (i = 0; i < md->i64_count; ++i) {
+            if (!strcmp(md->i64_keys[i], ks)) {
+                md->i64_vals[i] = v;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            assert(md->i64_count < MAX_I64);
+            md->i64_keys[md->i64_count] = ks;
+            md->i64_vals[md->i64_count] = v;
+            md->i64_count++;
+        }
+    }
     pthread_mutex_lock(&g_rec_lock);
     if (!strcmp(ks, "nightMode") || !strcmp(ks, "cornerMasks") || !strcmp(ks, "limitedUI"))
         g_i64_bool_calls++;
@@ -551,6 +577,34 @@ static int t_seti(void *d, const void *k, int64_t v)
         g_written_i64 = v;
     pthread_mutex_unlock(&g_rec_lock);
     return 0;
+}
+static int64_t mock_get_i64(const void *d, const char *k)
+{
+    const mock_dict_t *md = (const mock_dict_t *)d;
+    int i;
+    assert(is_mock_dict(d));
+    for (i = 0; i < md->i64_count; ++i) {
+        if (!strcmp(md->i64_keys[i], k)) return md->i64_vals[i];
+    }
+    assert(!"missing expected int64 key in mock_dict");
+    return 0;
+}
+static void *mock_get_child(const void *d, const char *k)
+{
+    const mock_dict_t *md = (const mock_dict_t *)d;
+    int i;
+    assert(is_mock_dict(d));
+    for (i = 0; i < md->child_count; ++i) {
+        if (!strcmp(md->child_keys[i], k)) return md->child_vals[i];
+    }
+    return NULL;
+}
+static void check_rect(const void *d, int64_t x, int64_t y, int64_t w, int64_t h)
+{
+    assert(mock_get_i64(d, "originXPixels") == x);
+    assert(mock_get_i64(d, "originYPixels") == y);
+    assert(mock_get_i64(d, "widthPixels") == w);
+    assert(mock_get_i64(d, "heightPixels") == h);
 }
 /* Strictly POSIX trylock from a peer thread (avoids self-trylock on DEFAULT mutex). */
 static void *trylock_advert_probe(void *arg)
@@ -916,10 +970,25 @@ static void test_cluster_dict_and_modernize(void)
         uint8_t cfg_balanced[5] = { 1, 0, 2, 0, ALT_SCALE_BALANCED };
         uint8_t cfg_compact[5]  = { 1, 0, 2, 0, ALT_SCALE_COMPACT };
         uint8_t cfg_bad[5]      = { 1, 0, 2, 0, 9 };
-        uint8_t cfg_short4[4]   = { 1, 0, 2, 0 };
+        uint8_t cfg_ff[5]       = { 1, 0, 2, 0, 0xff };
+        uint8_t cfg_short4[4]   = { 0, 1, 0, 1 };
+        const mock_arr_t *vas;
 
         assert(alt_scale_get() == ALT_SCALE_STANDARD);
         assert(alt_active_geom()->w == 1440 && alt_active_geom()->h == 542);
+        live = live_dicts_get();
+        d = build_cluster_dict(0, 0);
+        assert(d != NULL);
+        assert(mock_get_i64(d, "widthPixels") == 1440 && mock_get_i64(d, "heightPixels") == 542);
+        assert(mock_get_i64(d, "widthPhysical") == 292 && mock_get_i64(d, "heightPhysical") == 110);
+        vas = (const mock_arr_t *)mock_get_child(d, "viewAreas");
+        assert(vas && is_mock_arr(vas) && vas->count == 3);
+        check_rect(vas->items[0], 0, 0, 1440, 542);
+        check_rect(mock_get_child(vas->items[0], "safeArea"), FULL_SAFE_X, FULL_SAFE_Y, FULL_SAFE_W, FULL_SAFE_H);
+        check_rect(mock_get_child(vas->items[1], "safeArea"), SMALLSCREEN_SAFE_X, SMALLSCREEN_SAFE_Y, SMALLSCREEN_SAFE_W, SMALLSCREEN_SAFE_H);
+        check_rect(mock_get_child(vas->items[2], "safeArea"), CLASSICSCREEN_SAFE_X, SMALLSCREEN_SAFE_Y, CLASSICSCREEN_SAFE_W, SMALLSCREEN_SAFE_H);
+        t_rel(d);
+        assert(live_dicts_get() == live);
 
         cfg_on_cmd(CMD_ALT_CFG, 0, cfg_balanced, sizeof(cfg_balanced), NULL);
         assert(alt_scale_get() == ALT_SCALE_BALANCED);
@@ -927,6 +996,14 @@ static void test_cluster_dict_and_modernize(void)
         live = live_dicts_get();
         d = build_cluster_dict(0, 0);
         assert(d != NULL);
+        assert(mock_get_i64(d, "widthPixels") == 1792 && mock_get_i64(d, "heightPixels") == 672);
+        assert(mock_get_i64(d, "widthPhysical") == 292 && mock_get_i64(d, "heightPhysical") == 110);
+        vas = (const mock_arr_t *)mock_get_child(d, "viewAreas");
+        assert(vas && is_mock_arr(vas) && vas->count == 3);
+        check_rect(vas->items[0], 0, 0, 1792, 672);
+        check_rect(mock_get_child(vas->items[0], "safeArea"), 410, 108, 972, 364);
+        check_rect(mock_get_child(vas->items[1], "safeArea"), 134, 108, 432, 364);
+        check_rect(mock_get_child(vas->items[2], "safeArea"), 670, 108, 448, 364);
         t_rel(d);
         assert(live_dicts_get() == live);
 
@@ -936,14 +1013,28 @@ static void test_cluster_dict_and_modernize(void)
         live = live_dicts_get();
         d = build_cluster_dict(0, 2);
         assert(d != NULL);
+        assert(mock_get_i64(d, "widthPixels") == 1920 && mock_get_i64(d, "heightPixels") == 720);
+        assert(mock_get_i64(d, "widthPhysical") == 292 && mock_get_i64(d, "heightPhysical") == 110);
+        vas = (const mock_arr_t *)mock_get_child(d, "viewAreas");
+        assert(vas && is_mock_arr(vas) && vas->count == 3);
+        check_rect(vas->items[0], 0, 0, 1920, 720);
+        check_rect(mock_get_child(vas->items[0], "safeArea"), 440, 116, 1040, 392);
+        check_rect(mock_get_child(vas->items[1], "safeArea"), 144, 116, 464, 392);
+        check_rect(mock_get_child(vas->items[2], "safeArea"), 716, 116, 480, 392);
         t_rel(d);
         assert(live_dicts_get() == live);
 
-        /* Truncated 4-byte packet must not clobber scale. */
+        /* NULL payload and truncated 4-byte packet must not clobber any field. */
+        cfg_on_cmd(CMD_ALT_CFG, 0, NULL, 5, NULL);
         cfg_on_cmd(CMD_ALT_CFG, 0, cfg_short4, sizeof(cfg_short4), NULL);
-        assert(alt_scale_get() == ALT_SCALE_COMPACT);
+        assert(alt_user_enable_get() == 1 && alt_url_mode_get() == 0 &&
+               alt_layout_get() == 2 && alt_map_view_get() == 0 &&
+               alt_scale_get() == ALT_SCALE_COMPACT);
 
-        /* Out-of-range 5th byte clamps back to Standard. */
+        /* Out-of-range 5th byte (0xff and 9) clamps back to Standard. */
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_ff, sizeof(cfg_ff), NULL);
+        assert(alt_scale_get() == ALT_SCALE_STANDARD);
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_compact, sizeof(cfg_compact), NULL);
         cfg_on_cmd(CMD_ALT_CFG, 0, cfg_bad, sizeof(cfg_bad), NULL);
         assert(alt_scale_get() == ALT_SCALE_STANDARD);
         assert(alt_active_geom()->w == 1440 && alt_active_geom()->h == 542);
@@ -1297,13 +1388,42 @@ int main(void)
     cf_arridx = t_arridx;
     cf_getval = t_getval;
 
+    /* Full advert_preflight -> CMD_ALT_CFG (scale/map_view) -> alt_on_server_info refresh */
+    {
+        uint8_t cfg_std[5] = { 1, 0, 2, ALT_MAP_VIEW_COMPLEMENTARY, ALT_SCALE_STANDARD };
+        uint8_t cfg_sync_cmp[5] = { 1, 0, 2, ALT_MAP_VIEW_SYNCHRONIZED, ALT_SCALE_COMPACT };
+        int s_ref_tag = 0;
+        void *s_ref = &s_ref_tag;
+        mock_dict_t *info_ref = (mock_dict_t *)t_dictm(NULL, 0, NULL, NULL);
+        const mock_arr_t *disps;
+        const mock_arr_t *props;
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_std, sizeof(cfg_std), NULL);
+        assert(advert_preflight(s_ref, 1) == 1);
+        /* Update map_view + scale BEFORE /info publishes. */
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_sync_cmp, sizeof(cfg_sync_cmp), NULL);
+        alt_on_server_info(s_ref, info_ref);
+        disps = (const mock_arr_t *)mock_get_child(info_ref, "displays");
+        assert(disps && is_mock_arr(disps) && disps->count == 2);
+        assert(mock_get_i64(disps->items[1], "widthPixels") == 1920 &&
+               mock_get_i64(disps->items[1], "heightPixels") == 720);
+        props = (const mock_arr_t *)mock_get_child(disps->items[1], "properties");
+        assert(props && is_mock_arr(props) && props->count == 1);
+        /* Once published, subsequent CMD_ALT_CFG does NOT mutate the published tree. */
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_std, sizeof(cfg_std), NULL);
+        alt_on_server_info(s_ref, info_ref);
+        disps = (const mock_arr_t *)mock_get_child(info_ref, "displays");
+        assert(mock_get_i64(disps->items[1], "widthPixels") == 1920);
+        advert_clear_for_session(s_ref);
+        t_rel(info_ref);
+    }
+
     /* Full advert_preflight -> alt_on_server_info dark-startup path */
     info = (mock_dict_t *)t_dictm(NULL, 0, NULL, NULL);
     pthread_mutex_lock(&advert_lock);
     g_alt_night_mode = 0;
     g_alt_night_dio_session = NULL;
     pthread_mutex_unlock(&advert_lock);
-    assert(advert_preflight(s, 1) == 1);
+    assert(advert_preflight(s, 2) == 1);
     reset_recs();
     set_info_night(1);
     pthread_mutex_lock(&g_rec_lock);
