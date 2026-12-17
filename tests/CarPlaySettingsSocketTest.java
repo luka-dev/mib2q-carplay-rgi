@@ -47,14 +47,14 @@ public final class CarPlaySettingsSocketTest {
         // Queue sticky settings BEFORE start/connect (same order as boot/startup race)
         check(!bus.sendStickyBinary(CarplayBus.CMD_UPMIX, new byte[]{ 2 }), "offline sendSticky returns false");
         check(!bus.sendStickyBinary(CarplayBus.CMD_SPATIAL, new byte[]{ 0 }), "offline sendSticky returns false");
-        check(!bus.sendStickyBinary(CarplayBus.CMD_ALT_CFG, new byte[]{ 1, 1, 0 }), "offline sendSticky returns false");
+        check(!bus.sendStickyBinary(CarplayBus.CMD_ALT_CFG, new byte[]{ 1, 1, 0, 1 }), "offline sendSticky returns false");
 
         // Use a dedicated port so we know where to connect
         int port = 19891;
         bus = new CarplayBus(port);
         bus.sendStickyBinary(CarplayBus.CMD_UPMIX, new byte[]{ 2 });
         bus.sendStickyBinary(CarplayBus.CMD_SPATIAL, new byte[]{ 0 });
-        bus.sendStickyBinary(CarplayBus.CMD_ALT_CFG, new byte[]{ 1, 1, 0 });
+        bus.sendStickyBinary(CarplayBus.CMD_ALT_CFG, new byte[]{ 1, 1, 0, 1 });
         bus.start();
         try {
             Socket c1 = null;
@@ -67,7 +67,7 @@ public final class CarPlaySettingsSocketTest {
             byte[] buf = new byte[16];
             check(readFrame(in1, buf) == CarplayBus.CMD_UPMIX && buf[0] == 2, "replay CMD_UPMIX");
             check(readFrame(in1, buf) == CarplayBus.CMD_SPATIAL && buf[0] == 0, "replay CMD_SPATIAL");
-            check(readFrame(in1, buf) == CarplayBus.CMD_ALT_CFG && buf[0] == 1 && buf[1] == 1 && buf[2] == 0, "replay CMD_ALT_CFG");
+            check(readFrame(in1, buf) == CarplayBus.CMD_ALT_CFG && buf[0] == 1 && buf[1] == 1 && buf[2] == 0 && buf[3] == 1, "replay CMD_ALT_CFG");
 
             // Live update while connected
             check(bus.sendStickyBinary(CarplayBus.CMD_UPMIX, new byte[]{ 0 }), "live sendSticky returns true");
@@ -80,7 +80,7 @@ public final class CarPlaySettingsSocketTest {
             DataInputStream in2 = new DataInputStream(c2.getInputStream());
             check(readFrame(in2, buf) == CarplayBus.CMD_UPMIX && buf[0] == 0, "reconnect CMD_UPMIX=0");
             check(readFrame(in2, buf) == CarplayBus.CMD_SPATIAL && buf[0] == 0, "reconnect CMD_SPATIAL=0");
-            check(readFrame(in2, buf) == CarplayBus.CMD_ALT_CFG && buf[0] == 1 && buf[1] == 1 && buf[2] == 0, "reconnect CMD_ALT_CFG");
+            check(readFrame(in2, buf) == CarplayBus.CMD_ALT_CFG && buf[0] == 1 && buf[1] == 1 && buf[2] == 0 && buf[3] == 1, "reconnect CMD_ALT_CFG");
             c2.close();
         } finally {
             bus.stop();

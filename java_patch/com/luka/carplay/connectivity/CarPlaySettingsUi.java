@@ -114,6 +114,7 @@ public final class CarPlaySettingsUi {
     private static final int KEY_RGI_FAR_TIMING   = 1026;
     /* 1027 reserved (formerly KEY_AUDIO_FORMAT); 1028..1034 and 1036..1042 belong to SoundProcessingProfiles. */
     private static final int KEY_DEST_SHARING     = 1035;
+    private static final int KEY_ALT_MAP_VIEW     = 1043;
 
     /* Return-to-Sound navigation when CarPlay settings was opened from Sound (HMIToneEvoHigh). */
     private static final int EVENT_HK_RETURN = 1741; // SMEventSystem.HK_RETURN (verified US MU1316 + CN MU1003)
@@ -153,6 +154,13 @@ public final class CarPlaySettingsUi {
     public static final int ALT_LAYOUT_CENTER = 1;
     public static final int ALT_LAYOUT_RIGHT = 2;
     public static final int ALT_LAYOUT_DEFAULT = ALT_LAYOUT_RIGHT;
+
+    /* Apple Maps cluster camera style (#148):
+     * 0 = Complementary (advertise showsInstruments: one screen detailed, other overview; default)
+     * 1 = Synchronized  (omit showsInstruments: both MMI and cluster share the same detailed style) */
+    public static final int ALT_MAP_VIEW_COMPLEMENTARY = 0;
+    public static final int ALT_MAP_VIEW_SYNCHRONIZED  = 1;
+    public static final int ALT_MAP_VIEW_DEFAULT       = ALT_MAP_VIEW_COMPLEMENTARY;
 
     public static final int RGI_ENABLED_OFF = 0;
     public static final int RGI_ENABLED_ON = 1;
@@ -216,6 +224,7 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_KEY_HOLD         = 2500522;     // module 25, index 522
     public static final int MODEL_RGI_FAR_TIMING   = 2500523;     // module 25, index 523
     public static final int MODEL_DEST_SHARING     = 2500524;     // module 25, index 524
+    public static final int MODEL_ALT_MAP_VIEW     = 2500525;     // module 25, index 525
 
     private static final int INDEX_SPATIAL          = MODEL_SPATIAL % 100000;
     private static final int INDEX_UPMIX            = MODEL_UPMIX % 100000;
@@ -233,6 +242,7 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_KEY_HOLD         = MODEL_KEY_HOLD % 100000;
     private static final int INDEX_RGI_FAR_TIMING   = MODEL_RGI_FAR_TIMING % 100000;
     private static final int INDEX_DEST_SHARING     = MODEL_DEST_SHARING % 100000;
+    private static final int INDEX_ALT_MAP_VIEW     = MODEL_ALT_MAP_VIEW % 100000;
 
     /* Stock ConnectivityModelBank WLAN switches (identical across US/EU/CN jars).
      * Not added to EXTRA_MODELS — already registered in ConnectivityModelBank.modelIDs. */
@@ -268,12 +278,13 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_RGI_FAR_TIMING   = 2509947;
     private static final int INTERNAL_ID_FAV_BUTTONS      = 2509948;
     private static final int INTERNAL_ID_DEST_SHARING     = 2509949;
+    private static final int INTERNAL_ID_ALT_MAP_VIEW     = 2509950;
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
     private static final int INTERNAL_ID_SEC_CONTROLS     = 2509933;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1582 (text ids 2501500..2501582)
+    // HMIConnectivityEvoHigh string table slots 1500..1588 (text ids 2501500..2501588)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -359,7 +370,11 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_DEST_SHARING_HINT            = 2501582;
     public static final int TEXT_WLAN_OFF_LOCKED_POPUP        = 2501583;
     public static final int TEXT_WLAN_VIS_LOCKED_POPUP        = 2501584;
-    private static final int TEXT_LAST                        = TEXT_WLAN_VIS_LOCKED_POPUP;
+    public static final int TEXT_ALT_MAP_VIEW                 = 2501585;
+    public static final int TEXT_ALT_MAP_VIEW_COMPLEMENTARY   = 2501586;
+    public static final int TEXT_ALT_MAP_VIEW_SYNCHRONIZED    = 2501587;
+    public static final int TEXT_ALT_MAP_VIEW_HINT            = 2501588;
+    private static final int TEXT_LAST                        = TEXT_ALT_MAP_VIEW_HINT;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -453,7 +468,11 @@ public final class CarPlaySettingsUi {
         "Stay in CarPlay",
         "Choose what happens after accepting a destination shared from Apple Maps",
         "Wi-Fi must stay on for Wireless CarPlay. Turn off Wireless CarPlay in CarPlay settings first.",
-        "Wi-Fi hotspot must stay visible for Wireless CarPlay. Turn off Wireless CarPlay in CarPlay settings first."
+        "Wi-Fi hotspot must stay visible for Wireless CarPlay. Turn off Wireless CarPlay in CarPlay settings first.",
+        "Apple Maps View",
+        "Complementary",
+        "Synchronized",
+        "Show route overview on one screen or detailed view on both (next CarPlay session)"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -468,6 +487,7 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel altScreenModel;
     private static volatile ChoiceModel altUrlModel;
     private static volatile ChoiceModel altLayoutModel;
+    private static volatile ChoiceModel altMapViewModel;
     private static volatile ChoiceModel rgiEnabledModel;
     private static volatile ChoiceModel rgiFarModel;
     private static volatile ChoiceModel rgiFarTimingModel;
@@ -483,6 +503,7 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController spatialMenuItem;
     private static volatile MenuItemController upmixMenuItem;
     private static volatile MenuItemController altLayoutMenuItem;
+    private static volatile MenuItemController altMapViewMenuItem;
     private static volatile MenuItemController altUrlMenuItem;
     private static volatile MenuItemController rgiFarMenuItem;
     private static volatile MenuItemController rgiFarTimingMenuItem;
@@ -495,6 +516,7 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingAltScreen       = ALTSCREEN_DEFAULT;
     private static volatile int pendingAltUrl          = ALT_URL_DEFAULT;
     private static volatile int pendingAltLayout       = ALT_LAYOUT_DEFAULT;
+    private static volatile int pendingAltMapView      = ALT_MAP_VIEW_DEFAULT;
     private static volatile int pendingRgiEnabled      = RGI_ENABLED_DEFAULT;
     private static volatile int pendingRgiFar          = RGI_FAR_DEFAULT;
     private static volatile int pendingRgiFarTiming    = RGI_FAR_TIMING_DEFAULT;
@@ -511,6 +533,7 @@ public final class CarPlaySettingsUi {
     private static volatile int currentAltScreen       = ALTSCREEN_DEFAULT;
     private static volatile int currentAltUrl          = ALT_URL_DEFAULT;
     private static volatile int currentAltLayout       = ALT_LAYOUT_DEFAULT;
+    private static volatile int currentAltMapView      = ALT_MAP_VIEW_DEFAULT;
     private static volatile int currentRgiEnabled      = RGI_ENABLED_DEFAULT;
     private static volatile int currentRgiFar          = RGI_FAR_DEFAULT;
     private static volatile int currentRgiFarTiming    = RGI_FAR_TIMING_DEFAULT;
@@ -682,6 +705,10 @@ public final class CarPlaySettingsUi {
         return currentAltLayout;
     }
 
+    public static int getAltMapView() {
+        return currentAltMapView;
+    }
+
     public static boolean isRgiEnabled() {
         return currentRgiEnabled == RGI_ENABLED_ON;
     }
@@ -760,12 +787,13 @@ public final class CarPlaySettingsUi {
         return CURSOR_SPEED_GAINS[idx];
     }
 
-    /** Send active AltScreen enable, URL policy, and card placement to the C hook. */
+    /** Send active AltScreen enable, URL policy, card placement, and map view mode to the C hook. */
     public static boolean sendAltConfigToHook() {
         byte[] payload = new byte[]{
             (byte) currentAltScreen,
             (byte) currentAltUrl,
-            (byte) currentAltLayout
+            (byte) currentAltLayout,
+            (byte) currentAltMapView
         };
         return CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_ALT_CFG, payload);
     }
@@ -814,6 +842,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_ALTSCREEN);
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_URL);
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_LAYOUT);
+                FlushValuesDict.register(NAMESPACE, KEY_ALT_MAP_VIEW);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_ENABLED);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR_TIMING);
@@ -850,6 +879,7 @@ public final class CarPlaySettingsUi {
             currentAltScreen = readBounded(KEY_ALTSCREEN, ALTSCREEN_DEFAULT, 0, 1);
             currentAltUrl = readBounded(KEY_ALT_URL, ALT_URL_DEFAULT, 0, 1);
             currentAltLayout = readBounded(KEY_ALT_LAYOUT, ALT_LAYOUT_DEFAULT, 0, 2);
+            currentAltMapView = readBounded(KEY_ALT_MAP_VIEW, ALT_MAP_VIEW_DEFAULT, 0, 1);
             currentRgiEnabled = readBounded(KEY_RGI_ENABLED, RGI_ENABLED_DEFAULT, 0, 1);
             currentRgiFar = readBounded(KEY_RGI_FAR, RGI_FAR_DEFAULT, 0, 2);
             currentRgiFarTiming = readBounded(KEY_RGI_FAR_TIMING, RGI_FAR_TIMING_DEFAULT, 0, 2);
@@ -878,6 +908,7 @@ public final class CarPlaySettingsUi {
             showAltScreen(currentAltScreen);
             showAltUrl(currentAltUrl);
             showAltLayout(currentAltLayout);
+            showAltMapView(currentAltMapView);
             showRgiEnabled(currentRgiEnabled);
             showRgiFar(currentRgiFar);
             showRgiFarTiming(currentRgiFarTiming);
@@ -905,6 +936,7 @@ public final class CarPlaySettingsUi {
             Log.i(TAG, "boot level=" + currentLevel + " (choice=" + levelToChoice(currentLevel)
                 + "), spatial=" + currentSpatial + ", altscreen=" + currentAltScreen
                 + ", alt_url=" + currentAltUrl + ", alt_layout=" + currentAltLayout
+                + ", alt_map_view=" + currentAltMapView
                 + ", rgi=" + currentRgiEnabled + ", rgi_far=" + currentRgiFar
                 + ", keys=" + formatKeyActions(keyActions) + ", key_hold=" + currentKeyHold
                 + ", touchpad_mode=" + (currentTouchpadMode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad")
@@ -979,6 +1011,16 @@ public final class CarPlaySettingsUi {
         storeKey(KEY_ALT_LAYOUT, layout);
         boolean sent = sendAltConfigToHook();
         Log.i(TAG, "selected alt_layout " + layout + (sent ? "" : " (queued for next hook connect)"));
+    }
+
+    /** The user picked Apple Maps View (0=Complementary, 1=Synchronized; next CarPlay session). */
+    public static void selectAltMapView(int mode) {
+        if (mode != ALT_MAP_VIEW_COMPLEMENTARY && mode != ALT_MAP_VIEW_SYNCHRONIZED) return;
+        currentAltMapView = mode;
+        pendingAltMapView = mode;
+        storeKey(KEY_ALT_MAP_VIEW, mode);
+        boolean sent = sendAltConfigToHook();
+        Log.i(TAG, "selected alt_map_view " + mode + (sent ? "" : " (queued for next hook connect)"));
     }
 
     /** The user toggled Route Guidance (0=Off, 1=On), unlocking/locking the RGI sub-settings. */
@@ -1122,6 +1164,8 @@ public final class CarPlaySettingsUi {
             if (wifiInetItem != null) wifiInetItem.setEnabled(wirelessOn);
             MenuItemController layoutItem = altLayoutMenuItem;
             if (layoutItem != null) layoutItem.setEnabled(clusterOn);
+            MenuItemController mapViewItem = altMapViewMenuItem;
+            if (mapViewItem != null) mapViewItem.setEnabled(clusterOn);
             MenuItemController urlItem = altUrlMenuItem;
             if (urlItem != null) urlItem.setEnabled(clusterOn && rgiOn);
             MenuItemController farItem = rgiFarMenuItem;
@@ -1318,6 +1362,16 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
+    public static void showAltMapView(int mode) {
+        try {
+            int v = (mode == ALT_MAP_VIEW_SYNCHRONIZED)
+                ? ALT_MAP_VIEW_SYNCHRONIZED : ALT_MAP_VIEW_COMPLEMENTARY;
+            pendingAltMapView = v;
+            ChoiceModel m = altMapViewModel;
+            if (m != null) m.setValue(v);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
     public static void showRgiEnabled(int enable) {
         try {
             int v = enable != 0 ? 1 : 0;
@@ -1420,7 +1474,7 @@ public final class CarPlaySettingsUi {
     static final class Bank extends ConnectivityModelBank {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
-            MODEL_ALT_LAYOUT, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_RGI_FAR_TIMING,
+            MODEL_ALT_LAYOUT, MODEL_ALT_MAP_VIEW, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_RGI_FAR_TIMING,
             MODEL_DEST_SHARING,
             MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY,
             MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET, MODEL_CURSOR_SPEED,
@@ -1430,7 +1484,7 @@ public final class CarPlaySettingsUi {
         };
 
         Bank() {
-            int need = INDEX_DEST_SHARING + 1;
+            int need = INDEX_ALT_MAP_VIEW + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1530,6 +1584,24 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingAltLayout);
                 this.models[i] = m;
                 altLayoutModel = m;
+                return;
+            }
+            if (i == INDEX_ALT_MAP_VIEW) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_ALT_MAP_VIEW);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = (value == ALT_MAP_VIEW_SYNCHRONIZED)
+                                ? ALT_MAP_VIEW_SYNCHRONIZED : ALT_MAP_VIEW_COMPLEMENTARY;
+                            m.setValue(v);
+                            selectAltMapView(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(pendingAltMapView);
+                this.models[i] = m;
+                altMapViewModel = m;
                 return;
             }
             if (i == INDEX_RGI_ENABLED) {
@@ -2466,6 +2538,13 @@ public final class CarPlaySettingsUi {
             registerScreenView(screen, MODEL_ALT_LAYOUT, altLayoutItem);
             menu.addWithPosition(altLayoutItem, pos++);
             altLayoutMenuItem = altLayoutItem;
+
+            MenuItemController altMapViewItem = createComboItem(terminal, MODEL_ALT_MAP_VIEW,
+                TEXT_ALT_MAP_VIEW, new int[]{TEXT_ALT_MAP_VIEW_COMPLEMENTARY, TEXT_ALT_MAP_VIEW_SYNCHRONIZED},
+                TEXT_ALT_MAP_VIEW_HINT, INTERNAL_ID_ALT_MAP_VIEW);
+            registerScreenView(screen, MODEL_ALT_MAP_VIEW, altMapViewItem);
+            menu.addWithPosition(altMapViewItem, pos++);
+            altMapViewMenuItem = altMapViewItem;
 
             MenuItemController rgiEnabledItem = createCheckboxItem(terminal, MODEL_RGI_ENABLED,
                 TEXT_RGI_ENABLED, TEXT_RGI_ENABLED_HINT, INTERNAL_ID_RGI_ENABLED);

@@ -551,6 +551,8 @@ static int alt_cluster_max_fps(void)
     return 30;
 }
 
+static int alt_map_view_get(void);
+
 static void *build_cluster_dict(int night, int zone_mode)
 {
     int properties_ok = 0;
@@ -582,7 +584,8 @@ static void *build_cluster_dict(int night, int zone_mode)
      * and "displayPanels" (uid consumer), so carry BOTH ids.  Cluster uuid MUST differ from main's. */
     if (set_str(d, "uuid", CLUSTER_DISPLAY_UUID) != 0)
         goto fail;
-    /* properties = ["Instrument Cluster", "showsInstruments"]:
+    /* properties = ["Instrument Cluster", "showsInstruments"] (Complementary, default)
+     * or ["Instrument Cluster"] (Synchronized, #148):
      *  - "Instrument Cluster" → CarKit supportsInstrumentClusterContent (+0xB).  NOTE
      *    (verified 26.6): this is NOT the stream-111 gate and NOT hasGaugeClusterScreen
      *    (that predicate = supportsDDPContent).  The 111 gate is the negotiated
@@ -595,16 +598,17 @@ static void *build_cluster_dict(int night, int zone_mode)
      *    showsInstruments ^ 1 (0 = Instrument Cluster, 1 = Center Console), and Maps'
      *    CarHybridInstrumentClusterNavigationModeController only binds the cluster scene
      *    to the complementary instrumentClusterCameraStyle (3D tracking vs 2D overview)
-     *    when displayLocation is 0 or 3; displayLocation == 1 mirrors the center-console
-     *    camera style on both screens (#78). */
+     *    when displayLocation is 0 or 3; omitting it (displayLocation == 1) mirrors the
+     *    center-console camera style on both screens (#78, #148). */
     {
-        static const char *const props[] = {
-            "Instrument Cluster",
-            "showsInstruments",
-            NULL
-        };
+        const char *props[3];
+        int nprops = 0;
+        props[nprops++] = "Instrument Cluster";
+        if (alt_map_view_get() == 0)
+            props[nprops++] = "showsInstruments";
+        props[nprops] = NULL;
         void *k   = cf_str(0, "properties", CFENC_UTF8);
-        void *arr = cf_arrm(0, 2, arr_cb);
+        void *arr = cf_arrm(0, nprops, arr_cb);
         if (k && arr) {
             int i;
             properties_ok = 1;
@@ -977,9 +981,15 @@ enum {
     ALT_LAYOUT_RIGHT  = 2
 };
 
+enum {
+    ALT_MAP_VIEW_COMPLEMENTARY = 0,
+    ALT_MAP_VIEW_SYNCHRONIZED  = 1
+};
+
 static volatile int g_alt_user_enable = 1;
 static volatile int g_alt_url_mode = ALT_URL_MODE_MAP_WHEN_RGI;
 static volatile int g_alt_layout = ALT_LAYOUT_RIGHT;
+static volatile int g_alt_map_view = ALT_MAP_VIEW_COMPLEMENTARY;
 
 static pthread_mutex_t g_alt_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_alt_cfg_cond = PTHREAD_COND_INITIALIZER;
@@ -995,6 +1005,13 @@ static void alt_layout_set(int v)
 {
     if (v < ALT_LAYOUT_LEFT || v > ALT_LAYOUT_RIGHT) v = ALT_LAYOUT_RIGHT;
     __atomic_store_n(&g_alt_layout, v, __ATOMIC_RELEASE);
+}
+static int alt_map_view_get(void) { return __atomic_load_n(&g_alt_map_view, __ATOMIC_ACQUIRE); }
+static void alt_map_view_set(int v)
+{
+    __atomic_store_n(&g_alt_map_view,
+                     v == ALT_MAP_VIEW_SYNCHRONIZED ? ALT_MAP_VIEW_SYNCHRONIZED : ALT_MAP_VIEW_COMPLEMENTARY,
+                     __ATOMIC_RELEASE);
 }
 
 /* Wait briefly (<=300 ms, at most once per process) for Java's connect-time
@@ -3193,17 +3210,19 @@ static void rgi_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
 
 static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
-    int en, url_mode, layout;
+    int en, url_mode, layout, map_view;
     int url_changed, was_received;
     (void)type; (void)flags; (void)ctx;
     if (!payload || len < 3) return;
     en = payload[0] ? 1 : 0;
     url_mode = payload[1] ? 1 : 0;
     layout = (payload[2] <= 2) ? (int)payload[2] : ALT_LAYOUT_RIGHT;
+    map_view = (len >= 4 && payload[3]) ? ALT_MAP_VIEW_SYNCHRONIZED : ALT_MAP_VIEW_COMPLEMENTARY;
     url_changed = (url_mode != alt_url_mode_get()) || (layout != alt_layout_get());
     alt_user_enable_set(en);
     alt_url_mode_set(url_mode);
     alt_layout_set(layout);
+    alt_map_view_set(map_view);
     pthread_mutex_lock(&g_alt_cfg_lock);
     was_received = g_alt_cfg_received;
     g_alt_cfg_received = 1;
@@ -3212,11 +3231,11 @@ static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     if (was_received && url_changed && en) {
         int rc = alt_show_ui_for_mode(0, alt_zone_mode_get(), "cfg-change");
         (void)rc;
-        LOG_WARN(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d -> cluster url %s rc=%d%s",
-                 en, url_mode, layout, alt_cluster_url(), rc, ap_status(rc));
+        LOG_WARN(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d map_view=%d -> cluster url %s rc=%d%s",
+                 en, url_mode, layout, map_view, alt_cluster_url(), rc, ap_status(rc));
     } else {
-        LOG_INFO(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d%s",
-                 en, url_mode, layout, was_received ? "" : " (initial bus sync)");
+        LOG_INFO(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d map_view=%d%s",
+                 en, url_mode, layout, map_view, was_received ? "" : " (initial bus sync)");
     }
 }
 

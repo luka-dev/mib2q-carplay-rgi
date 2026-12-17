@@ -1954,7 +1954,7 @@ CM_TEXTS = {
     ],
 }
 
-# Slots 1525..1584 in HMIConnectivityEvoHigh (text ids 2501525..2501584),
+# Slots 1525..1588 in HMIConnectivityEvoHigh (text ids 2501525..2501588),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
 # 25: TEXT_WIRELESS_CARPLAY            (2501525)
 # 26: TEXT_WIRELESS_CARPLAY_HINT       (2501526)
@@ -2016,6 +2016,10 @@ CM_TEXTS = {
 # 82: TEXT_DEST_SHARING_HINT           (2501582)
 # 83: TEXT_WLAN_OFF_LOCKED_POPUP       (2501583)
 # 84: TEXT_WLAN_VIS_LOCKED_POPUP       (2501584)
+# 85: TEXT_ALT_MAP_VIEW                (2501585)
+# 86: TEXT_ALT_MAP_VIEW_COMPLEMENTARY  (2501586)
+# 87: TEXT_ALT_MAP_VIEW_SYNCHRONIZED   (2501587)
+# 88: TEXT_ALT_MAP_VIEW_HINT           (2501588)
 # Every language of CM_TEXTS has its own list here: a language missing from this table used to
 # show these rows in English beside its translated ones (#126).
 CM_TEXTS_EXTRA = {
@@ -2080,6 +2084,10 @@ CM_TEXTS_EXTRA = {
         "Choose what happens after accepting a destination shared from Apple Maps",
         "Wi-Fi must stay on for Wireless CarPlay. Turn off Wireless CarPlay in CarPlay settings first.",
         "Wi-Fi hotspot must stay visible for Wireless CarPlay. Turn off Wireless CarPlay in CarPlay settings first.",
+        "Apple Maps View",
+        "Complementary",
+        "Synchronized",
+        "Show route overview on one screen or detailed view on both (next CarPlay session)",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -2142,6 +2150,10 @@ CM_TEXTS_EXTRA = {
         "Aktion nach Best\u00e4tigung eines von Apple Karten geteilten Ziels w\u00e4hlen",
         "WLAN muss f\u00fcr Kabelloses CarPlay eingeschaltet bleiben. Schalten Sie Kabelloses CarPlay zuerst in den CarPlay-Einstellungen aus.",
         "Der WLAN-Hotspot muss f\u00fcr Kabelloses CarPlay sichtbar bleiben. Schalten Sie Kabelloses CarPlay zuerst in den CarPlay-Einstellungen aus.",
+        "Apple-Karten-Ansicht",
+        "Erg\u00e4nzend",
+        "Synchronisiert",
+        "Routen\u00fcbersicht auf einem Bildschirm oder Detailansicht auf beiden (n\u00e4chste CarPlay-Sitzung)",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -2204,6 +2216,10 @@ CM_TEXTS_EXTRA = {
         "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u043f\u043e\u0441\u043b\u0435 \u043f\u0440\u0438\u043d\u044f\u0442\u0438\u044f \u0446\u0435\u043b\u0438 \u0438\u0437 Apple Maps",
         "Wi-Fi \u0434\u043e\u043b\u0436\u0435\u043d \u043e\u0441\u0442\u0430\u0432\u0430\u0442\u044c\u0441\u044f \u0432\u043a\u043b\u044e\u0447\u0451\u043d\u043d\u044b\u043c \u0434\u043b\u044f \u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0433\u043e CarPlay. \u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u043e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay \u0432 \u043c\u0435\u043d\u044e \u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 CarPlay.",
         "\u0422\u043e\u0447\u043a\u0430 \u0434\u043e\u0441\u0442\u0443\u043f\u0430 Wi-Fi \u0434\u043e\u043b\u0436\u043d\u0430 \u043e\u0441\u0442\u0430\u0432\u0430\u0442\u044c\u0441\u044f \u0432\u0438\u0434\u0438\u043c\u043e\u0439 \u0434\u043b\u044f \u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0433\u043e CarPlay. \u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u043e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay \u0432 \u043c\u0435\u043d\u044e \u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 CarPlay.",
+        "\u0412\u0438\u0434 Apple Maps",
+        "\u0414\u043e\u043f\u043e\u043b\u043d\u044f\u044e\u0449\u0438\u0439",
+        "\u0421\u0438\u043d\u0445\u0440\u043e\u043d\u043d\u044b\u0439",
+        "\u041e\u0431\u0437\u043e\u0440 \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0430 \u043d\u0430 \u043e\u0434\u043d\u043e\u043c \u044d\u043a\u0440\u0430\u043d\u0435 \u0438\u043b\u0438 \u043f\u043e\u0434\u0440\u043e\u0431\u043d\u044b\u0439 \u0432\u0438\u0434 \u043d\u0430 \u043e\u0431\u043e\u0438\u0445 (\u0441\u043e \u0441\u043b\u0435\u0434. \u0441\u0435\u0441\u0441\u0438\u0438 CarPlay)",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -2266,6 +2282,10 @@ CM_TEXTS_EXTRA = {
         "\u0412\u0438\u0431\u0435\u0440\u0456\u0442\u044c \u0434\u0456\u044e \u043f\u0456\u0441\u043b\u044f \u043f\u0440\u0438\u0439\u043d\u044f\u0442\u0442\u044f \u0446\u0456\u043b\u0456 \u0437 Apple Maps",
         "Wi-Fi \u043c\u0430\u0454 \u0437\u0430\u043b\u0438\u0448\u0430\u0442\u0438\u0441\u044f \u0443\u0432\u0456\u043c\u043a\u043d\u0435\u043d\u0438\u043c \u0434\u043b\u044f \u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u043e\u0433\u043e CarPlay. \u0421\u043f\u043e\u0447\u0430\u0442\u043a\u0443 \u0432\u0438\u043c\u043a\u043d\u0456\u0442\u044c \u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay \u0443 \u043c\u0435\u043d\u044e \u041d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u043d\u044f CarPlay.",
         "\u0422\u043e\u0447\u043a\u0430 \u0434\u043e\u0441\u0442\u0443\u043f\u0443 Wi-Fi \u043c\u0430\u0454 \u0437\u0430\u043b\u0438\u0448\u0430\u0442\u0438\u0441\u044f \u0432\u0438\u0434\u0438\u043c\u043e\u044e \u0434\u043b\u044f \u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u043e\u0433\u043e CarPlay. \u0421\u043f\u043e\u0447\u0430\u0442\u043a\u0443 \u0432\u0438\u043c\u043a\u043d\u0456\u0442\u044c \u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay \u0443 \u043c\u0435\u043d\u044e \u041d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u043d\u044f CarPlay.",
+        "\u0412\u0438\u0433\u043b\u044f\u0434 Apple Maps",
+        "\u0414\u043e\u043f\u043e\u0432\u043d\u044e\u0432\u0430\u043b\u044c\u043d\u0438\u0439",
+        "\u0421\u0438\u043d\u0445\u0440\u043e\u043d\u043d\u0438\u0439",
+        "\u041e\u0433\u043b\u044f\u0434 \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0443 \u043d\u0430 \u043e\u0434\u043d\u043e\u043c\u0443 \u0435\u043a\u0440\u0430\u043d\u0456 \u0430\u0431\u043e \u0434\u0435\u0442\u0430\u043b\u044c\u043d\u0438\u0439 \u0432\u0438\u0433\u043b\u044f\u0434 \u043d\u0430 \u043e\u0431\u043e\u0445 (\u0437 \u043d\u0430\u0441\u0442. \u0441\u0435\u0441\u0456\u0457 CarPlay)",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -2328,6 +2348,10 @@ CM_TEXTS_EXTRA = {
         "\u0627\u062e\u062a\u0631 \u0645\u0627 \u064a\u062d\u062f\u062b \u0628\u0639\u062f \u0642\u0628\u0648\u0644 \u0648\u062c\u0647\u0629 \u0645\u0634\u0627\u0631\u0643\u0629 \u0645\u0646 \u062e\u0631\u0627\u0626\u0637 Apple",
         "\u064a\u062c\u0628 \u0623\u0646 \u064a\u0628\u0642\u0649 Wi-Fi \u0642\u064a\u062f \u0627\u0644\u062a\u0634\u063a\u064a\u0644 \u0644\u0640 CarPlay \u0644\u0627\u0633\u0644\u0643\u064a. \u0623\u0648\u0642\u0641 \u062a\u0634\u063a\u064a\u0644 CarPlay \u0644\u0627\u0633\u0644\u0643\u064a \u0641\u064a \u0625\u0639\u062f\u0627\u062f\u0627\u062a CarPlay \u0623\u0648\u0644\u0627\u064b.",
         "\u064a\u062c\u0628 \u0623\u0646 \u062a\u0628\u0642\u0649 \u0646\u0642\u0637\u0629 \u0627\u062a\u0635\u0627\u0644 Wi-Fi \u0645\u0631\u0626\u064a\u0629 \u0644\u0640 CarPlay \u0644\u0627\u0633\u0644\u0643\u064a. \u0623\u0648\u0642\u0641 \u062a\u0634\u063a\u064a\u0644 CarPlay \u0644\u0627\u0633\u0644\u0643\u064a \u0641\u064a \u0625\u0639\u062f\u0627\u062f\u0627\u062a CarPlay \u0623\u0648\u0644\u0627\u064b.",
+        "\u0639\u0631\u0636 \u062e\u0631\u0627\u0626\u0637 Apple",
+        "\u062a\u0643\u0645\u064a\u0644\u064a",
+        "\u0645\u062a\u0632\u0627\u0645\u0646",
+        "\u0639\u0631\u0636 \u0646\u0638\u0631\u0629 \u0639\u0627\u0645\u0629 \u0644\u0644\u0645\u0633\u0627\u0631 \u0639\u0644\u0649 \u0634\u0627\u0634\u0629 \u0623\u0648 \u0639\u0631\u0636 \u062a\u0641\u0635\u064a\u0644\u064a \u0639\u0644\u0649 \u0627\u0644\u0634\u0627\u0634\u062a\u064a\u0646 (\u062c\u0644\u0633\u0629 CarPlay \u0627\u0644\u062a\u0627\u0644\u064a\u0629)",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -2390,6 +2414,10 @@ CM_TEXTS_EXTRA = {
         "Zvolte akci po p\u0159ijet\u00ed c\u00edle sd\u00edlen\u00e9ho z Apple Maps",
         "Wi-Fi mus\u00ed z\u016fstat zapnut\u00e1 pro Bezdr\u00e1tov\u00fd CarPlay. Nejprve vypn\u011bte Bezdr\u00e1tov\u00fd CarPlay v Nastaven\u00ed CarPlay.",
         "Hotspot Wi-Fi mus\u00ed z\u016fstat viditeln\u00fd pro Bezdr\u00e1tov\u00fd CarPlay. Nejprve vypn\u011bte Bezdr\u00e1tov\u00fd CarPlay v Nastaven\u00ed CarPlay.",
+        "Zobrazen\u00ed Apple Maps",
+        "Dopl\u0148kov\u00e9",
+        "Synchronizovan\u00e9",
+        "P\u0159ehled trasy na jedn\u00e9 obrazovce nebo detailn\u00ed pohled na obou (p\u0159\u00ed\u0161t\u00ed relace CarPlay)",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2452,6 +2480,10 @@ CM_TEXTS_EXTRA = {
         "V\u00e6lg, hvad der sker efter accept af en destination delt fra Apple Maps",
         "Wi-Fi skal forblive sl\u00e5et til for Tr\u00e5dl\u00f8s CarPlay. Sl\u00e5 Tr\u00e5dl\u00f8s CarPlay fra i CarPlay-indstillinger f\u00f8rst.",
         "Wi-Fi-hotspot skal forblive synligt for Tr\u00e5dl\u00f8s CarPlay. Sl\u00e5 Tr\u00e5dl\u00f8s CarPlay fra i CarPlay-indstillinger f\u00f8rst.",
+        "Visning i Apple Maps",
+        "Supplerende",
+        "Synkroniseret",
+        "Vis ruteoversigt p\u00e5 \u00e9n sk\u00e6rm eller detaljeret visning p\u00e5 begge (n\u00e6ste CarPlay-session)",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -2514,6 +2546,10 @@ CM_TEXTS_EXTRA = {
         "\u0395\u03c0\u03b9\u03bb\u03ad\u03be\u03c4\u03b5 \u03c4\u03b9 \u03c3\u03c5\u03bc\u03b2\u03b1\u03af\u03bd\u03b5\u03b9 \u03bc\u03b5\u03c4\u03ac \u03c4\u03b7\u03bd \u03b1\u03c0\u03bf\u03b4\u03bf\u03c7\u03ae \u03c0\u03c1\u03bf\u03bf\u03c1\u03b9\u03c3\u03bc\u03bf\u03cd \u03b1\u03c0\u03cc \u03c4\u03bf Apple Maps",
         "\u03a4\u03bf Wi-Fi \u03c0\u03c1\u03ad\u03c0\u03b5\u03b9 \u03bd\u03b1 \u03c0\u03b1\u03c1\u03b1\u03bc\u03b5\u03af\u03bd\u03b5\u03b9 \u03b5\u03bd\u03b5\u03c1\u03b3\u03cc \u03b3\u03b9\u03b1 \u03c4\u03bf \u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay. \u0391\u03c0\u03b5\u03bd\u03b5\u03c1\u03b3\u03bf\u03c0\u03bf\u03b9\u03ae\u03c3\u03c4\u03b5 \u03c0\u03c1\u03ce\u03c4\u03b1 \u03c4\u03bf \u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay \u03c3\u03c4\u03b9\u03c2 \u03a1\u03c5\u03b8\u03bc\u03af\u03c3\u03b5\u03b9\u03c2 CarPlay.",
         "\u03a4\u03bf hotspot Wi-Fi \u03c0\u03c1\u03ad\u03c0\u03b5\u03b9 \u03bd\u03b1 \u03c0\u03b1\u03c1\u03b1\u03bc\u03b5\u03af\u03bd\u03b5\u03b9 \u03bf\u03c1\u03b1\u03c4\u03cc \u03b3\u03b9\u03b1 \u03c4\u03bf \u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay. \u0391\u03c0\u03b5\u03bd\u03b5\u03c1\u03b3\u03bf\u03c0\u03bf\u03b9\u03ae\u03c3\u03c4\u03b5 \u03c0\u03c1\u03ce\u03c4\u03b1 \u03c4\u03bf \u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay \u03c3\u03c4\u03b9\u03c2 \u03a1\u03c5\u03b8\u03bc\u03af\u03c3\u03b5\u03b9\u03c2 CarPlay.",
+        "\u03a0\u03c1\u03bf\u03b2\u03bf\u03bb\u03ae Apple Maps",
+        "\u03a3\u03c5\u03bc\u03c0\u03bb\u03b7\u03c1\u03c9\u03bc\u03b1\u03c4\u03b9\u03ba\u03ae",
+        "\u03a3\u03c5\u03b3\u03c7\u03c1\u03bf\u03bd\u03b9\u03c3\u03bc\u03ad\u03bd\u03b7",
+        "\u0395\u03c0\u03b9\u03c3\u03ba\u03cc\u03c0\u03b7\u03c3\u03b7 \u03b4\u03b9\u03b1\u03b4\u03c1\u03bf\u03bc\u03ae\u03c2 \u03c3\u03c4\u03b7 \u03bc\u03af\u03b1 \u03bf\u03b8\u03cc\u03bd\u03b7 \u03ae \u03bb\u03b5\u03c0\u03c4\u03bf\u03bc\u03b5\u03c1\u03ae\u03c2 \u03c0\u03c1\u03bf\u03b2\u03bf\u03bb\u03ae \u03ba\u03b1\u03b9 \u03c3\u03c4\u03b9\u03c2 \u03b4\u03cd\u03bf (\u03b5\u03c0\u03cc\u03bc\u03b5\u03bd\u03b7 \u03c3\u03c5\u03bd\u03b5\u03b4\u03c1\u03af\u03b1 CarPlay)",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -2576,6 +2612,10 @@ CM_TEXTS_EXTRA = {
         "Elegir qu\u00e9 ocurre tras aceptar un destino compartido desde Apple Maps",
         "El Wi-Fi debe permanecer activado para CarPlay inal\u00e1mbrico. Desactive primero CarPlay inal\u00e1mbrico en Ajustes de CarPlay.",
         "El punto de acceso Wi-Fi debe permanecer visible para CarPlay inal\u00e1mbrico. Desactive primero CarPlay inal\u00e1mbrico en Ajustes de CarPlay.",
+        "Vista de Apple Maps",
+        "Complementaria",
+        "Sincronizada",
+        "Mostrar resumen de ruta en una pantalla o vista detallada en ambas (pr\u00f3xima sesi\u00f3n de CarPlay)",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -2638,6 +2678,10 @@ CM_TEXTS_EXTRA = {
         "Valitse mit\u00e4 tapahtuu, kun Apple Mapsista jaettu kohde hyv\u00e4ksyt\u00e4\u00e4n",
         "Wi-Fi on pidett\u00e4v\u00e4 p\u00e4\u00e4ll\u00e4 ominaisuudelle Langaton CarPlay. Poista Langaton CarPlay ensin k\u00e4yt\u00f6st\u00e4 kohdassa CarPlay-asetukset.",
         "Wi-Fi-tukiasema on pidett\u00e4v\u00e4 n\u00e4kyv\u00e4n\u00e4 ominaisuudelle Langaton CarPlay. Poista Langaton CarPlay ensin k\u00e4yt\u00f6st\u00e4 kohdassa CarPlay-asetukset.",
+        "Apple Maps -n\u00e4kym\u00e4",
+        "T\u00e4ydent\u00e4v\u00e4",
+        "Synkronoitu",
+        "N\u00e4yt\u00e4 reitin yleiskuva yhdell\u00e4 n\u00e4yt\u00f6ll\u00e4 tai tarkka n\u00e4kym\u00e4 molemmilla (seuraava CarPlay-istunto)",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -2700,6 +2744,10 @@ CM_TEXTS_EXTRA = {
         "Choisir l'action apr\u00e8s acceptation d'une destination partag\u00e9e depuis Apple Plans",
         "Le Wi-Fi doit rester activ\u00e9 pour CarPlay sans fil. D\u00e9sactivez d'abord CarPlay sans fil dans R\u00e9glages CarPlay.",
         "Le point d'acc\u00e8s Wi-Fi doit rester visible pour CarPlay sans fil. D\u00e9sactivez d'abord CarPlay sans fil dans R\u00e9glages CarPlay.",
+        "Vue Apple Plans",
+        "Compl\u00e9mentaire",
+        "Synchronis\u00e9e",
+        "Aper\u00e7u de l'itin\u00e9raire sur un \u00e9cran ou vue d\u00e9taill\u00e9e sur les deux (prochaine session CarPlay)",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -2762,6 +2810,10 @@ CM_TEXTS_EXTRA = {
         "V\u00e1lassza ki, mi t\u00f6rt\u00e9njen az Apple Maps \u00fatic\u00e9l elfogad\u00e1sa ut\u00e1n",
         "A Wi-Fi-nek bekapcsolva kell maradnia a Vezet\u00e9k n\u00e9lk\u00fcli CarPlay haszn\u00e1lat\u00e1hoz. El\u0151bb kapcsolja ki a Vezet\u00e9k n\u00e9lk\u00fcli CarPlay opci\u00f3t a CarPlay-be\u00e1ll\u00edt\u00e1sok men\u00fcben.",
         "A Wi-Fi-hotspotnak l\u00e1that\u00f3nak kell maradnia a Vezet\u00e9k n\u00e9lk\u00fcli CarPlay haszn\u00e1lat\u00e1hoz. El\u0151bb kapcsolja ki a Vezet\u00e9k n\u00e9lk\u00fcli CarPlay opci\u00f3t a CarPlay-be\u00e1ll\u00edt\u00e1sok men\u00fcben.",
+        "Apple Maps n\u00e9zet",
+        "Kieg\u00e9sz\u00edt\u0151",
+        "Szinkroniz\u00e1lt",
+        "\u00datvonal-\u00e1ttekint\u00e9s az egyik kijelz\u0151n vagy r\u00e9szletes n\u00e9zet mindkett\u0151n (k\u00f6vetkez\u0151 CarPlay-munkamenet)",
     ],
     "it": [
         "CarPlay wireless",
@@ -2824,6 +2876,10 @@ CM_TEXTS_EXTRA = {
         "Scegli cosa succede dopo aver accettato una destinazione da Apple Mappe",
         "Il Wi-Fi deve restare attivo per CarPlay wireless. Disattiva prima CarPlay wireless in Impostazioni CarPlay.",
         "L'hotspot Wi-Fi deve restare visibile per CarPlay wireless. Disattiva prima CarPlay wireless in Impostazioni CarPlay.",
+        "Vista Apple Mappe",
+        "Complementare",
+        "Sincronizzata",
+        "Panoramica percorso su uno schermo o vista dettagliata su entrambi (prossima sessione CarPlay)",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -2886,6 +2942,10 @@ CM_TEXTS_EXTRA = {
         "Apple\u30de\u30c3\u30d7\u304b\u3089\u5171\u6709\u3055\u308c\u305f\u76ee\u7684\u5730\u3092\u53d7\u3051\u5165\u308c\u305f\u5f8c\u306e\u52d5\u4f5c\u3092\u9078\u629e",
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay\u3092\u4f7f\u7528\u3059\u308b\u306b\u306fWi-Fi\u3092\u30aa\u30f3\u306e\u307e\u307e\u306b\u3059\u308b\u5fc5\u8981\u304c\u3042\u308a\u307e\u3059\u3002\u5148\u306bCarPlay\u8a2d\u5b9a\u3067\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay\u3092\u30aa\u30d5\u306b\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay\u3092\u4f7f\u7528\u3059\u308b\u306b\u306fWi-Fi\u30db\u30c3\u30c8\u30b9\u30dd\u30c3\u30c8\u3092\u8868\u793a\u3057\u305f\u307e\u307e\u306b\u3059\u308b\u5fc5\u8981\u304c\u3042\u308a\u307e\u3059\u3002\u5148\u306bCarPlay\u8a2d\u5b9a\u3067\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay\u3092\u30aa\u30d5\u306b\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
+        "Apple\u30de\u30c3\u30d7\u8868\u793a",
+        "\u88dc\u5b8c\u8868\u793a",
+        "\u540c\u671f\u8868\u793a",
+        "\u7247\u65b9\u306b\u30eb\u30fc\u30c8\u5168\u4f53\u3001\u3082\u3046\u4e00\u65b9\u306b\u8a73\u7d30\u3092\u8868\u793a\u3059\u308b\u304b\u3001\u4e21\u753b\u9762\u3092\u540c\u671f\uff08\u6b21\u56deCarPlay\u63a5\u7d9a\u6642\uff09",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -2948,6 +3008,10 @@ CM_TEXTS_EXTRA = {
         "Pilih tindakan selepas menerima destinasi yang dikongsi daripada Apple Maps",
         "Wi-Fi mesti kekal hidup untuk CarPlay wayarles. Matikan CarPlay wayarles dahulu dalam Tetapan CarPlay.",
         "Hotspot Wi-Fi mesti kekal kelihatan untuk CarPlay wayarles. Matikan CarPlay wayarles dahulu dalam Tetapan CarPlay.",
+        "Paparan Apple Maps",
+        "Pelengkap",
+        "Disegerakkan",
+        "Papar gambaran laluan pada satu skrin atau paparan terperinci pada kedua-duanya (sesi CarPlay seterusnya)",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -3010,6 +3074,10 @@ CM_TEXTS_EXTRA = {
         "Velg hva som skjer etter godkjenning av et reisem\u00e5l delt fra Apple Maps",
         "Wi-Fi m\u00e5 v\u00e6re p\u00e5 for Tr\u00e5dl\u00f8s CarPlay. Sl\u00e5 av Tr\u00e5dl\u00f8s CarPlay i CarPlay-innstillinger f\u00f8rst.",
         "Wi-Fi-sonen m\u00e5 v\u00e6re synlig for Tr\u00e5dl\u00f8s CarPlay. Sl\u00e5 av Tr\u00e5dl\u00f8s CarPlay i CarPlay-innstillinger f\u00f8rst.",
+        "Visning i Apple Maps",
+        "Utfyllende",
+        "Synkronisert",
+        "Vis ruteoversikt p\u00e5 \u00e9n skjerm eller detaljert visning p\u00e5 begge (neste CarPlay-\u00f8kt)",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -3072,6 +3140,10 @@ CM_TEXTS_EXTRA = {
         "Kies wat er gebeurt na acceptatie van een bestemming gedeeld via Apple Kaarten",
         "Wi-Fi moet ingeschakeld blijven voor Draadloze CarPlay. Schakel Draadloze CarPlay eerst uit in CarPlay-instellingen.",
         "De Wi-Fi-hotspot moet zichtbaar blijven voor Draadloze CarPlay. Schakel Draadloze CarPlay eerst uit in CarPlay-instellingen.",
+        "Apple Kaarten-weergave",
+        "Aanvullend",
+        "Gesynchroniseerd",
+        "Toon routeoverzicht op \u00e9\u00e9n scherm of detailweergave op beide (volgende CarPlay-sessie)",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -3134,6 +3206,10 @@ CM_TEXTS_EXTRA = {
         "Wybierz akcj\u0119 po zaakceptowaniu celu udost\u0119pnionego z Apple Maps",
         "Wi-Fi musi pozosta\u0107 w\u0142\u0105czone dla Bezprzewodowego CarPlay. Najpierw wy\u0142\u0105cz Bezprzewodowy CarPlay w Ustawieniach CarPlay.",
         "Hotspot Wi-Fi musi pozosta\u0107 widoczny dla Bezprzewodowego CarPlay. Najpierw wy\u0142\u0105cz Bezprzewodowy CarPlay w Ustawieniach CarPlay.",
+        "Widok Apple Maps",
+        "Uzupe\u0142niaj\u0105cy",
+        "Zsynchronizowany",
+        "Podgl\u0105d trasy na jednym ekranie lub szczeg\u00f3\u0142owy widok na obu (nast\u0119pna sesja CarPlay)",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -3196,6 +3272,10 @@ CM_TEXTS_EXTRA = {
         "Escolher o que acontece ap\u00f3s aceitar um destino partilhado do Apple Maps",
         "O Wi-Fi tem de permanecer ligado para o CarPlay sem fios. Desative primeiro o CarPlay sem fios nas Defini\u00e7\u00f5es do CarPlay.",
         "O ponto de acesso Wi-Fi tem de permanecer vis\u00edvel para o CarPlay sem fios. Desative primeiro o CarPlay sem fios nas Defini\u00e7\u00f5es do CarPlay.",
+        "Vista Apple Maps",
+        "Complementar",
+        "Sincronizada",
+        "Mostrar resumo da rota num ecr\u00e3 ou vista detalhada em ambos (pr\u00f3xima sess\u00e3o CarPlay)",
     ],
     "ro": [
         "CarPlay wireless",
@@ -3258,6 +3338,10 @@ CM_TEXTS_EXTRA = {
         "Alege ce se \u00eent\u00e2mpl\u0103 dup\u0103 acceptarea unei destina\u021bii din Apple Maps",
         "Wi-Fi trebuie s\u0103 r\u0103m\u00e2n\u0103 pornit pentru CarPlay wireless. Dezactiva\u021bi mai \u00eent\u00e2i CarPlay wireless \u00een Set\u0103ri CarPlay.",
         "Hotspotul Wi-Fi trebuie s\u0103 r\u0103m\u00e2n\u0103 vizibil pentru CarPlay wireless. Dezactiva\u021bi mai \u00eent\u00e2i CarPlay wireless \u00een Set\u0103ri CarPlay.",
+        "Vizualizare Apple Maps",
+        "Complementar\u0103",
+        "Sincronizat\u0103",
+        "Afi\u0219eaz\u0103 prezentarea rutei pe un ecran sau vederea detaliat\u0103 pe ambele (urm\u0103toarea sesiune CarPlay)",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -3320,6 +3404,10 @@ CM_TEXTS_EXTRA = {
         "Izberite dejanje po sprejemu cilja, poslanega iz Apple Maps",
         "Wi-Fi mora ostati vklopljen za Brez\u017ei\u010dni CarPlay. Najprej izklopite Brez\u017ei\u010dni CarPlay v meniju Nastavitve CarPlay.",
         "Dostopna to\u010dka Wi-Fi mora ostati vidna za Brez\u017ei\u010dni CarPlay. Najprej izklopite Brez\u017ei\u010dni CarPlay v meniju Nastavitve CarPlay.",
+        "Pogled Apple Maps",
+        "Dopolnilni",
+        "Sinhroniziran",
+        "Pregled poti na enem zaslonu ali podroben pogled na obeh (naslednja seja CarPlay)",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -3382,6 +3470,10 @@ CM_TEXTS_EXTRA = {
         "V\u00e4lj vad som h\u00e4nder efter att ett resm\u00e5l delat fr\u00e5n Apple Maps godk\u00e4nts",
         "Wi-Fi m\u00e5ste vara p\u00e5slaget f\u00f6r Tr\u00e5dl\u00f6s CarPlay. St\u00e4ng av Tr\u00e5dl\u00f6s CarPlay i CarPlay-inst\u00e4llningar f\u00f6rst.",
         "Wi-Fi-surfpunkten m\u00e5ste vara synlig f\u00f6r Tr\u00e5dl\u00f6s CarPlay. St\u00e4ng av Tr\u00e5dl\u00f6s CarPlay i CarPlay-inst\u00e4llningar f\u00f6rst.",
+        "Apple Maps-vy",
+        "Kompletterande",
+        "Synkroniserad",
+        "Visa rutt\u00f6versikt p\u00e5 en sk\u00e4rm eller detaljerad vy p\u00e5 b\u00e5da (n\u00e4sta CarPlay-session)",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -3444,6 +3536,10 @@ CM_TEXTS_EXTRA = {
         "Apple Maps'ten payla\u015f\u0131lan hedef kabul edildi\u011finde ne olaca\u011f\u0131n\u0131 se\u00e7in",
         "Kablosuz CarPlay i\u00e7in Wi-Fi a\u00e7\u0131k kalmal\u0131d\u0131r. \u00d6nce CarPlay ayarlar\u0131 men\u00fcs\u00fcnden Kablosuz CarPlay se\u00e7ene\u011fini kapat\u0131n.",
         "Kablosuz CarPlay i\u00e7in Wi-Fi eri\u015fim noktas\u0131 g\u00f6r\u00fcn\u00fcr kalmal\u0131d\u0131r. \u00d6nce CarPlay ayarlar\u0131 men\u00fcs\u00fcnden Kablosuz CarPlay se\u00e7ene\u011fini kapat\u0131n.",
+        "Apple Maps G\u00f6r\u00fcn\u00fcm\u00fc",
+        "Tamamlay\u0131c\u0131",
+        "E\u015fzamanl\u0131",
+        "Bir ekranda rota genel g\u00f6r\u00fcn\u00fcm\u00fc veya her ikisinde ayr\u0131nt\u0131l\u0131 g\u00f6r\u00fcn\u00fcm (sonraki CarPlay oturumu)",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -3506,6 +3602,10 @@ CM_TEXTS_EXTRA = {
         "\u9009\u62e9\u63a5\u53d7\u6765\u81ea Apple \u5730\u56fe\u7684\u76ee\u7684\u5730\u540e\u7684\u64cd\u4f5c",
         "\u4f7f\u7528\u65e0\u7ebf CarPlay \u65f6\u5fc5\u987b\u4fdd\u6301 Wi-Fi \u5f00\u542f\u3002\u8bf7\u5148\u5728 CarPlay \u8bbe\u7f6e\u4e2d\u5173\u95ed\u65e0\u7ebf CarPlay\u3002",
         "\u4f7f\u7528\u65e0\u7ebf CarPlay \u65f6\u5fc5\u987b\u4fdd\u6301 Wi-Fi \u70ed\u70b9\u53ef\u89c1\u3002\u8bf7\u5148\u5728 CarPlay \u8bbe\u7f6e\u4e2d\u5173\u95ed\u65e0\u7ebf CarPlay\u3002",
+        "Apple \u5730\u56fe\u89c6\u56fe",
+        "\u4e92\u8865",
+        "\u540c\u6b65",
+        "\u5728\u4e00\u4e2a\u5c4f\u5e55\u663e\u793a\u8def\u7ebf\u6982\u89c8\uff0c\u6216\u5728\u53cc\u5c4f\u540c\u65f6\u663e\u793a\u8be6\u7ec6\u89c6\u56fe\uff08\u4e0b\u6b21 CarPlay \u4f1a\u8bdd\u751f\u6548\uff09",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -3568,6 +3668,10 @@ CM_TEXTS_EXTRA = {
         "\u9078\u64c7\u63a5\u53d7\u4f86\u81ea Apple \u5730\u5716\u7684\u76ee\u7684\u5730\u5f8c\u7684\u64cd\u4f5c",
         "\u4f7f\u7528\u7121\u7dda CarPlay \u6642\u5fc5\u9808\u4fdd\u6301 Wi-Fi \u958b\u555f\u3002\u8acb\u5148\u5728 CarPlay \u8a2d\u5b9a\u4e2d\u95dc\u9589\u7121\u7dda CarPlay\u3002",
         "\u4f7f\u7528\u7121\u7dda CarPlay \u6642\u5fc5\u9808\u4fdd\u6301 Wi-Fi \u71b1\u9ede\u53ef\u898b\u3002\u8acb\u5148\u5728 CarPlay \u8a2d\u5b9a\u4e2d\u95dc\u9589\u7121\u7dda CarPlay\u3002",
+        "Apple \u5730\u5716\u6aa2\u8996",
+        "\u4e92\u88dc",
+        "\u540c\u6b65",
+        "\u5728\u4e00\u500b\u87a2\u5e55\u986f\u793a\u8def\u7dda\u6982\u89bd\uff0c\u6216\u5728\u96d9\u87a2\u5e55\u540c\u6642\u986f\u793a\u8a73\u7d30\u6aa2\u8996\uff08\u4e0b\u6b21 CarPlay \u5de5\u4f5c\u968e\u6bb5\u751f\u6548\uff09",
     ],
 }
 

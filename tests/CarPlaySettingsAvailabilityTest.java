@@ -81,8 +81,21 @@ public final class CarPlaySettingsAvailabilityTest {
         Object bank=CarPlaySettingsUi.newBank();
         invoke(bank,"createModel",new Class[]{int.class},500);
         invoke(bank,"createModel",new Class[]{int.class},501);
+        invoke(bank,"createModel",new Class[]{int.class},525);
         spatial=(ChoiceModel)field(UI,"spatialModel").get(null);
         upmix=(ChoiceModel)field(UI,"upmixModel").get(null);
+        ChoiceModel mapView=(ChoiceModel)field(UI,"altMapViewModel").get(null);
+        check(mapView!=null && mapView.getValue()==CarPlaySettingsUi.ALT_MAP_VIEW_COMPLEMENTARY,"altMapViewModel must default to Complementary");
+        CarPlaySettingsUi.showAltMapView(CarPlaySettingsUi.ALT_MAP_VIEW_SYNCHRONIZED);
+        check(mapView.getValue()==CarPlaySettingsUi.ALT_MAP_VIEW_SYNCHRONIZED,"showAltMapView(1) must mirror to model");
+        CarPlaySettingsUi.showAltMapView(99);
+        check(mapView.getValue()==CarPlaySettingsUi.ALT_MAP_VIEW_COMPLEMENTARY,"invalid showAltMapView must clamp to Complementary");
+        mapView.itemSelected(CarPlaySettingsUi.ALT_MAP_VIEW_SYNCHRONIZED,0);
+        check(CarPlaySettingsUi.getAltMapView()==CarPlaySettingsUi.ALT_MAP_VIEW_SYNCHRONIZED,"itemSelected(1) must set Synchronized");
+        check(mapView.getValue()==CarPlaySettingsUi.ALT_MAP_VIEW_SYNCHRONIZED,"model value must reflect Synchronized");
+        mapView.itemSelected(99,0);
+        check(CarPlaySettingsUi.getAltMapView()==CarPlaySettingsUi.ALT_MAP_VIEW_COMPLEMENTARY,"invalid itemSelected must clamp to Complementary");
+        check(mapView.getValue()==CarPlaySettingsUi.ALT_MAP_VIEW_COMPLEMENTARY,"model value must clamp to Complementary");
     }
     static final class Fixture {
         final MenuController menu=new MenuController();
@@ -95,10 +108,10 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(factory,"buildCarPlaySettingsScreen",new Class[]{Screen.class,int.class},screen,0);
             audio=(MenuItemController)screen.findViews(2500500)[0];
             mix=(MenuItemController)screen.findViews(2500501)[0];
-            final int expectedRows=25;
+            final int expectedRows=26;
             check(menu.getChildrenSize()==expectedRows,"all settings + 4 section headers must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
             // Verify all 4 non-focusable section headers (Connection, Audio, Cluster & Navigation, Controls)
-            int[] headerIndices=new int[]{0,4,7,15};
+            int[] headerIndices=new int[]{0,4,7,16};
             int[] headerLabels=new int[]{
                 CarPlaySettingsUi.TEXT_SECTION_CONNECTION,
                 CarPlaySettingsUi.TEXT_SECTION_AUDIO,
@@ -117,6 +130,12 @@ public final class CarPlaySettingsAvailabilityTest {
             check(screen.findViews(CarPlaySettingsUi.MODEL_USB_CARPLAY).length==1,"missing usb row");
             check(screen.findViews(CarPlaySettingsUi.MODEL_WIFI_INTERNET).length==1,"missing wifi_internet row");
             check(screen.findViews(CarPlaySettingsUi.MODEL_RGI_FAR_TIMING).length==1,"missing rgi_far_timing row");
+            HMIView[] mapViewViews=screen.findViews(CarPlaySettingsUi.MODEL_ALT_MAP_VIEW);
+            check(mapViewViews!=null && mapViewViews.length==1,"missing alt_map_view row");
+            MenuItemController mapViewRow=(MenuItemController)mapViewViews[0];
+            check(mapViewRow.getType()==MenuItemController.TYPE_COMBO_BOX,"alt_map_view must be a combo");
+            check(menu.getChild(10)==mapViewRow,"alt_map_view must sit right after Position under Cluster & Navigation");
+            check(CarPlaySettingsUi.getAltMapView()==CarPlaySettingsUi.ALT_MAP_VIEW_COMPLEMENTARY,"alt_map_view must default to Complementary");
             HMIView[] destViews=screen.findViews(CarPlaySettingsUi.MODEL_DEST_SHARING);
             check(destViews!=null && destViews.length==1,"missing destination sharing row");
             MenuItemController destRow=(MenuItemController)destViews[0];
@@ -133,14 +152,14 @@ public final class CarPlaySettingsAvailabilityTest {
             check(speedViews!=null && speedViews.length==1,"missing cursor speed row");
             MenuItemController speed=(MenuItemController)speedViews[0];
             check(speed.getType()==MenuItemController.TYPE_COMBO_BOX,"cursor speed must be a four-choice combo");
-            check(menu.getChild(16)==mode,"touchpad mode must sit directly under Controls");
-            check(menu.getChild(17)==speed,"cursor speed must sit right after touchpad mode");
+            check(menu.getChild(17)==mode,"touchpad mode must sit directly under Controls");
+            check(menu.getChild(18)==speed,"cursor speed must sit right after touchpad mode");
             /* One combo per console key (MENU, BACK, NAV, MEDIA, TEL, RADIO), then the hold option. */
             int[] keyLabels=new int[]{CarPlaySettingsUi.TEXT_KEY_MENU,CarPlaySettingsUi.TEXT_KEY_BACK,
                 CarPlaySettingsUi.TEXT_KEY_NAV,CarPlaySettingsUi.TEXT_KEY_MEDIA,
                 CarPlaySettingsUi.TEXT_KEY_TEL,CarPlaySettingsUi.TEXT_KEY_RADIO};
             int[] keyDefaults=new int[]{0,0,2,3,5,4};
-            int keyPos=18;
+            int keyPos=19;
             for(int k=0;k<keyLabels.length;k++) {
                 if(k==1) {
                     check(screen.findViews(CarPlaySettingsUi.MODEL_KEY_ACTION_BASE+k)==null,"BACK key row must not exist");
@@ -157,13 +176,20 @@ public final class CarPlaySettingsAvailabilityTest {
             HMIView[] holdViews=screen.findViews(CarPlaySettingsUi.MODEL_KEY_HOLD);
             check(holdViews!=null && holdViews.length==1,"missing key hold row");
             MenuItemController keyHold=(MenuItemController)holdViews[0];
-            check(menu.getChild(23)==keyHold,"key hold must sit right after the key rows");
-            MenuItemController favBtns=(MenuItemController)menu.getChild(24);
+            check(menu.getChild(24)==keyHold,"key hold must sit right after the key rows");
+            MenuItemController favBtns=(MenuItemController)menu.getChild(25);
             check(favBtns.getType()==MenuItemController.TYPE_SUBMENU,"favorite buttons row must be TYPE_SUBMENU");
             check(favBtns.getLabelId()==CarPlaySettingsUi.TEXT_FAV_BUTTONS,"favorite buttons row wrong labelId");
             MenuItemController farTiming=(MenuItemController)screen.findViews(CarPlaySettingsUi.MODEL_RGI_FAR_TIMING)[0];
             check(farTiming.getType()==MenuItemController.TYPE_COMBO_BOX,"rgi_far_timing must be a combo");
             invoke(null,"syncMenuEnabledStates",new Class[0]);
+            check(mapViewRow.isEnabled(),"alt_map_view must be enabled when CarPlay on Cluster is On");
+            put(UI,null,"currentAltScreen",Integer.valueOf(CarPlaySettingsUi.ALTSCREEN_OFF));
+            invoke(null,"syncMenuEnabledStates",new Class[0]);
+            check(!mapViewRow.isEnabled(),"alt_map_view must grey out when CarPlay on Cluster is Off");
+            put(UI,null,"currentAltScreen",Integer.valueOf(CarPlaySettingsUi.ALTSCREEN_ON));
+            invoke(null,"syncMenuEnabledStates",new Class[0]);
+            check(mapViewRow.isEnabled(),"alt_map_view must re-enable when CarPlay on Cluster is On");
             check(!farTiming.isEnabled(),"rgi_far_timing must grey out when Always next maneuver");
             put(UI,null,"currentRgiFar",CarPlaySettingsUi.RGI_FAR_HIDDEN);
             invoke(null,"syncMenuEnabledStates",new Class[0]);
@@ -199,7 +225,7 @@ public final class CarPlaySettingsAvailabilityTest {
             put(MenuController.class,menu,"focusedIndex",new MenuItemIndex(1,0));
         }
         void verify(boolean enabled) throws Exception {
-            final int expectedRows=25;
+            final int expectedRows=26;
             check(audio.isEnabled()==enabled && mix.isEnabled()==enabled,"wrong native enabled state");
             check(menu.getChildrenSize()==expectedRows && menu.getChild(5)==audio && menu.getChild(6)==mix,"rows removed/reordered");
             check(audio.getParent()==menu && mix.getParent()==menu,"row detached");
@@ -298,7 +324,7 @@ public final class CarPlaySettingsAvailabilityTest {
                 de.audi.app.terminalmode.SmartphoneManager.SmartphoneType.CARPLAY));
         mgr.onDeviceChanged(dev, true);
 
-        MenuItemController favBtns = (MenuItemController) f.menu.getChild(24);
+        MenuItemController favBtns = (MenuItemController) f.menu.getChild(25);
         Object nav = field(favBtns.getClass(), "owner").get(favBtns);
 
         /* Enter PAGE_PICK_APP via OEM main entry item ("Assign App to Favorite"). */
@@ -358,7 +384,7 @@ public final class CarPlaySettingsAvailabilityTest {
         check(Boolean.TRUE.equals(invoke(nav, "handleBack", new Class[0])), "Back to PAGE_MAIN");
         check(crumbLbl.getTextIds()[0] == 2500907, "original Options breadcrumb must be restored");
         check(titleLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_TITLE, "CarPlay settings title restored");
-        check(f.menu.getChildrenSize() == 25, "all 25 main items must be restored");
+        check(f.menu.getChildrenSize() == 26, "all 26 main items must be restored");
         check(f.menu.getChild(5) == f.audio && f.menu.getChild(6) == f.mix, "original main widgets must be preserved");
         mgr.onDeviceChanged(null, false);
     }
