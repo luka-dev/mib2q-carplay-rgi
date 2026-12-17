@@ -1856,7 +1856,6 @@ typedef struct {
     int64_t rejectedCookieId;
     int haveRejectedCookieId;
     uint32_t rejectedCookieGeneration;
-    uint32_t flushEpoch;            /* bumped by every FLUSHBUFFERED, under the lock */
     /* The stereo upmixer holds its last 1024 output frames (21 ms).  Live =
      * it was fed since its last reset, so that tail is real audio; pending =
      * a decoder change asked for a reset that the render loop performs, after
@@ -1870,9 +1869,13 @@ typedef struct {
     int32_t *ring;                  /* spa103_ring_frames() * outputChannels S32_LE samples */
     uint32_t *ringSequence;         /* authenticated APAP owner of each PCM frame */
     uint32_t *ringRTP;
+    uint32_t *ringSampleOffset;     /* sample index within the owning packet's rendered PCM */
+    uint8_t *ringMediaValid;        /* 1 = real media frame, 0 = SPA_DELAY_LANE_NONE padding */
     size_t head;                    /* frame index of the oldest buffered frame */
     size_t fill;                    /* frames buffered */
     size_t reservedReadFrames;      /* copied to QSA scratch, not accepted yet */
+    uint32_t qsaCutPendingGen;      /* generation with an active prefix QSA discard in flight */
+    unsigned qsaCutPendingCount;    /* reference count guarding new peek reservations */
     uint64_t framesIn;
     uint64_t framesOut;
     uint64_t dropped;               /* frames overwritten because nothing drained */
@@ -1917,9 +1920,20 @@ typedef struct {
     uint32_t inPacketOffset;       /* sample index committed within currentPacketRTP */
     uint32_t lastCommittedRTP;     /* next unplayed RTP sample after last QSA commit */
     int haveCommittedRTP;
-    spa103_transport_time_t apapSeed; /* latest unwrapped APAP (value,scale,rtp) for anchorless snapshot */
+    spa103_transport_time_t apapSeed; /* latest unwrapped APAP (value,scale,rtp) for epoch conversion */
+    uint32_t apapSeedSeq;          /* 24-bit APAP sequence that populated apapSeed */
+    int apapSeedPruned;            /* 1 if apapSeed's owner was pruned (epoch-only, not available media) */
     uint64_t lastCommitNs;         /* monotonic timestamp of last QSA period commit */
-    int qsaDrained;                /* 1 right after QSA timeline/pause drain */
+    int qsaDrained;                /* 1 right after confirmed QSA timeline/pause discard */
+    uint32_t qsaSpanHead;
+    uint32_t qsaSpanCount;
+    uint64_t qsaSpanTotalFrames;
+    uint64_t qsaElapsedRemNs;
+    struct {
+        uint32_t frames;
+        uint32_t startRTP;
+        uint8_t mediaValid;
+    } qsaSpans[32];
     int64_t formatIndex;           /* active TLV-2 / SETUP index, corrected by cookie/PCM geometry */
     enum spa_decoded_pcm_kind decodedPcmKind;
     int64_t ignoredFormatIndex;    /* last announcement we had no decoder for, to log it once */
@@ -1953,6 +1967,7 @@ typedef struct {
     uint8_t delayLane[SPA_SCENE_LATENCY_FRAMES + SPA_SCENE_LOOKAHEAD_MAX * SCENE_MASK_HOP];
     uint32_t delayTagSeq[SPA_SCENE_LATENCY_FRAMES + SPA_SCENE_LOOKAHEAD_MAX * SCENE_MASK_HOP];
     uint32_t delayTagRtp[SPA_SCENE_LATENCY_FRAMES + SPA_SCENE_LOOKAHEAD_MAX * SCENE_MASK_HOP];
+    uint32_t delayTagOffset[SPA_SCENE_LATENCY_FRAMES + SPA_SCENE_LOOKAHEAD_MAX * SCENE_MASK_HOP];
     uint8_t delayTagPruned[SPA_SCENE_LATENCY_FRAMES + SPA_SCENE_LOOKAHEAD_MAX * SCENE_MASK_HOP];
     uint32_t stereoGainPos;
     float stereoGainRing[SPA_SCENE_LATENCY_FRAMES];
@@ -1989,6 +2004,107 @@ static void spa103_stereo_gain_reset_locked(void)
     spa103_render.stereoGainPos = 0u;
 }
 
+static void spa103_qsa_spans_reset_locked(void)
+{
+    spa103_render.qsaSpanHead = 0u;
+    spa103_render.qsaSpanCount = 0u;
+    spa103_render.qsaSpanTotalFrames = 0u;
+    spa103_render.qsaElapsedRemNs = 0u;
+}
+
+static void spa103_qsa_spans_age_locked(uint64_t nowNs)
+{
+    const uint32_t kCap = (uint32_t)(sizeof(spa103_render.qsaSpans) /
+                                     sizeof(spa103_render.qsaSpans[0]));
+    uint64_t dtNs, dtSec, dtSubNs, scaled, elapsedFrames;
+
+    if (spa103_render.qsaDrained || !spa103_render.qsaSpanCount ||
+        !spa_apap_lifecycle_playing(&spa103_render.lifecycle) ||
+        !spa103_render.lastCommitNs || nowNs <= spa103_render.lastCommitNs)
+        return;
+
+    dtNs = nowNs - spa103_render.lastCommitNs;
+    dtSec = dtNs / UINT64_C(1000000000);
+    dtSubNs = dtNs % UINT64_C(1000000000);
+    scaled = dtSubNs * SPA_SR + spa103_render.qsaElapsedRemNs;
+    elapsedFrames = dtSec * SPA_SR + scaled / UINT64_C(1000000000);
+    spa103_render.qsaElapsedRemNs = scaled % UINT64_C(1000000000);
+
+    if (elapsedFrames >= spa103_render.qsaSpanTotalFrames) {
+        spa103_qsa_spans_reset_locked();
+        return;
+    }
+    while (elapsedFrames > 0u && spa103_render.qsaSpanCount > 0u) {
+        uint32_t headIdx = spa103_render.qsaSpanHead;
+        if (elapsedFrames >= spa103_render.qsaSpans[headIdx].frames) {
+            elapsedFrames -= spa103_render.qsaSpans[headIdx].frames;
+            spa103_render.qsaSpanTotalFrames -= spa103_render.qsaSpans[headIdx].frames;
+            spa103_render.qsaSpanHead = (headIdx + 1u) % kCap;
+            spa103_render.qsaSpanCount--;
+        } else {
+            spa103_render.qsaSpans[headIdx].frames -= (uint32_t)elapsedFrames;
+            if (spa103_render.qsaSpans[headIdx].mediaValid)
+                spa103_render.qsaSpans[headIdx].startRTP += (uint32_t)elapsedFrames;
+            spa103_render.qsaSpanTotalFrames -= elapsedFrames;
+            elapsedFrames = 0u;
+        }
+    }
+}
+
+static void spa103_qsa_spans_push_locked(uint32_t frames, uint32_t startRTP, uint8_t mediaValid)
+{
+    const uint32_t kCap = (uint32_t)(sizeof(spa103_render.qsaSpans) /
+                                     sizeof(spa103_render.qsaSpans[0]));
+    const uint64_t qsaMax = (uint64_t)SPA_PCM_SINK_MIN_FRAGS * SPA_PCM_SINK_PERIOD_FRAMES;
+    if (!frames) return;
+    if (spa103_render.qsaSpanCount > 0u) {
+        uint32_t lastIdx = (spa103_render.qsaSpanHead + spa103_render.qsaSpanCount - 1u) % kCap;
+        if (spa103_render.qsaSpans[lastIdx].mediaValid == mediaValid &&
+            (!mediaValid ||
+             spa103_render.qsaSpans[lastIdx].startRTP +
+                 spa103_render.qsaSpans[lastIdx].frames == startRTP)) {
+            spa103_render.qsaSpans[lastIdx].frames += frames;
+            spa103_render.qsaSpanTotalFrames += frames;
+        } else {
+            if (spa103_render.qsaSpanCount == kCap) {
+                spa103_render.qsaSpanTotalFrames -=
+                    spa103_render.qsaSpans[spa103_render.qsaSpanHead].frames;
+                spa103_render.qsaSpanHead = (spa103_render.qsaSpanHead + 1u) % kCap;
+                spa103_render.qsaSpanCount--;
+            }
+            {
+                uint32_t idx = (spa103_render.qsaSpanHead + spa103_render.qsaSpanCount) % kCap;
+                spa103_render.qsaSpans[idx].frames = frames;
+                spa103_render.qsaSpans[idx].startRTP = startRTP;
+                spa103_render.qsaSpans[idx].mediaValid = mediaValid;
+                spa103_render.qsaSpanCount++;
+                spa103_render.qsaSpanTotalFrames += frames;
+            }
+        }
+    } else {
+        spa103_render.qsaSpanHead = 0u;
+        spa103_render.qsaSpans[0].frames = frames;
+        spa103_render.qsaSpans[0].startRTP = startRTP;
+        spa103_render.qsaSpans[0].mediaValid = mediaValid;
+        spa103_render.qsaSpanCount = 1u;
+        spa103_render.qsaSpanTotalFrames = frames;
+    }
+    while (spa103_render.qsaSpanTotalFrames > qsaMax && spa103_render.qsaSpanCount > 0u) {
+        uint64_t excess = spa103_render.qsaSpanTotalFrames - qsaMax;
+        uint32_t headIdx = spa103_render.qsaSpanHead;
+        if (excess >= spa103_render.qsaSpans[headIdx].frames) {
+            spa103_render.qsaSpanTotalFrames -= spa103_render.qsaSpans[headIdx].frames;
+            spa103_render.qsaSpanHead = (headIdx + 1u) % kCap;
+            spa103_render.qsaSpanCount--;
+        } else {
+            spa103_render.qsaSpans[headIdx].frames -= (uint32_t)excess;
+            if (spa103_render.qsaSpans[headIdx].mediaValid)
+                spa103_render.qsaSpans[headIdx].startRTP += (uint32_t)excess;
+            spa103_render.qsaSpanTotalFrames -= excess;
+        }
+    }
+}
+
 static void spa103_height51_reset_locked(int resetUpmix)
 {
     size_t i;
@@ -1997,6 +2113,7 @@ static void spa103_height51_reset_locked(int resetUpmix)
         memset(spa103_render.delayLane, 0, sizeof(spa103_render.delayLane));
         memset(spa103_render.delayTagSeq, 0, sizeof(spa103_render.delayTagSeq));
         memset(spa103_render.delayTagRtp, 0, sizeof(spa103_render.delayTagRtp));
+        memset(spa103_render.delayTagOffset, 0, sizeof(spa103_render.delayTagOffset));
         memset(spa103_render.delayTagPruned, 0, sizeof(spa103_render.delayTagPruned));
     }
     for (i = 0; i < SPA_HEIGHT51_MAX_DELAY_FRAMES; i++)
@@ -2047,9 +2164,11 @@ static const float *spa103_delay_stereo_gain_locked(const float *gain, size_t ru
 static void spa103_clock_advance_locked(const float *directIn, unsigned channels, size_t run,
                                         const float *rawGain, uint8_t curLane,
                                         uint32_t packetSequence, uint32_t packetRTP,
+                                        uint32_t sourceOffsetBase,
                                         float *directOut, float *alignedGainOut,
                                         uint8_t *outLane, uint32_t *outSeq,
-                                        uint32_t *outRtp, uint8_t *outPruned)
+                                        uint32_t *outRtp, uint32_t *outOffset,
+                                        uint8_t *outMediaValid, uint8_t *outPruned)
 {
     uint32_t D = spa103_render.sessionDelayFrames;
     size_t f;
@@ -2061,6 +2180,8 @@ static void spa103_clock_advance_locked(const float *directIn, unsigned channels
             outLane[f] = curLane;
             outSeq[f] = packetSequence;
             outRtp[f] = packetRTP;
+            if (outOffset) outOffset[f] = sourceOffsetBase + (uint32_t)f;
+            if (outMediaValid) outMediaValid[f] = curLane != (uint8_t)SPA_DELAY_LANE_NONE ? 1u : 0u;
             outPruned[f] = 0u;
             for (c = 0; c < channels; c++)
                 directOut[f * channels + c] = directIn[f * channels + c] * g;
@@ -2076,11 +2197,16 @@ static void spa103_clock_advance_locked(const float *directIn, unsigned channels
         const int ready = spa103_render.nativeClockFill >= D;
         const float g_out = ready ? spa103_render.nativeGainRing[pos] : 1.0f;
         const float g_in = spa103_sanitize_gain(rawGain, f);
+        const uint8_t emittedLane = ready ? spa103_render.delayLane[pos]
+                                          : (uint8_t)SPA_DELAY_LANE_NONE;
 
         if (alignedGainOut) alignedGainOut[f] = g_out;
-        outLane[f] = ready ? spa103_render.delayLane[pos] : (uint8_t)SPA_DELAY_LANE_NONE;
+        outLane[f] = emittedLane;
         outSeq[f] = ready ? spa103_render.delayTagSeq[pos] : packetSequence;
         outRtp[f] = ready ? spa103_render.delayTagRtp[pos] : packetRTP;
+        if (outOffset) outOffset[f] = ready ? spa103_render.delayTagOffset[pos] : 0u;
+        if (outMediaValid)
+            outMediaValid[f] = (ready && emittedLane != (uint8_t)SPA_DELAY_LANE_NONE) ? 1u : 0u;
         outPruned[f] = ready ? spa103_render.delayTagPruned[pos] : 0u;
         for (c = 0; c < channels; c++) {
             const float delayed = ready ? slot[c] : 0.0f;
@@ -2092,6 +2218,7 @@ static void spa103_clock_advance_locked(const float *directIn, unsigned channels
         spa103_render.delayLane[pos] = curLane;
         spa103_render.delayTagSeq[pos] = packetSequence;
         spa103_render.delayTagRtp[pos] = packetRTP;
+        spa103_render.delayTagOffset[pos] = sourceOffsetBase + (uint32_t)f;
         spa103_render.delayTagPruned[pos] = 0u;
         if (++spa103_render.nativeClockPos >= D) spa103_render.nativeClockPos = 0u;
         if (spa103_render.nativeClockFill < D) spa103_render.nativeClockFill++;
@@ -2373,6 +2500,8 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     free(spa103_render.ring);
     free(spa103_render.ringSequence);
     free(spa103_render.ringRTP);
+    free(spa103_render.ringSampleOffset);
+    free(spa103_render.ringMediaValid);
     spa_apap_lifecycle_dispose(&spa103_render.lifecycle);
     spa103_render.ring = (int32_t *)malloc((size_t)spa103_ring_frames() *
                                            outputChannels * sizeof(int32_t));
@@ -2380,6 +2509,10 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
         (size_t)spa103_ring_frames() * sizeof(uint32_t));
     spa103_render.ringRTP = (uint32_t *)malloc(
         (size_t)spa103_ring_frames() * sizeof(uint32_t));
+    spa103_render.ringSampleOffset = (uint32_t *)malloc(
+        (size_t)spa103_ring_frames() * sizeof(uint32_t));
+    spa103_render.ringMediaValid = (uint8_t *)malloc(
+        (size_t)spa103_ring_frames() * sizeof(uint8_t));
     spa_apap_lifecycle_init(&spa103_render.lifecycle,
                             compressedBufferBytes);
     LOG_INFO(LOG_MODULE,
@@ -2392,6 +2525,12 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     spa103_render.head = 0;
     spa103_render.fill = 0;
     spa103_render.reservedReadFrames = 0;
+    spa103_render.qsaCutPendingGen = 0;
+    spa103_render.qsaCutPendingCount = 0;
+    spa103_render.apapSeedSeq = 0;
+    spa103_render.apapSeedPruned = 0;
+    spa103_render.qsaDrained = 1;
+    spa103_qsa_spans_reset_locked();
     spa103_render.primed = 0;
     spa103_render.primeTargetFrames = spa103_prime_frames();
     spa103_render.rampFrames = SPA_103_RESUME_RAMP_FRAMES;
@@ -2436,9 +2575,12 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
     spa103_render.inPacketOffset = 0;
     spa103_render.lastCommittedRTP = 0;
     memset(&spa103_render.apapSeed, 0, sizeof(spa103_render.apapSeed));
+    spa103_render.apapSeedSeq = 0;
+    spa103_render.apapSeedPruned = 0;
     spa103_render.haveCommittedRTP = 0;
     spa103_render.lastCommitNs = 0;
     spa103_render.qsaDrained = 1;
+    spa103_qsa_spans_reset_locked();
     spa103_render.formatIndex = formatIndex;
     spa103_render.decodedPcmKind = SPA_DECODED_PCM_OTHER;
     spa103_render.ignoredFormatIndex = -1;
@@ -2512,7 +2654,8 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
         spa103_render.stereoUpmix.config.lfe_gain_q15 : 0;
 
     if (!spa103_render.ring || !spa103_render.ringSequence ||
-        !spa103_render.ringRTP)
+        !spa103_render.ringRTP || !spa103_render.ringSampleOffset ||
+        !spa103_render.ringMediaValid)
         state = SPA_103_RENDER_NO_MEMORY;
     else if (formatIndex != SPA_AAC_LC_44K_STEREO &&
              formatIndex != SPA_AAC_LC_48K_STEREO &&
@@ -2634,13 +2777,23 @@ static void spa103_render_stop(void)
     free(spa103_render.ring);
     free(spa103_render.ringSequence);
     free(spa103_render.ringRTP);
+    free(spa103_render.ringSampleOffset);
+    free(spa103_render.ringMediaValid);
     spa_apap_lifecycle_dispose(&spa103_render.lifecycle);
     spa103_render.ring = 0;
     spa103_render.ringSequence = 0;
     spa103_render.ringRTP = 0;
+    spa103_render.ringSampleOffset = 0;
+    spa103_render.ringMediaValid = 0;
     spa103_render.head = 0;
     spa103_render.fill = 0;
     spa103_render.reservedReadFrames = 0;
+    spa103_render.qsaCutPendingGen = 0;
+    spa103_render.qsaCutPendingCount = 0;
+    spa103_render.apapSeedSeq = 0;
+    spa103_render.apapSeedPruned = 0;
+    spa103_render.qsaDrained = 1;
+    spa103_qsa_spans_reset_locked();
     spa103_render.primed = 0;
     spa103_render.primeTargetFrames = 0;
     spa103_render.state = SPA_103_RENDER_IDLE;
@@ -2726,22 +2879,15 @@ static void spa103_trace_packet_anomaly(const char *stage, uint64_t count,
  * legitimately lose one complete record, so a discontinuity names a framing/sender
  * boundary, not a QSA problem.  FLUSHBUFFERED clears the baseline below because it may
  * intentionally move to a later inclusive boundary. */
-/* flushEpoch: the epoch the caller judged this packet against. */
-static void spa103_note_authenticated_sequence(const uint8_t *packet, int isApap,
-                                               uint32_t flushEpoch)
+/* Caller holds spa103_render.lock and has already verified this packet is not
+ * rejected by an intervening FLUSHBUFFERED. */
+static void spa103_note_authenticated_sequence_locked(uint32_t sequence,
+                                                      uint32_t *expectedOut,
+                                                      uint64_t *gapsOut)
 {
-    uint32_t sequence = spa103_packet_sequence(packet, isApap);
     uint32_t expected = 0;
     uint64_t gaps = 0;
 
-    pthread_mutex_lock(&spa103_render.lock);
-    if (spa103_render.flushEpoch != flushEpoch) {
-        /* A FLUSHBUFFERED landed since: this is a pre-flush packet, and its
-         * sequence written over the flush's cleared history made the first
-         * packet after a seek count as a gap (and reset the upmix again). */
-        pthread_mutex_unlock(&spa103_render.lock);
-        return;
-    }
     if (spa103_render.haveLastSequence) {
         expected = (spa103_render.lastSequence + 1u) & 0x00ffffffu;
         if (sequence != expected) {
@@ -2758,13 +2904,22 @@ static void spa103_note_authenticated_sequence(const uint8_t *packet, int isApap
             spa103_render.heightBassMgmtInit = 0;
             spa103_render.heightBassMgmtMix = 0.0f;
             spa103_render.foldReduction = spa103_render.railReduction = 0.0f;
+            spa_soundcheck_discontinuity(&spa103_render.soundCheck);
+            spa103_render.haveExtensionMediaKind = 0;
+            spa103_render.haveExtensionLoudness = 0;
         }
     }
     spa103_render.lastSequence = sequence;
     spa103_render.haveLastSequence = 1;
-    pthread_mutex_unlock(&spa103_render.lock);
+    if (expectedOut) *expectedOut = expected;
+    if (gapsOut) *gapsOut = gaps;
+}
 
+static void spa103_trace_sequence_gap(uint32_t expected, uint32_t sequence,
+                                      uint64_t gaps)
+{
     (void)expected;
+    (void)sequence;
     if (gaps && spa103_trace_milestone(gaps))
         STATE_TRACE("BUFFERED_SEQUENCE_GAP",
                     "expected=%u actual=%u count=%llu",
@@ -3047,9 +3202,10 @@ static int spa103_open_packet(const uint8_t *key, const uint8_t *packet, size_t 
     return 1;
 }
 
-static int spa_pcm_sink_drain_buffered_qsa(uint32_t generation, int skipIfNonMedia);
-static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation);
-static int spa_pcm_sink_pause_drain(uint32_t generation);
+static int spa_pcm_sink_drain_buffered_qsa(uint32_t generation, int skipIfNonMedia,
+                                           int *drainedOut);
+static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation, int *drainedOut);
+static int spa_pcm_sink_pause_drain(uint32_t generation, int *drainedOut);
 static void spa_pcm_sink_check_speech_preempt(size_t playingFrames, uint64_t nowNs);
 
 static void spa103_render_arm_ramp_locked(size_t frames)
@@ -3097,7 +3253,6 @@ static int spa103_render_set_rate(uint32_t generation, int64_t rate)
      * spa103_render_decode_locked(), spa103_note_authenticated_sequence(). */
     spa_apap_lifecycle_set_rate(&spa103_render.lifecycle, rate);
     if (rate == 1) {
-        spa103_render.qsaDrained = 0;
         if (!previous) spa103_render_arm_ramp_locked(SPA_103_RESUME_RAMP_FRAMES);
         if (spa103_render.lastDecodedFmt != SPA_BUS_FMT_NONE) {
             uint8_t resumeFmt = spa103_render.lastDecodedFmt;
@@ -3116,17 +3271,21 @@ static int spa103_render_set_rate(uint32_t generation, int64_t rate)
     /* Stop any queued DMA audio immediately when pausing instead of letting up to
      * ~128 ms of pre-pause music play out to underrun, while keeping ring and
      * SCENE FIFO continuity intact for resume. */
-    if (shouldPauseDrain && spa_pcm_sink_pause_drain(generation)) {
-        pthread_mutex_lock(&spa103_render.lock);
-        if (spa103_render.generation == generation &&
-            !spa_apap_lifecycle_playing(&spa103_render.lifecycle)) {
-            spa103_render.qsaDrained = 1;
-            if (spa103_render.fill < spa103_reprime_frames()) {
-                spa103_render.primed = 0;
-                spa103_render.primeTargetFrames = spa103_reprime_frames();
+    if (shouldPauseDrain) {
+        int drained = 0;
+        if (spa_pcm_sink_pause_drain(generation, &drained) && drained) {
+            pthread_mutex_lock(&spa103_render.lock);
+            if (spa103_render.generation == generation &&
+                !spa_apap_lifecycle_playing(&spa103_render.lifecycle)) {
+                spa103_render.qsaDrained = 1;
+                spa103_qsa_spans_reset_locked();
+                if (spa103_render.fill < spa103_reprime_frames()) {
+                    spa103_render.primed = 0;
+                    spa103_render.primeTargetFrames = spa103_reprime_frames();
+                }
             }
+            pthread_mutex_unlock(&spa103_render.lock);
         }
-        pthread_mutex_unlock(&spa103_render.lock);
     }
 
     (void)packets;
@@ -3165,6 +3324,12 @@ static size_t spa103_ring_prune_locked(const spa_apap_flush_range_t *range)
                 spa103_render.ringSequence[destination] =
                     spa103_render.ringSequence[source];
                 spa103_render.ringRTP[destination] = spa103_render.ringRTP[source];
+                if (spa103_render.ringSampleOffset)
+                    spa103_render.ringSampleOffset[destination] =
+                        spa103_render.ringSampleOffset[source];
+                if (spa103_render.ringMediaValid)
+                    spa103_render.ringMediaValid[destination] =
+                        spa103_render.ringMediaValid[source];
             }
             kept++;
         }
@@ -3198,7 +3363,7 @@ static size_t spa103_ring_prune_locked(const spa_apap_flush_range_t *range)
 /* Defined beside the QSA ownership state below.  A prefix FLUSH is a new
  * media timeline, so pruning the software queues is not enough: periods which
  * were already accepted by QSA must be discarded as well. */
-static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation);
+static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation, int *drainedOut);
 
 /* Pioneer treats FLUSHBUFFERED as an inclusive range over both its compressed
  * packet queue and decoded output.  An until-only request is a prefix reset;
@@ -3208,28 +3373,66 @@ static int spa103_render_flush(uint32_t generation, const spa_apap_flush_range_t
 {
     size_t removedPackets = 0, removedBytes = 0, removedFrames = 0;
     size_t queuedPackets = 0, queuedBytes = 0;
-    int prefixReset;
+    size_t oldFill = 0, fillAfter = 0, primeTargetAfter = 0;
+    int prefixReset, reprimed = 0, primedAfter = 0;
+    int qsaCutArmed = 0;
 
     if (!range || !generation) return 0;
     prefixReset = !range->have_from_sequence && !range->have_from_rtp;
     pthread_mutex_lock(&spa103_render.lock);
+    if (spa103_render.generation != generation) {
+        pthread_mutex_unlock(&spa103_render.lock);
+        return 0;
+    }
+    if (prefixReset) {
+        if (spa103_render.qsaCutPendingGen != generation) {
+            spa103_render.qsaCutPendingGen = generation;
+            spa103_render.qsaCutPendingCount = 0u;
+        }
+        spa103_render.qsaCutPendingCount++;
+        qsaCutArmed = 1;
+    }
     /* Waiting releases render.lock: teardown/start may replace the generation
      * before QSA returns its reservation. Recheck on EVERY wake, not just entry. */
     while (spa103_render.generation == generation && spa103_render.reservedReadFrames)
         pthread_cond_wait(&spa103_render.readDone, &spa103_render.lock);
     if (spa103_render.generation != generation) {
+        if (qsaCutArmed && spa103_render.qsaCutPendingGen == generation &&
+            spa103_render.qsaCutPendingCount > 0u) {
+            spa103_render.qsaCutPendingCount--;
+            if (!spa103_render.qsaCutPendingCount)
+                spa103_render.qsaCutPendingGen = 0u;
+        }
         pthread_mutex_unlock(&spa103_render.lock);
         return 0;
     }
-    spa103_render.flushEpoch++;
+    if (!spa_apap_lifecycle_reserve_flush(&spa103_render.lifecycle, range)) {
+        if (qsaCutArmed && spa103_render.qsaCutPendingGen == generation &&
+            spa103_render.qsaCutPendingCount > 0u) {
+            spa103_render.qsaCutPendingCount--;
+            if (!spa103_render.qsaCutPendingCount)
+                spa103_render.qsaCutPendingGen = 0u;
+        }
+        pthread_mutex_unlock(&spa103_render.lock);
+        return -1;
+    }
+    oldFill = spa103_render.fill;
     spa_apap_lifecycle_begin_flush(&spa103_render.lifecycle, range,
                                    &removedPackets, &removedBytes);
     removedFrames = spa103_ring_prune_locked(range);
+    if (spa103_render.apapSeed.valid &&
+        spa_apap_flush_range_contains(range, spa103_render.apapSeedSeq,
+                                      (uint32_t)spa103_render.apapSeed.rtpTime)) {
+        spa103_render.apapSeedPruned = 1;
+    }
     /* The next authenticated packet reasserts its item loudness. Preserve the
-     * audible gain itself so a seek cannot jump to unity between packets. */
-    spa_soundcheck_discontinuity(&spa103_render.soundCheck);
-    spa103_render.haveExtensionMediaKind = 0;
-    spa103_render.haveExtensionLoudness = 0;
+     * audible gain itself so a seek cannot jump to unity between packets, and
+     * leave loudness/extension state undisturbed on an unrelated no-hit flush. */
+    if (prefixReset || removedPackets || removedFrames) {
+        spa_soundcheck_discontinuity(&spa103_render.soundCheck);
+        spa103_render.haveExtensionMediaKind = 0;
+        spa103_render.haveExtensionLoudness = 0;
+    }
     if (prefixReset) {
         if (spa103_render.decoder && spa103_render.codec)
             spa103_render.codec->reset(spa103_render.decoder);
@@ -3247,29 +3450,63 @@ static int spa103_render_flush(uint32_t generation, const spa_apap_flush_range_t
         spa103_render.inPacketOffset = 0;
         spa103_render.lastCommittedRTP = 0;
         spa103_render.haveCommittedRTP = 0;
-        memset(&spa103_render.apapSeed, 0, sizeof(spa103_render.apapSeed));
+        if (spa103_render.fill == 0u && spa103_render.lifecycle.queued_packets == 0u) {
+            memset(&spa103_render.apapSeed, 0, sizeof(spa103_render.apapSeed));
+            spa103_render.apapSeedSeq = 0;
+            spa103_render.apapSeedPruned = 0;
+        }
         spa103_render.lastCommitNs = 0;
-        spa103_render.qsaDrained = 1;
         spa103_render_arm_ramp_locked(SPA_103_SEEK_RAMP_FRAMES);
     }
-    spa103_render.primed = 0;
-    spa103_render.primeTargetFrames = spa103_reprime_frames();
+    /* Preserve a running prime across bounded edits that leave valid PCM in the
+     * ring; only re-arm reprime on a prefix reset or when a bounded edit
+     * actually empties a non-empty ring. */
+    reprimed = prefixReset || (oldFill != 0u && spa103_render.fill == 0u);
+    if (reprimed) {
+        spa103_render.primed = 0;
+        spa103_render.primeTargetFrames = spa103_reprime_frames();
+    }
+    fillAfter = spa103_render.fill;
+    primedAfter = spa103_render.primed;
+    primeTargetAfter = spa103_render.primeTargetFrames;
     queuedPackets = spa103_render.lifecycle.queued_packets;
     queuedBytes = spa103_render.lifecycle.queued_bytes;
     pthread_mutex_unlock(&spa103_render.lock);
     /* Keep the global lock order ioLock -> sink.lock -> render.lock.  In
      * particular, never enter QSA while holding render.lock: a concurrent
      * stock/detached write may already own ioLock and be reading this ring. */
-    if (prefixReset && !spa_pcm_sink_flush_buffered_timeline(generation)) return 0;
+    if (prefixReset) {
+        int drained = 0;
+        int flushed = spa_pcm_sink_flush_buffered_timeline(generation, &drained);
+        pthread_mutex_lock(&spa103_render.lock);
+        if (flushed && spa103_render.generation == generation && drained) {
+            spa103_render.qsaDrained = 1;
+            spa103_qsa_spans_reset_locked();
+        }
+        if (spa103_render.qsaCutPendingGen == generation &&
+            spa103_render.qsaCutPendingCount > 0u) {
+            spa103_render.qsaCutPendingCount--;
+            if (!spa103_render.qsaCutPendingCount)
+                spa103_render.qsaCutPendingGen = 0u;
+        }
+        pthread_mutex_unlock(&spa103_render.lock);
+        if (!flushed) return 0;
+    }
     LOG_WARN(LOG_MODULE,
              "buffer103: flush %s removed compressed=%u/%uB PCM=%u; "
-             "queued=%u/%uB restart after %u frames (%u ms)",
+             "queued=%u/%uB fill=%u %s %u frames (%u ms)",
              prefixReset ? "prefix-reset" : "bounded",
              (unsigned)removedPackets, (unsigned)removedBytes,
              (unsigned)removedFrames, (unsigned)queuedPackets,
-             (unsigned)queuedBytes,
-             spa103_reprime_frames(),
-             spa103_reprime_frames() * 1000u / SPA_SR);
+             (unsigned)queuedBytes, (unsigned)fillAfter,
+             primedAfter ? "continuing primed target" : "restart after",
+             (unsigned)(primedAfter ? primeTargetAfter
+                                    : (primeTargetAfter ? primeTargetAfter
+                                                        : spa103_prime_frames())),
+             (unsigned)((primedAfter ? primeTargetAfter
+                                     : (primeTargetAfter ? primeTargetAfter
+                                                         : spa103_prime_frames())) *
+                        1000u / SPA_SR));
     STATE_TRACE("BUFFERED_FLUSH_APPLIED",
                 "kind=%s removed_packets=%u removed_bytes=%u "
                 "removed_pcm_frames=%u queued_packets=%u queued_bytes=%u",
@@ -3280,30 +3517,82 @@ static int spa103_render_flush(uint32_t generation, const spa_apap_flush_range_t
     return 1;
 }
 
-/* Called only after the packet authenticated, so an unauthenticated header cannot move the flush
- * window. Returns 1 while the packet is inside the inclusive FLUSH range. */
-static int spa103_render_drop_for_flush(const uint8_t *packet, int isApap)
+static void spa103_invalidate_extension_meta_locked(void)
 {
-    uint32_t sequence = spa103_packet_sequence(packet, isApap);
-    uint32_t rtp = spa103_packet_rtp(packet, isApap);
+    spa_soundcheck_discontinuity(&spa103_render.soundCheck);
+    spa103_render.haveExtensionMediaKind = 0;
+    spa103_render.haveExtensionLoudness = 0;
+}
+
+/* Caller holds spa103_render.lock.  Rejects a taken queued packet marked by a
+ * concurrent FLUSHBUFFERED (including from-only requests with no pending upper
+ * edge) as well as any packet caught by flush windows installed since
+ * `startLifecycleEpoch`. */
+static int spa103_render_packet_flushed_locked(int fromQueue,
+                                               uint32_t startLifecycleEpoch,
+                                               uint32_t sequence, uint32_t rtp)
+{
+    if (fromQueue && spa_apap_lifecycle_inflight_discarded(&spa103_render.lifecycle)) {
+        spa103_invalidate_extension_meta_locked();
+        return 1;
+    }
+    if (spa103_render.lifecycle.flush_epoch != startLifecycleEpoch) {
+        int crossed = 0;
+        if (spa_apap_lifecycle_observe(&spa103_render.lifecycle,
+                                       sequence, rtp, &crossed)) {
+            spa103_invalidate_extension_meta_locked();
+            return 1;
+        }
+        if (spa_apap_lifecycle_matched_since(&spa103_render.lifecycle,
+                                             startLifecycleEpoch,
+                                             sequence, rtp)) {
+            spa_apap_lifecycle_note_drop(&spa103_render.lifecycle);
+            spa103_invalidate_extension_meta_locked();
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Called only after the packet authenticated, so an unauthenticated header cannot move the flush
+ * window. Returns 1 while the packet is rejected by an active or intervening FLUSH range (including
+ * a from-only request that marked an inflight packet or landed since startLifecycleEpoch). */
+static int spa103_render_drop_for_flush(int fromQueue, uint32_t *lifecycleEpoch,
+                                        uint32_t sequence, uint32_t rtp)
+{
     uint64_t discarded = 0;
-    int drop, crossed = 0;
+    int drop = 0, crossed = 0;
 
     pthread_mutex_lock(&spa103_render.lock);
-    drop = spa_apap_lifecycle_observe(&spa103_render.lifecycle,
-                                      sequence, rtp, &crossed);
+    if (fromQueue && spa_apap_lifecycle_inflight_discarded(&spa103_render.lifecycle)) {
+        drop = 1;
+    } else {
+        drop = spa_apap_lifecycle_observe(&spa103_render.lifecycle,
+                                          sequence, rtp, &crossed);
+        if (!drop && lifecycleEpoch &&
+            spa103_render.lifecycle.flush_epoch != *lifecycleEpoch &&
+            spa_apap_lifecycle_matched_since(&spa103_render.lifecycle,
+                                             *lifecycleEpoch,
+                                             sequence, rtp)) {
+            spa_apap_lifecycle_note_drop(&spa103_render.lifecycle);
+            drop = 1;
+        }
+    }
+    if (drop)
+        spa103_invalidate_extension_meta_locked();
     discarded = spa103_render.lifecycle.current_flush_dropped;
+    if (lifecycleEpoch) *lifecycleEpoch = spa103_render.lifecycle.flush_epoch;
     pthread_mutex_unlock(&spa103_render.lock);
 
-    if (crossed)
+    if (crossed) {
         LOG_INFO(LOG_MODULE,
                  "buffer103: flush boundary crossed at seq=%u rtp=%u discarded=%llu",
                  (unsigned)sequence, (unsigned)rtp, (unsigned long long)discarded);
-    if (crossed)
         STATE_TRACE("BUFFERED_FLUSH_BOUNDARY",
                     "sequence=%u rtp=%u discarded=%llu",
                     (unsigned)sequence, (unsigned)rtp,
                     (unsigned long long)discarded);
+    }
     return drop;
 }
 
@@ -3351,8 +3640,9 @@ static uint8_t *spa103_copy_cookie(int haveId, int64_t id, size_t *sizeOut)
 /* Push one decoded packet, already in the DECLARED channel order, into the ring.  Overwrites the
  * oldest frames when nothing is draining; that is preferable to unbounded growth and to blocking
  * the socket reader, and it is counted. */
-static void spa103_ring_push_locked(const int32_t *pcm, size_t frames,
-                                    uint32_t sequence, uint32_t rtp)
+static void spa103_ring_push_ex_locked(const int32_t *pcm, size_t frames,
+                                       uint32_t sequence, uint32_t rtp,
+                                       uint32_t sampleOffsetBase, int mediaValid)
 {
     size_t at = 0;
 
@@ -3360,8 +3650,10 @@ static void spa103_ring_push_locked(const int32_t *pcm, size_t frames,
         !spa103_render.ringRTP || !frames)
         return;
     if (frames > spa103_ring_frames()) {
-        pcm += (frames - spa103_ring_frames()) * spa103_render.outputChannels;
-        spa103_render.dropped += frames - spa103_ring_frames();
+        const size_t skip = frames - spa103_ring_frames();
+        pcm += skip * spa103_render.outputChannels;
+        sampleOffsetBase += (uint32_t)skip;
+        spa103_render.dropped += skip;
         frames = spa103_ring_frames();
     }
     /* Normally a full ring keeps the newest audio by overwriting its oldest
@@ -3389,6 +3681,12 @@ static void spa103_ring_push_locked(const int32_t *pcm, size_t frames,
                 spa103_render.ringSequence[tail + tag] =
                     sequence & UINT32_C(0x00ffffff);
                 spa103_render.ringRTP[tail + tag] = rtp;
+                if (spa103_render.ringSampleOffset)
+                    spa103_render.ringSampleOffset[tail + tag] =
+                        sampleOffsetBase + (uint32_t)(at + tag);
+                if (spa103_render.ringMediaValid)
+                    spa103_render.ringMediaValid[tail + tag] =
+                        mediaValid ? 1u : 0u;
             }
         }
         if (spa103_render.fill + run > spa103_ring_frames()) {
@@ -3401,6 +3699,12 @@ static void spa103_ring_push_locked(const int32_t *pcm, size_t frames,
         }
         at += run;
     }
+}
+
+static void spa103_ring_push_locked(const int32_t *pcm, size_t frames,
+                                    uint32_t sequence, uint32_t rtp)
+{
+    spa103_ring_push_ex_locked(pcm, frames, sequence, rtp, 0u, 1);
 }
 
 /* Bounded, privacy-preserving PCM telemetry.  Mean absolute level, peak and zero-crossing rate are
@@ -3484,6 +3788,8 @@ static void spa103_pcm_stats_locked(const int32_t *pcm, size_t frames)
 static void spa103_ring_push_tagged_locked(const int32_t *pcm,
                                            const uint32_t *seq,
                                            const uint32_t *rtp,
+                                           const uint32_t *sampleOffset,
+                                           const uint8_t *mediaValid,
                                            const uint8_t *pruned,
                                            size_t frames)
 {
@@ -3492,17 +3798,24 @@ static void spa103_ring_push_tagged_locked(const int32_t *pcm,
 
     while (i < frames) {
         size_t j;
+        uint32_t baseOff;
+        int valid;
         if (pruned && pruned[i]) {
             i++;
             continue;
         }
+        baseOff = sampleOffset ? sampleOffset[i] : 0u;
+        valid = mediaValid ? (mediaValid[i] != 0u) : 1;
         j = i + 1u;
         while (j < frames && !(pruned && pruned[j]) &&
-               seq[j] == seq[i] && rtp[j] == rtp[i]) {
+               seq[j] == seq[i] && rtp[j] == rtp[i] &&
+               ((mediaValid ? (mediaValid[j] != 0u) : 1) == valid) &&
+               (!valid || !sampleOffset || sampleOffset[j] == baseOff + (uint32_t)(j - i))) {
             j++;
         }
         spa103_pcm_stats_locked(pcm + i * out, j - i);
-        spa103_ring_push_locked(pcm + i * out, j - i, seq[i], rtp[i]);
+        spa103_ring_push_ex_locked(pcm + i * out, j - i, seq[i], rtp[i],
+                                   baseOff, valid);
         spa103_render.framesIn += (j - i);
         i = j;
     }
@@ -3773,7 +4086,8 @@ spa103_upmix_drain_locked(float *renderedF32, int32_t *rendered,
     return 0;
 }
 
-static int spa103_render_frame(const uint8_t *packet, size_t length)
+static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int fromQueue,
+                                  int haveStartEpoch, uint32_t initialStartEpoch)
 {
     static uint8_t plaintext[SPA_103_APAP_MAX_FRAME];
     static float decoded[SPA_103_RENDER_MAX_SAMPLES];
@@ -3786,13 +4100,22 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
     uint32_t frames = 0;
     uint32_t packetSequence = 0, packetRTP = 0;
     uint32_t cookieGeneration;
-    uint32_t flushEpoch;
+    uint32_t startLifecycleEpoch = 0;
+    uint32_t gapExpected = 0;
+    uint64_t gapCount = 0;
     uint64_t anomalyCount = 0;
     int openStage = 0, isApap = 1, rc, state;
 
     pthread_mutex_lock(&spa103_render.lock);
     state = spa103_render.state;
     isApap = spa103_render.packetFormatAPAP;
+    startLifecycleEpoch = haveStartEpoch ? initialStartEpoch
+                                         : spa103_render.lifecycle.flush_epoch;
+    if (fromQueue && spa_apap_lifecycle_inflight_discarded(&spa103_render.lifecycle)) {
+        spa103_invalidate_extension_meta_locked();
+        pthread_mutex_unlock(&spa103_render.lock);
+        return SPA103_RENDER_FRAME_CONSUMED;
+    }
     pthread_mutex_unlock(&spa103_render.lock);
     if (state != SPA_103_RENDER_WAITING && state != SPA_103_RENDER_RUNNING &&
         state != SPA_103_RENDER_COOKIE_FAILED && state != SPA_103_RENDER_UNSUPPORTED_LAYOUT)
@@ -3818,10 +4141,8 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
 
     packetSequence = spa103_packet_sequence(packet, isApap);
     packetRTP = spa103_packet_rtp(packet, isApap);
-    pthread_mutex_lock(&spa103_render.lock);
-    flushEpoch = spa103_render.flushEpoch;
-    pthread_mutex_unlock(&spa103_render.lock);
-    if (spa103_render_drop_for_flush(packet, isApap))
+    if (spa103_render_drop_for_flush(fromQueue, &startLifecycleEpoch,
+                                     packetSequence, packetRTP))
         return SPA103_RENDER_FRAME_CONSUMED;
 
     /* A refused cookie used to end the session's audio: the state stuck and
@@ -3833,6 +4154,11 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
         int retry;
 
         pthread_mutex_lock(&spa103_render.lock);
+        if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
+                                                packetSequence, packetRTP)) {
+            pthread_mutex_unlock(&spa103_render.lock);
+            return SPA103_RENDER_FRAME_CONSUMED;
+        }
         retry = spa103_render.state == state &&
                 ((ext.hasMagicCookieId &&
                   (!spa103_render.haveRejectedCookieId ||
@@ -3847,22 +4173,49 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
     }
 
     pthread_mutex_lock(&spa103_render.lock);
+    if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
+                                            packetSequence, packetRTP)) {
+        pthread_mutex_unlock(&spa103_render.lock);
+        return SPA103_RENDER_FRAME_CONSUMED;
+    }
     state = spa_apap_lifecycle_playing(&spa103_render.lifecycle);
     pthread_mutex_unlock(&spa103_render.lock);
     if (!state)
         return SPA103_RENDER_FRAME_RETRY; /* authenticated AU remains receiver-owned */
 
     if (!audioLength) {
-        spa103_note_authenticated_sequence(packet, isApap, flushEpoch);
         pthread_mutex_lock(&spa103_render.lock);
+        if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
+                                                packetSequence, packetRTP)) {
+            pthread_mutex_unlock(&spa103_render.lock);
+            return SPA103_RENDER_FRAME_CONSUMED;
+        }
+        if (!spa_apap_lifecycle_playing(&spa103_render.lifecycle)) {
+            pthread_mutex_unlock(&spa103_render.lock);
+            return SPA103_RENDER_FRAME_RETRY;
+        }
+        spa103_note_authenticated_sequence_locked(packetSequence, &gapExpected, &gapCount);
         spa103_observe_extension_locked(&ext);
         spa103_render.stateOnlyPackets++;
         pthread_mutex_unlock(&spa103_render.lock);
+        spa103_trace_sequence_gap(gapExpected, packetSequence, gapCount);
         return SPA103_RENDER_FRAME_CONSUMED;
     }
 
     if (spa103_render.probeFraming) {
-        spa103_note_authenticated_sequence(packet, isApap, flushEpoch);
+        pthread_mutex_lock(&spa103_render.lock);
+        if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
+                                                packetSequence, packetRTP)) {
+            pthread_mutex_unlock(&spa103_render.lock);
+            return SPA103_RENDER_FRAME_CONSUMED;
+        }
+        if (!spa_apap_lifecycle_playing(&spa103_render.lifecycle)) {
+            pthread_mutex_unlock(&spa103_render.lock);
+            return SPA103_RENDER_FRAME_RETRY;
+        }
+        spa103_note_authenticated_sequence_locked(packetSequence, &gapExpected, &gapCount);
+        pthread_mutex_unlock(&spa103_render.lock);
+        spa103_trace_sequence_gap(gapExpected, packetSequence, gapCount);
 #if ENABLE_AUDIO_DIAGNOSTICS
         static int reported;
         /* Elementary-stream dump for offline decoder work: 4-byte little-endian length, then
@@ -3918,6 +4271,11 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
      * connection and may land after the first APAP frame. */
     cookieGeneration = spa103_cookie_generation_snapshot();
     pthread_mutex_lock(&spa103_render.lock);
+    if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
+                                            packetSequence, packetRTP)) {
+        pthread_mutex_unlock(&spa103_render.lock);
+        return SPA103_RENDER_FRAME_CONSUMED;
+    }
     if (!spa_apap_lifecycle_playing(&spa103_render.lifecycle)) {
         pthread_mutex_unlock(&spa103_render.lock);
         return SPA103_RENDER_FRAME_RETRY;
@@ -3948,17 +4306,30 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
         if (!cookie)
             cookie = spa103_copy_cookie(ext.hasMagicCookieId, (int64_t)ext.magicCookieId,
                                         &cookieSize);
-        if (!cookie) return SPA103_RENDER_FRAME_RETRY;
+        if (!cookie) {
+            pthread_mutex_lock(&spa103_render.lock);
+            if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
+                                                    packetSequence, packetRTP)) {
+                pthread_mutex_unlock(&spa103_render.lock);
+                return SPA103_RENDER_FRAME_CONSUMED;
+            }
+            pthread_mutex_unlock(&spa103_render.lock);
+            return SPA103_RENDER_FRAME_RETRY;
+        }
 
         pthread_mutex_lock(&spa103_render.lock);
+        if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
+                                                packetSequence, packetRTP)) {
+            pthread_mutex_unlock(&spa103_render.lock);
+            free(cookie);
+            return SPA103_RENDER_FRAME_CONSUMED;
+        }
         if (!spa_apap_lifecycle_playing(&spa103_render.lifecycle)) {
             pthread_mutex_unlock(&spa103_render.lock);
             free(cookie);
             return SPA103_RENDER_FRAME_RETRY;
         }
-        pthread_mutex_unlock(&spa103_render.lock);
-        spa103_note_authenticated_sequence(packet, isApap, flushEpoch);
-        pthread_mutex_lock(&spa103_render.lock);
+        spa103_note_authenticated_sequence_locked(packetSequence, &gapExpected, &gapCount);
         spa_soundcheck_discontinuity(&spa103_render.soundCheck);
         spa103_render.haveExtensionMediaKind = 0;
         spa103_render.haveExtensionLoudness = 0;
@@ -4013,6 +4384,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
         if (!spa103_render.codec) {
             pthread_mutex_unlock(&spa103_render.lock);
             free(cookie);
+            spa103_trace_sequence_gap(gapExpected, packetSequence, gapCount);
             return SPA103_RENDER_FRAME_CONSUMED;
         }
         if (spa103_render.decoder && spa103_render.codec) {
@@ -4115,6 +4487,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                             (unsigned)sampleRate, (unsigned)channels,
                             (unsigned)frameLength, (unsigned)info.channelLayoutTag,
                             spa103_decoded_pcm_kind_name(decodedPcmKind));
+                spa103_trace_sequence_gap(gapExpected, packetSequence, gapCount);
                 return SPA103_RENDER_FRAME_CONSUMED;
                 }
             }
@@ -4188,9 +4561,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
                         (unsigned)spa103_render.outputChannels);
         }
     } else {
-        pthread_mutex_unlock(&spa103_render.lock);
-        spa103_note_authenticated_sequence(packet, isApap, flushEpoch);
-        pthread_mutex_lock(&spa103_render.lock);
+        spa103_note_authenticated_sequence_locked(packetSequence, &gapExpected, &gapCount);
         spa103_observe_extension_locked(&ext);
         if (ext.hasFormatIndex &&
             !spa103_codec_for_index((int64_t)ext.formatIndex)) {
@@ -4205,34 +4576,20 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
         }
     }
 
-    /* The flush window was tested above and the lock dropped since.  A
-     * FLUSHBUFFERED from the control thread fits in between: it prunes the
-     * ring and resets the decoder, and this packet -- already judged against
-     * the old window -- would then be decoded into the fresh decoder and
-     * pushed, a blip of pre-seek audio at the new position.  Judge it again
-     * if a flush happened. */
-    if (spa103_render.flushEpoch != flushEpoch) {
-        int crossed = 0;
-
-        if (spa_apap_lifecycle_observe(&spa103_render.lifecycle, packetSequence,
-                                       packetRTP, &crossed)) {
-            pthread_mutex_unlock(&spa103_render.lock);
-            return SPA103_RENDER_FRAME_CONSUMED;
-        }
-    }
-
     spa103_render.decodeCalls++;
     rc = spa103_render.codec->decodeF32(spa103_render.decoder, audio, audioLength,
                                         decoded, SPA_103_RENDER_MAX_SAMPLES, &frames);
     if (rc != SPA_APAC_OK) {
         anomalyCount = ++spa103_render.decodeFailed;
         pthread_mutex_unlock(&spa103_render.lock);
+        spa103_trace_sequence_gap(gapExpected, packetSequence, gapCount);
         spa103_trace_packet_anomaly("decode", anomalyCount, rc);
         return SPA103_RENDER_FRAME_CONSUMED;
     }
     if (!frames) {
         anomalyCount = ++spa103_render.zeroFrameDecodes;
         pthread_mutex_unlock(&spa103_render.lock);
+        spa103_trace_sequence_gap(gapExpected, packetSequence, gapCount);
         spa103_trace_packet_anomaly("zero-pcm", anomalyCount, rc);
         return SPA103_RENDER_FRAME_CONSUMED;
     }
@@ -4246,6 +4603,7 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
             frames > SPA_103_RENDER_MAX_SAMPLES / dch) {
             anomalyCount = ++spa103_render.decodeFailed;
             pthread_mutex_unlock(&spa103_render.lock);
+            spa103_trace_sequence_gap(gapExpected, packetSequence, gapCount);
             spa103_trace_packet_anomaly("decode-output", anomalyCount,
                                         SPA_APAC_ERR_OUTPUT_SPACE);
             return SPA103_RENDER_FRAME_CONSUMED;
@@ -4283,6 +4641,8 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
             static uint8_t outLane[SPA_STEREO_UPMIX_MAX_FRAMES];
             static uint32_t outSeq[SPA_STEREO_UPMIX_MAX_FRAMES];
             static uint32_t outRtp[SPA_STEREO_UPMIX_MAX_FRAMES];
+            static uint32_t outOffset[SPA_STEREO_UPMIX_MAX_FRAMES];
+            static uint8_t outMediaValid[SPA_STEREO_UPMIX_MAX_FRAMES];
             static uint8_t outPruned[SPA_STEREO_UPMIX_MAX_FRAMES];
             const float *src = decoded + (sourceStart + at) * dch;
             enum spa_decoded_pcm_action action = spa_select_decoded_pcm_action(
@@ -4457,9 +4817,10 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
 
             /* 2. Advance the unified D-frame session clock (1-in, 1-out across ALL routes). */
             spa103_clock_advance_locked(directIn, out, run, rawGain, curLane,
-                                        packetSequence, packetRTP,
+                                        packetSequence, packetRTP, (uint32_t)at,
                                         directOut, alignedGain,
-                                        outLane, outSeq, outRtp, outPruned);
+                                        outLane, outSeq, outRtp, outOffset,
+                                        outMediaValid, outPruned);
 
             /* 3. Advance stereo upmix lane while active OR draining its outgoing D-frame tail. */
             if (curLane == (uint8_t)SPA_DELAY_LANE_UPMIX || spa103_render.upmixTailRem > 0u) {
@@ -4620,7 +4981,8 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
             spa_soundcheck_limit_f32(&spa103_render.soundCheck, renderedF32,
                                      run, out);
             spa103_quantize_f32_to_s32_locked(renderedF32, rendered, out, run);
-            spa103_ring_push_tagged_locked(rendered, outSeq, outRtp, outPruned, run);
+            spa103_ring_push_tagged_locked(rendered, outSeq, outRtp, outOffset,
+                                           outMediaValid, outPruned, run);
             at += run;
         }
     }
@@ -4634,10 +4996,18 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
             spa103_render.apapSeed.rtpTime = (int64_t)packetRTP;
             spa103_render.apapSeed.mediaTimeValue = spa103_apap_media_value(packet);
             spa103_render.apapSeed.mediaTimeScale = (int64_t)apapScale;
+            spa103_render.apapSeedSeq = packetSequence & UINT32_C(0x00ffffff);
+            spa103_render.apapSeedPruned = 0;
         }
     }
     pthread_mutex_unlock(&spa103_render.lock);
+    spa103_trace_sequence_gap(gapExpected, packetSequence, gapCount);
     return SPA103_RENDER_FRAME_CONSUMED;
+}
+
+static int spa103_render_frame(const uint8_t *packet, size_t length)
+{
+    return spa103_render_frame_ex(packet, length, 0, 0, 0u);
 }
 
 /* Validate/authenticate while rate=0, then retain the complete encrypted
@@ -4645,8 +5015,9 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
  * raw packet is the durable queue object and carries no pointers into a
  * temporary plaintext buffer.  Paused/cold media pays that cost; steady
  * rate=1 playback keeps the direct single-auth path. */
-static int spa103_queue_frame(const uint8_t *packet, size_t length,
-                              uint8_t *plaintext, size_t plaintextCapacity)
+static int spa103_queue_frame_since(const uint8_t *packet, size_t length,
+                                    uint8_t *plaintext, size_t plaintextCapacity,
+                                    int haveStartEpoch, uint32_t startEpoch)
 {
     uint8_t key[SPA_APAP_KEY_SIZE];
     spa_apap_extension_t ext;
@@ -4659,6 +5030,10 @@ static int spa103_queue_frame(const uint8_t *packet, size_t length,
     if (!packet || !length || !plaintext) return 0;
     pthread_mutex_lock(&spa103_render.lock);
     isApap = spa103_render.packetFormatAPAP;
+    if (!haveStartEpoch) {
+        startEpoch = spa103_render.lifecycle.flush_epoch;
+        haveStartEpoch = 1;
+    }
     pthread_mutex_unlock(&spa103_render.lock);
     pthread_mutex_lock(&spa103_lock);
     memcpy(key, spa103_receiver.shk, sizeof(key));
@@ -4682,9 +5057,23 @@ static int spa103_queue_frame(const uint8_t *packet, size_t length,
     sequence = spa103_packet_sequence(packet, isApap);
     rtp = spa103_packet_rtp(packet, isApap);
     pthread_mutex_lock(&spa103_render.lock);
-    result = spa_apap_lifecycle_enqueue(&spa103_render.lifecycle,
-                                        packet, length, sequence, rtp,
-                                        &crossed);
+    if (haveStartEpoch &&
+        spa103_render.lifecycle.flush_epoch != startEpoch &&
+        spa_apap_lifecycle_matched_since(&spa103_render.lifecycle, startEpoch,
+                                         sequence, rtp)) {
+        int obsDrop = spa_apap_lifecycle_observe(&spa103_render.lifecycle,
+                                                 sequence, rtp, &crossed);
+        if (!obsDrop)
+            spa_apap_lifecycle_note_drop(&spa103_render.lifecycle);
+        spa103_invalidate_extension_meta_locked();
+        result = SPA_APAP_ENQUEUE_DROPPED_FLUSH;
+    } else {
+        result = spa_apap_lifecycle_enqueue(&spa103_render.lifecycle,
+                                            packet, length, sequence, rtp,
+                                            &crossed);
+        if (result == SPA_APAP_ENQUEUE_DROPPED_FLUSH)
+            spa103_invalidate_extension_meta_locked();
+    }
     discarded = spa103_render.lifecycle.current_flush_dropped;
     pthread_mutex_unlock(&spa103_render.lock);
 
@@ -4709,18 +5098,6 @@ static int spa103_queue_frame(const uint8_t *packet, size_t length,
         return -1;
     }
     return 1;
-}
-
-static int spa103_render_should_queue(void)
-{
-    int queue;
-
-    pthread_mutex_lock(&spa103_render.lock);
-    queue = !spa_apap_lifecycle_playing(&spa103_render.lifecycle) ||
-            spa103_render.lifecycle.queued_packets != 0 ||
-            spa103_render.lifecycle.inflight != 0;
-    pthread_mutex_unlock(&spa103_render.lock);
-    return queue;
 }
 
 static int spa103_render_queue_state(int *playing, size_t *queuedPackets,
@@ -4764,7 +5141,7 @@ static int spa103_render_drain_one_queued(void)
     pthread_mutex_unlock(&spa103_render.lock);
     if (!packet) return 0;
 
-    result = spa103_render_frame(packet, length);
+    result = spa103_render_frame_ex(packet, length, 1, 0, 0u);
     pthread_mutex_lock(&spa103_render.lock);
     spa_apap_lifecycle_finish(&spa103_render.lifecycle,
                               result == SPA103_RENDER_FRAME_RETRY);
@@ -4776,15 +5153,22 @@ static int spa103_receive_frame(const uint8_t *packet, size_t length,
                                 uint8_t *queuePlaintext,
                                 size_t queuePlaintextCapacity)
 {
-    int result;
+    int shouldQueue, result;
+    uint32_t startEpoch;
 
-    if (spa103_render_should_queue())
-        return spa103_queue_frame(packet, length, queuePlaintext,
-                                  queuePlaintextCapacity);
-    result = spa103_render_frame(packet, length);
+    pthread_mutex_lock(&spa103_render.lock);
+    startEpoch = spa103_render.lifecycle.flush_epoch;
+    shouldQueue = !spa_apap_lifecycle_playing(&spa103_render.lifecycle) ||
+                  spa103_render.lifecycle.queued_packets != 0 ||
+                  spa103_render.lifecycle.inflight != 0;
+    pthread_mutex_unlock(&spa103_render.lock);
+    if (shouldQueue)
+        return spa103_queue_frame_since(packet, length, queuePlaintext,
+                                        queuePlaintextCapacity, 1, startEpoch);
+    result = spa103_render_frame_ex(packet, length, 0, 1, startEpoch);
     if (result == SPA103_RENDER_FRAME_RETRY)
-        return spa103_queue_frame(packet, length, queuePlaintext,
-                                  queuePlaintextCapacity);
+        return spa103_queue_frame_since(packet, length, queuePlaintext,
+                                        queuePlaintextCapacity, 1, startEpoch);
     return 1;
 }
 
@@ -4898,6 +5282,8 @@ size_t spa_buffered_pcm_peek(int32_t *out, size_t frames, unsigned channels)
     spa103_render_maybe_prime_locked();
     if (spa103_render.state == SPA_103_RENDER_RUNNING &&
         spa_apap_lifecycle_playing(&spa103_render.lifecycle) &&
+        !(spa103_render.qsaCutPendingCount &&
+          spa103_render.qsaCutPendingGen == spa103_render.generation) &&
         spa103_render.primed && spa103_render.ring &&
         channels == spa103_render.outputChannels) {
         /* QSA consumes one indivisible period.  Leaving a 1024/768 cadence
@@ -4963,21 +5349,40 @@ size_t spa_buffered_pcm_commit(size_t accepted_frames, unsigned channels)
                 }
             }
             if (committed > 0 && spa103_render.ringRTP && cap > 0) {
+                uint64_t nowNs = spa_monotonic_ns();
                 size_t j;
+                spa103_qsa_spans_age_locked(nowNs);
                 for (j = 0; j < committed; j++) {
-                    uint32_t rtp = spa103_render.ringRTP[(oldHead + j) % cap];
-                    if (!spa103_render.haveCommittedRTP ||
-                        rtp != spa103_render.currentPacketRTP) {
+                    size_t idx = (oldHead + j) % cap;
+                    uint32_t rtp;
+                    uint32_t sampleRTP = 0;
+                    if (spa103_render.ringMediaValid && !spa103_render.ringMediaValid[idx]) {
+                        spa103_qsa_spans_push_locked(1u, 0u, 0u);
+                        continue;
+                    }
+                    rtp = spa103_render.ringRTP[idx];
+                    if (spa103_render.ringSampleOffset) {
+                        uint32_t off = spa103_render.ringSampleOffset[idx];
+                        sampleRTP = rtp + off;
                         spa103_render.currentPacketRTP = rtp;
-                        spa103_render.inPacketOffset = 0;
+                        spa103_render.inPacketOffset = off;
+                        spa103_render.lastCommittedRTP = sampleRTP + 1u;
                         spa103_render.haveCommittedRTP = 1;
                     } else {
-                        spa103_render.inPacketOffset++;
+                        if (!spa103_render.haveCommittedRTP ||
+                            rtp != spa103_render.currentPacketRTP) {
+                            spa103_render.currentPacketRTP = rtp;
+                            spa103_render.inPacketOffset = 0;
+                            spa103_render.haveCommittedRTP = 1;
+                        } else {
+                            spa103_render.inPacketOffset++;
+                        }
+                        sampleRTP = spa103_render.currentPacketRTP + spa103_render.inPacketOffset;
+                        spa103_render.lastCommittedRTP = sampleRTP + 1u;
                     }
+                    spa103_qsa_spans_push_locked(1u, sampleRTP, 1u);
                 }
-                spa103_render.lastCommittedRTP =
-                    spa103_render.currentPacketRTP + spa103_render.inPacketOffset + 1u;
-                spa103_render.lastCommitNs = spa_monotonic_ns();
+                spa103_render.lastCommitNs = nowNs;
                 spa103_render.qsaDrained = 0;
             }
             spa103_render.framesOut += committed;
@@ -5106,6 +5511,7 @@ typedef struct {
     int closeFlushSuppressed;       /* stock flush was deferred until close decides ownership */
     int closeFlushChannel;
     int detachedNeedsPrepare;       /* a successful flush still needs a successful prepare */
+    int bufferedNeedsDiscard;       /* a skipped/failed QSA discard still owes a drain before media */
     int reclaimStage;               /* same live handle is moving back to stock type-100 */
     int stockMediaStopDiscardDepth; /* active AudioStreamStop(media, drain=0) fast-discards QSA */
     int32_t *scratch;
@@ -6491,12 +6897,14 @@ static void spa_pcm_sink_reset_detached_clock_locked(void)
  * A bounded from..until FLUSH deliberately does not use this operation: QSA
  * periods do not retain APAP sequence/RTP tags, so they cannot be pruned
  * selectively without also discarding valid samples outside the interval. */
-static int spa_pcm_sink_drain_buffered_qsa(uint32_t generation, int skipIfNonMedia)
+static int spa_pcm_sink_drain_buffered_qsa(uint32_t generation, int skipIfNonMedia,
+                                           int *drainedOut)
 {
     static spa_snd_flush_t realFlush;
     static spa_snd_prepare_t realPrepare;
     snd_pcm_t *handle = 0;
     int detached = 0;
+    int nonMediaSkipped = 0;
     int discarded = 0;
     int flushResult = -1;
     int prepareResult = -1;
@@ -6504,6 +6912,7 @@ static int spa_pcm_sink_drain_buffered_qsa(uint32_t generation, int skipIfNonMed
     uint64_t failures = 0;
     uint64_t flushStartNs, flushNs = 0;
 
+    if (drainedOut) *drainedOut = 0;
     spa_pcm_io_lock();
     /* The software prune may have waited for this I/O lock across reconnect.
      * Once checked here, new-generation writes cannot reach QSA until unlock. */
@@ -6515,18 +6924,29 @@ static int spa_pcm_sink_drain_buffered_qsa(uint32_t generation, int skipIfNonMed
     }
     pthread_mutex_unlock(&spa103_render.lock);
     pthread_mutex_lock(&spa_pcm_sink.lock);
-    if ((!skipIfNonMedia || !spa_media_route_nonmedia(&spa_pcm_sink.route)) &&
-        spa_pcm_sink.handle && spa_pcm_sink.expandedParams &&
+    if (spa_pcm_sink.handle && spa_pcm_sink.expandedParams &&
         spa_pcm_sink.paramsState == SPA_PCM_PARAMS_READY) {
-        handle = spa_pcm_sink.handle;
-        detached = spa_pcm_sink.detached;
+        if (skipIfNonMedia && spa_media_route_nonmedia(&spa_pcm_sink.route)) {
+            nonMediaSkipped = 1;
+            spa_pcm_sink.bufferedNeedsDiscard = 1;
+        } else {
+            handle = spa_pcm_sink.handle;
+            detached = spa_pcm_sink.detached;
+        }
+    } else {
+        spa_pcm_sink.bufferedNeedsDiscard = 0;
     }
     pthread_mutex_unlock(&spa_pcm_sink.lock);
 
     if (!handle) {
         spa_pcm_io_unlock();
+        /* No open expanded media handle, or non-media already preempted the route
+         * (with bufferedNeedsDiscard armed so any surviving DMA is discarded before
+         * buffered media writes resume). */
+        if (drainedOut) *drainedOut = 1;
         STATE_TRACE("QSA_TIMELINE_FLUSH",
-                    "action=skip reason=no_expanded_handle");
+                    "action=skip reason=%s",
+                    nonMediaSkipped ? "nonmedia_route" : "no_expanded_handle");
         return 1;
     }
 
@@ -6565,7 +6985,12 @@ static int spa_pcm_sink_drain_buffered_qsa(uint32_t generation, int skipIfNonMed
         if (flushResult == 0 && prepareResult == 0) {
             flushes = ++spa_pcm_sink.timelineFlushes;
             spa_pcm_sink.detachedNeedsPrepare = 0;
+            spa_pcm_sink.bufferedNeedsDiscard = 0;
         } else {
+            if (flushResult == 0)
+                spa_pcm_sink.bufferedNeedsDiscard = 0;
+            else
+                spa_pcm_sink.bufferedNeedsDiscard = 1;
             if (spa_pcm_prepare_pending_after_flush(flushResult,
                                                     prepareResult))
                 spa_pcm_sink.detachedNeedsPrepare = 1;
@@ -6575,6 +7000,7 @@ static int spa_pcm_sink_drain_buffered_qsa(uint32_t generation, int skipIfNonMed
     pthread_mutex_unlock(&spa_pcm_sink.lock);
     spa_pcm_io_unlock();
 
+    if (drainedOut) *drainedOut = (flushResult == 0);
     if (flushResult == 0 && prepareResult == 0) {
         LOG_WARN(LOG_MODULE,
                  "audio sink: flushed previous buffered timeline handle=%p "
@@ -6602,14 +7028,14 @@ static int spa_pcm_sink_drain_buffered_qsa(uint32_t generation, int skipIfNonMed
     return 1;
 }
 
-static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation)
+static int spa_pcm_sink_flush_buffered_timeline(uint32_t generation, int *drainedOut)
 {
-    return spa_pcm_sink_drain_buffered_qsa(generation, 0);
+    return spa_pcm_sink_drain_buffered_qsa(generation, 1, drainedOut);
 }
 
-static int spa_pcm_sink_pause_drain(uint32_t generation)
+static int spa_pcm_sink_pause_drain(uint32_t generation, int *drainedOut)
 {
-    return spa_pcm_sink_drain_buffered_qsa(generation, 1);
+    return spa_pcm_sink_drain_buffered_qsa(generation, 1, drainedOut);
 }
 
 /* During the first ~20 seconds the nominal 48-kHz contract is a much safer
@@ -6656,6 +7082,7 @@ static void spa_pcm_sink_close_detached(const char *reason)
         spa_pcm_sink.expandedParams = 0;
         spa_pcm_sink.closeFlushSuppressed = 0;
         spa_pcm_sink.detachedNeedsPrepare = 0;
+        spa_pcm_sink.bufferedNeedsDiscard = 0;
         spa_pcm_sink.reclaimStage = SPA_PCM_RECLAIM_NONE;
         spa_pcm_sink.sourceChannels = 0;
         spa_pcm_sink.outputChannels = 0;
@@ -6882,20 +7309,51 @@ static int spa_pcm_sink_write_one_detached_period(void)
         probeStatus = ((spa_pcm_sink.detachedWrites + 1u) % 256u) == 0;
         previousWriteNs = spa_pcm_sink.detachedClock.lastWriteNs;
         reacquireMediaRoute = !spa_pcm_sink.route.hook_owned;
-        pthread_mutex_unlock(&spa_pcm_sink.lock);
-
-        /* A paused 103 receiver remains alive. Claim Media only after the
-         * playing/primed/full-period test above, never merely on a timer.
-         * routeLock orders this callback before a stock main Prepare. */
-        if (reacquireMediaRoute &&
-            !spa_pcm_sink_request_hook_media_route(
-                "detached_buffered", "stock_main_stopped")) {
-            pthread_mutex_lock(&spa_pcm_sink.lock);
-            spa_pcm_sink.route.reacquire_after_ns =
-                spa_monotonic_ns() + SPA_MEDIA_ROUTE_RETRY_DELAY_NS;
+        {
+            int needsDiscard = spa_pcm_sink.bufferedNeedsDiscard;
             pthread_mutex_unlock(&spa_pcm_sink.lock);
-            spa_pcm_io_unlock();
-            return 0; /* no unowned buffered writes after a failed declaration */
+
+            /* A paused 103 receiver remains alive. Claim Media only after the
+             * playing/primed/full-period test above, never merely on a timer.
+             * routeLock orders this callback before a stock main Prepare. */
+            if (reacquireMediaRoute &&
+                !spa_pcm_sink_request_hook_media_route(
+                    "detached_buffered", "stock_main_stopped")) {
+                pthread_mutex_lock(&spa_pcm_sink.lock);
+                spa_pcm_sink.route.reacquire_after_ns =
+                    spa_monotonic_ns() + SPA_MEDIA_ROUTE_RETRY_DELAY_NS;
+                pthread_mutex_unlock(&spa_pcm_sink.lock);
+                spa_pcm_io_unlock();
+                return 0; /* no unowned buffered writes after a failed declaration */
+            }
+            if (needsDiscard) {
+                static spa_snd_flush_t realFlush;
+                int drainRc = spa_pcm_playback_drain_native(handle);
+                if (drainRc != 0) {
+                    if (!realFlush)
+                        realFlush = (spa_snd_flush_t)dlsym(RTLD_NEXT, "snd_pcm_plugin_flush");
+                    if (realFlush) drainRc = realFlush(handle, SND_PCM_CHANNEL_PLAYBACK);
+                }
+                if (drainRc != 0) {
+                    LOG_ERROR(LOG_MODULE,
+                              "audio sink: detached pending discard failed handle=%p result=%d",
+                              handle, drainRc);
+                    spa_pcm_io_unlock();
+                    return 0;
+                }
+                pthread_mutex_lock(&spa_pcm_sink.lock);
+                if (spa_pcm_sink.handle == handle && spa_pcm_sink.detached &&
+                    spa_pcm_sink.expandedParams) {
+                    spa_pcm_sink.bufferedNeedsDiscard = 0;
+                    spa_pcm_sink.detachedNeedsPrepare = 1;
+                }
+                pthread_mutex_unlock(&spa_pcm_sink.lock);
+                pthread_mutex_lock(&spa103_render.lock);
+                spa103_render.qsaDrained = 1;
+                spa103_qsa_spans_reset_locked();
+                pthread_mutex_unlock(&spa103_render.lock);
+                needsPrepare = 1;
+            }
         }
         /* Normally our flush interposer keeps this exact handle running across
          * CQNXSoundIF's close.  Retain the prepare fallback for the race where
@@ -6942,6 +7400,10 @@ static int spa_pcm_sink_write_one_detached_period(void)
         if ((written == -EIO || written == -ETIMEDOUT) &&
             spa_pcm_recover_underrun(handle, 1)) {
             autoRecovery = 1;
+            pthread_mutex_lock(&spa103_render.lock);
+            spa103_render.qsaDrained = 1;
+            spa103_qsa_spans_reset_locked();
+            pthread_mutex_unlock(&spa103_render.lock);
             spa_pcm_sink_preroll_silence(realWrite, handle, bytes, channels);
             written = spa_pcm_write_bounded(realWrite, handle,
                 spa_pcm_sink.scratch, bytes, channels, 1, 1);
@@ -7497,6 +7959,7 @@ static int spa_pcm_sink_bootstrap_buffered(void)
     spa_pcm_sink.closeFlushSuppressed = 0;
     spa_pcm_sink.closeFlushChannel = 0;
     spa_pcm_sink.detachedNeedsPrepare = 0;
+    spa_pcm_sink.bufferedNeedsDiscard = 0;
     spa_pcm_sink.reclaimStage = SPA_PCM_RECLAIM_NONE;
     spa_pcm_sink_reset_stock_counters_locked();
     spa_pcm_sink.detachedWrites = 0;
@@ -7638,6 +8101,7 @@ HOOK_EXPORT int snd_pcm_open_name(snd_pcm_t **handle, char *name, int mode)
         spa_pcm_sink.closeFlushSuppressed = 0;
         spa_pcm_sink.closeFlushChannel = 0;
         spa_pcm_sink.detachedNeedsPrepare = 0;
+        spa_pcm_sink.bufferedNeedsDiscard = 0;
         spa_pcm_sink.reclaimStage = SPA_PCM_RECLAIM_NONE;
         spa_pcm_sink_reset_stock_counters_locked();
         spa_pcm_sink.detachedWrites = 0;
@@ -8568,6 +9032,41 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
         spa_pcm_sink.bufferedSilenced = 1;
     }
     if (bufferedOwnsMedia) {
+        if (spa_pcm_sink.bufferedNeedsDiscard) {
+            static spa_snd_flush_t realFlush;
+            int drainRc, prepRc;
+            pthread_mutex_unlock(&spa_pcm_sink.lock);
+            drainRc = spa_pcm_playback_drain_native(handle);
+            if (drainRc != 0) {
+                if (!realFlush)
+                    realFlush = (spa_snd_flush_t)dlsym(RTLD_NEXT, "snd_pcm_plugin_flush");
+                if (realFlush) drainRc = realFlush(handle, SND_PCM_CHANNEL_PLAYBACK);
+            }
+            if (!realPrepare)
+                realPrepare = (spa_snd_prepare_t)dlsym(RTLD_NEXT, "snd_pcm_plugin_prepare");
+            prepRc = (drainRc == 0 && realPrepare)
+                ? realPrepare(handle, SND_PCM_CHANNEL_PLAYBACK) : -1;
+            pthread_mutex_lock(&spa_pcm_sink.lock);
+            if (drainRc == 0 && handle == spa_pcm_sink.handle && spa_pcm_sink.expandedParams) {
+                spa_pcm_sink.bufferedNeedsDiscard = 0;
+                pthread_mutex_lock(&spa103_render.lock);
+                spa103_render.qsaDrained = 1;
+                spa103_qsa_spans_reset_locked();
+                pthread_mutex_unlock(&spa103_render.lock);
+            }
+            if (drainRc != 0 || prepRc != 0 || handle != spa_pcm_sink.handle ||
+                !spa_pcm_sink.expandedParams) {
+                if (drainRc == 0 && handle == spa_pcm_sink.handle && spa_pcm_sink.expandedParams)
+                    spa_pcm_sink.detachedNeedsPrepare = 1;
+                pthread_mutex_unlock(&spa_pcm_sink.lock);
+                spa_pcm_io_unlock();
+                LOG_ERROR(LOG_MODULE,
+                          "audio sink: stock pending discard failed handle=%p drain=%d prepare=%d",
+                          handle, drainRc, prepRc);
+                return spa_stock_write_result(-EIO, size, EIO);
+            }
+            spa_pcm_sink.detachedNeedsPrepare = 0;
+        }
         if (spa_pcm_sink.bufferedSilenced) {
             spa_pcm_sink.bufferedSilenced = 0;
             spa103_render_arm_ramp(SPA_103_RESUME_RAMP_FRAMES);
@@ -9066,6 +9565,7 @@ HOOK_EXPORT int snd_pcm_close(snd_pcm_t *handle)
             spa_pcm_sink.detached = 0;
             spa_pcm_sink.expandedParams = 0;
             spa_pcm_sink.detachedNeedsPrepare = 0;
+            spa_pcm_sink.bufferedNeedsDiscard = 0;
             spa_pcm_sink.reclaimStage = SPA_PCM_RECLAIM_NONE;
             spa_pcm_sink.sourceChannels = 0;
             spa_pcm_sink.outputChannels = 0;
@@ -9401,21 +9901,68 @@ static int64_t spa103_media_time_to_rtp(int64_t mediaValue, int64_t mediaScale)
     return (int64_t)(uint32_t)samples;
 }
 
-/* Returns 0 if completely absent, 1 if explicit zero-scale media boundary
- * (scale == 0 with integer value present; rtpKey ignored when media keys exist),
- * -1 if malformed (non-integer field, half-present, or non-zero). */
-static int spa103_flush_side_zero_or_absent(const void *dict,
-                                            const char *seqKey, const char *rtpKey,
-                                            const char *valueKey, const char *scaleKey)
+/* Validate and decode one side (from or until) of a FLUSHBUFFERED plist.
+ * Returns 0 on valid/absent/explicit-zero-scale, -1 on any malformed component
+ * (non-integer field, out-of-range 24-bit seq or 32-bit RTP, half-present media
+ * time, or scale outside [1, INT32_MAX] other than explicit scale==0 with integer
+ * value). Never lets a malformed lower bound silently degrade into a prefix cut. */
+static int spa103_parse_flush_side(const void *dict,
+                                   const char *seqKey, const char *rtpKey,
+                                   const char *valueKey, const char *scaleKey,
+                                   int *haveSeqOut, int64_t *seqOut,
+                                   int *haveTimeOut, spa103_transport_time_t *timeOut,
+                                   int *zeroScaleOut)
 {
-    int64_t seq, rtp, val, scale;
-    int seqS = spa_cf_try_get_i64(dict, seqKey, &seq);
-    int valS = spa_cf_try_get_i64(dict, valueKey, &val);
-    int scaleS = spa_cf_try_get_i64(dict, scaleKey, &scale);
-    if (seqS != 0) return -1;
-    if (valS != 0 || scaleS != 0)
-        return (valS == 1 && scaleS == 1 && scale == 0) ? 1 : -1;
-    return spa_cf_try_get_i64(dict, rtpKey, &rtp) == 0 ? 0 : -1;
+    int seqS, valS, scaleS, rtpS;
+    int64_t seq = 0, val = 0, scale = 0, rtp = 0;
+
+    *haveSeqOut = 0;
+    *seqOut = 0;
+    *haveTimeOut = 0;
+    memset(timeOut, 0, sizeof(*timeOut));
+    *zeroScaleOut = 0;
+
+    seqS = spa_cf_try_get_i64(dict, seqKey, &seq);
+    if (seqS == -1) return -1;
+    if (seqS == 1) {
+        if (seq < 0 || seq > INT64_C(0x00ffffff)) return -1;
+        *haveSeqOut = 1;
+        *seqOut = seq;
+    }
+
+    rtpS = spa_cf_try_get_i64(dict, rtpKey, &rtp);
+    if (rtpS == -1) return -1;
+    if (rtpS == 1 && (rtp < 0 || (uint64_t)rtp > UINT32_MAX))
+        return -1;
+
+    valS = spa_cf_try_get_i64(dict, valueKey, &val);
+    scaleS = spa_cf_try_get_i64(dict, scaleKey, &scale);
+    if (valS != 0 || scaleS != 0) {
+        if (valS != 1 || scaleS != 1) return -1;
+        if (scale == 0) {
+            *zeroScaleOut = 1;
+            return 0;
+        }
+        if (scale < 0 || scale > INT32_MAX) return -1;
+        timeOut->mediaTimeValue = val;
+        timeOut->mediaTimeScale = scale;
+        if (rtpS == 1)
+            timeOut->rtpTime = rtp;
+        else
+            timeOut->rtpTime = spa103_media_time_to_rtp(val, scale);
+        timeOut->valid = 1;
+        *haveTimeOut = 1;
+        return 0;
+    }
+
+    if (rtpS == 1) {
+        timeOut->rtpTime = rtp;
+        timeOut->mediaTimeValue = 0;
+        timeOut->mediaTimeScale = 0;
+        timeOut->valid = 1;
+        *haveTimeOut = 1;
+    }
+    return 0;
 }
 
 static int spa103_read_network_time(const void *dict, const char *prefix,
@@ -9553,11 +10100,18 @@ static int spa103_live_anchor_snapshot(uint32_t generation,
                                        spa103_transport_time_t *out,
                                        int *isLiveOut)
 {
-    int haveCommitted = 0, qsaDrained = 1, playing = 0, isApap = 0;
-    uint32_t lastCommitted = 0, ringHeadRTP = 0;
+    int haveCommitted = 0, qsaDrained = 1, playing = 0, isApap = 0, apapSeedPruned = 0;
+    uint32_t lastCommitted = 0, currentPacketRTP = 0, availHeadRTP = 0;
     uint64_t lastCommitNs = 0, framesOut = 0;
-    size_t fill = 0;
-    int haveRingRTP = 0, haveLive = 0;
+    uint64_t qsaSpanTotal = 0;
+    uint32_t qsaSpanCount = 0;
+    struct {
+        uint32_t frames;
+        uint32_t startRTP;
+        uint8_t mediaValid;
+    } qsaSpans[32];
+    size_t fill = 0, cap = 0, offset = 0;
+    int haveAvailHead = 0, haveLive = 0;
     uint32_t liveRTP = 0;
     spa103_transport_time_t apapSeed = { 0 };
     const spa103_transport_time_t *effBase;
@@ -9573,25 +10127,130 @@ static int spa103_live_anchor_snapshot(uint32_t generation,
     }
     haveCommitted = spa103_render.haveCommittedRTP;
     lastCommitted = spa103_render.lastCommittedRTP;
+    currentPacketRTP = spa103_render.currentPacketRTP;
     lastCommitNs = spa103_render.lastCommitNs;
     qsaDrained = spa103_render.qsaDrained;
     framesOut = spa103_render.framesOut;
     fill = spa103_render.fill;
     isApap = spa103_render.packetFormatAPAP;
     apapSeed = spa103_render.apapSeed;
+    apapSeedPruned = spa103_render.apapSeedPruned;
     playing = spa_apap_lifecycle_playing(&spa103_render.lifecycle);
-    if (fill > 0 && spa103_render.ringRTP) {
-        ringHeadRTP = spa103_render.ringRTP[spa103_render.head];
-        haveRingRTP = 1;
+    qsaSpanCount = spa103_render.qsaSpanCount;
+    qsaSpanTotal = spa103_render.qsaSpanTotalFrames;
+    if (qsaSpanCount > 0u) {
+        const uint32_t kCap = (uint32_t)(sizeof(qsaSpans) / sizeof(qsaSpans[0]));
+        uint32_t si;
+        if (qsaSpanCount > kCap) qsaSpanCount = kCap;
+        for (si = 0; si < qsaSpanCount; si++) {
+            uint32_t src = (spa103_render.qsaSpanHead + si) % kCap;
+            qsaSpans[si].frames = spa103_render.qsaSpans[src].frames;
+            qsaSpans[si].startRTP = spa103_render.qsaSpans[src].startRTP;
+            qsaSpans[si].mediaValid = spa103_render.qsaSpans[src].mediaValid;
+        }
+    }
+    cap = spa103_ring_frames();
+    if (fill > 0 && spa103_render.ringRTP && cap > 0) {
+        for (offset = 0; offset < fill; offset++) {
+            size_t slot = (spa103_render.head + offset) % cap;
+            uint32_t pktRTP;
+            if (spa103_render.ringMediaValid && !spa103_render.ringMediaValid[slot])
+                continue;
+            pktRTP = spa103_render.ringRTP[slot];
+            if (spa103_render.ringSampleOffset) {
+                availHeadRTP = pktRTP + spa103_render.ringSampleOffset[slot];
+            } else if (haveCommitted && pktRTP == currentPacketRTP) {
+                availHeadRTP = lastCommitted;
+            } else {
+                availHeadRTP = pktRTP;
+            }
+            haveAvailHead = 1;
+            break;
+        }
+    }
+    if (!haveAvailHead && spa103_render.sessionDelayFrames > 0u &&
+        spa103_render.nativeClockFill > 0u) {
+        uint32_t D = spa103_render.sessionDelayFrames;
+        uint32_t dfill = spa103_render.nativeClockFill;
+        uint32_t k, start;
+        if (D > SPA_HEIGHT51_MAX_DELAY_FRAMES) D = SPA_HEIGHT51_MAX_DELAY_FRAMES;
+        if (dfill > D) dfill = D;
+        start = (spa103_render.nativeClockPos + D - dfill) % D;
+        for (k = 0; k < dfill; k++) {
+            uint32_t slot = (start + k) % D;
+            if (!spa103_render.delayTagPruned[slot] &&
+                spa103_render.delayLane[slot] != (uint8_t)SPA_DELAY_LANE_NONE) {
+                availHeadRTP = spa103_render.delayTagRtp[slot] +
+                               spa103_render.delayTagOffset[slot];
+                haveAvailHead = 1;
+                break;
+            }
+        }
+    }
+    if (!haveAvailHead && spa_apap_lifecycle_head_rtp(&spa103_render.lifecycle, &availHeadRTP)) {
+        haveAvailHead = 1;
     }
     pthread_mutex_unlock(&spa103_render.lock);
 
-    if (haveCommitted && framesOut > 0) {
-        if (futureFirstAvailable) {
+    if (futureFirstAvailable) {
+        if (haveAvailHead) {
+            liveRTP = availHeadRTP;
+            haveLive = 1;
+        } else if (haveCommitted && framesOut > 0) {
             liveRTP = lastCommitted;
+            haveLive = 1;
+        }
+    } else if (haveCommitted && framesOut > 0) {
+        uint64_t qsaMax = (uint64_t)SPA_PCM_SINK_MIN_FRAGS * SPA_PCM_SINK_PERIOD_FRAMES;
+        if (qsaDrained) {
+            liveRTP = lastCommitted;
+            haveLive = 1;
+        } else if (qsaSpanCount > 0u && qsaSpanTotal > 0u) {
+            uint64_t elapsedFrames = 0u;
+            uint64_t rem, skip, acc = 0u;
+            uint32_t si;
+            if (playing && lastCommitNs > 0) {
+                uint64_t nowNs = spa_monotonic_ns();
+                uint64_t dtNs = nowNs > lastCommitNs ? (nowNs - lastCommitNs) : 0u;
+                elapsedFrames = (dtNs * SPA_SR) / UINT64_C(1000000000);
+            }
+            rem = qsaSpanTotal > elapsedFrames ? (qsaSpanTotal - elapsedFrames) : 0u;
+            if (rem == 0u) {
+                liveRTP = lastCommitted;
+                haveLive = 1;
+            } else {
+                skip = qsaSpanTotal - rem;
+                for (si = 0; si < qsaSpanCount; si++) {
+                    if (skip < acc + qsaSpans[si].frames) {
+                        uint32_t inSpan = (uint32_t)(skip - acc);
+                        if (qsaSpans[si].mediaValid) {
+                            liveRTP = qsaSpans[si].startRTP + inSpan;
+                            haveLive = 1;
+                        } else {
+                            uint32_t sj;
+                            for (sj = si + 1u; sj < qsaSpanCount; sj++) {
+                                if (qsaSpans[sj].mediaValid) {
+                                    liveRTP = qsaSpans[sj].startRTP;
+                                    haveLive = 1;
+                                    break;
+                                }
+                            }
+                            if (!haveLive) {
+                                liveRTP = lastCommitted;
+                                haveLive = 1;
+                            }
+                        }
+                        break;
+                    }
+                    acc += qsaSpans[si].frames;
+                }
+                if (!haveLive) {
+                    liveRTP = lastCommitted;
+                    haveLive = 1;
+                }
+            }
         } else {
-            uint64_t qsaMax = (uint64_t)SPA_PCM_SINK_MIN_FRAGS * SPA_PCM_SINK_PERIOD_FRAMES;
-            uint64_t qsaFrames = qsaDrained ? 0u : (framesOut < qsaMax ? framesOut : qsaMax);
+            uint64_t qsaFrames = framesOut < qsaMax ? framesOut : qsaMax;
             if (playing && qsaFrames > 0 && lastCommitNs > 0) {
                 uint64_t nowNs = spa_monotonic_ns();
                 uint64_t dtNs = nowNs > lastCommitNs ? (nowNs - lastCommitNs) : 0u;
@@ -9599,19 +10258,44 @@ static int spa103_live_anchor_snapshot(uint32_t generation,
                 qsaFrames = qsaFrames > elapsedFrames ? (qsaFrames - elapsedFrames) : 0u;
             }
             liveRTP = lastCommitted - (uint32_t)qsaFrames;
+            haveLive = 1;
         }
-        haveLive = 1;
-    } else if (haveRingRTP) {
-        liveRTP = ringHeadRTP;
+    } else if (haveAvailHead) {
+        liveRTP = availHeadRTP;
         haveLive = 1;
     }
 
     if (!haveLive) {
         if (baseAnchor && baseAnchor->valid) {
+            if (isApap && baseAnchor->mediaTimeScale <= 0) {
+                /* APAP hoses reject type-1 RTP replies: normalize an RTP-only
+                 * prefix anchor into type 2 using apapSeed or 48 kHz scale. */
+                liveRTP = (uint32_t)baseAnchor->rtpTime;
+                out->valid = 1;
+                out->rtpTime = (int64_t)liveRTP;
+                if (apapSeed.valid && apapSeed.mediaTimeScale > 0) {
+                    int64_t delta = (int64_t)(int32_t)(liveRTP - (uint32_t)apapSeed.rtpTime);
+                    int64_t sec = delta / (int64_t)SPA_SR;
+                    int64_t rem = delta % (int64_t)SPA_SR;
+                    int64_t offset64 = sec * apapSeed.mediaTimeScale +
+                                       (rem * apapSeed.mediaTimeScale) / (int64_t)SPA_SR;
+                    if (offset64 > 0 && apapSeed.mediaTimeValue > INT64_MAX - offset64)
+                        out->mediaTimeValue = INT64_MAX;
+                    else if (offset64 < 0 && apapSeed.mediaTimeValue < INT64_MIN - offset64)
+                        out->mediaTimeValue = INT64_MIN;
+                    else
+                        out->mediaTimeValue = apapSeed.mediaTimeValue + offset64;
+                    out->mediaTimeScale = apapSeed.mediaTimeScale;
+                } else {
+                    out->mediaTimeValue = (int64_t)liveRTP;
+                    out->mediaTimeScale = SPA_SR;
+                }
+                return 1;
+            }
             *out = *baseAnchor;
             return 1;
         }
-        if (isApap && apapSeed.valid) {
+        if (isApap && apapSeed.valid && !apapSeedPruned) {
             *out = apapSeed;
             return 1;
         }
@@ -9621,22 +10305,24 @@ static int spa103_live_anchor_snapshot(uint32_t generation,
     out->valid = 1;
     out->rtpTime = (int64_t)(uint32_t)liveRTP;
     effBase = baseAnchor;
+    if (isApap && effBase && effBase->valid && effBase->mediaTimeScale <= 0)
+        effBase = 0;
     if ((!effBase || !effBase->valid) && isApap && apapSeed.valid)
         effBase = &apapSeed;
     if (effBase && effBase->valid && effBase->mediaTimeScale > 0) {
         int64_t delta = (int64_t)(int32_t)(liveRTP - (uint32_t)effBase->rtpTime);
         int64_t sec = delta / (int64_t)SPA_SR;
         int64_t rem = delta % (int64_t)SPA_SR;
-        int64_t offset = sec * effBase->mediaTimeScale +
-                         (rem * effBase->mediaTimeScale) / (int64_t)SPA_SR;
-        if (offset > 0 && effBase->mediaTimeValue > INT64_MAX - offset)
+        int64_t offset64 = sec * effBase->mediaTimeScale +
+                           (rem * effBase->mediaTimeScale) / (int64_t)SPA_SR;
+        if (offset64 > 0 && effBase->mediaTimeValue > INT64_MAX - offset64)
             out->mediaTimeValue = INT64_MAX;
-        else if (offset < 0 && effBase->mediaTimeValue < INT64_MIN - offset)
+        else if (offset64 < 0 && effBase->mediaTimeValue < INT64_MIN - offset64)
             out->mediaTimeValue = INT64_MIN;
         else
-            out->mediaTimeValue = effBase->mediaTimeValue + offset;
+            out->mediaTimeValue = effBase->mediaTimeValue + offset64;
         out->mediaTimeScale = effBase->mediaTimeScale;
-    } else if (isApap && (!effBase || !effBase->valid)) {
+    } else if (isApap) {
         /* APAP hoses reject type-1 RTP replies in iOS hoseSBAR_getMediaTimeForRTPTime;
          * stay type 2 even if no anchor or APAP packet seed has been recorded yet. */
         out->mediaTimeValue = (int64_t)(uint32_t)liveRTP;
@@ -9946,46 +10632,43 @@ static int spa103_process_buffered_control(void *connection, void *request,
             break;
 
         case SPA103_CONTROL_FLUSH:
-            haveFromSeq = spa_cf_get_i64(params, "flushFromSeq", &fromSeq);
-            haveUntilSeq = spa_cf_get_i64(params, "flushUntilSeq", &untilSeq);
-            haveFromTime = spa103_read_transport_time(
-                params, "flushFromTS", "flushFromMediaTimeValue",
-                "flushFromMediaTimeScale", &fromTime);
-            haveUntilTime = spa103_read_transport_time(
-                params, "flushUntilTS", "flushUntilMediaTimeValue",
-                "flushUntilMediaTimeScale", &untilTime);
-            /* At least one boundary must be present. Each side and each sequence/RTP component
-             * is optional; the live pause path carries only untilSeq + until media time. */
-            if ((!haveFromSeq && !haveFromTime) && (!haveUntilSeq && !haveUntilTime)) {
-                int fromS = spa103_flush_side_zero_or_absent(
-                    params, "flushFromSeq", "flushFromTS",
-                    "flushFromMediaTimeValue", "flushFromMediaTimeScale");
-                int untilS = spa103_flush_side_zero_or_absent(
-                    params, "flushUntilSeq", "flushUntilTS",
-                    "flushUntilMediaTimeValue", "flushUntilMediaTimeScale");
-
-                /* Boundaries that are present but invalid (media timescale 0 with
-                 * integer value, and no malformed fields on the opposite side)
-                 * are a well-formed flush of nothing: acknowledge it. */
-                if (fromS >= 0 && untilS >= 0 && (fromS == 1 || untilS == 1)) {
-                    LOG_WARN(LOG_MODULE,
-                             "buffer103: %s[%u] carries only invalid boundaries; "
-                             "acknowledged, nothing flushed",
-                             methodName, (unsigned)requestNumber);
+            {
+                int fromZeroScale = 0, untilZeroScale = 0;
+                if (spa103_parse_flush_side(
+                        params, "flushFromSeq", "flushFromTS",
+                        "flushFromMediaTimeValue", "flushFromMediaTimeScale",
+                        &haveFromSeq, &fromSeq, &haveFromTime, &fromTime,
+                        &fromZeroScale) != 0 ||
+                    spa103_parse_flush_side(
+                        params, "flushUntilSeq", "flushUntilTS",
+                        "flushUntilMediaTimeValue", "flushUntilMediaTimeScale",
+                        &haveUntilSeq, &untilSeq, &haveUntilTime, &untilTime,
+                        &untilZeroScale) != 0) {
+                    status = 400;
                     goto done;
                 }
-                status = 400;
-                goto done;
+                /* At least one boundary must be present. Each side and each sequence/RTP
+                 * component is optional; the live pause path carries only untilSeq +
+                 * until media time.  Boundaries that are present with explicit media
+                 * timescale 0 (and no malformed fields on either side) are a well-formed
+                 * flush of nothing: acknowledge it. */
+                if ((!haveFromSeq && !haveFromTime) && (!haveUntilSeq && !haveUntilTime)) {
+                    if (fromZeroScale || untilZeroScale) {
+                        LOG_WARN(LOG_MODULE,
+                                 "buffer103: %s[%u] carries only invalid boundaries; "
+                                 "acknowledged, nothing flushed",
+                                 methodName, (unsigned)requestNumber);
+                        goto done;
+                    }
+                    status = 400;
+                    goto done;
+                }
             }
             pthread_mutex_lock(&spa103_lock);
             if (spa103_receiver.session && !spa103_receiver.stop &&
                 spa103_receiver.sequence == sequence &&
                 spa103_receiver.generation == generation) {
                 current = 1;
-                if (haveUntilTime)
-                    spa103_receiver.anchor = untilTime;
-                else if (!haveFromSeq && !haveFromTime)
-                    memset(&spa103_receiver.anchor, 0, sizeof(spa103_receiver.anchor));
             }
             pthread_mutex_unlock(&spa103_lock);
             if (!current) { stale = 1; goto done; }
@@ -9997,10 +10680,29 @@ static int spa103_process_buffered_control(void *connection, void *request,
             flushRange.from_rtp = (uint32_t)fromTime.rtpTime;
             flushRange.have_until_rtp = haveUntilTime;
             flushRange.until_rtp = (uint32_t)untilTime.rtpTime;
-            if (!spa103_render_flush(generation, &flushRange)) {
-                stale = 1;
-                goto done;
+            {
+                int flushRc = spa103_render_flush(generation, &flushRange);
+                if (flushRc < 0) {
+                    status = 500;
+                    goto done;
+                }
+                if (flushRc == 0) {
+                    stale = 1;
+                    goto done;
+                }
             }
+            pthread_mutex_lock(&spa103_lock);
+            if (spa103_receiver.session && !spa103_receiver.stop &&
+                spa103_receiver.sequence == sequence &&
+                spa103_receiver.generation == generation) {
+                if (!haveFromSeq && !haveFromTime) {
+                    if (haveUntilTime)
+                        spa103_receiver.anchor = untilTime;
+                    else
+                        memset(&spa103_receiver.anchor, 0, sizeof(spa103_receiver.anchor));
+                }
+            }
+            pthread_mutex_unlock(&spa103_lock);
             response = cfa_dictm(0, 0, cfa_dk_cb, cfa_dv_cb);
             if (!response) {
                 status = 500;

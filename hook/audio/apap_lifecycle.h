@@ -26,6 +26,13 @@ typedef struct spa_apap_flush_range {
 
 typedef struct spa_apap_queued_packet spa_apap_queued_packet_t;
 
+#define SPA_APAP_MAX_FLUSH_WINDOWS 16u
+
+typedef struct spa_apap_flush_history_entry {
+    uint32_t epoch;
+    spa_apap_flush_range_t range;
+} spa_apap_flush_history_entry_t;
+
 typedef struct spa_apap_lifecycle {
     spa_apap_queued_packet_t *head;
     spa_apap_queued_packet_t *tail;
@@ -36,7 +43,17 @@ typedef struct spa_apap_lifecycle {
     size_t byte_limit;
     int playing;
     int flush_pending;
+    uint32_t flush_epoch;
     spa_apap_flush_range_t flush;
+    spa_apap_flush_range_t pending_flushes[SPA_APAP_MAX_FLUSH_WINDOWS];
+    spa_apap_flush_range_t *pending_flushes_heap;
+    size_t pending_flush_capacity;
+    size_t pending_flush_count;
+    spa_apap_flush_history_entry_t recent_flushes[SPA_APAP_MAX_FLUSH_WINDOWS];
+    size_t recent_flush_count;
+    size_t recent_flush_next;
+    int history_evicted;
+    uint32_t history_evicted_epoch;
     uint64_t current_flush_dropped;
     uint64_t total_flush_dropped;
     uint64_t allocation_failures;
@@ -80,9 +97,18 @@ const uint8_t *spa_apap_lifecycle_take(spa_apap_lifecycle_t *state,
 void spa_apap_lifecycle_finish(spa_apap_lifecycle_t *state,
                                int requeue_front);
 
+int spa_apap_lifecycle_reserve_flush(spa_apap_lifecycle_t *state,
+                                     const spa_apap_flush_range_t *range);
 void spa_apap_lifecycle_begin_flush(spa_apap_lifecycle_t *state,
                                     const spa_apap_flush_range_t *range,
                                     size_t *removed_packets,
                                     size_t *removed_bytes);
+int spa_apap_lifecycle_inflight_discarded(const spa_apap_lifecycle_t *state);
+int spa_apap_lifecycle_matched_since(const spa_apap_lifecycle_t *state,
+                                     uint32_t since_epoch,
+                                     uint32_t sequence, uint32_t rtp);
+void spa_apap_lifecycle_note_drop(spa_apap_lifecycle_t *state);
+int spa_apap_lifecycle_head_rtp(const spa_apap_lifecycle_t *state,
+                                uint32_t *rtp_out);
 
 #endif

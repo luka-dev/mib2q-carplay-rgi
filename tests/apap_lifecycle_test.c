@@ -221,6 +221,181 @@ static void assert_advertised_limit_backpressure(void)
     spa_apap_lifecycle_dispose(&state);
 }
 
+static void assert_consecutive_flushes_do_not_overwrite_first_window(void)
+{
+    spa_apap_lifecycle_t state;
+    spa_apap_flush_range_t r1, r2;
+    uint8_t value = 7;
+    int crossed = 0;
+
+    spa_apap_lifecycle_init(&state, 1024);
+    memset(&r1, 0, sizeof(r1));
+    r1.have_until_sequence = 1;
+    r1.until_sequence = 102;
+    spa_apap_lifecycle_begin_flush(&state, &r1, 0, 0);
+
+    memset(&r2, 0, sizeof(r2));
+    r2.have_from_sequence = 1;
+    r2.from_sequence = 103;
+    r2.have_until_sequence = 1;
+    r2.until_sequence = 103;
+    spa_apap_lifecycle_begin_flush(&state, &r2, 0, 0);
+    assert(state.flush_pending && state.pending_flush_count == 2);
+
+    /* Late 102 from the first window must still be rejected. */
+    assert(spa_apap_lifecycle_enqueue(&state, &value, 1, 102, 10200, &crossed) ==
+           SPA_APAP_ENQUEUE_DROPPED_FLUSH);
+    assert(!crossed && state.flush_pending);
+    /* 103 retires the first window and matches the second. */
+    assert(spa_apap_lifecycle_enqueue(&state, &value, 1, 103, 10300, &crossed) ==
+           SPA_APAP_ENQUEUE_DROPPED_FLUSH);
+    assert(!crossed && state.flush_pending && state.pending_flush_count == 1);
+    /* 104 crosses the second window and enters the queue. */
+    assert(spa_apap_lifecycle_enqueue(&state, &value, 1, 104, 10400, &crossed) ==
+           SPA_APAP_ENQUEUE_QUEUED);
+    assert(crossed && !state.flush_pending && state.pending_flush_count == 0);
+    spa_apap_lifecycle_dispose(&state);
+
+    /* Disjoint windows [100,100] and [102,102] must keep survivor 101 intact. */
+    spa_apap_lifecycle_init(&state, 1024);
+    memset(&r1, 0, sizeof(r1));
+    r1.have_from_sequence = r1.have_until_sequence = 1;
+    r1.from_sequence = r1.until_sequence = 100;
+    spa_apap_lifecycle_begin_flush(&state, &r1, 0, 0);
+    memset(&r2, 0, sizeof(r2));
+    r2.have_from_sequence = r2.have_until_sequence = 1;
+    r2.from_sequence = r2.until_sequence = 102;
+    spa_apap_lifecycle_begin_flush(&state, &r2, 0, 0);
+    assert(spa_apap_lifecycle_enqueue(&state, &value, 1, 100, 10000, &crossed) ==
+           SPA_APAP_ENQUEUE_DROPPED_FLUSH);
+    assert(spa_apap_lifecycle_enqueue(&state, &value, 1, 101, 10100, &crossed) ==
+           SPA_APAP_ENQUEUE_QUEUED);
+    assert(crossed && state.flush_pending && state.pending_flush_count == 1);
+    assert(spa_apap_lifecycle_enqueue(&state, &value, 1, 102, 10200, &crossed) ==
+           SPA_APAP_ENQUEUE_DROPPED_FLUSH);
+    assert(spa_apap_lifecycle_enqueue(&state, &value, 1, 103, 10300, &crossed) ==
+           SPA_APAP_ENQUEUE_QUEUED);
+    assert(crossed && !state.flush_pending);
+    spa_apap_lifecycle_dispose(&state);
+}
+
+static void assert_from_only_inflight_discard_and_history(void)
+{
+    spa_apap_lifecycle_t state;
+    spa_apap_flush_range_t upper, from_only;
+    size_t packets = 0;
+    uint32_t start_epoch;
+    uint8_t value = 5;
+
+    spa_apap_lifecycle_init(&state, 1024);
+    enqueue_byte(&state, 1, 101, 10100);
+    enqueue_byte(&state, 2, 102, 10200);
+    spa_apap_lifecycle_set_rate(&state, 1);
+    assert(take_byte(&state, 101) == 1);
+    assert(!spa_apap_lifecycle_inflight_discarded(&state));
+
+    /* Arm an existing upper-bounded window [105,105] first. */
+    memset(&upper, 0, sizeof(upper));
+    upper.have_from_sequence = upper.have_until_sequence = 1;
+    upper.from_sequence = upper.until_sequence = 105;
+    spa_apap_lifecycle_begin_flush(&state, &upper, 0, 0);
+    assert(state.flush_pending && state.pending_flush_count == 1);
+
+    start_epoch = state.flush_epoch;
+    memset(&from_only, 0, sizeof(from_only));
+    from_only.have_from_sequence = 1;
+    from_only.from_sequence = 101;
+    spa_apap_lifecycle_begin_flush(&state, &from_only, &packets, 0);
+    assert(packets == 2); /* queued 102 + inflight 101 */
+    assert(spa_apap_lifecycle_inflight_discarded(&state));
+    /* Existing pending window [105,105] survived the from-only flush. */
+    assert(state.flush_pending && state.pending_flush_count == 1);
+    assert(spa_apap_lifecycle_matched_since(&state, start_epoch, 101, 10100));
+    assert(!spa_apap_lifecycle_matched_since(&state, start_epoch, 100, 10000));
+    /* Repeating the same flush must not double-count the already-discarded inflight. */
+    spa_apap_lifecycle_begin_flush(&state, &from_only, &packets, 0);
+    assert(packets == 0);
+    spa_apap_lifecycle_finish(&state, 1);
+    assert(state.queued_packets == 0);
+    assert(!spa_apap_lifecycle_inflight_discarded(&state));
+    assert(spa_apap_lifecycle_enqueue(&state, &value, 1, 105, 10500, 0) ==
+           SPA_APAP_ENQUEUE_DROPPED_FLUSH);
+    spa_apap_lifecycle_dispose(&state);
+}
+
+static void assert_window_growth_and_history_eviction_fail_closed(void)
+{
+    spa_apap_lifecycle_t state;
+    spa_apap_flush_range_t r;
+    uint32_t i, start_epoch, rtp_head = 0;
+    uint8_t value = 3;
+
+    /* 17 disjoint singletons (100, 102, ..., 132) must grow without dropping 100. */
+    spa_apap_lifecycle_init(&state, 1024);
+    for (i = 0; i < 17u; i++) {
+        memset(&r, 0, sizeof(r));
+        r.have_from_sequence = r.have_until_sequence = 1;
+        r.from_sequence = r.until_sequence = 100u + 2u * i;
+        /* Non-canonical truth & ignored RTP garbage must canonicalize cleanly. */
+        r.have_from_sequence = 2;
+        r.from_rtp = 0xdeadbeefu;
+        spa_apap_lifecycle_begin_flush(&state, &r, 0, 0);
+    }
+    assert(state.pending_flush_count == 17u);
+    assert(spa_apap_lifecycle_enqueue(&state, &value, 1, 100u, 10000u, 0) ==
+           SPA_APAP_ENQUEUE_DROPPED_FLUSH);
+    assert(spa_apap_lifecycle_enqueue(&state, &value, 1, 101u, 10100u, 0) ==
+           SPA_APAP_ENQUEUE_QUEUED);
+    assert(spa_apap_lifecycle_head_rtp(&state, &rtp_head) && rtp_head == 10100u);
+    assert(spa_apap_lifecycle_enqueue(&state, &value, 1, 132u, 13200u, 0) ==
+           SPA_APAP_ENQUEUE_DROPPED_FLUSH);
+    spa_apap_lifecycle_dispose(&state);
+
+    /* 16 identical from-only 102 flushes must NOT evict earlier distinct from-only 100. */
+    spa_apap_lifecycle_init(&state, 1024);
+    start_epoch = state.flush_epoch;
+    memset(&r, 0, sizeof(r));
+    r.have_from_sequence = 1;
+    r.from_sequence = 100u;
+    spa_apap_lifecycle_begin_flush(&state, &r, 0, 0);
+    for (i = 0; i < 20u; i++) {
+        memset(&r, 0, sizeof(r));
+        r.have_from_sequence = 1;
+        r.from_sequence = 102u;
+        spa_apap_lifecycle_begin_flush(&state, &r, 0, 0);
+    }
+    assert(!state.history_evicted);
+    assert(spa_apap_lifecycle_matched_since(&state, start_epoch, 100u, 10000u));
+    assert(!spa_apap_lifecycle_matched_since(&state, start_epoch, 99u, 9900u));
+
+    /* 17 distinct from-only flushes after start_epoch trigger fail-closed eviction. */
+    for (i = 0; i < SPA_APAP_MAX_FLUSH_WINDOWS + 2u; i++) {
+        memset(&r, 0, sizeof(r));
+        r.have_from_sequence = 1;
+        r.from_sequence = 200u + i;
+        spa_apap_lifecycle_begin_flush(&state, &r, 0, 0);
+    }
+    assert(state.history_evicted);
+    assert(spa_apap_lifecycle_matched_since(&state, start_epoch, 99u, 9900u));
+    /* inflight undiscarded packet must take precedence in head_rtp over queued head. */
+    spa_apap_lifecycle_init(&state, 1024);
+    enqueue_byte(&state, 1, 100u, 96000u);
+    enqueue_byte(&state, 2, 102u, 97536u);
+    spa_apap_lifecycle_set_rate(&state, 1);
+    assert(take_byte(&state, 100u) == 1);
+    assert(spa_apap_lifecycle_head_rtp(&state, &rtp_head) && rtp_head == 96000u);
+    /* Once inflight is marked discarded, head_rtp advances to surviving queued head 102. */
+    memset(&r, 0, sizeof(r));
+    r.have_from_sequence = r.have_until_sequence = 1;
+    r.from_sequence = r.until_sequence = 100u;
+    assert(spa_apap_lifecycle_reserve_flush(&state, &r));
+    spa_apap_lifecycle_begin_flush(&state, &r, 0, 0);
+    assert(spa_apap_lifecycle_inflight_discarded(&state));
+    assert(spa_apap_lifecycle_head_rtp(&state, &rtp_head) && rtp_head == 97536u);
+    spa_apap_lifecycle_finish(&state, 1);
+    spa_apap_lifecycle_dispose(&state);
+}
+
 int main(void)
 {
     assert_stopped_queue_and_order();
@@ -229,6 +404,9 @@ int main(void)
     assert_rtp_range_and_inflight_flush();
     assert_bounded_then_prefix_matches_vehicle_shape();
     assert_advertised_limit_backpressure();
+    assert_consecutive_flushes_do_not_overwrite_first_window();
+    assert_from_only_inflight_discard_and_history();
+    assert_window_growth_and_history_eviction_fail_closed();
     puts("OK  stopped queue, ordered resume, exact FLUSH ranges, wrap and backpressure");
     return 0;
 }

@@ -79,6 +79,7 @@ void spa_apap_lifecycle_dispose(spa_apap_lifecycle_t *state)
         packet = next;
     }
     free_packet(state->inflight);
+    free(state->pending_flushes_heap);
     memset(state, 0, sizeof(*state));
 }
 
@@ -131,26 +132,142 @@ int spa_apap_flush_range_after_upper(const spa_apap_flush_range_t *range,
     return 0;
 }
 
+static spa_apap_flush_range_t normalize_flush_range(const spa_apap_flush_range_t *r)
+{
+    spa_apap_flush_range_t out;
+    memset(&out, 0, sizeof(out));
+    if (!r) return out;
+    if (r->have_from_sequence) {
+        out.have_from_sequence = 1;
+        out.from_sequence = r->from_sequence & UINT32_C(0x00ffffff);
+    }
+    if (r->have_until_sequence) {
+        out.have_until_sequence = 1;
+        out.until_sequence = r->until_sequence & UINT32_C(0x00ffffff);
+    }
+    if (r->have_from_rtp) {
+        out.have_from_rtp = 1;
+        out.from_rtp = r->from_rtp;
+    }
+    if (r->have_until_rtp) {
+        out.have_until_rtp = 1;
+        out.until_rtp = r->until_rtp;
+    }
+    return out;
+}
+
+static spa_apap_flush_range_t *pending_flushes_array(spa_apap_lifecycle_t *state)
+{
+    return state->pending_flushes_heap ? state->pending_flushes_heap
+                                       : state->pending_flushes;
+}
+
+static int flush_range_equal(const spa_apap_flush_range_t *a,
+                             const spa_apap_flush_range_t *b)
+{
+    return a->have_from_sequence == b->have_from_sequence &&
+           a->from_sequence == b->from_sequence &&
+           a->have_until_sequence == b->have_until_sequence &&
+           a->until_sequence == b->until_sequence &&
+           a->have_from_rtp == b->have_from_rtp &&
+           a->from_rtp == b->from_rtp &&
+           a->have_until_rtp == b->have_until_rtp &&
+           a->until_rtp == b->until_rtp;
+}
+
+static int epoch_strictly_after(uint32_t epoch, uint32_t ref)
+{
+    uint32_t delta = epoch - ref;
+    return delta != 0u && delta < UINT32_C(0x80000000);
+}
+
+int spa_apap_lifecycle_inflight_discarded(const spa_apap_lifecycle_t *state)
+{
+    return state && state->inflight && state->inflight_discard;
+}
+
+void spa_apap_lifecycle_note_drop(spa_apap_lifecycle_t *state)
+{
+    if (!state) return;
+    state->current_flush_dropped++;
+    state->total_flush_dropped++;
+}
+
+int spa_apap_lifecycle_head_rtp(const spa_apap_lifecycle_t *state,
+                                uint32_t *rtp_out)
+{
+    if (!state) return 0;
+    if (state->inflight && !state->inflight_discard) {
+        if (rtp_out) *rtp_out = state->inflight->rtp;
+        return 1;
+    }
+    if (!state->head) return 0;
+    if (rtp_out) *rtp_out = state->head->rtp;
+    return 1;
+}
+
+int spa_apap_lifecycle_matched_since(const spa_apap_lifecycle_t *state,
+                                     uint32_t since_epoch,
+                                     uint32_t sequence, uint32_t rtp)
+{
+    size_t i;
+
+    if (!state) return 0;
+    /* If distinct flushes after since_epoch overflowed the history ring, fail
+     * closed rather than allowing an in-flight packet to escape an evicted cut. */
+    if (state->history_evicted &&
+        epoch_strictly_after(state->history_evicted_epoch, since_epoch))
+        return 1;
+    if (!state->recent_flush_count) return 0;
+    for (i = 0; i < state->recent_flush_count; i++) {
+        const spa_apap_flush_history_entry_t *entry = &state->recent_flushes[i];
+        if (epoch_strictly_after(entry->epoch, since_epoch) &&
+            spa_apap_flush_range_contains(&entry->range, sequence, rtp))
+            return 1;
+    }
+    return 0;
+}
+
 int spa_apap_lifecycle_observe(spa_apap_lifecycle_t *state,
                                uint32_t sequence, uint32_t rtp,
                                int *crossed_upper)
 {
+    spa_apap_flush_range_t *slots;
+    size_t i, kept = 0;
+    int matched = 0;
+    int any_crossed = 0;
+
     if (crossed_upper) *crossed_upper = 0;
-    if (!state || !state->flush_pending) return 0;
-    if (spa_apap_flush_range_contains(&state->flush, sequence, rtp)) {
+    if (!state || !state->pending_flush_count) return 0;
+    slots = pending_flushes_array(state);
+    for (i = 0; i < state->pending_flush_count; i++) {
+        const spa_apap_flush_range_t *slot = &slots[i];
+        if (spa_apap_flush_range_contains(slot, sequence, rtp)) {
+            matched = 1;
+            if (kept != i) slots[kept] = *slot;
+            kept++;
+        } else if (spa_apap_flush_range_after_upper(slot, sequence, rtp)) {
+            any_crossed = 1;
+        } else {
+            if (kept != i) slots[kept] = *slot;
+            kept++;
+        }
+    }
+    state->pending_flush_count = kept;
+    state->flush_pending = kept > 0 ? 1 : 0;
+    if (kept > 0)
+        state->flush = slots[kept - 1];
+    if (matched) {
         if (state->inflight_discard && state->inflight &&
             state->inflight->sequence ==
                 (sequence & UINT32_C(0x00ffffff)) &&
             state->inflight->rtp == rtp)
             return 1;
-        state->current_flush_dropped++;
-        state->total_flush_dropped++;
+        spa_apap_lifecycle_note_drop(state);
         return 1;
     }
-    if (spa_apap_flush_range_after_upper(&state->flush, sequence, rtp)) {
-        state->flush_pending = 0;
-        if (crossed_upper) *crossed_upper = 1;
-    }
+    if (any_crossed && crossed_upper)
+        *crossed_upper = 1;
     return 0;
 }
 
@@ -237,35 +354,126 @@ void spa_apap_lifecycle_finish(spa_apap_lifecycle_t *state,
     state->inflight_discard = 0;
 }
 
+int spa_apap_lifecycle_reserve_flush(spa_apap_lifecycle_t *state,
+                                     const spa_apap_flush_range_t *range)
+{
+    spa_apap_flush_range_t normalized;
+    spa_apap_flush_range_t *slots;
+    size_t cap, i, next_cap;
+    spa_apap_flush_range_t *grown;
+
+    if (!state || !range) return 0;
+    normalized = normalize_flush_range(range);
+    if (!normalized.have_until_sequence && !normalized.have_until_rtp)
+        return 1;
+    slots = pending_flushes_array(state);
+    cap = state->pending_flushes_heap ? state->pending_flush_capacity
+                                      : SPA_APAP_MAX_FLUSH_WINDOWS;
+    for (i = 0; i < state->pending_flush_count; i++) {
+        if (flush_range_equal(&slots[i], &normalized))
+            return 1;
+    }
+    if (state->pending_flush_count < cap)
+        return 1;
+    if (cap > SIZE_MAX / 2u) {
+        state->allocation_failures++;
+        return 0;
+    }
+    next_cap = cap ? cap * 2u : SPA_APAP_MAX_FLUSH_WINDOWS * 2u;
+    if (next_cap > SIZE_MAX / sizeof(*grown)) {
+        state->allocation_failures++;
+        return 0;
+    }
+    grown = (spa_apap_flush_range_t *)malloc(next_cap * sizeof(*grown));
+    if (!grown) {
+        state->allocation_failures++;
+        return 0;
+    }
+    memcpy(grown, slots, state->pending_flush_count * sizeof(*grown));
+    free(state->pending_flushes_heap);
+    state->pending_flushes_heap = grown;
+    state->pending_flush_capacity = next_cap;
+    return 1;
+}
+
 void spa_apap_lifecycle_begin_flush(spa_apap_lifecycle_t *state,
                                     const spa_apap_flush_range_t *range,
                                     size_t *removed_packets,
                                     size_t *removed_bytes)
 {
+    spa_apap_flush_range_t normalized;
     spa_apap_queued_packet_t *packet;
     spa_apap_queued_packet_t *previous = 0;
     size_t packet_count = 0;
     size_t byte_count = 0;
+    size_t i;
 
     if (removed_packets) *removed_packets = 0;
     if (removed_bytes) *removed_bytes = 0;
     if (!state || !range) return;
 
-    state->flush = *range;
-    state->flush.from_sequence &= UINT32_C(0x00ffffff);
-    state->flush.until_sequence &= UINT32_C(0x00ffffff);
+    normalized = normalize_flush_range(range);
+    state->flush_epoch++;
+    /* Deduplicate identical canonical ranges in place so repeated identical
+     * flushes never evict an earlier distinct flush from the history ring. */
+    {
+        int updated = 0;
+        for (i = 0; i < state->recent_flush_count; i++) {
+            if (flush_range_equal(&state->recent_flushes[i].range, &normalized)) {
+                state->recent_flushes[i].epoch = state->flush_epoch;
+                updated = 1;
+                break;
+            }
+        }
+        if (!updated) {
+            if (state->recent_flush_count == SPA_APAP_MAX_FLUSH_WINDOWS) {
+                uint32_t victim_epoch = state->recent_flushes[state->recent_flush_next].epoch;
+                if (!state->history_evicted ||
+                    epoch_strictly_after(victim_epoch, state->history_evicted_epoch)) {
+                    state->history_evicted = 1;
+                    state->history_evicted_epoch = victim_epoch;
+                }
+            }
+            state->recent_flushes[state->recent_flush_next].epoch = state->flush_epoch;
+            state->recent_flushes[state->recent_flush_next].range = normalized;
+            state->recent_flush_next =
+                (state->recent_flush_next + 1u) % SPA_APAP_MAX_FLUSH_WINDOWS;
+            if (state->recent_flush_count < SPA_APAP_MAX_FLUSH_WINDOWS)
+                state->recent_flush_count++;
+        }
+    }
+
     /* Only an upper boundary can classify future arrivals and tell us when
-     * rejection is complete.  A from-only request prunes the queue as it
-     * exists now; arming an endless future suffix would permanently mute the
-     * stream after one malformed/legacy request. */
-    state->flush_pending = range->have_until_sequence ||
-                           range->have_until_rtp;
+     * rejection is complete.  A from-only request prunes the queue/inflight as
+     * it exists now without overwriting other upper-bounded pending windows or
+     * arming an endless future suffix. */
+    if (normalized.have_until_sequence || normalized.have_until_rtp) {
+        spa_apap_flush_range_t *slots = pending_flushes_array(state);
+        size_t cap = state->pending_flushes_heap ? state->pending_flush_capacity
+                                                 : SPA_APAP_MAX_FLUSH_WINDOWS;
+        int duplicate = 0;
+        for (i = 0; i < state->pending_flush_count; i++) {
+            if (flush_range_equal(&slots[i], &normalized)) {
+                duplicate = 1;
+                break;
+            }
+        }
+        if (!duplicate) {
+            if (state->pending_flush_count < cap ||
+                spa_apap_lifecycle_reserve_flush(state, &normalized)) {
+                slots = pending_flushes_array(state);
+                slots[state->pending_flush_count++] = normalized;
+            }
+        }
+        state->flush = normalized;
+    }
+    state->flush_pending = state->pending_flush_count > 0 ? 1 : 0;
     state->current_flush_dropped = 0;
 
     packet = state->head;
     while (packet) {
         spa_apap_queued_packet_t *next = packet->next;
-        if (spa_apap_flush_range_contains(&state->flush,
+        if (spa_apap_flush_range_contains(&normalized,
                                           packet->sequence, packet->rtp)) {
             if (previous)
                 previous->next = next;
@@ -282,8 +490,8 @@ void spa_apap_lifecycle_begin_flush(spa_apap_lifecycle_t *state,
         }
         packet = next;
     }
-    if (state->inflight &&
-        spa_apap_flush_range_contains(&state->flush,
+    if (state->inflight && !state->inflight_discard &&
+        spa_apap_flush_range_contains(&normalized,
                                       state->inflight->sequence,
                                       state->inflight->rtp)) {
         state->inflight_discard = 1;
