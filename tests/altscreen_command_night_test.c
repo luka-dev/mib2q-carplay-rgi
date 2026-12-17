@@ -852,19 +852,22 @@ static void test_cluster_dict_and_modernize(void)
     g_fail_arrappc_at = -1;
 
     /* #148: Synchronized mode omits "showsInstruments" (both CF array append paths),
-     * while Complementary (default and legacy 3-byte CMD_ALT_CFG) advertises it. */
+     * while Complementary advertises it; payloads shorter than 5 bytes are ignored. */
     {
-        uint8_t cfg_sync[4] = { 1, 0, 2, 1 };
-        uint8_t cfg_sync_nz[4] = { 1, 0, 2, 2 };
-        uint8_t cfg_comp[4] = { 1, 0, 2, 0 };
-        uint8_t cfg_legacy3[3] = { 1, 0, 2 };
-        uint8_t cfg_short[2] = { 0, 1 };
+        uint8_t cfg_sync[5] = { 1, 0, 2, 1, 0 };
+        uint8_t cfg_sync_nz[5] = { 1, 0, 2, 2, 0 };
+        uint8_t cfg_comp[5] = { 1, 0, 2, 0, 0 };
+        uint8_t cfg_short4[4] = { 1, 0, 2, 0 };
+        uint8_t cfg_short3[3] = { 1, 0, 2 };
+        uint8_t cfg_short2[2] = { 0, 1 };
 
         cfg_on_cmd(CMD_ALT_CFG, 0, cfg_sync, sizeof(cfg_sync), NULL);
         assert(alt_map_view_get() == ALT_MAP_VIEW_SYNCHRONIZED);
 
-        /* Truncated <3-byte CMD_ALT_CFG must be ignored without clobbering state. */
-        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_short, sizeof(cfg_short), NULL);
+        /* Truncated <5-byte CMD_ALT_CFG must be ignored without clobbering state. */
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_short2, sizeof(cfg_short2), NULL);
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_short3, sizeof(cfg_short3), NULL);
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_short4, sizeof(cfg_short4), NULL);
         assert(alt_map_view_get() == ALT_MAP_VIEW_SYNCHRONIZED);
 
         live = live_dicts_get();
@@ -893,21 +896,7 @@ static void test_cluster_dict_and_modernize(void)
         cfg_on_cmd(CMD_ALT_CFG, 0, cfg_sync_nz, sizeof(cfg_sync_nz), NULL);
         assert(alt_map_view_get() == ALT_MAP_VIEW_SYNCHRONIZED);
 
-        /* Legacy 3-byte CMD_ALT_CFG defaults back to Complementary (showsInstruments). */
-        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_legacy3, sizeof(cfg_legacy3), NULL);
-        assert(alt_map_view_get() == ALT_MAP_VIEW_COMPLEMENTARY);
-        reset_recs();
-        g_cluster_props = NULL;
-        d = build_cluster_dict(0, 0);
-        assert(d != NULL);
-        assert(g_cluster_props != NULL && g_cluster_props->count == 2);
-        assert(!strcmp((const char *)g_cluster_props->items[0], "Instrument Cluster"));
-        assert(!strcmp((const char *)g_cluster_props->items[1], "showsInstruments"));
-        t_rel(d);
-        assert(live_dicts_get() == live);
-
-        /* Explicit 4-byte Complementary restores showsInstruments. */
-        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_sync, sizeof(cfg_sync), NULL);
+        /* Explicit 5-byte Complementary restores showsInstruments. */
         cfg_on_cmd(CMD_ALT_CFG, 0, cfg_comp, sizeof(cfg_comp), NULL);
         assert(alt_map_view_get() == ALT_MAP_VIEW_COMPLEMENTARY);
         reset_recs();
@@ -919,6 +908,45 @@ static void test_cluster_dict_and_modernize(void)
         assert(!strcmp((const char *)g_cluster_props->items[1], "showsInstruments"));
         t_rel(d);
         assert(live_dicts_get() == live);
+    }
+
+    /* #190: Cluster render scale (5th byte of CMD_ALT_CFG: 0=1440x542, 1=1792x672,
+     * 2=1920x720; out-of-range clamps to 0=1440x542; <5-byte frames ignored). */
+    {
+        uint8_t cfg_balanced[5] = { 1, 0, 2, 0, ALT_SCALE_BALANCED };
+        uint8_t cfg_compact[5]  = { 1, 0, 2, 0, ALT_SCALE_COMPACT };
+        uint8_t cfg_bad[5]      = { 1, 0, 2, 0, 9 };
+        uint8_t cfg_short4[4]   = { 1, 0, 2, 0 };
+
+        assert(alt_scale_get() == ALT_SCALE_STANDARD);
+        assert(alt_active_geom()->w == 1440 && alt_active_geom()->h == 542);
+
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_balanced, sizeof(cfg_balanced), NULL);
+        assert(alt_scale_get() == ALT_SCALE_BALANCED);
+        assert(alt_active_geom()->w == 1792 && alt_active_geom()->h == 672);
+        live = live_dicts_get();
+        d = build_cluster_dict(0, 0);
+        assert(d != NULL);
+        t_rel(d);
+        assert(live_dicts_get() == live);
+
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_compact, sizeof(cfg_compact), NULL);
+        assert(alt_scale_get() == ALT_SCALE_COMPACT);
+        assert(alt_active_geom()->w == 1920 && alt_active_geom()->h == 720);
+        live = live_dicts_get();
+        d = build_cluster_dict(0, 2);
+        assert(d != NULL);
+        t_rel(d);
+        assert(live_dicts_get() == live);
+
+        /* Truncated 4-byte packet must not clobber scale. */
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_short4, sizeof(cfg_short4), NULL);
+        assert(alt_scale_get() == ALT_SCALE_COMPACT);
+
+        /* Out-of-range 5th byte clamps back to Standard. */
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_bad, sizeof(cfg_bad), NULL);
+        assert(alt_scale_get() == ALT_SCALE_STANDARD);
+        assert(alt_active_geom()->w == 1440 && alt_active_geom()->h == 542);
     }
 }
 

@@ -1954,7 +1954,7 @@ CM_TEXTS = {
     ],
 }
 
-# Slots 1525..1590 in HMIConnectivityEvoHigh (text ids 2501525..2501590),
+# Slots 1525..1595 in HMIConnectivityEvoHigh (text ids 2501525..2501595),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
 # 25: TEXT_WIRELESS_CARPLAY            (2501525)
 # 26: TEXT_WIRELESS_CARPLAY_HINT       (2501526)
@@ -2022,6 +2022,11 @@ CM_TEXTS = {
 # 88: TEXT_ALT_MAP_VIEW_HINT           (2501588)
 # 89: TEXT_SECTION_TOUCHPAD            (2501589)
 # 90: TEXT_SECTION_BUTTONS             (2501590)
+# 91: TEXT_ALT_SCALE                   (2501591)
+# 92: TEXT_ALT_SCALE_STANDARD          (2501592)
+# 93: TEXT_ALT_SCALE_BALANCED          (2501593)
+# 94: TEXT_ALT_SCALE_COMPACT           (2501594)
+# 95: TEXT_ALT_SCALE_HINT              (2501595)
 # Every language of CM_TEXTS has its own list here: a language missing from this table used to
 # show these rows in English beside its translated ones (#126).
 CM_TEXTS_EXTRA = {
@@ -2092,6 +2097,11 @@ CM_TEXTS_EXTRA = {
         "Show route overview on one screen or detailed view on both (next CarPlay session)",
         "Touchpad",
         "Buttons",
+        "Cluster Scale",
+        "Standard (1440x542)",
+        "Medium (1792x672)",
+        "Compact (1920x720)",
+        "Render cluster map at higher resolution and downscale to 1440x542 for more room (next CarPlay session)",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -2160,6 +2170,11 @@ CM_TEXTS_EXTRA = {
         "Routen\u00fcbersicht auf einem Bildschirm oder Detailansicht auf beiden (n\u00e4chste CarPlay-Sitzung)",
         "Touchpad",
         "Tasten",
+        "Cockpit-Skalierung",
+        "Standard (1440x542)",
+        "Mittel (1792x672)",
+        "Kompakt (1920x720)",
+        "Cockpit-Karte h\u00f6her aufl\u00f6sen und auf 1440x542 skalieren f\u00fcr mehr Platz (n\u00e4chste CarPlay-Sitzung)",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -2228,6 +2243,11 @@ CM_TEXTS_EXTRA = {
         "\u041e\u0431\u0437\u043e\u0440 \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0430 \u043d\u0430 \u043e\u0434\u043d\u043e\u043c \u044d\u043a\u0440\u0430\u043d\u0435 \u0438\u043b\u0438 \u043f\u043e\u0434\u0440\u043e\u0431\u043d\u044b\u0439 \u0432\u0438\u0434 \u043d\u0430 \u043e\u0431\u043e\u0438\u0445 (\u0441\u043e \u0441\u043b\u0435\u0434. \u0441\u0435\u0441\u0441\u0438\u0438 CarPlay)",
         "\u0422\u0430\u0447\u043f\u0430\u0434",
         "\u041a\u043d\u043e\u043f\u043a\u0438",
+        "\u041c\u0430\u0441\u0448\u0442\u0430\u0431 \u043f\u0440\u0438\u0431\u043e\u0440\u043a\u0438",
+        "\u0421\u0442\u0430\u043d\u0434\u0430\u0440\u0442 (1440x542)",
+        "\u0421\u0440\u0435\u0434\u043d\u0438\u0439 (1792x672)",
+        "\u041a\u043e\u043c\u043f\u0430\u043a\u0442\u043d\u044b\u0439 (1920x720)",
+        "\u0420\u0435\u043d\u0434\u0435\u0440 \u043a\u0430\u0440\u0442\u044b \u0432 \u043f\u043e\u0432\u044b\u0448\u0435\u043d\u043d\u043e\u043c \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0438 \u0441\u043e \u0441\u0436\u0430\u0442\u0438\u0435\u043c \u0434\u043e 1440x542 \u0434\u043b\u044f \u0431\u043e\u043b\u044c\u0448\u0435\u0433\u043e \u043e\u0431\u0437\u043e\u0440\u0430 (\u0441\u043b\u0435\u0434\u0443\u044e\u0449\u0430\u044f \u0441\u0435\u0441\u0441\u0438\u044f CarPlay)",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -2296,6 +2316,11 @@ CM_TEXTS_EXTRA = {
         "\u041e\u0433\u043b\u044f\u0434 \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0443 \u043d\u0430 \u043e\u0434\u043d\u043e\u043c\u0443 \u0435\u043a\u0440\u0430\u043d\u0456 \u0430\u0431\u043e \u0434\u0435\u0442\u0430\u043b\u044c\u043d\u0438\u0439 \u0432\u0438\u0433\u043b\u044f\u0434 \u043d\u0430 \u043e\u0431\u043e\u0445 (\u0437 \u043d\u0430\u0441\u0442. \u0441\u0435\u0441\u0456\u0457 CarPlay)",
         "\u0422\u0430\u0447\u043f\u0430\u0434",
         "\u041a\u043d\u043e\u043f\u043a\u0438",
+        "\u041c\u0430\u0441\u0448\u0442\u0430\u0431 \u043f\u0440\u0438\u043b\u0430\u0434\u0456\u0432",
+        "\u0421\u0442\u0430\u043d\u0434\u0430\u0440\u0442 (1440x542)",
+        "\u0421\u0435\u0440\u0435\u0434\u043d\u0456\u0439 (1792x672)",
+        "\u041a\u043e\u043c\u043f\u0430\u043a\u0442\u043d\u0438\u0439 (1920x720)",
+        "\u0420\u0435\u043d\u0434\u0435\u0440 \u043a\u0430\u0440\u0442\u0438 \u0443 \u0432\u0438\u0449\u0456\u0439 \u0440\u043e\u0437\u0434\u0456\u043b\u044c\u043d\u043e\u0441\u0442\u0456 \u0437\u0456 \u0441\u0442\u0438\u0441\u043d\u0435\u043d\u043d\u044f\u043c \u0434\u043e 1440x542 \u0434\u043b\u044f \u0431\u0456\u043b\u044c\u0448\u043e\u0433\u043e \u043f\u0440\u043e\u0441\u0442\u043e\u0440\u0443 (\u043d\u0430\u0441\u0442\u0443\u043f\u043d\u0430 \u0441\u0435\u0441\u0456\u044f CarPlay)",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -2364,6 +2389,11 @@ CM_TEXTS_EXTRA = {
         "\u0639\u0631\u0636 \u0646\u0638\u0631\u0629 \u0639\u0627\u0645\u0629 \u0644\u0644\u0645\u0633\u0627\u0631 \u0639\u0644\u0649 \u0634\u0627\u0634\u0629 \u0623\u0648 \u0639\u0631\u0636 \u062a\u0641\u0635\u064a\u0644\u064a \u0639\u0644\u0649 \u0627\u0644\u0634\u0627\u0634\u062a\u064a\u0646 (\u062c\u0644\u0633\u0629 CarPlay \u0627\u0644\u062a\u0627\u0644\u064a\u0629)",
         "\u0644\u0648\u062d\u0629 \u0627\u0644\u0644\u0645\u0633",
         "\u0627\u0644\u0623\u0632\u0631\u0627\u0631",
+        "\u0645\u0642\u064a\u0627\u0633 \u0634\u0627\u0634\u0629 \u0627\u0644\u0639\u062f\u0627\u062f\u0627\u062a",
+        "\u0642\u064a\u0627\u0633\u064a (1440x542)",
+        "\u0645\u062a\u0648\u0633\u0637 (1792x672)",
+        "\u0645\u062f\u0645\u062c (1920x720)",
+        "\u0639\u0631\u0636 \u062e\u0631\u064a\u0637\u0629 \u0627\u0644\u0639\u062f\u0627\u062f\u0627\u062a \u0628\u062f\u0642\u0629 \u0623\u0639\u0644\u0649 \u0648\u062a\u0635\u063a\u064a\u0631\u0647\u0627 \u0625\u0644\u0649 1440x542 \u0644\u0645\u0633\u0627\u062d\u0629 \u0623\u0643\u0628\u0631 (\u062c\u0644\u0633\u0629 CarPlay \u0627\u0644\u062a\u0627\u0644\u064a\u0629)",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -2432,6 +2462,11 @@ CM_TEXTS_EXTRA = {
         "P\u0159ehled trasy na jedn\u00e9 obrazovce nebo detailn\u00ed pohled na obou (p\u0159\u00ed\u0161t\u00ed relace CarPlay)",
         "Touchpad",
         "Tla\u010d\u00edtka",
+        "M\u011b\u0159\u00edtko p\u0159\u00edstroj\u016f",
+        "Standardn\u00ed (1440x542)",
+        "St\u0159edn\u00ed (1792x672)",
+        "Kompaktn\u00ed (1920x720)",
+        "Vykreslit mapu ve vy\u0161\u0161\u00edm rozli\u0161en\u00ed a zmen\u0161it na 1440x542 pro v\u00edce m\u00edsta (p\u0159\u00ed\u0161t\u00ed relace CarPlay)",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2500,6 +2535,11 @@ CM_TEXTS_EXTRA = {
         "Vis ruteoversigt p\u00e5 \u00e9n sk\u00e6rm eller detaljeret visning p\u00e5 begge (n\u00e6ste CarPlay-session)",
         "Touchpad",
         "Knapper",
+        "Instrument-skalering",
+        "Standard (1440x542)",
+        "Mellem (1792x672)",
+        "Kompakt (1920x720)",
+        "Gengiv kort i h\u00f8jere opl\u00f8sning og nedskaler til 1440x542 for mere plads (n\u00e6ste CarPlay-session)",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -2568,6 +2608,11 @@ CM_TEXTS_EXTRA = {
         "\u0395\u03c0\u03b9\u03c3\u03ba\u03cc\u03c0\u03b7\u03c3\u03b7 \u03b4\u03b9\u03b1\u03b4\u03c1\u03bf\u03bc\u03ae\u03c2 \u03c3\u03c4\u03b7 \u03bc\u03af\u03b1 \u03bf\u03b8\u03cc\u03bd\u03b7 \u03ae \u03bb\u03b5\u03c0\u03c4\u03bf\u03bc\u03b5\u03c1\u03ae\u03c2 \u03c0\u03c1\u03bf\u03b2\u03bf\u03bb\u03ae \u03ba\u03b1\u03b9 \u03c3\u03c4\u03b9\u03c2 \u03b4\u03cd\u03bf (\u03b5\u03c0\u03cc\u03bc\u03b5\u03bd\u03b7 \u03c3\u03c5\u03bd\u03b5\u03b4\u03c1\u03af\u03b1 CarPlay)",
         "\u0395\u03c0\u03b9\u03c6\u03ac\u03bd\u03b5\u03b9\u03b1 \u03b1\u03c6\u03ae\u03c2",
         "\u039a\u03bf\u03c5\u03bc\u03c0\u03b9\u03ac",
+        "\u039a\u03bb\u03af\u03bc\u03b1\u03ba\u03b1 \u03bf\u03c1\u03b3\u03ac\u03bd\u03c9\u03bd",
+        "\u03a4\u03c5\u03c0\u03b9\u03ba\u03ae (1440x542)",
+        "\u039c\u03b5\u03c3\u03b1\u03af\u03b1 (1792x672)",
+        "\u03a3\u03c5\u03bc\u03c0\u03b1\u03b3\u03ae\u03c2 (1920x720)",
+        "\u0391\u03c0\u03cc\u03b4\u03bf\u03c3\u03b7 \u03c7\u03ac\u03c1\u03c4\u03b7 \u03c3\u03b5 \u03c5\u03c8\u03b7\u03bb\u03cc\u03c4\u03b5\u03c1\u03b7 \u03b1\u03bd\u03ac\u03bb\u03c5\u03c3\u03b7 \u03bc\u03b5 \u03ba\u03bb\u03b9\u03bc\u03ac\u03ba\u03c9\u03c3\u03b7 \u03c3\u03b5 1440x542 \u03b3\u03b9\u03b1 \u03c0\u03b5\u03c1\u03b9\u03c3\u03c3\u03cc\u03c4\u03b5\u03c1\u03bf \u03c7\u03ce\u03c1\u03bf (\u03b5\u03c0\u03cc\u03bc\u03b5\u03bd\u03b7 \u03c3\u03c5\u03bd\u03b5\u03b4\u03c1\u03af\u03b1 CarPlay)",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -2636,6 +2681,11 @@ CM_TEXTS_EXTRA = {
         "Mostrar resumen de ruta en una pantalla o vista detallada en ambas (pr\u00f3xima sesi\u00f3n de CarPlay)",
         "Panel t\u00e1ctil",
         "Botones",
+        "Escala del cuadro",
+        "Est\u00e1ndar (1440x542)",
+        "Media (1792x672)",
+        "Compacta (1920x720)",
+        "Renderizar el mapa en mayor resoluci\u00f3n y reducir a 1440x542 para m\u00e1s espacio (pr\u00f3xima sesi\u00f3n CarPlay)",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -2704,6 +2754,11 @@ CM_TEXTS_EXTRA = {
         "N\u00e4yt\u00e4 reitin yleiskuva yhdell\u00e4 n\u00e4yt\u00f6ll\u00e4 tai tarkka n\u00e4kym\u00e4 molemmilla (seuraava CarPlay-istunto)",
         "Kosketuslevy",
         "Painikkeet",
+        "Mittariston skaalaus",
+        "Vakio (1440x542)",
+        "Keskitaso (1792x672)",
+        "Tiivis (1920x720)",
+        "Piirr\u00e4 kartta tarkempana ja skaalaa kokoon 1440x542 lis\u00e4tilaa varten (seuraava CarPlay-istunto)",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -2772,6 +2827,11 @@ CM_TEXTS_EXTRA = {
         "Aper\u00e7u de l'itin\u00e9raire sur un \u00e9cran ou vue d\u00e9taill\u00e9e sur les deux (prochaine session CarPlay)",
         "Pav\u00e9 tactile",
         "Boutons",
+        "\u00c9chelle du combin\u00e9",
+        "Standard (1440x542)",
+        "Moyenne (1792x672)",
+        "Compacte (1920x720)",
+        "Afficher la carte en plus haute r\u00e9solution r\u00e9duite en 1440x542 pour plus d'espace (prochaine session CarPlay)",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -2840,6 +2900,11 @@ CM_TEXTS_EXTRA = {
         "\u00datvonal-\u00e1ttekint\u00e9s az egyik kijelz\u0151n vagy r\u00e9szletes n\u00e9zet mindkett\u0151n (k\u00f6vetkez\u0151 CarPlay-munkamenet)",
         "\u00c9rint\u0151pad",
         "Gombok",
+        "M\u0171szerfal sk\u00e1l\u00e1z\u00e1s",
+        "Alap (1440x542)",
+        "K\u00f6zepes (1792x672)",
+        "Kompakt (1920x720)",
+        "T\u00e9rk\u00e9p nagyobb felbont\u00e1sban, 1440x542-re sk\u00e1l\u00e1zva t\u00f6bb hely\u00e9rt (k\u00f6vetkez\u0151 CarPlay-munkamenet)",
     ],
     "it": [
         "CarPlay wireless",
@@ -2908,6 +2973,11 @@ CM_TEXTS_EXTRA = {
         "Panoramica percorso su uno schermo o vista dettagliata su entrambi (prossima sessione CarPlay)",
         "Touchpad",
         "Tasti",
+        "Scala cruscotto",
+        "Standard (1440x542)",
+        "Media (1792x672)",
+        "Compatta (1920x720)",
+        "Mostra la mappa a risoluzione pi\u00f9 alta ridotta a 1440x542 per pi\u00f9 spazio (prossima sessione CarPlay)",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -2976,6 +3046,11 @@ CM_TEXTS_EXTRA = {
         "\u7247\u65b9\u306b\u30eb\u30fc\u30c8\u5168\u4f53\u3001\u3082\u3046\u4e00\u65b9\u306b\u8a73\u7d30\u3092\u8868\u793a\u3059\u308b\u304b\u3001\u4e21\u753b\u9762\u3092\u540c\u671f\uff08\u6b21\u56deCarPlay\u63a5\u7d9a\u6642\uff09",
         "\u30bf\u30c3\u30c1\u30d1\u30c3\u30c9",
         "\u30dc\u30bf\u30f3",
+        "\u30e1\u30fc\u30bf\u30fc\u8868\u793a\u500d\u7387",
+        "\u6a19\u6e96 (1440x542)",
+        "\u4e2d (1792x672)",
+        "\u30b3\u30f3\u30d1\u30af\u30c8 (1920x720)",
+        "\u9ad8\u89e3\u50cf\u5ea6\u3067\u63cf\u753b\u30571440x542\u306b\u7e2e\u5c0f\u3057\u3066\u8868\u793a\u9818\u57df\u3092\u5e83\u3052\u307e\u3059\uff08\u6b21\u56deCarPlay\u63a5\u7d9a\u6642\uff09",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -3044,6 +3119,11 @@ CM_TEXTS_EXTRA = {
         "Papar gambaran laluan pada satu skrin atau paparan terperinci pada kedua-duanya (sesi CarPlay seterusnya)",
         "Pad sentuh",
         "Butang",
+        "Skala Kluster",
+        "Standard (1440x542)",
+        "Sederhana (1792x672)",
+        "Padat (1920x720)",
+        "Papar peta kluster pada resolusi lebih tinggi dan kecilkan ke 1440x542 untuk lebih ruang (sesi CarPlay seterusnya)",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -3112,6 +3192,11 @@ CM_TEXTS_EXTRA = {
         "Vis ruteoversikt p\u00e5 \u00e9n skjerm eller detaljert visning p\u00e5 begge (neste CarPlay-\u00f8kt)",
         "Styreflate",
         "Knapper",
+        "Instrumentskala",
+        "Standard (1440x542)",
+        "Middels (1792x672)",
+        "Kompakt (1920x720)",
+        "Tegn kart i h\u00f8yere oppl\u00f8sning og nedskaler til 1440x542 for mer plass (neste CarPlay-\u00f8kt)",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -3180,6 +3265,11 @@ CM_TEXTS_EXTRA = {
         "Toon routeoverzicht op \u00e9\u00e9n scherm of detailweergave op beide (volgende CarPlay-sessie)",
         "Touchpad",
         "Knoppen",
+        "Clusterschaal",
+        "Standaard (1440x542)",
+        "Gemiddeld (1792x672)",
+        "Compact (1920x720)",
+        "Render kaart in hogere resolutie en schaal naar 1440x542 voor meer ruimte (volgende CarPlay-sessie)",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -3248,6 +3338,11 @@ CM_TEXTS_EXTRA = {
         "Podgl\u0105d trasy na jednym ekranie lub szczeg\u00f3\u0142owy widok na obu (nast\u0119pna sesja CarPlay)",
         "Panel dotykowy",
         "Przyciski",
+        "Skala zegar\u00f3w",
+        "Standard (1440x542)",
+        "\u015arednia (1792x672)",
+        "Kompakt (1920x720)",
+        "Renderuj map\u0119 w wy\u017cszej rozdzielczo\u015bci i skaluj do 1440x542 dla wi\u0119kszej przestrzeni (nast\u0119pna sesja CarPlay)",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -3316,6 +3411,11 @@ CM_TEXTS_EXTRA = {
         "Mostrar resumo da rota num ecr\u00e3 ou vista detalhada em ambos (pr\u00f3xima sess\u00e3o CarPlay)",
         "Painel t\u00e1til",
         "Bot\u00f5es",
+        "Escala do painel",
+        "Padr\u00e3o (1440x542)",
+        "M\u00e9dia (1792x672)",
+        "Compacta (1920x720)",
+        "Renderizar mapa em maior resolu\u00e7\u00e3o e reduzir para 1440x542 para mais espa\u00e7o (pr\u00f3xima sess\u00e3o CarPlay)",
     ],
     "ro": [
         "CarPlay wireless",
@@ -3384,6 +3484,11 @@ CM_TEXTS_EXTRA = {
         "Afi\u0219eaz\u0103 prezentarea rutei pe un ecran sau vederea detaliat\u0103 pe ambele (urm\u0103toarea sesiune CarPlay)",
         "MMI touch",
         "Butoane",
+        "Scal\u0103 instrumente",
+        "Standard (1440x542)",
+        "Medie (1792x672)",
+        "Compact\u0103 (1920x720)",
+        "Red\u0103 harta la rezolu\u021bie mai mare \u0219i scaleaz\u0103 la 1440x542 pentru mai mult spa\u021biu (sesiunea urm\u0103toare CarPlay)",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -3452,6 +3557,11 @@ CM_TEXTS_EXTRA = {
         "Pregled poti na enem zaslonu ali podroben pogled na obeh (naslednja seja CarPlay)",
         "Sledilna plo\u0161\u010dica",
         "Gumbi",
+        "Merilo merilnikov",
+        "Standardno (1440x542)",
+        "Srednje (1792x672)",
+        "Kompaktno (1920x720)",
+        "Izri\u0161i zemljevid v vi\u0161ji lo\u010dljivosti in pomanj\u0161aj na 1440x542 za ve\u010d prostora (naslednja seja CarPlay)",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -3520,6 +3630,11 @@ CM_TEXTS_EXTRA = {
         "Visa rutt\u00f6versikt p\u00e5 en sk\u00e4rm eller detaljerad vy p\u00e5 b\u00e5da (n\u00e4sta CarPlay-session)",
         "Styrplatta",
         "Knappar",
+        "Instrumentskala",
+        "Standard (1440x542)",
+        "Medium (1792x672)",
+        "Kompakt (1920x720)",
+        "Rendera kartan i h\u00f6gre uppl\u00f6sning och skala ner till 1440x542 f\u00f6r mer utrymme (n\u00e4sta CarPlay-session)",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -3588,6 +3703,11 @@ CM_TEXTS_EXTRA = {
         "Bir ekranda rota genel g\u00f6r\u00fcn\u00fcm\u00fc veya her ikisinde ayr\u0131nt\u0131l\u0131 g\u00f6r\u00fcn\u00fcm (sonraki CarPlay oturumu)",
         "Dokunmatik y\u00fczey",
         "D\u00fc\u011fmeler",
+        "G\u00f6sterge \u00d6l\u00e7e\u011fi",
+        "Standart (1440x542)",
+        "Orta (1792x672)",
+        "Kompakt (1920x720)",
+        "Daha fazla alan i\u00e7in haritay\u0131 y\u00fcksek \u00e7\u00f6z\u00fcn\u00fcrl\u00fckte i\u015fleyip 1440x542'ye \u00f6l\u00e7ekler (sonraki CarPlay oturumu)",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -3656,6 +3776,11 @@ CM_TEXTS_EXTRA = {
         "\u5728\u4e00\u4e2a\u5c4f\u5e55\u663e\u793a\u8def\u7ebf\u6982\u89c8\uff0c\u6216\u5728\u53cc\u5c4f\u540c\u65f6\u663e\u793a\u8be6\u7ec6\u89c6\u56fe\uff08\u4e0b\u6b21 CarPlay \u4f1a\u8bdd\u751f\u6548\uff09",
         "\u89e6\u63a7\u677f",
         "\u6309\u952e",
+        "\u4eea\u8868\u7f29\u653e",
+        "\u6807\u51c6 (1440x542)",
+        "\u9002\u4e2d (1792x672)",
+        "\u7d27\u51d1 (1920x720)",
+        "\u4ee5\u66f4\u9ad8\u5206\u8fa8\u7387\u6e32\u67d3\u4eea\u8868\u5730\u56fe\u5e76\u7f29\u653e\u52301440x542\u4ee5\u83b7\u5f97\u66f4\u5927\u89c6\u91ce\uff08\u4e0b\u6b21CarPlay\u8fde\u63a5\u751f\u6548\uff09",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -3724,6 +3849,11 @@ CM_TEXTS_EXTRA = {
         "\u5728\u4e00\u500b\u87a2\u5e55\u986f\u793a\u8def\u7dda\u6982\u89bd\uff0c\u6216\u5728\u96d9\u87a2\u5e55\u540c\u6642\u986f\u793a\u8a73\u7d30\u6aa2\u8996\uff08\u4e0b\u6b21 CarPlay \u5de5\u4f5c\u968e\u6bb5\u751f\u6548\uff09",
         "\u89f8\u63a7\u677f",
         "\u6309\u9375",
+        "\u5100\u9336\u7e2e\u653e",
+        "\u6a19\u6e96 (1440x542)",
+        "\u9069\u4e2d (1792x672)",
+        "\u7dca\u6e4a (1920x720)",
+        "\u4ee5\u66f4\u9ad8\u89e3\u50cf\u5ea6\u7e6a\u88fd\u5100\u9336\u5730\u5716\u4e26\u7e2e\u653e\u81f31440x542\u4ee5\u7372\u5f97\u66f4\u5927\u8996\u91ce\uff08\u4e0b\u6b21CarPlay\u9023\u7dda\u751f\u6548\uff09",
     ],
 }
 

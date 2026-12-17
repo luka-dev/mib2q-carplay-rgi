@@ -45,7 +45,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay d,EGLSurface s) {
     (void)d;(void)s;
     if (active_program == 11) __sync_add_and_fetch(&loader_posts, 1);
     else {
-        assert((active_program == 22 || active_program == 33) && !presenter.loader_thread_started);
+        assert((active_program == 22 || active_program == 33 || active_program == 44) && !presenter.loader_thread_started);
         assert(presenter.loader_exited && finishes >= video_posts + 1);
         if (fail_post) return 0;
         if (fake_now_ns) fake_now_ns += swap_delay_ns;
@@ -222,7 +222,20 @@ int main(void) {
     fail_interval = 0;
     assert(screen_egl_present_recover_output(&presenter) == 0 && recovery_intervals == 3);
     assert(presenter.images == &image && presenter.textures == &texture); /* no OMX source replacement */
+
+    /* Auto-selection of 8-tap RGSS+CAS downsampler when src != output (1440x542). */
+    presenter.ds_program = 44;
+    presenter.src_width = 1440; presenter.src_height = 542;
+    assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
+    assert(active_program == 22);
+    presenter.src_width = 1920; presenter.src_height = 720;
+    assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
+    assert(active_program == 44);
+    presenter.src_width = 1792; presenter.src_height = 672;
+    assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
+    assert(active_program == 44);
+
     pthread_mutex_destroy(&presenter.gl_lock);
-    puts("altscreen_present_test: loader stops/joins, one-pass video, no loader redraw, UV/lifetime barrier, reconnect PASS");
+    puts("altscreen_present_test: loader stops/joins, one-pass video, RGSS+CAS auto-select, no loader redraw, UV/lifetime barrier, reconnect PASS");
     return 0;
 }

@@ -49,6 +49,7 @@ SUITES = {
     "timing": ["tests/altscreen_timing_test.c"],
     "pace": ["tests/altscreen_pace_trace_test.c"],
     "present": ["tests/altscreen_present_test.c"],
+    "h264_sps": ["tests/h264_sps_test.c"],
 }
 TSAN_SUITES = [
     "command_worker",

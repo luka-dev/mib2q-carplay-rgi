@@ -69,9 +69,12 @@ screen_egl_present_t *screen_egl_present_create_output(int w, int h, volatile in
     assert(0);
     return NULL;
 }
-int screen_egl_present_attach_sources(screen_egl_present_t *p, unsigned int n) {
+int screen_egl_present_attach_sources(screen_egl_present_t *p, unsigned int n,
+                                      int src_w, int src_h) {
     (void)p;
     (void)n;
+    (void)src_w;
+    (void)src_h;
     assert(0);
     return -1;
 }

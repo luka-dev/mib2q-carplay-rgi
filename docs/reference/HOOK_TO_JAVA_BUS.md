@@ -107,8 +107,10 @@ valid queued state. See [Input commands](../altscreen-and-video/ALTSCREEN_INPUT_
 | 1026 | `rgi_far_timing` | 0 Early (1500/3000 m), 1 Medium (750/2000 m), 2 Late (350/1600 m); Java route-guidance policy |
 | 1028–1034, 1036–1042 | `SoundProcessingProfiles` | Per-source Sound processing profiles (`1028` General surround, `1029` General 3D, `1030` CP 2.0 surround, `1031` CP 2.0 height/3D, `1032` CP 5.1 surround, `1033` CP 5.1 height/3D, `1034` retired CP 5.1.2 height, `1036` CP 5.1.2 height bass management, `1037`–`1042` Centre/Rear trims for 2.0/5.1/5.1.2; `1027` reserved) |
 | 1035 | `dest_sharing` | 0 Switch to Audi Nav, 1 Stay in CarPlay; Java `DestinationSharingModule` post-confirm screen behavior |
+| 1043 | `alt_map_view` | 0 Complementary (`showsInstruments`), 1 Synchronized; fourth byte of `CMD_ALT_CFG` |
+| 1044 | `alt_scale` | 0 Standard (`1440×542`), 1 Medium (`1792×672`), 2 Compact (`1920×720`); fifth byte of `CMD_ALT_CFG` |
 
-`CMD_ALT_CFG 0x011B` is **three bytes**: `[enable, url_mode, layout]`; the native handler rejects payloads shorter than three bytes. RGI policy also invokes Java module callbacks; do not invent a separate native command for it. `spa_settings_reload()` restores audio boot values, while AltScreen reads its own fields. See [current audio controls](../audio/STEREO_TO_5_1_UPMIX.md#mmi-level), [CarPlaySettingsUi.java](../../java_patch/com/luka/carplay/connectivity/CarPlaySettingsUi.java), [SoundProcessingProfiles.java](../../java_patch/com/luka/carplay/tone/SoundProcessingProfiles.java) and `cfg_on_cmd` in [altscreen_hook.c](../../hook/altscreen/altscreen_hook.c). **[code]**
+`CMD_ALT_CFG 0x011B` is **five bytes**: `[enable, url_mode, layout, map_view, scale]`; the native handler rejects payloads shorter than five bytes. RGI policy also invokes Java module callbacks; do not invent a separate native command for it. `spa_settings_reload()` restores audio boot values, while AltScreen reads its own fields. See [current audio controls](../audio/STEREO_TO_5_1_UPMIX.md#mmi-level), [CarPlaySettingsUi.java](../../java_patch/com/luka/carplay/connectivity/CarPlaySettingsUi.java), [SoundProcessingProfiles.java](../../java_patch/com/luka/carplay/tone/SoundProcessingProfiles.java) and `cfg_on_cmd` in [altscreen_hook.c](../../hook/altscreen/altscreen_hook.c). **[code]**
 
 ---
 

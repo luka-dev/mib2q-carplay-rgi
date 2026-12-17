@@ -14,10 +14,14 @@ screen_egl_present_t *screen_egl_present_create_output(int width, int height,
                                                        volatile int *view_area_mode,
                                                        volatile int *layout_style);
 
-/* Allocate decoder-native Qualcomm 32m Screen WINDOW buffers and import them as
- * external EGLImages without replacing the existing RGBA output window. */
+/* Allocate decoder-native Qualcomm 32m Screen WINDOW buffers sized to the
+ * incoming H.264 stream (src_width x src_height) and import them as external
+ * EGLImages without replacing the existing RGBA output window (width x height).
+ * When src differs from output, presentation automatically uses the single-pass
+ * 8-tap RGSS + FidelityFX CAS downsampler shader. */
 int screen_egl_present_attach_sources(screen_egl_present_t *p,
-                                      unsigned int source_count);
+                                      unsigned int source_count,
+                                      int src_width, int src_height);
 
 /* Loader lifecycle. start is idempotent; stop joins the loader thread and
  * guarantees it no longer draws or posts the output window. */

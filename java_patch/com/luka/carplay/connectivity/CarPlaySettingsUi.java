@@ -115,6 +115,7 @@ public final class CarPlaySettingsUi {
     /* 1027 reserved (formerly KEY_AUDIO_FORMAT); 1028..1034 and 1036..1042 belong to SoundProcessingProfiles. */
     private static final int KEY_DEST_SHARING     = 1035;
     private static final int KEY_ALT_MAP_VIEW     = 1043;
+    private static final int KEY_ALT_SCALE        = 1044;
 
     /* Return-to-Sound navigation when CarPlay settings was opened from Sound (HMIToneEvoHigh). */
     private static final int EVENT_HK_RETURN = 1741; // SMEventSystem.HK_RETURN (verified US MU1316 + CN MU1003)
@@ -161,6 +162,15 @@ public final class CarPlaySettingsUi {
     public static final int ALT_MAP_VIEW_COMPLEMENTARY = 0;
     public static final int ALT_MAP_VIEW_SYNCHRONIZED  = 1;
     public static final int ALT_MAP_VIEW_DEFAULT       = ALT_MAP_VIEW_COMPLEMENTARY;
+
+    /* Cluster render scale (#190):
+     * 0 = Standard (1440x542 native, 1:1)
+     * 1 = Medium   (1792x672, 1.24x, 128x32 aligned, downscaled with 8-tap RGSS+CAS)
+     * 2 = Compact  (1920x720, 1.33x, MIB3-native, downscaled with 8-tap RGSS+CAS) */
+    public static final int ALT_SCALE_STANDARD = 0;
+    public static final int ALT_SCALE_BALANCED = 1;
+    public static final int ALT_SCALE_COMPACT  = 2;
+    public static final int ALT_SCALE_DEFAULT  = ALT_SCALE_STANDARD;
 
     public static final int RGI_ENABLED_OFF = 0;
     public static final int RGI_ENABLED_ON = 1;
@@ -225,6 +235,7 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_RGI_FAR_TIMING   = 2500523;     // module 25, index 523
     public static final int MODEL_DEST_SHARING     = 2500524;     // module 25, index 524
     public static final int MODEL_ALT_MAP_VIEW     = 2500525;     // module 25, index 525
+    public static final int MODEL_ALT_SCALE        = 2500526;     // module 25, index 526
 
     private static final int INDEX_SPATIAL          = MODEL_SPATIAL % 100000;
     private static final int INDEX_UPMIX            = MODEL_UPMIX % 100000;
@@ -243,6 +254,7 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_RGI_FAR_TIMING   = MODEL_RGI_FAR_TIMING % 100000;
     private static final int INDEX_DEST_SHARING     = MODEL_DEST_SHARING % 100000;
     private static final int INDEX_ALT_MAP_VIEW     = MODEL_ALT_MAP_VIEW % 100000;
+    private static final int INDEX_ALT_SCALE        = MODEL_ALT_SCALE % 100000;
 
     /* Stock ConnectivityModelBank WLAN switches (identical across US/EU/CN jars).
      * Not added to EXTRA_MODELS — already registered in ConnectivityModelBank.modelIDs. */
@@ -279,6 +291,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_FAV_BUTTONS      = 2509948;
     private static final int INTERNAL_ID_DEST_SHARING     = 2509949;
     private static final int INTERNAL_ID_ALT_MAP_VIEW     = 2509950;
+    private static final int INTERNAL_ID_ALT_SCALE        = 2509951;
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
@@ -286,7 +299,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_SEC_TOUCHPAD     = 2509934;
     private static final int INTERNAL_ID_SEC_BUTTONS      = 2509935;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1590 (text ids 2501500..2501590)
+    // HMIConnectivityEvoHigh string table slots 1500..1595 (text ids 2501500..2501595)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -378,7 +391,12 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_ALT_MAP_VIEW_HINT            = 2501588;
     public static final int TEXT_SECTION_TOUCHPAD             = 2501589;
     public static final int TEXT_SECTION_BUTTONS              = 2501590;
-    private static final int TEXT_LAST                        = TEXT_SECTION_BUTTONS;
+    public static final int TEXT_ALT_SCALE                    = 2501591;
+    public static final int TEXT_ALT_SCALE_STANDARD           = 2501592;
+    public static final int TEXT_ALT_SCALE_BALANCED           = 2501593;
+    public static final int TEXT_ALT_SCALE_COMPACT            = 2501594;
+    public static final int TEXT_ALT_SCALE_HINT               = 2501595;
+    private static final int TEXT_LAST                        = TEXT_ALT_SCALE_HINT;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -478,7 +496,12 @@ public final class CarPlaySettingsUi {
         "Synchronized",
         "Show route overview on one screen or detailed view on both (next CarPlay session)",
         "Touchpad",
-        "Buttons"
+        "Buttons",
+        "Cluster Scale",
+        "Standard (1440x542)",
+        "Medium (1792x672)",
+        "Compact (1920x720)",
+        "Render cluster map at higher resolution and downscale to 1440x542 for more room (next CarPlay session)"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -494,6 +517,7 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel altUrlModel;
     private static volatile ChoiceModel altLayoutModel;
     private static volatile ChoiceModel altMapViewModel;
+    private static volatile ChoiceModel altScaleModel;
     private static volatile ChoiceModel rgiEnabledModel;
     private static volatile ChoiceModel rgiFarModel;
     private static volatile ChoiceModel rgiFarTimingModel;
@@ -510,6 +534,7 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController upmixMenuItem;
     private static volatile MenuItemController altLayoutMenuItem;
     private static volatile MenuItemController altMapViewMenuItem;
+    private static volatile MenuItemController altScaleMenuItem;
     private static volatile MenuItemController altUrlMenuItem;
     private static volatile MenuItemController rgiFarMenuItem;
     private static volatile MenuItemController rgiFarTimingMenuItem;
@@ -523,6 +548,7 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingAltUrl          = ALT_URL_DEFAULT;
     private static volatile int pendingAltLayout       = ALT_LAYOUT_DEFAULT;
     private static volatile int pendingAltMapView      = ALT_MAP_VIEW_DEFAULT;
+    private static volatile int pendingAltScale        = ALT_SCALE_DEFAULT;
     private static volatile int pendingRgiEnabled      = RGI_ENABLED_DEFAULT;
     private static volatile int pendingRgiFar          = RGI_FAR_DEFAULT;
     private static volatile int pendingRgiFarTiming    = RGI_FAR_TIMING_DEFAULT;
@@ -540,6 +566,7 @@ public final class CarPlaySettingsUi {
     private static volatile int currentAltUrl          = ALT_URL_DEFAULT;
     private static volatile int currentAltLayout       = ALT_LAYOUT_DEFAULT;
     private static volatile int currentAltMapView      = ALT_MAP_VIEW_DEFAULT;
+    private static volatile int currentAltScale        = ALT_SCALE_DEFAULT;
     private static volatile int currentRgiEnabled      = RGI_ENABLED_DEFAULT;
     private static volatile int currentRgiFar          = RGI_FAR_DEFAULT;
     private static volatile int currentRgiFarTiming    = RGI_FAR_TIMING_DEFAULT;
@@ -715,6 +742,10 @@ public final class CarPlaySettingsUi {
         return currentAltMapView;
     }
 
+    public static int getAltScale() {
+        return currentAltScale;
+    }
+
     public static boolean isRgiEnabled() {
         return currentRgiEnabled == RGI_ENABLED_ON;
     }
@@ -793,13 +824,14 @@ public final class CarPlaySettingsUi {
         return CURSOR_SPEED_GAINS[idx];
     }
 
-    /** Send active AltScreen enable, URL policy, card placement, and map view mode to the C hook. */
+    /** Send active AltScreen enable, URL policy, card placement, map view, and scale mode to the C hook. */
     public static boolean sendAltConfigToHook() {
         byte[] payload = new byte[]{
             (byte) currentAltScreen,
             (byte) currentAltUrl,
             (byte) currentAltLayout,
-            (byte) currentAltMapView
+            (byte) currentAltMapView,
+            (byte) currentAltScale
         };
         return CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_ALT_CFG, payload);
     }
@@ -849,6 +881,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_URL);
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_LAYOUT);
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_MAP_VIEW);
+                FlushValuesDict.register(NAMESPACE, KEY_ALT_SCALE);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_ENABLED);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR_TIMING);
@@ -886,6 +919,7 @@ public final class CarPlaySettingsUi {
             currentAltUrl = readBounded(KEY_ALT_URL, ALT_URL_DEFAULT, 0, 1);
             currentAltLayout = readBounded(KEY_ALT_LAYOUT, ALT_LAYOUT_DEFAULT, 0, 2);
             currentAltMapView = readBounded(KEY_ALT_MAP_VIEW, ALT_MAP_VIEW_DEFAULT, 0, 1);
+            currentAltScale = readBounded(KEY_ALT_SCALE, ALT_SCALE_DEFAULT, 0, ALT_SCALE_COMPACT);
             currentRgiEnabled = readBounded(KEY_RGI_ENABLED, RGI_ENABLED_DEFAULT, 0, 1);
             currentRgiFar = readBounded(KEY_RGI_FAR, RGI_FAR_DEFAULT, 0, 2);
             currentRgiFarTiming = readBounded(KEY_RGI_FAR_TIMING, RGI_FAR_TIMING_DEFAULT, 0, 2);
@@ -915,6 +949,7 @@ public final class CarPlaySettingsUi {
             showAltUrl(currentAltUrl);
             showAltLayout(currentAltLayout);
             showAltMapView(currentAltMapView);
+            showAltScale(currentAltScale);
             showRgiEnabled(currentRgiEnabled);
             showRgiFar(currentRgiFar);
             showRgiFarTiming(currentRgiFarTiming);
@@ -942,7 +977,7 @@ public final class CarPlaySettingsUi {
             Log.i(TAG, "boot level=" + currentLevel + " (choice=" + levelToChoice(currentLevel)
                 + "), spatial=" + currentSpatial + ", altscreen=" + currentAltScreen
                 + ", alt_url=" + currentAltUrl + ", alt_layout=" + currentAltLayout
-                + ", alt_map_view=" + currentAltMapView
+                + ", alt_map_view=" + currentAltMapView + ", alt_scale=" + currentAltScale
                 + ", rgi=" + currentRgiEnabled + ", rgi_far=" + currentRgiFar
                 + ", keys=" + formatKeyActions(keyActions) + ", key_hold=" + currentKeyHold
                 + ", touchpad_mode=" + (currentTouchpadMode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad")
@@ -1027,6 +1062,16 @@ public final class CarPlaySettingsUi {
         storeKey(KEY_ALT_MAP_VIEW, mode);
         boolean sent = sendAltConfigToHook();
         Log.i(TAG, "selected alt_map_view " + mode + (sent ? "" : " (queued for next hook connect)"));
+    }
+
+    /** The user picked Cluster Scale (0=1440x542, 1=1792x672, 2=1920x720; next CarPlay session). */
+    public static void selectAltScale(int scale) {
+        if (scale < ALT_SCALE_STANDARD || scale > ALT_SCALE_COMPACT) return;
+        currentAltScale = scale;
+        pendingAltScale = scale;
+        storeKey(KEY_ALT_SCALE, scale);
+        boolean sent = sendAltConfigToHook();
+        Log.i(TAG, "selected alt_scale " + scale + (sent ? "" : " (queued for next hook connect)"));
     }
 
     /** The user toggled Route Guidance (0=Off, 1=On), unlocking/locking the RGI sub-settings. */
@@ -1172,6 +1217,8 @@ public final class CarPlaySettingsUi {
             if (layoutItem != null) layoutItem.setEnabled(clusterOn);
             MenuItemController mapViewItem = altMapViewMenuItem;
             if (mapViewItem != null) mapViewItem.setEnabled(clusterOn);
+            MenuItemController scaleItem = altScaleMenuItem;
+            if (scaleItem != null) scaleItem.setEnabled(clusterOn);
             MenuItemController urlItem = altUrlMenuItem;
             if (urlItem != null) urlItem.setEnabled(clusterOn && rgiOn);
             MenuItemController farItem = rgiFarMenuItem;
@@ -1378,6 +1425,16 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
+    public static void showAltScale(int scale) {
+        try {
+            int v = (scale >= ALT_SCALE_STANDARD && scale <= ALT_SCALE_COMPACT)
+                ? scale : ALT_SCALE_DEFAULT;
+            pendingAltScale = v;
+            ChoiceModel m = altScaleModel;
+            if (m != null) m.setValue(v);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
     public static void showRgiEnabled(int enable) {
         try {
             int v = enable != 0 ? 1 : 0;
@@ -1480,7 +1537,7 @@ public final class CarPlaySettingsUi {
     static final class Bank extends ConnectivityModelBank {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
-            MODEL_ALT_LAYOUT, MODEL_ALT_MAP_VIEW, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_RGI_FAR_TIMING,
+            MODEL_ALT_LAYOUT, MODEL_ALT_MAP_VIEW, MODEL_ALT_SCALE, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_RGI_FAR_TIMING,
             MODEL_DEST_SHARING,
             MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY,
             MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET, MODEL_CURSOR_SPEED,
@@ -1490,7 +1547,7 @@ public final class CarPlaySettingsUi {
         };
 
         Bank() {
-            int need = INDEX_ALT_MAP_VIEW + 1;
+            int need = INDEX_ALT_SCALE + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1608,6 +1665,24 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingAltMapView);
                 this.models[i] = m;
                 altMapViewModel = m;
+                return;
+            }
+            if (i == INDEX_ALT_SCALE) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_ALT_SCALE);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = (value >= ALT_SCALE_STANDARD && value <= ALT_SCALE_COMPACT)
+                                ? value : ALT_SCALE_DEFAULT;
+                            m.setValue(v);
+                            selectAltScale(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(pendingAltScale);
+                this.models[i] = m;
+                altScaleModel = m;
                 return;
             }
             if (i == INDEX_RGI_ENABLED) {
@@ -2551,6 +2626,14 @@ public final class CarPlaySettingsUi {
             registerScreenView(screen, MODEL_ALT_MAP_VIEW, altMapViewItem);
             menu.addWithPosition(altMapViewItem, pos++);
             altMapViewMenuItem = altMapViewItem;
+
+            MenuItemController altScaleItem = createComboItem(terminal, MODEL_ALT_SCALE,
+                TEXT_ALT_SCALE, new int[]{
+                    TEXT_ALT_SCALE_STANDARD, TEXT_ALT_SCALE_BALANCED, TEXT_ALT_SCALE_COMPACT
+                }, TEXT_ALT_SCALE_HINT, INTERNAL_ID_ALT_SCALE);
+            registerScreenView(screen, MODEL_ALT_SCALE, altScaleItem);
+            menu.addWithPosition(altScaleItem, pos++);
+            altScaleMenuItem = altScaleItem;
 
             MenuItemController rgiEnabledItem = createCheckboxItem(terminal, MODEL_RGI_ENABLED,
                 TEXT_RGI_ENABLED, TEXT_RGI_ENABLED_HINT, INTERNAL_ID_RGI_ENABLED);

@@ -430,6 +430,73 @@ typedef char alt_safe_centres_differ[
     (2 * CLASSICSCREEN_SAFE_X + CLASSICSCREEN_SAFE_W != 2 * FULL_SAFE_X + FULL_SAFE_W &&
      2 * SMALLSCREEN_SAFE_X + SMALLSCREEN_SAFE_W != 2 * FULL_SAFE_X + FULL_SAFE_W) ? 1 : -1];
 
+/* Hi-res cluster render presets (downscaled in altscreen_render via single-pass
+ * 8-tap RGSS + FidelityFX CAS onto the native 1440x542 panel; #190):
+ *   0 = Standard  1440x542 (1.00x native, 1-tap highp)
+ *   1 = Balanced  1792x672 (1.24x, 128x32 aligned, 0 H.264/32m padding)
+ *   2 = Compact   1920x720 (1.33x, 128x16 aligned, 0 H.264 padding, MIB3 VC native)
+ * All safeArea coordinates are even (clean @2x points) and preserve the #119
+ * off-centre Classic invariant so third-party apps relayout on Classic<->Full. */
+enum {
+    ALT_SCALE_STANDARD = 0,
+    ALT_SCALE_BALANCED = 1,
+    ALT_SCALE_COMPACT  = 2
+};
+
+#define BALANCED_W                1792
+#define BALANCED_H                 672
+#define BALANCED_FULL_SAFE_X       412
+#define BALANCED_FULL_SAFE_Y       108
+#define BALANCED_FULL_SAFE_W       972
+#define BALANCED_FULL_SAFE_H       364
+#define BALANCED_SMALL_SAFE_X      134
+#define BALANCED_SMALL_SAFE_W      432
+#define BALANCED_CLASSIC_SAFE_X    670
+#define BALANCED_CLASSIC_SAFE_W    448
+
+#define COMPACT_W                 1920
+#define COMPACT_H                  720
+#define COMPACT_FULL_SAFE_X        440
+#define COMPACT_FULL_SAFE_Y        116
+#define COMPACT_FULL_SAFE_W       1040
+#define COMPACT_FULL_SAFE_H        392
+#define COMPACT_SMALL_SAFE_X       144
+#define COMPACT_SMALL_SAFE_W       464
+#define COMPACT_CLASSIC_SAFE_X     716
+#define COMPACT_CLASSIC_SAFE_W     480
+
+typedef char alt_hires_safe_centres_differ[
+    (2 * BALANCED_CLASSIC_SAFE_X + BALANCED_CLASSIC_SAFE_W != 2 * BALANCED_FULL_SAFE_X + BALANCED_FULL_SAFE_W &&
+     2 * BALANCED_SMALL_SAFE_X   + BALANCED_SMALL_SAFE_W   != 2 * BALANCED_FULL_SAFE_X + BALANCED_FULL_SAFE_W &&
+     2 * COMPACT_CLASSIC_SAFE_X  + COMPACT_CLASSIC_SAFE_W  != 2 * COMPACT_FULL_SAFE_X  + COMPACT_FULL_SAFE_W &&
+     2 * COMPACT_SMALL_SAFE_X    + COMPACT_SMALL_SAFE_W    != 2 * COMPACT_FULL_SAFE_X  + COMPACT_FULL_SAFE_W &&
+     BALANCED_FULL_SAFE_X + BALANCED_FULL_SAFE_W <= BALANCED_W &&
+     BALANCED_FULL_SAFE_Y + BALANCED_FULL_SAFE_H <= BALANCED_H &&
+     COMPACT_FULL_SAFE_X  + COMPACT_FULL_SAFE_W  <= COMPACT_W &&
+     COMPACT_FULL_SAFE_Y  + COMPACT_FULL_SAFE_H  <= COMPACT_H) ? 1 : -1];
+
+typedef struct {
+    int w, h;
+    int full_x, full_y, full_w, full_h;
+    int small_x, small_y, small_w, small_h;
+    int classic_x, classic_w;
+} alt_cluster_geom_t;
+
+static const alt_cluster_geom_t g_alt_geoms[3] = {
+    { CLUSTER_W, CLUSTER_H,
+      FULL_SAFE_X, FULL_SAFE_Y, FULL_SAFE_W, FULL_SAFE_H,
+      SMALLSCREEN_SAFE_X, SMALLSCREEN_SAFE_Y, SMALLSCREEN_SAFE_W, SMALLSCREEN_SAFE_H,
+      CLASSICSCREEN_SAFE_X, CLASSICSCREEN_SAFE_W },
+    { BALANCED_W, BALANCED_H,
+      BALANCED_FULL_SAFE_X, BALANCED_FULL_SAFE_Y, BALANCED_FULL_SAFE_W, BALANCED_FULL_SAFE_H,
+      BALANCED_SMALL_SAFE_X, BALANCED_FULL_SAFE_Y, BALANCED_SMALL_SAFE_W, BALANCED_FULL_SAFE_H,
+      BALANCED_CLASSIC_SAFE_X, BALANCED_CLASSIC_SAFE_W },
+    { COMPACT_W, COMPACT_H,
+      COMPACT_FULL_SAFE_X, COMPACT_FULL_SAFE_Y, COMPACT_FULL_SAFE_W, COMPACT_FULL_SAFE_H,
+      COMPACT_SMALL_SAFE_X, COMPACT_FULL_SAFE_Y, COMPACT_SMALL_SAFE_W, COMPACT_FULL_SAFE_H,
+      COMPACT_CLASSIC_SAFE_X, COMPACT_CLASSIC_SAFE_W }
+};
+
 /* one rect dict, iOS keys: {originXPixels, originYPixels, widthPixels, heightPixels}
  * (CarKit CROrigin/CRSizeFromAirPlayDictionary). */
 static void *build_rect(int64_t x, int64_t y, int64_t w, int64_t h)
@@ -552,9 +619,19 @@ static int alt_cluster_max_fps(void)
 }
 
 static int alt_map_view_get(void);
+static int alt_scale_get(void);
+
+static const alt_cluster_geom_t *alt_active_geom(void)
+{
+    int s = alt_scale_get();
+    if (s < ALT_SCALE_STANDARD || s > ALT_SCALE_COMPACT)
+        s = ALT_SCALE_STANDARD;
+    return &g_alt_geoms[s];
+}
 
 static void *build_cluster_dict(int night, int zone_mode)
 {
+    const alt_cluster_geom_t *g = alt_active_geom();
     int properties_ok = 0;
     int view_areas_ok = 0;
     int initial_stream_ok = 0;
@@ -567,8 +644,8 @@ static void *build_cluster_dict(int night, int zone_mode)
         /* Wired keeps stock dio_manager.json maxFPS=30; wireless defaults to 15
          * (overridable via ALTSCREEN_WIRELESS_MAX_FPS) to protect main 110 bitrate. */
         set_i64(d, "maxFPS", alt_cluster_max_fps()) != 0 ||
-        set_i64(d, "widthPixels", CLUSTER_W) != 0 ||
-        set_i64(d, "heightPixels", CLUSTER_H) != 0 ||
+        set_i64(d, "widthPixels", g->w) != 0 ||
+        set_i64(d, "heightPixels", g->h) != 0 ||
         set_i64(d, "widthPhysical", CLUSTER_PHYS_W) != 0 ||
         set_i64(d, "heightPhysical", CLUSTER_PHYS_H) != 0)
         goto fail;
@@ -644,15 +721,15 @@ static void *build_cluster_dict(int night, int zone_mode)
         void *k   = cf_str(0, "viewAreas", CFENC_UTF8);
         void *arr = cf_arrm(0, 3, arr_cb);
         if (arr) {
-            void *full = build_viewarea(0, 0, CLUSTER_W, CLUSTER_H,
-                                        FULL_SAFE_X, FULL_SAFE_Y,
-                                        FULL_SAFE_W, FULL_SAFE_H);
-            void *split = build_viewarea(0, 0, CLUSTER_W, CLUSTER_H,
-                                         SMALLSCREEN_SAFE_X, SMALLSCREEN_SAFE_Y,
-                                         SMALLSCREEN_SAFE_W, SMALLSCREEN_SAFE_H);
-            void *classic = build_viewarea(0, 0, CLUSTER_W, CLUSTER_H,
-                                           CLASSICSCREEN_SAFE_X, SMALLSCREEN_SAFE_Y,
-                                           CLASSICSCREEN_SAFE_W, SMALLSCREEN_SAFE_H);
+            void *full = build_viewarea(0, 0, g->w, g->h,
+                                        g->full_x, g->full_y,
+                                        g->full_w, g->full_h);
+            void *split = build_viewarea(0, 0, g->w, g->h,
+                                         g->small_x, g->small_y,
+                                         g->small_w, g->small_h);
+            void *classic = build_viewarea(0, 0, g->w, g->h,
+                                           g->classic_x, g->small_y,
+                                           g->classic_w, g->small_h);
             if (full && split && classic && k) {
                 cf_arrapp(arr, full);
                 cf_arrapp(arr, split);
@@ -660,11 +737,11 @@ static void *build_cluster_dict(int night, int zone_mode)
                 cf_dictset(d, k, arr);
                 view_areas_ok = 1;
                 LOG_INFO(LOG_MODULE,
-                         "declared viewAreas: visible=(0,0 %dx%d); fullscreen=(%d,%d %dx%d); sportscreen=(%d,%d %dx%d); classicscreen=(%d,%d %dx%d)",
-                         CLUSTER_W, CLUSTER_H,
-                         FULL_SAFE_X, FULL_SAFE_Y, FULL_SAFE_W, FULL_SAFE_H,
-                         SMALLSCREEN_SAFE_X, SMALLSCREEN_SAFE_Y, SMALLSCREEN_SAFE_W, SMALLSCREEN_SAFE_H,
-                         CLASSICSCREEN_SAFE_X, SMALLSCREEN_SAFE_Y, CLASSICSCREEN_SAFE_W, SMALLSCREEN_SAFE_H);
+                         "declared viewAreas (scale=%d): visible=(0,0 %dx%d); fullscreen=(%d,%d %dx%d); sportscreen=(%d,%d %dx%d); classicscreen=(%d,%d %dx%d)",
+                         alt_scale_get(), g->w, g->h,
+                         g->full_x, g->full_y, g->full_w, g->full_h,
+                         g->small_x, g->small_y, g->small_w, g->small_h,
+                         g->classic_x, g->small_y, g->classic_w, g->small_h);
             }
             if (full && cf_rel) cf_rel(full);
             if (split && cf_rel) cf_rel(split);
@@ -990,6 +1067,7 @@ static volatile int g_alt_user_enable = 1;
 static volatile int g_alt_url_mode = ALT_URL_MODE_MAP_WHEN_RGI;
 static volatile int g_alt_layout = ALT_LAYOUT_RIGHT;
 static volatile int g_alt_map_view = ALT_MAP_VIEW_COMPLEMENTARY;
+static volatile int g_alt_scale = ALT_SCALE_STANDARD;
 
 static pthread_mutex_t g_alt_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_alt_cfg_cond = PTHREAD_COND_INITIALIZER;
@@ -1012,6 +1090,13 @@ static void alt_map_view_set(int v)
     __atomic_store_n(&g_alt_map_view,
                      v == ALT_MAP_VIEW_SYNCHRONIZED ? ALT_MAP_VIEW_SYNCHRONIZED : ALT_MAP_VIEW_COMPLEMENTARY,
                      __ATOMIC_RELEASE);
+}
+static int alt_scale_get(void) { return __atomic_load_n(&g_alt_scale, __ATOMIC_ACQUIRE); }
+static void alt_scale_set(int v)
+{
+    if (v < ALT_SCALE_STANDARD || v > ALT_SCALE_COMPACT)
+        v = ALT_SCALE_STANDARD;
+    __atomic_store_n(&g_alt_scale, v, __ATOMIC_RELEASE);
 }
 
 /* Wait briefly (<=300 ms, at most once per process) for Java's connect-time
@@ -3213,19 +3298,21 @@ static void rgi_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
 
 static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
-    int en, url_mode, layout, map_view;
+    int en, url_mode, layout, map_view, scale;
     int url_changed, was_received;
     (void)type; (void)flags; (void)ctx;
-    if (!payload || len < 3) return;
+    if (!payload || len < 5) return;
     en = payload[0] ? 1 : 0;
     url_mode = payload[1] ? 1 : 0;
     layout = (payload[2] <= 2) ? (int)payload[2] : ALT_LAYOUT_RIGHT;
-    map_view = (len >= 4 && payload[3]) ? ALT_MAP_VIEW_SYNCHRONIZED : ALT_MAP_VIEW_COMPLEMENTARY;
+    map_view = payload[3] ? ALT_MAP_VIEW_SYNCHRONIZED : ALT_MAP_VIEW_COMPLEMENTARY;
+    scale = (payload[4] <= ALT_SCALE_COMPACT) ? (int)payload[4] : ALT_SCALE_STANDARD;
     url_changed = (url_mode != alt_url_mode_get()) || (layout != alt_layout_get());
     alt_user_enable_set(en);
     alt_url_mode_set(url_mode);
     alt_layout_set(layout);
     alt_map_view_set(map_view);
+    alt_scale_set(scale);
     pthread_mutex_lock(&g_alt_cfg_lock);
     was_received = g_alt_cfg_received;
     g_alt_cfg_received = 1;
@@ -3234,11 +3321,11 @@ static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     if (was_received && url_changed && en) {
         int rc = alt_show_ui_for_mode(0, alt_zone_mode_get(), "cfg-change");
         (void)rc;
-        LOG_WARN(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d map_view=%d -> cluster url %s rc=%d%s",
-                 en, url_mode, layout, map_view, alt_cluster_url(), rc, ap_status(rc));
+        LOG_WARN(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d map_view=%d scale=%d -> cluster url %s rc=%d%s",
+                 en, url_mode, layout, map_view, scale, alt_cluster_url(), rc, ap_status(rc));
     } else {
-        LOG_INFO(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d map_view=%d%s",
-                 en, url_mode, layout, map_view, was_received ? "" : " (initial bus sync)");
+        LOG_INFO(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d map_view=%d scale=%d%s",
+                 en, url_mode, layout, map_view, scale, was_received ? "" : " (initial bus sync)");
     }
 }
 
