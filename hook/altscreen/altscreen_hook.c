@@ -611,9 +611,9 @@ static int alt_cluster_max_fps(void)
             if (end && *end == '\0' && n >= 5 && n <= 60) return (int)n;
         }
         /* Post-Wave-1 wireless 2.4 GHz uap0 (WMM VI A-MPDU + BA 32/32, non-RED PF)
-         * measures 20-32 Mbps usable capacity: 24 FPS keeps cluster maps smooth
-         * while leaving headroom for main 110@30 (override via ALTSCREEN_WIRELESS_MAX_FPS). */
-        return 24;
+         * measures 20-32 Mbps usable capacity: 30 FPS matches the 30 Hz cluster
+         * output cadence 1:1 without 4:5 pulldown judder (override via ALTSCREEN_WIRELESS_MAX_FPS). */
+        return 30;
     }
     return 30;
 }
@@ -641,8 +641,8 @@ static void *build_cluster_dict(int night, int zone_mode)
     if (!d) return 0;
     if (set_str(d, "name", "Instrument Cluster") != 0 ||
         set_i64(d, "type", 111) != 0 ||
-        /* Wired keeps stock dio_manager.json maxFPS=30; wireless defaults to 15
-         * (overridable via ALTSCREEN_WIRELESS_MAX_FPS) to protect main 110 bitrate. */
+        /* Both wired and wireless default to 30 FPS to match the 30 Hz VC encoder
+         * (wireless remains overridable via ALTSCREEN_WIRELESS_MAX_FPS). */
         set_i64(d, "maxFPS", alt_cluster_max_fps()) != 0 ||
         set_i64(d, "widthPixels", g->w) != 0 ||
         set_i64(d, "heightPixels", g->h) != 0 ||
