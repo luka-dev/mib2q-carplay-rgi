@@ -3093,11 +3093,90 @@ static void type103_wire_protocol_tests(void)
         assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
                                                "FLUSHBUFFERED") == 0);
         assert(wire_last_status == 400);
+        /* Half-present scale=0 (missing value) and malformed opposite side reject with 400. */
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", 0);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeValue", 0);
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeScale", 0);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeValue", 1);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", -1);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeValue", 0);
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeScale", 0);
+        wire_dict_seti(&wire_req_dict, "flushUntilTS", -1);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+        /* Both sides explicit scale=0 -> 200 no-op. */
+        wire_last_status = 0; wire_resp_sent = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeValue", 0);
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeScale", 0);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeValue", 0);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", 0);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 200 && wire_resp_sent == 0);
+        /* Sequence-only prefix flush clears stale receiver anchor (L2). */
+        assert(spa103_receiver.anchor.valid);
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushUntilSeq", 1234);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 200 && !spa103_receiver.anchor.valid);
+        /* Empty FLUSH -> 400. */
         wire_last_status = 0;
         memset(&wire_req_dict, 0, sizeof(wire_req_dict));
         assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
                                                "FLUSHBUFFERED") == 0);
         assert(wire_last_status == 400);
+
+        /* 7f. Negative mediaTimeValue exact floor mod 2^32 (M2), idle apapSeed (L1),
+         *     and SETRATEANCHORTIME rate=0 OOM -> 500 (L3). */
+        assert(spa103_media_time_to_rtp(-48000, 48000) == INT64_C(0xffff4480));
+        assert(spa103_media_time_to_rtp(-1, 48000) == INT64_C(0xffffffff));
+        assert(spa103_media_time_to_rtp(-1, INT32_MAX) == INT64_C(0xffffffff));
+        assert(spa103_media_time_to_rtp(INT64_MIN, 48000) == 0);
+        assert(spa103_media_time_to_rtp(INT64_MIN, INT32_MAX) == INT64_C(0xfffe88ff));
+        pthread_mutex_lock(&spa103_lock);
+        memset(&spa103_receiver.anchor, 0, sizeof(spa103_receiver.anchor));
+        spa103_receiver.packetFormatAPAP = 1;
+        pthread_mutex_unlock(&spa103_lock);
+        pthread_mutex_lock(&spa103_render.lock);
+        spa103_render.haveCommittedRTP = 0;
+        spa103_render.framesOut = 0;
+        spa103_render.fill = 0;
+        spa103_render.packetFormatAPAP = 1;
+        spa103_render.apapSeed.valid = 1;
+        spa103_render.apapSeed.rtpTime = 48000;
+        spa103_render.apapSeed.mediaTimeValue = INT64_C(9000000000);
+        spa103_render.apapSeed.mediaTimeScale = 48000;
+        pthread_mutex_unlock(&spa103_render.lock);
+        {
+            spa103_transport_time_t snap;
+            int isLive = -1;
+            assert(spa103_live_anchor_snapshot(900, &spa103_receiver.anchor, 0, &snap, &isLive) == 1);
+            assert(isLive == 0 && snap.valid && snap.mediaTimeValue == INT64_C(9000000000));
+        }
+        wire_last_status = 0; wire_resp_sent = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "rate", 0);
+        wire_seti_rc = -6728;
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_SET_RATE_ANCHOR,
+                                               "SETRATEANCHORTIME") == 0);
+        wire_seti_rc = 0;
+        assert(wire_last_status == 500 && wire_resp_sent == 0);
 
         spa103_cf_create_plist_bytes = prev_plist;
         pthread_mutex_lock(&spa103_lock);

@@ -302,6 +302,7 @@ HOOK_EXPORT void AirPlayReceiverSessionTearDown(void *session, void *request, in
 
     if (!real) {
         LOG_ERROR(LOG_MODULE, "SessionTearDown real==NULL");
+        if (outDone) *outDone = full ? 1u : 0u;
         return;
     }
     real(session, request, reason, outDone);

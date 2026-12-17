@@ -1099,6 +1099,35 @@ void cp_iap_channel_on_setup_response(hook_setup_ctx_t *setup)
         return;
     }
 
+    /* Build & populate { type: 130, streamID: 1, dataPort: port } BEFORE
+     * publishing the bound listener and key to g_ch, so OOM cannot leave an
+     * orphaned fixed-port listener queued on the worker. */
+    void *k_streams = icf.string(NULL, "streams", 0x08000100);
+    void *entry = icf.dict_create(NULL, 0, icf.dict_kcb, icf.dict_vcb);
+    void *k_type = icf.string(NULL, "type", 0x08000100);
+    void *k_sid  = icf.string(NULL, "streamID", 0x08000100);
+    void *k_port = icf.string(NULL, "dataPort", 0x08000100);
+    int entry_err = (!k_streams || !entry || !k_type || !k_sid || !k_port ||
+                     icf.dict_set_i64(entry, k_type, CP_IAP_STREAM_TYPE) != 0 ||
+                     icf.dict_set_i64(entry, k_sid, 1) != 0 ||
+                     icf.dict_set_i64(entry, k_port, (int64_t)port) != 0);
+    if (k_type) icf.release(k_type);
+    if (k_sid)  icf.release(k_sid);
+    if (k_port) icf.release(k_port);
+    void *streams = (!entry_err) ? icf.dict_get(setup->response, k_streams) : NULL;
+    int need_arr = (!entry_err) && !(streams && icf.type(streams) == icf.array_type());
+    void *new_arr = need_arr ? icf.arr_create(NULL, 0, icf.arr_cb) : NULL;
+    if (entry_err || (need_arr && !new_arr)) {
+        if (new_arr) icf.release(new_arr);
+        if (entry) icf.release(entry);
+        if (k_streams) icf.release(k_streams);
+        close_fd(&lfd4);
+        close_fd(&lfd6);
+        erase_mem(key, sizeof(key));
+        setup->result = kNoMemoryErr;
+        return;
+    }
+
     uint32_t gen = 0;
     pthread_mutex_lock(&g_lifecycle_lock);
     pthread_mutex_lock(&g_lock);
@@ -1106,6 +1135,9 @@ void cp_iap_channel_on_setup_response(hook_setup_ctx_t *setup)
         if (g_negotiated_session == setup->session) g_negotiated_session = NULL;
         pthread_mutex_unlock(&g_lock);
         pthread_mutex_unlock(&g_lifecycle_lock);
+        if (new_arr) icf.release(new_arr);
+        icf.release(entry);
+        icf.release(k_streams);
         close_fd(&lfd4);
         close_fd(&lfd6);
         erase_mem(key, sizeof(key));
@@ -1124,42 +1156,12 @@ void cp_iap_channel_on_setup_response(hook_setup_ctx_t *setup)
     pthread_mutex_unlock(&g_lock);
     pthread_mutex_unlock(&g_lifecycle_lock);
 
-    /* Append { type: 130, streamID: 1, dataPort: port } to response["streams"]. */
-    void *k_streams = icf.string(NULL, "streams", 0x08000100);
-    void *entry = icf.dict_create(NULL, 0, icf.dict_kcb, icf.dict_vcb);
-    if (!k_streams || !entry) {
-        if (k_streams) icf.release(k_streams);
-        if (entry) icf.release(entry);
-        setup->result = kNoMemoryErr;
-        return;
-    }
-    void *k_type = icf.string(NULL, "type", 0x08000100);
-    void *k_sid  = icf.string(NULL, "streamID", 0x08000100);
-    void *k_port = icf.string(NULL, "dataPort", 0x08000100);
-    int entry_err = (!k_type || !k_sid || !k_port ||
-                     icf.dict_set_i64(entry, k_type, CP_IAP_STREAM_TYPE) != 0 ||
-                     icf.dict_set_i64(entry, k_sid, 1) != 0 ||
-                     icf.dict_set_i64(entry, k_port, (int64_t)port) != 0);
-    if (k_type) icf.release(k_type);
-    if (k_sid)  icf.release(k_sid);
-    if (k_port) icf.release(k_port);
-    if (entry_err) {
-        icf.release(entry);
-        icf.release(k_streams);
-        setup->result = kNoMemoryErr;
-        return;
-    }
-
-    void *streams = icf.dict_get(setup->response, k_streams);
-    if (streams && icf.type(streams) == icf.array_type()) {
-        icf.arr_append(streams, entry);
+    if (new_arr) {
+        icf.arr_append(new_arr, entry);
+        icf.dict_set(setup->response, k_streams, new_arr);
+        icf.release(new_arr);
     } else {
-        void *arr = icf.arr_create(NULL, 0, icf.arr_cb);
-        if (arr) {
-            icf.arr_append(arr, entry);
-            icf.dict_set(setup->response, k_streams, arr);
-            icf.release(arr);
-        }
+        icf.arr_append(streams, entry);
     }
     icf.release(entry);
     icf.release(k_streams);

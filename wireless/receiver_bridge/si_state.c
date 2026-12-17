@@ -73,16 +73,21 @@ static void *worker(void *unused) {
 static void terminal_barrier(unsigned target) {
     struct timespec start,now;
     if(clock_gettime(CLOCK_MONOTONIC,&start)){failed();return;}
-    for(;;) {
+    for(unsigned polls=0;;++polls) {
         pthread_mutex_lock(&mutex);int done=delivered_sequence>=target;pthread_mutex_unlock(&mutex);
         if(done)return;
         if(clock_gettime(CLOCK_MONOTONIC,&now)) {
             failed();return;
         }
-        int64_t elapsed_ms=((int64_t)now.tv_sec-(int64_t)start.tv_sec)*INT64_C(1000)+
-                           ((int64_t)now.tv_nsec-(int64_t)start.tv_nsec)/INT64_C(1000000);
-        /* Fail closed on timeout or backward monotonic jump. */
-        if(elapsed_ms<0||elapsed_ms>=7000) {
+        int64_t s0=(int64_t)start.tv_sec,s1=(int64_t)now.tv_sec;
+        if((s1<s0&&(uint64_t)s0-(uint64_t)s1>1u)||(s1>s0&&(uint64_t)s1-(uint64_t)s0>8u)) {
+            failed();return;
+        }
+        int64_t elapsed_ns=(s1-s0)*INT64_C(1000000000)+
+                           ((int64_t)now.tv_nsec-(int64_t)start.tv_nsec);
+        /* Tolerate tiny cross-core SMP skew (>-10 ms); fail closed on large backward jumps,
+         * 7 s timeout, or bounded poll exhaustion so repeated jitter cannot stall exit. */
+        if(elapsed_ns<=-INT64_C(10000000)||elapsed_ns>=INT64_C(7000000000)||polls>=700u) {
             failed();return;
         }
         usleep(10000);

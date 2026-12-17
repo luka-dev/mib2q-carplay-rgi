@@ -845,8 +845,10 @@ static uint32_t spa_probe103_legacy_mask(void)
     return SPA_BUFFERED_AAC_MASK;
 }
 
-/* Returns 1 if key exists and is an integer (writes *value), 0 if absent,
- * -1 if key exists with a non-integer value or CFString allocation failed. */
+/* Returns 1 if key exists and CFLite coerces it to int64 (writes *value; note
+ * CFDictionaryGetInt64 also coerces CFBoolean/CFNull/etc., relied on by
+ * spa103_read_packet_format_apap), 0 if absent, -1 if non-coercible or
+ * CFString allocation failed. */
 static int spa_cf_try_get_i64(const void *dict, const char *name, int64_t *value)
 {
     void *key;
@@ -3821,20 +3823,6 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
     pthread_mutex_unlock(&spa103_render.lock);
     if (spa103_render_drop_for_flush(packet, isApap))
         return SPA103_RENDER_FRAME_CONSUMED;
-    if (isApap) {
-        int32_t apapScale = spa103_apap_media_scale(packet);
-        if (apapScale > 0) {
-            int64_t apapValue = spa103_apap_media_value(packet);
-            pthread_mutex_lock(&spa103_render.lock);
-            if (spa103_render.flushEpoch == flushEpoch) {
-                spa103_render.apapSeed.valid = 1;
-                spa103_render.apapSeed.rtpTime = (int64_t)packetRTP;
-                spa103_render.apapSeed.mediaTimeValue = apapValue;
-                spa103_render.apapSeed.mediaTimeScale = (int64_t)apapScale;
-            }
-            pthread_mutex_unlock(&spa103_render.lock);
-        }
-    }
 
     /* A refused cookie used to end the session's audio: the state stuck and
      * every later packet was swallowed here, so one transient decoder failure
@@ -4634,6 +4622,18 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
             spa103_quantize_f32_to_s32_locked(renderedF32, rendered, out, run);
             spa103_ring_push_tagged_locked(rendered, outSeq, outRtp, outPruned, run);
             at += run;
+        }
+    }
+    /* Update apapSeed while spa103_render.lock is continuously held past the
+     * flushEpoch re-check and decode/push so rejected/retried packets never
+     * touch it and a concurrent prefixReset flush cannot interleave before push. */
+    if (isApap) {
+        int32_t apapScale = spa103_apap_media_scale(packet);
+        if (apapScale > 0) {
+            spa103_render.apapSeed.valid = 1;
+            spa103_render.apapSeed.rtpTime = (int64_t)packetRTP;
+            spa103_render.apapSeed.mediaTimeValue = spa103_apap_media_value(packet);
+            spa103_render.apapSeed.mediaTimeScale = (int64_t)apapScale;
         }
     }
     pthread_mutex_unlock(&spa103_render.lock);
@@ -9379,16 +9379,43 @@ static int spa103_read_transport_time(const void *dict, const char *rtpKey,
 /* Pioneer ConvertMediaTimeToSampleTime computes floor(mediaValue/mediaScale*sampleRate) modulo
  * 2^32. Live hardware closes this exactly: 46670057988423/1e9 at 48 kHz becomes 0x85862bdf, the
  * media-time value in the first APAP fixed header. Avoid floating point while preserving that
- * quotient/remainder result for the positive media timeline used by CarPlay. */
+ * quotient/remainder result across both positive and negative media timelines. */
 static int64_t spa103_media_time_to_rtp(int64_t mediaValue, int64_t mediaScale)
 {
     uint64_t whole, remainder, samples;
 
-    if (mediaValue < 0 || mediaScale <= 0) return 0;
+    if (mediaScale <= 0 || mediaScale > INT32_MAX) return 0;
+    if (mediaValue < 0) {
+        uint64_t mag = UINT64_C(0) - (uint64_t)mediaValue;
+        uint64_t s = (uint64_t)mediaScale;
+        uint64_t num;
+        whole = mag / s;
+        remainder = mag % s;
+        num = remainder * SPA_SR;
+        samples = whole * SPA_SR + num / s + (num % s != 0u ? 1u : 0u);
+        return (int64_t)(uint32_t)(0u - (uint32_t)samples);
+    }
     whole = (uint64_t)mediaValue / (uint64_t)mediaScale;
     remainder = (uint64_t)mediaValue % (uint64_t)mediaScale;
     samples = whole * SPA_SR + (remainder * SPA_SR) / (uint64_t)mediaScale;
     return (int64_t)(uint32_t)samples;
+}
+
+/* Returns 0 if completely absent, 1 if explicit zero-scale media boundary
+ * (scale == 0 with integer value present; rtpKey ignored when media keys exist),
+ * -1 if malformed (non-integer field, half-present, or non-zero). */
+static int spa103_flush_side_zero_or_absent(const void *dict,
+                                            const char *seqKey, const char *rtpKey,
+                                            const char *valueKey, const char *scaleKey)
+{
+    int64_t seq, rtp, val, scale;
+    int seqS = spa_cf_try_get_i64(dict, seqKey, &seq);
+    int valS = spa_cf_try_get_i64(dict, valueKey, &val);
+    int scaleS = spa_cf_try_get_i64(dict, scaleKey, &scale);
+    if (seqS != 0) return -1;
+    if (valS != 0 || scaleS != 0)
+        return (valS == 1 && scaleS == 1 && scale == 0) ? 1 : -1;
+    return spa_cf_try_get_i64(dict, rtpKey, &rtp) == 0 ? 0 : -1;
 }
 
 static int spa103_read_network_time(const void *dict, const char *prefix,
@@ -9584,6 +9611,10 @@ static int spa103_live_anchor_snapshot(uint32_t generation,
             *out = *baseAnchor;
             return 1;
         }
+        if (isApap && apapSeed.valid) {
+            *out = apapSeed;
+            return 1;
+        }
         return 0;
     }
 
@@ -9753,15 +9784,15 @@ static int spa103_process_buffered_control(void *connection, void *request,
                                                 &firstAvail, &liveOk) &&
                     firstAvail.valid) {
                     response = cfa_dictm(0, 0, cfa_dk_cb, cfa_dv_cb);
-                    if (response &&
+                    if (!response ||
                         spa103_set_transport_time(response, "firstAvailableSampleTS",
                                                   "firstAvailableMediaTimeValue",
                                                   "firstAvailableMediaTimeScale",
                                                   &firstAvail) != 0) {
-                        cfa_rel(response);
-                        response = 0;
+                        status = 500;
+                        goto done;
                     }
-                    if (response) anchor = firstAvail;
+                    anchor = firstAvail;
                 }
             }
             LOG_WARN(LOG_MODULE,
@@ -9926,14 +9957,17 @@ static int spa103_process_buffered_control(void *connection, void *request,
             /* At least one boundary must be present. Each side and each sequence/RTP component
              * is optional; the live pause path carries only untilSeq + until media time. */
             if ((!haveFromSeq && !haveFromTime) && (!haveUntilSeq && !haveUntilTime)) {
-                int64_t scale, val;
+                int fromS = spa103_flush_side_zero_or_absent(
+                    params, "flushFromSeq", "flushFromTS",
+                    "flushFromMediaTimeValue", "flushFromMediaTimeScale");
+                int untilS = spa103_flush_side_zero_or_absent(
+                    params, "flushUntilSeq", "flushUntilTS",
+                    "flushUntilMediaTimeValue", "flushUntilMediaTimeScale");
 
-                /* Boundaries that are present but invalid (media timescale 0)
+                /* Boundaries that are present but invalid (media timescale 0 with
+                 * integer value, and no malformed fields on the opposite side)
                  * are a well-formed flush of nothing: acknowledge it. */
-                if ((spa_cf_get_i64(params, "flushFromMediaTimeScale", &scale) && scale == 0 &&
-                     spa_cf_try_get_i64(params, "flushFromMediaTimeValue", &val) != -1) ||
-                    (spa_cf_get_i64(params, "flushUntilMediaTimeScale", &scale) && scale == 0 &&
-                     spa_cf_try_get_i64(params, "flushUntilMediaTimeValue", &val) != -1)) {
+                if (fromS >= 0 && untilS >= 0 && (fromS == 1 || untilS == 1)) {
                     LOG_WARN(LOG_MODULE,
                              "buffer103: %s[%u] carries only invalid boundaries; "
                              "acknowledged, nothing flushed",
@@ -9948,7 +9982,10 @@ static int spa103_process_buffered_control(void *connection, void *request,
                 spa103_receiver.sequence == sequence &&
                 spa103_receiver.generation == generation) {
                 current = 1;
-                if (haveUntilTime) spa103_receiver.anchor = untilTime;
+                if (haveUntilTime)
+                    spa103_receiver.anchor = untilTime;
+                else if (!haveFromSeq && !haveFromTime)
+                    memset(&spa103_receiver.anchor, 0, sizeof(spa103_receiver.anchor));
             }
             pthread_mutex_unlock(&spa103_lock);
             if (!current) { stale = 1; goto done; }

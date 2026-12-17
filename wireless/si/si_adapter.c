@@ -515,9 +515,10 @@ static void *worker_main(void *arg) {
     if (pthread_sigmask(SIG_BLOCK, &blocked, NULL)) goto disabled;
     if (!real_open) real_open = (open_fn)dlsym_next("open");
     if (!real_open) goto disabled;
+    if (!real_open64) real_open64 = (open_fn)dlsym_next("open64");
     snprintf(path, sizeof(path), "/proc/%d/as", (int)getpid());
     disabled_stage="immutable image";
-    g_memfd = real_open(path, O_RDONLY);
+    g_memfd = real_open64 ? real_open64(path, O_RDONLY) : real_open(path, O_RDONLY);
     if (g_memfd < 0 || fcntl(g_memfd, F_SETFD, FD_CLOEXEC) < 0 ||
         !si_guard_candidate(read_memory, &g_memfd)) goto disabled;
     disabled_stage="root configuration";

@@ -215,8 +215,8 @@ void cp_advertisement_info(void *session,void *info)
             output=output?opus_mask:0;
         }
         if(!input && !output) { cf.remove_at(audio,i);continue; }
-        if(input)cf.set_integer(entry,cf.input,(int64_t)input);else cf.remove(entry,cf.input);
-        if(output)cf.set_integer(entry,cf.output,(int64_t)output);else cf.remove(entry,cf.output);
+        if(input) { if(cf.set_integer(entry,cf.input,(int64_t)input))goto failed; } else cf.remove(entry,cf.input);
+        if(output) { if(cf.set_integer(entry,cf.output,(int64_t)output))goto failed; } else cf.remove(entry,cf.output);
         cf.remove(entry,cf.input_ext); cf.remove(entry,cf.output_ext);
     }
     if(codecs) {
