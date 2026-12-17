@@ -359,23 +359,29 @@ Both settings require an external amplifier and active audio processing. [Sound 
 | --- | --- |
 | **Maps on Cluster** — On / Off | Shows or hides the CarPlay map. Reconnect the iPhone if the map was unavailable when the session started. |
 | **Maneuver Cards Position** — Left / Center / Right | Moves the phone's turn cards and ETA on the cluster map live. Available with **Maps on Cluster**. |
+| **Apple Maps View** — Complementary / Synchronized | Shows route overview on one screen and detailed view on the other (**Complementary**, default), or detailed view on both screens (**Synchronized**). Applies on the next CarPlay session. Available with **Maps on Cluster**. |
 | **Route Guidance** — On / Off | Shows or hides the car's turn arrows in the cluster and HUD immediately. |
 | **Map Cards during Guidance** — Hidden / Shown | Shows or hides the phone's turn cards alongside the car's own arrows. Available with **Maps on Cluster** and **Route Guidance**. |
 | **Guidance Maneuver Preview** — Always next maneuver / Follow road when far / Hidden | Controls whether distant turns show immediately, as a straight-ahead arrow, or stay hidden until near (status bar text and left steering-wheel roller keep working). Available with **Route Guidance**. |
 | **Preview Timing** — Early / Medium / Late | Distance threshold before a turn switches to the maneuver: Early (1500 m city / 3000 m highway), Medium (750 m / 2000 m) or Late (350 m / 1600 m). Available with **Follow road when far** or **Hidden**. |
 | **Apple Maps Destination** — Switch to Audi Nav / Stay in CarPlay | Chooses whether accepting a destination shared from Apple Maps switches the centre screen to factory Audi Navigation (default) or stays in CarPlay. |
 
-### Controls
+### Touchpad
 
 | Setting | What it does |
 | --- | --- |
 | **Touchpad Mode** — Cursor / D-pad | Switches between the open ring pointer and directional swipes. |
 | **Cursor Speed** — Very Slow / Slow / Normal / Fast | Adjusts pointer speed in Cursor mode. |
+
+### Buttons
+
+| Setting | What it does |
+| --- | --- |
 | **MENU / NAV / MEDIA / TEL / RADIO Key** | Sets which CarPlay screen a short press opens while CarPlay is connected (`Off` keeps the Audi function). [Button assignments](#navmap-media-tel-and-radio) |
 | **Hold Key for Car Function** — On / Off | Press and hold a remapped key to use its normal Audi function. On by default. |
 | **Assign App to Favorite** | Lists CarPlay apps from the connected iPhone; highlight an app and press-and-hold preset button `1–8` to pin it. |
 
-All control changes apply immediately.
+All touchpad and button changes apply immediately.
 
 <a id="logging"></a>
 

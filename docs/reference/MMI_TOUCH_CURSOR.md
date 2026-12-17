@@ -19,7 +19,7 @@ The ring also fades after inactivity. A light touch on the knob leaves a hidden
 cursor asleep, so you can rest your finger there and press to select the item
 already highlighted by CarPlay.
 
-Under **Controls** in **CarPlay settings**, **Touchpad Mode** defaults to **Cursor**.
+Under **Touchpad** in **CarPlay settings**, **Touchpad Mode** defaults to **Cursor**.
 Choose **D-pad** for directional swipes between items. **Cursor Speed** offers
 **Very Slow**, **Slow**, **Normal** (default) and **Fast**. Both settings apply immediately.
 [How to open CarPlay settings](../../README.md#mmi-settings) · [NAV/MAP, MEDIA, TEL and RADIO shortcuts](../../README.md#navmap-media-tel-and-radio).

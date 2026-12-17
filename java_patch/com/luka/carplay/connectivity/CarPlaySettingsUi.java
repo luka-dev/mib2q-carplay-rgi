@@ -283,8 +283,10 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
     private static final int INTERNAL_ID_SEC_CONTROLS     = 2509933;
+    private static final int INTERNAL_ID_SEC_TOUCHPAD     = 2509934;
+    private static final int INTERNAL_ID_SEC_BUTTONS      = 2509935;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1588 (text ids 2501500..2501588)
+    // HMIConnectivityEvoHigh string table slots 1500..1590 (text ids 2501500..2501590)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -374,7 +376,9 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_ALT_MAP_VIEW_COMPLEMENTARY   = 2501586;
     public static final int TEXT_ALT_MAP_VIEW_SYNCHRONIZED    = 2501587;
     public static final int TEXT_ALT_MAP_VIEW_HINT            = 2501588;
-    private static final int TEXT_LAST                        = TEXT_ALT_MAP_VIEW_HINT;
+    public static final int TEXT_SECTION_TOUCHPAD             = 2501589;
+    public static final int TEXT_SECTION_BUTTONS              = 2501590;
+    private static final int TEXT_LAST                        = TEXT_SECTION_BUTTONS;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -472,7 +476,9 @@ public final class CarPlaySettingsUi {
         "Apple Maps View",
         "Complementary",
         "Synchronized",
-        "Show route overview on one screen or detailed view on both (next CarPlay session)"
+        "Show route overview on one screen or detailed view on both (next CarPlay session)",
+        "Touchpad",
+        "Buttons"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -2580,9 +2586,9 @@ public final class CarPlaySettingsUi {
             registerScreenView(screen, MODEL_DEST_SHARING, destSharingItem);
             menu.addWithPosition(destSharingItem, pos++);
 
-            // --- Section 4: Controls ---
-            menu.addWithPosition(createSectionHeaderItem(terminal, TEXT_SECTION_CONTROLS,
-                INTERNAL_ID_SEC_CONTROLS, true), pos++);
+            // --- Section 4: Touchpad ---
+            menu.addWithPosition(createSectionHeaderItem(terminal, TEXT_SECTION_TOUCHPAD,
+                INTERNAL_ID_SEC_TOUCHPAD, true), pos++);
 
             MenuItemController touchpadModeItem = createComboItem(terminal, MODEL_TOUCHPAD_MODE,
                 TEXT_TOUCHPAD_MODE, new int[]{TEXT_TOUCHPAD_MODE_CURSOR, TEXT_TOUCHPAD_MODE_DPAD},
@@ -2598,6 +2604,10 @@ public final class CarPlaySettingsUi {
             registerScreenView(screen, MODEL_CURSOR_SPEED, cursorSpeedItem);
             menu.addWithPosition(cursorSpeedItem, pos++);
             cursorSpeedMenuItem = cursorSpeedItem;
+
+            // --- Section 5: Buttons ---
+            menu.addWithPosition(createSectionHeaderItem(terminal, TEXT_SECTION_BUTTONS,
+                INTERNAL_ID_SEC_BUTTONS, true), pos++);
 
             for (int k = 0; k < ConsoleKeyCarPlay.KEY_COUNT; k++) {
                 /* BACK already works as CarPlay Back on the CarPlay screen; keep slot 1 reserved. */

@@ -1954,7 +1954,7 @@ CM_TEXTS = {
     ],
 }
 
-# Slots 1525..1588 in HMIConnectivityEvoHigh (text ids 2501525..2501588),
+# Slots 1525..1590 in HMIConnectivityEvoHigh (text ids 2501525..2501590),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
 # 25: TEXT_WIRELESS_CARPLAY            (2501525)
 # 26: TEXT_WIRELESS_CARPLAY_HINT       (2501526)
@@ -2020,6 +2020,8 @@ CM_TEXTS = {
 # 86: TEXT_ALT_MAP_VIEW_COMPLEMENTARY  (2501586)
 # 87: TEXT_ALT_MAP_VIEW_SYNCHRONIZED   (2501587)
 # 88: TEXT_ALT_MAP_VIEW_HINT           (2501588)
+# 89: TEXT_SECTION_TOUCHPAD            (2501589)
+# 90: TEXT_SECTION_BUTTONS             (2501590)
 # Every language of CM_TEXTS has its own list here: a language missing from this table used to
 # show these rows in English beside its translated ones (#126).
 CM_TEXTS_EXTRA = {
@@ -2088,6 +2090,8 @@ CM_TEXTS_EXTRA = {
         "Complementary",
         "Synchronized",
         "Show route overview on one screen or detailed view on both (next CarPlay session)",
+        "Touchpad",
+        "Buttons",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -2154,6 +2158,8 @@ CM_TEXTS_EXTRA = {
         "Erg\u00e4nzend",
         "Synchronisiert",
         "Routen\u00fcbersicht auf einem Bildschirm oder Detailansicht auf beiden (n\u00e4chste CarPlay-Sitzung)",
+        "Touchpad",
+        "Tasten",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -2220,6 +2226,8 @@ CM_TEXTS_EXTRA = {
         "\u0414\u043e\u043f\u043e\u043b\u043d\u044f\u044e\u0449\u0438\u0439",
         "\u0421\u0438\u043d\u0445\u0440\u043e\u043d\u043d\u044b\u0439",
         "\u041e\u0431\u0437\u043e\u0440 \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0430 \u043d\u0430 \u043e\u0434\u043d\u043e\u043c \u044d\u043a\u0440\u0430\u043d\u0435 \u0438\u043b\u0438 \u043f\u043e\u0434\u0440\u043e\u0431\u043d\u044b\u0439 \u0432\u0438\u0434 \u043d\u0430 \u043e\u0431\u043e\u0438\u0445 (\u0441\u043e \u0441\u043b\u0435\u0434. \u0441\u0435\u0441\u0441\u0438\u0438 CarPlay)",
+        "\u0422\u0430\u0447\u043f\u0430\u0434",
+        "\u041a\u043d\u043e\u043f\u043a\u0438",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -2286,6 +2294,8 @@ CM_TEXTS_EXTRA = {
         "\u0414\u043e\u043f\u043e\u0432\u043d\u044e\u0432\u0430\u043b\u044c\u043d\u0438\u0439",
         "\u0421\u0438\u043d\u0445\u0440\u043e\u043d\u043d\u0438\u0439",
         "\u041e\u0433\u043b\u044f\u0434 \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0443 \u043d\u0430 \u043e\u0434\u043d\u043e\u043c\u0443 \u0435\u043a\u0440\u0430\u043d\u0456 \u0430\u0431\u043e \u0434\u0435\u0442\u0430\u043b\u044c\u043d\u0438\u0439 \u0432\u0438\u0433\u043b\u044f\u0434 \u043d\u0430 \u043e\u0431\u043e\u0445 (\u0437 \u043d\u0430\u0441\u0442. \u0441\u0435\u0441\u0456\u0457 CarPlay)",
+        "\u0422\u0430\u0447\u043f\u0430\u0434",
+        "\u041a\u043d\u043e\u043f\u043a\u0438",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -2352,6 +2362,8 @@ CM_TEXTS_EXTRA = {
         "\u062a\u0643\u0645\u064a\u0644\u064a",
         "\u0645\u062a\u0632\u0627\u0645\u0646",
         "\u0639\u0631\u0636 \u0646\u0638\u0631\u0629 \u0639\u0627\u0645\u0629 \u0644\u0644\u0645\u0633\u0627\u0631 \u0639\u0644\u0649 \u0634\u0627\u0634\u0629 \u0623\u0648 \u0639\u0631\u0636 \u062a\u0641\u0635\u064a\u0644\u064a \u0639\u0644\u0649 \u0627\u0644\u0634\u0627\u0634\u062a\u064a\u0646 (\u062c\u0644\u0633\u0629 CarPlay \u0627\u0644\u062a\u0627\u0644\u064a\u0629)",
+        "\u0644\u0648\u062d\u0629 \u0627\u0644\u0644\u0645\u0633",
+        "\u0627\u0644\u0623\u0632\u0631\u0627\u0631",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -2418,6 +2430,8 @@ CM_TEXTS_EXTRA = {
         "Dopl\u0148kov\u00e9",
         "Synchronizovan\u00e9",
         "P\u0159ehled trasy na jedn\u00e9 obrazovce nebo detailn\u00ed pohled na obou (p\u0159\u00ed\u0161t\u00ed relace CarPlay)",
+        "Touchpad",
+        "Tla\u010d\u00edtka",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2484,6 +2498,8 @@ CM_TEXTS_EXTRA = {
         "Supplerende",
         "Synkroniseret",
         "Vis ruteoversigt p\u00e5 \u00e9n sk\u00e6rm eller detaljeret visning p\u00e5 begge (n\u00e6ste CarPlay-session)",
+        "Touchpad",
+        "Knapper",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -2550,6 +2566,8 @@ CM_TEXTS_EXTRA = {
         "\u03a3\u03c5\u03bc\u03c0\u03bb\u03b7\u03c1\u03c9\u03bc\u03b1\u03c4\u03b9\u03ba\u03ae",
         "\u03a3\u03c5\u03b3\u03c7\u03c1\u03bf\u03bd\u03b9\u03c3\u03bc\u03ad\u03bd\u03b7",
         "\u0395\u03c0\u03b9\u03c3\u03ba\u03cc\u03c0\u03b7\u03c3\u03b7 \u03b4\u03b9\u03b1\u03b4\u03c1\u03bf\u03bc\u03ae\u03c2 \u03c3\u03c4\u03b7 \u03bc\u03af\u03b1 \u03bf\u03b8\u03cc\u03bd\u03b7 \u03ae \u03bb\u03b5\u03c0\u03c4\u03bf\u03bc\u03b5\u03c1\u03ae\u03c2 \u03c0\u03c1\u03bf\u03b2\u03bf\u03bb\u03ae \u03ba\u03b1\u03b9 \u03c3\u03c4\u03b9\u03c2 \u03b4\u03cd\u03bf (\u03b5\u03c0\u03cc\u03bc\u03b5\u03bd\u03b7 \u03c3\u03c5\u03bd\u03b5\u03b4\u03c1\u03af\u03b1 CarPlay)",
+        "\u0395\u03c0\u03b9\u03c6\u03ac\u03bd\u03b5\u03b9\u03b1 \u03b1\u03c6\u03ae\u03c2",
+        "\u039a\u03bf\u03c5\u03bc\u03c0\u03b9\u03ac",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -2616,6 +2634,8 @@ CM_TEXTS_EXTRA = {
         "Complementaria",
         "Sincronizada",
         "Mostrar resumen de ruta en una pantalla o vista detallada en ambas (pr\u00f3xima sesi\u00f3n de CarPlay)",
+        "Panel t\u00e1ctil",
+        "Botones",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -2682,6 +2702,8 @@ CM_TEXTS_EXTRA = {
         "T\u00e4ydent\u00e4v\u00e4",
         "Synkronoitu",
         "N\u00e4yt\u00e4 reitin yleiskuva yhdell\u00e4 n\u00e4yt\u00f6ll\u00e4 tai tarkka n\u00e4kym\u00e4 molemmilla (seuraava CarPlay-istunto)",
+        "Kosketuslevy",
+        "Painikkeet",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -2748,6 +2770,8 @@ CM_TEXTS_EXTRA = {
         "Compl\u00e9mentaire",
         "Synchronis\u00e9e",
         "Aper\u00e7u de l'itin\u00e9raire sur un \u00e9cran ou vue d\u00e9taill\u00e9e sur les deux (prochaine session CarPlay)",
+        "Pav\u00e9 tactile",
+        "Boutons",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -2814,6 +2838,8 @@ CM_TEXTS_EXTRA = {
         "Kieg\u00e9sz\u00edt\u0151",
         "Szinkroniz\u00e1lt",
         "\u00datvonal-\u00e1ttekint\u00e9s az egyik kijelz\u0151n vagy r\u00e9szletes n\u00e9zet mindkett\u0151n (k\u00f6vetkez\u0151 CarPlay-munkamenet)",
+        "\u00c9rint\u0151pad",
+        "Gombok",
     ],
     "it": [
         "CarPlay wireless",
@@ -2880,6 +2906,8 @@ CM_TEXTS_EXTRA = {
         "Complementare",
         "Sincronizzata",
         "Panoramica percorso su uno schermo o vista dettagliata su entrambi (prossima sessione CarPlay)",
+        "Touchpad",
+        "Tasti",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -2946,6 +2974,8 @@ CM_TEXTS_EXTRA = {
         "\u88dc\u5b8c\u8868\u793a",
         "\u540c\u671f\u8868\u793a",
         "\u7247\u65b9\u306b\u30eb\u30fc\u30c8\u5168\u4f53\u3001\u3082\u3046\u4e00\u65b9\u306b\u8a73\u7d30\u3092\u8868\u793a\u3059\u308b\u304b\u3001\u4e21\u753b\u9762\u3092\u540c\u671f\uff08\u6b21\u56deCarPlay\u63a5\u7d9a\u6642\uff09",
+        "\u30bf\u30c3\u30c1\u30d1\u30c3\u30c9",
+        "\u30dc\u30bf\u30f3",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -3012,6 +3042,8 @@ CM_TEXTS_EXTRA = {
         "Pelengkap",
         "Disegerakkan",
         "Papar gambaran laluan pada satu skrin atau paparan terperinci pada kedua-duanya (sesi CarPlay seterusnya)",
+        "Pad sentuh",
+        "Butang",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -3078,6 +3110,8 @@ CM_TEXTS_EXTRA = {
         "Utfyllende",
         "Synkronisert",
         "Vis ruteoversikt p\u00e5 \u00e9n skjerm eller detaljert visning p\u00e5 begge (neste CarPlay-\u00f8kt)",
+        "Styreflate",
+        "Knapper",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -3144,6 +3178,8 @@ CM_TEXTS_EXTRA = {
         "Aanvullend",
         "Gesynchroniseerd",
         "Toon routeoverzicht op \u00e9\u00e9n scherm of detailweergave op beide (volgende CarPlay-sessie)",
+        "Touchpad",
+        "Knoppen",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -3210,6 +3246,8 @@ CM_TEXTS_EXTRA = {
         "Uzupe\u0142niaj\u0105cy",
         "Zsynchronizowany",
         "Podgl\u0105d trasy na jednym ekranie lub szczeg\u00f3\u0142owy widok na obu (nast\u0119pna sesja CarPlay)",
+        "Panel dotykowy",
+        "Przyciski",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -3276,6 +3314,8 @@ CM_TEXTS_EXTRA = {
         "Complementar",
         "Sincronizada",
         "Mostrar resumo da rota num ecr\u00e3 ou vista detalhada em ambos (pr\u00f3xima sess\u00e3o CarPlay)",
+        "Painel t\u00e1til",
+        "Bot\u00f5es",
     ],
     "ro": [
         "CarPlay wireless",
@@ -3342,6 +3382,8 @@ CM_TEXTS_EXTRA = {
         "Complementar\u0103",
         "Sincronizat\u0103",
         "Afi\u0219eaz\u0103 prezentarea rutei pe un ecran sau vederea detaliat\u0103 pe ambele (urm\u0103toarea sesiune CarPlay)",
+        "MMI touch",
+        "Butoane",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -3408,6 +3450,8 @@ CM_TEXTS_EXTRA = {
         "Dopolnilni",
         "Sinhroniziran",
         "Pregled poti na enem zaslonu ali podroben pogled na obeh (naslednja seja CarPlay)",
+        "Sledilna plo\u0161\u010dica",
+        "Gumbi",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -3474,6 +3518,8 @@ CM_TEXTS_EXTRA = {
         "Kompletterande",
         "Synkroniserad",
         "Visa rutt\u00f6versikt p\u00e5 en sk\u00e4rm eller detaljerad vy p\u00e5 b\u00e5da (n\u00e4sta CarPlay-session)",
+        "Styrplatta",
+        "Knappar",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -3540,6 +3586,8 @@ CM_TEXTS_EXTRA = {
         "Tamamlay\u0131c\u0131",
         "E\u015fzamanl\u0131",
         "Bir ekranda rota genel g\u00f6r\u00fcn\u00fcm\u00fc veya her ikisinde ayr\u0131nt\u0131l\u0131 g\u00f6r\u00fcn\u00fcm (sonraki CarPlay oturumu)",
+        "Dokunmatik y\u00fczey",
+        "D\u00fc\u011fmeler",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -3606,6 +3654,8 @@ CM_TEXTS_EXTRA = {
         "\u4e92\u8865",
         "\u540c\u6b65",
         "\u5728\u4e00\u4e2a\u5c4f\u5e55\u663e\u793a\u8def\u7ebf\u6982\u89c8\uff0c\u6216\u5728\u53cc\u5c4f\u540c\u65f6\u663e\u793a\u8be6\u7ec6\u89c6\u56fe\uff08\u4e0b\u6b21 CarPlay \u4f1a\u8bdd\u751f\u6548\uff09",
+        "\u89e6\u63a7\u677f",
+        "\u6309\u952e",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -3672,6 +3722,8 @@ CM_TEXTS_EXTRA = {
         "\u4e92\u88dc",
         "\u540c\u6b65",
         "\u5728\u4e00\u500b\u87a2\u5e55\u986f\u793a\u8def\u7dda\u6982\u89bd\uff0c\u6216\u5728\u96d9\u87a2\u5e55\u540c\u6642\u986f\u793a\u8a73\u7d30\u6aa2\u8996\uff08\u4e0b\u6b21 CarPlay \u5de5\u4f5c\u968e\u6bb5\u751f\u6548\uff09",
+        "\u89f8\u63a7\u677f",
+        "\u6309\u9375",
     ],
 }
 
