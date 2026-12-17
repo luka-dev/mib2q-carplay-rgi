@@ -59,7 +59,11 @@ static void h264_skip_scaling_list(h264_bs_t *bs, unsigned size) {
     for (j = 0; j < size && !bs->err; ++j) {
         if (next_scale != 0) {
             int32_t delta = h264_bs_read_se(bs);
-            next_scale = (last_scale + (int)delta + 256) % 256;
+            if (bs->err || delta < -128 || delta > 127) {
+                bs->err = 1;
+                return;
+            }
+            next_scale = (last_scale + (int)delta + 256) & 255;
         }
         last_scale = (next_scale == 0) ? last_scale : next_scale;
     }
@@ -168,6 +172,9 @@ static int h264_parse_sps_rbsp(const uint8_t *rbsp, size_t len,
         crop_unit_y = sub_h * (2u - frame_mbs_only);
     }
 
+    /* Guard against uint32_t wrap in (crop_l + crop_r) * crop_unit_x. */
+    if (crop_l > coded_w || crop_r > coded_w ||
+        crop_t > coded_h || crop_b > coded_h) return -1;
     if ((crop_l + crop_r) * crop_unit_x >= coded_w) return -1;
     if ((crop_t + crop_b) * crop_unit_y >= coded_h) return -1;
     vis_w = (int)(coded_w - (crop_l + crop_r) * crop_unit_x);

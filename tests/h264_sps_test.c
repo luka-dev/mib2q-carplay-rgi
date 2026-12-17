@@ -73,16 +73,35 @@ int main(void) {
         check_sps(combo, pos, 1792, 672);
     }
 
-    /* Truncated / non-SPS / empty buffers must fail cleanly without touching outputs. */
+    /* High profile with seq_scaling_matrix_present_flag=1 (valid). */
+    {
+        static const uint8_t sps_high_scaling_1792x672[] = {
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x20,
+            0xad, 0x84, 0x40, 0x74, 0x03, 0x80, 0x2a, 0xd0
+        };
+        check_sps(sps_high_scaling_1792x672, sizeof(sps_high_scaling_1792x672), 1792, 672);
+    }
+
+    /* Truncated / non-SPS / overflow-wrap / bad delta_scale / empty buffers must fail cleanly. */
     {
         static const uint8_t pps_only[] = { 0x00, 0x00, 0x00, 0x01, 0x68, 0xeb, 0xe3 };
+        static const uint8_t sps_crop_wrap[] = {
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x28, 0xf4, 0x03, 0xc0, 0x2d,
+            0xe0, 0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x03, 0x01, 0x00, 0x00,
+            0x03, 0x00, 0x02, 0x00, 0x00, 0x03, 0x00, 0x0f
+        };
+        static const uint8_t sps_bad_delta_scale[] = {
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x20, 0xad, 0x80, 0x64, 0x60
+        };
         w = 123; h = 456;
         assert(h264_sps_parse_annexb(NULL, 0, &w, &h) == -1);
         assert(h264_sps_parse_annexb(pps_only, sizeof(pps_only), &w, &h) == -1);
         assert(h264_sps_parse_annexb(sps_high_1920x720, 8, &w, &h) == -1);
+        assert(h264_sps_parse_annexb(sps_crop_wrap, sizeof(sps_crop_wrap), &w, &h) == -1);
+        assert(h264_sps_parse_annexb(sps_bad_delta_scale, sizeof(sps_bad_delta_scale), &w, &h) == -1);
         assert(w == 123 && h == 456);
     }
 
-    printf("h264_sps_test: PASS (6 real SPS fixtures + 3-byte SC + malformed guards)\n");
+    printf("h264_sps_test: PASS (7 real/scaling SPS fixtures + 3-byte SC + wrap/malformed guards)\n");
     return 0;
 }

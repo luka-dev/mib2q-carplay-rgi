@@ -1803,6 +1803,8 @@ void av_sink_session_end(void) {
     fprintf(stderr, "altscreen_render[qnx]: session end → teardown decoder; keep EGL/Screen presenter for reconnect\n");
     _Teardown(&g_ss, 0);
     g_ss.configLen = 0;
+    g_ss.width = g_ss.outWidth;
+    g_ss.height = g_ss.outHeight;
     g_ss.sessionEverStarted = 0;
     if (hadWorkingDecoder) {
         /* A decoder which reached Executing and produced this session is not an

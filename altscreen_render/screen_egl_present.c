@@ -932,7 +932,7 @@ int screen_egl_present_attach_sources(screen_egl_present_t *p,
     fprintf(stderr,
             "altscreen_render[egl]: attached %u native-32m sources (%dx%d -> %dx%d %s) to RGBA plane 99\n",
             source_count, src_width, src_height, p->width, p->height,
-            ((src_width != p->width || src_height != p->height) && p->ds_program)
+            ((src_width > p->width || src_height > p->height) && p->ds_program)
                 ? "8-tap RGSS+CAS" : "1-tap highp");
     result = 0;
 
@@ -1334,8 +1334,7 @@ int screen_egl_present_frame(screen_egl_present_t *p,
         glActiveTexture(GL_TEXTURE0);
         draw_pos=p->transition_pos; draw_uv=p->transition_uv;
     } else if (p->ds_program &&
-               (p->src_width != p->width || p->src_height != p->height) &&
-               p->src_width > 0 && p->src_height > 0) {
+               (p->src_width > p->width || p->src_height > p->height)) {
         glUseProgram(p->ds_program);
         glUniform1i(p->ds_uniform_tex, 0);
         glUniform2f(p->ds_uniform_dst_texel,
@@ -1353,6 +1352,8 @@ int screen_egl_present_frame(screen_egl_present_t *p,
     glVertexAttribPointer((GLuint)draw_uv, 2, GL_FLOAT, GL_FALSE, 0,
                           texcoords);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray((GLuint)draw_uv);
+    glDisableVertexAttribArray((GLuint)draw_pos);
     if (trace) {
         uint64_t n = alt_timing_now_us();
         alt_timing_elapsed(&p->stages[5], phase_us, n);
@@ -1388,8 +1389,8 @@ int screen_egl_present_frame(screen_egl_present_t *p,
     if (!p->first_success_logged) {
         p->first_success_logged = 1;
         fprintf(stderr,
-                "altscreen_render[egl]: VISIBLE PATH OK: Qcom 32m -> EGLImage external sampler -> RGBA8888 swap (%dx%d src=%u)\n",
-                p->width, p->height, source_index);
+                "altscreen_render[egl]: VISIBLE PATH OK: Qcom 32m -> EGLImage external sampler -> RGBA8888 swap (%dx%d -> %dx%d src=%u)\n",
+                p->src_width, p->src_height, p->width, p->height, source_index);
     } else if ((p->frames % 600) == 0 && log_verbose_marker()) {
         unsigned long n = p->pace_samples, swaps = p->pace_swap_samples;
         fprintf(stderr,

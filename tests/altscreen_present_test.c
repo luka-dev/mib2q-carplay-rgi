@@ -223,9 +223,12 @@ int main(void) {
     assert(screen_egl_present_recover_output(&presenter) == 0 && recovery_intervals == 3);
     assert(presenter.images == &image && presenter.textures == &texture); /* no OMX source replacement */
 
-    /* Auto-selection of 8-tap RGSS+CAS downsampler when src != output (1440x542). */
+    /* Auto-selection of 8-tap RGSS+CAS downsampler strictly when src > output (1440x542). */
     presenter.ds_program = 44;
     presenter.src_width = 1440; presenter.src_height = 542;
+    assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
+    assert(active_program == 22);
+    presenter.src_width = 1024; presenter.src_height = 480;
     assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
     assert(active_program == 22);
     presenter.src_width = 1920; presenter.src_height = 720;
