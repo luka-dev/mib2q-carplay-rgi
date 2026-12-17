@@ -114,6 +114,9 @@ static fn_cf_getcstr_t cf_getcstr;
 static const void  *arr_cb;          /* array callbacks constant (CFLite)            */
 static const void  *dict_keycb;      /* dictionary key callbacks constant            */
 static const void  *dict_valcb;      /* dictionary value callbacks constant          */
+static const void  *cf_bool_true;    /* kCFLBooleanTrue singleton ref (dereferenced) */
+static const void  *cf_bool_false;   /* kCFLBooleanFalse singleton ref (dereferenced)*/
+static int          cf_bool_fallback_warned;
 static int          cf_ok = -1;      /* extendedFeatures (#1a) builders ready         */
 static int          disp_ok = -1;    /* displays (#1b) builders ready                 */
 static pthread_mutex_t cf_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -127,17 +130,22 @@ static void           *g_advert_features;
 static void           *g_advert_suggest_urls;
 static int             g_advert_ready;
 static int             g_advert_published;
-static int             g_advert_night_mode;
 static int             g_advert_zone_mode;
 static uint32_t        g_advert_sequence;
 /* Seeded from stock /info's nightMode, then updated by the
  * dio->libairplay AirPlayReceiverSessionSetNightMode boundary call.  The /info
  * value is dio's startInNightMode byte, written only at startService and never by
  * requestNightMode (dio 0x167ccc): once dio has set the mode for a session, that
- * session's later /info must not overwrite it (issue #40: main day, cluster night). */
-static volatile int g_alt_night_mode;
-static void *volatile g_alt_night_dio_session;
+ * session's later /info must not overwrite it (issue #40: main day, cluster night).
+ * All three fields are guarded by advert_lock (leaf among altscreen locks; never
+ * acquire alt_lock, cf_lock, or g_alt_cmd_lock while holding it). */
+static int      g_alt_night_mode;
+static void    *g_alt_night_dio_session;
+static uint64_t g_alt_night_seq = 1;
 static void advert_apply_night_locked(int night);
+static int  alt_night_mode_snapshot(uint64_t *seq_out);
+static int  alt_night_mode_get(void);
+static int  alt_night_sync(uint32_t gen, const char *reason);
 static int alt_zone_mode_get(void);
 static const char *alt_cluster_url(void);
 static const char *alt_cluster_url_for_mode(int mode);
@@ -194,6 +202,27 @@ static int cf_init(void)
         arr_cb     = resolve_arr_cb();
         dict_keycb = dlsym(RTLD_DEFAULT, "kCFLDictionaryKeyCallBacksCFLTypes");
         dict_valcb = dlsym(RTLD_DEFAULT, "kCFLDictionaryValueCallBacksCFLTypes");
+        {
+            /* libairplay.so exports kCFLBooleanTrue/False as CFLBooleanRef pointers
+             * (same indirection as kCFBooleanTrue/False; see audio_hook.c).  Resolve
+             * as a matched pair so CFLite and CF singletons are never mixed. */
+            const void * const *bt = (const void * const *)dlsym(RTLD_DEFAULT, "kCFLBooleanTrue");
+            const void * const *bf = (const void * const *)dlsym(RTLD_DEFAULT, "kCFLBooleanFalse");
+            if (bt && bf && *bt && *bf) {
+                cf_bool_true  = *bt;
+                cf_bool_false = *bf;
+            } else {
+                bt = (const void * const *)dlsym(RTLD_DEFAULT, "kCFBooleanTrue");
+                bf = (const void * const *)dlsym(RTLD_DEFAULT, "kCFBooleanFalse");
+                if (bt && bf && *bt && *bf) {
+                    cf_bool_true  = *bt;
+                    cf_bool_false = *bf;
+                } else {
+                    cf_bool_true  = NULL;
+                    cf_bool_false = NULL;
+                }
+            }
+        }
         /* #1a needs: a mutable array + a way to add the implemented feature keys + CFStringCreate (the
          * /info key) + CFDictionarySetValue (add the key to the returned dict). */
         cf_ok = (arr_cb && cf_arrm && (cf_arrappc || (cf_str && cf_arrapp)) &&
@@ -204,9 +233,9 @@ static int cf_init(void)
          * builder.  If any is missing we still advertise extendedFeatures (#1a). */
         disp_ok = (cf_ok && cf_dictm && cf_dictseti && cf_arrapp && cf_dictset && cf_str &&
                    dict_keycb && dict_valcb && fn_copydisp) ? 1 : 0;
-        LOG_INFO(LOG_MODULE, "cf_init ok=%d disp_ok=%d dictm=%p seti=%p copydisp=%p keycb=%p valcb=%p",
+        LOG_INFO(LOG_MODULE, "cf_init ok=%d disp_ok=%d dictm=%p seti=%p copydisp=%p keycb=%p valcb=%p bt=%p bf=%p",
                  cf_ok, disp_ok, (void*)cf_dictm, (void*)cf_dictseti, (void*)fn_copydisp,
-                 dict_keycb, dict_valcb);
+                 dict_keycb, dict_valcb, cf_bool_true, cf_bool_false);
     }
     pthread_mutex_unlock(&cf_lock);
     return cf_ok;
@@ -294,6 +323,28 @@ static int set_i64(void *d, const char *key, int64_t val)
     int rc = k ? cf_dictseti(d, k, val) : -1;
     if (k && cf_rel) cf_rel(k);
     return rc;
+}
+/* AirPlaySender reads per-display "nightMode", "limitedUI" and "cornerMasks"
+ * via FigCFDictionaryGetBooleanIfPresent, which strictly requires CFBoolean
+ * (CFNumber(1) is ignored as absent -> false; issue #166). */
+static int set_bool(void *d, const char *key, int val)
+{
+    void *k;
+    if (!cf_bool_true || !cf_bool_false) {
+        int have_i64 = (cf_dictseti && cf_str) ? 1 : 0;
+        if (!__atomic_exchange_n(&cf_bool_fallback_warned, 1, __ATOMIC_RELAXED))
+            LOG_WARN(LOG_MODULE,
+                     "CFBoolean singletons unavailable (true=%p false=%p); %s",
+                     cf_bool_true, cf_bool_false,
+                     have_i64 ? "falling back to set_i64" : "cannot encode boolean");
+        return have_i64 ? set_i64(d, key, val ? 1 : 0) : -1;
+    }
+    if (!cf_str || !cf_dictset) return -1;
+    k = cf_str(0, key, CFENC_UTF8);
+    if (!k) return -1;
+    cf_dictset(d, k, val ? cf_bool_true : cf_bool_false);
+    if (cf_rel) cf_rel(k);
+    return 0;
 }
 
 /* Audi Kombi (instrument-cluster) panel — from firmware qcdisplaycfg_MMX2.xml
@@ -639,9 +690,10 @@ static void *build_cluster_dict(int night, int zone_mode)
      * virtual-knob experiment proved its HID reports control the main CarPlay UI,
      * not the instrument-cluster scene. Cluster map zoom is the UUID-addressed
      * changeMapZoomLevel session command below. */
-    set_i64(d, "cornerMasks",        0);
-    set_i64(d, "nightMode",          night ? 1 : 0);
-    set_i64(d, "limitedUI",          0);
+    if (set_bool(d, "cornerMasks", 0) != 0 ||
+        set_bool(d, "nightMode",   night ? 1 : 0) != 0 ||
+        set_bool(d, "limitedUI",   0) != 0)
+        goto fail;
     {   /* limitedUIElements = [] */
         void *k = cf_str(0, "limitedUIElements", CFENC_UTF8);
         void *a = cf_arrm(0, 0, arr_cb);
@@ -763,9 +815,13 @@ static int main_disp_modernize(void *mainDisp, int night)
      * 0 = iOS picks (touch > knob > trackpad): knob focus mode, stock features. */
     set_i64(mainDisp, "primaryInputDevice", 0);
 #endif
-    set_i64(mainDisp, "cornerMasks",        0);
-    set_i64(mainDisp, "nightMode",          night ? 1 : 0);
-    set_i64(mainDisp, "limitedUI",          0);
+    if (set_bool(mainDisp, "cornerMasks", 0) != 0 ||
+        set_bool(mainDisp, "nightMode",   night ? 1 : 0) != 0 ||
+        set_bool(mainDisp, "limitedUI",   0) != 0) {
+        LOG_ERROR(LOG_MODULE,
+                  "main display: boolean flag build failed — refusing altScreen advert");
+        return -1;
+    }
     {
         void *k = cf_str(0, "limitedUIElements", CFENC_UTF8);
         void *a = cf_arrm(0, 0, arr_cb);
@@ -831,7 +887,6 @@ static void advert_clear_locked(void)
     g_advert_session = NULL;
     g_advert_ready = 0;
     g_advert_published = 0;
-    g_advert_night_mode = 0;
     g_advert_zone_mode = 0;
 }
 
@@ -977,7 +1032,7 @@ static int advert_preflight(void *session, uint32_t sequence)
     void *displays = NULL;
     void *features = NULL;
     void *suggest_urls = NULL;
-    int night_mode = g_alt_night_mode ? 1 : 0;
+    int night_mode = alt_night_mode_get();
     int zone_mode = alt_zone_mode_get();
     if (alt_wireless_blocked() || !session ||
         !env_on("ALTSCREEN_ADVERT_DISPLAYS") || disp_ok != 1)
@@ -1012,7 +1067,6 @@ static int advert_preflight(void *session, uint32_t sequence)
     g_advert_suggest_urls = suggest_urls;
     g_advert_ready = 1;
     g_advert_published = 0;
-    g_advert_night_mode = night_mode;
     g_advert_zone_mode = zone_mode;
     pthread_mutex_unlock(&advert_lock);
     LOG_INFO(LOG_MODULE,
@@ -1040,12 +1094,26 @@ fail:
     return 0;
 }
 
-static int advert_published_state(void *session, int *night_out, int *zone_out)
+static int alt_night_mode_snapshot(uint64_t *seq_out)
+{
+    int night;
+    pthread_mutex_lock(&advert_lock);
+    night = g_alt_night_mode ? 1 : 0;
+    if (seq_out) *seq_out = g_alt_night_seq;
+    pthread_mutex_unlock(&advert_lock);
+    return night;
+}
+
+static int alt_night_mode_get(void)
+{
+    return alt_night_mode_snapshot(NULL);
+}
+
+static int advert_published_state(void *session, int *zone_out)
 {
     int ok = 0;
     pthread_mutex_lock(&advert_lock);
     if (g_advert_published && (!session || g_advert_session == session)) {
-        if (night_out) *night_out = g_advert_night_mode;
         if (zone_out) *zone_out = g_advert_zone_mode;
         ok = 1;
     }
@@ -1099,14 +1167,20 @@ static void alt_on_server_info(void *session, void *info)
         void *nightKey = NULL;
         if (g_alt_night_dio_session == session) {
             infoNight = g_alt_night_mode ? 1 : 0;
-            set_i64(info, "nightMode", infoNight);      /* the top-level key too */
-            LOG_INFO(LOG_MODULE,
-                     "cluster nightMode=%d kept from dio (stock /info value is stale)", infoNight);
+            if (set_bool(info, "nightMode", infoNight) == 0)
+                LOG_INFO(LOG_MODULE,
+                         "cluster nightMode=%d kept from dio (stock /info value is stale)", infoNight);
+            else
+                LOG_WARN(LOG_MODULE,
+                         "cluster nightMode=%d kept from dio, but updating top-level /info failed", infoNight);
         } else if ((nightKey = cf_str(0, "nightMode", CFENC_UTF8)) != NULL) {
             int64_t value = cf_geti64(info, nightKey, &nightErr);
             if (!nightErr) {
                 infoNight = value ? 1 : 0;
-                g_alt_night_mode = infoNight;
+                if (g_alt_night_mode != infoNight) {
+                    g_alt_night_mode = infoNight;
+                    ++g_alt_night_seq;
+                }
                 LOG_INFO(LOG_MODULE,
                          "seeded cluster nightMode=%d from stock /info", infoNight);
             } else {
@@ -1160,7 +1234,6 @@ static void alt_on_server_info(void *session, void *info)
                  * night changes are carried by the generation-scoped command. */
                 if (!g_advert_published) {
                     advert_apply_night_locked(infoNight);
-                    g_advert_night_mode = infoNight;
                 }
                 cf_dictset(info, fk, fv);
                 cf_dictset(info, dk, dv);
@@ -1232,7 +1305,6 @@ static void alt_kick_viewarea(uint32_t gen);
 static void alt_kick_show_ui(uint32_t gen);
 static int alt_zone_mode_get(void);
 static int  alt_show_ui_for_mode(uint32_t gen, int mode, const char *reason);
-static int  alt_send_cluster_night_mode(uint32_t gen, int night, const char *reason);
 static int  alt_request_cluster_idr(uint32_t gen, const char *reason);
 static uint32_t alt_generation_for_session(void *session);
 static void alt_command_revoke(uint32_t gen);
@@ -1262,7 +1334,9 @@ static void advert_apply_night_locked(int night)
     if (!g_advert_displays || !cf_arrcount || !cf_arridx) return;
     for (i = 0; i < cf_arrcount(g_advert_displays); ++i) {
         void *display = cf_arridx(g_advert_displays, i);
-        if (display) set_i64(display, "nightMode", night ? 1 : 0);
+        if (display && set_bool(display, "nightMode", night ? 1 : 0) != 0)
+            LOG_WARN(LOG_MODULE, "failed to apply nightMode=%d to display[%ld]",
+                     night ? 1 : 0, i);
     }
 }
 
@@ -1719,20 +1793,26 @@ static void alt_recv_loop(altslot_t *slot, int fd, uint32_t av_gen)
                 cluster_capture_native(body,prepared.annexb_len);
 #endif
             if (is_idr && !stream_has_idr) {
-                int adv_night = -1, adv_zone = -1;
-                int have_adv = advert_published_state(slot->session, &adv_night, &adv_zone);
-                int cur_night = g_alt_night_mode ? 1 : 0;
+                int adv_zone = -1;
+                int have_adv = advert_published_state(slot->session, &adv_zone);
                 int cur_zone = alt_zone_mode_get();
                 stream_has_idr = 1;
                 LOG_INFO(LOG_MODULE,
                          "alt recv: first IDR arrived at frame#%lu (body=%u)",
                          nframes, bodySize);
                 /* A live video stream is only the canvas.  Select the Maps instrument-cluster
-                 * UI explicitly; nightMode and viewArea only need a follow-up command when
-                 * their state changed after /info was published. */
+                 * UI explicitly and always push the current cluster nightMode once (coalesced
+                 * in command_worker) so cluster scenes like Waze cannot stay stuck in light
+                 * mode if they connected before /info appearance propagated (issue #166).
+                 * viewArea only needs a follow-up when its state changed after /info. */
                 alt_kick_show_ui(av_gen);
-                if (!have_adv || cur_night != adv_night)
-                    alt_send_cluster_night_mode(av_gen, cur_night, "first-IDR");
+                {
+                    int night_rc = alt_night_sync(av_gen, "first-IDR");
+                    if (night_rc != 0 && night_rc != kWouldBlockErr)
+                        LOG_WARN(LOG_MODULE,
+                                 "alt: first-IDR nightMode sync failed gen=%u rc=%d%s",
+                                 (unsigned)av_gen, night_rc, ap_status(night_rc));
+                }
                 if (!have_adv || cur_zone != adv_zone)
                     alt_kick_viewarea(av_gen);
             } else if (frame_valid && !is_idr && !stream_has_idr) {
@@ -2535,19 +2615,30 @@ static void zone_cmd_done(int status, void *resp, void *ctx)
         (void)alt_show_ui_for_mode(gen, mode, "viewArea-ack");
 }
 
-static uint32_t alt_generation_for_session(void *session)
+static uint32_t alt_generation_snapshot(void *session, uint32_t *active_out)
 {
-    uint32_t gen = 0;
+    uint32_t active = 0;
+    uint32_t match = 0;
     pthread_mutex_lock(&alt_lock);
-    if (g_alt_session && (!session || g_alt_session == session)) {
+    if (g_alt_session) {
         altslot_t *s = alt_slot_find_generation(g_alt_session,
                                                 g_alt_session_gen);
         if (s && s->threadCreated && !s->threadExited &&
-            !s->closing && !s->stop)
-            gen = g_alt_session_gen;
+            !s->closing && !s->stop) {
+            active = g_alt_session_gen;
+            if (!session || g_alt_session == session)
+                match = active;
+        }
     }
     pthread_mutex_unlock(&alt_lock);
-    return gen;
+    if (active_out)
+        *active_out = active;
+    return match;
+}
+
+static uint32_t alt_generation_for_session(void *session)
+{
+    return alt_generation_snapshot(session, NULL);
 }
 
 static int alt_generation_is_current(uint32_t gen)
@@ -2717,7 +2808,7 @@ static void *alt_params_new(int wantUuid)
 }
 
 /* ship {type, params} with the logging completion; consumes (releases) params. */
-static int alt_ship(uint32_t gen, const char *type, void *params) {
+static int alt_ship_seq(uint32_t gen, const char *type, void *params, uint64_t seq) {
     if (!params)
         return kNoMemoryErr;
     int rc = kNoMemoryErr;
@@ -2731,11 +2822,14 @@ static int alt_ship(uint32_t gen, const char *type, void *params) {
                        : !strcmp(type, "setNightMode") ? ALT_COMMAND_NIGHT_MODE
                                                        : ALT_COMMAND_GENERIC;
         if (!strcmp(type, "showUI"))
-            rc = alt_send_async_for_gen_key(gen, cmd, (void *)alt_showui_done,
-                                            (void *)(uintptr_t)gen, key);
+            rc = alt_send_async_for_gen_key_seq(gen, cmd, (void *)alt_showui_done,
+                                                (void *)(uintptr_t)gen, key, seq);
         else
-            rc = alt_send_async_for_gen_key(gen, cmd, (void *)alt_cmd_done, (void *)type, key);
-        LOG_INFO(LOG_MODULE, "session cmd '%s' shipped gen=%u rc=%d%s", type, (unsigned)gen, rc, ap_status(rc));
+            rc = alt_send_async_for_gen_key_seq(gen, cmd, (void *)alt_cmd_done,
+                                                (void *)type, key, seq);
+        LOG_INFO(LOG_MODULE, "session cmd '%s' %s gen=%u rc=%d%s", type,
+                 rc == ALT_CMD_SUPERSEDED ? "superseded" : "shipped",
+                 (unsigned)gen, rc, ap_status(rc));
     }
 done:
     if (pk && cf_rel) cf_rel(pk);
@@ -2745,65 +2839,166 @@ done:
     return rc;
 }
 
+static int alt_ship(uint32_t gen, const char *type, void *params) {
+    return alt_ship_seq(gen, type, params, 0);
+}
+
 /* Stock 210's SetNightMode command has no display UUID, so CarKit applies it
  * to the primary screen and to secondary screens which do NOT advertise a
  * per-display nightMode.  Our cluster does advertise that key, therefore the
- * same command must be repeated with its UUID.  CarKit accepts NSNumber here
- * (it reads boolValue), so set_i64 produces the same boolean semantics without
- * depending on CFLite's private boolean singleton symbols. */
-static int alt_send_cluster_night_mode(uint32_t gen, int night, const char *reason)
+ * same command must be repeated with its UUID.  Match Apple's SDK
+ * (AirPlayReceiverSession.c) by sending a CFBoolean when resolved (set_bool
+ * falls back to set_i64 otherwise, which _carEndpoint_setNightMode accepts). */
+static int alt_send_cluster_night_mode_seq(uint32_t gen, int night, const char *reason,
+                                           uint64_t seq)
 {
     void *p = alt_params_new(1);
     int rc;
-    if (!p) return kNoMemoryErr;
-    if (set_i64(p, "nightMode", night ? 1 : 0) != 0) {
-        cf_rel(p);
+    if (!p) {
+        LOG_WARN(LOG_MODULE,
+                 "alt: cluster nightMode=%d build failed (params) gen=%u reason=%s seq=%llu",
+                 night ? 1 : 0, (unsigned)gen, reason ? reason : "?", (unsigned long long)seq);
         return kNoMemoryErr;
     }
-    rc = alt_ship(gen, "setNightMode", p);
-    LOG_INFO(LOG_MODULE,
-             "alt: cluster nightMode=%d uuid=%s reason=%s rc=%d%s",
-             night ? 1 : 0, CLUSTER_DISPLAY_UUID,
-             reason ? reason : "?", rc, ap_status(rc));
+    if (set_bool(p, "nightMode", night ? 1 : 0) != 0) {
+        cf_rel(p);
+        LOG_WARN(LOG_MODULE,
+                 "alt: cluster nightMode=%d build failed (set_bool) gen=%u reason=%s seq=%llu",
+                 night ? 1 : 0, (unsigned)gen, reason ? reason : "?", (unsigned long long)seq);
+        return kNoMemoryErr;
+    }
+    rc = alt_ship_seq(gen, "setNightMode", p, seq);
+    if (rc == 0 || rc == ALT_CMD_SUPERSEDED)
+        LOG_INFO(LOG_MODULE,
+                 "alt: cluster nightMode=%d gen=%u uuid=%s reason=%s seq=%llu rc=%d%s",
+                 night ? 1 : 0, (unsigned)gen, CLUSTER_DISPLAY_UUID,
+                 reason ? reason : "?", (unsigned long long)seq, rc, ap_status(rc));
+    else
+        LOG_WARN(LOG_MODULE,
+                 "alt: cluster nightMode=%d gen=%u uuid=%s reason=%s seq=%llu rc=%d%s",
+                 night ? 1 : 0, (unsigned)gen, CLUSTER_DISPLAY_UUID,
+                 reason ? reason : "?", (unsigned long long)seq, rc, ap_status(rc));
     return rc;
+}
+
+/* Snapshot (nightMode, g_alt_night_seq) under advert_lock and enqueue without
+ * nesting locks.  g_alt_cmd_night_seq inside g_alt_cmd_lock rejects any stale
+ * snapshot (so a racing first-IDR can never overwrite or flash behind a newer
+ * SetNightMode).  Re-checks up to 8 times if g_alt_night_seq advanced past the
+ * submitted/watermarked sequence (e.g. concurrent /info seeding). */
+static int alt_night_sync(uint32_t gen, const char *reason)
+{
+    int rc;
+    int attempts = 0;
+    if (!gen) {
+        gen = alt_generation_for_session(NULL);
+        if (!gen)
+            return kUnsupportedErr;
+    }
+    for (;;) {
+        uint64_t seq = 0, after = 0, wm = 0;
+        int night = alt_night_mode_snapshot(&seq);
+        rc = alt_send_cluster_night_mode_seq(gen, night, reason, seq);
+        if (rc == ALT_CMD_SUPERSEDED) {
+            if (!alt_command_night_watermark(gen, &wm))
+                return kUnsupportedErr;
+            (void)alt_night_mode_snapshot(&after);
+            if (after <= wm)
+                return 0;
+        } else if (rc != 0) {
+            return rc;
+        } else {
+            (void)alt_night_mode_snapshot(&after);
+            if (after == seq)
+                return 0;
+            /* Read watermark before re-sampling seq so after <= wm is exact. */
+            if (!alt_command_night_watermark(gen, &wm))
+                return kUnsupportedErr;
+            (void)alt_night_mode_snapshot(&after);
+            if (after <= wm)
+                return 0;
+        }
+        if (++attempts >= 8) {
+            LOG_WARN(LOG_MODULE,
+                     "alt: cluster nightMode sync lag after %d attempts gen=%u reason=%s seq=%llu cur=%llu",
+                     attempts, (unsigned)gen, reason ? reason : "?",
+                     (unsigned long long)seq, (unsigned long long)after);
+            return kWouldBlockErr;
+        }
+    }
 }
 
 /* This is a proven LD_PRELOAD boundary seam: MU1316 dio_manager imports and
  * calls AirPlayReceiverSessionSetNightMode at 0x155898 with
- * (session, requestedNightMode, NULL, NULL).  Preserve stock/main-screen
- * behaviour and mirror the same state to the UUID-addressed cluster display.
- * The initial value is already seeded from stock /info; any pre-session call is
- * also retained and replayed at the first stream-111 IDR, after
- * g_alt_session becomes valid. */
-typedef int (*fn_sess_set_night_t)(void *, int, void *, void *);
-HOOK_EXPORT int AirPlayReceiverSessionSetNightMode(void *session, int night,
+ * (session, requestedNightMode, NULL, NULL).  SDK signature takes Boolean
+ * (uint8_t).  Preserve stock/main-screen behaviour and mirror the same state to
+ * the UUID-addressed cluster display.  The initial value is already seeded from
+ * stock /info; any pre-session call is also retained and replayed at the first
+ * stream-111 IDR, after g_alt_session becomes valid. */
+typedef int (*fn_sess_set_night_t)(void *, uint8_t, void *, void *);
+HOOK_EXPORT int AirPlayReceiverSessionSetNightMode(void *session, uint8_t night,
                                        void *completion, void *context)
 {
     static fn_sess_set_night_t real;
+    fn_sess_set_night_t fn = __atomic_load_n(&real, __ATOMIC_ACQUIRE);
     int rc;
     int clusterRc = kUnsupportedErr;
+    uint8_t night_val = night ? 1u : 0u;
+    uint32_t active_gen = 0, sess_gen = 0;
+    int committed = 0;
 
-    if (!real)
-        real = (fn_sess_set_night_t)dlsym(RTLD_NEXT,
-                                          "AirPlayReceiverSessionSetNightMode");
-    if (!real) {
+    if (!fn) {
+        fn = (fn_sess_set_night_t)dlsym(RTLD_NEXT,
+                                        "AirPlayReceiverSessionSetNightMode");
+        if (fn)
+            __atomic_store_n(&real, fn, __ATOMIC_RELEASE);
+    }
+    if (!fn) {
         LOG_ERROR(LOG_MODULE, "SetNightMode real==NULL");
         return kBadReferenceErr;
     }
 
-    g_alt_night_mode = night ? 1 : 0;
-    g_alt_night_dio_session = session;   /* this session's /info no longer seeds it */
-    rc = real(session, night, completion, context);
-    if (env_on("ALTSCREEN_HANDLE_ALT")) {
+    if (session != NULL) {
+        sess_gen = alt_generation_snapshot(session, &active_gen);
+        pthread_mutex_lock(&advert_lock);
+        int own_session = (g_advert_session == session) ||
+                          (g_advert_session == NULL && (active_gen == 0 || sess_gen != 0));
+        if (own_session && sess_gen == 0) {
+            /* Pre-session call: retain immediately so /info and first-IDR observe it
+             * even if stock SendCommand is not yet ready or runs concurrently. */
+            g_alt_night_mode = night_val ? 1 : 0;
+            g_alt_night_dio_session = session;
+            ++g_alt_night_seq;
+            committed = 1;
+        }
+        pthread_mutex_unlock(&advert_lock);
+    }
+    rc = fn(session, night_val, completion, context);
+    if (rc == 0 && session != NULL) {
         uint32_t gen = alt_generation_for_session(session);
-        if (gen)
-            clusterRc = alt_send_cluster_night_mode(gen, g_alt_night_mode,
-                                                    "dio-update");
+        if (!committed && gen != 0) {
+            /* Live session (or session that became live during fn): commit only
+             * after stock succeeded, and only if no newer session owns advert_session. */
+            pthread_mutex_lock(&advert_lock);
+            if (g_advert_session == NULL || g_advert_session == session) {
+                g_alt_night_mode = night_val ? 1 : 0;
+                g_alt_night_dio_session = session;
+                ++g_alt_night_seq;
+                committed = 1;
+            }
+            pthread_mutex_unlock(&advert_lock);
+        }
+        if (committed && gen != 0 && env_on("ALTSCREEN_HANDLE_ALT"))
+            clusterRc = alt_night_sync(gen, "dio-update");
+    } else if (rc != 0 && sess_gen != 0) {
+        LOG_WARN(LOG_MODULE,
+                 "AirPlayReceiverSessionSetNightMode stock failed night=%u stock_rc=%d%s; skipping cluster sync",
+                 (unsigned)night_val, rc, ap_status(rc));
     }
 
     LOG_INFO(LOG_MODULE,
-             "AirPlayReceiverSessionSetNightMode night=%d stock_rc=%d%s cluster_rc=%d%s",
-             g_alt_night_mode, rc, ap_status(rc), clusterRc, ap_status(clusterRc));
+             "AirPlayReceiverSessionSetNightMode night=%u stock_rc=%d%s cluster_rc=%d%s",
+             (unsigned)night_val, rc, ap_status(rc), clusterRc, ap_status(clusterRc));
     return rc; /* a cluster-only failure must never break stock main CarPlay */
 }
 
