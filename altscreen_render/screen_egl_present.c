@@ -109,7 +109,6 @@ struct screen_egl_present {
     GLint ds_attr_uv;
     GLint ds_uniform_tex;
     GLint ds_uniform_dst_texel;
-    GLint ds_uniform_uv_clamp;
 
     GLuint transition_program, transition_art, transition_fbo;
     GLint transition_pos, transition_uv, transition_camera, transition_mix, transition_art_rect;
@@ -280,34 +279,45 @@ fail:
 }
 
 /* Single-pass 8-tap RGSS + AMD FidelityFX CAS downsampler for hi-res cluster
- * streams (1792x672 / 1920x720 -> 1440x542).  Uses highp UV + half-texel clamp
- * so Adreno 320 fp16 precision never blurs thin map lines or reads padding. */
+ * streams (1792x672 / 1920x720 -> 1440x542).  All 8 tap coordinates are
+ * precomputed in the 4-vertex shader and passed via 4 highp vec4 varyings so
+ * every texture2D() on Adreno 320 is a non-dependent hardware fetch using
+ * GL_CLAMP_TO_EDGE with zero per-pixel UV math. */
 static int ep_make_ds_program(screen_egl_present_t *p) {
     static const char *vertex_source =
         "attribute vec2 a_pos;\n"
         "attribute highp vec2 a_uv;\n"
-        "varying highp vec2 v_uv;\n"
-        "void main() { gl_Position=vec4(a_pos,0.0,1.0); v_uv=a_uv; }\n";
+        "uniform highp vec2 u_dst_texel;\n"
+        "varying highp vec4 v_uv01;\n"
+        "varying highp vec4 v_uv23;\n"
+        "varying highp vec4 v_uvNS;\n"
+        "varying highp vec4 v_uvEW;\n"
+        "void main() {\n"
+        "    gl_Position = vec4(a_pos, 0.0, 1.0);\n"
+        "    highp vec2 d = u_dst_texel;\n"
+        "    v_uv01 = vec4(a_uv + vec2( 0.125,  0.375) * d, a_uv + vec2(-0.125, -0.375) * d);\n"
+        "    v_uv23 = vec4(a_uv + vec2( 0.375, -0.125) * d, a_uv + vec2(-0.375,  0.125) * d);\n"
+        "    v_uvNS = vec4(a_uv + vec2( 0.0,   -d.y),       a_uv + vec2( 0.0,    d.y));\n"
+        "    v_uvEW = vec4(a_uv + vec2( d.x,    0.0),       a_uv + vec2(-d.x,    0.0));\n"
+        "}\n";
     static const char *fragment_source =
         "#extension GL_OES_EGL_image_external : require\n"
         "precision mediump float;\n"
         "uniform samplerExternalOES u_tex;\n"
-        "uniform highp vec2 u_dst_texel;\n"
-        "uniform highp vec4 u_uv_clamp;\n"
-        "varying highp vec2 v_uv;\n"
+        "varying highp vec4 v_uv01;\n"
+        "varying highp vec4 v_uv23;\n"
+        "varying highp vec4 v_uvNS;\n"
+        "varying highp vec4 v_uvEW;\n"
         "void main() {\n"
-        "    highp vec2 d = u_dst_texel;\n"
-        "    highp vec2 lo = u_uv_clamp.xy;\n"
-        "    highp vec2 hi = u_uv_clamp.zw;\n"
         "    vec3 c = 0.25 * (\n"
-        "        texture2D(u_tex, clamp(v_uv + vec2( 0.125,  0.375) * d, lo, hi)).rgb +\n"
-        "        texture2D(u_tex, clamp(v_uv + vec2(-0.125, -0.375) * d, lo, hi)).rgb +\n"
-        "        texture2D(u_tex, clamp(v_uv + vec2( 0.375, -0.125) * d, lo, hi)).rgb +\n"
-        "        texture2D(u_tex, clamp(v_uv + vec2(-0.375,  0.125) * d, lo, hi)).rgb);\n"
-        "    vec3 n = texture2D(u_tex, clamp(v_uv + vec2( 0.0, -d.y), lo, hi)).rgb;\n"
-        "    vec3 s = texture2D(u_tex, clamp(v_uv + vec2( 0.0,  d.y), lo, hi)).rgb;\n"
-        "    vec3 e = texture2D(u_tex, clamp(v_uv + vec2( d.x,  0.0), lo, hi)).rgb;\n"
-        "    vec3 w = texture2D(u_tex, clamp(v_uv + vec2(-d.x,  0.0), lo, hi)).rgb;\n"
+        "        texture2D(u_tex, v_uv01.xy).rgb +\n"
+        "        texture2D(u_tex, v_uv01.zw).rgb +\n"
+        "        texture2D(u_tex, v_uv23.xy).rgb +\n"
+        "        texture2D(u_tex, v_uv23.zw).rgb);\n"
+        "    vec3 n = texture2D(u_tex, v_uvNS.xy).rgb;\n"
+        "    vec3 s = texture2D(u_tex, v_uvNS.zw).rgb;\n"
+        "    vec3 e = texture2D(u_tex, v_uvEW.xy).rgb;\n"
+        "    vec3 w = texture2D(u_tex, v_uvEW.zw).rgb;\n"
         "    vec3 mn = min(min(min(n, s), min(e, w)), c);\n"
         "    vec3 mx = max(max(max(n, s), max(e, w)), c);\n"
         "    float amp = sqrt(clamp(min(mn.g, 1.0 - mx.g) / max(mx.g, 0.0001), 0.0, 1.0));\n"
@@ -320,7 +330,7 @@ static int ep_make_ds_program(screen_egl_present_t *p) {
 
     p->ds_program = glCreateProgram();
     if (!p->ds_program) goto fail;
-    if (glpc_load(p->ds_program, "altscreen:yuv:rgss_cas1", vertex_source, fragment_source)) {
+    if (glpc_load(p->ds_program, "altscreen:yuv:rgss_cas2", vertex_source, fragment_source)) {
         ok = 1;
     } else {
         vs = ep_compile_shader(GL_VERTEX_SHADER, vertex_source, "ds-vertex");
@@ -330,7 +340,7 @@ static int ep_make_ds_program(screen_egl_present_t *p) {
         glAttachShader(p->ds_program, fs);
         glLinkProgram(p->ds_program);
         glGetProgramiv(p->ds_program, GL_LINK_STATUS, &ok);
-        if (ok) glpc_store(p->ds_program, "altscreen:yuv:rgss_cas1", vertex_source, fragment_source);
+        if (ok) glpc_store(p->ds_program, "altscreen:yuv:rgss_cas2", vertex_source, fragment_source);
     }
     if (!ok) {
         char log[768];
@@ -345,11 +355,10 @@ static int ep_make_ds_program(screen_egl_present_t *p) {
     p->ds_attr_uv = glGetAttribLocation(p->ds_program, "a_uv");
     p->ds_uniform_tex = glGetUniformLocation(p->ds_program, "u_tex");
     p->ds_uniform_dst_texel = glGetUniformLocation(p->ds_program, "u_dst_texel");
-    p->ds_uniform_uv_clamp = glGetUniformLocation(p->ds_program, "u_uv_clamp");
     if (vs) glDeleteShader(vs);
     if (fs) glDeleteShader(fs);
     if (p->ds_attr_pos < 0 || p->ds_attr_uv < 0 || p->ds_uniform_tex < 0 ||
-        p->ds_uniform_dst_texel < 0 || p->ds_uniform_uv_clamp < 0)
+        p->ds_uniform_dst_texel < 0)
         goto fail_cleanup;
     return 0;
 
@@ -1327,16 +1336,10 @@ int screen_egl_present_frame(screen_egl_present_t *p,
     } else if (p->ds_program &&
                (p->src_width != p->width || p->src_height != p->height) &&
                p->src_width > 0 && p->src_height > 0) {
-        GLfloat uv_clamp[4];
-        uv_clamp[0] = 0.5f / (GLfloat)p->src_width;
-        uv_clamp[1] = 0.5f / (GLfloat)p->src_height;
-        uv_clamp[2] = 1.0f - uv_clamp[0];
-        uv_clamp[3] = 1.0f - uv_clamp[1];
         glUseProgram(p->ds_program);
         glUniform1i(p->ds_uniform_tex, 0);
         glUniform2f(p->ds_uniform_dst_texel,
                     1.0f / (GLfloat)p->width, 1.0f / (GLfloat)p->height);
-        glUniform4fv(p->ds_uniform_uv_clamp, 1, uv_clamp);
         draw_pos = p->ds_attr_pos;
         draw_uv = p->ds_attr_uv;
     } else {
