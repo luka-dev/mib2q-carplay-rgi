@@ -29,6 +29,7 @@
 #include "loader/prism_transition.h"
 #include "cluster_surface.h"
 #include "loader/loader_layout.h"
+#include "vehicle_card.h"
 
 #include <screen/screen.h>
 #include <EGL/egl.h>
@@ -99,6 +100,13 @@ struct screen_egl_present {
     GLint attr_pos;
     GLint attr_uv;
     GLint uniform_tex;
+
+    vehicle_card_t vehicle_card, vehicle_card_texture_data;
+    uint64_t vehicle_card_poll_ns;
+    GLuint vehicle_card_program, vehicle_card_texture;
+    int vehicle_card_texture_width, vehicle_card_texture_height;
+    GLint vehicle_card_pos, vehicle_card_uv, vehicle_card_sampler;
+    uint64_t vehicle_card_retry_ns;
 
     GLuint transition_program, transition_art, transition_fbo;
     GLint transition_pos, transition_uv, transition_camera, transition_mix, transition_art_rect;
@@ -217,55 +225,60 @@ static GLuint ep_compile_shader(GLenum type, const char *source,
     return shader;
 }
 
-static int ep_make_program(screen_egl_present_t *p) {
+static GLuint ep_make_quad_program(const char *key, const char *fragment_source, int use_cache,
+                                  GLint *pos, GLint *uv, GLint *sampler) {
     static const char *vertex_source =
         "attribute vec2 a_pos;\n"
         "attribute vec2 a_uv;\n"
         "varying vec2 v_uv;\n"
         "void main() { gl_Position=vec4(a_pos,0.0,1.0); v_uv=a_uv; }\n";
+    GLuint vs = 0, fs = 0;
+    GLuint program = glCreateProgram();
+    GLint ok = 0;
+
+    if (!program) return 0;
+    if (use_cache && glpc_load(program, key, vertex_source, fragment_source)) {
+        ok = 1;
+    } else {
+        vs = ep_compile_shader(GL_VERTEX_SHADER, vertex_source, "vertex");
+        fs = ep_compile_shader(GL_FRAGMENT_SHADER, fragment_source, key);
+        if (vs && fs) {
+            glAttachShader(program, vs);
+            glAttachShader(program, fs);
+            glLinkProgram(program);
+            glGetProgramiv(program, GL_LINK_STATUS, &ok);
+            if (ok && use_cache) glpc_store(program, key, vertex_source, fragment_source);
+        }
+    }
+    if (vs) glDeleteShader(vs);
+    if (fs) glDeleteShader(fs);
+    if (!ok) {
+        char log[768];
+        GLsizei used = 0;
+        log[0] = '\0';
+        glGetProgramInfoLog(program, (GLsizei)sizeof(log) - 1, &used, log);
+        log[(used >= 0 && used < (GLsizei)sizeof(log)) ? used : (GLsizei)sizeof(log) - 1] = '\0';
+        fprintf(stderr, "altscreen_render[egl]: %s program link FAILED: %s\n", key, log);
+    } else {
+        *pos = glGetAttribLocation(program, "a_pos");
+        *uv = glGetAttribLocation(program, "a_uv");
+        *sampler = glGetUniformLocation(program, "u_tex");
+        if (*pos >= 0 && *uv >= 0 && *sampler >= 0) return program;
+    }
+    glDeleteProgram(program);
+    return 0;
+}
+
+static int ep_make_program(screen_egl_present_t *p) {
     static const char *fragment_source =
         "#extension GL_OES_EGL_image_external : require\n"
         "precision mediump float;\n"
         "uniform samplerExternalOES u_tex;\n"
         "varying vec2 v_uv;\n"
         "void main() { gl_FragColor=texture2D(u_tex,v_uv); }\n";
-    GLuint vs = 0, fs = 0;
-    GLint ok = 0;
-
-    p->program = glCreateProgram();
-    if (!p->program) goto fail;
-    if (glpc_load(p->program, "altscreen:yuv", vertex_source, fragment_source)) {
-        ok = 1;
-    } else {
-        vs = ep_compile_shader(GL_VERTEX_SHADER, vertex_source, "vertex");
-        fs = ep_compile_shader(GL_FRAGMENT_SHADER, fragment_source, "external-YUV");
-        if (!vs || !fs) goto fail;
-        glAttachShader(p->program, vs);
-        glAttachShader(p->program, fs);
-        glLinkProgram(p->program);
-        glGetProgramiv(p->program, GL_LINK_STATUS, &ok);
-        if (ok) glpc_store(p->program, "altscreen:yuv", vertex_source, fragment_source);
-    }
-    if (!ok) {
-        char log[768];
-        GLsizei used = 0;
-        log[0] = '\0';
-        glGetProgramInfoLog(p->program, (GLsizei)sizeof(log) - 1, &used, log);
-        log[(used >= 0 && used < (GLsizei)sizeof(log)) ? used : (GLsizei)sizeof(log) - 1] = '\0';
-        fprintf(stderr, "altscreen_render[egl]: program link FAILED: %s\n", log);
-        goto fail;
-    }
-    p->attr_pos = glGetAttribLocation(p->program, "a_pos");
-    p->attr_uv = glGetAttribLocation(p->program, "a_uv");
-    p->uniform_tex = glGetUniformLocation(p->program, "u_tex");
-    if (vs) glDeleteShader(vs);
-    if (fs) glDeleteShader(fs);
-    return (p->attr_pos >= 0 && p->attr_uv >= 0 && p->uniform_tex >= 0) ? 0 : -1;
-
-fail:
-    if (vs) glDeleteShader(vs);
-    if (fs) glDeleteShader(fs);
-    return -1;
+    p->program = ep_make_quad_program("altscreen:yuv", fragment_source, 1,
+                                      &p->attr_pos, &p->attr_uv, &p->uniform_tex);
+    return p->program ? 0 : -1;
 }
 
 /* PRISM waiting artwork only. Video never enters this shader or its thread. */
@@ -393,6 +406,107 @@ static GLuint ep_upload_rgba(const unsigned char *data, int w, int h) {
                  GL_RGBA, GL_UNSIGNED_BYTE, data);
     glBindTexture(GL_TEXTURE_2D, 0);
     return tex;
+}
+
+static void ep_poll_vehicle_card(screen_egl_present_t *p, uint64_t now_ns) {
+    if (now_ns < p->vehicle_card_poll_ns) return;
+    p->vehicle_card_poll_ns = now_ns + 250000000ULL;
+    FILE *file = fopen(VEHICLE_CARD_PATH, "r");
+    if (!file) {
+        p->vehicle_card.position = 0;
+        return;
+    }
+    struct timespec now;
+    long long now_ms = clock_gettime(CLOCK_REALTIME, &now) == 0
+        ? (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000 : -1;
+    int was_visible = p->vehicle_card.position != 0;
+    // A poll can land between truncate and write on QNX /dev/shmem.
+    // Keep the previous complete record through that gap until it expires.
+    if (!vehicle_card_read(file, now_ms, &p->vehicle_card) && !vehicle_card_fresh(&p->vehicle_card, now_ms))
+        p->vehicle_card.position = 0;
+    fclose(file);
+    if (!was_visible && p->vehicle_card.position) {
+        fprintf(stderr, "altscreen_render[egl]: vehicle data snapshot accepted (position=%d)\n",
+                p->vehicle_card.position);
+    }
+}
+
+static void ep_draw_vehicle_card(screen_egl_present_t *p, const GLfloat *texcoords, uint64_t now_ns) {
+    static const char *fragment =
+        "precision mediump float;\n"
+        "uniform sampler2D u_tex;\n"
+        "varying vec2 v_uv;\n"
+        "void main() { gl_FragColor=texture2D(u_tex,v_uv); }\n";
+    const vehicle_card_t *card = &p->vehicle_card;
+    const vehicle_card_t *cached = &p->vehicle_card_texture_data;
+    int view = p->loader_view_area_mode ? *p->loader_view_area_mode : LOADER_VIEW_FULLSCREEN;
+    if (view == LOADER_VIEW_SMALLSCREEN && !card->small_screen) return;
+    if (!p->vehicle_card_program) {
+        /* This small program is kept in memory. Avoid cache file I/O under gl_lock. */
+        p->vehicle_card_program = ep_make_quad_program("altscreen:vehicle-card", fragment, 0,
+            &p->vehicle_card_pos, &p->vehicle_card_uv, &p->vehicle_card_sampler);
+        if (!p->vehicle_card_program) goto fail;
+    }
+    glActiveTexture(GL_TEXTURE0);
+    if (!p->vehicle_card_texture || memcmp(card->fields, cached->fields, sizeof(card->fields)) != 0 ||
+        memcmp(card->units, cached->units, sizeof(card->units)) != 0 ||
+        memcmp(card->values, cached->values, sizeof(card->values)) != 0 ||
+        card->decimal_comma != cached->decimal_comma) {
+        vehicle_card_layout_t layout = vehicle_card_layout(card);
+        int width = layout.width, height = layout.height;
+        unsigned char *pixels = calloc((size_t)width * height, 4);
+        if (!pixels) goto fail;
+        vehicle_card_raster(pixels, &layout);
+        if (!p->vehicle_card_texture) {
+            p->vehicle_card_texture = ep_upload_rgba(pixels, width, height);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, p->vehicle_card_texture);
+            if (width == p->vehicle_card_texture_width && height == p->vehicle_card_texture_height) {
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            } else {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            }
+        }
+        free(pixels);
+        if (!p->vehicle_card_texture || glGetError() != GL_NO_ERROR) goto fail;
+        p->vehicle_card_texture_data = *card;
+        p->vehicle_card_texture_width = width;
+        p->vehicle_card_texture_height = height;
+    }
+
+    float x, y;
+    int width = p->vehicle_card_texture_width, height = p->vehicle_card_texture_height;
+    int style = p->loader_layout_style ? *p->loader_layout_style : LOADER_STYLE_SPORT;
+    vehicle_card_origin(card->position, view, style, width, height, &x, &y);
+    /* Use the same 1440x542 layout coordinates as the cluster map. */
+    float left = x * (2.0f / 1440.0f) - 1.0f;
+    float right = (x + width) * (2.0f / 1440.0f) - 1.0f;
+    float top = 1.0f - y * (2.0f / 542.0f);
+    float bottom = 1.0f - (y + height) * (2.0f / 542.0f);
+    const GLfloat positions[] = {left, bottom, right, bottom, left, top, right, top};
+    glUseProgram(p->vehicle_card_program);
+    glUniform1i(p->vehicle_card_sampler, 0);
+    glBindTexture(GL_TEXTURE_2D, p->vehicle_card_texture);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glEnableVertexAttribArray(p->vehicle_card_pos);
+    glEnableVertexAttribArray(p->vehicle_card_uv);
+    glVertexAttribPointer(p->vehicle_card_pos, 2, GL_FLOAT, GL_FALSE, 0, positions);
+    glVertexAttribPointer(p->vehicle_card_uv, 2, GL_FLOAT, GL_FALSE, 0, texcoords);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray(p->vehicle_card_pos);
+    glDisableVertexAttribArray(p->vehicle_card_uv);
+    glDisable(GL_BLEND);
+    if (glGetError() == GL_NO_ERROR) {
+        p->vehicle_card_retry_ns = 0;
+        return;
+    }
+
+fail:
+    (void)glGetError();
+    if (!p->vehicle_card_retry_ns)
+        fprintf(stderr, "altscreen_render[egl]: vehicle data card unavailable; retrying in 3 s\n");
+    p->vehicle_card_retry_ns = now_ns + 3000000000ULL;
 }
 
 static GLuint ep_upload_png(const unsigned char *bytes, size_t size) {
@@ -1130,6 +1244,8 @@ int screen_egl_present_frame(screen_egl_present_t *p,
     if (trace)
         phase_us = alt_timing_now_us();
     screen_egl_present_stop_loader(p);
+    /* Only the presenter worker polls the snapshot. Read it before taking gl_lock. */
+    ep_poll_vehicle_card(p, entry_ns);
     if (trace) {
         uint64_t n = alt_timing_now_us();
         alt_timing_elapsed(&p->stages[0], phase_us, n);
@@ -1227,6 +1343,11 @@ int screen_egl_present_frame(screen_egl_present_t *p,
     glVertexAttribPointer((GLuint)draw_uv, 2, GL_FLOAT, GL_FALSE, 0,
                           texcoords);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (!p->transition_active && entry_ns >= p->vehicle_card_retry_ns && p->vehicle_card.position) {
+        gl_error = glGetError();
+        if (gl_error != GL_NO_ERROR) goto fail;
+        ep_draw_vehicle_card(p, texcoords, entry_ns);
+    }
     if (trace) {
         uint64_t n = alt_timing_now_us();
         alt_timing_elapsed(&p->stages[5], phase_us, n);
@@ -1468,6 +1589,8 @@ void screen_egl_present_destroy(screen_egl_present_t *p) {
     if (p->transition_program) glDeleteProgram(p->transition_program);
     if (p->logo_texture) glDeleteTextures(1, &p->logo_texture);
     if (p->sig_texture) glDeleteTextures(1, &p->sig_texture);
+    if (p->vehicle_card_texture) glDeleteTextures(1, &p->vehicle_card_texture);
+    if (p->vehicle_card_program) glDeleteProgram(p->vehicle_card_program);
     if (p->loader_program) glDeleteProgram(p->loader_program);
     if (p->program) glDeleteProgram(p->program);
     if (p->egl_display != EGL_NO_DISPLAY) {

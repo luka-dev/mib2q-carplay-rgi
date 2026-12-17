@@ -13,6 +13,7 @@ typedef float GLfloat;
 typedef char GLchar;
 
 #define GL_FALSE 0
+#define GL_ONE 1
 #define GL_NO_ERROR 0
 #define GL_VENDOR 0x1f00
 #define GL_RENDERER 0x1f01
@@ -36,6 +37,7 @@ typedef char GLchar;
 #define GL_LINEAR 0x2601
 #define GL_CLAMP_TO_EDGE 0x812f
 #define GL_BLEND 0x0be2
+#define GL_ONE_MINUS_SRC_ALPHA 0x0303
 #define GL_FLOAT 0x1406
 #define GL_UNSIGNED_BYTE 0x1401
 #define GL_RGBA 0x1908
@@ -68,11 +70,15 @@ void glPixelStorei(GLenum pname, GLint value);
 void glTexImage2D(GLenum target, GLint level, GLint internal_format,
                   GLsizei width, GLsizei height, GLint border, GLenum format,
                   GLenum type, const void *pixels);
+void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width,
+                     GLsizei height, GLenum format, GLenum type, const void *pixels);
 GLenum glGetError(void);
 void glViewport(GLint x, GLint y, GLsizei width, GLsizei height);
 void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
 void glClear(GLbitfield mask);
+void glEnable(GLenum cap);
 void glDisable(GLenum cap);
+void glBlendFunc(GLenum src, GLenum dst);
 void glUseProgram(GLuint program);
 void glActiveTexture(GLenum texture);
 void glUniform1i(GLint location, GLint value);
