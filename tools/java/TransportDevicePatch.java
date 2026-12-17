@@ -174,6 +174,17 @@ public final class TransportDevicePatch {
                                    "(" + CONTROL + STATE_MACHINE + "I)V", false));
         return code;
     }
+    /** TMDeviceControl.deviceDiscovered(PhysicalDevice): observe(this, this.sm, dev). */
+    static InsnList observeDeviceDiscovered() {
+        InsnList code = new InsnList();
+        code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        code.add(new FieldInsnNode(Opcodes.GETFIELD, TM_CONTROL, "sm", STATE_MACHINE));
+        code.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        code.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY, "observeDeviceDiscovered",
+                                   "(" + CONTROL + STATE_MACHINE + "Ljava/lang/Object;)V", false));
+        return code;
+    }
     /** ReadyForConnect.activate(): resume a live SI session instead of entering Connecting. */
     static InsnList guardReadyActivate() {
         InsnList code = new InsnList();
@@ -252,8 +263,9 @@ public final class TransportDevicePatch {
                     AbstractInsnNode after = n.getNext();
                     removeBackward(m.instructions, n, 9); // 8 stack insns + INVOKESTATIC
                     removeForward(m.instructions, after, 3); // IFEQ + RETURN + LabelNode
-                } else if (call.name.equals("observeDsiConnectionState")) {
-                    removeBackward(m.instructions, n, 5); // ALOAD 0 + ALOAD 0 + GETFIELD sm + ILOAD 1 + INVOKESTATIC
+                } else if (call.name.equals("observeDsiConnectionState")
+                        || call.name.equals("observeDeviceDiscovered")) {
+                    removeBackward(m.instructions, n, 5); // ALOAD 0 + ALOAD 0 + GETFIELD sm + (ILOAD|ALOAD) 1 + INVOKESTATIC
                 } else if (call.name.equals("interceptReadyActivate")) {
                     AbstractInsnNode after = n.getNext();
                     removeBackward(m.instructions, n, 6); // 5 stack insns + INVOKESTATIC
@@ -469,10 +481,14 @@ public final class TransportDevicePatch {
                 }
             }
         } else if (name.equals(TM_CONTROL)) {
-            expectedEdits = 1;
+            expectedEdits = 2;
             for (MethodNode m : c.methods) {
                 if (m.name.equals("setConnectionStateByDSIState") && m.desc.equals("(I)V")) {
                     m.instructions.insert(observeDsiState());
+                    edits++;
+                } else if (m.name.equals("deviceDiscovered")
+                        && m.desc.equals("(L" + PHYSICAL + ";)V")) {
+                    m.instructions.insert(observeDeviceDiscovered());
                     edits++;
                 }
             }
