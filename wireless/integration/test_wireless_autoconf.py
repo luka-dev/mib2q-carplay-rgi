@@ -57,7 +57,7 @@ def make_db(
             db.execute('INSERT INTO "persistence-data" VALUES (59, 2, 2, ?)', (pack_type2(text),))
 
 
-def make_uaputl_cfg(path: Path, ssid: str, password: str, channel: int, bad_psk: bool = False) -> None:
+def make_uaputl_cfg(path: Path, ssid: str, password: str, channel: int | str, bad_psk: bool = False) -> None:
     psk = hashlib.pbkdf2_hmac("sha1", password.encode(), ssid.encode(), 4096, 32).hex()
     if bad_psk:
         psk = "0" * 64
@@ -204,6 +204,25 @@ def main() -> None:
             "CP_BT_MAC": "D8:54:3A:01:02:03",
             "CP_DEVICE_ID": "2C:DC:AD:56:64:3E",
         }
+
+        # MHI2_TW_AU276_P0901 writes Channel=11,4. Only the first field is the channel.
+        for value, expected in (
+            ("11,4", "11"), ("6,2", "6"), (6, "6"), ("11,", "11"),
+            ("1,2", "1"), ("13,4", "13"),
+        ):
+            make_uaputl_cfg(cfg, ssid, secret, value)
+            original_cfg = cfg.read_bytes()
+            res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            assert res.returncode == 0, (value, res.returncode, res.stderr)
+            assert read_sh_vars(out_env, ["CP_CHANNEL"])["CP_CHANNEL"] == expected, value
+            assert cfg.read_bytes() == original_cfg, value
+
+        original = out_env.read_bytes()
+        for value in ("0,4", "14,4", ",4", "6x"):
+            make_uaputl_cfg(cfg, ssid, secret, value)
+            res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            assert res.returncode == 75, (value, res.returncode, res.stderr)
+            assert out_env.read_bytes() == original, value
 
         # 3. Refresh AP password while preserving user-pinned PAIR/MODEL/MONITOR
         out_env.write_text(
@@ -408,12 +427,14 @@ def main() -> None:
         r_wait = subprocess.run(["/bin/sh", str(si_rt)], env=rt_env, capture_output=True, text=True)
         assert r_wait.returncode == 0, r_wait
         assert rt_flag.exists(), "wireless_runtime should start from cached env while uaputl.cfg is pending"
-        make_uaputl_cfg(cfg, "Audi_MMI_Q7", conman_secret, 11)
+        make_uaputl_cfg(cfg, "Audi_MMI_Q7", conman_secret, "11,4")
         for _ in range(30):
             if conman_secret in cached_env.read_text():
                 break
             time.sleep(0.2)
-        assert read_sh_vars(cached_env, ["CP_PASSPHRASE"])["CP_PASSPHRASE"] == conman_secret
+        refreshed = read_sh_vars(cached_env, ["CP_PASSPHRASE", "CP_CHANNEL"])
+        assert refreshed["CP_PASSPHRASE"] == conman_secret
+        assert refreshed["CP_CHANNEL"] == "11"
 
         # 12. Cached CP_PASSPHRASE in existing .env matches live uaputl PSK when persistence.sqlite
         # has stale/unflushed or missing passphrases; stale cached CP_PASSPHRASE still fails closed (78).
