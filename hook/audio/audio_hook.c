@@ -3596,16 +3596,6 @@ static int spa103_render_drop_for_flush(int fromQueue, uint32_t *lifecycleEpoch,
     return drop;
 }
 
-static int spa103_render_flush_pending(void)
-{
-    int pending;
-
-    pthread_mutex_lock(&spa103_render.lock);
-    pending = spa103_render.lifecycle.flush_pending;
-    pthread_mutex_unlock(&spa103_render.lock);
-    return pending;
-}
-
 /* Copy of the magic cookie for `id`, or the only stored cookie when the stream never named one.
  * The caller owns the returned block. */
 static uint8_t *spa103_copy_cookie(int haveId, int64_t id, size_t *sizeOut)
@@ -3971,7 +3961,8 @@ static void spa103_quantize_f32_to_s32_locked(const float *input,
 
 enum spa103_render_frame_result {
     SPA103_RENDER_FRAME_CONSUMED = 0,
-    SPA103_RENDER_FRAME_RETRY = 1
+    SPA103_RENDER_FRAME_RETRY = 1,
+    SPA103_RENDER_FRAME_DROPPED_FLUSH = 2
 };
 
 static uint32_t spa103_cookie_generation_snapshot(void)
@@ -4114,7 +4105,7 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
     if (fromQueue && spa_apap_lifecycle_inflight_discarded(&spa103_render.lifecycle)) {
         spa103_invalidate_extension_meta_locked();
         pthread_mutex_unlock(&spa103_render.lock);
-        return SPA103_RENDER_FRAME_CONSUMED;
+        return SPA103_RENDER_FRAME_DROPPED_FLUSH;
     }
     pthread_mutex_unlock(&spa103_render.lock);
     if (state != SPA_103_RENDER_WAITING && state != SPA_103_RENDER_RUNNING &&
@@ -4143,7 +4134,7 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
     packetRTP = spa103_packet_rtp(packet, isApap);
     if (spa103_render_drop_for_flush(fromQueue, &startLifecycleEpoch,
                                      packetSequence, packetRTP))
-        return SPA103_RENDER_FRAME_CONSUMED;
+        return SPA103_RENDER_FRAME_DROPPED_FLUSH;
 
     /* A refused cookie used to end the session's audio: the state stuck and
      * every later packet was swallowed here, so one transient decoder failure
@@ -4157,7 +4148,7 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
         if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
                                                 packetSequence, packetRTP)) {
             pthread_mutex_unlock(&spa103_render.lock);
-            return SPA103_RENDER_FRAME_CONSUMED;
+            return SPA103_RENDER_FRAME_DROPPED_FLUSH;
         }
         retry = spa103_render.state == state &&
                 ((ext.hasMagicCookieId &&
@@ -4176,7 +4167,7 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
     if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
                                             packetSequence, packetRTP)) {
         pthread_mutex_unlock(&spa103_render.lock);
-        return SPA103_RENDER_FRAME_CONSUMED;
+        return SPA103_RENDER_FRAME_DROPPED_FLUSH;
     }
     state = spa_apap_lifecycle_playing(&spa103_render.lifecycle);
     pthread_mutex_unlock(&spa103_render.lock);
@@ -4188,7 +4179,7 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
         if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
                                                 packetSequence, packetRTP)) {
             pthread_mutex_unlock(&spa103_render.lock);
-            return SPA103_RENDER_FRAME_CONSUMED;
+            return SPA103_RENDER_FRAME_DROPPED_FLUSH;
         }
         if (!spa_apap_lifecycle_playing(&spa103_render.lifecycle)) {
             pthread_mutex_unlock(&spa103_render.lock);
@@ -4207,7 +4198,7 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
         if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
                                                 packetSequence, packetRTP)) {
             pthread_mutex_unlock(&spa103_render.lock);
-            return SPA103_RENDER_FRAME_CONSUMED;
+            return SPA103_RENDER_FRAME_DROPPED_FLUSH;
         }
         if (!spa_apap_lifecycle_playing(&spa103_render.lifecycle)) {
             pthread_mutex_unlock(&spa103_render.lock);
@@ -4274,7 +4265,7 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
     if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
                                             packetSequence, packetRTP)) {
         pthread_mutex_unlock(&spa103_render.lock);
-        return SPA103_RENDER_FRAME_CONSUMED;
+        return SPA103_RENDER_FRAME_DROPPED_FLUSH;
     }
     if (!spa_apap_lifecycle_playing(&spa103_render.lifecycle)) {
         pthread_mutex_unlock(&spa103_render.lock);
@@ -4311,7 +4302,7 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
             if (spa103_render_packet_flushed_locked(fromQueue, startLifecycleEpoch,
                                                     packetSequence, packetRTP)) {
                 pthread_mutex_unlock(&spa103_render.lock);
-                return SPA103_RENDER_FRAME_CONSUMED;
+                return SPA103_RENDER_FRAME_DROPPED_FLUSH;
             }
             pthread_mutex_unlock(&spa103_render.lock);
             return SPA103_RENDER_FRAME_RETRY;
@@ -4322,7 +4313,7 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
                                                 packetSequence, packetRTP)) {
             pthread_mutex_unlock(&spa103_render.lock);
             free(cookie);
-            return SPA103_RENDER_FRAME_CONSUMED;
+            return SPA103_RENDER_FRAME_DROPPED_FLUSH;
         }
         if (!spa_apap_lifecycle_playing(&spa103_render.lifecycle)) {
             pthread_mutex_unlock(&spa103_render.lock);
@@ -5017,7 +5008,8 @@ static int spa103_render_frame(const uint8_t *packet, size_t length)
  * rate=1 playback keeps the direct single-auth path. */
 static int spa103_queue_frame_since(const uint8_t *packet, size_t length,
                                     uint8_t *plaintext, size_t plaintextCapacity,
-                                    int haveStartEpoch, uint32_t startEpoch)
+                                    int haveStartEpoch, uint32_t startEpoch,
+                                    int *droppedByFlushOut)
 {
     uint8_t key[SPA_APAP_KEY_SIZE];
     spa_apap_extension_t ext;
@@ -5027,6 +5019,7 @@ static int spa103_queue_frame_since(const uint8_t *packet, size_t length,
     uint64_t anomalyCount = 0, discarded = 0;
     int openStage = 0, isApap = 1, result, crossed = 0;
 
+    if (droppedByFlushOut) *droppedByFlushOut = 0;
     if (!packet || !length || !plaintext) return 0;
     pthread_mutex_lock(&spa103_render.lock);
     isApap = spa103_render.packetFormatAPAP;
@@ -5087,7 +5080,10 @@ static int spa103_queue_frame_since(const uint8_t *packet, size_t length,
                     (unsigned)sequence, (unsigned)rtp,
                     (unsigned long long)discarded);
     }
-    if (result == SPA_APAP_ENQUEUE_DROPPED_FLUSH) return 1;
+    if (result == SPA_APAP_ENQUEUE_DROPPED_FLUSH) {
+        if (droppedByFlushOut) *droppedByFlushOut = 1;
+        return 1;
+    }
     if (result == SPA_APAP_ENQUEUE_FULL || result == SPA_APAP_ENQUEUE_NO_MEMORY) {
         LOG_ERROR(LOG_MODULE,
                   "buffer103: compressed queue rejected authenticated seq=%u "
@@ -5151,11 +5147,13 @@ static int spa103_render_drain_one_queued(void)
 
 static int spa103_receive_frame(const uint8_t *packet, size_t length,
                                 uint8_t *queuePlaintext,
-                                size_t queuePlaintextCapacity)
+                                size_t queuePlaintextCapacity,
+                                int *droppedByFlushOut)
 {
     int shouldQueue, result;
     uint32_t startEpoch;
 
+    if (droppedByFlushOut) *droppedByFlushOut = 0;
     pthread_mutex_lock(&spa103_render.lock);
     startEpoch = spa103_render.lifecycle.flush_epoch;
     shouldQueue = !spa_apap_lifecycle_playing(&spa103_render.lifecycle) ||
@@ -5164,33 +5162,16 @@ static int spa103_receive_frame(const uint8_t *packet, size_t length,
     pthread_mutex_unlock(&spa103_render.lock);
     if (shouldQueue)
         return spa103_queue_frame_since(packet, length, queuePlaintext,
-                                        queuePlaintextCapacity, 1, startEpoch);
+                                        queuePlaintextCapacity, 1, startEpoch,
+                                        droppedByFlushOut);
     result = spa103_render_frame_ex(packet, length, 0, 1, startEpoch);
     if (result == SPA103_RENDER_FRAME_RETRY)
         return spa103_queue_frame_since(packet, length, queuePlaintext,
-                                        queuePlaintextCapacity, 1, startEpoch);
+                                        queuePlaintextCapacity, 1, startEpoch,
+                                        droppedByFlushOut);
+    if (result == SPA103_RENDER_FRAME_DROPPED_FLUSH && droppedByFlushOut)
+        *droppedByFlushOut = 1;
     return 1;
-}
-
-/* 1 while the producer should pace itself: nothing is draining the ring, or it is already at its
- * decode target (high water once primed; primeTarget while priming).  When decoding is off this is
- * always true, which reproduces the capture-only build's unconditional one-packet-per-frame-period
- * sleep exactly. */
-static int spa103_render_backpressure(void)
-{
-    size_t primeTarget;
-    int paced;
-
-    pthread_mutex_lock(&spa103_render.lock);
-    primeTarget = spa103_render.primeTargetFrames;
-    if (!primeTarget) primeTarget = spa103_prime_frames();
-    paced = spa103_render.state != SPA_103_RENDER_RUNNING ||
-            !spa_apap_lifecycle_playing(&spa103_render.lifecycle) ||
-            !spa_pcm_queue_should_decode(spa103_render.fill,
-                                         spa103_high_frames(), primeTarget,
-                                         spa103_render.primed);
-    pthread_mutex_unlock(&spa103_render.lock);
-    return paced;
 }
 
 /* Caller holds spa103_render.lock.  The cold start and an explicit seek/item
@@ -5204,6 +5185,45 @@ static void spa103_render_maybe_prime_locked(void)
     if (!spa103_render.primed &&
         spa_pcm_prime_ready(spa103_render.fill, target))
         spa103_render.primed = 1;
+}
+
+/* 1 while the non-detached receiver may read another APAP packet from TCP.
+ * When actively decoding into the PCM ring (state == RUNNING && playing), stop
+ * reading at the same high-water / prime ceiling as detached playback so stock
+ * QSA backpressures TCP instead of decoding ahead into a full ring (which
+ * overwrote head whenever a bounded FLUSHBUFFERED kept flush_pending==1 or QSA
+ * paused/preempted). */
+static int spa103_render_stock_should_read(void)
+{
+    size_t primeTarget;
+    int shouldRead;
+
+    pthread_mutex_lock(&spa103_render.lock);
+    spa103_render_maybe_prime_locked();
+    primeTarget = spa103_render.primeTargetFrames;
+    if (!primeTarget) primeTarget = spa103_prime_frames();
+    shouldRead = spa_pcm_stock_should_read_source(
+        spa103_render.state == SPA_103_RENDER_RUNNING,
+        spa_apap_lifecycle_playing(&spa103_render.lifecycle),
+        spa103_render.fill, spa103_high_frames(), primeTarget,
+        spa103_render.primed);
+    pthread_mutex_unlock(&spa103_render.lock);
+    return shouldRead;
+}
+
+/* 1 while the non-detached receiver is NOT gated by the decoded ring high-water
+ * mark (paused compressed-queue ingestion or non-running capture/probe/waiting)
+ * and therefore needs fallback per-packet sleep pacing unless this specific
+ * record was dropped by FLUSHBUFFERED. */
+static int spa103_render_fallback_pace(void)
+{
+    int pace;
+
+    pthread_mutex_lock(&spa103_render.lock);
+    pace = spa103_render.state != SPA_103_RENDER_RUNNING ||
+           !spa_apap_lifecycle_playing(&spa103_render.lifecycle);
+    pthread_mutex_unlock(&spa103_render.lock);
+    return pace;
 }
 
 /* The type-103 SETUP stream descriptor's `shk`: 32 raw bytes of CFData, the ChaCha20-Poly1305
@@ -11367,6 +11387,17 @@ static void *spa103_thread_main(void *opaque)
                     spa103_pump_idle_wait();
                 continue;
             }
+            if (!detached && !spa103_render_stock_should_read()) {
+                /* Stock QSA (or a temporarily preempted/cold route) owns
+                 * playback and the decoded ring is already at high water.
+                 * Apply TCP backpressure instead of decoding ahead into a full
+                 * ring, retry cold bootstrap, and yield briefly so a prefix
+                 * FLUSH, detached handoff, or stock drain resumes reads within
+                 * ~1 ms. */
+                (void)spa_pcm_sink_bootstrap_buffered();
+                spa103_pump_idle_wait();
+                continue;
+            }
             pollTimeoutMs = spa_pcm_pump_poll_timeout_ms(
                 detached, pumpPending, SPA_PCM_SINK_PERIOD_FRAMES, 100);
         }
@@ -11436,6 +11467,7 @@ static void *spa103_thread_main(void *opaque)
 
                     {
                         struct timespec pace = { 0, SPA_103_APAP_FRAME_NS };
+                        int droppedByFlush = 0;
                         apapFrames++;
 
 #if ENABLE_STATE_TRACE
@@ -11462,7 +11494,8 @@ static void *spa103_thread_main(void *opaque)
                         if (frame && frameLength) {
                             if (spa103_receive_frame(
                                     frame, frameLength, queuePlaintext,
-                                    SPA_103_APAP_MAX_FRAME) < 0) {
+                                    SPA_103_APAP_MAX_FRAME,
+                                    &droppedByFlush) < 0) {
                                 framingFailed = 1;
                                 break;
                             }
@@ -11479,19 +11512,19 @@ static void *spa103_thread_main(void *opaque)
                         }
 #endif
 
-                        /* Apple's buffered hose queues 32 packages and then suspends network
-                         * reads until playback consumes one.  Real consumption is the
-                         * backpressure now: spa103_render_backpressure() is false only while a
-                         * sink is actually draining the decoded ring, so with decoding off or
-                         * unconsumed this is the same unconditional one-package-per-1024/48k
-                         * pace the capture-only build used, and the receiver still never
-                         * advertises 21 MB and swallows a hundred seconds of audio in four and a
-                         * half. */
+                        /* Active running playback is already backpressured at
+                         * the top of the loop by the decoded ring high-water
+                         * gate (both detached and stock-owned).  Keep the
+                         * per-packet sleep only for fallback states (paused
+                         * compressed-queue ingestion or capture/probe without a
+                         * running decoder), and bypass it only when THIS exact
+                         * packet was discarded by FLUSHBUFFERED -- never merely
+                         * because a future bounded flush window is pending. */
                         if (apapFrames >= SPA_103_APAP_PREFILL_FRAMES &&
                             spa_pcm_source_should_pace(
-                                spa103_render_backpressure(),
+                                spa103_render_fallback_pace(),
                                 spa_pcm_sink_detached_pending(0),
-                                spa103_render_flush_pending())) {
+                                droppedByFlush)) {
                             while (nanosleep(&pace, &pace) != 0 && errno == EINTR) {}
                         }
                     }

@@ -3706,6 +3706,256 @@ static void step1_bounded_flush_cursor_and_qsa_cut_tests(void)
     puts("audio_interposer_test: step1 bounded flush, delay/NONE cursor, H availability and QSA cut PASS");
 }
 
+static int fake_stock_codec_create(const uint8_t *cookie, size_t cookieLength,
+                                   spa_apac_decoder_t **out, uint32_t *ch,
+                                   uint32_t *frameLen, uint32_t *sr)
+{
+    static int dummy;
+    (void)cookie; (void)cookieLength;
+    *out = (spa_apac_decoder_t *)&dummy;
+    if (ch) *ch = 2u;
+    if (frameLen) *frameLen = SPA_103_RENDER_FRAMES;
+    if (sr) *sr = SPA_SR;
+    return SPA_APAC_OK;
+}
+
+static int fake_stock_codec_decode_f32(spa_apac_decoder_t *dec,
+                                       const uint8_t *packet, size_t length,
+                                       float *out, size_t outCap,
+                                       uint32_t *framesOut)
+{
+    size_t i, samples = SPA_103_RENDER_FRAMES * 2u;
+    (void)dec; (void)packet; (void)length;
+    assert(samples <= outCap);
+    for (i = 0; i < samples; i++) out[i] = 0.25f;
+    *framesOut = SPA_103_RENDER_FRAMES;
+    return SPA_APAC_OK;
+}
+
+static int fake_stock_codec_get_info(const spa_apac_decoder_t *dec,
+                                     spa_apac_stream_info_t *info)
+{
+    (void)dec;
+    memset(info, 0, sizeof(*info));
+    info->channels = 2u;
+    info->frameLength = SPA_103_RENDER_FRAMES;
+    info->sampleRate = SPA_SR;
+    return SPA_APAC_OK;
+}
+
+static void fake_stock_codec_noop(spa_apac_decoder_t *dec) { (void)dec; }
+
+static size_t seal_test_apap_packet(const uint8_t key[SPA_APAP_KEY_SIZE],
+                                    uint8_t *out, uint32_t seq, uint32_t rtp,
+                                    const uint8_t *audio, size_t audioLen)
+{
+    uint8_t hdr[SPA_APAP_HEADER_SIZE];
+    uint8_t nonce[SPA_APAP_NONCE_SIZE];
+    uint8_t polyKey[64], zeros[64], mac[256];
+    uint8_t *body = out + SPA_APAP_HEADER_SIZE;
+    size_t macAt = 0, pad, i;
+
+    memset(hdr, 0, sizeof(hdr));
+    for (i = 0; i < 8u; i++)
+        hdr[i] = (uint8_t)((uint64_t)rtp >> (56u - 8u * i));
+    hdr[8] = (uint8_t)(SPA_SR >> 24);
+    hdr[9] = (uint8_t)(SPA_SR >> 16);
+    hdr[10] = (uint8_t)(SPA_SR >> 8);
+    hdr[11] = (uint8_t)SPA_SR;
+    hdr[12] = (uint8_t)(seq >> 16);
+    hdr[13] = (uint8_t)(seq >> 8);
+    hdr[14] = (uint8_t)seq;
+    for (i = 0; i < sizeof(nonce); i++)
+        nonce[i] = (uint8_t)(0x40u + i + (seq & 0xffu));
+
+    memset(zeros, 0, sizeof(zeros));
+    spa_chacha20_xor(key, nonce, 0, zeros, sizeof(zeros), polyKey);
+    spa_chacha20_xor(key, nonce, 1, audio, audioLen, body);
+
+    memcpy(mac + macAt, hdr + 4, 8u); macAt += 8u;
+    memset(mac + macAt, 0, 8u); macAt += 8u;
+    memcpy(mac + macAt, body, audioLen); macAt += audioLen;
+    pad = audioLen & 15u;
+    if (pad) { memset(mac + macAt, 0, 16u - pad); macAt += 16u - pad; }
+    for (i = 0; i < 8u; i++) mac[macAt + i] = (uint8_t)((uint64_t)8u >> (8u * i));
+    for (i = 0; i < 8u; i++) mac[macAt + 8u + i] = (uint8_t)((uint64_t)audioLen >> (8u * i));
+    macAt += 16u;
+    spa_poly1305_mac(polyKey, mac, macAt, body + audioLen);
+    memcpy(body + audioLen + SPA_APAP_TAG_SIZE, nonce, sizeof(nonce));
+    memcpy(out, hdr, sizeof(hdr));
+    return SPA_APAP_HEADER_SIZE + audioLen + SPA_APAP_OVERHEAD;
+}
+
+static void stock_bounded_flush_backpressure_tests(void)
+{
+    static const spa_apac_codec_api_t fakeCodec = {
+        sizeof(spa_apac_codec_api_t), SPA_APAC_CODEC_ABI_VERSION,
+        fake_stock_codec_create, NULL, fake_stock_codec_decode_f32,
+        fake_stock_codec_noop, fake_stock_codec_noop, fake_stock_codec_get_info
+    };
+    static const uint8_t kKey[SPA_APAP_KEY_SIZE] = {
+        1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
+        17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+    };
+    static const uint8_t kAudio[16] = { 0x21, 0x00, 0x49, 0x90, 0x02, 0x19, 0x00, 0x23,
+                                        0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    static int dummyDec;
+    const size_t cap = spa103_ring_frames();
+    const size_t high = spa103_high_frames();
+    const size_t P = SPA_PCM_SINK_PERIOD_FRAMES;
+    uint8_t pkt[SPA_APAP_HEADER_SIZE + sizeof(kAudio) + SPA_APAP_OVERHEAD];
+    uint8_t qPlain[256];
+    int32_t *fillBuf = calloc(high * 6u, sizeof(int32_t));
+    int32_t *out = calloc(P * 6u, sizeof(int32_t));
+    spa_apap_flush_range_t range;
+    size_t pktLen;
+    int droppedByFlush = -1;
+
+    assert(fillBuf && out && cap > high + SPA_103_RENDER_FRAMES);
+    set_generation_fixture(960, 960, &request_object, 1);
+    pthread_mutex_lock(&spa103_lock);
+    memcpy(spa103_receiver.shk, kKey, sizeof(kKey));
+    spa103_receiver.packetFormatAPAP = 1;
+    pthread_mutex_unlock(&spa103_lock);
+
+    pthread_mutex_lock(&spa103_render.lock);
+    spa103_render.state = SPA_103_RENDER_RUNNING;
+    spa103_render.packetFormatAPAP = 1;
+    spa103_render.outputChannels = 6u;
+    spa103_render.decoderChannels = 2u;
+    spa103_render.sourceChannels = 2u;
+    spa103_render.sampleRate = SPA_SR;
+    spa103_render.decodedPcmKind = SPA_DECODED_PCM_STEREO;
+    spa103_render.codec = &fakeCodec;
+    spa103_render.decoder = (spa_apac_decoder_t *)&dummyDec;
+    spa103_render.cookieGeneration = spa103_receiver.cookieGeneration;
+    spa103_render.haveCookieId = 0;
+    spa103_render.sessionDelayFrames = 0u;
+    spa103_render.ring = calloc(cap * 6u, sizeof(int32_t));
+    spa103_render.ringSequence = calloc(cap, sizeof(uint32_t));
+    spa103_render.ringRTP = calloc(cap, sizeof(uint32_t));
+    spa103_render.ringSampleOffset = calloc(cap, sizeof(uint32_t));
+    spa103_render.ringMediaValid = calloc(cap, sizeof(uint8_t));
+    assert(spa103_render.ring && spa103_render.ringSequence && spa103_render.ringRTP &&
+           spa103_render.ringSampleOffset && spa103_render.ringMediaValid);
+    spa103_render.head = 0;
+    spa103_render.fill = 0;
+    spa103_render.reservedReadFrames = 0;
+    spa103_render.primed = 1;
+    spa103_render.primeTargetFrames = spa103_prime_frames();
+    spa103_render.dropped = 0;
+    spa103_render.haveLastSequence = 0;
+    spa103_render.upmixResetPending = 0;
+    spa_apap_lifecycle_init(&spa103_render.lifecycle, 256u * 1024u);
+    spa_apap_lifecycle_set_rate(&spa103_render.lifecycle, 1);
+    spa103_ring_push_locked(fillBuf, high, 5069999u, 3556277432u);
+    pthread_mutex_unlock(&spa103_render.lock);
+
+    /* Install a future bounded FLUSHBUFFERED (+37.4s .. +67.4s ahead, exact SQ5 log pattern). */
+    memset(&range, 0, sizeof(range));
+    range.have_from_sequence = 1; range.from_sequence = 5070782u;
+    range.have_until_sequence = 1; range.until_sequence = 5072190u;
+    range.have_from_rtp = 1; range.from_rtp = 3558072068u;
+    range.have_until_rtp = 1; range.until_rtp = 3559514296u;
+    assert(spa103_render_flush(960u, &range) == 1);
+    assert(spa103_render.lifecycle.flush_pending == 1);
+    assert(spa103_render.fill == high);
+
+    /* Even with flush_pending==1, stock-owned receiver MUST stop reading at high water
+     * instead of unpaced decoding into a full ring (which fast-forwarded the current song). */
+    assert(spa103_render_stock_should_read() == 0);
+    assert(spa103_render_fallback_pace() == 0);
+
+    /* Stock QSA drains one 768-frame period -> fill drops below high water -> read opens. */
+    assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+    assert(spa_buffered_pcm_commit(P, 6u) == P);
+    assert(spa103_render_stock_should_read() == 1);
+
+    /* Playable packet of current song BEFORE fromSeq: decoded cleanly, droppedByFlush==0,
+     * zero ring drops, and high-water gate closes immediately again. */
+    pktLen = seal_test_apap_packet(kKey, pkt, 5070000u, 3556278456u, kAudio, sizeof(kAudio));
+    assert(spa103_receive_frame(pkt, pktLen, qPlain, sizeof(qPlain), &droppedByFlush) == 1);
+    assert(droppedByFlush == 0);
+    assert(spa103_render.dropped == 0);
+    assert(spa103_render.fill == high - P + SPA_103_RENDER_FRAMES);
+    assert(spa103_render_stock_should_read() == 0);
+
+    /* Drain two periods so fill < high, then hit fromSeq..untilSeq: packet IS dropped by flush
+     * (droppedByFlush==1), fill does not grow, and read stays open for wire-speed flush drain. */
+    assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+    assert(spa_buffered_pcm_commit(P, 6u) == P);
+    assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+    assert(spa_buffered_pcm_commit(P, 6u) == P);
+    {
+        size_t fillBefore = spa103_render.fill;
+        assert(fillBefore < high);
+        pktLen = seal_test_apap_packet(kKey, pkt, 5070782u, 3558072068u, kAudio, sizeof(kAudio));
+        assert(spa103_receive_frame(pkt, pktLen, qPlain, sizeof(qPlain), &droppedByFlush) == 1);
+        assert(droppedByFlush == 1);
+        assert(spa103_render.fill == fillBefore);
+        assert(spa103_render_stock_should_read() == 1);
+    }
+
+    /* Next song packet AFTER untilSeq clears pending flush and decodes cleanly (droppedByFlush==0). */
+    pktLen = seal_test_apap_packet(kKey, pkt, 5072191u, 3385882191u, kAudio, sizeof(kAudio));
+    assert(spa103_receive_frame(pkt, pktLen, qPlain, sizeof(qPlain), &droppedByFlush) == 1);
+    assert(droppedByFlush == 0);
+    assert(spa103_render.lifecycle.flush_pending == 0);
+    assert(spa103_render.dropped == 0);
+
+    /* Paused (rate=0) with a bounded flush: pre-range packet is queued with droppedByFlush==0
+     * (keeps fallback pacing), in-range packet is dropped with droppedByFlush==1 (wire-speed). */
+    assert(spa103_render_set_rate(960u, 0) == 1);
+    assert(spa103_render_stock_should_read() == 1);
+    assert(spa103_render_fallback_pace() == 1);
+    memset(&range, 0, sizeof(range));
+    range.have_from_sequence = 1; range.from_sequence = 5072200u;
+    range.have_until_sequence = 1; range.until_sequence = 5072210u;
+    assert(spa103_render_flush(960u, &range) == 1);
+    pktLen = seal_test_apap_packet(kKey, pkt, 5072195u, 3385886287u, kAudio, sizeof(kAudio));
+    assert(spa103_receive_frame(pkt, pktLen, qPlain, sizeof(qPlain), &droppedByFlush) == 1);
+    assert(droppedByFlush == 0);
+    assert(spa_pcm_source_should_pace(spa103_render_fallback_pace(), 0, droppedByFlush) == 1);
+    pktLen = seal_test_apap_packet(kKey, pkt, 5072200u, 3385891407u, kAudio, sizeof(kAudio));
+    assert(spa103_receive_frame(pkt, pktLen, qPlain, sizeof(qPlain), &droppedByFlush) == 1);
+    assert(droppedByFlush == 1);
+    assert(spa_pcm_source_should_pace(spa103_render_fallback_pace(), 0, droppedByFlush) == 0);
+
+    /* Prefix-reset while playing clears ring -> stock read gate immediately opens for flush drain. */
+    assert(spa103_render_set_rate(960u, 1) == 1);
+    memset(&range, 0, sizeof(range));
+    range.have_until_sequence = 1; range.until_sequence = 5072250u;
+    assert(spa103_render_flush(960u, &range) == 1);
+    assert(spa103_render.fill == 0 && spa103_render.primed == 0);
+    assert(spa103_render_stock_should_read() == 1);
+    pktLen = seal_test_apap_packet(kKey, pkt, 5072240u, 3385932367u, kAudio, sizeof(kAudio));
+    assert(spa103_receive_frame(pkt, pktLen, qPlain, sizeof(qPlain), &droppedByFlush) == 1);
+    assert(droppedByFlush == 1);
+
+    /* Cleanup */
+    pthread_mutex_lock(&spa103_lock);
+    spa103_receiver.session = NULL;
+    spa103_receiver.generation = 0;
+    spa103_receiver.sequence = 0;
+    spa103_receiver.packetFormatAPAP = 0;
+    memset(spa103_receiver.shk, 0, sizeof(spa103_receiver.shk));
+    pthread_mutex_unlock(&spa103_lock);
+    spa_apap_lifecycle_dispose(&spa103_render.lifecycle);
+    free(spa103_render.ring); spa103_render.ring = NULL;
+    free(spa103_render.ringSequence); spa103_render.ringSequence = NULL;
+    free(spa103_render.ringRTP); spa103_render.ringRTP = NULL;
+    free(spa103_render.ringSampleOffset); spa103_render.ringSampleOffset = NULL;
+    free(spa103_render.ringMediaValid); spa103_render.ringMediaValid = NULL;
+    spa103_render.decoder = NULL;
+    spa103_render.codec = NULL;
+    spa103_render.generation = 0;
+    spa103_render.state = 0;
+    spa103_render.packetFormatAPAP = 0;
+    spa103_qsa_spans_reset_locked();
+    free(fillBuf); free(out);
+    puts("audio_interposer_test: stock bounded-flush backpressure & per-packet flush drop PASS");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "mic-gain")) {
@@ -3791,6 +4041,7 @@ int main(int argc, char **argv)
     hmi_ack_sync_tests();
     type103_wire_protocol_tests();
     step1_bounded_flush_cursor_and_qsa_cut_tests();
+    stock_bounded_flush_backpressure_tests();
     free(spa_pcm_sink.scratch);
     spa_pcm_sink.scratch = NULL; spa_pcm_sink.scratchBytes = 0;
     free(image_base);

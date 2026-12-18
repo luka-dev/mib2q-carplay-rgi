@@ -128,17 +128,35 @@ static inline int spa_pcm_pump_poll_timeout_ms(int detached,
     return detached && period && available >= period ? 0 : source_wait_ms;
 }
 
-/* Stock-owned playback normally paces a backpressured APAP source at the
- * codec frame duration.  During FLUSHBUFFERED that would make the receiver
- * discard an already-queued stale item in real time: every 1024 old frames
- * would cost another 21.33 ms, and repeated seeks would move the boundary
- * faster than it is reached.  Flush draining is the one safe exception because
- * none of those authenticated records can be rendered. */
+/* Stock-owned playback drains the decoded ring on another thread.  While the
+ * buffered renderer is actively decoding into that ring, stop reading TCP at
+ * the same high-water / prime limit that detached playback enforces; never
+ * decode ahead into a full ring (e.g. while a future bounded FLUSHBUFFERED
+ * window is pending or QSA is temporarily stalled/preempted).  Paused
+ * (rate=0) and non-running probe/waiting states still read into the
+ * compressed queue or fallback-paced capture path. */
+static inline int spa_pcm_stock_should_read_source(int running,
+                                                   int playing,
+                                                   size_t available,
+                                                   size_t high_water,
+                                                   size_t prime_target,
+                                                   int primed)
+{
+    if (!running || !playing) return 1;
+    return spa_pcm_queue_should_decode(available, high_water,
+                                       prime_target, primed);
+}
+
+/* Fallback pacing for non-detached states that are not gated by the decoded
+ * ring high-water mark (paused compressed-queue ingestion or non-running
+ * capture/probe).  Only packets actually discarded by a FLUSHBUFFERED window
+ * bypass pacing; a future bounded flush window must never disable pacing for
+ * playable packets preceding it. */
 static inline int spa_pcm_source_should_pace(int backpressure,
                                              int detached,
-                                             int flush_pending)
+                                             int dropped_by_flush)
 {
-    return backpressure && !detached && !flush_pending;
+    return backpressure && !detached && !dropped_by_flush;
 }
 
 enum spa_pcm_period_source {
