@@ -39,8 +39,15 @@ change alone does not switch scenes, move cards or restart the stream.
 If command construction or queue admission fails, the next configuration
 snapshot (even unchanged) or the existing one-second bus tick retries the
 latest choice for that live stream. Queue admission ends the retry; a phone
-rejection does not start one. Each valid drawer selection also attempts to
-save the preference, so reselecting it can recover from a storage error.
+rejection does not start one.
+
+Java serializes style selection with boot loading and publication of the
+settings snapshot. If a save fails, the live choice takes precedence over the
+older stored value on reload. Java retries only the storage write
+after one second, doubling the delay up to one minute until the write succeeds
+or a new selection supersedes it. This does not require another drawer action:
+the stock handler can answer an unchanged color with its last Status without
+calling the setter again.
 
 The phone app draws the map. There is no verified cross-app command for satellite
 or traffic layers. A menu Status confirms the selected policy, not the app's rendering.

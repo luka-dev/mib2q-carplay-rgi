@@ -16,6 +16,9 @@ import java.net.Socket;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 /** Verifies socket-based settings delivery (zero /tmp/carplay_settings files):
  *  1) CarplayBus.sendStickyBinary replays CMD_UPMIX/CMD_SPATIAL/CMD_ALT_CFG on every hook connect.
@@ -62,13 +65,21 @@ public final class CarPlaySettingsSocketTest {
     private static void testClusterStyle() throws Exception {
         Map<Integer,Integer> saved = new HashMap<>();
         int[] lightWrites = {0};
+        CountDownLatch readingStyle = new CountDownLatch(1), resumeLoad = new CountDownLatch(1);
         saved.put(1003, 1);
         saved.put(1004, 0);
         ClassLoader loader = CarPlaySettingsSocketTest.class.getClassLoader();
         IStorageAccess storage = (IStorageAccess)Proxy.newProxyInstance(loader, new Class[]{IStorageAccess.class},
             (o, m, a) -> {
                 check(a[0].equals(1009), "wrong settings namespace");
-                if (m.getName().equals("getInt")) return saved.getOrDefault(a[1], (Integer)a[2]);
+                if (m.getName().equals("getInt")) {
+                    int value = saved.getOrDefault(a[1], (Integer)a[2]);
+                    if (a[1].equals(1035)) {
+                        readingStyle.countDown();
+                        resumeLoad.await(10, TimeUnit.SECONDS);
+                    }
+                    return value;
+                }
                 if (m.getName().equals("setInt")) {
                     check(a[1].equals(1035), "overwrote another setting");
                     if (a[2].equals(1) && ++lightWrites[0] == 1) throw new IllegalStateException("storage offline");
@@ -85,15 +96,39 @@ public final class CarPlaySettingsSocketTest {
         }));
         Method load = CarPlaySettingsUi.class.getDeclaredMethod("loadAltConfig");
         load.setAccessible(true);
+
+        // Pause boot after storage has captured Auto, then select Dark before the read returns.
+        FutureTask<Object> boot = new FutureTask<>(() -> load.invoke(null));
+        Thread select = new Thread(() -> CarPlaySettingsUi.selectAltStyle(2));
+        new Thread(boot).start();
+        try {
+            check(readingStyle.await(3, TimeUnit.SECONDS), "boot never read style");
+            select.start();
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (select.getState() != Thread.State.BLOCKED && System.nanoTime() < end) Thread.sleep(1);
+            check(select.getState() == Thread.State.BLOCKED, "selection did not overlap boot");
+        } finally {
+            resumeLoad.countDown();
+        }
+        boot.get(3, TimeUnit.SECONDS);
+        select.join(3000);
+        check(!select.isAlive() && saved.get(1035) == 2 && CarPlaySettingsUi.getAltStyle() == 2
+            && altConfig()[3] == 2, "boot overwrote the selected Dark style or its snapshot");
+
+        saved.remove(1035);
         load.invoke(null);
         CarPlaySettingsUi.sendAltConfigToHook();
         check(Arrays.equals(altConfig(), new byte[]{1, 1, 0, 0}), "missing preference is Automatic");
         CarPlaySettingsUi.selectAltStyle(2);
         check(saved.get(1035) == 2 && Arrays.equals(altConfig(), new byte[]{1, 1, 0, 2}), "save Dark");
-        CarPlaySettingsUi.selectAltStyle(1);
-        check(saved.get(1035) == 2 && altConfig()[3] == 1, "storage error lost live Light choice");
-        CarPlaySettingsUi.selectAltStyle(1);
-        check(lightWrites[0] == 2 && saved.get(1035) == 1, "reselecting Light did not retry storage");
+        synchronized (CarPlaySettingsUi.class) {
+            CarPlaySettingsUi.selectAltStyle(1);
+            check(saved.get(1035) == 2 && altConfig()[3] == 1, "storage error lost live Light choice");
+            load.invoke(null);
+            check(CarPlaySettingsUi.getAltStyle() == 1, "reload discarded unsaved Light");
+            CarPlaySettingsUi.selectAltStyle(1);
+            check(lightWrites[0] == 2 && saved.get(1035) == 1, "reselecting Light did not retry storage");
+        }
         load.invoke(null);
         check(CarPlaySettingsUi.getAltStyle() == 1, "failed to restore Light after retry");
         saved.put(1035, 9);

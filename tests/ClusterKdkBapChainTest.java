@@ -9,6 +9,7 @@ import de.audi.app.combi.bap.app.navi.BAPIndicationHandlerNavi;
 import de.audi.app.combi.bap.app.navi.CombiModuleNavi;
 import de.audi.app.navi.evo.map.MapManagerEvo;
 import de.audi.atip.base.IFrameworkAccess;
+import de.audi.atip.storage.IStorageAccess;
 import de.audi.tghu.navi.app.NavigationEnv;
 import de.audi.tghu.navi.app.cluster.AltScreenCombiBAPListener;
 import de.audi.tghu.navi.app.cluster.ClusterService;
@@ -22,6 +23,8 @@ import de.audi.tghu.fwhmi.IDisplayManagerKombiControl;
 import de.vw.mib.bap.generated.navsd.serializer.*;
 import de.vw.mib.bap.requests.StatusProperty;
 import java.lang.reflect.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import sun.misc.Unsafe;
 
 /** Real patched listener -> stock MU1316 super -> real RG gate -> Status sink.
@@ -119,15 +122,7 @@ public final class ClusterKdkBapChainTest {
             && v.supportedSupplementaryMapViews._1BoxSupported, "CarPlay advertised Audi layers");
 
         // No native MapManager is installed: neither selection may reach its setters.
-        ClusterKdkSyncTest.field("navActive", Boolean.FALSE);
-        menu.color(module.color, 0);
-        ClusterKdkSyncTest.check(CarPlaySettingsUi.getAltStyle() == 1, "Day did not request Light");
-        menu.color(module.color, 0);
-        menu.color(module.color, 1);
-        ClusterKdkSyncTest.check(CarPlaySettingsUi.getAltStyle() == 2, "Night did not request Dark");
-        ClusterKdkSyncTest.field("navActive", Boolean.TRUE);
-        menu.color(module.color, 2);
-        ClusterKdkSyncTest.check(CarPlaySettingsUi.getAltStyle() == 0, "Auto did not clear the override");
+        clusterColors(menu, module.color);
         menu.view(module.view, 1, 0);
         menu.view(module.view, 2, 1);
         menu.view(module.view, 0, 1);
@@ -146,6 +141,48 @@ public final class ClusterKdkBapChainTest {
             && v.mapView == 2 && v.supplementaryMapView == 1 && v.supportedMapViews.trafficMapIsSupported
             && !v.supportedMapViews.googleEarthMapIsSupported, "latest native map options not restored");
         stockColors(u, menu, module.color);
+    }
+
+    static void clusterColors(Menu menu, Property color) throws Exception {
+        int[] saved = {-1}, lightWrites = {0};
+        CountDownLatch savedLight = new CountDownLatch(1);
+        ClassLoader loader = ClusterKdkBapChainTest.class.getClassLoader();
+        Object storage = Proxy.newProxyInstance(loader, new Class[]{IStorageAccess.class}, (o, m, a) -> {
+            if (!m.getName().equals("setInt") || !a[0].equals(1009) || !a[1].equals(1035))
+                throw new AssertionError(m.getName());
+            if (a[2].equals(1) && ++lightWrites[0] == 1) throw new IllegalStateException("storage offline");
+            saved[0] = (Integer)a[2];
+            if (saved[0] == 1) savedLight.countDown();
+            return null;
+        });
+        Field fw = CarPlaySettingsUi.class.getDeclaredField("fw");
+        fw.setAccessible(true);
+        Object previous = fw.get(null);
+        fw.set(null, Proxy.newProxyInstance(loader, new Class[]{IFrameworkAccess.class}, (o, m, a) -> {
+            if (m.getName().equals("getStorageMgr")) return storage;
+            throw new AssertionError(m.getName());
+        }));
+        try {
+            ClusterKdkSyncTest.field("navActive", Boolean.FALSE);
+            menu.color(color, 1);
+            ClusterKdkSyncTest.check(CarPlaySettingsUi.getAltStyle() == 2 && saved[0] == 2, "Night did not save Dark");
+            int replies;
+            synchronized (CarPlaySettingsUi.class) {
+                menu.color(color, 0);
+                menu.color(color, 0); // The stock handler resends Status without calling setMapColor.
+                ClusterKdkSyncTest.check(CarPlaySettingsUi.getAltStyle() == 1 && saved[0] == 2
+                    && lightWrites[0] == 1, "expected live Light with one failed write");
+                replies = color.replies;
+            }
+            ClusterKdkSyncTest.check(savedLight.await(4, TimeUnit.SECONDS), "unchanged menu color never persisted");
+            ClusterKdkSyncTest.check(lightWrites[0] == 2 && saved[0] == 1 && color.replies == replies,
+                "save retry changed the BAP reply or stored the wrong style");
+            ClusterKdkSyncTest.field("navActive", Boolean.TRUE);
+            menu.color(color, 2);
+            ClusterKdkSyncTest.check(CarPlaySettingsUi.getAltStyle() == 0 && saved[0] == 0, "Auto did not clear the override");
+        } finally {
+            fw.set(null, previous);
+        }
     }
 
     static void stockColors(Unsafe u, Menu menu, Property color) throws Exception {

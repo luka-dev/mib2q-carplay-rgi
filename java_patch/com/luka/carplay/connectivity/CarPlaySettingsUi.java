@@ -66,6 +66,8 @@ import de.esolutions.hmi.widgets.audi.evo.widgets.menu.MultiLineMenuItemControll
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.util.List;
+import java.util.Timer;
+import java.util.TimerTask;
 
 public final class CarPlaySettingsUi {
     private static final String TAG = "CarPlaySettings";
@@ -449,6 +451,7 @@ public final class CarPlaySettingsUi {
     private static volatile int currentAltUrl          = ALT_URL_DEFAULT;
     private static volatile int currentAltLayout       = ALT_LAYOUT_DEFAULT;
     private static volatile int currentAltStyle        = ALT_STYLE_AUTO;
+    private static Timer altStyleSaveRetry; // Non-null while the live choice supersedes storage.
     private static volatile int currentRgiEnabled      = RGI_ENABLED_DEFAULT;
     private static volatile int currentRgiFar          = RGI_FAR_DEFAULT;
     private static volatile int currentRgiFarTiming    = RGI_FAR_TIMING_DEFAULT;
@@ -697,7 +700,8 @@ public final class CarPlaySettingsUi {
         currentAltScreen = readBounded(KEY_ALTSCREEN, ALTSCREEN_DEFAULT, 0, 1);
         currentAltUrl = readBounded(KEY_ALT_URL, ALT_URL_DEFAULT, 0, 1);
         currentAltLayout = readBounded(KEY_ALT_LAYOUT, ALT_LAYOUT_DEFAULT, 0, 2);
-        currentAltStyle = readBounded(KEY_ALT_STYLE, ALT_STYLE_AUTO, ALT_STYLE_AUTO, ALT_STYLE_DARK);
+        if (altStyleSaveRetry == null)
+            currentAltStyle = readBounded(KEY_ALT_STYLE, ALT_STYLE_AUTO, ALT_STYLE_AUTO, ALT_STYLE_DARK);
     }
 
     /** Serialize snapshots from NavigationJobs, the MMI and the hook's HELLO callback. */
@@ -914,15 +918,39 @@ public final class CarPlaySettingsUi {
     }
 
     /** The VC drawer owns this choice; the Audi navigation color is a separate setting. */
-    public static void selectAltStyle(int style) {
+    public static synchronized void selectAltStyle(int style) {
         if (style < ALT_STYLE_AUTO || style > ALT_STYLE_DARK) {
             Log.w(TAG, "invalid cluster map style: " + style);
             return;
         }
+        cancelAltStyleRetry();
         currentAltStyle = style;
-        storeKey(KEY_ALT_STYLE, style);
+        saveAltStyle(1000L);
         boolean sent = sendAltConfigToHook();
         Log.i(TAG, "selected alt_style " + style + (sent ? "" : " (queued for next hook connect)"));
+    }
+
+    private static void cancelAltStyleRetry() {
+        if (altStyleSaveRetry == null) return;
+        altStyleSaveRetry.cancel();
+        altStyleSaveRetry = null;
+    }
+
+    // An unchanged SetGet only resends Status. Retry storage without another BAP callback.
+    private static void saveAltStyle(final long retryDelayMs) {
+        if (storeKey(KEY_ALT_STYLE, currentAltStyle)) {
+            cancelAltStyleRetry();
+            return;
+        }
+        if (altStyleSaveRetry == null) altStyleSaveRetry = new Timer(true);
+        final Timer owner = altStyleSaveRetry;
+        owner.schedule(new TimerTask() {
+            public void run() {
+                synchronized (CarPlaySettingsUi.class) {
+                    if (altStyleSaveRetry == owner) saveAltStyle(Math.min(60000L, retryDelayMs * 2));
+                }
+            }
+        }, retryDelayMs);
     }
 
     /** The user toggled Route Guidance (0=Off, 1=On), unlocking/locking the RGI sub-settings. */
@@ -1119,14 +1147,24 @@ public final class CarPlaySettingsUi {
         storeKey(KEY_SOUND_PROCESSING, on != 0 ? 1 : 0);
     }
 
-    private static void storeKey(int key, int val) {
+    private static IStorageAccess storage() {
+        IFrameworkAccess f = fw;
+        if (f == null) f = SoundControlUi.getFramework();
+        return f != null ? f.getStorageMgr() : null;
+    }
+
+    private static boolean storeKey(int key, int val) {
         try {
-            IFrameworkAccess f = fw;
-            if (f == null) f = SoundControlUi.getFramework();
-            if (f != null) f.getStorageMgr().setInt(NAMESPACE, key, val);
-            else Log.w(TAG, "key " + key + " not stored: no framework yet");
+            IStorageAccess s = storage();
+            if (s == null) {
+                Log.w(TAG, "key " + key + " not stored: no storage");
+                return false;
+            }
+            s.setInt(NAMESPACE, key, val);
+            return true;
         } catch (Throwable t) {
             Log.w(TAG, "store key " + key + " failed: " + t);
+            return false;
         }
     }
 
@@ -1140,9 +1178,7 @@ public final class CarPlaySettingsUi {
 
     private static int readBounded(int key, int def, int min, int max) {
         try {
-            IFrameworkAccess f = fw;
-            if (f == null) f = SoundControlUi.getFramework();
-            IStorageAccess s = f != null ? f.getStorageMgr() : null;
+            IStorageAccess s = storage();
             if (s == null) {
                 Log.w(TAG, "key " + key + " unavailable: no storage");
                 return def;
