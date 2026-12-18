@@ -24,7 +24,7 @@ CN_DEVA=$UNPACKED/MHI2Q_CN_AUG22_K1004_MU1003_4M0906961EG/$APP_DEVA
 CN_WIFI=$UNPACKED/MHI2Q_CN_AUG22_K1004_MU1003_4M0906961EG/qnx6/MMX2QC/app/10/default/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so
 CN_STACK=$UNPACKED/MHI2Q_CN_AUG22_K1004_MU1003_4M0906961EG/qnx6/MMX2QC/app/10/default/app/armle/sbin/io-pkt-v6-hc
 [ -f "$MOD/custom.sh" ] && [ -d "$FW" ] && [ -f "$US_SI" ] && [ -f "$CN_SI" ] ||
-    { echo "SKIP (no staged install tree or unpacked P5087/K1004)"; exit 0; }
+    { echo "SKIP (no staged install tree or unpacked P5087/K1004)"; exit "${CARPLAY_REQUIRE_FIRMWARE_TESTS:-0}"; }
 MP=$(command -v micropython || command -v python3)
 SH=$(command -v mksh || command -v ksh) || { echo "FAIL: installer test requires mksh or ksh" >&2; exit 1; }
 T=$(mktemp -d); trap '[ -n "${KEEP:-}" ] && echo "kept $T" || rm -rf "$T"' EXIT
@@ -57,7 +57,8 @@ unit() {   # unit [stock SI file] [stock deva size]: a fresh fake unit, BOTH jar
     rm -f "$T/mod/carplay/root/mnt/app/eso/bin/apps/smartphone_integrator" "$T/mod/carplay/root/mnt/app/armle/lib/dll/deva-ctrl-qc.so"
     grep -Ev '/(eso/bin/apps/smartphone_integrator|armle/lib/dll/deva-ctrl-qc\.so)$' "$MOD/carplay/manifest.txt" > "$T/mod/carplay/manifest.txt"
     grep -qx './mnt/app/root/hooks/carplay.env' "$T/mod/carplay/manifest.txt" || echo './mnt/app/root/hooks/carplay.env' >> "$T/mod/carplay/manifest.txt"
-    sed -e "s#/mnt/#$U/mnt/#g" -e "s#WIFI_STACK=/sbin/#WIFI_STACK=$U/sbin/#" -e "s#dest=/\${f\#./}#dest=$U/\${f\#./}#" -e "/carlife_active/!s#/tmp/#$U/tmp/#g" "$ROOT/install_MoreIncredibleBash/mod/custom.sh" > "$T/mod/custom.sh"
+    sed -e "s#/mnt/#@UNIT@/mnt/#g" \
+        -e "s#WIFI_STACK=/sbin/#WIFI_STACK=@UNIT@/sbin/#" -e "s#dest=/\${f\#./}#dest=@UNIT@/\${f\#./}#" -e "/carlife_active/!s#/tmp/#@UNIT@/tmp/#g" -e "s#@UNIT@#$U#g" "$ROOT/install_MoreIncredibleBash/mod/custom.sh" > "$T/mod/custom.sh"
     grep -q "dest=$U/" "$T/mod/custom.sh" || { echo "FAIL: harness could not redirect the install root"; exit 1; }
 }
 run() { CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP E2P_READ="$1" E2P_AMP_READ="${2:-echo 0x000000fc 02}" E2P_USB_READ="${E2P_USB_READ:-echo 0x00000104 e4}" "$SH" "$T/mod/custom.sh" install > "$T/log" 2>&1; }
@@ -68,6 +69,12 @@ amp_policy() {
     [ "$(grep '^export AUDIO_AMP_MODE=' "$U/mnt/app/root/hooks/carplay.env")" = "export AUDIO_AMP_MODE=$want_mode" ] &&
     [ "$("$SH" -c ". '$U/mnt/app/root/hooks/carplay.env'; echo \$AUDIO_EXTERNAL_AMP")" = "$1" ] &&
     cmp -s "$U/mnt/app/root/hooks/carplay_startup.sh" "$ROOT/deploy/smartphone_integrator/carplay_startup.sh"
+}
+check_wifi_runtime() {
+    local rc=0
+    "$MP" -X heapsize=16M "$T/mod/carplay/wifi_runtime.py" check "$T/mod/carplay/wifi/runtime" \
+        "$W" "$U/sbin/io-pkt-v6-hc" > "$T/wifi-check" || rc=$?
+    [ "$rc" = 3 ] && grep -aq MWLX "$W" && cmp -s "$W.carplay-stock" "$1" && ! cmp -s "$W" "$1"
 }
 has() { [ -f "$U/$JARS/$1" ] && ! grep -qx old "$U/$JARS/$1"; }
 
@@ -81,11 +88,13 @@ has carplay_hook.jar && [ ! -e "$U/$JARS/carplay_hook_cn.jar" ] || fail us "want
 grep -q DONE "$T/log" || fail us "no DONE"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$ROOT/deploy/smartphone_integrator/smartphone_integrator" &&
     cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_SI" || fail us "SI not patched in place"
+W=$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so
+cp "$W" "$T/wifi-first"
 run "cat $T/us" && cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$ROOT/deploy/smartphone_integrator/smartphone_integrator" &&
     cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_SI" || fail us-again "reinstall changed the SI or its stock copy"
 
-cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$ROOT/deploy/wifi/runtime/driver.so" || fail wifi "full runtime not activated"
-cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" "$ROOT/deploy/wifi/runtime/stock.so" || fail wifi "stock backup changed"
+check_wifi_runtime "$ROOT/deploy/wifi/runtime/stock.so" && cmp -s "$W" "$T/wifi-first" ||
+    fail wifi "dynamic runtime missing or changed on reinstall"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     grep -q ' 6030:6032,' "$U/mnt/system/etc/$profile" || fail pf-ports "required AltScreen/audio ports missing"
 done
@@ -120,7 +129,7 @@ PY
 check_decoder "$US_AIRPLAY" 0x8c694 0x8c6f4 4 || fail decoder "wrong queue patch"
 cmp -s "$U/$LIB.carplay-stock" "$US_AIRPLAY" || fail decoder "original backup changed"
 cp "$U/$LIB" "$T/decoder-installed"
-CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP "$SH" "$T/mod/custom.sh" uninstall > "$T/log" 2>&1 || fail decoder "uninstall failed"
+E2P_READ="cat $T/us" CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP "$SH" "$T/mod/custom.sh" uninstall > "$T/log" 2>&1 || fail decoder "uninstall failed"
 cmp -s "$U/$LIB" "$US_AIRPLAY" && [ ! -e "$U/$LIB.carplay-stock" ] || fail decoder "uninstall did not restore original"
 run "cat $T/us" || fail decoder "reinstall after uninstall failed"
 cmp -s "$U/$LIB" "$T/decoder-installed" || fail decoder "reinstall differs"
@@ -156,8 +165,8 @@ cp "$CN_STACK" "$U/sbin/io-pkt-v6-hc"
 run "cat $T/cn" || fail cn "install failed"
 check_decoder "$CN_AIRPLAY" 0x8c0ac 0x8c10c 16 || fail decoder-cn "wrong queue patch"
 cmp -s "$U/$LIB.carplay-stock" "$CN_AIRPLAY" || fail decoder-cn "original backup changed"
-cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$CN_WIFI" &&
-    [ ! -e "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" ] || fail wifi-cn "foreign CN Wi-Fi driver changed"
+check_wifi_runtime "$CN_WIFI" ||
+    fail wifi-cn "CN runtime missing or stock backup wrong"
 grep -q 'region CN, brand AU' "$T/log" || fail cn "train not read"
 [ "$(cmp -l "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$CN_SI" | wc -l | tr -d ' ')" = 4 ] &&
     [ -f "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" ] || fail cn "CN SI not patched in place"
@@ -219,7 +228,7 @@ for brand in vw po none; do
 done
 
 
-# Wi-Fi provenance failure must happen before the installer copies payload files.
+# Unknown Wi-Fi components skip only Wi-Fi. A conflicting backup blocks the install.
 for issue in unknown-stack missing-stack unknown-driver stale-backup; do
     unit
     W=$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so
@@ -230,18 +239,32 @@ for issue in unknown-stack missing-stack unknown-driver stale-backup; do
         stale-backup) echo stale-backup > "$W.carplay-stock" ;;
     esac
     cp -R "$U" "$T/before"
-    run "cat $T/us" && fail "$issue" "unsafe install did not stop"
-    diff -r "$T/before" "$U" >/dev/null || fail "$issue" "preflight changed unit files"
+    if [ "$issue" = stale-backup ]; then
+        run "cat $T/us" && fail "$issue" "unsafe install did not stop"
+        diff -r "$T/before" "$U" >/dev/null || fail "$issue" "preflight changed unit files"
+    else
+        run "cat $T/us" || fail "$issue" "wired install failed"
+        cmp -s "$W" "$T/before/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" &&
+            [ ! -e "$W.carplay-stock" ] && has carplay_hook.jar || fail "$issue" "unsafe Wi-Fi change"
+    fi
     rm -rf "$T/before"
 done
 # Stale saved SI/MCD/DEVA/decoder inputs may never replace a newer current file.
 unit
-for F in mnt/app/eso/bin/apps/smartphone_integrator mnt/app/armle/usr/sbin/mcd mnt/app/armle/lib/dll/deva-ctrl-qc.so mnt/app/eso/lib/libairplay.so; do
+for F in mnt/app/armle/usr/sbin/mcd mnt/app/armle/lib/dll/deva-ctrl-qc.so mnt/app/eso/lib/libairplay.so; do
     cp "$U/$F" "$U/$F.carplay-stock"; echo future-current > "$U/$F"
 done
 run "cat $T/us" || fail current-input "install failed"
-for F in mnt/app/eso/bin/apps/smartphone_integrator mnt/app/armle/usr/sbin/mcd mnt/app/armle/lib/dll/deva-ctrl-qc.so mnt/app/eso/lib/libairplay.so; do
+for F in mnt/app/armle/usr/sbin/mcd mnt/app/armle/lib/dll/deva-ctrl-qc.so mnt/app/eso/lib/libairplay.so; do
     grep -qx future-current "$U/$F" || fail current-input "stale backup downgraded $F"
 done
+
+# Even legacy backups without a recorded train must not overwrite newer SI.
+unit "$CN_SI"
+cp "$US_SI" "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock"
+cp -R "$U" "$T/before"
+run "cat $T/cn" && fail current-input "accepted stale SI backup"
+grep -q "cannot verify stock backup" "$T/log" || fail current-input "unexpected refusal"
+diff -r "$T/before" "$U" >/dev/null || fail current-input "changed unit on refusal"
 
 echo "installer end-to-end: US/JP -> carplay_hook.jar, CN -> carplay_hook_cn.jar, SI patched in place on US and CN, NCM lua line-patched (stock/old fence/unknown), deva always replaced, other jar removed, unverified train and another CarPlay mod (MIBSI/AltScreen/mibr) refused untouched then installed on the second run, other region -> none, VW/Porsche/no E2P refused untouched, 5.1 only on an external amp ($SH) PASS"

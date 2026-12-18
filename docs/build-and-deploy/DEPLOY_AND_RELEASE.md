@@ -71,6 +71,8 @@ Both counts must be 1. The unit's `grep` has no working `-o`, so check a represe
 
 On a car with the LTE modem the live profile is `pf.ecm0.conf`, not `pf.conf`.
 
+**Uninstall before updating MMI firmware.** The installer saves the E2P firmware train in `/mnt/app/root/.carplay-stock-train` before changing the payload. Both cards stop if a recorded train differs or cannot be read. They also compare the current Bluetooth stack, smartphone integrator and Wi-Fi driver with their backups, including on older installations without a train record. The older format cannot prove the original train. If the check fails, preserve the backups for recovery and verify the installed firmware. A second run does not override this check.
+
 To uninstall, extract `uninstall_<stamp>.zip`, copy its `mod/` folder onto the card root, and run the same menu entry. The uninstaller moves each critical file’s adjacent `*.carplay-stock` backup back into place, including the Wi-Fi driver, then restores any remaining backups. If a critical restore fails, it preserves runtime files for a retry. [Uninstaller](../../uninstall_MoreIncredibleBash/mod/custom.sh)
 
 ### Collecting logs

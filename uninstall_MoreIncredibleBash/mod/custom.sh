@@ -57,6 +57,15 @@ OWNED="/mnt/app/root/hooks/libcarplay_hook.so
 /tmp/carplay_verbose"
 
 echo "custom.sh: CarPlay uninstall"
+RES=$D/carplay
+SI_BIN=/mnt/app/eso/bin/apps/smartphone_integrator
+BT_BIN=/mnt/app/eso/bin/apps/btstack
+WIFI_SO=/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so
+STOCK_TRAIN=/mnt/app/root/.carplay-stock-train
+STOCK_TMP=/tmp/
+. "$RES/stock_guard.sh" || exit 1
+read_train
+check_stock || exit 1
 echo "Remounting app and system read-write..."
 mount -uw /mnt/app    2>/dev/null || true
 mount -uw /mnt/system 2>/dev/null || true
@@ -81,7 +90,6 @@ fi
 # 1. restore critical firmware/system backups explicitly first (never depend solely on recursive
 #    find succeeding on every unrelated subdirectory under /mnt/app or /mnt/system).
 RESTORE_FAIL=0
-SI_BIN=/mnt/app/eso/bin/apps/smartphone_integrator
 for orig in \
     "$SI_BIN" \
     /mnt/app/eso/bin/apps/btstack \
@@ -125,6 +133,7 @@ fi
 
 # 2. remove the files we own (no stock backup for these) only when critical restores succeeded.
 if [ "$RESTORE_FAIL" = 0 ]; then
+    rm -f "$STOCK_TRAIN"
     for f in $OWNED; do
         [ -e "$f" ] && rm -f "$f" && echo "  removed $f"
     done

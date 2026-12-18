@@ -129,46 +129,9 @@ stock_text_src() {
     if [ -f "$1.carplay-stock" ]; then echo "$1.carplay-stock"; else echo "$1"; fi
 }
 
-find_mp() {
-    mp=${CARPLAY_MICROPYTHON:-}
-    [ -n "$mp" ] && return 0
-    for c in "$D/../apps/sbin/beta/micropython" /fs/sda0/apps/sbin/beta/micropython /fs/sdb0/apps/sbin/beta/micropython "$(command -v micropython 2>/dev/null)"; do
-        [ -n "$c" ] && [ -f "$c" ] && { mp=$c; return 0; }
-    done
-    return 1
-}
-
-# ---- E2P / firmware / foreign-mod gates --------------------------------------
-e2p_bytes() {
-    out=/tmp/carplay_e2p.$$
-    $1 > "$out" 2>/dev/null &
-    p=$!; i=0
-    while kill -0 $p 2>/dev/null && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done
-    kill $p 2>/dev/null
-    while read -r addr rest; do
-        case $addr in 0x*|0X*) ;; *) continue ;; esac
-        for tok in $rest; do
-            while [ -n "$tok" ]; do
-                b=${tok%"${tok#??}"}; tok=${tok#??}
-                case $b in [0-9a-fA-F][0-9a-fA-F]) echo "$b" ;; *) break ;; esac
-            done
-        done
-    done < "$out"
-    rm -f "$out"
-}
-
-E2P_READ=${E2P_READ:-"on -f rcc /usr/apps/modifyE2P r 3A0 19"}
-read_train() {
-    TRAIN=
-    for b in $(e2p_bytes "$E2P_READ"); do
-        d=$((16#$b))
-        c=$(printf "\\$((d/64))$((d/8%8))$((d%8))")
-        case $c in
-            [A-Za-z0-9_]) TRAIN=$TRAIN$c ;;
-            *) [ -z "$TRAIN" ] || break ;;
-        esac
-    done
-}
+STOCK_TRAIN=/mnt/app/root/.carplay-stock-train
+STOCK_TMP=/tmp/
+. "$RES/stock_guard.sh" || exit 1
 
 E2P_AMP_READ=${E2P_AMP_READ:-"on -f rcc /usr/apps/modifyE2P r FC 1"}
 read_amp() {
@@ -1246,6 +1209,7 @@ install)
         echo "FAILED: this patch is for Audi MHI2Q units only - nothing was changed"
         rm -f "$LIST"; exit 1
     fi
+    check_stock || { rm -f "$LIST"; exit 1; }
     if ! train_verified; then
         if [ ! -f "$OLD_FW_MARK" ]; then
             : > "$OLD_FW_MARK"
@@ -1316,7 +1280,7 @@ EOF
         fi
         echo "  WARN another CarPlay mod is installed ($MODS) - installing anyway (second run)"
     fi
-    wifi_runtime_action check || { rm -f "$LIST"; exit 1; }
+    wifi_runtime_action check && record_train || { rm -f "$LIST"; exit 1; }
     rm -f /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch
 
     JAVA_JAR=$(java_jar)
@@ -1441,6 +1405,8 @@ reset-pairings)
     ;;
 
 uninstall)
+    read_train
+    check_stock || { rm -f "$LIST"; exit 1; }
     RESTORE_FAIL=0
     # Restore stock SI first before uninstall_wireless removes $SI_WIRELESS_DIR.
     if [ -e "$SI_BIN.carplay-stock" ]; then
@@ -1459,6 +1425,7 @@ uninstall)
     fi
     if [ "$RESTORE_FAIL" = 0 ]; then
         uninstall_wireless
+        rm -f "$STOCK_TRAIN"
         rm -f /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch \
               /mnt/app/eso/hmi/lsd/images/carplay_dolby_atmos.png \
               /mnt/app/eso/hmi/lsd/images/carplay_badge_20.png \

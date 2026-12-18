@@ -127,6 +127,9 @@ for name,key in [('wifi_code.bin','code_sha256'),('wifi_state.bin','state_init_s
     if hashlib.sha256((p/name).read_bytes()).hexdigest()!=m[key]: raise SystemExit('network resource SHA mismatch: '+name)
 PYVERIFY
 mkdir -p "$UMOD/carplay" "$LMOD"
+for card in "$MOD" "$UMOD"; do
+    cp "$PROJECT_DIR"/deploy/binpatch/stock_guard.{py,sh} "$card/carplay/"
+done
 cp "$PROJECT_DIR/uninstall_MoreIncredibleBash/mod/"{command,custom}.sh "$UMOD/"
 cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$UMOD/carplay/"
 chmod 755 "$UMOD/custom.sh" "$UMOD/command.sh" "$UMOD/carplay/rc_local_manage.sh"

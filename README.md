@@ -194,6 +194,8 @@ Each console button (`MENU`, `NAV/MAP`, `MEDIA`, `TEL`, `RADIO`) has its own ass
 
 > [!WARNING]
 > **Verify your MMI software version first and remove any other CarPlay mods beforehand.**
+> **Uninstall the CarPlay mod before updating the MMI firmware.** Reinstall it after the update. If the installer or uninstaller reports a stock backup mismatch, keep the backups and verify the installed firmware before attempting recovery. Restoring files from a different firmware version can prevent the MMI from starting.
+
 > Installing on older or incompatible firmware — or on top of conflicting CarPlay mods — can leave the MMI stuck on the Audi logo. If your MMI gets stuck after installation, follow the [rescue card guide](rescue_MoreIncredibleBash/README.md).
 
 <a id="requirements"></a>
