@@ -130,3 +130,8 @@ int mhi2q_qnx_capture(const char *path, char *const argv[],
     stop_child(pid, reaped);
     return result;
 }
+
+int mhi2q_qnx_sighup_pid(int pid) {
+    if (pid <= 1) return -EINVAL;
+    return kill((pid_t)pid, SIGHUP) == 0 ? 0 : -errno;
+}

@@ -263,7 +263,7 @@ mod qnx {
             iface_present(c"ecm1"),
             iface_present(c"uap0"),
             &read_compact_file(Path::new(wifi_ie::CAR_DHCP_OPTS_PATH)),
-            &read_compact_file(Path::new("/tmp/dhcp2.opts")),
+            &read_compact_file(Path::new(wifi_ie::CAR_DHCP2_OPTS_PATH)),
             &read_compact_file(Path::new(wifi_ie::CAR_PPP_CONNECTED_PATH)),
             &read_compact_file(Path::new(wifi_ie::CAR_PPP2_CONNECTED_PATH)),
             &read_compact_file(Path::new(DHCP_RESOLV_PATH)),

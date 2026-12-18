@@ -234,6 +234,19 @@ pub const WIFI_INTERNET_CACHE_PATH: &str = "/mnt/persist/carplay/wifi_internet";
 /// Stock MU1316 `startup.sh` writes `3\n` to `/tmp/dhcp.opts` to strip DHCP
 /// Option 3 (Router) until `connectionmanager` runs `modWLANserver.sh 1`.
 pub const CAR_DHCP_OPTS_PATH: &str = "/tmp/dhcp.opts";
+/// Second `dnsmasq` `dhcp-optsfile`: stock `dhcp-up` writes
+/// `6,<DNS1>[,<DNS2>],10.173.189.1\n` here when `ecm1` comes up, and `ecm-down`
+/// removes it. While `wifi_internet=1` and the car WAN bearer is NOT yet up,
+/// we hold `3\n` here so `modWLANserver.sh 1` deleting `/tmp/dhcp.opts` ~70s
+/// before `ecm0`/`ecm1` DHCP finishes cannot expose a dead Option 3 Router to
+/// iOS (which would otherwise fail `CaptiveNetworkSupport` and permanently
+/// demote the AP from `CarPlayAndInternet` to `CarPlayOnly`).
+pub const CAR_DHCP2_OPTS_PATH: &str = "/tmp/dhcp2.opts";
+/// Default PID file written by stock `/eso/bin/apps/dnsmasq`.
+pub const DNSMASQ_PID_PATH: &str = "/var/run/dnsmasq.pid";
+/// Sentinel payload written to `CAR_DHCP2_OPTS_PATH` while guarding Option 3.
+/// Distinct from stock `dhcp-up`'s `6,<DNS1>,...,10.173.189.1\n` payload.
+const WAN_DHCP_GUARD_CONTENT: &str = "3\n";
 /// Created by `/etc/ppp/ip-up` and `/etc/dhcp/dhcp-up` (`ecm0` / `ppp0` / `mlan0`).
 pub const CAR_PPP_CONNECTED_PATH: &str = "/tmp/ppp_connected";
 /// Created by `/etc/dhcp/dhcp-up` for APN2 (`ecm1` WLAN data bearer).
@@ -300,12 +313,18 @@ pub fn set_wifi_internet_setting(value: bool) {
     use std::sync::atomic::{AtomicU8, Ordering};
     static LAST_SYNCED: AtomicU8 = AtomicU8::new(0);
     let tag = if value { 2 } else { 1 };
-    LIVE_WIFI_INTERNET.store(tag, Ordering::Release);
+    let prev = LIVE_WIFI_INTERNET.swap(tag, Ordering::AcqRel);
     if LAST_SYNCED.load(Ordering::Relaxed) != tag
         && persist_wifi_internet_cache(value, &wifi_internet_cache_path())
     {
         LAST_SYNCED.store(tag, Ordering::Relaxed);
     }
+    #[cfg(target_os = "nto")]
+    if prev != tag {
+        sync_wan_dhcp_guard_on_qnx();
+    }
+    #[cfg(not(target_os = "nto"))]
+    let _ = prev;
 }
 
 pub fn current_wifi_internet_setting_with_cache(
@@ -389,14 +408,72 @@ pub fn is_ecm1_up() -> bool {
     false
 }
 
-/// True when the car has cleared the DHCP Option 3 suppression file
-/// (`/tmp/dhcp.opts` removed by `modWLANserver.sh 1`) and brought up the WLAN
-/// NAT uplink. On active dual-APN eSIM cars (`ecm1` `IFF_UP`, e.g. US MU1316),
-/// `/tmp/ppp_connected` belongs to `ecm0` (no WLAN NAT/DHCP router); only
-/// `/tmp/ppp2_connected` (`ecm1`) or `/eso/hmi/uselocalnet` enables car Wi-Fi
-/// Internet. On single-APN physical SIM cars (`ecm1` absent or DOWN), WLAN NAT
-/// runs over `ecm0` (`/tmp/ppp_connected`).
-pub fn is_uplink_ready_for_dual_ecm(
+/// True when `path` exists and holds our pre-WAN Option-3 suppression sentinel (`"3"`).
+/// Stock `dhcp-up` writes `6,<DNS1>[,<DNS2>],10.173.189.1\n` to `/tmp/dhcp2.opts`,
+/// which never matches this check.
+pub fn is_wan_dhcp_guard_file(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path)
+        .map(|s| s.trim() == "3")
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WanDhcpGuardAction {
+    NoChange,
+    Engaged,
+    Released,
+}
+
+/// Synchronize the pre-WAN DHCP Option 3 guard at `dhcp2_opts`.
+///
+/// - When `want_internet && !wan_bearer_ready`: create `dhcp2_opts` with `"3\n"`
+///   using `O_CREAT | O_EXCL` so an existing stock `dhcp-up` DNS file (`"6,..."`)
+///   is never clobbered, and SIGHUP `dnsmasq`.
+/// - When `!want_internet || wan_bearer_ready`: remove `dhcp2_opts` ONLY if it
+///   still contains our `"3"` sentinel, and SIGHUP `dnsmasq`.
+pub fn sync_wan_dhcp_guard_at(
+    want_internet: bool,
+    wan_bearer_ready: bool,
+    dhcp2_opts: &std::path::Path,
+    sighup_dnsmasq: impl FnOnce(),
+) -> WanDhcpGuardAction {
+    use std::io::Write;
+
+    if want_internet && !wan_bearer_ready {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dhcp2_opts)
+        {
+            Ok(mut file) => {
+                if file.write_all(WAN_DHCP_GUARD_CONTENT.as_bytes()).is_ok() {
+                    drop(file);
+                    sighup_dnsmasq();
+                    return WanDhcpGuardAction::Engaged;
+                }
+                drop(file);
+                let _ = std::fs::remove_file(dhcp2_opts);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => {}
+        }
+        return WanDhcpGuardAction::NoChange;
+    }
+
+    if is_wan_dhcp_guard_file(dhcp2_opts) && std::fs::remove_file(dhcp2_opts).is_ok() {
+        sighup_dnsmasq();
+        return WanDhcpGuardAction::Released;
+    }
+    WanDhcpGuardAction::NoChange
+}
+
+/// True when stock MHI2Q has enabled the WLAN router (`!/tmp/dhcp.opts`) and
+/// brought up the actual WAN data bearer (`/tmp/ppp2_connected` on active
+/// dual-APN `ecm1` cars, `/tmp/ppp_connected` or `/tmp/ppp2_connected` on
+/// single-APN cars, or `/eso/hmi/uselocalnet` on bench builds).
+/// Ignores our own `/tmp/dhcp2.opts` pre-WAN guard file so the guard knows when
+/// to release itself.
+pub fn is_wan_bearer_ready_for_dual_ecm(
     dhcp_opts: &std::path::Path,
     ppp1: &std::path::Path,
     ppp2: &std::path::Path,
@@ -413,22 +490,170 @@ pub fn is_uplink_ready_for_dual_ecm(
     }
 }
 
+/// True when the car has cleared the DHCP Option 3 suppression file
+/// (`/tmp/dhcp.opts` removed by `modWLANserver.sh 1`), brought up the WLAN
+/// NAT uplink, AND our pre-WAN Option-3 guard at `dhcp2_opts` is no longer active.
+pub fn is_uplink_ready_for_dual_ecm_with_guard(
+    dhcp_opts: &std::path::Path,
+    dhcp2_opts: &std::path::Path,
+    ppp1: &std::path::Path,
+    ppp2: &std::path::Path,
+    uselocalnet: &std::path::Path,
+    dual_ecm: bool,
+) -> bool {
+    is_wan_bearer_ready_for_dual_ecm(dhcp_opts, ppp1, ppp2, uselocalnet, dual_ecm)
+        && !is_wan_dhcp_guard_file(dhcp2_opts)
+}
+
+/// Stock-path uplink readiness check without an explicit `dhcp2.opts` path.
+pub fn is_uplink_ready_for_dual_ecm(
+    dhcp_opts: &std::path::Path,
+    ppp1: &std::path::Path,
+    ppp2: &std::path::Path,
+    uselocalnet: &std::path::Path,
+    dual_ecm: bool,
+) -> bool {
+    is_wan_bearer_ready_for_dual_ecm(dhcp_opts, ppp1, ppp2, uselocalnet, dual_ecm)
+}
+
 pub fn is_uplink_ready_with_paths(
     dhcp_opts: &std::path::Path,
     ppp1: &std::path::Path,
     ppp2: &std::path::Path,
     uselocalnet: &std::path::Path,
 ) -> bool {
-    is_uplink_ready_for_dual_ecm(dhcp_opts, ppp1, ppp2, uselocalnet, is_ecm1_up())
+    is_wan_bearer_ready_for_dual_ecm(dhcp_opts, ppp1, ppp2, uselocalnet, is_ecm1_up())
 }
 
-pub fn is_uplink_ready() -> bool {
-    is_uplink_ready_with_paths(
+pub fn is_wan_bearer_ready() -> bool {
+    is_wan_bearer_ready_for_dual_ecm(
         std::path::Path::new(CAR_DHCP_OPTS_PATH),
         std::path::Path::new(CAR_PPP_CONNECTED_PATH),
         std::path::Path::new(CAR_PPP2_CONNECTED_PATH),
         std::path::Path::new(CAR_USELOCALNET_PATH),
+        is_ecm1_up(),
     )
+}
+
+pub fn is_uplink_ready() -> bool {
+    is_uplink_ready_for_dual_ecm_with_guard(
+        std::path::Path::new(CAR_DHCP_OPTS_PATH),
+        std::path::Path::new(CAR_DHCP2_OPTS_PATH),
+        std::path::Path::new(CAR_PPP_CONNECTED_PATH),
+        std::path::Path::new(CAR_PPP2_CONNECTED_PATH),
+        std::path::Path::new(CAR_USELOCALNET_PATH),
+        is_ecm1_up(),
+    )
+}
+
+#[cfg(target_os = "nto")]
+static WAN_GUARD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(target_os = "nto")]
+fn reload_dnsmasq_on_qnx() {
+    use std::ffi::{CString, c_char};
+
+    unsafe extern "C" {
+        fn mhi2q_qnx_sighup_pid(pid: i32) -> i32;
+        fn mhi2q_qnx_capture(
+            path: *const c_char,
+            argv: *const *mut c_char,
+            output: *mut c_char,
+            capacity: u32,
+            incomplete: *mut i32,
+        ) -> i32;
+    }
+
+    if let Ok(raw) = std::fs::read_to_string(DNSMASQ_PID_PATH)
+        && let Ok(pid) = raw.trim().parse::<i32>()
+        && pid > 1
+    {
+        let exe_ok = std::fs::read(format!("/proc/{pid}/exefile"))
+            .map(|bytes| String::from_utf8_lossy(&bytes).contains("dnsmasq"))
+            .unwrap_or(false);
+        if exe_ok && unsafe { mhi2q_qnx_sighup_pid(pid) } == 0 {
+            return;
+        }
+    }
+
+    // Fallback: stock modWLANserver.sh / dhcp-up reload mechanism (does NOT
+    // touch ControlLease, which is strictly for SD8787 uaputl ioctls).
+    let sh = CString::new("/bin/sh").unwrap();
+    let flag = CString::new("-c").unwrap();
+    let cmd = CString::new("PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:$PATH slay -fs SIGHUP dnsmasq")
+        .unwrap();
+    let argv: [*mut c_char; 4] = [
+        sh.as_ptr() as *mut c_char,
+        flag.as_ptr() as *mut c_char,
+        cmd.as_ptr() as *mut c_char,
+        std::ptr::null_mut(),
+    ];
+    let mut out = [0u8; 256];
+    let mut incomplete = 0;
+    let rc = unsafe {
+        mhi2q_qnx_capture(
+            sh.as_ptr(),
+            argv.as_ptr(),
+            out.as_mut_ptr().cast(),
+            out.len() as u32,
+            &mut incomplete,
+        )
+    };
+    if rc < 0 {
+        crate::wlog!("[wifi-ie] dnsmasq SIGHUP fallback returned rc={rc} (incomplete={incomplete})");
+    }
+}
+
+/// Keep `/tmp/dhcp2.opts` aligned with `wifi_internet` and real WAN readiness.
+/// Safe to call from any thread at any time (serialized via `WAN_GUARD_LOCK`,
+/// never runs `uaputl` ioctls).
+#[cfg(target_os = "nto")]
+pub fn sync_wan_dhcp_guard_on_qnx() -> WanDhcpGuardAction {
+    let _guard = WAN_GUARD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let want_internet = current_wifi_internet_setting();
+    let wan_ready = is_wan_bearer_ready();
+    let action = sync_wan_dhcp_guard_at(
+        want_internet,
+        wan_ready,
+        std::path::Path::new(CAR_DHCP2_OPTS_PATH),
+        reload_dnsmasq_on_qnx,
+    );
+    match action {
+        WanDhcpGuardAction::Engaged => {
+            crate::wlog!(
+                "[wifi-ie] engaged pre-WAN DHCP Option 3 guard (/tmp/dhcp2.opts=3) until car SIM uplink is ready"
+            );
+        }
+        WanDhcpGuardAction::Released => {
+            crate::wlog!(
+                "[wifi-ie] released pre-WAN DHCP Option 3 guard (wifi_internet={}, wan_ready={})",
+                want_internet as u8,
+                wan_ready as u8
+            );
+        }
+        WanDhcpGuardAction::NoChange => {}
+    }
+    action
+}
+
+/// Remove our pre-WAN Option-3 guard on clean shutdown without touching
+/// stock `dhcp-up`'s DNS options file (`6,...`).
+#[cfg(target_os = "nto")]
+pub fn release_wan_dhcp_guard_on_qnx() {
+    let _guard = WAN_GUARD_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let action = sync_wan_dhcp_guard_at(
+        false,
+        true,
+        std::path::Path::new(CAR_DHCP2_OPTS_PATH),
+        reload_dnsmasq_on_qnx,
+    );
+    if action == WanDhcpGuardAction::Released {
+        crate::wlog!("[wifi-ie] released pre-WAN DHCP Option 3 guard on shutdown");
+    }
 }
 
 pub fn effective_wifi_internet_with_uplink(want_internet: bool, uplink_ready: bool) -> bool {
@@ -443,6 +668,40 @@ pub fn effective_wifi_internet_setting() -> bool {
 
 pub fn is_internet_ie_applied() -> bool {
     APPLIED_INTERNET_IE.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InternetIeUpdateDecision {
+    Skip,
+    DeferWhileStreaming,
+    Apply,
+}
+
+/// Decide whether the monitor tick should execute a `uaputl` custom-IE check/update
+/// (and `sta_deauth` on `false -> true`). Never touch `uaputl` or deauth stations
+/// while `media_active_now == true` so an active CarPlay session is never torn down
+/// mid-stream and SD8787 never receives radio-control ioctls during live media.
+pub fn decide_internet_ie_update(
+    setting_changed: bool,
+    periodic_due: bool,
+    media_active_now: bool,
+    ticks: u64,
+    internet_next_retry_tick: u64,
+) -> InternetIeUpdateDecision {
+    if !setting_changed && !periodic_due {
+        return InternetIeUpdateDecision::Skip;
+    }
+    if media_active_now {
+        return if setting_changed {
+            InternetIeUpdateDecision::DeferWhileStreaming
+        } else {
+            InternetIeUpdateDecision::Skip
+        };
+    }
+    if setting_changed && !periodic_due && ticks < internet_next_retry_tick {
+        return InternetIeUpdateDecision::Skip;
+    }
+    InternetIeUpdateDecision::Apply
 }
 
 /// Parse `MAC Address: xx:xx:xx:xx:xx:xx` lines from `uaputl -i uap0 sta_list`.
@@ -473,30 +732,25 @@ fn deauth_connected_clients_on_qnx(binary: &str) -> Result<(), String> {
     if macs.is_empty() {
         return Ok(());
     }
+    let mut deauthed_any = false;
     for mac in &macs {
         match run_uaputl_command(binary, &["-i", "uap0", "sta_deauth", mac]) {
-            Ok(_) => crate::wlog!(
-                "[wifi-ie] deauth {mac} after InternetAccess became active so iPhone refreshes DHCP Option 3"
-            ),
+            Ok(_) => {
+                deauthed_any = true;
+                crate::wlog!(
+                    "[wifi-ie] deauth {mac} after car WAN uplink became active so iPhone refreshes DHCP Option 3"
+                );
+            }
             Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
             Err(error) => crate::wlog!("[wifi-ie] sta_deauth {mac} skipped: {error}"),
         }
     }
-    // Wait long enough to break iOS's fast-reassoc / cached-lease shortcut, then
-    // follow up once if any pre-uplink station re-joined without dropping DHCP.
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    if let Ok(recheck) = run_uaputl_command(binary, &["-i", "uap0", "sta_list"]) {
-        for mac in parse_sta_macs(&recheck) {
-            if macs.iter().any(|orig| orig.eq_ignore_ascii_case(&mac)) {
-                match run_uaputl_command(binary, &["-i", "uap0", "sta_deauth", &mac]) {
-                    Ok(_) => crate::wlog!(
-                        "[wifi-ie] follow-up deauth {mac} after fast-reassoc to force fresh DHCP lease"
-                    ),
-                    Err(error) if error.starts_with(CONTROL_STOPPED) => return Err(error),
-                    Err(error) => crate::wlog!("[wifi-ie] follow-up sta_deauth {mac} skipped: {error}"),
-                }
-            }
-        }
+    if deauthed_any {
+        // Because the pre-WAN guard kept the prior lease routerless, iOS IPConfiguration
+        // cannot reuse it via DNAv4 ARP-router detection and always runs fresh DHCP on
+        // link-up. A single clean deauth + brief settle avoids kicking the iPhone a second
+        // time mid-captive-probe or triggering wifid rapid-deauth backoff.
+        std::thread::sleep(std::time::Duration::from_millis(500));
     }
     Ok(())
 }
@@ -1070,6 +1324,7 @@ pub fn install_on_qnx_with_state(
 ) -> Result<(bool, bool, PassiveUapSnapshot), String> {
     let initial_snapshot = capture_passive_uap_snapshot(standby, standby_wake_epoch);
     warn_if_hidden_ssid_on_qnx();
+    sync_wan_dhcp_guard_on_qnx();
     let cfg = WifiIeConfig::from_env()?;
     let internet = effective_wifi_internet_setting();
     let ie_off = device_ie_with_internet(bt_mac, device_id, false);
@@ -1362,6 +1617,7 @@ pub fn monitor_on_qnx_with_signals(
     let mut post_bss_ie_errors: u8 = 0;
     let mut internet_retry_failures: u8 = 0;
     let mut internet_next_retry_tick: u64 = 0;
+    let mut internet_deferred_logged = false;
     let poll_bss_stop = bss_stop_monitor_enabled(std::env::var("CP_BSS_MONITOR").ok().as_deref());
     let mut watcher = PassiveUapWatcher::new(initial_snapshot);
     let mut ticks: u64 = 0;
@@ -1371,6 +1627,19 @@ pub fn monitor_on_qnx_with_signals(
             break;
         }
         ticks = ticks.wrapping_add(1);
+        // Keep /tmp/dhcp2.opts pre-WAN Option-3 guard synchronized on every tick
+        // regardless of BSS or media state (filesystem + dnsmasq SIGHUP only,
+        // zero uaputl/SD8787 ioctls).
+        if sync_wan_dhcp_guard_on_qnx() == WanDhcpGuardAction::Released
+            && current_wifi_internet_setting()
+        {
+            // Give dnsmasq a brief window to finish reloading after SIGHUP before
+            // any sta_deauth causes the iPhone to re-request DHCP.
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            if !active.load(Ordering::Acquire) {
+                break;
+            }
+        }
         let media_active_now = media_active.is_some_and(|flag| flag.load(Ordering::Acquire));
         let snap = capture_passive_uap_snapshot(standby, standby_wake_epoch);
         let mut force_bss_check = false;
@@ -1641,11 +1910,32 @@ pub fn monitor_on_qnx_with_signals(
         let wanted_internet = effective_wifi_internet_setting();
         let setting_changed = wanted_internet != applied_internet;
         let periodic_due = interval > 0 && ticks % (interval * 2) == 0;
-        if !setting_changed && !periodic_due {
-            continue;
-        }
-        if setting_changed && !periodic_due && ticks < internet_next_retry_tick {
-            continue;
+        match decide_internet_ie_update(
+            setting_changed,
+            periodic_due,
+            media_active_now,
+            ticks,
+            internet_next_retry_tick,
+        ) {
+            InternetIeUpdateDecision::Skip => {
+                if !setting_changed {
+                    internet_deferred_logged = false;
+                }
+                continue;
+            }
+            InternetIeUpdateDecision::DeferWhileStreaming => {
+                if !internet_deferred_logged {
+                    internet_deferred_logged = true;
+                    crate::wlog!(
+                        "[wifi-ie] deferring InternetAccess IE/deauth update (-> {}) while wireless media is active",
+                        if wanted_internet { "0x8032" } else { "0x8022" }
+                    );
+                }
+                continue;
+            }
+            InternetIeUpdateDecision::Apply => {
+                internet_deferred_logged = false;
+            }
         }
         let (ie, args) = if wanted_internet {
             (&ie_on, &args_on)
@@ -1986,6 +2276,148 @@ mod tests {
         assert!(is_uplink_ready_for_dual_ecm(&dhcp_opts, &ppp1, &ppp2, &uselocalnet, true));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wan_dhcp_guard_engages_protects_stock_dns_and_releases_cleanly() {
+        let root = std::env::temp_dir().join(format!("mhi2q-wan-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dhcp_opts = root.join("dhcp.opts");
+        let dhcp2_opts = root.join("dhcp2.opts");
+        let ppp1 = root.join("ppp_connected");
+        let ppp2 = root.join("ppp2_connected");
+        let uselocalnet = root.join("uselocalnet");
+        let mut sighups = 0usize;
+
+        // wifi_internet=0: never touches dhcp2.opts.
+        assert_eq!(
+            sync_wan_dhcp_guard_at(false, false, &dhcp2_opts, || sighups += 1),
+            WanDhcpGuardAction::NoChange
+        );
+        assert!(!dhcp2_opts.exists());
+        assert_eq!(sighups, 0);
+
+        // Cold boot with wifi_internet=1 and WAN down: engages /tmp/dhcp2.opts="3\n" + SIGHUP.
+        assert_eq!(
+            sync_wan_dhcp_guard_at(true, false, &dhcp2_opts, || sighups += 1),
+            WanDhcpGuardAction::Engaged
+        );
+        assert!(is_wan_dhcp_guard_file(&dhcp2_opts));
+        assert_eq!(std::fs::read_to_string(&dhcp2_opts).unwrap(), "3\n");
+        assert_eq!(sighups, 1);
+
+        // Repeated ticks while WAN is still down are a no-op (no SIGHUP spam).
+        assert_eq!(
+            sync_wan_dhcp_guard_at(true, false, &dhcp2_opts, || sighups += 1),
+            WanDhcpGuardAction::NoChange
+        );
+        assert_eq!(sighups, 1);
+
+        // Even after modWLANserver.sh 1 deletes dhcp.opts and ecm0 sets ppp_connected,
+        // is_uplink_ready_for_dual_ecm_with_guard stays false until the guard is released.
+        std::fs::write(&ppp1, "").unwrap();
+        assert!(is_wan_bearer_ready_for_dual_ecm(
+            &dhcp_opts,
+            &ppp1,
+            &ppp2,
+            &uselocalnet,
+            false
+        ));
+        assert!(!is_uplink_ready_for_dual_ecm_with_guard(
+            &dhcp_opts,
+            &dhcp2_opts,
+            &ppp1,
+            &ppp2,
+            &uselocalnet,
+            false
+        ));
+
+        // EU single-APN release: wan_bearer_ready=true removes guard + SIGHUP.
+        assert_eq!(
+            sync_wan_dhcp_guard_at(true, true, &dhcp2_opts, || sighups += 1),
+            WanDhcpGuardAction::Released
+        );
+        assert!(!dhcp2_opts.exists());
+        assert_eq!(sighups, 2);
+        assert!(is_uplink_ready_for_dual_ecm_with_guard(
+            &dhcp_opts,
+            &dhcp2_opts,
+            &ppp1,
+            &ppp2,
+            &uselocalnet,
+            false
+        ));
+
+        // US dual-APN: stock dhcp-up overwrites dhcp2.opts with "6,<DNS1>,...,10.173.189.1\n".
+        // Our guard MUST NEVER clobber or delete stock DNS options, even if WAN flickers or wifi_internet=0!
+        std::fs::write(&dhcp2_opts, "6,208.67.220.220,208.67.222.222,10.173.189.1\n").unwrap();
+        assert!(!is_wan_dhcp_guard_file(&dhcp2_opts));
+        assert_eq!(
+            sync_wan_dhcp_guard_at(true, false, &dhcp2_opts, || sighups += 1),
+            WanDhcpGuardAction::NoChange
+        );
+        assert_eq!(
+            sync_wan_dhcp_guard_at(true, true, &dhcp2_opts, || sighups += 1),
+            WanDhcpGuardAction::NoChange
+        );
+        assert_eq!(
+            sync_wan_dhcp_guard_at(false, false, &dhcp2_opts, || sighups += 1),
+            WanDhcpGuardAction::NoChange
+        );
+        assert_eq!(
+            std::fs::read_to_string(&dhcp2_opts).unwrap(),
+            "6,208.67.220.220,208.67.222.222,10.173.189.1\n"
+        );
+        assert_eq!(sighups, 2);
+
+        // Toggling wifi_internet=0 while guard is active releases guard cleanly.
+        std::fs::remove_file(&dhcp2_opts).unwrap();
+        assert_eq!(
+            sync_wan_dhcp_guard_at(true, false, &dhcp2_opts, || sighups += 1),
+            WanDhcpGuardAction::Engaged
+        );
+        assert_eq!(
+            sync_wan_dhcp_guard_at(false, false, &dhcp2_opts, || sighups += 1),
+            WanDhcpGuardAction::Released
+        );
+        assert!(!dhcp2_opts.exists());
+        assert_eq!(sighups, 4);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn internet_ie_update_defers_while_wireless_media_is_active() {
+        // Nothing due -> Skip.
+        assert_eq!(
+            decide_internet_ie_update(false, false, false, 10, 0),
+            InternetIeUpdateDecision::Skip
+        );
+        // Active media + setting/uplink flip -> DeferWhileStreaming (never hit uaputl/sta_deauth mid-stream).
+        assert_eq!(
+            decide_internet_ie_update(true, false, true, 10, 0),
+            InternetIeUpdateDecision::DeferWhileStreaming
+        );
+        assert_eq!(
+            decide_internet_ie_update(true, true, true, 10, 0),
+            InternetIeUpdateDecision::DeferWhileStreaming
+        );
+        // Active media + periodic check -> Skip silently.
+        assert_eq!(
+            decide_internet_ie_update(false, true, true, 10, 0),
+            InternetIeUpdateDecision::Skip
+        );
+        // Idle + retry backoff active -> Skip until backoff elapses.
+        assert_eq!(
+            decide_internet_ie_update(true, false, false, 9, 10),
+            InternetIeUpdateDecision::Skip
+        );
+        // Idle + backoff elapsed -> Apply.
+        assert_eq!(
+            decide_internet_ie_update(true, false, false, 10, 10),
+            InternetIeUpdateDecision::Apply
+        );
     }
 
     #[test]
