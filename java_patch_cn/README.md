@@ -8,6 +8,7 @@
 | `DisplayManagerMIB2High.patch` | extra display context `dc[34] = {16, 50, 51}` |
 | `CarplayDSILifecycleController.patch` | `IDSIResource` getters take no argument; transfer priority is `flag ? 2 : 1` |
 | `ClusterService.patch` | no sat-map provider flag, no `updateDestinationInfo(null, 0, 0)` on route end |
+| `AltScreenCombiBAPListener.patch` | no separate `mapViewChanged` callback before `setMapView` on CN |
 | `HighPriorityResourceTracker.patch` | no `ISmartphoneProperties` (constructor, `MURVCActive`), no non-CarPlay parking branch, no emergency-number methods in the eCall stub |
 | `ExternalEventsListener.patch` | no `ISmartphoneProperties` (constructor, `MUHFPPhonecallActive`) |
 

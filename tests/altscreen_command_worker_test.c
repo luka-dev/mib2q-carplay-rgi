@@ -1,7 +1,11 @@
 /* Actual native hook worker; CFLite, SDK send and bus are deterministic leaves.
  */
 #define ENABLE_LOGGING 0
+#include <dlfcn.h>
+static void *stock_lookup(void *scope, const char *name);
+#define dlsym stock_lookup
 #include "../hook/altscreen/altscreen_hook.c"
+#undef dlsym
 #include <assert.h>
 
 typedef struct fake_cf {
@@ -19,6 +23,18 @@ static int fail_allocation_at, fault_hit, fail_append;
 static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t test_cond = PTHREAD_COND_INITIALIZER;
 static int hold, entered, fail_view;
+static int stock_night;
+static int stock_set_night(void *session, int night, void *completion, void *context) {
+    assert(session == context && !completion);
+    assert(!pthread_mutex_trylock(&advert_lock));
+    pthread_mutex_unlock(&advert_lock);
+    stock_night = night;
+    return 17;
+}
+static void *stock_lookup(void *scope, const char *name) {
+    assert(scope == RTLD_NEXT && !strcmp(name, "AirPlayReceiverSessionSetNightMode"));
+    return (void *)stock_set_night;
+}
 static struct {
     char type[48], url[128];
     int value, session;
@@ -192,7 +208,7 @@ static int send_command(void *session, void *command, void *completion, void *ct
     sent[n].session = s->session;
     sent[n].time = alt_timing_now_us();
     if (!strcmp(c->type, "changeMapZoomLevel") || !strcmp(c->type, "forceKeyFrame") ||
-        !strcmp(c->type, "showUI"))
+        !strcmp(c->type, "showUI") || !strcmp(c->type, "setNightMode"))
         assert(c->params && !strcmp(c->params->uuid, CLUSTER_DISPLAY_UUID));
     if (!strcmp(c->type, "hold")) {
         entered = 1;
@@ -238,6 +254,9 @@ static void unblock_worker(void) {
     pthread_mutex_lock(&test_lock);
     hold = 0;
     pthread_cond_broadcast(&test_cond);
+    /* Do not let the next barrier set hold again before the worker leaves. */
+    while (entered)
+        pthread_cond_wait(&test_cond, &test_lock);
     pthread_mutex_unlock(&test_lock);
 }
 static unsigned count_zoom(void) {
@@ -377,12 +396,69 @@ static void expect_show_ui_total(unsigned expected, unsigned *out) {
         assert(count_show_ui() == expected);
     pthread_mutex_unlock(&test_lock);
     unblock_worker();
-    /* A new block_worker() before the worker has left this hold would park it for
-     * good (it would see hold set again), so wait until it is out. */
-    pthread_mutex_lock(&test_lock);
-    while (entered)
-        pthread_cond_wait(&test_cond, &test_lock);
-    pthread_mutex_unlock(&test_lock);
+}
+
+/* The hold is a FIFO barrier after all previous night commands. A style change
+ * must never send a layout, scene or keyframe command as a side effect. */
+static void expect_night(unsigned *before, int expected) {
+    block_worker();
+    assert(sent_count == *before + (expected < 0 ? 1 : 2));
+    if (expected >= 0) {
+        assert(!strcmp(sent[*before].type, "setNightMode"));
+        assert(sent[*before].session == 1 && sent[*before].value == expected);
+    }
+    *before = sent_count;
+    unblock_worker();
+}
+
+static void cluster_style_commands(fake_cf_t *one, fake_cf_t *two) {
+    uint8_t cfg[] = {1, 0, 2, 2};
+    setenv("ALTSCREEN_HANDLE_ALT", "1", 1);
+    g_advert_session = one;
+    unsigned before = sent_count;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);  /* late first snapshot: Dark */
+    expect_night(&before, 1);
+    cfg[3] = 99;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 2, NULL);
+    assert(!alt_sync_cluster_night(1, 1, "first-IDR"));
+    expect_night(&before, -1);
+    assert(!alt_sync_cluster_night(1, 0, "first-IDR"));
+    expect_night(&before, 1);
+
+    assert(AirPlayReceiverSessionSetNightMode(one, 0, NULL, one) == 17 && stock_night == 0);
+    expect_night(&before, 1);
+    cfg[3] = 0;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    expect_night(&before, 0);
+
+    block_worker();
+    before = sent_count;
+    cfg[3] = 2;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    cfg[3] = 1;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    assert(AirPlayReceiverSessionSetNightMode(one, 1, NULL, one) == 17 && stock_night == 1);
+    assert(AirPlayReceiverSessionSetNightMode(two, 0, NULL, two) == 17);
+    unblock_worker();
+    expect_night(&before, 0);
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 3, NULL);  /* legacy Auto, latest vehicle signal */
+    expect_night(&before, 1);
+
+    cfg[0] = 0;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    assert(AirPlayReceiverSessionSetNightMode(one, 1, NULL, one) == 17);
+    expect_night(&before, -1);
+    cfg[0] = 1;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    expect_night(&before, 0);
+    fail_string = "uuid";
+    assert(AirPlayReceiverSessionSetNightMode(one, 0, NULL, one) == 17 && stock_night == 0);
+    fail_string = NULL;
+    expect_night(&before, -1);
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY | BUS_FLAG_STICKY | BUS_FLAG_REPLAY, cfg, 4, NULL);
+    expect_night(&before, 0);
+    advert_clear_for_session(one);
 }
 /* One accepted view-area switch: waits for its success ACK. */
 static void switch_zone(int mode) {
@@ -675,6 +751,7 @@ int main(void) {
         assert(!strcmp(wait_show_ui(++shown), off_right));
         expect_show_ui_total(shown, NULL);
     }
+    cluster_style_commands(one, two);
     /* Concurrent rapid area changes exercise real completion/state reads. */
     for (unsigned i = 0; i < 24; ++i) {
         uint8_t area[3] = {(uint8_t)(i % 3), 0, 0};

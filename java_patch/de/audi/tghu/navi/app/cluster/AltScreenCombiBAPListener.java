@@ -1,6 +1,8 @@
 package de.audi.tghu.navi.app.cluster;
 
 import com.luka.carplay.core.AltScreenModule;
+import com.luka.carplay.framework.Log;
+import com.luka.carplay.rgd.GatedCombiService;
 
 import de.audi.atip.log.LogChannel;
 import de.audi.atip.mmicombi.IViewSizeManager;
@@ -57,6 +59,34 @@ public final class AltScreenCombiBAPListener extends CombiBAPListener {
     public void setMapPresentation(boolean largeMapView, boolean leftMenu, boolean rightMenu) {
         com.luka.carplay.cluster.ClusterLayerController.onVcPresentation(largeMapView);
         super.setMapPresentation(largeMapView, leftMenu, rightMenu);
+    }
+
+    public void setMapColor(int color) {
+        if (!AltScreenModule.isClusterMapActive()) {
+            super.setMapColor(color);
+        } else if (combiservice instanceof GatedCombiService) {
+            ((GatedCombiService)combiservice).selectClusterMapColor(color);
+        } else {
+            Log.w("NativeBAP", "cluster color requested without a navigation service");
+        }
+    }
+
+    /* US/EU sends this before setMapView; stock can change Google's disabled state here. */
+    public void mapViewChanged(boolean changed) {
+        if (!AltScreenModule.isClusterMapActive()) super.mapViewChanged(changed);
+    }
+
+    public void setMapView(int view, int supplementary) {
+        if (!AltScreenModule.isClusterMapActive()) {
+            super.setMapView(view, supplementary);
+            return;
+        }
+        // Only the supplementary half of FctID 44 belongs to the HU on a phone-rendered map.
+        if (supplementaryMapView != supplementary) {
+            supplementaryMapView = supplementary;
+            clusterservice.setSupplementaryMap(getSupplementaryMapView(), supplementaryMapViewVisible);
+        }
+        updateMapView();
     }
 
     public void setMapScale(int steps) {

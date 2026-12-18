@@ -31,13 +31,17 @@ public final class NativeBapHandoffTest {
     }
     static class Sink implements InvocationHandler {
         Jobs jobs; List<String> calls=new ArrayList<String>(); String road; int failures;
+        String failing="updateCurrentPositionInfo";
+        int color=-1, view=-1, supported=-1;
         Throwable violation;
         public Object invoke(Object p,Method m,Object[] a) {
             if(!jobs.navigationThread)violation=new AssertionError("BAP outside NavigationJobs: "+m.getName());
             calls.add(m.getName());
-            if(m.getName().equals("updateCurrentPositionInfo")) {
-                if(failures-->0)throw new IllegalStateException("injected");road=(String)a[0];
-            }
+            if(m.getName().equals(failing) && failures>0){--failures;throw new IllegalStateException("injected");}
+            if(m.getName().equals("updateCurrentPositionInfo"))road=(String)a[0];
+            if(m.getName().equals("updateMapColor"))color=(Integer)a[0];
+            if(m.getName().equals("updateMapView"))view=(Integer)a[0];
+            if(m.getName().equals("updateSupportedMapViews"))supported=(Integer)a[0];
             return null;
         }
         CombiBAPServiceNavi endpoint(){return (CombiBAPServiceNavi)Proxy.newProxyInstance(getClass().getClassLoader(),new Class[]{CombiBAPServiceNavi.class},this);}
@@ -47,7 +51,12 @@ public final class NativeBapHandoffTest {
         Service(){super(null,null,null,null,null,null);}
         public CombiBAPServiceNavi getCombiBAPListenerCombiService(){return output;}
         public void setCombiBAPListenerCombiService(CombiBAPServiceNavi value){output=value;seed();}
-        void seed(){seeds++;if(seedFailures-->0)throw new IllegalStateException("seed failed after attach");output.updateCurrentPositionInfo("native-road");output.updateTurnToInfo("","");output.updateRGStatus(0);output.updateActiveRGType(4);}
+        void seed(){
+            seeds++;
+            if(seedFailures-->0)throw new IllegalStateException("seed failed after attach");
+            output.updateCurrentPositionInfo("native-road");output.updateTurnToInfo("","");output.updateRGStatus(0);output.updateActiveRGType(4);
+            output.updateMapColor(0);output.updateMapView(2,0);output.updateSupportedMapViews(7,1);
+        }
     }
     static class Fixture {
         Jobs jobs=new Jobs(); Sink sink=new Sink(); Service service;
@@ -67,6 +76,7 @@ public final class NativeBapHandoffTest {
             GatedCombiService old=(GatedCombiService)state("gate");if(old!=null)old.retire();
             state("gate",null);state("clusterService",null);
             state("desiredRouteBlocked",false);state("desiredCurrentPositionBlocked",false);
+            state("desiredMapOverlayBlocked",false);
             state("appliedRouteBlocked",false);state("policyRevision",0);state("appliedRevision",0);
             state("installScheduled",false);state("failureLogged",false);
             state("seedPending",false);
@@ -150,6 +160,37 @@ public final class NativeBapHandoffTest {
         f.sink.calls.clear();old.updateCurrentPositionInfo("obsolete");old.replayPending();
         check(f.sink.calls.isEmpty(),"recovery left old wrapper live");
     }
+    static void mapHandoff()throws Exception {
+        Fixture f=new Fixture();
+        AltScreenNavStatusGate.setMapOverlayBlocked(true);
+        check(f.sink.calls.isEmpty(),"acquisition escaped NavigationJobs");
+        f.jobs.drain();
+        check(f.sink.color==2 && f.sink.view==0 && f.sink.supported==1,"initial map options");
+        f.sink.failing="updateMapColor";f.sink.failures=1;
+        f.jobs.navigationThread=true;
+        try {f.gate().selectClusterMapColor(1);} finally {f.jobs.navigationThread=false;}
+        check(f.gate().hasPendingReplay(),"failed color reply lost");
+        f.jobs.drain();
+        check(f.sink.color==1 && !f.gate().hasPendingReplay(),"failed color reply not retried");
+
+        GatedCombiService old=f.gate();
+        f.sink.failing="updateMapView";f.sink.failures=1;
+        f.jobs.navigationThread=true;
+        try {old.updateMapView(1,1);} finally {f.jobs.navigationThread=false;}
+        check(old.hasPendingReplay(),"failed view reply lost");
+        Sink next=new Sink();next.jobs=f.jobs;
+        f.jobs.navigationThread=true;
+        try {
+            f.service.output=AltScreenNavStatusGate.prepareCombiBAPService(f.service,next.endpoint());
+            f.service.seed();
+        } finally {f.jobs.navigationThread=false;}
+        f.sink.calls.clear();
+        f.jobs.drain();
+        check(next.color==1 && next.view==0 && next.supported==1,"new endpoint not seeded with CarPlay policy");
+        AltScreenNavStatusGate.setMapOverlayBlocked(false);f.jobs.drain();
+        check(next.color==0 && next.view==2 && next.supported==7,"new endpoint did not recover its own native state");
+        check(f.sink.calls.isEmpty() && f.sink.violation==null && next.violation==null,"old endpoint or wrong thread");
+    }
     static void bridgeCleanupOrder()throws Exception {
         final Fixture f=new Fixture();final List<String> order=new ArrayList<String>();
         BAPBridge bridge=new BAPBridge();
@@ -168,7 +209,7 @@ public final class NativeBapHandoffTest {
     }
     public static void main(String[] args)throws Exception {
         Log.setLevel(-1);
-        try{lifecycle();replacement();retryAfterDisconnect();dispatcherUnavailable();bootstrapFailure();wrapperRecovery();bridgeCleanupOrder();}
+        try{lifecycle();replacement();retryAfterDisconnect();dispatcherUnavailable();bootstrapFailure();wrapperRecovery();bridgeCleanupOrder();mapHandoff();}
         finally{reset();}
         System.out.println("NativeBapHandoffTest: PASS ("+checks+" checks)");
     }

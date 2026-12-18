@@ -95,6 +95,7 @@ public final class CarPlaySettingsUi {
     private static final int KEY_KEY_ACTION_BASE  = 1019;
     private static final int KEY_KEY_HOLD         = 1025;
     private static final int KEY_RGI_FAR_TIMING   = 1026;
+    private static final int KEY_ALT_STYLE        = 1035;  // 1027..1034: SoundProcessingProfiles
 
     public static final int LEVEL_OFF = 0;
     public static final int LEVEL_NORMAL = 1;
@@ -119,6 +120,10 @@ public final class CarPlaySettingsUi {
     public static final int ALT_LAYOUT_CENTER = 1;
     public static final int ALT_LAYOUT_RIGHT = 2;
     public static final int ALT_LAYOUT_DEFAULT = ALT_LAYOUT_RIGHT;
+
+    public static final int ALT_STYLE_AUTO = 0;
+    public static final int ALT_STYLE_LIGHT = 1;
+    public static final int ALT_STYLE_DARK = 2;
 
     public static final int RGI_ENABLED_OFF = 0;
     public static final int RGI_ENABLED_ON = 1;
@@ -443,6 +448,7 @@ public final class CarPlaySettingsUi {
     private static volatile int currentAltScreen       = ALTSCREEN_DEFAULT;
     private static volatile int currentAltUrl          = ALT_URL_DEFAULT;
     private static volatile int currentAltLayout       = ALT_LAYOUT_DEFAULT;
+    private static volatile int currentAltStyle        = ALT_STYLE_AUTO;
     private static volatile int currentRgiEnabled      = RGI_ENABLED_DEFAULT;
     private static volatile int currentRgiFar          = RGI_FAR_DEFAULT;
     private static volatile int currentRgiFarTiming    = RGI_FAR_TIMING_DEFAULT;
@@ -613,6 +619,10 @@ public final class CarPlaySettingsUi {
         return currentAltLayout;
     }
 
+    public static int getAltStyle() {
+        return currentAltStyle;
+    }
+
     public static boolean isRgiEnabled() {
         return currentRgiEnabled == RGI_ENABLED_ON;
     }
@@ -683,12 +693,20 @@ public final class CarPlaySettingsUi {
         return CURSOR_SPEED_GAINS[idx];
     }
 
-    /** Send active AltScreen enable, URL policy, and card placement to the C hook. */
-    public static boolean sendAltConfigToHook() {
+    private static synchronized void loadAltConfig() {
+        currentAltScreen = readBounded(KEY_ALTSCREEN, ALTSCREEN_DEFAULT, 0, 1);
+        currentAltUrl = readBounded(KEY_ALT_URL, ALT_URL_DEFAULT, 0, 1);
+        currentAltLayout = readBounded(KEY_ALT_LAYOUT, ALT_LAYOUT_DEFAULT, 0, 2);
+        currentAltStyle = readBounded(KEY_ALT_STYLE, ALT_STYLE_AUTO, ALT_STYLE_AUTO, ALT_STYLE_DARK);
+    }
+
+    /** Serialize snapshots from NavigationJobs, the MMI and the hook's HELLO callback. */
+    public static synchronized boolean sendAltConfigToHook() {
         byte[] payload = new byte[]{
             (byte) currentAltScreen,
             (byte) currentAltUrl,
-            (byte) currentAltLayout
+            (byte) currentAltLayout,
+            (byte) currentAltStyle
         };
         return CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_ALT_CFG, payload);
     }
@@ -735,6 +753,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_ALTSCREEN);
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_URL);
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_LAYOUT);
+                FlushValuesDict.register(NAMESPACE, KEY_ALT_STYLE);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_ENABLED);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR_TIMING);
@@ -767,9 +786,7 @@ public final class CarPlaySettingsUi {
             }
             currentLevel = read();
             currentSpatial = readSpatial();
-            currentAltScreen = readBounded(KEY_ALTSCREEN, ALTSCREEN_DEFAULT, 0, 1);
-            currentAltUrl = readBounded(KEY_ALT_URL, ALT_URL_DEFAULT, 0, 1);
-            currentAltLayout = readBounded(KEY_ALT_LAYOUT, ALT_LAYOUT_DEFAULT, 0, 2);
+            loadAltConfig();
             currentRgiEnabled = readBounded(KEY_RGI_ENABLED, RGI_ENABLED_DEFAULT, 0, 1);
             currentRgiFar = readBounded(KEY_RGI_FAR, RGI_FAR_DEFAULT, 0, 2);
             currentRgiFarTiming = readBounded(KEY_RGI_FAR_TIMING, RGI_FAR_TIMING_DEFAULT, 0, 2);
@@ -819,7 +836,7 @@ public final class CarPlaySettingsUi {
             sendAltConfigToHook();
             Log.i(TAG, "boot level=" + currentLevel + " (choice=" + levelToChoice(currentLevel)
                 + "), spatial=" + currentSpatial + ", altscreen=" + currentAltScreen
-                + ", alt_url=" + currentAltUrl + ", alt_layout=" + currentAltLayout
+                + ", alt_url=" + currentAltUrl + ", alt_layout=" + currentAltLayout + ", alt_style=" + currentAltStyle
                 + ", rgi=" + currentRgiEnabled + ", rgi_far=" + currentRgiFar
                 + ", keys=" + formatKeyActions(keyActions) + ", key_hold=" + currentKeyHold
                 + ", touchpad_mode=" + (currentTouchpadMode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad")
@@ -894,6 +911,20 @@ public final class CarPlaySettingsUi {
         storeKey(KEY_ALT_LAYOUT, layout);
         boolean sent = sendAltConfigToHook();
         Log.i(TAG, "selected alt_layout " + layout + (sent ? "" : " (queued for next hook connect)"));
+    }
+
+    /** The VC drawer owns this choice; the Audi navigation color is a separate setting. */
+    public static void selectAltStyle(int style) {
+        if (style < ALT_STYLE_AUTO || style > ALT_STYLE_DARK) {
+            Log.w(TAG, "invalid cluster map style: " + style);
+            return;
+        }
+        if (currentAltStyle != style) {
+            currentAltStyle = style;
+            storeKey(KEY_ALT_STYLE, style);
+        }
+        boolean sent = sendAltConfigToHook();
+        Log.i(TAG, "selected alt_style " + style + (sent ? "" : " (queued for next hook connect)"));
     }
 
     /** The user toggled Route Guidance (0=Off, 1=On), unlocking/locking the RGI sub-settings. */
@@ -1114,11 +1145,17 @@ public final class CarPlaySettingsUi {
             IFrameworkAccess f = fw;
             if (f == null) f = SoundControlUi.getFramework();
             IStorageAccess s = f != null ? f.getStorageMgr() : null;
-            int v = s != null ? s.getInt(NAMESPACE, key, def) : def;
-            return (v >= min && v <= max) ? v : def;
+            if (s == null) {
+                Log.w(TAG, "key " + key + " unavailable: no storage");
+                return def;
+            }
+            int v = s.getInt(NAMESPACE, key, def);
+            if (v >= min && v <= max) return v;
+            Log.w(TAG, "invalid stored value for key " + key + ": " + v);
         } catch (Throwable t) {
-            return def;
+            Log.w(TAG, "read key " + key + " failed: " + t);
         }
+        return def;
     }
 
     /** Format daemon settings snapshot pushed over CarPlaySettingsServer (:19811). */

@@ -14,7 +14,11 @@ import de.audi.atip.interapp.combi.bap.navi.data.CombiBAPNaviLaneGuidanceData;
 import de.audi.atip.interapp.combi.bap.navi.data.CombiBAPNaviManeuverDescriptor;
 import de.audi.atip.interapp.combi.bap.navi.data.CombiBAPSemiDynamicRouteInfo;
 import de.audi.atip.interapp.combi.bap.navi.data.EtcStatus;
+import de.vw.mib.bap.generated.navsd.serializer.MapColorAndType_Status;
+import de.vw.mib.bap.generated.navsd.serializer.MapViewAndOrientation_Status;
 
+import com.luka.carplay.connectivity.CarPlaySettingsUi;
+import com.luka.carplay.core.AltScreenNavStatusGate;
 import com.luka.carplay.framework.Log;
 
 public class GatedCombiService implements CombiBAPServiceNavi {
@@ -29,12 +33,17 @@ public class GatedCombiService implements CombiBAPServiceNavi {
     private static final long SYNC = bit(17) | bit(39) | bit(23) | bit(18) | bit(49);
     private static final long POSITION = bit(16) | bit(19) | bit(20) | bit(21) | bit(22) | bit(46);
     private static final long ROUTE = SYNC | bit(24) | bit(55);
-    private static final long MAP_OVERLAY = bit(45);
-    private static final int[] ORDER = {17, 39, 23, 18, 49, 24, 55, 19, 20, 21, 22, 46, 45, 16};
+    private static final long MAP_OVERLAY = bit(43) | bit(45);
+    /* FctID 44 has two independent setters. Keep a second cache slot above the
+     * NavSD IDs, so a view update can never evict the native capability mask. */
+    private static final int VIEW_CAPS = 57;
+    private static final long MAP_VIEWS = bit(44) | bit(VIEW_CAPS);
+    private static final int[] ORDER = {17, 39, 23, 18, 49, 24, 55, 19, 20, 21, 22, 46, 43, VIEW_CAPS, 44, 45, 16};
     private interface Value { void send(CombiBAPServiceNavi to); }
-    private final Value[] latest = new Value[56];
+    private final Value[] latest = new Value[VIEW_CAPS + 1];
     private long known, pending;
     private boolean hideScalePending;
+    private boolean clusterColorPending;
     private boolean hideCompassPending;
     private boolean replayFailureLogged;
 
@@ -43,7 +52,8 @@ public class GatedCombiService implements CombiBAPServiceNavi {
     private long allowed() {
         return (blockRouteGuidance ? 0L : ROUTE)
             | (blockCurrentPositionInfo ? 0L : POSITION)
-            | (blockMapOverlay ? 0L : MAP_OVERLAY);
+            | (blockMapOverlay ? 0L : MAP_OVERLAY)
+            | MAP_VIEWS; // The supplementary fields are always live.
     }
 
     /** Acquiring ownership is synchronous with stock writes, but does no I/O.
@@ -54,14 +64,13 @@ public class GatedCombiService implements CombiBAPServiceNavi {
         pending |= known & ROUTE;
     }
 
-    /** Gate stock MapScale (FctID 45) independently of RG:
-     * hide only when CarPlay Maps owns the cluster (Maps on Cluster = ON), so stock Audi
-     * map keeps its scale bar whenever Maps on Cluster = OFF. Altitude stays visible. */
+    /** Map controls follow plane 99, not route guidance over the stock map. */
     public synchronized void setMapOverlayBlocked(boolean active) {
         if (retired || blockMapOverlay == active) return;
         blockMapOverlay = active;
-        pending |= known & MAP_OVERLAY;
+        pending |= known & (MAP_OVERLAY | MAP_VIEWS);
         hideScalePending = active;
+        clusterColorPending = active;
     }
 
     public synchronized void setCurrentPositionInfoBlocked(boolean blocked) {
@@ -80,12 +89,13 @@ public class GatedCombiService implements CombiBAPServiceNavi {
         retired = true;
         pending = known = 0L;
         hideScalePending = false;
+        clusterColorPending = false;
         hideCompassPending = false;
         for (int i = 0; i < latest.length; i++) latest[i] = null;
     }
 
     public synchronized boolean hasPendingReplay() {
-        return !retired && (hideScalePending || hideCompassPending || (pending & allowed()) != 0L);
+        return !retired && (hideScalePending || clusterColorPending || hideCompassPending || (pending & allowed()) != 0L);
     }
 
     private void publish(int id, Value value) {
@@ -104,6 +114,7 @@ public class GatedCombiService implements CombiBAPServiceNavi {
      * group pending: retry RGStatus first, then complete its sync window. */
     public synchronized void replayPending() {
         if (retired) return;
+        if (clusterColorPending) sendClusterColor();
         if (hideScalePending) {
             try { sendHiddenMapScale(); hideScalePending = false; }
             catch (Throwable t) { replayFailure(45, t); }
@@ -123,7 +134,7 @@ public class GatedCombiService implements CombiBAPServiceNavi {
             catch (Throwable t) {
                 pending |= bit(id);
                 if ((SYNC & bit(id)) != 0L) syncFailed = true;
-                replayFailure(id, t);
+                replayFailure(id == VIEW_CAPS ? 44 : id, t);
             }
         }
         if (syncFailed) pending |= syncWork;
@@ -142,6 +153,82 @@ public class GatedCombiService implements CombiBAPServiceNavi {
 
     private void sendHiddenCompassInfo() {
         real.updateCompassInfo(0xFFFF, 254);
+    }
+
+    private void sendClusterColor() {
+        int style = CarPlaySettingsUi.getAltStyle();
+        int color = style == CarPlaySettingsUi.ALT_STYLE_LIGHT ? MapColorAndType_Status.COLOUR_DAY
+                  : style == CarPlaySettingsUi.ALT_STYLE_DARK ? MapColorAndType_Status.COLOUR_NIGHT
+                  : MapColorAndType_Status.COLOUR_AUTO;
+        try {
+            real.updateMapColor(color);
+            clusterColorPending = false;
+        } catch (RuntimeException e) {
+            clusterColorPending = true;
+            replayFailure(43, e);
+        }
+    }
+
+    /** Answer the VC with the selected policy, never the vehicle's instantaneous
+     * day/night value. This reply must not replace the native color snapshot. */
+    public void selectClusterMapColor(int color) {
+        synchronized (this) {
+            if (retired) return;
+            switch (color) {
+                case MapColorAndType_Status.COLOUR_DAY:
+                    CarPlaySettingsUi.selectAltStyle(CarPlaySettingsUi.ALT_STYLE_LIGHT);
+                    break;
+                case MapColorAndType_Status.COLOUR_NIGHT:
+                    CarPlaySettingsUi.selectAltStyle(CarPlaySettingsUi.ALT_STYLE_DARK);
+                    break;
+                case MapColorAndType_Status.COLOUR_AUTO:
+                    CarPlaySettingsUi.selectAltStyle(CarPlaySettingsUi.ALT_STYLE_AUTO);
+                    break;
+                default:
+                    Log.w("NativeBAP", "invalid cluster map color: " + color);
+            }
+            if (blockMapOverlay) {
+                sendClusterColor();
+                if (!clusterColorPending) return;
+            } else {
+                // Ownership changed after the listener accepted the request.
+                // Complete SetGet on NavigationJobs with the current owner's status.
+                pending |= known & bit(43);
+            }
+        }
+        AltScreenNavStatusGate.requestPendingReplay();
+    }
+
+    public synchronized void updateMapColor(final int color) {
+        publish(43, new Value() { public void send(CombiBAPServiceNavi to) {
+            to.updateMapColor(color);
+        } });
+        if (clusterColorPending) sendClusterColor();
+    }
+
+    private void publishMapView(int slot, Value value) {
+        synchronized (this) {
+            try {
+                publish(slot, value);
+                return;
+            } catch (RuntimeException e) {
+                if (!blockMapOverlay) throw e;
+                replayFailure(44, e);
+            }
+        }
+        AltScreenNavStatusGate.requestPendingReplay();
+    }
+
+    public void updateMapView(final int view, final int supplementary) {
+        publishMapView(44, new Value() { public void send(CombiBAPServiceNavi to) {
+            to.updateMapView(blockMapOverlay ? MapViewAndOrientation_Status.MAP_VIEW_STANDARD : view, supplementary);
+        } });
+    }
+
+    public void updateSupportedMapViews(final int views, final int supplementary) {
+        publishMapView(VIEW_CAPS, new Value() { public void send(CombiBAPServiceNavi to) {
+            to.updateSupportedMapViews(blockMapOverlay ? views & SUPPORTED_MAP_VIEW_STANDARD_MAP : views, supplementary);
+        } });
     }
 
     public synchronized void updateRGStatus(final int status) {
@@ -293,7 +380,7 @@ public class GatedCombiService implements CombiBAPServiceNavi {
             }
         }
         if (needRetry) {
-            com.luka.carplay.core.AltScreenNavStatusGate.requestPendingReplay();
+            AltScreenNavStatusGate.requestPendingReplay();
         }
     }
     public void updateTMCInfoMessages(CombiBAPTMCInfoMessage[] a) {
@@ -309,11 +396,8 @@ public class GatedCombiService implements CombiBAPServiceNavi {
     public void updateVoiceGuidanceState(int a) { real.updateVoiceGuidanceState(a); }
     public void updateInfoStates(int a) { real.updateInfoStates(a); }
     public void updateTrafficBlockIndication(int a) { real.updateTrafficBlockIndication(a); }
-    public void updateMapColor(int a) { real.updateMapColor(a); }
     public void updateMapType(int a, int b) { real.updateMapType(a, b); }
     public void updateSupportedMapTypes(boolean a, int b) { real.updateSupportedMapTypes(a, b); }
-    public void updateMapView(int a, int b) { real.updateMapView(a, b); }
-    public void updateSupportedMapViews(int a, int b) { real.updateSupportedMapViews(a, b); }
     public void updateMapVisibility(boolean a, boolean b) { real.updateMapVisibility(a, b); }
     public void updateMapOrientation(int a) { real.updateMapOrientation(a); }
     public void updateOnlineNavigationState(int a, int b, int c) {

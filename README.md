@@ -363,6 +363,10 @@ Both settings require an external amplifier and active audio processing. [Sound 
 | **Guidance Maneuver Preview** — Always next maneuver / Follow road when far / Hidden | Controls whether distant turns show immediately, as a straight-ahead arrow, or stay hidden until near (status bar text and left steering-wheel roller keep working). Available with **Route Guidance**. |
 | **Preview Timing** — Early / Medium / Late | Distance threshold before a turn switches to the maneuver: Early (1500 m city / 3000 m highway), Medium (750 m / 2000 m) or Late (350 m / 1600 m). Available with **Follow road when far** or **Hidden**. |
 
+**Map color from the steering wheel.** With the CarPlay map on the Virtual Cockpit, open the options menu beside the left roller and choose the map color. **Automatic** (default) follows the car's day/night signal. **Day / Light** and **Night / Dark** request a fixed appearance for the cluster only. The MMI remembers this choice separately from Audi navigation, even without an active route. The phone app decides whether to honor it; [on-car confirmation by app is still needed](docs/altscreen-and-video/ALTSCREEN_INPUT_COMMANDS.md#cluster-map-options).
+
+**Standard, Google Earth and Traffic** are Audi map views, not CarPlay layer controls. If they still appear in the cluster menu, selecting them won't change the CarPlay map or the saved Audi view. Choose layers in the navigation app where available. Turning **Maps on Cluster** off returns map controls to Audi navigation.
+
 ### Controls
 
 | Setting | What it does |
