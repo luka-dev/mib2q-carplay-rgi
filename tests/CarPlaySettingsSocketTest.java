@@ -61,6 +61,7 @@ public final class CarPlaySettingsSocketTest {
 
     private static void testClusterStyle() throws Exception {
         Map<Integer,Integer> saved = new HashMap<>();
+        int[] lightWrites = {0};
         saved.put(1003, 1);
         saved.put(1004, 0);
         ClassLoader loader = CarPlaySettingsSocketTest.class.getClassLoader();
@@ -70,7 +71,7 @@ public final class CarPlaySettingsSocketTest {
                 if (m.getName().equals("getInt")) return saved.getOrDefault(a[1], (Integer)a[2]);
                 if (m.getName().equals("setInt")) {
                     check(a[1].equals(1035), "overwrote another setting");
-                    if (a[2].equals(1)) throw new IllegalStateException("storage offline");
+                    if (a[2].equals(1) && ++lightWrites[0] == 1) throw new IllegalStateException("storage offline");
                     saved.put((Integer)a[1], (Integer)a[2]);
                     return null;
                 }
@@ -90,9 +91,11 @@ public final class CarPlaySettingsSocketTest {
         CarPlaySettingsUi.selectAltStyle(2);
         check(saved.get(1035) == 2 && Arrays.equals(altConfig(), new byte[]{1, 1, 0, 2}), "save Dark");
         CarPlaySettingsUi.selectAltStyle(1);
-        check(altConfig()[3] == 1, "storage error lost live Light choice");
+        check(saved.get(1035) == 2 && altConfig()[3] == 1, "storage error lost live Light choice");
+        CarPlaySettingsUi.selectAltStyle(1);
+        check(lightWrites[0] == 2 && saved.get(1035) == 1, "reselecting Light did not retry storage");
         load.invoke(null);
-        check(CarPlaySettingsUi.getAltStyle() == 2, "failed to restore Dark");
+        check(CarPlaySettingsUi.getAltStyle() == 1, "failed to restore Light after retry");
         saved.put(1035, 9);
         load.invoke(null);
         CarPlaySettingsUi.sendAltConfigToHook();

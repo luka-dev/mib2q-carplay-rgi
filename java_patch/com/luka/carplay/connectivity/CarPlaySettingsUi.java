@@ -919,10 +919,8 @@ public final class CarPlaySettingsUi {
             Log.w(TAG, "invalid cluster map style: " + style);
             return;
         }
-        if (currentAltStyle != style) {
-            currentAltStyle = style;
-            storeKey(KEY_ALT_STYLE, style);
-        }
+        currentAltStyle = style;
+        storeKey(KEY_ALT_STYLE, style);
         boolean sent = sendAltConfigToHook();
         Log.i(TAG, "selected alt_style " + style + (sent ? "" : " (queued for next hook connect)"));
     }

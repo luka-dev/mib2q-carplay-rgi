@@ -24,6 +24,9 @@ on the vehicle during this work.[^validation]
 The [NavSD listener](../cluster-and-rgi/NAVSD_FCTID_MATRIX.md) translates the factory
 drawer's Day/Night/Auto into Light/Dark/Automatic in the [sticky AltScreen configuration](../reference/HOOK_TO_JAVA_BUS.md).
 The hook keeps the latest vehicle signal even while the user forces a style.
+During a handoff it holds early readings separately until the incoming session
+wins control SETUP. That session's reading takes precedence over a stale `/info`
+value; a late update from the outgoing session cannot change the new display.
 The top-level `/info` and primary display keep the vehicle value. Only the cluster
 dictionary uses the override. Once published, the display array is immutable.
 
@@ -32,6 +35,12 @@ against the one advertised. Live changes and re-enabling the map use
 `setNightMode {uuid, nightMode}` for the current cluster generation. Switching
 back to Automatic does not wait for another vehicle lighting change. A style
 change alone does not switch scenes, move cards or restart the stream.
+
+If command construction or queue admission fails, the next configuration
+snapshot (even unchanged) or the existing one-second bus tick retries the
+latest choice for that live stream. Queue admission ends the retry; a phone
+rejection does not start one. Each valid drawer selection also attempts to
+save the preference, so reselecting it can recover from a storage error.
 
 The phone app draws the map. There is no verified cross-app command for satellite
 or traffic layers. A menu Status confirms the selected policy, not the app's rendering.

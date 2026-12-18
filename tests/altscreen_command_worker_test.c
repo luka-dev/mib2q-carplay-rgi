@@ -23,6 +23,7 @@ static int fail_allocation_at, fault_hit, fail_append;
 static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t test_cond = PTHREAD_COND_INITIALIZER;
 static int hold, entered, fail_view;
+static bus_tick_cb_t retry_tick;
 static int stock_night;
 static int stock_set_night(void *session, int night, void *completion, void *context) {
     assert(session == context && !completion);
@@ -104,14 +105,20 @@ static int array_append(void *a, int64_t n) {
 /* GCC/ASan keeps the hook's public module table and its unreachable receiver
  * callbacks. Provide fail-closed leaves rather than depending on linker GC. */
 int altav_async_start(void (*failed)(uint32_t, void *), void *context) {
-    assert(!"unexpected forwarding worker start");
-    return -1;
+    return 0;
 }
 hook_result_t bus_on(uint16_t type, bus_handler_t handler, void *ctx) {
-    assert(!"unexpected bus registration");
-    return -1;
+    return HOOK_OK;
 }
-void altav_shutdown(void) { assert(!"unexpected forwarding shutdown"); }
+void bus_add_periodic_tick(bus_tick_cb_t cb) {
+    assert(!retry_tick);
+    retry_tick = cb;
+}
+void bus_remove_periodic_tick(bus_tick_cb_t cb) {
+    assert(retry_tick == cb);
+    retry_tick = NULL;
+}
+void altav_shutdown(void) {}
 int altav_claim(uint32_t gen) {
     assert(!"unexpected receiver claim");
     return 0;
@@ -458,6 +465,63 @@ static void cluster_style_commands(fake_cf_t *one, fake_cf_t *two) {
     expect_night(&before, -1);
     cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY | BUS_FLAG_STICKY | BUS_FLAG_REPLAY, cfg, 4, NULL);
     expect_night(&before, 0);
+
+    // A repeated ordinary snapshot, not just connect-time replay, must repair a lost change.
+    cfg[3] = 2;
+    fail_allocation_at = 1;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    expect_night(&before, -1);
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    expect_night(&before, 1);
+    assert(retry_tick);
+    retry_tick();
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    expect_night(&before, -1);
+
+    // Fill the normal queue with the worker held. No new user input after the failure.
+    block_worker();
+    const unsigned capacity = ALT_COMMAND_CAPACITY - ALT_COMMAND_RESERVED;
+    before = sent_count + capacity;
+    fake_cf_t *filler = make_object();
+    for (unsigned i = 0; i < capacity; ++i)
+        assert(!alt_send_async_for_gen_key(1, filler, NULL, NULL, ALT_COMMAND_GENERIC));
+    release_object(filler);
+    cfg[3] = 1;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    retry_tick();
+    unblock_worker();
+    pthread_mutex_lock(&test_lock);
+    while (sent_count < before) pthread_cond_wait(&test_cond, &test_lock);
+    pthread_mutex_unlock(&test_lock);
+    retry_tick();
+    expect_night(&before, 0);
+
+    // A failed Light update must supersede queued Dark even if /info already said Light.
+    block_worker();
+    before = sent_count;
+    cfg[3] = 2;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    fail_number = "nightMode";
+    cfg[3] = 1;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    fail_number = NULL;
+    assert(!alt_sync_cluster_night(1, 0, "first-IDR"));
+    retry_tick();
+    unblock_worker();
+    expect_night(&before, 0);
+
+    cfg[3] = 2;
+    fail_string = "uuid";
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    fail_string = NULL;
+    cfg[0] = 0;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    retry_tick();
+    expect_night(&before, -1);
+    cfg[0] = 1;
+    cfg_on_cmd(CMD_ALT_CFG, BUS_FLAG_BINARY, cfg, 4, NULL);
+    retry_tick();
+    expect_night(&before, 1);
     advert_clear_for_session(one);
 }
 /* One accepted view-area switch: waits for its success ACK. */
@@ -518,6 +582,7 @@ static void cluster_url_policy(void) {
 
 int main(void) {
     alarm(10);
+    altscreen_init();
     cluster_url_policy();
     cf_ok = 1;
     alt_enabled = 1;
@@ -762,8 +827,12 @@ int main(void) {
     steps = 8;
     zoom_on_cmd(0, 0, &steps, 1, NULL);
     assert(!alt_send_cluster_night_mode(1, 0, "old"));
+    fail_string = "uuid";
+    assert(alt_sync_cluster_night(1, -1, "old") != 0);
+    fail_string = NULL;
     publish_owner(two, 2);
     alt_command_revoke(1);
+    retry_tick();
     steps = 1;
     zoom_on_cmd(0, 0, &steps, 1, NULL);
     pthread_mutex_lock(&test_lock);
@@ -772,10 +841,13 @@ int main(void) {
     pthread_mutex_unlock(&test_lock);
     unblock_worker();
     wait_zooms(before + 1);
-    alt_command_worker_shutdown();
+    bus_tick_cb_t late_tick = retry_tick;
+    altscreen_shutdown();
+    assert(!retry_tick);
+    late_tick();
     pthread_mutex_lock(&test_lock);
     for (unsigned i = boundary; i < sent_count; ++i)
-        assert(sent[i].session == 2);
+        assert(sent[i].session == 2 && strcmp(sent[i].type, "setNightMode"));
     pthread_mutex_unlock(&test_lock);
     publish_owner(NULL, 0);
     release_object(one);
