@@ -1,6 +1,6 @@
 # AltScreen Input Commands
 
-_Current native control path and offline-tested contracts, 2026-10-09._
+_Native control path and offline-tested contracts._
 
 ---
 
@@ -18,6 +18,44 @@ whether the semantic command is acted on. App-specific observations are in
 is separate from the owned video-forwarding worker. The current input candidate
 has offline tests and QNX compile/link evidence; it was not deployed or measured
 on the vehicle during this work.[^validation]
+
+## Cluster map options
+
+The [NavSD listener](../cluster-and-rgi/NAVSD_FCTID_MATRIX.md) translates the factory
+drawer's Day/Night/Auto into Light/Dark/Automatic in the [sticky AltScreen configuration](../reference/HOOK_TO_JAVA_BUS.md).
+The hook keeps the latest vehicle signal even while the user forces a style.
+During a handoff it holds early readings separately until the incoming session
+wins control SETUP. That session's reading takes precedence over a stale `/info`
+value; a late update from the outgoing session cannot change the new display.
+The top-level `/info` and primary display keep the vehicle value. Only the cluster
+dictionary uses the override. Once published, the display array is immutable.
+
+At the first stream-111 keyframe the hook checks the effective cluster value
+against the one advertised. Live changes and re-enabling the map use
+`setNightMode {uuid, nightMode}` for the current cluster generation. Switching
+back to Automatic does not wait for another vehicle lighting change. A style
+change alone does not switch scenes, move cards or restart the stream.
+
+If command construction or queue admission fails, the next configuration
+snapshot (even unchanged) or the existing one-second bus tick retries the
+latest choice for that live stream. Queue admission ends the retry; a phone
+rejection does not start one.
+
+Java serializes style selection with boot loading and publication of the
+settings snapshot. If a save fails, the live choice takes precedence over the
+older stored value on reload. Java retries only the storage write
+after one second, doubling the delay up to one minute until the write succeeds
+or a new selection supersedes it. This does not require another drawer action:
+the stock handler can answer an unchanged color with its last Status without
+calling the setter again.
+
+The phone app draws the map. There is no verified cross-app command for satellite
+or traffic layers. A menu Status confirms the selected policy, not the app's rendering.
+The [stock BAP chain](../../tests/ClusterKdkBapChainTest.java), [display dictionaries](../../tests/altscreen_command_night_test.c)
+and [command worker](../../tests/altscreen_command_worker_test.c) have host coverage.
+Before claiming app support, compare both screens on the same map in a parked
+vehicle, including lighting changes, a reconnect and a return to the Audi map.
+Record app, iOS, firmware and transport; actual app behavior remains unverified.
 
 ## 🧩 Scheduling and ownership
 
@@ -45,7 +83,6 @@ flowchart TB
 | Other normal commands | Ready zoom gets a turn after at most 2 normal selections |
 | Reserved capacity | Normal traffic admits below 24 total queued entries; urgent commands can use all 32 slots |
 | `updateViewArea`, `setNightMode` | Keep only the latest pending command for each key |
-| `mapAppearanceUpdate`, `uiAppearanceUpdate` | Keep separate latest pending values; one target never replaces the other |
 | Actions such as `showUI`, `changeUIContext` | Preserve distinct pending actions; do not deduplicate them as state |
 
 Priority is evaluated when the worker selects pending work. Priority alone

@@ -68,7 +68,8 @@ public final class CarplayBus {
     public static final int CMD_VEHICLE        = 0x0118;   /* LE [u8 ver=1][u8 valid][u16 speed cm/s][u8 gear][u16 range km][i16 temp 0.1C][u8 warn][u32 ms] */
     public static final int CMD_UPMIX          = 0x0119;   /* [u8 level 0 off..4 aggressive], MMI CarPlay settings "UpMix" */
     public static final int CMD_SPATIAL        = 0x011A;   /* [u8 enable 0=off 1=on], MMI "Spatial Audio" */
-    public static final int CMD_ALT_CFG        = 0x011B;   /* [u8 altscreen 0/1][u8 url_mode 0/1][u8 layout 0..2] */
+    public static final int CMD_ALT_CFG        = 0x011B;   /* [enable][card policy][layout][style: 0 auto/1 light/2 dark] */
+                                                         /* Legacy 3-byte snapshots imply Auto. */
     public static final int CMD_PINCH_INPUT    = 0x011C;   /* binary: [u32 BE tok][u8 op][4*u16 LE] */
     public static final int CMD_CURSOR_STATE   = 0x011D;   /* binary: [u8 flags][u16 LE x][u16 LE y][u8 alpha][4B rsvd=0] */
     public static final int CMD_AUDIO_CFG      = 0x011E;   /* binary: [u8 height20 0/1][u8 height51 0/1] */
@@ -98,7 +99,7 @@ public final class CarplayBus {
      * Valid only for the connection it came on (a new hook = a new session). */
     private final Object[][] unheard = new Object[MAX_TYPES][];
     /* Latest payload for server-to-hook sticky commands (CMD_UPMIX, CMD_SPATIAL,
-     * CMD_ALT_CFG): replayed automatically to every new hook connection in acceptOne
+     * CMD_ALT_CFG, CMD_AUDIO_CFG): replayed automatically to every new hook connection in acceptOne
      * so libcarplay_hook.so never reads /tmp/carplay_settings. */
     private final byte[][] stickyOutbound = new byte[MAX_TYPES][];
     private static final int WRITE_QUEUE_CAPACITY = 32;
@@ -118,6 +119,7 @@ public final class CarplayBus {
         byte[] packet;
         int generation;
         int type;
+        boolean isSticky() { return (packet[10] & FLAG_STICKY) != 0; }
     }
     private final PendingWrite[] writeQueue = new PendingWrite[WRITE_QUEUE_CAPACITY];
     private int writeHead;
@@ -217,6 +219,18 @@ public final class CarplayBus {
         synchronized (lock) { listeners[type] = null; }
     }
 
+    /** writeLock held. Shift only the prefix so draining the head stays constant time. */
+    private PendingWrite removePendingWrite(int offset) {
+        PendingWrite removed = writeQueue[(writeHead + offset) % WRITE_QUEUE_CAPACITY];
+        for (int i = offset; i > 0; i--)
+            writeQueue[(writeHead + i) % WRITE_QUEUE_CAPACITY] =
+                writeQueue[(writeHead + i - 1) % WRITE_QUEUE_CAPACITY];
+        writeQueue[writeHead] = null;
+        writeHead = (writeHead + 1) % WRITE_QUEUE_CAPACITY;
+        writeCount--;
+        return removed;
+    }
+
     /* caller holds lock (and verified running && out != null) */
     private boolean enqueueLocked(int type, int flags, byte[] payload, int len, int generation) {
         byte[] packet = new byte[HEADER_SIZE + len];
@@ -228,13 +242,24 @@ public final class CarplayBus {
         if (len > 0) System.arraycopy(payload, 0, packet, HEADER_SIZE, len);
 
         synchronized (writeLock) {
+            if ((flags & FLAG_STICKY) != 0) {
+                // Append the replacement at its new sequence position, retaining a pending replay.
+                for (int i = 0; i < writeCount; i++) {
+                    PendingWrite prev = writeQueue[(writeHead + i) % WRITE_QUEUE_CAPACITY];
+                    if (prev.type != type || prev.generation != generation || !prev.isSticky()) continue;
+                    packet[10] |= prev.packet[10] & FLAG_REPLAY;
+                    removePendingWrite(i);
+                    break;
+                }
+            }
             /* Coalesce queued visible CMD_CURSOR_STATE frames (latest-wins): never let
              * stale cursor positions pile up behind socket I/O and add pointer lag!
              * Never overwrite a HIDE frame (flags == 0) or non-cursor commands. */
-            if (type == CMD_CURSOR_STATE && len >= 1 && (payload[0] & 0x01) != 0 && writeCount > 0) {
+            if (type == CMD_CURSOR_STATE && (flags & FLAG_STICKY) == 0
+                    && len >= 1 && (payload[0] & 0x01) != 0 && writeCount > 0) {
                 int lastIdx = (writeTail - 1 + WRITE_QUEUE_CAPACITY) % WRITE_QUEUE_CAPACITY;
                 PendingWrite prev = writeQueue[lastIdx];
-                if (prev != null && prev.type == CMD_CURSOR_STATE
+                if (prev != null && prev.type == CMD_CURSOR_STATE && !prev.isSticky()
                         && prev.generation == generation
                         && prev.packet.length > HEADER_SIZE
                         && (prev.packet[HEADER_SIZE] & 0x01) != 0) {
@@ -244,16 +269,19 @@ public final class CarplayBus {
                     return true;
                 }
             }
+            if (writeCount == WRITE_QUEUE_CAPACITY) {
+                int drop = 0;
+                while (drop < writeCount && writeQueue[(writeHead + drop) % WRITE_QUEUE_CAPACITY].isSticky())
+                    drop++;
+                if (drop == writeCount) {
+                    Log.w(TAG, "writer queue full of sticky settings; rejected type=0x" + Integer.toHexString(type));
+                    return false;
+                }
+                PendingWrite dropped = removePendingWrite(drop);
+                Log.w(TAG, "writer queue full; dropped oldest non-sticky type=0x" + Integer.toHexString(dropped.type));
+            }
             PendingWrite pending = new PendingWrite();
             putBE32(packet, 4, txSeq++);
-            if (writeCount == WRITE_QUEUE_CAPACITY) {
-                PendingWrite dropped = writeQueue[writeHead];
-                writeQueue[writeHead] = null;
-                writeHead = (writeHead + 1) % WRITE_QUEUE_CAPACITY;
-                writeCount--;
-                Log.w(TAG, "writer queue full; dropped oldest type=0x"
-                    + Integer.toHexString(dropped == null ? -1 : dropped.type));
-            }
             pending.packet = packet;
             pending.generation = generation;
             pending.type = type;
@@ -305,10 +333,7 @@ public final class CarplayBus {
                     try { writeLock.wait(); } catch (InterruptedException e) { }
                 }
                 if (!isCurrentRun(lifecycle)) return;
-                pending = writeQueue[writeHead];
-                writeQueue[writeHead] = null;
-                writeHead = (writeHead + 1) % WRITE_QUEUE_CAPACITY;
-                writeCount--;
+                pending = removePendingWrite(0);
             }
             OutputStream ownedOut;
             synchronized (lock) {

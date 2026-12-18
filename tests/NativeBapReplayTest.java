@@ -15,7 +15,8 @@ public final class NativeBapReplayTest {
     static final String[] OWNED = {"updateRGStatus", "updateActiveRGType", "updateManeuverDescriptor",
         "updateDistanceToNextManeuver", "updateExitView", "updateLaneGuidance", "updateManeuverState",
         "updateCurrentPositionInfo", "updateTurnToInfo", "updateDistanceToDestination",
-        "updateTimeToDestination", "updateDestinationInfo", "updateMapScale"};
+        "updateTimeToDestination", "updateDestinationInfo", "updateMapScale",
+        "updateMapColor", "updateMapView", "updateSupportedMapViews"};
     static class Sink implements InvocationHandler {
         Map<String,Object[]> values = new HashMap<String,Object[]>();
         List<String> calls = new ArrayList<String>();
@@ -41,14 +42,19 @@ public final class NativeBapReplayTest {
         g.updateCurrentPositionInfo("native"); g.updateTurnToInfo("", "");
         g.updateDistanceToDestination(-1,255,false); g.updateTimeToDestination(15,0,-1);
         g.updateDestinationInfo(destination()); g.updateMapScale(1,false,250,0,true); g.updateAltitude(120,0);
+        g.updateMapColor(0); g.updateMapView(1,0); g.updateSupportedMapViews(7,1);
     }
     static void splitOwnership() {
         Sink s = new Sink(); GatedCombiService g = new GatedCombiService(s.endpoint()); seed(g);
         s.calls.clear(); g.setRouteGuidanceBlocked(true); g.setCurrentPositionInfoBlocked(true); g.setMapOverlayBlocked(true);
         check(s.calls.isEmpty(),"acquisition did endpoint I/O");
-        g.replayPending(); check(s.calls.equals(Arrays.asList("updateMapScale")),"hide policy");
+        g.replayPending();
+        check(s.calls.equals(Arrays.asList("updateMapColor","updateMapScale","updateSupportedMapViews","updateMapView")),"map takeover");
         s.calls.clear(); seed(g); // MapScale must ACK each SetGet and Altitude passes through while gated.
-        check(s.calls.equals(Arrays.asList("updateMapScale","updateAltitude")),"blocked data escaped / SetGet ACK missing");
+        check(s.calls.equals(Arrays.asList("updateMapScale","updateAltitude","updateMapView","updateSupportedMapViews")),
+              "blocked data escaped / SetGet ACK missing");
+        check((Integer)s.values.get("updateMapColor")[0]==2 && (Integer)s.values.get("updateMapView")[0]==0
+            && (Integer)s.values.get("updateSupportedMapViews")[0]==1, "native map settings leaked");
         check(((Integer)s.values.get("updateAltitude")[0])==120,"altitude was hidden while gated");
         g.updateCurrentPositionInfo("latest"); g.updateTurnToInfo("cleared next", "");
         g.updateTurnToInfo("", ""); s.calls.clear();
@@ -60,7 +66,9 @@ public final class NativeBapReplayTest {
         check(!g.hasPendingReplay(),"blocked route data kept recovery spinning");
         s.calls.clear(); g.setRouteGuidanceBlocked(false); g.setMapOverlayBlocked(false); g.replayPending();
         check(s.calls.subList(0,5).equals(Arrays.asList(SYNC)),"sync ordering");
-        check(s.calls.size()==8,"disconnect restored wrong group");
+        check(s.calls.size()==11,"disconnect restored wrong group");
+        check((Integer)s.values.get("updateMapColor")[0]==0 && (Integer)s.values.get("updateMapView")[0]==1
+            && (Integer)s.values.get("updateSupportedMapViews")[0]==7, "native map settings not restored");
         check(((Integer)s.values.get("updateMapScale")[2])==250,"scale not restored");
         s.calls.clear(); g.replayPending(); check(s.calls.isEmpty(),"successful replay duplicated");
         g.requestReplay(false); g.replayPending(); check(s.calls.size()==5,"repeated cleanup not repaired");

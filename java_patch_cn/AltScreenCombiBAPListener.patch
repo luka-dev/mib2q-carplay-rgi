@@ -1,0 +1,9 @@
+--- a/de/audi/tghu/navi/app/cluster/AltScreenCombiBAPListener.java
++++ b/de/audi/tghu/navi/app/cluster/AltScreenCombiBAPListener.java
+@@ -74,6 +74,1 @@
+-    /* US/EU sends this before setMapView; stock can change Google's disabled state here. */
+-    public void mapViewChanged(boolean changed) {
+-        if (!AltScreenModule.isClusterMapActive()) super.mapViewChanged(changed);
+-    }
+-
+     public void setMapView(int view, int supplementary) {

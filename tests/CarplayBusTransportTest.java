@@ -91,6 +91,58 @@ public final class CarplayBusTransportTest {
         check(get(bus, "serverSocket") == null, "stale bind leaked server");
     }
 
+    private static void stickyOverflow() throws Exception {
+        CarplayBus bus = new CarplayBus(0);
+        bus.sendStickyBinary(CarplayBus.CMD_SPATIAL, new byte[]{1});
+        bus.start();
+        try (Socket peer = new Socket("127.0.0.1", port(bus))) {
+            peer.setSoTimeout(3000);
+            DataInputStream in = new DataInputStream(peer.getInputStream());
+            in.readFully(new byte[CarplayBus.HEADER_SIZE + 1]); // Connected and initial replay drained.
+            int replay = CarplayBus.FLAG_BINARY | CarplayBus.FLAG_STICKY | CarplayBus.FLAG_REPLAY;
+            byte[] light = {1, 1, 0, 1}, dark = {1, 1, 0, 2};
+            byte[] vehicle = new byte[14];
+            vehicle[0] = 1;
+            synchronized (get(bus, "lock")) {
+                synchronized (get(bus, "writeLock")) {
+                    check(bus.send(CarplayBus.CMD_ALT_CFG, replay, light, light.length), "queue Light replay");
+                    for (int i = 0; i < 80; i++) {
+                        if (i == 40) {
+                            check(bus.sendStickyBinary(CarplayBus.CMD_ALT_CFG, dark), "queue Dark");
+                            check(bus.sendStickyBinary(CarplayBus.CMD_UPMIX, new byte[]{2}), "queue upmix");
+                        }
+                        vehicle[10] = (byte)i;
+                        check(bus.sendBinary(CarplayBus.CMD_VEHICLE, vehicle), "queue vehicle");
+                    }
+                }
+            }
+            int lastSeq = 0;
+            int nextVehicle = 80 - (32 - 2); // Two slots hold settings.
+            for (int i = 0; i < 32; i++) {
+                check(in.readInt() == CarplayBus.MAGIC, "overflow corrupted frame");
+                int seq = in.readInt(), type = in.readUnsignedShort(), flags = in.readUnsignedByte();
+                in.readUnsignedByte();
+                check(seq > lastSeq, "overflow reordered frames");
+                lastSeq = seq;
+                int len = in.readInt();
+                if (i == 0) {
+                    check(type == CarplayBus.CMD_ALT_CFG && flags == replay && len == dark.length,
+                        "latest style replay lost on live connection");
+                    in.readFully(light);
+                    check(java.util.Arrays.equals(light, dark), "stale Light replayed instead of Dark");
+                } else if (i == 1) {
+                    check(type == CarplayBus.CMD_UPMIX && len == 1 && in.readByte() == 2, "lost queued upmix");
+                } else {
+                    check(type == CarplayBus.CMD_VEHICLE && len == vehicle.length, "lost vehicle frame");
+                    in.readFully(vehicle);
+                    check(vehicle[10] == nextVehicle++, "overflow did not retain the newest vehicle frames in order");
+                }
+            }
+        } finally {
+            bus.stop();
+        }
+    }
+
     private static final class DelayedRead extends ByteArrayInputStream {
         final CountDownLatch ready = new CountDownLatch(1), release = new CountDownLatch(1);
         DelayedRead(byte[] bytes) { super(bytes); }
@@ -195,7 +247,7 @@ public final class CarplayBusTransportTest {
 
     public static void main(String[] args) throws Exception {
         Log.setLevel(-1);
-        malformedLists(); realWireAndRestart(); delayedOldRead(); lateListenerGetsSticky();
-        System.out.println("CarplayBusTransportTest: malformed lists, 30 restarts, fragmented wire, stale bind/read, outbound bounds and late sticky listener PASS");
+        malformedLists(); realWireAndRestart(); stickyOverflow(); delayedOldRead(); lateListenerGetsSticky();
+        System.out.println("CarplayBusTransportTest: malformed lists, 30 restarts, fragmented wire, stale bind/read, sticky overflow and late sticky listener PASS");
     }
 }

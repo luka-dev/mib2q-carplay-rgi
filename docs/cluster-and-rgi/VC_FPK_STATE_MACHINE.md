@@ -151,7 +151,7 @@ LVDS events: `APP_LVDS_Capturing_Enable` (0xb7) / `_Disable` (0xb6), `INTERN_LVD
 | `Nav_Map_signPost` / `_available` | 0x400005b / 5c | - | signpost |
 | `BAP_NavSD_MapColorAndType_Colour` | 0x400001c | 43 | day / night / auto |
 | `BAP_NavSD_MapScale_AutoZoom` | 0x400001d | 45 | auto zoom |
-| `BAP_NavSD_MapViewAndOrientation_ActiveMapView` | 0x400001e | 44 | 2D / 3D / overview |
+| `BAP_NavSD_MapViewAndOrientation_ActiveMapView` | 0x400001e | 44 | standard / Google Earth / traffic |
 
 </details>
 
@@ -218,9 +218,9 @@ The per-entry gates are `Nav_`-prefixed and fed from the nav function block: `Na
 Measured failures, do not retry: `[car]`
 
 - The FctID 54 override in `AltScreenCombiBAPListener.setMapPresentation`: wrong direction, and it lied to stock navigation about the drawer. The current override only forwards the stage and calls `super` (`java_patch/de/audi/tghu/navi/app/cluster/AltScreenCombiBAPListener.java:57-60`).
-- Empty FctID 43/44 capability bits from `GatedCombiService`: the VC kept opening the drawers. Both methods are pass-throughs again (`java_patch/com/luka/carplay/rgd/GatedCombiService.java:181-183`). Stock owns FctID 43/44/54.
+- Empty FctID 43/44 capability bits from `GatedCombiService`: the VC kept opening the drawers.
 
-What is left `[open]`: the per-entry `Nav_SideMenusNav_*_visible` gates have another input besides FctID 43/44, which must be found first. Reaching the master lock means patching the VC. There is no BAP path to the drawer-open event.
+The [current map controls](NAVSD_FCTID_MATRIX.md) use selections from that existing drawer. While the CarPlay map is active, FctID 43 colour selects a separate CarPlay preference and FctID 44 advertises at most the standard primary view. The supplementary mask, visibility and FctID 54 are unchanged. Whether a particular VC hides or disables the unsupported rows is `[open]`; the HU declines those primary selections even if the VC still offers them.
 
 ## 🔗 Related
 

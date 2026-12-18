@@ -60,13 +60,13 @@ CLASSPATH="$PATCH_JAR:$STOCK_JAR:$OSGI_CP"
 "$JDK_DIR/bin/java" -Xverify:none -cp "$TEST_DIR:$CLASSPATH" ManeuverParityTest
 "$JDK_DIR/bin/java" -Xverify:none -cp "$TEST_DIR:$CLASSPATH" RendererViewportTest
 "$JDK_DIR/bin/java" -Xverify:none -cp "$TEST_DIR:$CLASSPATH" ClusterKdkSyncTest
-"$JDK_DIR/bin/java" -Xverify:none -cp "$TEST_DIR:$CLASSPATH" ClusterKdkBapChainTest
 "$JDK_DIR/bin/java" -Xverify:none -cp "$TEST_DIR:$CLASSPATH" ClusterKdkRendererLifecycleTest
 for stock in US_MU1316 EU_MU1329 CN_MU1003 CN_MU1404; do
     patch=carplay_hook.jar
     case "$stock" in CN_*) patch=carplay_hook_cn.jar ;; esac
     echo "Native BAP restoration: $stock"
     bap_cp="$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/${stock}_lsd.jar:$OSGI_CP"
+    "$JDK_DIR/bin/java" -Xverify:none -cp "$bap_cp" ClusterKdkBapChainTest
     "$JDK_DIR/bin/java" -cp "$bap_cp" com.luka.carplay.rgd.NativeBapReplayTest
     "$JDK_DIR/bin/java" -cp "$bap_cp" com.luka.carplay.core.NativeBapHandoffTest
     "$JDK_DIR/bin/java" -cp "$bap_cp" NativeBapStockListenerTest

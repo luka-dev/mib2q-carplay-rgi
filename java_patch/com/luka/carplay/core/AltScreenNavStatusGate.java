@@ -211,7 +211,7 @@ public final class AltScreenNavStatusGate {
         setMapOverlayBlocked(blocked);
     }
 
-    /** Gate stock MapScale (FctID 45) only while CarPlay Maps owns the cluster. */
+    /** Gate map color, primary view and scale only while CarPlay Maps owns the cluster. */
     public static synchronized void setMapOverlayBlocked(boolean blocked) {
         if (desiredMapOverlayBlocked != blocked) ++policyRevision;
         desiredMapOverlayBlocked = blocked;
@@ -221,7 +221,7 @@ public final class AltScreenNavStatusGate {
         scheduleInstallLocked();
     }
 
-    /** Wake the retry worker after a late CompassInfo hide failure inside GatedCombiService. */
+    /** Wake the retry worker after a failed live status write inside GatedCombiService. */
     public static synchronized void requestPendingReplay() {
         if (gate != null) {
             scheduleInstallLocked();

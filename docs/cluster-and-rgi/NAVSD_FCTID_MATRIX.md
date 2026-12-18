@@ -51,8 +51,8 @@ Variant legend: `S` Std, `H` HighPrem, `M` MMIKombi, `MH` MMIKombiHUD; `All` = a
 | 40 | 0x28 | TrafficBlock_Indication | property | S/H/MH | `updateTrafficBlockIndication(symbol)` | TMC icon | stock |
 | 41 | 0x29 | GetNextListPos | method | S/H | none | list paging | framework |
 | 42 | 0x2A | NB_Speller | method | none | none | nav book speller | not advertised |
-| 43 | 0x2B | MapColorAndType | property/SetGet | H | `updateMapColor/Type`, `updateSupportedMapTypes` | stock map colour / type | stock; does not touch the CarPlay map |
-| 44 | 0x2C | MapViewAndOrientation | property/SetGet | H | `updateMapView`, `updateSupportedMapViews`, `updateMapVisibility`, `updateMapOrientation` | stock map view / visibility | stock; its incoming visibility drives KDK opacity |
+| 43 | 0x2B | MapColorAndType | property/SetGet | H | `updateMapColor/Type`, `updateSupportedMapTypes` | map colour / type | CarPlay colour on plane 99; type, setup and type capabilities stay stock |
+| 44 | 0x2C | MapViewAndOrientation | property/SetGet | H | `updateMapView`, `updateSupportedMapViews`, `updateMapVisibility`, `updateMapOrientation` | map view / visibility | CarPlay restricts the primary view on plane 99; stock visibility still drives KDK opacity |
 | 45 | 0x2D | MapScale | property/SetGet | H | `updateMapScale(auto, enabled, value, unit, intersection)` | scale / auto-zoom; wheel SetGet | cached, hidden while CarPlay owns the cluster, restored after |
 | 46 | 0x2E | DestinationInfo | property | All | `updateDestinationInfo(info)` | destination details | CarPlay during RGI |
 | 47 | 0x2F | Altitude | property | H/M/MH (not China) | `updateAltitude(value, unit)` | lower-bar altitude | stock (passes through unchanged) |
@@ -76,10 +76,13 @@ Variant legend: `S` Std, `H` HighPrem, `M` MMIKombi, `MH` MMIKombiHUD; `All` = a
 | CarPlay exclusive during takeover | 17, 18, 23, 24, 39, 49, 55 | `GatedCombiService` drops stock writes; `BAPBridge` publishes |
 | CarPlay exclusive only during active RGI | 16, 19, 20, 21, 22, 46 | stock route text, trip output, and compass gated (`CompassInfo` hidden via `0xFFFF, 254`); restored for `CP && !RGI` |
 | Suppressed native-map decorations | 45 | stock value cached; hidden status sent (`updateMapScale(15, false, 0xFFFF, 0xFF, false)`) while CarPlay owns the cluster map; restored on release |
-| Left stock-owned | 25, 29, 30, 33, 36, 38, 40, 43, 44, 47, 48, 50, 53, 54, 56 | avoid disturbing native navigation, altitude, and menus |
+| CarPlay map only | 43, 44 | Override colour and primary view only in contexts 80/81; restore the latest native fields when the Audi map returns (74/82) |
+| Left stock-owned | 25, 29, 30, 33, 36, 38, 40, 47, 48, 50, 53, 54, 56 | avoid disturbing native navigation, altitude, and menus |
 | Framework / command plumbing | 1-4, 26-28, 31, 32, 34, 35, 37, 41, 42, 51, 52 | not UI setters |
 
-The FctID 45 SetGet from the cluster carries the steering-wheel roller steps. While CarPlay owns the cluster, `AltScreenCombiBAPListener.setMapScale` turns them into `CMD_ALT_ZOOM` for the phone and ACKs with the unchanged native scale; `setMapScaleSetting` (auto-zoom) is swallowed. `[code]` (`java_patch/de/audi/tghu/navi/app/cluster/AltScreenCombiBAPListener.java:62-79`)
+The [factory options drawer](VC_FPK_STATE_MACHINE.md) sends selections, not raw button events. [AltScreenCombiBAPListener](../../java_patch/de/audi/tghu/navi/app/cluster/AltScreenCombiBAPListener.java) gates them on `isClusterMapActive()`, not just a connected phone or active guidance. [GatedCombiService](../../java_patch/com/luka/carplay/rgd/GatedCombiService.java) sends the selected colour policy back to the VC independently of phone delivery. It caches native colour, primary view and view capabilities separately. The last two share FctID 44 but have different setters. Supplementary view and capability changes pass through, including when paired with a declined primary selection. US/EU also notify `mapViewChanged` before the setter; CN has no separate callback. [Cluster map options](../altscreen-and-video/ALTSCREEN_INPUT_COMMANDS.md#cluster-map-options)
+
+The FctID 45 SetGet carries the steering-wheel roller steps. While CarPlay owns the map, `setMapScale` turns them into `CMD_ALT_ZOOM` and completes the transaction with the hidden scale status; `setMapScaleSetting` (auto-zoom) is swallowed. `[code]`
 
 The native [input scheduler](../altscreen-and-video/ALTSCREEN_INPUT_COMMANDS.md)
 paces and bounds the semantic zoom after this BAP reply; command scheduling does
@@ -103,8 +106,8 @@ Practical reading: FctID 22 variants and richer 21/46 data are safe; 25/40 only 
 | 38 | `states` | 0 no error, 1 no data medium, 2 database corrupted, 3 no GPS, 4 database update, 5 initializing MOST map, 6 navigation in mobile device | global lifecycle; not the source of the "Initialising navigation system" text (that is FctID 15 OP 3); 6 selects the mobile-device screen, 1/2/4/5 a hint popup ([Nav Initializing Screen](NAV_INITIALIZING_SCREEN.md)); never use to hide a widget |
 | 39 | `rgtype` | 0 BAP ManeuverDescriptor RGI, 1 MOST KDK, 2 compass, 3 MOST map, 4 LVDS map, 5 LVDS KDK, 255 default | selects the whole guidance source; we send 0, the planes need no LVDS type |
 | 40 | `tmc_Symbol` | none or a traffic glyph | only with a real event |
-| 43 | `colour`, `activeMapType`, `mainMapSetup` | day / night / auto; destination / 2D / 3D / overview / range | stock map only |
-| 44 | `mapView`, `supplementaryMapView`, `mapOrientation`, visibility bits | standard / online / traffic; compass / intersection / box; north / heading | stock map and lifecycle |
+| 43 | `colour`, `activeMapType`, `mainMapSetup` | day / night / auto; destination / 2D / 3D / overview / range | BAP 0 / 1 / 2 selects Light / Dark / Automatic; only `colour` maps to CarPlay |
+| 44 | `mapView`, `supplementaryMapView`, `mapOrientation`, visibility bits | standard / online / traffic; compass / intersection / box; north / heading | report Standard (selector 0), retain only the standard primary capability (mask bit 1) where present; no phone layer command |
 | 45 | `autoZoom`, `scale`, `unit` | auto-zoom and scale; SetGet carries wheel steps | status hidden during CarPlay; SetGet is our wheel input |
 | 49 | `variant`, `exitview_Id` | EU / NAR / ROW / Asia resource | only with a matching resource; we toggle EU/NAR with id 0 |
 | 50 | alternative-route flags, distance type, nested `timeInfoType` | alternative route card | not the current-route ETA |
