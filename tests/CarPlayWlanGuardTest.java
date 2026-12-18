@@ -29,6 +29,7 @@ import org.dsi.ifc.networking.Profile;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.ServiceReference;
 import org.osgi.framework.ServiceRegistration;
+import sun.misc.Unsafe;
 
 /** Host verification of CarPlayWlanGuard, locked WLAN ChoiceModels (2500229 / 2500020),
  *  and custom unbound partial popups (2509980 / 2509981) against real stock jars. */
@@ -135,6 +136,16 @@ public final class CarPlayWlanGuardTest {
         put(CarPlaySettingsUi.class, null, "currentStandby", Integer.valueOf(on ? 1 : 0));
     }
 
+    static void setWifiInternetEnabled(boolean on) throws Exception {
+        put(CarPlaySettingsUi.class, null, "currentWifiInternet", Integer.valueOf(on ? 1 : 0));
+    }
+
+    static Unsafe unsafe() throws Exception {
+        Field f = Unsafe.class.getDeclaredField("theUnsafe");
+        f.setAccessible(true);
+        return (Unsafe) f.get(null);
+    }
+
     static Profile makeProfile(boolean broadcast, String ssid, String key, int cryptoModel, int authModel) {
         String[] keys = new String[]{ key, "", "", "" };
         return new Profile(7, "Default WLAN Name", keys, (short) 0, broadcast, ssid, cryptoModel, authModel, true, 11);
@@ -156,6 +167,7 @@ public final class CarPlayWlanGuardTest {
         clock = 100000L;
         setStandby(false);
         setWirelessEnabled(true);
+        setWifiInternetEnabled(false);
         CarPlayWlanGuard.configureForTest(installedState, null, null, clock, true);
     }
 
@@ -801,6 +813,89 @@ public final class CarPlayWlanGuardTest {
             "off popup fallback text missing");
         check(tVis != null && tVis.length() > 10 && factory.getTextStatus(CarPlaySettingsUi.TEXT_WLAN_VIS_LOCKED_POPUP) == 8,
             "vis popup fallback text missing");
+
+        // 9. Unsolicited WLAN hotspot SIM popup suppression (ApplicationErrorHandlerHotspot).
+        reset(1);
+        check(CarPlayWlanGuard.shouldSuppressHotspotError(3),
+            "installed + wireless ON + Car Wi-Fi Internet OFF must suppress hotspot error");
+        setWifiInternetEnabled(true);
+        check(!CarPlayWlanGuard.shouldSuppressHotspotError(3),
+            "Car Wi-Fi Internet ON must restore stock hotspot error check");
+        setWifiInternetEnabled(false);
+        setWirelessEnabled(false);
+        check(!CarPlayWlanGuard.shouldSuppressHotspotError(3),
+            "wireless OFF must restore stock hotspot error check");
+        setWirelessEnabled(true);
+        put(CarPlaySettingsUi.class, null, "wirelessCarPlayLoaded", Boolean.FALSE);
+        check(!CarPlayWlanGuard.shouldSuppressHotspotError(3),
+            "pre-boot must not suppress hotspot error before setting is loaded");
+        put(CarPlaySettingsUi.class, null, "wirelessCarPlayLoaded", Boolean.TRUE);
+        reset(0);
+        check(!CarPlayWlanGuard.shouldSuppressHotspotError(3),
+            "wired-only install must not suppress hotspot error");
+
+        // Exercise real patched ApplicationErrorHandlerHotspot#isActionRequired() with real stock AnnoyingOrange.
+        Unsafe u = unsafe();
+        Class<?> orangeCls = Class.forName("de.audi.app.data.core.online.AnnoyingOrange");
+        Class<?> hotspotCls = Class.forName("de.audi.app.data.core.online.ApplicationErrorHandlerHotspot");
+        Object orange = u.allocateInstance(orangeCls);
+        Class<?> timerCls = Class.forName("de.audi.atip.timer.Timer");
+        put(orangeCls, orange, "clampSTimer", u.allocateInstance(timerCls));
+        put(orangeCls, orange, "reconnectTimer", u.allocateInstance(timerCls));
+        put(orangeCls, orange, "isStartupTimerFinished", Boolean.TRUE);
+        put(orangeCls, orange, "isClampS", Boolean.TRUE);
+        put(orangeCls, orange, "isReconnect", Boolean.FALSE);
+        Object hotspot = u.allocateInstance(hotspotCls);
+        put(hotspotCls, hotspot, "orange", orange);
+        put(hotspotCls, hotspot, "isErrorStable", Boolean.TRUE);
+        put(hotspotCls, hotspot, "errorShown", Boolean.FALSE);
+        put(hotspotCls, hotspot, "roamingDeactivatedShown", Boolean.FALSE);
+        Method updateAppState = hotspotCls.getDeclaredMethod("updateApplicationState", int.class, boolean.class, boolean.class);
+        updateAppState.setAccessible(true);
+        Method isActionRequired = hotspotCls.getDeclaredMethod("isActionRequired");
+        isActionRequired.setAccessible(true);
+        Method roamingDeactivated = hotspotCls.getDeclaredMethod("roamingSettingDeactivatedByUser");
+        roamingDeactivated.setAccessible(true);
+
+        // Simulate iPhone joining MMI Wi-Fi AP (ConnectedClientList -> wlanHotspotActive(true), context=CONTEXT_NONE).
+        updateAppState.invoke(hotspot, Integer.valueOf(0), Boolean.TRUE, Boolean.FALSE);
+
+        int[] simLessErrors = new int[]{ 1, 2, 3, 4, 5, 12, 14, 15, 18 };
+        reset(1);
+        for (int i = 0; i < simLessErrors.length; i++) {
+            int err = simLessErrors[i];
+            put(hotspotCls, hotspot, "errorWlan", Integer.valueOf(err));
+            check(!((Boolean) isActionRequired.invoke(hotspot)).booleanValue(),
+                "wireless active + Car Wi-Fi Internet OFF must suppress hotspot popup for errorWlan=" + err);
+        }
+
+        // Turning Car Wi-Fi Internet ON restores stock hotspot popup for SIM-absent errors.
+        setWifiInternetEnabled(true);
+        put(hotspotCls, hotspot, "errorWlan", Integer.valueOf(3)); // ERROR_SIM_STATE_NA
+        check(((Boolean) isActionRequired.invoke(hotspot)).booleanValue(),
+            "Car Wi-Fi Internet ON must allow stock hotspot popup for ERROR_SIM_STATE_NA");
+
+        // Disabling Wireless CarPlay restores stock hotspot popup, while keeping stock roaming suppression intact.
+        setWifiInternetEnabled(false);
+        setWirelessEnabled(false);
+        put(hotspotCls, hotspot, "errorWlan", Integer.valueOf(3));
+        check(((Boolean) isActionRequired.invoke(hotspot)).booleanValue(),
+            "wireless OFF must allow stock hotspot popup for ERROR_SIM_STATE_NA");
+        put(hotspotCls, hotspot, "errorWlan", Integer.valueOf(18)); // ERROR_ROAMING_DEACTIVATED
+        check(((Boolean) isActionRequired.invoke(hotspot)).booleanValue(),
+            "wireless OFF must allow roaming error before user deactivation");
+        roamingDeactivated.invoke(hotspot);
+        check(!((Boolean) isActionRequired.invoke(hotspot)).booleanValue(),
+            "stock roamingDeactivatedShown suppression must still work when wireless OFF");
+        put(hotspotCls, hotspot, "errorWlan", Integer.valueOf(17)); // ERROR_DATA_DEACTIVATED
+        check(!((Boolean) isActionRequired.invoke(hotspot)).booleanValue(),
+            "stock ERROR_DATA_DEACTIVATED must remain non-error");
+
+        // Wired-only unit keeps 100% stock hotspot behavior.
+        reset(0);
+        put(hotspotCls, hotspot, "errorWlan", Integer.valueOf(3));
+        check(((Boolean) isActionRequired.invoke(hotspot)).booleanValue(),
+            "wired-only must keep stock hotspot popup for ERROR_SIM_STATE_NA");
 
         // Restore clean default state for any shared harness.
         reset(0);

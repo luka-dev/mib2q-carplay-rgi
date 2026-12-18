@@ -329,7 +329,7 @@ Open **Sound → CarPlay settings**, or go to **Main Menu → Settings → Conne
 | --- | --- |
 | **Wireless CarPlay** | Allows the iPhone to connect over Wi-Fi on compatible installations. On by default. |
 | **USB CarPlay** | Allows wired CarPlay. Turn off to charge over USB while staying on wireless CarPlay. On by default. |
-| **Car Wi-Fi Internet** | Lets the iPhone use the car's SIM over CarPlay Wi-Fi. Off by default so the iPhone uses its own cellular data. Available when Wireless CarPlay is enabled. |
+| **Car Wi-Fi Internet** | Lets the iPhone use the car's SIM over CarPlay Wi-Fi. Off by default so the iPhone uses its own cellular data (and suppresses the MMI's unsolicited *"No data connection, please insert SIM card"* hotspot popup on SIM-less cars). Available when Wireless CarPlay is enabled. |
 
 ### Audio
 
@@ -391,6 +391,7 @@ All touchpad and button changes apply immediately.
 | What you see | What to check |
 | --- | --- |
 | **CarPlay works over USB, but no Wi-Fi row appears** | Confirm your firmware passes [wireless checks](docs/wireless-carplay/README.md#firmware-compatibility), verify **CarPlay settings → Connection → Wireless CarPlay** is on, and re-pair over Bluetooth. |
+| **MMI shows *"No data connection, please insert SIM card"* on a SIM-less car** | Wireless CarPlay requires the MMI Wi-Fi hotspot to stay on (do not disable MMI Wi-Fi). Keep **CarPlay settings → Connection → Car Wi-Fi Internet** **Off** (the default) so the unsolicited hotspot SIM popup is suppressed automatically; explicit Audi connect / Navigation / Phone dialogs remain unchanged. You can also turn off the MMI's own **Data module** in stock Connection manager settings if you never use a SIM. |
 | **Car pairs over Bluetooth/Wi-Fi, then ticks and unticks without launching CarPlay** | Check `carplay_wireless.log` and `sloginfo_mmx.txt` (`appFecInfo`). Confirm CarPlay FEC (`00060800`) and 5F CarPlay / USB=`iPod` coding (byte 19 bits 6–7 = `3`) are enabled. Confirmed missing FEC (`carplay=DENIED`) requires M.I.B. `PATCH AIO`; if FEC `00060800` is already valid (`carplay=GRANTED`) and only CarPlay or USB coding is wrong (`USB_FULL` / `CHARGING_ONLY` / `OFF`, or CarPlay bit off with `USB=iPod`), run M.I.B. `patch_unit_aio → carplay_activation → CarPlay & Android Auto activation` (coding only, no flash). [Charge-only USB setup](#charge-only-usb) · [File-backed MFi](docs/wireless-carplay/FILE_MFI.md) |
 | **Cluster map appears, but no turn arrows show** | Start a route in Apple Maps or Google Maps and confirm **Route Guidance** is enabled. Maps and turn arrows use separate app feeds. [Navigation app support](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md) |
 | **Spatial Audio and UpMix are greyed out** | Built-in MMI amplifiers are stereo-only. On an external amplifier, verify the installer recognised the amp and enabled audio processing. [Audio overview](#audio-and-upmix) |

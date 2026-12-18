@@ -161,6 +161,7 @@ public final class CarPlayWlanGuard {
     private static int rfActive = -1;
     private static Profile cachedProfile = null;
     private static boolean unsafeProfileWarned = false;
+    private static int lastLoggedSuppressedHotspotError = -1;
 
     private static final CmdGate roleGate = new CmdGate();
     private static final CmdGate rfGate = new CmdGate();
@@ -292,6 +293,28 @@ public final class CarPlayWlanGuard {
         return true;
     }
 
+    /** True when stock MMI's unsolicited WLAN hotspot "No data connection / insert SIM"
+     *  popup (de.audi.app.data.core.online.ApplicationErrorHandlerHotspot -> showPopup(2500004))
+     *  should be suppressed. When Wireless CarPlay keeps the MMI WLAN AP active and
+     *  Car Wi-Fi Internet is OFF, an iPhone attaching to the AP for CarPlay trips
+     *  ConnectedClientList -> IOnline.wlanHotspotActive(true) even though no hotspot
+     *  internet was requested. Explicit Audi connect / Navigation / Phone SIM dialogs
+     *  use separate handlers and stay untouched. */
+    public static boolean shouldSuppressHotspotError(int errorWlan) {
+        if (!isWlanLockActive()) return false;
+        if (CarPlaySettingsUi.isWifiInternetEnabled()) return false;
+        boolean shouldLog;
+        synchronized (LOCK) {
+            shouldLog = (lastLoggedSuppressedHotspotError != errorWlan);
+            if (shouldLog) lastLoggedSuppressedHotspotError = errorWlan;
+        }
+        if (shouldLog) {
+            Log.i(TAG, "suppressing unsolicited WLAN hotspot error " + errorWlan
+                + " (Wireless CarPlay active, Car Wi-Fi Internet off)");
+        }
+        return true;
+    }
+
     /** Start tracking org.dsi.ifc.networking.DSIWLAN. Idempotent. */
     public static void start(IFrameworkAccess fw) {
         if (fw == null) return;
@@ -398,6 +421,7 @@ public final class CarPlayWlanGuard {
             resetGatesLocked();
             settleSinceMs = Long.MIN_VALUE;
             unsafeProfileWarned = false;
+            lastLoggedSuppressedHotspotError = -1;
             if (!enabled) {
                 cancelRetryLocked();
                 return;
@@ -601,6 +625,7 @@ public final class CarPlayWlanGuard {
         rfActive = -1;
         cachedProfile = null;
         unsafeProfileWarned = false;
+        lastLoggedSuppressedHotspotError = -1;
         resetGatesLocked();
         cancelRetryLocked();
     }
