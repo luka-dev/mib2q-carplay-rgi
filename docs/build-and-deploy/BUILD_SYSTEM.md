@@ -188,6 +188,10 @@ Provenance: `scripts/build_hook.sh`, `scripts/build_hook_common.sh`, `scripts/bu
 
 ## 🔍 Checking a build beyond the asserts
 
+Run `make build` before `make test-release`. The release checks require Bash, ksh or mksh, and the local unpacked P5087, P5092 and K1004 firmware trees. Set `CARPLAY_UNPACKED_ROOT` to their parent if they are outside `../../Tools/mhi2q-qemu/out/unpacked`. Each tree uses `qnx6/MMX2QC/app/10/default/app/`. P5087 also needs `qnx6/MMX2QC/efs-sys/10/default/system/`. The full installer suite can also read flat stock directories from `CARPLAY_ER_DIR` and `CARPLAY_CN_DIR`.
+
+For the MU1316 UI smoke test, pass `INSTALLER=build/install_<stamp>.zip` to `make test-release`. This checks boot, input and screen changes. Phone connection and audio playback still need separate testing. Run `scripts/test_qemu.sh` for the native QNX scenarios. Ordinary `make test` reports skipped firmware checks when local fixtures are unavailable.
+
 The asserts gate the hook `.so` only. The Java jar and the cross-process wire are checked by separate scripts, used by every production audit ([Production Audits](archive/PRODUCTION_AUDITS.md)):
 
 - `scripts/audit_java_stock.sh` rebuilds the jar and checks every reference both ways against the real MU1316 J9 classes (`MU1316-final.jar`, `MU1316-combined.jar`, the firmware `jcl.jar`), never the JDK 8 `rt.jar`. This is what catches a 1.5 API that `-target 1.4` lets through.

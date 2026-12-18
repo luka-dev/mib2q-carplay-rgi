@@ -7,7 +7,7 @@
 # check; the runtime patcher verifies the same bytes in memory before writing.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-U=$ROOT/../../Tools/mhi2q-qemu/out/unpacked
+U=${CARPLAY_UNPACKED_ROOT:-$ROOT/../../Tools/mhi2q-qemu/out/unpacked}
 python3 - "$U" <<'EOF'
 import sys, os, tempfile
 
@@ -25,6 +25,8 @@ def lib(fw):
 def check(fw, expect):
     p = lib(fw)
     if p is None:
+        if os.environ.get("CARPLAY_REQUIRE_FIRMWARE_TESTS") == "1":
+            raise SystemExit(f"Missing unpacked libairplay for {fw}")
         print(f"SKIP ({fw}: no unpacked libairplay)"); return
     with open(p, "rb") as f:
         data = f.read()

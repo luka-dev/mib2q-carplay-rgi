@@ -2,7 +2,7 @@
 # Full pre-release verification gate for mhi2-carplay:
 #   1. All host test groups via scripts/test_all.sh
 #   2. ASan + UBSan checks on coverart_stream_test and audio_interposer_test
-#   3. Optional real MU1316 QEMU headless UI + CarplayBus E2E check
+#   3. Optional MU1316 QEMU headless UI smoke test
 #
 # Usage:
 #   ./scripts/test_release.sh                           # full host + ASan/UBSan
@@ -40,6 +40,17 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
+
+# A release run must exercise the stock files, even on a clean checkout.
+export CARPLAY_REQUIRE_FIRMWARE_TESTS=1
+export CARPLAY_UNPACKED_ROOT="${CARPLAY_UNPACKED_ROOT:-$ROOT/../../Tools/mhi2q-qemu/out/unpacked}"
+for fw in MHI2Q_US_AUG22_P5087_MU1316 MHI2Q_ER_AUG22_P5092_MU1329 MHI2Q_CN_AUG22_K1004_MU1003_4M0906961EG; do
+    if [ ! -d "$CARPLAY_UNPACKED_ROOT/$fw" ]; then
+        echo "Missing $fw under CARPLAY_UNPACKED_ROOT=$CARPLAY_UNPACKED_ROOT" >&2
+        exit 1
+    fi
+done
+[ -f build/release/install/mod/custom.sh ] || { echo "Run make build before test-release" >&2; exit 1; }
 
 echo "=== [release 1/3] Unified host test suite ==="
 ./scripts/test_all.sh "${FAST_ARG[@]}"
