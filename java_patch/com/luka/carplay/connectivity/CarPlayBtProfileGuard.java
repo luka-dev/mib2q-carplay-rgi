@@ -1033,6 +1033,65 @@ public final class CarPlayBtProfileGuard {
         }
     }
 
+    /** True when the stock Bluetooth OBEX password popup (cMPOPUPBLUETOOTHOBEXMAIN)
+     *  should be auto-rejected without showing UI.
+     *  iOS returns OBEX Unauthorized (0x41) to stock btstack PBAP phonebook pulls
+     *  during fresh pairing / Wireless CarPlay handover or while CarPlay is active;
+     *  btstack misinterprets 0x41 as requiring an OBEX password that does not exist
+     *  on iPhones. Auto-rejecting keeps CarPlay and Wireless pairing uninterrupted
+     *  while preserving stock behavior for unrelated BT phones outside CarPlay. */
+    public static boolean shouldSuppressObexAuth(String deviceName) {
+        return shouldSuppressObexAuth(deviceName, System.currentTimeMillis());
+    }
+
+    public static boolean shouldSuppressObexAuth(String deviceName, long nowMs) {
+        if (isAnyCarPlayActive()) {
+            return true;
+        }
+        String wanted = (deviceName != null) ? deviceName.trim() : "";
+        synchronized (LOCK) {
+            refreshLocked();
+            boolean wirelessOn = settingsHasWireless ? settingsWirelessEnabled : policyWirelessEnabled;
+            if (!wirelessOn) {
+                return false;
+            }
+            String activeRfcomm = rfcommActiveMac;
+            TrustedDevice[] devices = cachedDevices;
+            boolean matchedByName = false;
+            if (wanted.length() > 0 && devices != null) {
+                for (int i = 0; i < devices.length; i++) {
+                    TrustedDevice d = devices[i];
+                    if (d == null) continue;
+                    String dn = d.getDeviceName();
+                    if (dn == null || !wanted.equals(dn.trim())) continue;
+                    String norm = normalizeCanonicalMac(d.getDeviceAddress());
+                    if (norm == null) continue;
+                    matchedByName = true;
+                    if (norm.equals(activeRfcomm)) {
+                        return true;
+                    }
+                    if (!deniedMacs.contains(norm) && !fallbackMacs.contains(norm)
+                            && (knownMacs.contains(norm)
+                                || norm.equals(lastUsedMac)
+                                || pendingNewPairMacs.contains(norm)
+                                || isRecentNewProbeLocked(norm, nowMs))) {
+                        return true;
+                    }
+                }
+            }
+            /* If Wireless CarPlay RFCOMM handover is actively running and either
+             * deviceName was empty or ATTR_TRUSTEDDEVICES hasn't reported the freshly
+             * paired device yet, suppress so fresh-pair handover is never interrupted. */
+            return activeRfcomm != null && !matchedByName;
+        }
+    }
+
+    private static boolean isRecentNewProbeLocked(String norm, long nowMs) {
+        Long ts = (Long) lastNewProbeMs.get(norm);
+        return ts != null && nowMs >= ts.longValue()
+            && (nowMs - ts.longValue()) < NEW_PROBE_COOLDOWN_MS;
+    }
+
     private static boolean isRfcommActiveLocked(String normMac) {
         return normMac != null && normMac.equals(rfcommActiveMac);
     }
