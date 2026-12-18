@@ -45,7 +45,10 @@ def prepare_lifecycle(work, active_stop=False):
            '-o','/work/runtime-fault-qemu',
            '/src/Patches/mhi2-carplay/tests/carplay_lab/qnx/runtime_fault_qemu.c','-lsocket')
     assets.append('runtime-fault-qemu')
-    shutil.copyfile(REPO/'build/unprotected/libcarplay_hook.so', work/'wired-carplay-hook.so')
+    # Both modes use the unified hook. Strip debug sections in the lab's wired
+    # copy so the mapped ELF header still distinguishes the two load paths.
+    docker(work, 'arm-unknown-nto-qnx6.5.0eabi-strip', '--strip-debug',
+           '-o', '/work/wired-carplay-hook.so', '/work/libcarplay_hook.so')
     if (work/'wired-carplay-hook.so').read_bytes()[:256] == (work/'libcarplay_hook.so').read_bytes()[:256]:
         raise RuntimeError('wired/wireless ELF headers must differ for mapped-image assertion')
     assets.append('wired-carplay-hook.so')
