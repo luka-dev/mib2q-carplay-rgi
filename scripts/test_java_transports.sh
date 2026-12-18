@@ -156,21 +156,22 @@ JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/
     ConsoleKeyCarPlayTest
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     com.luka.carplay.bus.CarPlaySettingsSocketTest
-JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
+JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
     -d "$TEST_DIR" "$PROJECT_DIR/tests/VehicleDataEncodingTest.java" \
-    "$PROJECT_DIR/tests/DestinationSharingTest.java"
+    "$PROJECT_DIR/tests/StockPopup.java" "$PROJECT_DIR/tests/DestinationSharingTest.java"
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     com.luka.carplay.core.VehicleDataEncodingTest
 for variant in us eu cn cn1301 cn1404; do
+    extra_stock=""
     case "$variant" in
         us) patch=carplay_hook.jar; stock=US_MU1316_lsd.jar ;;
         eu) patch=carplay_hook.jar; stock=EU_MU1329_lsd.jar ;;
         cn) patch=carplay_hook_cn.jar; stock=CN_MU1003_lsd.jar ;;
-        cn1301) patch=carplay_hook_cn.jar; stock=CN_MU1301_lsd.jar ;;
+        cn1301) patch=carplay_hook_cn.jar; stock=CN_MU1301_lsd.jar; extra_stock=":$PROJECT_DIR/java_stock/CN_MU1003_lsd.jar" ;;
         cn1404) patch=carplay_hook_cn.jar; stock=CN_MU1404_lsd.jar ;;
     esac
     JAVA -Xverify:none \
-        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock$extra_stock:$OSGI_CP" \
         com.luka.carplay.core.DestinationSharingTest
 done
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \

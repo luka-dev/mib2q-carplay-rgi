@@ -83,6 +83,9 @@ public final class DestinationSharingModule implements Module, CarplayBus.Listen
         final int gen;
         final boolean wasCarPlayOnScreen;
 
+        String title() { return name != null && name.length() > 0 ? name : "Apple Maps"; }
+        String address() { return lat + ", " + lon; }
+
         PendingDest(String lon, String lat, String name, int gen, boolean wasCarPlayOnScreen) {
             this.lon = lon;
             this.lat = lat;
@@ -96,36 +99,62 @@ public final class DestinationSharingModule implements Module, CarplayBus.Listen
      *  and so any stale invocation after external popup dismissal delegates safely. */
     private final class PopupButtonListener extends DefaultButtonListener {
         final int expectedGen;
+        final PendingDest displayed;
+        final LabelModelApp title, address, source;
 
-        PopupButtonListener(int expectedGen) {
-            this.expectedGen = expectedGen;
+        PopupButtonListener(int gen, PendingDest dest, LabelModelApp title,
+                            LabelModelApp address, LabelModelApp source) {
+            this.expectedGen = gen;
+            this.displayed = dest;
+            this.title = title;
+            this.address = address;
+            this.source = source;
+        }
+
+        /* Stock updateDestination reuses both buttons and rewrites the labels
+         * without rebinding its listeners. A generation alone cannot detect it. */
+        boolean stillDisplayed() {
+            if (displayed == null) return true; // listener-only test
+            return displayed.title().equals(title.getText())
+                && displayed.address().equals(address.getText())
+                && "Apple Maps".equals(source.getText());
         }
 
         public void keyTyped(int modelId, int x, int y) {
-            boolean ours;
             ButtonListener delegate = null;
-            synchronized (stateLock) {
-                ours = running && popupVisible && pending != null && pending.gen == expectedGen;
-                if (!ours) {
-                    if (modelId == BUTTON_START_NAVI) delegate = savedStartListener;
-                    else if (modelId == BUTTON_CANCEL_NAVI) delegate = savedCancelListener;
+            synchronized (popupLock) {
+                boolean ours;
+                boolean readable = true;
+                boolean unchanged;
+                try { unchanged = stillDisplayed(); }
+                catch (Throwable unavailable) { unchanged = false; readable = false; }
+                synchronized (stateLock) {
+                    // A delayed event must not unbind a newer Apple prompt.
+                    if (boundListener != this || (pending != null && pending.gen != expectedGen)) return;
+                    ours = running && popupVisible && pending != null && unchanged;
+                    if (!ours) {
+                        pending = null;
+                        if (readable) {
+                            if (modelId == BUTTON_START_NAVI) delegate = savedStartListener;
+                            if (modelId == BUTTON_CANCEL_NAVI) delegate = savedCancelListener;
+                        }
+                    }
                 }
-            }
-            if (!ours) {
+                if (ours) {
+                    if (modelId == BUTTON_START_NAVI) onUserConfirm(expectedGen);
+                    else if (modelId == BUTTON_CANCEL_NAVI) onUserCancel(expectedGen);
+                    return;
+                }
                 restoreBoundListenersOnly();
-                if (delegate != null) {
-                    try { delegate.keyTyped(modelId, x, y); } catch (Throwable ignored) { }
-                }
-                return;
             }
-            if (modelId == BUTTON_START_NAVI) {
-                onUserConfirm(expectedGen);
-            } else if (modelId == BUTTON_CANCEL_NAVI) {
-                onUserCancel(expectedGen);
+            if (delegate != null) {
+                try { delegate.keyTyped(modelId, x, y); }
+                catch (Throwable t) { Log.w(TAG, "stock destination handler failed (" + t + ")"); }
             }
         }
     }
 
+    private PopupButtonListener boundListener;
     private final Object stateLock = new Object();
     private final Object popupLock = new Object();
     private volatile boolean running;
@@ -157,6 +186,7 @@ public final class DestinationSharingModule implements Module, CarplayBus.Listen
             pending = null;
             popupGen++;
             popupVisible = false;
+            boundListener = null;
             boundStartBtn = null;
             boundCancelBtn = null;
             savedStartListener = null;
@@ -427,7 +457,8 @@ public final class DestinationSharingModule implements Module, CarplayBus.Listen
         synchronized (stateLock) {
             savedStartListener = captureOriginalListener(startBtn, savedStartListener);
             savedCancelListener = captureOriginalListener(cancelBtn, savedCancelListener);
-            PopupButtonListener listener = new PopupButtonListener(gen);
+            PopupButtonListener listener = new PopupButtonListener(gen, null, null, null, null);
+            boundListener = listener;
             startBtn.setButtonListener(listener);
             cancelBtn.setButtonListener(listener);
             boundStartBtn = startBtn;
@@ -446,6 +477,7 @@ public final class DestinationSharingModule implements Module, CarplayBus.Listen
             cancelBtn = boundCancelBtn;
             origStart = savedStartListener;
             origCancel = savedCancelListener;
+            boundListener = null;
             boundStartBtn = null;
             boundCancelBtn = null;
             savedStartListener = null;
@@ -488,15 +520,16 @@ public final class DestinationSharingModule implements Module, CarplayBus.Listen
                 LabelModelApp lName = hmi.getLabelModel(LABEL_DEST_NAME);
                 LabelModelApp lLine2 = hmi.getLabelModel(LABEL_DEST_LINE2);
                 LabelModelApp lLine3 = hmi.getLabelModel(LABEL_DEST_LINE3);
-                String title = (dest.name != null && dest.name.length() > 0) ? dest.name : "Apple Maps";
-                if (lName != null)  lName.setText(title);
-                if (lLine2 != null) lLine2.setText(dest.lat + ", " + dest.lon);
-                if (lLine3 != null) lLine3.setText("Apple Maps");
+                if (lName == null || lLine2 == null || lLine3 == null) return false;
+                lName.setText(dest.title());
+                lLine2.setText(dest.address());
+                lLine3.setText("Apple Maps");
 
-                PopupButtonListener listener = new PopupButtonListener(dest.gen);
+                PopupButtonListener listener = new PopupButtonListener(
+                    dest.gen, dest, lName, lLine2, lLine3);
+                listenersBound = true;
                 startBtn.setButtonListener(listener);
                 cancelBtn.setButtonListener(listener);
-                listenersBound = true;
 
                 synchronized (stateLock) {
                     if (!running || pending != dest) {
@@ -505,6 +538,7 @@ public final class DestinationSharingModule implements Module, CarplayBus.Listen
                         try { restoreButtonListener(cancelBtn, origCancel); } catch (Throwable ignored) { }
                         return true;
                     }
+                    boundListener = listener;
                     savedStartListener = origStart;
                     savedCancelListener = origCancel;
                     boundStartBtn = startBtn;
@@ -519,6 +553,7 @@ public final class DestinationSharingModule implements Module, CarplayBus.Listen
                 Log.w(TAG, "native confirmation popup failed (" + t + "); falling back to map preview");
                 if (listenersBound) {
                     synchronized (stateLock) {
+                        boundListener = null;
                         boundStartBtn = null;
                         boundCancelBtn = null;
                         savedStartListener = null;
@@ -534,6 +569,13 @@ public final class DestinationSharingModule implements Module, CarplayBus.Listen
     }
 
     void dismissPopup(boolean confirmed) {
+        synchronized (popupLock) {
+            dismissPopupLocked(confirmed);
+        }
+    }
+
+    private void dismissPopupLocked(boolean confirmed) {
+        PopupButtonListener listener;
         ConfirmUi ui;
         FrameworkRef fw;
         ButtonModelApp startBtn;
@@ -549,6 +591,8 @@ public final class DestinationSharingModule implements Module, CarplayBus.Listen
             origStart = savedStartListener;
             origCancel = savedCancelListener;
             wasVisible = popupVisible;
+            listener = boundListener;
+            boundListener = null;
             boundStartBtn = null;
             boundCancelBtn = null;
             savedStartListener = null;
@@ -562,7 +606,8 @@ public final class DestinationSharingModule implements Module, CarplayBus.Listen
             return;
         }
         try {
-            if (wasVisible) {
+            // A stop must not dismiss a stock prompt that took over the window.
+            if (wasVisible && listener != null && listener.stillDisplayed()) {
                 try {
                     ButtonModelApp trigger = confirmed ? startBtn : cancelBtn;
                     if (trigger != null) trigger.fireEvent(0);
@@ -572,6 +617,8 @@ public final class DestinationSharingModule implements Module, CarplayBus.Listen
                     if (hmi != null) hmi.removePopup(POPUP_DESTINATION_CONFIRM);
                 } catch (Throwable ignored) { }
             }
+        } catch (Throwable unavailable) {
+            Log.w(TAG, "destination popup unavailable during dismissal");
         } finally {
             try { restoreButtonListener(startBtn, origStart); } catch (Throwable ignored) { }
             try { restoreButtonListener(cancelBtn, origCancel); } catch (Throwable ignored) { }
