@@ -3270,9 +3270,47 @@ static void spa103_render_arm_ramp_locked(size_t frames)
     spa103_render.rampPos = 0;
 }
 
+static void spa103_deadline_after_ms(struct timespec *deadline, int milliseconds)
+{
+    clock_gettime(CLOCK_REALTIME, deadline);
+    deadline->tv_sec += milliseconds / 1000;
+    deadline->tv_nsec += (long)(milliseconds % 1000) * 1000000L;
+    if (deadline->tv_nsec >= 1000000000L) {
+        deadline->tv_sec++;
+        deadline->tv_nsec -= 1000000000L;
+    }
+}
+
+/* A codec can hold render.lock across decode. A stock writer may already
+ * hold the sink mutex when stop begins, so a check before a blocking lock
+ * alone would still deadlock teardown. Stop closes admission before taking
+ * the sink mutex and keeps it closed until the old workers are joined. */
+static int spa103_render_stopping;
+
+static int spa103_lock_for_sink(void)
+{
+    while (!__atomic_load_n(&spa103_render_stopping, __ATOMIC_ACQUIRE)) {
+        int rc = pthread_mutex_trylock(&spa103_render.lock);
+        if (rc == EBUSY) {
+            /* Wake immediately on normal decoder completion, while still
+             * rechecking the stop flag promptly on a wedged codec. */
+            struct timespec deadline;
+            spa103_deadline_after_ms(&deadline, 1);
+            rc = pthread_mutex_timedlock(&spa103_render.lock, &deadline);
+        }
+        if (!rc) {
+            if (!__atomic_load_n(&spa103_render_stopping, __ATOMIC_ACQUIRE)) return 1;
+            pthread_mutex_unlock(&spa103_render.lock);
+            return 0;
+        }
+        if (rc != ETIMEDOUT && rc != EINTR) return 0;
+    }
+    return 0;
+}
+
 static void spa103_render_arm_ramp(size_t frames)
 {
-    pthread_mutex_lock(&spa103_render.lock);
+    if (!spa103_lock_for_sink()) return;
     spa103_render_arm_ramp_locked(frames);
     pthread_mutex_unlock(&spa103_render.lock);
 }
@@ -5306,7 +5344,7 @@ int spa_buffered_pcm6_active(void)
 int spa_buffered_pcm_active(void)
 {
     int active;
-    pthread_mutex_lock(&spa103_render.lock);
+    if (!spa103_lock_for_sink()) return 0;
     active = spa103_render.state == SPA_103_RENDER_RUNNING && spa103_render.ring != 0;
     pthread_mutex_unlock(&spa103_render.lock);
     return active;
@@ -5316,7 +5354,7 @@ unsigned spa_buffered_pcm_channels(void)
 {
     unsigned channels = 0;
 
-    pthread_mutex_lock(&spa103_render.lock);
+    if (!spa103_lock_for_sink()) return 0;
     if (spa103_render.state == SPA_103_RENDER_RUNNING && spa103_render.ring)
         channels = spa103_render.outputChannels;
     pthread_mutex_unlock(&spa103_render.lock);
@@ -5327,7 +5365,7 @@ static unsigned spa_buffered_pcm_playing_channels(void)
 {
     unsigned channels = 0;
 
-    pthread_mutex_lock(&spa103_render.lock);
+    if (!spa103_lock_for_sink()) return 0;
     if (spa103_render.state == SPA_103_RENDER_RUNNING &&
         spa_apap_lifecycle_playing(&spa103_render.lifecycle) &&
         spa103_render.ring)
@@ -5342,7 +5380,7 @@ size_t spa_buffered_pcm_peek(int32_t *out, size_t frames, unsigned channels)
     size_t take = 0;
 
     if (!out || !frames) return 0;
-    pthread_mutex_lock(&spa103_render.lock);
+    if (!spa103_lock_for_sink()) return 0;
     /* Returning 0 here is deliberate: the sink then expands the phone's own
      * realtime stereo for this fragment, which is real audio.  Padding silence
      * instead is what made the gap audible. */
@@ -6918,7 +6956,7 @@ static void spa103_retry_now_playing_after_media(void)
     hook_result_t result;
     int hasMedia;
 
-    pthread_mutex_lock(&spa103_render.lock);
+    if (!spa103_lock_for_sink()) return;
     hasMedia = spa103_render.state == SPA_103_RENDER_RUNNING &&
                spa_apap_lifecycle_playing(&spa103_render.lifecycle) &&
                spa103_render.framesIn != 0;
@@ -7219,7 +7257,7 @@ static size_t spa_buffered_pcm_playing_fill(unsigned channels)
 {
     size_t fill = 0;
 
-    pthread_mutex_lock(&spa103_render.lock);
+    if (!spa103_lock_for_sink()) return 0;
     spa103_render_maybe_prime_locked();
     if (spa103_render.state == SPA_103_RENDER_RUNNING &&
         spa_apap_lifecycle_playing(&spa103_render.lifecycle) &&
@@ -7233,7 +7271,7 @@ static size_t spa_buffered_pcm_pending(unsigned channels)
 {
     size_t pending = 0;
 
-    pthread_mutex_lock(&spa103_render.lock);
+    if (!spa103_lock_for_sink()) return 0;
     /* The detached owner asks whether a full period exists before it calls
      * read().  Let that path cross the same initial-prime threshold itself;
      * otherwise a session whose type-100 owner disappeared early could reach
@@ -9145,10 +9183,11 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
             pthread_mutex_lock(&spa_pcm_sink.lock);
             if (drainRc == 0 && handle == spa_pcm_sink.handle && spa_pcm_sink.expandedParams) {
                 spa_pcm_sink.bufferedNeedsDiscard = 0;
-                pthread_mutex_lock(&spa103_render.lock);
-                spa103_render.qsaDrained = 1;
-                spa103_qsa_spans_reset_locked();
-                pthread_mutex_unlock(&spa103_render.lock);
+                if (spa103_lock_for_sink()) {
+                    spa103_render.qsaDrained = 1;
+                    spa103_qsa_spans_reset_locked();
+                    pthread_mutex_unlock(&spa103_render.lock);
+                }
             }
             if (drainRc != 0 || prepRc != 0 || handle != spa_pcm_sink.handle ||
                 !spa_pcm_sink.expandedParams) {
@@ -11152,17 +11191,6 @@ static int spa103_resolve(void)
     return 1;
 }
 
-static void spa103_deadline_after_ms(struct timespec *deadline, int milliseconds)
-{
-    clock_gettime(CLOCK_REALTIME, deadline);
-    deadline->tv_sec += milliseconds / 1000;
-    deadline->tv_nsec += (long)(milliseconds % 1000) * 1000000L;
-    if (deadline->tv_nsec >= 1000000000L) {
-        deadline->tv_sec++;
-        deadline->tv_nsec -= 1000000000L;
-    }
-}
-
 static int spa103_add_response_stream(void *response, void *streamDesc)
 {
     void *key, *streams;
@@ -11753,6 +11781,7 @@ static int spa103_stop_receiver_checked(void *session, int anySession,
     }
     spa103_receiver.joining = 1;
     generation = spa103_receiver.generation;
+    __atomic_store_n(&spa103_render_stopping, 1, __ATOMIC_RELEASE);
     spa103_receiver.stop = 1;
     clientSock = spa103_receiver.clientSock;
     controlClientSock = spa103_receiver.controlClientSock;
@@ -11776,26 +11805,19 @@ static int spa103_stop_receiver_checked(void *session, int anySession,
         controlCreated, &spa103_receiver.controlThreadExited, &deadline);
     if (spa_receiver_workers_alive(created, spa103_receiver.threadExited,
                                     controlCreated, spa103_receiver.controlThreadExited)) {
-        spa103_receiver.joining = 0;
-        pthread_cond_broadcast(&spa103_cond);
         pthread_mutex_unlock(&spa103_lock);
         STATE_TRACE("BUFFERED_STOP_TIMEOUT", "generation=%u result=%d quarantined=1",
                     (unsigned)generation, waitResult);
-        /* The quarantine is for the workers and their memory, not for the
-         * media rail.  `stopping` used to stay set here, and since only a
-         * completed join cleared it, every later write to mpl5_dio_ent --
-         * realtime music and alerts (ringtone, alarm) -- was cancelled until
-         * some later 103 SETUP or teardown happened to succeed.  Park the
-         * buffered timeline so a stock writer stops treating the stuck ring
-         * as the media owner (it would play its remainder, then silence),
-         * then release the rail.  The stuck worker sees stop=1 and exits at
-         * its next pass without writing. */
-        pthread_mutex_lock(&spa103_render.lock);
-        spa_apap_lifecycle_set_rate(&spa103_render.lifecycle, 0);
-        pthread_mutex_unlock(&spa103_render.lock);
+        /* Never wait for render.lock here. Stock realtime and alerts can use
+         * the rail without reading the quarantined ring. Keep joining set
+         * until the rail has been released so a retry cannot race this stop. */
         pthread_mutex_lock(&spa_pcm_sink.lock);
         spa_pcm_sink.transport.stopping = 0;
         pthread_mutex_unlock(&spa_pcm_sink.lock);
+        pthread_mutex_lock(&spa103_lock);
+        spa103_receiver.joining = 0;
+        pthread_cond_broadcast(&spa103_cond);
+        pthread_mutex_unlock(&spa103_lock);
         LOG_WARN(LOG_MODULE,
                  "buffer103: receiver stop timed out (generation %u); workers quarantined, "
                  "media rail released", (unsigned)generation);
@@ -11846,6 +11868,7 @@ static int spa103_stop_receiver_checked(void *session, int anySession,
     spa_feedback_forget(session, anySession);
     /* No stale decoder, ring or key survives into the next CarPlay generation. */
     spa103_render_stop();
+    __atomic_store_n(&spa103_render_stopping, 0, __ATOMIC_RELEASE);
     pthread_mutex_lock(&spa_pcm_sink.lock);
     spa_pcm_sink.transport.stopping = 0;
     /* The failure latch protects a 103 timeline the phone still believes in.

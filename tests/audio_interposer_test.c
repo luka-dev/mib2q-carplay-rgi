@@ -3988,8 +3988,73 @@ static void stock_bounded_flush_backpressure_tests(void)
     puts("audio_interposer_test: stock bounded-flush backpressure & per-packet flush drop PASS");
 }
 
+static void *blocked_decoder(void *unused)
+{
+    pthread_mutex_lock(&spa103_render.lock);
+    fault_pause(1);
+    pthread_mutex_unlock(&spa103_render.lock);
+    pthread_mutex_lock(&spa103_lock);
+    spa103_receiver.threadExited = 1;
+    pthread_cond_broadcast(&spa103_cond);
+    pthread_mutex_unlock(&spa103_lock);
+    return NULL;
+}
+
+static int writer_started;
+
+static void *waiting_stock_writer(void *unused)
+{
+    pthread_mutex_lock(&spa_pcm_sink.lock);
+    pthread_mutex_lock(&fault_lock);
+    writer_started = 1;
+    pthread_cond_broadcast(&fault_cond);
+    pthread_mutex_unlock(&fault_lock);
+    assert(!spa_buffered_pcm_playing_channels());
+    pthread_mutex_unlock(&spa_pcm_sink.lock);
+    return NULL;
+}
+
+static void stop_quarantine(void)
+{
+    pthread_t writer;
+    int32_t sample[2];
+    alarm(5);
+    set_generation_fixture(1, 1, &request_object, 1);
+    spa103_receiver.threadCreated = 1;
+    spa103_receiver.clientSock = spa103_receiver.controlClientSock = -1;
+    delay_at = 1;
+    assert(!pthread_create(&spa103_receiver.thread, NULL, blocked_decoder, NULL));
+    wait_fault();
+    assert(!pthread_create(&writer, NULL, waiting_stock_writer, NULL));
+    pthread_mutex_lock(&fault_lock);
+    while (!writer_started) pthread_cond_wait(&fault_cond, &fault_lock);
+    pthread_mutex_unlock(&fault_lock);
+    assert(spa103_stop_receiver(NULL, 1, 0) == -ETIMEDOUT);
+    assert(!pthread_join(writer, NULL));
+    assert(!spa_pcm_sink.transport.stopping && !spa103_receiver.joining);
+    assert(spa103_receiver.stop && spa103_receiver.session == &request_object);
+    assert(!spa_buffered_pcm_active() && !spa_buffered_pcm_channels());
+    assert(!spa_buffered_pcm_playing_channels() && !spa_buffered_pcm_playing_fill(2));
+    assert(!spa_buffered_pcm_pending(2) && !spa_buffered_pcm_peek(sample, 1, 2));
+    spa103_render_arm_ramp(1);
+    release_fault();
+    pthread_mutex_lock(&spa103_lock);
+    while (!spa103_receiver.threadExited) pthread_cond_wait(&spa103_cond, &spa103_lock);
+    pthread_mutex_unlock(&spa103_lock);
+    assert(!spa103_stop_receiver(NULL, 1, 0));
+    assert(!spa103_receiver.session && !spa103_receiver.threadCreated);
+    assert(spa103_lock_for_sink());
+    pthread_mutex_unlock(&spa103_render.lock);
+    alarm(0);
+    puts("audio_interposer_test: stuck decoder timeout, stock audio and retry PASS");
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "stop-quarantine")) {
+        stop_quarantine();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "mic-gain")) {
         mic_gain_fixture();
         return 0;
