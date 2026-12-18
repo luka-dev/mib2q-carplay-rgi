@@ -8,7 +8,6 @@ import sys
 import tempfile
 from pathlib import Path
 from test_si_trampolines import run_arm_tests
-from test_si_runtime_guard import run_guard_tests
 
 ROOT=Path(__file__).resolve().parents[2]
 SI=ROOT/'wireless/si'
@@ -26,7 +25,11 @@ def main():
         manifest=json.loads((out/'manifest.json').read_text())
         assert manifest['cave']['abi_version']==2 and len(manifest['hooks'])==5
         arm=run_arm_tests(candidate.read_bytes(),manifest);assert arm==320
-        guard=run_guard_tests(SI,candidate.read_bytes(),manifest,work)
+        # si_runtime_guard.c expects the ABI-3 si_cave_header emitted by
+        # si_wireless_patcher.py, not build_candidate.py's legacy ABI-2 header;
+        # exercise the ABI-3 guard via test_si_guard_layout.py instead.
+        run(sys.executable,SI/'test_si_guard_layout.py')
+        guard='si_guard_layout'
         for name,sources in (
             ('controller',['si_wire.c','si_policy.c','si_controller.c','si_envv.c','test_si_controller.c']),
             ('receiver_guard',['test_si_receiver_guard.c']),

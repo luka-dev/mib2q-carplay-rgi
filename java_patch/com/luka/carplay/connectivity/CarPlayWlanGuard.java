@@ -13,8 +13,10 @@
  * Note: because DSIWLANDispatcher broadcasts responseSet* to all registered
  * DSIWLANListeners without going through AbstractWlanApplication's
  * CommandListManager, stock WLANDSIListener may log an informational
- * "Expected to be handled by a Command!" when an idle guard command finishes.
- * A brief SETTLE_DELAY_MS debounce after external state transitions minimizes
+ * "Expected to be handled by a Command!" when an idle guard command finishes,
+ * and if a stock WLAN command of the same kind is concurrently active on
+ * CommandListManager, a matching guard response can finish that stock command
+ * early. A brief SETTLE_DELAY_MS debounce after external state transitions minimizes
  * overlap with in-flight stock WLAN commands, and handleCommandResponse()
  * ignores responses when inFlightKind does not match so stock responses cannot
  * corrupt guard retry gates.

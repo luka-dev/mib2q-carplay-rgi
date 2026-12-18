@@ -240,8 +240,9 @@ static bool parse_coord_group(const uint8_t* data, size_t len,
 }
 
 bool dest_parse_info(const uint8_t* payload, size_t len, dest_info_t* out) {
-    if (!payload || !out) return false;
+    if (!out) return false;
     memset(out, 0, sizeof(*out));
+    if (!payload) return false;
 
     iap2_tlv_t t;
     size_t off = 0;
@@ -599,7 +600,16 @@ static void dest_init(void) {
     }
     const char* env_name = getenv("IAP2_MAPS_DISPLAY_NAME");
     if (env_name && env_name[0] != '\0') {
-        snprintf(g_maps_display_name, sizeof(g_maps_display_name), "%s", env_name);
+        iap2_tlv_t name_tlv = {
+            .id = 0,
+            .len = 0,
+            .value = (const uint8_t*)env_name,
+            .value_len = strlen(env_name)
+        };
+        copy_tlv_str(&name_tlv, g_maps_display_name, sizeof(g_maps_display_name));
+        if (g_maps_display_name[0] == '\0') {
+            snprintf(g_maps_display_name, sizeof(g_maps_display_name), "%s", "Audi");
+        }
     }
     pthread_mutex_unlock(&g_dest_lock);
 
@@ -745,7 +755,7 @@ static void dest_on_state(hook_context_t* ctx, int event, void* event_data) {
     }
 }
 
-static void publish_destination_bus(const dest_info_t* info) {
+static bool publish_destination_bus(const dest_info_t* info) {
     uint8_t buf[1024];
     bus_text_builder_t b;
     char lat_s[32], lon_s[32];
@@ -762,7 +772,9 @@ static void publish_destination_bus(const dest_info_t* info) {
     hook_result_t rc = bus_send_text(EVT_DESTINATION, 0, &b);
     if (rc != HOOK_OK) {
         LOG_WARN(LOG_MODULE, "Failed to publish EVT_DESTINATION on bus rc=%d", rc);
+        return false;
     }
+    return true;
 }
 
 static bool dest_on_message(hook_context_t* ctx, const iap2_frame_t* frame) {
@@ -776,28 +788,33 @@ static bool dest_on_message(hook_context_t* ctx, const iap2_frame_t* frame) {
     LOG_HEXDUMP(LOG_MODULE, "0x10DB raw", frame->payload, frame->payload_len);
 
     dest_info_t info;
+    memset(&info, 0, sizeof(info));
     bool ok = dest_parse_info(frame->payload, frame->payload_len, &info);
+    bool published = ok ? publish_destination_bus(&info) : false;
+    bool status_ok = ok && published;
 
     uint8_t status_payload[192];
     size_t status_len = dest_build_status(status_payload, sizeof(status_payload),
                                           info.has_uid ? info.uid : NULL,
-                                          ok, info.coord_tlv_id);
+                                          status_ok, info.coord_tlv_id);
     hook_result_t rc = HOOK_OK;
     if (status_len > 0) {
         rc = hook_inject_message(IAP2_MSG_DEST_INFO_STATUS, status_payload, status_len);
         if (rc != HOOK_OK) {
             LOG_WARN(LOG_MODULE, "Failed to send DestinationInformationStatus (0x10DD) ok=%d rc=%d",
-                     ok ? 1 : 0, rc);
+                     status_ok ? 1 : 0, rc);
         }
     }
 
-    if (ok) {
+    if (status_ok) {
         LOG_INFO(LOG_MODULE, "DestinationInformation (0x10DB) accepted (coord_tlv=0x%04X status_rc=%d)",
                  (unsigned)info.coord_tlv_id, rc);
         LOG_DEBUG(LOG_MODULE, "Destination details: name='%s' lat=%.6f lon=%.6f uid='%s'",
                   info.has_name ? info.name : "", info.latitude, info.longitude,
                   info.has_uid ? info.uid : "");
-        publish_destination_bus(&info);
+    } else if (ok) {
+        LOG_WARN(LOG_MODULE, "DestinationInformation (0x10DB) dropped: bus handoff failed (status_rc=%d)",
+                 rc);
     } else {
         LOG_WARN(LOG_MODULE, "DestinationInformation (0x10DB) had no decodable coordinates (len=%zu)",
                  frame->payload_len);

@@ -319,7 +319,7 @@ static void spa_audio_config_init_once(void)
     }
     /* Stereo upmix (buffered type 103 and realtime type 100) is always armed on
      * the SCENE renderer; the user-facing MMI "CarPlay UpMix" menu controls
-     * OFF bypass vs active upmix levels (SPA_SETTINGS_FILE / CMD_UPMIX). */
+     * OFF bypass vs active upmix levels (CMD_UPMIX / CMD_AUDIO_CFG). */
     spa_audio_config_value.stereoUpmixBackend = SPA_STEREO_UPMIX_SCENE;
     spa_audio_config_value.stereoLfeAssist = 1;
     spa_audio_config_value.realtimeUpmix = 1;
@@ -549,6 +549,9 @@ typedef int   (*cf_dictsetd_t)(void *, const void *, double);
 typedef int   (*cf_dictsetc_t)(void *, const void *, const char *, size_t);
 typedef void *(*cf_dictget_t)(const void *, const void *);
 typedef int64_t (*cf_dictgeti_t)(const void *, const void *, int32_t *);
+typedef double (*cf_dictgetd_t)(const void *, const void *, int32_t *);
+typedef unsigned long (*cf_typeof_t)(const void *);
+typedef unsigned long (*cf_numtype_t)(void);
 typedef uint8_t (*cf_strgetc_t)(const void *, char *, int, uint32_t);
 typedef int   (*cf_plwrite_t)(const void *, const char *, FILE *);
 typedef const void *(*cf_retain_t)(const void *);
@@ -568,6 +571,9 @@ static cf_dictsetd_t cfa_dictsetd;
 static cf_dictsetc_t cfa_dictsetc;
 static cf_dictget_t  cfa_dictget;
 static cf_dictgeti_t cfa_dictgeti;
+static cf_dictgetd_t cfa_dictgetd;
+static cf_typeof_t   cfa_typeof;
+static cf_numtype_t  cfa_numtype;
 static cf_strgetc_t  cfa_strgetc;
 static cf_plwrite_t  cfa_plwrite;
 static cf_retain_t   cfa_retain;
@@ -651,6 +657,9 @@ static int spa_cf_resolve(void)
         cfa_dictsetc = (cf_dictsetc_t) dlsym(RTLD_DEFAULT, "CFDictionarySetCString");
         cfa_dictget  = (cf_dictget_t)  dlsym(RTLD_DEFAULT, "CFDictionaryGetValue");
         cfa_dictgeti = (cf_dictgeti_t) dlsym(RTLD_DEFAULT, "CFDictionaryGetInt64");
+        cfa_dictgetd = (cf_dictgetd_t) dlsym(RTLD_DEFAULT, "CFDictionaryGetDouble");
+        cfa_typeof   = (cf_typeof_t)   dlsym(RTLD_DEFAULT, "CFGetTypeID");
+        cfa_numtype  = (cf_numtype_t)  dlsym(RTLD_DEFAULT, "CFNumberGetTypeID");
         cfa_strgetc  = (cf_strgetc_t)  dlsym(RTLD_DEFAULT, "CFStringGetCString");
         cfa_plwrite  = (cf_plwrite_t)  dlsym(RTLD_DEFAULT, "CFPropertyListWriteToANSIFile");
         cfa_retain   = (cf_retain_t)   dlsym(RTLD_DEFAULT, "CFRetain");
@@ -863,6 +872,42 @@ static int spa_cf_try_get_i64(const void *dict, const char *name, int64_t *value
     *value = cfa_dictgeti(dict, key, &err);
     cfa_rel(key);
     return err == 0 ? 1 : -1;
+}
+
+static int spa_cf_try_get_strict_i64(const void *dict, const char *name, int64_t *value)
+{
+    void *key;
+    const void *raw;
+    int32_t err = 0;
+    if (!dict || !name || !value) return 0;
+    key = cfa_str(0, name, SPA_CFENC_UTF8);
+    if (!key) return -1;
+    raw = cfa_dictget(dict, key);
+    if (!raw) {
+        cfa_rel(key);
+        return 0;
+    }
+    if (cfa_typeof && cfa_numtype && cfa_typeof(raw) != cfa_numtype()) {
+        cfa_rel(key);
+        return -1;
+    }
+    *value = cfa_dictgeti(dict, key, &err);
+    if (err != 0) {
+        cfa_rel(key);
+        return -1;
+    }
+    /* Reject fractional CFNumber reals (e.g. -0.5 -> 0) and NaN/Inf. */
+    if (cfa_dictgetd &&
+        *value > -(INT64_C(1) << 53) && *value < (INT64_C(1) << 53)) {
+        int32_t derr = 0;
+        double d = cfa_dictgetd(dict, key, &derr);
+        if (derr != 0 || !(d == d) || d != (double)(*value)) {
+            cfa_rel(key);
+            return -1;
+        }
+    }
+    cfa_rel(key);
+    return 1;
 }
 
 static int spa_cf_get_i64(const void *dict, const char *name, int64_t *value)
@@ -2459,8 +2504,9 @@ static const spa_apac_codec_api_t *spa103_alternate_codec(const spa_apac_codec_a
 
 static const spa_apac_codec_api_t *spa103_codec_for_index(int64_t index);
 
-/* Called with the receiver lock NOT held. */
-static void spa103_render_start(uint32_t generation, int64_t formatIndex, int haveKey,
+/* Called with the receiver lock NOT held. Returns kNoMemoryErr if any ring or
+ * tag allocation failed so SETUP cleans up instead of publishing a dead port. */
+static int spa103_render_start(uint32_t generation, int64_t formatIndex, int haveKey,
                                 int packetFormatAPAP,
                                 size_t compressedBufferBytes,
                                 int haveSoundCheckTarget,
@@ -2719,6 +2765,7 @@ static void spa103_render_start(uint32_t generation, int64_t formatIndex, int ha
         LOG_ERROR(LOG_MODULE,
                   "buffer103: optional APAC codec unavailable/rejected at %s; capture continues",
                   codecPath ? codecPath : "<unknown>");
+    return state == SPA_103_RENDER_NO_MEMORY ? kNoMemoryErr : 0;
 }
 
 static void spa103_render_stop(void)
@@ -6120,7 +6167,7 @@ static void spa_pcm_sink_discard_detached_on_non_ent(int32_t audioType)
  * CarplayBus is not connected (or disconnects mid-wait), fall back cleanly to
  * the original dio_manager callback. */
 #define SPA_HMI_ACK_MAX_TYPE 8
-#define SPA_HMI_ACK_SLOTS    16
+#define SPA_HMI_ACK_SLOTS    64
 
 typedef struct {
     void *stream;
@@ -6128,7 +6175,9 @@ typedef struct {
     void *origCtx;
     int pendingDsiType;
     uint64_t expectedSeq;
+    uint64_t lastUsedSeq;
     int preparing;
+    int stopped;
 } spa_hmi_ack_slot_t;
 
 static struct {
@@ -6139,7 +6188,7 @@ static struct {
     int (*busReadyFn)(void);
     uint64_t typeSeq[SPA_HMI_ACK_MAX_TYPE];
     spa_hmi_ack_slot_t slots[SPA_HMI_ACK_SLOTS];
-    unsigned nextEvict;
+    uint64_t useSeq;
 } spa_hmi_ack = {
     .lock = PTHREAD_MUTEX_INITIALIZER
 };
@@ -6234,6 +6283,8 @@ static void spa_hmi_ack_prepare_begin(void *stream, int32_t airplayAudioType)
         slot->pendingDsiType = dsiType;
         slot->expectedSeq = spa_hmi_ack.typeSeq[dsiType];
         slot->preparing = 1;
+        slot->stopped = 0;
+        slot->lastUsedSeq = ++spa_hmi_ack.useSeq;
     }
     pthread_mutex_unlock(&spa_hmi_ack.lock);
 }
@@ -6334,6 +6385,14 @@ HOOK_EXPORT void AudioStreamSetAudioAvailabilityACKCallback(void *stream,
 
     pthread_mutex_lock(&spa_hmi_ack.lock);
     slot = spa_hmi_ack_find_slot_locked(stream);
+    if (slot && !slot->stopped) {
+        /* Stock libairplay refuses to overwrite [stream+0x80] once non-NULL on
+         * an active stream; preserve the accepted (origCb, origCtx). */
+        slot->lastUsedSeq = ++spa_hmi_ack.useSeq;
+        pthread_mutex_unlock(&spa_hmi_ack.lock);
+        real(stream, spa_hmi_ack_callback_wrapper, timeoutMs, stream);
+        return;
+    }
     if (!slot) {
         for (i = 0; i < SPA_HMI_ACK_SLOTS; i++) {
             if (!spa_hmi_ack.slots[i].stream) {
@@ -6343,12 +6402,13 @@ HOOK_EXPORT void AudioStreamSetAudioAvailabilityACKCallback(void *stream,
         }
     }
     if (!slot) {
+        /* Evict only the least-recently-used stopped slot; never evict an
+         * active wrapped stream (pass through directly to stock instead). */
         for (i = 0; i < SPA_HMI_ACK_SLOTS; i++) {
-            unsigned idx = (spa_hmi_ack.nextEvict + i) % SPA_HMI_ACK_SLOTS;
-            if (!spa_hmi_ack.slots[idx].preparing) {
-                slot = &spa_hmi_ack.slots[idx];
-                spa_hmi_ack.nextEvict = (idx + 1u) % SPA_HMI_ACK_SLOTS;
-                break;
+            spa_hmi_ack_slot_t *cand = &spa_hmi_ack.slots[i];
+            if (cand->stopped && !cand->preparing &&
+                (!slot || cand->lastUsedSeq < slot->lastUsedSeq)) {
+                slot = cand;
             }
         }
     }
@@ -6359,6 +6419,8 @@ HOOK_EXPORT void AudioStreamSetAudioAvailabilityACKCallback(void *stream,
         slot->pendingDsiType = 0;
         slot->expectedSeq = 0;
         slot->preparing = 0;
+        slot->stopped = 0;
+        slot->lastUsedSeq = ++spa_hmi_ack.useSeq;
         wrapped = 1;
     }
     pthread_mutex_unlock(&spa_hmi_ack.lock);
@@ -6428,6 +6490,20 @@ HOOK_EXPORT void AudioStreamStop(void *stream, unsigned char drain)
         pthread_mutex_unlock(&spa_pcm_sink.lock);
     }
     if (mainAudio) spa_stock_main_audio_end(stream, "stop_done");
+    if (stream) {
+        pthread_mutex_lock(&spa_hmi_ack.lock);
+        {
+            spa_hmi_ack_slot_t *slot = spa_hmi_ack_find_slot_locked(stream);
+            if (slot && !slot->preparing) {
+                /* Keep (stream, origCb, origCtx) intact so stop -> re-prepare
+                 * without re-registering still synchronizes; mark stopped so
+                 * LRU eviction prefers reclaiming finished streams first. */
+                slot->stopped = 1;
+                slot->lastUsedSeq = ++spa_hmi_ack.useSeq;
+            }
+        }
+        pthread_mutex_unlock(&spa_hmi_ack.lock);
+    }
 }
 
 static spa_dio_audio_type_callback_t spa_dio_resolve_audio_type_callback(void)
@@ -9942,7 +10018,7 @@ static int spa103_parse_flush_side(const void *dict,
     memset(timeOut, 0, sizeof(*timeOut));
     *zeroScaleOut = 0;
 
-    seqS = spa_cf_try_get_i64(dict, seqKey, &seq);
+    seqS = spa_cf_try_get_strict_i64(dict, seqKey, &seq);
     if (seqS == -1) return -1;
     if (seqS == 1) {
         if (seq < 0 || seq > INT64_C(0x00ffffff)) return -1;
@@ -9950,13 +10026,13 @@ static int spa103_parse_flush_side(const void *dict,
         *seqOut = seq;
     }
 
-    rtpS = spa_cf_try_get_i64(dict, rtpKey, &rtp);
+    rtpS = spa_cf_try_get_strict_i64(dict, rtpKey, &rtp);
     if (rtpS == -1) return -1;
     if (rtpS == 1 && (rtp < 0 || (uint64_t)rtp > UINT32_MAX))
         return -1;
 
-    valS = spa_cf_try_get_i64(dict, valueKey, &val);
-    scaleS = spa_cf_try_get_i64(dict, scaleKey, &scale);
+    valS = spa_cf_try_get_strict_i64(dict, valueKey, &val);
+    scaleS = spa_cf_try_get_strict_i64(dict, scaleKey, &scale);
     if (valS != 0 || scaleS != 0) {
         if (valS != 1 || scaleS != 1) return -1;
         if (scale == 0) {
@@ -11985,10 +12061,11 @@ static int spa_setup_buffered_receiver(void *session, void *request, void *respo
     pthread_mutex_lock(&spa_pcm_sink.lock);
     spa_media_transport_setup(&spa_pcm_sink.transport);
     pthread_mutex_unlock(&spa_pcm_sink.lock);
-    spa103_render_start(generation, formatIndex, haveKey, packetFormatAPAP,
-                        (size_t)audioBufferSize,
-                        haveSoundCheckTarget, soundCheckMediaKind,
-                        soundCheckTargetDb);
+    err = spa103_render_start(generation, formatIndex, haveKey, packetFormatAPAP,
+                              (size_t)audioBufferSize,
+                              haveSoundCheckTarget, soundCheckMediaKind,
+                              soundCheckTargetDb);
+    if (err != 0) goto fail;
     latencyMs = spa103_total_arrival_to_render_latency_ms(&upmixName);
 
     pthread_mutex_lock(&spa103_lock);

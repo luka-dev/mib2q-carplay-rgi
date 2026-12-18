@@ -140,6 +140,28 @@ public final class SDSCombiPatchTest {
             "stopped Siri must allow normal combi reset");
 
         handler.updateActiveDeviceState(device(false, TerminalModeDevice.CONN_METHOD_CARPLAY));
+
+        /* Regional EU/ER external-SDS recognizer guard (J-M1) defaults off and reads carplay.env. */
+        java.io.File envTmp = java.io.File.createTempFile("carplay_env_", ".env");
+        try {
+            java.nio.file.Files.write(envTmp.toPath(),
+                "export AUDIO_AMP_MODE=external\nexport SDS_EXT_RECOGNIZER=1\n".getBytes("ISO-8859-1"));
+            check("1".equals(com.luka.carplay.connectivity.CarPlaySettingsUi.readEnvValue(
+                envTmp.getPath(), "SDS_EXT_RECOGNIZER")),
+                "readEnvValue must read SDS_EXT_RECOGNIZER=1");
+            check(com.luka.carplay.connectivity.CarPlaySettingsUi.readEnvValue(
+                envTmp.getPath(), "MISSING_KEY") == null,
+                "readEnvValue must return null for absent key");
+            TerminalModeSDSHandler.setExternalRecognizerForTest(true);
+            check(TerminalModeSDSHandler.shouldUpdateExternalRecognizer(),
+                "setExternalRecognizerForTest(true) must enable guard");
+            TerminalModeSDSHandler.setExternalRecognizerForTest(false);
+            check(!TerminalModeSDSHandler.shouldUpdateExternalRecognizer(),
+                "setExternalRecognizerForTest(false) must disable guard");
+        } finally {
+            TerminalModeSDSHandler.resetExternalRecognizerForTest();
+            envTmp.delete();
+        }
     }
 
     private static void testPatchedSdsHmiListenerAndAdapter() throws Exception {

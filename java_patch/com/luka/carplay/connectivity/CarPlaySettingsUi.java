@@ -642,6 +642,12 @@ public final class CarPlaySettingsUi {
     }
 
     private static String readAudioAmpMode(String path) {
+        return readEnvValue(path, "AUDIO_AMP_MODE");
+    }
+
+    /** Read the value of a single `export KEY=VALUE` line from carplay.env (or null if absent). */
+    public static String readEnvValue(String path, String key) {
+        if (path == null || key == null || key.length() == 0) return null;
         FileInputStream in = null;
         try {
             in = new FileInputStream(path);
@@ -649,7 +655,7 @@ public final class CarPlaySettingsUi {
             int n = 0, r;
             while (n < buf.length && (r = in.read(buf, n, buf.length - n)) > 0) n += r;
             String text = new String(buf, 0, n, "ISO-8859-1");
-            String modeKey = "export AUDIO_AMP_MODE=";
+            String modeKey = "export " + key + "=";
             int at = text.startsWith(modeKey) ? 0 : text.indexOf("\n" + modeKey);
             if (at >= 0) {
                 int start = text.indexOf('=', at) + 1;

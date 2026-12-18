@@ -1532,8 +1532,13 @@ static void stamp_kdk_annotation(void) {
 }
 #endif
 
+int render_lit_ready(void) {
+    return g_program != 0;
+}
+
 void render_clear_frame(void) {
     double now = viewport_now();
+    g_persp_t = (float)g_perspective;
     cr_rect_animate(&g_visible_area, now);
     cr_rect_animate(&g_content_offset, now);
     glBindFramebuffer(GL_FRAMEBUFFER, g_default_fbo);

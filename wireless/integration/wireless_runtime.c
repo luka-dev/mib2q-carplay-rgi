@@ -590,17 +590,22 @@ static void uds_retry_peer_ident(struct uds_runner *runner, struct probe_result 
         pr->peer_pid = id.peer_pid;
     }
 }
-static int probe_exec(const char *path, int timeout, int *worker_unavail)
+static int probe_exec(struct uds_runner *runner, const char *path, int timeout, int *worker_unavail)
 {
+    int status = 0, status_valid = 0;
     if (worker_unavail) *worker_unavail = 0;
+    if (runner && runner->stuck_worker > 0 && !reaped(&runner->stuck_worker, &status)) {
+        if (worker_unavail) *worker_unavail = 1;
+        return 125;
+    }
     pid_t pid = launch(path, 0);
     if (pid < 0) {
         if (worker_unavail) *worker_unavail = 1;
         return 124;
     }
-    int status = 0, status_valid = 0;
     if (wait_child_ex(&pid, timeout, &status, &status_valid, 1)) {
         if (stop_child(&pid, 100, 1)) {
+            if (runner) runner->stuck_worker = pid;
             if (worker_unavail) *worker_unavail = 1;
             return 125;
         }
@@ -615,7 +620,7 @@ static int probe_any(struct uds_runner *runner, const char *ext_probe, int timeo
     if (out) memset(out, 0, sizeof(*out));
     if (ext_probe) {
         int wu = 0;
-        int rc = probe_exec(ext_probe, timeout_ms, &wu);
+        int rc = probe_exec(runner, ext_probe, timeout_ms, &wu);
         if (out) { out->rc = rc; out->worker_unavail = wu; }
         return rc;
     }
@@ -694,13 +699,9 @@ static int retire_mdns(struct uds_runner *runner, const char *ext_probe, pid_t *
     }
     if (ext_probe)
         return stop_child(mdns, grace_ms, 1);
-    if (*mdns_detached) {
-        *have_owned_sock = 0;
-        if (launched_from_absent) *launched_from_absent = 0;
-        int rc = stop_child_kill_only(mdns);
-        if (!rc) *mdns_detached = 0;
-        return rc;
-    }
+    /* Always recheck current socket ownership before taking the detached
+     * SIGKILL-only shortcut: if the original socket was restored before the
+     * next steady-state IPC probe, SIGKILLing it would strand the socket. */
     struct probe_result id;
     int id_rc = run_uds_worker(runner, UDS_OP_IDENT, 250, 0, 0, 0, &id);
     if (id_rc == 0 && id.has_peer_pid && id.peer_pid == *mdns && id.stat_ok && id.stat_same) {
@@ -714,6 +715,13 @@ static int retire_mdns(struct uds_runner *runner, const char *ext_probe, pid_t *
             if (do_cleanup && *have_owned_sock)
                 cleanup_owned_stale_socket(runner, ext_probe, have_owned_sock, *owned_dev, *owned_ino);
         }
+        return rc;
+    }
+    if (*mdns_detached) {
+        *have_owned_sock = 0;
+        if (launched_from_absent) *launched_from_absent = 0;
+        int rc = stop_child_kill_only(mdns);
+        if (!rc) *mdns_detached = 0;
         return rc;
     }
     int foreign_seen = 0;
@@ -1007,7 +1015,15 @@ restart:
         goto enter_loop;
     }
     struct probe_result pr;
-    int ready = probe_any(&runner, ext_probe, probe_ms, &pr);
+    int restore_step_ms = probe_ms;
+    if (held_prio_fd >= 0 && held_prio_until) {
+        int prio_rem = remaining_ms(held_prio_until);
+        if (prio_rem <= 0)
+            release_held_prio(&runner, &held_prio_fd, &held_prio_until);
+        else if (prio_rem < restore_step_ms)
+            restore_step_ms = prio_rem;
+    }
+    int ready = probe_any(&runner, ext_probe, restore_step_ms, &pr);
     maybe_release_expired_prio(&runner, &held_prio_fd, &held_prio_until);
     if (si_mode && child > 0 && pr.worker_unavail) {
         fprintf(stderr, "[wireless-runtime] UDS probe worker unavailable during restore; deferring recovery and retaining bootstrap\n");
@@ -1026,10 +1042,28 @@ restart:
             }
             fprintf(stderr, "[wireless-runtime] mDNS restore probe timed out (%d/%d); retaining bootstrap\n",
                     recovery_timeouts, probe_timeout_limit);
-            (void)poll(NULL, 0, 100);
+            int rsleep_ms = 100;
+            if (held_prio_fd >= 0 && held_prio_until) {
+                int prio_rem = remaining_ms(held_prio_until);
+                if (prio_rem <= 0) {
+                    release_held_prio(&runner, &held_prio_fd, &held_prio_until);
+                    rsleep_ms = 0;
+                } else if (prio_rem < rsleep_ms) {
+                    rsleep_ms = prio_rem;
+                }
+            }
+            if (rsleep_ms > 0) (void)poll(NULL, 0, rsleep_ms);
             if (stopping) break;
             maybe_release_expired_prio(&runner, &held_prio_fd, &held_prio_until);
-            ready = probe_any(&runner, ext_probe, probe_ms, &pr);
+            int retry_step_ms = probe_ms;
+            if (held_prio_fd >= 0 && held_prio_until) {
+                int prio_rem = remaining_ms(held_prio_until);
+                if (prio_rem <= 0)
+                    release_held_prio(&runner, &held_prio_fd, &held_prio_until);
+                else if (prio_rem < retry_step_ms)
+                    retry_step_ms = prio_rem;
+            }
+            ready = probe_any(&runner, ext_probe, retry_step_ms, &pr);
             maybe_release_expired_prio(&runner, &held_prio_fd, &held_prio_until);
             if (pr.worker_unavail) break;
             if (!ext_probe && ready == 1 && (pr.conn_refused || pr.transport_drop))
@@ -1128,7 +1162,16 @@ restart:
             int rem = remaining_ms(end);
             if (rem <= 0) break;
             int step_ms = rem < probe_ms ? rem : probe_ms;
+            if (held_prio_fd >= 0 && held_prio_until) {
+                int prio_rem = remaining_ms(held_prio_until);
+                if (prio_rem <= 0) {
+                    release_held_prio(&runner, &held_prio_fd, &held_prio_until);
+                } else if (prio_rem < step_ms) {
+                    step_ms = prio_rem;
+                }
+            }
             ready = probe_any(&runner, ext_probe, step_ms, &pr);
+            maybe_release_expired_prio(&runner, &held_prio_fd, &held_prio_until);
             if (!ext_probe && !pr.worker_unavail) {
                 if (pr.has_peer_pid && pr.peer_pid == mdns && pr.stat_ok && pr.stat_same) {
                     have_owned_sock = 1; owned_dev = pr.dev; owned_ino = pr.ino;
@@ -1151,7 +1194,18 @@ restart:
             if (ready != 2 && ready != 124 && !transient_err) goto done;
             rem = remaining_ms(end);
             if (rem <= 0) break;
-            (void)poll(NULL, 0, rem < 100 ? rem : 100);
+            int sleep_ms = rem < 100 ? rem : 100;
+            if (held_prio_fd >= 0 && held_prio_until) {
+                int prio_rem = remaining_ms(held_prio_until);
+                if (prio_rem <= 0) {
+                    release_held_prio(&runner, &held_prio_fd, &held_prio_until);
+                    sleep_ms = 0;
+                } else if (prio_rem < sleep_ms) {
+                    sleep_ms = prio_rem;
+                }
+            }
+            if (sleep_ms > 0) (void)poll(NULL, 0, sleep_ms);
+            maybe_release_expired_prio(&runner, &held_prio_fd, &held_prio_until);
         }
         if (stopping) { if (child > 0) result = 0; goto done; }
         if (child > 0 && reaped(&child, &status)) {
@@ -1301,7 +1355,7 @@ enter_loop:
                 health = 124;
             } else if (ext_probe) {
                 busy_before = si_mode ? dio_owner_busy() : 0;
-                health = probe_exec(ext_probe, probe_ms, &hpr.worker_unavail);
+                health = probe_exec(&runner, ext_probe, probe_ms, &hpr.worker_unavail);
                 ran_ipc = 1;
             } else {
                 int owner_busy_now = (si_mode && timeout_deferred) ? dio_owner_busy() : 0;

@@ -126,7 +126,7 @@ Cars with the MMI's built-in amplifier play in stereo (**Spatial Audio** and **U
 
 ### 📞 Calls, App Shortcuts and everyday controls
 
-- **Pin CarPlay apps to buttons `1–8`.** Open **CarPlay settings → Controls → Assign App to Favorite**, highlight any app from the connected iPhone, and press-and-hold a physical preset button `1–8` to save it with its native icon for one-touch launching.
+- **Pin CarPlay apps to buttons `1–8`.** Open **CarPlay settings → Buttons → Assign App to Favorite**, highlight any app from the connected iPhone, and press-and-hold a physical preset button `1–8` to save it with its native icon for one-touch launching.
 - **Calls on the Virtual Cockpit phone tab.** Displays caller name and number, timer, recent calls and favourites, with steering-wheel answer/reject/end plus hold, mute, call waiting and keypad dialling (caller photos are not available).
 - **Short-press Siri.** Tap the steering-wheel voice button briefly while CarPlay is connected to open Siri (a long press still works).
 - **Parking sensors beside CarPlay.** Shows the PDC overlay alongside CarPlay instead of covering the entire screen.
@@ -165,13 +165,13 @@ Use the MMI touchpad as a pointer on the CarPlay screen, or remap the console bu
 
 - **Point & click:** Slide one finger to aim the open ring cursor without obscuring the target; press the knob to click.
 - **Drag & zoom:** Slide two fingers together to pan a map or scroll a list starting at the ring; pinch or spread two fingers to zoom in supported map apps. Turn the knob anytime to return to rotary navigation.
-- **Modes & speed:** Under **CarPlay settings → Controls**, switch between **Cursor** (`Very Slow` / `Slow` / `Normal` / `Fast`) and **D-pad** swiping. Changes apply immediately. [Hardware and gesture details](docs/reference/MMI_TOUCH_CURSOR.md)
+- **Modes & speed:** Under **CarPlay settings → Touchpad**, switch between **Cursor** (`Very Slow` / `Slow` / `Normal` / `Fast`) and **D-pad** swiping. Changes apply immediately. [Hardware and gesture details](docs/reference/MMI_TOUCH_CURSOR.md)
 
 <a id="navmap-media-tel-and-radio"></a>
 
 #### Console button shortcuts
 
-Each console button (`MENU`, `NAV/MAP`, `MEDIA`, `TEL`, `RADIO`) has its own assignment under **CarPlay settings → Controls**. While your iPhone is connected, a short press opens the assigned CarPlay screen:
+Each console button (`MENU`, `NAV/MAP`, `MEDIA`, `TEL`, `RADIO`) has its own assignment under **CarPlay settings → Buttons**. While your iPhone is connected, a short press opens the assigned CarPlay screen:
 
 | Action | What a short press opens | Default button |
 | --- | --- | --- |
@@ -297,7 +297,7 @@ Download the prepared `install_*.zip` from **Assets** on the [latest release](ht
 
 **First-time connection:**
 
-- **Wireless:** Enable Bluetooth and Wi-Fi on your iPhone and Wi-Fi on the MMI, then pair over Bluetooth and accept the CarPlay prompt. A fresh wireless install normally clears saved CarPlay pairings, so re-pair previously connected phones if prompted.
+- **Wireless:** Enable Bluetooth and Wi-Fi on your iPhone, then pair over Bluetooth and accept the CarPlay prompt. A fresh wireless install normally clears saved CarPlay **and** Bluetooth pairings and enables MMI Wi-Fi hotspot SSID visibility, so re-pair previously connected phones after the reboot. In-place upgrades keep existing pairings and also enable hotspot SSID visibility. While Wireless CarPlay is enabled, Wi-Fi and hotspot visibility are kept on automatically (turn off **Wireless CarPlay** in **CarPlay settings → Connection** first if you want to disable or hide the hotspot).
 - **USB:** Plug the iPhone into the MMI's CarPlay USB port and verify **USB CarPlay** is on in **CarPlay settings → Connection**.
 
 **Quick setup check:**

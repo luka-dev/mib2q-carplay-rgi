@@ -123,6 +123,7 @@ int render_init(int w, int h) { (void)w; (void)h; return 0; }
 int render_warmup_pending(void) { return 0; }
 int render_warmup_step(void) { return 0; }
 void render_clear_frame(void) { t_clear_frames++; }
+int render_lit_ready(void) { return 1; }
 void render_set_flag_atlas_paths(const char *a, const char *b, int w, int h, int n)
 { (void)a; (void)b; (void)w; (void)h; (void)n; }
 int render_load_flag_atlas(const char *p, int w, int h, int n) { (void)p; (void)w; (void)h; (void)n; return 0; }

@@ -216,14 +216,12 @@ static inline void np_merge_update(struct np_update *next,
                         update->text[NP_TITLE][0]!=0&&!has_file&&has_track_anchor&&
                         !artist_differs&&!album_differs&&!duration_differs;
     int empty_title=has_title&&update->text[NP_TITLE][0]==0;
-    if(empty_title||(title_changed&&!same_id&&!is_lyric_update)) {
+    if(empty_title||(title_changed&&!same_id&&!is_lyric_update)||(item_changed&&item!=0)) {
         next->mask&=~track_mask;
         for(unsigned i=0;i<NP_STATUS;++i){next->number[i]=0;next->text[i][0]=0;}
         *next_item=0;
-    } else if(item_changed) {
-        *next_item=0;
     }
-    if(has_item)*next_item=item;
+    if(has_item&&item!=0)*next_item=item;
     for(unsigned i=0;i<NP_FIELDS;++i)if(update->mask&(1u<<i)) {
         next->mask|=1u<<i;next->number[i]=update->number[i];
         memcpy(next->text[i],update->text[i],sizeof(next->text[i]));

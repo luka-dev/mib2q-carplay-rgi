@@ -1,5 +1,6 @@
 #include "scene_voc.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
@@ -16,8 +17,8 @@ static void matvec_t(float *y, const float *wt, const float *x, int nin, int nou
 #if SVOC_NEON
     for (o = 0; o + 16 <= nout; o += 16) {
         float32x4_t a0 = vld1q_f32(y + o), a1 = vld1q_f32(y + o + 4), a2 = vld1q_f32(y + o + 8), a3 = vld1q_f32(y + o + 12);
-        const float *w = wt + o;
-        for (j = 0; j < nin; j++, w += nout) {
+        for (j = 0; j < nin; j++) {
+            const float *w = wt + (size_t)j * (size_t)nout + (size_t)o;
             const float32x4_t s = vdupq_n_f32(x[j]);
             a0 = vmlaq_f32(a0, vld1q_f32(w), s);      a1 = vmlaq_f32(a1, vld1q_f32(w + 4), s);
             a2 = vmlaq_f32(a2, vld1q_f32(w + 8), s);  a3 = vmlaq_f32(a3, vld1q_f32(w + 12), s);
@@ -26,9 +27,10 @@ static void matvec_t(float *y, const float *wt, const float *x, int nin, int nou
     }
     for (; o < nout; o += 4) {
         float32x4_t a = vld1q_f32(y + o);
-        const float *w = wt + o;
-        for (j = 0; j < nin; j++, w += nout)
+        for (j = 0; j < nin; j++) {
+            const float *w = wt + (size_t)j * (size_t)nout + (size_t)o;
             a = vmlaq_n_f32(a, vld1q_f32(w), x[j]);
+        }
         vst1q_f32(y + o, a);
     }
 #else
@@ -198,7 +200,7 @@ void scene_voc_set_level_ref(struct scene_voc *s, float ref) { scene_mask_set_le
 int scene_voc_init(struct scene_voc *s, const void *blob, size_t bytes) {
     const unsigned char *raw = (const unsigned char *)blob;
     uint32_t hdr[7];
-    const struct scene_mask_weights *w;
+    struct scene_mask_weights *w;
     const unsigned char *p;
     size_t i;
     int ver;
@@ -219,16 +221,20 @@ int scene_voc_init(struct scene_voc *s, const void *blob, size_t bytes) {
         if (bytes != SS2_BLOB_BYTES(hdr[2])) return -1;
     }
 
-    /* Offset 36 is 4-byte aligned when blob is 4-byte aligned; avoid a 32.5 KB stack copy. */
-    w = (const struct scene_mask_weights *)(const void *)(raw + 36);
-    if (!scene_mask_weights_valid(w)) return -1;
+    /* Copy the embedded trunk into heap-allocated typed storage to preserve
+     * C99 effective-type rules without putting 32.5 KB on the ARMv7 stack. */
+    w = (struct scene_mask_weights *)malloc(sizeof(*w));
+    if (!w) return -1;
+    memcpy(w, raw + 36, sizeof(*w));
+    if (!scene_mask_weights_valid(w)) { free(w); return -1; }
     for (i = 36 + sizeof(*w); i < bytes; i += 4) {
         float x;
         memcpy(&x, raw + i, 4);
-        if (!isfinite(x)) return -1;
+        if (!isfinite(x)) { free(w); return -1; }
     }
     p = raw + 36 + sizeof(*w);
-    if (scene_mask_init(&s->trunk, w)) return -1;
+    if (scene_mask_init(&s->trunk, w)) { free(w); return -1; }
+    free(w);
 
     s->version = ver;
     s->m_fh = (int)hdr[2];

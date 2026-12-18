@@ -639,6 +639,14 @@ int main(void)
     assert(!strcmp(notified_title, "Track 3") && !strcmp(notified_artist, "SameBand"));
     assert(!strcmp(track.album, "Real Album"));
 
+    /* Unrelated 0-byte Setup while carrying same-album artwork (expected_file=-1)
+     * must NOT wipe the carried cover. */
+    {
+        uint8_t unrelated_clear[12] = {77,4,0,0,0,0,0,0,0,0,0,2};
+        coverart_wireless_file(unrelated_clear, sizeof(unrelated_clear));
+        assert(track.claimed && track.carried_cover && notified_crc == alb_crc1);
+    }
+
     /* Track 4: same-album delta followed 21 ms later by a new standalone file
      * (00:10:45 log sequence). Must publish under preserved artist, clear
      * carried_cover, and NOT arm file_only_ts_ms so a fast skip to another
@@ -784,6 +792,56 @@ int main(void)
         assert(c4x4[(3 * 4 + 2) * 3] == 200);
         assert(c4x4[(3 * 4 + 3) * 3] == 0);   /* right letterbox bar */
     }
+
+    /* Late album correction on a carried same-album cover must retire it. */
+    fake_now_ms += 5000;
+    announce_full(2001, "CarryA", "ArtistC", "AlbumA", 200000, 1, 140, 0);
+    send_image(140, 0xc0, jpeg, jpeg_len);
+    wait_for_decode();
+    assert(track.claimed && !track.carried_cover);
+    fake_now_ms += 5000;
+    announce_full(2002, "CarryB", NULL, NULL, 210000, 1, -1, 0);
+    assert(track.claimed && track.carried_cover);
+    announce_full(2002, NULL, NULL, "AlbumB", 0, 0, -1, 0);
+    assert(!track.claimed && !track.carried_cover && notified_crc == 0);
+
+    /* Reused already-decoded file ID in a standalone announcement before the
+     * next track's metadata must still arm the adoption window. */
+    fake_now_ms += 10000;
+    announce_full(2003, "Reuse1", "ArtistR", "AlbumR", 200000, 1, 141, 0);
+    send_image(141, 0xc0, jpeg, jpeg_len);
+    wait_for_decode();
+    assert(track.claimed && track.expected_file == 141);
+    fake_now_ms += 10000;
+    announce_full(0, NULL, NULL, NULL, 0, 0, 141, 0);
+    assert(track.file_only_ts_ms == fake_now_ms);
+    send_image(141, 0xc0, jpeg_alt, jpeg_len + 4);
+    wait_for_decode();
+    fake_now_ms += 400;
+    held = notifications;
+    announce_full(0, "Reuse2", "ArtistR2", "AlbumR2", 220000, 1, -1, 0);
+    assert(track.claimed && notifications == held + 1 && notified_crc != 0);
+    assert(!strcmp(notified_title, "Reuse2") && !strcmp(notified_artist, "ArtistR2"));
+
+    /* Re-announcing a reused file ID WITHOUT a replacement transfer must NOT
+     * republish the previous track's image under a new artist/title/album. */
+    fake_now_ms += 10000;
+    announce_full(0, NULL, NULL, NULL, 0, 0, 141, 0);
+    fake_now_ms += 400;
+    announce_full(0, "Reuse3NoArt", "ArtistR3", "AlbumR3", 180000, 1, -1, 0);
+    assert(!track.claimed);
+
+    /* Late artist correction on a carried same-album cover must also retire it. */
+    fake_now_ms += 10000;
+    announce_full(2004, "ArtA", "ArtistX", "SharedAlbum", 200000, 1, 142, 0);
+    send_image(142, 0xc0, jpeg, jpeg_len);
+    wait_for_decode();
+    assert(track.claimed && !track.carried_cover);
+    fake_now_ms += 5000;
+    announce_full(2005, "ArtB", NULL, NULL, 210000, 1, -1, 0);
+    assert(track.claimed && track.carried_cover);
+    announce_full(2005, NULL, "ArtistY", NULL, 0, 0, -1, 0);
+    assert(!track.claimed && !track.carried_cover && notified_crc == 0);
 
     coverart_runtime_shutdown();
     puts("coverart_pipeline_test: real EXIF JPEG decode, session reset, early/late artwork, reused ID during decode and transfer, metadata deltas, retained cover across ID/file churn, placeholder flag and PNG publication PASS");

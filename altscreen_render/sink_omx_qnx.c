@@ -1324,6 +1324,13 @@ static int _StartDecoder(ScreenSink *me) {
     uint64_t begin = _NowMs(), sourcesReady;
     fprintf(stderr, "altscreen_render[qnx]: decoder start begin at %llu ms (present=%d)\n",
             (unsigned long long)begin, me->present != NULL);
+    /* Previous teardown drained OMX callbacks (or exited on timeout) and set
+     * callbacksClosing=1. Clear it before posting PRISM and waiting settleMs so
+     * av_sink_loader_ready() lets Java switch VC to ctx 81 and stop Venc1 during
+     * the settle window. av_sink_ready() stays 0 until me->started is set. */
+    pthread_mutex_lock(&me->lock);
+    me->callbacksClosing = 0;
+    pthread_mutex_unlock(&me->lock);
     /* Rebuild persistent presenter on source geometry change BEFORE starting
      * PRISM and waiting settleMs, so DisplayManager adopts the new plane 99
      * once without pulsing LOADER_READY -> VIDEO_OFF -> LOADER_READY mid-settle. */
@@ -1363,9 +1370,6 @@ static int _StartDecoder(ScreenSink *me) {
         }
     }
     screen_egl_present_set_stream_pending(me->present, 1);
-    pthread_mutex_lock(&me->lock);
-    me->callbacksClosing = 0;
-    pthread_mutex_unlock(&me->lock);
     if (OMX_Init()) goto fail;
     me->omxInitialized = 1;
     if (OMX_GetHandle(&me->decoder, (OMX_STRING)kOMXDecoderName, me, &kCallbacks)) goto fail;

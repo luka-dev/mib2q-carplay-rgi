@@ -52,7 +52,7 @@ BUILD_HUMAN="$(date '+%Y-%m-%d %H:%M')"
 if [ "$SKIP_BUILD" != "1" ]; then
   "$SCRIPT_DIR/build_java.sh"
   "$SCRIPT_DIR/build_renderers.sh"
-  "$SCRIPT_DIR/build_wireless.sh"
+  OUTDIR_REL=build/wireless "$SCRIPT_DIR/build_wireless.sh"
 fi
 
 # A caller may supply a separately built hook, so check the artifacts selected
@@ -80,6 +80,12 @@ if ! exports "$IN/libcarplay_apac.so" | grep -qx spa_apac_codec_get_api; then
 fi
 if grep -aEq '/tmp/carplay_(state_trace|alt_pace)\.log|RGD 0x5201 raw|lab_http_request|CP_WIRELESS_ALT_QEMU' "$IN/libcarplay_hook.so"; then
   echo "error: diagnostic hook in $IN; a release requires the production profile" >&2; exit 1
+fi
+if [ -f "$PROJECT_DIR/build/maneuver_render" ]; then
+  if grep -aFq 'CR_DEBUG_GRID_BUILD' "$PROJECT_DIR/build/maneuver_render" ||
+     ! grep -aFq 'CR_RENDER_PROD_BUILD' "$PROJECT_DIR/build/maneuver_render"; then
+    echo "error: non-production or debug-grid maneuver_render in build/; rebuild with ./scripts/build_renderers.sh before packing" >&2; exit 1
+  fi
 fi
 
 OUT="$PROJECT_DIR/build/release"

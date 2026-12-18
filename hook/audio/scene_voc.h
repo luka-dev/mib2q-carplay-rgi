@@ -1,6 +1,7 @@
 /* ConvNetSplit (SCNSPLT1) and CroppedSplitNet M16/M24 (SCNSPLT2):
  * one fine FFT, frozen net-c trunk, 16/8 vocal room and 96-bin frequency /
- * frame tail, every control. No allocation.
+ * frame tail, every control. No allocation on the hot path (scene_voc_init
+ * uses one temporary heap buffer during setup to keep ARMv7 stack small).
  *
  * SCNSPLT1: seven LE u32 (16,8,32,48,32,1,K), SMSKNET1 trunk, full-spectrum
  *   room/tail tensors in splitnet_blob.py order. K=0..8.

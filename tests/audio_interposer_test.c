@@ -2245,6 +2245,38 @@ static void hmi_ack_sync_tests(void)
     memset(spa_hmi_ack.slots, 0, sizeof(spa_hmi_ack.slots));
     pthread_mutex_unlock(&spa_hmi_ack.lock);
 
+    /* 9. Re-registering on an active stream preserves the first (cb, ctx) to match
+     *    libairplay's write-once [stream+0x80]; AudioStreamStop marks the slot
+     *    stopped (preserving stop -> re-prepare) while allowing reuse on a new
+     *    registration at the same pointer and preferring it for LRU eviction. */
+    {
+        int otherCtx = 42;
+        __atomic_store_n(&mock_bus_live_flag, 0, __ATOMIC_RELEASE);
+        AudioStreamSetAudioAvailabilityACKCallback(
+            speechStream, mock_stock_orig_ack, 222, &fakeDioMgr);
+        AudioStreamSetAudioAvailabilityACKCallback(
+            speechStream, mock_stock_orig_ack, 444, &otherCtx);
+        mock_stock_ack_last_ctx = NULL;
+        assert(AudioStreamPrepare(speechStream) == 0);
+        assert(mock_stock_ack_last_ctx == &fakeDioMgr);
+        AudioStreamStop(speechStream, 0);
+        pthread_mutex_lock(&spa_hmi_ack.lock);
+        assert(spa_hmi_ack_find_slot_locked(speechStream) != NULL);
+        assert(spa_hmi_ack_find_slot_locked(speechStream)->stopped == 1);
+        pthread_mutex_unlock(&spa_hmi_ack.lock);
+        /* Stop -> re-prepare without re-registering keeps original ctx. */
+        mock_stock_ack_last_ctx = NULL;
+        assert(AudioStreamPrepare(speechStream) == 0);
+        assert(mock_stock_ack_last_ctx == &fakeDioMgr);
+        AudioStreamStop(speechStream, 0);
+        /* After stop, a new stream at the same address can register freshly. */
+        AudioStreamSetAudioAvailabilityACKCallback(
+            speechStream, mock_stock_orig_ack, 555, &otherCtx);
+        assert(AudioStreamPrepare(speechStream) == 0);
+        assert(mock_stock_ack_last_ctx == &otherCtx);
+        AudioStreamStop(speechStream, 0);
+    }
+
     /* Restore default test state. */
     spa_audio_set_hmi_ack_ready_fn(NULL);
     mock_ack_cb = NULL;

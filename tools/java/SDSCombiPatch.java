@@ -14,10 +14,17 @@ import org.objectweb.asm.tree.*;
  *  3. SDSAdapter.disablePTT(ZZB)V (US_MU1316 / EU_MU1329 only; CN already clean):
  *     Remove the stock early return `if (!disableStatus && !status) return;` before
  *     updateSDSCombiState(!disableStatus, topDisabler), which permanently latched
- *     tempCombiState=12 (APS/OPS/RVC unavailable) after parking assist exited. */
+ *     tempCombiState=12 (APS/OPS/RVC unavailable) after parking assist exited.
+ *  4. SDSHMIListener.updateStatusExternalSDS(Z)V (US_MU1316 only; shared US/ER/JP JAR):
+ *     Stock EU_MU1329 additionally calls SDSModelAccess.setRecognizer(1) after
+ *     setSDSStatus(9) and setRecognizer(0) after setSDSStatus(0). Guard both calls
+ *     behind TerminalModeSDSHandler.shouldUpdateExternalRecognizer() (driven by
+ *     SDS_EXT_RECOGNIZER=1 on ER units) so US/JP keep stock MU1316 behavior while
+ *     EU preserves ChoiceModel 324 updates without shipping a separate 800 KB JAR. */
 public final class SDSCombiPatch {
     private static final String SDS_HMI = "de/audi/app/sdsmanager/SDSHMIListener";
     private static final String SDS_ADAPTER = "de/audi/app/sdsmanager/apps/SDSAdapter";
+    private static final String SDS_MODEL_ACCESS = "de/audi/app/sdsmanager/SDSModelAccess";
     private static final String APP_SDS_MGR = "de/audi/app/sdsmanager/AppSDSManager";
     private static final String TM_SDS_IFACE =
         "de/audi/app/sdsmanager/apps/terminalmode/ITerminalModeSDSHandler";
@@ -80,6 +87,8 @@ public final class SDSCombiPatch {
 
         int ignoreEdits = 0;
         int resetEdits = 0;
+        int recogEdits = 0;
+        boolean patchExtRecog = hash.equals(HASH_HMI_US_1316);
         for (MethodNode m : c.methods) {
             if (m.name.equals("handleIgnoreDialogStartTrigger") && m.desc.equals("(IZ)V")) {
                 for (AbstractInsnNode n : m.instructions.toArray()) {
@@ -145,17 +154,52 @@ public final class SDSCombiPatch {
                     m.instructions.insertBefore(call, guard);
                     resetEdits++;
                 }
+            } else if (patchExtRecog
+                    && m.name.equals("updateStatusExternalSDS") && m.desc.equals("(Z)V")) {
+                for (AbstractInsnNode n : m.instructions.toArray()) {
+                    if (!(n instanceof MethodInsnNode)) continue;
+                    MethodInsnNode call = (MethodInsnNode)n;
+                    if (call.getOpcode() != Opcodes.INVOKESTATIC
+                            || !call.owner.equals(SDS_MODEL_ACCESS)
+                            || !call.name.equals("setSDSStatus")
+                            || !call.desc.equals("(I)V")) {
+                        continue;
+                    }
+                    AbstractInsnNode arg = prevOpcode(call);
+                    int recogOpcode;
+                    if (arg instanceof IntInsnNode && arg.getOpcode() == Opcodes.BIPUSH
+                            && ((IntInsnNode)arg).operand == 9) {
+                        recogOpcode = Opcodes.ICONST_1;
+                    } else if (arg != null && arg.getOpcode() == Opcodes.ICONST_0) {
+                        recogOpcode = Opcodes.ICONST_0;
+                    } else {
+                        continue;
+                    }
+                    LabelNode skip = new LabelNode();
+                    InsnList guard = new InsnList();
+                    guard.add(new MethodInsnNode(Opcodes.INVOKESTATIC, TM_SDS_HANDLER,
+                        "shouldUpdateExternalRecognizer", "()Z", false));
+                    guard.add(new JumpInsnNode(Opcodes.IFEQ, skip));
+                    guard.add(new InsnNode(recogOpcode));
+                    guard.add(new MethodInsnNode(Opcodes.INVOKESTATIC, SDS_MODEL_ACCESS,
+                        "setRecognizer", "(I)V", false));
+                    guard.add(skip);
+                    m.instructions.insert(call, guard);
+                    recogEdits++;
+                }
             }
         }
         TransportDevicePatch.require(ignoreEdits == 1,
             "Expected 1 checkCombiState() in handleIgnoreDialogStartTrigger, got " + ignoreEdits);
         TransportDevicePatch.require(resetEdits == 1,
             "Expected 1 setCombiState() in resetTempCombiState, got " + resetEdits);
+        TransportDevicePatch.require(!patchExtRecog || recogEdits == 2,
+            "Expected 2 setRecognizer guards in updateStatusExternalSDS, got " + recogEdits);
 
         ClassWriter out = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         c.accept(out);
         byte[] result = out.toByteArray();
-        verifySdsHmiPreserved(input, result);
+        verifySdsHmiPreserved(input, result, patchExtRecog ? 2 : 0);
         return result;
     }
 
@@ -222,12 +266,13 @@ public final class SDSCombiPatch {
         return result;
     }
 
-    static void verifySdsHmiPreserved(byte[] input, byte[] output) {
+    static void verifySdsHmiPreserved(byte[] input, byte[] output, int expectedRecog) {
         ClassNode original = new ClassNode(), changed = new ClassNode();
         new ClassReader(input).accept(original, 0);
         new ClassReader(output).accept(changed, 0);
         int ignoreReverted = 0;
         int resetReverted = 0;
+        int recogReverted = 0;
         for (MethodNode m : changed.methods) {
             if (m.name.equals("handleIgnoreDialogStartTrigger") && m.desc.equals("(IZ)V")) {
                 for (AbstractInsnNode n : m.instructions.toArray()) {
@@ -279,11 +324,52 @@ public final class SDSCombiPatch {
                     m.instructions.remove(ret);
                     resetReverted++;
                 }
+            } else if (expectedRecog > 0
+                    && m.name.equals("updateStatusExternalSDS") && m.desc.equals("(Z)V")) {
+                for (AbstractInsnNode n : m.instructions.toArray()) {
+                    if (!(n instanceof MethodInsnNode)) continue;
+                    MethodInsnNode call = (MethodInsnNode)n;
+                    if (call.getOpcode() != Opcodes.INVOKESTATIC
+                            || !call.owner.equals(TM_SDS_HANDLER)
+                            || !call.name.equals("shouldUpdateExternalRecognizer")) {
+                        continue;
+                    }
+                    AbstractInsnNode setStatus = prevOpcode(call);
+                    AbstractInsnNode statusArg = prevOpcode(setStatus);
+                    AbstractInsnNode jump = nextOpcode(call);
+                    AbstractInsnNode val = nextOpcode(jump);
+                    AbstractInsnNode set = nextOpcode(val);
+                    int expectedVal = (statusArg instanceof IntInsnNode
+                            && statusArg.getOpcode() == Opcodes.BIPUSH
+                            && ((IntInsnNode)statusArg).operand == 9)
+                        ? Opcodes.ICONST_1
+                        : (statusArg != null && statusArg.getOpcode() == Opcodes.ICONST_0)
+                            ? Opcodes.ICONST_0 : -1;
+                    TransportDevicePatch.require(setStatus instanceof MethodInsnNode
+                            && ((MethodInsnNode)setStatus).owner.equals(SDS_MODEL_ACCESS)
+                            && ((MethodInsnNode)setStatus).name.equals("setSDSStatus")
+                            && expectedVal != -1
+                            && jump instanceof JumpInsnNode
+                            && jump.getOpcode() == Opcodes.IFEQ
+                            && val != null
+                            && val.getOpcode() == expectedVal
+                            && set instanceof MethodInsnNode
+                            && set.getOpcode() == Opcodes.INVOKESTATIC
+                            && ((MethodInsnNode)set).owner.equals(SDS_MODEL_ACCESS)
+                            && ((MethodInsnNode)set).name.equals("setRecognizer"),
+                        "Reverse-check failed on updateStatusExternalSDS guard");
+                    m.instructions.remove(call);
+                    m.instructions.remove(jump);
+                    m.instructions.remove(val);
+                    m.instructions.remove(set);
+                    recogReverted++;
+                }
             }
         }
-        TransportDevicePatch.require(ignoreReverted == 1 && resetReverted == 1,
+        TransportDevicePatch.require(ignoreReverted == 1 && resetReverted == 1
+                && recogReverted == expectedRecog,
             "Reverse-check failed on SDSHMIListener: ignore=" + ignoreReverted
-                + " reset=" + resetReverted);
+                + " reset=" + resetReverted + " recog=" + recogReverted);
         original.version = Opcodes.V1_4;
         ClassWriter wOrig = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         ClassWriter wChanged = new ClassWriter(ClassWriter.COMPUTE_MAXS);
