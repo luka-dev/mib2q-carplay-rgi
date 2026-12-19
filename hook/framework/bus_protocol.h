@@ -151,6 +151,7 @@
 #define CMD_AUDIO_CFG           0x011E  /* binary [u8 h20 0/1][u8 h51 0/1]     */
                                         /* optional ext (9 B): [u8 hbm512 0/1] */
                                         /* [s8 c20 r20 c51 r51 c512 r512 dB]   */
+                                        /* 11 B adds [u8 cm51][u8 cm512] 0/1  */
 #define CMD_APPLINKS_REFRESH    0x011F  /* [u8 mode=1] or ASCII bundleID icon  */
 #define CMD_AUDIO_TYPE_ACK      0x0120  /* binary [u8 dsiAudioType]: Java      */
                                         /* responseUpdateMainAudioType ACK     */

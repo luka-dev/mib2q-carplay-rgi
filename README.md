@@ -350,8 +350,10 @@ Both settings require an external amplifier and active audio processing. [Sound 
 | --- | --- |
 | **General** | **Sound processing** (`On` / `Off` linear bypass), **Surround level** (`Off..Max` rotary dial) and **3D effect** (`Off / Low / Medium / High`) for Radio, Media, Bluetooth and disconnected CarPlay. |
 | **CarPlay 2.0** | **UpMix** (`Off / Normal / Intense`), **Surround level** (auto-disabled while UpMix is active), **Height effect** (`Off / 0 dB / +3 dB / +6 dB` with UpMix on 5.1.2 systems; **3D effect** on 5.1 systems), **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`, active with UpMix). |
-| **CarPlay 5.1** | **Surround level** (`Off..Max` rotary dial), **Height effect** (`Off / 0 dB / +3 dB / +6 dB` on 5.1.2 systems; **3D effect** on 5.1 systems), **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`). |
-| **CarPlay 5.1.2** *(5.1.2 systems)* | Amplifier height trim locked at `0 dB`; **Height bass management** (`<450 Hz → door woofers`, On/Off), **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`) for native Dolby Atmos `5.1.2`. |
+| **CarPlay 5.1** | **Surround level** (`Off..Max` rotary dial), **Height effect** (`Off / 0 dB / +3 dB / +6 dB` on 5.1.2 systems; **3D effect** on 5.1 systems), **Centre management** (On by default on upgraded 5.1.2 systems), **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`). |
+| **CarPlay 5.1.2** *(5.1.2 systems)* | Amplifier height trim locked at `0 dB`; **Height bass management** (`<450 Hz → door woofers`, On/Off), **Centre management** (On by default on upgraded 5.1.2 systems), **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`) for native Dolby Atmos `5.1.2`. |
+
+[Centre management](docs/audio/DISCRETE_5_1_ROUTING.md#centre-management) blends some of the front left and right channels into the centre. It can bring voices closer to the middle and narrow the front stage. Switch it off separately in each profile for isolated channel tests. Stereo and stock six-channel systems are unaffected.
 
 ### Cluster & Navigation
 

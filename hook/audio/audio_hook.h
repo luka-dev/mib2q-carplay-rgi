@@ -206,6 +206,9 @@ extern volatile int spa_spatial_enable;
 extern volatile int spa_height_20;
 extern volatile int spa_height_51;
 extern volatile int spa_height_bm_512; /* -1 = env default, 0 = off, 1 = on (<450 Hz -> L/R) */
+/* Default on for discrete media on the patched 8-channel amplifier only. */
+extern volatile int spa_centre_mgmt_51;
+extern volatile int spa_centre_mgmt_512;
 extern volatile int spa_trim_c_20;     /* dB (-6..+6, default 0) */
 extern volatile int spa_trim_r_20;     /* dB (-6..+6, default 0) */
 extern volatile int spa_trim_c_51;     /* dB (-6..+6, default 0) */

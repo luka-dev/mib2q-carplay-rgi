@@ -77,7 +77,7 @@ SURROUND_EXTRAS = {
     "zh_HK": ["\u8072\u97f3\u8655\u7406", "\u4e00\u822c\u548c CarPlay \u7684\u74b0\u7e5e\u8072\u8207\u5929\u7a7a\u8072\u9053"],
 }
 
-# Slots 1010..1052 in HMIToneEvoHigh (text ids 1001010..1001052),
+# Slots 1010..1054 in HMIToneEvoHigh (text ids 1001010..1001054),
 # kept in lockstep with SoundProcessingMenu.FALLBACK_TEXTS:
 #  0: TEXT_SEC_GENERAL                (1001010)
 #  1: TEXT_SEC_GENERAL_HINT           (1001011)
@@ -122,6 +122,8 @@ SURROUND_EXTRAS = {
 # 40: TEXT_DB_P3                      (1001050)
 # 41: TEXT_DB_P6                      (1001051)
 # 42: TEXT_SEC_CP512_HINT_V2          (1001052)
+# 43: TEXT_CENTRE_MGMT                (1001053)
+# 44: TEXT_CENTRE_MGMT_HINT           (1001054)
 SOUND_PROC_TEXTS = {
     "en": [
         "General",
@@ -167,6 +169,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Dolby Atmos 5.1.2 balance and height bass",
+        "Centre management",
+        "Mix front left and right into the centre",
     ],
     "de": [
         "Allgemein",
@@ -212,6 +216,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Dolby Atmos 5.1.2 Balance und H\u00f6henbass",
+        "Mittenkanal",
+        "Links und rechts vorne zur Mitte mischen",
     ],
     "ru": [
         "\u041e\u0431\u0449\u0438\u0439",
@@ -257,6 +263,8 @@ SOUND_PROC_TEXTS = {
         "+3 \u0434\u0411",
         "+6 \u0434\u0411",
         "\u0411\u0430\u043b\u0430\u043d\u0441 Dolby Atmos 5.1.2 \u0438 \u0431\u0430\u0441 \u0432\u0435\u0440\u0445\u043e\u0432",
+        "\u0426\u0435\u043d\u0442\u0440\u0430\u043b\u044c\u043d\u044b\u0439 \u043a\u0430\u043d\u0430\u043b",
+        "\u041f\u043e\u0434\u043c\u0435\u0448\u0438\u0432\u0430\u0442\u044c \u043b\u0435\u0432\u044b\u0439 \u0438 \u043f\u0440\u0430\u0432\u044b\u0439 \u043a\u0430\u043d\u0430\u043b\u044b \u0432 \u0446\u0435\u043d\u0442\u0440",
     ],
     "uk": [
         "\u0417\u0430\u0433\u0430\u043b\u044c\u043d\u0438\u0439",
@@ -302,6 +310,8 @@ SOUND_PROC_TEXTS = {
         "+3 \u0434\u0411",
         "+6 \u0434\u0411",
         "\u0411\u0430\u043b\u0430\u043d\u0441 Dolby Atmos 5.1.2 \u0456 \u0431\u0430\u0441 \u0432\u0435\u0440\u0445\u0456\u0432",
+        "\u0426\u0435\u043d\u0442\u0440\u0430\u043b\u044c\u043d\u0438\u0439 \u043a\u0430\u043d\u0430\u043b",
+        "\u0414\u043e\u0434\u0430\u0432\u0430\u0442\u0438 \u043b\u0456\u0432\u0438\u0439 \u0456 \u043f\u0440\u0430\u0432\u0438\u0439 \u043a\u0430\u043d\u0430\u043b\u0438 \u0434\u043e \u0446\u0435\u043d\u0442\u0440\u0443",
     ],
     "ar": [
         "\u0639\u0627\u0645",
@@ -347,6 +357,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "\u062a\u0648\u0627\u0632\u0646 Dolby Atmos 5.1.2 \u0648\u062c\u0647\u064a\u0631 \u0627\u0644\u0627\u0631\u062a\u0641\u0627\u0639",
+        "\u0625\u062f\u0627\u0631\u0629 \u0627\u0644\u0642\u0646\u0627\u0629 \u0627\u0644\u0648\u0633\u0637\u0649",
+        "\u0645\u0632\u062c \u0627\u0644\u0642\u0646\u0627\u062a\u064a\u0646 \u0627\u0644\u0623\u0645\u0627\u0645\u064a\u062a\u064a\u0646 \u0641\u064a \u0627\u0644\u0642\u0646\u0627\u0629 \u0627\u0644\u0648\u0633\u0637\u0649",
     ],
     "cs": [
         "Obecn\u00e9",
@@ -392,6 +404,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Vyv\u00e1\u017een\u00ed a v\u00fd\u0161kov\u00e9 basy pro Dolby Atmos 5.1.2",
+        "St\u0159edov\u00fd kan\u00e1l",
+        "P\u0159im\u00edchat p\u0159edn\u00ed kan\u00e1ly do st\u0159edu",
     ],
     "da": [
         "Generelt",
@@ -437,6 +451,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Dolby Atmos 5.1.2 balance og h\u00f8jdebas",
+        "Centerkanal",
+        "Bland de forreste kanaler ind i midten",
     ],
     "el": [
         "\u0393\u03b5\u03bd\u03b9\u03ba\u03ac",
@@ -482,6 +498,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "\u0399\u03c3\u03bf\u03c1\u03c1\u03bf\u03c0\u03af\u03b1 & \u03bc\u03c0\u03ac\u03c3\u03b1 \u03cd\u03c8\u03bf\u03c5\u03c2 Dolby Atmos 5.1.2",
+        "\u039a\u03b5\u03bd\u03c4\u03c1\u03b9\u03ba\u03cc \u03ba\u03b1\u03bd\u03ac\u03bb\u03b9",
+        "\u039c\u03af\u03be\u03b7 \u03c4\u03c9\u03bd \u03bc\u03c0\u03c1\u03bf\u03c3\u03c4\u03b9\u03bd\u03ce\u03bd \u03ba\u03b1\u03bd\u03b1\u03bb\u03b9\u03ce\u03bd \u03c3\u03c4\u03bf \u03ba\u03ad\u03bd\u03c4\u03c1\u03bf",
     ],
     "es": [
         "General",
@@ -527,6 +545,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Balance y graves de altura Dolby Atmos 5.1.2",
+        "Canal central",
+        "Mezclar los canales frontales en el central",
     ],
     "fi": [
         "Yleinen",
@@ -572,6 +592,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Dolby Atmos 5.1.2 tasapaino ja korkeusbasso",
+        "Keskikanava",
+        "Sekoita etukanavien \u00e4\u00e4nt\u00e4 keskikanavaan",
     ],
     "fr": [
         "G\u00e9n\u00e9ral",
@@ -617,6 +639,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Balance et graves hauteur Dolby Atmos 5.1.2",
+        "Canal central",
+        "Ajouter les canaux avant au canal central",
     ],
     "hu": [
         "\u00c1ltal\u00e1nos",
@@ -662,6 +686,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Dolby Atmos 5.1.2 balansz \u00e9s fels\u0151 basszus",
+        "K\u00f6z\u00e9ps\u0151 csatorna",
+        "Az els\u0151 csatorn\u00e1k kever\u00e9se k\u00f6z\u00e9pre",
     ],
     "it": [
         "Generale",
@@ -707,6 +733,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Bilanciamento e bassi alti Dolby Atmos 5.1.2",
+        "Canale centrale",
+        "Aggiungi i canali anteriori al centrale",
     ],
     "ja": [
         "\u4e00\u822c",
@@ -752,6 +780,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Dolby Atmos 5.1.2 \u30d0\u30e9\u30f3\u30b9\u3068\u30cf\u30a4\u30c8\u4f4e\u97f3",
+        "\u30bb\u30f3\u30bf\u30fc\u7ba1\u7406",
+        "\u30d5\u30ed\u30f3\u30c8\u5de6\u53f3\u306e\u97f3\u3092\u30bb\u30f3\u30bf\u30fc\u306b\u30df\u30c3\u30af\u30b9",
     ],
     "ms": [
         "Umum",
@@ -797,6 +827,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Imbangan & bes ketinggian Dolby Atmos 5.1.2",
+        "Saluran tengah",
+        "Campur saluran kiri dan kanan depan ke tengah",
     ],
     "nb": [
         "Generelt",
@@ -842,6 +874,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Dolby Atmos 5.1.2 balanse og h\u00f8ydebass",
+        "Senterkanal",
+        "Bland frontkanalene inn i senterkanalen",
     ],
     "nl": [
         "Algemeen",
@@ -887,6 +921,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Dolby Atmos 5.1.2 balans en hoogtebas",
+        "Middenkanaal",
+        "Meng links- en rechtsvoor in het middenkanaal",
     ],
     "pl": [
         "Og\u00f3lne",
@@ -932,6 +968,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Balans i bas wysoko\u015bci Dolby Atmos 5.1.2",
+        "Kana\u0142 centralny",
+        "Domieszaj przednie kana\u0142y do centralnego",
     ],
     "pt": [
         "Geral",
@@ -977,6 +1015,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Balan\u00e7o e graves de altura Dolby Atmos 5.1.2",
+        "Canal central",
+        "Misturar os canais dianteiros no central",
     ],
     "ro": [
         "General",
@@ -1022,6 +1062,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Balans \u0219i bas \u00een\u0103l\u021bime Dolby Atmos 5.1.2",
+        "Canal central",
+        "Combin\u0103 canalele frontale \u00een canalul central",
     ],
     "sl": [
         "Splo\u0161no",
@@ -1067,6 +1109,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Ravnovesje in bas vi\u0161ine Dolby Atmos 5.1.2",
+        "Sredinski kanal",
+        "Prime\u0161aj sprednja kanala sredinskemu",
     ],
     "sv": [
         "Allm\u00e4nt",
@@ -1112,6 +1156,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Dolby Atmos 5.1.2 balans och h\u00f6jdbas",
+        "Centerkanal",
+        "Blanda in de fr\u00e4mre kanalerna i mitten",
     ],
     "tr": [
         "Genel",
@@ -1157,6 +1203,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Dolby Atmos 5.1.2 denge ve y\u00fckseklik bas\u0131",
+        "Merkez kanal",
+        "\u00d6n kanallar\u0131 merkez kanala kar\u0131\u015ft\u0131r",
     ],
     "zh": [
         "\u5e38\u89c4",
@@ -1202,6 +1250,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Dolby Atmos 5.1.2 \u5e73\u8861\u4e0e\u5929\u7a7a\u4f4e\u97f3",
+        "\u4e2d\u7f6e\u58f0\u9053\u7ba1\u7406",
+        "\u5c06\u524d\u65b9\u5de6\u53f3\u58f0\u9053\u6df7\u5165\u4e2d\u7f6e\u58f0\u9053",
     ],
     "zh_HK": [
         "\u4e00\u822c",
@@ -1247,6 +1297,8 @@ SOUND_PROC_TEXTS = {
         "+3 dB",
         "+6 dB",
         "Dolby Atmos 5.1.2 \u5e73\u8861\u8207\u5929\u7a7a\u4f4e\u97f3",
+        "\u4e2d\u7f6e\u8072\u9053\u7ba1\u7406",
+        "\u5c07\u524d\u65b9\u5de6\u53f3\u8072\u9053\u6df7\u5165\u4e2d\u7f6e\u8072\u9053",
     ],
 }
 
@@ -3875,7 +3927,7 @@ def texts(loc, strs):
     sound_proc = _lang(SOUND_PROC_TEXTS, loc)
     off = strs[OFF_SLOT] if len(strs) > OFF_SLOT and strs[OFF_SLOT] else "Off"
     # slot 1008: the "CarPlay settings" row of Sound, worded as the Connection manager entry it opens
-    # slot 1009: unused spacer (""), slots 1010..1052: SoundProcessingMenu (1001010..1001052)
+    # slot 1009: unused spacer (""), slots 1010..1054: SoundProcessingMenu (1001010..1001054)
     return [LABEL, off] + list(levels) + list(surround) + [cm_texts(loc)[0], ""] + list(sound_proc)
 
 def cm_texts(loc):
@@ -3905,7 +3957,7 @@ def zip_write_to(f, names, meta, raw):
 
 def _tone_added_foreign(have):
     # Slot 8 (1008) belongs to CarPlay settings; slot 9 (1009) is unused spacer;
-    # slots 10..52 (1010..1052) belong to SoundProcessingMenu.
+    # slots 10..54 (1010..1054) belong to SoundProcessingMenu.
     bad = []
     if len(have) > 8 and have[8] and have[8] not in CM_OUR_LABELS:
         bad.append(have[8])
@@ -3913,9 +3965,9 @@ def _tone_added_foreign(have):
         bad.append(have[9])
     # Once slot 10 holds our localized "General" anchor, slots 10..52 belong to
     # SoundProcessingMenu and may be updated in-place across wording revisions.
-    if len(have) > 10 and have[10] in SOUND_PROC_HEAD_LABELS:
-        return bad
-    for t in have[10:]:
+    # An older installation never owned the new centre management slots.
+    first = 53 if len(have) > 10 and have[10] in SOUND_PROC_HEAD_LABELS else 10
+    for t in have[first:]:
         if t and t not in SOUND_PROC_OUR_TEXTS:
             bad.append(t)
     return bad

@@ -111,7 +111,9 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     static final int TEXT_DB_P3                      = 1001050;
     static final int TEXT_DB_P6                      = 1001051;
     static final int TEXT_SEC_CP512_HINT_V2          = 1001052;
-    static final int TEXT_LAST                       = 1001052;
+    static final int TEXT_CENTRE_MGMT                = 1001053;
+    static final int TEXT_CENTRE_MGMT_HINT           = 1001054;
+    static final int TEXT_LAST                       = 1001054;
 
     private static final String[] FALLBACK_TEXTS = new String[]{
         "General",
@@ -156,7 +158,9 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         "0 dB",
         "+3 dB",
         "+6 dB",
-        "Dolby Atmos 5.1.2 balance and height bass"
+        "Dolby Atmos 5.1.2 balance and height bass",
+        "Centre management",
+        "Mix front left and right into the centre"
     };
 
     /* Deterministic internal IDs for focus restoration across Back and refreshes. */
@@ -180,6 +184,8 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
     private static final int INTERNAL_ID_CP51_REAR     = 1009942;
     private static final int INTERNAL_ID_CP512_CENTRE  = 1009943;
     private static final int INTERNAL_ID_CP512_REAR    = 1009944;
+    private static final int INTERNAL_ID_CP51_CM       = 1009945;
+    private static final int INTERNAL_ID_CP512_CM      = 1009946;
 
     private static final int[] SUBMENU_BITMAPS = new int[]{ 39, 39, 39, 39 };
     private static final int[] COMBO_BITMAPS = createComboBitmaps();
@@ -711,6 +717,12 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
         addCachedItems(cachedCp20Items);
     }
 
+    private MenuItemController centreManagementRow(int model, int internalId) {
+        MenuItemController row = createCheckboxRow(model, TEXT_CENTRE_MGMT, TEXT_CENTRE_MGMT_HINT, internalId);
+        SoundControlUi.registerScreenView(screen, model, row);
+        return row;
+    }
+
     private void buildCp51Page() {
         if (cachedCp51Items == null) {
             MenuItemController surr = createRotaryRow(SoundControlUi.MODEL_CP51_SURROUND,
@@ -734,7 +746,12 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
                 TEXT_REAR_BALANCE, trimChoiceTextIds(), TEXT_REAR_BALANCE_HINT, INTERNAL_ID_CP51_REAR);
             SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP51_REAR, rear);
 
-            cachedCp51Items = new MenuItemController[]{ surr, height, centre, rear };
+            if (amp512) {
+                MenuItemController cm = centreManagementRow(SoundControlUi.MODEL_CP51_CM, INTERNAL_ID_CP51_CM);
+                cachedCp51Items = new MenuItemController[]{ surr, height, cm, centre, rear };
+            } else {
+                cachedCp51Items = new MenuItemController[]{ surr, height, centre, rear };
+            }
         }
         addCachedItems(cachedCp51Items);
     }
@@ -753,7 +770,8 @@ final class SoundProcessingMenu implements SoundProcessingProfiles.UiListener {
                 TEXT_REAR_BALANCE, trimChoiceTextIds(), TEXT_REAR_BALANCE_HINT, INTERNAL_ID_CP512_REAR);
             SoundControlUi.registerScreenView(screen, SoundControlUi.MODEL_CP512_REAR, rear);
 
-            cachedCp512Items = new MenuItemController[]{ hbm, centre, rear };
+            MenuItemController cm = centreManagementRow(SoundControlUi.MODEL_CP512_CM, INTERNAL_ID_CP512_CM);
+            cachedCp512Items = new MenuItemController[]{ hbm, cm, centre, rear };
         }
         addCachedItems(cachedCp512Items);
     }

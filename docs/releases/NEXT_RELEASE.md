@@ -2,9 +2,13 @@
 
 Changes since [MHI2Q-2026-12-13](https://github.com/luka-dev/mib2q-carplay-rgi/releases/tag/MHI2Q-2026-12-13). Check `mod/carplay/build_info.txt` and [requirements and compatibility](../../README.md#requirements) for the package being installed.
 
-**A sharper, smoother Virtual Cockpit with Cluster Scale & 30 FPS wireless maps, Apple Maps Destination Sharing to factory Audi Navigation, next-gen `scene-masknet-v2` 5.1.2 UpMix, crisp 24 kHz wireless Opus calls, and `CN P1301` support — plus dozens of deep stability fixes.**
+This update adds Cluster Scale, 30 FPS wireless maps, Apple Maps destination sharing with Audi Navigation, SCENE 5.1.2 UpMix, Centre management and support for CN P1301.
 
-Since `MHI2Q-2026-12-13`, this release elevates every part of the daily drive. The Virtual Cockpit gains high-resolution supersampled map scaling, fluid 30 FPS wireless rendering, dark-mode accuracy for third-party navigation apps, a live compass, and proper Audi Sport Mode arrows. On the audio side, a unified neural vocal-split model, native 4-channel height extraction, NEON optimizations, height bass management, and per-profile **Centre / Rear** trims bring cleaner vocals and punchier overhead immersion — while new iOS 27, WLAN, Bluetooth, Siri, reverse-camera, and buffered-audio fixes keep both wired and wireless sessions rock-solid.
+### Before updating
+
+- Record your hotspot settings. Wireless installs and upgrades set channel 1 and request 15 dBm transmit power. Wired-only installs skip this step.
+- On upgraded 5.1.2 systems, Centre management starts On for both discrete profiles. You can turn it off for each profile under **Sound effects → Sound processing**. No additional amplifier flash is required.
+- Uninstall CarPlay before changing MMI firmware. The installer and both uninstall paths stop if they find conflicting stock backups.
 
 ---
 
@@ -23,14 +27,16 @@ Since `MHI2Q-2026-12-13`, this release elevates every part of the daily drive. T
 
 ---
 
-### 🔊 Next-Gen SCENE 5.1.2 UpMix, Dolby Atmos & Audio Engine
+### 🔊 SCENE 5.1.2 UpMix, Dolby Atmos & Audio Engine
 
 - **Unified `scene-masknet-v2` neural vocal split.** Replaces `scene-masknet-c` with a single `scene_masknet_v2.bin` model (`SCNSPLT2`): `stock_51` stays bit-identical via the embedded `SMSKNET1` trunk, while `clear_512` runs the new dual-row cropped-room vocal split network. Combined with a dedicated asymmetric center vocal smoother (`15 ms` gentle attack on weak residuals, `3 ms` snap on coherent Mid vocal onsets, `35/85 ms` release), solo guitars stay wide where they belong while vocals lock cleanly to the center — and `scene_voc_init` ARMv7 stack usage drops from `33.8 KB` to `120 B`.
-- **Native 4-channel 5.1→5.1.2 height extraction & cleaner height DSP.** Replaced the simple `0.5 × (L + Ls)` fold with a dedicated 4-channel (`L, R, Ls, Rs`) native height extractor featuring destructive-cancellation protection and tighter Haas/Schroeder dispersion (`3.75 / 3.25 ms`, `850–1600 Hz` high-pass) — delivering airy, open overhead ambience with zero echo or barrel coloration even at `+3` and `+6 dB`, while keeping all 6 bed channels bit-identical.
+- **Voice messages and music.** Realtime stereo uses UpMix and switches to the 2.0 profile only when Now Playing indicates active media playback. Voice notes such as those tested in Telegram play through left and right while music is paused. The saved UpMix setting is retained.
+- **Height extraction for 5.1.** The height processor uses L, R, Ls and Rs to derive the two height channels. Height extraction itself leaves the six source channels intact. Centre management and channel trims apply separately.
 - **Cleaner dynamics & zero-clipping headroom.** Lowered the `clear_512` height rail (`15728 → 9500`, `-10.75 dBFS`; zero clips verified across 23 mastered tracks at MMI `+6 dB`), added a dual-rate adaptive-duty rear-floor onset detector to eliminate kick/bass pumping, introduced a click-free `20 ms` cosine UpMix toggle ramp, hardened the 4-slot `CLOCK_MONOTONIC` mask worker, and unified the fixed-delay buffered clock.
 - **NEON-accelerated DSP.** Vectorized `div`/`sqrt` on ARMv7 NEON alongside the QNX **GCC 15.3** toolchain upgrade — cutting static `vdiv.f32` stalls by **~81%** (`386 → 73`) and `vsqrt.f32` stalls by **~91%** (`172 → 16`) on Krait cores at ~1 ULP float32 precision.
 - **New Sound processing controls & honest labels.** Under **Sound → Sound effects → Sound processing** *(in-place wording upgrades are now supported without uninstalling)*:
   - **CarPlay 2.0** & **CarPlay 5.1:** Added per-profile **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`), and renamed **Height effect** steps to honest **`Off / 0 dB / +3 dB / +6 dB`** labels across all 25 languages *(on 5.1.2 systems)*.
+  - **Centre management** adds front left and right to the centre channel on upgraded 5.1.2 systems. It defaults to On and saves separately for CarPlay 5.1 and 5.1.2. This can narrow the front stage. Turn it Off for isolated channel checks.
   - **CarPlay 5.1.2 (native Dolby Atmos):** Amplifier height trim is now locked cleanly at `0 dB`, joined by a new **Height bass management** toggle (`<450 Hz` redirected from overhead A-pillar speakers to door woofers) plus **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`).
   - Pressing the hardware **BACK** button (`HK_RETURN`) from **Sound → CarPlay settings** now returns cleanly to the previous screen.
 - **Fixed muted discrete 5.1.2 overhead channels on cold start.** Cold-bootstrapped buffered streams now send MOST `DCMD_PCM_SET_SAD_METADATA` (`0x8018fa01`, `asad=0xfc/0xff`, 24-bit bitrate) before `prepare` and on expanded PCM params, and stereo 48 kHz metadata calls during detach/reclaim can no longer downgrade SAD back to `0xc0` ([#189](https://github.com/luka-dev/mib2q-carplay-rgi/issues/189)).
@@ -41,6 +47,7 @@ Since `MHI2Q-2026-12-13`, this release elevates every part of the daily drive. T
 
 ### 📶 Wireless CarPlay, Calls, Siri & Handover Reliability
 
+- **Hotspot configuration.** Wireless CarPlay reads the primary channel from MMI entries such as `Channel=11,4` as well as plain numbers. This parsing change leaves the MMI channel width setting intact.
 - **Fixed CarPlay Ultra prompt on iOS 27.** Removed duplicate transport sub-parameter emission in `iap2-csm` (`WirelessCarPlayTransportComponent` previously emitted a void sub-param 5 that iOS 27 `accessoryd` interpreted as `SupportsThemeAssets` / CarPlay Ultra; also fixed `BluetoothTransportComponent` sub-params 4/5).
 - **Crisper 24 kHz wireless phone calls + Opus PLC + optional mic gain.** On units with patched `deva-ctrl-qc.so`, wireless CarPlay now drops the `16 kHz` Opus bit so iOS picks full **24 kHz** telephony instead of falling back to 16 kHz SILK *(stock 16 kHz remains preserved when `AUDIO_DEVA_PATCHED=0`)* ([#192](https://github.com/luka-dev/mib2q-carplay-rgi/issues/192)). Also:
   - Upgraded the Opus encoder to the Apple CarPlay SDK voice profile (`48 kbps` ≤ 24 kHz / `96 kbps` @ 48 kHz, `OPUS_SIGNAL_VOICE`, `OPUS_BANDWIDTH_AUTO`, constrained VBR, complexity `8`, 16-bit LSB depth).
@@ -64,7 +71,7 @@ Since `MHI2Q-2026-12-13`, this release elevates every part of the daily drive. T
 
 - **Cleaner CarPlay settings layout.** The **Controls** section is now split into two clear groups — **Touchpad** (*Touchpad Mode*, *Cursor Speed*) and **Buttons** (*MENU/NAV/MEDIA/TEL/RADIO remappings*, *Hold Key for Car Function*, *Assign App to Favorite*) — across all 25 MMI languages.
 - **Crisper 25-language Infoline hints.** Shortened and polished helper hints across **CarPlay settings** and **Sound processing** so they read cleanly on the MMI screen in all 25 languages, including all new settings and WLAN guard popups.
-- **Rock-solid album art & Now Playing metadata.**
+- **Album art & Now Playing metadata.**
   - Preserves cover art and track metadata across mid-track live lyric updates in apps such as Soda Music, QQ Music, and NetEase Cloud Music ([#145](https://github.com/luka-dev/mib2q-carplay-rgi/issues/145)).
   - Preserves artist, album, and cover art when consecutive tracks from the **same artist and album** send compact delta `NowPlayingUpdate` frames (e.g., Apple Music omitting artwork and unchanged fields).
   - Isolates AppLinks icon downloads from album-cover slot eviction on connect, with bounded warning logging for anomalies.
@@ -76,10 +83,9 @@ Since `MHI2Q-2026-12-13`, this release elevates every part of the daily drive. T
 
 - **Destination confirmation.** If an Audi destination replaces an Apple Maps prompt, the buttons now return to the Audi handler. Stopping CarPlay leaves the Audi prompt open.
 - **Audio recovery.** A stalled buffered decoder no longer holds up receiver teardown after the timeout. The stock audio path can resume while the old decoder waits to exit.
-- **Firmware updates.** Uninstall CarPlay before updating the MMI. The installer and both uninstall paths now stop on conflicting stock backups.
 - **Release checks.** Firmware tests require P5087, P5092 and K1004 files. Nested test skips appear in the summary. Both stock210 lifecycle scenarios use the current unified hook.
 
-- **Added `CN P1301` (`MU1301`) support.** Expanded verified Chinese firmware support alongside `CN K1004` and `CN P1404` ([#99](https://github.com/luka-dev/mib2q-carplay-rgi/issues/99)), validated against the full reconstructed 30,348-class `CN_MU1301_lsd.jar` with zero linkage errors. All 5 Java firmware variants are now verified: `US MU1316`, `EU MU1329`, `CN K1004 (MU1003)`, `CN P1301 (MU1301)`, and `CN P1404 (MU1404)`.
+- **CN P1301 (MU1301) support.** The installer includes Java variants for US MU1316, EU MU1329, CN K1004 (MU1003), CN P1301 (MU1301) and CN P1404 (MU1404). The P1301 linkage check used a reconstructed stock JAR ([#99](https://github.com/luka-dev/mib2q-carplay-rgi/issues/99)). That check does not establish in-car compatibility.
 - **Unified hook build & modern toolchain.** Completed the QNX **GCC 15.3** and Rust nightly migration and removed the dead `HOOK_AUDIO=0` / `HOOK_WIRELESS=0` compile splits so every build produces one unified, verified hook.
 - **Pre-release audit hardening.** Fixed uninitialized state on header-only `0x10DB` destination frames and delayed `0x10DD` success until `EVT_DESTINATION` bus handoff succeeds (with UTF-8-safe `IAP2_MAPS_DISPLAY_NAME` truncation); cleared `callbacksClosing` before the `altscreen_render` `settleMs` wait so `loaderReady` exposes the `ctx 81` / `Venc1` teardown window on warm and scale-change reconnects; gated `maneuver_render` `FRAME_READY` on lit-shader readiness and eliminated the perspective busy-loop while cleared; hardened Cover Art / Now Playing delta edge cases (reused `file_id`, unrelated 0-byte clears on carried album covers, late album corrections, and split ID transitions); guarded `wireless_runtime` mDNS shutdown ownership rechecks, priority-lock deadlines during readiness probes, and external probe PID reaping; tightened type-103 `SETUP` allocation error propagation, fractional-rejecting `FLUSHBUFFERED` bounds, active-stream HMI-ACK fallback preservation + 64-slot stopped-LRU eviction (preserving stop-to-reprepare), and GNU99-clean bounds/copy handling in `scene_voc.c` / `native_height.h`; and hardened installer 5.1.2→5.1 rollback checks, deferred BT/SI stock backup creation on failed first staging, obsolete `scene_masknet_c.bin` cleanup on upgrade, `prepare_install.sh` `OUTDIR_REL` / `CR_DEBUG_GRID` guards, and executable bits on `scripts/test_release.sh` and `scripts/test_qemu.sh`.
 - **Expanded automated release verification.** Added `make test-release`, headless `MU1316` QEMU `ui-e2e` tests, `CoverArtStockChainTest`, `CarPlayStartModeGateTest` (15 groups × 5 variants + isolated stock control), `ObexAuthSuppressionTest`, `AppLinksPresetTest`, `kdk_annotation_test`, `h264_sps_test`, and the expanded QNX 6.5 `scripts/test_qemu.sh` suite (including 15-case `wireless_runtime` UDS/SI fault coverage and repaired ABI-3 / stock210 fixtures).

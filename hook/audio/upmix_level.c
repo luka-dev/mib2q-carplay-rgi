@@ -89,6 +89,10 @@ static void audio_cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payloa
         LOG_WARN(LOG_MODULE, "CMD_AUDIO_CFG rejected hbm512=%u", (unsigned)payload[2]);
         return;
     }
+    if (len == 10u || (len >= 11u && (payload[9] > 1u || payload[10] > 1u))) {
+        LOG_WARN(LOG_MODULE, "CMD_AUDIO_CFG rejected centre management len=%u", (unsigned)len);
+        return;
+    }
     h20 = payload[0] ? 1 : 0;
     h51 = payload[1] ? 1 : 0;
     __atomic_store_n(&spa_height_20, h20, __ATOMIC_RELEASE);
@@ -101,6 +105,11 @@ static void audio_cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payloa
         int r51    = audio_cfg_clamp_trim((int8_t)payload[6]);
         int c512   = audio_cfg_clamp_trim((int8_t)payload[7]);
         int r512   = audio_cfg_clamp_trim((int8_t)payload[8]);
+        /* Older senders omit both flags and keep the default. */
+        int cm51   = len >= 11u ? payload[9] : 1;
+        int cm512  = len >= 11u ? payload[10] : 1;
+        __atomic_store_n(&spa_centre_mgmt_51, cm51, __ATOMIC_RELEASE);
+        __atomic_store_n(&spa_centre_mgmt_512, cm512, __ATOMIC_RELEASE);
         __atomic_store_n(&spa_height_bm_512, hbm512, __ATOMIC_RELEASE);
         __atomic_store_n(&spa_trim_c_20, c20, __ATOMIC_RELEASE);
         __atomic_store_n(&spa_trim_r_20, r20, __ATOMIC_RELEASE);
@@ -110,8 +119,8 @@ static void audio_cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payloa
         __atomic_store_n(&spa_trim_r_512, r512, __ATOMIC_RELEASE);
         spa_settings_mark_received(4);
         LOG_WARN(LOG_MODULE,
-                 "audio cfg h20=%d h51=%d hbm512=%d trim(2.0=%+d/%+d 5.1=%+d/%+d 5.1.2=%+d/%+d dB)",
-                 h20, h51, hbm512, c20, r20, c51, r51, c512, r512);
+                 "audio cfg h20=%d h51=%d hbm512=%d trim(2.0=%+d/%+d 5.1=%+d/%+d 5.1.2=%+d/%+d dB) cm51=%d cm512=%d",
+                 h20, h51, hbm512, c20, r20, c51, r51, c512, r512, cm51, cm512);
         return;
     }
     spa_settings_mark_received(4);

@@ -67,6 +67,8 @@ volatile int spa_spatial_enable = 1;
 volatile int spa_height_20 = 1;
 volatile int spa_height_51 = 0;
 volatile int spa_height_bm_512 = -1;     /* -1 = env/default, 0 = off, 1 = on */
+volatile int spa_centre_mgmt_51 = 1;
+volatile int spa_centre_mgmt_512 = 1;
 volatile int spa_trim_c_20 = 0;
 volatile int spa_trim_r_20 = 0;
 volatile int spa_trim_c_51 = 0;
@@ -1995,6 +1997,9 @@ typedef struct {
     int heightBassMgmtLive;
     int heightBassMgmtInit;
     float heightBassMgmtMix;
+    float centreFeedMix;
+    float centreFeedHeadroom;
+    uint8_t centreFeedProfile;
     spa_height_bass_mgmt_state_t heightBassMgmt;
     float trimCGain;
     float trimRGain;
@@ -2034,6 +2039,57 @@ enum spa103_delay_lane {
     SPA_DELAY_LANE_DIRECT_51 = 4,
     SPA_DELAY_LANE_DIRECT_512 = 5
 };
+
+/* Restore just the stock J525 front-to-centre feed on the clean matrix.
+ * Stock L/R -> bus C is -8 dB per input. The remaining C -> bus C path
+ * already supplies -3 dB, so the digital contribution is -5 dB per side.
+ * Use the emitted lane: the decoder may already have switched formats. */
+static inline void spa103_centre_feed(spa103_render_t *state, float *dst,
+                                      uint8_t lane, int enable51, int enable512,
+                                      float centreTrim)
+{
+    uint8_t profile;
+    float target, extra, room, gain;
+    if (lane == SPA_DELAY_LANE_DIRECT_512) {
+        profile = SPA_BUS_FMT_5_1_2;
+        target = enable512 ? 1.0f : 0.0f;
+    } else if (lane == SPA_DELAY_LANE_DIRECT_51 || lane == SPA_DELAY_LANE_DIRECT_NH) {
+        profile = SPA_BUS_FMT_5_1;
+        target = enable51 ? 1.0f : 0.0f;
+    } else {
+        state->centreFeedProfile = 0;
+        return;
+    }
+    if (state->centreFeedProfile != profile) {
+        state->centreFeedProfile = profile;
+        state->centreFeedMix = target;
+        state->centreFeedHeadroom = 1.0f;
+    } else if (state->centreFeedMix < target) {
+        state->centreFeedMix += SPA_TRIM_STEP_PER_FRAME;
+        if (state->centreFeedMix > target) state->centreFeedMix = target;
+    } else if (state->centreFeedMix > target) {
+        state->centreFeedMix -= SPA_TRIM_STEP_PER_FRAME;
+        if (state->centreFeedMix < target) state->centreFeedMix = target;
+    }
+    if (state->centreFeedMix == 0.0f) {
+        state->centreFeedHeadroom = 1.0f;
+        return;
+    }
+
+    /* Native C is already trimmed. Limit only the added feed, with fast
+     * attack and a 20 ms return to unity. No lookahead or linked ducking. */
+    extra = (dst[0] + dst[1]) * spa_trim_db_to_gain(-5) * centreTrim * state->centreFeedMix;
+    gain = state->centreFeedHeadroom + SPA_TRIM_STEP_PER_FRAME;
+    if (gain > 1.0f) gain = 1.0f;
+    room = 0.985f - (extra < 0.0f ? -dst[2] : dst[2]);
+    if (extra != 0.0f) {
+        float magnitude = extra < 0.0f ? -extra : extra;
+        if (magnitude * gain > room)
+            gain = room > 0.0f ? room / magnitude : 0.0f;
+        dst[2] += extra * gain;
+    }
+    state->centreFeedHeadroom = gain;
+}
 
 static spa103_render_t spa103_render = {
     .lock = PTHREAD_MUTEX_INITIALIZER,
@@ -2168,6 +2224,7 @@ static void spa103_height51_reset_locked(int resetUpmix)
     spa103_render.nativeClockFill = 0u;
     spa103_render.upmixTailRem = 0u;
     spa103_render.nativeHeightTailRem = 0u;
+    spa103_render.centreFeedProfile = 0;
     spa103_render.trimCGain = 1.0f;
     spa103_render.trimRGain = 1.0f;
     spa_native_height_reset(&spa103_render.nativeHeight);
@@ -5001,19 +5058,23 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
                 }
             }
 
-            /* 5b. Smooth per-profile Centre (ch 2) and Rear (Ls/Rs: ch 4, 5) trims. */
+            /* 5b. Apply per-profile trims and optional discrete centre feed. */
             if (out >= SPA_PCM_5_1_CHANNELS) {
                 const float gC20  = (curUpmixLevel == SPA_UPMIX_LEVEL_OFF)
                     ? 1.0f : spa_trim_db_to_gain(__atomic_load_n(&spa_trim_c_20, __ATOMIC_RELAXED));
                 const float gR20  = (curUpmixLevel == SPA_UPMIX_LEVEL_OFF)
                     ? 1.0f : spa_trim_db_to_gain(__atomic_load_n(&spa_trim_r_20, __ATOMIC_RELAXED));
+                const int clean512 = out == SPA_PCM_5_1_2_CHANNELS &&
+                    spa103_render.stereoUpmix.config.profile == SPA_UPMIX_PROFILE_CLEAR_512;
+                const int feed51 = clean512 && __atomic_load_n(&spa_centre_mgmt_51, __ATOMIC_RELAXED);
+                const int feed512 = clean512 && __atomic_load_n(&spa_centre_mgmt_512, __ATOMIC_RELAXED);
                 const float gC51  = spa_trim_db_to_gain(__atomic_load_n(&spa_trim_c_51, __ATOMIC_RELAXED));
                 const float gR51  = spa_trim_db_to_gain(__atomic_load_n(&spa_trim_r_51, __ATOMIC_RELAXED));
                 const float gC512 = spa_trim_db_to_gain(__atomic_load_n(&spa_trim_c_512, __ATOMIC_RELAXED));
                 const float gR512 = spa_trim_db_to_gain(__atomic_load_n(&spa_trim_r_512, __ATOMIC_RELAXED));
                 float curC = spa103_render.trimCGain;
                 float curR = spa103_render.trimRGain;
-                if (curC != 1.0f || curR != 1.0f ||
+                if (clean512 || curC != 1.0f || curR != 1.0f ||
                     gC20 != 1.0f || gR20 != 1.0f ||
                     gC51 != 1.0f || gR51 != 1.0f ||
                     gC512 != 1.0f || gR512 != 1.0f) {
@@ -5048,6 +5109,9 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
                             dst[4] *= curR;
                             dst[5] *= curR;
                         }
+                        if (clean512)
+                            spa103_centre_feed(&spa103_render, renderedF32 + f * out,
+                                               lane, feed51, feed512, curC);
                     }
                     spa103_render.trimCGain = curC;
                     spa103_render.trimRGain = curR;

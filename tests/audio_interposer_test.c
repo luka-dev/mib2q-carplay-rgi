@@ -18,6 +18,7 @@ static int test_cond_wait(pthread_cond_t *, pthread_mutex_t *);
 #define pthread_cond_wait test_cond_wait
 #include "../hook/audio/audio_hook.c"
 #include "../hook/framework/airplay_seams.c"
+#include "../hook/audio/upmix_level.c"
 #undef dlsym
 #undef realloc
 #undef pthread_mutex_lock
@@ -2455,6 +2456,84 @@ static void fake_trim_mask_reset(void *ctx, uint32_t gen)
     c->ready = 0;
 }
 
+/* Exercise the real sticky payload reader and the renderer with no live bus. */
+bool bus_is_connected(void) { return false; }
+void bus_set_sticky(uint16_t type, bool sticky) {}
+void bus_set_policy(uint16_t type, bus_policy_t policy) {}
+hook_result_t bus_on(uint16_t type, bus_handler_t handler, void *ctx) { return HOOK_OK; }
+void bus_off(uint16_t type) {}
+hook_result_t bus_send(uint16_t type, uint8_t flags, const uint8_t *data, uint32_t len)
+{ return HOOK_OK; }
+
+static void centre_management_fixture(void)
+{
+    uint8_t cfg[] = {1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1};
+    const float feed = powf(10.0f, -5.0f / 20.0f);
+    const float original[8] = {0.3f, 0.2f, 0.1f, 0.4f, -0.5f, 0.6f, -0.7f, 0.8f};
+    float x[8];
+    unsigned i;
+    assert(spa_centre_mgmt_51 == 1 && spa_centre_mgmt_512 == 1);
+    audio_cfg_on_cmd(CMD_AUDIO_CFG, 0, cfg, sizeof(cfg), NULL);
+    assert(spa_centre_mgmt_51 == 0 && spa_centre_mgmt_512 == 1);
+    cfg[0] = 0;
+    cfg[9] = 1;
+    cfg[10] = 2;
+    audio_cfg_on_cmd(CMD_AUDIO_CFG, 0, cfg, sizeof(cfg), NULL);
+    audio_cfg_on_cmd(CMD_AUDIO_CFG, 0, cfg, 10, NULL);
+    assert(spa_height_20 == 1 && spa_centre_mgmt_51 == 0 && spa_centre_mgmt_512 == 1);
+    audio_cfg_on_cmd(CMD_AUDIO_CFG, 0, cfg, 9, NULL);
+    assert(spa_height_20 == 0 && spa_centre_mgmt_51 == 1 && spa_centre_mgmt_512 == 1);
+    audio_cfg_on_cmd(CMD_AUDIO_CFG, 0, cfg, 2, NULL);
+    assert(spa_centre_mgmt_51 == 1 && spa_centre_mgmt_512 == 1);
+
+    spa103_height51_reset_locked(0);
+    memcpy(x, original, sizeof(x));
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_512, 0, 1, 1.0f);
+    assert(fabsf(x[2] - (original[2] + feed * 0.5f)) < 1e-6f);
+    for (i = 0; i < 8; ++i) if (i != 2) assert(x[i] == original[i]);
+
+    /* Profile change, stereo, synthesized stereo and pruned frames never inherit a feed. */
+    memcpy(x, original, sizeof(x));
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_51, 0, 1, 1.0f);
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT, 1, 1, 1.0f);
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_UPMIX, 1, 1, 1.0f);
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_NONE, 1, 1, 1.0f);
+    assert(memcmp(x, original, sizeof(x)) == 0);
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_NH, 1, 0, 1.0f);
+    assert(fabsf(x[2] - (original[2] + feed * 0.5f)) < 1e-6f);
+    x[0] = -x[1]; x[2] = original[2];
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_51, 1, 0, 1.0f);
+    assert(x[2] == original[2]);
+
+    /* Switch off with a bounded ramp, and check complete bypass after settling. */
+    x[0] = x[1] = 0.25f;
+    for (i = 0; i <= (unsigned)SPA_TRIM_RAMP_FRAMES; i++) {
+        x[2] = 0.0f;
+        spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_51, 0, 1, 1.0f);
+        assert(fabsf(x[2] - 0.5f * feed * fmaxf(0, 1.0f - (i + 1) / SPA_TRIM_RAMP_FRAMES)) < 1e-5f);
+    }
+    assert(x[2] == 0.0f);
+    for (i = 0; i <= (unsigned)SPA_TRIM_RAMP_FRAMES; i++) {
+        x[2] = 0.0f;
+        spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_51, 1, 0, spa_trim_db_to_gain(3));
+    }
+    assert(fabsf(x[2] - 0.5f * feed * spa_trim_db_to_gain(3)) < 1e-6f);
+
+    /* Coherent full scale + hot native C: only the extra component may be reduced. */
+    for (i = 0; i < 2; i++) {
+        float sign = i ? -1.0f : 1.0f;
+        spa103_height51_reset_locked(0);
+        x[0] = x[1] = sign;
+        x[2] = 0.9f * sign;
+        spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_512, 0, 1, spa_trim_db_to_gain(3));
+        assert(fabsf(x[2] - sign * 0.985f) < 1e-6f);
+        x[2] = sign;
+        spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_512, 0, 1, 1.0f);
+        assert(x[2] == sign);
+    }
+    puts("audio_interposer_test: centre management, legacy config, isolation, ramp and peaks PASS");
+}
+
 static void send_playback_update(msg_direction_t direction, uint16_t attr, uint8_t value)
 {
     hook_context_t ctx = {0};
@@ -2680,7 +2759,7 @@ static void audio_cfg_trims_fixture(void)
     spa_pcm_sink.scratch = NULL;
     spa_pcm_sink.scratchBytes = 0;
     spa_rt_upmix.ready = 0;
-    puts("audio_interposer_test: CMD_AUDIO_CFG 9B trims (-3/0/+3 dB), UpMix=Off unity, HBM <450Hz & guard PASS");
+    puts("audio_interposer_test: CMD_AUDIO_CFG trims (-3/0/+3 dB), UpMix=Off unity, HBM <450Hz & guard PASS");
 }
 
 static void mic_gain_fixture(void)
@@ -4156,6 +4235,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "audio-cfg-trims")) {
+        centre_management_fixture();
         audio_cfg_trims_fixture();
         return 0;
     }
