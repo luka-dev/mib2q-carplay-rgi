@@ -41,6 +41,18 @@ T=$(mktemp -d)
 trap '[ -n "${KEEP:-}" ] && echo "kept $T" || rm -rf "$T"' EXIT
 fail() { echo "FAIL ($1): $2"; tail -n 60 "$T/log" 2>/dev/null || true; exit 1; }
 
+# Compare the installed files against the independent reference generator.
+# A clean build has no firewall/out tree. Keep this run independent of QEMU.
+PF_REFERENCE="$T/pf-reference"
+python3 - "$ROOT/wireless/firewall" "$PF_REFERENCE" > "$T/pf-reference.json" <<'PYREF'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import build_offline
+build_offline.OUTPUT = Path(sys.argv[2])
+build_offline.main()
+PYREF
+
 # Accept the same unpacked trees as the binpatch and decoder suites.
 # Older profile audits use a flat directory of stock files.
 fixture_dir() {
@@ -249,8 +261,8 @@ grep -q 'wireless_si_runtime.sh' "$U/mnt/app/root/rc.local" || fail fresh "rc.lo
 grep -q 'rc.local' "$U/mnt/system/etc/boot/boot.sh" || fail fresh "boot.sh not hooked"
 cmp -s "$U/mnt/system/etc/boot/boot.sh.carplay-stock" "$STOCK_BOOT" || fail fresh "boot.sh.carplay-stock backup wrong"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
-    cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" ||
-        fail fresh "pf $profile does not match reviewed wireless/firewall/out/$profile"
+    cmp -s "$U/mnt/system/etc/$profile" "$PF_REFERENCE/$profile" ||
+        fail fresh "pf $profile does not match the wireless reference"
     cmp -s "$U/mnt/system/etc/$profile.carplay-stock" "$PF_STOCK/$profile" ||
         fail fresh "pf $profile stock backup wrong"
 done
@@ -284,7 +296,7 @@ cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/es
 [ "$(grep -c 'wireless-carplay-autostart' "$U/mnt/app/root/rc.local")" = 2 ] || fail upgrade "duplicate rc.local markers"
 [ "$(grep -c 'rc.local' "$U/mnt/system/etc/boot/boot.sh")" = 1 ] || fail upgrade "duplicate boot.sh hook"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
-    cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" || fail upgrade "pf $profile changed on re-run"
+    cmp -s "$U/mnt/system/etc/$profile" "$PF_REFERENCE/$profile" || fail upgrade "pf $profile changed on re-run"
 done
 
 # A firmware change or an overwritten native binary must stop all three
@@ -395,7 +407,7 @@ cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/es
 cmp -s "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock" "$US_APP/eso/lib/libdm_modMain.so" ||
     fail wired-upgrade "libdm_modMain.so stock backup lost on legacy upgrade"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
-    cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" || fail wired-upgrade "pf $profile not upgraded to wireless"
+    cmp -s "$U/mnt/system/etc/$profile" "$PF_REFERENCE/$profile" || fail wired-upgrade "pf $profile not upgraded to wireless"
     cmp -s "$U/mnt/system/etc/$profile.carplay-stock" "$PF_STOCK/$profile" || fail wired-upgrade "pf stock backup lost"
 done
 
