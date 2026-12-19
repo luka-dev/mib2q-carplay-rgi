@@ -10,7 +10,8 @@ The stereo renderer is **SCENE**, with the fine mask net c. It supplies six-chan
 | Buffered type 103, APAC 5.1 with Spatial Audio enabled | Reorder decoded channels; bypass stereo synthesis (optional **Height effect** synthesizes TFL/TFR on `external_512`) | Discrete `L R C LFE Ls Rs` (6ch) or + `TFL TFR` (8ch) |
 | Buffered type 103, APAC 5.1.2 with Spatial Audio enabled (`external_512`) | Discrete 8-channel reorder; bypass stereo synthesis | Discrete `L R C LFE Ls Rs TFL TFR` (8ch) |
 | APAC 5.1 / 5.1.2 with the live Spatial Audio setting disabled | Fold to stereo, then follow the UpMix setting | Stereo or synthesized multichannel PCM |
-| Realtime type 100, media stereo | Separate SCENE instance, subject to media ownership and deadline guards | Six- or eight-channel PCM or L/R fallback |
+| Realtime media stereo, including wireless MainHigh 102 mapped to stock 100 | SCENE requires exclusive media ownership and Playing in iAP2 Now Playing | Six- or eight-channel PCM or L/R fallback |
+| Realtime stereo while playback is paused, stopped, seeking or unknown | Keep the dry alignment delay. Skip synthesis and the 2.0 profile notification | L/R only |
 | Calls, Siri and announcements | Dedicated voice/announcement routes | No music upmix |
 | Internal amplifier | Installer sets `AUDIO_AMP_MODE=internal` (stereo music, rate upgrades only) | Stock stereo |
 

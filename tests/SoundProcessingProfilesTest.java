@@ -370,6 +370,13 @@ public final class SoundProcessingProfilesTest {
         check(sentSurroundOnOff.isEmpty(), "ZERO SurroundOnOff toggle 5.1 -> 5.1.2");
         check(ampSurroundLevel == 0 && ampThreeD == SoundProcessingProfiles.HEIGHT_LOW, "5.1.2 forces surr=0 & height=Low(0 dB)");
 
+        /* Buffered teardown followed by a voice note has no music format. */
+        SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_NONE);
+        drain();
+        check(SoundProcessingProfiles.getActiveHookFormat() == SoundProcessingProfiles.FMT_NONE &&
+                SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_CP_5_1_2,
+                "interruption hides format badge and keeps last music profile");
+
         SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_2_0);
         drain();
         check(SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_CP_2_0, "back to CarPlay 2.0");

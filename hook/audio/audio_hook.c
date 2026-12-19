@@ -5705,6 +5705,17 @@ static void spa_pcm_expand_fallback(const int16_t *input, size_t frames,
  * consumed by the next realtime period on stock's audio thread, which is the
  * only thread allowed to touch spa_rt_upmix.upmix. */
 static volatile uint32_t spa_rt_upmix_track_change;
+
+/* Wireless MainHigh (102) becomes main 100, audioType Media, for both
+ * music and voice notes. iAP2 PlaybackAttributes.Status (1/0) is separate
+ * from that route and from the last known player bundle. */
+enum { SPA_NP_UNKNOWN = -1, SPA_NP_PLAYING = 1, SPA_NP_SEEK_BACKWARD = 4 };
+static int spa_rt_playback_status = SPA_NP_UNKNOWN;
+
+static void spa_rt_clear_playback(void)
+{
+    __atomic_store_n(&spa_rt_playback_status, SPA_NP_UNKNOWN, __ATOMIC_RELEASE);
+}
 /* One bucket per millisecond of upmix time; the last one is "8 ms or more". */
 #define SPA_RT_UPMIX_HISTOGRAM_BUCKETS 9u
 static struct {
@@ -5712,7 +5723,8 @@ static struct {
     struct spa_scene_mask_worker sceneMaskWorker;   /* SCENE: the net's thread, same lifetime as worker */
     int sceneMaskWorkerStarted;
     int ready;               /* upmixer initialized for the current sink geometry */
-    int lastPeriodUpmixed;   /* reset the DSP after any non-upmixed period */
+    int lastPeriodUpmixed;   /* includes the aligned dry delay while gated */
+    int lastStereoMode;      /* emit diagnostics only on non-silent transitions */
     spa_rt_upmix_guard_t guard;
     uint64_t lastPeriodNs;   /* arrival of the previous realtime period */
     uint64_t periods, upmixedPeriods, resets;
@@ -5794,6 +5806,7 @@ static void spa_rt_upmix_start(snd_pcm_t *handle)
     spa_rt_upmix.ready = status == SPA_STEREO_UPMIX_OK &&
                          handle == spa_pcm_sink.handle && spa_pcm_sink.expandedParams;
     spa_rt_upmix.lastPeriodUpmixed = 0;
+    spa_rt_upmix.lastStereoMode = 0;
     spa_rt_upmix.lastPeriodNs = 0;
     spa_rt_upmix.trimCGain = 1.0f;
     spa_rt_upmix.trimRGain = 1.0f;
@@ -5877,6 +5890,9 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
 {
     int upmixed = 0;
     int allZero = 1;
+    const int status = __atomic_load_n(&spa_rt_playback_status, __ATOMIC_ACQUIRE);
+    const int mediaPlaying = sourceChannels >= SPA_PCM_5_1_CHANNELS ||
+                             status == SPA_NP_PLAYING;
 
     spa_rt_upmix.periods++;
     /* Realtime periods arrive every 16 ms while the phone is playing, so a long
@@ -5921,9 +5937,11 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
                          spa_pcm_voice_ms_ago_locked(now));
         }
     }
-    /* Report active realtime stream format even when realtime upmix is off/disallowed
-     * (e.g., 5.1 realtime or disabled realtime upmix after an Atmos 103 track). */
-    if (!allZero) {
+    /* A stereo QSA handle alone is not evidence of music. Keep the last
+     * media profile during interruptions, including alerts using mpl5.
+     * Real music still reports its format with the user's UpMix set Off. */
+    if (!allZero && mediaPlaying && spa_media_route_has_media(&spa_pcm_sink.route) &&
+        !spa_media_route_nonmedia(&spa_pcm_sink.route)) {
         spa_audio_format_notify(sourceChannels >= SPA_PCM_5_1_2_CHANNELS ? SPA_BUS_FMT_5_1_2 :
                                 sourceChannels >= SPA_PCM_5_1_CHANNELS   ? SPA_BUS_FMT_5_1 :
                                                                            SPA_BUS_FMT_2_0);
@@ -5936,20 +5954,23 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
         const int guardOff = spa_rt_upmix.guard.disabled;
 
         if (!spa_rt_upmix.lastPeriodUpmixed) spa_rt_upmix_reset_locked();
-        if (__sync_lock_test_and_set(&spa_rt_upmix_track_change, 0u))
+        if (mediaPlaying && __sync_lock_test_and_set(&spa_rt_upmix_track_change, 0u))
             (void)spa_stereo_upmix_scene_track_change(&spa_rt_upmix.upmix);
         /* A tripped guard is the renderer's own OFF level, not a jump to the
          * undelayed expansion: that jump skipped the 1024 frames still in the
          * FIFO (21 ms of music) and stepped every channel at once.  OFF fades
          * to the time-aligned dry signal over SPA_UPMIX_LEVEL_FADE_MS and then
          * costs no DSP at all, which is what the guard is for. */
-        const int effLevel = guardOff ? SPA_UPMIX_LEVEL_OFF :
+        const int effLevel = (guardOff || !mediaPlaying) ? SPA_UPMIX_LEVEL_OFF :
             __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED);
         const float tC = (effLevel == SPA_UPMIX_LEVEL_OFF)
             ? 1.0f : spa_trim_db_to_gain(__atomic_load_n(&spa_trim_c_20, __ATOMIC_RELAXED));
         const float tR = (effLevel == SPA_UPMIX_LEVEL_OFF)
             ? 1.0f : spa_trim_db_to_gain(__atomic_load_n(&spa_trim_r_20, __ATOMIC_RELAXED));
-        spa_stereo_upmix_set_level(&spa_rt_upmix.upmix, effLevel);
+        if (mediaPlaying)
+            spa_stereo_upmix_set_level(&spa_rt_upmix.upmix, effLevel);
+        else
+            spa_stereo_upmix_force_dry(&spa_rt_upmix.upmix);
         spa_stereo_upmix_set_height_enabled(&spa_rt_upmix.upmix,
                                             __atomic_load_n(&spa_height_20, __ATOMIC_RELAXED));
         upmixed = frames > 0;
@@ -6014,6 +6035,20 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
                 }
             }
             done += chunk;
+        }
+        if (!allZero && upmixed) {
+            int mode = !mediaPlaying ? 1 : effLevel == SPA_UPMIX_LEVEL_OFF ? 2 : 3;
+            if (mode != spa_rt_upmix.lastStereoMode) {
+                spa_rt_upmix.lastStereoMode = mode;
+                LOG_INFO(LOG_MODULE, "audio realtime: status=%d path=%s", status,
+                         !mediaPlaying ? "dry" : mode == 2 ? "media-off" : "scene");
+            }
+        }
+        if (!mediaPlaying && upmixed) {
+            /* Only the dry delay ran. Keep it live across Play, without
+             * charging a synthesis period or changing the saved level. */
+            spa_rt_upmix.lastPeriodUpmixed = 1;
+            return 0;
         }
         elapsed = spa_monotonic_ns() - start;
         judgedNs = (frames > SPA_PCM_SINK_PERIOD_FRAMES)
@@ -10501,6 +10536,16 @@ enum spa103_control_method {
     SPA103_CONTROL_FLUSH
 };
 
+/* Under spa103_lock, after checking the active generation. Invalidate
+ * buffered Playing once, on pause or on teardown without a prior pause.
+ * A late selective teardown must preserve a new realtime Playing event. */
+static void spa103_set_receiver_rate_locked(int64_t rate)
+{
+    if (spa103_receiver.rate == 1 && rate == 0)
+        spa_rt_clear_playback();
+    spa103_receiver.rate = rate;
+}
+
 static int spa103_process_buffered_control(void *connection, void *request,
                                            enum spa103_control_method method,
                                            const char *methodName)
@@ -10581,7 +10626,7 @@ static int spa103_process_buffered_control(void *connection, void *request,
                 spa103_receiver.sequence == sequence &&
                 spa103_receiver.generation == generation) {
                 current = 1;
-                spa103_receiver.rate = rate;
+                spa103_set_receiver_rate_locked(rate);
                 if (rate == 1) {
                     if (haveAnchor) spa103_receiver.anchor = anchor;
                     if (haveFirstAudible) spa103_receiver.firstAudible = firstAudible;
@@ -10655,7 +10700,7 @@ static int spa103_process_buffered_control(void *connection, void *request,
                     current = 1;
                     sessionPtr = spa103_receiver.session;
                     isApap = spa103_receiver.packetFormatAPAP;
-                    spa103_receiver.rate = rate;
+                    spa103_set_receiver_rate_locked(rate);
                     if (rate == 1 && haveInputAnchor) spa103_receiver.anchor = anchor;
                     baseAnchor = spa103_receiver.anchor;
                 }
@@ -12219,6 +12264,7 @@ static void spa_teardown_buffered_receiver(void *session, void *request)
         pthread_mutex_lock(&spa103_lock);
         if (spa103_setup_session == session) spa103_setup_valid = 0;
         if (spa103_receiver.session == session) {
+            spa103_set_receiver_rate_locked(0);
             spa103_receiver.stop = 1;
             spa103_deadline_after_ms(&deadline, SPA_103_TEARDOWN_WAIT_MS);
             while (spa103_receiver.settingUp && !waitResult)
@@ -12898,7 +12944,16 @@ static void spa_on_teardown(void *session, void *request, int reason)
                 session, request ? "stream" : "full", reason);
     /* A live type-103 socket belongs to this session and must be stopped before
      * stock frees it, independent of altScreen and of the runtime marker. */
+    if (!request) spa_rt_clear_playback();
     spa_teardown_buffered_receiver(session, request);
+}
+
+static void spa_audio_on_state(hook_context_t *ctx, int event, void *data)
+{
+    (void)ctx;
+    (void)data;
+    if (event == HOOK_EVENT_IDENTIFY_START || event == HOOK_EVENT_DISCONNECT)
+        spa_rt_clear_playback();
 }
 
 /* Stop the type-103 receiver at process teardown.  Without this the receiver
@@ -12958,17 +13013,28 @@ static bool spa_audio_on_message(hook_context_t *ctx, const iap2_frame_t *frame)
     iap2_tlv_t group, attribute;
     size_t offset = 0;
 
-    if (ctx->direction != MSG_DIR_INCOMING || frame->msgid != IAP2_MSG_NOW_PLAYING_UPDATE)
+    int status = SPA_NP_UNKNOWN;
+    if (!ctx || !frame || ctx->direction != MSG_DIR_INCOMING ||
+        frame->msgid != IAP2_MSG_NOW_PLAYING_UPDATE || !frame->payload)
         return false;
     while (offset < frame->payload_len &&
            iap2_parse_tlv(frame->payload + offset, frame->payload_len - offset, &group)) {
         size_t at = 0;
 
         offset += group.len;
-        if (group.id != 0u) continue;   /* 0 = MediaItemAttributes */
+        if (group.id != 0u && group.id != 1u) continue;
         while (at < group.value_len &&
                iap2_parse_tlv(group.value + at, group.value_len - at, &attribute)) {
             at += attribute.len;
+            if (group.id == 1u) {
+                /* Partial updates (elapsed time, artwork) omit status. */
+                if (attribute.id == 0u) {
+                    if (attribute.value_len != 1u || attribute.value[0] > SPA_NP_SEEK_BACKWARD ||
+                        status != SPA_NP_UNKNOWN) return false;
+                    status = attribute.value[0];
+                }
+                continue;
+            }
             if (attribute.id == 0u && attribute.value_len == 8u) {
                 uint64_t item = 0;
                 unsigned i;
@@ -12982,6 +13048,11 @@ static bool spa_audio_on_message(hook_context_t *ctx, const iap2_frame_t *frame)
                 }
             }
         }
+        if (at != group.value_len) return false;
+    }
+    if (offset == frame->payload_len && status != SPA_NP_UNKNOWN &&
+        __atomic_exchange_n(&spa_rt_playback_status, status, __ATOMIC_ACQ_REL) != status) {
+        LOG_INFO(LOG_MODULE, "audio realtime: Now Playing status=%d", status);
     }
     return false;                       /* stock keeps every message */
 }
@@ -12991,7 +13062,7 @@ static const uint16_t spa_audio_msg_filter[] = { IAP2_MSG_NOW_PLAYING_UPDATE };
 /* Audio is an AirPlay-side module: it needs the SETUP request before stock sees
  * it, the response after stock and again after every other module has merged
  * into it, the finished /info dictionary, and the session teardown.  The one
- * iAP2 message it reads is NowPlayingUpdate, for the SCENE track change above.
+ * iAP2 message it reads is NowPlayingUpdate, for playback and track changes.
  * AirPlayReceiverServerPlatformCopyProperty and the QSA writers stay
  * interposed in this file — each has exactly one consumer, so they need no
  * framework seam. */
@@ -13001,6 +13072,7 @@ const hook_module_def_t audio_module_def = {
     .msg_filter = spa_audio_msg_filter,
     .msg_filter_count = sizeof(spa_audio_msg_filter) / sizeof(spa_audio_msg_filter[0]),
     .on_message = spa_audio_on_message,
+    .on_state = spa_audio_on_state,
     .on_init = audio_init,
     .on_shutdown = audio_shutdown,
     .airplay = {

@@ -626,6 +626,17 @@ static void *pause_after_ticket(void *allocator, const char *name, uint32_t enco
         fault_pause(3);
     return fake_string(allocator, name, encoding);
 }
+/* GETANCHOR may read the session clock even when a test needs only the
+ * fallback time. Provide a real, empty clock slot for that profile. */
+static void *empty_clock_session(void)
+{
+    const spa103_private_profile_t *profile = spa103_private_profile();
+    assert(profile);
+    void *session = calloc(1, profile->sessionClockOffset + sizeof(void *));
+    assert(session);
+    return session;
+}
+
 static void set_generation_fixture(uint32_t generation, uint32_t sequence,
                                     void *session, int playing)
 {
@@ -849,22 +860,31 @@ static void control_generation_tests(void)
     puts("audio_interposer_test: stale SETUP (32), controls, PCM-wait and QSA-wait generations PASS");
 }
 
+static void send_playback_update(msg_direction_t direction, uint16_t attr, uint8_t value);
+
 static void teardown_scope_tests(void)
 {
     int kind;
-    for (kind = 0; kind < 5; ++kind) {
+    for (kind = 0; kind < 6; ++kind) {
         void *session = calloc(1, 128);
         void *request = kind == 0 ? NULL :
                         kind == 1 ? &response_object : &request_object;
         int full = kind <= 2;
-        int stop = full || kind == 3;
+        int stop = full || kind == 3 || kind == 5;
+        /* Case 3 already paused 103 and received Playing for the new
+         * realtime stream. Case 5 closes a still-playing buffered stream. */
+        int bufferedPlaying = kind == 5;
         assert(session);
         teardown_empty_array = kind == 2;
         teardown_stream_type = kind == 4 ? 100 : 103;
         spa103_receiver.session = session;
         spa103_setup_session = session; spa103_setup_valid = 1;
         spa_mainbuffered_session = session;
+        spa103_receiver.rate = bufferedPlaying;
+        send_playback_update(MSG_DIR_INCOMING, 0, 1);
         AirPlayReceiverSessionTearDown(session, request, 0, NULL);
+        assert(spa_rt_playback_status == ((full || bufferedPlaying) ?
+                                           SPA_NP_UNKNOWN : SPA_NP_PLAYING));
         assert(native_teardown_request == request);
         assert(module_teardown_request == (full ? NULL : request));
         assert((spa103_receiver.session == NULL) == stop);
@@ -2435,6 +2455,68 @@ static void fake_trim_mask_reset(void *ctx, uint32_t gen)
     c->ready = 0;
 }
 
+static void send_playback_update(msg_direction_t direction, uint16_t attr, uint8_t value)
+{
+    hook_context_t ctx = {0};
+    iap2_frame_t frame = {0};
+    uint8_t data[32], field[16];
+    size_t len = iap2_build_tlv_u8(field, sizeof(field), attr, value);
+    ctx.direction = direction;
+    frame.msgid = IAP2_MSG_NOW_PLAYING_UPDATE;
+    frame.payload = data;
+    frame.payload_len = iap2_build_tlv(data, sizeof(data), 1, field, len);
+    assert(len && frame.payload_len && !audio_module_def.on_message(&ctx, &frame));
+}
+
+/* Wireless 102 is registered as main 100 / media even for a voice note.
+ * Exercise actual iAP2 dispatch, renderer, format notifier and PCM samples. */
+static void voice_note_fixture(int16_t *mono, int32_t *output)
+{
+    const size_t frames = SPA_PCM_SINK_PERIOD_FRAMES;
+    unsigned p;
+    size_t f, ch;
+    uint64_t count = spa_rt_upmix.upmixedPeriods;
+    spa_audio_format_notify(SPA_BUS_FMT_5_1_2);
+    audio_module_def.on_state(NULL, HOOK_EVENT_IDENTIFY_START, NULL);
+    send_playback_update(MSG_DIR_OUTGOING, 0, 1);
+    send_playback_update(MSG_DIR_INCOMING, 0, 99);
+    assert(spa_rt_playback_status == SPA_NP_UNKNOWN);
+    assert(!spa_rt_upmix_period_locked(mono, frames, 2, 8));
+    assert(g_spa_fmt_last == SPA_BUS_FMT_5_1_2);
+    send_playback_update(MSG_DIR_INCOMING, 0, 1);
+    send_playback_update(MSG_DIR_INCOMING, 1, 0);
+    assert(spa_rt_playback_status == SPA_NP_PLAYING);
+    assert(spa_rt_upmix_period_locked(mono, frames, 2, 8));
+    assert(g_spa_fmt_last == SPA_BUS_FMT_2_0);
+    send_playback_update(MSG_DIR_INCOMING, 0, 2);
+    spa_audio_format_notify(SPA_BUS_FMT_NONE);
+    for (p = 0; p < 5; ++p) {
+        assert(!spa_rt_upmix_period_locked(mono, frames, 2, 8));
+        for (f = 0; f < frames; ++f) {
+            for (ch = 2; ch < 8; ++ch) assert(output[f * 8 + ch] == 0);
+            if (p * frames + f >= SPA_SCENE_LATENCY_FRAMES) {
+                size_t dry = (p * frames + f - SPA_SCENE_LATENCY_FRAMES) % frames;
+                assert(output[f * 8] == (int32_t)mono[dry * 2] * 65536);
+                assert(output[f * 8 + 1] == output[f * 8]);
+            }
+        }
+    }
+    assert(g_spa_fmt_last == SPA_BUS_FMT_NONE && spa_rt_upmix.upmixedPeriods == count + 1);
+    assert(spa_upmix_level == SPA_UPMIX_LEVEL_INTENSE);
+    send_playback_update(MSG_DIR_INCOMING, 0, 0);
+    assert(!spa_rt_upmix_period_locked(mono, frames, 2, 8));
+    send_playback_update(MSG_DIR_INCOMING, 0, 1);
+    assert(spa_media_route_stock_begin_type(&spa_pcm_sink.route, (const void *)2, 2) == 1);
+    assert(!spa_rt_upmix_period_locked(mono, frames, 2, 8));
+    assert(g_spa_fmt_last == SPA_BUS_FMT_NONE);
+    assert(spa_media_route_stock_end(&spa_pcm_sink.route, (const void *)2, 0));
+    assert(spa_rt_upmix_period_locked(mono, frames, 2, 8));
+    assert(g_spa_fmt_last == SPA_BUS_FMT_2_0);
+    audio_module_def.on_state(NULL, HOOK_EVENT_DISCONNECT, NULL);
+    assert(spa_rt_playback_status == SPA_NP_UNKNOWN);
+    puts("audio_interposer_test: voice notes dry, format retained, music resumes PASS");
+}
+
 static void audio_cfg_trims_fixture(void)
 {
     int db;
@@ -2493,6 +2575,10 @@ static void audio_cfg_trims_fixture(void)
     __atomic_store_n(&spa_height_20, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&spa_trim_c_20, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&spa_trim_r_20, 0, __ATOMIC_RELEASE);
+
+    voice_note_fixture(monoIn, outScratch);
+    send_playback_update(MSG_DIR_INCOMING, 0, 1);
+    spa_rt_upmix_reset_locked();
 
     /* Centre baseline (0 dB) vs +3 dB after scene vocal attack + 20 ms trim ramp settle.
      * Clear the wall-clock CPU overrun guard per period so slow ASan/UBSan builds do not
@@ -2897,7 +2983,8 @@ static void type103_wire_protocol_tests(void)
         memcpy(req + profile->httpBodyPointerOffset, &body_ptr, sizeof(body_ptr));
         memcpy(req + profile->httpBodyLengthOffset, &body_len, sizeof(body_len));
         spa103_cf_create_plist_bytes = wire_create_plist;
-        set_generation_fixture(900, 900, &request_object, 0);
+        void *session = empty_clock_session();
+        set_generation_fixture(900, 900, session, 0);
         pthread_mutex_lock(&spa103_render.lock);
         spa103_render.haveCommittedRTP = 0;
         spa103_render.framesOut = 0;
@@ -2918,6 +3005,7 @@ static void type103_wire_protocol_tests(void)
         assert(spa103_receiver.anchor.valid && spa103_receiver.anchor.mediaTimeValue == 96000);
         assert(spa103_receiver.firstAudible.valid &&
                spa103_receiver.firstAudible.mediaTimeValue == 144000);
+        send_playback_update(MSG_DIR_INCOMING, 0, 1);
 
         wire_resp_sent = 0;
         memset(&wire_resp_dict, 0, sizeof(wire_resp_dict));
@@ -2925,6 +3013,7 @@ static void type103_wire_protocol_tests(void)
         wire_dict_seti(&wire_req_dict, "rate", 0);
         assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_SET_RATE_ANCHOR,
                                                "SETRATEANCHORTIME") == 0);
+        assert(spa_rt_playback_status == SPA_NP_UNKNOWN);
         assert(wire_resp_sent == 1);
         assert(!wire_has_key(&wire_resp_dict, "rtpTime", NULL));
         assert(!wire_has_key(&wire_resp_dict, "mediaTimeValue", NULL));
@@ -3247,6 +3336,7 @@ static void type103_wire_protocol_tests(void)
         memset(&spa103_render.apapSeed, 0, sizeof(spa103_render.apapSeed));
         pthread_mutex_unlock(&spa103_render.lock);
         wire_last_status = 0;
+        free(session);
         free(alloc);
     }
 
@@ -3279,7 +3369,8 @@ static void step1_bounded_flush_cursor_and_qsa_cut_tests(void)
         in102[i] = -4000000;
     }
 
-    set_generation_fixture(950, 950, &request_object, 1);
+    void *session = empty_clock_session();
+    set_generation_fixture(950, 950, session, 1);
     pthread_mutex_lock(&spa103_render.lock);
     spa103_render.state = SPA_103_RENDER_RUNNING;
     spa103_render.outputChannels = 6u;
@@ -3724,6 +3815,7 @@ static void step1_bounded_flush_cursor_and_qsa_cut_tests(void)
     memset(&spa103_receiver.firstAudible, 0, sizeof(spa103_receiver.firstAudible));
     memset(&spa103_receiver.networkTime, 0, sizeof(spa103_receiver.networkTime));
     pthread_mutex_unlock(&spa103_lock);
+    free(session);
     spa_apap_lifecycle_dispose(&spa103_render.lifecycle);
     free(spa103_render.ring); spa103_render.ring = NULL;
     free(spa103_render.ringSequence); spa103_render.ringSequence = NULL;
