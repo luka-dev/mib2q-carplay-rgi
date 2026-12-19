@@ -1,177 +1,133 @@
 <a id="mhi2q-carplay-cluster-integration"></a>
 
-# Wireless CarPlay, Virtual Cockpit maps and 5.1 / 5.1.2 Dolby Atmos for Audi MHI2Q
+# Wireless CarPlay for Audi MHI2Q
 
-One M.I.B. installer brings native wireless CarPlay, instrument cluster navigation, multichannel surround audio and MMI touch controls to compatible Audi MHI2Q head units.
-
-- **Wireless CarPlay without a dongle.** Uses the MMI's own Bluetooth and Wi-Fi. Cars with a factory CarPlay USB hub keep wired + wireless; cars with a **charge-only USB port** (no MFi hub) get **wireless-only CarPlay** automatically with no hardware retrofit.
-- **Maps, guidance and calls in the Virtual Cockpit & HUD.** Full cluster map (up to 30 fps), 3D turn arrows, lane guidance, album art and phone controls behind the steering wheel — plus windshield directions on HUD-equipped cars.
-- **5.1 Spatial Audio, discrete 5.1.2 Dolby Atmos and UpMix.** Native 5.1 on stock external amplifiers, discrete 8-channel **5.1.2 Dolby Atmos** with custom B&O J525 amplifier firmware, stereo UpMix and per-source **Sound processing** profiles.
-- **MMI touch cursor, console keys and app presets.** Point, drag and pinch on the touchpad, assign CarPlay actions to `MENU` / `NAV` / `MEDIA` / `TEL` / `RADIO`, and pin CarPlay apps to buttons `1–8`.
+Keep the map in the Virtual Cockpit and control CarPlay with the factory touchpad and buttons. External amplifiers support 5.1 surround sound, with discrete 5.1.2 Dolby Atmos available on upgraded B&O systems.
 
 <p align="center">
-  <img src="assets/gallery/vc_full_map.jpeg" alt="Google Maps fills the Audi Virtual Cockpit, with the next turn above the speedometer" width="840" />
+  <a href="assets/gallery/vc_full_map.jpeg"><img src="assets/gallery/vc_full_map.jpeg" alt="Google Maps across the Audi Virtual Cockpit with the next turn beside the speedometer" width="100%" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/luka-dev/mib2q-carplay-rgi/releases/latest"><strong>⬇️ Download the latest release</strong></a> ·
-  <a href="#requirements">Check compatibility</a> ·
-  <a href="#install-with-mib">Install with M.I.B.</a>
+  <a href="#requirements"><strong>Check compatibility</strong></a> ·
+  <a href="https://github.com/luka-dev/mib2q-carplay-rgi/releases/latest"><strong>Download the latest release</strong></a> ·
+  <a href="#installation"><strong>Installation guide</strong></a>
 </p>
 
 <a id="contents"></a>
 
-- **Features:** [Wireless CarPlay](#wireless-carplay) · [Virtual Cockpit & HUD](#virtual-cockpit-and-hud) · [5.1 / 5.1.2 Audio & UpMix](#audio-and-upmix) · [Calls & App Shortcuts](#calls-and-controls) · [Touchpad & Console Keys](#mmi-touchpad-and-console-buttons)
-- **Setup & reference:** [Compatibility](#requirements) · [Charge-only USB](#charge-only-usb) · [5.1.2 Amp Upgrade](#amp-512-upgrade) · [Install](#install-with-mib) · [CarPlay Settings](#mmi-settings) · [Troubleshooting](#logging) · [Uninstall](#uninstall) · [Build & Docs](#build)
+[Wireless CarPlay](#wireless-carplay) · [Maps & HUD](#virtual-cockpit-and-hud) · [Surround sound & Dolby Atmos](#audio-and-upmix) · [App shortcuts](#calls-and-controls) · [Touchpad & buttons](#mmi-touchpad-and-console-buttons)
+
+[Charge-only USB](#charge-only-usb) · [Amplifier upgrade](#amp-512-upgrade) · [MMI settings](#mmi-settings) · [Troubleshooting](#logging) · [Uninstall](#uninstall) · [Build & docs](#build)
 
 <a id="gallery"></a>
 <a id="features"></a>
 <a id="carplay-on-the-factory-mmi"></a>
 
-## 🚘 What's included
+## What's included
 
 <a id="wireless-carplay"></a>
 
 ### 📶 Wireless CarPlay
 
-Pair your iPhone over Bluetooth for the first connection. The MMI's own Wi-Fi carries the CarPlay session while leaving the USB port free, and you can switch back to USB anytime.
+Pair your iPhone over Bluetooth. The MMI uses its own Wi-Fi for CarPlay, leaving the USB port free. No dongle is required.
+
+- **Factory CarPlay USB hub** — use a cable or Wi-Fi. You can enable each connection independently under **CarPlay settings → Connection**.
+- **Charge-only USB port** — the installer detects the missing MFi chip and sets up wireless-only CarPlay on compatible units. Audi Smartphone Interface still needs to be enabled. [Check the requirements](#charge-only-usb)
 
 <p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/connection.png" alt="MMI CarPlay settings with Wireless CarPlay and USB CarPlay enabled and Car Wi-Fi Internet unchecked" width="48%" />
-  <img src="assets/gallery/mmi_carplay_settings/connection_manager.png" alt="MMI Connection manager showing the test iPhone with Wi-Fi checked and USB unchecked" width="48%" />
+  <img src="assets/gallery/mmi_carplay_settings/connection_manager.png" alt="Connection manager with the iPhone Wi-Fi row ticked and the USB row unticked" width="70%" />
+  <br /><em>In Connection manager, the tick beside the Wi-Fi icon confirms a wireless session.</em>
 </p>
 
-Enable wireless and USB independently in **CarPlay settings → Connection**. In **Connection manager** (emulator screenshot above), the tick under **Audi smartphone** shows Wi-Fi as active; select the USB row to switch to the cable.
-
-> [!NOTE]
-> **Have a charge-only USB port (no MFi hub)?** The installer probes for a hardware MFi chip automatically and enables **wireless-only CarPlay** on hub-less cars — no USB hub retrofit required. Audi Smartphone Interface (CarPlay FEC `00060800`) must still be enabled on the MMI first.
-> See [Charge-only USB setup](#charge-only-usb) · [First-time connection](#connect-your-iphone) · [Wireless firmware compatibility](docs/wireless-carplay/README.md#firmware-compatibility)
+[Pair your iPhone](#connect-your-iphone) · [Wireless firmware compatibility](docs/wireless-carplay/README.md#firmware-compatibility)
 
 <a id="virtual-cockpit-and-hud"></a>
 
 ### 🗺️ Virtual Cockpit maps and HUD
 
+**Keep the map behind the wheel** while you use another app on the centre screen. Press **VIEW** to change the cluster layout and turn the steering-wheel roller to zoom. The map can stay visible without an active route. Both wired and wireless connections request up to 30 FPS by default. [Wired measurements](docs/altscreen-and-video/WIRED_PERFORMANCE_2026-10-21.md)
+
+**Follow the next turn** with 3D arrows, lane guidance, roundabout exits and a distance bar. On cars with a head-up display, directions also appear on the windscreen. Press the left steering-wheel roller to switch between road details and arrival information.
+
 <p align="center">
-  <img src="assets/gallery/vc_rs4_night_nav.jpeg" alt="CarPlay map in the RS4 Virtual Cockpit at night" width="49%" />
-  <img src="assets/gallery/maneuver_demo.gif" alt="Turn guidance changing as the car approaches a maneuver" width="42%" />
+  <img src="assets/gallery/vc_lane_guidance.jpeg" alt="Virtual Cockpit highlighting the recommended lanes below the turn arrow" width="35%" />
+  <img src="assets/gallery/hud_lane_guidance.jpeg" alt="Head-up display projecting a turn arrow and lane guidance onto the windscreen" width="35%" />
+  <br /><em>Lane guidance in the Virtual Cockpit and on the head-up display.</em>
 </p>
 
-- **Cluster map (up to 30 fps).** Shows the CarPlay map even without an active route across Classic, Sport and expanded layouts (**VIEW** switches layout; the steering-wheel roller zooms). Apple Maps can show a separate driving view on the cluster while you use the centre screen. Measured at **29.64 fps** average in a wired car test ([measurements](docs/altscreen-and-video/WIRED_PERFORMANCE_2026-10-21.md)).
-- **Turn-by-turn directions & HUD.** Displays 3D turn arrows, roundabout exits, lane guidance and a filling distance bar in the cluster and on the windshield HUD where equipped. Long road names scroll; press **OK** on the left steering-wheel roller to toggle road info vs. arrival time / time remaining.
-- **Album art.** Shows the current CarPlay track cover on the Virtual Cockpit media tab.
-- **Send destination from Apple Maps to Audi Navigation.** Share a destination from Apple Maps ("Share with Audi") over wired or wireless CarPlay, confirm it on the native MMI popup, and start guidance in factory Audi Navigation. [Destination sharing](docs/cluster-and-rgi/DESTINATION_SHARING.md)
+Apple Maps, Google Maps and AMap (Gaode) can supply turn data. The Waze versions tested draw directions inside the map without sending separate arrows to the car. Audi guidance returns when CarPlay guidance ends.
+
+<a id="day-and-night-map-views"></a>
+
+[Map settings](#cluster-map-settings) · [Day view](assets/gallery/vc_day_nav.jpeg) · [Night view](assets/gallery/vc_night_nav.jpeg) · [Turn animation](assets/gallery/maneuver_demo.gif) · [App support](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md)
+
+<a id="apple-maps-destination"></a>
+
+#### Send a destination to Audi Navigation
+
+In Apple Maps, choose **Share with Audi** and confirm the destination on the MMI. Under **CarPlay settings → Cluster & Navigation → Apple Maps Destination**, choose **Switch to Audi Nav** to open the factory map or **Stay in CarPlay** to keep CarPlay on the centre screen while Audi guides you. This works over USB and Wi-Fi on cars with Audi Navigation. [Destination sharing guide](docs/cluster-and-rgi/DESTINATION_SHARING.md)
 
 <p align="center">
-  <img src="assets/gallery/vc_lane_guidance.jpeg" alt="Recommended lanes below the next turn on the instrument cluster" width="31%" />
-  <img src="assets/gallery/hud_roundabout.jpeg" alt="Head-up display showing a roundabout exit" width="31%" />
-  <img src="assets/gallery/hud_lane_guidance.jpeg" alt="Head-up display showing a turn with lane guidance" width="31%" />
-</p>
-
-**Navigation app support:** Apple Maps, Google Maps and AMap (Gaode, with guidance enabled) send turn data for native cluster and HUD arrows. Tested Waze versions draw guidance inside the map without supplying arrow telemetry. Factory navigation data returns when CarPlay guidance ends. [Full app breakdown](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md)
-
-#### Day and night map views
-
-<p align="center">
-  <img src="assets/gallery/vc_day_nav.jpeg" alt="Daytime CarPlay navigation on the instrument cluster" width="46%" />
-  <img src="assets/gallery/vc_night_nav.jpeg" alt="Night navigation on the instrument cluster" width="44%" />
+  <img src="assets/gallery/mmi_carplay_settings/apple_maps_destination.png" alt="Apple Maps Destination set to Switch to Audi Nav in CarPlay settings" width="70%" />
 </p>
 
 <a id="audio-and-upmix"></a>
 
-### 🔊 Spatial Audio (5.1 / 5.1.2 Dolby Atmos), UpMix and Sound Processing
+### 🔊 Stereo UpMix, 5.1 and Dolby Atmos
+
+The music source determines which sound profile the MMI uses. The amplifier determines which speakers and controls are available.
+
+| Audio from the iPhone | What you can hear |
+| --- | --- |
+| **Stereo · 2.0** | Choose **Off**, **Normal** or **Intense** for UpMix on an external amplifier. SCENE and MaskNet process stereo music only. The built-in MMI amplifier plays stereo. |
+| **Native 5.1** | Stock external B&O and Bose amplifiers play six discrete channels. An upgraded B&O system can also create a height pair with **Height effect**. |
+| **Native 5.1.2 · Dolby Atmos** | A compatible B&O J525 with the [5.1.2 firmware upgrade](#amp-512-upgrade) plays eight discrete channels, including the two A-pillar height channels. |
 
 <p align="center">
-  <img src="assets/gallery/spatial_audio_now_playing.jpeg" alt="Apple Music Now Playing on CarPlay showing the Spatial Audio badge (discrete 5.1)" width="48%" />
-  <img src="assets/gallery/dolby_atmos_now_playing.jpeg" alt="Apple Music Now Playing on CarPlay showing the Dolby Atmos badge (discrete 5.1.2 on B&O with custom firmware)" width="48%" />
+  <img src="assets/gallery/mmi_carplay_settings/sound_processing.png" alt="Sound processing menu listing General, CarPlay 2.0, CarPlay 5.1 and CarPlay 5.1.2" width="48%" />
+  <img src="assets/gallery/mmi_dolby_now_playing_drawer.jpeg" alt="Audi Now Playing drawer with the Dolby Double-D icon beside Apple CarPlay" width="48%" />
+  <br /><em>Sound profiles on an upgraded B&amp;O system and the Dolby indicator during 5.1.2 playback.</em>
 </p>
 
-<p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/audio.png" alt="MMI CarPlay audio settings showing Spatial Audio enabled with the Dolby icon and UpMix set to Normal" width="48%" />
-  <img src="assets/gallery/mmi_dolby_now_playing_drawer.jpeg" alt="Audi MMI expanded Now Playing drawer showing Apple CarPlay with the Dolby Double-D icon during 5.1.2 playback" width="48%" />
-</p>
+<a id="per-source-sound-processing-profiles"></a>
 
-<p align="center">
-  <em><strong>Top-left:</strong> <code>Spatial Audio</code> (discrete 5.1 on stock external B&amp;O and Bose amplifiers). <strong>Top-right &amp; bottom-right:</strong> discrete 5.1.2 <strong>Dolby Atmos</strong> (Apple Music <code>Dolby Atmos</code> badge and MMI Double-D indicator) — available <strong>only with a Bang &amp; Olufsen (B&amp;O J525) amplifier running the <a href="#amp-512-upgrade">custom 5.1.2 firmware</a></strong>.</em>
-</p>
+Open **Sound → Sound effects → Sound processing** to adjust each [sound profile](#sound-profiles) independently. On upgraded B&O systems, **Centre management** mixes part of the front pair into the centre speaker for native 5.1 and 5.1.2. Both profiles default to **On**. Calls, Siri and navigation prompts use their own audio routes. The **General** profile covers radio, Bluetooth and other Audi sources.
 
-- **Spatial Audio (5.1 and discrete 5.1.2 Dolby Atmos).** Supported Apple Music Spatial Audio / Dolby Atmos tracks play natively over the buffered stream — **5.1** on stock external amplifiers (B&O / Bose), or full discrete 8-channel **5.1.2** (front, centre, LFE, surround and dedicated A-pillar heights) on upgraded B&O J525 amplifiers. The MMI Now Playing bar and drawer show a live monochrome format badge (**2.0**, **5.1**, or the Dolby Double-D icon for `5.1.2`). Looking for tracks to test it with? Apple Music's [Metal in Spatial Audio](https://music.apple.com/us/playlist/metal-in-spatial-audio/pl.1bb503283a634b8ba0049decf47a59e4) playlist is a great starting point.
-- **UpMix for stereo music.** Expands stereo tracks from apps such as Spotify and YouTube Music into multichannel surround (`SCENE` + mask-net DSP), keeping vocals anchored up front while spreading ambience around the cabin — choose **Off**, **Normal** or **Intense** (default: **Intense**, with optional **Height effect** on 5.1.2 systems).
-- **Per-source Sound processing profiles.** Configure separate DSP profiles under **Sound → Sound effects → Sound processing** for **General** (Radio, Media, BT), **CarPlay 2.0**, **CarPlay 5.1** and **CarPlay 5.1.2** — switching smoothly between formats without DSP mute dropouts and falling back to **General** automatically on disconnect or non-CarPlay sources.
-- **Voice stays clean.** Calls, Siri and navigation prompts keep their normal voice playback.
-
-#### Per-source Sound processing profiles
-
-<p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/sound_menu.png" alt="Audi MMI Sound: Entertainment menu with Sound effects and CarPlay settings shortcut" width="48%" />
-  <img src="assets/gallery/mmi_carplay_settings/sound_effects.png" alt="Audi MMI Sound effects menu with Focus and Sound processing" width="48%" />
-</p>
-
-<p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/sound_processing.png" alt="Sound processing profiles list showing General, and CarPlay 2.0, CarPlay 5.1 and CarPlay 5.1.2 with leading 2.0, 5.1 and Dolby Double-D badges" width="48%" />
-  <img src="assets/gallery/mmi_carplay_settings/sound_processing_general.png" alt="General Sound processing profile with Sound processing switch, Surround level rotary icon and 3D effect" width="48%" />
-</p>
-
-<p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/sound_processing_cp20.png" alt="CarPlay 2.0 Sound processing profile with UpMix, disabled Surround level hint and Height effect" width="48%" />
-  <img src="assets/gallery/mmi_carplay_settings/sound_processing_cp512.png" alt="CarPlay 5.1.2 Sound processing profile with Height level dropdown (Off, Low, Medium, High)" width="48%" />
-</p>
-
-> [!IMPORTANT]
-> **Discrete 5.1.2 Dolby Atmos requires custom amplifier firmware.** Stock external B&O and Bose amplifiers support up to 6 channels (`5.1`). To unlock discrete 8-channel `5.1.2`, install the companion custom B&O J525 firmware ([`amp_upgrade_SWUP/`](amp_upgrade_SWUP/README.txt)) through the **Red Engineering Menu** before running the CarPlay installer — see [5.1.2 amplifier firmware upgrade](#amp-512-upgrade).
-
-Cars with the MMI's built-in amplifier play in stereo (**Spatial Audio** and **UpMix** remain visible and greyed out). On external amplifiers, Bose uses an **AudioPilot** toggle while B&O uses a level control, and **Subwoofer** appears on equipped cars.
-[Audio documentation](docs/audio/README.md) · [Amplifier compatibility](docs/audio/ODIS_AMP_MAPPING.md#external-amplifier-support)
+[Amplifier compatibility](docs/audio/ODIS_AMP_MAPPING.md#external-amplifier-support) · [Audio guide](docs/audio/README.md) · [Apple Music test playlist](https://music.apple.com/us/playlist/metal-in-spatial-audio/pl.1bb503283a634b8ba0049decf47a59e4)
 
 <a id="calls-and-controls"></a>
 
-### 📞 Calls, App Shortcuts and everyday controls
+### 📞 App shortcuts, calls and parking
 
-- **Pin CarPlay apps to buttons `1–8`.** Open **CarPlay settings → Buttons → Assign App to Favorite**, highlight any app from the connected iPhone, and press-and-hold a physical preset button `1–8` to save it with its native icon for one-touch launching.
-- **Calls on the Virtual Cockpit phone tab.** Displays caller name and number, timer, recent calls and favourites, with steering-wheel answer/reject/end plus hold, mute, call waiting and keypad dialling (caller photos are not available).
-- **Short-press Siri.** Tap the steering-wheel voice button briefly while CarPlay is connected to open Siri (a long press still works).
-- **Parking sensors beside CarPlay.** Shows the PDC overlay alongside CarPlay instead of covering the entire screen.
-- **Vehicle telemetry, USB reconnection & video pacing.** Sends wheel speed, fuel range, outside temperature and low-fuel warnings to iOS; fixes USB replug hangs; caps main-screen decode and display queues to two commands each on supported firmware ([verified decoder patches](docs/altscreen-and-video/DECODER_QUEUE_PATCH.md)).
+**Pin an app to buttons 1–8.** Connect your iPhone, open **CarPlay settings → Buttons → Assign App to Favorite**, highlight an app and hold a physical preset button. A short press launches the saved app.
 
 <p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/controls_assign_entry.png" alt="CarPlay settings Controls showing Hold Key for Car Function and Assign App to Favorite" width="48%" />
-  <img src="assets/gallery/mmi_carplay_settings/assign_app.png" alt="Assign App to Favorite submenu listing CarPlay apps with rounded icons" width="48%" />
+  <img src="assets/gallery/mmi_carplay_settings/assign_app.png" alt="Assign App to Favorite list with Messages highlighted" width="48%" />
+  <img src="assets/gallery/pdc_over_carplay.jpeg" alt="Parking sensor display beside the CarPlay music screen" width="48%" />
 </p>
 
-> [!WARNING]
-> **Assign App to Favorite list is empty?** On your iPhone, open **Settings → General → CarPlay**, select your Audi, tap **Forget This Car**, and reconnect. iOS needs a fresh CarPlay pairing to populate the app list.
+- **Phone** — answer or end calls from the steering wheel. The Virtual Cockpit shows [incoming calls](assets/gallery/vc_incoming_call.jpeg), recent calls and favourites. You can also mute, hold or switch calls and use the keypad.
+- **Siri** — tap the steering-wheel voice button or use a long press.
+- **Media** — see [album artwork](assets/gallery/cover_art.jpeg) on the Virtual Cockpit media tab.
+- **Parking** — keep CarPlay visible alongside the parking sensor display.
 
-<p align="center">
-  <img src="assets/gallery/pdc_over_carplay.jpeg" alt="Front parking sensor overlay beside CarPlay" width="45%" />
-  <img src="assets/gallery/cover_art.jpeg" alt="Album cover on the Virtual Cockpit media tab" width="48%" />
-</p>
-
-<p align="center">
-  <img src="assets/gallery/vc_incoming_call.jpeg" alt="Incoming CarPlay call on the instrument cluster" width="32%" />
-  <img src="assets/gallery/vc_call_list.jpeg" alt="Recent calls on the cluster phone tab" width="27%" />
-  <img src="assets/gallery/vc_phone_favorites.jpeg" alt="Phone favourites on the cluster" width="33%" />
-</p>
+[Empty app list or connection problems?](#logging) · [Vehicle data](docs/connect-and-usb/VEHICLE_DATA_TO_PHONE.md) · [Video pacing](docs/altscreen-and-video/DECODER_QUEUE_PATCH.md)
 
 <a id="mmi-touch-cursor-on-the-carplay-screen"></a>
 <a id="mmi-touchpad-and-console-buttons"></a>
 
 ### 👆 MMI touchpad and console buttons
 
-Use the MMI touchpad as a pointer on the CarPlay screen, or remap the console buttons to jump directly to maps, media or phone. The reference setup is the Audi B9 circular touchpad with the 1024 × 480 centre display.
+Open **CarPlay settings → Touchpad** on the MMI and choose **Cursor** for a pointer or **D-pad** for directional swipes. In Cursor mode, slide one finger to aim the ring and press the knob to click. Use two fingers to pan or scroll, or pinch to zoom in supported apps. Turn the knob to return to rotary navigation.
 
-<p align="center">
-  <a href="assets/gallery/mmi_touch_cursor_keyboard.mp4"><img src="assets/gallery/mmi_touch_cursor_keyboard.webp" alt="A white ring cursor moving between letters on the CarPlay keyboard" width="35%" /></a>
-  <a href="assets/gallery/mmi_carplay_settings/controls.png"><img src="assets/gallery/mmi_carplay_settings/controls.png" alt="MMI Controls menu with Touchpad Mode set to Cursor, Cursor Speed set to Normal and per-key console button assignments" width="61%" /></a>
-</p>
-
-- **Point & click:** Slide one finger to aim the open ring cursor without obscuring the target; press the knob to click.
-- **Drag & zoom:** Slide two fingers together to pan a map or scroll a list starting at the ring; pinch or spread two fingers to zoom in supported map apps. Turn the knob anytime to return to rotary navigation.
-- **Modes & speed:** Under **CarPlay settings → Touchpad**, switch between **Cursor** (`Very Slow` / `Slow` / `Normal` / `Fast`) and **D-pad** swiping. Changes apply immediately. [Hardware and gesture details](docs/reference/MMI_TOUCH_CURSOR.md)
+[Watch the touchpad demo](assets/gallery/mmi_touch_cursor_keyboard.mp4) · [Gestures and compatible hardware](docs/reference/MMI_TOUCH_CURSOR.md)
 
 <a id="navmap-media-tel-and-radio"></a>
 
 #### Console button shortcuts
 
-Each console button (`MENU`, `NAV/MAP`, `MEDIA`, `TEL`, `RADIO`) has its own assignment under **CarPlay settings → Buttons**. While your iPhone is connected, a short press opens the assigned CarPlay screen:
+Each console button (`MENU`, `NAV/MAP`, `MEDIA`, `TEL`, `RADIO`) has its own assignment under **CarPlay settings → Buttons**. While your iPhone is connected, a short press opens the assigned CarPlay screen.
 
 | Action | What a short press opens | Default button |
 | --- | --- | --- |
@@ -182,8 +138,8 @@ Each console button (`MENU`, `NAV/MAP`, `MEDIA`, `TEL`, `RADIO`) has its own ass
 | **Now Playing** | Playback controls for the current track | **RADIO** |
 | **Phone** | The **Phone** app, or the active in-call screen | **TEL** |
 
-- **Hold Key for Car Function** *(On by default)*: press and hold any remapped button to perform its normal Audi function (the CarPlay screen opens on release; turn this off for instant press-down response).
-- **Tips & upgrades:** If you listen to FM/DAB radio during CarPlay, set **RADIO Key** to **Off** (and optionally **MEDIA Key** to **Now Playing**). Upgrades preserve earlier **Console Keys Open CarPlay** and **RADIO Key Opens Radio** preferences until you change them.
+- **Hold Key for Car Function** is on by default. Hold a remapped button for its normal Audi function or release it after a short press to open CarPlay. Turn this setting off for an immediate response on press.
+- **FM/DAB radio** — set **RADIO Key** to **Off** to keep the factory radio shortcut. Upgrades preserve earlier **Console Keys Open CarPlay** and **RADIO Key Opens Radio** preferences until you change them.
 
 <a id="installation"></a>
 <a id="deployment"></a>
@@ -287,7 +243,7 @@ Download the prepared `install_*.zip` from **Assets** on the [latest release](ht
 
    Make sure `custom.sh` sits directly inside `mod/` on the SD card root.
 
-   **Wi-Fi settings.** Wireless installs and upgrades set the MMI hotspot to **channel 1** and request **15 dBm** transmit power. Record your previous values under **M.I.B. → Network configuration → WLAN channel** if you want to restore them later. [How the installer applies these settings](docs/build-and-deploy/DEPLOY_AND_RELEASE.md#wi-fi-defaults)
+   **Wi-Fi settings.** Wireless installs and upgrades request **channel 1** and **15 dBm** transmit power. The installer skips both settings if it cannot read the previous values or the required tools are unavailable. Record your previous values under **M.I.B. → Network configuration → WLAN channel** if you want to restore them later. [How the installer applies these settings](docs/build-and-deploy/DEPLOY_AND_RELEASE.md#wi-fi-defaults)
 
 3. **Disconnect your iPhone and insert the card into SD1.** CarPlay must stay disconnected while the installer runs.
 4. **Run the installer from the Green Engineering Menu.** Find your car's button combination in the [M.I.B. menu and reboot shortcuts](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash/wiki/%22hidden-menus%22---key-combinations), then select **m.i.b. → Advanced Settings → Run Custom Script** (called **Run individual script** on M.I.B. V3.7.1 and older).
@@ -299,12 +255,12 @@ Download the prepared `install_*.zip` from **Assets** on the [latest release](ht
 
 ### 4. Connect your iPhone and verify
 
-**First-time connection:**
+**First-time connection**
 
 - **Wireless:** Enable Bluetooth and Wi-Fi on your iPhone, then pair over Bluetooth and accept the CarPlay prompt. A fresh wireless install normally clears saved CarPlay **and** Bluetooth pairings and enables MMI Wi-Fi hotspot SSID visibility, so re-pair previously connected phones after the reboot. In-place upgrades keep existing pairings and also enable hotspot SSID visibility. While Wireless CarPlay is enabled, Wi-Fi and hotspot visibility are kept on automatically (turn off **Wireless CarPlay** in **CarPlay settings → Connection** first if you want to disable or hide the hotspot).
 - **USB:** Plug the iPhone into the MMI's CarPlay USB port and verify **USB CarPlay** is on in **CarPlay settings → Connection**.
 
-**Quick setup check:**
+**Quick setup check**
 
 - **Wireless:** Unplug USB, open CarPlay, and confirm your iPhone's **Wi-Fi** row is ticked under **Settings → Connection manager → Audi smartphone**.
 - **Virtual Cockpit & HUD:** Start a route in Apple Maps and open the cluster's navigation view — check for the next turn beside the map (and on the windshield if equipped with a HUD).
@@ -342,7 +298,9 @@ Open **Sound → CarPlay settings**, or go to **Main Menu → Settings → Conne
 | **Spatial Audio** — On / Off | Enables multichannel playback (`5.1`, or discrete `5.1.2` Dolby Atmos on upgraded B&O J525 amplifiers) in supported apps. Reconnect the iPhone after changing. |
 | **UpMix** — Off / Normal / Intense | Adjusts stereo-to-surround upmixing live while music plays. |
 
-Both settings require an external amplifier and active audio processing. [Sound system details](#audio-and-upmix)
+Both settings require an external amplifier and active audio processing. The built-in amplifier leaves them greyed out. **Intense** is the default UpMix level. [Sound system details](#audio-and-upmix)
+
+<a id="sound-profiles"></a>
 
 ### Sound processing profiles (`Sound → Sound effects → Sound processing`)
 
@@ -351,27 +309,33 @@ Both settings require an external amplifier and active audio processing. [Sound 
 | **General** | **Sound processing** (`On` / `Off` linear bypass), **Surround level** (`Off..Max` rotary dial) and **3D effect** (`Off / Low / Medium / High`) for Radio, Media, Bluetooth and disconnected CarPlay. |
 | **CarPlay 2.0** | **UpMix** (`Off / Normal / Intense`), **Surround level** (auto-disabled while UpMix is active), **Height effect** (`Off / 0 dB / +3 dB / +6 dB` with UpMix on 5.1.2 systems; **3D effect** on 5.1 systems), **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`, active with UpMix). |
 | **CarPlay 5.1** | **Surround level** (`Off..Max` rotary dial), **Height effect** (`Off / 0 dB / +3 dB / +6 dB` on 5.1.2 systems; **3D effect** on 5.1 systems), **Centre management** (On by default on upgraded 5.1.2 systems), **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`). |
-| **CarPlay 5.1.2** *(5.1.2 systems)* | Amplifier height trim locked at `0 dB`; **Height bass management** (`<450 Hz → door woofers`, On/Off), **Centre management** (On by default on upgraded 5.1.2 systems), **Centre balance** and **Rear balance** (`-3 / 0 / +3 dB`) for native Dolby Atmos `5.1.2`. |
+| **CarPlay 5.1.2** *(upgraded B&O)* | **Height bass management** and **Centre management** (both on by default), plus **Centre balance** and **Rear balance** (−3 / 0 / +3 dB). The amplifier’s height trim stays at 0 dB. |
 
 [Centre management](docs/audio/DISCRETE_5_1_ROUTING.md#centre-management) blends some of the front left and right channels into the centre. It can bring voices closer to the middle and narrow the front stage. Switch it off separately in each profile for isolated channel tests. Stereo and stock six-channel systems are unaffected.
+
+**Height bass management** adds a low-pass copy of the two height signals to the front left and right channels using a 450 Hz filter. The original height channels stay intact.
+
+<a id="cluster-map-settings"></a>
 
 ### Cluster & Navigation
 
 <p align="center">
-  <img src="assets/gallery/mmi_carplay_settings/cluster_navigation.png" alt="MMI CarPlay settings Cluster and Navigation options including Preview Timing" width="56%" />
+  <img src="assets/gallery/mmi_carplay_settings/apple_maps_view.png" alt="Apple Maps View set to Complementary, showing the two-screen guidance hint" width="48%" />
+  <img src="assets/gallery/mmi_carplay_settings/cluster_scale.png" alt="Cluster Scale set to Standard at 1440 × 542 with a reconnect reminder" width="48%" />
+  <br /><em>Enable Maps on Cluster to change Apple Maps View and Cluster Scale. Reconnect CarPlay to apply either change.</em>
 </p>
 
 | Setting | What it does |
 | --- | --- |
 | **Maps on Cluster** — On / Off | Shows or hides the CarPlay map. Reconnect the iPhone if the map was unavailable when the session started. |
 | **Maneuver Cards Position** — Left / Center / Right | Moves the phone's turn cards and ETA on the cluster map live. Available with **Maps on Cluster**. |
-| **Apple Maps View** — Complementary / Synchronized | Shows route overview on one screen and detailed view on the other (**Complementary**, default), or detailed view on both screens (**Synchronized**). Applies on the next CarPlay session. Available with **Maps on Cluster**. |
-| **Cluster Scale** — Standard (1440x542) / Medium (1792x672) / Compact (1920x720) | Renders the cluster map at higher resolution and downscales onto the 1440x542 panel with an 8-tap RGSS + CAS shader for more map area. Applies on the next CarPlay session. Available with **Maps on Cluster**. |
+| **Apple Maps View** — Complementary / Synchronized | Choose an overview on one screen and detailed guidance on the other (**Complementary**, default), or request detailed guidance on both screens (**Synchronized**). |
+| **Cluster Scale** — Standard / Medium / Compact | Requests a map stream at 1440 × 542, 1792 × 672 or 1920 × 720 respectively. The MMI scales the higher resolutions to fit the same 1440 × 542 display. |
 | **Route Guidance** — On / Off | Shows or hides the car's turn arrows in the cluster and HUD immediately. |
 | **Map Cards during Guidance** — Hidden / Shown | Shows or hides the phone's turn cards alongside the car's own arrows. Available with **Maps on Cluster** and **Route Guidance**. |
 | **Guidance Maneuver Preview** — Always next maneuver / Follow road when far / Hidden | Controls whether distant turns show immediately, as a straight-ahead arrow, or stay hidden until near (status bar text and left steering-wheel roller keep working). Available with **Route Guidance**. |
 | **Preview Timing** — Early / Medium / Late | Distance threshold before a turn switches to the maneuver: Early (1500 m city / 3000 m highway), Medium (750 m / 2000 m) or Late (350 m / 1600 m). Available with **Follow road when far** or **Hidden**. |
-| **Apple Maps Destination** — Switch to Audi Nav / Stay in CarPlay | Chooses whether accepting a destination shared from Apple Maps switches the centre screen to factory Audi Navigation (default) or stays in CarPlay. |
+| **Apple Maps Destination** — Switch to Audi Nav / Stay in CarPlay | After you [share a destination](#apple-maps-destination) and confirm it, open Audi Navigation (default) or return to CarPlay if it was already on screen. |
 
 ### Touchpad
 
@@ -429,6 +393,9 @@ To compile your own installation package, start with the [Build System](docs/bui
 ## 📚 Technical documentation
 
 The guides in [`docs/`](docs/README.md) cover implementation, reverse engineering, test results and development notes. Browse the [topic index](docs/README.md#notes-by-topic) for individual guides.
+
+<details>
+<summary>Explore the project by topic</summary>
 
 <!-- BEGIN generated:visual-map -->
 ```mermaid
@@ -505,6 +472,8 @@ mindmap
       Audio captures
 ```
 <!-- END generated:visual-map -->
+
+</details>
 
 | Topic | Guide |
 | --- | --- |
