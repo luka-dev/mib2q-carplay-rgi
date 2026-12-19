@@ -399,10 +399,32 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     cmp -s "$U/mnt/system/etc/$profile.carplay-stock" "$PF_STOCK/$profile" || fail wired-upgrade "pf stock backup lost"
 done
 
+# Native integer reader/writer stand-ins for firmware fixtures.
+cat > "$T/wifi-reader" <<'EOF'
+#!/bin/sh
+[ "$*" = "-t int 1062713629 $4" ] || exit 1
+cat "$WIFI_TEST/$4"
+EOF
+cat > "$T/wifi-writer" <<'EOF'
+#!/bin/sh
+case " $* " in *" -t blob "*) exit 0 ;; esac
+[ "$*" = "--flush -t int 1062713629 $5 $6" ] || exit 1
+echo "$5=$6" >> "$WIFI_TEST/writes"
+[ "$5=$6" = "${IGNORE_WRITE:-}" ] || echo "$6" > "$WIFI_TEST/$5"
+EOF
+chmod 755 "$T/wifi-reader" "$T/wifi-writer"
+wifi_install() {
+    WIFI_TEST="$U/tmp" CARPLAY_PERSIST_READER="$T/wifi-reader" CARPLAY_PERSIST_WRITER="$T/wifi-writer" \
+        CARPLAY_WIFI_WAIT=0 run_install "cat $unit_train"
+}
+
 # ---- 6. ER P5092 (MU1329) full wireless + Wi-Fi + wired install & uninstall ----
 if [ -d "$ER_DIR" ]; then
 make_unit er
-run_install "cat $T/er" || fail er-p5092 "ER P5092 install failed"
+echo 11 > "$U/tmp/3"
+echo 8 > "$U/tmp/4"
+wifi_install || fail er-p5092 "ER P5092 install failed"
+[ "$(cat "$U/tmp/writes")" = $'3=1\n4=15' ] || fail er-p5092 "missing fresh Wi-Fi defaults"
 grep -q "Wireless CarPlay installed" "$T/log" || fail er-p5092 "wireless did not activate on ER P5092"
 grep -a -q 'BTGX' "$U/mnt/app/eso/bin/apps/btstack" || fail er-p5092 "ER btstack not grafted"
 grep -a -q 'SIHX' "$U/mnt/app/root/si-wireless/smartphone_integrator" || fail er-p5092 "ER wireless SI not patched"
@@ -425,7 +447,10 @@ fi
 #         placeholder btstack makes wireless skip cleanly without leaving a profile behind ----
 if [ -d "$CN_DIR" ]; then
 make_unit cn
-run_install "cat $T/cn" || fail cn-fallback "CN install failed"
+echo 11 > "$U/tmp/3"
+echo 8 > "$U/tmp/4"
+wifi_install || fail cn-fallback "CN install failed"
+[ ! -f "$U/tmp/writes" ] || fail cn-fallback "wired-only install changed Wi-Fi"
 grep -q 'wireless CarPlay skipped' "$T/log" || fail cn-fallback "no wireless skip warning"
 grep -qx 'foreign-cn-btstack' "$U/mnt/app/eso/bin/apps/btstack" || fail cn-fallback "CN btstack touched"
 [ ! -e "$U/mnt/app/root/rc.local" ] || fail cn-fallback "rc.local created on CN"
@@ -448,7 +473,10 @@ fi
 #          the receiver addresses of the CN layout, and uninstall returns the unit to stock ----
 if [ -f "$CN_DIR/btstack" ]; then
 make_unit cnw
-run_install "cat $T/cn" || fail cn-wireless "CN wireless install failed"
+echo 1 > "$U/tmp/3"
+echo 9 > "$U/tmp/4"
+wifi_install || fail cn-wireless "CN wireless install failed"
+[ "$(cat "$U/tmp/writes")" = '4=15' ] || fail cn-wireless "expected power-only update"
 grep -q 'Wireless CarPlay installed' "$T/log" || fail cn-wireless "wireless not installed on CN"
 ! grep -q 'wireless CarPlay skipped' "$T/log" || fail cn-wireless "wireless skipped on CN"
 grep -q '"layout": "detected"' "$T/log" || fail cn-wireless "CN receiver layout not reported as detected"
@@ -643,6 +671,27 @@ DPW_LOG="$DPW_LOG" PREP_LOG="$PREP_LOG" CARPLAY_WIFI_WAIT=0 \
 grep -qx -- 'prep:--timeout 5000 --enable-wifi 1' "$PREP_LOG" || fail auto-upgrade "upgrade missing --enable-wifi 1"
 grep -qx -- 'prep:--timeout 8000 --flush-db 1' "$PREP_LOG" || fail auto-upgrade "upgrade missing --flush-db 1"
 grep -q -- '--install-cache' "$PREP_LOG" || fail auto-upgrade "upgrade missing --install-cache"
+
+# Default ConMan writes on an upgrade, even without a card config.
+# Simulate a successful command whose power readback did not change.
+echo 11 > "$U/tmp/3"
+echo 8 > "$U/tmp/4"
+if IGNORE_WRITE=4=15 wifi_install; then fail wifi-settings "accepted failed readback"; fi
+[ "$(cat "$U/tmp/3")" = 11 ] && [ "$(cat "$U/tmp/4")" = 8 ] || fail wifi-settings "rollback failed"
+[ ! -f "$U/mnt/persist/carplay/wifi_channel_pending" ] || fail wifi-settings "stale channel flag after rollback"
+rm "$U/tmp/writes"
+wifi_install || fail wifi-settings "upgrade failed"
+[ "$(cat "$U/tmp/writes")" = $'3=1\n4=15' ] || fail wifi-settings "wrong integer writes"
+[ "$(cat "$U/mnt/persist/carplay/wifi_channel_pending")" = 1 ] || fail wifi-settings "wrong pending channel"
+[ "$(cat "$U/mnt/persist/carplay/pairing/key4")" = keep-key ] || fail wifi-settings "pairing lost"
+rm "$U/tmp/writes"
+wifi_install || fail wifi-settings "repeat request failed"
+[ ! -f "$U/tmp/writes" ] || fail wifi-settings "redundant writes"
+echo 11 > "$U/tmp/3"
+rm "$U/tmp/4"
+wifi_install || fail wifi-settings "missing persistence broke upgrade"
+grep -q 'Wi-Fi persistence unavailable' "$T/log" && [ ! -f "$U/tmp/writes" ] ||
+    fail wifi-settings "partial update with missing key"
 
 # Hidden SSID check: if --enable-wifi switches BroadcastSSID=0 -> 1, no false WARN; if still 0, WARN is printed
 printf 'SSID="ION"\nBroadcastSSID=0\n' > "$U/tmp/uaputl.cfg"
@@ -840,6 +889,8 @@ for kind in ("install", "uninstall", "logging"):
     with zipfile.ZipFile(zp) as z:
         names = z.namelist()
     assert "mod/custom.sh" in names and "mod/command.sh" in names, (kind, names[:10])
+    if kind == "install":
+        assert "mod/carplay/installer_wifi.sh" in names and "mod/wifi.txt" not in names
     assert all(n.startswith("mod/") for n in names), (kind, [n for n in names if not n.startswith("mod/")][:5])
 PYZIP
 elif [ "${CARPLAY_REQUIRE_FIRMWARE_TESTS:-0}" = 1 ]; then

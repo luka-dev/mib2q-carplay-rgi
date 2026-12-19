@@ -287,6 +287,8 @@ Download the prepared `install_*.zip` from **Assets** on the [latest release](ht
 
    Make sure `custom.sh` sits directly inside `mod/` on the SD card root.
 
+   **Wi-Fi settings.** Wireless installs and upgrades set the MMI hotspot to **channel 1** and request **15 dBm** transmit power. Record your previous values under **M.I.B. → Network configuration → WLAN channel** if you want to restore them later. [How the installer applies these settings](docs/build-and-deploy/DEPLOY_AND_RELEASE.md#wi-fi-defaults)
+
 3. **Disconnect your iPhone and insert the card into SD1.** CarPlay must stay disconnected while the installer runs.
 4. **Run the installer from the Green Engineering Menu.** Find your car's button combination in the [M.I.B. menu and reboot shortcuts](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash/wiki/%22hidden-menus%22---key-combinations), then select **m.i.b. → Advanced Settings → Run Custom Script** (called **Run individual script** on M.I.B. V3.7.1 and older).
 5. **Wait for saving to finish.** Keep the card inserted and the iPhone disconnected through the saving countdown. Record any error message before restarting if installation fails.
@@ -317,7 +319,7 @@ Download the prepared `install_*.zip` from **Assets** on the [latest release](ht
 3. Insert the card into **SD1** and run **m.i.b. → Advanced Settings → Run Custom Script** (or **Run individual script**) in the Green Engineering Menu.
 4. Wait for saving to finish and for `DONE (uninstall). Reboot the HU.` to appear, then restart the MMI.
 
-The uninstaller restores saved system files and removes files added by this mod. M.I.B.'s conflicting `NavActiveIgnore` add-on is removed during installation and is not restored by uninstalling. [Installer details](docs/build-and-deploy/DEPLOY_AND_RELEASE.md#-the-mib-sd-install)
+The uninstaller restores saved system files and removes files added by this mod. The saved hotspot channel and transmit power remain in the MMI. To restore your previous values, open **M.I.B. → Network configuration → WLAN channel**, set both sliders, save and reboot. M.I.B.'s conflicting `NavActiveIgnore` add-on is removed during installation and is not restored by uninstalling. [Installer details](docs/build-and-deploy/DEPLOY_AND_RELEASE.md#-the-mib-sd-install)
 
 <a id="mmi-settings"></a>
 

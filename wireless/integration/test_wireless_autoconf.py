@@ -424,6 +424,13 @@ def main() -> None:
             conman_json={"Role": 1, "WLANActive": True, "WLANAP": {"Active": True, "Key0": conman_secret}},
         )
         cfg.unlink(missing_ok=True)
+        # A saved channel change makes the previous boot's cache unsuitable.
+        pending_channel = rt_dir / "wifi_channel_pending"
+        pending_channel.touch()
+        r_pending = subprocess.run(["/bin/sh", str(si_rt)], env=rt_env, capture_output=True, text=True)
+        assert r_pending.returncode == 75 and not rt_flag.exists(), r_pending
+        assert pending_channel.exists()
+        pending_channel.unlink()
         r_wait = subprocess.run(["/bin/sh", str(si_rt)], env=rt_env, capture_output=True, text=True)
         assert r_wait.returncode == 0, r_wait
         assert rt_flag.exists(), "wireless_runtime should start from cached env while uaputl.cfg is pending"
@@ -435,6 +442,27 @@ def main() -> None:
         refreshed = read_sh_vars(cached_env, ["CP_PASSPHRASE", "CP_CHANNEL"])
         assert refreshed["CP_PASSPHRASE"] == conman_secret
         assert refreshed["CP_CHANNEL"] == "11"
+
+        # A respawn before the install reboot still sees the old live channel.
+        # Keep the cache blocked for the next boot until the new AP comes up.
+        pending_channel.write_text("1\n")
+        (hooks / "wireless_runtime").write_text(
+            '#!/bin/sh\necho "$CP_CHANNEL ${CP_WIFI_TX_POWER:-unset}" > "' + str(rt_flag) + '"\n'
+        )
+        def boot_with_ap(expected, **overrides):
+            boot_env = rt_env.copy()
+            boot_env.pop("CP_WIFI_TX_POWER", None)
+            boot_env.update(overrides)
+            rt_flag.unlink(missing_ok=True)
+            r_boot = subprocess.run(["/bin/sh", str(si_rt)], env=boot_env, capture_output=True, text=True)
+            assert r_boot.returncode == 0 and rt_flag.read_text().strip() == expected, r_boot
+
+        boot_with_ap("11 15")
+        assert pending_channel.exists(), "pre-reboot respawn cleared the pending channel"
+        make_uaputl_cfg(cfg, "Audi_MMI_Q7", conman_secret, 1)
+        boot_with_ap("1 15")
+        assert not pending_channel.exists()
+        boot_with_ap("1 off", CP_WIFI_TX_POWER="off")
 
         # 12. Cached CP_PASSPHRASE in existing .env matches live uaputl PSK when persistence.sqlite
         # has stale/unflushed or missing passphrases; stale cached CP_PASSPHRASE still fails closed (78).

@@ -56,6 +56,16 @@ The installer runs on MMX, remounts the target filesystems, checks the payload l
 
 After a successful install the script flushes persistence and waits 20 seconds by default. On QNX it then requests a clean IOC reboot. When automatic reboot is disabled or the IOC command is unavailable or fails, the console asks for a clean manual restart.
 
+#### Wi-Fi defaults
+
+Every wireless install and upgrade sets the MMI hotspot to **channel 1** and **15 dBm**. No card configuration file is required. Wired-only installs skip this step. The installer reads both ConMan integers (partition `0x3F57B91D`, keys `3` and `4`) and records the old and new settings in the install log. It writes only changed values with the native persistence writer and verifies each readback. If the tools or original values are unavailable, the installer warns and skips both writes. If a write fails or the readback differs, it attempts to restore the original values and reports the failure.
+
+After a channel change, Wireless CarPlay waits for the new hotspot configuration before advertising the channel. Check `Channel` and `TxPowerLevel` in the logging package's `uaputl_cfg_redacted.txt` after reboot. The wireless startup script also requests 15 dBm when the access point resets. The radio may limit the applied power. Check the driver readback in `carplay_wireless.log`.
+
+The saved hotspot settings survive uninstall. To restore your previous values after uninstalling, use **M.I.B. → Network configuration → WLAN channel**, save and reboot.
+
+#### Checking the installation
+
 Watch the install output for `dio_manager.json: all hook message IDs registered` (or `dio_manager.json IDs already registered`). A `WARN dio_manager.json …` layout-mismatch line means the file had an unexpected layout, was left as-is, and stops the installer before language patching and wireless preparation; fix the file using the [manual step](#-route-guidance-message-ids-in-dio_managerjson) (or re-run once aligned), or route guidance, telephony, AppLinks, and Destination Sharing will not work.
 
 To check an install on the unit (the mod only becomes active after a reboot):

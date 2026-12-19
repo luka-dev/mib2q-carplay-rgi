@@ -1168,6 +1168,9 @@ prepare_wireless_and_flush() {
         ' "$cfg_file" 2>/dev/null; then
             echo "  WARN: $cfg_file has BroadcastSSID=0 (hidden SSID); enable SSID broadcast in MMI Wi-Fi settings for Wireless CarPlay"
         fi
+        LD_LIBRARY_PATH=/mnt/app/eso/lib:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/usr/lib \
+            IPL_CONFIG_DIR=/mnt/system/etc/eso/production \
+            wifi_apply_defaults || { echo "  ERROR could not apply Wi-Fi defaults"; return 1; }
     fi
     if run_install_prep --timeout 8000 --flush-db 1; then
         echo "  flushed Persistence database via DSIPersistence.flushSQLDatabase()"
@@ -1181,6 +1184,9 @@ prepare_wireless_and_flush() {
 
 # ---- Main --------------------------------------------------------------------
 echo "custom.sh: CarPlay $ACTION"
+if [ "$ACTION" = install ]; then
+    . "$RES/installer_wifi.sh" || exit 1
+fi
 if [ -f "$RES/build_info.txt" ]; then
     while IFS='=' read -r _k _v; do
         case $_k in
