@@ -57,13 +57,16 @@ public class RouteGuidance implements CarplayBus.Listener {
     private boolean presentationDrivePending;
     private boolean infoPresentationRefreshPending;
     private boolean rendererViewportRefreshPending;
-    /* Guarded by presentationLock. View always writes phase 0; the steering-
+    /* Guarded by presentationLock. View, route end and the auto-return write the
+     * default phase (CarPlay settings: road info 0 or arrival time 1); the steering-
      * wheel encoder press toggles it. The worker is the sole BAP publisher. */
     private int desiredInfoPhase;
     private long infoReturnDeadline;
     private int presentationGeneration;
     private static final long PRESENTATION_RETRY_MS = 500L;
-    private static final long INFO_TIME_HOLD_MS = 20000L;
+    /* How long the phase picked with OK stays before the default returns. */
+    private static final long INFO_HOLD_SHORT_MS = 20000L;
+    private static final long INFO_HOLD_LONG_MS = 60000L;
 
     private final com.luka.carplay.core.AltScreenModule.ViewAreaModeListener viewAreaModeListener =
         new com.luka.carplay.core.AltScreenModule.ViewAreaModeListener() {
@@ -363,7 +366,7 @@ public class RouteGuidance implements CarplayBus.Listener {
             presentationDrivePending = false;
             infoPresentationRefreshPending = false;
             rendererViewportRefreshPending = false;
-            desiredInfoPhase = 0;
+            desiredInfoPhase = defaultInfoPhase();
             infoReturnDeadline = 0L;
             presentationThread = new Thread(new Runnable() {
                 public void run() { presentationLoop(generation); }
@@ -578,7 +581,7 @@ public class RouteGuidance implements CarplayBus.Listener {
                  * (seen 2026-09-21).  presentationConfirmed still tracks renderer/BAP readiness
                  * for the text hold and position scroll, but no longer gates the context. */
                 presentationConfirmed = false;
-                rgActive = bap != null && bap.onStart();
+                rgActive = startBap();
                 com.luka.carplay.core.AltScreenModule.setNavActive(rgActive);
                 if (!rgActive) {
                     if (!bapStartPendingLogged) {
@@ -656,6 +659,66 @@ public class RouteGuidance implements CarplayBus.Listener {
         }
     }
 
+    /**
+     * CarPlay settings "Default Route Info" or "Route Info Auto-Return" changed.
+     * A new default view shows at once; a new hold applies to the view already picked
+     * with OK (Until OK keeps it, 20 s / 60 s count from now).
+     */
+    public static void onRgiInfoSettingsChanged(boolean defaultViewChanged) {
+        RouteGuidance rg = activeInstance;
+        if (rg != null) rg.applyInfoSettings(defaultViewChanged);
+    }
+
+    private void applyInfoSettings(boolean defaultViewChanged) {
+        int phase;
+        synchronized (presentationLock) {
+            if (!running) return;
+            int defaultPhase = defaultInfoPhase();
+            if (defaultViewChanged) {
+                desiredInfoPhase = defaultPhase;
+                infoPresentationRefreshPending = true;
+            }
+            infoReturnDeadline = 0L;
+            // A pending publication arms its own hold in driveInfoPresentation.
+            long hold = infoHoldMs();
+            if (desiredInfoPhase != defaultPhase && !infoPresentationRefreshPending && hold > 0L)
+                infoReturnDeadline = System.currentTimeMillis() + hold;
+            phase = desiredInfoPhase;
+            presentationWake = true;
+            presentationLock.notifyAll();
+        }
+        Log.i(TAG, "route-info settings: default=" + defaultInfoPhase() + " hold=" + infoHoldMs()
+            + "ms phase=" + phase);
+    }
+
+    /** Phase the route info starts in and returns to: 0 road info, 1 arrival time / time remaining. */
+    static int defaultInfoPhase() {
+        return com.luka.carplay.connectivity.CarPlaySettingsUi.getRgiInfoView()
+            == com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_INFO_VIEW_ARRIVAL ? 1 : 0;
+    }
+
+    /** How long the phase picked with OK stays before the default returns; 0 = until OK is pressed again. */
+    static long infoHoldMs() {
+        switch (com.luka.carplay.connectivity.CarPlaySettingsUi.getRgiInfoHold()) {
+            case com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_INFO_HOLD_LONG: return INFO_HOLD_LONG_MS;
+            case com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_INFO_HOLD_UNTIL_OK: return 0L;
+            default: return INFO_HOLD_SHORT_MS;
+        }
+    }
+
+    /**
+     * Called with the route monitor held. BAP start opens the session in the phase the
+     * worker would publish (the settings default, or an OK pick made while Hidden), before
+     * the first route text, so the other view never flashes and one OK press always switches.
+     */
+    private boolean startBap() {
+        if (bap == null || !bap.onStart()) return false;
+        int phase;
+        synchronized (presentationLock) { phase = desiredInfoPhase; }
+        bap.presetInfoPhase(state, phase);
+        return true;
+    }
+
     private void requestPresentationCheck(String reason) {
         synchronized (presentationLock) {
             if (!running) return;
@@ -666,13 +729,13 @@ public class RouteGuidance implements CarplayBus.Listener {
     }
 
     /**
-     * View is a hard presentation boundary: reset to phase 0 and immediately
+     * View is a hard presentation boundary: reset to the default phase and immediately
      * replay the cached real position/ETA on the serialized worker.
      */
     private void requestViewAreaRefresh(int mode) {
         synchronized (presentationLock) {
             if (!running) return;
-            desiredInfoPhase = 0;
+            desiredInfoPhase = defaultInfoPhase();
             infoReturnDeadline = 0L;
             infoPresentationRefreshPending = true;
             rendererViewportRefreshPending = true;
@@ -711,20 +774,26 @@ public class RouteGuidance implements CarplayBus.Listener {
     /** Called with the route monitor held, before ending its BAP session. */
     private void resetInfoPresentation() {
         synchronized (presentationLock) {
-            desiredInfoPhase = 0;
+            desiredInfoPhase = defaultInfoPhase();
             infoReturnDeadline = 0L;
             infoPresentationRefreshPending = false;
         }
     }
 
-    /** Called with presentationLock held. No polling while road text is selected. */
+    /** Called with presentationLock held. No polling while the default view is selected
+     *  or the OK pick is held until the next OK. */
     private long infoReturnWait(long now) {
-        if (desiredInfoPhase != 1 || infoReturnDeadline == 0L) return -1L;
+        if (desiredInfoPhase == defaultInfoPhase() || infoReturnDeadline == 0L) return -1L;
+        long hold = infoHoldMs();
+        if (hold <= 0L) {
+            infoReturnDeadline = 0L;
+            return -1L;
+        }
         long wait = infoReturnDeadline - now;
-        // HU wall-clock correction must not leave Time selected for hours.
-        if (wait > INFO_TIME_HOLD_MS) {
-            infoReturnDeadline = now + INFO_TIME_HOLD_MS;
-            wait = INFO_TIME_HOLD_MS;
+        // HU wall-clock correction must not leave the OK pick selected for hours.
+        if (wait > hold) {
+            infoReturnDeadline = now + hold;
+            wait = hold;
         }
         return wait > 0L ? wait : 0L;
     }
@@ -790,7 +859,7 @@ public class RouteGuidance implements CarplayBus.Listener {
                     presentationWake = false;
                     long now = System.currentTimeMillis();
                     if (infoReturnWait(now) == 0L) {
-                        desiredInfoPhase = 0;
+                        desiredInfoPhase = defaultInfoPhase();
                         infoReturnDeadline = 0L;
                         infoPresentationRefreshPending = true;
                     }
@@ -838,12 +907,14 @@ public class RouteGuidance implements CarplayBus.Listener {
         if (!running || bap == null || !(rgActive || closedByFarGate)) return true;
         boolean applied = rgActive ? bap.refreshInfoPresentation(state, phase)
                                    : bap.publishInfoOnly(state, phase);
-        if (applied && phase == 1) {
+        if (applied && phase != defaultInfoPhase()) {
             synchronized (presentationLock) {
                 // Arm once after publication. Deltas/recovery retries do not
-                // extend Time; View or a newer OK request supersedes this one.
-                if (desiredInfoPhase == 1 && !infoPresentationRefreshPending && infoReturnDeadline == 0L)
-                    infoReturnDeadline = System.currentTimeMillis() + INFO_TIME_HOLD_MS;
+                // extend the OK pick; View or a newer OK request supersedes this one.
+                long hold = infoHoldMs();
+                if (hold > 0L && desiredInfoPhase == phase && !infoPresentationRefreshPending
+                        && infoReturnDeadline == 0L)
+                    infoReturnDeadline = System.currentTimeMillis() + hold;
             }
         }
         return applied;
@@ -919,7 +990,7 @@ public class RouteGuidance implements CarplayBus.Listener {
         }
 
         if (!rgActive) {
-            rgActive = bap.onStart();
+            rgActive = startBap();
             if (!rgActive) return true;
             com.luka.carplay.core.AltScreenModule.setNavActive(true);
             com.luka.carplay.core.AltScreenModule.setFarHold(false);

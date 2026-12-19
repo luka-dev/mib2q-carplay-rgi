@@ -2006,7 +2006,7 @@ CM_TEXTS = {
     ],
 }
 
-# Slots 1525..1595 in HMIConnectivityEvoHigh (text ids 2501525..2501595),
+# Slots 1525..1604 in HMIConnectivityEvoHigh (text ids 2501525..2501604),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
 # 25: TEXT_WIRELESS_CARPLAY            (2501525)
 # 26: TEXT_WIRELESS_CARPLAY_HINT       (2501526)
@@ -2079,6 +2079,15 @@ CM_TEXTS = {
 # 93: TEXT_ALT_SCALE_BALANCED          (2501593)
 # 94: TEXT_ALT_SCALE_COMPACT           (2501594)
 # 95: TEXT_ALT_SCALE_HINT              (2501595)
+# 96: TEXT_RGI_INFO_VIEW               (2501596)
+# 97: TEXT_RGI_INFO_VIEW_ROAD          (2501597)
+# 98: TEXT_RGI_INFO_VIEW_ARRIVAL       (2501598)
+# 99: TEXT_RGI_INFO_VIEW_HINT          (2501599)
+# 100: TEXT_RGI_INFO_HOLD              (2501600)
+# 101: TEXT_RGI_INFO_HOLD_SHORT        (2501601)
+# 102: TEXT_RGI_INFO_HOLD_LONG         (2501602)
+# 103: TEXT_RGI_INFO_HOLD_UNTIL_OK     (2501603)
+# 104: TEXT_RGI_INFO_HOLD_HINT         (2501604)
 # Every language of CM_TEXTS has its own list here: a language missing from this table used to
 # show these rows in English beside its translated ones (#126).
 CM_TEXTS_EXTRA = {
@@ -2154,6 +2163,15 @@ CM_TEXTS_EXTRA = {
         "Medium (1792x672)",
         "Compact (1920x720)",
         "Show more of the map in the cluster (next reconnect)",
+        "Default Route Info",
+        "Road Info",
+        "Arrival Time",
+        "What the cluster shows during guidance; press OK on the left steering-wheel roller to switch",
+        "Route Info Auto-Return",
+        "20 s",
+        "60 s",
+        "Until OK",
+        "How long the view picked with OK stays before the default returns",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -2227,6 +2245,15 @@ CM_TEXTS_EXTRA = {
         "Mittel (1792x672)",
         "Kompakt (1920x720)",
         "Mehr Karte im Kombiinstrument anzeigen (neu verbinden)",
+        "Standard-Routeninfo",
+        "Stra\u00dfeninfo",
+        "Ankunftszeit",
+        "Was das Kombiinstrument bei der Zielf\u00fchrung zeigt; OK an der linken Lenkradwalze schaltet um",
+        "Routeninfo-R\u00fcckkehr",
+        "20 s",
+        "60 s",
+        "Bis OK",
+        "Wie lange die mit OK gew\u00e4hlte Ansicht bleibt, bevor die Standardansicht zur\u00fcckkehrt",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -2300,6 +2327,15 @@ CM_TEXTS_EXTRA = {
         "\u0421\u0440\u0435\u0434\u043d\u0438\u0439 (1792x672)",
         "\u041a\u043e\u043c\u043f\u0430\u043a\u0442\u043d\u044b\u0439 (1920x720)",
         "\u0411\u043e\u043b\u044c\u0448\u0435 \u043a\u0430\u0440\u0442\u044b \u043d\u0430 \u043f\u0440\u0438\u0431\u043e\u0440\u043d\u043e\u0439 \u043f\u0430\u043d\u0435\u043b\u0438 (\u043f\u0435\u0440\u0435\u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435)",
+        "\u0418\u043d\u0444\u043e \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0430 \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e",
+        "\u0418\u043d\u0444\u043e \u043e \u0434\u043e\u0440\u043e\u0433\u0435",
+        "\u0412\u0440\u0435\u043c\u044f \u043f\u0440\u0438\u0431\u044b\u0442\u0438\u044f",
+        "\u0427\u0442\u043e \u043f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u043f\u0440\u0438\u0431\u043e\u0440\u043d\u0430\u044f \u043f\u0430\u043d\u0435\u043b\u044c \u043f\u0440\u0438 \u0432\u0435\u0434\u0435\u043d\u0438\u0438; OK \u043d\u0430 \u043b\u0435\u0432\u043e\u043c \u043a\u043e\u043b\u0451\u0441\u0438\u043a\u0435 \u0440\u0443\u043b\u044f \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0430\u0435\u0442",
+        "\u0412\u043e\u0437\u0432\u0440\u0430\u0442 \u0438\u043d\u0444\u043e \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0430",
+        "20 \u0441",
+        "60 \u0441",
+        "\u0414\u043e \u043d\u0430\u0436\u0430\u0442\u0438\u044f OK",
+        "\u0421\u043a\u043e\u043b\u044c\u043a\u043e \u0434\u0435\u0440\u0436\u0438\u0442\u0441\u044f \u0432\u0438\u0434, \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u044b\u0439 \u043a\u043d\u043e\u043f\u043a\u043e\u0439 OK, \u0434\u043e \u0432\u043e\u0437\u0432\u0440\u0430\u0442\u0430 \u043a \u0432\u0438\u0434\u0443 \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -2373,6 +2409,15 @@ CM_TEXTS_EXTRA = {
         "\u0421\u0435\u0440\u0435\u0434\u043d\u0456\u0439 (1792x672)",
         "\u041a\u043e\u043c\u043f\u0430\u043a\u0442\u043d\u0438\u0439 (1920x720)",
         "\u0411\u0456\u043b\u044c\u0448\u0435 \u043a\u0430\u0440\u0442\u0438 \u043d\u0430 \u043f\u0430\u043d\u0435\u043b\u0456 \u043f\u0440\u0438\u043b\u0430\u0434\u0456\u0432 (\u043f\u0435\u0440\u0435\u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043d\u044f)",
+        "\u0406\u043d\u0444\u043e \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0443 \u0437\u0430 \u0437\u0430\u043c\u043e\u0432\u0447\u0443\u0432\u0430\u043d\u043d\u044f\u043c",
+        "\u0406\u043d\u0444\u043e \u043f\u0440\u043e \u0434\u043e\u0440\u043e\u0433\u0443",
+        "\u0427\u0430\u0441 \u043f\u0440\u0438\u0431\u0443\u0442\u0442\u044f",
+        "\u0429\u043e \u043f\u043e\u043a\u0430\u0437\u0443\u0454 \u043f\u0430\u043d\u0435\u043b\u044c \u043f\u0440\u0438\u043b\u0430\u0434\u0456\u0432 \u043f\u0456\u0434 \u0447\u0430\u0441 \u0432\u0435\u0434\u0435\u043d\u043d\u044f; OK \u043d\u0430 \u043b\u0456\u0432\u043e\u043c\u0443 \u043a\u043e\u043b\u0456\u0449\u0430\u0442\u043a\u0443 \u043a\u0435\u0440\u043c\u0430 \u043f\u0435\u0440\u0435\u043c\u0438\u043a\u0430\u0454",
+        "\u041f\u043e\u0432\u0435\u0440\u043d\u0435\u043d\u043d\u044f \u0456\u043d\u0444\u043e \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0443",
+        "20 \u0441",
+        "60 \u0441",
+        "\u0414\u043e \u043d\u0430\u0442\u0438\u0441\u043a\u0430\u043d\u043d\u044f OK",
+        "\u0421\u043a\u0456\u043b\u044c\u043a\u0438 \u0442\u0440\u0438\u043c\u0430\u0454\u0442\u044c\u0441\u044f \u0432\u0438\u0433\u043b\u044f\u0434, \u0432\u0438\u0431\u0440\u0430\u043d\u0438\u0439 \u043a\u043d\u043e\u043f\u043a\u043e\u044e OK, \u0434\u043e \u043f\u043e\u0432\u0435\u0440\u043d\u0435\u043d\u043d\u044f \u0432\u0438\u0433\u043b\u044f\u0434\u0443 \u0437\u0430 \u0437\u0430\u043c\u043e\u0432\u0447\u0443\u0432\u0430\u043d\u043d\u044f\u043c",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -2446,6 +2491,15 @@ CM_TEXTS_EXTRA = {
         "\u0645\u062a\u0648\u0633\u0637 (1792x672)",
         "\u0645\u062f\u0645\u062c (1920x720)",
         "\u0639\u0631\u0636 \u0645\u0633\u0627\u062d\u0629 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0627\u0644\u062e\u0631\u064a\u0637\u0629 \u0628\u0627\u0644\u0639\u062f\u0627\u062f\u0627\u062a (\u0639\u0646\u062f \u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u0627\u062a\u0635\u0627\u0644)",
+        "\u0645\u0639\u0644\u0648\u0645\u0627\u062a \u0627\u0644\u0645\u0633\u0627\u0631 \u0627\u0644\u0627\u0641\u062a\u0631\u0627\u0636\u064a\u0629",
+        "\u0645\u0639\u0644\u0648\u0645\u0627\u062a \u0627\u0644\u0637\u0631\u064a\u0642",
+        "\u0648\u0642\u062a \u0627\u0644\u0648\u0635\u0648\u0644",
+        "\u0645\u0627 \u062a\u0639\u0631\u0636\u0647 \u0644\u0648\u062d\u0629 \u0627\u0644\u0639\u062f\u0627\u062f\u0627\u062a \u0623\u062b\u0646\u0627\u0621 \u0627\u0644\u0625\u0631\u0634\u0627\u062f\u061b \u0627\u0636\u063a\u0637 OK \u0639\u0644\u0649 \u0627\u0644\u0628\u0643\u0631\u0629 \u0627\u0644\u064a\u0633\u0631\u0649 \u0641\u064a \u0627\u0644\u0645\u0642\u0648\u062f \u0644\u0644\u062a\u0628\u062f\u064a\u0644",
+        "\u0627\u0644\u0639\u0648\u062f\u0629 \u0627\u0644\u062a\u0644\u0642\u0627\u0626\u064a\u0629 \u0644\u0645\u0639\u0644\u0648\u0645\u0627\u062a \u0627\u0644\u0645\u0633\u0627\u0631",
+        "20 \u062b",
+        "60 \u062b",
+        "\u062d\u062a\u0649 \u0627\u0644\u0636\u063a\u0637 \u0639\u0644\u0649 OK",
+        "\u0645\u062f\u0629 \u0628\u0642\u0627\u0621 \u0627\u0644\u0639\u0631\u0636 \u0627\u0644\u0645\u062e\u062a\u0627\u0631 \u0628\u0632\u0631 OK \u0642\u0628\u0644 \u0627\u0644\u0639\u0648\u062f\u0629 \u0625\u0644\u0649 \u0627\u0644\u0639\u0631\u0636 \u0627\u0644\u0627\u0641\u062a\u0631\u0627\u0636\u064a",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -2519,6 +2573,15 @@ CM_TEXTS_EXTRA = {
         "St\u0159edn\u00ed (1792x672)",
         "Kompaktn\u00ed (1920x720)",
         "Zobrazit v\u00edce mapy na p\u0159\u00edstroj\u00edch (p\u0159\u00ed\u0161t\u00ed p\u0159ipojen\u00ed)",
+        "V\u00fdchoz\u00ed info o trase",
+        "Info o silnici",
+        "\u010cas p\u0159\u00edjezdu",
+        "Co p\u0159\u00edstrojov\u00fd panel zobrazuje p\u0159i nav\u00e1d\u011bn\u00ed; p\u0159epnete tla\u010d\u00edtkem OK na lev\u00e9m v\u00e1le\u010dku volantu",
+        "N\u00e1vrat info o trase",
+        "20 s",
+        "60 s",
+        "Do stisku OK",
+        "Jak dlouho z\u016fstane zobrazen\u00ed zvolen\u00e9 tla\u010d\u00edtkem OK, ne\u017e se vr\u00e1t\u00ed v\u00fdchoz\u00ed",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2592,6 +2655,15 @@ CM_TEXTS_EXTRA = {
         "Mellem (1792x672)",
         "Kompakt (1920x720)",
         "Vis mere af kortet i kombiinstrumentet (n\u00e6ste tilslutning)",
+        "Standard ruteinfo",
+        "Vejinfo",
+        "Ankomsttid",
+        "Hvad instrumentpanelet viser under vejledning; tryk OK p\u00e5 venstre rullehjul p\u00e5 rattet for at skifte",
+        "Automatisk retur af ruteinfo",
+        "20 s",
+        "60 s",
+        "Indtil OK",
+        "Hvor l\u00e6nge visningen valgt med OK bliver, f\u00f8r standardvisningen vender tilbage",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -2665,6 +2737,15 @@ CM_TEXTS_EXTRA = {
         "\u039c\u03b5\u03c3\u03b1\u03af\u03b1 (1792x672)",
         "\u03a3\u03c5\u03bc\u03c0\u03b1\u03b3\u03ae\u03c2 (1920x720)",
         "\u03a0\u03b5\u03c1\u03b9\u03c3\u03c3\u03cc\u03c4\u03b5\u03c1\u03bf\u03c2 \u03c7\u03ac\u03c1\u03c4\u03b7\u03c2 \u03c3\u03c4\u03bf\u03bd \u03c0\u03af\u03bd\u03b1\u03ba\u03b1 \u03bf\u03c1\u03b3\u03ac\u03bd\u03c9\u03bd (\u03b5\u03c0\u03cc\u03bc\u03b5\u03bd\u03b7 \u03c3\u03cd\u03bd\u03b4\u03b5\u03c3\u03b7)",
+        "\u03a0\u03c1\u03bf\u03b5\u03c0\u03b9\u03bb\u03b5\u03b3\u03bc\u03ad\u03bd\u03b5\u03c2 \u03c0\u03bb\u03b7\u03c1\u03bf\u03c6\u03bf\u03c1\u03af\u03b5\u03c2 \u03b4\u03b9\u03b1\u03b4\u03c1\u03bf\u03bc\u03ae\u03c2",
+        "\u03a0\u03bb\u03b7\u03c1\u03bf\u03c6\u03bf\u03c1\u03af\u03b5\u03c2 \u03b4\u03c1\u03cc\u03bc\u03bf\u03c5",
+        "\u038f\u03c1\u03b1 \u03ac\u03c6\u03b9\u03be\u03b7\u03c2",
+        "\u03a4\u03b9 \u03b4\u03b5\u03af\u03c7\u03bd\u03b5\u03b9 \u03bf \u03c0\u03af\u03bd\u03b1\u03ba\u03b1\u03c2 \u03bf\u03c1\u03b3\u03ac\u03bd\u03c9\u03bd \u03ba\u03b1\u03c4\u03ac \u03c4\u03b7\u03bd \u03ba\u03b1\u03b8\u03bf\u03b4\u03ae\u03b3\u03b7\u03c3\u03b7\u00b7 \u03c0\u03b1\u03c4\u03ae\u03c3\u03c4\u03b5 OK \u03c3\u03c4\u03bf\u03bd \u03b1\u03c1\u03b9\u03c3\u03c4\u03b5\u03c1\u03cc \u03c4\u03c1\u03bf\u03c7\u03cc \u03c4\u03bf\u03c5 \u03c4\u03b9\u03bc\u03bf\u03bd\u03b9\u03bf\u03cd \u03b3\u03b9\u03b1 \u03b5\u03bd\u03b1\u03bb\u03bb\u03b1\u03b3\u03ae",
+        "\u0391\u03c5\u03c4\u03cc\u03bc\u03b1\u03c4\u03b7 \u03b5\u03c0\u03b1\u03bd\u03b1\u03c6\u03bf\u03c1\u03ac \u03c0\u03bb\u03b7\u03c1\u03bf\u03c6\u03bf\u03c1\u03b9\u03ce\u03bd",
+        "20 \u03b4",
+        "60 \u03b4",
+        "\u0388\u03c9\u03c2 \u03c4\u03bf OK",
+        "\u03a0\u03cc\u03c3\u03bf \u03c0\u03b1\u03c1\u03b1\u03bc\u03ad\u03bd\u03b5\u03b9 \u03b7 \u03c0\u03c1\u03bf\u03b2\u03bf\u03bb\u03ae \u03c0\u03bf\u03c5 \u03b5\u03c0\u03b9\u03bb\u03ad\u03c7\u03b8\u03b7\u03ba\u03b5 \u03bc\u03b5 OK \u03c0\u03c1\u03b9\u03bd \u03b5\u03c0\u03b1\u03bd\u03ad\u03bb\u03b8\u03b5\u03b9 \u03b7 \u03c0\u03c1\u03bf\u03b5\u03c0\u03b9\u03bb\u03bf\u03b3\u03ae",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -2738,6 +2819,15 @@ CM_TEXTS_EXTRA = {
         "Media (1792x672)",
         "Compacta (1920x720)",
         "Mostrar m\u00e1s mapa en el cuadro (pr\u00f3xima conexi\u00f3n)",
+        "Info de ruta predeterminada",
+        "Info de la v\u00eda",
+        "Hora de llegada",
+        "Qu\u00e9 muestra el cuadro durante la gu\u00eda; pulsa OK en la ruleta izquierda del volante para cambiar",
+        "Retorno de info de ruta",
+        "20 s",
+        "60 s",
+        "Hasta pulsar OK",
+        "Cu\u00e1nto se mantiene la vista elegida con OK antes de volver a la predeterminada",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -2811,6 +2901,15 @@ CM_TEXTS_EXTRA = {
         "Keskitaso (1792x672)",
         "Tiivis (1920x720)",
         "N\u00e4yt\u00e4 enemm\u00e4n karttaa mittaristossa (uudelleenyhdistys)",
+        "Oletusreittitieto",
+        "Tietieto",
+        "Saapumisaika",
+        "Mit\u00e4 mittaristo n\u00e4ytt\u00e4\u00e4 opastuksen aikana; vaihda painamalla OK ohjauspy\u00f6r\u00e4n vasemmasta rullasta",
+        "Reittitiedon paluu",
+        "20 s",
+        "60 s",
+        "OK-painallukseen asti",
+        "Kuinka kauan OK-painikkeella valittu n\u00e4kym\u00e4 pysyy ennen oletusn\u00e4kym\u00e4\u00e4n paluuta",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -2884,6 +2983,15 @@ CM_TEXTS_EXTRA = {
         "Moyenne (1792x672)",
         "Compacte (1920x720)",
         "Afficher plus de carte sur le combin\u00e9 (reconnexion)",
+        "Info itin\u00e9raire par d\u00e9faut",
+        "Info route",
+        "Heure d\u2019arriv\u00e9e",
+        "Ce qu\u2019affiche le combin\u00e9 pendant le guidage ; appuyez sur OK de la molette gauche du volant pour basculer",
+        "Retour auto de l\u2019info itin\u00e9raire",
+        "20 s",
+        "60 s",
+        "Jusqu\u2019\u00e0 OK",
+        "Dur\u00e9e d\u2019affichage de la vue choisie avec OK avant le retour \u00e0 la vue par d\u00e9faut",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -2957,6 +3065,15 @@ CM_TEXTS_EXTRA = {
         "K\u00f6zepes (1792x672)",
         "Kompakt (1920x720)",
         "T\u00f6bb t\u00e9rk\u00e9p a m\u0171szerfalon (\u00fajracsatlakoz\u00e1s)",
+        "Alap\u00e9rtelmezett \u00fatvonalinf\u00f3",
+        "\u00datinf\u00f3",
+        "\u00c9rkez\u00e9si id\u0151",
+        "Mit mutat a m\u0171szerfal \u00fatvonalvezet\u00e9s k\u00f6zben; v\u00e1lt\u00e1s a korm\u00e1ny bal g\u00f6rg\u0151j\u00e9n l\u00e9v\u0151 OK gombbal",
+        "\u00datvonalinf\u00f3 vissza\u00e1ll\u00e1sa",
+        "20 mp",
+        "60 mp",
+        "OK megnyom\u00e1s\u00e1ig",
+        "Mennyi ideig marad az OK gombbal v\u00e1lasztott n\u00e9zet, miel\u0151tt vissza\u00e1ll az alap\u00e9rtelmezett",
     ],
     "it": [
         "CarPlay wireless",
@@ -3030,6 +3147,15 @@ CM_TEXTS_EXTRA = {
         "Media (1792x672)",
         "Compatta (1920x720)",
         "Mostra pi\u00f9 mappa sul cruscotto (riconnessione)",
+        "Info percorso predefinita",
+        "Info strada",
+        "Orario di arrivo",
+        "Cosa mostra il quadro strumenti durante la guida; premi OK sulla rotella sinistra del volante per cambiare",
+        "Ritorno info percorso",
+        "20 s",
+        "60 s",
+        "Fino a OK",
+        "Quanto resta la vista scelta con OK prima di tornare a quella predefinita",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -3103,6 +3229,15 @@ CM_TEXTS_EXTRA = {
         "\u4e2d (1792x672)",
         "\u30b3\u30f3\u30d1\u30af\u30c8 (1920x720)",
         "\u30e1\u30fc\u30bf\u30fc\u5730\u56f3\u306e\u8868\u793a\u7bc4\u56f2\u3092\u5e83\u3052\u308b\uff08\u6b21\u56de\u518d\u63a5\u7d9a\u6642\uff09",
+        "\u30eb\u30fc\u30c8\u60c5\u5831\u306e\u521d\u671f\u8868\u793a",
+        "\u9053\u8def\u60c5\u5831",
+        "\u5230\u7740\u6642\u523b",
+        "\u6848\u5185\u4e2d\u306b\u30e1\u30fc\u30bf\u30fc\u306b\u8868\u793a\u3059\u308b\u5185\u5bb9\u3002\u30b9\u30c6\u30a2\u30ea\u30f3\u30b0\u5de6\u30ed\u30fc\u30e9\u30fc\u306eOK\u3067\u5207\u66ff",
+        "\u30eb\u30fc\u30c8\u60c5\u5831\u306e\u81ea\u52d5\u5fa9\u5e30",
+        "20\u79d2",
+        "60\u79d2",
+        "OK\u3092\u62bc\u3059\u307e\u3067",
+        "OK\u3067\u9078\u3093\u3060\u8868\u793a\u304c\u521d\u671f\u8868\u793a\u306b\u623b\u308b\u307e\u3067\u306e\u6642\u9593",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -3176,6 +3311,15 @@ CM_TEXTS_EXTRA = {
         "Sederhana (1792x672)",
         "Padat (1920x720)",
         "Papar lebih peta pada kluster (sambung semula)",
+        "Maklumat Laluan Lalai",
+        "Maklumat Jalan",
+        "Masa Ketibaan",
+        "Apa yang dipaparkan kluster semasa panduan; tekan OK pada roda kiri stereng untuk bertukar",
+        "Kembali Auto Maklumat Laluan",
+        "20 s",
+        "60 s",
+        "Hingga OK",
+        "Berapa lama paparan yang dipilih dengan OK kekal sebelum kembali ke lalai",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -3249,6 +3393,15 @@ CM_TEXTS_EXTRA = {
         "Middels (1792x672)",
         "Kompakt (1920x720)",
         "Vis mer av kartet i kombiinstrumentet (neste tilkobling)",
+        "Standard ruteinfo",
+        "Veiinfo",
+        "Ankomsttid",
+        "Hva instrumentpanelet viser under veiledning; trykk OK p\u00e5 venstre rullehjul p\u00e5 rattet for \u00e5 bytte",
+        "Automatisk retur av ruteinfo",
+        "20 s",
+        "60 s",
+        "Til OK",
+        "Hvor lenge visningen valgt med OK blir st\u00e5ende f\u00f8r standardvisningen kommer tilbake",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -3322,6 +3475,15 @@ CM_TEXTS_EXTRA = {
         "Gemiddeld (1792x672)",
         "Compact (1920x720)",
         "Toon meer kaart op het instrumentenpaneel (herverbinden)",
+        "Standaard route-info",
+        "Weginfo",
+        "Aankomsttijd",
+        "Wat het instrumentenpaneel toont tijdens begeleiding; druk op OK op het linker stuurwieltje om te wisselen",
+        "Automatisch terug route-info",
+        "20 s",
+        "60 s",
+        "Tot OK",
+        "Hoe lang de met OK gekozen weergave blijft voordat de standaard terugkeert",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -3395,6 +3557,15 @@ CM_TEXTS_EXTRA = {
         "\u015arednia (1792x672)",
         "Kompakt (1920x720)",
         "Poka\u017c wi\u0119cej mapy na zegarach (ponowne po\u0142\u0105czenie)",
+        "Domy\u015blne info o trasie",
+        "Info o drodze",
+        "Czas przyjazdu",
+        "Co pokazuje zestaw wska\u017anik\u00f3w podczas prowadzenia; prze\u0142\u0105cz przyciskiem OK na lewym pokr\u0119tle kierownicy",
+        "Powr\u00f3t info o trasie",
+        "20 s",
+        "60 s",
+        "Do naci\u015bni\u0119cia OK",
+        "Jak d\u0142ugo widok wybrany przyciskiem OK pozostaje przed powrotem do domy\u015blnego",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -3468,6 +3639,15 @@ CM_TEXTS_EXTRA = {
         "M\u00e9dia (1792x672)",
         "Compacta (1920x720)",
         "Mostrar mais mapa no painel (pr\u00f3xima liga\u00e7\u00e3o)",
+        "Info de rota padr\u00e3o",
+        "Info da via",
+        "Hora de chegada",
+        "O que o painel de instrumentos mostra durante a orienta\u00e7\u00e3o; prima OK no rolo esquerdo do volante para alternar",
+        "Retorno da info de rota",
+        "20 s",
+        "60 s",
+        "At\u00e9 premir OK",
+        "Quanto tempo a vista escolhida com OK permanece antes de voltar \u00e0 padr\u00e3o",
     ],
     "ro": [
         "CarPlay wireless",
@@ -3541,6 +3721,15 @@ CM_TEXTS_EXTRA = {
         "Medie (1792x672)",
         "Compact\u0103 (1920x720)",
         "Afi\u0219eaz\u0103 mai mult\u0103 hart\u0103 pe bord (reconectare)",
+        "Info traseu implicite",
+        "Info drum",
+        "Ora sosirii",
+        "Ce afi\u0219eaz\u0103 bordul \u00een timpul ghid\u0103rii; ap\u0103sa\u021bi OK pe roti\u021ba st\u00e2ng\u0103 a volanului pentru a comuta",
+        "Revenire info traseu",
+        "20 s",
+        "60 s",
+        "P\u00e2n\u0103 la OK",
+        "C\u00e2t timp r\u0103m\u00e2ne vizualizarea aleas\u0103 cu OK \u00eenainte de revenirea la cea implicit\u0103",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -3614,6 +3803,15 @@ CM_TEXTS_EXTRA = {
         "Srednje (1792x672)",
         "Kompaktno (1920x720)",
         "Prika\u017ei ve\u010d zemljevida na merilnikih (ponovna povezava)",
+        "Privzete informacije o poti",
+        "Info o cesti",
+        "\u010cas prihoda",
+        "Kaj prikazuje armaturna plo\u0161\u010da med vodenjem; preklopite z OK na levem kolescu volana",
+        "Samodejna vrnitev informacij",
+        "20 s",
+        "60 s",
+        "Do pritiska OK",
+        "Kako dolgo ostane pogled, izbran z OK, preden se vrne privzeti",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -3687,6 +3885,15 @@ CM_TEXTS_EXTRA = {
         "Medium (1792x672)",
         "Kompakt (1920x720)",
         "Visa mer av kartan i kombiinstrumentet (n\u00e4sta anslutning)",
+        "Standard ruttinfo",
+        "V\u00e4ginfo",
+        "Ankomsttid",
+        "Vad instrumentpanelen visar under v\u00e4gledning; tryck OK p\u00e5 v\u00e4nster rullhjul p\u00e5 ratten f\u00f6r att v\u00e4xla",
+        "Automatisk \u00e5terg\u00e5ng f\u00f6r ruttinfo",
+        "20 s",
+        "60 s",
+        "Tills OK",
+        "Hur l\u00e4nge vyn som valts med OK visas innan standardvyn \u00e5terkommer",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -3760,6 +3967,15 @@ CM_TEXTS_EXTRA = {
         "Orta (1792x672)",
         "Kompakt (1920x720)",
         "G\u00f6stergede daha geni\u015f harita g\u00f6ster (sonraki ba\u011flant\u0131)",
+        "Varsay\u0131lan Rota Bilgisi",
+        "Yol Bilgisi",
+        "Var\u0131\u015f Saati",
+        "Rehberlik s\u0131ras\u0131nda g\u00f6sterge panelinde g\u00f6sterilen bilgi; de\u011fi\u015ftirmek i\u00e7in direksiyonun sol makaras\u0131ndaki OK'a bas\u0131n",
+        "Rota Bilgisi Otomatik D\u00f6n\u00fc\u015f",
+        "20 sn",
+        "60 sn",
+        "OK'a bas\u0131lana kadar",
+        "OK ile se\u00e7ilen g\u00f6r\u00fcn\u00fcm\u00fcn varsay\u0131lana d\u00f6nmeden \u00f6nce ne kadar kalaca\u011f\u0131",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -3833,6 +4049,15 @@ CM_TEXTS_EXTRA = {
         "\u9002\u4e2d (1792x672)",
         "\u7d27\u51d1 (1920x720)",
         "\u5728\u4eea\u8868\u663e\u793a\u66f4\u5927\u8303\u56f4\u5730\u56fe\uff08\u4e0b\u6b21\u91cd\u8fde\u751f\u6548\uff09",
+        "\u9ed8\u8ba4\u8def\u7ebf\u4fe1\u606f",
+        "\u9053\u8def\u4fe1\u606f",
+        "\u5230\u8fbe\u65f6\u95f4",
+        "\u5bfc\u822a\u65f6\u4eea\u8868\u663e\u793a\u7684\u5185\u5bb9\uff1b\u6309\u65b9\u5411\u76d8\u5de6\u4fa7\u6eda\u8f6e\u7684 OK \u5207\u6362",
+        "\u8def\u7ebf\u4fe1\u606f\u81ea\u52a8\u8fd4\u56de",
+        "20 \u79d2",
+        "60 \u79d2",
+        "\u76f4\u5230\u6309 OK",
+        "\u6309 OK \u9009\u62e9\u7684\u663e\u793a\u4fdd\u6301\u591a\u4e45\u540e\u8fd4\u56de\u9ed8\u8ba4\u663e\u793a",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -3906,12 +4131,27 @@ CM_TEXTS_EXTRA = {
         "\u9069\u4e2d (1792x672)",
         "\u7dca\u6e4a (1920x720)",
         "\u5728\u5100\u9336\u986f\u793a\u66f4\u5927\u7bc4\u570d\u5730\u5716\uff08\u4e0b\u6b21\u91cd\u9023\u751f\u6548\uff09",
+        "\u9810\u8a2d\u8def\u7dda\u8cc7\u8a0a",
+        "\u9053\u8def\u8cc7\u8a0a",
+        "\u5230\u9054\u6642\u9593",
+        "\u5c0e\u822a\u6642\u5100\u9336\u986f\u793a\u7684\u5167\u5bb9\uff1b\u6309\u8eda\u76e4\u5de6\u5074\u6efe\u8f2a\u7684 OK \u5207\u63db",
+        "\u8def\u7dda\u8cc7\u8a0a\u81ea\u52d5\u8fd4\u56de",
+        "20 \u79d2",
+        "60 \u79d2",
+        "\u76f4\u81f3\u6309 OK",
+        "\u6309 OK \u9078\u64c7\u7684\u986f\u793a\u4fdd\u6301\u591a\u4e45\u5f8c\u8fd4\u56de\u9810\u8a2d\u986f\u793a",
     ],
 }
 
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())
 SOUND_PROC_HEAD_LABELS = tuple(v[0] for v in SOUND_PROC_TEXTS.values())
 SOUND_PROC_OUR_TEXTS = set(t for vals in SOUND_PROC_TEXTS.values() for t in vals)
+# Connectivity slots 96.. (1596..) joined our block after installs that ended at slot 1595.
+# Such an install of ours left them absent, so a text there that is not one of ours belongs
+# to someone else: that locale is skipped, as for the Tone slots above.
+CM_ADDED_SLOT = 96
+CM_ADDED_OUR_TEXTS = set(t for vals in CM_TEXTS_EXTRA.values()
+                         for t in vals[CM_ADDED_SLOT - len(CM_TEXTS["en"]):])
 
 def _lang(table, loc):
     if loc in table:
@@ -3972,6 +4212,9 @@ def _tone_added_foreign(have):
             bad.append(t)
     return bad
 
+def _cm_added_foreign(have):
+    return [t for t in have[CM_ADDED_SLOT:] if t and t not in CM_ADDED_OUR_TEXTS]
+
 def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None, trim_max=None):
     m = meta[n][0]
     strs, flags = ldzip.d_unpack(ldzip.inflate(raw[n]) if m == 8 else raw[n])
@@ -4017,7 +4260,8 @@ def patch(zp):
             if gc: gc.collect()
         elif n.startswith(pre_cm) and n.endswith(".data"):
             loc = n[len(pre_cm):-len(".data")]
-            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw)
+            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw,
+                                  _cm_added_foreign)
             added += a; present += p; taken += t
             if gc: gc.collect()
     if added + present + taken == 0:
