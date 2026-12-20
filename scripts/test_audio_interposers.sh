@@ -20,6 +20,7 @@ fi
     hook/audio/apap_crypto.c hook/audio/aac_bridge.c hook/framework/iap2_protocol.c \
     -lpthread -lm -o "$audio_test_dir/audio_interposers"
 "$audio_test_dir/audio_interposers" mic-gain
+"$audio_test_dir/audio_interposers" stop-quarantine
 "$audio_test_dir/audio_interposers" sad-512
 "$audio_test_dir/audio_interposers" audio-cfg-trims
 "$audio_test_dir/audio_interposers" scene-lookahead

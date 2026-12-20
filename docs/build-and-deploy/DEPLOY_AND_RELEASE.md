@@ -52,11 +52,21 @@ To install, run the M.I.B. custom-script entry with CarPlay disconnected. Its na
 
 Until 2026-09-24 the package shipped only `custom.sh`, so on a release-zip M.I.B. the entry printed "Nothing to do!" and nothing was installed. The package now also ships `mod/command.sh`, a three-line forwarder to `custom.sh` (a symlink is impossible: the SD card is FAT). The M.I.B. launcher also sources `/mod/command.sh` while it installs M.I.B. itself (`apps/launcher:114-117`); `$0` is then the launcher, so the forwarder does nothing. The install and uninstall folders carry the forwarder.
 
-The installer runs on MMX, remounts the target filesystems, checks the payload list and firmware, then activates files by rename. It removes conflicting NavActiveIgnore jars, applies the stock component patches, records the audio capabilities and configures the SI child, NCM, firewall, DIO and language resources. A fresh wireless installation also requests a pairing reset by default. [Installer](../../install_MoreIncredibleBash/mod/custom.sh)
+The installer runs on MMX, remounts the target filesystems, checks the payload list and firmware, then activates files by rename. It removes conflicting NavActiveIgnore jars, applies the stock component patches, records the audio capabilities and configures the SI child, NCM, firewall, DIO and language resources. A fresh wireless installation also requests clearing saved CarPlay and Bluetooth pairings by default, and both fresh installs and upgrades request enabling MMI Wi-Fi hotspot SSID visibility. [Installer](../../install_MoreIncredibleBash/mod/custom.sh)
 
 After a successful install the script flushes persistence and waits 20 seconds by default. On QNX it then requests a clean IOC reboot. When automatic reboot is disabled or the IOC command is unavailable or fails, the console asks for a clean manual restart.
 
-Watch the install output for `dio_manager.json route-guidance and telephony IDs registered` (or `already registered`). A `WARN dio_manager.json …` line means the file had an unexpected layout and was left as-is; then do the [manual step](#-route-guidance-message-ids-in-dio_managerjson) before the reboot, or route guidance (maneuvers, lanes, the cluster turn card) never arrives.
+#### Wi-Fi defaults
+
+Every wireless install and upgrade sets the MMI hotspot to **channel 1** and **15 dBm**. No card configuration file is required. Wired-only installs skip this step. The installer reads both ConMan integers (partition `0x3F57B91D`, keys `3` and `4`) and records the old and new settings in the install log. It writes only changed values with the native persistence writer and verifies each readback. If the tools or original values are unavailable, the installer warns and skips both writes. If a write fails or the readback differs, it attempts to restore the original values and reports the failure.
+
+After a channel change, Wireless CarPlay waits for the new hotspot configuration before advertising the channel. Check `Channel` and `TxPowerLevel` in the logging package's `uaputl_cfg_redacted.txt` after reboot. The wireless startup script also requests 15 dBm when the access point resets. The radio may limit the applied power. Check the driver readback in `carplay_wireless.log`.
+
+The saved hotspot settings survive uninstall. To restore your previous values after uninstalling, use **M.I.B. → Network configuration → WLAN channel**, save and reboot.
+
+#### Checking the installation
+
+Watch the install output for `dio_manager.json: all hook message IDs registered` (or `dio_manager.json IDs already registered`). A `WARN dio_manager.json …` layout-mismatch line means the file had an unexpected layout, was left as-is, and stops the installer before language patching and wireless preparation; fix the file using the [manual step](#-route-guidance-message-ids-in-dio_managerjson) (or re-run once aligned), or route guidance, telephony, AppLinks, and Destination Sharing will not work.
 
 To check an install on the unit (the mod only becomes active after a reboot):
 
@@ -70,6 +80,8 @@ grep -c '"0x4171"' /mnt/system/etc/eso/production/dio_manager.json
 Both counts must be 1. The unit's `grep` has no working `-o`, so check a representative ID from each set. The full list is in the table below.
 
 On a car with the LTE modem the live profile is `pf.ecm0.conf`, not `pf.conf`.
+
+**Uninstall before updating MMI firmware.** The installer saves the E2P firmware train in `/mnt/app/root/.carplay-stock-train` before changing the payload. Both cards stop if a recorded train differs or cannot be read. They also compare the current Bluetooth stack, smartphone integrator and Wi-Fi driver with their backups, including on older installations without a train record. The older format cannot prove the original train. If the check fails, preserve the backups for recovery and verify the installed firmware. A second run does not override this check.
 
 To uninstall, extract `uninstall_<stamp>.zip`, copy its `mod/` folder onto the card root, and run the same menu entry. The uninstaller moves each critical file’s adjacent `*.carplay-stock` backup back into place, including the Wi-Fi driver, then restores any remaining backups. If a critical restore fails, it preserves runtime files for a retry. [Uninstaller](../../uninstall_MoreIncredibleBash/mod/custom.sh)
 
@@ -128,6 +140,8 @@ Stock MU1316 P5087 lists none of them (checked against the firmware copy of `dio
 | `MessagesReceivedFromDevice` | `0xA100`, `0xA102` | Start/StopVehicleStatusUpdates |
 | `MessagesSentByAccessory` | `0xAD00`, `0xAD02`, `0xAD03` | AppLinks discovery (`StartAppLinks`, `StopAppLinks`, `RequestAppLinkIcon`) |
 | `MessagesReceivedFromDevice` | `0xAD01`, `0xAD04` | AppLinks catalog updates and icon transfer setup |
+| `MessagesSentByAccessory` | `0x10DA`, `0x10DC`, `0x10DD` | Start/StopDestinationSharingUpdates, DestinationInformationStatus ([Destination Sharing](../cluster-and-rgi/DESTINATION_SHARING.md)) |
+| `MessagesReceivedFromDevice` | `0x10DB` | DestinationInformation (Apple Maps "Share with Audi") |
 | `"nmea"` | bit `0x08` ORed in (`0x0003` → `0x000B`) | PASCD / VehicleSpeedData advertised; the hook sends the sentences |
 
 Without the telephony IDs the call screen still works (it comes from stock `DSICarplay`); only the cluster's recents/favorites lists, hold/resume and mic mute are missing. If iOS rejects the telephony IDs in Identify, Cinemo removes them from its identification pool by itself and continues (`OnIdentificationRejected`, `libNmeVfs.so@0xE438C`). **[decompile]**
@@ -151,8 +165,8 @@ python3 - dio_manager.json <<'PY'
 import re, sys
 path = sys.argv[1]
 text = open(path).read()
-add = {"MessagesSentByAccessory": ["0x5200", "0x5203", "0x415B", "0x415C", "0x415D", "0x415F", "0x4160", "0x4170", "0xA101", "0xAD00", "0xAD02", "0xAD03"],
-       "MessagesReceivedFromDevice": ["0x5201", "0x5202", "0x5204", "0x4171", "0xA100", "0xA102", "0xAD01", "0xAD04"]}
+add = {"MessagesSentByAccessory": ["0x5200", "0x5203", "0x415B", "0x415C", "0x415D", "0x415F", "0x4160", "0x4170", "0xA101", "0xAD00", "0xAD02", "0xAD03", "0x10DA", "0x10DC", "0x10DD"],
+       "MessagesReceivedFromDevice": ["0x5201", "0x5202", "0x5204", "0x4171", "0xA100", "0xA102", "0xAD01", "0xAD04", "0x10DB"]}
 for key, ids in add.items():
     m = re.search(r'"%s"\s*:\s*\[([^\]]*)\]' % key, text)
     have = [h.upper() for h in re.findall(r'"(0x[0-9A-Fa-f]+)"', m.group(1))]
@@ -169,7 +183,7 @@ ssh "$HU" "cat > $F.new" < dio_manager.json
 ssh -n "$HU" "chmod 644 $F.new && mv $F.new $F && sync"
 
 # 4. Verify on the host copy: every ID must be listed.
-grep -oE '"0x(520[0-4]|415[BCDF]|4160|417[01])"' dio_manager.json | sort -u
+grep -oE '"0x(520[0-4]|415[BCDF]|4160|417[01]|A10[0-2]|AD0[0-4]|10D[A-D])"' dio_manager.json | sort -u
 ```
 
 Then disconnect CarPlay and have the owner reboot the HU (never reboot it unasked, see below). After the reboot, start a route in Apple Maps: the cluster must show the turn card and the HUD arrow. If nothing appears, check the file again with the grep above: when the IDs are missing the SDK drops the messages before the hook sees them, so the hook logs nothing about them. (The hook's WARN `Unknown 0x52xx msgid=…`, `hook/framework/hook_framework.c:360-368`, covers only IDs that do arrive but that the hook does not handle.)

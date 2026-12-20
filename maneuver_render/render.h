@@ -40,6 +40,9 @@ int render_warmup_step(void);
  * Follow=0 annotation strip), skipping 3D/mask/FXAA passes and deferred init. */
 void render_clear_frame(void);
 
+/* Returns 1 once the required lit 3D road/maneuver shader program is linked. */
+int render_lit_ready(void);
+
 /* Begin frame -- clear screen. */
 void render_begin_frame(void);
 

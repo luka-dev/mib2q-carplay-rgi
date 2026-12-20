@@ -74,11 +74,11 @@ static const uint8_t k_multitouch_descriptor[129] = {
 typedef void *ref;
 static struct {
     ref (*devices)(int *);
-    long (*count)(ref);
-    ref (*at)(ref,long);
+    int (*count)(ref);
+    ref (*at)(ref,int);
     ref (*string)(ref,const char *,uint32_t);
-    ref (*data)(ref,const uint8_t *,long);
-    long (*data_len)(ref);
+    ref (*data)(ref,const uint8_t *,int);
+    int (*data_len)(ref);
     ref (*copy)(ref,ref,ref,int *);
     int (*set)(ref,ref,ref,ref);
     int (*post)(ref,const void *,size_t);
@@ -166,7 +166,7 @@ static bool upgrade_touchscreen_descriptor(ref d, long *old_len_out, size_t *new
         api.release(old_desc);
     }
     if (old_len_out) *old_len_out = old_len;
-    ref data = api.data(NULL, k_multitouch_descriptor, (long)sizeof(k_multitouch_descriptor));
+    ref data = api.data(NULL, k_multitouch_descriptor, (int)sizeof(k_multitouch_descriptor));
     if (!data) return false;
     bool ok = set_property(d,"hidDescriptor",data);
     api.release(data);

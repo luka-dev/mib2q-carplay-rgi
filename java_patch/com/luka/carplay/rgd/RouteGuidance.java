@@ -45,6 +45,7 @@ public class RouteGuidance implements CarplayBus.Listener {
     private boolean bapStartPendingLogged = false;
     private boolean hasRouteUpdate = false;
     private boolean routeWantsActive = false;
+    private volatile boolean mapRouteActive;
     /* "Hidden" far-route option: the overlay is closed because the next maneuver is far, not
      * because the route ended. Keeps distance updates re-checking activation until it reopens. */
     private boolean closedByFarGate = false;
@@ -347,6 +348,7 @@ public class RouteGuidance implements CarplayBus.Listener {
             presentationConfirmed = false;
             hasRouteUpdate = false;
             routeWantsActive = false;
+            mapRouteActive = false;
             closedByFarGate = false;
             state.reset();
         }
@@ -414,6 +416,7 @@ public class RouteGuidance implements CarplayBus.Listener {
             presentationConfirmed = false;
             hasRouteUpdate = false;
             routeWantsActive = false;
+            mapRouteActive = false;
             closedByFarGate = false;
             com.luka.carplay.core.AltScreenModule.setNavActive(false);
             com.luka.carplay.core.AltScreenModule.setFarHold(false);
@@ -432,6 +435,12 @@ public class RouteGuidance implements CarplayBus.Listener {
         }
 
         Log.i(TAG, "Stopped");
+    }
+
+    /** The phone's route state, before instrument-cluster presentation is gated. */
+    public static boolean hasActiveMapRoute() {
+        RouteGuidance rg = activeInstance;
+        return rg != null && rg.running && rg.mapRouteActive;
     }
 
     public boolean isRunning() {
@@ -474,6 +483,7 @@ public class RouteGuidance implements CarplayBus.Listener {
             rgActive = false;
             presentationConfirmed = false;
             routeWantsActive = false;
+            mapRouteActive = false;
             com.luka.carplay.core.AltScreenModule.setNavActive(false);  /* hide layers (ctx 81) */
             com.luka.carplay.core.AltScreenModule.setFarHold(false);
             hasRouteUpdate = false;
@@ -538,6 +548,7 @@ public class RouteGuidance implements CarplayBus.Listener {
             /* route_state=0 (NO_ROUTE_SET) is authoritative -- no route means
              * nothing to show, regardless of stale visible_in_app from C hook. */
             if (state.routeState == ROUTE_STATE_NO_ROUTE_SET) wantActive = false;
+            mapRouteActive = wantActive;
             /* "Hidden" option: a far-away next maneuver counts as no route, so the stock stop
              * path closes the overlay and the stock start path reopens it. */
             boolean wasFarClosed = closedByFarGate;

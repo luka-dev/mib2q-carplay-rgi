@@ -39,12 +39,12 @@ struct cf_obj {
     int refcnt;
     char *str;
     uint8_t *data;
-    long data_len;
+    int data_len;
     int64_t num;
     struct { struct cf_obj *k, *v; } kv[16];
     int kv_n;
     struct cf_obj *items[16];
-    long arr_n;
+    int arr_n;
 };
 
 static struct cf_obj *cf_alloc(uint32_t tid)
@@ -76,7 +76,7 @@ void CFRelease(const void *p)
     struct cf_obj *o = cf_check(p);
     if (--o->refcnt > 0) return;
     for (int i = 0; i < o->kv_n; ++i) { CFRelease(o->kv[i].k); CFRelease(o->kv[i].v); }
-    for (long i = 0; i < o->arr_n; ++i) CFRelease(o->items[i]);
+    for (int i = 0; i < o->arr_n; ++i) CFRelease(o->items[i]);
     free(o->str);
     free(o->data);
     o->magic = 0xDEADBEEFu;
@@ -94,23 +94,23 @@ void *CFStringCreateWithCString(void *a, const char *s, unsigned enc)
     o->str = strdup(s);
     return o;
 }
-int CFStringGetCString(const void *p, char *buf, long cap, unsigned enc)
+uint8_t CFStringGetCString(const void *p, char *buf, int cap, unsigned enc)
 {
     (void)enc;
     struct cf_obj *o = cf_check(p);
     assert(o->tid == CF_T_STR);
-    if ((long)strlen(o->str) + 1 > cap) return 0;
+    if (cap <= 0 || strlen(o->str) + 1 > (size_t)cap) return 0;
     strcpy(buf, o->str);
     return 1;
 }
-int CFEqual(const void *a, const void *b)
+uint8_t CFEqual(const void *a, const void *b)
 {
     struct cf_obj *oa = cf_check(a), *ob = cf_check(b);
     if (oa->tid != ob->tid) return 0;
-    if (oa->tid == CF_T_STR) return strcmp(oa->str, ob->str) == 0;
-    return oa == ob;
+    if (oa->tid == CF_T_STR) return strcmp(oa->str, ob->str) == 0 ? 1 : 0;
+    return oa == ob ? 1 : 0;
 }
-void *CFDictionaryCreateMutable(void *a, long c, const void *k, const void *v)
+void *CFDictionaryCreateMutable(void *a, int c, const void *k, const void *v)
 {
     (void)a; (void)c; (void)k; (void)v;
     return cf_alloc(CF_T_DICT);
@@ -146,12 +146,13 @@ int64_t CFDictionaryGetInt64(const void *d, const void *k, int *err)
     if (err) *err = 0;
     return v->num;
 }
-void CFDictionarySetInt64(void *d, const void *k, int64_t n)
+int CFDictionarySetInt64(void *d, const void *k, int64_t n)
 {
     struct cf_obj *v = cf_alloc(CF_T_NUM);
     v->num = n;
     CFDictionarySetValue(d, k, v);
     CFRelease(v);
+    return 0;
 }
 int CFDictionarySetCString(void *d, const void *k, const char *cstr, size_t len)
 {
@@ -167,30 +168,34 @@ int CFDictionarySetCString(void *d, const void *k, const char *cstr, size_t len)
     CFRelease(val);
     return 0;
 }
-void *CFArrayCreateMutable(void *a, long c, const void *cb)
+void *CFArrayCreateMutable(void *a, int c, const void *cb)
 {
     (void)a; (void)c; (void)cb;
     return cf_alloc(CF_T_ARR);
 }
-long CFArrayGetCount(const void *a) { struct cf_obj *o = cf_check(a); assert(o->tid == CF_T_ARR); return o->arr_n; }
-void *CFArrayGetValueAtIndex(const void *a, long i) { struct cf_obj *o = cf_check(a); assert(i >= 0 && i < o->arr_n); return o->items[i]; }
+int CFArrayGetCount(const void *a) { struct cf_obj *o = cf_check(a); assert(o->tid == CF_T_ARR); return o->arr_n; }
+void *CFArrayGetValueAtIndex(const void *a, int i) { struct cf_obj *o = cf_check(a); assert(i >= 0 && i < o->arr_n); return o->items[i]; }
 void CFArrayAppendValue(void *a, const void *v)
 {
     struct cf_obj *oa = cf_check(a), *ov = cf_check(v);
     assert(oa->tid == CF_T_ARR && oa->arr_n < 16);
     oa->items[oa->arr_n++] = (struct cf_obj *)CFRetain(ov);
 }
-void *CFDataCreate(void *a, const uint8_t *bytes, long len)
+void *CFDataCreate(void *a, const uint8_t *bytes, int len)
 {
     (void)a;
+    assert(len >= 0);
     struct cf_obj *o = cf_alloc(CF_T_DATA);
-    o->data = (uint8_t *)malloc((size_t)len);
-    memcpy(o->data, bytes, (size_t)len);
+    if (len > 0) {
+        o->data = (uint8_t *)malloc((size_t)len);
+        assert(o->data != NULL);
+        memcpy(o->data, bytes, (size_t)len);
+    }
     o->data_len = len;
     return o;
 }
 const uint8_t *CFDataGetBytePtr(const void *p) { struct cf_obj *o = cf_check(p); assert(o->tid == CF_T_DATA); return o->data; }
-long CFDataGetLength(const void *p) { struct cf_obj *o = cf_check(p); assert(o->tid == CF_T_DATA); return o->data_len; }
+int CFDataGetLength(const void *p) { struct cf_obj *o = cf_check(p); assert(o->tid == CF_T_DATA); return o->data_len; }
 
 /* Wireless hook symbols needed by iap_channel.c */
 int cp_pair_open(const uint8_t key[32], const uint8_t nonce[8],

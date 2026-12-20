@@ -33,6 +33,7 @@
 #include "OMX_Video.h"
 
 #include "screen_egl_present.h"
+#include "h264_sps.h"
 #include "pipeline_timing.h"
 #include "../common/alt_timing_stats.h"
 #include "loader/loader_layout.h"
@@ -74,10 +75,12 @@ typedef struct {
     OMX_BUFFERHEADERTYPE   **outBufs;  OMX_U32 nOutBufs;
     OMX_U32                 *freeIn;   OMX_U32 freeInHead, freeInTail;
 
-    int32_t                  width, height;
+    int32_t                  outWidth, outHeight; /* panel RGBA8888 output (1440x542) */
+    int32_t                  width, height;       /* OMX decoded stream geometry (from SPS) */
     screen_egl_present_t     *present;   /* tiled Screen windows + GPU RGBA output */
     OMX_U32                  presentOutCount;
-    int32_t                  presentWidth, presentHeight;
+    int32_t                  presentWidth, presentHeight;       /* RGBA output size */
+    int32_t                  presentSrcWidth, presentSrcHeight; /* attached 32m source size */
     volatile int             winReady;   /* read lock-free on the OMX callback thread */
 
     pthread_mutex_t          lock;
@@ -847,6 +850,7 @@ static void _DestroyPresent(ScreenSink *me) {
     }
     me->presentOutCount = 0;
     me->presentWidth = me->presentHeight = 0;
+    me->presentSrcWidth = me->presentSrcHeight = 0;
 }
 
 /* Only the serialized decode worker starts/stops the loader. Publish readiness
@@ -860,16 +864,17 @@ static int _StartLoader(ScreenSink *me) {
 }
 
 static int _CreateEarlyPresent(ScreenSink *me) {
-    me->present = screen_egl_present_create_output(me->width, me->height,
+    me->present = screen_egl_present_create_output(me->outWidth, me->outHeight,
                                                    &me->viewAreaMode, &me->layoutStyle);
     if (!me->present) {
         fprintf(stderr,
                 "altscreen_render[qnx]: early RGBA plane-99 setup FAILED\n");
         return -1;
     }
-    me->presentWidth = me->width;
-    me->presentHeight = me->height;
+    me->presentWidth = me->outWidth;
+    me->presentHeight = me->outHeight;
     me->presentOutCount = 0;
+    me->presentSrcWidth = me->presentSrcHeight = 0;
     if (_StartLoader(me) != 0) {
         _DestroyPresent(me);
         return -1;
@@ -878,41 +883,53 @@ static int _CreateEarlyPresent(ScreenSink *me) {
 }
 
 static int _MakePresent(ScreenSink *me, OMX_U32 count) {
-    if (!me->present || me->presentWidth != me->width ||
-        me->presentHeight != me->height) {
+    if (!me->present || me->presentWidth != me->outWidth ||
+        me->presentHeight != me->outHeight) {
         if (me->present) _DestroyPresent(me);
         if (_CreateEarlyPresent(me) != 0) return -1;
     }
-    if (me->presentOutCount == count) {
+    if (me->presentOutCount == count &&
+        me->presentSrcWidth == me->width &&
+        me->presentSrcHeight == me->height) {
         me->winReady = 1;
         fprintf(stderr,
-                "altscreen_render[qnx]: reusing persistent EGL/Screen presenter across reconnect (%u buffers)\n",
-                (unsigned)count);
+                "altscreen_render[qnx]: reusing persistent EGL/Screen presenter across reconnect (%u buffers, %dx%d -> %dx%d)\n",
+                (unsigned)count, (int)me->width, (int)me->height,
+                (int)me->outWidth, (int)me->outHeight);
         return 0;
     }
     if (me->presentOutCount != 0) {
-        /* A live source-count change cannot be detached safely from a presenter
-         * whose pointers may have been handed to OMX. Recreate only on this ABI
-         * mismatch; the normal path keeps the early RGBA window. */
+        /* Source count or decoded resolution changed across reconnect: destroy
+         * the presenter with the proven WFD 50 ms grace before re-allocating
+         * 32m Screen buffers. Normal reconnects with unchanged geometry reuse. */
         fprintf(stderr,
-                "altscreen_render[qnx]: source-count changed %u -> %u; rebuilding presenter\n",
-                (unsigned)me->presentOutCount, (unsigned)count);
+                "altscreen_render[qnx]: source ABI changed %ux(%dx%d) -> %ux(%dx%d); rebuilding presenter\n",
+                (unsigned)me->presentOutCount,
+                (int)me->presentSrcWidth, (int)me->presentSrcHeight,
+                (unsigned)count, (int)me->width, (int)me->height);
         _DestroyPresent(me);
         if (_CreateEarlyPresent(me) != 0) return -1;
     }
     if (screen_egl_present_attach_sources(me->present,
-                                          (unsigned int)count) != 0) {
+                                          (unsigned int)count,
+                                          (int)me->width,
+                                          (int)me->height) != 0) {
         fprintf(stderr,
-                "altscreen_render[qnx]: EGLImage GPU source attach FAILED\n");
+                "altscreen_render[qnx]: EGLImage GPU source attach FAILED (%dx%d)\n",
+                (int)me->width, (int)me->height);
         me->winReady = 0;
         return -1;
     }
     me->presentOutCount = count;
-    me->presentWidth = me->width;
-    me->presentHeight = me->height;
+    me->presentWidth = me->outWidth;
+    me->presentHeight = me->outHeight;
+    me->presentSrcWidth = me->width;
+    me->presentSrcHeight = me->height;
     me->winReady = 1;
     fprintf(stderr,
-            "altscreen_render[qnx]: output path attached to existing plane99: OMX=0x7f000004 -> EGLImage -> RGBA8888\n");
+            "altscreen_render[qnx]: output path attached to existing plane99: OMX=0x7f000004 (%dx%d) -> EGLImage -> RGBA8888 (%dx%d)\n",
+            (int)me->width, (int)me->height,
+            (int)me->outWidth, (int)me->outHeight);
     return 0;
 }
 
@@ -1078,8 +1095,9 @@ static int _UseScreenBuffers(ScreenSink *me, OMX_U32 count) {
                 || ((unsigned int)pd.nBufferSize > capacity
                     && (unsigned int)pd.nBufferSize - capacity > 64u)) {
             fprintf(stderr,
-                    "altscreen_render[qnx]: source buffer %u too small ptr=%p capacity=%u OMX=%u\n",
-                    (unsigned)i, vaddr, capacity, (unsigned)pd.nBufferSize);
+                    "altscreen_render[qnx]: source buffer %u too small ptr=%p capacity=%u OMX=%u stride=%d slice=%u\n",
+                    (unsigned)i, vaddr, capacity, (unsigned)pd.nBufferSize,
+                    (int)pd.format.video.nStride, (unsigned)pd.format.video.nSliceHeight);
             goto fail;
         }
         if (i == 0 && capacity < (unsigned int)pd.nBufferSize)
@@ -1306,7 +1324,25 @@ static int _StartDecoder(ScreenSink *me) {
     uint64_t begin = _NowMs(), sourcesReady;
     fprintf(stderr, "altscreen_render[qnx]: decoder start begin at %llu ms (present=%d)\n",
             (unsigned long long)begin, me->present != NULL);
-    if (me->present) {
+    /* Previous teardown drained OMX callbacks (or exited on timeout) and set
+     * callbacksClosing=1. Clear it before posting PRISM and waiting settleMs so
+     * av_sink_loader_ready() lets Java switch VC to ctx 81 and stop Venc1 during
+     * the settle window. av_sink_ready() stays 0 until me->started is set. */
+    pthread_mutex_lock(&me->lock);
+    me->callbacksClosing = 0;
+    pthread_mutex_unlock(&me->lock);
+    /* Rebuild persistent presenter on source geometry change BEFORE starting
+     * PRISM and waiting settleMs, so DisplayManager adopts the new plane 99
+     * once without pulsing LOADER_READY -> VIDEO_OFF -> LOADER_READY mid-settle. */
+    if (me->present && me->presentOutCount != 0 &&
+        (me->presentSrcWidth != me->width || me->presentSrcHeight != me->height)) {
+        fprintf(stderr,
+                "altscreen_render[qnx]: source geometry changed %dx%d -> %dx%d; rebuilding presenter before settle\n",
+                (int)me->presentSrcWidth, (int)me->presentSrcHeight,
+                (int)me->width, (int)me->height);
+        _DestroyPresent(me);
+        if (_CreateEarlyPresent(me) != 0) goto fail;
+    } else if (me->present) {
         pthread_mutex_lock(&me->lock);
         wasLoaderReady = me->loaderReady;
         pthread_mutex_unlock(&me->lock);
@@ -1334,9 +1370,6 @@ static int _StartDecoder(ScreenSink *me) {
         }
     }
     screen_egl_present_set_stream_pending(me->present, 1);
-    pthread_mutex_lock(&me->lock);
-    me->callbacksClosing = 0;
-    pthread_mutex_unlock(&me->lock);
     if (OMX_Init()) goto fail;
     me->omxInitialized = 1;
     if (OMX_GetHandle(&me->decoder, (OMX_STRING)kOMXDecoderName, me, &kCallbacks)) goto fail;
@@ -1513,10 +1546,12 @@ int av_sink_open(void) {
     }
     pthread_mutex_init(&g_ss.lock, NULL);
     _CondInit(&g_ss.cond);
-    g_ss.width  = ew ? atoi(ew) : 1440;           /* = advertised cluster size = Audi Kombi panel */
-    g_ss.height = eh ? atoi(eh) : 542;            /* qcdisplaycfg_MMX2.xml: "Audi 1440x542 Kombi panel" */
-    fprintf(stderr, "altscreen_render[qnx]: sink open (%dx%d, OMX 32m Screen buffer -> EGL GPU RGBA)\n",
-            g_ss.width, g_ss.height);
+    g_ss.outWidth  = ew ? atoi(ew) : 1440;        /* Audi Kombi panel RGBA output */
+    g_ss.outHeight = eh ? atoi(eh) : 542;         /* qcdisplaycfg_MMX2.xml: "Audi 1440x542 Kombi panel" */
+    g_ss.width     = g_ss.outWidth;               /* updated from incoming H.264 SPS before OMX start */
+    g_ss.height    = g_ss.outHeight;
+    fprintf(stderr, "altscreen_render[qnx]: sink open (output %dx%d, OMX 32m Screen buffer -> EGL GPU RGBA)\n",
+            (int)g_ss.outWidth, (int)g_ss.outHeight);
     result = _CreateEarlyPresent(&g_ss);
     fprintf(stderr, "altscreen_render[qnx]: Screen/EGL open took %llu ms result=%d\n",
             (unsigned long long)(_NowMs() - begin), result);
@@ -1625,10 +1660,33 @@ int av_sink_frame(const uint8_t *annexb, uint32_t len, uint64_t received_ms) {
                     "altscreen_render[qnx]: codec config changed midstream; require fresh decoder/IDR\n");
             return -1;
         } else {
+            int spsW = 0, spsH = 0;
             memcpy(g_ss.config, annexb, len);
             g_ss.configLen = len;
             g_ss.fedConfig = 0;
             g_ss.needsIDR = 1;
+            if (h264_sps_parse_annexb(annexb, len, &spsW, &spsH) == 0) {
+                if (g_ss.width != spsW || g_ss.height != spsH) {
+                    fprintf(stderr,
+                            "altscreen_render[qnx]: SPS geometry %dx%d (panel output %dx%d)\n",
+                            spsW, spsH, (int)g_ss.outWidth, (int)g_ss.outHeight);
+                }
+                g_ss.width = spsW;
+                g_ss.height = spsH;
+            } else {
+                fprintf(stderr,
+                        "altscreen_render[qnx]: WARN SPS parse failed on config (%u bytes); keeping %dx%d\n",
+                        (unsigned)len, (int)g_ss.width, (int)g_ss.height);
+            }
+        }
+    } else if (g_ss.started && (nalFlags & NAL_PARAMETER_SET)) {
+        int spsW = 0, spsH = 0;
+        if (h264_sps_parse_annexb(annexb, len, &spsW, &spsH) == 0 &&
+            (spsW != g_ss.width || spsH != g_ss.height)) {
+            fprintf(stderr,
+                    "altscreen_render[qnx]: in-band SPS geometry changed %dx%d -> %dx%d; require fresh decoder/IDR\n",
+                    (int)g_ss.width, (int)g_ss.height, spsW, spsH);
+            return -1;
         }
     }
     _RecoverPresentationIfNeeded(&g_ss);
@@ -1649,6 +1707,7 @@ int av_sink_frame(const uint8_t *annexb, uint32_t len, uint64_t received_ms) {
         unsigned gate_deaths = 0;
         unsigned long long gate_retry = 0;
         int gate;
+        if (g_ss.configLen == 0) return -1;
         /* FAIL-SAFE: a repeatedly-failing decoder start must NOT loop — each failed OMX GetHandle can
          * hold a hardware decoder slot, and starving the pool made dio's own decoder fail
          * (kBadReferenceErr) → CarPlay crash-loop.  Cap at 3 attempts, then go idle (black, but the
@@ -1763,6 +1822,8 @@ void av_sink_session_end(void) {
     fprintf(stderr, "altscreen_render[qnx]: session end → teardown decoder; keep EGL/Screen presenter for reconnect\n");
     _Teardown(&g_ss, 0);
     g_ss.configLen = 0;
+    g_ss.width = g_ss.outWidth;
+    g_ss.height = g_ss.outHeight;
     g_ss.sessionEverStarted = 0;
     if (hadWorkingDecoder) {
         /* A decoder which reached Executing and produced this session is not an

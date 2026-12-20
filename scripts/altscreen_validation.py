@@ -15,12 +15,20 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
+COMMAND_HOOK_SUITES = (
+    "command_worker",
+    "command_reversal",
+    "command_age",
+    "command_refresh",
+    "command_night",
+)
 SUITES = {
     "command_policy": ["tests/altscreen_command_policy_test.c"],
     "command_worker": ["tests/altscreen_command_worker_test.c"],
     "command_reversal": ["tests/altscreen_command_reversal_test.c"],
     "command_age": ["tests/altscreen_command_age_test.c"],
     "command_refresh": ["tests/altscreen_command_refresh_test.c"],
+    "command_night": ["tests/altscreen_command_night_test.c"],
     "wire": ["tests/altscreen_wire_test.c", "altscreen_render/frame_io.c"],
     "control_wire": ["tests/altscreen_control_wire_test.c"],
     "policy": ["tests/altscreen_policy_test.c"],
@@ -41,12 +49,14 @@ SUITES = {
     "timing": ["tests/altscreen_timing_test.c"],
     "pace": ["tests/altscreen_pace_trace_test.c"],
     "present": ["tests/altscreen_present_test.c"],
+    "h264_sps": ["tests/h264_sps_test.c"],
 }
 TSAN_SUITES = [
     "command_worker",
     "command_reversal",
     "command_age",
     "command_refresh",
+    "command_night",
     "async",
     "control",
     "worker",
@@ -54,7 +64,7 @@ TSAN_SUITES = [
     "idle_clock",
     "mailbox",
 ]
-LINUX_SUITES = ["command_worker", "command_reversal", "command_age", "command_refresh", "idle_clock", "negotiation", "async", "control"]
+LINUX_SUITES = ["command_worker", "command_reversal", "command_age", "command_refresh", "command_night", "idle_clock", "negotiation", "async", "control"]
 ANALYSIS = [
     "hook/altscreen/altscreen_hook.c",
     "hook/altscreen/altscreen_av.c",
@@ -95,6 +105,7 @@ def source_files():
             "scripts/test_altscreen_pacing.sh",
             "scripts/compare_altscreen_static.py",
             "scripts/run_tests.sh",
+            "tests/h264_sps_test.c",
             "tests/test_altscreen_validation_report.py",
         ]
     )
@@ -208,7 +219,7 @@ def compiler_flags(sanitizer):
 
 
 def suite_flags(name):
-    if name in ("command_worker", "command_reversal", "command_age", "command_refresh"):
+    if name in COMMAND_HOOK_SUITES:
         strip = (
             "-Wl,-dead_strip" if platform.system() == "Darwin" else "-Wl,--gc-sections"
         )
@@ -241,7 +252,7 @@ def run_suite(name, out, compiler, sanitizer):
         + compiler_flags(sanitizer)
         + suite_flags(name)
         + SUITES[name]
-        + (["-ldl"] if name in ("command_worker", "command_reversal", "command_age", "command_refresh") else [])
+        + (["-ldl"] if name in COMMAND_HOOK_SUITES else [])
         + ["-lpthread", "-lm", "-o", str(exe)],
         log,
     )
@@ -481,11 +492,11 @@ def main(argv=None):
                             "-Wno-unused-parameter",
                             "-Wl,--gc-sections",
                         ]
-                        if name in ("command_worker", "command_reversal", "command_age", "command_refresh")
+                        if name in COMMAND_HOOK_SUITES
                         else []
                     )
                     + SUITES[name]
-                    + (["-ldl"] if name in ("command_worker", "command_reversal", "command_age", "command_refresh") else [])
+                    + (["-ldl"] if name in COMMAND_HOOK_SUITES else [])
                     + ["-lpthread", "-lm", "-o", str(exe)]
                 )
                 # The toolchain image defaults PATH to the ARM assembler; native

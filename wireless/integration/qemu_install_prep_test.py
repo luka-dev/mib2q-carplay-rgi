@@ -135,6 +135,23 @@ echo "QEMU_FLUSH_RC=$?"
 echo "=== DB_AFTER_FLUSH ==="
 /proc/boot/has_str /mnt/persist/var/fw/persistence.sqlite QemuFlushPass1
 
+# Exercise the default install with the native integer writer and reader, in
+# this disposable guest only. Start with a different channel and power.
+(
+    set -u
+    WIRELESS_DIR=/tmp
+    CARPLAY_PERSIST_READER=/ramdisk/dumb_persistence_reader
+    CARPLAY_PERSIST_WRITER=/ramdisk/dumb_persistence_writer
+    . /etc/installer_wifi.sh
+    "$CARPLAY_PERSIST_WRITER" --flush -t int {CONMAN_PARTITION} 3 11 || exit 1
+    "$CARPLAY_PERSIST_WRITER" --flush -t int {CONMAN_PARTITION} 4 8 || exit 1
+    wifi_apply_defaults || exit 1
+    [ "$("$CARPLAY_PERSIST_READER" -t int {CONMAN_PARTITION} 3)" = 1 ] &&
+    [ "$("$CARPLAY_PERSIST_READER" -t int {CONMAN_PARTITION} 4)" = 15 ] &&
+    [ "$(cat /tmp/wifi_channel_pending)" = 1 ]
+)
+echo "QEMU_WIFI_RC=$?"
+
 echo "=== RUN_MISSING_SERVICES_GRACEFUL ==="
 /ramdisk/carplay_install_prep --timeout 1000 --reset-bt 1 --enable-wifi 1 --flush-db 0
 echo "QEMU_MISSING_RC=$?"
@@ -157,6 +174,7 @@ echo "{DONE_MARKER}"
     for name, src in (
         ("persistenceTNG_mibhigh", FW / "MU1316-appimg/eso/bin/apps/persistenceTNG_mibhigh"),
         ("dumb_persistence_writer", FW / "MU1316-appimg/eso/bin/dumb_persistence_writer"),
+        ("dumb_persistence_reader", FW / "MU1316-appimg/eso/bin/dumb_persistence_reader"),
         ("sqlite3cp", FW / "MU1316-appimg/eso/bin/sqlite3cp"),
         ("carplay_install_prep", REPO / "wireless/integration/out/carplay_install_prep"),
         ("wireless_autoconf", REPO / "wireless/integration/out/wireless_autoconf"),
@@ -255,6 +273,7 @@ echo "{DONE_MARKER}"
     procmgr_symlink /pps /ramdisk/pps
     /proc/boot/cp /proc/boot/pers_wrap.sh /ramdisk/pers_wrap.sh
 {unpack_cmds}
+    /proc/boot/chmod 755 /ramdisk/dumb_persistence_reader
     /proc/boot/chmod 755 /ramdisk/carplay_install_prep /ramdisk/wireless_autoconf /ramdisk/persistenceTNG_mibhigh /ramdisk/dumb_persistence_writer /ramdisk/sqlite3cp /ramdisk/pers_wrap.sh
     IPL_CONFIG_DIR=/config
     LD_PRELOAD=
@@ -271,6 +290,7 @@ echo "{DONE_MARKER}"
 /proc/boot/sleep=/audi/Tools/bsp-qemu-arm/extract/sleep
 /proc/boot/sh=/audi/Tools/bsp-qemu-arm/extract/sh
 /proc/boot/cat=/audi/Tools/bsp-qemu-arm/extract/cat
+/etc/installer_wifi.sh=/src/wireless/integration/installer_wifi.sh
 /proc/boot/chmod=/audi/Tools/bsp-qemu-arm/extract/chmod
 /proc/boot/cp=/audi/Tools/bsp-qemu-arm/extract/cp
 /proc/boot/ls=/audi/Tools/bsp-qemu-arm/extract/ls
@@ -372,6 +392,7 @@ int main(int argc, char **argv) {
     after = log.split("=== DB_AFTER_FLUSH ===")[1].split("=== RUN_MISSING_SERVICES_GRACEFUL ===")[0]
     assert "QemuFlushPass1=1" in after, f"expected flushed key after flush, got: {after}"
     assert "QEMU_MISSING_RC=1" in log
+    assert "QEMU_WIFI_RC=0" in log
     assert "QEMU_AUTOCONF_RC=75" in log
     assert "waiting for a valid uap0 Device ID" in log
     assert "incomplete or invalid AP persistence records" not in log

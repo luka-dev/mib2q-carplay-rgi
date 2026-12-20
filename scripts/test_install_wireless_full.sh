@@ -13,7 +13,14 @@ MOD=$PKG_OUT/install/mod
 UMOD=$PKG_OUT/uninstall/mod
 LMOD=$PKG_OUT/logging/mod
 
-US_APP=${CARPLAY_US_APP:-$ROOT/../../Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/advanced/MU1316-appimg}
+UNPACKED=${CARPLAY_UNPACKED_ROOT:-$ROOT/../../Tools/mhi2q-qemu/out/unpacked}
+APP_PATH=qnx6/MMX2QC/app/10/default/app
+if [ -d "$UNPACKED/MHI2Q_US_AUG22_P5087_MU1316/$APP_PATH" ]; then
+    US_APP=${CARPLAY_US_APP:-$UNPACKED/MHI2Q_US_AUG22_P5087_MU1316/$APP_PATH}
+else
+    US_APP=${CARPLAY_US_APP:-$ROOT/../../Firmwares/HU/MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398/advanced/MU1316-appimg}
+fi
+ER_DIR=${CARPLAY_ER_DIR:-$ROOT/build/profile-audit/ER_P5092}
 CN_DIR=${CARPLAY_CN_DIR:-$ROOT/build/profile-audit/CN_K1004}
 NCM_STOCK=$ROOT/deploy/experimental/usb_replug_recovery/bundle_mu1316_p5087/stock
 PF_STOCK=$ROOT/deploy/pf/stock
@@ -27,12 +34,45 @@ SH=$(command -v mksh || command -v ksh || command -v bash)
 }
 [ -f "$US_APP/eso/bin/apps/btstack" ] && [ -f "$US_APP/eso/bin/apps/smartphone_integrator" ] || {
     echo "SKIP (missing stock MU1316-appimg fixtures)"
-    exit 0
+    exit "${CARPLAY_REQUIRE_FIRMWARE_TESTS:-0}"
 }
 
 T=$(mktemp -d)
 trap '[ -n "${KEEP:-}" ] && echo "kept $T" || rm -rf "$T"' EXIT
 fail() { echo "FAIL ($1): $2"; tail -n 60 "$T/log" 2>/dev/null || true; exit 1; }
+
+# Compare the installed files against the independent reference generator.
+# A clean build has no firewall/out tree. Keep this run independent of QEMU.
+PF_REFERENCE="$T/pf-reference"
+python3 - "$ROOT/wireless/firewall" "$PF_REFERENCE" > "$T/pf-reference.json" <<'PYREF'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import build_offline
+build_offline.OUTPUT = Path(sys.argv[2])
+build_offline.main()
+PYREF
+
+# Accept the same unpacked trees as the binpatch and decoder suites.
+# Older profile audits use a flat directory of stock files.
+fixture_dir() {
+    local app=$UNPACKED/$1/$APP_PATH flat=$T/$1 path
+    if [ -n "$2" ]; then echo "$2"; return; fi
+    if [ ! -d "$app" ]; then echo "$3"; return; fi
+    mkdir -p "$flat"
+    for path in eso/bin/apps/{btstack,smartphone_integrator} eso/lib/libairplay.so \
+        armle/lib/dll/{devnp-mrvl_wlan-sdiorm.so,deva-ctrl-qc.so} armle/{usr/sbin/mcd,sbin/io-pkt-v6-hc}; do
+        ln -s "$(cd "$app" && pwd)/$path" "$flat/"
+    done
+    echo "$flat"
+}
+ER_DIR=$(fixture_dir MHI2Q_ER_AUG22_P5092_MU1329 "${CARPLAY_ER_DIR:-}" "$ER_DIR")
+CN_DIR=$(fixture_dir MHI2Q_CN_AUG22_K1004_MU1003_4M0906961EG "${CARPLAY_CN_DIR:-}" "$CN_DIR")
+if [ "${CARPLAY_REQUIRE_FIRMWARE_TESTS:-0}" = 1 ]; then
+    for file in "$ER_DIR"/{btstack,io-pkt-v6-hc} "$CN_DIR"/{btstack,io-pkt-v6-hc}; do
+        [ -f "$file" ] || { echo "FAIL missing regional fixture $file"; exit 1; }
+    done
+fi
 
 e2p() { printf '0x000003a0 '; { printf '%s' "$1"; head -c $((25 - ${#1})) /dev/zero; } | od -An -tx1 | tr -s ' \n' ' '; echo; }
 e2p MHI2Q_US_AUG22_P5087 > "$T/us"
@@ -75,6 +115,7 @@ DIOJSON
 
 make_unit() {
     local kind=${1:-us}
+    unit_train=$T/${kind%w}
     U=$T/u
     rm -rf "$U" "$T/mod" "$T/umod"
     mkdir -p "$U/mnt/app/eso/hmi/lsd/jars" \
@@ -108,8 +149,8 @@ make_unit() {
         cp "$US_APP/armle/usr/sbin/mcd" "$U/mnt/app/armle/usr/sbin/mcd"
         cp "$US_APP/armle/lib/dll/deva-ctrl-qc.so" "$U/mnt/app/armle/lib/dll/deva-ctrl-qc.so"
     elif [ "$kind" = er ]; then
-        ER_AUDIT=/tmp/fw_audit/ER_P5092
-        ER_DIR="$ROOT/build/profile-audit/ER_P5092"
+        ER_AUDIT=$ER_DIR
+        [ -f "$ER_AUDIT/btstack" ] || ER_AUDIT=/tmp/fw_audit/ER_P5092
         if [ -f "$ER_AUDIT/btstack" ]; then
             cp "$ER_AUDIT/btstack" "$U/mnt/app/eso/bin/apps/btstack"
             cp "$ER_AUDIT/io-pkt-v6-hc" "$U/sbin/io-pkt-v6-hc"
@@ -131,7 +172,9 @@ make_unit() {
         cp "$CN_DIR/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
         cp "$CN_DIR/libairplay.so" "$U/mnt/app/eso/lib/libairplay.so"
         cp "$CN_DIR/devnp-mrvl_wlan-sdiorm.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
-        if [ -f /tmp/fw_audit/CN_K1004/io-pkt-v6-hc ]; then
+        if [ -f "$CN_DIR/io-pkt-v6-hc" ]; then
+            cp "$CN_DIR/io-pkt-v6-hc" "$U/sbin/io-pkt-v6-hc"
+        elif [ -f /tmp/fw_audit/CN_K1004/io-pkt-v6-hc ]; then
             cp /tmp/fw_audit/CN_K1004/io-pkt-v6-hc "$U/sbin/io-pkt-v6-hc"
         else
             cp "$US_APP/armle/sbin/io-pkt-v6-hc" "$U/sbin/io-pkt-v6-hc"
@@ -142,15 +185,15 @@ make_unit() {
 
     cp -R "$MOD" "$T/mod"
     cp -R "$UMOD" "$T/umod"
-    sed -e "/carlife_active/!s#/tmp/#$U/tmp/#g" \
-        -e "s#/mnt/#$U/mnt/#g" \
-        -e "s#/HBpersistence/#$U/HBpersistence/#g" \
-        -e "s#WIFI_STACK=/sbin/#WIFI_STACK=$U/sbin/#" \
-        -e "s#dest=/\${f\#./}#dest=$U/\${f\#./}#" \
-        "$MOD/custom.sh" > "$T/mod/custom.sh"
-    sed -e "s#/tmp/#$U/tmp/#g" \
-        -e "s#/mnt/#$U/mnt/#g" \
-        "$UMOD/custom.sh" > "$T/umod/custom.sh"
+    sed -e "/carlife_active/!s#/tmp/#@UNIT@/tmp/#g" \
+        -e "s#/mnt/#@UNIT@/mnt/#g" \
+        -e "s#/HBpersistence/#@UNIT@/HBpersistence/#g" \
+        -e "s#WIFI_STACK=/sbin/#WIFI_STACK=@UNIT@/sbin/#" \
+        -e "s#dest=/\${f\#./}#dest=@UNIT@/\${f\#./}#" \
+        -e "s#@UNIT@#$U#g" "$MOD/custom.sh" > "$T/mod/custom.sh"
+    sed -e "s#/tmp/#@UNIT@/tmp/#g" \
+        -e "s#/mnt/#@UNIT@/mnt/#g" \
+        -e "s#@UNIT@#$U#g" "$UMOD/custom.sh" > "$T/umod/custom.sh"
     chmod 755 "$T/mod/custom.sh" "$T/umod/custom.sh"
 }
 
@@ -165,7 +208,7 @@ run_install() {
 }
 
 run_uninstall() {
-    CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP \
+    E2P_READ="${1:-cat $unit_train}" CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP \
         "$SH" "$T/umod/custom.sh" > "$T/log" 2>&1
 }
 
@@ -218,8 +261,8 @@ grep -q 'wireless_si_runtime.sh' "$U/mnt/app/root/rc.local" || fail fresh "rc.lo
 grep -q 'rc.local' "$U/mnt/system/etc/boot/boot.sh" || fail fresh "boot.sh not hooked"
 cmp -s "$U/mnt/system/etc/boot/boot.sh.carplay-stock" "$STOCK_BOOT" || fail fresh "boot.sh.carplay-stock backup wrong"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
-    cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" ||
-        fail fresh "pf $profile does not match reviewed wireless/firewall/out/$profile"
+    cmp -s "$U/mnt/system/etc/$profile" "$PF_REFERENCE/$profile" ||
+        fail fresh "pf $profile does not match the wireless reference"
     cmp -s "$U/mnt/system/etc/$profile.carplay-stock" "$PF_STOCK/$profile" ||
         fail fresh "pf $profile stock backup wrong"
 done
@@ -230,7 +273,7 @@ mkdir -p "$U/mnt/persist/carplay/pairing"
 printf 'paired-phone\n' > "$U/mnt/persist/carplay/pairing/key1"
 printf 'wireless=1\n' > "$U/mnt/persist/carplay/wireless_policy.conf"
 chmod 777 "$U/mnt/persist/carplay" "$U/mnt/persist/carplay/pairing"
-printf 'older-pre-diag-btstack-graft\n' > "$U/mnt/app/eso/bin/apps/btstack"
+printf 'older-pre-diag-btstack-graft\n' >> "$U/mnt/app/eso/bin/apps/btstack"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     sed -e 's#port { 6030:6031, 6100, 7000:7001, 7100 } keep state allow-opts queue(video_out, video_ack)#port { 6030:6031, 6100, 6200, 7000:7001, 7100 } keep state allow-opts queue(med_out, med_ack)#' \
         -e '/^pass out quick on \$wlan_if.*\(5353\|6200\)/d' \
@@ -253,11 +296,35 @@ cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/es
 [ "$(grep -c 'wireless-carplay-autostart' "$U/mnt/app/root/rc.local")" = 2 ] || fail upgrade "duplicate rc.local markers"
 [ "$(grep -c 'rc.local' "$U/mnt/system/etc/boot/boot.sh")" = 1 ] || fail upgrade "duplicate boot.sh hook"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
-    cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" || fail upgrade "pf $profile changed on re-run"
+    cmp -s "$U/mnt/system/etc/$profile" "$PF_REFERENCE/$profile" || fail upgrade "pf $profile changed on re-run"
 done
+
+# A firmware change or an overwritten native binary must stop all three
+# entry points before even rc.local, pairing state or the backups change.
+for mismatch in train btstack smartphone_integrator; do
+    read_cmd="cat $T/us"
+    if [ "$mismatch" = train ]; then
+        read_cmd="cat $T/er"
+    else
+        native=$U/mnt/app/eso/bin/apps/$mismatch
+        mv "$native" "$T/installed"
+        cp "$US_APP/eso/bin/apps/$mismatch" "$native"
+        printf 'new firmware' >> "$native"
+    fi
+    cp -R "$U" "$T/before"
+    run_install "$read_cmd" && fail "$mismatch" "unsafe upgrade"
+    run_uninstall "$read_cmd" && fail "$mismatch" "unsafe standalone restore"
+    E2P_READ="$read_cmd" CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP "$SH" "$T/mod/custom.sh" uninstall > "$T/log" 2>&1 &&
+        fail "$mismatch" "unsafe inline restore"
+    diff -r "$T/before" "$U" >/dev/null || fail "$mismatch" "unit changed during refusal"
+    rm -rf "$T/before"
+    if [ "$mismatch" != train ]; then mv "$T/installed" "$native"; fi
+done
+run_uninstall false && fail uninstall "accepted unreadable firmware train"
 
 # ---- 3. Standalone uninstall back to byte-exact stock ----
 run_uninstall || fail uninstall "uninstall failed"
+[ ! -e "$U/mnt/app/root/.carplay-stock-train" ] || fail uninstall "train marker retained"
 for h in carplay.env wireless-daemon mdns_probe dio_owner_exec wireless_runtime wireless_autoconf carplay_install_prep wireless_si_runtime.sh pf_reload_wireless.sh rc_local_manage.sh airplay210.profile; do
     [ ! -e "$U/mnt/app/root/hooks/$h" ] || fail uninstall "$h not removed"
 done
@@ -340,15 +407,36 @@ cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/es
 cmp -s "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock" "$US_APP/eso/lib/libdm_modMain.so" ||
     fail wired-upgrade "libdm_modMain.so stock backup lost on legacy upgrade"
 for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
-    cmp -s "$U/mnt/system/etc/$profile" "$ROOT/wireless/firewall/out/$profile" || fail wired-upgrade "pf $profile not upgraded to wireless"
+    cmp -s "$U/mnt/system/etc/$profile" "$PF_REFERENCE/$profile" || fail wired-upgrade "pf $profile not upgraded to wireless"
     cmp -s "$U/mnt/system/etc/$profile.carplay-stock" "$PF_STOCK/$profile" || fail wired-upgrade "pf stock backup lost"
 done
 
+# Native integer reader/writer stand-ins for firmware fixtures.
+cat > "$T/wifi-reader" <<'EOF'
+#!/bin/sh
+[ "$*" = "-t int 1062713629 $4" ] || exit 1
+cat "$WIFI_TEST/$4"
+EOF
+cat > "$T/wifi-writer" <<'EOF'
+#!/bin/sh
+case " $* " in *" -t blob "*) exit 0 ;; esac
+[ "$*" = "--flush -t int 1062713629 $5 $6" ] || exit 1
+echo "$5=$6" >> "$WIFI_TEST/writes"
+[ "$5=$6" = "${IGNORE_WRITE:-}" ] || echo "$6" > "$WIFI_TEST/$5"
+EOF
+chmod 755 "$T/wifi-reader" "$T/wifi-writer"
+wifi_install() {
+    WIFI_TEST="$U/tmp" CARPLAY_PERSIST_READER="$T/wifi-reader" CARPLAY_PERSIST_WRITER="$T/wifi-writer" \
+        CARPLAY_WIFI_WAIT=0 run_install "cat $unit_train"
+}
+
 # ---- 6. ER P5092 (MU1329) full wireless + Wi-Fi + wired install & uninstall ----
-ER_DIR="$ROOT/build/profile-audit/ER_P5092"
 if [ -d "$ER_DIR" ]; then
 make_unit er
-run_install "cat $T/er" || fail er-p5092 "ER P5092 install failed"
+echo 11 > "$U/tmp/3"
+echo 8 > "$U/tmp/4"
+wifi_install || fail er-p5092 "ER P5092 install failed"
+[ "$(cat "$U/tmp/writes")" = $'3=1\n4=15' ] || fail er-p5092 "missing fresh Wi-Fi defaults"
 grep -q "Wireless CarPlay installed" "$T/log" || fail er-p5092 "wireless did not activate on ER P5092"
 grep -a -q 'BTGX' "$U/mnt/app/eso/bin/apps/btstack" || fail er-p5092 "ER btstack not grafted"
 grep -a -q 'SIHX' "$U/mnt/app/root/si-wireless/smartphone_integrator" || fail er-p5092 "ER wireless SI not patched"
@@ -371,7 +459,10 @@ fi
 #         placeholder btstack makes wireless skip cleanly without leaving a profile behind ----
 if [ -d "$CN_DIR" ]; then
 make_unit cn
-run_install "cat $T/cn" || fail cn-fallback "CN install failed"
+echo 11 > "$U/tmp/3"
+echo 8 > "$U/tmp/4"
+wifi_install || fail cn-fallback "CN install failed"
+[ ! -f "$U/tmp/writes" ] || fail cn-fallback "wired-only install changed Wi-Fi"
 grep -q 'wireless CarPlay skipped' "$T/log" || fail cn-fallback "no wireless skip warning"
 grep -qx 'foreign-cn-btstack' "$U/mnt/app/eso/bin/apps/btstack" || fail cn-fallback "CN btstack touched"
 [ ! -e "$U/mnt/app/root/rc.local" ] || fail cn-fallback "rc.local created on CN"
@@ -394,7 +485,10 @@ fi
 #          the receiver addresses of the CN layout, and uninstall returns the unit to stock ----
 if [ -f "$CN_DIR/btstack" ]; then
 make_unit cnw
-run_install "cat $T/cn" || fail cn-wireless "CN wireless install failed"
+echo 1 > "$U/tmp/3"
+echo 9 > "$U/tmp/4"
+wifi_install || fail cn-wireless "CN wireless install failed"
+[ "$(cat "$U/tmp/writes")" = '4=15' ] || fail cn-wireless "expected power-only update"
 grep -q 'Wireless CarPlay installed' "$T/log" || fail cn-wireless "wireless not installed on CN"
 ! grep -q 'wireless CarPlay skipped' "$T/log" || fail cn-wireless "wireless skipped on CN"
 grep -q '"layout": "detected"' "$T/log" || fail cn-wireless "CN receiver layout not reported as detected"
@@ -590,6 +684,27 @@ grep -qx -- 'prep:--timeout 5000 --enable-wifi 1' "$PREP_LOG" || fail auto-upgra
 grep -qx -- 'prep:--timeout 8000 --flush-db 1' "$PREP_LOG" || fail auto-upgrade "upgrade missing --flush-db 1"
 grep -q -- '--install-cache' "$PREP_LOG" || fail auto-upgrade "upgrade missing --install-cache"
 
+# Default ConMan writes on an upgrade, even without a card config.
+# Simulate a successful command whose power readback did not change.
+echo 11 > "$U/tmp/3"
+echo 8 > "$U/tmp/4"
+if IGNORE_WRITE=4=15 wifi_install; then fail wifi-settings "accepted failed readback"; fi
+[ "$(cat "$U/tmp/3")" = 11 ] && [ "$(cat "$U/tmp/4")" = 8 ] || fail wifi-settings "rollback failed"
+[ ! -f "$U/mnt/persist/carplay/wifi_channel_pending" ] || fail wifi-settings "stale channel flag after rollback"
+rm "$U/tmp/writes"
+wifi_install || fail wifi-settings "upgrade failed"
+[ "$(cat "$U/tmp/writes")" = $'3=1\n4=15' ] || fail wifi-settings "wrong integer writes"
+[ "$(cat "$U/mnt/persist/carplay/wifi_channel_pending")" = 1 ] || fail wifi-settings "wrong pending channel"
+[ "$(cat "$U/mnt/persist/carplay/pairing/key4")" = keep-key ] || fail wifi-settings "pairing lost"
+rm "$U/tmp/writes"
+wifi_install || fail wifi-settings "repeat request failed"
+[ ! -f "$U/tmp/writes" ] || fail wifi-settings "redundant writes"
+echo 11 > "$U/tmp/3"
+rm "$U/tmp/4"
+wifi_install || fail wifi-settings "missing persistence broke upgrade"
+grep -q 'Wi-Fi persistence unavailable' "$T/log" && [ ! -f "$U/tmp/writes" ] ||
+    fail wifi-settings "partial update with missing key"
+
 # Hidden SSID check: if --enable-wifi switches BroadcastSSID=0 -> 1, no false WARN; if still 0, WARN is printed
 printf 'SSID="ION"\nBroadcastSSID=0\n' > "$U/tmp/uaputl.cfg"
 PREP_FIX_SSID="$T/stub_prep_ssid.sh"
@@ -733,7 +848,7 @@ if [ -f "$MFI_FIX/certificate.p7b" ] && [ -f "$MFI_FIX/identity.pk8" ]; then
     CARPLAY_MFI_PROBE=/bin/false CARPLAY_MFI_CHECK=/bin/true run_install "cat $T/us" ||
         fail mfi "setup for main uninstall failed"
     [ -f "$U/mnt/app/root/hooks/mfi/certificate.p7b" ] || fail mfi "setup bundled cert missing"
-    CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP "$SH" "$T/mod/custom.sh" uninstall > "$T/log" 2>&1 ||
+    E2P_READ="cat $unit_train" CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP "$SH" "$T/mod/custom.sh" uninstall > "$T/log" 2>&1 ||
         fail mfi "main installer uninstall failed"
     [ ! -e "$U/mnt/app/root/hooks/mfi" ] || fail mfi "main installer uninstall left /mnt/app/root/hooks/mfi"
 
@@ -786,8 +901,12 @@ for kind in ("install", "uninstall", "logging"):
     with zipfile.ZipFile(zp) as z:
         names = z.namelist()
     assert "mod/custom.sh" in names and "mod/command.sh" in names, (kind, names[:10])
+    if kind == "install":
+        assert "mod/carplay/installer_wifi.sh" in names and "mod/wifi.txt" not in names
     assert all(n.startswith("mod/") for n in names), (kind, [n for n in names if not n.startswith("mod/")][:5])
 PYZIP
+elif [ "${CARPLAY_REQUIRE_FIRMWARE_TESTS:-0}" = 1 ]; then
+    fail archives "missing release stamp or archive"
 fi
 
 echo "Unified full M.I.B. wireless+wired installer/uninstaller E2E ($SH): PASS"

@@ -20,7 +20,7 @@ static unsigned recovery_intervals, recovery_destroyed;
 static uint64_t fake_now_ns, finish_delay_ns, swap_delay_ns;
 static float first_loader_time = -1.0f;
 static const char *card_snapshot;
-static unsigned card_uploads;
+static unsigned card_uploads, downsample_draws;
 static int fail_card_upload;
 static GLenum pending_gl_error;
 static long long card_wall_ms = 10000;
@@ -70,8 +70,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay d,EGLSurface s) {
     (void)d;(void)s;
     if (active_program == 11) __sync_add_and_fetch(&loader_posts, 1);
     else {
-        assert((active_program == 22 || active_program == 33 || active_program == 44) &&
-               !presenter.loader_thread_started);
+        assert((active_program == 22 || active_program == 33 || active_program == 44 || active_program == 66) && !presenter.loader_thread_started);
         assert(presenter.loader_exited && finishes >= video_posts + 1);
         if (fail_post) return 0;
         if (fake_now_ns) fake_now_ns += swap_delay_ns;
@@ -154,6 +153,7 @@ void glDrawArrays(GLenum mode,GLint first,GLsizei count)
     if(active_program==11) assert(mode==GL_TRIANGLES && count==12);
     else assert(mode==GL_TRIANGLE_STRIP && count==4);
     if (framebuffer) ++cache_draws;
+    if (active_program == 66) ++downsample_draws;
     ++draws;
 }
 static void refresh(GLenum target,GLeglImageOES image) {
@@ -291,14 +291,32 @@ int main(void) {
     assert(screen_egl_present_recover_output(&presenter) == 0 && recovery_intervals == 3);
     assert(presenter.images == &image && presenter.textures == &texture); /* no OMX source replacement */
 
+    /* Auto-selection of 8-tap RGSS+CAS downsampler strictly when src > output (1440x542). */
+    presenter.ds_program = 66;
+    presenter.src_width = 1440; presenter.src_height = 542;
+    assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
+    assert(active_program == 22);
+    presenter.src_width = 1024; presenter.src_height = 480;
+    assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
+    assert(active_program == 22);
+    presenter.src_width = 1920; presenter.src_height = 720;
+    assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
+    assert(active_program == 66);
+    presenter.src_width = 1792; presenter.src_height = 672;
+    assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
+    assert(active_program == 66);
+
     int view_mode = LOADER_VIEW_FULLSCREEN;
     presenter.loader_view_area_mode = &view_mode;
     card_snapshot = "4 10000 1 0 10 0 149 7 0 210\n";
     fake_now_ns = 2000000000ULL;
     presenter.vehicle_card_poll_ns = 0;
     first_draws = draws;
+    unsigned downsample_before = downsample_draws;
     assert(screen_egl_present_frame(&presenter,0,1024)==0);
-    assert(draws==first_draws+2 && active_program==44 && card_uploads==1);
+    assert(draws==first_draws+2 && downsample_draws==downsample_before+1 &&
+           active_program==44 && card_uploads==1);
+    presenter.src_width = presenter.width; presenter.src_height = presenter.height;
     assert(presenter.vehicle_card.fields[0]==CARD_LONG_CONSUMPTION && presenter.vehicle_card.fields[1]==CARD_RANGE);
     int initial_width = presenter.vehicle_card_texture_width;
     assert(initial_width < 160 && presenter.vehicle_card_texture_height==2*VEHICLE_CARD_PADDING+2*VEHICLE_CARD_ROW_H);
@@ -424,6 +442,6 @@ int main(void) {
         }
     }
     pthread_mutex_destroy(&presenter.gl_lock);
-    puts("altscreen_present_test: loader stops/joins, one-pass video, no loader redraw, UV/lifetime barrier, reconnect PASS");
+    puts("altscreen_present_test: loader stops/joins, one-pass video, RGSS+CAS auto-select, no loader redraw, UV/lifetime barrier, reconnect PASS");
     return 0;
 }

@@ -76,6 +76,8 @@
 struct screen_egl_present {
     int width;
     int height;
+    int src_width;
+    int src_height;
     unsigned int source_count;
 
     cluster_surface_t *rgba_surface;
@@ -100,6 +102,14 @@ struct screen_egl_present {
     GLint attr_pos;
     GLint attr_uv;
     GLint uniform_tex;
+
+    /* Single-pass 8-tap RGSS + FidelityFX CAS downsampler (used automatically
+     * whenever src_width != width || src_height != height). */
+    GLuint ds_program;
+    GLint ds_attr_pos;
+    GLint ds_attr_uv;
+    GLint ds_uniform_tex;
+    GLint ds_uniform_dst_texel;
 
     vehicle_card_t vehicle_card, vehicle_card_texture_data;
     uint64_t vehicle_card_poll_ns;
@@ -229,8 +239,8 @@ static GLuint ep_make_quad_program(const char *key, const char *fragment_source,
                                   GLint *pos, GLint *uv, GLint *sampler) {
     static const char *vertex_source =
         "attribute vec2 a_pos;\n"
-        "attribute vec2 a_uv;\n"
-        "varying vec2 v_uv;\n"
+        "attribute highp vec2 a_uv;\n"
+        "varying highp vec2 v_uv;\n"
         "void main() { gl_Position=vec4(a_pos,0.0,1.0); v_uv=a_uv; }\n";
     GLuint vs = 0, fs = 0;
     GLuint program = glCreateProgram();
@@ -274,11 +284,107 @@ static int ep_make_program(screen_egl_present_t *p) {
         "#extension GL_OES_EGL_image_external : require\n"
         "precision mediump float;\n"
         "uniform samplerExternalOES u_tex;\n"
-        "varying vec2 v_uv;\n"
+        "varying highp vec2 v_uv;\n"
         "void main() { gl_FragColor=texture2D(u_tex,v_uv); }\n";
-    p->program = ep_make_quad_program("altscreen:yuv", fragment_source, 1,
+    p->program = ep_make_quad_program("altscreen:yuv:hp2", fragment_source, 1,
                                       &p->attr_pos, &p->attr_uv, &p->uniform_tex);
     return p->program ? 0 : -1;
+}
+
+/* Single-pass 8-tap RGSS + AMD FidelityFX CAS downsampler for hi-res cluster
+ * streams (1792x672 / 1920x720 -> 1440x542).  All 8 tap coordinates are
+ * precomputed in the 4-vertex shader and passed via 4 highp vec4 varyings so
+ * every texture2D() on Adreno 320 is a non-dependent hardware fetch using
+ * GL_CLAMP_TO_EDGE with zero per-pixel UV math. */
+static int ep_make_ds_program(screen_egl_present_t *p) {
+    static const char *vertex_source =
+        "attribute vec2 a_pos;\n"
+        "attribute highp vec2 a_uv;\n"
+        "uniform highp vec2 u_dst_texel;\n"
+        "varying highp vec4 v_uv01;\n"
+        "varying highp vec4 v_uv23;\n"
+        "varying highp vec4 v_uvNS;\n"
+        "varying highp vec4 v_uvEW;\n"
+        "void main() {\n"
+        "    gl_Position = vec4(a_pos, 0.0, 1.0);\n"
+        "    highp vec2 d = u_dst_texel;\n"
+        "    v_uv01 = vec4(a_uv + vec2( 0.125,  0.375) * d, a_uv + vec2(-0.125, -0.375) * d);\n"
+        "    v_uv23 = vec4(a_uv + vec2( 0.375, -0.125) * d, a_uv + vec2(-0.375,  0.125) * d);\n"
+        "    v_uvNS = vec4(a_uv + vec2( 0.0,   -d.y),       a_uv + vec2( 0.0,    d.y));\n"
+        "    v_uvEW = vec4(a_uv + vec2( d.x,    0.0),       a_uv + vec2(-d.x,    0.0));\n"
+        "}\n";
+    static const char *fragment_source =
+        "#extension GL_OES_EGL_image_external : require\n"
+        "precision mediump float;\n"
+        "uniform samplerExternalOES u_tex;\n"
+        "varying highp vec4 v_uv01;\n"
+        "varying highp vec4 v_uv23;\n"
+        "varying highp vec4 v_uvNS;\n"
+        "varying highp vec4 v_uvEW;\n"
+        "void main() {\n"
+        "    vec3 c = 0.25 * (\n"
+        "        texture2D(u_tex, v_uv01.xy).rgb +\n"
+        "        texture2D(u_tex, v_uv01.zw).rgb +\n"
+        "        texture2D(u_tex, v_uv23.xy).rgb +\n"
+        "        texture2D(u_tex, v_uv23.zw).rgb);\n"
+        "    vec3 n = texture2D(u_tex, v_uvNS.xy).rgb;\n"
+        "    vec3 s = texture2D(u_tex, v_uvNS.zw).rgb;\n"
+        "    vec3 e = texture2D(u_tex, v_uvEW.xy).rgb;\n"
+        "    vec3 w = texture2D(u_tex, v_uvEW.zw).rgb;\n"
+        "    vec3 mn = min(min(min(n, s), min(e, w)), c);\n"
+        "    vec3 mx = max(max(max(n, s), max(e, w)), c);\n"
+        "    float amp = sqrt(clamp(min(mn.g, 1.0 - mx.g) / max(mx.g, 0.0001), 0.0, 1.0));\n"
+        "    float wt = amp * -0.15625;\n"
+        "    vec3 rgb = clamp((c + wt * (n + s + e + w)) / (1.0 + 4.0 * wt), 0.0, 1.0);\n"
+        "    gl_FragColor = vec4(rgb, 1.0);\n"
+        "}\n";
+    GLuint vs = 0, fs = 0;
+    GLint ok = 0;
+
+    p->ds_program = glCreateProgram();
+    if (!p->ds_program) goto fail;
+    if (glpc_load(p->ds_program, "altscreen:yuv:rgss_cas2", vertex_source, fragment_source)) {
+        ok = 1;
+    } else {
+        vs = ep_compile_shader(GL_VERTEX_SHADER, vertex_source, "ds-vertex");
+        fs = ep_compile_shader(GL_FRAGMENT_SHADER, fragment_source, "ds-rgss-cas");
+        if (!vs || !fs) goto fail;
+        glAttachShader(p->ds_program, vs);
+        glAttachShader(p->ds_program, fs);
+        glLinkProgram(p->ds_program);
+        glGetProgramiv(p->ds_program, GL_LINK_STATUS, &ok);
+        if (ok) glpc_store(p->ds_program, "altscreen:yuv:rgss_cas2", vertex_source, fragment_source);
+    }
+    if (!ok) {
+        char log[768];
+        GLsizei used = 0;
+        log[0] = '\0';
+        glGetProgramInfoLog(p->ds_program, (GLsizei)sizeof(log) - 1, &used, log);
+        log[(used >= 0 && used < (GLsizei)sizeof(log)) ? used : (GLsizei)sizeof(log) - 1] = '\0';
+        fprintf(stderr, "altscreen_render[egl]: downsampler program link FAILED: %s\n", log);
+        goto fail;
+    }
+    p->ds_attr_pos = glGetAttribLocation(p->ds_program, "a_pos");
+    p->ds_attr_uv = glGetAttribLocation(p->ds_program, "a_uv");
+    p->ds_uniform_tex = glGetUniformLocation(p->ds_program, "u_tex");
+    p->ds_uniform_dst_texel = glGetUniformLocation(p->ds_program, "u_dst_texel");
+    if (vs) glDeleteShader(vs);
+    if (fs) glDeleteShader(fs);
+    if (p->ds_attr_pos < 0 || p->ds_attr_uv < 0 || p->ds_uniform_tex < 0 ||
+        p->ds_uniform_dst_texel < 0)
+        goto fail_cleanup;
+    return 0;
+
+fail:
+    if (vs) glDeleteShader(vs);
+    if (fs) glDeleteShader(fs);
+fail_cleanup:
+    if (p->ds_program) {
+        glDeleteProgram(p->ds_program);
+        p->ds_program = 0;
+    }
+    for (int e = 0; e < 32 && glGetError() != GL_NO_ERROR; ++e) {}
+    return -1;
 }
 
 /* PRISM waiting artwork only. Video never enters this shader or its thread. */
@@ -533,7 +639,7 @@ static int ep_create_source_buffers(screen_egl_present_t *p) {
     int format = EP_QCOM_TILED_NV12;
     int usage = EP_QCOM_VIDEO_USAGE;
     int visible = 0;
-    int size[2] = { p->width, p->height };
+    int size[2] = { p->src_width, p->src_height };
     unsigned int i;
 
     if (screen_create_window(&p->source_window, p->screen_ctx) != 0) goto fail;
@@ -601,13 +707,13 @@ static int ep_create_source_buffers(screen_egl_present_t *p) {
          * capacity and let the OMX binder reject any allocation smaller than
          * the component's nBufferSize instead of risking an overrun. */
         if (stride > 0) {
-            unsigned int chroma_rows = (unsigned int)((p->height + 1) / 2);
+            unsigned int chroma_rows = (unsigned int)((p->src_height + 1) / 2);
             chroma_rows = (chroma_rows + 31u) & ~31u;
             if (offsets[1] > 0)
                 p->source_capacities[i] = (unsigned int)offsets[1]
                     + (unsigned int)stride * chroma_rows;
             else {
-                unsigned int luma_rows = ((unsigned int)p->height + 31u) & ~31u;
+                unsigned int luma_rows = ((unsigned int)p->src_height + 31u) & ~31u;
                 p->source_capacities[i] = (unsigned int)stride
                     * (luma_rows + chroma_rows);
             }
@@ -639,7 +745,7 @@ fail:
 static int ep_alias_source_pixmaps(screen_egl_present_t *p) {
     int format = EP_QCOM_TILED_NV12;
     int usage = EP_QCOM_VIDEO_USAGE;
-    int size[2] = { p->width, p->height };
+    int size[2] = { p->src_width, p->src_height };
     unsigned int i;
 
     p->source_pixmaps = (screen_pixmap_t *)calloc(p->source_count,
@@ -747,9 +853,12 @@ static int ep_init_egl(screen_egl_present_t *p) {
     }
     t_egl = ep_monotonic_ns();
     if (ep_make_program(p) != 0) return -1;
+    if (ep_make_ds_program(p) != 0)
+        fprintf(stderr, "altscreen_render[egl]: RGSS+CAS downsampler unavailable; falling back to 1-tap highp\n");
     t_yuv = ep_monotonic_ns();
     if (ep_make_loader_program(p) != 0) return -1;
     t_prism = ep_monotonic_ns();
+    for (int e = 0; e < 32 && glGetError() != GL_NO_ERROR; ++e) {}
     if (ep_make_loader_textures(p) != 0) return -1;
     if (ep_make_transition(p) != 0)
         fprintf(stderr,"altscreen_render[loader]: flight unavailable; direct-video fallback\n");
@@ -847,6 +956,8 @@ static void ep_release_sources(screen_egl_present_t *p) {
     p->images = NULL;
     p->textures = NULL;
     p->source_count = 0;
+    p->src_width = 0;
+    p->src_height = 0;
 }
 
 screen_egl_present_t *screen_egl_present_create_output(int width, int height,
@@ -896,19 +1007,23 @@ fail:
 }
 
 int screen_egl_present_attach_sources(screen_egl_present_t *p,
-                                      unsigned int source_count) {
+                                      unsigned int source_count,
+                                      int src_width, int src_height) {
     int result = -1;
-    if (!p || source_count == 0 || !p->gl_lock_initialized) return -1;
+    if (!p || source_count == 0 || src_width <= 0 || src_height <= 0 ||
+        !p->gl_lock_initialized) return -1;
 
     pthread_mutex_lock(&p->gl_lock);
-    if (p->source_count == source_count && p->source_pointers && p->images) {
+    if (p->source_count == source_count && p->src_width == src_width &&
+        p->src_height == src_height && p->source_pointers && p->images) {
         result = 0;
         goto out;
     }
     if (p->source_count != 0) {
         fprintf(stderr,
-                "altscreen_render[egl]: refusing live source-count change old=%u new=%u\n",
-                p->source_count, source_count);
+                "altscreen_render[egl]: refusing live source change old=%ux(%dx%d) new=%ux(%dx%d)\n",
+                p->source_count, p->src_width, p->src_height,
+                source_count, src_width, src_height);
         goto out;
     }
     if (!eglMakeCurrent(p->egl_display, p->egl_surface, p->egl_surface,
@@ -920,17 +1035,21 @@ int screen_egl_present_attach_sources(screen_egl_present_t *p,
     }
 
     p->source_count = source_count;
+    p->src_width = src_width;
+    p->src_height = src_height;
     if (ep_create_source_buffers(p) != 0 || ep_alias_source_pixmaps(p) != 0 ||
         ep_import_sources(p) != 0) {
         fprintf(stderr,
-                "altscreen_render[egl]: attach %u native sources FAILED\n",
-                source_count);
+                "altscreen_render[egl]: attach %u native sources (%dx%d) FAILED\n",
+                source_count, src_width, src_height);
         ep_release_sources(p);
         goto release_context;
     }
     fprintf(stderr,
-            "altscreen_render[egl]: attached %u native-32m sources to existing RGBA plane 99\n",
-            source_count);
+            "altscreen_render[egl]: attached %u native-32m sources (%dx%d -> %dx%d %s) to RGBA plane 99\n",
+            source_count, src_width, src_height, p->width, p->height,
+            ((src_width > p->width || src_height > p->height) && p->ds_program)
+                ? "8-tap RGSS+CAS" : "1-tap highp");
     result = 0;
 
 release_context:
@@ -1332,6 +1451,14 @@ int screen_egl_present_frame(screen_egl_present_t *p,
         glUniform1i(p->transition_material,2);
         glActiveTexture(GL_TEXTURE0);
         draw_pos=p->transition_pos; draw_uv=p->transition_uv;
+    } else if (p->ds_program &&
+               (p->src_width > p->width || p->src_height > p->height)) {
+        glUseProgram(p->ds_program);
+        glUniform1i(p->ds_uniform_tex, 0);
+        glUniform2f(p->ds_uniform_dst_texel,
+                    1.0f / (GLfloat)p->width, 1.0f / (GLfloat)p->height);
+        draw_pos = p->ds_attr_pos;
+        draw_uv = p->ds_attr_uv;
     } else {
         glUseProgram(p->program);
         glUniform1i(p->uniform_tex, 0);
@@ -1343,6 +1470,8 @@ int screen_egl_present_frame(screen_egl_present_t *p,
     glVertexAttribPointer((GLuint)draw_uv, 2, GL_FLOAT, GL_FALSE, 0,
                           texcoords);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray((GLuint)draw_uv);
+    glDisableVertexAttribArray((GLuint)draw_pos);
     if (!p->transition_active && entry_ns >= p->vehicle_card_retry_ns && p->vehicle_card.position) {
         gl_error = glGetError();
         if (gl_error != GL_NO_ERROR) goto fail;
@@ -1383,8 +1512,8 @@ int screen_egl_present_frame(screen_egl_present_t *p,
     if (!p->first_success_logged) {
         p->first_success_logged = 1;
         fprintf(stderr,
-                "altscreen_render[egl]: VISIBLE PATH OK: Qcom 32m -> EGLImage external sampler -> RGBA8888 swap (%dx%d src=%u)\n",
-                p->width, p->height, source_index);
+                "altscreen_render[egl]: VISIBLE PATH OK: Qcom 32m -> EGLImage external sampler -> RGBA8888 swap (%dx%d -> %dx%d src=%u)\n",
+                p->src_width, p->src_height, p->width, p->height, source_index);
     } else if ((p->frames % 600) == 0 && log_verbose_marker()) {
         unsigned long n = p->pace_samples, swaps = p->pace_swap_samples;
         fprintf(stderr,
@@ -1592,6 +1721,7 @@ void screen_egl_present_destroy(screen_egl_present_t *p) {
     if (p->vehicle_card_texture) glDeleteTextures(1, &p->vehicle_card_texture);
     if (p->vehicle_card_program) glDeleteProgram(p->vehicle_card_program);
     if (p->loader_program) glDeleteProgram(p->loader_program);
+    if (p->ds_program) glDeleteProgram(p->ds_program);
     if (p->program) glDeleteProgram(p->program);
     if (p->egl_display != EGL_NO_DISPLAY) {
         eglMakeCurrent(p->egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE,

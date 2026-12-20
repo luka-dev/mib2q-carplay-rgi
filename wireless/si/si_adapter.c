@@ -490,7 +490,7 @@ static int read_memory(void *ctx, uint32_t va, void *out, size_t size) {
     unsigned char *p = out;
     size_t done = 0;
     while (done < size) {
-        ssize_t n = pread(fd, p + done, size - done, (off_t)va + (off_t)done);
+        ssize_t n = pread64(fd, p + done, size - done, (off64_t)va + (off64_t)done);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return 0;
         done += (size_t)n;
@@ -515,9 +515,10 @@ static void *worker_main(void *arg) {
     if (pthread_sigmask(SIG_BLOCK, &blocked, NULL)) goto disabled;
     if (!real_open) real_open = (open_fn)dlsym_next("open");
     if (!real_open) goto disabled;
+    if (!real_open64) real_open64 = (open_fn)dlsym_next("open64");
     snprintf(path, sizeof(path), "/proc/%d/as", (int)getpid());
     disabled_stage="immutable image";
-    g_memfd = real_open(path, O_RDONLY);
+    g_memfd = real_open64 ? real_open64(path, O_RDONLY) : real_open(path, O_RDONLY);
     if (g_memfd < 0 || fcntl(g_memfd, F_SETFD, FD_CLOEXEC) < 0 ||
         !si_guard_candidate(read_memory, &g_memfd)) goto disabled;
     disabled_stage="root configuration";

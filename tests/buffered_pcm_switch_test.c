@@ -150,6 +150,18 @@ static void assert_detached_render_pump_policy(void)
     assert(!spa_pcm_source_should_pace(1, 1, 0));
     assert(!spa_pcm_source_should_pace(0, 0, 0));
 
+    /* Stock-owned playback must honor the same high-water / prime ceiling when
+     * actively decoding (running && playing), while keeping reads open while
+     * paused (compressed queue) or not yet running (waiting/probe). */
+    assert(spa_pcm_stock_should_read_source(0, 1, high_frames, high_frames, 19200, 1));
+    assert(spa_pcm_stock_should_read_source(1, 0, high_frames, high_frames, 19200, 1));
+    assert(spa_pcm_stock_should_read_source(1, 1, 0, high_frames, 19200, 0));
+    assert(spa_pcm_stock_should_read_source(1, 1, high_frames, high_frames, 19200, 0));
+    assert(!spa_pcm_stock_should_read_source(1, 1, 19200, high_frames, 19200, 0));
+    assert(spa_pcm_stock_should_read_source(1, 1, high_frames - 1, high_frames, 19200, 1));
+    assert(!spa_pcm_stock_should_read_source(1, 1, high_frames, high_frames, 19200, 1));
+    assert(!spa_pcm_stock_should_read_source(1, 1, high_frames + 1024, high_frames, 19200, 1));
+
     /* Never splice the independent realtime rail into a buffered item. */
     assert(spa_pcm_period_source(0, 0) == SPA_PCM_PERIOD_FROM_REALTIME);
     assert(spa_pcm_period_source(0, qsa_frames) ==

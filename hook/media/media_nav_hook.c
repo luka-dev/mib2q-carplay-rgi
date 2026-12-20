@@ -9,8 +9,8 @@
  * AirPlayReceiverSessionRequestUI before stock libairplay sends it to iOS.
  *
  * CFLite ABI note: we use only CFStringCreateWithCString (3 args), CFEqual
- * (2 args), and CFRelease (1 arg) — all identical between QNX stock CFLite
- * and standard CoreFoundation — avoiding CFStringGetCString's 3-vs-4 arg split.
+ * (2 args, Boolean/uint8_t return), and CFRelease (1 arg) — matching both
+ * QNX stock CFLite and standard CoreFoundation without copying via CFStringGetCString.
  *
  * Copyright (c) 2026 LuKa (@LuKa_dev)
  */
@@ -258,7 +258,7 @@ static void media_nav_on_teardown(void *session, void *request, int reason) {
 
 typedef int (*media_nav_request_ui_fn)(void *, const void *, void *, void *);
 typedef void *(*media_nav_cf_str_fn)(void *, const char *, unsigned int);
-typedef int (*media_nav_cf_equal_fn)(const void *, const void *);
+typedef uint8_t (*media_nav_cf_equal_fn)(const void *, const void *);
 typedef void (*media_nav_cf_release_fn)(const void *);
 
 static int media_nav_dispatch_request_ui(
@@ -307,7 +307,7 @@ static int media_nav_dispatch_request_ui(
 int media_nav_test_dispatch(
     int (*real_fn)(void *, const void *, void *, void *),
     void *(*cf_str)(void *, const char *, unsigned int),
-    int (*cf_equal)(const void *, const void *),
+    uint8_t (*cf_equal)(const void *, const void *),
     void (*cf_release)(const void *),
     void *session, const void *inURL, void *inCompletion, void *inContext)
 {

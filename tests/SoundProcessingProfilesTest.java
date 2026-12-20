@@ -183,6 +183,8 @@ public final class SoundProcessingProfilesTest {
         call(bank, "createModel", new Class[]{ int.class }, SoundControlUi.MODEL_CP20_UPMIX % 100000);
         call(bank, "createModel", new Class[]{ int.class }, SoundControlUi.MODEL_CP20_SURROUND % 100000);
         call(bank, "createModel", new Class[]{ int.class }, SoundControlUi.MODEL_CP51_SURROUND % 100000);
+        call(bank, "createModel", new Class[]{ int.class }, SoundControlUi.MODEL_CP51_CM % 100000);
+        call(bank, "createModel", new Class[]{ int.class }, SoundControlUi.MODEL_CP512_CM % 100000);
 
         surroundModel = (ChoiceModel) field(SoundControlUi.class, "surroundModel").get(null);
         surroundLevelModel = (RangeModel) field(SoundControlUi.class, "surroundLevelModel").get(null);
@@ -304,6 +306,12 @@ public final class SoundProcessingProfilesTest {
         check(SoundProcessingProfiles.getCp512HeightBassMgmt() == 1,
             "default CarPlay 5.1.2 Height bass management must be On(1)");
 
+        check(SoundProcessingProfiles.getCentreManagement(false) == 1 &&
+              SoundProcessingProfiles.getCentreManagement(true) == 1, "Centre management defaults on");
+        SoundProcessingProfiles.setCentreManagement(false, 0);
+        check(store.get(1045) == 1, "5.1 Off stored separately");
+        SoundProcessingProfiles.setCentreManagement(true, 1);
+        check(store.get(1046) == 2, "5.1.2 On stored separately");
         /* Configure per-profile targets. */
         SoundProcessingProfiles.setCp20Surround(4);
         SoundProcessingProfiles.setCp20Height(SoundProcessingProfiles.HEIGHT_LOW);
@@ -321,11 +329,24 @@ public final class SoundProcessingProfilesTest {
         {
             byte[][] sticky = (byte[][]) field(CarplayBus.class, "stickyOutbound").get(CarplayBus.getInstance());
             byte[] cfg = sticky[CarplayBus.CMD_AUDIO_CFG];
-            check(cfg != null && cfg.length == 9, "CMD_AUDIO_CFG must be 9 bytes");
+            check(cfg != null && cfg.length == 11, "CMD_AUDIO_CFG must be 11 bytes");
             check(cfg[0] == 1 && cfg[1] == 1 && cfg[2] == 0, "CMD_AUDIO_CFG h20=1 h51=1 hbm512=0");
             check(cfg[3] == 3 && cfg[4] == -3, "CMD_AUDIO_CFG 2.0 trims +3/-3 dB");
             check(cfg[5] == -3 && cfg[6] == 3, "CMD_AUDIO_CFG 5.1 trims -3/+3 dB");
             check(cfg[7] == 3 && cfg[8] == -3, "CMD_AUDIO_CFG 5.1.2 trims +3/-3 dB");
+            check(cfg[9] == 0 && cfg[10] == 1, "independent centre feeds in sticky config");
+            ChoiceModel cm51 = (ChoiceModel) field(SoundControlUi.class, "cp51CmModel").get(null);
+            ChoiceModel cm512 = (ChoiceModel) field(SoundControlUi.class, "cp512CmModel").get(null);
+            cm512.itemSelected(0, 0);
+            cm51.itemSelected(1, 0);
+            drain();
+            cfg = sticky[CarplayBus.CMD_AUDIO_CFG];
+            check(cfg[9] == 1 && cfg[10] == 0, "both Centre management menu listeners");
+            cm51.itemSelected(0, 0);
+            cm512.itemSelected(1, 0);
+            drain();
+            cfg = sticky[CarplayBus.CMD_AUDIO_CFG];
+            check(cfg[9] == 0 && cfg[10] == 1, "Centre management switches restore independently");
         }
         clearSent();
 
@@ -369,6 +390,13 @@ public final class SoundProcessingProfilesTest {
         check(SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_CP_5_1_2, "active CarPlay 5.1.2");
         check(sentSurroundOnOff.isEmpty(), "ZERO SurroundOnOff toggle 5.1 -> 5.1.2");
         check(ampSurroundLevel == 0 && ampThreeD == SoundProcessingProfiles.HEIGHT_LOW, "5.1.2 forces surr=0 & height=Low(0 dB)");
+
+        /* Buffered teardown followed by a voice note has no music format. */
+        SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_NONE);
+        drain();
+        check(SoundProcessingProfiles.getActiveHookFormat() == SoundProcessingProfiles.FMT_NONE &&
+                SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_CP_5_1_2,
+                "interruption hides format badge and keeps last music profile");
 
         SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_2_0);
         drain();
@@ -472,9 +500,16 @@ public final class SoundProcessingProfilesTest {
 
         /* Open CarPlay 5.1 and 5.1.2 pages to verify rows. */
         call(nav, "openProfilePage", new Class[]{ int.class, int.class }, Integer.valueOf(4), Integer.valueOf(1009922));
-        check(menu.getChildrenSize() == 4, "CarPlay 5.1 has 4 rows (Surround, Height effect, Centre, Rear), got " + menu.getChildrenSize());
+        check(menu.getChildrenSize() == 5, "5.1 with patched amplifier has five controls");
+        MenuItemController cm51 = (MenuItemController) menu.getChild(2);
+        check(cm51.getType() == MenuItemController.TYPE_CHECKBOX, "5.1 centre management checkbox");
+        check("Centre management".equals(call(toneFactory, "getText", new Class[]{ int.class }, Integer.valueOf(cm51.getLabelId()))),
+            "5.1 centre management label");
         call(nav, "openProfilePage", new Class[]{ int.class, int.class }, Integer.valueOf(5), Integer.valueOf(1009923));
-        check(menu.getChildrenSize() == 3, "CarPlay 5.1.2 has 3 rows (HBM checkbox, Centre, Rear), got " + menu.getChildrenSize());
+        check(menu.getChildrenSize() == 4, "5.1.2 has four controls");
+        MenuItemController cm512 = (MenuItemController) menu.getChild(1);
+        check(cm512.getType() == MenuItemController.TYPE_CHECKBOX &&
+              cm512.getLabelId() == cm51.getLabelId(), "5.1.2 centre management checkbox");
         MenuItemController cp512Hbm = (MenuItemController) menu.getChild(0);
         check(cp512Hbm.getType() == MenuItemController.TYPE_CHECKBOX, "5.1.2 HBM must be checkbox");
         check("Height bass management".equals(call(toneFactory, "getText", new Class[]{ int.class }, Integer.valueOf(cp512Hbm.getLabelId()))),
@@ -538,6 +573,14 @@ public final class SoundProcessingProfilesTest {
         check("3D effect".equals(call(toneFactory, "getText", new Class[]{ int.class }, Integer.valueOf(cp20ThreeD.getLabelId()))),
             "5.1 CarPlay 2.0 height label must be 3D effect");
         check(cp20ThreeD.isEnabled(), "5.1 CarPlay 2.0 3D effect stays enabled even when UpMix=Off");
+        call(nav, "openProfilePage", new Class[]{ int.class, int.class }, Integer.valueOf(4), Integer.valueOf(1009922));
+        check(menu.getChildrenSize() == 4, "stock 5.1 already derives centre, no extra checkbox");
+
+        /* Reload at the end, since loadFromStorage also discards unsaved General defaults. */
+        field(SoundProcessingProfiles.class, "cp51CentreMgmt").setInt(null, 1);
+        SoundProcessingProfiles.loadFromStorage();
+        check(SoundProcessingProfiles.getCentreManagement(false) == 0 &&
+              SoundProcessingProfiles.getCentreManagement(true) == 1, "Centre management restored");
 
         /* Reset static amp512 override. */
         CarPlaySettingsUi.resetAmp512ForTest();

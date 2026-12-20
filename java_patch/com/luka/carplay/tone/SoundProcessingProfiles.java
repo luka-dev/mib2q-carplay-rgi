@@ -59,6 +59,9 @@ public final class SoundProcessingProfiles {
     private static final int KEY_CP51_REAR     = 1040; /* stored = choice + 1 (1..3); 0 = unset (1 = 0 dB) */
     private static final int KEY_CP512_CENTRE  = 1041; /* stored = choice + 1 (1..3); 0 = unset (1 = 0 dB) */
     private static final int KEY_CP512_REAR    = 1042; /* stored = choice + 1 (1..3); 0 = unset (1 = 0 dB) */
+    /* 1043 and 1044 belong to CarPlaySettingsUi. 0 = unset (on), 1 = off, 2 = on. */
+    private static final int KEY_CP51_CM       = 1045;
+    private static final int KEY_CP512_CM      = 1046;
     private static final int SURROUND_BIAS     = 100;
     private static final int UNSET             = Integer.MIN_VALUE;
 
@@ -139,6 +142,8 @@ public final class SoundProcessingProfiles {
     private static int cp51Height = UNSET;
     private static int cp512Height = UNSET;
     private static int cp512HeightBassMgmt = UNSET;
+    private static int cp51CentreMgmt = 1;
+    private static int cp512CentreMgmt = 1;
     private static int cp20Centre = UNSET;
     private static int cp20Rear = UNSET;
     private static int cp51Centre = UNSET;
@@ -199,6 +204,7 @@ public final class SoundProcessingProfiles {
             cp51Height = UNSET;
             cp512Height = UNSET;
             cp512HeightBassMgmt = UNSET;
+            cp51CentreMgmt = cp512CentreMgmt = 1;
             cp20Centre = UNSET;
             cp20Rear = UNSET;
             cp51Centre = UNSET;
@@ -352,7 +358,8 @@ public final class SoundProcessingProfiles {
             KEY_CP512_HEIGHT, KEY_CP512_HBM,
             KEY_CP20_CENTRE, KEY_CP20_REAR,
             KEY_CP51_CENTRE, KEY_CP51_REAR,
-            KEY_CP512_CENTRE, KEY_CP512_REAR
+            KEY_CP512_CENTRE, KEY_CP512_REAR,
+            KEY_CP51_CM, KEY_CP512_CM
         };
         for (int i = 0; i < keys.length; i++) {
             try { FlushValuesDict.register(NAMESPACE, keys[i]); }
@@ -397,6 +404,8 @@ public final class SoundProcessingProfiles {
         int c51h = readInt(st, KEY_CP51_HEIGHT, 0);
         int c512h = readInt(st, KEY_CP512_HEIGHT, 0);
         int c512bm = readInt(st, KEY_CP512_HBM, 0);
+        int cm51 = readInt(st, KEY_CP51_CM, 0);
+        int cm512 = readInt(st, KEY_CP512_CM, 0);
         int c20c = readInt(st, KEY_CP20_CENTRE, 0);
         int c20r = readInt(st, KEY_CP20_REAR, 0);
         int c51c = readInt(st, KEY_CP51_CENTRE, 0);
@@ -413,6 +422,8 @@ public final class SoundProcessingProfiles {
             cp51Height = (c51h >= 1 && c51h <= 4) ? (c51h - 1) : UNSET;
             cp512Height = (c512h >= 1 && c512h <= 4) ? (c512h - 1) : UNSET;
             cp512HeightBassMgmt = (c512bm == 1 || c512bm == 2) ? (c512bm - 1) : UNSET;
+            cp51CentreMgmt = cm51 == 1 ? 0 : 1;
+            cp512CentreMgmt = cm512 == 1 ? 0 : 1;
             cp20Centre = (c20c >= 1 && c20c <= 3) ? (c20c - 1) : UNSET;
             cp20Rear = (c20r >= 1 && c20r <= 3) ? (c20r - 1) : UNSET;
             cp51Centre = (c51c >= 1 && c51c <= 3) ? (c51c - 1) : UNSET;
@@ -505,6 +516,21 @@ public final class SoundProcessingProfiles {
             if (cp512HeightBassMgmt != UNSET) return cp512HeightBassMgmt != 0 ? 1 : 0;
             return 1;
         }
+    }
+
+    public static int getCentreManagement(boolean native512) {
+        synchronized (LOCK) { return native512 ? cp512CentreMgmt : cp51CentreMgmt; }
+    }
+
+    public static void setCentreManagement(boolean native512, int enable) {
+        int v = enable != 0 ? 1 : 0;
+        synchronized (LOCK) {
+            if (native512) cp512CentreMgmt = v;
+            else cp51CentreMgmt = v;
+        }
+        writeInt(native512 ? KEY_CP512_CM : KEY_CP51_CM, v + 1);
+        sendAudioHeightCfgToHook();
+        notifyUi();
     }
 
     public static int getCp20Centre() {
@@ -729,7 +755,7 @@ public final class SoundProcessingProfiles {
         notifyUi();
     }
 
-    /** Push sticky 9-byte CMD_AUDIO_CFG [h20, h51, hbm512, c20, r20, c51, r51, c512, r512] to libcarplay_hook.so. */
+    /** Push sticky 11-byte CMD_AUDIO_CFG [h20, h51, hbm512, c20, r20, c51, r51, c512, r512, cm51, cm512] to libcarplay_hook.so. */
     public static void sendAudioHeightCfgToHook() {
         boolean amp512 = isAmp512();
         int upmix = getCp20Upmix();
@@ -749,7 +775,9 @@ public final class SoundProcessingProfiles {
                     (byte) h20, (byte) h51, (byte) hbm512,
                     (byte) c20, (byte) r20,
                     (byte) c51, (byte) r51,
-                    (byte) c512, (byte) r512
+                    (byte) c512, (byte) r512,
+                    (byte) (amp512 ? getCentreManagement(false) : 0),
+                    (byte) (amp512 ? getCentreManagement(true) : 0)
                 });
         } catch (Throwable t) {
             Log.w(TAG, "CMD_AUDIO_CFG send failed: " + t);

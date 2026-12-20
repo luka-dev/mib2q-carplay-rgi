@@ -52,7 +52,7 @@ BUILD_HUMAN="$(date '+%Y-%m-%d %H:%M')"
 if [ "$SKIP_BUILD" != "1" ]; then
   "$SCRIPT_DIR/build_java.sh"
   "$SCRIPT_DIR/build_renderers.sh"
-  "$SCRIPT_DIR/build_wireless.sh"
+  OUTDIR_REL=build/wireless "$SCRIPT_DIR/build_wireless.sh"
 fi
 
 # A caller may supply a separately built hook, so check the artifacts selected
@@ -81,6 +81,12 @@ fi
 if grep -aEq '/tmp/carplay_(state_trace|alt_pace)\.log|RGD 0x5201 raw|lab_http_request|CP_WIRELESS_ALT_QEMU' "$IN/libcarplay_hook.so"; then
   echo "error: diagnostic hook in $IN; a release requires the production profile" >&2; exit 1
 fi
+if [ -f "$PROJECT_DIR/build/maneuver_render" ]; then
+  if grep -aFq 'CR_DEBUG_GRID_BUILD' "$PROJECT_DIR/build/maneuver_render" ||
+     ! grep -aFq 'CR_RENDER_PROD_BUILD' "$PROJECT_DIR/build/maneuver_render"; then
+    echo "error: non-production or debug-grid maneuver_render in build/; rebuild with ./scripts/build_renderers.sh before packing" >&2; exit 1
+  fi
+fi
 
 OUT="$PROJECT_DIR/build/release"
 ZIP_OUT="$PROJECT_DIR/build/install_${CARPLAY_BUILD_STAMP}.zip"
@@ -102,6 +108,7 @@ rm -rf "$OUT" "$ZIP_OUT" "$UNINSTALL_ZIP_OUT" "$LOGGING_ZIP_OUT"
 mkdir -p "$HOOKS" "$ROOT/mnt/app/eso/hmi/lsd/jars" "$ROOT/mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh"
 
 cp "$PROJECT_DIR/install_MoreIncredibleBash/mod/custom.sh" "$PROJECT_DIR/install_MoreIncredibleBash/mod/command.sh" "$MOD/"
+cp "$PROJECT_DIR/wireless/integration/installer_wifi.sh" "$MOD/carplay/"
 cp "$SI/carplay_child.json" "$MOD/carplay/"
 cp "$PROJECT_DIR/deploy/lang/ldzip.py" "$MOD/carplay/ldzip.py"
 cp "$PROJECT_DIR/deploy/lang/upmix_lang.py" "$MOD/carplay/carplay_lang.py"   # CarPlay MMI texts (patch_lang)
@@ -121,6 +128,9 @@ for name,key in [('wifi_code.bin','code_sha256'),('wifi_state.bin','state_init_s
     if hashlib.sha256((p/name).read_bytes()).hexdigest()!=m[key]: raise SystemExit('network resource SHA mismatch: '+name)
 PYVERIFY
 mkdir -p "$UMOD/carplay" "$LMOD"
+for card in "$MOD" "$UMOD"; do
+    cp "$PROJECT_DIR"/deploy/binpatch/stock_guard.{py,sh} "$card/carplay/"
+done
 cp "$PROJECT_DIR/uninstall_MoreIncredibleBash/mod/"{command,custom}.sh "$UMOD/"
 cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$UMOD/carplay/"
 chmod 755 "$UMOD/custom.sh" "$UMOD/command.sh" "$UMOD/carplay/rc_local_manage.sh"

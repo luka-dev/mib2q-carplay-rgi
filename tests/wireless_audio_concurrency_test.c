@@ -84,8 +84,8 @@ static void native_free(void *j)
     assert(j==jitter() || (test.custom_init && j==native_session+S_ALT+32));
     pthread_mutex_lock(&test.lock);++test.native_frees;pthread_mutex_unlock(&test.lock);
 }
-static int native_reset(void *j)
-{ assert(j==jitter());++test.native_resets;return 0; }
+static void native_reset(void *j)
+{ assert(j==jitter());++test.native_resets; }
 static int native_read(void *j,void *out,size_t n)
 { (void)j;memset(out,0,n);return 0; }
 static ssize_t native_send(int fd,const void *packet,size_t n,int flags,
@@ -181,7 +181,7 @@ static void *lifecycle(void *mode)
 {
     signal_flag(&test.life_entered);
     switch((uintptr_t)mode) {
-        case 0:assert(!RTPJitterBufferReset(jitter()));break;
+        case 0:RTPJitterBufferReset(jitter());break;
         case 1:RTPJitterBufferFree(jitter());break;
         default:cp_media_forget((void *)1);break;
     }
@@ -192,6 +192,7 @@ static void blocked_transmit(unsigned mode)
     setup(10+mode);make_receive();test.hold_send=1;
     struct stream_ticket old=stream_capture(jitter());
     pthread_t tx,rx,life;
+    unsigned resets_before = test.native_resets;
     assert(!pthread_create(&tx,NULL,sender,NULL));wait_flag(&test.send_entered);
     assert(!pthread_create(&life,NULL,lifecycle,(void *)(uintptr_t)mode));wait_flag(&test.life_entered);
     /* Even a waiting free/reset/forget must not acquire RX before stalled TX. */
@@ -201,6 +202,7 @@ static void blocked_transmit(unsigned mode)
     assert(!pthread_mutex_trylock(&lock));pthread_mutex_unlock(&lock);
     signal_flag(&test.release_send);
     assert(!pthread_join(tx,NULL));assert(!pthread_join(rx,NULL));assert(!pthread_join(life,NULL));
+    if(mode==0)assert(test.native_resets==resets_before+1);
     if(mode!=1)RTPJitterBufferFree(jitter());
     cp_media_forget((void *)1);
     setup(30+mode);assert(!stream_begin(old,&rx_lock));assert(!stream_begin(old,&tx_lock));
@@ -234,11 +236,10 @@ static uint32_t cf_dict_type(void) { return 1; }
 static uint32_t cf_array_type(void) { return 2; }
 static void *cf_get(const void *p,const void *k)
 { return p==&teardown_request && !strcmp(k,"streams")?&teardown_array:NULL; }
-static long cf_count(const void *p) { (void)p;return 1; }
-static void *cf_at(const void *p,long i) { (void)p;assert(!i);return &teardown_descriptor; }
+static int cf_count(const void *p) { (void)p;return 1; }
+static void *cf_at(const void *p,int i) { (void)p;assert(!i);return &teardown_descriptor; }
 static int64_t cf_integer(void *p,const void *k,int *err)
 { (void)p;assert(!strcmp(k,"type"));if(err)*err=0;return 100; }
-static int old_reset_result;
 static void *late_cleanup(void *argument)
 {
     unsigned mode=(unsigned)(uintptr_t)argument;
@@ -248,7 +249,7 @@ static void *late_cleanup(void *argument)
     pthread_mutex_unlock(&test.lock);
     switch(mode) {
         case 0:RTPJitterBufferFree(jitter());break;
-        case 1:old_reset_result=RTPJitterBufferReset(jitter());break;
+        case 1:RTPJitterBufferReset(jitter());break;
         case 2:cp_media_forget((void *)1);break;
         case 3:cp_media_teardown(native_session,NULL,0);break;
         default:cp_media_teardown(native_session,&teardown_request,0);break;
@@ -274,7 +275,6 @@ static void cleanup_across_reuse(unsigned mode)
     assert(test.native_frees==frees && test.native_resets==resets);
     assert(sessions[0].owner && !sessions[0].retired && sessions[0].streams[0].active);
     assert(sessions[0].streams[0].generation==media && stream_capture(jitter()).generation==codec);
-    if(mode==1)assert(old_reset_result==kStateErr);
     make_receive();receiver(NULL);
     RTPJitterBufferFree(jitter());cp_media_forget((void *)1);
 }
@@ -296,10 +296,16 @@ int main(void)
     unsigned inits=test.native_inits,frees=test.native_frees;
     assert(RTPJitterBufferInit(jitter(),48000,2,0)==kStateErr);
     assert(test.native_inits==inits && test.native_frees==frees);
-    struct stream_ticket before_reset=stream_capture(jitter());assert(!RTPJitterBufferReset(jitter()));
+    unsigned resets=test.native_resets;
+    struct stream_ticket before_reset=stream_capture(jitter());
+    RTPJitterBufferReset(jitter());
+    assert(test.native_resets==resets+1);
     assert(!stream_begin(before_reset,&rx_lock));assert(!stream_begin(before_reset,&tx_lock));
-    uint64_t generation=stream_generation;stream_generation=UINT64_MAX;
-    assert(RTPJitterBufferReset(jitter())==kStateErr);stream_generation=generation;
+    uint64_t generation=stream_generation;uint64_t cur_gen=stream_capture(jitter()).generation;
+    resets=test.native_resets;stream_generation=UINT64_MAX;
+    RTPJitterBufferReset(jitter());
+    assert(test.native_resets==resets && stream_capture(jitter()).generation==cur_gen);
+    stream_generation=generation;
     test.fail_send=1;send_mic(12345);assert(sessions[0].streams[0].send_nonce==1);
     test.fail_send=0;send_mic(12345+960);assert(sessions[0].streams[0].send_nonce==2);
     RTPJitterBufferFree(jitter());cp_media_forget((void *)1);

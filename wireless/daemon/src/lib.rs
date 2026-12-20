@@ -825,7 +825,7 @@ const HMI_SETTINGS_SETTLE_MS: u64 = 2_000;
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 const UPLINK_WAIT_NO_MODEM_FALLBACK_MS: u64 = 45_000;
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
-const UPLINK_WAIT_FALLBACK_MS: u64 = 75_000;
+const UPLINK_WAIT_FALLBACK_MS: u64 = 125_000;
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 const UPLINK_ECM1_POLL_INTERVAL_MS: u64 = 500;
 
@@ -910,14 +910,17 @@ impl HmiStartupGate {
 
 /// Optional cold-boot gate when "Car Wi-Fi Internet" (`wifi_internet=1`) is enabled.
 /// Defers automatic CarPlay connect until eSIM/SIM brings up DHCP Option 3
-/// (`!/tmp/dhcp.opts` + `ppp*_connected`/`uselocalnet`) AND `wifi_ie` applies `0x8032`
+/// (`!/tmp/dhcp.opts` + `ppp*_connected`/`uselocalnet`, with our pre-WAN
+/// `/tmp/dhcp2.opts` guard released) AND `wifi_ie` applies `0x8032`
 /// (after any pre-uplink `sta_deauth`), or fails open on `0x8022` after:
 /// - `UPLINK_WAIT_NO_MODEM_FALLBACK_MS` (45s) when `/tmp/dhcp.opts` is still present and
 ///   `ecm1` is down (no SIM / underground garage / WLAN data disabled), or
-/// - `fallback_ms` (75s) when WLAN router is enabled (`!dhcp.opts`) or `ecm1` is `IFF_UP`.
+/// - `fallback_ms` (125s) when WLAN router is enabled (`!dhcp.opts`) or `ecm1` is `IFF_UP`
+///   (covers real ~93-100s dual-APN eSIM cold-boot activation with margin).
 #[cfg(any(test, all(target_os = "nto", not(feature = "native-api-lab"))))]
 struct UplinkStartupGate {
     dhcp_opts_path: std::path::PathBuf,
+    dhcp2_opts_path: std::path::PathBuf,
     ppp1_path: std::path::PathBuf,
     ppp2_path: std::path::PathBuf,
     uselocalnet_path: std::path::PathBuf,
@@ -933,6 +936,7 @@ struct UplinkStartupGate {
 impl UplinkStartupGate {
     fn new(
         dhcp_opts_path: std::path::PathBuf,
+        dhcp2_opts_path: std::path::PathBuf,
         ppp1_path: std::path::PathBuf,
         ppp2_path: std::path::PathBuf,
         uselocalnet_path: std::path::PathBuf,
@@ -941,6 +945,7 @@ impl UplinkStartupGate {
     ) -> Self {
         Self {
             dhcp_opts_path,
+            dhcp2_opts_path,
             ppp1_path,
             ppp2_path,
             uselocalnet_path,
@@ -1007,8 +1012,9 @@ impl UplinkStartupGate {
             }
             return false;
         }
-        let uplink_ready = wifi_ie::is_uplink_ready_for_dual_ecm(
+        let uplink_ready = wifi_ie::is_uplink_ready_for_dual_ecm_with_guard(
             &self.dhcp_opts_path,
+            &self.dhcp2_opts_path,
             &self.ppp1_path,
             &self.ppp2_path,
             &self.uselocalnet_path,
@@ -1786,6 +1792,7 @@ fn serve_stream_inner<
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     let mut uplink_gate = UplinkStartupGate::new(
         std::path::PathBuf::from(wifi_ie::CAR_DHCP_OPTS_PATH),
+        std::path::PathBuf::from(wifi_ie::CAR_DHCP2_OPTS_PATH),
         std::path::PathBuf::from(wifi_ie::CAR_PPP_CONNECTED_PATH),
         std::path::PathBuf::from(wifi_ie::CAR_PPP2_CONNECTED_PATH),
         std::path::PathBuf::from(wifi_ie::CAR_USELOCALNET_PATH),
@@ -4876,6 +4883,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let dhcp_opts = dir.join("dhcp.opts");
+        let dhcp2_opts = dir.join("dhcp2.opts");
         let ppp1 = dir.join("ppp_connected");
         let ppp2 = dir.join("ppp2_connected");
         let uselocalnet = dir.join("uselocalnet");
@@ -4884,6 +4892,7 @@ mod tests {
         // wifi_internet=0 never waits even if eSIM is still down.
         let mut gate = UplinkStartupGate::new(
             dhcp_opts.clone(),
+            dhcp2_opts.clone(),
             ppp1.clone(),
             ppp2.clone(),
             uselocalnet.clone(),
@@ -4892,16 +4901,23 @@ mod tests {
         );
         assert!(!gate.is_waiting_with(1_000, false, false));
 
-        // EU single-APN SIM (ecm1 DOWN): !dhcp.opts + ppp_connected + 0x8032 opens immediately.
+        // EU single-APN SIM (ecm1 DOWN): pre-WAN dhcp2.opts guard keeps gate closed
+        // until guard is removed + 0x8032 applied.
+        std::fs::write(&dhcp2_opts, "3\n").unwrap();
         assert!(gate.is_waiting_detailed(1_000, true, false, false));
         std::fs::remove_file(&dhcp_opts).unwrap();
         std::fs::write(&ppp1, "").unwrap();
+        assert!(gate.is_waiting_detailed(1_500, true, true, false));
+        std::fs::remove_file(&dhcp2_opts).unwrap();
         assert!(gate.is_waiting_detailed(2_000, true, false, false));
         assert!(!gate.is_waiting_detailed(2_500, true, true, false));
 
-        // US dual-APN eSIM (ecm1 IFF_UP): ppp_connected alone must keep waiting until ppp2_connected.
+        // US dual-APN eSIM (ecm1 IFF_UP): ppp_connected alone must keep waiting until ppp2_connected
+        // and dhcp2.opts carries stock DNS (not our "3" guard), covering real ~93-100s cold boot.
+        std::fs::write(&dhcp2_opts, "3\n").unwrap();
         let mut dual_gate = UplinkStartupGate::new(
             dhcp_opts.clone(),
+            dhcp2_opts.clone(),
             ppp1.clone(),
             ppp2.clone(),
             uselocalnet.clone(),
@@ -4909,14 +4925,16 @@ mod tests {
             UPLINK_WAIT_FALLBACK_MS,
         );
         assert!(dual_gate.is_waiting_detailed(43_000, true, true, true));
-        assert!(dual_gate.is_waiting_detailed(UPLINK_WAIT_NO_MODEM_FALLBACK_MS + 5_000, true, true, true));
+        assert!(dual_gate.is_waiting_detailed(95_000, true, true, true));
+        std::fs::write(&dhcp2_opts, "6,10.0.0.1,10.173.189.1\n").unwrap();
         std::fs::write(&ppp2, "").unwrap();
-        assert!(!dual_gate.is_waiting_detailed(51_000, true, true, true));
+        assert!(!dual_gate.is_waiting_detailed(99_000, true, true, true));
 
         // No SIM / offline garage (dhcp.opts still present, ecm1 DOWN): fails open early at 45s.
         std::fs::write(&dhcp_opts, "3\n").unwrap();
         let mut no_sim_gate = UplinkStartupGate::new(
             dhcp_opts.clone(),
+            dhcp2_opts.clone(),
             dir.join("missing_ppp1"),
             dir.join("missing_ppp2"),
             dir.join("missing_localnet"),
@@ -4926,9 +4944,10 @@ mod tests {
         assert!(no_sim_gate.is_waiting_detailed(UPLINK_WAIT_NO_MODEM_FALLBACK_MS - 1, true, false, false));
         assert!(!no_sim_gate.is_waiting_detailed(UPLINK_WAIT_NO_MODEM_FALLBACK_MS, true, false, false));
 
-        // Active modem (!dhcp.opts or ecm1 UP) still gets the full 75s fallback budget.
+        // Active modem (!dhcp.opts or ecm1 UP) gets the full 125s fallback budget.
         let mut slow_esim_gate = UplinkStartupGate::new(
             dhcp_opts.clone(),
+            dhcp2_opts.clone(),
             dir.join("missing_ppp1"),
             dir.join("missing_ppp2"),
             dir.join("missing_localnet"),
@@ -4936,12 +4955,14 @@ mod tests {
             UPLINK_WAIT_FALLBACK_MS,
         );
         assert!(slow_esim_gate.is_waiting_detailed(UPLINK_WAIT_NO_MODEM_FALLBACK_MS, true, false, true));
+        assert!(slow_esim_gate.is_waiting_detailed(95_000, true, false, true));
         assert!(slow_esim_gate.is_waiting_detailed(UPLINK_WAIT_FALLBACK_MS - 1, true, false, true));
         assert!(!slow_esim_gate.is_waiting_detailed(UPLINK_WAIT_FALLBACK_MS, true, false, true));
 
         // Manual HMI tap opens the uplink gate immediately.
         let mut manual_gate = UplinkStartupGate::new(
             dhcp_opts,
+            dhcp2_opts,
             ppp1,
             ppp2,
             uselocalnet,

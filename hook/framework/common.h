@@ -169,4 +169,11 @@ typedef void (*hook_transport_recv_reset_t)(void);
  * helper processes dio fork/execs load the hook inert instead of each spawning threads. */
 int hook_process_is_dio_manager(void);
 
+/* Strict-aliasing-safe dlsym assignment for object and function pointers (C99). */
+#define HOOK_LOAD_SYM(dst, handle, name) do { \
+    void *hook_sym_tmp_ = dlsym((handle), (name)); \
+    (void)sizeof(char[sizeof(dst) == sizeof(hook_sym_tmp_) ? 1 : -1]); \
+    memcpy(&(dst), &hook_sym_tmp_, sizeof(dst)); \
+} while (0)
+
 #endif /* CARPLAY_COMMON_H */

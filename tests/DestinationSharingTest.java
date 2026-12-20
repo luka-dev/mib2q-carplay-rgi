@@ -58,6 +58,10 @@ public final class DestinationSharingTest {
             runFlowTests();
             runCancelScreenOwnershipTests();
             runListenerPreservationTests();
+            runStockPopupTest(false, DestinationSharingModule.BUTTON_START_NAVI);
+            runStockPopupTest(true, DestinationSharingModule.BUTTON_START_NAVI);
+            runStockPopupTest(true, DestinationSharingModule.BUTTON_CANCEL_NAVI);
+            runStockPopupTest(true, 0);
         } finally {
             ConsoleKeyCarPlay.setUiRequester(null);
             ConsoleKeyCarPlay.setScreenChecker(null);
@@ -258,5 +262,46 @@ public final class DestinationSharingTest {
         check(RgiButtonAccess.getListener(cancelBtn) == stockCancel, "stale click must restore stock cancel listener");
 
         mod.stop();
+    }
+
+    private static void runStockPopupTest(boolean replace, int click) throws Exception {
+        int start = DestinationSharingModule.BUTTON_START_NAVI;
+        int cancel = DestinationSharingModule.BUTTON_CANCEL_NAVI;
+        de.audi.app.ecall.core.eni.StockPopup stock = new de.audi.app.ecall.core.eni.StockPopup();
+        ButtonModel startBtn = new ButtonModel(start);
+        ButtonModel cancelBtn = new ButtonModel(cancel);
+        stock.buttons.put(start, startBtn);
+        stock.buttons.put(cancel, cancelBtn);
+        stock.init(DestinationSharingModule.POPUP_DESTINATION_CONFIRM);
+        final int[] forwarded = {0};
+        ButtonListener listener = new DefaultButtonListener() {
+            public void keyTyped(int id, int x, int y) { forwarded[0] = id; }
+        };
+        startBtn.setButtonListener(listener);
+        cancelBtn.setButtonListener(listener);
+        DestinationSharingModule mod = new DestinationSharingModule();
+        mod.attachForTest(null, new DestinationSharingModule.Sink() {
+            public void setDestination(String lon, String lat, String name) { lastName = name; }
+            public void showDestinationInMap(String lon, String lat, String name) { throw new AssertionError(); }
+        }, null);
+        check(mod.start(new FrameworkRef(stock.mock(de.audi.app.terminalmode.IContext.class))), "start");
+        lastName = null;
+        byte[] data = "@destination\nuid:s:u1\nname:s:Tour Eiffel\nlat:s:48.8583700\nlon:s:2.2944810\n".getBytes("UTF-8");
+        mod.onFrame(CarplayBus.EVT_DESTINATION, 0, data, data.length);
+        check(stock.shown.await(5, java.util.concurrent.TimeUnit.SECONDS), "missing prompt");
+        int label = DestinationSharingModule.LABEL_DEST_NAME;
+        check("Tour Eiffel".equals(stock.labels.get(label).getText()), "initial popup");
+        if (replace) {
+            stock.update("Audi destination B");
+            check("Audi destination B".equals(stock.labels.get(label).getText()), "stock update");
+        }
+        int before = stock.removals;
+        if (click != 0) RgiButtonAccess.getListener(stock.buttons.get(click)).keyTyped(click, 0, 0);
+        mod.stop();
+        check(replace ? lastName == null : "Tour Eiffel".equals(lastName), "wrong destination");
+        check(forwarded[0] == (replace ? click : 0), "wrong stock button event");
+        check(!replace || stock.removals == before, "dismissed stock popup");
+        check(RgiButtonAccess.getListener(startBtn) == listener, "restore start");
+        check(RgiButtonAccess.getListener(cancelBtn) == listener, "restore cancel");
     }
 }

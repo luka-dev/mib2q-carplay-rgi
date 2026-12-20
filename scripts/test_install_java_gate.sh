@@ -11,7 +11,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$ROOT/install_MoreIncredibleBash/mod/custom.sh
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 { echo 'set -u'
-  sed -n '/^java_jar()/,/^}/p;/^train_verified()/,/^}/p;/^e2p_bytes()/,/^}/p;/^E2P_READ=/p;/^read_train()/,/^}/p;/^train_field()/,/^}/p;/^E2P_AMP_READ=/p;/^read_amp()/,/^}/p;/^E2P_USB_READ=/p;/^read_usb_coding()/,/^}/p;/^check_usb_coding()/,/^}/p;/^gate_audio()/,/^}/p' "$SRC"
+  echo 'STOCK_TMP=/tmp'
+  sed -n '/^java_jar()/,/^}/p;/^train_verified()/,/^}/p;/^e2p_bytes()/,/^}/p;/^E2P_READ=/p;/^read_train()/,/^}/p;/^train_field()/,/^}/p;/^E2P_AMP_READ=/p;/^read_amp()/,/^}/p;/^E2P_USB_READ=/p;/^read_usb_coding()/,/^}/p;/^check_usb_coding()/,/^}/p;/^gate_audio()/,/^}/p' "$SRC" "$ROOT/deploy/binpatch/stock_guard.sh"
 } > "$T/f.sh"
 fail() { echo "FAIL ($1): $2"; exit 1; }
 shells=

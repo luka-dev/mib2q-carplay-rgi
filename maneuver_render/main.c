@@ -476,7 +476,10 @@ int main(int argc, char **argv) {
     render_set_flag_atlas_paths(FLAG_ATLAS_LOCAL_PATH, FLAG_ATLAS_PRODUCTION_PATH, 128, 128, 14);
 
 #ifdef CR_DEBUG_GRID
+    fprintf(stderr, "engine: build=CR_DEBUG_GRID_BUILD\n");
     render_set_debug_grid(1);
+#else
+    fprintf(stderr, "engine: build=CR_RENDER_PROD_BUILD\n");
 #endif
     /* Engine always has a deterministic hidden FOLLOW_STREET frame. */
     memset(&g_engine, 0, sizeof(g_engine));
@@ -841,7 +844,7 @@ int main(int argc, char **argv) {
             /* A transparent post-CLEAR FOLLOW_STREET frame is deliberately not
              * presentation-ready.  Only a later real command may re-arm Java's
              * ctx80 gate. */
-            if (swap_ok && !announced_first_frame && g_engine.has_current && !g_cleared) {
+            if (swap_ok && !announced_first_frame && g_engine.has_current && !g_cleared && render_lit_ready()) {
                 announced_first_frame = 1;
                 cr_server_mark_frame_ready();
                 fprintf(stderr, "engine: first frame ready\n");

@@ -678,7 +678,27 @@ public final class TransportDevicePolicyTest {
         }
     }
     static final class ReadyForConnect extends RecordingState { ReadyForConnect(List<Integer> c) { super(c); } }
+    static final class Connecting extends RecordingState { Connecting(List<Integer> c) { super(c); } }
     static final class Active extends RecordingState { Active(List<Integer> c) { super(c); } }
+    static final class NotDiscoveredState extends RecordingState { NotDiscoveredState(List<Integer> c) { super(c); } }
+    static final class CleaningUpAndDetaching extends RecordingState {
+        final de.audi.atip.utils.statemachine.StateMachine owner;
+        CleaningUpAndDetaching(List<Integer> c, de.audi.atip.utils.statemachine.StateMachine owner) {
+            super(c); this.owner = owner;
+        }
+        public boolean processMessage(de.audi.atip.utils.statemachine.Message m) {
+            codes.add(m.getCode());
+            if (m.getCode() == 1) {
+                try {
+                    Method defer = de.audi.atip.utils.statemachine.StateMachine.class
+                        .getDeclaredMethod("deferMessage", de.audi.atip.utils.statemachine.Message.class);
+                    defer.setAccessible(true);
+                    defer.invoke(owner, m);
+                } catch (Exception e) { throw new RuntimeException(e); }
+            }
+            return true;
+        }
+    }
     /** Real stock StateMachine/SmImpl/Handler on a synchronous dispatcher. */
     static final class RecordingSm extends de.audi.atip.utils.statemachine.StateMachine {
         RecordingSm(de.audi.atip.utils.statemachine.State initial) {
@@ -688,6 +708,31 @@ public final class TransportDevicePolicyTest {
                 throw new AssertionError("dispatcher " + n);
             }), code -> "msg" + code);
             addState(initial); setInitialState(initial); start();
+        }
+    }
+    /** Models stock Connecting (defers MSG_DEVICE_NOT_DISCOVERED=4; transitions to ActivatingSubsystem on 5). */
+    static final class ConnectingPoisonSm extends de.audi.atip.utils.statemachine.StateMachine {
+        final List<Integer> activatingCodes = new ArrayList<>();
+        final de.audi.atip.utils.statemachine.State connecting = new de.audi.atip.utils.statemachine.State() {
+            public boolean processMessage(de.audi.atip.utils.statemachine.Message m) {
+                if (m.getCode() == 4) { deferMessage(m); return true; }
+                if (m.getCode() == 5) { transitionTo(activating); return true; }
+                return true;
+            }
+        };
+        final de.audi.atip.utils.statemachine.State activating = new de.audi.atip.utils.statemachine.State() {
+            public boolean processMessage(de.audi.atip.utils.statemachine.Message m) {
+                activatingCodes.add(m.getCode());
+                return true;
+            }
+        };
+        ConnectingPoisonSm() {
+            super("connecting-poison-test", LOG, proxy(IDispatcher.class, (n, a) -> {
+                if (n.equals("execute") && a.length == 1) { ((Runnable)a[0]).run(); return null; }
+                if (n.equals("isDispatchThread")) return true;
+                throw new AssertionError("dispatcher " + n);
+            }), code -> "msg" + code);
+            addState(connecting); addState(activating); setInitialState(connecting); start();
         }
     }
     /** carplay_logs-3: SI STARTED after HMI's 10 s ActivatingSubsystem timeout was dropped by stock
@@ -746,9 +791,108 @@ public final class TransportDevicePolicyTest {
         check(wiredCodes.equals(Arrays.asList(6)) && !TransportDevicePolicy.interceptReadyActivate(wired),
               "wired USB CarPlay must keep stock DSI handling: " + wiredCodes);
     }
+
+    /** 002.zip regression: Connecting.deviceNotDiscovered() defers code 4; stock DiscoveredState
+     *  never clears it on deviceDiscovered(), so 1|CONNECTED -> ActivatingSubsystem replays stale
+     *  code 4 into CleaningUpAndDetaching -> NotDiscoveredState while CarPlay streams live. */
+    static void deferredDetachAndStuckStateRecovery() throws Exception {
+        Method disc = TMDeviceControl.class.getDeclaredMethod("deviceDiscovered", PhysicalDevice.class);
+        Method notDisc = TMDeviceControl.class.getDeclaredMethod("deviceIsNotDiscovered");
+        Method set = TMDeviceControl.class.getDeclaredMethod("setConnectionStateByDSIState", int.class);
+        disc.setAccessible(true); notDisc.setAccessible(true); set.setAccessible(true);
+
+        PhysicalDevice wirelessPhys = new PhysicalDevice(
+            new Device(2, "iPhone", 2, "bt:F0:F7:1A:10:A3:F4", 6), null);
+        PhysicalDevice wiredPhys = new PhysicalDevice(
+            new Device(3, "iPhone", 1, "00008130-00112233", 6), null);
+
+        // 1. Exact 002.zip sequence: Connecting defers 4 -> deviceDiscovered(phys) disarms 4 ->
+        //    1|CONNECTED transitions to ActivatingSubsystem with ZERO stale code 4 replay!
+        ConnectingPoisonSm poison1 = new ConnectingPoisonSm();
+        TMDeviceControl ctrl1 = (TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
+        put(ctrl1, "tmDevice", phone("bt:F0:F7:1A:10:A3:F4")); put(ctrl1, "sm", poison1);
+        notDisc.invoke(ctrl1);
+        check(poison1.hasMessages(4), "Connecting must defer MSG_DEVICE_NOT_DISCOVERED(4)");
+        disc.invoke(ctrl1, wirelessPhys);
+        check(!poison1.hasMessages(4), "deviceDiscovered must clear stale deferred code 4 for wireless");
+        set.invoke(ctrl1, 1); // CONNECTED -> transitions to activating
+        set.invoke(ctrl1, 2); // STARTED -> delivered to activating
+        check(poison1.activatingCodes.equals(Arrays.asList(6)),
+              "ActivatingSubsystem must receive STARTED(6) without stale detach(4): " + poison1.activatingCodes);
+
+        // 2. Even if 1|CONNECTED arrives directly before deviceDiscovered(), observeDsiConnectionState
+        //    clears deferred code 4 before Connecting -> ActivatingSubsystem transitions.
+        ConnectingPoisonSm poison2 = new ConnectingPoisonSm();
+        TMDeviceControl ctrl2 = (TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
+        put(ctrl2, "tmDevice", phone("bt:F0:F7:1A:10:A3:F4")); put(ctrl2, "sm", poison2);
+        notDisc.invoke(ctrl2);
+        check(poison2.hasMessages(4), "deferred 4 armed in Connecting");
+        set.invoke(ctrl2, 1);
+        set.invoke(ctrl2, 2);
+        check(poison2.activatingCodes.equals(Arrays.asList(6)),
+              "CONNECTED itself must disarm stale deferred code 4: " + poison2.activatingCodes);
+
+        // 3. Wired USB keeps stock deferred behavior untouched.
+        ConnectingPoisonSm wiredPoison = new ConnectingPoisonSm();
+        TMDeviceControl wiredCtrl = (TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
+        put(wiredCtrl, "tmDevice", phone("00008130-00112233")); put(wiredCtrl, "sm", wiredPoison);
+        notDisc.invoke(wiredCtrl);
+        disc.invoke(wiredCtrl, wiredPhys);
+        check(wiredPoison.hasMessages(4), "wired USB must preserve stock deferred code 4");
+
+        // 4. Recovery when stuck in NotDiscoveredState: CONNECTED replays 16(phys)+5; STARTED replays 16(phys)+5+6.
+        List<Integer> ndCodes = new ArrayList<>();
+        RecordingSm ndSm = new RecordingSm(new NotDiscoveredState(ndCodes));
+        TMDeviceControl ndCtrl = (TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
+        put(ndCtrl, "tmDevice", phone("bt:F0:F7:1A:10:A3:F4")); put(ndCtrl, "sm", ndSm);
+        disc.invoke(ndCtrl, wirelessPhys);
+        ndCodes.clear();
+        set.invoke(ndCtrl, 1);
+        check(ndCodes.equals(Arrays.asList(16, 5)),
+              "CONNECTED in NotDiscoveredState must inject 16(debounced)+5: " + ndCodes);
+        ndCodes.clear();
+        set.invoke(ndCtrl, 2);
+        check(ndCodes.equals(Arrays.asList(16, 5, 6)),
+              "STARTED in NotDiscoveredState must inject 16(debounced)+5+6: " + ndCodes);
+
+        // 5. Recovery when stuck in CleaningUpAndDetaching: queues deferred 1(phys) once (no dup on STARTED).
+        List<Integer> cadCodes = new ArrayList<>();
+        final CleaningUpAndDetaching[] cadHolder = new CleaningUpAndDetaching[1];
+        de.audi.atip.utils.statemachine.StateMachine cadSm = new de.audi.atip.utils.statemachine.StateMachine(
+            "cad-test", LOG, proxy(IDispatcher.class, (n, a) -> {
+                if (n.equals("execute") && a.length == 1) { ((Runnable)a[0]).run(); return null; }
+                if (n.equals("isDispatchThread")) return true;
+                throw new AssertionError("dispatcher " + n);
+            }), code -> "msg" + code) {{
+                cadHolder[0] = new CleaningUpAndDetaching(cadCodes, this);
+                addState(cadHolder[0]); setInitialState(cadHolder[0]); start();
+            }};
+        TMDeviceControl cadCtrl = (TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
+        put(cadCtrl, "tmDevice", phone("bt:F0:F7:1A:10:A3:F4")); put(cadCtrl, "sm", cadSm);
+        TransportDevicePolicy.observeDeviceDiscovered(cadCtrl, cadSm, wirelessPhys);
+        cadCodes.clear();
+        set.invoke(cadCtrl, 1);
+        check(cadCodes.equals(Arrays.asList(1, 5)) && cadSm.hasMessages(1),
+              "CONNECTED in CleaningUpAndDetaching must queue deferred 1(phys): " + cadCodes);
+        cadCodes.clear();
+        set.invoke(cadCtrl, 2);
+        check(cadCodes.equals(Arrays.asList(6)),
+              "STARTED in CleaningUpAndDetaching must NOT duplicate already-deferred 1(phys): " + cadCodes);
+
+        // 6. STARTED arriving while still in Connecting replays CONNECTED(5) before STARTED(6).
+        List<Integer> connCodes = new ArrayList<>();
+        RecordingSm connSm = new RecordingSm(new Connecting(connCodes));
+        TMDeviceControl connCtrl = (TMDeviceControl)U.allocateInstance(TMDeviceControl.class);
+        put(connCtrl, "tmDevice", phone("bt:F0:F7:1A:10:A3:F4")); put(connCtrl, "sm", connSm);
+        connCodes.clear();
+        set.invoke(connCtrl, 2);
+        check(connCodes.equals(Arrays.asList(5, 6)),
+              "STARTED in Connecting must replay CONNECTED(5) before STARTED(6): " + connCodes);
+    }
     public static void main(String[] args) throws Exception {
         presentationAndStockOwnership(); usbHandoverAndChargeOnly(); consentAndPersistence(); cMMainIconWidgetWiring(); attachedWirelessDelete();
         dsiDesyncRecovery();
-        System.out.println("TransportDevicePolicyTest: icons, USB handover/charge-only, zero-iPod guard, separate IDs, explicit Yes/No, persistence, rediscovery, inactive WiFi delete, DSI STARTED/activation desync recovery PASS");
+        deferredDetachAndStuckStateRecovery();
+        System.out.println("TransportDevicePolicyTest: icons, USB handover/charge-only, zero-iPod guard, separate IDs, explicit Yes/No, persistence, rediscovery, inactive WiFi delete, DSI STARTED/activation & deferred-detach recovery PASS");
     }
 }

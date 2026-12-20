@@ -7,6 +7,7 @@
  */
 package de.audi.app.sdsmanager.apps.terminalmode;
 
+import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.framework.Log;
 import de.audi.app.sdsmanager.common.Logger;
@@ -24,6 +25,8 @@ public class TerminalModeSDSHandler extends DefaultTerminalModeUpdateListener im
     private static final int COMBI_SDS_EXTERNAL_ACTIVE = 14;
     private static final byte PTT_BLOCKER_EXTERNAL_SDS = 5;
     private static volatile boolean activeCombiSds = false;
+    /** -1 = unread, 0 = US/JP stock (skip setRecognizer in external SDS), 1 = EU stock (call setRecognizer). */
+    private static volatile int externalRecognizerPolicy = -1;
 
     private final LogChannel lc = Logger.getHMILog();
     private volatile boolean terminalModeDeviceActive = false;
@@ -126,6 +129,27 @@ public class TerminalModeSDSHandler extends DefaultTerminalModeUpdateListener im
      *  clear) from overwriting BAP SDS_State=14 ("External SDS") with 6 while Siri is live. */
     public static boolean shouldSuppressCombiReset() {
         return activeCombiSds;
+    }
+
+    /** True on EU (ER) trains where stock EU_MU1329 SDSHMIListener.updateStatusExternalSDS()
+     *  also updates ChoiceModel 324 via SDSModelAccess.setRecognizer(1/0). Defaults to false
+     *  so US/JP preserve stock MU1316 behavior (and manual JAR deploys fail safe to stock US). */
+    public static boolean shouldUpdateExternalRecognizer() {
+        int p = externalRecognizerPolicy;
+        if (p < 0) {
+            p = "1".equals(CarPlaySettingsUi.readEnvValue(
+                CarPlaySettingsUi.ENV_FILE, "SDS_EXT_RECOGNIZER")) ? 1 : 0;
+            externalRecognizerPolicy = p;
+        }
+        return p == 1;
+    }
+
+    public static void setExternalRecognizerForTest(boolean enabled) {
+        externalRecognizerPolicy = enabled ? 1 : 0;
+    }
+
+    public static void resetExternalRecognizerForTest() {
+        externalRecognizerPolicy = -1;
     }
 
     /** Route short PTT to Siri while CarPlay is the active terminal-mode device

@@ -16,6 +16,8 @@ static unsigned live_objects;
 static const char *fail_string;
 static const char *fail_number;
 static int fail_allocation_at, fault_hit, fail_append;
+static fake_cf_t fake_bool_true, fake_bool_false;
+static uint64_t test_night_seq;
 static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t test_cond = PTHREAD_COND_INITIALIZER;
 static int hold, entered, fail_view;
@@ -67,14 +69,14 @@ static void *make_string(void *a, const char *text, unsigned encoding) {
     snprintf(p->text, sizeof(p->text), "%s", text);
     return p;
 }
-static void *make_dict(void *a, long n, const void *k, const void *v) {
+static void *make_dict(void *a, int n, const void *k, const void *v) {
     (void)a;
     (void)n;
     (void)k;
     (void)v;
     return make_object();
 }
-static void *make_array(void *a, long n, const void *cb) {
+static void *make_array(void *a, int n, const void *cb) {
     (void)a;
     (void)n;
     (void)cb;
@@ -135,8 +137,12 @@ static void dict_set(void *dict, const void *key, const void *value) {
         snprintf(d->uuid, sizeof(d->uuid), "%.*s", (int)sizeof(d->uuid) - 1, v->text);
     else if (!strcmp(k->text, "url"))
         snprintf(d->url, sizeof(d->url), "%.*s", (int)sizeof(d->url) - 1, v->text);
+    else if (!strcmp(k->text, "nightMode")) {
+        assert(cf_bool_true && cf_bool_false && (v == cf_bool_true || v == cf_bool_false));
+        d->value = (v == cf_bool_true) ? 1 : 0;
+    }
 }
-static int fake_getcstr(const void *cf, char *buf, long max, uint32_t enc) {
+static uint8_t fake_getcstr(const void *cf, char *buf, int max, uint32_t enc) {
     const fake_cf_t *f = cf;
     (void)enc;
     if (!f || !buf || max <= 0)
@@ -153,8 +159,11 @@ static int dict_integer(void *dict, const void *key, int64_t value) {
     if (!number)
         return -6728;
     if (!strcmp(k->text, "zoomDirection") || !strcmp(k->text, "viewAreaIndex") ||
-        !strcmp(k->text, "nightMode"))
+        !strcmp(k->text, "nightMode")) {
+        if (!strcmp(k->text, "nightMode"))
+            assert(!cf_bool_true || !cf_bool_false);
         d->value = value;
+    }
     release_object(number);
     return 0;
 }
@@ -192,7 +201,7 @@ static int send_command(void *session, void *command, void *completion, void *ct
     sent[n].session = s->session;
     sent[n].time = alt_timing_now_us();
     if (!strcmp(c->type, "changeMapZoomLevel") || !strcmp(c->type, "forceKeyFrame") ||
-        !strcmp(c->type, "showUI"))
+        !strcmp(c->type, "showUI") || !strcmp(c->type, "setNightMode"))
         assert(c->params && !strcmp(c->params->uuid, CLUSTER_DISPLAY_UUID));
     if (!strcmp(c->type, "hold")) {
         entered = 1;
@@ -259,7 +268,7 @@ static void schedule_state(unsigned kind) {
     if (kind == 0)
         (void)zone_send_mode(1, 2, 250, NULL);
     else if (kind == 1)
-        (void)alt_send_cluster_night_mode(1, 1, "fault-test");
+        (void)alt_send_cluster_night_mode_seq(1, 1, "fault-test", ++test_night_seq);
     else if (kind == 2)
         (void)alt_show_ui_for_mode(1, 0, "fault-test");
     else
@@ -298,9 +307,18 @@ static void state_construction_faults(void) {
                                      {"nightMode", NULL}};
         if (kind < 2)
             for (unsigned k = 0; numbers[kind][k]; ++k) {
+                const void *saved_t = cf_bool_true, *saved_f = cf_bool_false;
+                if (kind == 1) {
+                    /* Exercise the set_i64 fallback fault path for nightMode. */
+                    cf_bool_true = cf_bool_false = NULL;
+                }
                 fail_number = numbers[kind][k];
                 schedule_state(kind);
                 fail_number = NULL;
+                if (kind == 1) {
+                    cf_bool_true = saved_t;
+                    cf_bool_false = saved_f;
+                }
                 assert_preserved(previous, objects);
             }
         if (kind == 0) {
@@ -456,6 +474,8 @@ int main(void) {
     cf_arrm = make_array;
     cf_arrappi64 = array_append;
     dict_keycb = dict_valcb = arr_cb = (void *)1;
+    cf_bool_true = &fake_bool_true;
+    cf_bool_false = &fake_bool_false;
     sess_sendcmd = send_command;
     fake_cf_t *one = make_object(), *two = make_object();
     one->session = 1;
@@ -483,7 +503,7 @@ int main(void) {
     uint8_t steps = 8;
     zoom_on_cmd(0, 0, &steps, 1, NULL);
     for (int i = 0; i < 3; ++i)
-        assert(!alt_send_cluster_night_mode(1, i == 2, "test"));
+        assert(!alt_send_cluster_night_mode_seq(1, i == 2, "test", ++test_night_seq));
     for (int i = 1; i <= 3; ++i) {
         uint8_t area[3] = {(uint8_t)(i % 3), 250, 0};
         zone_on_cmd(0, 0, area, 3, NULL);
@@ -684,7 +704,7 @@ int main(void) {
     block_worker();
     steps = 8;
     zoom_on_cmd(0, 0, &steps, 1, NULL);
-    assert(!alt_send_cluster_night_mode(1, 0, "old"));
+    assert(!alt_send_cluster_night_mode_seq(1, 0, "old", ++test_night_seq));
     publish_owner(two, 2);
     alt_command_revoke(1);
     steps = 1;

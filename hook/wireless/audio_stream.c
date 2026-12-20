@@ -27,23 +27,25 @@ struct stream {
 static struct stream streams[AUDIO_STREAMS];
 static struct {
     int (*init)(void *,int,int,int);
-    int (*put_free)(void *,void *);
+    void (*put_free)(void *,void *);
     int (*put_busy)(void *,void *);
     int (*read)(void *,void *,size_t);
     void (*free)(void *);
-    int (*reset)(void *);
+    /* Stock 210 libairplay.so @ 0x2c844 takes 1 arg (ctx) and returns void
+     * (SDK 280/410.8 AirPlayUtils.h:208 adds a second Float64 inDelta arg). */
+    void (*reset)(void *);
     uint32_t (*to_asbd)(uint64_t,uint32_t *,uint32_t *);
 } real_jb;
 static pthread_once_t jb_once=PTHREAD_ONCE_INIT;
 static void resolve_jb(void)
 {
-    *(void **)(&real_jb.init)=dlsym(RTLD_NEXT,"RTPJitterBufferInit");
-    *(void **)(&real_jb.put_free)=dlsym(RTLD_NEXT,"RTPJitterBufferPutFreeNode");
-    *(void **)(&real_jb.put_busy)=dlsym(RTLD_NEXT,"RTPJitterBufferPutBusyNode");
-    *(void **)(&real_jb.read)=dlsym(RTLD_NEXT,"RTPJitterBufferRead");
-    *(void **)(&real_jb.free)=dlsym(RTLD_NEXT,"RTPJitterBufferFree");
-    *(void **)(&real_jb.reset)=dlsym(RTLD_NEXT,"RTPJitterBufferReset");
-    *(void **)(&real_jb.to_asbd)=dlsym(RTLD_NEXT,"AirPlayAudioFormatToASBD");
+    HOOK_LOAD_SYM(real_jb.init,RTLD_NEXT,"RTPJitterBufferInit");
+    HOOK_LOAD_SYM(real_jb.put_free,RTLD_NEXT,"RTPJitterBufferPutFreeNode");
+    HOOK_LOAD_SYM(real_jb.put_busy,RTLD_NEXT,"RTPJitterBufferPutBusyNode");
+    HOOK_LOAD_SYM(real_jb.read,RTLD_NEXT,"RTPJitterBufferRead");
+    HOOK_LOAD_SYM(real_jb.free,RTLD_NEXT,"RTPJitterBufferFree");
+    HOOK_LOAD_SYM(real_jb.reset,RTLD_NEXT,"RTPJitterBufferReset");
+    HOOK_LOAD_SYM(real_jb.to_asbd,RTLD_NEXT,"AirPlayAudioFormatToASBD");
 }
 /* Registry only. RX owns queue/decoder, TX owns encoder/PCM accumulation.
  * Init/free/reset take TX -> RX before changing either side. Media direction
@@ -221,10 +223,17 @@ HOOK_EXPORT int RTPJitterBufferPutBusyNode(void *jitter,void *node)
     struct stream *s=stream_begin(ticket,&rx_lock);
     if(ticket.stream && !s)return kStateErr;
     /* SocketRecvFrom already queued the authenticated AU before stock's
-     * unconditional Swap16Mem. Return this unused native node exactly once. */
-    int (*real)(void *,void *)=s?real_jb.put_free:real_jb.put_busy;
-    int result=real?real(jitter,node):kUnsupportedErr;
-    if(s)pthread_mutex_unlock(&rx_lock);
+     * unconditional Swap16Mem. Return this unused native node exactly once.
+     * RTPJitterBufferPutFreeNode returns void; return 0 explicitly so the
+     * caller (AirPlayReceiverSessionStart @ 0x26548) never frees node twice. */
+    int result;
+    if(s) {
+        if(real_jb.put_free) { real_jb.put_free(jitter,node); result=0; }
+        else result=kUnsupportedErr;
+        pthread_mutex_unlock(&rx_lock);
+    } else {
+        result=real_jb.put_busy?real_jb.put_busy(jitter,node):kUnsupportedErr;
+    }
     return result;
 }
 HOOK_EXPORT int RTPJitterBufferRead(void *jitter,void *buffer,size_t bytes)
@@ -286,18 +295,18 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
         cp_audio_codec_destroy(old_encoder);
     }
 }
-HOOK_EXPORT int RTPJitterBufferReset(void *jitter)
+HOOK_EXPORT void RTPJitterBufferReset(void *jitter)
 {
     pthread_once(&jb_once,resolve_jb);
     struct stream_ticket ticket=stream_capture(jitter);
     stream_mutation_lock();
     pthread_mutex_lock(&lock);
     if(!stream_mutation_matches(jitter,ticket)) {
-        pthread_mutex_unlock(&lock);stream_mutation_unlock();return kStateErr;
+        pthread_mutex_unlock(&lock);stream_mutation_unlock();return;
     }
     struct stream *s=find(jitter);
     if(s && stream_generation==UINT64_MAX) {
-        pthread_mutex_unlock(&lock);stream_mutation_unlock();return kStateErr;
+        pthread_mutex_unlock(&lock);stream_mutation_unlock();return;
     }
     if(s)s->generation=++stream_generation;
     pthread_mutex_unlock(&lock);
@@ -305,8 +314,8 @@ HOOK_EXPORT int RTPJitterBufferReset(void *jitter)
         cp_audio_queue_reset(s->queue); cp_audio_codec_reset(s->encoder);
         s->input_frames=0;
     }
-    int result=real_jb.reset?real_jb.reset(jitter):kUnsupportedErr;
-    stream_mutation_unlock();return result;
+    if(real_jb.reset) real_jb.reset(jitter);
+    stream_mutation_unlock();
 }
 int cp_wireless_audio_receive(void *jitter,uint32_t timestamp,const void *au,size_t length)
 {

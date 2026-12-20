@@ -59,9 +59,10 @@ echo "--- 6/7 Rust wireless-daemon (QNX ARMv7) ---"
 # Keep container ownership compatible with any pre-existing target/release dir,
 # run --frozen (offline + locked via the image's pre-warmed /opt/cargo cache),
 # and restore host ownership on cross-target outputs afterwards on Linux.
+mkdir -p "$PROJECT_DIR/wireless/daemon/target"
 RUST_CHOWN=""
 if [ -n "$DOCKER_UID" ]; then
-    RUST_CHOWN=" && { chown -R $DOCKER_UID /src/wireless/daemon/target/armv7-unknown-nto-qnx650 /src/wireless/daemon/target/release /src/wireless/daemon/target/.rustc_info.json /src/wireless/daemon/target/CACHEDIR.TAG 2>/dev/null || true; }"
+    RUST_CHOWN=" && chown $DOCKER_UID /src/wireless/daemon/target && { chown -R $DOCKER_UID /src/wireless/daemon/target/armv7-unknown-nto-qnx650 /src/wireless/daemon/target/release /src/wireless/daemon/target/.rustc_info.json /src/wireless/daemon/target/CACHEDIR.TAG 2>/dev/null || true; }"
 fi
 docker run --rm --platform=linux/amd64 \
     -v "$PROJECT_DIR":/src -w /src "$QNX_RUST_IMAGE" \

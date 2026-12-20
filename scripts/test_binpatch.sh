@@ -23,7 +23,7 @@ grep -q '^\[/dev/cd\*\]' "$ROOT/mcd/mcd.conf.custom" || { echo "FAIL: cd section
 sed 's/^\(Priority[[:space:]]*=[[:space:]]*11\),10$/\1,3/' "$C" | cmp -s - "$C" || { echo "FAIL: conf sed not idempotent"; rm -f "$C"; exit 1; }
 rm -f "$C"
 echo "binpatch: mcd.conf priority lever == shipped, cd kept, idempotent PASS"
-[ -f "$U/MHI2Q_US_AUG22_P5087_MU1316/$SI" ] || { echo "SKIP (no unpacked firmware)"; exit 0; }
+[ -f "$U/MHI2Q_US_AUG22_P5087_MU1316/$SI" ] || { echo "SKIP (no unpacked firmware)"; exit "${CARPLAY_REQUIRE_FIRMWARE_TESTS:-0}"; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pys=python3; command -v micropython >/dev/null && pys="micropython python3"
 check_decoder() {

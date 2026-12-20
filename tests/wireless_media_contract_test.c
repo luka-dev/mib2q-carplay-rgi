@@ -12,7 +12,7 @@
 
 struct object { uint32_t kind; int type; uint64_t id, format; int64_t control_port; };
 static struct object request={1}, array={2}, descriptions[4];
-static long stream_count;
+static int stream_count;
 static int streams_present=1, encrypted=1, derive_error, derive_calls, derive_fail_call;
 static int compressed_enabled;
 static int buffered_available,buffered_result,buffered_calls;
@@ -101,8 +101,8 @@ static uint32_t array_type(void) { return 2; }
 static void *get_value(const void *d,const void *k) {
     return d==&request && streams_present && !strcmp(k,"streams") ? &array : NULL;
 }
-static long count(const void *a) { (void)a;return stream_count; }
-static void *at(const void *a,long i) { (void)a;return &descriptions[i]; }
+static int count(const void *a) { (void)a;return stream_count; }
+static void *at(const void *a,int i) { (void)a;return &descriptions[i]; }
 static int64_t integer(void *d,const void *k,int *e) {
     struct object *o=d;
     if(e)*e=0;
@@ -113,12 +113,13 @@ static int64_t integer(void *d,const void *k,int *e) {
     if(e)*e=-6705;
     return 0;
 }
-static void set_integer(void *d,const void *k,int64_t n) {
+static int set_integer(void *d,const void *k,int64_t n) {
     struct object *o=d;
     if(!strcmp(k,"type"))o->type=(int)n;
     else if(!strcmp(k,"streamConnectionID"))o->id=(uint64_t)n;
     else if(!strcmp(k,"controlPort"))o->control_port=n;
     else assert(!"unexpected mutation");
+    return 0;
 }
 int cp_pair_is_encrypted(const cp_pair_connection *p) { (void)p;return encrypted; }
 int cp_pair_derive(cp_pair_connection *p,const char *s,const char *i,uint8_t k[32]) {

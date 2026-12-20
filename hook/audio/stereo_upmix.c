@@ -1450,6 +1450,15 @@ void spa_stereo_upmix_set_level(struct spa_stereo_upmix *state, int level)
         __atomic_store_n(&state->_level_req, level, __ATOMIC_RELAXED);
 }
 
+void spa_stereo_upmix_force_dry(struct spa_stereo_upmix *state)
+{
+    /* A source change cannot use the music toggle fade: it would feed
+     * unrelated audio into SCENE. Waking from full OFF re-arms the DSP
+     * while preserving the already negotiated stereo delay. */
+    spa_stereo_upmix_set_level(state, SPA_UPMIX_LEVEL_OFF);
+    state->_wet = 0.0f;
+}
+
 void spa_stereo_upmix_set_height_enabled(struct spa_stereo_upmix *state, int enabled)
 {
     if (state)

@@ -66,14 +66,18 @@ void log_write(log_level_t level, const char *mod, const char *fmt, ...) {
 }
 static int fake_init(void *j,int r,int b,int l){(void)j;(void)r;(void)b;(void)l;return 0;}
 static void fake_free(void *j){(void)j;}
-static int fake_put(void *j,void *n){(void)j;(void)n;return 0;}
+static unsigned fake_put_free_calls;
+static void fake_put_free(void *j,void *n){(void)j;(void)n;++fake_put_free_calls;}
+static int fake_put_busy(void *j,void *n){(void)j;(void)n;return 0;}
 static int fake_read(void *j,void *b,size_t n){(void)j;(void)b;(void)n;return 0;}
-static int fake_reset(void *j){(void)j;return 0;}
+static unsigned fake_reset_calls;
+static void fake_reset(void *j){(void)j;++fake_reset_calls;}
 static void *wb_dlsym(void *h, const char *s) {
     (void)h;
     if(!strcmp(s,"RTPJitterBufferInit")) return (void *)(uintptr_t)fake_init;
     if(!strcmp(s,"RTPJitterBufferFree")) return (void *)(uintptr_t)fake_free;
-    if(!strcmp(s,"RTPJitterBufferPutFreeNode") || !strcmp(s,"RTPJitterBufferPutBusyNode")) return (void *)(uintptr_t)fake_put;
+    if(!strcmp(s,"RTPJitterBufferPutFreeNode")) return (void *)(uintptr_t)fake_put_free;
+    if(!strcmp(s,"RTPJitterBufferPutBusyNode")) return (void *)(uintptr_t)fake_put_busy;
     if(!strcmp(s,"RTPJitterBufferRead")) return (void *)(uintptr_t)fake_read;
     if(!strcmp(s,"RTPJitterBufferReset")) return (void *)(uintptr_t)fake_reset;
     return NULL;
@@ -124,9 +128,13 @@ int main(void) {
     /* 2) Weak spa_audio_realtime_output_latency_ms == NULL + ENABLE_LOGGING=1 formats. */
     assert(!unsetenv("AUDIO_RT_BUFFER_MS"));
     assert(spa_audio_realtime_output_latency_ms == NULL);
-    int dummy = 0;
+    int dummy = 0, node = 0;
     assert(!RTPJitterBufferInit(&dummy, 48000, 2, 1000));
     assert(strstr(last_log, "eff=1000 plat=0") != NULL);
+    /* Owned PutBusyNode routes through void PutFreeNode and must return 0. */
+    assert(RTPJitterBufferPutBusyNode(&dummy, &node) == 0 && fake_put_free_calls == 1);
+    RTPJitterBufferReset(&dummy);
+    assert(fake_reset_calls == 1);
     RTPJitterBufferFree(&dummy);
     assert(strstr(last_log, "queued_ms=0 tail_silence_ms=-1") != NULL);
     assert(!RTPJitterBufferInit(&dummy, 48000, 2, 1000));

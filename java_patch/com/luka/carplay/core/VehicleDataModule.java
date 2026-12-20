@@ -25,6 +25,7 @@ package com.luka.carplay.core;
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.framework.Log;
+import com.luka.carplay.rgd.RouteGuidance;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -219,6 +220,7 @@ public final class VehicleDataModule implements Module {
         sender = null;
         if (t != null) t.interrupt();
         clearVehicleCard();
+        CarPlaySettingsUi.showVehicleCardAvoidance(-1);
         if (kombi != null) kombi.release();
         if (general != null) general.release();
         if (dynamic != null) dynamic.release();
@@ -279,15 +281,19 @@ public final class VehicleDataModule implements Module {
      * sender from an ended session cannot publish into its replacement. */
     private synchronized void publishVehicleCard(long now) {
         if (Thread.currentThread() != sender) return;
-        int position = CarPlaySettingsUi.getVehicleCardPosition();
+        int preferred = CarPlaySettingsUi.getVehicleCardPosition();
+        int position = vehicleCardPosition(preferred);
         int top = CarPlaySettingsUi.getVehicleCardTop();
         int bottom = CarPlaySettingsUi.getVehicleCardBottom();
-        if (position == 0 || (top == CARD_OFF && bottom == CARD_OFF)) {
+        boolean smallScreen = CarPlaySettingsUi.isVehicleCardSmallScreenEnabled();
+        boolean hasRows = top != CARD_OFF || bottom != CARD_OFF;
+        boolean avoiding = hasRows && preferred != position && (position != 0 || smallScreen);
+        CarPlaySettingsUi.showVehicleCardAvoidance(avoiding ? position : -1);
+        if (position == 0 || !hasRows) {
             clearVehicleCard();
             return;
         }
-        String record = vehicleCardRecord(now, position, CarPlaySettingsUi.isVehicleCardSmallScreenEnabled(),
-            top, bottom);
+        String record = vehicleCardRecord(now, position, smallScreen, top, bottom);
         try {
             // The unit's /tmp is /dev/shmem and does not implement rename().
             // The reader ignores partial records until the trailing newline is present.
@@ -302,6 +308,19 @@ public final class VehicleDataModule implements Module {
             if (!cardWriteFailed) Log.w(TAG, "cockpit vehicle data: " + e);
             cardWriteFailed = true;
         }
+    }
+
+    static int vehicleCardPosition(int preferred) {
+        if (preferred == 0 || !RouteGuidance.hasActiveMapRoute()) return preferred;
+        // Match the Maps scene selection in alt_cluster_url_for_mode.
+        if (CarPlaySettingsUi.getAltUrlMode() == CarPlaySettingsUi.ALT_URL_MAP_WHEN_RGI
+                && CarPlaySettingsUi.isRgiEnabled() && AltScreenModule.isRouteInfoActive()) {
+            return preferred;
+        }
+        // Compact zones force centered navigation cards and have no separate bottom slot.
+        if (AltScreenModule.isSmallScreenViewArea()) return 0;
+
+        return CarPlaySettingsUi.vehicleCardPositionAvoidingMapCards(preferred);
     }
 
     String vehicleCardRecord(long now, int position, boolean smallScreen, int top, int bottom) {

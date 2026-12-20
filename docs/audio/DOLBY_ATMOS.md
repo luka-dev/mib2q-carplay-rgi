@@ -120,7 +120,7 @@ Key reconstructed facts (**our RE, verified by emulation**):
 
 ## 💡 Historical note: what HSSR borrowed (retired; replaced by SCENE)
 
-> **Current runtime:** The shipped upmixer is now **SCENE** (`hook/audio/scene_engine.c` + `hook/audio/stereo_upmix.c` + `models/scene-masknet-c/scene_masknet_c.bin`), configured via `deploy/smartphone_integrator/carplay.env`. The legacy `hssr_dsp.c` renderer was retired at tag `upmix-universal-last-2026-10-09`; the notes below preserve what the earlier HSSR prototype borrowed from the Dolby teardown.
+> **Current runtime:** The shipped upmixer is now **SCENE** (`hook/audio/scene_engine.c` + `hook/audio/stereo_upmix.c` + `models/scene-masknet-v2/scene_masknet_v2.bin`), configured via `deploy/smartphone_integrator/carplay.env`. The legacy `hssr_dsp.c` renderer was retired at tag `upmix-universal-last-2026-10-09`; the notes below preserve what the earlier HSSR prototype borrowed from the Dolby teardown.
 
 In the archived HSSR renderer (`hook/audio/hssr_dsp.c` at tag `upmix-universal-last-2026-10-09`), all three principles sat behind feature flags:
 

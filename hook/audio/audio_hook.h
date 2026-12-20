@@ -77,7 +77,7 @@
  * spec §18 item 6).  Always armed on both buffered type-103 and realtime
  * type-100 media when 6-channel audio is enabled; user-facing bypass and level
  * selection (OFF / NORMAL / INTENSE) are controlled live from the MMI "CarPlay
- * UpMix" menu (SPA_SETTINGS_FILE / CMD_UPMIX).
+ * UpMix" menu (CMD_UPMIX / CMD_AUDIO_CFG).
  *
  * Calibrated fixed parameters baked into the runtime:
  *   - LFE assist (SPA_STEREO_UPMIX_LFE_Q15_DEFAULT = 11585): a 65 Hz low-pass
@@ -88,9 +88,11 @@
  *     inst_gamma_lo=1.5 below 700 Hz, duck_depth=0.25, side_lp_hz=7000,
  *     rear_delay_ms=0, sigma_min=0.08, bleed_cancel=0.15, wide_pair_alpha=0.35)
  *     plus midband front anchor front_keep_db=1.5 dB (4.5 dB on Intense).
- *   - AUDIO_SCENE_MASK_BLOB: path to the fine mask net's weights (scene_mask.h
- *     'SMSKNET1', 32,544 B), read once at init and executed on the dedicated
- *     SCHED_RR 17 scene_mask_worker thread (unset/unreadable = spatial only).
+ *   - AUDIO_SCENE_MASK_BLOB: path to the unified mask/vocal model weights
+ *     (scene_masknet_v2.bin, 'SCNSPLT2' 348,684 B with embedded 'SMSKNET1'
+ *     32,544 B trunk at offset 36, or standalone 'SMSKNET1'), read once at
+ *     init and executed on the dedicated SCHED_RR 17 scene_mask_worker thread
+ *     (unset/unreadable = spatial only).
  *   - Buffered-stream Apple SoundCheck loudness metadata enabled (fallback off,
  *     peak limiter off).
  * All sample processing below requires AUDIO_EXTERNAL_AMP=1. Internal and
@@ -204,6 +206,9 @@ extern volatile int spa_spatial_enable;
 extern volatile int spa_height_20;
 extern volatile int spa_height_51;
 extern volatile int spa_height_bm_512; /* -1 = env default, 0 = off, 1 = on (<450 Hz -> L/R) */
+/* Default on for discrete media on the patched 8-channel amplifier only. */
+extern volatile int spa_centre_mgmt_51;
+extern volatile int spa_centre_mgmt_512;
 extern volatile int spa_trim_c_20;     /* dB (-6..+6, default 0) */
 extern volatile int spa_trim_r_20;     /* dB (-6..+6, default 0) */
 extern volatile int spa_trim_c_51;     /* dB (-6..+6, default 0) */

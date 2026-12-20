@@ -20,9 +20,10 @@ static pthread_once_t other_once = PTHREAD_ONCE_INIT;
 static int32_t codec_create(void **out) { (void)out; return 0; }
 static int32_t codec_init(void *a, void *b, void *c, const void *d, const void *e)
 { (void)a; (void)b; (void)c; (void)d; (void)e; return 0; }
-static int32_t codec_write(void *a, const void *b, uint32_t c, int32_t d, int64_t e, int32_t f)
+static int32_t codec_write(void *a, const void *b, uint32_t c, uint32_t d, int64_t e, uint32_t f)
 { (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; return 0; }
 static int32_t codec_simple(void *a) { (void)a; return 0; }
+static uint32_t codec_release(void *a) { (void)a; return 0; }
 static void initialize_other(void) { ++other_init; }
 static void *configuration_worker(void *unused)
 {
@@ -58,8 +59,8 @@ static void *aac_test_dlsym(void *handle, const char *name)
     if (!strcmp(name, "ICinemoAudioCodec_Initialize")) return (void *)codec_init;
     if (!strcmp(name, "ICinemoAudioCodec_Write")) return (void *)codec_write;
     if (!strcmp(name, "ICinemoAudioCodec_Drain") ||
-        !strcmp(name, "ICinemoAudioCodec_Flush") ||
-        !strcmp(name, "ICinemoAudioCodec_Release")) return (void *)codec_simple;
+        !strcmp(name, "ICinemoAudioCodec_Flush")) return (void *)codec_simple;
+    if (!strcmp(name, "ICinemoAudioCodec_Release")) return (void *)codec_release;
     assert(0 && "unexpected codec symbol");
     return NULL;
 }
@@ -74,7 +75,7 @@ static void *client(void *unused)
     for (i = 0; i < 100; ++i) {
         assert(aac_resolve());
         assert(g_cinemo.create == codec_create && g_cinemo.initialize == codec_init);
-        assert(g_cinemo.write == codec_write && g_cinemo.release == codec_simple);
+        assert(g_cinemo.write == codec_write && g_cinemo.release == codec_release);
         api = spa_aac_codec_api();
         assert(api->structSize == sizeof(*api) && api->create && api->decodeS16 &&
                api->decodeF32 &&

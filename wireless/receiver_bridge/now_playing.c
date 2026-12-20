@@ -52,7 +52,8 @@ int now_playing_submit(const uint8_t *frame,size_t length) {
     int has_item=0,has_file=0;
     uint64_t item=0;
     np_frame_meta(frame,length,&has_item,&item,&has_file);
-    typedef void (*ctor_fn)(void *);
+    /* ARM C++ EABI complete-object constructors/destructors return `this`. */
+    typedef void *(*ctor_fn)(void *);
     typedef void (*set_fn)(void *,const char *,int,unsigned,int);
     ctor_fn ctor=(ctor_fn)dlsym(RTLD_DEFAULT,"_ZN4util14UnicodeString8C1Ev");
     ctor_fn destroy=(ctor_fn)dlsym(RTLD_DEFAULT,"_ZN4util14UnicodeString8D1Ev");

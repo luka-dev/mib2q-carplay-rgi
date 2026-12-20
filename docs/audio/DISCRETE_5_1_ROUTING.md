@@ -2,6 +2,14 @@
 
 APAC 5.1 (and APAC 5.1.2 Dolby Atmos on upgraded B&O J525 systems) from buffered type 103 is decoded, reordered to **`L R C LFE Ls Rs`** (6ch) or **`L R C LFE Ls Rs TFL TFR`** (8ch), and sent to the external amplifier. With Spatial Audio enabled it bypasses SCENE stereo synthesis. Both discrete 5.1 and discrete 5.1.2 are confirmed working in the vehicle.
 
+## Centre management
+
+On the upgraded `clear_512` eight-channel route, **Sound effects → Sound processing → CarPlay 5.1** and **CarPlay 5.1.2** each have a **Centre management** switch. Both default to On and save independently. For isolated channel sweeps, turn the corresponding switch Off and check Centre balance and Height bass management separately.
+
+The MMI adds the front pair to C after existing height processing. At 0 dB Centre balance and below the limiter threshold, the result is `C + 0.56234133 × (L + R)`. The [stock matrix](VIRTUAL_CABIN_AND_AMP_RE.md) feeds each front input to the centre bus at −8 dB. The clean amplifier retains −3 dB on the C path, so the MMI adds each side at −5 dB. Centre balance scales the entire result. The peak guard reduces only the added signal. Live switching fades the contribution over 20 ms.
+
+This feed includes panned instruments and can narrow the front stage. It leaves the other output channels unchanged and does not require a J525 reflash. Stereo, including UpMix, and the stock six-channel route bypass the feed.
+
 ## ⚙️ End-to-end path
 
 ```mermaid

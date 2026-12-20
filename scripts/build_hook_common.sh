@@ -183,7 +183,7 @@ carplay_build_hook() {
     [ "$n" = "0" ] || fail "$n exception/RTTI symbols"
 
     # 4. nothing from the C++ runtime or the STL, and no static-init guards.
-    n=$($NM -D --undefined-only $SO 2>/dev/null | grep -cE "_Znw|_Znа|_Zna|_ZdlPv|_ZdaPv|__cxa_guard|_ZSt|_ZNSt" || true)
+    n=$($NM -D --undefined-only $SO 2>/dev/null | grep -cE "_Znw|_Zna|_ZdlPv|_ZdaPv|__cxa_guard|_ZSt|_ZNSt" || true)
     [ "$n" = "0" ] || fail "$n C++ runtime/STL symbols"
 
     # 5. and therefore no libstdc++ in DT_NEEDED, which the unit must not require.
@@ -241,7 +241,7 @@ carplay_build_hook() {
     [ "$n" = "0" ] || fail "APAC: $n emutls symbols present"
     n=$($NM $APAC_SO 2>/dev/null | grep -cE "__cxa_throw|__cxa_allocate_exception|__gxx_personality|_ZTI|_ZTS|_ZTV" || true)
     [ "$n" = "0" ] || fail "APAC: $n exception/RTTI symbols"
-    n=$($NM -D --undefined-only $APAC_SO 2>/dev/null | grep -cE "_Znw|_Znа|_Zna|_ZdlPv|_ZdaPv|__cxa_guard|_ZSt|_ZNSt" || true)
+    n=$($NM -D --undefined-only $APAC_SO 2>/dev/null | grep -cE "_Znw|_Zna|_ZdlPv|_ZdaPv|__cxa_guard|_ZSt|_ZNSt" || true)
     [ "$n" = "0" ] || fail "APAC: $n C++ runtime/STL symbols"
     n=$($READELF -d $APAC_SO | grep -c libstdc || true)
     [ "$n" = "0" ] || fail "APAC links libstdc++"

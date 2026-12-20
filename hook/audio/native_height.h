@@ -123,7 +123,7 @@ static void spa_native_height_init(struct spa_native_height *nh, uint32_t lookah
     spa_native_height_reset(nh);
 }
 
-static void spa_native_height_window_pair(const float *ring, const float *win, int base,
+static void spa_native_height_window_pair(float (*ring)[2], const float *win, int base,
                                           float *out_l, float *out_r)
 {
     const int N = SCENE_NFFT, M = SCENE_RING - 1;
@@ -131,8 +131,8 @@ static void spa_native_height_window_pair(const float *ring, const float *win, i
     for (n = 0; n < N; n++) {
         const int idx = (base + n) & M;
         const float w = win[n];
-        out_l[n] = ring[2 * idx + 0] * w;
-        out_r[n] = ring[2 * idx + 1] * w;
+        out_l[n] = ring[idx][0] * w;
+        out_r[n] = ring[idx][1] * w;
     }
 }
 
@@ -247,9 +247,9 @@ static void spa_native_height_process_chunk_f32(struct spa_native_height *nh,
             float *hr_t = nh->fft_scratch + 5 * N;
             int n;
 
-            spa_native_height_window_pair(&nh->in_f[0][0], nh->window, base, in_l, in_r);
+            spa_native_height_window_pair(nh->in_f, nh->window, base, in_l, in_r);
             scene_rfft1024_pair(in_l, in_r, nh->XL, nh->XR, nh->fft_scratch);
-            spa_native_height_window_pair(&nh->in_s[0][0], nh->window, base, in_l, in_r);
+            spa_native_height_window_pair(nh->in_s, nh->window, base, in_l, in_r);
             scene_rfft1024_pair(in_l, in_r, nh->XLs, nh->XRs, nh->fft_scratch);
 
             spa_native_height_frame(nh, t);

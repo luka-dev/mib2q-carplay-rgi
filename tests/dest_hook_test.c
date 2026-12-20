@@ -22,6 +22,7 @@ static uint16_t bus_last_type = 0;
 static uint8_t bus_last_flags = 0xFF;
 static char bus_last_payload[1024];
 static int bus_send_count = 0;
+static hook_result_t bus_next_rc = HOOK_OK;
 
 void bus_set_sticky(uint16_t type, bool sticky) {
     if (type == EVT_DESTINATION) dest_bus_sticky = sticky;
@@ -48,7 +49,9 @@ hook_result_t bus_send_text(uint16_t type, uint8_t flags, bus_text_builder_t* b)
     memcpy(bus_last_payload, b->buf, n);
     bus_last_payload[n] = '\0';
     bus_send_count++;
-    return HOOK_OK;
+    hook_result_t rc = bus_next_rc;
+    bus_next_rc = HOOK_OK;
+    return rc;
 }
 
 static uint16_t sent_msg[32];
@@ -388,17 +391,50 @@ static void test_module_flow(void) {
         assert(iap2_find_tlv(t.value, t.value_len, DEST_TLV_ENTRY_POINT, &sub));
     }
 
-    /* Disconnect sends 0x10DC. */
-    dest_module_def.on_state(&ctx, HOOK_EVENT_DISCONNECT, NULL);
-    assert(sent_count == 4 && sent_msg[3] == IAP2_MSG_DEST_INFO_STOP && sent_len[3] == 0);
+    /* Header-only 0x10DB (NULL payload) must zero output and emit failure without UID. */
+    {
+        dest_info_t poisoned;
+        memset(&poisoned, 0xA5, sizeof(poisoned));
+        assert(!dest_parse_info(NULL, 0, &poisoned));
+        assert(!poisoned.has_uid && poisoned.uid[0] == '\0' && poisoned.coord_tlv_id == 0);
+        frame.payload = NULL;
+        frame.payload_len = 0;
+        int prev_sent = sent_count;
+        int prev_bus = bus_send_count;
+        assert(dest_module_def.on_message(&ctx, &frame));
+        assert(bus_send_count == prev_bus);
+        assert(sent_count == prev_sent + 1 && sent_msg[prev_sent] == IAP2_MSG_DEST_INFO_STATUS);
+        iap2_tlv_t t;
+        assert(iap2_find_tlv(sent_payload[prev_sent], sent_len[prev_sent], 1, &t));
+        assert(!iap2_find_tlv(sent_payload[prev_sent], sent_len[prev_sent], 0, &t));
+    }
 
-    /* Re-arm, then verify HOOK_EVENT_SHUTDOWN does NOT inject 0x10DC during process teardown. */
-    dest_module_def.on_state(&ctx, HOOK_EVENT_RESYNC, NULL);
-    assert(sent_count == 5 && sent_msg[4] == IAP2_MSG_DEST_INFO_START);
-    dest_module_def.on_state(&ctx, HOOK_EVENT_SHUTDOWN, NULL);
-    assert(sent_count == 5);
-    dest_module_def.on_shutdown();
-    assert(sent_count == 5);
+    /* Valid 0x10DB when bus handoff fails must emit 0x10DD failure instead of success. */
+    {
+        frame.payload = payload;
+        frame.payload_len = plen;
+        int prev_sent = sent_count;
+        bus_next_rc = HOOK_ERR_BUSY;
+        assert(dest_module_def.on_message(&ctx, &frame));
+        assert(sent_count == prev_sent + 1 && sent_msg[prev_sent] == IAP2_MSG_DEST_INFO_STATUS);
+        iap2_tlv_t t;
+        assert(iap2_find_tlv(sent_payload[prev_sent], sent_len[prev_sent], 1, &t));
+    }
+
+    /* Disconnect sends 0x10DC. */
+    {
+        int prev_sent = sent_count;
+        dest_module_def.on_state(&ctx, HOOK_EVENT_DISCONNECT, NULL);
+        assert(sent_count == prev_sent + 1 && sent_msg[prev_sent] == IAP2_MSG_DEST_INFO_STOP && sent_len[prev_sent] == 0);
+
+        /* Re-arm, then verify HOOK_EVENT_SHUTDOWN does NOT inject 0x10DC during process teardown. */
+        dest_module_def.on_state(&ctx, HOOK_EVENT_RESYNC, NULL);
+        assert(sent_count == prev_sent + 2 && sent_msg[prev_sent + 1] == IAP2_MSG_DEST_INFO_START);
+        dest_module_def.on_state(&ctx, HOOK_EVENT_SHUTDOWN, NULL);
+        assert(sent_count == prev_sent + 2);
+        dest_module_def.on_shutdown();
+        assert(sent_count == prev_sent + 2);
+    }
 }
 
 int main(void) {

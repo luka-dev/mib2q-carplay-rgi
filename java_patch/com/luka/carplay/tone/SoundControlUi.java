@@ -87,6 +87,8 @@ public final class SoundControlUi {
     public static final int MODEL_CP51_REAR      = 1000912;
     public static final int MODEL_CP512_CENTRE   = 1000913;
     public static final int MODEL_CP512_REAR     = 1000914;
+    public static final int MODEL_CP51_CM        = 1000915;
+    public static final int MODEL_CP512_CM       = 1000916;
     private static final int INDEX_GEN_SOUND_PROC = MODEL_GEN_SOUND_PROC % 100000;
     private static final int INDEX_GEN_SURROUND   = MODEL_GEN_SURROUND % 100000;
     private static final int INDEX_GEN_THREE_D    = MODEL_GEN_THREE_D % 100000;
@@ -102,6 +104,8 @@ public final class SoundControlUi {
     private static final int INDEX_CP51_REAR      = MODEL_CP51_REAR % 100000;
     private static final int INDEX_CP512_CENTRE   = MODEL_CP512_CENTRE % 100000;
     private static final int INDEX_CP512_REAR     = MODEL_CP512_REAR % 100000;
+    private static final int INDEX_CP51_CM        = MODEL_CP51_CM % 100000;
+    private static final int INDEX_CP512_CM       = MODEL_CP512_CM % 100000;
 
     private static final int SCREEN_SOUND_MAIN = 1000005;
     private static final int SCREEN_SOUND_EFFECTS = 1000006;
@@ -127,6 +131,8 @@ public final class SoundControlUi {
     private static volatile RangeModel cp51SurroundModel;
     private static volatile ChoiceModel cp51HeightModel;
     private static volatile ChoiceModel cp512HbmModel;
+    private static volatile ChoiceModel cp51CmModel;
+    private static volatile ChoiceModel cp512CmModel;
     private static volatile ChoiceModel cp20CentreModel;
     private static volatile ChoiceModel cp20RearModel;
     private static volatile ChoiceModel cp51CentreModel;
@@ -469,6 +475,8 @@ public final class SoundControlUi {
             syncRangeModel(cp51SurroundModel, sMin, sMax, sMed, SoundProcessingProfiles.getCp51Surround());
             if ((m = cp51HeightModel) != null) m.setValue(SoundProcessingProfiles.getCp51Height());
             if ((m = cp512HbmModel) != null) m.setValue(SoundProcessingProfiles.getCp512HeightBassMgmt());
+            if ((m = cp51CmModel) != null) m.setValue(SoundProcessingProfiles.getCentreManagement(false));
+            if ((m = cp512CmModel) != null) m.setValue(SoundProcessingProfiles.getCentreManagement(true));
             if ((m = cp20CentreModel) != null) m.setValue(SoundProcessingProfiles.getCp20Centre());
             if ((m = cp20RearModel) != null) m.setValue(SoundProcessingProfiles.getCp20Rear());
             if ((m = cp51CentreModel) != null) m.setValue(SoundProcessingProfiles.getCp51Centre());
@@ -600,11 +608,11 @@ public final class SoundControlUi {
             MODEL_CP51_SURROUND, MODEL_CP51_HEIGHT, MODEL_CP512_HBM,
             MODEL_CP20_CENTRE, MODEL_CP20_REAR,
             MODEL_CP51_CENTRE, MODEL_CP51_REAR,
-            MODEL_CP512_CENTRE, MODEL_CP512_REAR
+            MODEL_CP512_CENTRE, MODEL_CP512_REAR, MODEL_CP51_CM, MODEL_CP512_CM
         };
 
         Bank() {
-            int need = INDEX_CP512_REAR + 1;
+            int need = INDEX_CP512_CM + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -833,6 +841,26 @@ public final class SoundControlUi {
                 m.setValue(SoundProcessingProfiles.getCp51Height());
                 this.models[i] = m;
                 cp51HeightModel = m;
+                return;
+            }
+            if (i == INDEX_CP51_CM || i == INDEX_CP512_CM) {
+                if (this.models[i] != null) return;
+                final boolean native512 = i == INDEX_CP512_CM;
+                final ChoiceModel m = new ChoiceModel(native512 ? MODEL_CP512_CM : MODEL_CP51_CM);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            if (!surroundSupported() || !SoundProcessingProfiles.isAmp512()) return;
+                            int v = value != 0 ? 1 : 0;
+                            m.setValue(v);
+                            SoundProcessingProfiles.setCentreManagement(native512, v);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                m.setValue(SoundProcessingProfiles.getCentreManagement(native512));
+                this.models[i] = m;
+                if (native512) cp512CmModel = m;
+                else cp51CmModel = m;
                 return;
             }
             if (i == INDEX_CP512_HBM) {

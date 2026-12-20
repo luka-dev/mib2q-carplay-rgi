@@ -18,8 +18,8 @@ static int fake_touch_dev, fake_knob_dev;
 static int fake_list_obj, fake_old_desc, fake_new_desc;
 
 static ref mock_devices(int *err) { if (err) *err = 0; return &fake_list_obj; }
-static long mock_count(ref a) { assert(a == &fake_list_obj); return 2; }
-static ref mock_at(ref a, long i) {
+static int mock_count(ref a) { assert(a == &fake_list_obj); return 2; }
+static ref mock_at(ref a, int i) {
     assert(a == &fake_list_obj);
     return i == 0 ? (ref)&fake_knob_dev : (ref)&fake_touch_dev;
 }
@@ -27,14 +27,14 @@ static ref mock_string(ref alloc, const char *s, uint32_t enc) {
     (void)alloc; (void)enc;
     return (ref)s;
 }
-static ref mock_data(ref alloc, const uint8_t *b, long len) {
+static ref mock_data(ref alloc, const uint8_t *b, int len) {
     (void)alloc;
     assert(len == 129);
     assert(b[0] == 0x05 && b[1] == 0x0d && b[2] == 0x09 && b[3] == 0x04);
     assert(b[12] == 0x09 && b[13] == 0x38); /* Transducer Index */
     return &fake_new_desc;
 }
-static long mock_data_len(ref d) { return d == &fake_old_desc ? 61 : 129; }
+static int mock_data_len(ref d) { return d == &fake_old_desc ? 61 : 129; }
 static ref mock_copy(ref d, ref k, ref q, int *err) {
     (void)q; if (err) *err = 0;
     const char *ks = (const char *)k;

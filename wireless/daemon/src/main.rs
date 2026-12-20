@@ -171,6 +171,16 @@ impl WifiIeGuard {
 }
 
 #[cfg(target_os = "nto")]
+struct WanDhcpGuardCleanup;
+
+#[cfg(target_os = "nto")]
+impl Drop for WanDhcpGuardCleanup {
+    fn drop(&mut self) {
+        wifi_ie::release_wan_dhcp_guard_on_qnx();
+    }
+}
+
+#[cfg(target_os = "nto")]
 impl Drop for WifiIeGuard {
     fn drop(&mut self) {
         self.active.store(false, Ordering::Release);
@@ -179,6 +189,7 @@ impl Drop for WifiIeGuard {
                 wireless_daemon::wlog!("[wifi-ie] monitor panicked");
             }
         }
+        wifi_ie::release_wan_dhcp_guard_on_qnx();
         match wifi_ie::remove_on_qnx(self.bt_mac, self.device_id) {
             Ok(()) => {}
             Err(error) => wireless_daemon::wlog!("[wifi-ie] cleanup error: {error}"),
@@ -272,12 +283,18 @@ fn main() -> std::io::Result<()> {
         source
     };
     let receiver = ReceiverWorker::new(receiver_control);
-    wireless_daemon::settings_client::start(receiver.policy_sender());
-    // Reserve the transport before advertising wireless CarPlay. If another
-    // daemon owns the port, startup fails without leaving a fresh Wi-Fi IE.
+    // Reserve the transport before starting settings_client or advertising
+    // wireless CarPlay. If another daemon owns the port, startup fails without
+    // touching /tmp/dhcp2.opts or leaving a fresh Wi-Fi IE.
     let listener = TcpListener::bind("127.0.0.1:57342")?;
     let _ = listener.set_nonblocking(true);
     wireless_daemon::wlog!("[bridge] listening on 127.0.0.1:57342");
+    #[cfg(target_os = "nto")]
+    let _wan_dhcp_guard = {
+        wifi_ie::sync_wan_dhcp_guard_on_qnx();
+        WanDhcpGuardCleanup
+    };
+    wireless_daemon::settings_client::start(receiver.policy_sender());
     let tunnel_listener = match TcpListener::bind(TUNNEL_ADDR) {
         Ok(l) => {
             let _ = l.set_nonblocking(true);
@@ -304,6 +321,8 @@ fn main() -> std::io::Result<()> {
     // torn down and re-applied mid-stream when btstack reconnects after iAP2 link dead).
     #[cfg(target_os = "nto")]
     let mut wifi_ie_guard: Option<WifiIeGuard> = None;
+    #[cfg(target_os = "nto")]
+    let mut next_pre_guard_sync_ms: u64 = 500;
     loop {
         let mut stream = match listener.accept() {
             Ok((stream, _)) => {
@@ -313,6 +332,11 @@ fn main() -> std::io::Result<()> {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 // Keep Wi-Fi iAPChannel tunnel alive even while no BT graft is connected!
                 let now_ms = daemon_start.elapsed().as_millis() as u64;
+                #[cfg(target_os = "nto")]
+                if wifi_ie_guard.is_none() && now_ms >= next_pre_guard_sync_ms {
+                    next_pre_guard_sync_ms = now_ms.saturating_add(500);
+                    wifi_ie::sync_wan_dhcp_guard_on_qnx();
+                }
                 #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
                 let mut auth_factory = || auth_source.make_auth();
                 #[cfg(all(target_os = "nto", feature = "native-api-lab"))]

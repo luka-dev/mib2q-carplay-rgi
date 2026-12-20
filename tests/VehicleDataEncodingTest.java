@@ -2,6 +2,9 @@
  * conversions to cm/s, km and 0.1 degC, and the BAP battery buckets of GatedPhoneService. */
 package com.luka.carplay.core;
 
+import com.luka.carplay.bus.CarplayBus;
+import com.luka.carplay.connectivity.CarPlaySettingsUi;
+import com.luka.carplay.rgd.RouteGuidance;
 import com.luka.carplay.telephony.GatedPhoneService;
 import de.audi.atip.interapp.combi.bap.phone.data.CombiBAPhoneMobileBatteryLevel;
 import org.dsi.ifc.carkombi.BCShortTermGeneralData;
@@ -19,7 +22,51 @@ public final class VehicleDataEncodingTest {
         return GatedPhoneService.batteryLevel(pct).getMobileChargeLevel1().getChargeLevelPercent();
     }
 
+    private static void set(Class<?> type, Object instance, String name, Object value) throws Exception {
+        java.lang.reflect.Field field = type.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(instance, value);
+    }
+
+    private static void routeUpdate(RouteGuidance rg, String data) throws Exception {
+        byte[] payload = data.getBytes("UTF-8");
+        rg.onFrame(CarplayBus.EVT_RGD_UPDATE, 0, payload, payload.length);
+    }
+
+    private static void checkNavigationAvoidance() throws Exception {
+        RouteGuidance rg = new RouteGuidance();
+        Class<?> settings = CarPlaySettingsUi.class;
+        Class<?> alt = AltScreenModule.class;
+        set(RouteGuidance.class, null, "activeInstance", rg);
+        set(RouteGuidance.class, rg, "running", true);
+        set(settings, null, "currentRgiEnabled", 0);
+        set(settings, null, "currentAltUrl", CarPlaySettingsUi.ALT_URL_CARDS_ALWAYS);
+        set(settings, null, "currentAltLayout", CarPlaySettingsUi.ALT_LAYOUT_LEFT);
+        check(VehicleDataModule.vehicleCardPosition(1) == 1, "idle uses preferred left");
+        routeUpdate(rg, "source_supports_rg:n:1\nroute_state:n:1\nvisible_in_app:n:0\n");
+        check(VehicleDataModule.vehicleCardPosition(1) == 3, "left map cards displace vehicle card to right even with RGI off");
+        check(VehicleDataModule.vehicleCardPosition(3) == 3, "unoccupied position stays selected");
+        check(VehicleDataModule.vehicleCardPosition(0) == 0, "avoidance cannot turn the card on");
+        set(settings, null, "currentAltLayout", CarPlaySettingsUi.ALT_LAYOUT_RIGHT);
+        check(VehicleDataModule.vehicleCardPosition(3) == 1, "right map cards displace vehicle card to left");
+        set(settings, null, "currentAltLayout", CarPlaySettingsUi.ALT_LAYOUT_CENTER);
+        check(VehicleDataModule.vehicleCardPosition(2) == 3, "center map cards free the center");
+        set(alt, null, "desiredViewAreaMode", AltScreenModule.VIEWAREA_SMALLSCREEN);
+        check(VehicleDataModule.vehicleCardPosition(1) == 0, "compact layout yields to navigation");
+        set(settings, null, "currentAltUrl", CarPlaySettingsUi.ALT_URL_MAP_WHEN_RGI);
+        check(VehicleDataModule.vehicleCardPosition(1) == 0, "hide when guiding still shows map cards with RGI off");
+        set(settings, null, "currentRgiEnabled", 1);
+        set(alt, null, "navActive", true);
+        check(VehicleDataModule.vehicleCardPosition(1) == 1, "compact vehicle card returns when navigation cards are hidden");
+        set(alt, null, "navActive", false);
+        routeUpdate(rg, "route_state:n:0\n");
+        check(VehicleDataModule.vehicleCardPosition(1) == 1, "route end restores preferred position");
+        set(alt, null, "desiredViewAreaMode", AltScreenModule.VIEWAREA_FULLSCREEN);
+        set(RouteGuidance.class, null, "activeInstance", null);
+    }
+
     public static void main(String[] args) throws Exception {
+        checkNavigationAvoidance();
         byte[] p = VehicleDataModule.encode(0x1F, 1389, VehicleDataModule.GEAR_REVERSE, 412, -6, 1, 0x01020304L);
         byte[] want = { 1, 0x1F, 0x6D, 0x05, 2, (byte)0x9C, 0x01, (byte)0xFA, (byte)0xFF, 1, 4, 3, 2, 1 };
         check(p.length == want.length, "length");

@@ -28,8 +28,9 @@ import java.util.Map;
 /** Real shipping screen builder/models and stock CN/US/EU widgets, without native graphics.
  * The framework event queue and fonts are substituted; no installed settings are written. */
 public final class CarPlaySettingsAvailabilityTest {
-    static final int MAIN_ROWS = 29;
-    static final int CONTROLS = 19;
+    static final int MAIN_ROWS = 33;
+    static final int TOUCHPAD = 22;
+    static final int BUTTONS = 25;
     static final Class<?> UI = CarPlaySettingsUi.class;
     static final LogChannel LOG = new LogChannel() {
         public void log(int a,String b,Object c,Object d,Object e,Object f,long g,long h,long i,int j,Throwable k) {}
@@ -108,32 +109,55 @@ public final class CarPlaySettingsAvailabilityTest {
         vehicleCardTop=(ChoiceModel)field(UI,"vehicleCardTopModel").get(null);
         vehicleCardBottom=(ChoiceModel)field(UI,"vehicleCardBottomModel").get(null);
         vehicleCardSmallScreen=(ChoiceModel)field(UI,"vehicleCardSmallScreenModel").get(null);
+
+        storedSettings.put(1043, 1);
         storedSettings.put(1044, 1);
         storedSettings.put(1045, 8);
+        storedSettings.put(1046, 3); // retired oil temperature
+        storedSettings.put(1047, 12); // retired current consumption
+        invoke(null,"migrateVehicleCard",new Class[]{boolean.class},false);
+        check(!storedSettings.containsKey(1049) && storedSettings.get(1043) == 1
+            && storedSettings.get(1044) == 1 && storedSettings.get(1046) == 3,
+            "upstream-only settings must not be migrated");
+        invoke(null,"migrateVehicleCard",new Class[]{boolean.class},true);
         invoke(null,"loadVehicleCardRows",new Class[0]);
-        check(CarPlaySettingsUi.getVehicleCardTop() == VehicleDataModule.CARD_SHORT_CONSUMPTION
-            && CarPlaySettingsUi.getVehicleCardBottom() == VehicleDataModule.CARD_RANGE, "legacy short average + All migrate");
-        storedSettings.put(1045, 1);
-        invoke(null,"loadVehicleCardRows",new Class[0]);
-        check(CarPlaySettingsUi.getVehicleCardBottom() == VehicleDataModule.CARD_GEAR, "legacy single field migrates");
-        storedSettings.put(1045, 2); // old outside temperature
-        storedSettings.put(1046, 3); // old oil temperature
-        storedSettings.put(1047, 4); // old coolant temperature
-        invoke(null,"loadVehicleCardRows",new Class[0]);
-        check(CarPlaySettingsUi.getVehicleCardTop() == VehicleDataModule.CARD_SHORT_CONSUMPTION
-            && CarPlaySettingsUi.getVehicleCardBottom() == VehicleDataModule.CARD_RANGE
-            && vehicleCardTop.getValue() == 8 && vehicleCardBottom.getValue() == 4,
-            "removed temperature selections fall back to available fields and menu indices");
-        storedSettings.clear();
-        storedSettings.put(1046, 12); // retired current consumption
-        storedSettings.put(1047, 12);
-        invoke(null,"loadVehicleCardRows",new Class[0]);
-        check(CarPlaySettingsUi.getVehicleCardTop() == VehicleDataModule.CARD_LONG_CONSUMPTION
-            && CarPlaySettingsUi.getVehicleCardBottom() == VehicleDataModule.CARD_RANGE
-            && vehicleCardTop.getValue() == 7 && vehicleCardBottom.getValue() == 4,
-            "removed current consumption selections fall back to the default fields");
+        check(storedSettings.get(1049) == 1 && storedSettings.get(1043) == 0
+            && storedSettings.get(1044) == 0 && storedSettings.get(1046) == 0
+            && CarPlaySettingsUi.getVehicleCardTop() == VehicleDataModule.CARD_SHORT_CONSUMPTION
+            && CarPlaySettingsUi.getVehicleCardBottom() == VehicleDataModule.CARD_RANGE,
+            "recognized card migrates old position and rows before freeing upstream slots");
+        storedSettings.put(1043, 1);
+        invoke(null,"migrateVehicleCard",new Class[]{boolean.class},true);
+        check(storedSettings.get(1043) == 1, "migration must not overwrite later settings");
         storedSettings.clear();
         invoke(null,"loadVehicleCardRows",new Class[0]);
+        invoke(bank,"createModel",new Class[]{int.class},525);
+        invoke(bank,"createModel",new Class[]{int.class},526);
+        ChoiceModel mapView=(ChoiceModel)field(UI,"altMapViewModel").get(null);
+        check(mapView!=null && mapView.getValue()==CarPlaySettingsUi.ALT_MAP_VIEW_COMPLEMENTARY,"altMapViewModel must default to Complementary");
+        CarPlaySettingsUi.showAltMapView(CarPlaySettingsUi.ALT_MAP_VIEW_SYNCHRONIZED);
+        check(mapView.getValue()==CarPlaySettingsUi.ALT_MAP_VIEW_SYNCHRONIZED,"showAltMapView(1) must mirror to model");
+        CarPlaySettingsUi.showAltMapView(99);
+        check(mapView.getValue()==CarPlaySettingsUi.ALT_MAP_VIEW_COMPLEMENTARY,"invalid showAltMapView must clamp to Complementary");
+        mapView.itemSelected(CarPlaySettingsUi.ALT_MAP_VIEW_SYNCHRONIZED,0);
+        check(CarPlaySettingsUi.getAltMapView()==CarPlaySettingsUi.ALT_MAP_VIEW_SYNCHRONIZED,"itemSelected(1) must set Synchronized");
+        check(mapView.getValue()==CarPlaySettingsUi.ALT_MAP_VIEW_SYNCHRONIZED,"model value must reflect Synchronized");
+        mapView.itemSelected(99,0);
+        check(CarPlaySettingsUi.getAltMapView()==CarPlaySettingsUi.ALT_MAP_VIEW_COMPLEMENTARY,"invalid itemSelected must clamp to Complementary");
+        check(mapView.getValue()==CarPlaySettingsUi.ALT_MAP_VIEW_COMPLEMENTARY,"model value must clamp to Complementary");
+
+        ChoiceModel altScale=(ChoiceModel)field(UI,"altScaleModel").get(null);
+        check(altScale!=null && altScale.getValue()==CarPlaySettingsUi.ALT_SCALE_STANDARD,"altScaleModel must default to Standard");
+        CarPlaySettingsUi.showAltScale(CarPlaySettingsUi.ALT_SCALE_BALANCED);
+        check(altScale.getValue()==CarPlaySettingsUi.ALT_SCALE_BALANCED,"showAltScale(1) must mirror to model");
+        CarPlaySettingsUi.showAltScale(99);
+        check(altScale.getValue()==CarPlaySettingsUi.ALT_SCALE_STANDARD,"invalid showAltScale must clamp to Standard");
+        altScale.itemSelected(CarPlaySettingsUi.ALT_SCALE_COMPACT,0);
+        check(CarPlaySettingsUi.getAltScale()==CarPlaySettingsUi.ALT_SCALE_COMPACT,"itemSelected(2) must set Compact");
+        check(altScale.getValue()==CarPlaySettingsUi.ALT_SCALE_COMPACT,"model value must reflect Compact");
+        altScale.itemSelected(99,0);
+        check(CarPlaySettingsUi.getAltScale()==CarPlaySettingsUi.ALT_SCALE_STANDARD,"invalid itemSelected must clamp to Standard");
+        check(altScale.getValue()==CarPlaySettingsUi.ALT_SCALE_STANDARD,"model value must clamp to Standard");
     }
     static final class Fixture {
         final MenuController menu=new MenuController();
@@ -146,14 +170,15 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(factory,"buildCarPlaySettingsScreen",new Class[]{Screen.class,int.class},screen,0);
             audio=(MenuItemController)screen.findViews(2500500)[0];
             mix=(MenuItemController)screen.findViews(2500501)[0];
-            check(menu.getChildrenSize()==MAIN_ROWS,"all settings + 4 section headers must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
-            // Verify all 4 non-focusable section headers (Connection, Audio, Cluster & Navigation, Controls)
-            int[] headerIndices=new int[]{0,4,7,CONTROLS};
+            check(menu.getChildrenSize()==MAIN_ROWS,"all settings + 5 section headers must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
+            // Verify all 5 non-focusable section headers (Connection, Audio, Cluster & Navigation, Touchpad, Buttons)
+            int[] headerIndices=new int[]{0,4,7,TOUCHPAD,BUTTONS};
             int[] headerLabels=new int[]{
                 CarPlaySettingsUi.TEXT_SECTION_CONNECTION,
                 CarPlaySettingsUi.TEXT_SECTION_AUDIO,
                 CarPlaySettingsUi.TEXT_SECTION_CLUSTER,
-                CarPlaySettingsUi.TEXT_SECTION_CONTROLS
+                CarPlaySettingsUi.TEXT_SECTION_TOUCHPAD,
+                CarPlaySettingsUi.TEXT_SECTION_BUTTONS
             };
             for(int h=0;h<headerIndices.length;h++) {
                 MenuItemController hdr=(MenuItemController)menu.getChild(headerIndices[h]);
@@ -167,6 +192,18 @@ public final class CarPlaySettingsAvailabilityTest {
             check(screen.findViews(CarPlaySettingsUi.MODEL_USB_CARPLAY).length==1,"missing usb row");
             check(screen.findViews(CarPlaySettingsUi.MODEL_WIFI_INTERNET).length==1,"missing wifi_internet row");
             check(screen.findViews(CarPlaySettingsUi.MODEL_RGI_FAR_TIMING).length==1,"missing rgi_far_timing row");
+            HMIView[] mapViewViews=screen.findViews(CarPlaySettingsUi.MODEL_ALT_MAP_VIEW);
+            check(mapViewViews!=null && mapViewViews.length==1,"missing alt_map_view row");
+            MenuItemController mapViewRow=(MenuItemController)mapViewViews[0];
+            check(mapViewRow.getType()==MenuItemController.TYPE_COMBO_BOX,"alt_map_view must be a combo");
+            check(menu.getChild(10)==mapViewRow,"alt_map_view must sit right after Position under Cluster & Navigation");
+            check(CarPlaySettingsUi.getAltMapView()==CarPlaySettingsUi.ALT_MAP_VIEW_COMPLEMENTARY,"alt_map_view must default to Complementary");
+            HMIView[] scaleViews=screen.findViews(CarPlaySettingsUi.MODEL_ALT_SCALE);
+            check(scaleViews!=null && scaleViews.length==1,"missing alt_scale row");
+            MenuItemController scaleRow=(MenuItemController)scaleViews[0];
+            check(scaleRow.getType()==MenuItemController.TYPE_COMBO_BOX,"alt_scale must be a combo");
+            check(menu.getChild(11)==scaleRow,"alt_scale must sit right after Apple Maps View under Cluster & Navigation");
+            check(CarPlaySettingsUi.getAltScale()==CarPlaySettingsUi.ALT_SCALE_STANDARD,"alt_scale must default to Standard");
             HMIView[] destViews=screen.findViews(CarPlaySettingsUi.MODEL_DEST_SHARING);
             check(destViews!=null && destViews.length==1,"missing destination sharing row");
             MenuItemController destRow=(MenuItemController)destViews[0];
@@ -181,7 +218,7 @@ public final class CarPlaySettingsAvailabilityTest {
                 "card defaults off and disables its options including small view");
             vehicleCard.itemSelected(3, 0);
             check(top.isEnabled() && bottom.isEnabled() && smallScreen.isEnabled()
-                && CarPlaySettingsUi.getVehicleCardPosition() == 3 && storedSettings.get(1043) == 3,
+                && CarPlaySettingsUi.getVehicleCardPosition() == 3 && storedSettings.get(1049) == 3,
                 "right placement is applied and stored");
             vehicleCardSmallScreen.itemSelected(1, 0);
             check(CarPlaySettingsUi.isVehicleCardSmallScreenEnabled() && storedSettings.get(1048) == 1,
@@ -189,12 +226,12 @@ public final class CarPlaySettingsAvailabilityTest {
             vehicleCardSmallScreen.itemSelected(0, 0);
             check(!CarPlaySettingsUi.isVehicleCardSmallScreenEnabled() && storedSettings.get(1048) == 0,
                 "small view toggle can be disabled and saved");
-            int[] visibleFields = {2501504, 2501589, 2501593, 2501594, 2501595, 2501596, 2501597, 2501586, 2501587};
+            int[] visibleFields = {2501504, 2501606, 2501607, 2501608, 2501609, 2501610, 2501611, 2501603, 2501604};
             check(java.util.Arrays.equals(top.getTextIds(), visibleFields)
                 && java.util.Arrays.equals(bottom.getTextIds(), visibleFields), "both rows expose only the supported fields");
             vehicleCardTop.itemSelected(5, 0); // speed
             vehicleCardBottom.itemSelected(6, 0); // fuel
-            check(CarPlaySettingsUi.getVehicleCardTop() == VehicleDataModule.CARD_SPEED && storedSettings.get(1046) == 8 &&
+            check(CarPlaySettingsUi.getVehicleCardTop() == VehicleDataModule.CARD_SPEED && storedSettings.get(1050) == 8 &&
                 CarPlaySettingsUi.getVehicleCardBottom() == VehicleDataModule.CARD_FUEL && storedSettings.get(1047) == 9,
                 "speed and fuel are selected and saved independently");
             invoke(null,"loadVehicleCardRows",new Class[0]);
@@ -219,7 +256,7 @@ public final class CarPlaySettingsAvailabilityTest {
             vehicleCard.itemSelected(0, 0);
             check(!CarPlaySettingsUi.isWifiInternetEnabled(),"wifi_internet must default off");
             check(menu.getChild(5)==audio && menu.getChild(6)==mix,"audio rows must live under Audio section");
-            /* Touchpad Mode (Cursor | D-pad) + Cursor Speed (4 presets) + the key rows under Controls. */
+            /* Touchpad Mode (Cursor | D-pad) + Cursor Speed (4 presets) under Touchpad; key rows under Buttons. */
             HMIView[] padMode=screen.findViews(CarPlaySettingsUi.MODEL_TOUCHPAD_MODE);
             check(padMode!=null && padMode.length==1,"missing touchpad mode row");
             MenuItemController mode=(MenuItemController)padMode[0];
@@ -228,14 +265,14 @@ public final class CarPlaySettingsAvailabilityTest {
             check(speedViews!=null && speedViews.length==1,"missing cursor speed row");
             MenuItemController speed=(MenuItemController)speedViews[0];
             check(speed.getType()==MenuItemController.TYPE_COMBO_BOX,"cursor speed must be a four-choice combo");
-            check(menu.getChild(CONTROLS+1)==mode,"touchpad mode must sit directly under Controls");
-            check(menu.getChild(CONTROLS+2)==speed,"cursor speed must sit right after touchpad mode");
-            /* One combo per console key (MENU, BACK, NAV, MEDIA, TEL, RADIO), then the hold option. */
+            check(menu.getChild(TOUCHPAD + 1)==mode,"touchpad mode must sit directly under Touchpad");
+            check(menu.getChild(TOUCHPAD + 2)==speed,"cursor speed must sit right after touchpad mode");
+            /* One combo per console key (MENU, BACK, NAV, MEDIA, TEL, RADIO), then hold + favorites under Buttons. */
             int[] keyLabels=new int[]{CarPlaySettingsUi.TEXT_KEY_MENU,CarPlaySettingsUi.TEXT_KEY_BACK,
                 CarPlaySettingsUi.TEXT_KEY_NAV,CarPlaySettingsUi.TEXT_KEY_MEDIA,
                 CarPlaySettingsUi.TEXT_KEY_TEL,CarPlaySettingsUi.TEXT_KEY_RADIO};
             int[] keyDefaults=new int[]{0,0,2,3,5,4};
-            int keyPos=CONTROLS+3;
+            int keyPos=BUTTONS+1;
             for(int k=0;k<keyLabels.length;k++) {
                 if(k==1) {
                     check(screen.findViews(CarPlaySettingsUi.MODEL_KEY_ACTION_BASE+k)==null,"BACK key row must not exist");
@@ -259,6 +296,16 @@ public final class CarPlaySettingsAvailabilityTest {
             MenuItemController farTiming=(MenuItemController)screen.findViews(CarPlaySettingsUi.MODEL_RGI_FAR_TIMING)[0];
             check(farTiming.getType()==MenuItemController.TYPE_COMBO_BOX,"rgi_far_timing must be a combo");
             invoke(null,"syncMenuEnabledStates",new Class[0]);
+            check(mapViewRow.isEnabled(),"alt_map_view must be enabled when CarPlay on Cluster is On");
+            check(scaleRow.isEnabled(),"alt_scale must be enabled when CarPlay on Cluster is On");
+            put(UI,null,"currentAltScreen",Integer.valueOf(CarPlaySettingsUi.ALTSCREEN_OFF));
+            invoke(null,"syncMenuEnabledStates",new Class[0]);
+            check(!mapViewRow.isEnabled(),"alt_map_view must grey out when CarPlay on Cluster is Off");
+            check(!scaleRow.isEnabled(),"alt_scale must grey out when CarPlay on Cluster is Off");
+            put(UI,null,"currentAltScreen",Integer.valueOf(CarPlaySettingsUi.ALTSCREEN_ON));
+            invoke(null,"syncMenuEnabledStates",new Class[0]);
+            check(mapViewRow.isEnabled(),"alt_map_view must re-enable when CarPlay on Cluster is On");
+            check(scaleRow.isEnabled(),"alt_scale must re-enable when CarPlay on Cluster is On");
             check(!farTiming.isEnabled(),"rgi_far_timing must grey out when Always next maneuver");
             put(UI,null,"currentRgiFar",CarPlaySettingsUi.RGI_FAR_HIDDEN);
             invoke(null,"syncMenuEnabledStates",new Class[0]);
@@ -352,8 +399,51 @@ public final class CarPlaySettingsAvailabilityTest {
         finally { onHmiThread=false; }
         new Fixture(3).verify(false);
         new Fixture(21).verify(true);
+        verifyVehicleCardNavigationHint();
         verifyAppLinksOemSubmenu();
         System.out.println("CarPlaySettingsAvailabilityTest: PASS (native disabled, saved values, stable focus/bindings, HMI queue, late/repeated detection, OEM AppLinks submenu)");
+    }
+
+    static void verifyVehicleCardNavigationHint() throws Exception {
+        Fixture f = new Fixture(21);
+        MenuItemController row = (MenuItemController) f.screen.findViews(CarPlaySettingsUi.MODEL_VEHICLE_CARD)[0];
+        MenuItemController notice = (MenuItemController) field(UI, "vehicleCardNoticeItem").get(null);
+        check(f.menu.getChild(f.menu.getMenuItemIndex(row).widget + 1) == notice && !notice.isFocusable(),
+            "notice must be a static row adjacent to the position choice");
+        CarPlaySettingsUi.selectAltUrl(CarPlaySettingsUi.ALT_URL_CARDS_ALWAYS);
+        CarPlaySettingsUi.selectAltLayout(CarPlaySettingsUi.ALT_LAYOUT_LEFT);
+        check(!notice.isVisible(), "no notice while vehicle card is off");
+        vehicleCard.itemSelected(1, 0);
+        check(notice.isVisible() && notice.getLabelId() == 2501617,
+            "same-side settings must show planned move right even before navigation and with other focus");
+        CarPlaySettingsUi.showVehicleCardAvoidance(3);
+        CarPlaySettingsUi.showVehicleCardAvoidance(3);
+        check(events.size() == 1 && notice.getLabelId() == 2501617,
+            "passive vehicle updates should queue once and touch no widget off the HMI thread");
+        drain();
+        check(notice.isVisible() && notice.getLabelId() == 2501614, "active navigation must show actual temporary right");
+        check(vehicleCard.getValue() == 1 && storedSettings.get(1049) == 1, "avoidance must keep the saved left choice");
+        CarPlaySettingsUi.showVehicleCardAvoidance(0);
+        drain();
+        check(notice.isVisible() && notice.getLabelId() == 2501615, "compact pause must replace the position notice");
+        CarPlaySettingsUi.showVehicleCardAvoidance(3);
+        CarPlaySettingsUi.showVehicleCardAvoidance(-1);
+        drain();
+        check(notice.isVisible() && notice.getLabelId() == 2501617,
+            "route end must keep the planned notice while the chosen positions still conflict");
+        CarPlaySettingsUi.selectAltLayout(CarPlaySettingsUi.ALT_LAYOUT_RIGHT);
+        check(!notice.isVisible(), "notice hides as soon as the chosen positions no longer conflict");
+        vehicleCard.itemSelected(3, 0);
+        check(notice.isVisible() && notice.getLabelId() == 2501616, "right-side conflict plans a move left");
+        CarPlaySettingsUi.showVehicleCardAvoidance(1);
+        drain();
+        check(notice.isVisible() && notice.getLabelId() == 2501613, "temporary left status appears during navigation");
+        CarPlaySettingsUi.showVehicleCardAvoidance(-1);
+        drain();
+        check(f.menu.getFocusedIndex().equals(new MenuItemIndex(1, 0)), "the notice must not change menu focus");
+        vehicleCard.itemSelected(0, 0);
+        check(!notice.isVisible(), "turning the card off hides the notice");
+        CarPlaySettingsUi.selectAltUrl(CarPlaySettingsUi.ALT_URL_MAP_WHEN_RGI);
     }
 
     static void verifyAppLinksOemSubmenu() throws Exception {

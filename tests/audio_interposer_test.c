@@ -18,6 +18,7 @@ static int test_cond_wait(pthread_cond_t *, pthread_mutex_t *);
 #define pthread_cond_wait test_cond_wait
 #include "../hook/audio/audio_hook.c"
 #include "../hook/framework/airplay_seams.c"
+#include "../hook/audio/upmix_level.c"
 #undef dlsym
 #undef realloc
 #undef pthread_mutex_lock
@@ -60,6 +61,7 @@ static int setup_result;
 static pthread_mutex_t *generation_pause_mutex;
 static int generation_watch_read_wait;
 static int native_flushes, native_prepares, native_drains;
+static int native_flush_rc, native_drain_rc;
 
 static void fault_pause(int stage)
 {
@@ -132,7 +134,7 @@ static int native_info(snd_pcm_t *h, snd_pcm_channel_info_t *info)
 {
     (void)h; info->max_voices = device_max_voices; return 0;
 }
-static int native_disable(snd_pcm_t *h, unsigned mask)
+static unsigned int native_disable(snd_pcm_t *h, unsigned int mask)
 {
     (void)h; (void)mask; return 0;
 }
@@ -169,9 +171,9 @@ static int native_status(snd_pcm_t *h, snd_pcm_channel_status_t *status)
     return 0;
 }
 static int native_flush(snd_pcm_t *h, int channel)
-{ assert(h == &media_device && channel == SND_PCM_CHANNEL_PLAYBACK); ++native_flushes; return 0; }
+{ assert(h == &media_device && channel == SND_PCM_CHANNEL_PLAYBACK); ++native_flushes; return native_flush_rc; }
 static int native_drain(snd_pcm_t *h)
-{ assert(h == &media_device); ++native_drains; return 0; }
+{ assert(h == &media_device); ++native_drains; return native_drain_rc; }
 static void native_audio_stream_stop(void *stream, unsigned char drain)
 {
     (void)stream;
@@ -460,12 +462,12 @@ static int64_t fake_dict_int(const void *dict, const void *key, int32_t *error)
     *error = -1;
     return 0;
 }
-static long fake_array_count(const void *p)
+static int fake_array_count(const void *p)
 { return p == &streams_object && !teardown_empty_array ? 1 : 0; }
-static void *fake_array_index(const void *p, long i)
+static void *fake_array_index(const void *p, int i)
 { return p == &streams_object && i == 0 ? &desc_object : NULL; }
-static int fake_string_copy(const void *p, char *out, size_t size)
-{ snprintf(out, size, "%s", (const char *)p); return 1; }
+static uint8_t fake_string_copy(const void *p, char *out, int size, uint32_t enc)
+{ assert(enc == SPA_CFENC_UTF8); assert(size > 0); snprintf(out, (size_t)size, "%s", (const char *)p); return 1; }
 
 static void buffered_audio_mode_tests(void)
 {
@@ -506,7 +508,7 @@ static void buffered_audio_mode_tests(void)
 static void *fake_typed_get(const void *dict, const void *key, uint32_t type, int32_t *error)
 { (void)type; if (error) *error = 0; return fake_dict_get(dict, key); }
 static uint32_t fake_type_id(void) { return 1; }
-static long fake_data_length(const void *p) { assert(p == &key_object); return 32; }
+static int fake_data_length(const void *p) { assert(p == &key_object); return 32; }
 static const uint8_t *fake_data_bytes(const void *p)
 { static const uint8_t key[32] = { 0 }; assert(p == &key_object); return key; }
 static void unused_native(void) { assert(!"unexpected native boundary"); }
@@ -518,26 +520,26 @@ static int native_socket_open(int family, int type, int protocol, int preferred,
     ++socket_opens;
     return -EIO; /* stop before the private ARM dispatcher (not executed on host) */
 }
-static int native_airplay_setup(void *session, void *request, void **response, int extra)
+static int native_airplay_setup(void *session, void *request, void **response)
 {
-    (void)session; (void)extra;
+    (void)session;
     assert(request == &request_object);
     fault_pause(1);
     *response = &response_object;
     return 0;
 }
-static int native_airplay_teardown(void *session, void *request, int reason, int extra)
+static void native_airplay_teardown(void *session, void *request, int32_t reason, uint8_t *outDone)
 {
-    (void)request; (void)reason; (void)extra;
+    (void)reason;
     ++stock_teardowns;
     native_teardown_request = request;
+    if (outDone) *outDone = 1;
     free(session); /* deliberately poison the former private fields for ASan */
-    return 0;
 }
 static void *setup_thread(void *session)
 {
     void *response = NULL;
-    setup_result = AirPlayReceiverSessionSetup(session, &request_object, &response, 0);
+    setup_result = AirPlayReceiverSessionSetup(session, &request_object, &response);
     return NULL;
 }
 static void setup_lifetime(void)
@@ -560,7 +562,9 @@ static void setup_lifetime(void)
             pthread_mutex_lock(&fault_lock);
             while (!reached_delay) pthread_cond_wait(&fault_cond, &fault_lock);
             pthread_mutex_unlock(&fault_lock);
-            assert(AirPlayReceiverSessionTearDown(session, NULL, 0, 0) == 0);
+            uint8_t done = 0;
+            AirPlayReceiverSessionTearDown(session, NULL, 0, &done);
+            assert(done == 1);
             pthread_mutex_lock(&fault_lock);
             release_delay = 1;
             pthread_cond_broadcast(&fault_cond);
@@ -580,10 +584,10 @@ static void setup_lifetime(void)
         void *response = NULL;
         int opens = socket_opens;
         session[85] = AF_INET; delay_at = 0;
-        assert(AirPlayReceiverSessionSetup(session, &request_object, &response, 0) == -EIO);
+        assert(AirPlayReceiverSessionSetup(session, &request_object, &response) == -EIO);
         assert(socket_opens == opens + 1);
         assert(!spa103_receiver.session && !spa103_receiver.settingUp);
-        assert(AirPlayReceiverSessionTearDown(session, NULL, 0, 0) == 0);
+        AirPlayReceiverSessionTearDown(session, NULL, 0, NULL);
     }
     /* A late old fail path cannot stop a newer same-session generation. */
     spa103_receiver.session = &request_object;
@@ -623,6 +627,17 @@ static void *pause_after_ticket(void *allocator, const char *name, uint32_t enco
         fault_pause(3);
     return fake_string(allocator, name, encoding);
 }
+/* GETANCHOR may read the session clock even when a test needs only the
+ * fallback time. Provide a real, empty clock slot for that profile. */
+static void *empty_clock_session(void)
+{
+    const spa103_private_profile_t *profile = spa103_private_profile();
+    assert(profile);
+    void *session = calloc(1, profile->sessionClockOffset + sizeof(void *));
+    assert(session);
+    return session;
+}
+
 static void set_generation_fixture(uint32_t generation, uint32_t sequence,
                                     void *session, int playing)
 {
@@ -846,22 +861,31 @@ static void control_generation_tests(void)
     puts("audio_interposer_test: stale SETUP (32), controls, PCM-wait and QSA-wait generations PASS");
 }
 
+static void send_playback_update(msg_direction_t direction, uint16_t attr, uint8_t value);
+
 static void teardown_scope_tests(void)
 {
     int kind;
-    for (kind = 0; kind < 5; ++kind) {
+    for (kind = 0; kind < 6; ++kind) {
         void *session = calloc(1, 128);
         void *request = kind == 0 ? NULL :
                         kind == 1 ? &response_object : &request_object;
         int full = kind <= 2;
-        int stop = full || kind == 3;
+        int stop = full || kind == 3 || kind == 5;
+        /* Case 3 already paused 103 and received Playing for the new
+         * realtime stream. Case 5 closes a still-playing buffered stream. */
+        int bufferedPlaying = kind == 5;
         assert(session);
         teardown_empty_array = kind == 2;
         teardown_stream_type = kind == 4 ? 100 : 103;
         spa103_receiver.session = session;
         spa103_setup_session = session; spa103_setup_valid = 1;
         spa_mainbuffered_session = session;
-        assert(AirPlayReceiverSessionTearDown(session, request, 0, 0) == 0);
+        spa103_receiver.rate = bufferedPlaying;
+        send_playback_update(MSG_DIR_INCOMING, 0, 1);
+        AirPlayReceiverSessionTearDown(session, request, 0, NULL);
+        assert(spa_rt_playback_status == ((full || bufferedPlaying) ?
+                                           SPA_NP_UNKNOWN : SPA_NP_PLAYING));
         assert(native_teardown_request == request);
         assert(module_teardown_request == (full ? NULL : request));
         assert((spa103_receiver.session == NULL) == stop);
@@ -982,8 +1006,8 @@ static void contract_release(const void *p)
     if (p == contract_dcx_key) assert(--contract_dcx_key_refs >= 0);
     if (p == &contract_empty_info) assert(--contract_info_refs >= 0);
 }
-static int contract_equal(const void *a, const void *b)
-{ return !strcmp(a, b); }
+static uint8_t contract_equal(const void *a, const void *b)
+{ return (uint8_t)(!strcmp(a, b)); }
 static void *contract_dict_get(const void *p, const void *key)
 {
     const struct contract_dict *d = p;
@@ -1004,7 +1028,7 @@ static void contract_dict_set(void *p, const void *key, const void *value)
         assert(0 && "unexpected contract dict key");
     }
 }
-static void *contract_dict_create(void *allocator, long capacity,
+static void *contract_dict_create(void *allocator, int capacity,
                                    const void *keys, const void *values)
 {
     (void)allocator; (void)capacity; (void)keys; (void)values;
@@ -1014,9 +1038,9 @@ static void *contract_dict_create(void *allocator, long capacity,
     ++contract_info_refs;
     return &contract_empty_info;
 }
-static long contract_array_count(const void *p)
-{ return p ? ((const struct contract_array *)p)->count : 0; }
-static void *contract_array_index(const void *p, long index)
+static int contract_array_count(const void *p)
+{ return p ? (int)((const struct contract_array *)p)->count : 0; }
+static void *contract_array_index(const void *p, int index)
 { return (void *)((const struct contract_array *)p)->items[index]; }
 
 static void buffered_contract_tests(void)
@@ -1512,7 +1536,7 @@ static void *sync_cf_num_i64(int64_t val)
     return &sync_cf_num_vals[idx];
 }
 
-static void *sync_dict_m(void *alloc, long cap, const void *kcb, const void *vcb)
+static void *sync_dict_m(void *alloc, int cap, const void *kcb, const void *vcb)
 {
     (void)alloc;
     (void)cap;
@@ -1524,7 +1548,7 @@ static void *sync_dict_m(void *alloc, long cap, const void *kcb, const void *vcb
     return d;
 }
 
-static void *sync_arr_m(void *alloc, long cap, const void *cb)
+static void *sync_arr_m(void *alloc, int cap, const void *cb)
 {
     (void)alloc;
     (void)cap;
@@ -1542,13 +1566,13 @@ static void sync_arr_app(void *arr, const void *val)
     a->items[a->count++] = (void *)val;
 }
 
-static long sync_arr_count(const void *arr)
+static int sync_arr_count(const void *arr)
 {
     const struct sync_fmt_array *a = (const struct sync_fmt_array *)arr;
-    return (a && a->magic == 0x5159A88A) ? a->count : 0;
+    return (a && a->magic == 0x5159A88A) ? (int)a->count : 0;
 }
 
-static void *sync_arr_idx(const void *arr, long idx)
+static void *sync_arr_idx(const void *arr, int idx)
 {
     const struct sync_fmt_array *a = (const struct sync_fmt_array *)arr;
     return (a && a->magic == 0x5159A88A && idx >= 0 && idx < a->count)
@@ -1592,7 +1616,7 @@ static void sync_dict_set(void *dict, const void *key, const void *val)
     if (!strcmp(k, "audioOutputFormatsExtended")) d->ext = (void *)val;
 }
 
-static void sync_dict_seti(void *dict, const void *key, int64_t val)
+static int sync_dict_seti(void *dict, const void *key, int64_t val)
 {
     struct sync_fmt_dict *d = (struct sync_fmt_dict *)dict;
     const char *k = (const char *)key;
@@ -1601,13 +1625,14 @@ static void sync_dict_seti(void *dict, const void *key, int64_t val)
     else if (!strcmp(k, "inputLatencyMicros")) { d->has_in_lat = 1; d->in_lat = val; }
     else if (!strcmp(k, "outputLatencyMicros")) { d->has_out_lat = 1; d->out_lat = val; }
     else if (!strcmp(k, "audioOutputFormats")) { d->out_formats = val; }
+    return 0;
 }
 
-static int sync_dict_setc(void *dict, const void *key, const char *str, int len)
+static int sync_dict_setc(void *dict, const void *key, const char *str, size_t len)
 {
     struct sync_fmt_dict *d = (struct sync_fmt_dict *)dict;
     const char *k = (const char *)key;
-    (void)len;
+    assert(len == SIZE_MAX);
     if (!d || d->magic != 0x5159D1C7 || !k || !str) return kParamErr;
     if (!strcmp(k, "audioType")) snprintf(d->audio_type, sizeof(d->audio_type), "%s", str);
     return 0;
@@ -1746,7 +1771,11 @@ static void real_sync_and_latency_tests(void)
     assert(snap.mediaTimeValue == 8056);
 
     assert(spa103_render_set_rate(7u, 1) == 1);
-    assert(spa103_render.qsaDrained == 0);
+    /* Resuming before a new QSA commit keeps qsaDrained=1 so live GETANCHOR
+     * does not subtract phantom DMA occupancy from lastCommittedRTP. */
+    assert(spa103_render.qsaDrained == 1);
+    assert(spa103_live_anchor_snapshot(7u, &baseAnchor, 0, &snap, &isLive) == 1);
+    assert(snap.rtpTime == (int64_t)(uint32_t)(rtp0 + 7680u));
     assert(spa_media_route_stock_end(&spa_pcm_sink.route, &request_object, 0));
     spa_pcm_sink.route.reacquire_after_ns = 0;
     assert(spa_media_route_stock_begin_type(&spa_pcm_sink.route, &request_object,
@@ -2237,6 +2266,38 @@ static void hmi_ack_sync_tests(void)
     memset(spa_hmi_ack.slots, 0, sizeof(spa_hmi_ack.slots));
     pthread_mutex_unlock(&spa_hmi_ack.lock);
 
+    /* 9. Re-registering on an active stream preserves the first (cb, ctx) to match
+     *    libairplay's write-once [stream+0x80]; AudioStreamStop marks the slot
+     *    stopped (preserving stop -> re-prepare) while allowing reuse on a new
+     *    registration at the same pointer and preferring it for LRU eviction. */
+    {
+        int otherCtx = 42;
+        __atomic_store_n(&mock_bus_live_flag, 0, __ATOMIC_RELEASE);
+        AudioStreamSetAudioAvailabilityACKCallback(
+            speechStream, mock_stock_orig_ack, 222, &fakeDioMgr);
+        AudioStreamSetAudioAvailabilityACKCallback(
+            speechStream, mock_stock_orig_ack, 444, &otherCtx);
+        mock_stock_ack_last_ctx = NULL;
+        assert(AudioStreamPrepare(speechStream) == 0);
+        assert(mock_stock_ack_last_ctx == &fakeDioMgr);
+        AudioStreamStop(speechStream, 0);
+        pthread_mutex_lock(&spa_hmi_ack.lock);
+        assert(spa_hmi_ack_find_slot_locked(speechStream) != NULL);
+        assert(spa_hmi_ack_find_slot_locked(speechStream)->stopped == 1);
+        pthread_mutex_unlock(&spa_hmi_ack.lock);
+        /* Stop -> re-prepare without re-registering keeps original ctx. */
+        mock_stock_ack_last_ctx = NULL;
+        assert(AudioStreamPrepare(speechStream) == 0);
+        assert(mock_stock_ack_last_ctx == &fakeDioMgr);
+        AudioStreamStop(speechStream, 0);
+        /* After stop, a new stream at the same address can register freshly. */
+        AudioStreamSetAudioAvailabilityACKCallback(
+            speechStream, mock_stock_orig_ack, 555, &otherCtx);
+        assert(AudioStreamPrepare(speechStream) == 0);
+        assert(mock_stock_ack_last_ctx == &otherCtx);
+        AudioStreamStop(speechStream, 0);
+    }
+
     /* Restore default test state. */
     spa_audio_set_hmi_ack_ready_fn(NULL);
     mock_ack_cb = NULL;
@@ -2395,6 +2456,146 @@ static void fake_trim_mask_reset(void *ctx, uint32_t gen)
     c->ready = 0;
 }
 
+/* Exercise the real sticky payload reader and the renderer with no live bus. */
+bool bus_is_connected(void) { return false; }
+void bus_set_sticky(uint16_t type, bool sticky) {}
+void bus_set_policy(uint16_t type, bus_policy_t policy) {}
+hook_result_t bus_on(uint16_t type, bus_handler_t handler, void *ctx) { return HOOK_OK; }
+void bus_off(uint16_t type) {}
+hook_result_t bus_send(uint16_t type, uint8_t flags, const uint8_t *data, uint32_t len)
+{ return HOOK_OK; }
+
+static void centre_management_fixture(void)
+{
+    uint8_t cfg[] = {1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1};
+    const float feed = powf(10.0f, -5.0f / 20.0f);
+    const float original[8] = {0.3f, 0.2f, 0.1f, 0.4f, -0.5f, 0.6f, -0.7f, 0.8f};
+    float x[8];
+    unsigned i;
+    assert(spa_centre_mgmt_51 == 1 && spa_centre_mgmt_512 == 1);
+    audio_cfg_on_cmd(CMD_AUDIO_CFG, 0, cfg, sizeof(cfg), NULL);
+    assert(spa_centre_mgmt_51 == 0 && spa_centre_mgmt_512 == 1);
+    cfg[0] = 0;
+    cfg[9] = 1;
+    cfg[10] = 2;
+    audio_cfg_on_cmd(CMD_AUDIO_CFG, 0, cfg, sizeof(cfg), NULL);
+    audio_cfg_on_cmd(CMD_AUDIO_CFG, 0, cfg, 10, NULL);
+    assert(spa_height_20 == 1 && spa_centre_mgmt_51 == 0 && spa_centre_mgmt_512 == 1);
+    audio_cfg_on_cmd(CMD_AUDIO_CFG, 0, cfg, 9, NULL);
+    assert(spa_height_20 == 0 && spa_centre_mgmt_51 == 1 && spa_centre_mgmt_512 == 1);
+    audio_cfg_on_cmd(CMD_AUDIO_CFG, 0, cfg, 2, NULL);
+    assert(spa_centre_mgmt_51 == 1 && spa_centre_mgmt_512 == 1);
+
+    spa103_height51_reset_locked(0);
+    memcpy(x, original, sizeof(x));
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_512, 0, 1, 1.0f);
+    assert(fabsf(x[2] - (original[2] + feed * 0.5f)) < 1e-6f);
+    for (i = 0; i < 8; ++i) if (i != 2) assert(x[i] == original[i]);
+
+    /* Profile change, stereo, synthesized stereo and pruned frames never inherit a feed. */
+    memcpy(x, original, sizeof(x));
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_51, 0, 1, 1.0f);
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT, 1, 1, 1.0f);
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_UPMIX, 1, 1, 1.0f);
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_NONE, 1, 1, 1.0f);
+    assert(memcmp(x, original, sizeof(x)) == 0);
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_NH, 1, 0, 1.0f);
+    assert(fabsf(x[2] - (original[2] + feed * 0.5f)) < 1e-6f);
+    x[0] = -x[1]; x[2] = original[2];
+    spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_51, 1, 0, 1.0f);
+    assert(x[2] == original[2]);
+
+    /* Switch off with a bounded ramp, and check complete bypass after settling. */
+    x[0] = x[1] = 0.25f;
+    for (i = 0; i <= (unsigned)SPA_TRIM_RAMP_FRAMES; i++) {
+        x[2] = 0.0f;
+        spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_51, 0, 1, 1.0f);
+        assert(fabsf(x[2] - 0.5f * feed * fmaxf(0, 1.0f - (i + 1) / SPA_TRIM_RAMP_FRAMES)) < 1e-5f);
+    }
+    assert(x[2] == 0.0f);
+    for (i = 0; i <= (unsigned)SPA_TRIM_RAMP_FRAMES; i++) {
+        x[2] = 0.0f;
+        spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_51, 1, 0, spa_trim_db_to_gain(3));
+    }
+    assert(fabsf(x[2] - 0.5f * feed * spa_trim_db_to_gain(3)) < 1e-6f);
+
+    /* Coherent full scale + hot native C: only the extra component may be reduced. */
+    for (i = 0; i < 2; i++) {
+        float sign = i ? -1.0f : 1.0f;
+        spa103_height51_reset_locked(0);
+        x[0] = x[1] = sign;
+        x[2] = 0.9f * sign;
+        spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_512, 0, 1, spa_trim_db_to_gain(3));
+        assert(fabsf(x[2] - sign * 0.985f) < 1e-6f);
+        x[2] = sign;
+        spa103_centre_feed(&spa103_render, x, SPA_DELAY_LANE_DIRECT_512, 0, 1, 1.0f);
+        assert(x[2] == sign);
+    }
+    puts("audio_interposer_test: centre management, legacy config, isolation, ramp and peaks PASS");
+}
+
+static void send_playback_update(msg_direction_t direction, uint16_t attr, uint8_t value)
+{
+    hook_context_t ctx = {0};
+    iap2_frame_t frame = {0};
+    uint8_t data[32], field[16];
+    size_t len = iap2_build_tlv_u8(field, sizeof(field), attr, value);
+    ctx.direction = direction;
+    frame.msgid = IAP2_MSG_NOW_PLAYING_UPDATE;
+    frame.payload = data;
+    frame.payload_len = iap2_build_tlv(data, sizeof(data), 1, field, len);
+    assert(len && frame.payload_len && !audio_module_def.on_message(&ctx, &frame));
+}
+
+/* Wireless 102 is registered as main 100 / media even for a voice note.
+ * Exercise actual iAP2 dispatch, renderer, format notifier and PCM samples. */
+static void voice_note_fixture(int16_t *mono, int32_t *output)
+{
+    const size_t frames = SPA_PCM_SINK_PERIOD_FRAMES;
+    unsigned p;
+    size_t f, ch;
+    uint64_t count = spa_rt_upmix.upmixedPeriods;
+    spa_audio_format_notify(SPA_BUS_FMT_5_1_2);
+    audio_module_def.on_state(NULL, HOOK_EVENT_IDENTIFY_START, NULL);
+    send_playback_update(MSG_DIR_OUTGOING, 0, 1);
+    send_playback_update(MSG_DIR_INCOMING, 0, 99);
+    assert(spa_rt_playback_status == SPA_NP_UNKNOWN);
+    assert(!spa_rt_upmix_period_locked(mono, frames, 2, 8));
+    assert(g_spa_fmt_last == SPA_BUS_FMT_5_1_2);
+    send_playback_update(MSG_DIR_INCOMING, 0, 1);
+    send_playback_update(MSG_DIR_INCOMING, 1, 0);
+    assert(spa_rt_playback_status == SPA_NP_PLAYING);
+    assert(spa_rt_upmix_period_locked(mono, frames, 2, 8));
+    assert(g_spa_fmt_last == SPA_BUS_FMT_2_0);
+    send_playback_update(MSG_DIR_INCOMING, 0, 2);
+    spa_audio_format_notify(SPA_BUS_FMT_NONE);
+    for (p = 0; p < 5; ++p) {
+        assert(!spa_rt_upmix_period_locked(mono, frames, 2, 8));
+        for (f = 0; f < frames; ++f) {
+            for (ch = 2; ch < 8; ++ch) assert(output[f * 8 + ch] == 0);
+            if (p * frames + f >= SPA_SCENE_LATENCY_FRAMES) {
+                size_t dry = (p * frames + f - SPA_SCENE_LATENCY_FRAMES) % frames;
+                assert(output[f * 8] == (int32_t)mono[dry * 2] * 65536);
+                assert(output[f * 8 + 1] == output[f * 8]);
+            }
+        }
+    }
+    assert(g_spa_fmt_last == SPA_BUS_FMT_NONE && spa_rt_upmix.upmixedPeriods == count + 1);
+    assert(spa_upmix_level == SPA_UPMIX_LEVEL_INTENSE);
+    send_playback_update(MSG_DIR_INCOMING, 0, 0);
+    assert(!spa_rt_upmix_period_locked(mono, frames, 2, 8));
+    send_playback_update(MSG_DIR_INCOMING, 0, 1);
+    assert(spa_media_route_stock_begin_type(&spa_pcm_sink.route, (const void *)2, 2) == 1);
+    assert(!spa_rt_upmix_period_locked(mono, frames, 2, 8));
+    assert(g_spa_fmt_last == SPA_BUS_FMT_NONE);
+    assert(spa_media_route_stock_end(&spa_pcm_sink.route, (const void *)2, 0));
+    assert(spa_rt_upmix_period_locked(mono, frames, 2, 8));
+    assert(g_spa_fmt_last == SPA_BUS_FMT_2_0);
+    audio_module_def.on_state(NULL, HOOK_EVENT_DISCONNECT, NULL);
+    assert(spa_rt_playback_status == SPA_NP_UNKNOWN);
+    puts("audio_interposer_test: voice notes dry, format retained, music resumes PASS");
+}
+
 static void audio_cfg_trims_fixture(void)
 {
     int db;
@@ -2453,6 +2654,10 @@ static void audio_cfg_trims_fixture(void)
     __atomic_store_n(&spa_height_20, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&spa_trim_c_20, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&spa_trim_r_20, 0, __ATOMIC_RELEASE);
+
+    voice_note_fixture(monoIn, outScratch);
+    send_playback_update(MSG_DIR_INCOMING, 0, 1);
+    spa_rt_upmix_reset_locked();
 
     /* Centre baseline (0 dB) vs +3 dB after scene vocal attack + 20 ms trim ramp settle.
      * Clear the wall-clock CPU overrun guard per period so slow ASan/UBSan builds do not
@@ -2554,7 +2759,7 @@ static void audio_cfg_trims_fixture(void)
     spa_pcm_sink.scratch = NULL;
     spa_pcm_sink.scratchBytes = 0;
     spa_rt_upmix.ready = 0;
-    puts("audio_interposer_test: CMD_AUDIO_CFG 9B trims (-3/0/+3 dB), UpMix=Off unity, HBM <450Hz & guard PASS");
+    puts("audio_interposer_test: CMD_AUDIO_CFG trims (-3/0/+3 dB), UpMix=Off unity, HBM <450Hz & guard PASS");
 }
 
 static void mic_gain_fixture(void)
@@ -2604,8 +2809,1423 @@ static void mic_gain_fixture(void)
     puts("audio_interposer_test: mic2_dio AUDIO_MIC_GAIN_DB (-6..+12 dB + soft-knee limiter) PASS");
 }
 
+struct wire_kv_dict {
+    char keys[16][64];
+    int64_t vals[16];
+    int non_int[16];
+    int count;
+};
+static struct wire_kv_dict wire_req_dict;
+static struct wire_kv_dict wire_resp_dict;
+static int wire_resp_sent;
+static int wire_last_status;
+static int wire_seti_rc;
+static void *wire_create_plist(const void *bytes, size_t len, uint32_t fmt, uint32_t flags,
+                               int32_t *err)
+{
+    (void)bytes; (void)len; (void)fmt; (void)flags;
+    if (err) *err = 0;
+    return &wire_req_dict;
+}
+static void *wire_dict_get(const void *d, const void *k)
+{
+    const struct wire_kv_dict *wd = (const struct wire_kv_dict *)d;
+    const char *ks = (const char *)k;
+    int i;
+    for (i = 0; wd && i < wd->count; ++i) {
+        if (!strcmp(wd->keys[i], ks))
+            return (void *)(uintptr_t)&wd->vals[i];
+    }
+    return NULL;
+}
+static int64_t wire_dict_geti(const void *d, const void *k, int32_t *err)
+{
+    const struct wire_kv_dict *wd = (const struct wire_kv_dict *)d;
+    const char *ks = (const char *)k;
+    int i;
+    for (i = 0; wd && i < wd->count; ++i) {
+        if (!strcmp(wd->keys[i], ks)) {
+            if (wd->non_int[i]) break;
+            if (err) *err = 0;
+            return wd->vals[i];
+        }
+    }
+    if (err) *err = -1;
+    return 0;
+}
+static int wire_dict_seti(void *d, const void *k, int64_t v)
+{
+    struct wire_kv_dict *wd = (struct wire_kv_dict *)d;
+    int n;
+    if (wire_seti_rc) return wire_seti_rc;
+    assert(wd && wd->count < 16);
+    n = snprintf(wd->keys[wd->count], sizeof(wd->keys[0]), "%s", (const char *)k);
+    assert(n > 0 && (size_t)n < sizeof(wd->keys[0]));
+    wd->vals[wd->count] = v;
+    wd->non_int[wd->count] = 0;
+    wd->count++;
+    return 0;
+}
+static void wire_dict_set_nonint(struct wire_kv_dict *wd, const char *k)
+{
+    int n;
+    assert(wd && wd->count < 16);
+    n = snprintf(wd->keys[wd->count], sizeof(wd->keys[0]), "%s", k);
+    assert(n > 0 && (size_t)n < sizeof(wd->keys[0]));
+    wd->vals[wd->count] = 0;
+    wd->non_int[wd->count] = 1;
+    wd->count++;
+}
+static int wire_has_key(const struct wire_kv_dict *wd, const char *k, int64_t *out)
+{
+    int i;
+    for (i = 0; i < wd->count; ++i) {
+        if (!strcmp(wd->keys[i], k)) {
+            if (out) *out = wd->vals[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+static void *wire_dict_m(void *a, int cap, const void *kcb, const void *vcb)
+{
+    (void)a; (void)cap; (void)kcb; (void)vcb;
+    memset(&wire_resp_dict, 0, sizeof(wire_resp_dict));
+    return &wire_resp_dict;
+}
+static int wire_set_plist_resp(void *conn, void *req, void *plist, int *err)
+{
+    (void)conn; (void)req;
+    assert(plist == &wire_resp_dict);
+    if (err) *err = 0;
+    wire_resp_sent = 1;
+    wire_last_status = 200;
+    return 200;
+}
+static int wire_send_resp(void *conn) { (void)conn; return 0; }
+static int wire_init_resp(void *conn, int status)
+{
+    (void)conn;
+    wire_last_status = status;
+    return 0;
+}
+
+static void type103_wire_protocol_tests(void)
+{
+    cf_str_t prev_str = cfa_str;
+    cf_rel_t prev_rel = cfa_rel;
+    cf_dictm_t prev_dictm = cfa_dictm;
+    cf_dictget_t prev_get = cfa_dictget;
+    cf_dictgeti_t prev_geti = cfa_dictgeti;
+    cf_dictseti_t prev_seti = cfa_dictseti;
+    spa_http_set_plist_response_t prev_set_pl = spa103_http_set_plist_response;
+    spa_http_send_response_t prev_send = spa103_http_send_response;
+    spa_http_init_response_t prev_init = spa103_http_init_response;
+    struct wire_kv_dict in, out;
+    spa103_transport_time_t tt;
+    spa103_network_time_t nt0, nt1;
+    struct timespec now;
+    int64_t v = 0;
+
+    wire_seti_rc = 0;
+    wire_last_status = 0;
+    cfa_str = fake_string; cfa_rel = fake_release;
+    cfa_dictm = wire_dict_m; cfa_dictget = wire_dict_get;
+    cfa_dictgeti = wire_dict_geti; cfa_dictseti = wire_dict_seti;
+    spa103_http_set_plist_response = wire_set_plist_resp;
+    spa103_http_send_response = wire_send_resp;
+    spa103_http_init_response = wire_init_resp;
+
+    /* 1. Media-time-only (type 2) accepted; rtpTime derived. */
+    memset(&in, 0, sizeof(in));
+    wire_dict_seti(&in, "mediaTimeValue", 48000);
+    wire_dict_seti(&in, "mediaTimeScale", 48000);
+    assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 1);
+    assert(tt.valid && tt.mediaTimeValue == 48000 && tt.mediaTimeScale == 48000 && tt.rtpTime == 48000);
+
+    /* 2. RTP-only (type 1) accepted; mediaTimeScale stays 0. */
+    memset(&in, 0, sizeof(in));
+    wire_dict_seti(&in, "rtpTime", INT64_C(0x80000001));
+    assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 1);
+    assert(tt.valid && tt.rtpTime == INT64_C(0x80000001) && tt.mediaTimeScale == 0);
+
+    /* 3. Out-of-range RTP rejected. */
+    memset(&in, 0, sizeof(in));
+    wire_dict_seti(&in, "rtpTime", -1);
+    assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 0);
+    memset(&in, 0, sizeof(in));
+    wire_dict_seti(&in, "rtpTime", INT64_C(0x100000000));
+    assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 0);
+
+    /* 4. Invalid/partial/non-numeric media keys rejected without falling back to rtpTime,
+     *    and *out remains untouched on failure. */
+    {
+        spa103_transport_time_t sentinel;
+        memset(&sentinel, 0, sizeof(sentinel));
+        sentinel.valid = 1; sentinel.rtpTime = 777; sentinel.mediaTimeValue = 888; sentinel.mediaTimeScale = 999;
+        memset(&in, 0, sizeof(in));
+        wire_dict_seti(&in, "rtpTime", 123);
+        wire_dict_seti(&in, "mediaTimeValue", 123);
+        wire_dict_seti(&in, "mediaTimeScale", 0);
+        tt = sentinel;
+        assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 0);
+        assert(memcmp(&tt, &sentinel, sizeof(tt)) == 0);
+        in.vals[2] = -48000;
+        assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 0);
+        in.vals[2] = (int64_t)INT32_MAX + 1;
+        assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 0);
+        /* Half-present media keys (value alone / scale alone) with rtpTime rejected. */
+        memset(&in, 0, sizeof(in));
+        wire_dict_seti(&in, "rtpTime", 123);
+        wire_dict_seti(&in, "mediaTimeValue", 123);
+        assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 0);
+        memset(&in, 0, sizeof(in));
+        wire_dict_seti(&in, "rtpTime", 123);
+        wire_dict_seti(&in, "mediaTimeScale", 48000);
+        assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 0);
+        /* Non-numeric media key does not fall back to rtpTime. */
+        memset(&in, 0, sizeof(in));
+        wire_dict_seti(&in, "rtpTime", 123);
+        wire_dict_set_nonint(&in, "mediaTimeValue");
+        wire_dict_seti(&in, "mediaTimeScale", 48000);
+        assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 0);
+        assert(memcmp(&tt, &sentinel, sizeof(tt)) == 0);
+        /* INT32_MAX scale accepted. */
+        memset(&in, 0, sizeof(in));
+        wire_dict_seti(&in, "mediaTimeValue", INT32_MAX);
+        wire_dict_seti(&in, "mediaTimeScale", INT32_MAX);
+        assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 1);
+        assert(tt.valid && tt.mediaTimeScale == INT32_MAX && tt.rtpTime == 48000);
+        /* Mixed media keys + out-of-range rtpTime derives rtpTime instead of wrapping. */
+        memset(&in, 0, sizeof(in));
+        wire_dict_seti(&in, "mediaTimeValue", 96000);
+        wire_dict_seti(&in, "mediaTimeScale", 48000);
+        wire_dict_seti(&in, "rtpTime", -1);
+        assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 1);
+        assert(tt.rtpTime == 96000);
+        in.vals[2] = INT64_C(0x100000000);
+        assert(spa103_read_transport_time(&in, "rtpTime", "mediaTimeValue", "mediaTimeScale", &tt) == 1);
+        assert(tt.rtpTime == 96000);
+    }
+
+    /* 5. spa103_set_transport_time emits strictly one active variant. */
+    memset(&out, 0, sizeof(out));
+    memset(&tt, 0, sizeof(tt));
+    tt.valid = 1; tt.rtpTime = 99; tt.mediaTimeValue = 192000; tt.mediaTimeScale = 48000;
+    assert(spa103_set_transport_time(&out, "firstAvailableSampleTS",
+                                     "firstAvailableMediaTimeValue",
+                                     "firstAvailableMediaTimeScale", &tt) == 0);
+    assert(out.count == 2);
+    assert(!wire_has_key(&out, "firstAvailableSampleTS", NULL));
+    assert(wire_has_key(&out, "firstAvailableMediaTimeValue", &v) && v == 192000);
+    assert(wire_has_key(&out, "firstAvailableMediaTimeScale", &v) && v == 48000);
+
+    memset(&out, 0, sizeof(out));
+    tt.mediaTimeScale = 0; tt.rtpTime = INT64_C(0xdeadbeef);
+    assert(spa103_set_transport_time(&out, "firstAvailableSampleTS",
+                                     "firstAvailableMediaTimeValue",
+                                     "firstAvailableMediaTimeScale", &tt) == 0);
+    assert(out.count == 1);
+    assert(wire_has_key(&out, "firstAvailableSampleTS", &v) && v == INT64_C(0xdeadbeef));
+    /* spa103_response_set_i64 propagates CFDictionarySetInt64 OSStatus errors. */
+    wire_seti_rc = -6728;
+    assert(spa103_response_set_i64(&out, "status", 0) == -1);
+    wire_seti_rc = 0;
+
+    /* 6. Fallback network time uses Unix 1970 epoch and 2^-64 fraction scale. */
+    assert(clock_gettime(CLOCK_REALTIME, &now) == 0);
+    spa103_make_fallback_network_time_at(&nt0, 0);
+    spa103_make_fallback_network_time_at(&nt1, 500);
+    assert(nt0.valid && nt1.valid);
+    assert(nt0.secs >= (int64_t)(int32_t)(uint32_t)now.tv_sec - 2 &&
+           nt0.secs <= (int64_t)(int32_t)(uint32_t)now.tv_sec + 2);
+    /* Adding 500 ms changes the fractional second by ~0.5 * 2^64 (not 0.5 * 2^32). */
+    {
+        uint64_t f0 = (uint64_t)nt0.frac, f1 = (uint64_t)nt1.frac;
+        uint64_t df = f1 - f0;
+        uint64_t half = UINT64_C(1) << 63;
+        uint64_t tol = UINT64_C(1) << 61; /* +/- 125 ms scheduling slack */
+        assert(df >= half - tol && df <= half + tol);
+    }
+
+    /* 7. Live SETRATEANCHORTIME rate=1 (media-only) and rate=0 (firstAvailable* reply). */
+    {
+        const spa103_private_profile_t *profile = spa103_private_profile();
+        unsigned char *alloc = calloc(1, 0x2210);
+        const unsigned char body = 0;
+        const void *body_ptr = &body;
+        uint32_t body_len = 1;
+        unsigned char *req;
+        spa_cf_create_plist_bytes_t prev_plist = spa103_cf_create_plist_bytes;
+        assert(alloc && profile);
+        req = alloc + ((sizeof(void *) - profile->httpBodyPointerOffset % sizeof(void *)) % sizeof(void *));
+        memcpy(req + profile->httpBodyPointerOffset, &body_ptr, sizeof(body_ptr));
+        memcpy(req + profile->httpBodyLengthOffset, &body_len, sizeof(body_len));
+        spa103_cf_create_plist_bytes = wire_create_plist;
+        void *session = empty_clock_session();
+        set_generation_fixture(900, 900, session, 0);
+        pthread_mutex_lock(&spa103_render.lock);
+        spa103_render.haveCommittedRTP = 0;
+        spa103_render.framesOut = 0;
+        spa103_render.fill = 0;
+        pthread_mutex_unlock(&spa103_render.lock);
+        pthread_mutex_lock(&spa103_lock);
+        memset(&spa103_receiver.anchor, 0, sizeof(spa103_receiver.anchor));
+        memset(&spa103_receiver.firstAudible, 0, sizeof(spa103_receiver.firstAudible));
+        pthread_mutex_unlock(&spa103_lock);
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "rate", 1);
+        wire_dict_seti(&wire_req_dict, "mediaTimeValue", 96000);
+        wire_dict_seti(&wire_req_dict, "mediaTimeScale", 48000);
+        wire_dict_seti(&wire_req_dict, "firstAudibleMediaTimeValue", 144000);
+        wire_dict_seti(&wire_req_dict, "firstAudibleMediaTimeScale", 48000);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_SET_RATE_ANCHOR,
+                                               "SETRATEANCHORTIME") == 0);
+        assert(spa103_receiver.anchor.valid && spa103_receiver.anchor.mediaTimeValue == 96000);
+        assert(spa103_receiver.firstAudible.valid &&
+               spa103_receiver.firstAudible.mediaTimeValue == 144000);
+        send_playback_update(MSG_DIR_INCOMING, 0, 1);
+
+        wire_resp_sent = 0;
+        memset(&wire_resp_dict, 0, sizeof(wire_resp_dict));
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "rate", 0);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_SET_RATE_ANCHOR,
+                                               "SETRATEANCHORTIME") == 0);
+        assert(spa_rt_playback_status == SPA_NP_UNKNOWN);
+        assert(wire_resp_sent == 1);
+        assert(!wire_has_key(&wire_resp_dict, "rtpTime", NULL));
+        assert(!wire_has_key(&wire_resp_dict, "mediaTimeValue", NULL));
+        assert(!wire_has_key(&wire_resp_dict, "mediaTimeScale", NULL));
+        assert(wire_has_key(&wire_resp_dict, "firstAvailableMediaTimeValue", &v) && v == 96000);
+        assert(wire_has_key(&wire_resp_dict, "firstAvailableMediaTimeScale", &v) && v == 48000);
+        assert(!wire_has_key(&wire_resp_dict, "firstAvailableSampleTS", NULL));
+
+        /* 7b. SETRATEANCHORTIME rate=1 with invalid anchor still parses firstAudible & networkTime. */
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "rate", 1);
+        wire_dict_seti(&wire_req_dict, "mediaTimeValue", 10);
+        wire_dict_seti(&wire_req_dict, "mediaTimeScale", 0);
+        wire_dict_seti(&wire_req_dict, "firstAudibleMediaTimeValue", 240000);
+        wire_dict_seti(&wire_req_dict, "firstAudibleMediaTimeScale", 48000);
+        wire_dict_seti(&wire_req_dict, "networkTimeSecs", 1700000000);
+        wire_dict_seti(&wire_req_dict, "networkTimeFrac", 12345);
+        wire_dict_seti(&wire_req_dict, "networkTimeTimelineID", 7);
+        wire_dict_seti(&wire_req_dict, "networkTimeFlags", 3);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_SET_RATE_ANCHOR,
+                                               "SETRATEANCHORTIME") == 0);
+        /* Invalid anchor in rate=1 must NOT overwrite the existing valid type-2 anchor. */
+        assert(spa103_receiver.anchor.valid && spa103_receiver.anchor.mediaTimeValue == 96000 &&
+               spa103_receiver.anchor.mediaTimeScale == 48000);
+        assert(spa103_receiver.firstAudible.valid &&
+               spa103_receiver.firstAudible.mediaTimeValue == 240000);
+        assert(spa103_receiver.networkTime.valid &&
+               spa103_receiver.networkTime.secs == 1700000000 &&
+               spa103_receiver.networkTime.timelineID == 7);
+
+        /* 7c. RTP-only SETRATEANCHORTIME rate=0 stays type 1 (firstAvailableSampleTS) both idle & live. */
+        pthread_mutex_lock(&spa103_lock);
+        spa103_receiver.packetFormatAPAP = 0;
+        pthread_mutex_unlock(&spa103_lock);
+        pthread_mutex_lock(&spa103_render.lock);
+        spa103_render.packetFormatAPAP = 0;
+        pthread_mutex_unlock(&spa103_render.lock);
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "rate", 1);
+        wire_dict_seti(&wire_req_dict, "rtpTime", INT64_C(0x12345678));
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_SET_RATE_ANCHOR,
+                                               "SETRATEANCHORTIME") == 0);
+        wire_resp_sent = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "rate", 0);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_SET_RATE_ANCHOR,
+                                               "SETRATEANCHORTIME") == 0);
+        assert(wire_resp_sent == 1 && wire_resp_dict.count == 1);
+        assert(wire_has_key(&wire_resp_dict, "firstAvailableSampleTS", &v) &&
+               v == INT64_C(0x12345678));
+        pthread_mutex_lock(&spa103_render.lock);
+        spa103_render.haveCommittedRTP = 1;
+        spa103_render.lastCommittedRTP = 0x12346000u;
+        spa103_render.lastCommitNs = UINT64_MAX;
+        spa103_render.framesOut = 1024u;
+        spa103_render.qsaDrained = 1;
+        spa103_render.packetFormatAPAP = 0;
+        memset(&spa103_render.apapSeed, 0, sizeof(spa103_render.apapSeed));
+        pthread_mutex_unlock(&spa103_render.lock);
+        wire_resp_sent = 0;
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_SET_RATE_ANCHOR,
+                                               "SETRATEANCHORTIME") == 0);
+        assert(wire_resp_sent == 1 && wire_resp_dict.count == 1);
+        assert(wire_has_key(&wire_resp_dict, "firstAvailableSampleTS", &v) &&
+               v == INT64_C(0x12346000));
+        assert(!wire_has_key(&wire_resp_dict, "firstAvailableMediaTimeValue", NULL));
+
+        /* 7d. SETRATE / GETANCHOR respect packetFormatAPAP (type 1 vs type 2), live RTP, apapSeed,
+         *     and saturating int64 mediaTimeValue addition. */
+        {
+            spa_up_ticks_t prev_up = spa103_up_ticks;
+            spa103_up_ticks = NULL;
+            pthread_mutex_lock(&spa103_lock);
+            memset(&spa103_receiver.anchor, 0, sizeof(spa103_receiver.anchor));
+            memset(&spa103_receiver.networkTime, 0, sizeof(spa103_receiver.networkTime));
+            spa103_receiver.packetFormatAPAP = 0;
+            pthread_mutex_unlock(&spa103_lock);
+            /* Live RTP without baseAnchor on bufa -> type 1 rtpTime (0x12346000 - 1024 = 0x12345c00
+             * because qsaDrained=0 and lastCommitNs is pinned to UINT64_MAX -> qsaFrames == 1024). */
+            pthread_mutex_lock(&spa103_render.lock);
+            spa103_render.qsaDrained = 0;
+            pthread_mutex_unlock(&spa103_render.lock);
+            wire_resp_sent = 0;
+            memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+            wire_dict_seti(&wire_req_dict, "rate", 1);
+            assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_SET_RATE,
+                                                   "SETRATE") == 0);
+            assert(wire_resp_sent == 1);
+            assert(wire_has_key(&wire_resp_dict, "rtpTime", &v) && v == INT64_C(0x12345c00));
+            assert(!wire_has_key(&wire_resp_dict, "mediaTimeValue", NULL));
+            assert(wire_has_key(&wire_resp_dict, "networkTimeSecs", NULL));
+            assert(wire_has_key(&wire_resp_dict, "status", &v) && v == 0);
+            /* Live anchorless APAP with unwrapped apapSeed stays type 2 and preserves high 64-bit value. */
+            pthread_mutex_lock(&spa103_lock);
+            spa103_receiver.packetFormatAPAP = 1;
+            pthread_mutex_unlock(&spa103_lock);
+            pthread_mutex_lock(&spa103_render.lock);
+            spa103_render.packetFormatAPAP = 1;
+            spa103_render.apapSeed.valid = 1;
+            spa103_render.apapSeed.rtpTime = INT64_C(0x12345c00);
+            spa103_render.apapSeed.mediaTimeValue = INT64_C(5000000000000);
+            spa103_render.apapSeed.mediaTimeScale = 48000;
+            pthread_mutex_unlock(&spa103_render.lock);
+            wire_resp_sent = 0;
+            assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_GET_ANCHOR,
+                                                   "GETANCHOR") == 0);
+            assert(wire_resp_sent == 1);
+            assert(!wire_has_key(&wire_resp_dict, "rtpTime", NULL));
+            assert(wire_has_key(&wire_resp_dict, "mediaTimeValue", &v) &&
+                   v == INT64_C(5000000000000));
+            assert(wire_has_key(&wire_resp_dict, "mediaTimeScale", &v) && v == 48000);
+            /* Live anchorless APAP without apapSeed still stays type 2 (liveRTP / 48000). */
+            pthread_mutex_lock(&spa103_render.lock);
+            memset(&spa103_render.apapSeed, 0, sizeof(spa103_render.apapSeed));
+            pthread_mutex_unlock(&spa103_render.lock);
+            wire_resp_sent = 0;
+            assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_GET_ANCHOR,
+                                                   "GETANCHOR") == 0);
+            assert(wire_resp_sent == 1);
+            assert(!wire_has_key(&wire_resp_dict, "rtpTime", NULL));
+            assert(wire_has_key(&wire_resp_dict, "mediaTimeValue", &v) &&
+                   v == INT64_C(0x12345c00));
+            assert(wire_has_key(&wire_resp_dict, "mediaTimeScale", &v) && v == 48000);
+            /* Extreme mediaTimeValue saturates instead of signed int64 overflow. */
+            {
+                spa103_transport_time_t hi, lo, snap;
+                memset(&hi, 0, sizeof(hi));
+                hi.valid = 1; hi.rtpTime = INT64_C(0x12345bff);
+                hi.mediaTimeValue = INT64_MAX; hi.mediaTimeScale = 48000;
+                assert(spa103_live_anchor_snapshot(900, &hi, 0, &snap, NULL) == 1);
+                assert(snap.mediaTimeValue == INT64_MAX);
+                lo = hi; lo.rtpTime = INT64_C(0x12345c01); lo.mediaTimeValue = INT64_MIN;
+                assert(spa103_live_anchor_snapshot(900, &lo, 0, &snap, NULL) == 1);
+                assert(snap.mediaTimeValue == INT64_MIN);
+            }
+            /* Idle anchorless: packetFormatAPAP=0 -> rtpTime=0; packetFormatAPAP=1 -> mediaTime 0/48000. */
+            pthread_mutex_lock(&spa103_render.lock);
+            spa103_render.haveCommittedRTP = 0;
+            spa103_render.framesOut = 0;
+            spa103_render.packetFormatAPAP = 0;
+            pthread_mutex_unlock(&spa103_render.lock);
+            pthread_mutex_lock(&spa103_lock);
+            spa103_receiver.packetFormatAPAP = 0;
+            pthread_mutex_unlock(&spa103_lock);
+            wire_resp_sent = 0;
+            assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_GET_ANCHOR,
+                                                   "GETANCHOR") == 0);
+            assert(wire_resp_sent == 1);
+            assert(wire_has_key(&wire_resp_dict, "rtpTime", &v) && v == 0);
+            assert(!wire_has_key(&wire_resp_dict, "mediaTimeScale", NULL));
+            pthread_mutex_lock(&spa103_lock);
+            spa103_receiver.packetFormatAPAP = 1;
+            pthread_mutex_unlock(&spa103_lock);
+            wire_resp_sent = 0;
+            assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_GET_ANCHOR,
+                                                   "GETANCHOR") == 0);
+            assert(wire_resp_sent == 1);
+            assert(!wire_has_key(&wire_resp_dict, "rtpTime", NULL));
+            assert(wire_has_key(&wire_resp_dict, "mediaTimeValue", &v) && v == 0);
+            assert(wire_has_key(&wire_resp_dict, "mediaTimeScale", &v) && v == 48000);
+            spa103_up_ticks = prev_up;
+        }
+
+        /* 7e. FLUSHBUFFERED dispatch: RTP-only, media-only, invalid scale=0 + TS (200 no-op), empty (400). */
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushUntilTS", INT64_C(0x2000));
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 200);
+        assert(spa103_receiver.anchor.valid && spa103_receiver.anchor.rtpTime == 0x2000 &&
+               spa103_receiver.anchor.mediaTimeScale == 0);
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeValue", 48000);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", 48000);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 200 && spa103_receiver.anchor.mediaTimeValue == 48000);
+        wire_last_status = 0; wire_resp_sent = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushUntilTS", INT64_C(0x9999));
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeValue", 1);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", 0);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 200 && wire_resp_sent == 0);
+        assert(spa103_receiver.anchor.mediaTimeValue == 48000);
+        /* Malformed non-zero scales / missing value / non-numeric value reject with 400. */
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeValue", 1);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", -1);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+        wire_last_status = 0;
+        wire_req_dict.vals[1] = (int64_t)INT32_MAX + 1;
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", 48000);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_set_nonint(&wire_req_dict, "flushUntilMediaTimeValue");
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", 0);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+        /* Half-present scale=0 (missing value) and malformed opposite side reject with 400. */
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", 0);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeValue", 0);
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeScale", 0);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeValue", 1);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", -1);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeValue", 0);
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeScale", 0);
+        wire_dict_seti(&wire_req_dict, "flushUntilTS", -1);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+        /* Both sides explicit scale=0 -> 200 no-op. */
+        wire_last_status = 0; wire_resp_sent = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeValue", 0);
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeScale", 0);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeValue", 0);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", 0);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 200 && wire_resp_sent == 0);
+        /* Sequence-only prefix flush clears stale receiver anchor (L2). */
+        assert(spa103_receiver.anchor.valid);
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushUntilSeq", 1234);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 200 && !spa103_receiver.anchor.valid);
+        /* Empty FLUSH -> 400. */
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+
+        /* 7f. Negative mediaTimeValue exact floor mod 2^32 (M2), idle apapSeed (L1),
+         *     and SETRATEANCHORTIME rate=0 OOM -> 500 (L3). */
+        assert(spa103_media_time_to_rtp(-48000, 48000) == INT64_C(0xffff4480));
+        assert(spa103_media_time_to_rtp(-1, 48000) == INT64_C(0xffffffff));
+        assert(spa103_media_time_to_rtp(-1, INT32_MAX) == INT64_C(0xffffffff));
+        assert(spa103_media_time_to_rtp(INT64_MIN, 48000) == 0);
+        assert(spa103_media_time_to_rtp(INT64_MIN, INT32_MAX) == INT64_C(0xfffe88ff));
+        pthread_mutex_lock(&spa103_lock);
+        memset(&spa103_receiver.anchor, 0, sizeof(spa103_receiver.anchor));
+        spa103_receiver.packetFormatAPAP = 1;
+        pthread_mutex_unlock(&spa103_lock);
+        pthread_mutex_lock(&spa103_render.lock);
+        spa103_render.haveCommittedRTP = 0;
+        spa103_render.framesOut = 0;
+        spa103_render.fill = 0;
+        spa103_render.packetFormatAPAP = 1;
+        spa103_render.apapSeed.valid = 1;
+        spa103_render.apapSeed.rtpTime = 48000;
+        spa103_render.apapSeed.mediaTimeValue = INT64_C(9000000000);
+        spa103_render.apapSeed.mediaTimeScale = 48000;
+        pthread_mutex_unlock(&spa103_render.lock);
+        {
+            spa103_transport_time_t snap;
+            int isLive = -1;
+            assert(spa103_live_anchor_snapshot(900, &spa103_receiver.anchor, 0, &snap, &isLive) == 1);
+            assert(isLive == 0 && snap.valid && snap.mediaTimeValue == INT64_C(9000000000));
+        }
+        wire_last_status = 0; wire_resp_sent = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "rate", 0);
+        wire_seti_rc = -6728;
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_SET_RATE_ANCHOR,
+                                               "SETRATEANCHORTIME") == 0);
+        wire_seti_rc = 0;
+        assert(wire_last_status == 500 && wire_resp_sent == 0);
+
+        spa103_cf_create_plist_bytes = prev_plist;
+        pthread_mutex_lock(&spa103_lock);
+        spa103_receiver.session = NULL;
+        spa103_receiver.generation = 0;
+        spa103_receiver.sequence = 0;
+        spa103_receiver.packetFormatAPAP = 0;
+        spa103_receiver.rate = 0;
+        memset(&spa103_receiver.anchor, 0, sizeof(spa103_receiver.anchor));
+        memset(&spa103_receiver.firstAudible, 0, sizeof(spa103_receiver.firstAudible));
+        memset(&spa103_receiver.networkTime, 0, sizeof(spa103_receiver.networkTime));
+        pthread_mutex_unlock(&spa103_lock);
+        pthread_mutex_lock(&spa103_render.lock);
+        spa103_render.generation = 0;
+        spa103_render.haveCommittedRTP = 0;
+        spa103_render.lastCommittedRTP = 0;
+        spa103_render.lastCommitNs = 0;
+        spa103_render.qsaDrained = 1;
+        spa103_render.framesOut = 0;
+        spa103_render.fill = 0;
+        spa103_render.packetFormatAPAP = 0;
+        memset(&spa103_render.apapSeed, 0, sizeof(spa103_render.apapSeed));
+        pthread_mutex_unlock(&spa103_render.lock);
+        wire_last_status = 0;
+        free(session);
+        free(alloc);
+    }
+
+    cfa_str = prev_str; cfa_rel = prev_rel;
+    cfa_dictm = prev_dictm; cfa_dictget = prev_get; cfa_dictgeti = prev_geti; cfa_dictseti = prev_seti;
+    spa103_http_set_plist_response = prev_set_pl;
+    spa103_http_send_response = prev_send;
+    spa103_http_init_response = prev_init;
+    puts("audio_interposer_test: type-103 transport-time & fallback networkTime PASS");
+}
+
+static void step1_bounded_flush_cursor_and_qsa_cut_tests(void)
+{
+    const size_t P = SPA_PCM_SINK_PERIOD_FRAMES;
+    const size_t cap = spa103_ring_frames();
+    const uint32_t B = 96000u;
+    int32_t *in100 = calloc(P * 6u, sizeof(int32_t));
+    int32_t *in101 = calloc(P * 6u, sizeof(int32_t));
+    int32_t *in102 = calloc(P * 6u, sizeof(int32_t));
+    int32_t *out = calloc(1024u * 6u, sizeof(int32_t));
+    spa_apap_flush_range_t range;
+    spa103_transport_time_t baseAnchor, snap;
+    int drainsBefore, preparesBefore, isLive = 0;
+    size_t i;
+
+    assert(in100 && in101 && in102 && out && cap >= 4u * P);
+    for (i = 0; i < P * 6u; i++) {
+        in100[i] = 1000000;
+        in101[i] = 2000000;
+        in102[i] = -4000000;
+    }
+
+    void *session = empty_clock_session();
+    set_generation_fixture(950, 950, session, 1);
+    pthread_mutex_lock(&spa103_render.lock);
+    spa103_render.state = SPA_103_RENDER_RUNNING;
+    spa103_render.outputChannels = 6u;
+    spa103_render.ring = calloc(cap * 6u, sizeof(int32_t));
+    spa103_render.ringSequence = calloc(cap, sizeof(uint32_t));
+    spa103_render.ringRTP = calloc(cap, sizeof(uint32_t));
+    spa103_render.ringSampleOffset = calloc(cap, sizeof(uint32_t));
+    spa103_render.ringMediaValid = calloc(cap, sizeof(uint8_t));
+    assert(spa103_render.ring && spa103_render.ringSequence && spa103_render.ringRTP &&
+           spa103_render.ringSampleOffset && spa103_render.ringMediaValid);
+    spa103_render.head = cap - P / 2u; /* force ring wrap */
+    spa103_render.fill = 0;
+    spa103_render.reservedReadFrames = 0;
+    spa103_render.qsaCutPendingGen = 0;
+    spa103_render.qsaCutPendingCount = 0;
+    spa103_render.primed = 1;
+    spa103_render.primeTargetFrames = spa103_prime_frames();
+    spa103_render.rampFrames = 0;
+    spa103_render.rampPos = 0;
+    spa103_render.framesOut = 0;
+    spa103_render.haveCommittedRTP = 0;
+    spa103_render.currentPacketRTP = 0;
+    spa103_render.inPacketOffset = 0;
+    spa103_render.lastCommittedRTP = 0;
+    spa103_render.qsaDrained = 1;
+    spa103_render.haveExtensionMediaKind = 1;
+    spa103_render.haveExtensionLoudness = 1;
+    spa_apap_lifecycle_init(&spa103_render.lifecycle, 256u * 1024u);
+    spa_apap_lifecycle_set_rate(&spa103_render.lifecycle, 1);
+
+    /* 1. Bounded flush removing [101,101] preserves primed=1 and delivers 100 then 102 with no pause. */
+    spa103_ring_push_locked(in100, P, 100u, B);
+    spa103_ring_push_locked(in101, P, 101u, B + (uint32_t)P);
+    spa103_ring_push_locked(in102, P, 102u, B + 2u * (uint32_t)P);
+    pthread_mutex_unlock(&spa103_render.lock);
+
+    memset(&spa_pcm_sink.route, 0, sizeof(spa_pcm_sink.route));
+    spa_pcm_sink.handle = &media_device;
+    configure_ok();
+    drainsBefore = native_drains;
+    preparesBefore = native_prepares;
+    memset(&range, 0, sizeof(range));
+    range.have_from_sequence = range.have_until_sequence = 1;
+    range.from_sequence = range.until_sequence = 101u;
+    assert(spa103_render_flush(950u, &range) == 1);
+    assert(spa103_render.primed == 1);
+    assert(spa103_render.fill == 2u * P);
+    assert(native_drains == drainsBefore && native_prepares == preparesBefore);
+
+    /* No-hit bounded flush preserves extension metadata and prime target. */
+    spa103_render.haveExtensionMediaKind = 1;
+    spa103_render.haveExtensionLoudness = 1;
+    range.from_sequence = range.until_sequence = 250u;
+    assert(spa103_render_flush(950u, &range) == 1);
+    assert(spa103_render.primed == 1 && spa103_render.fill == 2u * P);
+    assert(spa103_render.haveExtensionMediaKind == 1 && spa103_render.haveExtensionLoudness == 1);
+
+    /* Immediately playable without re-prime pause: period 100, then firstAvailable jumps over pruned 101 to 102. */
+    assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+    assert(out[0] == 1000000 && out[P * 6u - 1u] == 1000000);
+    assert(spa_buffered_pcm_commit(P, 6u) == P);
+    assert(spa103_render.lastCommittedRTP == B + (uint32_t)P);
+    assert(spa103_render.qsaDrained == 0);
+
+    memset(&baseAnchor, 0, sizeof(baseAnchor));
+    baseAnchor.valid = 1;
+    baseAnchor.rtpTime = (int64_t)B;
+    baseAnchor.mediaTimeValue = (int64_t)B;
+    baseAnchor.mediaTimeScale = SPA_SR;
+    /* Future availability H must report 102 (B + 2*P), NOT lastCommitted (B + P) inside the pruned hole. */
+    assert(spa103_live_anchor_snapshot(950u, &baseAnchor, 1, &snap, &isLive) == 1);
+    assert(isLive == 1 && snap.rtpTime == (int64_t)(B + 2u * (uint32_t)P));
+
+    assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+    assert(out[0] == -4000000 && out[P * 6u - 1u] == -4000000);
+    assert(spa_buffered_pcm_commit(P, 6u) == P);
+    assert(spa103_render.fill == 0);
+
+    /* 2. Bounded flush that empties a non-empty ring clears primed and arms reprime (no QSA drain). */
+    pthread_mutex_lock(&spa103_render.lock);
+    spa103_ring_push_locked(in100, P, 100u, B);
+    spa103_render.primed = 1;
+    pthread_mutex_unlock(&spa103_render.lock);
+    range.from_sequence = 100u; range.until_sequence = 102u;
+    assert(spa103_render_flush(950u, &range) == 1);
+    assert(spa103_render.fill == 0 && spa103_render.primed == 0);
+    assert(spa103_render.primeTargetFrames == spa103_reprime_frames());
+    assert(native_drains == drainsBefore);
+
+    /* Cold empty queue no-hit bounded flush preserves cold 400 ms primeTargetFrames. */
+    spa103_render.primeTargetFrames = spa103_prime_frames();
+    range.from_sequence = 300u; range.until_sequence = 305u;
+    assert(spa103_render_flush(950u, &range) == 1);
+    assert(spa103_render.primed == 0 && spa103_render.primeTargetFrames == spa103_prime_frames());
+
+    /* 3. D=1024 NONE delay padding must NOT advance lastCommittedRTP; partial commit advances H accurately. */
+    {
+        float directIn[1024 * 6], directOut[1024 * 6], gain[1024];
+        uint8_t outLane[1024], outValid[1024], outPruned[1024];
+        uint32_t outSeq[1024], outRtp[1024], outOff[1024];
+        int32_t pcm1024[1024 * 6];
+        for (i = 0; i < 1024u; i++) gain[i] = 1.0f;
+        memset(directIn, 0, sizeof(directIn));
+        memset(pcm1024, 0, sizeof(pcm1024));
+        pthread_mutex_lock(&spa103_render.lock);
+        spa103_render.sessionDelayFrames = 1024u;
+        spa103_height51_reset_locked(0);
+        spa103_render.head = 0;
+        spa103_render.fill = 0;
+        spa103_render.primed = 1;
+        spa103_render.haveCommittedRTP = 0;
+        spa103_render.lastCommittedRTP = 0;
+        spa103_render.framesOut = 0;
+        spa103_render.qsaDrained = 1;
+        spa103_qsa_spans_reset_locked();
+        /* Block 1: emits 1024 frames of SPA_DELAY_LANE_NONE startup silence. */
+        spa103_clock_advance_locked(directIn, 6u, 1024u, gain, (uint8_t)SPA_DELAY_LANE_DIRECT,
+                                    100u, B, 0u, directOut, NULL, outLane, outSeq, outRtp,
+                                    outOff, outValid, outPruned);
+        assert(outLane[0] == (uint8_t)SPA_DELAY_LANE_NONE && outValid[0] == 0u);
+        spa103_ring_push_tagged_locked(pcm1024, outSeq, outRtp, outOff, outValid, outPruned, 1024u);
+        /* Block 2: emits real packet 100 (rtp=B, offset 0..1023, valid=1). */
+        spa103_clock_advance_locked(directIn, 6u, 1024u, gain, (uint8_t)SPA_DELAY_LANE_DIRECT,
+                                    101u, B + 1024u, 0u, directOut, NULL, outLane, outSeq, outRtp,
+                                    outOff, outValid, outPruned);
+        assert(outLane[0] == (uint8_t)SPA_DELAY_LANE_DIRECT && outValid[0] == 1u &&
+               outSeq[0] == 100u && outRtp[0] == B && outOff[0] == 0u && outOff[1023] == 1023u);
+        spa103_ring_push_tagged_locked(pcm1024, outSeq, outRtp, outOff, outValid, outPruned, 1024u);
+        pthread_mutex_unlock(&spa103_render.lock);
+
+        /* Before committing NONE, futureFirstAvailable skips NONE padding and sees real packet 100 @ B. */
+        assert(spa103_live_anchor_snapshot(950u, &baseAnchor, 1, &snap, &isLive) == 1);
+        assert(snap.rtpTime == (int64_t)B);
+
+        /* Commit the 1024 NONE frames: must NOT mark haveCommittedRTP or advance media cursor. */
+        assert(spa_buffered_pcm_peek(out, 1024u, 6u) == 1024u);
+        assert(spa_buffered_pcm_commit(1024u, 6u) == 1024u);
+        assert(spa103_render.haveCommittedRTP == 0);
+
+        /* Partial commit of 768 frames of packet 100: cursor and H both move to B + 768,
+         * and live GETANCHOR (futureFirstAvailable=0) with dtNs==0 skips NONE and reports B (NOT B-1024). */
+        assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+        assert(spa_buffered_pcm_commit(P, 6u) == P);
+        spa103_render.lastCommitNs = UINT64_MAX;
+        assert(spa103_render.haveCommittedRTP == 1);
+        assert(spa103_render.lastCommittedRTP == B + (uint32_t)P);
+        assert(spa103_live_anchor_snapshot(950u, &baseAnchor, 1, &snap, &isLive) == 1);
+        assert(snap.rtpTime == (int64_t)(B + (uint32_t)P));
+        assert(spa103_live_anchor_snapshot(950u, &baseAnchor, 0, &snap, &isLive) == 1);
+        assert(snap.rtpTime == (int64_t)B);
+
+        /* Remaining 256 frames of packet 100 move lastCommittedRTP to exact B + 1024 (not B + 2048). */
+        assert(spa_buffered_pcm_peek(out, 256u, 6u) == 256u);
+        assert(spa_buffered_pcm_commit(256u, 6u) == 256u);
+        assert(spa103_render.lastCommittedRTP == B + 1024u);
+
+        /* I4: With ring empty and packet 101 still inside the D=1024 delay line, H sees B+1024! */
+        assert(spa103_render.fill == 0);
+        assert(spa103_live_anchor_snapshot(950u, &baseAnchor, 1, &snap, &isLive) == 1);
+        assert(snap.rtpTime == (int64_t)(B + 1024u));
+        spa103_render.sessionDelayFrames = 0u;
+    }
+
+    /* 3b. I2: Live GETANCHOR across a pruned hole and after pause drain never goes backwards or enters deleted audio. */
+    {
+        pthread_mutex_lock(&spa103_render.lock);
+        spa103_render.head = 0;
+        spa103_render.fill = 0;
+        spa103_render.primed = 1;
+        spa103_render.haveCommittedRTP = 0;
+        spa103_render.lastCommittedRTP = 0;
+        spa103_render.framesOut = 7680u; /* historical lifetime frames */
+        spa103_render.qsaDrained = 1;
+        spa103_qsa_spans_reset_locked();
+        spa103_ring_push_locked(in100, P, 100u, B);
+        spa103_ring_push_locked(in102, P, 102u, B + 2u * (uint32_t)P); /* 101 pruned */
+        pthread_mutex_unlock(&spa103_render.lock);
+
+        /* First P after drain: live GETANCHOR reports B (NOT B + P - 6144). */
+        assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+        assert(spa_buffered_pcm_commit(P, 6u) == P);
+        spa103_render.lastCommitNs = UINT64_MAX;
+        assert(spa103_live_anchor_snapshot(950u, &baseAnchor, 0, &snap, &isLive) == 1);
+        assert(snap.rtpTime == (int64_t)B);
+
+        /* Commit 102 across the pruned 101 hole: live GETANCHOR still reports B (NOT B+P inside deleted 101). */
+        assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+        assert(spa_buffered_pcm_commit(P, 6u) == P);
+        spa103_render.lastCommitNs = UINT64_MAX;
+        assert(spa103_live_anchor_snapshot(950u, &baseAnchor, 0, &snap, &isLive) == 1);
+        assert(snap.rtpTime == (int64_t)B);
+
+        /* Round 2 I2: after elapsed playback drains old spans, committing 102 again must NOT rewind to B. */
+        pthread_mutex_lock(&spa103_render.lock);
+        spa103_ring_push_locked(in102, P, 103u, B + 3u * (uint32_t)P);
+        spa103_render.lastCommitNs = 1u; /* far in the past -> ages out all prior spans */
+        pthread_mutex_unlock(&spa103_render.lock);
+        assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+        assert(spa_buffered_pcm_commit(P, 6u) == P);
+        spa103_render.lastCommitNs = UINT64_MAX;
+        assert(spa103_live_anchor_snapshot(950u, &baseAnchor, 0, &snap, &isLive) == 1);
+        assert(snap.rtpTime == (int64_t)(B + 3u * (uint32_t)P));
+    }
+
+    /* 3c. I4: Pruning apapSeed's owner with no surviving media must NOT advertise the pruned packet as available. */
+    {
+        pthread_mutex_lock(&spa103_render.lock);
+        spa103_render.fill = 0;
+        spa103_render.haveCommittedRTP = 0;
+        spa103_render.framesOut = 0;
+        spa103_render.packetFormatAPAP = 1;
+        spa103_render.apapSeed.valid = 1;
+        spa103_render.apapSeed.rtpTime = (int64_t)B;
+        spa103_render.apapSeed.mediaTimeValue = (int64_t)B;
+        spa103_render.apapSeed.mediaTimeScale = SPA_SR;
+        spa103_render.apapSeedSeq = 100u;
+        spa103_render.apapSeedPruned = 0;
+        pthread_mutex_unlock(&spa103_render.lock);
+        memset(&range, 0, sizeof(range));
+        range.have_from_sequence = range.have_until_sequence = 1;
+        range.from_sequence = range.until_sequence = 100u;
+        assert(spa103_render_flush(950u, &range) == 1);
+        assert(spa103_render.apapSeedPruned == 1);
+        assert(spa103_live_anchor_snapshot(950u, NULL, 1, &snap, &isLive) == 0);
+        spa103_render.packetFormatAPAP = 0;
+        memset(&spa103_render.apapSeed, 0, sizeof(spa103_render.apapSeed));
+        spa103_render.apapSeedPruned = 0;
+    }
+
+    /* 3d. I6: Pre-arrival bounded flush invalidates extension metadata on the actual late drop. */
+    {
+        uint32_t ep;
+        pthread_mutex_lock(&spa103_render.lock);
+        spa103_render.haveExtensionMediaKind = 1;
+        spa103_render.haveExtensionLoudness = 1;
+        pthread_mutex_unlock(&spa103_render.lock);
+        memset(&range, 0, sizeof(range));
+        range.have_from_sequence = range.have_until_sequence = 1;
+        range.from_sequence = range.until_sequence = 210u;
+        assert(spa103_render_flush(950u, &range) == 1);
+        /* No packet dropped yet -> extension metadata preserved. */
+        assert(spa103_render.haveExtensionMediaKind == 1 && spa103_render.haveExtensionLoudness == 1);
+        ep = spa103_render.lifecycle.flush_epoch;
+        /* Late arrival 210 hits the pending window -> dropped AND metadata invalidated. */
+        assert(spa103_render_drop_for_flush(0, &ep, 210u, B + 8192u) == 1);
+        assert(spa103_render.haveExtensionMediaKind == 0 && spa103_render.haveExtensionLoudness == 0);
+    }
+
+    /* 4. I5: Prefix FLUSH must NOT drain QSA while non-media (speech) owns the route (arms bufferedNeedsDiscard),
+     *    failed native drain must NOT claim qsaDrained=1, and prefix cut blocks same-gen peek while in flight. */
+    assert(spa_media_route_stock_begin_type(&spa_pcm_sink.route, &request_object,
+                                            SPA_DIO_AUDIO_TYPE_SPEECH) == 1);
+    drainsBefore = native_drains;
+    preparesBefore = native_prepares;
+    spa_pcm_sink.bufferedNeedsDiscard = 0;
+    memset(&range, 0, sizeof(range));
+    range.have_until_sequence = 1;
+    range.until_sequence = 105u;
+    assert(spa103_render_flush(950u, &range) == 1);
+    assert(native_drains == drainsBefore && native_prepares == preparesBefore);
+    assert(spa_pcm_sink.bufferedNeedsDiscard == 1);
+    assert(spa103_render.qsaCutPendingCount == 0u && spa103_render.qsaCutPendingGen == 0u);
+    assert(spa_media_route_stock_end(&spa_pcm_sink.route, &request_object, 0));
+    spa_pcm_sink.route.reacquire_after_ns = 0;
+
+    /* Failed native drain + failed fallback flush: must NOT mark qsaDrained=1 and must keep bufferedNeedsDiscard=1. */
+    {
+        int prevDrainRc = native_drain_rc;
+        int prevFlushRc = native_flush_rc;
+        int flushesBefore = native_flushes;
+        drainsBefore = native_drains;
+        spa103_render.qsaDrained = 0;
+        spa_pcm_sink.bufferedNeedsDiscard = 0;
+        native_drain_rc = -EIO;
+        native_flush_rc = -EIO;
+        assert(spa103_render_flush(950u, &range) == 1);
+        assert(native_drains == drainsBefore + 1 && native_flushes == flushesBefore + 1);
+        assert(spa103_render.qsaDrained == 0);
+        assert(spa_pcm_sink.bufferedNeedsDiscard == 1);
+        native_drain_rc = prevDrainRc;
+        native_flush_rc = prevFlushRc;
+        spa_pcm_sink.bufferedNeedsDiscard = 0;
+    }
+
+    {
+        pthread_t worker;
+        control_generation = 950u;
+        test_flush_range = range;
+        generation_pause_mutex = &spa_pcm_sink.ioLock;
+        delay_at = 4; reached_delay = release_delay = 0;
+        assert(!pthread_create(&worker, NULL, generation_flush_thread, NULL));
+        wait_fault();
+        /* Prefix flush has unlocked render.lock and is waiting on ioLock:
+         * push a full primed survivor period into gen 950 -> peek MUST refuse. */
+        pthread_mutex_lock(&spa103_render.lock);
+        spa103_ring_push_locked(in102, P, 106u, B + 4096u);
+        spa103_render.primed = 1;
+        pthread_mutex_unlock(&spa103_render.lock);
+        assert(spa_buffered_pcm_peek(out, P, 6u) == 0);
+        release_fault();
+        assert(!pthread_join(worker, NULL));
+        generation_pause_mutex = NULL; delay_at = 0;
+        assert(control_result == 1);
+        assert(spa103_render.qsaCutPendingCount == 0u && spa103_render.qsaCutPendingGen == 0u);
+        /* Once QSA cut completed, peek serves the survivor normally. */
+        assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+        assert(spa_buffered_pcm_commit(P, 6u) == P);
+    }
+
+    /* 5. Wire tests: bounded FLUSH preserves anchor, I7 malformed lower side -> 400 (no prefix cut!),
+     *    and I8 APAP RTP-only prefix normalizes next GETANCHOR reply to type 2. */
+    {
+        const spa103_private_profile_t *profile = spa103_private_profile();
+        unsigned char *alloc = calloc(1, 0x2210);
+        const unsigned char body = 0;
+        const void *body_ptr = &body;
+        uint32_t body_len = 1;
+        unsigned char *req;
+        uint32_t epBefore;
+        int64_t v = 0;
+        spa_cf_create_plist_bytes_t prev_plist = spa103_cf_create_plist_bytes;
+        cf_dictgeti_t prev_geti = cfa_dictgeti;
+        cf_dictget_t prev_get = cfa_dictget;
+        cf_dictm_t prev_dictm = cfa_dictm;
+        cf_dictseti_t prev_seti = cfa_dictseti;
+        spa_http_init_response_t prev_init = spa103_http_init_response;
+        spa_http_send_response_t prev_send = spa103_http_send_response;
+        spa_http_set_plist_response_t prev_setpl = spa103_http_set_plist_response;
+
+        assert(alloc && profile);
+        req = alloc + ((sizeof(void *) - profile->httpBodyPointerOffset % sizeof(void *)) % sizeof(void *));
+        memcpy(req + profile->httpBodyPointerOffset, &body_ptr, sizeof(body_ptr));
+        memcpy(req + profile->httpBodyLengthOffset, &body_len, sizeof(body_len));
+        spa103_cf_create_plist_bytes = wire_create_plist;
+        cfa_dictgeti = wire_dict_geti;
+        cfa_dictget = wire_dict_get;
+        cfa_dictm = wire_dict_m;
+        cfa_dictseti = wire_dict_seti;
+        spa103_http_init_response = wire_init_resp;
+        spa103_http_send_response = wire_send_resp;
+        spa103_http_set_plist_response = wire_set_plist_resp;
+
+        pthread_mutex_lock(&spa103_lock);
+        spa103_receiver.packetFormatAPAP = 1;
+        spa103_receiver.anchor.valid = 1;
+        spa103_receiver.anchor.rtpTime = 96000;
+        spa103_receiver.anchor.mediaTimeValue = 96000;
+        spa103_receiver.anchor.mediaTimeScale = 48000;
+        pthread_mutex_unlock(&spa103_lock);
+        spa103_render.packetFormatAPAP = 1;
+
+        epBefore = spa103_render.lifecycle.flush_epoch;
+        wire_last_status = 0; wire_resp_sent = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushFromSeq", 101);
+        wire_dict_seti(&wire_req_dict, "flushUntilSeq", 102);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeValue", 192000);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", 48000);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 200 && wire_resp_sent == 1);
+        assert(spa103_render.lifecycle.flush_epoch == epBefore + 1u);
+        assert(spa103_receiver.anchor.valid &&
+               spa103_receiver.anchor.mediaTimeValue == 96000 &&
+               spa103_receiver.anchor.mediaTimeScale == 48000);
+
+        /* I7: Malformed lower side (flushFromMediaTimeValue without Scale) + valid flushUntilSeq -> 400! */
+        epBefore = spa103_render.lifecycle.flush_epoch;
+        drainsBefore = native_drains;
+        wire_last_status = 0; wire_resp_sent = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushFromMediaTimeValue", 100);
+        wire_dict_seti(&wire_req_dict, "flushUntilSeq", 105);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400 && wire_resp_sent == 0);
+        assert(spa103_render.lifecycle.flush_epoch == epBefore);
+        assert(native_drains == drainsBefore);
+        assert(spa103_receiver.anchor.mediaTimeValue == 96000);
+
+        /* I7: Out-of-range 25-bit seq and invalid mixed RTP (-1 or 2^32) -> 400! */
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushUntilSeq", INT64_C(0x01000000));
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+        wire_last_status = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushUntilTS", -1);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeValue", 96000);
+        wire_dict_seti(&wire_req_dict, "flushUntilMediaTimeScale", 48000);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+        wire_last_status = 0;
+        wire_req_dict.vals[0] = INT64_C(4294967296);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 400);
+
+        /* I8: APAP hose receiving an RTP-only prefix FLUSH still emits type 2 mediaTime on next GETANCHOR. */
+        wire_last_status = 0; wire_resp_sent = 0;
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "flushUntilTS", INT64_C(0x4000));
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_FLUSH,
+                                               "FLUSHBUFFERED") == 0);
+        assert(wire_last_status == 200);
+        wire_resp_sent = 0;
+        memset(&wire_resp_dict, 0, sizeof(wire_resp_dict));
+        memset(&wire_req_dict, 0, sizeof(wire_req_dict));
+        wire_dict_seti(&wire_req_dict, "rate", 1);
+        assert(spa103_process_buffered_control(NULL, req, SPA103_CONTROL_GET_ANCHOR,
+                                               "GETANCHOR") == 0);
+        assert(wire_resp_sent == 1);
+        assert(!wire_has_key(&wire_resp_dict, "rtpTime", NULL));
+        assert(wire_has_key(&wire_resp_dict, "mediaTimeValue", &v) && v == INT64_C(0x4000));
+        assert(wire_has_key(&wire_resp_dict, "mediaTimeScale", &v) && v == SPA_SR);
+
+        spa103_cf_create_plist_bytes = prev_plist;
+        cfa_dictgeti = prev_geti;
+        cfa_dictget = prev_get;
+        cfa_dictm = prev_dictm;
+        cfa_dictseti = prev_seti;
+        spa103_http_init_response = prev_init;
+        spa103_http_send_response = prev_send;
+        spa103_http_set_plist_response = prev_setpl;
+        free(alloc);
+    }
+
+    spa_pcm_sink.handle = NULL;
+    spa_pcm_sink.expandedParams = 0;
+    spa_pcm_sink.paramsState = SPA_PCM_PARAMS_UNKNOWN;
+    spa_pcm_sink.bufferedNeedsDiscard = 0;
+    pthread_mutex_lock(&spa103_lock);
+    spa103_receiver.session = NULL;
+    spa103_receiver.generation = 0;
+    spa103_receiver.sequence = 0;
+    spa103_receiver.rate = 0;
+    spa103_receiver.packetFormatAPAP = 0;
+    memset(&spa103_receiver.anchor, 0, sizeof(spa103_receiver.anchor));
+    memset(&spa103_receiver.firstAudible, 0, sizeof(spa103_receiver.firstAudible));
+    memset(&spa103_receiver.networkTime, 0, sizeof(spa103_receiver.networkTime));
+    pthread_mutex_unlock(&spa103_lock);
+    free(session);
+    spa_apap_lifecycle_dispose(&spa103_render.lifecycle);
+    free(spa103_render.ring); spa103_render.ring = NULL;
+    free(spa103_render.ringSequence); spa103_render.ringSequence = NULL;
+    free(spa103_render.ringRTP); spa103_render.ringRTP = NULL;
+    free(spa103_render.ringSampleOffset); spa103_render.ringSampleOffset = NULL;
+    free(spa103_render.ringMediaValid); spa103_render.ringMediaValid = NULL;
+    spa103_render.generation = 0;
+    spa103_render.state = 0;
+    spa103_render.packetFormatAPAP = 0;
+    spa103_qsa_spans_reset_locked();
+    free(in100); free(in101); free(in102); free(out);
+    puts("audio_interposer_test: step1 bounded flush, delay/NONE cursor, H availability and QSA cut PASS");
+}
+
+static int fake_stock_codec_create(const uint8_t *cookie, size_t cookieLength,
+                                   spa_apac_decoder_t **out, uint32_t *ch,
+                                   uint32_t *frameLen, uint32_t *sr)
+{
+    static int dummy;
+    (void)cookie; (void)cookieLength;
+    *out = (spa_apac_decoder_t *)&dummy;
+    if (ch) *ch = 2u;
+    if (frameLen) *frameLen = SPA_103_RENDER_FRAMES;
+    if (sr) *sr = SPA_SR;
+    return SPA_APAC_OK;
+}
+
+static int fake_stock_codec_decode_f32(spa_apac_decoder_t *dec,
+                                       const uint8_t *packet, size_t length,
+                                       float *out, size_t outCap,
+                                       uint32_t *framesOut)
+{
+    size_t i, samples = SPA_103_RENDER_FRAMES * 2u;
+    (void)dec; (void)packet; (void)length;
+    assert(samples <= outCap);
+    for (i = 0; i < samples; i++) out[i] = 0.25f;
+    *framesOut = SPA_103_RENDER_FRAMES;
+    return SPA_APAC_OK;
+}
+
+static int fake_stock_codec_get_info(const spa_apac_decoder_t *dec,
+                                     spa_apac_stream_info_t *info)
+{
+    (void)dec;
+    memset(info, 0, sizeof(*info));
+    info->channels = 2u;
+    info->frameLength = SPA_103_RENDER_FRAMES;
+    info->sampleRate = SPA_SR;
+    return SPA_APAC_OK;
+}
+
+static void fake_stock_codec_noop(spa_apac_decoder_t *dec) { (void)dec; }
+
+static size_t seal_test_apap_packet(const uint8_t key[SPA_APAP_KEY_SIZE],
+                                    uint8_t *out, uint32_t seq, uint32_t rtp,
+                                    const uint8_t *audio, size_t audioLen)
+{
+    uint8_t hdr[SPA_APAP_HEADER_SIZE];
+    uint8_t nonce[SPA_APAP_NONCE_SIZE];
+    uint8_t polyKey[64], zeros[64], mac[256];
+    uint8_t *body = out + SPA_APAP_HEADER_SIZE;
+    size_t macAt = 0, pad, i;
+
+    memset(hdr, 0, sizeof(hdr));
+    for (i = 0; i < 8u; i++)
+        hdr[i] = (uint8_t)((uint64_t)rtp >> (56u - 8u * i));
+    hdr[8] = (uint8_t)(SPA_SR >> 24);
+    hdr[9] = (uint8_t)(SPA_SR >> 16);
+    hdr[10] = (uint8_t)(SPA_SR >> 8);
+    hdr[11] = (uint8_t)SPA_SR;
+    hdr[12] = (uint8_t)(seq >> 16);
+    hdr[13] = (uint8_t)(seq >> 8);
+    hdr[14] = (uint8_t)seq;
+    for (i = 0; i < sizeof(nonce); i++)
+        nonce[i] = (uint8_t)(0x40u + i + (seq & 0xffu));
+
+    memset(zeros, 0, sizeof(zeros));
+    spa_chacha20_xor(key, nonce, 0, zeros, sizeof(zeros), polyKey);
+    spa_chacha20_xor(key, nonce, 1, audio, audioLen, body);
+
+    memcpy(mac + macAt, hdr + 4, 8u); macAt += 8u;
+    memset(mac + macAt, 0, 8u); macAt += 8u;
+    memcpy(mac + macAt, body, audioLen); macAt += audioLen;
+    pad = audioLen & 15u;
+    if (pad) { memset(mac + macAt, 0, 16u - pad); macAt += 16u - pad; }
+    for (i = 0; i < 8u; i++) mac[macAt + i] = (uint8_t)((uint64_t)8u >> (8u * i));
+    for (i = 0; i < 8u; i++) mac[macAt + 8u + i] = (uint8_t)((uint64_t)audioLen >> (8u * i));
+    macAt += 16u;
+    spa_poly1305_mac(polyKey, mac, macAt, body + audioLen);
+    memcpy(body + audioLen + SPA_APAP_TAG_SIZE, nonce, sizeof(nonce));
+    memcpy(out, hdr, sizeof(hdr));
+    return SPA_APAP_HEADER_SIZE + audioLen + SPA_APAP_OVERHEAD;
+}
+
+static void stock_bounded_flush_backpressure_tests(void)
+{
+    static const spa_apac_codec_api_t fakeCodec = {
+        sizeof(spa_apac_codec_api_t), SPA_APAC_CODEC_ABI_VERSION,
+        fake_stock_codec_create, NULL, fake_stock_codec_decode_f32,
+        fake_stock_codec_noop, fake_stock_codec_noop, fake_stock_codec_get_info
+    };
+    static const uint8_t kKey[SPA_APAP_KEY_SIZE] = {
+        1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
+        17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+    };
+    static const uint8_t kAudio[16] = { 0x21, 0x00, 0x49, 0x90, 0x02, 0x19, 0x00, 0x23,
+                                        0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    static int dummyDec;
+    const size_t cap = spa103_ring_frames();
+    const size_t high = spa103_high_frames();
+    const size_t P = SPA_PCM_SINK_PERIOD_FRAMES;
+    uint8_t pkt[SPA_APAP_HEADER_SIZE + sizeof(kAudio) + SPA_APAP_OVERHEAD];
+    uint8_t qPlain[256];
+    int32_t *fillBuf = calloc(high * 6u, sizeof(int32_t));
+    int32_t *out = calloc(P * 6u, sizeof(int32_t));
+    spa_apap_flush_range_t range;
+    size_t pktLen;
+    int droppedByFlush = -1;
+
+    assert(fillBuf && out && cap > high + SPA_103_RENDER_FRAMES);
+    set_generation_fixture(960, 960, &request_object, 1);
+    pthread_mutex_lock(&spa103_lock);
+    memcpy(spa103_receiver.shk, kKey, sizeof(kKey));
+    spa103_receiver.packetFormatAPAP = 1;
+    pthread_mutex_unlock(&spa103_lock);
+
+    pthread_mutex_lock(&spa103_render.lock);
+    spa103_render.state = SPA_103_RENDER_RUNNING;
+    spa103_render.packetFormatAPAP = 1;
+    spa103_render.outputChannels = 6u;
+    spa103_render.decoderChannels = 2u;
+    spa103_render.sourceChannels = 2u;
+    spa103_render.sampleRate = SPA_SR;
+    spa103_render.decodedPcmKind = SPA_DECODED_PCM_STEREO;
+    spa103_render.codec = &fakeCodec;
+    spa103_render.decoder = (spa_apac_decoder_t *)&dummyDec;
+    spa103_render.cookieGeneration = spa103_receiver.cookieGeneration;
+    spa103_render.haveCookieId = 0;
+    spa103_render.sessionDelayFrames = 0u;
+    spa103_render.ring = calloc(cap * 6u, sizeof(int32_t));
+    spa103_render.ringSequence = calloc(cap, sizeof(uint32_t));
+    spa103_render.ringRTP = calloc(cap, sizeof(uint32_t));
+    spa103_render.ringSampleOffset = calloc(cap, sizeof(uint32_t));
+    spa103_render.ringMediaValid = calloc(cap, sizeof(uint8_t));
+    assert(spa103_render.ring && spa103_render.ringSequence && spa103_render.ringRTP &&
+           spa103_render.ringSampleOffset && spa103_render.ringMediaValid);
+    spa103_render.head = 0;
+    spa103_render.fill = 0;
+    spa103_render.reservedReadFrames = 0;
+    spa103_render.primed = 1;
+    spa103_render.primeTargetFrames = spa103_prime_frames();
+    spa103_render.dropped = 0;
+    spa103_render.haveLastSequence = 0;
+    spa103_render.upmixResetPending = 0;
+    spa_apap_lifecycle_init(&spa103_render.lifecycle, 256u * 1024u);
+    spa_apap_lifecycle_set_rate(&spa103_render.lifecycle, 1);
+    spa103_ring_push_locked(fillBuf, high, 5069999u, 3556277432u);
+    pthread_mutex_unlock(&spa103_render.lock);
+
+    /* Install a future bounded FLUSHBUFFERED (+37.4s .. +67.4s ahead, exact SQ5 log pattern). */
+    memset(&range, 0, sizeof(range));
+    range.have_from_sequence = 1; range.from_sequence = 5070782u;
+    range.have_until_sequence = 1; range.until_sequence = 5072190u;
+    range.have_from_rtp = 1; range.from_rtp = 3558072068u;
+    range.have_until_rtp = 1; range.until_rtp = 3559514296u;
+    assert(spa103_render_flush(960u, &range) == 1);
+    assert(spa103_render.lifecycle.flush_pending == 1);
+    assert(spa103_render.fill == high);
+
+    /* Even with flush_pending==1, stock-owned receiver MUST stop reading at high water
+     * instead of unpaced decoding into a full ring (which fast-forwarded the current song). */
+    assert(spa103_render_stock_should_read() == 0);
+    assert(spa103_render_fallback_pace() == 0);
+
+    /* Stock QSA drains one 768-frame period -> fill drops below high water -> read opens. */
+    assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+    assert(spa_buffered_pcm_commit(P, 6u) == P);
+    assert(spa103_render_stock_should_read() == 1);
+
+    /* Playable packet of current song BEFORE fromSeq: decoded cleanly, droppedByFlush==0,
+     * zero ring drops, and high-water gate closes immediately again. */
+    pktLen = seal_test_apap_packet(kKey, pkt, 5070000u, 3556278456u, kAudio, sizeof(kAudio));
+    assert(spa103_receive_frame(pkt, pktLen, qPlain, sizeof(qPlain), &droppedByFlush) == 1);
+    assert(droppedByFlush == 0);
+    assert(spa103_render.dropped == 0);
+    assert(spa103_render.fill == high - P + SPA_103_RENDER_FRAMES);
+    assert(spa103_render_stock_should_read() == 0);
+
+    /* Drain two periods so fill < high, then hit fromSeq..untilSeq: packet IS dropped by flush
+     * (droppedByFlush==1), fill does not grow, and read stays open for wire-speed flush drain. */
+    assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+    assert(spa_buffered_pcm_commit(P, 6u) == P);
+    assert(spa_buffered_pcm_peek(out, P, 6u) == P);
+    assert(spa_buffered_pcm_commit(P, 6u) == P);
+    {
+        size_t fillBefore = spa103_render.fill;
+        assert(fillBefore < high);
+        pktLen = seal_test_apap_packet(kKey, pkt, 5070782u, 3558072068u, kAudio, sizeof(kAudio));
+        assert(spa103_receive_frame(pkt, pktLen, qPlain, sizeof(qPlain), &droppedByFlush) == 1);
+        assert(droppedByFlush == 1);
+        assert(spa103_render.fill == fillBefore);
+        assert(spa103_render_stock_should_read() == 1);
+    }
+
+    /* Next song packet AFTER untilSeq clears pending flush and decodes cleanly (droppedByFlush==0). */
+    pktLen = seal_test_apap_packet(kKey, pkt, 5072191u, 3385882191u, kAudio, sizeof(kAudio));
+    assert(spa103_receive_frame(pkt, pktLen, qPlain, sizeof(qPlain), &droppedByFlush) == 1);
+    assert(droppedByFlush == 0);
+    assert(spa103_render.lifecycle.flush_pending == 0);
+    assert(spa103_render.dropped == 0);
+
+    /* Paused (rate=0) with a bounded flush: pre-range packet is queued with droppedByFlush==0
+     * (keeps fallback pacing), in-range packet is dropped with droppedByFlush==1 (wire-speed). */
+    assert(spa103_render_set_rate(960u, 0) == 1);
+    assert(spa103_render_stock_should_read() == 1);
+    assert(spa103_render_fallback_pace() == 1);
+    memset(&range, 0, sizeof(range));
+    range.have_from_sequence = 1; range.from_sequence = 5072200u;
+    range.have_until_sequence = 1; range.until_sequence = 5072210u;
+    assert(spa103_render_flush(960u, &range) == 1);
+    pktLen = seal_test_apap_packet(kKey, pkt, 5072195u, 3385886287u, kAudio, sizeof(kAudio));
+    assert(spa103_receive_frame(pkt, pktLen, qPlain, sizeof(qPlain), &droppedByFlush) == 1);
+    assert(droppedByFlush == 0);
+    assert(spa_pcm_source_should_pace(spa103_render_fallback_pace(), 0, droppedByFlush) == 1);
+    pktLen = seal_test_apap_packet(kKey, pkt, 5072200u, 3385891407u, kAudio, sizeof(kAudio));
+    assert(spa103_receive_frame(pkt, pktLen, qPlain, sizeof(qPlain), &droppedByFlush) == 1);
+    assert(droppedByFlush == 1);
+    assert(spa_pcm_source_should_pace(spa103_render_fallback_pace(), 0, droppedByFlush) == 0);
+
+    /* Prefix-reset while playing clears ring -> stock read gate immediately opens for flush drain. */
+    assert(spa103_render_set_rate(960u, 1) == 1);
+    memset(&range, 0, sizeof(range));
+    range.have_until_sequence = 1; range.until_sequence = 5072250u;
+    assert(spa103_render_flush(960u, &range) == 1);
+    assert(spa103_render.fill == 0 && spa103_render.primed == 0);
+    assert(spa103_render_stock_should_read() == 1);
+    pktLen = seal_test_apap_packet(kKey, pkt, 5072240u, 3385932367u, kAudio, sizeof(kAudio));
+    assert(spa103_receive_frame(pkt, pktLen, qPlain, sizeof(qPlain), &droppedByFlush) == 1);
+    assert(droppedByFlush == 1);
+
+    /* Cleanup */
+    pthread_mutex_lock(&spa103_lock);
+    spa103_receiver.session = NULL;
+    spa103_receiver.generation = 0;
+    spa103_receiver.sequence = 0;
+    spa103_receiver.packetFormatAPAP = 0;
+    memset(spa103_receiver.shk, 0, sizeof(spa103_receiver.shk));
+    pthread_mutex_unlock(&spa103_lock);
+    spa_apap_lifecycle_dispose(&spa103_render.lifecycle);
+    free(spa103_render.ring); spa103_render.ring = NULL;
+    free(spa103_render.ringSequence); spa103_render.ringSequence = NULL;
+    free(spa103_render.ringRTP); spa103_render.ringRTP = NULL;
+    free(spa103_render.ringSampleOffset); spa103_render.ringSampleOffset = NULL;
+    free(spa103_render.ringMediaValid); spa103_render.ringMediaValid = NULL;
+    spa103_render.decoder = NULL;
+    spa103_render.codec = NULL;
+    spa103_render.generation = 0;
+    spa103_render.state = 0;
+    spa103_render.packetFormatAPAP = 0;
+    spa103_qsa_spans_reset_locked();
+    free(fillBuf); free(out);
+    puts("audio_interposer_test: stock bounded-flush backpressure & per-packet flush drop PASS");
+}
+
+static void *blocked_decoder(void *unused)
+{
+    pthread_mutex_lock(&spa103_render.lock);
+    fault_pause(1);
+    pthread_mutex_unlock(&spa103_render.lock);
+    pthread_mutex_lock(&spa103_lock);
+    spa103_receiver.threadExited = 1;
+    pthread_cond_broadcast(&spa103_cond);
+    pthread_mutex_unlock(&spa103_lock);
+    return NULL;
+}
+
+static int writer_started;
+
+static void *waiting_stock_writer(void *unused)
+{
+    pthread_mutex_lock(&spa_pcm_sink.lock);
+    pthread_mutex_lock(&fault_lock);
+    writer_started = 1;
+    pthread_cond_broadcast(&fault_cond);
+    pthread_mutex_unlock(&fault_lock);
+    assert(!spa_buffered_pcm_playing_channels());
+    pthread_mutex_unlock(&spa_pcm_sink.lock);
+    return NULL;
+}
+
+static void stop_quarantine(void)
+{
+    pthread_t writer;
+    int32_t sample[2];
+    alarm(5);
+    set_generation_fixture(1, 1, &request_object, 1);
+    spa103_receiver.threadCreated = 1;
+    spa103_receiver.clientSock = spa103_receiver.controlClientSock = -1;
+    delay_at = 1;
+    assert(!pthread_create(&spa103_receiver.thread, NULL, blocked_decoder, NULL));
+    wait_fault();
+    assert(!pthread_create(&writer, NULL, waiting_stock_writer, NULL));
+    pthread_mutex_lock(&fault_lock);
+    while (!writer_started) pthread_cond_wait(&fault_cond, &fault_lock);
+    pthread_mutex_unlock(&fault_lock);
+    assert(spa103_stop_receiver(NULL, 1, 0) == -ETIMEDOUT);
+    assert(!pthread_join(writer, NULL));
+    assert(!spa_pcm_sink.transport.stopping && !spa103_receiver.joining);
+    assert(spa103_receiver.stop && spa103_receiver.session == &request_object);
+    assert(!spa_buffered_pcm_active() && !spa_buffered_pcm_channels());
+    assert(!spa_buffered_pcm_playing_channels() && !spa_buffered_pcm_playing_fill(2));
+    assert(!spa_buffered_pcm_pending(2) && !spa_buffered_pcm_peek(sample, 1, 2));
+    spa103_render_arm_ramp(1);
+    release_fault();
+    pthread_mutex_lock(&spa103_lock);
+    while (!spa103_receiver.threadExited) pthread_cond_wait(&spa103_cond, &spa103_lock);
+    pthread_mutex_unlock(&spa103_lock);
+    assert(!spa103_stop_receiver(NULL, 1, 0));
+    assert(!spa103_receiver.session && !spa103_receiver.threadCreated);
+    assert(spa103_lock_for_sink());
+    pthread_mutex_unlock(&spa103_render.lock);
+    alarm(0);
+    puts("audio_interposer_test: stuck decoder timeout, stock audio and retry PASS");
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "stop-quarantine")) {
+        stop_quarantine();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "mic-gain")) {
         mic_gain_fixture();
         return 0;
@@ -2615,6 +4235,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "audio-cfg-trims")) {
+        centre_management_fixture();
         audio_cfg_trims_fixture();
         return 0;
     }
@@ -2687,6 +4308,9 @@ int main(int argc, char **argv)
     real_sync_and_latency_tests();
     buffered_ramp_and_speech_recovery_tests();
     hmi_ack_sync_tests();
+    type103_wire_protocol_tests();
+    step1_bounded_flush_cursor_and_qsa_cut_tests();
+    stock_bounded_flush_backpressure_tests();
     free(spa_pcm_sink.scratch);
     spa_pcm_sink.scratch = NULL; spa_pcm_sink.scratchBytes = 0;
     free(image_base);

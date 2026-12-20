@@ -17,15 +17,15 @@ static struct {
     unsigned char (*equal)(const void *, const void *);
     uint32_t (*type)(const void *), (*dict_type)(void), (*array_type)(void);
     int64_t (*integer)(void *, const void *, int *);
-    void (*set_integer)(void *, const void *, int64_t);
+    int (*set_integer)(void *, const void *, int64_t);
     int (*set_string)(void *, const void *, const char *, size_t);
     void (*set_value)(void *, const void *, const void *);
     void (*remove)(void *, const void *);
-    long (*count)(const void *);
-    void *(*at)(const void *, long);
-    void (*remove_at)(void *, long);
-    void *(*create)(void *,long,const void *,const void *);
-    void *(*array_create)(void *, long, const void *);
+    int (*count)(const void *);
+    void *(*at)(const void *, int);
+    void (*remove_at)(void *, int);
+    void *(*create)(void *,int,const void *,const void *);
+    void *(*array_create)(void *, int, const void *);
     void (*append)(void *,const void *);
     void *keys, *values, *arr_cb;
     void *features, *pi, *audio, *audio_latencies, *type_key, *audio_type_key;
@@ -36,7 +36,7 @@ static struct {
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static void resolve(void)
 {
-#define R(member,name) *(void **)(&cf.member)=dlsym(RTLD_NEXT,name); if(!cf.member)return
+#define R(member,name) do { HOOK_LOAD_SYM(cf.member,RTLD_NEXT,name); if(!cf.member)return; } while (0)
     R(string,"CFStringCreateWithCString"); R(release,"CFRelease");
     R(get,"CFDictionaryGetValue"); R(equal,"CFEqual");
     R(type,"CFGetTypeID"); R(dict_type,"CFDictionaryGetTypeID"); R(array_type,"CFArrayGetTypeID");
@@ -215,8 +215,8 @@ void cp_advertisement_info(void *session,void *info)
             output=output?opus_mask:0;
         }
         if(!input && !output) { cf.remove_at(audio,i);continue; }
-        if(input)cf.set_integer(entry,cf.input,(int64_t)input);else cf.remove(entry,cf.input);
-        if(output)cf.set_integer(entry,cf.output,(int64_t)output);else cf.remove(entry,cf.output);
+        if(input) { if(cf.set_integer(entry,cf.input,(int64_t)input))goto failed; } else cf.remove(entry,cf.input);
+        if(output) { if(cf.set_integer(entry,cf.output,(int64_t)output))goto failed; } else cf.remove(entry,cf.output);
         cf.remove(entry,cf.input_ext); cf.remove(entry,cf.output_ext);
     }
     if(codecs) {
@@ -229,15 +229,15 @@ void cp_advertisement_info(void *session,void *info)
          * widening + realtime 5.1 SCENE upmix). Buffered103 and telephony keep
          * their own independent contracts. */
         uint64_t aac_out=(codecs&CP_AUDIO_AAC_48K)?CP_AUDIO_AAC_48K:(codecs&CP_AUDIO_AAC);
-        cf.set_integer(media,cf.type_key,102);
-        cf.set_integer(media,cf.output,(int64_t)aac_out);
+        if(cf.set_integer(media,cf.type_key,102) ||
+           cf.set_integer(media,cf.output,(int64_t)aac_out)) { cf.release(media);goto failed; }
         cf.remove(media,cf.input);
         cf.append(audio,media);cf.release(media);
         has_102=1;
     }
     if(!cf.count(audio) || cf.set_string(info,cf.pi,id,strlen(id)))goto failed;
     update_audio_latencies(info,has_102,has_103);
-    cf.set_integer(info,cf.features,(int64_t)supported_features((uint64_t)cf.integer(info,cf.features,NULL)));
+    if(cf.set_integer(info,cf.features,(int64_t)supported_features((uint64_t)cf.integer(info,cf.features,NULL))))goto failed;
     return;
 failed:
     cp_wireless_advertisement_failed();

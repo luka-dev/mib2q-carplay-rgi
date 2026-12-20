@@ -54,6 +54,10 @@ if [ "$WLOG" != "-" ]; then
 fi
 
 CP_ENV=${CP_ENV_FILE:-/mnt/persist/carplay/wireless_carplay.env}
+case "$CP_ENV" in
+    */*) _CHANNEL_PENDING=${CP_ENV%/*}/wifi_channel_pending ;;
+    *)   _CHANNEL_PENDING=./wifi_channel_pending ;;
+esac
 
 if [ -x "$H/wireless_autoconf" ]; then
     mkdir -p /mnt/persist/carplay 2>/dev/null || true
@@ -70,7 +74,9 @@ if [ -x "$H/wireless_autoconf" ]; then
         sleep "${CP_WIFI_IDLE_SECONDS:-15}"
         exit 76
     elif [ "$_AC_RC" -eq 75 ]; then
-        if [ -r "$CP_ENV" ] && ! grep -q 'MHI2Q_CP_' "$CP_ENV" 2>/dev/null; then
+        # After a channel change the install cache describes the previous AP.
+        if [ ! -f "$_CHANNEL_PENDING" ] &&
+           [ -r "$CP_ENV" ] && ! grep -q 'MHI2Q_CP_' "$CP_ENV" 2>/dev/null; then
             # Start daemon early from cached wireless_carplay.env while /tmp/uaputl.cfg comes up.
             (
                 _i=0
@@ -93,6 +99,16 @@ fi
 
 [ -r "$CP_ENV" ] || exit 78
 . "$CP_ENV" || exit 78
+# A respawn before the install reboot can successfully refresh the cache
+# from the old AP. Only release the cache once we see the requested channel.
+if [ "${_AC_RC:-}" = 0 ] && [ -f "$_CHANNEL_PENDING" ] &&
+   IFS= read -r _target_channel < "$_CHANNEL_PENDING" &&
+   [ "${CP_CHANNEL:-}" = "$_target_channel" ]; then
+    rm -f "$_CHANNEL_PENDING"
+fi
+# Match the installer's saved power on AP resets and on units without a
+# writable ConMan partition. The daemon skips the write if already at target.
+export CP_WIFI_TX_POWER="${CP_WIFI_TX_POWER:-15}"
 [ -r "$IPL_CONFIG_DIR/framework.json" ] &&
 [ -r "$IPL_CONFIG_DIR_DIO_MANAGER/dio_manager.json" ] || exit 78
 case "${CP_SI_CONTROL:-}" in /*) ;; *) exit 78 ;; esac

@@ -369,6 +369,35 @@ int main(void) {
     si_control_media_ended(&target);si_control_tick(&m);assert(m.stops==1);
     si_control_media_ended(&target);si_control_tick(&m);assert(m.stops==1);
     assert(!si_control_media_target(&target));
+    /* SI_CANCEL must block SI watchdog respawn (si_control_prepare/child == 0)
+     * WITHOUT removing the phone from SI's deviceList (no transient detach
+     * poison-pill in HMI TMDeviceControl Connecting state). */
+    init(&m);
+    add=request(SI_UPSERT_PHONE); assert(execute(&m,&add).result==SI_OK);
+    activate=request(SI_ACTIVATE); result=execute(&m,&activate);
+    assert(result.result==SI_OK && result.device_id==100 && si_control_prepare(100));
+    si_control_child_started(result.session_generation,1234); m.child_alive=1;
+    struct si_request cancel=request(SI_CANCEL); cancel.session_generation=result.session_generation;
+    result=execute(&m,&cancel);
+    assert(result.result==SI_OK && result.present==1 && m.stops==1 && m.removes==0);
+    assert(!si_control_prepare(100) && !si_control_child(&session,&link));
+    /* Concurrent connectDevice bounce from HMI during drain must NOT remove phone. */
+    assert(si_control_connect_wireless(&m, 100)==0 && m.removes==0);
+    struct si_request retry_act=request(SI_ACTIVATE);
+    assert(execute(&m,&retry_act).result==SI_BUSY);
+    /* Once cancelled child exits, phone stays present in SI deviceList and
+     * immediately accepts fresh UPSERT + ACTIVATE on reconnect — even if stock
+     * SI leaves a stale device ID in dp+1256 while app == -1. */
+    m.s.app=-1; m.s.device=100; m.child_alive=0;
+    si_control_tick(&m);
+    assert(m.removes==0);
+    assert(si_control_connect_wireless(&m, 100)==0 && m.removes==0);
+    struct si_request re_add=request(SI_UPSERT_PHONE); re_add.link_generation=4;
+    result=execute(&m,&re_add);
+    assert(result.result==SI_OK && result.device_id==100 && result.present==1);
+    struct si_request re_act=request(SI_ACTIVATE); re_act.link_generation=4;
+    result=execute(&m,&re_act);
+    assert(result.result==SI_OK && si_control_prepare(100) && m.removes==0);
     puts("SI wire/controller: PASS (native boundaries, stale/replay/full queue, UTF-8, 20000 mutations)");
 
     /* Stage 1 Policy & Priority Acceptance Tests:

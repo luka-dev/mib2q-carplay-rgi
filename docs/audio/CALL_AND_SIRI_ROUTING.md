@@ -8,6 +8,14 @@ The buffered media route shares the head unit with stock calls, Siri and realtim
 
 The hook advertises 24 kHz voice/call/microphone formats and 48 kHz navigation announcements. On a verified external amplifier (`AUDIO_EXTERNAL_AMP=1`, written by the installer for E2P 0xFC = 02) `ann3_dio_ann` and `ann4_dio_voice` receive +5 dB gain with a soft knee above −2.5 dBFS; on an internal or unknown amplifier they pass through bit-exact and only the rate upgrades remain. Music upmix is restricted to media. Format definitions are in [audio_hook.c](../../hook/audio/audio_hook.c); the matching driver geometry is in [deva-ctrl-qc](../stock-patches/deva-ctrl-qc.so.md).
 
+## Voice notes on the entertainment route
+
+On P5087, Spotify and Telegram voice playback both opened wireless MainHigh AAC (102), mapped to stock 100 with audio type Media. The active player bundle can still name the previous music app during a voice note.
+
+For realtime stereo the hook checks iAP2 NowPlayingUpdate playback group 1, attribute 0. Only Playing enables SCENE and a 2.0 format announcement on a media-only route. Partial metadata updates without status preserve the last status. Disconnect, Identify and full session teardown invalidate it. A buffered stream releases its Playing status when paused or when torn down during playback. A delayed teardown after a pause preserves any newer Play from realtime music. Without confirmation, the SCENE output uses its existing dry stereo delay with silent auxiliary channels. The saved UpMix level survives the interruption. Buffered type 103 keeps its own media rules.
+
+This check cannot distinguish speech from music if an app publishes Playing for both. A music app without playback status also stays on dry stereo. To check a transition, compare the technical log entries for `audio realtime: Now Playing status` and `audio realtime: status` with the stream setup. The latter reports the rendering choice on non-silent PCM.
+
 ## 🔗 What stock does with each stream
 
 iOS 26.1 `AirPlaySender` builds `type=100` streams with `audioType=telephony`, optional `vocoderInfo` and the `input` flag; `carPlayAudioFormat_getFormatsKeyForAudioType` picks `audioInputFormats` for telephony/speech independently of media output (`AirPlaySender_01.mm` ~l.4070, `AirPlaySender_13.mm` ~l.9479 in the `iPhone18-3_26.1_23B85_Restore` dump). Pioneer `libSPF_CP_PlugInWrapper.so` `AudioStreamStart @0x14d210` starts main input and main output separately from buffered 103 and alternate 101 — **type 102 is not a call prerequisite, 100 is not "music", 101 is not "Siri"** `[decompile]`.

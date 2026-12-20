@@ -15,7 +15,6 @@ const SNAPSHOT: u8 = 2;
 const UPSERT: u8 = 3;
 const ACTIVATE: u8 = 4;
 const CANCEL: u8 = 5;
-const REMOVE: u8 = 6;
 const SET_POLICY: u8 = 9;
 const FORGET_PEER: u8 = 12;
 
@@ -457,8 +456,9 @@ impl SiReceiverControl {
     }
     fn begin(&mut self, generation: u32, peer: PeerIdentity) -> Result<(), (io::Error, bool)> {
         // If SI respawned an unstarted child for a DIFFERENT peer, immediately
-        // cancel+remove that stale binding so the new peer can be admitted on
-        // the next retry instead of hitting SI_BUSY indefinitely.
+        // cancel that stale binding (without removing from SI's deviceList) so
+        // the new peer can be admitted on the next retry instead of hitting
+        // SI_BUSY indefinitely.
         if let Some(stale) = self
             .binding
             .as_ref()
@@ -475,17 +475,7 @@ impl SiReceiverControl {
                     &stale.peer,
                 )
                 .is_ok();
-            let removed = self
-                .client
-                .call(
-                    REMOVE,
-                    stale.epoch,
-                    stale.link,
-                    stale.session,
-                    &stale.peer,
-                )
-                .is_ok();
-            if cancelled || removed {
+            if cancelled {
                 if let Some(current) = self.binding.as_mut() {
                     current.awaiting_restart_start = false;
                     current.draining = true;
@@ -832,8 +822,10 @@ impl ReceiverControl for SiReceiverControl {
                 && state.child != 0
                 && state.child != binding.child
             {
-                // SI watchdog respawned a child after an earlier CANCEL without
-                // REMOVE; escalate to CANCEL + REMOVE so SI stops respawning.
+                // SI watchdog raced to respawn a child before SI_CANCEL took
+                // effect; re-issue CANCEL (SI marks cancelling=1 so prepare()
+                // rejects further respawns without removing the phone from SI's
+                // deviceList, which would poison HMI TMDeviceControl Connecting).
                 let cancelled = self
                     .client
                     .call(
@@ -844,17 +836,7 @@ impl ReceiverControl for SiReceiverControl {
                         &binding.peer,
                     )
                     .is_ok();
-                let removed = self
-                    .client
-                    .call(
-                        REMOVE,
-                        binding.epoch,
-                        binding.link,
-                        binding.session,
-                        &binding.peer,
-                    )
-                    .is_ok();
-                if cancelled || removed {
+                if cancelled {
                     self.binding.as_mut().unwrap().child = state.child;
                 }
             }
@@ -881,19 +863,13 @@ impl ReceiverControl for SiReceiverControl {
                 }
                 // Any non-BUSY error (e.g., BAD_REQUEST when START never became
                 // active, or ConnectionRefused if DIO is down) means there is no
-                // live media session to preserve; proceed to CANCEL + REMOVE.
+                // live media session to preserve; proceed to CANCEL (without
+                // REMOVE so the phone stays in SI's deviceList across reconnect).
                 Err(_) | Ok(()) => (),
             }
         }
         self.client.call(
             CANCEL,
-            binding.epoch,
-            binding.link,
-            binding.session,
-            &binding.peer,
-        )?;
-        self.client.call(
-            REMOVE,
             binding.epoch,
             binding.link,
             binding.session,
@@ -997,17 +973,7 @@ impl ReceiverControl for SiReceiverControl {
                         &binding.peer,
                     )
                     .is_ok();
-                let removed = self
-                    .client
-                    .call(
-                        REMOVE,
-                        binding.epoch,
-                        binding.link,
-                        binding.session,
-                        &binding.peer,
-                    )
-                    .is_ok();
-                if cancelled || removed {
+                if cancelled {
                     self.binding.as_mut().unwrap().child = state.child;
                 }
             }
@@ -1016,16 +982,9 @@ impl ReceiverControl for SiReceiverControl {
         if binding.awaiting_restart_start && binding.ready_at.elapsed() >= self.restart_idle_wait {
             // Check expiry BEFORE `state.child != binding.child` so a child
             // crash-looping faster than the 2s heartbeat (or transiently at
-            // child == 0 mid-respawn) cannot shadow the 12s CANCEL+REMOVE failsafe.
+            // child == 0 mid-respawn) cannot shadow the 12s CANCEL failsafe.
             self.client.call(
                 CANCEL,
-                binding.epoch,
-                binding.link,
-                binding.session,
-                &binding.peer,
-            )?;
-            self.client.call(
-                REMOVE,
                 binding.epoch,
                 binding.link,
                 binding.session,
@@ -1729,7 +1688,7 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
-    fn stop_after_failed_start_still_cancels_and_removes_when_bridge_not_active() {
+    fn stop_after_failed_start_cancels_without_removing_when_bridge_not_active() {
         use std::net::{SocketAddr, TcpListener};
         use std::os::unix::net::UnixListener;
         let path = std::env::temp_dir().join(format!("si-stop-inactive-{}.sock", std::process::id()));
@@ -1740,7 +1699,7 @@ mod tests {
             unreachable!()
         };
         let si = std::thread::spawn(move || {
-            for op in [SNAPSHOT, CANCEL, REMOVE] {
+            for op in [SNAPSHOT, CANCEL] {
                 let (mut stream, _) = unix.accept().unwrap();
                 let mut req = [0; SIZE];
                 stream.read_exact(&mut req).unwrap();
@@ -1789,7 +1748,7 @@ mod tests {
     }
 
     #[test]
-    fn draining_stop_escalates_cancel_and_remove_if_si_respawns_child() {
+    fn draining_stop_reissues_cancel_without_remove_if_si_respawns_child() {
         use std::os::unix::net::UnixListener;
         let path = std::env::temp_dir().join(format!("si-drain-respawn-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -1798,7 +1757,6 @@ mod tests {
             for (op, app, child) in [
                 (SNAPSHOT, 0i32, 300u32), // SI watchdog respawned child 300 != 200
                 (CANCEL, 0, 300),
-                (REMOVE, 0, 300),
                 (SNAPSHOT, -1, 0),        // Now cleanly drained!
             ] {
                 let (mut stream, _) = unix.accept().unwrap();
@@ -2150,9 +2108,8 @@ mod tests {
             for (op, app, child) in [
                 (SNAPSHOT, 0i32, 201u32), // Restarted (200 -> 201)
                 (SNAPSHOT, 0, 201),       // Inside grace -> Unknown (no OP_HEALTH!)
-                (SNAPSHOT, 0, 201),       // After grace -> CANCEL + REMOVE -> Draining
+                (SNAPSHOT, 0, 201),       // After grace -> CANCEL -> Draining (no REMOVE)
                 (CANCEL, 0, 201),
-                (REMOVE, 0, 201),
                 (SNAPSHOT, -1, 0),        // Cleanly drained -> Ended, binding cleared
             ] {
                 let (mut stream, _) = unix.accept().unwrap();
@@ -2219,7 +2176,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let unix = UnixListener::bind(&path).unwrap();
         let si = std::thread::spawn(move || {
-            for op in [CANCEL, REMOVE] {
+            for op in [CANCEL] {
                 let (mut stream, _) = unix.accept().unwrap();
                 let mut req = [0; SIZE];
                 stream.read_exact(&mut req).unwrap();

@@ -53,11 +53,23 @@ import org.dsi.ifc.carplay.TelephonyState;
 import org.dsi.ifc.carplay.TouchEvent;
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.core.CarPlayApp;
+import com.luka.carplay.core.CarPlayStartModeGate;
+import com.luka.carplay.framework.Log;
 import com.luka.carplay.input.CursorPad;
 import com.luka.carplay.input.TouchpadController;
 import com.luka.carplay.input.ConsoleKeyCarPlay;
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.core.SteeringWheelInputModule;
+import de.audi.app.terminalmode.device.IActiveDeviceStateListener;
+import de.audi.app.terminalmode.device.IDeviceManager;
+import de.audi.app.terminalmode.device.TMDevice;
+import de.audi.app.terminalmode.statemachine.ITMStateListener;
+import de.audi.app.terminalmode.device.TMDeviceID;
+import de.audi.app.terminalmode.statemachine.IStateHandler;
+import de.audi.app.terminalmode.statemachine.TMState;
+import de.audi.atip.utils.generics.Consumer;
+import de.audi.atip.utils.reactive.observables.Subscription;
+import de.audi.atip.utils.reactive.properties.ReadOnlyProperty;
 import org.dsi.ifc.carplay.TrackData;
 import org.dsi.ifc.global.ResourceLocator;
 
@@ -121,11 +133,13 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         final DSICarplaySafe dsi = this.dsiCarplaySafe;
         final IFrameworkAccess fwAccess = this.fw;
         final CarplayDSILifecycleController.DSICarplayListenerImpl listener = this.dsiCarPlayListener;
+        final CarplayDSILifecycleController.CarplayDSIController controller = this.carPlayDsiController;
         GatedPhoneService.setCommands(new GatedPhoneService.Commands() {
             public void dial(String number) {
                 String clean = GatedPhoneService.sanitizeDialNumber(number);
                 String target = clean.length() > 0 ? clean : number;
                 String url = "tel:" + target;
+                controller.cancelPendingUi();
                 if (!listener.isScreenOwnedByDevice()) {
                     listener.setPendingTelUrl(url);
                     CarPlayDisclaimerSkip.press(fwAccess, "VC dial");
@@ -180,6 +194,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
     }
 
     public void deinit() {
+        /* Invalidate pending startup mode/UI state before super.deinit() closes the DSI tracker. */
+        this.carPlayDsiController.resetGate("deinit");
         /* Remove the touch sink installed at CarPlay start — the TouchpadController is a
          * long-lived singleton, so leaving it set would let post-session touchpad gestures
          * inject into the torn-down DSI proxy (stale-DSI injection) and accumulate across
@@ -217,14 +233,25 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         return org.dsi.ifc.carplay.DSICarplayListener.class;
     }
 
-    protected void addDSIService(DSIBase dsibase) {
-        this.dsiCarplayProxy.addDSIService((DSICarplay)dsibase);
+    protected void addDSIService(final DSIBase dsibase) {
+        this.carPlayDsiController.executeBind(true, "addDSIService", new Runnable() {
+            public void run() {
+                CarplayDSILifecycleController.this.dsiCarplayProxy.addDSIService((DSICarplay)dsibase);
+            }
+        });
     }
 
     protected void removeDSIService() {
-        CursorPad.stop(this.dsiCarplaySafe);
-        this.dsiCarPlayListener.resetScreenOwnership();
-        this.dsiCarplayProxy.removeDSIService();
+        this.carPlayDsiController.executeBind(false, "removeDSIService", new Runnable() {
+            public void run() {
+                try {
+                    CursorPad.stop(CarplayDSILifecycleController.this.dsiCarplaySafe);
+                    CarplayDSILifecycleController.this.dsiCarPlayListener.resetScreenOwnership();
+                } finally {
+                    CarplayDSILifecycleController.this.dsiCarplayProxy.removeDSIService();
+                }
+            }
+        });
     }
 
     public String[] getDiagKeys() {
@@ -245,9 +272,50 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         private static final String DSI_TEL_IDENTIFIER = "tel:";
         private static final String LOGCLASS = "CarplayDSIController";
         private final CarplayDSILifecycleController this$0;
+        private final CarPlayStartModeGate startModeGate;
+        private final ThreadLocal pairedConstraintUiToken = new ThreadLocal();
+        private final Object observerLock = new Object();
+        private volatile IStateHandler stateHandler;
+        private boolean missingStateHandlerLogged;
+        private Subscription serviceStartedSub;
+        private IStateHandler observedStateHandler;
+        private ITMStateListener stateListener;
+        private IDeviceManager observedDeviceManager;
+        private IActiveDeviceStateListener activeDeviceListener;
 
         private CarplayDSIController(CarplayDSILifecycleController carplaydsilifecyclecontroller) {
             this.this$0 = carplaydsilifecyclecontroller;
+            this.startModeGate = new CarPlayStartModeGate(new CarPlayStartModeGate.Sink() {
+                public void sendModeChange(CarPlayStartModeGate.ModeBatch batch, boolean deferred) {
+                    CarplayDSIController.this.sendModeBatchNow(batch, deferred);
+                }
+
+                public void sendUiZero(long capturedUrlSeq) {
+                    CarplayDSIController.this.sendUiZeroNow(capturedUrlSeq);
+                }
+
+                public CarPlayStartModeGate.LiveState probeLiveState() {
+                    return CarplayDSIController.this.readLiveState();
+                }
+
+                public boolean isActivationStillValid(Object startDeviceKey, Object eventDeviceKey) {
+                    return CarplayDSIController.this.checkActivationStillValid(startDeviceKey, eventDeviceKey);
+                }
+
+                public void scheduleRebindCheck(final long generation, final long bindingEpoch) {
+                    DispatcherBase disp = CarplayDSIController.this.getDispatcherSafe();
+                    if (disp != null) {
+                        disp.execute(new AbstractDispatcherRunnable("carplayModeGate.rebindCheck") {
+                            public void run() {
+                                CarplayDSIController.this.runRebindCheck(generation, bindingEpoch);
+                            }
+                        });
+                    } else {
+                        Log.w("ModeGate", "TM dispatcher unavailable during rebind check; evaluating inline");
+                        CarplayDSIController.this.runRebindCheck(generation, bindingEpoch);
+                    }
+                }
+            });
         }
 
         public void responseUpdateMainAudioType(int i) {
@@ -262,11 +330,440 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         public void deinit() {
+            this.unregisterModeGateObservers();
+            this.resetGate("controller-deinit");
             this.this$0.tmManager.getEventBus().unregisterListener(this);
         }
 
         public void init() {
             this.this$0.tmManager.getEventBus().registerListener(this);
+            this.registerModeGateObservers();
+        }
+
+        public void deviceActivated(TMDevice tmDevice) {
+            if (tmDevice == null || !tmDevice.isCarplayDevice()) {
+                CarPlayStartModeGate.SessionToken tok = this.startModeGate.getActiveSessionToken();
+                if (tok != null) {
+                    /* Validate non-CarPlay bus callback against current selection before resetting. */
+                    IDeviceManager dm = this.getDeviceManagerSafe();
+                    if (dm != null) {
+                        try {
+                            TMDevice cur = dm.getActiveDevice();
+                            if (cur != null && cur.isValid() && cur.isCarplayDevice() && cur.isSelected()
+                                && (tok.deviceKey == null || tok.deviceKey.equals(cur.getUniqueID()))) {
+                                return;
+                            }
+                        } catch (Throwable t) {
+                        }
+                    }
+                    this.pairedConstraintUiToken.set(null);
+                    this.startModeGate.resetIfToken(tok.generation, tok.bindingEpoch, "non-carplay-activated");
+                }
+                return;
+            }
+            this.startModeGate.onDeviceActivated(tmDevice.getUniqueID());
+        }
+
+        void executeBind(boolean isAdd, String reason, Runnable physicalAction) {
+            this.pairedConstraintUiToken.set(null);
+            this.startModeGate.executeBind(isAdd, reason, physicalAction);
+        }
+
+        void releaseWriter(CarPlayStartModeGate.WriterPermit permit) {
+            this.startModeGate.releaseWriter(permit);
+        }
+
+        void resetGate(String reason) {
+            this.pairedConstraintUiToken.set(null);
+            this.startModeGate.reset(reason);
+        }
+
+        void cancelPendingUi() {
+            this.pairedConstraintUiToken.set(null);
+            this.startModeGate.cancelPendingUi();
+        }
+
+        void submitExplicitUiZero() {
+            this.pairedConstraintUiToken.set(null);
+            long capturedUrlSeq = this.this$0.dsiCarPlayListener.getActivePendingTelUrlSeq(System.currentTimeMillis());
+            this.startModeGate.submitUiZero(false, -1L, -1L, 0L, capturedUrlSeq, -1L);
+        }
+
+        private IStateHandler resolveStateHandler() {
+            IStateHandler sh = this.stateHandler;
+            if (sh != null) return sh;
+            if (this.this$0.tmManager == null) return null;
+            try {
+                sh = (IStateHandler)this.this$0.tmManager.get(IStateHandler.class);
+            } catch (Throwable t) {
+                sh = null;
+            }
+            if (sh != null) {
+                this.stateHandler = sh;
+            } else if (!this.missingStateHandlerLogged) {
+                this.missingStateHandlerLogged = true;
+                Log.w("ModeGate", "IStateHandler binding unavailable; gating uses deviceActivated fallback");
+            }
+            return sh;
+        }
+
+        private IDeviceManager getDeviceManagerSafe() {
+            if (this.this$0.tmManager == null) return null;
+            try {
+                return this.this$0.tmManager.getDeviceManager();
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+
+        private DispatcherBase getDispatcherSafe() {
+            if (this.this$0.tmManager == null) return null;
+            try {
+                return this.this$0.tmManager.getDispatcher();
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+
+        private void registerModeGateObservers() {
+            synchronized (this.observerLock) {
+                this.unregisterModeGateObserversLocked();
+                IStateHandler sh = this.resolveStateHandler();
+                if (sh != null) {
+                    try {
+                        ReadOnlyProperty prop = sh.getServiceStartedProperty();
+                        if (prop != null) {
+                            /* NotifyOnAddProperty.observeNonSticky() delivers false->false
+                             * (e.g. StopService after activation timeout) and skips initial replay. */
+                            this.serviceStartedSub = prop.observeNonSticky().subscribe(new Consumer() {
+                                public void accept(Object value) {
+                                    if (Boolean.FALSE.equals(value)) {
+                                        CarplayDSIController.this.pairedConstraintUiToken.set(null);
+                                        CarplayDSIController.this.startModeGate.reset("serviceStarted=false");
+                                    } else if (Boolean.TRUE.equals(value)) {
+                                        CarplayDSIController.this.startModeGate.notifyActivationSignal();
+                                        if (CarplayDSIController.this.startModeGate.hadRejectedActivation()) {
+                                            CarplayDSIController.this.retryRejectedActivationFromCurrentDevice();
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    } catch (Throwable t) {
+                        Log.w("ModeGate", "failed to subscribe serviceStartedProperty", t);
+                    }
+                    ITMStateListener sl = new ITMStateListener() {
+                        public void updateState(TMState tmState) {
+                            CarplayDSIController.this.startModeGate.onLiveStateUpdated();
+                        }
+                    };
+                    try {
+                        this.observedStateHandler = sh;
+                        this.stateListener = sl;
+                        sh.addStateListener(sl);
+                    } catch (Throwable t) {
+                        this.observedStateHandler = null;
+                        this.stateListener = null;
+                        Log.w("ModeGate", "failed to register stateListener", t);
+                    }
+                }
+                IDeviceManager dm = this.getDeviceManagerSafe();
+                if (dm != null) {
+                    IActiveDeviceStateListener devListener = new IActiveDeviceStateListener() {
+                        public void updateActiveDeviceState(TMDevice dev) {
+                            CarplayDSIController.this.handleActiveDeviceState(dev);
+                        }
+                    };
+                    try {
+                        this.observedDeviceManager = dm;
+                        this.activeDeviceListener = devListener;
+                        dm.addActiveDeviceListener(devListener);
+                    } catch (Throwable t) {
+                        this.observedDeviceManager = null;
+                        this.activeDeviceListener = null;
+                        Log.w("ModeGate", "failed to register activeDeviceListener", t);
+                    }
+                }
+            }
+        }
+
+        private void unregisterModeGateObservers() {
+            synchronized (this.observerLock) {
+                this.unregisterModeGateObserversLocked();
+            }
+        }
+
+        private void unregisterModeGateObserversLocked() {
+            if (this.serviceStartedSub != null) {
+                try {
+                    this.serviceStartedSub.cancel();
+                } catch (Throwable t) {
+                }
+                this.serviceStartedSub = null;
+            }
+            if (this.observedStateHandler != null && this.stateListener != null) {
+                try {
+                    this.observedStateHandler.removeStateListener(this.stateListener);
+                } catch (Throwable t) {
+                }
+            }
+            this.observedStateHandler = null;
+            this.stateListener = null;
+            if (this.observedDeviceManager != null && this.activeDeviceListener != null) {
+                try {
+                    this.observedDeviceManager.removeActiveDeviceListener(this.activeDeviceListener);
+                } catch (Throwable t) {
+                }
+            }
+            this.observedDeviceManager = null;
+            this.activeDeviceListener = null;
+        }
+
+        private void handleActiveDeviceState(TMDevice dev) {
+            boolean validSelectedCarplay = dev != null && dev.isValid() && dev.isSelected() && dev.isCarplayDevice();
+            this.startModeGate.clearDeferredBasesIfDeviceMismatch(
+                validSelectedCarplay ? dev.getUniqueID() : null,
+                validSelectedCarplay
+            );
+            CarPlayStartModeGate.SessionToken tok = this.startModeGate.getActiveSessionToken();
+            if (tok == null) {
+                return;
+            }
+            if (!validSelectedCarplay) {
+                this.startModeGate.resetIfToken(tok.generation, tok.bindingEpoch, "active-device-lost");
+                return;
+            }
+            if (tok.deviceKey != null && !tok.deviceKey.equals(dev.getUniqueID())) {
+                this.startModeGate.resetIfToken(tok.generation, tok.bindingEpoch, "active-device-replaced");
+                return;
+            }
+            TMDevice.ConnectionState cs = dev.connectionState();
+            if (TMDevice.ConnectionState.NOT_ATTACHED.equals(cs)
+                || TMDevice.ConnectionState.INVALID.equals(cs)) {
+                this.startModeGate.resetIfToken(tok.generation, tok.bindingEpoch, "active-device-detached");
+            } else if (TMDevice.ConnectionState.ACTIVE.equals(cs)
+                && this.isServiceStartedDefinitelyTrue()) {
+                this.startModeGate.notifyActivationSignal();
+                if (this.startModeGate.hadRejectedActivation()) {
+                    this.scheduleActivationRetry(tok.generation, tok.bindingEpoch, dev.getUniqueID());
+                }
+            }
+        }
+
+        private void retryRejectedActivationFromCurrentDevice() {
+            CarPlayStartModeGate.SessionToken tok = this.startModeGate.getActiveSessionToken();
+            if (tok == null || !this.startModeGate.hadRejectedActivation()) return;
+            IDeviceManager dm = this.getDeviceManagerSafe();
+            if (dm == null) return;
+            try {
+                TMDevice dev = dm.getActiveDevice();
+                if (dev != null && dev.isValid() && dev.isSelected() && dev.isCarplayDevice()
+                    && TMDevice.ConnectionState.ACTIVE.equals(dev.connectionState())
+                    && (tok.deviceKey == null || tok.deviceKey.equals(dev.getUniqueID()))) {
+                    this.scheduleActivationRetry(tok.generation, tok.bindingEpoch, dev.getUniqueID());
+                }
+            } catch (Throwable t) {
+            }
+        }
+
+        private void scheduleActivationRetry(final long expectedGen, final long expectedEpoch, final TMDeviceID devId) {
+            DispatcherBase disp = this.getDispatcherSafe();
+            if (disp != null) {
+                disp.execute(new AbstractDispatcherRunnable("carplayModeGate.retryActivation") {
+                    public void run() {
+                        CarPlayStartModeGate.SessionToken curTok =
+                            CarplayDSIController.this.startModeGate.getActiveSessionToken();
+                        if (curTok != null
+                            && curTok.generation == expectedGen
+                            && curTok.bindingEpoch == expectedEpoch
+                            && CarplayDSIController.this.startModeGate.hadRejectedActivation()) {
+                            CarplayDSIController.this.startModeGate.onDeviceActivated(devId);
+                        }
+                    }
+                });
+            } else {
+                this.startModeGate.onDeviceActivated(devId);
+            }
+        }
+
+        private boolean isServiceStartedDefinitelyTrue() {
+            IStateHandler sh = this.resolveStateHandler();
+            if (sh == null) return false;
+            try {
+                ReadOnlyProperty prop = sh.getServiceStartedProperty();
+                return prop != null && Boolean.TRUE.equals(prop.get());
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        private boolean checkActivationStillValid(Object startDeviceKey, Object eventDeviceKey) {
+            if (startDeviceKey != null && eventDeviceKey != null && !startDeviceKey.equals(eventDeviceKey)) {
+                return false;
+            }
+            IStateHandler sh = this.resolveStateHandler();
+            if (sh != null) {
+                try {
+                    ReadOnlyProperty prop = sh.getServiceStartedProperty();
+                    if (prop != null && !Boolean.TRUE.equals(prop.get())) {
+                        return false;
+                    }
+                } catch (Throwable t) {
+                    return false;
+                }
+            }
+            IDeviceManager dm = this.getDeviceManagerSafe();
+            if (dm == null) {
+                return true;
+            }
+            TMDevice cur;
+            try {
+                cur = dm.getActiveDevice();
+            } catch (Throwable t) {
+                return false;
+            }
+            if (cur == null || !cur.isValid() || !cur.isCarplayDevice() || !cur.isSelected()) {
+                return false;
+            }
+            if (!TMDevice.ConnectionState.ACTIVE.equals(cur.connectionState())) {
+                return false;
+            }
+            TMDeviceID curId = cur.getUniqueID();
+            if (eventDeviceKey != null && !eventDeviceKey.equals(curId)) {
+                return false;
+            }
+            if (startDeviceKey != null && !startDeviceKey.equals(curId)) {
+                return false;
+            }
+            return true;
+        }
+
+        private void runRebindCheck(long generation, long bindingEpoch) {
+            boolean stillActive = false;
+            boolean stillActivating = false;
+            IDeviceManager dm = this.getDeviceManagerSafe();
+            if (dm != null) {
+                try {
+                    TMDevice cur = dm.getActiveDevice();
+                    Object startKey = this.startModeGate.getSessionDeviceKey();
+                    if (cur != null && cur.isValid() && cur.isCarplayDevice() && cur.isSelected()
+                        && (startKey == null || startKey.equals(cur.getUniqueID()))) {
+                        TMDevice.ConnectionState cs = cur.connectionState();
+                        if (TMDevice.ConnectionState.ACTIVE.equals(cs)
+                            && this.isServiceStartedDefinitelyTrue()) {
+                            stillActive = true;
+                        } else if (TMDevice.ConnectionState.ACTIVATING.equals(cs)) {
+                            stillActivating = true;
+                        }
+                    }
+                } catch (Throwable t) {
+                }
+            }
+            this.startModeGate.onRebindCheck(generation, bindingEpoch, stillActive, stillActivating);
+        }
+
+        private CarPlayStartModeGate.LiveState readLiveState() {
+            IStateHandler sh = this.resolveStateHandler();
+            if (sh == null) {
+                return new CarPlayStartModeGate.LiveState(false, false, false, false, false);
+            }
+            try {
+                TMState st = sh.getCurrentState();
+                if (st == null) {
+                    return new CarPlayStartModeGate.LiveState(false, false, false, false, false);
+                }
+                boolean screenRestricted =
+                    st.isAccessRestricted(de.audi.app.terminalmode.statemachine.Resource.SCREEN);
+                boolean audioRestricted =
+                    st.isAccessRestricted(de.audi.app.terminalmode.statemachine.Resource.AUDIO_MEDIA);
+                boolean audioPausedOrMuted =
+                    st.isResourceStatePaused(de.audi.app.terminalmode.statemachine.Resource.AUDIO_MEDIA)
+                    || st.isResourceStatePausedByMute(de.audi.app.terminalmode.statemachine.Resource.AUDIO_MEDIA);
+                boolean screenOwnedByDevice =
+                    st.isResourceOwnerDevice(de.audi.app.terminalmode.statemachine.Resource.SCREEN);
+                return new CarPlayStartModeGate.LiveState(
+                    true, screenRestricted, audioRestricted, audioPausedOrMuted, screenOwnedByDevice
+                );
+            } catch (Throwable t) {
+                return new CarPlayStartModeGate.LiveState(false, false, false, false, false);
+            }
+        }
+
+        private boolean isInsideManagerRequestConstraintsChange() {
+            StackTraceElement[] st = new Throwable().getStackTrace();
+            if (st == null) return false;
+            int limit = st.length < 24 ? st.length : 24;
+            for (int k = 0; k < limit; k++) {
+                StackTraceElement e = st[k];
+                if (e == null) continue;
+                String cn = e.getClassName();
+                if ("de.audi.app.terminalmode.smartphone.carplay.CarPlayDSIManager$RequestModeChangeCarPlay".equals(cn)) {
+                    return false;
+                }
+                if ("requestConstraintsChange".equals(e.getMethodName())
+                    && "de.audi.app.terminalmode.smartphone.carplay.CarPlayDSIManager".equals(cn)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean isScreenOwnedByDeviceNow() {
+            CarPlayStartModeGate.LiveState st = this.readLiveState();
+            return st.seeded && st.screenOwnedByDevice;
+        }
+
+        private int[] extractOwners(IDSIResource[] aidsiresource) {
+            if (aidsiresource == null || aidsiresource.length == 0) return new int[0];
+            int[] owners = new int[aidsiresource.length];
+            for (int i = 0; i < aidsiresource.length; i++) {
+                owners[i] = aidsiresource[i] != null ? aidsiresource[i].getOwner() : 0;
+            }
+            return owners;
+        }
+
+        private boolean hasScreenUnborrow(CarPlayStartModeGate.ResourceSnap[] snaps) {
+            if (snaps == null) return false;
+            for (int i = 0; i < snaps.length; i++) {
+                if (snaps[i].resourceId == CarPlayStartModeGate.RES_MAIN_SCREEN
+                    && snaps[i].transferType == CarPlayStartModeGate.TRANSFER_UNBORROW) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void sendModeBatchNow(CarPlayStartModeGate.ModeBatch batch, boolean delayed) {
+            ResourceRequest[] resReqs = CarPlayStartModeGate.toResourceRequests(batch.resources);
+            AppStateRequest[] appReqs = CarPlayStartModeGate.toAppStateRequests(batch.appStates);
+            CarplayDSILifecycleController.DSICarplayListenerImpl.TrackRollback rollback =
+                this.this$0.dsiCarPlayListener.captureTrackRollback();
+            this.this$0.dsiCarPlayListener.trackSubmittedResourceOwners(batch.resources, delayed);
+            try {
+                this.this$0.dsiCarplaySafe.requestModeChange(resReqs, appReqs, batch.reason);
+            } catch (Throwable t) {
+                this.this$0.dsiCarPlayListener.rollbackSubmittedResourceOwners(rollback);
+                if (t instanceof RuntimeException) throw (RuntimeException)t;
+                if (t instanceof Error) throw (Error)t;
+                throw new RuntimeException(t.toString());
+            }
+        }
+
+        private void sendUiZeroNow(long capturedUrlSeq) {
+            String pendingUrl = this.this$0.dsiCarPlayListener.resolvePendingTelUrlForUiZero(
+                capturedUrlSeq, System.currentTimeMillis()
+            );
+            if (pendingUrl == DSICarplayListenerImpl.PENDING_URL_CONSUMED) {
+                /* The parked URL that this deferred requestUI(0) was carrying was already
+                 * dispatched on screen hand-over; avoid emitting a redundant generic UI(0). */
+                return;
+            }
+            /* A parked Home is a HID button, sent once CarPlay owns the screen. */
+            if (pendingUrl != null && !ConsoleKeyCarPlay.URL_HOME.equals(pendingUrl)) {
+                this.this$0.dsiCarplaySafe.requestUI2(pendingUrl);
+                return;
+            }
+            this.this$0.dsiCarplaySafe.requestUI(0);
         }
 
         public void startService(IDSIAppState[] aidsiappstate, IDSIResource[] aidsiresource) {
@@ -326,9 +823,56 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 serviceconfiguration.yResolution = this.this$0.configuration.getWindowResolutionY();
             }
 
-            this.this$0.dsiCarPlayListener.resetPlaybackState();
-            this.this$0.dsiCarPlayListener.trackRequestedScreenOwner(aidsiresource);
-            this.this$0.dsiCarplaySafe.startService(serviceconfiguration);
+            CarPlayStartModeGate.ResourceSnap[] initRes = CarPlayStartModeGate.snapshotResources(
+                aresourcerequest, this.extractOwners(aidsiresource), 0L
+            );
+            CarPlayStartModeGate.AppSnap[] initApps = CarPlayStartModeGate.snapshotAppStates(aappstaterequest);
+            /* Capture live restriction/pause seed alongside the initial resource snapshot
+             * so an RVC-off arriving while acquireStartPermit waits does not erase CN
+             * restricted-start provenance before beginStart absorbs the queued release. */
+            CarPlayStartModeGate.LiveState seed = this.readLiveState();
+            this.pairedConstraintUiToken.set(null);
+            CarPlayStartModeGate.WriterPermit permit = this.startModeGate.acquireStartPermit("startService");
+            try {
+                TMDeviceID startDevId = null;
+                boolean alreadyActiveRebind = false;
+                IDeviceManager dm = this.getDeviceManagerSafe();
+                if (dm != null) {
+                    try {
+                        TMDevice cur = dm.getActiveDevice();
+                        if (cur != null && cur.isValid() && cur.isCarplayDevice() && cur.isSelected()) {
+                            startDevId = cur.getUniqueID();
+                            if (TMDevice.ConnectionState.ACTIVE.equals(cur.connectionState())
+                                && this.isServiceStartedDefinitelyTrue()) {
+                                alreadyActiveRebind = true;
+                            }
+                        }
+                    } catch (Throwable t) {
+                    }
+                }
+                CarPlayStartModeGate.StartToken token = this.startModeGate.beginStart(
+                    permit, initRes, initApps, seed, startDevId, alreadyActiveRebind
+                );
+                if (token == null) {
+                    return;
+                }
+                this.this$0.dsiCarPlayListener.resetPlaybackState();
+                this.this$0.dsiCarPlayListener.trackRequestedScreenOwner(aidsiresource);
+                if (!this.startModeGate.isTokenCurrent(token)) {
+                    return;
+                }
+                try {
+                    this.this$0.dsiCarplaySafe.startService(serviceconfiguration);
+                } catch (Throwable t) {
+                    this.startModeGate.abortStart(token, t);
+                    if (t instanceof RuntimeException) throw (RuntimeException)t;
+                    if (t instanceof Error) throw (Error)t;
+                    throw new RuntimeException(t.toString());
+                }
+                this.startModeGate.completeStart(token);
+            } finally {
+                this.releaseWriter(permit);
+            }
             if (this.this$0.logger.isDebug2()) {
                 this.this$0
                     .logger
@@ -343,6 +887,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         public void stopService() {
+            this.resetGate("stopService");
             CursorPad.ending(this.this$0.dsiCarplaySafe);
             this.this$0.logger.log(1000000, "[%1.stopService]", LOGCLASS);
             this.this$0.dsiCarPlayListener.resetPlaybackState();
@@ -369,18 +914,33 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         public void requestUI(int i) {
             this.this$0.logger.log(1000000, "[%1.requestUI]", LOGCLASS);
             int mapped = this.mapUIId(i);
-            if (mapped == 0) {
-                String pendingUrl = this.this$0.dsiCarPlayListener.peekPendingTelUrl(System.currentTimeMillis());
-                /* A parked Home is a HID button, sent once CarPlay owns the screen. */
-                if (pendingUrl != null && !ConsoleKeyCarPlay.URL_HOME.equals(pendingUrl)) {
-                    this.this$0.dsiCarplaySafe.requestUI2(pendingUrl);
-                    return;
-                }
+            if (mapped != 0) {
+                this.pairedConstraintUiToken.set(null);
+                this.this$0.dsiCarplaySafe.requestUI(mapped);
+                return;
             }
-            this.this$0.dsiCarplaySafe.requestUI(mapped);
+            long[] paired = (long[])this.pairedConstraintUiToken.get();
+            this.pairedConstraintUiToken.set(null);
+            if (paired != null && paired.length >= 5 && paired[4] == 1L
+                && !isInsideManagerRequestConstraintsChange()) {
+                /* The paired CarPlayDSIManager.requestConstraintsChange() call returned
+                 * without calling requestUI(0) (e.g. SCREEN owner flipped to MAINUNIT);
+                 * do not let its stale token downgrade a later explicit requestUI(0). */
+                paired = null;
+            }
+            boolean autoRestore = (paired != null);
+            long expectedGen = paired != null ? paired[0] : -1L;
+            long expectedEpoch = paired != null ? paired[1] : -1L;
+            long dependsOnSeq = (paired != null && paired.length >= 3) ? paired[2] : 0L;
+            long expectedCancelUiRev = (paired != null && paired.length >= 4) ? paired[3] : -1L;
+            long capturedUrlSeq = this.this$0.dsiCarPlayListener.getActivePendingTelUrlSeq(System.currentTimeMillis());
+            this.startModeGate.submitUiZero(
+                autoRestore, expectedGen, expectedEpoch, dependsOnSeq, capturedUrlSeq, expectedCancelUiRev
+            );
         }
 
         public void requestModeChange(IDSIAppState[] aidsiappstate, IDSIResource[] aidsiresource, String s) {
+            this.pairedConstraintUiToken.set(null);
             /* In CarPlayDSIManager's PAUSED -> PAUSED_BY_MUTE transition (triggered when
              * AudioProcess delivers pauseConnection(162) just before startConnection(8)
              * on volume=0), stock sends "Audio_Media: Paused -> Paused by mute" (BORROW,
@@ -415,8 +975,23 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 );
             ResourceRequest[] aresourcerequest = this.convertResource2DSIResourceRequest(aidsiresource, false);
             AppStateRequest[] aappstaterequest = this.convertAppState2DSIAppStateRequest(aidsiappstate);
-            this.this$0.dsiCarPlayListener.trackRequestedScreenOwner(aidsiresource);
-            this.this$0.dsiCarplaySafe.requestModeChange(aresourcerequest, aappstaterequest, s);
+            long ownerRev = this.this$0.dsiCarPlayListener.getScreenOwnerRevision();
+            CarPlayStartModeGate.ResourceSnap[] resSnaps = CarPlayStartModeGate.snapshotResources(
+                aresourcerequest, this.extractOwners(aidsiresource), ownerRev
+            );
+            CarPlayStartModeGate.AppSnap[] appSnaps = CarPlayStartModeGate.snapshotAppStates(aappstaterequest);
+            boolean isConstraintScreenRelease = "requestConstraintsChange".equals(s)
+                && this.hasScreenUnborrow(resSnaps);
+            boolean fromMgrConstraint = isConstraintScreenRelease && isInsideManagerRequestConstraintsChange();
+            boolean isPairedCandidate = isConstraintScreenRelease
+                && (fromMgrConstraint || this.isScreenOwnedByDeviceNow());
+            CarPlayStartModeGate.DeferResult dr = this.startModeGate.submitModeChange(resSnaps, appSnaps, s);
+            if (dr.pairedQueueEligible && isPairedCandidate
+                && (fromMgrConstraint || dr.deferred || this.isScreenOwnedByDeviceNow())) {
+                this.pairedConstraintUiToken.set(
+                    new long[]{dr.generation, dr.bindingEpoch, dr.seq, dr.cancelUiRevision, fromMgrConstraint ? 1L : 0L}
+                );
+            }
             if (this.this$0.logger.isDebug2()) {
                 this.this$0
                     .logger
@@ -579,6 +1154,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         public void callNumber(String s) {
+            this.cancelPendingUi();
             Buffer buffer = new Buffer();
             buffer.append(DSI_TEL_IDENTIFIER);
             buffer.append(s);
@@ -603,10 +1179,16 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         private volatile PlaybackInfoChangedEvent.PlaybackState notifiedPlaybackState;
         private volatile String notifiedPlaybackApp;
         private volatile boolean screenOwnedByDevice;
+        private final Object screenOwnerLock = new Object();
+        private long screenOwnerRevision;
         private final Object mainAudioLock = new Object();
         private int lastForwardedAudioType;
+        private long mainAudioRevision;
         private volatile String pendingTelUrl;
         private volatile long pendingTelUrlMs;
+        private final Object pendingUrlLock = new Object();
+        private long pendingTelUrlSeq;
+        private long consumedTelUrlSeq;
         private DSICarplaySafe dsiCarplaySafe;
         private final PlayPositionLogger playPositionLogger;
 
@@ -619,23 +1201,119 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         void setPendingTelUrl(String url) {
-            this.pendingTelUrl = url;
-            this.pendingTelUrlMs = url != null ? System.currentTimeMillis() : 0L;
+            synchronized (this.pendingUrlLock) {
+                this.pendingTelUrl = url;
+                this.pendingTelUrlMs = url != null ? System.currentTimeMillis() : 0L;
+                if (url != null) {
+                    this.pendingTelUrlSeq++;
+                }
+            }
+        }
+
+        long getActivePendingTelUrlSeq(long nowMs) {
+            synchronized (this.pendingUrlLock) {
+                String url = this.pendingTelUrl;
+                if (url != null && !ConsoleKeyCarPlay.URL_HOME.equals(url)
+                    && (nowMs - this.pendingTelUrlMs) < 5000L) {
+                    return this.pendingTelUrlSeq;
+                }
+                return 0L;
+            }
+        }
+
+        static final String PENDING_URL_CONSUMED = new String("CONSUMED");
+
+        String resolvePendingTelUrlForUiZero(long capturedUrlSeq, long nowMs) {
+            synchronized (this.pendingUrlLock) {
+                if (capturedUrlSeq > 0L && this.consumedTelUrlSeq == capturedUrlSeq) {
+                    return PENDING_URL_CONSUMED;
+                }
+                String url = this.pendingTelUrl;
+                if (url != null && (nowMs - this.pendingTelUrlMs) < 5000L) {
+                    return url;
+                }
+                this.pendingTelUrl = null;
+                return null;
+            }
+        }
+
+        boolean wasPendingTelUrlConsumed(long seq) {
+            if (seq <= 0L) return false;
+            synchronized (this.pendingUrlLock) {
+                return this.consumedTelUrlSeq == seq;
+            }
         }
 
         String peekPendingTelUrl(long nowMs) {
-            String url = this.pendingTelUrl;
-            if (url != null && (nowMs - this.pendingTelUrlMs) < 5000L) {
-                return url;
+            synchronized (this.pendingUrlLock) {
+                String url = this.pendingTelUrl;
+                if (url != null && (nowMs - this.pendingTelUrlMs) < 5000L) {
+                    return url;
+                }
+                this.pendingTelUrl = null;
+                return null;
             }
-            this.pendingTelUrl = null;
-            return null;
         }
 
         String consumePendingTelUrl(long nowMs) {
-            String url = peekPendingTelUrl(nowMs);
-            this.pendingTelUrl = null;
-            return url;
+            synchronized (this.pendingUrlLock) {
+                String url = this.peekPendingTelUrl(nowMs);
+                if (url != null) {
+                    this.consumedTelUrlSeq = this.pendingTelUrlSeq;
+                }
+                this.pendingTelUrl = null;
+                return url;
+            }
+        }
+
+        static final class TrackRollback {
+            final boolean screenOwned;
+            final long screenRev;
+            final int audioType;
+            final long audioRev;
+
+            TrackRollback(boolean screenOwned, long screenRev, int audioType, long audioRev) {
+                this.screenOwned = screenOwned;
+                this.screenRev = screenRev;
+                this.audioType = audioType;
+                this.audioRev = audioRev;
+            }
+        }
+
+        TrackRollback captureTrackRollback() {
+            boolean so;
+            long sr;
+            synchronized (this.screenOwnerLock) {
+                so = this.screenOwnedByDevice;
+                sr = this.screenOwnerRevision;
+            }
+            int at;
+            long ar;
+            synchronized (this.mainAudioLock) {
+                at = this.lastForwardedAudioType;
+                ar = this.mainAudioRevision;
+            }
+            return new TrackRollback(so, sr, at, ar);
+        }
+
+        void rollbackSubmittedResourceOwners(TrackRollback rb) {
+            if (rb == null) return;
+            synchronized (this.screenOwnerLock) {
+                if (this.screenOwnerRevision == rb.screenRev) {
+                    this.screenOwnedByDevice = rb.screenOwned;
+                }
+            }
+            synchronized (this.mainAudioLock) {
+                if (this.mainAudioRevision == rb.audioRev) {
+                    this.lastForwardedAudioType = rb.audioType;
+                }
+            }
+        }
+
+        long getScreenOwnerRevision() {
+            synchronized (this.screenOwnerLock) {
+                return this.screenOwnerRevision;
+            }
         }
 
         void trackRequestedScreenOwner(IDSIResource[] aidsiresource) {
@@ -644,10 +1322,39 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 IDSIResource r = aidsiresource[i];
                 if (r != null && r.getDSIResourceId() == 2) {
                     /* owner 1 = MAINUNIT, owner 2 = DEVICE */
-                    this.screenOwnedByDevice = (r.getOwner() != 1);
+                    synchronized (this.screenOwnerLock) {
+                        this.screenOwnedByDevice = (r.getOwner() != 1);
+                    }
                 } else if (r != null && r.getDSIResourceId() == 1 && r.getOwner() == 1) {
                     /* MMI explicitly taking/borrowing RESOURCE_MAIN_AUDIO (e.g. mute or source
                      * switch): allow the subsequent updateMainAudioType(0) to pass immediately. */
+                    synchronized (this.mainAudioLock) {
+                        this.lastForwardedAudioType = 0;
+                    }
+                }
+            }
+        }
+
+        void trackSubmittedResourceOwners(CarPlayStartModeGate.ResourceSnap[] snaps, boolean deferred) {
+            if (snaps == null) return;
+            for (int i = 0; i < snaps.length; i++) {
+                CarPlayStartModeGate.ResourceSnap r = snaps[i];
+                if (r == null) continue;
+                if (r.resourceId == CarPlayStartModeGate.RES_MAIN_SCREEN) {
+                    boolean owned = (r.origOwner != 1);
+                    synchronized (this.screenOwnerLock) {
+                        if (!deferred) {
+                            this.screenOwnedByDevice = owned;
+                        } else if (this.screenOwnerRevision == r.submittedScreenOwnerRev) {
+                            /* Never let a deferred UNBORROW's pOwner=1 prediction overwrite
+                             * an active DEVICE screen ownership; let the real report decide. */
+                            if (r.transferType != CarPlayStartModeGate.TRANSFER_UNBORROW
+                                || !this.screenOwnedByDevice) {
+                                this.screenOwnedByDevice = owned;
+                            }
+                        }
+                    }
+                } else if (r.resourceId == CarPlayStartModeGate.RES_MAIN_AUDIO && r.origOwner == 1) {
                     synchronized (this.mainAudioLock) {
                         this.lastForwardedAudioType = 0;
                     }
@@ -661,7 +1368,10 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 Resource r = aresource[i];
                 if (r != null && r.getResourceID() == 2) {
                     boolean owned = (r.getOwner() == 2);
-                    this.screenOwnedByDevice = owned;
+                    synchronized (this.screenOwnerLock) {
+                        this.screenOwnedByDevice = owned;
+                        this.screenOwnerRevision++;
+                    }
                     if (owned && this.dsiCarplaySafe != null) {
                         String url = consumePendingTelUrl(System.currentTimeMillis());
                         if (ConsoleKeyCarPlay.URL_HOME.equals(url)) {
@@ -674,6 +1384,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 } else if (r != null && r.getResourceID() == 1 && r.getOwner() != 2) {
                     synchronized (this.mainAudioLock) {
                         this.lastForwardedAudioType = 0;
+                        this.mainAudioRevision++;
                     }
                 }
             }
@@ -759,9 +1470,14 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         void resetScreenOwnership() {
-            this.screenOwnedByDevice = false;
-            this.pendingTelUrl = null;
-            this.pendingTelUrlMs = 0L;
+            synchronized (this.screenOwnerLock) {
+                this.screenOwnedByDevice = false;
+                this.screenOwnerRevision++;
+            }
+            synchronized (this.pendingUrlLock) {
+                this.pendingTelUrl = null;
+                this.pendingTelUrlMs = 0L;
+            }
         }
 
         void resetPlaybackState() {
@@ -770,6 +1486,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             this.resetScreenOwnership();
             synchronized (this.mainAudioLock) {
                 this.lastForwardedAudioType = 0;
+                this.mainAudioRevision++;
             }
             appStatePhoneOrSpeech = false;
             mainAudioPhoneOrSpeech = false;
@@ -1066,6 +1783,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     holdMediaRoute = (i == 0 && this.lastForwardedAudioType == 2);
                     if (!holdMediaRoute) {
                         this.lastForwardedAudioType = i;
+                        this.mainAudioRevision++;
                     }
                 }
                 if (holdMediaRoute) {
@@ -1165,7 +1883,15 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
              * in deinit(). */
             ConsoleKeyCarPlay.setUiRequester(new ConsoleKeyCarPlay.UiRequester() {
                 public void open(int ui) {
-                    try { if (outer.dsiCarplaySafe != null) outer.dsiCarplaySafe.requestUI(ui); }
+                    try {
+                        if (ui == 0 && outer.carPlayDsiController != null) {
+                            outer.carPlayDsiController.submitExplicitUiZero();
+                            return;
+                        }
+                        if (outer.carPlayDsiController != null) outer.carPlayDsiController.cancelPendingUi();
+                        /* Targeted non-zero requestUI (e.g. Home=1) does not touch manager+0x244. */
+                        if (outer.dsiCarplaySafe != null) outer.dsiCarplaySafe.requestUI(ui);
+                    }
                     catch (Throwable t) { /* never break the DSI flow */ }
                 }
             });
@@ -1175,6 +1901,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
                 public void open(String url) {
                     try {
+                        if (outer.carPlayDsiController != null) outer.carPlayDsiController.cancelPendingUi();
                         if (outer.dsiCarplaySafe == null) {
                             com.luka.carplay.framework.Log.w("ConsoleKey", "open(" + url + ") skipped: dsiCarplaySafe is null");
                             return;

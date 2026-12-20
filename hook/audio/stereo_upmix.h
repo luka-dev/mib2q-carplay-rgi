@@ -365,6 +365,8 @@ enum spa_upmix_level {
 #define SPA_UPMIX_LEVEL_FADE_MS 300
 /* Safe from any thread (one int store); out of range is ignored. */
 void spa_stereo_upmix_set_level(struct spa_stereo_upmix *state, int level);
+/* Audio thread only. Stop synthesis on this period, retaining the dry delay. */
+void spa_stereo_upmix_force_dry(struct spa_stereo_upmix *state);
 /* Live toggle for clear_512 8-channel TFL/TFR height synthesis (default 1). */
 void spa_stereo_upmix_set_height_enabled(struct spa_stereo_upmix *state, int enabled);
 

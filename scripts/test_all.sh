@@ -58,6 +58,7 @@ trap 'rm -rf "$LOG_DIR"' EXIT
 PASS=0
 FAIL=0
 SKIP=0
+NESTED_SKIP=0
 FAILED_NAMES=()
 
 run_step() {
@@ -71,6 +72,11 @@ run_step() {
         dt=$((t1 - t0))
         printf '  [PASS] %-44s (%2ds)\n' "$name" "$dt"
         PASS=$((PASS + 1))
+        # Nested suites can pass with partial coverage. Preserve those details.
+        while IFS= read -r line; do
+            printf '         | %s\n' "$line"
+            NESTED_SKIP=$((NESTED_SKIP + 1))
+        done < <(grep -E '(^|[[:space:]])SKIP([[:space:]]|$)' "$log")
     else
         local rc=$?
         t1=$(date +%s)
@@ -191,7 +197,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
         installer)
             run_step "test_usb_replug_bundle" bash scripts/test_usb_replug_bundle.sh
             run_step "test_usb_replug_recovery" bash scripts/test_usb_replug_recovery.sh
-            if [ -f "$ROOT/build/release/install/mod/custom.sh" ]; then
+            if [ -f "$ROOT/build/release/install/mod/custom.sh" ] || [ "${CARPLAY_REQUIRE_FIRMWARE_TESTS:-0}" = 1 ]; then
                 run_step "test_install_wireless_full" bash scripts/test_install_wireless_full.sh
             else
                 skip_step "test_install_wireless_full" "run scripts/prepare_install.sh first"
@@ -201,7 +207,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
 done
 
 echo "============================================================"
-printf 'Summary: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
+printf 'Summary: %d passed, %d failed, %d skipped, %d nested skips\n' "$PASS" "$FAIL" "$SKIP" "$NESTED_SKIP"
 if [ "$FAIL" -ne 0 ]; then
     echo "Failed steps:"
     for name in "${FAILED_NAMES[@]}"; do
