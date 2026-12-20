@@ -1658,10 +1658,10 @@ static void applinks_shutdown(void) {
     purge_tmp_icons(tmp_dir);
 }
 
-uint8_t applinks_get_state(void) {
-    uint8_t st;
+int applinks_get_state(void) {
+    int st;
     pthread_mutex_lock(&g_lock);
-    st = g_catalog.state;
+    st = g_catalog.state_known ? (int)g_catalog.state : -1;
     pthread_mutex_unlock(&g_lock);
     return st;
 }

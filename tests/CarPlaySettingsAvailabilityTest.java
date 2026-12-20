@@ -404,31 +404,42 @@ public final class CarPlaySettingsAvailabilityTest {
         check(f.menu.getChildrenSize() == beforeCount,
             "OK press on app row must not replace menu with a slot submenu");
 
-        /* When CarPlay is active and Enhanced Integration is disabled (state=0) while cached apps
-         * remain visible, both Refresh and cached app rows must show TEXT_FAV_EMPTY_ENHANCED_HINT. */
+        /* When CarPlay is active and Enhanced Integration is disabled (state=0 or state=1) while
+         * cached apps remain visible, Refresh + cached app rows must show TEXT_FAV_EMPTY_ENHANCED_HINT
+         * and default focus must land on Refresh (row 0, INTERNAL_ID_REFRESH=2509961) rather than
+         * jumping to the first app row. */
         Field activeField = field(com.luka.carplay.core.CarPlayApp.class, "active");
         Object prevActive = activeField.get(null);
         activeField.set(null, Boolean.TRUE);
         try {
-            byte[] eiOff = "state:i:0\ngen:i:8\nn:i:0\n".getBytes("UTF-8");
-            mgr.onFrame(com.luka.carplay.bus.CarplayBus.EVT_APPLINKS_CATALOG, 0, eiOff, eiOff.length);
-            invoke(nav, "openPickAppPage", new Class[]{ int.class }, Integer.valueOf(-1));
-            MenuItemController refreshRowEiOff = (MenuItemController) f.menu.getChild(0);
-            check(refreshRowEiOff.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_FAV_EMPTY_ENHANCED_HINT,
-                "row 0 hint must warn about Enhanced Integration when state=0 with cached apps");
-            int eiOffApps = 0;
-            for (int i = 0; i < f.menu.getChildrenSize(); i++) {
-                MenuItemController row = (MenuItemController) f.menu.getChild(i);
-                de.audi.tghu.hmi.evo.IPresetPopupData ppd = row.getPresetPopupData();
-                if (ppd != null && ppd.getPreset() != null
-                        && ppd.getPreset().getExecutionType()
-                            == com.luka.carplay.applinks.CarPlayPresetHandler.EXECUTION_TYPE_CARPLAY) {
-                    eiOffApps++;
-                    check(row.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_FAV_EMPTY_ENHANCED_HINT,
-                        "cached app row hint must warn about Enhanced Integration when state=0");
+            int[] disabledStates = new int[]{ 0, 1 };
+            for (int si = 0; si < disabledStates.length; si++) {
+                int st = disabledStates[si];
+                byte[] eiOff = ("state:i:" + st + "\ngen:i:" + (8 + si) + "\nn:i:0\n").getBytes("UTF-8");
+                mgr.onFrame(com.luka.carplay.bus.CarplayBus.EVT_APPLINKS_CATALOG, 0, eiOff, eiOff.length);
+                invoke(nav, "openPickAppPage", new Class[]{ int.class }, Integer.valueOf(-1));
+                MenuItemController refreshRowEiOff = (MenuItemController) f.menu.getChild(0);
+                check(refreshRowEiOff.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_FAV_EMPTY_ENHANCED_HINT,
+                    "row 0 hint must warn about Enhanced Integration when state=" + st + " with cached apps");
+                int defaultFocus = ((Integer) invoke(nav, "buildPickAppPage", new Class[0])).intValue();
+                check(defaultFocus == refreshRowEiOff.getInternalID(),
+                    "default focus must stay on Refresh when state=" + st + " (got " + defaultFocus + ")");
+                /* Restore clean menu state after direct buildPickAppPage probe. */
+                invoke(nav, "openPickAppPage", new Class[]{ int.class }, Integer.valueOf(-1));
+                int eiOffApps = 0;
+                for (int i = 0; i < f.menu.getChildrenSize(); i++) {
+                    MenuItemController row = (MenuItemController) f.menu.getChild(i);
+                    de.audi.tghu.hmi.evo.IPresetPopupData ppd = row.getPresetPopupData();
+                    if (ppd != null && ppd.getPreset() != null
+                            && ppd.getPreset().getExecutionType()
+                                == com.luka.carplay.applinks.CarPlayPresetHandler.EXECUTION_TYPE_CARPLAY) {
+                        eiOffApps++;
+                        check(row.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_FAV_EMPTY_ENHANCED_HINT,
+                            "cached app row hint must warn about Enhanced Integration when state=" + st);
+                    }
                 }
+                check(eiOffApps == 2, "cached apps must stay visible when state=" + st + " (got " + eiOffApps + ")");
             }
-            check(eiOffApps == 2, "cached apps must stay visible when state=0 (got " + eiOffApps + ")");
         } finally {
             activeField.set(null, prevActive);
         }

@@ -1146,6 +1146,25 @@ public final class CarPlayStartModeGateTest {
             ConsoleKeyCarPlay.openUrl("app:com.spotify.client", null);
             check(h.sentUi.isEmpty() && h.sentUi2.size() == 1 && "app:com.spotify.client".equals(h.sentUi2.get(0)),
                 "on-screen app:<bundle> sends requestUI2 directly: ui=" + h.sentUi + " ui2=" + h.sentUi2);
+
+            /* Reverse order: off-screen openUrl("app:...") during STARTING -> queued UI(0) captures
+             * its seq -> SCREEN=DEVICE hand-over consumes and dispatches app:... -> activate()
+             * flushes gate and skips redundant UI(0) via PENDING_URL_CONSUMED. */
+            h.sentUi.clear(); h.sentUi2.clear();
+            setConn(dev, TMDevice.ConnectionState.ACTIVATING);
+            h.serviceStartedProp.accept(Boolean.FALSE);
+            h.ctrl.startService(new IDSIAppState[0], new IDSIResource[]{dsiRes(2, 1, 1, 2, 1, 1, 0)});
+            ConsoleKeyCarPlay.openUrl("app:com.apple.MobileSMS", null);
+            check(h.sentUi.size() == 1 && h.sentUi.get(0).intValue() == 1 && h.sentUi2.isEmpty(),
+                "reverse-order off-screen app: sends UI(1): ui=" + h.sentUi + " ui2=" + h.sentUi2);
+            h.ctrl.requestUI(0);
+            h.listener.updateMode(new org.dsi.ifc.carplay.Resource[]{ new org.dsi.ifc.carplay.Resource(2, 2) },
+                new org.dsi.ifc.carplay.AppState[0], 1);
+            check(h.sentUi2.size() == 1 && "app:com.apple.MobileSMS".equals(h.sentUi2.get(0)),
+                "reverse-order hand-over dispatches app:com.apple.MobileSMS: " + h.sentUi2);
+            h.activate(dev);
+            check(h.sentUi.size() == 1 && h.sentUi.get(0).intValue() == 1,
+                "queued UI(0) skipped via PENDING_URL_CONSUMED after app: hand-over: " + h.sentUi);
         } finally {
             ConsoleKeyCarPlay.setUiRequester(null);
             ConsoleKeyCarPlay.setUrlRequester(null);

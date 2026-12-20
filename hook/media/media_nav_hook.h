@@ -28,9 +28,12 @@ const char *media_nav_resolve_url(const char *bundle_id);
 
 /* Resolve an iOS bundle ID (case-insensitive) to a verified CarPlay requestUI URL
  * that works without Enhanced Integration (DashBoard built-in scheme, custom URL
- * scheme, or AASA-verified Universal Link). Returns NULL when no verified non-EI
- * URL is known (never falls back to "nowplaying:"). */
-const char *media_nav_resolve_app_fallback_url(const char *bundle_id);
+ * scheme, or AASA-verified Universal Link). When allow_category_fallback is 0,
+ * category-ambiguous schemes (e.g. com.apple.Maps -> maps:) are omitted so a
+ * startup-race request before 0xAD01 cannot divert Apple Maps to another nav app.
+ * Returns NULL when no matching non-EI URL is known (never falls back to "nowplaying:"). */
+const char *media_nav_resolve_app_fallback_url(const char *bundle_id,
+                                               int allow_category_fallback);
 
 /* Extract PlaybackAppBundleID (Group 1, Attr 0x0010) from an incoming iAP2 0x5001
  * (NowPlayingUpdate) payload. Writes NUL-terminated string into out[out_cap].

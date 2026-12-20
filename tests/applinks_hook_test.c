@@ -357,7 +357,7 @@ static void test_end_to_end_caching(void) {
     ctx.auth_done = true;
     applinks_module_def.on_state(&ctx, HOOK_EVENT_AUTH_DONE, NULL);
     assert(g_injected_count >= 1 && g_injected_msgs[0] == IAP2_MSG_APPLINKS_START);
-    assert(applinks_get_state() == 0);
+    assert(applinks_get_state() == -1);
 
     /* Deliver 2-app AppLinksUpdate: Waze (missing -> fetch to /tmp) + Pinned (reused from persistdir). */
     uint8_t upd[512];
@@ -479,9 +479,20 @@ static void test_end_to_end_caching(void) {
 
     /* H2.13 + transient /tmp policy: disconnect clears sticky catalog AND purges /tmp icons
      * while leaving persistent saved-preset icons untouched. */
+    /* Explicit state=0 update reports 0 (distinct from -1 unknown), then disconnect resets to -1. */
+    {
+        uint8_t st0 = 0;
+        uint8_t upd0[16];
+        size_t u0len = iap2_build_tlv(upd0, sizeof(upd0), 0, &st0, 1);
+        iap2_frame_t f0 = { .msgid = IAP2_MSG_APPLINKS_UPDATE, .payload = upd0, .payload_len = u0len };
+        ctx.direction = MSG_DIR_INCOMING;
+        applinks_module_def.on_message(&ctx, &f0);
+        assert(applinks_get_state() == 0);
+    }
+
     int cat_before_disc = g_catalog_frame_count;
     applinks_module_def.on_state(&ctx, HOOK_EVENT_DISCONNECT, NULL);
-    assert(applinks_get_state() == 0);
+    assert(applinks_get_state() == -1);
     assert(wait_for_int_at_least(&g_catalog_frame_count, cat_before_disc + 1));
     assert(strstr(g_last_catalog, "state=0") != NULL);
 
