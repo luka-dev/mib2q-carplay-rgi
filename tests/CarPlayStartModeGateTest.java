@@ -1103,6 +1103,56 @@ public final class CarPlayStartModeGateTest {
         check(h.sentUi2.isEmpty() && h.sentUi.size() == 1 && h.sentUi.get(0).intValue() == 0,
             "parked HOME sentinel falls through to UI(0)");
 
+        /* Parked app:<bundle> must ALSO fall through to UI(0) (never black-screen if iOS drops app:),
+         * then dispatch requestUI2("app:...") on screen hand-over; and off-screen urlRequester.open("app:...")
+         * must issue requestUI(1) first rather than requestUI2("app:...") directly. */
+        h.sentUi.clear(); h.sentUi2.clear();
+        setConn(dev, TMDevice.ConnectionState.ACTIVATING);
+        h.serviceStartedProp.accept(Boolean.FALSE);
+        h.ctrl.startService(new IDSIAppState[0], new IDSIResource[]{dsiRes(2, 1, 1, 2, 1, 1, 0)});
+        h.setPendingTelUrl("app:com.apple.MobileSMS", System.currentTimeMillis());
+        h.ctrl.requestUI(0);
+        h.activate(dev);
+        check(h.sentUi2.isEmpty() && h.sentUi.size() == 1 && h.sentUi.get(0).intValue() == 0,
+            "parked app:<bundle> falls through to UI(0) instead of suppressing screen takeover");
+        h.listener.updateMode(new org.dsi.ifc.carplay.Resource[]{ new org.dsi.ifc.carplay.Resource(2, 2) },
+            new org.dsi.ifc.carplay.AppState[0], 1);
+        check(h.sentUi2.size() == 1 && "app:com.apple.MobileSMS".equals(h.sentUi2.get(0)),
+            "parked app:<bundle> dispatches on DEVICE screen hand-over: " + h.sentUi2);
+
+        try {
+            Field kf = CarplayDSILifecycleController.class.getDeclaredField("keyEventController");
+            kf.setAccessible(true);
+            Object keyCtrl = kf.get(h.lc);
+            Method install = keyCtrl.getClass().getDeclaredMethod("installTouchpadSink");
+            install.setAccessible(true);
+            install.invoke(keyCtrl);
+
+            /* Off-screen app:<bundle>: requestUI(1) first, then requestUI2 on hand-over;
+             * queued UI(0) captured with that seq is skipped once hand-over consumed it. */
+            h.sentUi.clear(); h.sentUi2.clear();
+            h.listener.updateMode(new org.dsi.ifc.carplay.Resource[]{ new org.dsi.ifc.carplay.Resource(2, 1) },
+                new org.dsi.ifc.carplay.AppState[0], 1);
+            ConsoleKeyCarPlay.openUrl("app:net.whatsapp.WhatsApp", null);
+            check(h.sentUi.size() == 1 && h.sentUi.get(0).intValue() == 1 && h.sentUi2.isEmpty(),
+                "off-screen app:<bundle> sends requestUI(1) first: ui=" + h.sentUi + " ui2=" + h.sentUi2);
+            h.listener.updateMode(new org.dsi.ifc.carplay.Resource[]{ new org.dsi.ifc.carplay.Resource(2, 2) },
+                new org.dsi.ifc.carplay.AppState[0], 1);
+            check(h.sentUi2.size() == 1 && "app:net.whatsapp.WhatsApp".equals(h.sentUi2.get(0)),
+                "hand-over dispatches app:<bundle>: " + h.sentUi2);
+
+            /* On-screen app:<bundle>: sends requestUI2 directly without extra requestUI(1). */
+            h.sentUi.clear(); h.sentUi2.clear();
+            ConsoleKeyCarPlay.openUrl("app:com.spotify.client", null);
+            check(h.sentUi.isEmpty() && h.sentUi2.size() == 1 && "app:com.spotify.client".equals(h.sentUi2.get(0)),
+                "on-screen app:<bundle> sends requestUI2 directly: ui=" + h.sentUi + " ui2=" + h.sentUi2);
+        } finally {
+            ConsoleKeyCarPlay.setUiRequester(null);
+            ConsoleKeyCarPlay.setUrlRequester(null);
+            ConsoleKeyCarPlay.setScreenChecker(null);
+            ConsoleKeyCarPlay.setScreenResetter(null);
+        }
+
         /* 8. Surviving MU call screen hold cancels pending UI(0) even when TMState.screenRestricted is false. */
         h.sentUi.clear(); h.sentModes.clear();
         setConn(dev, TMDevice.ConnectionState.ACTIVATING);

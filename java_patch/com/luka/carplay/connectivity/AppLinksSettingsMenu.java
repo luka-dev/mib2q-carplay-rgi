@@ -379,9 +379,14 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
             ? phone.apps : new AppLinksManager.AppEntry[0];
 
         boolean active = CarPlayApp.isActive();
+        int catalogState = mgr.getLastCatalogState();
+        boolean enhancedDisabled = active && (catalogState == 0 || catalogState == 1);
+        int refreshHintId = enhancedDisabled
+            ? CarPlaySettingsUi.TEXT_FAV_EMPTY_ENHANCED_HINT
+            : CarPlaySettingsUi.TEXT_FAV_REFRESH_HINT;
         MenuItemController refreshItem = createActionItem(
             CarPlaySettingsUi.TEXT_FAV_REFRESH,
-            CarPlaySettingsUi.TEXT_FAV_REFRESH_HINT,
+            refreshHintId,
             CarPlaySettingsUi.TEXT_FAV_REFRESH_DISABLED_HINT,
             null,
             new Runnable() {
@@ -420,6 +425,9 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
 
             CarPlayPresetHandler.setPickerEntries(apps);
 
+            int appHintId = enhancedDisabled
+                ? CarPlaySettingsUi.TEXT_FAV_EMPTY_ENHANCED_HINT
+                : CarPlaySettingsUi.TEXT_FAV_HOLD_HINT;
             int firstAppId = -1;
             for (int i = 0; i < apps.length; i++) {
                 final AppLinksManager.AppEntry app = apps[i];
@@ -430,23 +438,20 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
                 int rowId = INTERNAL_ID_APP_BASE + i;
                 if (firstAppId < 0) firstAppId = rowId;
                 menu.addWithPosition(createAppPresetItem(
-                    label, CarPlaySettingsUi.TEXT_FAV_HOLD_HINT, iconPath, i, apps, rowId
+                    label, appHintId, iconPath, i, apps, rowId
                 ), pos++);
             }
-            if (firstAppId >= 0) {
+            if (firstAppId >= 0 && !enhancedDisabled) {
                 defaultFocusId = firstAppId;
             }
         } else {
             int disabledHintId;
             if (!active) {
                 disabledHintId = CarPlaySettingsUi.TEXT_FAV_EMPTY_DISCONNECTED_HINT;
+            } else if (enhancedDisabled) {
+                disabledHintId = CarPlaySettingsUi.TEXT_FAV_EMPTY_ENHANCED_HINT;
             } else {
-                int st = mgr.getLastCatalogState();
-                if (st == 0 || st == 1) {
-                    disabledHintId = CarPlaySettingsUi.TEXT_FAV_EMPTY_ENHANCED_HINT;
-                } else {
-                    disabledHintId = CarPlaySettingsUi.TEXT_FAV_EMPTY_REFRESH_HINT;
-                }
+                disabledHintId = CarPlaySettingsUi.TEXT_FAV_EMPTY_REFRESH_HINT;
             }
             MenuItemController emptyRow = createActionItem(
                 CarPlaySettingsUi.TEXT_FAV_EMPTY,

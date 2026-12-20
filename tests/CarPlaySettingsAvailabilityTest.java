@@ -404,6 +404,35 @@ public final class CarPlaySettingsAvailabilityTest {
         check(f.menu.getChildrenSize() == beforeCount,
             "OK press on app row must not replace menu with a slot submenu");
 
+        /* When CarPlay is active and Enhanced Integration is disabled (state=0) while cached apps
+         * remain visible, both Refresh and cached app rows must show TEXT_FAV_EMPTY_ENHANCED_HINT. */
+        Field activeField = field(com.luka.carplay.core.CarPlayApp.class, "active");
+        Object prevActive = activeField.get(null);
+        activeField.set(null, Boolean.TRUE);
+        try {
+            byte[] eiOff = "state:i:0\ngen:i:8\nn:i:0\n".getBytes("UTF-8");
+            mgr.onFrame(com.luka.carplay.bus.CarplayBus.EVT_APPLINKS_CATALOG, 0, eiOff, eiOff.length);
+            invoke(nav, "openPickAppPage", new Class[]{ int.class }, Integer.valueOf(-1));
+            MenuItemController refreshRowEiOff = (MenuItemController) f.menu.getChild(0);
+            check(refreshRowEiOff.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_FAV_EMPTY_ENHANCED_HINT,
+                "row 0 hint must warn about Enhanced Integration when state=0 with cached apps");
+            int eiOffApps = 0;
+            for (int i = 0; i < f.menu.getChildrenSize(); i++) {
+                MenuItemController row = (MenuItemController) f.menu.getChild(i);
+                de.audi.tghu.hmi.evo.IPresetPopupData ppd = row.getPresetPopupData();
+                if (ppd != null && ppd.getPreset() != null
+                        && ppd.getPreset().getExecutionType()
+                            == com.luka.carplay.applinks.CarPlayPresetHandler.EXECUTION_TYPE_CARPLAY) {
+                    eiOffApps++;
+                    check(row.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_FAV_EMPTY_ENHANCED_HINT,
+                        "cached app row hint must warn about Enhanced Integration when state=0");
+                }
+            }
+            check(eiOffApps == 2, "cached apps must stay visible when state=0 (got " + eiOffApps + ")");
+        } finally {
+            activeField.set(null, prevActive);
+        }
+
         /* Back once -> restores PAGE_MAIN with original breadcrumb & intact bindings. */
         check(Boolean.TRUE.equals(invoke(nav, "handleBack", new Class[0])), "Back to PAGE_MAIN");
         check(crumbLbl.getTextIds()[0] == 2500907, "original Options breadcrumb must be restored");

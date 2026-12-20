@@ -80,4 +80,8 @@ void applinks_hash_to_hex(const uint8_t* hash, size_t len, char* out, size_t out
 void applinks_set_cache_dir(const char* dir);
 void applinks_set_persist_dir(const char* dir);
 
+/* Thread-safe accessor for current iAP2 AppLinks catalog state
+ * (0 = unknown/disabled, 1 = unavailable, 2 = available). */
+uint8_t applinks_get_state(void);
+
 #endif /* APPLINKS_HOOK_H */

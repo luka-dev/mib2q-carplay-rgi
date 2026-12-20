@@ -357,6 +357,7 @@ static void test_end_to_end_caching(void) {
     ctx.auth_done = true;
     applinks_module_def.on_state(&ctx, HOOK_EVENT_AUTH_DONE, NULL);
     assert(g_injected_count >= 1 && g_injected_msgs[0] == IAP2_MSG_APPLINKS_START);
+    assert(applinks_get_state() == 0);
 
     /* Deliver 2-app AppLinksUpdate: Waze (missing -> fetch to /tmp) + Pinned (reused from persistdir). */
     uint8_t upd[512];
@@ -371,6 +372,7 @@ static void test_end_to_end_caching(void) {
     ctx.direction = MSG_DIR_INCOMING;
     iap2_frame_t f = { .msgid = IAP2_MSG_APPLINKS_UPDATE, .payload = upd, .payload_len = uoff };
     applinks_module_def.on_message(&ctx, &f);
+    assert(applinks_get_state() == 2);
     assert(wait_for_int_at_least(&g_catalog_frame_count, 1));
     assert(strstr(g_last_catalog, "com.waze.iphone||Waze") != NULL);
     assert(strstr(g_last_catalog, p_pinned_png) != NULL);
@@ -479,6 +481,7 @@ static void test_end_to_end_caching(void) {
      * while leaving persistent saved-preset icons untouched. */
     int cat_before_disc = g_catalog_frame_count;
     applinks_module_def.on_state(&ctx, HOOK_EVENT_DISCONNECT, NULL);
+    assert(applinks_get_state() == 0);
     assert(wait_for_int_at_least(&g_catalog_frame_count, cat_before_disc + 1));
     assert(strstr(g_last_catalog, "state=0") != NULL);
 

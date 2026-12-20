@@ -8,14 +8,18 @@
  * active session and rewrite ConsoleKeyCarPlay's "media:" sentinel inside
  * AirPlayReceiverSessionRequestUI before stock libairplay sends it to iOS.
  *
- * CFLite ABI note: we use only CFStringCreateWithCString (3 args), CFEqual
- * (2 args, Boolean/uint8_t return), and CFRelease (1 arg) — matching both
- * QNX stock CFLite and standard CoreFoundation without copying via CFStringGetCString.
+ * CFLite ABI note: we use CFStringCreateWithCString (3 args), CFEqual
+ * (2 args, Boolean/uint8_t return), CFStringGetCString (4 args, Boolean/uint8_t
+ * return — proven in altscreen_hook, audio_hook, iap_channel, wireless/media),
+ * and CFRelease (1 arg).
  *
  * Copyright (c) 2026 LuKa (@LuKa_dev)
  */
 
 #include "media_nav_hook.h"
+#ifndef MEDIA_NAV_HOOK_TESTING
+#include "../applinks/applinks_hook.h"
+#endif
 
 #include <pthread.h>
 #include <string.h>
@@ -138,6 +142,19 @@ static const media_nav_entry_t k_media_nav_table[] = {
 static const size_t k_media_nav_table_count =
     sizeof(k_media_nav_table) / sizeof(k_media_nav_table[0]);
 
+/* Verified non-audio CarPlay bundle ID -> requestUI URL mappings (iOS DashBoard
+ * built-in schemes and IPA-verified custom URL schemes that work when Enhanced
+ * Integration is disabled / 0xAD01 state != 2). */
+static const media_nav_entry_t k_app_fallback_table[] = {
+    { "com.apple.Maps",                         "maps:" },
+    { "com.apple.mobilephone",                  "mobilephone:" },
+    { "com.apple.MobileSMS",                    "messages:" },
+    { "com.waze.iphone",                        "waze:" },
+};
+
+static const size_t k_app_fallback_table_count =
+    sizeof(k_app_fallback_table) / sizeof(k_app_fallback_table[0]);
+
 static pthread_mutex_t g_media_nav_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_active_bundle_id[MEDIA_NAV_BUNDLE_MAX];
 
@@ -165,6 +182,22 @@ const char *media_nav_resolve_url(const char *bundle_id) {
         }
     }
     return MEDIA_NAV_FALLBACK_URL;
+}
+
+const char *media_nav_resolve_app_fallback_url(const char *bundle_id) {
+    size_t i;
+    if (!bundle_id || !bundle_id[0]) return NULL;
+    for (i = 0; i < k_app_fallback_table_count; i++) {
+        if (ascii_eq_ci(bundle_id, k_app_fallback_table[i].bundle_id)) {
+            return k_app_fallback_table[i].url;
+        }
+    }
+    for (i = 0; i < k_media_nav_table_count; i++) {
+        if (ascii_eq_ci(bundle_id, k_media_nav_table[i].bundle_id)) {
+            return k_media_nav_table[i].url;
+        }
+    }
+    return NULL;
 }
 
 int media_nav_extract_bundle_id(const uint8_t *payload, size_t payload_len,
@@ -259,18 +292,22 @@ static void media_nav_on_teardown(void *session, void *request, int reason) {
 typedef int (*media_nav_request_ui_fn)(void *, const void *, void *, void *);
 typedef void *(*media_nav_cf_str_fn)(void *, const char *, unsigned int);
 typedef uint8_t (*media_nav_cf_equal_fn)(const void *, const void *);
+typedef uint8_t (*media_nav_cf_get_cstr_fn)(const void *, char *, int, uint32_t);
 typedef void (*media_nav_cf_release_fn)(const void *);
 
 static int media_nav_dispatch_request_ui(
     media_nav_request_ui_fn real_fn,
     media_nav_cf_str_fn cf_str,
     media_nav_cf_equal_fn cf_equal,
+    media_nav_cf_get_cstr_fn cf_get_cstr,
     media_nav_cf_release_fn cf_release,
+    uint8_t applinks_state,
     void *session, const void *inURL, void *inCompletion, void *inContext)
 {
     void *sentinel;
     int is_media;
     char bundle[MEDIA_NAV_BUNDLE_MAX];
+    char url_buf[MEDIA_NAV_BUNDLE_MAX + 8];
     const char *target;
     void *rewritten;
     int rc;
@@ -286,21 +323,50 @@ static int media_nav_dispatch_request_ui(
     }
     is_media = cf_equal(inURL, sentinel);
     cf_release(sentinel);
-    if (!is_media) {
-        return real_fn(session, inURL, inCompletion, inContext);
+    if (is_media) {
+        media_nav_get_bundle_id(bundle, sizeof(bundle));
+        target = media_nav_resolve_url(bundle);
+        rewritten = cf_str(NULL, target, MEDIA_NAV_CFENC_UTF8);
+        if (!rewritten) {
+            LOG_WARN(LOG_MODULE, "CFStringCreateWithCString failed for '%s'", target);
+            return real_fn(session, inURL, inCompletion, inContext);
+        }
+        LOG_INFO(LOG_MODULE, "requestUI media: bundle='%s' -> '%s'", bundle, target);
+        rc = real_fn(session, rewritten, inCompletion, inContext);
+        cf_release(rewritten);
+        return rc;
     }
 
-    media_nav_get_bundle_id(bundle, sizeof(bundle));
-    target = media_nav_resolve_url(bundle);
-    rewritten = cf_str(NULL, target, MEDIA_NAV_CFENC_UTF8);
-    if (!rewritten) {
-        LOG_WARN(LOG_MODULE, "CFStringCreateWithCString failed for '%s'", target);
-        return real_fn(session, inURL, inCompletion, inContext);
+    /* When Enhanced Integration is not active (0xAD01 state != 2), iOS DashBoard
+     * silently drops "app:<bundleID>" requests.  Rewrite known bundles to their
+     * verified non-EI URL scheme / Universal Link so favorite presets still open. */
+    if (cf_get_cstr && cf_get_cstr(inURL, url_buf, (int)sizeof(url_buf), MEDIA_NAV_CFENC_UTF8)) {
+        url_buf[sizeof(url_buf) - 1] = '\0';
+        if (strncmp(url_buf, "app:", 4) == 0 && url_buf[4] != '\0') {
+            const char *app_bundle = url_buf + 4;
+            if (applinks_state == 2u) {
+                LOG_INFO(LOG_MODULE, "requestUI app:%s (EI=2, pass-through)", app_bundle);
+                return real_fn(session, inURL, inCompletion, inContext);
+            }
+            target = media_nav_resolve_app_fallback_url(app_bundle);
+            if (target) {
+                rewritten = cf_str(NULL, target, MEDIA_NAV_CFENC_UTF8);
+                if (!rewritten) {
+                    LOG_WARN(LOG_MODULE, "CFStringCreateWithCString failed for '%s'", target);
+                    return real_fn(session, inURL, inCompletion, inContext);
+                }
+                LOG_INFO(LOG_MODULE, "requestUI app:%s -> '%s' (EI state=%u fallback)",
+                         app_bundle, target, (unsigned)applinks_state);
+                rc = real_fn(session, rewritten, inCompletion, inContext);
+                cf_release(rewritten);
+                return rc;
+            }
+            LOG_WARN(LOG_MODULE, "requestUI app:%s with EI state=%u (no non-EI fallback; iOS may drop)",
+                     app_bundle, (unsigned)applinks_state);
+        }
     }
-    LOG_INFO(LOG_MODULE, "requestUI media: bundle='%s' -> '%s'", bundle, target);
-    rc = real_fn(session, rewritten, inCompletion, inContext);
-    cf_release(rewritten);
-    return rc;
+
+    return real_fn(session, inURL, inCompletion, inContext);
 }
 
 #ifdef MEDIA_NAV_HOOK_TESTING
@@ -312,7 +378,21 @@ int media_nav_test_dispatch(
     void *session, const void *inURL, void *inCompletion, void *inContext)
 {
     return media_nav_dispatch_request_ui(
-        real_fn, cf_str, cf_equal, cf_release,
+        real_fn, cf_str, cf_equal, NULL, cf_release, 0u,
+        session, inURL, inCompletion, inContext);
+}
+
+int media_nav_test_dispatch_ex(
+    int (*real_fn)(void *, const void *, void *, void *),
+    void *(*cf_str)(void *, const char *, unsigned int),
+    uint8_t (*cf_equal)(const void *, const void *),
+    uint8_t (*cf_get_cstr)(const void *, char *, int, uint32_t),
+    void (*cf_release)(const void *),
+    uint8_t applinks_state,
+    void *session, const void *inURL, void *inCompletion, void *inContext)
+{
+    return media_nav_dispatch_request_ui(
+        real_fn, cf_str, cf_equal, cf_get_cstr, cf_release, applinks_state,
         session, inURL, inCompletion, inContext);
 }
 
@@ -326,6 +406,7 @@ HOOK_EXPORT int AirPlayReceiverSessionRequestUI(void *session, const void *inURL
     static media_nav_request_ui_fn real_fn;
     static media_nav_cf_str_fn cf_str;
     static media_nav_cf_equal_fn cf_equal;
+    static media_nav_cf_get_cstr_fn cf_get_cstr;
     static media_nav_cf_release_fn cf_release;
 
     hook_framework_init();
@@ -341,10 +422,11 @@ HOOK_EXPORT int AirPlayReceiverSessionRequestUI(void *session, const void *inURL
     }
     if (!cf_str) cf_str = (media_nav_cf_str_fn)dlsym(RTLD_DEFAULT, "CFStringCreateWithCString");
     if (!cf_equal) cf_equal = (media_nav_cf_equal_fn)dlsym(RTLD_DEFAULT, "CFEqual");
+    if (!cf_get_cstr) cf_get_cstr = (media_nav_cf_get_cstr_fn)dlsym(RTLD_DEFAULT, "CFStringGetCString");
     if (!cf_release) cf_release = (media_nav_cf_release_fn)dlsym(RTLD_DEFAULT, "CFRelease");
 
     return media_nav_dispatch_request_ui(
-        real_fn, cf_str, cf_equal, cf_release,
+        real_fn, cf_str, cf_equal, cf_get_cstr, cf_release, applinks_get_state(),
         session, inURL, inCompletion, inContext);
 }
 #endif

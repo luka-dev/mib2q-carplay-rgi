@@ -758,8 +758,10 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                  * dispatched on screen hand-over; avoid emitting a redundant generic UI(0). */
                 return;
             }
-            /* A parked Home is a HID button, sent once CarPlay owns the screen. */
-            if (pendingUrl != null && !ConsoleKeyCarPlay.URL_HOME.equals(pendingUrl)) {
+            /* A parked Home or app:<bundle> is dispatched on screen hand-over (trackScreenOwner);
+             * never replace requestUI(0) with it while off-screen, otherwise an iOS drop of
+             * app:<bundle> (e.g. Enhanced Integration disabled) leaves the CarPlay widget black. */
+            if (pendingUrl != null && !DSICarplayListenerImpl.isDeferredScreenHandoverUrl(pendingUrl)) {
                 this.this$0.dsiCarplaySafe.requestUI2(pendingUrl);
                 return;
             }
@@ -1222,6 +1224,11 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         static final String PENDING_URL_CONSUMED = new String("CONSUMED");
+
+        static boolean isDeferredScreenHandoverUrl(String url) {
+            return ConsoleKeyCarPlay.URL_HOME.equals(url)
+                || (url != null && url.startsWith("app:"));
+        }
 
         String resolvePendingTelUrlForUiZero(long capturedUrlSeq, long nowMs) {
             synchronized (this.pendingUrlLock) {
@@ -1920,6 +1927,14 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                             } else {
                                 outer.dsiCarplaySafe.requestUI(1);
                             }
+                            return;
+                        }
+                        if (!owned && DSICarplayListenerImpl.isDeferredScreenHandoverUrl(url)) {
+                            /* app:<bundle> may be silently ignored by iOS when Enhanced Integration
+                             * is off; request CarPlay screen ownership unconditionally first
+                             * (requestUI(1) does not touch manager+0x244) and let trackScreenOwner()
+                             * dispatch requestUI2(url) once DEVICE owns the screen. */
+                            outer.dsiCarplaySafe.requestUI(1);
                             return;
                         }
                         outer.dsiCarplaySafe.requestUI2(url);

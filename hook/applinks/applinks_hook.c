@@ -1630,6 +1630,7 @@ static void applinks_shutdown(void) {
     g_retry_start = false;
     g_pending_cat_dirty = false;
     g_purge_tmp_dirty = false;
+    memset(&g_catalog, 0, sizeof(g_catalog));
     discard_save_queue_locked();
     pub_gen = ++g_catalog_pub_gen;
     snprintf(tmp_dir, sizeof(tmp_dir), "%s", g_cache_dir);
@@ -1655,6 +1656,14 @@ static void applinks_shutdown(void) {
      * Clear sticky catalog and synchronously purge flat /tmp/carplay_icon_* files now. */
     publish_empty_catalog(0, pub_gen);
     purge_tmp_icons(tmp_dir);
+}
+
+uint8_t applinks_get_state(void) {
+    uint8_t st;
+    pthread_mutex_lock(&g_lock);
+    st = g_catalog.state;
+    pthread_mutex_unlock(&g_lock);
+    return st;
 }
 
 const hook_module_def_t applinks_module_def = {
