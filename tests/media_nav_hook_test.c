@@ -360,6 +360,7 @@ int main(void) {
     {
         fake_cfstr_t app_sms = { "app:com.apple.MobileSMS", 1 };
         fake_cfstr_t app_sms_slashes = { "app://com.apple.MobileSMS", 1 };
+        fake_cfstr_t app_sms_upper = { "APP://COM.APPLE.MOBILESMS", 1 };
         fake_cfstr_t app_maps = { "app:com.apple.Maps", 1 };
         fake_cfstr_t app_phone = { "app:com.apple.mobilephone", 1 };
         fake_cfstr_t app_waze = { "app:com.waze.iphone", 1 };
@@ -402,6 +403,10 @@ int main(void) {
         assert(media_nav_test_dispatch_ex(fake_real_request_ui, fake_cf_str, fake_cf_equal,
                                           fake_cf_get_cstr, fake_cf_release, 0,
                                           &dummy_session, &app_sms_slashes, NULL, NULL) == 42);
+        assert(strcmp(g_last_url, "messages:") == 0);
+        assert(media_nav_test_dispatch_ex(fake_real_request_ui, fake_cf_str, fake_cf_equal,
+                                          fake_cf_get_cstr, fake_cf_release, 0,
+                                          &dummy_session, &app_sms_upper, NULL, NULL) == 42);
         assert(strcmp(g_last_url, "messages:") == 0);
         assert(media_nav_test_dispatch_ex(fake_real_request_ui, fake_cf_str, fake_cf_equal,
                                           fake_cf_get_cstr, fake_cf_release, 1,

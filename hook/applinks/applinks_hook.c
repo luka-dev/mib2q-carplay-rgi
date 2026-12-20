@@ -626,7 +626,10 @@ bool applinks_parse_update(applinks_catalog_t* cat, const uint8_t* payload, size
         }
     }
 
-    if (!cat->state_known) cat->state = 2; /* allow entry-only chunks if state arrived earlier */
+    if (!cat->state_known && have_entries) {
+        cat->state = 2; /* allow entry-only chunks if state arrived earlier */
+        cat->state_known = true;
+    }
 
     if (have_total) {
         uint16_t capped = total <= APPLINKS_MAX_APPS ? total : APPLINKS_MAX_APPS;

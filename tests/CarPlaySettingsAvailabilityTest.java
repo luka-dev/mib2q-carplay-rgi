@@ -412,6 +412,12 @@ public final class CarPlaySettingsAvailabilityTest {
         Object prevActive = activeField.get(null);
         activeField.set(null, Boolean.TRUE);
         try {
+            /* With state=2 (EI enabled), default focus lands on the first app row (not Refresh). */
+            invoke(nav, "clearMenuItems", new Class[0]);
+            int defaultFocusEiOn = ((Integer) invoke(nav, "buildPickAppPage", new Class[0])).intValue();
+            check(defaultFocusEiOn == firstAppRow.getInternalID(),
+                "default focus must land on first app row when state=2 (got " + defaultFocusEiOn + ")");
+
             int[] disabledStates = new int[]{ 0, 1 };
             for (int si = 0; si < disabledStates.length; si++) {
                 int st = disabledStates[si];
@@ -421,10 +427,10 @@ public final class CarPlaySettingsAvailabilityTest {
                 MenuItemController refreshRowEiOff = (MenuItemController) f.menu.getChild(0);
                 check(refreshRowEiOff.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_FAV_EMPTY_ENHANCED_HINT,
                     "row 0 hint must warn about Enhanced Integration when state=" + st + " with cached apps");
+                invoke(nav, "clearMenuItems", new Class[0]);
                 int defaultFocus = ((Integer) invoke(nav, "buildPickAppPage", new Class[0])).intValue();
                 check(defaultFocus == refreshRowEiOff.getInternalID(),
                     "default focus must stay on Refresh when state=" + st + " (got " + defaultFocus + ")");
-                /* Restore clean menu state after direct buildPickAppPage probe. */
                 invoke(nav, "openPickAppPage", new Class[]{ int.class }, Integer.valueOf(-1));
                 int eiOffApps = 0;
                 for (int i = 0; i < f.menu.getChildrenSize(); i++) {

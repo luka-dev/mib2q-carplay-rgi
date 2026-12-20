@@ -504,6 +504,24 @@ static void test_end_to_end_caching(void) {
     assert(stat(p_other, &sb) == 0);      /* unrelated /tmp file untouched */
     assert(stat(p_pinned_png, &sb) == 0); /* persistent preset icon survives disconnect */
 
+    /* Empty 0xAD01 (neither state nor entries) must not mark state_known or mutate state. */
+    {
+        applinks_catalog_t tmp;
+        bool done = false;
+        memset(&tmp, 0, sizeof(tmp));
+        assert(!applinks_parse_update(&tmp, NULL, 0, &done));
+        assert(!tmp.state_known && tmp.state == 0);
+
+        /* Entry-only 0xAD01 (no state TLV, with entry) must mark state_known=true and state=2. */
+        uint8_t eo[256];
+        uint8_t cnt1[2] = { 0, 1 };
+        const uint8_t h1[4] = { 1, 2, 3, 4 };
+        size_t eolen = iap2_build_tlv(eo, sizeof(eo), 2, cnt1, 2);
+        eolen += add_app_entry(eo + eolen, sizeof(eo) - eolen, 1, "com.test.only", "Only", 1, h1, 4);
+        assert(applinks_parse_update(&tmp, eo, eolen, &done));
+        assert(done && tmp.state_known && tmp.state == 2);
+    }
+
     applinks_module_def.on_shutdown();
     snprintf(cmd, sizeof(cmd), "rm -rf %s %s", tmpdir, persistdir);
     assert(system(cmd) == 0);

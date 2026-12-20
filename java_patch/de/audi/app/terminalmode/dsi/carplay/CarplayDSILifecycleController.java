@@ -1227,7 +1227,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
 
         static boolean isDeferredScreenHandoverUrl(String url) {
             return ConsoleKeyCarPlay.URL_HOME.equals(url)
-                || (url != null && url.startsWith("app:"));
+                || (url != null && url.regionMatches(true, 0, "app:", 0, 4));
         }
 
         String resolvePendingTelUrlForUiZero(long capturedUrlSeq, long nowMs) {

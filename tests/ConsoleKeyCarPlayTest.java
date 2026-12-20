@@ -172,6 +172,21 @@ public final class ConsoleKeyCarPlayTest {
         check("PR".equals(stockLog) && "home:".equals(lastUrl), "MENU on CarPlay screen remaps to Home");
         ConsoleKeyCarPlay.setScreenChecker(null);
 
+        /* openUrl must sample isCarPlayOnScreen() BEFORE invoking urlRequester.open() so a fast
+         * synchronous SCREEN=DEVICE hand-over inside open() cannot suppress the MMI HMI switch. */
+        final StringBuffer order = new StringBuffer();
+        ConsoleKeyCarPlay.setScreenChecker(new ConsoleKeyCarPlay.ScreenChecker() {
+            public boolean isCarPlayOnScreen() { order.append("S"); return false; }
+        });
+        ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
+            public void open(String url) { order.append("U"); lastUrl = url; }
+        });
+        lastUrl = null;
+        check(ConsoleKeyCarPlay.openUrl("app:com.apple.MobileSMS", null), "openUrl returns true");
+        check("SU".equals(order.toString()) && "app:com.apple.MobileSMS".equals(lastUrl),
+            "openUrl must check screen ownership before urlRequester.open: " + order);
+        ConsoleKeyCarPlay.setScreenChecker(null);
+
         ConsoleKeyCarPlay.setUrlRequester(null);
         ConsoleKeyCarPlay.setUiRequester(null);
         System.out.println("ConsoleKeyCarPlay: actions, defaults, hold decision, button wrapper and hold timer");

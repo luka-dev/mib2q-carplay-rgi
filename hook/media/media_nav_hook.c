@@ -179,6 +179,18 @@ static int ascii_eq_ci(const char *a, const char *b) {
     return *a == '\0' && *b == '\0';
 }
 
+static int ascii_starts_with_ci(const char *s, const char *prefix) {
+    while (*prefix) {
+        unsigned char cs = (unsigned char)*s++;
+        unsigned char cp = (unsigned char)*prefix++;
+        if (!cs) return 0;
+        if (cs >= 'A' && cs <= 'Z') cs = (unsigned char)(cs + ('a' - 'A'));
+        if (cp >= 'A' && cp <= 'Z') cp = (unsigned char)(cp + ('a' - 'A'));
+        if (cs != cp) return 0;
+    }
+    return 1;
+}
+
 const char *media_nav_resolve_url(const char *bundle_id) {
     size_t i;
     if (!bundle_id || !bundle_id[0]) return MEDIA_NAV_FALLBACK_URL;
@@ -355,7 +367,7 @@ static int media_nav_dispatch_request_ui(
      * a pre-0xAD01 startup race when EI is actually enabled. */
     if (cf_get_cstr && cf_get_cstr(inURL, url_buf, (int)sizeof(url_buf), MEDIA_NAV_CFENC_UTF8)) {
         url_buf[sizeof(url_buf) - 1] = '\0';
-        if (strncmp(url_buf, "app:", 4) == 0) {
+        if (ascii_starts_with_ci(url_buf, "app:")) {
             const char *app_bundle = url_buf + 4;
             if (app_bundle[0] == '/' && app_bundle[1] == '/') {
                 app_bundle += 2;

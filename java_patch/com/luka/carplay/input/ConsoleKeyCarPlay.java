@@ -160,9 +160,12 @@ public final class ConsoleKeyCarPlay {
             Log.w(TAG, "openUrl(" + url + ") skipped: urlRequester is null");
             return false;
         }
-        u.open(url);
+        /* Capture screen ownership BEFORE u.open(url): a fast requestUI(1) / requestUI2
+         * response from dio_manager can flip screenOwnedByDevice to true before u.open()
+         * returns, which must not skip the MMI HMI switch to the CarPlay widget. */
         ScreenChecker sc = screenChecker;
         boolean onScreen = sc != null && sc.isCarPlayOnScreen();
+        u.open(url);
         if (!onScreen) {
             if (fw != null) {
                 CarPlayDisclaimerSkip.press(fw, "applinks preset");
