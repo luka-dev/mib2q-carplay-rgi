@@ -270,7 +270,7 @@ Choose a ZIP under **Assets** on the [release page](https://github.com/luka-dev/
 
 ### 1. Check compatibility
 
-Check your equipment and full software version under **Version information**. The installer recognises the Audi MHI2Q trains below.
+Check your equipment and full software version under **Version information**. The installer recognises the Audi MHI2Q trains below unless otherwise noted.
 
 | Feature | Required equipment & prerequisites |
 | --- | --- |
@@ -278,16 +278,16 @@ Check your equipment and full software version under **Version information**. Th
 | **Virtual Cockpit & HUD** | Compatible Audi Virtual Cockpit (the G24 cluster lacks the map layout). Windshield arrows also require a factory HUD. |
 | **5.1 / 5.1.2 & UpMix** | External B&O or Bose amplifier for `5.1` and stereo UpMix. Discrete `5.1.2` Dolby Atmos requires a supported B&O J525 with [custom firmware](#amp-512-upgrade). Built-in MMI amplifiers play in stereo. |
 
-| Region | Firmware trains recognised by the installer |
+| Region | Audi MHI2Q firmware trains |
 | --- | --- |
 | **US** — North America | `MHI2Q_US_AUG22_P5087`, `MHI2Q_US_AUG22_P5145` |
 | **ER** — Europe / RoW | `MHI2Q_ER_AUG22_P5092`, `MHI2Q_ER_AUG22_P5152` |
 | **JP** — Japan | `MHI2Q_JP_AUG22_P1017` |
-| **CN** — China | `MHI2Q_CN_AUG22_K1004`, `MHI2Q_CN_AUG22_P1301`, `MHI2Q_CN_AUG22_P1404` |
+| **CN** — China | `MHI2Q_CN_AUG22_K1004`, `MHI2Q_CN_AUG22_P1301`, `MHI2Q_CN_AUG22_P1404`<br>`MHI2Q_CN_AUG22_P1002` (MU1002) — [confirmed by a 2020 Audi Q5L owner](https://github.com/luka-dev/mib2q-carplay-rgi/issues/211). The installer still warns on the first run. |
 
 **China P1301.** The Java patch passed checks against the reconstructed MU1301 factory library. Wireless operation on this train still needs confirmation in a car.
 
-On an unlisted Audi MHI2Q train, the first run stops with a warning. A second run before rebooting proceeds at your own risk. Binary patches still verify their targets and skip mismatched components. The installer always requires a readable Audi MHI2Q firmware ID.
+On P1002 or an unlisted Audi MHI2Q train, the first run stops with a warning. A second run before rebooting proceeds at your own risk. Binary patches still verify their targets and skip mismatched components. The installer always requires a readable Audi MHI2Q firmware ID.
 
 ### 2. Optional preparation (before installing CarPlay)
 
