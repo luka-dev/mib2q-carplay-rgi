@@ -285,8 +285,6 @@ Check your equipment and full software version under **Version information**. Th
 | **JP** — Japan | `MHI2Q_JP_AUG22_P1017` |
 | **CN** — China | `MHI2Q_CN_AUG22_K1004`, `MHI2Q_CN_AUG22_P1002`, `MHI2Q_CN_AUG22_P1301`, `MHI2Q_CN_AUG22_P1404` |
 
-**China P1301.** The Java patch passed checks against the reconstructed MU1301 factory library. Wireless operation on this train still needs confirmation in a car.
-
 On an unlisted Audi MHI2Q train, the first run stops with a warning. A second run before rebooting proceeds at your own risk. Binary patches still verify their targets and skip mismatched components. The installer always requires a readable Audi MHI2Q firmware ID.
 
 ### 2. Optional preparation (before installing CarPlay)
