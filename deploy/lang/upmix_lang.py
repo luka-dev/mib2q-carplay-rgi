@@ -3909,6 +3909,39 @@ CM_TEXTS_EXTRA = {
     ],
 }
 
+# Card labels changed after the original 97-slot Connectivity release.
+CM_CARD_LEGACY_FIRST_SLOT = 1583
+CM_CARD_FIRST_SLOT = 1600
+CM_CARD_LEGACY_SLOTS = (1584, 1585, 1586, 1587, 1588, 1596)
+CM_CARD_LEGACY_TEXTS = {
+    "en": ("Show speed, average consumption and fuel at the bottom of the cluster map", "Average Fuel Consumption", "Long-term", "Short-term", "Additional Vehicle Data", "All Available"),
+    "de": ("Tempo, Durchschnittsverbrauch und Tankinhalt unten auf der Karte anzeigen", "Durchschnittsverbrauch", "Langzeit", "Kurzzeit", "Zus\u00e4tzliche Fahrzeugdaten", "Alle verf\u00fcgbaren"),
+    "ru": ("\u0421\u043a\u043e\u0440\u043e\u0441\u0442\u044c, \u0441\u0440\u0435\u0434\u043d\u0438\u0439 \u0440\u0430\u0441\u0445\u043e\u0434 \u0438 \u043e\u0441\u0442\u0430\u0442\u043e\u043a \u0442\u043e\u043f\u043b\u0438\u0432\u0430 \u0432\u043d\u0438\u0437\u0443 \u043a\u0430\u0440\u0442\u044b", "\u0421\u0440\u0435\u0434\u043d\u0438\u0439 \u0440\u0430\u0441\u0445\u043e\u0434 \u0442\u043e\u043f\u043b\u0438\u0432\u0430", "\u0414\u043e\u043b\u0433\u043e\u0441\u0440\u043e\u0447\u043d\u044b\u0439", "\u041a\u0440\u0430\u0442\u043a\u043e\u0441\u0440\u043e\u0447\u043d\u044b\u0439", "\u0414\u043e\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u0434\u0430\u043d\u043d\u044b\u0435 \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044f", "\u0412\u0441\u0435 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u044b\u0435"),
+    "uk": ("\u0428\u0432\u0438\u0434\u043a\u0456\u0441\u0442\u044c, \u0441\u0435\u0440\u0435\u0434\u043d\u044f \u0432\u0438\u0442\u0440\u0430\u0442\u0430 \u0439 \u0437\u0430\u043b\u0438\u0448\u043e\u043a \u043f\u0430\u043b\u044c\u043d\u043e\u0433\u043e \u0432\u043d\u0438\u0437\u0443 \u043a\u0430\u0440\u0442\u0438", "\u0421\u0435\u0440\u0435\u0434\u043d\u044f \u0432\u0438\u0442\u0440\u0430\u0442\u0430 \u043f\u0430\u043b\u044c\u043d\u043e\u0433\u043e", "\u0414\u043e\u0432\u0433\u043e\u0441\u0442\u0440\u043e\u043a\u043e\u0432\u0430", "\u041a\u043e\u0440\u043e\u0442\u043a\u043e\u0441\u0442\u0440\u043e\u043a\u043e\u0432\u0430", "\u0414\u043e\u0434\u0430\u0442\u043a\u043e\u0432\u0456 \u0434\u0430\u043d\u0456 \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0456\u043b\u044f", "\u0423\u0441\u0456 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u0456"),
+    "ar": ("\u0639\u0631\u0636 \u0627\u0644\u0633\u0631\u0639\u0629 \u0648\u0645\u062a\u0648\u0633\u0637 \u0627\u0644\u0627\u0633\u062a\u0647\u0644\u0627\u0643 \u0648\u0627\u0644\u0648\u0642\u0648\u062f \u0627\u0644\u0645\u062a\u0628\u0642\u064a \u0623\u0633\u0641\u0644 \u0627\u0644\u062e\u0631\u064a\u0637\u0629", "\u0645\u062a\u0648\u0633\u0637 \u0627\u0633\u062a\u0647\u0644\u0627\u0643 \u0627\u0644\u0648\u0642\u0648\u062f", "\u0637\u0648\u064a\u0644 \u0627\u0644\u0623\u0645\u062f", "\u0642\u0635\u064a\u0631 \u0627\u0644\u0623\u0645\u062f", "\u0628\u064a\u0627\u0646\u0627\u062a \u0625\u0636\u0627\u0641\u064a\u0629 \u0644\u0644\u0633\u064a\u0627\u0631\u0629", "\u0643\u0644 \u0627\u0644\u0628\u064a\u0627\u0646\u0627\u062a \u0627\u0644\u0645\u062a\u0648\u0641\u0631\u0629"),
+    "cs": ("Zobrazit rychlost, pr\u016fm\u011brnou spot\u0159ebu a palivo dole na map\u011b", "Pr\u016fm\u011brn\u00e1 spot\u0159eba paliva", "Dlouhodob\u00e1", "Kr\u00e1tkodob\u00e1", "Dal\u0161\u00ed \u00fadaje vozidla", "V\u0161e dostupn\u00e9"),
+    "da": ("Vis hastighed, gennemsnitsforbrug og br\u00e6ndstof nederst p\u00e5 kortet", "Gennemsnitligt br\u00e6ndstofforbrug", "Lang tid", "Kort tid", "Flere bildata", "Alle tilg\u00e6ngelige"),
+    "el": ("\u0395\u03bc\u03c6\u03ac\u03bd\u03b9\u03c3\u03b7 \u03c4\u03b1\u03c7\u03cd\u03c4\u03b7\u03c4\u03b1\u03c2, \u03bc\u03ad\u03c3\u03b7\u03c2 \u03ba\u03b1\u03c4\u03b1\u03bd\u03ac\u03bb\u03c9\u03c3\u03b7\u03c2 \u03ba\u03b1\u03b9 \u03ba\u03b1\u03c5\u03c3\u03af\u03bc\u03bf\u03c5 \u03c3\u03c4\u03bf \u03ba\u03ac\u03c4\u03c9 \u03bc\u03ad\u03c1\u03bf\u03c2 \u03c4\u03bf\u03c5 \u03c7\u03ac\u03c1\u03c4\u03b7", "\u039c\u03ad\u03c3\u03b7 \u03ba\u03b1\u03c4\u03b1\u03bd\u03ac\u03bb\u03c9\u03c3\u03b7 \u03ba\u03b1\u03c5\u03c3\u03af\u03bc\u03bf\u03c5", "\u039c\u03b1\u03ba\u03c1\u03bf\u03c7\u03c1\u03cc\u03bd\u03b9\u03b1", "\u0392\u03c1\u03b1\u03c7\u03c5\u03c7\u03c1\u03cc\u03bd\u03b9\u03b1", "\u03a0\u03c1\u03cc\u03c3\u03b8\u03b5\u03c4\u03b1 \u03c3\u03c4\u03bf\u03b9\u03c7\u03b5\u03af\u03b1 \u03bf\u03c7\u03ae\u03bc\u03b1\u03c4\u03bf\u03c2", "\u038c\u03bb\u03b1 \u03c4\u03b1 \u03b4\u03b9\u03b1\u03b8\u03ad\u03c3\u03b9\u03bc\u03b1"),
+    "es": ("Muestra la velocidad, el consumo medio y el combustible en la parte inferior del mapa", "Consumo medio de combustible", "A largo plazo", "A corto plazo", "Datos adicionales del veh\u00edculo", "Todos los disponibles"),
+    "fi": ("N\u00e4yt\u00e4 nopeus, keskikulutus ja polttoaine kartan alareunassa", "Keskim\u00e4\u00e4r\u00e4inen polttoaineenkulutus", "Pitk\u00e4aikainen", "Lyhytaikainen", "Ajoneuvon lis\u00e4tiedot", "Kaikki saatavilla olevat"),
+    "fr": ("Afficher la vitesse, la consommation moyenne et le carburant en bas de la carte", "Consommation moyenne", "Longue dur\u00e9e", "Courte dur\u00e9e", "Donn\u00e9es v\u00e9hicule suppl\u00e9mentaires", "Toutes les donn\u00e9es disponibles"),
+    "hu": ("Sebess\u00e9g, \u00e1tlagfogyaszt\u00e1s \u00e9s \u00fczemanyagszint megjelen\u00edt\u00e9se a t\u00e9rk\u00e9p alj\u00e1n", "\u00c1tlagos \u00fczemanyag-fogyaszt\u00e1s", "Hossz\u00fa t\u00e1v\u00fa", "R\u00f6vid t\u00e1v\u00fa", "Tov\u00e1bbi j\u00e1rm\u0171adatok", "Minden el\u00e9rhet\u0151 adat"),
+    "it": ("Mostra velocit\u00e0, consumo medio e carburante nella parte inferiore della mappa", "Consumo medio di carburante", "A lungo termine", "A breve termine", "Dati aggiuntivi del veicolo", "Tutti i dati disponibili"),
+    "ja": ("\u5730\u56f3\u306e\u4e0b\u90e8\u306b\u901f\u5ea6\u3001\u5e73\u5747\u71c3\u8cbb\u3001\u6b8b\u308a\u306e\u71c3\u6599\u3092\u8868\u793a", "\u5e73\u5747\u71c3\u8cbb", "\u9577\u671f", "\u77ed\u671f", "\u8ffd\u52a0\u306e\u8eca\u4e21\u60c5\u5831", "\u5229\u7528\u53ef\u80fd\u306a\u9805\u76ee\u3059\u3079\u3066"),
+    "ms": ("Paparkan kelajuan, penggunaan purata dan baki bahan api di bahagian bawah peta", "Purata penggunaan bahan api", "Jangka panjang", "Jangka pendek", "Data kenderaan tambahan", "Semua data tersedia"),
+    "nb": ("Vis hastighet, gjennomsnittsforbruk og drivstoff nederst p\u00e5 kartet", "Gjennomsnittlig drivstofforbruk", "Langtid", "Korttid", "Flere kj\u00f8ret\u00f8ydata", "Alle tilgjengelige"),
+    "nl": ("Toon snelheid, gemiddeld verbruik en brandstof onderaan de kaart", "Gemiddeld brandstofverbruik", "Lange termijn", "Korte termijn", "Extra voertuiggegevens", "Alle beschikbare"),
+    "pl": ("Poka\u017c pr\u0119dko\u015b\u0107, \u015brednie zu\u017cycie i paliwo u do\u0142u mapy", "\u015arednie zu\u017cycie paliwa", "D\u0142ugoterminowe", "Kr\u00f3tkoterminowe", "Dodatkowe dane pojazdu", "Wszystkie dost\u0119pne"),
+    "pt": ("Mostra a velocidade, o consumo m\u00e9dio e o combust\u00edvel na parte inferior do mapa", "Consumo m\u00e9dio de combust\u00edvel", "Longo prazo", "Curto prazo", "Dados adicionais do ve\u00edculo", "Todos os dados dispon\u00edveis"),
+    "sl": ("Prikaz hitrosti, povpre\u010dne porabe in goriva na dnu zemljevida", "Povpre\u010dna poraba goriva", "Dolgoro\u010dna", "Kratkoro\u010dna", "Dodatni podatki vozila", "Vsi razpolo\u017eljivi"),
+    "sv": ("Visa hastighet, snittf\u00f6rbrukning och br\u00e4nsle l\u00e4ngst ned p\u00e5 kartan", "Genomsnittlig br\u00e4nslef\u00f6rbrukning", "L\u00e5ngtid", "Korttid", "Ytterligare fordonsdata", "Alla tillg\u00e4ngliga"),
+    "tr": ("H\u0131z, ortalama t\u00fcketim ve kalan yak\u0131t\u0131 haritan\u0131n alt\u0131nda g\u00f6ster", "Ortalama yak\u0131t t\u00fcketimi", "Uzun vadeli", "K\u0131sa vadeli", "Ek ara\u00e7 verileri", "T\u00fcm kullan\u0131labilir veriler"),
+    "zh": ("\u5728\u4eea\u8868\u5730\u56fe\u5e95\u90e8\u663e\u793a\u8f66\u901f\u3001\u5e73\u5747\u6cb9\u8017\u548c\u5269\u4f59\u6cb9\u91cf", "\u5e73\u5747\u6cb9\u8017", "\u957f\u671f", "\u77ed\u671f", "\u9644\u52a0\u8f66\u8f86\u4fe1\u606f", "\u5168\u90e8\u53ef\u7528\u9879\u76ee"),
+    "zh_HK": ("\u5728\u5100\u9336\u5730\u5716\u5e95\u90e8\u986f\u793a\u8eca\u901f\u3001\u5e73\u5747\u6cb9\u8017\u548c\u5269\u9918\u6cb9\u91cf", "\u5e73\u5747\u6cb9\u8017", "\u9577\u671f", "\u77ed\u671f", "\u9644\u52a0\u8eca\u8f1b\u8cc7\u8a0a", "\u5168\u90e8\u53ef\u7528\u9805\u76ee"),
+    "ro": ("Afi\u0219eaz\u0103 viteza, consumul mediu \u0219i combustibilul \u00een partea de jos a h\u0103r\u021bii", "Consum mediu de combustibil", "Pe termen lung", "Pe termen scurt", "Date suplimentare ale vehiculului", "Toate datele disponibile"),
+}
+
+
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())
 SOUND_PROC_HEAD_LABELS = tuple(v[0] for v in SOUND_PROC_TEXTS.values())
 SOUND_PROC_OUR_TEXTS = set(t for vals in SOUND_PROC_TEXTS.values() for t in vals)
@@ -3930,10 +3963,163 @@ def texts(loc, strs):
     # slot 1009: unused spacer (""), slots 1010..1054: SoundProcessingMenu (1001010..1001054)
     return [LABEL, off] + list(levels) + list(surround) + [cm_texts(loc)[0], ""] + list(sound_proc)
 
+def _cm_old_card_texts(loc):
+    return list(_lang(CM_VEHICLE_CARD_TEXTS, loc)) + list(_lang(CM_VEHICLE_EXTRA_TEXTS, loc))
+
+# Connectivity slots 1613..1615: temporary left, right, or hidden.
+CM_VEHICLE_CARD_AVOID_HINTS = {
+    "en": ["Temporarily on the left to avoid the navigation cards", "Temporarily on the right to avoid the navigation cards", "Temporarily hidden to leave room for navigation"],
+    "de": ["Wegen der Navigationskarten vor\u00fcbergehend links", "Wegen der Navigationskarten vor\u00fcbergehend rechts", "Wegen der Navigationskarten vor\u00fcbergehend ausgeblendet"],
+    "ru": ["\u0412\u0440\u0435\u043c\u0435\u043d\u043d\u043e \u0441\u043b\u0435\u0432\u0430 \u0438\u0437-\u0437\u0430 \u043a\u0430\u0440\u0442\u043e\u0447\u0435\u043a \u043d\u0430\u0432\u0438\u0433\u0430\u0446\u0438\u0438", "\u0412\u0440\u0435\u043c\u0435\u043d\u043d\u043e \u0441\u043f\u0440\u0430\u0432\u0430 \u0438\u0437-\u0437\u0430 \u043a\u0430\u0440\u0442\u043e\u0447\u0435\u043a \u043d\u0430\u0432\u0438\u0433\u0430\u0446\u0438\u0438", "\u0412\u0440\u0435\u043c\u0435\u043d\u043d\u043e \u0441\u043a\u0440\u044b\u0442\u043e \u0434\u043b\u044f \u043d\u0430\u0432\u0438\u0433\u0430\u0446\u0438\u0438"],
+    "uk": ["\u0422\u0438\u043c\u0447\u0430\u0441\u043e\u0432\u043e \u043b\u0456\u0432\u043e\u0440\u0443\u0447 \u0447\u0435\u0440\u0435\u0437 \u043a\u0430\u0440\u0442\u043a\u0438 \u043d\u0430\u0432\u0456\u0433\u0430\u0446\u0456\u0457", "\u0422\u0438\u043c\u0447\u0430\u0441\u043e\u0432\u043e \u043f\u0440\u0430\u0432\u043e\u0440\u0443\u0447 \u0447\u0435\u0440\u0435\u0437 \u043a\u0430\u0440\u0442\u043a\u0438 \u043d\u0430\u0432\u0456\u0433\u0430\u0446\u0456\u0457", "\u0422\u0438\u043c\u0447\u0430\u0441\u043e\u0432\u043e \u043f\u0440\u0438\u0445\u043e\u0432\u0430\u043d\u043e \u0434\u043b\u044f \u043d\u0430\u0432\u0456\u0433\u0430\u0446\u0456\u0457"],
+    "ar": ["\u064a\u0638\u0647\u0631 \u0645\u0624\u0642\u062a\u064b\u0627 \u0639\u0644\u0649 \u0627\u0644\u064a\u0633\u0627\u0631 \u0644\u062a\u062c\u0646\u0628 \u0628\u0637\u0627\u0642\u0627\u062a \u0627\u0644\u0645\u0644\u0627\u062d\u0629", "\u064a\u0638\u0647\u0631 \u0645\u0624\u0642\u062a\u064b\u0627 \u0639\u0644\u0649 \u0627\u0644\u064a\u0645\u064a\u0646 \u0644\u062a\u062c\u0646\u0628 \u0628\u0637\u0627\u0642\u0627\u062a \u0627\u0644\u0645\u0644\u0627\u062d\u0629", "\u0645\u062e\u0641\u064a \u0645\u0624\u0642\u062a\u064b\u0627 \u0644\u0625\u0641\u0633\u0627\u062d \u0627\u0644\u0645\u062c\u0627\u0644 \u0644\u0644\u0645\u0644\u0627\u062d\u0629"],
+    "cs": ["Do\u010dasn\u011b vlevo kv\u016fli kart\u00e1m navigace", "Do\u010dasn\u011b vpravo kv\u016fli kart\u00e1m navigace", "Do\u010dasn\u011b skryto kv\u016fli navigaci"],
+    "da": ["Midlertidigt til venstre pga. navigationskortene", "Midlertidigt til h\u00f8jre pga. navigationskortene", "Midlertidigt skjult for at give plads til navigation"],
+    "el": ["\u03a0\u03c1\u03bf\u03c3\u03c9\u03c1\u03b9\u03bd\u03ac \u03b1\u03c1\u03b9\u03c3\u03c4\u03b5\u03c1\u03ac \u03bb\u03cc\u03b3\u03c9 \u03c4\u03c9\u03bd \u03ba\u03b1\u03c1\u03c4\u03ce\u03bd \u03c0\u03bb\u03bf\u03ae\u03b3\u03b7\u03c3\u03b7\u03c2", "\u03a0\u03c1\u03bf\u03c3\u03c9\u03c1\u03b9\u03bd\u03ac \u03b4\u03b5\u03be\u03b9\u03ac \u03bb\u03cc\u03b3\u03c9 \u03c4\u03c9\u03bd \u03ba\u03b1\u03c1\u03c4\u03ce\u03bd \u03c0\u03bb\u03bf\u03ae\u03b3\u03b7\u03c3\u03b7\u03c2", "\u03a0\u03c1\u03bf\u03c3\u03c9\u03c1\u03b9\u03bd\u03ac \u03ba\u03c1\u03c5\u03c6\u03cc \u03b3\u03b9\u03b1 \u03bd\u03b1 \u03c7\u03c9\u03c1\u03ad\u03c3\u03b5\u03b9 \u03b7 \u03c0\u03bb\u03bf\u03ae\u03b3\u03b7\u03c3\u03b7"],
+    "es": ["Temporalmente a la izquierda por las tarjetas de navegaci\u00f3n", "Temporalmente a la derecha por las tarjetas de navegaci\u00f3n", "Oculto temporalmente para dejar espacio a la navegaci\u00f3n"],
+    "fi": ["Tilap\u00e4isesti vasemmalla navigointikorttien vuoksi", "Tilap\u00e4isesti oikealla navigointikorttien vuoksi", "Tilap\u00e4isesti piilossa navigoinnin ajaksi"],
+    "fr": ["Temporairement \u00e0 gauche pour laisser la place au guidage", "Temporairement \u00e0 droite pour laisser la place au guidage", "Temporairement masqu\u00e9 pour laisser la place au guidage"],
+    "hu": ["A navig\u00e1ci\u00f3s k\u00e1rty\u00e1k miatt \u00e1tmenetileg balra", "A navig\u00e1ci\u00f3s k\u00e1rty\u00e1k miatt \u00e1tmenetileg jobbra", "A navig\u00e1ci\u00f3 miatt \u00e1tmenetileg elrejtve"],
+    "it": ["Temporaneamente a sinistra per le schede di navigazione", "Temporaneamente a destra per le schede di navigazione", "Temporaneamente nascosto per lasciare spazio alla navigazione"],
+    "ja": ["\u30ca\u30d3\u30ab\u30fc\u30c9\u3068\u91cd\u306a\u3089\u306a\u3044\u3088\u3046\u4e00\u6642\u7684\u306b\u5de6\u5074\u306b\u8868\u793a", "\u30ca\u30d3\u30ab\u30fc\u30c9\u3068\u91cd\u306a\u3089\u306a\u3044\u3088\u3046\u4e00\u6642\u7684\u306b\u53f3\u5074\u306b\u8868\u793a", "\u30ca\u30d3\u306e\u8868\u793a\u9818\u57df\u3092\u78ba\u4fdd\u3059\u308b\u305f\u3081\u4e00\u6642\u7684\u306b\u975e\u8868\u793a"],
+    "ms": ["Beralih sementara ke kiri untuk mengelakkan kad navigasi", "Beralih sementara ke kanan untuk mengelakkan kad navigasi", "Disembunyikan sementara untuk memberi ruang kepada navigasi"],
+    "nb": ["Midlertidig til venstre p\u00e5 grunn av navigasjonskortene", "Midlertidig til h\u00f8yre p\u00e5 grunn av navigasjonskortene", "Midlertidig skjult for \u00e5 gi plass til navigasjon"],
+    "nl": ["Tijdelijk links vanwege de navigatiekaarten", "Tijdelijk rechts vanwege de navigatiekaarten", "Tijdelijk verborgen om ruimte te maken voor navigatie"],
+    "pl": ["Tymczasowo po lewej przez karty nawigacji", "Tymczasowo po prawej przez karty nawigacji", "Tymczasowo ukryte, aby zrobi\u0107 miejsce na nawigacj\u0119"],
+    "pt": ["Temporariamente \u00e0 esquerda devido aos cart\u00f5es de navega\u00e7\u00e3o", "Temporariamente \u00e0 direita devido aos cart\u00f5es de navega\u00e7\u00e3o", "Temporariamente oculto para dar espa\u00e7o \u00e0 navega\u00e7\u00e3o"],
+    "ro": ["Temporar \u00een st\u00e2nga din cauza cardurilor de navigare", "Temporar \u00een dreapta din cauza cardurilor de navigare", "Ascuns temporar pentru a l\u0103sa loc navig\u0103rii"],
+    "sl": ["Zaradi kartic navigacije za\u010dasno levo", "Zaradi kartic navigacije za\u010dasno desno", "Za\u010dasno skrito zaradi navigacije"],
+    "sv": ["Tillf\u00e4lligt till v\u00e4nster p\u00e5 grund av navigeringskorten", "Tillf\u00e4lligt till h\u00f6ger p\u00e5 grund av navigeringskorten", "Tillf\u00e4lligt dolt f\u00f6r att ge plats \u00e5t navigeringen"],
+    "tr": ["Navigasyon kartlar\u0131 nedeniyle ge\u00e7ici olarak solda", "Navigasyon kartlar\u0131 nedeniyle ge\u00e7ici olarak sa\u011fda", "Navigasyona yer a\u00e7mak i\u00e7in ge\u00e7ici olarak gizlendi"],
+    "zh": ["\u907f\u8ba9\u5bfc\u822a\u5361\u7247\uff1a\u6682\u65f6\u663e\u793a\u5728\u5de6\u4fa7", "\u907f\u8ba9\u5bfc\u822a\u5361\u7247\uff1a\u6682\u65f6\u663e\u793a\u5728\u53f3\u4fa7", "\u907f\u8ba9\u5bfc\u822a\u5361\u7247\uff1a\u6682\u65f6\u9690\u85cf\u8f66\u8f86\u4fe1\u606f"],
+    "zh_HK": ["\u907f\u8b93\u5c0e\u822a\u5361\u7247\uff1a\u66ab\u6642\u986f\u793a\u5728\u5de6\u5074", "\u907f\u8b93\u5c0e\u822a\u5361\u7247\uff1a\u66ab\u6642\u986f\u793a\u5728\u53f3\u5074", "\u907f\u8b93\u5c0e\u822a\u5361\u7247\uff1a\u66ab\u6642\u96b1\u85cf\u8eca\u8f1b\u8cc7\u8a0a"],
+}
+
+# Connectivity slots 1616..1617: planned fullscreen avoidance.
+CM_VEHICLE_CARD_CONFLICT_HINTS = {
+    "en": ["Map card conflict. Moves left when navigation starts", "Map card conflict. Moves right when navigation starts"],
+    "de": ["Kartenkonflikt: bei Navistart nach links", "Kartenkonflikt: bei Navistart nach rechts"],
+    "ru": ["\u041a\u0430\u0440\u0442\u043e\u0447\u043a\u0438 \u0441\u043e\u0432\u043f\u0430\u0434\u0430\u044e\u0442: \u043f\u0440\u0438 \u0441\u0442\u0430\u0440\u0442\u0435 \u043d\u0430\u0432\u0438\u0433\u0430\u0446\u0438\u0438 \u0441\u0434\u0432\u0438\u0433 \u0432\u043b\u0435\u0432\u043e", "\u041a\u0430\u0440\u0442\u043e\u0447\u043a\u0438 \u0441\u043e\u0432\u043f\u0430\u0434\u0430\u044e\u0442: \u043f\u0440\u0438 \u0441\u0442\u0430\u0440\u0442\u0435 \u043d\u0430\u0432\u0438\u0433\u0430\u0446\u0438\u0438 \u0441\u0434\u0432\u0438\u0433 \u0432\u043f\u0440\u0430\u0432\u043e"],
+    "uk": ["\u041a\u0430\u0440\u0442\u043a\u0438 \u043d\u0430\u043a\u043b\u0430\u0434\u0430\u044e\u0442\u044c\u0441\u044f: \u043d\u0430 \u043f\u043e\u0447\u0430\u0442\u043a\u0443 \u043d\u0430\u0432\u0456\u0433\u0430\u0446\u0456\u0457 \u0437\u0441\u0443\u0432 \u043b\u0456\u0432\u043e\u0440\u0443\u0447", "\u041a\u0430\u0440\u0442\u043a\u0438 \u043d\u0430\u043a\u043b\u0430\u0434\u0430\u044e\u0442\u044c\u0441\u044f: \u043d\u0430 \u043f\u043e\u0447\u0430\u0442\u043a\u0443 \u043d\u0430\u0432\u0456\u0433\u0430\u0446\u0456\u0457 \u0437\u0441\u0443\u0432 \u043f\u0440\u0430\u0432\u043e\u0440\u0443\u0447"],
+    "ar": ["\u062a\u062f\u0627\u062e\u0644 \u0627\u0644\u0628\u0637\u0627\u0642\u0627\u062a: \u064a\u0646\u062a\u0642\u0644 \u0625\u0644\u0649 \u0627\u0644\u064a\u0633\u0627\u0631 \u0639\u0646\u062f \u0628\u062f\u0621 \u0627\u0644\u0645\u0644\u0627\u062d\u0629", "\u062a\u062f\u0627\u062e\u0644 \u0627\u0644\u0628\u0637\u0627\u0642\u0627\u062a: \u064a\u0646\u062a\u0642\u0644 \u0625\u0644\u0649 \u0627\u0644\u064a\u0645\u064a\u0646 \u0639\u0646\u062f \u0628\u062f\u0621 \u0627\u0644\u0645\u0644\u0627\u062d\u0629"],
+    "cs": ["P\u0159ekryv karet: po zah\u00e1jen\u00ed navigace posun doleva", "P\u0159ekryv karet: po zah\u00e1jen\u00ed navigace posun doprava"],
+    "da": ["Kort overlapper: flyttes til venstre ved navigationsstart", "Kort overlapper: flyttes til h\u00f8jre ved navigationsstart"],
+    "el": ["\u0395\u03c0\u03b9\u03ba\u03ac\u03bb\u03c5\u03c8\u03b7 \u03ba\u03b1\u03c1\u03c4\u03ce\u03bd: \u03b1\u03c1\u03b9\u03c3\u03c4\u03b5\u03c1\u03ac \u03bc\u03b5 \u03c4\u03b7\u03bd \u03ad\u03bd\u03b1\u03c1\u03be\u03b7 \u03c0\u03bb\u03bf\u03ae\u03b3\u03b7\u03c3\u03b7\u03c2", "\u0395\u03c0\u03b9\u03ba\u03ac\u03bb\u03c5\u03c8\u03b7 \u03ba\u03b1\u03c1\u03c4\u03ce\u03bd: \u03b4\u03b5\u03be\u03b9\u03ac \u03bc\u03b5 \u03c4\u03b7\u03bd \u03ad\u03bd\u03b1\u03c1\u03be\u03b7 \u03c0\u03bb\u03bf\u03ae\u03b3\u03b7\u03c3\u03b7\u03c2"],
+    "es": ["Tarjetas superpuestas: a la izquierda al iniciar la ruta", "Tarjetas superpuestas: a la derecha al iniciar la ruta"],
+    "fi": ["Kortit p\u00e4\u00e4llekk\u00e4in: navigoinnin alkaessa vasemmalle", "Kortit p\u00e4\u00e4llekk\u00e4in: navigoinnin alkaessa oikealle"],
+    "fr": ["Cartes superpos\u00e9es : \u00e0 gauche au d\u00e9but du guidage", "Cartes superpos\u00e9es : \u00e0 droite au d\u00e9but du guidage"],
+    "hu": ["A k\u00e1rty\u00e1k \u00e1tfednek: navig\u00e1ci\u00f3 ind\u00edt\u00e1sakor balra ker\u00fcl", "A k\u00e1rty\u00e1k \u00e1tfednek: navig\u00e1ci\u00f3 ind\u00edt\u00e1sakor jobbra ker\u00fcl"],
+    "it": ["Schede sovrapposte: a sinistra all\u2019avvio della navigazione", "Schede sovrapposte: a destra all\u2019avvio della navigazione"],
+    "ja": ["\u30ab\u30fc\u30c9\u304c\u91cd\u306a\u308b\u305f\u3081\u3001\u30ca\u30d3\u958b\u59cb\u6642\u306b\u5de6\u5074\u3078\u81ea\u52d5\u79fb\u52d5", "\u30ab\u30fc\u30c9\u304c\u91cd\u306a\u308b\u305f\u3081\u3001\u30ca\u30d3\u958b\u59cb\u6642\u306b\u53f3\u5074\u3078\u81ea\u52d5\u79fb\u52d5"],
+    "ms": ["Kad bertindih: beralih ke kiri apabila navigasi bermula", "Kad bertindih: beralih ke kanan apabila navigasi bermula"],
+    "nb": ["Kortene overlapper: flyttes til venstre ved navigasjonsstart", "Kortene overlapper: flyttes til h\u00f8yre ved navigasjonsstart"],
+    "nl": ["Kaarten overlappen: bij navigatiestart naar links", "Kaarten overlappen: bij navigatiestart naar rechts"],
+    "pl": ["Karty nachodz\u0105 na siebie: po starcie nawigacji w lewo", "Karty nachodz\u0105 na siebie: po starcie nawigacji w prawo"],
+    "pt": ["Cart\u00f5es sobrepostos: \u00e0 esquerda ao iniciar a navega\u00e7\u00e3o", "Cart\u00f5es sobrepostos: \u00e0 direita ao iniciar a navega\u00e7\u00e3o"],
+    "ro": ["Carduri suprapuse: spre st\u00e2nga la pornirea navig\u0103rii", "Carduri suprapuse: spre dreapta la pornirea navig\u0103rii"],
+    "sl": ["Kartici se prekrivata: ob za\u010detku navigacije v levo", "Kartici se prekrivata: ob za\u010detku navigacije v desno"],
+    "sv": ["Korten \u00f6verlappar: flyttas \u00e5t v\u00e4nster vid navigeringsstart", "Korten \u00f6verlappar: flyttas \u00e5t h\u00f6ger vid navigeringsstart"],
+    "tr": ["Kartlar \u00e7ak\u0131\u015f\u0131yor: navigasyon ba\u015flay\u0131nca sola ta\u015f\u0131n\u0131r", "Kartlar \u00e7ak\u0131\u015f\u0131yor: navigasyon ba\u015flay\u0131nca sa\u011fa ta\u015f\u0131n\u0131r"],
+    "zh": ["\u5bfc\u822a\u5361\u7247\u4f4d\u7f6e\u51b2\u7a81\uff0c\u542f\u52a8\u5bfc\u822a\u65f6\u81ea\u52a8\u79fb\u5230\u5de6\u4fa7", "\u5bfc\u822a\u5361\u7247\u4f4d\u7f6e\u51b2\u7a81\uff0c\u542f\u52a8\u5bfc\u822a\u65f6\u81ea\u52a8\u79fb\u5230\u53f3\u4fa7"],
+    "zh_HK": ["\u5c0e\u822a\u5361\u7247\u4f4d\u7f6e\u91cd\u758a\uff0c\u555f\u52d5\u5c0e\u822a\u6642\u81ea\u52d5\u79fb\u5230\u5de6\u5074", "\u5c0e\u822a\u5361\u7247\u4f4d\u7f6e\u91cd\u758a\uff0c\u555f\u52d5\u5c0e\u822a\u6642\u81ea\u52d5\u79fb\u5230\u53f3\u5074"],
+}
+
+CM_VEHICLE_CARD_SMALL_VIEW_TEXTS = {
+    "en": "Vehicle Data in Small View",
+    "de": "Fahrzeugdaten in der kleinen Ansicht",
+    "ru": "\u0414\u0430\u043d\u043d\u044b\u0435 \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044f \u0432 \u043c\u0430\u043b\u043e\u043c \u0432\u0438\u0434\u0435",
+    "uk": "\u0414\u0430\u043d\u0456 \u0430\u0432\u0442\u043e \u0432 \u043c\u0430\u043b\u043e\u043c\u0443 \u0432\u0438\u0433\u043b\u044f\u0434\u0456",
+    "ar": "\u0628\u064a\u0627\u0646\u0627\u062a \u0627\u0644\u0633\u064a\u0627\u0631\u0629 \u0641\u064a \u0627\u0644\u0639\u0631\u0636 \u0627\u0644\u0645\u0635\u063a\u0631",
+    "cs": "\u00dadaje vozidla v mal\u00e9m zobrazen\u00ed",
+    "da": "Bildata i lille visning",
+    "el": "\u03a3\u03c4\u03bf\u03b9\u03c7\u03b5\u03af\u03b1 \u03bf\u03c7\u03ae\u03bc\u03b1\u03c4\u03bf\u03c2 \u03c3\u03b5 \u03bc\u03b9\u03ba\u03c1\u03ae \u03c0\u03c1\u03bf\u03b2\u03bf\u03bb\u03ae",
+    "es": "Datos del veh\u00edculo en vista peque\u00f1a",
+    "fi": "Ajoneuvotiedot pieness\u00e4 n\u00e4kym\u00e4ss\u00e4",
+    "fr": "Donn\u00e9es v\u00e9hicule en vue r\u00e9duite",
+    "hu": "J\u00e1rm\u0171adatok kis n\u00e9zetben",
+    "it": "Dati del veicolo nella vista ridotta",
+    "ja": "\u5c0f\u753b\u9762\u306b\u8eca\u4e21\u30c7\u30fc\u30bf\u3092\u8868\u793a",
+    "ms": "Data kenderaan dalam paparan kecil",
+    "nb": "Kj\u00f8ret\u00f8ydata i liten visning",
+    "nl": "Voertuiggegevens in kleine weergave",
+    "pl": "Dane pojazdu w ma\u0142ym widoku",
+    "pt": "Dados do ve\u00edculo na vista reduzida",
+    "ro": "Datele vehiculului \u00een vizualizarea redus\u0103",
+    "sl": "Podatki vozila v malem prikazu",
+    "sv": "Fordonsdata i liten vy",
+    "tr": "K\u00fc\u00e7\u00fck g\u00f6r\u00fcn\u00fcmde ara\u00e7 verileri",
+    "zh": "\u8f66\u8f86\u4fe1\u606f\u5c0f\u5c4f\u89c6\u56fe\u663e\u793a",
+    "zh_HK": "\u8eca\u8f1b\u8cc7\u8a0a\u5c0f\u5c4f\u6aa2\u8996\u986f\u793a",
+}
+
 def cm_texts(loc):
     base = _lang(CM_TEXTS, loc)
     extra = _lang(CM_TEXTS_EXTRA, loc)
-    return list(base) + list(extra)
+    old_card = _cm_old_card_texts(loc)
+    hints = _lang(CM_VEHICLE_CARD_AVOID_HINTS, loc)
+    conflict = _lang(CM_VEHICLE_CARD_CONFLICT_HINTS, loc)
+    small_view = _lang(CM_VEHICLE_CARD_SMALL_VIEW_TEXTS, loc)
+    return (list(base) + list(extra) + [""] * 4 + old_card[:7] + old_card[10:-1]
+            + [small_view] + list(hints) + list(conflict))
+
+# Vehicle Card title, hint, top row, and average consumption choices.
+CM_VEHICLE_CARD_TEXTS = {
+    "en": ["Cockpit Vehicle Data", "Show your selected vehicle data at the bottom of the cluster map", "Vehicle Card Top Row", "Long-term Avg. Consumption", "Short-term Avg. Consumption"],
+    "de": ["Fahrzeugdaten im Kombiinstrument", "Ausgew\u00e4hlte Fahrzeugdaten unten auf der Karte anzeigen", "Fahrzeugkarte \u2013 obere Zeile", "Langzeitverbrauch", "Kurzzeitverbrauch"],
+    "ru": ["\u0414\u0430\u043d\u043d\u044b\u0435 \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044f \u043d\u0430 \u043f\u0440\u0438\u0431\u043e\u0440\u043d\u043e\u0439 \u043f\u0430\u043d\u0435\u043b\u0438", "\u041f\u043e\u043a\u0430\u0437\u0430\u0442\u044c \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u044b\u0435 \u0434\u0430\u043d\u043d\u044b\u0435 \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044f \u0432\u043d\u0438\u0437\u0443 \u043a\u0430\u0440\u0442\u044b", "\u0412\u0435\u0440\u0445\u043d\u044f\u044f \u0441\u0442\u0440\u043e\u043a\u0430 \u043a\u0430\u0440\u0442\u043e\u0447\u043a\u0438", "\u0414\u043e\u043b\u0433\u043e\u0441\u0440\u043e\u0447\u043d\u044b\u0439 \u0440\u0430\u0441\u0445\u043e\u0434", "\u041a\u0440\u0430\u0442\u043a\u043e\u0441\u0440\u043e\u0447\u043d\u044b\u0439 \u0440\u0430\u0441\u0445\u043e\u0434"],
+    "uk": ["\u0414\u0430\u043d\u0456 \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0456\u043b\u044f \u043d\u0430 \u043f\u0430\u043d\u0435\u043b\u0456 \u043f\u0440\u0438\u043b\u0430\u0434\u0456\u0432", "\u041f\u043e\u043a\u0430\u0437\u0430\u0442\u0438 \u0432\u0438\u0431\u0440\u0430\u043d\u0456 \u0434\u0430\u043d\u0456 \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0456\u043b\u044f \u0432\u043d\u0438\u0437\u0443 \u043a\u0430\u0440\u0442\u0438", "\u0412\u0435\u0440\u0445\u043d\u0456\u0439 \u0440\u044f\u0434\u043e\u043a \u043a\u0430\u0440\u0442\u043a\u0438", "\u0414\u043e\u0432\u0433\u043e\u0441\u0442\u0440\u043e\u043a\u043e\u0432\u0430 \u0432\u0438\u0442\u0440\u0430\u0442\u0430", "\u041a\u043e\u0440\u043e\u0442\u043a\u043e\u0441\u0442\u0440\u043e\u043a\u043e\u0432\u0430 \u0432\u0438\u0442\u0440\u0430\u0442\u0430"],
+    "ar": ["\u0628\u064a\u0627\u0646\u0627\u062a \u0627\u0644\u0633\u064a\u0627\u0631\u0629 \u0641\u064a \u0644\u0648\u062d\u0629 \u0627\u0644\u0639\u062f\u0627\u062f\u0627\u062a", "\u0639\u0631\u0636 \u0628\u064a\u0627\u0646\u0627\u062a \u0627\u0644\u0633\u064a\u0627\u0631\u0629 \u0627\u0644\u0645\u062d\u062f\u062f\u0629 \u0623\u0633\u0641\u0644 \u0627\u0644\u062e\u0631\u064a\u0637\u0629", "\u0627\u0644\u0633\u0637\u0631 \u0627\u0644\u0639\u0644\u0648\u064a \u0644\u0628\u0637\u0627\u0642\u0629 \u0627\u0644\u0633\u064a\u0627\u0631\u0629", "\u0645\u062a\u0648\u0633\u0637 \u0627\u0644\u0627\u0633\u062a\u0647\u0644\u0627\u0643 \u0637\u0648\u064a\u0644 \u0627\u0644\u0623\u0645\u062f", "\u0645\u062a\u0648\u0633\u0637 \u0627\u0644\u0627\u0633\u062a\u0647\u0644\u0627\u0643 \u0642\u0635\u064a\u0631 \u0627\u0644\u0623\u0645\u062f"],
+    "cs": ["\u00dadaje vozidla v p\u0159\u00edstrojov\u00e9m \u0161t\u00edtu", "Zobrazit vybran\u00e9 \u00fadaje vozidla dole na map\u011b", "Horn\u00ed \u0159\u00e1dek karty vozidla", "Dlouhodob\u00e1 spot\u0159eba", "Kr\u00e1tkodob\u00e1 spot\u0159eba"],
+    "da": ["Bildata i instrumentgruppen", "Vis valgte bildata nederst p\u00e5 kortet", "Bilkortets \u00f8verste linje", "Langtidsforbrug", "Korttidsforbrug"],
+    "el": ["\u03a3\u03c4\u03bf\u03b9\u03c7\u03b5\u03af\u03b1 \u03bf\u03c7\u03ae\u03bc\u03b1\u03c4\u03bf\u03c2 \u03c3\u03c4\u03bf\u03bd \u03c0\u03af\u03bd\u03b1\u03ba\u03b1 \u03bf\u03c1\u03b3\u03ac\u03bd\u03c9\u03bd", "\u0395\u03bc\u03c6\u03ac\u03bd\u03b9\u03c3\u03b7 \u03b5\u03c0\u03b9\u03bb\u03b5\u03b3\u03bc\u03ad\u03bd\u03c9\u03bd \u03c3\u03c4\u03bf\u03b9\u03c7\u03b5\u03af\u03c9\u03bd \u03bf\u03c7\u03ae\u03bc\u03b1\u03c4\u03bf\u03c2 \u03c3\u03c4\u03bf \u03ba\u03ac\u03c4\u03c9 \u03bc\u03ad\u03c1\u03bf\u03c2 \u03c4\u03bf\u03c5 \u03c7\u03ac\u03c1\u03c4\u03b7", "\u0395\u03c0\u03ac\u03bd\u03c9 \u03c3\u03b5\u03b9\u03c1\u03ac \u03ba\u03ac\u03c1\u03c4\u03b1\u03c2 \u03bf\u03c7\u03ae\u03bc\u03b1\u03c4\u03bf\u03c2", "\u039c\u03b1\u03ba\u03c1\u03bf\u03c7\u03c1\u03cc\u03bd\u03b9\u03b1 \u03bc\u03ad\u03c3\u03b7 \u03ba\u03b1\u03c4\u03b1\u03bd\u03ac\u03bb\u03c9\u03c3\u03b7", "\u0392\u03c1\u03b1\u03c7\u03c5\u03c7\u03c1\u03cc\u03bd\u03b9\u03b1 \u03bc\u03ad\u03c3\u03b7 \u03ba\u03b1\u03c4\u03b1\u03bd\u03ac\u03bb\u03c9\u03c3\u03b7"],
+    "es": ["Datos del veh\u00edculo en el cuadro", "Muestra los datos seleccionados del veh\u00edculo en la parte inferior del mapa", "Fila superior de datos", "Consumo medio a largo plazo", "Consumo medio a corto plazo"],
+    "fi": ["Ajoneuvotiedot mittaristossa", "N\u00e4yt\u00e4 valitut ajoneuvotiedot kartan alareunassa", "Ajoneuvokortin yl\u00e4rivi", "Pitk\u00e4n ajan keskikulutus", "Lyhyen ajan keskikulutus"],
+    "fr": ["Donn\u00e9es du v\u00e9hicule au combin\u00e9", "Afficher les donn\u00e9es du v\u00e9hicule s\u00e9lectionn\u00e9es en bas de la carte", "Ligne du haut de la carte", "Consommation moy. longue dur\u00e9e", "Consommation moy. courte dur\u00e9e"],
+    "hu": ["J\u00e1rm\u0171adatok a m\u0171szeregys\u00e9gen", "A kiv\u00e1lasztott j\u00e1rm\u0171adatok megjelen\u00edt\u00e9se a t\u00e9rk\u00e9p alj\u00e1n", "J\u00e1rm\u0171k\u00e1rtya fels\u0151 sora", "Hossz\u00fa t\u00e1v\u00fa \u00e1tlagfogyaszt\u00e1s", "R\u00f6vid t\u00e1v\u00fa \u00e1tlagfogyaszt\u00e1s"],
+    "it": ["Dati del veicolo nel quadro strumenti", "Mostra i dati del veicolo selezionati in fondo alla mappa", "Riga superiore della scheda", "Consumo medio a lungo termine", "Consumo medio a breve termine"],
+    "ja": ["\u30e1\u30fc\u30bf\u30fc\u306e\u8eca\u4e21\u60c5\u5831", "\u9078\u629e\u3057\u305f\u8eca\u4e21\u60c5\u5831\u3092\u5730\u56f3\u306e\u4e0b\u90e8\u306b\u8868\u793a", "\u8eca\u4e21\u30ab\u30fc\u30c9\u306e\u4e0a\u6bb5", "\u9577\u671f\u5e73\u5747\u71c3\u8cbb", "\u77ed\u671f\u5e73\u5747\u71c3\u8cbb"],
+    "ms": ["Data kenderaan pada panel instrumen", "Paparkan data kenderaan yang dipilih di bahagian bawah peta", "Baris atas kad kenderaan", "Purata penggunaan jangka panjang", "Purata penggunaan jangka pendek"],
+    "nb": ["Kj\u00f8ret\u00f8ydata i instrumentpanelet", "Vis valgte kj\u00f8ret\u00f8ydata nederst p\u00e5 kartet", "\u00d8vre rad p\u00e5 kj\u00f8ret\u00f8ykortet", "Langtidsforbruk", "Korttidsforbruk"],
+    "nl": ["Voertuiggegevens in het instrumentenpaneel", "Toon geselecteerde voertuiggegevens onderaan de kaart", "Bovenste regel voertuigkaart", "Gem. verbruik op lange termijn", "Gem. verbruik op korte termijn"],
+    "pl": ["Dane pojazdu na zestawie wska\u017anik\u00f3w", "Poka\u017c wybrane dane pojazdu u do\u0142u mapy", "G\u00f3rny wiersz karty pojazdu", "D\u0142ugoterm. \u015brednie zu\u017cycie", "Kr\u00f3tkoterm. \u015brednie zu\u017cycie"],
+    "pt": ["Dados do ve\u00edculo no painel", "Mostra os dados selecionados na parte inferior do mapa", "Linha superior do cart\u00e3o", "Consumo m\u00e9dio a longo prazo", "Consumo m\u00e9dio a curto prazo"],
+    "ro": ["Datele vehiculului \u00een panoul de bord", "Afi\u0219eaz\u0103 datele selectate ale vehiculului \u00een partea de jos a h\u0103r\u021bii", "R\u00e2ndul de sus al cardului", "Consum mediu pe termen lung", "Consum mediu pe termen scurt"],
+    "sl": ["Podatki vozila na instrumentni plo\u0161\u010di", "Prika\u017ei izbrane podatke vozila na dnu zemljevida", "Zgornja vrstica kartice vozila", "Dolgoro\u010dna povpre\u010dna poraba", "Kratkoro\u010dna povpre\u010dna poraba"],
+    "sv": ["Fordonsdata i instrumentpanelen", "Visa valda fordonsdata l\u00e4ngst ned p\u00e5 kartan", "Fordonskortets \u00f6vre rad", "Genomsnittsf\u00f6rbrukning l\u00e5ngtid", "Genomsnittsf\u00f6rbrukning korttid"],
+    "tr": ["G\u00f6sterge panelinde ara\u00e7 verileri", "Se\u00e7ili ara\u00e7 verilerini haritan\u0131n alt\u0131nda g\u00f6ster", "Ara\u00e7 kart\u0131 \u00fcst sat\u0131r\u0131", "Uzun vadeli ortalama t\u00fcketim", "K\u0131sa vadeli ortalama t\u00fcketim"],
+    "zh": ["\u4eea\u8868\u8f66\u8f86\u4fe1\u606f", "\u5728\u4eea\u8868\u5730\u56fe\u5e95\u90e8\u663e\u793a\u9009\u5b9a\u7684\u8f66\u8f86\u4fe1\u606f", "\u8f66\u8f86\u4fe1\u606f\u4e0a\u884c", "\u957f\u671f\u5e73\u5747\u6cb9\u8017", "\u77ed\u671f\u5e73\u5747\u6cb9\u8017"],
+    "zh_HK": ["\u5100\u9336\u8eca\u8f1b\u8cc7\u8a0a", "\u5728\u5100\u9336\u5730\u5716\u5e95\u90e8\u986f\u793a\u9078\u5b9a\u7684\u8eca\u8f1b\u8cc7\u8a0a", "\u8eca\u8f1b\u8cc7\u8a0a\u4e0a\u884c", "\u9577\u671f\u5e73\u5747\u6cb9\u8017", "\u77ed\u671f\u5e73\u5747\u6cb9\u8017"],
+}
+
+# Original card tail, including retired choices needed to recognize older installations.
+# The retired slot 1599 stays outside this patch so existing resources there are preserved.
+CM_VEHICLE_EXTRA_TEXTS = {
+    "en": ["Vehicle Card Bottom Row", "Gear Position", "Outside Temperature", "Engine Oil Temperature", "Coolant Temperature", "Trip Distance", "Odometer", "Remaining Range", "Vehicle Speed", "Fuel Remaining", "Show in Small View"],
+    "de": ["Fahrzeugkarte \u2013 untere Zeile", "Fahrstufe", "Au\u00dfentemperatur", "Motor\u00f6ltemperatur", "K\u00fchlmitteltemperatur", "Fahrtstrecke", "Kilometerstand", "Restreichweite", "Geschwindigkeit", "Tankinhalt", "In kleiner Ansicht anzeigen"],
+    "ru": ["\u041d\u0438\u0436\u043d\u044f\u044f \u0441\u0442\u0440\u043e\u043a\u0430 \u043a\u0430\u0440\u0442\u043e\u0447\u043a\u0438", "\u041f\u043e\u043b\u043e\u0436\u0435\u043d\u0438\u0435 \u0441\u0435\u043b\u0435\u043a\u0442\u043e\u0440\u0430", "\u041d\u0430\u0440\u0443\u0436\u043d\u0430\u044f \u0442\u0435\u043c\u043f\u0435\u0440\u0430\u0442\u0443\u0440\u0430", "\u0422\u0435\u043c\u043f\u0435\u0440\u0430\u0442\u0443\u0440\u0430 \u043c\u043e\u0442\u043e\u0440\u043d\u043e\u0433\u043e \u043c\u0430\u0441\u043b\u0430", "\u0422\u0435\u043c\u043f\u0435\u0440\u0430\u0442\u0443\u0440\u0430 \u043e\u0445\u043b\u0430\u0436\u0434\u0430\u044e\u0449\u0435\u0439 \u0436\u0438\u0434\u043a\u043e\u0441\u0442\u0438", "\u041f\u0440\u043e\u0431\u0435\u0433 \u0437\u0430 \u043f\u043e\u0435\u0437\u0434\u043a\u0443", "\u041e\u0431\u0449\u0438\u0439 \u043f\u0440\u043e\u0431\u0435\u0433", "\u0417\u0430\u043f\u0430\u0441 \u0445\u043e\u0434\u0430", "\u0421\u043a\u043e\u0440\u043e\u0441\u0442\u044c \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0438\u043b\u044f", "\u041e\u0441\u0442\u0430\u0442\u043e\u043a \u0442\u043e\u043f\u043b\u0438\u0432\u0430", "\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0442\u044c \u0432 \u043c\u0430\u043b\u043e\u043c \u0432\u0438\u0434\u0435"],
+    "uk": ["\u041d\u0438\u0436\u043d\u0456\u0439 \u0440\u044f\u0434\u043e\u043a \u043a\u0430\u0440\u0442\u043a\u0438", "\u041f\u043e\u043b\u043e\u0436\u0435\u043d\u043d\u044f \u0441\u0435\u043b\u0435\u043a\u0442\u043e\u0440\u0430", "\u0417\u043e\u0432\u043d\u0456\u0448\u043d\u044f \u0442\u0435\u043c\u043f\u0435\u0440\u0430\u0442\u0443\u0440\u0430", "\u0422\u0435\u043c\u043f\u0435\u0440\u0430\u0442\u0443\u0440\u0430 \u043c\u043e\u0442\u043e\u0440\u043d\u043e\u0457 \u043e\u043b\u0438\u0432\u0438", "\u0422\u0435\u043c\u043f\u0435\u0440\u0430\u0442\u0443\u0440\u0430 \u043e\u0445\u043e\u043b\u043e\u0434\u0436\u0443\u0432\u0430\u043b\u044c\u043d\u043e\u0457 \u0440\u0456\u0434\u0438\u043d\u0438", "\u041f\u0440\u043e\u0431\u0456\u0433 \u0437\u0430 \u043f\u043e\u0457\u0437\u0434\u043a\u0443", "\u0417\u0430\u0433\u0430\u043b\u044c\u043d\u0438\u0439 \u043f\u0440\u043e\u0431\u0456\u0433", "\u0417\u0430\u043f\u0430\u0441 \u0445\u043e\u0434\u0443", "\u0428\u0432\u0438\u0434\u043a\u0456\u0441\u0442\u044c \u0430\u0432\u0442\u043e\u043c\u043e\u0431\u0456\u043b\u044f", "\u0417\u0430\u043b\u0438\u0448\u043e\u043a \u043f\u0430\u043b\u044c\u043d\u043e\u0433\u043e", "\u041f\u043e\u043a\u0430\u0437\u0443\u0432\u0430\u0442\u0438 \u0443 \u043c\u0430\u043b\u043e\u043c\u0443 \u0432\u0438\u0433\u043b\u044f\u0434\u0456"],
+    "ar": ["\u0627\u0644\u0633\u0637\u0631 \u0627\u0644\u0633\u0641\u0644\u064a \u0644\u0628\u0637\u0627\u0642\u0629 \u0627\u0644\u0633\u064a\u0627\u0631\u0629", "\u0648\u0636\u0639 \u0646\u0627\u0642\u0644 \u0627\u0644\u062d\u0631\u0643\u0629", "\u062f\u0631\u062c\u0629 \u0627\u0644\u062d\u0631\u0627\u0631\u0629 \u0627\u0644\u062e\u0627\u0631\u062c\u064a\u0629", "\u062f\u0631\u062c\u0629 \u062d\u0631\u0627\u0631\u0629 \u0632\u064a\u062a \u0627\u0644\u0645\u062d\u0631\u0643", "\u062f\u0631\u062c\u0629 \u062d\u0631\u0627\u0631\u0629 \u0633\u0627\u0626\u0644 \u0627\u0644\u062a\u0628\u0631\u064a\u062f", "\u0645\u0633\u0627\u0641\u0629 \u0627\u0644\u0631\u062d\u0644\u0629", "\u0639\u062f\u0627\u062f \u0627\u0644\u0645\u0633\u0627\u0641\u0629", "\u0627\u0644\u0645\u062f\u0649 \u0627\u0644\u0645\u062a\u0628\u0642\u064a", "\u0633\u0631\u0639\u0629 \u0627\u0644\u0633\u064a\u0627\u0631\u0629", "\u0627\u0644\u0648\u0642\u0648\u062f \u0627\u0644\u0645\u062a\u0628\u0642\u064a", "\u0627\u0644\u0639\u0631\u0636 \u0641\u064a \u0627\u0644\u0639\u0631\u0636 \u0627\u0644\u0645\u0635\u063a\u0631"],
+    "cs": ["Doln\u00ed \u0159\u00e1dek karty vozidla", "Poloha voli\u010de", "Venkovn\u00ed teplota", "Teplota motorov\u00e9ho oleje", "Teplota chladic\u00ed kapaliny", "Ujet\u00e1 vzd\u00e1lenost", "Stav tachometru", "Zb\u00fdvaj\u00edc\u00ed dojezd", "Rychlost vozidla", "Zb\u00fdvaj\u00edc\u00ed palivo", "Zobrazit v mal\u00e9m zobrazen\u00ed"],
+    "da": ["Bilkortets nederste linje", "Gearposition", "Udetemperatur", "Motorolietemperatur", "K\u00f8lev\u00e6sketemperatur", "Tilbagelagt afstand", "Kilometert\u00e6ller", "Resterende r\u00e6kkevidde", "Bilens hastighed", "Resterende br\u00e6ndstof", "Vis i lille visning"],
+    "el": ["\u039a\u03ac\u03c4\u03c9 \u03c3\u03b5\u03b9\u03c1\u03ac \u03ba\u03ac\u03c1\u03c4\u03b1\u03c2 \u03bf\u03c7\u03ae\u03bc\u03b1\u03c4\u03bf\u03c2", "\u0398\u03ad\u03c3\u03b7 \u03b5\u03c0\u03b9\u03bb\u03bf\u03b3\u03ad\u03b1", "\u0395\u03be\u03c9\u03c4\u03b5\u03c1\u03b9\u03ba\u03ae \u03b8\u03b5\u03c1\u03bc\u03bf\u03ba\u03c1\u03b1\u03c3\u03af\u03b1", "\u0398\u03b5\u03c1\u03bc\u03bf\u03ba\u03c1\u03b1\u03c3\u03af\u03b1 \u03bb\u03b1\u03b4\u03b9\u03bf\u03cd \u03ba\u03b9\u03bd\u03b7\u03c4\u03ae\u03c1\u03b1", "\u0398\u03b5\u03c1\u03bc\u03bf\u03ba\u03c1\u03b1\u03c3\u03af\u03b1 \u03c8\u03c5\u03ba\u03c4\u03b9\u03ba\u03bf\u03cd", "\u0391\u03c0\u03cc\u03c3\u03c4\u03b1\u03c3\u03b7 \u03b4\u03b9\u03b1\u03b4\u03c1\u03bf\u03bc\u03ae\u03c2", "\u039f\u03b4\u03cc\u03bc\u03b5\u03c4\u03c1\u03bf", "\u03a5\u03c0\u03bf\u03bb\u03b5\u03b9\u03c0\u03cc\u03bc\u03b5\u03bd\u03b7 \u03b1\u03c5\u03c4\u03bf\u03bd\u03bf\u03bc\u03af\u03b1", "\u03a4\u03b1\u03c7\u03cd\u03c4\u03b7\u03c4\u03b1 \u03bf\u03c7\u03ae\u03bc\u03b1\u03c4\u03bf\u03c2", "\u03a5\u03c0\u03cc\u03bb\u03bf\u03b9\u03c0\u03bf \u03ba\u03b1\u03c5\u03c3\u03af\u03bc\u03bf\u03c5", "\u0395\u03bc\u03c6\u03ac\u03bd\u03b9\u03c3\u03b7 \u03c3\u03b5 \u03bc\u03b9\u03ba\u03c1\u03ae \u03c0\u03c1\u03bf\u03b2\u03bf\u03bb\u03ae"],
+    "es": ["Fila inferior de datos", "Posici\u00f3n del selector", "Temperatura exterior", "Temperatura del aceite del motor", "Temperatura del refrigerante", "Distancia del trayecto", "Kilometraje total", "Autonom\u00eda restante", "Velocidad del veh\u00edculo", "Combustible restante", "Mostrar en vista peque\u00f1a"],
+    "fi": ["Ajoneuvokortin alarivi", "Vaihteenvalitsimen asento", "Ulkol\u00e4mp\u00f6tila", "Moottori\u00f6ljyn l\u00e4mp\u00f6tila", "J\u00e4\u00e4hdytysnesteen l\u00e4mp\u00f6tila", "Ajomatka", "Matkamittari", "J\u00e4ljell\u00e4 oleva toimintamatka", "Ajoneuvon nopeus", "J\u00e4ljell\u00e4 oleva polttoaine", "N\u00e4yt\u00e4 pieness\u00e4 n\u00e4kym\u00e4ss\u00e4"],
+    "fr": ["Ligne du bas de la carte", "Position du s\u00e9lecteur", "Temp\u00e9rature ext\u00e9rieure", "Temp\u00e9rature d\u2019huile moteur", "Temp\u00e9rature du liquide de refroidissement", "Distance du trajet", "Kilom\u00e9trage total", "Autonomie restante", "Vitesse du v\u00e9hicule", "Carburant restant", "Afficher en vue r\u00e9duite"],
+    "hu": ["J\u00e1rm\u0171k\u00e1rtya als\u00f3 sora", "Fokozatv\u00e1laszt\u00f3 \u00e1ll\u00e1sa", "K\u00fcls\u0151 h\u0151m\u00e9rs\u00e9klet", "Motorolaj-h\u0151m\u00e9rs\u00e9klet", "H\u0171t\u0151folyad\u00e9k h\u0151m\u00e9rs\u00e9klete", "\u00datszakasz hossza", "Kilom\u00e9ter-sz\u00e1ml\u00e1l\u00f3", "H\u00e1tral\u00e9v\u0151 hat\u00f3t\u00e1vols\u00e1g", "J\u00e1rm\u0171 sebess\u00e9ge", "H\u00e1tral\u00e9v\u0151 \u00fczemanyag", "Megjelen\u00edt\u00e9s kis n\u00e9zetben"],
+    "it": ["Riga inferiore della scheda", "Posizione del selettore", "Temperatura esterna", "Temperatura olio motore", "Temperatura liquido refrigerante", "Distanza del viaggio", "Chilometraggio totale", "Autonomia residua", "Velocit\u00e0 del veicolo", "Carburante residuo", "Mostra nella vista ridotta"],
+    "ja": ["\u8eca\u4e21\u30ab\u30fc\u30c9\u306e\u4e0b\u6bb5", "\u30b7\u30d5\u30c8\u30dd\u30b8\u30b7\u30e7\u30f3", "\u5916\u6c17\u6e29", "\u30a8\u30f3\u30b8\u30f3\u6cb9\u6e29", "\u51b7\u5374\u6c34\u6e29", "\u4eca\u56de\u306e\u8d70\u884c\u8ddd\u96e2", "\u7dcf\u8d70\u884c\u8ddd\u96e2", "\u822a\u7d9a\u53ef\u80fd\u8ddd\u96e2", "\u8eca\u901f", "\u71c3\u6599\u6b8b\u91cf", "\u5c0f\u753b\u9762\u30d3\u30e5\u30fc\u3067\u8868\u793a"],
+    "ms": ["Baris bawah kad kenderaan", "Kedudukan gear", "Suhu luar", "Suhu minyak enjin", "Suhu penyejuk", "Jarak perjalanan", "Odometer kenderaan", "Baki jarak pemanduan", "Kelajuan kenderaan", "Baki bahan api", "Papar dalam paparan kecil"],
+    "nb": ["Nedre rad p\u00e5 kj\u00f8ret\u00f8ykortet", "Velgerposisjon", "Utetemperatur", "Motoroljetemperatur", "Kj\u00f8lev\u00e6sketemperatur", "Kj\u00f8relengde", "Kilometerteller", "Gjenv\u00e6rende rekkevidde", "Kj\u00f8ret\u00f8yets hastighet", "Gjenv\u00e6rende drivstoff", "Vis i liten visning"],
+    "nl": ["Onderste regel voertuigkaart", "Keuzehendelstand", "Buitentemperatuur", "Motorolietemperatuur", "Koelvloeistoftemperatuur", "Ritafstand", "Kilometerstand", "Resterende actieradius", "Voertuigsnelheid", "Resterende brandstof", "Tonen in kleine weergave"],
+    "pl": ["Dolny wiersz karty pojazdu", "Po\u0142o\u017cenie wybieraka", "Temperatura zewn\u0119trzna", "Temperatura oleju silnikowego", "Temperatura p\u0142ynu ch\u0142odz\u0105cego", "Dystans podr\u00f3\u017cy", "Przebieg ca\u0142kowity", "Pozosta\u0142y zasi\u0119g", "Pr\u0119dko\u015b\u0107 pojazdu", "Pozosta\u0142e paliwo", "Poka\u017c w ma\u0142ym widoku"],
+    "pt": ["Linha inferior do cart\u00e3o", "Posi\u00e7\u00e3o do seletor", "Temperatura exterior", "Temperatura do \u00f3leo do motor", "Temperatura do l\u00edquido de refrigera\u00e7\u00e3o", "Dist\u00e2ncia da viagem", "Quilometragem total", "Autonomia restante", "Velocidade do ve\u00edculo", "Combust\u00edvel restante", "Mostrar na vista pequena"],
+    "ro": ["R\u00e2ndul de jos al cardului", "Pozi\u021bia selectorului", "Temperatura exterioar\u0103", "Temperatura uleiului de motor", "Temperatura lichidului de r\u0103cire", "Distan\u021ba c\u0103l\u0103toriei", "Kilometraj total", "Autonomie r\u0103mas\u0103", "Viteza vehiculului", "Combustibil r\u0103mas", "Afi\u0219eaz\u0103 \u00een vizualizarea mic\u0103"],
+    "sl": ["Spodnja vrstica kartice vozila", "Polo\u017eaj izbirne ro\u010dice", "Zunanja temperatura", "Temperatura motornega olja", "Temperatura hladilne teko\u010dine", "Dol\u017eina poti", "Skupna kilometrina", "Preostali doseg", "Hitrost vozila", "Preostalo gorivo", "Prika\u017ei v majhnem pogledu"],
+    "sv": ["Fordonskortets nedre rad", "V\u00e4xelv\u00e4ljarens l\u00e4ge", "Utetemperatur", "Motoroljetemperatur", "Kylv\u00e4tsketemperatur", "Resans k\u00f6rstr\u00e4cka", "V\u00e4gm\u00e4tare", "\u00c5terst\u00e5ende r\u00e4ckvidd", "Fordonets hastighet", "\u00c5terst\u00e5ende br\u00e4nsle", "Visa i liten vy"],
+    "tr": ["Ara\u00e7 kart\u0131 alt sat\u0131r\u0131", "Vites konumu", "D\u0131\u015f s\u0131cakl\u0131k", "Motor ya\u011f\u0131 s\u0131cakl\u0131\u011f\u0131", "So\u011futma s\u0131v\u0131s\u0131 s\u0131cakl\u0131\u011f\u0131", "Yolculuk mesafesi", "Toplam kilometre", "Kalan menzil", "Ara\u00e7 h\u0131z\u0131", "Kalan yak\u0131t", "K\u00fc\u00e7\u00fck g\u00f6r\u00fcn\u00fcmde g\u00f6ster"],
+    "zh": ["\u8f66\u8f86\u4fe1\u606f\u4e0b\u884c", "\u6863\u4f4d", "\u5ba4\u5916\u6e29\u5ea6", "\u53d1\u52a8\u673a\u673a\u6cb9\u6e29\u5ea6", "\u51b7\u5374\u6db2\u6e29\u5ea6", "\u672c\u6b21\u884c\u9a76\u91cc\u7a0b", "\u603b\u91cc\u7a0b", "\u5269\u4f59\u7eed\u822a", "\u8f66\u901f", "\u5269\u4f59\u6cb9\u91cf", "\u5c0f\u5c4f\u89c6\u56fe\u663e\u793a"],
+    "zh_HK": ["\u8eca\u8f1b\u8cc7\u8a0a\u4e0b\u884c", "\u6a94\u4f4d", "\u5ba4\u5916\u6eab\u5ea6", "\u5f15\u64ce\u6a5f\u6cb9\u6eab\u5ea6", "\u51b7\u537b\u6db2\u6eab\u5ea6", "\u672c\u6b21\u884c\u99db\u91cc\u7a0b", "\u7e3d\u91cc\u7a0b", "\u5269\u9918\u7e8c\u822a", "\u8eca\u901f", "\u5269\u9918\u6cb9\u91cf", "\u5c0f\u5c4f\u6aa2\u8996\u986f\u793a"],
+}
 
 def zip_write_to(f, names, meta, raw):
     """ldzip.zip_write, streamed: the same bytes without building the archive in
@@ -3955,7 +4141,7 @@ def zip_write_to(f, names, meta, raw):
     f.write(b"PK\x05\x06" + struct.pack("<HH", 0, 0) + struct.pack("<HH", len(names), len(names))
             + struct.pack("<I", clen) + struct.pack("<I", off) + struct.pack("<H", 0))
 
-def _tone_added_foreign(have):
+def _tone_added_foreign(have, _want, _loc):
     # Slot 8 (1008) belongs to CarPlay settings; slot 9 (1009) is unused spacer;
     # slots 10..54 (1010..1054) belong to SoundProcessingMenu.
     bad = []
@@ -3972,6 +4158,36 @@ def _tone_added_foreign(have):
             bad.append(t)
     return bad
 
+def _cm_is_legacy_card(have, loc):
+    start = CM_CARD_LEGACY_FIRST_SLOT - CM_SLOT
+    texts = _cm_old_card_texts(loc)
+    return (len(have) > start + 1 and have[start] == texts[0]
+            and have[start + 1] in (texts[1], _lang(CM_CARD_LEGACY_TEXTS, loc)[0]))
+
+def _cm_card_foreign(have, want, loc):
+    start = CM_CARD_FIRST_SLOT - CM_SLOT
+    # Released vehicle-card builds used the shorter small-view label at 1612.
+    old_small_view = _cm_old_card_texts(loc)[-1]
+    bad = [(CM_SLOT + i, have[i]) for i in range(start, len(have))
+           if have[i] and have[i] != want[i]
+           and not (CM_SLOT + i == 1612 and have[i] == old_small_view)]
+    old = CM_CARD_LEGACY_FIRST_SLOT - CM_SLOT
+    if _cm_is_legacy_card(have, loc):
+        current = _cm_old_card_texts(loc)
+        legacy = dict(zip(CM_CARD_LEGACY_SLOTS, _lang(CM_CARD_LEGACY_TEXTS, loc)))
+        bad += [(CM_SLOT + i, have[i]) for i in range(old, min(len(have), 1596 - CM_SLOT))
+                if have[i] and have[i] != current[i - old] and have[i] != legacy.get(CM_SLOT + i)]
+    elif len(have) > old and have[old] and have[old] != want[old]:
+        bad.append((CM_SLOT + old, have[old]))
+    return bad
+
+def _cm_upgrade_texts(loc, strs):
+    want = cm_texts(loc)
+    # Preserve retired/foreign text and its ownership flags in 1596..1599.
+    prior = strs[1596:1600]
+    want[96:96 + len(prior)] = prior
+    return want
+
 def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None, trim_max=None):
     m = meta[n][0]
     strs, flags = ldzip.d_unpack(ldzip.inflate(raw[n]) if m == 8 else raw[n])
@@ -3984,14 +4200,16 @@ def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None, tri
         return (0, 1, 0)
     # slots added to our block later: an older install of ours left them empty,
     # so a text there that is not one of ours belongs to someone else
-    foreign = added_check(have) if added_check is not None else []
+    foreign = added_check(have, want, loc) if added_check is not None else []
     if ((not have or have[0] not in our_labels) and [t for t in have if t]) or foreign:
-        print("UpMix texts: %s slots %d.. hold other text %r - skipped" % (loc, slot, have))
+        print("UpMix texts: %s slots %d.. hold other text %r - skipped" % (loc, slot, foreign or have))
         return (0, 0, 1)
     flags = bytearray(flags)
     while len(strs) < end:
         strs.append(""); flags.append(0)
     for k in range(len(want)):
+        if slot == CM_SLOT and 1596 <= slot + k < CM_CARD_FIRST_SLOT:
+            continue
         strs[slot + k] = want[k]; flags[slot + k] = 8 if want[k] else 0
     if trim:
         strs = strs[:end]
@@ -4000,7 +4218,7 @@ def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None, tri
     raw[n] = d; meta[n] = (0, ldzip.crc32(d), len(d))
     return (1, 0, 0)
 
-def patch(zp):
+def patch(zp, legacy_marker=None):
     try:
         import gc
     except ImportError:
@@ -4009,6 +4227,13 @@ def patch(zp):
     pre_tone = "resources/%s/strings_" % SCREEN
     pre_cm   = "resources/%s/strings_" % CM_SCREEN
     added = present = taken = 0
+    legacy_card = [False]
+
+    def cm_upgrade(loc, strs):
+        legacy_card[0] = _cm_is_legacy_card(strs[CM_SLOT:], loc)
+        return _cm_upgrade_texts(loc, strs)
+
+    migrated = False
     for n in names:
         if n.startswith(pre_tone) and n.endswith(".data"):
             loc = n[len(pre_tone):-len(".data")]
@@ -4017,7 +4242,8 @@ def patch(zp):
             if gc: gc.collect()
         elif n.startswith(pre_cm) and n.endswith(".data"):
             loc = n[len(pre_cm):-len(".data")]
-            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw)
+            a, p, t = patch_table(n, loc, CM_SLOT, cm_upgrade, CM_OUR_LABELS, meta, raw, _cm_card_foreign)
+            migrated = migrated or (a and legacy_card[0])
             added += a; present += p; taken += t
             if gc: gc.collect()
     if added + present + taken == 0:
@@ -4025,9 +4251,11 @@ def patch(zp):
     if added:
         tmp = zp + ".carplay-new"
         f = open(tmp, "wb"); zip_write_to(f, names, meta, raw); f.close()
+        if migrated and legacy_marker:
+            open(legacy_marker, "ab").close()
         os.rename(tmp, zp)
     print("UpMix texts: added to %d locale(s), already in %d, slots taken in %d" % (added, present, taken))
     return 1 if taken else 0
 
 if __name__ == "__main__":
-    sys.exit(patch(sys.argv[1]))
+    sys.exit(patch(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None))

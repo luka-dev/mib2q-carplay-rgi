@@ -47,6 +47,7 @@ OWNED="/mnt/app/root/hooks/libcarplay_hook.so
 /mnt/app/root/hooks/rc_local_manage.sh
 /mnt/app/root/hooks/carplay_pf_dynamic.enabled
 /mnt/app/root/hooks/carplay_pf_watch
+/mnt/app/root/hooks/carplay_vehicle_card_legacy
 /mnt/app/eso/hmi/lsd/jars/carplay_hook.jar
 /mnt/app/eso/hmi/lsd/jars/carplay_hook_cn.jar
 /mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh/2199999.png

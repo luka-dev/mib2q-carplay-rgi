@@ -24,6 +24,7 @@ import com.luka.carplay.applinks.CarPlayPresetHandler;
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.core.AltScreenModule;
 import com.luka.carplay.core.CarPlayApp;
+import com.luka.carplay.core.VehicleDataModule;
 import com.luka.carplay.framework.Log;
 import com.luka.carplay.input.ConsoleKeyCarPlay;
 import com.luka.carplay.input.CursorPad;
@@ -116,6 +117,11 @@ public final class CarPlaySettingsUi {
     private static final int KEY_DEST_SHARING     = 1035;
     private static final int KEY_ALT_MAP_VIEW     = 1043;
     private static final int KEY_ALT_SCALE        = 1044;
+    private static final int KEY_VEHICLE_CARD     = 1049;
+    private static final int KEY_VEHICLE_CARD_TOP = 1050;
+    private static final int KEY_VEHICLE_CARD_BOTTOM = 1047;
+    private static final int KEY_VEHICLE_CARD_SMALLSCREEN = 1048;
+    private static final String LEGACY_VEHICLE_CARD_MARKER = "/mnt/app/root/hooks/carplay_vehicle_card_legacy";
 
     /* Return-to-Sound navigation when CarPlay settings was opened from Sound (HMIToneEvoHigh). */
     private static final int EVENT_HK_RETURN = 1741; // SMEventSystem.HK_RETURN (verified US MU1316 + CN MU1003)
@@ -236,6 +242,10 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_DEST_SHARING     = 2500524;     // module 25, index 524
     public static final int MODEL_ALT_MAP_VIEW     = 2500525;     // module 25, index 525
     public static final int MODEL_ALT_SCALE        = 2500526;     // module 25, index 526
+    public static final int MODEL_VEHICLE_CARD     = 2500527;
+    public static final int MODEL_VEHICLE_CARD_TOP = 2500528;
+    public static final int MODEL_VEHICLE_CARD_BOTTOM = 2500529;
+    public static final int MODEL_VEHICLE_CARD_SMALLSCREEN = 2500530;
 
     private static final int INDEX_SPATIAL          = MODEL_SPATIAL % 100000;
     private static final int INDEX_UPMIX            = MODEL_UPMIX % 100000;
@@ -267,6 +277,11 @@ public final class CarPlaySettingsUi {
     public static final int POPUP_WLAN_OFF_LOCKED   = 2509980;
     public static final int POPUP_WLAN_VIS_LOCKED   = 2509981;
 
+    private static final int INDEX_VEHICLE_CARD     = MODEL_VEHICLE_CARD % 100000;
+    private static final int INDEX_VEHICLE_CARD_TOP = MODEL_VEHICLE_CARD_TOP % 100000;
+    private static final int INDEX_VEHICLE_CARD_BOTTOM = MODEL_VEHICLE_CARD_BOTTOM % 100000;
+    private static final int INDEX_VEHICLE_CARD_SMALLSCREEN = MODEL_VEHICLE_CARD_SMALLSCREEN % 100000;
+
     private static final int DRAWER_CM_OPT        = 2500001;
     private static final int SCREEN_ABOUT_CARPLAY = 2500140;
     private static final int EVENT_ABOUT_CARPLAY  = 2500228; // SMEventConnectivity.RD_CM_OPT_ABOUT_CAR_PLAY
@@ -292,6 +307,11 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_DEST_SHARING     = 2509949;
     private static final int INTERNAL_ID_ALT_MAP_VIEW     = 2509950;
     private static final int INTERNAL_ID_ALT_SCALE        = 2509951;
+    private static final int INTERNAL_ID_VEHICLE_CARD     = 2509952;
+    private static final int INTERNAL_ID_VEHICLE_CARD_TOP = 2509953;
+    private static final int INTERNAL_ID_VEHICLE_CARD_BOTTOM = 2509954;
+    private static final int INTERNAL_ID_VEHICLE_CARD_SMALLSCREEN = 2509955;
+    private static final int INTERNAL_ID_VEHICLE_CARD_NOTICE = 2509956;
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
@@ -299,7 +319,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_SEC_TOUCHPAD     = 2509934;
     private static final int INTERNAL_ID_SEC_BUTTONS      = 2509935;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1595 (text ids 2501500..2501595)
+    // HMIConnectivityEvoHigh string table slots 1500..1617 (text ids 2501500..2501617)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -396,7 +416,34 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_ALT_SCALE_BALANCED           = 2501593;
     public static final int TEXT_ALT_SCALE_COMPACT            = 2501594;
     public static final int TEXT_ALT_SCALE_HINT               = 2501595;
-    private static final int TEXT_LAST                        = TEXT_ALT_SCALE_HINT;
+    public static final int TEXT_VEHICLE_CARD                 = 2501600;
+    public static final int TEXT_VEHICLE_CARD_HINT            = 2501601;
+    public static final int TEXT_VEHICLE_CARD_TOP             = 2501602;
+    public static final int TEXT_CONSUMPTION_LONG             = 2501603;
+    public static final int TEXT_CONSUMPTION_SHORT            = 2501604;
+    public static final int TEXT_VEHICLE_CARD_BOTTOM          = 2501605;
+    private static final int TEXT_VEHICLE_GEAR                = 2501606;
+    private static final int TEXT_VEHICLE_TRIP                = 2501607;
+    private static final int TEXT_VEHICLE_ODOMETER            = 2501608;
+    private static final int TEXT_VEHICLE_RANGE               = 2501609;
+    private static final int TEXT_VEHICLE_SPEED               = 2501610;
+    private static final int TEXT_VEHICLE_FUEL                = 2501611;
+    public static final int TEXT_VEHICLE_CARD_SMALLSCREEN     = 2501612;
+    static final int TEXT_VEHICLE_CARD_TEMP_LEFT             = 2501613;
+    static final int TEXT_VEHICLE_CARD_TEMP_RIGHT            = 2501614;
+    static final int TEXT_VEHICLE_CARD_TEMP_HIDDEN           = 2501615;
+    private static final int TEXT_VEHICLE_CARD_NAV_LEFT      = 2501616;
+    private static final int TEXT_VEHICLE_CARD_NAV_RIGHT     = 2501617;
+    private static final int TEXT_LAST                        = TEXT_VEHICLE_CARD_NAV_RIGHT;
+
+    /* Menu indices are dense. Storage and renderer IDs retain the original numbering. */
+    private static final int[] VEHICLE_CARD_CHOICES = new int[]{
+        TEXT_UPMIX_OFF, TEXT_VEHICLE_GEAR, TEXT_VEHICLE_TRIP, TEXT_VEHICLE_ODOMETER, TEXT_VEHICLE_RANGE,
+        TEXT_VEHICLE_SPEED, TEXT_VEHICLE_FUEL, TEXT_CONSUMPTION_LONG, TEXT_CONSUMPTION_SHORT };
+    private static final int[] VEHICLE_CARD_FIELDS = new int[]{
+        VehicleDataModule.CARD_OFF, VehicleDataModule.CARD_GEAR, VehicleDataModule.CARD_TRIP,
+        VehicleDataModule.CARD_ODOMETER, VehicleDataModule.CARD_RANGE, VehicleDataModule.CARD_SPEED,
+        VehicleDataModule.CARD_FUEL, VehicleDataModule.CARD_LONG_CONSUMPTION, VehicleDataModule.CARD_SHORT_CONSUMPTION };
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -501,7 +548,26 @@ public final class CarPlaySettingsUi {
         "Standard (1440x542)",
         "Medium (1792x672)",
         "Compact (1920x720)",
-        "Show more of the map in the cluster (next reconnect)"
+        "Show more of the map in the cluster (next reconnect)",
+        "", "", "", "", // reserved pre-merge vehicle card slots
+        "Cockpit Vehicle Data",
+        "Show your selected vehicle data at the bottom of the cluster map",
+        "Vehicle Card Top Row",
+        "Long-term Avg. Consumption",
+        "Short-term Avg. Consumption",
+        "Vehicle Card Bottom Row",
+        "Gear Position",
+        "Trip Distance",
+        "Odometer",
+        "Remaining Range",
+        "Vehicle Speed",
+        "Fuel Remaining",
+        "Vehicle Data in Small View",
+        "Temporarily on the left to avoid the navigation cards",
+        "Temporarily on the right to avoid the navigation cards",
+        "Temporarily hidden to leave room for navigation",
+        "Map card conflict. Moves left when navigation starts",
+        "Map card conflict. Moves right when navigation starts"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -518,6 +584,21 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel altLayoutModel;
     private static volatile ChoiceModel altMapViewModel;
     private static volatile ChoiceModel altScaleModel;
+
+    private static volatile ChoiceModel vehicleCardModel;
+    private static volatile MenuItemController vehicleCardMenuItem;
+    private static volatile MenuItemController vehicleCardNoticeItem;
+    private static volatile int vehicleCardHintId;
+    private static volatile int vehicleCardPosition;   // 0 = off, 1..3 = left, centre, right
+    private static volatile ChoiceModel vehicleCardTopModel;
+    private static volatile MenuItemController vehicleCardTopMenuItem;
+    private static volatile int vehicleCardTop = VehicleDataModule.CARD_LONG_CONSUMPTION;
+    private static volatile ChoiceModel vehicleCardBottomModel;
+    private static volatile MenuItemController vehicleCardBottomMenuItem;
+    private static volatile int vehicleCardBottom = VehicleDataModule.CARD_RANGE;
+    private static volatile ChoiceModel vehicleCardSmallScreenModel;
+    private static volatile MenuItemController vehicleCardSmallScreenMenuItem;
+    private static volatile int vehicleCardSmallScreen;   // 0 = off (default), 1 = show in smallscreen view
     private static volatile ChoiceModel rgiEnabledModel;
     private static volatile ChoiceModel rgiFarModel;
     private static volatile ChoiceModel rgiFarTimingModel;
@@ -736,6 +817,88 @@ public final class CarPlaySettingsUi {
         return currentAltScreen == ALTSCREEN_ON;
     }
 
+    public static int getVehicleCardPosition() {
+        return isAltScreenEnabled() ? vehicleCardPosition : 0;
+    }
+
+    /** Fullscreen placement when the map shows navigation cards. */
+    public static int vehicleCardPositionAvoidingMapCards(int preferred) {
+        int occupied = currentAltLayout + 1;
+        if (preferred != occupied) return preferred;
+        return occupied == ALT_LAYOUT_RIGHT + 1 ? 1 : 3;
+    }
+
+    /** Report the temporary position from the same decision used in the rendered snapshot. */
+    public static void showVehicleCardAvoidance(int temporaryPosition) {
+        int hint;
+        switch (temporaryPosition) {
+            case 0: hint = TEXT_VEHICLE_CARD_TEMP_HIDDEN; break;
+            case 1: hint = TEXT_VEHICLE_CARD_TEMP_LEFT; break;
+            case 3: hint = TEXT_VEHICLE_CARD_TEMP_RIGHT; break;
+            default: hint = 0; break;
+        }
+        if (vehicleCardHintId == hint) return;
+        vehicleCardHintId = hint;
+        if (vehicleCardNoticeItem == null) return;
+
+        try {
+            IFrameworkAccess f = fw;
+            EventDispatcher dispatcher = (f != null && f.getHMIService() != null)
+                ? f.getHMIService().getEventDispatcher() : null;
+            if (dispatcher == null) return;
+            if (dispatcher.isDispatchThread()) {
+                syncVehicleCardNotice();
+            } else {
+                dispatcher.postEvent(new RunnableEvent(new Runnable() {
+                    public void run() { syncVehicleCardNotice(); }
+                }));
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "vehicle card hint update could not be scheduled: " + t);
+        }
+    }
+
+    private static void syncVehicleCardNotice() {
+        try {
+            MenuItemController row = vehicleCardNoticeItem;
+            if (row == null) return;
+            int hint = 0;
+            int preferred = getVehicleCardPosition();
+            if (preferred != 0 && (vehicleCardTop != VehicleDataModule.CARD_OFF || vehicleCardBottom != VehicleDataModule.CARD_OFF)) {
+                hint = vehicleCardHintId;
+                if (hint == 0 && (currentAltUrl == ALT_URL_CARDS_ALWAYS || !isRgiEnabled())) {
+                    int position = vehicleCardPositionAvoidingMapCards(preferred);
+                    if (position != preferred) {
+                        hint = position == 1 ? TEXT_VEHICLE_CARD_NAV_LEFT : TEXT_VEHICLE_CARD_NAV_RIGHT;
+                    }
+                }
+            }
+            boolean visible = hint != 0;
+            if (row.isVisible() == visible && (!visible || row.getLabelId() == hint)) return;
+            if (visible) row.setLabelId(hint);
+            row.setVisible(visible);
+            AbstractWidget parent = row.getParent();
+            if (parent instanceof MenuController) {
+                MenuController menu = (MenuController) parent;
+                if (menu.isConnected()) menu.refreshAllItems();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "vehicle card notice update failed: " + t);
+        }
+    }
+
+    public static int getVehicleCardTop() {
+        return vehicleCardTop;
+    }
+
+    public static int getVehicleCardBottom() {
+        return vehicleCardBottom;
+    }
+
+    public static boolean isVehicleCardSmallScreenEnabled() {
+        return vehicleCardSmallScreen != 0;
+    }
+
     public static int getAltUrlMode() {
         return currentAltUrl;
     }
@@ -884,6 +1047,10 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_UPMIX);
                 FlushValuesDict.register(NAMESPACE, KEY_SPATIAL);
                 FlushValuesDict.register(NAMESPACE, KEY_ALTSCREEN);
+                FlushValuesDict.register(NAMESPACE, KEY_VEHICLE_CARD);
+                FlushValuesDict.register(NAMESPACE, KEY_VEHICLE_CARD_TOP);
+                FlushValuesDict.register(NAMESPACE, KEY_VEHICLE_CARD_BOTTOM);
+                FlushValuesDict.register(NAMESPACE, KEY_VEHICLE_CARD_SMALLSCREEN);
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_URL);
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_LAYOUT);
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_MAP_VIEW);
@@ -922,6 +1089,16 @@ public final class CarPlaySettingsUi {
             currentLevel = read();
             currentSpatial = readSpatial();
             currentAltScreen = readBounded(KEY_ALTSCREEN, ALTSCREEN_DEFAULT, 0, 1);
+            if (migrateVehicleCard(new java.io.File(LEGACY_VEHICLE_CARD_MARKER).isFile())) {
+                // Tone can load its profile before the CarPlay menu's boot has migrated the keys.
+                try { SoundProcessingProfiles.loadFromStorage(); }
+                catch (Throwable t) { Log.w(TAG, "sound profiles reload after vehicle card upgrade: " + t); }
+            }
+            vehicleCardPosition = readBounded(KEY_VEHICLE_CARD, 0, 0, 3);
+            if (vehicleCardModel != null) vehicleCardModel.setValue(vehicleCardPosition);
+            vehicleCardSmallScreen = readBounded(KEY_VEHICLE_CARD_SMALLSCREEN, 0, 0, 1);
+            if (vehicleCardSmallScreenModel != null) vehicleCardSmallScreenModel.setValue(vehicleCardSmallScreen);
+            loadVehicleCardRows();
             currentAltUrl = readBounded(KEY_ALT_URL, ALT_URL_DEFAULT, 0, 1);
             currentAltLayout = readBounded(KEY_ALT_LAYOUT, ALT_LAYOUT_DEFAULT, 0, 2);
             currentAltMapView = readBounded(KEY_ALT_MAP_VIEW, ALT_MAP_VIEW_DEFAULT, 0, 1);
@@ -1047,6 +1224,7 @@ public final class CarPlaySettingsUi {
         if (mode != ALT_URL_MAP_WHEN_RGI && mode != ALT_URL_CARDS_ALWAYS) return;
         currentAltUrl = mode;
         storeKey(KEY_ALT_URL, mode);
+        syncVehicleCardNotice();
         boolean sent = sendAltConfigToHook();
         Log.i(TAG, "selected alt_url " + mode + (sent ? "" : " (queued for next hook connect)"));
     }
@@ -1056,6 +1234,7 @@ public final class CarPlaySettingsUi {
         if (layout < ALT_LAYOUT_LEFT || layout > ALT_LAYOUT_RIGHT) return;
         currentAltLayout = layout;
         storeKey(KEY_ALT_LAYOUT, layout);
+        syncVehicleCardNotice();
         boolean sent = sendAltConfigToHook();
         Log.i(TAG, "selected alt_layout " + layout + (sent ? "" : " (queued for next hook connect)"));
     }
@@ -1225,6 +1404,16 @@ public final class CarPlaySettingsUi {
             if (mapViewItem != null) mapViewItem.setEnabled(clusterOn);
             MenuItemController scaleItem = altScaleMenuItem;
             if (scaleItem != null) scaleItem.setEnabled(clusterOn);
+
+            MenuItemController vehicleItem = vehicleCardMenuItem;
+            if (vehicleItem != null) vehicleItem.setEnabled(clusterOn);
+            syncVehicleCardNotice();
+            MenuItemController consumptionItem = vehicleCardTopMenuItem;
+            if (consumptionItem != null) consumptionItem.setEnabled(clusterOn && vehicleCardPosition != 0);
+            MenuItemController extraItem = vehicleCardBottomMenuItem;
+            if (extraItem != null) extraItem.setEnabled(clusterOn && vehicleCardPosition != 0);
+            MenuItemController smallScreenItem = vehicleCardSmallScreenMenuItem;
+            if (smallScreenItem != null) smallScreenItem.setEnabled(clusterOn && vehicleCardPosition != 0);
             MenuItemController urlItem = altUrlMenuItem;
             if (urlItem != null) urlItem.setEnabled(clusterOn && rgiOn);
             MenuItemController farItem = rgiFarMenuItem;
@@ -1317,6 +1506,47 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) {
             return def;
         }
+    }
+
+    private static boolean migrateVehicleCard(boolean hasLegacyCard) {
+        if (!hasLegacyCard || readBounded(KEY_VEHICLE_CARD, -1, 0, 3) != -1) return false;
+        // Only a recognized old card owns these slots; upstream uses 1043..1046.
+        int position = readBounded(1043, 0, 0, 3);
+        int consumption = readBounded(1044, 0, 0, 1) == 1
+            ? VehicleDataModule.CARD_SHORT_CONSUMPTION : VehicleDataModule.CARD_LONG_CONSUMPTION;
+        int extra = readVehicleCardField(1045, VehicleDataModule.CARD_RANGE, VehicleDataModule.CARD_RANGE);
+        int top = readVehicleCardField(1046, consumption, VehicleDataModule.CARD_SHORT_CONSUMPTION);
+        int bottom = readVehicleCardField(KEY_VEHICLE_CARD_BOTTOM, extra, VehicleDataModule.CARD_SHORT_CONSUMPTION);
+        storeKey(KEY_VEHICLE_CARD_TOP, top);
+        storeKey(KEY_VEHICLE_CARD_BOTTOM, bottom);
+        storeKey(KEY_VEHICLE_CARD, position);
+        storeKey(KEY_ALT_MAP_VIEW, ALT_MAP_VIEW_DEFAULT);
+        storeKey(KEY_ALT_SCALE, ALT_SCALE_DEFAULT);
+        // Unset the new SoundProcessingProfiles centre management overrides.
+        storeKey(1045, 0);
+        storeKey(1046, 0);
+        return true;
+    }
+
+    private static void loadVehicleCardRows() {
+        vehicleCardTop = readVehicleCardField(KEY_VEHICLE_CARD_TOP, VehicleDataModule.CARD_LONG_CONSUMPTION,
+            VehicleDataModule.CARD_SHORT_CONSUMPTION);
+        vehicleCardBottom = readVehicleCardField(KEY_VEHICLE_CARD_BOTTOM, VehicleDataModule.CARD_RANGE,
+            VehicleDataModule.CARD_SHORT_CONSUMPTION);
+        if (vehicleCardTopModel != null) vehicleCardTopModel.setValue(vehicleCardChoice(vehicleCardTop));
+        if (vehicleCardBottomModel != null) vehicleCardBottomModel.setValue(vehicleCardChoice(vehicleCardBottom));
+    }
+
+    private static int readVehicleCardField(int key, int fallback, int max) {
+        int field = readBounded(key, fallback, VehicleDataModule.CARD_OFF, max);
+        return vehicleCardChoice(field) < 0 ? fallback : field;
+    }
+
+    private static int vehicleCardChoice(int field) {
+        for (int i = 0; i < VEHICLE_CARD_FIELDS.length; i++) {
+            if (VEHICLE_CARD_FIELDS[i] == field) return i;
+        }
+        return -1;
     }
 
     /** Format daemon settings snapshot pushed over CarPlaySettingsServer (:19811). */
@@ -1544,7 +1774,8 @@ public final class CarPlaySettingsUi {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
             MODEL_ALT_LAYOUT, MODEL_ALT_MAP_VIEW, MODEL_ALT_SCALE, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_RGI_FAR_TIMING,
-            MODEL_DEST_SHARING,
+            MODEL_DEST_SHARING, MODEL_VEHICLE_CARD, MODEL_VEHICLE_CARD_TOP,
+            MODEL_VEHICLE_CARD_BOTTOM, MODEL_VEHICLE_CARD_SMALLSCREEN,
             MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY,
             MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET, MODEL_CURSOR_SPEED,
             MODEL_KEY_ACTION_BASE, MODEL_KEY_ACTION_BASE + 1, MODEL_KEY_ACTION_BASE + 2,
@@ -1553,7 +1784,7 @@ public final class CarPlaySettingsUi {
         };
 
         Bank() {
-            int need = INDEX_ALT_SCALE + 1;
+            int need = INDEX_VEHICLE_CARD_SMALLSCREEN + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1619,6 +1850,61 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingAltScreen);
                 this.models[i] = m;
                 altScreenModel = m;
+                return;
+            }
+            if (i == INDEX_VEHICLE_CARD) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_VEHICLE_CARD);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        if (!isAltScreenEnabled() || value < 0 || value > 3) return;
+                        vehicleCardPosition = value;
+                        m.setValue(value);
+                        storeKey(KEY_VEHICLE_CARD, value);
+                        syncMenuEnabledStates();
+                    }
+                });
+                this.models[i] = m;
+                vehicleCardModel = m;
+                m.setValue(vehicleCardPosition);
+                return;
+            }
+            if (i == INDEX_VEHICLE_CARD_TOP || i == INDEX_VEHICLE_CARD_BOTTOM) {
+                if (this.models[i] != null) return;
+                final boolean top = i == INDEX_VEHICLE_CARD_TOP;
+                final ChoiceModel m = new ChoiceModel(top ? MODEL_VEHICLE_CARD_TOP : MODEL_VEHICLE_CARD_BOTTOM);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        if (getVehicleCardPosition() == 0 || value < 0 || value >= VEHICLE_CARD_CHOICES.length) return;
+                        int field = VEHICLE_CARD_FIELDS[value];
+                        if (top) vehicleCardTop = field;
+                        else vehicleCardBottom = field;
+                        m.setValue(value);
+                        storeKey(top ? KEY_VEHICLE_CARD_TOP : KEY_VEHICLE_CARD_BOTTOM, field);
+                        syncVehicleCardNotice();
+                    }
+                });
+                this.models[i] = m;
+                if (top) vehicleCardTopModel = m;
+                else vehicleCardBottomModel = m;
+                m.setValue(vehicleCardChoice(top ? vehicleCardTop : vehicleCardBottom));
+                return;
+            }
+            if (i == INDEX_VEHICLE_CARD_SMALLSCREEN) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_VEHICLE_CARD_SMALLSCREEN);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        if (getVehicleCardPosition() == 0) return;
+                        int v = value != 0 ? 1 : 0;
+                        vehicleCardSmallScreen = v;
+                        m.setValue(v);
+                        storeKey(KEY_VEHICLE_CARD_SMALLSCREEN, v);
+                    }
+                });
+                this.models[i] = m;
+                vehicleCardSmallScreenModel = m;
+                m.setValue(vehicleCardSmallScreen);
                 return;
             }
             if (i == INDEX_ALT_URL) {
@@ -2640,6 +2926,39 @@ public final class CarPlaySettingsUi {
             registerScreenView(screen, MODEL_ALT_SCALE, altScaleItem);
             menu.addWithPosition(altScaleItem, pos++);
             altScaleMenuItem = altScaleItem;
+
+            MenuItemController vehicleItem = createComboItem(terminal, MODEL_VEHICLE_CARD,
+                TEXT_VEHICLE_CARD,
+                new int[]{TEXT_UPMIX_OFF, TEXT_ALT_LAYOUT_LEFT, TEXT_ALT_LAYOUT_CENTER, TEXT_ALT_LAYOUT_RIGHT},
+                TEXT_VEHICLE_CARD_HINT, INTERNAL_ID_VEHICLE_CARD);
+            registerScreenView(screen, MODEL_VEHICLE_CARD, vehicleItem);
+            menu.addWithPosition(vehicleItem, pos++);
+            vehicleCardMenuItem = vehicleItem;
+
+            MenuItemController vehicleNotice = createSectionHeaderItem(terminal,
+                TEXT_VEHICLE_CARD_NAV_RIGHT, INTERNAL_ID_VEHICLE_CARD_NOTICE, false);
+            vehicleNotice.setVisible(false);
+            menu.addWithPosition(vehicleNotice, pos++);
+            vehicleCardNoticeItem = vehicleNotice;
+
+            MenuItemController topItem = createComboItem(terminal, MODEL_VEHICLE_CARD_TOP,
+                TEXT_VEHICLE_CARD_TOP, VEHICLE_CARD_CHOICES,
+                0, INTERNAL_ID_VEHICLE_CARD_TOP);
+            registerScreenView(screen, MODEL_VEHICLE_CARD_TOP, topItem);
+            menu.addWithPosition(topItem, pos++);
+            vehicleCardTopMenuItem = topItem;
+
+            MenuItemController bottomItem = createComboItem(terminal, MODEL_VEHICLE_CARD_BOTTOM,
+                TEXT_VEHICLE_CARD_BOTTOM, VEHICLE_CARD_CHOICES, 0, INTERNAL_ID_VEHICLE_CARD_BOTTOM);
+            registerScreenView(screen, MODEL_VEHICLE_CARD_BOTTOM, bottomItem);
+            menu.addWithPosition(bottomItem, pos++);
+            vehicleCardBottomMenuItem = bottomItem;
+
+            MenuItemController smallScreenItem = createCheckboxItem(terminal, MODEL_VEHICLE_CARD_SMALLSCREEN,
+                TEXT_VEHICLE_CARD_SMALLSCREEN, 0, INTERNAL_ID_VEHICLE_CARD_SMALLSCREEN);
+            registerScreenView(screen, MODEL_VEHICLE_CARD_SMALLSCREEN, smallScreenItem);
+            menu.addWithPosition(smallScreenItem, pos++);
+            vehicleCardSmallScreenMenuItem = smallScreenItem;
 
             MenuItemController rgiEnabledItem = createCheckboxItem(terminal, MODEL_RGI_ENABLED,
                 TEXT_RGI_ENABLED, TEXT_RGI_ENABLED_HINT, INTERNAL_ID_RGI_ENABLED);
