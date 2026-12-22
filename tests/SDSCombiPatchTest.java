@@ -1,6 +1,10 @@
 import com.luka.carplay.core.CarPlayApp;
+import de.audi.app.combi.bap.app.audio.CombiModuleAudio;
+import de.audi.app.combi.bap.app.audio.sds.AppConnectorSDS;
 import de.audi.app.sdsmanager.AppSDSManager;
+import de.audi.app.sdsmanager.SDSAudioHandler;
 import de.audi.app.sdsmanager.SDSHMIListener;
+import de.audi.app.sdsmanager.SDSModelAccess;
 import de.audi.app.sdsmanager.apps.SDSAdapter;
 import de.audi.app.sdsmanager.apps.terminalmode.ITerminalModeSDSHandler;
 import de.audi.app.sdsmanager.apps.terminalmode.TerminalModeSDSHandler;
@@ -13,13 +17,21 @@ import de.audi.app.terminalmode.dsi.carplay.SiriAction;
 import de.audi.app.terminalmode.osgi.IServiceManager;
 import de.audi.app.terminalmode.smartphone.carplay.CarPlaySpeechRequestHandler;
 import de.audi.atip.base.IFrameworkAccess;
+import de.audi.atip.hmi.HMIService;
+import de.audi.atip.hmi.IHMIServiceApp;
+import de.audi.atip.hmi.modelaccess.ChoiceModelApp;
 import de.audi.atip.interapp.ISDSKeyInterceptor;
 import de.audi.atip.interapp.combi.bap.audio.CombiBAPServiceSDS;
 import de.audi.atip.interapp.terminalmode.TerminalModeAppState;
 import de.audi.atip.interapp.terminalmode.TerminalModeDevice;
 import de.audi.atip.log.LogChannel;
+import de.audi.atip.msg.MsgDistributor;
+import de.audi.atip.power.IPowerManager;
 import de.audi.atip.start.IStartupManager;
 import de.audi.atip.timer.Timer;
+import de.audi.atip.timer.TimerListener;
+import de.audi.kbd.hmi.AbstractKeyEventDistributor;
+import de.audi.kbd.hmi.VirtualGUIManager;
 import org.osgi.framework.ServiceReference;
 import sun.misc.Unsafe;
 import java.lang.reflect.Field;
@@ -67,9 +79,18 @@ public final class SDSCombiPatchTest {
     }
 
     private static void put(Object obj, String name, Object value) throws Exception {
-        Field field = obj.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(obj, value);
+        Class<?> cls = obj.getClass();
+        while (cls != null) {
+            try {
+                Field field = cls.getDeclaredField(name);
+                field.setAccessible(true);
+                field.set(obj, value);
+                return;
+            } catch (NoSuchFieldException ignored) {
+                cls = cls.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(name + " on " + obj.getClass().getName());
     }
 
     private static Object get(Object obj, String name) throws Exception {
@@ -139,6 +160,53 @@ public final class SDSCombiPatchTest {
         check(!TerminalModeSDSHandler.shouldSuppressCombiReset(),
             "stopped Siri must allow normal combi reset");
 
+        handler.updateActiveDeviceState(device(false, TerminalModeDevice.CONN_METHOD_CARPLAY));
+        check(!TerminalModeSDSHandler.shouldSuppressSdsStatusOverlay(),
+            "inactive CarPlay must not suppress center-MMI SDS status overlay");
+        check(!TerminalModeSDSHandler.enterPttStatusSuppress(1400001, (byte)0, handler),
+            "inactive CarPlay must not enter PTT status suppression");
+
+        /* Active CarPlay -> steering-wheel PTT keys 1400001..1400004 enter suppression,
+         * while unknown key IDs and pttBlocked=5 do not. */
+        handler.updateActiveDeviceState(device(true, TerminalModeDevice.CONN_METHOD_CARPLAY));
+        check(TerminalModeSDSHandler.shouldSuppressSdsStatusOverlay(),
+            "active CarPlay must suppress center-MMI SDS status overlay");
+        check(!TerminalModeSDSHandler.enterPttStatusSuppress(1400000, (byte)0, handler),
+            "unknown key ID below PTT range must not enter PTT status suppression");
+        check(!TerminalModeSDSHandler.enterPttStatusSuppress(1400005, (byte)0, handler),
+            "unknown key ID above PTT range must not enter PTT status suppression");
+        check(!TerminalModeSDSHandler.enterPttStatusSuppress(1400001, (byte)5, handler),
+            "pttBlocked=5 must not enter PTT status suppression");
+        boolean e1 = TerminalModeSDSHandler.enterPttStatusSuppress(1400001, (byte)0, handler);
+        boolean e2 = TerminalModeSDSHandler.enterPttStatusSuppress(1400002, (byte)2, handler);
+        boolean e3 = TerminalModeSDSHandler.enterPttStatusSuppress(1400003, (byte)0, handler);
+        boolean e4 = TerminalModeSDSHandler.enterPttStatusSuppress(1400004, (byte)0, handler);
+        check(e1 && e2 && e3 && e4 && TerminalModeSDSHandler.isPttStatusSuppressed(),
+            "nested PTT/PTT_LONG/PTT_DOUBLE/PTT_OFF suppression must be active");
+        /* Separate thread must NOT see this thread's suppression state. */
+        final boolean[] otherThreadSaw = new boolean[1];
+        Thread t = new Thread(() -> {
+            otherThreadSaw[0] = TerminalModeSDSHandler.isPttStatusSuppressed();
+            boolean oe = TerminalModeSDSHandler.enterPttStatusSuppress(1400001, (byte)0, handler);
+            if (!oe || !TerminalModeSDSHandler.isPttStatusSuppressed()) {
+                otherThreadSaw[0] = true;
+            }
+            TerminalModeSDSHandler.exitPttStatusSuppress(oe);
+            if (TerminalModeSDSHandler.isPttStatusSuppressed()) {
+                otherThreadSaw[0] = true;
+            }
+        });
+        t.start();
+        t.join();
+        check(!otherThreadSaw[0], "ThreadLocal PTT suppression must be isolated per thread");
+        TerminalModeSDSHandler.exitPttStatusSuppress(e4);
+        TerminalModeSDSHandler.exitPttStatusSuppress(e3);
+        TerminalModeSDSHandler.exitPttStatusSuppress(e2);
+        check(TerminalModeSDSHandler.isPttStatusSuppressed(),
+            "outer PTT suppression must stay active after inner exits");
+        TerminalModeSDSHandler.exitPttStatusSuppress(e1);
+        check(!TerminalModeSDSHandler.isPttStatusSuppressed(),
+            "PTT suppression must clear after outer exit");
         handler.updateActiveDeviceState(device(false, TerminalModeDevice.CONN_METHOD_CARPLAY));
 
         /* Regional EU/ER external-SDS recognizer guard (J-M1) defaults off and reads carplay.env. */
@@ -418,9 +486,557 @@ public final class SDSCombiPatchTest {
         }
     }
 
+    private static void testPatchedSdsHmiListenerStatusOverlay() throws Exception {
+        final List<Integer> statusValues = new ArrayList<Integer>();
+        final int[] swapDisabled = new int[]{ 1 };
+        final int[] langDisabled = new int[]{ 0 };
+        final int[] sdsReady = new int[]{ 1 };
+        final boolean[] throwOn4088 = new boolean[]{ false };
+        final int[] timerStarts = new int[1];
+        final boolean[] timerRunning = new boolean[1];
+
+        ChoiceModelApp statusChoice = proxy(ChoiceModelApp.class, (m, a) -> {
+            if ("setValue".equals(m)) { statusValues.add((Integer)a[0]); }
+            return Integer.valueOf(0);
+        });
+        ChoiceModelApp swapChoice = proxy(ChoiceModelApp.class, (m, a) -> {
+            if ("getValue".equals(m)) {
+                if (throwOn4088[0]) throw new RuntimeException("boom");
+                return Integer.valueOf(swapDisabled[0]);
+            }
+            return Integer.valueOf(0);
+        });
+        ChoiceModelApp langChoice = proxy(ChoiceModelApp.class, (m, a) ->
+            "getValue".equals(m) ? Integer.valueOf(langDisabled[0]) : Integer.valueOf(0));
+        ChoiceModelApp readyChoice = proxy(ChoiceModelApp.class, (m, a) ->
+            "getValue".equals(m) ? Integer.valueOf(sdsReady[0]) : Integer.valueOf(0));
+        ChoiceModelApp zeroChoice = proxy(ChoiceModelApp.class, (m, a) -> Integer.valueOf(0));
+        IHMIServiceApp hmiApp = proxy(IHMIServiceApp.class, (m, a) -> {
+            if ("getChoiceModel".equals(m)) {
+                int id = ((Integer)a[0]).intValue();
+                if (id == 335) return statusChoice;
+                if (id == 4088) return swapChoice;
+                if (id == 241) return langChoice;
+                if (id == 323) return readyChoice;
+                return zeroChoice;
+            }
+            return null;
+        });
+
+        Field hmiField = SDSModelAccess.class.getDeclaredField("hmi");
+        hmiField.setAccessible(true);
+        Object prevHmi = hmiField.get(null);
+        hmiField.set(null, hmiApp);
+
+        Field maLcField = SDSModelAccess.class.getDeclaredField("lc");
+        maLcField.setAccessible(true);
+        Object prevMaLc = maLcField.get(null);
+        maLcField.set(null, LOG);
+
+        Field cmdMgrField = de.audi.app.sdsmanager.SDSManagerBaseActivator.class.getDeclaredField(
+            "sysCallCmdListManager");
+        cmdMgrField.setAccessible(true);
+        Object prevCmdMgr = cmdMgrField.get(null);
+        de.audi.tghu.command.CommandListManager dummyCmdMgr =
+            (de.audi.tghu.command.CommandListManager)U.allocateInstance(
+                de.audi.tghu.command.CommandListManager.class);
+        put(dummyCmdMgr, "log", LOG);
+        cmdMgrField.set(null, dummyCmdMgr);
+
+        de.audi.atip.timer.TimerListener tl = proxy(de.audi.atip.timer.TimerListener.class, (m, a) -> null);
+        Timer statusBarTimer = new Timer("testStatusBar", 3000L, true, tl) {
+            public boolean isRunning() { return timerRunning[0]; }
+            public synchronized void start() { timerStarts[0]++; timerRunning[0] = true; }
+            public boolean cancel() { timerRunning[0] = false; return true; }
+        };
+        Timer tempCombiTimer = new Timer("testTempCombi2", 3000L, true, tl) {
+            public boolean isRunning() { return false; }
+            public synchronized void restart() { }
+            public boolean cancel() { return true; }
+        };
+
+        SDSAudioHandler audioHandler = (SDSAudioHandler)U.allocateInstance(SDSAudioHandler.class);
+        put(audioHandler, "downlinkStatus", Byte.valueOf((byte)0));
+
+        AppSDSManager mgr = (AppSDSManager)U.allocateInstance(AppSDSManager.class);
+        put(mgr, "lc", LOG);
+        put(mgr, "pttBlocked", Byte.valueOf((byte)0));
+        put(mgr, "sdsKeyListenersMutex", new Object());
+        put(mgr, "sdsKeyListeners", new ArrayList<Object>());
+        de.audi.app.sdsmanager.dsi.MobileSpeechRecognitionHandler mobileSR =
+            (de.audi.app.sdsmanager.dsi.MobileSpeechRecognitionHandler)U.allocateInstance(
+                de.audi.app.sdsmanager.dsi.MobileSpeechRecognitionHandler.class);
+        put(mobileSR, "mobileSpeechMutex", new Object());
+        put(mgr, "mobileSRHandler", mobileSR);
+
+        SDSAdapter adapter = (SDSAdapter)U.allocateInstance(SDSAdapter.class);
+        put(adapter, "lc", LOG);
+        put(adapter, "pttRunningMutex", new Object());
+        put(adapter, "appSDSManager", mgr);
+        put(mgr, "sdsAdapter", adapter);
+
+        TerminalModeSDSHandler tmHandler = (TerminalModeSDSHandler)U.allocateInstance(TerminalModeSDSHandler.class);
+        put(tmHandler, "lc", LOG);
+        put(tmHandler, "combiSdsNotifyLock", new Object());
+
+        IStartupManager startupMgr = proxy(IStartupManager.class, (m, a) -> null);
+        IFrameworkAccess fw = proxy(IFrameworkAccess.class, (m, a) -> {
+            if ("getStartupMgr".equals(m)) return startupMgr;
+            return null;
+        });
+        CombiBAPServiceSDS combi = proxy(CombiBAPServiceSDS.class, (m, a) -> null);
+
+        SDSHMIListener listener = (SDSHMIListener)U.allocateInstance(SDSHMIListener.class);
+        put(listener, "lc", LOG);
+        put(listener, "framework", fw);
+        put(listener, "sdsManager", mgr);
+        put(listener, "sdsAdapter", adapter);
+        put(listener, "audioHandler", audioHandler);
+        put(listener, "terminalModeSDSHandler", tmHandler);
+        put(listener, "statusBarTimer", statusBarTimer);
+        put(listener, "tempCombiTimer", tempCombiTimer);
+        put(listener, "combiService", combi);
+        put(listener, "combiState", Integer.valueOf(6));
+        put(listener, "tempCombiState", Integer.valueOf(6));
+
+        Method keyTypedStart = SDSHMIListener.class.getDeclaredMethod(
+            "keyTypedSDSStartingButton", new Class<?>[]{ int.class, int.class });
+        keyTypedStart.setAccessible(true);
+        Method keyTypedPost = SDSHMIListener.class.getDeclaredMethod(
+            "keyTypedSDSPostTrainingButton", new Class<?>[0]);
+        keyTypedPost.setAccessible(true);
+
+        try {
+            /* 1. CarPlay active + SWaP SDS disabled (4088=1) + steering-wheel PTT (1400001),
+             *    PTT_LONG (1400002), PTT_DOUBLE (1400003), and PTT_OFF (1400004):
+             *    ChoiceModel 335=5 and statusBarTimer MUST be suppressed, while
+             *    pttIgnoreActive still becomes true for CarPlay Siri routing. */
+            tmHandler.updateActiveDeviceState(device(true, TerminalModeDevice.CONN_METHOD_CARPLAY));
+            listener.keyPressed(1400001, 0, 0);
+            check(statusValues.isEmpty(), "CarPlay short PTT must suppress ChoiceModel 335=5: " + statusValues);
+            check(timerStarts[0] == 0, "CarPlay short PTT must not start statusBarTimer");
+            check(Boolean.TRUE.equals(get(listener, "pttIgnoreActive")),
+                "CarPlay short PTT with SWaP disabled must still set pttIgnoreActive");
+            check(!TerminalModeSDSHandler.isPttStatusSuppressed(),
+                "PTT status suppression must unwind after keyPressed");
+
+            put(listener, "pttIgnoreActive", Boolean.FALSE);
+            listener.keyPressed(1400002, 0, 0);
+            check(statusValues.isEmpty(), "CarPlay long PTT must suppress ChoiceModel 335=5: " + statusValues);
+            check(timerStarts[0] == 0, "CarPlay long PTT must not start statusBarTimer");
+            check(!TerminalModeSDSHandler.isPttStatusSuppressed(),
+                "PTT status suppression must unwind after PTT_LONG");
+
+            put(listener, "pttIgnoreActive", Boolean.FALSE);
+            listener.keyPressed(1400003, 0, 0);
+            listener.keyPressed(1400004, 0, 0);
+            check(statusValues.isEmpty(), "CarPlay PTT_DOUBLE/PTT_OFF must suppress ChoiceModel 335=5: " + statusValues);
+            check(timerStarts[0] == 0, "CarPlay PTT_DOUBLE/PTT_OFF must not start statusBarTimer");
+
+            /* 2. CarPlay active vs inactive for APS/OPS (pttBlocked=2, 9 -> 335=6),
+             *    Audi drive select (pttBlocked=8 -> 335=10), and waiting for language (335=1). */
+            swapDisabled[0] = 0;
+            for (byte blocker : new byte[]{ 2, 9, 8 }) {
+                put(listener, "pttIgnoreActive", Boolean.FALSE);
+                put(mgr, "pttBlocked", Byte.valueOf(blocker));
+                listener.keyPressed(1400001, 0, 0);
+            }
+            put(mgr, "pttBlocked", Byte.valueOf((byte)0));
+            put(adapter, "waitingforLanguage", Boolean.TRUE);
+            put(listener, "pttIgnoreActive", Boolean.FALSE);
+            listener.keyPressed(1400001, 0, 0);
+            check(statusValues.isEmpty(),
+                "CarPlay PTT with APS/OPS/ADS/waiting-for-language must suppress ChoiceModel 335: " + statusValues);
+            check(timerStarts[0] == 0,
+                "CarPlay PTT with APS/OPS/ADS/waiting-for-language must not start statusBarTimer");
+
+            /* Inactive CarPlay control proves the same fixture emits 6, 6, 10, 1 when unsuppressed. */
+            tmHandler.updateActiveDeviceState(device(false, TerminalModeDevice.CONN_METHOD_CARPLAY));
+            put(adapter, "waitingforLanguage", Boolean.FALSE);
+            for (byte blocker : new byte[]{ 2, 9, 8 }) {
+                timerRunning[0] = false;
+                put(listener, "pttIgnoreActive", Boolean.FALSE);
+                put(mgr, "pttBlocked", Byte.valueOf(blocker));
+                listener.keyPressed(1400001, 0, 0);
+            }
+            timerRunning[0] = false;
+            put(mgr, "pttBlocked", Byte.valueOf((byte)0));
+            put(adapter, "waitingforLanguage", Boolean.TRUE);
+            put(listener, "pttIgnoreActive", Boolean.FALSE);
+            listener.keyPressed(1400001, 0, 0);
+            check(statusValues.size() == 4
+                    && statusValues.get(0).intValue() == 6
+                    && statusValues.get(1).intValue() == 6
+                    && statusValues.get(2).intValue() == 10
+                    && statusValues.get(3).intValue() == 1,
+                "inactive CarPlay control must emit 6, 6, 10, 1, got " + statusValues);
+            put(adapter, "waitingforLanguage", Boolean.FALSE);
+            statusValues.clear();
+            timerStarts[0] = 0;
+            timerRunning[0] = false;
+            tmHandler.updateActiveDeviceState(device(true, TerminalModeDevice.CONN_METHOD_CARPLAY));
+
+            /* 2b. Android Auto active and unknown key IDs must NOT suppress ChoiceModel 335=5. */
+            swapDisabled[0] = 1;
+            put(mgr, "pttBlocked", Byte.valueOf((byte)0));
+            put(listener, "pttIgnoreActive", Boolean.FALSE);
+            listener.keyPressed(1400099, 0, 0);
+            check(statusValues.size() == 1 && statusValues.get(0).intValue() == 5,
+                "unknown key ID must keep stock ChoiceModel 335=5: " + statusValues);
+            statusValues.clear();
+            timerRunning[0] = false;
+            tmHandler.updateActiveDeviceState(device(true, TerminalModeDevice.CONN_METHOD_CARPLAY + 1));
+            put(listener, "pttIgnoreActive", Boolean.FALSE);
+            listener.keyPressed(1400001, 0, 0);
+            check(statusValues.size() == 1 && statusValues.get(0).intValue() == 5,
+                "Android Auto must keep stock ChoiceModel 335=5: " + statusValues);
+            statusValues.clear();
+            timerStarts[0] = 0;
+            timerRunning[0] = false;
+            tmHandler.updateActiveDeviceState(device(true, TerminalModeDevice.CONN_METHOD_CARPLAY));
+
+            /* 2c. keyReleased(1400001) with pttIgnoreActive=true and language unavailable (241=1)
+             *     or !isSDSAndTTSReady() (323=0): CarPlay suppresses 7/1; inactive CarPlay emits 7/1. */
+            swapDisabled[0] = 0;
+            langDisabled[0] = 1;
+            put(listener, "pttIgnoreActive", Boolean.TRUE);
+            put(listener, "pttLongpushActive", Boolean.FALSE);
+            listener.keyReleased(1400001, 0, 0);
+            langDisabled[0] = 0;
+            sdsReady[0] = 0;
+            put(listener, "pttIgnoreActive", Boolean.TRUE);
+            listener.keyReleased(1400001, 0, 0);
+            check(statusValues.isEmpty(),
+                "CarPlay keyReleased must suppress language/not-ready ChoiceModel 335 (7/1): " + statusValues);
+            tmHandler.updateActiveDeviceState(device(false, TerminalModeDevice.CONN_METHOD_CARPLAY));
+            langDisabled[0] = 1;
+            put(listener, "pttIgnoreActive", Boolean.TRUE);
+            listener.keyReleased(1400001, 0, 0);
+            langDisabled[0] = 0;
+            sdsReady[0] = 0;
+            timerRunning[0] = false;
+            put(listener, "pttIgnoreActive", Boolean.TRUE);
+            listener.keyReleased(1400001, 0, 0);
+            check(statusValues.size() == 2 && statusValues.get(0).intValue() == 7
+                    && statusValues.get(1).intValue() == 1,
+                "inactive CarPlay keyReleased must emit 7 and 1, got " + statusValues);
+            sdsReady[0] = 1;
+            statusValues.clear();
+            timerStarts[0] = 0;
+            timerRunning[0] = false;
+            tmHandler.updateActiveDeviceState(device(true, TerminalModeDevice.CONN_METHOD_CARPLAY));
+
+            /* 3. CarPlay active + SWaP disabled + native MMI screen SDS buttons:
+             *    stock overlay (335=5) and statusBarTimer MUST still fire. */
+            swapDisabled[0] = 1;
+            put(mgr, "pttBlocked", Byte.valueOf((byte)0));
+            keyTypedStart.invoke(listener, new Object[]{ Integer.valueOf(0), Integer.valueOf(0) });
+            check(statusValues.size() == 1 && statusValues.get(0).intValue() == 5,
+                "native MMI SDS button must keep ChoiceModel 335=5: " + statusValues);
+            check(timerStarts[0] == 1, "native MMI SDS button must start statusBarTimer");
+
+            statusValues.clear();
+            timerRunning[0] = false;
+            keyTypedPost.invoke(listener, new Object[0]);
+            check(statusValues.size() == 1 && statusValues.get(0).intValue() == 5,
+                "native MMI post-training button must keep ChoiceModel 335=5: " + statusValues);
+            check(timerStarts[0] == 2, "native MMI post-training button must start statusBarTimer");
+
+            /* 4. CarPlay active + external SDS blocked (pttBlocked=5) + steering-wheel PTT:
+             *    stock overlay (335=5) MUST still fire. */
+            statusValues.clear();
+            timerRunning[0] = false;
+            put(mgr, "pttBlocked", Byte.valueOf((byte)5));
+            listener.keyPressed(1400001, 0, 0);
+            check(statusValues.size() == 1 && statusValues.get(0).intValue() == 5,
+                "pttBlocked=5 must keep stock ChoiceModel 335=5: " + statusValues);
+            check(timerStarts[0] == 3, "pttBlocked=5 must start statusBarTimer");
+
+            /* 5. CarPlay inactive + SWaP disabled + steering-wheel PTT:
+             *    stock overlay (335=5) MUST still fire. */
+            tmHandler.updateActiveDeviceState(device(false, TerminalModeDevice.CONN_METHOD_CARPLAY));
+            statusValues.clear();
+            timerRunning[0] = false;
+            put(mgr, "pttBlocked", Byte.valueOf((byte)0));
+            listener.keyPressed(1400001, 0, 0);
+            check(statusValues.size() == 1 && statusValues.get(0).intValue() == 5,
+                "inactive CarPlay must keep stock ChoiceModel 335=5: " + statusValues);
+            check(timerStarts[0] == 4, "inactive CarPlay must start statusBarTimer");
+
+            /* 6. Exception inside checkPTTConditions() MUST unwind suppression via try/finally. */
+            tmHandler.updateActiveDeviceState(device(true, TerminalModeDevice.CONN_METHOD_CARPLAY));
+            throwOn4088[0] = true;
+            boolean caught = false;
+            try {
+                listener.keyPressed(1400001, 0, 0);
+            } catch (RuntimeException expected) {
+                caught = "boom".equals(expected.getMessage());
+            }
+            check(caught, "expected RuntimeException from checkPTTConditions");
+            check(!TerminalModeSDSHandler.isPttStatusSuppressed(),
+                "try/finally must clear PTT status suppression on exception");
+        } finally {
+            throwOn4088[0] = false;
+            tmHandler.updateActiveDeviceState(device(false, TerminalModeDevice.CONN_METHOD_CARPLAY));
+            hmiField.set(null, prevHmi);
+            maLcField.set(null, prevMaLc);
+            cmdMgrField.set(null, prevCmdMgr);
+        }
+    }
+
+    private static void testPatchedVirtualGuiManagerStatusChoice() throws Exception {
+        final List<Integer> statusValues = new ArrayList<Integer>();
+        final int[] timerRestarts = new int[1];
+        final int[] sysConst460 = new int[]{ 0 };
+
+        ChoiceModelApp statusChoice = proxy(ChoiceModelApp.class, (m, a) -> {
+            if ("setValue".equals(m)) { statusValues.add((Integer)a[0]); }
+            return Integer.valueOf(0);
+        });
+        ChoiceModelApp initChoice = proxy(ChoiceModelApp.class, (m, a) -> Integer.valueOf(0));
+        HMIService hmiSvc = proxy(HMIService.class, (m, a) -> {
+            if ("getChoiceModel".equals(m)) {
+                int id = ((Integer)a[0]).intValue();
+                return id == 335 ? statusChoice : initChoice;
+            }
+            return null;
+        });
+        IFrameworkAccess fw = proxy(IFrameworkAccess.class, (m, a) -> {
+            if ("getHMIService".equals(m)) return hmiSvc;
+            if ("getSysConst".equals(m)) {
+                int id = ((Integer)a[0]).intValue();
+                if (id == 460) return Integer.valueOf(sysConst460[0]);
+                return Integer.valueOf(1); /* TerminalMode coded sysConsts -> true */
+            }
+            return Boolean.FALSE;
+        });
+
+        de.audi.atip.timer.TimerListener tl = proxy(de.audi.atip.timer.TimerListener.class, (m, a) -> null);
+        Timer pttTimer = new Timer("testPttTimer", 3000L, true, tl) {
+            public synchronized void restart() { timerRestarts[0]++; }
+        };
+
+        VirtualGUIManager vgui = (VirtualGUIManager)U.allocateInstance(VirtualGUIManager.class);
+        put(vgui, "framework", fw);
+        put(vgui, "logGUIManager", LOG);
+        put(vgui, "pttTimer", pttTimer);
+
+        TerminalModeSDSHandler tmHandler = (TerminalModeSDSHandler)U.allocateInstance(TerminalModeSDSHandler.class);
+        put(tmHandler, "lc", LOG);
+        put(tmHandler, "combiSdsNotifyLock", new Object());
+
+        Method usEuMethod = null;
+        Method cnMethod = null;
+        try {
+            usEuMethod = VirtualGUIManager.class.getDeclaredMethod(
+                "setSDSStatusChoice", new Class<?>[]{ boolean.class, int.class });
+            usEuMethod.setAccessible(true);
+        } catch (NoSuchMethodException ignored) {
+            cnMethod = VirtualGUIManager.class.getDeclaredMethod(
+                "setSDSStatusChoice", new Class<?>[0]);
+            cnMethod.setAccessible(true);
+        }
+
+        Field activeField = CarPlayApp.class.getDeclaredField("active");
+        activeField.setAccessible(true);
+        boolean prevActive = activeField.getBoolean(null);
+        try {
+            /* 1. CarPlay active via CarPlayApp.isActive() (even with TerminalModeSDSHandler
+             *    never instantiated, e.g. sysConst(460)==0): short-press PTT release (18)
+             *    must NOT set ChoiceModel 335=5 or 335=1 or restart pttTimer. */
+            activeField.setBoolean(null, true);
+            for (int sc : new int[]{ 0, 1 }) {
+                sysConst460[0] = sc;
+                if (usEuMethod != null) {
+                    put(vgui, "sdsStatusChoiceLongPress", Boolean.TRUE);
+                    usEuMethod.invoke(vgui, new Object[]{ Boolean.TRUE, Integer.valueOf(18) });
+                    check(Boolean.FALSE.equals(get(vgui, "sdsStatusChoiceLongPress")),
+                        "US/EU suppressed release(18) must clear sdsStatusChoiceLongPress");
+                    /* Press(23) preserves stock sdsStatusChoiceLongPress=true so a mid-hold
+                     * CarPlay disconnect still suppresses the overlay on release(18). */
+                    usEuMethod.invoke(vgui, new Object[]{ Boolean.FALSE, Integer.valueOf(23) });
+                    check(Boolean.TRUE.equals(get(vgui, "sdsStatusChoiceLongPress")),
+                        "US/EU press(23) must preserve sdsStatusChoiceLongPress=true");
+                    usEuMethod.invoke(vgui, new Object[]{ Boolean.TRUE, Integer.valueOf(18) });
+                    check(Boolean.FALSE.equals(get(vgui, "sdsStatusChoiceLongPress")),
+                        "US/EU suppressed release(18) after press(23) must clear flag");
+                } else {
+                    cnMethod.invoke(vgui, new Object[0]);
+                }
+            }
+            check(statusValues.isEmpty(),
+                "active CarPlay must suppress VirtualGUIManager ChoiceModel 335 (5 and 1): " + statusValues);
+            check(timerRestarts[0] == 0,
+                "active CarPlay must not restart VirtualGUIManager pttTimer");
+
+            /* 1b. US/EU mid-long-press disconnect: press(23) while CarPlay active -> CarPlay
+             *     disconnects -> release(18) must still suppress via stock isTerminalModeCoded()
+             *     && sdsStatusChoiceLongPress. */
+            if (usEuMethod != null) {
+                sysConst460[0] = 0;
+                activeField.setBoolean(null, true);
+                usEuMethod.invoke(vgui, new Object[]{ Boolean.FALSE, Integer.valueOf(23) });
+                activeField.setBoolean(null, false);
+                usEuMethod.invoke(vgui, new Object[]{ Boolean.TRUE, Integer.valueOf(18) });
+                check(statusValues.isEmpty(),
+                    "US/EU mid-long-press disconnect must still suppress ChoiceModel 335: " + statusValues);
+                check(Boolean.FALSE.equals(get(vgui, "sdsStatusChoiceLongPress")),
+                    "US/EU release(18) after mid-hold disconnect must clear sdsStatusChoiceLongPress");
+            }
+
+            /* 2. CarPlay active via TerminalModeSDSHandler only (CarPlayApp.active=false)
+             *    must still suppress; Android Auto must NOT suppress. */
+            activeField.setBoolean(null, false);
+            sysConst460[0] = 0;
+            tmHandler.updateActiveDeviceState(device(true, TerminalModeDevice.CONN_METHOD_CARPLAY));
+            if (usEuMethod != null) {
+                usEuMethod.invoke(vgui, new Object[]{ Boolean.TRUE, Integer.valueOf(18) });
+            } else {
+                cnMethod.invoke(vgui, new Object[0]);
+            }
+            check(statusValues.isEmpty(),
+                "activeCarPlayDevice must suppress VirtualGUIManager ChoiceModel 335: " + statusValues);
+
+            tmHandler.updateActiveDeviceState(device(true, TerminalModeDevice.CONN_METHOD_CARPLAY + 1));
+            if (usEuMethod != null) {
+                usEuMethod.invoke(vgui, new Object[]{ Boolean.TRUE, Integer.valueOf(18) });
+            } else {
+                cnMethod.invoke(vgui, new Object[0]);
+            }
+            check(statusValues.size() == 1 && statusValues.get(0).intValue() == 5,
+                "Android Auto must keep stock VirtualGUIManager ChoiceModel 335=5: " + statusValues);
+            check(timerRestarts[0] == 1,
+                "Android Auto must restart VirtualGUIManager pttTimer");
+            tmHandler.updateActiveDeviceState(device(false, TerminalModeDevice.CONN_METHOD_CARPLAY));
+
+            /* 3. CarPlay inactive -> stock behavior preserved (both 335=5 and 335=1). */
+            statusValues.clear();
+            sysConst460[0] = 0;
+            if (usEuMethod != null) {
+                usEuMethod.invoke(vgui, new Object[]{ Boolean.TRUE, Integer.valueOf(18) });
+            } else {
+                cnMethod.invoke(vgui, new Object[0]);
+            }
+            sysConst460[0] = 1;
+            if (usEuMethod != null) {
+                usEuMethod.invoke(vgui, new Object[]{ Boolean.TRUE, Integer.valueOf(18) });
+            } else {
+                cnMethod.invoke(vgui, new Object[0]);
+            }
+            check(statusValues.size() == 2 && statusValues.get(0).intValue() == 5
+                    && statusValues.get(1).intValue() == 1,
+                "inactive CarPlay must keep stock VirtualGUIManager ChoiceModel 335=5 and 1: " + statusValues);
+            check(timerRestarts[0] == 3,
+                "inactive CarPlay must restart VirtualGUIManager pttTimer for both 5 and 1");
+        } finally {
+            tmHandler.updateActiveDeviceState(device(false, TerminalModeDevice.CONN_METHOD_CARPLAY));
+            activeField.setBoolean(null, prevActive);
+        }
+    }
+
+    private static void testPatchedKeyEventDistributorAndCombiAudioTimer() throws Exception {
+        final int[] pttPowerCalls = new int[1];
+        final List<Integer> sentMsgs = new ArrayList<Integer>();
+
+        IPowerManager powerMgr = proxy(IPowerManager.class, (m, a) -> {
+            if ("keyPTTPressed".equals(m)) pttPowerCalls[0]++;
+            return null;
+        });
+        MsgDistributor msgDist = proxy(MsgDistributor.class, (m, a) -> {
+            if ("sendMessage".equals(m)) sentMsgs.add((Integer)a[0]);
+            return null;
+        });
+        IFrameworkAccess fw = proxy(IFrameworkAccess.class, (m, a) -> {
+            if ("getPowerMgr".equals(m)) return powerMgr;
+            if ("getMsgDistrib".equals(m)) return msgDist;
+            return null;
+        });
+
+        AbstractKeyEventDistributor dist =
+            (AbstractKeyEventDistributor)U.allocateInstance(
+                de.audi.kbd.hmi.evo.KeyEventDistributorEvo.class);
+        put(dist, "fw", fw);
+        Method sendOnPress = AbstractKeyEventDistributor.class.getDeclaredMethod(
+            "sendMessagesOnKeyPress", new Class<?>[]{ int.class });
+        sendOnPress.setAccessible(true);
+
+        TerminalModeSDSHandler tmHandler = (TerminalModeSDSHandler)U.allocateInstance(TerminalModeSDSHandler.class);
+        put(tmHandler, "lc", LOG);
+        put(tmHandler, "combiSdsNotifyLock", new Object());
+
+        Field activeField = CarPlayApp.class.getDeclaredField("active");
+        activeField.setAccessible(true);
+        boolean prevActive = activeField.getBoolean(null);
+        try {
+            /* 1. CarPlay active (CarPlayApp.isActive()=true): keyCode 18 MUST call
+             *    powerMgr.keyPTTPressed() while suppressing msg 58 (MFLKeyHandler +
+             *    CombiModuleAudio); keyCode 49 MUST still send msg 59. */
+            activeField.setBoolean(null, true);
+            sendOnPress.invoke(dist, new Object[]{ Integer.valueOf(18) });
+            check(pttPowerCalls[0] == 1, "CarPlay PTT must still wake power manager");
+            check(sentMsgs.isEmpty(), "CarPlay PTT must suppress msg 58: " + sentMsgs);
+            sendOnPress.invoke(dist, new Object[]{ Integer.valueOf(49) });
+            check(sentMsgs.size() == 1 && sentMsgs.get(0).intValue() == 59,
+                "keyCode 49 must still send msg 59: " + sentMsgs);
+
+            /* 2. CarPlay inactive and Android Auto active: keyCode 18 MUST send msg 58. */
+            sentMsgs.clear();
+            activeField.setBoolean(null, false);
+            sendOnPress.invoke(dist, new Object[]{ Integer.valueOf(18) });
+            check(pttPowerCalls[0] == 2, "inactive CarPlay PTT must call keyPTTPressed");
+            check(sentMsgs.size() == 1 && sentMsgs.get(0).intValue() == 58,
+                "inactive CarPlay PTT must send msg 58: " + sentMsgs);
+
+            sentMsgs.clear();
+            tmHandler.updateActiveDeviceState(device(true, TerminalModeDevice.CONN_METHOD_CARPLAY + 1));
+            sendOnPress.invoke(dist, new Object[]{ Integer.valueOf(18) });
+            check(sentMsgs.size() == 1 && sentMsgs.get(0).intValue() == 58,
+                "Android Auto PTT must send msg 58: " + sentMsgs);
+            tmHandler.updateActiveDeviceState(device(false, TerminalModeDevice.CONN_METHOD_CARPLAY));
+
+            /* 3. CombiModuleAudio$1.fireTimer: skip restoring tempSDSStateOldState while
+             *    CarPlay Siri owns BAP SDS_State=14, restore normally once Siri ends. */
+            final List<Integer> restoredStates = new ArrayList<Integer>();
+            CombiModuleAudio audioMod = (CombiModuleAudio)U.allocateInstance(CombiModuleAudio.class);
+            TimerListener tl = (TimerListener)U.allocateInstance(
+                Class.forName("de.audi.app.combi.bap.app.audio.CombiModuleAudio$1"));
+            put(tl, "this$0", audioMod);
+            Timer tempTimer = new Timer("tempSDS", 3000L, true, tl);
+            AppConnectorSDS fakeConnector = new AppConnectorSDS(audioMod) {
+                public void updateSDSState(int state) {
+                    restoredStates.add(Integer.valueOf(state));
+                }
+            };
+            put(audioMod, "tempSDSStateTimer", tempTimer);
+            put(audioMod, "tempSDSStateOldState", Integer.valueOf(1));
+            put(audioMod, "appConnectorSDS", fakeConnector);
+            put(audioMod, "logChannel", LOG);
+
+            tmHandler.updateActiveDeviceState(device(true, TerminalModeDevice.CONN_METHOD_CARPLAY));
+            tmHandler.updateAppStates(new TerminalModeAppState[]{ appState(3, true) });
+            tl.fireTimer(tempTimer);
+            check(restoredStates.isEmpty(),
+                "CombiModuleAudio$1.fireTimer must not overwrite BAP SDS_State=14 while Siri is active: "
+                    + restoredStates);
+
+            tmHandler.updateAppStates(new TerminalModeAppState[]{ appState(3, false) });
+            tl.fireTimer(tempTimer);
+            check(restoredStates.size() == 1 && restoredStates.get(0).intValue() == 1,
+                "CombiModuleAudio$1.fireTimer must restore old SDS state=1 once Siri ends: "
+                    + restoredStates);
+        } finally {
+            tmHandler.updateAppStates(new TerminalModeAppState[]{ appState(3, false) });
+            tmHandler.updateActiveDeviceState(device(false, TerminalModeDevice.CONN_METHOD_CARPLAY));
+            activeField.setBoolean(null, prevActive);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testTerminalModePolicy();
         testPatchedSdsHmiListenerAndAdapter();
+        testPatchedSdsHmiListenerStatusOverlay();
+        testPatchedVirtualGuiManagerStatusChoice();
+        testPatchedKeyEventDistributorAndCombiAudioTimer();
         testCarPlayShortPressTapTiming();
         System.out.println("SDSCombiPatchTest: PASS");
     }
