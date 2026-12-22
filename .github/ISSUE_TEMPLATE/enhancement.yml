@@ -1,0 +1,70 @@
+name: Enhancement
+description: Suggest a new feature or an improvement to an existing one.
+title: "[Enhancement]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. Please search the [existing issues](https://github.com/luka-dev/mib2q-carplay-rgi/issues?q=is%3Aissue) first; if your idea is already there, add your vote to that issue instead.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Feature area
+      multiple: true
+      options:
+        - Installer / uninstaller
+        - Wired (USB) CarPlay
+        - Wireless CarPlay
+        - Virtual Cockpit map
+        - Turn guidance / lane guidance
+        - Head-up display
+        - Spatial Audio / 5.1
+        - UpMix
+        - Calls / Siri
+        - MMI touchpad / console buttons
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe what you are trying to do and what gets in the way today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?
+      description: Describe the behaviour you'd like to see in the MMI, cluster, HUD or audio.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered
+    validations:
+      required: false
+
+  - type: input
+    id: mmi_version
+    attributes:
+      label: MMI software version (optional)
+      description: Useful if the idea depends on your car or firmware.
+      placeholder: MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Screenshots, photos, or how the factory system or other cars handle this.
+    validations:
+      required: false
