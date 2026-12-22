@@ -285,15 +285,23 @@ firmware's own `uaputl` help. Once the graft connects, the daemon installs the I
 verified free slot in the documented 0–3 range. It retries for 10 seconds if
 the AP is not yet ready. Before writing, it queries the driver's custom IE
 list: an empty slot is set, the same IE and mask are left alone, and a slot
-containing another IE is rejected. The set is checked by readback. A QNX
-monitor repeats this check every five seconds while the graft is connected, so a cleared slot is restored
-after an AP restart. QNX/ARM QEMU exercised the installer, readback, and
-restoration through a disposable fake `uaputl` (`probes/qemu_wifi_ie.py`):
-two writes, seven queries, and a simulated AP reset completed. A second QNX
-run returned `AP unavailable` for the first three queries, then installed,
-restored after an AP reset, and removed the IE (ten queries total;
-`out/qemu_wifi_ie_delayed_ap.log`). The same
-probe now exercises `remove_on_qnx`: it clears the configured slot only if
+containing another IE is rejected. The set is checked by readback.
+
+The monitor watches interface changes, AP config rewrites and standby wake
+passively. Periodic IE checks and post-start BSS polling default to off.
+After three failed BSS checks or three failed post-start IE restorations,
+the daemon allows reconnects and pauses radio commands. It retries while
+media is idle after 30, 60, 120 and 240 seconds, then every 300 seconds.
+A passive restart signal can advance the next attempt. The daemon confirms
+the AP is running and restores the IE before attempting WMM and TX tuning.
+Success resets the delay. An incomplete command leaves the control marker
+in place and stops the monitor. Timed retries only apply to completed commands.
+
+The QNX/ARM QEMU harness `probes/qemu_wifi_ie.py` uses a disposable fake
+`uaputl`. Run it with `--bss-errors-qemu` for retry timing and media deferral,
+`--timeout-qemu` for the persistent control marker, or `--delayed-ap-qemu`
+for an initially unavailable AP. The default probe exercises installation,
+AP reset and removal. The removal step clears the configured slot only if
 the readback bytes match this mod's Device IE, then verifies an empty slot.
 The production daemon exposes that operation as `--clear-ie` for the native
 wireless supervisor after a wired takeover or daemon exit. The QNX

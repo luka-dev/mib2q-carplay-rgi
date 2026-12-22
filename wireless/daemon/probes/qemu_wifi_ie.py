@@ -39,13 +39,14 @@ def docker(work: Path, *args: str, **kwargs: object) -> subprocess.CompletedProc
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--delayed-ap-qemu", action="store_true",
+    scenarios = parser.add_mutually_exclusive_group()
+    scenarios.add_argument("--bss-errors-qemu", action="store_true",
+                        help="inject transient BSS errors and verify idle-only retries")
+    scenarios.add_argument("--delayed-ap-qemu", action="store_true",
                         help="fake uaputl rejects the first three AP queries")
-    parser.add_argument("--timeout-qemu", action="store_true",
+    scenarios.add_argument("--timeout-qemu", action="store_true",
                         help="TERM-resistant fake command, native capture regression and cross-generation quarantine")
     options = parser.parse_args()
-    if options.timeout_qemu and options.delayed_ap_qemu:
-        parser.error("select one scenario")
     docker(Path("/tmp"), "/opt/rust/qnx-cargo", "build", "-q",
            "--manifest-path", f"/src/{DAEMON.relative_to(AUDI)}/Cargo.toml",
            "--features", "qemu-probe", "--bin", "wifi-ie-qemu-probe",
@@ -114,6 +115,12 @@ def main() -> None:
 /proc/boot/fake_uaputl=/work/fake_uaputl
 /proc/boot/wifi-ie-qemu-probe=/work/wifi-ie-qemu-probe
 """
+        if options.bss_errors_qemu:
+            manifest = manifest.replace(
+                "    /proc/boot/wifi-ie-qemu-probe\n",
+                "    CP_BSS_MONITOR=1\n    CP_IE_MONITOR_SECONDS=5\n    CP_WIFI_TX_POWER=15\n"
+                "    MHI2Q_QEMU_BSS_ERRORS=1\n    /proc/boot/wifi-ie-qemu-probe\n",
+            )
         if options.delayed_ap_qemu:
             manifest = manifest.replace(
                 "    CP_UAPUTL=/dev/shmem/fake_uaputl\n",
@@ -140,7 +147,8 @@ def main() -> None:
         for name in ("proc/boot/fake_uaputl", "proc/boot/wifi-ie-qemu-probe"):
             if name not in listing:
                 raise RuntimeError(f"QEMU IFS lacks {name}")
-        log = OUT / ("qemu_wifi_ie_timeout.log" if options.timeout_qemu else
+        log = OUT / ("qemu_wifi_ie_bss_errors.log" if options.bss_errors_qemu else
+                     "qemu_wifi_ie_timeout.log" if options.timeout_qemu else
                      "qemu_wifi_ie_delayed_ap.log" if options.delayed_ap_qemu else "qemu_wifi_ie.log")
         with log.open("w") as stream:
             process = subprocess.Popen(
@@ -149,7 +157,7 @@ def main() -> None:
                             "addr=0x40200000,force-raw=on,cpu-num=0",
                  "-display", "none", "-serial", "stdio", "-monitor", "none"],
                 stdout=stream, stderr=subprocess.STDOUT)
-            deadline = time.monotonic() + 35
+            deadline = time.monotonic() + (130 if options.bss_errors_qemu else 35)
             try:
                 while time.monotonic() < deadline and process.poll() is None:
                     if "=== wifi IE probe returned ===" in log.read_text(errors="replace"):
@@ -164,6 +172,11 @@ def main() -> None:
                         process.kill()
                         process.wait()
         output = log.read_text(errors="replace")
+        if options.bss_errors_qemu:
+            if "[wifi-ie-qemu] BSS backoff and idle recovery=ok" not in output:
+                raise SystemExit(f"BSS recovery check failed; inspect {log}")
+            print(f"QNX BSS error backoff and idle recovery passed; log: {log}")
+            return
         if options.timeout_qemu:
             for marker in ("capture: output, EOF, failure, overflow, TERM-resistant timeout, flood deadline and reap passed",
                            "[wifi-ie-qemu] timeout and no retry=ok",

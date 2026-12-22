@@ -30,6 +30,27 @@ int main(int argc, char **argv) {
     }
     if (argc < 4 || strcmp(argv[1], "-i") != 0 || strcmp(argv[2], "uap0") != 0)
         return 3;
+    if (getenv("MHI2Q_QEMU_BSS_ERRORS")) {
+        /* One reply per invocation, including any unexpected WMM/TX command. */
+        FILE *trace = fopen("/tmp/wifi_ie_trace", "a");
+        FILE *replies = fopen("/tmp/wifi_ie_replies", "r+");
+        if (!trace || !replies) return 9;
+        fprintf(trace, "%s\n", argv[3]);
+        fclose(trace);
+        int reply = fgetc(replies);
+        while (reply == ' ') reply = fgetc(replies);
+        if (reply != EOF) {
+            if (fseek(replies, -1, SEEK_CUR) || fputc(' ', replies) == EOF) return 9;
+        }
+        fclose(replies);
+        if (reply == '!') return 6;
+        if (!strcmp(argv[3], "aggrpriotbl") || !strcmp(argv[3], "addbapara"))
+            return 0;
+        if (!strcmp(argv[3], "sys_cfg_tx_power")) {
+            puts("Tx power = 15 dBm");
+            return 0;
+        }
+    }
     if (argc == 4 && strcmp(argv[3], "sys_cfg_bss_status") == 0) {
         puts("dev_name:uap0\nBSS status = started");
         close(fd);
