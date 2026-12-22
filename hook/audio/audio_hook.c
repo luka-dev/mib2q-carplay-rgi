@@ -17,6 +17,9 @@
  * Copyright (c) 2026 LuKa (@LuKa_dev)
  */
 #include "audio_hook.h"
+#ifdef CARPLAY_CABIN_LAB
+#include "../../tools/cabin-lab/pcm.h"
+#endif
 #include "apac_codec_loader.h"
 #include "apap_crypto.h"
 #include "buffered_wireless.h"
@@ -36,6 +39,7 @@
 #include "../framework/logging.h"
 #include "../framework/state_trace.h"
 #include "../framework/http210_seams.h"
+#include "../media/media_nav_hook.h"
 
 #include <dlfcn.h>
 #include <limits.h>
@@ -1102,6 +1106,67 @@ static void *spa_find_setup_stream(const void *request, int64_t wantedType)
     }
     return found;
 }
+
+#if ENABLE_LOGGING
+/* Keep each SETUP on one line, including when a sender supplies whitespace. */
+static const char *spa_log_token(char *text)
+{
+    char *p;
+    if (!*text) return "<empty>";
+    for (p = text; *p; ++p)
+        if ((unsigned char)*p <= ' ' || *p == 0x7f) *p = '?';
+    return text;
+}
+
+static const char *spa_setup_log_string(const void *desc, const char *name,
+                                        char *buf, int size)
+{
+    void *key = cfa_str(0, name, SPA_CFENC_UTF8);
+    const void *value;
+    const char *result = "<unreadable>";
+    if (!key) return result;
+    value = cfa_dictget(desc, key);
+    if (!value) result = "<absent>";
+    else if (cfa_strgetc && (!cfa_typeof || cfa_typeof(value) == cfa_typeof(key)) &&
+             cfa_strgetc(value, buf, size, SPA_CFENC_UTF8))
+        result = spa_log_token(buf);
+    cfa_rel(key);
+    return result;
+}
+
+static void spa_log_audio_setup(const void *request, uint32_t sequence)
+{
+    void *key, *streams;
+    int i, count;
+    if (!request || !log_verbose() || !spa_cf_resolve()) return;
+    key = cfa_str(0, "streams", SPA_CFENC_UTF8);
+    if (!key) return;
+    streams = cfa_dictget(request, key);
+    cfa_rel(key);
+    count = streams ? cfa_arrcount(streams) : 0;
+    for (i = 0; i < count; ++i) {
+        const void *desc = cfa_arridx(streams, i);
+        int64_t type, index, format;
+        char mode[96], audio_type[96], client[MEDIA_NAV_BUNDLE_MAX];
+        char player[MEDIA_NAV_BUNDLE_MAX] = { 0 }, fmt[32] = "<absent>";
+        if (!desc || !spa_cf_get_i64(desc, "type", &type) || type < 100 || type > 103)
+            continue;
+        if (!spa_cf_get_i64(desc, "audioFormatIndex", &index)) index = -1;
+        if (spa_cf_get_i64(desc, "audioFormat", &format))
+            snprintf(fmt, sizeof(fmt), "%#llx", (unsigned long long)format);
+        /* Now Playing can still name the previous app. Never fill in a
+         * missing stream clientID from the independently updated iAP2 cache. */
+        media_nav_get_bundle_id(player, sizeof(player));
+        LOG_INFO(LOG_MODULE, "audio SETUP seq=%u type=%lld audioFormatIndex=%lld "
+                 "audioFormat=%s audioType=%s audioMode=%s clientID=%s nowPlayingBundleID=%s",
+                 (unsigned)sequence, (long long)type, (long long)index, fmt,
+                 spa_setup_log_string(desc, "audioType", audio_type, sizeof(audio_type)),
+                 spa_setup_log_string(desc, "audioMode", mode, sizeof(mode)),
+                 spa_setup_log_string(desc, "clientID", client, sizeof(client)),
+                 *player ? spa_log_token(player) : "<unknown>");
+    }
+}
+#endif
 
 static void spa_log_setup_i64(const void *desc, const char *key)
 {
@@ -4807,6 +4872,12 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
             if (run > SPA_STEREO_UPMIX_MAX_FRAMES)
                 run = SPA_STEREO_UPMIX_MAX_FRAMES;
 
+#ifdef CARPLAY_CABIN_LAB
+            /* Trimmed decoder samples, before fold, gain, delay and mapping. */
+            cabin_push(CABIN_BUFFERED, src, run, dch, spa103_render.sampleRate,
+                       spa103_render.decodedPcmKind == SPA_DECODED_PCM_OTHER ? CABIN_UNKNOWN : 0,
+                       spa103_render.decodedPcmKind);
+#endif
             /* Contiguous decoder/cookie change: reset song-level upmix state without
              * discarding any pending D-frame tail or adding extra silence frames. */
             if (spa103_render.upmixResetPending) {
@@ -7641,6 +7712,10 @@ static int spa_pcm_sink_write_one_detached_period(void)
             written = spa_pcm_write_bounded(realWrite, handle,
                 spa_pcm_sink.scratch, bytes, channels, 1, 1);
         }
+#ifdef CARPLAY_CABIN_LAB
+        cabin_accepted(spa_pcm_sink.scratch, written, got, channels,
+                       autoRecovery ? CABIN_GAP : 0, CABIN_BUFFERED);
+#endif
         acceptedFrames = spa_pcm_write_accepted_frames(
             (int64_t)written, channels * sizeof(int32_t), got);
         (void)spa_buffered_pcm_commit(acceptedFrames, channels);
@@ -9129,6 +9204,9 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
     unsigned sourceChannels, outputChannels;
     size_t sourceFrameBytes, outputFrameBytes, frames, outputBytes;
     size_t bufferedFrames = 0;
+#ifdef CARPLAY_CABIN_LAB
+    int cabinMedia;
+#endif
     enum spa_pcm_period_source periodSource;
     ssize_t written;
     int useBridge, bufferedOwnsMedia, needsPrepare, writeError = 0;
@@ -9309,6 +9387,9 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
                                                outputChannels);
     }
     periodSource = spa_pcm_period_source(bufferedOwnsMedia, bufferedFrames);
+#ifdef CARPLAY_CABIN_LAB
+    cabinMedia = !spa_media_route_nonmedia(&spa_pcm_sink.route);
+#endif
     if (periodSource == SPA_PCM_PERIOD_FROM_SILENCE) {
         size_t readyFrames = spa_buffered_pcm_pending(outputChannels);
         spa_pcm_sink.bufferedSilenced = 1;
@@ -9360,6 +9441,21 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
     written = spa_pcm_write_bounded(real, handle, spa_pcm_sink.scratch,
                                      outputBytes, outputChannels, 0, bufferedOwnsMedia);
     writeError = errno;
+#ifdef CARPLAY_CABIN_LAB
+    if (cabinMedia) {
+        int rt = periodSource == SPA_PCM_PERIOD_FROM_REALTIME;
+        if (rt && written > 0)
+            cabin_push(CABIN_REALTIME, buffer,
+                       spa_pcm_write_accepted_frames(written, outputFrameBytes, frames),
+                       sourceChannels, SPA_SR, 0, SPA_DECODED_PCM_STEREO);
+        cabin_accepted(spa_pcm_sink.scratch, written, frames, outputChannels,
+                       periodSource == SPA_PCM_PERIOD_FROM_SILENCE ? CABIN_GAP : 0,
+                       rt ? CABIN_REALTIME : CABIN_BUFFERED);
+    } else {
+        /* Mark the discontinuity without recording the non-media source. */
+        cabin_push(CABIN_OUTPUT, buffer, 0, outputChannels, SPA_SR, CABIN_AUX, 0);
+    }
+#endif
     if (periodSource == SPA_PCM_PERIOD_FROM_BUFFERED) {
         size_t acceptedFrames = spa_pcm_write_accepted_frames(
             (int64_t)written, outputFrameBytes, bufferedFrames);
@@ -12944,6 +13040,9 @@ static int spa_request_has_103(void *request)
  * really sends rather than a guessed schema. */
 static void spa_on_setup_request(hook_setup_ctx_t *setup)
 {
+#if ENABLE_LOGGING
+    spa_log_audio_setup(setup->request, setup->sequence);
+#endif
     if (spa_request_has_103(setup->request)) {
         pthread_mutex_lock(&spa103_lock);
         spa103_setup_session = setup->session;

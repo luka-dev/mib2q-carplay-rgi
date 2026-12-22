@@ -1,6 +1,7 @@
 /* Compile the REAL interposers/seams against fake native boundaries. This
  * tests hook control flow, not QNX ABI/driver behavior or codec fidelity. */
-#define ENABLE_LOGGING 0
+#define ENABLE_LOGGING 1
+#define ENABLE_AUDIO_DIAGNOSTICS 0
 #define ENABLE_STATE_TRACE 0
 #define SPA_103_TEARDOWN_WAIT_MS 20
 #include <dlfcn.h>
@@ -8,6 +9,7 @@
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <pthread.h>
+#include <stdarg.h>
 static void *test_dlsym(void *, const char *);
 static void *test_realloc(void *, size_t);
 static int test_mutex_lock(pthread_mutex_t *);
@@ -17,12 +19,36 @@ static int test_cond_wait(pthread_cond_t *, pthread_mutex_t *);
 #define pthread_mutex_lock test_mutex_lock
 #define pthread_cond_wait test_cond_wait
 #include "../hook/audio/audio_hook.c"
+/* These normally compile in separate translation units with private log tags. */
+#define LOG_MODULE seam_log_module
 #include "../hook/framework/airplay_seams.c"
+#undef LOG_MODULE
+#define LOG_MODULE upmix_log_module
 #include "../hook/audio/upmix_level.c"
+#undef LOG_MODULE
 #undef dlsym
 #undef realloc
 #undef pthread_mutex_lock
 #undef pthread_cond_wait
+
+static int setup_verbose, setup_lines;
+static char setup_log[1024];
+static const char *test_player = "";
+const char *ap_status(int status) { (void)status; return ""; }
+bool log_verbose(void) { return setup_verbose != 0; }
+void media_nav_get_bundle_id(char *out, size_t size)
+{
+    snprintf(out, size, "%s", test_player);
+}
+void log_write(log_level_t level, const char *module, const char *fmt, ...)
+{
+    va_list ap;
+    if (level != LOG_LEVEL_INFO || !strstr(fmt, "audio SETUP seq=")) return;
+    va_start(ap, fmt);
+    vsnprintf(setup_log, sizeof(setup_log), fmt, ap);
+    va_end(ap);
+    ++setup_lines;
+}
 
 int cp_wireless_audio_asbd(uint64_t fmt, uint32_t *asbd, uint32_t *bits_out)
 {
@@ -419,12 +445,14 @@ static int fake_media_flag=1,fake_media_type=1;
 static int fake_packet_format_apap = 1;
 static int64_t fake_format_index = 65;
 static const char *fake_audio_mode;
+static const char *fake_client_id;
 static void *fake_dict_get(const void *dict, const void *key)
 {
     const char *name = key;
     if (dict == &request_object && !strcmp(name, "streams")) return &streams_object;
     if (dict == &desc_object) {
         if (!strcmp(name, "audioMode")) return (void *)fake_audio_mode;
+        if (!strcmp(name, "clientID")) return (void *)fake_client_id;
         if (!strcmp(name, "audioType")) return fake_media_type?"media":"telephony";
         if (!strcmp(name, "isMedia") && !fake_media_flag)return NULL;
         if (!strcmp(name, "shk")) return &key_object;
@@ -468,6 +496,44 @@ static void *fake_array_index(const void *p, int i)
 { return p == &streams_object && i == 0 ? &desc_object : NULL; }
 static uint8_t fake_string_copy(const void *p, char *out, int size, uint32_t enc)
 { assert(enc == SPA_CFENC_UTF8); assert(size > 0); snprintf(out, (size_t)size, "%s", (const char *)p); return 1; }
+
+static void audio_setup_log_tests(void)
+{
+    cfa_ready = 1;
+    cfa_arrcount = fake_array_count; cfa_arridx = fake_array_index;
+    test_player = "com.apple.podcasts";
+    fake_client_id = "com.apple.Music";
+    fake_audio_mode = "spokenAudio";
+    fake_format_index = SPA_APAC_48K_5_1_2;
+    spa_log_audio_setup(&request_object, 17);
+    assert(!setup_lines);
+    setup_verbose = 1;
+    spa_log_audio_setup(&request_object, 17);
+    assert(setup_lines == 1);
+    assert(!strcmp(setup_log, "audio SETUP seq=17 type=103 audioFormatIndex=66 "
+                   "audioFormat=0 audioType=media audioMode=spokenAudio "
+                   "clientID=com.apple.Music nowPlayingBundleID=com.apple.podcasts"));
+    fake_format_index = SPA_AAC_LC_48K_STEREO;
+    fake_client_id = fake_audio_mode = NULL;
+    spa_log_audio_setup(&request_object, 18);
+    assert(strstr(setup_log, "audioFormatIndex=23 audioFormat=0x800000"));
+    assert(strstr(setup_log, "audioMode=<absent> clientID=<absent> nowPlayingBundleID=com.apple.podcasts"));
+    test_player = "";
+    fake_audio_mode = "default";
+    fake_client_id = "app\nname";
+    for (teardown_stream_type = 100; teardown_stream_type <= 102; ++teardown_stream_type) {
+        spa_log_audio_setup(&request_object, 19);
+        assert(strstr(setup_log, "audioMode=default clientID=app?name nowPlayingBundleID=<unknown>"));
+    }
+    teardown_stream_type = 110;
+    spa_log_audio_setup(&request_object, 20);
+    assert(setup_lines == 5);
+    teardown_stream_type = 103;
+    fake_format_index = 65;
+    fake_client_id = fake_audio_mode = NULL;
+    setup_verbose = 0;
+    puts("audio_interposer_test: SETUP mode and separate client/Now Playing apps PASS");
+}
 
 static void buffered_audio_mode_tests(void)
 {
@@ -4298,6 +4364,7 @@ int main(int argc, char **argv)
     assert(!pipe(poll_pipe));
     qsa_transactions();
     buffered_audio_mode_tests();
+    audio_setup_log_tests();
     setup_lifetime();
     stale_setup_generations();
     absent_cleanup_generation();

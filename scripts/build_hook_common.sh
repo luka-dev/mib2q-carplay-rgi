@@ -72,6 +72,10 @@ carplay_build_hook() {
 
   local CFLAGS_EXTRA="-D__QNX__ -mfpu=neon -mfloat-abi=softfp"
   CFLAGS_EXTRA="$CFLAGS_EXTRA -DHOOK_TOUCH_CURSOR=1 -DCARPLAY_WIRELESS_ALT=1 -DCARPLAY_BUILD_STAMP=$HOOK_BUILD_ID -I/src/toolchain/qnx65-abi/include"
+  if [ "${CARPLAY_CABIN_LAB:-0}" = 1 ]; then
+      [ "$OUTDIR_REL" = build/cabin-test/mmi ] || { echo "Use isolated cabin-test/mmi output"; return 1; }
+      CFLAGS_EXTRA="$CFLAGS_EXTRA -DCARPLAY_CABIN_LAB=1"
+  fi
   local CURSOR_SRC="touch_cursor/pinch.c touch_cursor/cursor_overlay.c"
   [ "$HTTP210_LAB" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DMHI2Q_HTTP210_LAB=1"
   [ "$WIRELESS_ALT_QEMU" = "1" ] && CFLAGS_EXTRA="$CFLAGS_EXTRA -DCARPLAY_WIRELESS_ALT_QEMU=1"

@@ -17,7 +17,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # The release always builds the unified hook with normal logging and no lab/trace modes.
 export LOG=1
 export AUDIO_STATE_TRACE=0 ALTSCREEN_PACE_TRACE=0 LOG_RGD_PACKET_RAW=0
-export WIRELESS_ALT_QEMU=0 HTTP210_LAB=0
+export WIRELESS_ALT_QEMU=0 HTTP210_LAB=0 CARPLAY_CABIN_LAB=0
 
 SKIP_BUILD="${SKIP_BUILD:-0}"
 IN_ARG=""
@@ -68,6 +68,10 @@ done
 exports() {
   "$READELF" --dyn-syms --wide "$1" | awk '$7 != "UND" && $5 == "GLOBAL" { print $8 }'
 }
+if LC_ALL=C grep -aFq '/carplay-cabin-measure-v1' "$IN/libcarplay_hook.so"; then
+  echo "error: cabin measurement hook is lab-only" >&2
+  exit 1
+fi
 HOOK_EXPORTS=$(exports "$IN/libcarplay_hook.so")
 for sym in kill bind AirPlayReceiverServerCreate AirPlayReceiverServerSetDelegate HIDDevicePostReport \
            APSMFiPlatform_CreateSignature APSMFiPlatform_CopyCertificate \
