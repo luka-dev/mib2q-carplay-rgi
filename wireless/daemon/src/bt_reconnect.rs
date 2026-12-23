@@ -11,6 +11,30 @@ const PROBE_INITIAL_DELAY_MS: u64 = 1_500;
 const PROBE_BACKOFF_MS: [u64; 3] = [0, 5_000, 10_000];
 const POLICY_INTERVAL_MS: u64 = 1_000;
 const REQUEST_LIFETIME_MS: u64 = 13_000;
+// With several known phones, alternate between them instead of redialing only the
+// phone that just left. The dwell outlasts a Bluetooth page timeout; after three quick
+// rounds (however many phones there are) keep a slow, bounded patrol (~10 min) for a phone that shows up late.
+const ROTATE_DWELL_MS: u64 = 10_000;
+const ROTATE_PATROL_MS: u64 = 20_000;
+const ROTATE_FAST_ROUNDS: usize = 3;
+const ROTATE_MAX_ATTEMPTS: usize = 33;
+
+/// Delay before `attempt` (0-based), or None once the budget is spent.
+fn retry_delay(attempt: usize, phones: usize) -> Option<u64> {
+    match attempt {
+        _ if phones < 2 => BACKOFF_MS.get(attempt).copied(),
+        n if n < ROTATE_FAST_ROUNDS * phones => Some(ROTATE_DWELL_MS),
+        n if n < ROTATE_MAX_ATTEMPTS => Some(ROTATE_PATROL_MS),
+        _ => None,
+    }
+}
+
+fn eligible_addresses(policy: &Path) -> Vec<[u8; 6]> {
+    crate::recovery::read_eligible_peers(policy)
+        .iter()
+        .filter_map(|peer| sdk_address(&peer.key))
+        .collect()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeferredKnown {
@@ -467,6 +491,7 @@ impl BtReconnect {
         manual: bool,
         policy: &Path,
     ) -> Option<BridgeFrame> {
+        let mut phones = 1;
         let chosen = if manual {
             if !crate::recovery::is_wireless_enabled(policy) {
                 None
@@ -479,11 +504,13 @@ impl BtReconnect {
                 })
             }
         } else {
-            let peers = crate::recovery::read_eligible_peers(policy);
-            let addresses = peers.iter().filter_map(|peer| sdk_address(&peer.key));
-            preferred
-                .filter(|addr| addresses.clone().any(|peer| &peer == addr))
-                .or_else(|| addresses.into_iter().next())
+            let addresses = eligible_addresses(policy);
+            phones = addresses.len();
+            /* First attempt honors `preferred`; each retry moves on to the next phone. */
+            let index = preferred
+                .and_then(|addr| addresses.iter().position(|peer| *peer == addr))
+                .map_or(0, |i| if attempt > 0 { (i + 1) % addresses.len() } else { i });
+            addresses.get(index).copied()
         };
         let Some(peer) = chosen else {
             self.phase = Phase::Idle;
@@ -495,9 +522,7 @@ impl BtReconnect {
             attempt: next_attempt,
             request_until: now.saturating_add(REQUEST_LIFETIME_MS),
             policy_due: now.saturating_add(POLICY_INTERVAL_MS),
-            next_due: BACKOFF_MS
-                .get(next_attempt)
-                .map(|delay| now.saturating_add(*delay)),
+            next_due: retry_delay(next_attempt, phones).map(|delay| now.saturating_add(delay)),
             manual,
         };
         Some(request_frame(peer))
@@ -613,13 +638,13 @@ impl BtReconnect {
                 if !due && now < policy_due {
                     return None;
                 }
+                let mut rotating = false;
                 let still_eligible = if manual {
                     crate::recovery::is_wireless_enabled(policy)
                 } else {
-                    crate::recovery::read_eligible_peers(policy)
-                        .iter()
-                        .filter_map(|p| sdk_address(&p.key))
-                        .any(|addr| addr == peer)
+                    let addresses = eligible_addresses(policy);
+                    rotating = addresses.len() > 1;
+                    addresses.contains(&peer)
                 };
                 if !still_eligible {
                     self.phase = Phase::Idle;
@@ -636,6 +661,16 @@ impl BtReconnect {
                         manual,
                     };
                     return None;
+                }
+                if rotating {
+                    /* Release this dial; the next tick requests the following phone. */
+                    self.phase = Phase::QueuedKnown {
+                        due: now,
+                        attempt,
+                        preferred: Some(peer),
+                        manual,
+                    };
+                    return Some(cancel_frame());
                 }
                 let next_attempt = attempt + 1;
                 self.phase = Phase::ActiveKnown {
@@ -678,7 +713,7 @@ mod tests {
         let mut f = std::fs::File::create(&p).unwrap();
         writeln!(
             f,
-            "known=bt:01:02:03:04:05:06\nlast_used=bt:54:D4:A9:52:E2:F8"
+            "known=bt:54:D4:A9:52:E2:F8\nlast_used=bt:54:D4:A9:52:E2:F8"
         )
         .unwrap();
         let mut retry = BtReconnect::default();
@@ -1027,19 +1062,9 @@ mod tests {
         let mut r6 = BtReconnect::default();
         r6.ready(0);
         assert_eq!(r6.trigger(0, Some(k2), &p), None);
-        let mut t6 = 0;
-        for delay in BACKOFF_MS {
-            t6 += delay;
-            assert_eq!(r6.tick(t6, false, &p).unwrap().data, k2);
-        }
-        let exp6 = t6 + REQUEST_LIFETIME_MS;
+        let exp6 = exhaust_known(&mut r6, 0, k2, &p);
         r6.arm(exp6);
-        assert_eq!(r6.tick(exp6, false, &p).unwrap().data, k1);
-        for delay in &BACKOFF_MS[1..] {
-            t6 += *delay;
-            assert_eq!(r6.tick(exp6 + t6, false, &p).unwrap().data, k1);
-        }
-        let exp7 = exp6 + t6 + REQUEST_LIFETIME_MS;
+        let exp7 = exhaust_known(&mut r6, exp6, k1, &p);
         assert_eq!(r6.trigger(exp7, Some(k2), &p), None);
         assert_eq!(r6.tick(exp7, false, &p).unwrap().data, k2);
 
@@ -1082,7 +1107,7 @@ mod tests {
         // - suppressed tick and new-peer probe emit NO spurious cancel.
         std::fs::write(
             &p,
-            "wireless=1\nlast_used=bt:01:01:01:01:01:01\nknown=bt:02:02:02:02:02:02\n",
+            "wireless=1\nlast_used=bt:01:01:01:01:01:01\nknown=bt:01:01:01:01:01:01\n",
         )
         .unwrap();
         let mut r10 = BtReconnect::default();
@@ -1200,5 +1225,85 @@ mod tests {
         assert_eq!(cancel_auto0.kind, TYPE_CONNECT_CANCEL);
 
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// Spend the whole two-phone budget from `start`; returns when the last dial expires.
+    fn exhaust_known(r: &mut BtReconnect, start: u64, first: [u8; 6], p: &Path) -> u64 {
+        assert_eq!(r.tick(start, false, p).unwrap().data, first);
+        let (mut dials, mut last) = (1, start);
+        for now in (start + 100..).step_by(100) {
+            match r.tick(now, false, p) {
+                Some(f) if f.kind == TYPE_CONNECT_REQUEST => {
+                    dials += 1;
+                    last = now;
+                }
+                _ => {}
+            }
+            if dials == ROTATE_MAX_ATTEMPTS {
+                break;
+            }
+        }
+        last + REQUEST_LIFETIME_MS
+    }
+
+    fn household_phone(i: u8) -> [u8; 6] {
+        sdk_address(&format!("bt:02:00:00:00:00:{i:02X}")).unwrap()
+    }
+
+    /// Dials as (time, phone) for `n` known phones after phone 1, the last one used,
+    /// dropped at t=0. `wake` is a (time, phone) Bluetooth wake signal.
+    fn household_dials(n: u8, wake: Option<(u64, u8)>) -> Vec<(u64, u8)> {
+        let p = std::env::temp_dir().join(format!(
+            "mhi2q-bt-reconnect-household-{}-{n}-{}",
+            std::process::id(),
+            wake.is_some()
+        ));
+        let mut policy = String::from("last_used=bt:02:00:00:00:00:01\n");
+        for i in 1..=n {
+            policy += &format!("known=bt:02:00:00:00:00:{i:02X}\n");
+        }
+        std::fs::write(&p, policy).unwrap();
+        let mut retry = BtReconnect::default();
+        retry.ready(0);
+        assert_eq!(retry.trigger(0, Some(household_phone(1)), &p), None);
+        let mut dials = Vec::new();
+        for now in (0..900_000).step_by(100) {
+            if let Some((at, phone)) = wake
+                && at == now
+            {
+                retry.trigger(now, Some(household_phone(phone)), &p);
+            }
+            if let Some(frame) = retry.tick(now, false, &p)
+                && frame.kind == TYPE_CONNECT_REQUEST
+            {
+                let phone = (1..=n).find(|i| household_phone(*i)[..] == frame.data[..]);
+                dials.push((now, phone.unwrap()));
+            }
+        }
+        std::fs::remove_file(p).unwrap();
+        dials
+    }
+
+    #[test]
+    fn known_phones_take_turns_after_the_active_one_leaves() {
+        for n in [2, 3, 4, 8] {
+            let dials = household_dials(n, None);
+            // The dropped phone keeps the first try, then every other phone gets one dwell.
+            for (i, (at, phone)) in dials.iter().take(n.into()).enumerate() {
+                assert_eq!(usize::from(*phone), i + 1);
+                assert_eq!(at / ROTATE_DWELL_MS, i as u64);
+            }
+            assert!(dials.windows(2).all(|w| w[1].1 == w[0].1 % n + 1));
+            assert_eq!(dials.len(), ROTATE_MAX_ATTEMPTS);
+            assert!(dials.last().unwrap().0 < 620_000, "patrol must stay bounded");
+        }
+    }
+
+    #[test]
+    fn wake_during_rotation_dials_that_phone_first() {
+        let dials = household_dials(4, Some((120_000, 3)));
+        let (at, phone) = dials.iter().find(|(at, _)| *at >= 120_000).unwrap();
+        assert_eq!(*phone, 3);
+        assert!(*at <= 120_100);
     }
 }
