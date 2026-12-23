@@ -4,13 +4,26 @@
 #include "../hook/framework/hook_framework.c"
 #include "../hook/coverart/coverart_stream.h"
 #include <assert.h>
-static unsigned messages,files;
+static unsigned messages,files,identifies,resyncs,resync_saw_rgd;
 static coverart_stream_t artwork;
-static void identified(hook_context_t *ctx) {
-    ctx->identify_patched=true;ctx->rgd_component_valid=true;ctx->rgd_component_id=16;
-}
 static size_t identify(hook_context_t *ctx,uint8_t *p,size_t n,size_t cap) {
-    (void)p;(void)cap;identified(ctx);return n;
+    iap2_tlv_t comp;
+    (void)cap;
+    ++identifies;
+    if(n>=6&&iap2_find_tlv(p+6,n-6,30,&comp)) {
+        ctx->identify_patched=true;
+        ctx->rgd_component_valid=true;ctx->rgd_component_id=16;
+    } else {
+        ctx->rgd_component_valid=false;
+    }
+    return n;
+}
+static void on_state(hook_context_t *ctx,int event,void *data) {
+    (void)data;
+    if(event==HOOK_EVENT_RESYNC) {
+        ++resyncs;
+        if(ctx&&ctx->rgd_component_valid)++resync_saw_rgd;
+    }
 }
 static bool received(hook_context_t *ctx,const iap2_frame_t *frame) {
     assert(ctx->direction==MSG_DIR_INCOMING&&ctx->raw_len==frame->frame_len);++messages;return false;
@@ -20,7 +33,7 @@ static void file(const uint8_t *p,size_t n) {
     coverart_stream_file(&artwork,p,n,&image,&length);
     if(image){assert(length==9&&!memcmp(image,"\x89PNG\r\n\x1a\n!",9));++files;free(image);}
 }
-static const hook_module_def_t module={.name="boundary-oracle",.on_identify=identify,.on_message=received,.on_file_transfer=file};
+static const hook_module_def_t module={.name="boundary-oracle",.on_identify=identify,.on_state=on_state,.on_message=received,.on_file_transfer=file};
 const hook_module_def_t *const hook_module_table[]={&module};
 const size_t hook_module_table_count=1;
 hook_result_t bus_init(void){return HOOK_OK;}
@@ -119,14 +132,32 @@ static void test_wired_inject_rc13_retry(void) {
     assert(g_inject_exited && mock_iap_calls >= 1 && mock_iap_calls <= 2 && mock_iap_refs == 0);
 }
 int main(void) {
-    uint8_t begin[]={0x40,0x40,0,16,0x1d,1,0,10,0,30,0,6,0,0,0,16};
+    uint8_t begin_rfcomm[]={0x40,0x40,0,6,0x1d,1};
+    uint8_t begin_bad_rgd[]={0x40,0x40,0,16,0x1d,1,0,10,0,30,0,6,0,0,0,17};
+    uint8_t begin_trunc_rgd[]={0x40,0x40,0,14,0x1d,1,0,10,0,30,0,6,0,0};
+    uint8_t begin_dup_rgd[]={0x40,0x40,0,22,0x1d,1,0,16,0,30,0,6,0,0,0,16,0,6,0,0,0,16};
+    uint8_t begin_bad_sub2[]={0x40,0x40,0,21,0x1d,1,0,15,0,30,0,6,0,0,0,16,0,5,0,2,0x10};
+    uint8_t begin[]={0x40,0x40,0,20,0x1d,1,0,4,0,22,0,10,0,30,0,6,0,0,0,16};
     uint8_t location[]={0x40,0x40,0,10,0xff,0xfa,0,4,0,1};
     uint8_t stop[]={0x40,0x40,0,6,0xff,0xfc},out[512];
     setenv("CP_SI_EPOCH","1",1);setenv("CARPLAY_DIO_OWNER_MODE","wired",1);
     assert(wireless_iap2_receive(0,begin,sizeof(begin))<0);
     setenv("CARPLAY_DIO_OWNER_MODE","wireless",1);
     assert(wireless_iap2_receive(1,location,sizeof(location))<0);
+    assert(wireless_iap2_receive(0,begin_bad_rgd,sizeof(begin_bad_rgd))<0);
+    assert(wireless_iap2_receive(0,begin_trunc_rgd,sizeof(begin_trunc_rgd))<0);
+    assert(wireless_iap2_receive(0,begin_dup_rgd,sizeof(begin_dup_rgd))<0);
+    assert(wireless_iap2_receive(0,begin_bad_sub2,sizeof(begin_bad_sub2))<0);
+    /* First BEGIN from BT RFCOMM omits TLV 30 (RGD): accepted, RGD deferred. */
+    assert(wireless_iap2_receive(0,begin_rfcomm,sizeof(begin_rfcomm))==1);
+    assert(identifies==1&&resyncs==0&&!hook_is_ready());
+    /* Second BEGIN from Wi-Fi tunnel carries TLV 22+30: re-runs on_identify BEFORE RESYNC. */
     assert(wireless_iap2_receive(0,begin,sizeof(begin))==1&&hook_is_ready());
+    assert(identifies==2&&resyncs==1&&resync_saw_rgd==1);
+    /* Drain 0x5000 queued by RESYNC. */
+    { int s=wireless_iap2_outgoing(out,sizeof(out)); iap2_frame_t f;
+      assert(s==150&&iap2_find_frame(out,(size_t)s,&f)&&f.msgid==0x5000); }
+    assert(!wireless_iap2_outgoing(out,sizeof(out)));
     assert(wireless_iap2_receive(1,location,sizeof(location))==1&&messages==1);
     uint8_t now_playing[]={0x40,0x40,0,6,0x50,1};
     assert(wireless_iap2_receive(1,now_playing,sizeof(now_playing))==1&&messages==2);
@@ -171,9 +202,20 @@ int main(void) {
     }
     assert(saw_accept&&!wireless_iap2_outgoing(out,sizeof(out)));
     assert(wireless_iap2_receive(0,begin,sizeof(begin))==1);
+    assert(identifies==3&&resyncs==2&&resync_saw_rgd==2&&hook_is_ready());
     size=wireless_iap2_outgoing(out,sizeof(out));
     assert(size==150&&iap2_find_frame(out,(size_t)size,&parsed)&&parsed.msgid==0x5000);
     assert(!wireless_iap2_outgoing(out,sizeof(out)));
+    /* Subscribe GGA on tunnel, then transition tunnel -> RFCOMM (no TLV 22/30):
+     * both RGD readiness and semantic_location must drop so no 0xFFFB leaks. */
+    assert(wireless_iap2_receive(1,location,sizeof(location))==1);
+    assert(wireless_iap2_receive(0,begin_rfcomm,sizeof(begin_rfcomm))==1);
+    assert(identifies==4&&resyncs==3&&resync_saw_rgd==2&&!hook_is_ready());
+    size=wireless_iap2_outgoing(out,sizeof(out));
+    assert(size==150&&iap2_find_frame(out,(size_t)size,&parsed)&&parsed.msgid==0x5000);
+    assert(!wireless_iap2_outgoing(out,sizeof(out)));
+    nmea(sentence,"GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,");
+    assert(!wireless_iap2_nmea(sentence,strlen(sentence)));
     unsigned random=47;
     for(unsigned i=0;i<20000;++i) {
         uint8_t mutation[sizeof(begin)];memcpy(mutation,begin,sizeof(begin));

@@ -671,8 +671,13 @@ static size_t dest_on_identify(hook_context_t* ctx, uint8_t* buf, size_t len, si
     pthread_mutex_unlock(&g_dest_lock);
 
     if (!ok) {
-        LOG_WARN(LOG_MODULE,
-                 "Identify missing 0x10DA/0x10DB/0x10DC/0x10DD (dio_manager.json not patched): destination sharing inactive");
+        if (cp_dio_owner_is_wireless()) {
+            LOG_INFO(LOG_MODULE,
+                     "Wireless Identify omits 0x10DA..0x10DD; destination sharing deferred to Wi-Fi tunnel");
+        } else {
+            LOG_WARN(LOG_MODULE,
+                     "Identify missing 0x10DA/0x10DB/0x10DC/0x10DD (dio_manager.json not patched): destination sharing inactive");
+        }
         return len;
     }
 

@@ -68,6 +68,8 @@ static struct {
     bool component_valid;
     uint64_t last_5200_ms;
     unsigned int start_5200_attempts;
+    uint32_t start_gen;
+    bool handoff_hold;
 
     /* MHI3-like maneuver storage mapping:
      * iOS uses monotonically increasing maneuver indexes (can exceed small caches).
@@ -484,7 +486,8 @@ static void rgd_drop_passed_lane_events(uint16_t active) {
     }
 }
 
-static void rgd_update_session_active(void) {
+/* Caller must hold g_rgd_start_lock. */
+static void rgd_update_session_active_locked(void) {
     hook_context_t* ctx = hook_framework_get_context();
     if (ctx) {
         ctx->session_active = (g_rgd.active || g_rgd.got_520x);
@@ -995,14 +998,17 @@ static void write_bus_snapshot_from_cache(int extra_slot, const rgd_maneuver_t* 
 }
 
 void rgd_clear_state(const char* reason) {
+    pthread_mutex_lock(&g_rgd_start_lock);
     g_rgd.active = false;
     g_rgd.sent_5203 = false;
-    pthread_mutex_lock(&g_rgd_start_lock);
     g_rgd.sent_5200 = false;
     g_rgd.got_520x = false;
     g_rgd.component_valid = false;
+    g_rgd.handoff_hold = false;
     g_rgd.last_5200_ms = 0;
     g_rgd.start_5200_attempts = 0;
+    ++g_rgd.start_gen;
+    rgd_update_session_active_locked();
     pthread_mutex_unlock(&g_rgd_start_lock);
     /* Disconnect bypasses time-based debounce — emit state=0 immediately
      * regardless of debounce window, and reset bookkeeping for next session.
@@ -1034,20 +1040,21 @@ void rgd_clear_state(const char* reason) {
     }
     pthread_mutex_unlock(&g_rgd_debounce_lock);
 
-    rgd_update_session_active();
-
     LOG_INFO(LOG_MODULE, "State cleared: %s", reason ? reason : "unknown");
 }
 
 hook_result_t rgd_request_updates(void) {
-    uint64_t now = now_monotonic_ms();
     uint64_t retry_ms;
     unsigned int attempt;
+    uint16_t comp_id;
+    uint32_t my_gen;
+    bool wireless = cp_dio_owner_is_wireless() != 0;
 
-    /* Serialize the transport callback and 1 Hz heartbeat.  Claim the retry
-     * timestamp before injection so both threads cannot emit the same 0x5200. */
+    /* Serialize the transport callback, 1 Hz heartbeat, and link transitions.
+     * Compute monotonic timestamp inside the lock so two contending threads
+     * cannot observe a backwards now - last_5200_ms wrap. */
     pthread_mutex_lock(&g_rgd_start_lock);
-    if (!g_rgd.component_valid || !hook_is_ready()) {
+    if (!g_rgd.component_valid || g_rgd.handoff_hold || !hook_is_ready()) {
         pthread_mutex_unlock(&g_rgd_start_lock);
         return HOOK_ERR_INIT;
     }
@@ -1055,15 +1062,17 @@ hook_result_t rgd_request_updates(void) {
         pthread_mutex_unlock(&g_rgd_start_lock);
         return HOOK_OK;
     }
+    uint64_t now = now_monotonic_ms();
     retry_ms = (g_rgd.start_5200_attempts < RGD_START_FAST_ATTEMPTS)
              ? RGD_START_FAST_RETRY_MS : RGD_START_SLOW_RETRY_MS;
-    if (g_rgd.last_5200_ms != 0 && now - g_rgd.last_5200_ms < retry_ms) {
+    if (g_rgd.last_5200_ms != 0 && now >= g_rgd.last_5200_ms && now - g_rgd.last_5200_ms < retry_ms) {
         pthread_mutex_unlock(&g_rgd_start_lock);
         return HOOK_OK;
     }
     g_rgd.last_5200_ms = now;
     attempt = ++g_rgd.start_5200_attempts;
-    pthread_mutex_unlock(&g_rgd_start_lock);
+    comp_id = g_rgd.component_id;
+    my_gen = g_rgd.start_gen;
 
     /*
      * Mirror native libesoiap2 0x5200 shape:
@@ -1076,53 +1085,102 @@ hook_result_t rgd_request_updates(void) {
     size_t off = 0;
     size_t n = 0;
 
-    n = iap2_build_tlv_u16(tlv + off, sizeof(tlv) - off, RGD_START_TLV_COMPONENT_ID, g_rgd.component_id);
-    if (n == 0) return HOOK_ERR_PARAM;
+    n = iap2_build_tlv_u16(tlv + off, sizeof(tlv) - off, RGD_START_TLV_COMPONENT_ID, comp_id);
+    if (n == 0) {
+        pthread_mutex_unlock(&g_rgd_start_lock);
+        return HOOK_ERR_PARAM;
+    }
     off += n;
 
     n = iap2_build_tlv(tlv + off, sizeof(tlv) - off, RGD_START_TLV_SOURCE_NAME, NULL, 0);
-    if (n == 0) return HOOK_ERR_PARAM;
+    if (n == 0) {
+        pthread_mutex_unlock(&g_rgd_start_lock);
+        return HOOK_ERR_PARAM;
+    }
     off += n;
 
     n = iap2_build_tlv(tlv + off, sizeof(tlv) - off, RGD_START_TLV_SOURCE_SUPPORTS_RG, NULL, 0);
-    if (n == 0) return HOOK_ERR_PARAM;
+    if (n == 0) {
+        pthread_mutex_unlock(&g_rgd_start_lock);
+        return HOOK_ERR_PARAM;
+    }
     off += n;
 
     n = iap2_build_tlv(tlv + off, sizeof(tlv) - off, RGD_START_TLV_SUPPORTS_EXIT_INFO, NULL, 0);
-    if (n == 0) return HOOK_ERR_PARAM;
+    if (n == 0) {
+        pthread_mutex_unlock(&g_rgd_start_lock);
+        return HOOK_ERR_PARAM;
+    }
     off += n;
 
-    hook_result_t res = hook_inject_message(IAP2_MSG_ROUTE_GUIDANCE_START, tlv, off);
-    if (res == HOOK_OK) {
-        pthread_mutex_lock(&g_rgd_start_lock);
-        g_rgd.sent_5200 = true;
+    /* On wireless, hook_inject_message() only performs a non-blocking enqueue
+     * under semantic_tx (strictly ordered below g_rgd_start_lock), so keeping
+     * g_rgd_start_lock prevents a stale 1 Hz tick from racing a new BEGIN or
+     * first 0x5201.  On wired, release before enqueueing via the framework
+     * inject lock and guard commit/rollback with my_gen. */
+    hook_result_t res;
+    bool committed = false;
+    if (wireless) {
+        res = hook_inject_message(IAP2_MSG_ROUTE_GUIDANCE_START, tlv, off);
+        if (res == HOOK_OK) {
+            g_rgd.sent_5200 = true;
+            g_rgd.active = true;
+            rgd_update_session_active_locked();
+            committed = true;
+        } else {
+            if (g_rgd.start_5200_attempts > 0) --g_rgd.start_5200_attempts;
+            g_rgd.last_5200_ms = 0;
+        }
         pthread_mutex_unlock(&g_rgd_start_lock);
-        g_rgd.active = true;
-        rgd_update_session_active();
-        LOG_INFO(LOG_MODULE, "Sent 0x5200 attempt=%u (component=0x%04X, opts=source_name+source_supports_rg+exit_info)",
-                 attempt, g_rgd.component_id);
     } else {
-        /* A transport failure was not a real attempt.  Make the next heartbeat
-         * retry immediately instead of waiting for the backoff interval. */
-        pthread_mutex_lock(&g_rgd_start_lock);
-        if (g_rgd.start_5200_attempts > 0) --g_rgd.start_5200_attempts;
-        g_rgd.last_5200_ms = 0;
         pthread_mutex_unlock(&g_rgd_start_lock);
+        res = hook_inject_message(IAP2_MSG_ROUTE_GUIDANCE_START, tlv, off);
+        pthread_mutex_lock(&g_rgd_start_lock);
+        if (g_rgd.start_gen == my_gen) {
+            if (res == HOOK_OK) {
+                g_rgd.sent_5200 = true;
+                g_rgd.active = true;
+                rgd_update_session_active_locked();
+                committed = true;
+            } else {
+                if (g_rgd.start_5200_attempts > 0) --g_rgd.start_5200_attempts;
+                g_rgd.last_5200_ms = 0;
+            }
+        }
+        pthread_mutex_unlock(&g_rgd_start_lock);
+    }
+
+    if (committed) {
+        LOG_INFO(LOG_MODULE, "Sent 0x5200 attempt=%u (component=0x%04X, opts=source_name+source_supports_rg+exit_info)",
+                 attempt, comp_id);
     }
     return res;
 }
 
 hook_result_t rgd_stop_updates(void) {
-    if (g_rgd.sent_5203 || !g_rgd.active) return HOOK_OK;
+    uint16_t comp_id;
+    uint32_t my_gen;
+    pthread_mutex_lock(&g_rgd_start_lock);
+    if (g_rgd.sent_5203 || !g_rgd.active) {
+        pthread_mutex_unlock(&g_rgd_start_lock);
+        return HOOK_OK;
+    }
+    comp_id = g_rgd.component_id;
+    my_gen = g_rgd.start_gen;
+    pthread_mutex_unlock(&g_rgd_start_lock);
 
     uint8_t tlv[6];
-    iap2_build_tlv_u16(tlv, sizeof(tlv), RGD_START_TLV_COMPONENT_ID, g_rgd.component_id);
+    iap2_build_tlv_u16(tlv, sizeof(tlv), RGD_START_TLV_COMPONENT_ID, comp_id);
 
     hook_result_t res = hook_inject_message(IAP2_MSG_ROUTE_GUIDANCE_STOP, tlv, 6);
     if (res == HOOK_OK) {
-        g_rgd.sent_5203 = true;
-        g_rgd.active = false;
-        rgd_update_session_active();
+        pthread_mutex_lock(&g_rgd_start_lock);
+        if (g_rgd.start_gen == my_gen) {
+            g_rgd.sent_5203 = true;
+            g_rgd.active = false;
+            rgd_update_session_active_locked();
+        }
+        pthread_mutex_unlock(&g_rgd_start_lock);
         LOG_INFO(LOG_MODULE, "Sent 0x5203");
     }
     return res;
@@ -1154,11 +1212,11 @@ static void rgd_mark_first_response(uint16_t msgid) {
     pthread_mutex_lock(&g_rgd_start_lock);
     if (!g_rgd.got_520x) {
         g_rgd.got_520x = true;
+        rgd_update_session_active_locked();
         first = true;
     }
     pthread_mutex_unlock(&g_rgd_start_lock);
     if (first) {
-        rgd_update_session_active();
         LOG_INFO(LOG_MODULE,
                  "*** FIRST RouteGuidance message received! msgid=0x%04X; 0x5200 retry stopped ***",
                  msgid);
@@ -1402,19 +1460,41 @@ static size_t rgd_identify_patcher(hook_context_t* ctx, uint8_t* buf, size_t len
         existing_off += 6;
         uint16_t comp_id = rgd_extract_component_id(buf + existing_off, existing_len);
         if (comp_id != 0) {
+            pthread_mutex_lock(&g_rgd_start_lock);
             g_rgd.component_id = comp_id;
+            pthread_mutex_unlock(&g_rgd_start_lock);
             LOG_INFO(LOG_MODULE, "Found existing 0x001E component=0x%04X", comp_id);
         }
+    } else if (cp_dio_owner_is_wireless()) {
+        /* Wireless BT RFCOMM intentionally omits 0x001E so only the Wi-Fi
+         * iAPChannel tunnel declares RouteGuidanceDisplayComponent.  Clear
+         * valid flags explicitly and clear any active route/sticky bus state
+         * when returning from Wi-Fi tunnel to RFCOMM without emitting 0x5203. */
+        bool need_clear;
+        pthread_mutex_lock(&g_rgd_start_lock);
+        need_clear = g_rgd.active || g_rgd.sent_5200 || g_rgd.got_520x;
+        g_rgd.component_valid = false;
+        ++g_rgd.start_gen;
+        if (ctx) {
+            ctx->rgd_component_valid = false;
+        }
+        pthread_mutex_unlock(&g_rgd_start_lock);
+        if (need_clear) {
+            rgd_clear_state("link_no_rgd");
+        }
+        LOG_INFO(LOG_MODULE, "Wireless Identify omits 0x001E; RGD deferred to Wi-Fi tunnel");
+        return len;
     } else {
         LOG_INFO(LOG_MODULE, "Appending 0x001E component=0x%04X", g_rgd.component_id);
     }
 
+    uint16_t active_comp_id;
     pthread_mutex_lock(&g_rgd_start_lock);
-    g_rgd.component_valid = true;
+    active_comp_id = g_rgd.component_id;
     pthread_mutex_unlock(&g_rgd_start_lock);
 
     uint8_t new_tlv[256];
-    size_t new_tlv_len = rgd_build_component_tlv(new_tlv, sizeof(new_tlv), g_rgd.component_id);
+    size_t new_tlv_len = rgd_build_component_tlv(new_tlv, sizeof(new_tlv), active_comp_id);
     if (new_tlv_len == 0) return len;
 
     size_t new_len = existing_found ? (len - existing_len + new_tlv_len) : (len + new_tlv_len);
@@ -1449,9 +1529,19 @@ static size_t rgd_identify_patcher(hook_context_t* ctx, uint8_t* buf, size_t len
         *(unsigned int*)((char*)ctx->_priv + 4) = (unsigned int)new_len;
     }
 
-    ctx->rgd_component_id = g_rgd.component_id;
-    ctx->rgd_component_valid = true;
-    ctx->identify_patched = true;
+    pthread_mutex_lock(&g_rgd_start_lock);
+    if (ctx) {
+        ctx->rgd_component_id = active_comp_id;
+        ctx->rgd_component_valid = true;
+        ctx->identify_patched = true;
+    }
+    g_rgd.component_valid = true;
+    /* During an already-authenticated wireless handoff (RFCOMM -> tunnel),
+     * hold 1 Hz tick retries until HOOK_EVENT_RESYNC flushes the old queue and
+     * emits the single fresh 0x5200, preventing a duplicate 0x5200 pair. */
+    g_rgd.handoff_hold = (cp_dio_owner_is_wireless() && ctx && ctx->auth_done);
+    ++g_rgd.start_gen;
+    pthread_mutex_unlock(&g_rgd_start_lock);
 
     LOG_INFO(LOG_MODULE, "Identify patched: %zu -> %zu bytes", len, new_len);
     return new_len;
@@ -1464,9 +1554,16 @@ static void rgd_state_handler(hook_context_t* ctx, int event, void* event_data) 
     switch (event) {
         case HOOK_EVENT_RESYNC:
             pthread_mutex_lock(&g_rgd_start_lock);
+            g_rgd.handoff_hold = false;
             g_rgd.got_520x=false;g_rgd.last_5200_ms=0;g_rgd.start_5200_attempts=0;
+            ++g_rgd.start_gen;
             pthread_mutex_unlock(&g_rgd_start_lock);
             rgd_request_updates();
+            break;
+        case HOOK_EVENT_AUTH_DONE:
+            pthread_mutex_lock(&g_rgd_start_lock);
+            g_rgd.handoff_hold = false;
+            pthread_mutex_unlock(&g_rgd_start_lock);
             break;
         case HOOK_EVENT_IDENTIFY_START:
             /* dio_manager may survive a fast phone reconnect.  Never carry

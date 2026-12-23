@@ -626,18 +626,29 @@ struct StartAction {
     synthetic_connect: Option<(u32, String)>,
 }
 
-/// iAP2 AppLinks accessory->device control messages (Start/Stop/RequestIcons).
-/// Must only be sent over the Wi-Fi CarPlay iAPChannel tunnel, never over BT
-/// RFCOMM: iOS accessoryd's ACCAppLinksManager breaks on the first subscriber
-/// matching certSerial, so subscribing on RFCOMM shadows the Wi-Fi tunnel
-/// subscriber and suppresses 0xAD01 updates on the active CarPlay link.
-fn is_applinks_control_msg(frame: &[u8]) -> bool {
+/// Accessory->device iAP2 control messages that must only traverse the Wi-Fi
+/// CarPlay iAPChannel tunnel, never BT RFCOMM:
+/// - AppLinks (0xAD00/0xAD02/0xAD03): iOS ACCAppLinksManager breaks on the first
+///   subscriber matching certSerial, so RFCOMM shadows the Wi-Fi tunnel.
+/// - Location (0xFFFB), Route Guidance (0x5200/0x5203), and Destination Sharing
+///   (0x10DA/0x10DC/0x10DD): not declared on RFCOMM Identification and must never
+///   leak onto RFCOMM across a link transition (including an unacknowledged bridge
+///   output frame).
+fn is_tunnel_only_control_msg(frame: &[u8]) -> bool {
     if frame.len() < 6 || frame[0] != 0x40 || frame[1] != 0x40 {
         return false;
     }
     matches!(
         u16::from_be_bytes([frame[4], frame[5]]),
-        0xad00 | 0xad02 | 0xad03
+        0xad00
+            | 0xad02
+            | 0xad03
+            | 0x5200
+            | 0x5203
+            | 0x10da
+            | 0x10dc
+            | 0x10dd
+            | control::LOCATION_INFORMATION
     )
 }
 
@@ -653,11 +664,21 @@ fn complete_receiver_starts<A: control::AuthProvider>(
     lost_link: &mut recovery::LostLinkRecovery,
     cached_rfcomm_id: &mut CachedRfcommId,
 ) -> io::Result<StartAction> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static DROPPED_TUNNEL_ONLY: AtomicU64 = AtomicU64::new(0);
     while let Some((generation,frame))=receiver.try_outgoing() {
         if tunnel.send_control(generation, frame.clone(), now_ms) {
             continue;
         }
-        if is_applinks_control_msg(&frame) {
+        if is_tunnel_only_control_msg(&frame) {
+            let count = DROPPED_TUNNEL_ONLY.fetch_add(1, Ordering::Relaxed) + 1;
+            if count <= 16 || count % 50 == 0 {
+                let msgid = u16::from_be_bytes([frame[4], frame[5]]);
+                crate::wlog!(
+                    "[bridge] dropping tunnel-only tx=0x{msgid:04X} len={} gen={generation:#x} (drop #{count})",
+                    frame.len()
+                );
+            }
             continue;
         }
         if link.generation()==Some(generation) && link.is_normal() { link.send_control(frame,now_ms)?; }
@@ -5630,17 +5651,18 @@ mod tests {
     }
 
     #[test]
-    fn applinks_control_msg_classifier_blocks_only_applinks_outgoing() {
-        for id in [0xad00u16, 0xad02, 0xad03] {
+    fn tunnel_only_control_msg_classifier_blocks_carplay_only_outgoing() {
+        for id in [0xad00u16, 0xad02, 0xad03, 0x5200, 0x5203, 0x10da, 0x10dc, 0x10dd, 0xfffb] {
             let f = [0x40, 0x40, 0x00, 0x06, (id >> 8) as u8, id as u8];
-            assert!(is_applinks_control_msg(&f), "expected 0x{id:04x} blocked on RFCOMM");
+            assert!(is_tunnel_only_control_msg(&f), "expected 0x{id:04x} blocked on RFCOMM");
         }
-        // StartNowPlaying (0x5000), StartCallState (0x4154), and short/malformed frames pass through.
-        for id in [0x5000u16, 0x4154, 0xae00, 0xad01, 0xad04] {
+        // StartNowPlaying (0x5000), StartCallState (0x4154), Power (0xAE00),
+        // incoming device->accessory IDs, and short/malformed frames pass through.
+        for id in [0x5000u16, 0x4154, 0xae00, 0xad01, 0xad04, 0x5201, 0x5202, 0x5204, 0x10db] {
             let f = [0x40, 0x40, 0x00, 0x06, (id >> 8) as u8, id as u8];
-            assert!(!is_applinks_control_msg(&f), "0x{id:04x} must not be classified as outgoing AppLinks");
+            assert!(!is_tunnel_only_control_msg(&f), "0x{id:04x} must not be classified as tunnel-only outgoing");
         }
-        assert!(!is_applinks_control_msg(&[0x40, 0x40, 0x00, 0x05, 0xad]));
-        assert!(!is_applinks_control_msg(&[0x00, 0x00, 0x00, 0x06, 0xad, 0x00]));
+        assert!(!is_tunnel_only_control_msg(&[0x40, 0x40, 0x00, 0x05, 0xad]));
+        assert!(!is_tunnel_only_control_msg(&[0x00, 0x00, 0x00, 0x06, 0xad, 0x00]));
     }
 }

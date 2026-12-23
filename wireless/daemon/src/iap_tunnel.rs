@@ -91,17 +91,27 @@ impl<A: AuthProvider> ActiveTunnel<A> {
         if self.engine.state() != LinkState::Normal {
             return;
         }
-        if message_id(&frame).ok() == Some(LOCATION_INFORMATION) {
-            self.location_tx_count = self.location_tx_count.wrapping_add(1);
-            if self.location_tx_count == 1 || self.location_tx_count % 100 == 0 {
+        match message_id(&frame).ok() {
+            Some(LOCATION_INFORMATION) => {
+                self.location_tx_count = self.location_tx_count.wrapping_add(1);
+                if self.location_tx_count == 1 || self.location_tx_count % 100 == 0 {
+                    crate::wlog!(
+                        "[iap-tunnel] tx=0x{:04X} count={} len={} gen={:#x}",
+                        LOCATION_INFORMATION,
+                        self.location_tx_count,
+                        frame.len(),
+                        self.generation
+                    );
+                }
+            }
+            Some(msgid @ (0x5200 | 0x5203 | 0x10DA | 0x10DC | 0x10DD)) => {
                 crate::wlog!(
-                    "[iap-tunnel] tx=0x{:04X} count={} len={} gen={:#x}",
-                    LOCATION_INFORMATION,
-                    self.location_tx_count,
+                    "[iap-tunnel] tx=0x{msgid:04X} len={} gen={:#x}",
                     frame.len(),
                     self.generation
                 );
             }
+            _ => {}
         }
         self.engine.send(CONTROL_SESSION_ID, frame, now_ms);
         self.tx_buf.extend(self.engine.take_output());

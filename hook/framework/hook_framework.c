@@ -1355,6 +1355,52 @@ HOOK_EXPORT int _ZN12NmeTransport4RecvER8NmeArrayIhE(void* self, void* out_array
  * they carried no hook logic, only added a dlsym-miss -> return -1 failure
  * mode onto every process write. Left to libc directly. */
 
+static bool wireless_validate_identify(const uint8_t *data, size_t size, bool *has_location_comp) {
+    if (has_location_comp) *has_location_comp = false;
+    if (!iap2_validate_frame(data, size) || read_be16(data + 2) != size || read_be16(data + 4) != 0x1d01)
+        return false;
+    size_t off = 6;
+    while (off < size) {
+        iap2_tlv_t t;
+        if (!iap2_parse_tlv(data + off, size - off, &t)) return false;
+        if (t.id == 22 && has_location_comp) *has_location_comp = true;
+        if (t.id == 30) {
+            bool saw_id = false;
+            size_t sub_off = 0;
+            while (sub_off < t.value_len) {
+                iap2_tlv_t sub;
+                if (!iap2_parse_tlv(t.value + sub_off, t.value_len - sub_off, &sub)) return false;
+                if (sub.id == 0) {
+                    if (saw_id || sub.value_len != 2 || read_be16(sub.value) != 16) return false;
+                    saw_id = true;
+                } else if (sub.id >= 2 && sub.id <= 8) {
+                    if (sub.value_len != 2) return false;
+                }
+                sub_off += sub.len;
+            }
+            if (!saw_id) return false;
+        }
+        off += t.len;
+    }
+    return true;
+}
+
+static bool wireless_run_identify_modules(const uint8_t *data, size_t size) {
+    /* Run the same module preparation as wired Encode on bounded owned
+     * storage. Identification on the daemon already advertised these
+     * capabilities; this initializes/updates module parsers and readiness. */
+    uint8_t identify[8192];
+    memcpy(identify, data, size);
+    size_t used = size;
+    for (int i = 0; i < g_fw.module_count; ++i) {
+        hook_module_t *mod = &g_fw.modules[i];
+        if (mod->active && mod->def.on_identify)
+            used = mod->def.on_identify(&g_fw.ctx, identify, used, sizeof(identify));
+        if (used > sizeof(identify)) return false;
+    }
+    return true;
+}
+
 /* No LD_PRELOAD constructor.  hook_framework_init() — and therefore module registration,
  * logging, bus_init() and its process-wide fault handlers — must NOT run during
  * dio_manager's dlopen/link, before dio has initialised itself.  Every hooked Cinemo/NME
@@ -1368,14 +1414,17 @@ HOOK_EXPORT int wireless_iap2_receive(unsigned kind,const uint8_t *data,size_t s
     if(g_fw.shutting_down){pthread_mutex_unlock(&semantic_rx);return 0;}
     int result=-1;
     if(kind==CP_IAP2_BEGIN) {
-        iap2_tlv_t component,id;
-        if(!iap2_validate_frame(data,size)||read_be16(data+2)!=size||read_be16(data+4)!=0x1d01||
-           !iap2_find_tlv(data+6,size-6,30,&component)||
-           !iap2_find_tlv(component.value,component.value_len,0,&id)||id.value_len!=2||read_be16(id.value)!=16)goto done;
+        bool has_location_comp=false;
+        if(!wireless_validate_identify(data,size,&has_location_comp))goto done;
         pthread_mutex_lock(&semantic_tx);
         int already=semantic_active;
         pthread_mutex_unlock(&semantic_tx);
         if(already){
+            /* Re-run on_identify against the new link's Identification (e.g.
+             * RFCOMM -> Wi-Fi tunnel handoff adds RGD/Destination, or tunnel ->
+             * RFCOMM drops them) before RESYNC triggers subscriptions. */
+            if(!wireless_run_identify_modules(data,size))goto done;
+            if(!has_location_comp)semantic_location=0;
             notify_transport_recv_reset();
             pthread_mutex_lock(&semantic_tx);semantic_head=semantic_count=0;pthread_mutex_unlock(&semantic_tx);
             notify_state(HOOK_EVENT_RESYNC,NULL);
@@ -1385,15 +1434,7 @@ HOOK_EXPORT int wireless_iap2_receive(unsigned kind,const uint8_t *data,size_t s
         }
         handle_state_messages(IAP2_MSG_IDENTIFY_START);
         semantic_location=0;
-        /* Run the same module preparation as wired Encode on bounded owned
-         * storage. Identification on the daemon already advertised these
-         * capabilities; this initializes their parsers/subscriptions. */
-        uint8_t identify[8192];memcpy(identify,data,size);size_t used=size;
-        for(int i=0;i<g_fw.module_count;++i) {
-            hook_module_t *mod=&g_fw.modules[i];
-            if(mod->active&&mod->def.on_identify)used=mod->def.on_identify(&g_fw.ctx,identify,used,sizeof(identify));
-            if(used>sizeof(identify))goto done;
-        }
+        if(!wireless_run_identify_modules(data,size))goto done;
         pthread_mutex_lock(&semantic_tx);semantic_active=1;semantic_head=semantic_count=0;pthread_mutex_unlock(&semantic_tx);
         handle_state_messages(IAP2_MSG_IDENTIFY_ACCEPTED);
         handle_state_messages(IAP2_MSG_AUTH_SUCCESS);

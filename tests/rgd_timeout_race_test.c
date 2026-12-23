@@ -5,10 +5,15 @@
 #include <errno.h>
 
 static hook_context_t ctx;
+static bool mock_ready = false;
+static uint16_t injected_ids[32];
+static size_t injected_count = 0;
 hook_context_t* hook_framework_get_context(void) { return &ctx; }
-bool hook_is_ready(void) { return false; }
+bool hook_is_ready(void) { return mock_ready; }
 hook_result_t hook_inject_message(uint16_t m, const uint8_t* p, size_t n) {
-    (void)m; (void)p; (void)n; return HOOK_OK;
+    (void)p; (void)n;
+    if (injected_count < 32) injected_ids[injected_count++] = m;
+    return HOOK_OK;
 }
 uint8_t* hook_identify_grow(hook_context_t* c, size_t l, size_t n, size_t* cap) {
     (void)c; (void)l; (void)n; (void)cap; return NULL;
@@ -209,6 +214,77 @@ static void source_lifecycle(void) {
     puts("RGI sources: real TLV -> cached snapshot, late source, provider switch, pre-5201 Apple Maps handoff, soft reset, explicit empty and disconnect PASS");
 }
 
+static void test_wireless_identify_defer_and_link_clear(void) {
+    uint8_t rfcomm_id[64] = {0x40, 0x40, 0, 6, 0x1d, 0x01};
+    uint8_t tunnel_id[128] = {0x40, 0x40, 0, 16, 0x1d, 0x01, 0, 10, 0, 30, 0, 6, 0, 0, 0, 16};
+    uint8_t wired_id[256] = {0x40, 0x40, 0, 6, 0x1d, 0x01};
+    size_t out_len;
+
+    /* Wireless RFCOMM Identify omits 0x001E: must NOT append and must clear valid flags. */
+    setenv("CARPLAY_DIO_OWNER_MODE", "wireless", 1);
+    g_rgd.component_valid = true;
+    ctx.rgd_component_valid = true;
+    out_len = rgd_identify_patcher(&ctx, rfcomm_id, 6, sizeof(rfcomm_id));
+    assert(out_len == 6);
+    assert(!g_rgd.component_valid && !ctx.rgd_component_valid);
+
+    /* Wireless Wi-Fi tunnel Identify during already-authenticated handoff (ctx.auth_done=true)
+     * holds 1 Hz tick retries until HOOK_EVENT_RESYNC so only a single 0x5200 is emitted. */
+    mock_ready = true;
+    ctx.auth_done = true;
+    out_len = rgd_identify_patcher(&ctx, tunnel_id, 16, sizeof(tunnel_id));
+    assert(out_len > 16);
+    assert(g_rgd.component_valid && ctx.rgd_component_valid && g_rgd.component_id == 0x0010);
+    injected_count = 0;
+    assert(rgd_request_updates() == HOOK_ERR_INIT);
+    assert(injected_count == 0);
+    rgd_state_handler(&ctx, HOOK_EVENT_RESYNC, NULL);
+    assert(injected_count == 1 && injected_ids[0] == IAP2_MSG_ROUTE_GUIDANCE_START);
+    ctx.auth_done = false;
+
+    /* Subsequent retries emit plain 0x5200 (no timer-driven 0x5203). */
+    g_rgd.got_520x = false;
+    g_rgd.sent_5203 = false;
+    g_rgd.active = false;
+    g_rgd.start_5200_attempts = 0;
+    g_rgd.last_5200_ms = 0;
+
+    for (unsigned attempt = 1; attempt <= 6; ++attempt) {
+        injected_count = 0;
+        g_rgd.last_5200_ms = 0;
+        assert(rgd_request_updates() == HOOK_OK);
+        assert(injected_count == 1 && injected_ids[0] == IAP2_MSG_ROUTE_GUIDANCE_START);
+        assert(!g_rgd.sent_5203 && g_rgd.active);
+    }
+
+    /* Active tunnel route -> RFCOMM Identify without 0x001E clears active/sticky state
+     * locally without injecting 0x5203 onto BT RFCOMM. */
+    source_with_route("Maps", 1, 0);
+    assert(last_state == 1 && g_rgd.active);
+    injected_count = 0;
+    out_len = rgd_identify_patcher(&ctx, rfcomm_id, 6, sizeof(rfcomm_id));
+    assert(out_len == 6);
+    assert(!g_rgd.component_valid && !ctx.rgd_component_valid);
+    assert(!g_rgd.active && last_state == 0);
+    assert(injected_count == 0);
+    assert(rgd_request_updates() == HOOK_ERR_INIT);
+
+    /* Wired Identify without 0x001E keeps the Appending path and plain 0x5200 retry. */
+    setenv("CARPLAY_DIO_OWNER_MODE", "wired", 1);
+    out_len = rgd_identify_patcher(&ctx, wired_id, 6, sizeof(wired_id));
+    assert(out_len > 6 && g_rgd.component_valid && ctx.rgd_component_valid);
+    g_rgd.got_520x = false;
+    g_rgd.start_5200_attempts = 0;
+    for (unsigned attempt = 1; attempt <= 6; ++attempt) {
+        injected_count = 0;
+        g_rgd.last_5200_ms = 0;
+        assert(rgd_request_updates() == HOOK_OK);
+        assert(injected_count == 1 && injected_ids[0] == IAP2_MSG_ROUTE_GUIDANCE_START);
+    }
+    mock_ready = false;
+    puts("RGI wireless identify defer + tunnel->RFCOMM clear PASS");
+}
+
 int main(void) {
     route_state(1); route_state(0); expire_pending();
     race_next_zero = true;
@@ -281,5 +357,6 @@ int main(void) {
     before = frames; rgd_periodic_tick(); assert(frames == before);
     puts("RGI timeout: concurrent activation wins final publication, cancellation, genuine end and reroute hold PASS");
     source_lifecycle();
+    test_wireless_identify_defer_and_link_clear();
     return 0;
 }

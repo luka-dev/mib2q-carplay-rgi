@@ -244,6 +244,14 @@ fn is_location_message(id: u16) -> bool {
     matches!(id, START_LOCATION_INFORMATION | LOCATION_INFORMATION | STOP_LOCATION_INFORMATION)
 }
 
+fn is_route_guidance_message(id: u16) -> bool {
+    matches!(id, 0x5200 | 0x5201 | 0x5202 | 0x5203 | 0x5204)
+}
+
+fn is_destination_message(id: u16) -> bool {
+    matches!(id, 0x10DA | 0x10DB | 0x10DC | 0x10DD)
+}
+
 /// The iAP2 link one control session runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
@@ -258,6 +266,15 @@ impl Link {
     /// the tunnel carries the receiver's GGA/RMC and PASCD; the bridge drops
     /// RFCOMM semantic traffic once the tunnel is up.
     pub fn offers_location(self) -> bool {
+        self == Link::Tunnel
+    }
+
+    /// Route Guidance (0x001E, 0x5200..0x5204) and Destination Sharing
+    /// (0x10DA..0x10DD, MapsDisplayName) are CarPlay-session features that run
+    /// exclusively over the Wi-Fi iAPChannel tunnel; keeping them off BT RFCOMM
+    /// avoids duplicate component advertisement and subscriptions across the
+    /// RFCOMM->tunnel overlap window (suspected cause of cold-connect RGI silence).
+    pub fn offers_carplay_navigation(self) -> bool {
         self == Link::Tunnel
     }
 }
@@ -452,8 +469,16 @@ impl<A: AuthProvider> ControlMachine<A> {
                 crate::wlog!("[iap2] ignoring location 0x{id:04X}: not offered on link={}", self.link);
                 Ok(None)
             }
-            (_, 0x10db) if !self.config.destination_sharing => {
-                crate::wlog!("[iap2] ignoring 0x10DB: destination sharing disabled");
+            (_, 0x5201 | 0x5202 | 0x5204) if !self.link.offers_carplay_navigation() => {
+                crate::wlog!("[iap2] ignoring route guidance 0x{id:04X}: not offered on link={}", self.link);
+                Ok(None)
+            }
+            (_, 0x10db) if !self.config.destination_sharing || !self.link.offers_carplay_navigation() => {
+                crate::wlog!(
+                    "[iap2] ignoring 0x10DB: destination sharing unavailable on link={} enabled={}",
+                    self.link,
+                    self.config.destination_sharing
+                );
                 Ok(None)
             }
             (
@@ -636,13 +661,13 @@ impl<A: AuthProvider> ControlMachine<A> {
         let length=frame.len() as u16;frame[2..4].copy_from_slice(&length.to_be_bytes());frame
     }
     fn identification(&self) -> IdentificationInformation {
+        let offer_nav = self.link.offers_carplay_navigation();
+        let offer_dest = self.config.destination_sharing && offer_nav;
         let ids = |values: &[u16]| {
             values.iter()
                 .filter(|&&id| self.link.offers_location() || !is_location_message(id))
-                .filter(|&&id| {
-                    self.config.destination_sharing
-                        || !matches!(id, 0x10DA | 0x10DB | 0x10DC | 0x10DD)
-                })
+                .filter(|&&id| offer_nav || !is_route_guidance_message(id))
+                .filter(|&&id| offer_dest || !is_destination_message(id))
                 .flat_map(|id| id.to_be_bytes())
                 .collect()
         };
@@ -685,7 +710,7 @@ impl<A: AuthProvider> ControlMachine<A> {
             vehicle_information_component: Some(VehicleInformationComponent {
                 id:0x0f20,name:"Vehicle".into(),engine_type:self.config.vehicle_engine,
                 display_name:Some(self.config.vehicle_display_name.clone()),
-                maps_display_name:self.config.destination_sharing.then(|| self.config.maps_display_name.clone()),
+                maps_display_name:offer_dest.then(|| self.config.maps_display_name.clone()),
             }),
             vehicle_status_component: Some(VehicleStatusComponent {
                 id:0x0f21,name:"VehicleStatus".into(),range:true,outside_temperature:true,range_warning:true,
@@ -700,13 +725,17 @@ impl<A: AuthProvider> ControlMachine<A> {
                 supports_iap2_connection: true,
                 supports_car_play: true,
             }),
-            route_guidance_display_component: vec![RouteGuidanceDisplayComponent {
-                id:16,name:"RouteGuidanceDisplayComponent".into(),
-                max_current_road_name_length:Some(256),max_destination_name_length:Some(256),
-                max_after_maneuver_road_name_length:Some(256),max_maneuver_description_length:Some(256),
-                max_guidance_maneuver_storage_capacity:Some(6),max_lane_guidance_description_length:Some(256),
-                max_lane_guidance_storage_capacity:Some(6),
-            }],
+            route_guidance_display_component: if offer_nav {
+                vec![RouteGuidanceDisplayComponent {
+                    id:16,name:"RouteGuidanceDisplayComponent".into(),
+                    max_current_road_name_length:Some(256),max_destination_name_length:Some(256),
+                    max_after_maneuver_road_name_length:Some(256),max_maneuver_description_length:Some(256),
+                    max_guidance_maneuver_storage_capacity:Some(6),max_lane_guidance_description_length:Some(256),
+                    max_lane_guidance_storage_capacity:Some(6),
+                }]
+            } else {
+                vec![]
+            },
         }
     }
 }
@@ -1234,17 +1263,58 @@ mod tests {
     }
 
     #[test]
-    fn bluetooth_identification_omits_location() {
+    fn bluetooth_identification_omits_location_route_guidance_and_destination() {
         let reply = ControlMachine::new(config(), TestAuth)
             .handle(&StartIdentification {}.encode()).unwrap().unwrap();
         let identity = IdentificationInformation::decode(&reply).unwrap();
         assert!(identity.location_information_component.is_none());
+        assert!(identity.route_guidance_display_component.is_empty());
+        assert!(
+            identity
+                .vehicle_information_component
+                .as_ref()
+                .unwrap()
+                .maps_display_name
+                .is_none()
+        );
         for list in [
             &identity.messages_sent_by_accessory,
             &identity.messages_received_from_accessory,
         ] {
-            assert!(list.chunks_exact(2)
-                .all(|id| !is_location_message(u16::from_be_bytes([id[0], id[1]]))));
+            assert!(list.chunks_exact(2).all(|bytes| {
+                let id = u16::from_be_bytes([bytes[0], bytes[1]]);
+                !is_location_message(id)
+                    && !is_route_guidance_message(id)
+                    && !is_destination_message(id)
+            }));
+        }
+    }
+
+    #[test]
+    fn route_guidance_and_destination_reach_receiver_only_on_the_tunnel() {
+        let frames: [[u8; 6]; 4] = [
+            [0x40, 0x40, 0, 6, 0x52, 0x01],
+            [0x40, 0x40, 0, 6, 0x52, 0x02],
+            [0x40, 0x40, 0, 6, 0x52, 0x04],
+            [0x40, 0x40, 0, 6, 0x10, 0xdb],
+        ];
+        for (mut machine, served) in [
+            (ControlMachine::new(config(), TestAuth), false),
+            (ControlMachine::new_for_tunnel(config(), TestAuth), true),
+        ] {
+            machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+            machine.handle(&AuthenticationSucceeded {}.encode()).unwrap();
+            assert_eq!(machine.phase(), Phase::Authenticated);
+            for frame in &frames {
+                assert_eq!(machine.handle(frame).unwrap(), None);
+            }
+            let queued: Vec<_> = std::iter::from_fn(|| machine.take_semantic()).collect();
+            let expected: Vec<Vec<u8>> = if served {
+                frames.iter().map(|f| f.to_vec()).collect()
+            } else {
+                vec![]
+            };
+            assert_eq!(queued, expected, "link={}", machine.link);
         }
     }
 
