@@ -48,7 +48,9 @@ fn eligible_addresses(policy: &Path) -> Vec<[u8; 6]> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeferredKnown {
+    attempt: usize,
     preferred: Option<[u8; 6]>,
+    prefer_exact: bool,
     manual: bool,
 }
 
@@ -61,6 +63,7 @@ enum Phase {
         due: u64,
         attempt: usize,
         preferred: Option<[u8; 6]>,
+        prefer_exact: bool,
         manual: bool,
     },
     /// Known-peer dial active in graft.c, with optional next retry at `next_due`.
@@ -95,6 +98,13 @@ enum Phase {
 pub(crate) struct BtReconnect {
     supported: bool,
     phase: Phase,
+    /// Set once a multi-peer automatic rotation exhausts ROTATE_MAX_ATTEMPTS without connecting;
+    /// cleared on genuinely new events (ready, connected, arm from Idle, trigger_manual).
+    rotation_exhausted: bool,
+    /// Peers that already triggered an automatic wake in the current/exhausted rotation cycle.
+    /// Prevents repeated periodic HFP/A2DP hints (e.g. every 15s) from restarting spent budgets
+    /// while still allowing a different peer that never woke yet to dial from Idle.
+    rotation_woken_peers: Vec<[u8; 6]>,
 }
 
 fn cancel_frame() -> BridgeFrame {
@@ -113,13 +123,25 @@ fn request_frame(peer: [u8; 6]) -> BridgeFrame {
     }
 }
 
+fn record_rotation_wake(woken: &mut Vec<[u8; 6]>, peer: [u8; 6]) {
+    if !woken.contains(&peer) && woken.len() < 32 {
+        woken.push(peer);
+    }
+}
+
 impl BtReconnect {
     pub fn is_supported(&self) -> bool {
         self.supported
     }
 
+    fn reset_rotation_cycle(&mut self) {
+        self.rotation_exhausted = false;
+        self.rotation_woken_peers.clear();
+    }
+
     pub fn ready(&mut self, now: u64) {
         self.supported = true;
+        self.reset_rotation_cycle();
         self.arm(now);
     }
 
@@ -138,9 +160,15 @@ impl BtReconnect {
                         due,
                         attempt,
                         preferred: Some(peer),
+                        prefer_exact: false,
                         manual,
                     },
-                    None => Phase::Idle,
+                    None => {
+                        if !manual && attempt >= ROTATE_MAX_ATTEMPTS {
+                            self.rotation_exhausted = true;
+                        }
+                        Phase::Idle
+                    }
                 };
             }
             Phase::ActiveProbe {
@@ -161,8 +189,9 @@ impl BtReconnect {
                     None => match deferred_known {
                         Some(def) => Phase::QueuedKnown {
                             due: now,
-                            attempt: 0,
+                            attempt: def.attempt,
                             preferred: def.preferred,
+                            prefer_exact: def.prefer_exact,
                             manual: def.manual,
                         },
                         None => Phase::Idle,
@@ -180,43 +209,35 @@ impl BtReconnect {
         self.expire_if_finished(now);
         match &mut self.phase {
             Phase::Idle => {
+                self.reset_rotation_cycle();
                 self.phase = Phase::QueuedKnown {
                     due: now,
                     attempt: 0,
                     preferred: None,
+                    prefer_exact: false,
                     manual: false,
                 };
             }
             Phase::QueuedKnown {
                 due,
-                attempt,
-                preferred,
-                manual,
-            } => {
-                if *attempt > 0 {
-                    *due = now;
-                    *attempt = 0;
-                    *preferred = None;
-                    *manual = false;
-                }
-            }
-            Phase::ActiveKnown {
-                attempt,
-                next_due,
                 manual,
                 ..
             } => {
-                if next_due.is_none() {
-                    *attempt = 0;
-                    *next_due = Some(now);
-                    *manual = false;
+                /* Protect explicit manual retries and preserve spent automatic rotation budget. */
+                if !*manual {
+                    *due = (*due).min(now);
                 }
+            }
+            Phase::ActiveKnown { .. } => {
+                /* Let in-flight manual and final automatic dials finish uninterrupted. */
             }
             Phase::QueuedProbe { deferred_known, .. }
             | Phase::ActiveProbe { deferred_known, .. } => {
                 if deferred_known.is_none() {
                     *deferred_known = Some(DeferredKnown {
+                        attempt: 0,
                         preferred: None,
+                        prefer_exact: false,
                         manual: false,
                     });
                 }
@@ -231,12 +252,28 @@ impl BtReconnect {
         manual: bool,
         multi_peer: bool,
     ) -> Option<BridgeFrame> {
+        if manual {
+            self.reset_rotation_cycle();
+        }
+        let woken = &mut self.rotation_woken_peers;
+        let rotation_exhausted = self.rotation_exhausted;
         match &mut self.phase {
             Phase::Idle => {
+                if !manual && multi_peer {
+                    if let Some(p) = preferred {
+                        if woken.contains(&p) {
+                            return None;
+                        }
+                        record_rotation_wake(woken, p);
+                    } else if rotation_exhausted {
+                        return None;
+                    }
+                }
                 self.phase = Phase::QueuedKnown {
                     due: now,
                     attempt: 0,
                     preferred,
+                    prefer_exact: preferred.is_some(),
                     manual,
                 };
                 None
@@ -245,6 +282,7 @@ impl BtReconnect {
                 due,
                 attempt,
                 preferred: cur_pref,
+                prefer_exact,
                 manual: cur_manual,
             } => {
                 if *cur_manual && !manual {
@@ -252,10 +290,20 @@ impl BtReconnect {
                     return None;
                 }
                 *due = (*due).min(now);
-                *attempt = 0;
-                *cur_manual |= manual;
-                if preferred.is_some() {
-                    *cur_pref = preferred;
+                if !manual && multi_peer {
+                    /* Preserve spent rotation budget across passive wakes while prioritizing peer. */
+                    if let Some(p) = preferred {
+                        record_rotation_wake(woken, p);
+                        *cur_pref = Some(p);
+                        *prefer_exact = true;
+                    }
+                } else {
+                    *attempt = 0;
+                    *cur_manual |= manual;
+                    if preferred.is_some() {
+                        *cur_pref = preferred;
+                        *prefer_exact = true;
+                    }
                 }
                 None
             }
@@ -270,30 +318,38 @@ impl BtReconnect {
                     /* Pin active explicit manual dial against automatic wakes. */
                     return None;
                 }
+                if !manual && multi_peer {
+                    if let Some(p) = preferred {
+                        record_rotation_wake(woken, p);
+                    }
+                    /* Never cancel or redial once the final rotation attempt is in flight. */
+                    if next_due.is_none() || *attempt >= ROTATE_MAX_ATTEMPTS {
+                        return None;
+                    }
+                    if preferred.is_some() && Some(*peer) != preferred {
+                        self.phase = Phase::QueuedKnown {
+                            due: now,
+                            attempt: *attempt,
+                            preferred,
+                            prefer_exact: true,
+                            manual: false,
+                        };
+                        return Some(cancel_frame());
+                    }
+                    return None;
+                }
                 if preferred.is_some() && Some(*peer) != preferred {
                     self.phase = Phase::QueuedKnown {
                         due: now,
                         attempt: 0,
                         preferred,
+                        prefer_exact: true,
                         manual,
                     };
                     Some(cancel_frame())
                 } else {
                     *cur_manual |= manual;
-                    if manual {
-                        if preferred.is_some() || next_due.is_none() {
-                            *attempt = 0;
-                            *next_due = Some(now);
-                        }
-                    } else if multi_peer {
-                        /* Already dialing this exact phone in multi-peer rotation: do not
-                         * reset next_due to now (which would cancel the healthy dial and
-                         * rotate away from the waking peer). Only re-arm if exhausted. */
-                        if next_due.is_none() {
-                            *attempt = 0;
-                            *next_due = Some(now);
-                        }
-                    } else if preferred.is_some() || next_due.is_none() {
+                    if preferred.is_some() || next_due.is_none() {
                         *attempt = 0;
                         *next_due = Some(now);
                     }
@@ -301,46 +357,123 @@ impl BtReconnect {
                 }
             }
             Phase::QueuedProbe { deferred_known, .. } => {
-                if preferred.is_some() {
+                if manual {
                     self.phase = Phase::QueuedKnown {
                         due: now,
                         attempt: 0,
                         preferred,
-                        manual,
+                        prefer_exact: true,
+                        manual: true,
+                    };
+                    return None;
+                }
+                if deferred_known.is_some_and(|d| d.manual) {
+                    return None;
+                }
+                if multi_peer && let Some(p) = preferred {
+                    record_rotation_wake(woken, p);
+                }
+                if preferred.is_some() {
+                    let saved_attempt = if multi_peer {
+                        deferred_known.map_or(0, |d| d.attempt)
+                    } else {
+                        0
+                    };
+                    if multi_peer && saved_attempt >= ROTATE_MAX_ATTEMPTS {
+                        return None;
+                    }
+                    self.phase = Phase::QueuedKnown {
+                        due: now,
+                        attempt: saved_attempt,
+                        preferred,
+                        prefer_exact: true,
+                        manual: false,
                     };
                 } else if deferred_known.is_none() {
                     *deferred_known = Some(DeferredKnown {
+                        attempt: 0,
                         preferred: None,
-                        manual,
+                        prefer_exact: false,
+                        manual: false,
                     });
-                } else if manual && let Some(def) = deferred_known.as_mut() {
-                    def.manual = true;
                 }
                 None
             }
             Phase::ActiveProbe {
                 address,
+                request_until,
+                policy_due,
                 deferred_known,
                 ..
             } => {
-                if preferred.is_some() && Some(*address) != preferred {
+                if manual {
+                    if preferred == Some(*address) {
+                        /* Promote the already-active probe for the same phone directly into
+                         * active manual ownership without cancelling a healthy dial. */
+                        self.phase = Phase::ActiveKnown {
+                            peer: *address,
+                            attempt: 1,
+                            request_until: *request_until,
+                            policy_due: *policy_due,
+                            next_due: BACKOFF_MS
+                                .get(1)
+                                .map(|delay| now.saturating_add(*delay)),
+                            manual: true,
+                        };
+                        return None;
+                    }
                     self.phase = Phase::QueuedKnown {
                         due: now,
                         attempt: 0,
                         preferred,
-                        manual,
+                        prefer_exact: true,
+                        manual: true,
+                    };
+                    return Some(cancel_frame());
+                }
+                if deferred_known.is_some_and(|d| d.manual) {
+                    return None;
+                }
+                if multi_peer && let Some(p) = preferred {
+                    record_rotation_wake(woken, p);
+                }
+                if preferred.is_some() && Some(*address) != preferred {
+                    let saved_attempt = if multi_peer {
+                        deferred_known.map_or(0, |d| d.attempt)
+                    } else {
+                        0
+                    };
+                    if multi_peer && saved_attempt >= ROTATE_MAX_ATTEMPTS {
+                        return None;
+                    }
+                    self.phase = Phase::QueuedKnown {
+                        due: now,
+                        attempt: saved_attempt,
+                        preferred,
+                        prefer_exact: true,
+                        manual: false,
                     };
                     Some(cancel_frame())
                 } else {
                     if preferred.is_some() {
-                        *deferred_known = Some(DeferredKnown { preferred, manual });
+                        let saved_attempt = if multi_peer {
+                            deferred_known.map_or(0, |d| d.attempt)
+                        } else {
+                            0
+                        };
+                        *deferred_known = Some(DeferredKnown {
+                            attempt: saved_attempt,
+                            preferred,
+                            prefer_exact: true,
+                            manual: false,
+                        });
                     } else if deferred_known.is_none() {
                         *deferred_known = Some(DeferredKnown {
+                            attempt: 0,
                             preferred: None,
-                            manual,
+                            prefer_exact: false,
+                            manual: false,
                         });
-                    } else if manual && let Some(def) = deferred_known.as_mut() {
-                        def.manual = true;
                     }
                     None
                 }
@@ -406,7 +539,16 @@ impl BtReconnect {
         }
         self.expire_if_finished(now);
         let (cancel, deferred_known) = match self.phase {
-            Phase::QueuedKnown { manual: true, .. } | Phase::ActiveKnown { manual: true, .. } => {
+            Phase::QueuedKnown { manual: true, .. }
+            | Phase::ActiveKnown { manual: true, .. }
+            | Phase::QueuedProbe {
+                deferred_known: Some(DeferredKnown { manual: true, .. }),
+                ..
+            }
+            | Phase::ActiveProbe {
+                deferred_known: Some(DeferredKnown { manual: true, .. }),
+                ..
+            } => {
                 /* Do not interrupt an explicit user manual HMI tap with a passive probe. */
                 return None;
             }
@@ -417,12 +559,31 @@ impl BtReconnect {
             }
             Phase::Idle => (None, None),
             Phase::QueuedKnown {
-                preferred, manual, ..
-            } => (None, Some(DeferredKnown { preferred, manual })),
-            Phase::ActiveKnown { peer, manual, .. } => (
+                attempt,
+                preferred,
+                prefer_exact,
+                manual,
+                ..
+            } => (
+                None,
+                Some(DeferredKnown {
+                    attempt,
+                    preferred,
+                    prefer_exact,
+                    manual,
+                }),
+            ),
+            Phase::ActiveKnown {
+                peer,
+                attempt,
+                manual,
+                ..
+            } => (
                 Some(cancel_frame()),
                 Some(DeferredKnown {
+                    attempt,
                     preferred: Some(peer),
+                    prefer_exact: true,
                     manual,
                 }),
             ),
@@ -439,6 +600,7 @@ impl BtReconnect {
     }
 
     pub fn connected(&mut self) {
+        self.reset_rotation_cycle();
         self.phase = Phase::Idle;
     }
 
@@ -446,6 +608,7 @@ impl BtReconnect {
     /// return a cancel frame if btstack is currently probing or reconnecting that peer.
     pub fn forget_peer(&mut self, key: &str, now: u64) -> Option<BridgeFrame> {
         let addr = sdk_address(key)?;
+        self.rotation_woken_peers.retain(|p| *p != addr);
         match self.phase {
             Phase::QueuedProbe {
                 address,
@@ -455,8 +618,9 @@ impl BtReconnect {
                 self.phase = match deferred_known {
                     Some(def) => Phase::QueuedKnown {
                         due: now,
-                        attempt: 0,
+                        attempt: def.attempt,
                         preferred: def.preferred.filter(|&p| p != addr),
+                        prefer_exact: def.preferred.is_some_and(|p| p != addr) && def.prefer_exact,
                         manual: def.manual,
                     },
                     None => Phase::Idle,
@@ -471,8 +635,9 @@ impl BtReconnect {
                 self.phase = match deferred_known {
                     Some(def) => Phase::QueuedKnown {
                         due: now,
-                        attempt: 0,
+                        attempt: def.attempt,
                         preferred: def.preferred.filter(|&p| p != addr),
+                        prefer_exact: def.preferred.is_some_and(|p| p != addr) && def.prefer_exact,
                         manual: def.manual,
                     },
                     None => Phase::Idle,
@@ -490,25 +655,38 @@ impl BtReconnect {
                 if let Some(def) = deferred_known.as_mut() {
                     if def.preferred == Some(addr) {
                         def.preferred = None;
+                        def.prefer_exact = false;
                     }
                 }
                 None
             }
             Phase::QueuedKnown {
                 ref mut preferred,
+                ref mut prefer_exact,
                 ..
             } => {
                 if *preferred == Some(addr) {
                     *preferred = None;
+                    *prefer_exact = false;
                 }
                 None
             }
-            Phase::ActiveKnown { peer, manual, .. } if peer == addr => {
-                self.phase = Phase::QueuedKnown {
-                    due: now,
-                    attempt: 0,
-                    preferred: None,
-                    manual,
+            Phase::ActiveKnown {
+                peer,
+                attempt,
+                manual,
+                ..
+            } if peer == addr => {
+                self.phase = if manual || attempt >= ROTATE_MAX_ATTEMPTS {
+                    Phase::Idle
+                } else {
+                    Phase::QueuedKnown {
+                        due: now,
+                        attempt,
+                        preferred: None,
+                        prefer_exact: false,
+                        manual: false,
+                    }
                 };
                 Some(cancel_frame())
             }
@@ -521,6 +699,7 @@ impl BtReconnect {
         now: u64,
         attempt: usize,
         preferred: Option<[u8; 6]>,
+        prefer_exact: bool,
         manual: bool,
         policy: &Path,
     ) -> Option<BridgeFrame> {
@@ -539,10 +718,21 @@ impl BtReconnect {
         } else {
             let addresses = eligible_addresses(policy);
             phones = addresses.len();
-            /* First attempt honors `preferred`; each retry moves on to the next phone. */
+            if phones > 1 && attempt >= ROTATE_MAX_ATTEMPTS {
+                self.rotation_exhausted = true;
+                self.phase = Phase::Idle;
+                return None;
+            }
+            /* Exact preference dials that peer; rotation step advances to the next phone. */
             let index = preferred
                 .and_then(|addr| addresses.iter().position(|peer| *peer == addr))
-                .map_or(0, |i| if attempt > 0 { (i + 1) % addresses.len() } else { i });
+                .map_or(0, |i| {
+                    if prefer_exact {
+                        i
+                    } else {
+                        (i + 1) % addresses.len()
+                    }
+                });
             addresses.get(index).copied()
         };
         let Some(peer) = chosen else {
@@ -579,7 +769,14 @@ impl BtReconnect {
                 }
                 if !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
                     return match deferred_known {
-                        Some(def) => self.dispatch_known(now, 0, def.preferred, def.manual, policy),
+                        Some(def) => self.dispatch_known(
+                            now,
+                            def.attempt,
+                            def.preferred,
+                            def.prefer_exact,
+                            def.manual,
+                            policy,
+                        ),
                         None => {
                             self.phase = Phase::Idle;
                             None
@@ -615,8 +812,9 @@ impl BtReconnect {
                     self.phase = match deferred_known {
                         Some(def) => Phase::QueuedKnown {
                             due: now,
-                            attempt: 0,
+                            attempt: def.attempt,
                             preferred: def.preferred,
+                            prefer_exact: def.prefer_exact,
                             manual: def.manual,
                         },
                         None => Phase::Idle,
@@ -652,12 +850,13 @@ impl BtReconnect {
                 due,
                 attempt,
                 preferred,
+                prefer_exact,
                 manual,
             } => {
                 if now < due {
                     return None;
                 }
-                self.dispatch_known(now, attempt, preferred, manual, policy)
+                self.dispatch_known(now, attempt, preferred, prefer_exact, manual, policy)
             }
             Phase::ActiveKnown {
                 peer,
@@ -682,14 +881,18 @@ impl BtReconnect {
                     addresses.contains(&peer)
                 };
                 if !still_eligible {
-                    self.phase = if !manual && remaining_eligible {
+                    self.phase = if !manual && remaining_eligible && attempt < ROTATE_MAX_ATTEMPTS {
                         Phase::QueuedKnown {
                             due: now,
-                            attempt: 0,
+                            attempt,
                             preferred: None,
+                            prefer_exact: false,
                             manual: false,
                         }
                     } else {
+                        if !manual && attempt >= ROTATE_MAX_ATTEMPTS {
+                            self.rotation_exhausted = true;
+                        }
                         Phase::Idle
                     };
                     return Some(cancel_frame());
@@ -712,6 +915,7 @@ impl BtReconnect {
                         due: now,
                         attempt,
                         preferred: Some(peer),
+                        prefer_exact: false,
                         manual,
                     };
                     return Some(cancel_frame());
@@ -1264,9 +1468,12 @@ mod tests {
             assert_eq!(retry.tick(tm, false, &p).unwrap().data, k2);
         }
         // Now on attempt 6 (next_due == None, request_until == tm + REQUEST_LIFETIME_MS).
+        // Passive arm() during the in-flight final manual dial must NOT cancel it, and once the
+        // final dial expires, a subsequent arm() enters automatic mode and honors auto=0.
         retry.arm(tm + 1_000);
-        let cancel_auto0 = retry.tick(tm + 1_000, false, &p).unwrap();
-        assert_eq!(cancel_auto0.kind, TYPE_CONNECT_CANCEL);
+        assert_eq!(retry.tick(tm + 1_000, false, &p), None);
+        retry.arm(tm + REQUEST_LIFETIME_MS);
+        assert_eq!(retry.tick(tm + REQUEST_LIFETIME_MS, false, &p), None);
 
         let _ = std::fs::remove_file(&p);
     }
@@ -1459,6 +1666,152 @@ mod tests {
         // At normal dwell end it still rotates cleanly to k2.
         assert_eq!(retry.tick(ROTATE_DWELL_MS, false, &p).unwrap().kind, TYPE_CONNECT_CANCEL);
         assert_eq!(retry.tick(ROTATE_DWELL_MS, false, &p).unwrap().data, k2);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn passive_arm_and_probes_never_override_manual_pinning() {
+        let p = std::env::temp_dir().join(format!(
+            "mhi2q-bt-reconnect-manual-arm-probe-{}",
+            std::process::id()
+        ));
+        let a = household_phone(1);
+        let b = household_phone(2);
+        std::fs::write(
+            &p,
+            "wireless=1\nauto=1\nlast_used=bt:02:00:00:00:00:01\nknown=bt:02:00:00:00:00:02\n",
+        )
+        .unwrap();
+
+        // 1) Queued manual retry for B at t=27_000 (due 29_000, attempt 4): arm(27_000) must NOT switch to A.
+        let mut r1 = BtReconnect::default();
+        r1.ready(0);
+        assert_eq!(r1.trigger_manual(0, Some(b), &p), None);
+        let mut t = 0;
+        for delay in &BACKOFF_MS[..4] {
+            t += *delay;
+            assert_eq!(r1.tick(t, false, &p).unwrap().data, b);
+        }
+        // t == 14_000, request_until == 27_000, next_due == 29_000.
+        r1.arm(27_000);
+        assert_eq!(r1.tick(27_000, false, &p), None);
+        assert_eq!(r1.tick(29_000, false, &p).unwrap().data, b);
+
+        // 2) ActiveProbe for A -> manual tap A promotes to active manual ownership -> auto wake B ignored.
+        let mut r2 = BtReconnect::default();
+        r2.ready(0);
+        assert_eq!(r2.trigger_new_peer_probe(0, a, &p), None);
+        assert_eq!(r2.tick(PROBE_INITIAL_DELAY_MS, false, &p).unwrap().data, a);
+        assert_eq!(r2.trigger_manual(2_000, Some(a), &p), None);
+        assert_eq!(r2.trigger(2_100, Some(b), &p), None);
+        assert_eq!(r2.trigger(2_200, Some(a), &p), None);
+        assert_eq!(r2.tick(2_200, false, &p), None);
+        // Next manual retry still dials A (never replaced by B).
+        assert_eq!(r2.tick(2_000 + BACKOFF_MS[1], false, &p).unwrap().data, a);
+
+        // 3) QueuedProbe for A -> manual tap B promotes immediately to queued manual B.
+        let mut r3 = BtReconnect::default();
+        r3.ready(0);
+        assert_eq!(r3.trigger_new_peer_probe(0, a, &p), None);
+        assert_eq!(r3.trigger_manual(500, Some(b), &p), None);
+        assert_eq!(r3.trigger(600, Some(a), &p), None);
+        assert_eq!(r3.tick(600, false, &p).unwrap().data, b);
+
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn rotation_budget_stays_capped_under_repeated_wakes_final_wake_arm_and_churn() {
+        let p = std::env::temp_dir().join(format!(
+            "mhi2q-bt-reconnect-bounded-wakes-{}",
+            std::process::id()
+        ));
+        let a = household_phone(1);
+        let b = household_phone(2);
+        let c = household_phone(3);
+        let two_phones = "last_used=bt:02:00:00:00:00:01\nknown=bt:02:00:00:00:00:02\n";
+        std::fs::write(&p, two_phones).unwrap();
+
+        // 1) Repeated passive 15s wakes for A across 1_200_000ms must stay <= 33 requests and end Idle.
+        let mut r1 = BtReconnect::default();
+        r1.ready(0);
+        let mut reqs = 0usize;
+        let mut last_req_at = 0u64;
+        for now in (0..=1_200_000u64).step_by(100) {
+            if now > 0 && now % 15_000 == 0 {
+                let _ = r1.trigger(now, Some(a), &p);
+            }
+            if let Some(frame) = r1.tick(now, false, &p)
+                && frame.kind == TYPE_CONNECT_REQUEST
+            {
+                reqs += 1;
+                last_req_at = now;
+            }
+        }
+        assert_eq!(reqs, ROTATE_MAX_ATTEMPTS, "repeated 15s wakes exceeded rotation cap");
+        assert!(last_req_at < 600_000, "rotation did not settle Idle after exhausting budget");
+        assert!(matches!(r1.phase, Phase::Idle), "must end Idle after repeated wakes");
+
+        // 2) Same-peer wake during final attempt 33 must NOT cancel or redial.
+        let mut r2 = BtReconnect::default();
+        r2.ready(0);
+        let mut d2 = 0usize;
+        let mut final_at = 0u64;
+        let mut final_peer = [0u8; 6];
+        for now in (0..1_200_000u64).step_by(100) {
+            if let Some(frame) = r2.tick(now, false, &p)
+                && frame.kind == TYPE_CONNECT_REQUEST
+            {
+                d2 += 1;
+                final_at = now;
+                final_peer.copy_from_slice(&frame.data);
+                if d2 == ROTATE_MAX_ATTEMPTS {
+                    break;
+                }
+            }
+        }
+        assert_eq!(d2, ROTATE_MAX_ATTEMPTS);
+        // Same-peer and other-peer wakes during attempt 33 must both leave attempt 33 undisturbed.
+        let other_peer = if final_peer == a { b } else { a };
+        assert_eq!(r2.trigger(final_at + 2_000, Some(final_peer), &p), None);
+        assert_eq!(r2.tick(final_at + 2_000, false, &p), None);
+        assert_eq!(r2.trigger(final_at + 3_000, Some(other_peer), &p), None);
+        assert_eq!(r2.tick(final_at + 3_000, false, &p), None);
+        assert_eq!(r2.tick(final_at + REQUEST_LIFETIME_MS, false, &p), None);
+        assert!(matches!(r2.phase, Phase::Idle));
+
+        // 3) Passive arm() during patrol gap + policy churn must preserve spent attempts <= 33.
+        std::fs::write(
+            &p,
+            "last_used=bt:02:00:00:00:00:01\nknown=bt:02:00:00:00:00:02\nknown=bt:02:00:00:00:00:03\n",
+        )
+        .unwrap();
+        let mut r3 = BtReconnect::default();
+        r3.ready(0);
+        let mut d3 = 0usize;
+        let mut churned = false;
+        for now in (0..=1_200_000u64).step_by(100) {
+            if now == 105_000 {
+                // During patrol gap: arm() must NOT reset attempt counter.
+                r3.arm(now);
+            }
+            if d3 == 15 && !churned {
+                churned = true;
+                // Remove phone 3 mid-rotation: remaining phones stay within the same 33 budget.
+                std::fs::write(&p, two_phones).unwrap();
+            }
+            if let Some(frame) = r3.tick(now, false, &p)
+                && frame.kind == TYPE_CONNECT_REQUEST
+            {
+                d3 += 1;
+                if churned {
+                    assert_ne!(frame.data, c);
+                }
+            }
+        }
+        assert_eq!(d3, ROTATE_MAX_ATTEMPTS, "arm/churn must not exceed ROTATE_MAX_ATTEMPTS");
+        assert!(matches!(r3.phase, Phase::Idle));
+
         let _ = std::fs::remove_file(&p);
     }
 }
