@@ -3962,6 +3962,7 @@ CM_TEXTS_EXTRA = {
 }
 
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())
+CM_WIRED_REMINDER_OUR_TEXTS = set(t for vals in CM_TEXTS_EXTRA.values() for t in vals[-2:])
 SOUND_PROC_HEAD_LABELS = tuple(v[0] for v in SOUND_PROC_TEXTS.values())
 SOUND_PROC_OUR_TEXTS = set(t for vals in SOUND_PROC_TEXTS.values() for t in vals)
 
@@ -4024,6 +4025,12 @@ def _tone_added_foreign(have):
             bad.append(t)
     return bad
 
+def _cm_added_foreign(have):
+    # Slots 96..97 (1596..1597) were added for "Wired Phone Reminder Only";
+    # older Connectivity installs (<=96 slots) never owned them, so any unrecognized
+    # non-empty text there belongs to another mod and must not be overwritten.
+    return [t for t in have[96:] if t and t not in CM_WIRED_REMINDER_OUR_TEXTS]
+
 def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None, trim_max=None):
     m = meta[n][0]
     strs, flags = ldzip.d_unpack(ldzip.inflate(raw[n]) if m == 8 else raw[n])
@@ -4069,7 +4076,7 @@ def patch(zp):
             if gc: gc.collect()
         elif n.startswith(pre_cm) and n.endswith(".data"):
             loc = n[len(pre_cm):-len(".data")]
-            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw)
+            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw, _cm_added_foreign)
             added += a; present += p; taken += t
             if gc: gc.collect()
     if added + present + taken == 0:

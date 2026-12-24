@@ -963,6 +963,99 @@ public final class TransportDevicePolicyTest {
 
         update.invoke(listener, new TerminalModeDevice(usb, "iPhone", cp, false, true, true));
         check(!(Boolean)sound.invoke(handler), "inactive USB left a stale reminder");
+
+        // Forced-interleaving concurrency + EPS + wired-to-wireless handoff + stopService teardown:
+        // Enable the real EPS path (isPopupReminderShowing = false) with a recording IPowerManager.
+        final List<Integer> epsCalls = Collections.synchronizedList(new ArrayList<Integer>());
+        Class<?> pwrIface = Class.forName("de.audi.atip.power.IPowerManager");
+        Object pwrProxy = Proxy.newProxyInstance(pwrIface.getClassLoader(), new Class<?>[] { pwrIface },
+            (p, m, a) -> {
+                if ("setExtendedPowerState".equals(m.getName())) epsCalls.add((Integer)a[0]);
+                return null;
+            });
+        put(handler, "pwrManager", pwrProxy);
+        put(handler, "isPopupReminderShowing", false);
+        CarPlaySettingsUi.selectWiredReminderOnly(1);
+        epsCalls.clear();
+
+        // 1) Wired-to-wireless handoff: wired -> EPS 160, wireless (filter ON) -> EPS 161,
+        //    live toggle OFF -> EPS 160, live toggle ON -> EPS 161.
+        update.invoke(listener, new TerminalModeDevice(usb, "iPhone", cp, true, true, true));
+        check(epsCalls.equals(Arrays.asList(160)), "wired active must request EPS 160: " + epsCalls);
+        update.invoke(listener, wireless);
+        check(epsCalls.equals(Arrays.asList(160, 161)), "wireless handoff with filter ON must drop to EPS 161: " + epsCalls);
+        CarPlaySettingsUi.selectWiredReminderOnly(0);
+        check(epsCalls.equals(Arrays.asList(160, 161, 160)), "live toggle OFF must request EPS 160: " + epsCalls);
+        CarPlaySettingsUi.selectWiredReminderOnly(1);
+        check(epsCalls.equals(Arrays.asList(160, 161, 160, 161)), "live toggle ON must drop to EPS 161: " + epsCalls);
+
+        // 2) Forced interleaving: pause refresh inside updateActiveDeviceState (at diagnostic isActive),
+        //    launch concurrent disconnect on same listener, then release refresh. Because updateActiveDeviceState
+        //    is ACC_SYNCHRONIZED and onWiredReminderPolicyChanged holds synchronized(listener), disconnect MUST
+        //    run strictly AFTER the refresh completes and NEVER be resurrected by stale replay.
+        final java.util.concurrent.CountDownLatch enteredRefresh = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch allowRefreshFinish = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicBoolean armedLatch = new java.util.concurrent.atomic.AtomicBoolean(false);
+        TerminalModeDevice latchedWireless = new TerminalModeDevice(wifi, "iPhone", cp, true, true, true) {
+            public boolean isActive() {
+                if (armedLatch.compareAndSet(true, false)) {
+                    enteredRefresh.countDown();
+                    try { allowRefreshFinish.await(5, java.util.concurrent.TimeUnit.SECONDS); }
+                    catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                }
+                return super.isActive();
+            }
+        };
+        epsCalls.clear();
+        update.invoke(listener, latchedWireless);
+        check(epsCalls.equals(Arrays.asList(161)), "initial latched wireless active -> EPS 161: " + epsCalls);
+        armedLatch.set(true);
+        final Throwable[] threadErr = { null };
+        Thread toggleThread = new Thread(() -> {
+            try { CarPlaySettingsUi.selectWiredReminderOnly(0); }
+            catch (Throwable t) { threadErr[0] = t; }
+        });
+        toggleThread.start();
+        check(enteredRefresh.await(5, java.util.concurrent.TimeUnit.SECONDS), "refresh did not reach diagnostic isActive");
+        final TerminalModeDevice inactiveWireless = new TerminalModeDevice(wifi, "iPhone", cp, false, true, true);
+        final java.util.concurrent.atomic.AtomicBoolean disconnectDone = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Thread discThread = new Thread(() -> {
+            try {
+                update.invoke(listener, inactiveWireless);
+                disconnectDone.set(true);
+            } catch (Throwable t) { threadErr[0] = t; }
+        });
+        discThread.start();
+        Thread.sleep(60);
+        check(!disconnectDone.get(), "concurrent disconnect must wait on listener monitor while refresh is in progress");
+        allowRefreshFinish.countDown();
+        toggleThread.join(5000);
+        discThread.join(5000);
+        check(threadErr[0] == null, "concurrent thread failed: " + threadErr[0]);
+        check(disconnectDone.get(), "disconnect did not complete");
+        check(!((Boolean)get(handler, "isTerminalModeActive")).booleanValue(),
+            "stale refresh resurrected isTerminalModeActive after concurrent disconnect!");
+        check(epsCalls.size() == 3 && epsCalls.get(2).intValue() == 161,
+            "final EPS after concurrent toggle+disconnect must be 161 (disabled), got " + epsCalls);
+
+        // 3) Teardown via WirelessChargingServiceProvider.stopService() invalidates the tracked listener
+        //    so a subsequent policy toggle cannot invoke updateActiveDeviceState on a stopped handler.
+        CarPlaySettingsUi.selectWiredReminderOnly(1);
+        epsCalls.clear();
+        update.invoke(listener, wireless);
+        check(epsCalls.equals(Arrays.asList(161)), "re-seeded active wireless -> EPS 161");
+        Class<?> spCls = Class.forName("de.audi.app.wirelesscharging.core.WirelessChargingServiceProvider");
+        Object sp = U.allocateInstance(spCls);
+        put(sp, "logChannel", LOG);
+        put(sp, "service", listener);
+        Method stopSvc = spCls.getDeclaredMethod("stopService");
+        stopSvc.setAccessible(true);
+        stopSvc.invoke(sp);
+        epsCalls.clear();
+        CarPlaySettingsUi.selectWiredReminderOnly(0);
+        check(epsCalls.isEmpty() && !((Boolean)get(handler, "isTerminalModeActive")).booleanValue(),
+            "toggle after stopService() must NOT replay on a torn-down listener: " + epsCalls);
+        CarPlaySettingsUi.selectWiredReminderOnly(1);
         TransportDevicePolicy.resetReminderHookState();
     }
 

@@ -487,9 +487,23 @@ public final class CarPlaySettingsAvailabilityTest {
         stockMain.add(stockMenu);
         stockRemScreen.add(stockMain, 1);
         stockRemScreen.setViews(new int[]{ 4343, 1000102 }, new HMIView[][]{ { stockPopup }, { stockSignal } });
-        check(CarPlaySettingsUi.attachWiredReminderRow(stockRemScreen, null, 0, 1109910),
+        /* Fail closed when no HMIService is available to verify MODEL_WIRED_REMINDER_ONLY. */
+        Object savedFw = field(UI, "fw").get(null);
+        Object savedLastFw = field(UI, "lastFactoryFw").get(null);
+        put(UI, null, "fw", null);
+        put(UI, null, "lastFactoryFw", null);
+        try {
+            check(!CarPlaySettingsUi.attachWiredReminderRow(stockRemScreen, null, 0, 1109910),
+                "attachWiredReminderRow must fail closed when HMIService is unavailable");
+            check(stockMenu.getChildrenSize() == 2 && stockRemScreen.findViews(CarPlaySettingsUi.MODEL_WIRED_REMINDER_ONLY) == null,
+                "failed attachWiredReminderRow must leave stock reminder screen untouched");
+        } finally {
+            put(UI, null, "fw", savedFw);
+            put(UI, null, "lastFactoryFw", savedLastFw);
+        }
+        check(CarPlaySettingsUi.attachWiredReminderRow(stockRemScreen, framework, 0, 1109910),
             "must attach mirrored wired reminder row to stock reminder screen");
-        check(!CarPlaySettingsUi.attachWiredReminderRow(stockRemScreen, null, 0, 1109910),
+        check(!CarPlaySettingsUi.attachWiredReminderRow(stockRemScreen, framework, 0, 1109910),
             "duplicate attachWiredReminderRow must be ignored");
         HMIView[] mirrored = stockRemScreen.findViews(CarPlaySettingsUi.MODEL_WIRED_REMINDER_ONLY);
         check(mirrored != null && mirrored.length == 1, "mirrored checkbox must register MODEL_WIRED_REMINDER_ONLY");

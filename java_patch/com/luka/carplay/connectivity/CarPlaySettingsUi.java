@@ -2831,12 +2831,11 @@ public final class CarPlaySettingsUi {
         if (f == null) f = lastFactoryFw;
         HMIService hmi = (f != null) ? f.getHMIService() : null;
         if (hmi == null) hmi = AbstractModelBank.getHMIservice();
-        if (hmi != null) {
-            try {
-                if (hmi.getModel(MODEL_WIRED_REMINDER_ONLY) == null) return false;
-            } catch (Throwable t) {
-                return false;
-            }
+        if (hmi == null) return false;
+        try {
+            if (hmi.getModel(MODEL_WIRED_REMINDER_ONLY) == null) return false;
+        } catch (Throwable t) {
+            return false;
         }
 
         /* Stock anchor: W_C_REMINDER_SIGNAL_CHOICE (1000102) exists on both 1100076 and 1000068

@@ -204,6 +204,18 @@ raw[k] = body; meta[k] = (0, ldzip.crc32(body), len(body))
 open(z, "wb").write(ldzip.zip_write(names, meta, raw))
 assert upmix_lang.patch(z) == 1 and strings(z, k)[0][1011] == "Other mod"
 
+# someone else's text in Connectivity slots 1596/1597 after a recognized 96-slot block: never overwritten
+for bad_tail in (["Other mod"], ["", "Other mod"], ["Other A", "Other B"]):
+    names, meta, raw = ldzip.zip_read(once)
+    ck = "resources/HMIConnectivityEvoHigh/strings_ru_RU.data"
+    cs, cfl = ldzip.d_unpack(raw[ck])
+    cs2 = list(cs[:1596]) + bad_tail
+    cfl2 = bytearray(cfl[:1596]) + bytearray([8 if x else 0 for x in bad_tail])
+    body = ldzip.d_pack(cs2, cfl2)
+    raw[ck] = body; meta[ck] = (0, ldzip.crc32(body), len(body))
+    open(z, "wb").write(ldzip.zip_write(names, meta, raw))
+    assert upmix_lang.patch(z) == 1 and strings(z, ck)[0][1596:1596 + len(bad_tail)] == bad_tail
+
 # someone else's text in slot 1000: that locale is skipped, the run reports it
 names, meta, raw = ldzip.zip_read(once)
 k = "resources/HMIToneEvoHigh/strings_xx_XX.data"

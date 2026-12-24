@@ -116,6 +116,8 @@ public final class SoundControlUi {
     public static final int TEXT_CARPLAY_SETTINGS = 1001008;       // tone table slot 1008 in lang_data.zip
     private static final int INTERNAL_ID_CARPLAY = 1009911;
     private static final int INTERNAL_ID_WIRED_REMINDER = 1009912;
+    private static final int TEXT_WIRED_REMINDER_ONLY = 2501596;      // CarPlaySettingsUi.TEXT_WIRED_REMINDER_ONLY
+    private static final int TEXT_WIRED_REMINDER_ONLY_HINT = 2501597; // CarPlaySettingsUi.TEXT_WIRED_REMINDER_ONLY_HINT
     public static final int TEXT_SURROUND_LABEL = 1001006; // tone table slot 1006 in lang_data.zip
     public static final int TEXT_SURROUND_HINT  = 1001007; // tone table slot 1007 in lang_data.zip
     private static final int INTERNAL_ID = 1009910;        // focus-restore key, unique in the menu
@@ -1116,8 +1118,10 @@ public final class SoundControlUi {
         }
 
         public String getText(int id) {
-            if (CarPlaySettingsUi.handlesWiredReminderText(id)) {
-                return CarPlaySettingsUi.resolveWiredReminderText(id);
+            if (id == TEXT_WIRED_REMINDER_ONLY || id == TEXT_WIRED_REMINDER_ONLY_HINT) {
+                try {
+                    return CarPlaySettingsUi.resolveWiredReminderText(id);
+                } catch (Throwable t) { /* fall through to stock */ }
             }
             String s = super.getText(id);
             if (s == null || s.length() == 0) {
@@ -1130,7 +1134,7 @@ public final class SoundControlUi {
         }
 
         public int getTextStatus(int id) {
-            if (CarPlaySettingsUi.handlesWiredReminderText(id)) {
+            if (id == TEXT_WIRED_REMINDER_ONLY || id == TEXT_WIRED_REMINDER_ONLY_HINT) {
                 return 8;
             }
             int st = super.getTextStatus(id);

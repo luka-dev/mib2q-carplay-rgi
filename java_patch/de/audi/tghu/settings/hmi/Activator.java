@@ -22,6 +22,8 @@ import de.audi.tghu.settings.hmi.evohigh.SettingsScreenFactory;
 public class Activator extends AbstractHMIActivator {
     private static final int SCREEN_WLC_REMINDER = 1100076; // sETTINGSWIRELESSCHARGINGMAIN (all 5 trains)
     private static final int INTERNAL_ID_WIRED_REMINDER = 1109910;
+    private static final int TEXT_WIRED_REMINDER_ONLY = 2501596;      // CarPlaySettingsUi.TEXT_WIRED_REMINDER_ONLY
+    private static final int TEXT_WIRED_REMINDER_ONLY_HINT = 2501597; // CarPlaySettingsUi.TEXT_WIRED_REMINDER_ONLY_HINT
 
     private SettingsScreenFactory instance = null;
     private SettingsConditionBank conditionBank;
@@ -67,28 +69,32 @@ public class Activator extends AbstractHMIActivator {
         }
 
         public String getText(int id) {
-            if (CarPlaySettingsUi.handlesWiredReminderText(id)) {
-                return CarPlaySettingsUi.resolveWiredReminderText(id);
+            if (id == TEXT_WIRED_REMINDER_ONLY || id == TEXT_WIRED_REMINDER_ONLY_HINT) {
+                try {
+                    return CarPlaySettingsUi.resolveWiredReminderText(id);
+                } catch (Throwable t) { /* fall through to stock */ }
             }
             return super.getText(id);
         }
 
         public int getTextStatus(int id) {
-            if (CarPlaySettingsUi.handlesWiredReminderText(id)) {
+            if (id == TEXT_WIRED_REMINDER_ONLY || id == TEXT_WIRED_REMINDER_ONLY_HINT) {
                 return 8;
             }
             return super.getTextStatus(id);
         }
 
         public String getAltText(int id) {
-            if (CarPlaySettingsUi.handlesWiredReminderText(id)) {
-                return CarPlaySettingsUi.resolveWiredReminderText(id);
+            if (id == TEXT_WIRED_REMINDER_ONLY || id == TEXT_WIRED_REMINDER_ONLY_HINT) {
+                try {
+                    return CarPlaySettingsUi.resolveWiredReminderText(id);
+                } catch (Throwable t) { /* fall through to stock */ }
             }
             return super.getAltText(id);
         }
 
         public int getAltTextStatus(int id) {
-            if (CarPlaySettingsUi.handlesWiredReminderText(id)) {
+            if (id == TEXT_WIRED_REMINDER_ONLY || id == TEXT_WIRED_REMINDER_ONLY_HINT) {
                 return 8;
             }
             return super.getAltTextStatus(id);

@@ -443,11 +443,27 @@ public final class TransportDevicePolicy {
         return !(token instanceof TMDeviceID) || !isWirelessAddress(((TMDeviceID)token).address);
     }
 
+    /** Clears tracked reminder listener state on WirelessChargingServiceProvider.stopService()
+     *  (ReminderPopupHandler.deinit), serialized on the listener monitor (lock order: listener -> REMINDER_LOCK). */
+    public static void onReminderServiceStopped(Object service) {
+        if (!(service instanceof DefaultTerminalModeUpdateListener)) return;
+        synchronized (service) {
+            synchronized (REMINDER_LOCK) {
+                if (lastReminderListener != null && lastReminderListener.get() == service) {
+                    lastReminderListener = null;
+                    lastReminderDevice = null;
+                }
+            }
+        }
+    }
+
     /** Re-evaluates the live stock ReminderPopupHandler when the wired-only preference changes
-     *  or finishes loading at boot so isTerminalModeActive and extended power stay accurate. */
+     *  or finishes loading at boot so isTerminalModeActive and extended power stay accurate.
+     *  Serialized on the listener monitor (matching ACC_SYNCHRONIZED on updateActiveDeviceState,
+     *  lock order: listener -> REMINDER_LOCK) so a concurrent disconnect, listener replacement,
+     *  or deinit can never be undone by a stale replay. */
     public static void onWiredReminderPolicyChanged() {
         DefaultTerminalModeUpdateListener listener = null;
-        TerminalModeDevice device = null;
         synchronized (REMINDER_LOCK) {
             if (lastReminderListener != null) {
                 Object ref = lastReminderListener.get();
@@ -458,15 +474,24 @@ public final class TransportDevicePolicy {
                     lastReminderDevice = null;
                 }
             }
-            if (listener != null && lastReminderDevice != null && lastReminderDevice.isActive()) {
-                device = lastReminderDevice;
-            }
         }
-        if (listener != null && device != null) {
-            try {
-                listener.updateActiveDeviceState(device);
-            } catch (Throwable t) {
-                Log.w(TAG, "live phone reminder policy refresh failed: " + t);
+        if (listener == null) return;
+        synchronized (listener) {
+            TerminalModeDevice device = null;
+            synchronized (REMINDER_LOCK) {
+                if (lastReminderListener != null
+                        && lastReminderListener.get() == listener
+                        && lastReminderDevice != null
+                        && lastReminderDevice.isActive()) {
+                    device = lastReminderDevice;
+                }
+            }
+            if (device != null) {
+                try {
+                    listener.updateActiveDeviceState(device);
+                } catch (Throwable t) {
+                    Log.w(TAG, "live phone reminder policy refresh failed: " + t);
+                }
             }
         }
     }
