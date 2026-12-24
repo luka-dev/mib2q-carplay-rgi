@@ -1068,6 +1068,18 @@ public final class TransportDevicePolicyTest {
         update.invoke(listener, wireless);
         check(epsCalls.isEmpty() && !((Boolean)get(handler, "isTerminalModeActive")).booleanValue(),
             "late callback after stopService() with filter OFF must not write state or request EPS 160: " + epsCalls);
+        // Stopping many additional listeners must never evict the original still-referenced stopped listener.
+        List<Object> extraListeners = new ArrayList<Object>();
+        for (int i = 0; i < 16; i++) {
+            Object extraListener = U.allocateInstance(listenerClass);
+            put(extraListener, "this$0", handler);
+            extraListeners.add(extraListener);
+            put(sp, "service", extraListener);
+            stopSvc.invoke(sp);
+        }
+        update.invoke(listener, wireless);
+        check(epsCalls.isEmpty() && !((Boolean)get(handler, "isTerminalModeActive")).booleanValue(),
+            "original stopped listener must never be evicted after >8 other stops: " + epsCalls);
         CarPlaySettingsUi.selectWiredReminderOnly(1);
         TransportDevicePolicy.resetReminderHookState();
     }

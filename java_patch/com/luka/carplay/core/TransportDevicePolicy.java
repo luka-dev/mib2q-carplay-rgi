@@ -9,6 +9,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.Hashtable;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.device.TMDevice;
@@ -410,28 +411,26 @@ public final class TransportDevicePolicy {
     private static final Object REMINDER_LOCK = new Object();
     private static WeakReference lastReminderListener;
     private static TerminalModeDevice lastReminderDevice;
-    private static final WeakReference[] stoppedReminderListeners = new WeakReference[8];
-    private static int stoppedReminderCursor = 0;
+    private static final ArrayList stoppedReminderListeners = new ArrayList();
 
     private static boolean isStoppedReminderListenerLocked(Object listener) {
         if (listener == null) return false;
-        for (int i = 0; i < stoppedReminderListeners.length; i++) {
-            WeakReference ref = stoppedReminderListeners[i];
-            if (ref == null) continue;
-            Object obj = ref.get();
+        boolean found = false;
+        for (int i = stoppedReminderListeners.size() - 1; i >= 0; i--) {
+            WeakReference ref = (WeakReference) stoppedReminderListeners.get(i);
+            Object obj = ref != null ? ref.get() : null;
             if (obj == null) {
-                stoppedReminderListeners[i] = null;
+                stoppedReminderListeners.remove(i);
             } else if (obj == listener) {
-                return true;
+                found = true;
             }
         }
-        return false;
+        return found;
     }
 
     private static void markStoppedReminderListenerLocked(Object listener) {
         if (listener == null || isStoppedReminderListenerLocked(listener)) return;
-        stoppedReminderListeners[stoppedReminderCursor] = new WeakReference(listener);
-        stoppedReminderCursor = (stoppedReminderCursor + 1) % stoppedReminderListeners.length;
+        stoppedReminderListeners.add(new WeakReference(listener));
     }
 
     /** Clears tracked reminder listener state (tests only). */
@@ -439,10 +438,7 @@ public final class TransportDevicePolicy {
         synchronized (REMINDER_LOCK) {
             lastReminderListener = null;
             lastReminderDevice = null;
-            for (int i = 0; i < stoppedReminderListeners.length; i++) {
-                stoppedReminderListeners[i] = null;
-            }
-            stoppedReminderCursor = 0;
+            stoppedReminderListeners.clear();
         }
     }
 
