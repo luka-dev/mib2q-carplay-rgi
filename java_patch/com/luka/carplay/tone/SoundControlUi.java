@@ -109,11 +109,13 @@ public final class SoundControlUi {
 
     private static final int SCREEN_SOUND_MAIN = 1000005;
     private static final int SCREEN_SOUND_EFFECTS = 1000006;
+    private static final int SCREEN_WC_MAIN = 1000068;
     private static final int MODEL_SOUND_FIRST_ROW = 1000018;      // first row of Sound: finds its menu
     private static final int EVENT_SOUND_EFFECTS = 1000012;        // stock submenu row: fonts and arrow
     public static final int EVENT_CARPLAY_SETTINGS = 2500228;      // SMEventConnectivity.RD_CM_OPT_ABOUT_CAR_PLAY
     public static final int TEXT_CARPLAY_SETTINGS = 1001008;       // tone table slot 1008 in lang_data.zip
     private static final int INTERNAL_ID_CARPLAY = 1009911;
+    private static final int INTERNAL_ID_WIRED_REMINDER = 1009912;
     public static final int TEXT_SURROUND_LABEL = 1001006; // tone table slot 1006 in lang_data.zip
     public static final int TEXT_SURROUND_HINT  = 1001007; // tone table slot 1007 in lang_data.zip
     private static final int INTERNAL_ID = 1009910;        // focus-restore key, unique in the menu
@@ -1098,6 +1100,10 @@ public final class SoundControlUi {
                 try { addSurroundRow(s, terminal); } catch (Throwable t) { /* stock screen unchanged on error */ }
             } else if (id == SCREEN_SOUND_MAIN) {
                 try { addCarPlaySettingsRow(s); } catch (Throwable t) { /* stock screen unchanged on error */ }
+            } else if (id == SCREEN_WC_MAIN) {
+                try {
+                    CarPlaySettingsUi.attachWiredReminderRow(s, this.getFramework(), terminal, INTERNAL_ID_WIRED_REMINDER);
+                } catch (Throwable t) { /* stock screen unchanged on error */ }
             }
             return s;
         }
@@ -1110,6 +1116,9 @@ public final class SoundControlUi {
         }
 
         public String getText(int id) {
+            if (CarPlaySettingsUi.handlesWiredReminderText(id)) {
+                return CarPlaySettingsUi.resolveWiredReminderText(id);
+            }
             String s = super.getText(id);
             if (s == null || s.length() == 0) {
                 if (SoundProcessingMenu.handlesText(id)) return SoundProcessingMenu.getText(id);
@@ -1121,6 +1130,9 @@ public final class SoundControlUi {
         }
 
         public int getTextStatus(int id) {
+            if (CarPlaySettingsUi.handlesWiredReminderText(id)) {
+                return 8;
+            }
             int st = super.getTextStatus(id);
             if (st == 0 && (SoundProcessingMenu.handlesText(id)
                     || id == TEXT_SURROUND_LABEL || id == TEXT_SURROUND_HINT || id == TEXT_CARPLAY_SETTINGS)) {

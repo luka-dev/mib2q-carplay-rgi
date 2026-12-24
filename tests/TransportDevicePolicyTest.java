@@ -890,12 +890,26 @@ public final class TransportDevicePolicyTest {
         check(connCodes.equals(Arrays.asList(5, 6)),
               "STARTED in Connecting must replay CONNECTED(5) before STARTED(6): " + connCodes);
     }
-    // Exercise the real listener and both stock reminder predicates without starting MMI services.
+    // Exercise the real listener, both stock reminder predicates (with WLC popup on/off),
+    // live toggle re-evaluation, and inactive disconnect clearing without starting MMI services.
     static void phoneReminder() throws Exception {
+        TransportDevicePolicy.resetReminderHookState();
+        CarPlaySettingsUi.selectWiredReminderOnly(CarPlaySettingsUi.WIRED_REMINDER_ONLY_DEFAULT);
+        check(CarPlaySettingsUi.isWiredReminderOnly(), "wired reminder filter must default to ON");
+
+        // Explicitly seed transport records so this test does not depend on earlier test state.
+        TransportDevicePolicy.presentation(new Device(101, "iPhone", 2, "usb-rem", 1));
+        TransportDevicePolicy.presentation(new Device(102, "iPhone", 2, "wifi-rem", 2));
+
         Class<?> handlerClass = Class.forName("de.audi.app.wirelesscharging.core.ReminderPopupHandler");
         Object handler = U.allocateInstance(handlerClass);
         put(handler, "log", LOG);
-        // Skip the listener's separate extended-power update, which needs live MMI services.
+        final boolean[] wlcPopupEnabled = { true };
+        Class<?> wlcAppIface = Class.forName("de.audi.app.wirelesscharging.core.IWirelessChargingApplication");
+        Object wlcApp = Proxy.newProxyInstance(wlcAppIface.getClassLoader(), new Class<?>[] { wlcAppIface },
+            (p, m, a) -> "isWLCInfoPopupEnabled".equals(m.getName()) ? Boolean.valueOf(wlcPopupEnabled[0]) : null);
+        put(handler, "wlcApp", wlcApp);
+        // Skip the listener's separate extended-power update, which needs live PowerManager services.
         put(handler, "isPopupReminderShowing", true);
         Class<?> listenerClass = Class.forName(handlerClass.getName() + "$ReminderTMUpdateListener");
         Object listener = U.allocateInstance(listenerClass);
@@ -908,26 +922,48 @@ public final class TransportDevicePolicyTest {
         popup.setAccessible(true);
 
         int cp = TerminalModeDevice.CONN_METHOD_CARPLAY;
-        Object usb = phone("usb-hash").getUniqueID();
-        Object wifi = phone("wireless-hash").getUniqueID();
+        Object usb = phone("usb-rem").getUniqueID();
+        Object wifi = phone("wifi-rem").getUniqueID();
         TerminalModeDevice wireless = new TerminalModeDevice(wifi, "iPhone", cp, true, true, true);
         update.invoke(listener, new TerminalModeDevice(usb, "iPhone", cp, true, true, true));
-        check((Boolean)sound.invoke(handler), "USB reminder lost");
+        check((Boolean)sound.invoke(handler) && (Boolean)popup.invoke(handler), "USB sound+popup reminder lost");
+        wlcPopupEnabled[0] = false;
+        check((Boolean)sound.invoke(handler) && !(Boolean)popup.invoke(handler), "popup must honor stock WLC popup flag");
+        wlcPopupEnabled[0] = true;
+
         update.invoke(listener, wireless);
-        check(!(Boolean)sound.invoke(handler) && !(Boolean)popup.invoke(handler), "wireless alone triggered reminder");
+        check(!(Boolean)sound.invoke(handler) && !(Boolean)popup.invoke(handler), "wireless alone triggered reminder while filter ON");
         check(wireless.isActive(), "wireless session changed outside the reminder");
+
+        // Live toggle OFF while wireless CarPlay is already active must restore stock reminder immediately.
+        CarPlaySettingsUi.selectWiredReminderOnly(0);
+        check((Boolean)sound.invoke(handler) && (Boolean)popup.invoke(handler), "disabling wired-only filter must apply live");
+        // Live toggle back ON suppresses wireless again immediately.
+        CarPlaySettingsUi.selectWiredReminderOnly(1);
+        check(!(Boolean)sound.invoke(handler) && !(Boolean)popup.invoke(handler), "re-enabling wired-only filter must apply live");
+
+        // Independent sources (Phone Box, USB+BT, Android Auto, unknown token) keep stock behavior.
         put(handler, "chargingInfo", 4);
-        check((Boolean)sound.invoke(handler), "phone box reminder lost");
+        check((Boolean)sound.invoke(handler) && (Boolean)popup.invoke(handler), "phone box reminder lost");
         put(handler, "chargingInfo", 0);
         put(handler, "isDeviceConnectedViaUsbAndBT", true);
-        check((Boolean)sound.invoke(handler), "independent USB+BT reminder lost");
+        check((Boolean)sound.invoke(handler) && (Boolean)popup.invoke(handler), "independent USB+BT reminder lost");
         put(handler, "isDeviceConnectedViaUsbAndBT", false);
         update.invoke(listener, new TerminalModeDevice(wifi, "phone", TerminalModeDevice.CONN_METHOD_ANDROIDAUTO, true, true, true));
         check((Boolean)sound.invoke(handler), "non-CarPlay reminder lost");
         update.invoke(listener, new TerminalModeDevice(new Object(), "iPhone", cp, true, true, true));
         check((Boolean)sound.invoke(handler), "unknown transport must keep the stock reminder");
+
+        // Inactive/disconnect clears tracked device so a later toggle OFF never replays a stale session.
+        update.invoke(listener, new TerminalModeDevice(wifi, "iPhone", cp, false, true, true));
+        check(!(Boolean)sound.invoke(handler), "inactive wireless left a stale reminder");
+        CarPlaySettingsUi.selectWiredReminderOnly(0);
+        check(!(Boolean)sound.invoke(handler), "toggle after disconnect must not replay stale wireless session");
+        CarPlaySettingsUi.selectWiredReminderOnly(1);
+
         update.invoke(listener, new TerminalModeDevice(usb, "iPhone", cp, false, true, true));
         check(!(Boolean)sound.invoke(handler), "inactive USB left a stale reminder");
+        TransportDevicePolicy.resetReminderHookState();
     }
 
     public static void main(String[] args) throws Exception {

@@ -8,10 +8,12 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
+import java.lang.ref.WeakReference;
 import java.util.Hashtable;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.device.TMDevice;
 import de.audi.app.terminalmode.device.TMDeviceID;
+import de.audi.atip.interapp.terminalmode.DefaultTerminalModeUpdateListener;
 import de.audi.atip.interapp.terminalmode.TerminalModeDevice;
 import de.audi.app.terminalmode.device.TMDeviceControl;
 import de.audi.app.terminalmode.dsi.carplay.CarplayDSILifecycleController;
@@ -405,13 +407,68 @@ public final class TransportDevicePolicy {
         return addr != null && isWirelessAddress(addr);
     }
 
+    private static final Object REMINDER_LOCK = new Object();
+    private static WeakReference lastReminderListener;
+    private static TerminalModeDevice lastReminderDevice;
+
+    /** Clears tracked reminder listener state (tests only). */
+    public static void resetReminderHookState() {
+        synchronized (REMINDER_LOCK) {
+            lastReminderListener = null;
+            lastReminderDevice = null;
+        }
+    }
+
     /** Only the reminder listener treats projection as evidence of a phone left behind.
      * The independent phone-box and USB/Bluetooth checks remain in the stock handler. */
     public static boolean activeForPhoneReminder(TerminalModeDevice device) {
-        if (!device.isActive()) return false;
+        return activeForPhoneReminder(device, null);
+    }
+
+    /** Hook entry point for ReminderPopupHandler$ReminderTMUpdateListener. Records the live
+     *  listener and active device (weakly, cleared on inactive) so toggling the "Wired CarPlay
+     *  Reminder Only" setting takes effect immediately for an already-connected wireless session. */
+    public static boolean activeForPhoneReminder(TerminalModeDevice device,
+                                                 DefaultTerminalModeUpdateListener listener) {
+        if (listener != null) {
+            synchronized (REMINDER_LOCK) {
+                lastReminderListener = new WeakReference(listener);
+                lastReminderDevice = (device != null && device.isActive()) ? device : null;
+            }
+        }
+        if (device == null || !device.isActive()) return false;
+        if (!CarPlaySettingsUi.isWiredReminderOnly()) return true;
         if (device.getConnectionMethod() != TerminalModeDevice.CONN_METHOD_CARPLAY) return true;
         Object token = device.getToken();
         return !(token instanceof TMDeviceID) || !isWirelessAddress(((TMDeviceID)token).address);
+    }
+
+    /** Re-evaluates the live stock ReminderPopupHandler when the wired-only preference changes
+     *  or finishes loading at boot so isTerminalModeActive and extended power stay accurate. */
+    public static void onWiredReminderPolicyChanged() {
+        DefaultTerminalModeUpdateListener listener = null;
+        TerminalModeDevice device = null;
+        synchronized (REMINDER_LOCK) {
+            if (lastReminderListener != null) {
+                Object ref = lastReminderListener.get();
+                if (ref instanceof DefaultTerminalModeUpdateListener) {
+                    listener = (DefaultTerminalModeUpdateListener) ref;
+                } else {
+                    lastReminderListener = null;
+                    lastReminderDevice = null;
+                }
+            }
+            if (listener != null && lastReminderDevice != null && lastReminderDevice.isActive()) {
+                device = lastReminderDevice;
+            }
+        }
+        if (listener != null && device != null) {
+            try {
+                listener.updateActiveDeviceState(device);
+            } catch (Throwable t) {
+                Log.w(TAG, "live phone reminder policy refresh failed: " + t);
+            }
+        }
     }
 
     /** Used by CoMaDeviceSmartphone.getProperties():

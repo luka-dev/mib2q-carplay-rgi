@@ -24,6 +24,7 @@ import com.luka.carplay.applinks.CarPlayPresetHandler;
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.core.AltScreenModule;
 import com.luka.carplay.core.CarPlayApp;
+import com.luka.carplay.core.TransportDevicePolicy;
 import com.luka.carplay.framework.Log;
 import com.luka.carplay.input.ConsoleKeyCarPlay;
 import com.luka.carplay.input.CursorPad;
@@ -116,6 +117,8 @@ public final class CarPlaySettingsUi {
     private static final int KEY_DEST_SHARING     = 1035;
     private static final int KEY_ALT_MAP_VIEW     = 1043;
     private static final int KEY_ALT_SCALE        = 1044;
+    /* 1045..1046 belong to SoundProcessingProfiles (CP51_CM / CP512_CM). */
+    private static final int KEY_WIRED_REMINDER_ONLY = 1047;
 
     /* Return-to-Sound navigation when CarPlay settings was opened from Sound (HMIToneEvoHigh). */
     private static final int EVENT_HK_RETURN = 1741; // SMEventSystem.HK_RETURN (verified US MU1316 + CN MU1003)
@@ -190,9 +193,10 @@ public final class CarPlaySettingsUi {
     public static final int DEST_SHARING_STAY_CARPLAY = 1;
     public static final int DEST_SHARING_DEFAULT = DEST_SHARING_AUDI_NAV;
 
-    public static final int WIRELESS_CARPLAY_DEFAULT = 1;
-    public static final int USB_CARPLAY_DEFAULT      = 1;
-    public static final int WIFI_INTERNET_DEFAULT    = 0;
+    public static final int WIRELESS_CARPLAY_DEFAULT    = 1;
+    public static final int USB_CARPLAY_DEFAULT         = 1;
+    public static final int WIFI_INTERNET_DEFAULT       = 0;
+    public static final int WIRED_REMINDER_ONLY_DEFAULT = 1;
 
     /* Hold a mapped key for its car function: 0 = off (the action fires on the press), 1 = on. */
     public static final int KEY_HOLD_DEFAULT = 1;
@@ -234,8 +238,9 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_KEY_HOLD         = 2500522;     // module 25, index 522
     public static final int MODEL_RGI_FAR_TIMING   = 2500523;     // module 25, index 523
     public static final int MODEL_DEST_SHARING     = 2500524;     // module 25, index 524
-    public static final int MODEL_ALT_MAP_VIEW     = 2500525;     // module 25, index 525
-    public static final int MODEL_ALT_SCALE        = 2500526;     // module 25, index 526
+    public static final int MODEL_ALT_MAP_VIEW        = 2500525;     // module 25, index 525
+    public static final int MODEL_ALT_SCALE           = 2500526;     // module 25, index 526
+    public static final int MODEL_WIRED_REMINDER_ONLY = 2500527;     // module 25, index 527
 
     private static final int INDEX_SPATIAL          = MODEL_SPATIAL % 100000;
     private static final int INDEX_UPMIX            = MODEL_UPMIX % 100000;
@@ -253,8 +258,9 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_KEY_HOLD         = MODEL_KEY_HOLD % 100000;
     private static final int INDEX_RGI_FAR_TIMING   = MODEL_RGI_FAR_TIMING % 100000;
     private static final int INDEX_DEST_SHARING     = MODEL_DEST_SHARING % 100000;
-    private static final int INDEX_ALT_MAP_VIEW     = MODEL_ALT_MAP_VIEW % 100000;
-    private static final int INDEX_ALT_SCALE        = MODEL_ALT_SCALE % 100000;
+    private static final int INDEX_ALT_MAP_VIEW        = MODEL_ALT_MAP_VIEW % 100000;
+    private static final int INDEX_ALT_SCALE           = MODEL_ALT_SCALE % 100000;
+    private static final int INDEX_WIRED_REMINDER_ONLY = MODEL_WIRED_REMINDER_ONLY % 100000;
 
     /* Stock ConnectivityModelBank WLAN switches (identical across US/EU/CN jars).
      * Not added to EXTRA_MODELS — already registered in ConnectivityModelBank.modelIDs. */
@@ -290,8 +296,9 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_RGI_FAR_TIMING   = 2509947;
     private static final int INTERNAL_ID_FAV_BUTTONS      = 2509948;
     private static final int INTERNAL_ID_DEST_SHARING     = 2509949;
-    private static final int INTERNAL_ID_ALT_MAP_VIEW     = 2509950;
-    private static final int INTERNAL_ID_ALT_SCALE        = 2509951;
+    private static final int INTERNAL_ID_ALT_MAP_VIEW        = 2509950;
+    private static final int INTERNAL_ID_ALT_SCALE           = 2509951;
+    private static final int INTERNAL_ID_WIRED_REMINDER_ONLY = 2509952;
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
@@ -396,7 +403,9 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_ALT_SCALE_BALANCED           = 2501593;
     public static final int TEXT_ALT_SCALE_COMPACT            = 2501594;
     public static final int TEXT_ALT_SCALE_HINT               = 2501595;
-    private static final int TEXT_LAST                        = TEXT_ALT_SCALE_HINT;
+    public static final int TEXT_WIRED_REMINDER_ONLY          = 2501596;
+    public static final int TEXT_WIRED_REMINDER_ONLY_HINT     = 2501597;
+    private static final int TEXT_LAST                        = TEXT_WIRED_REMINDER_ONLY_HINT;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -501,7 +510,9 @@ public final class CarPlaySettingsUi {
         "Standard (1440x542)",
         "Medium (1792x672)",
         "Compact (1920x720)",
-        "Show more of the map in the cluster (next reconnect)"
+        "Show more of the map in the cluster (next reconnect)",
+        "Wired Phone Reminder Only",
+        "Skip reminder for wireless CarPlay (USB & Phone Box stay on)"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -509,6 +520,7 @@ public final class CarPlaySettingsUi {
 
     private static volatile IFrameworkAccess fw;
     private static volatile IFrameworkAccess lastFactoryFw;
+    private static volatile Factory lastFactory;
     private static volatile boolean wirelessCarPlayLoaded = false;
     private static volatile int amplifier = -1;
     private static volatile ChoiceModel spatialModel;
@@ -526,6 +538,7 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel usbCarPlayModel;
     private static volatile ChoiceModel touchpadModeModel;
     private static volatile ChoiceModel wifiInternetModel;
+    private static volatile ChoiceModel wiredReminderOnlyModel;
     private static volatile ChoiceModel cursorSpeedModel;
     private static final ChoiceModel[] keyActionModels = new ChoiceModel[ConsoleKeyCarPlay.KEY_COUNT];
     private static volatile ChoiceModel keyHoldModel;
@@ -556,26 +569,28 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingWirelessCarPlay = WIRELESS_CARPLAY_DEFAULT;
     private static volatile int pendingUsbCarPlay      = USB_CARPLAY_DEFAULT;
     private static volatile int pendingTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
-    private static volatile int pendingWifiInternet    = WIFI_INTERNET_DEFAULT;
-    private static volatile int pendingCursorSpeed     = CURSOR_SPEED_DEFAULT;
-    private static volatile int pendingKeyHold         = KEY_HOLD_DEFAULT;
+    private static volatile int pendingWifiInternet       = WIFI_INTERNET_DEFAULT;
+    private static volatile int pendingWiredReminderOnly  = WIRED_REMINDER_ONLY_DEFAULT;
+    private static volatile int pendingCursorSpeed        = CURSOR_SPEED_DEFAULT;
+    private static volatile int pendingKeyHold            = KEY_HOLD_DEFAULT;
 
-    private static volatile int currentSpatial         = SPATIAL_DEFAULT;
-    private static volatile int currentLevel           = LEVEL_INTENSE;
-    private static volatile int currentAltScreen       = ALTSCREEN_DEFAULT;
-    private static volatile int currentAltUrl          = ALT_URL_DEFAULT;
-    private static volatile int currentAltLayout       = ALT_LAYOUT_DEFAULT;
-    private static volatile int currentAltMapView      = ALT_MAP_VIEW_DEFAULT;
-    private static volatile int currentAltScale        = ALT_SCALE_DEFAULT;
-    private static volatile int currentRgiEnabled      = RGI_ENABLED_DEFAULT;
-    private static volatile int currentRgiFar          = RGI_FAR_DEFAULT;
-    private static volatile int currentRgiFarTiming    = RGI_FAR_TIMING_DEFAULT;
-    private static volatile int currentDestSharing     = DEST_SHARING_DEFAULT;
-    private static volatile int currentWirelessCarPlay = WIRELESS_CARPLAY_DEFAULT;
-    private static volatile int currentUsbCarPlay      = USB_CARPLAY_DEFAULT;
-    private static volatile int currentTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
-    private static volatile int currentWifiInternet    = WIFI_INTERNET_DEFAULT;
-    private static volatile int currentCursorSpeed     = CURSOR_SPEED_DEFAULT;
+    private static volatile int currentSpatial            = SPATIAL_DEFAULT;
+    private static volatile int currentLevel              = LEVEL_INTENSE;
+    private static volatile int currentAltScreen          = ALTSCREEN_DEFAULT;
+    private static volatile int currentAltUrl             = ALT_URL_DEFAULT;
+    private static volatile int currentAltLayout          = ALT_LAYOUT_DEFAULT;
+    private static volatile int currentAltMapView         = ALT_MAP_VIEW_DEFAULT;
+    private static volatile int currentAltScale           = ALT_SCALE_DEFAULT;
+    private static volatile int currentRgiEnabled         = RGI_ENABLED_DEFAULT;
+    private static volatile int currentRgiFar             = RGI_FAR_DEFAULT;
+    private static volatile int currentRgiFarTiming       = RGI_FAR_TIMING_DEFAULT;
+    private static volatile int currentDestSharing        = DEST_SHARING_DEFAULT;
+    private static volatile int currentWirelessCarPlay    = WIRELESS_CARPLAY_DEFAULT;
+    private static volatile int currentUsbCarPlay         = USB_CARPLAY_DEFAULT;
+    private static volatile int currentTouchpadMode       = TOUCHPAD_MODE_DEFAULT;
+    private static volatile int currentWifiInternet       = WIFI_INTERNET_DEFAULT;
+    private static volatile int currentWiredReminderOnly  = WIRED_REMINDER_ONLY_DEFAULT;
+    private static volatile int currentCursorSpeed        = CURSOR_SPEED_DEFAULT;
     private static volatile int currentKeyHold         = KEY_HOLD_DEFAULT;
     /* Replaced as a whole on every change, so readers never see a half-written set. */
     private static volatile int[] currentKeyActions    = defaultKeyActions(true, false);
@@ -730,6 +745,10 @@ public final class CarPlaySettingsUi {
         } finally {
             try { if (in != null) in.close(); } catch (Throwable t) { /* nothing to do */ }
         }
+    }
+
+    public static boolean isWiredReminderOnly() {
+        return currentWiredReminderOnly != 0;
     }
 
     public static boolean isAltScreenEnabled() {
@@ -898,6 +917,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_CONSOLE_KEYS);
                 FlushValuesDict.register(NAMESPACE, KEY_TOUCHPAD_MODE);
                 FlushValuesDict.register(NAMESPACE, KEY_WIFI_INTERNET);
+                FlushValuesDict.register(NAMESPACE, KEY_WIRED_REMINDER_ONLY);
                 FlushValuesDict.register(NAMESPACE, KEY_CURSOR_SPEED);
                 FlushValuesDict.register(NAMESPACE, KEY_RADIO_KEY);
                 for (int k = 0; k < ConsoleKeyCarPlay.KEY_COUNT; k++) {
@@ -935,6 +955,7 @@ public final class CarPlaySettingsUi {
             currentUsbCarPlay = readBounded(KEY_USB_CARPLAY, USB_CARPLAY_DEFAULT, 0, 1);
             currentTouchpadMode = readBounded(KEY_TOUCHPAD_MODE, TOUCHPAD_MODE_DEFAULT, 0, 1);
             currentWifiInternet = readBounded(KEY_WIFI_INTERNET, WIFI_INTERNET_DEFAULT, 0, 1);
+            currentWiredReminderOnly = readBounded(KEY_WIRED_REMINDER_ONLY, WIRED_REMINDER_ONLY_DEFAULT, 0, 1);
             currentCursorSpeed = readBounded(KEY_CURSOR_SPEED, CURSOR_SPEED_DEFAULT,
                 CURSOR_SPEED_VERY_SLOW, CURSOR_SPEED_FAST);
             int[] keyActions = defaultKeyActions(readBounded(KEY_CONSOLE_KEYS, 1, 0, 1) != 0,
@@ -964,6 +985,8 @@ public final class CarPlaySettingsUi {
             showUsbCarPlay(currentUsbCarPlay);
             showTouchpadMode(currentTouchpadMode);
             showWifiInternet(currentWifiInternet);
+            showWiredReminderOnly(currentWiredReminderOnly);
+            TransportDevicePolicy.onWiredReminderPolicyChanged();
             showCursorSpeed(currentCursorSpeed);
             for (int k = 0; k < keyActions.length; k++) showKeyAction(k, keyActions[k]);
             showKeyHold(currentKeyHold);
@@ -1145,6 +1168,16 @@ public final class CarPlaySettingsUi {
         storeKey(KEY_WIFI_INTERNET, v);
         publishDaemonSettings();
         Log.i(TAG, "selected wifi_internet " + v);
+    }
+
+    /** The user toggled "Wired CarPlay Reminder Only" (0=stock wireless reminder, 1=wired only). */
+    public static void selectWiredReminderOnly(int enable) {
+        int v = enable != 0 ? 1 : 0;
+        currentWiredReminderOnly = v;
+        storeKey(KEY_WIRED_REMINDER_ONLY, v);
+        showWiredReminderOnly(v);
+        TransportDevicePolicy.onWiredReminderPolicyChanged();
+        Log.i(TAG, "selected wired_reminder_only " + v);
     }
 
     /** The user picked the Touchpad Mode (0=Cursor, 1=D-pad).  Applies to the running session. */
@@ -1531,6 +1564,15 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
+    public static void showWiredReminderOnly(int enable) {
+        try {
+            int v = enable != 0 ? 1 : 0;
+            pendingWiredReminderOnly = v;
+            ChoiceModel m = wiredReminderOnlyModel;
+            if (m != null) m.setValue(v);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
     public static void showCursorSpeed(int speed) {
         try {
             int v = (speed >= CURSOR_SPEED_VERY_SLOW && speed <= CURSOR_SPEED_FAST) ? speed : CURSOR_SPEED_DEFAULT;
@@ -1546,14 +1588,14 @@ public final class CarPlaySettingsUi {
             MODEL_ALT_LAYOUT, MODEL_ALT_MAP_VIEW, MODEL_ALT_SCALE, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_RGI_FAR_TIMING,
             MODEL_DEST_SHARING,
             MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY,
-            MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET, MODEL_CURSOR_SPEED,
+            MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET, MODEL_WIRED_REMINDER_ONLY, MODEL_CURSOR_SPEED,
             MODEL_KEY_ACTION_BASE, MODEL_KEY_ACTION_BASE + 1, MODEL_KEY_ACTION_BASE + 2,
             MODEL_KEY_ACTION_BASE + 3, MODEL_KEY_ACTION_BASE + 4, MODEL_KEY_ACTION_BASE + 5,
             MODEL_KEY_HOLD
         };
 
         Bank() {
-            int need = INDEX_ALT_SCALE + 1;
+            int need = INDEX_WIRED_REMINDER_ONLY + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1827,6 +1869,23 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingWifiInternet);
                 this.models[i] = m;
                 wifiInternetModel = m;
+                return;
+            }
+            if (i == INDEX_WIRED_REMINDER_ONLY) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_WIRED_REMINDER_ONLY);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = value != 0 ? 1 : 0;
+                            m.setValue(v);
+                            selectWiredReminderOnly(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(pendingWiredReminderOnly);
+                this.models[i] = m;
+                wiredReminderOnlyModel = m;
                 return;
             }
             if (i == INDEX_CURSOR_SPEED) {
@@ -2120,6 +2179,7 @@ public final class CarPlaySettingsUi {
 
         Factory(IFrameworkAccess fw) {
             super(fw);
+            lastFactory = this;
             if (fw != null) lastFactoryFw = fw;
         }
 
@@ -2581,6 +2641,11 @@ public final class CarPlaySettingsUi {
             registerScreenView(screen, MODEL_USB_CARPLAY, usbItem);
             menu.addWithPosition(usbItem, pos++);
 
+            MenuItemController wiredReminderItem = createCheckboxItem(terminal, MODEL_WIRED_REMINDER_ONLY,
+                TEXT_WIRED_REMINDER_ONLY, TEXT_WIRED_REMINDER_ONLY_HINT, INTERNAL_ID_WIRED_REMINDER_ONLY);
+            registerScreenView(screen, MODEL_WIRED_REMINDER_ONLY, wiredReminderItem);
+            menu.addWithPosition(wiredReminderItem, pos++);
+
             MenuItemController wifiInternetItem = createCheckboxItem(terminal, MODEL_WIFI_INTERNET,
                 TEXT_WIFI_INTERNET, TEXT_WIFI_INTERNET_HINT, INTERNAL_ID_WIFI_INTERNET);
             registerScreenView(screen, MODEL_WIFI_INTERNET, wifiInternetItem);
@@ -2728,37 +2793,150 @@ public final class CarPlaySettingsUi {
         }
 
         private static void registerScreenView(AbstractScreenWidget screen, int modelId, HMIView item) {
-            int[] ids = screen.getViewIDs();
-            if (ids == null) ids = new int[0];
-            for (int k = 0; k < ids.length; k++) {
-                if (ids[k] == modelId) {
-                    HMIView[][] existing = new HMIView[ids.length][];
-                    for (int m = 0; m < ids.length; m++) {
-                        existing[m] = (m == k) ? new HMIView[]{item} : screen.findViews(ids[m]);
-                    }
-                    screen.setViews(ids, existing);
-                    return;
-                }
-            }
-            HMIView[][] views = new HMIView[ids.length + 1][];
-            int[] nids = new int[ids.length + 1];
-            int o = 0;
-            boolean placed = false;
-            for (int k = 0; k < ids.length; k++) {
-                if (!placed && ids[k] > modelId) {
-                    nids[o] = modelId;
-                    views[o++] = new HMIView[]{item};
-                    placed = true;
-                }
-                nids[o] = ids[k];
-                views[o++] = screen.findViews(ids[k]);
-            }
-            if (!placed) {
-                nids[o] = modelId;
-                views[o] = new HMIView[]{item};
-            }
-            screen.setViews(nids, views);
+            registerScreenViewPublic(screen, modelId, item);
         }
+    }
+
+    /** True for the shared "Wired CarPlay Reminder Only" label and hint text IDs. */
+    public static boolean handlesWiredReminderText(int id) {
+        return id == TEXT_WIRED_REMINDER_ONLY || id == TEXT_WIRED_REMINDER_ONLY_HINT;
+    }
+
+    /** Resolves the localized label/hint for mirrored stock reminder screens (Settings 1100076 /
+     *  Tone 1000068), reading from the Connectivity string table when loaded and falling back to
+     *  the built-in English strings otherwise. */
+    public static String resolveWiredReminderText(int id) {
+        if (!handlesWiredReminderText(id)) return null;
+        Factory f = lastFactory;
+        if (f != null) {
+            try {
+                String s = f.getText(id);
+                if (s != null && s.length() > 0) return s;
+            } catch (Throwable ignored) { }
+        }
+        return FALLBACK_TEXTS[id - TEXT_TITLE];
+    }
+
+    /** Mirrors the default-on "Wired CarPlay Reminder Only" checkbox onto a stock MMI reminder
+     *  screen (Settings sETTINGSWIRELESSCHARGINGMAIN 1100076 or Tone tONEWCMAIN 1000068), sharing
+     *  MODEL_WIRED_REMINDER_ONLY with CarPlay settings -> Connection. Fails safe without altering
+     *  the stock screen if the Connectivity model or expected stock menu row is unavailable. */
+    public static boolean attachWiredReminderRow(Screen s, IFrameworkAccess framework, int terminal, int internalId) {
+        if (!(s instanceof AbstractScreenWidget)) return false;
+        AbstractScreenWidget screen = (AbstractScreenWidget) s;
+        HMIView[] existing = screen.findViews(MODEL_WIRED_REMINDER_ONLY);
+        if (existing != null && existing.length > 0) return false;
+
+        IFrameworkAccess f = (framework != null) ? framework : fw;
+        if (f == null) f = lastFactoryFw;
+        HMIService hmi = (f != null) ? f.getHMIService() : null;
+        if (hmi == null) hmi = AbstractModelBank.getHMIservice();
+        if (hmi != null) {
+            try {
+                if (hmi.getModel(MODEL_WIRED_REMINDER_ONLY) == null) return false;
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        /* Stock anchor: W_C_REMINDER_SIGNAL_CHOICE (1000102) exists on both 1100076 and 1000068
+         * across all five supported trains (US MU1316, EU MU1329, CN MU1003/MU1301/MU1404). */
+        HMIView[] anchorViews = screen.findViews(1000102);
+        if (anchorViews == null || anchorViews.length == 0 || !(anchorViews[0] instanceof MenuItemController)) {
+            return false;
+        }
+        MenuItemController anchor = (MenuItemController) anchorViews[0];
+        AbstractWidget parent = anchor.getParent();
+        if (!(parent instanceof MenuController)) return false;
+        MenuController menu = (MenuController) parent;
+
+        /* Prefer fonts from stock checkbox 4343 (Settings 1100076) or range 1000103 (Tone 1000068),
+         * falling back to Connectivity FontFactory(0) or the anchor row's fonts. */
+        de.esolutions.hmi.widgets.audi.base.eal.IWrappedFont[] fonts = findRowFonts(screen, 4343);
+        if (fonts == null) fonts = findRowFonts(screen, 1000103);
+        if (fonts == null && f != null) {
+            try { fonts = FontFactory.getFonts(0, terminal, f); } catch (Throwable ignored) { }
+        }
+        if (fonts == null && anchor.getRenderer() instanceof AbstractRendererHigh) {
+            fonts = ((AbstractRendererHigh) anchor.getRenderer()).getFonts();
+        }
+
+        InfolineTimerController timer = menu.getInfolineTimer();
+        if (timer != null) {
+            timer.setStartTimerAutomatically(true);
+        }
+        InfolineController infoline = menu.getInfoline();
+        if (infoline != null && infoline.getInfolineRenderer() != null) {
+            infoline.getInfolineRenderer().setAutoWrap(StringUtility.WRAP_MODE_STANDARD);
+        }
+
+        MenuItemController item = new MenuItemController();
+        CompositeRendererHigh r = new CompositeRendererHigh(item);
+        item.setRenderer(r);
+        if (fonts != null) r.setFonts(fonts);
+        item.setModelID(MODEL_WIRED_REMINDER_ONLY);
+        item.setMapping(new int[][]{{0}, {1}});
+        item.setLabelId(TEXT_WIRED_REMINDER_ONLY);
+        item.setInfolineTextIdEnabled(TEXT_WIRED_REMINDER_ONLY_HINT);
+        item.setHasInfolineDisclaimer(false);
+        item.setGlassplateInsetsBottom(6);
+        item.setGlassplateInsetsTop(7);
+        item.setInternalID(internalId);
+        item.setType(MenuItemController.TYPE_CHECKBOX);
+        item.setWidgetID(1);
+
+        registerScreenViewPublic(screen, MODEL_WIRED_REMINDER_ONLY, item);
+        List children = menu.getChildren();
+        int last = -1;
+        for (int i = 0; i < children.size(); i++) {
+            if (children.get(i) instanceof MenuItemController) last = i;
+        }
+        menu.addWithPosition(item, last + 1);
+        return true;
+    }
+
+    private static de.esolutions.hmi.widgets.audi.base.eal.IWrappedFont[] findRowFonts(
+            AbstractScreenWidget screen, int modelId) {
+        HMIView[] views = screen.findViews(modelId);
+        if (views == null || views.length == 0 || !(views[0] instanceof MenuItemController)) return null;
+        MenuItemController mi = (MenuItemController) views[0];
+        if (mi.getRenderer() instanceof AbstractRendererHigh) {
+            return ((AbstractRendererHigh) mi.getRenderer()).getFonts();
+        }
+        return null;
+    }
+
+    static void registerScreenViewPublic(AbstractScreenWidget screen, int modelId, HMIView item) {
+        int[] ids = screen.getViewIDs();
+        if (ids == null) ids = new int[0];
+        for (int k = 0; k < ids.length; k++) {
+            if (ids[k] == modelId) {
+                HMIView[][] existing = new HMIView[ids.length][];
+                for (int m = 0; m < ids.length; m++) {
+                    existing[m] = (m == k) ? new HMIView[]{item} : screen.findViews(ids[m]);
+                }
+                screen.setViews(ids, existing);
+                return;
+            }
+        }
+        HMIView[][] views = new HMIView[ids.length + 1][];
+        int[] nids = new int[ids.length + 1];
+        int o = 0;
+        boolean placed = false;
+        for (int k = 0; k < ids.length; k++) {
+            if (!placed && ids[k] > modelId) {
+                nids[o] = modelId;
+                views[o++] = new HMIView[]{item};
+                placed = true;
+            }
+            nids[o] = ids[k];
+            views[o++] = screen.findViews(ids[k]);
+        }
+        if (!placed) {
+            nids[o] = modelId;
+            views[o] = new HMIView[]{item};
+        }
+        screen.setViews(nids, views);
     }
 
     private static final class DolbyCheckboxMenuItem extends MenuItemController {
