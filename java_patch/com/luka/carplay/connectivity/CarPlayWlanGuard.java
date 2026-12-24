@@ -656,6 +656,24 @@ public final class CarPlayWlanGuard {
         }
     }
 
+    private static TimerTask newRetryTask(final DSIWLAN dsi) {
+        return new TimerTask() {
+            public void run() {
+                try {
+                    synchronized (LOCK) {
+                        if (pendingRetryTask != this) return;
+                        pendingRetryTask = null;
+                        pendingRetryAtMs = Long.MIN_VALUE;
+                        if (activeDsi != dsi) return;
+                    }
+                    evaluateAndDispatch();
+                } catch (Throwable t) {
+                    Log.w(TAG, "retry timer failed: " + t);
+                }
+            }
+        };
+    }
+
     private static void scheduleRetryLocked(long now, long delayMs) {
         if (delayMs <= 0L || activeDsi == null) return;
         long targetAt = now + delayMs;
@@ -664,27 +682,15 @@ public final class CarPlayWlanGuard {
             return;
         }
         cancelRetryLocked();
-        pendingRetryAtMs = targetAt;
-        if (disableTimerForTest) return;
+        if (disableTimerForTest) {
+            pendingRetryAtMs = targetAt;
+            return;
+        }
         final DSIWLAN dsi = activeDsi;
         try {
             if (retryTimer == null) retryTimer = new Timer(true);
-            final TimerTask task = new TimerTask() {
-                public void run() {
-                    try {
-                        synchronized (LOCK) {
-                            if (pendingRetryTask == this) {
-                                pendingRetryTask = null;
-                                pendingRetryAtMs = Long.MIN_VALUE;
-                            }
-                            if (activeDsi != dsi) return;
-                        }
-                        evaluateAndDispatch();
-                    } catch (Throwable t) {
-                        Log.w(TAG, "retry timer failed: " + t);
-                    }
-                }
-            };
+            TimerTask task = newRetryTask(dsi);
+            pendingRetryAtMs = targetAt;
             pendingRetryTask = task;
             retryTimer.schedule(task, delayMs);
         } catch (Throwable t) {
@@ -692,6 +698,19 @@ public final class CarPlayWlanGuard {
             pendingRetryAtMs = Long.MIN_VALUE;
             try { if (retryTimer != null) retryTimer.cancel(); } catch (Throwable ignored) { /* ignore */ }
             retryTimer = null;
+            try {
+                retryTimer = new Timer(true);
+                TimerTask retryTask = newRetryTask(dsi);
+                pendingRetryAtMs = targetAt;
+                pendingRetryTask = retryTask;
+                retryTimer.schedule(retryTask, delayMs);
+            } catch (Throwable t2) {
+                pendingRetryTask = null;
+                pendingRetryAtMs = Long.MIN_VALUE;
+                try { if (retryTimer != null) retryTimer.cancel(); } catch (Throwable ignored) { /* ignore */ }
+                retryTimer = null;
+                Log.w(TAG, "scheduleRetry failed: " + t2);
+            }
         }
     }
 

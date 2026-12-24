@@ -495,36 +495,7 @@ public final class SoundControlUi {
     }
 
     static void registerScreenView(AbstractScreenWidget screen, int modelId, HMIView item) {
-        int[] ids = screen.getViewIDs();
-        if (ids == null) ids = new int[0];
-        for (int k = 0; k < ids.length; k++) {
-            if (ids[k] == modelId) {
-                HMIView[][] existing = new HMIView[ids.length][];
-                for (int m = 0; m < ids.length; m++) {
-                    existing[m] = (m == k) ? new HMIView[]{item} : screen.findViews(ids[m]);
-                }
-                screen.setViews(ids, existing);
-                return;
-            }
-        }
-        HMIView[][] views = new HMIView[ids.length + 1][];
-        int[] nids = new int[ids.length + 1];
-        int o = 0;
-        boolean placed = false;
-        for (int k = 0; k < ids.length; k++) {
-            if (!placed && ids[k] > modelId) {
-                nids[o] = modelId;
-                views[o++] = new HMIView[]{item};
-                placed = true;
-            }
-            nids[o] = ids[k];
-            views[o++] = screen.findViews(ids[k]);
-        }
-        if (!placed) {
-            nids[o] = modelId;
-            views[o] = new HMIView[]{item};
-        }
-        screen.setViews(nids, views);
+        CarPlaySettingsUi.registerScreenViewPublic(screen, modelId, item);
     }
 
     /** The same path as the owner's click (the stock listener sends the command), queued on the HMI thread. */

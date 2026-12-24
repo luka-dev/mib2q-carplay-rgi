@@ -163,7 +163,7 @@ public final class CarplayBusTransportTest {
         bus.off(CarplayBus.EVT_TEL_LISTS);
         call(bus, "dispatch", t, new Object[] {Integer.valueOf(1), s, Integer.valueOf(CarplayBus.EVT_TEL_LISTS),
             Integer.valueOf(CarplayBus.FLAG_STICKY), new byte[] {7}, Integer.valueOf(1)});
-        synchronized (get(bus, "lock")) { call(bus, "closeConnectionLocked", new Class[] {String.class}, new Object[] {"test"}); }
+        synchronized (get(bus, "lock")) { call(bus, "detachConnectionLocked", new Class[] {String.class}, new Object[] {"test"}); }
         got[0] = -1;
         bus.on(CarplayBus.EVT_TEL_LISTS, new CarplayBus.Listener() {
             public void onFrame(int type, int flags, byte[] bytes, int len) { got[0] = bytes[0]; }
@@ -221,9 +221,64 @@ public final class CarplayBusTransportTest {
         check(ackCount == 1, "CMD_AUDIO_TYPE_ACK must survive non-ACK queue overflow");
     }
 
+    private static void overlappingStopStartWithSlowClientClose() throws Exception {
+        ServerSocket probe = new ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"));
+        int fixedPort = probe.getLocalPort();
+        probe.close();
+        final CarplayBus bus = new CarplayBus(fixedPort);
+        Socket peer = null;
+        final java.util.concurrent.CountDownLatch enteredClose = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch releaseClose = new java.util.concurrent.CountDownLatch(1);
+        try {
+            bus.start();
+            long end = System.currentTimeMillis() + 3000;
+            while (get(bus, "serverSocket") == null && System.currentTimeMillis() < end) Thread.sleep(5);
+            check(get(bus, "serverSocket") != null, "initial bus bind failed");
+            peer = new Socket("127.0.0.1", fixedPort);
+            end = System.currentTimeMillis() + 3000;
+            while (!bus.isConnected() && System.currentTimeMillis() < end) Thread.sleep(5);
+            check(bus.isConnected(), "peer did not connect");
+            final java.io.InputStream origIn = (java.io.InputStream) get(bus, "in");
+            set(bus, "in", new java.io.FilterInputStream(origIn) {
+                public void close() throws java.io.IOException {
+                    enteredClose.countDown();
+                    try { releaseClose.await(5, java.util.concurrent.TimeUnit.SECONDS); }
+                    catch (InterruptedException ignored) {}
+                    super.close();
+                }
+            });
+            Thread stopper = new Thread(new Runnable() { public void run() { bus.stop(); } });
+            stopper.start();
+            check(enteredClose.await(3, java.util.concurrent.TimeUnit.SECONDS), "stop() must enter client close");
+            /* isConnected() must not block while slow client close is in progress */
+            final java.util.concurrent.CountDownLatch checkedConn = new java.util.concurrent.CountDownLatch(1);
+            Thread probeConn = new Thread(new Runnable() {
+                public void run() {
+                    bus.isConnected();
+                    checkedConn.countDown();
+                }
+            });
+            probeConn.start();
+            check(checkedConn.await(1, java.util.concurrent.TimeUnit.SECONDS), "isConnected() blocked during slow close");
+            /* Overlapping start() on the SAME fixed port must succeed even while old client close is still blocked */
+            bus.start();
+            end = System.currentTimeMillis() + 3000;
+            while (get(bus, "serverSocket") == null && System.currentTimeMillis() < end) Thread.sleep(5);
+            check(get(bus, "serverSocket") != null && ((Boolean) get(bus, "running")).booleanValue(),
+                "overlapping stop/start must keep replacement bus bound and running");
+            releaseClose.countDown();
+            stopper.join(3000);
+            probeConn.join(3000);
+        } finally {
+            releaseClose.countDown();
+            if (peer != null) try { peer.close(); } catch (Exception ignored) {}
+            bus.stop();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         Log.setLevel(-1);
-        malformedLists(); realWireAndRestart(); delayedOldRead(); lateListenerGetsSticky(); audioAckSurvivesQueueOverflow();
-        System.out.println("CarplayBusTransportTest: malformed lists, 30 restarts, fragmented wire, stale bind/read, outbound bounds, late sticky listener and ACK queue priority PASS");
+        malformedLists(); realWireAndRestart(); delayedOldRead(); lateListenerGetsSticky(); audioAckSurvivesQueueOverflow(); overlappingStopStartWithSlowClientClose();
+        System.out.println("CarplayBusTransportTest: malformed lists, 30 restarts, fragmented wire, stale bind/read, outbound bounds, late sticky listener, ACK queue priority and overlapping stop/start PASS");
     }
 }

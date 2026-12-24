@@ -660,33 +660,40 @@ public final class CarPlaySettingsUi {
         return readEnvValue(path, "AUDIO_AMP_MODE");
     }
 
-    /** Read the value of a single `export KEY=VALUE` line from carplay.env (or null if absent). */
-    public static String readEnvValue(String path, String key) {
-        if (path == null || key == null || key.length() == 0) return null;
+    private static String readEnvFile(String path) throws java.io.IOException {
         FileInputStream in = null;
         try {
             in = new FileInputStream(path);
             byte[] buf = new byte[65536];
             int n = 0, r;
             while (n < buf.length && (r = in.read(buf, n, buf.length - n)) > 0) n += r;
-            String text = new String(buf, 0, n, "ISO-8859-1");
-            String modeKey = "export " + key + "=";
-            int at = text.startsWith(modeKey) ? 0 : text.indexOf("\n" + modeKey);
-            if (at >= 0) {
-                int start = text.indexOf('=', at) + 1;
-                int end = start;
-                while (end < text.length()) {
-                    char c = text.charAt(end);
-                    if (c == '\n' || c == '\r' || c == ' ' || c == '\t') break;
-                    end++;
-                }
-                return text.substring(start, end);
-            }
-            return null;
-        } catch (Throwable t) {
-            return null;
+            return new String(buf, 0, n, "ISO-8859-1");
         } finally {
             try { if (in != null) in.close(); } catch (Throwable t) { /* nothing to do */ }
+        }
+    }
+
+    private static String parseEnvValue(String text, String key) {
+        String modeKey = "export " + key + "=";
+        int at = text.startsWith(modeKey) ? 0 : text.indexOf("\n" + modeKey);
+        if (at < 0) return null;
+        int start = text.indexOf('=', at) + 1;
+        int end = start;
+        while (end < text.length()) {
+            char c = text.charAt(end);
+            if (c == '\n' || c == '\r' || c == ' ' || c == '\t') break;
+            end++;
+        }
+        return text.substring(start, end);
+    }
+
+    /** Read the value of a single `export KEY=VALUE` line from carplay.env (or null if absent). */
+    public static String readEnvValue(String path, String key) {
+        if (path == null || key == null || key.length() == 0) return null;
+        try {
+            return parseEnvValue(readEnvFile(path), key);
+        } catch (Throwable t) {
+            return null;
         }
     }
 
@@ -715,35 +722,17 @@ public final class CarPlaySettingsUi {
      *  RCC at install time leaves internal on a B&amp;O car); the hook obeys carplay.env, so the
      *  menu must too. An unreadable file proves nothing: fall back to amplifier alone. */
     public static boolean readHookPolicy(String path) {
-        FileInputStream in = null;
+        if (path == null) return true;
         try {
-            in = new FileInputStream(path);
-            byte[] buf = new byte[65536];
-            int n = 0, r;
-            while (n < buf.length && (r = in.read(buf, n, buf.length - n)) > 0) n += r;
-            String text = new String(buf, 0, n, "ISO-8859-1");
-            String modeKey = "export AUDIO_AMP_MODE=";
-            int at = text.startsWith(modeKey) ? 0 : text.indexOf("\n" + modeKey);
-            if (at >= 0) {
-                int start = text.indexOf('=', at) + 1;
-                int end = start;
-                while (end < text.length()) {
-                    char c = text.charAt(end);
-                    if (c == '\n' || c == '\r' || c == ' ' || c == '\t') break;
-                    end++;
-                }
-                String mode = text.substring(start, end);
+            String text = readEnvFile(path);
+            String mode = parseEnvValue(text, "AUDIO_AMP_MODE");
+            if (mode != null) {
                 return "external".equals(mode) || "external_512".equals(mode);
             }
-            String key = "export AUDIO_EXTERNAL_AMP=";
-            at = text.startsWith(key) ? 0 : text.indexOf("\n" + key);
-            if (at < 0) return false;
-            at = text.indexOf('=', at) + 1;
-            return at < text.length() && text.charAt(at) == '1';
+            String legacy = parseEnvValue(text, "AUDIO_EXTERNAL_AMP");
+            return legacy != null && legacy.length() > 0 && legacy.charAt(0) == '1';
         } catch (Throwable t) {
             return true;
-        } finally {
-            try { if (in != null) in.close(); } catch (Throwable t) { /* nothing to do */ }
         }
     }
 
@@ -2905,7 +2894,7 @@ public final class CarPlaySettingsUi {
         return null;
     }
 
-    static void registerScreenViewPublic(AbstractScreenWidget screen, int modelId, HMIView item) {
+    public static void registerScreenViewPublic(AbstractScreenWidget screen, int modelId, HMIView item) {
         int[] ids = screen.getViewIDs();
         if (ids == null) ids = new int[0];
         for (int k = 0; k < ids.length; k++) {

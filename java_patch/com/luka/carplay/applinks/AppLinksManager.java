@@ -1007,28 +1007,48 @@ public final class AppLinksManager implements CarplayBus.Listener {
         }
     }
 
-    private void scheduleSaveLocked() {
-        saveDirty = true;
-        if (pendingSaveTask != null) return;
-        if (saveTimer == null) saveTimer = new Timer(true);
-        final TimerTask task = new TimerTask() {
+    private TimerTask newSaveTask() {
+        return new TimerTask() {
             public void run() {
-                synchronized (lock) {
-                    if (pendingSaveTask != this) return;
-                    pendingSaveTask = null;
-                    if (saveDirty) {
-                        saveDirty = false;
-                        saveLocked();
+                try {
+                    synchronized (lock) {
+                        if (pendingSaveTask != this) return;
+                        pendingSaveTask = null;
+                        if (saveDirty) {
+                            saveDirty = false;
+                            saveLocked();
+                        }
                     }
+                } catch (Throwable t) {
+                    Log.w(TAG, "save timer failed: " + t);
                 }
             }
         };
-        pendingSaveTask = task;
+    }
+
+    private void scheduleSaveLocked() {
+        saveDirty = true;
+        if (pendingSaveTask != null) return;
         try {
+            if (saveTimer == null) saveTimer = new Timer(true);
+            TimerTask task = newSaveTask();
+            pendingSaveTask = task;
             saveTimer.schedule(task, ICON_SAVE_DEBOUNCE_MS);
-        } catch (IllegalStateException e) {
-            saveTimer = new Timer(true);
-            saveTimer.schedule(task, ICON_SAVE_DEBOUNCE_MS);
+        } catch (Throwable e) {
+            try { if (saveTimer != null) saveTimer.cancel(); } catch (Throwable ignored) {}
+            saveTimer = null;
+            pendingSaveTask = null;
+            try {
+                saveTimer = new Timer(true);
+                TimerTask retryTask = newSaveTask();
+                pendingSaveTask = retryTask;
+                saveTimer.schedule(retryTask, ICON_SAVE_DEBOUNCE_MS);
+            } catch (Throwable e2) {
+                try { if (saveTimer != null) saveTimer.cancel(); } catch (Throwable ignored) {}
+                saveTimer = null;
+                pendingSaveTask = null;
+                Log.w(TAG, "scheduleSave failed: " + e2);
+            }
         }
     }
 

@@ -226,26 +226,46 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
         return item;
     }
 
-    public void onAppLinksUpdated() {
-        if (!listenerRegistered) return;
-        synchronized (refreshLock) {
-            if (pendingRefreshTask != null) return;
-            if (refreshTimer == null) refreshTimer = new Timer(true);
-            final TimerTask task = new TimerTask() {
-                public void run() {
+    private TimerTask newRefreshTask() {
+        return new TimerTask() {
+            public void run() {
+                try {
                     synchronized (refreshLock) {
                         if (pendingRefreshTask != this) return;
                         pendingRefreshTask = null;
                     }
                     dispatchDebouncedRefresh();
+                } catch (Throwable t) {
+                    Log.w(TAG, "refresh timer failed: " + t);
                 }
-            };
-            pendingRefreshTask = task;
+            }
+        };
+    }
+
+    public void onAppLinksUpdated() {
+        if (!listenerRegistered) return;
+        synchronized (refreshLock) {
+            if (pendingRefreshTask != null) return;
             try {
+                if (refreshTimer == null) refreshTimer = new Timer(true);
+                TimerTask task = newRefreshTask();
+                pendingRefreshTask = task;
                 refreshTimer.schedule(task, REFRESH_DEBOUNCE_MS);
-            } catch (IllegalStateException e) {
-                refreshTimer = new Timer(true);
-                refreshTimer.schedule(task, REFRESH_DEBOUNCE_MS);
+            } catch (Throwable e) {
+                try { if (refreshTimer != null) refreshTimer.cancel(); } catch (Throwable ignored) {}
+                refreshTimer = null;
+                pendingRefreshTask = null;
+                try {
+                    refreshTimer = new Timer(true);
+                    TimerTask retryTask = newRefreshTask();
+                    pendingRefreshTask = retryTask;
+                    refreshTimer.schedule(retryTask, REFRESH_DEBOUNCE_MS);
+                } catch (Throwable e2) {
+                    try { if (refreshTimer != null) refreshTimer.cancel(); } catch (Throwable ignored) {}
+                    refreshTimer = null;
+                    pendingRefreshTask = null;
+                    Log.w(TAG, "scheduleRefresh failed: " + e2);
+                }
             }
         }
     }

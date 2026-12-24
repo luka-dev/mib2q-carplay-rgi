@@ -513,8 +513,135 @@ public final class CarPlayBtProfileGuardTest {
         check(wake.exists(), "known phone freshly re-paired from MMI with active==0 must signal bt_wake");
         wake.delete();
 
+        // 11: Superseded restore/recheck TimerTasks and shared graceTimer replacement preserving sibling job
+        {
+            java.lang.reflect.Field fLock = CarPlayBtProfileGuard.class.getDeclaredField("LOCK");
+            fLock.setAccessible(true);
+            Object btLock = fLock.get(null);
+            java.lang.reflect.Field fPending = CarPlayBtProfileGuard.class.getDeclaredField("pendingRestoreTask");
+            fPending.setAccessible(true);
+            java.lang.reflect.Field fPendingRecheck = CarPlayBtProfileGuard.class.getDeclaredField("pendingRecheckTask");
+            fPendingRecheck.setAccessible(true);
+            java.lang.reflect.Field fNextRecheck = CarPlayBtProfileGuard.class.getDeclaredField("nextRecheckAtMs");
+            fNextRecheck.setAccessible(true);
+            java.lang.reflect.Field fDisc = CarPlayBtProfileGuard.class.getDeclaredField("disconnectedDevices");
+            fDisc.setAccessible(true);
+            java.lang.reflect.Field fTimer = CarPlayBtProfileGuard.class.getDeclaredField("graceTimer");
+            fTimer.setAccessible(true);
+            java.lang.reflect.Method mSchedRestore = CarPlayBtProfileGuard.class.getDeclaredMethod("scheduleRestoreLocked");
+            mSchedRestore.setAccessible(true);
+            java.lang.reflect.Method mSchedRecheck = CarPlayBtProfileGuard.class.getDeclaredMethod(
+                "scheduleRecheckLocked", new Class[]{ DSIBluetooth.class, Long.TYPE });
+            mSchedRecheck.setAccessible(true);
+
+            try {
+                calls.clear();
+                fallback.delete();
+                writeFile(policy, "version=1\nwireless=1\nauto=1\nbt_guard=1\nlast_used=bt:06:05:04:03:02:01\nknown=bt:06:05:04:03:02:01\n");
+                writeFile(rfcomm, "01:02:03:04:05:06\n");
+                CarPlayBtProfileGuard.configurePathsForTest(
+                    policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath());
+                CarPlayBtProfileGuard.setActiveDsiForTest(dsi);
+                CarPlayBtProfileGuard.setCarPlayActiveForTest(1);
+                TrustedDevice cpPeer = device("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
+                CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ cpPeer }, 1, 950000L);
+                rfcomm.delete();
+                CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+
+                // Controlled Timer stub that never fires asynchronously during synchronous assertions
+                java.util.Timer noopTimer = new java.util.Timer(true) {
+                    public void schedule(java.util.TimerTask t, long delay) { /* held */ }
+                };
+                java.util.TimerTask staleTask;
+                java.util.TimerTask newerTask;
+                synchronized (btLock) {
+                    java.util.Timer prev = (java.util.Timer) fTimer.get(null);
+                    if (prev != null) prev.cancel();
+                    fTimer.set(null, noopTimer);
+                    mSchedRestore.invoke(null);
+                    staleTask = (java.util.TimerTask) fPending.get(null);
+                    check(staleTask != null, "first scheduleRestoreLocked must set pendingRestoreTask");
+                    mSchedRestore.invoke(null);
+                    newerTask = (java.util.TimerTask) fPending.get(null);
+                    check(newerTask != null && newerTask != staleTask, "second scheduleRestoreLocked must replace pendingRestoreTask");
+                }
+                calls.clear();
+                staleTask.run();
+                check(calls.isEmpty(), "superseded restore task must not invoke requestConnectService, got " + calls);
+                synchronized (btLock) {
+                    java.util.Map discMap = (java.util.Map) fDisc.get(null);
+                    check(!discMap.isEmpty(), "superseded restore task must not consume disconnectedDevices");
+                }
+
+                // 12a: Recheck failure on shared graceTimer must preserve & rearm pending restore job
+                final int[] schedCount = {0};
+                java.util.Timer failOnSecond = new java.util.Timer(true) {
+                    public void schedule(java.util.TimerTask t, long delay) {
+                        if (++schedCount[0] >= 2) throw new IllegalStateException("injected fail on second");
+                    }
+                };
+                java.util.TimerTask oldRestoreBeforeFail;
+                java.util.TimerTask rearmedRestore;
+                java.util.TimerTask rearmedRecheck;
+                synchronized (btLock) {
+                    java.util.Timer prev = (java.util.Timer) fTimer.get(null);
+                    if (prev != null) prev.cancel();
+                    fTimer.set(null, failOnSecond);
+                    mSchedRestore.invoke(null);
+                    oldRestoreBeforeFail = (java.util.TimerTask) fPending.get(null);
+                    Boolean ok = (Boolean) mSchedRecheck.invoke(null, new Object[]{ dsi, new Long(10000L) });
+                    check(Boolean.TRUE.equals(ok), "recheck must recover via graceTimer replacement");
+                    rearmedRestore = (java.util.TimerTask) fPending.get(null);
+                    rearmedRecheck = (java.util.TimerTask) fPendingRecheck.get(null);
+                    check(fTimer.get(null) != failOnSecond && fTimer.get(null) != null,
+                        "graceTimer must be replaced after failure");
+                    check(rearmedRestore != null && rearmedRestore != oldRestoreBeforeFail,
+                        "pending restore must be rearmed with a fresh task on the replacement timer");
+                    check(rearmedRecheck != null, "recheck task must be armed on replacement timer");
+                }
+
+                // 12b: Reverse order — restore on a cancelled timer with an armed recheck must preserve & rearm recheck
+                java.util.Timer dead = new java.util.Timer(true);
+                dead.cancel();
+                synchronized (btLock) {
+                    java.util.Timer prev = (java.util.Timer) fTimer.get(null);
+                    if (prev != null) prev.cancel();
+                    fTimer.set(null, dead);
+                    long savedRecheckAt = ((Long) fNextRecheck.get(null)).longValue();
+                    check(savedRecheckAt > 0L, "recheck deadline must be set before reverse test");
+                    mSchedRestore.invoke(null);
+                    check(fTimer.get(null) != dead && fTimer.get(null) != null,
+                        "cancelled graceTimer must be replaced");
+                    newerTask = (java.util.TimerTask) fPending.get(null);
+                    java.util.TimerTask preservedRecheck = (java.util.TimerTask) fPendingRecheck.get(null);
+                    check(newerTask != null, "scheduleRestoreLocked must recover after cancelled timer");
+                    check(preservedRecheck != null && preservedRecheck != rearmedRecheck,
+                        "sibling recheck must be rearmed on replacement timer");
+                    java.util.Timer cur = (java.util.Timer) fTimer.get(null);
+                    if (cur != null) cur.cancel();
+                    fTimer.set(null, null);
+                }
+                // Stale pre-replacement restore task must be a no-op; active newerTask restores HFP
+                calls.clear();
+                oldRestoreBeforeFail.run();
+                check(calls.isEmpty(), "old pre-replacement restore task must be ignored, got " + calls);
+                newerTask.run();
+                check(calls.contains("connect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_TELEPHONY_HFP + ":1"),
+                    "active restore task must restore HFP profile, got " + calls);
+            } finally {
+                synchronized (btLock) {
+                    java.util.Timer cur = (java.util.Timer) fTimer.get(null);
+                    if (cur != null) cur.cancel();
+                    fTimer.set(null, null);
+                    fPending.set(null, null);
+                    fPendingRecheck.set(null, null);
+                    fNextRecheck.set(null, new Long(0L));
+                }
+            }
+        }
+
         probe.delete(); wake.delete();
         policy.delete(); settings.delete(); fallback.delete(); rfcomm.delete(); dir.delete();
-        System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, idle BT ACL preserved, CarPlay-active A2DP/PBAP/HFP block, bt_fallback wake/non-spam, passenger exemption, MMI toggles, new-phone probe, BT beacon, power/BT wake, MMI pairing edge cases)");
+        System.out.println("CarPlayBtProfileGuardTest: PASS (MAC reversal, idle BT ACL preserved, CarPlay-active A2DP/PBAP/HFP block, bt_fallback wake/non-spam, passenger exemption, MMI toggles, new-phone probe, BT beacon, power/BT wake, MMI pairing edge cases, superseded restore & dead timer recovery)");
     }
 }

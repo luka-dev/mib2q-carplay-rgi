@@ -334,6 +334,22 @@ public final class CarPlayPresetHandler implements IAppPresetDefinitionHandler, 
         }
     }
 
+    private java.util.TimerTask newPinSyncTask() {
+        return new java.util.TimerTask() {
+            public void run() {
+                try {
+                    synchronized (pinSyncLock) {
+                        if (pendingPinSyncTask != this) return;
+                        pendingPinSyncTask = null;
+                    }
+                    syncPinnedIconsForAllSlots();
+                } catch (Throwable t) {
+                    Log.w(TAG, "pin sync timer failed: " + t);
+                }
+            }
+        };
+    }
+
     /** Fallback cleanup ONLY for cancelled hardware long-press popups where the user
      *  touched the button (pinning the preview icon in requestDefinition) and walked away
      *  without pressing. Normal saves are handled immediately by onPresetPersisted(slot). */
@@ -343,22 +359,26 @@ public final class CarPlayPresetHandler implements IAppPresetDefinitionHandler, 
                 try { pendingPinSyncTask.cancel(); } catch (Throwable ignored) {}
                 pendingPinSyncTask = null;
             }
-            if (pinSyncTimer == null) pinSyncTimer = new java.util.Timer(true);
-            final java.util.TimerTask task = new java.util.TimerTask() {
-                public void run() {
-                    synchronized (pinSyncLock) {
-                        if (pendingPinSyncTask != this) return;
-                        pendingPinSyncTask = null;
-                    }
-                    syncPinnedIconsForAllSlots();
-                }
-            };
-            pendingPinSyncTask = task;
             try {
+                if (pinSyncTimer == null) pinSyncTimer = new java.util.Timer(true);
+                java.util.TimerTask task = newPinSyncTask();
+                pendingPinSyncTask = task;
                 pinSyncTimer.schedule(task, 15000L);
-            } catch (IllegalStateException ex) {
-                pinSyncTimer = new java.util.Timer(true);
-                pinSyncTimer.schedule(task, 15000L);
+            } catch (Throwable ex) {
+                try { if (pinSyncTimer != null) pinSyncTimer.cancel(); } catch (Throwable ignored) {}
+                pinSyncTimer = null;
+                pendingPinSyncTask = null;
+                try {
+                    pinSyncTimer = new java.util.Timer(true);
+                    java.util.TimerTask retryTask = newPinSyncTask();
+                    pendingPinSyncTask = retryTask;
+                    pinSyncTimer.schedule(retryTask, 15000L);
+                } catch (Throwable ex2) {
+                    try { if (pinSyncTimer != null) pinSyncTimer.cancel(); } catch (Throwable ignored) {}
+                    pinSyncTimer = null;
+                    pendingPinSyncTask = null;
+                    Log.w(TAG, "scheduleDelayedPinSync failed: " + ex2);
+                }
             }
         }
     }

@@ -74,18 +74,22 @@ final class AltscreenControlServer {
     /* EVENT_LOCK orders replacement with publication by the old reader. Never
      * call the module while holding the transport LOCK (module -> queue order). */
     private static int installClient(Socket c) {
+        Socket oldClient;
+        int generation;
         synchronized (EVENT_LOCK) {
-            int generation;
             synchronized (LOCK) {
-                if (client != null) try { client.close(); } catch (Throwable t) { }
+                oldClient = client;
                 client = c;
                 generation = ++clientGeneration;
                 queryPending = requestedEpoch != 0;
                 queueViewAreaLocked("renderer-connect");
             }
             AltScreenModule.invalidateRendererState();
-            return generation;
         }
+        if (oldClient != null) {
+            try { oldClient.close(); } catch (Throwable t) { }
+        }
+        return generation;
     }
 
     /** Cache and publish the current Audi View-button state. */

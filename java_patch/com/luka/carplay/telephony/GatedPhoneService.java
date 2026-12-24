@@ -1259,10 +1259,13 @@ public class GatedPhoneService implements CombiBAPServicePhone {
 
     private static String str(String s) { return s != null ? s : ""; }
 
+    /* Stock CallStartTime(h, m, s) packs hours in 4 bits (hours & 15), so saturate at 15:59:59. */
+    private static final long MAX_CALL_DURATION_SECS = 15L * 3600L + 59L * 60L + 59L;
+
     private static CallStartTime elapsed(long ms) {
         if (ms < 0L) ms = 0L;
         long secs = ms / 1000L;
-        if (secs > 99L * 3600L + 59L * 60L + 59L) secs = 99L * 3600L + 59L * 60L + 59L;
+        if (secs > MAX_CALL_DURATION_SECS) secs = MAX_CALL_DURATION_SECS;
         int s = (int)secs;
         return new CallStartTime(s / 3600, (s / 60) % 60, s % 60);
     }

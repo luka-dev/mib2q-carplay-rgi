@@ -1186,6 +1186,39 @@ public final class SoundProcessingProfilesTest {
                 "Normal CM->CarPlay settings->Back must stay on cMMAIN, got " + firedSmEvents);
         }
 
+        /* Cancelled reconcileTimer must be replaced cleanly on next follow-up reconcile. */
+        {
+            java.lang.reflect.Field fLock = SoundProcessingProfiles.class.getDeclaredField("LOCK");
+            fLock.setAccessible(true);
+            java.lang.reflect.Field fTimer = SoundProcessingProfiles.class.getDeclaredField("reconcileTimer");
+            fTimer.setAccessible(true);
+            java.lang.reflect.Field fTask = SoundProcessingProfiles.class.getDeclaredField("pendingReconcileTask");
+            fTask.setAccessible(true);
+            java.lang.reflect.Method mSched = SoundProcessingProfiles.class.getDeclaredMethod("scheduleFollowUpReconcileLocked");
+            mSched.setAccessible(true);
+            java.util.Timer dead = new java.util.Timer(true);
+            dead.cancel();
+            try {
+                synchronized (fLock.get(null)) {
+                    java.util.Timer prev = (java.util.Timer) fTimer.get(null);
+                    if (prev != null) prev.cancel();
+                    fTimer.set(null, dead);
+                    mSched.invoke(null);
+                    check(fTimer.get(null) != dead && fTimer.get(null) != null,
+                        "cancelled reconcileTimer must be replaced");
+                    check(fTask.get(null) != null,
+                        "scheduleFollowUpReconcileLocked must recover after cancelled timer");
+                }
+            } finally {
+                synchronized (fLock.get(null)) {
+                    java.util.Timer live = (java.util.Timer) fTimer.get(null);
+                    if (live != null) live.cancel();
+                    fTimer.set(null, null);
+                    fTask.set(null, null);
+                }
+            }
+        }
+
         CarPlaySettingsUi.resetAmp512ForTest();
         SoundProcessingProfiles.resetForTest();
     }

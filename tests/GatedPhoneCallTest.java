@@ -160,7 +160,23 @@ public final class GatedPhoneCallTest {
         setBusCalls.invoke(svc, busData("c.n:i:0\ndisc_reason:i:2\n"));
         check(lastDisconnectReason == 7, "iAP2 DisconnectReason 2 (Failed) must map to BAP 7 (NETWORK_FAILURE), got " + lastDisconnectReason);
 
-        System.out.println("GatedPhoneCallTest: BAP_RINGING/BAP_DIALING, paired FLASH drop, GatedPhoneListener gate, and P2 BAP enhancements PASS");
+        /* CallStartTime packs hours in 4 bits (hours & 15): 15:59:59 is exact max, >15:59:59 saturates. */
+        Method elapsed = GatedPhoneService.class.getDeclaredMethod("elapsed", new Class[]{ Long.TYPE });
+        elapsed.setAccessible(true);
+        de.audi.atip.interapp.combi.bap.phone.data.CallStartTime exactMax =
+            (de.audi.atip.interapp.combi.bap.phone.data.CallStartTime) elapsed.invoke(null, new Object[]{ new Long((15L * 3600L + 59L * 60L + 59L) * 1000L) });
+        check(exactMax.getHours() == 15 && exactMax.getMinutes() == 59 && exactMax.getSeconds() == 59,
+              "CallStartTime exact max must be 15:59:59, got " + exactMax);
+        de.audi.atip.interapp.combi.bap.phone.data.CallStartTime overOne =
+            (de.audi.atip.interapp.combi.bap.phone.data.CallStartTime) elapsed.invoke(null, new Object[]{ new Long(16L * 3600L * 1000L) });
+        check(overOne.getHours() == 15 && overOne.getMinutes() == 59 && overOne.getSeconds() == 59,
+              "CallStartTime 16:00:00 must saturate at 15:59:59, got " + overOne);
+        de.audi.atip.interapp.combi.bap.phone.data.CallStartTime sat =
+            (de.audi.atip.interapp.combi.bap.phone.data.CallStartTime) elapsed.invoke(null, new Object[]{ new Long(20L * 3600L * 1000L) });
+        check(sat.getHours() == 15 && sat.getMinutes() == 59 && sat.getSeconds() == 59,
+              "CallStartTime must saturate at 15:59:59, got " + sat);
+
+        System.out.println("GatedPhoneCallTest: BAP_RINGING/BAP_DIALING, paired FLASH drop, GatedPhoneListener gate, CallStartTime saturation and P2 BAP enhancements PASS");
     }
 
     private static void invokePassthroughActions(CombiBAPServicePhoneListener l) {

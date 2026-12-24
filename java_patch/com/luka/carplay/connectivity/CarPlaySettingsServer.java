@@ -84,18 +84,21 @@ public final class CarPlaySettingsServer {
 
     public void stop() {
         Thread a, w;
+        OutputStream oldOut;
+        Socket oldSock;
+        ServerSocket oldServer;
         synchronized (lock) {
             running = false;
             ++lifecycleGeneration;
-            closeClientLocked();
-            if (serverSocket != null) {
-                try { serverSocket.close(); } catch (IOException ignored) { }
-                serverSocket = null;
-            }
+            oldOut = clientOut; clientOut = null;
+            oldSock = clientSocket; clientSocket = null;
+            oldServer = serverSocket; serverSocket = null;
             lock.notifyAll();
             a = acceptThread; acceptThread = null;
             w = writerThread; writerThread = null;
         }
+        closeQuietly(oldOut, oldSock);
+        closeQuietly(oldServer);
         joinOther(a);
         joinOther(w);
     }
@@ -142,29 +145,59 @@ public final class CarPlaySettingsServer {
 
     private void acceptLoop(final int lifecycle) {
         ServerSocket ss = null;
-        try {
-            ss = new ServerSocket();
-            ss.setReuseAddress(true);
-            ss.bind(new InetSocketAddress(InetAddress.getByName(HOST), port));
-        } catch (IOException e) {
-            if (ss != null) try { ss.close(); } catch (IOException ignored) { }
-            Log.e(TAG, "bind " + HOST + ":" + port + " failed: " + e.getMessage());
-            synchronized (lock) {
-                if (lifecycleGeneration == lifecycle) running = false;
+        long backoffMs = 250L;
+        long lastBindLogMs = 0L;
+        int suppressedBindLogs = 0;
+        while (isCurrentRun(lifecycle)) {
+            ServerSocket candidate = null;
+            try {
+                candidate = new ServerSocket();
+                candidate.setReuseAddress(true);
+                candidate.bind(new InetSocketAddress(InetAddress.getByName(HOST), port));
+                ss = candidate;
+                break;
+            } catch (IOException e) {
+                closeQuietly(candidate);
+                long now = System.currentTimeMillis();
+                if (lastBindLogMs == 0L || (now - lastBindLogMs) >= 10000L) {
+                    String suffix = suppressedBindLogs > 0
+                        ? " (" + suppressedBindLogs + " repeats suppressed)" : "";
+                    Log.e(TAG, "bind " + HOST + ":" + port + " failed: " + e.getMessage() + suffix);
+                    lastBindLogMs = now;
+                    suppressedBindLogs = 0;
+                } else {
+                    suppressedBindLogs++;
+                }
+                long wakeAt = System.currentTimeMillis() + backoffMs;
+                synchronized (lock) {
+                    while (isCurrentRun(lifecycle)) {
+                        long rem = wakeAt - System.currentTimeMillis();
+                        if (rem <= 0L) break;
+                        try { lock.wait(rem); } catch (InterruptedException ignored) { }
+                    }
+                    if (!isCurrentRun(lifecycle)) return;
+                }
+                if (backoffMs < 2000L) {
+                    backoffMs = Math.min(2000L, backoffMs * 2L);
+                }
             }
-            return;
         }
+        if (ss == null) return;
+        boolean accepted;
         synchronized (lock) {
-            if (!isCurrentRun(lifecycle)) {
-                try { ss.close(); } catch (IOException ignored) { }
-                return;
+            accepted = isCurrentRun(lifecycle);
+            if (accepted) {
+                serverSocket = ss;
+                writerThread = new Thread(new Runnable() {
+                    public void run() { writerLoop(lifecycle); }
+                }, "carplay-settings-writer");
+                writerThread.setDaemon(true);
+                writerThread.start();
             }
-            serverSocket = ss;
-            writerThread = new Thread(new Runnable() {
-                public void run() { writerLoop(lifecycle); }
-            }, "carplay-settings-writer");
-            writerThread.setDaemon(true);
-            writerThread.start();
+        }
+        if (!accepted) {
+            closeQuietly(ss);
+            return;
         }
         Log.i(TAG, "listening on " + HOST + ":" + ss.getLocalPort());
         while (isCurrentRun(lifecycle)) {
@@ -174,20 +207,28 @@ public final class CarPlaySettingsServer {
                 s.setTcpNoDelay(true);
                 s.setKeepAlive(true);
                 OutputStream o = s.getOutputStream();
+                OutputStream oldOut = null;
+                Socket oldSock = null;
+                boolean installed;
                 synchronized (lock) {
-                    if (!isCurrentRun(lifecycle) || serverSocket != ss) {
-                        s.close();
-                        continue;
+                    installed = isCurrentRun(lifecycle) && serverSocket == ss;
+                    if (installed) {
+                        oldOut = clientOut;
+                        oldSock = clientSocket;
+                        clientSocket = s;
+                        clientOut = o;
+                        sentSeq = 0; /* force immediate snapshot push to new client */
+                        lock.notifyAll();
                     }
-                    closeClientLocked();
-                    clientSocket = s;
-                    clientOut = o;
-                    sentSeq = 0; /* force immediate snapshot push to new client */
-                    lock.notifyAll();
                 }
+                if (!installed) {
+                    closeQuietly(o, s);
+                    continue;
+                }
+                closeQuietly(oldOut, oldSock);
                 Log.i(TAG, "settings client connected");
             } catch (IOException e) {
-                if (s != null) try { s.close(); } catch (IOException ignored) { }
+                if (s != null) closeQuietly(null, s);
                 if (isCurrentRun(lifecycle)) {
                     Log.w(TAG, "accept error: " + e.getMessage());
                     sleep(200);
@@ -230,24 +271,34 @@ public final class CarPlaySettingsServer {
                 }
             } catch (IOException e) {
                 Log.w(TAG, "write failed: " + e.getMessage());
+                OutputStream oldOut = null;
+                Socket oldSock = null;
                 synchronized (lock) {
-                    if (seq < 0 && pendingEvents.size() < 64) {
+                    if (isCurrentRun(lifecycle) && seq < 0 && pendingEvents.size() < 64) {
                         pendingEvents.addFirst(payload);
                     }
-                    if (clientOut == out) closeClientLocked();
+                    if (clientOut == out) {
+                        oldOut = clientOut; clientOut = null;
+                        oldSock = clientSocket; clientSocket = null;
+                    }
                 }
+                closeQuietly(oldOut, oldSock);
             }
         }
     }
 
-    private void closeClientLocked() {
-        if (clientOut != null) {
-            try { clientOut.close(); } catch (IOException ignored) { }
-            clientOut = null;
+    private static void closeQuietly(OutputStream out, Socket sock) {
+        if (out != null) {
+            try { out.close(); } catch (IOException ignored) { }
         }
-        if (clientSocket != null) {
-            try { clientSocket.close(); } catch (IOException ignored) { }
-            clientSocket = null;
+        if (sock != null) {
+            try { sock.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    private static void closeQuietly(ServerSocket ss) {
+        if (ss != null) {
+            try { ss.close(); } catch (IOException ignored) { }
         }
     }
 

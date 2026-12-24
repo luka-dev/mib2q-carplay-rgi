@@ -1084,10 +1084,35 @@ public final class TransportDevicePolicyTest {
         TransportDevicePolicy.resetReminderHookState();
     }
 
+    private static void forgottenTombstonesPrunedAndBounded() throws Exception {
+        java.lang.reflect.Field fMap = TransportDevicePolicy.class.getDeclaredField("forgottenTombstones");
+        fMap.setAccessible(true);
+        java.util.Hashtable map = (java.util.Hashtable) fMap.get(null);
+        java.lang.reflect.Method mMark = TransportDevicePolicy.class.getDeclaredMethod(
+            "markForgotten", new Class[]{ String.class, String.class });
+        mMark.setAccessible(true);
+        map.clear();
+        long expiredTs = System.currentTimeMillis() - 1000L;
+        for (int i = 0; i < 80; i++) {
+            map.put("expired_" + i, new Long(expiredTs));
+        }
+        mMark.invoke(null, new Object[]{ "fresh_addr", null });
+        check(map.size() == 1 && map.containsKey("fresh_addr"),
+            "markForgotten must prune all expired tombstones, size=" + map.size());
+        for (int i = 0; i < 100; i++) {
+            mMark.invoke(null, new Object[]{ "burst_" + i, "bt:00:11:22:33:44:" + (i < 10 ? "0" : "") + (i % 100) });
+        }
+        check(map.size() <= 64, "forgottenTombstones must stay bounded <= 64, got " + map.size());
+        check(map.containsKey("burst_99") && map.containsKey("bt:00:11:22:33:44:99"),
+            "newest forgotten aliases must survive cap eviction");
+        map.clear();
+    }
+
     public static void main(String[] args) throws Exception {
         presentationAndStockOwnership(); phoneReminder(); usbHandoverAndChargeOnly(); consentAndPersistence(); cMMainIconWidgetWiring(); attachedWirelessDelete();
         dsiDesyncRecovery();
         deferredDetachAndStuckStateRecovery();
-        System.out.println("TransportDevicePolicyTest: icons, USB handover/charge-only, zero-iPod guard, separate IDs, explicit Yes/No, persistence, rediscovery, inactive WiFi delete, DSI STARTED/activation & deferred-detach recovery PASS");
+        forgottenTombstonesPrunedAndBounded();
+        System.out.println("TransportDevicePolicyTest: icons, USB handover/charge-only, zero-iPod guard, separate IDs, explicit Yes/No, persistence, rediscovery, inactive WiFi delete, DSI STARTED/activation, deferred-detach recovery & bounded tombstones PASS");
     }
 }

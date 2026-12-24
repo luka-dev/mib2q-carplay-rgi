@@ -128,37 +128,42 @@ public class RendererServer {
      * or not.  Method name kept for BAPBridge call-site compatibility.
      */
     public boolean connect() {
-        synchronized (lock) {
-            if (server != null && !server.isClosed()) return true;
-            ServerSocket ss = null;
-            try {
-                ss = new ServerSocket();
-                ss.setReuseAddress(true);
-                ss.bind(new InetSocketAddress(HOST, port));
-                server = ss;
-                running = true;
-                Log.i(TAG, "listening on " + HOST + ":" + port);
-            } catch (IOException e) {
-                if (ss != null) try { ss.close(); } catch (IOException closeError) { }
-                logBindFailure(e);
-                return false;
+        ServerSocket failed = null;
+        try {
+            synchronized (lock) {
+                if (server != null && !server.isClosed()) return true;
+                ServerSocket ss = null;
+                try {
+                    ss = new ServerSocket();
+                    ss.setReuseAddress(true);
+                    ss.bind(new InetSocketAddress(HOST, port));
+                    server = ss;
+                    running = true;
+                    Log.i(TAG, "listening on " + HOST + ":" + port);
+                } catch (IOException e) {
+                    failed = ss;
+                    logBindFailure(e);
+                    return false;
+                }
+
+                final int lifecycle = ++lifecycleGeneration;
+                final ServerSocket ownedServer = server;
+                acceptThread = new Thread(new Runnable() {
+                    public void run() { acceptLoop(ownedServer, lifecycle); }
+                }, "RendererServer-Accept");
+                acceptThread.setDaemon(true);
+                acceptThread.start();
+
+                writerThread = new Thread(new Runnable() {
+                    public void run() { writerLoop(lifecycle); }
+                }, "RendererServer-Write");
+                writerThread.setDaemon(true);
+                writerThread.start();
             }
-
-            final int lifecycle = ++lifecycleGeneration;
-            final ServerSocket ownedServer = server;
-            acceptThread = new Thread(new Runnable() {
-                public void run() { acceptLoop(ownedServer, lifecycle); }
-            }, "RendererServer-Accept");
-            acceptThread.setDaemon(true);
-            acceptThread.start();
-
-            writerThread = new Thread(new Runnable() {
-                public void run() { writerLoop(lifecycle); }
-            }, "RendererServer-Write");
-            writerThread.setDaemon(true);
-            writerThread.start();
+            return true;
+        } finally {
+            if (failed != null) try { failed.close(); } catch (IOException closeError) { }
         }
-        return true;
     }
 
     /** Presentation recovery may call connect every 500 ms while another owner has :19800.
@@ -199,24 +204,31 @@ public class RendererServer {
                     OutputStream o = s.getOutputStream();
                     final InputStream i = s.getInputStream();
 
+                    DetachedClient oldClient = null;
+                    boolean installed;
                     synchronized (lock) {
-                        if (!isCurrentRun(lifecycle) || server != ss) {
-                            s.close(); break;
+                        installed = isCurrentRun(lifecycle) && server == ss;
+                        if (installed) {
+                            /* Drop any stale socket from a previous renderer instance outside lock. */
+                            if (sock != null || out != null) {
+                                oldClient = new DetachedClient(out, sock);
+                            }
+                            sock = s;
+                            out = o;
+                            connectionGeneration++;
+                            clearWriteQueue();
+                            everConnected = true;
+                            rendererReady = false;
+                            frameReady = false;
+                            clearPending = false;
+                            lock.notifyAll();
                         }
-                        /* Drop any stale socket from a previous renderer instance. */
-                        if (sock != null) {
-                            try { sock.close(); } catch (Exception e) {}
-                        }
-                        sock = s;
-                        out = o;
-                        connectionGeneration++;
-                        clearWriteQueue();
-                        everConnected = true;
-                        rendererReady = false;
-                        frameReady = false;
-                        clearPending = false;
-                        lock.notifyAll();
                     }
+                    if (!installed) {
+                        try { s.close(); } catch (Exception e2) {}
+                        break;
+                    }
+                    closeDetached(oldClient);
                     Log.i(TAG, "renderer connected from " + s.getInetAddress() + ":" + s.getPort());
                     notifyStateChanged("connected");
 
@@ -281,13 +293,19 @@ public class RendererServer {
             } catch (Exception e) {
                 Log.w(TAG, "Writer failed: " + e.getMessage());
                 boolean lostCurrent = false;
+                int detachedGen = -1;
+                DetachedClient oldClient = null;
                 synchronized (lock) {
                     if (out == ownedOut) {
-                        closeClientLocked();
+                        oldClient = detachClientLocked();
+                        detachedGen = connectionGeneration;
                         lostCurrent = true;
                     }
                 }
-                if (lostCurrent) notifyStateChanged("send-failed");
+                closeDetached(oldClient);
+                if (lostCurrent && isConnectionGenerationCurrent(detachedGen)) {
+                    notifyStateChanged("send-failed");
+                }
             }
         }
         Log.i(TAG, "writer thread exiting");
@@ -330,14 +348,20 @@ public class RendererServer {
             }
         } finally {
             boolean lostCurrent = false;
+            int detachedGen = -1;
+            DetachedClient oldClient = null;
             synchronized (lock) {
                 if (sock == owned) {
-                    closeClientLocked();
+                    oldClient = detachClientLocked();
+                    detachedGen = connectionGeneration;
                     lostCurrent = true;
                 }
             }
-            /* A preempted old reader must never report the new socket dead. */
-            if (lostCurrent) notifyStateChanged("disconnected");
+            closeDetached(oldClient);
+            /* A preempted old reader or delayed close must never report a newer socket dead. */
+            if (lostCurrent && isConnectionGenerationCurrent(detachedGen)) {
+                notifyStateChanged("disconnected");
+            }
         }
     }
 
@@ -391,14 +415,26 @@ public class RendererServer {
      */
     public void disconnectClient() {
         boolean changed;
+        int detachedGen;
+        DetachedClient oldClient;
         synchronized (lock) {
             changed = sock != null || rendererReady || frameReady || clearPending;
-            closeClientLocked();
+            oldClient = detachClientLocked();
+            detachedGen = connectionGeneration;
             /* everConnected stays true — within this session we've already
              * had a working renderer; later send failures still count as
              * a lost renderer, not start-up. */
         }
-        if (changed) notifyStateChanged("disconnect-request");
+        closeDetached(oldClient);
+        if (changed && isConnectionGenerationCurrent(detachedGen)) {
+            notifyStateChanged("disconnect-request");
+        }
+    }
+
+    private boolean isConnectionGenerationCurrent(int gen) {
+        synchronized (lock) {
+            return connectionGeneration == gen;
+        }
     }
 
     /**
@@ -412,18 +448,22 @@ public class RendererServer {
         /* Do NOT send CMD_SHUTDOWN. The CarPlay supervisor owns the renderer and may preserve it
          * across a fast dio_manager replacement. Close only our sockets. */
         Thread accept, writer;
+        DetachedClient oldClient;
+        ServerSocket oldServer;
         synchronized (lock) {
             running = false;
             ++lifecycleGeneration;
             everConnected = false;
-            closeClientLocked();
-            if (server != null) {
-                try { server.close(); } catch (Exception e) {}
-                server = null;
-            }
+            oldClient = detachClientLocked();
+            oldServer = server;
+            server = null;
             clearWriteQueue();
             accept = acceptThread; acceptThread = null;
             writer = writerThread; writerThread = null;
+        }
+        closeDetached(oldClient);
+        if (oldServer != null) {
+            try { oldServer.close(); } catch (Exception e) {}
         }
         if (accept != null && accept != Thread.currentThread()) {
             try { accept.join(500); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
@@ -434,21 +474,36 @@ public class RendererServer {
         notifyStateChanged("disposed");
     }
 
-    private void closeClientLocked() {
-        if (out != null) {
-            try { out.close(); } catch (Exception e) {}
-            out = null;
+    private static final class DetachedClient {
+        final OutputStream out;
+        final Socket sock;
+        DetachedClient(OutputStream out, Socket sock) {
+            this.out = out;
+            this.sock = sock;
         }
-        if (sock != null) {
-            try { sock.close(); } catch (Exception e) {}
-            sock = null;
-        }
+    }
+
+    private DetachedClient detachClientLocked() {
+        OutputStream oldOut = out; out = null;
+        Socket oldSock = sock; sock = null;
         connectionGeneration++;
         clearWriteQueue();
         rendererReady = false;
         frameReady = false;
         clearPending = false;
         lock.notifyAll();
+        if (oldOut == null && oldSock == null) return null;
+        return new DetachedClient(oldOut, oldSock);
+    }
+
+    private static void closeDetached(DetachedClient c) {
+        if (c == null) return;
+        if (c.out != null) {
+            try { c.out.close(); } catch (Exception e) {}
+        }
+        if (c.sock != null) {
+            try { c.sock.close(); } catch (Exception e) {}
+        }
     }
 
     public boolean isConnected() {

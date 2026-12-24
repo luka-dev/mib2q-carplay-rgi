@@ -1124,25 +1124,46 @@ public final class SoundProcessingProfiles {
         }
     }
 
-    private static void scheduleFollowUpReconcileLocked() {
-        cancelReconcileTaskLocked();
-        if (reconcileTimer == null) {
-            reconcileTimer = new Timer(true);
-        }
-        final TimerTask task = new TimerTask() {
+    private static TimerTask newReconcileTask() {
+        return new TimerTask() {
             public void run() {
-                synchronized (LOCK) {
-                    if (pendingReconcileTask != this) return;
-                    pendingReconcileTask = null;
+                try {
+                    synchronized (LOCK) {
+                        if (pendingReconcileTask != this) return;
+                        pendingReconcileTask = null;
+                    }
+                    postApplyToAmp(true);
+                } catch (Throwable t) {
+                    Log.w(TAG, "reconcile timer failed: " + t);
                 }
-                postApplyToAmp(true);
             }
         };
-        pendingReconcileTask = task;
+    }
+
+    private static void scheduleFollowUpReconcileLocked() {
+        cancelReconcileTaskLocked();
         try {
+            if (reconcileTimer == null) {
+                reconcileTimer = new Timer(true);
+            }
+            TimerTask task = newReconcileTask();
+            pendingReconcileTask = task;
             reconcileTimer.schedule(task, SOURCE_RECONCILE_DELAY_MS);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            try { if (reconcileTimer != null) reconcileTimer.cancel(); } catch (Throwable ignored) {}
+            reconcileTimer = null;
             pendingReconcileTask = null;
+            try {
+                reconcileTimer = new Timer(true);
+                TimerTask retryTask = newReconcileTask();
+                pendingReconcileTask = retryTask;
+                reconcileTimer.schedule(retryTask, SOURCE_RECONCILE_DELAY_MS);
+            } catch (Throwable t2) {
+                try { if (reconcileTimer != null) reconcileTimer.cancel(); } catch (Throwable ignored) {}
+                reconcileTimer = null;
+                pendingReconcileTask = null;
+                Log.w(TAG, "scheduleFollowUpReconcile failed: " + t2);
+            }
         }
     }
 

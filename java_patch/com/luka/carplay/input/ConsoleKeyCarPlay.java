@@ -103,13 +103,26 @@ public final class ConsoleKeyCarPlay {
         if (r != null) r.reset();
     }
 
-    private static void scheduleHold(TimerTask task, long delayMs) {
-        if (holdTimer == null) holdTimer = new Timer(true);
+    private static TimerTask scheduleHoldLocked(Wrapper wrapper, int seq, long delayMs) {
         try {
+            if (holdTimer == null) holdTimer = new Timer(true);
+            TimerTask task = wrapper.newHoldTask(seq);
             holdTimer.schedule(task, delayMs);
-        } catch (IllegalStateException e) {
-            holdTimer = new Timer(true);
-            holdTimer.schedule(task, delayMs);
+            return task;
+        } catch (Throwable e) {
+            try { if (holdTimer != null) holdTimer.cancel(); } catch (Throwable ignored) {}
+            holdTimer = null;
+            try {
+                holdTimer = new Timer(true);
+                TimerTask retryTask = wrapper.newHoldTask(seq);
+                holdTimer.schedule(retryTask, delayMs);
+                return retryTask;
+            } catch (Throwable e2) {
+                try { if (holdTimer != null) holdTimer.cancel(); } catch (Throwable ignored) {}
+                holdTimer = null;
+                Log.w(TAG, "scheduleHold failed: " + e2);
+                return null;
+            }
         }
     }
 
@@ -302,6 +315,27 @@ public final class ConsoleKeyCarPlay {
             if (holdTask != null) { holdTask.cancel(); holdTask = null; }
         }
 
+        TimerTask newHoldTask(final int seq) {
+            return new TimerTask() {
+                public void run() {
+                    try {
+                        int id, code, terminal;
+                        synchronized (LOCK) {
+                            if (!waiting || holdSeq != seq) return;
+                            waiting = false;
+                            holdTask = null;
+                            id = waitId;
+                            code = waitCode;
+                            terminal = waitTerminal;
+                        }
+                        if (stock != null) stock.keyTyped(id, code, terminal);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "hold timer failed: " + t);
+                    }
+                }
+            };
+        }
+
         public void keyPressed(int id, int code, int terminal) {
             synchronized (LOCK) {
                 cancelWait();
@@ -328,26 +362,21 @@ public final class ConsoleKeyCarPlay {
                                    terminal == 0 && isKeyActive(key, CarPlayApp.isActive(), screenOwned),
                                    CarPlaySettingsUi.isKeyHoldStock());
                 if (what == DO_WAIT) {
+                    boolean scheduled;
                     synchronized (LOCK) {
                         cancelWait();
                         waiting = true;
                         waitId = id;
                         waitCode = code;
                         waitTerminal = terminal;
-                        final int seq = holdSeq;
-                        holdTask = new TimerTask() {
-                            public void run() {
-                                synchronized (LOCK) {
-                                    if (!waiting || holdSeq != seq) return;
-                                    waiting = false;
-                                    holdTask = null;
-                                }
-                                if (stock != null) stock.keyTyped(waitId, waitCode, waitTerminal);
-                            }
-                        };
-                        scheduleHold(holdTask, HOLD_MS);
+                        holdTask = scheduleHoldLocked(this, holdSeq, HOLD_MS);
+                        scheduled = (holdTask != null);
+                        if (!scheduled) {
+                            waiting = false;
+                            holdSeq++;
+                        }
                     }
-                    return;
+                    if (scheduled) return;
                 }
                 if (what == DO_ACTION) { open(action); return; }
             } catch (Throwable t) { Log.w(TAG, "key divert failed: " + t); }
