@@ -154,11 +154,6 @@ public final class ConsoleKeyCarPlay {
 
     /** Opens an arbitrary CarPlay URL (e.g. "app:com.spotify.client") via DSICarplay requestUI2. */
     public static boolean openUrl(String url, IFrameworkAccess fw) {
-        return openUrl(url, fw, "applinks preset");
-    }
-
-    /** Opens an arbitrary CarPlay URL via DSICarplay requestUI2 and switches to CarPlay if needed. */
-    public static boolean openUrl(String url, IFrameworkAccess fw, String source) {
         if (url == null || url.length() == 0) return false;
         UrlRequester u = urlRequester;
         if (u == null) {
@@ -173,7 +168,7 @@ public final class ConsoleKeyCarPlay {
         u.open(url);
         if (!onScreen) {
             if (fw != null) {
-                CarPlayDisclaimerSkip.press(fw, source != null ? source : "applinks preset");
+                CarPlayDisclaimerSkip.press(fw, "applinks preset");
             } else {
                 Log.w(TAG, "openUrl(" + url + "): CarPlay off-screen but framework is null; cannot switch HMI");
             }

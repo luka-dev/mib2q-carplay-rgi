@@ -2,9 +2,15 @@ import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.input.ConsoleKeyCarPlay;
 import com.luka.carplay.telephony.CarPlayDisclaimerSkip;
+import de.audi.atip.base.IFrameworkAccess;
+import de.audi.atip.hmi.IHMIServiceApp;
 import de.audi.atip.hmi.model.ButtonListener;
+import de.audi.atip.hmi.modelaccess.ChoiceModelApp;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 
 /* Per-key console mapping: actions and their URLs (never "music:" / UI_MEDIA 4), defaults carried
  * over from the two old switches, the press / hold decision, and the button wrapper and BACK
@@ -34,6 +40,45 @@ public final class ConsoleKeyCarPlayTest {
         Field f = wrapper.getClass().getDeclaredField("pressMs");
         f.setAccessible(true);
         f.setLong(wrapper, f.getLong(wrapper) - ms);
+    }
+
+    private static IFrameworkAccess fakeFramework(final int[] choice4095, final int[] flips, final boolean[] failGet) {
+        final ChoiceModelApp model = (ChoiceModelApp) Proxy.newProxyInstance(
+            ChoiceModelApp.class.getClassLoader(),
+            new Class[]{ ChoiceModelApp.class },
+            new InvocationHandler() {
+                public Object invoke(Object proxy, Method m, Object[] args) {
+                    String n = m.getName();
+                    if ("getValue".equals(n)) return Integer.valueOf(choice4095[0]);
+                    if ("setValue".equals(n)) {
+                        choice4095[0] = ((Integer) args[0]).intValue();
+                        flips[0]++;
+                        return null;
+                    }
+                    return null;
+                }
+            });
+        final IHMIServiceApp app = (IHMIServiceApp) Proxy.newProxyInstance(
+            IHMIServiceApp.class.getClassLoader(),
+            new Class[]{ IHMIServiceApp.class },
+            new InvocationHandler() {
+                public Object invoke(Object proxy, Method m, Object[] args) {
+                    if ("getChoiceModel".equals(m.getName()) && ((Integer) args[0]).intValue() == 4095) {
+                        if (failGet[0]) throw new RuntimeException("transient hmi failure");
+                        return model;
+                    }
+                    return null;
+                }
+            });
+        return (IFrameworkAccess) Proxy.newProxyInstance(
+            IFrameworkAccess.class.getClassLoader(),
+            new Class[]{ IFrameworkAccess.class },
+            new InvocationHandler() {
+                public Object invoke(Object proxy, Method m, Object[] args) {
+                    if ("getHmiServiceApp".equals(m.getName())) return app;
+                    return null;
+                }
+            });
     }
 
     public static void main(String[] args) throws Exception {
@@ -171,12 +216,6 @@ public final class ConsoleKeyCarPlayTest {
         lastUrl = null; stockLog = "";
         menu.keyPressed(115, 33, 0); menu.keyTyped(115, 33, 0); menu.keyReleased(115, 33, 0);
         check("PR".equals(stockLog) && "home:".equals(lastUrl), "MENU on CarPlay screen remaps to Home");
-        /* CarPlayDisclaimerSkip.openPhone opens mobilephone: via UrlRequester (and falls back cleanly when unbound). */
-        lastUrl = null;
-        CarPlayDisclaimerSkip.openPhone(null, "phone transition 300002");
-        check("mobilephone:".equals(lastUrl), "openPhone sends mobilephone: via UrlRequester");
-        ConsoleKeyCarPlay.setScreenChecker(null);
-
         /* openUrl must sample isCarPlayOnScreen() BEFORE invoking urlRequester.open() so a fast
          * synchronous SCREEN=DEVICE hand-over inside open() cannot suppress the MMI HMI switch. */
         final StringBuffer order = new StringBuffer();
@@ -190,11 +229,88 @@ public final class ConsoleKeyCarPlayTest {
         check(ConsoleKeyCarPlay.openUrl("app:com.apple.MobileSMS", null), "openUrl returns true");
         check("SU".equals(order.toString()) && "app:com.apple.MobileSMS".equals(lastUrl),
             "openUrl must check screen ownership before urlRequester.open: " + order);
-        ConsoleKeyCarPlay.setScreenChecker(null);
 
+        /* CarPlayDisclaimerSkip.openPhone: single URL+switch per guard->enter pair, unconditional
+         * switch even when screenOwned reports true, exit clears for fresh entry, failure does
+         * not lock out retry, separate terminals and prior console press do not suppress each other. */
+        final int[] choice4095 = { 0 };
+        final int[] flips = { 0 };
+        final boolean[] failGet = { false };
+        final int[] urlCount = { 0 };
+        final int[] uiCount = { 0 };
+        IFrameworkAccess fakeFw = fakeFramework(choice4095, flips, failGet);
+
+        ConsoleKeyCarPlay.setScreenChecker(new ConsoleKeyCarPlay.ScreenChecker() {
+            public boolean isCarPlayOnScreen() { return true; }
+        });
+        ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
+            public void open(String url) { urlCount[0]++; lastUrl = url; }
+        });
+        ConsoleKeyCarPlay.setUiRequester(new ConsoleKeyCarPlay.UiRequester() {
+            public void open(int ui) { uiCount[0]++; lastUi = ui; }
+        });
+
+        /* Prior console-key press sets lastPress, yet openPhone must still send mobilephone: and flip 4095. */
+        CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        CarPlayDisclaimerSkip.onPhoneDisclaimerExit(1);
+        CarPlayDisclaimerSkip.press(fakeFw, "console key");
+        check(flips[0] == 1, "prior press flipped 4095 once");
+        lastUrl = null;
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone transition 300002");
+        check("mobilephone:".equals(lastUrl) && urlCount[0] == 1 && flips[0] == 2,
+            "openPhone sends mobilephone: and flips 4095 even when on-screen and after prior press");
+
+        /* Immediate execEnterAction on same terminal is deduplicated (0 extra URLs, 0 extra flips). */
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
+        check(urlCount[0] == 1 && flips[0] == 2, "guard+enter pair must not double-send mobilephone: or 4095");
+
+        /* Independent terminal 1 is not suppressed by terminal 0. */
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 1, "phone enter 300553");
+        check(urlCount[0] == 2 && flips[0] == 3, "other terminal must not be suppressed");
+
+        /* Exiting state 300553 clears the terminal marker so a fresh entry works immediately. */
+        CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
+        check(urlCount[0] == 3 && flips[0] == 4, "exit clears per-terminal marker for fresh entry");
+
+        /* Transient HMI model failure must not suppress the retry on execEnterAction. */
+        CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        failGet[0] = true;
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone transition 300002");
+        check(flips[0] == 4, "failed model lookup did not flip 4095");
+        failGet[0] = false;
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
+        check(flips[0] == 5, "failed guard attempt must not suppress valid enter fallback");
+
+        /* Throwing UrlRequester must still flip 4095 unconditionally. */
+        CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
+            public void open(String url) { throw new RuntimeException("boom"); }
+        });
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
+        check(flips[0] == 6, "throwing requester must still flip 4095");
+
+        /* Unbound UrlRequester falls back to UiRequester(UI_PHONE=2) + 4095; fully unbound still flips 4095. */
+        CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        ConsoleKeyCarPlay.setUrlRequester(null);
+        lastUi = 0;
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
+        check(lastUi == 2 && uiCount[0] == 1 && flips[0] == 7, "unbound URL requester falls back to UI_PHONE=2 and flips 4095");
+
+        CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        ConsoleKeyCarPlay.setUiRequester(null);
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
+        check(flips[0] == 8, "fully unbound openPhone still flips 4095");
+
+        /* Null framework in press() must not advance lastPress or suppress a subsequent real press. */
+        set(CarPlayDisclaimerSkip.class, "lastPress", Long.valueOf(0L));
+        CarPlayDisclaimerSkip.press(null, "null test");
+        CarPlayDisclaimerSkip.press(fakeFw, "after null");
+        check(flips[0] == 9, "null framework press must not block valid press");
+
+        ConsoleKeyCarPlay.setScreenChecker(null);
         ConsoleKeyCarPlay.setUrlRequester(null);
         ConsoleKeyCarPlay.setUiRequester(null);
-        CarPlayDisclaimerSkip.openPhone(null, "phone transition 300002");
-        System.out.println("ConsoleKeyCarPlay: actions, defaults, hold decision, button wrapper and hold timer");
+        System.out.println("ConsoleKeyCarPlay: actions, defaults, hold decision, button wrapper, hold timer and Phone disclaimer skip");
     }
 }
