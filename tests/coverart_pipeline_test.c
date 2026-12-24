@@ -843,6 +843,62 @@ int main(void)
     announce_full(2005, NULL, "ArtistY", NULL, 0, 0, -1, 0);
     assert(!track.claimed && !track.carried_cover && notified_crc == 0);
 
+    /* #222: NetEase / QQ Music live-lyric mode moves Title -> Artist and Artist -> Album
+     * mid-song without item ID, duration, or TLV 26. Cover must stay claimed across the
+     * shift, subsequent lyric ticks, symmetric header restore, and in-flight transfers,
+     * while a real track change (unrelated artist) still clears it. */
+    coverart_reset_recv_stream();
+    fake_now_ms += 10000;
+    announce_full(0, "MySongTitle", "MySinger", "MyAlbum", 209000, 1, -1, 0);
+    announce_full(0, NULL, NULL, NULL, 0, 0, 184, 0);
+    send_image(184, 0xc0, jpeg, jpeg_len);
+    wait_for_decode();
+    assert(track.claimed && notified_crc != 0);
+    uint64_t song_crc = notified_crc;
+
+    /* 1) Title -> Artist shift on first lyric line preserves artwork and relabels owner. */
+    fake_now_ms += 500;
+    held = notifications;
+    announce_full(0, "First lyric line here", "MySongTitle", "MySinger", 0, 0, -1, 0);
+    assert(track.claimed && notified_crc == song_crc && notifications == held + 1);
+    assert(!strcmp(notified_title, "First lyric line here") && !strcmp(notified_artist, "MySongTitle"));
+
+    /* 2) Subsequent lyric lines with stable shifted artist/album keep artwork. */
+    fake_now_ms += 3000;
+    held = notifications;
+    announce_full(0, "Second lyric line here", "MySongTitle", "MySinger", 0, 0, -1, 0);
+    assert(track.claimed && notified_crc == song_crc && notifications == held + 1);
+    assert(!strcmp(notified_title, "Second lyric line here") && !strcmp(notified_artist, "MySongTitle"));
+
+    /* 3) Symmetric return from live-lyric mode back to original header keeps artwork. */
+    fake_now_ms += 3000;
+    held = notifications;
+    announce_full(0, "MySongTitle", "MySinger", "MyAlbum", 0, 0, -1, 0);
+    assert(track.claimed && notified_crc == song_crc && notifications == held + 1);
+    assert(!strcmp(notified_title, "MySongTitle") && !strcmp(notified_artist, "MySinger"));
+
+    /* 4) Real next track (unrelated artist, even without duration) still clears artwork. */
+    fake_now_ms += 5000;
+    held = notifications;
+    announce_full(0, "DifferentSong", "DifferentSinger", "DifferentAlbum", 0, 0, -1, 0);
+    assert(!track.claimed && notified_crc == 0 && notifications == held + 1);
+
+    /* 5) Title -> Artist shift while initial artwork transfer is still in-flight must NOT
+     * increment item_epoch or drop expected_file/transfer. */
+    coverart_reset_recv_stream();
+    fake_now_ms += 10000;
+    announce_full(0, "InflightSong", "InflightSinger", "InflightAlbum", 232000, 1, -1, 0);
+    announce_full(0, NULL, NULL, NULL, 0, 0, 185, 0);
+    uint64_t inflight_lyric_xfer = begin_artwork_transfer(185);
+    start_paused_decode(&decoder, inflight_lyric_xfer);
+    fake_now_ms += 500;
+    announce_full(0, "Early lyric line", "InflightSong", "InflightSinger", 0, 0, -1, 0);
+    assert(track.transfer == inflight_lyric_xfer);
+    held = notifications;
+    finish_paused_decode(decoder);
+    assert(decode_result && track.claimed && notifications == held + 1 && notified_crc != 0);
+    assert(!strcmp(notified_title, "Early lyric line") && !strcmp(notified_artist, "InflightSong"));
+
     coverart_runtime_shutdown();
     puts("coverart_pipeline_test: real EXIF JPEG decode, session reset, early/late artwork, reused ID during decode and transfer, metadata deltas, retained cover across ID/file churn, placeholder flag and PNG publication PASS");
     return 0;

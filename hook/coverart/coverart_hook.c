@@ -677,10 +677,25 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
     /* Synchronized lyrics apps (e.g. Soda Music, QQ Music, NetEase) push live
      * lyric lines by mutating MediaItemTitle mid-song without TLV 26 and with
      * unchanged artist/album/duration. Treat those as a same-track relabel so
-     * valid artwork and artist survive every lyric tick. */
-    bool is_lyric_update = !same_id && !item_changed && title_changed && title[0] != 0 &&
-                           !has_file && has_track_anchor &&
-                           !artist_differs && !album_differs && !duration_differs;
+     * valid artwork and artist survive every lyric tick.
+     *
+     * NetEase Cloud Music and QQ Music also switch from the initial track
+     * header into live-lyric mode mid-song by moving the song title into Artist
+     * (and shifting Artist/Album into Album) while placing the lyric line in
+     * Title, omitting item ID, duration, and TLV 26 (#222). Recognize that
+     * one-shot shift and its symmetric return to the original header too. */
+    bool lyric_title_shift = !has_item && !has_duration && !has_file &&
+                             title_changed && title[0] != 0 &&
+                             has_artist && strcmp(artist, track.title) == 0 &&
+                             has_track_anchor;
+    bool lyric_header_restore = !has_item && !has_duration && !has_file &&
+                                title_changed && title[0] != 0 &&
+                                track.artist[0] != 0 && strcmp(title, track.artist) == 0 &&
+                                has_artist && track.album[0] != 0 && strcmp(artist, track.album) == 0;
+    bool is_lyric_update = (!same_id && !item_changed && title_changed && title[0] != 0 &&
+                            !has_file && has_track_anchor &&
+                            !artist_differs && !album_differs && !duration_differs) ||
+                           lyric_title_shift || lyric_header_restore;
     bool empty_title = has_title && title[0] == 0;
     /* Title and artist are what the consumer matches artwork against.
      * Ignore artist-only partial deltas without item ID or title (iOS sends
@@ -765,7 +780,8 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
     } else if (explicit_no_art) {
         track.file_only_ts_ms = 0;
     }
-    bool carried_meta_changed = track.carried_cover && (album_differs || artist_differs) && !new_item;
+    bool carried_meta_changed = track.carried_cover && (album_differs || artist_differs) &&
+                                !new_item && !lyric_title_shift && !lyric_header_restore;
     bind_announced_file();
     if (new_item || relabel || refile || explicit_no_art || carried_meta_changed) {
         /* The published image stays valid while the track identity is unchanged,
@@ -783,12 +799,16 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
     bool claimed = track.claimed;
     unsigned long long transfer = track.transfer;
     pthread_mutex_unlock(&worker_mutex);
+    (void)transfer;
     /* Flags only, never the text. Explains every claim transition on the unit. */
-    if (new_item || refile || explicit_no_art || claimed != was_claimed)
+    if (new_item || refile || explicit_no_art || claimed != was_claimed ||
+        lyric_title_shift || lyric_header_restore)
         LOG_INFO(LOG_MODULE,
-                 "NowPlaying id=%d/%d title=%d artist=%d alb=%d dur=%d file=%d lyric=%d adopt=%d same_alb=%d text_new=%d new_item=%d transfer=%llu claimed=%d->%d",
+                 "NowPlaying id=%d/%d title=%d artist=%d alb=%d dur=%d file=%d lyric=%d shift=%d adopt=%d same_alb=%d text_new=%d new_item=%d transfer=%llu claimed=%d->%d",
                  has_item, same_id, has_title, has_artist, has_album, has_duration,
-                 has_file ? file : -2, is_lyric_update, adopt_recent_file, same_album,
+                 has_file ? file : -2, is_lyric_update,
+                 lyric_title_shift ? 1 : (lyric_header_restore ? 2 : 0),
+                 adopt_recent_file, same_album,
                  text_new, new_item, transfer, was_claimed, claimed);
     else if (is_lyric_update)
         LOG_DEBUG(LOG_MODULE,
