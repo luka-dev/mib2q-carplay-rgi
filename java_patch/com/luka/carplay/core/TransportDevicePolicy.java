@@ -410,12 +410,39 @@ public final class TransportDevicePolicy {
     private static final Object REMINDER_LOCK = new Object();
     private static WeakReference lastReminderListener;
     private static TerminalModeDevice lastReminderDevice;
+    private static final WeakReference[] stoppedReminderListeners = new WeakReference[8];
+    private static int stoppedReminderCursor = 0;
+
+    private static boolean isStoppedReminderListenerLocked(Object listener) {
+        if (listener == null) return false;
+        for (int i = 0; i < stoppedReminderListeners.length; i++) {
+            WeakReference ref = stoppedReminderListeners[i];
+            if (ref == null) continue;
+            Object obj = ref.get();
+            if (obj == null) {
+                stoppedReminderListeners[i] = null;
+            } else if (obj == listener) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void markStoppedReminderListenerLocked(Object listener) {
+        if (listener == null || isStoppedReminderListenerLocked(listener)) return;
+        stoppedReminderListeners[stoppedReminderCursor] = new WeakReference(listener);
+        stoppedReminderCursor = (stoppedReminderCursor + 1) % stoppedReminderListeners.length;
+    }
 
     /** Clears tracked reminder listener state (tests only). */
     public static void resetReminderHookState() {
         synchronized (REMINDER_LOCK) {
             lastReminderListener = null;
             lastReminderDevice = null;
+            for (int i = 0; i < stoppedReminderListeners.length; i++) {
+                stoppedReminderListeners[i] = null;
+            }
+            stoppedReminderCursor = 0;
         }
     }
 
@@ -426,14 +453,16 @@ public final class TransportDevicePolicy {
     }
 
     /** Hook entry point for ReminderPopupHandler$ReminderTMUpdateListener. Records the live
-     *  listener and active device (weakly, cleared on inactive) so toggling the "Wired CarPlay
-     *  Reminder Only" setting takes effect immediately for an already-connected wireless session. */
+     *  listener and active device (weakly, cleared on inactive, ignored once stopped) so toggling
+     *  the "Wired Phone Reminder Only" setting takes effect immediately for an active session. */
     public static boolean activeForPhoneReminder(TerminalModeDevice device,
                                                  DefaultTerminalModeUpdateListener listener) {
         if (listener != null) {
             synchronized (REMINDER_LOCK) {
-                lastReminderListener = new WeakReference(listener);
-                lastReminderDevice = (device != null && device.isActive()) ? device : null;
+                if (!isStoppedReminderListenerLocked(listener)) {
+                    lastReminderListener = new WeakReference(listener);
+                    lastReminderDevice = (device != null && device.isActive()) ? device : null;
+                }
             }
         }
         if (device == null || !device.isActive()) return false;
@@ -443,12 +472,15 @@ public final class TransportDevicePolicy {
         return !(token instanceof TMDeviceID) || !isWirelessAddress(((TMDeviceID)token).address);
     }
 
-    /** Clears tracked reminder listener state on WirelessChargingServiceProvider.stopService()
-     *  (ReminderPopupHandler.deinit), serialized on the listener monitor (lock order: listener -> REMINDER_LOCK). */
+    /** Clears and tombstones tracked reminder listener state on
+     *  WirelessChargingServiceProvider.stopService() (ReminderPopupHandler.deinit), serialized on
+     *  the listener monitor (lock order: listener -> REMINDER_LOCK) so a late OSGi callback
+     *  captured before unregister cannot re-register a stopped handler. */
     public static void onReminderServiceStopped(Object service) {
         if (!(service instanceof DefaultTerminalModeUpdateListener)) return;
         synchronized (service) {
             synchronized (REMINDER_LOCK) {
+                markStoppedReminderListenerLocked(service);
                 if (lastReminderListener != null && lastReminderListener.get() == service) {
                     lastReminderListener = null;
                     lastReminderDevice = null;
@@ -467,7 +499,8 @@ public final class TransportDevicePolicy {
         synchronized (REMINDER_LOCK) {
             if (lastReminderListener != null) {
                 Object ref = lastReminderListener.get();
-                if (ref instanceof DefaultTerminalModeUpdateListener) {
+                if (ref instanceof DefaultTerminalModeUpdateListener
+                        && !isStoppedReminderListenerLocked(ref)) {
                     listener = (DefaultTerminalModeUpdateListener) ref;
                 } else {
                     lastReminderListener = null;
@@ -479,7 +512,8 @@ public final class TransportDevicePolicy {
         synchronized (listener) {
             TerminalModeDevice device = null;
             synchronized (REMINDER_LOCK) {
-                if (lastReminderListener != null
+                if (!isStoppedReminderListenerLocked(listener)
+                        && lastReminderListener != null
                         && lastReminderListener.get() == listener
                         && lastReminderDevice != null
                         && lastReminderDevice.isActive()) {

@@ -1055,6 +1055,13 @@ public final class TransportDevicePolicyTest {
         CarPlaySettingsUi.selectWiredReminderOnly(0);
         check(epsCalls.isEmpty() && !((Boolean)get(handler, "isTerminalModeActive")).booleanValue(),
             "toggle after stopService() must NOT replay on a torn-down listener: " + epsCalls);
+        // A late OSGi callback captured before unregister() must NOT re-register the stopped listener.
+        CarPlaySettingsUi.selectWiredReminderOnly(1);
+        update.invoke(listener, wireless);
+        epsCalls.clear();
+        CarPlaySettingsUi.selectWiredReminderOnly(0);
+        check(epsCalls.isEmpty() && !((Boolean)get(handler, "isTerminalModeActive")).booleanValue(),
+            "late callback after stopService() must NOT re-register stopped handler for toggles: " + epsCalls);
         CarPlaySettingsUi.selectWiredReminderOnly(1);
         TransportDevicePolicy.resetReminderHookState();
     }
