@@ -98,6 +98,10 @@ enum Phase {
 pub(crate) struct BtReconnect {
     supported: bool,
     phase: Phase,
+    /// Set once the current automatic cycle has dispatched under a multi-peer policy (>1 phone);
+    /// stays set across temporary eligibility drops to 1 phone so budget protection holds even
+    /// if a peer is removed mid-rotation or during dial 33.
+    rotation_active: bool,
     /// Set once a multi-peer automatic rotation exhausts ROTATE_MAX_ATTEMPTS without connecting;
     /// cleared on genuinely new events (ready, connected, arm from Idle, trigger_manual).
     rotation_exhausted: bool,
@@ -135,6 +139,7 @@ impl BtReconnect {
     }
 
     fn reset_rotation_cycle(&mut self) {
+        self.rotation_active = false;
         self.rotation_exhausted = false;
         self.rotation_woken_peers.clear();
     }
@@ -164,7 +169,7 @@ impl BtReconnect {
                         manual,
                     },
                     None => {
-                        if !manual && attempt >= ROTATE_MAX_ATTEMPTS {
+                        if !manual && (self.rotation_active || attempt >= ROTATE_MAX_ATTEMPTS) {
                             self.rotation_exhausted = true;
                         }
                         Phase::Idle
@@ -492,7 +497,7 @@ impl BtReconnect {
         }
         self.expire_if_finished(now);
         let addresses = eligible_addresses(policy);
-        let multi_peer = addresses.len() > 1;
+        let multi_peer = addresses.len() > 1 || self.rotation_active || self.rotation_exhausted;
         let preferred = preferred.filter(|address| addresses.contains(address));
         self.trigger_internal(now, preferred, false, multi_peer)
     }
@@ -616,6 +621,7 @@ impl BtReconnect {
                 ..
             } if address == addr => {
                 self.phase = match deferred_known {
+                    Some(def) if def.manual && def.preferred == Some(addr) => Phase::Idle,
                     Some(def) => Phase::QueuedKnown {
                         due: now,
                         attempt: def.attempt,
@@ -633,6 +639,7 @@ impl BtReconnect {
                 ..
             } if address == addr => {
                 self.phase = match deferred_known {
+                    Some(def) if def.manual && def.preferred == Some(addr) => Phase::Idle,
                     Some(def) => Phase::QueuedKnown {
                         due: now,
                         attempt: def.attempt,
@@ -654,23 +661,35 @@ impl BtReconnect {
             } => {
                 if let Some(def) = deferred_known.as_mut() {
                     if def.preferred == Some(addr) {
-                        def.preferred = None;
-                        def.prefer_exact = false;
+                        if def.manual {
+                            *deferred_known = None;
+                        } else {
+                            def.preferred = None;
+                            def.prefer_exact = false;
+                        }
                     }
                 }
                 None
             }
             Phase::QueuedKnown {
-                ref mut preferred,
-                ref mut prefer_exact,
+                preferred,
+                manual,
                 ..
-            } => {
-                if *preferred == Some(addr) {
+            } if preferred == Some(addr) => {
+                if manual {
+                    self.phase = Phase::Idle;
+                } else if let Phase::QueuedKnown {
+                    ref mut preferred,
+                    ref mut prefer_exact,
+                    ..
+                } = self.phase
+                {
                     *preferred = None;
                     *prefer_exact = false;
                 }
                 None
             }
+            Phase::QueuedKnown { .. } => None,
             Phase::ActiveKnown {
                 peer,
                 attempt,
@@ -718,7 +737,10 @@ impl BtReconnect {
         } else {
             let addresses = eligible_addresses(policy);
             phones = addresses.len();
-            if phones > 1 && attempt >= ROTATE_MAX_ATTEMPTS {
+            if phones > 1 {
+                self.rotation_active = true;
+            }
+            if (phones > 1 || self.rotation_active) && attempt >= ROTATE_MAX_ATTEMPTS {
                 self.rotation_exhausted = true;
                 self.phase = Phase::Idle;
                 return None;
@@ -740,12 +762,17 @@ impl BtReconnect {
             return None;
         };
         let next_attempt = attempt + 1;
+        let delay_phones = if !manual && self.rotation_active {
+            phones.max(2)
+        } else {
+            phones
+        };
         self.phase = Phase::ActiveKnown {
             peer,
             attempt: next_attempt,
             request_until: now.saturating_add(REQUEST_LIFETIME_MS),
             policy_due: now.saturating_add(POLICY_INTERVAL_MS),
-            next_due: retry_delay(next_attempt, phones).map(|delay| now.saturating_add(delay)),
+            next_due: retry_delay(next_attempt, delay_phones).map(|delay| now.saturating_add(delay)),
             manual,
         };
         Some(request_frame(peer))
@@ -920,15 +947,25 @@ impl BtReconnect {
                     };
                     return Some(cancel_frame());
                 }
+                if !manual && self.rotation_active && attempt >= ROTATE_MAX_ATTEMPTS {
+                    self.rotation_exhausted = true;
+                    self.phase = Phase::Idle;
+                    return None;
+                }
                 let next_attempt = attempt + 1;
+                let next_due = if !manual && self.rotation_active {
+                    retry_delay(next_attempt, 2).map(|delay| now.saturating_add(delay))
+                } else {
+                    BACKOFF_MS
+                        .get(next_attempt)
+                        .map(|delay| now.saturating_add(*delay))
+                };
                 self.phase = Phase::ActiveKnown {
                     peer,
                     attempt: next_attempt,
                     request_until: now.saturating_add(REQUEST_LIFETIME_MS),
                     policy_due: next_policy_due,
-                    next_due: BACKOFF_MS
-                        .get(next_attempt)
-                        .map(|delay| now.saturating_add(*delay)),
+                    next_due,
                     manual,
                 };
                 Some(request_frame(peer))
@@ -1811,6 +1848,67 @@ mod tests {
         }
         assert_eq!(d3, ROTATE_MAX_ATTEMPTS, "arm/churn must not exceed ROTATE_MAX_ATTEMPTS");
         assert!(matches!(r3.phase, Phase::Idle));
+
+        // 4) Dropping to 1 eligible phone during dial 33 + waking A (and optionally restoring B)
+        //    must NOT reset attempt to 0 or exceed ROTATE_MAX_ATTEMPTS.
+        let one_phone = "last_used=bt:02:00:00:00:00:01\n";
+        for restore_b in [false, true] {
+            std::fs::write(&p, two_phones).unwrap();
+            let mut r4 = BtReconnect::default();
+            r4.ready(0);
+            let mut d4 = 0usize;
+            let mut dial33_at = 0u64;
+            for now in (0..1_200_000u64).step_by(100) {
+                if let Some(frame) = r4.tick(now, false, &p)
+                    && frame.kind == TYPE_CONNECT_REQUEST
+                {
+                    d4 += 1;
+                    if d4 == ROTATE_MAX_ATTEMPTS {
+                        dial33_at = now;
+                        break;
+                    }
+                }
+            }
+            assert_eq!(d4, ROTATE_MAX_ATTEMPTS);
+            std::fs::write(&p, one_phone).unwrap();
+            assert_eq!(r4.trigger(dial33_at + 2_000, Some(a), &p), None);
+            if restore_b {
+                std::fs::write(&p, two_phones).unwrap();
+            }
+            for now in ((dial33_at + 2_000)..(dial33_at + 60_000)).step_by(100) {
+                if let Some(frame) = r4.tick(now, false, &p)
+                    && frame.kind == TYPE_CONNECT_REQUEST
+                {
+                    d4 += 1;
+                }
+            }
+            assert_eq!(
+                d4, ROTATE_MAX_ATTEMPTS,
+                "dropping to one phone during dial 33 (restore_b={restore_b}) exceeded cap"
+            );
+            assert!(matches!(r4.phase, Phase::Idle));
+        }
+
+        // 5) Forgetting a queued manual target B with auto=0 cancels the queued manual operation
+        //    instead of falling back to last_used A.
+        std::fs::write(
+            &p,
+            "wireless=1\nauto=0\nlast_used=bt:02:00:00:00:00:01\nknown=bt:02:00:00:00:00:02\n",
+        )
+        .unwrap();
+        let mut r5 = BtReconnect::default();
+        r5.ready(0);
+        assert_eq!(r5.trigger_manual(0, Some(b), &p), None);
+        let mut t5 = 0;
+        for delay in &BACKOFF_MS[..4] {
+            t5 += *delay;
+            assert_eq!(r5.tick(t5, false, &p).unwrap().data, b);
+        }
+        // Expire dial 4 (14_000 + 13_000 = 27_000) into QueuedKnown { due: 29_000, manual: true, preferred: Some(b) }.
+        assert_eq!(r5.tick(27_000, false, &p), None);
+        assert_eq!(r5.forget_peer("bt:02:00:00:00:00:02", 27_000), None);
+        assert_eq!(r5.tick(29_000, false, &p), None);
+        assert!(matches!(r5.phase, Phase::Idle));
 
         let _ = std::fs::remove_file(&p);
     }
