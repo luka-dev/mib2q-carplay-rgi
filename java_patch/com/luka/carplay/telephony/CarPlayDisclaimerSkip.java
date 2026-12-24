@@ -46,7 +46,10 @@ public final class CarPlayDisclaimerSkip {
     private static final long[] entryStartedAt = new long[MAX_TERMINALS];
     private static final boolean[] entryUrlSent = new boolean[MAX_TERMINALS];
     private static final boolean[] entrySwitchSent = new boolean[MAX_TERMINALS];
-    private static final boolean[] entryInFlight = new boolean[MAX_TERMINALS];
+    private static final boolean[] entryUrlInFlight = new boolean[MAX_TERMINALS];
+    private static final boolean[] entrySwitchInFlight = new boolean[MAX_TERMINALS];
+    private static final IFrameworkAccess[] pendingSwitchFramework = new IFrameworkAccess[MAX_TERMINALS];
+    private static final String[] pendingSwitchSource = new String[MAX_TERMINALS];
 
     private CarPlayDisclaimerSkip() {}
 
@@ -62,7 +65,10 @@ public final class CarPlayDisclaimerSkip {
             entryStartedAt[slot] = 0L;
             entryUrlSent[slot] = false;
             entrySwitchSent[slot] = false;
-            entryInFlight[slot] = false;
+            entryUrlInFlight[slot] = false;
+            entrySwitchInFlight[slot] = false;
+            pendingSwitchFramework[slot] = null;
+            pendingSwitchSource[slot] = null;
         }
     }
 
@@ -77,47 +83,86 @@ public final class CarPlayDisclaimerSkip {
         long now = System.currentTimeMillis();
         int myGen;
         boolean needUrl;
-        boolean needSwitch;
+        boolean needSwitch = false;
         synchronized (CarPlayDisclaimerSkip.class) {
-            if (entryInFlight[slot]) return;
             long started = entryStartedAt[slot];
-            if (started != 0L && (now < started || now - started >= ABANDON_TIMEOUT_MS)) {
+            if (!entryUrlInFlight[slot] && !entrySwitchInFlight[slot]
+                    && started != 0L && (now < started || now - started >= ABANDON_TIMEOUT_MS)) {
                 entryGen[slot]++;
                 entryStartedAt[slot] = 0L;
                 entryUrlSent[slot] = false;
                 entrySwitchSent[slot] = false;
+                pendingSwitchFramework[slot] = null;
+                pendingSwitchSource[slot] = null;
             }
-            needUrl = !entryUrlSent[slot];
-            needSwitch = !entrySwitchSent[slot] && framework != null;
+            needUrl = !entryUrlSent[slot] && !entryUrlInFlight[slot];
+            if (!entrySwitchSent[slot] && framework != null) {
+                if (!entrySwitchInFlight[slot]) {
+                    needSwitch = true;
+                } else {
+                    /* An overlapping failing guard is in flight: hand it this valid framework
+                     * so the 4095 switch completes if the in-flight attempt fails. */
+                    pendingSwitchFramework[slot] = framework;
+                    pendingSwitchSource[slot] = source;
+                }
+            }
             if (!needUrl && !needSwitch) return;
             if (entryStartedAt[slot] == 0L) {
                 entryStartedAt[slot] = now;
             }
             myGen = entryGen[slot];
-            entryInFlight[slot] = true;
+            if (needUrl) entryUrlInFlight[slot] = true;
+            if (needSwitch) entrySwitchInFlight[slot] = true;
         }
 
-        boolean urlOk = false;
         if (needUrl) {
+            boolean urlOk = false;
             try {
                 urlOk = ConsoleKeyCarPlay.perform(ConsoleKeyCarPlay.ACTION_PHONE);
             } catch (Throwable t) {
                 Log.w(TAG, "CarPlay Phone request failed (" + source + "): " + t);
             }
-        }
-        boolean switchOk = false;
-        if (needSwitch) {
-            switchOk = flipChoice4095(framework, source);
+            synchronized (CarPlayDisclaimerSkip.class) {
+                if (entryGen[slot] == myGen) {
+                    if (urlOk) entryUrlSent[slot] = true;
+                    entryUrlInFlight[slot] = false;
+                    if (!entryUrlSent[slot] && !entrySwitchSent[slot] && !entrySwitchInFlight[slot]) {
+                        entryStartedAt[slot] = 0L;
+                    }
+                }
+            }
         }
 
-        synchronized (CarPlayDisclaimerSkip.class) {
-            if (entryGen[slot] == myGen) {
-                if (urlOk) entryUrlSent[slot] = true;
-                if (switchOk) entrySwitchSent[slot] = true;
-                if (!entryUrlSent[slot] && !entrySwitchSent[slot]) {
-                    entryStartedAt[slot] = 0L;
+        if (needSwitch) {
+            IFrameworkAccess curFw = framework;
+            String curSrc = source;
+            while (curFw != null) {
+                boolean switchOk = flipChoice4095(curFw, curSrc);
+                curFw = null;
+                synchronized (CarPlayDisclaimerSkip.class) {
+                    if (entryGen[slot] != myGen) {
+                        break;
+                    }
+                    if (switchOk) {
+                        entrySwitchSent[slot] = true;
+                        pendingSwitchFramework[slot] = null;
+                        pendingSwitchSource[slot] = null;
+                        entrySwitchInFlight[slot] = false;
+                        break;
+                    }
+                    if (pendingSwitchFramework[slot] != null) {
+                        curFw = pendingSwitchFramework[slot];
+                        curSrc = pendingSwitchSource[slot];
+                        pendingSwitchFramework[slot] = null;
+                        pendingSwitchSource[slot] = null;
+                    } else {
+                        entrySwitchInFlight[slot] = false;
+                        if (!entryUrlSent[slot] && !entryUrlInFlight[slot]) {
+                            entryStartedAt[slot] = 0L;
+                        }
+                        break;
+                    }
                 }
-                entryInFlight[slot] = false;
             }
         }
     }

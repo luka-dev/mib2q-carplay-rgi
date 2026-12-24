@@ -323,6 +323,42 @@ public final class ConsoleKeyCarPlayTest {
         CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
         check(urlCount[0] == 2 && flips[0] == flipsBefore + 2, "exit during in-flight call must allow subsequent fresh entry");
 
+        /* Overlapping valid entry while null-framework guard is in flight inside URL dispatch:
+         * must still flip 4095 immediately without duplicating the URL request. */
+        CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        urlCount[0] = 0;
+        flipsBefore = flips[0];
+        ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
+            public void open(String url) {
+                urlCount[0]++;
+                CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "overlapping enter 300553");
+            }
+        });
+        CarPlayDisclaimerSkip.openPhone(null, 0, "null guard 300002");
+        check(urlCount[0] == 1 && flips[0] == flipsBefore + 1,
+            "overlapping valid entry during null-fw guard must complete 4095 flip once (urls=" + urlCount[0] + " flips=" + (flips[0] - flipsBefore) + ")");
+
+        /* Overlapping valid entry while a failing guard is in flight inside choice lookup:
+         * failing guard must hand off to the queued valid framework and flip 4095 once. */
+        CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        urlCount[0] = 0;
+        flipsBefore = flips[0];
+        ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
+            public void open(String url) { urlCount[0]++; lastUrl = url; }
+        });
+        IFrameworkAccess overlappingBadFw = (IFrameworkAccess) Proxy.newProxyInstance(
+            IFrameworkAccess.class.getClassLoader(), new Class<?>[]{ IFrameworkAccess.class },
+            (p, m, a) -> {
+                if ("getHmiServiceApp".equals(m.getName())) {
+                    CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "overlapping valid enter");
+                    throw new RuntimeException("transient failing guard");
+                }
+                return null;
+            });
+        CarPlayDisclaimerSkip.openPhone(overlappingBadFw, 0, "failing guard");
+        check(urlCount[0] == 1 && flips[0] == flipsBefore + 1,
+            "overlapping valid entry during failing guard must complete 4095 flip once (urls=" + urlCount[0] + " flips=" + (flips[0] - flipsBefore) + ")");
+
         /* Throwing UrlRequester must still flip 4095 unconditionally. */
         CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
         flipsBefore = flips[0];
