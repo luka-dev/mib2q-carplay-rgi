@@ -15,6 +15,7 @@ import de.esolutions.hmi.widgets.audi.evo.widgets.menu.list.IListWidgetDataAcces
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.list.ListController;
 import de.esolutions.hmi.widgets.audi.evo.widgets.menu.list.ListItemFactory;
 import de.audi.atip.log.LogChannel;
+import de.audi.atip.interapp.terminalmode.TerminalModeDevice;
 import de.audi.atip.utils.dispatching.IDispatcher;
 import de.audi.atip.utils.generics.*;
 import de.esolutions.fw.util.commons.timeout.ITimeSource;
@@ -889,8 +890,48 @@ public final class TransportDevicePolicyTest {
         check(connCodes.equals(Arrays.asList(5, 6)),
               "STARTED in Connecting must replay CONNECTED(5) before STARTED(6): " + connCodes);
     }
+    // Exercise the real listener and both stock reminder predicates without starting MMI services.
+    static void phoneReminder() throws Exception {
+        Class<?> handlerClass = Class.forName("de.audi.app.wirelesscharging.core.ReminderPopupHandler");
+        Object handler = U.allocateInstance(handlerClass);
+        put(handler, "log", LOG);
+        // Skip the listener's separate extended-power update, which needs live MMI services.
+        put(handler, "isPopupReminderShowing", true);
+        Class<?> listenerClass = Class.forName(handlerClass.getName() + "$ReminderTMUpdateListener");
+        Object listener = U.allocateInstance(listenerClass);
+        put(listener, "this$0", handler);
+        Method update = listenerClass.getDeclaredMethod("updateActiveDeviceState", TerminalModeDevice.class);
+        Method sound = handlerClass.getDeclaredMethod("isSoundReminderRequired");
+        Method popup = handlerClass.getDeclaredMethod("isPopupReminderRequired");
+        update.setAccessible(true);
+        sound.setAccessible(true);
+        popup.setAccessible(true);
+
+        int cp = TerminalModeDevice.CONN_METHOD_CARPLAY;
+        Object usb = phone("usb-hash").getUniqueID();
+        Object wifi = phone("wireless-hash").getUniqueID();
+        TerminalModeDevice wireless = new TerminalModeDevice(wifi, "iPhone", cp, true, true, true);
+        update.invoke(listener, new TerminalModeDevice(usb, "iPhone", cp, true, true, true));
+        check((Boolean)sound.invoke(handler), "USB reminder lost");
+        update.invoke(listener, wireless);
+        check(!(Boolean)sound.invoke(handler) && !(Boolean)popup.invoke(handler), "wireless alone triggered reminder");
+        check(wireless.isActive(), "wireless session changed outside the reminder");
+        put(handler, "chargingInfo", 4);
+        check((Boolean)sound.invoke(handler), "phone box reminder lost");
+        put(handler, "chargingInfo", 0);
+        put(handler, "isDeviceConnectedViaUsbAndBT", true);
+        check((Boolean)sound.invoke(handler), "independent USB+BT reminder lost");
+        put(handler, "isDeviceConnectedViaUsbAndBT", false);
+        update.invoke(listener, new TerminalModeDevice(wifi, "phone", TerminalModeDevice.CONN_METHOD_ANDROIDAUTO, true, true, true));
+        check((Boolean)sound.invoke(handler), "non-CarPlay reminder lost");
+        update.invoke(listener, new TerminalModeDevice(new Object(), "iPhone", cp, true, true, true));
+        check((Boolean)sound.invoke(handler), "unknown transport must keep the stock reminder");
+        update.invoke(listener, new TerminalModeDevice(usb, "iPhone", cp, false, true, true));
+        check(!(Boolean)sound.invoke(handler), "inactive USB left a stale reminder");
+    }
+
     public static void main(String[] args) throws Exception {
-        presentationAndStockOwnership(); usbHandoverAndChargeOnly(); consentAndPersistence(); cMMainIconWidgetWiring(); attachedWirelessDelete();
+        presentationAndStockOwnership(); phoneReminder(); usbHandoverAndChargeOnly(); consentAndPersistence(); cMMainIconWidgetWiring(); attachedWirelessDelete();
         dsiDesyncRecovery();
         deferredDetachAndStuckStateRecovery();
         System.out.println("TransportDevicePolicyTest: icons, USB handover/charge-only, zero-iPod guard, separate IDs, explicit Yes/No, persistence, rediscovery, inactive WiFi delete, DSI STARTED/activation & deferred-detach recovery PASS");

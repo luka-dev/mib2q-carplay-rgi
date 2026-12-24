@@ -11,6 +11,8 @@ import java.io.InputStreamReader;
 import java.util.Hashtable;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.device.TMDevice;
+import de.audi.app.terminalmode.device.TMDeviceID;
+import de.audi.atip.interapp.terminalmode.TerminalModeDevice;
 import de.audi.app.terminalmode.device.TMDeviceControl;
 import de.audi.app.terminalmode.dsi.carplay.CarplayDSILifecycleController;
 import de.audi.atip.utils.generics.GIterator;
@@ -401,6 +403,15 @@ public final class TransportDevicePolicy {
     public static boolean isWirelessDeviceKey(String key) {
         String addr = extractAddress(key);
         return addr != null && isWirelessAddress(addr);
+    }
+
+    /** Only the reminder listener treats projection as evidence of a phone left behind.
+     * The independent phone-box and USB/Bluetooth checks remain in the stock handler. */
+    public static boolean activeForPhoneReminder(TerminalModeDevice device) {
+        if (!device.isActive()) return false;
+        if (device.getConnectionMethod() != TerminalModeDevice.CONN_METHOD_CARPLAY) return true;
+        Object token = device.getToken();
+        return !(token instanceof TMDeviceID) || !isWirelessAddress(((TMDeviceID)token).address);
     }
 
     /** Used by CoMaDeviceSmartphone.getProperties():
