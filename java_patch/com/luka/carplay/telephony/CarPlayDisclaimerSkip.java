@@ -137,6 +137,11 @@ public final class CarPlayDisclaimerSkip {
             IFrameworkAccess curFw = framework;
             String curSrc = source;
             while (curFw != null) {
+                synchronized (CarPlayDisclaimerSkip.class) {
+                    if (entryGen[slot] != myGen) {
+                        break;
+                    }
+                }
                 boolean switchOk = flipChoice4095(curFw, curSrc);
                 curFw = null;
                 synchronized (CarPlayDisclaimerSkip.class) {

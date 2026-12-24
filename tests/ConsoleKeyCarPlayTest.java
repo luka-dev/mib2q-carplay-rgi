@@ -317,11 +317,13 @@ public final class ConsoleKeyCarPlayTest {
             }
         });
         CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone transition 300002");
+        check(urlCount[0] == 1 && flips[0] == flipsBefore,
+            "exit during URL dispatch must abort the stale 4095 flip before running it");
         ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
             public void open(String url) { urlCount[0]++; lastUrl = url; }
         });
         CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
-        check(urlCount[0] == 2 && flips[0] == flipsBefore + 2, "exit during in-flight call must allow subsequent fresh entry");
+        check(urlCount[0] == 2 && flips[0] == flipsBefore + 1, "exit during in-flight call must allow subsequent fresh entry");
 
         /* Overlapping valid entry while null-framework guard is in flight inside URL dispatch:
          * must still flip 4095 immediately without duplicating the URL request. */
