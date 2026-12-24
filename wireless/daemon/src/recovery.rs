@@ -683,7 +683,10 @@ fn read_policy(path: &Path) -> Option<Policy> {
                 policy.last_used = Some(v.to_string());
             }
         } else if let Some(v) = line.strip_prefix("known=") {
-            if v.starts_with("bt:") && v.len() == 20 && !policy.known.iter().any(|k| k == v) {
+            if v.starts_with("bt:")
+                && v.len() == 20
+                && !policy.known.iter().any(|k| k.eq_ignore_ascii_case(v))
+            {
                 policy.known.push(v.to_string());
             }
         } else if let Some(v) = line.strip_prefix("denied=") {
@@ -870,7 +873,11 @@ pub fn read_eligible_peers(path: &Path) -> Vec<PeerIdentity> {
     let names = load_peer_names(path);
     let mut out = Vec::new();
     let mut push_if = |key: &str| {
-        if eligible(&policy, key) && !out.iter().any(|p: &PeerIdentity| p.key == key) {
+        if eligible(&policy, key)
+            && !out
+                .iter()
+                .any(|p: &PeerIdentity| p.key.eq_ignore_ascii_case(key))
+        {
             out.push(PeerIdentity {
                 key: key.to_string(),
                 name: resolve_peer_name(key, None, &names),
@@ -902,7 +909,11 @@ pub fn wired_release_peers(
     let names = load_peer_names(path);
     let mut out = Vec::new();
     let mut push_key = |key: &str| {
-        if eligible(&policy, key) && !out.iter().any(|p: &PeerIdentity| p.key == key) {
+        if eligible(&policy, key)
+            && !out
+                .iter()
+                .any(|p: &PeerIdentity| p.key.eq_ignore_ascii_case(key))
+        {
             out.push(PeerIdentity {
                 key: key.to_string(),
                 name: resolve_peer_name(key, remembered, &names),

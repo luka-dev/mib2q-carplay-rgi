@@ -21,19 +21,29 @@ const ROTATE_MAX_ATTEMPTS: usize = 33;
 
 /// Delay before `attempt` (0-based), or None once the budget is spent.
 fn retry_delay(attempt: usize, phones: usize) -> Option<u64> {
-    match attempt {
-        _ if phones < 2 => BACKOFF_MS.get(attempt).copied(),
-        n if n < ROTATE_FAST_ROUNDS * phones => Some(ROTATE_DWELL_MS),
-        n if n < ROTATE_MAX_ATTEMPTS => Some(ROTATE_PATROL_MS),
-        _ => None,
+    if phones < 2 {
+        return BACKOFF_MS.get(attempt).copied();
+    }
+    if attempt >= ROTATE_MAX_ATTEMPTS {
+        return None;
+    }
+    if attempt < ROTATE_FAST_ROUNDS.saturating_mul(phones) {
+        Some(ROTATE_DWELL_MS)
+    } else {
+        Some(ROTATE_PATROL_MS)
     }
 }
 
 fn eligible_addresses(policy: &Path) -> Vec<[u8; 6]> {
-    crate::recovery::read_eligible_peers(policy)
-        .iter()
-        .filter_map(|peer| sdk_address(&peer.key))
-        .collect()
+    let mut out = Vec::new();
+    for peer in crate::recovery::read_eligible_peers(policy) {
+        if let Some(addr) = sdk_address(&peer.key)
+            && !out.contains(&addr)
+        {
+            out.push(addr);
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,6 +229,7 @@ impl BtReconnect {
         now: u64,
         preferred: Option<[u8; 6]>,
         manual: bool,
+        multi_peer: bool,
     ) -> Option<BridgeFrame> {
         match &mut self.phase {
             Phase::Idle => {
@@ -236,6 +247,10 @@ impl BtReconnect {
                 preferred: cur_pref,
                 manual: cur_manual,
             } => {
+                if *cur_manual && !manual {
+                    /* Pin explicit user manual selection against weaker automatic wakes. */
+                    return None;
+                }
                 *due = (*due).min(now);
                 *attempt = 0;
                 *cur_manual |= manual;
@@ -251,6 +266,10 @@ impl BtReconnect {
                 manual: cur_manual,
                 ..
             } => {
+                if *cur_manual && !manual {
+                    /* Pin active explicit manual dial against automatic wakes. */
+                    return None;
+                }
                 if preferred.is_some() && Some(*peer) != preferred {
                     self.phase = Phase::QueuedKnown {
                         due: now,
@@ -261,7 +280,20 @@ impl BtReconnect {
                     Some(cancel_frame())
                 } else {
                     *cur_manual |= manual;
-                    if preferred.is_some() || next_due.is_none() {
+                    if manual {
+                        if preferred.is_some() || next_due.is_none() {
+                            *attempt = 0;
+                            *next_due = Some(now);
+                        }
+                    } else if multi_peer {
+                        /* Already dialing this exact phone in multi-peer rotation: do not
+                         * reset next_due to now (which would cancel the healthy dial and
+                         * rotate away from the waking peer). Only re-arm if exhausted. */
+                        if next_due.is_none() {
+                            *attempt = 0;
+                            *next_due = Some(now);
+                        }
+                    } else if preferred.is_some() || next_due.is_none() {
                         *attempt = 0;
                         *next_due = Some(now);
                     }
@@ -326,13 +358,10 @@ impl BtReconnect {
             return None;
         }
         self.expire_if_finished(now);
-        let preferred = preferred.filter(|address| {
-            crate::recovery::read_eligible_peers(policy)
-                .iter()
-                .filter_map(|p| sdk_address(&p.key))
-                .any(|eligible| &eligible == address)
-        });
-        self.trigger_internal(now, preferred, false)
+        let addresses = eligible_addresses(policy);
+        let multi_peer = addresses.len() > 1;
+        let preferred = preferred.filter(|address| addresses.contains(address));
+        self.trigger_internal(now, preferred, false, multi_peer)
     }
 
     /// Immediate outbound iAP2 RFCOMM reconnect requested by a manual HMI tap in
@@ -359,7 +388,7 @@ impl BtReconnect {
         if preferred.is_none() {
             return None;
         }
-        self.trigger_internal(now, preferred, true)
+        self.trigger_internal(now, preferred, true, false)
     }
 
     /// Trigger a bounded outbound SDP+RFCOMM probe (at most 3 attempts after a short
@@ -377,6 +406,10 @@ impl BtReconnect {
         }
         self.expire_if_finished(now);
         let (cancel, deferred_known) = match self.phase {
+            Phase::QueuedKnown { manual: true, .. } | Phase::ActiveKnown { manual: true, .. } => {
+                /* Do not interrupt an explicit user manual HMI tap with a passive probe. */
+                return None;
+            }
             Phase::QueuedProbe { address: cur, .. } | Phase::ActiveProbe { address: cur, .. }
                 if cur == address =>
             {
@@ -639,15 +672,26 @@ impl BtReconnect {
                     return None;
                 }
                 let mut rotating = false;
+                let mut remaining_eligible = false;
                 let still_eligible = if manual {
                     crate::recovery::is_wireless_enabled(policy)
                 } else {
                     let addresses = eligible_addresses(policy);
                     rotating = addresses.len() > 1;
+                    remaining_eligible = !addresses.is_empty();
                     addresses.contains(&peer)
                 };
                 if !still_eligible {
-                    self.phase = Phase::Idle;
+                    self.phase = if !manual && remaining_eligible {
+                        Phase::QueuedKnown {
+                            due: now,
+                            attempt: 0,
+                            preferred: None,
+                            manual: false,
+                        }
+                    } else {
+                        Phase::Idle
+                    };
                     return Some(cancel_frame());
                 }
                 let next_policy_due = now.saturating_add(POLICY_INTERVAL_MS);
@@ -1231,7 +1275,7 @@ mod tests {
     fn exhaust_known(r: &mut BtReconnect, start: u64, first: [u8; 6], p: &Path) -> u64 {
         assert_eq!(r.tick(start, false, p).unwrap().data, first);
         let (mut dials, mut last) = (1, start);
-        for now in (start + 100..).step_by(100) {
+        for now in (start + 100..start + 1_200_000).step_by(100) {
             match r.tick(now, false, p) {
                 Some(f) if f.kind == TYPE_CONNECT_REQUEST => {
                     dials += 1;
@@ -1243,6 +1287,7 @@ mod tests {
                 break;
             }
         }
+        assert_eq!(dials, ROTATE_MAX_ATTEMPTS, "rotation budget did not reach ROTATE_MAX_ATTEMPTS");
         last + REQUEST_LIFETIME_MS
     }
 
@@ -1305,5 +1350,115 @@ mod tests {
         let (at, phone) = dials.iter().find(|(at, _)| *at >= 120_000).unwrap();
         assert_eq!(*phone, 3);
         assert!(*at <= 120_100);
+    }
+
+    #[test]
+    fn mixed_case_duplicate_macs_do_not_starve_other_phones() {
+        let p = std::env::temp_dir().join(format!(
+            "mhi2q-bt-reconnect-case-dedup-{}",
+            std::process::id()
+        ));
+        let k1 = sdk_address("bt:AA:BB:CC:DD:EE:01").unwrap();
+        let k2 = sdk_address("bt:AA:BB:CC:DD:EE:02").unwrap();
+        std::fs::write(
+            &p,
+            "last_used=bt:AA:BB:CC:DD:EE:01\nknown=bt:aa:bb:cc:dd:ee:01\nknown=bt:AA:BB:CC:DD:EE:02\n",
+        )
+        .unwrap();
+        let mut retry = BtReconnect::default();
+        retry.ready(0);
+        assert_eq!(retry.tick(0, false, &p).unwrap().data, k1);
+        assert_eq!(retry.tick(ROTATE_DWELL_MS, false, &p).unwrap().kind, TYPE_CONNECT_CANCEL);
+        assert_eq!(retry.tick(ROTATE_DWELL_MS, false, &p).unwrap().data, k2);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn rotation_budget_hard_cap_holds_with_many_phones() {
+        let dials = household_dials(12, None);
+        assert_eq!(dials.len(), ROTATE_MAX_ATTEMPTS);
+    }
+
+    #[test]
+    fn manual_dial_is_pinned_against_auto_wakes_and_probes_but_yields_to_new_manual() {
+        let p = std::env::temp_dir().join(format!(
+            "mhi2q-bt-reconnect-manual-pin-{}",
+            std::process::id()
+        ));
+        let k1 = household_phone(1);
+        let k2 = household_phone(2);
+        let k3 = household_phone(3);
+        std::fs::write(
+            &p,
+            "wireless=1\nauto=1\nlast_used=bt:02:00:00:00:00:01\nknown=bt:02:00:00:00:00:02\n",
+        )
+        .unwrap();
+        let mut retry = BtReconnect::default();
+        retry.ready(0);
+        // Queued manual A must not be overwritten by auto wake for B or new-peer probe for C.
+        assert_eq!(retry.trigger_manual(0, Some(k1), &p), None);
+        assert_eq!(retry.trigger(10, Some(k2), &p), None);
+        assert_eq!(retry.trigger_new_peer_probe(20, k3, &p), None);
+        assert_eq!(retry.tick(20, false, &p).unwrap().data, k1);
+        // Active manual A must not be cancelled by auto wake for B or new-peer probe for C.
+        assert_eq!(retry.trigger(1_000, Some(k2), &p), None);
+        assert_eq!(retry.trigger_new_peer_probe(1_100, k3, &p), None);
+        assert_eq!(retry.tick(1_100, false, &p), None);
+        // Newer explicit manual tap for B immediately cancels A and dials B.
+        assert_eq!(retry.trigger_manual(1_200, Some(k2), &p).unwrap().kind, TYPE_CONNECT_CANCEL);
+        assert_eq!(retry.tick(1_200, false, &p).unwrap().data, k2);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn policy_removal_of_active_phone_requeues_remaining_eligible_phone() {
+        let p = std::env::temp_dir().join(format!(
+            "mhi2q-bt-reconnect-churn-{}",
+            std::process::id()
+        ));
+        let k1 = household_phone(1);
+        let k2 = household_phone(2);
+        std::fs::write(
+            &p,
+            "last_used=bt:02:00:00:00:00:01\nknown=bt:02:00:00:00:00:02\n",
+        )
+        .unwrap();
+        let mut retry = BtReconnect::default();
+        retry.ready(0);
+        assert_eq!(retry.tick(0, false, &p).unwrap().data, k1);
+        // Phone 1 gets denied while phone 2 stays eligible.
+        std::fs::write(
+            &p,
+            "last_used=bt:02:00:00:00:00:01\nknown=bt:02:00:00:00:00:02\ndenied=bt:02:00:00:00:00:01\n",
+        )
+        .unwrap();
+        assert_eq!(retry.tick(POLICY_INTERVAL_MS, false, &p).unwrap().kind, TYPE_CONNECT_CANCEL);
+        assert_eq!(retry.tick(POLICY_INTERVAL_MS, false, &p).unwrap().data, k2);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn same_peer_auto_wake_in_multi_phone_rotation_does_not_cancel_healthy_dial() {
+        let p = std::env::temp_dir().join(format!(
+            "mhi2q-bt-reconnect-same-wake-{}",
+            std::process::id()
+        ));
+        let k1 = household_phone(1);
+        let k2 = household_phone(2);
+        std::fs::write(
+            &p,
+            "last_used=bt:02:00:00:00:00:01\nknown=bt:02:00:00:00:00:02\n",
+        )
+        .unwrap();
+        let mut retry = BtReconnect::default();
+        retry.ready(0);
+        assert_eq!(retry.tick(0, false, &p).unwrap().data, k1);
+        // Same-peer wake while k1 is actively dialing must NOT trigger an immediate cancel+rotate to k2.
+        assert_eq!(retry.trigger(2_000, Some(k1), &p), None);
+        assert_eq!(retry.tick(2_000, false, &p), None);
+        // At normal dwell end it still rotates cleanly to k2.
+        assert_eq!(retry.tick(ROTATE_DWELL_MS, false, &p).unwrap().kind, TYPE_CONNECT_CANCEL);
+        assert_eq!(retry.tick(ROTATE_DWELL_MS, false, &p).unwrap().data, k2);
+        let _ = std::fs::remove_file(&p);
     }
 }
