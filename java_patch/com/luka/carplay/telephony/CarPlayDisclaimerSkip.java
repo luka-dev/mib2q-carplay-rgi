@@ -9,14 +9,16 @@
  * 2000 SWITCH_TO_TERMINAL_MODE, which the system root state takes to CarPlay (state 253).
  *
  * Phone entry paths (SystemSMM transition 833, PhoneSMM entry guards, and PhoneSMM state
- * 300553 execEnterAction on history re-entry) call openPhone(), which:
- *   1. Deduplicates guard -> enter for the same terminal entry (cleared on state 300553
- *      exit so a subsequent deliberate re-entry is never suppressed).
- *   2. Requests CarPlay Phone via ConsoleKeyCarPlay.perform(ACTION_PHONE) ("mobilephone:"
- *      with numeric UI_PHONE fallback), isolated so a missing or throwing requester never
- *      blocks the MMI switch.
- *   3. Unconditionally flips SWITCH_TO_TERMINAL_MODE_CHOICE (4095) regardless of whether
- *      DSI still reports DEVICE ownership during the native transition.
+ * 300553 execEnterAction on history re-entry) call openPhone(), which tracks CarPlay Phone
+ * URL dispatch and the 4095 mode switch independently per terminal with an entry generation
+ * cleared in execExitAction(300553) (plus a bounded abandonment timeout for cancelled
+ * transitions).  That way:
+ *   - guard -> enter dispatches mobilephone: once and flips 4095 once per committed entry;
+ *   - a null/failing framework on guard still allows execEnterAction to complete the flip
+ *     without re-sending mobilephone:;
+ *   - an exit during an in-flight call cannot be overwritten when the old call completes;
+ *   - the 4095 flip is unconditional even if DSI still reports DEVICE ownership;
+ *   - unrelated console keys, presets, VC dials, and other terminals never suppress it.
  *
  * Copyright (c) 2026 LuKa (@LuKa_dev)
  */
@@ -31,16 +33,20 @@ public final class CarPlayDisclaimerSkip {
     private static final String TAG = "Telephony";
     private static final int SWITCH_TO_TERMINAL_MODE_CHOICE = 4095;
     private static final long REPRESS_GUARD_MS = 1000;
+    /* Fallback expiry only if a guarded transition never enters or exits state 300553. */
+    private static final long ABANDON_TIMEOUT_MS = 5000;
     private static final int MAX_TERMINALS = 4;
 
     private static long lastPress;
     private static boolean pressInFlight;
 
-    /* Per-terminal guard that deduplicates checkGuard -> execEnterAction for a single
-     * phone disclaimer entry without blocking unrelated console keys, presets, VC dials,
-     * other terminals, or a fresh entry after exiting state 300553. */
-    private static final long[] phoneEntryAt = new long[MAX_TERMINALS];
-    private static final boolean[] phoneEntryInFlight = new boolean[MAX_TERMINALS];
+    /* Per-terminal state tracking Phone URL dispatch and 4095 switch independently across
+     * checkGuard -> execEnterAction, invalidated by entryGen++ on execExitAction(300553). */
+    private static final int[] entryGen = new int[MAX_TERMINALS];
+    private static final long[] entryStartedAt = new long[MAX_TERMINALS];
+    private static final boolean[] entryUrlSent = new boolean[MAX_TERMINALS];
+    private static final boolean[] entrySwitchSent = new boolean[MAX_TERMINALS];
+    private static final boolean[] entryInFlight = new boolean[MAX_TERMINALS];
 
     private CarPlayDisclaimerSkip() {}
 
@@ -48,12 +54,15 @@ public final class CarPlayDisclaimerSkip {
         return (terminal >= 0 && terminal < MAX_TERMINALS) ? terminal : 0;
     }
 
-    /** Clears the per-terminal Phone disclaimer entry marker when state 300553 exits. */
+    /** Clears the per-terminal Phone disclaimer entry state when state 300553 exits. */
     public static void onPhoneDisclaimerExit(int terminal) {
         int slot = terminalSlot(terminal);
         synchronized (CarPlayDisclaimerSkip.class) {
-            phoneEntryAt[slot] = 0L;
-            phoneEntryInFlight[slot] = false;
+            entryGen[slot]++;
+            entryStartedAt[slot] = 0L;
+            entryUrlSent[slot] = false;
+            entrySwitchSent[slot] = false;
+            entryInFlight[slot] = false;
         }
     }
 
@@ -66,65 +75,87 @@ public final class CarPlayDisclaimerSkip {
     public static void openPhone(IFrameworkAccess framework, int terminal, String source) {
         int slot = terminalSlot(terminal);
         long now = System.currentTimeMillis();
+        int myGen;
+        boolean needUrl;
+        boolean needSwitch;
         synchronized (CarPlayDisclaimerSkip.class) {
-            if (phoneEntryInFlight[slot]) return;
-            long prev = phoneEntryAt[slot];
-            if (prev != 0L && now >= prev && now - prev < REPRESS_GUARD_MS) return;
-            phoneEntryInFlight[slot] = true;
+            if (entryInFlight[slot]) return;
+            long started = entryStartedAt[slot];
+            if (started != 0L && (now < started || now - started >= ABANDON_TIMEOUT_MS)) {
+                entryGen[slot]++;
+                entryStartedAt[slot] = 0L;
+                entryUrlSent[slot] = false;
+                entrySwitchSent[slot] = false;
+            }
+            needUrl = !entryUrlSent[slot];
+            needSwitch = !entrySwitchSent[slot] && framework != null;
+            if (!needUrl && !needSwitch) return;
+            if (entryStartedAt[slot] == 0L) {
+                entryStartedAt[slot] = now;
+            }
+            myGen = entryGen[slot];
+            entryInFlight[slot] = true;
         }
-        boolean performed = false;
-        try {
-            performed = ConsoleKeyCarPlay.perform(ConsoleKeyCarPlay.ACTION_PHONE);
-        } catch (Throwable t) {
-            Log.w(TAG, "CarPlay Phone request failed (" + source + "): " + t);
+
+        boolean urlOk = false;
+        if (needUrl) {
+            try {
+                urlOk = ConsoleKeyCarPlay.perform(ConsoleKeyCarPlay.ACTION_PHONE);
+            } catch (Throwable t) {
+                Log.w(TAG, "CarPlay Phone request failed (" + source + "): " + t);
+            }
         }
-        boolean switched = flipTerminalMode(framework, source, true);
-        long done = System.currentTimeMillis();
+        boolean switchOk = false;
+        if (needSwitch) {
+            switchOk = flipChoice4095(framework, source);
+        }
+
         synchronized (CarPlayDisclaimerSkip.class) {
-            phoneEntryInFlight[slot] = false;
-            /* Commit the entry marker only if the switch or Phone URL request actually went through;
-             * a failed/null attempt must not suppress the valid execEnterAction fallback. */
-            if (switched || (framework == null && performed)) {
-                phoneEntryAt[slot] = done;
+            if (entryGen[slot] == myGen) {
+                if (urlOk) entryUrlSent[slot] = true;
+                if (switchOk) entrySwitchSent[slot] = true;
+                if (!entryUrlSent[slot] && !entrySwitchSent[slot]) {
+                    entryStartedAt[slot] = 0L;
+                }
+                entryInFlight[slot] = false;
             }
         }
     }
 
-    /** The CarPlay popup is about to be entered (or a console key / preset / VC dial wants
-     *  to switch to CarPlay): flip SWITCH_TO_TERMINAL_MODE_CHOICE (4095) with a 1s guard. */
+    /** Console keys, AppLinks presets, and VC dial: flip SWITCH_TO_TERMINAL_MODE_CHOICE (4095)
+     *  with a 1s global guard (only committed on success). */
     public static void press(IFrameworkAccess framework, String source) {
-        flipTerminalMode(framework, source, false);
-    }
-
-    private static boolean flipTerminalMode(IFrameworkAccess framework, String source, boolean bypassGlobalGuard) {
-        if (framework == null) return false;
+        if (framework == null) return;
         long now = System.currentTimeMillis();
         synchronized (CarPlayDisclaimerSkip.class) {
-            if (pressInFlight) return false;
-            if (!bypassGlobalGuard && lastPress != 0L && now >= lastPress && now - lastPress < REPRESS_GUARD_MS) {
-                return false;
+            if (pressInFlight) return;
+            if (lastPress != 0L && now >= lastPress && now - lastPress < REPRESS_GUARD_MS) {
+                return;
             }
             pressInFlight = true;
         }
-        boolean ok = false;
+        boolean ok = flipChoice4095(framework, source);
+        long done = System.currentTimeMillis();
+        synchronized (CarPlayDisclaimerSkip.class) {
+            pressInFlight = false;
+            if (ok) {
+                lastPress = done;
+            }
+        }
+    }
+
+    private static boolean flipChoice4095(IFrameworkAccess framework, String source) {
+        if (framework == null) return false;
         try {
             ChoiceModelApp m = framework.getHmiServiceApp().getChoiceModel(SWITCH_TO_TERMINAL_MODE_CHOICE);
             if (m != null) {
                 m.setValue(m.getValue() == 0 ? 1 : 0);
-                ok = true;
                 Log.i(TAG, "CarPlay popup skipped (" + source + ") -> Apple CarPlay");
+                return true;
             }
         } catch (Throwable t) {
             Log.w(TAG, "CarPlay popup skip failed (" + source + "): " + t);   /* stock popup stays */
-        } finally {
-            long done = System.currentTimeMillis();
-            synchronized (CarPlayDisclaimerSkip.class) {
-                pressInFlight = false;
-                if (ok && !bypassGlobalGuard) {
-                    lastPress = done;
-                }
-            }
         }
-        return ok;
+        return false;
     }
 }

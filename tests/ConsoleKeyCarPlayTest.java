@@ -273,40 +273,85 @@ public final class ConsoleKeyCarPlayTest {
         CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
         check(urlCount[0] == 3 && flips[0] == 4, "exit clears per-terminal marker for fresh entry");
 
-        /* Transient HMI model failure must not suppress the retry on execEnterAction. */
+        /* Transient HMI model failure on guard: URL succeeded once (must NOT resend on enter),
+         * while 4095 flip failed (MUST succeed on enter). */
         CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        urlCount[0] = 0;
+        int flipsBefore = flips[0];
         failGet[0] = true;
         CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone transition 300002");
-        check(flips[0] == 4, "failed model lookup did not flip 4095");
+        check(urlCount[0] == 1 && flips[0] == flipsBefore, "failed model lookup sent URL once and did not flip 4095");
         failGet[0] = false;
         CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
-        check(flips[0] == 5, "failed guard attempt must not suppress valid enter fallback");
+        check(urlCount[0] == 1 && flips[0] == flipsBefore + 1, "enter completes 4095 flip without duplicating URL");
+
+        /* Null framework on guard, then valid framework on enter: 1 URL, 1 flip. */
+        CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        urlCount[0] = 0;
+        flipsBefore = flips[0];
+        CarPlayDisclaimerSkip.openPhone(null, 0, "phone transition 300002");
+        check(urlCount[0] == 1 && flips[0] == flipsBefore, "null framework on guard sends URL only");
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
+        check(urlCount[0] == 1 && flips[0] == flipsBefore + 1, "valid framework on enter completes 4095 flip once");
+
+        /* Delayed guard -> enter (1500 ms without exit, < 5000 ms abandon timeout) stays deduplicated. */
+        CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        urlCount[0] = 0;
+        flipsBefore = flips[0];
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone transition 300002");
+        Field startedField = CarPlayDisclaimerSkip.class.getDeclaredField("entryStartedAt");
+        startedField.setAccessible(true);
+        long[] startedArr = (long[]) startedField.get(null);
+        startedArr[0] -= 1500L;
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
+        check(urlCount[0] == 1 && flips[0] == flipsBefore + 1, "1.5s guard->enter delay without exit must not duplicate");
+
+        /* Exit during in-flight URL call must not be clobbered when old call returns. */
+        CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        urlCount[0] = 0;
+        flipsBefore = flips[0];
+        ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
+            public void open(String url) {
+                urlCount[0]++;
+                CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+            }
+        });
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone transition 300002");
+        ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
+            public void open(String url) { urlCount[0]++; lastUrl = url; }
+        });
+        CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
+        check(urlCount[0] == 2 && flips[0] == flipsBefore + 2, "exit during in-flight call must allow subsequent fresh entry");
 
         /* Throwing UrlRequester must still flip 4095 unconditionally. */
         CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
+        flipsBefore = flips[0];
         ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
             public void open(String url) { throw new RuntimeException("boom"); }
         });
         CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
-        check(flips[0] == 6, "throwing requester must still flip 4095");
+        check(flips[0] == flipsBefore + 1, "throwing requester must still flip 4095");
 
         /* Unbound UrlRequester falls back to UiRequester(UI_PHONE=2) + 4095; fully unbound still flips 4095. */
         CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
         ConsoleKeyCarPlay.setUrlRequester(null);
         lastUi = 0;
+        flipsBefore = flips[0];
         CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
-        check(lastUi == 2 && uiCount[0] == 1 && flips[0] == 7, "unbound URL requester falls back to UI_PHONE=2 and flips 4095");
+        check(lastUi == 2 && uiCount[0] == 1 && flips[0] == flipsBefore + 1, "unbound URL requester falls back to UI_PHONE=2 and flips 4095");
 
         CarPlayDisclaimerSkip.onPhoneDisclaimerExit(0);
         ConsoleKeyCarPlay.setUiRequester(null);
+        flipsBefore = flips[0];
         CarPlayDisclaimerSkip.openPhone(fakeFw, 0, "phone enter 300553");
-        check(flips[0] == 8, "fully unbound openPhone still flips 4095");
+        check(flips[0] == flipsBefore + 1, "fully unbound openPhone still flips 4095");
 
         /* Null framework in press() must not advance lastPress or suppress a subsequent real press. */
         set(CarPlayDisclaimerSkip.class, "lastPress", Long.valueOf(0L));
+        flipsBefore = flips[0];
         CarPlayDisclaimerSkip.press(null, "null test");
         CarPlayDisclaimerSkip.press(fakeFw, "after null");
-        check(flips[0] == 9, "null framework press must not block valid press");
+        check(flips[0] == flipsBefore + 1, "null framework press must not block valid press");
 
         ConsoleKeyCarPlay.setScreenChecker(null);
         ConsoleKeyCarPlay.setUrlRequester(null);
