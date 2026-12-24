@@ -15,6 +15,7 @@
 package com.luka.carplay.telephony;
 
 import com.luka.carplay.framework.Log;
+import com.luka.carplay.input.ConsoleKeyCarPlay;
 import de.audi.atip.base.IFrameworkAccess;
 import de.audi.atip.hmi.modelaccess.ChoiceModelApp;
 
@@ -25,6 +26,15 @@ public final class CarPlayDisclaimerSkip {
     private static long lastPress;
 
     private CarPlayDisclaimerSkip() {}
+
+    /** The CarPlay phone disclaimer is about to be entered by {@code source}: open CarPlay's
+     *  Phone app ("mobilephone:") and switch to CarPlay, falling back to a plain switch if
+     *  the CarPlay URL requester is not bound yet. */
+    public static void openPhone(IFrameworkAccess framework, String source) {
+        if (!ConsoleKeyCarPlay.openUrl("mobilephone:", framework, source)) {
+            press(framework, source);
+        }
+    }
 
     /** The CarPlay popup is about to be entered by {@code source}: go to CarPlay instead. */
     public static void press(IFrameworkAccess framework, String source) {

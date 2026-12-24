@@ -1,6 +1,7 @@
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.input.ConsoleKeyCarPlay;
+import com.luka.carplay.telephony.CarPlayDisclaimerSkip;
 import de.audi.atip.hmi.model.ButtonListener;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -170,6 +171,10 @@ public final class ConsoleKeyCarPlayTest {
         lastUrl = null; stockLog = "";
         menu.keyPressed(115, 33, 0); menu.keyTyped(115, 33, 0); menu.keyReleased(115, 33, 0);
         check("PR".equals(stockLog) && "home:".equals(lastUrl), "MENU on CarPlay screen remaps to Home");
+        /* CarPlayDisclaimerSkip.openPhone opens mobilephone: via UrlRequester (and falls back cleanly when unbound). */
+        lastUrl = null;
+        CarPlayDisclaimerSkip.openPhone(null, "phone transition 300002");
+        check("mobilephone:".equals(lastUrl), "openPhone sends mobilephone: via UrlRequester");
         ConsoleKeyCarPlay.setScreenChecker(null);
 
         /* openUrl must sample isCarPlayOnScreen() BEFORE invoking urlRequester.open() so a fast
@@ -189,6 +194,7 @@ public final class ConsoleKeyCarPlayTest {
 
         ConsoleKeyCarPlay.setUrlRequester(null);
         ConsoleKeyCarPlay.setUiRequester(null);
+        CarPlayDisclaimerSkip.openPhone(null, "phone transition 300002");
         System.out.println("ConsoleKeyCarPlay: actions, defaults, hold decision, button wrapper and hold timer");
     }
 }
