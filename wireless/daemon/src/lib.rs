@@ -2696,10 +2696,18 @@ fn serve_stream_inner<
         if bt_reconnect.is_supported() {
             let wake = bt_wake.poll(now_ms);
             let new_probe = bt_probe.poll(now_ms);
-            if let Some(wake) = wake.filter(|_| !occupied)
-                && let Some(cancel) = bt_reconnect.trigger(now_ms, wake.peer, &policy_path)
-            {
-                stream.write_all(&cancel.encode()?)?;
+            if let Some(wake) = wake.filter(|_| !occupied) {
+                if let Some(cancel) = bt_reconnect.trigger(now_ms, wake.peer, &policy_path) {
+                    stream.write_all(&cancel.encode()?)?;
+                }
+                if !waiting_for_bss {
+                    let peers = recovery::wired_release_peers(&policy_path, lost_link.peer());
+                    if lost_link.on_uap_activity(peers, now_ms) {
+                        crate::wlog!(
+                            "[wireless-recovery] BT wake detected; armed multi-peer DNS-SD probe"
+                        );
+                    }
+                }
             }
             if let Some(peer) = new_probe.and_then(|w| w.peer) {
                 let peer_id = receiver_control::PeerIdentity::from_sdk_address(peer);

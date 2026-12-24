@@ -25,7 +25,6 @@ const DEFAULT_LEASE_PATHS: &[&str] = &[
     "/var/dhcpd.leases",
     "/tmp/dhcpd.leases",
     "/dev/shmem/dhcpd.leases",
-    "/tmp/carplay_bt_wake",
 ];
 
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
@@ -405,5 +404,13 @@ mod tests {
         .unwrap();
         assert!(w.poll(16_100));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn default_uap_watcher_excludes_bt_wake_file() {
+        assert!(
+            !DEFAULT_LEASE_PATHS.contains(&"/tmp/carplay_bt_wake"),
+            "UapWatcher must not double-watch /tmp/carplay_bt_wake (handled solely by BtWakeWatcher)"
+        );
     }
 }
