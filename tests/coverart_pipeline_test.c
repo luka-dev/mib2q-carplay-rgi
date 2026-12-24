@@ -874,14 +874,86 @@ int main(void)
     fake_now_ms += 3000;
     held = notifications;
     announce_full(0, "MySongTitle", "MySinger", "MyAlbum", 0, 0, -1, 0);
-    assert(track.claimed && notified_crc == song_crc && notifications == held + 1);
+    assert(track.claimed && !track.lyric_shifted && notified_crc == song_crc && notifications == held + 1);
     assert(!strcmp(notified_title, "MySongTitle") && !strcmp(notified_artist, "MySinger"));
+    assert(!strcmp(track.album, "MyAlbum"));
+
+    /* 3b) Shift with "Artist - Album" format and title-only restore recovers full original header. */
+    fake_now_ms += 1000;
+    held = notifications;
+    announce_full(0, "Lyric with dash album", "MySongTitle", "MySinger - MyAlbum", 0, 0, -1, 0);
+    assert(track.claimed && track.lyric_shifted && notified_crc == song_crc && notifications == held + 1);
+    fake_now_ms += 1000;
+    held = notifications;
+    announce_full(0, "MySongTitle", NULL, NULL, 0, 0, -1, 0);
+    assert(track.claimed && !track.lyric_shifted && notified_crc == song_crc && notifications == held + 1);
+    assert(!strcmp(track.artist, "MySinger") && !strcmp(track.album, "MyAlbum"));
+
+    /* 3c) First lyric matching old title (Title == old Title, Artist == old Title, Album == old Artist). */
+    fake_now_ms += 1000;
+    held = notifications;
+    announce_full(0, "MySongTitle", "MySongTitle", "MySinger", 0, 0, -1, 0);
+    assert(track.claimed && track.lyric_shifted && notified_crc == song_crc && notifications == held + 1);
+    announce_full(0, "MySongTitle", "MySinger", "MyAlbum", 0, 0, -1, 0);
+    assert(track.claimed && !track.lyric_shifted && notified_crc == song_crc);
 
     /* 4) Real next track (unrelated artist, even without duration) still clears artwork. */
     fake_now_ms += 5000;
     held = notifications;
     announce_full(0, "DifferentSong", "DifferentSinger", "DifferentAlbum", 0, 0, -1, 0);
     assert(!track.claimed && notified_crc == 0 && notifications == held + 1);
+
+    /* 4b) Cross-field collision: artist == old title with UNRELATED album must clear artwork
+     * and invalidate any paused in-flight decode (advancing item_epoch and dropping expected_file). */
+    coverart_reset_recv_stream();
+    fake_now_ms += 10000;
+    announce_full(0, "Song", "Singer", "Album", 200000, 1, -1, 0);
+    announce_full(0, NULL, NULL, NULL, 0, 0, 186, 0);
+    uint64_t coll_xfer = begin_artwork_transfer(186);
+    uint64_t epoch_before = item_epoch;
+    start_paused_decode(&decoder, coll_xfer);
+    fake_now_ms += 500;
+    announce_full(0, "NewTrack", "Song", "UnrelatedAlbum", 0, 0, -1, 0);
+    assert(item_epoch == epoch_before + 1 && track.expected_file == -1 && track.transfer == 0);
+    finish_paused_decode(decoder);
+    assert(!track.claimed && notified_crc == 0);
+
+    /* 4c) Self-titled album (Song / Singer / Singer, carried, NO prior shift):
+     * incoming Singer / Singer / Unrelated must NOT trigger lyric_header_restore. */
+    coverart_reset_recv_stream();
+    fake_now_ms += 10000;
+    announce_full(2100, "Track1", "Singer", "Singer", 200000, 1, 187, 0);
+    send_image(187, 0xc0, jpeg, jpeg_len);
+    wait_for_decode();
+    assert(track.claimed && !track.carried_cover);
+    fake_now_ms += 5000;
+    announce_full(2101, "Song", NULL, NULL, 210000, 1, -1, 0);
+    assert(track.claimed && track.carried_cover && !track.lyric_shifted);
+    announce_full(0, "Singer", "Singer", "UnrelatedAlbum", 0, 0, -1, 0);
+    assert(!track.claimed && !track.carried_cover && notified_crc == 0);
+
+    /* 4d) Truncated 255-byte prefix collision must NOT prove artist == old title. */
+    coverart_reset_recv_stream();
+    fake_now_ms += 10000;
+    char long_a[270], long_b[270];
+    memset(long_a, 'A', 255); strcpy(long_a + 255, "_suffix1");
+    memset(long_b, 'A', 255); strcpy(long_b + 255, "_suffix2");
+    announce_full(0, long_a, "LongSinger", "LongAlbum", 200000, 1, 188, 0);
+    send_image(188, 0xc0, jpeg, jpeg_len);
+    wait_for_decode();
+    assert(track.claimed && track.title_truncated);
+    announce_full(0, "NextLong", long_b, "LongSinger", 0, 0, -1, 0);
+    assert(!track.claimed && notified_crc == 0);
+
+    /* 4e) Omitted album or explicit empty album on shift does NOT falsely shift. */
+    coverart_reset_recv_stream();
+    fake_now_ms += 10000;
+    announce_full(0, "StrictSong", "StrictSinger", "StrictAlbum", 200000, 1, 189, 0);
+    send_image(189, 0xc0, jpeg, jpeg_len);
+    wait_for_decode();
+    assert(track.claimed);
+    announce_full(0, "MaybeLyric", "StrictSong", "", 0, 0, -1, 0);
+    assert(!track.claimed && notified_crc == 0);
 
     /* 5) Title -> Artist shift while initial artwork transfer is still in-flight must NOT
      * increment item_epoch or drop expected_file/transfer. */
@@ -890,10 +962,11 @@ int main(void)
     announce_full(0, "InflightSong", "InflightSinger", "InflightAlbum", 232000, 1, -1, 0);
     announce_full(0, NULL, NULL, NULL, 0, 0, 185, 0);
     uint64_t inflight_lyric_xfer = begin_artwork_transfer(185);
+    epoch_before = item_epoch;
     start_paused_decode(&decoder, inflight_lyric_xfer);
     fake_now_ms += 500;
     announce_full(0, "Early lyric line", "InflightSong", "InflightSinger", 0, 0, -1, 0);
-    assert(track.transfer == inflight_lyric_xfer);
+    assert(item_epoch == epoch_before && track.expected_file == 185 && track.transfer == inflight_lyric_xfer);
     held = notifications;
     finish_paused_decode(decoder);
     assert(decode_result && track.claimed && notifications == held + 1 && notified_crc != 0);

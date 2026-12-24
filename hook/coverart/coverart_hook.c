@@ -162,11 +162,15 @@ static uint64_t (*coverart_clock_ms_fn)(void) = coverart_monotonic_ms;
  * File-transfer identifiers are reusable, including on consecutive songs. */
 static struct {
     char title[512], artist[512], album[512];
+    char orig_title[512], orig_artist[512], orig_album[512];
     uint64_t item, transfer, decoded_transfer;
     uint64_t text_ts_ms, file_only_ts_ms;
     uint32_t duration;
     int expected_file;
     bool has_duration;
+    bool title_truncated;
+    bool orig_title_truncated;
+    bool lyric_shifted;
     bool claimed;
     bool carried_cover;
 } track = { .expected_file = -1 };
@@ -591,19 +595,20 @@ static uint64_t begin_artwork_transfer(uint8_t file) {
     return serial;
 }
 
-/* Ignore unrepresentable strings rather than binding two truncated titles. */
 /* Match now_playing.h (np_text_lenient): cap at 255 UTF-8 bytes on a codepoint
  * boundary and replace control bytes with space so CoverArt.matches() agrees
- * with the DSI track strings even on long CJK titles. */
-static void read_label(const iap2_tlv_t *field, char *dest, size_t cap) {
+ * with the DSI track strings even on long CJK titles. Sets *lossy when bytes
+ * were truncated or skipped so capped prefixes cannot prove cross-field identity. */
+static void read_label(const iap2_tlv_t *field, char *dest, size_t cap, bool *lossy) {
     size_t n = field->value_len, max_out = (cap > 256 ? 256 : cap) - 1, w = 0;
     const uint8_t *p = field->value;
+    bool dropped = false;
     while (n && p[n - 1] == 0) --n;
-    if (!cap) return;
+    if (!cap) { if (lossy) *lossy = (n > 0); return; }
     for (size_t i = 0; i < n;) {
         uint8_t b = p[i];
         if (b < 0x80) {
-            if (w + 1 > max_out) break;
+            if (w + 1 > max_out) { dropped = true; break; }
             dest[w++] = (b < 32 || b == 127) ? ' ' : (char)b;
             ++i;
             continue;
@@ -612,20 +617,23 @@ static void read_label(const iap2_tlv_t *field, char *dest, size_t cap) {
         if (b >= 0xc2 && b <= 0xdf) { k = 1; min = 0x80; c &= 31; }
         else if (b >= 0xe0 && b <= 0xef) { k = 2; min = 0x800; c &= 15; }
         else if (b >= 0xf0 && b <= 0xf4) { k = 3; min = 0x10000; c &= 7; }
-        else { ++i; continue; }
-        if (1 + k > n - i) break;
+        else { dropped = true; ++i; continue; }
+        if (1 + k > n - i) { dropped = true; break; }
         int ok = 1;
         for (unsigned j = 1; j <= k; ++j) {
             if ((p[i + j] & 0xc0) != 0x80) { ok = 0; break; }
             c = (c << 6) | (p[i + j] & 63);
         }
-        if (!ok || c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) { ++i; continue; }
-        if (w + 1 + k > max_out) break;
+        if (!ok || c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) {
+            dropped = true; ++i; continue;
+        }
+        if (w + 1 + k > max_out) { dropped = true; break; }
         memcpy(dest + w, p + i, 1 + k);
         w += 1 + k;
         i += 1 + k;
     }
     dest[w] = 0;
+    if (lossy) *lossy = dropped;
 }
 
 static bool ascii_ieq(const char *a, const char *b) {
@@ -651,14 +659,15 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
     char title[sizeof(track.title)], artist[sizeof(track.artist)], album[sizeof(track.album)];
     if (ctx->direction != MSG_DIR_INCOMING || frame->msgid != IAP2_MSG_NOW_PLAYING_UPDATE ||
         !iap2_find_tlv(frame->payload, frame->payload_len, 0, &group)) return false;
+    bool title_lossy = false, artist_lossy = false, album_lossy = false;
     bool has_title = iap2_find_tlv(group.value, group.value_len, 1, &field);
-    if (has_title) read_label(&field, title, sizeof(title));
+    if (has_title) read_label(&field, title, sizeof(title), &title_lossy);
     bool has_duration = iap2_find_tlv(group.value, group.value_len, 4, &field) && field.value_len == 4;
     uint32_t duration = has_duration ? read_be32(field.value) : 0;
     bool has_album = iap2_find_tlv(group.value, group.value_len, 6, &field);
-    if (has_album) read_label(&field, album, sizeof(album));
+    if (has_album) read_label(&field, album, sizeof(album), &album_lossy);
     bool has_artist = iap2_find_tlv(group.value, group.value_len, 12, &field);
-    if (has_artist) read_label(&field, artist, sizeof(artist));
+    if (has_artist) read_label(&field, artist, sizeof(artist), &artist_lossy);
     bool has_item = iap2_find_tlv(group.value, group.value_len, 0, &field) && field.value_len == 8;
     uint64_t item = has_item ? read_be64(field.value) : 0;
     bool has_file = iap2_find_tlv(group.value, group.value_len, 26, &field);
@@ -681,17 +690,25 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
      *
      * NetEase Cloud Music and QQ Music also switch from the initial track
      * header into live-lyric mode mid-song by moving the song title into Artist
-     * (and shifting Artist/Album into Album) while placing the lyric line in
-     * Title, omitting item ID, duration, and TLV 26 (#222). Recognize that
-     * one-shot shift and its symmetric return to the original header too. */
-    bool lyric_title_shift = !has_item && !has_duration && !has_file &&
-                             title_changed && title[0] != 0 &&
-                             has_artist && strcmp(artist, track.title) == 0 &&
-                             has_track_anchor;
-    bool lyric_header_restore = !has_item && !has_duration && !has_file &&
-                                title_changed && title[0] != 0 &&
-                                track.artist[0] != 0 && strcmp(title, track.artist) == 0 &&
-                                has_artist && track.album[0] != 0 && strcmp(artist, track.album) == 0;
+     * and shifting Artist (or "Artist - Album") into Album while placing the
+     * lyric line in Title, omitting item ID, duration, and TLV 26 (#222).
+     * Require corroborating non-empty Album evidence and full untruncated label
+     * equality, save the original header tied to item_epoch, and gate the
+     * symmetric restore strictly on an active shift. */
+    bool shift_album_ok = has_album && !album_lossy && album[0] != 0 &&
+                          ((track.artist[0] != 0 && (strcmp(album, track.artist) == 0 ||
+                                                     strstr(album, track.artist) != NULL)) ||
+                           (is_real_album(track.album) && strcmp(album, track.album) == 0));
+    bool lyric_title_shift = !track.lyric_shifted && !has_item && !has_duration && !has_file &&
+                             has_title && title[0] != 0 && (title_changed || artist_differs) &&
+                             has_artist && !artist_lossy && !track.title_truncated &&
+                             track.title[0] != 0 && track.artist[0] != 0 &&
+                             strcmp(artist, track.title) == 0 && shift_album_ok;
+    bool lyric_header_restore = track.lyric_shifted && !has_item && !has_duration && !has_file &&
+                                has_title && !title_lossy && !track.orig_title_truncated &&
+                                title[0] != 0 && strcmp(title, track.orig_title) == 0 &&
+                                (!has_artist || (!artist_lossy && strcmp(artist, track.orig_artist) == 0)) &&
+                                (!has_album || (!album_lossy && strcmp(album, track.orig_album) == 0));
     bool is_lyric_update = (!same_id && !item_changed && title_changed && title[0] != 0 &&
                             !has_file && has_track_anchor &&
                             !artist_differs && !album_differs && !duration_differs) ||
@@ -703,7 +720,9 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
     bool text_new = empty_title || (!same_id && !is_lyric_update && (title_changed ||
         (has_artist && (has_title || has_item) && track.artist[0] && strcmp(artist, track.artist))));
     bool new_item = text_new || item_changed;
-    bool relabel = (has_title && strcmp(title, track.title)) || (has_artist && strcmp(artist, track.artist));
+    bool relabel = (has_title && strcmp(title, track.title)) ||
+                   (has_artist && strcmp(artist, track.artist)) ||
+                   lyric_header_restore;
     bool was_claimed = track.claimed;
     bool adopt_recent_file = new_item && !has_file && (!has_title || title[0] != 0) &&
                              track.expected_file >= 0 && track.file_only_ts_ms != 0 &&
@@ -721,11 +740,23 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
         ++item_epoch;
         if (early_data && item_epoch - arrivals[early_file].epoch > 1) drop_early_image();
         track.item = 0;
+        track.lyric_shifted = false;
+        track.orig_title[0] = 0;
+        track.orig_artist[0] = 0;
+        track.orig_album[0] = 0;
+        track.orig_title_truncated = false;
         if (!adopt_recent_file && !keep_in_flight) {
             track.expected_file = -1;
             track.transfer = 0;
         }
         track.file_only_ts_ms = 0;
+    }
+    if (lyric_title_shift) {
+        strcpy(track.orig_title, track.title);
+        strcpy(track.orig_artist, track.artist);
+        strcpy(track.orig_album, track.album);
+        track.orig_title_truncated = track.title_truncated;
+        track.lyric_shifted = true;
     }
     if (empty_title) {
         /* Explicit empty title clears retained track metadata when omitted. */
@@ -746,13 +777,26 @@ static bool coverart_now_playing(hook_context_t *ctx, const iap2_frame_t *frame)
         }
     }
     if (has_item) track.item = item;
-    if (has_title) {
-        if (title[0] == 0) track.text_ts_ms = 0;
-        else if (!track.title[0] || new_item) track.text_ts_ms = now_ms;
-        strcpy(track.title, title);
+    if (lyric_header_restore) {
+        strcpy(track.title, track.orig_title);
+        strcpy(track.artist, track.orig_artist);
+        strcpy(track.album, track.orig_album);
+        track.title_truncated = track.orig_title_truncated;
+        track.lyric_shifted = false;
+        track.orig_title[0] = 0;
+        track.orig_artist[0] = 0;
+        track.orig_album[0] = 0;
+        track.orig_title_truncated = false;
+    } else {
+        if (has_title) {
+            if (title[0] == 0) track.text_ts_ms = 0;
+            else if (!track.title[0] || new_item) track.text_ts_ms = now_ms;
+            strcpy(track.title, title);
+            track.title_truncated = title_lossy;
+        }
+        if (has_artist) strcpy(track.artist, artist);
+        if (has_album) strcpy(track.album, album);
     }
-    if (has_artist) strcpy(track.artist, artist);
-    if (has_album) strcpy(track.album, album);
     if (has_duration) { track.duration = duration; track.has_duration = true; }
     bool refile = has_file && (track.expected_file != file ||
         (file >= 0 && arrivals[file].serial && !arrivals[file].bound &&
