@@ -1055,13 +1055,19 @@ public final class TransportDevicePolicyTest {
         CarPlaySettingsUi.selectWiredReminderOnly(0);
         check(epsCalls.isEmpty() && !((Boolean)get(handler, "isTerminalModeActive")).booleanValue(),
             "toggle after stopService() must NOT replay on a torn-down listener: " + epsCalls);
-        // A late OSGi callback captured before unregister() must NOT re-register the stopped listener.
+        // A late OSGi callback captured before unregister() must exit before writing isTerminalModeActive
+        // or calling setExtendedPowerState (with filter either ON or OFF), and must NOT re-register the listener.
         CarPlaySettingsUi.selectWiredReminderOnly(1);
-        update.invoke(listener, wireless);
         epsCalls.clear();
+        update.invoke(listener, wireless);
+        check(epsCalls.isEmpty() && !((Boolean)get(handler, "isTerminalModeActive")).booleanValue(),
+            "late callback after stopService() with filter ON must not write state or EPS: " + epsCalls);
         CarPlaySettingsUi.selectWiredReminderOnly(0);
         check(epsCalls.isEmpty() && !((Boolean)get(handler, "isTerminalModeActive")).booleanValue(),
-            "late callback after stopService() must NOT re-register stopped handler for toggles: " + epsCalls);
+            "toggle after late callback must NOT replay on stopped handler: " + epsCalls);
+        update.invoke(listener, wireless);
+        check(epsCalls.isEmpty() && !((Boolean)get(handler, "isTerminalModeActive")).booleanValue(),
+            "late callback after stopService() with filter OFF must not write state or request EPS 160: " + epsCalls);
         CarPlaySettingsUi.selectWiredReminderOnly(1);
         TransportDevicePolicy.resetReminderHookState();
     }

@@ -472,6 +472,16 @@ public final class TransportDevicePolicy {
         return !(token instanceof TMDeviceID) || !isWirelessAddress(((TMDeviceID)token).address);
     }
 
+    /** Top-of-method guard for ReminderPopupHandler$ReminderTMUpdateListener.updateActiveDeviceState:
+     *  returns true once stopService() has torn down this listener so a late OSGi callback captured
+     *  before unregister() exits before writing isTerminalModeActive or calling setExtendedPowerState. */
+    public static boolean isReminderListenerStopped(DefaultTerminalModeUpdateListener listener) {
+        if (listener == null) return false;
+        synchronized (REMINDER_LOCK) {
+            return isStoppedReminderListenerLocked(listener);
+        }
+    }
+
     /** Clears and tombstones tracked reminder listener state on
      *  WirelessChargingServiceProvider.stopService() (ReminderPopupHandler.deinit), serialized on
      *  the listener monitor (lock order: listener -> REMINDER_LOCK) so a late OSGi callback

@@ -266,6 +266,10 @@ public final class TransportDevicePatch {
                     m.instructions.remove(n.getPrevious()); // ALOAD 0 (listener)
                     m.instructions.set(n, new MethodInsnNode(Opcodes.INVOKEVIRTUAL, TM_DTO, "isActive", "()Z", false));
                     m.access &= ~Opcodes.ACC_SYNCHRONIZED;
+                } else if (call.name.equals("isReminderListenerStopped")) {
+                    AbstractInsnNode after = n.getNext();
+                    removeBackward(m.instructions, n, 2); // ALOAD 0 + INVOKESTATIC
+                    removeForward(m.instructions, after, 3); // IFEQ + RETURN + LabelNode
                 } else if (call.name.equals("onReminderServiceStopped")) {
                     removeBackward(m.instructions, n, 3); // ALOAD 0 + GETFIELD service + INVOKESTATIC
                 } else if (call.name.equals("isSmartphonePropertyConnected")) {
@@ -469,11 +473,23 @@ public final class TransportDevicePatch {
                 }
             }
         } else if (name.equals(REMINDER_LISTENER)) {
-            expectedEdits = 1;
+            expectedEdits = 2;
             for (MethodNode m : c.methods) {
                 if (!m.name.equals("updateActiveDeviceState") || !m.desc.equals("(L" + TM_DTO + ";)V")) continue;
                 // Serialize live policy refreshes with stock listener delivery (including access$602 + EPS update).
                 m.access |= Opcodes.ACC_SYNCHRONIZED;
+                // Abort late OSGi callbacks captured before WirelessChargingServiceProvider.stopService()
+                // before either the stock setter or setExtendedPowerState() runs.
+                InsnList stoppedGuard = new InsnList();
+                LabelNode cont = new LabelNode();
+                stoppedGuard.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                stoppedGuard.add(new MethodInsnNode(Opcodes.INVOKESTATIC, POLICY,
+                    "isReminderListenerStopped", "(L" + TM_LISTENER_BASE + ";)Z", false));
+                stoppedGuard.add(new JumpInsnNode(Opcodes.IFEQ, cont));
+                stoppedGuard.add(new InsnNode(Opcodes.RETURN));
+                stoppedGuard.add(cont);
+                m.instructions.insert(stoppedGuard);
+                edits++;
                 // Only the value stored by access$602. The diagnostic log still sees the real active state.
                 for (AbstractInsnNode n : m.instructions.toArray()) {
                     if (!(n instanceof MethodInsnNode) || !(n.getNext() instanceof MethodInsnNode)) continue;
