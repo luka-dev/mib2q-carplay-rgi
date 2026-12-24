@@ -672,7 +672,8 @@ static bool shift_album_matches_artist(const char *incoming_album, const char *o
     if (strncmp(rest, " - ", 3) != 0) return false;
     rest += 3;
     if (!rest[0]) return false;
-    if (orig_album && orig_album[0] && !orig_album_lossy) {
+    if (orig_album_lossy) return false;
+    if (orig_album && orig_album[0]) {
         return strcmp(rest, orig_album) == 0;
     }
     return true;

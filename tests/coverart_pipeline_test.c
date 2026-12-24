@@ -1016,6 +1016,16 @@ int main(void)
     announce_full(0, "NextLong", long_b, "LongSinger", 0, 0, -1, 0);
     assert(!track.claimed && notified_crc == 0);
 
+    /* 4d2) Truncated 255-byte original album must NOT accept a contradictory "Artist - Unrelated" suffix. */
+    coverart_reset_recv_stream();
+    fake_now_ms += 10000;
+    announce_full(0, "AlbumSong", "AlbumSinger", long_a, 200000, 1, 189, 0);
+    send_image(189, 0xc0, jpeg, jpeg_len);
+    wait_for_decode();
+    assert(track.claimed && track.album_truncated);
+    announce_full(0, "NewTrack", "AlbumSong", "AlbumSinger - Unrelated", 0, 0, -1, 0);
+    assert(!track.claimed && !track.lyric_shifted && notified_crc == 0);
+
     /* 4e) Omitted album or explicit empty album on shift does NOT falsely shift. */
     coverart_reset_recv_stream();
     fake_now_ms += 10000;
