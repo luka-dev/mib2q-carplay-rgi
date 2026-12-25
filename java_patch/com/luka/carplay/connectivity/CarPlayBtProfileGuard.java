@@ -1343,8 +1343,9 @@ public final class CarPlayBtProfileGuard {
         int next = clampSignal.isClampS() ? 1 : 0;
         boolean fireWake = false;
         boolean leftStandby = false;
+        int prev;
         synchronized (LOCK) {
-            int prev = lastClampSState;
+            prev = lastClampSState;
             lastClampSState = next;
             if (prev == 0 && next == 1) {
                 fireWake = shouldSignalPowerWakeLocked(nowMs);
@@ -1354,6 +1355,11 @@ public final class CarPlayBtProfileGuard {
                     leftStandby = true;
                 }
             }
+        }
+        if (prev != next) {
+            try {
+                CarPlayWlanGuard.onClampSChanged(prev, next);
+            } catch (Throwable t) { /* ignore */ }
         }
         if (leftStandby) {
             publishStandby(-1, nowMs);
@@ -1367,6 +1373,13 @@ public final class CarPlayBtProfileGuard {
     public static boolean isPowerStandby() {
         synchronized (LOCK) {
             return powerStandby;
+        }
+    }
+
+    /** True when the last valid ClampS notification reported ignition off (0). */
+    public static boolean isClampSOff() {
+        synchronized (LOCK) {
+            return lastClampSState == 0;
         }
     }
 

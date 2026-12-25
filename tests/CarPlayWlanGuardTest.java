@@ -427,6 +427,9 @@ public final class CarPlayWlanGuardTest {
         l.responseSetRole(DSIWLAN.RESULT_RESULT_OK);
         check(hasPendingRetry(), "silent OK without update* must keep retry scheduled");
         l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        check(dsiCalls.equals(Arrays.asList("setRole:1")) && hasPendingRetry(),
+            "RF_OFF must wait remaining RF_OFF_SETTLE_DELAY_MS before setRF: " + dsiCalls);
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS - CarPlayWlanGuard.SETTLE_DELAY_MS);
         check(dsiCalls.equals(Arrays.asList("setRole:1", "setRF:true")), "expected setRF:true, got " + dsiCalls);
 
         l.responseSetRFActive(DSIWLAN.RESULT_RESULT_OK);
@@ -457,6 +460,8 @@ public final class CarPlayWlanGuardTest {
         l.updateRole(DSIWLAN.ROLES_ROLE_AP_CLIENT_COMBINED, 1);
         l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
         advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        check(dsiCalls.isEmpty() && hasPendingRetry(), "RF_OFF must still settle at 1 s: " + dsiCalls);
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS - CarPlayWlanGuard.SETTLE_DELAY_MS);
         check(dsiCalls.equals(Arrays.asList("setRF:true")), "must keep combined role 4: " + dsiCalls);
 
         // 5. Booting / failed / wlanEnabled=false / non-operational RF / standby / invalid flag + gate reset.
@@ -467,7 +472,7 @@ public final class CarPlayWlanGuardTest {
         l.updateStartupState(DSIWLAN.STARTUPSTATES_SUS_BOOTING, 1);
         l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
         l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
-        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
         check(dsiCalls.isEmpty(), "SUS_BOOTING must pause");
         l.updateStartupState(DSIWLAN.STARTUPSTATES_SUS_FAILED, 1);
         check(dsiCalls.isEmpty() && !CarPlayWlanGuard.isWlanLockActive(),
@@ -492,13 +497,13 @@ public final class CarPlayWlanGuardTest {
             l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
             l.updateRFActive(blockedRf[i], 1);
             l.updateProfile(makeProfile(false, "AUDI", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_NONE), 1);
-            advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+            advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
             check(dsiCalls.isEmpty(), "RF state " + blockedRf[i] + " must never push: " + dsiCalls);
             check(!CarPlayWlanGuard.isWlanLockActive(), "RF state " + blockedRf[i] + " must disable UI lock");
             check(!hasPendingRetry(), "RF state " + blockedRf[i] + " must cancel retry");
         }
 
-        // Standby pauses, wake resumes and resets gates (re-reading volatile currentStandby).
+        // Standby pauses; wake waits WAKE_GRACE_MS so ConMan can bring the AP up cleanly (#224).
         reset(1);
         l = attach(dsi);
         dsiCalls.clear();
@@ -507,11 +512,179 @@ public final class CarPlayWlanGuardTest {
         CarPlayWlanGuard.onPowerStandbyChanged();
         l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
         l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
-        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
         check(dsiCalls.isEmpty(), "standby must pause");
         setStandby(false);
         CarPlayWlanGuard.onPowerStandbyChanged();
-        check(dsiCalls.equals(Arrays.asList("setRF:true")), "wake must enforce: " + dsiCalls);
+        check(dsiCalls.isEmpty() && hasPendingRetry(), "wake must hold off during WAKE_GRACE_MS: " + dsiCalls);
+        advanceAndEval(CarPlayWlanGuard.WAKE_GRACE_MS - 1L);
+        check(dsiCalls.isEmpty(), "still within WAKE_GRACE_MS: " + dsiCalls);
+        advanceAndEval(1L);
+        check(dsiCalls.equals(Arrays.asList("setRF:true")), "wake must enforce after WAKE_GRACE_MS: " + dsiCalls);
+
+        // If ConMan brings RF_ON during WAKE_GRACE_MS, guard emits nothing and cancels retry.
+        reset(1);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        setStandby(true);
+        CarPlayWlanGuard.onPowerStandbyChanged();
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        setStandby(false);
+        CarPlayWlanGuard.onPowerStandbyChanged();
+        advance(3000L);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        check(dsiCalls.isEmpty() && !hasPendingRetry(), "RF_ON during wake grace must emit nothing: " + dsiCalls);
+
+        // Ignition-off race 1: RF_OFF arrives before DSIPowerManagement standby (within 5 s settle).
+        reset(1);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        advanceAndEval(2000L);
+        check(dsiCalls.isEmpty() && hasPendingRetry(), "RF_OFF must wait RF_OFF_SETTLE_DELAY_MS before setRF");
+        setStandby(true);
+        CarPlayWlanGuard.onPowerStandbyChanged();
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
+        check(dsiCalls.isEmpty() && !hasPendingRetry(), "standby arriving during RF_OFF settle must suppress setRF");
+
+        // Ignition-off race 2: ClampS 1->0 holds off enforcement for CLAMP_S_OFF_SETTLE_MS,
+        // and ClampS 0->1 triggers WAKE_GRACE_MS.
+        reset(1);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        CarPlayWlanGuard.onClampSChanged(1, 0);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
+        check(dsiCalls.isEmpty() && hasPendingRetry(), "ClampS 1->0 must hold off past RF_OFF settle");
+        advanceAndEval(CarPlayWlanGuard.CLAMP_S_OFF_SETTLE_MS - CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS - 1L);
+        check(dsiCalls.isEmpty(), "still within CLAMP_S_OFF_SETTLE_MS");
+        advanceAndEval(1L);
+        check(dsiCalls.equals(Arrays.asList("setRF:true")),
+            "if MMI stays awake past CLAMP_S_OFF_SETTLE_MS, guard recovers RF: " + dsiCalls);
+
+        reset(1);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        advance(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
+        CarPlayWlanGuard.onClampSChanged(0, 1);
+        check(dsiCalls.isEmpty() && hasPendingRetry(), "ClampS 0->1 must hold off during WAKE_GRACE_MS");
+        advanceAndEval(CarPlayWlanGuard.WAKE_GRACE_MS - 1L);
+        check(dsiCalls.isEmpty(), "still within ClampS wake grace");
+        advanceAndEval(1L);
+        check(dsiCalls.equals(Arrays.asList("setRF:true")), "ClampS 0->1 must enforce after WAKE_GRACE_MS");
+
+        // P2 #8: Toggling Wireless CarPlay OFF -> ON during WAKE_GRACE_MS must NOT clear wake hold.
+        reset(1);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        setStandby(true);
+        CarPlayWlanGuard.onPowerStandbyChanged();
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        setStandby(false);
+        CarPlayWlanGuard.onPowerStandbyChanged();
+        advance(1000L);
+        setWirelessEnabled(false);
+        CarPlayWlanGuard.onSettingsChanged();
+        setWirelessEnabled(true);
+        CarPlayWlanGuard.onSettingsChanged();
+        check(dsiCalls.isEmpty() && hasPendingRetry(),
+            "toggle OFF->ON during WAKE_GRACE_MS must keep wake hold: " + dsiCalls);
+        advanceAndEval(CarPlayWlanGuard.WAKE_GRACE_MS - 1001L);
+        check(dsiCalls.isEmpty(), "still within wake grace after toggle");
+        advanceAndEval(1L);
+        check(dsiCalls.equals(Arrays.asList("setRF:true")),
+            "must enforce once WAKE_GRACE_MS elapses after toggle: " + dsiCalls);
+
+        // P1 #2: Overlapping evaluator blocked before LOCK must observe newer clock + wake hold under LOCK.
+        reset(1);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        advance(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
+        final Object guardLock = get(CarPlayWlanGuard.class, null, "LOCK");
+        final Thread[] evalThread = new Thread[1];
+        synchronized (guardLock) {
+            evalThread[0] = new Thread(new Runnable() {
+                public void run() { CarPlayWlanGuard.evaluateNow(); }
+            });
+            evalThread[0].start();
+            // Let evalThread run past isWirelessInstalled() and block on LOCK.
+            Thread.sleep(25L);
+            advance(1L);
+            // Simulate ClampS 0->1 while evalThread is blocked before LOCK.
+            put(CarPlayWlanGuard.class, null, "wakeGraceSinceMs", Long.valueOf(clock));
+            put(CarPlayWlanGuard.class, null, "stateRevision",
+                Integer.valueOf(((Integer) get(CarPlayWlanGuard.class, null, "stateRevision")).intValue() + 1));
+        }
+        evalThread[0].join(2000L);
+        check(!evalThread[0].isAlive(), "evalThread must finish");
+        check(dsiCalls.isEmpty() && hasPendingRetry(),
+            "blocked evaluator must preserve newer wake hold under LOCK: " + dsiCalls);
+
+        // P1 #3: evaluateAndDispatch must never acquire CarPlayBtProfileGuard.LOCK on dispatch path.
+        reset(1);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        advance(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
+        final Object btLock = get(com.luka.carplay.connectivity.CarPlayBtProfileGuard.class, null, "LOCK");
+        synchronized (btLock) {
+            Thread t = new Thread(new Runnable() {
+                public void run() { CarPlayWlanGuard.evaluateNow(); }
+            });
+            t.start();
+            t.join(2000L);
+            check(!t.isAlive(), "evaluateAndDispatch must not block on CarPlayBtProfileGuard.LOCK");
+        }
+        check(dsiCalls.equals(Arrays.asList("setRF:true")), "dispatch completes without BT lock: " + dsiCalls);
+
+        // Round 2 P1: CarPlaySettingsUi.currentStandby=1 (before onPowerStandbyChanged) blocks dispatch.
+        reset(1);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        advance(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
+        setStandby(true); // without calling onPowerStandbyChanged yet
+        CarPlayWlanGuard.evaluateNow();
+        check(dsiCalls.isEmpty() && !hasPendingRetry(),
+            "volatile currentStandby=1 must suppress dispatch before callback arrives: " + dsiCalls);
+
+        // Round 2 P2: Backward clock step while WAKE_GRACE_MS is active rebases hold instead of bypassing.
+        reset(1);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        advance(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
+        CarPlayWlanGuard.onClampSChanged(0, 1);
+        advance(-1L); // backward clock step by 1 ms
+        CarPlayWlanGuard.evaluateNow();
+        check(dsiCalls.isEmpty() && hasPendingRetry(),
+            "backward clock step must rebase active wake hold instead of dispatching: " + dsiCalls);
+        advanceAndEval(CarPlayWlanGuard.WAKE_GRACE_MS - 1L);
+        check(dsiCalls.isEmpty(), "still within rebased WAKE_GRACE_MS");
+        advanceAndEval(1L);
+        check(dsiCalls.equals(Arrays.asList("setRF:true")), "rebased WAKE_GRACE_MS expires cleanly");
 
         // Invalid validFlag ignored.
         reset(1);
@@ -520,7 +693,7 @@ public final class CarPlayWlanGuardTest {
         sendReadyEnabled(l);
         l.updateRole(DSIWLAN.ROLES_ROLE_CLIENT, 2);
         l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 0);
-        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
         check(dsiCalls.isEmpty(), "invalid validFlag must be ignored");
 
         // 6. Defensive profile check: never wipe empty/redacted/short passphrase or WPA2+AM_NONE without key.
@@ -575,7 +748,7 @@ public final class CarPlayWlanGuardTest {
         }
         l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
         l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
-        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
         check(dsiCalls.size() == 1, "unsolicited stock failures must not exhaust cap: " + dsiCalls);
         // Wrong-kind unsolicited response while RF is in-flight must also be ignored.
         l.responseSetRole(DSIWLAN.RESULT_ERROR_GENERAL);
@@ -626,7 +799,7 @@ public final class CarPlayWlanGuardTest {
         sendReadyEnabled(l);
         l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
         l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
-        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
         for (int i = 0; i < 8; i++) {
             if (i < CarPlayWlanGuard.MAX_ATTEMPTS_WITHOUT_CHANGE - 1) {
                 check(hasPendingRetry(), "missing response attempt " + i + " must schedule watchdog");
@@ -644,7 +817,7 @@ public final class CarPlayWlanGuardTest {
         sendReadyEnabled(l);
         l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
         l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
-        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
         for (int i = 0; i < 10; i++) {
             l.responseSetRFActive(DSIWLAN.RESULT_RESULT_OK);
             advanceAndEval(CarPlayWlanGuard.CMD_THROTTLE_MS);
@@ -662,10 +835,10 @@ public final class CarPlayWlanGuardTest {
         sendReadyEnabled(l);
         l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
         l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
-        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
         check(dsiCalls.size() == 1, "dispatch at epoch clock works");
         l.responseSetRFActive(DSIWLAN.RESULT_RESULT_OK);
-        clock = 500L; // backward jump from 1000
+        clock = 500L; // backward jump from RF_OFF_SETTLE_DELAY_MS
         CarPlayWlanGuard.setClockForTest(clock);
         CarPlayWlanGuard.evaluateNow();
         check(dsiCalls.size() == 2, "backward clock jump must not stick throttle: " + dsiCalls);
@@ -674,7 +847,7 @@ public final class CarPlayWlanGuardTest {
         detach(dsi);
         dsiCalls.clear();
         l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
-        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
         check(dsiCalls.isEmpty(), "stale listener must be ignored");
 
         throwOnSetNotif = true;
@@ -687,7 +860,7 @@ public final class CarPlayWlanGuardTest {
         throwOnSetRf = true;
         l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
         l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
-        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
         check(hasPendingRetry(), "throw while awake must schedule retry");
         throwOnSetRf = false;
         advanceAndEval(CarPlayWlanGuard.CMD_THROTTLE_MS);
