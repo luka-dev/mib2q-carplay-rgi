@@ -40,6 +40,7 @@
         AirPlayCopyServerInfo;
         AirPlayReceiverServerPlatformCopyProperty;
         AirPlayReceiverSessionControl;
+        AirPlayReceiverSessionCreate;
         AirPlayReceiverSessionRequestUI;
         AirPlayReceiverSessionSetNightMode;
         AirPlayReceiverSessionSetup;

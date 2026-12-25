@@ -25,6 +25,365 @@ DEFINE_LOG_MODULE(SEAM);
  * session can be recognised as stale by any module that caches per-session
  * state (altScreen's display advert, the audio capture files). */
 static volatile uint32_t g_setup_sequence;
+
+/* Per-session teardown & setup lifecycle fence (#215 / CN K1004 core dumps).
+ * Stock AirPlayReceiverSessionTearDown reads session->clock (+0x13d0), calls
+ * AirTunesClock_Finalize (which joins & frees), and only zeroes the field
+ * afterwards; selective audio/screen teardowns also share cleanup helpers
+ * (0x26964 / 0x266e4) with full teardown.
+ *
+ * Rules:
+ *  - Full teardown runs at most once per live session lifecycle. Concurrent
+ *    callers (full or selective) wait until it finishes (with cancellation
+ *    cleanup so a cancelled waiter never leaves the mutex locked), then return
+ *    done=1 without re-entering stock. Same-thread re-entry returns done=1.
+ *  - Full teardown drains any in-flight selective teardowns on other threads
+ *    before entering stock, and late selective teardowns after DONE are
+ *    suppressed with done=1.
+ *  - Owner threads defer pthread cancellation across teardown ownership so
+ *    IN_PROGRESS / active_streams can never be stranded.
+ *  - Recycled pointers are cleared in AirPlayReceiverSessionCreate, and a
+ *    legitimate SETUP retry on the same connection that succeeds (result==0)
+ *    with no intervening teardown transitions DONE -> ALIVE so newly created
+ *    stock/module resources will be torn down cleanly. */
+#define SEAM_TEARDOWN_SLOTS 16
+enum {
+    SEAM_TD_EMPTY = 0,
+    SEAM_TD_ALIVE = 1,
+    SEAM_TD_FULL_IN_PROGRESS = 2,
+    SEAM_TD_DONE = 3
+};
+enum {
+    SEAM_TD_SCOPE_UNKNOWN = -1,
+    SEAM_TD_SCOPE_SELECTIVE = 0,
+    SEAM_TD_SCOPE_FULL = 1
+};
+typedef struct {
+    void *session;
+    int state;
+    int active_streams;
+    pthread_t stream_owner;
+    int active_setups;
+    pthread_t setup_owner;
+    pthread_t full_owner;
+    uint64_t slot_gen;
+    uint64_t stamp;
+    uint64_t td_epoch;
+    uint64_t full_commit_epoch;
+} seam_teardown_slot_t;
+
+static pthread_mutex_t g_seam_td_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_seam_td_cond = PTHREAD_COND_INITIALIZER;
+static seam_teardown_slot_t g_seam_td_slots[SEAM_TEARDOWN_SLOTS];
+static uint64_t g_seam_td_stamp;
+
+typedef int   (*fn_sess_create_t)(void **, const void *);
+typedef void *(*fn_copyinfo_t)(void *, void *, void *, void *);
+typedef int   (*fn_sess_setup_t)(void *, void *, void **);
+typedef void  (*fn_sess_teardown_t)(void *, void *, int32_t, uint8_t *);
+typedef int   (*fn_sess_control_t)(void *, uint32_t, const void *, const void *,
+                                   const void *, void **);
+
+static pthread_once_t g_seam_syms_once = PTHREAD_ONCE_INIT;
+static fn_sess_create_t   g_real_sess_create;
+static fn_copyinfo_t      g_real_copy_info;
+static fn_sess_setup_t    g_real_sess_setup;
+static fn_sess_teardown_t g_real_sess_teardown;
+static fn_sess_control_t  g_real_sess_control;
+
+static void seam_resolve_syms(void)
+{
+    g_real_sess_create   = (fn_sess_create_t)dlsym(RTLD_NEXT, "AirPlayReceiverSessionCreate");
+    g_real_copy_info     = (fn_copyinfo_t)dlsym(RTLD_NEXT, "AirPlayCopyServerInfo");
+    g_real_sess_setup    = (fn_sess_setup_t)dlsym(RTLD_NEXT, "AirPlayReceiverSessionSetup");
+    g_real_sess_teardown = (fn_sess_teardown_t)dlsym(RTLD_NEXT, "AirPlayReceiverSessionTearDown");
+    g_real_sess_control  = (fn_sess_control_t)dlsym(RTLD_NEXT, "AirPlayReceiverSessionControl");
+}
+
+static void seam_ensure_syms(void)
+{
+    pthread_once(&g_seam_syms_once, seam_resolve_syms);
+}
+
+static void seam_unlock_td_mutex(void *arg)
+{
+    pthread_mutex_unlock((pthread_mutex_t *)arg);
+}
+
+static void seam_cond_wait_cancel_safe(void)
+{
+    pthread_cleanup_push(seam_unlock_td_mutex, &g_seam_td_lock);
+    pthread_cond_wait(&g_seam_td_cond, &g_seam_td_lock);
+    pthread_cleanup_pop(0);
+}
+
+static int seam_slot_find_locked(void *session)
+{
+    int i;
+    for (i = 0; i < SEAM_TEARDOWN_SLOTS; i++) {
+        if (g_seam_td_slots[i].state != SEAM_TD_EMPTY &&
+            g_seam_td_slots[i].session == session) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int seam_slot_alloc_locked(void *session)
+{
+    int i, free_idx = -1, oldest_done = -1, oldest_idle_alive = -1;
+    int existing = seam_slot_find_locked(session);
+    if (existing >= 0) return existing;
+    for (i = 0; i < SEAM_TEARDOWN_SLOTS; i++) {
+        seam_teardown_slot_t *s = &g_seam_td_slots[i];
+        if (s->state == SEAM_TD_EMPTY) {
+            if (free_idx < 0) free_idx = i;
+        } else if (s->state == SEAM_TD_DONE && s->active_setups == 0 && s->active_streams == 0) {
+            if (oldest_done < 0 || s->stamp < g_seam_td_slots[oldest_done].stamp) {
+                oldest_done = i;
+            }
+        } else if (s->state == SEAM_TD_ALIVE && s->active_setups == 0 && s->active_streams == 0) {
+            if (oldest_idle_alive < 0 || s->stamp < g_seam_td_slots[oldest_idle_alive].stamp) {
+                oldest_idle_alive = i;
+            }
+        }
+    }
+    int slot = (free_idx >= 0) ? free_idx : (oldest_done >= 0 ? oldest_done : oldest_idle_alive);
+    if (slot < 0) return -1;
+    memset(&g_seam_td_slots[slot], 0, sizeof(g_seam_td_slots[slot]));
+    g_seam_td_slots[slot].session = session;
+    g_seam_td_slots[slot].state = SEAM_TD_ALIVE;
+    g_seam_td_slots[slot].slot_gen = ++g_seam_td_stamp;
+    g_seam_td_slots[slot].stamp = g_seam_td_slots[slot].slot_gen;
+    return slot;
+}
+
+static void seam_session_mark_alive(void *session)
+{
+    int idx;
+    if (!session) return;
+    pthread_mutex_lock(&g_seam_td_lock);
+    idx = seam_slot_find_locked(session);
+    if (idx >= 0 && g_seam_td_slots[idx].state == SEAM_TD_DONE &&
+        g_seam_td_slots[idx].active_setups == 0 &&
+        g_seam_td_slots[idx].active_streams == 0) {
+        memset(&g_seam_td_slots[idx], 0, sizeof(g_seam_td_slots[idx]));
+        pthread_cond_broadcast(&g_seam_td_cond);
+    }
+    pthread_mutex_unlock(&g_seam_td_lock);
+}
+
+typedef struct {
+    void *session;
+    int started_from_done;
+    int stock_succeeded;
+    uint64_t td_epoch_before;
+} seam_setup_guard_t;
+
+static void seam_setup_begin(void *session, seam_setup_guard_t *guard)
+{
+    int idx;
+    pthread_t self = pthread_self();
+    memset(guard, 0, sizeof(*guard));
+    guard->session = session;
+    if (!session) return;
+    pthread_mutex_lock(&g_seam_td_lock);
+    for (;;) {
+        idx = seam_slot_find_locked(session);
+        if (idx >= 0) {
+            seam_teardown_slot_t *s = &g_seam_td_slots[idx];
+            if ((s->state == SEAM_TD_FULL_IN_PROGRESS && !pthread_equal(s->full_owner, self)) ||
+                (s->active_setups > 0 && !pthread_equal(s->setup_owner, self)) ||
+                (s->active_streams > 0 && !pthread_equal(s->stream_owner, self))) {
+                seam_cond_wait_cancel_safe();
+                continue;
+            }
+        } else {
+            idx = seam_slot_alloc_locked(session);
+            if (idx < 0) {
+                seam_cond_wait_cancel_safe();
+                continue;
+            }
+        }
+        seam_teardown_slot_t *s = &g_seam_td_slots[idx];
+        guard->started_from_done = (s->state == SEAM_TD_DONE);
+        guard->td_epoch_before = s->td_epoch;
+        /* Re-arm DONE -> ALIVE for the SETUP transaction so stock's own internal
+         * rollback TearDown can run if partial allocation fails, while external
+         * TearDowns serialize behind active_setups until SETUP completes (#215). */
+        if (s->state == SEAM_TD_DONE) {
+            s->state = SEAM_TD_ALIVE;
+        }
+        s->active_setups++;
+        s->setup_owner = self;
+        s->stamp = ++g_seam_td_stamp;
+        pthread_mutex_unlock(&g_seam_td_lock);
+        return;
+    }
+}
+
+static void seam_setup_finish(seam_setup_guard_t *guard)
+{
+    int idx;
+    if (!guard || !guard->session) return;
+    pthread_mutex_lock(&g_seam_td_lock);
+    idx = seam_slot_find_locked(guard->session);
+    if (idx >= 0) {
+        seam_teardown_slot_t *s = &g_seam_td_slots[idx];
+        if (s->active_setups > 0) {
+            s->active_setups--;
+        }
+        /* If SETUP started on a DONE session and stock itself failed without
+         * installing resources or running rollback teardown, restore DONE. */
+        if (guard->started_from_done &&
+            !guard->stock_succeeded &&
+            s->active_setups == 0 &&
+            s->td_epoch == guard->td_epoch_before &&
+            s->state == SEAM_TD_ALIVE) {
+            s->state = SEAM_TD_DONE;
+            s->stamp = ++g_seam_td_stamp;
+        }
+        pthread_cond_broadcast(&g_seam_td_cond);
+    }
+    pthread_mutex_unlock(&g_seam_td_lock);
+}
+
+static void seam_setup_cancel_cleanup(void *arg)
+{
+    seam_setup_finish((seam_setup_guard_t *)arg);
+}
+
+/* Returns 1 if caller owns teardown for `session`, 0 if suppressed
+ * (re-entrant, concurrent waiter after full completion, or duplicate).
+ * On returning 1, pthread cancellation is disabled and *old_cancel_out holds
+ * the prior state to restore in seam_teardown_finish().
+ * UNKNOWN scope takes exclusive FULL_IN_PROGRESS ownership so it cannot overlap
+ * selective or full cleanup, then commits DONE iff stock reports local_done!=0. */
+static int seam_teardown_begin(void *session, int scope, const char **why_out,
+                               int *owns_exclusive_out, int *old_cancel_out)
+{
+    int idx;
+    pthread_t self = pthread_self();
+    int is_exclusive = (scope != SEAM_TD_SCOPE_SELECTIVE);
+    int have_snapshot = 0;
+    uint64_t entry_slot_gen = 0;
+    uint64_t entry_full_epoch = 0;
+    if (owns_exclusive_out) *owns_exclusive_out = is_exclusive;
+    if (old_cancel_out) *old_cancel_out = PTHREAD_CANCEL_ENABLE;
+    if (!session) return 1;
+
+    pthread_mutex_lock(&g_seam_td_lock);
+    for (;;) {
+        idx = seam_slot_find_locked(session);
+        if (have_snapshot) {
+            /* If the session slot was recycled or any full teardown committed
+             * since this caller first waited, our teardown is already satisfied
+             * even if a subsequent SETUP retry already transitioned DONE->ALIVE. */
+            if (idx < 0 ||
+                g_seam_td_slots[idx].slot_gen != entry_slot_gen ||
+                g_seam_td_slots[idx].full_commit_epoch != entry_full_epoch) {
+                pthread_mutex_unlock(&g_seam_td_lock);
+                if (why_out) *why_out = is_exclusive ? "concurrent" : "concurrent-selective";
+                return 0;
+            }
+        }
+        if (idx >= 0) {
+            seam_teardown_slot_t *s = &g_seam_td_slots[idx];
+            if (!have_snapshot) {
+                have_snapshot = 1;
+                entry_slot_gen = s->slot_gen;
+                entry_full_epoch = s->full_commit_epoch;
+            }
+            if (s->state == SEAM_TD_FULL_IN_PROGRESS) {
+                if (pthread_equal(s->full_owner, self)) {
+                    pthread_mutex_unlock(&g_seam_td_lock);
+                    if (why_out) *why_out = is_exclusive ? "re-entrant" : "re-entrant-selective";
+                    return 0;
+                }
+                seam_cond_wait_cancel_safe();
+                continue;
+            }
+            if (s->state == SEAM_TD_DONE) {
+                pthread_mutex_unlock(&g_seam_td_lock);
+                if (why_out) *why_out = is_exclusive ? "duplicate" : "post-done-selective";
+                return 0;
+            }
+            /* Serialize behind any in-flight SETUP or selective teardown on another thread. */
+            if ((s->active_setups > 0 && !pthread_equal(s->setup_owner, self)) ||
+                (s->active_streams > 0 && !pthread_equal(s->stream_owner, self))) {
+                seam_cond_wait_cancel_safe();
+                continue;
+            }
+        } else {
+            idx = seam_slot_alloc_locked(session);
+            if (idx < 0) {
+                seam_cond_wait_cancel_safe();
+                continue;
+            }
+        }
+        seam_teardown_slot_t *s = &g_seam_td_slots[idx];
+        (void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, old_cancel_out);
+        if (!is_exclusive) {
+            s->active_streams++;
+            s->stream_owner = self;
+            s->stamp = ++g_seam_td_stamp;
+            pthread_mutex_unlock(&g_seam_td_lock);
+            if (owns_exclusive_out) *owns_exclusive_out = 0;
+            return 1;
+        }
+        s->state = SEAM_TD_FULL_IN_PROGRESS;
+        s->full_owner = self;
+        s->stamp = ++g_seam_td_stamp;
+        pthread_mutex_unlock(&g_seam_td_lock);
+        if (owns_exclusive_out) *owns_exclusive_out = 1;
+        return 1;
+    }
+}
+
+static void seam_teardown_finish(void *session, int owns_exclusive,
+                                 int commit_done, int old_cancel)
+{
+    int idx;
+    if (!session) return;
+    pthread_mutex_lock(&g_seam_td_lock);
+    idx = seam_slot_find_locked(session);
+    if (idx >= 0) {
+        seam_teardown_slot_t *s = &g_seam_td_slots[idx];
+        if (owns_exclusive) {
+            if (s->state == SEAM_TD_FULL_IN_PROGRESS) {
+                s->state = commit_done ? SEAM_TD_DONE : SEAM_TD_ALIVE;
+                if (commit_done) s->full_commit_epoch++;
+                s->td_epoch++;
+                s->stamp = ++g_seam_td_stamp;
+            }
+        } else {
+            if (s->active_streams > 0) {
+                s->active_streams--;
+            }
+            s->stamp = ++g_seam_td_stamp;
+        }
+    }
+    pthread_cond_broadcast(&g_seam_td_cond);
+    pthread_mutex_unlock(&g_seam_td_lock);
+    (void)pthread_setcancelstate(old_cancel, NULL);
+}
+
+static void seam_enter(void);
+
+HOOK_EXPORT int AirPlayReceiverSessionCreate(void **outSession, const void *inParams)
+{
+    int rc;
+
+    seam_enter();
+    seam_ensure_syms();
+    if (!g_real_sess_create) { LOG_ERROR(LOG_MODULE, "SessionCreate real==NULL"); return kBadReferenceErr; }
+
+    rc = g_real_sess_create(outSession, inParams);
+    if (rc == 0 && outSession && *outSession) {
+        seam_session_mark_alive(*outSession);
+    }
+    return rc;
+}
 #if ENABLE_STATE_TRACE
 static pthread_mutex_t g_airplay_trace_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *g_airplay_trace_session;
@@ -96,22 +455,19 @@ static void seam_enter(void)
  * dio serialises it into the HTTP response the phone reads.  Modules mutate it
  * in priority order; the _final pass runs after every mutation, for modules
  * that capture the finished object. */
-typedef void *(*fn_copyinfo_t)(void *, void *, void *, void *);
-
 HOOK_EXPORT void *AirPlayCopyServerInfo(void *session, void *qualifier, void *macAddr, void *outErr)
 {
-    static fn_copyinfo_t real;
     void *info;
     size_t i, n;
 
     seam_enter();
-    if (!real) real = (fn_copyinfo_t)dlsym(RTLD_NEXT, "AirPlayCopyServerInfo");
-    if (!real) { LOG_ERROR(LOG_MODULE, "AirPlayCopyServerInfo real==NULL"); return 0; }
+    seam_ensure_syms();
+    if (!g_real_copy_info) { LOG_ERROR(LOG_MODULE, "AirPlayCopyServerInfo real==NULL"); return 0; }
 
 #ifdef HOOK_TOUCH_CURSOR
     cursor_pinch_prepare(session);
 #endif
-    info = real(session, qualifier, macAddr, outErr);
+    info = g_real_copy_info(session, qualifier, macAddr, outErr);
 
     /* Unconditional: this is the ONLY seam that proves the phone reached us over
      * the carplay0 IP link.  Everything a module does below runs after control
@@ -151,12 +507,10 @@ HOOK_EXPORT void *AirPlayCopyServerInfo(void *session, void *qualifier, void *ma
  * callback exactly the way the old single wrapper threaded its local `ret`: a
  * module gates its own work on setup->result == 0 and writes a non-zero error
  * into it when it cannot fulfil the contract it just advertised. */
-typedef int (*fn_sess_setup_t)(void *, void *, void **);
-
 HOOK_EXPORT int AirPlayReceiverSessionSetup(void *session, void *request, void **respOut)
 {
-    static fn_sess_setup_t real;
     hook_setup_ctx_t setup;
+    seam_setup_guard_t guard;
     uint64_t beginMs, realDoneMs, doneMs;
     unsigned long realMs, hookMs;
 #if ENABLE_STATE_TRACE
@@ -166,8 +520,11 @@ HOOK_EXPORT int AirPlayReceiverSessionSetup(void *session, void *request, void *
     size_t i, n;
 
     seam_enter();
-    if (!real) real = (fn_sess_setup_t)dlsym(RTLD_NEXT, "AirPlayReceiverSessionSetup");
-    if (!real) { LOG_ERROR(LOG_MODULE, "SessionSetup real==NULL"); return kBadReferenceErr; }
+    seam_ensure_syms();
+    if (!g_real_sess_setup) { LOG_ERROR(LOG_MODULE, "SessionSetup real==NULL"); return kBadReferenceErr; }
+
+    seam_setup_begin(session, &guard);
+    pthread_cleanup_push(seam_setup_cancel_cleanup, &guard);
 
     memset(&setup, 0, sizeof(setup));
     setup.session = session;
@@ -191,8 +548,12 @@ HOOK_EXPORT int AirPlayReceiverSessionSetup(void *session, void *request, void *
     }
 
     beginMs = seam_now_ms();
-    if (!setup.result) setup.result = real(session, request, respOut);
-    else if (respOut) *respOut = NULL;
+    if (!setup.result) {
+        setup.result = g_real_sess_setup(session, request, respOut);
+        if (setup.result == 0) guard.stock_succeeded = 1;
+    } else if (respOut) {
+        *respOut = NULL;
+    }
     realDoneMs = seam_now_ms();
 
     /* Run even when stock produced no response: recording that stock rejected
@@ -208,6 +569,8 @@ HOOK_EXPORT int AirPlayReceiverSessionSetup(void *session, void *request, void *
         if (def && def->airplay.on_setup_response_final)
             def->airplay.on_setup_response_final(&setup);
     }
+
+    pthread_cleanup_pop(1);
 
     doneMs = seam_now_ms();
     realMs = (beginMs && realDoneMs >= beginMs) ? (unsigned long)(realDoneMs - beginMs) : 0;
@@ -245,23 +608,23 @@ static void seam_teardown_resolve(void)
     seam_td_release = (void (*)(const void *))dlsym(RTLD_DEFAULT, "CFRelease");
 }
 
-static int seam_teardown_is_full(void *request)
+static int seam_teardown_classify(void *request)
 {
     void *key, *streams;
     int full;
-    if (!request) return 1;
+    if (!request) return SEAM_TD_SCOPE_FULL;
     pthread_once(&seam_teardown_once, seam_teardown_resolve);
     if (!seam_td_string || !seam_td_typed_get || !seam_td_array_type ||
         !seam_td_count || !seam_td_release) {
         LOG_ERROR(LOG_MODULE, "Cannot classify TEARDOWN: CFLite readers unavailable");
-        return 0;
+        return SEAM_TD_SCOPE_UNKNOWN;
     }
     key = seam_td_string(NULL, "streams", 0x08000100);
-    if (!key) return 0;
+    if (!key) return SEAM_TD_SCOPE_UNKNOWN;
     streams = seam_td_typed_get(request, key, seam_td_array_type(), NULL);
     full = !streams || seam_td_count(streams) == 0;
     seam_td_release(key);
-    return full;
+    return full ? SEAM_TD_SCOPE_FULL : SEAM_TD_SCOPE_SELECTIVE;
 }
 
 /* ── AirPlayReceiverSessionTearDown ─────────────────────────────────────────
@@ -275,22 +638,31 @@ static int seam_teardown_is_full(void *request)
  * it.  Firing DISCONNECT would clear RGD state that only a new iAP2 Identify
  * restores, stranding RGI dead across an AirPlay restart.  The authoritative
  * per-session reset stays on IAP2_MSG_IDENTIFY_START. */
-typedef void (*fn_sess_teardown_t)(void *, void *, int32_t, uint8_t *);
-
 HOOK_EXPORT void AirPlayReceiverSessionTearDown(void *session, void *request, int32_t reason, uint8_t *outDone)
 {
-    static fn_sess_teardown_t real;
     size_t i, n;
-    int full;
+    int scope, full, owns_exclusive = 0, old_cancel = PTHREAD_CANCEL_ENABLE;
+    uint8_t local_done = 0;
+    const char *skip_why = NULL;
 
     seam_enter();
-    if (!real) real = (fn_sess_teardown_t)dlsym(RTLD_NEXT, "AirPlayReceiverSessionTearDown");
-    full = seam_teardown_is_full(request);
+    seam_ensure_syms();
+    scope = seam_teardown_classify(request);
+    full = (scope == SEAM_TD_SCOPE_FULL);
+
+    if (session && !seam_teardown_begin(session, scope, &skip_why, &owns_exclusive, &old_cancel)) {
+        LOG_WARN(LOG_MODULE,
+                 "suppressed %s AirPlayReceiverSessionTearDown scope=%d session=%p reason=%d",
+                 skip_why ? skip_why : "duplicate", scope, session, (int)reason);
+        if (outDone) *outDone = 1u;
+        return;
+    }
 
     STATE_TRACE("AIRPLAY_TEARDOWN",
                 "air_gen=%u scope=%s session=%p reason=%d request=%d",
                 (unsigned)seam_trace_end_session(session, full),
-                full ? "full" : "stream", session, (int)reason,
+                full ? "full" : (scope == SEAM_TD_SCOPE_UNKNOWN ? "unknown" : "stream"),
+                session, (int)reason,
                 request ? 1 : 0);
 
     n = hook_framework_module_count();
@@ -300,17 +672,22 @@ HOOK_EXPORT void AirPlayReceiverSessionTearDown(void *session, void *request, in
             def->airplay.on_teardown(session, full ? NULL : request, reason);
     }
 
-    if (!real) {
+    if (!g_real_sess_teardown) {
         LOG_ERROR(LOG_MODULE, "SessionTearDown real==NULL");
-        if (outDone) *outDone = full ? 1u : 0u;
+        local_done = full ? 1u : 0u;
+        if (outDone) *outDone = local_done;
+        if (session) seam_teardown_finish(session, owns_exclusive, full, old_cancel);
         return;
     }
-    real(session, request, reason, outDone);
+    g_real_sess_teardown(session, request, reason, &local_done);
+    if (outDone) *outDone = local_done;
+    int actual_full = full || (scope == SEAM_TD_SCOPE_UNKNOWN && local_done != 0);
     for (i = 0; i < n; i++) {
         const hook_module_def_t *def = hook_framework_module_at(i);
         if (def && def->airplay.on_teardown_final)
-            def->airplay.on_teardown_final(session, full ? NULL : request, reason);
+            def->airplay.on_teardown_final(session, actual_full ? NULL : request, reason);
     }
+    if (session) seam_teardown_finish(session, owns_exclusive, actual_full, old_cancel);
 }
 
 /* ── AirPlayReceiverSessionControl ──────────────────────────────────────────
@@ -319,19 +696,15 @@ HOOK_EXPORT void AirPlayReceiverSessionTearDown(void *session, void *request, in
  * stock (where a module may claim commands stock 210 rejects with -6714, such
  * as suggestUI, by setting control.handled = 1) and after stock (where audio
  * caches/publishes the realtime render clock on updateFeedback). */
-typedef int (*fn_sess_control_t)(void *, uint32_t, const void *, const void *,
-                                 const void *, void **);
-
 HOOK_EXPORT int AirPlayReceiverSessionControl(void *session, uint32_t flags, const void *command,
                                               const void *qualifier, const void *params,
                                               void **responseOut)
 {
-    static fn_sess_control_t real;
     hook_control_ctx_t control;
     size_t i, n;
 
     seam_enter();
-    if (!real) real = (fn_sess_control_t)dlsym(RTLD_NEXT, "AirPlayReceiverSessionControl");
+    seam_ensure_syms();
 
     memset(&control, 0, sizeof(control));
     control.session = session;
@@ -350,11 +723,11 @@ HOOK_EXPORT int AirPlayReceiverSessionControl(void *session, uint32_t flags, con
     }
 
     if (!control.handled) {
-        if (!real) {
+        if (!g_real_sess_control) {
             LOG_ERROR(LOG_MODULE, "SessionControl real==NULL");
             return kNotHandledErr;
         }
-        control.result = real(session, flags, command, qualifier, params, responseOut);
+        control.result = g_real_sess_control(session, flags, command, qualifier, params, responseOut);
     }
 
     for (i = 0; i < n; i++) {

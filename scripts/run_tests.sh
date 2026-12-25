@@ -388,6 +388,12 @@ cc -std=c99 -D_POSIX_C_SOURCE=200809L -O1 -Wall -Wextra -Werror -Wno-unused-func
     -DENABLE_LOGGING=0 -Ihook -Ihook/framework tests/inject_generation_test.c -o "$OUT/inject_generation"
 "$OUT/inject_generation"
 
+printf '%-32s ' airplay_seams_teardown_test
+cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-but-set-variable \
+    -fsanitize=address,undefined -Ihook -Ihook/framework \
+    tests/airplay_seams_teardown_test.c -lpthread -o "$OUT/airplay_seams_teardown"
+"$OUT/airplay_seams_teardown"
+
 printf '%-32s ' state_trace_test
 cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror -Ihook \
     -DENABLE_LOGGING=0 -DENABLE_STATE_TRACE=1 \
