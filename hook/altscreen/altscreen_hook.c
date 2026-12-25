@@ -151,9 +151,64 @@ static int  alt_night_sync(uint32_t gen, const char *reason);
 static int alt_zone_mode_get(void);
 static const char *alt_cluster_url(void);
 static const char *alt_cluster_url_for_mode(int mode);
+static const char *alt_cluster_initial_url(int mode);
+static int alt_show_ui_needs_auto_prime(int mode, const char *url);
+static int alt_show_ui_url(uint32_t gen, int mode, const char *url,
+                           const char *reason, int chain_followup, uint64_t intent_seq);
 static int alt_show_ui_for_mode(uint32_t gen, int mode, const char *reason);
-static uint32_t g_alt_shown_ui_gen;
-static const char *g_alt_shown_ui_url;
+
+/* Heap-free ring for showUI completion context + accepted vs pending tracking
+ * + monotonic UI intent sequence (#212). Protected by g_alt_ui_lock (leaf lock,
+ * never held across CF/SDK/command_worker calls) so 64-bit intent sequences are
+ * safe on 32-bit ARMv7 and retired queue items never leak heap memory. */
+#define ALT_UI_CTX_SLOTS 64U
+typedef struct {
+    uint32_t token;
+    uint32_t gen;
+    int mode;
+    int chain_followup;
+    uint64_t intent_seq;
+    const char *url;
+} alt_showui_ctx_t;
+
+static pthread_mutex_t g_alt_ui_lock = PTHREAD_MUTEX_INITIALIZER;
+static alt_showui_ctx_t g_alt_ui_ring[ALT_UI_CTX_SLOTS];
+static uint32_t g_alt_ui_next_token = 1;
+static uint32_t g_alt_ui_started_gen;
+static uint32_t g_alt_ui_accepted_gen;
+static uint32_t g_alt_ui_accepted_token;
+static const char *g_alt_ui_accepted_url;
+static uint32_t g_alt_ui_pending_gen;
+static uint32_t g_alt_ui_pending_token;
+static const char *g_alt_ui_pending_url;
+static int g_alt_ui_pending_chain;
+static uint64_t g_alt_ui_pending_seq;
+static uint32_t g_alt_ui_retry_gen;
+static uint64_t g_alt_ui_retry_seq;
+static uint64_t g_alt_ui_intent_seq = 1;
+static void alt_command_ui_advance_watermark(uint64_t new_seq);
+static void alt_ui_flush_deferred_retry(void);
+
+static uint64_t alt_ui_intent_bump(void)
+{
+    uint64_t seq;
+    pthread_mutex_lock(&g_alt_ui_lock);
+    seq = ++g_alt_ui_intent_seq;
+    g_alt_ui_retry_gen = 0;
+    g_alt_ui_retry_seq = 0;
+    pthread_mutex_unlock(&g_alt_ui_lock);
+    alt_command_ui_advance_watermark(seq);
+    return seq;
+}
+
+static uint64_t alt_ui_intent_get(void)
+{
+    uint64_t seq;
+    pthread_mutex_lock(&g_alt_ui_lock);
+    seq = g_alt_ui_intent_seq;
+    pthread_mutex_unlock(&g_alt_ui_lock);
+    return seq;
+}
 
 /* the CFLite array-callbacks constant has moved names across builds; try both */
 static const void *resolve_arr_cb(void)
@@ -406,7 +461,12 @@ static int set_bool(void *d, const char *key, int val)
  *
  * The background may render under a physical mask; route focus and critical UI
  * stay inside these nested safe rectangles. */
-#define FULL_SAFE_X     330
+/* 332 (2 px right of centre: 2*332+780 = 1444 > 1440): CarPlaySupport's
+ * CPSInstrumentClusterCardLayout picks the automatic side from safe midX vs
+ * display midX (tie -> RHD). Keeping midX strictly > display midX makes the
+ * automatic fullscreen layout deterministically Right (3) on both LHD and RHD
+ * cars without needing a steering-side flag (#212). */
+#define FULL_SAFE_X     332
 #define FULL_SAFE_Y      88
 #define FULL_SAFE_W     780
 #define FULL_SAFE_H     294
@@ -429,7 +489,9 @@ static int set_bool(void *d, const char *key, int val)
 #define CLASSICSCREEN_SAFE_X    538
 #define CLASSICSCREEN_SAFE_W    360
 typedef char alt_safe_centres_differ[
-    (2 * CLASSICSCREEN_SAFE_X + CLASSICSCREEN_SAFE_W != 2 * FULL_SAFE_X + FULL_SAFE_W &&
+    (2 * FULL_SAFE_X + FULL_SAFE_W > CLUSTER_W &&
+     FULL_SAFE_X + FULL_SAFE_W <= CLUSTER_W &&
+     2 * CLASSICSCREEN_SAFE_X + CLASSICSCREEN_SAFE_W != 2 * FULL_SAFE_X + FULL_SAFE_W &&
      2 * SMALLSCREEN_SAFE_X + SMALLSCREEN_SAFE_W != 2 * FULL_SAFE_X + FULL_SAFE_W) ? 1 : -1];
 
 /* Hi-res cluster render presets (downscaled in altscreen_render via single-pass
@@ -438,7 +500,7 @@ typedef char alt_safe_centres_differ[
  *   1 = Balanced  1792x672 (1.24x, 128x32 aligned, 0 H.264/32m padding)
  *   2 = Compact   1920x720 (1.33x, 128x16 aligned, 0 H.264 padding, MIB3 VC native)
  * All safeArea coordinates are even (clean @2x points) and preserve the #119
- * off-centre Classic invariant so third-party apps relayout on Classic<->Full. */
+ * off-centre Classic invariant and #212 right-of-centre fullscreen invariant. */
 enum {
     ALT_SCALE_STANDARD = 0,
     ALT_SCALE_BALANCED = 1,
@@ -447,7 +509,7 @@ enum {
 
 #define BALANCED_W                1792
 #define BALANCED_H                 672
-#define BALANCED_FULL_SAFE_X       410
+#define BALANCED_FULL_SAFE_X       412
 #define BALANCED_FULL_SAFE_Y       108
 #define BALANCED_FULL_SAFE_W       972
 #define BALANCED_FULL_SAFE_H       364
@@ -458,7 +520,7 @@ enum {
 
 #define COMPACT_W                 1920
 #define COMPACT_H                  720
-#define COMPACT_FULL_SAFE_X        440
+#define COMPACT_FULL_SAFE_X        442
 #define COMPACT_FULL_SAFE_Y        116
 #define COMPACT_FULL_SAFE_W       1040
 #define COMPACT_FULL_SAFE_H        392
@@ -468,7 +530,9 @@ enum {
 #define COMPACT_CLASSIC_SAFE_W     480
 
 typedef char alt_hires_safe_centres_differ[
-    (2 * BALANCED_CLASSIC_SAFE_X + BALANCED_CLASSIC_SAFE_W != 2 * BALANCED_FULL_SAFE_X + BALANCED_FULL_SAFE_W &&
+    (2 * BALANCED_FULL_SAFE_X + BALANCED_FULL_SAFE_W > BALANCED_W &&
+     2 * COMPACT_FULL_SAFE_X  + COMPACT_FULL_SAFE_W  > COMPACT_W &&
+     2 * BALANCED_CLASSIC_SAFE_X + BALANCED_CLASSIC_SAFE_W != 2 * BALANCED_FULL_SAFE_X + BALANCED_FULL_SAFE_W &&
      2 * BALANCED_SMALL_SAFE_X   + BALANCED_SMALL_SAFE_W   != 2 * BALANCED_FULL_SAFE_X + BALANCED_FULL_SAFE_W &&
      2 * COMPACT_CLASSIC_SAFE_X  + COMPACT_CLASSIC_SAFE_W  != 2 * COMPACT_FULL_SAFE_X  + COMPACT_FULL_SAFE_W &&
      2 * COMPACT_SMALL_SAFE_X    + COMPACT_SMALL_SAFE_W    != 2 * COMPACT_FULL_SAFE_X  + COMPACT_FULL_SAFE_W &&
@@ -773,7 +837,7 @@ static void *build_cluster_dict_cfg(int night, int zone_mode, int map_view, int 
         if (k && cf_rel) cf_rel(k);
     }
     if (!adjacent_ok) goto fail;
-    if (set_str(d, "initialURL", alt_cluster_url_for_mode(zone_mode)) != 0) goto fail;
+    if (set_str(d, "initialURL", alt_cluster_initial_url(zone_mode)) != 0) goto fail;
     /* Extra fields a real HU (MHI3 libairplay 450) sends in each display dict — our subset was
      * incomplete, which the phone accepts to ADD the car but rejects at SESSION start (0s teardown).
      *
@@ -1090,12 +1154,18 @@ static int g_alt_cfg_timed_out = 0;
 static int alt_user_enable_get(void) { return __atomic_load_n(&g_alt_user_enable, __ATOMIC_ACQUIRE); }
 static void alt_user_enable_set(int v) { __atomic_store_n(&g_alt_user_enable, v ? 1 : 0, __ATOMIC_RELEASE); }
 static int alt_url_mode_get(void) { return __atomic_load_n(&g_alt_url_mode, __ATOMIC_ACQUIRE); }
-static void alt_url_mode_set(int v) { __atomic_store_n(&g_alt_url_mode, v ? 1 : 0, __ATOMIC_RELEASE); }
+static void alt_url_mode_set(int v)
+{
+    int nv = v ? 1 : 0;
+    if (__atomic_exchange_n(&g_alt_url_mode, nv, __ATOMIC_ACQ_REL) != nv)
+        (void)alt_ui_intent_bump();
+}
 static int alt_layout_get(void) { return __atomic_load_n(&g_alt_layout, __ATOMIC_ACQUIRE); }
 static void alt_layout_set(int v)
 {
     if (v < ALT_LAYOUT_LEFT || v > ALT_LAYOUT_RIGHT) v = ALT_LAYOUT_RIGHT;
-    __atomic_store_n(&g_alt_layout, v, __ATOMIC_RELEASE);
+    if (__atomic_exchange_n(&g_alt_layout, v, __ATOMIC_ACQ_REL) != v)
+        (void)alt_ui_intent_bump();
 }
 static int alt_map_view_get(void) { return __atomic_load_n(&g_alt_map_view, __ATOMIC_ACQUIRE); }
 static void alt_map_view_set(int v)
@@ -1956,11 +2026,10 @@ static void alt_recv_loop(altslot_t *slot, int fd, uint32_t av_gen)
                 LOG_INFO(LOG_MODULE,
                          "alt recv: first IDR arrived at frame#%lu (body=%u)",
                          nframes, bodySize);
-                /* A live video stream is only the canvas.  Select the Maps instrument-cluster
-                 * UI explicitly and always push the current cluster nightMode once (coalesced
-                 * in command_worker) so cluster scenes like Waze cannot stay stuck in light
-                 * mode if they connected before /info appearance propagated (issue #166).
-                 * viewArea only needs a follow-up when its state changed after /info. */
+                /* Apply corrective viewArea before showUI when zone state changed after /info
+                 * so any viewArea-driven relayout precedes or re-primes showUI (#212). */
+                if (!have_adv || cur_zone != adv_zone)
+                    alt_kick_viewarea(av_gen);
                 alt_kick_show_ui(av_gen);
                 {
                     int night_rc = alt_night_sync(av_gen, "first-IDR");
@@ -1969,8 +2038,6 @@ static void alt_recv_loop(altslot_t *slot, int fd, uint32_t av_gen)
                                  "alt: first-IDR nightMode sync failed gen=%u rc=%d%s",
                                  (unsigned)av_gen, night_rc, ap_status(night_rc));
                 }
-                if (!have_adv || cur_zone != adv_zone)
-                    alt_kick_viewarea(av_gen);
             } else if (frame_valid && !is_idr && !stream_has_idr) {
                 alt_request_cluster_idr(av_gen, "stream-start");
             }
@@ -2717,11 +2784,14 @@ static volatile int g_alt_rgi_active = 0;
 
 static int alt_zone_mode_get(void) { return __atomic_load_n(&g_alt_zone_mode, __ATOMIC_ACQUIRE); }
 static void alt_zone_mode_set(int mode) {
-    __atomic_store_n(&g_alt_zone_mode, mode, __ATOMIC_RELEASE);
+    if (__atomic_exchange_n(&g_alt_zone_mode, mode, __ATOMIC_ACQ_REL) != mode)
+        (void)alt_ui_intent_bump();
 }
 static int alt_rgi_active_get(void) { return __atomic_load_n(&g_alt_rgi_active, __ATOMIC_ACQUIRE); }
 static void alt_rgi_active_set(int active) {
-    __atomic_store_n(&g_alt_rgi_active, active, __ATOMIC_RELEASE);
+    int na = active ? 1 : 0;
+    if (__atomic_exchange_n(&g_alt_rgi_active, na, __ATOMIC_ACQ_REL) != na)
+        (void)alt_ui_intent_bump();
 }
 
 static const char *alt_zone_name(int mode) {
@@ -2739,6 +2809,34 @@ static void zone_send_ack(int mode, int status)
     ack[3] = (uint8_t)(status >> 16);
     ack[4] = (uint8_t)(status >> 24);
     bus_send(CMD_ALT_ZONE_ACK, 0, ack, sizeof(ack));
+}
+
+static void zone_post_ack_show_ui(uint32_t gen, int mode, int status)
+{
+    int have_ui;
+    const char *last_url = NULL;
+    if (status != 0 || !alt_user_enable_get() || mode != alt_zone_mode_get())
+        return;
+
+    pthread_mutex_lock(&g_alt_ui_lock);
+    have_ui = (g_alt_ui_started_gen == gen);
+    if (g_alt_ui_pending_gen == gen && g_alt_ui_pending_url)
+        last_url = g_alt_ui_pending_url;
+    else if (g_alt_ui_accepted_gen == gen && g_alt_ui_accepted_url)
+        last_url = g_alt_ui_accepted_url;
+    pthread_mutex_unlock(&g_alt_ui_lock);
+    if (!have_ui)
+        return;
+
+    /* Re-assert showUI whenever nothing was accepted yet, the URL changes, OR
+     * fullscreen wants a non-automatic card position (Left/Center): in iOS
+     * CarPlaySupport, viewDidLayoutSubviews replaces the auto-created layout
+     * (showETAWithTurnCard=1) with initWithLayout: (flag 0) unless
+     * setLayoutOverride: mutates it from the automatic position (#212). */
+    const char *want_url = alt_cluster_url_for_mode(mode);
+    if (!last_url || alt_show_ui_needs_auto_prime(mode, want_url) ||
+        strcmp(want_url, last_url))
+        (void)alt_show_ui_for_mode(gen, mode, "viewArea-ack");
 }
 
 /* SDK completion runs on libairplay's HTTP-client thread; pending cancellation
@@ -2759,16 +2857,20 @@ static void zone_cmd_done(int status, void *resp, void *ctx)
     LOG_INFO(LOG_MODULE, "updateViewArea ack: mode=%d gen=%u status=%d%s",
              mode, (unsigned)gen, status, ap_status(status));
     zone_send_ack(mode, status);
-    if (status != 0 || !alt_user_enable_get() || mode != alt_zone_mode_get() ||
-        __atomic_load_n(&g_alt_shown_ui_gen, __ATOMIC_ACQUIRE) != gen)
-        return;
+    zone_post_ack_show_ui(gen, mode, status);
+}
 
-    /* A zone that keeps the URL needs nothing more: the phone lays the card out
-     * again by itself (see the safe-area centre note at CLASSICSCREEN_SAFE_X). */
-    const char *want_url = alt_cluster_url_for_mode(mode);
-    const char *shown_url = __atomic_load_n(&g_alt_shown_ui_url, __ATOMIC_ACQUIRE);
-    if (shown_url && strcmp(want_url, shown_url))
-        (void)alt_show_ui_for_mode(gen, mode, "viewArea-ack");
+static void initial_zone_cmd_done(int status, void *resp, void *ctx)
+{
+    uintptr_t packed = (uintptr_t)ctx;
+    int mode = (int)(packed & 3U);
+    uint32_t gen = (uint32_t)(packed >> 2);
+    (void)resp;
+    if (!gen || !alt_generation_is_current(gen))
+        return;
+    LOG_INFO(LOG_MODULE, "initial updateViewArea ack: mode=%d gen=%u status=%d%s",
+             mode, (unsigned)gen, status, ap_status(status));
+    zone_post_ack_show_ui(gen, mode, status);
 }
 
 static uint32_t alt_generation_snapshot(void *session, uint32_t *active_out)
@@ -2938,15 +3040,97 @@ static void alt_cmd_done(int status, void *resp, void *ctx)
 
 }
 
-/* showUI carries the immutable transport generation in ctx for logging.
- * Do not chain forceKeyFrame on completion: each keyframe request triggers
- * ~1s of heavy refining P-frames from the phone. */
+/* showUI passes a ring token in ctx (heap-free, full 32-bit gen + 64-bit intent_seq).
+ * Accepted state is recorded ONLY on status==0 here (queue admission is tracked
+ * separately in pending_*). When chain_followup is set (Step 1 primed automatic
+ * Right for #212), an accepted ACK ships Step 2 (wanted Left/Center) if intent_seq
+ * is still current; a non-superseded Step 1 failure falls back directly to wanted
+ * once (chain=0) so initialURL=Right never strands a Left/Center preference. */
 static void alt_showui_done(int status, void *resp, void *ctx)
 {
-    uint32_t gen = (uint32_t)(uintptr_t)ctx;
+    uint32_t token = (uint32_t)(uintptr_t)ctx;
+    alt_showui_ctx_t info;
+    int valid = 0;
     (void)resp;
-    LOG_INFO(LOG_MODULE, "session command 'showUI' ack: gen=%u status=%d%s",
-             (unsigned)gen, status, ap_status(status));
+    memset(&info, 0, sizeof(info));
+    if (token) {
+        pthread_mutex_lock(&g_alt_ui_lock);
+        alt_showui_ctx_t *slot = &g_alt_ui_ring[token % ALT_UI_CTX_SLOTS];
+        if (slot->token == token) {
+            info = *slot;
+            valid = 1;
+            if (g_alt_ui_pending_token == token) {
+                g_alt_ui_pending_token = 0;
+                g_alt_ui_pending_gen = 0;
+                g_alt_ui_pending_url = NULL;
+                g_alt_ui_pending_chain = 0;
+                g_alt_ui_pending_seq = 0;
+            }
+            /* Track what URL the phone actually accepted (monotonic by token per
+             * generation) even if our desired intent advanced while in flight,
+             * so a subsequent viewArea-ack sees the real phone URL and corrects it. */
+            if (status == 0 && info.gen && info.url &&
+                (info.gen != g_alt_ui_accepted_gen ||
+                 (int32_t)(token - g_alt_ui_accepted_token) > 0)) {
+                g_alt_ui_accepted_gen = info.gen;
+                g_alt_ui_accepted_token = token;
+                g_alt_ui_accepted_url = info.url;
+            }
+        }
+        pthread_mutex_unlock(&g_alt_ui_lock);
+    }
+    LOG_INFO(LOG_MODULE, "session command 'showUI' ack: gen=%u chain=%d status=%d%s",
+             (unsigned)info.gen, info.chain_followup, status, ap_status(status));
+    if (!valid || !info.chain_followup || status == ALT_CMD_SUPERSEDED)
+        return;
+    if (!info.gen || !alt_generation_is_current(info.gen) ||
+        !alt_user_enable_get() || alt_zone_mode_get() != ALT_ZONE_FULLSCREEN)
+        return;
+    if (alt_ui_intent_get() != info.intent_seq)
+        return;
+    const char *want_url = alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN);
+    if (!alt_show_ui_needs_auto_prime(ALT_ZONE_FULLSCREEN, want_url))
+        return;
+    int rc = alt_show_ui_url(info.gen, ALT_ZONE_FULLSCREEN, want_url,
+                             status == 0 ? "eta-settle" : "eta-prime-fallback",
+                             0, info.intent_seq);
+    if (rc == kNoResourcesErr) {
+        pthread_mutex_lock(&g_alt_ui_lock);
+        if (g_alt_ui_intent_seq == info.intent_seq) {
+            g_alt_ui_retry_gen = info.gen;
+            g_alt_ui_retry_seq = info.intent_seq;
+        }
+        pthread_mutex_unlock(&g_alt_ui_lock);
+    }
+}
+
+static void alt_ui_flush_deferred_retry(void)
+{
+    uint32_t gen = 0;
+    uint64_t seq = 0;
+    pthread_mutex_lock(&g_alt_ui_lock);
+    if (g_alt_ui_retry_gen) {
+        gen = g_alt_ui_retry_gen;
+        seq = g_alt_ui_retry_seq;
+        g_alt_ui_retry_gen = 0;
+        g_alt_ui_retry_seq = 0;
+    }
+    pthread_mutex_unlock(&g_alt_ui_lock);
+    if (!gen || !alt_generation_is_current(gen) || !alt_user_enable_get() ||
+        alt_zone_mode_get() != ALT_ZONE_FULLSCREEN || alt_ui_intent_get() != seq)
+        return;
+    const char *want_url = alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN);
+    if (!alt_show_ui_needs_auto_prime(ALT_ZONE_FULLSCREEN, want_url))
+        return;
+    int rc = alt_show_ui_url(gen, ALT_ZONE_FULLSCREEN, want_url, "eta-retry", 0, seq);
+    if (rc == kNoResourcesErr) {
+        pthread_mutex_lock(&g_alt_ui_lock);
+        if (g_alt_ui_intent_seq == seq) {
+            g_alt_ui_retry_gen = gen;
+            g_alt_ui_retry_seq = seq;
+        }
+        pthread_mutex_unlock(&g_alt_ui_lock);
+    }
 }
 
 /* new params dict (uuid preset when wantUuid); NULL if CF syms not ready. */
@@ -2961,6 +3145,62 @@ static void *alt_params_new(int wantUuid)
         return NULL; /* never send a cluster command with no display address */
     }
     return p;
+}
+
+static int alt_ship_show_ui(uint32_t gen, int mode, const char *url, void *params,
+                            int chain_followup, uint64_t intent_seq) {
+    if (!params)
+        return kNoMemoryErr;
+    int rc = kNoMemoryErr;
+    uint32_t token = 0;
+    void *cmd = cf_dictm(0, 0, dict_keycb, dict_valcb), *pk = NULL;
+    if (cmd) {
+        if (set_str(cmd, "type", "showUI") != 0) goto done;
+        pk = cf_str(0, "params", CFENC_UTF8);
+        if (!pk) goto done;
+        cf_dictset(cmd, pk, params);
+        pthread_mutex_lock(&g_alt_ui_lock);
+        token = ++g_alt_ui_next_token;
+        if (!token) token = ++g_alt_ui_next_token;
+        alt_showui_ctx_t *slot = &g_alt_ui_ring[token % ALT_UI_CTX_SLOTS];
+        slot->token = token;
+        slot->gen = gen;
+        slot->mode = mode;
+        slot->chain_followup = chain_followup ? 1 : 0;
+        slot->intent_seq = intent_seq;
+        slot->url = url;
+        g_alt_ui_started_gen = gen;
+        g_alt_ui_pending_token = token;
+        g_alt_ui_pending_gen = gen;
+        g_alt_ui_pending_url = url;
+        g_alt_ui_pending_chain = chain_followup ? 1 : 0;
+        g_alt_ui_pending_seq = intent_seq;
+        pthread_mutex_unlock(&g_alt_ui_lock);
+
+        rc = alt_send_async_for_gen_key_seq(gen, cmd, (void *)alt_showui_done,
+                                            (void *)(uintptr_t)token,
+                                            ALT_COMMAND_SHOW_UI, intent_seq);
+        if (rc != 0) {
+            pthread_mutex_lock(&g_alt_ui_lock);
+            if (g_alt_ui_pending_token == token) {
+                g_alt_ui_pending_token = 0;
+                g_alt_ui_pending_gen = 0;
+                g_alt_ui_pending_url = NULL;
+                g_alt_ui_pending_chain = 0;
+                g_alt_ui_pending_seq = 0;
+            }
+            pthread_mutex_unlock(&g_alt_ui_lock);
+        }
+        LOG_INFO(LOG_MODULE, "session cmd 'showUI' %s gen=%u chain=%d rc=%d%s",
+                 rc == ALT_CMD_SUPERSEDED ? "superseded" : "shipped",
+                 (unsigned)gen, chain_followup ? 1 : 0, rc, ap_status(rc));
+    }
+done:
+    if (pk && cf_rel) cf_rel(pk);
+    if (cmd && cf_rel) cf_rel(cmd);
+    if (cf_rel)
+        cf_rel(params);
+    return rc;
 }
 
 /* ship {type, params} with the logging completion; consumes (releases) params. */
@@ -2979,7 +3219,7 @@ static int alt_ship_seq(uint32_t gen, const char *type, void *params, uint64_t s
                                                        : ALT_COMMAND_GENERIC;
         if (!strcmp(type, "showUI"))
             rc = alt_send_async_for_gen_key_seq(gen, cmd, (void *)alt_showui_done,
-                                                (void *)(uintptr_t)gen, key, seq);
+                                                NULL, key, seq);
         else
             rc = alt_send_async_for_gen_key_seq(gen, cmd, (void *)alt_cmd_done,
                                                 (void *)type, key, seq);
@@ -3241,7 +3481,7 @@ static int alt_request_cluster_idr(uint32_t gen,const char *reason)
 static void alt_kick_viewarea(uint32_t gen)
 {
     int mode = alt_zone_mode_get();
-    int rc = zone_send_mode(gen, mode, 0, NULL);
+    int rc = zone_send_mode(gen, mode, 0, (void *)initial_zone_cmd_done);
     LOG_INFO(LOG_MODULE, "alt: initial updateViewArea mode=%s rc=%d%s",
              alt_zone_name(mode), rc, ap_status(rc));
 }
@@ -3298,14 +3538,33 @@ static const char *alt_cluster_url_for_mode(int mode)
     }
 }
 
+static int alt_show_ui_needs_auto_prime(int mode, const char *url)
+{
+    /* Fullscreen safeArea midX > display midX -> automatic layout is Right (3).
+     * Left (2) and Center (1) differ from automatic, so priming Right first
+     * ensures iOS mutates the automatic layout object (keeping showETAWithTurnCard=1)
+     * instead of replacing it via initWithLayout: (flag 0) (#212). */
+    return mode == ALT_ZONE_FULLSCREEN && url &&
+           (strcmp(url, ALT_CLUSTER_URL_RGI_OFF_LEFT) == 0 ||
+            strcmp(url, ALT_CLUSTER_URL_RGI_OFF_CENTER) == 0);
+}
+
+static const char *alt_cluster_initial_url(int mode)
+{
+    const char *want = alt_cluster_url_for_mode(mode);
+    if (alt_show_ui_needs_auto_prime(mode, want))
+        return ALT_CLUSTER_URL_RGI_OFF_RIGHT;
+    return want;
+}
+
 static const char *alt_cluster_url(void)
 {
     return alt_cluster_url_for_mode(alt_zone_mode_get());
 }
 
-static int alt_show_ui_for_mode(uint32_t gen, int mode, const char *reason)
+static int alt_show_ui_url(uint32_t gen, int mode, const char *url,
+                           const char *reason, int chain_followup, uint64_t intent_seq)
 {
-    const char *url = alt_cluster_url_for_mode(mode);
     if (!gen) gen = alt_generation_for_session(NULL);
     if (!gen) {
         LOG_INFO(LOG_MODULE,
@@ -3319,15 +3578,44 @@ static int alt_show_ui_for_mode(uint32_t gen, int mode, const char *reason)
         cf_rel(p);
         return kNoMemoryErr;
     }
-    int rc = alt_ship(gen, "showUI", p);
-    if (rc == 0) {
-        __atomic_store_n(&g_alt_shown_ui_url, url, __ATOMIC_RELEASE);
-        __atomic_store_n(&g_alt_shown_ui_gen, gen, __ATOMIC_RELEASE);
-    }
-    LOG_INFO(LOG_MODULE, "alt: showUI mode=%s rgi=%d reason=%s uuid=%s url=%s rc=%d%s",
+    int rc = alt_ship_show_ui(gen, mode, url, p, chain_followup, intent_seq);
+    LOG_INFO(LOG_MODULE, "alt: showUI mode=%s rgi=%d reason=%s chain=%d uuid=%s url=%s rc=%d%s",
              alt_zone_name(mode), (int)alt_rgi_active_get(),
-             reason ? reason : "?", CLUSTER_DISPLAY_UUID, url, rc, ap_status(rc));
+             reason ? reason : "?", chain_followup ? 1 : 0,
+             CLUSTER_DISPLAY_UUID, url, rc, ap_status(rc));
     return rc;
+}
+
+static int alt_show_ui_for_mode(uint32_t gen, int mode, const char *reason)
+{
+    uint64_t intent_seq = alt_ui_intent_get();
+    const char *want_url = alt_cluster_url_for_mode(mode);
+    if (!gen) gen = alt_generation_for_session(NULL);
+    if (alt_show_ui_needs_auto_prime(mode, want_url)) {
+        int already_accepted_auto, prime_in_flight;
+        pthread_mutex_lock(&g_alt_ui_lock);
+        already_accepted_auto = (g_alt_ui_accepted_gen == gen && g_alt_ui_accepted_url &&
+                                 strcmp(g_alt_ui_accepted_url, ALT_CLUSTER_URL_RGI_OFF_RIGHT) == 0);
+        prime_in_flight = (g_alt_ui_pending_gen == gen && g_alt_ui_pending_chain &&
+                           g_alt_ui_pending_seq == intent_seq);
+        pthread_mutex_unlock(&g_alt_ui_lock);
+        int force_reprime = reason &&
+                            (strcmp(reason, "viewArea-ack") == 0 ||
+                             strcmp(reason, "suggestUI") == 0);
+        if (prime_in_flight) {
+            return 0;
+        }
+        if (!already_accepted_auto || force_reprime) {
+            int rc = alt_show_ui_url(gen, mode, ALT_CLUSTER_URL_RGI_OFF_RIGHT,
+                                     reason, 1, intent_seq);
+            if (rc != 0 && rc != ALT_CMD_SUPERSEDED && alt_ui_intent_get() == intent_seq) {
+                return alt_show_ui_url(gen, mode, want_url, "eta-prime-sync-fallback",
+                                       0, intent_seq);
+            }
+            return rc;
+        }
+    }
+    return alt_show_ui_url(gen, mode, want_url, reason, 0, intent_seq);
 }
 
 static void alt_kick_show_ui(uint32_t gen)

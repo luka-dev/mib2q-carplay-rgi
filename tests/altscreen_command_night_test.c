@@ -1001,7 +1001,7 @@ static void test_cluster_dict_and_modernize(void)
         vas = (const mock_arr_t *)mock_get_child(d, "viewAreas");
         assert(vas && is_mock_arr(vas) && vas->count == 3);
         check_rect(vas->items[0], 0, 0, 1792, 672);
-        check_rect(mock_get_child(vas->items[0], "safeArea"), 410, 108, 972, 364);
+        check_rect(mock_get_child(vas->items[0], "safeArea"), 412, 108, 972, 364);
         check_rect(mock_get_child(vas->items[1], "safeArea"), 134, 108, 432, 364);
         check_rect(mock_get_child(vas->items[2], "safeArea"), 670, 108, 448, 364);
         t_rel(d);
@@ -1018,7 +1018,7 @@ static void test_cluster_dict_and_modernize(void)
         vas = (const mock_arr_t *)mock_get_child(d, "viewAreas");
         assert(vas && is_mock_arr(vas) && vas->count == 3);
         check_rect(vas->items[0], 0, 0, 1920, 720);
-        check_rect(mock_get_child(vas->items[0], "safeArea"), 440, 116, 1040, 392);
+        check_rect(mock_get_child(vas->items[0], "safeArea"), 442, 116, 1040, 392);
         check_rect(mock_get_child(vas->items[1], "safeArea"), 144, 116, 464, 392);
         check_rect(mock_get_child(vas->items[2], "safeArea"), 716, 116, 480, 392);
         t_rel(d);

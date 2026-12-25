@@ -20,7 +20,7 @@ static fake_cf_t fake_bool_true, fake_bool_false;
 static uint64_t test_night_seq;
 static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t test_cond = PTHREAD_COND_INITIALIZER;
-static int hold, entered, fail_view;
+static int hold, entered, fail_view, fail_show_ui;
 static struct {
     char type[48], url[128];
     int value, session;
@@ -210,9 +210,14 @@ static int send_command(void *session, void *command, void *completion, void *ct
             pthread_cond_wait(&test_cond, &test_lock);
         entered = 0; /* left the hold: expect_show_ui_total waits for this */
     }
-    int result = fail_view && !strcmp(c->type, "updateViewArea") ? -6729 : 0;
-    if (result)
+    int result = 0;
+    if (fail_view && !strcmp(c->type, "updateViewArea")) {
+        result = -6729;
         fail_view = 0;
+    } else if (fail_show_ui && !strcmp(c->type, "showUI")) {
+        result = -6700;
+        fail_show_ui = 0;
+    }
     pthread_cond_broadcast(&test_cond);
     pthread_mutex_unlock(&test_lock);
     if (!result && completion)
@@ -365,16 +370,17 @@ static unsigned count_show_ui(void) {
             ++count;
     return count;
 }
-/* Waits until `target` showUI commands have been sent; returns the URL of the last. */
+/* Waits until `target` showUI commands have been sent; returns the URL of the target-th. */
 static const char *wait_show_ui(unsigned target) {
     struct timespec until;
     const char *url = "";
+    unsigned seen = 0;
     alt_deadline_after_ms(&until, 1500);
     pthread_mutex_lock(&test_lock);
     while (count_show_ui() < target)
         assert(pthread_cond_timedwait(&test_cond, &test_lock, &until) != ETIMEDOUT);
-    for (unsigned i = sent_count; i-- > 0;)
-        if (!strcmp(sent[i].type, "showUI")) {
+    for (unsigned i = 0; i < sent_count; ++i)
+        if (!strcmp(sent[i].type, "showUI") && ++seen == target) {
             url = sent[i].url;
             break;
         }
@@ -623,34 +629,56 @@ int main(void) {
         release_object(cmd_other);
         release_object(cmd_suggest);
     }
-    /* View-area switches and showUI.  A switch that keeps the URL sends nothing more:
-     * the compact safe area is off centre, so the phone lays the card out again by
-     * itself.  A switch that changes the URL sends the new URL once.  The URLs are
-     * spelled out here, independently of the production constants. */
+    /* View-area switches and showUI (#212).
+     * Fullscreen safeArea is strictly right-of-centre so iOS's automatic layout
+     * is deterministically Right (3) on both LHD and RHD cars.  When fullscreen
+     * wants a non-automatic card position (Center or Left), showUI primes Right
+     * first and chains the wanted URL on ACK so CarPlaySupport mutates the
+     * automatic layout object in place and keeps showETAWithTurnCard=1.
+     * Right (already automatic), Sport/Classic (topAligned = automatic), map-only
+     * RGI, and failed switches do not run the two-step prime. */
     {
         const char *off_center = "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no";
+        const char *off_left = "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=leftAligned&showSpeedLimit=no";
         const char *off_right = "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=no";
         const char *map_center = "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=no";
         unsigned shown;
-        /* two safe areas with one centre x leave a third-party card misplaced */
+        /* Fullscreen safeArea strictly right-of-centre (#212) and distinct from Classic/Sport (#119) */
+        assert(2 * FULL_SAFE_X + FULL_SAFE_W > CLUSTER_W);
+        assert(2 * BALANCED_FULL_SAFE_X + BALANCED_FULL_SAFE_W > BALANCED_W);
+        assert(2 * COMPACT_FULL_SAFE_X + COMPACT_FULL_SAFE_W > COMPACT_W);
         assert(2 * CLASSICSCREEN_SAFE_X + CLASSICSCREEN_SAFE_W != 2 * FULL_SAFE_X + FULL_SAFE_W);
         assert(2 * SMALLSCREEN_SAFE_X + SMALLSCREEN_SAFE_W != 2 * FULL_SAFE_X + FULL_SAFE_W);
         assert(CLASSICSCREEN_SAFE_X == 538 && CLASSICSCREEN_SAFE_W == 360);
 
+        /* /info initialURL primes Right when Fullscreen wants Center or Left. */
+        alt_layout_set(ALT_LAYOUT_CENTER);
+        assert(!strcmp(alt_cluster_initial_url(ALT_ZONE_FULLSCREEN), off_right));
+        assert(!strcmp(alt_cluster_initial_url(ALT_ZONE_CLASSICSCREEN), off_center));
+        alt_layout_set(ALT_LAYOUT_LEFT);
+        assert(!strcmp(alt_cluster_initial_url(ALT_ZONE_FULLSCREEN), off_right));
+        assert(!strcmp(alt_cluster_initial_url(ALT_ZONE_SPORTSCREEN), off_center));
+        alt_layout_set(ALT_LAYOUT_RIGHT);
+        assert(!strcmp(alt_cluster_initial_url(ALT_ZONE_FULLSCREEN), off_right));
+
         expect_show_ui_total(0, &shown); /* quiescent: nothing pending */
         alt_layout_set(ALT_LAYOUT_CENTER);
+        /* Current mode is SPORTSCREEN (from failed_area above): topAligned is automatic, single showUI. */
+        assert(alt_zone_mode_get() == ALT_ZONE_SPORTSCREEN);
         assert(!alt_show_ui_for_mode(1, alt_zone_mode_get(), "test"));
         assert(!strcmp(wait_show_ui(++shown), off_center));
 
-        /* Centre keeps its URL in every zone: no showUI follows a switch */
+        /* Classic/Sport keep Center with no extra showUI; entering Fullscreen re-primes Right->Center. */
         switch_zone(ALT_ZONE_CLASSICSCREEN);
         expect_show_ui_total(shown, NULL);
         switch_zone(ALT_ZONE_FULLSCREEN);
-        expect_show_ui_total(shown, NULL);
+        assert(!strcmp(wait_show_ui(++shown), off_right));
+        assert(!strcmp(wait_show_ui(++shown), off_center));
         switch_zone(ALT_ZONE_SPORTSCREEN);
         expect_show_ui_total(shown, NULL);
         switch_zone(ALT_ZONE_FULLSCREEN);
-        expect_show_ui_total(shown, NULL);
+        assert(!strcmp(wait_show_ui(++shown), off_right));
+        assert(!strcmp(wait_show_ui(++shown), off_center));
 
         /* map only (cards hidden during guidance): one URL for every zone and layout */
         alt_rgi_active_set(1);
@@ -661,6 +689,7 @@ int main(void) {
         expect_show_ui_total(shown, NULL);
         alt_rgi_active_set(0);
         assert(!alt_show_ui_for_mode(1, alt_zone_mode_get(), "test"));
+        assert(!strcmp(wait_show_ui(++shown), off_right));
         assert(!strcmp(wait_show_ui(++shown), off_center));
 
         /* a failed switch sends no showUI */
@@ -682,10 +711,23 @@ int main(void) {
             pthread_mutex_unlock(&test_lock);
             expect_show_ui_total(shown, NULL);
             switch_zone(ALT_ZONE_FULLSCREEN);
-            expect_show_ui_total(shown, NULL);
+            assert(!strcmp(wait_show_ui(++shown), off_right));
+            assert(!strcmp(wait_show_ui(++shown), off_center));
         }
 
-        /* Left and Right change on the way in: one showUI each way */
+        /* Left in Fullscreen primes Right->Left; Classic sends Center; back to Fullscreen primes Right->Left. */
+        alt_layout_set(ALT_LAYOUT_LEFT);
+        assert(!alt_show_ui_for_mode(1, alt_zone_mode_get(), "test"));
+        assert(!strcmp(wait_show_ui(++shown), off_right));
+        assert(!strcmp(wait_show_ui(++shown), off_left));
+        switch_zone(ALT_ZONE_CLASSICSCREEN);
+        assert(!strcmp(wait_show_ui(++shown), off_center));
+        switch_zone(ALT_ZONE_FULLSCREEN);
+        assert(!strcmp(wait_show_ui(++shown), off_right));
+        assert(!strcmp(wait_show_ui(++shown), off_left));
+        expect_show_ui_total(shown, NULL);
+
+        /* Right is already automatic in Fullscreen: single showUI each way, no prime. */
         alt_layout_set(ALT_LAYOUT_RIGHT);
         assert(!alt_show_ui_for_mode(1, alt_zone_mode_get(), "test"));
         assert(!strcmp(wait_show_ui(++shown), off_right));
@@ -693,6 +735,84 @@ int main(void) {
         assert(!strcmp(wait_show_ui(++shown), off_center));
         switch_zone(ALT_ZONE_FULLSCREEN);
         assert(!strcmp(wait_show_ui(++shown), off_right));
+        expect_show_ui_total(shown, NULL);
+
+        /* P2 #6: Overlapping trigger while Step 1 Right is queued must NOT send
+         * premature Left before ACK; only Right -> Left after ACK.
+         * First settle on Center so accepted_url != Right (prime is actually needed). */
+        alt_layout_set(ALT_LAYOUT_CENTER);
+        assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "layout"));
+        assert(!strcmp(wait_show_ui(++shown), off_center));
+        expect_show_ui_total(shown, NULL);
+        alt_layout_set(ALT_LAYOUT_LEFT);
+        block_worker();
+        assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "first-IDR"));
+        assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "first-IDR"));
+        unblock_worker();
+        assert(!strcmp(wait_show_ui(++shown), off_right));
+        assert(!strcmp(wait_show_ui(++shown), off_left));
+        expect_show_ui_total(shown, NULL);
+
+        /* P2 #6: Failed Step 1 prime must fall back directly to Left once (never strand Right). */
+        alt_layout_set(ALT_LAYOUT_CENTER);
+        pthread_mutex_lock(&test_lock);
+        fail_show_ui = 1;
+        pthread_mutex_unlock(&test_lock);
+        assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "viewArea-ack"));
+        assert(!strcmp(wait_show_ui(++shown), off_right)); /* failed attempt */
+        assert(!strcmp(wait_show_ui(++shown), off_center)); /* fallback */
+        expect_show_ui_total(shown, NULL);
+
+        /* P2 #7: Newer RGI /map intent supersedes queued prime and rejects stale follow-up seq. */
+        alt_layout_set(ALT_LAYOUT_LEFT);
+        block_worker();
+        uint64_t stale_seq = alt_ui_intent_get();
+        assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "viewArea-ack"));
+        alt_rgi_active_set(1);
+        assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "rgi"));
+        /* Stale follow-up built before the RGI edge is rejected at queue admission. */
+        assert(alt_show_ui_url(1, ALT_ZONE_FULLSCREEN, off_left, "stale-followup", 0, stale_seq) == ALT_CMD_SUPERSEDED);
+        unblock_worker();
+        assert(!strcmp(wait_show_ui(++shown), map_center));
+        expect_show_ui_total(shown, NULL);
+        alt_rgi_active_set(0);
+
+        /* Round 2 P2: Replaying identical layout/url_mode/rgi/zone must NOT bump intent_seq
+         * or cancel an in-flight Step 1 prime. */
+        alt_layout_set(ALT_LAYOUT_CENTER);
+        assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "layout"));
+        assert(!strcmp(wait_show_ui(++shown), off_right));
+        assert(!strcmp(wait_show_ui(++shown), off_center));
+        expect_show_ui_total(shown, NULL);
+        alt_layout_set(ALT_LAYOUT_LEFT);
+        block_worker();
+        uint64_t seq_before = alt_ui_intent_get();
+        assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "layout"));
+        alt_layout_set(ALT_LAYOUT_LEFT);
+        alt_url_mode_set(alt_url_mode_get());
+        alt_rgi_active_set(0);
+        alt_zone_mode_set(ALT_ZONE_FULLSCREEN);
+        assert(alt_ui_intent_get() == seq_before);
+        /* Overlapping suggestUI while Step 1 prime is pending must coalesce (no duplicate Right). */
+        assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "suggestUI"));
+        unblock_worker();
+        assert(!strcmp(wait_show_ui(++shown), off_right));
+        assert(!strcmp(wait_show_ui(++shown), off_left));
+        expect_show_ui_total(shown, NULL);
+
+        /* Round 2 P2: Zone change advances queue watermark even without enqueuing a new showUI,
+         * rejecting an older fullscreen Right prime built before the zone change. */
+        switch_zone(ALT_ZONE_CLASSICSCREEN);
+        assert(!strcmp(wait_show_ui(++shown), off_center));
+        expect_show_ui_total(shown, NULL);
+        alt_zone_mode_set(ALT_ZONE_FULLSCREEN);
+        uint64_t old_full_seq = alt_ui_intent_get();
+        alt_zone_mode_set(ALT_ZONE_CLASSICSCREEN);
+        assert(alt_show_ui_url(1, ALT_ZONE_FULLSCREEN, off_right, "stale-prime", 1, old_full_seq) == ALT_CMD_SUPERSEDED);
+        expect_show_ui_total(shown, NULL);
+        switch_zone(ALT_ZONE_FULLSCREEN);
+        assert(!strcmp(wait_show_ui(++shown), off_right));
+        assert(!strcmp(wait_show_ui(++shown), off_left));
         expect_show_ui_total(shown, NULL);
     }
     /* Concurrent rapid area changes exercise real completion/state reads. */
