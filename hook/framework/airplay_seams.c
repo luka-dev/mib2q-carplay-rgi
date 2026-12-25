@@ -441,6 +441,100 @@ static uint64_t seam_now_ms(void)
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
 }
 
+/* Stock treats NULL, missing streams and an empty streams array alike. Resolve
+ * only the CFLite readers needed here, independently of optional modules. */
+static pthread_once_t seam_teardown_once = PTHREAD_ONCE_INIT;
+static void *(*seam_td_string)(void *, const char *, unsigned);
+static void *(*seam_td_typed_get)(const void *, const void *, uint32_t, int32_t *);
+static uint32_t (*seam_td_array_type)(void);
+static int (*seam_td_count)(const void *);
+static void (*seam_td_release)(const void *);
+static void *(*seam_td_at)(const void *, int);
+static uint32_t (*seam_td_dict_type)(void);
+static uint32_t (*seam_td_get_type)(const void *);
+static int64_t (*seam_td_dict_i64)(const void *, const void *, int *);
+
+static void seam_teardown_resolve(void)
+{
+    seam_td_string = (void *(*)(void *, const char *, unsigned))
+        dlsym(RTLD_DEFAULT, "CFStringCreateWithCString");
+    seam_td_typed_get = (void *(*)(const void *, const void *, uint32_t, int32_t *))
+        dlsym(RTLD_DEFAULT, "CFDictionaryGetTypedValue");
+    seam_td_array_type = (uint32_t (*)(void))dlsym(RTLD_DEFAULT, "CFArrayGetTypeID");
+    seam_td_count = (int (*)(const void *))dlsym(RTLD_DEFAULT, "CFArrayGetCount");
+    seam_td_release = (void (*)(const void *))dlsym(RTLD_DEFAULT, "CFRelease");
+    seam_td_at = (void *(*)(const void *, int))dlsym(RTLD_DEFAULT, "CFArrayGetValueAtIndex");
+    seam_td_dict_type = (uint32_t (*)(void))dlsym(RTLD_DEFAULT, "CFDictionaryGetTypeID");
+    seam_td_get_type = (uint32_t (*)(const void *))dlsym(RTLD_DEFAULT, "CFGetTypeID");
+    seam_td_dict_i64 = (int64_t (*)(const void *, const void *, int *))
+        dlsym(RTLD_DEFAULT, "CFDictionaryGetInt64");
+}
+
+static void seam_format_stream_types(void *request, char *out, size_t cap)
+{
+    void *k_streams, *k_type, *streams;
+    int count, i;
+    size_t pos = 0;
+
+    if (!out || cap == 0) return;
+    if (!request) {
+        snprintf(out, cap, "none");
+        return;
+    }
+    pthread_once(&seam_teardown_once, seam_teardown_resolve);
+    if (!seam_td_string || !seam_td_typed_get || !seam_td_array_type ||
+        !seam_td_count || !seam_td_release) {
+        snprintf(out, cap, "unknown");
+        return;
+    }
+    k_streams = seam_td_string(NULL, "streams", 0x08000100);
+    if (!k_streams) {
+        snprintf(out, cap, "unknown");
+        return;
+    }
+    streams = seam_td_typed_get(request, k_streams, seam_td_array_type(), NULL);
+    seam_td_release(k_streams);
+    if (!streams) {
+        snprintf(out, cap, "none");
+        return;
+    }
+    count = seam_td_count(streams);
+    if (count <= 0) {
+        snprintf(out, cap, "empty");
+        return;
+    }
+    if (!seam_td_at || !seam_td_dict_type || !seam_td_get_type || !seam_td_dict_i64) {
+        snprintf(out, cap, "n=%d", count);
+        return;
+    }
+    k_type = seam_td_string(NULL, "type", 0x08000100);
+    if (!k_type) {
+        snprintf(out, cap, "n=%d", count);
+        return;
+    }
+    out[0] = '\0';
+    for (i = 0; i < count && i < 8; i++) {
+        void *item = seam_td_at(streams, i);
+        int err = 0;
+        int64_t stype = -1;
+        int n;
+        if (item && seam_td_get_type(item) == seam_td_dict_type()) {
+            stype = seam_td_dict_i64(item, k_type, &err);
+            if (err) stype = -1;
+        }
+        n = snprintf(out + pos, cap - pos, "%s%lld", pos ? "," : "", (long long)stype);
+        if (n < 0 || (size_t)n >= cap - pos) {
+            pos = cap - 1;
+            break;
+        }
+        pos += (size_t)n;
+    }
+    if (count > 8 && pos + 4 < cap) {
+        snprintf(out + pos, cap - pos, ",...");
+    }
+    seam_td_release(k_type);
+}
+
 /* Every seam enters the framework the way the Cinemo boundaries do.  By the
  * time AirPlay runs, iAP2 has long since initialised the framework; calling
  * again is idempotent and guarantees the module table is populated even if
@@ -478,13 +572,15 @@ HOOK_EXPORT void *AirPlayCopyServerInfo(void *session, void *qualifier, void *ma
      * (cable/pairing). */
     {
         static int info_calls;
+        int call_num = ++info_calls;
         hook_note_ncm_carrier("airplay_info");
         LOG_INFO(LOG_MODULE, "/info #%d session=%p qualifier=%p out=%p",
-                 ++info_calls, session, qualifier, info);
+                 call_num, session, qualifier, info);
         STATE_TRACE("AIRPLAY_INFO",
                     "air_gen=%u session=%p response=%d call=%d",
                     (unsigned)seam_trace_current_session(session), session,
-                    info ? 1 : 0, info_calls);
+                    info ? 1 : 0, call_num);
+        (void)call_num;
     }
     if (!info) return info;
 
@@ -511,8 +607,9 @@ HOOK_EXPORT int AirPlayReceiverSessionSetup(void *session, void *request, void *
 {
     hook_setup_ctx_t setup;
     seam_setup_guard_t guard;
-    uint64_t beginMs, realDoneMs, doneMs;
-    unsigned long realMs, hookMs;
+    uint64_t callMs, preStartMs, beginMs, realDoneMs, doneMs;
+    unsigned long waitMs, preMs, realMs, hookMs, totalMs;
+    char streamsBuf[48];
 #if ENABLE_STATE_TRACE
     uint32_t airplayGeneration, setupOrdinal;
     int newSession;
@@ -523,8 +620,13 @@ HOOK_EXPORT int AirPlayReceiverSessionSetup(void *session, void *request, void *
     seam_ensure_syms();
     if (!g_real_sess_setup) { LOG_ERROR(LOG_MODULE, "SessionSetup real==NULL"); return kBadReferenceErr; }
 
+    callMs = seam_now_ms();
     seam_setup_begin(session, &guard);
     pthread_cleanup_push(seam_setup_cancel_cleanup, &guard);
+    preStartMs = seam_now_ms();
+    /* Capture original wire stream types inside the SETUP fence before pre-hooks
+     * (e.g. wireless 102->100 alias) so concurrent TearDown cannot race request. */
+    seam_format_stream_types(request, streamsBuf, sizeof(streamsBuf));
 
     memset(&setup, 0, sizeof(setup));
     setup.session = session;
@@ -573,12 +675,23 @@ HOOK_EXPORT int AirPlayReceiverSessionSetup(void *session, void *request, void *
     pthread_cleanup_pop(1);
 
     doneMs = seam_now_ms();
+    waitMs = (callMs && preStartMs >= callMs) ? (unsigned long)(preStartMs - callMs) : 0;
+    preMs  = (preStartMs && beginMs >= preStartMs) ? (unsigned long)(beginMs - preStartMs) : 0;
     realMs = (beginMs && realDoneMs >= beginMs) ? (unsigned long)(realDoneMs - beginMs) : 0;
     hookMs = (realDoneMs && doneMs >= realDoneMs) ? (unsigned long)(doneMs - realDoneMs) : 0;
-    LOG_INFO(LOG_MODULE,
-             "STARTUP SETUP timing seq=%u real=%lums hook=%lums total=%lums ret=%d%s",
-             (unsigned)setup.sequence, realMs, hookMs, realMs + hookMs,
-             setup.result, ap_status(setup.result));
+    totalMs = waitMs + preMs + realMs + hookMs;
+    if (waitMs >= 500UL || preMs >= 500UL || realMs >= 2000UL || hookMs >= 500UL) {
+        LOG_WARN(LOG_MODULE,
+                 "STARTUP SETUP timing seq=%u streams=%s wait=%lums pre=%lums real=%lums hook=%lums total=%lums ret=%d%s",
+                 (unsigned)setup.sequence, streamsBuf, waitMs, preMs, realMs, hookMs, totalMs,
+                 setup.result, ap_status(setup.result));
+    } else {
+        LOG_INFO(LOG_MODULE,
+                 "STARTUP SETUP timing seq=%u streams=%s wait=%lums pre=%lums real=%lums hook=%lums total=%lums ret=%d%s",
+                 (unsigned)setup.sequence, streamsBuf, waitMs, preMs, realMs, hookMs, totalMs,
+                 setup.result, ap_status(setup.result));
+    }
+    (void)streamsBuf; (void)waitMs; (void)preMs; (void)realMs; (void)hookMs; (void)totalMs;
     STATE_TRACE("AIRPLAY_SETUP_DONE",
                 "setup_seq=%u air_gen=%u setup_ordinal=%u result=%d "
                 "response=%d real_ms=%lu hook_ms=%lu",
@@ -586,26 +699,6 @@ HOOK_EXPORT int AirPlayReceiverSessionSetup(void *session, void *request, void *
                 (unsigned)setupOrdinal, setup.result,
                 setup.response ? 1 : 0, realMs, hookMs);
     return setup.result;
-}
-
-/* Stock treats NULL, missing streams and an empty streams array alike. Resolve
- * only the CFLite readers needed here, independently of optional modules. */
-static pthread_once_t seam_teardown_once = PTHREAD_ONCE_INIT;
-static void *(*seam_td_string)(void *, const char *, unsigned);
-static void *(*seam_td_typed_get)(const void *, const void *, uint32_t, int32_t *);
-static uint32_t (*seam_td_array_type)(void);
-static int (*seam_td_count)(const void *);
-static void (*seam_td_release)(const void *);
-
-static void seam_teardown_resolve(void)
-{
-    seam_td_string = (void *(*)(void *, const char *, unsigned))
-        dlsym(RTLD_DEFAULT, "CFStringCreateWithCString");
-    seam_td_typed_get = (void *(*)(const void *, const void *, uint32_t, int32_t *))
-        dlsym(RTLD_DEFAULT, "CFDictionaryGetTypedValue");
-    seam_td_array_type = (uint32_t (*)(void))dlsym(RTLD_DEFAULT, "CFArrayGetTypeID");
-    seam_td_count = (int (*)(const void *))dlsym(RTLD_DEFAULT, "CFArrayGetCount");
-    seam_td_release = (void (*)(const void *))dlsym(RTLD_DEFAULT, "CFRelease");
 }
 
 static int seam_teardown_classify(void *request)
@@ -644,11 +737,15 @@ HOOK_EXPORT void AirPlayReceiverSessionTearDown(void *session, void *request, in
     int scope, full, owns_exclusive = 0, old_cancel = PTHREAD_CANCEL_ENABLE;
     uint8_t local_done = 0;
     const char *skip_why = NULL;
+    char streamsBuf[48];
+    uint64_t callMs, beginMs, preDoneMs, realDoneMs, doneMs;
+    unsigned long waitMs, preMs, realMs, finalMs, totalMs;
 
     seam_enter();
     seam_ensure_syms();
     scope = seam_teardown_classify(request);
     full = (scope == SEAM_TD_SCOPE_FULL);
+    callMs = seam_now_ms();
 
     if (session && !seam_teardown_begin(session, scope, &skip_why, &owns_exclusive, &old_cancel)) {
         LOG_WARN(LOG_MODULE,
@@ -657,6 +754,10 @@ HOOK_EXPORT void AirPlayReceiverSessionTearDown(void *session, void *request, in
         if (outDone) *outDone = 1u;
         return;
     }
+    beginMs = seam_now_ms();
+    /* Capture original wire stream types inside teardown ownership before
+     * on_teardown mutates 102->100. */
+    seam_format_stream_types(request, streamsBuf, sizeof(streamsBuf));
 
     STATE_TRACE("AIRPLAY_TEARDOWN",
                 "air_gen=%u scope=%s session=%p reason=%d request=%d",
@@ -671,6 +772,7 @@ HOOK_EXPORT void AirPlayReceiverSessionTearDown(void *session, void *request, in
         if (def && def->airplay.on_teardown)
             def->airplay.on_teardown(session, full ? NULL : request, reason);
     }
+    preDoneMs = seam_now_ms();
 
     if (!g_real_sess_teardown) {
         LOG_ERROR(LOG_MODULE, "SessionTearDown real==NULL");
@@ -680,6 +782,7 @@ HOOK_EXPORT void AirPlayReceiverSessionTearDown(void *session, void *request, in
         return;
     }
     g_real_sess_teardown(session, request, reason, &local_done);
+    realDoneMs = seam_now_ms();
     if (outDone) *outDone = local_done;
     int actual_full = full || (scope == SEAM_TD_SCOPE_UNKNOWN && local_done != 0);
     for (i = 0; i < n; i++) {
@@ -688,6 +791,27 @@ HOOK_EXPORT void AirPlayReceiverSessionTearDown(void *session, void *request, in
             def->airplay.on_teardown_final(session, actual_full ? NULL : request, reason);
     }
     if (session) seam_teardown_finish(session, owns_exclusive, actual_full, old_cancel);
+    doneMs = seam_now_ms();
+
+    waitMs  = (callMs && beginMs >= callMs) ? (unsigned long)(beginMs - callMs) : 0;
+    preMs   = (beginMs && preDoneMs >= beginMs) ? (unsigned long)(preDoneMs - beginMs) : 0;
+    realMs  = (preDoneMs && realDoneMs >= preDoneMs) ? (unsigned long)(realDoneMs - preDoneMs) : 0;
+    finalMs = (realDoneMs && doneMs >= realDoneMs) ? (unsigned long)(doneMs - realDoneMs) : 0;
+    totalMs = waitMs + preMs + realMs + finalMs;
+    if (waitMs >= 500UL || preMs >= 500UL || realMs >= 500UL || finalMs >= 500UL) {
+        LOG_WARN(LOG_MODULE,
+                 "TEARDOWN timing scope=%s streams=%s reason=%d wait=%lums pre=%lums real=%lums final=%lums total=%lums done=%u",
+                 full ? "full" : (scope == SEAM_TD_SCOPE_UNKNOWN ? "unknown" : "stream"),
+                 streamsBuf, (int)reason, waitMs, preMs, realMs, finalMs, totalMs,
+                 (unsigned)local_done);
+    } else {
+        LOG_INFO(LOG_MODULE,
+                 "TEARDOWN timing scope=%s streams=%s reason=%d wait=%lums pre=%lums real=%lums final=%lums total=%lums done=%u",
+                 full ? "full" : (scope == SEAM_TD_SCOPE_UNKNOWN ? "unknown" : "stream"),
+                 streamsBuf, (int)reason, waitMs, preMs, realMs, finalMs, totalMs,
+                 (unsigned)local_done);
+    }
+    (void)streamsBuf; (void)waitMs; (void)preMs; (void)realMs; (void)finalMs; (void)totalMs;
 }
 
 /* ── AirPlayReceiverSessionControl ──────────────────────────────────────────

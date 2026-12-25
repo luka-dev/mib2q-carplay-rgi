@@ -8,6 +8,7 @@
 #include "iap_channel.h"
 #include "../audio/buffered_wireless.h"
 #include <strings.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -71,9 +72,234 @@ static void media_mutation_unlock(void)
     pthread_mutex_unlock(&media_tx_lock);
 }
 static pthread_mutex_t event_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct { int used, fd; cp_pair_connection *transport; } events[SESSIONS];
-static volatile int event_fds[SESSIONS] = { -1, -1, -1, -1, -1, -1, -1, -1 };
-static volatile unsigned event_active_count;
+enum {
+    CP_EVENTS_STALL_FIRST_MS = 2000u,
+    CP_EVENTS_STALL_REPEAT_MS = 5000u,
+    CP_EVENTS_STALL_MAX_LOGS = 60u,
+    CP_EVENTS_SLOW_RTT_MS = 1000u
+};
+struct event_slot {
+    int used, fd;
+    uint64_t slot_gen;
+    void *session;
+    uint64_t session_gen;
+    int retired;
+    int recovery_fired;
+    int shut_down;
+    cp_pair_connection *transport;
+    uint32_t seq;
+    uint32_t completed;
+    uint32_t max_rtt_ms;
+    uint32_t tx_eagain;
+    uint32_t rx_eagain;
+    uint32_t stall_log_count;
+    int in_flight;
+    int write_done;
+    uint64_t req_start_ms;
+    uint64_t write_done_ms;
+    uint64_t last_stall_log_ms;
+    uint64_t last_non200_log_ms;
+    char kind[40];
+};
+static struct event_slot events[SESSIONS];
+static uint64_t event_slot_gen_seq;
+static int event_fds[SESSIONS] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+static unsigned event_active_count;
+static uint64_t event_io_enter_ms;
+static int event_io_op; /* 0=idle, 1=read, 2=write, 3=close */
+static uint64_t event_busy_last_log_ms;
+static uint64_t media_now_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * UINT64_C(1000) + (uint64_t)ts.tv_nsec / UINT64_C(1000000);
+}
+static int maybe_event_fd(int fd)
+{
+    if (fd < 0 || !__atomic_load_n(&event_active_count, __ATOMIC_ACQUIRE))
+        return 0;
+    for (unsigned i = 0; i < SESSIONS; ++i) {
+        if (__atomic_load_n(&event_fds[i], __ATOMIC_ACQUIRE) == fd)
+            return 1;
+    }
+    return 0;
+}
+static uint64_t bplist_be_u(const uint8_t *p, unsigned width)
+{
+    uint64_t v = 0;
+    for (unsigned i = 0; i < width; ++i) v = (v << 8) | p[i];
+    return v;
+}
+static int bplist_obj_offset(const uint8_t *buf, size_t len, uint64_t obj,
+                             uint64_t num_objs, uint64_t off_table, unsigned off_size,
+                             size_t *out_off)
+{
+    if (!off_size || off_size > 8u || obj >= num_objs || off_table > len) return -1;
+    if (obj > (UINT64_MAX - off_table) / off_size) return -1;
+    uint64_t pos = off_table + obj * off_size;
+    if (pos > len || off_size > len - pos) return -1;
+    uint64_t off = bplist_be_u(buf + pos, off_size);
+    if (off < 8u || off >= off_table) return -1;
+    *out_off = (size_t)off;
+    return 0;
+}
+static int bplist_read_len(const uint8_t *buf, size_t limit, size_t pos,
+                           uint8_t low_nib, size_t *out_val, size_t *out_next)
+{
+    if (low_nib < 0x0Fu) {
+        *out_val = (size_t)low_nib;
+        *out_next = pos;
+        return 0;
+    }
+    if (pos >= limit) return -1;
+    uint8_t marker = buf[pos++];
+    if ((marker & 0xF0u) != 0x10u) return -1;
+    unsigned exp = marker & 0x0Fu;
+    if (exp > 3u) return -1;
+    unsigned width = 1u << exp;
+    if (width > limit - pos) return -1;
+    uint64_t v = bplist_be_u(buf + pos, width);
+    if (v > (uint64_t)limit) return -1;
+    *out_val = (size_t)v;
+    *out_next = pos + width;
+    return 0;
+}
+static int bplist_read_ascii(const uint8_t *buf, size_t limit, size_t off,
+                             const uint8_t **out_ptr, size_t *out_len)
+{
+    if (off >= limit) return -1;
+    uint8_t marker = buf[off];
+    if ((marker & 0xF0u) != 0x50u) return -1;
+    size_t slen = 0, next = 0;
+    if (bplist_read_len(buf, limit, off + 1u, marker & 0x0Fu, &slen, &next) != 0) return -1;
+    if (slen > limit - next) return -1;
+    *out_ptr = buf + next;
+    *out_len = slen;
+    return 0;
+}
+/* Bounded zero-allocation extractor for the top-level binary-plist "type"
+ * command name (e.g. hidSendReport, changeModes, requestUI, iAPSendMessage).
+ * Never logs payload contents, URLs, phone numbers or HID report bytes. */
+static int cp_media_extract_bplist_type(const uint8_t *buf, size_t len,
+                                        char *out, size_t out_cap)
+{
+    if (!buf || len < 40u || !out || out_cap < 8u) return 0;
+    if (memcmp(buf, "bplist00", 8u) != 0) return 0;
+    const uint8_t *tr = buf + (len - 32u);
+    unsigned off_size = tr[6];
+    unsigned ref_size = tr[7];
+    uint64_t num_objs = bplist_be_u(tr + 8u, 8u);
+    uint64_t top_obj = bplist_be_u(tr + 16u, 8u);
+    uint64_t off_table = bplist_be_u(tr + 24u, 8u);
+    if (!off_size || off_size > 8u || !ref_size || ref_size > 8u) return 0;
+    if (!num_objs || num_objs > 4096u || top_obj >= num_objs) return 0;
+    if (off_table < 8u || off_table > len - 32u) return 0;
+    if (num_objs > ((len - 32u) - off_table) / off_size) return 0;
+    size_t limit = (size_t)off_table;
+    size_t dict_off = 0;
+    if (bplist_obj_offset(buf, len, top_obj, num_objs, off_table, off_size, &dict_off) != 0)
+        return 0;
+    if (dict_off >= limit || (buf[dict_off] & 0xF0u) != 0xD0u) return 0;
+    size_t entries = 0, pos = 0;
+    if (bplist_read_len(buf, limit, dict_off + 1u, buf[dict_off] & 0x0Fu, &entries, &pos) != 0)
+        return 0;
+    if (entries == 0u || entries > 64u) return 0;
+    if (entries > (limit - pos) / (2u * ref_size)) return 0;
+    size_t keys_base = pos;
+    size_t vals_base = pos + entries * ref_size;
+    for (size_t i = 0; i < entries; ++i) {
+        uint64_t kref = bplist_be_u(buf + keys_base + i * ref_size, ref_size);
+        uint64_t vref = bplist_be_u(buf + vals_base + i * ref_size, ref_size);
+        size_t koff = 0, voff = 0;
+        const uint8_t *kp = NULL, *vp = NULL;
+        size_t klen = 0, vlen = 0;
+        if (bplist_obj_offset(buf, len, kref, num_objs, off_table, off_size, &koff) != 0)
+            continue;
+        if (bplist_read_ascii(buf, limit, koff, &kp, &klen) != 0)
+            continue;
+        if (klen != 4u || memcmp(kp, "type", 4u) != 0)
+            continue;
+        if (bplist_obj_offset(buf, len, vref, num_objs, off_table, off_size, &voff) != 0)
+            return 0;
+        if (bplist_read_ascii(buf, limit, voff, &vp, &vlen) != 0 || vlen == 0u)
+            return 0;
+        size_t w = 0;
+        const char prefix[] = "cmd:";
+        for (size_t p = 0; p < sizeof(prefix) - 1u && w + 1u < out_cap; ++p)
+            out[w++] = prefix[p];
+        for (size_t p = 0; p < vlen && w + 1u < out_cap; ++p) {
+            uint8_t ch = vp[p];
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.')
+                out[w++] = (char)ch;
+            else
+                out[w++] = '?';
+        }
+        out[w] = '\0';
+        return 1;
+    }
+    return 0;
+}
+static void cp_media_extract_event_kind(const struct iovec *vecs, int count,
+                                        char *out, size_t out_cap)
+{
+    if (!out || out_cap == 0u) return;
+    snprintf(out, out_cap, "unknown");
+    if (!vecs || count <= 0 || !vecs[0].iov_base || vecs[0].iov_len == 0u) return;
+    /* Check body iovec first (standard HTTPClient layout: iov[0]=header, iov[1]=bplist). */
+    for (int v = 1; v < count; ++v) {
+        if (vecs[v].iov_base && vecs[v].iov_len >= 40u &&
+            cp_media_extract_bplist_type((const uint8_t *)vecs[v].iov_base,
+                                         vecs[v].iov_len, out, out_cap)) {
+            return;
+        }
+    }
+    /* Check inline body after CRLFCRLF in iov[0] (bounded to max HTTP header). */
+    const uint8_t *h = (const uint8_t *)vecs[0].iov_base;
+    size_t hlen = vecs[0].iov_len;
+    size_t scan_limit = hlen > 8192u ? 8192u : hlen;
+    for (size_t i = 0; i + 4u <= scan_limit; ++i) {
+        if (h[i] == '\r' && h[i + 1u] == '\n' && h[i + 2u] == '\r' && h[i + 3u] == '\n') {
+            if (hlen - (i + 4u) >= 40u &&
+                cp_media_extract_bplist_type(h + i + 4u, hlen - (i + 4u), out, out_cap)) {
+                return;
+            }
+            break;
+        }
+    }
+    /* Fall back to sanitized HTTP request line "METHOD /path". */
+    size_t w = 0;
+    int spaces = 0;
+    for (size_t i = 0; i < hlen && w + 1u < out_cap; ++i) {
+        uint8_t ch = h[i];
+        if (ch == '\r' || ch == '\n') break;
+        if (ch == ' ') {
+            if (++spaces >= 2) break;
+            out[w++] = ' ';
+        } else if (ch >= 0x21u && ch <= 0x7Eu) {
+            out[w++] = (char)ch;
+        } else {
+            out[w++] = '?';
+        }
+    }
+    if (w > 0u) out[w] = '\0';
+}
+static int cp_media_parse_http_status(const void *message)
+{
+    if (!message) return 0;
+    size_t hlen = cp210_get(message, CP210_MSG_HEADER_LENGTH);
+    if (hlen < 12u) return 0;
+    if (hlen > 8192u) hlen = 8192u;
+    const uint8_t *p = (const uint8_t *)message + CP210_MSG_HEADER;
+    size_t i = 0;
+    while (i < hlen && p[i] != ' ' && p[i] != '\r' && p[i] != '\n') ++i;
+    while (i < hlen && p[i] == ' ') ++i;
+    if (i + 3u > hlen) return 0;
+    if (p[i] < '0' || p[i] > '9' || p[i + 1u] < '0' || p[i + 1u] > '9' ||
+        p[i + 2u] < '0' || p[i + 2u] > '9')
+        return 0;
+    return (p[i] - '0') * 100 + (p[i + 1u] - '0') * 10 + (p[i + 2u] - '0');
+}
 static struct {
     int (*close_fn)(int);
     int (*http_client_create)(void **, int);
@@ -499,11 +725,23 @@ static void destroy_mh_controls(cp_mainhigh_control **list, unsigned count)
         cp_mainhigh_control_destroy(list[i]);
     }
 }
+static void retire_events_for_gen(uint64_t session_gen)
+{
+    if (!session_gen || !__atomic_load_n(&event_active_count, __ATOMIC_ACQUIRE))
+        return;
+    pthread_mutex_lock(&event_lock);
+    for (unsigned i = 0; i < SESSIONS; ++i) {
+        if (events[i].used && events[i].session_gen == session_gen)
+            events[i].retired = 1;
+    }
+    pthread_mutex_unlock(&event_lock);
+}
 void cp_media_teardown(void *session,void *request,int reason)
 {
     unsigned i;
     cp_mainhigh_control *to_destroy[STREAMS];
     unsigned destroy_count=0;
+    uint64_t retire_events_gen=0;
     (void)reason;
     struct media_ticket ticket=media_capture(session,0);
     if(!ticket.session)return;
@@ -519,9 +757,14 @@ void cp_media_teardown(void *session,void *request,int reason)
                 erase(&m->streams[i],sizeof(m->streams[i]));
             }
         }
-        if(!request){m->retired=1;erase(m->event_read,32);erase(m->event_write,32);}
+        if(!request){
+            m->retired=1;
+            retire_events_gen=m->generation;
+            erase(m->event_read,32);erase(m->event_write,32);
+        }
     }
     media_mutation_unlock();
+    if(retire_events_gen)retire_events_for_gen(retire_events_gen);
     destroy_mh_controls(to_destroy, destroy_count);
 }
 void cp_media_forget(void *owner)
@@ -529,6 +772,7 @@ void cp_media_forget(void *owner)
     unsigned i;
     cp_mainhigh_control *to_destroy[STREAMS];
     unsigned destroy_count=0;
+    uint64_t retire_events_gen=0;
     struct media_ticket ticket=media_capture(owner,1);
     if(!ticket.session)return;
     media_mutation_lock();
@@ -536,45 +780,102 @@ void cp_media_forget(void *owner)
         for(i=0;i<STREAMS;++i)
             if(ticket.session->streams[i].mh_ctrl)
                 to_destroy[destroy_count++]=ticket.session->streams[i].mh_ctrl;
+        retire_events_gen=ticket.generation;
         erase(ticket.session,sizeof(*ticket.session));
     }
     media_mutation_unlock();
+    if(retire_events_gen)retire_events_for_gen(retire_events_gen);
     destroy_mh_controls(to_destroy, destroy_count);
 }
 
+/* Caller holds event_lock. */
+static void evict_event_fd_locked(int fd)
+{
+    if (fd < 0) return;
+    for (unsigned j = 0; j < SESSIONS; ++j) {
+        if (events[j].used && events[j].fd == fd) {
+            cp_pair_connection_free(events[j].transport);
+            memset(&events[j], 0, sizeof(events[j]));
+            __atomic_store_n(&event_fds[j], -1, __ATOMIC_RELEASE);
+            if (__atomic_load_n(&event_active_count, __ATOMIC_RELAXED))
+                __atomic_fetch_sub(&event_active_count, 1u, __ATOMIC_RELEASE);
+        }
+    }
+}
+void cp_media_evict_event_fd(int fd)
+{
+    if (!maybe_event_fd(fd)) return;
+    if (pthread_mutex_trylock(&event_lock) != 0) return;
+    evict_event_fd_locked(fd);
+    pthread_mutex_unlock(&event_lock);
+}
 /* Events share stock HTTP message machinery but have their own transport. */
 HOOK_EXPORT int HTTPClientCreateWithSocket(void **out,int fd)
 {
     uint8_t r[32],w[32];
-    unsigned i;
+    unsigned i, sess_idx=0, slot=SESSIONS;
     int matched=0,err;
+    void *matched_session=NULL;
+    uint64_t matched_gen=0;
     pthread_once(&libc_once,resolve_libc);
     if(!libc.http_client_create)return kUnsupportedErr;
     pthread_mutex_lock(&media_lock);
     for(i=0;i<SESSIONS;++i)if(sessions[i].owner && !sessions[i].retired &&
         (uint8_t *)out==(uint8_t *)sessions[i].session+S_EVENT_CLIENT){
-        memcpy(r,sessions[i].event_read,32);memcpy(w,sessions[i].event_write,32);matched=1;break;
+        memcpy(r,sessions[i].event_read,32);memcpy(w,sessions[i].event_write,32);
+        matched_session=sessions[i].session;
+        matched_gen=sessions[i].generation;
+        sess_idx=i;
+        matched=1;break;
     }
     pthread_mutex_unlock(&media_lock);
     if(!matched)return libc.http_client_create(out,fd);
-    pthread_mutex_lock(&event_lock);
-    for(i=0;i<SESSIONS;++i)if(!events[i].used)break;
-    err=i==SESSIONS?kNoResourcesErr:cp_pair_transport_create(fd,r,w,&events[i].transport);
+    cp_pair_connection *transport=NULL;
+    err=cp_pair_transport_create(fd,r,w,&transport);
     erase(r,32);erase(w,32);
-    if(!err){
-        int nodelay=1;
-        (void)setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&nodelay,sizeof(nodelay));
-        events[i].used=1;events[i].fd=fd;
-        event_fds[i]=fd;__sync_synchronize();++event_active_count;
-    }
-    pthread_mutex_unlock(&event_lock);
     if(err)return err;
+    uint64_t reg_gen=0;
+    /* Revalidate session liveness under media_lock -> event_lock (strict DAG)
+     * so full teardown / forget can never race ahead of slot registration. */
+    pthread_mutex_lock(&media_lock);
+    int still_live=(sessions[sess_idx].owner && !sessions[sess_idx].retired &&
+                    sessions[sess_idx].session==matched_session &&
+                    sessions[sess_idx].generation==matched_gen);
+    if(still_live) {
+        pthread_mutex_lock(&event_lock);
+        evict_event_fd_locked(fd);
+        for(i=0;i<SESSIONS;++i)if(!events[i].used){slot=i;break;}
+        if(slot==SESSIONS) {
+            err=kNoResourcesErr;
+        } else {
+            int nodelay=1;
+            (void)setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&nodelay,sizeof(nodelay));
+            memset(&events[slot],0,sizeof(events[slot]));
+            reg_gen=++event_slot_gen_seq;
+            events[slot].used=1;events[slot].fd=fd;events[slot].slot_gen=reg_gen;
+            events[slot].session=matched_session;events[slot].session_gen=matched_gen;
+            events[slot].transport=transport;
+            transport=NULL;
+            __atomic_store_n(&event_fds[slot],fd,__ATOMIC_RELEASE);
+            __atomic_fetch_add(&event_active_count,1u,__ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&event_lock);
+    } else {
+        err=kStateErr;
+    }
+    pthread_mutex_unlock(&media_lock);
+    if(err){
+        if(transport)cp_pair_connection_free(transport);
+        return err;
+    }
     err=libc.http_client_create(out,fd);
     if(err){
         pthread_mutex_lock(&event_lock);
-        if(events[i].used && events[i].fd==fd){
-            cp_pair_connection_free(events[i].transport);memset(&events[i],0,sizeof(events[i]));
-            event_fds[i]=-1;__sync_synchronize();if(event_active_count)--event_active_count;
+        if(events[slot].used && events[slot].fd==fd && events[slot].slot_gen==reg_gen){
+            cp_pair_connection_free(events[slot].transport);memset(&events[slot],0,sizeof(events[slot]));
+            __atomic_store_n(&event_fds[slot],-1,__ATOMIC_RELEASE);
+            if(__atomic_load_n(&event_active_count,__ATOMIC_RELAXED))
+                __atomic_fetch_sub(&event_active_count,1u,__ATOMIC_RELEASE);
         }
         pthread_mutex_unlock(&event_lock);
     }
@@ -583,20 +884,266 @@ HOOK_EXPORT int HTTPClientCreateWithSocket(void **out,int fd)
 int cp_media_event_read(int fd,void *message,int *result)
 {
     unsigned i;int handled=0;
+    int log_done=0, log_err=0, status=0, err_rc=0;
+    uint32_t seq=0, tx_eagain=0, rx_eagain=0, completed=0;
+    uint64_t rtt_ms=0, write_ms=0, wait_ms=0, age_ms=0;
+    char kind[40]={0};
+    if(!maybe_event_fd(fd))return 0;
     pthread_mutex_lock(&event_lock);
     for(i=0;i<SESSIONS;++i)if(events[i].used && events[i].fd==fd){
-        *result=cp210_read_message(events[i].transport,message);handled=1;break;
+        struct event_slot *ev=&events[i];
+        uint64_t enter_ms=media_now_ms();
+        __atomic_store_n(&event_io_op,1,__ATOMIC_RELAXED);
+        __atomic_store_n(&event_io_enter_ms,enter_ms,__ATOMIC_RELEASE);
+        int rc=cp210_read_message(ev->transport,message);
+        uint64_t after_ms=media_now_ms();
+        __atomic_store_n(&event_io_enter_ms,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&event_io_op,0,__ATOMIC_RELAXED);
+        *result=rc;
+        if(rc==0) {
+            if(ev->in_flight) {
+                status=cp_media_parse_http_status(message);
+                rtt_ms=after_ms>=ev->req_start_ms?after_ms-ev->req_start_ms:0;
+                write_ms=(ev->write_done && ev->write_done_ms>=ev->req_start_ms)
+                    ?ev->write_done_ms-ev->req_start_ms:0;
+                wait_ms=(ev->write_done && after_ms>=ev->write_done_ms)
+                    ?after_ms-ev->write_done_ms:rtt_ms;
+                if(ev->completed<UINT32_MAX)ev->completed++;
+                uint32_t rtt32=rtt_ms>UINT32_MAX?UINT32_MAX:(uint32_t)rtt_ms;
+                if(rtt32>ev->max_rtt_ms)ev->max_rtt_ms=rtt32;
+                int non200_log = (status>0 && status!=200) &&
+                    (!ev->last_non200_log_ms || after_ms<ev->last_non200_log_ms ||
+                     after_ms-ev->last_non200_log_ms>=CP_EVENTS_STALL_FIRST_MS);
+                if(rtt_ms>=CP_EVENTS_SLOW_RTT_MS || ev->stall_log_count>0 || non200_log) {
+                    if(non200_log)ev->last_non200_log_ms=after_ms;
+                    log_done=1;
+                    seq=ev->seq; tx_eagain=ev->tx_eagain; rx_eagain=ev->rx_eagain;
+                    completed=ev->completed;
+                    memcpy(kind,ev->kind,sizeof(kind));
+                }
+                ev->in_flight=0; ev->write_done=0;
+                ev->stall_log_count=0; ev->last_stall_log_ms=0;
+            }
+        } else if(rc==EWOULDBLOCK || rc==EAGAIN) {
+            if(ev->in_flight && ev->rx_eagain<UINT32_MAX)ev->rx_eagain++;
+        } else {
+            if(ev->in_flight) {
+                log_err=1; err_rc=rc;
+                seq=ev->seq; tx_eagain=ev->tx_eagain; rx_eagain=ev->rx_eagain;
+                age_ms=after_ms>=ev->req_start_ms?after_ms-ev->req_start_ms:0;
+                memcpy(kind,ev->kind,sizeof(kind));
+                ev->in_flight=0; ev->write_done=0;
+                ev->stall_log_count=0; ev->last_stall_log_ms=0;
+            }
+        }
+        handled=1;break;
     }
-    pthread_mutex_unlock(&event_lock);return handled;
+    pthread_mutex_unlock(&event_lock);
+    if(log_done) {
+        LOG_WARN(LOG_MODULE,
+                 "events slow/done fd=%d seq=%u kind=%s status=%d rtt_ms=%llu write_ms=%llu wait_ms=%llu tx_eagain=%u rx_eagain=%u completed=%u",
+                 fd, seq, kind, status, (unsigned long long)rtt_ms,
+                 (unsigned long long)write_ms, (unsigned long long)wait_ms,
+                 tx_eagain, rx_eagain, completed);
+    } else if(log_err) {
+        LOG_WARN(LOG_MODULE,
+                 "events rx error fd=%d seq=%u kind=%s err=%d%s age_ms=%llu tx_eagain=%u rx_eagain=%u",
+                 fd, seq, kind, err_rc, ap_status(err_rc),
+                 (unsigned long long)age_ms, tx_eagain, rx_eagain);
+    }
+    (void)status; (void)err_rc; (void)seq; (void)tx_eagain; (void)rx_eagain;
+    (void)completed; (void)rtt_ms; (void)write_ms; (void)wait_ms; (void)age_ms; (void)kind;
+    return handled;
 }
 int cp_media_event_write(int fd,struct iovec **vectors,int *count,int *result)
 {
     unsigned i;int handled=0;
+    int log_err=0, err_rc=0;
+    uint32_t seq=0, tx_eagain=0;
+    uint64_t age_ms=0;
+    char kind[40]={0};
+    if(!maybe_event_fd(fd))return 0;
     pthread_mutex_lock(&event_lock);
     for(i=0;i<SESSIONS;++i)if(events[i].used && events[i].fd==fd){
-        *result=cp_pair_writev(events[i].transport,vectors,count);handled=1;break;
+        struct event_slot *ev=&events[i];
+        uint64_t enter_ms=media_now_ms();
+        if(!ev->in_flight || ev->write_done) {
+            ev->seq++;
+            ev->in_flight=1; ev->write_done=0;
+            ev->req_start_ms=enter_ms; ev->write_done_ms=0;
+            ev->tx_eagain=0; ev->rx_eagain=0;
+            ev->stall_log_count=0; ev->last_stall_log_ms=0;
+            cp_media_extract_event_kind(vectors?*vectors:NULL, count?*count:0,
+                                        ev->kind, sizeof(ev->kind));
+        }
+        __atomic_store_n(&event_io_op,2,__ATOMIC_RELAXED);
+        __atomic_store_n(&event_io_enter_ms,enter_ms,__ATOMIC_RELEASE);
+        int rc=cp_pair_writev(ev->transport,vectors,count);
+        uint64_t after_ms=media_now_ms();
+        __atomic_store_n(&event_io_enter_ms,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&event_io_op,0,__ATOMIC_RELAXED);
+        *result=rc;
+        if(rc==0) {
+            ev->write_done=1;
+            ev->write_done_ms=after_ms;
+        } else if(rc==EWOULDBLOCK || rc==EAGAIN) {
+            if(ev->tx_eagain<UINT32_MAX)ev->tx_eagain++;
+        } else {
+            log_err=1; err_rc=rc;
+            seq=ev->seq; tx_eagain=ev->tx_eagain;
+            age_ms=after_ms>=ev->req_start_ms?after_ms-ev->req_start_ms:0;
+            memcpy(kind,ev->kind,sizeof(kind));
+            ev->in_flight=0; ev->write_done=0;
+            ev->stall_log_count=0; ev->last_stall_log_ms=0;
+        }
+        handled=1;break;
     }
-    pthread_mutex_unlock(&event_lock);return handled;
+    pthread_mutex_unlock(&event_lock);
+    if(log_err) {
+        LOG_WARN(LOG_MODULE,
+                 "events tx error fd=%d seq=%u kind=%s err=%d%s age_ms=%llu tx_eagain=%u",
+                 fd, seq, kind, err_rc, ap_status(err_rc),
+                 (unsigned long long)age_ms, tx_eagain);
+    }
+    (void)err_rc; (void)seq; (void)tx_eagain; (void)age_ms; (void)kind;
+    return handled;
+}
+void cp_media_events_check_stall(void)
+{
+    if(!__atomic_load_n(&event_active_count,__ATOMIC_ACQUIRE))return;
+    uint64_t now=media_now_ms();
+    if(!now)return;
+    if(pthread_mutex_trylock(&event_lock)!=0) {
+        uint64_t enter_ms=__atomic_load_n(&event_io_enter_ms,__ATOMIC_ACQUIRE);
+        int op=__atomic_load_n(&event_io_op,__ATOMIC_RELAXED);
+        if(enter_ms && now>=enter_ms && now-enter_ms>=CP_EVENTS_STALL_FIRST_MS) {
+            uint64_t last=__atomic_load_n(&event_busy_last_log_ms,__ATOMIC_RELAXED);
+            if(!last || now<last || now-last>=CP_EVENTS_STALL_REPEAT_MS) {
+                if(__atomic_compare_exchange_n(&event_busy_last_log_ms,&last,now,0,
+                                               __ATOMIC_RELAXED,__ATOMIC_RELAXED)) {
+                    LOG_WARN(LOG_MODULE,"events lock busy op=%d held_ms=%llu",
+                             op,(unsigned long long)(now-enter_ms));
+                }
+            }
+        }
+        (void)op;
+        return;
+    }
+    struct {
+        int fd, write_done, rx_pending;
+        uint32_t seq, tx_eagain, rx_eagain, completed;
+        uint64_t age_ms;
+        char kind[40];
+    } snaps[SESSIONS];
+    unsigned count=0;
+    for(unsigned i=0;i<SESSIONS;++i) {
+        struct event_slot *ev=&events[i];
+        if(!ev->used || ev->retired || !ev->in_flight || !ev->req_start_ms || now<ev->req_start_ms) continue;
+        uint64_t age_ms=now-ev->req_start_ms;
+        if(age_ms<CP_EVENTS_STALL_FIRST_MS) continue;
+        if(ev->stall_log_count>=CP_EVENTS_STALL_MAX_LOGS) continue;
+        if(ev->stall_log_count>0 && ev->last_stall_log_ms && now>=ev->last_stall_log_ms &&
+           now-ev->last_stall_log_ms<CP_EVENTS_STALL_REPEAT_MS) continue;
+        int rx_pending=-1;
+        if(ev->fd>2) {
+            int avail=0;
+            if(ioctl(ev->fd,FIONREAD,&avail)==0)rx_pending=avail;
+        }
+        ev->last_stall_log_ms=now;
+        ev->stall_log_count++;
+        snaps[count].fd=ev->fd;
+        snaps[count].write_done=ev->write_done;
+        snaps[count].rx_pending=rx_pending;
+        snaps[count].seq=ev->seq;
+        snaps[count].tx_eagain=ev->tx_eagain;
+        snaps[count].rx_eagain=ev->rx_eagain;
+        snaps[count].completed=ev->completed;
+        snaps[count].age_ms=age_ms;
+        memcpy(snaps[count].kind,ev->kind,sizeof(snaps[count].kind));
+        count++;
+    }
+    pthread_mutex_unlock(&event_lock);
+    for(unsigned i=0;i<count;++i) {
+        LOG_WARN(LOG_MODULE,
+                 "events stall fd=%d seq=%u kind=%s age_ms=%llu write_done=%d rx_pending=%d tx_eagain=%u rx_eagain=%u completed=%u",
+                 snaps[i].fd, snaps[i].seq, snaps[i].kind,
+                 (unsigned long long)snaps[i].age_ms, snaps[i].write_done,
+                 snaps[i].rx_pending, snaps[i].tx_eagain, snaps[i].rx_eagain,
+                 snaps[i].completed);
+    }
+    (void)snaps;
+}
+int cp_media_events_take_recovery(void *session, uint64_t now_ms,
+                                  struct cp_events_stall_info *out)
+{
+    if(out)memset(out,0,sizeof(*out));
+    if(!session || !now_ms || !__atomic_load_n(&event_active_count,__ATOMIC_ACQUIRE))
+        return 0;
+    if(pthread_mutex_trylock(&event_lock)!=0)return 0;
+    int triggered=0, shut_fd=-1;
+    for(unsigned i=0;i<SESSIONS;++i) {
+        struct event_slot *ev=&events[i];
+        if(!ev->used || ev->retired || ev->recovery_fired || ev->session!=session) continue;
+        if(!ev->in_flight || !ev->req_start_ms || now_ms<ev->req_start_ms) continue;
+        uint64_t age_ms=now_ms-ev->req_start_ms;
+        if(age_ms<CP_EVENTS_RECOVERY_MS) continue;
+        /* If the peer already replied and bytes are waiting unread in the kernel
+         * RX buffer, this is a local main_queue reader delay, not a dead peer. */
+        if(ev->write_done && ev->fd>2) {
+            int unread=0;
+            if(ioctl(ev->fd,FIONREAD,&unread)==0 && unread>0) continue;
+        }
+        ev->recovery_fired=1;
+        /* Shut down atomically inside the same event_lock critical section so
+         * the events-stall path has no second trylock window. */
+        if(ev->fd>2 && !ev->shut_down) {
+            ev->shut_down=1;
+            (void)shutdown(ev->fd,SHUT_RDWR);
+            shut_fd=ev->fd;
+        }
+        if(out) {
+            out->fd=ev->fd;
+            out->write_done=ev->write_done;
+            out->seq=ev->seq;
+            out->tx_eagain=ev->tx_eagain;
+            out->rx_eagain=ev->rx_eagain;
+            out->completed=ev->completed;
+            out->age_ms=age_ms;
+            memcpy(out->kind,ev->kind,sizeof(out->kind));
+        }
+        triggered=1;
+        break;
+    }
+    pthread_mutex_unlock(&event_lock);
+    if(shut_fd>2) {
+        LOG_WARN(LOG_MODULE,"shut down wireless events socket fd=%d",shut_fd);
+    }
+    return triggered;
+}
+int cp_media_shutdown_events(void *session)
+{
+    int shut_fds[SESSIONS];
+    unsigned i, count=0;
+    if(!session || !__atomic_load_n(&event_active_count,__ATOMIC_ACQUIRE))return 0;
+    /* Never block http_queue / wireless_hook.lock behind event_lock if Events
+     * I/O is somehow stuck; return -1 so caller retries on the next 1 Hz tick. */
+    if(pthread_mutex_trylock(&event_lock)!=0)return -1;
+    for(i=0;i<SESSIONS;++i) {
+        struct event_slot *ev=&events[i];
+        if(ev->used && !ev->retired && ev->session==session && ev->fd>2 && !ev->shut_down) {
+            ev->shut_down=1;
+            /* Non-blocking kernel wakeup while event_lock pins ev->fd before
+             * our close() hook releases/reuses the descriptor. */
+            (void)shutdown(ev->fd,SHUT_RDWR);
+            shut_fds[count++]=ev->fd;
+        }
+    }
+    pthread_mutex_unlock(&event_lock);
+    for(i=0;i<count;++i) {
+        (void)shut_fds[i];
+        LOG_WARN(LOG_MODULE,"shut down wireless events socket fd=%d",shut_fds[i]);
+    }
+    return (int)count;
 }
 /* HTTPClientInvalidate is asynchronous. Only the actual close relinquishes
  * the fd. Keep crypto attached until then, under the same lock as I/O, but
@@ -605,21 +1152,60 @@ HOOK_EXPORT int close(int fd)
 {
     pthread_once(&libc_once,resolve_libc);
     if(!libc.close_fn){errno=ENOSYS;return -1;}
-    if(fd>=0 && event_active_count){
-        unsigned i;int maybe_event=0;
-        __sync_synchronize();
-        for(i=0;i<SESSIONS;++i)if(event_fds[i]==fd){maybe_event=1;break;}
-        if(maybe_event){
-            int result,saved;
-            pthread_mutex_lock(&event_lock);
-            result=libc.close_fn(fd);saved=errno;
-            for(i=0;i<SESSIONS;++i)if((result==0 || saved==EBADF) && events[i].used && events[i].fd==fd){
-                cp_pair_connection_free(events[i].transport);memset(&events[i],0,sizeof(events[i]));
-                event_fds[i]=-1;__sync_synchronize();if(event_active_count)--event_active_count;
-                break;
-            }
-            pthread_mutex_unlock(&event_lock);errno=saved;return result;
+    if(maybe_event_fd(fd)){
+        unsigned i;
+        int matched=-1;
+        int result,saved;
+        int log_inflight=0, log_summary=0, write_done=0;
+        uint32_t seq=0, tx_eagain=0, rx_eagain=0, completed=0, max_rtt_ms=0;
+        uint64_t age_ms=0;
+        char kind[40]={0};
+        pthread_mutex_lock(&event_lock);
+        for(i=0;i<SESSIONS;++i)if(events[i].used && events[i].fd==fd){matched=(int)i;break;}
+        if(matched<0) {
+            pthread_mutex_unlock(&event_lock);
+            return libc.close_fn(fd);
         }
+        uint64_t enter_ms=media_now_ms();
+        __atomic_store_n(&event_io_op,3,__ATOMIC_RELAXED);
+        __atomic_store_n(&event_io_enter_ms,enter_ms,__ATOMIC_RELEASE);
+        result=libc.close_fn(fd);saved=errno;
+        uint64_t after_ms=media_now_ms();
+        __atomic_store_n(&event_io_enter_ms,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&event_io_op,0,__ATOMIC_RELAXED);
+        if(result==0 || saved==EBADF){
+            struct event_slot *ev=&events[matched];
+            if(ev->in_flight) {
+                log_inflight=1;
+                seq=ev->seq; write_done=ev->write_done;
+                tx_eagain=ev->tx_eagain; rx_eagain=ev->rx_eagain;
+                completed=ev->completed; max_rtt_ms=ev->max_rtt_ms;
+                age_ms=(ev->req_start_ms && after_ms>=ev->req_start_ms)
+                    ?after_ms-ev->req_start_ms:0;
+                memcpy(kind,ev->kind,sizeof(kind));
+            } else if(ev->completed>0 || ev->max_rtt_ms>=500u) {
+                log_summary=1;
+                completed=ev->completed; max_rtt_ms=ev->max_rtt_ms;
+            }
+            cp_pair_connection_free(ev->transport);memset(ev,0,sizeof(*ev));
+            __atomic_store_n(&event_fds[matched],-1,__ATOMIC_RELEASE);
+            if(__atomic_load_n(&event_active_count,__ATOMIC_RELAXED))
+                __atomic_fetch_sub(&event_active_count,1u,__ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&event_lock);
+        if(log_inflight) {
+            LOG_WARN(LOG_MODULE,
+                     "events closed with in-flight req fd=%d seq=%u kind=%s age_ms=%llu write_done=%d tx_eagain=%u rx_eagain=%u completed=%u max_rtt_ms=%u",
+                     fd, seq, kind, (unsigned long long)age_ms, write_done,
+                     tx_eagain, rx_eagain, completed, max_rtt_ms);
+        } else if(log_summary) {
+            LOG_INFO(LOG_MODULE,
+                     "events closed fd=%d completed=%u max_rtt_ms=%u",
+                     fd, completed, max_rtt_ms);
+        }
+        (void)write_done; (void)seq; (void)tx_eagain; (void)rx_eagain;
+        (void)completed; (void)max_rtt_ms; (void)age_ms; (void)kind;
+        errno=saved;return result;
     }
     return libc.close_fn(fd);
 }

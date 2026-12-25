@@ -21,8 +21,24 @@ int cp_media_prepare(void *owner, void *session, void *request, cp_pair_connecti
 void cp_media_setup_response(hook_setup_ctx_t *setup);
 void cp_media_teardown_request(void *session,void *request,int reason);
 void cp_media_teardown(void *session, void *request, int reason);
+#define CP_EVENTS_RECOVERY_MS UINT64_C(10000)
+struct cp_events_stall_info {
+    int fd;
+    int write_done;
+    uint32_t seq;
+    uint32_t tx_eagain;
+    uint32_t rx_eagain;
+    uint32_t completed;
+    uint64_t age_ms;
+    char kind[40];
+};
 int cp_media_shutdown_screen(void *session);
+int cp_media_shutdown_events(void *session);
+void cp_media_evict_event_fd(int fd);
 void cp_media_forget(void *owner);
 int cp_media_event_read(int fd, void *message, int *result);
 int cp_media_event_write(int fd, struct iovec **vectors, int *count, int *result);
+void cp_media_events_check_stall(void);
+int cp_media_events_take_recovery(void *session, uint64_t now_ms,
+                                  struct cp_events_stall_info *out);
 #endif

@@ -278,6 +278,7 @@ static int array_contains_str(const void *arr, const char *needle)
 static pthread_mutex_t g_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *g_negotiated_session;
+static void (*g_tick_fn)(void);
 
 /* Staged DataStream 130 key between on_setup_request (media.c) and on_setup_response. */
 static int g_staged;
@@ -604,6 +605,7 @@ static void *iap_channel_worker(void *arg)
     struct cp_iap_parser parser;
     memset(&parser, 0, sizeof(parser));
     uint8_t buf[4096];
+    uint64_t last_tick_ms = 0;
 
     LOG_INFO(LOG_MODULE, "iAPChannel worker started gen=%u", gen);
 
@@ -619,10 +621,12 @@ static void *iap_channel_worker(void *arg)
         uint8_t drain_buf[4096];
         uint32_t bt_flags = 0, bt_tx = 0, bt_rx = 0;
         void *bt_qual = NULL, *bt_params = NULL;
+        void (*tick_fn)(void) = NULL;
 
         pthread_mutex_lock(&g_lock);
         stop = g_ch.stop || !g_ch.active || g_ch.generation != gen;
         if (!stop) {
+            tick_fn = g_tick_fn;
             if (g_ch.pending_ds_clear) {
                 clear_ds = 1;
                 g_ch.pending_ds_clear = 0;
@@ -661,6 +665,14 @@ static void *iap_channel_worker(void *arg)
         }
         pthread_mutex_unlock(&g_lock);
         if (stop) break;
+
+        if (tick_fn) {
+            uint64_t now_ms = iap_monotonic_ms();
+            if (!last_tick_ms || now_ms < last_tick_ms || now_ms - last_tick_ms >= 1000u) {
+                last_tick_ms = now_ms;
+                tick_fn();
+            }
+        }
 
         if (replay_bt) {
             int rc = kNotHandledErr;
@@ -1316,6 +1328,13 @@ void cp_iap_channel_teardown(void *session, void *request)
 void cp_iap_channel_shutdown(void)
 {
     cp_iap_channel_teardown(NULL, NULL);
+}
+
+void cp_iap_channel_set_tick_fn(void (*fn)(void))
+{
+    pthread_mutex_lock(&g_lock);
+    g_tick_fn = fn;
+    pthread_mutex_unlock(&g_lock);
 }
 
 #endif /* !CP_IAP_CHANNEL_PARSER_ONLY */

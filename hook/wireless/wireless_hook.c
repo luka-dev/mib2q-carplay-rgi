@@ -25,6 +25,7 @@ static struct connection {
     int fd, commit_pending;
     void *record_pending_session;
     int record_pending_state; /* 0=none, 1=awaiting status line, 2=200 OK in flight */
+    uint8_t events_shutdown_pending;
     cp_pair_connection *pair;
     struct cp_peer_health health;
 } connections[CONNECTIONS];
@@ -67,7 +68,10 @@ static void wireless_init(void)
     enabled = err == 0;
     pthread_mutex_unlock(&lock);
     if (err) LOG_ERROR(LOG_MODULE, "pairing store unavailable status=%d%s", err, ap_status(err));
-    else LOG_WARN(LOG_MODULE, "stock210 pairing store ready; receiver readiness awaits guarded HTTP/media");
+    else {
+        cp_iap_channel_set_tick_fn(cp_media_events_check_stall);
+        LOG_WARN(LOG_MODULE, "stock210 pairing store ready; receiver readiness awaits guarded HTTP/media");
+    }
 }
 
 void cp_wireless_http_created(void *server)
@@ -131,17 +135,41 @@ static void receiver_on_queue(void *opaque)
             session_seen=1; flags|=1;
             int started=*((volatile uint8_t *)session+702)!=0;
             if(started)flags|=2;
-            if(op->operation==5 && cp_peer_health_sample(&c->health,(uintptr_t)session,
-                started,cp210_get(session,488),cp210_get(session,496),
-                cp210_get(session,564),cp210_get(session,612),monotonic_ms())) {
-                /* SDK fields are pinned: 488=data rx, 496=HTTP/screen
-                 * activity, 564=accepted timing responses, 612=correlated
-                 * responses rejected only for clock-sync RTT (>70 ms). The finalizer
-                 * and ASI notification stay entirely native. */
-                LOG_WARN(LOG_MODULE,"wireless peer deadline expired (%s); closing control and screen sockets",
-                         started?"silent 10s":"SETUP without RECORD 30s");
-                (void)shutdown(c->fd,SHUT_RDWR);
-                (void)cp_media_shutdown_screen(session);
+            if(op->operation==5) {
+                uint64_t now_ms=monotonic_ms();
+                if(c->events_shutdown_pending) {
+                    if(c->health.session!=(uintptr_t)session ||
+                       cp_media_shutdown_events(session)>=0)
+                        c->events_shutdown_pending=0;
+                }
+                if(cp_peer_health_sample(&c->health,(uintptr_t)session,
+                    started,cp210_get(session,488),cp210_get(session,496),
+                    cp210_get(session,564),cp210_get(session,612),now_ms)) {
+                    /* SDK fields are pinned: 488=data rx, 496=HTTP/screen
+                     * activity, 564=accepted timing responses, 612=correlated
+                     * responses rejected only for clock-sync RTT (>70 ms). The finalizer
+                     * and ASI notification stay entirely native. */
+                    LOG_WARN(LOG_MODULE,"wireless peer deadline expired (%s); closing control, screen and events sockets",
+                             started?"silent 10s":"SETUP without RECORD 30s");
+                    (void)shutdown(c->fd,SHUT_RDWR);
+                    (void)cp_media_shutdown_screen(session);
+                    if(cp_media_shutdown_events(session)<0)
+                        c->events_shutdown_pending=1;
+                } else if(started && !c->health.expired) {
+                    struct cp_events_stall_info ev_stall;
+                    if(cp_media_events_take_recovery(session,now_ms,&ev_stall)) {
+                        c->health.expired=1;
+                        LOG_WARN(LOG_MODULE,
+                                 "wireless events stall deadline expired (fd=%d seq=%u kind=%s age_ms=%llu write_done=%d tx_eagain=%u rx_eagain=%u completed=%u); closing control, screen and events sockets",
+                                 ev_stall.fd, ev_stall.seq, ev_stall.kind,
+                                 (unsigned long long)ev_stall.age_ms, ev_stall.write_done,
+                                 ev_stall.tx_eagain, ev_stall.rx_eagain, ev_stall.completed);
+                        (void)shutdown(c->fd,SHUT_RDWR);
+                        (void)cp_media_shutdown_screen(session);
+                        if(cp_media_shutdown_events(session)<0)
+                            c->events_shutdown_pending=1;
+                    }
+                }
             }
         }
         op->result=(int)(flags | (session_seen?4:0));
@@ -178,6 +206,9 @@ HOOK_EXPORT int carplay_wireless_receiver_control(void *server,unsigned operatio
     void **actual=(void **)dlsym(RTLD_NEXT,"gAirPlayReceiverServer");
     void *queue=NULL;
     if(!actual || *actual!=server || !server || operation<1 || operation>5)return -1;
+    /* Sample Events stall state from the bridge poll thread BEFORE waiting on
+     * http_queue so an http_queue stall (e.g. AudioStreamStop) never hides it. */
+    if(operation==5)cp_media_events_check_stall();
     pthread_mutex_lock(&lock);
     if(http_queue && queue_sync && queue_retain && queue_release) {
         queue=http_queue;queue_retain(queue);
@@ -212,8 +243,10 @@ static int wireless_open(void *http)
     for (i = 0; i < CONNECTIONS; ++i) if (!connections[i].http) {
         err = cp_pair_connection_create(store, &connections[i].pair);
         if (!err) {
+            int cfd = (int)cp210_get(http, CP210_CNX_FD);
+            cp_media_evict_event_fd(cfd);
             connections[i].http = http;
-            connections[i].fd = (int)cp210_get(http, CP210_CNX_FD);
+            connections[i].fd = cfd;
             /* Pairing/control bodies have a bounded allocation before dispatch. */
             cp210_set(cp210_ptr(http, CP210_CNX_REQUEST), CP210_MSG_BODY_LIMIT, CP_PAIR_BODY_MAX);
         }
@@ -336,6 +369,10 @@ static int wireless_request(void *http, void *message, int *result)
 
 static int wireless_read(int fd, void *message, int *result)
 {
+    /* Events sockets run on libdispatch's main_queue; handle them via media.c's
+     * lock-free fd pre-check + event_lock BEFORE taking wireless_hook's global
+     * lock so a slow SETUP/cp_media_prepare never blocks Events HID/control I/O. */
+    if (cp_media_event_read(fd, message, result)) return 1;
     int handled = 0;
     pthread_mutex_lock(&lock);
     struct connection *c = find_connection(NULL, fd);
@@ -344,7 +381,7 @@ static int wireless_read(int fd, void *message, int *result)
         handled = 1;
     }
     pthread_mutex_unlock(&lock);
-    return handled ? 1 : cp_media_event_read(fd, message, result);
+    return handled;
 }
 
 static int response_status_ok(struct iovec *const *vectors, const int *count)
@@ -364,6 +401,7 @@ static int response_status_ok(struct iovec *const *vectors, const int *count)
 
 static int wireless_write(int fd, struct iovec **vectors, int *count, int *result)
 {
+    if (cp_media_event_write(fd, vectors, count, result)) return 1;
     int handled = 0;
     void *record_session = NULL;
     pthread_mutex_lock(&lock);
@@ -392,7 +430,7 @@ static int wireless_write(int fd, struct iovec **vectors, int *count, int *resul
     }
     pthread_mutex_unlock(&lock);
     if (record_session) cp_iap_channel_on_record(record_session);
-    return handled ? 1 : cp_media_event_write(fd, vectors, count, result);
+    return handled;
 }
 
 static int wireless_write_done(int fd, int result)
@@ -411,6 +449,7 @@ static void wireless_shutdown(void)
 {
     size_t i;
     int active = 0;
+    cp_iap_channel_set_tick_fn(NULL);
     cp_iap_channel_shutdown();
     pthread_mutex_lock(&lock);
     enabled = 0;

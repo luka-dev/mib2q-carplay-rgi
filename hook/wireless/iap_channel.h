@@ -51,5 +51,6 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control);
 void cp_iap_channel_teardown(void *session, void *request);
 void cp_iap_channel_shutdown(void);
 int cp_iap_channel_is_negotiated(void *session);
+void cp_iap_channel_set_tick_fn(void (*fn)(void));
 
 #endif

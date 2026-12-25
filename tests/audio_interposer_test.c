@@ -608,6 +608,16 @@ static void *setup_thread(void *session)
     setup_result = AirPlayReceiverSessionSetup(session, &request_object, &response);
     return NULL;
 }
+struct td_race_arg {
+    void *session;
+    uint8_t done;
+};
+static void *teardown_thread(void *arg)
+{
+    struct td_race_arg *a = (struct td_race_arg *)arg;
+    AirPlayReceiverSessionTearDown(a->session, NULL, 0, &a->done);
+    return NULL;
+}
 static void setup_lifetime(void)
 {
     int stage, iteration;
@@ -619,36 +629,63 @@ static void setup_lifetime(void)
     for (stage = 1; stage <= 2; ++stage) {
         for (iteration = 0; iteration < 32; ++iteration) {
             unsigned char *session = calloc(1, 128);
-            pthread_t worker;
+            pthread_t worker, td_worker;
+            struct td_race_arg td_arg = { session, 0 };
             int opens = socket_opens;
             assert(session);
+            seam_session_mark_alive(session);
             session[85] = AF_INET;
             delay_at = stage; reached_delay = release_delay = 0;
             assert(!pthread_create(&worker, NULL, setup_thread, session));
             pthread_mutex_lock(&fault_lock);
             while (!reached_delay) pthread_cond_wait(&fault_cond, &fault_lock);
             pthread_mutex_unlock(&fault_lock);
-            uint8_t done = 0;
-            AirPlayReceiverSessionTearDown(session, NULL, 0, &done);
-            assert(done == 1);
+            /* #215 per-session fence serializes concurrent TearDown behind
+             * active SETUP so stock never frees session/clock under SETUP. */
+            assert(!pthread_create(&td_worker, NULL, teardown_thread, &td_arg));
+            usleep(1000);
             pthread_mutex_lock(&fault_lock);
             release_delay = 1;
             pthread_cond_broadcast(&fault_cond);
             pthread_mutex_unlock(&fault_lock);
             assert(!pthread_join(worker, NULL));
-            if (!setup_result || socket_opens != opens)
+            assert(!pthread_join(td_worker, NULL));
+            assert(td_arg.done == 1);
+            if (!setup_result || socket_opens != opens + 1)
                 fprintf(stderr, "race stage=%d iteration=%d result=%d sockets=%d/%d\n",
-                        stage, iteration, setup_result, socket_opens, opens);
-            assert(setup_result != 0 && socket_opens == opens);
+                        stage, iteration, setup_result, socket_opens, opens + 1);
+            assert(setup_result == -EIO && socket_opens == opens + 1);
             assert(!spa103_receiver.session && !spa103_receiver.settingUp && !spa103_receiver.joining);
             assert(request_refs == 0 && response_refs == 0);
         }
+    }
+    /* Direct module-level check: if spa103 teardown runs between on_setup_request
+     * and on_setup_response, spa103 aborts without opening any socket. */
+    {
+        unsigned char *session = calloc(1, 128);
+        hook_setup_ctx_t ctx;
+        int opens = socket_opens;
+        assert(session);
+        session[85] = AF_INET; delay_at = 0;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.session = session;
+        ctx.request = &request_object;
+        ctx.response = &response_object;
+        ctx.sequence = 9001u;
+        audio_module_def.airplay.on_setup_request(&ctx);
+        audio_module_def.airplay.on_teardown(session, NULL, 0);
+        audio_module_def.airplay.on_setup_response(&ctx);
+        assert(ctx.result != 0 && socket_opens == opens);
+        assert(!spa103_receiver.session && !spa103_receiver.settingUp && !spa103_receiver.joining);
+        free(session);
     }
     /* New SETUP is accepted for processing after the timed-out one retires. */
     {
         unsigned char *session = calloc(1, 128);
         void *response = NULL;
         int opens = socket_opens;
+        assert(session);
+        seam_session_mark_alive(session);
         session[85] = AF_INET; delay_at = 0;
         assert(AirPlayReceiverSessionSetup(session, &request_object, &response) == -EIO);
         assert(socket_opens == opens + 1);
@@ -942,6 +979,7 @@ static void teardown_scope_tests(void)
          * realtime stream. Case 5 closes a still-playing buffered stream. */
         int bufferedPlaying = kind == 5;
         assert(session);
+        seam_session_mark_alive(session);
         teardown_empty_array = kind == 2;
         teardown_stream_type = kind == 4 ? 100 : 103;
         spa103_receiver.session = session;

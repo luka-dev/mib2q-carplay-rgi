@@ -561,6 +561,21 @@ int main(void)
     AirPlayReceiverSessionTearDown(&unk_sess, NULL, 0, NULL);
     assert(g_real_td_full_calls == full_before + 1);
 
+    /* 13. Stream-type formatting helper used by SETUP/TEARDOWN timing logs. */
+    {
+        char sbuf[48];
+        seam_format_stream_types(NULL, sbuf, sizeof(sbuf));
+        assert(strcmp(sbuf, "none") == 0);
+        seam_format_stream_types(&g_req_empty_marker, sbuf, sizeof(sbuf));
+        assert(strcmp(sbuf, "empty") == 0);
+        seam_format_stream_types(&g_req_nonempty_marker, sbuf, sizeof(sbuf));
+        assert(strcmp(sbuf, "n=1") == 0);
+        g_fail_cf_str = 1;
+        seam_format_stream_types(&g_req_nonempty_marker, sbuf, sizeof(sbuf));
+        assert(strcmp(sbuf, "unknown") == 0);
+        g_fail_cf_str = 0;
+    }
+
     puts("airplay_seams_teardown_test: PASS");
     return 0;
 }
