@@ -124,6 +124,24 @@ run wireless_daemon.txt pidin -p wireless-daemon arguments
     echo "=== sys_config (PSK redacted) ==="
     uaputl -i uap0 sys_config 2>&1 | sed -e 's/\([Pp]ass[^=]*=\).*/\1<redacted>/' -e 's/\(PSK[^=]*=\).*/\1<redacted>/' || true
 } > "$OUT/uap0_state.txt" 2>&1
+# Passive interface counters and mlan0 station state (always safe, time-bounded)
+run_timed 5 uap0_netstat.txt netstat -I uap0 -i
+run_timed 5 mlan0_status.txt wpa_cli -p /var/run/wpa_supplicant -i mlan0 status
+run_timed 5 mlan0_networks.txt wpa_cli -p /var/run/wpa_supplicant -i mlan0 list_networks
+# Active radio power/802.11d probes: require a fresh, successful, parseable
+# netstat -an snapshot confirming no active AirPlay :7000 session (fail-closed
+# when idle status is unknown) to avoid stacking SD8787 commands during streaming (#205).
+run_timed 5 uap0_idle_netstat.txt netstat -an
+if [ ! -s "$OUT/uap0_idle_netstat.txt" ] \
+    || grep -Eq '\(exit |timed out after ' "$OUT/uap0_idle_netstat.txt" \
+    || ! grep -Eq '^(tcp|udp|Active|Proto)' "$OUT/uap0_idle_netstat.txt"; then
+    echo "skipped: idle status unknown (fresh netstat unavailable or unparseable)" > "$OUT/uap0_radio_diag.txt"
+elif grep -Eq '(\.|:)7000[[:space:]].*ESTABLISHED' "$OUT/uap0_idle_netstat.txt"; then
+    echo "skipped: active AirPlay session on :7000" > "$OUT/uap0_radio_diag.txt"
+else
+    run_timed 5 uap0_tx_power.txt uaputl -i uap0 sys_cfg_tx_power
+    run_timed 5 uap0_80211d.txt uaputl -i uap0 sys_cfg_80211d
+fi
 # Sanitized wireless_carplay.env (keep topology/MAC/IP/model, redact Wi-Fi passphrase)
 for _wdir in /mnt/persist/carplay /mnt/persist/mhi2q-carplay; do
     if [ -f "$_wdir/wireless_carplay.env" ]; then
