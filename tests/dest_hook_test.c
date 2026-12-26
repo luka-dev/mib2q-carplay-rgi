@@ -298,6 +298,14 @@ static void test_identify_patch(void) {
     len = build_identify(buf, sizeof(buf), true, true, true, true, true);
     new_len = dest_patch_identify_buf(buf, len, sizeof(buf), "Audi", &needed);
     assert(new_len == len);
+
+    /* Case 5: distinct DisplayName (6) and MapsDisplayName (8) via dest_patch_identify_buf_names. */
+    len = build_identify(buf, sizeof(buf), true, false, false, false, false);
+    new_len = dest_patch_identify_buf_names(buf, len, sizeof(buf), "Audi S5", "Audi S5 Nav", &needed);
+    assert(new_len > len);
+    assert(iap2_find_tlv(buf + 6, new_len - 6, 20, &comp));
+    assert(iap2_find_tlv(comp.value, comp.value_len, 6, &sub) && strcmp((const char*)sub.value, "Audi S5") == 0);
+    assert(iap2_find_tlv(comp.value, comp.value_len, 8, &sub) && strcmp((const char*)sub.value, "Audi S5 Nav") == 0);
 }
 
 static void test_module_flow(void) {

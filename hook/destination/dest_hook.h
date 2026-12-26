@@ -53,6 +53,9 @@ size_t dest_build_status(uint8_t* out, size_t out_max, const char* uid,
  * DisplayName (sub-TLV 6, added only if absent).
  * Returns the new Identify length, or `len` unchanged if already present or if
  * `max_len` is too small (in which case `*needed` receives the required size). */
+size_t dest_patch_identify_buf_names(uint8_t* buf, size_t len, size_t max_len,
+                                     const char* vehicle_display_name,
+                                     const char* maps_display_name, size_t* needed);
 size_t dest_patch_identify_buf(uint8_t* buf, size_t len, size_t max_len,
                                const char* maps_display_name, size_t* needed);
 

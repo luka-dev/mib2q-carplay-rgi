@@ -212,6 +212,116 @@ check_usb_coding() {
     esac
 }
 
+# 5F long coding bytes 0..2 at E2P 0xF1..0xF3 (CodingImpl / CarCodingHelper):
+#   byte 0 low nibble  = carBrand (1 = Audi)
+#   byte 1 low nibble  = carClass, high nibble = carGeneration
+#   byte 2 low nibble  = carDerivate, high nibble = carDerivateSupplement (5=S, 6=RS)
+E2P_CAR_READ=${E2P_CAR_READ:-"on -f rcc /usr/apps/modifyE2P r F1 3"}
+read_car_name() {
+    CAR_NAME=Audi
+    CAR_CODING_HEX=
+    _cout=/tmp/carplay_e2p_car.$$
+    $E2P_CAR_READ > "$_cout" 2>/dev/null &
+    _cp=$!; _ci=0; _crc=0
+    while kill -0 "$_cp" 2>/dev/null && [ "$_ci" -lt 10 ]; do
+        sleep 1 & _cs=$!; wait "$_cs" 2>/dev/null || true
+        _ci=$((_ci + 1))
+    done
+    if kill -0 "$_cp" 2>/dev/null; then
+        kill "$_cp" 2>/dev/null || true
+        sleep 1
+        kill -9 "$_cp" 2>/dev/null || true
+        wait "$_cp" 2>/dev/null || true
+        rm -f "$_cout"
+        return 0
+    fi
+    wait "$_cp" 2>/dev/null || _crc=$?
+    if [ "$_crc" -ne 0 ]; then
+        rm -f "$_cout"
+        return 0
+    fi
+    _cfound=0; _cb0=; _cb1=; _cb2=
+    while read -r _caddr _crest || [ -n "${_caddr:-}" ]; do
+        case $_caddr in
+            0x*|0X*)
+                _ca=${_caddr#??}; _ca=${_ca%:}
+                while :; do case $_ca in 0?*) _ca=${_ca#0} ;; *) break ;; esac; done
+                case $_ca in
+                    f1|F1)
+                        _cn=0; _cbad=0
+                        _crest=${_crest%"$(printf '\r')"}
+                        for _ctok in $_crest; do
+                            _ctok=${_ctok%"$(printf '\r')"}
+                            while [ -n "$_ctok" ]; do
+                                _cb=${_ctok%"${_ctok#??}"}
+                                [ "${#_cb}" -eq 2 ] || { _cbad=1; break; }
+                                _ctok=${_ctok#??}
+                                case $_cb in
+                                    [0-9a-fA-F][0-9a-fA-F])
+                                        _cn=$((_cn + 1))
+                                        case $_cn in
+                                            1) _cb0=$_cb ;;
+                                            2) _cb1=$_cb ;;
+                                            3) _cb2=$_cb ;;
+                                            *) _cbad=1; break ;;
+                                        esac ;;
+                                    *) _cbad=1; break ;;
+                                esac
+                            done
+                            [ "$_cbad" -eq 0 ] || break
+                        done
+                        if [ "$_cbad" -eq 0 ] && [ "$_cn" -eq 3 ]; then
+                            _cfound=$((_cfound + 1))
+                        else
+                            _cfound=2; break
+                        fi ;;
+                esac ;;
+        esac
+    done < "$_cout"
+    rm -f "$_cout"
+    [ "$_cfound" -eq 1 ] || return 0
+    CAR_CODING_HEX="$_cb0 $_cb1 $_cb2"
+    _cbrand=${_cb0#?}
+    _cgen=${_cb1%?}; _ccls=${_cb1#?}
+    _csub=${_cb2%?}; _cder=${_cb2#?}
+    [ "$_cbrand" = 1 ] || return 0
+    case "$_ccls:$_cgen:$_cder:$_csub" in
+        2:7:6:5)                   CAR_NAME="Audi SQ2" ;;
+        2:7:6:*)                   CAR_NAME="Audi Q2" ;;
+        3:3:4:5|3:3:5:5)           CAR_NAME="Audi TTS" ;;
+        3:3:4:6|3:3:5:6)           CAR_NAME="Audi TT RS" ;;
+        3:3:4:*|3:3:5:*)           CAR_NAME="Audi TT" ;;
+        3:7:0:5|3:7:1:5|3:7:3:5|3:7:5:5) CAR_NAME="Audi S3" ;;
+        3:7:0:6|3:7:1:6|3:7:3:6|3:7:5:6) CAR_NAME="Audi RS3" ;;
+        3:7:0:*|3:7:1:*|3:7:3:*|3:7:5:*) CAR_NAME="Audi A3" ;;
+        3:*:6:5)                   CAR_NAME="Audi SQ3" ;;
+        3:*:6:6)                   CAR_NAME="Audi RS Q3" ;;
+        3:*:6:*)                   CAR_NAME="Audi Q3" ;;
+        4:2:6:5)                   CAR_NAME="Audi SQ5" ;;
+        4:2:6:*)                   CAR_NAME="Audi Q5" ;;
+        4:9:1:5|4:9:2:5)           CAR_NAME="Audi S4" ;;
+        4:9:1:6|4:9:2:6)           CAR_NAME="Audi RS4" ;;
+        4:9:1:*|4:9:2:*)           CAR_NAME="Audi A4" ;;
+        4:9:3:5|4:9:4:5|4:9:5:5)   CAR_NAME="Audi S5" ;;
+        4:9:3:6|4:9:4:6|4:9:5:6)   CAR_NAME="Audi RS5" ;;
+        4:9:3:*|4:9:4:*|4:9:5:*)   CAR_NAME="Audi A5" ;;
+        5:*:1:5|5:*:2:5)           CAR_NAME="Audi S6" ;;
+        5:*:1:6|5:*:2:6)           CAR_NAME="Audi RS6" ;;
+        5:*:1:*|5:*:2:*)           CAR_NAME="Audi A6" ;;
+        5:*:3:5)                   CAR_NAME="Audi S7" ;;
+        5:*:3:6)                   CAR_NAME="Audi RS7" ;;
+        5:*:3:*)                   CAR_NAME="Audi A7" ;;
+        6:*:*:5)                   CAR_NAME="Audi S8" ;;
+        6:*:*:*)                   CAR_NAME="Audi A8" ;;
+        7:2:4:*|7:2:5:*)           CAR_NAME="Audi R8" ;;
+        7:3:6:5)                   CAR_NAME="Audi SQ7" ;;
+        7:3:6:*)                   CAR_NAME="Audi Q7" ;;
+        7:3:3:5)                   CAR_NAME="Audi SQ8" ;;
+        7:3:3:6)                   CAR_NAME="Audi RS Q8" ;;
+        7:3:3:*)                   CAR_NAME="Audi Q8" ;;
+    esac
+}
+
 train_field() {
     t=${TRAIN:-}; i=1
     while [ $i -lt "$1" ]; do case $t in *_*) t=${t#*_} ;; *) t= ;; esac; i=$((i+1)); done
@@ -298,6 +408,12 @@ gate_audio() {
     fi
     sds_ext_recog=0
     [ "$(train_field 2)" = ER ] && sds_ext_recog=1
+    read_car_name
+    if [ -n "${CAR_CODING_HEX:-}" ]; then
+        echo "  Vehicle name (5F coding 0xF1=$CAR_CODING_HEX): $CAR_NAME"
+    else
+        echo "  Vehicle name (5F coding 0xF1): unreadable -> $CAR_NAME"
+    fi
     [ -f "$ENV_FILE" ] || { echo "  WARN no $ENV_FILE to update audio profile"; return 0; }
     tmp=$ENV_FILE.carplay-new.$$
     : > "$tmp" || { echo "FAILED create $tmp"; return 1; }
@@ -305,6 +421,7 @@ gate_audio() {
         case $line in
             "export AUDIO_AMP_MODE="*) line="export AUDIO_AMP_MODE=$amp_mode" ;;
             "export SDS_EXT_RECOGNIZER="*) line="export SDS_EXT_RECOGNIZER=$sds_ext_recog" ;;
+            "export CP_VEHICLE_DISPLAY_NAME="*) line="export CP_VEHICLE_DISPLAY_NAME=\"\${CP_VEHICLE_DISPLAY_NAME:-$CAR_NAME}\"" ;;
         esac
         printf '%s\n' "$line"
     done < "$ENV_FILE" > "$tmp" || { rm -f "$tmp"; return 1; }
@@ -312,6 +429,9 @@ gate_audio() {
         { rm -f "$tmp"; echo "FAILED: missing AUDIO_AMP_MODE in $ENV_FILE"; return 1; }
     if [ "$(grep -c '^export SDS_EXT_RECOGNIZER=' "$tmp")" = 0 ]; then
         printf 'export SDS_EXT_RECOGNIZER=%s\n' "$sds_ext_recog" >> "$tmp" || { rm -f "$tmp"; return 1; }
+    fi
+    if [ "$(grep -c '^export CP_VEHICLE_DISPLAY_NAME=' "$tmp")" = 0 ]; then
+        printf 'export CP_VEHICLE_DISPLAY_NAME="${CP_VEHICLE_DISPLAY_NAME:-%s}"\n' "$CAR_NAME" >> "$tmp" || { rm -f "$tmp"; return 1; }
     fi
     chmod 644 "$tmp" && mv -f "$tmp" "$ENV_FILE" || { rm -f "$tmp"; echo "FAILED activate $ENV_FILE"; return 1; }
 }

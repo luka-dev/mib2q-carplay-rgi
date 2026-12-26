@@ -64,6 +64,8 @@ size_t veh_build_status_update(uint8_t* out, size_t out_max, uint8_t want, const
 bool veh_location_wants_speed(const uint8_t* payload, size_t len);
 
 /* Identify additions: VehicleInformationComponent (when add_info) + VehicleStatusComponent. */
+size_t veh_build_identify_components_named(uint8_t* out, size_t out_max, bool add_info,
+                                           uint8_t engine, const char* display_name);
 size_t veh_build_identify_components(uint8_t* out, size_t out_max, bool add_info, uint8_t engine);
 
 typedef struct {

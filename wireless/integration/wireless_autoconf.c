@@ -266,6 +266,8 @@ typedef struct {
     char pairing_id[256];
     char ie_monitor[16];
     char vehicle_engine[32];
+    char vehicle_display_name[64];
+    char maps_display_name[64];
     char allow_eu_channels[16];
     char passphrase[64];
 } existing_pins;
@@ -358,7 +360,15 @@ static void read_existing_env(const char *path, existing_pins *pins)
             copy_bounded(pins->ie_monitor, sizeof(pins->ie_monitor), val);
         else if (key_eq(p, klen, "IAP2_VEHICLE_ENGINE"))
             copy_bounded(pins->vehicle_engine, sizeof(pins->vehicle_engine), val);
-        else if (key_eq(p, klen, "CP_ALLOW_EU_CHANNELS"))
+        else if (key_eq(p, klen, "CP_VEHICLE_DISPLAY_NAME")) {
+            size_t vlen = strlen(val);
+            if (vlen > 0 && vlen < sizeof(pins->vehicle_display_name) && !has_control_chars(val, vlen))
+                copy_bounded(pins->vehicle_display_name, sizeof(pins->vehicle_display_name), val);
+        } else if (key_eq(p, klen, "IAP2_MAPS_DISPLAY_NAME")) {
+            size_t vlen = strlen(val);
+            if (vlen > 0 && vlen < sizeof(pins->maps_display_name) && !has_control_chars(val, vlen))
+                copy_bounded(pins->maps_display_name, sizeof(pins->maps_display_name), val);
+        } else if (key_eq(p, klen, "CP_ALLOW_EU_CHANNELS"))
             copy_bounded(pins->allow_eu_channels, sizeof(pins->allow_eu_channels), val);
         else if (key_eq(p, klen, "CP_PASSPHRASE")) {
             size_t plen = strlen(val);
@@ -959,6 +969,8 @@ static int format_env_text(char *buf, size_t cap,
         { "CP_PAIRING_ID", pins->pairing_id[0] ? pins->pairing_id : NULL },
         { "CP_IE_MONITOR_SECONDS", pins->ie_monitor[0] ? pins->ie_monitor : NULL },
         { "IAP2_VEHICLE_ENGINE", pins->vehicle_engine[0] ? pins->vehicle_engine : NULL },
+        { "CP_VEHICLE_DISPLAY_NAME", pins->vehicle_display_name[0] ? pins->vehicle_display_name : NULL },
+        { "IAP2_MAPS_DISPLAY_NAME", pins->maps_display_name[0] ? pins->maps_display_name : NULL },
     };
     for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
         if (!pairs[i][1]) continue;

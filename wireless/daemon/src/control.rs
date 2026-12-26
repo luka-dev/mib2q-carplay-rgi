@@ -136,7 +136,7 @@ impl Config {
         let vehicle_display_name = get("CP_VEHICLE_DISPLAY_NAME")
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| identity.manufacturer.clone());
+            .unwrap_or_else(|| identity.name.clone());
         let destination_sharing = !get("IAP2_DESTINATION_SHARING").is_some_and(|v| {
             matches!(
                 v.trim().to_ascii_lowercase().as_str(),
@@ -1615,11 +1615,12 @@ mod tests {
         assert!(base(&[("CP_CHANNEL", "14"), ("CP_ALLOW_EU_CHANNELS", "1")]).is_err());
         assert!(base(&[("CP_CHANNEL", "36"), ("CP_ALLOW_EU_CHANNELS", "1")]).is_err());
 
-        // Configurable language and vehicle display name (fallback to manufacturer from factory JSON).
+        // Configurable language and vehicle display name (fallback to displayName, never manufacturer).
         let cfg_default = base(&[]).unwrap();
         assert_eq!(cfg_default.language, "en");
         assert_eq!(cfg_default.supported_languages, vec!["en"]);
-        assert_eq!(cfg_default.vehicle_display_name, "Test Manufacturer");
+        assert_eq!(cfg_default.manufacturer, "Test Manufacturer");
+        assert_eq!(cfg_default.vehicle_display_name, "QEMU MMI");
 
         let cfg_custom = base(&[
             ("CP_LANGUAGE", "de"),

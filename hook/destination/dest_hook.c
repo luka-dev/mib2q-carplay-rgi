@@ -101,6 +101,7 @@ static bool      g_worker_started = false;
 static bool      g_worker_exited = true;
 static pthread_t g_worker_thread;
 static uint32_t  g_dest_gen = 1;
+static char      g_vehicle_display_name[64] = "Audi";
 static char      g_maps_display_name[64] = "Audi";
 
 static void init_cond_once(void) {
@@ -345,10 +346,13 @@ static bool identify_lists_msg(const uint8_t* buf, size_t len, uint16_t list, ui
     return false;
 }
 
-size_t dest_patch_identify_buf(uint8_t* buf, size_t len, size_t max_len,
-                               const char* maps_display_name, size_t* needed) {
+size_t dest_patch_identify_buf_names(uint8_t* buf, size_t len, size_t max_len,
+                                     const char* vehicle_display_name,
+                                     const char* maps_display_name, size_t* needed) {
     if (needed) *needed = len;
     if (!buf || len < 6 || !maps_display_name || !maps_display_name[0]) return len;
+    const char* disp_name = (vehicle_display_name && vehicle_display_name[0])
+        ? vehicle_display_name : maps_display_name;
 
     uint16_t info_len = 0;
     size_t info_rel = iap2_find_tlv_offset(buf + 6, len - 6, IDENT_VEHICLE_INFORMATION, &info_len);
@@ -368,7 +372,7 @@ size_t dest_patch_identify_buf(uint8_t* buf, size_t len, size_t max_len,
         size_t add_len = 0;
         if (!has_display) {
             size_t w = iap2_build_tlv_str(add_sub + add_len, sizeof(add_sub) - add_len,
-                                          VEH_INFO_SUB_DISPLAY_NAME, maps_display_name);
+                                          VEH_INFO_SUB_DISPLAY_NAME, disp_name);
             if (w == 0) return len;
             add_len += w;
         }
@@ -405,7 +409,7 @@ size_t dest_patch_identify_buf(uint8_t* buf, size_t len, size_t max_len,
     w = iap2_build_tlv_str(body + boff, sizeof(body) - boff, VEH_INFO_SUB_NAME, "Vehicle");
     if (!w) return len;
     boff += w;
-    w = iap2_build_tlv_str(body + boff, sizeof(body) - boff, VEH_INFO_SUB_DISPLAY_NAME, maps_display_name);
+    w = iap2_build_tlv_str(body + boff, sizeof(body) - boff, VEH_INFO_SUB_DISPLAY_NAME, disp_name);
     if (!w) return len;
     boff += w;
     w = iap2_build_tlv_str(body + boff, sizeof(body) - boff, VEH_INFO_SUB_MAPS_DISPLAY_NAME, maps_display_name);
@@ -423,6 +427,12 @@ size_t dest_patch_identify_buf(uint8_t* buf, size_t len, size_t max_len,
     memcpy(buf + len, comp, comp_len);
     write_be16(buf + 2, (uint16_t)new_len);
     return new_len;
+}
+
+size_t dest_patch_identify_buf(uint8_t* buf, size_t len, size_t max_len,
+                               const char* maps_display_name, size_t* needed) {
+    return dest_patch_identify_buf_names(buf, len, max_len,
+                                         maps_display_name, maps_display_name, needed);
 }
 
 /* ---------------- deferred start worker ---------------- */
@@ -591,6 +601,7 @@ static void dest_init(void) {
     g_dest_started = false;
     g_dest_start_pending = false;
     g_dest_start_immediate = false;
+    snprintf(g_vehicle_display_name, sizeof(g_vehicle_display_name), "%s", "Audi");
     snprintf(g_maps_display_name, sizeof(g_maps_display_name), "%s", "Audi");
 
     const char* env_en = getenv("IAP2_DESTINATION_SHARING");
@@ -598,6 +609,20 @@ static void dest_init(void) {
                    strcmp(env_en, "false") == 0 || strcmp(env_en, "off") == 0)) {
         g_dest_enabled = false;
     }
+    const char* env_veh = getenv("CP_VEHICLE_DISPLAY_NAME");
+    if (env_veh && env_veh[0] != '\0') {
+        iap2_tlv_t veh_tlv = {
+            .id = 0,
+            .len = 0,
+            .value = (const uint8_t*)env_veh,
+            .value_len = strlen(env_veh)
+        };
+        copy_tlv_str(&veh_tlv, g_vehicle_display_name, sizeof(g_vehicle_display_name));
+        if (g_vehicle_display_name[0] == '\0') {
+            snprintf(g_vehicle_display_name, sizeof(g_vehicle_display_name), "%s", "Audi");
+        }
+    }
+    snprintf(g_maps_display_name, sizeof(g_maps_display_name), "%s", g_vehicle_display_name);
     const char* env_name = getenv("IAP2_MAPS_DISPLAY_NAME");
     if (env_name && env_name[0] != '\0') {
         iap2_tlv_t name_tlv = {
@@ -608,15 +633,15 @@ static void dest_init(void) {
         };
         copy_tlv_str(&name_tlv, g_maps_display_name, sizeof(g_maps_display_name));
         if (g_maps_display_name[0] == '\0') {
-            snprintf(g_maps_display_name, sizeof(g_maps_display_name), "%s", "Audi");
+            snprintf(g_maps_display_name, sizeof(g_maps_display_name), "%s", g_vehicle_display_name);
         }
     }
     pthread_mutex_unlock(&g_dest_lock);
 
     bus_set_sticky(EVT_DESTINATION, false);
     bus_set_policy(EVT_DESTINATION, BUS_POLICY_RELIABLE);
-    LOG_INFO(LOG_MODULE, "Destination sharing %s (MapsDisplayName='%s')",
-             g_dest_enabled ? "enabled" : "disabled", g_maps_display_name);
+    LOG_INFO(LOG_MODULE, "Destination sharing %s (DisplayName='%s', MapsDisplayName='%s')",
+             g_dest_enabled ? "enabled" : "disabled", g_vehicle_display_name, g_maps_display_name);
 }
 
 static void dest_shutdown(void) {
@@ -651,10 +676,12 @@ static void dest_shutdown(void) {
 }
 
 static size_t dest_on_identify(hook_context_t* ctx, uint8_t* buf, size_t len, size_t max_len) {
-    char display_name[64];
+    char vehicle_name[64];
+    char maps_name[64];
     pthread_mutex_lock(&g_dest_lock);
     bool enabled = g_dest_enabled && !g_dest_shutdown;
-    snprintf(display_name, sizeof(display_name), "%s", g_maps_display_name);
+    snprintf(vehicle_name, sizeof(vehicle_name), "%s", g_vehicle_display_name);
+    snprintf(maps_name, sizeof(maps_name), "%s", g_maps_display_name);
     pthread_mutex_unlock(&g_dest_lock);
 
     if (!enabled || !buf || len < 6) return len;
@@ -682,7 +709,7 @@ static size_t dest_on_identify(hook_context_t* ctx, uint8_t* buf, size_t len, si
     }
 
     size_t needed = len;
-    size_t new_len = dest_patch_identify_buf(buf, len, max_len, display_name, &needed);
+    size_t new_len = dest_patch_identify_buf_names(buf, len, max_len, vehicle_name, maps_name, &needed);
     if (new_len == len && needed > max_len) {
         size_t cap = 0;
         uint8_t* grown = hook_identify_grow(ctx, len, needed, &cap);
@@ -692,15 +719,15 @@ static size_t dest_on_identify(hook_context_t* ctx, uint8_t* buf, size_t len, si
             return len;
         }
         buf = grown;
-        new_len = dest_patch_identify_buf(buf, len, cap, display_name, &needed);
+        new_len = dest_patch_identify_buf_names(buf, len, cap, vehicle_name, maps_name, &needed);
     }
 
     if (new_len != len) {
         if (ctx && ctx->_priv) {
             *(unsigned int*)((char*)ctx->_priv + 4) = (unsigned int)new_len;
         }
-        LOG_INFO(LOG_MODULE, "Identify: +MapsDisplayName='%s' (%zu -> %zu bytes)",
-                 display_name, len, new_len);
+        LOG_INFO(LOG_MODULE, "Identify: +DisplayName='%s' +MapsDisplayName='%s' (%zu -> %zu bytes)",
+                 vehicle_name, maps_name, len, new_len);
     }
     return new_len;
 }

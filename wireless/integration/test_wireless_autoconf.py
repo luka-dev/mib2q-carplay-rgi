@@ -224,12 +224,14 @@ def main() -> None:
             assert res.returncode == 75, (value, res.returncode, res.stderr)
             assert out_env.read_bytes() == original, value
 
-        # 3. Refresh AP password while preserving user-pinned PAIR/MODEL/MONITOR
+        # 3. Refresh AP password while preserving user-pinned PAIR/MODEL/MONITOR/VEHICLE_DISPLAY_NAME
         out_env.write_text(
             "export CP_MODEL='CustomMHI2Q'\n"
             "export CP_PAIRING_ID='pin-123'\n"
             "export CP_IE_MONITOR_SECONDS='15'\n"
             "export CP_IE_INDEX='3'\n"
+            "export CP_VEHICLE_DISPLAY_NAME='Audi RS5'\n"
+            "export IAP2_MAPS_DISPLAY_NAME='Audi RS5 Nav'\n"
         )
         new_secret = "NewStrongPass2026"
         make_db(db, new_secret, "10.173.189.1", "2c:dc:ad:56:64:3e")
@@ -242,6 +244,7 @@ def main() -> None:
         got = read_sh_vars(out_env, [
             "CP_SSID", "CP_PASSPHRASE", "CP_CHANNEL",
             "CP_MODEL", "CP_PAIRING_ID", "CP_IE_MONITOR_SECONDS", "CP_IE_INDEX",
+            "CP_VEHICLE_DISPLAY_NAME", "IAP2_MAPS_DISPLAY_NAME",
         ])
         assert got["CP_SSID"] == "Audi_MMI_NEW"
         assert got["CP_PASSPHRASE"] == new_secret
@@ -250,6 +253,8 @@ def main() -> None:
         assert got["CP_PAIRING_ID"] == "pin-123"
         assert got["CP_IE_MONITOR_SECONDS"] == "15"
         assert got["CP_IE_INDEX"] == "3"
+        assert got["CP_VEHICLE_DISPLAY_NAME"] == "Audi RS5"
+        assert got["IAP2_MAPS_DISPLAY_NAME"] == "Audi RS5 Nav"
 
         # 4. PBKDF2 mismatch fails closed
         make_uaputl_cfg(cfg, "Audi_MMI_NEW", new_secret, 6, bad_psk=True)
