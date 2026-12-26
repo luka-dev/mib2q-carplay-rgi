@@ -266,5 +266,36 @@ cp -R "$U" "$T/before"
 run "cat $T/cn" && fail current-input "accepted stale SI backup"
 grep -q "cannot verify stock backup" "$T/log" || fail current-input "unexpected refusal"
 diff -r "$T/before" "$U" >/dev/null || fail current-input "changed unit on refusal"
+rm -rf "$T/before"
+
+# Legacy pre-MWLX Wi-Fi driver (MHI2Q-2026-10-29 / 11-04) upgrades cleanly over matching stock backup (#241),
+# while the same legacy driver over a mismatched (CN) backup or saved as .carplay-stock is refused untouched.
+unit
+W=$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so
+cp "$W" "$W.carplay-stock"
+cp "$ROOT/deploy/wifi/runtime/driver.so" "$W"
+run "cat $T/us" || fail legacy-wifi "upgrade over legacy pre-MWLX Wi-Fi driver failed"
+check_wifi_runtime "$ROOT/deploy/wifi/runtime/stock.so" || fail legacy-wifi "legacy Wi-Fi driver not upgraded to MWLX"
+
+for bad_wifi in wrong-backup patched-as-stock symlink-backup; do
+    unit
+    W=$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so
+    if [ "$bad_wifi" = wrong-backup ]; then
+        cp "$CN_WIFI" "$W.carplay-stock"
+        cp "$ROOT/deploy/wifi/runtime/driver.so" "$W"
+    elif [ "$bad_wifi" = patched-as-stock ]; then
+        cp "$ROOT/deploy/wifi/runtime/driver.so" "$W.carplay-stock"
+        cp "$ROOT/deploy/wifi/runtime/driver.so" "$W"
+    else
+        ln -s /nonexistent/dangling "$W.carplay-stock"
+        cp "$ROOT/deploy/wifi/runtime/driver.so" "$W"
+    fi
+    rm -rf "$T/before"
+    cp -RP "$U" "$T/before"
+    run "cat $T/us" && fail "$bad_wifi" "accepted unsafe legacy Wi-Fi backup"
+    grep -q "cannot verify stock backup" "$T/log" || fail "$bad_wifi" "unexpected refusal"
+    diff -r --no-dereference "$T/before" "$U" >/dev/null || fail "$bad_wifi" "changed unit on refusal"
+    rm -rf "$T/before"
+done
 
 echo "installer end-to-end: US/JP -> carplay_hook.jar, CN -> carplay_hook_cn.jar, SI patched in place on US and CN, NCM lua line-patched (stock/old fence/unknown), deva always replaced, other jar removed, unverified train and another CarPlay mod (MIBSI/AltScreen/mibr) refused untouched then installed on the second run, other region -> none, VW/Porsche/no E2P refused untouched, 5.1 only on an external amp ($SH) PASS"

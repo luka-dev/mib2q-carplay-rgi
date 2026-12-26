@@ -378,10 +378,13 @@ grep -q 'added_after_install' "$U/mnt/app/root/rc.local" && grep -q 'my_custom_d
 ! grep -q 'wireless_si_runtime.sh' "$U/mnt/app/root/rc.local" || fail custom-rc-edit "wireless block left in rc.local"
 [ ! -e "$U/mnt/app/root/rc.local.carplay-stock" ] || fail custom-rc-edit "rc.local.carplay-stock left behind"
 
-# ---- 5. Upgrade from legacy wired-only install (incl. old 4-byte SRC_OVER-only libdm_modMain.so) ----
+# ---- 5. Upgrade from legacy wired-only install (incl. old 4-byte SRC_OVER-only libdm_modMain.so
+#          and legacy pre-MWLX static devnp-mrvl_wlan-sdiorm.so from MHI2Q-2026-10-29 / 11-04, #241) ----
 make_unit us
 cp "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock"
 cp "$ROOT/deploy/smartphone_integrator/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
+cp "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock"
+cp "$ROOT/deploy/wifi/runtime/driver.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
 cp "$U/mnt/app/eso/lib/libdm_modMain.so" "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock"
 python3 - "$U/mnt/app/eso/lib/libdm_modMain.so" <<'PY'
 import sys, binascii
@@ -399,9 +402,12 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     cp "$U/mnt/system/etc/$profile" "$U/mnt/system/etc/$profile.carplay-stock"
     cp "$ROOT/deploy/pf/patched/$profile" "$U/mnt/system/etc/$profile"
 done
-run_install "cat $T/us" || fail wired-upgrade "upgrade from wired failed"
+run_install "cat $T/us" || fail wired-upgrade "upgrade from wired + legacy pre-MWLX Wi-Fi failed"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$MOD/carplay/wireless/si_startup" || fail wired-upgrade "SI not upgraded to si_startup"
 cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$US_APP/eso/bin/apps/smartphone_integrator" || fail wired-upgrade "stock SI backup lost"
+grep -a -q 'MWLX' "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail wired-upgrade "legacy pre-MWLX Wi-Fi driver not upgraded to MWLX"
+cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" "$US_APP/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" ||
+    fail wired-upgrade "Wi-Fi stock backup lost on legacy upgrade"
 [ "$(cmp -l "$U/mnt/app/eso/lib/libdm_modMain.so" "$US_APP/eso/lib/libdm_modMain.so" | wc -l | tr -d ' ')" = 24 ] ||
     fail wired-upgrade "legacy 4-byte libdm_modMain.so was not upgraded to 24-byte patch"
 cmp -s "$U/mnt/app/eso/lib/libdm_modMain.so.carplay-stock" "$US_APP/eso/lib/libdm_modMain.so" ||
@@ -410,6 +416,32 @@ for profile in pf.conf pf.ecm0.conf pf.mlan0.conf pf.ppp0.conf; do
     cmp -s "$U/mnt/system/etc/$profile" "$PF_REFERENCE/$profile" || fail wired-upgrade "pf $profile not upgraded to wireless"
     cmp -s "$U/mnt/system/etc/$profile.carplay-stock" "$PF_STOCK/$profile" || fail wired-upgrade "pf stock backup lost"
 done
+# Standalone AND inline uninstall from legacy pre-MWLX Wi-Fi driver restore byte-exact stock (#241)
+for mode in standalone inline; do
+    make_unit us
+    cp "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock"
+    cp "$ROOT/deploy/wifi/runtime/driver.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
+    if [ "$mode" = standalone ]; then
+        run_uninstall || fail "legacy-wifi-$mode" "standalone uninstall from legacy pre-MWLX Wi-Fi driver failed"
+    else
+        E2P_READ="cat $unit_train" CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP "$SH" "$T/mod/custom.sh" uninstall > "$T/log" 2>&1 ||
+            fail "legacy-wifi-$mode" "inline uninstall from legacy pre-MWLX Wi-Fi driver failed"
+    fi
+    cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$US_APP/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" ||
+        fail "legacy-wifi-$mode" "stock Wi-Fi driver not restored from legacy driver"
+    [ ! -e "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" ] ||
+        fail "legacy-wifi-$mode" "Wi-Fi stock backup left behind"
+done
+# ER P5092 (MU1329) exact #241 scenario: legacy pre-MWLX Wi-Fi driver upgrades cleanly to MWLX
+if [ -d "$ER_DIR" ]; then
+    make_unit er
+    cp "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock"
+    cp "$ROOT/deploy/wifi/runtime/driver.so" "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so"
+    run_install "cat $T/er" || fail er-legacy-wifi "ER P5092 upgrade over legacy pre-MWLX Wi-Fi failed"
+    grep -a -q 'MWLX' "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so" || fail er-legacy-wifi "ER P5092 Wi-Fi not upgraded to MWLX"
+    cmp -s "$U/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so.carplay-stock" "$ER_DIR/devnp-mrvl_wlan-sdiorm.so" ||
+        fail er-legacy-wifi "ER P5092 Wi-Fi stock backup lost"
+fi
 
 # Native integer reader/writer stand-ins for firmware fixtures.
 cat > "$T/wifi-reader" <<'EOF'

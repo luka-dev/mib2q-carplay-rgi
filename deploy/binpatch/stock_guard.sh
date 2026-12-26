@@ -50,8 +50,10 @@ check_stock() {
         }
     fi
     for _live in "$BT_BIN" "$SI_BIN" "$WIFI_SO"; do
-        [ -e "$_live.carplay-stock" ] || continue
-        find_mp && "$mp" -X heapsize=32M "$RES/stock_guard.py" "$_live" || {
+        [ -e "$_live.carplay-stock" ] || [ -L "$_live.carplay-stock" ] || continue
+        [ -f "$_live" ] && [ ! -L "$_live" ] &&
+            [ -f "$_live.carplay-stock" ] && [ ! -L "$_live.carplay-stock" ] &&
+            find_mp && "$mp" -X heapsize=32M "$RES/stock_guard.py" "$_live" || {
             echo "FAILED: cannot verify stock backup for $_live. Files preserved."
             return 1
         }
