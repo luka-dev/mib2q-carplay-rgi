@@ -263,6 +263,18 @@ impl LinkEngine {
         self.writable
     }
 
+    /// True when the next `send()` would queue instead of transmitting immediately
+    /// (link not in `Normal`, packets already queued, or transmit window full).
+    pub fn has_tx_backpressure(&self) -> bool {
+        self.state != LinkState::Normal
+            || !self.queued_packets.is_empty()
+            || distance(self.sent_psn, self.last_sent_acknowledged_psn) > self.lsp.max_outgoing as u16
+    }
+
+    pub fn queued_len(&self) -> usize {
+        self.queued_packets.len()
+    }
+
     pub fn take_output(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.output)
     }
