@@ -26,6 +26,7 @@ class WirelessHookContract(unittest.TestCase):
             binary = Path(directory) / "iap_channel_runtime_test"
             command = [os.environ.get("CC", "cc"), "-std=c99", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                        "-pthread", "-DENABLE_LOGGING=0", "-DCP_IAP_DAEMON_PORT=57394u",
+                       "-DCP_IAP_CHANNEL_TEST_SESS_CTRL=1",
                        "-fsanitize=address,undefined",
                        "hook/wireless/iap_channel.c", "tests/iap_channel_runtime_test.c",
                        "-ldl", "-rdynamic", "-o", str(binary)]

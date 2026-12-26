@@ -20,6 +20,7 @@ static int admission_closed, advertisement_failed;
 static int session_seen;
 static void (*queue_retain)(void *), (*queue_release)(void *);
 static void (*queue_sync)(void *,void *,void (*)(void *));
+static void (*queue_async)(void *,void *,void (*)(void *));
 static struct connection {
     void *http;
     int fd, commit_pending;
@@ -74,6 +75,26 @@ static void wireless_init(void)
     }
 }
 
+static int cp_wireless_dispatch_async_http(void (*fn)(void *), void *ctx)
+{
+    void *queue = NULL;
+    void (*async_fn)(void *, void *, void (*)(void *)) = NULL;
+    void (*rel_fn)(void *) = NULL;
+    if (!fn) return -1;
+    pthread_mutex_lock(&lock);
+    if (http_queue && queue_async && queue_retain && queue_release) {
+        queue = http_queue;
+        async_fn = queue_async;
+        rel_fn = queue_release;
+        queue_retain(queue);
+    }
+    pthread_mutex_unlock(&lock);
+    if (!queue) return -1;
+    async_fn(queue, ctx, fn);
+    rel_fn(queue);
+    return 0;
+}
+
 void cp_wireless_http_created(void *server)
 {
     pthread_mutex_lock(&lock);
@@ -89,12 +110,14 @@ void cp_wireless_http_queue(void *server,void *queue)
         queue_retain=(void (*)(void *))dlsym(RTLD_NEXT,"dispatch_retain");
         queue_release=(void (*)(void *))dlsym(RTLD_NEXT,"dispatch_release");
         queue_sync=(void (*)(void *,void *,void (*)(void *)))dlsym(RTLD_NEXT,"dispatch_sync_f");
+        queue_async=(void (*)(void *,void *,void (*)(void *)))dlsym(RTLD_NEXT,"dispatch_async_f");
         if(queue_retain && queue_release && queue_sync) {
             queue_retain(queue);previous=http_queue;http_queue=queue;
         }
     }
     pthread_mutex_unlock(&lock);
     if(previous)queue_release(previous);
+    if(queue) cp_iap_channel_set_async_http_fn(cp_wireless_dispatch_async_http);
 }
 
 void cp_wireless_advertisement_failed(void)

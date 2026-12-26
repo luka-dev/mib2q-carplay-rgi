@@ -249,8 +249,14 @@ static void resolve_icf(void)
     R(dict_vcb, "kCFLDictionaryValueCallBacksCFLTypes");
     R(arr_cb, "kCFLArrayCallBacksCFLTypes");
 #undef R
-    /* Optional: real stock AirPlayReceiverSessionControl for deferred disableBluetooth replay. */
+    /* Optional: real stock AirPlayReceiverSessionControl for deferred disableBluetooth replay.
+     * Production MUST use RTLD_NEXT so replaying on http_queue never recurses through our
+     * own exported AirPlayReceiverSessionControl wrapper. */
+#ifdef CP_IAP_CHANNEL_TEST_SESS_CTRL
+    HOOK_LOAD_SYM(icf.sess_ctrl, RTLD_DEFAULT, "AirPlayReceiverSessionControl");
+#else
     HOOK_LOAD_SYM(icf.sess_ctrl, RTLD_NEXT, "AirPlayReceiverSessionControl");
+#endif
     icf.ready = 1;
 }
 
@@ -279,6 +285,7 @@ static pthread_mutex_t g_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *g_negotiated_session;
 static void (*g_tick_fn)(void);
+static int (*g_async_http_fn)(void (*)(void *), void *);
 
 /* Staged DataStream 130 key between on_setup_request (media.c) and on_setup_response. */
 static int g_staged;
@@ -306,6 +313,7 @@ static struct {
     uint32_t rx_from_phone_count;
     /* Deferred disableBluetooth captured before iAPChannel reached tx>0 && rx>0. */
     int pending_disable_bt;
+    int disable_bt_scheduled;
     uint32_t disable_bt_flags;
     void *disable_bt_qual;
     void *disable_bt_params;
@@ -376,19 +384,131 @@ static size_t rx_ring_pop_locked(uint8_t *out, size_t cap)
     return n;
 }
 
+struct replay_bt_job {
+    uint32_t gen;
+    uint32_t conn_gen;
+};
+
+/* Replay any deferred disableBluetooth strictly asynchronously on AirPlay's
+ * serial http_queue (never from iap_channel_worker and never synchronously).
+ * In stock MHI2Q dio_manager, s_serverCopyPropertyCallback, s_sessionCopyProperty,
+ * and s_handleSessionControl all share one CDIOManager signal (manager+0x190/+0x191)
+ * and result slot (+0x1f0/+0x1f4); calling AirPlayReceiverSessionControl off-queue
+ * races with SETUP's playbackAllowed wait, steals its cond_signal, and deadlocks
+ * http_queue until the 30 s AirPlay watchdog crashes dio_manager.
+ * Running on http_queue also serializes replay with TEARDOWN and session swaps. */
+static void iap_replay_disable_bt_on_queue(void *ctx)
+{
+    struct replay_bt_job *job = (struct replay_bt_job *)ctx;
+    if (!job) return;
+    uint32_t target_gen = job->gen;
+    uint32_t target_conn_gen = job->conn_gen;
+    free(job);
+
+    if (!cp_dio_owner_is_wireless() || !icf_init()) return;
+
+    int replay_bt = 0;
+    uint32_t bt_flags = 0, bt_tx = 0, bt_rx = 0;
+    void *sess = NULL, *bt_qual = NULL, *bt_params = NULL;
+
+    pthread_mutex_lock(&g_lock);
+    if (g_ch.active && g_ch.generation == target_gen &&
+        g_ch.daemon_connected && g_ch.daemon_conn_gen == target_conn_gen &&
+        g_ch.session != NULL && g_ch.pending_disable_bt &&
+        g_ch.tx_ok_count > 0 && g_ch.rx_from_phone_count > 0) {
+        replay_bt = 1;
+        g_ch.pending_disable_bt = 0;
+        g_ch.disable_bt_scheduled = 0;
+        bt_flags = g_ch.disable_bt_flags;
+        bt_qual = g_ch.disable_bt_qual;
+        bt_params = g_ch.disable_bt_params;
+        g_ch.disable_bt_flags = 0;
+        g_ch.disable_bt_qual = NULL;
+        g_ch.disable_bt_params = NULL;
+        bt_tx = g_ch.tx_ok_count;
+        bt_rx = g_ch.rx_from_phone_count;
+        sess = icf.retain(g_ch.session);
+    } else if (g_ch.generation == target_gen && g_ch.daemon_conn_gen == target_conn_gen) {
+        g_ch.disable_bt_scheduled = 0;
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    if (!replay_bt) return;
+
+    int rc = kNotHandledErr;
+    if (icf.sess_ctrl && sess) {
+        void *cf_cmd = icf.string(NULL, "disableBluetooth", 0x08000100);
+        if (cf_cmd) {
+            rc = icf.sess_ctrl(sess, bt_flags, cf_cmd, bt_qual, bt_params, NULL);
+            icf.release(cf_cmd);
+        }
+    }
+    if (bt_qual) icf.release(bt_qual);
+    if (bt_params) icf.release(bt_params);
+    if (sess) icf.release(sess);
+    (void)rc;
+    (void)bt_tx;
+    (void)bt_rx;
+    LOG_INFO(LOG_MODULE,
+             "replayed deferred disableBluetooth on http_queue (iAPChannel proven daemon=1 tx=%u rx=%u rc=%d)",
+             bt_tx, bt_rx, rc);
+}
+
+/* Caller holds g_lock. If bidirectional proof is complete for an armed deferred
+ * disableBluetooth, allocates a one-shot replay job for dispatch after unlock. */
+static void maybe_schedule_disable_bt_replay_locked(
+    int (**out_fn)(void (*)(void *), void *),
+    struct replay_bt_job **out_job)
+{
+    *out_fn = NULL;
+    *out_job = NULL;
+    if (!g_ch.active || !g_ch.daemon_connected || !g_ch.session ||
+        !g_ch.pending_disable_bt || g_ch.disable_bt_scheduled ||
+        g_ch.tx_ok_count == 0 || g_ch.rx_from_phone_count == 0 ||
+        !g_async_http_fn) {
+        return;
+    }
+    struct replay_bt_job *job = (struct replay_bt_job *)malloc(sizeof(*job));
+    if (!job) return;
+    job->gen = g_ch.generation;
+    job->conn_gen = g_ch.daemon_conn_gen;
+    g_ch.disable_bt_scheduled = 1;
+    *out_fn = g_async_http_fn;
+    *out_job = job;
+}
+
+static void dispatch_disable_bt_replay(
+    int (*async_fn)(void (*)(void *), void *),
+    struct replay_bt_job *job)
+{
+    if (!async_fn || !job) return;
+    uint32_t gen = job->gen;
+    uint32_t conn_gen = job->conn_gen;
+    if (async_fn(iap_replay_disable_bt_on_queue, job) != 0) {
+        free(job);
+        pthread_mutex_lock(&g_lock);
+        if (g_ch.generation == gen && g_ch.daemon_conn_gen == conn_gen) {
+            g_ch.disable_bt_scheduled = 0;
+        }
+        pthread_mutex_unlock(&g_lock);
+        LOG_WARN(LOG_MODULE, "failed to enqueue deferred disableBluetooth on http_queue");
+    }
+}
+
 static void iap_send_completion(int status, void *response, void *ctx)
 {
     uint32_t conn_gen = (uint32_t)(uintptr_t)ctx;
     (void)response;
     if (status == 0) {
+        int (*async_fn)(void (*)(void *), void *) = NULL;
+        struct replay_bt_job *job = NULL;
         pthread_mutex_lock(&g_lock);
         if (g_ch.active && g_ch.daemon_connected && g_ch.daemon_conn_gen == conn_gen) {
             if (g_ch.tx_ok_count < UINT32_MAX) g_ch.tx_ok_count++;
-            if (g_ch.pending_disable_bt && g_ch.rx_from_phone_count > 0) {
-                wake_worker_locked();
-            }
+            maybe_schedule_disable_bt_replay_locked(&async_fn, &job);
         }
         pthread_mutex_unlock(&g_lock);
+        dispatch_disable_bt_replay(async_fn, job);
     } else {
         LOG_WARN(LOG_MODULE, "iAPSendMessage event completion err=%d%s", status, ap_status(status));
     }
@@ -559,14 +679,19 @@ static int worker_deliver_to_daemon(const uint8_t *bytes, size_t len, void *vctx
                 g_ch.daemon_connected = 0;
                 g_ch.tx_ok_count = 0;
                 g_ch.rx_from_phone_count = 0;
+                g_ch.disable_bt_scheduled = 0;
             }
             pthread_mutex_unlock(&g_lock);
         } else {
+            int (*async_fn)(void (*)(void *), void *) = NULL;
+            struct replay_bt_job *job = NULL;
             pthread_mutex_lock(&g_lock);
             if (g_ch.active && g_ch.generation == c->gen && g_ch.daemon_connected) {
                 if (g_ch.rx_from_phone_count < UINT32_MAX) g_ch.rx_from_phone_count++;
+                maybe_schedule_disable_bt_replay_locked(&async_fn, &job);
             }
             pthread_mutex_unlock(&g_lock);
+            dispatch_disable_bt_replay(async_fn, job);
         }
     } else {
         pthread_mutex_lock(&g_lock);
@@ -614,13 +739,10 @@ static void *iap_channel_worker(void *arg)
         int record_ready = 0;
         int clear_ds = 0;
         int adopt_ds = 0;
-        int replay_bt = 0;
         int new_l4 = -1, new_l6 = -1;
         uint8_t new_key[32];
         size_t drain_len = 0;
         uint8_t drain_buf[4096];
-        uint32_t bt_flags = 0, bt_tx = 0, bt_rx = 0;
-        void *bt_qual = NULL, *bt_params = NULL;
         void (*tick_fn)(void) = NULL;
 
         pthread_mutex_lock(&g_lock);
@@ -650,18 +772,6 @@ static void *iap_channel_worker(void *arg)
             if (daemon_fd >= 0 && g_ch.rx_len > 0) {
                 drain_len = rx_ring_pop_locked(drain_buf, sizeof(drain_buf));
             }
-            if (g_ch.pending_disable_bt && g_ch.daemon_connected &&
-                g_ch.tx_ok_count > 0 && g_ch.rx_from_phone_count > 0) {
-                replay_bt = 1;
-                g_ch.pending_disable_bt = 0;
-                bt_flags = g_ch.disable_bt_flags;
-                bt_qual = g_ch.disable_bt_qual;
-                bt_params = g_ch.disable_bt_params;
-                g_ch.disable_bt_qual = NULL;
-                g_ch.disable_bt_params = NULL;
-                bt_tx = g_ch.tx_ok_count;
-                bt_rx = g_ch.rx_from_phone_count;
-            }
         }
         pthread_mutex_unlock(&g_lock);
         if (stop) break;
@@ -672,25 +782,6 @@ static void *iap_channel_worker(void *arg)
                 last_tick_ms = now_ms;
                 tick_fn();
             }
-        }
-
-        if (replay_bt) {
-            int rc = kNotHandledErr;
-            if (icf.sess_ctrl && session) {
-                void *cf_cmd = icf.string(NULL, "disableBluetooth", 0x08000100);
-                if (cf_cmd) {
-                    rc = icf.sess_ctrl(session, bt_flags, cf_cmd, bt_qual, bt_params, NULL);
-                    icf.release(cf_cmd);
-                }
-            }
-            if (bt_qual) icf.release(bt_qual);
-            if (bt_params) icf.release(bt_params);
-            (void)rc;
-            (void)bt_tx;
-            (void)bt_rx;
-            LOG_INFO(LOG_MODULE,
-                     "replayed deferred disableBluetooth (iAPChannel proven daemon=1 tx=%u rx=%u rc=%d)",
-                     bt_tx, bt_rx, rc);
         }
 
         if (clear_ds) {
@@ -727,14 +818,19 @@ static void *iap_channel_worker(void *arg)
                     g_ch.daemon_connected = 0;
                     g_ch.tx_ok_count = 0;
                     g_ch.rx_from_phone_count = 0;
+                    g_ch.disable_bt_scheduled = 0;
                 }
                 pthread_mutex_unlock(&g_lock);
             } else {
+                int (*async_fn)(void (*)(void *), void *) = NULL;
+                struct replay_bt_job *job = NULL;
                 pthread_mutex_lock(&g_lock);
                 if (g_ch.active && g_ch.generation == gen && g_ch.daemon_connected) {
                     if (g_ch.rx_from_phone_count < UINT32_MAX) g_ch.rx_from_phone_count++;
+                    maybe_schedule_disable_bt_replay_locked(&async_fn, &job);
                 }
                 pthread_mutex_unlock(&g_lock);
+                dispatch_disable_bt_replay(async_fn, job);
                 /* Keep draining immediately if ring still has more data. */
                 continue;
             }
@@ -756,6 +852,7 @@ static void *iap_channel_worker(void *arg)
                      * tunnel never inherits stale proof from a dead one. */
                     g_ch.tx_ok_count = 0;
                     g_ch.rx_from_phone_count = 0;
+                    g_ch.disable_bt_scheduled = 0;
                 }
                 pthread_mutex_unlock(&g_lock);
                 LOG_INFO(LOG_MODULE, "iAPChannel connected to wireless-daemon 127.0.0.1:%u gen=%u conn=%u",
@@ -860,6 +957,7 @@ static void *iap_channel_worker(void *arg)
                     g_ch.daemon_connected = 0;
                     g_ch.tx_ok_count = 0;
                     g_ch.rx_from_phone_count = 0;
+                    g_ch.disable_bt_scheduled = 0;
                 }
                 pthread_mutex_unlock(&g_lock);
                 continue;
@@ -884,6 +982,7 @@ static void *iap_channel_worker(void *arg)
         g_ch.daemon_connected = 0;
         g_ch.tx_ok_count = 0;
         g_ch.rx_from_phone_count = 0;
+        g_ch.disable_bt_scheduled = 0;
     }
     pthread_mutex_unlock(&g_lock);
     if (session) icf.release(session);
@@ -902,6 +1001,7 @@ static void stop_worker_locked_and_join(void)
     g_ch.daemon_connected = 0;
     g_ch.tx_ok_count = 0;
     g_ch.rx_from_phone_count = 0;
+    g_ch.disable_bt_scheduled = 0;
     wake_worker_locked();
     pthread_mutex_unlock(&g_lock);
 
@@ -920,6 +1020,7 @@ static void stop_worker_locked_and_join(void)
     void *old_params = g_ch.disable_bt_params;
     g_ch.session = NULL;
     g_ch.pending_disable_bt = 0;
+    g_ch.disable_bt_scheduled = 0;
     g_ch.disable_bt_flags = 0;
     g_ch.disable_bt_qual = NULL;
     g_ch.disable_bt_params = NULL;
@@ -961,6 +1062,7 @@ static int ensure_worker_started_locked(void *session)
     g_ch.daemon_connected = 0;
     g_ch.tx_ok_count = 0;
     g_ch.rx_from_phone_count = 0;
+    g_ch.disable_bt_scheduled = 0;
     g_ch.pending_ds_ready = 0;
     g_ch.pending_ds_clear = 0;
     g_ch.pending_listen4 = -1;
@@ -1231,12 +1333,22 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
             drop_qual = g_ch.disable_bt_qual;
             drop_params = g_ch.disable_bt_params;
             g_ch.pending_disable_bt = 1;
+            g_ch.disable_bt_scheduled = 0;
             g_ch.disable_bt_flags = control->flags;
             g_ch.disable_bt_qual = new_qual;
             g_ch.disable_bt_params = new_params;
             new_qual = NULL;
             new_params = NULL;
-            wake_worker_locked();
+        } else if (ready && g_ch.pending_disable_bt) {
+            /* Direct disableBluetooth is being allowed right now on http_queue;
+             * clear any older deferred copy so a queued async replay does not duplicate it. */
+            drop_qual = g_ch.disable_bt_qual;
+            drop_params = g_ch.disable_bt_params;
+            g_ch.pending_disable_bt = 0;
+            g_ch.disable_bt_scheduled = 0;
+            g_ch.disable_bt_flags = 0;
+            g_ch.disable_bt_qual = NULL;
+            g_ch.disable_bt_params = NULL;
         }
         pthread_mutex_unlock(&g_lock);
 
@@ -1334,6 +1446,13 @@ void cp_iap_channel_set_tick_fn(void (*fn)(void))
 {
     pthread_mutex_lock(&g_lock);
     g_tick_fn = fn;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void cp_iap_channel_set_async_http_fn(int (*fn)(void (*)(void *), void *))
+{
+    pthread_mutex_lock(&g_lock);
+    g_async_http_fn = fn;
     pthread_mutex_unlock(&g_lock);
 }
 

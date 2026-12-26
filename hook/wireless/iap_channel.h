@@ -52,5 +52,6 @@ void cp_iap_channel_teardown(void *session, void *request);
 void cp_iap_channel_shutdown(void);
 int cp_iap_channel_is_negotiated(void *session);
 void cp_iap_channel_set_tick_fn(void (*fn)(void));
+void cp_iap_channel_set_async_http_fn(int (*fn)(void (*)(void *), void *));
 
 #endif
